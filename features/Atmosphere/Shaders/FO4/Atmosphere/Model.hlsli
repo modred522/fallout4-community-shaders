@@ -26,7 +26,7 @@
 //   16-17 the cloud shadow map (FO4/Atmosphere/Clouds.hlsli)
 //   18 rgb the game's ambient (DALC mean over the six axes, FO4 radiance), w its share of the fog's ambient
 //   19 x the fog's near veil (optical depth, between y and y + 1 / z km from the camera), y its start (km),
-//      z one over its width (per km), w reserved
+//      z one over its width (per km), w the stock fog's share outdoors (covered weathers; FO4/Atmosphere/Fog.hlsli StockShare)
 
 namespace Atmosphere
 {

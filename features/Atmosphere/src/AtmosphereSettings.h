@@ -45,6 +45,8 @@ namespace cs::features::atmosphere
 		// Share of the fog's ambient light taken from the game's authored ambient (DALC) rather than the physical sky,
 		// so the haze matches the scene's NAC lighting (the physical twilight sky would tint it magenta).
 		float fogGameAmbient = 0.75f;
+		// Share of the game's own fog amount and color in covered weathers outdoors (Fog.hlsli StockShare).
+		float coveredStockFog = 1.0f;
 		// Volumetric light: the fog near the camera as froxels lit through the sun's shadows.
 		bool volumetric = true;
 		float volumetricRange = 250.0f;  // m
@@ -92,6 +94,7 @@ namespace cs::features::atmosphere
 			settings::Field{ "FogDensity", "Fog density", &Settings::fogDensity, {}, settings::Range{ 0.0f, 4.0f } }.Help("Scale of the weather's fog density."),
 			settings::Field{ "FogPhase", "Fog forward scattering", &Settings::fogPhase, {}, settings::Range{ 0.0f, 0.95f } }.Help("Henyey-Greenstein anisotropy: higher brightens fog toward the sun."),
 			settings::Field{ "FogGameAmbient", "Fog ambient from the game", &Settings::fogGameAmbient, {}, settings::Range{ 0.0f, 1.0f } }.Help("Share of the fog's ambient light from the game's authored ambient instead of the physical sky; keeps the haze in the scene's lighting."),
+			settings::Field{ "CoveredStockFog", "Stock fog in covered weathers", &Settings::coveredStockFog, {}, settings::Range{ 0.0f, 1.0f } }.Help("Share of the game's own fog amount and color outdoors in cloudy, rainy, snowy and foggy weathers; the volumetric light keeps its local lights and shafts."),
 			settings::Field{ "FogAlbedo", "Fog albedo", &Settings::fogAlbedo, {}, settings::Range{ 0.0f, 1.0f } }.Help("Share of the fog's extinction that scatters light rather than absorbing it."),
 			settings::Field{ "Volumetric", "Volumetric light", &Settings::volumetric }.Help("Fog near the camera as a froxel volume lit through the sun's cascades: light shafts through trees and buildings."),
 			settings::Field{ "VolumetricRange", "Volumetric range", &Settings::volumetricRange, {}, settings::Range{ 50.0f, 800.0f } }.Help("Metres the froxel volume reaches; the analytic fog takes over beyond."),

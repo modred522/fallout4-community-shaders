@@ -837,7 +837,8 @@ namespace cs::features
 		p[17] = { _settings.cloudShadowStrength, 0.0f, 0.0f, 0.0f };
 		p[18] = { _ambientMean[0].load(std::memory_order_relaxed), _ambientMean[1].load(std::memory_order_relaxed), _ambientMean[2].load(std::memory_order_relaxed),
 			_settings.fogGameAmbient };
-		p[19] = { _inputs.fogVeil * fogDensity, _inputs.fogVeilStart, 1.0f / (std::max)(_inputs.fogVeilWidth, 1e-4f), 0.0f };
+		p[19] = { _inputs.fogVeil * fogDensity, _inputs.fogVeilStart, 1.0f / (std::max)(_inputs.fogVeilWidth, 1e-4f),
+			_inputs.interior ? 0.0f : authored * _settings.coveredStockFog };
 		return p;
 	}
 
@@ -1289,6 +1290,7 @@ namespace cs::features
 			field(&Settings::fogPhase, { .format = "%.2f" });
 			field(&Settings::fogAlbedo, { .format = "%.2f" });
 			field(&Settings::fogGameAmbient, { .format = "%.2f" });
+			field(&Settings::coveredStockFog, { .format = "%.2f" });
 		}
 		if (const ui::Section section{ "atmosphere-volumetric", "Volumetric Light" }; section) {
 			field(&Settings::volumetric);
