@@ -696,6 +696,7 @@ namespace cs::features
 			_inputs.fogFar = sky->lastWeather && last > 0.0f ? std::lerp(last, current, pct) : current;
 			_inputs.weatherHaze = _inputs.fogFar > 0.0f ? std::clamp(kReferenceFogHalf / _inputs.fogFar, 0.75f, 8.0f) : 1.0f;
 			const FogShape currentFog = WeatherFog(sky->currentWeather, day);
+			_inputs.weatherID = sky->currentWeather ? sky->currentWeather->GetFormID() : 0;
 			const FogShape fog = sky->lastWeather ? Lerp(WeatherFog(sky->lastWeather, day), currentFog, pct) : currentFog;
 			_inputs.fogSigma = fog.sigma;
 			_inputs.fogVeil = fog.veil;
@@ -864,8 +865,8 @@ namespace cs::features
 			_inputs.moonIlluminance, _inputs.moonVisible ? "visible" : "hidden", _inputs.cameraAltitudeKm, _inputs.fogFar, _inputs.weatherHaze,
 			_inputs.skySaturation, _inputs.weatherSkyBlend, _inputs.sunriseBegin, _inputs.sunriseEnd, _inputs.sunsetBegin, _inputs.sunsetEnd, _inputs.twilightLift * 180.0f / kPi,
 			_inputs.physicalLuminance, _inputs.ambientSkyLuminance, _inputs.brightnessScale);
-		CS_LOG_EVERY_MS(L, 3000, spdlog::level::info, "Sky & Atmosphere: interior {}, fog sigma {:.3f}/km, veil {:.2f}, max {:.2f}, authored fog ({:.3f}, {:.3f}, {:.3f}), scales near day {:.2f} night {:.2f} far day {:.2f} night {:.2f}",
-			_inputs.interior, _inputs.fogSigma, _inputs.fogVeil, _inputs.fogMaxOpacity, _inputs.authoredFog.x, _inputs.authoredFog.y, _inputs.authoredFog.z, _fogScaleLog[0], _fogScaleLog[1], _fogScaleLog[2], _fogScaleLog[3]);
+		CS_LOG_EVERY_MS(L, 3000, spdlog::level::info, "Sky & Atmosphere: weather {:08X}, interior {}, fog sigma {:.3f}/km, veil {:.2f}, max {:.2f}, authored fog ({:.3f}, {:.3f}, {:.3f}), scales near day {:.2f} night {:.2f} far day {:.2f} night {:.2f}",
+			_inputs.weatherID, _inputs.interior, _inputs.fogSigma, _inputs.fogVeil, _inputs.fogMaxOpacity, _inputs.authoredFog.x, _inputs.authoredFog.y, _inputs.authoredFog.z, _fogScaleLog[0], _fogScaleLog[1], _fogScaleLog[2], _fogScaleLog[3]);
 		try {
 			RenderLuts(context, _params);
 		} catch (const std::exception& e) {

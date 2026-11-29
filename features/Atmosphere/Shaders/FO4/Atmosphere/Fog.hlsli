@@ -183,14 +183,31 @@ namespace Atmosphere
 		return Layer(FrameBuffer::ViewToWorld(a_viewPosition), FrameBuffer::ViewToUV(a_viewPosition), a_authored);
 	}
 
-	// The weather's fog in front of the sky, out to the fog distance (the sky-view LUT already holds the atmosphere);
-	// in the main view the froxel volume adds the light shafts against the sky.
+	// The weather's fog in front of the sky (the sky-view LUT already holds the atmosphere's own haze); in the main view
+	// the froxel volume adds the light shafts against the sky. The stock fog only covers surfaces, and its density barely
+	// falls with height (NAC's high density scale is 0.9), so the fog is taken as a ground layer: out to the fog distance
+	// along the horizon, where distant terrain meets the sky, but only up to the layer's top (its height range above its
+	// base, at least 200 m above the camera) higher up. The near veil fits how fast the stock fog covers nearby surfaces
+	// and stays off the sky. Out to the fog distance in every direction, a clear NAC sky was 75-85 percent fog.
 	void SkyFog(float3 a_dir, float2 a_uv, out float a_transmittance, out float3 a_inscatter)
 	{
 		a_transmittance = 1.0;
 		a_inscatter = 0.0;
-		if (FO4SharedData::AtmosphereData[13].w > 0.0)
-			Fog(a_dir * (FO4SharedData::AtmosphereData[13].w / FO4SharedData::AtmosphereData[0].w), a_uv, MainView(a_dir, a_uv), FO4SharedData::AtmosphereData[15].rgb, a_transmittance, a_inscatter);
+		const float skyDistance = FO4SharedData::AtmosphereData[13].w;
+		if (skyDistance > 0.0) {
+			const float4 fog0 = FO4SharedData::AtmosphereData[12];
+			const float unitsToKm = FO4SharedData::AtmosphereData[0].w;
+			const float cameraHeight = FO4SharedData::AtmosphereData[0].z;
+			const float layerTop = max(fog0.z + 3.0 / max(fog0.w, 1e-4) - cameraHeight, 0.2);
+			const float distance = a_dir.z > 0.0 ? min(skyDistance, layerTop / a_dir.z) : skyDistance;
+			Fog(a_dir * (distance / unitsToKm), a_uv, MainView(a_dir, a_uv), FO4SharedData::AtmosphereData[15].rgb, a_transmittance, a_inscatter);
+			const float4 veil = FO4SharedData::AtmosphereData[19];
+			const float layer = exp(-(cameraHeight - fog0.z) * fog0.w);
+			const float veilTransmittance = exp(-veil.x * (fog0.y + (1.0 - fog0.y) * min(layer, 64.0)));
+			const float transmittance = saturate(a_transmittance / max(veilTransmittance, 1e-4));
+			a_inscatter *= (1.0 - transmittance) / max(1.0 - a_transmittance, 1e-4);
+			a_transmittance = transmittance;
+		}
 		// Covered weathers keep their authored sky, which already is the fog's sky (the stock fog leaves the sky alone).
 		const float share = FO4SharedData::AtmosphereData[15].w;
 		a_transmittance = lerp(a_transmittance, 1.0, share);

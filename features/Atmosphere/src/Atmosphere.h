@@ -85,6 +85,7 @@ namespace cs::features
 			// The weather's fog as an exponential height fog (blended through transitions and day and night).
 			float fogSigma = 0.0f;          // per km
 			float fogVeil = 0.0f;           // optical depth of the near veil (FitFog)
+			std::uint32_t weatherID = 0;    // for the log
 			float fogVeilStart = 0.0f;      // km
 			float fogVeilWidth = 1.0f;      // km
 			float fogFloor = 1.0f;          // density share that does not fall off with height
