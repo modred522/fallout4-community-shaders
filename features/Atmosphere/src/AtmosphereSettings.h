@@ -72,6 +72,19 @@ namespace cs::features::atmosphere
 		bool cloudShadows = true;
 		float cloudShadowStrength = 1.0f;
 		float interiorFogDensity = 1.0f;
+		// Volumetric clouds (P6): a 2.5D layer whose coverage and type follow the weather.
+		bool volumetricClouds = true;
+		float cloudCoverage = 1.0f;     // scale of the weather's coverage
+		float cloudDensity = 90.0f;     // extinction per km at full density
+		float cloudBase = 1.5f;         // km above sea level
+		float cloudThickness = 2.5f;    // km
+		float cloudShapeSize = 9.0f;    // km per shape noise tile
+		float cloudDetailSize = 0.7f;   // km per detail noise tile
+		float cloudDetail = 0.4f;       // edge erosion
+		std::uint32_t cloudSteps = 64;  // primary ray-march steps
+		float cloudAmbient = 1.0f;
+		float cloudLayerPull = 0.25f;  // pull of the game's 2D layer coverage
+		float cloudDistance = 60.0f;   // km
 		// Quality.
 		std::uint32_t skyViewSteps = 48;
 	};
@@ -119,6 +132,18 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudShadowStrength", "Cloud shadow strength", &Settings::cloudShadowStrength, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the clouds' opacity shadows the air."),
 			settings::Field{ "VolumetricInteriors", "Interior fog", &Settings::volumetricInteriors }.Help("Interiors get the volumetric fog from their lighting's fog, lit by local lights."),
 			settings::Field{ "InteriorFogDensity", "Interior fog density", &Settings::interiorFogDensity, {}, settings::Range{ 0.0f, 8.0f } }.Help("Scale of the interior fog's density."),
+			settings::Field{ "VolumetricClouds", "Volumetric clouds", &Settings::volumetricClouds }.Help("Ray-marched 3D clouds over the sky, their coverage and type following the weather (clear and fair weathers; covered weathers keep their authored sky)."),
+			settings::Field{ "CloudCoverage", "Cloud coverage", &Settings::cloudCoverage, {}, settings::Range{ 0.0f, 2.0f } }.Help("Scale of the weather's cloud coverage."),
+			settings::Field{ "CloudDensity", "Cloud density", &Settings::cloudDensity, {}, settings::Range{ 1.0f, 200.0f } }.Help("Extinction per kilometre inside a cloud."),
+			settings::Field{ "CloudBase", "Cloud base", &Settings::cloudBase, {}, settings::Range{ 0.3f, 6.0f } }.Help("Kilometres above sea level where the cloud layer starts."),
+			settings::Field{ "CloudThickness", "Cloud layer thickness", &Settings::cloudThickness, {}, settings::Range{ 0.3f, 8.0f } }.Help("Kilometres from the layer's base to its top; cumulus reach most of it, stratus stay low."),
+			settings::Field{ "CloudShapeSize", "Cloud shape size", &Settings::cloudShapeSize, {}, settings::Range{ 1.0f, 40.0f } }.Help("Kilometres per tile of the shape noise."),
+			settings::Field{ "CloudDetailSize", "Cloud detail size", &Settings::cloudDetailSize, {}, settings::Range{ 0.1f, 4.0f } }.Help("Kilometres per tile of the edge noise."),
+			settings::Field{ "CloudDetail", "Cloud edge erosion", &Settings::cloudDetail, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much the edge noise eats into the clouds."),
+			settings::Field{ "CloudSteps", "Cloud ray-march steps", &Settings::cloudSteps, {}, settings::Range{ 16u, 256u } }.Help("Primary steps through the cloud layer."),
+			settings::Field{ "CloudAmbient", "Cloud sky light", &Settings::cloudAmbient, {}, settings::Range{ 0.0f, 4.0f } }.Help("Scale of the sky's light on the clouds."),
+			settings::Field{ "CloudLayerPull", "Follow the game's clouds", &Settings::cloudLayerPull, {}, settings::Range{ 0.0f, 1.0f } }.Help("How far the coverage follows the share of sky the weather's own 2D cloud layers cover (needs Cloud Shadows)."),
+			settings::Field{ "CloudDistance", "Cloud distance", &Settings::cloudDistance, {}, settings::Range{ 10.0f, 200.0f } }.Help("Kilometres to the farthest traced cloud; they fade out before it."),
 			settings::Field{ "SkyViewSteps", "Sky-view steps", &Settings::skyViewSteps, {}, settings::Range{ 8u, 64u } }.Help("Ray-march steps of the per-frame sky-view LUT.") }
 	};
 }

@@ -1,0 +1,240 @@
+// Volumetric cloud trace (FO4/Atmosphere/VolumetricClouds.hlsli): one ray per trace texel through the cloud shell,
+// written as premultiplied radiance (FO4 units) and transmittance, with the transmittance-weighted cloud depth. The
+// atmosphere's transmittance and the weather's fog fade the clouds toward the sky behind them (which already carries
+// both), so distant clouds sink into the horizon haze. CS_CloudCoverage reduces the game's 2D cloud layers (Cloud
+// Shadows' occlusion cube) to the share of sky they cover, which steers the volumetric coverage.
+
+#include "FO4/Atmosphere/Lut.hlsli"
+#include "FO4/Atmosphere/VolumetricClouds.hlsli"
+#include "FO4/FO4ShaderData.hlsli"
+#include "FO4/LinearSampler.hlsli"
+
+Texture2D<float> CoverageTexture : register(t3);
+TextureCube<float> CloudOcclusion : register(t4);
+// The reprojection's inputs: this frame's trace and the previous history.
+Texture2D<float4> TraceTexture : register(t5);
+Texture2D<float> TraceDepth : register(t6);
+Texture2D<float4> HistoryTexture : register(t7);
+Texture2D<float> HistoryDepth : register(t8);
+Texture2D<float4> TransmittanceLut : register(t92);
+Texture2D<float4> AmbientTexture : register(t95);
+RWTexture2D<float4> OutCloud : register(u0);
+RWTexture2D<float> OutDepth : register(u1);
+RWTexture2D<float> OutCoverage : register(u2);
+
+float3 ViewRay(float2 a_uv)
+{
+	const float4 viewPoint = mul(FrameBuffer::CameraProjInverse, float4(a_uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.5, 1.0));
+	return normalize(FrameBuffer::ViewToWorld(viewPoint.xyz / viewPoint.w, false));
+}
+
+float Hash(float2 a_p)
+{
+	return frac(sin(dot(a_p, float2(12.9898, 78.233))) * 43758.5453);
+}
+
+// Transmittance of the atmosphere between the camera and a point a_distance km along a_dir (Bruneton's ratio).
+float AtmosphereTransmittance(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, float a_distance)
+{
+	const float r0 = length(a_origin);
+	const float mu0 = dot(a_origin, a_dir) / r0;
+	const float3 end = a_origin + a_dir * a_distance;
+	const float r1 = length(end);
+	const float mu1 = dot(end, a_dir) / r1;
+	const float3 t0 = Atmosphere::Transmittance(TransmittanceLut, LinearSampler, a_p, r0, mu0);
+	const float3 t1 = Atmosphere::Transmittance(TransmittanceLut, LinearSampler, a_p, r1, mu1);
+	return saturate(dot(t0 / max(t1, 1e-6), float3(0.2126, 0.7152, 0.0722)));
+}
+
+// The weather's fog in front of the sky (FO4/Atmosphere/Fog.hlsli SkyFog without the veil): a ground layer out to the
+// fog distance along the horizon and up to the layer's top above it.
+float WeatherFogTransmittance(float3 a_dir)
+{
+	const float4 fog0 = FO4SharedData::AtmosphereData[12];
+	const float4 fog1 = FO4SharedData::AtmosphereData[13];
+	const float skyDistance = fog1.w;
+	[branch] if (skyDistance <= 0.0) return 1.0;
+	const float cameraHeight = FO4SharedData::AtmosphereData[11].w;
+	const float layerTop = max(fog0.z + 3.0 / max(fog0.w, 1e-4) - cameraHeight, 0.2);
+	const float distance = a_dir.z > 0.0 ? min(skyDistance, layerTop / a_dir.z) : skyDistance;
+	const float layer = exp(-(cameraHeight - fog0.z) * fog0.w);
+	const float opticalDepth = fog0.x * distance * (fog0.y + (1.0 - fog0.y) * min(layer, 64.0));
+	return max(exp(-opticalDepth), 1.0 - fog1.z);
+}
+
+[numthreads(8, 8, 1)] void CS_CloudTrace(uint2 a_id : SV_DispatchThreadID) {
+	if (any(a_id >= (uint2)CloudViewport.xy))
+		return;
+	const Atmosphere::Params p = Atmosphere::MakeParams(FO4SharedData::AtmosphereData);
+	// The weather's coverage, drawn toward the share of sky the game's own cloud layers cover.
+	Clouds::g_coverage = saturate(lerp(CloudWeather.x, 0.2 + 1.5 * CoverageTexture.Load(int3(0, 0, 0)), CloudLighting.z));
+	// This frame's texel of the block (the history fills the other three by reprojection).
+	const float2 uv = (a_id * 2.0 + CloudTemporal.xy + 0.5) / CloudViewport.zw;
+	const float3 dir = ViewRay(uv);
+	const float radius = CloudShell.z;
+	const float bottom = radius + CloudShell.x, top = radius + CloudShell.y;
+	// The camera sits on top of the planet; noise positions use its absolute world position.
+	const float3 origin = float3(0.0, 0.0, radius + max(CloudCamera.z, 0.0));
+
+	float start = 0.0, end = 0.0;
+	const float2 inner = Clouds::Sphere(origin, dir, bottom);
+	const float2 outer = Clouds::Sphere(origin, dir, top);
+	const float altitude = origin.z;
+	if (altitude < bottom) {
+		start = inner.y;
+		end = outer.y;
+	} else if (altitude < top) {
+		start = 0.0;
+		end = inner.x > 0.0 ? inner.x : outer.y;
+	} else {
+		start = outer.x;
+		end = inner.x > 0.0 ? inner.x : outer.y;
+	}
+	const float2 ground = Clouds::Sphere(origin, dir, radius);
+	if (ground.x > 0.0)
+		end = min(end, ground.x);
+	end = min(end, CloudShell.w);
+
+	float3 radiance = 0.0;
+	float transmittance = 1.0;
+	float depthSum = 0.0;
+	[branch] if (end > start && start >= 0.0 && CloudCamera.w > 0.0)
+	{
+		const float steps = CloudMarch.x;
+		const float dt = (end - start) / steps;
+		const float jitter = Hash(a_id + CloudNoise.w * 0.618);
+		const float3 sunDir = FO4SharedData::AtmosphereData[6].xyz;
+		const float3 moonDir = FO4SharedData::AtmosphereData[8].xyz;
+		const float sunIlluminance = FO4SharedData::AtmosphereData[7].x;
+		const float moonIlluminance = FO4SharedData::AtmosphereData[9].x;
+		const float cosSun = dot(dir, sunDir), cosMoon = dot(dir, moonDir);
+		const float3 ambient = AmbientTexture.Load(int3(0, 0, 0)).rgb * CloudLighting.x;
+		const float extinction = CloudWeather.z;
+		const float msStrength = CloudMarch.w;
+		const float thickness = CloudShell.y - CloudShell.x;
+		float t = start + dt * jitter;
+		[loop] for (float i = 0.0; i < steps; i += 1.0)
+		{
+			const float3 position = origin + dir * t;
+			const float r = length(position);
+			const float height = (r - bottom) / (top - bottom);
+			const float3 world = float3(CloudCamera.xy + dir.xy * t, r - radius);
+			const float mip = clamp(log2(1.0 + t * 0.3), 0.0, 4.0);
+			const float density = Clouds::Density(world, height, mip, false);
+			[branch] if (density > 0.0)
+			{
+				// Optical depth toward the sun: six samples at doubling distances.
+				float lightDepth = 0.0, previous = 0.0;
+				[loop] for (float j = 0.0; j < CloudMarch.y; j += 1.0)
+				{
+					const float distance = CloudMarch.z * exp2(j);
+					const float3 samplePosition = world + sunDir * distance;
+					const float sampleHeight = (samplePosition.z - CloudShell.x) / thickness;
+					lightDepth += Clouds::Density(samplePosition, saturate(sampleHeight), mip + 1.0, j > 2.0) * extinction * (distance - previous);
+					previous = distance;
+				}
+				const float3 sunTransmittance = Atmosphere::SunTransmittance(TransmittanceLut, LinearSampler, p, r, dot(position, sunDir) / r);
+				const float3 moonTransmittance = Atmosphere::SunTransmittance(TransmittanceLut, LinearSampler, p, r, dot(position, moonDir) / r);
+				// Single scattering through the cloud toward the light, plus the multiply scattered light: for an
+				// optically thick, conservative medium the diffuse transmission falls as 1 / (1 + 0.75 (1 - g) tau)
+				// (two-stream diffusion, g about 0.85 for droplets), scattered about isotropically. Octave sums
+				// (Wrenninge) lose most of this energy in thick clouds, which then render as storm grey.
+				const float diffuse = 1.0 / (1.0 + 0.11 * lightDepth);
+				const float multiple = msStrength * diffuse / (4.0 * Clouds::PI);
+				const float beer = exp(-lightDepth);
+				const float sunScatter = beer * Clouds::Phase(cosSun, 1.0) + multiple;
+				const float moonScatter = beer * Clouds::Phase(cosMoon, 1.0) + multiple;
+				// The base is lit by the ground and the top by the sky.
+				const float3 skyLight = ambient * lerp(CloudLighting.y, 1.0, saturate(height));
+				// FO4 radiance carries pi: a light of illuminance E scatters pi * E * phase.
+				const float3 light = (sunIlluminance * sunTransmittance * sunScatter + moonIlluminance * moonTransmittance * moonScatter) * Clouds::PI + skyLight;
+				const float sigma = density * extinction;
+				const float step = exp(-sigma * dt);
+				const float3 scattered = light * (1.0 - step);  // energy-conserving: (S - S * T_step) / sigma with S = sigma * light
+				radiance += transmittance * scattered;
+				depthSum += t * transmittance * (1.0 - step);
+				transmittance *= step;
+				if (transmittance < 0.01)
+					break;
+			}
+			t += dt;
+		}
+	}
+	const float opacity = 1.0 - transmittance;
+	const float depth = opacity > 1e-4 ? depthSum / opacity : end;
+	// Distant clouds sink into the sky behind them, which already carries the atmosphere and the weather's fog.
+	float fade = CloudCamera.w;
+	[branch] if (opacity > 1e-4)
+	{
+		fade *= AtmosphereTransmittance(p, origin, dir, depth) * WeatherFogTransmittance(dir);
+		fade *= saturate((CloudShell.w - depth) / (0.25 * CloudShell.w));
+	}
+	OutCloud[a_id] = float4(radiance * fade, 1.0 - opacity * fade);
+	OutDepth[a_id] = depth;
+}
+
+// The share of the upper sky the game's 2D cloud layers cover (one group, 64 directions).
+groupshared float g_coverage[64];
+
+[numthreads(64, 1, 1)] void CS_CloudCoverage(uint a_index : SV_GroupIndex) {
+	// Fibonacci directions over the sky above 10 degrees.
+	const float golden = 2.39996323;
+	const float z = lerp(0.17, 1.0, (a_index + 0.5) / 64.0);
+	const float ring = sqrt(1.0 - z * z);
+	const float3 dir = float3(cos(golden * a_index) * ring, sin(golden * a_index) * ring, z);
+	g_coverage[a_index] = CloudOcclusion.SampleLevel(LinearSampler, dir, 0);
+	GroupMemoryBarrierWithGroupSync();
+	[unroll] for (uint stride = 32; stride > 0; stride >>= 1)
+	{
+		if (a_index < stride)
+			g_coverage[a_index] += g_coverage[a_index + stride];
+		GroupMemoryBarrierWithGroupSync();
+	}
+	if (a_index == 0)
+		OutCoverage[uint2(0, 0)] = g_coverage[0] / 64.0;
+}
+
+	// The history at twice the trace's resolution: each frame refreshes one texel of every 2x2 block from the trace, the
+	// rest come from the previous history reprojected through the cloud depth, clamped to this frame's neighbourhood
+	// (the trace texels around) so moving or changing clouds do not smear.
+	[numthreads(8, 8, 1)] void CS_CloudReproject(uint2 a_id : SV_DispatchThreadID)
+{
+	if (any(a_id >= (uint2)CloudViewport.zw))
+		return;
+	const uint2 block = a_id / 2;
+	const bool traced = all(a_id == block * 2 + (uint2)CloudTemporal.xy);
+	const float2 uv = (a_id + 0.5) / CloudViewport.zw;
+	const float4 exact = TraceTexture.Load(int3(min(block, (uint2)CloudViewport.xy - 1), 0));
+	const float4 current = TraceTexture.SampleLevel(LinearSampler, uv, 0);
+	const float depth = TraceDepth.SampleLevel(LinearSampler, uv, 0);
+	float4 result = traced ? exact : current;
+	float resultDepth = depth;
+	[branch] if (CloudTemporal.z > 0.5)
+	{
+		const float unitsToKm = FO4SharedData::AtmosphereData[0].w;
+		const float3 dir = ViewRay(uv);
+		const float3 previousOffset = dir * (depth / unitsToKm) + FrameBuffer::CameraPosAdjust.xyz - FrameBuffer::CameraPreviousPosAdjust.xyz;
+		const float4 clip = mul(FrameBuffer::CameraPreviousViewProjUnjittered, float4(previousOffset, 1.0));
+		if (clip.w > 0.0) {
+			const float2 previousUV = clip.xy / clip.w * float2(0.5, -0.5) + 0.5;
+			if (all(previousUV >= 0.0) && all(previousUV <= 1.0)) {
+				float4 low = 1e9, high = -1e9;
+				[unroll] for (int y = -1; y <= 1; ++y)
+				{
+					[unroll] for (int x = -1; x <= 1; ++x)
+					{
+						const int2 tap = clamp(int2(block) + int2(x, y), 0, int2(CloudViewport.xy) - 1);
+						const float4 value = TraceTexture.Load(int3(tap, 0));
+						low = min(low, value);
+						high = max(high, value);
+					}
+				}
+				const float4 history = clamp(HistoryTexture.SampleLevel(LinearSampler, previousUV, 0), low, high);
+				result = lerp(history, traced ? exact : current, traced ? 0.5 : 0.1);
+				resultDepth = lerp(HistoryDepth.SampleLevel(LinearSampler, previousUV, 0), depth, traced ? 0.5 : 0.1);
+			}
+		}
+	}
+	OutCloud[a_id] = result;
+	OutDepth[a_id] = resultDepth;
+}

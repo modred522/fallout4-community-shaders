@@ -7,6 +7,7 @@
 #include "FrameScheduler.h"
 #include "ShaderDefines.h"
 #include "Utils/CSBuffer.h"
+#include "VolumetricClouds.h"
 
 #include <DirectXMath.h>
 #include <d3d11.h>
@@ -85,6 +86,8 @@ namespace cs::features
 			// The weather's fog as an exponential height fog (blended through transitions and day and night).
 			float fogSigma = 0.0f;          // per km
 			float fogVeil = 0.0f;           // optical depth of the near veil (FitFog)
+			float cloudCoverage = 0.0f;     // the weather's volumetric cloud coverage
+			float cloudType = 0.5f;         // 0 stratus .. 1 cumulus
 			float cameraZKm = 0.0f;         // the camera's world z, unclamped (the fog's height reference)
 			std::uint32_t weatherID = 0;    // for the log
 			float fogVeilStart = 0.0f;      // km
@@ -177,6 +180,11 @@ namespace cs::features
 		std::uint32_t _froxelFrame = 0;
 		std::array<float, 4> _fogScaleLog{};
 		std::uint32_t _lastFrame = ~0u;
+
+		// Volumetric clouds (P6, VolumetricClouds.h): traced at the deferred composite, composited after the sky.
+		void RenderClouds();
+		std::unique_ptr<atmosphere::VolumetricClouds> _volumetricClouds;
+		float _cloudWindX = 0.0f, _cloudWindY = 0.0f;
 
 		// Sky-matched fog cube: the host's sky reflection cube blurred into 32^2 faces with mips (SkyFogCS.hlsl).
 		static constexpr UINT kSkyFogSize = 32;

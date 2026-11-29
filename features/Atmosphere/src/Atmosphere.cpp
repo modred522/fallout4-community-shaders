@@ -585,9 +585,15 @@ namespace cs::features
 			L->warn("Sky & Atmosphere: no prepass hook; interiors keep the stock fog.");
 		// Cloud providers that draw their own clouds composite them over the sky here (none does yet).
 		cs::engine::RegisterPostForwardSky(*this, [this] {
-			if (CanRun() && _cloudProvider && _cloudProvider->RendersSky() && _produced.load(std::memory_order_acquire))
-				if (auto* context = cs::engine::GetImmediateContext())
-					_cloudProvider->RenderSky(context);
+			if (!CanRun() || !_produced.load(std::memory_order_acquire))
+				return;
+			auto* context = cs::engine::GetImmediateContext();
+			if (!context)
+				return;
+			if (_volumetricClouds && _volumetricClouds->Traced())
+				_volumetricClouds->Composite(context);
+			if (_cloudProvider && _cloudProvider->RendersSky())
+				_cloudProvider->RenderSky(context);
 		});
 		if (!cs::engine::RegisterPreDeferredComposite(*this, [this] { OnPreComposite(); }))
 			L->warn("Sky & Atmosphere: no deferred-composite hook; the stock fog stays.");
@@ -707,6 +713,8 @@ namespace cs::features
 				cs::render::annotation::SetName(_skyFog.get(), "Atmosphere/SkyFogCube");
 			}
 		}
+		if (auto clouds = std::make_unique<atmosphere::VolumetricClouds>(); clouds->Create(a_device))
+			_volumetricClouds = std::move(clouds);
 		if (auto provider = std::make_unique<LayerCloudProvider>(); provider->Create())
 			_cloudProvider = std::move(provider);
 		_froxelCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<FroxelCB>());
@@ -808,6 +816,26 @@ namespace cs::features
 			_inputs.ambientSkyLuminance = kPi * kAmbientSkyShare * _ambientUp.load(std::memory_order_relaxed);
 			_inputs.skySaturation = SkySaturation(*sky);
 			const auto authoredWeather = [](const RE::TESWeather* a_weather) { return (std::max)(CoveredWeather(a_weather), TintedWeather(a_weather)); };
+			// The volumetric clouds' coverage and type by the weather's class (DATA flags): fair cumulus in pleasant
+			// weathers, broken stratocumulus when cloudy, low stratus under rain and snow.
+			const auto cloudClass = [](const RE::TESWeather* a_weather) {
+				if (!a_weather)
+					return DirectX::XMFLOAT2{ 0.3f, 0.8f };
+				const auto flags = static_cast<std::uint8_t>(a_weather->weatherData[static_cast<int>(RE::TESWeather::WeatherData::kFlags)]);
+				if (flags & 0x4)
+					return DirectX::XMFLOAT2{ 0.85f, 0.25f };
+				if (flags & 0x8)
+					return DirectX::XMFLOAT2{ 0.8f, 0.2f };
+				if (flags & 0x2)
+					return DirectX::XMFLOAT2{ 0.5f, 0.55f };
+				return DirectX::XMFLOAT2{ 0.3f, 0.85f };
+			};
+			{
+				const auto currentClass = cloudClass(sky->currentWeather);
+				const auto lastClass = sky->lastWeather ? cloudClass(sky->lastWeather) : currentClass;
+				_inputs.cloudCoverage = std::lerp(lastClass.x, currentClass.x, pct);
+				_inputs.cloudType = std::lerp(lastClass.y, currentClass.y, pct);
+			}
 			const float covered = sky->lastWeather ? std::lerp(authoredWeather(sky->lastWeather), authoredWeather(sky->currentWeather), pct) : authoredWeather(sky->currentWeather);
 			_inputs.weatherSkyBlend = (std::max)(covered, 1.0f - SmoothStep(0.15f, 0.35f, _inputs.skySaturation));
 			// Interiors take their cell's fog color whatever the weather outside.
@@ -1052,6 +1080,7 @@ namespace cs::features
 
 	void Atmosphere::OnPreComposite()
 	{
+		RenderClouds();
 		if (!_produced.load(std::memory_order_acquire) || !_settings.fog || !_aerialCS || !_aerialUAV) {
 			// Without the volume this frame: the native godrays back at full scale, and no stale history on resume.
 			cs::engine::SetGodrayScale(1.0f);
@@ -1097,6 +1126,63 @@ namespace cs::features
 		D3D11_TEXTURE2D_DESC desc{};
 		texture->GetDesc(&desc);
 		RenderFroxels(context, desc.Width, desc.Height);
+	}
+
+	// The volumetric clouds' frame: the weather's coverage and type, the layer from the settings, the wind's drift.
+	void Atmosphere::RenderClouds()
+	{
+		if (!_volumetricClouds)
+			return;
+		auto* context = cs::engine::GetImmediateContext();
+		auto* texture = cs::engine::GetRenderTargetTexture(RE::BSGraphics::RenderTargetID::kMain);
+		const auto camera = cs::engine::GetCapturedWorldCameraRecord();
+		if (!_settings.volumetricClouds || !_produced.load(std::memory_order_acquire) || _inputs.interior || !_transmittance || !_ambient || !context || !texture || !camera) {
+			_volumetricClouds->Invalidate();
+			return;
+		}
+		const auto* timer = RE::BSTimer::GetSingleton();
+		const float delta = timer ? (std::max)(timer->realTimeDelta, 0.0f) : 0.0f;
+		if (const auto* sky = RE::Sky::GetSingleton(); sky && sky->currentWeather) {
+			const auto* data = sky->currentWeather->weatherData;
+			const float speed = 0.004f + 0.016f * (static_cast<std::uint8_t>(data[0]) / 255.0f);  // km/s
+			const float angle = static_cast<std::uint8_t>(data[static_cast<int>(RE::TESWeather::WeatherData::kWindDir)]) / 256.0f * 2.0f * kPi;
+			// The map shifts against the wind, so the clouds drift with it; wrapped to the map's tile.
+			_cloudWindX = std::fmod(_cloudWindX - std::sin(angle) * speed * delta, 32.0f);
+			_cloudWindY = std::fmod(_cloudWindY - std::cos(angle) * speed * delta, 32.0f);
+		}
+		D3D11_TEXTURE2D_DESC desc{};
+		texture->GetDesc(&desc);
+		const auto origin = cs::engine::CameraWorldOrigin(*camera);
+		atmosphere::CloudFrameInputs inputs;
+		inputs.coverage = std::clamp(_inputs.cloudCoverage * _settings.cloudCoverage, 0.0f, 1.0f);
+		inputs.type = _inputs.cloudType;
+		inputs.extinction = _settings.cloudDensity;
+		// Weathers that keep their authored sky keep their authored clouds (until P6 extends to them).
+		inputs.opacity = 1.0f - std::clamp(_params[15].w, 0.0f, 1.0f);
+		inputs.bottom = _settings.cloudBase;
+		inputs.top = _settings.cloudBase + _settings.cloudThickness;
+		inputs.planetRadius = kBottomRadius;
+		inputs.maxDistance = _settings.cloudDistance;
+		inputs.cameraX = origin.x * kUnitsToKm;
+		inputs.cameraY = origin.y * kUnitsToKm;
+		inputs.cameraZ = origin.z * kUnitsToKm;
+		inputs.windX = _cloudWindX;
+		inputs.windY = _cloudWindY;
+		inputs.shapePeriod = _settings.cloudShapeSize;
+		inputs.detailPeriod = _settings.cloudDetailSize;
+		inputs.detailErosion = _settings.cloudDetail;
+		inputs.steps = static_cast<float>(_settings.cloudSteps);
+		inputs.ambient = _settings.cloudAmbient;
+		inputs.layerPull = _settings.cloudLayerPull;
+		// Jendersie and d'Eon 2023 for 20 um droplets; the diffraction lobe's g (0.995) is held to 0.9: its spike lies
+		// inside the sun's disc, which a point light would turn into fireflies.
+		inputs.phase[0] = 0.9f;
+		inputs.phase[1] = 0.5938f;
+		inputs.phase[2] = 27.11f;
+		inputs.phase[3] = 0.4982f;
+		inputs.frame = _froxelFrame;
+		const atmosphere::CloudAtmosphereViews views{ .transmittance = _transmittance->srv.get(), .ambient = _ambient->srv.get(), .layerOcclusion = CloudShadows::GetSingleton()->GetOcclusionSRV() };
+		_volumetricClouds->Trace(context, inputs, views, desc.Width, desc.Height);
 	}
 
 	// The sky reflection cube renders at the water update (this frame's faces); its blurred copy is rebuilt every other
@@ -1441,6 +1527,21 @@ namespace cs::features
 			dmui::ui::TextDisabled("%s", std::format("Cloud provider: {}", _cloudProvider ? _cloudProvider->Name() : std::string_view{ "none" }).c_str());
 			field(&Settings::interiorFogDensity, { .format = "%.2f" });
 			dmui::ui::TextDisabled("%s", std::format("Froxels {}x{}x{} ({}-pixel tiles), {:.2f} ms", _froxelDims[0], _froxelDims[1], _froxelDims[2], _froxelTile, _froxelMs).c_str());
+		}
+		if (const ui::Section section{ "atmosphere-clouds", "Volumetric Clouds" }; section) {
+			field(&Settings::volumetricClouds);
+			field(&Settings::cloudCoverage, { .format = "%.2f" });
+			field(&Settings::cloudDensity, { .format = "%.0f" });
+			field(&Settings::cloudBase, { .format = "%.2f" });
+			field(&Settings::cloudThickness, { .format = "%.2f" });
+			field(&Settings::cloudShapeSize, { .format = "%.1f" });
+			field(&Settings::cloudDetailSize, { .format = "%.2f" });
+			field(&Settings::cloudDetail, { .format = "%.2f" });
+			field(&Settings::cloudSteps);
+			field(&Settings::cloudAmbient, { .format = "%.2f" });
+			field(&Settings::cloudLayerPull, { .format = "%.2f" });
+			field(&Settings::cloudDistance, { .format = "%.0f" });
+			dmui::ui::TextDisabled("%s", std::format("Weather coverage {:.2f}, type {:.2f}", _inputs.cloudCoverage, _inputs.cloudType).c_str());
 		}
 		if (const ui::Section section{ "atmosphere-night", "Night" }; section) {
 			field(&Settings::moonBrightness, { .format = "%.2f" });

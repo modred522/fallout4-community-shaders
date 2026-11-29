@@ -1,0 +1,300 @@
+#include "VolumetricClouds.h"
+
+#include "Log.h"
+#include "Render/Annotation.h"
+#include "Render/ComputePasses.h"
+#include "Render/Engine.h"
+#include "Render/RendererContext.h"
+#include "Render/SharedData.h"
+#include "Render/SubstrateSlots.h"
+#include "Utils/CSUtil.h"
+
+#include <algorithm>
+#include <format>
+
+namespace cs::features::atmosphere
+{
+	namespace
+	{
+		auto* L = cs::log::Get("cs.feature.atmosphere");
+
+		constexpr auto kNoisePath = L"Data\\Shaders\\FO4\\Atmosphere\\CloudNoiseCS.hlsl";
+		constexpr auto kTracePath = L"Data\\Shaders\\FO4\\Atmosphere\\CloudTraceCS.hlsl";
+		constexpr auto kCompositePath = L"Data\\Shaders\\FO4\\Atmosphere\\CloudCompositePS.hlsl";
+		// The atmosphere's slots in the trace, as the fog consumers bind them (Fog.hlsli).
+		constexpr UINT kTransmittanceSlot = 92;
+		constexpr UINT kAmbientSlot = 95;
+
+		winrt::com_ptr<ID3D11ComputeShader> CompileCompute(std::string_view a_name, const char* a_entry, const wchar_t* a_path, const cs::util::ShaderDefines& a_defines = {})
+		{
+			auto shader = cs::util::CompileShaderAs<ID3D11ComputeShader>(a_path, a_defines, a_entry);
+			if (shader)
+				cs::util::detail::SetShaderName(shader.get(), a_name);
+			else
+				L->error("Sky & Atmosphere: {} did not compile", a_name);
+			return shader;
+		}
+
+		UINT Groups(UINT a_size, UINT a_group)
+		{
+			return (a_size + a_group - 1) / a_group;
+		}
+
+		std::unique_ptr<buffer::Texture3D> CreateNoise(ID3D11Device* a_device, UINT a_size, std::string_view a_name)
+		{
+			UINT mips = 1;
+			for (UINT size = a_size; size > 1; size >>= 1)
+				++mips;
+			const D3D11_TEXTURE3D_DESC desc{
+				.Width = a_size,
+				.Height = a_size,
+				.Depth = a_size,
+				.MipLevels = mips,
+				.Format = DXGI_FORMAT_R8G8B8A8_UNORM,
+				.Usage = D3D11_USAGE_DEFAULT,
+				.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET,
+				.CPUAccessFlags = 0,
+				.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS
+			};
+			auto texture = std::make_unique<buffer::Texture3D>(a_device, desc, true);
+			texture->SetName(a_name);
+			return texture;
+		}
+	}
+
+	bool VolumetricClouds::Create(ID3D11Device* a_device)
+	{
+		_shapeCS = CompileCompute("Atmosphere/CloudShapeNoise.CS", "CS_CloudShapeNoise", kNoisePath);
+		_detailCS = CompileCompute("Atmosphere/CloudDetailNoise.CS", "CS_CloudDetailNoise", kNoisePath);
+		_weatherCS = CompileCompute("Atmosphere/CloudWeatherMap.CS", "CS_CloudWeatherMap", kNoisePath);
+		const cs::util::ShaderDefines substrate{ { "FO4CS_SUBSTRATE", "1" } };
+		_traceCS = CompileCompute("Atmosphere/CloudTrace.CS", "CS_CloudTrace", kTracePath, substrate);
+		_coverageCS = CompileCompute("Atmosphere/CloudCoverage.CS", "CS_CloudCoverage", kTracePath, substrate);
+		_reprojectCS = CompileCompute("Atmosphere/CloudReproject.CS", "CS_CloudReproject", kTracePath, substrate);
+		_compositePS = cs::util::CompilePixelShader("Atmosphere/CloudComposite.PS", kCompositePath);
+		if (!_shapeCS || !_detailCS || !_weatherCS || !_traceCS || !_coverageCS || !_reprojectCS || !_compositePS) {
+			L->warn("Sky & Atmosphere: the volumetric clouds did not compile; the sky keeps its 2D cloud layers.");
+			return false;
+		}
+		_traceCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<TraceCB>());
+		_traceCB->SetName("Atmosphere/CloudTrace.Buffer");
+		_noiseCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<NoiseCB>());
+		_noiseCB->SetName("Atmosphere/CloudNoise.Buffer");
+		_shape = CreateNoise(a_device, kShapeSize, "Atmosphere/CloudShapeNoise");
+		_detail = CreateNoise(a_device, kDetailSize, "Atmosphere/CloudDetailNoise");
+		_weather = cs::render::CreateComputeTexture(kWeatherSize, kWeatherSize, DXGI_FORMAT_R8G8B8A8_UNORM, "Atmosphere/CloudWeatherMap");
+		_coverage = cs::render::CreateComputeTexture(1, 1, DXGI_FORMAT_R16_FLOAT, "Atmosphere/CloudLayerCoverage");
+
+		const D3D11_SAMPLER_DESC wrap{
+			.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+			.AddressU = D3D11_TEXTURE_ADDRESS_WRAP,
+			.AddressV = D3D11_TEXTURE_ADDRESS_WRAP,
+			.AddressW = D3D11_TEXTURE_ADDRESS_WRAP,
+			.MaxAnisotropy = 1,
+			.ComparisonFunc = D3D11_COMPARISON_NEVER,
+			.MaxLOD = D3D11_FLOAT32_MAX
+		};
+		DX::ThrowIfFailed(a_device->CreateSamplerState(&wrap, _wrapSampler.put()));
+		cs::render::annotation::SetName(_wrapSampler.get(), "Atmosphere/CloudWrap.Sampler");
+
+		// destination * transmittance + premultiplied radiance; the destination's alpha stays.
+		D3D11_BLEND_DESC blend{};
+		auto& target = blend.RenderTarget[0];
+		target.BlendEnable = TRUE;
+		target.SrcBlend = D3D11_BLEND_ONE;
+		target.DestBlend = D3D11_BLEND_SRC_ALPHA;
+		target.BlendOp = D3D11_BLEND_OP_ADD;
+		target.SrcBlendAlpha = D3D11_BLEND_ZERO;
+		target.DestBlendAlpha = D3D11_BLEND_ONE;
+		target.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+		target.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+		DX::ThrowIfFailed(a_device->CreateBlendState(&blend, _blend.put()));
+		cs::render::annotation::SetName(_blend.get(), "Atmosphere/CloudComposite.Blend");
+		_pass.Create(a_device);
+		return true;
+	}
+
+	// One slab of the shape noise a frame (its Worley octaves are the heaviest part), then the detail noise, the weather
+	// map and the mips.
+	bool VolumetricClouds::Generate(ID3D11DeviceContext* a_context)
+	{
+		if (_generated)
+			return true;
+		cs::engine::ComputeOMScope scope(a_context, 0, 0, 2, 1);
+		cs::render::annotation::ScopedEvent event("Atmosphere::CloudNoise");
+		ID3D11Buffer* buffer = _noiseCB->CB();
+		ID3D11UnorderedAccessView* none[2]{};
+		if (_shapeSlab < kShapeSlabs) {
+			// The slab is the dispatch's z range: the shader reads its absolute texel from the group offset.
+			_noiseCB->Update(NoiseCB{ { static_cast<float>(kShapeSize), 1.0f, static_cast<float>(_shapeSlab * (kShapeSize / kShapeSlabs)), 0.0f } });
+			a_context->CSSetConstantBuffers(0, 1, &buffer);
+			ID3D11UnorderedAccessView* uav = _shape->uav.get();
+			a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+			a_context->CSSetShader(_shapeCS.get(), nullptr, 0);
+			a_context->Dispatch(Groups(kShapeSize, 4), Groups(kShapeSize, 4), Groups(kShapeSize / kShapeSlabs, 4));
+			a_context->CSSetUnorderedAccessViews(0, 1, none, nullptr);
+			++_shapeSlab;
+			return false;
+		}
+		_noiseCB->Update(NoiseCB{ { static_cast<float>(kDetailSize), 2.0f, 0.0f, 0.0f } });
+		a_context->CSSetConstantBuffers(0, 1, &buffer);
+		ID3D11UnorderedAccessView* uav = _detail->uav.get();
+		a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+		a_context->CSSetShader(_detailCS.get(), nullptr, 0);
+		a_context->Dispatch(Groups(kDetailSize, 4), Groups(kDetailSize, 4), Groups(kDetailSize, 4));
+		a_context->CSSetUnorderedAccessViews(0, 1, none, nullptr);
+
+		_noiseCB->Update(NoiseCB{ { static_cast<float>(kWeatherSize), 3.0f, 0.0f, 0.0f } });
+		a_context->CSSetConstantBuffers(0, 1, &buffer);
+		ID3D11UnorderedAccessView* weather[2]{ nullptr, _weather->uav.get() };
+		a_context->CSSetUnorderedAccessViews(0, 2, weather, nullptr);
+		a_context->CSSetShader(_weatherCS.get(), nullptr, 0);
+		a_context->Dispatch(Groups(kWeatherSize, 8), Groups(kWeatherSize, 8), 1);
+		a_context->CSSetUnorderedAccessViews(0, 2, none, nullptr);
+		buffer = nullptr;
+		a_context->CSSetConstantBuffers(0, 1, &buffer);
+		a_context->GenerateMips(_shape->srv.get());
+		a_context->GenerateMips(_detail->srv.get());
+		_generated = true;
+		L->info("Sky & Atmosphere: volumetric cloud noise built ({}^3 shape, {}^3 detail, {}^2 weather map)", kShapeSize, kDetailSize, kWeatherSize);
+		return true;
+	}
+
+	bool VolumetricClouds::EnsureTargets(UINT a_width, UINT a_height)
+	{
+		const UINT historyWidth = (std::max)(Groups(a_width, 2), 2u), historyHeight = (std::max)(Groups(a_height, 2), 2u);
+		const UINT width = Groups(historyWidth, 2), height = Groups(historyHeight, 2);
+		if (_cloud && historyWidth == _historyWidth && historyHeight == _historyHeight)
+			return true;
+		_cloud = cs::render::CreateComputeTexture(width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, "Atmosphere/CloudTrace");
+		_depth = cs::render::CreateComputeTexture(width, height, DXGI_FORMAT_R16_FLOAT, "Atmosphere/CloudDepth");
+		for (int i = 0; i < 2; ++i) {
+			_history[i] = cs::render::CreateComputeTexture(historyWidth, historyHeight, DXGI_FORMAT_R16G16B16A16_FLOAT, std::format("Atmosphere/CloudHistory{}", i));
+			_historyDepth[i] = cs::render::CreateComputeTexture(historyWidth, historyHeight, DXGI_FORMAT_R16_FLOAT, std::format("Atmosphere/CloudHistoryDepth{}", i));
+		}
+		_width = width;
+		_height = height;
+		_historyWidth = historyWidth;
+		_historyHeight = historyHeight;
+		_traced = false;
+		_historyValid = false;
+		L->info("Sky & Atmosphere: volumetric clouds traced at {}x{}, accumulated at {}x{} for {}x{}", width, height, historyWidth, historyHeight, a_width, a_height);
+		return _cloud && _depth && _history[0] && _history[1];
+	}
+
+	bool VolumetricClouds::Trace(ID3D11DeviceContext* a_context, const CloudFrameInputs& a_inputs, const CloudAtmosphereViews& a_views, UINT a_width, UINT a_height)
+	{
+		_traced = false;
+		if (!a_context || !_traceCS || !Generate(a_context) || !EnsureTargets(a_width, a_height) || !a_views.transmittance || !a_views.ambient)
+			return false;
+		const float layerPull = a_views.layerOcclusion ? a_inputs.layerPull : 0.0f;
+		// A teleport or a cell change breaks the reprojection.
+		const float moved = std::abs(a_inputs.cameraX - _lastCamera[0]) + std::abs(a_inputs.cameraY - _lastCamera[1]) + std::abs(a_inputs.cameraZ - _lastCamera[2]);
+		if (moved > 0.3f)
+			_historyValid = false;
+		_lastCamera[0] = a_inputs.cameraX;
+		_lastCamera[1] = a_inputs.cameraY;
+		_lastCamera[2] = a_inputs.cameraZ;
+		// Each 2x2 block of the history is refreshed in this order, one texel a frame.
+		constexpr float kOrder[4][2]{ { 0.0f, 0.0f }, { 1.0f, 1.0f }, { 1.0f, 0.0f }, { 0.0f, 1.0f } };
+		const auto& offset = kOrder[_temporalFrame++ % 4];
+		const TraceCB data{
+			.viewport = { static_cast<float>(_width), static_cast<float>(_height), static_cast<float>(_historyWidth), static_cast<float>(_historyHeight) },
+			.shell = { a_inputs.bottom, a_inputs.top, a_inputs.planetRadius, a_inputs.maxDistance },
+			.weather = { a_inputs.coverage, a_inputs.type, a_inputs.extinction, 32.0f },
+			.wind = { a_inputs.windX, a_inputs.windY, a_inputs.windX * 1.7f, a_inputs.windY * 1.7f },
+			.noise = { a_inputs.shapePeriod, a_inputs.detailPeriod, a_inputs.detailErosion, static_cast<float>(a_inputs.frame % 1024) },
+			.march = { a_inputs.steps, a_inputs.lightSamples, a_inputs.lightStep, a_inputs.multipleScattering },
+			.camera = { a_inputs.cameraX, a_inputs.cameraY, a_inputs.cameraZ, a_inputs.opacity },
+			.phase = { a_inputs.phase[0], a_inputs.phase[1], a_inputs.phase[2], a_inputs.phase[3] },
+			.lighting = { a_inputs.ambient, a_inputs.baseLight, layerPull, 0.0f },
+			.temporal = { offset[0], offset[1], _historyValid ? 1.0f : 0.0f, 0.0f }
+		};
+		_traceCB->Update(data);
+		cs::engine::ComputeOMScope scope(a_context, 8, 1, 3, 1);
+		cs::render::ScopedComputeSharedDataBinding substrate(a_context);
+		ID3D11Buffer* buffer = _traceCB->CB();
+		a_context->CSSetConstantBuffers(0, 1, &buffer);
+		ID3D11SamplerState* clamp = cs::render::GetLinearClampSampler();
+		ID3D11SamplerState* wrap = _wrapSampler.get();
+		a_context->CSSetSamplers(0, 1, &wrap);
+		a_context->CSSetSamplers(cs::render::kLinearClampSamplerSlot.first, 1, &clamp);
+		// The share of sky the game's 2D layers cover.
+		if (a_views.layerOcclusion) {
+			cs::render::annotation::ScopedEvent event("Atmosphere::CloudCoverage");
+			ID3D11ShaderResourceView* srvs[5]{ nullptr, nullptr, nullptr, nullptr, a_views.layerOcclusion };
+			a_context->CSSetShaderResources(0, 5, srvs);
+			ID3D11UnorderedAccessView* uavs[3]{ nullptr, nullptr, _coverage->uav.get() };
+			a_context->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
+			a_context->CSSetShader(_coverageCS.get(), nullptr, 0);
+			a_context->Dispatch(1, 1, 1);
+			ID3D11UnorderedAccessView* noUAVs[3]{};
+			a_context->CSSetUnorderedAccessViews(0, 3, noUAVs, nullptr);
+		}
+		{
+			cs::render::annotation::ScopedEvent event("Atmosphere::CloudTrace");
+			ID3D11ShaderResourceView* srvs[4]{ _shape->srv.get(), _detail->srv.get(), _weather->srv.get(), _coverage->srv.get() };
+			a_context->CSSetShaderResources(0, 4, srvs);
+			ID3D11ShaderResourceView* transmittance = a_views.transmittance;
+			ID3D11ShaderResourceView* ambient = a_views.ambient;
+			a_context->CSSetShaderResources(kTransmittanceSlot, 1, &transmittance);
+			a_context->CSSetShaderResources(kAmbientSlot, 1, &ambient);
+			ID3D11UnorderedAccessView* uavs[2]{ _cloud->uav.get(), _depth->uav.get() };
+			a_context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+			a_context->CSSetShader(_traceCS.get(), nullptr, 0);
+			a_context->Dispatch(Groups(_width, 8), Groups(_height, 8), 1);
+			ID3D11UnorderedAccessView* noUAVs[2]{};
+			a_context->CSSetUnorderedAccessViews(0, 2, noUAVs, nullptr);
+			ID3D11ShaderResourceView* noSRVs[5]{};
+			a_context->CSSetShaderResources(0, 5, noSRVs);
+			a_context->CSSetShaderResources(kTransmittanceSlot, 1, noSRVs);
+			a_context->CSSetShaderResources(kAmbientSlot, 1, noSRVs);
+		}
+		{
+			cs::render::annotation::ScopedEvent event("Atmosphere::CloudReproject");
+			const UINT previous = _historyIndex, current = _historyIndex ^ 1u;
+			ID3D11ShaderResourceView* srvs[4]{ _cloud->srv.get(), _depth->srv.get(), _history[previous]->srv.get(), _historyDepth[previous]->srv.get() };
+			a_context->CSSetShaderResources(5, 4, srvs);
+			ID3D11UnorderedAccessView* uavs[2]{ _history[current]->uav.get(), _historyDepth[current]->uav.get() };
+			a_context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+			a_context->CSSetShader(_reprojectCS.get(), nullptr, 0);
+			a_context->Dispatch(Groups(_historyWidth, 8), Groups(_historyHeight, 8), 1);
+			ID3D11UnorderedAccessView* noUAVs[2]{};
+			a_context->CSSetUnorderedAccessViews(0, 2, noUAVs, nullptr);
+			ID3D11ShaderResourceView* noSRVs[4]{};
+			a_context->CSSetShaderResources(5, 4, noSRVs);
+			_historyIndex = current;
+			_historyValid = true;
+		}
+		ID3D11SamplerState* noSampler = nullptr;
+		a_context->CSSetSamplers(cs::render::kLinearClampSamplerSlot.first, 1, &noSampler);
+		buffer = nullptr;
+		a_context->CSSetConstantBuffers(0, 1, &buffer);
+		_traced = true;
+		return true;
+	}
+
+	void VolumetricClouds::Composite(ID3D11DeviceContext* a_context)
+	{
+		if (!_traced || !a_context || !_compositePS || !_pass.Ready())
+			return;
+		auto* target = cs::engine::GetRenderTargetRTV(RE::BSGraphics::RenderTargetID::kMain);
+		auto* texture = cs::engine::GetRenderTargetTexture(RE::BSGraphics::RenderTargetID::kMain);
+		ID3D11ShaderResourceView* depth = cs::engine::GetDepthStencilDepthSRV(RE::BSGraphics::DepthStencilTargetID::kMain);
+		if (!target || !texture || !depth)
+			return;
+		D3D11_TEXTURE2D_DESC desc{};
+		texture->GetDesc(&desc);
+		cs::render::annotation::ScopedEvent event("Atmosphere::CloudComposite");
+		const cs::render::FullscreenPass::Scope pass(_pass, a_context, target, desc.Width, desc.Height);
+		if (!pass.IsActive())
+			return;
+		constexpr float kBlendFactor[4]{ 0.0f, 0.0f, 0.0f, 0.0f };
+		a_context->OMSetBlendState(_blend.get(), kBlendFactor, 0xFFFFFFFFu);
+		ID3D11ShaderResourceView* srvs[2]{ _history[_historyIndex]->srv.get(), depth };
+		a_context->PSSetShaderResources(0, 2, srvs);
+		ID3D11SamplerState* sampler = cs::render::GetLinearClampSampler();
+		a_context->PSSetSamplers(0, 1, &sampler);
+		pass.Draw(_compositePS.get());
+	}
+}
