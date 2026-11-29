@@ -306,6 +306,7 @@ namespace
 			ABI(FO4SharedDataCB, SkinParams0), ABI(FO4SharedDataCB, SkinParams1),
 			ABI(FO4SharedDataCB, SkinParams2), ABI(FO4SharedDataCB, SkinParams3),
 			ABI(FO4SharedDataCB, SkinParams4), ABI(FO4SharedDataCB, SkinParams5), ABI(FO4SharedDataCB, SkinParams6), ABI(FO4SharedDataCB, SkinParams7), ABI(FO4SharedDataCB, SkinParams8), ABI(FO4SharedDataCB, SkinParams9), ABI(FO4SharedDataCB, SkinParams10),
+			ABI(FO4SharedDataCB, AtmosphereData),
 			ABI(FO4SharedDataCB, EnabledDynamicCubemaps), ABI(FO4SharedDataCB, EnabledWaterEffects),
 			ABI(FO4SharedDataCB, EnabledTerrainVariation), ABI(FO4SharedDataCB, EnabledSkylighting),
 			ABI(FO4SharedDataCB, EnabledScreenSpaceGI), ABI(FO4SharedDataCB, EnabledUnifiedWater),

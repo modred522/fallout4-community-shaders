@@ -1,0 +1,64 @@
+#pragma once
+
+#include "Settings/SettingsSchema.h"
+
+#include <cstdint>
+
+namespace cs::features::atmosphere
+{
+	struct Settings
+	{
+		// Sky.
+		float skyBrightness = 1.0f;
+		// 0 draws the physical sky, 1 the weather's authored sky colors.
+		float authoredBlend = 0.0f;
+		// Cloudy weathers take this share of their authored sky, rainy and snowy ones all of it, until volumetric
+		// clouds can light an overcast sky; a clear-sky model alone shows dark gaps between overcast cloud layers.
+		float weatherSkyBlend = 1.0f;
+		// Most degrees the sky's sun is raised near the horizon so its twilight follows the climate's sunrise and
+		// sunset windows, which FO4 lights as day while the disc is still 9 degrees under the horizon; 0 is physical.
+		float twilightLift = 12.0f;
+		// How far the physical sky's overall brightness follows the game's authored ambient light (log ratio share).
+		// The game keeps its authored sunlight and ambient (NAC); a sky far darker than that ambient makes auto exposure
+		// lift the scene and dims the sky-cube ambient. Hue and gradients stay physical. 0 is physical.
+		float authoredBrightness = 0.8f;
+		// Share of the cloud color taken from the atmosphere's light; the authored brightness stays.
+		float cloudRelight = 0.5f;
+		float sunGlare = 1.0f;
+		float starBrightness = 1.0f;
+		// Atmosphere.
+		float haze = 1.0f;
+		bool weatherHaze = true;
+		float ozone = 1.0f;
+		float groundAlbedo = 0.3f;
+		float multipleScattering = 1.0f;
+		// Night.
+		float moonBrightness = 1.0f;
+		float nightAirglow = 0.002f;
+		// Sun illuminance (FO4 light units) until the sun light has been measured once.
+		float sunIlluminance = 3.0f;
+		// Quality.
+		std::uint32_t skyViewSteps = 48;
+	};
+
+	inline constexpr settings::Schema kSchema{
+		std::tuple{
+			settings::Field{ "SkyBrightness", "Sky brightness", &Settings::skyBrightness, {}, settings::Range{ 0.1f, 4.0f } }.Help("Scale of the physical sky's radiance."),
+			settings::Field{ "AuthoredBlend", "Weather sky colors", &Settings::authoredBlend, {}, settings::Range{ 0.0f, 1.0f } }.Help("0 draws the physical sky; 1 keeps the weather's authored sky colors (NAC, vanilla)."),
+			settings::Field{ "WeatherSkyBlend", "Overcast weathers keep their sky", &Settings::weatherSkyBlend, {}, settings::Range{ 0.0f, 1.0f } }.Help("Cloudy, rainy and snowy weathers, and any whose authored sky is grey, keep their authored sky; the clear-sky model cannot light cloud cover or precipitation yet."),
+			settings::Field{ "TwilightLift", "Twilight lift", &Settings::twilightLift, {}, settings::Range{ 0.0f, 12.0f } }.Help("Most degrees the sky's sun is raised near the horizon: the climate's sunrise and sunset windows map onto civil twilight (-6 to +6 degrees) as the game lights them; 0 is physical."),
+			settings::Field{ "AuthoredBrightness", "Follow authored brightness", &Settings::authoredBrightness, {}, settings::Range{ 0.0f, 1.0f } }.Help("How far the sky's overall brightness follows the game's authored ambient light (NAC, vanilla), so sky and scene stay consistent; colors and gradients stay physical. 0 is physical."),
+			settings::Field{ "CloudRelight", "Cloud relighting", &Settings::cloudRelight, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the cloud color comes from the atmosphere's sun, moon and sky light; the authored brightness stays."),
+			settings::Field{ "SunGlare", "Sun glare", &Settings::sunGlare, {}, settings::Range{ 0.0f, 2.0f } }.Help("Scale of the weather's sun glare billboard; the physical sky already holds the aureole."),
+			settings::Field{ "StarBrightness", "Star brightness", &Settings::starBrightness, {}, settings::Range{ 0.0f, 4.0f } }.Help("Scale of the stars after atmospheric extinction."),
+			settings::Field{ "Haze", "Haze", &Settings::haze, {}, settings::Range{ 0.1f, 10.0f } }.Help("Aerosol density multiplier: whiter, brighter skies and redder sunsets."),
+			settings::Field{ "WeatherHaze", "Haze from weather", &Settings::weatherHaze }.Help("Scales the aerosol density by the weather's fog distance."),
+			settings::Field{ "Ozone", "Ozone", &Settings::ozone, {}, settings::Range{ 0.0f, 3.0f } }.Help("Ozone absorption scale; it keeps the twilight sky blue."),
+			settings::Field{ "GroundAlbedo", "Ground albedo", &Settings::groundAlbedo, {}, settings::Range{ 0.0f, 1.0f } }.Help("Ground reflectance in the multiple scattering."),
+			settings::Field{ "MultipleScattering", "Multiple scattering", &Settings::multipleScattering, {}, settings::Range{ 0.0f, 2.0f } }.Help("Scale of the higher scattering orders."),
+			settings::Field{ "MoonBrightness", "Moon sky brightness", &Settings::moonBrightness, {}, settings::Range{ 0.0f, 10.0f } }.Help("Scale of the moonlit sky against the game's moonlight."),
+			settings::Field{ "NightAirglow", "Night airglow", &Settings::nightAirglow, {}, settings::Range{ 0.0f, 0.05f } }.Help("Faint sky radiance that keeps moonless nights from going black."),
+			settings::Field{ "SunIlluminance", "Fallback sun illuminance", &Settings::sunIlluminance, {}, settings::Range{ 0.1f, 20.0f } }.Help("Sun illuminance used until the game's sunlight has been measured."),
+			settings::Field{ "SkyViewSteps", "Sky-view steps", &Settings::skyViewSteps, {}, settings::Range{ 8u, 64u } }.Help("Ray-march steps of the per-frame sky-view LUT.") }
+	};
+}

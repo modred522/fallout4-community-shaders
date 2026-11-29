@@ -1,0 +1,695 @@
+#include "Atmosphere.h"
+
+#include "Log.h"
+#include "LogThrottle.h"
+#include "Menu/Section.h"
+#include "Menu/SettingsEdit.h"
+#include "Render/Annotation.h"
+#include "Render/ComputePasses.h"
+#include "Render/Engine.h"
+#include "Render/FeatureShaderBindings.h"
+#include "Render/FrameBuffer.h"
+#include "Render/FrameProfiler.h"
+#include "Render/RenderHooks.h"
+#include "Render/RendererContext.h"
+#include "Render/ShaderInjection.h"
+#include "Render/SharedData.h"
+#include "Render/SharedDataLayout.h"
+#include "Render/SubstrateSlots.h"
+#include "Telemetry/Telemetry.h"
+#include "Utils/CSUtil.h"
+#include "World/Moon.h"
+#include "World/Sky.h"
+
+#include <DearModdingUI/Client.h>
+#include <d3d11.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <format>
+#include <functional>
+#include <stdexcept>
+#include <string>
+
+namespace cs::features
+{
+	namespace
+	{
+		auto* L = cs::log::Get("cs.feature.atmosphere");
+		namespace at = atmosphere;
+
+		constexpr auto kLutPath = L"Data\\Shaders\\FO4\\Atmosphere\\LutCS.hlsl";
+		// Model.hlsli: the consumers draw the feature only when this marker is set.
+		constexpr float kProducedMarker = 1234.5f;
+		constexpr float kPi = 3.14159265f;
+		// FO4 world units: 1 unit is 1.428 cm, so 70000 units make a kilometre.
+		constexpr float kUnitsToKm = 1.0f / 70000.0f;
+		// Earth (Hillaire 2020 defaults), km.
+		constexpr float kBottomRadius = 6360.0f;
+		constexpr float kTopRadius = 6460.0f;
+		constexpr float kRayleighScaleHeight = 8.0f;
+		constexpr float kMieScaleHeight = 1.2f;
+		constexpr float kMieScattering = 3.996e-3f;
+		constexpr float kMieAbsorption = 4.4e-4f;
+		constexpr float kMieG = 0.8f;
+		constexpr float kOzoneCenter = 25.0f;
+		constexpr float kOzoneHalfWidth = 15.0f;
+		constexpr float kRayleigh[3]{ 5.802e-3f, 13.558e-3f, 33.1e-3f };
+		constexpr float kOzone[3]{ 0.650e-3f, 1.881e-3f, 0.085e-3f };
+		// Sun angular radius 0.2678 degrees.
+		constexpr float kSunCosRadius = 0.99998907f;
+		// Distance (world units) at which the weather's fog reaches half its density for a haze multiplier of 1. NAC keeps
+		// the fog far distance at 600000 for every weather and sets density through the fog power (clear 0.32, overcast
+		// 0.28, rain 0.19, fog 0.08), so the half distance is the visibility measure; NAC clear gives about 70000.
+		constexpr float kReferenceFogHalf = 70000.0f;
+		// Sky radiance the game's ambient implies: an up-facing surface's ambient color equals the sky's cosine-weighted
+		// irradiance over pi, and FO4 radiance carries pi (no 1/pi in its lights), so the sky's mean radiance is about pi
+		// times that color, of which the sky (not the bounce) supplies about this share; 0.65 matches the stock sky at a
+		// clear NAC noon with exposure locked (2026-11-29).
+		constexpr float kAmbientSkyShare = 0.65f;
+
+		winrt::com_ptr<ID3D11ComputeShader> Compile(std::string_view a_name, const char* a_entry)
+		{
+			auto shader = cs::util::CompileShaderAs<ID3D11ComputeShader>(kLutPath, {}, a_entry);
+			if (shader)
+				cs::util::detail::SetShaderName(shader.get(), a_name);
+			else
+				L->error("Sky & Atmosphere: {} did not compile", a_name);
+			return shader;
+		}
+
+		UINT Groups(UINT a_size, UINT a_group)
+		{
+			return (a_size + a_group - 1) / a_group;
+		}
+
+		float Luminance(float a_r, float a_g, float a_b)
+		{
+			return 0.2126f * a_r + 0.7152f * a_g + 0.0722f * a_b;
+		}
+
+		float Dot(const DirectX::XMFLOAT3& a_a, const DirectX::XMFLOAT3& a_b)
+		{
+			return a_a.x * a_b.x + a_a.y * a_b.y + a_a.z * a_b.z;
+		}
+
+		// CPU twin of the transmittance LUT (luminance only), for calibrating the sun and moon illuminance.
+		float TransmittanceLuminance(float a_altitudeKm, float a_mu, float a_haze, float a_ozone)
+		{
+			const float r = kBottomRadius + (std::max)(a_altitudeKm, 0.001f);
+			const float horizonMu = -std::sqrt((std::max)(1.0f - (kBottomRadius * kBottomRadius) / (r * r), 0.0f));
+			if (a_mu < horizonMu)
+				return 0.0f;
+			const float sinTheta = std::sqrt((std::max)(1.0f - a_mu * a_mu, 0.0f));
+			const float b = r * a_mu;
+			const float c = r * r - kTopRadius * kTopRadius;
+			const float length = -b + std::sqrt((std::max)(b * b - c, 0.0f));
+			constexpr int kSteps = 48;
+			const float dt = length / kSteps;
+			float depth[3]{};
+			for (int i = 0; i < kSteps; ++i) {
+				const float t = (i + 0.5f) * dt;
+				const float x = sinTheta * t;
+				const float z = r + a_mu * t;
+				const float h = (std::max)(std::sqrt(x * x + z * z) - kBottomRadius, 0.0f);
+				const float rayleigh = std::exp(-h / kRayleighScaleHeight);
+				const float mie = std::exp(-h / kMieScaleHeight) * a_haze;
+				const float ozone = std::clamp(1.0f - std::abs(h - kOzoneCenter) / kOzoneHalfWidth, 0.0f, 1.0f) * a_ozone;
+				for (int k = 0; k < 3; ++k)
+					depth[k] += (kRayleigh[k] * rayleigh + (kMieScattering + kMieAbsorption) * mie + kOzone[k] * ozone) * dt;
+			}
+			return Luminance(std::exp(-depth[0]), std::exp(-depth[1]), std::exp(-depth[2]));
+		}
+
+		struct Rgb
+		{
+			float r, g, b;
+		};
+
+		// RGB transmittance to the top of the atmosphere with the LUT's soft planet shadow.
+		Rgb SunTransmittance(float a_radius, float a_mu, float a_haze, float a_ozone)
+		{
+			const float horizonMu = -std::sqrt((std::max)(1.0f - (kBottomRadius * kBottomRadius) / (a_radius * a_radius), 0.0f));
+			const float t = std::clamp((a_mu - (horizonMu - 0.02f)) / 0.04f, 0.0f, 1.0f);
+			const float visibility = t * t * (3.0f - 2.0f * t);
+			if (visibility <= 0.0f)
+				return {};
+			const float mu = (std::max)(a_mu, horizonMu);
+			const float sinTheta = std::sqrt((std::max)(1.0f - mu * mu, 0.0f));
+			const float b = a_radius * mu;
+			const float length = -b + std::sqrt((std::max)(b * b - (a_radius * a_radius - kTopRadius * kTopRadius), 0.0f));
+			constexpr int kSteps = 24;
+			const float dt = length / kSteps;
+			float depth[3]{};
+			for (int i = 0; i < kSteps; ++i) {
+				const float s = (i + 0.5f) * dt;
+				const float x = sinTheta * s;
+				const float z = a_radius + mu * s;
+				const float h = (std::max)(std::sqrt(x * x + z * z) - kBottomRadius, 0.0f);
+				const float rayleigh = std::exp(-h / kRayleighScaleHeight);
+				const float mie = std::exp(-h / kMieScaleHeight) * a_haze;
+				const float ozone = std::clamp(1.0f - std::abs(h - kOzoneCenter) / kOzoneHalfWidth, 0.0f, 1.0f) * a_ozone;
+				for (int k = 0; k < 3; ++k)
+					depth[k] += (kRayleigh[k] * rayleigh + (kMieScattering + kMieAbsorption) * mie + kOzone[k] * ozone) * dt;
+			}
+			return { std::exp(-depth[0]) * visibility, std::exp(-depth[1]) * visibility, std::exp(-depth[2]) * visibility };
+		}
+
+		// Single-scattered sky luminance per unit illuminance along a direction (the CPU twin of the sky-view pass,
+		// coarser), for matching the sky's overall brightness.
+		float SingleScattering(float a_altitudeKm, const DirectX::XMFLOAT3& a_view, const DirectX::XMFLOAT3& a_light, float a_haze, float a_ozone)
+		{
+			const float r0 = kBottomRadius + (std::max)(a_altitudeKm, 0.001f);
+			const float b = r0 * a_view.z;
+			const float length = -b + std::sqrt((std::max)(b * b - (r0 * r0 - kTopRadius * kTopRadius), 0.0f));
+			const float cosTheta = Dot(a_view, a_light);
+			const float rayleighPhase = 3.0f / (16.0f * kPi) * (1.0f + cosTheta * cosTheta);
+			const float g2 = kMieG * kMieG;
+			const float miePhase = 3.0f / (8.0f * kPi) * (1.0f - g2) / (2.0f + g2) * (1.0f + cosTheta * cosTheta) /
+			                       std::pow((std::max)(1.0f + g2 - 2.0f * kMieG * cosTheta, 1e-4f), 1.5f);
+			constexpr int kSteps = 16;
+			float throughput[3]{ 1.0f, 1.0f, 1.0f };
+			float result[3]{};
+			float t = 0.0f;
+			for (int i = 0; i < kSteps; ++i) {
+				const float next = length * std::pow((i + 1.0f) / kSteps, 1.5f);
+				const float dt = next - t;
+				const float s = t + 0.5f * dt;
+				t = next;
+				const DirectX::XMFLOAT3 position{ a_view.x * s, a_view.y * s, r0 + a_view.z * s };
+				const float radius = std::sqrt(Dot(position, position));
+				const float h = (std::max)(radius - kBottomRadius, 0.0f);
+				const float rayleigh = std::exp(-h / kRayleighScaleHeight);
+				const float mie = std::exp(-h / kMieScaleHeight) * a_haze;
+				const float ozone = std::clamp(1.0f - std::abs(h - kOzoneCenter) / kOzoneHalfWidth, 0.0f, 1.0f) * a_ozone;
+				const float lightMu = (position.x * a_light.x + position.y * a_light.y + position.z * a_light.z) / radius;
+				const Rgb sun = SunTransmittance(radius, lightMu, a_haze, a_ozone);
+				const float sunRgb[3]{ sun.r, sun.g, sun.b };
+				for (int k = 0; k < 3; ++k) {
+					const float scattering = kRayleigh[k] * rayleigh + kMieScattering * mie;
+					const float extinction = scattering + kMieAbsorption * mie + kOzone[k] * ozone;
+					const float step = std::exp(-extinction * dt);
+					const float scattered = (kRayleigh[k] * rayleigh * rayleighPhase + kMieScattering * mie * miePhase) * sunRgb[k];
+					result[k] += throughput[k] * scattered * (1.0f - step) / (std::max)(extinction, 1e-6f);
+					throughput[k] *= step;
+				}
+			}
+			return Luminance(result[0], result[1], result[2]);
+		}
+
+		// Mean of the zenith and four directions 15 degrees up around the light.
+		float MeanSkyLuminance(float a_altitudeKm, const DirectX::XMFLOAT3& a_light, float a_haze, float a_ozone)
+		{
+			const float horizontal = std::sqrt(a_light.x * a_light.x + a_light.y * a_light.y);
+			const float ax = horizontal > 1e-5f ? a_light.x / horizontal : 1.0f;
+			const float ay = horizontal > 1e-5f ? a_light.y / horizontal : 0.0f;
+			const float c = std::cos(15.0f * kPi / 180.0f);
+			const float s = std::sin(15.0f * kPi / 180.0f);
+			const DirectX::XMFLOAT3 views[5]{ { 0.0f, 0.0f, 1.0f }, { ax * c, ay * c, s }, { -ay * c, ax * c, s }, { -ax * c, -ay * c, s }, { ay * c, -ax * c, s } };
+			float sum = 0.0f;
+			for (const auto& view : views)
+				sum += SingleScattering(a_altitudeKm, view, a_light, a_haze, a_ozone);
+			return sum / 5.0f;
+		}
+
+		// Distance at which the weather's fog (FNAM: near, far, power for day and night) reaches half: fog grows as
+		// ((d - near) / (far - near))^power. Day or night by the sun's height.
+		float FogHalfDistance(const RE::TESWeather* a_weather, float a_day)
+		{
+			if (!a_weather)
+				return 0.0f;
+			const auto half = [](float a_near, float a_far, float a_power) {
+				return a_near + (std::max)(a_far - a_near, 0.0f) * std::pow(0.5f, 1.0f / (std::max)(a_power, 0.01f));
+			};
+			const float day = half(a_weather->fogData[0], a_weather->fogData[1], a_weather->fogData[4]);
+			const float night = half(a_weather->fogData[2], a_weather->fogData[3], a_weather->fogData[5]);
+			return std::lerp(night, day, a_day);
+		}
+
+		// Saturation of the current authored upper sky color. Weather flags cannot tell overcast apart (NAC flags its
+		// clear weathers cloudy); a grey authored sky is the artist's overcast, rain or fog.
+		float SkySaturation(const RE::Sky& a_sky)
+		{
+			const auto& c = a_sky.skyColor[RE::TESWeather::kSkyUpper];
+			const float high = (std::max)({ c.r, c.g, c.b });
+			const float low = (std::min)({ c.r, c.g, c.b });
+			return high > 1e-4f ? (high - low) / high : 0.0f;
+		}
+
+		// 1 for cloudy, rainy and snowy weathers (DATA flags 0x2, 0x4, 0x8): the clear-sky model cannot light a sky under
+		// cloud cover or precipitation until volumetric clouds and fog exist, so those keep their authored sky. NAC
+		// flags its clear weathers pleasant (0x1); its rain sky is teal, which the saturation test alone passes.
+		float CoveredWeather(const RE::TESWeather* a_weather)
+		{
+			if (!a_weather)
+				return 0.0f;
+			const auto flags = static_cast<std::uint8_t>(a_weather->weatherData[static_cast<int>(RE::TESWeather::WeatherData::kFlags)]);
+			return (flags & (0x2 | 0x4 | 0x8)) ? 1.0f : 0.0f;
+		}
+
+		float SmoothStep(float a_from, float a_to, float a_x)
+		{
+			const float t = std::clamp((a_x - a_from) / (a_to - a_from), 0.0f, 1.0f);
+			return t * t * (3.0f - 2.0f * t);
+		}
+
+		// Raises a direction's elevation by up to a_lift radians around the horizon (full from -10 to +2 degrees,
+		// none below -20 or above +15).
+		DirectX::XMFLOAT3 LiftNearHorizon(const DirectX::XMFLOAT3& a_dir, float a_lift)
+		{
+			const float elevation = std::asin(std::clamp(a_dir.z, -1.0f, 1.0f));
+			constexpr float kDegree = 3.14159265f / 180.0f;
+			const float weight = SmoothStep(-20.0f * kDegree, -10.0f * kDegree, elevation) * (1.0f - SmoothStep(2.0f * kDegree, 15.0f * kDegree, elevation));
+			const float lifted = elevation + a_lift * weight;
+			const float horizontal = std::sqrt(a_dir.x * a_dir.x + a_dir.y * a_dir.y);
+			const float scale = horizontal > 1e-5f ? std::cos(lifted) / horizontal : 0.0f;
+			return { a_dir.x * scale, a_dir.y * scale, std::sin(lifted) };
+		}
+
+		void Normalize(DirectX::XMFLOAT3& a_v)
+		{
+			const float length = std::sqrt(Dot(a_v, a_v));
+			if (length > 1e-6f) {
+				a_v.x /= length;
+				a_v.y /= length;
+				a_v.z /= length;
+			}
+		}
+	}
+
+	Atmosphere* Atmosphere::GetSingleton()
+	{
+		static Atmosphere instance;
+		return &instance;
+	}
+
+	bool Atmosphere::Configure(const toml::table& a_config, std::string& a_error)
+	{
+		return _live.Configure(a_config, a_error);
+	}
+
+	void Atmosphere::Load()
+	{
+		if (!cs::engine::RegisterFeatureShaderBindings(*this, [this](cs::engine::ShaderReplacementRegistration& a_registration) {
+				if (a_registration.targetId == cs::engine::ShaderInjectionTarget::kBsSky) {
+					a_registration.bind = [this](ID3D11DeviceContext* a_context) { BindSky(a_context); };
+					// The sky keeps its ATMOSPHERE branch while the feature is off; the marker then holds it on the stock colors.
+					a_registration.bindWhileDisabled = true;
+				}
+			})) {
+			FailLoad(std::string(GetRegistrationFailureMessage()));
+			return;
+		}
+		// Before the sky reflection cube (default priority) draws the sky at the same hook.
+		if (!cs::engine::RegisterPreWaterUpdate(*this, [this] { OnFrame(); }, cs::engine::HookPriority::Early)) {
+			FailLoad("Sky & Atmosphere needs the water-update render hook.");
+			return;
+		}
+		_registrationsReady.store(true, std::memory_order_release);
+	}
+
+	void Atmosphere::OnD3D11Ready(IDXGIAdapter*, ID3D11Device* a_device)
+	{
+		if (!_registrationsReady || !a_device)
+			return;
+		try {
+			_failed = !CreateResources(a_device);
+		} catch (const std::exception& e) {
+			L->error("Sky & Atmosphere: resource setup failed: {}", e.what());
+			_failed = true;
+		}
+		if (_failed)
+			L->error("Sky & Atmosphere is off: the stock sky stays.");
+	}
+
+	bool Atmosphere::CreateResources(ID3D11Device* a_device)
+	{
+		_lutCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<LutCB>());
+		_lutCB->SetName("Atmosphere/Lut.Buffer");
+		_transmittance = cs::render::CreateComputeTexture(kTransmittanceWidth, kTransmittanceHeight, DXGI_FORMAT_R16G16B16A16_FLOAT, "Atmosphere/Transmittance");
+		_multiScattering = cs::render::CreateComputeTexture(kMultiScatteringSize, kMultiScatteringSize, DXGI_FORMAT_R16G16B16A16_FLOAT, "Atmosphere/MultiScattering");
+		if (!_transmittance || !_multiScattering)
+			return false;
+
+		const D3D11_TEXTURE2D_DESC skyView{
+			.Width = kSkyViewWidth,
+			.Height = kSkyViewHeight,
+			.MipLevels = 1,
+			.ArraySize = kSkyViewSlices,
+			.Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+			.SampleDesc = { 1, 0 },
+			.Usage = D3D11_USAGE_DEFAULT,
+			.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
+			.CPUAccessFlags = 0,
+			.MiscFlags = 0
+		};
+		const D3D11_SHADER_RESOURCE_VIEW_DESC srv{
+			.Format = skyView.Format,
+			.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY,
+			.Texture2DArray = { .MostDetailedMip = 0, .MipLevels = 1, .FirstArraySlice = 0, .ArraySize = kSkyViewSlices }
+		};
+		const D3D11_UNORDERED_ACCESS_VIEW_DESC uav{
+			.Format = skyView.Format,
+			.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY,
+			.Texture2DArray = { .MipSlice = 0, .FirstArraySlice = 0, .ArraySize = kSkyViewSlices }
+		};
+		if (FAILED(a_device->CreateTexture2D(&skyView, nullptr, _skyView.put())) ||
+			FAILED(a_device->CreateShaderResourceView(_skyView.get(), &srv, _skyViewSRV.put())) ||
+			FAILED(a_device->CreateUnorderedAccessView(_skyView.get(), &uav, _skyViewUAV.put())))
+			return false;
+		cs::render::annotation::SetName(_skyView.get(), "Atmosphere/SkyView");
+
+		_transmittanceCS = Compile("Atmosphere/Transmittance.CS", "CS_Transmittance");
+		_multiScatteringCS = Compile("Atmosphere/MultiScattering.CS", "CS_MultiScattering");
+		_skyViewCS = Compile("Atmosphere/SkyView.CS", "CS_SkyView");
+		return _transmittanceCS && _multiScatteringCS && _skyViewCS;
+	}
+
+	void Atmosphere::OnEnabledChanged(bool) noexcept
+	{
+		at::FrameScheduler::Invalidate(_mediumTask);
+		at::FrameScheduler::Invalidate(_skyViewTask);
+		_produced.store(false, std::memory_order_release);
+	}
+
+	void Atmosphere::UpdateInputs()
+	{
+		const float delta = [] {
+			const auto* timer = RE::BSTimer::GetSingleton();
+			return timer ? (std::max)(timer->realTimeDelta, 0.0f) : 0.0f;
+		}();
+
+		if (const auto camera = cs::engine::GetCapturedWorldCameraRecord())
+			_inputs.cameraAltitudeKm = (std::max)(cs::engine::CameraWorldOrigin(*camera).z * kUnitsToKm, 0.002f);
+
+		// The drawn sun disc; the light's direction when the disc is unavailable.
+		float lx = 0.0f, ly = 0.0f, lz = -1.0f;
+		const bool haveLight = cs::engine::TryGetSunDirectionWS(lx, ly, lz);
+		const DirectX::XMFLOAT3 toLight{ -lx, -ly, -lz };
+		_inputs.lightZ = toLight.z;
+		DirectX::XMFLOAT3 sun{};
+		if (cs::engine::TryGetSunDiscDirectionWS(sun.x, sun.y, sun.z))
+			_inputs.sunDir = sun;
+		else if (haveLight)
+			_inputs.sunDir = toLight;
+
+		_inputs.moonVisible = false;
+		if (const auto* sky = RE::Sky::GetSingleton()) {
+			const RE::Moon* moon = sky->masser ? sky->masser : sky->secunda;
+			if (moon && moon->root && !moon->root->GetAppCulled()) {
+				const auto dir = cs::engine::moon::GetDirection(*moon);
+				_inputs.moonDir = { dir.x, dir.y, dir.z };
+				Normalize(_inputs.moonDir);
+				_inputs.moonVisible = true;
+			}
+			// Haze from the weather's fog distance, blended through weather transitions.
+			const float day = std::clamp((_inputs.sunDir.z + 0.1f) / 0.2f, 0.0f, 1.0f);
+			const float current = FogHalfDistance(sky->currentWeather, day);
+			const float last = FogHalfDistance(sky->lastWeather, day);
+			const float pct = std::clamp(sky->currentWeatherPct, 0.0f, 1.0f);
+			_inputs.fogFar = sky->lastWeather && last > 0.0f ? std::lerp(last, current, pct) : current;
+			_inputs.weatherHaze = _inputs.fogFar > 0.0f ? std::clamp(kReferenceFogHalf / _inputs.fogFar, 0.75f, 8.0f) : 1.0f;
+			_inputs.ambientSkyLuminance = kPi * kAmbientSkyShare * _ambientUp.load(std::memory_order_relaxed);
+			_inputs.skySaturation = SkySaturation(*sky);
+			const float covered = sky->lastWeather ? std::lerp(CoveredWeather(sky->lastWeather), CoveredWeather(sky->currentWeather), pct) : CoveredWeather(sky->currentWeather);
+			_inputs.weatherSkyBlend = (std::max)(covered, 1.0f - SmoothStep(0.15f, 0.35f, _inputs.skySaturation));
+			_inputs.gameHour = sky->currentGameHour;
+			// The climate's sunrise and sunset windows (10-minute units) are where the game lights dawn and dusk; they
+			// map onto civil twilight and sunrise, -6 to +6 degrees, and the sky's sun is raised to that, never lowered.
+			if (const auto* climate = sky->currentClimate) {
+				_inputs.sunriseBegin = climate->sunriseBegin / 6.0f;
+				_inputs.sunriseEnd = (std::max)(climate->sunriseEnd / 6.0f, _inputs.sunriseBegin + 0.25f);
+				_inputs.sunsetBegin = climate->sunsetBegin / 6.0f;
+				_inputs.sunsetEnd = (std::max)(climate->sunsetEnd / 6.0f, _inputs.sunsetBegin + 0.25f);
+			}
+			constexpr float kSix = 6.0f * kPi / 180.0f;
+			const float hour = _inputs.gameHour;
+			const bool morning = hour < (_inputs.sunriseEnd + _inputs.sunsetBegin) * 0.5f;
+			const float progress = morning ? (hour - _inputs.sunriseBegin) / (_inputs.sunriseEnd - _inputs.sunriseBegin) : (_inputs.sunsetEnd - hour) / (_inputs.sunsetEnd - _inputs.sunsetBegin);
+			// Before the window the target keeps falling at the same rate, reaching -18 degrees (night) a window early.
+			const float target = -kSix + 2.0f * kSix * std::clamp(progress, -1.0f, 1.0f);
+			const float elevation = std::asin(std::clamp(_inputs.sunDir.z, -1.0f, 1.0f));
+			_inputs.twilightLift = (std::max)(target - elevation, 0.0f);
+		}
+
+		// Calibration: the game's directional light divided by this model's transmittance gives the illuminance above
+		// the atmosphere, so the sky's brightness follows the weather's sunlight and moonlight.
+		DirectX::XMFLOAT3 color{};
+		if (haveLight && cs::engine::TryGetSunLightColor(color)) {
+			const float luminance = Luminance(color.x, color.y, color.z);
+			const float haze = _settings.haze * (_settings.weatherHaze ? _inputs.weatherHaze : 1.0f);
+			const float blend = _inputs.sunIlluminance > 0.0f ? 1.0f - std::exp(-delta / 1.0f) : 1.0f;
+			if (Dot(toLight, _inputs.sunDir) > 0.995f && _inputs.sunDir.z > 0.08f) {
+				const float transmittance = TransmittanceLuminance(_inputs.cameraAltitudeKm, _inputs.sunDir.z, haze, _settings.ozone);
+				const float measured = luminance / (std::max)(transmittance, 0.05f);
+				_inputs.sunIlluminance = std::lerp(_inputs.sunIlluminance, measured, _inputs.sunIlluminance > 0.0f ? blend : 1.0f);
+			} else if (_inputs.moonVisible && Dot(toLight, _inputs.moonDir) > 0.995f && _inputs.moonDir.z > 0.08f) {
+				const float transmittance = TransmittanceLuminance(_inputs.cameraAltitudeKm, _inputs.moonDir.z, haze, _settings.ozone);
+				const float measured = luminance / (std::max)(transmittance, 0.05f);
+				const float moonBlend = _inputs.moonIlluminance > 0.0f ? 1.0f - std::exp(-delta / 1.0f) : 1.0f;
+				_inputs.moonIlluminance = std::lerp(_inputs.moonIlluminance, measured, moonBlend);
+			}
+		}
+	}
+
+	Atmosphere::Params Atmosphere::BuildParams()
+	{
+		const float haze = _settings.haze * (_settings.weatherHaze ? _inputs.weatherHaze : 1.0f);
+		const float sun = _inputs.sunIlluminance > 0.0f ? _inputs.sunIlluminance : _settings.sunIlluminance;
+		const float moonMeasured = _inputs.moonIlluminance > 0.0f ? _inputs.moonIlluminance : sun * 0.01f;
+		const float moon = _inputs.moonVisible ? moonMeasured * _settings.moonBrightness : 0.0f;
+		const float ozone = _settings.ozone;
+		const float albedo = _settings.groundAlbedo;
+		const float glow = _settings.nightAirglow;
+		Params p{};
+		p[0] = { kBottomRadius, kTopRadius, _inputs.cameraAltitudeKm, kUnitsToKm };
+		p[1] = { kRayleigh[0], kRayleigh[1], kRayleigh[2], kRayleighScaleHeight };
+		p[2] = { kMieScattering * haze, kMieScattering * haze, kMieScattering * haze, kMieScaleHeight };
+		p[3] = { kMieAbsorption * haze, kMieAbsorption * haze, kMieAbsorption * haze, kMieG };
+		p[4] = { kOzone[0] * ozone, kOzone[1] * ozone, kOzone[2] * ozone, kOzoneCenter };
+		p[5] = { albedo, albedo, albedo, kOzoneHalfWidth };
+		const auto skySun = LiftNearHorizon(_inputs.sunDir, (std::min)(_inputs.twilightLift, _settings.twilightLift * kPi / 180.0f));
+		// Overall brightness: the physical mean (single scattering plus about 40 percent from higher orders) against the
+		// sky the game's ambient implies, followed by the chosen share of their log ratio and smoothed over half a second.
+		{
+			const float multiple = 1.0f + 0.4f * _settings.multipleScattering;
+			const float physical = (sun * MeanSkyLuminance(_inputs.cameraAltitudeKm, skySun, haze, ozone) +
+									   moon * MeanSkyLuminance(_inputs.cameraAltitudeKm, _inputs.moonDir, haze, ozone)) *
+			                           multiple * kPi * _settings.skyBrightness +
+			                       Luminance(glow * 0.5f, glow * 0.65f, glow);
+			_inputs.physicalLuminance = physical;
+			float target = 1.0f;
+			if (_settings.authoredBrightness > 0.0f && physical > 1e-6f && _inputs.ambientSkyLuminance > 1e-6f)
+				target = std::clamp(std::pow(_inputs.ambientSkyLuminance / physical, _settings.authoredBrightness), 1.0f / 16.0f, 16.0f);
+			const auto* timer = RE::BSTimer::GetSingleton();
+			const float delta = timer ? (std::max)(timer->realTimeDelta, 0.0f) : 0.0f;
+			const float blend = _frames <= 1 ? 1.0f : 1.0f - std::exp(-delta / 0.5f);
+			_inputs.brightnessScale = std::exp(std::lerp(std::log(_inputs.brightnessScale), std::log(target), blend));
+		}
+		p[6] = { skySun.x, skySun.y, skySun.z, kSunCosRadius };
+		p[7] = { sun, sun, sun, _settings.multipleScattering };
+		p[8] = { _inputs.moonDir.x, _inputs.moonDir.y, _inputs.moonDir.z, kProducedMarker };
+		// FO4's lights carry no 1/pi (DFLight: diffuse = color * NdotL), so radiance is pi times the physical value.
+		p[9] = { moon, moon, moon, kPi * _settings.skyBrightness * _inputs.brightnessScale };
+		const float authored = (std::max)(_settings.authoredBlend, _inputs.weatherSkyBlend * _settings.weatherSkyBlend);
+		p[10] = { authored, _settings.cloudRelight, _settings.sunGlare, _settings.starBrightness };
+		p[11] = { glow * 0.5f, glow * 0.65f, glow, 0.0f };
+		return p;
+	}
+
+	void Atmosphere::OnFrame()
+	{
+		if (!CanRun() || cs::engine::IsInterior() || cs::engine::IsSkyHidden()) {
+			_produced.store(false, std::memory_order_release);
+			return;
+		}
+		auto* context = cs::engine::GetImmediateContext();
+		if (!context)
+			return;
+		_scheduler.BeginFrame(++_frames);
+		UpdateInputs();
+		_params = BuildParams();
+		CS_LOG_EVERY_MS(L, 3000, spdlog::level::info,
+			"Sky & Atmosphere: hour {:.2f}, sun ({:.3f}, {:.3f}, {:.3f}) illuminance {:.3f}, light z {:.3f}, moon z {:.3f} illuminance {:.4f} ({}), camera {:.3f} km, fog half {:.0f}, haze {:.2f}, sky saturation {:.2f}, weather sky {:.2f}, climate {:.2f}-{:.2f} / {:.2f}-{:.2f}, lift {:.1f} deg, sky luminance physical {:.4f} ambient {:.4f} scale {:.2f}",
+			_inputs.gameHour, _inputs.sunDir.x, _inputs.sunDir.y, _inputs.sunDir.z, _inputs.sunIlluminance, _inputs.lightZ, _inputs.moonDir.z,
+			_inputs.moonIlluminance, _inputs.moonVisible ? "visible" : "hidden", _inputs.cameraAltitudeKm, _inputs.fogFar, _inputs.weatherHaze,
+			_inputs.skySaturation, _inputs.weatherSkyBlend, _inputs.sunriseBegin, _inputs.sunriseEnd, _inputs.sunsetBegin, _inputs.sunsetEnd, _inputs.twilightLift * 180.0f / kPi,
+			_inputs.physicalLuminance, _inputs.ambientSkyLuminance, _inputs.brightnessScale);
+		try {
+			RenderLuts(context, _params);
+		} catch (const std::exception& e) {
+			CS_LOG_EVERY_MS(L, 5000, spdlog::level::err, "Sky & Atmosphere: frame skipped: {}", e.what());
+			_produced.store(false, std::memory_order_release);
+			return;
+		}
+		_produced.store(_mediumValid, std::memory_order_release);
+	}
+
+	void Atmosphere::RenderLuts(ID3D11DeviceContext* a_context, const Params& a_params)
+	{
+		cs::engine::ComputeOMScope scope(a_context, 2, 1, 3, 1);
+		LutCB data{};
+		std::memcpy(data.atmosphere, a_params.data(), sizeof(data.atmosphere));
+		data.lutSize[0] = kTransmittanceWidth;
+		data.lutSize[1] = kTransmittanceHeight;
+		data.lutSize[2] = kMultiScatteringSize;
+		data.lutSize[3] = kMultiScatteringSize;
+		data.skyViewInfo[0] = kSkyViewWidth;
+		data.skyViewInfo[1] = kSkyViewHeight;
+		data.skyViewInfo[2] = std::clamp(_settings.skyViewSteps, 8u, 64u);
+		data.skyViewInfo[3] = kMultiScatteringAxis;
+		_lutCB->Update(data);
+		ID3D11Buffer* buffer = _lutCB->CB();
+		a_context->CSSetConstantBuffers(0, 1, &buffer);
+		ID3D11SamplerState* sampler = cs::render::GetLinearClampSampler();
+		a_context->CSSetSamplers(0, 1, &sampler);
+
+		const auto pass = [&](ID3D11ComputeShader* a_shader, std::initializer_list<ID3D11ShaderResourceView*> a_srvs, UINT a_uavSlot,
+							  ID3D11UnorderedAccessView* a_uav, UINT a_x, UINT a_y, UINT a_z) {
+			ID3D11ShaderResourceView* srvs[2]{};
+			std::copy(a_srvs.begin(), a_srvs.end(), srvs);
+			a_context->CSSetShaderResources(0, 2, srvs);
+			a_context->CSSetUnorderedAccessViews(a_uavSlot, 1, &a_uav, nullptr);
+			a_context->CSSetShader(a_shader, nullptr, 0);
+			a_context->Dispatch(a_x, a_y, a_z);
+			ID3D11ShaderResourceView* noSRVs[2]{};
+			ID3D11UnorderedAccessView* noUAV = nullptr;
+			a_context->CSSetShaderResources(0, 2, noSRVs);
+			a_context->CSSetUnorderedAccessViews(a_uavSlot, 1, &noUAV, nullptr);
+		};
+
+		// The medium LUTs ignore the camera altitude and the lights' illuminance; the key covers what they read.
+		std::size_t key = 0;
+		const auto mix = [&key](float a_value) { key = key * 1099511628211ull ^ std::hash<float>{}(a_value); };
+		for (int row = 1; row <= 5; ++row) {
+			mix(a_params[row].x);
+			mix(a_params[row].y);
+			mix(a_params[row].z);
+			mix(a_params[row].w);
+		}
+		mix(a_params[7].w);
+		if (!_mediumValid)
+			at::FrameScheduler::Invalidate(_mediumTask);
+		if (_scheduler.Due(_mediumTask, key)) {
+			{
+				cs::render::annotation::ScopedEvent event("Atmosphere::Transmittance");
+				pass(_transmittanceCS.get(), {}, 0, _transmittance->uav.get(), Groups(kTransmittanceWidth, 8), Groups(kTransmittanceHeight, 8), 1);
+			}
+			{
+				cs::render::annotation::ScopedEvent event("Atmosphere::MultiScattering");
+				pass(_multiScatteringCS.get(), { _transmittance->srv.get() }, 1, _multiScattering->uav.get(), Groups(kMultiScatteringSize, 8), Groups(kMultiScatteringSize, 8), 1);
+			}
+			_mediumValid = true;
+		}
+		if (_scheduler.Due(_skyViewTask)) {
+			cs::render::annotation::ScopedEvent event("Atmosphere::SkyView");
+			pass(_skyViewCS.get(), { _transmittance->srv.get(), _multiScattering->srv.get() }, 2, _skyViewUAV.get(),
+				Groups(kSkyViewWidth, 8), Groups(kSkyViewHeight, 8), kSkyViewSlices);
+		}
+
+		ID3D11SamplerState* noSampler = nullptr;
+		a_context->CSSetSamplers(0, 1, &noSampler);
+		buffer = nullptr;
+		a_context->CSSetConstantBuffers(0, 1, &buffer);
+	}
+
+	void Atmosphere::BindSky(ID3D11DeviceContext* a_context)
+	{
+		if (!a_context)
+			return;
+		const bool ready = _produced.load(std::memory_order_acquire) && _transmittance && _skyViewSRV;
+		ID3D11ShaderResourceView* views[2]{
+			ready ? _transmittance->srv.get() : nullptr,
+			ready ? _skyViewSRV.get() : nullptr
+		};
+		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereSkySlot.first, 2, views);
+	}
+
+	void Atmosphere::WriteSharedData(cs::render::SharedFeatureDataCB&, cs::render::FO4SharedDataCB& a_fo4)
+	{
+		// The host has filled the engine's DALC rows (gamma 2.2 coefficients); an up-facing normal reads z + w.
+		const auto& rows = a_fo4.DirectionalAmbient;
+		const auto up = [](const DirectX::XMFLOAT4& a_row) { return std::pow((std::max)(a_row.z + a_row.w, 0.0f), 2.2f); };
+		_ambientUp.store(Luminance(up(rows[0]), up(rows[1]), up(rows[2])), std::memory_order_relaxed);
+		if (!_produced.load(std::memory_order_acquire))
+			return;
+		std::memcpy(a_fo4.AtmosphereData, _params.data(), sizeof(a_fo4.AtmosphereData));
+	}
+
+	void Atmosphere::CollectTelemetry(cs::telemetry::Sink& a_sink) const
+	{
+		a_sink.Field("produced", _produced.load(std::memory_order_acquire));
+		a_sink.Field("sun_dir_z", static_cast<double>(_inputs.sunDir.z));
+		a_sink.Field("moon_dir_z", static_cast<double>(_inputs.moonDir.z));
+		a_sink.Field("moon_visible", _inputs.moonVisible);
+		a_sink.Field("camera_altitude_km", static_cast<double>(_inputs.cameraAltitudeKm));
+		a_sink.Field("sun_illuminance", static_cast<double>(_inputs.sunIlluminance));
+		a_sink.Field("moon_illuminance", static_cast<double>(_inputs.moonIlluminance));
+		a_sink.Field("fog_far", static_cast<double>(_inputs.fogFar));
+		a_sink.Field("weather_haze", static_cast<double>(_inputs.weatherHaze));
+		a_sink.Field("medium_rebuilds", static_cast<std::int64_t>(_mediumTask.runs));
+		cs::render::profiling::CollectPassTimings(a_sink, *this);
+	}
+
+	void Atmosphere::DrawSettings()
+	{
+		settings::SettingsEdit edit{ *this };
+		const auto field = edit.Bind(_live);
+		if (_failed)
+			dmui::ui::TextDisabled("Shaders or resources failed; the stock sky is in use.");
+		if (const ui::Section section{ "atmosphere-sky", "Sky" }; section) {
+			field(&Settings::skyBrightness, { .format = "%.2f" });
+			field(&Settings::authoredBlend, { .format = "%.2f" });
+			field(&Settings::weatherSkyBlend, { .format = "%.2f" });
+			field(&Settings::twilightLift, { .format = "%.1f deg" });
+			field(&Settings::authoredBrightness, { .format = "%.2f" });
+			field(&Settings::cloudRelight, { .format = "%.2f" });
+			field(&Settings::sunGlare, { .format = "%.2f" });
+			field(&Settings::starBrightness, { .format = "%.2f" });
+		}
+		if (const ui::Section section{ "atmosphere-medium", "Atmosphere" }; section) {
+			field(&Settings::haze, { .format = "%.2f" });
+			field(&Settings::weatherHaze);
+			field(&Settings::ozone, { .format = "%.2f" });
+			field(&Settings::groundAlbedo, { .format = "%.2f" });
+			field(&Settings::multipleScattering, { .format = "%.2f" });
+		}
+		if (const ui::Section section{ "atmosphere-night", "Night" }; section) {
+			field(&Settings::moonBrightness, { .format = "%.2f" });
+			field(&Settings::nightAirglow, { .format = "%.4f" });
+			field(&Settings::sunIlluminance, { .format = "%.2f" });
+		}
+		if (const ui::Section section{ "atmosphere-performance", "Performance" }; section) {
+			field(&Settings::skyViewSteps);
+			cs::render::profiling::KeepActive();
+			float total = 0.0f;
+			for (const auto& result : cs::render::profiling::GetProfiler().GetResults()) {
+				if (!result.valid || !result.name.starts_with("Atmosphere::"))
+					continue;
+				total += result.gpuTimeMs;
+				dmui::ui::TextDisabled("%s", std::format("{}: {:.3f} ms", result.name.substr(12), result.gpuTimeMs).c_str());
+			}
+			dmui::ui::TextDisabled("%s", std::format("Total: {:.3f} ms (medium LUTs rebuilt {} times)", total, _mediumTask.runs).c_str());
+		}
+	}
+
+	void Atmosphere::DrawDebug()
+	{
+		dmui::ui::TextDisabled("%s", std::format("Produced {}, sun z {:.3f}, moon z {:.3f} ({}), camera {:.3f} km",
+										 _produced.load(), _inputs.sunDir.z, _inputs.moonDir.z, _inputs.moonVisible ? "visible" : "hidden", _inputs.cameraAltitudeKm)
+										 .c_str());
+		dmui::ui::TextDisabled("%s", std::format("Sun illuminance {:.3f}, moon {:.4f}, fog far {:.0f}, weather haze {:.2f}",
+										 _inputs.sunIlluminance, _inputs.moonIlluminance, _inputs.fogFar, _inputs.weatherHaze)
+										 .c_str());
+	}
+
+	namespace
+	{
+		struct AutoRegister
+		{
+			AutoRegister() { FeatureManager::Get().Register(Atmosphere::GetSingleton()); }
+		};
+		static AutoRegister _autoRegister;
+	}
+}

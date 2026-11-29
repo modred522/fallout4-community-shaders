@@ -1,3 +1,4 @@
+#include "AtmosphereSettings.h"
 #include "Authoring/LightAuthoring.h"
 #include "CloudShadowsSettings.h"
 #include "DynamicCubemapsSettings.h"
@@ -58,6 +59,7 @@ namespace
 			std::pair{ "SkySync", MakeSchemaView(sky_sync::kSchema) },
 			std::pair{ "VolumetricShadows", SchemaView{} },
 			std::pair{ "CloudShadows", MakeSchemaView(cloud_shadows::kSchema) },
+			std::pair{ "Atmosphere", MakeSchemaView(atmosphere::kSchema) },
 			std::pair{ "LODBlending", MakeSchemaView(lod_blending::kSchema) },
 			std::pair{ "TerrainVariation", MakeSchemaView(terrain_variation::kSchema) },
 			std::pair{ "TerrainBlending", SchemaView{} },

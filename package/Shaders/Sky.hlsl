@@ -115,6 +115,12 @@ VS_OUTPUT main(VS_INPUT input)
 #	ifdef FO4CS_SUBSTRATE
 #		include "Common/Random.hlsli"
 #	endif
+// FO4CS: the Atmosphere feature draws the dome from its LUTs and lights the sun, moon, stars and clouds through it;
+// frames it did not produce keep the stock colors.
+#	if defined(ATMOSPHERE) && defined(FO4CS_SUBSTRATE)
+#		include "FO4/Atmosphere/Sky.hlsli"
+#		define FO4_ATMOSPHERE_SKY
+#	endif
 
 float2 DitherTexel(float2 position)
 {
@@ -228,10 +234,20 @@ PS_OUTPUT main(PS_INPUT_SKY input)
 	if (PParams[0].y > 0.0) {
 		color *= PParams[0].y;
 	}
+#			ifdef FO4_ATMOSPHERE_SKY
+	if (Atmosphere::Active())
+		color = Atmosphere::Dome(normalize(input.currentPosition.xyz), color);
+#			endif
 
 	float occlusion = texture2.Sample(sampler2, DitherTexel(input.screenPosition.xy) * 0.125).x;
 	occlusion = occlusion * 0.0078125 - 0.001953125;
 	output.color = float4(color + occlusion, 1.0);
+#			ifdef FO4_ATMOSPHERE_SKY
+	// The stock 8-pixel dither fights 8-bit banding; the scene target is FP16, and on the smooth physical sky the
+	// upscaled tile shows as a grid, so the physical dome goes undithered.
+	if (Atmosphere::Active())
+		output.color.xyz = color;
+#			endif
 	output.motion = motionVector(input.currentPosition, input.previousPosition);
 	return output;
 }
@@ -282,6 +298,10 @@ PS_OUTPUT main(PS_INPUT_STARS input)
 		color.xyz *= PParams[0].y;
 	}
 	output.color.xyz = color.xyz * 1.5;
+#		ifdef FO4_ATMOSPHERE_SKY
+	if (Atmosphere::Active())
+		output.color.xyz = Atmosphere::Stars(normalize(input.currentPosition.xyz), output.color.xyz);
+#		endif
 	output.motion = motionVector(input.currentPosition, input.previousPosition);
 	return output;
 }
@@ -312,6 +332,10 @@ PS_OUTPUT main(PS_INPUT_TEXTURE input)
 	if (PParams[0].y > 0.0) {
 		color *= PParams[0].y;
 	}
+#					ifdef FO4_ATMOSPHERE_SKY
+	if (Atmosphere::Active())
+		color = Atmosphere::CelestialBody(normalize(input.currentPosition.xyz), color);
+#					endif
 	output.color.xyz = color;
 	output.motion = motionVector(input.currentPosition, input.previousPosition);
 	return output;
@@ -345,6 +369,10 @@ PS_OUTPUT main(PS_INPUT_CLOUDS input)
 	if (PParams[0].y > 0.0) {
 		color *= PParams[0].y;
 	}
+#					ifdef FO4_ATMOSPHERE_SKY
+	if (Atmosphere::Active())
+		color = Atmosphere::Cloud(color);
+#					endif
 	output.color.xyz = color;
 	output.motion = motionVector(input.currentPosition, input.previousPosition);
 #					if defined(CLOUD_SHADOWS) && defined(CLOUDS)
@@ -381,6 +409,10 @@ PS_OUTPUT main(PS_INPUT_CLOUDS_LERP input)
 	if (PParams[0].y > 0.0) {
 		color *= PParams[0].y;
 	}
+#				ifdef FO4_ATMOSPHERE_SKY
+	if (Atmosphere::Active())
+		color = Atmosphere::Cloud(color);
+#				endif
 	output.color.xyz = color;
 	output.motion = motionVector(input.currentPosition, input.previousPosition);
 #				if defined(CLOUD_SHADOWS) && defined(CLOUDS)
@@ -414,6 +446,10 @@ PS_OUTPUT main(PS_INPUT_CLOUDS_FADE input)
 	if (PParams[0].y > 0.0) {
 		color *= PParams[0].y;
 	}
+#				ifdef FO4_ATMOSPHERE_SKY
+	if (Atmosphere::Active())
+		color = Atmosphere::Cloud(color);
+#				endif
 	output.color.xyz = color;
 	output.motion = motionVector(input.currentPosition, input.previousPosition);
 #				if defined(CLOUD_SHADOWS) && defined(CLOUDS)
@@ -443,10 +479,19 @@ PS_OUTPUT main(PS_INPUT_SUN_GLARE input)
 	if (PParams[0].y > 0.0) {
 		color *= PParams[0].y;
 	}
+#			ifdef FO4_ATMOSPHERE_SKY
+	if (Atmosphere::Active())
+		color = Atmosphere::SunGlare(normalize(input.currentPosition.xyz), color);
+#			endif
 
 	float occlusion = texture2.Sample(sampler2, DitherTexel(input.screenPosition.xy) * 0.125).x;
 	occlusion = occlusion * 0.0078125 - 0.001953125;
 	output.color = float4(color + occlusion, 1.0);
+#			ifdef FO4_ATMOSPHERE_SKY
+	// As on the dome: the absolute dither shows as a grid over the darker physical sky around the sun.
+	if (Atmosphere::Active())
+		output.color.xyz = color;
+#			endif
 	output.motion = motionVector(input.currentPosition, input.previousPosition);
 	return output;
 }

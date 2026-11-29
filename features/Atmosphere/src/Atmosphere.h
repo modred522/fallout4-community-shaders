@@ -1,0 +1,140 @@
+#pragma once
+
+#include "AtmosphereSettings.h"
+#include "Feature.h"
+#include "FeatureCategories.h"
+#include "FrameScheduler.h"
+#include "ShaderDefines.h"
+#include "Utils/CSBuffer.h"
+
+#include <DirectXMath.h>
+#include <d3d11.h>
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <winrt/base.h>
+
+namespace cs::features
+{
+	// Sky & Atmosphere: one physically based pipeline for the sky, aerial perspective, fog and volumetric light.
+	// Phase 1: the Hillaire 2020 atmosphere LUTs and the sky shader consumer (dome, sun, moon, stars, clouds).
+	class Atmosphere : public ShaderFeature<atmosphere_shader::kShaderDefines>
+	{
+	public:
+		using Settings = atmosphere::Settings;
+
+		static Atmosphere* GetSingleton();
+
+		std::string_view GetName() const override { return "Atmosphere"; }
+		std::string_view GetDisplayName() const override { return "Sky & Atmosphere"; }
+		std::string GetCategory() const override { return FeatureCategories::kLighting; }
+		std::string GetFeatureSummary() const override
+		{
+			return "Physically based sky from atmospheric scattering, with the sun, moon, stars and clouds lit through the same atmosphere.";
+		}
+
+		bool Configure(const toml::table& a_config, std::string& a_error) override;
+		void Load() override;
+		void OnD3D11Ready(IDXGIAdapter*, ID3D11Device* a_device) override;
+		void OnEnabledChanged(bool a_enabled) noexcept override;
+		void DrawSettings() override;
+		bool HasDebugUI() const override { return true; }
+		void DrawDebug() override;
+		bool ProducesTelemetry() const override { return true; }
+		void CollectTelemetry(cs::telemetry::Sink& a_sink) const override;
+		void WriteSharedData(cs::render::SharedFeatureDataCB&, cs::render::FO4SharedDataCB& a_fo4) override;
+		settings::LiveSettingsAccess* GetLiveSettings() override { return &_live; }
+
+	private:
+		using F4 = DirectX::XMFLOAT4;
+		using Params = std::array<F4, 12>;
+
+		static constexpr UINT kTransmittanceWidth = 256;
+		static constexpr UINT kTransmittanceHeight = 64;
+		static constexpr UINT kMultiScatteringSize = 32;
+		static constexpr UINT kMultiScatteringAxis = 8;
+		static constexpr UINT kSkyViewWidth = 192;
+		static constexpr UINT kSkyViewHeight = 108;
+		static constexpr UINT kSkyViewSlices = 2;
+
+		// LutCS.hlsl's AtmosphereLut (b0).
+		struct alignas(16) LutCB
+		{
+			F4 atmosphere[12];
+			std::uint32_t lutSize[4];
+			std::uint32_t skyViewInfo[4];
+		};
+		static_assert(sizeof(LutCB) == 224);
+
+		// Engine inputs gathered each frame on the render thread.
+		struct Inputs
+		{
+			DirectX::XMFLOAT3 sunDir{ 0.0f, 0.0f, 1.0f };
+			DirectX::XMFLOAT3 moonDir{ 0.0f, 0.0f, -1.0f };
+			bool moonVisible = false;
+			float cameraAltitudeKm = 0.01f;
+			// Measured top-of-atmosphere illuminance (luminance, FO4 light units); 0 until measured.
+			float sunIlluminance = 0.0f;
+			float moonIlluminance = 0.0f;
+			// Distance at which the weather's fog reaches half its density (world units).
+			float fogFar = 0.0f;
+			float weatherHaze = 1.0f;
+			// Overcast estimate from the authored upper sky color's saturation (grey = overcast).
+			float weatherSkyBlend = 0.0f;
+			float skySaturation = 0.0f;
+			float lightZ = 0.0f;
+			float gameHour = 0.0f;
+			// Climate sunrise and sunset windows (hours) and the sky sun's lift (radians) they imply.
+			float sunriseBegin = 5.0f;
+			float sunriseEnd = 7.0f;
+			float sunsetBegin = 18.0f;
+			float sunsetEnd = 20.0f;
+			float twilightLift = 0.0f;
+			// Mean sky luminance: the physical estimate, the one the game's ambient implies, and the smoothed scale.
+			float physicalLuminance = 0.0f;
+			float ambientSkyLuminance = 0.0f;
+			float brightnessScale = 1.0f;
+		};
+
+		Atmosphere() = default;
+
+		std::string_view GetRegistrationFailureMessage() const override { return "Sky & Atmosphere could not register its sky shader define."; }
+
+		bool CanRun() const noexcept { return _registrationsReady && IsEnabled() && !_failed; }
+		bool CreateResources(ID3D11Device* a_device);
+		void OnFrame();
+		void UpdateInputs();
+		Params BuildParams();
+		void RenderLuts(ID3D11DeviceContext* a_context, const Params& a_params);
+		void BindSky(ID3D11DeviceContext* a_context);
+
+		settings::LiveSettings<atmosphere::kSchema> _live;
+		const Settings& _settings = _live.Get();
+
+		bool _failed = false;
+		winrt::com_ptr<ID3D11ComputeShader> _transmittanceCS, _multiScatteringCS, _skyViewCS;
+		std::unique_ptr<buffer::ConstantBuffer> _lutCB;
+		std::unique_ptr<buffer::Texture2D> _transmittance, _multiScattering;
+		winrt::com_ptr<ID3D11Texture2D> _skyView;
+		winrt::com_ptr<ID3D11ShaderResourceView> _skyViewSRV;
+		winrt::com_ptr<ID3D11UnorderedAccessView> _skyViewUAV;
+
+		atmosphere::FrameScheduler _scheduler;
+		// Transmittance and multiple scattering depend on the medium only: rebuilt on change, at most every 4th frame
+		// while a weather transition keeps changing it.
+		atmosphere::FrameScheduler::Task _mediumTask{ .name = "Medium", .policy = atmosphere::FrameScheduler::Policy::kOnChange, .interval = 4 };
+		atmosphere::FrameScheduler::Task _skyViewTask{ .name = "SkyView" };
+
+		// Render thread only.
+		Inputs _inputs;
+		Params _params{};
+		bool _mediumValid = false;
+		std::atomic_bool _produced{ false };
+		std::uint64_t _frames = 0;
+		// Luminance of the engine's ambient (DALC) on an up-facing surface, from the last shared-data write.
+		std::atomic<float> _ambientUp{ 0.0f };
+	};
+}

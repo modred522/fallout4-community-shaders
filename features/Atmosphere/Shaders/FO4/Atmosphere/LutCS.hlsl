@@ -1,0 +1,149 @@
+// Atmosphere LUT passes (Hillaire 2020): transmittance (on parameter change), multiple scattering (on parameter
+// change) and the sky-view LUT per light (every frame; slice 0 the sun, slice 1 the moon). Radiance is stored per
+// unit light illuminance, so the consumers scale it by the current sun and moon illuminance.
+
+#include "FO4/Atmosphere/Lut.hlsli"
+
+cbuffer AtmosphereLut : register(b0)
+{
+	float4 AtmosphereData[12];
+	// xy transmittance size, zw multiple-scattering size.
+	uint4 LutSize;
+	// xy sky-view size, z sky-view steps, w multiple-scattering directions per axis.
+	uint4 SkyViewInfo;
+};
+
+Texture2D<float4> TransmittanceLut : register(t0);
+Texture2D<float4> MultiScatteringLut : register(t1);
+SamplerState LutSampler : register(s0);
+
+RWTexture2D<float4> OutTransmittance : register(u0);
+RWTexture2D<float4> OutMultiScattering : register(u1);
+RWTexture2DArray<float4> OutSkyView : register(u2);
+
+static const uint kTransmittanceSteps = 40;
+static const uint kMultiScatteringSteps = 20;
+
+[numthreads(8, 8, 1)] void CS_Transmittance(uint2 a_id : SV_DispatchThreadID) {
+	if (any(a_id >= LutSize.xy))
+		return;
+	const Atmosphere::Params p = Atmosphere::MakeParams(AtmosphereData);
+	float r, mu;
+	Atmosphere::TransmittanceRMu(p, (a_id + 0.5) / float2(LutSize.xy), r, mu);
+	const float3 origin = float3(0.0, 0.0, r);
+	const float3 dir = float3(sqrt(max(1.0 - mu * mu, 0.0)), 0.0, mu);
+	const float length = max(Atmosphere::RaySphere(origin, dir, p.topRadius), 0.0);
+	const float dt = length / kTransmittanceSteps;
+	float3 depth = 0.0;
+	for (uint i = 0; i < kTransmittanceSteps; ++i) {
+		const float3 position = origin + dir * ((i + 0.5) * dt);
+		depth += Atmosphere::SampleMedium(p, sqrt(dot(position, position)) - p.bottomRadius).extinction * dt;
+	}
+	OutTransmittance[a_id] = float4(exp(-depth), 1.0);
+}
+
+	// Hillaire 2020 section 5.5: second-order scattering with an isotropic phase over the sphere of directions, and the
+	// transfer fraction f_ms; the infinite series of higher orders sums to L2 / (1 - f_ms). The ground bounce uses the
+	// ground albedo.
+	[numthreads(8, 8, 1)] void CS_MultiScattering(uint2 a_id : SV_DispatchThreadID)
+{
+	if (any(a_id >= LutSize.zw))
+		return;
+	const Atmosphere::Params p = Atmosphere::MakeParams(AtmosphereData);
+	const float2 uv = (a_id + 0.5) / float2(LutSize.zw);
+	const float lightMu = uv.x * 2.0 - 1.0;
+	const float r = p.bottomRadius + uv.y * (p.topRadius - p.bottomRadius);
+	const float3 origin = float3(0.0, 0.0, max(r, p.bottomRadius + 0.001));
+	const float3 light = float3(sqrt(max(1.0 - lightMu * lightMu, 0.0)), 0.0, lightMu);
+	const float isotropic = 1.0 / (4.0 * Atmosphere::PI);
+	const uint axis = max(SkyViewInfo.w, 2u);
+
+	float3 secondOrder = 0.0;
+	float3 transfer = 0.0;
+	for (uint j = 0; j < axis; ++j) {
+		const float cosTheta = 1.0 - 2.0 * (j + 0.5) / axis;
+		const float sinTheta = sqrt(max(1.0 - cosTheta * cosTheta, 0.0));
+		for (uint i = 0; i < axis; ++i) {
+			const float phi = 2.0 * Atmosphere::PI * (i + 0.5) / axis;
+			const float3 dir = float3(sinTheta * cos(phi), sinTheta * sin(phi), cosTheta);
+			const float tGround = Atmosphere::RaySphere(origin, dir, p.bottomRadius);
+			const float tTop = Atmosphere::RaySphere(origin, dir, p.topRadius);
+			const float tMax = tGround > 0.0 ? tGround : max(tTop, 0.0);
+			const float dt = tMax / kMultiScatteringSteps;
+			float3 throughput = 1.0;
+			float3 luminance = 0.0;
+			float3 fraction = 0.0;
+			for (uint s = 0; s < kMultiScatteringSteps; ++s) {
+				const float3 position = origin + dir * ((s + 0.5) * dt);
+				const float height = sqrt(dot(position, position));
+				const Atmosphere::Medium m = Atmosphere::SampleMedium(p, height - p.bottomRadius);
+				const float3 stepTransmittance = exp(-m.extinction * dt);
+				const float3 extinction = max(m.extinction, 1e-6);
+				const float sunMu = dot(position / height, light);
+				const float3 sun = Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, height, sunMu);
+				const float3 scattered = m.scattering * sun * isotropic;
+				luminance += throughput * (scattered - scattered * stepTransmittance) / extinction;
+				fraction += throughput * (m.scattering - m.scattering * stepTransmittance) / extinction;
+				throughput *= stepTransmittance;
+			}
+			if (tGround > 0.0) {
+				const float3 ground = origin + dir * tGround;
+				const float3 normal = normalize(ground);
+				const float3 sun = Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, p.bottomRadius + 0.001, dot(normal, light));
+				luminance += throughput * sun * saturate(dot(normal, light)) * p.groundAlbedo / Atmosphere::PI;
+			}
+			secondOrder += luminance;
+			transfer += fraction;
+		}
+	}
+	const float count = axis * axis;
+	secondOrder /= count;
+	transfer = transfer / count * isotropic * 4.0 * Atmosphere::PI;
+	OutMultiScattering[a_id] = float4(secondOrder / max(1.0 - transfer, 1e-3), 1.0);
+}
+
+// The sky seen from the camera per light: single scattering with the Rayleigh and aerosol phase functions, the
+// planet's shadow, and the multiple-scattering LUT. Steps follow t = (i / N)^1.5: denser near the camera for the
+// haze, yet fine enough far out that twilight rays (about 1000 km toward the horizon) do not switch their high, lit
+// stretch on in bands.
+[numthreads(8, 8, 1)] void CS_SkyView(uint3 a_id : SV_DispatchThreadID) {
+	if (any(a_id.xy >= SkyViewInfo.xy))
+		return;
+	const Atmosphere::Params p = Atmosphere::MakeParams(AtmosphereData);
+	const float3 lightWorld = a_id.z == 0 ? AtmosphereData[6].xyz : AtmosphereData[8].xyz;
+	const float3 light = float3(sqrt(max(1.0 - lightWorld.z * lightWorld.z, 0.0)), 0.0, lightWorld.z);
+	const float r = Atmosphere::CameraRadius(p);
+	float zenith, azimuth;
+	Atmosphere::SkyViewAngles(p, r, (a_id.xy + 0.5) / float2(SkyViewInfo.xy), zenith, azimuth);
+	const float3 view = float3(sin(zenith) * cos(azimuth), sin(zenith) * sin(azimuth), cos(zenith));
+	const float3 origin = float3(0.0, 0.0, r);
+	const float tGround = Atmosphere::RaySphere(origin, view, p.bottomRadius);
+	const float tTop = Atmosphere::RaySphere(origin, view, p.topRadius);
+	const float tMax = tGround > 0.0 ? tGround : max(tTop, 0.0);
+
+	const float cosViewLight = dot(view, light);
+	const float rayleighPhase = Atmosphere::RayleighPhase(cosViewLight);
+	const float miePhase = Atmosphere::CornetteShanksPhase(p.mieG, cosViewLight);
+	const uint steps = max(SkyViewInfo.z, 4u);
+
+	float3 throughput = 1.0;
+	float3 luminance = 0.0;
+	float t = 0.0;
+	for (uint i = 0; i < steps; ++i) {
+		const float next = tMax * pow((i + 1.0) / steps, 1.5);
+		const float dt = next - t;
+		const float3 position = origin + view * (t + 0.3 * dt);
+		t = next;
+		const float height = sqrt(dot(position, position));
+		const Atmosphere::Medium m = Atmosphere::SampleMedium(p, height - p.bottomRadius);
+		const float3 stepTransmittance = exp(-m.extinction * dt);
+		const float3 extinction = max(m.extinction, 1e-6);
+		const float lightMu = dot(position / height, light);
+		const float3 sun = Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, height, lightMu);
+		const float3 multiple = Atmosphere::MultiScattering(MultiScatteringLut, LutSampler, p, height, lightMu) * p.multiScattering;
+		const float3 scattered = (m.rayleigh * rayleighPhase + m.mie * miePhase) * sun + m.scattering * multiple;
+		luminance += throughput * (scattered - scattered * stepTransmittance) / extinction;
+		throughput *= stepTransmittance;
+	}
+	OutSkyView[a_id] = float4(luminance, 1.0);
+}

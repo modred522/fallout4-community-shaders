@@ -97,6 +97,9 @@ namespace
 			{ "SubsurfaceScattering/SeparableSSSCS.hlsl", "cs_5_0", {}, kSubsurfaceScatteringAxes },
 			{ "FO4/SubsurfaceScattering/SeparableSSSCS.hlsl", "cs_5_0", {}, kSubsurfaceScatteringAxes },
 
+			{ "FO4/Atmosphere/LutCS.hlsl", "cs_5_0", {}, {}, "CS_Transmittance" },
+			{ "FO4/Atmosphere/LutCS.hlsl", "cs_5_0", {}, {}, "CS_MultiScattering" },
+			{ "FO4/Atmosphere/LutCS.hlsl", "cs_5_0", {}, {}, "CS_SkyView" },
 			{ "FO4/PostProcessing/HistogramCS.hlsl", "cs_5_0", {}, {}, "CS_Histogram" },
 			{ "FO4/PostProcessing/HistogramCS.hlsl", "cs_5_0", {}, {}, "CS_Average" },
 			{ "PostProcessing/CODBloom/bloom.cs.hlsl", "cs_5_0", {}, {}, "CS_Threshold" },
