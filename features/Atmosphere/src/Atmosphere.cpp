@@ -1,5 +1,9 @@
 #include "Atmosphere.h"
 
+#include <limits>
+#include <mutex>
+
+#include "CloudShadows.h"
 #include "LightLimitFix.h"
 #include "Log.h"
 #include "LogThrottle.h"
@@ -44,6 +48,7 @@ namespace cs::features
 		constexpr auto kLutPath = L"Data\\Shaders\\FO4\\Atmosphere\\LutCS.hlsl";
 		constexpr auto kAerialPath = L"Data\\Shaders\\FO4\\Atmosphere\\AerialCS.hlsl";
 		constexpr auto kFroxelPath = L"Data\\Shaders\\FO4\\Atmosphere\\FroxelCS.hlsl";
+		constexpr auto kCloudsPath = L"Data\\Shaders\\FO4\\Atmosphere\\CloudsCS.hlsl";
 		// Volumetric quality presets: tile pixels and depth slices.
 		constexpr std::array<std::pair<UINT, UINT>, 3> kFroxelPresets{ { { 24, 48 }, { 16, 64 }, { 12, 96 } } };
 		constexpr UINT kMaxAdaptiveExtra = 16;
@@ -247,45 +252,92 @@ namespace cs::features
 			return std::lerp(night, day, a_day);
 		}
 
-		// Extinction (per km) whose capped exponential min(1 - exp(-sigma d), max) best follows the stock curve
-		// min(((d - near) / (far - near))^power, max) in least squares over log-spaced distances between a_from and a_to
-		// (world units). Low powers make an immediate veil and high powers a late wall; no exponential follows either
-		// exactly, and a single matched point overshoots one end.
-		float FitFogSigma(float a_near, float a_far, float a_power, float a_max, float a_from, float a_to)
+		// The stock fog min(((d - near) / (far - near))^power, max) as a medium: a uniform extinction sigma (per km) plus a
+		// veil, a thin layer of optical depth `veil` between near and near + width (VeilWidth) in front of the camera,
+		// fitted in least squares over log-spaced distances between a_from and a_to (world units). Low powers are an
+		// immediate veil that then grows slowly (NAC's fog weather: power 0.08 is 60 percent at 30 m and 92 at 3 km); a
+		// lone exponential either misses the veil or walls off everything past 250 m. Powers of 1 and up fit no veil.
+		struct FogFit
+		{
+			float sigma = 0.0f;
+			float veil = 0.0f;
+		};
+
+		float VeilWidth(float a_near, float a_from) { return (std::max)(a_near, a_from); }
+
+		FogFit FitFog(float a_near, float a_far, float a_power, float a_max, float a_from, float a_to)
 		{
 			constexpr int kSamples = 12;
-			std::array<float, kSamples> distance{}, target{};
+			std::array<float, kSamples> distance{}, target{}, ramp{};
+			const float width = VeilWidth(a_near, a_from);
 			for (int i = 0; i < kSamples; ++i) {
 				distance[i] = a_from * std::pow(a_to / a_from, i / (kSamples - 1.0f));
 				const float x = std::clamp((distance[i] - a_near) / (std::max)(a_far - a_near, 1.0f), 0.0f, 1.0f);
 				target[i] = (std::min)(std::pow(x, a_power), a_max);
+				ramp[i] = std::clamp((distance[i] - a_near) / width, 0.0f, 1.0f);
 			}
-			const auto error = [&](float a_logSigma) {
+			const auto error = [&](float a_logSigma, float a_veil) {
 				const float sigma = std::exp(a_logSigma);
 				float sum = 0.0f;
 				for (int i = 0; i < kSamples; ++i) {
-					const float fog = (std::min)(1.0f - std::exp(-sigma * distance[i] * kUnitsToKm), a_max);
+					const float fog = (std::min)(1.0f - std::exp(-a_veil * ramp[i] - sigma * distance[i] * kUnitsToKm), a_max);
 					sum += (fog - target[i]) * (fog - target[i]);
 				}
 				return sum;
 			};
-			float low = std::log(1e-3f), high = std::log(1e3f);
-			for (int step = 0; step < 48; ++step) {
-				const float a = low + (high - low) * 0.381966f, b = low + (high - low) * 0.618034f;
-				if (error(a) < error(b))
-					high = b;
-				else
-					low = a;
+			FogFit best;
+			float bestError = (std::numeric_limits<float>::max)();
+			for (int v = 0; v <= 60; ++v) {
+				const float veil = 0.05f * v;
+				float low = std::log(1e-4f), high = std::log(1e3f);
+				for (int step = 0; step < 40; ++step) {
+					const float a = low + (high - low) * 0.381966f, b = low + (high - low) * 0.618034f;
+					if (error(a, veil) < error(b, veil))
+						high = b;
+					else
+						low = a;
+				}
+				const float logSigma = 0.5f * (low + high);
+				if (const float e = error(logSigma, veil); e < bestError) {
+					bestError = e;
+					best = { std::exp(logSigma), veil };
+				}
 			}
-			return std::exp(0.5f * (low + high));
+			return best;
 		}
 
-		// The weather's FO4 fog as an exponential height fog: extinction fitted to the stock curve over 30 m to 3 km
-		// (FitFogSigma). The height profile comes from the near height mid and range
+		// The fit runs once per distinct fog (a weather's day and night values are fitted apart and blended).
+		FogFit CachedFogFit(float a_near, float a_far, float a_power, float a_max, float a_from, float a_to)
+		{
+			struct Entry
+			{
+				std::array<float, 6> key{};
+				FogFit fit;
+			};
+			static std::mutex mutex;
+			static std::array<Entry, 16> cache{};
+			static std::size_t used = 0, next = 0;
+			const std::array<float, 6> key{ a_near, a_far, a_power, a_max, a_from, a_to };
+			std::scoped_lock lock(mutex);
+			for (std::size_t i = 0; i < used; ++i)
+				if (cache[i].key == key)
+					return cache[i].fit;
+			const FogFit fit = FitFog(a_near, a_far, a_power, a_max, a_from, a_to);
+			cache[next] = { key, fit };
+			next = (next + 1) % cache.size();
+			used = (std::min)(used + 1, cache.size());
+			return fit;
+		}
+
+		// The weather's FO4 fog as an exponential height fog: extinction and near veil fitted to the stock curve over 30 m
+		// to 3 km (FitFog). The height profile comes from the near height mid and range
 		// and the high density scale (fog at height relative to low), the cap from the maximum opacity.
 		struct FogShape
 		{
-			float sigma = 0.0f;  // per km
+			float sigma = 0.0f;      // per km
+			float veil = 0.0f;       // optical depth
+			float veilStart = 0.0f;  // world units
+			float veilWidth = 1.0f;  // world units
 			float floor = 1.0f;
 			float base = 0.0f;    // world units
 			float height = 1.0f;  // world units
@@ -293,23 +345,40 @@ namespace cs::features
 			float farDistance = 0.0f;  // world units
 		};
 
-		FogShape WeatherFog(const RE::TESWeather* a_weather, float a_day)
+		FogShape Lerp(const FogShape& a_from, const FogShape& a_to, float a_t)
+		{
+			return { std::lerp(a_from.sigma, a_to.sigma, a_t), std::lerp(a_from.veil, a_to.veil, a_t), std::lerp(a_from.veilStart, a_to.veilStart, a_t),
+				std::lerp(a_from.veilWidth, a_to.veilWidth, a_t), std::lerp(a_from.floor, a_to.floor, a_t), std::lerp(a_from.base, a_to.base, a_t),
+				std::lerp(a_from.height, a_to.height, a_t), std::lerp(a_from.maxOpacity, a_to.maxOpacity, a_t), std::lerp(a_from.farDistance, a_to.farDistance, a_t) };
+		}
+
+		// The day or night fog of a weather's FNAM (near, far for day and night; power, max; height and density pairs).
+		FogShape WeatherFogAt(const float* a_fog, bool a_night)
 		{
 			FogShape shape;
-			if (!a_weather)
-				return shape;
-			const float* f = a_weather->fogData;
-			const auto pick = [a_day](float a_dayValue, float a_nightValue) { return std::lerp(a_nightValue, a_dayValue, a_day); };
-			const float nearDistance = pick(f[0], f[2]);
-			const float farDistance = (std::max)(pick(f[1], f[3]), nearDistance + 1.0f);
-			const float power = (std::max)(pick(f[4], f[5]), 0.01f);
-			shape.maxOpacity = std::clamp(pick(f[6], f[7]), 0.05f, 1.0f);
-			shape.sigma = FitFogSigma(nearDistance, farDistance, power, shape.maxOpacity, 2100.0f, 210000.0f);
-			shape.base = pick(f[8], f[10]);
-			shape.height = (std::max)(pick(f[9], f[11]) / 3.0f, 1.0f);
-			shape.floor = std::clamp(pick(f[12], f[13]), 0.0f, 1.0f);
+			const int n = a_night ? 1 : 0;
+			const float nearDistance = a_fog[0 + 2 * n];
+			const float farDistance = (std::max)(a_fog[1 + 2 * n], nearDistance + 1.0f);
+			const float power = (std::max)(a_fog[4 + n], 0.01f);
+			shape.maxOpacity = std::clamp(a_fog[6 + n], 0.05f, 1.0f);
+			constexpr float kFrom = 2100.0f, kTo = 210000.0f;
+			const FogFit fit = CachedFogFit(nearDistance, farDistance, power, shape.maxOpacity, kFrom, kTo);
+			shape.sigma = fit.sigma;
+			shape.veil = fit.veil;
+			shape.veilStart = nearDistance;
+			shape.veilWidth = VeilWidth(nearDistance, kFrom);
+			shape.base = a_fog[8 + 2 * n];
+			shape.height = (std::max)(a_fog[9 + 2 * n] / 3.0f, 1.0f);
+			shape.floor = std::clamp(a_fog[12 + n], 0.0f, 1.0f);
 			shape.farDistance = farDistance;
 			return shape;
+		}
+
+		FogShape WeatherFog(const RE::TESWeather* a_weather, float a_day)
+		{
+			if (!a_weather)
+				return {};
+			return Lerp(WeatherFogAt(a_weather->fogData, true), WeatherFogAt(a_weather->fogData, false), a_day);
 		}
 
 		// An interior's fog (its XCLL, or its lighting template's when the cell has none) as the same height fog.
@@ -329,7 +398,12 @@ namespace cs::features
 			const float power = (std::max)(a_data.fogPower, 0.01f);
 			shape.maxOpacity = std::clamp(a_data.fogClamp > 0.0f ? a_data.fogClamp : 1.0f, 0.05f, 1.0f);
 			// Interiors are seen from 1 m to 60 m.
-			shape.sigma = FitFogSigma(nearDistance, farDistance, power, shape.maxOpacity, 70.0f, 4200.0f);
+			constexpr float kFrom = 70.0f, kTo = 4200.0f;
+			const FogFit fit = CachedFogFit(nearDistance, farDistance, power, shape.maxOpacity, kFrom, kTo);
+			shape.sigma = fit.sigma;
+			shape.veil = fit.veil;
+			shape.veilStart = nearDistance;
+			shape.veilWidth = VeilWidth(nearDistance, kFrom);
 			shape.base = a_data.fogHeightMid;
 			shape.height = (std::max)(a_data.fogHeightRange / 3.0f, 1.0f);
 			shape.floor = a_data.fogHeightRange > 0.0f ? std::clamp(a_data.fogHighDensityScale, 0.0f, 1.0f) : 1.0f;
@@ -341,12 +415,6 @@ namespace cs::features
 			const auto farColor = unpack(a_data.fogColorFar, a_data.fogFarColorScale > 0.0f ? a_data.fogFarColorScale : 1.0f);
 			a_color = { 0.5f * (nearColor.x + farColor.x), 0.5f * (nearColor.y + farColor.y), 0.5f * (nearColor.z + farColor.z) };
 			return shape;
-		}
-
-		FogShape Lerp(const FogShape& a_from, const FogShape& a_to, float a_t)
-		{
-			return { std::lerp(a_from.sigma, a_to.sigma, a_t), std::lerp(a_from.floor, a_to.floor, a_t), std::lerp(a_from.base, a_to.base, a_t),
-				std::lerp(a_from.height, a_to.height, a_t), std::lerp(a_from.maxOpacity, a_to.maxOpacity, a_t), std::lerp(a_from.farDistance, a_to.farDistance, a_t) };
 		}
 
 		// Saturation of the current authored upper sky color. Weather flags cannot tell overcast apart (NAC flags its
@@ -400,6 +468,56 @@ namespace cs::features
 		}
 	}
 
+	namespace
+	{
+		// The first cloud provider: the game's 2D cloud layers, projected from Cloud Shadows' occlusion cube.
+		class LayerCloudProvider final : public atmosphere::CloudProvider
+		{
+		public:
+			bool Create()
+			{
+				_shader = Compile("Atmosphere/CloudShadowFromLayers.CS", "CS_CloudShadowFromLayers", kCloudsPath);
+				_cb = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<CB>());
+				_cb->SetName("Atmosphere/CloudMap.Buffer");
+				return _shader != nullptr;
+			}
+			std::string_view Name() const override { return "Game cloud layers"; }
+			bool Available() const override { return _shader && CloudShadows::GetSingleton()->GetOcclusionSRV(); }
+			void RenderShadowSlice(ID3D11DeviceContext* a_context, const atmosphere::CloudMapView& a_view, UINT a_firstRow, UINT a_rows) override
+			{
+				const CB data{ .map = { a_view.originX, a_view.originY, a_view.extent, static_cast<float>(a_view.size) },
+					.slice = { a_view.cameraX, a_view.cameraY, static_cast<float>(a_firstRow), static_cast<float>(a_rows) },
+					// Cloud Shadows' opacity, so the air is shadowed as the ground is.
+					.sun = { a_view.sunX, a_view.sunY, a_view.sunZ, CloudShadows::GetSingleton()->GetOpacity() } };
+				_cb->Update(data);
+				ID3D11Buffer* buffer = _cb->CB();
+				a_context->CSSetConstantBuffers(0, 1, &buffer);
+				ID3D11ShaderResourceView* cube = CloudShadows::GetSingleton()->GetOcclusionSRV();
+				a_context->CSSetShaderResources(0, 1, &cube);
+				ID3D11SamplerState* sampler = cs::render::GetLinearClampSampler();
+				a_context->CSSetSamplers(0, 1, &sampler);
+				ID3D11UnorderedAccessView* uav = a_view.uav;
+				a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+				a_context->CSSetShader(_shader.get(), nullptr, 0);
+				a_context->Dispatch(Groups(a_view.size, 8), Groups(a_rows, 8), 1);
+				uav = nullptr;
+				a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+				cube = nullptr;
+				a_context->CSSetShaderResources(0, 1, &cube);
+			}
+
+		private:
+			struct alignas(16) CB
+			{
+				float map[4];
+				float slice[4];
+				float sun[4];
+			};
+			winrt::com_ptr<ID3D11ComputeShader> _shader;
+			std::unique_ptr<buffer::ConstantBuffer> _cb;
+		};
+	}
+
 	Atmosphere* Atmosphere::GetSingleton()
 	{
 		static Atmosphere instance;
@@ -433,6 +551,12 @@ namespace cs::features
 		// Interiors run no water update; the prepass hook (before the shared data upload) covers them, once a frame.
 		if (!cs::engine::RegisterPreDeferredPrePass(*this, [this] { OnFrame(); }, cs::engine::HookPriority::Early))
 			L->warn("Sky & Atmosphere: no prepass hook; interiors keep the stock fog.");
+		// Cloud providers that draw their own clouds composite them over the sky here (none does yet).
+		cs::engine::RegisterPostForwardSky(*this, [this] {
+			if (CanRun() && _cloudProvider && _cloudProvider->RendersSky() && _produced.load(std::memory_order_acquire))
+				if (auto* context = cs::engine::GetImmediateContext())
+					_cloudProvider->RenderSky(context);
+		});
 		if (!cs::engine::RegisterPreDeferredComposite(*this, [this] { OnPreComposite(); }))
 			L->warn("Sky & Atmosphere: no deferred-composite hook; the stock fog stays.");
 		_registrationsReady.store(true, std::memory_order_release);
@@ -517,6 +641,9 @@ namespace cs::features
 		const cs::util::ShaderDefines froxelDefines{ { "FO4CS_SUBSTRATE", "1" }, { "VOLUMETRIC_SHADOWS", "1" } };
 		_injectCS = Compile("Atmosphere/FroxelInject.CS", "CS_FroxelInject", kFroxelPath, froxelDefines);
 		_integrateCS = Compile("Atmosphere/FroxelIntegrate.CS", "CS_FroxelIntegrate", kFroxelPath, froxelDefines);
+		_cloudMap = cs::render::CreateComputeTexture(kCloudMapSize, kCloudMapSize, DXGI_FORMAT_R16_FLOAT, "Atmosphere/CloudShadowMap");
+		if (auto provider = std::make_unique<LayerCloudProvider>(); provider->Create())
+			_cloudProvider = std::move(provider);
 		_froxelCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<FroxelCB>());
 		_froxelCB->SetName("Atmosphere/Froxel.Buffer");
 		if (!_injectCS || !_integrateCS)
@@ -571,6 +698,9 @@ namespace cs::features
 			const FogShape currentFog = WeatherFog(sky->currentWeather, day);
 			const FogShape fog = sky->lastWeather ? Lerp(WeatherFog(sky->lastWeather, day), currentFog, pct) : currentFog;
 			_inputs.fogSigma = fog.sigma;
+			_inputs.fogVeil = fog.veil;
+			_inputs.fogVeilStart = fog.veilStart * kUnitsToKm;
+			_inputs.fogVeilWidth = fog.veilWidth * kUnitsToKm;
 			_inputs.fogFloor = fog.floor;
 			_inputs.fogBase = fog.base * kUnitsToKm;
 			_inputs.fogInverseHeight = 1.0f / (std::max)(fog.height * kUnitsToKm, 1e-4f);
@@ -592,6 +722,9 @@ namespace cs::features
 					DirectX::XMFLOAT3 color{};
 					const FogShape interiorFog = InteriorFog(*lighting, color);
 					_inputs.fogSigma = interiorFog.sigma * _settings.interiorFogDensity;
+					_inputs.fogVeil = interiorFog.veil * _settings.interiorFogDensity;
+					_inputs.fogVeilStart = interiorFog.veilStart * kUnitsToKm;
+					_inputs.fogVeilWidth = interiorFog.veilWidth * kUnitsToKm;
 					_inputs.fogFloor = interiorFog.floor;
 					_inputs.fogBase = interiorFog.base * kUnitsToKm;
 					_inputs.fogInverseHeight = 1.0f / (std::max)(interiorFog.height * kUnitsToKm, 1e-4f);
@@ -600,6 +733,7 @@ namespace cs::features
 					_inputs.authoredFog = color;
 				} else {
 					_inputs.fogSigma = 0.0f;
+					_inputs.fogVeil = 0.0f;
 				}
 				_inputs.weatherSkyBlend = 1.0f;
 			}
@@ -697,6 +831,12 @@ namespace cs::features
 		p[14] = { kAerialDistance, _settings.fog && _ambientValid && _aerialValid.load(std::memory_order_acquire) ? 1.0f : 0.0f,
 			_settings.volumetricRange / 1000.0f, froxels ? 1.0f : 0.0f };
 		p[15] = { _inputs.authoredFog.x, _inputs.authoredFog.y, _inputs.authoredFog.z, authored };
+		const bool clouds = _settings.cloudShadows && !_inputs.interior && _cloudMapReady.load(std::memory_order_acquire);
+		p[16] = { _cloudOriginX, _cloudOriginY, kCloudMapExtent, clouds ? 1.0f : 0.0f };
+		p[17] = { _settings.cloudShadowStrength, 0.0f, 0.0f, 0.0f };
+		p[18] = { _ambientMean[0].load(std::memory_order_relaxed), _ambientMean[1].load(std::memory_order_relaxed), _ambientMean[2].load(std::memory_order_relaxed),
+			_settings.fogGameAmbient };
+		p[19] = { _inputs.fogVeil * fogDensity, _inputs.fogVeilStart, 1.0f / (std::max)(_inputs.fogVeilWidth, 1e-4f), 0.0f };
 		return p;
 	}
 
@@ -724,8 +864,8 @@ namespace cs::features
 			_inputs.moonIlluminance, _inputs.moonVisible ? "visible" : "hidden", _inputs.cameraAltitudeKm, _inputs.fogFar, _inputs.weatherHaze,
 			_inputs.skySaturation, _inputs.weatherSkyBlend, _inputs.sunriseBegin, _inputs.sunriseEnd, _inputs.sunsetBegin, _inputs.sunsetEnd, _inputs.twilightLift * 180.0f / kPi,
 			_inputs.physicalLuminance, _inputs.ambientSkyLuminance, _inputs.brightnessScale);
-		CS_LOG_EVERY_MS(L, 3000, spdlog::level::info, "Sky & Atmosphere: interior {}, fog sigma {:.3f}/km, max {:.2f}, authored fog ({:.3f}, {:.3f}, {:.3f}), scales near day {:.2f} night {:.2f} far day {:.2f} night {:.2f}",
-			_inputs.interior, _inputs.fogSigma, _inputs.fogMaxOpacity, _inputs.authoredFog.x, _inputs.authoredFog.y, _inputs.authoredFog.z, _fogScaleLog[0], _fogScaleLog[1], _fogScaleLog[2], _fogScaleLog[3]);
+		CS_LOG_EVERY_MS(L, 3000, spdlog::level::info, "Sky & Atmosphere: interior {}, fog sigma {:.3f}/km, veil {:.2f}, max {:.2f}, authored fog ({:.3f}, {:.3f}, {:.3f}), scales near day {:.2f} night {:.2f} far day {:.2f} night {:.2f}",
+			_inputs.interior, _inputs.fogSigma, _inputs.fogVeil, _inputs.fogMaxOpacity, _inputs.authoredFog.x, _inputs.authoredFog.y, _inputs.authoredFog.z, _fogScaleLog[0], _fogScaleLog[1], _fogScaleLog[2], _fogScaleLog[3]);
 		try {
 			RenderLuts(context, _params);
 		} catch (const std::exception& e) {
@@ -833,11 +973,13 @@ namespace cs::features
 		auto* context = cs::engine::GetImmediateContext();
 		if (!context)
 			return;
-		cs::engine::ComputeOMScope scope(context, 2, 1, 1, 0);
+		UpdateCloudMap(context);
+		cs::engine::ComputeOMScope scope(context, 3, 1, 1, 0);
 		cs::render::ScopedComputeSharedDataBinding substrate(context);
 		cs::render::annotation::ScopedEvent event("Atmosphere::Aerial");
-		ID3D11ShaderResourceView* srvs[2]{ _transmittance->srv.get(), _multiScattering->srv.get() };
-		context->CSSetShaderResources(0, 2, srvs);
+		ID3D11ShaderResourceView* srvs[3]{ _transmittance->srv.get(), _multiScattering->srv.get(),
+			_cloudMapReady.load(std::memory_order_acquire) ? _cloudMap->srv.get() : nullptr };
+		context->CSSetShaderResources(0, 3, srvs);
 		ID3D11SamplerState* sampler = cs::render::GetLinearClampSampler();
 		context->CSSetSamplers(0, 1, &sampler);
 		ID3D11UnorderedAccessView* uav = _aerialUAV.get();
@@ -846,12 +988,15 @@ namespace cs::features
 		context->Dispatch(Groups(kAerialSize, 8), Groups(kAerialSize, 8), 1);
 		uav = nullptr;
 		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-		ID3D11ShaderResourceView* noSRVs[2]{};
-		context->CSSetShaderResources(0, 2, noSRVs);
+		ID3D11ShaderResourceView* noSRVs[3]{};
+		context->CSSetShaderResources(0, 3, noSRVs);
 		_aerialValid.store(true, std::memory_order_release);
 
 		const bool volumetric = _settings.volumetric && _injectCS && _integrateCS && _ambient;
-		cs::engine::SetGodrayScale(volumetric && _froxelValid.load(std::memory_order_acquire) ? _settings.nativeGodrays : 1.0f);
+		// The froxels carry the sun's and moon's scattering for the physical share only; the authored share (covered
+		// weathers) keeps the weather's authored godrays, part of its look like its fog color.
+		const float authoredShare = std::clamp(_params[15].w, 0.0f, 1.0f);
+		cs::engine::SetGodrayScale(volumetric && _froxelValid.load(std::memory_order_acquire) ? std::lerp(_settings.nativeGodrays, 1.0f, authoredShare) : 1.0f);
 		if (!volumetric) {
 			_froxelValid.store(false, std::memory_order_release);
 			_historyValid = false;
@@ -863,6 +1008,46 @@ namespace cs::features
 		D3D11_TEXTURE2D_DESC desc{};
 		texture->GetDesc(&desc);
 		RenderFroxels(context, desc.Width, desc.Height);
+	}
+
+	// The map follows the camera on a grid of 1/16 of its extent; a move redraws it whole, otherwise the provider
+	// refreshes one slice a frame (the clouds drift and the sun moves slowly).
+	void Atmosphere::UpdateCloudMap(ID3D11DeviceContext* a_context)
+	{
+		if (!_settings.cloudShadows || _inputs.interior || !_cloudProvider || !_cloudMap || !_cloudProvider->Available()) {
+			_cloudMapReady.store(false, std::memory_order_release);
+			_cloudMapValid = false;
+			return;
+		}
+		const auto camera = cs::engine::GetCapturedWorldCameraRecord();
+		if (!camera)
+			return;
+		const auto origin = cs::engine::CameraWorldOrigin(*camera);
+		const float snap = kCloudMapExtent / 16.0f;
+		const float originX = std::round(origin.x / snap) * snap;
+		const float originY = std::round(origin.y / snap) * snap;
+		const bool moved = !_cloudMapValid || originX != _cloudOriginX || originY != _cloudOriginY;
+		_cloudTask.slices = (std::max)(_cloudProvider->ShadowSlices(), 1u);
+		if (moved)
+			at::FrameScheduler::Invalidate(_cloudTask);
+		if (!_scheduler.Due(_cloudTask))
+			return;
+		const atmosphere::CloudMapView view{ .uav = _cloudMap->uav.get(), .size = kCloudMapSize, .originX = originX, .originY = originY, .extent = kCloudMapExtent, .cameraX = origin.x, .cameraY = origin.y, .sunX = _params[6].x, .sunY = _params[6].y, .sunZ = _params[6].z };
+		cs::engine::ComputeOMScope scope(a_context, 1, 1, 1, 1);
+		cs::render::annotation::ScopedEvent event("Atmosphere::CloudShadowMap");
+		const UINT rowsPerSlice = Groups(kCloudMapSize, _cloudTask.slices);
+		if (moved) {
+			_cloudProvider->RenderShadowSlice(a_context, view, 0, kCloudMapSize);
+		} else {
+			const UINT slice = _scheduler.Slice(_cloudTask);
+			const UINT first = slice * rowsPerSlice;
+			if (first < kCloudMapSize)
+				_cloudProvider->RenderShadowSlice(a_context, view, first, (std::min)(rowsPerSlice, kCloudMapSize - first));
+		}
+		_cloudOriginX = originX;
+		_cloudOriginY = originY;
+		_cloudMapValid = true;
+		_cloudMapReady.store(true, std::memory_order_release);
 	}
 
 	bool Atmosphere::EnsureFroxels(UINT a_width, UINT a_height)
@@ -959,8 +1144,9 @@ namespace cs::features
 		a_context->CSSetSamplers(cs::render::kLinearClampSamplerSlot.first, 1, &sampler);
 		{
 			cs::render::annotation::ScopedEvent event("Atmosphere::FroxelInject");
-			ID3D11ShaderResourceView* srvs[3]{ _transmittance->srv.get(), _ambient->srv.get(), _scatteringSRV[_scatteringIndex].get() };
-			a_context->CSSetShaderResources(0, 3, srvs);
+			ID3D11ShaderResourceView* srvs[5]{ _transmittance->srv.get(), _ambient->srv.get(), _scatteringSRV[_scatteringIndex].get(), nullptr,
+				_cloudMapReady.load(std::memory_order_acquire) ? _cloudMap->srv.get() : nullptr };
+			a_context->CSSetShaderResources(0, 5, srvs);
 			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsMapSlot.first, 1, &shadowMap);
 			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsLightsSlot.first, 1, &shadowLights);
 			if (localLights) {
@@ -974,8 +1160,8 @@ namespace cs::features
 			a_context->Dispatch(Groups(_froxelDims[0], 8), Groups(_froxelDims[1], 8), _froxelDims[2]);
 			uav = nullptr;
 			a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-			ID3D11ShaderResourceView* none[3]{};
-			a_context->CSSetShaderResources(0, 3, none);
+			ID3D11ShaderResourceView* none[5]{};
+			a_context->CSSetShaderResources(0, 5, none);
 			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsMapSlot.first, 1, none);
 			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsLightsSlot.first, 1, none);
 			if (localLights) {
@@ -1045,6 +1231,13 @@ namespace cs::features
 		const auto& rows = a_fo4.DirectionalAmbient;
 		const auto up = [](const DirectX::XMFLOAT4& a_row) { return std::pow((std::max)(a_row.z + a_row.w, 0.0f), 2.2f); };
 		_ambientUp.store(Luminance(up(rows[0]), up(rows[1]), up(rows[2])), std::memory_order_relaxed);
+		// A light color A lights a surface as albedo * A: the mean over the six axes is the FO4 radiance of the uniform
+		// environment the scene's ambient stands for.
+		for (int channel = 0; channel < 3; ++channel) {
+			const auto& row = rows[channel];
+			const auto read = [&row](float a_x, float a_y, float a_z) { return std::pow((std::max)(row.x * a_x + row.y * a_y + row.z * a_z + row.w, 0.0f), 2.2f); };
+			_ambientMean[channel].store((read(1, 0, 0) + read(-1, 0, 0) + read(0, 1, 0) + read(0, -1, 0) + read(0, 0, 1) + read(0, 0, -1)) / 6.0f, std::memory_order_relaxed);
+		}
 
 		if (!_produced.load(std::memory_order_acquire))
 			return;
@@ -1094,6 +1287,7 @@ namespace cs::features
 			field(&Settings::fogDensity, { .format = "%.2f" });
 			field(&Settings::fogPhase, { .format = "%.2f" });
 			field(&Settings::fogAlbedo, { .format = "%.2f" });
+			field(&Settings::fogGameAmbient, { .format = "%.2f" });
 		}
 		if (const ui::Section section{ "atmosphere-volumetric", "Volumetric Light" }; section) {
 			field(&Settings::volumetric);
@@ -1110,6 +1304,9 @@ namespace cs::features
 			field(&Settings::localLightScattering, { .format = "%.2f" });
 			field(&Settings::localLightPhase, { .format = "%.2f" });
 			field(&Settings::volumetricInteriors);
+			field(&Settings::cloudShadows);
+			field(&Settings::cloudShadowStrength, { .format = "%.2f" });
+			dmui::ui::TextDisabled("%s", std::format("Cloud provider: {}", _cloudProvider ? _cloudProvider->Name() : std::string_view{ "none" }).c_str());
 			field(&Settings::interiorFogDensity, { .format = "%.2f" });
 			dmui::ui::TextDisabled("%s", std::format("Froxels {}x{}x{} ({}-pixel tiles), {:.2f} ms", _froxelDims[0], _froxelDims[1], _froxelDims[2], _froxelTile, _froxelMs).c_str());
 		}

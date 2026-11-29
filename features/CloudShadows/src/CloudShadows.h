@@ -31,6 +31,11 @@ namespace cs::features
 
 		static CloudShadows* GetSingleton();
 
+		// The cloud occlusion cube (camera-centred) for other features' compute passes; null while not produced.
+		[[nodiscard]] ID3D11ShaderResourceView* GetOcclusionSRV() const noexcept { return IsEnabled() && IsHealthy() ? _cubeSRV.get() : nullptr; }
+		// The shadow opacity the sun lighting uses, so other consumers shadow alike.
+		[[nodiscard]] float GetOpacity() const noexcept { return _settings.Opacity; }
+
 		std::string_view GetName() const override { return "CloudShadows"; }
 		std::string_view GetDisplayName() const override { return "Cloud Shadows"; }
 		std::string GetCategory() const override { return FeatureCategories::kLighting; }

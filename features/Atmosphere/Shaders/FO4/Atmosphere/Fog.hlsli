@@ -68,7 +68,10 @@ namespace Atmosphere
 		const float x = deltaHeight * fog0.w;
 		const float slope = abs(x) > 1e-4 ? (1.0 - exp(-x)) / x : 1.0 - 0.5 * x;
 		const float layer = exp(-(cameraHeight - fog0.z) * fog0.w);
-		const float opticalDepth = fog0.x * length * (fog0.y + (1.0 - fog0.y) * min(layer * slope, 64.0));
+		// The near veil (a thin layer in front of the camera) at the camera's height.
+		const float4 veil = FO4SharedData::AtmosphereData[19];
+		const float opticalDepth = fog0.x * length * (fog0.y + (1.0 - fog0.y) * min(layer * slope, 64.0)) +
+		                           veil.x * saturate((length - veil.y) * veil.z) * (fog0.y + (1.0 - fog0.y) * min(layer, 64.0));
 		a_transmittance = max(exp(-opticalDepth), 1.0 - fog1.z);
 
 		const Params p = Current();
@@ -81,7 +84,7 @@ namespace Atmosphere
 		                   HenyeyGreenstein(fog1.y, dot(view, sunDir));
 		const float3 moon = FO4SharedData::AtmosphereData[9].rgb * SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, moonDir.z) *
 		                    HenyeyGreenstein(fog1.y, dot(view, moonDir));
-		const float3 ambient = AtmosphereAmbient.Load(int3(0, 0, 0)).rgb;
+		const float3 ambient = lerp(AtmosphereAmbient.Load(int3(0, 0, 0)).rgb, FO4SharedData::AtmosphereData[18].rgb, FO4SharedData::AtmosphereData[18].w);
 		// Under cloud cover the sky is the authored one, and so is the fog's color: the weather's fog color already holds
 		// its lighting, which the clear-sky model cannot.
 		const float3 light = lerp(fog1.x * ((sun + moon) * PI + ambient), a_authored, FO4SharedData::AtmosphereData[15].w);

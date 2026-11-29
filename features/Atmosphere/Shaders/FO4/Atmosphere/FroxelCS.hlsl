@@ -5,6 +5,7 @@
 // frame's reprojected froxel. The integrate pass accumulates in-scattering and transmittance front to back with the
 // energy-conserving step. Built at PreDeferredComposite with the substrate bound.
 
+#include "FO4/Atmosphere/Clouds.hlsli"
 #include "FO4/Atmosphere/Lut.hlsli"
 #include "FO4/FO4ShaderData.hlsli"
 #include "FO4/ShadowSamplingConsumer.hlsli"
@@ -30,6 +31,7 @@ Texture2D<float4> AmbientTexture : register(t1);
 Texture3D<float4> History : register(t2);
 // The integrate pass reads this frame's scattering through an SRV (no typed RGBA16F UAV loads in cs_5_0).
 Texture3D<float4> Scattering : register(t3);
+Texture2D<float> CloudShadowMap : register(t4);
 SamplerState LutSampler : register(s0);
 RWTexture3D<float4> OutScattering : register(u0);
 RWTexture3D<float4> OutIntegrated : register(u1);
@@ -107,8 +109,11 @@ float HenyeyGreenstein(float a_g, float a_cos)
 	const float3 offsetKm = view * distance;
 	const float heightKm = FO4SharedData::AtmosphereData[0].z + offsetKm.z;
 
-	// The weather's height fog, broken up by drifting noise.
-	float density = fog0.x * (fog0.y + (1.0 - fog0.y) * exp(-(heightKm - fog0.z) * fog0.w));
+	// The weather's height fog, broken up by drifting noise. The near veil is spread exactly over this slice's depth.
+	const float4 veil = FO4SharedData::AtmosphereData[19];
+	const float sliceStart = SliceDistance(a_id.z), sliceEnd = SliceDistance(a_id.z + 1.0);
+	const float veilDensity = veil.x * (saturate((sliceEnd - veil.y) * veil.z) - saturate((sliceStart - veil.y) * veil.z)) / max(sliceEnd - sliceStart, 1e-6);
+	float density = (fog0.x + veilDensity) * (fog0.y + (1.0 - fog0.y) * exp(-(heightKm - fog0.z) * fog0.w));
 	[branch] if (Temporal.y > 0.0)
 	{
 		const float3 world = offsetKm + FrameBuffer::CameraPosAdjust.xyz * unitsToKm;
@@ -130,9 +135,11 @@ float HenyeyGreenstein(float a_g, float a_cos)
 			float detailed;
 			shadow = ShadowSampling::GetLightingShadow(offsetKm / unitsToKm, detailed);
 		}
-		const float3 sun = FO4SharedData::AtmosphereData[7].rgb * Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, sunDir.z) * HenyeyGreenstein(fog1.y, dot(view, sunDir));
+		const float clouds = Atmosphere::CloudShadow(CloudShadowMap, LutSampler, FO4SharedData::AtmosphereData[16], FO4SharedData::AtmosphereData[17], offsetKm / unitsToKm,
+			FrameBuffer::CameraPosAdjust.xy, sunDir);
+		const float3 sun = FO4SharedData::AtmosphereData[7].rgb * Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, sunDir.z) * HenyeyGreenstein(fog1.y, dot(view, sunDir)) * clouds;
 		const float3 moon = FO4SharedData::AtmosphereData[9].rgb * Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, moonDir.z) * HenyeyGreenstein(fog1.y, dot(view, moonDir));
-		const float3 ambient = AmbientTexture.Load(int3(0, 0, 0)).rgb;
+		const float3 ambient = lerp(AmbientTexture.Load(int3(0, 0, 0)).rgb, FO4SharedData::AtmosphereData[18].rgb, FO4SharedData::AtmosphereData[18].w);
 		const float3 physical = fog1.x * ((sun + moon) * shadow * Atmosphere::PI + ambient);
 		// Covered weathers' authored share is the consumers' (with the stock fog color at each site); the volume keeps
 		// the physical share and the local lights.

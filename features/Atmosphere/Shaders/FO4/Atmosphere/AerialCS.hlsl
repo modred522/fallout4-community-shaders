@@ -3,11 +3,13 @@
 // the sky's brightness scale) and the mean transmittance from the camera. Built every frame after the camera is set
 // (PreDeferredComposite); the substrate supplies the camera (FrameBuffer) and the parameters (FO4SharedData).
 
+#include "FO4/Atmosphere/Clouds.hlsli"
 #include "FO4/Atmosphere/Lut.hlsli"
 #include "FO4/FO4ShaderData.hlsli"
 
 Texture2D<float4> TransmittanceLut : register(t0);
 Texture2D<float4> MultiScatteringLut : register(t1);
+Texture2D<float> CloudShadowMap : register(t2);
 SamplerState LutSampler : register(s0);
 RWTexture3D<float4> OutAerial : register(u0);
 
@@ -50,7 +52,10 @@ RWTexture3D<float4> OutAerial : register(u0);
 		const float3 extinction = max(m.extinction, 1e-6);
 		const float sunMu = dot(up, sunDir);
 		const float moonMu = dot(up, moonDir);
-		const float3 sunLight = Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, radius, sunMu) * sunE;
+		// Cloud shadows on the haze: crepuscular rays through the gaps.
+		const float clouds = Atmosphere::CloudShadow(CloudShadowMap, LutSampler, FO4SharedData::AtmosphereData[16], FO4SharedData::AtmosphereData[17],
+			view * ((t - 0.5 * dt) / FO4SharedData::AtmosphereData[0].w), FrameBuffer::CameraPosAdjust.xy, sunDir);
+		const float3 sunLight = Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, radius, sunMu) * sunE * clouds;
 		const float3 moonLight = Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, radius, moonMu) * moonE;
 		const float3 multiple = (Atmosphere::MultiScattering(MultiScatteringLut, LutSampler, p, radius, sunMu) * sunE +
 									Atmosphere::MultiScattering(MultiScatteringLut, LutSampler, p, radius, moonMu) * moonE) *

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AtmosphereSettings.h"
+#include "CloudProvider.h"
 #include "Feature.h"
 #include "FeatureCategories.h"
 #include "FrameScheduler.h"
@@ -50,7 +51,7 @@ namespace cs::features
 
 	private:
 		using F4 = DirectX::XMFLOAT4;
-		using Params = std::array<F4, 16>;
+		using Params = std::array<F4, 20>;
 
 		static constexpr UINT kTransmittanceWidth = 256;
 		static constexpr UINT kTransmittanceHeight = 64;
@@ -63,11 +64,11 @@ namespace cs::features
 		// LutCS.hlsl's AtmosphereLut (b0).
 		struct alignas(16) LutCB
 		{
-			F4 atmosphere[16];
+			F4 atmosphere[20];
 			std::uint32_t lutSize[4];
 			std::uint32_t skyViewInfo[4];
 		};
-		static_assert(sizeof(LutCB) == 288);
+		static_assert(sizeof(LutCB) == 352);
 
 		// Engine inputs gathered each frame on the render thread.
 		struct Inputs
@@ -83,6 +84,9 @@ namespace cs::features
 			float fogFar = 0.0f;
 			// The weather's fog as an exponential height fog (blended through transitions and day and night).
 			float fogSigma = 0.0f;          // per km
+			float fogVeil = 0.0f;           // optical depth of the near veil (FitFog)
+			float fogVeilStart = 0.0f;      // km
+			float fogVeilWidth = 1.0f;      // km
 			float fogFloor = 1.0f;          // density share that does not fall off with height
 			float fogBase = 0.0f;           // km
 			float fogInverseHeight = 1.0f;  // per km
@@ -171,6 +175,17 @@ namespace cs::features
 		std::uint32_t _froxelFrame = 0;
 		std::array<float, 4> _fogScaleLog{};
 		std::uint32_t _lastFrame = ~0u;
+
+		// Cloud shadow map (P5): written in slices by the active provider, read by the froxels and the aerial perspective.
+		static constexpr UINT kCloudMapSize = 256;
+		static constexpr float kCloudMapExtent = 32.0f * 70000.0f;  // 32 km across
+		void UpdateCloudMap(ID3D11DeviceContext* a_context);
+		std::unique_ptr<atmosphere::CloudProvider> _cloudProvider;
+		std::unique_ptr<buffer::Texture2D> _cloudMap;
+		float _cloudOriginX = 0.0f, _cloudOriginY = 0.0f;
+		bool _cloudMapValid = false;
+		std::atomic_bool _cloudMapReady{ false };
+		atmosphere::FrameScheduler::Task _cloudTask{ .name = "CloudShadowMap", .policy = atmosphere::FrameScheduler::Policy::kSliced, .slices = 4 };
 		std::unique_ptr<buffer::ConstantBuffer> _lutCB;
 		std::unique_ptr<buffer::Texture2D> _transmittance, _multiScattering;
 		winrt::com_ptr<ID3D11Texture2D> _skyView;
@@ -191,5 +206,7 @@ namespace cs::features
 		std::uint64_t _frames = 0;
 		// Luminance of the engine's ambient (DALC) on an up-facing surface, from the last shared-data write.
 		std::atomic<float> _ambientUp{ 0.0f };
+		// Mean of the engine's ambient over the six axes (FO4 radiance of a uniform environment), from the same write.
+		std::array<std::atomic<float>, 3> _ambientMean{};
 	};
 }

@@ -17,7 +17,8 @@ namespace Atmosphere
 	float3 Retint(float3 a_authored, float3 a_hue)
 	{
 		const float hue = Luminance(a_hue);
-		return hue > 1e-8 ? a_hue * (Luminance(a_authored) / hue) : a_authored * 0.0;
+		// Unlit (the sun and moon both down) keeps the authored color: a hue of zero is no hue.
+		return hue > 1e-8 ? a_hue * (Luminance(a_authored) / hue) : a_authored;
 	}
 
 	float3 CameraTransmittance(float3 a_dir)
@@ -74,7 +75,9 @@ namespace Atmosphere
 
 	float3 Cloud(float3 a_dir, float2 a_uv, float3 a_authored)
 	{
-		return FogSky(a_dir, a_uv, lerp(a_authored, Retint(a_authored, CloudLight()), FO4SharedData::AtmosphereData[10].y));
+		// Covered weathers keep their authored clouds with their authored sky.
+		const float relight = FO4SharedData::AtmosphereData[10].y * (1.0 - FO4SharedData::AtmosphereData[15].w);
+		return FogSky(a_dir, a_uv, lerp(a_authored, Retint(a_authored, CloudLight()), relight));
 	}
 }
 
