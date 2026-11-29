@@ -346,17 +346,22 @@ namespace cs::features
 		// Day, night (by game hour) and interiors: the look's exposure plus an offset, and their own darkest level.
 		const bool interior = cs::engine::IsInterior();
 		const float day = interior ? 1.0f : DayWeight();
-		const float compensationEV = _settings.exposureCompensation +
+		const float compensationEV = pp::Exposure(_settings) +
 		                             (interior ? _settings.interiorExposureOffset : (1.0f - day) * _settings.nightExposureOffset);
 		const float darkestEV = interior ? _settings.adaptationMinInterior : std::lerp(_settings.adaptationMinNight, _settings.adaptationMin, day);
 		const float compensation = std::exp2(compensationEV);
 		const float darkest = std::exp2(darkestEV);
 		const float brightest = std::exp2((std::max)(darkestEV, _settings.adaptationMax));
+		const auto& tint = _settings.nightTintColor;
+		const float tintLuminance = (std::max)(0.2126f * tint[0] + 0.7152f * tint[1] + 0.0722f * tint[2], 1e-3f);
 		_tonemapData = {
 			.exposure = { _settings.autoExposure ? kExposureTarget * compensation : compensation, darkest, brightest, _settings.autoExposure ? 1.0f : 0.0f },
 			.bloom = { _settings.bloomIntensity, _settings.bloomRadius, _settings.bloom ? 1.0f : 0.0f, kProducedMarker },
 			.game = { _settings.gameCinematic, _settings.gameTint, _settings.gameFade, kProducedMarker },
-			.creative = { _creativeLut ? _settings.creativeLutStrength : 0.0f, _creativeLutSize, 0.0f, 0.0f }
+			.creative = { _creativeLut ? _settings.creativeLutStrength * std::lerp(_settings.creativeLutNight, 1.0f, day) : 0.0f, _creativeLutSize, 0.0f, 0.0f },
+			.night = { _settings.autoExposure ? _settings.purkinjeStrength : 0.0f, _settings.purkinjeStart,
+				(std::min)(_settings.purkinjeFull, _settings.purkinjeStart - 0.1f), _settings.nightTint * (1.0f - day) },
+			.nightTint = { tint[0] / tintLuminance, tint[1] / tintLuminance, tint[2] / tintLuminance, 0.0f }
 		};
 		_producedFrame.store(cs::engine::GetFrameCount(), std::memory_order_release);
 	}
@@ -375,8 +380,8 @@ namespace cs::features
 			.purkinjeMaxEV = 0.0f,
 			.purkinjeStrength = 0.0f,
 			.exposureTarget = kExposureTarget,
-			.lowPercent = _settings.meteringLow,
-			.highPercent = _settings.meteringHigh
+			.lowPercent = pp::Metering(_settings)[0],
+			.highPercent = pp::Metering(_settings)[1]
 		};
 		_resetAdaptation = false;
 		_autoExposureCB->Update(data);
@@ -441,18 +446,23 @@ namespace cs::features
 		data.asccdl[1] = { 1.0f, 1.0f, 1.0f, 0.0f };
 		data.liftgammagain[2] = { 1.0f, 1.0f, 1.0f, 1.0f };
 		data.inOutGamma = { 1.0f, 1.0f, 1.0f, 1.0f };
-		data.oklchSaturation = { _settings.saturation, _settings.vibrance, 0.0f, 0.0f };
+		// A look may flatten the grading (ENB-style) and override the curve's parameters.
+		const auto* look = _settings.look < pp::kLooks.size() ? &pp::kLooks[_settings.look] : nullptr;
+		const float saturation = _settings.saturation * (look ? look->saturation : 1.0f);
+		const float contrast = _settings.contrast * (look ? look->contrast : 1.0f);
+		const auto& params = look && look->params[0] != 0.0f ? look->params : tonemapper.defaults;
+		data.oklchSaturation = { saturation, _settings.vibrance, 0.0f, 0.0f };
 		for (auto& mixer : data.oklchColorMixer)
 			mixer = { 0.0f, 1.0f, 0.0f, 0.0f };
-		data.contrast = { _settings.contrast, _settings.contrast, _settings.contrast, 0.0f };
+		data.contrast = { contrast, contrast, contrast, 0.0f };
 		data.pivot = { 0.18f, 0.18f, 0.18f, 0.0f };
 		data.exposureTemperatureTint = { std::exp2(_settings.gradingExposure), _settings.temperature, _settings.tint, 0.0f };
 		data.shadows = { _settings.shadowsGain[0], _settings.shadowsGain[1], _settings.shadowsGain[2], 0.0f };
 		data.midtones = { _settings.midtonesGain[0], _settings.midtonesGain[1], _settings.midtonesGain[2], 0.0f };
 		data.highlights = { _settings.highlightsGain[0], _settings.highlightsGain[1], _settings.highlightsGain[2], 0.0f };
 		data.shadowsHighlightsRange = { 0.0f, 0.3f, 0.55f, 1.0f };
-		data.tonemapParams[0] = { tonemapper.defaults[0], tonemapper.defaults[1], tonemapper.defaults[2], tonemapper.defaults[3] };
-		data.tonemapParams[1] = { tonemapper.defaults[4], tonemapper.defaults[5], tonemapper.defaults[6], tonemapper.defaults[7] };
+		data.tonemapParams[0] = { params[0], params[1], params[2], params[3] };
+		data.tonemapParams[1] = { params[4], params[5], params[6], params[7] };
 		StoreMatrix(pp::getWhiteAdaptedRGBMatrix(spaces[kInputSpace], spaces[kWorkingSpace]), data.inputToWorking);
 		StoreMatrix(pp::getWhiteAdaptedRGBMatrix(spaces[kWorkingSpace], spaces[tonemapper.input]), data.workingToTonemap);
 		StoreMatrix(pp::getWhiteAdaptedRGBMatrix(spaces[tonemapper.output], spaces[kOutputSpace]), data.tonemapToOutput);
@@ -560,27 +570,33 @@ namespace cs::features
 			}();
 			field.Choice(&Settings::look, looks);
 			if (!custom)
-				dmui::ui::TextDisabled("%s", std::format("{} curve, {:+.1f} EV, bloom {:.3f}. Choose Custom to edit them.",
-												 pp::kTonemappers[_settings.tonemapper].name, _settings.exposureCompensation, _settings.bloomIntensity)
+				dmui::ui::TextDisabled("%s", std::format("{} curve, base {:+.1f} EV, bloom {:.3f}. Choose Custom to change the curve and bloom.",
+												 pp::kTonemappers[_settings.tonemapper].name, pp::kLooks[_settings.look].exposure, _settings.bloomIntensity)
 												 .c_str());
 		}
 		if (const ui::Section section{ "post-processing-exposure", "Exposure" }; section) {
 			field(&Settings::autoExposure);
-			if (custom)
-				field(&Settings::exposureCompensation, { .format = "%.2f EV" });
+			field(&Settings::exposureCompensation, { .format = "%.2f EV" });
 			field(&Settings::adaptationMin, { .format = "%.1f" });
 			field(&Settings::adaptationMax, { .format = "%.1f" });
 			field(&Settings::adaptSpeed, { .format = "%.2f" });
 			field(&Settings::adaptAreaWidth, { .format = "%.2f" });
 			field(&Settings::adaptAreaHeight, { .format = "%.2f" });
-			field(&Settings::meteringLow, { .format = "%.2f" });
-			field(&Settings::meteringHigh, { .format = "%.2f" });
+			if (custom || pp::kLooks[_settings.look].meteringLow < 0.0f) {
+				field(&Settings::meteringLow, { .format = "%.2f" });
+				field(&Settings::meteringHigh, { .format = "%.2f" });
+			}
 		}
 		if (const ui::Section section{ "post-processing-periods", "Night and Interiors" }; section) {
 			field(&Settings::nightExposureOffset, { .format = "%.2f EV" });
 			field(&Settings::adaptationMinNight, { .format = "%.1f" });
 			field(&Settings::interiorExposureOffset, { .format = "%.2f EV" });
 			field(&Settings::adaptationMinInterior, { .format = "%.1f" });
+			field(&Settings::nightTint, { .format = "%.2f" });
+			field(&Settings::nightTintColor, { .label = "Night tint color" });
+			field(&Settings::purkinjeStrength, { .format = "%.2f" });
+			field(&Settings::purkinjeStart, { .format = "%.1f" });
+			field(&Settings::purkinjeFull, { .format = "%.1f" });
 		}
 		if (const ui::Section section{ "post-processing-bloom", "Bloom" }; section) {
 			field(&Settings::bloom);
@@ -611,6 +627,7 @@ namespace cs::features
 		if (const ui::Section section{ "post-processing-creative-lut", "Creative LUT" }; section) {
 			field(&Settings::creativeLut);
 			field(&Settings::creativeLutStrength, { .format = "%.2f" });
+			field(&Settings::creativeLutNight, { .format = "%.2f" });
 			// The folder is listed at most once a second while the menu is open.
 			static std::string found;
 			static auto listed = std::chrono::steady_clock::time_point{};

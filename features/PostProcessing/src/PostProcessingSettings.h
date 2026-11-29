@@ -37,21 +37,32 @@ namespace cs::features::post_processing
 		Tonemapper{ "Reinhard Extended", "ReinhardExt", 0, 0, false, 0, 0, { 1.f, 2.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f } },
 	};
 
-	// A look fixes the tone mapper, exposure compensation and bloom mix; Custom leaves them to the user.
+	// A look fixes the tone mapper and bloom mix and sets a base exposure (the user's compensation adds to it); it may
+	// also scale the grading contrast and saturation, fix the metering range and override the curve's parameters.
+	// Custom leaves all of it to the user.
 	struct Look
 	{
 		std::string_view name;
 		std::uint32_t tonemapper;
-		float exposureCompensation;
+		float exposure;
 		float bloomIntensity;
+		float contrast = 1.0f;
+		float saturation = 1.0f;
+		// Negative keeps the user's metering range.
+		float meteringLow = -1.0f;
+		float meteringHigh = -1.0f;
+		// All zero keeps the tone mapper's default parameters.
+		std::array<float, 8> params{};
 	};
 
 	// FO4 calibration (in-game A/B, 2026-11-29): ACES keeps skies and shadows; GT7 clips bright SDR skies; AgX maps
-	// middle grey brighter, so it sits a stop lower.
+	// middle grey brighter, so it sits a stop lower. ENB-style follows ENB presets such as TKVF4: a flat base
+	// (contrast and saturation 0.8, a soft Reinhard shoulder) for a strong creative LUT, metered on the highlights.
 	inline constexpr std::array kLooks{
 		Look{ "ACES", 2, -0.5f, 0.004f },
 		Look{ "GT7", 0, -0.5f, 0.004f },
 		Look{ "AgX", 1, -1.0f, 0.004f },
+		Look{ "ENB-style", 9, 1.0f, 0.004f, 0.8f, 0.8f, 0.6f, 0.9f, { 1.f, 10.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f } },
 	};
 	inline constexpr std::uint32_t kCustomLook = static_cast<std::uint32_t>(kLooks.size());
 
@@ -63,8 +74,8 @@ namespace cs::features::post_processing
 		std::uint32_t look = 0;
 		// Auto exposure: the 10-90 % trimmed log average of the focus area, adapted over time.
 		bool autoExposure = true;
-		// FO4: half a stop under upstream's middle grey target, which leaves bright skies too light.
-		float exposureCompensation = -0.5f;
+		// Stops on top of the look's base exposure (Custom: the whole compensation).
+		float exposureCompensation = 0.0f;
 		// Vanilla clamps its exposure to luminances between 0.018 and 0.36 (-5.8 to -1.5); nights may go darker.
 		float adaptationMin = -7.0f;
 		float adaptationMax = 0.0f;
@@ -80,6 +91,14 @@ namespace cs::features::post_processing
 		float interiorExposureOffset = 0.0f;
 		float adaptationMinNight = -7.0f;
 		float adaptationMinInterior = -7.0f;
+		// Purkinje shift (upstream's, off by default): rod vision blues dim scenes. It fades in below the start
+		// level (log2 of the adapted luminance) and is full at the full level.
+		float purkinjeStrength = 0.0f;
+		float purkinjeStart = -4.0f;
+		float purkinjeFull = -7.0f;
+		// Night tint: ENB-style moonlight color on the darker tones at night; bright lamps keep their color.
+		float nightTint = 0.0f;
+		settings::Float3 nightTintColor{ 0.47f, 0.71f, 1.0f };
 		// Bloom: thresholded mip chain, upsampled with the 3x3 tent and added before exposure.
 		bool bloom = true;
 		// log2 of the FO4 scene luminance; -10 keeps upstream's near-zero default.
@@ -100,35 +119,51 @@ namespace cs::features::post_processing
 		settings::Float3 shadowsGain{ 1.0f, 1.0f, 1.0f };
 		settings::Float3 midtonesGain{ 1.0f, 1.0f, 1.0f };
 		settings::Float3 highlightsGain{ 1.0f, 1.0f, 1.0f };
-		// FO4: imagespace saturation, brightness and contrast carry imagespace modifiers (VATS, low health), so
-		// they apply in full, where upstream ignores them.
 		// Creative LUT: a display-space LUT after the tone mapper, as ENB and ReShade apply theirs. A file in
 		// Data\F4SE\Plugins\FO4CommunityShaders\PostProcessing\LUTs: a strip image (N*N by N, N = 16, 32 or 64,
 		// ENB and ReShade layout) or an Adobe .cube.
 		std::string creativeLut;
 		float creativeLutStrength = 1.0f;
+		// Share of the strength left at night (by game hour); strong LUTs crush moonlit scenes.
+		float creativeLutNight = 0.5f;
+		// FO4: imagespace saturation, brightness and contrast carry imagespace modifiers (VATS, low health), so
+		// they apply in full, where upstream ignores them.
 		float gameCinematic = 1.0f;
 		float gameTint = 1.0f;
 		float gameFade = 1.0f;
 	};
 
-	// Runs on every settings path: a look overrides the fields it fixes, and the metering range stays ordered.
+	// Runs on every settings path: a look overrides the curve and bloom (every look fixes both, and Custom starts from
+	// the last look's), and the metering range stays ordered. A look's metering applies at run time only (Metering),
+	// so the user's range survives a switch through a look that fixes it.
 	inline void Normalize(Settings& a_settings)
 	{
+		if (a_settings.look < kLooks.size()) {
+			a_settings.tonemapper = kLooks[a_settings.look].tonemapper;
+			a_settings.bloomIntensity = kLooks[a_settings.look].bloomIntensity;
+		}
 		a_settings.meteringHigh = (std::max)(a_settings.meteringHigh, a_settings.meteringLow + 0.05f);
-		if (a_settings.look >= kLooks.size())
-			return;
-		const auto& look = kLooks[a_settings.look];
-		a_settings.tonemapper = look.tonemapper;
-		a_settings.exposureCompensation = look.exposureCompensation;
-		a_settings.bloomIntensity = look.bloomIntensity;
+	}
+
+	// The metering range in use: the look's when it fixes one, else the user's.
+	inline std::array<float, 2> Metering(const Settings& a_settings)
+	{
+		if (a_settings.look < kLooks.size() && kLooks[a_settings.look].meteringLow >= 0.0f)
+			return { kLooks[a_settings.look].meteringLow, kLooks[a_settings.look].meteringHigh };
+		return { a_settings.meteringLow, a_settings.meteringHigh };
+	}
+
+	// The look's base exposure plus the user's compensation, in stops.
+	inline float Exposure(const Settings& a_settings)
+	{
+		return (a_settings.look < kLooks.size() ? kLooks[a_settings.look].exposure : 0.0f) + a_settings.exposureCompensation;
 	}
 
 	inline constexpr settings::Schema kSchema{
 		std::tuple{
-			settings::Field{ "Look", "Look", &Settings::look, {}, settings::Range{ 0u, kCustomLook } }.Help("Calibrated tone mapper, exposure and bloom; Custom unlocks them."),
+			settings::Field{ "Look", "Look", &Settings::look, {}, settings::Range{ 0u, kCustomLook } }.Help("Calibrated tone mapper, base exposure and bloom; Custom unlocks them."),
 			settings::Field{ "AutoExposure", "Auto exposure", &Settings::autoExposure }.Help("Meters the scene with a luminance histogram and adapts exposure over time."),
-			settings::Field{ "ExposureCompensation", "Exposure compensation", &Settings::exposureCompensation, {}, settings::Range{ -6.0f, 6.0f } }.Help("Stops added to the metered exposure."),
+			settings::Field{ "ExposureCompensation", "Exposure compensation", &Settings::exposureCompensation, {}, settings::Range{ -6.0f, 6.0f } }.Help("Stops added to the metered exposure, on top of the look's base."),
 			settings::Field{ "AdaptationMin", "Darkest adapted luminance", &Settings::adaptationMin, {}, settings::Range{ -16.0f, 8.0f } }.Help("log2 of the darkest scene luminance auto exposure brightens fully."),
 			settings::Field{ "AdaptationMax", "Brightest adapted luminance", &Settings::adaptationMax, {}, settings::Range{ -16.0f, 8.0f } }.Help("log2 of the brightest scene luminance auto exposure darkens fully."),
 			settings::Field{ "AdaptSpeed", "Adaptation speed", &Settings::adaptSpeed, {}, settings::Range{ 0.1f, 5.0f } }.Help("How fast exposure follows the scene."),
@@ -140,6 +175,11 @@ namespace cs::features::post_processing
 			settings::Field{ "InteriorExposureOffset", "Interior exposure offset", &Settings::interiorExposureOffset, {}, settings::Range{ -4.0f, 4.0f } }.Help("Stops added in interiors."),
 			settings::Field{ "AdaptationMinNight", "Darkest adapted luminance at night", &Settings::adaptationMinNight, {}, settings::Range{ -16.0f, 8.0f } }.Help("Lower lets nights brighten further."),
 			settings::Field{ "AdaptationMinInterior", "Darkest adapted luminance in interiors", &Settings::adaptationMinInterior, {}, settings::Range{ -16.0f, 8.0f } }.Help("Lower lets dark interiors brighten further."),
+			settings::Field{ "PurkinjeStrength", "Purkinje shift", &Settings::purkinjeStrength, {}, settings::Range{ 0.0f, 1.0f } }.Help("Blue shift of dim scenes, as rod vision sees them."),
+			settings::Field{ "PurkinjeStart", "Purkinje fade-in level", &Settings::purkinjeStart, {}, settings::Range{ -16.0f, 8.0f } }.Help("log2 of the adapted luminance below which the shift starts."),
+			settings::Field{ "PurkinjeFull", "Purkinje full level", &Settings::purkinjeFull, {}, settings::Range{ -16.0f, 8.0f } }.Help("log2 of the adapted luminance at which the shift is full."),
+			settings::Field{ "NightTint", "Night tint", &Settings::nightTint, {}, settings::Range{ 0.0f, 1.0f } }.Help("Moonlight color on darker tones at night; lamps keep theirs."),
+			settings::Float3Field<Settings>{ "NightTintColor", "Night tint color.", &Settings::nightTintColor },
 			settings::Field{ "Bloom", "Bloom", &Settings::bloom }.Help("Call of Duty style mip chain bloom; replaces the vanilla bloom."),
 			settings::Field{ "BloomThreshold", "Bloom threshold", &Settings::bloomThreshold, {}, settings::Range{ -16.0f, 8.0f } }.Help("log2 of the scene luminance below which nothing blooms."),
 			settings::Field{ "BloomRadius", "Bloom radius", &Settings::bloomRadius, {}, settings::Range{ 1.0f, 10.0f } }.Help("Upsampling tent radius in texels."),
@@ -156,6 +196,7 @@ namespace cs::features::post_processing
 			settings::Float3Field<Settings>{ "HighlightsGain", "Highlights gain per channel.", &Settings::highlightsGain },
 			settings::Field{ "CreativeLut", "Creative LUT file", &Settings::creativeLut }.Help("File name in Data/F4SE/Plugins/FO4CommunityShaders/PostProcessing/LUTs; empty for none."),
 			settings::Field{ "CreativeLutStrength", "Creative LUT strength", &Settings::creativeLutStrength, {}, settings::Range{ 0.0f, 1.0f } }.Help("Blend between the graded image and the creative LUT."),
+			settings::Field{ "CreativeLutNight", "Creative LUT at night", &Settings::creativeLutNight, {}, settings::Range{ 0.0f, 1.0f } }.Help("Share of the creative LUT strength left at night."),
 			settings::Field{ "GameCinematic", "Imagespace saturation, brightness and contrast", &Settings::gameCinematic, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's imagespace grading and its modifiers (VATS, low health) applies."),
 			settings::Field{ "GameTint", "Imagespace tint", &Settings::gameTint, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's imagespace tint applies."),
 			settings::Field{ "GameFade", "Imagespace fade", &Settings::gameFade, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's fades to a color apply.") }

@@ -122,6 +122,10 @@ namespace cs::features
 			F4 game;
 			// x strength, y LUT size; zero without a creative LUT.
 			F4 creative;
+			// x Purkinje strength, y fade-in and z full levels (log2 adapted luminance), w night tint weight.
+			F4 night;
+			// Night tint color with luminance 1.
+			F4 nightTint;
 			bool operator==(const TonemapCB&) const = default;
 		};
 

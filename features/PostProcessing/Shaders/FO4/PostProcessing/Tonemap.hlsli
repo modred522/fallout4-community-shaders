@@ -19,6 +19,10 @@ cbuffer PostProcessTonemap : register(b8)
 	float4 PPGame;
 	// x creative LUT strength (0 without one), y its size.
 	float4 PPCreative;
+	// x Purkinje strength, y fade-in and z full levels (log2 adapted luminance), w night tint weight.
+	float4 PPNight;
+	// Night tint color with luminance 1.
+	float4 PPNightTint;
 };
 
 StructuredBuffer<float> PostProcessAdaptation : register(t85);
@@ -60,6 +64,53 @@ namespace PostProcess
 		return (max(a_scene, 0.0) + bloom) * Exposure();
 	}
 
+	// Upstream Composite's Purkinje shift (https://www.ncbi.nlm.nih.gov/pmc/articles/PMC2630540/pdf/nihms80286.pdf):
+	// the blue shift of rod vision in low light, applied to the exposed image.
+	static const float4x3 RGB2LMSR = float4x3(
+										 0.31670331, 0.70299344, 0.08120592,
+										 0.10129085, 0.72118661, 0.12041039,
+										 0.01451538, 0.05643031, 0.53416779,
+										 0.01724063, 0.60147464, 0.40056206) *
+	                                 24.303;
+	static const float3x3 LMS2RGB = float3x3(
+										4.57829597, -4.48749114, 0.31554848,
+										-0.63342362, 2.03236026, -0.36183302,
+										-0.05749394, -0.09275939, 1.90172089) /
+	                                24.303;
+
+	float3 PurkinjeShift(float3 c, float nightAdaptation)
+	{
+		const float3 m = float3(0.63721, 0.39242, 1.6064);
+		const float K = 45.0, S = 10.0, k3 = 0.6, k5 = 0.2, k6 = 0.29, rw = 0.139, p = 0.6189, logExposure = 380.0;
+		float4 lmsr = mul(RGB2LMSR, c * logExposure);
+		float3 g = rsqrt(1 + (0.33 / m) * (lmsr.xyz + float3(k5, k5, k6) * lmsr.w));
+		float gx = g.x / m.x, gy = g.y / m.y, gz = g.z / m.z;
+		float rc_gr = (K / S) * ((1.0 + rw * k3) * gy - (k3 + rw) * gx) * k5 * lmsr.w;
+		float rc_by = (K / S) * (k6 * gz - k3 * (p * k5 * gx + (1.0 - p) * k5 * gy)) * lmsr.w;
+		float rc_lm = K * (p * gx + (1.0 - p) * gy) * k5 * lmsr.w;
+		float3 gain = float3(-0.5 * rc_gr + 0.5 * rc_lm, 0.5 * rc_gr + 0.5 * rc_lm, rc_by + rc_lm) * nightAdaptation;
+		return mul(LMS2RGB, lmsr.rgb + gain) / logExposure;
+	}
+
+	// Purkinje by the adapted level, then the night tint on the darker tones (bright lamps keep their color).
+	float3 Night(float3 a_exposed)
+	{
+		float3 color = a_exposed;
+		[branch] if (PPNight.x > 0.0)
+		{
+			float level = log2(max(PostProcessAdaptation[0], 1e-6));
+			float mix = PPNight.x * (1.0 - saturate((level - PPNight.z) / (PPNight.y - PPNight.z)));
+			if (mix > 1e-3)
+				color = max(PurkinjeShift(color, mix), 0.0);
+		}
+		[branch] if (PPNight.w > 0.0)
+		{
+			float weight = PPNight.w * (1.0 - smoothstep(0.05, 0.6, Color::RGBToLuminance(color)));
+			color = lerp(color, color * PPNightTint.rgb, weight);
+		}
+		return color;
+	}
+
 	// Upstream Apply.hlsli: 14 stops of log input around middle grey.
 	float3 LogToLinear(float3 a_log)
 	{
@@ -83,7 +134,7 @@ namespace PostProcess
 	{
 		const float3 luma = float3(0.2125, 0.7154, 0.0721);
 		float blend = PPGame.x;
-		float3 color = a_exposed * lerp(1.0, a_cinematic.w, blend);
+		float3 color = Night(a_exposed) * lerp(1.0, a_cinematic.w, blend);
 		color = Saturation(color, lerp(1.0, a_cinematic.x, blend));
 		color = LinearContrast(color, lerp(1.0, a_cinematic.z, blend).xxx, 0.18.xxx);
 		color = ApplyLUT(max(color, 0.0));
