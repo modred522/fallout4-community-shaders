@@ -6,6 +6,9 @@
 
 #include <atomic>
 
+struct ID3D11Buffer;
+struct ID3D11ShaderResourceView;
+
 namespace cs::features
 {
 	class LightLimitFix : public ShaderFeature<light_limit_fix::kShaderDefines>
@@ -36,6 +39,9 @@ namespace cs::features
 		settings::LiveSettingsAccess* GetLiveSettings() override { return &_live; }
 		// Applies at the next launch: the boot value gates light creation.
 		bool DeriveUnauthoredLights() const noexcept { return _settings.deriveUnauthoredLights; }
+		// This frame's clusters for other features' compute passes: cones, lights, light list and grid (t34-t37),
+		// local shadow data and maps (t102-t103), the strict-light constants (b3). False before the grid is built.
+		bool GetClusterViews(ID3D11ShaderResourceView* (&a_grid)[4], ID3D11ShaderResourceView* (&a_shadows)[2], ID3D11Buffer*& a_strict) const noexcept;
 		light_limit_fix::LocalShadowConfig GetLocalShadowConfig() const noexcept;
 		void DrawFailLoadMessage() override { DrawSettings(); }
 		bool ProducesTelemetry() const override { return true; }

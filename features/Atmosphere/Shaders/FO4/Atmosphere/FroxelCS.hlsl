@@ -8,6 +8,8 @@
 #include "FO4/Atmosphere/Lut.hlsli"
 #include "FO4/FO4ShaderData.hlsli"
 #include "FO4/ShadowSamplingConsumer.hlsli"
+// Local lights from Light Limit Fix's clusters, with its local shadows.
+#include "FO4/LightLimitFixForward.hlsli"
 
 cbuffer Froxel : register(b0)
 {
@@ -19,6 +21,8 @@ cbuffer Froxel : register(b0)
 	float4 Temporal;
 	// xyz noise offset (wind, km), w 1 = sun cascades available.
 	float4 Wind;
+	// x 1 = clustered local lights, y their scattering scale, z their anisotropy, w the froxel tile in pixels.
+	float4 LocalLights;
 };
 
 Texture2D<float4> TransmittanceLut : register(t0);
@@ -130,9 +134,32 @@ float HenyeyGreenstein(float a_g, float a_cos)
 		const float3 moon = FO4SharedData::AtmosphereData[9].rgb * Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, moonDir.z) * HenyeyGreenstein(fog1.y, dot(view, moonDir));
 		const float3 ambient = AmbientTexture.Load(int3(0, 0, 0)).rgb;
 		const float3 physical = fog1.x * ((sun + moon) * shadow * Atmosphere::PI + ambient);
-		// Covered weathers keep the authored fog color, shadowed by the cascades like the sun share of it.
-		const float3 authored = FO4SharedData::AtmosphereData[15].rgb * lerp(0.6, 1.0, shadow);
-		light = lerp(physical, authored, FO4SharedData::AtmosphereData[15].w);
+		// Covered weathers' authored share is the consumers' (with the stock fog color at each site); the volume keeps
+		// the physical share and the local lights.
+		light = physical * (1.0 - FO4SharedData::AtmosphereData[15].w);
+
+		// Lamps and fires: the froxel's cluster, each light's color at the point (attenuation, cone, local shadow).
+		[branch] if (LocalLights.x > 0.5)
+		{
+			const float3 world = offsetKm / unitsToKm;
+			const float3 viewPosition = FrameBuffer::WorldToView(world);
+			uint lightOffset, lightCount;
+			float3 local = 0.0;
+			if (FO4LightLimitFix::GetClusterLights(viewPosition, lightOffset, lightCount)) {
+				[loop] for (uint i = 0; i < min(lightCount, 32u); ++i)
+				{
+					const uint index = LightLimitFix::lightList[lightOffset + i];
+					const LightLimitFix::Light lamp = LightLimitFix::lights[index];
+					// Shadow casters without a local shadow still light the fog (unshadowed).
+					if (LightLimitFix::IsLightIgnored(lamp))
+						continue;
+					const float3 toLight = normalize(lamp.positionWS.xyz - world);
+					const float3 color = FO4LightLimitFix::GetEffectLightColor(index, lamp, viewPosition, world, uv * Dims.xy * LocalLights.w);
+					local += max(color, 0.0) * HenyeyGreenstein(LocalLights.z, dot(view, toLight));
+				}
+			}
+			light += fog1.x * local * Atmosphere::PI * LocalLights.y;
+		}
 	}
 	const float4 current = float4(light * density, density);
 	OutScattering[a_id] = historyValid ? lerp(current, history, Temporal.x) : current;

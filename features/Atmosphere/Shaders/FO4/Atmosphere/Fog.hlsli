@@ -57,7 +57,7 @@ namespace Atmosphere
 
 	// Height fog between the camera and a camera-relative offset (world units): transmittance and in-scattered
 	// radiance (FO4 units). Density is sigma0 * (a + (1 - a) * exp(-(h - h0) / H)), integrated in closed form.
-	void HeightFog(float3 a_offset, out float a_transmittance, out float3 a_inscatter)
+	void HeightFog(float3 a_offset, float3 a_authored, out float a_transmittance, out float3 a_inscatter)
 	{
 		const float4 fog0 = FO4SharedData::AtmosphereData[12];
 		const float4 fog1 = FO4SharedData::AtmosphereData[13];
@@ -84,7 +84,7 @@ namespace Atmosphere
 		const float3 ambient = AtmosphereAmbient.Load(int3(0, 0, 0)).rgb;
 		// Under cloud cover the sky is the authored one, and so is the fog's color: the weather's fog color already holds
 		// its lighting, which the clear-sky model cannot.
-		const float3 light = lerp(fog1.x * ((sun + moon) * PI + ambient), FO4SharedData::AtmosphereData[15].rgb, FO4SharedData::AtmosphereData[15].w);
+		const float3 light = lerp(fog1.x * ((sun + moon) * PI + ambient), a_authored, FO4SharedData::AtmosphereData[15].w);
 		a_inscatter = (1.0 - a_transmittance) * light;
 	}
 
@@ -110,7 +110,7 @@ namespace Atmosphere
 
 	// The weather's fog in front of a camera-relative offset: the froxel volume within the volumetric range (with the
 	// sun's shadows), the analytic height fog for the stretch beyond it.
-	void Fog(float3 a_offset, float2 a_uv, bool a_mainView, out float a_transmittance, out float3 a_inscatter)
+	void Fog(float3 a_offset, float2 a_uv, bool a_mainView, float3 a_authored, out float a_transmittance, out float3 a_inscatter)
 	{
 		[branch] if (a_mainView && FroxelActive())
 		{
@@ -123,20 +123,21 @@ namespace Atmosphere
 			if (distance > range) {
 				float total, start;
 				float3 totalLight, startLight;
-				HeightFog(a_offset, total, totalLight);
-				HeightFog(a_offset * (range / distance), start, startLight);
+				HeightFog(a_offset, a_authored, total, totalLight);
+				HeightFog(a_offset * (range / distance), a_authored, start, startLight);
 				beyond = saturate(total / max(start, 1e-4));
 				beyondLight = (1.0 - beyond) * totalLight / max(1.0 - total, 1e-4);
 			}
 			a_transmittance = beyond * volume.a;
-			a_inscatter = beyondLight * volume.a + volume.rgb;
+			// The volume carries the physical share and the local lights; the authored share fills its extinction.
+			a_inscatter = beyondLight * volume.a + volume.rgb + FO4SharedData::AtmosphereData[15].w * a_authored * (1.0 - volume.a);
 			return;
 		}
-		HeightFog(a_offset, a_transmittance, a_inscatter);
+		HeightFog(a_offset, a_authored, a_transmittance, a_inscatter);
 	}
 
 	// Fogged color of a surface: the haze, then the fog in front of it.
-	float3 Apply(float3 a_color, float3 a_offset, float2 a_uv)
+	float3 Apply(float3 a_color, float3 a_offset, float2 a_uv, float3 a_authored)
 	{
 		const float unitsToKm = FO4SharedData::AtmosphereData[0].w;
 		const float distance = sqrt(dot(a_offset, a_offset));
@@ -144,18 +145,24 @@ namespace Atmosphere
 		const float4 aerial = mainView ? Aerial(a_uv, distance * unitsToKm) : float4(0.0, 0.0, 0.0, 1.0);
 		float transmittance;
 		float3 inscatter;
-		Fog(a_offset, a_uv, mainView, transmittance, inscatter);
+		Fog(a_offset, a_uv, mainView, a_authored, transmittance, inscatter);
 		return (a_color * aerial.a + aerial.rgb) * transmittance + inscatter;
 	}
 
-	// Deferred composite sites: a view-space position.
-	float3 ApplyView(float3 a_color, float3 a_viewPosition)
+	// Without a stock fog color at hand: the weather's.
+	float3 Apply(float3 a_color, float3 a_offset, float2 a_uv)
 	{
-		return Apply(a_color, FrameBuffer::ViewToWorld(a_viewPosition), FrameBuffer::ViewToUV(a_viewPosition));
+		return Apply(a_color, a_offset, a_uv, FO4SharedData::AtmosphereData[15].rgb);
+	}
+
+	// Deferred composite sites: a view-space position.
+	float3 ApplyView(float3 a_color, float3 a_viewPosition, float3 a_authored)
+	{
+		return Apply(a_color, FrameBuffer::ViewToWorld(a_viewPosition), FrameBuffer::ViewToUV(a_viewPosition), a_authored);
 	}
 
 	// Hardware-blended fog (lerp(destination, color, amount)): the same result with the mean transmittance.
-	float4 Layer(float3 a_offset, float2 a_uv)
+	float4 Layer(float3 a_offset, float2 a_uv, float3 a_authored)
 	{
 		const float unitsToKm = FO4SharedData::AtmosphereData[0].w;
 		const float distance = sqrt(dot(a_offset, a_offset));
@@ -163,14 +170,14 @@ namespace Atmosphere
 		const float4 aerial = mainView ? Aerial(a_uv, distance * unitsToKm) : float4(0.0, 0.0, 0.0, 1.0);
 		float transmittance;
 		float3 inscatter;
-		Fog(a_offset, a_uv, mainView, transmittance, inscatter);
+		Fog(a_offset, a_uv, mainView, a_authored, transmittance, inscatter);
 		const float amount = 1.0 - aerial.a * transmittance;
 		return float4((aerial.rgb * transmittance + inscatter) / max(amount, 1e-4), amount);
 	}
 
-	float4 LayerView(float3 a_viewPosition)
+	float4 LayerView(float3 a_viewPosition, float3 a_authored)
 	{
-		return Layer(FrameBuffer::ViewToWorld(a_viewPosition), FrameBuffer::ViewToUV(a_viewPosition));
+		return Layer(FrameBuffer::ViewToWorld(a_viewPosition), FrameBuffer::ViewToUV(a_viewPosition), a_authored);
 	}
 
 	// The weather's fog in front of the sky, out to the fog distance (the sky-view LUT already holds the atmosphere);
@@ -180,7 +187,11 @@ namespace Atmosphere
 		a_transmittance = 1.0;
 		a_inscatter = 0.0;
 		if (FO4SharedData::AtmosphereData[13].w > 0.0)
-			Fog(a_dir * (FO4SharedData::AtmosphereData[13].w / FO4SharedData::AtmosphereData[0].w), a_uv, MainView(a_dir, a_uv), a_transmittance, a_inscatter);
+			Fog(a_dir * (FO4SharedData::AtmosphereData[13].w / FO4SharedData::AtmosphereData[0].w), a_uv, MainView(a_dir, a_uv), FO4SharedData::AtmosphereData[15].rgb, a_transmittance, a_inscatter);
+		// Covered weathers keep their authored sky, which already is the fog's sky (the stock fog leaves the sky alone).
+		const float share = FO4SharedData::AtmosphereData[15].w;
+		a_transmittance = lerp(a_transmittance, 1.0, share);
+		a_inscatter *= 1.0 - share;
 	}
 
 	// Alpha-blended sky layers (dome, clouds): over the fogged dome, a fogged layer composites to the fogged result.

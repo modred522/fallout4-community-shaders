@@ -89,6 +89,7 @@ namespace cs::features
 			float fogMaxOpacity = 1.0f;
 			float fogSkyDistance = 0.0f;  // km
 			DirectX::XMFLOAT3 authoredFog{};
+			bool interior = false;
 			float weatherHaze = 1.0f;
 			// Overcast estimate from the authored upper sky color's saturation (grey = overcast).
 			float weatherSkyBlend = 0.0f;
@@ -143,8 +144,9 @@ namespace cs::features
 			float placement[4];
 			float temporal[4];
 			float wind[4];
+			float localLights[4];
 		};
-		static_assert(sizeof(FroxelCB) == 64);
+		static_assert(sizeof(FroxelCB) == 80);
 		bool EnsureFroxels(UINT a_width, UINT a_height);
 		void RenderFroxels(ID3D11DeviceContext* a_context, UINT a_width, UINT a_height);
 		void AdaptFroxels();
@@ -167,6 +169,8 @@ namespace cs::features
 		float _froxelMs = 0.0f;
 		DirectX::XMFLOAT3 _windOffset{};
 		std::uint32_t _froxelFrame = 0;
+		std::array<float, 4> _fogScaleLog{};
+		std::uint32_t _lastFrame = ~0u;
 		std::unique_ptr<buffer::ConstantBuffer> _lutCB;
 		std::unique_ptr<buffer::Texture2D> _transmittance, _multiScattering;
 		winrt::com_ptr<ID3D11Texture2D> _skyView;

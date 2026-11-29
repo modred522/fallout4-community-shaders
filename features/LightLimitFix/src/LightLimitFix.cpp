@@ -572,6 +572,21 @@ namespace cs::features
 			a_feature.lightLimitFixSettings.LocalShadowTexelSize = g_state.localShadows.TexelSize();
 		}
 	}
+	bool LightLimitFix::GetClusterViews(ID3D11ShaderResourceView* (&a_grid)[4], ID3D11ShaderResourceView* (&a_shadows)[2], ID3D11Buffer*& a_strict) const noexcept
+	{
+		if (!g_state.gridBuilt.load()) {
+			return false;
+		}
+		a_grid[0] = g_state.grid.ConesView();
+		a_grid[1] = g_state.grid.LightsView();
+		a_grid[2] = g_state.grid.IndexListView();
+		a_grid[3] = g_state.grid.GridView();
+		a_shadows[0] = g_state.localShadows.DataView();
+		a_shadows[1] = g_state.localShadows.CacheView();
+		a_strict = g_state.strict.CB();
+		return true;
+	}
+
 	void LightLimitFix::OnD3D11Ready(IDXGIAdapter*, ID3D11Device*)
 	{
 		g_state.deferred.Create();

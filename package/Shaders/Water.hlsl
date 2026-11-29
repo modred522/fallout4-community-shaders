@@ -598,7 +598,7 @@ float3 atmosphere(float3 eyeToPosition, out float alpha)
 #	ifdef FO4_ATMOSPHERE_FOG
 	[branch] if (Atmosphere::FogActive())
 	{
-		const float4 layer = Atmosphere::LayerView(eyeToPosition);
+		const float4 layer = Atmosphere::LayerView(eyeToPosition, fog);
 		alpha = layer.a;
 		return layer.rgb;
 	}

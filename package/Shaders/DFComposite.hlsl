@@ -1018,7 +1018,7 @@ PS_OUTPUT main(PS_INPUT input)
 		output.color.xyz = lerp(aoColor, colorStack, fogMixFactor);
 #	ifdef FO4_ATMOSPHERE_FOG
 		[branch] if (Atmosphere::FogActive())
-			output.color.xyz = Atmosphere::ApplyView(aoColor, positionView);
+			output.color.xyz = Atmosphere::ApplyView(aoColor, positionView, fogColor);
 #	endif
 		output.color.w = 1.0;
 	} else {
@@ -1425,7 +1425,7 @@ float4 main(float4 position : SV_POSITION) : SV_Target0
 		output = float4(lerp(color, fogColor, fogAmount), 1.0);
 #		ifdef FO4_ATMOSPHERE_FOG
 		[branch] if (Atmosphere::FogActive())
-			output.xyz = Atmosphere::ApplyView(color, viewPosition);
+			output.xyz = Atmosphere::ApplyView(color, viewPosition, fogColor);
 #		endif
 	} else {
 		output = 0.0;
@@ -1670,7 +1670,7 @@ float4 main(float4 svpos : SV_POSITION) : SV_Target
 		result = float4(lerp(col, fogC, amt), 0.5);
 #	ifdef FO4_ATMOSPHERE_FOG
 		[branch] if (Atmosphere::FogActive())
-			result.xyz = Atmosphere::ApplyView(col, pos.xyz);
+			result.xyz = Atmosphere::ApplyView(col, pos.xyz, fogC);
 #	endif
 	} else {
 		result = float4(0.0, 0.0, 0.0, 0.0);
@@ -2297,7 +2297,7 @@ PS_OUTPUT main(PS_INPUT input)
 		output.color.xyz = lerp(ambientWeighted, selectedFog, fogMixFactor);
 #		ifdef FO4_ATMOSPHERE_FOG
 		[branch] if (Atmosphere::FogActive())
-			output.color.xyz = Atmosphere::ApplyView(ambientWeighted, posView);
+			output.color.xyz = Atmosphere::ApplyView(ambientWeighted, posView, fogColor);
 #		endif
 #		if COMPOSITE_ALPHA_ONE
 		output.color.w = 1.0;
@@ -2309,7 +2309,7 @@ PS_OUTPUT main(PS_INPUT input)
 		output.color.w = fogMixFactor;
 #		ifdef FO4_ATMOSPHERE_FOG
 		[branch] if (Atmosphere::FogActive())
-			output.color = Atmosphere::LayerView(posView);
+			output.color = Atmosphere::LayerView(posView, fogColor);
 #		endif
 #	endif
 	}
@@ -2911,7 +2911,7 @@ float4 main(PSInput input) : SV_Target0
 
 #		ifdef FO4_ATMOSPHERE_FOG
 		[branch] if (Atmosphere::FogActive())
-			color = Atmosphere::ApplyView(color, worldPosition);
+			color = Atmosphere::ApplyView(color, worldPosition, fogColor);
 		else
 #		endif
 			color = lerp(color, fogColor, fogAmount);
@@ -3539,7 +3539,7 @@ float4 main(float4 position : SV_POSITION) : SV_Target0
 		float3 outputColor = lerp(composite, selectedFog, fogMix);
 #	ifdef FO4_ATMOSPHERE_FOG
 		[branch] if (Atmosphere::FogActive())
-			outputColor = Atmosphere::ApplyView(composite, reconstructed.xyz);
+			outputColor = Atmosphere::ApplyView(composite, reconstructed.xyz, fogColor);
 #	endif
 		result = float4(outputColor, 0.5);
 	} else {

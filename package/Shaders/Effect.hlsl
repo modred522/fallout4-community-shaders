@@ -816,7 +816,7 @@ PSOutput main(PSInput input)
 #		if defined(FO4_ATMOSPHERE_FOG) && !defined(PIPBOY_SCREEN)
 	[branch] if (Atmosphere::FogActive())
 	{
-		const float4 fogLayer = Atmosphere::Layer(FO4Forward::WorldPosition(input.Position.xyz), FO4Forward::ScreenUV(input.Position.xyz));
+		const float4 fogLayer = Atmosphere::Layer(FO4Forward::WorldPosition(input.Position.xyz), FO4Forward::ScreenUV(input.Position.xyz), input.FogParam.xyz);
 #			if defined(ADDBLEND)
 		blendedColor = lightColor * (1.0 - fogLayer.a);
 #			elif defined(MULTBLEND)

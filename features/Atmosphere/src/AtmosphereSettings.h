@@ -54,6 +54,12 @@ namespace cs::features::atmosphere
 		bool volumetricAdaptive = true;
 		float volumetricBudget = 1.0f;  // ms
 		float nativeGodrays = 0.0f;
+		// Local lights in the froxel volume (Light Limit Fix clusters, with local shadows), and interiors.
+		bool volumetricLocalLights = true;
+		float localLightScattering = 1.0f;
+		float localLightPhase = 0.3f;
+		bool volumetricInteriors = true;
+		float interiorFogDensity = 1.0f;
 		// Quality.
 		std::uint32_t skyViewSteps = 48;
 	};
@@ -90,6 +96,11 @@ namespace cs::features::atmosphere
 			settings::Field{ "VolumetricAdaptive", "Adaptive quality", &Settings::volumetricAdaptive }.Help("Coarsens the froxel tiles while the volume exceeds its budget and refines them when it has room."),
 			settings::Field{ "VolumetricBudget", "Volumetric budget", &Settings::volumetricBudget, {}, settings::Range{ 0.25f, 4.0f } }.Help("GPU milliseconds the adaptive quality aims for."),
 			settings::Field{ "NativeGodrays", "Native godrays", &Settings::nativeGodrays, {}, settings::Range{ 0.0f, 1.0f } }.Help("Scale of the game's NVIDIA godrays while the volumetric light runs (needs Sky Sync); 0 avoids doubled shafts."),
+			settings::Field{ "VolumetricLocalLights", "Local lights in fog", &Settings::volumetricLocalLights }.Help("Lamps, fires and spotlights scatter in the volumetric fog, shadowed by their local shadow maps (needs Light Limit Fix)."),
+			settings::Field{ "LocalLightScattering", "Local light scattering", &Settings::localLightScattering, {}, settings::Range{ 0.0f, 8.0f } }.Help("Scale of the local lights' scattering in the fog."),
+			settings::Field{ "LocalLightPhase", "Local light anisotropy", &Settings::localLightPhase, {}, settings::Range{ 0.0f, 0.9f } }.Help("Henyey-Greenstein anisotropy of the local lights' scattering."),
+			settings::Field{ "VolumetricInteriors", "Interior fog", &Settings::volumetricInteriors }.Help("Interiors get the volumetric fog from their lighting's fog, lit by local lights."),
+			settings::Field{ "InteriorFogDensity", "Interior fog density", &Settings::interiorFogDensity, {}, settings::Range{ 0.0f, 8.0f } }.Help("Scale of the interior fog's density."),
 			settings::Field{ "SkyViewSteps", "Sky-view steps", &Settings::skyViewSteps, {}, settings::Range{ 8u, 64u } }.Help("Ray-march steps of the per-frame sky-view LUT.") }
 	};
 }

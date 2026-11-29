@@ -1,5 +1,6 @@
 #include "Atmosphere.h"
 
+#include "LightLimitFix.h"
 #include "Log.h"
 #include "LogThrottle.h"
 #include "Menu/Section.h"
@@ -246,10 +247,41 @@ namespace cs::features
 			return std::lerp(night, day, a_day);
 		}
 
-		// The weather's FO4 fog as an exponential height fog. The stock curve ((d - near) / (far - near))^power with a
-		// low power is mostly an immediate veil (NAC fog: 65 percent at 50 m, 74 at 200 m), which no exponential follows;
-		// extinction matches where it reaches 3/4 of its maximum opacity, close to a least-squares fit over 30 m to 3 km
-		// (NAC fog 5.9 per km, clear 0.63 per km). The height profile comes from the near height mid and range
+		// Extinction (per km) whose capped exponential min(1 - exp(-sigma d), max) best follows the stock curve
+		// min(((d - near) / (far - near))^power, max) in least squares over log-spaced distances between a_from and a_to
+		// (world units). Low powers make an immediate veil and high powers a late wall; no exponential follows either
+		// exactly, and a single matched point overshoots one end.
+		float FitFogSigma(float a_near, float a_far, float a_power, float a_max, float a_from, float a_to)
+		{
+			constexpr int kSamples = 12;
+			std::array<float, kSamples> distance{}, target{};
+			for (int i = 0; i < kSamples; ++i) {
+				distance[i] = a_from * std::pow(a_to / a_from, i / (kSamples - 1.0f));
+				const float x = std::clamp((distance[i] - a_near) / (std::max)(a_far - a_near, 1.0f), 0.0f, 1.0f);
+				target[i] = (std::min)(std::pow(x, a_power), a_max);
+			}
+			const auto error = [&](float a_logSigma) {
+				const float sigma = std::exp(a_logSigma);
+				float sum = 0.0f;
+				for (int i = 0; i < kSamples; ++i) {
+					const float fog = (std::min)(1.0f - std::exp(-sigma * distance[i] * kUnitsToKm), a_max);
+					sum += (fog - target[i]) * (fog - target[i]);
+				}
+				return sum;
+			};
+			float low = std::log(1e-3f), high = std::log(1e3f);
+			for (int step = 0; step < 48; ++step) {
+				const float a = low + (high - low) * 0.381966f, b = low + (high - low) * 0.618034f;
+				if (error(a) < error(b))
+					high = b;
+				else
+					low = a;
+			}
+			return std::exp(0.5f * (low + high));
+		}
+
+		// The weather's FO4 fog as an exponential height fog: extinction fitted to the stock curve over 30 m to 3 km
+		// (FitFogSigma). The height profile comes from the near height mid and range
 		// and the high density scale (fog at height relative to low), the cap from the maximum opacity.
 		struct FogShape
 		{
@@ -272,13 +304,42 @@ namespace cs::features
 			const float farDistance = (std::max)(pick(f[1], f[3]), nearDistance + 1.0f);
 			const float power = (std::max)(pick(f[4], f[5]), 0.01f);
 			shape.maxOpacity = std::clamp(pick(f[6], f[7]), 0.05f, 1.0f);
-			const float target = 0.75f * shape.maxOpacity;
-			const float distance = nearDistance + (farDistance - nearDistance) * std::pow(target, 1.0f / power);
-			shape.sigma = -std::log(1.0f - target) / (std::max)(distance * kUnitsToKm, 1e-4f);
+			shape.sigma = FitFogSigma(nearDistance, farDistance, power, shape.maxOpacity, 2100.0f, 210000.0f);
 			shape.base = pick(f[8], f[10]);
 			shape.height = (std::max)(pick(f[9], f[11]) / 3.0f, 1.0f);
 			shape.floor = std::clamp(pick(f[12], f[13]), 0.0f, 1.0f);
 			shape.farDistance = farDistance;
+			return shape;
+		}
+
+		// An interior's fog (its XCLL, or its lighting template's when the cell has none) as the same height fog.
+		const RE::INTERIOR_DATA* InteriorLighting(const RE::TESObjectCELL& a_cell)
+		{
+			const auto* data = a_cell.cellData.interior;
+			if ((!data || data->fogFar <= data->fogNear) && a_cell.lightingTemplate)
+				data = &a_cell.lightingTemplate->data;
+			return data;
+		}
+
+		FogShape InteriorFog(const RE::INTERIOR_DATA& a_data, DirectX::XMFLOAT3& a_color)
+		{
+			FogShape shape;
+			const float nearDistance = a_data.fogNear;
+			const float farDistance = (std::max)(a_data.fogFar, nearDistance + 1.0f);
+			const float power = (std::max)(a_data.fogPower, 0.01f);
+			shape.maxOpacity = std::clamp(a_data.fogClamp > 0.0f ? a_data.fogClamp : 1.0f, 0.05f, 1.0f);
+			// Interiors are seen from 1 m to 60 m.
+			shape.sigma = FitFogSigma(nearDistance, farDistance, power, shape.maxOpacity, 70.0f, 4200.0f);
+			shape.base = a_data.fogHeightMid;
+			shape.height = (std::max)(a_data.fogHeightRange / 3.0f, 1.0f);
+			shape.floor = a_data.fogHeightRange > 0.0f ? std::clamp(a_data.fogHighDensityScale, 0.0f, 1.0f) : 1.0f;
+			shape.farDistance = farDistance;
+			const auto unpack = [](std::uint32_t a_rgba, float a_scale) {
+				return DirectX::XMFLOAT3{ (a_rgba & 0xFF) / 255.0f * a_scale, ((a_rgba >> 8) & 0xFF) / 255.0f * a_scale, ((a_rgba >> 16) & 0xFF) / 255.0f * a_scale };
+			};
+			const auto nearColor = unpack(a_data.fogColorNear, a_data.fogNearColorScale > 0.0f ? a_data.fogNearColorScale : 1.0f);
+			const auto farColor = unpack(a_data.fogColorFar, a_data.fogFarColorScale > 0.0f ? a_data.fogFarColorScale : 1.0f);
+			a_color = { 0.5f * (nearColor.x + farColor.x), 0.5f * (nearColor.y + farColor.y), 0.5f * (nearColor.z + farColor.z) };
 			return shape;
 		}
 
@@ -369,6 +430,9 @@ namespace cs::features
 			FailLoad("Sky & Atmosphere needs the water-update render hook.");
 			return;
 		}
+		// Interiors run no water update; the prepass hook (before the shared data upload) covers them, once a frame.
+		if (!cs::engine::RegisterPreDeferredPrePass(*this, [this] { OnFrame(); }, cs::engine::HookPriority::Early))
+			L->warn("Sky & Atmosphere: no prepass hook; interiors keep the stock fog.");
 		if (!cs::engine::RegisterPreDeferredComposite(*this, [this] { OnPreComposite(); }))
 			L->warn("Sky & Atmosphere: no deferred-composite hook; the stock fog stays.");
 		_registrationsReady.store(true, std::memory_order_release);
@@ -513,9 +577,32 @@ namespace cs::features
 			_inputs.fogMaxOpacity = fog.maxOpacity;
 			_inputs.fogSkyDistance = fog.farDistance * kUnitsToKm;
 			// The authored fog color (FO4 radiance of fully fogged pixels), for weathers that keep their authored sky.
+			if (const auto* weather = sky->currentWeather) {
+				_fogScaleLog = { weather->fogColorScales[0][1], weather->fogColorScales[0][3], weather->fogColorScales[1][1], weather->fogColorScales[1][3] };
+			}
 			const auto& fogNear = sky->skyColor[RE::TESWeather::kFogNear];
 			const auto& fogFar = sky->skyColor[RE::TESWeather::kFogFar];
 			_inputs.authoredFog = { 0.5f * (fogNear.r + fogFar.r), 0.5f * (fogNear.g + fogFar.g), 0.5f * (fogNear.b + fogFar.b) };
+			// Interiors: the cell's fog, lit by its own lights only.
+			if (_inputs.interior) {
+				const auto* player = RE::PlayerCharacter::GetSingleton();
+				const auto* cell = player ? player->parentCell : nullptr;
+				const auto* lighting = cell ? InteriorLighting(*cell) : nullptr;
+				if (lighting) {
+					DirectX::XMFLOAT3 color{};
+					const FogShape interiorFog = InteriorFog(*lighting, color);
+					_inputs.fogSigma = interiorFog.sigma * _settings.interiorFogDensity;
+					_inputs.fogFloor = interiorFog.floor;
+					_inputs.fogBase = interiorFog.base * kUnitsToKm;
+					_inputs.fogInverseHeight = 1.0f / (std::max)(interiorFog.height * kUnitsToKm, 1e-4f);
+					_inputs.fogMaxOpacity = interiorFog.maxOpacity;
+					_inputs.fogSkyDistance = 0.0f;
+					_inputs.authoredFog = color;
+				} else {
+					_inputs.fogSigma = 0.0f;
+				}
+				_inputs.weatherSkyBlend = 1.0f;
+			}
 			_inputs.ambientSkyLuminance = kPi * kAmbientSkyShare * _ambientUp.load(std::memory_order_relaxed);
 			_inputs.skySaturation = SkySaturation(*sky);
 			const float covered = sky->lastWeather ? std::lerp(CoveredWeather(sky->lastWeather), CoveredWeather(sky->currentWeather), pct) : CoveredWeather(sky->currentWeather);
@@ -594,10 +681,12 @@ namespace cs::features
 			_inputs.brightnessScale = std::exp(std::lerp(std::log(_inputs.brightnessScale), std::log(target), blend));
 		}
 		p[6] = { skySun.x, skySun.y, skySun.z, kSunCosRadius };
-		p[7] = { sun, sun, sun, _settings.multipleScattering };
+		const float sunLight = _inputs.interior ? 0.0f : sun;
+		p[7] = { sunLight, sunLight, sunLight, _settings.multipleScattering };
 		p[8] = { _inputs.moonDir.x, _inputs.moonDir.y, _inputs.moonDir.z, kProducedMarker };
 		// FO4's lights carry no 1/pi (DFLight: diffuse = color * NdotL), so radiance is pi times the physical value.
-		p[9] = { moon, moon, moon, kPi * _settings.skyBrightness * _inputs.brightnessScale };
+		const float moonLight = _inputs.interior ? 0.0f : moon;
+		p[9] = { moonLight, moonLight, moonLight, kPi * _settings.skyBrightness * _inputs.brightnessScale };
 		const float authored = (std::max)(_settings.authoredBlend, _inputs.weatherSkyBlend * _settings.weatherSkyBlend);
 		p[10] = { authored, _settings.cloudRelight, _settings.sunGlare, _settings.starBrightness };
 		p[11] = { glow * 0.5f, glow * 0.65f, glow, 0.0f };
@@ -613,8 +702,14 @@ namespace cs::features
 
 	void Atmosphere::OnFrame()
 	{
-		if (!CanRun() || cs::engine::IsInterior() || cs::engine::IsSkyHidden()) {
+		const auto frame = cs::engine::GetFrameCount();
+		if (frame == _lastFrame)
+			return;
+		_lastFrame = frame;
+		_inputs.interior = cs::engine::IsInterior();
+		if (!CanRun() || (_inputs.interior && !(_settings.volumetricInteriors && _settings.fog)) || (!_inputs.interior && cs::engine::IsSkyHidden())) {
 			_produced.store(false, std::memory_order_release);
+			cs::engine::SetGodrayScale(1.0f);
 			return;
 		}
 		auto* context = cs::engine::GetImmediateContext();
@@ -629,6 +724,8 @@ namespace cs::features
 			_inputs.moonIlluminance, _inputs.moonVisible ? "visible" : "hidden", _inputs.cameraAltitudeKm, _inputs.fogFar, _inputs.weatherHaze,
 			_inputs.skySaturation, _inputs.weatherSkyBlend, _inputs.sunriseBegin, _inputs.sunriseEnd, _inputs.sunsetBegin, _inputs.sunsetEnd, _inputs.twilightLift * 180.0f / kPi,
 			_inputs.physicalLuminance, _inputs.ambientSkyLuminance, _inputs.brightnessScale);
+		CS_LOG_EVERY_MS(L, 3000, spdlog::level::info, "Sky & Atmosphere: interior {}, fog sigma {:.3f}/km, max {:.2f}, authored fog ({:.3f}, {:.3f}, {:.3f}), scales near day {:.2f} night {:.2f} far day {:.2f} night {:.2f}",
+			_inputs.interior, _inputs.fogSigma, _inputs.fogMaxOpacity, _inputs.authoredFog.x, _inputs.authoredFog.y, _inputs.authoredFog.z, _fogScaleLog[0], _fogScaleLog[1], _fogScaleLog[2], _fogScaleLog[3]);
 		try {
 			RenderLuts(context, _params);
 		} catch (const std::exception& e) {
@@ -834,6 +931,11 @@ namespace cs::features
 		}
 		++_froxelFrame;
 		auto* shadowMap = VolumetricShadows::GetSingleton()->GetShadowMapSRV();
+		ID3D11ShaderResourceView* clusterViews[4]{};
+		ID3D11ShaderResourceView* localShadowViews[2]{};
+		ID3D11Buffer* strictLights = nullptr;
+		const bool localLights = _settings.volumetricLocalLights && LightLimitFix::GetSingleton()->IsActive() &&
+		                         LightLimitFix::GetSingleton()->GetClusterViews(clusterViews, localShadowViews, strictLights);
 		ID3D11ShaderResourceView* shadowLights = shadowMap ? cs::engine::GetSunShadowLightsSRV<2>() : nullptr;
 		const FroxelCB data{
 			.dims = { _froxelDims[0], _froxelDims[1], _froxelDims[2], _froxelFrame },
@@ -841,12 +943,14 @@ namespace cs::features
 				Halton(_froxelFrame % 64 + 1, 5) - 0.5f },
 			.temporal = { _historyValid ? _settings.volumetricHistory : 0.0f, _settings.volumetricNoise, 1000.0f / (std::max)(_settings.volumetricNoiseSize, 1.0f),
 				_settings.volumetricCheckerboard && _historyValid ? 1.0f : 0.0f },
-			.wind = { _windOffset.x, _windOffset.y, _windOffset.z, shadowMap && shadowLights ? 1.0f : 0.0f }
+			.wind = { _windOffset.x, _windOffset.y, _windOffset.z, shadowMap && shadowLights ? 1.0f : 0.0f },
+			.localLights = { localLights ? 1.0f : 0.0f, _settings.localLightScattering, _settings.localLightPhase, static_cast<float>(_froxelTile) }
 		};
 		_froxelCB->Update(data);
 
 		const std::uint32_t current = _scatteringIndex ^ 1u;
-		cs::engine::ComputeOMScope scope(a_context, 4, 1, 2, 1);
+		// The scope clears the low slots; the cascades (t18, t98), clusters (t34-t37, t102-t103) and b3 are unbound below.
+		cs::engine::ComputeOMScope scope(a_context, 4, 1, 2, 4);
 		cs::render::ScopedComputeSharedDataBinding substrate(a_context);
 		ID3D11Buffer* buffer = _froxelCB->CB();
 		a_context->CSSetConstantBuffers(0, 1, &buffer);
@@ -859,6 +963,11 @@ namespace cs::features
 			a_context->CSSetShaderResources(0, 3, srvs);
 			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsMapSlot.first, 1, &shadowMap);
 			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsLightsSlot.first, 1, &shadowLights);
+			if (localLights) {
+				a_context->CSSetShaderResources(cs::render::kLlfForwardSlot.first, 4, clusterViews);
+				a_context->CSSetShaderResources(cs::render::kLlfLocalShadowSlot.first, 2, localShadowViews);
+				a_context->CSSetConstantBuffers(cs::render::kLlfStrictSlot.first, 1, &strictLights);
+			}
 			ID3D11UnorderedAccessView* uav = _scatteringUAV[current].get();
 			a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 			a_context->CSSetShader(_injectCS.get(), nullptr, 0);
@@ -869,6 +978,13 @@ namespace cs::features
 			a_context->CSSetShaderResources(0, 3, none);
 			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsMapSlot.first, 1, none);
 			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsLightsSlot.first, 1, none);
+			if (localLights) {
+				ID3D11ShaderResourceView* noViews[4]{};
+				ID3D11Buffer* noBuffer = nullptr;
+				a_context->CSSetShaderResources(cs::render::kLlfForwardSlot.first, 4, noViews);
+				a_context->CSSetShaderResources(cs::render::kLlfLocalShadowSlot.first, 2, noViews);
+				a_context->CSSetConstantBuffers(cs::render::kLlfStrictSlot.first, 1, &noBuffer);
+			}
 		}
 		{
 			cs::render::annotation::ScopedEvent event("Atmosphere::FroxelIntegrate");
@@ -990,6 +1106,11 @@ namespace cs::features
 			field(&Settings::volumetricAdaptive);
 			field(&Settings::volumetricBudget, { .format = "%.2f ms" });
 			field(&Settings::nativeGodrays, { .format = "%.2f" });
+			field(&Settings::volumetricLocalLights);
+			field(&Settings::localLightScattering, { .format = "%.2f" });
+			field(&Settings::localLightPhase, { .format = "%.2f" });
+			field(&Settings::volumetricInteriors);
+			field(&Settings::interiorFogDensity, { .format = "%.2f" });
 			dmui::ui::TextDisabled("%s", std::format("Froxels {}x{}x{} ({}-pixel tiles), {:.2f} ms", _froxelDims[0], _froxelDims[1], _froxelDims[2], _froxelTile, _froxelMs).c_str());
 		}
 		if (const ui::Section section{ "atmosphere-night", "Night" }; section) {
