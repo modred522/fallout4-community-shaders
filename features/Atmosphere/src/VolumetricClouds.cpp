@@ -73,8 +73,10 @@ namespace cs::features::atmosphere
 		_reprojectCS = CompileCompute("Atmosphere/CloudReproject.CS", "CS_CloudReproject", kTracePath, substrate);
 		_shadowCubeCS = CompileCompute("Atmosphere/CloudShadowCube.CS", "CS_CloudShadowCube", kTracePath, substrate);
 		_shadowMapCS = CompileCompute("Atmosphere/CloudShadowMap.CS", "CS_CloudShadowMap", kTracePath, substrate);
+		_cloudCubeCS = CompileCompute("Atmosphere/CloudCube.CS", "CS_CloudCube", kTracePath, substrate);
+		_occlusionCopyCS = CompileCompute("Atmosphere/CloudShadowCubeCopy.CS", "CS_CloudShadowCubeCopy", kTracePath, substrate);
 		_compositePS = cs::util::CompilePixelShader("Atmosphere/CloudComposite.PS", kCompositePath);
-		if (!_shapeCS || !_detailCS || !_weatherCS || !_traceCS || !_coverageCS || !_reprojectCS || !_shadowCubeCS || !_shadowMapCS || !_compositePS) {
+		if (!_shapeCS || !_detailCS || !_weatherCS || !_traceCS || !_coverageCS || !_reprojectCS || !_shadowCubeCS || !_shadowMapCS || !_cloudCubeCS || !_occlusionCopyCS || !_compositePS) {
 			L->warn("Sky & Atmosphere: the volumetric clouds did not compile; the sky keeps its 2D cloud layers.");
 			return false;
 		}
@@ -86,6 +88,42 @@ namespace cs::features::atmosphere
 		_detail = CreateNoise(a_device, kDetailSize, "Atmosphere/CloudDetailNoise");
 		_weather = cs::render::CreateComputeTexture(kWeatherSize, kWeatherSize, DXGI_FORMAT_R8G8B8A8_UNORM, "Atmosphere/CloudWeatherMap");
 		_coverage = cs::render::CreateComputeTexture(1, 1, DXGI_FORMAT_R16_FLOAT, "Atmosphere/CloudLayerCoverage");
+		{
+			const D3D11_TEXTURE2D_DESC cube{
+				.Width = kCloudCubeSize,
+				.Height = kCloudCubeSize,
+				.MipLevels = 1,
+				.ArraySize = 6,
+				.Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+				.SampleDesc = { 1, 0 },
+				.Usage = D3D11_USAGE_DEFAULT,
+				.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
+				.CPUAccessFlags = 0,
+				.MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE
+			};
+			D3D11_SHADER_RESOURCE_VIEW_DESC cubeSRV{ .Format = cube.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBE };
+			cubeSRV.TextureCube = { .MostDetailedMip = 0, .MipLevels = 1 };
+			const D3D11_UNORDERED_ACCESS_VIEW_DESC cubeUAV{
+				.Format = cube.Format,
+				.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY,
+				.Texture2DArray = { .MipSlice = 0, .FirstArraySlice = 0, .ArraySize = 6 }
+			};
+			DX::ThrowIfFailed(a_device->CreateTexture2D(&cube, nullptr, _cloudCube.put()));
+			DX::ThrowIfFailed(a_device->CreateShaderResourceView(_cloudCube.get(), &cubeSRV, _cloudCubeSRV.put()));
+			DX::ThrowIfFailed(a_device->CreateUnorderedAccessView(_cloudCube.get(), &cubeUAV, _cloudCubeUAV.put()));
+			cs::render::annotation::SetName(_cloudCube.get(), "Atmosphere/CloudCube");
+			D3D11_TEXTURE2D_DESC occlusion = cube;
+			occlusion.Width = occlusion.Height = kOcclusionCubeSize;
+			occlusion.Format = DXGI_FORMAT_R16_FLOAT;
+			D3D11_SHADER_RESOURCE_VIEW_DESC occlusionSRV = cubeSRV;
+			occlusionSRV.Format = occlusion.Format;
+			D3D11_UNORDERED_ACCESS_VIEW_DESC occlusionUAV = cubeUAV;
+			occlusionUAV.Format = occlusion.Format;
+			DX::ThrowIfFailed(a_device->CreateTexture2D(&occlusion, nullptr, _occlusionCube.put()));
+			DX::ThrowIfFailed(a_device->CreateShaderResourceView(_occlusionCube.get(), &occlusionSRV, _occlusionCubeSRV.put()));
+			DX::ThrowIfFailed(a_device->CreateUnorderedAccessView(_occlusionCube.get(), &occlusionUAV, _occlusionCubeUAV.put()));
+			cs::render::annotation::SetName(_occlusionCube.get(), "Atmosphere/CloudOcclusionCube");
+		}
 		const D3D11_SAMPLER_DESC wrap{
 			.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR,
 			.AddressU = D3D11_TEXTURE_ADDRESS_WRAP,
@@ -214,7 +252,7 @@ namespace cs::features::atmosphere
 		};
 		_traceCB->Update(data);
 		_lastCB = data;
-		cs::engine::ComputeOMScope scope(a_context, 8, 1, 4, 1);
+		cs::engine::ComputeOMScope scope(a_context, 8, 1, 6, 1);
 		cs::render::ScopedComputeSharedDataBinding substrate(a_context);
 		ID3D11Buffer* buffer = _traceCB->CB();
 		a_context->CSSetConstantBuffers(0, 1, &buffer);
@@ -269,6 +307,47 @@ namespace cs::features::atmosphere
 			_historyIndex = current;
 			_historyValid = true;
 		}
+		if (!_occlusionReady || (_temporalFrame & 3u) == 0) {
+			// The layer's occlusion in Cloud Shadows' lookup, every fourth frame (the clouds drift slowly).
+			cs::render::annotation::ScopedEvent event("Atmosphere::CloudOcclusion");
+			ID3D11ShaderResourceView* srvs[4]{ _shape->srv.get(), _detail->srv.get(), _weather->srv.get(), _coverage->srv.get() };
+			a_context->CSSetShaderResources(0, 4, srvs);
+			ID3D11UnorderedAccessView* uavs[4]{ nullptr, nullptr, nullptr, _occlusionCubeUAV.get() };
+			a_context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
+			a_context->CSSetShader(_shadowCubeCS.get(), nullptr, 0);
+			a_context->Dispatch(Groups(kOcclusionCubeSize, 8), Groups(kOcclusionCubeSize, 8), 6);
+			ID3D11UnorderedAccessView* noUAVs[4]{};
+			a_context->CSSetUnorderedAccessViews(0, 4, noUAVs, nullptr);
+			ID3D11ShaderResourceView* noSRVs[4]{};
+			a_context->CSSetShaderResources(0, 4, noSRVs);
+			_occlusionReady = true;
+		}
+		{
+			// The off-screen views' clouds, one face a frame.
+			cs::render::annotation::ScopedEvent event("Atmosphere::CloudCube");
+			const UINT face = _temporalFrame % 6;
+			TraceCB cube = data;
+			cube.shadowMap[3] = static_cast<float>(face);
+			_traceCB->Update(cube);
+			ID3D11ShaderResourceView* srvs[4]{ _shape->srv.get(), _detail->srv.get(), _weather->srv.get(), _coverage->srv.get() };
+			a_context->CSSetShaderResources(0, 4, srvs);
+			ID3D11ShaderResourceView* transmittance = a_views.transmittance;
+			ID3D11ShaderResourceView* ambient = a_views.ambient;
+			a_context->CSSetShaderResources(kTransmittanceSlot, 1, &transmittance);
+			a_context->CSSetShaderResources(kAmbientSlot, 1, &ambient);
+			ID3D11UnorderedAccessView* uavs[6]{ nullptr, nullptr, nullptr, nullptr, nullptr, _cloudCubeUAV.get() };
+			a_context->CSSetUnorderedAccessViews(0, 6, uavs, nullptr);
+			a_context->CSSetShader(_cloudCubeCS.get(), nullptr, 0);
+			a_context->Dispatch(Groups(kCloudCubeSize, 8), Groups(kCloudCubeSize, 8), 1);
+			ID3D11UnorderedAccessView* noUAVs[6]{};
+			a_context->CSSetUnorderedAccessViews(0, 6, noUAVs, nullptr);
+			ID3D11ShaderResourceView* noSRVs[4]{};
+			a_context->CSSetShaderResources(0, 4, noSRVs);
+			a_context->CSSetShaderResources(kTransmittanceSlot, 1, noSRVs);
+			a_context->CSSetShaderResources(kAmbientSlot, 1, noSRVs);
+			_traceCB->Update(data);
+			_cloudCubeFaces = (std::min)(_cloudCubeFaces + 1, 6u);
+		}
 		ID3D11SamplerState* noSampler = nullptr;
 		a_context->CSSetSamplers(cs::render::kLinearClampSamplerSlot.first, 1, &noSampler);
 		buffer = nullptr;
@@ -279,7 +358,7 @@ namespace cs::features::atmosphere
 
 	bool VolumetricClouds::WriteLayerShadows(ID3D11DeviceContext* a_context, ID3D11Texture2D* a_cube)
 	{
-		if (!a_context || !a_cube || !_generated || _lastCB.viewport[0] <= 0.0f)
+		if (!a_context || !a_cube || !_generated)
 			return false;
 		if (a_cube != _layerCube) {
 			_layerCubeUAV = nullptr;
@@ -297,26 +376,24 @@ namespace cs::features::atmosphere
 			_layerCube = a_cube;
 			_layerCubeSize = desc.Width;
 		}
-		_traceCB->Update(_lastCB);
-		cs::engine::ComputeOMScope scope(a_context, 4, 1, 4, 1);
-		cs::render::ScopedComputeSharedDataBinding substrate(a_context);
+		if (!_occlusionReady)
+			return false;
+		cs::engine::ComputeOMScope scope(a_context, 10, 1, 4, 0);
 		cs::render::annotation::ScopedEvent event("Atmosphere::CloudLayerShadows");
-		ID3D11Buffer* buffer = _traceCB->CB();
-		a_context->CSSetConstantBuffers(0, 1, &buffer);
-		ID3D11SamplerState* wrap = _wrapSampler.get();
-		a_context->CSSetSamplers(0, 1, &wrap);
-		ID3D11ShaderResourceView* srvs[4]{ _shape->srv.get(), _detail->srv.get(), _weather->srv.get(), _coverage->srv.get() };
-		a_context->CSSetShaderResources(0, 4, srvs);
+		ID3D11SamplerState* clamp = cs::render::GetLinearClampSampler();
+		a_context->CSSetSamplers(cs::render::kLinearClampSamplerSlot.first, 1, &clamp);
+		ID3D11ShaderResourceView* occlusion = _occlusionCubeSRV.get();
+		a_context->CSSetShaderResources(9, 1, &occlusion);
 		ID3D11UnorderedAccessView* uavs[4]{ nullptr, nullptr, nullptr, _layerCubeUAV.get() };
 		a_context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
-		a_context->CSSetShader(_shadowCubeCS.get(), nullptr, 0);
+		a_context->CSSetShader(_occlusionCopyCS.get(), nullptr, 0);
 		a_context->Dispatch(Groups(_layerCubeSize, 8), Groups(_layerCubeSize, 8), 6);
 		ID3D11UnorderedAccessView* noUAVs[4]{};
 		a_context->CSSetUnorderedAccessViews(0, 4, noUAVs, nullptr);
-		ID3D11ShaderResourceView* noSRVs[4]{};
-		a_context->CSSetShaderResources(0, 4, noSRVs);
-		buffer = nullptr;
-		a_context->CSSetConstantBuffers(0, 1, &buffer);
+		occlusion = nullptr;
+		a_context->CSSetShaderResources(9, 1, &occlusion);
+		ID3D11SamplerState* noSampler = nullptr;
+		a_context->CSSetSamplers(cs::render::kLinearClampSamplerSlot.first, 1, &noSampler);
 		return true;
 	}
 

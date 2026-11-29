@@ -957,7 +957,9 @@ namespace cs::features
 		p[18] = { _ambientMean[0].load(std::memory_order_relaxed), _ambientMean[1].load(std::memory_order_relaxed), _ambientMean[2].load(std::memory_order_relaxed),
 			_settings.fogGameAmbient };
 		// The weather's 2D cloud layers give way where the volumetric clouds drew last frame.
-		p[20] = { 1.0f - _cloudLayersReplaced.load(std::memory_order_relaxed), 0.0f, 0.0f, 0.0f };
+		const float replaced = _cloudLayersReplaced.load(std::memory_order_relaxed);
+		const bool cloudCube = replaced > 0.0f && _volumetricClouds && _volumetricClouds->CloudCube();
+		p[20] = { 1.0f - replaced, cloudCube ? 1.0f : 0.0f, 0.0f, 0.0f };
 		p[19] = { _inputs.fogVeil * fogDensity, _inputs.fogVeilStart, 1.0f / (std::max)(_inputs.fogVeilWidth, 1e-4f),
 			_inputs.interior ? 0.0f : authored * _settings.coveredStockFog };
 		return p;
@@ -1088,6 +1090,8 @@ namespace cs::features
 		ID3D11ShaderResourceView* froxel[2]{ fog && _froxelValid.load(std::memory_order_acquire) ? _integratedSRV.get() : nullptr,
 			fog && _skyFogWeight.load(std::memory_order_relaxed) > 0.0f ? _skyFogSRV.get() : nullptr };
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereFroxelSlot.first, 2, froxel);
+		ID3D11ShaderResourceView* cloudCube = ready && _volumetricClouds && _cloudLayersReplaced.load(std::memory_order_relaxed) > 0.0f ? _volumetricClouds->CloudCube() : nullptr;
+		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereCloudSlot.first, 1, &cloudCube);
 	}
 
 	void Atmosphere::OnPreComposite()

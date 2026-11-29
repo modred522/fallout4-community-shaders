@@ -36,6 +36,10 @@ namespace Atmosphere
 		return (sun + moon) * FO4SharedData::AtmosphereData[9].w + FO4SharedData::AtmosphereData[11].rgb;
 	}
 
+	// The volumetric clouds for the views PostForwardSky's composite does not reach (the reflection cube, water
+	// reflections): premultiplied radiance and transmittance, one face refreshed a frame.
+	TextureCube<float4> AtmosphereCloudCube : register(t99);
+
 	float3 Dome(float3 a_dir, float2 a_uv, float3 a_authored)
 	{
 		// Below the horizon the physical sky turns to the dark ground; the dome there is only seen in reflections and the
@@ -43,7 +47,13 @@ namespace Atmosphere
 		float3 dir = a_dir;
 		dir.z = max(dir.z, 0.01);
 		dir = normalize(dir);
-		return FogSky(a_dir, a_uv, lerp(SkyRadiance(dir), a_authored, FO4SharedData::AtmosphereData[10].x));
+		float3 dome = FogSky(a_dir, a_uv, lerp(SkyRadiance(dir), a_authored, FO4SharedData::AtmosphereData[10].x));
+		[branch] if (FO4SharedData::AtmosphereData[20].y > 0.5 && !MainView(a_dir, a_uv))
+		{
+			const float4 cloud = AtmosphereCloudCube.SampleLevel(LinearSampler, a_dir, 0);
+			dome = dome * cloud.a + cloud.rgb;
+		}
+		return dome;
 	}
 
 	// Sun and moon billboards keep their authored brightness; the hue is the transmittance along the view.

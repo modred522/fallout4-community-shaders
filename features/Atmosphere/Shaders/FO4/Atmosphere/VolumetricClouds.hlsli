@@ -30,7 +30,7 @@ cbuffer VolumetricClouds : register(b0)
 	// xy this frame's traced texel within each 2x2 block of the history, z 1 while the history is valid, w the shadow
 	// map's first row.
 	float4 CloudTemporal;
-	// The world shadow map: xy origin (km, absolute world), z extent (km), w unused.
+	// The world shadow map: xy origin (km, absolute world), z extent (km); w the cloud cube's face this frame.
 	float4 CloudShadowMapView;
 };
 

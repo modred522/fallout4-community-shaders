@@ -16,6 +16,8 @@ Texture2D<float4> TraceTexture : register(t5);
 Texture2D<float> TraceDepth : register(t6);
 Texture2D<float4> HistoryTexture : register(t7);
 Texture2D<float> HistoryDepth : register(t8);
+// The volumetric layer's occlusion in Cloud Shadows' lookup (64^2, every fourth frame), upsampled into its cube.
+TextureCube<float> OcclusionCube : register(t9);
 Texture2D<float4> TransmittanceLut : register(t92);
 Texture2D<float4> AmbientTexture : register(t95);
 RWTexture2D<float4> OutCloud : register(u0);
@@ -24,6 +26,8 @@ RWTexture2D<float> OutCoverage : register(u2);
 // The cloud shadows: Cloud Shadows' lookup cube (surfaces) and the world-anchored map (the fog and the haze).
 RWTexture2DArray<float> OutShadowCube : register(u3);
 RWTexture2D<float> OutShadowMap : register(u4);
+// The clouds for the sky's reflection cube (premultiplied radiance, transmittance), one face a frame.
+RWTexture2DArray<float4> OutCloudCube : register(u5);
 
 float3 ViewRay(float2 a_uv)
 {
@@ -72,14 +76,11 @@ void SetCoverage()
 	Clouds::g_coverage = saturate(lerp(CloudWeather.x, 0.2 + 1.5 * CoverageTexture.Load(int3(0, 0, 0)), CloudLighting.z));
 }
 
-[numthreads(8, 8, 1)] void CS_CloudTrace(uint2 a_id : SV_DispatchThreadID) {
-	if (any(a_id >= (uint2)CloudViewport.xy))
-		return;
+// One ray through the cloud shell: premultiplied radiance and transmittance (faded into the sky behind), and the
+// transmittance-weighted cloud depth (km). a_jitter offsets the first step; a_steps and a_lightSamples set the cost.
+void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, out float4 a_cloud, out float a_depth)
+{
 	const Atmosphere::Params p = Atmosphere::MakeParams(FO4SharedData::AtmosphereData);
-	SetCoverage();
-	// This frame's texel of the block (the history fills the other three by reprojection).
-	const float2 uv = (a_id * 2.0 + CloudTemporal.xy + 0.5) / CloudViewport.zw;
-	const float3 dir = ViewRay(uv);
 	const float radius = CloudShell.z;
 	const float bottom = radius + CloudShell.x, top = radius + CloudShell.y;
 	// The camera sits on top of the planet; noise positions use its absolute world position.
@@ -109,9 +110,9 @@ void SetCoverage()
 	float depthSum = 0.0;
 	[branch] if (end > start && start >= 0.0 && CloudCamera.w > 0.0)
 	{
-		const float steps = CloudMarch.x;
+		const float steps = a_steps;
 		const float dt = (end - start) / steps;
-		const float jitter = Hash(a_id + CloudNoise.w * 0.618);
+		const float jitter = a_jitter;
 		const float3 sunDir = FO4SharedData::AtmosphereData[6].xyz;
 		const float3 moonDir = FO4SharedData::AtmosphereData[8].xyz;
 		const float sunIlluminance = FO4SharedData::AtmosphereData[7].x;
@@ -134,7 +135,7 @@ void SetCoverage()
 			{
 				// Optical depth toward the sun: six samples at doubling distances.
 				float lightDepth = 0.0, previous = 0.0;
-				[loop] for (float j = 0.0; j < CloudMarch.y; j += 1.0)
+				[loop] for (float j = 0.0; j < a_lightSamples; j += 1.0)
 				{
 					const float distance = CloudMarch.z * exp2(j);
 					const float3 samplePosition = world + sunDir * distance;
@@ -178,7 +179,20 @@ void SetCoverage()
 		fade *= AtmosphereTransmittance(p, origin, dir, depth) * WeatherFogTransmittance(dir);
 		fade *= saturate((CloudShell.w - depth) / (0.25 * CloudShell.w));
 	}
-	OutCloud[a_id] = float4(radiance * fade, 1.0 - opacity * fade);
+	a_cloud = float4(radiance * fade, 1.0 - opacity * fade);
+	a_depth = depth;
+}
+
+[numthreads(8, 8, 1)] void CS_CloudTrace(uint2 a_id : SV_DispatchThreadID) {
+	if (any(a_id >= (uint2)CloudViewport.xy))
+		return;
+	SetCoverage();
+	// This frame's texel of the block (the history fills the other three by reprojection).
+	const float2 uv = (a_id * 2.0 + CloudTemporal.xy + 0.5) / CloudViewport.zw;
+	float4 cloud;
+	float depth;
+	March(ViewRay(uv), Hash(a_id + CloudNoise.w * 0.618), CloudMarch.x, CloudMarch.y, cloud, depth);
+	OutCloud[a_id] = cloud;
 	OutDepth[a_id] = depth;
 }
 
@@ -325,4 +339,33 @@ float3 CubeDirection(uint a_face, float2 a_uv)
 	const float2 ground = CloudShadowMapView.xy + ((float2(a_id.x, row) + 0.5) / size - 0.5) * CloudShadowMapView.z;
 	const float3 world = float3(ground, max(CloudCamera.z, 0.0));
 	OutShadowMap[uint2(a_id.x, row)] = exp(-SunOpticalDepth(world, FO4SharedData::AtmosphereData[6].xyz) * CloudCamera.w);
+}
+
+// The clouds over the sky in the reflection cube and the other off-screen views (the sky shader composites them over
+// its dome there): one face a frame (CloudShadowMapView.w), fewer steps than the screen.
+[numthreads(8, 8, 1)] void CS_CloudCube(uint2 a_id : SV_DispatchThreadID) {
+	uint size, height, faces;
+	OutCloudCube.GetDimensions(size, height, faces);
+	if (any(a_id >= size))
+		return;
+	SetCoverage();
+	const uint face = (uint)CloudShadowMapView.w;
+	const float3 dir = normalize(CubeDirection(face, (a_id + 0.5) / size * 2.0 - 1.0));
+	float4 cloud = float4(0.0, 0.0, 0.0, 1.0);
+	float depth;
+	[branch] if (dir.z > -0.05)
+		March(dir, 0.5, 32.0, 3.0, cloud, depth);
+	OutCloudCube[uint3(a_id, face)] = cloud;
+}
+
+	// Cloud Shadows' cube (any size) from the small occlusion cube, every frame: Cloud Shadows rewrites its cube from the
+	// 2D layers' draws each frame.
+	[numthreads(8, 8, 1)] void CS_CloudShadowCubeCopy(uint3 a_id : SV_DispatchThreadID)
+{
+	uint size, height, faces;
+	OutShadowCube.GetDimensions(size, height, faces);
+	if (any(a_id.xy >= size) || a_id.z >= 6)
+		return;
+	const float3 dir = normalize(CubeDirection(a_id.z, (a_id.xy + 0.5) / size * 2.0 - 1.0));
+	OutShadowCube[a_id] = OcclusionCube.SampleLevel(LinearSampler, dir, 0);
 }

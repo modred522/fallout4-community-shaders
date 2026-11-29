@@ -56,6 +56,8 @@ namespace cs::features::atmosphere
 		// Fills Cloud Shadows' occlusion cube (mip 0) from the volumetric layer, so the surfaces take its shadows; uses the
 		// last trace's parameters. False before the first trace.
 		bool WriteLayerShadows(ID3D11DeviceContext* a_context, ID3D11Texture2D* a_cube);
+		// The clouds for off-screen views (premultiplied radiance, transmittance); null until every face is built.
+		[[nodiscard]] ID3D11ShaderResourceView* CloudCube() const noexcept { return _cloudCubeFaces >= 6 ? _cloudCubeSRV.get() : nullptr; }
 		void Invalidate() noexcept
 		{
 			_traced = false;
@@ -92,6 +94,18 @@ namespace cs::features::atmosphere
 		bool EnsureTargets(UINT a_width, UINT a_height);
 
 		winrt::com_ptr<ID3D11ComputeShader> _shapeCS, _detailCS, _weatherCS, _traceCS, _coverageCS, _reprojectCS, _shadowCubeCS, _shadowMapCS;
+		static constexpr UINT kCloudCubeSize = 64;
+		winrt::com_ptr<ID3D11ComputeShader> _cloudCubeCS;
+		winrt::com_ptr<ID3D11Texture2D> _cloudCube;
+		winrt::com_ptr<ID3D11ShaderResourceView> _cloudCubeSRV;
+		winrt::com_ptr<ID3D11UnorderedAccessView> _cloudCubeUAV;
+		UINT _cloudCubeFaces = 0;
+		static constexpr UINT kOcclusionCubeSize = 64;
+		winrt::com_ptr<ID3D11ComputeShader> _occlusionCopyCS;
+		winrt::com_ptr<ID3D11Texture2D> _occlusionCube;
+		winrt::com_ptr<ID3D11ShaderResourceView> _occlusionCubeSRV;
+		winrt::com_ptr<ID3D11UnorderedAccessView> _occlusionCubeUAV;
+		bool _occlusionReady = false;
 		ID3D11Texture2D* _layerCube = nullptr;
 		winrt::com_ptr<ID3D11UnorderedAccessView> _layerCubeUAV;
 		UINT _layerCubeSize = 0;
