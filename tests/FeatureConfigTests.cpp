@@ -44,7 +44,7 @@ namespace
 		auto registry = BuildCoreRegistry();
 		const std::array features{
 			std::pair{ "ScreenSpaceGI", MakeSchemaView(ssgi_settings::kSchema) },
-			std::pair{ "SubsurfaceScattering", MakeSchemaView(subsurface_scattering::kSchema) },
+			std::pair{ "Skin", MakeSchemaView(subsurface_scattering::kSchema) },
 			std::pair{ "Skylighting", MakeSchemaView(skylighting::kSchema) },
 			std::pair{ "LightLimitFix", MakeSchemaView(light_limit_fix::kSchema) },
 			std::pair{ "VanillaPBR", MakeSchemaView(vanilla_pbr::kSchema) },

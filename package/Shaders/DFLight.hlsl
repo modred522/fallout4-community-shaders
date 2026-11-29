@@ -19,6 +19,9 @@
 #if defined(VANILLA_PBR)
 #	include "FO4/VanillaPBR.hlsli"
 #endif
+#if defined(SUBSURFACE_SCATTERING)
+#	include "FO4/Skin.hlsli"
+#endif
 
 #if defined(DIRECTIONAL) && defined(WATER_EFFECTS) && !defined(SHADOW_ONLY)
 // FO4: directional RGB accumulators carry upstream's chromatic multiplier.
@@ -666,6 +669,12 @@ PS_OUTPUT main(PS_INPUT input)
 		brdfShadowMix = NdotL_pos * visibilityGeom;
 
 		// clang-format off
+#		if defined(SUBSURFACE_SCATTERING)
+		[branch] if (Skin::UseGGX(matSample.w)) {
+		brdfSpecular = LightColor_row0.xyz * Skin::Specular(normalView, viewDirNeg, LightVector.xyz,
+												 matSample.x, matSample.y, true, WorldWetnessAndRainTransition.y, matSample.w);
+		} else {
+#		endif
 #		if defined(VANILLA_PBR)
 		[branch] if (VanillaPBR::UseGGX(input.position.xy)) {
 		brdfSpecular = LightColor_row0.xyz * VanillaPBR::Evaluate(normalView, viewDirNeg, LightVector.xyz,
@@ -682,6 +691,9 @@ PS_OUTPUT main(PS_INPUT input)
 		float distributionNorm = (specExpBase * specExpScale + 2.0) * 0.159155;
 		float distribution = exp2(log2(NdotH) * specExp);
 		distributionNorm *= distribution;
+#	if defined(SUBSURFACE_SCATTERING)
+		distributionNorm = Skin::NativeLobe(distributionNorm, NdotH, VdotH, NdotV_sat, specExp, matSample.w, matSample.y);
+#	endif
 
 		float VdotH_nonneg = max(VdotH, 0.0);
 		float minN = min(NdotL_clamped, NdotV_sat);
@@ -711,6 +723,12 @@ PS_OUTPUT main(PS_INPUT input)
 		brdfSpecular = NdotL_clamped * (specMag * LightColor_row0.xyz);
 #		if defined(VANILLA_PBR)
 		}
+#		endif
+#		if defined(SUBSURFACE_SCATTERING)
+		}
+#		endif
+#		if defined(SUBSURFACE_SCATTERING)
+		brdfSpecular += LightColor_row0.xyz * Skin::Sheen(normalView, viewDirNeg, LightVector.xyz, matSample.w);
 #		endif
 		// clang-format on
 		brdfModulator = depthScale;
@@ -746,6 +764,10 @@ PS_OUTPUT main(PS_INPUT input)
 #		endif
 	output.diffuse.xyz /= 3.0;
 	output.diffuse.w = 0.0;
+
+#		if defined(SUBSURFACE_SCATTERING) && defined(SUBSURFACE_SCATTERING_FULLSCREEN_DEBUG)
+	Skin::DebugView(output.diffuse, output.specular, matSample.w, NdotL_raw, uint2(input.position.xy), albedoSample.xyz, float3(1, 1, 1));
+#		endif
 
 	return output;
 }
@@ -957,6 +979,12 @@ PS_OUTPUT main(PS_INPUT input)
 		brdfShadowMix = NdotL_sat * visibilityGeom;
 
 		// clang-format off
+#		if defined(SUBSURFACE_SCATTERING)
+		[branch] if (Skin::UseGGX(matSample.w)) {
+		brdfSpecular = FO4LocalLightColor(LightColor_row0.xyz) * Skin::Specular(normalView, viewDirNeg, lightDir,
+																	 matSample.x, matSample.y, false, 0.0, matSample.w);
+		} else {
+#		endif
 #		if defined(VANILLA_PBR)
 		[branch] if (VanillaPBR::UseGGX(input.position.xy)) {
 		brdfSpecular = FO4LocalLightColor(LightColor_row0.xyz) * VanillaPBR::Evaluate(normalView, viewDirNeg, lightDir,
@@ -973,6 +1001,9 @@ PS_OUTPUT main(PS_INPUT input)
 		float distributionNorm = (specExp + 2.0) * 0.159155;
 		float distribution = exp2(log2(NdotH) * specExp);
 		distributionNorm *= distribution;
+#	if defined(SUBSURFACE_SCATTERING)
+		distributionNorm = Skin::NativeLobe(distributionNorm, NdotH, VdotH, NdotV_sat, specExp, matSample.w, matSample.y);
+#	endif
 
 		float VdotH_nonneg = max(VdotH, 0.0);
 		float minN = min(NdotL_clamped, NdotV_sat);
@@ -1004,6 +1035,12 @@ PS_OUTPUT main(PS_INPUT input)
 			NdotL_clamped * (specMag * FO4LocalLightColor(LightColor_row0.xyz));
 #		if defined(VANILLA_PBR)
 		}
+#		endif
+#		if defined(SUBSURFACE_SCATTERING)
+		}
+#		endif
+#		if defined(SUBSURFACE_SCATTERING)
+		brdfSpecular += FO4LocalLightColor(LightColor_row0.xyz) * Skin::Sheen(normalView, viewDirNeg, lightDir, matSample.w);
 #		endif
 		// clang-format on
 	}
@@ -1689,6 +1726,12 @@ attenuation = attenuation * shadowFactor;
 
 #			ifdef SPECULAR
 			// clang-format off
+#				if defined(SUBSURFACE_SCATTERING)
+			[branch] if (Skin::UseGGX(matSample.w)) {
+			brdfSpecular = FO4LocalLightColor(LightColor_row0.xyz) * Skin::Specular(normalView, viewDirNeg, lightDir,
+																		 matSample.x, matSample.y, false, 0.0, matSample.w);
+			} else {
+#				endif
 #				if defined(VANILLA_PBR)
 			[branch] if (VanillaPBR::UseGGX(input.position.xy)) {
 			brdfSpecular = FO4LocalLightColor(LightColor_row0.xyz) * VanillaPBR::Evaluate(normalView, viewDirNeg, lightDir,
@@ -1723,6 +1766,9 @@ attenuation = attenuation * shadowFactor;
 	float distribution = exp2(log2(NdotH) * specExp);
 #				endif
 			distributionNorm *= distribution;
+#	if defined(SUBSURFACE_SCATTERING)
+			distributionNorm = Skin::NativeLobe(distributionNorm, NdotH, VdotH, NdotV_sat, specExp, matSample.w, matSample.y);
+#	endif
 
 			float VdotH_nonneg = max(VdotH, asfloat(0x34000000));
 #				ifdef FO4_DEFERRED_SPEC_ORDER
@@ -1776,6 +1822,12 @@ attenuation = attenuation * shadowFactor;
 #				if defined(VANILLA_PBR)
 			}
 #				endif
+#				if defined(SUBSURFACE_SCATTERING)
+			}
+#				endif
+#				if defined(SUBSURFACE_SCATTERING)
+			brdfSpecular += FO4LocalLightColor(LightColor_row0.xyz) * Skin::Sheen(normalView, viewDirNeg, lightDir, matSample.w);
+#				endif
 // clang-format on
 #			endif
 		}
@@ -1799,6 +1851,9 @@ attenuation = attenuation * shadowFactor;
 			rimTerms.x * rimTerms.y * NdotL_clamped * roughness01;
 #				else
 float ambientTerm = toLightDotView * edge * NdotL_clamped * roughness01;
+#				endif
+#				if defined(SUBSURFACE_SCATTERING)
+		ambientTerm *= Skin::RimScale(matSample.w);
 #				endif
 #				ifdef FO4_DEFERRED_PACKED_RIM
 		float3 diffuseAccum = FO4LocalLightColor(LightColor_row0.xyz) * brdfShadowMix;
@@ -2394,6 +2449,9 @@ float2 goboUV = float2(omniUV.x,
 #	endif
 
 		FO4_SOFT_SHADOW_BEGIN(softShadow, posView, normalView, albedoSample, matSample);
+#	if defined(SUBSURFACE_SCATTERING)
+		albedoSample.xyz = Skin::LobeAlbedo(matSample.w, albedoSample.xyz);
+#	endif
 		float slice = SplitDistances_row0.y;
 
 		float shadow = ComputeCascadeShadow(posView, slice);
@@ -2487,6 +2545,11 @@ float2 goboUV = float2(omniUV.x,
 				exp2((3.0 - matSample.x) * log2(oneMinusNdotV)) * 0.25;
 			ambientSpecular = ambientSpecularFactor *
 			                  FO4Ambient::Specular(EvaluateAmbientGradient(reflectionDir)) * matSample.y;
+#		if defined(SUBSURFACE_SCATTERING)
+			[branch] if (Skin::UseGGX(matSample.w))
+				ambientSpecular = Skin::AmbientSpecular(dot(normalView, viewDirNeg), matSample.x, matSample.y) *
+			                      FO4Ambient::Specular(EvaluateAmbientGradient(reflectionDir));
+#		endif
 
 			float specExpScale = mad(schlickFres, -0.98, 1.0);
 			float specExp = specExpBase * specExpScale;
@@ -2510,6 +2573,12 @@ float2 goboUV = float2(omniUV.x,
 			brdfShadowMix = NdotL_pos * visibilityGeom;
 
 			// clang-format off
+#	if defined(SUBSURFACE_SCATTERING)
+			[branch] if (Skin::UseGGX(matSample.w)) {
+			brdfSpecular = LightColor_row0.xyz * Skin::Specular(normalView, viewDirNeg, LightVector.xyz,
+													 matSample.x, matSample.y, true, WorldWetnessAndRainTransition.y, matSample.w);
+			} else {
+#	endif
 #	if defined(VANILLA_PBR)
 			[branch] if (VanillaPBR::UseGGX(input.position.xy)) {
 			brdfSpecular = LightColor_row0.xyz * VanillaPBR::Evaluate(normalView, viewDirNeg, LightVector.xyz,
@@ -2527,6 +2596,9 @@ float2 goboUV = float2(omniUV.x,
 				(specExpBase * specExpScale + 2.0) * 0.15915494;
 			float distribution = exp2(specExp * log2(NdotH));
 			distributionNorm *= distribution;
+#	if defined(SUBSURFACE_SCATTERING)
+			distributionNorm = Skin::NativeLobe(distributionNorm, NdotH, VdotH, NdotV_sat, specExp, matSample.w, matSample.y);
+#	endif
 
 			float VdotH_nonneg = max(VdotH, asfloat(0x34000000));
 			float minN = min(NdotL_clamped, NdotV_sat);
@@ -2561,6 +2633,12 @@ float2 goboUV = float2(omniUV.x,
 #	if defined(VANILLA_PBR)
 			}
 #	endif
+#	if defined(SUBSURFACE_SCATTERING)
+			}
+#	endif
+#	if defined(SUBSURFACE_SCATTERING)
+			brdfSpecular += LightColor_row0.xyz * Skin::Sheen(normalView, viewDirNeg, LightVector.xyz, matSample.w);
+#	endif
 			// clang-format on
 			brdfModulator = depthScale;
 		}
@@ -2575,6 +2653,9 @@ float2 goboUV = float2(omniUV.x,
 
 		float fresEdge = saturate(dot(viewDirNeg, -LightVector.xyz));
 		float ambientTerm = ambientFres * fresEdge * NdotL_clamped * roughness01;
+#	if defined(SUBSURFACE_SCATTERING)
+		ambientTerm *= Skin::RimScale(matSample.w);
+#	endif
 
 		float3 finalDiffuse = LightColor_row0.xyz * brdfShadowMix;
 		finalDiffuse += LightColor_row0.xyz * ambientTerm;
@@ -2592,6 +2673,12 @@ float2 goboUV = float2(omniUV.x,
 		forwardBlend *= transmissionContactShadow;
 #	endif
 		finalDiffuse += (forwardBlend * LightColor_row0.xyz) * albedoSample.xyz;
+#	if defined(SUBSURFACE_SCATTERING)
+		// Skin: pre-integrated terminator scattering on top of the native lobes.
+		[branch] if (Skin::PreintegratedStrength(matSample.w) > 0.0)
+			finalDiffuse += LightColor_row0.xyz * (Skin::TerminatorScatter(NdotL_raw, uint2(input.position.xy)) *
+													  Skin::PreintegratedStrength(matSample.w));
+#	endif
 
 #	ifdef WATER_EFFECTS
 		finalDiffuse *= causticsMult;
@@ -2619,6 +2706,9 @@ float2 goboUV = float2(omniUV.x,
 #	endif
 
 		FO4_SOFT_SUN_LOBES(output, shadow, softShadow, LightColor_row0.xyz, ambientTerm, backfaceWrap, albedoPremult, forwardBlend, albedoSample.xyz);
+#	if defined(SUBSURFACE_SCATTERING) && defined(SUBSURFACE_SCATTERING_FULLSCREEN_DEBUG)
+		Skin::DebugView(output.diffuse, output.specular, matSample.w, NdotL_raw, uint2(input.position.xy), albedoSample.xyz, float3(1, 0, 0));
+#	endif
 		return output;
 	}
 #endif
@@ -3077,6 +3167,9 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 #	endif
 
 		FO4_SOFT_SHADOW_BEGIN(softShadow, posView, normalView, albedoSample, matSample);
+#	if defined(SUBSURFACE_SCATTERING)
+		albedoSample.xyz = Skin::LobeAlbedo(matSample.w, albedoSample.xyz);
+#	endif
 #	ifdef FO4_DS2_TIGHT_AMBIENT_IGNORE
 		bool isMaterial1 = (abs(matSample.w * 255.0 - 1.0) < 0.25);
 #	endif
@@ -3318,6 +3411,11 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 #		endif
 				ambientSpecular = ambientSpecularFactor *
 				                  FO4Ambient::Specular(EvaluateAmbientGradient(reflectionDir)) * matSample.y;
+#		if defined(SUBSURFACE_SCATTERING)
+				[branch] if (Skin::UseGGX(matSample.w))
+					ambientSpecular = Skin::AmbientSpecular(dot(normalView, viewDirNeg), matSample.x, matSample.y) *
+				                      FO4Ambient::Specular(EvaluateAmbientGradient(reflectionDir));
+#		endif
 #		if defined(FO4_DS2_TIGHT_AMBIENT_IGNORE) || defined(FO4_DS2_TARGET_ORDER)
 				float specExpScale = mad(schlickFres, -0.98, 1.0);
 				float specExp = specExpBase * specExpScale;
@@ -3362,6 +3460,12 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 #	endif
 
 				// clang-format off
+#	if defined(SUBSURFACE_SCATTERING)
+				[branch] if (Skin::UseGGX(matSample.w)) {
+				brdfSpecular = LightColor_row0.xyz * Skin::Specular(normalView, viewDirNeg, LightVector.xyz,
+														 matSample.x, matSample.y, true, WorldWetnessAndRainTransition.y, matSample.w);
+				} else {
+#	endif
 #	if defined(VANILLA_PBR)
 				[branch] if (VanillaPBR::UseGGX(input.position.xy)) {
 				brdfSpecular = LightColor_row0.xyz * VanillaPBR::Evaluate(normalView, viewDirNeg, LightVector.xyz,
@@ -3391,6 +3495,9 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 		float distribution = exp2(log2(NdotH) * specExp);
 #	endif
 				distributionNorm *= distribution;
+#	if defined(SUBSURFACE_SCATTERING)
+				distributionNorm = Skin::NativeLobe(distributionNorm, NdotH, VdotH, NdotV_sat, specExp, matSample.w, matSample.y);
+#	endif
 
 				float VdotH_nonneg = max(VdotH, asfloat(0x34000000));
 #	if (defined(FO4_DS2_TIGHT_ORDER) && defined(IGNOREROUGHNESS)) || defined(FO4_DS2_EQUAL_IGNORE_BLEND)
@@ -3442,6 +3549,12 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 #	if defined(VANILLA_PBR)
 				}
 #	endif
+#	if defined(SUBSURFACE_SCATTERING)
+				}
+#	endif
+#	if defined(SUBSURFACE_SCATTERING)
+				brdfSpecular += LightColor_row0.xyz * Skin::Sheen(normalView, viewDirNeg, LightVector.xyz, matSample.w);
+#	endif
 				// clang-format on
 				brdfModulator = depthScale;
 			}
@@ -3462,6 +3575,9 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 	float ambientTerm = ambientFres * fresEdge * NdotL_clamped * roughness01;
 #		else
 	float ambientTerm = fresEdge * ambientFres * NdotL_clamped * roughness01;
+#		endif
+#		if defined(SUBSURFACE_SCATTERING)
+	ambientTerm *= Skin::RimScale(matSample.w);
 #		endif
 
 #		ifdef FO4_DS2_REASSOC_ORDER
@@ -3495,6 +3611,12 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 			forwardBlend *= transmissionContactShadow;
 #	endif
 			finalDiffuse += (forwardBlend * LightColor_row0.xyz) * albedoSample.xyz;
+#	if defined(SUBSURFACE_SCATTERING)
+			// Skin: pre-integrated terminator scattering on top of the native lobes.
+			[branch] if (Skin::PreintegratedStrength(matSample.w) > 0.0)
+				finalDiffuse += LightColor_row0.xyz * (Skin::TerminatorScatter(NdotL_raw, uint2(input.position.xy)) *
+														  Skin::PreintegratedStrength(matSample.w));
+#	endif
 
 #	ifdef WATER_EFFECTS
 			finalDiffuse *= causticsMult;
@@ -3550,6 +3672,9 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 			FO4_SOFT_SUN_LOBES(output, shadow, softShadow, LightColor_row0.xyz, 0.0, backfaceWrap, albedoPremult, forwardBlend, albedoSample.xyz);
 #	else
 	FO4_SOFT_SUN_LOBES(output, shadow, softShadow, LightColor_row0.xyz, ambientTerm, backfaceWrap, albedoPremult, forwardBlend, albedoSample.xyz);
+#	endif
+#	if defined(SUBSURFACE_SCATTERING) && defined(SUBSURFACE_SCATTERING_FULLSCREEN_DEBUG)
+			Skin::DebugView(output.diffuse, output.specular, matSample.w, NdotL_raw, uint2(input.position.xy), albedoSample.xyz, float3(0, 1, 0));
 #	endif
 			return output;
 		}
@@ -4214,6 +4339,9 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 #	endif
 
 			FO4_SOFT_SHADOW_BEGIN(softShadow, posView, normalView, albedoSample, matSample);
+#	if defined(SUBSURFACE_SCATTERING)
+			albedoSample.xyz = Skin::LobeAlbedo(matSample.w, albedoSample.xyz);
+#	endif
 #	ifdef FO4_DS3_HOISTED_VIEW_LOG
 			float NdotV_view = saturate(dot(normalView, viewDirNeg));
 			float ambientFresLog = log2(1.0 - NdotV_view);
@@ -4339,6 +4467,11 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 			ambientSpecular = matSample.y * ambientSpecularFactor *
 			                  FO4Ambient::Specular(EvaluateAmbientGradient(reflectionDir));
 #		endif
+#		if defined(SUBSURFACE_SCATTERING)
+				[branch] if (Skin::UseGGX(matSample.w))
+					ambientSpecular = Skin::AmbientSpecular(dot(normalView, viewDirNeg), matSample.x, matSample.y) *
+				                      FO4Ambient::Specular(EvaluateAmbientGradient(reflectionDir));
+#		endif
 #		ifdef FO4_DS3_AMBIENT_ORDER
 				float specExpScale = mad(schlickFres, -0.98, 1.0);
 				float specExp = specExpBase * specExpScale;
@@ -4385,6 +4518,12 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 #	endif
 
 				// clang-format off
+#	if defined(SUBSURFACE_SCATTERING)
+				[branch] if (Skin::UseGGX(matSample.w)) {
+				brdfSpecular = LightColor_row0.xyz * Skin::Specular(normalView, viewDirNeg, LightVector.xyz,
+														 matSample.x, matSample.y, true, WorldWetnessAndRainTransition.y, matSample.w);
+				} else {
+#	endif
 #	if defined(VANILLA_PBR)
 				[branch] if (VanillaPBR::UseGGX(input.position.xy)) {
 				brdfSpecular = LightColor_row0.xyz * VanillaPBR::Evaluate(normalView, viewDirNeg, LightVector.xyz,
@@ -4414,6 +4553,9 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 		float distribution = exp2(log2(NdotH) * specExp);
 #	endif
 				distributionNorm *= distribution;
+#	if defined(SUBSURFACE_SCATTERING)
+				distributionNorm = Skin::NativeLobe(distributionNorm, NdotH, VdotH, NdotV_sat, specExp, matSample.w, matSample.y);
+#	endif
 
 				float VdotH_nonneg = max(VdotH, asfloat(0x34000000));
 #	if defined(FO4_DS3_TIGHT_NONAMBIENT_IGNORE) || defined(FO4_DS3_TIGHT_AMBIENT_IGNORE_BLEND) || defined(FO4_DS3_TIGHT_AMBIENT_IGNORE_SPLIT)
@@ -4465,6 +4607,12 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 #	if defined(VANILLA_PBR)
 				}
 #	endif
+#	if defined(SUBSURFACE_SCATTERING)
+				}
+#	endif
+#	if defined(SUBSURFACE_SCATTERING)
+				brdfSpecular += LightColor_row0.xyz * Skin::Sheen(normalView, viewDirNeg, LightVector.xyz, matSample.w);
+#	endif
 				// clang-format on
 				brdfModulator = depthScale;
 			}
@@ -4486,6 +4634,9 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 			float ambientTerm = ambientFres * fresEdge * NdotL_clamped * roughness01;
 #		else
 		float ambientTerm = fresEdge * ambientFres * NdotL_clamped * roughness01;
+#		endif
+#		if defined(SUBSURFACE_SCATTERING)
+			ambientTerm *= Skin::RimScale(matSample.w);
 #		endif
 
 #		ifdef FO4_DS3_LATE_DIFFUSE
@@ -4518,6 +4669,12 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 			forwardBlend *= transmissionContactShadow;
 #	endif
 			finalDiffuse += (forwardBlend * LightColor_row0.xyz) * albedoSample.xyz;
+#	if defined(SUBSURFACE_SCATTERING)
+			// Skin: pre-integrated terminator scattering on top of the native lobes.
+			[branch] if (Skin::PreintegratedStrength(matSample.w) > 0.0)
+				finalDiffuse += LightColor_row0.xyz * (Skin::TerminatorScatter(NdotL_raw, uint2(input.position.xy)) *
+														  Skin::PreintegratedStrength(matSample.w));
+#	endif
 
 #	ifdef WATER_EFFECTS
 			finalDiffuse *= causticsMult;
@@ -4566,6 +4723,9 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 			FO4_SOFT_SUN_LOBES(output, shadow, softShadow, LightColor_row0.xyz, 0.0, backfaceWrap, albedoPremult, forwardBlend, albedoSample.xyz);
 #	else
 	FO4_SOFT_SUN_LOBES(output, shadow, softShadow, LightColor_row0.xyz, ambientTerm, backfaceWrap, albedoPremult, forwardBlend, albedoSample.xyz);
+#	endif
+#	if defined(SUBSURFACE_SCATTERING) && defined(SUBSURFACE_SCATTERING_FULLSCREEN_DEBUG)
+			Skin::DebugView(output.diffuse, output.specular, matSample.w, NdotL_raw, uint2(input.position.xy), albedoSample.xyz, float3(0, 0, 1));
 #	endif
 			return output;
 		}
@@ -4890,6 +5050,12 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 #	endif
 #	ifdef SPECULAR
 				// clang-format off
+#		if defined(SUBSURFACE_SCATTERING)
+				[branch] if (Skin::UseGGX(matSample.w)) {
+				brdfSpecular = FO4LocalLightColor(LightColor_row0.xyz) * Skin::Specular(normalView, viewDirNeg, lightDir,
+																			 matSample.x, matSample.y, false, 0.0, matSample.w);
+				} else {
+#		endif
 #		if defined(VANILLA_PBR)
 				[branch] if (VanillaPBR::UseGGX(input.position.xy)) {
 				brdfSpecular = FO4LocalLightColor(LightColor_row0.xyz) * VanillaPBR::Evaluate(normalView, viewDirNeg, lightDir,
@@ -4912,6 +5078,9 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 			float distribution = exp2(log2(NdotH) * specExp);
 #		endif
 				distributionNorm *= distribution;
+#	if defined(SUBSURFACE_SCATTERING)
+				distributionNorm = Skin::NativeLobe(distributionNorm, NdotH, VdotH, NdotV_sat, specExp, matSample.w, matSample.y);
+#	endif
 				float VdotH_nonneg = max(VdotH, asfloat(0x34000000));
 				float minN = min(NdotV_sat, NdotL_clamped);
 				float twoNdotH = NdotH + NdotH;
@@ -4947,6 +5116,12 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 #		if defined(VANILLA_PBR)
 				}
 #		endif
+#		if defined(SUBSURFACE_SCATTERING)
+				}
+#		endif
+#		if defined(SUBSURFACE_SCATTERING)
+				brdfSpecular += FO4LocalLightColor(LightColor_row0.xyz) * Skin::Sheen(normalView, viewDirNeg, lightDir, matSample.w);
+#		endif
 // clang-format on
 #	endif
 			}
@@ -4971,6 +5146,9 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 #		endif
 #	else
 	float ambientTerm = 0.0;
+#	endif
+#	if defined(SUBSURFACE_SCATTERING)
+			ambientTerm *= Skin::RimScale(matSample.w);
 #	endif
 			float3 diffuseAccum = FO4LocalLightColor(LightColor_row0.xyz) * brdfShadowMix;
 			diffuseAccum += FO4LocalLightColor(LightColor_row0.xyz) * ambientTerm;
@@ -5651,6 +5829,10 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 		ambientReflected.y = dot(DirectionalAmbient_row1, float4(reflected, 1.0));
 		ambientReflected.z = dot(DirectionalAmbient_row2, float4(reflected, 1.0));
 		ambientSpecular = FO4Ambient::Specular((fresnel * pow(ambientReflected, 2.2)) * material.y);
+#		if defined(SUBSURFACE_SCATTERING)
+		[branch] if (Skin::UseGGX(material.z))
+			ambientSpecular = FO4Ambient::Specular(pow(ambientReflected, 2.2) * Skin::AmbientSpecular(NdotV, material.x, material.y));
+#		endif
 	}
 
 	output.specular = float4(splitShadow.xxx, 1.0) + float4(ambientSpecular, 0.0);
@@ -5938,6 +6120,9 @@ static const float FO4_SPECULAR_SCALE = 3.1415927;
 #	endif
 
 			FO4_SOFT_SHADOW_BEGIN(softShadow, posView, normalView, albedoSample, matSample);
+#	if defined(SUBSURFACE_SCATTERING) && defined(DIRECTIONAL)
+			albedoSample.xyz = Skin::LobeAlbedo(matSample.w, albedoSample.xyz);
+#	endif
 
 #	ifdef FO4_UNSHADOWED_AMBIENT_ROUGHNESS
 			float NdotV_raw = dot(normalView, viewDirNeg);
@@ -6098,6 +6283,11 @@ static const float FO4_SPECULAR_SCALE = 3.1415927;
 #		endif
 				ambientSpecular = ambientSpecularFactor *
 				                  FO4Ambient::Specular(EvaluateAmbientGradient(reflectionDir)) * matSample.y;
+#		if defined(SUBSURFACE_SCATTERING)
+				[branch] if (Skin::UseGGX(matSample.w))
+					ambientSpecular = Skin::AmbientSpecular(dot(normalView, viewDirNeg), matSample.x, matSample.y) *
+				                      FO4Ambient::Specular(EvaluateAmbientGradient(reflectionDir));
+#		endif
 #	endif
 
 #	ifdef FO4_UNSHADOWED_AMBIENT_ROUGHNESS
@@ -6170,6 +6360,17 @@ static const float FO4_SPECULAR_SCALE = 3.1415927;
 #		endif
 
 				// clang-format off
+#		if defined(SUBSURFACE_SCATTERING)
+				[branch] if (Skin::UseGGX(matSample.w)) {
+#			if defined(DIRECTIONAL)
+				brdfSpecular = FO4LocalLightColor(LightColor_row0.xyz) * Skin::Specular(normalView, viewDirNeg, lightDir,
+														 matSample.x, matSample.y, true, WorldWetnessAndRainTransition.y, matSample.w);
+#			else
+			brdfSpecular = FO4LocalLightColor(LightColor_row0.xyz) * Skin::Specular(normalView, viewDirNeg, lightDir,
+																		 matSample.x, matSample.y, false, 0.0, matSample.w);
+#			endif
+				} else {
+#		endif
 #		if defined(VANILLA_PBR)
 				[branch] if (VanillaPBR::UseGGX(input.position.xy)) {
 #			if defined(DIRECTIONAL)
@@ -6216,6 +6417,9 @@ static const float FO4_SPECULAR_SCALE = 3.1415927;
 			float distribution = exp2(log2(NdotH) * specExp);
 #		endif
 				distributionNorm *= distribution;
+#	if defined(SUBSURFACE_SCATTERING)
+				distributionNorm = Skin::NativeLobe(distributionNorm, NdotH, VdotH, NdotV_sat, specExp, matSample.w, matSample.y);
+#	endif
 
 #		if defined(FO4_UNSHADOWED_AMBIENT_IGNORE_ROUGHNESS) || defined(FO4_UNSHADOWED_AMBIENT_ROUGHNESS)
 				float VdotH_nonneg = max(VdotH, 1.1920929e-07);
@@ -6262,6 +6466,12 @@ static const float FO4_SPECULAR_SCALE = 3.1415927;
 #		if defined(VANILLA_PBR)
 				}
 #		endif
+#		if defined(SUBSURFACE_SCATTERING)
+				}
+#		endif
+#		if defined(SUBSURFACE_SCATTERING)
+				brdfSpecular += FO4LocalLightColor(LightColor_row0.xyz) * Skin::Sheen(normalView, viewDirNeg, lightDir, matSample.w);
+#		endif
 // clang-format on
 #	endif
 
@@ -6292,6 +6502,9 @@ static const float FO4_SPECULAR_SCALE = 3.1415927;
 		float ambientTerm = ambientFres * fresEdge * NdotL_clamped * roughness01;
 #		else
 		float ambientTerm = fresEdge * ambientFres * NdotL_clamped * roughness01;
+#		endif
+#		if defined(SUBSURFACE_SCATTERING)
+			ambientTerm *= Skin::RimScale(matSample.w);
 #		endif
 
 			FO4_SOFT_LOBE(finalDiffuse, softDiffuse) += FO4LocalLightColor(LightColor_row0.xyz) * ambientTerm;
@@ -6393,6 +6606,9 @@ static const float FO4_SPECULAR_SCALE = 3.1415927;
 	output.diffuse /= 3.0;
 #	endif
 
+#	if defined(SUBSURFACE_SCATTERING) && defined(SUBSURFACE_SCATTERING_FULLSCREEN_DEBUG) && defined(DIRECTIONAL)
+			Skin::DebugView(output.diffuse, output.specular, matSample.w, 0.0, uint2(input.position.xy), albedoSample.xyz, float3(1, 1, 0));
+#	endif
 			FO4_SOFT_LOBES_APPLY(output, softDiffuse, softShadow);
 			return output;
 		}
@@ -6519,12 +6735,20 @@ static const float FO4_SPECULAR_SCALE = 3.1415927;
 				FO4Ambient::Specular(EvaluateAmbientGradient(reflectionDirection)) * ambientSpecularFactor;
 			bool isMaterial1 = abs(material.z * 255.0 - 1.0) < 0.25;
 			ambientSpecular *= isMaterial1 ? 0.0 : material.y;
+#	if defined(SUBSURFACE_SCATTERING)
+			[branch] if (Skin::UseGGX(material.z))
+				ambientSpecular = Skin::AmbientSpecular(ndotv, material.x, material.y) *
+			                      FO4Ambient::Specular(EvaluateAmbientGradient(reflectionDirection));
+#	endif
 
 			PS_OUTPUT output;
 			output.specular = float4(0.0, 0.0, 0.0, 1.0);
 			output.specular += float4(ambientSpecular, 0.0);
 			output.diffuse = float4(0.0, 0.0, 0.0, 0.0);
 			output.diffuse += float4(ambientDiffuse / 3.0, 0.0);
+#	if defined(SUBSURFACE_SCATTERING) && defined(SUBSURFACE_SCATTERING_FULLSCREEN_DEBUG)
+			Skin::DebugView(output.diffuse, output.specular, material.z, 0.0, uint2(input.position.xy), 1.0.xxx, float3(0, 1, 1));
+#	endif
 			return output;
 		}
 #endif

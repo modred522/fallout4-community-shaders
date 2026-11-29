@@ -118,8 +118,31 @@ namespace cs::render
 		std::uint32_t VanillaPBREnableEyeSpecialHandling = 0;
 		std::uint32_t VanillaPBRSplitMode = 0, VanillaPBRLiveEnvironment = 0;
 		std::uint32_t pad2 = 0;
+		// Skin feature (class 5 pixels), written by SubsurfaceScattering ("Skin").
+		// SkinParams0: enabled, specular model (0 native, 1 GGX dual lobe, 2 native dual lobe), rim lobe scale, single albedo.
+		// SkinParams1: GGX F0, sharp lobe roughness scale, broad lobe roughness scale, broad lobe share.
+		// SkinParams2: GGX specular map scale, specular map influence, ambient specular scale, native broad lobe exponent scale.
+		// SkinParams3: pre-integrated terminator strength (0 off), curvature scale, native sharp lobe exponent scale, sharp share.
+		// SkinParams4: micro relief strength (0 off), face tiling, mip 0 slope variance, texture size.
+		// SkinParams5: body and hand micro tiling, specular antialiasing scale (0 off), sheen strength (0 off), sheen roughness.
+		// SkinParams6: sheen colour, specular occlusion strength (0 off).
+		// SkinParams7: region strength (0 off), native specular scale, grazing Fresnel (0 native), grazing softness.
+		// SkinParams8: region roughness multipliers: forehead, nose, cheeks, eyelids.
+		// SkinParams9: region roughness multipliers: around the mouth, lips, ears, neck.
+		// SkinParams10: lip specular multiplier, unused.
+		DirectX::XMFLOAT4 SkinParams0{};
+		DirectX::XMFLOAT4 SkinParams1{};
+		DirectX::XMFLOAT4 SkinParams2{};
+		DirectX::XMFLOAT4 SkinParams3{};
+		DirectX::XMFLOAT4 SkinParams4{};
+		DirectX::XMFLOAT4 SkinParams5{};
+		DirectX::XMFLOAT4 SkinParams6{};
+		DirectX::XMFLOAT4 SkinParams7{};
+		DirectX::XMFLOAT4 SkinParams8{};
+		DirectX::XMFLOAT4 SkinParams9{};
+		DirectX::XMFLOAT4 SkinParams10{};
 	};
-	static_assert(sizeof(FO4SharedDataCB) == 208);
+	static_assert(sizeof(FO4SharedDataCB) == 384);
 	static_assert(offsetof(FO4SharedDataCB, DebugOwner) == 0);
 	static_assert(offsetof(FO4SharedDataCB, DebugMode) == 4);
 	static_assert(offsetof(FO4SharedDataCB, EnabledSSR) == 8);
@@ -152,6 +175,17 @@ namespace cs::render
 	static_assert(offsetof(FO4SharedDataCB, VanillaPBRSplitMode) == 196);
 	static_assert(offsetof(FO4SharedDataCB, VanillaPBRLiveEnvironment) == 200);
 	static_assert(offsetof(FO4SharedDataCB, pad2) == 204);
+	static_assert(offsetof(FO4SharedDataCB, SkinParams0) == 208);
+	static_assert(offsetof(FO4SharedDataCB, SkinParams1) == 224);
+	static_assert(offsetof(FO4SharedDataCB, SkinParams2) == 240);
+	static_assert(offsetof(FO4SharedDataCB, SkinParams3) == 256);
+	static_assert(offsetof(FO4SharedDataCB, SkinParams4) == 272);
+	static_assert(offsetof(FO4SharedDataCB, SkinParams5) == 288);
+	static_assert(offsetof(FO4SharedDataCB, SkinParams6) == 304);
+	static_assert(offsetof(FO4SharedDataCB, SkinParams7) == 320);
+	static_assert(offsetof(FO4SharedDataCB, SkinParams8) == 336);
+	static_assert(offsetof(FO4SharedDataCB, SkinParams9) == 352);
+	static_assert(offsetof(FO4SharedDataCB, SkinParams10) == 368);
 
 	[[nodiscard]] inline FrameDataCB PackFrameData(
 		const engine::WorldCameraRecord& a_camera, DirectX::XMFLOAT2 a_ratio,

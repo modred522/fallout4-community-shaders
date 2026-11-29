@@ -135,6 +135,12 @@
 #	endif
 
 #	include "FO4/FO4ShaderData.hlsli"
+#	if defined(SUBSURFACE_SCATTERING) && (FACE || SKIN_TINT) && !BLEND
+#		include "FO4/SkinMicro.hlsli"
+#	endif
+#	if defined(SUBSURFACE_SCATTERING) && FACE && !BLEND
+#		include "FO4/SkinRegions.hlsli"
+#	endif
 
 // FO4: Skyrim mesh exclusions as prepass variants; host rejects object LOD.
 #	if defined(TERRAIN_VARIATION) && TEXTURE && !LANDSCAPE && !(LOD_LANDSCAPE || SKIN_TINT || HAIR || EYE || TREE_ANIM || DISMEMBERMENT_MEATCUFF)
@@ -1403,6 +1409,38 @@ struct PS_OUTPUT
 #	endif
 
 		float3 nWorldFromTBN = normalize(float3(axisX, axisY, min(axisZ, 0.0)));
+#	if defined(SUBSURFACE_SCATTERING) && (FACE || SKIN_TINT) && !BLEND
+		// Skin micro relief (face, hands, body): pores and furrows over the final view-space normal; the gloss takes the
+		// slope variance the filter averaged away. b12 holds view-to-world, as for parallax.
+		const float3 skinBaseNormal = nWorldFromTBN;
+#		if FACE
+		// Regional roughness and lip specular on vanilla-UV heads (the classifier writes 2 for those face draws).
+		[branch] if (PrepassFeatureLane.w > 1.5 && SkinRegions::Strength() > 0.0)
+		{
+			float regionGloss = output.auxA.x, regionSpecular = output.auxA.y;
+			SkinRegions::Apply(uv, g_sNormalMap, regionGloss, regionSpecular);
+			output.auxA.x = regionGloss;
+			output.auxA.y = regionSpecular;
+		}
+#		endif
+		[branch] if (SkinMicro::Strength() > 0.0)
+		{
+			const float3 microPositionView = mul(input.curr_pos_u.xyz - ViewToWorld._14_24_34, (float3x3)ViewToWorld);
+#		if FACE
+			const float microTiling = FO4SharedData::SkinParams4.y;
+#		else
+			const float microTiling = FO4SharedData::SkinParams5.x;
+#		endif
+			float microGloss = output.auxA.x;
+			const float3 microNormal = SkinMicro::Apply(nWorldFromTBN, microPositionView, uv, microTiling, g_sNormalMap, microGloss);
+			nWorldFromTBN = normalize(float3(microNormal.xy, min(microNormal.z, 0.0)));
+			output.auxA.x = microGloss;
+		}
+		// Then the normal before the relief (geometry and normal map) widens the lobe where it varies inside a pixel;
+		// the relief already moved its own filtered variance into the gloss.
+		[branch] if (FO4SharedData::SkinParams5.y > 0.0)
+			output.auxA.x = SkinMicro::SpecularAA(skinBaseNormal, output.auxA.x);
+#	endif
 #	if BLEND
 		output.normalOct.z = -nWorldFromTBN.z;
 #	endif
@@ -1705,10 +1743,16 @@ struct PS_OUTPUT
 #		else
 		const float sssProfile = PrepassFeatureLane.w != 0.0 ? 1.0 : 0.0;
 #		endif
-#		if BLEND
-		output.sssProfile = float4(sssProfile, 0, 0, output.albedo.w);
+	// Skin feature: geometric curvature (1 / game units) for the pre-integrated terminator, encoded as c / 2.
+#		if LANDSCAPE || TESSELLATE_DISP_HEIGHT
+		const float skinCurvature = 0.0;
 #		else
-		output.sssProfile = float4(sssProfile, 0, 0, 1);
+		const float skinCurvature = saturate(length(fwidth(normalize(input.normal))) / max(length(fwidth(input.curr_pos_u.xyz)), 1e-4) * 0.5);
+#		endif
+#		if BLEND
+		output.sssProfile = float4(sssProfile, skinCurvature, 0, output.albedo.w);
+#		else
+		output.sssProfile = float4(sssProfile, skinCurvature, 0, 1);
 #		endif
 #	endif
 #	if defined(FO4_TERRAIN_BLENDING)
@@ -1729,6 +1773,10 @@ struct PS_OUTPUT
 			output.sssProfile.w = terrainBlendFactor;
 #		endif
 		}
+#	endif
+#	if defined(SUBSURFACE_SCATTERING) && FACE && !BLEND
+		if (SkinRegions::DebugAlbedo.w > 0.0)
+			output.albedo.xyz = SkinRegions::DebugAlbedo.xyz;
 #	endif
 		return output;
 	}

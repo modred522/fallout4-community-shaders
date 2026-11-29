@@ -18,6 +18,7 @@ namespace RE
 	class BSGeometry;
 	class BSRenderPass;
 	class BSShadowLight;
+	class BSShadowDirectionalLight;
 }
 
 namespace cs::engine
@@ -88,6 +89,10 @@ namespace cs::engine
 	using LocalShadowLightCallback = std::function<void(RE::BSShadowLight&, ShadowLightKind)>;
 	// After a spot or parabolic Render; that light's map is still bound.
 	CS_DECLARE_HOOK(LocalShadowLightCallback, RegisterPostLocalShadowLightRender);
+
+	using DirectionalShadowLightCallback = std::function<void(RE::BSShadowDirectionalLight&, std::uint32_t)>;
+	// After every directional Render (the main sun and focus shadows) with its mask; that light's map is still bound.
+	CS_DECLARE_HOOK(DirectionalShadowLightCallback, RegisterPostDirectionalShadowLightRender);
 
 	// Start of Render_UI, before the ImageSpace chain.
 	CS_DECLARE_RENDER_HOOK(RegisterPreImagespace);

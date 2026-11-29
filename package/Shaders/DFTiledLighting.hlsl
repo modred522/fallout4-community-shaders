@@ -15,6 +15,9 @@
 #	if defined(VANILLA_PBR)
 #		include "FO4/VanillaPBR.hlsli"
 #	endif
+#	if defined(SUBSURFACE_SCATTERING)
+#		include "FO4/Skin.hlsli"
+#	endif
 #	include "FO4/SphereMapNormal.hlsli"
 #	ifdef LIGHT_LIMIT_FIX
 #		include "FO4/LightLimitFixConsumer.hlsli"
@@ -160,6 +163,11 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 		FO4Ambient::Specular(EvaluateAmbientGradient(reflectionDirection));
 	ambientReflection *= ambientSpecularFactor;
 	ambientReflection *= materialSpecular;
+#		if defined(SUBSURFACE_SCATTERING)
+	[branch] if (Skin::UseGGX(material.w))
+		ambientReflection = Skin::AmbientSpecular(normalDotView, material.x, material.y) *
+	                        FO4Ambient::Specular(EvaluateAmbientGradient(reflectionDirection));
+#		endif
 	specularAccum = ambientReflection;
 #	endif
 
@@ -368,6 +376,12 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 					[branch] if ((light.Flags & 16u) != 0)
 					{
 						// clang-format off
+#	if defined(SUBSURFACE_SCATTERING)
+						[branch] if (Skin::UseGGX(material.w)) {
+						specular = light.Color * Skin::Specular(normalView, viewDirection, lightDirection,
+													 material.x, material.y, false, 0.0, material.w);
+						} else {
+#	endif
 #	if defined(VANILLA_PBR)
 						[branch] if (VanillaPBR::UseGGX(float2(pixel))) {
 						specular = light.Color * VanillaPBR::Evaluate(normalView, viewDirection, lightDirection,
@@ -387,6 +401,9 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 							exp2(
 								log2(normalDotHalf) *
 								specularExponent);
+#	if defined(SUBSURFACE_SCATTERING)
+						distribution = Skin::NativeLobe(distribution, normalDotHalf, viewDotHalf, normalDotViewSaturated, specularExponent, material.w, specularScale * 0.31830989);
+#	endif
 
 						float viewDotHalfNonnegative =
 							max(viewDotHalf, 1.1920929e-07);
@@ -444,6 +461,12 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 #	if defined(VANILLA_PBR)
 						}
 #	endif
+#	if defined(SUBSURFACE_SCATTERING)
+						}
+#	endif
+#	if defined(SUBSURFACE_SCATTERING)
+						specular += light.Color * Skin::Sheen(normalView, viewDirection, lightDirection, material.w);
+#	endif
 						// clang-format on
 					}
 					else
@@ -459,6 +482,9 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 					rim *= rimView;
 					rim *= normalDotLightSaturated.z;
 					rim *= roughness;
+#	if defined(SUBSURFACE_SCATTERING)
+					rim *= Skin::RimScale(material.w);
+#	endif
 					diffuse += light.Color * rim;
 				}
 			} else {

@@ -82,6 +82,12 @@ namespace
 			{ "ScreenSpaceGI/upsample.cs.hlsl", "cs_5_0", {}, kScreenSpaceGIAxes },
 
 			{ "FO4/SubsurfaceScattering/PrepareCS.hlsl" },
+			{ "FO4/SubsurfaceScattering/ThicknessCS.hlsl" },
+			{ "FO4/SubsurfaceScattering/EnvCopyCS.hlsl" },
+			{ "FO4/SubsurfaceScattering/SeparableSSSCS.hlsl", "cs_5_0", {}, kSubsurfaceScatteringAxes },
+			{ "FO4/SubsurfaceScattering/RegionPackCS.hlsl" },
+			{ "FO4/SubsurfaceScattering/TransmissionBlurCS.hlsl", "cs_5_0", {}, { Toggle("HORIZONTAL") } },
+			{ "FO4/SubsurfaceScattering/TransmissionCS.hlsl", "cs_5_0", {}, { Toggle("DEBUG") } },
 			{ "SubsurfaceScattering/DiffuseExtractionCS.hlsl", "cs_5_0", {}, { Toggle("BURLEY") } },
 			{ "SubsurfaceScattering/SeparableSSSCS.hlsl", "cs_5_0", {}, kSubsurfaceScatteringAxes },
 

@@ -105,6 +105,12 @@ namespace cs::render
 		{ "OcclusionTexture", "BounceLumaTexture", "BounceChromaTexture", "NormalTexture" } };
 	inline constexpr SlotBlock kSsgiSpecularSlot{ SlotKind::kTexture, kSlotPixel, true, 38, { "SpecularTexture" } };
 	inline constexpr SlotBlock kSssConsumerSlot{ SlotKind::kConstantBuffer, kSlotPixel, true, 9, { "Consumer" } };
+	// Skin feature: prepass curvature (SSS profile target) and the pre-integrated diffuse LUT, bound before deferred lights.
+	inline constexpr SlotBlock kSkinShadingSlot{ SlotKind::kTexture, kSlotPixel, true, 70,
+		{ "SkinCurvatureTexture", "SkinPreintegratedLUT" } };
+	// Skin feature: the procedural micro relief normal, bound before the deferred prepass.
+	inline constexpr SlotBlock kSkinMicroSlot{ SlotKind::kTexture, kSlotPixel, true, 72, { "SkinMicroNormal" } };
+	inline constexpr SlotBlock kSkinRegionSlot{ SlotKind::kTexture, kSlotPixel, true, 73, { "SkinRegionA", "SkinRegionB" } };
 	inline constexpr SlotBlock kScreenSpaceShadowsMaskSlot{ SlotKind::kTexture, kSlotPixel, true, 45,
 		{ "ScreenSpaceShadowsTexture" } };
 	inline constexpr SlotBlock kTerrainBlendingObjectDepthSlot{ SlotKind::kTexture, kSlotPixel, true, 55,
@@ -129,6 +135,8 @@ namespace cs::render
 		{ "SkylightingProbeArray", "AlbedoTexture", "VertexAOTexture", "ShadowVisibilityProbeArray" } };
 	inline constexpr SlotBlock kSkylightingCoverageSlot{ SlotKind::kTexture, kSlotPixel | kSlotCompute, true, 56,
 		{ "SkylightingProbeCoverage", "SkylightingZenithDepth" } };
+	// Skin thickness and transmission passes.
+	inline constexpr SlotBlock kSkinTransmissionConstantsSlot{ SlotKind::kConstantBuffer, kSlotCompute, 0 };
 	inline constexpr SlotBlock kTerrainShadowsHeightSlot{ SlotKind::kTexture, kSlotPixel | kSlotCompute, true, 60,
 		{ "ShadowHeightTexture" } };
 
@@ -147,7 +155,7 @@ namespace cs::render
 		&kLinearClampSamplerSlot, &kSkyDepthSlot, &kCloudShadowsSlot, &kCloudLayerCubeSlot,
 		&kCloudOverlayConstantsSlot, &kDynamicCubemapsSlot, &kDynamicCubemapsCompositionSlot,
 		&kParallaxShadowSlot, &kLlfStrictSlot, &kLlfRasterSlot, &kLlfForwardSlot, &kLlfLocalShadowSlot,
-		&kSsgiCompositionSlot, &kSsgiSpecularSlot, &kSssConsumerSlot, &kScreenSpaceShadowsMaskSlot,
+		&kSsgiCompositionSlot, &kSsgiSpecularSlot, &kSssConsumerSlot, &kSkinShadingSlot, &kSkinMicroSlot, &kSkinRegionSlot, &kScreenSpaceShadowsMaskSlot,
 		&kTerrainBlendingObjectDepthSlot, &kTerrainBlendingReplaySlot, &kVanillaPbrLiveLODSlot,
 		&kVanillaPbrAuthoredCubeSlot, &kVolumetricShadowsMapSlot, &kVolumetricShadowsLightsSlot,
 		&kWaterCausticsSlot, &kWaterCausticsSamplerSlot, &kIblSHSlot, &kSsgiConsumerSlot,

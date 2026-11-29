@@ -16,6 +16,20 @@
 #include "FO4/FogConsumer.hlsli"
 #ifdef SUBSURFACE_SCATTERING
 #	include "FO4/SubsurfaceScattering/Consumer.hlsli"
+#	ifdef SSGI
+#		include "FO4/ScreenSpaceGIConsumer.hlsli"
+// Skin: SSGI visibility occludes the skin's specular light in creases (Lagarde and de Rousiers 2014); open areas keep
+// visibility near 1, so their highlights stay. SkinParams6.w is the strength (0 off).
+float SkinSpecularOcclusion(float2 pixel, float3 normalView, float3 positionView, float gloss)
+{
+	const float strength = FO4SharedData::SkinParams6.w;
+	if (!(strength > 0.0))
+		return 1.0;
+	const float NdotV = saturate(dot(normalView, normalize(-positionView)));
+	const float roughness = sqrt(2.0 / (exp2(gloss * 10.0 + 1.0) + 2.0));
+	return lerp(1.0, SpecularAOLagarde(NdotV, ScreenSpaceGI::Visibility(pixel), roughness), strength);
+}
+#	endif
 #else
 #	define FO4_SSS_IF_SCATTERED(rawDepth, statement)
 #endif
@@ -495,6 +509,28 @@ PS_OUTPUT main(PS_INPUT input)
 		float3 probeA = g_tAmbientProbeA.SampleLevel(g_sAmbientProbeA, uv, 0).xyz;
 #		if AMBIENT_DIFFUSE_SET_B
 		float3 probeB = g_tAmbientProbeB.SampleLevel(g_sAmbientProbeB, uv, 0).xyz;
+#		else
+		float3 probeB = 0.0;
+#		endif
+#		if defined(SUBSURFACE_SCATTERING) && defined(SSGI)
+		{
+			float2 skinEnc = FO4GBuffer::UnpackSphereMapXY(g_tGbufferNormal.SampleLevel(g_sGbufferNormal, uv, 0).xy);
+			float skinEncDot = dot(skinEnc, skinEnc);
+			float3 skinNormalView = float3(skinEnc * sqrt(1.0 - skinEncDot * 0.25), -(1.0 - skinEncDot * 0.5));
+#			if defined(OG)
+			float2 skinScreen = float2(uv.x, 1.0 - uv.y);
+#			else
+			float2 skinScreen = float2(uv.x * VPOSOffset_row0.z, 1.0 - uv.y * VPOSOffset_row0.w);
+#			endif
+			// The IBL block above may have replaced pos with the view position, so rebuild the clip depth.
+			float4 skinClip = float4(skinScreen * 2.0 - 1.0, isNearPath ? depth * 100.0 : depth * 1.01 - 0.01, 1.0);
+			float4 skinView = float4(dot(reprojRow0, skinClip), dot(reprojRow1, skinClip), dot(reprojRow2, skinClip), dot(reprojRow3, skinClip));
+			float skinOcclusion = SkinSpecularOcclusion(input.position.xy, skinNormalView, skinView.xyz / skinView.w, shadingData.x);
+			probeA *= skinOcclusion;
+			probeB *= skinOcclusion;
+		}
+#		endif
+#		if AMBIENT_DIFFUSE_SET_B
 		ambientAccum = blurAccum + (probeA + probeB + skinAux);
 #		else
 		ambientAccum = blurAccum + (probeA + skinAux);
@@ -845,6 +881,20 @@ PS_OUTPUT main(PS_INPUT input)
 #		ifdef TILELIGHT
 		float3 blurredSslr =
 			g_tBlurredSslr.SampleLevel(g_sBlurredSslr, uv, 0).xyz;
+#		else
+		float3 blurredSslr = 0.0;
+#		endif
+#		if defined(SUBSURFACE_SCATTERING) && defined(SSGI)
+		{
+			float2 skinEnc = FO4GBuffer::UnpackSphereMapXY(g_tGbufferNormal.SampleLevel(g_sGbufferNormal, uv, 0).xy);
+			float skinEncDot = dot(skinEnc, skinEnc);
+			float3 skinNormalView = float3(skinEnc * sqrt(1.0 - skinEncDot * 0.25), -(1.0 - skinEncDot * 0.5));
+			float skinOcclusion = SkinSpecularOcclusion(input.position.xy, skinNormalView, positionView, shadingData.x);
+			probeA *= skinOcclusion;
+			blurredSslr *= skinOcclusion;
+		}
+#		endif
+#		ifdef TILELIGHT
 		float3 skinLighting = probeA + blurredSslr + skinAux;
 #		else
 		float3 skinLighting = probeA + skinAux;

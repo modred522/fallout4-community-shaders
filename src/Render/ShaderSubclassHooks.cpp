@@ -213,6 +213,7 @@ namespace cs::engine
 		{
 			PrepassDrawClassifier classify = nullptr;
 			Feature* owner = nullptr;
+			PrepassDrawValueClassifier value = nullptr;
 		};
 
 		// Written only during Load, before rendering, so reads need no lock.
@@ -285,18 +286,19 @@ namespace cs::engine
 			};
 			PrepassDrawContext draw(a_pass, a_path);
 			for (std::size_t component = 0; component < kPrepassLaneComponents; ++component) {
-				const auto& [classifier, owner] = g_prepassClassifiers[component];
-				if (!classifier)
+				const auto& [classifier, owner, valueClassifier] = g_prepassClassifiers[component];
+				if (!classifier && !valueClassifier)
 					continue;
 				if (a_path == PrepassBakePath::kImmediate && !owner->IsEnabled())
 					continue;
-				const bool flagged = classifier(draw);
+				const float value = valueClassifier ? valueClassifier(draw) : (classifier(draw) ? 1.0f : 0.0f);
+				const bool flagged = value != 0.0f;
 				if (telemetry::pump::Enabled()) {
 					auto& counts = g_classifierCounts[component][static_cast<std::size_t>(a_path)];
 					counts.classified.fetch_add(1, std::memory_order_relaxed);
 					counts.flagged.fetch_add(flagged ? 1u : 0u, std::memory_order_relaxed);
 				}
-				request.lane[component] = flagged ? 1.0f : 0.0f;
+				request.lane[component] = value;
 			}
 			return request;
 		}
@@ -440,32 +442,55 @@ namespace cs::engine
 		return t_skyPass;
 	}
 
+	namespace
+	{
+		bool InstallPrepassLane();
+	}
+
 	bool RegisterPrepassDrawClassifier(Feature& a_owner, PrepassLaneComponent a_component, PrepassDrawClassifier a_classifier)
 	{
-		static const bool installed =
-			TryPatch(
-				"BSDFPrePassShader SetupGeometry lane",
-				[] { stl::write_vfunc<RE::BSDFPrePassShader, PrepassSetupGeometryHook>(); }) &&
-			TryPatch(
-				"immediate pixel constants lane",
-				[] {
-					if (REX::FModule::IsRuntimeOG())
-						stl::detour_thunk<ConstantGroupFlushHook>(RE::ID::BSGraphics::Renderer::FlushConstantGroup);
-					else
-						stl::detour_thunk<PixelConstantMapHook>(RE::ID::BSGraphics::Renderer::GetShaderConstantGroupPS);
-				}) &&
-			TryPatch(
-				"BSDFPrePassShader command-buffer creator lane",
-				[] { stl::detour_thunk<PrepassCreateCommandBufferHook>(RE::ID::BSDFPrePassShader::CreateCommandBuffer); }) &&
-			TryPatch(
-				"command-buffer builder lane",
-				[] { stl::detour_thunk<BuildCommandBufferHook>(RE::ID::BSShader::BuildCommandBuffer); });
 		auto& slot = g_prepassClassifiers[static_cast<std::size_t>(a_component)];
-		if (!installed || !a_classifier || slot.classify)
+		if (!InstallPrepassLane() || !a_classifier || slot.classify || slot.value)
 			return false;
-		slot = { a_classifier, &a_owner };
+		slot = { a_classifier, &a_owner, nullptr };
 		g_prepassLaneActive = true;
 		return true;
+	}
+
+	bool RegisterPrepassDrawValueClassifier(Feature& a_owner, PrepassLaneComponent a_component, PrepassDrawValueClassifier a_classifier)
+	{
+		auto& slot = g_prepassClassifiers[static_cast<std::size_t>(a_component)];
+		if (!InstallPrepassLane() || !a_classifier || slot.classify || slot.value)
+			return false;
+		slot = { nullptr, &a_owner, a_classifier };
+		g_prepassLaneActive = true;
+		return true;
+	}
+
+	namespace
+	{
+		bool InstallPrepassLane()
+		{
+			static const bool installed =
+				TryPatch(
+					"BSDFPrePassShader SetupGeometry lane",
+					[] { stl::write_vfunc<RE::BSDFPrePassShader, PrepassSetupGeometryHook>(); }) &&
+				TryPatch(
+					"immediate pixel constants lane",
+					[] {
+						if (REX::FModule::IsRuntimeOG())
+							stl::detour_thunk<ConstantGroupFlushHook>(RE::ID::BSGraphics::Renderer::FlushConstantGroup);
+						else
+							stl::detour_thunk<PixelConstantMapHook>(RE::ID::BSGraphics::Renderer::GetShaderConstantGroupPS);
+					}) &&
+				TryPatch(
+					"BSDFPrePassShader command-buffer creator lane",
+					[] { stl::detour_thunk<PrepassCreateCommandBufferHook>(RE::ID::BSDFPrePassShader::CreateCommandBuffer); }) &&
+				TryPatch(
+					"command-buffer builder lane",
+					[] { stl::detour_thunk<BuildCommandBufferHook>(RE::ID::BSShader::BuildCommandBuffer); });
+			return installed;
+		}
 	}
 
 	PrepassLaneStats GetPrepassLaneStats() noexcept

@@ -102,6 +102,10 @@ namespace cs::engine
 			[] { return EnsureShadowLightRenderInstalled(ShadowLightKind::kFrustum) && EnsureShadowLightRenderInstalled(ShadowLightKind::kParabolic); },
 			false
 		};
+		// Focus shadows reuse the sun's array right after; no boundary of its own.
+		BasicHookPoint<DirectionalShadowLightCallback> g_postDirectionalShadowLightRender{
+			"PostDirectionalShadowLightRender", {}, [] { return EnsureShadowLightRenderInstalled(ShadowLightKind::kDirectional); }, false
+		};
 		HookPoint g_postResetState{ "PostResetState", {}, EnsureResetStateInstalled };
 		struct PrepassHold
 		{
@@ -452,6 +456,11 @@ namespace cs::engine
 				constexpr std::uint32_t kMainSunMask = 7;
 				if (a_mask == kMainSunMask && g_insideDeferredLightsImpl && a_this == GetSunShadowLight())
 					Dispatch(g_postSunShadowRender, "Post sun shadow render");
+				if (a_this) {
+					RE::BSShadowDirectionalLight& light = *a_this;
+					auto mask = a_mask;
+					Dispatch(g_postDirectionalShadowLightRender, "Directional shadow light post (light)", light, mask);
+				}
 				Dispatch(g_postShadowLightRender[static_cast<std::size_t>(ShadowLightKind::kDirectional)], "Directional shadow light post");
 			}
 			static inline REL::Relocation<void(RE::BSShadowDirectionalLight*, std::uint32_t)> func;
@@ -1099,6 +1108,7 @@ namespace cs::engine
 	CS_DEFINE_RENDER_HOOK(RegisterPostPrecipitationOcclusion, g_postPrecipitationOcclusion)
 
 	CS_DEFINE_HOOK(LocalShadowLightCallback, RegisterPostLocalShadowLightRender, g_postLocalShadowLightRender)
+	CS_DEFINE_HOOK(DirectionalShadowLightCallback, RegisterPostDirectionalShadowLightRender, g_postDirectionalShadowLightRender)
 
 #undef CS_DEFINE_RENDER_HOOK
 #undef CS_DEFINE_HOOK
