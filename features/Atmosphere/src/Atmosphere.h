@@ -135,6 +135,38 @@ namespace cs::features
 		winrt::com_ptr<ID3D11UnorderedAccessView> _aerialUAV;
 		bool _ambientValid = false;
 		std::atomic_bool _aerialValid{ false };
+
+		// Froxel volume: two scattering volumes (this frame, last frame) and the integrated one.
+		struct alignas(16) FroxelCB
+		{
+			std::uint32_t dims[4];
+			float placement[4];
+			float temporal[4];
+			float wind[4];
+		};
+		static_assert(sizeof(FroxelCB) == 64);
+		bool EnsureFroxels(UINT a_width, UINT a_height);
+		void RenderFroxels(ID3D11DeviceContext* a_context, UINT a_width, UINT a_height);
+		void AdaptFroxels();
+		winrt::com_ptr<ID3D11ComputeShader> _injectCS, _integrateCS;
+		std::unique_ptr<buffer::ConstantBuffer> _froxelCB;
+		std::array<winrt::com_ptr<ID3D11Texture3D>, 2> _scattering;
+		std::array<winrt::com_ptr<ID3D11ShaderResourceView>, 2> _scatteringSRV;
+		std::array<winrt::com_ptr<ID3D11UnorderedAccessView>, 2> _scatteringUAV;
+		winrt::com_ptr<ID3D11Texture3D> _integrated;
+		winrt::com_ptr<ID3D11ShaderResourceView> _integratedSRV;
+		winrt::com_ptr<ID3D11UnorderedAccessView> _integratedUAV;
+		std::array<UINT, 3> _froxelDims{};
+		UINT _froxelTile = 0;
+		std::uint32_t _scatteringIndex = 0;
+		bool _historyValid = false;
+		std::atomic_bool _froxelValid{ false };
+		// Adaptive quality: extra pixels per tile over the preset, and frames since the last change.
+		UINT _adaptiveExtra = 0;
+		std::uint32_t _adaptFrames = 0;
+		float _froxelMs = 0.0f;
+		DirectX::XMFLOAT3 _windOffset{};
+		std::uint32_t _froxelFrame = 0;
 		std::unique_ptr<buffer::ConstantBuffer> _lutCB;
 		std::unique_ptr<buffer::Texture2D> _transmittance, _multiScattering;
 		winrt::com_ptr<ID3D11Texture2D> _skyView;

@@ -236,7 +236,7 @@ PS_OUTPUT main(PS_INPUT_SKY input)
 	}
 #			ifdef FO4_ATMOSPHERE_SKY
 	if (Atmosphere::Active())
-		color = Atmosphere::Dome(normalize(input.currentPosition.xyz), color);
+		color = Atmosphere::Dome(normalize(input.currentPosition.xyz), FO4Forward::ScreenUV(input.screenPosition.xyz), color);
 #			endif
 
 	float occlusion = texture2.Sample(sampler2, DitherTexel(input.screenPosition.xy) * 0.125).x;
@@ -300,7 +300,7 @@ PS_OUTPUT main(PS_INPUT_STARS input)
 	output.color.xyz = color.xyz * 1.5;
 #		ifdef FO4_ATMOSPHERE_SKY
 	if (Atmosphere::Active())
-		output.color.xyz = Atmosphere::Stars(normalize(input.currentPosition.xyz), output.color.xyz);
+		output.color.xyz = Atmosphere::Stars(normalize(input.currentPosition.xyz), FO4Forward::ScreenUV(input.screenPosition.xyz), output.color.xyz);
 #		endif
 	output.motion = motionVector(input.currentPosition, input.previousPosition);
 	return output;
@@ -334,7 +334,7 @@ PS_OUTPUT main(PS_INPUT_TEXTURE input)
 	}
 #					ifdef FO4_ATMOSPHERE_SKY
 	if (Atmosphere::Active())
-		color = Atmosphere::CelestialBody(normalize(input.currentPosition.xyz), color);
+		color = Atmosphere::CelestialBody(normalize(input.currentPosition.xyz), FO4Forward::ScreenUV(input.screenPosition.xyz), color);
 #					endif
 	output.color.xyz = color;
 	output.motion = motionVector(input.currentPosition, input.previousPosition);
@@ -371,7 +371,7 @@ PS_OUTPUT main(PS_INPUT_CLOUDS input)
 	}
 #					ifdef FO4_ATMOSPHERE_SKY
 	if (Atmosphere::Active())
-		color = Atmosphere::Cloud(normalize(input.currentPosition.xyz), color);
+		color = Atmosphere::Cloud(normalize(input.currentPosition.xyz), FO4Forward::ScreenUV(input.screenPosition.xyz), color);
 #					endif
 	output.color.xyz = color;
 	output.motion = motionVector(input.currentPosition, input.previousPosition);
@@ -411,7 +411,7 @@ PS_OUTPUT main(PS_INPUT_CLOUDS_LERP input)
 	}
 #				ifdef FO4_ATMOSPHERE_SKY
 	if (Atmosphere::Active())
-		color = Atmosphere::Cloud(normalize(input.currentPosition.xyz), color);
+		color = Atmosphere::Cloud(normalize(input.currentPosition.xyz), FO4Forward::ScreenUV(input.screenPosition.xyz), color);
 #				endif
 	output.color.xyz = color;
 	output.motion = motionVector(input.currentPosition, input.previousPosition);
@@ -448,7 +448,7 @@ PS_OUTPUT main(PS_INPUT_CLOUDS_FADE input)
 	}
 #				ifdef FO4_ATMOSPHERE_SKY
 	if (Atmosphere::Active())
-		color = Atmosphere::Cloud(normalize(input.currentPosition.xyz), color);
+		color = Atmosphere::Cloud(normalize(input.currentPosition.xyz), FO4Forward::ScreenUV(input.screenPosition.xyz), color);
 #				endif
 	output.color.xyz = color;
 	output.motion = motionVector(input.currentPosition, input.previousPosition);
@@ -481,7 +481,7 @@ PS_OUTPUT main(PS_INPUT_SUN_GLARE input)
 	}
 #			ifdef FO4_ATMOSPHERE_SKY
 	if (Atmosphere::Active())
-		color = Atmosphere::SunGlare(normalize(input.currentPosition.xyz), color);
+		color = Atmosphere::SunGlare(normalize(input.currentPosition.xyz), FO4Forward::ScreenUV(input.screenPosition.xyz), color);
 #			endif
 
 	float occlusion = texture2.Sample(sampler2, DitherTexel(input.screenPosition.xy) * 0.125).x;

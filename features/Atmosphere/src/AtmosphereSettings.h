@@ -42,6 +42,18 @@ namespace cs::features::atmosphere
 		float fogDensity = 1.0f;
 		float fogPhase = 0.5f;
 		float fogAlbedo = 0.9f;
+		// Volumetric light: the fog near the camera as froxels lit through the sun's shadows.
+		bool volumetric = true;
+		float volumetricRange = 250.0f;  // m
+		// 0 low (24-pixel tiles, 48 slices), 1 high (16, 64), 2 ultra (12, 96).
+		std::uint32_t volumetricQuality = 1;
+		float volumetricHistory = 0.9f;
+		float volumetricNoise = 0.35f;
+		float volumetricNoiseSize = 40.0f;  // m
+		bool volumetricCheckerboard = false;
+		bool volumetricAdaptive = true;
+		float volumetricBudget = 1.0f;  // ms
+		float nativeGodrays = 0.0f;
 		// Quality.
 		std::uint32_t skyViewSteps = 48;
 	};
@@ -68,6 +80,16 @@ namespace cs::features::atmosphere
 			settings::Field{ "FogDensity", "Fog density", &Settings::fogDensity, {}, settings::Range{ 0.0f, 4.0f } }.Help("Scale of the weather's fog density."),
 			settings::Field{ "FogPhase", "Fog forward scattering", &Settings::fogPhase, {}, settings::Range{ 0.0f, 0.95f } }.Help("Henyey-Greenstein anisotropy: higher brightens fog toward the sun."),
 			settings::Field{ "FogAlbedo", "Fog albedo", &Settings::fogAlbedo, {}, settings::Range{ 0.0f, 1.0f } }.Help("Share of the fog's extinction that scatters light rather than absorbing it."),
+			settings::Field{ "Volumetric", "Volumetric light", &Settings::volumetric }.Help("Fog near the camera as a froxel volume lit through the sun's cascades: light shafts through trees and buildings."),
+			settings::Field{ "VolumetricRange", "Volumetric range", &Settings::volumetricRange, {}, settings::Range{ 50.0f, 800.0f } }.Help("Metres the froxel volume reaches; the analytic fog takes over beyond."),
+			settings::Field{ "VolumetricQuality", "Volumetric quality", &Settings::volumetricQuality, {}, settings::Range{ 0u, 2u } }.Help("0 low (24-pixel tiles, 48 slices), 1 high (16, 64), 2 ultra (12, 96)."),
+			settings::Field{ "VolumetricHistory", "Temporal accumulation", &Settings::volumetricHistory, {}, settings::Range{ 0.0f, 0.97f } }.Help("Share of the reprojected previous frame in each froxel; higher is smoother and slower to react."),
+			settings::Field{ "VolumetricNoise", "Fog detail", &Settings::volumetricNoise, {}, settings::Range{ 0.0f, 1.0f } }.Help("Strength of the wind-driven noise that breaks the fog up."),
+			settings::Field{ "VolumetricNoiseSize", "Fog detail size", &Settings::volumetricNoiseSize, {}, settings::Range{ 5.0f, 200.0f } }.Help("Metres per noise cell."),
+			settings::Field{ "VolumetricCheckerboard", "Half-rate injection", &Settings::volumetricCheckerboard }.Help("Lights half the froxels each frame in a checkerboard and reprojects the rest: about half the injection cost."),
+			settings::Field{ "VolumetricAdaptive", "Adaptive quality", &Settings::volumetricAdaptive }.Help("Coarsens the froxel tiles while the volume exceeds its budget and refines them when it has room."),
+			settings::Field{ "VolumetricBudget", "Volumetric budget", &Settings::volumetricBudget, {}, settings::Range{ 0.25f, 4.0f } }.Help("GPU milliseconds the adaptive quality aims for."),
+			settings::Field{ "NativeGodrays", "Native godrays", &Settings::nativeGodrays, {}, settings::Range{ 0.0f, 1.0f } }.Help("Scale of the game's NVIDIA godrays while the volumetric light runs (needs Sky Sync); 0 avoids doubled shafts."),
 			settings::Field{ "SkyViewSteps", "Sky-view steps", &Settings::skyViewSteps, {}, settings::Range{ 8u, 64u } }.Help("Ray-march steps of the per-frame sky-view LUT.") }
 	};
 }

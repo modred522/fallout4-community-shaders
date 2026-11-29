@@ -35,26 +35,26 @@ namespace Atmosphere
 		return (sun + moon) * FO4SharedData::AtmosphereData[9].w + FO4SharedData::AtmosphereData[11].rgb;
 	}
 
-	float3 Dome(float3 a_dir, float3 a_authored)
+	float3 Dome(float3 a_dir, float2 a_uv, float3 a_authored)
 	{
-		return FogSky(a_dir, lerp(SkyRadiance(a_dir), a_authored, FO4SharedData::AtmosphereData[10].x));
+		return FogSky(a_dir, a_uv, lerp(SkyRadiance(a_dir), a_authored, FO4SharedData::AtmosphereData[10].x));
 	}
 
 	// Sun and moon billboards keep their authored brightness; the hue is the transmittance along the view.
-	float3 CelestialBody(float3 a_dir, float3 a_authored)
+	float3 CelestialBody(float3 a_dir, float2 a_uv, float3 a_authored)
 	{
-		return Retint(a_authored, CameraTransmittance(a_dir)) * SkyFogTransmittance(a_dir);
+		return Retint(a_authored, CameraTransmittance(a_dir)) * SkyFogTransmittance(a_dir, a_uv);
 	}
 
-	float3 SunGlare(float3 a_dir, float3 a_authored)
+	float3 SunGlare(float3 a_dir, float2 a_uv, float3 a_authored)
 	{
-		return CelestialBody(a_dir, a_authored) * FO4SharedData::AtmosphereData[10].z;
+		return CelestialBody(a_dir, a_uv, a_authored) * FO4SharedData::AtmosphereData[10].z;
 	}
 
 	// Stars are dimmed by the full extinction along the view.
-	float3 Stars(float3 a_dir, float3 a_authored)
+	float3 Stars(float3 a_dir, float2 a_uv, float3 a_authored)
 	{
-		return a_authored * CameraTransmittance(a_dir) * FO4SharedData::AtmosphereData[10].w * SkyFogTransmittance(a_dir);
+		return a_authored * CameraTransmittance(a_dir) * FO4SharedData::AtmosphereData[10].w * SkyFogTransmittance(a_dir, a_uv);
 	}
 
 	// Light reaching the clouds: the sun and moon through the atmosphere plus the sky's irradiance from above.
@@ -72,9 +72,9 @@ namespace Atmosphere
 		return direct + sky * PI;
 	}
 
-	float3 Cloud(float3 a_dir, float3 a_authored)
+	float3 Cloud(float3 a_dir, float2 a_uv, float3 a_authored)
 	{
-		return FogSky(a_dir, lerp(a_authored, Retint(a_authored, CloudLight()), FO4SharedData::AtmosphereData[10].y));
+		return FogSky(a_dir, a_uv, lerp(a_authored, Retint(a_authored, CloudLight()), FO4SharedData::AtmosphereData[10].y));
 	}
 }
 

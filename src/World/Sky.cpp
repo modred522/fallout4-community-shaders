@@ -1,6 +1,7 @@
 #include "World/Sky.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 
 #include "RE/B/BSGeometry.h"
@@ -147,5 +148,20 @@ namespace cs::engine
 			return InteriorRendersSunShadows(*cell);
 		const auto* sky = RE::Sky::GetSingleton();
 		return ExteriorWorldspaceHasSky(*tes) && sky && sky->mode.get() != RE::Sky::Mode::kNone;
+	}
+
+	namespace
+	{
+		std::atomic<float> g_godrayScale{ 1.0f };
+	}
+
+	void SetGodrayScale(float a_scale) noexcept
+	{
+		g_godrayScale.store(a_scale, std::memory_order_relaxed);
+	}
+
+	float GetGodrayScale() noexcept
+	{
+		return g_godrayScale.load(std::memory_order_relaxed);
 	}
 }

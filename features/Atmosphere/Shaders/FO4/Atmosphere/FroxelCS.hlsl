@@ -1,0 +1,160 @@
+// Near-field volumetric lighting (froxels, after Wronski 2014 and Hillaire 2015): screen tiles by depth slices out to
+// the volumetric range, slices ending at range * ((k + 1) / D)^2. The inject pass evaluates the weather's height fog
+// (with wind-driven noise) lit by the sun and moon through the transmittance LUT and the sun cascades' variance shadow
+// map (Volumetric Shadows), plus the sky's ambient, at a per-frame jittered point, and blends it with the previous
+// frame's reprojected froxel. The integrate pass accumulates in-scattering and transmittance front to back with the
+// energy-conserving step. Built at PreDeferredComposite with the substrate bound.
+
+#include "FO4/Atmosphere/Lut.hlsli"
+#include "FO4/FO4ShaderData.hlsli"
+#include "FO4/ShadowSamplingConsumer.hlsli"
+
+cbuffer Froxel : register(b0)
+{
+	// xyz froxel counts, w frame index.
+	uint4 Dims;
+	// x range (km), y depth jitter (slices), zw screen jitter (froxels).
+	float4 Placement;
+	// x history weight (0 without history), y noise amount, z noise frequency (per km), w 1 = checkerboard injection.
+	float4 Temporal;
+	// xyz noise offset (wind, km), w 1 = sun cascades available.
+	float4 Wind;
+};
+
+Texture2D<float4> TransmittanceLut : register(t0);
+Texture2D<float4> AmbientTexture : register(t1);
+Texture3D<float4> History : register(t2);
+// The integrate pass reads this frame's scattering through an SRV (no typed RGBA16F UAV loads in cs_5_0).
+Texture3D<float4> Scattering : register(t3);
+SamplerState LutSampler : register(s0);
+RWTexture3D<float4> OutScattering : register(u0);
+RWTexture3D<float4> OutIntegrated : register(u1);
+
+float SliceDistance(float a_slice)
+{
+	const float s = saturate(a_slice / Dims.z);
+	return Placement.x * s * s;
+}
+
+float3 ViewRay(float2 a_uv)
+{
+	const float4 viewPoint = mul(FrameBuffer::CameraProjInverse, float4(a_uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.5, 1.0));
+	return normalize(FrameBuffer::ViewToWorld(viewPoint.xyz / viewPoint.w, false));
+}
+
+float Hash(float3 a_p)
+{
+	a_p = frac(a_p * 0.3183099 + 0.1);
+	a_p *= 17.0;
+	return frac(a_p.x * a_p.y * a_p.z * (a_p.x + a_p.y + a_p.z));
+}
+
+float ValueNoise(float3 a_x)
+{
+	const float3 i = floor(a_x);
+	float3 f = frac(a_x);
+	f = f * f * (3.0 - 2.0 * f);
+	return lerp(lerp(lerp(Hash(i), Hash(i + float3(1, 0, 0)), f.x), lerp(Hash(i + float3(0, 1, 0)), Hash(i + float3(1, 1, 0)), f.x), f.y),
+		lerp(lerp(Hash(i + float3(0, 0, 1)), Hash(i + float3(1, 0, 1)), f.x), lerp(Hash(i + float3(0, 1, 1)), Hash(i + float3(1, 1, 1)), f.x), f.y), f.z);
+}
+
+float HenyeyGreenstein(float a_g, float a_cos)
+{
+	const float g2 = a_g * a_g;
+	return (1.0 - g2) / (4.0 * Atmosphere::PI * pow(max(1.0 + g2 - 2.0 * a_g * a_cos, 1e-4), 1.5));
+}
+
+[numthreads(8, 8, 1)] void CS_FroxelInject(uint3 a_id : SV_DispatchThreadID) {
+	if (any(a_id >= Dims.xyz))
+		return;
+	const float unitsToKm = FO4SharedData::AtmosphereData[0].w;
+	const float4 fog0 = FO4SharedData::AtmosphereData[12];
+	const float4 fog1 = FO4SharedData::AtmosphereData[13];
+
+	// The froxel's center (unjittered) for the history, and the jittered sample for the new estimate.
+	const float2 centerUV = (a_id.xy + 0.5) / float2(Dims.xy);
+	const float centerDistance = SliceDistance(a_id.z + 0.5);
+	const float3 centerOffsetKm = ViewRay(centerUV) * centerDistance;
+
+	float4 history = 0.0;
+	bool historyValid = false;
+	if (Temporal.x > 0.0) {
+		// FrameBuffer positions are camera-relative world units; the previous camera sat at the previous adjust.
+		const float3 previousOffset = centerOffsetKm / unitsToKm + FrameBuffer::CameraPosAdjust.xyz - FrameBuffer::CameraPreviousPosAdjust.xyz;
+		const float4 clip = mul(FrameBuffer::CameraPreviousViewProjUnjittered, float4(previousOffset, 1.0));
+		if (clip.w > 0.0) {
+			const float2 previousUV = clip.xy / clip.w * float2(0.5, -0.5) + 0.5;
+			const float w = sqrt(sqrt(dot(previousOffset, previousOffset)) * unitsToKm / Placement.x);
+			const float3 coord = float3(previousUV, w);
+			if (all(coord >= 0.0) && all(coord <= 1.0)) {
+				history = History.SampleLevel(LutSampler, coord, 0);
+				historyValid = true;
+			}
+		}
+	}
+	if (Temporal.w > 0.5 && historyValid && ((a_id.x + a_id.y + a_id.z + Dims.w) & 1u)) {
+		OutScattering[a_id] = history;
+		return;
+	}
+
+	const float2 uv = (a_id.xy + 0.5 + Placement.zw) / float2(Dims.xy);
+	const float distance = SliceDistance(a_id.z + Placement.y);
+	const float3 view = ViewRay(uv);
+	const float3 offsetKm = view * distance;
+	const float heightKm = FO4SharedData::AtmosphereData[0].z + offsetKm.z;
+
+	// The weather's height fog, broken up by drifting noise.
+	float density = fog0.x * (fog0.y + (1.0 - fog0.y) * exp(-(heightKm - fog0.z) * fog0.w));
+	[branch] if (Temporal.y > 0.0)
+	{
+		const float3 world = offsetKm + FrameBuffer::CameraPosAdjust.xyz * unitsToKm;
+		const float3 p = world * Temporal.z + Wind.xyz;
+		const float noise = 0.6 * ValueNoise(p) + 0.3 * ValueNoise(p * 2.03 + 17.1) + 0.1 * ValueNoise(p * 4.1 + 31.7);
+		density *= max(lerp(1.0, noise * 2.0, Temporal.y), 0.0);
+	}
+
+	float3 light = 0.0;
+	[branch] if (density > 0.0)
+	{
+		const Atmosphere::Params p = Atmosphere::MakeParams(FO4SharedData::AtmosphereData);
+		const float r = Atmosphere::CameraRadius(p) + offsetKm.z;
+		const float3 sunDir = FO4SharedData::AtmosphereData[6].xyz;
+		const float3 moonDir = FO4SharedData::AtmosphereData[8].xyz;
+		float shadow = 1.0;
+		[branch] if (Wind.w > 0.5)
+		{
+			float detailed;
+			shadow = ShadowSampling::GetLightingShadow(offsetKm / unitsToKm, detailed);
+		}
+		const float3 sun = FO4SharedData::AtmosphereData[7].rgb * Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, sunDir.z) * HenyeyGreenstein(fog1.y, dot(view, sunDir));
+		const float3 moon = FO4SharedData::AtmosphereData[9].rgb * Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, moonDir.z) * HenyeyGreenstein(fog1.y, dot(view, moonDir));
+		const float3 ambient = AmbientTexture.Load(int3(0, 0, 0)).rgb;
+		const float3 physical = fog1.x * ((sun + moon) * shadow * Atmosphere::PI + ambient);
+		// Covered weathers keep the authored fog color, shadowed by the cascades like the sun share of it.
+		const float3 authored = FO4SharedData::AtmosphereData[15].rgb * lerp(0.6, 1.0, shadow);
+		light = lerp(physical, authored, FO4SharedData::AtmosphereData[15].w);
+	}
+	const float4 current = float4(light * density, density);
+	OutScattering[a_id] = historyValid ? lerp(current, history, Temporal.x) : current;
+}
+
+	// Front to back along each column: in-scattered radiance (FO4 units) and transmittance up to each slice's end.
+	[numthreads(8, 8, 1)] void CS_FroxelIntegrate(uint2 a_id : SV_DispatchThreadID)
+{
+	if (any(a_id >= Dims.xy))
+		return;
+	float3 luminance = 0.0;
+	float transmittance = 1.0;
+	float previous = 0.0;
+	for (uint k = 0; k < Dims.z; ++k) {
+		const float next = SliceDistance(k + 1.0);
+		const float dt = next - previous;
+		previous = next;
+		const float4 scattering = Scattering.Load(int4(a_id, k, 0));
+		const float extinction = max(scattering.a, 1e-6);
+		const float step = exp(-extinction * dt);
+		luminance += transmittance * (scattering.rgb - scattering.rgb * step) / extinction;
+		transmittance *= step;
+		OutIntegrated[uint3(a_id, k)] = float4(luminance, transmittance);
+	}
+}

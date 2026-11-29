@@ -1,18 +1,21 @@
 #ifndef FO4_ATMOSPHERE_FOG_HLSLI
 #define FO4_ATMOSPHERE_FOG_HLSLI
 
-// Aerial perspective and height fog for the native fog consumers (DFComposite, Effect, DistantTree, Water, Sky).
-// The atmosphere's haze comes from the 32^3 camera-frustum volume (CS_AerialPerspective); the weather's fog is the
-// analytic integral of an exponential height profile, lit by the sun and moon through the transmittance LUT and by
-// the sky's ambient radiance. Needs FO4SharedData (b7) and the substrate's FrameBuffer.
+// Aerial perspective, height fog and volumetric light for the native fog consumers (DFComposite, Effect, DistantTree,
+// Water, Sky). The atmosphere's haze comes from the 32^3 camera-frustum volume (CS_AerialPerspective). Within the
+// volumetric range the froxel volume (CS_FroxelInject / CS_FroxelIntegrate) holds the weather's fog with the sun's
+// shadows; beyond it the fog is the analytic integral of the same exponential height profile, lit by the sun and moon
+// through the transmittance LUT and by the sky's ambient. Needs FO4SharedData (b7) and the substrate's FrameBuffer.
 
 #include "FO4/Atmosphere/Lut.hlsli"
+#include "FO4/ForwardPosition.hlsli"
 #include "FO4/LinearSampler.hlsli"
 
 Texture2D<float4> AtmosphereTransmittance : register(t92);
 Texture2DArray<float4> AtmosphereSkyView : register(t93);
 Texture3D<float4> AtmosphereAerial : register(t94);
 Texture2D<float4> AtmosphereAmbient : register(t95);
+Texture3D<float4> AtmosphereFroxel : register(t96);
 
 namespace Atmosphere
 {
@@ -27,6 +30,11 @@ namespace Atmosphere
 		return Active() && FO4SharedData::AtmosphereData[14].y > 0.5;
 	}
 
+	bool FroxelActive()
+	{
+		return FogActive() && FO4SharedData::AtmosphereData[14].w > 0.5;
+	}
+
 	Params Current()
 	{
 		return MakeParams(FO4SharedData::AtmosphereData);
@@ -36,6 +44,15 @@ namespace Atmosphere
 	{
 		const float g2 = a_g * a_g;
 		return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * a_g * a_cos, 1e-4), 1.5));
+	}
+
+	// The screen volumes follow the main camera; other views (the sky reflection cube, water reflections) read the
+	// analytic fog only. A pixel belongs to the main view when its ray matches the main camera's ray through its UV.
+	bool MainView(float3 a_dir, float2 a_uv)
+	{
+		const float4 viewPoint = mul(FrameBuffer::CameraProjInverse, float4(a_uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.5, 1.0));
+		const float3 ray = normalize(FrameBuffer::ViewToWorld(viewPoint.xyz / viewPoint.w, false));
+		return dot(ray, a_dir) > 0.999;
 	}
 
 	// Height fog between the camera and a camera-relative offset (world units): transmittance and in-scattered
@@ -71,28 +88,63 @@ namespace Atmosphere
 		a_inscatter = (1.0 - a_transmittance) * light;
 	}
 
-	// The atmosphere's haze from the aerial perspective volume: rgb in-scatter, a transmittance. Slices end at
-	// maxDistance * ((k + 1) / N)^2; the first slice fades in from the camera.
-	float4 Aerial(float2 a_uv, float a_distanceKm)
+	// A camera-frustum volume whose slices end at range * ((k + 1) / N)^2; the first slice fades in from the camera.
+	float4 SampleSliced(Texture3D<float4> a_volume, float2 a_uv, float a_distanceKm, float a_rangeKm)
 	{
 		uint width, height, depth;
-		AtmosphereAerial.GetDimensions(width, height, depth);
-		const float w = sqrt(saturate(a_distanceKm / FO4SharedData::AtmosphereData[14].x));
+		a_volume.GetDimensions(width, height, depth);
+		const float w = sqrt(saturate(a_distanceKm / a_rangeKm));
 		const float slice = w * depth - 1.0;
-		const float4 sample = AtmosphereAerial.SampleLevel(LinearSampler, float3(a_uv, (max(slice, 0.0) + 0.5) / depth), 0);
+		const float4 sample = a_volume.SampleLevel(LinearSampler, float3(a_uv, (max(slice, 0.0) + 0.5) / depth), 0);
 		const float fade = saturate(slice + 1.0);
-		// Under cloud cover the clear-sky haze loses its blue.
-		const float3 haze = lerp(sample.rgb, dot(sample.rgb, float3(0.2126, 0.7152, 0.0722)).xxx, FO4SharedData::AtmosphereData[15].w);
-		return float4(haze * fade, lerp(1.0, sample.a, fade));
+		return float4(sample.rgb * fade, lerp(1.0, sample.a, fade));
 	}
 
-	// Fogged color of a surface: the haze, then the height fog in front of it.
+	// The atmosphere's haze: rgb in-scatter, a transmittance. Under cloud cover the clear-sky haze loses its blue.
+	float4 Aerial(float2 a_uv, float a_distanceKm)
+	{
+		const float4 sample = SampleSliced(AtmosphereAerial, a_uv, a_distanceKm, FO4SharedData::AtmosphereData[14].x);
+		const float3 haze = lerp(sample.rgb, dot(sample.rgb, float3(0.2126, 0.7152, 0.0722)).xxx, FO4SharedData::AtmosphereData[15].w);
+		return float4(haze, sample.a);
+	}
+
+	// The weather's fog in front of a camera-relative offset: the froxel volume within the volumetric range (with the
+	// sun's shadows), the analytic height fog for the stretch beyond it.
+	void Fog(float3 a_offset, float2 a_uv, bool a_mainView, out float a_transmittance, out float3 a_inscatter)
+	{
+		[branch] if (a_mainView && FroxelActive())
+		{
+			const float unitsToKm = FO4SharedData::AtmosphereData[0].w;
+			const float distance = sqrt(dot(a_offset, a_offset)) * unitsToKm;
+			const float range = FO4SharedData::AtmosphereData[14].z;
+			const float4 volume = SampleSliced(AtmosphereFroxel, a_uv, min(distance, range), range);
+			float beyond = 1.0;
+			float3 beyondLight = 0.0;
+			if (distance > range) {
+				float total, start;
+				float3 totalLight, startLight;
+				HeightFog(a_offset, total, totalLight);
+				HeightFog(a_offset * (range / distance), start, startLight);
+				beyond = saturate(total / max(start, 1e-4));
+				beyondLight = (1.0 - beyond) * totalLight / max(1.0 - total, 1e-4);
+			}
+			a_transmittance = beyond * volume.a;
+			a_inscatter = beyondLight * volume.a + volume.rgb;
+			return;
+		}
+		HeightFog(a_offset, a_transmittance, a_inscatter);
+	}
+
+	// Fogged color of a surface: the haze, then the fog in front of it.
 	float3 Apply(float3 a_color, float3 a_offset, float2 a_uv)
 	{
-		const float4 aerial = Aerial(a_uv, sqrt(dot(a_offset, a_offset)) * FO4SharedData::AtmosphereData[0].w);
+		const float unitsToKm = FO4SharedData::AtmosphereData[0].w;
+		const float distance = sqrt(dot(a_offset, a_offset));
+		const bool mainView = distance > 0.0 && MainView(a_offset / distance, a_uv);
+		const float4 aerial = mainView ? Aerial(a_uv, distance * unitsToKm) : float4(0.0, 0.0, 0.0, 1.0);
 		float transmittance;
 		float3 inscatter;
-		HeightFog(a_offset, transmittance, inscatter);
+		Fog(a_offset, a_uv, mainView, transmittance, inscatter);
 		return (a_color * aerial.a + aerial.rgb) * transmittance + inscatter;
 	}
 
@@ -105,12 +157,14 @@ namespace Atmosphere
 	// Hardware-blended fog (lerp(destination, color, amount)): the same result with the mean transmittance.
 	float4 Layer(float3 a_offset, float2 a_uv)
 	{
-		const float4 aerial = Aerial(a_uv, sqrt(dot(a_offset, a_offset)) * FO4SharedData::AtmosphereData[0].w);
+		const float unitsToKm = FO4SharedData::AtmosphereData[0].w;
+		const float distance = sqrt(dot(a_offset, a_offset));
+		const bool mainView = distance > 0.0 && MainView(a_offset / distance, a_uv);
+		const float4 aerial = mainView ? Aerial(a_uv, distance * unitsToKm) : float4(0.0, 0.0, 0.0, 1.0);
 		float transmittance;
 		float3 inscatter;
-		HeightFog(a_offset, transmittance, inscatter);
-		const float total = aerial.a * transmittance;
-		const float amount = 1.0 - total;
+		Fog(a_offset, a_uv, mainView, transmittance, inscatter);
+		const float amount = 1.0 - aerial.a * transmittance;
 		return float4((aerial.rgb * transmittance + inscatter) / max(amount, 1e-4), amount);
 	}
 
@@ -119,30 +173,31 @@ namespace Atmosphere
 		return Layer(FrameBuffer::ViewToWorld(a_viewPosition), FrameBuffer::ViewToUV(a_viewPosition));
 	}
 
-	// The weather's fog in front of the sky, out to the fog distance (the sky-view LUT already holds the atmosphere).
-	void SkyFog(float3 a_dir, out float a_transmittance, out float3 a_inscatter)
+	// The weather's fog in front of the sky, out to the fog distance (the sky-view LUT already holds the atmosphere);
+	// in the main view the froxel volume adds the light shafts against the sky.
+	void SkyFog(float3 a_dir, float2 a_uv, out float a_transmittance, out float3 a_inscatter)
 	{
 		a_transmittance = 1.0;
 		a_inscatter = 0.0;
 		if (FO4SharedData::AtmosphereData[13].w > 0.0)
-			HeightFog(a_dir * (FO4SharedData::AtmosphereData[13].w / FO4SharedData::AtmosphereData[0].w), a_transmittance, a_inscatter);
+			Fog(a_dir * (FO4SharedData::AtmosphereData[13].w / FO4SharedData::AtmosphereData[0].w), a_uv, MainView(a_dir, a_uv), a_transmittance, a_inscatter);
 	}
 
 	// Alpha-blended sky layers (dome, clouds): over the fogged dome, a fogged layer composites to the fogged result.
-	float3 FogSky(float3 a_dir, float3 a_sky)
+	float3 FogSky(float3 a_dir, float2 a_uv, float3 a_sky)
 	{
 		float transmittance;
 		float3 inscatter;
-		SkyFog(a_dir, transmittance, inscatter);
+		SkyFog(a_dir, a_uv, transmittance, inscatter);
 		return a_sky * transmittance + inscatter;
 	}
 
 	// Additive sky elements (sun, moon, glare, stars) only fade.
-	float SkyFogTransmittance(float3 a_dir)
+	float SkyFogTransmittance(float3 a_dir, float2 a_uv)
 	{
 		float transmittance;
 		float3 inscatter;
-		SkyFog(a_dir, transmittance, inscatter);
+		SkyFog(a_dir, a_uv, transmittance, inscatter);
 		return transmittance;
 	}
 }

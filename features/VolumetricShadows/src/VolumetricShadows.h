@@ -23,6 +23,13 @@ namespace cs::features
 	class VolumetricShadows : public ShaderFeature<volumetric_shadows_shader::kShaderDefines>
 	{
 	public:
+		// The blurred sun cascades (mip 0 cascade 1, mip 1 cascade 0) for other features' compute passes; null while
+		// the map is not being produced.
+		[[nodiscard]] ID3D11ShaderResourceView* GetShadowMapSRV() const noexcept
+		{
+			return IsEnabled() && IsHealthy() && _injectionsOperational.load(std::memory_order_acquire) ? _map.srv.get() : nullptr;
+		}
+
 		static constexpr std::uint32_t kMapSize = 512;
 
 		static VolumetricShadows* GetSingleton();

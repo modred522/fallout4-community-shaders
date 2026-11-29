@@ -18,6 +18,7 @@
 #include "Render/SubstrateSlots.h"
 #include "Telemetry/Telemetry.h"
 #include "Utils/CSUtil.h"
+#include "VolumetricShadows.h"
 #include "World/Moon.h"
 #include "World/Sky.h"
 
@@ -41,6 +42,23 @@ namespace cs::features
 
 		constexpr auto kLutPath = L"Data\\Shaders\\FO4\\Atmosphere\\LutCS.hlsl";
 		constexpr auto kAerialPath = L"Data\\Shaders\\FO4\\Atmosphere\\AerialCS.hlsl";
+		constexpr auto kFroxelPath = L"Data\\Shaders\\FO4\\Atmosphere\\FroxelCS.hlsl";
+		// Volumetric quality presets: tile pixels and depth slices.
+		constexpr std::array<std::pair<UINT, UINT>, 3> kFroxelPresets{ { { 24, 48 }, { 16, 64 }, { 12, 96 } } };
+		constexpr UINT kMaxAdaptiveExtra = 16;
+
+		// Halton sequence for the per-frame froxel jitter.
+		float Halton(std::uint32_t a_index, std::uint32_t a_base)
+		{
+			float result = 0.0f;
+			float fraction = 1.0f / a_base;
+			while (a_index > 0) {
+				result += fraction * (a_index % a_base);
+				a_index /= a_base;
+				fraction /= a_base;
+			}
+			return result;
+		}
 		// Model.hlsli: the consumers draw the feature only when this marker is set.
 		constexpr float kProducedMarker = 1234.5f;
 		constexpr float kPi = 3.14159265f;
@@ -432,6 +450,13 @@ namespace cs::features
 		cs::render::annotation::SetName(_aerial.get(), "Atmosphere/AerialPerspective");
 		if (!_ambientCS || !_aerialCS)
 			L->warn("Sky & Atmosphere: the fog passes did not compile; the stock fog stays.");
+		const cs::util::ShaderDefines froxelDefines{ { "FO4CS_SUBSTRATE", "1" }, { "VOLUMETRIC_SHADOWS", "1" } };
+		_injectCS = Compile("Atmosphere/FroxelInject.CS", "CS_FroxelInject", kFroxelPath, froxelDefines);
+		_integrateCS = Compile("Atmosphere/FroxelIntegrate.CS", "CS_FroxelIntegrate", kFroxelPath, froxelDefines);
+		_froxelCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<FroxelCB>());
+		_froxelCB->SetName("Atmosphere/Froxel.Buffer");
+		if (!_injectCS || !_integrateCS)
+			L->warn("Sky & Atmosphere: the volumetric light did not compile; the analytic fog stays.");
 		return _transmittanceCS && _multiScatteringCS && _skyViewCS;
 	}
 
@@ -579,7 +604,9 @@ namespace cs::features
 		const float fogDensity = _settings.fog ? _settings.fogDensity : 0.0f;
 		p[12] = { _inputs.fogSigma * fogDensity, _inputs.fogFloor, _inputs.fogBase, _inputs.fogInverseHeight };
 		p[13] = { _settings.fogAlbedo, _settings.fogPhase, _settings.fog ? _inputs.fogMaxOpacity : 0.0f, _settings.fog ? _inputs.fogSkyDistance : 0.0f };
-		p[14] = { kAerialDistance, _settings.fog && _ambientValid && _aerialValid.load(std::memory_order_acquire) ? 1.0f : 0.0f, 0.0f, 0.0f };
+		const bool froxels = _settings.fog && _settings.volumetric && _froxelValid.load(std::memory_order_acquire);
+		p[14] = { kAerialDistance, _settings.fog && _ambientValid && _aerialValid.load(std::memory_order_acquire) ? 1.0f : 0.0f,
+			_settings.volumetricRange / 1000.0f, froxels ? 1.0f : 0.0f };
 		p[15] = { _inputs.authoredFog.x, _inputs.authoredFog.y, _inputs.authoredFog.z, authored };
 		return p;
 	}
@@ -698,6 +725,8 @@ namespace cs::features
 			fog ? _ambient->srv.get() : nullptr
 		};
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereSkySlot.first, 4, views);
+		ID3D11ShaderResourceView* froxel = fog && _froxelValid.load(std::memory_order_acquire) ? _integratedSRV.get() : nullptr;
+		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereFroxelSlot.first, 1, &froxel);
 	}
 
 	void Atmosphere::OnPreComposite()
@@ -723,6 +752,175 @@ namespace cs::features
 		ID3D11ShaderResourceView* noSRVs[2]{};
 		context->CSSetShaderResources(0, 2, noSRVs);
 		_aerialValid.store(true, std::memory_order_release);
+
+		const bool volumetric = _settings.volumetric && _injectCS && _integrateCS && _ambient;
+		cs::engine::SetGodrayScale(volumetric && _froxelValid.load(std::memory_order_acquire) ? _settings.nativeGodrays : 1.0f);
+		if (!volumetric) {
+			_froxelValid.store(false, std::memory_order_release);
+			_historyValid = false;
+			return;
+		}
+		auto* texture = cs::engine::GetRenderTargetTexture(RE::BSGraphics::RenderTargetID::kMain);
+		if (!texture)
+			return;
+		D3D11_TEXTURE2D_DESC desc{};
+		texture->GetDesc(&desc);
+		RenderFroxels(context, desc.Width, desc.Height);
+	}
+
+	bool Atmosphere::EnsureFroxels(UINT a_width, UINT a_height)
+	{
+		const auto preset = kFroxelPresets[(std::min)(_settings.volumetricQuality, 2u)];
+		const UINT tile = preset.first + (_settings.volumetricAdaptive ? _adaptiveExtra : 0u);
+		const std::array<UINT, 3> dims{ Groups(a_width, tile), Groups(a_height, tile), preset.second };
+		if (_integrated && dims == _froxelDims)
+			return true;
+		auto* device = cs::engine::GetDevice();
+		if (!device)
+			return false;
+		_scattering = {};
+		_scatteringSRV = {};
+		_scatteringUAV = {};
+		_integrated = nullptr;
+		_integratedSRV = nullptr;
+		_integratedUAV = nullptr;
+		_froxelValid.store(false, std::memory_order_release);
+		_historyValid = false;
+		const D3D11_TEXTURE3D_DESC volume{
+			.Width = dims[0],
+			.Height = dims[1],
+			.Depth = dims[2],
+			.MipLevels = 1,
+			.Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+			.Usage = D3D11_USAGE_DEFAULT,
+			.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
+			.CPUAccessFlags = 0,
+			.MiscFlags = 0
+		};
+		for (std::size_t i = 0; i < 2; ++i) {
+			if (FAILED(device->CreateTexture3D(&volume, nullptr, _scattering[i].put())) ||
+				FAILED(device->CreateShaderResourceView(_scattering[i].get(), nullptr, _scatteringSRV[i].put())) ||
+				FAILED(device->CreateUnorderedAccessView(_scattering[i].get(), nullptr, _scatteringUAV[i].put())))
+				return false;
+			cs::render::annotation::SetName(_scattering[i].get(), i ? "Atmosphere/FroxelScatteringB" : "Atmosphere/FroxelScatteringA");
+		}
+		if (FAILED(device->CreateTexture3D(&volume, nullptr, _integrated.put())) ||
+			FAILED(device->CreateShaderResourceView(_integrated.get(), nullptr, _integratedSRV.put())) ||
+			FAILED(device->CreateUnorderedAccessView(_integrated.get(), nullptr, _integratedUAV.put())))
+			return false;
+		cs::render::annotation::SetName(_integrated.get(), "Atmosphere/FroxelIntegrated");
+		_froxelDims = dims;
+		_froxelTile = tile;
+		L->info("Sky & Atmosphere: froxel volume {}x{}x{} ({}-pixel tiles) for {}x{}", dims[0], dims[1], dims[2], tile, a_width, a_height);
+		return true;
+	}
+
+	void Atmosphere::RenderFroxels(ID3D11DeviceContext* a_context, UINT a_width, UINT a_height)
+	{
+		AdaptFroxels();
+		if (!EnsureFroxels(a_width, a_height))
+			return;
+		const auto* timer = RE::BSTimer::GetSingleton();
+		const float delta = timer ? (std::max)(timer->realTimeDelta, 0.0f) : 0.0f;
+		// Wind drifts the fog's noise: the weather's wind direction and speed, a few metres a second.
+		if (const auto* sky = RE::Sky::GetSingleton(); sky && sky->currentWeather) {
+			const auto* data = sky->currentWeather->weatherData;
+			const float speed = 0.002f + 0.006f * (static_cast<std::uint8_t>(data[0]) / 255.0f);  // km/s
+			const float angle = static_cast<std::uint8_t>(data[static_cast<int>(RE::TESWeather::WeatherData::kWindDir)]) / 256.0f * 2.0f * kPi;
+			const float frequency = 1000.0f / (std::max)(_settings.volumetricNoiseSize, 1.0f);
+			_windOffset.x -= std::sin(angle) * speed * delta * frequency;
+			_windOffset.y -= std::cos(angle) * speed * delta * frequency;
+			_windOffset.z -= 0.0005f * delta * frequency;
+		}
+		++_froxelFrame;
+		auto* shadowMap = VolumetricShadows::GetSingleton()->GetShadowMapSRV();
+		ID3D11ShaderResourceView* shadowLights = shadowMap ? cs::engine::GetSunShadowLightsSRV<2>() : nullptr;
+		const FroxelCB data{
+			.dims = { _froxelDims[0], _froxelDims[1], _froxelDims[2], _froxelFrame },
+			.placement = { _settings.volumetricRange / 1000.0f, Halton(_froxelFrame % 64 + 1, 2), Halton(_froxelFrame % 64 + 1, 3) - 0.5f,
+				Halton(_froxelFrame % 64 + 1, 5) - 0.5f },
+			.temporal = { _historyValid ? _settings.volumetricHistory : 0.0f, _settings.volumetricNoise, 1000.0f / (std::max)(_settings.volumetricNoiseSize, 1.0f),
+				_settings.volumetricCheckerboard && _historyValid ? 1.0f : 0.0f },
+			.wind = { _windOffset.x, _windOffset.y, _windOffset.z, shadowMap && shadowLights ? 1.0f : 0.0f }
+		};
+		_froxelCB->Update(data);
+
+		const std::uint32_t current = _scatteringIndex ^ 1u;
+		cs::engine::ComputeOMScope scope(a_context, 4, 1, 2, 1);
+		cs::render::ScopedComputeSharedDataBinding substrate(a_context);
+		ID3D11Buffer* buffer = _froxelCB->CB();
+		a_context->CSSetConstantBuffers(0, 1, &buffer);
+		ID3D11SamplerState* sampler = cs::render::GetLinearClampSampler();
+		a_context->CSSetSamplers(0, 1, &sampler);
+		a_context->CSSetSamplers(cs::render::kLinearClampSamplerSlot.first, 1, &sampler);
+		{
+			cs::render::annotation::ScopedEvent event("Atmosphere::FroxelInject");
+			ID3D11ShaderResourceView* srvs[3]{ _transmittance->srv.get(), _ambient->srv.get(), _scatteringSRV[_scatteringIndex].get() };
+			a_context->CSSetShaderResources(0, 3, srvs);
+			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsMapSlot.first, 1, &shadowMap);
+			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsLightsSlot.first, 1, &shadowLights);
+			ID3D11UnorderedAccessView* uav = _scatteringUAV[current].get();
+			a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+			a_context->CSSetShader(_injectCS.get(), nullptr, 0);
+			a_context->Dispatch(Groups(_froxelDims[0], 8), Groups(_froxelDims[1], 8), _froxelDims[2]);
+			uav = nullptr;
+			a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+			ID3D11ShaderResourceView* none[3]{};
+			a_context->CSSetShaderResources(0, 3, none);
+			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsMapSlot.first, 1, none);
+			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsLightsSlot.first, 1, none);
+		}
+		{
+			cs::render::annotation::ScopedEvent event("Atmosphere::FroxelIntegrate");
+			ID3D11ShaderResourceView* scattering = _scatteringSRV[current].get();
+			a_context->CSSetShaderResources(3, 1, &scattering);
+			ID3D11UnorderedAccessView* uav = _integratedUAV.get();
+			a_context->CSSetUnorderedAccessViews(1, 1, &uav, nullptr);
+			a_context->CSSetShader(_integrateCS.get(), nullptr, 0);
+			a_context->Dispatch(Groups(_froxelDims[0], 8), Groups(_froxelDims[1], 8), 1);
+			uav = nullptr;
+			a_context->CSSetUnorderedAccessViews(1, 1, &uav, nullptr);
+			scattering = nullptr;
+			a_context->CSSetShaderResources(3, 1, &scattering);
+		}
+		ID3D11SamplerState* noSampler = nullptr;
+		a_context->CSSetSamplers(cs::render::kLinearClampSamplerSlot.first, 1, &noSampler);
+		_scatteringIndex = current;
+		_historyValid = true;
+		_froxelValid.store(true, std::memory_order_release);
+	}
+
+	// Coarsens the tiles by 4 pixels while the volume runs over budget and refines them with room to spare, waiting
+	// two seconds between changes (a change rebuilds the volumes and drops the history).
+	void Atmosphere::AdaptFroxels()
+	{
+		if (!_settings.volumetricAdaptive) {
+			_adaptiveExtra = 0;
+			return;
+		}
+		cs::render::profiling::KeepActive();
+		float total = 0.0f;
+		bool found = false;
+		for (const auto& result : cs::render::profiling::GetProfiler().GetResults()) {
+			if (result.valid && result.name.starts_with("Atmosphere::Froxel")) {
+				total += result.gpuTimeMs;
+				found = true;
+			}
+		}
+		if (!found)
+			return;
+		_froxelMs = _froxelMs > 0.0f ? std::lerp(_froxelMs, total, 0.05f) : total;
+		if (++_adaptFrames < 120)
+			return;
+		if (_froxelMs > _settings.volumetricBudget * 1.15f && _adaptiveExtra < kMaxAdaptiveExtra) {
+			_adaptiveExtra += 4;
+			_adaptFrames = 0;
+			_froxelMs = 0.0f;
+		} else if (_froxelMs < _settings.volumetricBudget * 0.5f && _adaptiveExtra > 0) {
+			_adaptiveExtra -= 4;
+			_adaptFrames = 0;
+			_froxelMs = 0.0f;
+		}
 	}
 
 	void Atmosphere::WriteSharedData(cs::render::SharedFeatureDataCB&, cs::render::FO4SharedDataCB& a_fo4)
@@ -780,6 +978,19 @@ namespace cs::features
 			field(&Settings::fogDensity, { .format = "%.2f" });
 			field(&Settings::fogPhase, { .format = "%.2f" });
 			field(&Settings::fogAlbedo, { .format = "%.2f" });
+		}
+		if (const ui::Section section{ "atmosphere-volumetric", "Volumetric Light" }; section) {
+			field(&Settings::volumetric);
+			field(&Settings::volumetricRange, { .format = "%.0f m" });
+			field(&Settings::volumetricQuality);
+			field(&Settings::volumetricHistory, { .format = "%.2f" });
+			field(&Settings::volumetricNoise, { .format = "%.2f" });
+			field(&Settings::volumetricNoiseSize, { .format = "%.0f m" });
+			field(&Settings::volumetricCheckerboard);
+			field(&Settings::volumetricAdaptive);
+			field(&Settings::volumetricBudget, { .format = "%.2f ms" });
+			field(&Settings::nativeGodrays, { .format = "%.2f" });
+			dmui::ui::TextDisabled("%s", std::format("Froxels {}x{}x{} ({}-pixel tiles), {:.2f} ms", _froxelDims[0], _froxelDims[1], _froxelDims[2], _froxelTile, _froxelMs).c_str());
 		}
 		if (const ui::Section section{ "atmosphere-night", "Night" }; section) {
 			field(&Settings::moonBrightness, { .format = "%.2f" });

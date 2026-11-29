@@ -11,7 +11,7 @@ DX11 frame budget. Built on Hillaire 2020 for the atmosphere; upstream's code is
 | P0 | Frame scheduler (every frame / interval / on change / sliced), per-pass GPU timing, FO4SharedData block, light unit calibration | Done |
 | P1 | Transmittance, multiple-scattering and per-light sky-view LUTs; sky shader consumer (dome, sun, moon, stars, relit 2D clouds) | Done |
 | P2 | Far-field aerial perspective volume and analytic height fog in every native fog consumer (6 DFComposite families, Effect, DistantTree, Water, the sky and clouds) | Done |
-| P3 | Near-field froxel volumetric lighting (sun/moon shadows from Volumetric Shadows, cloud shadows, sky ambient times Skylighting, multiple-scattering approximation, temporal reprojection, quality presets, adaptive budget) | Pending |
+| P3 | Near-field froxel volumetric lighting: sun/moon through the transmittance LUT and the Volumetric Shadows VSM, sky ambient, wind-driven noise, temporal reprojection, optional checkerboard injection, quality presets, adaptive tile size, GFSDK godrays turned down (240x135x64 at 4K: 0.15 ms) | Done |
 | P4 | Local lights in the froxel volume (Light Limit Fix clusters), interior fog, coexistence with GFSDK godrays | Pending |
 | P5 | Volumetric cloud framework: cloud shadow map, crepuscular rays in the far field, cloud provider interface, budget slot | Pending |
 
@@ -37,3 +37,7 @@ DX11 frame budget. Built on Hillaire 2020 for the atmosphere; upstream's code is
 | Extension | Aerial perspective from a 32^3 LUT built with the view | Built at PreDeferredComposite from the substrate's camera (0.015 ms), consumers sample it by screen UV and distance; the ambient (0.005 ms) is a 64-direction reduction of the sky-view LUT plus the ground | FO4 sets the frame's camera after PreWaterUpdate |
 | Extension | One fog color source | Covered weathers (authored sky share) take the weather's authored fog color and a desaturated haze, so the fog matches the authored sky they keep | The clear-sky model's blue ambient turned NAC fog and rain blue |
 | Divergence | Native fog math stays and adds | The native result is replaced where the feature produced (DFComposite cost unchanged, 1.51 ms) | One fog model, no double fog |
+| Extension | Froxel shadows from the shadow map with PCF taps per froxel | One tap of Volumetric Shadows' blurred variance map (cascades 0-1) | Soft shafts at one sample; the VSM already exists for the lighting lobes |
+| Extension | Atmosphere and Fog's three cascaded grids to 40 km | One grid to the volumetric range (250 m, quadratic slices), the analytic fog beyond it composited in front of the surface | Shadows only exist within the cascades; beyond them the medium is uniform and the analytic integral is exact |
+| Extension | Volumetric fog replaces nothing in the screen-space godrays | Sky Sync's godray hook scales the NVIDIA godrays by `NativeGodrays` (0) while the froxels run | Avoids doubled shafts |
+| Extension | Screen volumes sampled by every view | Consumers check the pixel's ray against the main camera's ray through its UV and use the analytic fog in other views (sky reflection cube, water reflections) | The volumes follow the main camera |
