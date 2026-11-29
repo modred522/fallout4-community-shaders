@@ -83,8 +83,9 @@ namespace cs::features::atmosphere
 		float cloudDetail = 0.4f;       // edge erosion
 		std::uint32_t cloudSteps = 64;  // primary ray-march steps
 		float cloudAmbient = 1.0f;
-		float cloudLayerPull = 0.25f;  // pull of the game's 2D layer coverage
-		float cloudDistance = 60.0f;   // km
+		float cloudLayerPull = 0.25f;    // pull of the game's 2D layer coverage
+		float cloudDistance = 60.0f;     // km
+		bool cloudReplaceLayers = true;  // the volumetric clouds replace the weather's 2D layers and their shadows
 		// Quality.
 		std::uint32_t skyViewSteps = 48;
 	};
@@ -144,6 +145,7 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudAmbient", "Cloud sky light", &Settings::cloudAmbient, {}, settings::Range{ 0.0f, 4.0f } }.Help("Scale of the sky's light on the clouds."),
 			settings::Field{ "CloudLayerPull", "Follow the game's clouds", &Settings::cloudLayerPull, {}, settings::Range{ 0.0f, 1.0f } }.Help("How far the coverage follows the share of sky the weather's own 2D cloud layers cover (needs Cloud Shadows)."),
 			settings::Field{ "CloudDistance", "Cloud distance", &Settings::cloudDistance, {}, settings::Range{ 10.0f, 200.0f } }.Help("Kilometres to the farthest traced cloud; they fade out before it."),
+			settings::Field{ "CloudReplaceLayers", "Replace the 2D clouds", &Settings::cloudReplaceLayers }.Help("Where the volumetric clouds draw, the weather's 2D cloud layers fade out and the surfaces take the volumetric clouds' shadows (through Cloud Shadows)."),
 			settings::Field{ "SkyViewSteps", "Sky-view steps", &Settings::skyViewSteps, {}, settings::Range{ 8u, 64u } }.Help("Ray-march steps of the per-frame sky-view LUT.") }
 	};
 }

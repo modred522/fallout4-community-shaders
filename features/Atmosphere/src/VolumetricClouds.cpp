@@ -71,8 +71,10 @@ namespace cs::features::atmosphere
 		_traceCS = CompileCompute("Atmosphere/CloudTrace.CS", "CS_CloudTrace", kTracePath, substrate);
 		_coverageCS = CompileCompute("Atmosphere/CloudCoverage.CS", "CS_CloudCoverage", kTracePath, substrate);
 		_reprojectCS = CompileCompute("Atmosphere/CloudReproject.CS", "CS_CloudReproject", kTracePath, substrate);
+		_shadowCubeCS = CompileCompute("Atmosphere/CloudShadowCube.CS", "CS_CloudShadowCube", kTracePath, substrate);
+		_shadowMapCS = CompileCompute("Atmosphere/CloudShadowMap.CS", "CS_CloudShadowMap", kTracePath, substrate);
 		_compositePS = cs::util::CompilePixelShader("Atmosphere/CloudComposite.PS", kCompositePath);
-		if (!_shapeCS || !_detailCS || !_weatherCS || !_traceCS || !_coverageCS || !_reprojectCS || !_compositePS) {
+		if (!_shapeCS || !_detailCS || !_weatherCS || !_traceCS || !_coverageCS || !_reprojectCS || !_shadowCubeCS || !_shadowMapCS || !_compositePS) {
 			L->warn("Sky & Atmosphere: the volumetric clouds did not compile; the sky keeps its 2D cloud layers.");
 			return false;
 		}
@@ -84,7 +86,6 @@ namespace cs::features::atmosphere
 		_detail = CreateNoise(a_device, kDetailSize, "Atmosphere/CloudDetailNoise");
 		_weather = cs::render::CreateComputeTexture(kWeatherSize, kWeatherSize, DXGI_FORMAT_R8G8B8A8_UNORM, "Atmosphere/CloudWeatherMap");
 		_coverage = cs::render::CreateComputeTexture(1, 1, DXGI_FORMAT_R16_FLOAT, "Atmosphere/CloudLayerCoverage");
-
 		const D3D11_SAMPLER_DESC wrap{
 			.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR,
 			.AddressU = D3D11_TEXTURE_ADDRESS_WRAP,
@@ -208,10 +209,12 @@ namespace cs::features::atmosphere
 			.camera = { a_inputs.cameraX, a_inputs.cameraY, a_inputs.cameraZ, a_inputs.opacity },
 			.phase = { a_inputs.phase[0], a_inputs.phase[1], a_inputs.phase[2], a_inputs.phase[3] },
 			.lighting = { a_inputs.ambient, a_inputs.baseLight, layerPull, 0.0f },
-			.temporal = { offset[0], offset[1], _historyValid ? 1.0f : 0.0f, 0.0f }
+			.temporal = { offset[0], offset[1], _historyValid ? 1.0f : 0.0f, 0.0f },
+			.shadowMap = {}
 		};
 		_traceCB->Update(data);
-		cs::engine::ComputeOMScope scope(a_context, 8, 1, 3, 1);
+		_lastCB = data;
+		cs::engine::ComputeOMScope scope(a_context, 8, 1, 4, 1);
 		cs::render::ScopedComputeSharedDataBinding substrate(a_context);
 		ID3D11Buffer* buffer = _traceCB->CB();
 		a_context->CSSetConstantBuffers(0, 1, &buffer);
@@ -272,6 +275,77 @@ namespace cs::features::atmosphere
 		a_context->CSSetConstantBuffers(0, 1, &buffer);
 		_traced = true;
 		return true;
+	}
+
+	bool VolumetricClouds::WriteLayerShadows(ID3D11DeviceContext* a_context, ID3D11Texture2D* a_cube)
+	{
+		if (!a_context || !a_cube || !_generated || _lastCB.viewport[0] <= 0.0f)
+			return false;
+		if (a_cube != _layerCube) {
+			_layerCubeUAV = nullptr;
+			_layerCube = nullptr;
+			D3D11_TEXTURE2D_DESC desc{};
+			a_cube->GetDesc(&desc);
+			const D3D11_UNORDERED_ACCESS_VIEW_DESC uav{
+				.Format = desc.Format,
+				.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY,
+				.Texture2DArray = { .MipSlice = 0, .FirstArraySlice = 0, .ArraySize = 6 }
+			};
+			auto* device = cs::engine::GetDevice();
+			if (!device || FAILED(device->CreateUnorderedAccessView(a_cube, &uav, _layerCubeUAV.put())))
+				return false;
+			_layerCube = a_cube;
+			_layerCubeSize = desc.Width;
+		}
+		_traceCB->Update(_lastCB);
+		cs::engine::ComputeOMScope scope(a_context, 4, 1, 4, 1);
+		cs::render::ScopedComputeSharedDataBinding substrate(a_context);
+		cs::render::annotation::ScopedEvent event("Atmosphere::CloudLayerShadows");
+		ID3D11Buffer* buffer = _traceCB->CB();
+		a_context->CSSetConstantBuffers(0, 1, &buffer);
+		ID3D11SamplerState* wrap = _wrapSampler.get();
+		a_context->CSSetSamplers(0, 1, &wrap);
+		ID3D11ShaderResourceView* srvs[4]{ _shape->srv.get(), _detail->srv.get(), _weather->srv.get(), _coverage->srv.get() };
+		a_context->CSSetShaderResources(0, 4, srvs);
+		ID3D11UnorderedAccessView* uavs[4]{ nullptr, nullptr, nullptr, _layerCubeUAV.get() };
+		a_context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
+		a_context->CSSetShader(_shadowCubeCS.get(), nullptr, 0);
+		a_context->Dispatch(Groups(_layerCubeSize, 8), Groups(_layerCubeSize, 8), 6);
+		ID3D11UnorderedAccessView* noUAVs[4]{};
+		a_context->CSSetUnorderedAccessViews(0, 4, noUAVs, nullptr);
+		ID3D11ShaderResourceView* noSRVs[4]{};
+		a_context->CSSetShaderResources(0, 4, noSRVs);
+		buffer = nullptr;
+		a_context->CSSetConstantBuffers(0, 1, &buffer);
+		return true;
+	}
+
+	void VolumetricClouds::RenderShadowSlice(ID3D11DeviceContext* a_context, const CloudMapView& a_view, UINT a_firstRow, UINT a_rows)
+	{
+		if (!_traced || !a_context || !a_view.uav)
+			return;
+		TraceCB data = _lastCB;
+		data.temporal[3] = static_cast<float>(a_firstRow);
+		constexpr float kUnitsToKm = 1.0f / 70000.0f;
+		data.shadowMap[0] = a_view.originX * kUnitsToKm;
+		data.shadowMap[1] = a_view.originY * kUnitsToKm;
+		data.shadowMap[2] = a_view.extent * kUnitsToKm;
+		_traceCB->Update(data);
+		cs::render::ScopedComputeSharedDataBinding substrate(a_context);
+		ID3D11Buffer* buffer = _traceCB->CB();
+		a_context->CSSetConstantBuffers(0, 1, &buffer);
+		ID3D11SamplerState* wrap = _wrapSampler.get();
+		a_context->CSSetSamplers(0, 1, &wrap);
+		ID3D11ShaderResourceView* srvs[4]{ _shape->srv.get(), _detail->srv.get(), _weather->srv.get(), _coverage->srv.get() };
+		a_context->CSSetShaderResources(0, 4, srvs);
+		ID3D11UnorderedAccessView* uavs[5]{ nullptr, nullptr, nullptr, nullptr, a_view.uav };
+		a_context->CSSetUnorderedAccessViews(0, 5, uavs, nullptr);
+		a_context->CSSetShader(_shadowMapCS.get(), nullptr, 0);
+		a_context->Dispatch(Groups(a_view.size, 8), Groups(a_rows, 8), 1);
+		ID3D11UnorderedAccessView* noUAVs[5]{};
+		a_context->CSSetUnorderedAccessViews(0, 5, noUAVs, nullptr);
+		ID3D11ShaderResourceView* noSRVs[4]{};
+		a_context->CSSetShaderResources(0, 4, noSRVs);
 	}
 
 	void VolumetricClouds::Composite(ID3D11DeviceContext* a_context)

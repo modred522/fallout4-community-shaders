@@ -21,6 +21,9 @@ Texture2D<float4> AmbientTexture : register(t95);
 RWTexture2D<float4> OutCloud : register(u0);
 RWTexture2D<float> OutDepth : register(u1);
 RWTexture2D<float> OutCoverage : register(u2);
+// The cloud shadows: Cloud Shadows' lookup cube (surfaces) and the world-anchored map (the fog and the haze).
+RWTexture2DArray<float> OutShadowCube : register(u3);
+RWTexture2D<float> OutShadowMap : register(u4);
 
 float3 ViewRay(float2 a_uv)
 {
@@ -62,12 +65,18 @@ float WeatherFogTransmittance(float3 a_dir)
 	return max(exp(-opticalDepth), 1.0 - fog1.z);
 }
 
+// The weather's coverage, drawn toward the share of sky the game's own cloud layers cover; every pass that samples
+// the density sets it first.
+void SetCoverage()
+{
+	Clouds::g_coverage = saturate(lerp(CloudWeather.x, 0.2 + 1.5 * CoverageTexture.Load(int3(0, 0, 0)), CloudLighting.z));
+}
+
 [numthreads(8, 8, 1)] void CS_CloudTrace(uint2 a_id : SV_DispatchThreadID) {
 	if (any(a_id >= (uint2)CloudViewport.xy))
 		return;
 	const Atmosphere::Params p = Atmosphere::MakeParams(FO4SharedData::AtmosphereData);
-	// The weather's coverage, drawn toward the share of sky the game's own cloud layers cover.
-	Clouds::g_coverage = saturate(lerp(CloudWeather.x, 0.2 + 1.5 * CoverageTexture.Load(int3(0, 0, 0)), CloudLighting.z));
+	SetCoverage();
 	// This frame's texel of the block (the history fills the other three by reprojection).
 	const float2 uv = (a_id * 2.0 + CloudTemporal.xy + 0.5) / CloudViewport.zw;
 	const float3 dir = ViewRay(uv);
@@ -237,4 +246,83 @@ groupshared float g_coverage[64];
 	}
 	OutCloud[a_id] = result;
 	OutDepth[a_id] = resultDepth;
+}
+
+// Optical depth of the cloud layer along the sun's ray through a world point (km), sampled at 12 points between the
+// layer's base and top without the detail erosion.
+float SunOpticalDepth(float3 a_point, float3 a_sunDir)
+{
+	[branch] if (a_sunDir.z < 0.02) return 0.0;
+	// The whole crossing of the layer by the sun's ray through the point (a point inside the layer counts the part below
+	// it too: Cloud Shadows' shell point stands for the ground point under it).
+	const float start = (CloudShell.x - a_point.z) / a_sunDir.z;
+	const float end = (CloudShell.y - a_point.z) / a_sunDir.z;
+	const float span = end - start;
+	[branch] if (span <= 0.0) return 0.0;
+	const float thickness = CloudShell.y - CloudShell.x;
+	float depth = 0.0;
+	[loop] for (float i = 0.0; i < 12.0; i += 1.0)
+	{
+		const float3 position = a_point + a_sunDir * (start + span * (i + 0.5) / 12.0);
+		depth += Clouds::Density(position, (position.z - CloudShell.x) / thickness, 1.0, true);
+	}
+	return depth * CloudWeather.z * span / 12.0;
+}
+
+// The D3D cube face convention: the direction through (u, v) in [-1, 1] on a face.
+float3 CubeDirection(uint a_face, float2 a_uv)
+{
+	switch (a_face) {
+	case 0:
+		return float3(1.0, -a_uv.y, -a_uv.x);
+	case 1:
+		return float3(-1.0, -a_uv.y, a_uv.x);
+	case 2:
+		return float3(a_uv.x, 1.0, a_uv.y);
+	case 3:
+		return float3(a_uv.x, -1.0, -a_uv.y);
+	case 4:
+		return float3(a_uv.x, -a_uv.y, 1.0);
+	default:
+		return float3(-a_uv.x, -a_uv.y, -1.0);
+	}
+}
+
+// Cloud Shadows' lookup (CloudShadows.hlsli): a surface point moves along the sun to a shell 2 km above the camera,
+// and the cube holds the clouds' occlusion in that point's direction from the camera. Filled from the volumetric layer,
+// the surfaces' shadows follow the volumetric clouds.
+[numthreads(8, 8, 1)] void CS_CloudShadowCube(uint3 a_id : SV_DispatchThreadID) {
+	uint size, height, faces;
+	OutShadowCube.GetDimensions(size, height, faces);
+	if (any(a_id.xy >= size) || a_id.z >= 6)
+		return;
+	SetCoverage();
+	const float3 dir = normalize(CubeDirection(a_id.z, (a_id.xy + 0.5) / size * 2.0 - 1.0));
+	float occlusion = 0.0;
+	[branch] if (dir.z > 0.01 && CloudCamera.w > 0.0)
+	{
+		// Cloud Shadows' shell: 2 km above a planet of 6371 km, the camera on its surface.
+		const float radius = 6371.0, shell = 2.0;
+		const float b = radius * dir.z;
+		const float t = -b + sqrt(max(b * b + (radius + shell) * (radius + shell) - radius * radius, 0.0));
+		const float3 offset = dir * t;
+		const float3 world = float3(CloudCamera.xy + offset.xy, max(CloudCamera.z, 0.0) + offset.z);
+		occlusion = (1.0 - exp(-SunOpticalDepth(world, FO4SharedData::AtmosphereData[6].xyz))) * CloudCamera.w;
+	}
+	OutShadowCube[a_id] = occlusion;
+}
+
+	// The world-anchored cloud shadow map (FO4/Atmosphere/Clouds.hlsli): the sun's transmittance through the layer from
+	// each ground point (on the camera's plane). x origin, y origin (km), z extent (km), w first row; CloudTemporal.w size.
+	[numthreads(8, 8, 1)] void CS_CloudShadowMap(uint2 a_id : SV_DispatchThreadID)
+{
+	uint size, height;
+	OutShadowMap.GetDimensions(size, height);
+	const uint row = a_id.y + (uint)CloudTemporal.w;
+	if (a_id.x >= size || row >= size)
+		return;
+	SetCoverage();
+	const float2 ground = CloudShadowMapView.xy + ((float2(a_id.x, row) + 0.5) / size - 0.5) * CloudShadowMapView.z;
+	const float3 world = float3(ground, max(CloudCamera.z, 0.0));
+	OutShadowMap[uint2(a_id.x, row)] = exp(-SunOpticalDepth(world, FO4SharedData::AtmosphereData[6].xyz) * CloudCamera.w);
 }

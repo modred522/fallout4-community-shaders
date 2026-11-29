@@ -6,7 +6,7 @@
 
 cbuffer AtmosphereLut : register(b0)
 {
-	float4 AtmosphereData[20];
+	float4 AtmosphereData[24];
 	// xy transmittance size, zw multiple-scattering size.
 	uint4 LutSize;
 	// xy sky-view size, z sky-view steps, w multiple-scattering directions per axis.

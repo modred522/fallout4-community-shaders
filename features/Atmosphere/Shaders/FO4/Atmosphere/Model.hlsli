@@ -28,6 +28,8 @@
 //   18 rgb the game's ambient (DALC mean over the six axes, FO4 radiance), w its share of the fog's ambient
 //   19 x the fog's near veil (optical depth, between y and y + 1 / z km from the camera), y its start (km),
 //      z one over its width (per km), w the stock fog's share outdoors (covered weathers; FO4/Atmosphere/Fog.hlsli StockShare)
+//   20 x the visibility of the game's 2D cloud layers (the volumetric clouds replace them), yzw reserved
+//   21-23 reserved
 
 namespace Atmosphere
 {
@@ -53,7 +55,7 @@ namespace Atmosphere
 		float multiScattering;
 	};
 
-	Params MakeParams(float4 a[20])
+	Params MakeParams(float4 a[24])
 	{
 		Params p;
 		p.bottomRadius = a[0].x;

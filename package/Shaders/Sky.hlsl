@@ -370,8 +370,10 @@ PS_OUTPUT main(PS_INPUT_CLOUDS input)
 		color *= PParams[0].y;
 	}
 #					ifdef FO4_ATMOSPHERE_SKY
-	if (Atmosphere::Active())
+	if (Atmosphere::Active()) {
 		color = Atmosphere::Cloud(normalize(input.currentPosition.xyz), FO4Forward::ScreenUV(input.screenPosition.xyz), color);
+		output.color.w *= FO4SharedData::AtmosphereData[20].x;
+	}
 #					endif
 	output.color.xyz = color;
 	output.motion = motionVector(input.currentPosition, input.previousPosition);
@@ -410,8 +412,10 @@ PS_OUTPUT main(PS_INPUT_CLOUDS_LERP input)
 		color *= PParams[0].y;
 	}
 #				ifdef FO4_ATMOSPHERE_SKY
-	if (Atmosphere::Active())
+	if (Atmosphere::Active()) {
 		color = Atmosphere::Cloud(normalize(input.currentPosition.xyz), FO4Forward::ScreenUV(input.screenPosition.xyz), color);
+		output.color.w *= FO4SharedData::AtmosphereData[20].x;
+	}
 #				endif
 	output.color.xyz = color;
 	output.motion = motionVector(input.currentPosition, input.previousPosition);
@@ -447,8 +451,10 @@ PS_OUTPUT main(PS_INPUT_CLOUDS_FADE input)
 		color *= PParams[0].y;
 	}
 #				ifdef FO4_ATMOSPHERE_SKY
-	if (Atmosphere::Active())
+	if (Atmosphere::Active()) {
 		color = Atmosphere::Cloud(normalize(input.currentPosition.xyz), FO4Forward::ScreenUV(input.screenPosition.xyz), color);
+		output.color.w *= FO4SharedData::AtmosphereData[20].x;
+	}
 #				endif
 	output.color.xyz = color;
 	output.motion = motionVector(input.currentPosition, input.previousPosition);

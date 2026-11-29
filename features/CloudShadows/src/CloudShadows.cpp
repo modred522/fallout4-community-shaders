@@ -191,7 +191,8 @@ namespace cs::features
 		engineCube->GetDesc(&desc);
 		desc.Format = DXGI_FORMAT_R8_UNORM;
 		desc.Usage = D3D11_USAGE_DEFAULT;
-		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+		// Writable for Sky & Atmosphere's volumetric clouds (GetOcclusionTexture).
+		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS;
 		desc.CPUAccessFlags = 0;
 		desc.MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE;
 

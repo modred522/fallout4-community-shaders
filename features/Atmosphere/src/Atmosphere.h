@@ -52,7 +52,7 @@ namespace cs::features
 
 	private:
 		using F4 = DirectX::XMFLOAT4;
-		using Params = std::array<F4, 20>;
+		using Params = std::array<F4, 24>;
 
 		static constexpr UINT kTransmittanceWidth = 256;
 		static constexpr UINT kTransmittanceHeight = 64;
@@ -65,11 +65,11 @@ namespace cs::features
 		// LutCS.hlsl's AtmosphereLut (b0).
 		struct alignas(16) LutCB
 		{
-			F4 atmosphere[20];
+			F4 atmosphere[24];
 			std::uint32_t lutSize[4];
 			std::uint32_t skyViewInfo[4];
 		};
-		static_assert(sizeof(LutCB) == 352);
+		static_assert(sizeof(LutCB) == 416);
 
 		// Engine inputs gathered each frame on the render thread.
 		struct Inputs
@@ -184,6 +184,9 @@ namespace cs::features
 		// Volumetric clouds (P6, VolumetricClouds.h): traced at the deferred composite, composited after the sky.
 		void RenderClouds();
 		std::unique_ptr<atmosphere::VolumetricClouds> _volumetricClouds;
+		// Last frame's volumetric clouds took over the sky (the 2D layers and their shadows give way).
+		std::atomic<float> _cloudLayersReplaced{ 0.0f };
+		bool _cloudMapVolumetric = false;
 		float _cloudWindX = 0.0f, _cloudWindY = 0.0f;
 
 		// Sky-matched fog cube: the host's sky reflection cube blurred into 32^2 faces with mips (SkyFogCS.hlsl).

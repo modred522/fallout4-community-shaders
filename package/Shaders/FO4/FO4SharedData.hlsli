@@ -52,7 +52,7 @@ namespace FO4SharedData
 		float4 SkinParams9;
 		float4 SkinParams10;
 		// Atmosphere feature; layout in FO4/Atmosphere/Model.hlsli.
-		float4 AtmosphereData[20];
+		float4 AtmosphereData[24];
 	};
 #if defined(FO4CS_SUBSTRATE) && (defined(TERRAIN_SHADOWS_FULLSCREEN_DEBUG) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG) || defined(SKYLIGHTING_FULLSCREEN_DEBUG))
 	Texture2D<float4> DebugTexture : register(t61);

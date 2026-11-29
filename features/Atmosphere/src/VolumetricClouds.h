@@ -1,5 +1,6 @@
 #pragma once
 
+#include "CloudProvider.h"
 #include "Render/FullscreenPass.h"
 #include "Utils/CSBuffer.h"
 
@@ -50,6 +51,11 @@ namespace cs::features::atmosphere
 		// Over the sky pixels of the main target, after the sky draws.
 		void Composite(ID3D11DeviceContext* a_context);
 		[[nodiscard]] bool Traced() const noexcept { return _traced; }
+		// The world shadow map's rows (the fog's and the haze's cloud shadows), after this frame's trace.
+		void RenderShadowSlice(ID3D11DeviceContext* a_context, const CloudMapView& a_view, UINT a_firstRow, UINT a_rows);
+		// Fills Cloud Shadows' occlusion cube (mip 0) from the volumetric layer, so the surfaces take its shadows; uses the
+		// last trace's parameters. False before the first trace.
+		bool WriteLayerShadows(ID3D11DeviceContext* a_context, ID3D11Texture2D* a_cube);
 		void Invalidate() noexcept
 		{
 			_traced = false;
@@ -74,8 +80,9 @@ namespace cs::features::atmosphere
 			float phase[4];
 			float lighting[4];
 			float temporal[4];
+			float shadowMap[4];
 		};
-		static_assert(sizeof(TraceCB) == 160);
+		static_assert(sizeof(TraceCB) == 176);
 		struct alignas(16) NoiseCB
 		{
 			float params[4];
@@ -84,7 +91,11 @@ namespace cs::features::atmosphere
 		bool Generate(ID3D11DeviceContext* a_context);
 		bool EnsureTargets(UINT a_width, UINT a_height);
 
-		winrt::com_ptr<ID3D11ComputeShader> _shapeCS, _detailCS, _weatherCS, _traceCS, _coverageCS, _reprojectCS;
+		winrt::com_ptr<ID3D11ComputeShader> _shapeCS, _detailCS, _weatherCS, _traceCS, _coverageCS, _reprojectCS, _shadowCubeCS, _shadowMapCS;
+		ID3D11Texture2D* _layerCube = nullptr;
+		winrt::com_ptr<ID3D11UnorderedAccessView> _layerCubeUAV;
+		UINT _layerCubeSize = 0;
+		TraceCB _lastCB{};
 		winrt::com_ptr<ID3D11PixelShader> _compositePS;
 		std::unique_ptr<buffer::ConstantBuffer> _traceCB, _noiseCB;
 		std::unique_ptr<buffer::Texture3D> _shape, _detail;

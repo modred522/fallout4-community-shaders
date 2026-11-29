@@ -595,6 +595,16 @@ namespace cs::features
 			if (_cloudProvider && _cloudProvider->RendersSky())
 				_cloudProvider->RenderSky(context);
 		});
+		// Cloud Shadows fills its occlusion cube from the 2D layers with the sky (and clears the rest at the prepass); where
+		// the volumetric clouds replace the layers, they write it before the lights, so every receiver takes their shadows.
+		cs::engine::RegisterPostDeferredPrePass(
+			*this, [this] {
+				if (!CanRun() || !_volumetricClouds || _cloudLayersReplaced.load(std::memory_order_relaxed) <= 0.0f || _inputs.interior)
+					return;
+				if (auto* context = cs::engine::GetImmediateContext())
+					_volumetricClouds->WriteLayerShadows(context, CloudShadows::GetSingleton()->GetOcclusionTexture());
+			},
+			cs::engine::HookPriority::Late);
 		if (!cs::engine::RegisterPreDeferredComposite(*this, [this] { OnPreComposite(); }))
 			L->warn("Sky & Atmosphere: no deferred-composite hook; the stock fog stays.");
 		_registrationsReady.store(true, std::memory_order_release);
@@ -946,6 +956,8 @@ namespace cs::features
 		p[17] = { _settings.cloudShadowStrength, skyFogWeight * _settings.skyMatchedFog, skyFogWeight * _settings.skyMatchedHaze, _settings.fogDensity };
 		p[18] = { _ambientMean[0].load(std::memory_order_relaxed), _ambientMean[1].load(std::memory_order_relaxed), _ambientMean[2].load(std::memory_order_relaxed),
 			_settings.fogGameAmbient };
+		// The weather's 2D cloud layers give way where the volumetric clouds drew last frame.
+		p[20] = { 1.0f - _cloudLayersReplaced.load(std::memory_order_relaxed), 0.0f, 0.0f, 0.0f };
 		p[19] = { _inputs.fogVeil * fogDensity, _inputs.fogVeilStart, 1.0f / (std::max)(_inputs.fogVeilWidth, 1e-4f),
 			_inputs.interior ? 0.0f : authored * _settings.coveredStockFog };
 		return p;
@@ -1138,6 +1150,7 @@ namespace cs::features
 		const auto camera = cs::engine::GetCapturedWorldCameraRecord();
 		if (!_settings.volumetricClouds || !_produced.load(std::memory_order_acquire) || _inputs.interior || !_transmittance || !_ambient || !context || !texture || !camera) {
 			_volumetricClouds->Invalidate();
+			_cloudLayersReplaced.store(0.0f, std::memory_order_relaxed);
 			return;
 		}
 		const auto* timer = RE::BSTimer::GetSingleton();
@@ -1182,7 +1195,8 @@ namespace cs::features
 		inputs.phase[3] = 0.4982f;
 		inputs.frame = _froxelFrame;
 		const atmosphere::CloudAtmosphereViews views{ .transmittance = _transmittance->srv.get(), .ambient = _ambient->srv.get(), .layerOcclusion = CloudShadows::GetSingleton()->GetOcclusionSRV() };
-		_volumetricClouds->Trace(context, inputs, views, desc.Width, desc.Height);
+		const bool traced = _volumetricClouds->Trace(context, inputs, views, desc.Width, desc.Height);
+		_cloudLayersReplaced.store(traced && _settings.cloudReplaceLayers ? inputs.opacity : 0.0f, std::memory_order_relaxed);
 	}
 
 	// The sky reflection cube renders at the water update (this frame's faces); its blurred copy is rebuilt every other
@@ -1228,7 +1242,13 @@ namespace cs::features
 	// refreshes one slice a frame (the clouds drift and the sun moves slowly).
 	void Atmosphere::UpdateCloudMap(ID3D11DeviceContext* a_context)
 	{
-		if (!_settings.cloudShadows || _inputs.interior || !_cloudProvider || !_cloudMap || !_cloudProvider->Available()) {
+		// The volumetric clouds write the map when they traced this frame; the 2D layers' provider otherwise.
+		const bool volumetric = _volumetricClouds && _volumetricClouds->Traced();
+		if (volumetric != _cloudMapVolumetric) {
+			_cloudMapVolumetric = volumetric;
+			_cloudMapValid = false;
+		}
+		if (!_settings.cloudShadows || _inputs.interior || !_cloudMap || (!volumetric && (!_cloudProvider || !_cloudProvider->Available()))) {
 			_cloudMapReady.store(false, std::memory_order_release);
 			_cloudMapValid = false;
 			return;
@@ -1241,7 +1261,7 @@ namespace cs::features
 		const float originX = std::round(origin.x / snap) * snap;
 		const float originY = std::round(origin.y / snap) * snap;
 		const bool moved = !_cloudMapValid || originX != _cloudOriginX || originY != _cloudOriginY;
-		_cloudTask.slices = (std::max)(_cloudProvider->ShadowSlices(), 1u);
+		_cloudTask.slices = volumetric ? 4u : (std::max)(_cloudProvider->ShadowSlices(), 1u);
 		if (moved)
 			at::FrameScheduler::Invalidate(_cloudTask);
 		if (!_scheduler.Due(_cloudTask))
@@ -1251,12 +1271,19 @@ namespace cs::features
 		cs::render::annotation::ScopedEvent event("Atmosphere::CloudShadowMap");
 		const UINT rowsPerSlice = Groups(kCloudMapSize, _cloudTask.slices);
 		if (moved) {
-			_cloudProvider->RenderShadowSlice(a_context, view, 0, kCloudMapSize);
+			if (volumetric)
+				_volumetricClouds->RenderShadowSlice(a_context, view, 0, kCloudMapSize);
+			else
+				_cloudProvider->RenderShadowSlice(a_context, view, 0, kCloudMapSize);
 		} else {
 			const UINT slice = _scheduler.Slice(_cloudTask);
 			const UINT first = slice * rowsPerSlice;
-			if (first < kCloudMapSize)
-				_cloudProvider->RenderShadowSlice(a_context, view, first, (std::min)(rowsPerSlice, kCloudMapSize - first));
+			if (first < kCloudMapSize) {
+				if (volumetric)
+					_volumetricClouds->RenderShadowSlice(a_context, view, first, (std::min)(rowsPerSlice, kCloudMapSize - first));
+				else
+					_cloudProvider->RenderShadowSlice(a_context, view, first, (std::min)(rowsPerSlice, kCloudMapSize - first));
+			}
 		}
 		_cloudOriginX = originX;
 		_cloudOriginY = originY;

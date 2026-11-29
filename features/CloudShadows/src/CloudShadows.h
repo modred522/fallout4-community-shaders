@@ -33,6 +33,9 @@ namespace cs::features
 
 		// The cloud occlusion cube (camera-centred) for other features' compute passes; null while not produced.
 		[[nodiscard]] ID3D11ShaderResourceView* GetOcclusionSRV() const noexcept { return IsEnabled() && IsHealthy() ? _cubeSRV.get() : nullptr; }
+		// The occlusion cube itself (writable): Sky & Atmosphere's volumetric clouds fill it after the prepass, before the
+		// lights, so every receiver takes their shadows.
+		[[nodiscard]] ID3D11Texture2D* GetOcclusionTexture() const noexcept { return IsEnabled() && IsHealthy() ? _cube.get() : nullptr; }
 		// The shadow opacity the sun lighting uses, so other consumers shadow alike.
 		[[nodiscard]] float GetOpacity() const noexcept { return _settings.Opacity; }
 

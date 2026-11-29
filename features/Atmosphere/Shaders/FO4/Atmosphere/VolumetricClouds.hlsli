@@ -27,8 +27,11 @@ cbuffer VolumetricClouds : register(b0)
 	float4 CloudPhase;
 	// x ambient scale, y light at the base relative to the top, z pull of the game's 2D layer coverage, w unused.
 	float4 CloudLighting;
-	// xy this frame's traced texel within each 2x2 block of the history, z 1 while the history is valid, w unused.
+	// xy this frame's traced texel within each 2x2 block of the history, z 1 while the history is valid, w the shadow
+	// map's first row.
 	float4 CloudTemporal;
+	// The world shadow map: xy origin (km, absolute world), z extent (km), w unused.
+	float4 CloudShadowMapView;
 };
 
 // The noise and weather textures tile: a wrapping sampler.
