@@ -38,7 +38,12 @@ namespace Atmosphere
 
 	float3 Dome(float3 a_dir, float2 a_uv, float3 a_authored)
 	{
-		return FogSky(a_dir, a_uv, lerp(SkyRadiance(a_dir), a_authored, FO4SharedData::AtmosphereData[10].x));
+		// Below the horizon the physical sky turns to the dark ground; the dome there is only seen in reflections and the
+		// sky cube (terrain hides it), where it streaked water dark. It keeps the horizon's color, as the stock sky does.
+		float3 dir = a_dir;
+		dir.z = max(dir.z, 0.01);
+		dir = normalize(dir);
+		return FogSky(a_dir, a_uv, lerp(SkyRadiance(dir), a_authored, FO4SharedData::AtmosphereData[10].x));
 	}
 
 	// Sun and moon billboards keep their authored brightness; the hue is the transmittance along the view.

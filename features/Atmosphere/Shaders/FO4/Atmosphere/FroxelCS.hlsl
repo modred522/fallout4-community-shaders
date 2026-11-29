@@ -109,13 +109,16 @@ float HenyeyGreenstein(float a_g, float a_cos)
 	const float distance = SliceDistance(a_id.z + Placement.y);
 	const float3 view = ViewRay(uv);
 	const float3 offsetKm = view * distance;
-	const float heightKm = FO4SharedData::AtmosphereData[0].z + offsetKm.z;
+	// The fog's height reference is the camera's world z (row 11 w); row 0 z is clamped above the ground for the LUTs.
+	const float heightKm = FO4SharedData::AtmosphereData[11].w + offsetKm.z;
 
 	// The weather's height fog, broken up by drifting noise. The near veil is spread exactly over this slice's depth.
 	const float4 veil = FO4SharedData::AtmosphereData[19];
 	const float sliceStart = SliceDistance(a_id.z), sliceEnd = SliceDistance(a_id.z + 1.0);
 	const float veilDensity = veil.x * (saturate((sliceEnd - veil.y) * veil.z) - saturate((sliceStart - veil.y) * veil.z)) / max(sliceEnd - sliceStart, 1e-6);
-	float density = (fog0.x + veilDensity) * (fog0.y + (1.0 - fog0.y) * exp(-(heightKm - fog0.z) * fog0.w));
+	// Capped as HeightFog caps it: a cell with no height range has a 0.1 m scale and overflowed under its base.
+	const float layer = min(exp(-(heightKm - fog0.z) * fog0.w), 64.0);
+	float density = (fog0.x + veilDensity) * (fog0.y + (1.0 - fog0.y) * layer);
 	[branch] if (Temporal.y > 0.0)
 	{
 		const float3 world = offsetKm + FrameBuffer::CameraPosAdjust.xyz * unitsToKm;

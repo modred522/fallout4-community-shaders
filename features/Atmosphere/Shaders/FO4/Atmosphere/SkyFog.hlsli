@@ -3,7 +3,7 @@
 
 // The sky-matched fog cube (SkyFogCS.hlsl): the sky as drawn, blurred, in world directions.
 //   17 y its share of the authored fog color (covered weathers outdoors), z its share of the haze's ambient light
-//      (clear weathers); both 0 indoors or while the cube is missing.
+//      (clear weathers); both 0 indoors and fading out while the cube is missing. (w: the fog density setting.)
 
 namespace Atmosphere
 {

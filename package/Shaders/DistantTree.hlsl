@@ -57,8 +57,10 @@ PS_OUTPUT main(PS_INPUT input)
 	float3 color = lerp(diffuseColor, FO4_FOG_FORWARD_COLOR(input.FogParam.xyz, input.HPosition.xyz), input.FogParam.w);
 #		ifdef FO4_ATMOSPHERE_FOG
 	[branch] if (Atmosphere::FogActive())
-		color = Atmosphere::Apply(diffuseColor, FO4Forward::WorldPosition(input.HPosition.xyz), FO4Forward::ScreenUV(input.HPosition.xyz), input.FogParam.xyz,
-			FO4_FOG_FORWARD_COLOR(input.FogParam.xyz, input.HPosition.xyz), input.FogParam.w);
+	{
+		const float3 forwardFog = FO4_FOG_FORWARD_COLOR(input.FogParam.xyz, input.HPosition.xyz);
+		color = Atmosphere::Apply(diffuseColor, FO4Forward::WorldPosition(input.HPosition.xyz), FO4Forward::ScreenUV(input.HPosition.xyz), forwardFog, forwardFog, input.FogParam.w);
+	}
 #		endif
 	psout.Color.xyz = color * AmbientColor.w;
 	psout.Color.w = 1;

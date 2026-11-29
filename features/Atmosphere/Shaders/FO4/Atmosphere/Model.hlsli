@@ -17,13 +17,14 @@
 //   8  xyz unit direction to the moon, w produced marker (1234.5 on frames the feature produced)
 //   9  rgb moon illuminance, w sky radiance scale (pi for FO4's light convention, times the user's brightness)
 //   10 x authored sky blend, y cloud relighting, z sun glare scale, w star scale
-//   11 rgb night airglow radiance, w unused
+//   11 rgb night airglow radiance, w the camera's world z (km, unclamped): the fog's height reference
 //   12 height fog: x ground density sigma0 (per km), y share a that does not fall off, z base height h0 (km),
 //      w inverse scale height 1/H (per km); density = sigma0 * (a + (1 - a) * exp(-(h - h0) / H))
 //   13 x fog single-scattering albedo, y fog phase g, z fog maximum opacity, w fog distance over the sky (km)
-//   14 x aerial perspective distance (km), y 1 once the aerial volume and ambient exist, zw unused
+//   14 x aerial perspective distance (km), y 1 once the aerial volume and ambient exist, z the volumetric range (km),
+//      w 1 while the froxel volume is valid
 //   15 rgb the weather's authored fog color (FO4 radiance), w the authored sky share (covered weathers)
-//   16-17 the cloud shadow map (FO4/Atmosphere/Clouds.hlsli); 17 yz the sky-matched fog shares (FO4/Atmosphere/SkyFog.hlsli)
+//   16-17 the cloud shadow map (FO4/Atmosphere/Clouds.hlsli); 17 yz the sky-matched fog shares (FO4/Atmosphere/SkyFog.hlsli), w the fog density setting
 //   18 rgb the game's ambient (DALC mean over the six axes, FO4 radiance), w its share of the fog's ambient
 //   19 x the fog's near veil (optical depth, between y and y + 1 / z km from the camera), y its start (km),
 //      z one over its width (per km), w the stock fog's share outdoors (covered weathers; FO4/Atmosphere/Fog.hlsli StockShare)

@@ -6,7 +6,7 @@
 // cloud provider (CloudsCS.hlsl for the game's 2D layers; a volumetric provider writes the same map). A point above the
 // ground moves down its sun ray to the ground plane before the lookup.
 //   16 xy map origin (absolute world units), z map extent (world units), w 1 = a map exists
-//   17 x shadow strength (yz: FO4/Atmosphere/SkyFog.hlsli, w reserved)
+//   17 x shadow strength (yz: FO4/Atmosphere/SkyFog.hlsli, w: the fog density setting, Fog.hlsli StockShare)
 
 namespace Atmosphere
 {

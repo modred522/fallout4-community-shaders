@@ -448,6 +448,28 @@ namespace cs::features
 			return t * t * (3.0f - 2.0f * t);
 		}
 
+		// 1 for weathers whose daytime sky or fog is tinted away from blue (radiation fog and storms: yellow-green): the
+		// clear-sky model would paint them blue. Read from the record's day colors, so a sunset's orange never counts.
+		float TintedWeather(const RE::TESWeather* a_weather)
+		{
+			if (!a_weather)
+				return 0.0f;
+			const auto tint = [](std::uint32_t a_rgba) {
+				const float r = (a_rgba & 0xFF) / 255.0f, g = ((a_rgba >> 8) & 0xFF) / 255.0f, b = ((a_rgba >> 16) & 0xFF) / 255.0f;
+				const float high = (std::max)({ r, g, b }), low = (std::min)({ r, g, b });
+				if (high < 1e-3f || high - low < 1e-3f)
+					return 0.0f;
+				float hue = high == r ? (g - b) / (high - low) : high == g ? 2.0f + (b - r) / (high - low) :
+				                                                             4.0f + (r - g) / (high - low);
+				hue = std::fmod(hue * 60.0f + 360.0f, 360.0f);
+				// Skies and their haze sit around 215 degrees (cyan to violet-blue).
+				const float away = (std::max)(std::abs(hue - 215.0f) - 45.0f, 0.0f);
+				return SmoothStep(0.15f, 0.3f, (high - low) / high) * SmoothStep(10.0f, 40.0f, away);
+			};
+			const auto day = static_cast<std::size_t>(RE::TESWeather::ColorTime::kDay);
+			return (std::max)(tint(a_weather->colorData[RE::TESWeather::kSkyUpper][day]), tint(a_weather->colorData[RE::TESWeather::kFogNear][day]));
+		}
+
 		// Raises a direction's elevation by up to a_lift radians around the horizon (full from -10 to +2 degrees,
 		// none below -20 or above +15).
 		DirectX::XMFLOAT3 LiftNearHorizon(const DirectX::XMFLOAT3& a_dir, float a_lift)
@@ -708,8 +730,10 @@ namespace cs::features
 			return timer ? (std::max)(timer->realTimeDelta, 0.0f) : 0.0f;
 		}();
 
-		if (const auto camera = cs::engine::GetCapturedWorldCameraRecord())
-			_inputs.cameraAltitudeKm = (std::max)(cs::engine::CameraWorldOrigin(*camera).z * kUnitsToKm, 0.002f);
+		if (const auto camera = cs::engine::GetCapturedWorldCameraRecord()) {
+			_inputs.cameraZKm = cs::engine::CameraWorldOrigin(*camera).z * kUnitsToKm;
+			_inputs.cameraAltitudeKm = (std::max)(_inputs.cameraZKm, 0.002f);
+		}
 
 		// The drawn sun disc; the light's direction when the disc is unavailable.
 		float lx = 0.0f, ly = 0.0f, lz = -1.0f;
@@ -783,8 +807,12 @@ namespace cs::features
 			}
 			_inputs.ambientSkyLuminance = kPi * kAmbientSkyShare * _ambientUp.load(std::memory_order_relaxed);
 			_inputs.skySaturation = SkySaturation(*sky);
-			const float covered = sky->lastWeather ? std::lerp(CoveredWeather(sky->lastWeather), CoveredWeather(sky->currentWeather), pct) : CoveredWeather(sky->currentWeather);
+			const auto authoredWeather = [](const RE::TESWeather* a_weather) { return (std::max)(CoveredWeather(a_weather), TintedWeather(a_weather)); };
+			const float covered = sky->lastWeather ? std::lerp(authoredWeather(sky->lastWeather), authoredWeather(sky->currentWeather), pct) : authoredWeather(sky->currentWeather);
 			_inputs.weatherSkyBlend = (std::max)(covered, 1.0f - SmoothStep(0.15f, 0.35f, _inputs.skySaturation));
+			// Interiors take their cell's fog color whatever the weather outside.
+			if (_inputs.interior)
+				_inputs.weatherSkyBlend = 1.0f;
 			_inputs.gameHour = sky->currentGameHour;
 			// The climate's sunrise and sunset windows (10-minute units) are where the game lights dawn and dusk; they
 			// map onto civil twilight and sunrise, -6 to +6 degrees, and the sky's sun is raised to that, never lowered.
@@ -867,7 +895,7 @@ namespace cs::features
 		p[9] = { moonLight, moonLight, moonLight, kPi * _settings.skyBrightness * _inputs.brightnessScale };
 		const float authored = (std::max)(_settings.authoredBlend, _inputs.weatherSkyBlend * _settings.weatherSkyBlend);
 		p[10] = { authored, _settings.cloudRelight, _settings.sunGlare, _settings.starBrightness };
-		p[11] = { glow * 0.5f, glow * 0.65f, glow, 0.0f };
+		p[11] = { glow * 0.5f, glow * 0.65f, glow, _inputs.cameraZKm };
 		const float fogDensity = _settings.fog ? _settings.fogDensity : 0.0f;
 		p[12] = { _inputs.fogSigma * fogDensity, _inputs.fogFloor, _inputs.fogBase, _inputs.fogInverseHeight };
 		p[13] = { _settings.fogAlbedo, _settings.fogPhase, _settings.fog ? _inputs.fogMaxOpacity : 0.0f, _settings.fog ? _inputs.fogSkyDistance : 0.0f };
@@ -877,8 +905,17 @@ namespace cs::features
 		p[15] = { _inputs.authoredFog.x, _inputs.authoredFog.y, _inputs.authoredFog.z, authored };
 		const bool clouds = _settings.cloudShadows && !_inputs.interior && _cloudMapReady.load(std::memory_order_acquire);
 		p[16] = { _cloudOriginX, _cloudOriginY, kCloudMapExtent, clouds ? 1.0f : 0.0f };
-		const bool skyFog = !_inputs.interior && _skyFogValid.load(std::memory_order_acquire);
-		p[17] = { _settings.cloudShadowStrength, skyFog ? _settings.skyMatchedFog : 0.0f, skyFog ? _settings.skyMatchedHaze : 0.0f, 0.0f };
+		float skyFogWeight = 0.0f;
+		if (!_inputs.interior) {
+			const auto* timer = RE::BSTimer::GetSingleton();
+			const float delta = timer ? (std::max)(timer->realTimeDelta, 0.0f) : 0.0f;
+			const float target = _skyFogValid.load(std::memory_order_acquire) ? 1.0f : 0.0f;
+			skyFogWeight = std::lerp(_skyFogWeight.load(std::memory_order_relaxed), target, 1.0f - std::exp(-delta / 0.5f));
+			if (std::abs(skyFogWeight - target) < 1e-3f)
+				skyFogWeight = target;
+		}
+		_skyFogWeight.store(skyFogWeight, std::memory_order_relaxed);
+		p[17] = { _settings.cloudShadowStrength, skyFogWeight * _settings.skyMatchedFog, skyFogWeight * _settings.skyMatchedHaze, _settings.fogDensity };
 		p[18] = { _ambientMean[0].load(std::memory_order_relaxed), _ambientMean[1].load(std::memory_order_relaxed), _ambientMean[2].load(std::memory_order_relaxed),
 			_settings.fogGameAmbient };
 		p[19] = { _inputs.fogVeil * fogDensity, _inputs.fogVeilStart, 1.0f / (std::max)(_inputs.fogVeilWidth, 1e-4f),
@@ -1009,14 +1046,18 @@ namespace cs::features
 		};
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereSkySlot.first, 4, views);
 		ID3D11ShaderResourceView* froxel[2]{ fog && _froxelValid.load(std::memory_order_acquire) ? _integratedSRV.get() : nullptr,
-			fog && _skyFogValid.load(std::memory_order_acquire) ? _skyFogSRV.get() : nullptr };
+			fog && _skyFogWeight.load(std::memory_order_relaxed) > 0.0f ? _skyFogSRV.get() : nullptr };
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereFroxelSlot.first, 2, froxel);
 	}
 
 	void Atmosphere::OnPreComposite()
 	{
-		if (!_produced.load(std::memory_order_acquire) || !_settings.fog || !_aerialCS || !_aerialUAV)
+		if (!_produced.load(std::memory_order_acquire) || !_settings.fog || !_aerialCS || !_aerialUAV) {
+			// Without the volume this frame: the native godrays back at full scale, and no stale history on resume.
+			cs::engine::SetGodrayScale(1.0f);
+			_historyValid = false;
 			return;
+		}
 		auto* context = cs::engine::GetImmediateContext();
 		if (!context)
 			return;
@@ -1025,8 +1066,8 @@ namespace cs::features
 		cs::engine::ComputeOMScope scope(context, 3, 1, 1, 0);
 		cs::render::ScopedComputeSharedDataBinding substrate(context);
 		cs::render::annotation::ScopedEvent event("Atmosphere::Aerial");
-		ID3D11ShaderResourceView* srvs[3]{ _transmittance->srv.get(), _multiScattering->srv.get(),
-			_cloudMapReady.load(std::memory_order_acquire) ? _cloudMap->srv.get() : nullptr };
+		// Bound while it exists: row 16 w (from the frame's start) decides its use, and a null map would read as full shadow.
+		ID3D11ShaderResourceView* srvs[3]{ _transmittance->srv.get(), _multiScattering->srv.get(), _cloudMap ? _cloudMap->srv.get() : nullptr };
 		context->CSSetShaderResources(0, 3, srvs);
 		ID3D11SamplerState* sampler = cs::render::GetLinearClampSampler();
 		context->CSSetSamplers(0, 1, &sampler);
@@ -1062,12 +1103,15 @@ namespace cs::features
 	// frame (0.01 ms) and its mips by the hardware.
 	void Atmosphere::UpdateSkyFog(ID3D11DeviceContext* a_context)
 	{
-		const bool wanted = _skyCubeConsumer && !_inputs.interior && (_settings.skyMatchedFog > 0.0f || _settings.skyMatchedHaze > 0.0f);
-		ID3D11ShaderResourceView* source = wanted && _skyFogUAV ? cs::engine::GetSkyReflectionCubeSRV() : nullptr;
+		const bool wanted = _skyCubeConsumer && !_inputs.interior && _skyFogUAV && (_settings.skyMatchedFog > 0.0f || _settings.skyMatchedHaze > 0.0f);
+		ID3D11ShaderResourceView* source = wanted ? cs::engine::GetSkyReflectionCubeSRV() : nullptr;
 		if (!source) {
-			_skyFogValid.store(false, std::memory_order_release);
+			// A short dropout keeps the last cube; indoors, or a long one, lets the fog fade back to its own colors.
+			if (!wanted || ++_skyFogMissing > kSkyFogGraceFrames)
+				_skyFogValid.store(false, std::memory_order_release);
 			return;
 		}
+		_skyFogMissing = 0;
 		if (_skyFogValid.load(std::memory_order_acquire) && !_scheduler.Due(_skyFogTask))
 			return;
 		// The sun disc and the moon would dominate a blurred texel; the fog's own term scatters them.
@@ -1229,8 +1273,8 @@ namespace cs::features
 		{
 			cs::render::annotation::ScopedEvent event("Atmosphere::FroxelInject");
 			ID3D11ShaderResourceView* srvs[6]{ _transmittance->srv.get(), _ambient->srv.get(), _scatteringSRV[_scatteringIndex].get(), nullptr,
-				_cloudMapReady.load(std::memory_order_acquire) ? _cloudMap->srv.get() : nullptr,
-				_skyFogValid.load(std::memory_order_acquire) ? _skyFogSRV.get() : nullptr };
+				_cloudMap ? _cloudMap->srv.get() : nullptr,
+				_skyFogWeight.load(std::memory_order_relaxed) > 0.0f ? _skyFogSRV.get() : nullptr };
 			a_context->CSSetShaderResources(0, 6, srvs);
 			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsMapSlot.first, 1, &shadowMap);
 			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsLightsSlot.first, 1, &shadowLights);

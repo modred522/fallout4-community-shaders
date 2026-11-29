@@ -85,6 +85,7 @@ namespace cs::features
 			// The weather's fog as an exponential height fog (blended through transitions and day and night).
 			float fogSigma = 0.0f;          // per km
 			float fogVeil = 0.0f;           // optical depth of the near veil (FitFog)
+			float cameraZKm = 0.0f;         // the camera's world z, unclamped (the fog's height reference)
 			std::uint32_t weatherID = 0;    // for the log
 			float fogVeilStart = 0.0f;      // km
 			float fogVeilWidth = 1.0f;      // km
@@ -193,6 +194,11 @@ namespace cs::features
 		winrt::com_ptr<ID3D11ShaderResourceView> _skyFogSRV;
 		winrt::com_ptr<ID3D11UnorderedAccessView> _skyFogUAV;
 		std::atomic_bool _skyFogValid{ false };
+		// The cube's weight in the fog: eases toward 1 while the cube is valid and toward 0 otherwise, so the fog color
+		// does not jump when the host cube drops out (a teleport, a cell change) or comes back.
+		std::atomic<float> _skyFogWeight{ 0.0f };
+		std::uint32_t _skyFogMissing = 0;
+		static constexpr std::uint32_t kSkyFogGraceFrames = 90;
 		atmosphere::FrameScheduler::Task _skyFogTask{ .name = "SkyFogCube", .policy = atmosphere::FrameScheduler::Policy::kInterval, .interval = 2 };
 
 		// Cloud shadow map (P5): written in slices by the active provider, read by the froxels and the aerial perspective.

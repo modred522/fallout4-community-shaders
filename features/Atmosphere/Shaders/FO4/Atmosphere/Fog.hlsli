@@ -65,7 +65,7 @@ namespace Atmosphere
 		const float4 fog1 = FO4SharedData::AtmosphereData[13];
 		const float unitsToKm = FO4SharedData::AtmosphereData[0].w;
 		const float length = sqrt(dot(a_offset, a_offset)) * unitsToKm;
-		const float cameraHeight = FO4SharedData::AtmosphereData[0].z;
+		const float cameraHeight = FO4SharedData::AtmosphereData[11].w;
 		const float deltaHeight = a_offset.z * unitsToKm;
 		const float x = deltaHeight * fog0.w;
 		const float slope = abs(x) > 1e-4 ? (1.0 - exp(-x)) / x : 1.0 - 0.5 * x;
@@ -161,7 +161,9 @@ namespace Atmosphere
 		[branch] if (share <= 0.0 || a_stockAmount < 0.0) return;
 		const float authoredShare = FO4SharedData::AtmosphereData[15].w;
 		const float3 rest = max(a_inscatter - authoredShare * a_authored * (1.0 - a_transmittance), 0.0);
-		const float transmittance = lerp(a_transmittance, 1.0 - saturate(a_stockAmount), share);
+		// The fog density setting scales the stock fog's optical depth as it scales the fitted model's.
+		const float stockTransmittance = pow(max(1.0 - saturate(a_stockAmount), 1e-6), max(FO4SharedData::AtmosphereData[17].w, 0.0));
+		const float transmittance = lerp(a_transmittance, stockTransmittance, share);
 		a_inscatter = rest + authoredShare * lerp(a_authored, a_stockColor, share) * (1.0 - transmittance);
 		a_transmittance = transmittance;
 	}
@@ -266,13 +268,13 @@ namespace Atmosphere
 		if (skyDistance > 0.0) {
 			const float4 fog0 = FO4SharedData::AtmosphereData[12];
 			const float unitsToKm = FO4SharedData::AtmosphereData[0].w;
-			const float cameraHeight = FO4SharedData::AtmosphereData[0].z;
+			const float cameraHeight = FO4SharedData::AtmosphereData[11].w;
 			const float layerTop = max(fog0.z + 3.0 / max(fog0.w, 1e-4) - cameraHeight, 0.2);
 			const float distance = a_dir.z > 0.0 ? min(skyDistance, layerTop / a_dir.z) : skyDistance;
 			Fog(a_dir * (distance / unitsToKm), a_uv, MainView(a_dir, a_uv), FO4SharedData::AtmosphereData[15].rgb, a_transmittance, a_inscatter);
 			const float4 veil = FO4SharedData::AtmosphereData[19];
 			const float layer = exp(-(cameraHeight - fog0.z) * fog0.w);
-			const float veilTransmittance = exp(-veil.x * (fog0.y + (1.0 - fog0.y) * min(layer, 64.0)));
+			const float veilTransmittance = exp(-veil.x * saturate((distance - veil.y) * veil.z) * (fog0.y + (1.0 - fog0.y) * min(layer, 64.0)));
 			const float transmittance = saturate(a_transmittance / max(veilTransmittance, 1e-4));
 			a_inscatter *= (1.0 - transmittance) / max(1.0 - a_transmittance, 1e-4);
 			a_transmittance = transmittance;
