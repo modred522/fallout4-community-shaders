@@ -827,7 +827,8 @@ namespace cs::features
 			_inputs.skySaturation = SkySaturation(*sky);
 			const auto authoredWeather = [](const RE::TESWeather* a_weather) { return (std::max)(CoveredWeather(a_weather), TintedWeather(a_weather)); };
 			// The volumetric clouds' coverage and type by the weather's class (DATA flags): fair cumulus in pleasant
-			// weathers, broken stratocumulus when cloudy, low stratus under rain and snow.
+			// weathers, broken stratocumulus and cumulus when cloudy (0.5 already closed the deck toward the horizon,
+			// where NAC's cloudy skies keep blue gaps), low stratus under rain and snow.
 			const auto cloudClass = [](const RE::TESWeather* a_weather) {
 				if (!a_weather)
 					return DirectX::XMFLOAT2{ 0.3f, 0.8f };
@@ -837,9 +838,18 @@ namespace cs::features
 				if (flags & 0x8)
 					return DirectX::XMFLOAT2{ 0.8f, 0.2f };
 				if (flags & 0x2)
-					return DirectX::XMFLOAT2{ 0.5f, 0.55f };
+					return DirectX::XMFLOAT2{ 0.4f, 0.6f };
 				return DirectX::XMFLOAT2{ 0.3f, 0.85f };
 			};
+			// Rain, snow and tinted (radiation) weathers keep their authored skies and 2D layers; clear and cloudy weathers
+			// take the volumetric clouds (over the authored dome when the weather keeps it).
+			const auto cloudSuppress = [](const RE::TESWeather* a_weather) {
+				if (!a_weather)
+					return 0.0f;
+				const auto flags = static_cast<std::uint8_t>(a_weather->weatherData[static_cast<int>(RE::TESWeather::WeatherData::kFlags)]);
+				return (std::max)((flags & (0x4 | 0x8)) ? 1.0f : 0.0f, TintedWeather(a_weather));
+			};
+			_inputs.cloudSuppress = sky->lastWeather ? std::lerp(cloudSuppress(sky->lastWeather), cloudSuppress(sky->currentWeather), pct) : cloudSuppress(sky->currentWeather);
 			{
 				const auto currentClass = cloudClass(sky->currentWeather);
 				const auto lastClass = sky->lastWeather ? cloudClass(sky->lastWeather) : currentClass;
@@ -958,8 +968,7 @@ namespace cs::features
 			_settings.fogGameAmbient };
 		// The weather's 2D cloud layers give way where the volumetric clouds drew last frame.
 		const float replaced = _cloudLayersReplaced.load(std::memory_order_relaxed);
-		const bool cloudCube = replaced > 0.0f && _volumetricClouds && _volumetricClouds->CloudCube();
-		p[20] = { 1.0f - replaced, cloudCube ? 1.0f : 0.0f, 0.0f, 0.0f };
+		p[20] = { 1.0f - replaced, 0.0f, 0.0f, 0.0f };
 		p[19] = { _inputs.fogVeil * fogDensity, _inputs.fogVeilStart, 1.0f / (std::max)(_inputs.fogVeilWidth, 1e-4f),
 			_inputs.interior ? 0.0f : authored * _settings.coveredStockFog };
 		return p;
@@ -1090,7 +1099,8 @@ namespace cs::features
 		ID3D11ShaderResourceView* froxel[2]{ fog && _froxelValid.load(std::memory_order_acquire) ? _integratedSRV.get() : nullptr,
 			fog && _skyFogWeight.load(std::memory_order_relaxed) > 0.0f ? _skyFogSRV.get() : nullptr };
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereFroxelSlot.first, 2, froxel);
-		ID3D11ShaderResourceView* cloudCube = ready && _volumetricClouds && _cloudLayersReplaced.load(std::memory_order_relaxed) > 0.0f ? _volumetricClouds->CloudCube() : nullptr;
+		// The clouds for the reflection cube, only while the host renders it (the main view takes PostForwardSky's composite).
+		ID3D11ShaderResourceView* cloudCube = ready && _volumetricClouds && _cloudLayersReplaced.load(std::memory_order_relaxed) > 0.0f && cs::engine::GetSkyReflectionCubeCapture() ? _volumetricClouds->CloudCube() : nullptr;
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereCloudSlot.first, 1, &cloudCube);
 	}
 
@@ -1174,8 +1184,9 @@ namespace cs::features
 		inputs.coverage = std::clamp(_inputs.cloudCoverage * _settings.cloudCoverage, 0.0f, 1.0f);
 		inputs.type = _inputs.cloudType;
 		inputs.extinction = _settings.cloudDensity;
-		// Weathers that keep their authored sky keep their authored clouds (until P6 extends to them).
-		inputs.opacity = 1.0f - std::clamp(_params[15].w, 0.0f, 1.0f);
+		// Rain, snow and tinted weathers keep their authored layers; fog hides the sky (the weather's fog half distance).
+		const float fogLike = 1.0f - SmoothStep(8000.0f, 20000.0f, _inputs.fogFar);
+		inputs.opacity = (1.0f - _inputs.cloudSuppress) * (1.0f - fogLike);
 		inputs.bottom = _settings.cloudBase;
 		inputs.top = _settings.cloudBase + _settings.cloudThickness;
 		inputs.planetRadius = kBottomRadius;
@@ -1190,7 +1201,10 @@ namespace cs::features
 		inputs.detailErosion = _settings.cloudDetail;
 		inputs.steps = static_cast<float>(_settings.cloudSteps);
 		inputs.ambient = _settings.cloudAmbient;
-		inputs.layerPull = _settings.cloudLayerPull;
+		inputs.multipleScattering = _settings.cloudMultipleScattering;
+		// The 2D layers' coverage only while they stay: replaced, Cloud Shadows' cube holds the volumetric layer's own
+		// occlusion, and following it fed the coverage back on itself.
+		inputs.layerPull = _settings.cloudReplaceLayers ? 0.0f : _settings.cloudLayerPull;
 		// Jendersie and d'Eon 2023 for 20 um droplets; the diffraction lobe's g (0.995) is held to 0.9: its spike lies
 		// inside the sun's disc, which a point light would turn into fireflies.
 		inputs.phase[0] = 0.9f;
@@ -1570,6 +1584,7 @@ namespace cs::features
 			field(&Settings::cloudDetail, { .format = "%.2f" });
 			field(&Settings::cloudSteps);
 			field(&Settings::cloudAmbient, { .format = "%.2f" });
+			field(&Settings::cloudMultipleScattering, { .format = "%.2f" });
 			field(&Settings::cloudLayerPull, { .format = "%.2f" });
 			field(&Settings::cloudDistance, { .format = "%.0f" });
 			dmui::ui::TextDisabled("%s", std::format("Weather coverage {:.2f}, type {:.2f}", _inputs.cloudCoverage, _inputs.cloudType).c_str());

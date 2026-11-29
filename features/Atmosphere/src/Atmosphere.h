@@ -88,6 +88,7 @@ namespace cs::features
 			float fogVeil = 0.0f;           // optical depth of the near veil (FitFog)
 			float cloudCoverage = 0.0f;     // the weather's volumetric cloud coverage
 			float cloudType = 0.5f;         // 0 stratus .. 1 cumulus
+			float cloudSuppress = 0.0f;     // 1 for weathers that keep their 2D layers (rain, snow, radiation tints)
 			float cameraZKm = 0.0f;         // the camera's world z, unclamped (the fog's height reference)
 			std::uint32_t weatherID = 0;    // for the log
 			float fogVeilStart = 0.0f;      // km

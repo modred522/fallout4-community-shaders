@@ -110,15 +110,31 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, out 
 	float depthSum = 0.0;
 	[branch] if (end > start && start >= 0.0 && CloudCamera.w > 0.0)
 	{
-		const float steps = a_steps;
+		// Steps by the ray's path through the layer (HZD's view-angle count): a steep ray crosses the layer in a few km
+		// and takes half the steps, a ray along the horizon (20 km and more for the default layer) all of them.
+		const float steps = max(round(a_steps * lerp(0.5, 1.0, saturate((end - start) / (8.0 * (CloudShell.y - CloudShell.x))))), 8.0);
 		const float dt = (end - start) / steps;
 		const float jitter = a_jitter;
 		const float3 sunDir = FO4SharedData::AtmosphereData[6].xyz;
 		const float3 moonDir = FO4SharedData::AtmosphereData[8].xyz;
-		const float sunIlluminance = FO4SharedData::AtmosphereData[7].x;
-		const float moonIlluminance = FO4SharedData::AtmosphereData[9].x;
-		const float cosSun = dot(dir, sunDir), cosMoon = dot(dir, moonDir);
-		const float3 ambient = AmbientTexture.Load(int3(0, 0, 0)).rgb * CloudLighting.x;
+		// The sky behind carries the brightness the game's ambient implies (row 9 w: pi times the user's brightness times
+		// that match, up to 16 at night); the clouds' sun and moon light take the same scale, so they keep their
+		// physical ratio to the sky around them instead of sinking below a lifted night sky.
+		const float skyScale = FO4SharedData::AtmosphereData[9].w / Clouds::PI;
+		// One light: the sun until it sets for the cloud tops (SunTransmittance's soft planet shadow ends near 3 degrees
+		// below the horizon at 4 km), then the moon, fading in so the switch does not pop; the other is negligible by day.
+		// Its phase is fixed along the ray.
+		const bool sunLit = sunDir.z > -0.055;
+		const float3 lightDir = sunLit ? sunDir : moonDir;
+		const float lightIlluminance = (sunLit ? FO4SharedData::AtmosphereData[7].x : FO4SharedData::AtmosphereData[9].x * smoothstep(-0.055, -0.12, sunDir.z)) * skyScale;
+		const float lightPhase = Clouds::Phase(dot(dir, lightDir), 1.0);
+		// The light's transmittance through the atmosphere, refreshed every 5 km along the ray (it barely changes
+		// within a cloud).
+		float3 lightTransmittance = 0.0;
+		float lightT = -1e9;
+		// The sky light, drawn toward the game's ambient as the fog's is (FogGameAmbient): the physical night sky alone left
+		// moonlit clouds near black against NAC's nights.
+		const float3 ambient = lerp(AmbientTexture.Load(int3(0, 0, 0)).rgb, FO4SharedData::AtmosphereData[18].rgb, FO4SharedData::AtmosphereData[18].w) * CloudLighting.x;
 		const float extinction = CloudWeather.z;
 		const float msStrength = CloudMarch.w;
 		const float thickness = CloudShell.y - CloudShell.x;
@@ -133,31 +149,40 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, out 
 			const float density = Clouds::Density(world, height, mip, false);
 			[branch] if (density > 0.0)
 			{
-				// Optical depth toward the sun: six samples at doubling distances.
+				// Optical depth toward the light (the moon once the sun is down): samples at doubling distances, only the
+				// first with the edge erosion (the later ones span more than the detail noise's features). Past 70 percent
+				// opacity the light matters little: half the samples over the same reach (Schneider 2015 likewise turns to
+				// cheap light samples in dense parts).
+				const float lightSamples = transmittance > 0.3 ? a_lightSamples : max(ceil(a_lightSamples * 0.5), 2.0);
+				const float stride = (a_lightSamples - 1.0) / max(lightSamples - 1.0, 1.0);
 				float lightDepth = 0.0, previous = 0.0;
-				[loop] for (float j = 0.0; j < a_lightSamples; j += 1.0)
+				[loop] for (float j = 0.0; j < lightSamples; j += 1.0)
 				{
-					const float distance = CloudMarch.z * exp2(j);
-					const float3 samplePosition = world + sunDir * distance;
+					const float distance = CloudMarch.z * exp2(j * stride);
+					const float3 samplePosition = world + lightDir * distance;
 					const float sampleHeight = (samplePosition.z - CloudShell.x) / thickness;
-					lightDepth += Clouds::Density(samplePosition, saturate(sampleHeight), mip + 1.0, j > 2.0) * extinction * (distance - previous);
+					lightDepth += Clouds::Density(samplePosition, saturate(sampleHeight), mip + 1.0, j > 0.0) * extinction * (distance - previous);
 					previous = distance;
 				}
-				const float3 sunTransmittance = Atmosphere::SunTransmittance(TransmittanceLut, LinearSampler, p, r, dot(position, sunDir) / r);
-				const float3 moonTransmittance = Atmosphere::SunTransmittance(TransmittanceLut, LinearSampler, p, r, dot(position, moonDir) / r);
+				[branch] if (t - lightT > 5.0)
+				{
+					lightTransmittance = Atmosphere::SunTransmittance(TransmittanceLut, LinearSampler, p, r, dot(position, lightDir) / r);
+					lightT = t;
+				}
 				// Single scattering through the cloud toward the light, plus the multiply scattered light: for an
 				// optically thick, conservative medium the diffuse transmission falls as 1 / (1 + 0.75 (1 - g) tau)
 				// (two-stream diffusion, g about 0.85 for droplets), scattered about isotropically. Octave sums
-				// (Wrenninge) lose most of this energy in thick clouds, which then render as storm grey.
+				// (Wrenninge) lose most of this energy in thick clouds, which then render as storm grey. Near the lit
+				// surface the diffusive field's fluence is two to three times the incident flux, so the isotropic share
+				// 1 / (4 pi) is scaled by CloudMarch.w (2.5 by default: fair cumulus white rather than grey).
 				const float diffuse = 1.0 / (1.0 + 0.11 * lightDepth);
 				const float multiple = msStrength * diffuse / (4.0 * Clouds::PI);
 				const float beer = exp(-lightDepth);
-				const float sunScatter = beer * Clouds::Phase(cosSun, 1.0) + multiple;
-				const float moonScatter = beer * Clouds::Phase(cosMoon, 1.0) + multiple;
+				const float scatter = beer * lightPhase + multiple;
 				// The base is lit by the ground and the top by the sky.
 				const float3 skyLight = ambient * lerp(CloudLighting.y, 1.0, saturate(height));
 				// FO4 radiance carries pi: a light of illuminance E scatters pi * E * phase.
-				const float3 light = (sunIlluminance * sunTransmittance * sunScatter + moonIlluminance * moonTransmittance * moonScatter) * Clouds::PI + skyLight;
+				const float3 light = lightIlluminance * lightTransmittance * scatter * Clouds::PI + skyLight;
 				const float sigma = density * extinction;
 				const float step = exp(-sigma * dt);
 				const float3 scattered = light * (1.0 - step);  // energy-conserving: (S - S * T_step) / sigma with S = sigma * light
@@ -176,7 +201,8 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, out 
 	float fade = CloudCamera.w;
 	[branch] if (opacity > 1e-4)
 	{
-		fade *= AtmosphereTransmittance(p, origin, dir, depth) * WeatherFogTransmittance(dir);
+		// Weathers that keep their authored sky leave the sky unfogged (FO4/Atmosphere/Fog.hlsli SkyFog): so do the clouds.
+		fade *= AtmosphereTransmittance(p, origin, dir, depth) * lerp(WeatherFogTransmittance(dir), 1.0, FO4SharedData::AtmosphereData[15].w);
 		fade *= saturate((CloudShell.w - depth) / (0.25 * CloudShell.w));
 	}
 	a_cloud = float4(radiance * fade, 1.0 - opacity * fade);
@@ -341,8 +367,9 @@ float3 CubeDirection(uint a_face, float2 a_uv)
 	OutShadowMap[uint2(a_id.x, row)] = exp(-SunOpticalDepth(world, FO4SharedData::AtmosphereData[6].xyz) * CloudCamera.w);
 }
 
-// The clouds over the sky in the reflection cube and the other off-screen views (the sky shader composites them over
-// its dome there): one face a frame (CloudShadowMapView.w), fewer steps than the screen.
+// The clouds over the sky in the reflection cube (the sky shader composites them over its dome while the host renders
+// the cube): premultiplied radiance and opacity (an unbound cube reads as no cloud), one face a frame
+// (CloudShadowMapView.w), fewer steps than the screen.
 [numthreads(8, 8, 1)] void CS_CloudCube(uint2 a_id : SV_DispatchThreadID) {
 	uint size, height, faces;
 	OutCloudCube.GetDimensions(size, height, faces);
@@ -355,7 +382,7 @@ float3 CubeDirection(uint a_face, float2 a_uv)
 	float depth;
 	[branch] if (dir.z > -0.05)
 		March(dir, 0.5, 32.0, 3.0, cloud, depth);
-	OutCloudCube[uint3(a_id, face)] = cloud;
+	OutCloudCube[uint3(a_id, face)] = float4(cloud.rgb, 1.0 - cloud.a);
 }
 
 	// Cloud Shadows' cube (any size) from the small occlusion cube, every frame: Cloud Shadows rewrites its cube from the

@@ -36,8 +36,8 @@ namespace Atmosphere
 		return (sun + moon) * FO4SharedData::AtmosphereData[9].w + FO4SharedData::AtmosphereData[11].rgb;
 	}
 
-	// The volumetric clouds for the views PostForwardSky's composite does not reach (the reflection cube, water
-	// reflections): premultiplied radiance and transmittance, one face refreshed a frame.
+	// The volumetric clouds for the reflection cube, which PostForwardSky's composite does not reach: premultiplied
+	// radiance and opacity, bound only while the host renders the cube (unbound, it reads as no cloud).
 	TextureCube<float4> AtmosphereCloudCube : register(t99);
 
 	float3 Dome(float3 a_dir, float2 a_uv, float3 a_authored)
@@ -48,12 +48,8 @@ namespace Atmosphere
 		dir.z = max(dir.z, 0.01);
 		dir = normalize(dir);
 		float3 dome = FogSky(a_dir, a_uv, lerp(SkyRadiance(dir), a_authored, FO4SharedData::AtmosphereData[10].x));
-		[branch] if (FO4SharedData::AtmosphereData[20].y > 0.5 && !MainView(a_dir, a_uv))
-		{
-			const float4 cloud = AtmosphereCloudCube.SampleLevel(LinearSampler, a_dir, 0);
-			dome = dome * cloud.a + cloud.rgb;
-		}
-		return dome;
+		const float4 cloud = AtmosphereCloudCube.SampleLevel(LinearSampler, a_dir, 0);
+		return dome * (1.0 - cloud.a) + cloud.rgb;
 	}
 
 	// Sun and moon billboards keep their authored brightness; the hue is the transmittance along the view.
