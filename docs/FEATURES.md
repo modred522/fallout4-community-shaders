@@ -52,7 +52,7 @@ Status: **Pt** partial, **NS** not started; finished features leave the map. Pay
 | [LOD Blending](deviations/LODBlending.md) | Port | Terrain/object LOD brightness-gamma, terrain/grass vertex-color removal | N/A: snow-LOD | Pt | H | S | High |
 | [Performance Overlay](deviations/PerformanceOverlay.md) | Port | FPS/VRAM/frame/draw diagnostics, A/B comparison, family/total toggles, history plots, FG timing labels | — | Pt | H | M | High |
 | Physical Sky | Port (provisional) | Atmosphere LUTs, aerial perspective, sky dome, vanilla cloud relighting, volumetric clouds and storms, moon disc | N/A: Secunda (FO4 has one moon) | NS | H | L | Low |
-| Post Processing | Port (provisional) | Camera effects, color grading/LUT, vignette, bloom, glare/flare, physical lens, exposure, DoF, motion blur at the Effects11 tonemap attachment | N/A: imagespace debug view and mode switch | NS | M | L | Low |
+| [Post Processing](deviations/PostProcessing.md) | Port (provisional) | Histogram auto exposure, COD bloom and color grading LUT through ISHDR's tonemap (done); local exposure, camera effects, vignette, glare/flare, physical lens, DoF, motion blur pending | N/A: imagespace debug view and mode switch | Pt | M | L | Low |
 | Procedural Aurora | Port (provisional) | Procedural curtains in the Sky dome pass, vanilla ribbon cull, per-night seed and storm level, Effects11 handoff | — | NS | L | M | Low |
 | Procedural Sun | Port | Analytic sun disc and corona in the Sky shader's sun pass; yields to an Effects11 preset's own procedural sun | — | NS | M | S/M | Med |
 | Rain Refraction | Port | Rain-drop refraction texture and consumer; reads Light Limit Fix's clustered lights | — | NS | M | M | Low |

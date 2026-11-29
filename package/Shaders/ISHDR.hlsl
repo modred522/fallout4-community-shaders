@@ -57,6 +57,9 @@ float3 GetTonemapFactorHejlBurgessDawson(float3 value, bool isHDR = false)
 }
 #			include "Common/DisplayMapping.hlsli"
 #		endif
+#		ifdef POSTPROCESS
+#			include "FO4/PostProcessing/Tonemap.hlsli"
+#		endif
 
 float3 FilmicCurve(float3 x, float toeNumerator)
 {
@@ -169,6 +172,12 @@ float4 main(PS_INPUT input) : SV_Target0
 	exposure = Param.x < exposure ? Param.x : exposure;
 
 	float3 exposed = (scene + bloom) * exposure;
+#		ifdef POSTPROCESS
+	// Post Processing meters, blooms and grades instead; HDR output keeps the native curve on its exposure.
+	const bool postProcess = PostProcess::Active();
+	if (postProcess)
+		exposed = PostProcess::Expose(scene, input.TexCoord);
+#		endif
 	float3 curve = FilmicCurve(ExposureBias * exposed, Param.w);
 	float whiteScale =
 		1.0 / FilmicCurve(float3(LinearWhitePoint, 0, 0), Param.w).x;
@@ -177,6 +186,19 @@ float4 main(PS_INPUT input) : SV_Target0
 	const bool hdr = FO4HDR::IsActive();
 	if (hdr)
 		toned = FilmicContinued(ExposureBias * exposed, Param.w, whiteScale);
+#		endif
+#		ifdef POSTPROCESS
+#			ifdef FADE
+	const float4 postFade = Fade;
+#			else
+	const float4 postFade = 0.0;
+#			endif
+#			ifdef HDR_OUTPUT
+	if (postProcess && !hdr)
+#			else
+	if (postProcess)
+#			endif
+		return PostProcess::Grade(exposed, adaptedLuminance, Cinematic, Tint, postFade);
 #		endif
 
 	float luminance = dot(toned, float3(0.2125, 0.7154, 0.0721));

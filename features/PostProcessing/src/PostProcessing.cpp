@@ -1,0 +1,645 @@
+#include "PostProcessing.h"
+
+#include "ColorSpace.h"
+#include "Log.h"
+#include "LogThrottle.h"
+#include "Menu/Section.h"
+#include "Menu/SettingsEdit.h"
+#include "Render/ComputePasses.h"
+#include "Render/Engine.h"
+#include "Render/FeatureShaderBindings.h"
+#include "Render/RenderHooks.h"
+#include "Render/RendererContext.h"
+#include "Render/ShaderInjection.h"
+#include "Render/SharedData.h"
+#include "Render/SubstrateSlots.h"
+#include "Utils/CSUtil.h"
+#include "World/Sky.h"
+
+#include <DearModdingUI/Client.h>
+#include <DirectXTex.h>
+#include <d3d11.h>
+#include <objbase.h>
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <cwctype>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace cs::features
+{
+	namespace
+	{
+		auto* L = cs::log::Get("cs.feature.postprocessing");
+		namespace pp = post_processing;
+
+		constexpr auto kHistogramPath = L"Data\\Shaders\\FO4\\PostProcessing\\HistogramCS.hlsl";
+		constexpr auto kLutFolder = L"Data\\F4SE\\Plugins\\FO4CommunityShaders\\PostProcessing\\LUTs";
+		constexpr auto kBloomPath = L"Data\\Shaders\\PostProcessing\\CODBloom\\bloom.cs.hlsl";
+		constexpr auto kGradingPath = L"Data\\Shaders\\PostProcessing\\ColorGrading\\colorgrading.hlsl";
+		// ColorSpace.h indices: sRGB scene input and SDR output, upstream's ACEScg working space.
+		constexpr int kInputSpace = 0;
+		constexpr int kWorkingSpace = 5;
+		constexpr int kOutputSpace = 0;
+		// Upstream's mip weights leave the last mip at 0, so the chain stops one short.
+		constexpr std::uint32_t kUsedBloomMips = 8;
+		// Upstream standalone auto exposure maps the metered luminance to middle grey.
+		constexpr float kExposureTarget = 0.18f;
+		// Tonemap.hlsli runs the feature only when both markers hold exactly this value.
+		constexpr float kProducedMarker = 1234.5f;
+		// Upstream ColorGrading log encoding: ACEScct, inverted back to linear for the tone mapper.
+		constexpr std::uint32_t kLogType = (1u << 0) | (1u << 3);
+
+		winrt::com_ptr<ID3D11ComputeShader> Compile(std::string_view a_name, const wchar_t* a_path, const char* a_entry, const cs::util::ShaderDefines& a_defines = {})
+		{
+			auto shader = cs::util::CompileShaderAs<ID3D11ComputeShader>(a_path, a_defines, a_entry);
+			if (shader)
+				cs::util::detail::SetShaderName(shader.get(), a_name);
+			else
+				L->error("Post Processing: {} did not compile", a_name);
+			return shader;
+		}
+
+		void StoreMatrix(const DirectX::SimpleMath::Matrix& a_matrix, std::array<float, 4> (&a_out)[3])
+		{
+			for (int row = 0; row < 3; ++row)
+				a_out[row] = { a_matrix(row, 0), a_matrix(row, 1), a_matrix(row, 2), 0.0f };
+		}
+
+		UINT Groups(UINT a_size, UINT a_group)
+		{
+			return (a_size + a_group - 1) / a_group;
+		}
+
+		// ENB-style day weight from the game hour: night until 5, day from 7 to 19, night again from 21.
+		float DayWeight()
+		{
+			const auto* calendar = RE::Calendar::GetSingleton();
+			const float hour = calendar && calendar->gameHour ? calendar->gameHour->value : 12.0f;
+			const auto ramp = [](float a_from, float a_to, float a_x) {
+				const float t = std::clamp((a_x - a_from) / (a_to - a_from), 0.0f, 1.0f);
+				return t * t * (3.0f - 2.0f * t);
+			};
+			return ramp(5.0f, 7.0f, hour) * (1.0f - ramp(19.0f, 21.0f, hour));
+		}
+
+		struct LoadedLut
+		{
+			std::vector<std::uint8_t> data;
+			UINT size = 0;
+			DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+			UINT texel = 0;
+		};
+
+		// Adobe .cube: LUT_3D_SIZE N, then N^3 "r g b" rows with red varying fastest.
+		std::optional<LoadedLut> LoadCube(const std::filesystem::path& a_path, std::string& a_error)
+		{
+			std::ifstream file(a_path);
+			if (!file) {
+				a_error = "cannot open the file";
+				return std::nullopt;
+			}
+			UINT size = 0;
+			std::vector<float> values;
+			std::string line;
+			while (std::getline(file, line)) {
+				std::istringstream in(line);
+				std::string first;
+				if (!(in >> first) || first[0] == '#')
+					continue;
+				if (first == "LUT_3D_SIZE") {
+					in >> size;
+					continue;
+				}
+				if (std::isalpha(static_cast<unsigned char>(first[0])))
+					continue;  // TITLE, DOMAIN_MIN, DOMAIN_MAX
+				float g = 0.0f, b = 0.0f;
+				in >> g >> b;
+				values.insert(values.end(), { std::stof(first), g, b, 1.0f });
+			}
+			if (size < 2 || size > 128 || values.size() != static_cast<std::size_t>(size) * size * size * 4) {
+				a_error = "not a 3D .cube LUT";
+				return std::nullopt;
+			}
+			LoadedLut lut{ .size = size, .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .texel = 16 };
+			lut.data.resize(values.size() * sizeof(float));
+			std::memcpy(lut.data.data(), values.data(), lut.data.size());
+			return lut;
+		}
+
+		// ENB and ReShade strip: N*N wide, N high; x = blue * N + red, y = green.
+		std::optional<LoadedLut> LoadStrip(const std::filesystem::path& a_path, std::string& a_error)
+		{
+			DirectX::ScratchImage image;
+			auto extension = a_path.extension().wstring();
+			std::ranges::transform(extension, extension.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+			HRESULT result;
+			if (extension == L".dds") {
+				result = DirectX::LoadFromDDSFile(a_path.c_str(), DirectX::DDS_FLAGS_NONE, nullptr, image);
+			} else if (extension == L".tga") {
+				result = DirectX::LoadFromTGAFile(a_path.c_str(), nullptr, image);
+			} else {
+				const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+				result = DirectX::LoadFromWICFile(a_path.c_str(), DirectX::WIC_FLAGS_NONE, nullptr, image);
+				if (SUCCEEDED(com))
+					CoUninitialize();
+			}
+			if (FAILED(result) || !image.GetImage(0, 0, 0)) {
+				a_error = std::format("cannot read the image (0x{:08X})", static_cast<std::uint32_t>(result));
+				return std::nullopt;
+			}
+			const DirectX::Image* source = image.GetImage(0, 0, 0);
+			DirectX::ScratchImage converted;
+			if (source->format != DXGI_FORMAT_R8G8B8A8_UNORM) {
+				if (DirectX::IsCompressed(source->format))
+					result = DirectX::Decompress(*source, DXGI_FORMAT_R8G8B8A8_UNORM, converted);
+				else
+					result = DirectX::Convert(*source, DXGI_FORMAT_R8G8B8A8_UNORM, DirectX::TEX_FILTER_DEFAULT, DirectX::TEX_THRESHOLD_DEFAULT, converted);
+				if (FAILED(result) || !converted.GetImage(0, 0, 0)) {
+					a_error = "cannot convert the image to RGBA8";
+					return std::nullopt;
+				}
+				source = converted.GetImage(0, 0, 0);
+			}
+			const auto size = static_cast<UINT>(source->height);
+			if (size < 2 || size > 64 || source->width != static_cast<std::size_t>(size) * size) {
+				a_error = std::format("expected an N*N by N strip, got {}x{}", source->width, source->height);
+				return std::nullopt;
+			}
+			LoadedLut lut{ .size = size, .format = DXGI_FORMAT_R8G8B8A8_UNORM, .texel = 4 };
+			lut.data.resize(static_cast<std::size_t>(size) * size * size * 4);
+			for (UINT blue = 0; blue < size; ++blue)
+				for (UINT green = 0; green < size; ++green)
+					std::memcpy(&lut.data[((blue * size + green) * size) * 4], source->pixels + green * source->rowPitch + blue * size * 4, size * 4);
+			return lut;
+		}
+	}
+
+	PostProcessing* PostProcessing::GetSingleton()
+	{
+		static PostProcessing instance;
+		return &instance;
+	}
+
+	bool PostProcessing::Configure(const toml::table& a_config, std::string& a_error)
+	{
+		return _live.Configure(a_config, a_error);
+	}
+
+	void PostProcessing::Load()
+	{
+		if (!cs::engine::RegisterFeatureShaderBindings(*this, [this](cs::engine::ShaderReplacementRegistration& a_registration) {
+				if (a_registration.targetId == cs::engine::ShaderInjectionTarget::kImageSpace) {
+					a_registration.bind = [this](ID3D11DeviceContext* a_context) { BindTonemap(a_context); };
+					// ISHDR keeps its POSTPROCESS branch while the feature is off; b8 must then hold the inactive
+					// constants, not whatever the last draw left there.
+					a_registration.bindWhileDisabled = true;
+				}
+			})) {
+			FailLoad(std::string(GetRegistrationFailureMessage()));
+			return;
+		}
+		if (!cs::engine::RegisterPreImagespace(*this, [this] { OnPreImagespace(); })) {
+			FailLoad("Post Processing needs the imagespace hook.");
+			return;
+		}
+		_registrationsReady.store(true, std::memory_order_release);
+	}
+
+	void PostProcessing::OnD3D11Ready(IDXGIAdapter*, ID3D11Device* a_device)
+	{
+		if (!_registrationsReady || !a_device)
+			return;
+		try {
+			_autoExposureCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<AutoExposureCB>());
+			_autoExposureCB->SetName("PostProcessing/AutoExposure.Buffer");
+			_bloomCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<BloomCB>());
+			_bloomCB->SetName("PostProcessing/Bloom.Buffer");
+			_colorCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<ColorCB>());
+			_colorCB->SetName("PostProcessing/ColorGrading.Buffer");
+			_tonemapCB.Create("PostProcessing/Tonemap.Buffer");
+
+			_histogram = std::make_unique<buffer::StructuredBuffer>(buffer::StructuredBufferDesc<std::uint32_t>(256), 256);
+			_histogram->CreateUAV();
+			_histogram->SetName("PostProcessing/Histogram");
+			_adaptation = std::make_unique<buffer::StructuredBuffer>(buffer::StructuredBufferDesc<float>(1), 1);
+			_adaptation->CreateSRV();
+			_adaptation->CreateUAV();
+			_adaptation->SetName("PostProcessing/Adaptation");
+
+			const D3D11_TEXTURE3D_DESC lut{
+				.Width = kLutSize,
+				.Height = kLutSize,
+				.Depth = kLutSize,
+				.MipLevels = 1,
+				.Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+				.Usage = D3D11_USAGE_DEFAULT,
+				.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
+				.CPUAccessFlags = 0,
+				.MiscFlags = 0
+			};
+			_lut = std::make_unique<buffer::Texture3D>(a_device, lut, true);
+			_lut->SetName("PostProcessing/GradingLUT");
+			_failed = !CompileShaders();
+		} catch (const std::exception& e) {
+			L->error("Post Processing: resource setup failed: {}", e.what());
+			_failed = true;
+		}
+		if (_failed)
+			L->error("Post Processing is off: the vanilla tonemap stays.");
+	}
+
+	bool PostProcessing::CompileShaders()
+	{
+		_histogramCS = Compile("PostProcessing/Histogram.CS", kHistogramPath, "CS_Histogram");
+		_averageCS = Compile("PostProcessing/HistogramAverage.CS", kHistogramPath, "CS_Average");
+		_thresholdCS = Compile("PostProcessing/BloomThreshold.CS", kBloomPath, "CS_Threshold");
+		_downsampleFirstCS = Compile("PostProcessing/BloomDownsampleFirst.CS", kBloomPath, "CS_Downsample", { { "FIRST_MIP", "" } });
+		_downsampleCS = Compile("PostProcessing/BloomDownsample.CS", kBloomPath, "CS_Downsample");
+		_upsampleCS = Compile("PostProcessing/BloomUpsample.CS", kBloomPath, "CS_Upsample");
+		return _histogramCS && _averageCS && _thresholdCS && _downsampleFirstCS && _downsampleCS && _upsampleCS && EnsureLutShader();
+	}
+
+	// One LUT generator per tone mapper (TONEMAP_FUNC); a switch compiles the new one once.
+	bool PostProcessing::EnsureLutShader()
+	{
+		const auto index = (std::min)(_settings.tonemapper, static_cast<std::uint32_t>(pp::kTonemappers.size() - 1));
+		if (_lutCS && _lutTonemapper == index)
+			return true;
+		const auto& tonemapper = pp::kTonemappers[index];
+		const std::string function(tonemapper.function);
+		auto shader = Compile(std::format("PostProcessing/GradingLUT.{}.CS", tonemapper.function), kGradingPath, "CSLUTGen", { { "TONEMAP_FUNC", function.c_str() } });
+		if (!shader)
+			return false;
+		_lutCS = std::move(shader);
+		_lutTonemapper = index;
+		_lutValid = false;
+		return true;
+	}
+
+	bool PostProcessing::EnsureResources(const D3D11_TEXTURE2D_DESC& a_scene)
+	{
+		if (_bloom && _bloom->desc.Width == a_scene.Width && _bloom->desc.Height == a_scene.Height)
+			return true;
+		_bloom.reset();
+		_bloomMipSRVs = {};
+		_bloomMipUAVs = {};
+		auto* device = cs::engine::GetDevice();
+		if (!device || a_scene.Width < 2 || a_scene.Height < 2)
+			return false;
+		// Upstream's chain matches the scene target; R16G16B16A16 keeps its typed UAV loads in the upsample.
+		constexpr auto kFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
+		auto bloom = cs::render::CreateComputeTexture(a_scene.Width, a_scene.Height, kFormat, "PostProcessing/Bloom", kBloomMips);
+		for (UINT mip = 0; mip < kBloomMips; ++mip) {
+			const D3D11_SHADER_RESOURCE_VIEW_DESC srv{ .Format = kFormat, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = { .MostDetailedMip = mip, .MipLevels = 1 } };
+			const D3D11_UNORDERED_ACCESS_VIEW_DESC uav{ .Format = kFormat, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D, .Texture2D = { .MipSlice = mip } };
+			if (FAILED(device->CreateShaderResourceView(bloom->resource.get(), &srv, _bloomMipSRVs[mip].put())) ||
+				FAILED(device->CreateUnorderedAccessView(bloom->resource.get(), &uav, _bloomMipUAVs[mip].put())))
+				return false;
+		}
+		_bloom = std::move(bloom);
+		L->info("Post Processing: bloom chain {}x{} with {} mips", a_scene.Width, a_scene.Height, kBloomMips);
+		return true;
+	}
+
+	void PostProcessing::OnPreImagespace()
+	{
+		if (!CanRun() || !_lut || !_adaptation)
+			return;
+		auto* context = cs::engine::GetImmediateContext();
+		auto* texture = cs::engine::GetRenderTargetTexture(RE::BSGraphics::RenderTargetID::kMain);
+		auto* scene = cs::engine::GetRenderTargetSRV(RE::BSGraphics::RenderTargetID::kMain);
+		if (!context || !texture || !scene)
+			return;
+		D3D11_TEXTURE2D_DESC desc{};
+		texture->GetDesc(&desc);
+		try {
+			if (!EnsureResources(desc) || !EnsureLutShader())
+				return;
+			cs::engine::ComputeOMScope scope(context);
+			if (_resetAdaptation) {
+				const UINT zero[4]{};
+				context->ClearUnorderedAccessViewUint(_histogram->UAV(), zero);
+			}
+			UpdateLut(context);
+			if (_settings.autoExposure)
+				Meter(context, scene, desc.Width, desc.Height);
+			if (_settings.bloom)
+				Bloom(context, scene);
+		} catch (const std::exception& e) {
+			CS_LOG_EVERY_MS(L, 5000, spdlog::level::err, "Post Processing: frame skipped: {}", e.what());
+			return;
+		}
+		if (!_lutValid)
+			return;
+		EnsureCreativeLut();
+		// Day, night (by game hour) and interiors: the look's exposure plus an offset, and their own darkest level.
+		const bool interior = cs::engine::IsInterior();
+		const float day = interior ? 1.0f : DayWeight();
+		const float compensationEV = _settings.exposureCompensation +
+		                             (interior ? _settings.interiorExposureOffset : (1.0f - day) * _settings.nightExposureOffset);
+		const float darkestEV = interior ? _settings.adaptationMinInterior : std::lerp(_settings.adaptationMinNight, _settings.adaptationMin, day);
+		const float compensation = std::exp2(compensationEV);
+		const float darkest = std::exp2(darkestEV);
+		const float brightest = std::exp2((std::max)(darkestEV, _settings.adaptationMax));
+		_tonemapData = {
+			.exposure = { _settings.autoExposure ? kExposureTarget * compensation : compensation, darkest, brightest, _settings.autoExposure ? 1.0f : 0.0f },
+			.bloom = { _settings.bloomIntensity, _settings.bloomRadius, _settings.bloom ? 1.0f : 0.0f, kProducedMarker },
+			.game = { _settings.gameCinematic, _settings.gameTint, _settings.gameFade, kProducedMarker },
+			.creative = { _creativeLut ? _settings.creativeLutStrength : 0.0f, _creativeLutSize, 0.0f, 0.0f }
+		};
+		_producedFrame.store(cs::engine::GetFrameCount(), std::memory_order_release);
+	}
+
+	// Upstream HistogramAutoExposure: a 256-bin log histogram of the focus area, then the trimmed average adapts.
+	void PostProcessing::Meter(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_scene, UINT a_width, UINT a_height)
+	{
+		const auto* timer = RE::BSTimer::GetSingleton();
+		const float delta = timer ? (std::max)(timer->realTimeDelta, 0.0f) : 0.0f;
+		const AutoExposureCB data{
+			.adaptArea = { _settings.adaptAreaWidth, _settings.adaptAreaHeight },
+			.adaptationRange = { std::exp2(_settings.adaptationMin), std::exp2(_settings.adaptationMax) },
+			.adaptLerp = _resetAdaptation ? 1.0f : std::clamp(1.0f - std::exp(-delta * _settings.adaptSpeed), 0.0f, 1.0f),
+			.exposureCompensation = std::exp2(_settings.exposureCompensation),
+			.purkinjeStartEV = 0.0f,
+			.purkinjeMaxEV = 0.0f,
+			.purkinjeStrength = 0.0f,
+			.exposureTarget = kExposureTarget,
+			.lowPercent = _settings.meteringLow,
+			.highPercent = _settings.meteringHigh
+		};
+		_resetAdaptation = false;
+		_autoExposureCB->Update(data);
+		ID3D11Buffer* buffer = _autoExposureCB->CB();
+		a_context->CSSetConstantBuffers(1, 1, &buffer);
+		ID3D11UnorderedAccessView* uavs[2]{ _histogram->UAV(), _adaptation->UAV() };
+		a_context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+		a_context->CSSetShaderResources(0, 1, &a_scene);
+		// Each 32x32 group thread samples one pixel of an 8x8 cell.
+		a_context->CSSetShader(_histogramCS.get(), nullptr, 0);
+		a_context->Dispatch(Groups(Groups(a_width, 32), 8), Groups(Groups(a_height, 32), 8), 1);
+		a_context->CSSetShader(_averageCS.get(), nullptr, 0);
+		a_context->Dispatch(1, 1, 1);
+		ID3D11ShaderResourceView* noSRV = nullptr;
+		ID3D11UnorderedAccessView* noUAVs[2]{};
+		a_context->CSSetShaderResources(0, 1, &noSRV);
+		a_context->CSSetUnorderedAccessViews(0, 2, noUAVs, nullptr);
+	}
+
+	// Upstream CODBloom (compute form): threshold into mip 0, downsample the chain, then upsample-accumulate to mip 1.
+	void PostProcessing::Bloom(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_scene)
+	{
+		BloomCB data{ .threshold = std::exp2(_settings.bloomThreshold), .upsampleRadius = _settings.bloomRadius, .upsampleMult = 1.0f, .currentMipMult = 1.0f };
+		_bloomCB->Update(data);
+		ID3D11Buffer* buffer = _bloomCB->CB();
+		a_context->CSSetConstantBuffers(1, 1, &buffer);
+		ID3D11SamplerState* sampler = cs::render::GetLinearClampSampler();
+		a_context->CSSetSamplers(0, 1, &sampler);
+		const UINT width = _bloom->desc.Width, height = _bloom->desc.Height;
+
+		auto pass = [&](ID3D11ComputeShader* a_shader, ID3D11ShaderResourceView* a_color, ID3D11ShaderResourceView* a_bloomIn, UINT a_target) {
+			// The target UAV goes first so the previous target is free to bind as this pass's input.
+			ID3D11UnorderedAccessView* uav = _bloomMipUAVs[a_target].get();
+			a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+			ID3D11ShaderResourceView* srvs[2]{ a_color, a_bloomIn };
+			a_context->CSSetShaderResources(0, 2, srvs);
+			a_context->CSSetShader(a_shader, nullptr, 0);
+			a_context->Dispatch(Groups((std::max)(width >> a_target, 1u), 32), Groups((std::max)(height >> a_target, 1u), 32), 1);
+			ID3D11ShaderResourceView* none[2]{};
+			a_context->CSSetShaderResources(0, 2, none);
+		};
+
+		pass(_thresholdCS.get(), a_scene, nullptr, 0);
+		for (UINT mip = 0; mip + 1 < kUsedBloomMips; ++mip)
+			pass(mip == 0 ? _downsampleFirstCS.get() : _downsampleCS.get(), nullptr, _bloomMipSRVs[mip].get(), mip + 1);
+		// Upstream's mip weights are all 1 up to the unused last mip.
+		for (UINT mip = kUsedBloomMips - 2; mip >= 1; --mip)
+			pass(_upsampleCS.get(), nullptr, _bloomMipSRVs[mip + 1].get(), mip);
+
+		ID3D11UnorderedAccessView* noUAV = nullptr;
+		a_context->CSSetUnorderedAccessViews(0, 1, &noUAV, nullptr);
+		sampler = nullptr;
+		a_context->CSSetSamplers(0, 1, &sampler);
+	}
+
+	PostProcessing::ColorCB PostProcessing::BuildColorConstants() const
+	{
+		const auto& tonemapper = pp::kTonemappers[_lutTonemapper];
+		const auto& spaces = pp::getAvailableColorSpaces();
+		ColorCB data{};
+		data.asccdl[0] = { 1.0f, 1.0f, 1.0f, 0.0f };
+		data.asccdl[1] = { 1.0f, 1.0f, 1.0f, 0.0f };
+		data.liftgammagain[2] = { 1.0f, 1.0f, 1.0f, 1.0f };
+		data.inOutGamma = { 1.0f, 1.0f, 1.0f, 1.0f };
+		data.oklchSaturation = { _settings.saturation, _settings.vibrance, 0.0f, 0.0f };
+		for (auto& mixer : data.oklchColorMixer)
+			mixer = { 0.0f, 1.0f, 0.0f, 0.0f };
+		data.contrast = { _settings.contrast, _settings.contrast, _settings.contrast, 0.0f };
+		data.pivot = { 0.18f, 0.18f, 0.18f, 0.0f };
+		data.exposureTemperatureTint = { std::exp2(_settings.gradingExposure), _settings.temperature, _settings.tint, 0.0f };
+		data.shadows = { _settings.shadowsGain[0], _settings.shadowsGain[1], _settings.shadowsGain[2], 0.0f };
+		data.midtones = { _settings.midtonesGain[0], _settings.midtonesGain[1], _settings.midtonesGain[2], 0.0f };
+		data.highlights = { _settings.highlightsGain[0], _settings.highlightsGain[1], _settings.highlightsGain[2], 0.0f };
+		data.shadowsHighlightsRange = { 0.0f, 0.3f, 0.55f, 1.0f };
+		data.tonemapParams[0] = { tonemapper.defaults[0], tonemapper.defaults[1], tonemapper.defaults[2], tonemapper.defaults[3] };
+		data.tonemapParams[1] = { tonemapper.defaults[4], tonemapper.defaults[5], tonemapper.defaults[6], tonemapper.defaults[7] };
+		StoreMatrix(pp::getWhiteAdaptedRGBMatrix(spaces[kInputSpace], spaces[kWorkingSpace]), data.inputToWorking);
+		StoreMatrix(pp::getWhiteAdaptedRGBMatrix(spaces[kWorkingSpace], spaces[tonemapper.input]), data.workingToTonemap);
+		StoreMatrix(pp::getWhiteAdaptedRGBMatrix(spaces[tonemapper.output], spaces[kOutputSpace]), data.tonemapToOutput);
+		StoreMatrix(pp::getWhiteAdaptedRGBMatrix(spaces[kWorkingSpace], "XYZ"), data.workingToXYZ);
+		StoreMatrix(pp::getWhiteAdaptedRGBMatrix("XYZ", spaces[kWorkingSpace]), data.xyzToWorking);
+		data.workingWhitePoint = { 0.3127f, 0.3290f, 0.0f, 0.0f };
+		// The LUT holds grading and tone mapping only; ISHDR applies the game's cinematic, tint and fade around it.
+		data.cinematic = { 1.0f, 1.0f, 1.0f, 1.0f };
+		data.logType = kLogType;
+		data.enableTonemap = 1;
+		data.enableColorSpaceTransform = 1;
+		data.hdrPeakNits = 1000.0f;
+		data.hdrPaperWhiteNits = 203.0f;
+		return data;
+	}
+
+	// Upstream CSLUTGen, regenerated only when its constants or generator change.
+	void PostProcessing::UpdateLut(ID3D11DeviceContext* a_context)
+	{
+		const ColorCB data = BuildColorConstants();
+		if (_lutValid && std::memcmp(&data, _lutKey.data(), sizeof(ColorCB)) == 0)
+			return;
+		_colorCB->Update(data);
+		ID3D11Buffer* buffer = _colorCB->CB();
+		a_context->CSSetConstantBuffers(1, 1, &buffer);
+		ID3D11UnorderedAccessView* uav = _lut->uav.get();
+		a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+		a_context->CSSetShader(_lutCS.get(), nullptr, 0);
+		a_context->Dispatch(kLutSize / 8, kLutSize / 8, kLutSize / 8);
+		uav = nullptr;
+		a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+		std::memcpy(_lutKey.data(), &data, sizeof(ColorCB));
+		_lutValid = true;
+	}
+
+	void PostProcessing::BindTonemap(ID3D11DeviceContext* a_context)
+	{
+		if (!a_context || !_tonemapCB.CB())
+			return;
+		const bool produced = CanRun() && _producedFrame.load(std::memory_order_acquire) == cs::engine::GetFrameCount();
+		ID3D11Buffer* buffer = _tonemapCB.Update(produced ? _tonemapData : TonemapCB{});
+		cs::engine::BindInjectionConstantBuffers(a_context, cs::render::kPostProcessConstantsSlot.first, 1, &buffer);
+		ID3D11ShaderResourceView* views[4]{
+			produced ? _adaptation->SRV() : nullptr,
+			produced && _settings.bloom && _bloom ? _bloomMipSRVs[1].get() : nullptr,
+			produced ? _lut->srv.get() : nullptr,
+			produced ? _creativeLut.get() : nullptr
+		};
+		cs::engine::BindInjectionShaderResources(a_context, cs::render::kPostProcessTonemapSlot.first, 4, views);
+	}
+
+	void PostProcessing::EnsureCreativeLut()
+	{
+		if (_settings.creativeLut == _creativeLutName)
+			return;
+		_creativeLutName = _settings.creativeLut;
+		_creativeLut = nullptr;
+		_creativeLutSize = 0.0f;
+		if (_creativeLutName.empty()) {
+			_creativeLutStatus.clear();
+			return;
+		}
+		std::string error;
+		std::optional<LoadedLut> lut;
+		const auto path = std::filesystem::path(kLutFolder) / std::filesystem::path(_creativeLutName).filename();
+		try {
+			auto extension = path.extension().string();
+			std::ranges::transform(extension, extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			lut = extension == ".cube" ? LoadCube(path, error) : LoadStrip(path, error);
+		} catch (const std::exception& e) {
+			error = e.what();
+		}
+		auto* device = cs::engine::GetDevice();
+		if (lut && device) {
+			const D3D11_TEXTURE3D_DESC desc{ .Width = lut->size, .Height = lut->size, .Depth = lut->size, .MipLevels = 1, .Format = lut->format, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE, .CPUAccessFlags = 0, .MiscFlags = 0 };
+			const D3D11_SUBRESOURCE_DATA data{ .pSysMem = lut->data.data(), .SysMemPitch = lut->size * lut->texel, .SysMemSlicePitch = lut->size * lut->size * lut->texel };
+			winrt::com_ptr<ID3D11Texture3D> texture;
+			if (SUCCEEDED(device->CreateTexture3D(&desc, &data, texture.put())) && SUCCEEDED(device->CreateShaderResourceView(texture.get(), nullptr, _creativeLut.put()))) {
+				cs::render::annotation::SetName(texture.get(), "PostProcessing/CreativeLUT");
+				_creativeLutSize = static_cast<float>(lut->size);
+				_creativeLutStatus = std::format("Loaded {} ({}^3).", _creativeLutName, lut->size);
+				L->info("Post Processing: creative LUT {} ({}^3)", path.string(), lut->size);
+				return;
+			}
+			error = "cannot create the texture";
+		}
+		_creativeLutStatus = std::format("{}: {}", _creativeLutName, error);
+		L->warn("Post Processing: creative LUT {} not loaded: {}", path.string(), error);
+	}
+
+	void PostProcessing::DrawSettings()
+	{
+		settings::SettingsEdit edit{ *this };
+		const auto field = edit.Bind(_live);
+		if (_failed)
+			dmui::ui::TextDisabled("Shaders or resources failed; the vanilla tonemap is in use.");
+		const bool custom = _settings.look >= pp::kLooks.size();
+		if (const ui::Section section{ "post-processing-look", "Look" }; section) {
+			static const auto looks = [] {
+				std::array<dmui::ChoiceOption<std::uint32_t>, pp::kLooks.size() + 1> options;
+				for (std::uint32_t i = 0; i < pp::kLooks.size(); ++i)
+					options[i] = { i, std::string(pp::kLooks[i].name) + (i == 0 ? " (default)" : ""), std::string(pp::kLooks[i].name) };
+				options[pp::kLooks.size()] = { pp::kCustomLook, "Custom", "custom" };
+				return options;
+			}();
+			field.Choice(&Settings::look, looks);
+			if (!custom)
+				dmui::ui::TextDisabled("%s", std::format("{} curve, {:+.1f} EV, bloom {:.3f}. Choose Custom to edit them.",
+												 pp::kTonemappers[_settings.tonemapper].name, _settings.exposureCompensation, _settings.bloomIntensity)
+												 .c_str());
+		}
+		if (const ui::Section section{ "post-processing-exposure", "Exposure" }; section) {
+			field(&Settings::autoExposure);
+			if (custom)
+				field(&Settings::exposureCompensation, { .format = "%.2f EV" });
+			field(&Settings::adaptationMin, { .format = "%.1f" });
+			field(&Settings::adaptationMax, { .format = "%.1f" });
+			field(&Settings::adaptSpeed, { .format = "%.2f" });
+			field(&Settings::adaptAreaWidth, { .format = "%.2f" });
+			field(&Settings::adaptAreaHeight, { .format = "%.2f" });
+			field(&Settings::meteringLow, { .format = "%.2f" });
+			field(&Settings::meteringHigh, { .format = "%.2f" });
+		}
+		if (const ui::Section section{ "post-processing-periods", "Night and Interiors" }; section) {
+			field(&Settings::nightExposureOffset, { .format = "%.2f EV" });
+			field(&Settings::adaptationMinNight, { .format = "%.1f" });
+			field(&Settings::interiorExposureOffset, { .format = "%.2f EV" });
+			field(&Settings::adaptationMinInterior, { .format = "%.1f" });
+		}
+		if (const ui::Section section{ "post-processing-bloom", "Bloom" }; section) {
+			field(&Settings::bloom);
+			field(&Settings::bloomThreshold, { .format = "%.1f" });
+			field(&Settings::bloomRadius, { .format = "%.1f" });
+			if (custom)
+				field(&Settings::bloomIntensity, { .format = "%.3f" });
+		}
+		if (const ui::Section section{ "post-processing-grading", "Tone Mapping and Grading" }; section) {
+			static const auto choices = [] {
+				std::array<dmui::ChoiceOption<std::uint32_t>, pp::kTonemappers.size()> options;
+				for (std::uint32_t i = 0; i < options.size(); ++i)
+					options[i] = { i, std::string(pp::kTonemappers[i].name), std::string(pp::kTonemappers[i].function) };
+				return options;
+			}();
+			if (custom)
+				field.Choice(&Settings::tonemapper, choices);
+			field(&Settings::gradingExposure, { .format = "%.2f EV" });
+			field(&Settings::temperature, { .format = "%.0f" });
+			field(&Settings::tint, { .format = "%.2f" });
+			field(&Settings::saturation, { .format = "%.2f" });
+			field(&Settings::vibrance, { .format = "%.2f" });
+			field(&Settings::contrast, { .format = "%.2f" });
+			field(&Settings::shadowsGain, { .label = "Shadows" });
+			field(&Settings::midtonesGain, { .label = "Midtones" });
+			field(&Settings::highlightsGain, { .label = "Highlights" });
+		}
+		if (const ui::Section section{ "post-processing-creative-lut", "Creative LUT" }; section) {
+			field(&Settings::creativeLut);
+			field(&Settings::creativeLutStrength, { .format = "%.2f" });
+			// The folder is listed at most once a second while the menu is open.
+			static std::string found;
+			static auto listed = std::chrono::steady_clock::time_point{};
+			if (const auto now = std::chrono::steady_clock::now(); now - listed > std::chrono::seconds(1)) {
+				listed = now;
+				found.clear();
+				std::error_code error;
+				for (const auto& entry : std::filesystem::directory_iterator(kLutFolder, error)) {
+					if (entry.is_regular_file(error))
+						found += (found.empty() ? "" : ", ") + entry.path().filename().string();
+				}
+			}
+			dmui::ui::TextDisabled("%s", found.empty() ? "No files in Data/F4SE/Plugins/FO4CommunityShaders/PostProcessing/LUTs." : ("Files: " + found).c_str());
+			if (!_creativeLutStatus.empty())
+				dmui::ui::TextDisabled("%s", _creativeLutStatus.c_str());
+		}
+		if (const ui::Section section{ "post-processing-game", "Game Imagespace" }; section) {
+			field(&Settings::gameCinematic, { .format = "%.2f" });
+			field(&Settings::gameTint, { .format = "%.2f" });
+			field(&Settings::gameFade, { .format = "%.2f" });
+		}
+	}
+
+	namespace
+	{
+		struct AutoRegister
+		{
+			AutoRegister() { FeatureManager::Get().Register(PostProcessing::GetSingleton()); }
+		};
+		static AutoRegister _autoRegister;
+	}
+}

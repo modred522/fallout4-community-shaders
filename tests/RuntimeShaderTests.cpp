@@ -13,6 +13,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace
@@ -29,7 +30,12 @@ namespace
 		const char* profile = "cs_5_0";
 		Defines fixed = {};
 		std::vector<Axis> axes = {};
+		// Upstream Post Processing names its compute entry points.
+		const char* entry = "main";
 	};
+
+	// Upstream libraries with an .hlsl extension that only other shaders include.
+	constexpr std::string_view kIncludeOnly[]{ "PostProcessing/ColorGrading/Include/" };
 
 	Axis Toggle(const char* a_define, const char* a_value = "")
 	{
@@ -84,12 +90,19 @@ namespace
 			{ "FO4/SubsurfaceScattering/PrepareCS.hlsl" },
 			{ "FO4/SubsurfaceScattering/ThicknessCS.hlsl" },
 			{ "FO4/SubsurfaceScattering/EnvCopyCS.hlsl" },
-			{ "FO4/SubsurfaceScattering/SeparableSSSCS.hlsl", "cs_5_0", {}, kSubsurfaceScatteringAxes },
 			{ "FO4/SubsurfaceScattering/RegionPackCS.hlsl" },
 			{ "FO4/SubsurfaceScattering/TransmissionBlurCS.hlsl", "cs_5_0", {}, { Toggle("HORIZONTAL") } },
 			{ "FO4/SubsurfaceScattering/TransmissionCS.hlsl", "cs_5_0", {}, { Toggle("DEBUG") } },
 			{ "SubsurfaceScattering/DiffuseExtractionCS.hlsl", "cs_5_0", {}, { Toggle("BURLEY") } },
 			{ "SubsurfaceScattering/SeparableSSSCS.hlsl", "cs_5_0", {}, kSubsurfaceScatteringAxes },
+			{ "FO4/SubsurfaceScattering/SeparableSSSCS.hlsl", "cs_5_0", {}, kSubsurfaceScatteringAxes },
+
+			{ "FO4/PostProcessing/HistogramCS.hlsl", "cs_5_0", {}, {}, "CS_Histogram" },
+			{ "FO4/PostProcessing/HistogramCS.hlsl", "cs_5_0", {}, {}, "CS_Average" },
+			{ "PostProcessing/CODBloom/bloom.cs.hlsl", "cs_5_0", {}, {}, "CS_Threshold" },
+			{ "PostProcessing/CODBloom/bloom.cs.hlsl", "cs_5_0", {}, { Toggle("FIRST_MIP") }, "CS_Downsample" },
+			{ "PostProcessing/CODBloom/bloom.cs.hlsl", "cs_5_0", {}, {}, "CS_Upsample" },
+			{ "PostProcessing/ColorGrading/colorgrading.hlsl", "cs_5_0", {}, { { { { "TONEMAP_FUNC", "GT7ToneMapping" } }, { { "TONEMAP_FUNC", "AgxMinimal" } }, { { "TONEMAP_FUNC", "ACESTonemap" } }, { { "TONEMAP_FUNC", "FrostbiteTonemap" } }, { { "TONEMAP_FUNC", "NeutwoTonemap" } }, { { "TONEMAP_FUNC", "PsychoVTonemap" } }, { { "TONEMAP_FUNC", "HermiteSplineTonemap" } }, { { "TONEMAP_FUNC", "UchimuraFilmic" } }, { { "TONEMAP_FUNC", "LottesFilmic" } }, { { "TONEMAP_FUNC", "ReinhardExt" } } } }, "CSLUTGen" },
 
 			// The shader's sample count is a scaled runtime value; compile its bounds.
 			{ "ScreenSpaceShadows/RaymarchCS.hlsl", "cs_5_0", { { "TERRAIN_BLENDING", "" } }, { { { { "SAMPLE_COUNT", "8" } }, { { "SAMPLE_COUNT", "480" } } } } },
@@ -179,6 +192,8 @@ namespace
 			const auto relative = entry.path().lexically_relative(a_root);
 			if (!relative.has_parent_path() || *relative.begin() == "Common")
 				continue;
+			if (std::ranges::any_of(kIncludeOnly, [&](std::string_view a_prefix) { return relative.generic_string().starts_with(a_prefix); }))
+				continue;
 			if (!listed.contains(Key(relative.generic_string())))
 				uncovered.push_back(relative.generic_string());
 		}
@@ -187,7 +202,7 @@ namespace
 
 	std::string Describe(const Job& a_job)
 	{
-		auto text = std::string(a_job.shader->file) + " " + a_job.shader->profile;
+		auto text = std::string(a_job.shader->file) + " " + a_job.shader->profile + " " + a_job.shader->entry;
 		for (const auto& [name, value] : a_job.defines)
 			text += std::string(" ") + name + "=" + value;
 		return text;
@@ -197,7 +212,7 @@ namespace
 	{
 		std::string error;
 		const auto path = a_root / a_job.shader->file;
-		if (cs::shader_test::CompileToBlob(path, a_job.defines, a_job.shader->profile, &error, a_root))
+		if (cs::shader_test::CompileToBlob(path, a_job.defines, a_job.shader->profile, &error, a_root, a_job.shader->entry))
 			return {};
 		return error.substr(0, error.find('\n'));
 	}

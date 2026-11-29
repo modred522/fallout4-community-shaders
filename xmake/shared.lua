@@ -29,6 +29,10 @@ function main(target)
             "features/IBL/Shaders/IBL/IBL.hlsli",
             "features/Skylighting/Shaders/Skylighting/Skylighting.hlsli",
             "features/Skylighting/Shaders/Skylighting/UpdateProbesCS.hlsl",
+            "features/Post Processing/Shaders/PostProcessing/common.hlsli",
+            "features/Post Processing/Shaders/PostProcessing/fullscreen.hlsli",
+            "features/Post Processing/Shaders/PostProcessing/CODBloom/bloom.cs.hlsl",
+            "features/Post Processing/Shaders/PostProcessing/ColorGrading",
             "features/Screen Space GI/Shaders/ScreenSpaceGI",
             "features/Subsurface Scattering/Shaders/SubsurfaceScattering",
             "features/Light Limit Fix/Shaders/LightLimitFix/Common.hlsli",
@@ -73,7 +77,8 @@ function main(target)
             "src/Features/ScreenSpaceShadows/bend_sss_cpu.h"
         },
         licenses = {
-            "package/SKSE/Plugins/CommunityShaders/Licenses/LICENSE-SebH-MIT.txt"
+            "package/SKSE/Plugins/CommunityShaders/Licenses/LICENSE-SebH-MIT.txt",
+            "features/Post Processing/Shaders/PostProcessing/ColorGrading/Include/RenoDX.MIT.LICENSE"
         },
         includedirs = {
             "src",
