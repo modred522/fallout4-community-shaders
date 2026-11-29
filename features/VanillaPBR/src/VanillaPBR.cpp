@@ -138,6 +138,13 @@ namespace cs::features
 		}
 	}
 
+	std::optional<float> VanillaPBR::SplitScreenPosition() const noexcept
+	{
+		if (!IsActive() || !IsEnabled() || !_settings.SplitScreen)
+			return std::nullopt;
+		return std::clamp(_settings.SplitPosition, 0.0f, 1.0f);
+	}
+
 	std::span<const FeatureDebugView> VanillaPBR::GetDebugViews() const noexcept { return kDebugViews; }
 	void VanillaPBR::SetDebugView(std::string_view a_view) noexcept
 	{

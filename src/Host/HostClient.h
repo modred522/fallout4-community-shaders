@@ -125,11 +125,13 @@ namespace cs::host
 		void DrawFeaturePage(Feature& a_feature);
 		void DrawOverlayPage();
 		void DrawShaderCompileOverlayPage();
+		void DrawSplitDividerOverlayPage();
 		void ObserveFrame() noexcept;
 		void PostStartupNotices() noexcept;
 		void ObservePageActivity(const dmui::PageActivity& a_activity) noexcept;
 		void SyncPerformanceOverlay() noexcept;
 		void SyncShaderCompileOverlay() noexcept;
+		void SyncSplitDividerOverlay() noexcept;
 		void SyncOverlay(
 			OverlayChannel& a_overlay,
 			std::string_view a_name,
@@ -149,6 +151,7 @@ namespace cs::host
 		std::vector<std::unique_ptr<Page>> _pages;
 		OverlayChannel _performanceOverlay;
 		OverlayChannel _shaderCompileOverlay;
+		OverlayChannel _splitDividerOverlay;
 		ShaderCompileOverlay _shaderCompile;
 		std::array<HotkeyChannel, kHotkeyCount> _hotkeys{
 			HotkeyChannel{ "Performance Overlay" },

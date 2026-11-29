@@ -248,6 +248,12 @@ namespace cs::host
 			.categoryId = std::string(kOverlayCategoryId),
 			.sortKey = kOverlaySortKey,
 			.kind = HostPageKind::kShaderCompileOverlay });
+		pages.push_back(HostPageDescriptor{
+			.id = std::string(kSplitDividerOverlayPageId),
+			.displayName = "Split-Screen Divider",
+			.categoryId = std::string(kOverlayCategoryId),
+			.sortKey = kOverlaySortKey,
+			.kind = HostPageKind::kSplitDividerOverlay });
 
 		return catalog;
 	}

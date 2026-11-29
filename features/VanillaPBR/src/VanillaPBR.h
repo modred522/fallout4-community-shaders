@@ -5,6 +5,8 @@
 #include "ShaderDefines.h"
 #include "VanillaPBRSettings.h"
 
+#include <optional>
+
 namespace cs::features
 {
 	class VanillaPBR : public ShaderFeature<vanilla_pbr::kShaderDefines>
@@ -28,6 +30,8 @@ namespace cs::features
 		FullscreenDebugData GetFullscreenDebugData() const noexcept override;
 		bool ProducesTelemetry() const override { return true; }
 		void CollectTelemetry(telemetry::Sink&) const override;
+		// Split-screen A/B divider position as a fraction of the screen width; empty while the split is off.
+		std::optional<float> SplitScreenPosition() const noexcept;
 
 	private:
 		bool ValidateInjectionPrerequisites(std::string&) override;

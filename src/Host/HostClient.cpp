@@ -9,15 +9,18 @@
 #include "Menu/SettingsEdit.h"
 #include "Menu/SettingsLayout.h"
 #include "Plugin.h"
+#include "Render/Engine.h"
 #include "Render/FrameDispatcher.h"
 #include "Settings/FeatureConfig.h"
 #include "Telemetry/Telemetry.h"
 
 #include "PerformanceOverlay.h"
 #include "RenderDoc.h"
+#include "VanillaPBR.h"
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <exception>
 #include <format>
 #include <stdexcept>
@@ -232,7 +235,8 @@ namespace cs::host
 				.summary = page->descriptor.summary.c_str(),
 				.sortKey = page->descriptor.sortKey,
 				.kind = page->descriptor.kind == HostPageKind::kOverlay ||
-				                page->descriptor.kind == HostPageKind::kShaderCompileOverlay ?
+				                page->descriptor.kind == HostPageKind::kShaderCompileOverlay ||
+				                page->descriptor.kind == HostPageKind::kSplitDividerOverlay ?
 				            DMUI_PAGE_KIND_OVERLAY :
 				            DMUI_PAGE_KIND_SETTINGS
 			};
@@ -253,6 +257,8 @@ namespace cs::host
 				_performanceOverlay.page = stored;
 			else if (stored->descriptor.kind == HostPageKind::kShaderCompileOverlay)
 				_shaderCompileOverlay.page = stored;
+			else if (stored->descriptor.kind == HostPageKind::kSplitDividerOverlay)
+				_splitDividerOverlay.page = stored;
 		}
 		return true;
 	}
@@ -424,6 +430,9 @@ namespace cs::host
 			break;
 		case HostPageKind::kShaderCompileOverlay:
 			DrawShaderCompileOverlayPage();
+			break;
+		case HostPageKind::kSplitDividerOverlay:
+			DrawSplitDividerOverlayPage();
 			break;
 		}
 	}
@@ -689,6 +698,29 @@ namespace cs::host
 		_shaderCompile.Draw();
 	}
 
+	// Vanilla PBR split-screen divider: a full-height line on the foreground list, labelled per side.
+	void HostClient::DrawSplitDividerOverlayPage()
+	{
+		const auto position = features::VanillaPBR::GetSingleton()->SplitScreenPosition();
+		const auto* state = engine::GetGraphicsState();
+		if (!position || !state || state->screenWidth == 0 || state->screenHeight == 0)
+			return;
+		const float x = std::floor(*position * static_cast<float>(state->screenWidth)) + 0.5f;
+		const float bottom = static_cast<float>(state->screenHeight);
+		const dmui::ui::DrawList foreground{ dmui::ui::DrawTarget::kForeground };
+		constexpr dmui::ui::Color32 kShadow = 0xB0000000u;
+		constexpr dmui::ui::Color32 kWhite = 0xFFFFFFFFu;
+		foreground.AddLine({ x, 0.0f }, { x, bottom }, kShadow, 3.0f);
+		foreground.AddLine({ x, 0.0f }, { x, bottom }, kWhite, 1.0f);
+		constexpr float kLabelTop = 14.0f;
+		const auto label = [&](float a_left, std::string_view a_text) {
+			foreground.AddText({ a_left + 1.0f, kLabelTop + 1.0f }, kShadow, a_text);
+			foreground.AddText({ a_left, kLabelTop }, kWhite, a_text);
+		};
+		label(x - 62.0f, "Native");
+		label(x + 10.0f, "Vanilla PBR");
+	}
+
 	void HostClient::ObserveFrame() noexcept
 	{
 		try {
@@ -740,6 +772,7 @@ namespace cs::host
 			}
 			SyncPerformanceOverlay();
 			SyncShaderCompileOverlay();
+			SyncSplitDividerOverlay();
 		} catch (...) {
 			L->error("DearModdingUI frame observer failed");
 		}
@@ -797,6 +830,27 @@ namespace cs::host
 			"performance overlay",
 			wanted,
 			performance->ManagedOverlayOptions());
+	}
+
+	void HostClient::SyncSplitDividerOverlay() noexcept
+	{
+		const auto position = features::VanillaPBR::GetSingleton()->SplitScreenPosition();
+		const auto* state = engine::GetGraphicsState();
+		const bool wanted = position.has_value() && state && state->screenWidth != 0 && state->screenHeight != 0;
+		// The window only hosts the draw callback; the divider is drawn on the foreground list.
+		const DMUI_ManagedOverlayOptions options{
+			.anchor = DMUI_OVERLAY_ANCHOR_SCREEN_POSITION,
+			.offset = { 0.0f, 0.0f },
+			.size = { 1.0f, 1.0f },
+			.minimumSize = { 0.0f, 0.0f },
+			.maximumSize = { 0.0f, 0.0f },
+			.opacity = 1.0f,
+			.contentScale = 1.0f,
+			.backgroundVisible = 0u,
+			.borderVisible = 0u,
+			.allowArrangement = 0u
+		};
+		SyncOverlay(_splitDividerOverlay, "split-screen divider", wanted, options);
 	}
 
 	void HostClient::SyncShaderCompileOverlay() noexcept
