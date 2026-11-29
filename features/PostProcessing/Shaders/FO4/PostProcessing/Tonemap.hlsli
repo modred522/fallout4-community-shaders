@@ -23,12 +23,22 @@ cbuffer PostProcessTonemap : register(b8)
 	float4 PPNight;
 	// Night tint color with luminance 1.
 	float4 PPNightTint;
+	// Local exposure: x strength (0 off), y highlight and z shadow contrast, w detail strength.
+	float4 PPLocal0;
+	// x broad base blend, y middle grey bias, z highlight and w shadow threshold.
+	float4 PPLocal1;
+	// x knee width, y halo limit (stops; 8 or more is off), z and w the log luminance range.
+	float4 PPLocal2;
+	// xy analysed size.
+	float4 PPLocal3;
 };
 
 StructuredBuffer<float> PostProcessAdaptation : register(t85);
 Texture2D<float4> PostProcessBloom : register(t86);
 Texture3D<float4> PostProcessLUT : register(t87);
 Texture3D<float4> PostProcessCreativeLUT : register(t88);
+Texture3D<float2> PostProcessLocalGrid : register(t89);
+Texture2D<float> PostProcessLocalBlurred : register(t90);
 
 namespace PostProcess
 {
@@ -57,11 +67,78 @@ namespace PostProcess
 		return result * PPBloom.x;
 	}
 
-	// Upstream Composite: scene and bloom share the global exposure.
+	float SceneLogLuminance(float3 a_scene)
+	{
+		return clamp(log2(max(Color::RGBToLuminance(a_scene), exp2(PPLocal2.z))), PPLocal2.z, PPLocal2.w);
+	}
+
+	// Upstream Composite's local exposure base: the edge-aware grid (64-pixel tiles, trilinear over luminance bins)
+	// blended with the broad blur. FO4 changes: the grid is sliced by this pixel's own luminance, as a bilateral grid
+	// slice is defined (Chen et al. 2007), not by a nearest load of the analysed image, which differs in size once an
+	// upscaler runs between the analysis and ISHDR; and the broad blur may stray from the grid by at most the halo
+	// limit (a soft clamp), which keeps its smoothing on gentle gradients but caps the halo next to strong edges.
+	float ResolveBaseLuminance(float a_sceneLog, float2 a_uv)
+	{
+		float logMin = PPLocal2.z, logMax = PPLocal2.w;
+		float normalizedLog = saturate((a_sceneLog - logMin) / (logMax - logMin));
+		uint gridWidth, gridHeight, gridDepth;
+		PostProcessLocalGrid.GetDimensions(gridWidth, gridHeight, gridDepth);
+		float3 gridUV;
+		gridUV.xy = a_uv * PPLocal3.xy / (64.0 * float2(gridWidth, gridHeight));
+		gridUV.z = (normalizedLog * (gridDepth - 1) + 0.5) / gridDepth;
+		float2 moments = PostProcessLocalGrid.SampleLevel(LinearSampler, gridUV, 0);
+		float broad = PostProcessLocalBlurred.SampleLevel(LinearSampler, a_uv, 0);
+		float bilateral = moments.y >= 0.001 ? lerp(logMin, logMax, moments.x / moments.y) : broad;
+		float deviation = broad - bilateral;
+		float limit = PPLocal2.y;
+		if (limit < 8.0)
+			deviation = limit * tanh(deviation / limit);
+		return bilateral + deviation * PPLocal1.x;
+	}
+
+	// Replaces upstream RemapBaseContrast, whose release of the protected range turns non-monotonic (brighter
+	// regions end darker) for contrast at or below 0.5 with a threshold strength under 0.5, and whose highlight clamp
+	// flattens whole bands. This is the soft-knee compressor curve (Giannoulis, Massberg and Reiss 2012): slope 1
+	// inside the threshold, the chosen contrast beyond it, a quadratic blend over the knee; monotonic and C1 for any
+	// setting, the same for highlights and shadows, and upstream's default curve when the knee is 0.
+	float RemapBaseContrast(float a_centeredBase)
+	{
+		bool highlight = a_centeredBase >= 0.0;
+		float magnitude = abs(a_centeredBase);
+		float contrast = highlight ? PPLocal0.y : PPLocal0.z;
+		float threshold = highlight ? PPLocal1.z : PPLocal1.w;
+		float knee = min(PPLocal2.x, 2.0 * threshold);
+		float kneeStart = threshold - 0.5 * knee;
+		float remapped = magnitude;
+		if (magnitude >= threshold + 0.5 * knee)
+			remapped = threshold + (magnitude - threshold) * contrast;
+		else if (magnitude > kneeStart)
+			remapped = magnitude + (contrast - 1.0) * (magnitude - kneeStart) * (magnitude - kneeStart) / (2.0 * knee);
+		return highlight ? remapped : -remapped;
+	}
+
+	// Upstream ComputeLocalExposure: the multiplier on the globally exposed scene, pivoting on the metered middle grey.
+	float LocalExposure(float3 a_scene, float2 a_uv, float a_globalExposure, float a_exposedMiddleGrey)
+	{
+		float sceneLog = SceneLogLuminance(a_scene);
+		float baseLog = ResolveBaseLuminance(sceneLog, a_uv);
+		float exposedBase = baseLog + log2(max(a_globalExposure, 1e-30));
+		float centeredBase = exposedBase - (log2(a_exposedMiddleGrey) + PPLocal1.y);
+		float adjustment = RemapBaseContrast(centeredBase) - centeredBase;
+		adjustment += (sceneLog - baseLog) * (PPLocal0.w - 1.0);
+		return exp2(clamp(adjustment * PPLocal0.x, -8.0, 8.0));
+	}
+
+	// Upstream Composite: scene * global exposure * local exposure + bloom * global exposure.
 	float3 Expose(float3 a_scene, float2 a_uv)
 	{
 		float3 bloom = PPBloom.z > 0.5 ? Bloom(a_uv, fwidth(a_uv)) : 0.0;
-		return (max(a_scene, 0.0) + bloom) * Exposure();
+		float3 scene = max(a_scene, 0.0);
+		float exposure = Exposure();
+		float local = 1.0;
+		[branch] if (PPLocal0.x > 0.0)
+			local = LocalExposure(scene, a_uv, exposure, PPExposure.w > 0.5 ? PPExposure.x : 0.18);
+		return scene * exposure * local + bloom * exposure;
 	}
 
 	// Upstream Composite's Purkinje shift (https://www.ncbi.nlm.nih.gov/pmc/articles/PMC2630540/pdf/nihms80286.pdf):

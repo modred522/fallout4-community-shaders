@@ -48,6 +48,14 @@ namespace cs::features
 		using F4 = std::array<float, 4>;
 		static constexpr std::uint32_t kBloomMips = 9;
 		static constexpr std::uint32_t kLutSize = 64;
+		// Upstream LocalExposure: the broad blur runs on mip 5 of the log luminance; the grid has 64-pixel tiles and
+		// 32 luminance bins.
+		static constexpr std::uint32_t kLocalBlurMip = 5;
+		static constexpr std::uint32_t kGridTile = 64;
+		static constexpr std::uint32_t kGridDepth = 32;
+		static constexpr float kMaxLocalBlurRadius = 64.0f;
+		static constexpr float kLocalLogMin = -13.0f;
+		static constexpr float kLocalLogMax = 18.0f;
 
 		// Upstream AutoExposureCB (b1 of the histogram passes).
 		struct alignas(16) AutoExposureCB
@@ -65,6 +73,31 @@ namespace cs::features
 			float highPercent;
 		};
 		static_assert(sizeof(AutoExposureCB) == 48);
+
+		// Upstream LocalExposureCB (b1 of the local exposure passes).
+		struct alignas(16) LocalExposureCB
+		{
+			float manualExposure;
+			float strength;
+			float highlightContrast;
+			float shadowContrast;
+			float detailStrength;
+			float baseBlend;
+			float blurRadius;
+			float middleGreyBias;
+			float highlightThreshold;
+			float shadowThreshold;
+			float highlightThresholdStrength;
+			float shadowThresholdStrength;
+			std::uint32_t inputWidth;
+			std::uint32_t inputHeight;
+			std::uint32_t blurredWidth;
+			std::uint32_t blurredHeight;
+			float logLuminanceMin;
+			float logLuminanceMax;
+			float padding[2];
+		};
+		static_assert(sizeof(LocalExposureCB) == 80);
 
 		// Upstream BloomCB (b1 of the bloom passes).
 		struct alignas(16) BloomCB
@@ -126,6 +159,14 @@ namespace cs::features
 			F4 night;
 			// Night tint color with luminance 1.
 			F4 nightTint;
+			// Local exposure: x strength (0 off), y highlight and z shadow contrast, w detail strength.
+			F4 local0;
+			// x broad base blend, y middle grey bias, z highlight and w shadow threshold.
+			F4 local1;
+			// x knee width, y halo limit (stops; 8 or more is off), z and w the log luminance range.
+			F4 local2;
+			// xy analysed size.
+			F4 local3;
 			bool operator==(const TonemapCB&) const = default;
 		};
 
@@ -140,6 +181,8 @@ namespace cs::features
 		void OnPreImagespace();
 		void Meter(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_scene, UINT a_width, UINT a_height);
 		void Bloom(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_scene);
+		bool EnsureLocalResources(const D3D11_TEXTURE2D_DESC& a_scene);
+		void LocalExposure(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_scene, UINT a_width, UINT a_height);
 		void UpdateLut(ID3D11DeviceContext* a_context);
 		// Loads the creative LUT file when the setting names a new one; a failure leaves none and a status.
 		void EnsureCreativeLut();
@@ -155,15 +198,26 @@ namespace cs::features
 		winrt::com_ptr<ID3D11ComputeShader> _histogramCS, _averageCS;
 		winrt::com_ptr<ID3D11ComputeShader> _thresholdCS, _downsampleFirstCS, _downsampleCS, _upsampleCS;
 		winrt::com_ptr<ID3D11ComputeShader> _lutCS;
+		winrt::com_ptr<ID3D11ComputeShader> _localSetupCS, _localDownsampleCS, _localBlurHCS, _localBlurVCS, _localGridCS;
 		std::uint32_t _lutTonemapper = ~0u;
 
-		std::unique_ptr<buffer::ConstantBuffer> _autoExposureCB, _bloomCB, _colorCB;
+		std::unique_ptr<buffer::ConstantBuffer> _autoExposureCB, _bloomCB, _colorCB, _localCB;
+		winrt::com_ptr<ID3D11SamplerState> _mirrorSampler;
 		buffer::CachedConstantBuffer<TonemapCB> _tonemapCB;
 		std::unique_ptr<buffer::StructuredBuffer> _histogram, _adaptation;
 
 		std::unique_ptr<buffer::Texture2D> _bloom;
 		std::array<winrt::com_ptr<ID3D11ShaderResourceView>, kBloomMips> _bloomMipSRVs;
 		std::array<winrt::com_ptr<ID3D11UnorderedAccessView>, kBloomMips> _bloomMipUAVs;
+		// Local exposure: the log luminance pyramid (mips 0 to kLocalBlurMip), its grid and broad blur.
+		std::unique_ptr<buffer::Texture2D> _localLog;
+		std::array<winrt::com_ptr<ID3D11ShaderResourceView>, kLocalBlurMip + 1> _localLogSRVs;
+		std::array<winrt::com_ptr<ID3D11UnorderedAccessView>, kLocalBlurMip + 1> _localLogUAVs;
+		winrt::com_ptr<ID3D11Texture3D> _localGrid;
+		winrt::com_ptr<ID3D11ShaderResourceView> _localGridSRV;
+		winrt::com_ptr<ID3D11UnorderedAccessView> _localGridUAV;
+		std::unique_ptr<buffer::Texture2D> _localBlurTemp, _localBlurred;
+		bool _localProduced = false;
 		std::unique_ptr<buffer::Texture3D> _lut;
 		bool _lutValid = false;
 		std::array<std::byte, sizeof(ColorCB)> _lutKey{};

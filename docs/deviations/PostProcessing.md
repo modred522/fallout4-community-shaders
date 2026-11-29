@@ -1,7 +1,7 @@
 # Post Processing
 
-Ported slices: Histogram Auto Exposure, COD Bloom, Color Grading (LUT generator and tone mappers). `bloom.cs.hlsl` and
-`ColorGrading/` are consumed unchanged through `xmake\shared.lua`; the histogram is an FO4 copy (see below).
+Ported slices: Histogram Auto Exposure, COD Bloom, Local Exposure, Color Grading (LUT generator and tone mappers).
+`bloom.cs.hlsl`, `localexposure.cs.hlsl` and `ColorGrading/` are consumed unchanged through `xmake\shared.lua`; the histogram is an FO4 copy (see below).
 
 | Kind | Upstream | FO4 | Why |
 |---|---|---|---|
@@ -18,4 +18,8 @@ Ported slices: Histogram Auto Exposure, COD Bloom, Color Grading (LUT generator 
 | Extension | Upstream LUT stage grades scene-linear light | An optional creative LUT (ENB/ReShade strip image or Adobe .cube from `PostProcessing\LUTs`) grades the display-encoded image after the tone mapper | Lets presets reuse ENB and ReShade looks; no LUT ships |
 | Forced | Purkinje fades in below EV100 1.5 and is full at -1 | Fade-in and full levels are log2 of the FO4 adapted luminance (-4 and -7); applied in ISHDR before the game cinematic; off by default as upstream | FO4 radiance has no physical unit |
 | Extension | No night tint | An ENB-style night tint colors the darker tones at night (game hour), leaving bright lamps; the creative LUT keeps a share of its strength at night | ENB presets tint moonlight and soften their LUT at night |
-| Pending | Local Exposure, Physical Glare, lens flares, DoF, motion blur, vignette, border, cinematic camera, OpenDRT settings UI | Not ported | Later slices |
+| Forced | Composite resolves the local exposure base per output pixel from the analysis textures, slicing the grid by a load of the analysed log luminance | ISHDR slices the grid at its input UV by the pixel's own luminance (the guide image of a bilateral grid slice, Chen et al. 2007); the analysed log image is not bound | The analysis runs on kMain at PreImagespace and an upscaler can change the size before ISHDR, so a nearest load of the analysed image would alias |
+| Divergence | `RemapBaseContrast` keeps a protected range around middle grey and releases it by threshold strength, with a highlight clamp | A soft-knee compressor curve (Giannoulis, Massberg and Reiss 2012) per side: slope 1 within the threshold, the contrast beyond it, a quadratic blend over `LocalKnee` stops (1 by default); threshold strengths are removed | Audit (2026-11-29): upstream's curve reverses tones (negative slope down to -0.9) at contrast 0.5 or below with a threshold strength under 0.5, and its highlight clamp leaves flat bands up to 2.9 EV wide; the knee curve is monotonic for every setting and equals upstream's default curve at knee 0 |
+| Divergence | The base is `lerp(bilateral grid, broad blur, 0.6)` | The broad blur's deviation from the grid is soft-clamped to `LocalHaloLimit` stops (`limit * tanh(d / limit)`, 1.5 by default, 8 is off) before the blend | The Ghost of Tsushima / UE5 blend trades halos for fewer gradient reversals; UE5 users report dark halos around bright emissives with the wide blur. Near a window 5 stops above a dark wall the clamp cuts the halo from about 0.35 to 0.17 stops, while gentle gradients (deviation under a stop) keep the blur's smoothing |
+| Not changed | Grid built per 64-pixel tile without a post-splat blur; 32 bins over -13..18 (about 1 stop per bin); pivot on the metered middle grey | Same | Range kernel and spatial support match the bilateral tone mapping literature (Durand and Dorsey 2002 use about 1.3 stops); the pivot cancels exposure compensation as in UE5, so a creative offset is not undone |
+| Pending | Physical Glare, lens flares, DoF, motion blur, vignette, border, cinematic camera, OpenDRT settings UI | Not ported | Later slices |

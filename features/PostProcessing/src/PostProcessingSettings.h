@@ -99,6 +99,25 @@ namespace cs::features::post_processing
 		// Night tint: ENB-style moonlight color on the darker tones at night; bright lamps keep their color.
 		float nightTint = 0.0f;
 		settings::Float3 nightTintColor{ 0.47f, 0.71f, 1.0f };
+		// Local exposure (upstream LocalExposure): an edge-aware base luminance (bilateral grid blended with a broad
+		// blur) is pulled toward middle grey, compressing highlights and lifting shadows while detail keeps its
+		// contrast. Upstream values, except the knee and halo limit (FO4 additions from the audit, see
+		// docs/deviations/PostProcessing.md).
+		bool localExposure = true;
+		float localStrength = 1.0f;
+		float localHighlightContrast = 0.75f;
+		float localShadowContrast = 0.8f;
+		float localDetail = 1.0f;
+		float localBaseBlend = 0.6f;
+		// Broad blur kernel, percent of the blurred image width.
+		float localBlurSize = 50.0f;
+		float localMiddleGreyBias = 0.0f;
+		// Stops around middle grey left alone, and the soft knee (stops) over which the contrast change sets in.
+		float localHighlightThreshold = 1.0f;
+		float localShadowThreshold = 1.0f;
+		float localKnee = 1.0f;
+		// Largest deviation (stops) of the broad blur from the edge-aware base; 8 is off (upstream).
+		float localHaloLimit = 1.5f;
 		// Bloom: thresholded mip chain, upsampled with the 3x3 tent and added before exposure.
 		bool bloom = true;
 		// log2 of the FO4 scene luminance; -10 keeps upstream's near-zero default.
@@ -180,6 +199,18 @@ namespace cs::features::post_processing
 			settings::Field{ "PurkinjeFull", "Purkinje full level", &Settings::purkinjeFull, {}, settings::Range{ -16.0f, 8.0f } }.Help("log2 of the adapted luminance at which the shift is full."),
 			settings::Field{ "NightTint", "Night tint", &Settings::nightTint, {}, settings::Range{ 0.0f, 1.0f } }.Help("Moonlight color on darker tones at night; lamps keep theirs."),
 			settings::Float3Field<Settings>{ "NightTintColor", "Night tint color.", &Settings::nightTintColor },
+			settings::Field{ "LocalExposure", "Local exposure", &Settings::localExposure }.Help("Compresses bright and lifts dark regions toward middle grey while keeping detail contrast."),
+			settings::Field{ "LocalStrength", "Local exposure strength", &Settings::localStrength, {}, settings::Range{ 0.0f, 1.0f } }.Help("Blend of the local adjustment."),
+			settings::Field{ "LocalHighlightContrast", "Highlight contrast", &Settings::localHighlightContrast, {}, settings::Range{ 0.0f, 1.0f } }.Help("Base contrast kept above middle grey; lower compresses bright regions more."),
+			settings::Field{ "LocalShadowContrast", "Shadow contrast", &Settings::localShadowContrast, {}, settings::Range{ 0.0f, 1.0f } }.Help("Base contrast kept below middle grey; lower lifts dark regions more."),
+			settings::Field{ "LocalDetail", "Detail strength", &Settings::localDetail, {}, settings::Range{ 0.0f, 2.0f } }.Help("Scale of the detail layer over the base."),
+			settings::Field{ "LocalBaseBlend", "Broad base blend", &Settings::localBaseBlend, {}, settings::Range{ 0.0f, 1.0f } }.Help("0 uses the edge-aware grid alone, 1 the broad blur alone."),
+			settings::Field{ "LocalBlurSize", "Broad blur size", &Settings::localBlurSize, {}, settings::Range{ 0.0f, 100.0f } }.Help("Broad blur kernel in percent of the low-resolution width."),
+			settings::Field{ "LocalMiddleGreyBias", "Middle grey bias", &Settings::localMiddleGreyBias, {}, settings::Range{ -4.0f, 4.0f } }.Help("Stops added to the middle grey the base is pulled toward."),
+			settings::Field{ "LocalHighlightThreshold", "Highlight threshold", &Settings::localHighlightThreshold, {}, settings::Range{ 0.0f, 8.0f } }.Help("Stops above middle grey left alone."),
+			settings::Field{ "LocalShadowThreshold", "Shadow threshold", &Settings::localShadowThreshold, {}, settings::Range{ 0.0f, 8.0f } }.Help("Stops below middle grey left alone."),
+			settings::Field{ "LocalKnee", "Knee width", &Settings::localKnee, {}, settings::Range{ 0.0f, 4.0f } }.Help("Stops over which the contrast change eases in past each threshold; 0 is a hard corner."),
+			settings::Field{ "LocalHaloLimit", "Halo limit", &Settings::localHaloLimit, {}, settings::Range{ 0.25f, 8.0f } }.Help("Largest stops the broad blur may move the base away from the edge-aware grid; lower shrinks halos around bright windows and lamps, 8 is off."),
 			settings::Field{ "Bloom", "Bloom", &Settings::bloom }.Help("Call of Duty style mip chain bloom; replaces the vanilla bloom."),
 			settings::Field{ "BloomThreshold", "Bloom threshold", &Settings::bloomThreshold, {}, settings::Range{ -16.0f, 8.0f } }.Help("log2 of the scene luminance below which nothing blooms."),
 			settings::Field{ "BloomRadius", "Bloom radius", &Settings::bloomRadius, {}, settings::Range{ 1.0f, 10.0f } }.Help("Upsampling tent radius in texels."),

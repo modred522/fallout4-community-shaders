@@ -127,6 +127,8 @@ namespace cs::render
 	// Post Processing: ISHDR's tonemap reads the adaptation, bloom, grading and creative LUTs; b8 is per draw.
 	inline constexpr SlotBlock kPostProcessTonemapSlot{ SlotKind::kTexture, kSlotPixel, true, 85,
 		{ "PostProcessAdaptation", "PostProcessBloom", "PostProcessLUT", "PostProcessCreativeLUT" } };
+	inline constexpr SlotBlock kPostProcessLocalExposureSlot{ SlotKind::kTexture, kSlotPixel, true, 89,
+		{ "PostProcessLocalGrid", "PostProcessLocalBlurred" } };
 	inline constexpr SlotBlock kPostProcessConstantsSlot{ SlotKind::kConstantBuffer, kSlotPixel, false, 8, { "PostProcessTonemap" } };
 	inline constexpr SlotBlock kWaterCausticsSamplerSlot{ SlotKind::kSampler, kSlotPixel, false, 14, { "SampColorSampler" } };
 
@@ -162,7 +164,7 @@ namespace cs::render
 		&kSsgiCompositionSlot, &kSsgiSpecularSlot, &kSssConsumerSlot, &kSkinShadingSlot, &kSkinMicroSlot, &kSkinRegionSlot, &kScreenSpaceShadowsMaskSlot,
 		&kTerrainBlendingObjectDepthSlot, &kTerrainBlendingReplaySlot, &kVanillaPbrLiveLODSlot,
 		&kVanillaPbrAuthoredCubeSlot, &kVolumetricShadowsMapSlot, &kVolumetricShadowsLightsSlot,
-		&kWaterCausticsSlot, &kWaterCausticsSamplerSlot, &kPostProcessTonemapSlot, &kPostProcessConstantsSlot, &kIblSHSlot, &kSsgiConsumerSlot,
+		&kWaterCausticsSlot, &kWaterCausticsSamplerSlot, &kPostProcessTonemapSlot, &kPostProcessLocalExposureSlot, &kPostProcessConstantsSlot, &kIblSHSlot, &kSsgiConsumerSlot,
 		&kSkylightingProbeSlot, &kSkylightingCoverageSlot, &kTerrainShadowsHeightSlot, &kLlfTiledSlot
 	};
 }

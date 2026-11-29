@@ -32,6 +32,7 @@ function main(target)
             "features/Post Processing/Shaders/PostProcessing/common.hlsli",
             "features/Post Processing/Shaders/PostProcessing/fullscreen.hlsli",
             "features/Post Processing/Shaders/PostProcessing/CODBloom/bloom.cs.hlsl",
+            "features/Post Processing/Shaders/PostProcessing/LocalExposure",
             "features/Post Processing/Shaders/PostProcessing/ColorGrading",
             "features/Screen Space GI/Shaders/ScreenSpaceGI",
             "features/Subsurface Scattering/Shaders/SubsurfaceScattering",

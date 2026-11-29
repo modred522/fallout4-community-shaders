@@ -47,6 +47,7 @@ namespace cs::features
 		constexpr auto kLutFolder = L"Data\\F4SE\\Plugins\\FO4CommunityShaders\\PostProcessing\\LUTs";
 		constexpr auto kBloomPath = L"Data\\Shaders\\PostProcessing\\CODBloom\\bloom.cs.hlsl";
 		constexpr auto kGradingPath = L"Data\\Shaders\\PostProcessing\\ColorGrading\\colorgrading.hlsl";
+		constexpr auto kLocalExposurePath = L"Data\\Shaders\\PostProcessing\\LocalExposure\\localexposure.cs.hlsl";
 		// ColorSpace.h indices: sRGB scene input and SDR output, upstream's ACEScg working space.
 		constexpr int kInputSpace = 0;
 		constexpr int kWorkingSpace = 5;
@@ -228,6 +229,12 @@ namespace cs::features
 			_colorCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<ColorCB>());
 			_colorCB->SetName("PostProcessing/ColorGrading.Buffer");
 			_tonemapCB.Create("PostProcessing/Tonemap.Buffer");
+			_localCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<LocalExposureCB>());
+			_localCB->SetName("PostProcessing/LocalExposure.Buffer");
+			// Upstream's broad blur reads past the edges mirrored.
+			const D3D11_SAMPLER_DESC mirror{ .Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_MIRROR, .AddressV = D3D11_TEXTURE_ADDRESS_MIRROR, .AddressW = D3D11_TEXTURE_ADDRESS_MIRROR, .MaxAnisotropy = 1, .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX };
+			if (FAILED(a_device->CreateSamplerState(&mirror, _mirrorSampler.put())))
+				throw std::runtime_error("mirror sampler");
 
 			_histogram = std::make_unique<buffer::StructuredBuffer>(buffer::StructuredBufferDesc<std::uint32_t>(256), 256);
 			_histogram->CreateUAV();
@@ -267,6 +274,12 @@ namespace cs::features
 		_downsampleFirstCS = Compile("PostProcessing/BloomDownsampleFirst.CS", kBloomPath, "CS_Downsample", { { "FIRST_MIP", "" } });
 		_downsampleCS = Compile("PostProcessing/BloomDownsample.CS", kBloomPath, "CS_Downsample");
 		_upsampleCS = Compile("PostProcessing/BloomUpsample.CS", kBloomPath, "CS_Upsample");
+		// Local exposure is optional: without its shaders the rest still runs.
+		_localSetupCS = Compile("PostProcessing/LocalExposureSetup.CS", kLocalExposurePath, "CSSetupLogLuminance");
+		_localDownsampleCS = Compile("PostProcessing/LocalExposureDownsample.CS", kLocalExposurePath, "CSDownsampleLogLuminance");
+		_localBlurHCS = Compile("PostProcessing/LocalExposureBlurH.CS", kLocalExposurePath, "CSBlurHorizontal");
+		_localBlurVCS = Compile("PostProcessing/LocalExposureBlurV.CS", kLocalExposurePath, "CSBlurVertical");
+		_localGridCS = Compile("PostProcessing/LocalExposureGrid.CS", kLocalExposurePath, "CSBuildLuminanceGrid");
 		return _histogramCS && _averageCS && _thresholdCS && _downsampleFirstCS && _downsampleCS && _upsampleCS && EnsureLutShader();
 	}
 
@@ -334,6 +347,12 @@ namespace cs::features
 			UpdateLut(context);
 			if (_settings.autoExposure)
 				Meter(context, scene, desc.Width, desc.Height);
+			_localProduced = false;
+			if (_settings.localExposure && _localSetupCS && _localDownsampleCS && _localBlurHCS && _localBlurVCS && _localGridCS &&
+				EnsureLocalResources(desc)) {
+				LocalExposure(context, scene, desc.Width, desc.Height);
+				_localProduced = true;
+			}
 			if (_settings.bloom)
 				Bloom(context, scene);
 		} catch (const std::exception& e) {
@@ -361,7 +380,11 @@ namespace cs::features
 			.creative = { _creativeLut ? _settings.creativeLutStrength * std::lerp(_settings.creativeLutNight, 1.0f, day) : 0.0f, _creativeLutSize, 0.0f, 0.0f },
 			.night = { _settings.autoExposure ? _settings.purkinjeStrength : 0.0f, _settings.purkinjeStart,
 				(std::min)(_settings.purkinjeFull, _settings.purkinjeStart - 0.1f), _settings.nightTint * (1.0f - day) },
-			.nightTint = { tint[0] / tintLuminance, tint[1] / tintLuminance, tint[2] / tintLuminance, 0.0f }
+			.nightTint = { tint[0] / tintLuminance, tint[1] / tintLuminance, tint[2] / tintLuminance, 0.0f },
+			.local0 = { _localProduced ? _settings.localStrength : 0.0f, _settings.localHighlightContrast, _settings.localShadowContrast, _settings.localDetail },
+			.local1 = { _settings.localBaseBlend, _settings.localMiddleGreyBias, _settings.localHighlightThreshold, _settings.localShadowThreshold },
+			.local2 = { _settings.localKnee, (std::max)(_settings.localHaloLimit, 0.25f), kLocalLogMin, kLocalLogMax },
+			.local3 = { static_cast<float>(desc.Width), static_cast<float>(desc.Height), 0.0f, 0.0f }
 		};
 		_producedFrame.store(cs::engine::GetFrameCount(), std::memory_order_release);
 	}
@@ -435,6 +458,102 @@ namespace cs::features
 		a_context->CSSetUnorderedAccessViews(0, 1, &noUAV, nullptr);
 		sampler = nullptr;
 		a_context->CSSetSamplers(0, 1, &sampler);
+	}
+
+	bool PostProcessing::EnsureLocalResources(const D3D11_TEXTURE2D_DESC& a_scene)
+	{
+		if (_localLog && _localLog->desc.Width == a_scene.Width && _localLog->desc.Height == a_scene.Height)
+			return true;
+		_localLog.reset();
+		_localLogSRVs = {};
+		_localLogUAVs = {};
+		_localGrid = nullptr;
+		_localGridSRV = nullptr;
+		_localGridUAV = nullptr;
+		_localBlurTemp.reset();
+		_localBlurred.reset();
+		auto* device = cs::engine::GetDevice();
+		if (!device || (a_scene.Width >> kLocalBlurMip) == 0 || (a_scene.Height >> kLocalBlurMip) == 0)
+			return false;
+		constexpr auto kFormat = DXGI_FORMAT_R16_FLOAT;
+		auto log = cs::render::CreateComputeTexture(a_scene.Width, a_scene.Height, kFormat, "PostProcessing/LocalLogLuminance", kLocalBlurMip + 1);
+		for (UINT mip = 0; mip <= kLocalBlurMip; ++mip) {
+			const D3D11_SHADER_RESOURCE_VIEW_DESC srv{ .Format = kFormat, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = { .MostDetailedMip = mip, .MipLevels = 1 } };
+			const D3D11_UNORDERED_ACCESS_VIEW_DESC uav{ .Format = kFormat, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D, .Texture2D = { .MipSlice = mip } };
+			if (FAILED(device->CreateShaderResourceView(log->resource.get(), &srv, _localLogSRVs[mip].put())) ||
+				FAILED(device->CreateUnorderedAccessView(log->resource.get(), &uav, _localLogUAVs[mip].put())))
+				return false;
+		}
+		const D3D11_TEXTURE3D_DESC grid{ .Width = (a_scene.Width + kGridTile - 1) / kGridTile, .Height = (a_scene.Height + kGridTile - 1) / kGridTile, .Depth = kGridDepth, .MipLevels = 1, .Format = DXGI_FORMAT_R32G32_FLOAT, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, .CPUAccessFlags = 0, .MiscFlags = 0 };
+		if (FAILED(device->CreateTexture3D(&grid, nullptr, _localGrid.put())) ||
+			FAILED(device->CreateShaderResourceView(_localGrid.get(), nullptr, _localGridSRV.put())) ||
+			FAILED(device->CreateUnorderedAccessView(_localGrid.get(), nullptr, _localGridUAV.put())))
+			return false;
+		cs::render::annotation::SetName(_localGrid.get(), "PostProcessing/LocalLuminanceGrid");
+		const UINT blurWidth = a_scene.Width >> kLocalBlurMip, blurHeight = a_scene.Height >> kLocalBlurMip;
+		_localBlurTemp = cs::render::CreateComputeTexture(blurWidth, blurHeight, kFormat, "PostProcessing/LocalBlurTemp");
+		_localBlurred = cs::render::CreateComputeTexture(blurWidth, blurHeight, kFormat, "PostProcessing/LocalBlurred");
+		_localLog = std::move(log);
+		L->info("Post Processing: local exposure {}x{}, grid {}x{}x{}, broad blur {}x{}", a_scene.Width, a_scene.Height, grid.Width, grid.Height,
+			kGridDepth, blurWidth, blurHeight);
+		return true;
+	}
+
+	// Upstream LocalExposure: scene log luminance, its pyramid to mip 5, the broad Gaussian there, and the edge-aware
+	// grid of 64-pixel tiles by 32 luminance bins. ISHDR resolves the base and the tonal remap.
+	void PostProcessing::LocalExposure(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_scene, UINT a_width, UINT a_height)
+	{
+		const UINT blurWidth = _localBlurred->desc.Width, blurHeight = _localBlurred->desc.Height;
+		const LocalExposureCB data{
+			.manualExposure = 1.0f,
+			.strength = _settings.localStrength,
+			.highlightContrast = _settings.localHighlightContrast,
+			.shadowContrast = _settings.localShadowContrast,
+			.detailStrength = _settings.localDetail,
+			.baseBlend = _settings.localBaseBlend,
+			.blurRadius = (std::min)(blurWidth * std::clamp(_settings.localBlurSize, 0.0f, 100.0f) * 0.005f, kMaxLocalBlurRadius),
+			.middleGreyBias = _settings.localMiddleGreyBias,
+			.highlightThreshold = _settings.localHighlightThreshold,
+			.shadowThreshold = _settings.localShadowThreshold,
+			.inputWidth = a_width,
+			.inputHeight = a_height,
+			.blurredWidth = blurWidth,
+			.blurredHeight = blurHeight,
+			.logLuminanceMin = kLocalLogMin,
+			.logLuminanceMax = kLocalLogMax,
+			.padding = {}
+		};
+		_localCB->Update(data);
+		ID3D11Buffer* buffer = _localCB->CB();
+		a_context->CSSetConstantBuffers(1, 1, &buffer);
+		ID3D11SamplerState* samplers[2]{ cs::render::GetLinearClampSampler(), _mirrorSampler.get() };
+		a_context->CSSetSamplers(0, 2, samplers);
+
+		auto pass = [&](ID3D11ComputeShader* a_shader, ID3D11ShaderResourceView* a_color, ID3D11ShaderResourceView* a_log,
+						ID3D11UnorderedAccessView* a_output, ID3D11UnorderedAccessView* a_grid, UINT a_x, UINT a_y) {
+			ID3D11UnorderedAccessView* uavs[2]{ a_output, a_grid };
+			a_context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+			ID3D11ShaderResourceView* srvs[2]{ a_color, a_log };
+			a_context->CSSetShaderResources(0, 2, srvs);
+			a_context->CSSetShader(a_shader, nullptr, 0);
+			a_context->Dispatch(a_x, a_y, 1);
+			ID3D11ShaderResourceView* noSRVs[2]{};
+			ID3D11UnorderedAccessView* noUAVs[2]{};
+			a_context->CSSetShaderResources(0, 2, noSRVs);
+			a_context->CSSetUnorderedAccessViews(0, 2, noUAVs, nullptr);
+		};
+		const auto mipSize = [](UINT a_size, UINT a_mip) { return (std::max)(1u, (a_size + (1u << a_mip) - 1u) >> a_mip); };
+
+		pass(_localSetupCS.get(), a_scene, nullptr, _localLogUAVs[0].get(), nullptr, Groups(a_width, 8), Groups(a_height, 8));
+		for (UINT mip = 1; mip <= kLocalBlurMip; ++mip)
+			pass(_localDownsampleCS.get(), nullptr, _localLogSRVs[mip - 1].get(), _localLogUAVs[mip].get(), nullptr,
+				Groups(mipSize(a_width, mip), 8), Groups(mipSize(a_height, mip), 8));
+		pass(_localBlurHCS.get(), nullptr, _localLogSRVs[kLocalBlurMip].get(), _localBlurTemp->uav.get(), nullptr, Groups(blurWidth, 8), Groups(blurHeight, 8));
+		pass(_localBlurVCS.get(), nullptr, _localBlurTemp->srv.get(), _localBlurred->uav.get(), nullptr, Groups(blurWidth, 8), Groups(blurHeight, 8));
+		pass(_localGridCS.get(), nullptr, _localLogSRVs[0].get(), nullptr, _localGridUAV.get(), Groups(a_width, kGridTile), Groups(a_height, kGridTile));
+
+		ID3D11SamplerState* noSamplers[2]{};
+		a_context->CSSetSamplers(0, 2, noSamplers);
 	}
 
 	PostProcessing::ColorCB PostProcessing::BuildColorConstants() const
@@ -512,6 +631,12 @@ namespace cs::features
 			produced ? _creativeLut.get() : nullptr
 		};
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kPostProcessTonemapSlot.first, 4, views);
+		const bool local = produced && _localProduced;
+		ID3D11ShaderResourceView* localViews[2]{
+			local ? _localGridSRV.get() : nullptr,
+			local ? _localBlurred->srv.get() : nullptr
+		};
+		cs::engine::BindInjectionShaderResources(a_context, cs::render::kPostProcessLocalExposureSlot.first, 2, localViews);
 	}
 
 	void PostProcessing::EnsureCreativeLut()
@@ -597,6 +722,20 @@ namespace cs::features
 			field(&Settings::purkinjeStrength, { .format = "%.2f" });
 			field(&Settings::purkinjeStart, { .format = "%.1f" });
 			field(&Settings::purkinjeFull, { .format = "%.1f" });
+		}
+		if (const ui::Section section{ "post-processing-local-exposure", "Local Exposure" }; section) {
+			field(&Settings::localExposure);
+			field(&Settings::localStrength, { .format = "%.2f" });
+			field(&Settings::localHighlightContrast, { .format = "%.2f" });
+			field(&Settings::localShadowContrast, { .format = "%.2f" });
+			field(&Settings::localDetail, { .format = "%.2f" });
+			field(&Settings::localBaseBlend, { .format = "%.2f" });
+			field(&Settings::localBlurSize, { .format = "%.0f%%" });
+			field(&Settings::localMiddleGreyBias, { .format = "%.2f EV" });
+			field(&Settings::localHighlightThreshold, { .format = "%.2f EV" });
+			field(&Settings::localShadowThreshold, { .format = "%.2f EV" });
+			field(&Settings::localKnee, { .format = "%.2f EV" });
+			field(&Settings::localHaloLimit, { .format = "%.2f EV" });
 		}
 		if (const ui::Section section{ "post-processing-bloom", "Bloom" }; section) {
 			field(&Settings::bloom);

@@ -102,6 +102,11 @@ namespace
 			{ "PostProcessing/CODBloom/bloom.cs.hlsl", "cs_5_0", {}, {}, "CS_Threshold" },
 			{ "PostProcessing/CODBloom/bloom.cs.hlsl", "cs_5_0", {}, { Toggle("FIRST_MIP") }, "CS_Downsample" },
 			{ "PostProcessing/CODBloom/bloom.cs.hlsl", "cs_5_0", {}, {}, "CS_Upsample" },
+			{ "PostProcessing/LocalExposure/localexposure.cs.hlsl", "cs_5_0", {}, {}, "CSSetupLogLuminance" },
+			{ "PostProcessing/LocalExposure/localexposure.cs.hlsl", "cs_5_0", {}, {}, "CSDownsampleLogLuminance" },
+			{ "PostProcessing/LocalExposure/localexposure.cs.hlsl", "cs_5_0", {}, {}, "CSBlurHorizontal" },
+			{ "PostProcessing/LocalExposure/localexposure.cs.hlsl", "cs_5_0", {}, {}, "CSBlurVertical" },
+			{ "PostProcessing/LocalExposure/localexposure.cs.hlsl", "cs_5_0", {}, {}, "CSBuildLuminanceGrid" },
 			{ "PostProcessing/ColorGrading/colorgrading.hlsl", "cs_5_0", {}, { { { { "TONEMAP_FUNC", "GT7ToneMapping" } }, { { "TONEMAP_FUNC", "AgxMinimal" } }, { { "TONEMAP_FUNC", "ACESTonemap" } }, { { "TONEMAP_FUNC", "FrostbiteTonemap" } }, { { "TONEMAP_FUNC", "NeutwoTonemap" } }, { { "TONEMAP_FUNC", "PsychoVTonemap" } }, { { "TONEMAP_FUNC", "HermiteSplineTonemap" } }, { { "TONEMAP_FUNC", "UchimuraFilmic" } }, { { "TONEMAP_FUNC", "LottesFilmic" } }, { { "TONEMAP_FUNC", "ReinhardExt" } } } }, "CSLUTGen" },
 
 			// The shader's sample count is a scaled runtime value; compile its bounds.
