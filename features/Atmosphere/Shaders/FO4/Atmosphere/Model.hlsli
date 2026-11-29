@@ -23,7 +23,7 @@
 //   13 x fog single-scattering albedo, y fog phase g, z fog maximum opacity, w fog distance over the sky (km)
 //   14 x aerial perspective distance (km), y 1 once the aerial volume and ambient exist, zw unused
 //   15 rgb the weather's authored fog color (FO4 radiance), w the authored sky share (covered weathers)
-//   16-17 the cloud shadow map (FO4/Atmosphere/Clouds.hlsli)
+//   16-17 the cloud shadow map (FO4/Atmosphere/Clouds.hlsli); 17 yz the sky-matched fog shares (FO4/Atmosphere/SkyFog.hlsli)
 //   18 rgb the game's ambient (DALC mean over the six axes, FO4 radiance), w its share of the fog's ambient
 //   19 x the fog's near veil (optical depth, between y and y + 1 / z km from the camera), y its start (km),
 //      z one over its width (per km), w the stock fog's share outdoors (covered weathers; FO4/Atmosphere/Fog.hlsli StockShare)

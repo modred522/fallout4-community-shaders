@@ -20,6 +20,7 @@
 #include "Render/ShaderInjection.h"
 #include "Render/SharedData.h"
 #include "Render/SharedDataLayout.h"
+#include "Render/SkyReflectionCube.h"
 #include "Render/SubstrateSlots.h"
 #include "Telemetry/Telemetry.h"
 #include "Utils/CSUtil.h"
@@ -49,6 +50,9 @@ namespace cs::features
 		constexpr auto kAerialPath = L"Data\\Shaders\\FO4\\Atmosphere\\AerialCS.hlsl";
 		constexpr auto kFroxelPath = L"Data\\Shaders\\FO4\\Atmosphere\\FroxelCS.hlsl";
 		constexpr auto kCloudsPath = L"Data\\Shaders\\FO4\\Atmosphere\\CloudsCS.hlsl";
+		constexpr auto kSkyFogPath = L"Data\\Shaders\\FO4\\Atmosphere\\SkyFogCS.hlsl";
+		// The host's sky reflection cube is in world directions (checked in game against the drawn sky).
+		constexpr float kSkyCubeSign = 1.0f;
 		// Volumetric quality presets: tile pixels and depth slices.
 		constexpr std::array<std::pair<UINT, UINT>, 3> kFroxelPresets{ { { 24, 48 }, { 16, 64 }, { 12, 96 } } };
 		constexpr UINT kMaxAdaptiveExtra = 16;
@@ -543,6 +547,12 @@ namespace cs::features
 			FailLoad(std::string(GetRegistrationFailureMessage()));
 			return;
 		}
+		// The sky as drawn, for the sky-matched fog color (Fog.hlsli SkyMatch).
+		_skyCubeConsumer = cs::engine::RegisterSkyReflectionCubeConsumer(*this, "Atmosphere", [this] {
+			return IsEnabled() && (_settings.skyMatchedFog > 0.0f || _settings.skyMatchedHaze > 0.0f);
+		});
+		if (!_skyCubeConsumer)
+			L->warn("Sky & Atmosphere: no sky reflection cube; the fog keeps its own colors.");
 		// Before the sky reflection cube (default priority) draws the sky at the same hook.
 		if (!cs::engine::RegisterPreWaterUpdate(*this, [this] { OnFrame(); }, cs::engine::HookPriority::Early)) {
 			FailLoad("Sky & Atmosphere needs the water-update render hook.");
@@ -642,6 +652,39 @@ namespace cs::features
 		_injectCS = Compile("Atmosphere/FroxelInject.CS", "CS_FroxelInject", kFroxelPath, froxelDefines);
 		_integrateCS = Compile("Atmosphere/FroxelIntegrate.CS", "CS_FroxelIntegrate", kFroxelPath, froxelDefines);
 		_cloudMap = cs::render::CreateComputeTexture(kCloudMapSize, kCloudMapSize, DXGI_FORMAT_R16_FLOAT, "Atmosphere/CloudShadowMap");
+		{
+			const D3D11_TEXTURE2D_DESC skyFog{
+				.Width = kSkyFogSize,
+				.Height = kSkyFogSize,
+				.MipLevels = kSkyFogMips,
+				.ArraySize = 6,
+				.Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+				.SampleDesc = { 1, 0 },
+				.Usage = D3D11_USAGE_DEFAULT,
+				.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS,
+				.CPUAccessFlags = 0,
+				.MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE | D3D11_RESOURCE_MISC_GENERATE_MIPS
+			};
+			D3D11_SHADER_RESOURCE_VIEW_DESC skyFogSRV{ .Format = skyFog.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBE };
+			skyFogSRV.TextureCube = { .MostDetailedMip = 0, .MipLevels = kSkyFogMips };
+			const D3D11_UNORDERED_ACCESS_VIEW_DESC skyFogUAV{
+				.Format = skyFog.Format,
+				.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY,
+				.Texture2DArray = { .MipSlice = 0, .FirstArraySlice = 0, .ArraySize = 6 }
+			};
+			_skyFogCS = Compile("Atmosphere/SkyFogCube.CS", "CS_SkyFogCube", kSkyFogPath);
+			_skyFogCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<SkyFogCB>());
+			_skyFogCB->SetName("Atmosphere/SkyFog.Buffer");
+			if (!_skyFogCS || FAILED(a_device->CreateTexture2D(&skyFog, nullptr, _skyFog.put())) ||
+				FAILED(a_device->CreateShaderResourceView(_skyFog.get(), &skyFogSRV, _skyFogSRV.put())) ||
+				FAILED(a_device->CreateUnorderedAccessView(_skyFog.get(), &skyFogUAV, _skyFogUAV.put()))) {
+				_skyFogSRV = nullptr;
+				_skyFogUAV = nullptr;
+				L->warn("Sky & Atmosphere: the sky-matched fog cube is unavailable; the fog keeps its own colors.");
+			} else {
+				cs::render::annotation::SetName(_skyFog.get(), "Atmosphere/SkyFogCube");
+			}
+		}
 		if (auto provider = std::make_unique<LayerCloudProvider>(); provider->Create())
 			_cloudProvider = std::move(provider);
 		_froxelCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<FroxelCB>());
@@ -834,7 +877,8 @@ namespace cs::features
 		p[15] = { _inputs.authoredFog.x, _inputs.authoredFog.y, _inputs.authoredFog.z, authored };
 		const bool clouds = _settings.cloudShadows && !_inputs.interior && _cloudMapReady.load(std::memory_order_acquire);
 		p[16] = { _cloudOriginX, _cloudOriginY, kCloudMapExtent, clouds ? 1.0f : 0.0f };
-		p[17] = { _settings.cloudShadowStrength, 0.0f, 0.0f, 0.0f };
+		const bool skyFog = !_inputs.interior && _skyFogValid.load(std::memory_order_acquire);
+		p[17] = { _settings.cloudShadowStrength, skyFog ? _settings.skyMatchedFog : 0.0f, skyFog ? _settings.skyMatchedHaze : 0.0f, 0.0f };
 		p[18] = { _ambientMean[0].load(std::memory_order_relaxed), _ambientMean[1].load(std::memory_order_relaxed), _ambientMean[2].load(std::memory_order_relaxed),
 			_settings.fogGameAmbient };
 		p[19] = { _inputs.fogVeil * fogDensity, _inputs.fogVeilStart, 1.0f / (std::max)(_inputs.fogVeilWidth, 1e-4f),
@@ -964,8 +1008,9 @@ namespace cs::features
 			fog ? _ambient->srv.get() : nullptr
 		};
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereSkySlot.first, 4, views);
-		ID3D11ShaderResourceView* froxel = fog && _froxelValid.load(std::memory_order_acquire) ? _integratedSRV.get() : nullptr;
-		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereFroxelSlot.first, 1, &froxel);
+		ID3D11ShaderResourceView* froxel[2]{ fog && _froxelValid.load(std::memory_order_acquire) ? _integratedSRV.get() : nullptr,
+			fog && _skyFogValid.load(std::memory_order_acquire) ? _skyFogSRV.get() : nullptr };
+		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereFroxelSlot.first, 2, froxel);
 	}
 
 	void Atmosphere::OnPreComposite()
@@ -976,6 +1021,7 @@ namespace cs::features
 		if (!context)
 			return;
 		UpdateCloudMap(context);
+		UpdateSkyFog(context);
 		cs::engine::ComputeOMScope scope(context, 3, 1, 1, 0);
 		cs::render::ScopedComputeSharedDataBinding substrate(context);
 		cs::render::annotation::ScopedEvent event("Atmosphere::Aerial");
@@ -1010,6 +1056,42 @@ namespace cs::features
 		D3D11_TEXTURE2D_DESC desc{};
 		texture->GetDesc(&desc);
 		RenderFroxels(context, desc.Width, desc.Height);
+	}
+
+	// The sky reflection cube renders at the water update (this frame's faces); its blurred copy is rebuilt every other
+	// frame (0.01 ms) and its mips by the hardware.
+	void Atmosphere::UpdateSkyFog(ID3D11DeviceContext* a_context)
+	{
+		const bool wanted = _skyCubeConsumer && !_inputs.interior && (_settings.skyMatchedFog > 0.0f || _settings.skyMatchedHaze > 0.0f);
+		ID3D11ShaderResourceView* source = wanted && _skyFogUAV ? cs::engine::GetSkyReflectionCubeSRV() : nullptr;
+		if (!source) {
+			_skyFogValid.store(false, std::memory_order_release);
+			return;
+		}
+		if (_skyFogValid.load(std::memory_order_acquire) && !_scheduler.Due(_skyFogTask))
+			return;
+		// The sun disc and the moon would dominate a blurred texel; the fog's own term scatters them.
+		const float brightest = 8.0f * (std::max)(_inputs.ambientSkyLuminance, 1e-3f);
+		_skyFogCB->Update(SkyFogCB{ { brightest, kSkyCubeSign, static_cast<float>(kSkyFogSize), 0.0f } });
+		cs::engine::ComputeOMScope scope(a_context, 1, 1, 1, 1);
+		cs::render::annotation::ScopedEvent event("Atmosphere::SkyFogCube");
+		ID3D11Buffer* buffer = _skyFogCB->CB();
+		a_context->CSSetConstantBuffers(0, 1, &buffer);
+		a_context->CSSetShaderResources(0, 1, &source);
+		ID3D11SamplerState* sampler = cs::render::GetLinearClampSampler();
+		a_context->CSSetSamplers(0, 1, &sampler);
+		ID3D11UnorderedAccessView* uav = _skyFogUAV.get();
+		a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+		a_context->CSSetShader(_skyFogCS.get(), nullptr, 0);
+		a_context->Dispatch(Groups(kSkyFogSize, 8), Groups(kSkyFogSize, 8), 6);
+		uav = nullptr;
+		a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+		ID3D11ShaderResourceView* none = nullptr;
+		a_context->CSSetShaderResources(0, 1, &none);
+		buffer = nullptr;
+		a_context->CSSetConstantBuffers(0, 1, &buffer);
+		a_context->GenerateMips(_skyFogSRV.get());
+		_skyFogValid.store(true, std::memory_order_release);
 	}
 
 	// The map follows the camera on a grid of 1/16 of its extent; a move redraws it whole, otherwise the provider
@@ -1146,9 +1228,10 @@ namespace cs::features
 		a_context->CSSetSamplers(cs::render::kLinearClampSamplerSlot.first, 1, &sampler);
 		{
 			cs::render::annotation::ScopedEvent event("Atmosphere::FroxelInject");
-			ID3D11ShaderResourceView* srvs[5]{ _transmittance->srv.get(), _ambient->srv.get(), _scatteringSRV[_scatteringIndex].get(), nullptr,
-				_cloudMapReady.load(std::memory_order_acquire) ? _cloudMap->srv.get() : nullptr };
-			a_context->CSSetShaderResources(0, 5, srvs);
+			ID3D11ShaderResourceView* srvs[6]{ _transmittance->srv.get(), _ambient->srv.get(), _scatteringSRV[_scatteringIndex].get(), nullptr,
+				_cloudMapReady.load(std::memory_order_acquire) ? _cloudMap->srv.get() : nullptr,
+				_skyFogValid.load(std::memory_order_acquire) ? _skyFogSRV.get() : nullptr };
+			a_context->CSSetShaderResources(0, 6, srvs);
 			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsMapSlot.first, 1, &shadowMap);
 			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsLightsSlot.first, 1, &shadowLights);
 			if (localLights) {
@@ -1162,8 +1245,8 @@ namespace cs::features
 			a_context->Dispatch(Groups(_froxelDims[0], 8), Groups(_froxelDims[1], 8), _froxelDims[2]);
 			uav = nullptr;
 			a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-			ID3D11ShaderResourceView* none[5]{};
-			a_context->CSSetShaderResources(0, 5, none);
+			ID3D11ShaderResourceView* none[6]{};
+			a_context->CSSetShaderResources(0, 6, none);
 			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsMapSlot.first, 1, none);
 			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsLightsSlot.first, 1, none);
 			if (localLights) {
@@ -1291,6 +1374,8 @@ namespace cs::features
 			field(&Settings::fogAlbedo, { .format = "%.2f" });
 			field(&Settings::fogGameAmbient, { .format = "%.2f" });
 			field(&Settings::coveredStockFog, { .format = "%.2f" });
+			field(&Settings::skyMatchedFog, { .format = "%.2f" });
+			field(&Settings::skyMatchedHaze, { .format = "%.2f" });
 		}
 		if (const ui::Section section{ "atmosphere-volumetric", "Volumetric Light" }; section) {
 			field(&Settings::volumetric);

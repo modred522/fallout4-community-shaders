@@ -177,6 +177,24 @@ namespace cs::features
 		std::array<float, 4> _fogScaleLog{};
 		std::uint32_t _lastFrame = ~0u;
 
+		// Sky-matched fog cube: the host's sky reflection cube blurred into 32^2 faces with mips (SkyFogCS.hlsl).
+		static constexpr UINT kSkyFogSize = 32;
+		static constexpr UINT kSkyFogMips = 6;
+		struct SkyFogCB
+		{
+			float params[4];
+		};
+		static_assert(sizeof(SkyFogCB) == 16);
+		void UpdateSkyFog(ID3D11DeviceContext* a_context);
+		bool _skyCubeConsumer = false;
+		winrt::com_ptr<ID3D11ComputeShader> _skyFogCS;
+		std::unique_ptr<buffer::ConstantBuffer> _skyFogCB;
+		winrt::com_ptr<ID3D11Texture2D> _skyFog;
+		winrt::com_ptr<ID3D11ShaderResourceView> _skyFogSRV;
+		winrt::com_ptr<ID3D11UnorderedAccessView> _skyFogUAV;
+		std::atomic_bool _skyFogValid{ false };
+		atmosphere::FrameScheduler::Task _skyFogTask{ .name = "SkyFogCube", .policy = atmosphere::FrameScheduler::Policy::kInterval, .interval = 2 };
+
 		// Cloud shadow map (P5): written in slices by the active provider, read by the froxels and the aerial perspective.
 		static constexpr UINT kCloudMapSize = 256;
 		static constexpr float kCloudMapExtent = 32.0f * 70000.0f;  // 32 km across

@@ -47,6 +47,10 @@ namespace cs::features::atmosphere
 		float fogGameAmbient = 0.75f;
 		// Share of the game's own fog amount and color in covered weathers outdoors (Fog.hlsli StockShare).
 		float coveredStockFog = 1.0f;
+		// Fog color from the sky along the view (Fog.hlsli SkyMatch, SkyFog.hlsli): covered weathers' authored fog color,
+		// and the ambient part of clear weathers' haze.
+		float skyMatchedFog = 1.0f;
+		float skyMatchedHaze = 1.0f;
 		// Volumetric light: the fog near the camera as froxels lit through the sun's shadows.
 		bool volumetric = true;
 		float volumetricRange = 250.0f;  // m
@@ -95,6 +99,8 @@ namespace cs::features::atmosphere
 			settings::Field{ "FogPhase", "Fog forward scattering", &Settings::fogPhase, {}, settings::Range{ 0.0f, 0.95f } }.Help("Henyey-Greenstein anisotropy: higher brightens fog toward the sun."),
 			settings::Field{ "FogGameAmbient", "Fog ambient from the game", &Settings::fogGameAmbient, {}, settings::Range{ 0.0f, 1.0f } }.Help("Share of the fog's ambient light from the game's authored ambient instead of the physical sky; keeps the haze in the scene's lighting."),
 			settings::Field{ "CoveredStockFog", "Stock fog in covered weathers", &Settings::coveredStockFog, {}, settings::Range{ 0.0f, 1.0f } }.Help("Share of the game's own fog amount and color outdoors in cloudy, rainy, snowy and foggy weathers; the volumetric light keeps its local lights and shafts."),
+			settings::Field{ "SkyMatchedFog", "Fog color from the sky (covered weathers)", &Settings::skyMatchedFog, {}, settings::Range{ 0.0f, 1.0f } }.Help("Share of the fog color taken from the sky behind each surface in cloudy, rainy, snowy and foggy weathers outdoors, so distant buildings fade into the sky instead of standing out brighter than it."),
+			settings::Field{ "SkyMatchedHaze", "Haze light from the sky (clear weathers)", &Settings::skyMatchedHaze, {}, settings::Range{ 0.0f, 1.0f } }.Help("Share of the haze's ambient light taken from the sky along the view in clear weathers, so distant terrain fades into the sky's color."),
 			settings::Field{ "FogAlbedo", "Fog albedo", &Settings::fogAlbedo, {}, settings::Range{ 0.0f, 1.0f } }.Help("Share of the fog's extinction that scatters light rather than absorbing it."),
 			settings::Field{ "Volumetric", "Volumetric light", &Settings::volumetric }.Help("Fog near the camera as a froxel volume lit through the sun's cascades: light shafts through trees and buildings."),
 			settings::Field{ "VolumetricRange", "Volumetric range", &Settings::volumetricRange, {}, settings::Range{ 50.0f, 800.0f } }.Help("Metres the froxel volume reaches; the analytic fog takes over beyond."),

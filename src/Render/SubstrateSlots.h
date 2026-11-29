@@ -132,7 +132,8 @@ namespace cs::render
 	// Sky & Atmosphere: the transmittance LUT, the per-light sky-view LUTs, the aerial perspective volume and the ambient.
 	inline constexpr SlotBlock kAtmosphereSkySlot{ SlotKind::kTexture, kSlotPixel, true, 92,
 		{ "AtmosphereTransmittance", "AtmosphereSkyView", "AtmosphereAerial", "AtmosphereAmbient" } };
-	inline constexpr SlotBlock kAtmosphereFroxelSlot{ SlotKind::kTexture, kSlotPixel, true, 96, { "AtmosphereFroxel" } };
+	// The froxel volume and the sky-matched fog cube.
+	inline constexpr SlotBlock kAtmosphereFroxelSlot{ SlotKind::kTexture, kSlotPixel, true, 96, { "AtmosphereFroxel", "AtmosphereSkyFog" } };
 	inline constexpr SlotBlock kPostProcessConstantsSlot{ SlotKind::kConstantBuffer, kSlotPixel, false, 8, { "PostProcessTonemap" } };
 	inline constexpr SlotBlock kWaterCausticsSamplerSlot{ SlotKind::kSampler, kSlotPixel, false, 14, { "SampColorSampler" } };
 

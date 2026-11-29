@@ -8,6 +8,7 @@
 // through the transmittance LUT and by the sky's ambient. Needs FO4SharedData (b7) and the substrate's FrameBuffer.
 
 #include "FO4/Atmosphere/Lut.hlsli"
+#include "FO4/Atmosphere/SkyFog.hlsli"
 #include "FO4/ForwardPosition.hlsli"
 #include "FO4/LinearSampler.hlsli"
 
@@ -16,6 +17,7 @@ Texture2DArray<float4> AtmosphereSkyView : register(t93);
 Texture3D<float4> AtmosphereAerial : register(t94);
 Texture2D<float4> AtmosphereAmbient : register(t95);
 Texture3D<float4> AtmosphereFroxel : register(t96);
+TextureCube<float4> AtmosphereSkyFog : register(t97);
 
 namespace Atmosphere
 {
@@ -84,7 +86,10 @@ namespace Atmosphere
 		                   HenyeyGreenstein(fog1.y, dot(view, sunDir));
 		const float3 moon = FO4SharedData::AtmosphereData[9].rgb * SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, moonDir.z) *
 		                    HenyeyGreenstein(fog1.y, dot(view, moonDir));
-		const float3 ambient = lerp(AtmosphereAmbient.Load(int3(0, 0, 0)).rgb, FO4SharedData::AtmosphereData[18].rgb, FO4SharedData::AtmosphereData[18].w);
+		float3 ambient = lerp(AtmosphereAmbient.Load(int3(0, 0, 0)).rgb, FO4SharedData::AtmosphereData[18].rgb, FO4SharedData::AtmosphereData[18].w);
+		// Clear weathers: the ambient part of the airlight is the sky along the view, so far surfaces fade into the sky
+		// behind them rather than into one haze color.
+		ambient = lerp(ambient, SkyFogColor(AtmosphereSkyFog, LinearSampler, view, length), FO4SharedData::AtmosphereData[17].z);
 		// Under cloud cover the sky is the authored one, and so is the fog's color: the weather's fog color already holds
 		// its lighting, which the clear-sky model cannot.
 		const float3 light = lerp(fog1.x * ((sun + moon) * PI + ambient), a_authored, FO4SharedData::AtmosphereData[15].w);
@@ -161,6 +166,20 @@ namespace Atmosphere
 		a_transmittance = transmittance;
 	}
 
+	// Covered weathers outdoors: the authored fog color becomes the sky along the view (the stock's gray modulation kept
+	// on top), so far surfaces fade into the authored sky behind them. The stock fog color is one color for the whole
+	// view; under NAC's night fog it stood brighter than the sky behind the buildings. a_hasColor: a_color is the surface.
+	void SkyMatch(float3 a_offset, float a_distance, float3 a_color, bool a_hasColor, inout float3 a_authored, inout float3 a_stockColor)
+	{
+		const float share = FO4SharedData::AtmosphereData[17].y;
+		[branch] if (share <= 0.0 || a_distance <= 0.0) return;
+		const float3 sky = SkyFogColor(AtmosphereSkyFog, LinearSampler, a_offset / a_distance, a_distance * FO4SharedData::AtmosphereData[0].w);
+		const bool gray = a_hasColor && any(abs(a_stockColor - a_authored) > 1e-4);
+		const float g = saturate(dot(a_color, float3(1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0)));
+		a_stockColor = lerp(a_stockColor, gray ? lerp(sky, g.xxx, g) : sky, share);
+		a_authored = lerp(a_authored, sky, share);
+	}
+
 	// Fogged color of a surface: the haze, then the fog in front of it. a_authored is the stock fog color at the site
 	// (sunlit, without the gray modulation); a_stockColor and a_stockAmount are the stock fog's final color and amount
 	// there (StockShare).
@@ -170,10 +189,12 @@ namespace Atmosphere
 		const float distance = sqrt(dot(a_offset, a_offset));
 		const bool mainView = distance > 0.0 && MainView(a_offset / distance, a_uv);
 		const float4 aerial = mainView ? Aerial(a_uv, distance * unitsToKm) : float4(0.0, 0.0, 0.0, 1.0);
+		float3 authored = a_authored, stockColor = a_stockColor;
+		SkyMatch(a_offset, distance, a_color, true, authored, stockColor);
 		float transmittance;
 		float3 inscatter;
-		Fog(a_offset, a_uv, mainView, a_authored, transmittance, inscatter);
-		StockShare(a_authored, a_stockColor, a_stockAmount, transmittance, inscatter);
+		Fog(a_offset, a_uv, mainView, authored, transmittance, inscatter);
+		StockShare(authored, stockColor, a_stockAmount, transmittance, inscatter);
 		return (a_color * aerial.a + aerial.rgb) * transmittance + inscatter;
 	}
 
@@ -206,10 +227,12 @@ namespace Atmosphere
 		const float distance = sqrt(dot(a_offset, a_offset));
 		const bool mainView = distance > 0.0 && MainView(a_offset / distance, a_uv);
 		const float4 aerial = mainView ? Aerial(a_uv, distance * unitsToKm) : float4(0.0, 0.0, 0.0, 1.0);
+		float3 authored = a_authored, stockColor = a_stockColor;
+		SkyMatch(a_offset, distance, 0.0, false, authored, stockColor);
 		float transmittance;
 		float3 inscatter;
-		Fog(a_offset, a_uv, mainView, a_authored, transmittance, inscatter);
-		StockShare(a_authored, a_stockColor, a_stockAmount, transmittance, inscatter);
+		Fog(a_offset, a_uv, mainView, authored, transmittance, inscatter);
+		StockShare(authored, stockColor, a_stockAmount, transmittance, inscatter);
 		const float amount = 1.0 - aerial.a * transmittance;
 		return float4((aerial.rgb * transmittance + inscatter) / max(amount, 1e-4), amount);
 	}

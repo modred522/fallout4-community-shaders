@@ -7,6 +7,7 @@
 
 #include "FO4/Atmosphere/Clouds.hlsli"
 #include "FO4/Atmosphere/Lut.hlsli"
+#include "FO4/Atmosphere/SkyFog.hlsli"
 #include "FO4/FO4ShaderData.hlsli"
 #include "FO4/ShadowSamplingConsumer.hlsli"
 // Local lights from Light Limit Fix's clusters, with its local shadows.
@@ -32,6 +33,7 @@ Texture3D<float4> History : register(t2);
 // The integrate pass reads this frame's scattering through an SRV (no typed RGBA16F UAV loads in cs_5_0).
 Texture3D<float4> Scattering : register(t3);
 Texture2D<float> CloudShadowMap : register(t4);
+TextureCube<float4> SkyFogCube : register(t5);
 SamplerState LutSampler : register(s0);
 RWTexture3D<float4> OutScattering : register(u0);
 RWTexture3D<float4> OutIntegrated : register(u1);
@@ -139,7 +141,8 @@ float HenyeyGreenstein(float a_g, float a_cos)
 			FrameBuffer::CameraPosAdjust.xy, sunDir);
 		const float3 sun = FO4SharedData::AtmosphereData[7].rgb * Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, sunDir.z) * HenyeyGreenstein(fog1.y, dot(view, sunDir)) * clouds;
 		const float3 moon = FO4SharedData::AtmosphereData[9].rgb * Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, moonDir.z) * HenyeyGreenstein(fog1.y, dot(view, moonDir));
-		const float3 ambient = lerp(AmbientTexture.Load(int3(0, 0, 0)).rgb, FO4SharedData::AtmosphereData[18].rgb, FO4SharedData::AtmosphereData[18].w);
+		float3 ambient = lerp(AmbientTexture.Load(int3(0, 0, 0)).rgb, FO4SharedData::AtmosphereData[18].rgb, FO4SharedData::AtmosphereData[18].w);
+		ambient = lerp(ambient, Atmosphere::SkyFogColor(SkyFogCube, LutSampler, view, distance), FO4SharedData::AtmosphereData[17].z);
 		const float3 physical = fog1.x * ((sun + moon) * shadow * Atmosphere::PI + ambient);
 		// Covered weathers' authored share is the consumers' (with the stock fog color at each site); the volume keeps
 		// the physical share and the local lights.
