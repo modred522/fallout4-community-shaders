@@ -10,7 +10,7 @@ DX11 frame budget. Built on Hillaire 2020 for the atmosphere; upstream's code is
 |---|---|---|
 | P0 | Frame scheduler (every frame / interval / on change / sliced), per-pass GPU timing, FO4SharedData block, light unit calibration | Done |
 | P1 | Transmittance, multiple-scattering and per-light sky-view LUTs; sky shader consumer (dome, sun, moon, stars, relit 2D clouds) | Done |
-| P2 | Far-field aerial perspective volume and analytic height fog in every native fog consumer | Pending |
+| P2 | Far-field aerial perspective volume and analytic height fog in every native fog consumer (6 DFComposite families, Effect, DistantTree, Water, the sky and clouds) | Done |
 | P3 | Near-field froxel volumetric lighting (sun/moon shadows from Volumetric Shadows, cloud shadows, sky ambient times Skylighting, multiple-scattering approximation, temporal reprojection, quality presets, adaptive budget) | Pending |
 | P4 | Local lights in the froxel volume (Light Limit Fix clusters), interior fog, coexistence with GFSDK godrays | Pending |
 | P5 | Volumetric cloud framework: cloud shadow map, crepuscular rays in the far field, cloud provider interface, budget slot | Pending |
@@ -33,3 +33,7 @@ DX11 frame budget. Built on Hillaire 2020 for the atmosphere; upstream's code is
 | Divergence | Single-scattering planet shadow is a hard test | Soft over about a degree (sun disc, refraction, forward scattering) | A hard test drew the terminator as a line across twilight skies |
 | Divergence | Sky-view steps t = ((i + 0.3) / N)^2, 30 steps | t = (i / N)^1.5, 48 steps (0.026 ms at 4K) | Twilight rays toward the horizon run about 1000 km; the quadratic spacing left 70 km gaps that switched the lit stretch on in bands |
 | Forced | Stock sky dither | The physical dome and glare go undithered | The 8-pixel dither, upscaled, showed as a grid over the smooth physical sky; the scene target is FP16 |
+| Extension | Exponential Height Fog: authored density, falloff and colors per scene | The weather's FO4 fog becomes an exponential height fog: extinction where the stock curve reaches 3/4 of its maximum opacity, height profile from the near height mid and range and the high density scale, the maximum opacity kept; lit by the sun and moon (transmittance LUT, Henyey-Greenstein g 0.5) and the sky's ambient | NAC's fog lives in the stock curve's power (0.08 to 0.32); its low powers are an immediate veil no exponential follows, and the 3/4 point is close to a least-squares fit over 30 m to 3 km |
+| Extension | Aerial perspective from a 32^3 LUT built with the view | Built at PreDeferredComposite from the substrate's camera (0.015 ms), consumers sample it by screen UV and distance; the ambient (0.005 ms) is a 64-direction reduction of the sky-view LUT plus the ground | FO4 sets the frame's camera after PreWaterUpdate |
+| Extension | One fog color source | Covered weathers (authored sky share) take the weather's authored fog color and a desaturated haze, so the fog matches the authored sky they keep | The clear-sky model's blue ambient turned NAC fog and rain blue |
+| Divergence | Native fog math stays and adds | The native result is replaced where the feature produced (DFComposite cost unchanged, 1.51 ms) | One fog model, no double fog |

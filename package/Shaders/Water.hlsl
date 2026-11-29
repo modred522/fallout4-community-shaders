@@ -595,6 +595,14 @@ float3 atmosphere(float3 eyeToPosition, out float alpha)
 	float3 fog = lerp(nearColor, farColor, blend);
 	alpha = density * alpha;
 	alpha = alpha * scale;
+#	ifdef FO4_ATMOSPHERE_FOG
+	[branch] if (Atmosphere::FogActive())
+	{
+		const float4 layer = Atmosphere::LayerView(eyeToPosition);
+		alpha = layer.a;
+		return layer.rgb;
+	}
+#	endif
 	return FO4_FOG_VANILLA_COLOR(fog);
 }
 

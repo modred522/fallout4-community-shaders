@@ -4,7 +4,7 @@
 // Atmosphere model shared by the LUT passes and the consumers. Hillaire 2020 ("A Scalable and Production Ready Sky
 // and Atmosphere Rendering Technique"): Rayleigh, aerosol (Cornette-Shanks phase) and an ozone tent, a transmittance
 // LUT in Bruneton's parameterization, a multiple-scattering LUT and a sky-view LUT per light. Distances are km, world
-// z is up, positions are relative to the planet center. The parameters arrive as twelve float4 (see
+// z is up, positions are relative to the planet center. The parameters arrive as sixteen float4 (see
 // Atmosphere::BuildParams and FO4SharedDataCB::AtmosphereData):
 //   0  x bottom radius, y top radius, z camera altitude above the ground, w world units to km
 //   1  rgb Rayleigh scattering per km, w Rayleigh scale height
@@ -18,6 +18,11 @@
 //   9  rgb moon illuminance, w sky radiance scale (pi for FO4's light convention, times the user's brightness)
 //   10 x authored sky blend, y cloud relighting, z sun glare scale, w star scale
 //   11 rgb night airglow radiance, w unused
+//   12 height fog: x ground density sigma0 (per km), y share a that does not fall off, z base height h0 (km),
+//      w inverse scale height 1/H (per km); density = sigma0 * (a + (1 - a) * exp(-(h - h0) / H))
+//   13 x fog single-scattering albedo, y fog phase g, z fog maximum opacity, w fog distance over the sky (km)
+//   14 x aerial perspective distance (km), y 1 once the aerial volume and ambient exist, zw unused
+//   15 rgb the weather's authored fog color (FO4 radiance), w the authored sky share (covered weathers)
 
 namespace Atmosphere
 {
@@ -43,7 +48,7 @@ namespace Atmosphere
 		float multiScattering;
 	};
 
-	Params MakeParams(float4 a[12])
+	Params MakeParams(float4 a[16])
 	{
 		Params p;
 		p.bottomRadius = a[0].x;

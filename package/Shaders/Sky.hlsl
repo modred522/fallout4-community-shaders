@@ -371,7 +371,7 @@ PS_OUTPUT main(PS_INPUT_CLOUDS input)
 	}
 #					ifdef FO4_ATMOSPHERE_SKY
 	if (Atmosphere::Active())
-		color = Atmosphere::Cloud(color);
+		color = Atmosphere::Cloud(normalize(input.currentPosition.xyz), color);
 #					endif
 	output.color.xyz = color;
 	output.motion = motionVector(input.currentPosition, input.previousPosition);
@@ -411,7 +411,7 @@ PS_OUTPUT main(PS_INPUT_CLOUDS_LERP input)
 	}
 #				ifdef FO4_ATMOSPHERE_SKY
 	if (Atmosphere::Active())
-		color = Atmosphere::Cloud(color);
+		color = Atmosphere::Cloud(normalize(input.currentPosition.xyz), color);
 #				endif
 	output.color.xyz = color;
 	output.motion = motionVector(input.currentPosition, input.previousPosition);
@@ -448,7 +448,7 @@ PS_OUTPUT main(PS_INPUT_CLOUDS_FADE input)
 	}
 #				ifdef FO4_ATMOSPHERE_SKY
 	if (Atmosphere::Active())
-		color = Atmosphere::Cloud(color);
+		color = Atmosphere::Cloud(normalize(input.currentPosition.xyz), color);
 #				endif
 	output.color.xyz = color;
 	output.motion = motionVector(input.currentPosition, input.previousPosition);

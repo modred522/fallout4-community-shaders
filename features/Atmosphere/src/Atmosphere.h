@@ -50,7 +50,7 @@ namespace cs::features
 
 	private:
 		using F4 = DirectX::XMFLOAT4;
-		using Params = std::array<F4, 12>;
+		using Params = std::array<F4, 16>;
 
 		static constexpr UINT kTransmittanceWidth = 256;
 		static constexpr UINT kTransmittanceHeight = 64;
@@ -63,11 +63,11 @@ namespace cs::features
 		// LutCS.hlsl's AtmosphereLut (b0).
 		struct alignas(16) LutCB
 		{
-			F4 atmosphere[12];
+			F4 atmosphere[16];
 			std::uint32_t lutSize[4];
 			std::uint32_t skyViewInfo[4];
 		};
-		static_assert(sizeof(LutCB) == 224);
+		static_assert(sizeof(LutCB) == 288);
 
 		// Engine inputs gathered each frame on the render thread.
 		struct Inputs
@@ -81,6 +81,14 @@ namespace cs::features
 			float moonIlluminance = 0.0f;
 			// Distance at which the weather's fog reaches half its density (world units).
 			float fogFar = 0.0f;
+			// The weather's fog as an exponential height fog (blended through transitions and day and night).
+			float fogSigma = 0.0f;          // per km
+			float fogFloor = 1.0f;          // density share that does not fall off with height
+			float fogBase = 0.0f;           // km
+			float fogInverseHeight = 1.0f;  // per km
+			float fogMaxOpacity = 1.0f;
+			float fogSkyDistance = 0.0f;  // km
+			DirectX::XMFLOAT3 authoredFog{};
 			float weatherHaze = 1.0f;
 			// Overcast estimate from the authored upper sky color's saturation (grey = overcast).
 			float weatherSkyBlend = 0.0f;
@@ -109,13 +117,24 @@ namespace cs::features
 		void UpdateInputs();
 		Params BuildParams();
 		void RenderLuts(ID3D11DeviceContext* a_context, const Params& a_params);
-		void BindSky(ID3D11DeviceContext* a_context);
+		void BindConsumers(ID3D11DeviceContext* a_context);
+		// PreDeferredComposite: the aerial perspective volume, once the frame's camera is set.
+		void OnPreComposite();
 
 		settings::LiveSettings<atmosphere::kSchema> _live;
 		const Settings& _settings = _live.Get();
 
 		bool _failed = false;
-		winrt::com_ptr<ID3D11ComputeShader> _transmittanceCS, _multiScatteringCS, _skyViewCS;
+		winrt::com_ptr<ID3D11ComputeShader> _transmittanceCS, _multiScatteringCS, _skyViewCS, _ambientCS, _aerialCS;
+		static constexpr UINT kAerialSize = 32;
+		// Aerial perspective reach (km): FO4's farthest LOD views stay within it.
+		static constexpr float kAerialDistance = 24.0f;
+		std::unique_ptr<buffer::Texture2D> _ambient;
+		winrt::com_ptr<ID3D11Texture3D> _aerial;
+		winrt::com_ptr<ID3D11ShaderResourceView> _aerialSRV;
+		winrt::com_ptr<ID3D11UnorderedAccessView> _aerialUAV;
+		bool _ambientValid = false;
+		std::atomic_bool _aerialValid{ false };
 		std::unique_ptr<buffer::ConstantBuffer> _lutCB;
 		std::unique_ptr<buffer::Texture2D> _transmittance, _multiScattering;
 		winrt::com_ptr<ID3D11Texture2D> _skyView;

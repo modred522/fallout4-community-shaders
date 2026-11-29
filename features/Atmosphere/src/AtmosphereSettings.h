@@ -37,6 +37,11 @@ namespace cs::features::atmosphere
 		float nightAirglow = 0.002f;
 		// Sun illuminance (FO4 light units) until the sun light has been measured once.
 		float sunIlluminance = 3.0f;
+		// Fog: the weather's fog as a physical height fog lit by the sun, moon and sky, with the atmosphere's haze.
+		bool fog = true;
+		float fogDensity = 1.0f;
+		float fogPhase = 0.5f;
+		float fogAlbedo = 0.9f;
 		// Quality.
 		std::uint32_t skyViewSteps = 48;
 	};
@@ -59,6 +64,10 @@ namespace cs::features::atmosphere
 			settings::Field{ "MoonBrightness", "Moon sky brightness", &Settings::moonBrightness, {}, settings::Range{ 0.0f, 10.0f } }.Help("Scale of the moonlit sky against the game's moonlight."),
 			settings::Field{ "NightAirglow", "Night airglow", &Settings::nightAirglow, {}, settings::Range{ 0.0f, 0.05f } }.Help("Faint sky radiance that keeps moonless nights from going black."),
 			settings::Field{ "SunIlluminance", "Fallback sun illuminance", &Settings::sunIlluminance, {}, settings::Range{ 0.1f, 20.0f } }.Help("Sun illuminance used until the game's sunlight has been measured."),
+			settings::Field{ "Fog", "Physical fog", &Settings::fog }.Help("Replaces the stock distance fog with the atmosphere's haze and a height fog shaped by the weather and lit by the sun, moon and sky."),
+			settings::Field{ "FogDensity", "Fog density", &Settings::fogDensity, {}, settings::Range{ 0.0f, 4.0f } }.Help("Scale of the weather's fog density."),
+			settings::Field{ "FogPhase", "Fog forward scattering", &Settings::fogPhase, {}, settings::Range{ 0.0f, 0.95f } }.Help("Henyey-Greenstein anisotropy: higher brightens fog toward the sun."),
+			settings::Field{ "FogAlbedo", "Fog albedo", &Settings::fogAlbedo, {}, settings::Range{ 0.0f, 1.0f } }.Help("Share of the fog's extinction that scatters light rather than absorbing it."),
 			settings::Field{ "SkyViewSteps", "Sky-view steps", &Settings::skyViewSteps, {}, settings::Range{ 8u, 64u } }.Help("Ray-march steps of the per-frame sky-view LUT.") }
 	};
 }

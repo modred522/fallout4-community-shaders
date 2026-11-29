@@ -40,6 +40,7 @@ namespace cs::features
 		namespace at = atmosphere;
 
 		constexpr auto kLutPath = L"Data\\Shaders\\FO4\\Atmosphere\\LutCS.hlsl";
+		constexpr auto kAerialPath = L"Data\\Shaders\\FO4\\Atmosphere\\AerialCS.hlsl";
 		// Model.hlsli: the consumers draw the feature only when this marker is set.
 		constexpr float kProducedMarker = 1234.5f;
 		constexpr float kPi = 3.14159265f;
@@ -69,9 +70,9 @@ namespace cs::features
 		// clear NAC noon with exposure locked (2026-11-29).
 		constexpr float kAmbientSkyShare = 0.65f;
 
-		winrt::com_ptr<ID3D11ComputeShader> Compile(std::string_view a_name, const char* a_entry)
+		winrt::com_ptr<ID3D11ComputeShader> Compile(std::string_view a_name, const char* a_entry, const wchar_t* a_path = kLutPath, const cs::util::ShaderDefines& a_defines = {})
 		{
-			auto shader = cs::util::CompileShaderAs<ID3D11ComputeShader>(kLutPath, {}, a_entry);
+			auto shader = cs::util::CompileShaderAs<ID3D11ComputeShader>(a_path, a_defines, a_entry);
 			if (shader)
 				cs::util::detail::SetShaderName(shader.get(), a_name);
 			else
@@ -227,6 +228,48 @@ namespace cs::features
 			return std::lerp(night, day, a_day);
 		}
 
+		// The weather's FO4 fog as an exponential height fog. The stock curve ((d - near) / (far - near))^power with a
+		// low power is mostly an immediate veil (NAC fog: 65 percent at 50 m, 74 at 200 m), which no exponential follows;
+		// extinction matches where it reaches 3/4 of its maximum opacity, close to a least-squares fit over 30 m to 3 km
+		// (NAC fog 5.9 per km, clear 0.63 per km). The height profile comes from the near height mid and range
+		// and the high density scale (fog at height relative to low), the cap from the maximum opacity.
+		struct FogShape
+		{
+			float sigma = 0.0f;  // per km
+			float floor = 1.0f;
+			float base = 0.0f;    // world units
+			float height = 1.0f;  // world units
+			float maxOpacity = 1.0f;
+			float farDistance = 0.0f;  // world units
+		};
+
+		FogShape WeatherFog(const RE::TESWeather* a_weather, float a_day)
+		{
+			FogShape shape;
+			if (!a_weather)
+				return shape;
+			const float* f = a_weather->fogData;
+			const auto pick = [a_day](float a_dayValue, float a_nightValue) { return std::lerp(a_nightValue, a_dayValue, a_day); };
+			const float nearDistance = pick(f[0], f[2]);
+			const float farDistance = (std::max)(pick(f[1], f[3]), nearDistance + 1.0f);
+			const float power = (std::max)(pick(f[4], f[5]), 0.01f);
+			shape.maxOpacity = std::clamp(pick(f[6], f[7]), 0.05f, 1.0f);
+			const float target = 0.75f * shape.maxOpacity;
+			const float distance = nearDistance + (farDistance - nearDistance) * std::pow(target, 1.0f / power);
+			shape.sigma = -std::log(1.0f - target) / (std::max)(distance * kUnitsToKm, 1e-4f);
+			shape.base = pick(f[8], f[10]);
+			shape.height = (std::max)(pick(f[9], f[11]) / 3.0f, 1.0f);
+			shape.floor = std::clamp(pick(f[12], f[13]), 0.0f, 1.0f);
+			shape.farDistance = farDistance;
+			return shape;
+		}
+
+		FogShape Lerp(const FogShape& a_from, const FogShape& a_to, float a_t)
+		{
+			return { std::lerp(a_from.sigma, a_to.sigma, a_t), std::lerp(a_from.floor, a_to.floor, a_t), std::lerp(a_from.base, a_to.base, a_t),
+				std::lerp(a_from.height, a_to.height, a_t), std::lerp(a_from.maxOpacity, a_to.maxOpacity, a_t), std::lerp(a_from.farDistance, a_to.farDistance, a_t) };
+		}
+
 		// Saturation of the current authored upper sky color. Weather flags cannot tell overcast apart (NAC flags its
 		// clear weathers cloudy); a grey authored sky is the artist's overcast, rain or fog.
 		float SkySaturation(const RE::Sky& a_sky)
@@ -292,8 +335,10 @@ namespace cs::features
 	void Atmosphere::Load()
 	{
 		if (!cs::engine::RegisterFeatureShaderBindings(*this, [this](cs::engine::ShaderReplacementRegistration& a_registration) {
-				if (a_registration.targetId == cs::engine::ShaderInjectionTarget::kBsSky) {
-					a_registration.bind = [this](ID3D11DeviceContext* a_context) { BindSky(a_context); };
+				using Target = cs::engine::ShaderInjectionTarget;
+				const auto target = a_registration.targetId;
+				if (target == Target::kBsSky || target == Target::kBsdfComposite || target == Target::kEffect || target == Target::kDistantTree || target == Target::kBsWater) {
+					a_registration.bind = [this](ID3D11DeviceContext* a_context) { BindConsumers(a_context); };
 					// The sky keeps its ATMOSPHERE branch while the feature is off; the marker then holds it on the stock colors.
 					a_registration.bindWhileDisabled = true;
 				}
@@ -306,6 +351,8 @@ namespace cs::features
 			FailLoad("Sky & Atmosphere needs the water-update render hook.");
 			return;
 		}
+		if (!cs::engine::RegisterPreDeferredComposite(*this, [this] { OnPreComposite(); }))
+			L->warn("Sky & Atmosphere: no deferred-composite hook; the stock fog stays.");
 		_registrationsReady.store(true, std::memory_order_release);
 	}
 
@@ -363,6 +410,28 @@ namespace cs::features
 		_transmittanceCS = Compile("Atmosphere/Transmittance.CS", "CS_Transmittance");
 		_multiScatteringCS = Compile("Atmosphere/MultiScattering.CS", "CS_MultiScattering");
 		_skyViewCS = Compile("Atmosphere/SkyView.CS", "CS_SkyView");
+		_ambientCS = Compile("Atmosphere/SkyAmbient.CS", "CS_SkyAmbient");
+		_aerialCS = Compile("Atmosphere/AerialPerspective.CS", "CS_AerialPerspective", kAerialPath, { { "FO4CS_SUBSTRATE", "1" } });
+
+		_ambient = cs::render::CreateComputeTexture(1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, "Atmosphere/Ambient");
+		const D3D11_TEXTURE3D_DESC aerial{
+			.Width = kAerialSize,
+			.Height = kAerialSize,
+			.Depth = kAerialSize,
+			.MipLevels = 1,
+			.Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+			.Usage = D3D11_USAGE_DEFAULT,
+			.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
+			.CPUAccessFlags = 0,
+			.MiscFlags = 0
+		};
+		if (!_ambient || FAILED(a_device->CreateTexture3D(&aerial, nullptr, _aerial.put())) ||
+			FAILED(a_device->CreateShaderResourceView(_aerial.get(), nullptr, _aerialSRV.put())) ||
+			FAILED(a_device->CreateUnorderedAccessView(_aerial.get(), nullptr, _aerialUAV.put())))
+			return false;
+		cs::render::annotation::SetName(_aerial.get(), "Atmosphere/AerialPerspective");
+		if (!_ambientCS || !_aerialCS)
+			L->warn("Sky & Atmosphere: the fog passes did not compile; the stock fog stays.");
 		return _transmittanceCS && _multiScatteringCS && _skyViewCS;
 	}
 
@@ -410,6 +479,18 @@ namespace cs::features
 			const float pct = std::clamp(sky->currentWeatherPct, 0.0f, 1.0f);
 			_inputs.fogFar = sky->lastWeather && last > 0.0f ? std::lerp(last, current, pct) : current;
 			_inputs.weatherHaze = _inputs.fogFar > 0.0f ? std::clamp(kReferenceFogHalf / _inputs.fogFar, 0.75f, 8.0f) : 1.0f;
+			const FogShape currentFog = WeatherFog(sky->currentWeather, day);
+			const FogShape fog = sky->lastWeather ? Lerp(WeatherFog(sky->lastWeather, day), currentFog, pct) : currentFog;
+			_inputs.fogSigma = fog.sigma;
+			_inputs.fogFloor = fog.floor;
+			_inputs.fogBase = fog.base * kUnitsToKm;
+			_inputs.fogInverseHeight = 1.0f / (std::max)(fog.height * kUnitsToKm, 1e-4f);
+			_inputs.fogMaxOpacity = fog.maxOpacity;
+			_inputs.fogSkyDistance = fog.farDistance * kUnitsToKm;
+			// The authored fog color (FO4 radiance of fully fogged pixels), for weathers that keep their authored sky.
+			const auto& fogNear = sky->skyColor[RE::TESWeather::kFogNear];
+			const auto& fogFar = sky->skyColor[RE::TESWeather::kFogFar];
+			_inputs.authoredFog = { 0.5f * (fogNear.r + fogFar.r), 0.5f * (fogNear.g + fogFar.g), 0.5f * (fogNear.b + fogFar.b) };
 			_inputs.ambientSkyLuminance = kPi * kAmbientSkyShare * _ambientUp.load(std::memory_order_relaxed);
 			_inputs.skySaturation = SkySaturation(*sky);
 			const float covered = sky->lastWeather ? std::lerp(CoveredWeather(sky->lastWeather), CoveredWeather(sky->currentWeather), pct) : CoveredWeather(sky->currentWeather);
@@ -495,6 +576,11 @@ namespace cs::features
 		const float authored = (std::max)(_settings.authoredBlend, _inputs.weatherSkyBlend * _settings.weatherSkyBlend);
 		p[10] = { authored, _settings.cloudRelight, _settings.sunGlare, _settings.starBrightness };
 		p[11] = { glow * 0.5f, glow * 0.65f, glow, 0.0f };
+		const float fogDensity = _settings.fog ? _settings.fogDensity : 0.0f;
+		p[12] = { _inputs.fogSigma * fogDensity, _inputs.fogFloor, _inputs.fogBase, _inputs.fogInverseHeight };
+		p[13] = { _settings.fogAlbedo, _settings.fogPhase, _settings.fog ? _inputs.fogMaxOpacity : 0.0f, _settings.fog ? _inputs.fogSkyDistance : 0.0f };
+		p[14] = { kAerialDistance, _settings.fog && _ambientValid && _aerialValid.load(std::memory_order_acquire) ? 1.0f : 0.0f, 0.0f, 0.0f };
+		p[15] = { _inputs.authoredFog.x, _inputs.authoredFog.y, _inputs.authoredFog.z, authored };
 		return p;
 	}
 
@@ -528,7 +614,7 @@ namespace cs::features
 
 	void Atmosphere::RenderLuts(ID3D11DeviceContext* a_context, const Params& a_params)
 	{
-		cs::engine::ComputeOMScope scope(a_context, 2, 1, 3, 1);
+		cs::engine::ComputeOMScope scope(a_context, 3, 1, 4, 1);
 		LutCB data{};
 		std::memcpy(data.atmosphere, a_params.data(), sizeof(data.atmosphere));
 		data.lutSize[0] = kTransmittanceWidth;
@@ -547,15 +633,15 @@ namespace cs::features
 
 		const auto pass = [&](ID3D11ComputeShader* a_shader, std::initializer_list<ID3D11ShaderResourceView*> a_srvs, UINT a_uavSlot,
 							  ID3D11UnorderedAccessView* a_uav, UINT a_x, UINT a_y, UINT a_z) {
-			ID3D11ShaderResourceView* srvs[2]{};
+			ID3D11ShaderResourceView* srvs[3]{};
 			std::copy(a_srvs.begin(), a_srvs.end(), srvs);
-			a_context->CSSetShaderResources(0, 2, srvs);
+			a_context->CSSetShaderResources(0, 3, srvs);
 			a_context->CSSetUnorderedAccessViews(a_uavSlot, 1, &a_uav, nullptr);
 			a_context->CSSetShader(a_shader, nullptr, 0);
 			a_context->Dispatch(a_x, a_y, a_z);
-			ID3D11ShaderResourceView* noSRVs[2]{};
+			ID3D11ShaderResourceView* noSRVs[3]{};
 			ID3D11UnorderedAccessView* noUAV = nullptr;
-			a_context->CSSetShaderResources(0, 2, noSRVs);
+			a_context->CSSetShaderResources(0, 3, noSRVs);
 			a_context->CSSetUnorderedAccessViews(a_uavSlot, 1, &noUAV, nullptr);
 		};
 
@@ -587,6 +673,11 @@ namespace cs::features
 			pass(_skyViewCS.get(), { _transmittance->srv.get(), _multiScattering->srv.get() }, 2, _skyViewUAV.get(),
 				Groups(kSkyViewWidth, 8), Groups(kSkyViewHeight, 8), kSkyViewSlices);
 		}
+		if (_ambientCS && _ambient) {
+			cs::render::annotation::ScopedEvent event("Atmosphere::Ambient");
+			pass(_ambientCS.get(), { _transmittance->srv.get(), _multiScattering->srv.get(), _skyViewSRV.get() }, 3, _ambient->uav.get(), 1, 1, 1);
+			_ambientValid = true;
+		}
 
 		ID3D11SamplerState* noSampler = nullptr;
 		a_context->CSSetSamplers(0, 1, &noSampler);
@@ -594,16 +685,44 @@ namespace cs::features
 		a_context->CSSetConstantBuffers(0, 1, &buffer);
 	}
 
-	void Atmosphere::BindSky(ID3D11DeviceContext* a_context)
+	void Atmosphere::BindConsumers(ID3D11DeviceContext* a_context)
 	{
 		if (!a_context)
 			return;
 		const bool ready = _produced.load(std::memory_order_acquire) && _transmittance && _skyViewSRV;
-		ID3D11ShaderResourceView* views[2]{
+		const bool fog = ready && _aerialValid.load(std::memory_order_acquire) && _ambient;
+		ID3D11ShaderResourceView* views[4]{
 			ready ? _transmittance->srv.get() : nullptr,
-			ready ? _skyViewSRV.get() : nullptr
+			ready ? _skyViewSRV.get() : nullptr,
+			fog ? _aerialSRV.get() : nullptr,
+			fog ? _ambient->srv.get() : nullptr
 		};
-		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereSkySlot.first, 2, views);
+		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereSkySlot.first, 4, views);
+	}
+
+	void Atmosphere::OnPreComposite()
+	{
+		if (!_produced.load(std::memory_order_acquire) || !_settings.fog || !_aerialCS || !_aerialUAV)
+			return;
+		auto* context = cs::engine::GetImmediateContext();
+		if (!context)
+			return;
+		cs::engine::ComputeOMScope scope(context, 2, 1, 1, 0);
+		cs::render::ScopedComputeSharedDataBinding substrate(context);
+		cs::render::annotation::ScopedEvent event("Atmosphere::Aerial");
+		ID3D11ShaderResourceView* srvs[2]{ _transmittance->srv.get(), _multiScattering->srv.get() };
+		context->CSSetShaderResources(0, 2, srvs);
+		ID3D11SamplerState* sampler = cs::render::GetLinearClampSampler();
+		context->CSSetSamplers(0, 1, &sampler);
+		ID3D11UnorderedAccessView* uav = _aerialUAV.get();
+		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+		context->CSSetShader(_aerialCS.get(), nullptr, 0);
+		context->Dispatch(Groups(kAerialSize, 8), Groups(kAerialSize, 8), 1);
+		uav = nullptr;
+		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+		ID3D11ShaderResourceView* noSRVs[2]{};
+		context->CSSetShaderResources(0, 2, noSRVs);
+		_aerialValid.store(true, std::memory_order_release);
 	}
 
 	void Atmosphere::WriteSharedData(cs::render::SharedFeatureDataCB&, cs::render::FO4SharedDataCB& a_fo4)
@@ -612,6 +731,7 @@ namespace cs::features
 		const auto& rows = a_fo4.DirectionalAmbient;
 		const auto up = [](const DirectX::XMFLOAT4& a_row) { return std::pow((std::max)(a_row.z + a_row.w, 0.0f), 2.2f); };
 		_ambientUp.store(Luminance(up(rows[0]), up(rows[1]), up(rows[2])), std::memory_order_relaxed);
+
 		if (!_produced.load(std::memory_order_acquire))
 			return;
 		std::memcpy(a_fo4.AtmosphereData, _params.data(), sizeof(a_fo4.AtmosphereData));
@@ -654,6 +774,12 @@ namespace cs::features
 			field(&Settings::ozone, { .format = "%.2f" });
 			field(&Settings::groundAlbedo, { .format = "%.2f" });
 			field(&Settings::multipleScattering, { .format = "%.2f" });
+		}
+		if (const ui::Section section{ "atmosphere-fog", "Fog" }; section) {
+			field(&Settings::fog);
+			field(&Settings::fogDensity, { .format = "%.2f" });
+			field(&Settings::fogPhase, { .format = "%.2f" });
+			field(&Settings::fogAlbedo, { .format = "%.2f" });
 		}
 		if (const ui::Section section{ "atmosphere-night", "Night" }; section) {
 			field(&Settings::moonBrightness, { .format = "%.2f" });

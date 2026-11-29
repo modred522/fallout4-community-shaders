@@ -4,24 +4,10 @@
 // Sky shader consumer: the dome from the sky-view LUTs, the sun, moon and stars through the atmosphere's
 // transmittance, and the 2D cloud layers relit by the same light. Needs FO4SharedData (b7) for the parameters.
 
-#include "FO4/Atmosphere/Lut.hlsli"
-#include "FO4/LinearSampler.hlsli"
-
-Texture2D<float4> AtmosphereTransmittance : register(t92);
-Texture2DArray<float4> AtmosphereSkyView : register(t93);
+#include "FO4/Atmosphere/Fog.hlsli"
 
 namespace Atmosphere
 {
-	bool Active()
-	{
-		return FO4SharedData::AtmosphereData[8].w == kProducedMarker;
-	}
-
-	Params Current()
-	{
-		return MakeParams(FO4SharedData::AtmosphereData);
-	}
-
 	float Luminance(float3 a_color)
 	{
 		return dot(a_color, float3(0.2126, 0.7152, 0.0722));
@@ -51,13 +37,13 @@ namespace Atmosphere
 
 	float3 Dome(float3 a_dir, float3 a_authored)
 	{
-		return lerp(SkyRadiance(a_dir), a_authored, FO4SharedData::AtmosphereData[10].x);
+		return FogSky(a_dir, lerp(SkyRadiance(a_dir), a_authored, FO4SharedData::AtmosphereData[10].x));
 	}
 
 	// Sun and moon billboards keep their authored brightness; the hue is the transmittance along the view.
 	float3 CelestialBody(float3 a_dir, float3 a_authored)
 	{
-		return Retint(a_authored, CameraTransmittance(a_dir));
+		return Retint(a_authored, CameraTransmittance(a_dir)) * SkyFogTransmittance(a_dir);
 	}
 
 	float3 SunGlare(float3 a_dir, float3 a_authored)
@@ -68,7 +54,7 @@ namespace Atmosphere
 	// Stars are dimmed by the full extinction along the view.
 	float3 Stars(float3 a_dir, float3 a_authored)
 	{
-		return a_authored * CameraTransmittance(a_dir) * FO4SharedData::AtmosphereData[10].w;
+		return a_authored * CameraTransmittance(a_dir) * FO4SharedData::AtmosphereData[10].w * SkyFogTransmittance(a_dir);
 	}
 
 	// Light reaching the clouds: the sun and moon through the atmosphere plus the sky's irradiance from above.
@@ -86,9 +72,9 @@ namespace Atmosphere
 		return direct + sky * PI;
 	}
 
-	float3 Cloud(float3 a_authored)
+	float3 Cloud(float3 a_dir, float3 a_authored)
 	{
-		return lerp(a_authored, Retint(a_authored, CloudLight()), FO4SharedData::AtmosphereData[10].y);
+		return FogSky(a_dir, lerp(a_authored, Retint(a_authored, CloudLight()), FO4SharedData::AtmosphereData[10].y));
 	}
 }
 

@@ -100,6 +100,8 @@ namespace
 			{ "FO4/Atmosphere/LutCS.hlsl", "cs_5_0", {}, {}, "CS_Transmittance" },
 			{ "FO4/Atmosphere/LutCS.hlsl", "cs_5_0", {}, {}, "CS_MultiScattering" },
 			{ "FO4/Atmosphere/LutCS.hlsl", "cs_5_0", {}, {}, "CS_SkyView" },
+			{ "FO4/Atmosphere/LutCS.hlsl", "cs_5_0", {}, {}, "CS_SkyAmbient" },
+			{ "FO4/Atmosphere/AerialCS.hlsl", "cs_5_0", {}, { Toggle("FO4CS_SUBSTRATE") }, "CS_AerialPerspective" },
 			{ "FO4/PostProcessing/HistogramCS.hlsl", "cs_5_0", {}, {}, "CS_Histogram" },
 			{ "FO4/PostProcessing/HistogramCS.hlsl", "cs_5_0", {}, {}, "CS_Average" },
 			{ "PostProcessing/CODBloom/bloom.cs.hlsl", "cs_5_0", {}, {}, "CS_Threshold" },

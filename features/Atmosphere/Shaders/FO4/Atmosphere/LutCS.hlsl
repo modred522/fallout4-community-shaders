@@ -6,7 +6,7 @@
 
 cbuffer AtmosphereLut : register(b0)
 {
-	float4 AtmosphereData[12];
+	float4 AtmosphereData[16];
 	// xy transmittance size, zw multiple-scattering size.
 	uint4 LutSize;
 	// xy sky-view size, z sky-view steps, w multiple-scattering directions per axis.
@@ -15,11 +15,13 @@ cbuffer AtmosphereLut : register(b0)
 
 Texture2D<float4> TransmittanceLut : register(t0);
 Texture2D<float4> MultiScatteringLut : register(t1);
+Texture2DArray<float4> SkyViewLut : register(t2);
 SamplerState LutSampler : register(s0);
 
 RWTexture2D<float4> OutTransmittance : register(u0);
 RWTexture2D<float4> OutMultiScattering : register(u1);
 RWTexture2DArray<float4> OutSkyView : register(u2);
+RWTexture2D<float4> OutAmbient : register(u3);
 
 static const uint kTransmittanceSteps = 40;
 static const uint kMultiScatteringSteps = 20;
@@ -146,4 +148,37 @@ static const uint kMultiScatteringSteps = 20;
 		throughput *= stepTransmittance;
 	}
 	OutSkyView[a_id] = float4(luminance, 1.0);
+}
+
+// Ambient radiance for the fog (and later the froxel volume): the mean over the sphere of the sky above (FO4 units,
+// with the brightness scale) and the ground below, lit by the sun, moon and that sky. One group of 64 stratified
+// directions over the upper hemisphere.
+groupshared float3 AmbientSum[64];
+
+[numthreads(64, 1, 1)] void CS_SkyAmbient(uint a_index : SV_GroupIndex) {
+	const Atmosphere::Params p = Atmosphere::MakeParams(AtmosphereData);
+	const float cosTheta = ((a_index / 8) + 0.5) / 8.0;
+	const float sinTheta = sqrt(max(1.0 - cosTheta * cosTheta, 0.0));
+	const float phi = 2.0 * Atmosphere::PI * ((a_index % 8) + 0.5) / 8.0;
+	const float3 dir = float3(sinTheta * cos(phi), sinTheta * sin(phi), cosTheta);
+	const float r = Atmosphere::CameraRadius(p);
+	const float3 sunDir = AtmosphereData[6].xyz;
+	const float3 moonDir = AtmosphereData[8].xyz;
+	const float3 sky = Atmosphere::SkyView(SkyViewLut, LutSampler, p, dir, sunDir, 0.0) * AtmosphereData[7].rgb +
+	                   Atmosphere::SkyView(SkyViewLut, LutSampler, p, dir, moonDir, 1.0) * AtmosphereData[9].rgb;
+	AmbientSum[a_index] = sky * AtmosphereData[9].w + AtmosphereData[11].rgb;
+	GroupMemoryBarrierWithGroupSync();
+	for (uint stride = 32; stride > 0; stride >>= 1) {
+		if (a_index < stride)
+			AmbientSum[a_index] += AmbientSum[a_index + stride];
+		GroupMemoryBarrierWithGroupSync();
+	}
+	if (a_index == 0) {
+		const float3 skyMean = AmbientSum[0] / 64.0;
+		// FO4 radiance of the ground: albedo * (direct illuminance + the sky's irradiance over pi times pi).
+		const float3 direct = AtmosphereData[7].rgb * Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, sunDir.z) * saturate(sunDir.z) +
+		                      AtmosphereData[9].rgb * Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, moonDir.z) * saturate(moonDir.z);
+		const float3 ground = p.groundAlbedo * (direct + skyMean);
+		OutAmbient[uint2(0, 0)] = float4(0.5 * (skyMean + ground), 1.0);
+	}
 }

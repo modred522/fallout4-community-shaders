@@ -813,6 +813,19 @@ PSOutput main(PSInput input)
 		FO4_FOG_FORWARD_COLOR(input.FogParam.xyz, input.Position.xyz),
 		input.FogParam.www);
 #		endif
+#		if defined(FO4_ATMOSPHERE_FOG) && !defined(PIPBOY_SCREEN)
+	[branch] if (Atmosphere::FogActive())
+	{
+		const float4 fogLayer = Atmosphere::Layer(FO4Forward::WorldPosition(input.Position.xyz), FO4Forward::ScreenUV(input.Position.xyz));
+#			if defined(ADDBLEND)
+		blendedColor = lightColor * (1.0 - fogLayer.a);
+#			elif defined(MULTBLEND)
+		blendedColor = lerp(lerp(lightColor, 1.0.xxx, fogLayer.a), 1.0.xxx, 1.0 - alpha);
+#			else
+		blendedColor = lerp(lightColor, fogLayer.rgb, fogLayer.a);
+#			endif
+	}
+#		endif
 
 	float4 finalColor = float4(blendedColor, alpha);
 #		if !defined(PREMULTIPLY_ALPHA) && !defined(PIPBOY_SCREEN)
