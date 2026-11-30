@@ -179,7 +179,7 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 				// (two-stream diffusion, g about 0.85 for droplets), scattered about isotropically. Octave sums
 				// (Wrenninge) lose most of this energy in thick clouds, which then render as storm grey. Near the lit
 				// surface the diffusive field's fluence is two to three times the incident flux, so the isotropic share
-				// 1 / (4 pi) is scaled by CloudMarch.w (2.5 by default: fair cumulus white rather than grey).
+				// 1 / (4 pi) is scaled by CloudMarch.w (3.4 by default: a thick cloud's lit face reflects about 0.85 of the light).
 				const float diffuse = 1.0 / (1.0 + 0.11 * lightDepth);
 				const float multiple = msStrength * diffuse / (4.0 * Clouds::PI);
 				const float beer = exp(-lightDepth);

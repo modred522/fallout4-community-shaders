@@ -74,8 +74,10 @@ namespace cs::features::atmosphere
 		float interiorFogDensity = 1.0f;
 		// Volumetric clouds (P6): a 2.5D layer whose coverage and type follow the weather.
 		bool volumetricClouds = true;
-		float cloudCoverage = 1.0f;     // scale of the weather's coverage
-		float cloudDensity = 90.0f;     // extinction per km at full density
+		float cloudCoverage = 1.0f;  // scale of the weather's coverage
+		// Extinction per km at full density. 180 (2026-11-30, from 90): cumulus optical depths, so the cloud bodies shade
+		// from the lit side to the far side as in the references (lit / shadow luminance about 2.1-2.9 at a 35 degree sun).
+		float cloudDensity = 180.0f;
 		float cloudBase = 1.5f;         // km above sea level
 		float cloudThickness = 2.5f;    // km
 		float cloudShapeSize = 9.0f;    // km per shape noise tile
@@ -83,12 +85,14 @@ namespace cs::features::atmosphere
 		float cloudDetail = 0.4f;       // edge erosion
 		std::uint32_t cloudSteps = 64;  // primary ray-march steps
 		float cloudAmbient = 1.0f;
-		float cloudMultipleScattering = 2.5f;  // scale of the diffusion term (light scattered many times inside the cloud)
-		float cloudNoiseBlur = 1.0f;           // scale of the noise filter's footprint (1: one pixel)
-		float cloudLayerPull = 0.25f;          // pull of the game's 2D layer coverage
-		float cloudDistance = 60.0f;           // km
-		bool cloudReplaceLayers = true;        // the volumetric clouds replace the weather's 2D layers and their shadows
-		bool cloudFreeze = false;              // development: the clouds hold still (the same clouds in every capture)
+		// Scale of the diffusion term (light scattered many times inside the cloud). 3.4 (2026-11-30, from 2.5): the lit
+		// faces of a thick cloud reflect about 0.85 of the sunlight, and the denser bodies keep their brightness.
+		float cloudMultipleScattering = 3.4f;
+		float cloudNoiseBlur = 1.0f;     // scale of the noise filter's footprint (1: one pixel)
+		float cloudLayerPull = 0.25f;    // pull of the game's 2D layer coverage
+		float cloudDistance = 60.0f;     // km
+		bool cloudReplaceLayers = true;  // the volumetric clouds replace the weather's 2D layers and their shadows
+		bool cloudFreeze = false;        // development: the clouds hold still (the same clouds in every capture)
 		// Quality.
 		std::uint32_t skyViewSteps = 48;
 	};
