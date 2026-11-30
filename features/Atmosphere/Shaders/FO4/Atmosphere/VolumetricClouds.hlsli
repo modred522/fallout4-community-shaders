@@ -34,7 +34,7 @@ cbuffer VolumetricClouds : register(b0)
 	// The world shadow map: xy origin (km, absolute world), z extent (km); w the cloud cube's face this frame.
 	float4 CloudShadowMapView;
 	// Cloud bodies: x blend from the smooth coverage field to the cell map, y the coverage inside a body (fair weather),
-	// z the tops' scale.
+	// z the tops' scale, w the time of day's convection (0.35 at night, 1 in the afternoon).
 	float4 CloudShape;
 };
 
@@ -63,6 +63,9 @@ namespace Clouds
 	// The cloud bodies' layer: from the shell's bottom up to this many km (bases up to 0.5 km up, towers to about 5.5 km
 	// deep), each body within its own base and top (the vertical profile method of Nubis, Schneider 2022).
 	static const float kBodyLayerHeight = 6.0;
+	// The fragments' layer: from this many km above the shell's bottom, this deep, at the weather's coverage plus this
+	// and at this density.
+	static const float kFragmentBase = 0.05, kFragmentDepth = 0.4, kFragmentCoverage = 0.07, kFragmentDensity = 0.55;
 
 	// The top of the layer the trace marches (km above sea level).
 	float LayerTop()
@@ -102,20 +105,22 @@ namespace Clouds
 	// Cloud bodies' vertical profile: a flat base at the layer's bottom and a top that falls from the core to the
 	// outline (a dome for cumulus, flat for stratus), each cloud taller or lower; the top's last 40 percent is a ramp the
 	// shape noise carves, so the profile is an envelope, not the cloud's surface.
-	// A body's own vertical range (km above the shell's bottom): x base, y depth. Bases sit level within a group of clouds
-	// (the condensation level) and differ by up to 0.3 km between groups (more stacked the bases into lenses). The depth is the cloud's envelope,
-	// not its outline: the coverage rises from a body's outline to its core and the profile falls toward the top, so
-	// only the core reaches the top and the clouds dome by themselves (Schneider 2015); per-column tops extruded the
-	// outlines into walls. Envelopes (about twice the visible cloud): stratus 0.4-0.8 km, stratocumulus 1-2 km, cumulus
-	// 2-4 km with the convective field, 40 percent more where it is strong (towers).
-	float2 BodyRange(float a_type, float a_variation, float2 a_profile)
+	// A body's own vertical range (km above the shell's bottom): x base, y depth (its envelope, about twice the visible
+	// cloud: the coverage rises from a body's outline to its core and the profile falls toward the top, so only the core
+	// reaches up and the clouds dome, Schneider 2015). Bases sit level within a group of clouds. The species follow the
+	// cloud's size (a_profile.z, 0.1 for the smallest cells to 1 for the largest): small cells make low, flat humilis,
+	// middle ones mediocris, and only the largest grow tall, towering (congestus) where the convection is strong; the
+	// convection follows its field and the time of day (CloudShape.w: low in the morning, strongest in the afternoon,
+	// flattening toward evening). Size-blind envelopes raised the small cells into a crowd of pillars.
+	float2 BodyRange(float a_type, float a_variation, float3 a_profile)
 	{
-		const float base = 0.3 * a_profile.x;
-		const float convection = a_profile.y;
+		const float base = 0.12 * a_profile.x;
+		const float size = a_profile.z;
+		const float convection = saturate(a_profile.y * (0.3 + 0.9 * CloudShape.w));
 		const float stratus = lerp(0.4, 0.8, a_variation);
-		const float stratocumulus = lerp(1.0, 2.0, 0.5 * (a_variation + convection));
-		const float tower = 1.0 + 0.4 * smoothstep(0.65, 1.0, convection) * smoothstep(0.55, 0.95, a_variation);
-		const float cumulus = lerp(2.0, 4.0, convection) * lerp(0.85, 1.15, a_variation) * tower;
+		const float stratocumulus = lerp(0.8, 1.8, 0.5 * (size + a_variation));
+		const float tower = 1.0 + 0.7 * smoothstep(0.7, 1.0, convection) * smoothstep(0.75, 1.0, size) * smoothstep(0.6, 0.95, a_variation);
+		const float cumulus = lerp(0.7, 3.2, size * lerp(0.6, 1.0, convection)) * lerp(0.85, 1.15, a_variation) * tower;
 		const float depth = a_type < 0.5 ? lerp(stratus, stratocumulus, a_type * 2.0) : lerp(stratocumulus, cumulus, a_type * 2.0 - 1.0);
 		return float2(base, depth * CloudShape.z);
 	}
@@ -166,44 +171,86 @@ namespace Clouds
 		return float4(lerp(field, body, CloudShape.x), type, depth, map.a);
 	}
 
-	float2 ColumnProfile(float2 a_xy)
+	float3 ColumnProfile(float2 a_xy)
 	{
-		return CloudProfileMap.SampleLevel(CloudWrapSampler, (a_xy + CloudWind.xy) / CloudWeather.w, 0).rg;
+		return CloudProfileMap.SampleLevel(CloudWrapSampler, (a_xy + CloudWind.xy) / CloudWeather.w, 0).rgb;
 	}
 
-	// Density (0..1) at a world position (km) of height fraction a_height; a_footprint (km) is the width the sample stands
-	// for, which picks each noise's mip (a texel per footprint); a_cheap skips the detail erosion.
+	// The shape noise at a period (km) over a profile, eroded by a coverage (Schneider 2015): thin cover keeps only the
+	// noise's cores.
+	float ShapeBase(float3 a_position, float a_footprint, float a_period, float a_gradient, float a_coverage)
+	{
+		const float mip = max(log2(a_footprint * kShapeSize / a_period), 0.0);
+		const float4 shape = CloudShapeNoise.SampleLevel(CloudWrapSampler, a_position / a_period, mip);
+		const float lowFrequency = shape.g * 0.625 + shape.b * 0.25 + shape.a * 0.125;
+		const float base = saturate(Remap(shape.r, -(1.0 - lowFrequency), 1.0, 0.0, 1.0)) * a_gradient;
+		return saturate(Remap(base, 1.0 - a_coverage, 1.0, 0.0, 1.0)) * a_coverage;
+	}
+
+	// The scattered fragments between the bodies (cumulus humilis and fractus, broken patches): a thin layer at the bodies'
+	// bases from the smooth coverage field and the shape noise at its own scale, as the clouds were before the bodies,
+	// only flat. The bodies alone left the sky between them empty, which the user found less real than the old fragments.
+	float FragmentBase(float3 a_position, float a_footprint, float a_fraction)
+	{
+		const float r = CloudWeatherMap.SampleLevel(CloudWrapSampler, (a_position.xy + CloudWind.xy) / CloudWeather.w, 0).r;
+		const float coverage = g_coverage + kFragmentCoverage;
+		const float field = saturate(coverage + (r - 0.5) * 0.7 * saturate(coverage * 3.0)) * saturate(coverage * 8.0);
+		const float gradient = saturate(a_fraction / 0.3) * saturate((1.0 - a_fraction) / 0.6);
+		return ShapeBase(a_position, a_footprint, CloudNoise.x, gradient, field);
+	}
+
+	// Density (0..1) at a world position (km) of height fraction a_height (the smooth field's shell); a_footprint (km) is
+	// the width the sample stands for, which picks each noise's mip (a texel per footprint); a_cheap skips the detail
+	// erosion.
 	float Density(float3 a_position, float a_height, float a_footprint, bool a_cheap)
 	{
 		const float4 column = Column(a_position.xy);
-		[branch] if (column.x <= 0.0) return 0.0;
-		float gradient = HeightGradient(a_height, column.y);
-		// The bodies' height fraction within their own range (the detail's wisps and billows follow it too).
-		float height = a_height;
-		[branch] if (CloudShape.x > 0.5)
+		float base = 0.0, scale = 1.0, height = a_height;
+		[branch] if (CloudShape.x < 0.5)
 		{
-			const float2 range = BodyRange(column.y, column.w, ColumnProfile(a_position.xy));
-			height = (a_position.z - CloudShell.x - range.x) / max(range.y, 1e-3);
-			[branch] if (height < 0.0 || height >= 1.0) return 0.0;
-			gradient = BodyGradient(height, range.y, column.y);
+			[branch] if (column.x <= 0.0) return 0.0;
+			const float gradient = HeightGradient(a_height, column.y);
+			[branch] if (gradient <= 0.0) return 0.0;
+			base = ShapeBase(a_position, a_footprint, CloudNoise.x, gradient, column.x);
 		}
-		[branch] if (gradient <= 0.0) return 0.0;
-		// The cloud bodies take the shape noise at a finer scale than their own (its billows inside each cloud); the smooth
-		// field's clouds are the noise's own blobs.
-		const float shapePeriod = CloudNoise.x / lerp(1.0, kBodyShapeScale, CloudShape.x);
-		const float shapeMip = max(log2(a_footprint * kShapeSize / shapePeriod), 0.0);
-		const float4 shape = CloudShapeNoise.SampleLevel(CloudWrapSampler, a_position / shapePeriod, shapeMip);
-		const float lowFrequency = shape.g * 0.625 + shape.b * 0.25 + shape.a * 0.125;
-		float base = saturate(Remap(shape.r, -(1.0 - lowFrequency), 1.0, 0.0, 1.0)) * gradient;
-		// Coverage erosion: thin cover keeps only the cores.
-		base = saturate(Remap(base, 1.0 - column.x, 1.0, 0.0, 1.0)) * column.x;
-		[branch] if (a_cheap || base <= 0.0) return base;
+		else
+		{
+			// The bodies, within their own vertical range; the detail's wisps and billows follow its height fraction.
+			[branch] if (column.x > 0.0)
+			{
+				const float3 profile = ColumnProfile(a_position.xy);
+				const float2 range = BodyRange(column.y, column.w, profile);
+				const float h = (a_position.z - CloudShell.x - range.x) / max(range.y, 1e-3);
+				[branch] if (h >= 0.0 && h < 1.0)
+				{
+					// The bodies take the shape noise at a finer scale than their own (its billows inside each cloud).
+					base = ShapeBase(a_position, a_footprint, CloudNoise.x / kBodyShapeScale, BodyGradient(h, range.y, column.y), column.x);
+					height = h;
+					// Small clouds are thinner too (a solid little block otherwise).
+					scale = lerp(0.6, 1.0, saturate((profile.z - 0.15) / 0.6));
+				}
+			}
+			// The fragments where they are denser than the bodies.
+			const float f = (a_position.z - CloudShell.x - kFragmentBase) / kFragmentDepth;
+			[branch] if (f > 0.0 && f < 1.0 && base * scale < kFragmentDensity)
+			{
+				const float fragment = FragmentBase(a_position, a_footprint, f);
+				if (fragment * kFragmentDensity > base * scale) {
+					base = fragment;
+					scale = kFragmentDensity;
+					height = f * 0.3;  // wispy (the detail's base side)
+				}
+			}
+		}
+		[branch] if (a_cheap || base <= 0.0) return base * scale;
 		const float detailMip = max(log2(a_footprint * kDetailSize / CloudNoise.y), 0.0);
 		const float3 detail = CloudDetailNoise.SampleLevel(CloudWrapSampler, (a_position + float3(CloudWind.zw, 0.0)) / CloudNoise.y, detailMip).rgb;
 		const float highFrequency = detail.r * 0.625 + detail.g * 0.25 + detail.b * 0.125;
-		// Wispy at the base, billowy above.
+		// Wispy at the base, billowy above; the erosion is stronger toward the base, so the undersides break up into ragged
+		// wisps instead of one smooth floor.
 		const float modifier = lerp(highFrequency, 1.0 - highFrequency, saturate(height * 8.0));
-		return saturate(Remap(base, modifier * CloudNoise.z, 1.0, 0.0, 1.0));
+		const float erosion = CloudNoise.z * (1.0 + 0.8 * (1.0 - saturate(height * 6.0)));
+		return saturate(Remap(base, modifier * erosion, 1.0, 0.0, 1.0)) * scale;
 	}
 
 	float HenyeyGreenstein(float a_g, float a_cos)

@@ -13,7 +13,7 @@ cbuffer CloudNoise : register(b0)
 
 RWTexture3D<float4> OutNoise3D : register(u0);
 RWTexture2D<float4> OutNoise2D : register(u1);
-// The cloud bodies' heights (CS_CloudWeatherMap): R base offset, G convective strength, B and A reserved.
+// The cloud bodies' heights (CS_CloudWeatherMap): R base offset, G convective strength, B the cloud's size, A reserved.
 RWTexture2D<float4> OutProfile2D : register(u2);
 
 float3 Hash33Seed(float3 a_p, float a_seed)
@@ -160,7 +160,7 @@ float PerlinFbmSeed(float2 a_uv, float a_period, float a_seed, int a_octaves)
 
 // Clouds of varied radius on a jittered grid: 1 at a cloud's centre falling to 0 at its radius (cells, a_minRadius to
 // 1), the strongest neighbour; a_variation takes that cloud's own random value.
-float Cells(float2 a_uv, float a_period, float a_seed, float a_minRadius, inout float a_best, inout float a_variation, float a_weight)
+float Cells(float2 a_uv, float a_period, float a_seed, float a_minRadius, inout float a_best, inout float a_variation, inout float a_size, float a_weight, float a_scale)
 {
 	const float2 q = a_uv * a_period;
 	const float2 cell = floor(q);
@@ -180,6 +180,8 @@ float Cells(float2 a_uv, float a_period, float a_seed, float a_minRadius, inout 
 			if (value * a_weight > a_best) {
 				a_best = value * a_weight;
 				a_variation = frac(h.x * 7.13 + h.y * 3.71);
+				// The cloud's own size: its grid's scale times its radius (cumulus species follow it).
+				a_size = a_scale * radius;
 			}
 		}
 	}
@@ -188,7 +190,7 @@ float Cells(float2 a_uv, float a_period, float a_seed, float a_minRadius, inout 
 
 // The cloud bodies' field (SkinTests/noise_proto.py weather_field): large, middle and small clouds on a warped plane,
 // grouped by a slow cluster field, with ragged outlines.
-float BodyField(float2 a_uv, out float a_variation)
+float BodyField(float2 a_uv, out float a_variation, out float a_size)
 {
 	const float cluster = PerlinFbmSeed(a_uv, 3.0, 3.0, 3);
 	const float2 warp = float2(PerlinFbmSeed(a_uv, 5.0, 5.0, 3), PerlinFbmSeed(a_uv + 0.31, 5.0, 7.0, 3)) - 0.5;
@@ -198,10 +200,11 @@ float BodyField(float2 a_uv, out float a_variation)
 	region = region * region * (3.0 - 2.0 * region);
 	float strongest = 0.0;
 	a_variation = 0.5;
+	a_size = 0.0;
 	const float bigWeight = 0.5 + 0.6 * region, midWeight = 0.4 + 0.5 * region, smallWeight = 0.35 + 0.25 * region;
-	const float big = Cells(w, 9.0, 11.0, 0.45, strongest, a_variation, bigWeight);
-	const float mid = Cells(w + 0.13, 20.0, 13.0, 0.4, strongest, a_variation, midWeight);
-	const float small = Cells(w + 0.37, 44.0, 17.0, 0.35, strongest, a_variation, smallWeight);
+	const float big = Cells(w, 9.0, 11.0, 0.45, strongest, a_variation, a_size, bigWeight, 1.0);
+	const float mid = Cells(w + 0.13, 20.0, 13.0, 0.4, strongest, a_variation, a_size, midWeight, 0.55);
+	const float small = Cells(w + 0.37, 44.0, 17.0, 0.35, strongest, a_variation, a_size, smallWeight, 0.28);
 	float field = max(max(big * bigWeight, mid * midWeight), small * smallWeight);
 	field += (PerlinFbmSeed(w, 24.0, 9.0, 3) - 0.5) * 0.35;
 	return field * (0.65 + 0.45 * region);
@@ -215,13 +218,13 @@ float BodyField(float2 a_uv, out float a_variation)
 	const float3 p = float3((a_id + 0.5) / size, 0.37);
 	const float field = saturate(Remap(PerlinFbm(p, 6.0), 0.25, 0.75, 0.0, 1.0) * 0.7 + WorleyFbm(p, 6.0) * 0.3);
 	const float type = saturate(Remap(PerlinFbm(p + 0.31, 3.0), 0.3, 0.7, 0.0, 1.0));
-	float variation;
+	float variation, cellSize;
 	// Stored raw (-0.05 .. 1.15 in the 8 bits); the trace thresholds it by its quantiles (VolumetricClouds.hlsli).
-	const float bodies = saturate((BodyField(p.xy, variation) + 0.05) / 1.2);
+	const float bodies = saturate((BodyField(p.xy, variation, cellSize) + 0.05) / 1.2);
 	OutNoise2D[a_id] = float4(field, type, bodies, variation);
 	// Bases: level within a group of clouds and up to 0.3 km apart between groups, changing gradually (8 to 10 km fields).
 	const float baseOffset = saturate((PerlinFbmSeed(p.xy, 3.0, 21.0, 2) - 0.25) * 2.0);
 	// Convective strength: where cumulus grow tall, and a few into towers (5 to 8 km fields, higher contrast).
 	const float convection = smoothstep(0.3, 0.75, PerlinFbmSeed(p.xy + 0.17, 4.0, 23.0, 3));
-	OutProfile2D[a_id] = float4(baseOffset, convection, 0.0, 0.0);
+	OutProfile2D[a_id] = float4(baseOffset, convection, cellSize, 0.0);
 }

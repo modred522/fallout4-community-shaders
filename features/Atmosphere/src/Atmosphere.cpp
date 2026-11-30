@@ -1267,6 +1267,14 @@ namespace cs::features
 		inputs.bodies = _settings.cloudBodies;
 		inputs.bodyFill = _settings.cloudBodyFill;
 		inputs.bodyTop = _settings.cloudBodyTop;
+		{
+			// Fair-weather convection over the day: cumulus grow from late morning, peak in the afternoon and flatten
+			// toward evening (0.35 at night, about 0.5 at 9:00, 1 from 14:00 to 16:00, about 0.55 at 18:45).
+			const float hour = _inputs.gameHour;
+			const float rise = SmoothStep(7.0f, 14.0f, hour);
+			const float fall = 1.0f - SmoothStep(16.0f, 20.5f, hour);
+			inputs.convection = 0.35f + 0.65f * rise * fall;
+		}
 		// The 2D layers' coverage only while they stay: replaced, Cloud Shadows' cube holds the volumetric layer's own
 		// occlusion, and following it fed the coverage back on itself.
 		inputs.layerPull = _settings.cloudReplaceLayers ? 0.0f : _settings.cloudLayerPull;
