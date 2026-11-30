@@ -2,7 +2,8 @@
 // Cloudscapes of Horizon Zero Dawn"): every texture tiles, so the shapes repeat seamlessly over the world.
 //   CS_CloudShapeNoise   128^3 RGBA8: R Perlin-Worley, GBA Worley fBm at rising frequencies (the base shape).
 //   CS_CloudDetailNoise   32^3 RGBA8: RGB Worley fBm at rising frequencies (the edge erosion).
-//   CS_CloudWeatherMap   512^2 RGBA8: R the cloud field (coverage thresholds it), G the cloud type field, B variation.
+//   CS_CloudWeatherMap   512^2 RGBA8: R the smooth cloud field (coverage thresholds it), G the cloud type field, B the
+//                        cloud bodies' cell field (raw), A each body's variation.
 
 cbuffer CloudNoise : register(b0)
 {
@@ -13,11 +14,22 @@ cbuffer CloudNoise : register(b0)
 RWTexture3D<float4> OutNoise3D : register(u0);
 RWTexture2D<float4> OutNoise2D : register(u1);
 
-float3 Hash33(float3 a_p)
+float3 Hash33Seed(float3 a_p, float a_seed)
 {
-	a_p = frac(a_p * float3(0.1031, 0.1030, 0.0973) + Params.y * 0.0137);
+	a_p = frac(a_p * float3(0.1031, 0.1030, 0.0973) + a_seed * 0.0137);
 	a_p += dot(a_p, a_p.yxz + 33.33);
 	return frac((a_p.xxy + a_p.yxx) * a_p.zyx);
+}
+
+float3 Hash33(float3 a_p)
+{
+	return Hash33Seed(a_p, Params.y);
+}
+
+// A positive modulo: lattice coordinates below zero wrap to the tile's far side.
+float3 Wrap(float3 a_x, float a_period)
+{
+	return a_x - floor(a_x / a_period) * a_period;
 }
 
 // Worley distance to the nearest feature point in a grid of a_period cells per unit, wrapping at the period.
@@ -113,6 +125,86 @@ float Remap(float a_value, float a_low, float a_high, float a_newLow, float a_ne
 	OutNoise3D[a_id] = float4(WorleyFbm(p, 2.0), WorleyFbm(p, 4.0), WorleyFbm(p, 8.0), 1.0);
 }
 
+// Gradient noise on the z = 0.37 slice with an explicit seed, wrapping at a_period cells per unit (any position).
+float PerlinSeed(float2 a_uv, float a_period, float a_seed)
+{
+	const float3 p = float3(a_uv, 0.37) * a_period;
+	const float3 cell = floor(p);
+	const float3 local = p - cell;
+	const float3 f = Fade(local);
+	float corners[8];
+	[unroll] for (int i = 0; i < 8; ++i)
+	{
+		const float3 offset = float3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+		const float3 gradient = normalize(Hash33Seed(Wrap(cell + offset, a_period), a_seed) * 2.0 - 1.0);
+		corners[i] = dot(gradient, local - offset);
+	}
+	const float x0 = lerp(corners[0], corners[1], f.x), x1 = lerp(corners[2], corners[3], f.x);
+	const float x2 = lerp(corners[4], corners[5], f.x), x3 = lerp(corners[6], corners[7], f.x);
+	return lerp(lerp(x0, x1, f.y), lerp(x2, x3, f.y), f.z) * 0.5 + 0.5;
+}
+
+float PerlinFbmSeed(float2 a_uv, float a_period, float a_seed, int a_octaves)
+{
+	float sum = 0.0, amplitude = 0.5, total = 0.0;
+	for (int i = 0; i < a_octaves; ++i) {
+		sum += PerlinSeed(a_uv, a_period, a_seed) * amplitude;
+		total += amplitude;
+		amplitude *= 0.5;
+		a_period *= 2.0;
+	}
+	return sum / total;
+}
+
+// Clouds of varied radius on a jittered grid: 1 at a cloud's centre falling to 0 at its radius (cells, a_minRadius to
+// 1), the strongest neighbour; a_variation takes that cloud's own random value.
+float Cells(float2 a_uv, float a_period, float a_seed, float a_minRadius, inout float a_best, inout float a_variation, float a_weight)
+{
+	const float2 q = a_uv * a_period;
+	const float2 cell = floor(q);
+	const float2 local = q - cell;
+	float best = 0.0;
+	[unroll] for (int y = -1; y <= 1; ++y)
+	{
+		[unroll] for (int x = -1; x <= 1; ++x)
+		{
+			const float2 offset = float2(x, y);
+			const float2 wrapped = Wrap(float3(cell + offset, 0.0), a_period).xy;
+			const float3 h = Hash33Seed(float3(wrapped, a_seed), 3.0);
+			const float2 feature = offset + h.xy - local;
+			const float radius = a_minRadius + (1.0 - a_minRadius) * h.z;
+			const float value = saturate(1.0 - length(feature) / radius);
+			best = max(best, value);
+			if (value * a_weight > a_best) {
+				a_best = value * a_weight;
+				a_variation = frac(h.x * 7.13 + h.y * 3.71);
+			}
+		}
+	}
+	return best;
+}
+
+// The cloud bodies' field (SkinTests/noise_proto.py weather_field): large, middle and small clouds on a warped plane,
+// grouped by a slow cluster field, with ragged outlines.
+float BodyField(float2 a_uv, out float a_variation)
+{
+	const float cluster = PerlinFbmSeed(a_uv, 3.0, 3.0, 3);
+	const float2 warp = float2(PerlinFbmSeed(a_uv, 5.0, 5.0, 3), PerlinFbmSeed(a_uv + 0.31, 5.0, 7.0, 3)) - 0.5;
+	const float2 warp2 = float2(PerlinFbmSeed(a_uv, 16.0, 6.0, 2), PerlinFbmSeed(a_uv + 0.53, 16.0, 8.0, 2)) - 0.5;
+	const float2 w = a_uv + warp * 0.10 + warp2 * 0.02;
+	float region = saturate((cluster - 0.3) / 0.4);
+	region = region * region * (3.0 - 2.0 * region);
+	float strongest = 0.0;
+	a_variation = 0.5;
+	const float bigWeight = 0.5 + 0.6 * region, midWeight = 0.4 + 0.5 * region, smallWeight = 0.35 + 0.25 * region;
+	const float big = Cells(w, 9.0, 11.0, 0.45, strongest, a_variation, bigWeight);
+	const float mid = Cells(w + 0.13, 20.0, 13.0, 0.4, strongest, a_variation, midWeight);
+	const float small = Cells(w + 0.37, 44.0, 17.0, 0.35, strongest, a_variation, smallWeight);
+	float field = max(max(big * bigWeight, mid * midWeight), small * smallWeight);
+	field += (PerlinFbmSeed(w, 24.0, 9.0, 3) - 0.5) * 0.35;
+	return field * (0.65 + 0.45 * region);
+}
+
 [numthreads(8, 8, 1)] void CS_CloudWeatherMap(uint2 a_id : SV_DispatchThreadID) {
 	const float size = Params.x;
 	if (any(a_id >= (uint2)size))
@@ -121,6 +213,8 @@ float Remap(float a_value, float a_low, float a_high, float a_newLow, float a_ne
 	const float3 p = float3((a_id + 0.5) / size, 0.37);
 	const float field = saturate(Remap(PerlinFbm(p, 6.0), 0.25, 0.75, 0.0, 1.0) * 0.7 + WorleyFbm(p, 6.0) * 0.3);
 	const float type = saturate(Remap(PerlinFbm(p + 0.31, 3.0), 0.3, 0.7, 0.0, 1.0));
-	const float variation = PerlinFbm(p + 0.63, 12.0);
-	OutNoise2D[a_id] = float4(field, type, variation, 1.0);
+	float variation;
+	// Stored raw (-0.05 .. 1.15 in the 8 bits); the trace thresholds it by its quantiles (VolumetricClouds.hlsli).
+	const float bodies = saturate((BodyField(p.xy, variation) + 0.05) / 1.2);
+	OutNoise2D[a_id] = float4(field, type, bodies, variation);
 }

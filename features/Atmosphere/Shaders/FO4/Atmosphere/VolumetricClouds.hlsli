@@ -33,6 +33,9 @@ cbuffer VolumetricClouds : register(b0)
 	float4 CloudTemporal;
 	// The world shadow map: xy origin (km, absolute world), z extent (km); w the cloud cube's face this frame.
 	float4 CloudShadowMapView;
+	// Cloud bodies: x blend from the smooth coverage field to the cell map, y the coverage inside a body (fair weather),
+	// z the tops' scale.
+	float4 CloudShape;
 };
 
 // The noise and weather textures tile: a wrapping sampler.
@@ -46,6 +49,10 @@ namespace Clouds
 	static const float PI = 3.14159265;
 	// The noise textures' sizes (VolumetricClouds.h kShapeSize, kDetailSize).
 	static const float kShapeSize = 128.0, kDetailSize = 32.0;
+	// The shape noise's frequency on the cloud bodies, relative to its period.
+	static const float kBodyShapeScale = 3.0;
+	// The share of the sky the bodies' cells take, per unit of coverage.
+	static const float kBodyCoverageScale = 2.0;
 	// This frame's coverage (the weather's, steered by the game's 2D layers); the trace sets it once per thread.
 	static float g_coverage = 0.0;
 
@@ -76,27 +83,69 @@ namespace Clouds
 		return a_type < 0.5 ? lerp(stratus, stratocumulus, a_type * 2.0) : lerp(stratocumulus, cumulus, a_type * 2.0 - 1.0);
 	}
 
-	// The column's coverage and type at a world position (km): the weather's coverage, raised and lowered by the map's
-	// field so the sky has clear stretches and denser groups; the noise erosion below applies it once (Nubis).
-	float2 Column(float2 a_xy)
+	// Cloud bodies' vertical profile: a flat base at the layer's bottom and a top that falls from the core to the
+	// outline (a dome for cumulus, flat for stratus), each cloud taller or lower; the top's last 40 percent is a ramp the
+	// shape noise carves, so the profile is an envelope, not the cloud's surface.
+	float BodyGradient(float a_height, float a_type, float a_depth, float a_variation)
+	{
+		const float typeTop = a_type < 0.5 ? lerp(0.15, 0.35, a_type * 2.0) : lerp(0.35, 0.9, a_type * 2.0 - 1.0);
+		const float domed = saturate(a_type * 2.0 - 1.0);
+		// Cumulus rise with their depth (small clouds stay low, the cores of large ones tower); stratus stay flat.
+		const float top = saturate(typeTop * CloudShape.z * lerp(0.7, 1.15, a_variation) * lerp(1.0, saturate(a_depth * (2.0 - a_depth)), domed));
+		// The base: about level across the sky (the condensation level), a little higher or lower per cloud.
+		const float bottom = 0.04 * a_variation;
+		const float base = saturate(Remap(a_height, bottom, bottom + 0.05, 0.0, 1.0));
+		const float h = saturate(a_height / max(top, 1e-3));
+		// A soft fall from the base to the top (not a plateau): the noise erodes along all of it.
+		return base * (1.0 - h * h);
+	}
+
+	// The column at a world position (km): x its coverage, y its type, z its depth into a cloud body, w the body's own
+	// variation. The smooth field raises and lowers the weather's coverage so the sky has clearer stretches and denser
+	// groups; the cell map (CloudShape.x) instead covers the coverage's share of the sky with distinct clouds, 0 at the
+	// outlines and 1 at the cores. The noise erosion below applies the coverage once (Nubis).
+	// The body field's quantiles (33 knots, SkinTests/c1_proto.py on noise_proto.weather_field, the same field as
+	// CloudNoiseCS.hlsl BodyField): the field value above which the share q of the map lies is the knot at 1 - q.
+	// Regenerate after any change to BodyField.
+	static const float kBodyQuantiles[33] = { -0.0292, 0.1258, 0.1607, 0.1840, 0.2024, 0.2188, 0.2332, 0.2464, 0.2587, 0.2705, 0.2819, 0.2935, 0.3049, 0.3167, 0.3288, 0.3411, 0.3540, 0.3671, 0.3809, 0.3951, 0.4101, 0.4258, 0.4421, 0.4596, 0.4781, 0.4981, 0.5207, 0.5461, 0.5757, 0.6126, 0.6617, 0.7408, 1.1284 };
+
+	float BodyThreshold(float a_coverage)
+	{
+		const float k = saturate(1.0 - a_coverage) * 32.0;
+		const int i = min((int)k, 31);
+		return lerp(kBodyQuantiles[i], kBodyQuantiles[i + 1], k - i);
+	}
+
+	float4 Column(float2 a_xy)
 	{
 		const float4 map = CloudWeatherMap.SampleLevel(CloudWrapSampler, (a_xy + CloudWind.xy) / CloudWeather.w, 0);
 		const float coverage = g_coverage;
-		const float column = saturate(coverage + (map.r - 0.5) * 0.7 * saturate(coverage * 3.0)) * saturate(coverage * 8.0);
+		const float field = saturate(coverage + (map.r - 0.5) * 0.7 * saturate(coverage * 3.0)) * saturate(coverage * 8.0);
+		// Depth into a body: 0 at its outline (the field value that covers the coverage's share of the sky), 1 well
+		// inside, linear in the field (about linear in the distance from the outline, so the tops dome).
+		// The bodies' cells cover twice the coverage's share: the shape noise's erosion leaves about half of them.
+		const float depth = saturate((map.b * 1.2 - 0.05 - BodyThreshold(saturate(coverage * kBodyCoverageScale))) / 0.35);
+		// Inside the bodies the coverage stays below one (CloudShape.y, rising with the weather's coverage: cloudier skies
+		// have more solid clouds), so the shape noise still carves every surface; it rises over the outer third and is
+		// zero between the clouds.
+		const float body = (CloudShape.y + 0.5 * saturate(coverage - 0.3)) * saturate(depth * 3.0);
 		const float type = saturate(CloudWeather.y + (map.g - 0.5) * 0.6);
-		return float2(column, type);
+		return float4(lerp(field, body, CloudShape.x), type, depth, map.a);
 	}
 
 	// Density (0..1) at a world position (km) of height fraction a_height; a_footprint (km) is the width the sample stands
 	// for, which picks each noise's mip (a texel per footprint); a_cheap skips the detail erosion.
 	float Density(float3 a_position, float a_height, float a_footprint, bool a_cheap)
 	{
-		const float2 column = Column(a_position.xy);
+		const float4 column = Column(a_position.xy);
 		[branch] if (column.x <= 0.0) return 0.0;
-		const float gradient = HeightGradient(a_height, column.y);
+		const float gradient = lerp(HeightGradient(a_height, column.y), BodyGradient(a_height, column.y, column.z, column.w), CloudShape.x);
 		[branch] if (gradient <= 0.0) return 0.0;
-		const float shapeMip = max(log2(a_footprint * kShapeSize / CloudNoise.x), 0.0);
-		const float4 shape = CloudShapeNoise.SampleLevel(CloudWrapSampler, a_position / CloudNoise.x, shapeMip);
+		// The cloud bodies take the shape noise at a finer scale than their own (its billows inside each cloud); the smooth
+		// field's clouds are the noise's own blobs.
+		const float shapePeriod = CloudNoise.x / lerp(1.0, kBodyShapeScale, CloudShape.x);
+		const float shapeMip = max(log2(a_footprint * kShapeSize / shapePeriod), 0.0);
+		const float4 shape = CloudShapeNoise.SampleLevel(CloudWrapSampler, a_position / shapePeriod, shapeMip);
 		const float lowFrequency = shape.g * 0.625 + shape.b * 0.25 + shape.a * 0.125;
 		float base = saturate(Remap(shape.r, -(1.0 - lowFrequency), 1.0, 0.0, 1.0)) * gradient;
 		// Coverage erosion: thin cover keeps only the cores.

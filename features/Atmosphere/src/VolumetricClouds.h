@@ -26,6 +26,9 @@ namespace cs::features::atmosphere
 		float steps = 64.0f, lightSamples = 6.0f, lightStep = 0.05f, multipleScattering = 1.0f;
 		float ambient = 1.0f, baseLight = 0.5f, layerPull = 0.5f;
 		float noiseBlur = 1.0f;  // scale of the noise filter's footprint (1: one history pixel)
+		// Cloud bodies (C1): blend from the smooth coverage field to the cell map, the coverage inside the bodies and the
+		// tops' scale.
+		float bodies = 0.0f, bodyFill = 0.4f, bodyTop = 1.0f;
 		float phase[4]{};
 		std::uint32_t frame = 0;
 	};
@@ -91,8 +94,9 @@ namespace cs::features::atmosphere
 			float lighting[4];
 			float temporal[4];
 			float shadowMap[4];
+			float shape[4];
 		};
-		static_assert(sizeof(TraceCB) == 176);
+		static_assert(sizeof(TraceCB) == 192);
 		struct alignas(16) NoiseCB
 		{
 			float params[4];

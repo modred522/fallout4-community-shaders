@@ -280,7 +280,8 @@ namespace cs::features::atmosphere
 			.phase = { a_inputs.phase[0], a_inputs.phase[1], a_inputs.phase[2], a_inputs.phase[3] },
 			.lighting = { a_inputs.ambient, a_inputs.baseLight, layerPull, a_inputs.noiseBlur },
 			.temporal = { offset[0], offset[1], _historyValid ? 1.0f : 0.0f, 0.0f },
-			.shadowMap = {}
+			.shadowMap = {},
+			.shape = { a_inputs.bodies, a_inputs.bodyFill, a_inputs.bodyTop, 0.0f }
 		};
 		_traceCB->Update(data);
 		_lastCB = data;
