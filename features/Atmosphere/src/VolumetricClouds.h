@@ -25,6 +25,7 @@ namespace cs::features::atmosphere
 		float shapePeriod = 9.0f, detailPeriod = 0.8f, detailErosion = 0.35f;
 		float steps = 64.0f, lightSamples = 6.0f, lightStep = 0.05f, multipleScattering = 1.0f;
 		float ambient = 1.0f, baseLight = 0.5f, layerPull = 0.5f;
+		float noiseBlur = 1.0f;  // scale of the noise filter's footprint (1: one history pixel)
 		float phase[4]{};
 		std::uint32_t frame = 0;
 	};

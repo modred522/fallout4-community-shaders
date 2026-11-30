@@ -84,6 +84,7 @@ namespace cs::features::atmosphere
 		std::uint32_t cloudSteps = 64;  // primary ray-march steps
 		float cloudAmbient = 1.0f;
 		float cloudMultipleScattering = 2.5f;  // scale of the diffusion term (light scattered many times inside the cloud)
+		float cloudNoiseBlur = 1.0f;           // scale of the noise filter's footprint (1: one pixel)
 		float cloudLayerPull = 0.25f;          // pull of the game's 2D layer coverage
 		float cloudDistance = 60.0f;           // km
 		bool cloudReplaceLayers = true;        // the volumetric clouds replace the weather's 2D layers and their shadows
@@ -146,6 +147,7 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudSteps", "Cloud ray-march steps", &Settings::cloudSteps, {}, settings::Range{ 16u, 256u } }.Help("Primary steps through the cloud layer along the horizon; steep rays, which cross it in a few kilometres, take down to half."),
 			settings::Field{ "CloudAmbient", "Cloud sky light", &Settings::cloudAmbient, {}, settings::Range{ 0.0f, 4.0f } }.Help("Scale of the sky's light on the clouds."),
 			settings::Field{ "CloudMultipleScattering", "Cloud multiple scattering", &Settings::cloudMultipleScattering, {}, settings::Range{ 0.0f, 4.0f } }.Help("Scale of the light scattered many times inside the clouds: brighter, softer cloud bodies."),
+			settings::Field{ "CloudNoiseBlur", "Cloud noise blur", &Settings::cloudNoiseBlur, {}, settings::Range{ 0.25f, 16.0f } }.Help("Width the cloud noise is filtered over, in pixels: higher is softer and steadier, lower is sharper and noisier."),
 			settings::Field{ "CloudLayerPull", "Follow the game's clouds", &Settings::cloudLayerPull, {}, settings::Range{ 0.0f, 1.0f } }.Help("How far the coverage follows the share of sky the weather's own 2D cloud layers cover (needs Cloud Shadows; only while the 2D layers stay)."),
 			settings::Field{ "CloudDistance", "Cloud distance", &Settings::cloudDistance, {}, settings::Range{ 10.0f, 200.0f } }.Help("Kilometres to the farthest traced cloud; they fade out before it."),
 			settings::Field{ "CloudFreeze", "Freeze the clouds", &Settings::cloudFreeze }.Help("Development aid: the clouds stop drifting with the wind and stay the same between captures."),

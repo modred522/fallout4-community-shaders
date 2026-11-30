@@ -1250,6 +1250,7 @@ namespace cs::features
 		inputs.steps = static_cast<float>(_settings.cloudSteps);
 		inputs.ambient = _settings.cloudAmbient;
 		inputs.multipleScattering = _settings.cloudMultipleScattering;
+		inputs.noiseBlur = _settings.cloudNoiseBlur;
 		// The 2D layers' coverage only while they stay: replaced, Cloud Shadows' cube holds the volumetric layer's own
 		// occlusion, and following it fed the coverage back on itself.
 		inputs.layerPull = _settings.cloudReplaceLayers ? 0.0f : _settings.cloudLayerPull;
@@ -1633,6 +1634,7 @@ namespace cs::features
 			field(&Settings::cloudSteps);
 			field(&Settings::cloudAmbient, { .format = "%.2f" });
 			field(&Settings::cloudMultipleScattering, { .format = "%.2f" });
+			field(&Settings::cloudNoiseBlur, { .format = "%.2f" });
 			field(&Settings::cloudLayerPull, { .format = "%.2f" });
 			field(&Settings::cloudDistance, { .format = "%.0f" });
 			dmui::ui::TextDisabled("%s", std::format("Weather coverage {:.2f}, type {:.2f}", _inputs.cloudCoverage, _inputs.cloudType).c_str());

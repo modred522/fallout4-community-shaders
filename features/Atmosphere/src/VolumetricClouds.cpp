@@ -278,7 +278,7 @@ namespace cs::features::atmosphere
 			.march = { a_inputs.steps, a_inputs.lightSamples, a_inputs.lightStep, a_inputs.multipleScattering },
 			.camera = { a_inputs.cameraX, a_inputs.cameraY, a_inputs.cameraZ, a_inputs.opacity },
 			.phase = { a_inputs.phase[0], a_inputs.phase[1], a_inputs.phase[2], a_inputs.phase[3] },
-			.lighting = { a_inputs.ambient, a_inputs.baseLight, layerPull, 0.0f },
+			.lighting = { a_inputs.ambient, a_inputs.baseLight, layerPull, a_inputs.noiseBlur },
 			.temporal = { offset[0], offset[1], _historyValid ? 1.0f : 0.0f, 0.0f },
 			.shadowMap = {}
 		};

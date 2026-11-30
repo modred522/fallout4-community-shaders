@@ -81,7 +81,7 @@ void SetCoverage()
 // One ray through the cloud shell: premultiplied radiance and transmittance (faded into the sky behind), the
 // transmittance-weighted cloud depth (km) and the clouds' own opacity before the fade. a_jitter offsets the first step;
 // a_steps and a_lightSamples set the cost.
-void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, out float4 a_cloud, out float a_depth, out float a_opacity)
+void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, float a_pixelAngle, out float4 a_cloud, out float a_depth, out float a_opacity)
 {
 	const Atmosphere::Params p = Atmosphere::MakeParams(FO4SharedData::AtmosphereData);
 	const float radius = CloudShell.z;
@@ -148,8 +148,10 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, out 
 			const float r = length(position);
 			const float height = (r - bottom) / (top - bottom);
 			const float3 world = float3(CloudCamera.xy + dir.xy * t, r - radius);
-			const float mip = clamp(log2(1.0 + t * 0.3), 0.0, 4.0);
-			const float density = Clouds::Density(world, height, mip, false);
+			// The noise filtered over the pixel's footprint at this distance (a distance-only mip, log2(1 + 0.3 t), blurred
+			// clouds a few kilometres away two mips too far).
+			const float footprint = t * a_pixelAngle * CloudLighting.w;
+			const float density = Clouds::Density(world, height, footprint, false);
 			[branch] if (density > 0.0)
 			{
 				// Optical depth toward the light (the moon once the sun is down): samples at doubling distances, only the
@@ -164,7 +166,7 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, out 
 					const float distance = CloudMarch.z * exp2(j * stride);
 					const float3 samplePosition = world + lightDir * distance;
 					const float sampleHeight = (samplePosition.z - CloudShell.x) / thickness;
-					lightDepth += Clouds::Density(samplePosition, saturate(sampleHeight), mip + 1.0, j > 0.0) * extinction * (distance - previous);
+					lightDepth += Clouds::Density(samplePosition, saturate(sampleHeight), max(footprint * 2.0, distance - previous), j > 0.0) * extinction * (distance - previous);
 					previous = distance;
 				}
 				[branch] if (t - lightT > 5.0)
@@ -223,7 +225,10 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, out 
 	const float2 uv = (a_id * 2.0 + CloudTemporal.xy + 0.5) / CloudViewport.zw;
 	float4 cloud;
 	float depth, opacity;
-	March(ViewRay(uv), Hash(a_id + CloudNoise.w * 0.618), CloudMarch.x, CloudMarch.y, cloud, depth, opacity);
+	const float3 dir = ViewRay(uv);
+	// The history pixel's angular width.
+	const float pixelAngle = length(ViewRay(uv + float2(1.0 / CloudViewport.z, 0.0)) - dir);
+	March(dir, Hash(a_id + CloudNoise.w * 0.618), CloudMarch.x, CloudMarch.y, pixelAngle, cloud, depth, opacity);
 	OutCloud[a_id] = cloud;
 	OutDepth[a_id] = float2(depth, opacity);
 }
@@ -319,7 +324,7 @@ float SunOpticalDepth(float3 a_point, float3 a_sunDir)
 	[loop] for (float i = 0.0; i < 12.0; i += 1.0)
 	{
 		const float3 position = a_point + a_sunDir * (start + span * (i + 0.5) / 12.0);
-		depth += Clouds::Density(position, (position.z - CloudShell.x) / thickness, 1.0, true);
+		depth += Clouds::Density(position, (position.z - CloudShell.x) / thickness, span / 12.0, true);
 	}
 	return depth * CloudWeather.z * span / 12.0;
 }
@@ -396,7 +401,7 @@ float3 CubeDirection(uint a_face, float2 a_uv)
 	float4 cloud = float4(0.0, 0.0, 0.0, 1.0);
 	float depth, opacity;
 	[branch] if (dir.z > -0.05)
-		March(dir, 0.5, 32.0, 3.0, cloud, depth, opacity);
+		March(dir, 0.5, 32.0, 3.0, 2.0 / size, cloud, depth, opacity);
 	OutCloudCube[uint3(a_id, face)] = float4(cloud.rgb, 1.0 - cloud.a);
 }
 
