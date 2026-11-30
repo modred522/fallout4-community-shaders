@@ -20,6 +20,9 @@ Texture2D<float4> HistoryTexture : register(t7);
 Texture2D<float2> HistoryDepth : register(t8);
 // The volumetric layer's occlusion in Cloud Shadows' lookup (64^2, every fourth frame), upsampled into its cube.
 TextureCube<float> OcclusionCube : register(t9);
+// The high layers' photographic textures (VolumetricClouds.cpp LoadHighClouds): R the cloud amount, G the photograph's
+// own shading; slices 0-3 altocumulus, 4 cirrus.
+Texture2DArray<float2> HighCloudTextures : register(t11);
 Texture2D<float4> TransmittanceLut : register(t92);
 Texture2D<float4> AmbientTexture : register(t95);
 RWTexture2D<float4> OutCloud : register(u0);
@@ -76,6 +79,69 @@ float WeatherFogTransmittance(float3 a_dir)
 void SetCoverage()
 {
 	Clouds::g_coverage = saturate(lerp(CloudWeather.x, 0.2 + 1.5 * CoverageTexture.Load(int3(0, 0, 0)), CloudLighting.z));
+}
+
+// The high cloud layers, as Horizon Zero Dawn draws its alto and cirro clouds (Schneider 2015, slides 72, 85, 86:
+// photographic tiling textures scrolling above the volumetric clouds, sampled at the end of the march and shaded with
+// the same model) with Unity HDRP's Cloud Layer self-shadowing (the map sampled toward the light): a thin sheet a_altitude
+// km above sea level, its texture a_slice tiling every a_tile km (a whole number of tiles per weather map, so it wraps
+// with the wind), in patches where the weather's smooth field (at its own offset) is above 1 - a_share, at most a_tau
+// optical depth through it vertically. Returns premultiplied radiance and opacity, faded like the volumetric clouds by
+// the atmosphere and fog in front; a_t the distance (km, -1: missed).
+float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, float a_altitude, float a_slice, float a_tile, float a_share, float2 a_patchOffset, float a_tau, float a_pixelAngle, out float a_t)
+{
+	a_t = -1.0;
+	const float radius = CloudShell.z;
+	const float shell = radius + a_altitude;
+	[branch] if (a_share <= 0.0 || a_origin.z >= shell) return 0.0;
+	const float t = Clouds::Sphere(a_origin, a_dir, shell).y;
+	const float2 ground = Clouds::Sphere(a_origin, a_dir, radius);
+	const float limit = 2.0 * CloudShell.w;
+	[branch] if (t <= 0.0 || t > limit || (ground.x > 0.0 && ground.x < t)) return 0.0;
+	const float3 position = a_origin + a_dir * t;
+	const float r = length(position);
+	const float3 up = position / r;
+	const float mu = max(dot(up, a_dir), 0.02);
+	const float2 drift = CloudCamera.xy + a_dir.xy * t + CloudWind.xy;
+	const float field = CloudWeatherMap.SampleLevel(CloudWrapSampler, drift / CloudWeather.w + a_patchOffset, 0).r;
+	const float cover = smoothstep(0.0, 1.0, (field - (1.0 - a_share)) / 0.45);
+	[branch] if (cover <= 0.0) return 0.0;
+	// The footprint's geometric mean across and along the view (the ray grazes the sheet toward the horizon).
+	uint width, height, slices, mips;
+	HighCloudTextures.GetDimensions(0, width, height, slices, mips);
+	const float texel = a_tile / width;
+	const float lod = max(log2(t * a_pixelAngle / sqrt(mu) / texel), 0.0);
+	const float2 photo = HighCloudTextures.SampleLevel(CloudWrapSampler, float3(drift / a_tile, a_slice), lod);
+	const float amount = photo.x * cover;
+	[branch] if (amount <= 1e-3) return 0.0;
+	// Thin where the photograph is grey-blue (translucent cloud over sky), thick only in its white cores.
+	const float thickness = amount * sqrt(amount);
+	const float opacity = 1.0 - exp(-thickness * a_tau / mu);
+	// The light: the sun until it sets for the cloud tops, then the moon (March).
+	const float3 sunDir = FO4SharedData::AtmosphereData[6].xyz;
+	const float3 moonDir = FO4SharedData::AtmosphereData[8].xyz;
+	const float skyScale = FO4SharedData::AtmosphereData[9].w / Clouds::PI;
+	const bool sunLit = sunDir.z > -0.055;
+	const float3 lightDir = sunLit ? sunDir : moonDir;
+	const float lightIlluminance = (sunLit ? FO4SharedData::AtmosphereData[7].x : FO4SharedData::AtmosphereData[9].x * smoothstep(-0.055, -0.12, sunDir.z)) * skyScale;
+	// Self-shadowing: the sheet's thickness toward the light, from here and one blurred sample where a light ray crosses
+	// the middle of a 0.4 km slab (HDRP marches the map; one sample along the light drew no streaks in the prototype).
+	const float elevation = max(dot(up, lightDir), 0.05);
+	const float run = min(0.2 * sqrt(1.0 - elevation * elevation) / elevation, 3.0);
+	const float2 toward = normalize(lightDir.xy + float2(1e-5, 0.0)) * run;
+	const float far = HighCloudTextures.SampleLevel(CloudWrapSampler, float3((drift + toward) / a_tile, a_slice), lod + 2.5).x * cover;
+	const float lightDepth = (0.5 * thickness + 0.5 * far * sqrt(far)) * a_tau / elevation;
+	const float diffuse = 1.0 / (1.0 + 0.11 * lightDepth);
+	const float scatter = exp(-lightDepth) * Clouds::Phase(dot(a_dir, lightDir), 1.0) + CloudMarch.w * diffuse / (4.0 * Clouds::PI);
+	const float3 lightTransmittance = Atmosphere::SunTransmittance(TransmittanceLut, LinearSampler, a_p, r, dot(position, lightDir) / r);
+	const float3 ambient = lerp(AmbientTexture.Load(int3(0, 0, 0)).rgb, FO4SharedData::AtmosphereData[18].rgb, FO4SharedData::AtmosphereData[18].w) * CloudLighting.x;
+	float3 light = lightIlluminance * lightTransmittance * scatter * Clouds::PI + ambient;
+	// The photograph's own light and shade over the lighting (0.5: the cloud's average).
+	light *= lerp(1.0, photo.y * 2.0, CloudHigh.w);
+	float fade = CloudCamera.w * AtmosphereTransmittance(a_p, a_origin, a_dir, t) * lerp(WeatherFogTransmittance(a_dir), 1.0, FO4SharedData::AtmosphereData[15].w);
+	fade *= saturate((limit - t) / (0.25 * limit));
+	a_t = t;
+	return float4(light * opacity * fade, opacity * fade);
 }
 
 // One ray through the cloud shell: premultiplied radiance and transmittance (faded into the sky behind), the
@@ -239,6 +305,22 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 	// The fade reveals the sky behind as the haze in front of a distant cloud; whatever lies beyond the atmosphere (stars,
 	// moon, sun) stays behind the cloud's full opacity.
 	a_opacity = opacity * CloudCamera.w;
+	// The high layers behind the volumetric clouds (a camera below them): altocumulus at 4.3 km tiling every 6.4 km, cirrus
+	// at 8.5 km every 8 km; the reprojection takes their distance where the volumetric clouds leave the sky clear.
+	[branch] if (CloudHigh.x > 0.0 || CloudHigh.z > 0.0)
+	{
+		float tMid, tHigh;
+		const float4 mid = HighLayer(p, origin, dir, 4.3, CloudHigh.y, CloudWeather.w / 5.0, CloudHigh.x, float2(0.37, 0.61), 2.0, a_pixelAngle, tMid);
+		const float4 high = HighLayer(p, origin, dir, 8.5, 4.0, CloudWeather.w / 4.0, CloudHigh.z, float2(0.71, 0.13), 0.8, a_pixelAngle, tHigh);
+		// Behind the volumetric clouds' own transmittance, not their faded opacity: a distant cloud sinks into the haze in
+		// front of it (the sky's colour), it does not turn transparent to the layers behind.
+		const float through = 1.0 - opacity;
+		const float covered = 1.0 - (1.0 - mid.a) * (1.0 - high.a);
+		a_cloud.rgb += through * (mid.rgb + (1.0 - mid.a) * high.rgb);
+		a_cloud.w = max(a_cloud.w - through * covered, 0.0);
+		[branch] if (opacity <= 1e-4) a_depth = mid.a > 1e-3 ? tMid : (high.a > 1e-3 ? tHigh : a_depth);
+		a_opacity = 1.0 - (1.0 - a_opacity) * (1.0 - mid.a) * (1.0 - high.a);
+	}
 }
 
 [numthreads(8, 8, 1)] void CS_CloudTrace(uint2 a_id : SV_DispatchThreadID) {

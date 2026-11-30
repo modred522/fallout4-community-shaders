@@ -9,8 +9,12 @@
 #include "Render/SubstrateSlots.h"
 #include "Utils/CSUtil.h"
 
+#include <DirectXTex.h>
 #include <algorithm>
+#include <array>
 #include <format>
+#include <objbase.h>
+#include <vector>
 
 namespace cs::features::atmosphere
 {
@@ -105,6 +109,60 @@ namespace cs::features::atmosphere
 		return true;
 	}
 
+	bool VolumetricClouds::LoadHighClouds(ID3D11Device* a_device)
+	{
+		// R the cloud amount, G the photograph's own shading (SkinTests/highcloud_photo.py; sources in CREDITS.md there).
+		static constexpr std::array<const wchar_t*, kHighCloudSlices> kFiles{ L"ac_andes.png", L"ac_soft.png", L"ac_sheet.png", L"ac_thin.png", L"ci_fibratus.png" };
+		std::vector<DirectX::ScratchImage> slices;
+		for (const auto* file : kFiles) {
+			const std::wstring path = std::wstring(L"Data\\Shaders\\FO4\\Atmosphere\\HighClouds\\") + file;
+			DirectX::ScratchImage loaded, converted, mips;
+			// WIC needs COM on this thread (PostProcessing's LUT loader does the same).
+			const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+			const HRESULT read = DirectX::LoadFromWICFile(path.c_str(), DirectX::WIC_FLAGS_IGNORE_SRGB, nullptr, loaded);
+			if (SUCCEEDED(com))
+				CoUninitialize();
+			if (FAILED(read) ||
+				FAILED(DirectX::Convert(*loaded.GetImage(0, 0, 0), DXGI_FORMAT_R8G8_UNORM, DirectX::TEX_FILTER_DEFAULT, DirectX::TEX_THRESHOLD_DEFAULT, converted)) ||
+				FAILED(DirectX::GenerateMipMaps(*converted.GetImage(0, 0, 0), DirectX::TEX_FILTER_BOX, 0, mips)))
+				return false;
+			if (!slices.empty() && (mips.GetMetadata().width != slices[0].GetMetadata().width || mips.GetMetadata().height != slices[0].GetMetadata().height))
+				return false;
+			slices.push_back(std::move(mips));
+		}
+		const auto& meta = slices[0].GetMetadata();
+		const D3D11_TEXTURE2D_DESC desc{
+			.Width = static_cast<UINT>(meta.width),
+			.Height = static_cast<UINT>(meta.height),
+			.MipLevels = static_cast<UINT>(meta.mipLevels),
+			.ArraySize = kHighCloudSlices,
+			.Format = DXGI_FORMAT_R8G8_UNORM,
+			.SampleDesc = { 1, 0 },
+			.Usage = D3D11_USAGE_IMMUTABLE,
+			.BindFlags = D3D11_BIND_SHADER_RESOURCE,
+			.CPUAccessFlags = 0,
+			.MiscFlags = 0
+		};
+		std::vector<D3D11_SUBRESOURCE_DATA> data;
+		for (const auto& slice : slices) {
+			for (size_t mip = 0; mip < meta.mipLevels; ++mip) {
+				const auto* image = slice.GetImage(mip, 0, 0);
+				data.push_back({ image->pixels, static_cast<UINT>(image->rowPitch), static_cast<UINT>(image->slicePitch) });
+			}
+		}
+		winrt::com_ptr<ID3D11Texture2D> texture;
+		if (FAILED(a_device->CreateTexture2D(&desc, data.data(), texture.put())))
+			return false;
+		D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+		view.Format = desc.Format;
+		view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+		view.Texture2DArray = { 0, desc.MipLevels, 0, kHighCloudSlices };
+		if (FAILED(a_device->CreateShaderResourceView(texture.get(), &view, _highClouds.put())))
+			return false;
+		L->info("Sky & Atmosphere: high cloud textures {}x{}, {} mips, {} slices", meta.width, meta.height, meta.mipLevels, kHighCloudSlices);
+		return true;
+	}
+
 	bool VolumetricClouds::Create(ID3D11Device* a_device)
 	{
 		if (!CompileShaders()) {
@@ -120,6 +178,8 @@ namespace cs::features::atmosphere
 		_weather = cs::render::CreateComputeTexture(kWeatherSize, kWeatherSize, DXGI_FORMAT_R8G8B8A8_UNORM, "Atmosphere/CloudWeatherMap");
 		_profile = cs::render::CreateComputeTexture(kWeatherSize, kWeatherSize, DXGI_FORMAT_R8G8B8A8_UNORM, "Atmosphere/CloudProfileMap");
 		_coverage = cs::render::CreateComputeTexture(1, 1, DXGI_FORMAT_R16_FLOAT, "Atmosphere/CloudLayerCoverage");
+		if (!LoadHighClouds(a_device))
+			L->warn("Sky & Atmosphere: no high cloud textures (Data/Shaders/FO4/Atmosphere/HighClouds); the high layers stay off.");
 		{
 			const D3D11_TEXTURE2D_DESC cube{
 				.Width = kCloudCubeSize,
@@ -283,7 +343,8 @@ namespace cs::features::atmosphere
 			.temporal = { offset[0], offset[1], _historyValid ? 1.0f : 0.0f, 0.0f },
 			.shadowMap = {},
 			.shape = { a_inputs.bodies, a_inputs.bodyFill, a_inputs.bodyTop, a_inputs.convection },
-			.types = { a_inputs.fragments, a_inputs.typeProfiles, 0.0f, 0.0f }
+			.types = { a_inputs.fragments, a_inputs.typeProfiles, 0.0f, 0.0f },
+			.high = { _highClouds ? a_inputs.midLayer : 0.0f, a_inputs.midTexture, _highClouds ? a_inputs.cirrus : 0.0f, a_inputs.highShading }
 		};
 		_traceCB->Update(data);
 		_lastCB = data;
@@ -313,6 +374,8 @@ namespace cs::features::atmosphere
 			a_context->CSSetShaderResources(0, 4, srvs);
 			ID3D11ShaderResourceView* profile = _profile->srv.get();
 			a_context->CSSetShaderResources(kProfileSlot, 1, &profile);
+			ID3D11ShaderResourceView* high = _highClouds.get();
+			a_context->CSSetShaderResources(kHighCloudSlot, 1, &high);
 			ID3D11ShaderResourceView* transmittance = a_views.transmittance;
 			ID3D11ShaderResourceView* ambient = a_views.ambient;
 			a_context->CSSetShaderResources(kTransmittanceSlot, 1, &transmittance);
@@ -327,6 +390,7 @@ namespace cs::features::atmosphere
 			a_context->CSSetShaderResources(0, 5, noSRVs);
 			a_context->CSSetShaderResources(kTransmittanceSlot, 1, noSRVs);
 			a_context->CSSetShaderResources(kAmbientSlot, 1, noSRVs);
+			a_context->CSSetShaderResources(kHighCloudSlot, 1, noSRVs);
 		}
 		{
 			cs::render::annotation::ScopedEvent event("Atmosphere::CloudReproject");
@@ -372,6 +436,8 @@ namespace cs::features::atmosphere
 			a_context->CSSetShaderResources(0, 4, srvs);
 			ID3D11ShaderResourceView* profile = _profile->srv.get();
 			a_context->CSSetShaderResources(kProfileSlot, 1, &profile);
+			ID3D11ShaderResourceView* high = _highClouds.get();
+			a_context->CSSetShaderResources(kHighCloudSlot, 1, &high);
 			ID3D11ShaderResourceView* transmittance = a_views.transmittance;
 			ID3D11ShaderResourceView* ambient = a_views.ambient;
 			a_context->CSSetShaderResources(kTransmittanceSlot, 1, &transmittance);
@@ -386,6 +452,7 @@ namespace cs::features::atmosphere
 			a_context->CSSetShaderResources(0, 4, noSRVs);
 			a_context->CSSetShaderResources(kTransmittanceSlot, 1, noSRVs);
 			a_context->CSSetShaderResources(kAmbientSlot, 1, noSRVs);
+			a_context->CSSetShaderResources(kHighCloudSlot, 1, noSRVs);
 			_traceCB->Update(data);
 			_cloudCubeFaces = (std::min)(_cloudCubeFaces + 1, 6u);
 		}

@@ -32,6 +32,9 @@ namespace cs::features::atmosphere
 		float convection = 1.0f;    // the time of day's convection (cumulus growth)
 		float fragments = 1.0f;     // the fragments between the bodies (scale of the fair-weather field's coverage there)
 		float typeProfiles = 1.0f;  // the cloud types' own profiles and shaping
+		// The high layers: the altocumulus patches' share of the sky and photograph, the cirrus patches' share, the
+		// photographs' own shading.
+		float midLayer = 0.0f, midTexture = 0.0f, cirrus = 0.0f, highShading = 0.6f;
 		float phase[4]{};
 		std::uint32_t frame = 0;
 	};
@@ -52,6 +55,8 @@ namespace cs::features::atmosphere
 	public:
 		// False when a shader did not compile.
 		bool Create(ID3D11Device* a_device);
+		// The high layers' photographic textures; false leaves the layers off.
+		bool LoadHighClouds(ID3D11Device* a_device);
 		// Traces a quarter of the main target per axis and accumulates a half-resolution history (one texel of every 2x2
 		// block per frame, the rest reprojected); false while the noise is still building.
 		bool Trace(ID3D11DeviceContext* a_context, const CloudFrameInputs& a_inputs, const CloudAtmosphereViews& a_views, UINT a_width, UINT a_height);
@@ -84,6 +89,9 @@ namespace cs::features::atmosphere
 		static constexpr UINT kWeatherSize = 512;
 		// The profile map's slot in every pass that samples the density (VolumetricClouds.hlsli CloudProfileMap).
 		static constexpr UINT kProfileSlot = 10;
+		// The high layers' textures: an array of the altocumulus photographs and the cirrus one (CloudTraceCS t11).
+		static constexpr UINT kHighCloudSlot = 11;
+		static constexpr UINT kHighCloudSlices = 5;
 		static constexpr UINT kShapeSlabs = 8;  // the shape noise builds over this many frames
 
 		struct alignas(16) TraceCB
@@ -101,8 +109,9 @@ namespace cs::features::atmosphere
 			float shadowMap[4];
 			float shape[4];
 			float types[4];
+			float high[4];
 		};
-		static_assert(sizeof(TraceCB) == 208);
+		static_assert(sizeof(TraceCB) == 224);
 		struct alignas(16) NoiseCB
 		{
 			float params[4];
@@ -133,6 +142,7 @@ namespace cs::features::atmosphere
 		std::unique_ptr<buffer::Texture3D> _shape, _detail;
 		// _profile: the cloud bodies' heights (R base offset, G convective strength; B, A reserved for the upper layers).
 		std::unique_ptr<buffer::Texture2D> _weather, _profile, _coverage, _cloud, _depth;
+		winrt::com_ptr<ID3D11ShaderResourceView> _highClouds;
 		std::unique_ptr<buffer::Texture2D> _history[2], _historyDepth[2];
 		UINT _historyIndex = 0;
 		UINT _historyWidth = 0, _historyHeight = 0;

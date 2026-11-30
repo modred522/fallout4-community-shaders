@@ -100,6 +100,11 @@ namespace cs::features::atmosphere
 		float cloudBodyTop = 1.0f;       // scale of the cloud tops
 		float cloudFragments = 1.0f;     // the fragments between the bodies (1: the fair-weather smooth field)
 		float cloudTypeProfiles = 1.0f;  // the cloud types' own profiles and shaping (0: the cumulus and stratocumulus ones alone)
+		// The high cloud layers (photographic textures, Data/Shaders/FO4/Atmosphere/HighClouds).
+		float cloudMidLayer = 0.0f;         // the share of the sky the altocumulus layer's patches cover
+		std::uint32_t cloudMidTexture = 0;  // which altocumulus photograph
+		float cloudCirrus = 0.0f;           // the share of the sky the cirrus layer's patches cover
+		float cloudHighShading = 0.6f;      // how much of the photographs' own shading lies over the lighting
 		// Quality.
 		std::uint32_t skyViewSteps = 48;
 	};
@@ -166,6 +171,10 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudBodyTop", "Cloud body height", &Settings::cloudBodyTop, {}, settings::Range{ 0.3f, 1.5f } }.Help("Scale of the cloud tops."),
 			settings::Field{ "CloudFragments", "Cloud fragments", &Settings::cloudFragments, {}, settings::Range{ 0.0f, 2.0f } }.Help("The small broken clouds between the cloud bodies (cumulus humilis and fractus), from the shape noise at low coverage; 0 leaves clear sky between the bodies."),
 			settings::Field{ "CloudTypeProfiles", "Cloud type profiles", &Settings::cloudTypeProfiles, {}, settings::Range{ 0.0f, 1.0f } }.Help("Each cloud type's own vertical profile and shaping (flat-topped stratocumulus, smooth stratus sheets); 0 keeps the cumulus and stratocumulus profiles alone."),
+			settings::Field{ "CloudMidLayer", "Altocumulus layer", &Settings::cloudMidLayer, {}, settings::Range{ 0.0f, 1.0f } }.Help("The share of the sky covered by patches of the altocumulus layer at about 4.3 km, drawn from photographs (with the cloud bodies); 0 leaves none."),
+			settings::Field{ "CloudMidTexture", "Altocumulus photograph", &Settings::cloudMidTexture, {}, settings::Range{ 0u, 3u } }.Help("Which photograph the altocumulus layer takes: 0 Andes, 1 soft rows, 2 sheet, 3 thin."),
+			settings::Field{ "CloudCirrus", "Cirrus layer", &Settings::cloudCirrus, {}, settings::Range{ 0.0f, 1.0f } }.Help("The share of the sky covered by patches of the cirrus layer at about 8.5 km, drawn from a photograph; 0 leaves none."),
+			settings::Field{ "CloudHighShading", "High cloud photo shading", &Settings::cloudHighShading, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the photographs' own light and shade the high layers keep over the game's lighting."),
 			settings::Field{ "CloudFreeze", "Freeze the clouds", &Settings::cloudFreeze }.Help("Development aid: the clouds stop drifting with the wind and stay the same between captures."),
 			settings::Field{ "CloudReplaceLayers", "Replace the 2D clouds", &Settings::cloudReplaceLayers }.Help("Where the volumetric clouds draw, the weather's 2D cloud layers fade out and the surfaces take the volumetric clouds' shadows (through Cloud Shadows)."),
 			settings::Field{ "SkyViewSteps", "Sky-view steps", &Settings::skyViewSteps, {}, settings::Range{ 8u, 64u } }.Help("Ray-march steps of the per-frame sky-view LUT.") }

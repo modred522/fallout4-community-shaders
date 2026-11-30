@@ -39,6 +39,9 @@ cbuffer VolumetricClouds : register(b0)
 	// Cloud types: x the fragments between the bodies (scale of the fair-weather field's coverage there), y the types'
 	// own profiles and shaping (0: the cumulus and stratocumulus profiles alone), zw reserved.
 	float4 CloudTypes;
+	// The high layers: x the altocumulus patches' share of the sky (0: none), y its photograph (array slice), z the cirrus
+	// patches' share, w how much of the photographs' own shading lies over the lighting.
+	float4 CloudHigh;
 };
 
 // The noise and weather textures tile: a wrapping sampler.
