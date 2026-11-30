@@ -63,10 +63,9 @@ namespace Clouds
 	// The cloud bodies' layer: from the shell's bottom up to this many km (bases up to 0.5 km up, towers to about 5.5 km
 	// deep), each body within its own base and top (the vertical profile method of Nubis, Schneider 2022).
 	static const float kBodyLayerHeight = 6.0;
-	// The fragments: their bases this many km above the shell's bottom, their envelope this deep, at the weather's coverage
-	// plus this and at this density, fading out over this range of distances (km).
-	static const float kFragmentBase = 0.1, kFragmentDepth = 0.5, kFragmentCoverage = 0.07, kFragmentDensity = 0.8;
-	static const float2 kFragmentFade = float2(15.0, 35.0);
+	// The fragments' layer: from this many km above the shell's bottom, this deep, at the weather's coverage plus this
+	// and at this density.
+	static const float kFragmentBase = 0.05, kFragmentDepth = 0.4, kFragmentCoverage = 0.07, kFragmentDensity = 0.55;
 
 	// The top of the layer the trace marches (km above sea level).
 	float LayerTop()
@@ -188,34 +187,16 @@ namespace Clouds
 		return saturate(Remap(base, 1.0 - a_coverage, 1.0, 0.0, 1.0)) * a_coverage;
 	}
 
-	// The scattered fragments between the bodies (cumulus humilis and fractus, broken patches): small puffs about the
-	// bodies' bases, a_fraction their own height fraction. The bodies alone left the sky between them empty, which the
-	// user found less real than the old smooth field's fragments; a flat 0.4 km sheet of those at their own noise scale
-	// then read as a decal (flat, smeared toward the horizon, evenly strewn and blurry). So the fragments are puffs of the
-	// bodies' noise scale with a domed profile over 0.5 km and bases undulating with the noise's low frequencies; they
-	// gather in the smooth field's denser stretches with clear sky between (gathering them about the bodies' outlines drew
-	// them into arcs along the cells); and they fade out from 15 to 35 km, where a thin layer at a grazing angle smears into a streak.
-	float FragmentBase(float3 a_position, float a_footprint, out float a_fraction)
+	// The scattered fragments between the bodies (cumulus humilis and fractus, broken patches): a thin layer at the bodies'
+	// bases from the smooth coverage field and the shape noise at its own scale, as the clouds were before the bodies,
+	// only flat. The bodies alone left the sky between them empty, which the user found less real than the old fragments.
+	float FragmentBase(float3 a_position, float a_footprint, float a_fraction)
 	{
-		a_fraction = 0.0;
-		const float z = a_position.z - CloudShell.x;
-		[branch] if (z < kFragmentBase - 0.15 || z > kFragmentBase + kFragmentDepth + 0.15) return 0.0;
-		const float fade = 1.0 - smoothstep(kFragmentFade.x, kFragmentFade.y, length(a_position.xy - CloudCamera.xy));
-		[branch] if (fade <= 0.0) return 0.0;
-		const float4 map = CloudWeatherMap.SampleLevel(CloudWrapSampler, (a_position.xy + CloudWind.xy) / CloudWeather.w, 0);
-		const float cluster = smoothstep(0.3, 0.7, map.r);
-		const float field = saturate((g_coverage + kFragmentCoverage) * lerp(0.7, 1.05, cluster)) * fade;
-		[branch] if (field <= 0.0) return 0.0;
-		const float period = CloudNoise.x / kBodyShapeScale;
-		const float mip = max(log2(a_footprint * kShapeSize / period), 0.0);
-		const float4 shape = CloudShapeNoise.SampleLevel(CloudWrapSampler, a_position / period, mip);
-		const float lowFrequency = shape.g * 0.625 + shape.b * 0.25 + shape.a * 0.125;
-		const float f = (z - kFragmentBase - 0.3 * (lowFrequency - 0.5)) / kFragmentDepth;
-		[branch] if (f <= 0.0 || f >= 1.0) return 0.0;
-		a_fraction = f;
-		const float gradient = saturate(f / 0.15) * (1.0 - f * f);
-		const float base = saturate(Remap(shape.r, -(1.0 - lowFrequency), 1.0, 0.0, 1.0)) * gradient;
-		return saturate(Remap(base, 1.0 - field, 1.0, 0.0, 1.0)) * field;
+		const float r = CloudWeatherMap.SampleLevel(CloudWrapSampler, (a_position.xy + CloudWind.xy) / CloudWeather.w, 0).r;
+		const float coverage = g_coverage + kFragmentCoverage;
+		const float field = saturate(coverage + (r - 0.5) * 0.7 * saturate(coverage * 3.0)) * saturate(coverage * 8.0);
+		const float gradient = saturate(a_fraction / 0.3) * saturate((1.0 - a_fraction) / 0.6);
+		return ShapeBase(a_position, a_footprint, CloudNoise.x, gradient, field);
 	}
 
 	// Density (0..1) at a world position (km) of height fraction a_height (the smooth field's shell); a_footprint (km) is
@@ -250,23 +231,21 @@ namespace Clouds
 				}
 			}
 			// The fragments where they are denser than the bodies.
-			[branch] if (base * scale < kFragmentDensity)
+			const float f = (a_position.z - CloudShell.x - kFragmentBase) / kFragmentDepth;
+			[branch] if (f > 0.0 && f < 1.0 && base * scale < kFragmentDensity)
 			{
-				float f;
 				const float fragment = FragmentBase(a_position, a_footprint, f);
 				if (fragment * kFragmentDensity > base * scale) {
 					base = fragment;
 					scale = kFragmentDensity;
-					height = f;
+					height = f * 0.3;  // wispy (the detail's base side)
 				}
 			}
 		}
 		[branch] if (a_cheap || base <= 0.0) return base * scale;
 		const float detailMip = max(log2(a_footprint * kDetailSize / CloudNoise.y), 0.0);
 		const float3 detail = CloudDetailNoise.SampleLevel(CloudWrapSampler, (a_position + float3(CloudWind.zw, 0.0)) / CloudNoise.y, detailMip).rgb;
-		// Rounder toward the edges (Schneider 2023: billows of low frequency where the density thins, higher frequency
-		// toward the core): the full fBm at a cloud's thin margin is a ring of grain, which reads as blur.
-		const float highFrequency = lerp(detail.r, detail.r * 0.625 + detail.g * 0.25 + detail.b * 0.125, saturate(base * 2.5));
+		const float highFrequency = detail.r * 0.625 + detail.g * 0.25 + detail.b * 0.125;
 		// Wispy at the base, billowy above; the erosion is stronger toward the base, so the undersides break up into ragged
 		// wisps instead of one smooth floor.
 		const float modifier = lerp(highFrequency, 1.0 - highFrequency, saturate(height * 8.0));
