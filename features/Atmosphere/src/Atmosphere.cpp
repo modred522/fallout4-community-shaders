@@ -1269,9 +1269,11 @@ namespace cs::features
 		inputs.bodyTop = _settings.cloudBodyTop;
 		inputs.fragments = _settings.cloudFragments;
 		inputs.typeProfiles = _settings.cloudTypeProfiles;
-		inputs.midLayer = _settings.cloudMidLayer;
+		// The high layers go with the cloud bodies (reviewed with them; the smooth field's default look keeps none).
+		const bool highLayers = _settings.cloudBodies > 0.5f;
+		inputs.midLayer = highLayers ? _settings.cloudMidLayer : 0.0f;
 		inputs.midTexture = static_cast<float>((std::min)(_settings.cloudMidTexture, 3u));
-		inputs.cirrus = _settings.cloudCirrus;
+		inputs.cirrus = highLayers ? _settings.cloudCirrus : 0.0f;
 		inputs.highShading = _settings.cloudHighShading;
 		{
 			// Fair-weather convection over the day: cumulus grow from late morning, peak in the afternoon and flatten
