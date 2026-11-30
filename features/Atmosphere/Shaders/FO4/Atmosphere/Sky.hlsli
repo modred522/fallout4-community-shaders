@@ -39,6 +39,15 @@ namespace Atmosphere
 	// The volumetric clouds for the reflection cube, which PostForwardSky's composite does not reach: premultiplied
 	// radiance and opacity, bound only while the host renders the cube (unbound, it reads as no cloud).
 	TextureCube<float4> AtmosphereCloudCube : register(t99);
+	// The volumetric clouds' own opacity over the main view (y; x is their depth), this frame's history: what lies beyond
+	// the atmosphere stays behind it, while the composite lets distant clouds sink into the sky's haze. Unbound
+	// elsewhere, where it reads as no cloud.
+	Texture2D<float2> AtmosphereCloudMask : register(t100);
+
+	float CloudVisibility(float2 a_uv)
+	{
+		return 1.0 - AtmosphereCloudMask.SampleLevel(LinearSampler, a_uv, 0).y;
+	}
 
 	float3 Dome(float3 a_dir, float2 a_uv, float3 a_authored)
 	{
@@ -52,10 +61,11 @@ namespace Atmosphere
 		return dome * (1.0 - cloud.a) + cloud.rgb;
 	}
 
-	// Sun and moon billboards keep their authored brightness; the hue is the transmittance along the view.
+	// Sun and moon billboards keep their authored brightness; the hue is the transmittance along the view. The volumetric
+	// clouds hide them.
 	float3 CelestialBody(float3 a_dir, float2 a_uv, float3 a_authored)
 	{
-		return Retint(a_authored, CameraTransmittance(a_dir)) * SkyFogTransmittance(a_dir, a_uv);
+		return Retint(a_authored, CameraTransmittance(a_dir)) * SkyFogTransmittance(a_dir, a_uv) * CloudVisibility(a_uv);
 	}
 
 	float3 SunGlare(float3 a_dir, float2 a_uv, float3 a_authored)
@@ -66,7 +76,7 @@ namespace Atmosphere
 	// Stars are dimmed by the full extinction along the view.
 	float3 Stars(float3 a_dir, float2 a_uv, float3 a_authored)
 	{
-		return a_authored * CameraTransmittance(a_dir) * FO4SharedData::AtmosphereData[10].w * SkyFogTransmittance(a_dir, a_uv);
+		return a_authored * CameraTransmittance(a_dir) * FO4SharedData::AtmosphereData[10].w * SkyFogTransmittance(a_dir, a_uv) * CloudVisibility(a_uv);
 	}
 
 	// Light reaching the clouds: the sun and moon through the atmosphere plus the sky's irradiance from above.

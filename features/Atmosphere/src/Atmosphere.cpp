@@ -1099,9 +1099,13 @@ namespace cs::features
 		ID3D11ShaderResourceView* froxel[2]{ fog && _froxelValid.load(std::memory_order_acquire) ? _integratedSRV.get() : nullptr,
 			fog && _skyFogWeight.load(std::memory_order_relaxed) > 0.0f ? _skyFogSRV.get() : nullptr };
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereFroxelSlot.first, 2, froxel);
-		// The clouds for the reflection cube, only while the host renders it (the main view takes PostForwardSky's composite).
-		ID3D11ShaderResourceView* cloudCube = ready && _volumetricClouds && _cloudLayersReplaced.load(std::memory_order_relaxed) > 0.0f && cs::engine::GetSkyReflectionCubeCapture() ? _volumetricClouds->CloudCube() : nullptr;
-		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereCloudSlot.first, 1, &cloudCube);
+		// The clouds for the reflection cube, only while the host renders it (the main view takes PostForwardSky's
+		// composite), and their opacity over the main view for the stars, moon and sun behind them.
+		const bool clouds = ready && _volumetricClouds && _cloudLayersReplaced.load(std::memory_order_relaxed) > 0.0f;
+		const bool cubeCapture = cs::engine::GetSkyReflectionCubeCapture().has_value();
+		ID3D11ShaderResourceView* cloudViews[2]{ clouds && cubeCapture ? _volumetricClouds->CloudCube() : nullptr,
+			clouds && !cubeCapture ? _volumetricClouds->CloudMask() : nullptr };
+		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereCloudSlot.first, 2, cloudViews);
 	}
 
 	void Atmosphere::OnPreComposite()

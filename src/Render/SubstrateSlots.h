@@ -134,8 +134,9 @@ namespace cs::render
 		{ "AtmosphereTransmittance", "AtmosphereSkyView", "AtmosphereAerial", "AtmosphereAmbient" } };
 	// The froxel volume and the sky-matched fog cube.
 	inline constexpr SlotBlock kAtmosphereFroxelSlot{ SlotKind::kTexture, kSlotPixel, true, 96, { "AtmosphereFroxel", "AtmosphereSkyFog" } };
-	// The volumetric clouds for off-screen views (the sky shader's dome).
-	inline constexpr SlotBlock kAtmosphereCloudSlot{ SlotKind::kTexture, kSlotPixel, true, 99, { "AtmosphereCloudCube" } };
+	// The volumetric clouds for the reflection cube (the sky shader's dome) and their opacity over the main view (stars,
+	// moon and sun behind them).
+	inline constexpr SlotBlock kAtmosphereCloudSlot{ SlotKind::kTexture, kSlotPixel, true, 99, { "AtmosphereCloudCube", "AtmosphereCloudMask" } };
 	inline constexpr SlotBlock kPostProcessConstantsSlot{ SlotKind::kConstantBuffer, kSlotPixel, false, 8, { "PostProcessTonemap" } };
 	inline constexpr SlotBlock kWaterCausticsSamplerSlot{ SlotKind::kSampler, kSlotPixel, false, 14, { "SampColorSampler" } };
 

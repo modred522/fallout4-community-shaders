@@ -58,6 +58,9 @@ namespace cs::features::atmosphere
 		bool WriteLayerShadows(ID3D11DeviceContext* a_context, ID3D11Texture2D* a_cube);
 		// The clouds for off-screen views (premultiplied radiance, transmittance); null until every face is built.
 		[[nodiscard]] ID3D11ShaderResourceView* CloudCube() const noexcept { return _cloudCubeFaces >= 6 ? _cloudCubeSRV.get() : nullptr; }
+		// This frame's history of the cloud depth (x, km) and the clouds' own opacity (y, before the fade into the sky)
+		// over the main view; null when nothing was traced this frame.
+		[[nodiscard]] ID3D11ShaderResourceView* CloudMask() const noexcept { return _traced && _historyValid ? _historyDepth[_historyIndex]->srv.get() : nullptr; }
 		void Invalidate() noexcept
 		{
 			_traced = false;

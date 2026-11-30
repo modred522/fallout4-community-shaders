@@ -206,10 +206,11 @@ namespace cs::features::atmosphere
 		if (_cloud && historyWidth == _historyWidth && historyHeight == _historyHeight)
 			return true;
 		_cloud = cs::render::CreateComputeTexture(width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, "Atmosphere/CloudTrace");
-		_depth = cs::render::CreateComputeTexture(width, height, DXGI_FORMAT_R16_FLOAT, "Atmosphere/CloudDepth");
+		// Depth (km) and the clouds' opacity before the fade into the sky.
+		_depth = cs::render::CreateComputeTexture(width, height, DXGI_FORMAT_R16G16_FLOAT, "Atmosphere/CloudDepth");
 		for (int i = 0; i < 2; ++i) {
 			_history[i] = cs::render::CreateComputeTexture(historyWidth, historyHeight, DXGI_FORMAT_R16G16B16A16_FLOAT, std::format("Atmosphere/CloudHistory{}", i));
-			_historyDepth[i] = cs::render::CreateComputeTexture(historyWidth, historyHeight, DXGI_FORMAT_R16_FLOAT, std::format("Atmosphere/CloudHistoryDepth{}", i));
+			_historyDepth[i] = cs::render::CreateComputeTexture(historyWidth, historyHeight, DXGI_FORMAT_R16G16_FLOAT, std::format("Atmosphere/CloudHistoryDepth{}", i));
 		}
 		_width = width;
 		_height = height;

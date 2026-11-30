@@ -13,15 +13,17 @@ Texture2D<float> CoverageTexture : register(t3);
 TextureCube<float> CloudOcclusion : register(t4);
 // The reprojection's inputs: this frame's trace and the previous history.
 Texture2D<float4> TraceTexture : register(t5);
-Texture2D<float> TraceDepth : register(t6);
+// The depths carry the cloud depth (km) and the clouds' own opacity before the fade into the sky (the sky shader dims
+// the stars, the moon and the sun behind them by it).
+Texture2D<float2> TraceDepth : register(t6);
 Texture2D<float4> HistoryTexture : register(t7);
-Texture2D<float> HistoryDepth : register(t8);
+Texture2D<float2> HistoryDepth : register(t8);
 // The volumetric layer's occlusion in Cloud Shadows' lookup (64^2, every fourth frame), upsampled into its cube.
 TextureCube<float> OcclusionCube : register(t9);
 Texture2D<float4> TransmittanceLut : register(t92);
 Texture2D<float4> AmbientTexture : register(t95);
 RWTexture2D<float4> OutCloud : register(u0);
-RWTexture2D<float> OutDepth : register(u1);
+RWTexture2D<float2> OutDepth : register(u1);
 RWTexture2D<float> OutCoverage : register(u2);
 // The cloud shadows: Cloud Shadows' lookup cube (surfaces) and the world-anchored map (the fog and the haze).
 RWTexture2DArray<float> OutShadowCube : register(u3);
@@ -76,9 +78,10 @@ void SetCoverage()
 	Clouds::g_coverage = saturate(lerp(CloudWeather.x, 0.2 + 1.5 * CoverageTexture.Load(int3(0, 0, 0)), CloudLighting.z));
 }
 
-// One ray through the cloud shell: premultiplied radiance and transmittance (faded into the sky behind), and the
-// transmittance-weighted cloud depth (km). a_jitter offsets the first step; a_steps and a_lightSamples set the cost.
-void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, out float4 a_cloud, out float a_depth)
+// One ray through the cloud shell: premultiplied radiance and transmittance (faded into the sky behind), the
+// transmittance-weighted cloud depth (km) and the clouds' own opacity before the fade. a_jitter offsets the first step;
+// a_steps and a_lightSamples set the cost.
+void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, out float4 a_cloud, out float a_depth, out float a_opacity)
 {
 	const Atmosphere::Params p = Atmosphere::MakeParams(FO4SharedData::AtmosphereData);
 	const float radius = CloudShell.z;
@@ -207,6 +210,9 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, out 
 	}
 	a_cloud = float4(radiance * fade, 1.0 - opacity * fade);
 	a_depth = depth;
+	// The fade reveals the sky behind as the haze in front of a distant cloud; whatever lies beyond the atmosphere (stars,
+	// moon, sun) stays behind the cloud's full opacity.
+	a_opacity = opacity * CloudCamera.w;
 }
 
 [numthreads(8, 8, 1)] void CS_CloudTrace(uint2 a_id : SV_DispatchThreadID) {
@@ -216,10 +222,10 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, out 
 	// This frame's texel of the block (the history fills the other three by reprojection).
 	const float2 uv = (a_id * 2.0 + CloudTemporal.xy + 0.5) / CloudViewport.zw;
 	float4 cloud;
-	float depth;
-	March(ViewRay(uv), Hash(a_id + CloudNoise.w * 0.618), CloudMarch.x, CloudMarch.y, cloud, depth);
+	float depth, opacity;
+	March(ViewRay(uv), Hash(a_id + CloudNoise.w * 0.618), CloudMarch.x, CloudMarch.y, cloud, depth, opacity);
 	OutCloud[a_id] = cloud;
-	OutDepth[a_id] = depth;
+	OutDepth[a_id] = float2(depth, opacity);
 }
 
 // The share of the upper sky the game's 2D cloud layers cover (one group, 64 directions).
@@ -255,9 +261,11 @@ groupshared float g_coverage[64];
 	const float2 uv = (a_id + 0.5) / CloudViewport.zw;
 	const float4 exact = TraceTexture.Load(int3(min(block, (uint2)CloudViewport.xy - 1), 0));
 	const float4 current = TraceTexture.SampleLevel(LinearSampler, uv, 0);
-	const float depth = TraceDepth.SampleLevel(LinearSampler, uv, 0);
+	const float2 exactDepth = TraceDepth.Load(int3(min(block, (uint2)CloudViewport.xy - 1), 0));
+	const float2 currentDepth = TraceDepth.SampleLevel(LinearSampler, uv, 0);
+	const float depth = currentDepth.x;
 	float4 result = traced ? exact : current;
-	float resultDepth = depth;
+	float2 resultDepth = traced ? exactDepth : currentDepth;
 	[branch] if (CloudTemporal.z > 0.5)
 	{
 		const float unitsToKm = FO4SharedData::AtmosphereData[0].w;
@@ -268,6 +276,7 @@ groupshared float g_coverage[64];
 			const float2 previousUV = clip.xy / clip.w * float2(0.5, -0.5) + 0.5;
 			if (all(previousUV >= 0.0) && all(previousUV <= 1.0)) {
 				float4 low = 1e9, high = -1e9;
+				float lowOpacity = 1e9, highOpacity = -1e9;
 				[unroll] for (int y = -1; y <= 1; ++y)
 				{
 					[unroll] for (int x = -1; x <= 1; ++x)
@@ -276,11 +285,17 @@ groupshared float g_coverage[64];
 						const float4 value = TraceTexture.Load(int3(tap, 0));
 						low = min(low, value);
 						high = max(high, value);
+						const float opacity = TraceDepth.Load(int3(tap, 0)).y;
+						lowOpacity = min(lowOpacity, opacity);
+						highOpacity = max(highOpacity, opacity);
 					}
 				}
 				const float4 history = clamp(HistoryTexture.SampleLevel(LinearSampler, previousUV, 0), low, high);
-				result = lerp(history, traced ? exact : current, traced ? 0.5 : 0.1);
-				resultDepth = lerp(HistoryDepth.SampleLevel(LinearSampler, previousUV, 0), depth, traced ? 0.5 : 0.1);
+				const float weight = traced ? 0.5 : 0.1;
+				result = lerp(history, traced ? exact : current, weight);
+				float2 historyDepth = HistoryDepth.SampleLevel(LinearSampler, previousUV, 0);
+				historyDepth.y = clamp(historyDepth.y, lowOpacity, highOpacity);
+				resultDepth = lerp(historyDepth, resultDepth, weight);
 			}
 		}
 	}
@@ -379,9 +394,9 @@ float3 CubeDirection(uint a_face, float2 a_uv)
 	const uint face = (uint)CloudShadowMapView.w;
 	const float3 dir = normalize(CubeDirection(face, (a_id + 0.5) / size * 2.0 - 1.0));
 	float4 cloud = float4(0.0, 0.0, 0.0, 1.0);
-	float depth;
+	float depth, opacity;
 	[branch] if (dir.z > -0.05)
-		March(dir, 0.5, 32.0, 3.0, cloud, depth);
+		March(dir, 0.5, 32.0, 3.0, cloud, depth, opacity);
 	OutCloudCube[uint3(a_id, face)] = float4(cloud.rgb, 1.0 - cloud.a);
 }
 
