@@ -46,6 +46,9 @@ namespace cs::features::remote_control
 
 	// Keeps the game's physical input polling off while test isolation is on (communityshaders.input); every frame.
 	void EnforceInputIsolation() noexcept;
+	// At plugin load, before the game opens its window: a test session (DevBench installed) starts isolated, and the
+	// game's window and cursor calls are wrapped so the window never takes the focus or the cursor while isolated.
+	void InstallTestIsolation() noexcept;
 
 	void SubscribeShaderCacheEvents();
 	void SubscribeCaptureEvents();

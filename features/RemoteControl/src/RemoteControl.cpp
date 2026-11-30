@@ -42,6 +42,7 @@ namespace cs::features
 
 	void RemoteControl::Load()
 	{
+		remote_control::InstallTestIsolation();
 		if (!render::RegisterPostSwap(*this, [] { remote_control::EnforceInputIsolation(); }))
 			L->warn("Input isolation frame callback was not registered");
 #ifdef NVPERF_ENABLED
