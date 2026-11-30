@@ -28,7 +28,7 @@ namespace cs::features::atmosphere
 		float noiseBlur = 1.0f;  // scale of the noise filter's footprint (1: one history pixel)
 		// Cloud bodies (C1): blend from the smooth coverage field to the cell map, the coverage inside the bodies and the
 		// tops' scale.
-		float bodies = 0.0f, bodyFill = 0.4f, bodyTop = 1.0f;
+		float bodies = 0.0f, bodyFill = 0.6f, bodyTop = 1.0f;
 		float phase[4]{};
 		std::uint32_t frame = 0;
 	};
@@ -79,6 +79,8 @@ namespace cs::features::atmosphere
 		static constexpr UINT kShapeSize = 128;
 		static constexpr UINT kDetailSize = 32;
 		static constexpr UINT kWeatherSize = 512;
+		// The profile map's slot in every pass that samples the density (VolumetricClouds.hlsli CloudProfileMap).
+		static constexpr UINT kProfileSlot = 10;
 		static constexpr UINT kShapeSlabs = 8;  // the shape noise builds over this many frames
 
 		struct alignas(16) TraceCB
@@ -125,7 +127,8 @@ namespace cs::features::atmosphere
 		winrt::com_ptr<ID3D11PixelShader> _compositePS;
 		std::unique_ptr<buffer::ConstantBuffer> _traceCB, _noiseCB;
 		std::unique_ptr<buffer::Texture3D> _shape, _detail;
-		std::unique_ptr<buffer::Texture2D> _weather, _coverage, _cloud, _depth;
+		// _profile: the cloud bodies' heights (R base offset, G convective strength; B, A reserved for the upper layers).
+		std::unique_ptr<buffer::Texture2D> _weather, _profile, _coverage, _cloud, _depth;
 		std::unique_ptr<buffer::Texture2D> _history[2], _historyDepth[2];
 		UINT _historyIndex = 0;
 		UINT _historyWidth = 0, _historyHeight = 0;

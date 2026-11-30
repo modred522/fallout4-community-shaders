@@ -13,6 +13,8 @@ cbuffer CloudNoise : register(b0)
 
 RWTexture3D<float4> OutNoise3D : register(u0);
 RWTexture2D<float4> OutNoise2D : register(u1);
+// The cloud bodies' heights (CS_CloudWeatherMap): R base offset, G convective strength, B and A reserved.
+RWTexture2D<float4> OutProfile2D : register(u2);
 
 float3 Hash33Seed(float3 a_p, float a_seed)
 {
@@ -217,4 +219,9 @@ float BodyField(float2 a_uv, out float a_variation)
 	// Stored raw (-0.05 .. 1.15 in the 8 bits); the trace thresholds it by its quantiles (VolumetricClouds.hlsli).
 	const float bodies = saturate((BodyField(p.xy, variation) + 0.05) / 1.2);
 	OutNoise2D[a_id] = float4(field, type, bodies, variation);
+	// Bases: level within a group of clouds and up to 0.3 km apart between groups, changing gradually (8 to 10 km fields).
+	const float baseOffset = saturate((PerlinFbmSeed(p.xy, 3.0, 21.0, 2) - 0.25) * 2.0);
+	// Convective strength: where cumulus grow tall, and a few into towers (5 to 8 km fields, higher contrast).
+	const float convection = smoothstep(0.3, 0.75, PerlinFbmSeed(p.xy + 0.17, 4.0, 23.0, 3));
+	OutProfile2D[a_id] = float4(baseOffset, convection, 0.0, 0.0);
 }

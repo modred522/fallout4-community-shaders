@@ -85,7 +85,7 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 {
 	const Atmosphere::Params p = Atmosphere::MakeParams(FO4SharedData::AtmosphereData);
 	const float radius = CloudShell.z;
-	const float bottom = radius + CloudShell.x, top = radius + CloudShell.y;
+	const float bottom = radius + CloudShell.x, top = radius + Clouds::LayerTop();
 	// The camera sits on top of the planet; noise positions use its absolute world position.
 	const float3 origin = float3(0.0, 0.0, radius + max(CloudCamera.z, 0.0));
 
@@ -116,7 +116,13 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 		// Steps by the ray's path through the layer (HZD's view-angle count): a steep ray crosses the layer in a few km
 		// and takes half the steps, a ray along the horizon (20 km and more for the default layer) all of them.
 		const float steps = max(round(a_steps * lerp(0.5, 1.0, saturate((end - start) / (8.0 * (CloudShell.y - CloudShell.x))))), 8.0);
-		const float dt = (end - start) / steps;
+		// The cloud bodies' taller layer takes steps that grow with the distance (a constant share of it, about a constant
+		// angle per pixel; Takram's clouds grow theirs by a factor per step), 50 m to 0.8 km, twice as long after four empty
+		// samples and backing up half a step on the first one inside a cloud again (Unity HDRP's volumetric clouds).
+		const bool perspective = CloudShape.x > 0.5;
+		const float growth = 0.01 * 64.0 / a_steps;
+		const float iterations = perspective ? a_steps * 3.0 : steps;
+		float dt = perspective ? clamp(start * growth, 0.05, 0.8) : (end - start) / steps;
 		const float jitter = a_jitter;
 		const float3 sunDir = FO4SharedData::AtmosphereData[6].xyz;
 		const float3 moonDir = FO4SharedData::AtmosphereData[8].xyz;
@@ -142,18 +148,32 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 		const float msStrength = CloudMarch.w;
 		const float thickness = CloudShell.y - CloudShell.x;
 		float t = start + dt * jitter;
-		[loop] for (float i = 0.0; i < steps; i += 1.0)
+		float empty = 0.0;
+		[loop] for (float i = 0.0; i < iterations && t < end; i += 1.0)
 		{
-			const float3 position = origin + dir * t;
+			[branch] if (perspective)
+				dt = clamp(t * growth, 0.05, 0.8) * (empty >= 4.0 ? 2.0 : 1.0);
+			// Each step samples at its own jittered point (the growing steps let a start offset drift into bands across
+			// thin parts); the frames' different offsets average out in the history.
+			const float sampleT = perspective ? t + (frac(jitter + i * 0.618034) - 0.5) * dt : t;
+			const float3 position = origin + dir * sampleT;
 			const float r = length(position);
 			const float height = (r - bottom) / (top - bottom);
-			const float3 world = float3(CloudCamera.xy + dir.xy * t, r - radius);
+			const float3 world = float3(CloudCamera.xy + dir.xy * sampleT, r - radius);
 			// The noise filtered over the pixel's footprint at this distance (a distance-only mip, log2(1 + 0.3 t), blurred
 			// clouds a few kilometres away two mips too far).
 			const float footprint = t * a_pixelAngle * CloudLighting.w;
 			const float density = Clouds::Density(world, height, footprint, false);
 			[branch] if (density > 0.0)
 			{
+				[branch] if (perspective && empty >= 4.0)
+				{
+					// A long step over clear sky landed inside a cloud: back up half of it and go on with normal steps.
+					empty = 0.0;
+					t -= dt * 0.5;
+					continue;
+				}
+				empty = 0.0;
 				// Optical depth toward the light (the moon once the sun is down): samples at doubling distances, only the
 				// first with the edge erosion (the later ones span more than the detail noise's features). Past 70 percent
 				// opacity the light matters little: half the samples over the same reach (Schneider 2015 likewise turns to
@@ -196,6 +216,10 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 				transmittance *= step;
 				if (transmittance < 0.01)
 					break;
+			}
+			else
+			{
+				empty += 1.0;
 			}
 			t += dt;
 		}
@@ -316,7 +340,7 @@ float SunOpticalDepth(float3 a_point, float3 a_sunDir)
 	// The whole crossing of the layer by the sun's ray through the point (a point inside the layer counts the part below
 	// it too: Cloud Shadows' shell point stands for the ground point under it).
 	const float start = (CloudShell.x - a_point.z) / a_sunDir.z;
-	const float end = (CloudShell.y - a_point.z) / a_sunDir.z;
+	const float end = (Clouds::LayerTop() - a_point.z) / a_sunDir.z;
 	const float span = end - start;
 	[branch] if (span <= 0.0) return 0.0;
 	const float thickness = CloudShell.y - CloudShell.x;

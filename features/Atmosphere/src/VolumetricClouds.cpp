@@ -118,6 +118,7 @@ namespace cs::features::atmosphere
 		_shape = CreateNoise(a_device, kShapeSize, "Atmosphere/CloudShapeNoise");
 		_detail = CreateNoise(a_device, kDetailSize, "Atmosphere/CloudDetailNoise");
 		_weather = cs::render::CreateComputeTexture(kWeatherSize, kWeatherSize, DXGI_FORMAT_R8G8B8A8_UNORM, "Atmosphere/CloudWeatherMap");
+		_profile = cs::render::CreateComputeTexture(kWeatherSize, kWeatherSize, DXGI_FORMAT_R8G8B8A8_UNORM, "Atmosphere/CloudProfileMap");
 		_coverage = cs::render::CreateComputeTexture(1, 1, DXGI_FORMAT_R16_FLOAT, "Atmosphere/CloudLayerCoverage");
 		{
 			const D3D11_TEXTURE2D_DESC cube{
@@ -193,7 +194,7 @@ namespace cs::features::atmosphere
 		cs::engine::ComputeOMScope scope(a_context, 0, 0, 2, 1);
 		cs::render::annotation::ScopedEvent event("Atmosphere::CloudNoise");
 		ID3D11Buffer* buffer = _noiseCB->CB();
-		ID3D11UnorderedAccessView* none[2]{};
+		ID3D11UnorderedAccessView* none[3]{};
 		if (_shapeSlab < kShapeSlabs) {
 			// The slab is the dispatch's z range: the shader reads its absolute texel from the group offset.
 			_noiseCB->Update(NoiseCB{ { static_cast<float>(kShapeSize), 1.0f, static_cast<float>(_shapeSlab * (kShapeSize / kShapeSlabs)), 0.0f } });
@@ -216,11 +217,11 @@ namespace cs::features::atmosphere
 
 		_noiseCB->Update(NoiseCB{ { static_cast<float>(kWeatherSize), 3.0f, 0.0f, 0.0f } });
 		a_context->CSSetConstantBuffers(0, 1, &buffer);
-		ID3D11UnorderedAccessView* weather[2]{ nullptr, _weather->uav.get() };
-		a_context->CSSetUnorderedAccessViews(0, 2, weather, nullptr);
+		ID3D11UnorderedAccessView* weather[3]{ nullptr, _weather->uav.get(), _profile->uav.get() };
+		a_context->CSSetUnorderedAccessViews(0, 3, weather, nullptr);
 		a_context->CSSetShader(_weatherCS.get(), nullptr, 0);
 		a_context->Dispatch(Groups(kWeatherSize, 8), Groups(kWeatherSize, 8), 1);
-		a_context->CSSetUnorderedAccessViews(0, 2, none, nullptr);
+		a_context->CSSetUnorderedAccessViews(0, 3, none, nullptr);
 		buffer = nullptr;
 		a_context->CSSetConstantBuffers(0, 1, &buffer);
 		a_context->GenerateMips(_shape->srv.get());
@@ -309,6 +310,8 @@ namespace cs::features::atmosphere
 			cs::render::annotation::ScopedEvent event("Atmosphere::CloudTrace");
 			ID3D11ShaderResourceView* srvs[4]{ _shape->srv.get(), _detail->srv.get(), _weather->srv.get(), _coverage->srv.get() };
 			a_context->CSSetShaderResources(0, 4, srvs);
+			ID3D11ShaderResourceView* profile = _profile->srv.get();
+			a_context->CSSetShaderResources(kProfileSlot, 1, &profile);
 			ID3D11ShaderResourceView* transmittance = a_views.transmittance;
 			ID3D11ShaderResourceView* ambient = a_views.ambient;
 			a_context->CSSetShaderResources(kTransmittanceSlot, 1, &transmittance);
@@ -345,6 +348,8 @@ namespace cs::features::atmosphere
 			cs::render::annotation::ScopedEvent event("Atmosphere::CloudOcclusion");
 			ID3D11ShaderResourceView* srvs[4]{ _shape->srv.get(), _detail->srv.get(), _weather->srv.get(), _coverage->srv.get() };
 			a_context->CSSetShaderResources(0, 4, srvs);
+			ID3D11ShaderResourceView* profile = _profile->srv.get();
+			a_context->CSSetShaderResources(kProfileSlot, 1, &profile);
 			ID3D11UnorderedAccessView* uavs[4]{ nullptr, nullptr, nullptr, _occlusionCubeUAV.get() };
 			a_context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
 			a_context->CSSetShader(_shadowCubeCS.get(), nullptr, 0);
@@ -364,6 +369,8 @@ namespace cs::features::atmosphere
 			_traceCB->Update(cube);
 			ID3D11ShaderResourceView* srvs[4]{ _shape->srv.get(), _detail->srv.get(), _weather->srv.get(), _coverage->srv.get() };
 			a_context->CSSetShaderResources(0, 4, srvs);
+			ID3D11ShaderResourceView* profile = _profile->srv.get();
+			a_context->CSSetShaderResources(kProfileSlot, 1, &profile);
 			ID3D11ShaderResourceView* transmittance = a_views.transmittance;
 			ID3D11ShaderResourceView* ambient = a_views.ambient;
 			a_context->CSSetShaderResources(kTransmittanceSlot, 1, &transmittance);
@@ -448,6 +455,8 @@ namespace cs::features::atmosphere
 		a_context->CSSetSamplers(0, 1, &wrap);
 		ID3D11ShaderResourceView* srvs[4]{ _shape->srv.get(), _detail->srv.get(), _weather->srv.get(), _coverage->srv.get() };
 		a_context->CSSetShaderResources(0, 4, srvs);
+		ID3D11ShaderResourceView* profile = _profile->srv.get();
+		a_context->CSSetShaderResources(kProfileSlot, 1, &profile);
 		ID3D11UnorderedAccessView* uavs[5]{ nullptr, nullptr, nullptr, nullptr, a_view.uav };
 		a_context->CSSetUnorderedAccessViews(0, 5, uavs, nullptr);
 		a_context->CSSetShader(_shadowMapCS.get(), nullptr, 0);

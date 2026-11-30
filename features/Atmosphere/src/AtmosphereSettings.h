@@ -96,7 +96,7 @@ namespace cs::features::atmosphere
 		// Cloud bodies (C1, in review): distinct clouds from a cell map with clear sky between, flat bases and domed tops,
 		// against the smooth coverage field whose noise peaks scatter crumbs over the whole sky.
 		float cloudBodies = 0.0f;
-		float cloudBodyFill = 0.4f;  // the coverage inside a body (fair weather; cloudier skies fill more)
+		float cloudBodyFill = 0.6f;  // the coverage inside a body (fair weather; cloudier skies fill more)
 		float cloudBodyTop = 1.0f;   // scale of the cloud tops
 		// Quality.
 		std::uint32_t skyViewSteps = 48;
