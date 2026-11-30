@@ -36,6 +36,9 @@ cbuffer VolumetricClouds : register(b0)
 	// Cloud bodies: x blend from the smooth coverage field to the cell map, y the coverage inside a body (fair weather),
 	// z the tops' scale, w the time of day's convection (0.35 at night, 1 in the afternoon).
 	float4 CloudShape;
+	// Cloud types: x the fragments between the bodies (scale of the fair-weather field's coverage there), y the types'
+	// own profiles and shaping (0: the cumulus and stratocumulus profiles alone), zw reserved.
+	float4 CloudTypes;
 };
 
 // The noise and weather textures tile: a wrapping sampler.
@@ -63,9 +66,6 @@ namespace Clouds
 	// The cloud bodies' layer: from the shell's bottom up to this many km (bases up to 0.5 km up, towers to about 5.5 km
 	// deep), each body within its own base and top (the vertical profile method of Nubis, Schneider 2022).
 	static const float kBodyLayerHeight = 6.0;
-	// The fragments' layer: from this many km above the shell's bottom, this deep, at the weather's coverage plus this
-	// and at this density.
-	static const float kFragmentBase = 0.05, kFragmentDepth = 0.4, kFragmentCoverage = 0.07, kFragmentDensity = 0.55;
 
 	// The top of the layer the trace marches (km above sea level).
 	float LayerTop()
@@ -125,17 +125,31 @@ namespace Clouds
 		return float2(base, depth * CloudShape.z);
 	}
 
-	// A body's vertical profile over its own height fraction: a flat base (rising over at least 0.25 km, a sharper floor
-	// bands into rings between the steps) and a fall from there to the top, 1 - h^2 (flatter, 1 - h^4, for stratocumulus). Under the
-	// coverage's erosion only a body's core reaches far up, so small clouds stay low and large ones dome; a plateau in
-	// the profile instead raised small clouds into narrow pillars and flattened the large ones' tops. The visible clouds
-	// reach about half their envelope.
+	// A body's vertical profile over its own height fraction, by type: a flat base rising over at least 0.25 km (a sharper
+	// floor bands into rings between the steps), then a fall to the top, 1 - h^p, the flatter the more stratiform (Nubis
+	// blends type gradients, HDRP looks them up by type and height; WMO: cumulus dome, stratocumulus and stratus are flat
+	// topped decks and sheets). Under the coverage's erosion the tops reach h = c^(1/p): with p = 2 (cumulus) only a
+	// body's core reaches far up, so small clouds stay low and large ones dome; p of about 3.5 (stratocumulus) and 8
+	// (stratus) keep the tops level across a body and round only its edges. A plateau (Nubis' trapezoids) raised small
+	// clouds into pillars and large ones into mesas, as the coverage here rises from a body's outline to its core.
 	float BodyGradient(float a_fraction, float a_depth, float a_type)
 	{
 		const float base = saturate(a_fraction * a_depth / max(0.08 * a_depth, 0.25));
 		const float h = saturate(a_fraction);
-		const float flat = 1.0 - saturate(a_type * 2.0 - 1.0);
-		return base * lerp(1.0 - h * h, 1.0 - h * h * h * h, flat * 0.7);
+		const float h2 = h * h, h4 = h2 * h2;
+		const float stratocumulus = lerp(1.0 - h2, 1.0 - h4, 0.7);
+		const float profile = a_type < 0.5 ? lerp(1.0 - h4 * h4, stratocumulus, a_type * 2.0) : lerp(stratocumulus, 1.0 - h2, a_type * 2.0 - 1.0);
+		const float previous = lerp(1.0 - h2, 1.0 - h4, (1.0 - saturate(a_type * 2.0 - 1.0)) * 0.7);
+		return base * lerp(previous, profile, CloudTypes.y);
+	}
+
+	// How much the shape noise shapes a type (x) and how much the detail erodes it (y), relative to cumulus (HDRP's
+	// presets, shape and erosion factors: sparse 0.95 and 0.8, cloudy 0.9 and 0.8, overcast 0.5 and 0.5, the shape factor
+	// taken to 0.1..1): stratus are smoother, more even sheets.
+	float2 TypeShaping(float a_type)
+	{
+		[branch] if (CloudTypes.y <= 0.0) return 1.0;
+		return a_type < 0.5 ? lerp(float2(0.58, 0.62), float2(0.95, 1.0), a_type * 2.0) : lerp(float2(0.95, 1.0), float2(1.0, 1.0), a_type * 2.0 - 1.0);
 	}
 
 	// The column at a world position (km): x its coverage, y its type, z its depth into a cloud body, w the body's own
@@ -154,7 +168,7 @@ namespace Clouds
 		return lerp(kBodyQuantiles[i], kBodyQuantiles[i + 1], k - i);
 	}
 
-	float4 Column(float2 a_xy)
+	float4 Column(float2 a_xy, out float a_field)
 	{
 		const float4 map = CloudWeatherMap.SampleLevel(CloudWrapSampler, (a_xy + CloudWind.xy) / CloudWeather.w, 0);
 		const float coverage = g_coverage;
@@ -168,6 +182,10 @@ namespace Clouds
 		// the core (the clouds dome) and is zero between them.
 		const float body = (CloudShape.y + 0.5 * saturate(coverage - 0.3)) * smoothstep(0.0, 1.0, depth);
 		const float type = saturate(CloudWeather.y + (map.g - 0.5) * 0.6);
+		// The fragments between the bodies take the fair-weather field (its coverage at most 0.3) whatever the weather:
+		// cloudier skies add and fill bodies, not a deck of fragments (the full field closed toward overcast).
+		const float fair = min(coverage, 0.3);
+		a_field = saturate(fair + (map.r - 0.5) * 0.7 * saturate(fair * 3.0)) * saturate(fair * 8.0);
 		return float4(lerp(field, body, CloudShape.x), type, depth, map.a);
 	}
 
@@ -178,25 +196,15 @@ namespace Clouds
 
 	// The shape noise at a period (km) over a profile, eroded by a coverage (Schneider 2015): thin cover keeps only the
 	// noise's cores.
-	float ShapeBase(float3 a_position, float a_footprint, float a_period, float a_gradient, float a_coverage)
+	float ShapeBase(float3 a_position, float a_footprint, float a_period, float a_gradient, float a_coverage, float a_shapeFactor)
 	{
 		const float mip = max(log2(a_footprint * kShapeSize / a_period), 0.0);
 		const float4 shape = CloudShapeNoise.SampleLevel(CloudWrapSampler, a_position / a_period, mip);
 		const float lowFrequency = shape.g * 0.625 + shape.b * 0.25 + shape.a * 0.125;
-		const float base = saturate(Remap(shape.r, -(1.0 - lowFrequency), 1.0, 0.0, 1.0)) * a_gradient;
+		// The shape factor fades the noise toward 1 (HDRP): smoother, more even clouds.
+		const float noise = lerp(1.0, saturate(Remap(shape.r, -(1.0 - lowFrequency), 1.0, 0.0, 1.0)), a_shapeFactor);
+		const float base = noise * a_gradient;
 		return saturate(Remap(base, 1.0 - a_coverage, 1.0, 0.0, 1.0)) * a_coverage;
-	}
-
-	// The scattered fragments between the bodies (cumulus humilis and fractus, broken patches): a thin layer at the bodies'
-	// bases from the smooth coverage field and the shape noise at its own scale, as the clouds were before the bodies,
-	// only flat. The bodies alone left the sky between them empty, which the user found less real than the old fragments.
-	float FragmentBase(float3 a_position, float a_footprint, float a_fraction)
-	{
-		const float r = CloudWeatherMap.SampleLevel(CloudWrapSampler, (a_position.xy + CloudWind.xy) / CloudWeather.w, 0).r;
-		const float coverage = g_coverage + kFragmentCoverage;
-		const float field = saturate(coverage + (r - 0.5) * 0.7 * saturate(coverage * 3.0)) * saturate(coverage * 8.0);
-		const float gradient = saturate(a_fraction / 0.3) * saturate((1.0 - a_fraction) / 0.6);
-		return ShapeBase(a_position, a_footprint, CloudNoise.x, gradient, field);
 	}
 
 	// Density (0..1) at a world position (km) of height fraction a_height (the smooth field's shell); a_footprint (km) is
@@ -204,14 +212,16 @@ namespace Clouds
 	// erosion.
 	float Density(float3 a_position, float a_height, float a_footprint, bool a_cheap)
 	{
-		const float4 column = Column(a_position.xy);
-		float base = 0.0, scale = 1.0, height = a_height;
+		float field;
+		const float4 column = Column(a_position.xy, field);
+		const float2 shaping = TypeShaping(column.y);
+		float base = 0.0, scale = 1.0, height = a_height, erosionScale = 1.0;
 		[branch] if (CloudShape.x < 0.5)
 		{
 			[branch] if (column.x <= 0.0) return 0.0;
 			const float gradient = HeightGradient(a_height, column.y);
 			[branch] if (gradient <= 0.0) return 0.0;
-			base = ShapeBase(a_position, a_footprint, CloudNoise.x, gradient, column.x);
+			base = ShapeBase(a_position, a_footprint, CloudNoise.x, gradient, column.x, 1.0);
 		}
 		else
 		{
@@ -224,21 +234,29 @@ namespace Clouds
 				[branch] if (h >= 0.0 && h < 1.0)
 				{
 					// The bodies take the shape noise at a finer scale than their own (its billows inside each cloud).
-					base = ShapeBase(a_position, a_footprint, CloudNoise.x / kBodyShapeScale, BodyGradient(h, range.y, column.y), column.x);
+					base = ShapeBase(a_position, a_footprint, CloudNoise.x / kBodyShapeScale, BodyGradient(h, range.y, column.y), column.x, shaping.x);
+					erosionScale = shaping.y;
 					height = h;
 					// Small clouds are thinner too (a solid little block otherwise).
 					scale = lerp(0.6, 1.0, saturate((profile.z - 0.15) / 0.6));
 				}
 			}
-			// The fragments where they are denser than the bodies.
-			const float f = (a_position.z - CloudShell.x - kFragmentBase) / kFragmentDepth;
-			[branch] if (f > 0.0 && f < 1.0 && base * scale < kFragmentDensity)
+			// The fragments between and about the bodies (cumulus humilis and fractus): the smooth coverage field and the
+			// shape noise at its own scale over the old layer's type profile, as the clouds were before the bodies. HDRP's
+			// sparse preset and Nubis make fragments the same way, from the main shape noise at low coverage; a separate
+			// thin layer of them read as a decal, and the bodies' finer noise in a thin domed layer as messy bits.
+			[branch] if (CloudTypes.x > 0.0 && base * scale < 1.0)
 			{
-				const float fragment = FragmentBase(a_position, a_footprint, f);
-				if (fragment * kFragmentDensity > base * scale) {
-					base = fragment;
-					scale = kFragmentDensity;
-					height = f * 0.3;  // wispy (the detail's base side)
+				const float legacy = (a_position.z - CloudShell.x) / max(CloudShell.y - CloudShell.x, 1e-3);
+				[branch] if (legacy > 0.0 && legacy < 1.0)
+				{
+					const float fragment = ShapeBase(a_position, a_footprint, CloudNoise.x, HeightGradient(legacy, column.y), saturate(field * CloudTypes.x), 1.0);
+					if (fragment > base * scale) {
+						base = fragment;
+						scale = 1.0;
+						height = legacy;
+						erosionScale = 1.0;
+					}
 				}
 			}
 		}
@@ -249,7 +267,7 @@ namespace Clouds
 		// Wispy at the base, billowy above; the erosion is stronger toward the base, so the undersides break up into ragged
 		// wisps instead of one smooth floor.
 		const float modifier = lerp(highFrequency, 1.0 - highFrequency, saturate(height * 8.0));
-		const float erosion = CloudNoise.z * (1.0 + 0.8 * (1.0 - saturate(height * 6.0)));
+		const float erosion = CloudNoise.z * erosionScale * (1.0 + 0.8 * (1.0 - saturate(height * 6.0)));
 		return saturate(Remap(base, modifier * erosion, 1.0, 0.0, 1.0)) * scale;
 	}
 

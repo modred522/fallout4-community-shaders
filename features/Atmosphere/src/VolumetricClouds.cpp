@@ -282,7 +282,8 @@ namespace cs::features::atmosphere
 			.lighting = { a_inputs.ambient, a_inputs.baseLight, layerPull, a_inputs.noiseBlur },
 			.temporal = { offset[0], offset[1], _historyValid ? 1.0f : 0.0f, 0.0f },
 			.shadowMap = {},
-			.shape = { a_inputs.bodies, a_inputs.bodyFill, a_inputs.bodyTop, a_inputs.convection }
+			.shape = { a_inputs.bodies, a_inputs.bodyFill, a_inputs.bodyTop, a_inputs.convection },
+			.types = { a_inputs.fragments, a_inputs.typeProfiles, 0.0f, 0.0f }
 		};
 		_traceCB->Update(data);
 		_lastCB = data;
