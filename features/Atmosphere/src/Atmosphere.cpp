@@ -1276,6 +1276,8 @@ namespace cs::features
 		inputs.tuning[1] = _settings.cloudScatterFloor;
 		inputs.tuning[2] = _settings.cloudScatterExtinction;
 		inputs.tuning[3] = _settings.cloudScatterGlow;
+		inputs.shafts = _settings.cloudShafts;
+		inputs.shaftDistance = _settings.cloudShaftDistance;
 		// The 2D layers' coverage only while they stay: replaced, Cloud Shadows' cube holds the volumetric layer's own
 		// occlusion, and following it fed the coverage back on itself.
 		inputs.layerPull = _settings.cloudReplaceLayers ? 0.0f : _settings.cloudLayerPull;
@@ -1286,7 +1288,7 @@ namespace cs::features
 		inputs.phase[2] = 27.11f;
 		inputs.phase[3] = 0.4982f;
 		inputs.frame = _froxelFrame;
-		const atmosphere::CloudAtmosphereViews views{ .transmittance = _transmittance->srv.get(), .ambient = _ambient->srv.get(), .layerOcclusion = CloudShadows::GetSingleton()->GetOcclusionSRV() };
+		const atmosphere::CloudAtmosphereViews views{ .transmittance = _transmittance->srv.get(), .ambient = _ambient->srv.get(), .layerOcclusion = CloudShadows::GetSingleton()->GetOcclusionSRV(), .cloudShadowMap = _cloudMap && _cloudMapReady.load(std::memory_order_acquire) ? _cloudMap->srv.get() : nullptr };
 		const bool traced = _volumetricClouds->Trace(context, inputs, views, desc.Width, desc.Height);
 		_cloudLayersReplaced.store(traced && _settings.cloudReplaceLayers ? inputs.opacity : 0.0f, std::memory_order_relaxed);
 	}

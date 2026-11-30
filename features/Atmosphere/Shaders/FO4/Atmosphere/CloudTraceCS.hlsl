@@ -4,6 +4,7 @@
 // both), so distant clouds sink into the horizon haze. CS_CloudCoverage reduces the game's 2D cloud layers (Cloud
 // Shadows' occlusion cube) to the share of sky they cover, which steers the volumetric coverage.
 
+#include "FO4/Atmosphere/Clouds.hlsli"
 #include "FO4/Atmosphere/Lut.hlsli"
 #include "FO4/Atmosphere/VolumetricClouds.hlsli"
 #include "FO4/FO4ShaderData.hlsli"
@@ -20,6 +21,8 @@ Texture2D<float4> HistoryTexture : register(t7);
 Texture2D<float2> HistoryDepth : register(t8);
 // The volumetric layer's occlusion in Cloud Shadows' lookup (64^2, every fourth frame), upsampled into its cube.
 TextureCube<float> OcclusionCube : register(t9);
+// The world cloud shadow map (FO4/Atmosphere/Clouds.hlsli), for the crepuscular rays over the sky.
+Texture2D<float> WorldCloudShadows : register(t10);
 Texture2D<float4> TransmittanceLut : register(t92);
 Texture2D<float4> AmbientTexture : register(t95);
 RWTexture2D<float4> OutCloud : register(u0);
@@ -284,6 +287,46 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 	a_opacity = opacity * CloudCamera.w;
 }
 
+// Crepuscular rays over the sky: the share of the sun's single scattering along the view, out to a_end km, that the
+// clouds' shadows take away (Hillaire 2016 and UE5 shadow the atmosphere's march with the cloud shadow map). The
+// composite multiplies the sky (and the haze share of a distant cloud) by one minus it, so the shafts darken the sky
+// behind them and never go negative. Points above the layer's top are lit; within the layer the shadow fades in.
+float ShaftFactor(float3 a_dir, float a_end)
+{
+	[branch] if (CloudShafts.x <= 0.0 || FO4SharedData::AtmosphereData[16].w < 0.5) return 1.0;
+	const float3 sunDir = FO4SharedData::AtmosphereData[6].xyz;
+	[branch] if (sunDir.z <= 0.02) return 1.0;
+	const Atmosphere::Params p = Atmosphere::MakeParams(FO4SharedData::AtmosphereData);
+	const float3 origin = float3(0.0, 0.0, p.bottomRadius + max(CloudCamera.z, 0.0));
+	const float cosSun = dot(a_dir, sunDir);
+	const float phaseR = Atmosphere::RayleighPhase(cosSun), phaseM = Atmosphere::CornetteShanksPhase(p.mieG, cosSun);
+	const float unitsToKm = FO4SharedData::AtmosphereData[0].w;
+	const float steps = CloudShafts.z;
+	float3 throughput = 1.0;
+	float lost = 0.0, total = 0.0, t = 0.0;
+	[loop] for (float k = 0.0; k < steps; k += 1.0)
+	{
+		// Denser near the camera, where the shafts are widest on screen.
+		const float next = a_end * pow((k + 1.0) / steps, 2.0);
+		const float dt = next - t;
+		const float mid = t + 0.5 * dt;
+		t = next;
+		const float3 position = origin + a_dir * mid;
+		const float r = length(position);
+		const Atmosphere::Medium m = Atmosphere::SampleMedium(p, r - p.bottomRadius);
+		const float3 sunT = Atmosphere::SunTransmittance(TransmittanceLut, LinearSampler, p, r, dot(position, sunDir) / r);
+		const float s = dot((m.rayleigh * phaseR + m.mie * phaseM) * sunT * throughput, float3(0.2126, 0.7152, 0.0722)) * dt;
+		const float altitude = r - p.bottomRadius;
+		const float below = saturate((CloudShell.y - altitude) / max(CloudShell.y - CloudShell.x, 0.01));
+		const float shadow = Atmosphere::CloudShadow(WorldCloudShadows, LinearSampler, FO4SharedData::AtmosphereData[16], FO4SharedData::AtmosphereData[17],
+			a_dir * (mid / unitsToKm), FrameBuffer::CameraPosAdjust.xy, sunDir);
+		lost += s * (1.0 - shadow) * below;
+		total += s;
+		throughput *= exp(-m.extinction * dt);
+	}
+	return saturate(1.0 - lost / max(total * CloudShafts.w, 1e-8) * CloudShafts.x);
+}
+
 [numthreads(8, 8, 1)] void CS_CloudTrace(uint2 a_id : SV_DispatchThreadID) {
 	if (any(a_id >= (uint2)CloudViewport.xy))
 		return;
@@ -297,7 +340,20 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 	// The history pixel's angular width.
 	const float pixelAngle = length(ViewRay(uv + float2(1.0 / CloudViewport.z, 0.0)) - dir);
 	March(dir, TemporalJitter(pixel), CloudMarch.x, CloudMarch.y, pixelAngle, cloud, depth, opacity);
-	OutCloud[a_id] = cloud;
+	// The rays reach past an opaque cloud only as far as the cloud.
+	const float shaft = ShaftFactor(dir, opacity > 0.5 ? min(depth, CloudShafts.y) : CloudShafts.y);
+	[branch] if ((uint)CloudShape.z == 6)
+	{
+		// Debug: blue without a shadow map or strength, green with the sun too low, red the shafts' share.
+		const bool noMap = CloudShafts.x <= 0.0 || FO4SharedData::AtmosphereData[16].w < 0.5;
+		const bool lowSun = FO4SharedData::AtmosphereData[6].z <= 0.02;
+		cloud = float4(noMap ? float3(0.0, 0.0, 2.0) : lowSun ? float3(0.0, 2.0, 0.0) :
+																float3((1.0 - shaft) * 8.0, 0.0, 0.0),
+			0.0);
+	}
+	// The shafts dim what the composite lets through (the sky behind and the haze share of a distant cloud), not the
+	// cloud's own light.
+	OutCloud[a_id] = float4(cloud.rgb, cloud.a * shaft);
 	OutDepth[a_id] = float2(depth, opacity);
 }
 

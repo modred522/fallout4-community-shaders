@@ -315,7 +315,8 @@ namespace cs::features::atmosphere
 			.shadowMap = {},
 			.motion = { a_inputs.windDelta[0], a_inputs.windDelta[1], a_inputs.shapeOffset[0], a_inputs.shapeOffset[1] },
 			.shape = { a_inputs.edgeSharpen, a_inputs.lightingModel, a_inputs.debugView, a_inputs.powder },
-			.tuning = { a_inputs.tuning[0], a_inputs.tuning[1], a_inputs.tuning[2], a_inputs.tuning[3] }
+			.tuning = { a_inputs.tuning[0], a_inputs.tuning[1], a_inputs.tuning[2], a_inputs.tuning[3] },
+			.shafts = { a_views.cloudShadowMap ? a_inputs.shafts : 0.0f, a_inputs.shaftDistance, 24.0f, 1.0f }
 		};
 		_traceCB->Update(data);
 		_lastCB = data;
@@ -347,6 +348,8 @@ namespace cs::features::atmosphere
 			ID3D11ShaderResourceView* ambient = a_views.ambient;
 			a_context->CSSetShaderResources(kTransmittanceSlot, 1, &transmittance);
 			a_context->CSSetShaderResources(kAmbientSlot, 1, &ambient);
+			ID3D11ShaderResourceView* shadowMap = a_views.cloudShadowMap;
+			a_context->CSSetShaderResources(10, 1, &shadowMap);
 			ID3D11UnorderedAccessView* uavs[2]{ _cloud->uav.get(), _depth->uav.get() };
 			a_context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
 			a_context->CSSetShader(_traceCS.get(), nullptr, 0);
@@ -355,6 +358,7 @@ namespace cs::features::atmosphere
 			a_context->CSSetUnorderedAccessViews(0, 2, noUAVs, nullptr);
 			ID3D11ShaderResourceView* noSRVs[5]{};
 			a_context->CSSetShaderResources(0, 5, noSRVs);
+			a_context->CSSetShaderResources(10, 1, noSRVs);
 			a_context->CSSetShaderResources(kTransmittanceSlot, 1, noSRVs);
 			a_context->CSSetShaderResources(kAmbientSlot, 1, noSRVs);
 		}

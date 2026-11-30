@@ -31,7 +31,8 @@ namespace cs::features::atmosphere
 		float noiseBlur = 1.0f;    // scale of the noise filter's footprint (1: one history pixel)
 		float edgeSharpen = 1.0f;  // exponent on the eroded density (1 off)
 		float lightingModel = 0.0f, debugView = 0.0f, powder = 0.5f;
-		float tuning[4]{ 0.3f, 0.3f, 0.25f, 0.05f };  // model 2: sky light floor, multiple scattering floor, its extinction, inside toward the sun
+		float tuning[4]{ 0.3f, 0.3f, 0.25f, 0.05f };
+		float shafts = 1.0f, shaftDistance = 30.0f;  // crepuscular rays over the sky: strength, reach (km)  // model 2: sky light floor, multiple scattering floor, its extinction, inside toward the sun
 		float phase[4]{};
 		std::uint32_t frame = 0;
 	};
@@ -42,6 +43,7 @@ namespace cs::features::atmosphere
 		ID3D11ShaderResourceView* transmittance = nullptr;
 		ID3D11ShaderResourceView* ambient = nullptr;
 		ID3D11ShaderResourceView* layerOcclusion = nullptr;  // Cloud Shadows' cube of the game's 2D layers
+		ID3D11ShaderResourceView* cloudShadowMap = nullptr;  // the world cloud shadow map (the crepuscular rays)
 	};
 
 	// Volumetric clouds (P6, FO4/Atmosphere/VolumetricClouds.hlsli): tiling noise and a weather map generated on the
@@ -101,8 +103,9 @@ namespace cs::features::atmosphere
 			float motion[4];
 			float shape[4];
 			float tuning[4];
+			float shafts[4];
 		};
-		static_assert(sizeof(TraceCB) == 224);
+		static_assert(sizeof(TraceCB) == 240);
 		struct alignas(16) NoiseCB
 		{
 			float params[4];

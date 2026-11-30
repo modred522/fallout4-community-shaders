@@ -41,6 +41,9 @@ cbuffer VolumetricClouds : register(b0)
 	// The profile field's lighting (model 2): x the sky light's floor in the core, y the multiple scattering's floor at
 	// the surface, z its extinction toward the light (away from the sun), w inside, toward the sun (the inner glow).
 	float4 CloudTuning;
+	// Crepuscular rays over the sky: x strength, y the march's reach (km), z its steps, w the share of the sky's light
+	// the march's single scattering stands for (the rest, multiple scattering and beyond the reach, stays lit).
+	float4 CloudShafts;
 };
 
 // The noise and weather textures tile: a wrapping sampler.

@@ -91,8 +91,10 @@ namespace cs::features::atmosphere
 		float cloudScatterFloor = 0.3f;        // model 2: the multiple scattering's share at the cloud's surface
 		float cloudScatterExtinction = 0.25f;  // model 2: the multiple scattering's extinction toward the light
 		float cloudScatterGlow = 0.05f;        // model 2: the same inside the cloud toward the sun (the inner glow)
+		float cloudShafts = 2.0f;              // crepuscular rays over the sky
+		float cloudShaftDistance = 30.0f;      // km the rays' march reaches
 		float cloudPowder = 0.5f;              // dark edges facing away from the sun (lighting model 1)
-		std::uint32_t cloudDebugView = 0;      // development: 1 single, 2 multiple, 3 sky light, 4 light depth, 5 profile
+		std::uint32_t cloudDebugView = 0;      // development: 1 single, 2 multiple, 3 sky light, 4 light depth, 5 profile, 6 shafts
 		float cloudLayerPull = 0.25f;          // pull of the game's 2D layer coverage
 		float cloudDistance = 60.0f;           // km
 		bool cloudReplaceLayers = true;        // the volumetric clouds replace the weather's 2D layers and their shadows
@@ -163,8 +165,10 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudScatterFloor", "Cloud surface scattering", &Settings::cloudScatterFloor, {}, settings::Range{ 0.0f, 1.0f } }.Help("Share of the multiply scattered light at a cloud's surface (lighting model 2): lower darkens the edges."),
 			settings::Field{ "CloudScatterExtinction", "Cloud scattering extinction", &Settings::cloudScatterExtinction, {}, settings::Range{ 0.01f, 1.0f } }.Help("How fast the multiply scattered light fades through the cloud (lighting model 2)."),
 			settings::Field{ "CloudScatterGlow", "Cloud inner glow", &Settings::cloudScatterGlow, {}, settings::Range{ 0.005f, 1.0f } }.Help("The same inside the cloud toward the sun; lower glows brighter (lighting model 2)."),
+			settings::Field{ "CloudShafts", "Crepuscular rays in the sky", &Settings::cloudShafts, {}, settings::Range{ 0.0f, 3.0f } }.Help("Strength of the sun's shafts through cloud gaps against the sky (needs the cloud shadows in the air)."),
+			settings::Field{ "CloudShaftDistance", "Crepuscular ray reach", &Settings::cloudShaftDistance, {}, settings::Range{ 5.0f, 60.0f } }.Help("Kilometres along the view over which the shafts are traced."),
 			settings::Field{ "CloudPowder", "Cloud dark edges", &Settings::cloudPowder, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much the cloud edges facing away from the sun darken (lighting model 1)."),
-			settings::Field{ "CloudDebugView", "Cloud debug view", &Settings::cloudDebugView, {}, settings::Range{ 0u, 5u } }.Help("Development: 1 single scattering, 2 multiple scattering, 3 sky light, 4 light depth, 5 profile."),
+			settings::Field{ "CloudDebugView", "Cloud debug view", &Settings::cloudDebugView, {}, settings::Range{ 0u, 6u } }.Help("Development: 1 single scattering, 2 multiple scattering, 3 sky light, 4 light depth, 5 profile, 6 the crepuscular rays (red their share; blue no shadow map, green the sun too low)."),
 			settings::Field{ "CloudLayerPull", "Follow the game's clouds", &Settings::cloudLayerPull, {}, settings::Range{ 0.0f, 1.0f } }.Help("How far the coverage follows the share of sky the weather's own 2D cloud layers cover (needs Cloud Shadows; only while the 2D layers stay)."),
 			settings::Field{ "CloudDistance", "Cloud distance", &Settings::cloudDistance, {}, settings::Range{ 10.0f, 200.0f } }.Help("Kilometres to the farthest traced cloud; they fade out before it."),
 			settings::Field{ "CloudFullResolution", "Full-resolution clouds", &Settings::cloudFullResolution }.Help("Builds the clouds up at the screen's resolution over 16 frames (sharp; about 100 MB more video memory at 4K); off builds them at half resolution over 4 frames."),
