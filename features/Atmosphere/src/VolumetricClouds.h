@@ -21,18 +21,10 @@ namespace cs::features::atmosphere
 		float opacity = 1.0f;      // fades the clouds (weathers that keep their authored sky)
 		float bottom = 1.5f, top = 4.0f, planetRadius = 6360.0f, maxDistance = 60.0f;
 		float cameraX = 0.0f, cameraY = 0.0f, cameraZ = 0.0f;
-		// The wind's drift as each texture's offset (km, wrapped to its tile on the CPU so it never jumps), and this
-		// frame's drift (the history's reprojection follows the clouds).
-		float weatherOffset[2]{}, shapeOffset[2]{}, detailOffset[2]{}, windDelta[2]{};
-		bool fullResolution = true;  // the history at the target's resolution (4x4 blocks), else half (2x2 blocks)
+		float windX = 0.0f, windY = 0.0f;
 		float shapePeriod = 9.0f, detailPeriod = 0.8f, detailErosion = 0.35f;
 		float steps = 64.0f, lightSamples = 6.0f, lightStep = 0.05f, multipleScattering = 1.0f;
 		float ambient = 1.0f, baseLight = 0.5f, layerPull = 0.5f;
-		float noiseBlur = 1.0f;    // scale of the noise filter's footprint (1: one history pixel)
-		float edgeSharpen = 1.0f;  // exponent on the eroded density (1 off)
-		float lightingModel = 0.0f, debugView = 0.0f, powder = 0.5f;
-		float tuning[4]{ 0.3f, 0.3f, 0.25f, 0.05f };
-		float shafts = 1.0f, shaftDistance = 30.0f;  // crepuscular rays over the sky: strength, reach (km)  // model 2: sky light floor, multiple scattering floor, its extinction, inside toward the sun
 		float phase[4]{};
 		std::uint32_t frame = 0;
 	};
@@ -43,7 +35,6 @@ namespace cs::features::atmosphere
 		ID3D11ShaderResourceView* transmittance = nullptr;
 		ID3D11ShaderResourceView* ambient = nullptr;
 		ID3D11ShaderResourceView* layerOcclusion = nullptr;  // Cloud Shadows' cube of the game's 2D layers
-		ID3D11ShaderResourceView* cloudShadowMap = nullptr;  // the world cloud shadow map (the crepuscular rays)
 	};
 
 	// Volumetric clouds (P6, FO4/Atmosphere/VolumetricClouds.hlsli): tiling noise and a weather map generated on the
@@ -82,8 +73,7 @@ namespace cs::features::atmosphere
 		bool CompileShaders();
 
 		static constexpr UINT kShapeSize = 128;
-		static constexpr UINT kDetailSize = 128;
-		static constexpr UINT kDetailSlabs = 32;  // the detail noise builds over this many frames
+		static constexpr UINT kDetailSize = 32;
 		static constexpr UINT kWeatherSize = 512;
 		static constexpr UINT kShapeSlabs = 8;  // the shape noise builds over this many frames
 
@@ -100,19 +90,15 @@ namespace cs::features::atmosphere
 			float lighting[4];
 			float temporal[4];
 			float shadowMap[4];
-			float motion[4];
-			float shape[4];
-			float tuning[4];
-			float shafts[4];
 		};
-		static_assert(sizeof(TraceCB) == 240);
+		static_assert(sizeof(TraceCB) == 176);
 		struct alignas(16) NoiseCB
 		{
 			float params[4];
 		};
 
 		bool Generate(ID3D11DeviceContext* a_context);
-		bool EnsureTargets(UINT a_width, UINT a_height, bool a_full);
+		bool EnsureTargets(UINT a_width, UINT a_height);
 
 		winrt::com_ptr<ID3D11ComputeShader> _shapeCS, _detailCS, _weatherCS, _traceCS, _coverageCS, _reprojectCS, _shadowCubeCS, _shadowMapCS;
 		static constexpr UINT kCloudCubeSize = 64;
@@ -134,10 +120,7 @@ namespace cs::features::atmosphere
 		winrt::com_ptr<ID3D11PixelShader> _compositePS;
 		std::unique_ptr<buffer::ConstantBuffer> _traceCB, _noiseCB;
 		std::unique_ptr<buffer::Texture3D> _shape, _detail;
-		std::unique_ptr<buffer::Texture2D> _weather, _weatherField, _coverage, _cloud, _depth;
-		winrt::com_ptr<ID3D11ComputeShader> _weatherFieldCS, _weatherHistogramCS;
-		winrt::com_ptr<ID3D11Buffer> _weatherHistogram;
-		winrt::com_ptr<ID3D11UnorderedAccessView> _weatherHistogramUAV;
+		std::unique_ptr<buffer::Texture2D> _weather, _coverage, _cloud, _depth;
 		std::unique_ptr<buffer::Texture2D> _history[2], _historyDepth[2];
 		UINT _historyIndex = 0;
 		UINT _historyWidth = 0, _historyHeight = 0;
@@ -148,9 +131,7 @@ namespace cs::features::atmosphere
 		winrt::com_ptr<ID3D11BlendState> _blend;
 		render::FullscreenPass _pass;
 		UINT _width = 0, _height = 0;
-		UINT _block = 2;  // history texels per trace texel along each axis
 		UINT _shapeSlab = 0;
-		UINT _detailSlab = 0;
 		bool _generated = false;
 		bool _traced = false;
 	};

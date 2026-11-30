@@ -191,9 +191,7 @@ namespace cs::features
 		// Last frame's volumetric clouds took over the sky (the 2D layers and their shadows give way).
 		std::atomic<float> _cloudLayersReplaced{ 0.0f };
 		bool _cloudMapVolumetric = false;
-		// The wind's total drift (km), unwrapped; each texture takes it modulo its own tile.
-		double _cloudWindX = 0.0, _cloudWindY = 0.0;
-		float _cloudWindDelta[2]{};
+		float _cloudWindX = 0.0f, _cloudWindY = 0.0f;
 
 		// Sky-matched fog cube: the host's sky reflection cube blurred into 32^2 faces with mips (SkyFogCS.hlsl).
 		static constexpr UINT kSkyFogSize = 32;

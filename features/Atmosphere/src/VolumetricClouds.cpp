@@ -68,8 +68,6 @@ namespace cs::features::atmosphere
 		auto shape = CompileCompute("Atmosphere/CloudShapeNoise.CS", "CS_CloudShapeNoise", kNoisePath);
 		auto detail = CompileCompute("Atmosphere/CloudDetailNoise.CS", "CS_CloudDetailNoise", kNoisePath);
 		auto weather = CompileCompute("Atmosphere/CloudWeatherMap.CS", "CS_CloudWeatherMap", kNoisePath);
-		auto weatherField = CompileCompute("Atmosphere/CloudWeatherField.CS", "CS_CloudWeatherField", kNoisePath);
-		auto weatherHistogram = CompileCompute("Atmosphere/CloudWeatherHistogram.CS", "CS_CloudWeatherHistogram", kNoisePath);
 		auto trace = CompileCompute("Atmosphere/CloudTrace.CS", "CS_CloudTrace", kTracePath, substrate);
 		auto coverage = CompileCompute("Atmosphere/CloudCoverage.CS", "CS_CloudCoverage", kTracePath, substrate);
 		auto reproject = CompileCompute("Atmosphere/CloudReproject.CS", "CS_CloudReproject", kTracePath, substrate);
@@ -78,13 +76,11 @@ namespace cs::features::atmosphere
 		auto cloudCube = CompileCompute("Atmosphere/CloudCube.CS", "CS_CloudCube", kTracePath, substrate);
 		auto occlusionCopy = CompileCompute("Atmosphere/CloudShadowCubeCopy.CS", "CS_CloudShadowCubeCopy", kTracePath, substrate);
 		auto composite = cs::util::CompilePixelShader("Atmosphere/CloudComposite.PS", kCompositePath);
-		if (!shape || !detail || !weather || !weatherField || !weatherHistogram || !trace || !coverage || !reproject || !shadowCube || !shadowMap || !cloudCube || !occlusionCopy || !composite)
+		if (!shape || !detail || !weather || !trace || !coverage || !reproject || !shadowCube || !shadowMap || !cloudCube || !occlusionCopy || !composite)
 			return false;
 		_shapeCS = std::move(shape);
 		_detailCS = std::move(detail);
 		_weatherCS = std::move(weather);
-		_weatherFieldCS = std::move(weatherField);
-		_weatherHistogramCS = std::move(weatherHistogram);
 		_traceCS = std::move(trace);
 		_coverageCS = std::move(coverage);
 		_reprojectCS = std::move(reproject);
@@ -103,7 +99,6 @@ namespace cs::features::atmosphere
 		// The noise and every derived texture rebuild with the new shaders.
 		_generated = false;
 		_shapeSlab = 0;
-		_detailSlab = 0;
 		_occlusionReady = false;
 		_cloudCubeFaces = 0;
 		Invalidate();
@@ -123,13 +118,6 @@ namespace cs::features::atmosphere
 		_shape = CreateNoise(a_device, kShapeSize, "Atmosphere/CloudShapeNoise");
 		_detail = CreateNoise(a_device, kDetailSize, "Atmosphere/CloudDetailNoise");
 		_weather = cs::render::CreateComputeTexture(kWeatherSize, kWeatherSize, DXGI_FORMAT_R8G8B8A8_UNORM, "Atmosphere/CloudWeatherMap");
-		_weatherField = cs::render::CreateComputeTexture(kWeatherSize, kWeatherSize, DXGI_FORMAT_R32_FLOAT, "Atmosphere/CloudWeatherField");
-		{
-			const D3D11_BUFFER_DESC histogram{ .ByteWidth = 256 * sizeof(std::uint32_t), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS, .CPUAccessFlags = 0, .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, .StructureByteStride = sizeof(std::uint32_t) };
-			const D3D11_UNORDERED_ACCESS_VIEW_DESC histogramUAV{ .Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER, .Buffer = { .FirstElement = 0, .NumElements = 256, .Flags = 0 } };
-			DX::ThrowIfFailed(a_device->CreateBuffer(&histogram, nullptr, _weatherHistogram.put()));
-			DX::ThrowIfFailed(a_device->CreateUnorderedAccessView(_weatherHistogram.get(), &histogramUAV, _weatherHistogramUAV.put()));
-		}
 		_coverage = cs::render::CreateComputeTexture(1, 1, DXGI_FORMAT_R16_FLOAT, "Atmosphere/CloudLayerCoverage");
 		{
 			const D3D11_TEXTURE2D_DESC cube{
@@ -218,33 +206,21 @@ namespace cs::features::atmosphere
 			++_shapeSlab;
 			return false;
 		}
-		if (_detailSlab < kDetailSlabs) {
-			_noiseCB->Update(NoiseCB{ { static_cast<float>(kDetailSize), 2.0f, static_cast<float>(_detailSlab * (kDetailSize / kDetailSlabs)), 0.0f } });
-			a_context->CSSetConstantBuffers(0, 1, &buffer);
-			ID3D11UnorderedAccessView* uav = _detail->uav.get();
-			a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-			a_context->CSSetShader(_detailCS.get(), nullptr, 0);
-			a_context->Dispatch(Groups(kDetailSize, 4), Groups(kDetailSize, 4), Groups(kDetailSize / kDetailSlabs, 4));
-			a_context->CSSetUnorderedAccessViews(0, 1, none, nullptr);
-			++_detailSlab;
-			return false;
-		}
+		_noiseCB->Update(NoiseCB{ { static_cast<float>(kDetailSize), 2.0f, 0.0f, 0.0f } });
+		a_context->CSSetConstantBuffers(0, 1, &buffer);
+		ID3D11UnorderedAccessView* uav = _detail->uav.get();
+		a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+		a_context->CSSetShader(_detailCS.get(), nullptr, 0);
+		a_context->Dispatch(Groups(kDetailSize, 4), Groups(kDetailSize, 4), Groups(kDetailSize, 4));
+		a_context->CSSetUnorderedAccessViews(0, 1, none, nullptr);
 
-		// The weather map: the raw cloud field, its histogram, then the equalized map with the other fields.
 		_noiseCB->Update(NoiseCB{ { static_cast<float>(kWeatherSize), 3.0f, 0.0f, 0.0f } });
 		a_context->CSSetConstantBuffers(0, 1, &buffer);
-		constexpr UINT kClear[4]{};
-		a_context->ClearUnorderedAccessViewUint(_weatherHistogramUAV.get(), kClear);
-		ID3D11UnorderedAccessView* weather[4]{ nullptr, _weather->uav.get(), _weatherField->uav.get(), _weatherHistogramUAV.get() };
-		a_context->CSSetUnorderedAccessViews(0, 4, weather, nullptr);
-		a_context->CSSetShader(_weatherFieldCS.get(), nullptr, 0);
-		a_context->Dispatch(Groups(kWeatherSize, 8), Groups(kWeatherSize, 8), 1);
-		a_context->CSSetShader(_weatherHistogramCS.get(), nullptr, 0);
-		a_context->Dispatch(Groups(kWeatherSize, 16), Groups(kWeatherSize, 16), 1);
+		ID3D11UnorderedAccessView* weather[2]{ nullptr, _weather->uav.get() };
+		a_context->CSSetUnorderedAccessViews(0, 2, weather, nullptr);
 		a_context->CSSetShader(_weatherCS.get(), nullptr, 0);
 		a_context->Dispatch(Groups(kWeatherSize, 8), Groups(kWeatherSize, 8), 1);
-		ID3D11UnorderedAccessView* noWeather[4]{};
-		a_context->CSSetUnorderedAccessViews(0, 4, noWeather, nullptr);
+		a_context->CSSetUnorderedAccessViews(0, 2, none, nullptr);
 		buffer = nullptr;
 		a_context->CSSetConstantBuffers(0, 1, &buffer);
 		a_context->GenerateMips(_shape->srv.get());
@@ -254,15 +230,11 @@ namespace cs::features::atmosphere
 		return true;
 	}
 
-	bool VolumetricClouds::EnsureTargets(UINT a_width, UINT a_height, bool a_full)
+	bool VolumetricClouds::EnsureTargets(UINT a_width, UINT a_height)
 	{
-		// The trace is a quarter of the target per axis either way; the history is the target (each trace texel stands
-		// for a 4x4 block, refreshed over 16 frames, Schneider 2015) or half of it (2x2 blocks over 4 frames).
-		const UINT block = a_full ? 4u : 2u;
-		const UINT historyWidth = a_full ? (std::max)(a_width, 4u) : (std::max)(Groups(a_width, 2), 2u);
-		const UINT historyHeight = a_full ? (std::max)(a_height, 4u) : (std::max)(Groups(a_height, 2), 2u);
-		const UINT width = Groups(historyWidth, block), height = Groups(historyHeight, block);
-		if (_cloud && historyWidth == _historyWidth && historyHeight == _historyHeight && block == _block)
+		const UINT historyWidth = (std::max)(Groups(a_width, 2), 2u), historyHeight = (std::max)(Groups(a_height, 2), 2u);
+		const UINT width = Groups(historyWidth, 2), height = Groups(historyHeight, 2);
+		if (_cloud && historyWidth == _historyWidth && historyHeight == _historyHeight)
 			return true;
 		_cloud = cs::render::CreateComputeTexture(width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, "Atmosphere/CloudTrace");
 		// Depth (km) and the clouds' opacity before the fade into the sky.
@@ -275,7 +247,6 @@ namespace cs::features::atmosphere
 		_height = height;
 		_historyWidth = historyWidth;
 		_historyHeight = historyHeight;
-		_block = block;
 		_traced = false;
 		_historyValid = false;
 		L->info("Sky & Atmosphere: volumetric clouds traced at {}x{}, accumulated at {}x{} for {}x{}", width, height, historyWidth, historyHeight, a_width, a_height);
@@ -285,7 +256,7 @@ namespace cs::features::atmosphere
 	bool VolumetricClouds::Trace(ID3D11DeviceContext* a_context, const CloudFrameInputs& a_inputs, const CloudAtmosphereViews& a_views, UINT a_width, UINT a_height)
 	{
 		_traced = false;
-		if (!a_context || !_traceCS || !Generate(a_context) || !EnsureTargets(a_width, a_height, a_inputs.fullResolution) || !a_views.transmittance || !a_views.ambient)
+		if (!a_context || !_traceCS || !Generate(a_context) || !EnsureTargets(a_width, a_height) || !a_views.transmittance || !a_views.ambient)
 			return false;
 		const float layerPull = a_views.layerOcclusion ? a_inputs.layerPull : 0.0f;
 		// A teleport or a cell change breaks the reprojection.
@@ -295,28 +266,21 @@ namespace cs::features::atmosphere
 		_lastCamera[0] = a_inputs.cameraX;
 		_lastCamera[1] = a_inputs.cameraY;
 		_lastCamera[2] = a_inputs.cameraZ;
-		// Each block of the history is refreshed one texel a frame, in Bayer order (successive texels far apart).
-		constexpr float kOrder2[4][2]{ { 0.0f, 0.0f }, { 1.0f, 1.0f }, { 1.0f, 0.0f }, { 0.0f, 1.0f } };
-		constexpr float kOrder4[16][2]{ { 0, 0 }, { 2, 2 }, { 2, 0 }, { 0, 2 }, { 1, 1 }, { 3, 3 }, { 3, 1 }, { 1, 3 },
-			{ 1, 0 }, { 3, 2 }, { 3, 0 }, { 1, 2 }, { 0, 1 }, { 2, 3 }, { 2, 1 }, { 0, 3 } };
-		const std::uint32_t slot = _temporalFrame++;
-		const float* offset = _block == 4u ? kOrder4[slot % 16] : kOrder2[slot % 4];
+		// Each 2x2 block of the history is refreshed in this order, one texel a frame.
+		constexpr float kOrder[4][2]{ { 0.0f, 0.0f }, { 1.0f, 1.0f }, { 1.0f, 0.0f }, { 0.0f, 1.0f } };
+		const auto& offset = kOrder[_temporalFrame++ % 4];
 		const TraceCB data{
 			.viewport = { static_cast<float>(_width), static_cast<float>(_height), static_cast<float>(_historyWidth), static_cast<float>(_historyHeight) },
 			.shell = { a_inputs.bottom, a_inputs.top, a_inputs.planetRadius, a_inputs.maxDistance },
 			.weather = { a_inputs.coverage, a_inputs.type, a_inputs.extinction, 32.0f },
-			.wind = { a_inputs.weatherOffset[0], a_inputs.weatherOffset[1], a_inputs.detailOffset[0], a_inputs.detailOffset[1] },
+			.wind = { a_inputs.windX, a_inputs.windY, a_inputs.windX * 1.7f, a_inputs.windY * 1.7f },
 			.noise = { a_inputs.shapePeriod, a_inputs.detailPeriod, a_inputs.detailErosion, static_cast<float>(a_inputs.frame % 1024) },
 			.march = { a_inputs.steps, a_inputs.lightSamples, a_inputs.lightStep, a_inputs.multipleScattering },
 			.camera = { a_inputs.cameraX, a_inputs.cameraY, a_inputs.cameraZ, a_inputs.opacity },
 			.phase = { a_inputs.phase[0], a_inputs.phase[1], a_inputs.phase[2], a_inputs.phase[3] },
-			.lighting = { a_inputs.ambient, a_inputs.baseLight, layerPull, a_inputs.noiseBlur },
+			.lighting = { a_inputs.ambient, a_inputs.baseLight, layerPull, 0.0f },
 			.temporal = { offset[0], offset[1], _historyValid ? 1.0f : 0.0f, 0.0f },
-			.shadowMap = {},
-			.motion = { a_inputs.windDelta[0], a_inputs.windDelta[1], a_inputs.shapeOffset[0], a_inputs.shapeOffset[1] },
-			.shape = { a_inputs.edgeSharpen, a_inputs.lightingModel, a_inputs.debugView, a_inputs.powder },
-			.tuning = { a_inputs.tuning[0], a_inputs.tuning[1], a_inputs.tuning[2], a_inputs.tuning[3] },
-			.shafts = { a_views.cloudShadowMap ? a_inputs.shafts : 0.0f, a_inputs.shaftDistance, 24.0f, 1.0f }
+			.shadowMap = {}
 		};
 		_traceCB->Update(data);
 		_lastCB = data;
@@ -348,8 +312,6 @@ namespace cs::features::atmosphere
 			ID3D11ShaderResourceView* ambient = a_views.ambient;
 			a_context->CSSetShaderResources(kTransmittanceSlot, 1, &transmittance);
 			a_context->CSSetShaderResources(kAmbientSlot, 1, &ambient);
-			ID3D11ShaderResourceView* shadowMap = a_views.cloudShadowMap;
-			a_context->CSSetShaderResources(10, 1, &shadowMap);
 			ID3D11UnorderedAccessView* uavs[2]{ _cloud->uav.get(), _depth->uav.get() };
 			a_context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
 			a_context->CSSetShader(_traceCS.get(), nullptr, 0);
@@ -358,7 +320,6 @@ namespace cs::features::atmosphere
 			a_context->CSSetUnorderedAccessViews(0, 2, noUAVs, nullptr);
 			ID3D11ShaderResourceView* noSRVs[5]{};
 			a_context->CSSetShaderResources(0, 5, noSRVs);
-			a_context->CSSetShaderResources(10, 1, noSRVs);
 			a_context->CSSetShaderResources(kTransmittanceSlot, 1, noSRVs);
 			a_context->CSSetShaderResources(kAmbientSlot, 1, noSRVs);
 		}

@@ -4,7 +4,6 @@
 // both), so distant clouds sink into the horizon haze. CS_CloudCoverage reduces the game's 2D cloud layers (Cloud
 // Shadows' occlusion cube) to the share of sky they cover, which steers the volumetric coverage.
 
-#include "FO4/Atmosphere/Clouds.hlsli"
 #include "FO4/Atmosphere/Lut.hlsli"
 #include "FO4/Atmosphere/VolumetricClouds.hlsli"
 #include "FO4/FO4ShaderData.hlsli"
@@ -21,8 +20,6 @@ Texture2D<float4> HistoryTexture : register(t7);
 Texture2D<float2> HistoryDepth : register(t8);
 // The volumetric layer's occlusion in Cloud Shadows' lookup (64^2, every fourth frame), upsampled into its cube.
 TextureCube<float> OcclusionCube : register(t9);
-// The world cloud shadow map (FO4/Atmosphere/Clouds.hlsli), for the crepuscular rays over the sky.
-Texture2D<float> WorldCloudShadows : register(t10);
 Texture2D<float4> TransmittanceLut : register(t92);
 Texture2D<float4> AmbientTexture : register(t95);
 RWTexture2D<float4> OutCloud : register(u0);
@@ -43,22 +40,6 @@ float3 ViewRay(float2 a_uv)
 float Hash(float2 a_p)
 {
 	return frac(sin(dot(a_p, float2(12.9898, 78.233))) * 43758.5453);
-}
-
-// History texels per trace texel along each axis (4: full-resolution history, 2: half).
-uint BlockSize()
-{
-	return (uint)round(CloudViewport.z / CloudViewport.x);
-}
-
-// The ray's start offset for a history texel: white noise across texels (interleaved gradient noise left diagonal
-// hatching in the accumulated edges), stepped by the golden ratio each time the texel is traced again, so its
-// samples spread evenly over the step.
-float TemporalJitter(float2 a_pixel)
-{
-	const uint size = BlockSize();
-	const float refresh = floor(CloudNoise.w / (size * size));
-	return frac(Hash(a_pixel) + 0.6180339887 * refresh);
 }
 
 // Transmittance of the atmosphere between the camera and a point a_distance km along a_dir (Bruneton's ratio).
@@ -99,8 +80,8 @@ void SetCoverage()
 
 // One ray through the cloud shell: premultiplied radiance and transmittance (faded into the sky behind), the
 // transmittance-weighted cloud depth (km) and the clouds' own opacity before the fade. a_jitter offsets the first step;
-// a_steps and a_lightSamples set the cost; a_pixelAngle (radians) is the output pixel's width, which sets the noise's mips.
-void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, float a_pixelAngle, out float4 a_cloud, out float a_depth, out float a_opacity)
+// a_steps and a_lightSamples set the cost.
+void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, out float4 a_cloud, out float a_depth, out float a_opacity)
 {
 	const Atmosphere::Params p = Atmosphere::MakeParams(FO4SharedData::AtmosphereData);
 	const float radius = CloudShell.z;
@@ -149,8 +130,7 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 		const bool sunLit = sunDir.z > -0.055;
 		const float3 lightDir = sunLit ? sunDir : moonDir;
 		const float lightIlluminance = (sunLit ? FO4SharedData::AtmosphereData[7].x : FO4SharedData::AtmosphereData[9].x * smoothstep(-0.055, -0.12, sunDir.z)) * skyScale;
-		const float cosLight = dot(dir, lightDir);
-		const float lightPhase = Clouds::Phase(cosLight, 1.0);
+		const float lightPhase = Clouds::Phase(dot(dir, lightDir), 1.0);
 		// The light's transmittance through the atmosphere, refreshed every 5 km along the ray (it barely changes
 		// within a cloud).
 		float3 lightTransmittance = 0.0;
@@ -168,11 +148,8 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 			const float r = length(position);
 			const float height = (r - bottom) / (top - bottom);
 			const float3 world = float3(CloudCamera.xy + dir.xy * t, r - radius);
-			// The noise filtered over the pixel's footprint at this distance (a distance-only mip, log2(1 + 0.3 t), blurred
-			// clouds a few kilometres away two mips too far).
-			const float footprint = t * a_pixelAngle * CloudLighting.w;
-			const float density = Clouds::Density(world, height, footprint, false);
-			const float profile = Clouds::g_profile;
+			const float mip = clamp(log2(1.0 + t * 0.3), 0.0, 4.0);
+			const float density = Clouds::Density(world, height, mip, false);
 			[branch] if (density > 0.0)
 			{
 				// Optical depth toward the light (the moon once the sun is down): samples at doubling distances, only the
@@ -187,7 +164,7 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 					const float distance = CloudMarch.z * exp2(j * stride);
 					const float3 samplePosition = world + lightDir * distance;
 					const float sampleHeight = (samplePosition.z - CloudShell.x) / thickness;
-					lightDepth += Clouds::Density(samplePosition, saturate(sampleHeight), max(footprint * 2.0, distance - previous), j > 0.0) * extinction * (distance - previous);
+					lightDepth += Clouds::Density(samplePosition, saturate(sampleHeight), mip + 1.0, j > 0.0) * extinction * (distance - previous);
 					previous = distance;
 				}
 				[branch] if (t - lightT > 5.0)
@@ -202,62 +179,13 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 				// surface the diffusive field's fluence is two to three times the incident flux, so the isotropic share
 				// 1 / (4 pi) is scaled by CloudMarch.w (2.5 by default: fair cumulus white rather than grey).
 				const float diffuse = 1.0 / (1.0 + 0.11 * lightDepth);
+				const float multiple = msStrength * diffuse / (4.0 * Clouds::PI);
 				const float beer = exp(-lightDepth);
-				float direct = beer * lightPhase;
-				float multiple = 0.0;
-				float ambientShare = 1.0;
-				const float model = CloudShape.y;
-				[branch] if (model < 0.5)
-				{
-					multiple = msStrength * diffuse / (4.0 * Clouds::PI);
-				}
-				else if (model < 1.5)
-				{
-					// Wrenninge's octaves (Hillaire 2016, UE5): each scatters half as much, sees half the extinction and half
-					// the phase's anisotropy; the diffusion term keeps the deep interior from going black.
-					float a = 0.5, b = 0.5, c = 0.5;
-					[unroll] for (int octave = 0; octave < 2; ++octave)
-					{
-						multiple += a * exp(-b * lightDepth) * Clouds::Phase(cosLight, c);
-						a *= 0.5;
-						b *= 0.5;
-						c *= 0.5;
-					}
-					multiple += msStrength * 0.4 * diffuse / (4.0 * Clouds::PI);
-					// Schneider 2015's powder: in-scattering grows with the depth below the lit surface, so edges facing
-					// the viewer away from the sun darken.
-					const float powder = lerp(1.0, 1.0 - exp(-2.0 * lightDepth), saturate(0.5 - 0.5 * cosLight) * CloudShape.w);
-					direct *= powder;
-					multiple *= powder;
-				}
-				else
-				{
-					// Nubis (2022, 2023): the multiply scattered light is a probability field over the dimensional profile,
-					// deeper inside more likely, attenuated toward the light with a relaxed extinction (more so toward the
-					// sun and inside: the inner glow), and directional through its own phase; near the surface little of it
-					// reaches the eye (dark edges).
-					const float k = lerp(CloudTuning.z, lerp(CloudTuning.z, CloudTuning.w, profile), saturate(cosLight / 0.9));
-					multiple = msStrength * lerp(CloudTuning.y, 1.0, profile) * exp(-lightDepth * k) * Clouds::HenyeyGreenstein(0.3, cosLight);
-					// The sky's light reaches the surface and less of the core.
-					ambientShare = lerp(CloudTuning.x, 1.0, sqrt(saturate(1.0 - profile)));
-				}
+				const float scatter = beer * lightPhase + multiple;
+				// The base is lit by the ground and the top by the sky.
+				const float3 skyLight = ambient * lerp(CloudLighting.y, 1.0, saturate(height));
 				// FO4 radiance carries pi: a light of illuminance E scatters pi * E * phase.
-				const float3 sunPart = lightIlluminance * lightTransmittance * Clouds::PI;
-				// The light from around: the sky above and the ground below (a Lambertian ground of the atmosphere's albedo
-				// lit by the sun and the sky; FO4 lights carry no 1/pi, so its radiance is albedo times irradiance). A point
-				// near the base sees mostly the ground, one near the top mostly the sky. CloudLighting.y scales the ground.
-				const float3 groundLight = FO4SharedData::AtmosphereData[5].rgb * (lightIlluminance * lightTransmittance * saturate(lightDir.z) + ambient) * CloudLighting.y * 2.0;
-				const float up = saturate(height);
-				const float3 skyLight = (ambient * lerp(0.5, 1.0, up) + groundLight * lerp(0.5, 0.0, up)) * ambientShare;
-				float3 light = sunPart * (direct + multiple) + skyLight;
-				[branch] if (CloudShape.z > 0.5)
-				{
-					const uint view = (uint)CloudShape.z;
-					light = view == 1 ? sunPart * direct : view == 2 ? sunPart * multiple :
-					                                   view == 3     ? skyLight :
-					                                   view == 4     ? float3(saturate(lightDepth / 50.0), saturate(lightDepth / 10.0), saturate(lightDepth / 2.0)) :
-					                                                   float3(profile, profile, profile);
-				}
+				const float3 light = lightIlluminance * lightTransmittance * scatter * Clouds::PI + skyLight;
 				const float sigma = density * extinction;
 				const float step = exp(-sigma * dt);
 				const float3 scattered = light * (1.0 - step);  // energy-conserving: (S - S * T_step) / sigma with S = sigma * light
@@ -287,73 +215,16 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 	a_opacity = opacity * CloudCamera.w;
 }
 
-// Crepuscular rays over the sky: the share of the sun's single scattering along the view, out to a_end km, that the
-// clouds' shadows take away (Hillaire 2016 and UE5 shadow the atmosphere's march with the cloud shadow map). The
-// composite multiplies the sky (and the haze share of a distant cloud) by one minus it, so the shafts darken the sky
-// behind them and never go negative. Points above the layer's top are lit; within the layer the shadow fades in.
-float ShaftFactor(float3 a_dir, float a_end)
-{
-	[branch] if (CloudShafts.x <= 0.0 || FO4SharedData::AtmosphereData[16].w < 0.5) return 1.0;
-	const float3 sunDir = FO4SharedData::AtmosphereData[6].xyz;
-	[branch] if (sunDir.z <= 0.02) return 1.0;
-	const Atmosphere::Params p = Atmosphere::MakeParams(FO4SharedData::AtmosphereData);
-	const float3 origin = float3(0.0, 0.0, p.bottomRadius + max(CloudCamera.z, 0.0));
-	const float cosSun = dot(a_dir, sunDir);
-	const float phaseR = Atmosphere::RayleighPhase(cosSun), phaseM = Atmosphere::CornetteShanksPhase(p.mieG, cosSun);
-	const float unitsToKm = FO4SharedData::AtmosphereData[0].w;
-	const float steps = CloudShafts.z;
-	float3 throughput = 1.0;
-	float lost = 0.0, total = 0.0, t = 0.0;
-	[loop] for (float k = 0.0; k < steps; k += 1.0)
-	{
-		// Denser near the camera, where the shafts are widest on screen.
-		const float next = a_end * pow((k + 1.0) / steps, 2.0);
-		const float dt = next - t;
-		const float mid = t + 0.5 * dt;
-		t = next;
-		const float3 position = origin + a_dir * mid;
-		const float r = length(position);
-		const Atmosphere::Medium m = Atmosphere::SampleMedium(p, r - p.bottomRadius);
-		const float3 sunT = Atmosphere::SunTransmittance(TransmittanceLut, LinearSampler, p, r, dot(position, sunDir) / r);
-		const float s = dot((m.rayleigh * phaseR + m.mie * phaseM) * sunT * throughput, float3(0.2126, 0.7152, 0.0722)) * dt;
-		const float altitude = r - p.bottomRadius;
-		const float below = saturate((CloudShell.y - altitude) / max(CloudShell.y - CloudShell.x, 0.01));
-		const float shadow = Atmosphere::CloudShadow(WorldCloudShadows, LinearSampler, FO4SharedData::AtmosphereData[16], FO4SharedData::AtmosphereData[17],
-			a_dir * (mid / unitsToKm), FrameBuffer::CameraPosAdjust.xy, sunDir);
-		lost += s * (1.0 - shadow) * below;
-		total += s;
-		throughput *= exp(-m.extinction * dt);
-	}
-	return saturate(1.0 - lost / max(total * CloudShafts.w, 1e-8) * CloudShafts.x);
-}
-
 [numthreads(8, 8, 1)] void CS_CloudTrace(uint2 a_id : SV_DispatchThreadID) {
 	if (any(a_id >= (uint2)CloudViewport.xy))
 		return;
 	SetCoverage();
-	// This frame's texel of the block (the history fills the rest by reprojection).
-	const float2 pixel = a_id * BlockSize() + CloudTemporal.xy;
-	const float2 uv = (pixel + 0.5) / CloudViewport.zw;
+	// This frame's texel of the block (the history fills the other three by reprojection).
+	const float2 uv = (a_id * 2.0 + CloudTemporal.xy + 0.5) / CloudViewport.zw;
 	float4 cloud;
 	float depth, opacity;
-	const float3 dir = ViewRay(uv);
-	// The history pixel's angular width.
-	const float pixelAngle = length(ViewRay(uv + float2(1.0 / CloudViewport.z, 0.0)) - dir);
-	March(dir, TemporalJitter(pixel), CloudMarch.x, CloudMarch.y, pixelAngle, cloud, depth, opacity);
-	// The rays reach past an opaque cloud only as far as the cloud.
-	const float shaft = ShaftFactor(dir, opacity > 0.5 ? min(depth, CloudShafts.y) : CloudShafts.y);
-	[branch] if ((uint)CloudShape.z == 6)
-	{
-		// Debug: blue without a shadow map or strength, green with the sun too low, red the shafts' share.
-		const bool noMap = CloudShafts.x <= 0.0 || FO4SharedData::AtmosphereData[16].w < 0.5;
-		const bool lowSun = FO4SharedData::AtmosphereData[6].z <= 0.02;
-		cloud = float4(noMap ? float3(0.0, 0.0, 2.0) : lowSun ? float3(0.0, 2.0, 0.0) :
-																float3((1.0 - shaft) * 8.0, 0.0, 0.0),
-			0.0);
-	}
-	// The shafts dim what the composite lets through (the sky behind and the haze share of a distant cloud), not the
-	// cloud's own light.
-	OutCloud[a_id] = float4(cloud.rgb, cloud.a * shaft);
+	March(ViewRay(uv), Hash(a_id + CloudNoise.w * 0.618), CloudMarch.x, CloudMarch.y, cloud, depth, opacity);
+	OutCloud[a_id] = cloud;
 	OutDepth[a_id] = float2(depth, opacity);
 }
 
@@ -378,32 +249,17 @@ groupshared float g_coverage[64];
 		OutCoverage[uint2(0, 0)] = g_coverage[0] / 64.0;
 }
 
-// The history: each frame refreshes one texel of every block (4x4 at full resolution, 2x2 at half) from the trace; the
-// rest come from the previous history reprojected through the cloud depth and the wind's drift, clamped to this
-// frame's neighbourhood (the 3x3 trace texels around) so moving or changing clouds do not smear. The group shares the
-// trace texels its blocks need, read once.
-static const uint kReprojectGroup = 8;
-static const uint kWindowMax = kReprojectGroup / 2 + 2;  // trace texels across a group's window at 2x2 blocks
-groupshared float4 g_traceColor[kWindowMax * kWindowMax];
-groupshared float g_traceOpacity[kWindowMax * kWindowMax];
-
-[numthreads(kReprojectGroup, kReprojectGroup, 1)] void CS_CloudReproject(uint2 a_id : SV_DispatchThreadID, uint2 a_group : SV_GroupID, uint a_index : SV_GroupIndex) {
-	const uint size = BlockSize();
-	const int window = (int)(kReprojectGroup / size) + 2;
-	const int2 first = int2(a_group * kReprojectGroup / size) - 1;
-	if (a_index < (uint)(window * window)) {
-		const int2 tap = clamp(first + int2(a_index % window, a_index / window), 0, int2(CloudViewport.xy) - 1);
-		g_traceColor[a_index] = TraceTexture.Load(int3(tap, 0));
-		g_traceOpacity[a_index] = TraceDepth.Load(int3(tap, 0)).y;
-	}
-	GroupMemoryBarrierWithGroupSync();
+	// The history at twice the trace's resolution: each frame refreshes one texel of every 2x2 block from the trace, the
+	// rest come from the previous history reprojected through the cloud depth, clamped to this frame's neighbourhood
+	// (the trace texels around) so moving or changing clouds do not smear.
+	[numthreads(8, 8, 1)] void CS_CloudReproject(uint2 a_id : SV_DispatchThreadID)
+{
 	if (any(a_id >= (uint2)CloudViewport.zw))
 		return;
-	const uint2 block = a_id / size;
-	const int2 local = int2(block) - first;
-	const bool traced = all(a_id == block * size + (uint2)CloudTemporal.xy);
+	const uint2 block = a_id / 2;
+	const bool traced = all(a_id == block * 2 + (uint2)CloudTemporal.xy);
 	const float2 uv = (a_id + 0.5) / CloudViewport.zw;
-	const float4 exact = g_traceColor[local.y * window + local.x];
+	const float4 exact = TraceTexture.Load(int3(min(block, (uint2)CloudViewport.xy - 1), 0));
 	const float4 current = TraceTexture.SampleLevel(LinearSampler, uv, 0);
 	const float2 exactDepth = TraceDepth.Load(int3(min(block, (uint2)CloudViewport.xy - 1), 0));
 	const float2 currentDepth = TraceDepth.SampleLevel(LinearSampler, uv, 0);
@@ -414,8 +270,7 @@ groupshared float g_traceOpacity[kWindowMax * kWindowMax];
 	{
 		const float unitsToKm = FO4SharedData::AtmosphereData[0].w;
 		const float3 dir = ViewRay(uv);
-		// The cloud point a frame ago: where the wind carried it from (the clouds move by minus the drift).
-		const float3 previousOffset = dir * (depth / unitsToKm) + float3(CloudMotion.xy / unitsToKm, 0.0) + FrameBuffer::CameraPosAdjust.xyz - FrameBuffer::CameraPreviousPosAdjust.xyz;
+		const float3 previousOffset = dir * (depth / unitsToKm) + FrameBuffer::CameraPosAdjust.xyz - FrameBuffer::CameraPreviousPosAdjust.xyz;
 		const float4 clip = mul(FrameBuffer::CameraPreviousViewProjUnjittered, float4(previousOffset, 1.0));
 		if (clip.w > 0.0) {
 			const float2 previousUV = clip.xy / clip.w * float2(0.5, -0.5) + 0.5;
@@ -426,19 +281,18 @@ groupshared float g_traceOpacity[kWindowMax * kWindowMax];
 				{
 					[unroll] for (int x = -1; x <= 1; ++x)
 					{
-						const int index = (local.y + y) * window + local.x + x;
-						low = min(low, g_traceColor[index]);
-						high = max(high, g_traceColor[index]);
-						lowOpacity = min(lowOpacity, g_traceOpacity[index]);
-						highOpacity = max(highOpacity, g_traceOpacity[index]);
+						const int2 tap = clamp(int2(block) + int2(x, y), 0, int2(CloudViewport.xy) - 1);
+						const float4 value = TraceTexture.Load(int3(tap, 0));
+						low = min(low, value);
+						high = max(high, value);
+						const float opacity = TraceDepth.Load(int3(tap, 0)).y;
+						lowOpacity = min(lowOpacity, opacity);
+						highOpacity = max(highOpacity, opacity);
 					}
 				}
 				const float4 history = clamp(HistoryTexture.SampleLevel(LinearSampler, previousUV, 0), low, high);
-				// Only this frame's traced texel adds a sample; the others keep their reprojected history inside the
-				// neighbourhood (blending them toward the upsampled trace pulled the detail back to the trace's resolution).
-				// A quarter per refresh with 16-frame blocks (about four samples kept), half with 4-frame blocks.
-				const float weight = traced ? (size >= 4 ? 0.25 : 0.5) : 0.0;
-				result = lerp(history, exact, weight);
+				const float weight = traced ? 0.5 : 0.1;
+				result = lerp(history, traced ? exact : current, weight);
 				float2 historyDepth = HistoryDepth.SampleLevel(LinearSampler, previousUV, 0);
 				historyDepth.y = clamp(historyDepth.y, lowOpacity, highOpacity);
 				resultDepth = lerp(historyDepth, resultDepth, weight);
@@ -465,7 +319,7 @@ float SunOpticalDepth(float3 a_point, float3 a_sunDir)
 	[loop] for (float i = 0.0; i < 12.0; i += 1.0)
 	{
 		const float3 position = a_point + a_sunDir * (start + span * (i + 0.5) / 12.0);
-		depth += Clouds::Density(position, (position.z - CloudShell.x) / thickness, span / 12.0, true);
+		depth += Clouds::Density(position, (position.z - CloudShell.x) / thickness, 1.0, true);
 	}
 	return depth * CloudWeather.z * span / 12.0;
 }
@@ -542,7 +396,7 @@ float3 CubeDirection(uint a_face, float2 a_uv)
 	float4 cloud = float4(0.0, 0.0, 0.0, 1.0);
 	float depth, opacity;
 	[branch] if (dir.z > -0.05)
-		March(dir, 0.5, 32.0, 3.0, 2.0 / size, cloud, depth, opacity);
+		March(dir, 0.5, 32.0, 3.0, cloud, depth, opacity);
 	OutCloudCube[uint3(a_id, face)] = float4(cloud.rgb, 1.0 - cloud.a);
 }
 

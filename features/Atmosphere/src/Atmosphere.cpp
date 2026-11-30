@@ -1217,16 +1217,12 @@ namespace cs::features
 			const float speed = 0.004f + 0.016f * (static_cast<std::uint8_t>(data[0]) / 255.0f);  // km/s
 			const float angle = static_cast<std::uint8_t>(data[static_cast<int>(RE::TESWeather::WeatherData::kWindDir)]) / 256.0f * 2.0f * kPi;
 			// The map shifts against the wind, so the clouds drift with it; wrapped to the map's tile.
-			const double stepX = -std::sin(angle) * speed * delta, stepY = -std::cos(angle) * speed * delta;
-			_cloudWindX += stepX;
-			_cloudWindY += stepY;
-			_cloudWindDelta[0] = static_cast<float>(stepX);
-			_cloudWindDelta[1] = static_cast<float>(stepY);
+			_cloudWindX = std::fmod(_cloudWindX - std::sin(angle) * speed * delta, 32.0f);
+			_cloudWindY = std::fmod(_cloudWindY - std::cos(angle) * speed * delta, 32.0f);
 			// Frozen for comparisons: the same clouds in every capture.
 			if (_settings.cloudFreeze) {
-				_cloudWindX = 0.0;
-				_cloudWindY = 0.0;
-				_cloudWindDelta[0] = _cloudWindDelta[1] = 0.0f;
+				_cloudWindX = 0.0f;
+				_cloudWindY = 0.0f;
 			}
 		}
 		D3D11_TEXTURE2D_DESC desc{};
@@ -1246,38 +1242,14 @@ namespace cs::features
 		inputs.cameraX = origin.x * kUnitsToKm;
 		inputs.cameraY = origin.y * kUnitsToKm;
 		inputs.cameraZ = origin.z * kUnitsToKm;
-		{
-			const auto wrap = [](double a_value, double a_period) { return static_cast<float>(std::fmod(a_value, a_period)); };
-			const double shapePeriod = (std::max)(static_cast<double>(_settings.cloudShapeSize), 0.1);
-			const double detailPeriod = (std::max)(static_cast<double>(_settings.cloudDetailSize), 0.01);
-			inputs.weatherOffset[0] = wrap(_cloudWindX, 32.0);
-			inputs.weatherOffset[1] = wrap(_cloudWindY, 32.0);
-			inputs.shapeOffset[0] = wrap(_cloudWindX, shapePeriod);
-			inputs.shapeOffset[1] = wrap(_cloudWindY, shapePeriod);
-			// The detail runs ahead of the shape, so the edges churn as the clouds drift.
-			inputs.detailOffset[0] = wrap(_cloudWindX * 1.7, detailPeriod);
-			inputs.detailOffset[1] = wrap(_cloudWindY * 1.7, detailPeriod);
-			inputs.windDelta[0] = _cloudWindDelta[0];
-			inputs.windDelta[1] = _cloudWindDelta[1];
-		}
-		inputs.fullResolution = _settings.cloudFullResolution;
+		inputs.windX = _cloudWindX;
+		inputs.windY = _cloudWindY;
 		inputs.shapePeriod = _settings.cloudShapeSize;
 		inputs.detailPeriod = _settings.cloudDetailSize;
 		inputs.detailErosion = _settings.cloudDetail;
 		inputs.steps = static_cast<float>(_settings.cloudSteps);
 		inputs.ambient = _settings.cloudAmbient;
 		inputs.multipleScattering = _settings.cloudMultipleScattering;
-		inputs.noiseBlur = _settings.cloudNoiseBlur;
-		inputs.edgeSharpen = _settings.cloudEdgeSharpness;
-		inputs.lightingModel = static_cast<float>(_settings.cloudLightingModel);
-		inputs.debugView = static_cast<float>(_settings.cloudDebugView);
-		inputs.powder = _settings.cloudPowder;
-		inputs.tuning[0] = _settings.cloudAmbientFloor;
-		inputs.tuning[1] = _settings.cloudScatterFloor;
-		inputs.tuning[2] = _settings.cloudScatterExtinction;
-		inputs.tuning[3] = _settings.cloudScatterGlow;
-		inputs.shafts = _settings.cloudShafts;
-		inputs.shaftDistance = _settings.cloudShaftDistance;
 		// The 2D layers' coverage only while they stay: replaced, Cloud Shadows' cube holds the volumetric layer's own
 		// occlusion, and following it fed the coverage back on itself.
 		inputs.layerPull = _settings.cloudReplaceLayers ? 0.0f : _settings.cloudLayerPull;
@@ -1288,7 +1260,7 @@ namespace cs::features
 		inputs.phase[2] = 27.11f;
 		inputs.phase[3] = 0.4982f;
 		inputs.frame = _froxelFrame;
-		const atmosphere::CloudAtmosphereViews views{ .transmittance = _transmittance->srv.get(), .ambient = _ambient->srv.get(), .layerOcclusion = CloudShadows::GetSingleton()->GetOcclusionSRV(), .cloudShadowMap = _cloudMap && _cloudMapReady.load(std::memory_order_acquire) ? _cloudMap->srv.get() : nullptr };
+		const atmosphere::CloudAtmosphereViews views{ .transmittance = _transmittance->srv.get(), .ambient = _ambient->srv.get(), .layerOcclusion = CloudShadows::GetSingleton()->GetOcclusionSRV() };
 		const bool traced = _volumetricClouds->Trace(context, inputs, views, desc.Width, desc.Height);
 		_cloudLayersReplaced.store(traced && _settings.cloudReplaceLayers ? inputs.opacity : 0.0f, std::memory_order_relaxed);
 	}
@@ -1661,8 +1633,6 @@ namespace cs::features
 			field(&Settings::cloudSteps);
 			field(&Settings::cloudAmbient, { .format = "%.2f" });
 			field(&Settings::cloudMultipleScattering, { .format = "%.2f" });
-			field(&Settings::cloudNoiseBlur, { .format = "%.2f" });
-			field(&Settings::cloudEdgeSharpness, { .format = "%.2f" });
 			field(&Settings::cloudLayerPull, { .format = "%.2f" });
 			field(&Settings::cloudDistance, { .format = "%.0f" });
 			dmui::ui::TextDisabled("%s", std::format("Weather coverage {:.2f}, type {:.2f}", _inputs.cloudCoverage, _inputs.cloudType).c_str());
