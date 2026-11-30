@@ -291,9 +291,11 @@ namespace cs::features::atmosphere
 		return true;
 	}
 
-	bool VolumetricClouds::EnsureTargets(UINT a_width, UINT a_height)
+	bool VolumetricClouds::EnsureTargets(UINT a_width, UINT a_height, bool a_fullResolution)
 	{
-		const UINT historyWidth = (std::max)(Groups(a_width, 2), 2u), historyHeight = (std::max)(Groups(a_height, 2), 2u);
+		// The history at the screen's resolution or half of it; the trace refreshes one texel of each 2x2 block a frame.
+		const UINT historyWidth = a_fullResolution ? (std::max)(a_width, 2u) : (std::max)(Groups(a_width, 2), 2u);
+		const UINT historyHeight = a_fullResolution ? (std::max)(a_height, 2u) : (std::max)(Groups(a_height, 2), 2u);
 		const UINT width = Groups(historyWidth, 2), height = Groups(historyHeight, 2);
 		if (_cloud && historyWidth == _historyWidth && historyHeight == _historyHeight)
 			return true;
@@ -317,7 +319,7 @@ namespace cs::features::atmosphere
 	bool VolumetricClouds::Trace(ID3D11DeviceContext* a_context, const CloudFrameInputs& a_inputs, const CloudAtmosphereViews& a_views, UINT a_width, UINT a_height)
 	{
 		_traced = false;
-		if (!a_context || !_traceCS || !Generate(a_context) || !EnsureTargets(a_width, a_height) || !a_views.transmittance || !a_views.ambient)
+		if (!a_context || !_traceCS || !Generate(a_context) || !EnsureTargets(a_width, a_height, a_inputs.fullResolution) || !a_views.transmittance || !a_views.ambient)
 			return false;
 		const float layerPull = a_views.layerOcclusion ? a_inputs.layerPull : 0.0f;
 		// A teleport or a cell change breaks the reprojection.
@@ -344,7 +346,8 @@ namespace cs::features::atmosphere
 			.shadowMap = {},
 			.shape = { a_inputs.bodies, a_inputs.bodyFill, a_inputs.bodyTop, a_inputs.convection },
 			.types = { a_inputs.fragments, a_inputs.typeProfiles, a_inputs.accumulation, a_inputs.jitter },
-			.high = { _highClouds ? a_inputs.midLayer : 0.0f, a_inputs.midTexture, _highClouds ? a_inputs.cirrus : 0.0f, a_inputs.highShading }
+			.high = { _highClouds ? a_inputs.midLayer : 0.0f, a_inputs.midTexture, _highClouds ? a_inputs.cirrus : 0.0f, a_inputs.highShading },
+			.detail = { 0.0f, 0.0f, a_inputs.curl, 0.0f }
 		};
 		_traceCB->Update(data);
 		_lastCB = data;

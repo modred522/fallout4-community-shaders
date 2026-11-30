@@ -43,6 +43,8 @@ cbuffer VolumetricClouds : register(b0)
 	// The high layers: x the altocumulus patches' share of the sky (0: none), y its photograph (array slice), z the cirrus
 	// patches' share, w how much of the photographs' own shading lies over the lighting.
 	float4 CloudHigh;
+	// The edges' detail: z the swirl of the detail noise's samples (km); xyw reserved.
+	float4 CloudDetail;
 };
 
 // The noise and weather textures tile: a wrapping sampler.
@@ -266,7 +268,15 @@ namespace Clouds
 		}
 		[branch] if (a_cheap || base <= 0.0) return base * scale;
 		const float detailMip = max(log2(a_footprint * kDetailSize / CloudNoise.y), 0.0);
-		const float3 detail = CloudDetailNoise.SampleLevel(CloudWrapSampler, (a_position + float3(CloudWind.zw, 0.0)) / CloudNoise.y, detailMip).rgb;
+		float3 detailPosition = a_position + float3(CloudWind.zw, 0.0);
+		// The swirl (HZD 2015: the detail noise distorted by curl noise to fake the turbulence's swirls): the detail noise's
+		// samples displaced by its own low frequencies at four times its scale, most at the base, least at the top.
+		[branch] if (CloudDetail.z > 0.0)
+		{
+			const float2 swirl = CloudDetailNoise.SampleLevel(CloudWrapSampler, detailPosition / (CloudNoise.y * 4.0), max(detailMip - 2.0, 0.0)).gb - 0.5;
+			detailPosition.xy += swirl * 2.0 * CloudDetail.z * (1.0 - 0.7 * saturate(height));
+		}
+		const float3 detail = CloudDetailNoise.SampleLevel(CloudWrapSampler, detailPosition / CloudNoise.y, detailMip).rgb;
 		const float highFrequency = detail.r * 0.625 + detail.g * 0.25 + detail.b * 0.125;
 		// Wispy at the base, billowy above; the erosion is stronger toward the base, so the undersides break up into ragged
 		// wisps instead of one smooth floor.

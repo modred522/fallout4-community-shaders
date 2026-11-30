@@ -1277,6 +1277,8 @@ namespace cs::features
 		inputs.highShading = _settings.cloudHighShading;
 		inputs.accumulation = std::clamp(_settings.cloudAccumulation, 0.0f, 0.95f);
 		inputs.jitter = static_cast<float>((std::min)(_settings.cloudJitter, 1u));
+		inputs.fullResolution = _settings.cloudResolution != 0;
+		inputs.curl = _settings.cloudCurl;
 		{
 			// Fair-weather convection over the day: cumulus grow from late morning, peak in the afternoon and flatten
 			// toward evening (0.35 at night, about 0.5 at 9:00, 1 from 14:00 to 16:00, about 0.55 at 18:45).
@@ -1680,6 +1682,8 @@ namespace cs::features
 			field(&Settings::cloudHighShading, { .format = "%.2f" });
 			field(&Settings::cloudAccumulation, { .format = "%.2f" });
 			field(&Settings::cloudJitter);
+			field(&Settings::cloudResolution);
+			field(&Settings::cloudCurl, { .format = "%.2f" });
 			field(&Settings::cloudLayerPull, { .format = "%.2f" });
 			field(&Settings::cloudDistance, { .format = "%.0f" });
 			dmui::ui::TextDisabled("%s", std::format("Weather coverage {:.2f}, type {:.2f}", _inputs.cloudCoverage, _inputs.cloudType).c_str());

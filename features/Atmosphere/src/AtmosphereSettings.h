@@ -107,6 +107,8 @@ namespace cs::features::atmosphere
 		float cloudHighShading = 0.6f;      // how much of the photographs' own shading lies over the lighting
 		float cloudAccumulation = 0.9f;     // the history's share where a texel is traced again (0.9: about twenty frames)
 		std::uint32_t cloudJitter = 1;      // the march's start offsets: 0 white noise, 1 interleaved gradient noise
+		std::uint32_t cloudResolution = 0;  // the clouds' history: 0 half the screen's resolution (traced at a quarter), 1 full (traced at half)
+		float cloudCurl = 0.0f;             // km the detail noise's samples are swirled by (HZD's curl distortion)
 		// Quality.
 		std::uint32_t skyViewSteps = 48;
 	};
@@ -178,6 +180,8 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudCirrus", "Cirrus layer", &Settings::cloudCirrus, {}, settings::Range{ 0.0f, 1.0f } }.Help("The share of the sky covered by patches of the cirrus layer at about 8.5 km, drawn from a photograph; only with the cloud bodies; 0 leaves none."),
 			settings::Field{ "CloudHighShading", "High cloud photo shading", &Settings::cloudHighShading, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the photographs' own light and shade the high layers keep over the game's lighting."),
 			settings::Field{ "CloudAccumulation", "Cloud temporal accumulation", &Settings::cloudAccumulation, {}, settings::Range{ 0.0f, 0.95f } }.Help("How much of the previous frames each traced texel keeps: higher averages away more of the march's noise (grain), too high smears moving clouds."),
+			settings::Field{ "CloudCurl", "Cloud edge swirl", &Settings::cloudCurl, {}, settings::Range{ 0.0f, 0.5f } }.Help("Kilometres the edge noise is swirled by (strongest at the base): breaks straight edges and adds turbulence; 0 leaves it off."),
+			settings::Field{ "CloudResolution", "Cloud resolution", &Settings::cloudResolution, {}, settings::Range{ 0u, 1u } }.Help("0: the clouds accumulate at half the screen's resolution (traced at a quarter); 1: at the full resolution (traced at half), sharper and about four times the trace's cost."),
 			settings::Field{ "CloudJitter", "Cloud sample pattern", &Settings::cloudJitter, {}, settings::Range{ 0u, 1u } }.Help("The march's per-pixel start offsets: 0 white noise, 1 interleaved gradient noise stepped by the golden ratio each frame (evener, averages away faster)."),
 			settings::Field{ "CloudFreeze", "Freeze the clouds", &Settings::cloudFreeze }.Help("Development aid: the clouds stop drifting with the wind and stay the same between captures."),
 			settings::Field{ "CloudReplaceLayers", "Replace the 2D clouds", &Settings::cloudReplaceLayers }.Help("Where the volumetric clouds draw, the weather's 2D cloud layers fade out and the surfaces take the volumetric clouds' shadows (through Cloud Shadows)."),

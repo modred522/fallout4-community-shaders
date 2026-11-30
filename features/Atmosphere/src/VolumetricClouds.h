@@ -35,7 +35,9 @@ namespace cs::features::atmosphere
 		// The high layers: the altocumulus patches' share of the sky and photograph, the cirrus patches' share, the
 		// photographs' own shading.
 		float midLayer = 0.0f, midTexture = 0.0f, cirrus = 0.0f, highShading = 0.6f;
-		float accumulation = 0.9f, jitter = 1.0f;  // the history's share at a traced texel; the start offsets' pattern
+		float accumulation = 0.9f, jitter = 1.0f;
+		float curl = 0.0f;            // the swirl of the edges' detail noise (km)
+		bool fullResolution = false;  // the history at the screen's resolution (the trace at half of it), else half and a quarter  // the history's share at a traced texel; the start offsets' pattern
 		float phase[4]{};
 		std::uint32_t frame = 0;
 	};
@@ -111,15 +113,16 @@ namespace cs::features::atmosphere
 			float shape[4];
 			float types[4];
 			float high[4];
+			float detail[4];
 		};
-		static_assert(sizeof(TraceCB) == 224);
+		static_assert(sizeof(TraceCB) == 240);
 		struct alignas(16) NoiseCB
 		{
 			float params[4];
 		};
 
 		bool Generate(ID3D11DeviceContext* a_context);
-		bool EnsureTargets(UINT a_width, UINT a_height);
+		bool EnsureTargets(UINT a_width, UINT a_height, bool a_fullResolution);
 
 		winrt::com_ptr<ID3D11ComputeShader> _shapeCS, _detailCS, _weatherCS, _traceCS, _coverageCS, _reprojectCS, _shadowCubeCS, _shadowMapCS;
 		static constexpr UINT kCloudCubeSize = 64;
