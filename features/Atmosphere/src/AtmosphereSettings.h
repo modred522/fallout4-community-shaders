@@ -105,8 +105,8 @@ namespace cs::features::atmosphere
 		std::uint32_t cloudMidTexture = 1;  // which altocumulus photograph (1, soft rows: the user's pick on 2026-11-30)
 		float cloudCirrus = 0.5f;           // the share of the sky the cirrus layer's patches cover (with the cloud bodies)
 		float cloudHighShading = 0.6f;      // how much of the photographs' own shading lies over the lighting
-		float cloudAccumulation = 0.5f;     // the history's share where a texel is traced again (0.5: about three frames)
-		std::uint32_t cloudJitter = 0;      // the march's start offsets: 0 white noise, 1 interleaved gradient noise
+		float cloudAccumulation = 0.9f;     // the history's share where a texel is traced again (0.9: about twenty frames)
+		std::uint32_t cloudJitter = 1;      // the march's start offsets: 0 white noise, 1 interleaved gradient noise
 		// Quality.
 		std::uint32_t skyViewSteps = 48;
 	};
