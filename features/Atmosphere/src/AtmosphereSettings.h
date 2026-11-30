@@ -79,8 +79,8 @@ namespace cs::features::atmosphere
 		float cloudBase = 1.5f;         // km above sea level
 		float cloudThickness = 2.5f;    // km
 		float cloudShapeSize = 9.0f;    // km per shape noise tile
-		float cloudDetailSize = 0.7f;   // km per detail noise tile
-		float cloudDetail = 0.4f;       // edge erosion
+		float cloudDetailSize = 2.4f;   // km per detail noise tile
+		float cloudDetail = 0.9f;       // edge erosion
 		std::uint32_t cloudSteps = 64;  // primary ray-march steps
 		float cloudAmbient = 1.0f;
 		float cloudMultipleScattering = 2.5f;  // scale of the diffusion term (light scattered many times inside the cloud)

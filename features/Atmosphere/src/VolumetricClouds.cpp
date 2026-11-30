@@ -68,6 +68,8 @@ namespace cs::features::atmosphere
 		auto shape = CompileCompute("Atmosphere/CloudShapeNoise.CS", "CS_CloudShapeNoise", kNoisePath);
 		auto detail = CompileCompute("Atmosphere/CloudDetailNoise.CS", "CS_CloudDetailNoise", kNoisePath);
 		auto weather = CompileCompute("Atmosphere/CloudWeatherMap.CS", "CS_CloudWeatherMap", kNoisePath);
+		auto weatherField = CompileCompute("Atmosphere/CloudWeatherField.CS", "CS_CloudWeatherField", kNoisePath);
+		auto weatherHistogram = CompileCompute("Atmosphere/CloudWeatherHistogram.CS", "CS_CloudWeatherHistogram", kNoisePath);
 		auto trace = CompileCompute("Atmosphere/CloudTrace.CS", "CS_CloudTrace", kTracePath, substrate);
 		auto coverage = CompileCompute("Atmosphere/CloudCoverage.CS", "CS_CloudCoverage", kTracePath, substrate);
 		auto reproject = CompileCompute("Atmosphere/CloudReproject.CS", "CS_CloudReproject", kTracePath, substrate);
@@ -76,11 +78,13 @@ namespace cs::features::atmosphere
 		auto cloudCube = CompileCompute("Atmosphere/CloudCube.CS", "CS_CloudCube", kTracePath, substrate);
 		auto occlusionCopy = CompileCompute("Atmosphere/CloudShadowCubeCopy.CS", "CS_CloudShadowCubeCopy", kTracePath, substrate);
 		auto composite = cs::util::CompilePixelShader("Atmosphere/CloudComposite.PS", kCompositePath);
-		if (!shape || !detail || !weather || !trace || !coverage || !reproject || !shadowCube || !shadowMap || !cloudCube || !occlusionCopy || !composite)
+		if (!shape || !detail || !weather || !weatherField || !weatherHistogram || !trace || !coverage || !reproject || !shadowCube || !shadowMap || !cloudCube || !occlusionCopy || !composite)
 			return false;
 		_shapeCS = std::move(shape);
 		_detailCS = std::move(detail);
 		_weatherCS = std::move(weather);
+		_weatherFieldCS = std::move(weatherField);
+		_weatherHistogramCS = std::move(weatherHistogram);
 		_traceCS = std::move(trace);
 		_coverageCS = std::move(coverage);
 		_reprojectCS = std::move(reproject);
@@ -99,6 +103,7 @@ namespace cs::features::atmosphere
 		// The noise and every derived texture rebuild with the new shaders.
 		_generated = false;
 		_shapeSlab = 0;
+		_detailSlab = 0;
 		_occlusionReady = false;
 		_cloudCubeFaces = 0;
 		Invalidate();
@@ -118,6 +123,13 @@ namespace cs::features::atmosphere
 		_shape = CreateNoise(a_device, kShapeSize, "Atmosphere/CloudShapeNoise");
 		_detail = CreateNoise(a_device, kDetailSize, "Atmosphere/CloudDetailNoise");
 		_weather = cs::render::CreateComputeTexture(kWeatherSize, kWeatherSize, DXGI_FORMAT_R8G8B8A8_UNORM, "Atmosphere/CloudWeatherMap");
+		_weatherField = cs::render::CreateComputeTexture(kWeatherSize, kWeatherSize, DXGI_FORMAT_R32_FLOAT, "Atmosphere/CloudWeatherField");
+		{
+			const D3D11_BUFFER_DESC histogram{ .ByteWidth = 256 * sizeof(std::uint32_t), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS, .CPUAccessFlags = 0, .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, .StructureByteStride = sizeof(std::uint32_t) };
+			const D3D11_UNORDERED_ACCESS_VIEW_DESC histogramUAV{ .Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER, .Buffer = { .FirstElement = 0, .NumElements = 256, .Flags = 0 } };
+			DX::ThrowIfFailed(a_device->CreateBuffer(&histogram, nullptr, _weatherHistogram.put()));
+			DX::ThrowIfFailed(a_device->CreateUnorderedAccessView(_weatherHistogram.get(), &histogramUAV, _weatherHistogramUAV.put()));
+		}
 		_coverage = cs::render::CreateComputeTexture(1, 1, DXGI_FORMAT_R16_FLOAT, "Atmosphere/CloudLayerCoverage");
 		{
 			const D3D11_TEXTURE2D_DESC cube{
@@ -206,21 +218,33 @@ namespace cs::features::atmosphere
 			++_shapeSlab;
 			return false;
 		}
-		_noiseCB->Update(NoiseCB{ { static_cast<float>(kDetailSize), 2.0f, 0.0f, 0.0f } });
-		a_context->CSSetConstantBuffers(0, 1, &buffer);
-		ID3D11UnorderedAccessView* uav = _detail->uav.get();
-		a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-		a_context->CSSetShader(_detailCS.get(), nullptr, 0);
-		a_context->Dispatch(Groups(kDetailSize, 4), Groups(kDetailSize, 4), Groups(kDetailSize, 4));
-		a_context->CSSetUnorderedAccessViews(0, 1, none, nullptr);
+		if (_detailSlab < kDetailSlabs) {
+			_noiseCB->Update(NoiseCB{ { static_cast<float>(kDetailSize), 2.0f, static_cast<float>(_detailSlab * (kDetailSize / kDetailSlabs)), 0.0f } });
+			a_context->CSSetConstantBuffers(0, 1, &buffer);
+			ID3D11UnorderedAccessView* uav = _detail->uav.get();
+			a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+			a_context->CSSetShader(_detailCS.get(), nullptr, 0);
+			a_context->Dispatch(Groups(kDetailSize, 4), Groups(kDetailSize, 4), Groups(kDetailSize / kDetailSlabs, 4));
+			a_context->CSSetUnorderedAccessViews(0, 1, none, nullptr);
+			++_detailSlab;
+			return false;
+		}
 
+		// The weather map: the raw cloud field, its histogram, then the equalized map with the other fields.
 		_noiseCB->Update(NoiseCB{ { static_cast<float>(kWeatherSize), 3.0f, 0.0f, 0.0f } });
 		a_context->CSSetConstantBuffers(0, 1, &buffer);
-		ID3D11UnorderedAccessView* weather[2]{ nullptr, _weather->uav.get() };
-		a_context->CSSetUnorderedAccessViews(0, 2, weather, nullptr);
+		constexpr UINT kClear[4]{};
+		a_context->ClearUnorderedAccessViewUint(_weatherHistogramUAV.get(), kClear);
+		ID3D11UnorderedAccessView* weather[4]{ nullptr, _weather->uav.get(), _weatherField->uav.get(), _weatherHistogramUAV.get() };
+		a_context->CSSetUnorderedAccessViews(0, 4, weather, nullptr);
+		a_context->CSSetShader(_weatherFieldCS.get(), nullptr, 0);
+		a_context->Dispatch(Groups(kWeatherSize, 8), Groups(kWeatherSize, 8), 1);
+		a_context->CSSetShader(_weatherHistogramCS.get(), nullptr, 0);
+		a_context->Dispatch(Groups(kWeatherSize, 16), Groups(kWeatherSize, 16), 1);
 		a_context->CSSetShader(_weatherCS.get(), nullptr, 0);
 		a_context->Dispatch(Groups(kWeatherSize, 8), Groups(kWeatherSize, 8), 1);
-		a_context->CSSetUnorderedAccessViews(0, 2, none, nullptr);
+		ID3D11UnorderedAccessView* noWeather[4]{};
+		a_context->CSSetUnorderedAccessViews(0, 4, noWeather, nullptr);
 		buffer = nullptr;
 		a_context->CSSetConstantBuffers(0, 1, &buffer);
 		a_context->GenerateMips(_shape->srv.get());

@@ -78,7 +78,8 @@ namespace cs::features::atmosphere
 		bool CompileShaders();
 
 		static constexpr UINT kShapeSize = 128;
-		static constexpr UINT kDetailSize = 32;
+		static constexpr UINT kDetailSize = 128;
+		static constexpr UINT kDetailSlabs = 32;  // the detail noise builds over this many frames
 		static constexpr UINT kWeatherSize = 512;
 		static constexpr UINT kShapeSlabs = 8;  // the shape noise builds over this many frames
 
@@ -127,7 +128,10 @@ namespace cs::features::atmosphere
 		winrt::com_ptr<ID3D11PixelShader> _compositePS;
 		std::unique_ptr<buffer::ConstantBuffer> _traceCB, _noiseCB;
 		std::unique_ptr<buffer::Texture3D> _shape, _detail;
-		std::unique_ptr<buffer::Texture2D> _weather, _coverage, _cloud, _depth;
+		std::unique_ptr<buffer::Texture2D> _weather, _weatherField, _coverage, _cloud, _depth;
+		winrt::com_ptr<ID3D11ComputeShader> _weatherFieldCS, _weatherHistogramCS;
+		winrt::com_ptr<ID3D11Buffer> _weatherHistogram;
+		winrt::com_ptr<ID3D11UnorderedAccessView> _weatherHistogramUAV;
 		std::unique_ptr<buffer::Texture2D> _history[2], _historyDepth[2];
 		UINT _historyIndex = 0;
 		UINT _historyWidth = 0, _historyHeight = 0;
@@ -140,6 +144,7 @@ namespace cs::features::atmosphere
 		UINT _width = 0, _height = 0;
 		UINT _block = 2;  // history texels per trace texel along each axis
 		UINT _shapeSlab = 0;
+		UINT _detailSlab = 0;
 		bool _generated = false;
 		bool _traced = false;
 	};
