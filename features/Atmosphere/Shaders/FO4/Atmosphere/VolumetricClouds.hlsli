@@ -37,7 +37,8 @@ cbuffer VolumetricClouds : register(b0)
 	// z the tops' scale, w the time of day's convection (0.35 at night, 1 in the afternoon).
 	float4 CloudShape;
 	// Cloud types: x the fragments between the bodies (scale of the fair-weather field's coverage there), y the types'
-	// own profiles and shaping (0: the cumulus and stratocumulus profiles alone), zw reserved.
+	// own profiles and shaping (0: the cumulus and stratocumulus profiles alone); the temporal filter: z the history's
+	// share at a traced texel, w the start offsets' pattern (0 white noise, 1 interleaved gradient noise).
 	float4 CloudTypes;
 	// The high layers: x the altocumulus patches' share of the sky (0: none), y its photograph (array slice), z the cirrus
 	// patches' share, w how much of the photographs' own shading lies over the lighting.

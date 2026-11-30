@@ -45,6 +45,13 @@ float Hash(float2 a_p)
 	return frac(sin(dot(a_p, float2(12.9898, 78.233))) * 43758.5453);
 }
 
+// Interleaved gradient noise (Jimenez 2014, Call of Duty: Advanced Warfare): evenly spread over neighbouring pixels,
+// stepped each frame by the golden ratio so the history averages it away in a few frames, where white noise leaves grain.
+float InterleavedGradient(float2 a_p)
+{
+	return frac(52.9829189 * frac(dot(a_p, float2(0.06711056, 0.00583715))));
+}
+
 // Transmittance of the atmosphere between the camera and a point a_distance km along a_dir (Bruneton's ratio).
 float AtmosphereTransmittance(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, float a_distance)
 {
@@ -334,7 +341,8 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 	const float3 dir = ViewRay(uv);
 	// The history pixel's angular width.
 	const float pixelAngle = length(ViewRay(uv + float2(1.0 / CloudViewport.z, 0.0)) - dir);
-	March(dir, Hash(a_id + CloudNoise.w * 0.618), CloudMarch.x, CloudMarch.y, pixelAngle, cloud, depth, opacity);
+	const float jitter = CloudTypes.w > 0.5 ? frac(InterleavedGradient(a_id) + CloudNoise.w * 0.6180340) : Hash(a_id + CloudNoise.w * 0.618);
+	March(dir, jitter, CloudMarch.x, CloudMarch.y, pixelAngle, cloud, depth, opacity);
 	OutCloud[a_id] = cloud;
 	OutDepth[a_id] = float2(depth, opacity);
 }
@@ -402,7 +410,10 @@ groupshared float g_coverage[64];
 					}
 				}
 				const float4 history = clamp(HistoryTexture.SampleLevel(LinearSampler, previousUV, 0), low, high);
-				const float weight = traced ? 0.5 : 0.1;
+				// The new sample's share: a traced texel's (HDRP's temporal accumulation factor is the history's share), the
+				// others take a fifth of it from the trace's upsampling.
+				const float fresh = 1.0 - CloudTypes.z;
+				const float weight = traced ? fresh : 0.2 * fresh;
 				result = lerp(history, traced ? exact : current, weight);
 				float2 historyDepth = HistoryDepth.SampleLevel(LinearSampler, previousUV, 0);
 				historyDepth.y = clamp(historyDepth.y, lowOpacity, highOpacity);

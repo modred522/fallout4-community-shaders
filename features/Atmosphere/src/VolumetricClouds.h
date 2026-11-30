@@ -35,6 +35,7 @@ namespace cs::features::atmosphere
 		// The high layers: the altocumulus patches' share of the sky and photograph, the cirrus patches' share, the
 		// photographs' own shading.
 		float midLayer = 0.0f, midTexture = 0.0f, cirrus = 0.0f, highShading = 0.6f;
+		float accumulation = 0.5f, jitter = 0.0f;  // the history's share at a traced texel; the start offsets' pattern
 		float phase[4]{};
 		std::uint32_t frame = 0;
 	};

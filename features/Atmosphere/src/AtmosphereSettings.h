@@ -105,6 +105,8 @@ namespace cs::features::atmosphere
 		std::uint32_t cloudMidTexture = 1;  // which altocumulus photograph (1, soft rows: the user's pick on 2026-11-30)
 		float cloudCirrus = 0.5f;           // the share of the sky the cirrus layer's patches cover (with the cloud bodies)
 		float cloudHighShading = 0.6f;      // how much of the photographs' own shading lies over the lighting
+		float cloudAccumulation = 0.5f;     // the history's share where a texel is traced again (0.5: about three frames)
+		std::uint32_t cloudJitter = 0;      // the march's start offsets: 0 white noise, 1 interleaved gradient noise
 		// Quality.
 		std::uint32_t skyViewSteps = 48;
 	};
@@ -175,6 +177,8 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudMidTexture", "Altocumulus photograph", &Settings::cloudMidTexture, {}, settings::Range{ 0u, 3u } }.Help("Which photograph the altocumulus layer takes: 0 Andes, 1 soft rows, 2 sheet, 3 thin."),
 			settings::Field{ "CloudCirrus", "Cirrus layer", &Settings::cloudCirrus, {}, settings::Range{ 0.0f, 1.0f } }.Help("The share of the sky covered by patches of the cirrus layer at about 8.5 km, drawn from a photograph; only with the cloud bodies; 0 leaves none."),
 			settings::Field{ "CloudHighShading", "High cloud photo shading", &Settings::cloudHighShading, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the photographs' own light and shade the high layers keep over the game's lighting."),
+			settings::Field{ "CloudAccumulation", "Cloud temporal accumulation", &Settings::cloudAccumulation, {}, settings::Range{ 0.0f, 0.95f } }.Help("How much of the previous frames each traced texel keeps: higher averages away more of the march's noise (grain), too high smears moving clouds."),
+			settings::Field{ "CloudJitter", "Cloud sample pattern", &Settings::cloudJitter, {}, settings::Range{ 0u, 1u } }.Help("The march's per-pixel start offsets: 0 white noise, 1 interleaved gradient noise stepped by the golden ratio each frame (evener, averages away faster)."),
 			settings::Field{ "CloudFreeze", "Freeze the clouds", &Settings::cloudFreeze }.Help("Development aid: the clouds stop drifting with the wind and stay the same between captures."),
 			settings::Field{ "CloudReplaceLayers", "Replace the 2D clouds", &Settings::cloudReplaceLayers }.Help("Where the volumetric clouds draw, the weather's 2D cloud layers fade out and the surfaces take the volumetric clouds' shadows (through Cloud Shadows)."),
 			settings::Field{ "SkyViewSteps", "Sky-view steps", &Settings::skyViewSteps, {}, settings::Range{ 8u, 64u } }.Help("Ray-march steps of the per-frame sky-view LUT.") }
