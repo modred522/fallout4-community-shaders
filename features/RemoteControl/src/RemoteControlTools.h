@@ -42,6 +42,10 @@ namespace cs::features::remote_control
 	extern const Tool kPerfTool;
 	extern const Tool kNvPerfTool;
 	extern const Tool kDevFlagsTool;
+	extern const Tool kInputTool;
+
+	// Keeps the game's physical input polling off while test isolation is on (communityshaders.input); every frame.
+	void EnforceInputIsolation() noexcept;
 
 	void SubscribeShaderCacheEvents();
 	void SubscribeCaptureEvents();

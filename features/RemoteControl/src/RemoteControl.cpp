@@ -42,6 +42,8 @@ namespace cs::features
 
 	void RemoteControl::Load()
 	{
+		if (!render::RegisterPostSwap(*this, [] { remote_control::EnforceInputIsolation(); }))
+			L->warn("Input isolation frame callback was not registered");
 #ifdef NVPERF_ENABLED
 		// Main::Swap renders and presents, so both Present edges sit after it.
 		if (!render::RegisterPostSwap(*this, [] {
