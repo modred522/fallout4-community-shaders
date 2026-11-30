@@ -62,21 +62,52 @@ namespace cs::features::atmosphere
 		}
 	}
 
+	bool VolumetricClouds::CompileShaders()
+	{
+		const cs::util::ShaderDefines substrate{ { "FO4CS_SUBSTRATE", "1" } };
+		auto shape = CompileCompute("Atmosphere/CloudShapeNoise.CS", "CS_CloudShapeNoise", kNoisePath);
+		auto detail = CompileCompute("Atmosphere/CloudDetailNoise.CS", "CS_CloudDetailNoise", kNoisePath);
+		auto weather = CompileCompute("Atmosphere/CloudWeatherMap.CS", "CS_CloudWeatherMap", kNoisePath);
+		auto trace = CompileCompute("Atmosphere/CloudTrace.CS", "CS_CloudTrace", kTracePath, substrate);
+		auto coverage = CompileCompute("Atmosphere/CloudCoverage.CS", "CS_CloudCoverage", kTracePath, substrate);
+		auto reproject = CompileCompute("Atmosphere/CloudReproject.CS", "CS_CloudReproject", kTracePath, substrate);
+		auto shadowCube = CompileCompute("Atmosphere/CloudShadowCube.CS", "CS_CloudShadowCube", kTracePath, substrate);
+		auto shadowMap = CompileCompute("Atmosphere/CloudShadowMap.CS", "CS_CloudShadowMap", kTracePath, substrate);
+		auto cloudCube = CompileCompute("Atmosphere/CloudCube.CS", "CS_CloudCube", kTracePath, substrate);
+		auto occlusionCopy = CompileCompute("Atmosphere/CloudShadowCubeCopy.CS", "CS_CloudShadowCubeCopy", kTracePath, substrate);
+		auto composite = cs::util::CompilePixelShader("Atmosphere/CloudComposite.PS", kCompositePath);
+		if (!shape || !detail || !weather || !trace || !coverage || !reproject || !shadowCube || !shadowMap || !cloudCube || !occlusionCopy || !composite)
+			return false;
+		_shapeCS = std::move(shape);
+		_detailCS = std::move(detail);
+		_weatherCS = std::move(weather);
+		_traceCS = std::move(trace);
+		_coverageCS = std::move(coverage);
+		_reprojectCS = std::move(reproject);
+		_shadowCubeCS = std::move(shadowCube);
+		_shadowMapCS = std::move(shadowMap);
+		_cloudCubeCS = std::move(cloudCube);
+		_occlusionCopyCS = std::move(occlusionCopy);
+		_compositePS = std::move(composite);
+		return true;
+	}
+
+	bool VolumetricClouds::ReloadShaders()
+	{
+		if (!CompileShaders())
+			return false;
+		// The noise and every derived texture rebuild with the new shaders.
+		_generated = false;
+		_shapeSlab = 0;
+		_occlusionReady = false;
+		_cloudCubeFaces = 0;
+		Invalidate();
+		return true;
+	}
+
 	bool VolumetricClouds::Create(ID3D11Device* a_device)
 	{
-		_shapeCS = CompileCompute("Atmosphere/CloudShapeNoise.CS", "CS_CloudShapeNoise", kNoisePath);
-		_detailCS = CompileCompute("Atmosphere/CloudDetailNoise.CS", "CS_CloudDetailNoise", kNoisePath);
-		_weatherCS = CompileCompute("Atmosphere/CloudWeatherMap.CS", "CS_CloudWeatherMap", kNoisePath);
-		const cs::util::ShaderDefines substrate{ { "FO4CS_SUBSTRATE", "1" } };
-		_traceCS = CompileCompute("Atmosphere/CloudTrace.CS", "CS_CloudTrace", kTracePath, substrate);
-		_coverageCS = CompileCompute("Atmosphere/CloudCoverage.CS", "CS_CloudCoverage", kTracePath, substrate);
-		_reprojectCS = CompileCompute("Atmosphere/CloudReproject.CS", "CS_CloudReproject", kTracePath, substrate);
-		_shadowCubeCS = CompileCompute("Atmosphere/CloudShadowCube.CS", "CS_CloudShadowCube", kTracePath, substrate);
-		_shadowMapCS = CompileCompute("Atmosphere/CloudShadowMap.CS", "CS_CloudShadowMap", kTracePath, substrate);
-		_cloudCubeCS = CompileCompute("Atmosphere/CloudCube.CS", "CS_CloudCube", kTracePath, substrate);
-		_occlusionCopyCS = CompileCompute("Atmosphere/CloudShadowCubeCopy.CS", "CS_CloudShadowCubeCopy", kTracePath, substrate);
-		_compositePS = cs::util::CompilePixelShader("Atmosphere/CloudComposite.PS", kCompositePath);
-		if (!_shapeCS || !_detailCS || !_weatherCS || !_traceCS || !_coverageCS || !_reprojectCS || !_shadowCubeCS || !_shadowMapCS || !_cloudCubeCS || !_occlusionCopyCS || !_compositePS) {
+		if (!CompileShaders()) {
 			L->warn("Sky & Atmosphere: the volumetric clouds did not compile; the sky keeps its 2D cloud layers.");
 			return false;
 		}
@@ -199,11 +230,15 @@ namespace cs::features::atmosphere
 		return true;
 	}
 
-	bool VolumetricClouds::EnsureTargets(UINT a_width, UINT a_height)
+	bool VolumetricClouds::EnsureTargets(UINT a_width, UINT a_height, bool a_full)
 	{
-		const UINT historyWidth = (std::max)(Groups(a_width, 2), 2u), historyHeight = (std::max)(Groups(a_height, 2), 2u);
-		const UINT width = Groups(historyWidth, 2), height = Groups(historyHeight, 2);
-		if (_cloud && historyWidth == _historyWidth && historyHeight == _historyHeight)
+		// The trace is a quarter of the target per axis either way; the history is the target (each trace texel stands
+		// for a 4x4 block, refreshed over 16 frames, Schneider 2015) or half of it (2x2 blocks over 4 frames).
+		const UINT block = a_full ? 4u : 2u;
+		const UINT historyWidth = a_full ? (std::max)(a_width, 4u) : (std::max)(Groups(a_width, 2), 2u);
+		const UINT historyHeight = a_full ? (std::max)(a_height, 4u) : (std::max)(Groups(a_height, 2), 2u);
+		const UINT width = Groups(historyWidth, block), height = Groups(historyHeight, block);
+		if (_cloud && historyWidth == _historyWidth && historyHeight == _historyHeight && block == _block)
 			return true;
 		_cloud = cs::render::CreateComputeTexture(width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, "Atmosphere/CloudTrace");
 		// Depth (km) and the clouds' opacity before the fade into the sky.
@@ -216,6 +251,7 @@ namespace cs::features::atmosphere
 		_height = height;
 		_historyWidth = historyWidth;
 		_historyHeight = historyHeight;
+		_block = block;
 		_traced = false;
 		_historyValid = false;
 		L->info("Sky & Atmosphere: volumetric clouds traced at {}x{}, accumulated at {}x{} for {}x{}", width, height, historyWidth, historyHeight, a_width, a_height);
@@ -225,7 +261,7 @@ namespace cs::features::atmosphere
 	bool VolumetricClouds::Trace(ID3D11DeviceContext* a_context, const CloudFrameInputs& a_inputs, const CloudAtmosphereViews& a_views, UINT a_width, UINT a_height)
 	{
 		_traced = false;
-		if (!a_context || !_traceCS || !Generate(a_context) || !EnsureTargets(a_width, a_height) || !a_views.transmittance || !a_views.ambient)
+		if (!a_context || !_traceCS || !Generate(a_context) || !EnsureTargets(a_width, a_height, a_inputs.fullResolution) || !a_views.transmittance || !a_views.ambient)
 			return false;
 		const float layerPull = a_views.layerOcclusion ? a_inputs.layerPull : 0.0f;
 		// A teleport or a cell change breaks the reprojection.
@@ -235,21 +271,26 @@ namespace cs::features::atmosphere
 		_lastCamera[0] = a_inputs.cameraX;
 		_lastCamera[1] = a_inputs.cameraY;
 		_lastCamera[2] = a_inputs.cameraZ;
-		// Each 2x2 block of the history is refreshed in this order, one texel a frame.
-		constexpr float kOrder[4][2]{ { 0.0f, 0.0f }, { 1.0f, 1.0f }, { 1.0f, 0.0f }, { 0.0f, 1.0f } };
-		const auto& offset = kOrder[_temporalFrame++ % 4];
+		// Each block of the history is refreshed one texel a frame, in Bayer order (successive texels far apart).
+		constexpr float kOrder2[4][2]{ { 0.0f, 0.0f }, { 1.0f, 1.0f }, { 1.0f, 0.0f }, { 0.0f, 1.0f } };
+		constexpr float kOrder4[16][2]{ { 0, 0 }, { 2, 2 }, { 2, 0 }, { 0, 2 }, { 1, 1 }, { 3, 3 }, { 3, 1 }, { 1, 3 },
+			{ 1, 0 }, { 3, 2 }, { 3, 0 }, { 1, 2 }, { 0, 1 }, { 2, 3 }, { 2, 1 }, { 0, 3 } };
+		const std::uint32_t slot = _temporalFrame++;
+		const float* offset = _block == 4u ? kOrder4[slot % 16] : kOrder2[slot % 4];
 		const TraceCB data{
 			.viewport = { static_cast<float>(_width), static_cast<float>(_height), static_cast<float>(_historyWidth), static_cast<float>(_historyHeight) },
 			.shell = { a_inputs.bottom, a_inputs.top, a_inputs.planetRadius, a_inputs.maxDistance },
 			.weather = { a_inputs.coverage, a_inputs.type, a_inputs.extinction, 32.0f },
-			.wind = { a_inputs.windX, a_inputs.windY, a_inputs.windX * 1.7f, a_inputs.windY * 1.7f },
+			.wind = { a_inputs.weatherOffset[0], a_inputs.weatherOffset[1], a_inputs.detailOffset[0], a_inputs.detailOffset[1] },
 			.noise = { a_inputs.shapePeriod, a_inputs.detailPeriod, a_inputs.detailErosion, static_cast<float>(a_inputs.frame % 1024) },
 			.march = { a_inputs.steps, a_inputs.lightSamples, a_inputs.lightStep, a_inputs.multipleScattering },
 			.camera = { a_inputs.cameraX, a_inputs.cameraY, a_inputs.cameraZ, a_inputs.opacity },
 			.phase = { a_inputs.phase[0], a_inputs.phase[1], a_inputs.phase[2], a_inputs.phase[3] },
-			.lighting = { a_inputs.ambient, a_inputs.baseLight, layerPull, 0.0f },
+			.lighting = { a_inputs.ambient, a_inputs.baseLight, layerPull, a_inputs.noiseBlur },
 			.temporal = { offset[0], offset[1], _historyValid ? 1.0f : 0.0f, 0.0f },
-			.shadowMap = {}
+			.shadowMap = {},
+			.motion = { a_inputs.windDelta[0], a_inputs.windDelta[1], a_inputs.shapeOffset[0], a_inputs.shapeOffset[1] },
+			.shape = { a_inputs.edgeSharpen, 0.0f, 0.0f, 0.0f }
 		};
 		_traceCB->Update(data);
 		_lastCB = data;

@@ -42,6 +42,22 @@ float Hash(float2 a_p)
 	return frac(sin(dot(a_p, float2(12.9898, 78.233))) * 43758.5453);
 }
 
+// History texels per trace texel along each axis (4: full-resolution history, 2: half).
+uint BlockSize()
+{
+	return (uint)round(CloudViewport.z / CloudViewport.x);
+}
+
+// The ray's start offset for a history texel: white noise across texels (interleaved gradient noise left diagonal
+// hatching in the accumulated edges), stepped by the golden ratio each time the texel is traced again, so its
+// samples spread evenly over the step.
+float TemporalJitter(float2 a_pixel)
+{
+	const uint size = BlockSize();
+	const float refresh = floor(CloudNoise.w / (size * size));
+	return frac(Hash(a_pixel) + 0.6180339887 * refresh);
+}
+
 // Transmittance of the atmosphere between the camera and a point a_distance km along a_dir (Bruneton's ratio).
 float AtmosphereTransmittance(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, float a_distance)
 {
@@ -80,8 +96,8 @@ void SetCoverage()
 
 // One ray through the cloud shell: premultiplied radiance and transmittance (faded into the sky behind), the
 // transmittance-weighted cloud depth (km) and the clouds' own opacity before the fade. a_jitter offsets the first step;
-// a_steps and a_lightSamples set the cost.
-void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, out float4 a_cloud, out float a_depth, out float a_opacity)
+// a_steps and a_lightSamples set the cost; a_pixelAngle (radians) is the output pixel's width, which sets the noise's mips.
+void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, float a_pixelAngle, out float4 a_cloud, out float a_depth, out float a_opacity)
 {
 	const Atmosphere::Params p = Atmosphere::MakeParams(FO4SharedData::AtmosphereData);
 	const float radius = CloudShell.z;
@@ -148,8 +164,10 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, out 
 			const float r = length(position);
 			const float height = (r - bottom) / (top - bottom);
 			const float3 world = float3(CloudCamera.xy + dir.xy * t, r - radius);
-			const float mip = clamp(log2(1.0 + t * 0.3), 0.0, 4.0);
-			const float density = Clouds::Density(world, height, mip, false);
+			// The noise filtered over the pixel's footprint at this distance (a distance-only mip, log2(1 + 0.3 t), blurred
+			// clouds a few kilometres away two mips too far).
+			const float footprint = t * a_pixelAngle * CloudLighting.w;
+			const float density = Clouds::Density(world, height, footprint, false);
 			[branch] if (density > 0.0)
 			{
 				// Optical depth toward the light (the moon once the sun is down): samples at doubling distances, only the
@@ -164,7 +182,7 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, out 
 					const float distance = CloudMarch.z * exp2(j * stride);
 					const float3 samplePosition = world + lightDir * distance;
 					const float sampleHeight = (samplePosition.z - CloudShell.x) / thickness;
-					lightDepth += Clouds::Density(samplePosition, saturate(sampleHeight), mip + 1.0, j > 0.0) * extinction * (distance - previous);
+					lightDepth += Clouds::Density(samplePosition, saturate(sampleHeight), max(footprint * 2.0, distance - previous), j > 0.0) * extinction * (distance - previous);
 					previous = distance;
 				}
 				[branch] if (t - lightT > 5.0)
@@ -219,11 +237,15 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, out 
 	if (any(a_id >= (uint2)CloudViewport.xy))
 		return;
 	SetCoverage();
-	// This frame's texel of the block (the history fills the other three by reprojection).
-	const float2 uv = (a_id * 2.0 + CloudTemporal.xy + 0.5) / CloudViewport.zw;
+	// This frame's texel of the block (the history fills the rest by reprojection).
+	const float2 pixel = a_id * BlockSize() + CloudTemporal.xy;
+	const float2 uv = (pixel + 0.5) / CloudViewport.zw;
 	float4 cloud;
 	float depth, opacity;
-	March(ViewRay(uv), Hash(a_id + CloudNoise.w * 0.618), CloudMarch.x, CloudMarch.y, cloud, depth, opacity);
+	const float3 dir = ViewRay(uv);
+	// The history pixel's angular width.
+	const float pixelAngle = length(ViewRay(uv + float2(1.0 / CloudViewport.z, 0.0)) - dir);
+	March(dir, TemporalJitter(pixel), CloudMarch.x, CloudMarch.y, pixelAngle, cloud, depth, opacity);
 	OutCloud[a_id] = cloud;
 	OutDepth[a_id] = float2(depth, opacity);
 }
@@ -249,17 +271,32 @@ groupshared float g_coverage[64];
 		OutCoverage[uint2(0, 0)] = g_coverage[0] / 64.0;
 }
 
-	// The history at twice the trace's resolution: each frame refreshes one texel of every 2x2 block from the trace, the
-	// rest come from the previous history reprojected through the cloud depth, clamped to this frame's neighbourhood
-	// (the trace texels around) so moving or changing clouds do not smear.
-	[numthreads(8, 8, 1)] void CS_CloudReproject(uint2 a_id : SV_DispatchThreadID)
-{
+// The history: each frame refreshes one texel of every block (4x4 at full resolution, 2x2 at half) from the trace; the
+// rest come from the previous history reprojected through the cloud depth and the wind's drift, clamped to this
+// frame's neighbourhood (the 3x3 trace texels around) so moving or changing clouds do not smear. The group shares the
+// trace texels its blocks need, read once.
+static const uint kReprojectGroup = 8;
+static const uint kWindowMax = kReprojectGroup / 2 + 2;  // trace texels across a group's window at 2x2 blocks
+groupshared float4 g_traceColor[kWindowMax * kWindowMax];
+groupshared float g_traceOpacity[kWindowMax * kWindowMax];
+
+[numthreads(kReprojectGroup, kReprojectGroup, 1)] void CS_CloudReproject(uint2 a_id : SV_DispatchThreadID, uint2 a_group : SV_GroupID, uint a_index : SV_GroupIndex) {
+	const uint size = BlockSize();
+	const int window = (int)(kReprojectGroup / size) + 2;
+	const int2 first = int2(a_group * kReprojectGroup / size) - 1;
+	if (a_index < (uint)(window * window)) {
+		const int2 tap = clamp(first + int2(a_index % window, a_index / window), 0, int2(CloudViewport.xy) - 1);
+		g_traceColor[a_index] = TraceTexture.Load(int3(tap, 0));
+		g_traceOpacity[a_index] = TraceDepth.Load(int3(tap, 0)).y;
+	}
+	GroupMemoryBarrierWithGroupSync();
 	if (any(a_id >= (uint2)CloudViewport.zw))
 		return;
-	const uint2 block = a_id / 2;
-	const bool traced = all(a_id == block * 2 + (uint2)CloudTemporal.xy);
+	const uint2 block = a_id / size;
+	const int2 local = int2(block) - first;
+	const bool traced = all(a_id == block * size + (uint2)CloudTemporal.xy);
 	const float2 uv = (a_id + 0.5) / CloudViewport.zw;
-	const float4 exact = TraceTexture.Load(int3(min(block, (uint2)CloudViewport.xy - 1), 0));
+	const float4 exact = g_traceColor[local.y * window + local.x];
 	const float4 current = TraceTexture.SampleLevel(LinearSampler, uv, 0);
 	const float2 exactDepth = TraceDepth.Load(int3(min(block, (uint2)CloudViewport.xy - 1), 0));
 	const float2 currentDepth = TraceDepth.SampleLevel(LinearSampler, uv, 0);
@@ -270,7 +307,8 @@ groupshared float g_coverage[64];
 	{
 		const float unitsToKm = FO4SharedData::AtmosphereData[0].w;
 		const float3 dir = ViewRay(uv);
-		const float3 previousOffset = dir * (depth / unitsToKm) + FrameBuffer::CameraPosAdjust.xyz - FrameBuffer::CameraPreviousPosAdjust.xyz;
+		// The cloud point a frame ago: where the wind carried it from (the clouds move by minus the drift).
+		const float3 previousOffset = dir * (depth / unitsToKm) + float3(CloudMotion.xy / unitsToKm, 0.0) + FrameBuffer::CameraPosAdjust.xyz - FrameBuffer::CameraPreviousPosAdjust.xyz;
 		const float4 clip = mul(FrameBuffer::CameraPreviousViewProjUnjittered, float4(previousOffset, 1.0));
 		if (clip.w > 0.0) {
 			const float2 previousUV = clip.xy / clip.w * float2(0.5, -0.5) + 0.5;
@@ -281,18 +319,19 @@ groupshared float g_coverage[64];
 				{
 					[unroll] for (int x = -1; x <= 1; ++x)
 					{
-						const int2 tap = clamp(int2(block) + int2(x, y), 0, int2(CloudViewport.xy) - 1);
-						const float4 value = TraceTexture.Load(int3(tap, 0));
-						low = min(low, value);
-						high = max(high, value);
-						const float opacity = TraceDepth.Load(int3(tap, 0)).y;
-						lowOpacity = min(lowOpacity, opacity);
-						highOpacity = max(highOpacity, opacity);
+						const int index = (local.y + y) * window + local.x + x;
+						low = min(low, g_traceColor[index]);
+						high = max(high, g_traceColor[index]);
+						lowOpacity = min(lowOpacity, g_traceOpacity[index]);
+						highOpacity = max(highOpacity, g_traceOpacity[index]);
 					}
 				}
 				const float4 history = clamp(HistoryTexture.SampleLevel(LinearSampler, previousUV, 0), low, high);
-				const float weight = traced ? 0.5 : 0.1;
-				result = lerp(history, traced ? exact : current, weight);
+				// Only this frame's traced texel adds a sample; the others keep their reprojected history inside the
+				// neighbourhood (blending them toward the upsampled trace pulled the detail back to the trace's resolution).
+				// A quarter per refresh with 16-frame blocks (about four samples kept), half with 4-frame blocks.
+				const float weight = traced ? (size >= 4 ? 0.25 : 0.5) : 0.0;
+				result = lerp(history, exact, weight);
 				float2 historyDepth = HistoryDepth.SampleLevel(LinearSampler, previousUV, 0);
 				historyDepth.y = clamp(historyDepth.y, lowOpacity, highOpacity);
 				resultDepth = lerp(historyDepth, resultDepth, weight);
@@ -319,7 +358,7 @@ float SunOpticalDepth(float3 a_point, float3 a_sunDir)
 	[loop] for (float i = 0.0; i < 12.0; i += 1.0)
 	{
 		const float3 position = a_point + a_sunDir * (start + span * (i + 0.5) / 12.0);
-		depth += Clouds::Density(position, (position.z - CloudShell.x) / thickness, 1.0, true);
+		depth += Clouds::Density(position, (position.z - CloudShell.x) / thickness, span / 12.0, true);
 	}
 	return depth * CloudWeather.z * span / 12.0;
 }
@@ -396,7 +435,7 @@ float3 CubeDirection(uint a_face, float2 a_uv)
 	float4 cloud = float4(0.0, 0.0, 0.0, 1.0);
 	float depth, opacity;
 	[branch] if (dir.z > -0.05)
-		March(dir, 0.5, 32.0, 3.0, cloud, depth, opacity);
+		March(dir, 0.5, 32.0, 3.0, 2.0 / size, cloud, depth, opacity);
 	OutCloudCube[uint3(a_id, face)] = float4(cloud.rgb, 1.0 - cloud.a);
 }
 

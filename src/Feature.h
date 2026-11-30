@@ -154,6 +154,14 @@ namespace cs
 		// Resets non-settings state before the defaults commit.
 		virtual void RestoreDefaultSettings() {}
 
+		// Recompiles the feature's own shaders from disk (a development aid: shader edits without a restart). On failure
+		// the previous shaders stay and a_error says why. Render thread only.
+		virtual bool ReloadShaders(std::string& a_error)
+		{
+			a_error = "this feature does not reload its shaders";
+			return false;
+		}
+
 		bool HasResettableSettings() const { return SupportsEnableToggle() || GetLiveSettings(); }
 		bool HasModifiedSettings() const
 		{

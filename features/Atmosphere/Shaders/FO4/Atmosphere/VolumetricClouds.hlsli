@@ -15,7 +15,7 @@ cbuffer VolumetricClouds : register(b0)
 	float4 CloudShell;
 	// x coverage, y cloud type (0 stratus .. 1 cumulus), z extinction (per km at density 1), w weather map extent (km).
 	float4 CloudWeather;
-	// xy weather map offset (km, wind), zw detail noise offset (km).
+	// xy weather map offset (km, wind), zw detail noise offset (km); each wrapped to its tile.
 	float4 CloudWind;
 	// x shape noise period (km), y detail noise period (km), z detail erosion, w frame index.
 	float4 CloudNoise;
@@ -25,13 +25,18 @@ cbuffer VolumetricClouds : register(b0)
 	float4 CloudCamera;
 	// Jendersie and d'Eon phase: x HG g, y Draine g, z Draine alpha, w Draine weight.
 	float4 CloudPhase;
-	// x ambient scale, y light at the base relative to the top, z pull of the game's 2D layer coverage, w unused.
+	// x ambient scale, y light at the base relative to the top, z pull of the game's 2D layer coverage, w scale of the
+	// noise filter's footprint (1: one history pixel).
 	float4 CloudLighting;
 	// xy this frame's traced texel within each 2x2 block of the history, z 1 while the history is valid, w the shadow
 	// map's first row.
 	float4 CloudTemporal;
 	// The world shadow map: xy origin (km, absolute world), z extent (km); w the cloud cube's face this frame.
 	float4 CloudShadowMapView;
+	// xy this frame's wind drift (km; the clouds moved by minus it), zw the shape noise's wind offset (km).
+	float4 CloudMotion;
+	// x edge sharpening exponent (1 off; below 1 lifts thin density so edges rise faster), yzw reserved.
+	float4 CloudShape;
 };
 
 // The noise and weather textures tile: a wrapping sampler.
@@ -43,6 +48,8 @@ SamplerState CloudWrapSampler : register(s0);
 namespace Clouds
 {
 	static const float PI = 3.14159265;
+	// The noise textures' sizes (VolumetricClouds.h kShapeSize, kDetailSize).
+	static const float kShapeSize = 128.0, kDetailSize = 32.0;
 	// This frame's coverage (the weather's, steered by the game's 2D layers); the trace sets it once per thread.
 	static float g_coverage = 0.0;
 
@@ -84,24 +91,29 @@ namespace Clouds
 		return float2(column, type);
 	}
 
-	// Density (0..1) at a world position (km) of height fraction a_height; a_cheap skips the detail erosion.
-	float Density(float3 a_position, float a_height, float a_mip, bool a_cheap)
+	// Density (0..1) at a world position (km) of height fraction a_height; a_footprint (km) is the width the sample stands
+	// for, which picks each noise's mip (a texel per footprint); a_cheap skips the detail erosion.
+	float Density(float3 a_position, float a_height, float a_footprint, bool a_cheap)
 	{
 		const float2 column = Column(a_position.xy);
 		[branch] if (column.x <= 0.0) return 0.0;
 		const float gradient = HeightGradient(a_height, column.y);
 		[branch] if (gradient <= 0.0) return 0.0;
-		const float4 shape = CloudShapeNoise.SampleLevel(CloudWrapSampler, a_position / CloudNoise.x, a_mip);
+		const float shapeMip = max(log2(a_footprint * kShapeSize / CloudNoise.x), 0.0);
+		const float4 shape = CloudShapeNoise.SampleLevel(CloudWrapSampler, (a_position + float3(CloudMotion.zw, 0.0)) / CloudNoise.x, shapeMip);
 		const float lowFrequency = shape.g * 0.625 + shape.b * 0.25 + shape.a * 0.125;
 		float base = saturate(Remap(shape.r, -(1.0 - lowFrequency), 1.0, 0.0, 1.0)) * gradient;
 		// Coverage erosion: thin cover keeps only the cores.
 		base = saturate(Remap(base, 1.0 - column.x, 1.0, 0.0, 1.0)) * column.x;
 		[branch] if (a_cheap || base <= 0.0) return base;
-		const float3 detail = CloudDetailNoise.SampleLevel(CloudWrapSampler, (a_position + float3(CloudWind.zw, 0.0)) / CloudNoise.y, a_mip).rgb;
+		const float detailMip = max(log2(a_footprint * kDetailSize / CloudNoise.y), 0.0);
+		const float3 detail = CloudDetailNoise.SampleLevel(CloudWrapSampler, (a_position + float3(CloudWind.zw, 0.0)) / CloudNoise.y, detailMip).rgb;
 		const float highFrequency = detail.r * 0.625 + detail.g * 0.25 + detail.b * 0.125;
 		// Wispy at the base, billowy above.
 		const float modifier = lerp(highFrequency, 1.0 - highFrequency, saturate(a_height * 8.0));
-		return saturate(Remap(base, modifier * CloudNoise.z, 1.0, 0.0, 1.0));
+		// Nubis Cubed sharpens the eroded density with a power below one: thin margins fill in, so the outline rises
+		// over a shorter distance and reads crisp at the trace's resolution.
+		return pow(saturate(Remap(base, modifier * CloudNoise.z, 1.0, 0.0, 1.0)), CloudShape.x);
 	}
 
 	float HenyeyGreenstein(float a_g, float a_cos)

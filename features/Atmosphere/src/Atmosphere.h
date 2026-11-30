@@ -41,6 +41,7 @@ namespace cs::features
 		bool Configure(const toml::table& a_config, std::string& a_error) override;
 		void Load() override;
 		void OnD3D11Ready(IDXGIAdapter*, ID3D11Device* a_device) override;
+		bool ReloadShaders(std::string& a_error) override;
 		void OnEnabledChanged(bool a_enabled) noexcept override;
 		void DrawSettings() override;
 		bool HasDebugUI() const override { return true; }
@@ -124,6 +125,8 @@ namespace cs::features
 
 		bool CanRun() const noexcept { return _registrationsReady && IsEnabled() && !_failed; }
 		bool CreateResources(ID3D11Device* a_device);
+		// Every atmosphere pass but the clouds'; at a reload, all or nothing.
+		bool CompilePasses();
 		void OnFrame();
 		void UpdateInputs();
 		Params BuildParams();
@@ -188,7 +191,9 @@ namespace cs::features
 		// Last frame's volumetric clouds took over the sky (the 2D layers and their shadows give way).
 		std::atomic<float> _cloudLayersReplaced{ 0.0f };
 		bool _cloudMapVolumetric = false;
-		float _cloudWindX = 0.0f, _cloudWindY = 0.0f;
+		// The wind's total drift (km), unwrapped; each texture takes it modulo its own tile.
+		double _cloudWindX = 0.0, _cloudWindY = 0.0;
+		float _cloudWindDelta[2]{};
 
 		// Sky-matched fog cube: the host's sky reflection cube blurred into 32^2 faces with mips (SkyFogCS.hlsl).
 		static constexpr UINT kSkyFogSize = 32;

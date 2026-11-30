@@ -624,6 +624,53 @@ namespace cs::features
 			L->error("Sky & Atmosphere is off: the stock sky stays.");
 	}
 
+	bool Atmosphere::CompilePasses()
+	{
+		const cs::util::ShaderDefines froxelDefines{ { "FO4CS_SUBSTRATE", "1" }, { "VOLUMETRIC_SHADOWS", "1" } };
+		auto transmittance = Compile("Atmosphere/Transmittance.CS", "CS_Transmittance");
+		auto multiScattering = Compile("Atmosphere/MultiScattering.CS", "CS_MultiScattering");
+		auto skyView = Compile("Atmosphere/SkyView.CS", "CS_SkyView");
+		auto ambient = Compile("Atmosphere/SkyAmbient.CS", "CS_SkyAmbient");
+		auto aerial = Compile("Atmosphere/AerialPerspective.CS", "CS_AerialPerspective", kAerialPath, { { "FO4CS_SUBSTRATE", "1" } });
+		auto inject = Compile("Atmosphere/FroxelInject.CS", "CS_FroxelInject", kFroxelPath, froxelDefines);
+		auto integrate = Compile("Atmosphere/FroxelIntegrate.CS", "CS_FroxelIntegrate", kFroxelPath, froxelDefines);
+		auto skyFog = Compile("Atmosphere/SkyFogCube.CS", "CS_SkyFogCube", kSkyFogPath);
+		// At startup a missing pass turns its consumer off; a reload keeps the previous set unless all compile.
+		const bool complete = transmittance && multiScattering && skyView && ambient && aerial && inject && integrate && skyFog;
+		if (!complete && _transmittanceCS)
+			return false;
+		_transmittanceCS = std::move(transmittance);
+		_multiScatteringCS = std::move(multiScattering);
+		_skyViewCS = std::move(skyView);
+		_ambientCS = std::move(ambient);
+		_aerialCS = std::move(aerial);
+		_injectCS = std::move(inject);
+		_integrateCS = std::move(integrate);
+		_skyFogCS = std::move(skyFog);
+		return complete;
+	}
+
+	bool Atmosphere::ReloadShaders(std::string& a_error)
+	{
+		if (_failed || !_transmittanceCS) {
+			a_error = "the feature's resources are not set up";
+			return false;
+		}
+		if (!CompilePasses()) {
+			a_error = "an atmosphere pass did not compile (see the log); the previous shaders stay";
+			return false;
+		}
+		if (_volumetricClouds && !_volumetricClouds->ReloadShaders()) {
+			a_error = "a volumetric cloud shader did not compile (see the log); the previous shaders stay";
+			return false;
+		}
+		at::FrameScheduler::Invalidate(_mediumTask);
+		at::FrameScheduler::Invalidate(_skyViewTask);
+		at::FrameScheduler::Invalidate(_cloudTask);
+		L->info("Sky & Atmosphere: shaders reloaded");
+		return true;
+	}
+
 	bool Atmosphere::CreateResources(ID3D11Device* a_device)
 	{
 		_lutCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<LutCB>());
@@ -661,11 +708,7 @@ namespace cs::features
 			return false;
 		cs::render::annotation::SetName(_skyView.get(), "Atmosphere/SkyView");
 
-		_transmittanceCS = Compile("Atmosphere/Transmittance.CS", "CS_Transmittance");
-		_multiScatteringCS = Compile("Atmosphere/MultiScattering.CS", "CS_MultiScattering");
-		_skyViewCS = Compile("Atmosphere/SkyView.CS", "CS_SkyView");
-		_ambientCS = Compile("Atmosphere/SkyAmbient.CS", "CS_SkyAmbient");
-		_aerialCS = Compile("Atmosphere/AerialPerspective.CS", "CS_AerialPerspective", kAerialPath, { { "FO4CS_SUBSTRATE", "1" } });
+		CompilePasses();
 
 		_ambient = cs::render::CreateComputeTexture(1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, "Atmosphere/Ambient");
 		const D3D11_TEXTURE3D_DESC aerial{
@@ -686,9 +729,6 @@ namespace cs::features
 		cs::render::annotation::SetName(_aerial.get(), "Atmosphere/AerialPerspective");
 		if (!_ambientCS || !_aerialCS)
 			L->warn("Sky & Atmosphere: the fog passes did not compile; the stock fog stays.");
-		const cs::util::ShaderDefines froxelDefines{ { "FO4CS_SUBSTRATE", "1" }, { "VOLUMETRIC_SHADOWS", "1" } };
-		_injectCS = Compile("Atmosphere/FroxelInject.CS", "CS_FroxelInject", kFroxelPath, froxelDefines);
-		_integrateCS = Compile("Atmosphere/FroxelIntegrate.CS", "CS_FroxelIntegrate", kFroxelPath, froxelDefines);
 		_cloudMap = cs::render::CreateComputeTexture(kCloudMapSize, kCloudMapSize, DXGI_FORMAT_R16_FLOAT, "Atmosphere/CloudShadowMap");
 		{
 			const D3D11_TEXTURE2D_DESC skyFog{
@@ -710,7 +750,6 @@ namespace cs::features
 				.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY,
 				.Texture2DArray = { .MipSlice = 0, .FirstArraySlice = 0, .ArraySize = 6 }
 			};
-			_skyFogCS = Compile("Atmosphere/SkyFogCube.CS", "CS_SkyFogCube", kSkyFogPath);
 			_skyFogCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<SkyFogCB>());
 			_skyFogCB->SetName("Atmosphere/SkyFog.Buffer");
 			if (!_skyFogCS || FAILED(a_device->CreateTexture2D(&skyFog, nullptr, _skyFog.put())) ||
@@ -1178,8 +1217,17 @@ namespace cs::features
 			const float speed = 0.004f + 0.016f * (static_cast<std::uint8_t>(data[0]) / 255.0f);  // km/s
 			const float angle = static_cast<std::uint8_t>(data[static_cast<int>(RE::TESWeather::WeatherData::kWindDir)]) / 256.0f * 2.0f * kPi;
 			// The map shifts against the wind, so the clouds drift with it; wrapped to the map's tile.
-			_cloudWindX = std::fmod(_cloudWindX - std::sin(angle) * speed * delta, 32.0f);
-			_cloudWindY = std::fmod(_cloudWindY - std::cos(angle) * speed * delta, 32.0f);
+			const double stepX = -std::sin(angle) * speed * delta, stepY = -std::cos(angle) * speed * delta;
+			_cloudWindX += stepX;
+			_cloudWindY += stepY;
+			_cloudWindDelta[0] = static_cast<float>(stepX);
+			_cloudWindDelta[1] = static_cast<float>(stepY);
+			// Frozen for comparisons: the same clouds in every capture.
+			if (_settings.cloudFreeze) {
+				_cloudWindX = 0.0;
+				_cloudWindY = 0.0;
+				_cloudWindDelta[0] = _cloudWindDelta[1] = 0.0f;
+			}
 		}
 		D3D11_TEXTURE2D_DESC desc{};
 		texture->GetDesc(&desc);
@@ -1198,14 +1246,29 @@ namespace cs::features
 		inputs.cameraX = origin.x * kUnitsToKm;
 		inputs.cameraY = origin.y * kUnitsToKm;
 		inputs.cameraZ = origin.z * kUnitsToKm;
-		inputs.windX = _cloudWindX;
-		inputs.windY = _cloudWindY;
+		{
+			const auto wrap = [](double a_value, double a_period) { return static_cast<float>(std::fmod(a_value, a_period)); };
+			const double shapePeriod = (std::max)(static_cast<double>(_settings.cloudShapeSize), 0.1);
+			const double detailPeriod = (std::max)(static_cast<double>(_settings.cloudDetailSize), 0.01);
+			inputs.weatherOffset[0] = wrap(_cloudWindX, 32.0);
+			inputs.weatherOffset[1] = wrap(_cloudWindY, 32.0);
+			inputs.shapeOffset[0] = wrap(_cloudWindX, shapePeriod);
+			inputs.shapeOffset[1] = wrap(_cloudWindY, shapePeriod);
+			// The detail runs ahead of the shape, so the edges churn as the clouds drift.
+			inputs.detailOffset[0] = wrap(_cloudWindX * 1.7, detailPeriod);
+			inputs.detailOffset[1] = wrap(_cloudWindY * 1.7, detailPeriod);
+			inputs.windDelta[0] = _cloudWindDelta[0];
+			inputs.windDelta[1] = _cloudWindDelta[1];
+		}
+		inputs.fullResolution = _settings.cloudFullResolution;
 		inputs.shapePeriod = _settings.cloudShapeSize;
 		inputs.detailPeriod = _settings.cloudDetailSize;
 		inputs.detailErosion = _settings.cloudDetail;
 		inputs.steps = static_cast<float>(_settings.cloudSteps);
 		inputs.ambient = _settings.cloudAmbient;
 		inputs.multipleScattering = _settings.cloudMultipleScattering;
+		inputs.noiseBlur = _settings.cloudNoiseBlur;
+		inputs.edgeSharpen = _settings.cloudEdgeSharpness;
 		// The 2D layers' coverage only while they stay: replaced, Cloud Shadows' cube holds the volumetric layer's own
 		// occlusion, and following it fed the coverage back on itself.
 		inputs.layerPull = _settings.cloudReplaceLayers ? 0.0f : _settings.cloudLayerPull;
@@ -1589,6 +1652,8 @@ namespace cs::features
 			field(&Settings::cloudSteps);
 			field(&Settings::cloudAmbient, { .format = "%.2f" });
 			field(&Settings::cloudMultipleScattering, { .format = "%.2f" });
+			field(&Settings::cloudNoiseBlur, { .format = "%.2f" });
+			field(&Settings::cloudEdgeSharpness, { .format = "%.2f" });
 			field(&Settings::cloudLayerPull, { .format = "%.2f" });
 			field(&Settings::cloudDistance, { .format = "%.0f" });
 			dmui::ui::TextDisabled("%s", std::format("Weather coverage {:.2f}, type {:.2f}", _inputs.cloudCoverage, _inputs.cloudType).c_str());
