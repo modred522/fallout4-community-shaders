@@ -238,10 +238,14 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 					// The sky's light reaches the surface and less of the core.
 					ambientShare = lerp(CloudTuning.x, 1.0, sqrt(saturate(1.0 - profile)));
 				}
-				// The base is lit by the ground and the top by the sky.
-				const float3 skyLight = ambient * lerp(CloudLighting.y, 1.0, saturate(height)) * ambientShare;
 				// FO4 radiance carries pi: a light of illuminance E scatters pi * E * phase.
 				const float3 sunPart = lightIlluminance * lightTransmittance * Clouds::PI;
+				// The light from around: the sky above and the ground below (a Lambertian ground of the atmosphere's albedo
+				// lit by the sun and the sky; FO4 lights carry no 1/pi, so its radiance is albedo times irradiance). A point
+				// near the base sees mostly the ground, one near the top mostly the sky. CloudLighting.y scales the ground.
+				const float3 groundLight = FO4SharedData::AtmosphereData[5].rgb * (lightIlluminance * lightTransmittance * saturate(lightDir.z) + ambient) * CloudLighting.y * 2.0;
+				const float up = saturate(height);
+				const float3 skyLight = (ambient * lerp(0.5, 1.0, up) + groundLight * lerp(0.5, 0.0, up)) * ambientShare;
 				float3 light = sunPart * (direct + multiple) + skyLight;
 				[branch] if (CloudShape.z > 0.5)
 				{
