@@ -1269,6 +1269,13 @@ namespace cs::features
 		inputs.multipleScattering = _settings.cloudMultipleScattering;
 		inputs.noiseBlur = _settings.cloudNoiseBlur;
 		inputs.edgeSharpen = _settings.cloudEdgeSharpness;
+		inputs.lightingModel = static_cast<float>(_settings.cloudLightingModel);
+		inputs.debugView = static_cast<float>(_settings.cloudDebugView);
+		inputs.powder = _settings.cloudPowder;
+		inputs.tuning[0] = _settings.cloudAmbientFloor;
+		inputs.tuning[1] = _settings.cloudScatterFloor;
+		inputs.tuning[2] = _settings.cloudScatterExtinction;
+		inputs.tuning[3] = _settings.cloudScatterGlow;
 		// The 2D layers' coverage only while they stay: replaced, Cloud Shadows' cube holds the volumetric layer's own
 		// occlusion, and following it fed the coverage back on itself.
 		inputs.layerPull = _settings.cloudReplaceLayers ? 0.0f : _settings.cloudLayerPull;

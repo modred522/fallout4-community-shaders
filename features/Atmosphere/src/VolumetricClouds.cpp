@@ -314,7 +314,8 @@ namespace cs::features::atmosphere
 			.temporal = { offset[0], offset[1], _historyValid ? 1.0f : 0.0f, 0.0f },
 			.shadowMap = {},
 			.motion = { a_inputs.windDelta[0], a_inputs.windDelta[1], a_inputs.shapeOffset[0], a_inputs.shapeOffset[1] },
-			.shape = { a_inputs.edgeSharpen, 0.0f, 0.0f, 0.0f }
+			.shape = { a_inputs.edgeSharpen, a_inputs.lightingModel, a_inputs.debugView, a_inputs.powder },
+			.tuning = { a_inputs.tuning[0], a_inputs.tuning[1], a_inputs.tuning[2], a_inputs.tuning[3] }
 		};
 		_traceCB->Update(data);
 		_lastCB = data;

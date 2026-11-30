@@ -146,7 +146,8 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 		const bool sunLit = sunDir.z > -0.055;
 		const float3 lightDir = sunLit ? sunDir : moonDir;
 		const float lightIlluminance = (sunLit ? FO4SharedData::AtmosphereData[7].x : FO4SharedData::AtmosphereData[9].x * smoothstep(-0.055, -0.12, sunDir.z)) * skyScale;
-		const float lightPhase = Clouds::Phase(dot(dir, lightDir), 1.0);
+		const float cosLight = dot(dir, lightDir);
+		const float lightPhase = Clouds::Phase(cosLight, 1.0);
 		// The light's transmittance through the atmosphere, refreshed every 5 km along the ray (it barely changes
 		// within a cloud).
 		float3 lightTransmittance = 0.0;
@@ -168,6 +169,7 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 			// clouds a few kilometres away two mips too far).
 			const float footprint = t * a_pixelAngle * CloudLighting.w;
 			const float density = Clouds::Density(world, height, footprint, false);
+			const float profile = Clouds::g_profile;
 			[branch] if (density > 0.0)
 			{
 				// Optical depth toward the light (the moon once the sun is down): samples at doubling distances, only the
@@ -197,13 +199,58 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 				// surface the diffusive field's fluence is two to three times the incident flux, so the isotropic share
 				// 1 / (4 pi) is scaled by CloudMarch.w (2.5 by default: fair cumulus white rather than grey).
 				const float diffuse = 1.0 / (1.0 + 0.11 * lightDepth);
-				const float multiple = msStrength * diffuse / (4.0 * Clouds::PI);
 				const float beer = exp(-lightDepth);
-				const float scatter = beer * lightPhase + multiple;
+				float direct = beer * lightPhase;
+				float multiple = 0.0;
+				float ambientShare = 1.0;
+				const float model = CloudShape.y;
+				[branch] if (model < 0.5)
+				{
+					multiple = msStrength * diffuse / (4.0 * Clouds::PI);
+				}
+				else if (model < 1.5)
+				{
+					// Wrenninge's octaves (Hillaire 2016, UE5): each scatters half as much, sees half the extinction and half
+					// the phase's anisotropy; the diffusion term keeps the deep interior from going black.
+					float a = 0.5, b = 0.5, c = 0.5;
+					[unroll] for (int octave = 0; octave < 2; ++octave)
+					{
+						multiple += a * exp(-b * lightDepth) * Clouds::Phase(cosLight, c);
+						a *= 0.5;
+						b *= 0.5;
+						c *= 0.5;
+					}
+					multiple += msStrength * 0.4 * diffuse / (4.0 * Clouds::PI);
+					// Schneider 2015's powder: in-scattering grows with the depth below the lit surface, so edges facing
+					// the viewer away from the sun darken.
+					const float powder = lerp(1.0, 1.0 - exp(-2.0 * lightDepth), saturate(0.5 - 0.5 * cosLight) * CloudShape.w);
+					direct *= powder;
+					multiple *= powder;
+				}
+				else
+				{
+					// Nubis (2022, 2023): the multiply scattered light is a probability field over the dimensional profile,
+					// deeper inside more likely, attenuated toward the light with a relaxed extinction (more so toward the
+					// sun and inside: the inner glow), and directional through its own phase; near the surface little of it
+					// reaches the eye (dark edges).
+					const float k = lerp(CloudTuning.z, lerp(CloudTuning.z, CloudTuning.w, profile), saturate(cosLight / 0.9));
+					multiple = msStrength * lerp(CloudTuning.y, 1.0, profile) * exp(-lightDepth * k) * Clouds::HenyeyGreenstein(0.3, cosLight);
+					// The sky's light reaches the surface and less of the core.
+					ambientShare = lerp(CloudTuning.x, 1.0, sqrt(saturate(1.0 - profile)));
+				}
 				// The base is lit by the ground and the top by the sky.
-				const float3 skyLight = ambient * lerp(CloudLighting.y, 1.0, saturate(height));
+				const float3 skyLight = ambient * lerp(CloudLighting.y, 1.0, saturate(height)) * ambientShare;
 				// FO4 radiance carries pi: a light of illuminance E scatters pi * E * phase.
-				const float3 light = lightIlluminance * lightTransmittance * scatter * Clouds::PI + skyLight;
+				const float3 sunPart = lightIlluminance * lightTransmittance * Clouds::PI;
+				float3 light = sunPart * (direct + multiple) + skyLight;
+				[branch] if (CloudShape.z > 0.5)
+				{
+					const uint view = (uint)CloudShape.z;
+					light = view == 1 ? sunPart * direct : view == 2 ? sunPart * multiple :
+					                                   view == 3     ? skyLight :
+					                                   view == 4     ? float3(saturate(lightDepth / 50.0), saturate(lightDepth / 10.0), saturate(lightDepth / 2.0)) :
+					                                                   float3(profile, profile, profile);
+				}
 				const float sigma = density * extinction;
 				const float step = exp(-sigma * dt);
 				const float3 scattered = light * (1.0 - step);  // energy-conserving: (S - S * T_step) / sigma with S = sigma * light

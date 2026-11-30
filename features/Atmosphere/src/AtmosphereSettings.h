@@ -83,9 +83,16 @@ namespace cs::features::atmosphere
 		float cloudDetail = 0.9f;       // edge erosion
 		std::uint32_t cloudSteps = 64;  // primary ray-march steps
 		float cloudAmbient = 1.0f;
-		float cloudMultipleScattering = 2.5f;  // scale of the diffusion term (light scattered many times inside the cloud)
+		float cloudMultipleScattering = 6.0f;  // scale of the multiply scattered light inside the cloud
 		float cloudNoiseBlur = 1.0f;           // scale of the noise filter's footprint (1: one pixel)
 		float cloudEdgeSharpness = 0.6f;       // exponent on the eroded density (1 off, lower is crisper)
+		std::uint32_t cloudLightingModel = 2;  // 0 isotropic diffusion, 1 octaves and powder, 2 Nubis profile field
+		float cloudAmbientFloor = 0.3f;        // model 2: the sky light's share in the cloud's core
+		float cloudScatterFloor = 0.3f;        // model 2: the multiple scattering's share at the cloud's surface
+		float cloudScatterExtinction = 0.25f;  // model 2: the multiple scattering's extinction toward the light
+		float cloudScatterGlow = 0.05f;        // model 2: the same inside the cloud toward the sun (the inner glow)
+		float cloudPowder = 0.5f;              // dark edges facing away from the sun (lighting model 1)
+		std::uint32_t cloudDebugView = 0;      // development: 1 single, 2 multiple, 3 sky light, 4 light depth, 5 profile
 		float cloudLayerPull = 0.25f;          // pull of the game's 2D layer coverage
 		float cloudDistance = 60.0f;           // km
 		bool cloudReplaceLayers = true;        // the volumetric clouds replace the weather's 2D layers and their shadows
@@ -151,6 +158,13 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudMultipleScattering", "Cloud multiple scattering", &Settings::cloudMultipleScattering, {}, settings::Range{ 0.0f, 4.0f } }.Help("Scale of the light scattered many times inside the clouds: brighter, softer cloud bodies."),
 			settings::Field{ "CloudNoiseBlur", "Cloud noise blur", &Settings::cloudNoiseBlur, {}, settings::Range{ 0.25f, 16.0f } }.Help("Width the cloud noise is filtered over, in pixels: higher is softer and steadier, lower is sharper and noisier."),
 			settings::Field{ "CloudEdgeSharpness", "Cloud edge sharpening", &Settings::cloudEdgeSharpness, {}, settings::Range{ 0.2f, 1.0f } }.Help("Exponent on the clouds' eroded density: 1 leaves it, lower values fill thin margins so the outlines read crisper."),
+			settings::Field{ "CloudLightingModel", "Cloud lighting model", &Settings::cloudLightingModel, {}, settings::Range{ 0u, 2u } }.Help("0 isotropic diffusion; 1 scattering octaves with dark edges; 2 a probability field over the cloud's profile (Nubis)."),
+			settings::Field{ "CloudAmbientFloor", "Cloud core sky light", &Settings::cloudAmbientFloor, {}, settings::Range{ 0.0f, 1.0f } }.Help("Share of the sky's light that still reaches a cloud's core (lighting model 2)."),
+			settings::Field{ "CloudScatterFloor", "Cloud surface scattering", &Settings::cloudScatterFloor, {}, settings::Range{ 0.0f, 1.0f } }.Help("Share of the multiply scattered light at a cloud's surface (lighting model 2): lower darkens the edges."),
+			settings::Field{ "CloudScatterExtinction", "Cloud scattering extinction", &Settings::cloudScatterExtinction, {}, settings::Range{ 0.01f, 1.0f } }.Help("How fast the multiply scattered light fades through the cloud (lighting model 2)."),
+			settings::Field{ "CloudScatterGlow", "Cloud inner glow", &Settings::cloudScatterGlow, {}, settings::Range{ 0.005f, 1.0f } }.Help("The same inside the cloud toward the sun; lower glows brighter (lighting model 2)."),
+			settings::Field{ "CloudPowder", "Cloud dark edges", &Settings::cloudPowder, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much the cloud edges facing away from the sun darken (lighting model 1)."),
+			settings::Field{ "CloudDebugView", "Cloud debug view", &Settings::cloudDebugView, {}, settings::Range{ 0u, 5u } }.Help("Development: 1 single scattering, 2 multiple scattering, 3 sky light, 4 light depth, 5 profile."),
 			settings::Field{ "CloudLayerPull", "Follow the game's clouds", &Settings::cloudLayerPull, {}, settings::Range{ 0.0f, 1.0f } }.Help("How far the coverage follows the share of sky the weather's own 2D cloud layers cover (needs Cloud Shadows; only while the 2D layers stay)."),
 			settings::Field{ "CloudDistance", "Cloud distance", &Settings::cloudDistance, {}, settings::Range{ 10.0f, 200.0f } }.Help("Kilometres to the farthest traced cloud; they fade out before it."),
 			settings::Field{ "CloudFullResolution", "Full-resolution clouds", &Settings::cloudFullResolution }.Help("Builds the clouds up at the screen's resolution over 16 frames (sharp; about 100 MB more video memory at 4K); off builds them at half resolution over 4 frames."),

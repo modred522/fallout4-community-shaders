@@ -35,8 +35,12 @@ cbuffer VolumetricClouds : register(b0)
 	float4 CloudShadowMapView;
 	// xy this frame's wind drift (km; the clouds moved by minus it), zw the shape noise's wind offset (km).
 	float4 CloudMotion;
-	// x edge sharpening exponent (1 off; below 1 lifts thin density so edges rise faster), yzw reserved.
+	// x edge sharpening exponent (1 off; below 1 lifts thin density so edges rise faster), y lighting model (0 isotropic
+	// diffusion, 1 octaves and powder, 2 Nubis profile field), z debug view (0 off), w powder strength.
 	float4 CloudShape;
+	// The profile field's lighting (model 2): x the sky light's floor in the core, y the multiple scattering's floor at
+	// the surface, z its extinction toward the light (away from the sun), w inside, toward the sun (the inner glow).
+	float4 CloudTuning;
 };
 
 // The noise and weather textures tile: a wrapping sampler.
@@ -52,6 +56,8 @@ namespace Clouds
 	static const float kShapeSize = 128.0, kDetailSize = 128.0;
 	// This frame's coverage (the weather's, steered by the game's 2D layers); the trace sets it once per thread.
 	static float g_coverage = 0.0;
+	// The dimensional profile (with the 3D lumps) at the last Density call, for the lighting.
+	static float g_profile = 0.0;
 
 	float Remap(float a_value, float a_low, float a_high, float a_newLow, float a_newHigh)
 	{
@@ -108,12 +114,14 @@ namespace Clouds
 	{
 		const float4 column = Column(a_position.xy);
 		const float profile = Profile(column, a_height);
+		g_profile = 0.0;
 		[branch] if (profile <= 0.0) return 0.0;
 		// Lumps over the profile from the shape noise's billowy Worley fBm, so the domes bulge in 3D.
 		const float shapeMip = max(log2(a_footprint * kShapeSize / CloudNoise.x), 0.0);
 		const float4 shape = CloudShapeNoise.SampleLevel(CloudWrapSampler, (a_position + float3(CloudMotion.zw, 0.0)) / CloudNoise.x, shapeMip);
 		const float lumps = shape.g * 0.625 + shape.b * 0.25 + shape.a * 0.125;
 		const float base = saturate(profile * lerp(0.55, 1.3, lumps));
+		g_profile = base;
 		const float scale = lerp(0.75, 1.25, column.w);
 		// Without the detail, the erosion's mean stands in for it.
 		[branch] if (a_cheap || base <= 0.0) return pow(saturate(Remap(base, 0.7 * CloudNoise.z, 1.0, 0.0, 1.0)), CloudShape.x) * scale;
