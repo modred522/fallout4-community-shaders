@@ -29,9 +29,9 @@ namespace cs::features::atmosphere
 		// Cloud bodies (C1): blend from the smooth coverage field to the cell map, the coverage inside the bodies and the
 		// tops' scale.
 		float bodies = 0.0f, bodyFill = 0.6f, bodyTop = 1.0f;
-		float convection = 1.0f;                                      // the time of day's convection (cumulus growth)
-		float fragments = 1.0f;                                       // the fragments between the bodies (scale of the fair-weather field's coverage there)
-		float midLayer = 0.0f, midCellSize = 0.45f, midWaves = 0.0f;  // the middle layer: its share of the sky, cloudlet spacing (km), rows
+		float convection = 1.0f;    // the time of day's convection (cumulus growth)
+		float fragments = 1.0f;     // the fragments between the bodies (scale of the fair-weather field's coverage there)
+		float typeProfiles = 1.0f;  // the cloud types' own profiles and shaping
 		float phase[4]{};
 		std::uint32_t frame = 0;
 	};

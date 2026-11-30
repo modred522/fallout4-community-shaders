@@ -36,8 +36,8 @@ cbuffer VolumetricClouds : register(b0)
 	// Cloud bodies: x blend from the smooth coverage field to the cell map, y the coverage inside a body (fair weather),
 	// z the tops' scale, w the time of day's convection (0.35 at night, 1 in the afternoon).
 	float4 CloudShape;
-	// Cloud types: x the fragments between the bodies (scale of the fair-weather field's coverage there); the middle layer
-	// (altocumulus): y its cloudlets' spacing (km), z the share of the sky its patches cover, w its rows (undulatus).
+	// Cloud types: x the fragments between the bodies (scale of the fair-weather field's coverage there), y the types'
+	// own profiles and shaping (0: the cumulus and stratocumulus profiles alone), zw reserved.
 	float4 CloudTypes;
 };
 
@@ -139,7 +139,8 @@ namespace Clouds
 		const float h2 = h * h, h4 = h2 * h2;
 		const float stratocumulus = lerp(1.0 - h2, 1.0 - h4, 0.7);
 		const float profile = a_type < 0.5 ? lerp(1.0 - h4 * h4, stratocumulus, a_type * 2.0) : lerp(stratocumulus, 1.0 - h2, a_type * 2.0 - 1.0);
-		return base * profile;
+		const float previous = lerp(1.0 - h2, 1.0 - h4, (1.0 - saturate(a_type * 2.0 - 1.0)) * 0.7);
+		return base * lerp(previous, profile, CloudTypes.y);
 	}
 
 	// How much the shape noise shapes a type (x) and how much the detail erodes it (y), relative to cumulus (HDRP's
@@ -147,6 +148,7 @@ namespace Clouds
 	// taken to 0.1..1): stratus are smoother, more even sheets.
 	float2 TypeShaping(float a_type)
 	{
+		[branch] if (CloudTypes.y <= 0.0) return 1.0;
 		return a_type < 0.5 ? lerp(float2(0.58, 0.62), float2(0.95, 1.0), a_type * 2.0) : lerp(float2(0.95, 1.0), float2(1.0, 1.0), a_type * 2.0 - 1.0);
 	}
 
@@ -205,64 +207,6 @@ namespace Clouds
 		return saturate(Remap(base, 1.0 - a_coverage, 1.0, 0.0, 1.0)) * a_coverage;
 	}
 
-	// The middle layer (altocumulus, 2 to 6 km): a thin layer of small cloudlets, regular but not a lattice, in rows or
-	// waves, in patches; thin and translucent (WMO's International Cloud Atlas). Following the references: Nubis (2015)
-	// and HDRP draw the middle and high clouds apart from the low layer's volume; the cloudlets are placed by a cellular
-	// pattern in noise space (jittered F1 cells, Houdini's sky field patterns), sized by their angular width (1 to 5
-	// degrees above 30 degrees elevation: 0.15 to 0.7 km at this height), their positions warped by low-frequency noise
-	// so no lattice or polygon shows, and only their edges eroded. Each cloudlet is a flattened ellipsoid, flat below and
-	// domed above, larger where its patch is denser, so a patch's core closes into a sheet with cracks (stratiformis,
-	// perlucidus) and its edges break into scattered small cloudlets (floccus).
-	static const float kMidBase = 4.1, kMidDepth = 0.45;  // km above sea level, km
-	static const float kMidDensity = 0.15;                // thin, translucent: an optical depth of a few through a cloudlet
-	static const float kMidRowCells = 3.0;                // the rows' wavelength in cloudlets (1 to 2 km, WMO undulatus)
-
-	// A hash of a 2D lattice point (Hoskins' hash without sine): three values in 0..1.
-	float3 Hash32(float2 a_p)
-	{
-		float3 p = frac(a_p.xyx * float3(0.1031, 0.1030, 0.0973));
-		p += dot(p, p.yxz + 33.33);
-		return frac((p.xxy + p.yzz) * p.zyx);
-	}
-
-	float MidLayer(float3 a_position, float a_footprint, float a_fraction)
-	{
-		// The layer drifts with the wind's map offset, which wraps at the map's extent: so do its lattice and noise.
-		const float2 xy = a_position.xy + CloudWind.xy;
-		const float patch = CloudWeatherMap.SampleLevel(CloudWrapSampler, xy / CloudWeather.w + float2(0.37, 0.61), 0).r;
-		const float cover = saturate((patch - (1.0 - CloudTypes.z)) / 0.15);
-		[branch] if (cover <= 0.0) return 0.0;
-		const float cells = max(round(CloudWeather.w / CloudTypes.y), 1.0);
-		const float cell = CloudWeather.w / cells;
-		const float warpPeriod = CloudWeather.w / 10.0;
-		const float4 shape = CloudShapeNoise.SampleLevel(CloudWrapSampler, float3(xy, a_position.z) / warpPeriod, max(log2(a_footprint * kShapeSize / warpPeriod), 0.0));
-		const float2 q = xy / cell + (shape.gb - 0.5) * 1.2;
-		// The rows' wave vector in whole waves per map extent, so they wrap with it: about kMidRowCells cloudlets apart.
-		const float2 rowWaves = round(float2(0.8, 0.6) * cells / kMidRowCells);
-		const float2 base = floor(q), local = q - base;
-		float best = 0.0;
-		[unroll] for (int y = -1; y <= 1; ++y)
-		{
-			[unroll] for (int x = -1; x <= 1; ++x)
-			{
-				const float2 index = base + float2(x, y);
-				const float3 h = Hash32(index - cells * floor(index / cells) + 17.0);
-				const float2 center = float2(x, y) + 0.5 + (h.xy - 0.5) * 0.8;
-				// In rows: the cloudlets swell along the crests and shrink between them.
-				const float row = 0.5 + 0.5 * cos(2.0 * PI * dot(base + center, rowWaves) / cells);
-				const float radius = lerp(0.35, 0.55, h.z) * lerp(0.5, 1.3, cover) * lerp(1.0, lerp(0.1, 1.25, row * row), CloudTypes.w);
-				// Flattened: half as thick as wide, the base flatter than the top; bases vary a little.
-				const float halfHeight = radius * cell * 0.5 / kMidDepth;
-				const float centre = 0.3 + (h.x - 0.5) * 0.15;
-				const float dz = (a_fraction - centre) / (halfHeight * (a_fraction < centre ? 0.6 : 1.0));
-				const float d = length(float2(length(center - local) / radius, dz));
-				best = max(best, saturate(1.0 - d * d));
-			}
-		}
-		// Lumpy: the shape noise's Perlin-Worley carves the cloudlets a little.
-		return saturate(Remap(best, 0.35 * (1.0 - shape.r), 1.0, 0.0, 1.0)) * sqrt(cover);
-	}
-
 	// Density (0..1) at a world position (km) of height fraction a_height (the smooth field's shell); a_footprint (km) is
 	// the width the sample stands for, which picks each noise's mip (a texel per footprint); a_cheap skips the detail
 	// erosion.
@@ -271,7 +215,7 @@ namespace Clouds
 		float field;
 		const float4 column = Column(a_position.xy, field);
 		const float2 shaping = TypeShaping(column.y);
-		float base = 0.0, scale = 1.0, height = a_height, erosionScale = 1.0, detailPeriod = CloudNoise.y;
+		float base = 0.0, scale = 1.0, height = a_height, erosionScale = 1.0;
 		[branch] if (CloudShape.x < 0.5)
 		{
 			[branch] if (column.x <= 0.0) return 0.0;
@@ -315,26 +259,10 @@ namespace Clouds
 					}
 				}
 			}
-			// The middle layer, eroded at its edges by a finer detail.
-			[branch] if (CloudTypes.z > 0.0)
-			{
-				const float m = (a_position.z - kMidBase) / kMidDepth;
-				[branch] if (m > 0.0 && m < 1.0)
-				{
-					const float mid = MidLayer(a_position, a_footprint, m);
-					if (mid * kMidDensity > base * scale) {
-						base = mid;
-						scale = kMidDensity;
-						height = m;
-						erosionScale = 0.5;
-						detailPeriod = CloudNoise.y * 0.5;
-					}
-				}
-			}
 		}
 		[branch] if (a_cheap || base <= 0.0) return base * scale;
-		const float detailMip = max(log2(a_footprint * kDetailSize / detailPeriod), 0.0);
-		const float3 detail = CloudDetailNoise.SampleLevel(CloudWrapSampler, (a_position + float3(CloudWind.zw, 0.0)) / detailPeriod, detailMip).rgb;
+		const float detailMip = max(log2(a_footprint * kDetailSize / CloudNoise.y), 0.0);
+		const float3 detail = CloudDetailNoise.SampleLevel(CloudWrapSampler, (a_position + float3(CloudWind.zw, 0.0)) / CloudNoise.y, detailMip).rgb;
 		const float highFrequency = detail.r * 0.625 + detail.g * 0.25 + detail.b * 0.125;
 		// Wispy at the base, billowy above; the erosion is stronger toward the base, so the undersides break up into ragged
 		// wisps instead of one smooth floor.
