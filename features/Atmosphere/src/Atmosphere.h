@@ -192,6 +192,8 @@ namespace cs::features
 		std::atomic<float> _cloudLayersReplaced{ 0.0f };
 		bool _cloudMapVolumetric = false;
 		float _cloudWindX = 0.0f, _cloudWindY = 0.0f;
+		// The sun's last logged heading and elevation (degrees; test tooling).
+		float _loggedSunHeading = -1000.0f, _loggedSunElevation = -1000.0f;
 
 		// Sky-matched fog cube: the host's sky reflection cube blurred into 32^2 faces with mips (SkyFogCS.hlsl).
 		static constexpr UINT kSkyFogSize = 32;

@@ -802,6 +802,19 @@ namespace cs::features
 			_inputs.sunDir = sun;
 		else if (haveLight)
 			_inputs.sunDir = toLight;
+		{
+			// Test tooling reads this (SkinTests/survey.py aims its views by it): the heading that faces the sun (0 north,
+			// 90 east) and its elevation, logged when either moves by more than 2 degrees.
+			constexpr float kDegrees = 57.2957795f;
+			const auto& s = _inputs.sunDir;
+			const float heading = std::fmod(std::atan2(s.x, s.y) * kDegrees + 360.0f, 360.0f);
+			const float elevation = std::asin(std::clamp(s.z, -1.0f, 1.0f)) * kDegrees;
+			if (std::abs(heading - _loggedSunHeading) > 2.0f || std::abs(elevation - _loggedSunElevation) > 2.0f) {
+				_loggedSunHeading = heading;
+				_loggedSunElevation = elevation;
+				L->info("Sky & Atmosphere: sun heading {:.1f} elevation {:.1f}", heading, elevation);
+			}
+		}
 
 		_inputs.moonVisible = false;
 		if (const auto* sky = RE::Sky::GetSingleton()) {
