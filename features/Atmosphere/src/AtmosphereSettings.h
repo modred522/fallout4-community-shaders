@@ -99,7 +99,9 @@ namespace cs::features::atmosphere
 		float cloudBodyFill = 0.6f;      // the coverage inside a body (fair weather; cloudier skies fill more)
 		float cloudBodyTop = 1.0f;       // scale of the cloud tops
 		float cloudFragments = 1.0f;     // the fragments between the bodies (1: the fair-weather smooth field)
-		float cloudTypeProfiles = 1.0f;  // the cloud types' own profiles and shaping (0: the cumulus and stratocumulus ones alone)
+		float cloudMidLayer = 0.0f;      // the share of the sky the middle layer's patches cover (altocumulus)
+		float cloudMidCellSize = 0.45f;  // km between the middle layer's cloudlets
+		float cloudMidWaves = 0.0f;      // the middle layer's cloudlets in rows (undulatus)
 		// Quality.
 		std::uint32_t skyViewSteps = 48;
 	};
@@ -165,7 +167,9 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudBodyFill", "Cloud body fill", &Settings::cloudBodyFill, {}, settings::Range{ 0.2f, 0.8f } }.Help("How solid the clouds are inside: lower leaves more of the shape noise's billows and gaps, higher rounder, smoother clouds."),
 			settings::Field{ "CloudBodyTop", "Cloud body height", &Settings::cloudBodyTop, {}, settings::Range{ 0.3f, 1.5f } }.Help("Scale of the cloud tops."),
 			settings::Field{ "CloudFragments", "Cloud fragments", &Settings::cloudFragments, {}, settings::Range{ 0.0f, 2.0f } }.Help("The small broken clouds between the cloud bodies (cumulus humilis and fractus), from the shape noise at low coverage; 0 leaves clear sky between the bodies."),
-			settings::Field{ "CloudTypeProfiles", "Cloud type profiles", &Settings::cloudTypeProfiles, {}, settings::Range{ 0.0f, 1.0f } }.Help("Each cloud type's own vertical profile and shaping (flat-topped stratocumulus, smooth stratus sheets); 0 keeps the cumulus and stratocumulus profiles alone."),
+			settings::Field{ "CloudMidLayer", "Middle cloud layer", &Settings::cloudMidLayer, {}, settings::Range{ 0.0f, 1.0f } }.Help("The share of the sky the altocumulus patches at about 4.3 km cover (with the cloud bodies); 0 leaves no middle layer."),
+			settings::Field{ "CloudMidCellSize", "Middle cloud size", &Settings::cloudMidCellSize, {}, settings::Range{ 0.2f, 1.5f } }.Help("Kilometres between the middle layer's cloudlets."),
+			settings::Field{ "CloudMidWaves", "Middle cloud rows", &Settings::cloudMidWaves, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much the middle layer's cloudlets line up in rows across the wind (altocumulus undulatus)."),
 			settings::Field{ "CloudFreeze", "Freeze the clouds", &Settings::cloudFreeze }.Help("Development aid: the clouds stop drifting with the wind and stay the same between captures."),
 			settings::Field{ "CloudReplaceLayers", "Replace the 2D clouds", &Settings::cloudReplaceLayers }.Help("Where the volumetric clouds draw, the weather's 2D cloud layers fade out and the surfaces take the volumetric clouds' shadows (through Cloud Shadows)."),
 			settings::Field{ "SkyViewSteps", "Sky-view steps", &Settings::skyViewSteps, {}, settings::Range{ 8u, 64u } }.Help("Ray-march steps of the per-frame sky-view LUT.") }

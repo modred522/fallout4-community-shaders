@@ -283,7 +283,7 @@ namespace cs::features::atmosphere
 			.temporal = { offset[0], offset[1], _historyValid ? 1.0f : 0.0f, 0.0f },
 			.shadowMap = {},
 			.shape = { a_inputs.bodies, a_inputs.bodyFill, a_inputs.bodyTop, a_inputs.convection },
-			.types = { a_inputs.fragments, a_inputs.typeProfiles, 0.0f, 0.0f }
+			.types = { a_inputs.fragments, a_inputs.midCellSize, a_inputs.midLayer, a_inputs.midWaves }
 		};
 		_traceCB->Update(data);
 		_lastCB = data;
