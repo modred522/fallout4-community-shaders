@@ -76,51 +76,60 @@ namespace cs::features::atmosphere
 		bool volumetricClouds = true;
 		float cloudCoverage = 1.0f;  // scale of the weather's coverage
 		// Extinction per km at full density. 180 (2026-11-30, from 90): cumulus optical depths, so the cloud bodies shade
-		// from the lit side to the far side as in the references (lit / shadow luminance about 2.1-2.9 at a 35 degree sun).
-		float cloudDensity = 180.0f;
-		float cloudBase = 1.5f;         // km above sea level
-		float cloudThickness = 2.5f;    // km
-		float cloudShapeSize = 9.0f;    // km per shape noise tile
-		float cloudDetailSize = 0.7f;   // km per detail noise tile
-		float cloudDetail = 0.4f;       // edge erosion
+		// from the lit side to the far side as in the references (lit / shadow luminance about 2.1-2.9 at a 35 degree sun);
+		// 200 with the finer edge erosion (2026-12-01, the user's pick of the second lighting review).
+		float cloudDensity = 200.0f;
+		float cloudBase = 1.5f;       // km above sea level
+		float cloudThickness = 2.5f;  // km
+		float cloudShapeSize = 9.0f;  // km per shape noise tile
+		// The edge noise: a 0.85 km tile eroding 0.55 (2026-12-01, from 0.7 and 0.4): smaller lobes, closer to the 4K
+		// references, and fewer, more broken clouds on fair days, which the user had found too cloudy.
+		float cloudDetailSize = 0.85f;  // km per detail noise tile
+		float cloudDetail = 0.55f;      // edge erosion
 		std::uint32_t cloudSteps = 64;  // primary ray-march steps
-		float cloudAmbient = 1.0f;
+		// Scale of the sky light on the clouds: 0.8 (2026-12-01, from 1) with the sky occlusion and the ground light.
+		float cloudAmbient = 0.8f;
 		// Scale of the diffusion term (light scattered many times inside the cloud). 3.4 (2026-11-30, from 2.5): the lit
-		// faces of a thick cloud reflect about 0.85 of the sunlight, and the denser bodies keep their brightness.
-		float cloudMultipleScattering = 3.4f;
+		// faces of a thick cloud reflect about 0.85 of the sunlight, and the denser bodies keep their brightness; 3.8
+		// (2026-12-01) with the steeper falloff below.
+		float cloudMultipleScattering = 3.8f;
 		float cloudNoiseBlur = 1.0f;     // scale of the noise filter's footprint (1: one pixel)
 		float cloudLayerPull = 0.25f;    // pull of the game's 2D layer coverage
 		float cloudDistance = 60.0f;     // km
 		bool cloudReplaceLayers = true;  // the volumetric clouds replace the weather's 2D layers and their shadows
 		bool cloudFreeze = false;        // development: the clouds hold still (the same clouds in every capture)
-		// Cloud bodies (C1, in review): distinct clouds from a cell map with clear sky between, flat bases and domed tops,
-		// against the smooth coverage field whose noise peaks scatter crumbs over the whole sky.
-		float cloudBodies = 0.0f;
+		// Cloud bodies (C1-C2b, T1): distinct clouds from a cell map with clear sky between, flat bases and domed tops,
+		// against the smooth coverage field whose noise peaks scatter crumbs over the whole sky. On by default since
+		// 2026-12-01 (the user's pick of the second lighting review, which was shot with them).
+		float cloudBodies = 1.0f;
 		float cloudBodyFill = 0.6f;      // the coverage inside a body (fair weather; cloudier skies fill more)
 		float cloudBodyTop = 1.0f;       // scale of the cloud tops
 		float cloudFragments = 1.0f;     // the fragments between the bodies (1: the fair-weather smooth field)
 		float cloudTypeProfiles = 1.0f;  // the cloud types' own profiles and shaping (0: the cumulus and stratocumulus ones alone)
 		// The high cloud layers (photographic textures, Data/Shaders/FO4/Atmosphere/HighClouds).
-		float cloudMidLayer = 0.6f;           // the share of the sky the altocumulus layer's patches cover (with the cloud bodies)
-		std::uint32_t cloudMidTexture = 1;    // which altocumulus photograph (1, soft rows: the user's pick on 2026-11-30)
-		float cloudCirrus = 0.5f;             // the share of the sky the cirrus layer's patches cover (with the cloud bodies)
-		float cloudHighShading = 0.6f;        // how much of the photographs' own shading lies over the lighting
-		float cloudAccumulation = 0.9f;       // the history's share where a texel is traced again (0.9: about twenty frames)
-		std::uint32_t cloudJitter = 1;        // the march's start offsets: 0 white noise, 1 each pixel's own random start stepped by the golden ratio
-		std::uint32_t cloudResolution = 0;    // the clouds' history: 0 half the screen's resolution (traced at a quarter), 1 full (traced at half)
-		float cloudCurl = 0.0f;               // km the detail noise's samples are swirled by (HZD's curl distortion)
-		float cloudPenetration = 0.0f;        // light carried deep into the clouds (Nubis 2017's attenuation clamp; 0.7 there)
-		float cloudForwardFade = 16.0f;       // the optical depth over which the diffused light's forward bias fades (0: it grows instead)
-		float cloudForwardScattering = 0.0f;  // the eccentricity of the light diffused through the clouds (Wrenninge's octaves, UE5)
-		float cloudSkyOcclusion = 0.0f;       // the sky light dimmed by the cloud above a point (Nubis Cubed, HDRP); 0: by height only
-		float cloudGroundBounce = 0.0f;       // the ground's albedo lighting the cloud bases from below (HDRP, UE5, Takram)
-		float cloudMultipleFalloff = 1.0f;    // how fast the diffused light falls off with the optical depth toward the light (1: two-stream diffusion)
+		float cloudMidLayer = 0.6f;         // the share of the sky the altocumulus layer's patches cover (with the cloud bodies)
+		std::uint32_t cloudMidTexture = 1;  // which altocumulus photograph (1, soft rows: the user's pick on 2026-11-30)
+		float cloudCirrus = 0.5f;           // the share of the sky the cirrus layer's patches cover (with the cloud bodies)
+		float cloudHighShading = 0.6f;      // how much of the photographs' own shading lies over the lighting
+		float cloudAccumulation = 0.9f;     // the history's share where a texel is traced again (0.9: about twenty frames)
+		std::uint32_t cloudJitter = 1;      // the march's start offsets: 0 white noise, 1 each pixel's own random start stepped by the golden ratio
+		std::uint32_t cloudResolution = 0;  // the clouds' history: 0 half the screen's resolution (traced at a quarter), 1 full (traced at half)
+		float cloudCurl = 0.0f;             // km the detail noise's samples are swirled by (HZD's curl distortion)
+		float cloudPenetration = 0.0f;      // light carried deep into the clouds (Nubis 2017's attenuation clamp; 0.7 there)
+		// The second lighting review's defaults (2026-12-01, the user's pick): backlit clouds glow at their thin parts and
+		// edges while the thick bodies darken (the forward bias fading over 20 optical depths combines the glow and the
+		// silver lining), the sky light follows the cloud above and the face toward the eye, the ground lights the bases.
+		float cloudForwardFade = 20.0f;       // the optical depth over which the diffused light's forward bias fades (0: it grows instead)
+		float cloudForwardScattering = 0.7f;  // the eccentricity of the light diffused through the clouds (Wrenninge's octaves, UE5)
+		float cloudSkyOcclusion = 1.0f;       // the sky light dimmed by the cloud above a point (Nubis Cubed, HDRP); 0: by height only
+		float cloudGroundBounce = 0.3f;       // the ground's albedo lighting the cloud bases from below (HDRP, UE5, Takram)
+		float cloudMultipleFalloff = 1.3f;    // how fast the diffused light falls off with the optical depth toward the light (1: two-stream diffusion)
 		float cloudPowder = 0.0f;             // the diffused light building up below a lit surface (HZD's powder effect)
-		float cloudDetailFine = 0.0f;         // a finer octave of the edge noise (a third of its tile) mixed in
-		float cloudLightErosion = 0.0f;       // the light sees the drawn cloud: mean erosion on its cheap samples, the edge noise on its near ones
+		float cloudDetailFine = 0.35f;        // a finer octave of the edge noise (a third of its tile) mixed in
+		float cloudLightErosion = 1.0f;       // the light sees the drawn cloud: mean erosion on its cheap samples, the edge noise on its near ones
 		std::uint32_t cloudLightSamples = 6;  // samples toward the light per step, at doubling distances
 		float cloudLightStep = 0.05f;         // km to the first of them
-		float cloudSkyDirection = 0.0f;       // the sky light on a surface facing back along the view (L1 harmonics) over the sphere's mean
+		float cloudSkyDirection = 1.0f;       // the sky light on a surface facing back along the view (L1 harmonics) over the sphere's mean
 		float cloudEdgeSharpness = 0.0f;      // how much narrower the edge's ramp from clear to opaque is
 		std::uint32_t cloudDebugView = 0;     // development views: 1 the optical depth toward the light, 2 the light alone, 3 the sky light alone
 		// Quality.

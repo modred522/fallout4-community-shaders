@@ -75,7 +75,9 @@ namespace cs::features::post_processing
 		// Auto exposure: the 10-90 % trimmed log average of the focus area, adapted over time.
 		bool autoExposure = true;
 		// Stops on top of the look's base exposure (Custom: the whole compensation).
-		float exposureCompensation = 0.0f;
+		// +0.5 EV (2026-12-01, the user's pick with the clouds' second lighting review: the sky and the lit clouds nearer
+		// the references' brightness).
+		float exposureCompensation = 0.5f;
 		// Vanilla clamps its exposure to luminances between 0.018 and 0.36 (-5.8 to -1.5); nights may go darker.
 		float adaptationMin = -7.0f;
 		float adaptationMax = 0.0f;
