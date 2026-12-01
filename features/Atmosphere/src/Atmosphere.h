@@ -89,14 +89,20 @@ namespace cs::features
 			float fogVeil = 0.0f;           // optical depth of the near veil (FitFog)
 			float cloudCoverage = 0.0f;     // the weather's volumetric cloud coverage
 			float cloudType = 0.5f;         // 0 stratus .. 1 cumulus
-			float cloudSuppress = 0.0f;     // 1 for weathers that keep their 2D layers (rain, snow, radiation tints)
-			float cameraZKm = 0.0f;         // the camera's world z, unclamped (the fog's height reference)
-			std::uint32_t weatherID = 0;    // for the log
-			float fogVeilStart = 0.0f;      // km
-			float fogVeilWidth = 1.0f;      // km
-			float fogFloor = 1.0f;          // density share that does not fall off with height
-			float fogBase = 0.0f;           // km
-			float fogInverseHeight = 1.0f;  // per km
+			float cloudAltocumulus = 0.0f;  // the weather class's high layers' shares
+			float cloudCirrus = 0.0f;
+			float cloudBase = 1.5f;                            // km, the weather class's cloud layer
+			float cloudThickness = 2.5f;                       // km
+			float cloudDensity = 200.0f;                       // per km
+			std::uint32_t cloudClass = 1, cloudLastClass = 1;  // the weather classes (Atmosphere.cpp CloudClass), for the menu
+			float cloudSuppress = 0.0f;                        // 1 for weathers that keep their 2D layers (rain, snow, radiation tints)
+			float cameraZKm = 0.0f;                            // the camera's world z, unclamped (the fog's height reference)
+			std::uint32_t weatherID = 0;                       // for the log
+			float fogVeilStart = 0.0f;                         // km
+			float fogVeilWidth = 1.0f;                         // km
+			float fogFloor = 1.0f;                             // density share that does not fall off with height
+			float fogBase = 0.0f;                              // km
+			float fogInverseHeight = 1.0f;                     // per km
 			float fogMaxOpacity = 1.0f;
 			float fogSkyDistance = 0.0f;  // km
 			DirectX::XMFLOAT3 authoredFog{};

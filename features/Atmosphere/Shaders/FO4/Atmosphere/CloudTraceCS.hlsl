@@ -52,6 +52,14 @@ float3 CloudSkyLight(float3 a_dir)
 	return lerp(sky, FO4SharedData::AtmosphereData[18].rgb, FO4SharedData::AtmosphereData[18].w) * CloudLighting.x;
 }
 
+// a_color's luminance in a_hue's colour (a hue of zero keeps the colour).
+float3 CloudRetint(float3 a_color, float3 a_hue)
+{
+	const float3 weights = float3(0.2126, 0.7152, 0.0722);
+	const float hue = dot(a_hue, weights);
+	return hue > 1e-8 ? a_hue * (dot(a_color, weights) / hue) : a_color;
+}
+
 float3 ViewRay(float2 a_uv)
 {
 	const float4 viewPoint = mul(FrameBuffer::CameraProjInverse, float4(a_uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.5, 1.0));
@@ -232,6 +240,12 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 		const float extinction = CloudWeather.z;
 		const float msStrength = CloudMarch.w;
 		const float thickness = CloudShell.y - CloudShell.x;
+		// A closed deck's mean density and its top (km above sea level; Clouds::DeckGradient's top, a fifth below it for the
+		// cells' relief): the light's optical depth past the samples' reach. The deck only closes past half its share (the
+		// coverage's remap of a profile and noise of about half): broken skies (very cloudy) have gaps the light comes through.
+		const float deckDensity = 0.25 * saturate(2.0 * Clouds::DeckShare(Clouds::g_coverage) - 1.0);
+		const float deckTop = CloudShell.x + lerp(0.6, 0.9, saturate(CloudWeather.y * 2.0)) * 0.8 * thickness;
+		const float lightReach = CloudMarch.z * exp2(a_lightSamples - 1.0);
 		float t = start + dt * jitter;
 		float empty = 0.0;
 		float3 cachedSky = 0.0;
@@ -282,6 +296,14 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 					const bool cheap = CloudDetail2.y > 0.0 && transmittance > 0.3 ? segment > CloudNoise.y * 0.15 : j > 0.0;
 					lightDepth += Clouds::Density(samplePosition, saturate(sampleHeight), max(footprint * 2.0, segment), cheap, false) * extinction * segment;
 					previous = distance;
+				}
+				// Past the samples' reach (1.6 km by default) a deck goes on: a low sun's ray through it still has most of the deck
+				// ahead, which the samples miss, so a full overcast at sunset was lit from the side through its thin base and glowed
+				// red throughout. The rest of the ray's path below the deck's top, at the deck's mean density.
+				[branch] if (deckDensity > 0.0)
+				{
+					const float rest = (deckTop - world.z) / max(lightDir.z, 0.02) - lightReach;
+					lightDepth += deckDensity * extinction * clamp(rest, 0.0, 40.0);
 				}
 				[branch] if (t - lightT > 5.0)
 				{
@@ -345,13 +367,22 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 							under += Clouds::Density(down, saturate((down.z - CloudShell.x) / thickness), max(footprint * 2.0, d - last), true) * (d - last);
 							last = d;
 						}
-						skyLight += lightIlluminance * lightTransmittance * (CloudShade.y * lightDir.z / (4.0 * Clouds::PI)) * Clouds::PI / (1.0 + 0.11 * under * extinction);
+						// Under a deck the ground lies in its shadow: the deck's diffuse transmission (about a tenth) lights it.
+						const float groundLit = 1.0 - 0.9 * Clouds::DeckShare(Clouds::g_coverage);
+						skyLight += lightIlluminance * lightTransmittance * (CloudShade.y * groundLit * lightDir.z / (4.0 * Clouds::PI)) * Clouds::PI / (1.0 + 0.11 * under * extinction);
 					}
 					cachedSky = skyLight;
 					skyCached = true;
 				}
 				// FO4 radiance carries pi: a light of illuminance E scatters pi * E * phase.
-				float3 light = lightIlluminance * lightTransmittance * scatter * Clouds::PI + skyLight;
+				// The diffused light deep in a cloud has scattered many times and mixes the light about it: it turns from the sun's
+				// colour toward the sky light's (keeping its strength) with the optical depth crossed, so thick decks and the bases
+				// of large clouds take the white balance of the scene's own light (the weather's ambient) instead of the physical
+				// sun's warmth, which lit a deck sepia under NAC's grey-blue skies. The colour of a lit face's light (sun and sky
+				// together) barely moved it: at noon the sun's diffused light outshines the sky's tenfold.
+				const float deepShare = CloudDetail3.y * (1.0 - exp(-lightDepth / 12.0));
+				const float3 deepTint = lerp(lightTransmittance, CloudRetint(lightTransmittance, ambient), deepShare);
+				float3 light = lightIlluminance * (lightTransmittance * beer * lightPhase + deepTint * multiple) * Clouds::PI + skyLight;
 				[branch] if (CloudDetail2.z > 0.5)
 				{
 					// Development views: 1 the optical depth toward the light (red within 2, green within 10, blue within 50),

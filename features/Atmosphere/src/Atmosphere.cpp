@@ -32,12 +32,14 @@
 #include <d3d11.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <format>
 #include <functional>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 
 namespace cs::features
 {
@@ -470,6 +472,126 @@ namespace cs::features
 			return (std::max)(tint(a_weather->colorData[RE::TESWeather::kSkyUpper][day]), tint(a_weather->colorData[RE::TESWeather::kFogNear][day]));
 		}
 
+		// The volumetric clouds' weather classes (plan v7 step 5); kKeep keeps the weather's own 2D layers (radiation storms,
+		// dust and other tinted skies).
+		enum CloudClass : std::uint32_t
+		{
+			kClear,
+			kFair,
+			kCloudy,
+			kVeryCloudy,
+			kBrightOvercast,
+			kOvercast,
+			kDarkOvercast,
+			kRain,
+			kSnow,
+			kKeep,
+			kCloudClassCount
+		};
+		constexpr std::array<const char*, kCloudClassCount> kCloudClassNames{ "clear", "fair", "cloudy", "very cloudy", "bright overcast", "overcast", "dark overcast", "rain", "snow", "2D layers" };
+
+		struct WeatherClassEntry
+		{
+			std::string_view file;
+			RE::TESFormID localID;
+			CloudClass cloudClass;
+		};
+		// The Commonwealth's weathers by the look of their authored 2D skies (NAC's names first: NAC overrides most of the base
+		// game's and adds its own; SkinTests runs/20261201-170952_weathers_map): NAC's clear sky has no clouds at all, its clear
+		// a few small cumulus, cloudy and half clear cumulus with blue between, very cloudy a mostly covered sky, the overcasts
+		// and fog a grey deck (the bright and sunny ones thinner, the dark ones and the dark sky thick and low; one class drew
+		// NAC's thirteen overcasts as one deck), rain and snow a low deck. Weathers not listed fall back to their flags.
+		constexpr WeatherClassEntry kWeatherClasses[]{
+			{ "Fallout4.esm", 0x1D670E, kClear },         // NAC_ClearSky / CommonwealthClearestSkies
+			{ "Fallout4.esm", 0x02B52A, kFair },          // NAC_Clear / CommonwealthClear
+			{ "Fallout4.esm", 0x1CC186, kFair },          // NAC_Mist / CommonwealthMisty
+			{ "Fallout4.esm", 0x1C8556, kOvercast },      // NAC_Overcast / CommonwealthOvercast
+			{ "Fallout4.esm", 0x1C3473, kOvercast },      // NAC_Fog / CommonwealthFoggy
+			{ "Fallout4.esm", 0x1E5E60, kDarkOvercast },  // CommonwealthDarkSkies
+			{ "Fallout4.esm", 0x2385FB, kDarkOvercast },  // CommonwealthDarkSkies2
+			{ "Fallout4.esm", 0x226448, kDarkOvercast },  // CommonwealthDarkSkies3
+			{ "Fallout4.esm", 0x1CA7E4, kRain },          // NAC_Rain / CommonwealthRain
+			{ "Fallout4.esm", 0x1CD096, kRain },          // NAC_MistyRainy / CommonwealthMistyRainy
+			{ "Fallout4.esm", 0x1C3D5E, kKeep },          // NAC_Radstorm / CommonwealthGSRadstorm
+			{ "Fallout4.esm", 0x0F1033, kKeep },          // NAC_RadFog / CommonwealthGSOvercast
+			{ "Fallout4.esm", 0x1BD481, kKeep },          // CommonwealthGSFoggy
+			{ "Fallout4.esm", 0x1EB2FF, kKeep },          // CommonwealthPolluted
+			{ "Fallout4.esm", 0x1F61A1, kKeep },          // CommonwealthDusty
+			{ "DLCCoast.esm", 0x009962, kFair },          // DLC03_ClearWeather
+			{ "DLCCoast.esm", 0x045F6F, kFair },          // DLC03_ClearWeatherFast
+			{ "DLCCoast.esm", 0x0074FA, kRain },          // DLC03_RainWeather
+			{ "DLCCoast.esm", 0x0074F5, kKeep },          // DLC03_RadMistWeather
+			{ "DLCCoast.esm", 0x05D0C4, kKeep },          // dlc03_radmistweatherFast
+			{ "DLCCoast.esm", 0x007FBA, kKeep },          // DLC03_RadFogWeather
+			{ "DLCCoast.esm", 0x0074C6, kKeep },          // DLC03_RadStorm
+			{ "DLCNukaWorld.esm", 0x007E3B, kFair },      // DLC04NukaWorldClear
+			{ "DLCNukaWorld.esm", 0x0367CA, kFair },      // DLC04NukaWorldClearDusty
+			{ "DLCNukaWorld.esm", 0x030ACD, kRain },      // DLC04NukaWorldRain
+			{ "DLCNukaWorld.esm", 0x030ACE, kKeep },      // DLC04NukaWorldDust
+			{ "NAC.esp", 0x00B720, kDarkOvercast },       // NAC_DarkSky
+			{ "NAC.esp", 0x01B9FD, kFair },               // NAC_SpringLitetFog
+			{ "NAC.esp", 0x040CD2, kVeryCloudy },         // NAC_CloudyMist (a hazy blue sky with cloud masses: fair cumulus looked pasted on, a deck hid the blue)
+			{ "NAC.esp", 0x040CD3, kFair },               // NAC_MistyLight
+			{ "NAC.esp", 0x03746A, kFair },               // NAC_SunnyFog
+			{ "NAC.esp", 0x0098B8, kFair },               // NAC_FoggyLight
+			{ "NAC.esp", 0x040CB0, kCloudy },             // NAC_HalfClear
+			{ "NAC.esp", 0x009111, kCloudy },             // NAC_Cloudy
+			{ "NAC.esp", 0x00B721, kVeryCloudy },         // NAC_VeryCloudy
+			{ "NAC.esp", 0x040CAE, kVeryCloudy },         // NAC_HalfOvercast
+			{ "NAC.esp", 0x011A0E, kBrightOvercast },     // NAC_SunnyClearOvercast
+			{ "NAC.esp", 0x0081CD, kBrightOvercast },     // NAC_SunnyOvercast
+			{ "NAC.esp", 0x00DD24, kDarkOvercast },       // NAC_SunnyDarkOvercast
+			{ "NAC.esp", 0x011A10, kBrightOvercast },     // NAC_BrightOvercast
+			{ "NAC.esp", 0x00B71F, kDarkOvercast },       // NAC_DarkOvercast
+			{ "NAC.esp", 0x01C198, kOvercast },           // NAC_LowSkyOvercast
+			{ "NAC.esp", 0x02B597, kOvercast },           // NAC_MistyOvercast
+			{ "NAC.esp", 0x0392DA, kRain },               // NAC_VeryDarkOvercast
+			{ "NAC.esp", 0x014F4E, kRain },               // NAC_HeavyRain
+			{ "NAC.esp", 0x040CB4, kRain },               // NAC_DarkRain
+			{ "NAC.esp", 0x008976, kRain },               // NAC_ThunderRain
+			{ "NAC.esp", 0x040CB5, kRain },               // NAC_Thunderstorm
+			{ "NAC.esp", 0x040CB8, kRain },               // NAC_VeryCloudyRain
+			{ "NAC.esp", 0x040CB3, kSnow },               // NAC_Snow
+			{ "NAC.esp", 0x040CB2, kSnow },               // NAC_SnowStorm
+			{ "NAC.esp", 0x040CB1, kSnow },               // NAC_SnowFog
+			{ "NAC.esp", 0x0449AA, kSnow },               // NAC_SnowMist
+			{ "NAC.esp", 0x03746E, kKeep },               // NAC_RadAcidRain
+			{ "NAC.esp", 0x03FD6C, kKeep },               // NAC_RadRedStorm
+			{ "NAC.esp", 0x040CA9, kKeep },               // NAC_RadFireStorm
+			{ "NAC.esp", 0x040CAB, kKeep },               // NAC_RadUltraRadstorm
+			{ "NAC.esp", 0x040CAD, kKeep },               // NAC_RadFallout
+			{ "NAC.esp", 0x040CAF, kKeep },               // NAC_RadPolluted
+			{ "NAC.esp", 0x040CB6, kKeep },               // NAC_RadSulfurStorm
+			{ "NAC.esp", 0x040CB7, kKeep },               // NAC_RadWarp
+		};
+
+		CloudClass WeatherCloudClass(const RE::TESWeather* a_weather)
+		{
+			if (!a_weather)
+				return kFair;
+			static std::unordered_map<RE::TESFormID, CloudClass> table;
+			static bool built = false;
+			if (!built) {
+				if (auto* handler = RE::TESDataHandler::GetSingleton()) {
+					for (const auto& entry : kWeatherClasses) {
+						if (const auto id = handler->LookupFormID(entry.localID, entry.file); id != 0)
+							table.emplace(id, entry.cloudClass);
+					}
+					built = true;
+				}
+			}
+			if (const auto it = table.find(a_weather->GetFormID()); it != table.end())
+				return it->second;
+			const auto flags = static_cast<std::uint8_t>(a_weather->weatherData[static_cast<int>(RE::TESWeather::WeatherData::kFlags)]);
+			if (flags & 0x4)
+				return kRain;
+			if (flags & 0x8)
+				return kSnow;
+			if (flags & 0x2)
+				return kCloudy;
+			return kFair;
+		}
+
 		// Raises a direction's elevation by up to a_lift radians around the horizon (full from -10 to +2 degrees,
 		// none below -20 or above +15).
 		DirectX::XMFLOAT3 LiftNearHorizon(const DirectX::XMFLOAT3& a_dir, float a_lift)
@@ -879,35 +1001,61 @@ namespace cs::features
 			_inputs.ambientSkyLuminance = kPi * kAmbientSkyShare * _ambientUp.load(std::memory_order_relaxed);
 			_inputs.skySaturation = SkySaturation(*sky);
 			const auto authoredWeather = [](const RE::TESWeather* a_weather) { return (std::max)(CoveredWeather(a_weather), TintedWeather(a_weather)); };
-			// The volumetric clouds' coverage and type by the weather's class (DATA flags): fair cumulus in pleasant
-			// weathers, broken stratocumulus and cumulus when cloudy (0.5 already closed the deck toward the horizon,
-			// where NAC's cloudy skies keep blue gaps), low stratus under rain and snow.
-			const auto cloudClass = [](const RE::TESWeather* a_weather) {
-				if (!a_weather)
-					return DirectX::XMFLOAT2{ 0.3f, 0.8f };
-				const auto flags = static_cast<std::uint8_t>(a_weather->weatherData[static_cast<int>(RE::TESWeather::WeatherData::kFlags)]);
-				if (flags & 0x4)
-					return DirectX::XMFLOAT2{ 0.85f, 0.25f };
-				if (flags & 0x8)
-					return DirectX::XMFLOAT2{ 0.8f, 0.2f };
-				if (flags & 0x2)
-					return DirectX::XMFLOAT2{ 0.4f, 0.6f };
-				return DirectX::XMFLOAT2{ 0.3f, 0.85f };
+			// The volumetric clouds by the weather's class (WeatherCloudClass: a table of the Commonwealth's weathers, else the
+			// flags), each class's coverage, kind, high layers, layer and extinction from the settings, blended through the
+			// transition.
+			const auto currentClass = WeatherCloudClass(sky->currentWeather);
+			const auto lastClass = sky->lastWeather ? WeatherCloudClass(sky->lastWeather) : currentClass;
+			const auto classValues = [this](CloudClass a_class) -> std::array<float, 7> {
+				switch (a_class) {
+				case kClear:
+					return { _settings.cloudClearCoverage, _settings.cloudClearType, _settings.cloudClearAltocumulus, _settings.cloudClearCirrus, _settings.cloudClearBase, _settings.cloudClearThickness, _settings.cloudClearDensity };
+				case kFair:
+					return { _settings.cloudFairCoverage, _settings.cloudFairType, _settings.cloudFairAltocumulus, _settings.cloudFairCirrus, _settings.cloudFairBase, _settings.cloudFairThickness, _settings.cloudFairDensity };
+				case kCloudy:
+					return { _settings.cloudCloudyCoverage, _settings.cloudCloudyType, _settings.cloudCloudyAltocumulus, _settings.cloudCloudyCirrus, _settings.cloudCloudyBase, _settings.cloudCloudyThickness, _settings.cloudCloudyDensity };
+				case kVeryCloudy:
+					return { _settings.cloudVeryCloudyCoverage, _settings.cloudVeryCloudyType, _settings.cloudVeryCloudyAltocumulus, _settings.cloudVeryCloudyCirrus, _settings.cloudVeryCloudyBase, _settings.cloudVeryCloudyThickness, _settings.cloudVeryCloudyDensity };
+				case kBrightOvercast:
+					return { _settings.cloudBrightOvercastCoverage, _settings.cloudBrightOvercastType, _settings.cloudBrightOvercastAltocumulus, _settings.cloudBrightOvercastCirrus, _settings.cloudBrightOvercastBase, _settings.cloudBrightOvercastThickness, _settings.cloudBrightOvercastDensity };
+				case kDarkOvercast:
+					return { _settings.cloudDarkOvercastCoverage, _settings.cloudDarkOvercastType, _settings.cloudDarkOvercastAltocumulus, _settings.cloudDarkOvercastCirrus, _settings.cloudDarkOvercastBase, _settings.cloudDarkOvercastThickness, _settings.cloudDarkOvercastDensity };
+				case kOvercast:
+					return { _settings.cloudOvercastCoverage, _settings.cloudOvercastType, _settings.cloudOvercastAltocumulus, _settings.cloudOvercastCirrus, _settings.cloudOvercastBase, _settings.cloudOvercastThickness, _settings.cloudOvercastDensity };
+				case kRain:
+					return { _settings.cloudRainCoverage, _settings.cloudRainType, _settings.cloudRainAltocumulus, _settings.cloudRainCirrus, _settings.cloudRainBase, _settings.cloudRainThickness, _settings.cloudRainDensity };
+				case kSnow:
+					return { _settings.cloudSnowCoverage, _settings.cloudSnowType, _settings.cloudSnowAltocumulus, _settings.cloudSnowCirrus, _settings.cloudSnowBase, _settings.cloudSnowThickness, _settings.cloudSnowDensity };
+				default:
+					return { _settings.cloudOvercastCoverage, _settings.cloudOvercastType, 0.0f, 0.0f, _settings.cloudOvercastBase, _settings.cloudOvercastThickness, _settings.cloudOvercastDensity };
+				}
 			};
-			// Rain, snow and tinted (radiation) weathers keep their authored skies and 2D layers; clear and cloudy weathers
-			// take the volumetric clouds (over the authored dome when the weather keeps it).
-			const auto cloudSuppress = [](const RE::TESWeather* a_weather) {
+			// Tinted weathers (radiation fog and storms, dust) and the table's kKeep keep their authored skies and 2D layers;
+			// rain and snow do too unless the clouds draw in them (CloudPrecipitation).
+			const auto cloudSuppress = [this](const RE::TESWeather* a_weather) {
 				if (!a_weather)
 					return 0.0f;
+				if (WeatherCloudClass(a_weather) == kKeep)
+					return 1.0f;
 				const auto flags = static_cast<std::uint8_t>(a_weather->weatherData[static_cast<int>(RE::TESWeather::WeatherData::kFlags)]);
-				return (std::max)((flags & (0x4 | 0x8)) ? 1.0f : 0.0f, TintedWeather(a_weather));
+				const bool precipitation = (flags & (0x4 | 0x8)) != 0;
+				return (std::max)(precipitation && !_settings.cloudPrecipitation ? 1.0f : 0.0f, TintedWeather(a_weather));
 			};
 			_inputs.cloudSuppress = sky->lastWeather ? std::lerp(cloudSuppress(sky->lastWeather), cloudSuppress(sky->currentWeather), pct) : cloudSuppress(sky->currentWeather);
 			{
-				const auto currentClass = cloudClass(sky->currentWeather);
-				const auto lastClass = sky->lastWeather ? cloudClass(sky->lastWeather) : currentClass;
-				_inputs.cloudCoverage = std::lerp(lastClass.x, currentClass.x, pct);
-				_inputs.cloudType = std::lerp(lastClass.y, currentClass.y, pct);
+				const auto from = classValues(lastClass), to = classValues(currentClass);
+				std::array<float, 7> blend{};
+				for (std::size_t i = 0; i < blend.size(); ++i)
+					blend[i] = std::lerp(from[i], to[i], pct);
+				_inputs.cloudCoverage = blend[0];
+				_inputs.cloudType = blend[1];
+				_inputs.cloudAltocumulus = blend[2];
+				_inputs.cloudCirrus = blend[3];
+				_inputs.cloudBase = blend[4];
+				_inputs.cloudThickness = blend[5];
+				_inputs.cloudDensity = blend[6];
+				_inputs.cloudClass = currentClass;
+				_inputs.cloudLastClass = lastClass;
 			}
 			const float covered = sky->lastWeather ? std::lerp(authoredWeather(sky->lastWeather), authoredWeather(sky->currentWeather), pct) : authoredWeather(sky->currentWeather);
 			_inputs.weatherSkyBlend = (std::max)(covered, 1.0f - SmoothStep(0.15f, 0.35f, _inputs.skySaturation));
@@ -1051,8 +1199,9 @@ namespace cs::features
 			_inputs.moonIlluminance, _inputs.moonVisible ? "visible" : "hidden", _inputs.cameraAltitudeKm, _inputs.fogFar, _inputs.weatherHaze,
 			_inputs.skySaturation, _inputs.weatherSkyBlend, _inputs.sunriseBegin, _inputs.sunriseEnd, _inputs.sunsetBegin, _inputs.sunsetEnd, _inputs.twilightLift * 180.0f / kPi,
 			_inputs.physicalLuminance, _inputs.ambientSkyLuminance, _inputs.brightnessScale);
-		CS_LOG_EVERY_MS(L, 3000, spdlog::level::info, "Sky & Atmosphere: weather {:08X}, interior {}, fog sigma {:.3f}/km, veil {:.2f}, max {:.2f}, authored fog ({:.3f}, {:.3f}, {:.3f}), scales near day {:.2f} night {:.2f} far day {:.2f} night {:.2f}",
-			_inputs.weatherID, _inputs.interior, _inputs.fogSigma, _inputs.fogVeil, _inputs.fogMaxOpacity, _inputs.authoredFog.x, _inputs.authoredFog.y, _inputs.authoredFog.z, _fogScaleLog[0], _fogScaleLog[1], _fogScaleLog[2], _fogScaleLog[3]);
+		CS_LOG_EVERY_MS(L, 3000, spdlog::level::info, "Sky & Atmosphere: weather {:08X}, interior {}, fog sigma {:.3f}/km, veil {:.2f}, max {:.2f}, authored fog ({:.3f}, {:.3f}, {:.3f}), scales near day {:.2f} night {:.2f} far day {:.2f} night {:.2f}, cloud class {} (from {}) coverage {:.2f} type {:.2f} base {:.2f} km thickness {:.2f} km density {:.0f} suppressed {:.2f}",
+			_inputs.weatherID, _inputs.interior, _inputs.fogSigma, _inputs.fogVeil, _inputs.fogMaxOpacity, _inputs.authoredFog.x, _inputs.authoredFog.y, _inputs.authoredFog.z, _fogScaleLog[0], _fogScaleLog[1], _fogScaleLog[2], _fogScaleLog[3],
+			_inputs.cloudClass, _inputs.cloudLastClass, _inputs.cloudCoverage, _inputs.cloudType, _inputs.cloudBase, _inputs.cloudThickness, _inputs.cloudDensity, _inputs.cloudSuppress);
 		try {
 			RenderLuts(context, _params);
 		} catch (const std::exception& e) {
@@ -1245,12 +1394,12 @@ namespace cs::features
 		atmosphere::CloudFrameInputs inputs;
 		inputs.coverage = std::clamp(_inputs.cloudCoverage * _settings.cloudCoverage, 0.0f, 1.0f);
 		inputs.type = _inputs.cloudType;
-		inputs.extinction = _settings.cloudDensity;
+		inputs.extinction = _inputs.cloudDensity;
 		// Rain, snow and tinted weathers keep their authored layers; fog hides the sky (the weather's fog half distance).
 		const float fogLike = 1.0f - SmoothStep(8000.0f, 20000.0f, _inputs.fogFar);
 		inputs.opacity = (1.0f - _inputs.cloudSuppress) * (1.0f - fogLike);
-		inputs.bottom = _settings.cloudBase;
-		inputs.top = _settings.cloudBase + _settings.cloudThickness;
+		inputs.bottom = _inputs.cloudBase;
+		inputs.top = _inputs.cloudBase + _inputs.cloudThickness;
 		inputs.planetRadius = kBottomRadius;
 		inputs.maxDistance = _settings.cloudDistance;
 		inputs.cameraX = origin.x * kUnitsToKm;
@@ -1272,9 +1421,9 @@ namespace cs::features
 		inputs.typeProfiles = _settings.cloudTypeProfiles;
 		// The high layers go with the cloud bodies (reviewed with them; the smooth field's default look keeps none).
 		const bool highLayers = _settings.cloudBodies > 0.5f;
-		inputs.midLayer = highLayers ? _settings.cloudMidLayer : 0.0f;
+		inputs.midLayer = highLayers ? _inputs.cloudAltocumulus : 0.0f;
 		inputs.midTexture = static_cast<float>((std::min)(_settings.cloudMidTexture, 3u));
-		inputs.cirrus = highLayers ? _settings.cloudCirrus : 0.0f;
+		inputs.cirrus = highLayers ? _inputs.cloudCirrus : 0.0f;
 		inputs.highShading = _settings.cloudHighShading;
 		inputs.accumulation = std::clamp(_settings.cloudAccumulation, 0.0f, 0.95f);
 		inputs.jitter = static_cast<float>((std::min)(_settings.cloudJitter, 1u));
@@ -1291,6 +1440,7 @@ namespace cs::features
 		inputs.lightErosion = _settings.cloudLightErosion;
 		inputs.skyDirection = _settings.cloudSkyDirection;
 		inputs.edgeSharpness = _settings.cloudEdgeSharpness;
+		inputs.deepTint = _settings.cloudDeepTint;
 		inputs.lightSamples = static_cast<float>(std::clamp(_settings.cloudLightSamples, 3u, 12u));
 		inputs.lightStep = std::clamp(_settings.cloudLightStep, 0.01f, 0.2f);
 		inputs.debugView = static_cast<float>((std::min)(_settings.cloudDebugView, 4u));
@@ -1676,9 +1826,6 @@ namespace cs::features
 		if (const ui::Section section{ "atmosphere-clouds", "Volumetric Clouds" }; section) {
 			field(&Settings::volumetricClouds);
 			field(&Settings::cloudCoverage, { .format = "%.2f" });
-			field(&Settings::cloudDensity, { .format = "%.0f" });
-			field(&Settings::cloudBase, { .format = "%.2f" });
-			field(&Settings::cloudThickness, { .format = "%.2f" });
 			field(&Settings::cloudShapeSize, { .format = "%.1f" });
 			field(&Settings::cloudDetailSize, { .format = "%.2f" });
 			field(&Settings::cloudDetail, { .format = "%.2f" });
@@ -1691,9 +1838,7 @@ namespace cs::features
 			field(&Settings::cloudBodyTop, { .format = "%.2f" });
 			field(&Settings::cloudFragments, { .format = "%.2f" });
 			field(&Settings::cloudTypeProfiles, { .format = "%.2f" });
-			field(&Settings::cloudMidLayer, { .format = "%.2f" });
 			field(&Settings::cloudMidTexture);
-			field(&Settings::cloudCirrus, { .format = "%.2f" });
 			field(&Settings::cloudHighShading, { .format = "%.2f" });
 			field(&Settings::cloudAccumulation, { .format = "%.2f" });
 			field(&Settings::cloudJitter);
@@ -1712,10 +1857,86 @@ namespace cs::features
 			field(&Settings::cloudLightStep, { .format = "%.3f" });
 			field(&Settings::cloudSkyDirection, { .format = "%.2f" });
 			field(&Settings::cloudEdgeSharpness, { .format = "%.2f" });
+			field(&Settings::cloudDeepTint, { .format = "%.2f" });
 			field(&Settings::cloudDebugView);
 			field(&Settings::cloudLayerPull, { .format = "%.2f" });
 			field(&Settings::cloudDistance, { .format = "%.0f" });
-			dmui::ui::TextDisabled("%s", std::format("Weather coverage {:.2f}, type {:.2f}", _inputs.cloudCoverage, _inputs.cloudType).c_str());
+			dmui::ui::TextDisabled("%s", std::format("Weather class {} (from {}), coverage {:.2f}, type {:.2f}, base {:.2f} km, thickness {:.2f} km", kCloudClassNames[_inputs.cloudClass % kCloudClassCount], kCloudClassNames[_inputs.cloudLastClass % kCloudClassCount], _inputs.cloudCoverage, _inputs.cloudType, _inputs.cloudBase, _inputs.cloudThickness).c_str());
+		}
+		if (const ui::Section section{ "atmosphere-cloud-weathers", "Clouds by Weather" }; section) {
+			field(&Settings::cloudPrecipitation);
+			dmui::ui::TextDisabled("Clear");
+			field(&Settings::cloudClearCoverage, { .format = "%.2f" });
+			field(&Settings::cloudClearType, { .format = "%.2f" });
+			field(&Settings::cloudClearAltocumulus, { .format = "%.2f" });
+			field(&Settings::cloudClearCirrus, { .format = "%.2f" });
+			field(&Settings::cloudClearBase, { .format = "%.2f km" });
+			field(&Settings::cloudClearThickness, { .format = "%.2f km" });
+			field(&Settings::cloudClearDensity, { .format = "%.0f" });
+			dmui::ui::TextDisabled("Fair");
+			field(&Settings::cloudFairCoverage, { .format = "%.2f" });
+			field(&Settings::cloudFairType, { .format = "%.2f" });
+			field(&Settings::cloudFairAltocumulus, { .format = "%.2f" });
+			field(&Settings::cloudFairCirrus, { .format = "%.2f" });
+			field(&Settings::cloudFairBase, { .format = "%.2f km" });
+			field(&Settings::cloudFairThickness, { .format = "%.2f km" });
+			field(&Settings::cloudFairDensity, { .format = "%.0f" });
+			dmui::ui::TextDisabled("Cloudy");
+			field(&Settings::cloudCloudyCoverage, { .format = "%.2f" });
+			field(&Settings::cloudCloudyType, { .format = "%.2f" });
+			field(&Settings::cloudCloudyAltocumulus, { .format = "%.2f" });
+			field(&Settings::cloudCloudyCirrus, { .format = "%.2f" });
+			field(&Settings::cloudCloudyBase, { .format = "%.2f km" });
+			field(&Settings::cloudCloudyThickness, { .format = "%.2f km" });
+			field(&Settings::cloudCloudyDensity, { .format = "%.0f" });
+			dmui::ui::TextDisabled("Very cloudy");
+			field(&Settings::cloudVeryCloudyCoverage, { .format = "%.2f" });
+			field(&Settings::cloudVeryCloudyType, { .format = "%.2f" });
+			field(&Settings::cloudVeryCloudyAltocumulus, { .format = "%.2f" });
+			field(&Settings::cloudVeryCloudyCirrus, { .format = "%.2f" });
+			field(&Settings::cloudVeryCloudyBase, { .format = "%.2f km" });
+			field(&Settings::cloudVeryCloudyThickness, { .format = "%.2f km" });
+			field(&Settings::cloudVeryCloudyDensity, { .format = "%.0f" });
+			dmui::ui::TextDisabled("Bright overcast");
+			field(&Settings::cloudBrightOvercastCoverage, { .format = "%.2f" });
+			field(&Settings::cloudBrightOvercastType, { .format = "%.2f" });
+			field(&Settings::cloudBrightOvercastAltocumulus, { .format = "%.2f" });
+			field(&Settings::cloudBrightOvercastCirrus, { .format = "%.2f" });
+			field(&Settings::cloudBrightOvercastBase, { .format = "%.2f km" });
+			field(&Settings::cloudBrightOvercastThickness, { .format = "%.2f km" });
+			field(&Settings::cloudBrightOvercastDensity, { .format = "%.0f" });
+			dmui::ui::TextDisabled("Overcast");
+			field(&Settings::cloudOvercastCoverage, { .format = "%.2f" });
+			field(&Settings::cloudOvercastType, { .format = "%.2f" });
+			field(&Settings::cloudOvercastAltocumulus, { .format = "%.2f" });
+			field(&Settings::cloudOvercastCirrus, { .format = "%.2f" });
+			field(&Settings::cloudOvercastBase, { .format = "%.2f km" });
+			field(&Settings::cloudOvercastThickness, { .format = "%.2f km" });
+			field(&Settings::cloudOvercastDensity, { .format = "%.0f" });
+			dmui::ui::TextDisabled("Dark overcast");
+			field(&Settings::cloudDarkOvercastCoverage, { .format = "%.2f" });
+			field(&Settings::cloudDarkOvercastType, { .format = "%.2f" });
+			field(&Settings::cloudDarkOvercastAltocumulus, { .format = "%.2f" });
+			field(&Settings::cloudDarkOvercastCirrus, { .format = "%.2f" });
+			field(&Settings::cloudDarkOvercastBase, { .format = "%.2f km" });
+			field(&Settings::cloudDarkOvercastThickness, { .format = "%.2f km" });
+			field(&Settings::cloudDarkOvercastDensity, { .format = "%.0f" });
+			dmui::ui::TextDisabled("Rain");
+			field(&Settings::cloudRainCoverage, { .format = "%.2f" });
+			field(&Settings::cloudRainType, { .format = "%.2f" });
+			field(&Settings::cloudRainAltocumulus, { .format = "%.2f" });
+			field(&Settings::cloudRainCirrus, { .format = "%.2f" });
+			field(&Settings::cloudRainBase, { .format = "%.2f km" });
+			field(&Settings::cloudRainThickness, { .format = "%.2f km" });
+			field(&Settings::cloudRainDensity, { .format = "%.0f" });
+			dmui::ui::TextDisabled("Snow");
+			field(&Settings::cloudSnowCoverage, { .format = "%.2f" });
+			field(&Settings::cloudSnowType, { .format = "%.2f" });
+			field(&Settings::cloudSnowAltocumulus, { .format = "%.2f" });
+			field(&Settings::cloudSnowCirrus, { .format = "%.2f" });
+			field(&Settings::cloudSnowBase, { .format = "%.2f km" });
+			field(&Settings::cloudSnowThickness, { .format = "%.2f km" });
+			field(&Settings::cloudSnowDensity, { .format = "%.0f" });
 		}
 		if (const ui::Section section{ "atmosphere-night", "Night" }; section) {
 			field(&Settings::moonBrightness, { .format = "%.2f" });

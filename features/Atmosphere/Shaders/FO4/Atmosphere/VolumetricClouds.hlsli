@@ -56,7 +56,8 @@ cbuffer VolumetricClouds : register(b0)
 	// of the edge noise's mean erosion, z the development view (1 the optical depth toward the light, 2 the light alone,
 	// 3 the sky light alone, 4 the opacity), w the share of the sky light on a surface facing back along the view over the sphere's mean.
 	float4 CloudDetail2;
-	// x the edge sharpness (the ramp from clear to opaque narrowed up to tenfold); yzw reserved.
+	// x the edge sharpness (the ramp from clear to opaque narrowed up to tenfold), y how far the diffused light deep in a
+	// cloud turns to the sky light's colour; zw reserved.
 	float4 CloudDetail3;
 };
 
@@ -180,6 +181,31 @@ namespace Clouds
 	// Regenerate after any change to BodyField.
 	static const float kBodyQuantiles[33] = { -0.0292, 0.1258, 0.1607, 0.1840, 0.2024, 0.2188, 0.2332, 0.2464, 0.2587, 0.2705, 0.2819, 0.2935, 0.3049, 0.3167, 0.3288, 0.3411, 0.3540, 0.3671, 0.3809, 0.3951, 0.4101, 0.4258, 0.4421, 0.4596, 0.4781, 0.4981, 0.5207, 0.5461, 0.5757, 0.6126, 0.6617, 0.7408, 1.1284 };
 
+	// Toward overcast the sky closes into a deck (stratocumulus and stratus decks, nimbostratus): the deck's share of the
+	// full coverage field rises from 0.6 coverage to 0.9, and the bodies and the fragments between them give way to it
+	// from 0.8 to 0.95. Packed bodies drew a full sky as cells with clear seams, whose thin rims glowed as rings against
+	// the sun, and bodies under a closed deck hung from it as dark lenses.
+	float DeckShare(float a_coverage)
+	{
+		return smoothstep(0.6, 0.9, a_coverage);
+	}
+
+	float BodyFade(float a_coverage)
+	{
+		return 1.0 - smoothstep(0.8, 0.95, a_coverage);
+	}
+
+	// A deck's vertical profile over the layer (HDRP's overcast preset, (0,0)(0.05,1)(0.9,0): a sharp base and a long fall
+	// to the top, so the shape noise thins and thickens it), its top over the bodies' cells (a_cells): a stratocumulus
+	// deck's closed cells are thicker, darker cores between thinner, brighter seams; a stratus sheet's top is more even.
+	// A slab of even density (the old layer's stratus profile) drew a full deck one flat grey.
+	float DeckGradient(float a_height, float a_type, float a_cells)
+	{
+		const float cumuliform = saturate(a_type * 2.0);
+		const float top = lerp(0.6, 0.9, cumuliform) * lerp(1.0, saturate(a_cells * 1.25), lerp(0.4, 0.7, cumuliform));
+		return saturate(a_height / 0.05) * saturate((top - a_height) / max(top - 0.05, 0.05));
+	}
+
 	float BodyThreshold(float a_coverage)
 	{
 		const float k = saturate(1.0 - a_coverage) * 32.0;
@@ -187,7 +213,7 @@ namespace Clouds
 		return lerp(kBodyQuantiles[i], kBodyQuantiles[i + 1], k - i);
 	}
 
-	float4 Column(float2 a_xy, out float a_field)
+	float4 Column(float2 a_xy, out float a_field, out float2 a_deck)
 	{
 		const float4 map = CloudWeatherMap.SampleLevel(CloudWrapSampler, (a_xy + CloudWind.xy) / CloudWeather.w, 0);
 		const float coverage = g_coverage;
@@ -202,9 +228,10 @@ namespace Clouds
 		const float body = (CloudShape.y + 0.5 * saturate(coverage - 0.3)) * smoothstep(0.0, 1.0, depth);
 		const float type = saturate(CloudWeather.y + (map.g - 0.5) * 0.6);
 		// The fragments between the bodies take the fair-weather field (its coverage at most 0.3) whatever the weather:
-		// cloudier skies add and fill bodies, not a deck of fragments (the full field closed toward overcast).
+		// cloudier skies add and fill bodies, not a deck of fragments; toward overcast the full field makes the deck.
 		const float fair = min(coverage, 0.3);
 		a_field = saturate(fair + (map.r - 0.5) * 0.7 * saturate(fair * 3.0)) * saturate(fair * 8.0);
+		a_deck = float2(field * DeckShare(coverage), map.b);
 		return float4(lerp(field, body, CloudShape.x), type, depth, map.a);
 	}
 
@@ -226,14 +253,29 @@ namespace Clouds
 		return saturate(Remap(base, 1.0 - a_coverage, 1.0, 0.0, 1.0)) * a_coverage;
 	}
 
+	// The deck's shape (as ShapeBase) and, in a_thickness, how thick it is here: the shape noise's low frequencies (its
+	// Worley cells, a few km across) scale the deck's density from 0.3 to 1, so it has optically thick cores and thin
+	// stretches between, which the light through it turns into the darker and lighter mottling of an overcast's underside.
+	// A deck of even density was lit one flat grey: the noise alone (and a top over the cells) barely moved the optical
+	// depth toward the light.
+	float DeckBase(float3 a_position, float a_footprint, float a_period, float a_gradient, float a_coverage, float a_shapeFactor, out float a_thickness)
+	{
+		const float mip = max(log2(a_footprint * kShapeSize / a_period), 0.0);
+		const float4 shape = CloudShapeNoise.SampleLevel(CloudWrapSampler, a_position / a_period, mip);
+		const float lowFrequency = shape.g * 0.625 + shape.b * 0.25 + shape.a * 0.125;
+		const float noise = lerp(1.0, saturate(Remap(shape.r, -(1.0 - lowFrequency), 1.0, 0.0, 1.0)), a_shapeFactor);
+		a_thickness = lerp(0.3, 1.0, smoothstep(0.3, 0.7, lowFrequency));
+		return saturate(Remap(noise * a_gradient, 1.0 - a_coverage, 1.0, 0.0, 1.0)) * a_coverage;
+	}
+
 	// Where the eroded density reaches full: the remap's top, pulled toward its threshold by the edge sharpness
 	// (CloudDetail3.x) so the ramp from clear to opaque narrows up to tenfold. A cumulus' edge is a sharp interface; the
 	// noise's ramp of a few hundred metres drew a fringe tens of pixels wide. Only inside the solid bodies (the uneroded
 	// shape past 0.35, fully by 0.65; Nubis Cubed keeps its crisp edges to the dimensional profile's core in the same way)
 	// and above the base's lowest quarter: P7's sharpening everywhere filled in the thin wisps and the fragments.
-	float EdgeTop(float a_threshold, float a_height, float a_base)
+	float EdgeTop(float a_threshold, float a_height, float a_base, float a_sharpness)
 	{
-		const float share = CloudDetail3.x * saturate(a_height * 4.0) * saturate((a_base - 0.35) / 0.3);
+		const float share = CloudDetail3.x * a_sharpness * saturate(a_height * 4.0) * saturate((a_base - 0.35) / 0.3);
 		return lerp(1.0, a_threshold + 0.1 * (1.0 - a_threshold), share);
 	}
 
@@ -243,9 +285,10 @@ namespace Clouds
 	float Density(float3 a_position, float a_height, float a_footprint, bool a_cheap, bool a_fine = true)
 	{
 		float field;
-		const float4 column = Column(a_position.xy, field);
+		float2 deck;
+		const float4 column = Column(a_position.xy, field, deck);
 		const float2 shaping = TypeShaping(column.y);
-		float base = 0.0, scale = 1.0, height = a_height, erosionScale = 1.0;
+		float base = 0.0, scale = 1.0, height = a_height, erosionScale = 1.0, sharpness = 1.0;
 		[branch] if (CloudShape.x < 0.5)
 		{
 			[branch] if (column.x <= 0.0) return 0.0;
@@ -255,8 +298,10 @@ namespace Clouds
 		}
 		else
 		{
-			// The bodies, within their own vertical range; the detail's wisps and billows follow its height fraction.
-			[branch] if (column.x > 0.0)
+			// The bodies, within their own vertical range; the detail's wisps and billows follow its height fraction. Toward
+			// overcast they give way to the deck.
+			const float bodyFade = BodyFade(g_coverage);
+			[branch] if (column.x > 0.0 && bodyFade > 0.0)
 			{
 				const float3 profile = ColumnProfile(a_position.xy);
 				const float2 range = BodyRange(column.y, column.w, profile);
@@ -264,7 +309,7 @@ namespace Clouds
 				[branch] if (h >= 0.0 && h < 1.0)
 				{
 					// The bodies take the shape noise at a finer scale than their own (its billows inside each cloud).
-					base = ShapeBase(a_position, a_footprint, CloudNoise.x / kBodyShapeScale, BodyGradient(h, range.y, column.y), column.x, shaping.x);
+					base = ShapeBase(a_position, a_footprint, CloudNoise.x / kBodyShapeScale, BodyGradient(h, range.y, column.y), column.x * bodyFade, shaping.x);
 					erosionScale = shaping.y;
 					height = h;
 					// Small clouds are thinner too (a solid little block otherwise).
@@ -275,18 +320,33 @@ namespace Clouds
 			// shape noise at its own scale over the old layer's type profile, as the clouds were before the bodies. HDRP's
 			// sparse preset and Nubis make fragments the same way, from the main shape noise at low coverage; a separate
 			// thin layer of them read as a decal, and the bodies' finer noise in a thin domed layer as messy bits.
-			[branch] if (CloudTypes.x > 0.0 && base * scale < 1.0)
+			const float legacy = (a_position.z - CloudShell.x) / max(CloudShell.y - CloudShell.x, 1e-3);
+			[branch] if (CloudTypes.x > 0.0 && bodyFade > 0.0 && base * scale < 1.0 && legacy > 0.0 && legacy < 1.0)
 			{
-				const float legacy = (a_position.z - CloudShell.x) / max(CloudShell.y - CloudShell.x, 1e-3);
-				[branch] if (legacy > 0.0 && legacy < 1.0)
-				{
-					const float fragment = ShapeBase(a_position, a_footprint, CloudNoise.x, HeightGradient(legacy, column.y), saturate(field * CloudTypes.x), 1.0);
-					if (fragment > base * scale) {
-						base = fragment;
-						scale = 1.0;
-						height = legacy;
-						erosionScale = 1.0;
-					}
+				const float fragment = ShapeBase(a_position, a_footprint, CloudNoise.x, HeightGradient(legacy, column.y), saturate(field * CloudTypes.x * bodyFade), 1.0);
+				if (fragment > base * scale) {
+					base = fragment;
+					scale = 1.0;
+					height = legacy;
+					erosionScale = 1.0;
+				}
+			}
+			// The deck: the full coverage field over the deck's own profile (DeckGradient) and thickness (DeckBase), with the
+			// bodies' finer shape noise (at the fragments' 9 km a full deck was an even grey) and the type's shaping (stratus
+			// sheets are more even than stratocumulus).
+			[branch] if (deck.x > 0.0 && base * scale < 1.0 && legacy > 0.0 && legacy < 1.0)
+			{
+				float thickness;
+				const float sheet = DeckBase(a_position, a_footprint, CloudNoise.x / kBodyShapeScale, DeckGradient(legacy, column.y, deck.y), deck.x, shaping.x, thickness);
+				// The thickness scales the eroded density (as a small body's), so the thin stretches stay closed.
+				if (sheet * thickness > base * scale) {
+					base = sheet;
+					scale = thickness;
+					height = legacy;
+					erosionScale = shaping.y;
+					// A sheet's density keeps its variation (sharpened, a full deck was one even slab): its thicker and
+					// thinner stretches and diffuse edges.
+					sharpness = 0.0;
 				}
 			}
 		}
@@ -303,7 +363,7 @@ namespace Clouds
 				const float meanModifier = lerp(meanNoise, 1.0 - meanNoise, saturate(height * 8.0));
 				const float meanErosion = CloudNoise.z * erosionScale * (1.0 + 0.8 * (1.0 - saturate(height * 6.0)));
 				const float meanThreshold = meanModifier * meanErosion * CloudDetail2.y;
-				return saturate(Remap(base, meanThreshold, EdgeTop(meanThreshold, height, base), 0.0, 1.0)) * scale;
+				return saturate(Remap(base, meanThreshold, EdgeTop(meanThreshold, height, base, sharpness), 0.0, 1.0)) * scale;
 			}
 			return base * scale;
 		}
@@ -341,7 +401,7 @@ namespace Clouds
 		const float modifier = lerp(highFrequency, 1.0 - highFrequency, saturate(height * 8.0));
 		const float erosion = CloudNoise.z * erosionScale * (1.0 + 0.8 * (1.0 - saturate(height * 6.0)));
 		const float threshold = modifier * erosion;
-		return saturate(Remap(base, threshold, EdgeTop(threshold, height, base), 0.0, 1.0)) * scale;
+		return saturate(Remap(base, threshold, EdgeTop(threshold, height, base, sharpness), 0.0, 1.0)) * scale;
 	}
 
 	float HenyeyGreenstein(float a_g, float a_cos)
