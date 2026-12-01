@@ -1293,7 +1293,7 @@ namespace cs::features
 		inputs.edgeSharpness = _settings.cloudEdgeSharpness;
 		inputs.lightSamples = static_cast<float>(std::clamp(_settings.cloudLightSamples, 3u, 12u));
 		inputs.lightStep = std::clamp(_settings.cloudLightStep, 0.01f, 0.2f);
-		inputs.debugView = static_cast<float>((std::min)(_settings.cloudDebugView, 3u));
+		inputs.debugView = static_cast<float>((std::min)(_settings.cloudDebugView, 4u));
 		{
 			// Fair-weather convection over the day: cumulus grow from late morning, peak in the afternoon and flatten
 			// toward evening (0.35 at night, about 0.5 at 9:00, 1 from 14:00 to 16:00, about 0.55 at 18:45).

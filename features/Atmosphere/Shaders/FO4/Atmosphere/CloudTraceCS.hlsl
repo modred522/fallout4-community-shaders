@@ -234,6 +234,8 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 		const float thickness = CloudShell.y - CloudShell.x;
 		float t = start + dt * jitter;
 		float empty = 0.0;
+		float3 cachedSky = 0.0;
+		bool skyCached = false;
 		[loop] for (float i = 0.0; i < iterations && t < end; i += 1.0)
 		{
 			[branch] if (perspective)
@@ -248,7 +250,7 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 			// The noise filtered over the pixel's footprint at this distance (a distance-only mip, log2(1 + 0.3 t), blurred
 			// clouds a few kilometres away two mips too far).
 			const float footprint = t * a_pixelAngle * CloudLighting.w;
-			const float density = Clouds::Density(world, height, footprint, false);
+			const float density = Clouds::Density(world, height, footprint, false, transmittance > 0.3);
 			[branch] if (density > 0.0)
 			{
 				[branch] if (perspective && empty >= 4.0)
@@ -264,7 +266,8 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 				// the detail noise's tile, the size of the lobes it carves, so the lobes shade one another (a lit and a shadowed
 				// side to each; with the first sample alone the light saw only the smooth body and every lobe took the same
 				// light); the longer segments span more than the detail's features and take the cheap density with its mean
-				// erosion. Without it only the first sample is eroded. Past 70 percent
+				// erosion; past 70 percent opacity (behind the surface) all take the cheap density. Without it only the first sample
+				// is eroded. Past 70 percent
 				// opacity the light matters little: half the samples over the same reach (Schneider 2015 likewise turns to
 				// cheap light samples in dense parts).
 				const float lightSamples = transmittance > 0.3 ? a_lightSamples : max(ceil(a_lightSamples * 0.5), 2.0);
@@ -276,8 +279,8 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 					const float3 samplePosition = world + lightDir * distance;
 					const float sampleHeight = (samplePosition.z - CloudShell.x) / thickness;
 					const float segment = distance - previous;
-					const bool cheap = CloudDetail2.y > 0.0 ? segment > CloudNoise.y * 0.15 : j > 0.0;
-					lightDepth += Clouds::Density(samplePosition, saturate(sampleHeight), max(footprint * 2.0, segment), cheap) * extinction * segment;
+					const bool cheap = CloudDetail2.y > 0.0 && transmittance > 0.3 ? segment > CloudNoise.y * 0.15 : j > 0.0;
+					lightDepth += Clouds::Density(samplePosition, saturate(sampleHeight), max(footprint * 2.0, segment), cheap, false) * extinction * segment;
 					previous = distance;
 				}
 				[branch] if (t - lightT > 5.0)
@@ -309,47 +312,54 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 				const float scatter = beer * lightPhase + multiple;
 				// The sky light: by height alone, or (Nubis Cubed, HDRP) dimmed by the cloud above the point, diffused through it
 				// as the sun's light is (1 / (1 + 0.75 (1 - g) tau)): bright tops, darker bases and cores, from cheap samples of
-				// the density up to 1.5 km above.
-				float3 skyLight;
-				[branch] if (CloudShade.x > 0.0)
+				// the density up to 1.5 km above. Past 70 percent opacity the rest of the ray keeps the last value, as the light
+				// samples halve there: it changes little along the ray, and its seven density samples were about a tenth of the march.
+				float3 skyLight = cachedSky;
+				[branch] if (transmittance > 0.3 || !skyCached)
 				{
-					float above = 0.0, below = 0.0, last = 0.0;
-					[unroll] for (int k = 0; k < 4; ++k)
+					[branch] if (CloudShade.x > 0.0)
 					{
-						const float d = 0.1 * exp2(k * 1.1);
-						const float3 up = world + float3(0.0, 0.0, d);
-						above += Clouds::Density(up, saturate((up.z - CloudShell.x) / thickness), max(footprint * 2.0, d - last), true) * (d - last);
-						last = d;
+						float above = 0.0, below = 0.0, last = 0.0;
+						[unroll] for (int k = 0; k < 4; ++k)
+						{
+							const float d = 0.1 * exp2(k * 1.1);
+							const float3 up = world + float3(0.0, 0.0, d);
+							above += Clouds::Density(up, saturate((up.z - CloudShell.x) / thickness), max(footprint * 2.0, d - last), true) * (d - last);
+							last = d;
+						}
+						skyLight = ambient / (1.0 + 0.11 * CloudShade.x * above * extinction);
 					}
-					skyLight = ambient / (1.0 + 0.11 * CloudShade.x * above * extinction);
-				}
-				else
-				{
-					skyLight = ambient * lerp(CloudLighting.y, 1.0, saturate(height));
-				}
-				// The ground's reflection of the sun lighting the cloud from below (HDRP, UE5, Takram): its albedo times the sun's
-				// irradiance on the ground, scattered evenly, dimmed by the cloud below the point.
-				[branch] if (CloudShade.y > 0.0 && lightDir.z > 0.0)
-				{
-					float under = 0.0, last = 0.0;
-					[unroll] for (int k = 0; k < 3; ++k)
+					else
 					{
-						const float d = 0.1 * exp2(k * 1.2);
-						const float3 down = world - float3(0.0, 0.0, d);
-						under += Clouds::Density(down, saturate((down.z - CloudShell.x) / thickness), max(footprint * 2.0, d - last), true) * (d - last);
-						last = d;
+						skyLight = ambient * lerp(CloudLighting.y, 1.0, saturate(height));
 					}
-					skyLight += lightIlluminance * lightTransmittance * (CloudShade.y * lightDir.z / (4.0 * Clouds::PI)) * Clouds::PI / (1.0 + 0.11 * under * extinction);
+					// The ground's reflection of the sun lighting the cloud from below (HDRP, UE5, Takram): its albedo times the sun's
+					// irradiance on the ground, scattered evenly, dimmed by the cloud below the point.
+					[branch] if (CloudShade.y > 0.0 && lightDir.z > 0.0)
+					{
+						float under = 0.0, last = 0.0;
+						[unroll] for (int k = 0; k < 3; ++k)
+						{
+							const float d = 0.1 * exp2(k * 1.2);
+							const float3 down = world - float3(0.0, 0.0, d);
+							under += Clouds::Density(down, saturate((down.z - CloudShell.x) / thickness), max(footprint * 2.0, d - last), true) * (d - last);
+							last = d;
+						}
+						skyLight += lightIlluminance * lightTransmittance * (CloudShade.y * lightDir.z / (4.0 * Clouds::PI)) * Clouds::PI / (1.0 + 0.11 * under * extinction);
+					}
+					cachedSky = skyLight;
+					skyCached = true;
 				}
 				// FO4 radiance carries pi: a light of illuminance E scatters pi * E * phase.
 				float3 light = lightIlluminance * lightTransmittance * scatter * Clouds::PI + skyLight;
 				[branch] if (CloudDetail2.z > 0.5)
 				{
 					// Development views: 1 the optical depth toward the light (red within 2, green within 10, blue within 50),
-					// 2 the light alone, 3 the sky light alone.
+					// 2 the light alone, 3 the sky light alone, 4 the opacity alone (an even grey: the outline's sharpness).
 					light = CloudDetail2.z < 1.5 ? lightIlluminance * float3(exp(-lightDepth / 2.0), exp(-lightDepth / 10.0), exp(-lightDepth / 50.0)) * 0.3 :
 					        CloudDetail2.z < 2.5 ? lightIlluminance * lightTransmittance * scatter * Clouds::PI :
-					                               skyLight;
+					        CloudDetail2.z < 3.5 ? skyLight :
+					                               lightIlluminance * 0.08;
 				}
 				const float sigma = density * extinction;
 				const float step = exp(-sigma * dt);
@@ -384,7 +394,8 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 	a_opacity = opacity * CloudCamera.w;
 	// The high layers behind the volumetric clouds (a camera below them): altocumulus at 4.3 km tiling every 6.4 km, cirrus
 	// at 8.5 km every 8 km; the reprojection takes their distance where the volumetric clouds leave the sky clear.
-	[branch] if (CloudHigh.x > 0.0 || CloudHigh.z > 0.0)
+	// (Behind a cloud the march found opaque, where the march stops, the layers do not show: skipped.)
+	[branch] if ((CloudHigh.x > 0.0 || CloudHigh.z > 0.0) && opacity < 0.99)
 	{
 		float tMid, tHigh;
 		const float4 mid = HighLayer(p, origin, dir, 4.3, CloudHigh.y, CloudWeather.w / 5.0, CloudHigh.x, float2(0.37, 0.61), 2.0, a_pixelAngle, tMid);
