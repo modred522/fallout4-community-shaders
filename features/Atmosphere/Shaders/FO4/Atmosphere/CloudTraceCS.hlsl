@@ -34,6 +34,24 @@ RWTexture2D<float> OutShadowMap : register(u4);
 // The clouds for the sky's reflection cube (premultiplied radiance, transmittance), one face a frame.
 RWTexture2DArray<float4> OutCloudCube : register(u5);
 
+// The sky light on a cloud seen along a_dir (FO4 units, with the user's scale): the sphere's mean radiance, drawn toward
+// the irradiance on a surface facing back along the view (CloudDetail2.w; from the L1 harmonics in texels 1-3,
+// E(n) / pi = M0 + 2 M1.n). The faces of a cloud one sees face back toward the eye on average, so a cloud between the eye
+// and a low sun takes the bluer sky behind the eye into its shadows, and one with the sun behind the eye the bright sky
+// around the sun. The L1 field can overshoot below zero for a strongly lopsided sky: kept above a tenth of the mean.
+float3 CloudSkyLight(float3 a_dir)
+{
+	const float3 mean = AmbientTexture.Load(int3(0, 0, 0)).rgb;
+	float3 sky = mean;
+	[branch] if (CloudDetail2.w > 0.0)
+	{
+		const float3 n = -a_dir;
+		const float3 moment = AmbientTexture.Load(int3(1, 0, 0)).rgb * n.x + AmbientTexture.Load(int3(2, 0, 0)).rgb * n.y + AmbientTexture.Load(int3(3, 0, 0)).rgb * n.z;
+		sky = lerp(mean, max(mean + 2.0 * moment, 0.1 * mean), CloudDetail2.w);
+	}
+	return lerp(sky, FO4SharedData::AtmosphereData[18].rgb, FO4SharedData::AtmosphereData[18].w) * CloudLighting.x;
+}
+
 float3 ViewRay(float2 a_uv)
 {
 	const float4 viewPoint = mul(FrameBuffer::CameraProjInverse, float4(a_uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.5, 1.0));
@@ -43,13 +61,6 @@ float3 ViewRay(float2 a_uv)
 float Hash(float2 a_p)
 {
 	return frac(sin(dot(a_p, float2(12.9898, 78.233))) * 43758.5453);
-}
-
-// Interleaved gradient noise (Jimenez 2014, Call of Duty: Advanced Warfare): evenly spread over neighbouring pixels,
-// stepped each frame by the golden ratio so the history averages it away in a few frames, where white noise leaves grain.
-float InterleavedGradient(float2 a_p)
-{
-	return frac(52.9829189 * frac(dot(a_p, float2(0.06711056, 0.00583715))));
 }
 
 // Transmittance of the atmosphere between the camera and a point a_distance km along a_dir (Bruneton's ratio).
@@ -217,7 +228,7 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 		float lightT = -1e9;
 		// The sky light, drawn toward the game's ambient as the fog's is (FogGameAmbient): the physical night sky alone left
 		// moonlit clouds near black against NAC's nights.
-		const float3 ambient = lerp(AmbientTexture.Load(int3(0, 0, 0)).rgb, FO4SharedData::AtmosphereData[18].rgb, FO4SharedData::AtmosphereData[18].w) * CloudLighting.x;
+		const float3 ambient = CloudSkyLight(dir);
 		const float extinction = CloudWeather.z;
 		const float msStrength = CloudMarch.w;
 		const float thickness = CloudShell.y - CloudShell.x;
@@ -274,24 +285,66 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 				// (Wrenninge) lose most of this energy in thick clouds, which then render as storm grey. Near the lit
 				// surface the diffusive field's fluence is two to three times the incident flux, so the isotropic share
 				// 1 / (4 pi) is scaled by CloudMarch.w (3.4 by default: a thick cloud's lit face reflects about 0.85 of the light).
-				const float diffuse = 1.0 / (1.0 + 0.11 * lightDepth);
+				// The falloff's exponent (CloudShade.z: 1 is the diffusion formula above) and the build-up just below a lit surface,
+				// where fewer scattered paths have joined yet (HZD 2015's powdered sugar look: rounded lobes with darker rims).
+				const float diffuse = pow(1.0 + 0.11 * lightDepth, -CloudShade.z) * (1.0 - CloudShade.w * exp(-lightDepth / 1.5));
 				// The diffused light keeps part of the droplets' forward bias (Wrenninge 2013 lowers the eccentricity per scattering
 				// order, UE5 likewise): after a few scatterings, where the light has crossed a thin part of the cloud (an edge
 				// against the sun), it still goes on forward; deep inside, after many, it has turned about even. So the thin edges
 				// between the camera and the sun glow brightest (the silver lining) and the thick body less. The lobe only adds over
 				// the even scattering (as Nubis 2017 adds its silver lining lobe by a max): alone it took light from the back angles
 				// and greyed the clouds seen with the sun behind the camera.
-				const float diffusedPhase = max(1.0 / (4.0 * Clouds::PI), Clouds::HenyeyGreenstein(CloudDetail.y * (CloudDetail.x > 0.0 ? exp(-lightDepth / CloudDetail.x) : saturate((lightDepth - 1.0) / 8.0)), lightCos));
+				const float diffusedPhase = max(1.0 / (4.0 * Clouds::PI), Clouds::HenyeyGreenstein(CloudDetail.y * (1.0 - exp(-lightDepth / 2.0)) * (CloudDetail.x > 0.0 ? exp(-lightDepth / CloudDetail.x) : 1.0), lightCos));
 				const float multiple = msStrength * diffuse * diffusedPhase;
 				// Nubis 2017's attenuation clamp: a share of the light falls off four times slower, the forward-scattered light that
 				// reaches deep into a cloud and through its thin edges (plain Beer's law leaves a backlit edge, crossed by a few
 				// hundred metres of thin cloud, black).
 				const float beer = max(exp(-lightDepth), CloudDetail.w * exp(-0.25 * lightDepth));
 				const float scatter = beer * lightPhase + multiple;
-				// The base is lit by the ground and the top by the sky.
-				const float3 skyLight = ambient * lerp(CloudLighting.y, 1.0, saturate(height));
+				// The sky light: by height alone, or (Nubis Cubed, HDRP) dimmed by the cloud above the point, diffused through it
+				// as the sun's light is (1 / (1 + 0.75 (1 - g) tau)): bright tops, darker bases and cores, from cheap samples of
+				// the density up to 1.5 km above.
+				float3 skyLight;
+				[branch] if (CloudShade.x > 0.0)
+				{
+					float above = 0.0, below = 0.0, last = 0.0;
+					[unroll] for (int k = 0; k < 4; ++k)
+					{
+						const float d = 0.1 * exp2(k * 1.1);
+						const float3 up = world + float3(0.0, 0.0, d);
+						above += Clouds::Density(up, saturate((up.z - CloudShell.x) / thickness), max(footprint * 2.0, d - last), true) * (d - last);
+						last = d;
+					}
+					skyLight = ambient / (1.0 + 0.11 * CloudShade.x * above * extinction);
+				}
+				else
+				{
+					skyLight = ambient * lerp(CloudLighting.y, 1.0, saturate(height));
+				}
+				// The ground's reflection of the sun lighting the cloud from below (HDRP, UE5, Takram): its albedo times the sun's
+				// irradiance on the ground, scattered evenly, dimmed by the cloud below the point.
+				[branch] if (CloudShade.y > 0.0 && lightDir.z > 0.0)
+				{
+					float under = 0.0, last = 0.0;
+					[unroll] for (int k = 0; k < 3; ++k)
+					{
+						const float d = 0.1 * exp2(k * 1.2);
+						const float3 down = world - float3(0.0, 0.0, d);
+						under += Clouds::Density(down, saturate((down.z - CloudShell.x) / thickness), max(footprint * 2.0, d - last), true) * (d - last);
+						last = d;
+					}
+					skyLight += lightIlluminance * lightTransmittance * (CloudShade.y * lightDir.z / (4.0 * Clouds::PI)) * Clouds::PI / (1.0 + 0.11 * under * extinction);
+				}
 				// FO4 radiance carries pi: a light of illuminance E scatters pi * E * phase.
-				const float3 light = lightIlluminance * lightTransmittance * scatter * Clouds::PI + skyLight;
+				float3 light = lightIlluminance * lightTransmittance * scatter * Clouds::PI + skyLight;
+				[branch] if (CloudDetail2.z > 0.5)
+				{
+					// Development views: 1 the optical depth toward the light (red within 2, green within 10, blue within 50),
+					// 2 the light alone, 3 the sky light alone.
+					light = CloudDetail2.z < 1.5 ? lightIlluminance * float3(exp(-lightDepth / 2.0), exp(-lightDepth / 10.0), exp(-lightDepth / 50.0)) * 0.3 :
+					        CloudDetail2.z < 2.5 ? lightIlluminance * lightTransmittance * scatter * Clouds::PI :
+					                               skyLight;
+				}
 				const float sigma = density * extinction;
 				const float step = exp(-sigma * dt);
 				const float3 scattered = light * (1.0 - step);  // energy-conserving: (S - S * T_step) / sigma with S = sigma * light
@@ -352,7 +405,10 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 	const float3 dir = ViewRay(uv);
 	// The history pixel's angular width.
 	const float pixelAngle = length(ViewRay(uv + float2(1.0 / CloudViewport.z, 0.0)) - dir);
-	const float jitter = CloudTypes.w > 0.5 ? frac(InterleavedGradient(a_id) + CloudNoise.w * 0.6180340) : Hash(a_id + CloudNoise.w * 0.618);
+	// Each pixel's own random start stepped by the golden ratio each frame: low-discrepancy over the frames the history
+	// averages, uncorrelated between pixels (interleaved gradient noise barely changes down a column, so the history kept
+	// a residue per column that showed as faint vertical stripes).
+	const float jitter = CloudTypes.w > 0.5 ? frac(Hash(a_id) + CloudNoise.w * 0.6180340) : Hash(a_id + CloudNoise.w * 0.618);
 	March(dir, jitter, CloudMarch.x, CloudMarch.y, pixelAngle, cloud, depth, opacity);
 	OutCloud[a_id] = cloud;
 	OutDepth[a_id] = float2(depth, opacity);

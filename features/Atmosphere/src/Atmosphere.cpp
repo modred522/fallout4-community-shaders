@@ -710,7 +710,8 @@ namespace cs::features
 
 		CompilePasses();
 
-		_ambient = cs::render::CreateComputeTexture(1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, "Atmosphere/Ambient");
+		// Texel 0 the mean radiance over the sphere, 1-3 its first moment per axis (L1 harmonics: the clouds' sky light by direction).
+		_ambient = cs::render::CreateComputeTexture(4, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, "Atmosphere/Ambient");
 		const D3D11_TEXTURE3D_DESC aerial{
 			.Width = kAerialSize,
 			.Height = kAerialSize,
@@ -1282,6 +1283,17 @@ namespace cs::features
 		inputs.penetration = _settings.cloudPenetration;
 		inputs.forwardFade = _settings.cloudForwardFade;
 		inputs.forwardScattering = _settings.cloudForwardScattering;
+		inputs.skyOcclusion = _settings.cloudSkyOcclusion;
+		inputs.groundBounce = _settings.cloudGroundBounce;
+		inputs.multipleFalloff = _settings.cloudMultipleFalloff;
+		inputs.powder = _settings.cloudPowder;
+		inputs.detailFine = _settings.cloudDetailFine;
+		inputs.lightErosion = _settings.cloudLightErosion;
+		inputs.skyDirection = _settings.cloudSkyDirection;
+		inputs.edgeSharpness = _settings.cloudEdgeSharpness;
+		inputs.lightSamples = static_cast<float>(std::clamp(_settings.cloudLightSamples, 3u, 12u));
+		inputs.lightStep = std::clamp(_settings.cloudLightStep, 0.01f, 0.2f);
+		inputs.debugView = static_cast<float>((std::min)(_settings.cloudDebugView, 3u));
 		{
 			// Fair-weather convection over the day: cumulus grow from late morning, peak in the afternoon and flatten
 			// toward evening (0.35 at night, about 0.5 at 9:00, 1 from 14:00 to 16:00, about 0.55 at 18:45).
@@ -1690,6 +1702,17 @@ namespace cs::features
 			field(&Settings::cloudPenetration, { .format = "%.2f" });
 			field(&Settings::cloudForwardFade, { .format = "%.1f" });
 			field(&Settings::cloudForwardScattering, { .format = "%.2f" });
+			field(&Settings::cloudSkyOcclusion, { .format = "%.2f" });
+			field(&Settings::cloudGroundBounce, { .format = "%.2f" });
+			field(&Settings::cloudMultipleFalloff, { .format = "%.2f" });
+			field(&Settings::cloudPowder, { .format = "%.2f" });
+			field(&Settings::cloudDetailFine, { .format = "%.2f" });
+			field(&Settings::cloudLightErosion, { .format = "%.2f" });
+			field(&Settings::cloudLightSamples);
+			field(&Settings::cloudLightStep, { .format = "%.3f" });
+			field(&Settings::cloudSkyDirection, { .format = "%.2f" });
+			field(&Settings::cloudEdgeSharpness, { .format = "%.2f" });
+			field(&Settings::cloudDebugView);
 			field(&Settings::cloudLayerPull, { .format = "%.2f" });
 			field(&Settings::cloudDistance, { .format = "%.0f" });
 			dmui::ui::TextDisabled("%s", std::format("Weather coverage {:.2f}, type {:.2f}", _inputs.cloudCoverage, _inputs.cloudType).c_str());

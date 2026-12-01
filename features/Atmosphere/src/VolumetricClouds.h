@@ -36,10 +36,15 @@ namespace cs::features::atmosphere
 		// photographs' own shading.
 		float midLayer = 0.0f, midTexture = 0.0f, cirrus = 0.0f, highShading = 0.6f;
 		float accumulation = 0.9f, jitter = 1.0f;
-		float curl = 0.0f;                              // the swirl of the edges' detail noise (km)
-		float penetration = 0.0f, forwardFade = 16.0f;  // the light's deep share; the depth the forward glow fades over
-		float forwardScattering = 0.0f;                 // the diffused light's eccentricity
-		bool fullResolution = false;                    // the history at the screen's resolution (the trace at half of it), else half and a quarter  // the history's share at a traced texel; the start offsets' pattern
+		float curl = 0.0f;                                // the swirl of the edges' detail noise (km)
+		float penetration = 0.0f, forwardFade = 16.0f;    // the light's deep share; the depth the forward glow fades over
+		float forwardScattering = 0.0f;                   // the diffused light's eccentricity
+		float skyOcclusion = 0.0f, groundBounce = 0.0f;   // the sky light's occlusion by the cloud above; the ground's albedo
+		float multipleFalloff = 1.0f, powder = 0.0f;      // the diffused light's falloff exponent; its build-up below the surface
+		float detailFine = 0.0f;                          // the edge noise's finer octave
+		float lightErosion = 0.0f, debugView = 0.0f;      // the cheap samples' share of the mean erosion; the development view
+		float skyDirection = 0.0f, edgeSharpness = 0.0f;  // the view-facing sky light's share; the edge's narrowing
+		bool fullResolution = false;                      // the history at the screen's resolution (the trace at half of it), else half and a quarter  // the history's share at a traced texel; the start offsets' pattern
 		float phase[4]{};
 		std::uint32_t frame = 0;
 	};
@@ -90,7 +95,8 @@ namespace cs::features::atmosphere
 		bool CompileShaders();
 
 		static constexpr UINT kShapeSize = 128;
-		static constexpr UINT kDetailSize = 32;
+		// 64: the third octave's Worley cells (8 per tile) span 8 texels; at 32 their trilinear creases showed as stripes.
+		static constexpr UINT kDetailSize = 64;
 		static constexpr UINT kWeatherSize = 512;
 		// The profile map's slot in every pass that samples the density (VolumetricClouds.hlsli CloudProfileMap).
 		static constexpr UINT kProfileSlot = 10;
@@ -116,8 +122,11 @@ namespace cs::features::atmosphere
 			float types[4];
 			float high[4];
 			float detail[4];
+			float shade[4];
+			float detail2[4];
+			float detail3[4];
 		};
-		static_assert(sizeof(TraceCB) == 240);
+		static_assert(sizeof(TraceCB) == 288);
 		struct alignas(16) NoiseCB
 		{
 			float params[4];

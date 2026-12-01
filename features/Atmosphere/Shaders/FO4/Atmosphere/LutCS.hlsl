@@ -151,9 +151,13 @@ static const uint kMultiScatteringSteps = 20;
 }
 
 // Ambient radiance for the fog (and later the froxel volume): the mean over the sphere of the sky above (FO4 units,
-// with the brightness scale) and the ground below, lit by the sun, moon and that sky. One group of 64 stratified
-// directions over the upper hemisphere.
+// with the brightness scale) and the ground below, lit by the sun, moon and that sky, in texel 0; its first moment (the
+// mean of the radiance times the direction, per axis) in texels 1-3, the L1 harmonics the clouds take their sky light
+// by direction from (E(n) / pi = M0 + 2 M1.n). One group of 64 stratified directions over the upper hemisphere.
 groupshared float3 AmbientSum[64];
+groupshared float3 MomentX[64];
+groupshared float3 MomentY[64];
+groupshared float3 MomentZ[64];
 
 [numthreads(64, 1, 1)] void CS_SkyAmbient(uint a_index : SV_GroupIndex) {
 	const Atmosphere::Params p = Atmosphere::MakeParams(AtmosphereData);
@@ -166,11 +170,19 @@ groupshared float3 AmbientSum[64];
 	const float3 moonDir = AtmosphereData[8].xyz;
 	const float3 sky = Atmosphere::SkyView(SkyViewLut, LutSampler, p, dir, sunDir, 0.0) * AtmosphereData[7].rgb +
 	                   Atmosphere::SkyView(SkyViewLut, LutSampler, p, dir, moonDir, 1.0) * AtmosphereData[9].rgb;
-	AmbientSum[a_index] = sky * AtmosphereData[9].w + AtmosphereData[11].rgb;
+	const float3 radiance = sky * AtmosphereData[9].w + AtmosphereData[11].rgb;
+	AmbientSum[a_index] = radiance;
+	MomentX[a_index] = radiance * dir.x;
+	MomentY[a_index] = radiance * dir.y;
+	MomentZ[a_index] = radiance * dir.z;
 	GroupMemoryBarrierWithGroupSync();
 	for (uint stride = 32; stride > 0; stride >>= 1) {
-		if (a_index < stride)
+		if (a_index < stride) {
 			AmbientSum[a_index] += AmbientSum[a_index + stride];
+			MomentX[a_index] += MomentX[a_index + stride];
+			MomentY[a_index] += MomentY[a_index + stride];
+			MomentZ[a_index] += MomentZ[a_index + stride];
+		}
 		GroupMemoryBarrierWithGroupSync();
 	}
 	if (a_index == 0) {
@@ -180,5 +192,10 @@ groupshared float3 AmbientSum[64];
 		                      AtmosphereData[9].rgb * Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, moonDir.z) * saturate(moonDir.z);
 		const float3 ground = p.groundAlbedo * (direct + skyMean);
 		OutAmbient[uint2(0, 0)] = float4(0.5 * (skyMean + ground), 1.0);
+		// The sphere's first moment: half the sky's over the upper hemisphere, half the even ground's (its mean direction
+		// points half a unit down).
+		OutAmbient[uint2(1, 0)] = float4(0.5 * MomentX[0] / 64.0, 1.0);
+		OutAmbient[uint2(2, 0)] = float4(0.5 * MomentY[0] / 64.0, 1.0);
+		OutAmbient[uint2(3, 0)] = float4(0.5 * (MomentZ[0] / 64.0 - 0.5 * ground), 1.0);
 	}
 }

@@ -48,6 +48,16 @@ cbuffer VolumetricClouds : register(b0)
 	// w the light's deep share (Nubis 2017's attenuation clamp), y the diffused light's eccentricity where it has crossed the
 	// cloud (Wrenninge's octaves, UE5's multiple scattering eccentricity).
 	float4 CloudDetail;
+	// The clouds' shading: x the sky light's occlusion by the cloud above a point (0: by height only), y the ground's albedo
+	// lighting the bases from below, z the diffused light's falloff exponent (1: two-stream diffusion), w its build-up below
+	// a lit surface (HZD's powder).
+	float4 CloudShade;
+	// More detail: x the edge noise's finer octave (a third of its tile) mixed into the erosion, y the cheap samples' share
+	// of the edge noise's mean erosion, z the development view (1 the optical depth toward the light, 2 the light alone,
+	// 3 the sky light alone), w the share of the sky light on a surface facing back along the view over the sphere's mean.
+	float4 CloudDetail2;
+	// x the edge sharpness (the ramp from clear to opaque narrowed up to tenfold); yzw reserved.
+	float4 CloudDetail3;
 };
 
 // The noise and weather textures tile: a wrapping sampler.
@@ -62,7 +72,7 @@ namespace Clouds
 {
 	static const float PI = 3.14159265;
 	// The noise textures' sizes (VolumetricClouds.h kShapeSize, kDetailSize).
-	static const float kShapeSize = 128.0, kDetailSize = 32.0;
+	static const float kShapeSize = 128.0, kDetailSize = 64.0;
 	// The shape noise's frequency on the cloud bodies, relative to its period.
 	static const float kBodyShapeScale = 3.0;
 	// The share of the sky the bodies' cells take: 1 - (1 - c)^5, none at no coverage, about 0.83 for fair weather (0.3)
@@ -216,6 +226,15 @@ namespace Clouds
 		return saturate(Remap(base, 1.0 - a_coverage, 1.0, 0.0, 1.0)) * a_coverage;
 	}
 
+	// Where the eroded density reaches full: the remap's top, pulled toward its threshold by the edge sharpness
+	// (CloudDetail3.x) so the ramp from clear to opaque narrows up to tenfold. A cumulus' edge is a sharp interface; the
+	// noise's ramp of a few hundred metres drew a fringe tens of pixels wide. Less toward the base (its lowest quarter),
+	// whose wisps it would fill in.
+	float EdgeTop(float a_threshold, float a_height)
+	{
+		return lerp(1.0, a_threshold + 0.1 * (1.0 - a_threshold), CloudDetail3.x * saturate(a_height * 4.0));
+	}
+
 	// Density (0..1) at a world position (km) of height fraction a_height (the smooth field's shell); a_footprint (km) is
 	// the width the sample stands for, which picks each noise's mip (a texel per footprint); a_cheap skips the detail
 	// erosion.
@@ -269,9 +288,28 @@ namespace Clouds
 				}
 			}
 		}
-		[branch] if (a_cheap || base <= 0.0) return base * scale;
+		[branch] if (base <= 0.0) return base * scale;
+		[branch] if (a_cheap)
+		{
+			// The cheap samples (toward the light and the sky) skip the edge noise. Uneroded they saw a fatter cloud than the
+			// march draws: its shell of up to a few hundred metres that the erosion removes shadowed the lit faces too, so
+			// the sunlit lobes went as grey as the shadowed ones. The edge noise's mean (its coarsest mip), as it averages
+			// over the long segments these samples stand for, keeps them on the cloud that is drawn.
+			[branch] if (CloudDetail2.y > 0.0)
+			{
+				const float meanNoise = dot(CloudDetailNoise.SampleLevel(CloudWrapSampler, 0.0.xxx, 8.0).rgb, float3(0.625, 0.25, 0.125));
+				const float meanModifier = lerp(meanNoise, 1.0 - meanNoise, saturate(height * 8.0));
+				const float meanErosion = CloudNoise.z * erosionScale * (1.0 + 0.8 * (1.0 - saturate(height * 6.0)));
+				const float meanThreshold = meanModifier * meanErosion * CloudDetail2.y;
+				return saturate(Remap(base, meanThreshold, EdgeTop(meanThreshold, height), 0.0, 1.0)) * scale;
+			}
+			return base * scale;
+		}
 		const float detailMip = max(log2(a_footprint * kDetailSize / CloudNoise.y), 0.0);
-		float3 detailPosition = a_position + float3(CloudWind.zw, 0.0);
+		// The detail noise sampled in a rotated frame (iq's fBm rotation): none of its texel planes is vertical, so what is
+		// left of the trilinear filter's creases does not line up into vertical stripes under the erosion's steep remap.
+		static const float3x3 kDetailRotation = float3x3(0.00, 0.80, 0.60, -0.80, 0.36, -0.48, -0.60, -0.48, 0.64);
+		float3 detailPosition = mul(kDetailRotation, a_position + float3(CloudWind.zw, 0.0));
 		// The swirl (HZD 2015: the detail noise distorted by curl noise to fake the turbulence's swirls): the detail noise's
 		// samples displaced by its own low frequencies at four times its scale, most at the base, least at the top.
 		[branch] if (CloudDetail.z > 0.0)
@@ -280,12 +318,26 @@ namespace Clouds
 			detailPosition.xy += swirl * 2.0 * CloudDetail.z * (1.0 - 0.7 * saturate(height));
 		}
 		const float3 detail = CloudDetailNoise.SampleLevel(CloudWrapSampler, detailPosition / CloudNoise.y, detailMip).rgb;
-		const float highFrequency = detail.r * 0.625 + detail.g * 0.25 + detail.b * 0.125;
+		float highFrequency = detail.r * 0.625 + detail.g * 0.25 + detail.b * 0.125;
+		// A finer octave (HZD's and Nubis' detail noise is an fBm of several): texture within the lobes the detail noise
+		// carves, fading out once its texels shrink below the footprint.
+		[branch] if (CloudDetail2.x > 0.0)
+		{
+			const float finePeriod = CloudNoise.y / 3.0;
+			const float fineMip = max(log2(a_footprint * kDetailSize / finePeriod), 0.0);
+			const float share = CloudDetail2.x * saturate(1.0 - fineMip / 3.0);
+			[branch] if (share > 0.0)
+			{
+				const float3 fine = CloudDetailNoise.SampleLevel(CloudWrapSampler, detailPosition / finePeriod + 0.37, fineMip).rgb;
+				highFrequency = lerp(highFrequency, fine.r * 0.625 + fine.g * 0.25 + fine.b * 0.125, share);
+			}
+		}
 		// Wispy at the base, billowy above; the erosion is stronger toward the base, so the undersides break up into ragged
 		// wisps instead of one smooth floor.
 		const float modifier = lerp(highFrequency, 1.0 - highFrequency, saturate(height * 8.0));
 		const float erosion = CloudNoise.z * erosionScale * (1.0 + 0.8 * (1.0 - saturate(height * 6.0)));
-		return saturate(Remap(base, modifier * erosion, 1.0, 0.0, 1.0)) * scale;
+		const float threshold = modifier * erosion;
+		return saturate(Remap(base, threshold, EdgeTop(threshold, height), 0.0, 1.0)) * scale;
 	}
 
 	float HenyeyGreenstein(float a_g, float a_cos)

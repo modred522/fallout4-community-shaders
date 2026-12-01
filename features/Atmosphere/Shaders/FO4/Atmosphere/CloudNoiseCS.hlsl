@@ -1,7 +1,7 @@
 // Volumetric cloud noise and weather textures, built once on the GPU (Schneider 2015, "The Real-Time Volumetric
 // Cloudscapes of Horizon Zero Dawn"): every texture tiles, so the shapes repeat seamlessly over the world.
 //   CS_CloudShapeNoise   128^3 RGBA8: R Perlin-Worley, GBA Worley fBm at rising frequencies (the base shape).
-//   CS_CloudDetailNoise   32^3 RGBA8: RGB Worley fBm at rising frequencies (the edge erosion).
+//   CS_CloudDetailNoise   64^3 RGBA8: RGB Worley fBm at rising frequencies (the edge erosion).
 //   CS_CloudWeatherMap   512^2 RGBA8: R the smooth cloud field (coverage thresholds it), G the cloud type field, B the
 //                        cloud bodies' cell field (raw), A each body's variation.
 

@@ -106,12 +106,23 @@ namespace cs::features::atmosphere
 		float cloudCirrus = 0.5f;             // the share of the sky the cirrus layer's patches cover (with the cloud bodies)
 		float cloudHighShading = 0.6f;        // how much of the photographs' own shading lies over the lighting
 		float cloudAccumulation = 0.9f;       // the history's share where a texel is traced again (0.9: about twenty frames)
-		std::uint32_t cloudJitter = 1;        // the march's start offsets: 0 white noise, 1 interleaved gradient noise
+		std::uint32_t cloudJitter = 1;        // the march's start offsets: 0 white noise, 1 each pixel's own random start stepped by the golden ratio
 		std::uint32_t cloudResolution = 0;    // the clouds' history: 0 half the screen's resolution (traced at a quarter), 1 full (traced at half)
 		float cloudCurl = 0.0f;               // km the detail noise's samples are swirled by (HZD's curl distortion)
 		float cloudPenetration = 0.0f;        // light carried deep into the clouds (Nubis 2017's attenuation clamp; 0.7 there)
 		float cloudForwardFade = 16.0f;       // the optical depth over which the diffused light's forward bias fades (0: it grows instead)
 		float cloudForwardScattering = 0.0f;  // the eccentricity of the light diffused through the clouds (Wrenninge's octaves, UE5)
+		float cloudSkyOcclusion = 0.0f;       // the sky light dimmed by the cloud above a point (Nubis Cubed, HDRP); 0: by height only
+		float cloudGroundBounce = 0.0f;       // the ground's albedo lighting the cloud bases from below (HDRP, UE5, Takram)
+		float cloudMultipleFalloff = 1.0f;    // how fast the diffused light falls off with the optical depth toward the light (1: two-stream diffusion)
+		float cloudPowder = 0.0f;             // the diffused light building up below a lit surface (HZD's powder effect)
+		float cloudDetailFine = 0.0f;         // a finer octave of the edge noise (a third of its tile) mixed in
+		float cloudLightErosion = 0.0f;       // the light's and the sky's cheap samples take the edge noise's mean erosion
+		std::uint32_t cloudLightSamples = 6;  // samples toward the light per step, at doubling distances
+		float cloudLightStep = 0.05f;         // km to the first of them
+		float cloudSkyDirection = 0.0f;       // the sky light on a surface facing back along the view (L1 harmonics) over the sphere's mean
+		float cloudEdgeSharpness = 0.0f;      // how much narrower the edge's ramp from clear to opaque is
+		std::uint32_t cloudDebugView = 0;     // development views: 1 the optical depth toward the light, 2 the light alone, 3 the sky light alone
 		// Quality.
 		std::uint32_t skyViewSteps = 48;
 	};
@@ -161,7 +172,7 @@ namespace cs::features::atmosphere
 			settings::Field{ "InteriorFogDensity", "Interior fog density", &Settings::interiorFogDensity, {}, settings::Range{ 0.0f, 8.0f } }.Help("Scale of the interior fog's density."),
 			settings::Field{ "VolumetricClouds", "Volumetric clouds", &Settings::volumetricClouds }.Help("Ray-marched 3D clouds over the sky, their coverage and type following the weather (clear, fair and cloudy weathers; rain, snow, fog and radiation keep their 2D clouds)."),
 			settings::Field{ "CloudCoverage", "Cloud coverage", &Settings::cloudCoverage, {}, settings::Range{ 0.0f, 2.0f } }.Help("Scale of the weather's cloud coverage."),
-			settings::Field{ "CloudDensity", "Cloud density", &Settings::cloudDensity, {}, settings::Range{ 1.0f, 200.0f } }.Help("Extinction per kilometre inside a cloud."),
+			settings::Field{ "CloudDensity", "Cloud density", &Settings::cloudDensity, {}, settings::Range{ 1.0f, 600.0f } }.Help("Extinction per kilometre inside a cloud."),
 			settings::Field{ "CloudBase", "Cloud base", &Settings::cloudBase, {}, settings::Range{ 0.3f, 6.0f } }.Help("Kilometres above sea level where the cloud layer starts."),
 			settings::Field{ "CloudThickness", "Cloud layer thickness", &Settings::cloudThickness, {}, settings::Range{ 0.3f, 8.0f } }.Help("Kilometres from the layer's base to its top; cumulus reach most of it, stratus stay low."),
 			settings::Field{ "CloudShapeSize", "Cloud shape size", &Settings::cloudShapeSize, {}, settings::Range{ 1.0f, 40.0f } }.Help("Kilometres per tile of the shape noise."),
@@ -185,10 +196,21 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudAccumulation", "Cloud temporal accumulation", &Settings::cloudAccumulation, {}, settings::Range{ 0.0f, 0.95f } }.Help("How much of the previous frames each traced texel keeps: higher averages away more of the march's noise (grain), too high smears moving clouds."),
 			settings::Field{ "CloudCurl", "Cloud edge swirl", &Settings::cloudCurl, {}, settings::Range{ 0.0f, 0.5f } }.Help("Kilometres the edge noise is swirled by (strongest at the base): breaks straight edges and adds turbulence; 0 leaves it off."),
 			settings::Field{ "CloudPenetration", "Cloud light penetration", &Settings::cloudPenetration, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much sunlight reaches deep into the clouds through forward scattering (the light falls off four times slower for this share): lit, luminous clouds and glowing edges against the sun; 0 leaves the plain falloff."),
+			settings::Field{ "CloudSkyOcclusion", "Cloud sky occlusion", &Settings::cloudSkyOcclusion, {}, settings::Range{ 0.0f, 3.0f } }.Help("How much the cloud above a point dims the sky light reaching it: bright tops, darker bases and cores; 0 dims it by height only."),
+			settings::Field{ "CloudGroundBounce", "Cloud ground light", &Settings::cloudGroundBounce, {}, settings::Range{ 0.0f, 0.5f } }.Help("The sunlit ground's reflection lighting the cloud bases from below (its albedo); 0 leaves it out."),
+			settings::Field{ "CloudMultipleFalloff", "Cloud light falloff", &Settings::cloudMultipleFalloff, {}, settings::Range{ 0.5f, 3.0f } }.Help("How fast the light diffused through a cloud falls off with depth: higher keeps the lit side bright and the shadowed side dark; 1 is two-stream diffusion."),
+			settings::Field{ "CloudPowder", "Cloud powder", &Settings::cloudPowder, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much dimmer the diffused light is right at a lit surface than a little inside it (HZD's powdered sugar look): rounded lobes with darker rims and brighter folds; 0 leaves it out."),
+			settings::Field{ "CloudLightErosion", "Cloud light sample erosion", &Settings::cloudLightErosion, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the edge noise's mean erosion the cheap density samples toward the light and the sky take: without it they see a fatter cloud than the one drawn, whose outer shell shadows the lit faces too; 0 leaves them uneroded."),
+			settings::Field{ "CloudLightSamples", "Cloud light samples", &Settings::cloudLightSamples, {}, settings::Range{ 3u, 12u } }.Help("Density samples toward the light at each step, at doubling distances: more reach farther or, with a shorter first step, resolve smaller lobes."),
+			settings::Field{ "CloudLightStep", "Cloud light first step", &Settings::cloudLightStep, {}, settings::Range{ 0.01f, 0.2f } }.Help("Kilometres to the first density sample toward the light; the others double it."),
+			settings::Field{ "CloudSkyDirection", "Cloud sky light direction", &Settings::cloudSkyDirection, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much the sky light follows the part of the sky a cloud's visible face looks at (it faces back toward you on average): clouds toward a low sun take the bluer sky behind you in their shadows, clouds with the sun behind you the bright sky around it; 0 takes the whole sky's mean."),
+			settings::Field{ "CloudEdgeSharpness", "Cloud edge sharpness", &Settings::cloudEdgeSharpness, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much narrower the clouds' edges are, from clear to opaque (up to a tenth of the noise's ramp): crisper outlines and lobes; less toward the base, whose wisps stay soft. 0 leaves the noise's ramp."),
+			settings::Field{ "CloudDebugView", "Cloud debug view", &Settings::cloudDebugView, {}, settings::Range{ 0u, 3u } }.Help("Development aid: 1 the optical depth toward the light (red within 2, green within 10, blue within 50), 2 the light alone, 3 the sky light alone; 0 off."),
+			settings::Field{ "CloudDetailFine", "Cloud fine detail", &Settings::cloudDetailFine, {}, settings::Range{ 0.0f, 1.0f } }.Help("A finer octave of the edge noise (a third of its tile) mixed into the erosion: texture within the lobes; it fades out with distance. 0 leaves it out."),
 			settings::Field{ "CloudForwardScattering", "Cloud forward glow", &Settings::cloudForwardScattering, {}, settings::Range{ 0.0f, 0.8f } }.Help("How much the light diffused through a cloud keeps going forward: clouds between you and the sun glow, their thin edges most (the silver lining); 0 scatters it evenly."),
 			settings::Field{ "CloudForwardFade", "Cloud forward glow depth", &Settings::cloudForwardFade, {}, settings::Range{ 0.0f, 64.0f } }.Help("Optical depth over which the forward glow fades into the cloud: small keeps it to the thin edges against the sun (a silver lining), 0 lets it grow with depth instead (whole clouds glow against the sun)."),
 			settings::Field{ "CloudResolution", "Cloud resolution", &Settings::cloudResolution, {}, settings::Range{ 0u, 1u } }.Help("0: the clouds accumulate at half the screen's resolution (traced at a quarter); 1: at the full resolution (traced at half), sharper and about four times the trace's cost."),
-			settings::Field{ "CloudJitter", "Cloud sample pattern", &Settings::cloudJitter, {}, settings::Range{ 0u, 1u } }.Help("The march's per-pixel start offsets: 0 white noise, 1 interleaved gradient noise stepped by the golden ratio each frame (evener, averages away faster)."),
+			settings::Field{ "CloudJitter", "Cloud sample pattern", &Settings::cloudJitter, {}, settings::Range{ 0u, 1u } }.Help("The march's per-pixel start offsets: 0 white noise each frame, 1 each pixel's own random start stepped by the golden ratio each frame (evener over the frames the history averages, averages away faster)."),
 			settings::Field{ "CloudFreeze", "Freeze the clouds", &Settings::cloudFreeze }.Help("Development aid: the clouds stop drifting with the wind and stay the same between captures."),
 			settings::Field{ "CloudReplaceLayers", "Replace the 2D clouds", &Settings::cloudReplaceLayers }.Help("Where the volumetric clouds draw, the weather's 2D cloud layers fade out and the surfaces take the volumetric clouds' shadows (through Cloud Shadows)."),
 			settings::Field{ "SkyViewSteps", "Sky-view steps", &Settings::skyViewSteps, {}, settings::Range{ 8u, 64u } }.Help("Ray-march steps of the per-frame sky-view LUT.") }

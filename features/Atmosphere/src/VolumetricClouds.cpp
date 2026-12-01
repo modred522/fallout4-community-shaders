@@ -347,7 +347,10 @@ namespace cs::features::atmosphere
 			.shape = { a_inputs.bodies, a_inputs.bodyFill, a_inputs.bodyTop, a_inputs.convection },
 			.types = { a_inputs.fragments, a_inputs.typeProfiles, a_inputs.accumulation, a_inputs.jitter },
 			.high = { _highClouds ? a_inputs.midLayer : 0.0f, a_inputs.midTexture, _highClouds ? a_inputs.cirrus : 0.0f, a_inputs.highShading },
-			.detail = { a_inputs.forwardFade, a_inputs.forwardScattering, a_inputs.curl, a_inputs.penetration }
+			.detail = { a_inputs.forwardFade, a_inputs.forwardScattering, a_inputs.curl, a_inputs.penetration },
+			.shade = { a_inputs.skyOcclusion, a_inputs.groundBounce, a_inputs.multipleFalloff, a_inputs.powder },
+			.detail2 = { a_inputs.detailFine, a_inputs.lightErosion, a_inputs.debugView, a_inputs.skyDirection },
+			.detail3 = { a_inputs.edgeSharpness, 0.0f, 0.0f, 0.0f }
 		};
 		_traceCB->Update(data);
 		_lastCB = data;
