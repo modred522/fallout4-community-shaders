@@ -90,7 +90,9 @@ namespace cs::features::post_processing
 		float meteringHigh = 0.9f;
 		// Night (by game hour) and interiors: an offset on the look's exposure and their own darkest adaptation.
 		float nightExposureOffset = 0.0f;
-		float interiorExposureOffset = 0.0f;
+		// -0.5 EV (2026-12-01, the user's pick): interiors keep the exposure they had before the +0.5 compensation, which
+		// brightened them by about a third (the Third Rail's lamps, Vault 111's cryo pods).
+		float interiorExposureOffset = -0.5f;
 		float adaptationMinNight = -7.0f;
 		float adaptationMinInterior = -7.0f;
 		// Purkinje shift (upstream's, off by default): rod vision blues dim scenes. It fades in below the start
