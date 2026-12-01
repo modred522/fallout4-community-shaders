@@ -86,7 +86,8 @@ namespace cs::features::atmosphere
 		// references, and fewer, more broken clouds on fair days, which the user had found too cloudy.
 		float cloudDetailSize = 0.85f;  // km per detail noise tile
 		float cloudDetail = 0.55f;      // edge erosion
-		std::uint32_t cloudSteps = 64;  // primary ray-march steps
+		// Primary ray-march steps: 48 (2026-12-01, from 64), about 0.3 ms less at 4K with no visible change at 1:1.
+		std::uint32_t cloudSteps = 48;
 		// Scale of the sky light on the clouds: 0.8 (2026-12-01, from 1) with the sky occlusion and the ground light.
 		float cloudAmbient = 0.8f;
 		// Scale of the diffusion term (light scattered many times inside the cloud). 3.4 (2026-11-30, from 2.5): the lit
@@ -130,7 +131,7 @@ namespace cs::features::atmosphere
 		std::uint32_t cloudLightSamples = 6;  // samples toward the light per step, at doubling distances
 		float cloudLightStep = 0.05f;         // km to the first of them
 		float cloudSkyDirection = 1.0f;       // the sky light on a surface facing back along the view (L1 harmonics) over the sphere's mean
-		float cloudEdgeSharpness = 0.0f;      // how much narrower the edge's ramp from clear to opaque is
+		float cloudEdgeSharpness = 1.0f;      // how much narrower the edge's ramp is inside the solid bodies (1: the user's pick, 2026-12-01)
 		std::uint32_t cloudDebugView = 0;     // development views: 1 the optical depth toward the light, 2 the light alone, 3 the sky light alone, 4 the opacity
 		// Quality.
 		std::uint32_t skyViewSteps = 48;
