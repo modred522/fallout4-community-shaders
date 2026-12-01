@@ -259,8 +259,12 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 					continue;
 				}
 				empty = 0.0;
-				// Optical depth toward the light (the moon once the sun is down): samples at doubling distances, only the
-				// first with the edge erosion (the later ones span more than the detail noise's features). Past 70 percent
+				// Optical depth toward the light (the moon once the sun is down): samples at doubling distances. With the light
+				// erosion on (CloudDetail2.y), the samples take the edge erosion while a segment is shorter than about a sixth of
+				// the detail noise's tile, the size of the lobes it carves, so the lobes shade one another (a lit and a shadowed
+				// side to each; with the first sample alone the light saw only the smooth body and every lobe took the same
+				// light); the longer segments span more than the detail's features and take the cheap density with its mean
+				// erosion. Without it only the first sample is eroded. Past 70 percent
 				// opacity the light matters little: half the samples over the same reach (Schneider 2015 likewise turns to
 				// cheap light samples in dense parts).
 				const float lightSamples = transmittance > 0.3 ? a_lightSamples : max(ceil(a_lightSamples * 0.5), 2.0);
@@ -271,7 +275,9 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 					const float distance = CloudMarch.z * exp2(j * stride);
 					const float3 samplePosition = world + lightDir * distance;
 					const float sampleHeight = (samplePosition.z - CloudShell.x) / thickness;
-					lightDepth += Clouds::Density(samplePosition, saturate(sampleHeight), max(footprint * 2.0, distance - previous), j > 0.0) * extinction * (distance - previous);
+					const float segment = distance - previous;
+					const bool cheap = CloudDetail2.y > 0.0 ? segment > CloudNoise.y * 0.15 : j > 0.0;
+					lightDepth += Clouds::Density(samplePosition, saturate(sampleHeight), max(footprint * 2.0, segment), cheap) * extinction * segment;
 					previous = distance;
 				}
 				[branch] if (t - lightT > 5.0)
