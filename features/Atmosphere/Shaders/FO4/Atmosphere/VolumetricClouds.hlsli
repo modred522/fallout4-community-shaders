@@ -43,7 +43,10 @@ cbuffer VolumetricClouds : register(b0)
 	// The high layers: x the altocumulus patches' share of the sky (0: none), y its photograph (array slice), z the cirrus
 	// patches' share, w how much of the photographs' own shading lies over the lighting.
 	float4 CloudHigh;
-	// The edges' detail: z the swirl of the detail noise's samples (km); xyw reserved.
+	// The edges' detail and the light's: x the optical depth the forward glow fades over (0: it grows with depth instead), z
+	// the swirl of the detail noise's samples (km),
+	// w the light's deep share (Nubis 2017's attenuation clamp), y the diffused light's eccentricity where it has crossed the
+	// cloud (Wrenninge's octaves, UE5's multiple scattering eccentricity).
 	float4 CloudDetail;
 };
 

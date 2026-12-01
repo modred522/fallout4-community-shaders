@@ -101,14 +101,17 @@ namespace cs::features::atmosphere
 		float cloudFragments = 1.0f;     // the fragments between the bodies (1: the fair-weather smooth field)
 		float cloudTypeProfiles = 1.0f;  // the cloud types' own profiles and shaping (0: the cumulus and stratocumulus ones alone)
 		// The high cloud layers (photographic textures, Data/Shaders/FO4/Atmosphere/HighClouds).
-		float cloudMidLayer = 0.6f;         // the share of the sky the altocumulus layer's patches cover (with the cloud bodies)
-		std::uint32_t cloudMidTexture = 1;  // which altocumulus photograph (1, soft rows: the user's pick on 2026-11-30)
-		float cloudCirrus = 0.5f;           // the share of the sky the cirrus layer's patches cover (with the cloud bodies)
-		float cloudHighShading = 0.6f;      // how much of the photographs' own shading lies over the lighting
-		float cloudAccumulation = 0.9f;     // the history's share where a texel is traced again (0.9: about twenty frames)
-		std::uint32_t cloudJitter = 1;      // the march's start offsets: 0 white noise, 1 interleaved gradient noise
-		std::uint32_t cloudResolution = 0;  // the clouds' history: 0 half the screen's resolution (traced at a quarter), 1 full (traced at half)
-		float cloudCurl = 0.0f;             // km the detail noise's samples are swirled by (HZD's curl distortion)
+		float cloudMidLayer = 0.6f;           // the share of the sky the altocumulus layer's patches cover (with the cloud bodies)
+		std::uint32_t cloudMidTexture = 1;    // which altocumulus photograph (1, soft rows: the user's pick on 2026-11-30)
+		float cloudCirrus = 0.5f;             // the share of the sky the cirrus layer's patches cover (with the cloud bodies)
+		float cloudHighShading = 0.6f;        // how much of the photographs' own shading lies over the lighting
+		float cloudAccumulation = 0.9f;       // the history's share where a texel is traced again (0.9: about twenty frames)
+		std::uint32_t cloudJitter = 1;        // the march's start offsets: 0 white noise, 1 interleaved gradient noise
+		std::uint32_t cloudResolution = 0;    // the clouds' history: 0 half the screen's resolution (traced at a quarter), 1 full (traced at half)
+		float cloudCurl = 0.0f;               // km the detail noise's samples are swirled by (HZD's curl distortion)
+		float cloudPenetration = 0.0f;        // light carried deep into the clouds (Nubis 2017's attenuation clamp; 0.7 there)
+		float cloudForwardFade = 16.0f;       // the optical depth over which the diffused light's forward bias fades (0: it grows instead)
+		float cloudForwardScattering = 0.0f;  // the eccentricity of the light diffused through the clouds (Wrenninge's octaves, UE5)
 		// Quality.
 		std::uint32_t skyViewSteps = 48;
 	};
@@ -181,6 +184,9 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudHighShading", "High cloud photo shading", &Settings::cloudHighShading, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the photographs' own light and shade the high layers keep over the game's lighting."),
 			settings::Field{ "CloudAccumulation", "Cloud temporal accumulation", &Settings::cloudAccumulation, {}, settings::Range{ 0.0f, 0.95f } }.Help("How much of the previous frames each traced texel keeps: higher averages away more of the march's noise (grain), too high smears moving clouds."),
 			settings::Field{ "CloudCurl", "Cloud edge swirl", &Settings::cloudCurl, {}, settings::Range{ 0.0f, 0.5f } }.Help("Kilometres the edge noise is swirled by (strongest at the base): breaks straight edges and adds turbulence; 0 leaves it off."),
+			settings::Field{ "CloudPenetration", "Cloud light penetration", &Settings::cloudPenetration, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much sunlight reaches deep into the clouds through forward scattering (the light falls off four times slower for this share): lit, luminous clouds and glowing edges against the sun; 0 leaves the plain falloff."),
+			settings::Field{ "CloudForwardScattering", "Cloud forward glow", &Settings::cloudForwardScattering, {}, settings::Range{ 0.0f, 0.8f } }.Help("How much the light diffused through a cloud keeps going forward: clouds between you and the sun glow, their thin edges most (the silver lining); 0 scatters it evenly."),
+			settings::Field{ "CloudForwardFade", "Cloud forward glow depth", &Settings::cloudForwardFade, {}, settings::Range{ 0.0f, 64.0f } }.Help("Optical depth over which the forward glow fades into the cloud: small keeps it to the thin edges against the sun (a silver lining), 0 lets it grow with depth instead (whole clouds glow against the sun)."),
 			settings::Field{ "CloudResolution", "Cloud resolution", &Settings::cloudResolution, {}, settings::Range{ 0u, 1u } }.Help("0: the clouds accumulate at half the screen's resolution (traced at a quarter); 1: at the full resolution (traced at half), sharper and about four times the trace's cost."),
 			settings::Field{ "CloudJitter", "Cloud sample pattern", &Settings::cloudJitter, {}, settings::Range{ 0u, 1u } }.Help("The march's per-pixel start offsets: 0 white noise, 1 interleaved gradient noise stepped by the golden ratio each frame (evener, averages away faster)."),
 			settings::Field{ "CloudFreeze", "Freeze the clouds", &Settings::cloudFreeze }.Help("Development aid: the clouds stop drifting with the wind and stay the same between captures."),

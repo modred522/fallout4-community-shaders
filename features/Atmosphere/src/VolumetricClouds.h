@@ -36,8 +36,10 @@ namespace cs::features::atmosphere
 		// photographs' own shading.
 		float midLayer = 0.0f, midTexture = 0.0f, cirrus = 0.0f, highShading = 0.6f;
 		float accumulation = 0.9f, jitter = 1.0f;
-		float curl = 0.0f;            // the swirl of the edges' detail noise (km)
-		bool fullResolution = false;  // the history at the screen's resolution (the trace at half of it), else half and a quarter  // the history's share at a traced texel; the start offsets' pattern
+		float curl = 0.0f;                              // the swirl of the edges' detail noise (km)
+		float penetration = 0.0f, forwardFade = 16.0f;  // the light's deep share; the depth the forward glow fades over
+		float forwardScattering = 0.0f;                 // the diffused light's eccentricity
+		bool fullResolution = false;                    // the history at the screen's resolution (the trace at half of it), else half and a quarter  // the history's share at a traced texel; the start offsets' pattern
 		float phase[4]{};
 		std::uint32_t frame = 0;
 	};

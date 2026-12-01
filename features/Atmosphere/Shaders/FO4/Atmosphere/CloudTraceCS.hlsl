@@ -209,7 +209,8 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 		const bool sunLit = sunDir.z > -0.055;
 		const float3 lightDir = sunLit ? sunDir : moonDir;
 		const float lightIlluminance = (sunLit ? FO4SharedData::AtmosphereData[7].x : FO4SharedData::AtmosphereData[9].x * smoothstep(-0.055, -0.12, sunDir.z)) * skyScale;
-		const float lightPhase = Clouds::Phase(dot(dir, lightDir), 1.0);
+		const float lightCos = dot(dir, lightDir);
+		const float lightPhase = Clouds::Phase(lightCos, 1.0);
 		// The light's transmittance through the atmosphere, refreshed every 5 km along the ray (it barely changes
 		// within a cloud).
 		float3 lightTransmittance = 0.0;
@@ -274,8 +275,18 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 				// surface the diffusive field's fluence is two to three times the incident flux, so the isotropic share
 				// 1 / (4 pi) is scaled by CloudMarch.w (3.4 by default: a thick cloud's lit face reflects about 0.85 of the light).
 				const float diffuse = 1.0 / (1.0 + 0.11 * lightDepth);
-				const float multiple = msStrength * diffuse / (4.0 * Clouds::PI);
-				const float beer = exp(-lightDepth);
+				// The diffused light keeps part of the droplets' forward bias (Wrenninge 2013 lowers the eccentricity per scattering
+				// order, UE5 likewise): after a few scatterings, where the light has crossed a thin part of the cloud (an edge
+				// against the sun), it still goes on forward; deep inside, after many, it has turned about even. So the thin edges
+				// between the camera and the sun glow brightest (the silver lining) and the thick body less. The lobe only adds over
+				// the even scattering (as Nubis 2017 adds its silver lining lobe by a max): alone it took light from the back angles
+				// and greyed the clouds seen with the sun behind the camera.
+				const float diffusedPhase = max(1.0 / (4.0 * Clouds::PI), Clouds::HenyeyGreenstein(CloudDetail.y * (CloudDetail.x > 0.0 ? exp(-lightDepth / CloudDetail.x) : saturate((lightDepth - 1.0) / 8.0)), lightCos));
+				const float multiple = msStrength * diffuse * diffusedPhase;
+				// Nubis 2017's attenuation clamp: a share of the light falls off four times slower, the forward-scattered light that
+				// reaches deep into a cloud and through its thin edges (plain Beer's law leaves a backlit edge, crossed by a few
+				// hundred metres of thin cloud, black).
+				const float beer = max(exp(-lightDepth), CloudDetail.w * exp(-0.25 * lightDepth));
 				const float scatter = beer * lightPhase + multiple;
 				// The base is lit by the ground and the top by the sky.
 				const float3 skyLight = ambient * lerp(CloudLighting.y, 1.0, saturate(height));
