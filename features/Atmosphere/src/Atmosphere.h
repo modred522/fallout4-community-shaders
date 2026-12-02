@@ -2,6 +2,7 @@
 
 #include "AtmosphereConstants.h"
 #include "AtmosphereSettings.h"
+#include "Celestial.h"
 #include "CloudProvider.h"
 #include "Feature.h"
 #include "FeatureCategories.h"
@@ -73,6 +74,11 @@ namespace cs::features
 			DirectX::XMFLOAT3 sunDir{ 0.0f, 0.0f, 1.0f };
 			DirectX::XMFLOAT3 moonDir{ 0.0f, 0.0f, -1.0f };
 			bool moonVisible = false;
+			// The billboards' fades (the game's and Sky Sync's: the sun's disc property, the moon mesh's blend alpha) and the
+			// moon disc's angular radius (radians), for the camera's glare.
+			float sunFade = 0.0f;
+			float moonFade = 0.0f;
+			float moonRadius = 0.0f;
 			float cameraAltitudeKm = 0.01f;
 			// Measured top-of-atmosphere illuminance (luminance, FO4 light units); 0 until measured.
 			float sunIlluminance = 0.0f;
@@ -132,9 +138,20 @@ namespace cs::features
 		void UpdateInputs();
 		Params BuildParams();
 		void RenderLuts(ID3D11DeviceContext* a_context, const Params& a_params);
+		// The sky consumers' textures (FO4/Atmosphere/Fog.hlsli and Sky.hlsli) at their slots, for the frame's draws or, at
+		// a cube capture, the reflection cube's.
+		struct ConsumerViews
+		{
+			std::array<ID3D11ShaderResourceView*, 4> sky{};     // cs::render::kAtmosphereSkySlot
+			std::array<ID3D11ShaderResourceView*, 2> froxel{};  // kAtmosphereFroxelSlot
+			std::array<ID3D11ShaderResourceView*, 2> clouds{};  // kAtmosphereCloudSlot
+		};
+		[[nodiscard]] ConsumerViews GetConsumerViews(bool a_cubeCapture) const;
 		void BindConsumers(ID3D11DeviceContext* a_context);
-		// PreDeferredComposite: the aerial perspective volume, once the frame's camera is set.
+		// PreDeferredComposite, once the frame's camera is set: the volumetric clouds, the fog, then the bright sources.
 		void OnPreComposite();
+		// The aerial perspective volume, the fog's cloud map and sky cube, and the froxel volume.
+		void RenderFog();
 
 		settings::LiveSettings<atmosphere::kSchema> _live;
 		const Settings& _settings = _live.Get();
@@ -194,8 +211,16 @@ namespace cs::features
 		[[nodiscard]] float CloudLayersReplaced() const noexcept { return _cloudLayersReplaced.load(std::memory_order_relaxed); }
 		bool _cloudMapVolumetric = false;
 		float _cloudWindX = 0.0f, _cloudWindY = 0.0f;
+		// The sun's and moon's light that reaches the camera, for Post Processing's glare (W0.3 review, item 3d): the
+		// sources from the frame's parameters, the game's 2D layers' share at the post-deferred prepass (before the
+		// volumetric clouds take Cloud Shadows' cube over), the rest once the clouds and the fog are rendered.
+		void UpdateBrightSources();
+		std::unique_ptr<atmosphere::celestial::BrightSources> _brightSources;
+		std::array<atmosphere::celestial::Source, 2> _celestialSources{};
 		// The sun's last logged heading and elevation (degrees; test tooling).
 		float _loggedSunHeading = -1000.0f, _loggedSunElevation = -1000.0f;
+		float _loggedMoonHeading = -1000.0f, _loggedMoonElevation = -1000.0f;
+		float _loggedMoonRadius = -1.0f;  // radians
 
 		// Sky-matched fog cube: the host's sky reflection cube blurred into 32^2 faces with mips (SkyFogCS.hlsl).
 		static constexpr UINT kSkyFogSize = 32;

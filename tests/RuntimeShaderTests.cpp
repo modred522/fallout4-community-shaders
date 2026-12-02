@@ -116,6 +116,8 @@ namespace
 			{ "FO4/Atmosphere/CloudTraceCS.hlsl", "cs_5_0", {}, { Toggle("FO4CS_SUBSTRATE") }, "CS_CloudCube" },
 			{ "FO4/Atmosphere/CloudTraceCS.hlsl", "cs_5_0", {}, { Toggle("FO4CS_SUBSTRATE") }, "CS_CloudShadowCubeCopy" },
 			{ "FO4/Atmosphere/CloudCompositePS.hlsl", "ps_5_0", { { "FO4CS_SUBSTRATE", "1" } } },
+			{ "FO4/Atmosphere/CelestialCS.hlsl", "cs_5_0", { { "FO4CS_SUBSTRATE", "1" } }, {}, "CS_CelestialLayers" },
+			{ "FO4/Atmosphere/CelestialCS.hlsl", "cs_5_0", { { "FO4CS_SUBSTRATE", "1" } }, {}, "CS_CelestialSources" },
 			{ "FO4/Atmosphere/FroxelCS.hlsl", "cs_5_0", {}, { Toggle("FO4CS_SUBSTRATE"), Toggle("VOLUMETRIC_SHADOWS") }, "CS_FroxelInject" },
 			{ "FO4/Atmosphere/FroxelCS.hlsl", "cs_5_0", {}, { Toggle("FO4CS_SUBSTRATE"), Toggle("VOLUMETRIC_SHADOWS") }, "CS_FroxelIntegrate" },
 			{ "FO4/PostProcessing/HistogramCS.hlsl", "cs_5_0", {}, {}, "CS_Histogram" },

@@ -712,7 +712,13 @@ namespace
 			ABI_AS(Trace, phase, "CloudPhase"), ABI_AS(Trace, lighting, "CloudLighting"), ABI_AS(Trace, temporal, "CloudTemporal"),
 			ABI_AS(Trace, shadowMap, "CloudShadowMapView"), ABI_AS(Trace, shape, "CloudShape"), ABI_AS(Trace, types, "CloudTypes"), ABI_AS(Trace, high, "CloudHigh"),
 			ABI_AS(Trace, detail, "CloudDetail"), ABI_AS(Trace, shade, "CloudShade"), ABI_AS(Trace, detail2, "CloudDetail2"), ABI_AS(Trace, detail3, "CloudDetail3") };
-		return CheckPassBuffer(a_root / "FO4/Atmosphere/CloudTraceCS.hlsl", a_root, "cs_5_0", "CS_CloudTrace", { { "FO4CS_SUBSTRATE", "" } }, "VolumetricClouds", 0, sizeof(Trace), trace);
+		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/CloudTraceCS.hlsl", a_root, "cs_5_0", "CS_CloudTrace", { { "FO4CS_SUBSTRATE", "" } }, "VolumetricClouds", 0, sizeof(Trace), trace);
+			!error.empty())
+			return error;
+		const ABIField celestial[]{ ABI_AS(CelestialSourceConstants, source, "Source"), ABI_AS(CelestialSourceConstants, sourceLight, "SourceLight"),
+			ABI_AS(CelestialSourceConstants, options, "Options") };
+		return CheckPassBuffer(a_root / "FO4/Atmosphere/CelestialCS.hlsl", a_root, "cs_5_0", "CS_CelestialSources", { { "FO4CS_SUBSTRATE", "" } }, "CelestialSources", 0,
+			sizeof(CelestialSourceConstants), celestial);
 	}
 
 	// Post Processing's passes and its ISHDR tonemap (features/PostProcessing/src/PostProcessingConstants.h).
@@ -760,7 +766,8 @@ namespace
 		const ABIField tonemap[]{ ABI_AS(Tonemap, exposure, "PPExposure"), ABI_AS(Tonemap, bloom, "PPBloom"), ABI_AS(Tonemap, game, "PPGame"),
 			ABI_AS(Tonemap, creative, "PPCreative"), ABI_AS(Tonemap, night, "PPNight"), ABI_AS(Tonemap, nightTint, "PPNightTint"), ABI_AS(Tonemap, local0, "PPLocal0"),
 			ABI_AS(Tonemap, local1, "PPLocal1"), ABI_AS(Tonemap, local2, "PPLocal2"), ABI_AS(Tonemap, local3, "PPLocal3"),
-			ABI_AS(Tonemap, grade, "PPGrade"), ABI_AS(Tonemap, whiteBalance, "PPWhiteBalance"), ABI_AS(Tonemap, gradeTint, "PPGradeTint") };
+			ABI_AS(Tonemap, grade, "PPGrade"), ABI_AS(Tonemap, whiteBalance, "PPWhiteBalance"), ABI_AS(Tonemap, gradeTint, "PPGradeTint"),
+			ABI_AS(Tonemap, glare, "PPGlare"), ABI_AS(Tonemap, glareView, "PPGlareView"), ABI_AS(Tonemap, glareSource, "PPGlareSource") };
 		return CheckPassBuffer(std::filesystem::path(FO4CS_TEST_SHADER_DIR) / "TonemapProbe.hlsl", a_root, "ps_5_0", "main", {}, "PostProcessTonemap", 8, sizeof(Tonemap),
 			tonemap);
 	}

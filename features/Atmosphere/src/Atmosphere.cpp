@@ -3,6 +3,7 @@
 #include <limits>
 #include <mutex>
 
+#include "Celestial.h"
 #include "CloudShadows.h"
 #include "LightLimitFix.h"
 #include "Log.h"
@@ -29,6 +30,7 @@
 #include "VolumetricShadows.h"
 #include "World/Moon.h"
 #include "World/Sky.h"
+#include "World/SunPlacement.h"
 
 #include "RE/T/TES.h"
 #include "RE/T/TESObjectCELL.h"
@@ -93,8 +95,6 @@ namespace cs::features
 		constexpr float kOzoneHalfWidth = 15.0f;
 		constexpr float kRayleigh[3]{ 5.802e-3f, 13.558e-3f, 33.1e-3f };
 		constexpr float kOzone[3]{ 0.650e-3f, 1.881e-3f, 0.085e-3f };
-		// Sun angular radius 0.2678 degrees.
-		constexpr float kSunCosRadius = 0.99998907f;
 		// Distance (world units) at which the weather's fog reaches half its density for a haze multiplier of 1. NAC keeps
 		// the fog far distance at 600000 for every weather and sets density through the fog power (clear 0.32, overcast
 		// 0.28, rain 0.19, fog 0.08), so the half distance is the visibility measure; NAC clear gives about 70000.
@@ -756,14 +756,19 @@ namespace cs::features
 		});
 		// Cloud Shadows fills its occlusion cube from the 2D layers with the sky (and clears the rest at the prepass); where
 		// the volumetric clouds replace the layers, they write it before the lights, so every receiver takes their shadows.
+		// The bright sources take the 2D layers' share from the cube first, while it still holds the layers as drawn.
 		cs::engine::RegisterPostDeferredPrePass(
 			*this, [this] {
-				if (!CanRun() || !_volumetricClouds || CloudLayersReplaced() <= 0.0f || _inputs.interior)
+				auto* context = cs::engine::GetImmediateContext();
+				if (!CanRun() || _inputs.interior || !context)
 					return;
-				if (auto* context = cs::engine::GetImmediateContext()) {
-					const auto target = CloudShadows::GetSingleton()->GetOcclusionTarget();
-					_volumetricClouds->WriteLayerShadows(context, target.uav, target.size);
-				}
+				const auto* cloudShadows = CloudShadows::GetSingleton();
+				if (_brightSources && _produced.load(std::memory_order_acquire))
+					_brightSources->SampleLayers(context, _celestialSources, cloudShadows->GetOcclusionSRV());
+				if (!_volumetricClouds || CloudLayersReplaced() <= 0.0f)
+					return;
+				const auto target = cloudShadows->GetOcclusionTarget();
+				_volumetricClouds->WriteLayerShadows(context, target.uav, target.size);
 			},
 			cs::engine::HookPriority::Late);
 		if (!cs::engine::RegisterPreDeferredComposite(*this, [this] { OnPreComposite(); }))
@@ -823,6 +828,10 @@ namespace cs::features
 		}
 		if (_volumetricClouds && !_volumetricClouds->ReloadShaders()) {
 			a_error = "a volumetric cloud shader did not compile (see the log); the previous shaders stay";
+			return false;
+		}
+		if (_brightSources && !_brightSources->ReloadShaders()) {
+			a_error = "a bright source shader did not compile (see the log); the previous shaders stay";
 			return false;
 		}
 		at::FrameScheduler::Invalidate(_mediumTask);
@@ -926,6 +935,8 @@ namespace cs::features
 		}
 		if (auto clouds = std::make_unique<atmosphere::VolumetricClouds>(); clouds->Create(a_device))
 			_volumetricClouds = std::move(clouds);
+		if (auto sources = std::make_unique<atmosphere::celestial::BrightSources>(); sources->Create(a_device))
+			_brightSources = std::move(sources);
 		if (auto provider = std::make_unique<LayerCloudProvider>(); provider->Create())
 			_cloudProvider = std::move(provider);
 		_froxelCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<FroxelCB>());
@@ -940,6 +951,7 @@ namespace cs::features
 		at::FrameScheduler::Invalidate(_mediumTask);
 		at::FrameScheduler::Invalidate(_skyViewTask);
 		_produced.store(false, std::memory_order_release);
+		cs::engine::SuppressSunLensFlare(false);
 	}
 
 	// The callbacks stop but WriteSharedData still runs for an enabled feature: stop publishing the last parameters and
@@ -949,6 +961,7 @@ namespace cs::features
 		_produced.store(false, std::memory_order_release);
 		_froxelValid.store(false, std::memory_order_release);
 		SkySync::GetSingleton()->RequestGodrayScale(1.0f);
+		cs::engine::SuppressSunLensFlare(false);
 	}
 
 	void Atmosphere::ResetHistory() noexcept
@@ -958,6 +971,8 @@ namespace cs::features
 		_skyFogValid.store(false, std::memory_order_release);
 		if (_volumetricClouds)
 			_volumetricClouds->Invalidate();
+		if (_brightSources)
+			_brightSources->Reset();
 	}
 
 	void Atmosphere::UpdateInputs()
@@ -982,21 +997,24 @@ namespace cs::features
 			_inputs.sunDir = sun;
 		else if (haveLight)
 			_inputs.sunDir = toLight;
-		{
-			// Test tooling reads this (SkinTests/survey.py aims its views by it): the heading that faces the sun (0 north,
-			// 90 east) and its elevation, logged when either moves by more than 2 degrees.
+		_inputs.sunFade = cs::engine::GetSunGlare().intensity;
+		// Test tooling reads these (SkinTests/survey.py aims its views by them): the heading that faces the sun or the
+		// moon (0 north, 90 east) and its elevation, logged when either moves by more than 2 degrees.
+		const auto logHeading = [](const char* a_body, const DirectX::XMFLOAT3& a_dir, float& a_heading, float& a_elevation) {
 			constexpr float kDegrees = 57.2957795f;
-			const auto& s = _inputs.sunDir;
-			const float heading = std::fmod(std::atan2(s.x, s.y) * kDegrees + 360.0f, 360.0f);
-			const float elevation = std::asin(std::clamp(s.z, -1.0f, 1.0f)) * kDegrees;
-			if (std::abs(heading - _loggedSunHeading) > 2.0f || std::abs(elevation - _loggedSunElevation) > 2.0f) {
-				_loggedSunHeading = heading;
-				_loggedSunElevation = elevation;
-				L->info("Sky & Atmosphere: sun heading {:.1f} elevation {:.1f}", heading, elevation);
+			const float heading = std::fmod(std::atan2(a_dir.x, a_dir.y) * kDegrees + 360.0f, 360.0f);
+			const float elevation = std::asin(std::clamp(a_dir.z, -1.0f, 1.0f)) * kDegrees;
+			if (std::abs(heading - a_heading) > 2.0f || std::abs(elevation - a_elevation) > 2.0f) {
+				a_heading = heading;
+				a_elevation = elevation;
+				L->info("Sky & Atmosphere: {} heading {:.1f} elevation {:.1f}", a_body, heading, elevation);
 			}
-		}
+		};
+		logHeading("sun", _inputs.sunDir, _loggedSunHeading, _loggedSunElevation);
 
 		_inputs.moonVisible = false;
+		_inputs.moonFade = 0.0f;
+		_inputs.moonRadius = 0.0f;
 		if (const auto* sky = RE::Sky::GetSingleton()) {
 			const RE::Moon* moon = sky->masser ? sky->masser : sky->secunda;
 			if (moon && moon->root && !moon->root->GetAppCulled()) {
@@ -1004,6 +1022,16 @@ namespace cs::features
 				_inputs.moonDir = { dir.x, dir.y, dir.z };
 				Normalize(_inputs.moonDir);
 				_inputs.moonVisible = true;
+				_inputs.moonFade = cs::engine::moon::GetFade(*moon);
+				if (const auto camera = cs::engine::GetCapturedWorldCameraRecord()) {
+					const auto origin = cs::engine::CameraWorldOrigin(*camera);
+					_inputs.moonRadius = cs::engine::moon::GetDiscRadius(*moon, { origin.x, origin.y, origin.z });
+				}
+				if (std::abs(_inputs.moonRadius - _loggedMoonRadius) > 0.05f * _loggedMoonRadius) {
+					_loggedMoonRadius = _inputs.moonRadius;
+					L->info("Sky & Atmosphere: moon disc radius {:.2f} degrees", _inputs.moonRadius * 57.2957795f);
+				}
+				logHeading("moon", _inputs.moonDir, _loggedMoonHeading, _loggedMoonElevation);
 			}
 			// Haze from the weather's fog distance, blended through weather transitions.
 			const float day = std::clamp((_inputs.sunDir.z + 0.1f) / 0.2f, 0.0f, 1.0f);
@@ -1198,7 +1226,7 @@ namespace cs::features
 			const float blend = _frames <= 1 || _snapFrames > 0 ? 1.0f : 1.0f - std::exp(-delta / 0.5f);
 			_inputs.brightnessScale = std::exp(std::lerp(std::log(_inputs.brightnessScale), std::log(target), blend));
 		}
-		p[ATMOSPHERE_ROW_SKY_SUN] = { skySun.x, skySun.y, skySun.z, kSunCosRadius };
+		p[ATMOSPHERE_ROW_SKY_SUN] = { skySun.x, skySun.y, skySun.z, std::cos(atmosphere::celestial::SunRadius(_settings)) };
 		const float sunLight = _inputs.interior ? 0.0f : sun;
 		p[ATMOSPHERE_ROW_SUN_LIGHT] = { sunLight, sunLight, sunLight, _settings.multipleScattering };
 		p[ATMOSPHERE_ROW_MOON] = { _inputs.moonDir.x, _inputs.moonDir.y, _inputs.moonDir.z, kProducedMarker };
@@ -1235,6 +1263,18 @@ namespace cs::features
 		p[ATMOSPHERE_ROW_LAYERS] = { 1.0f - replaced, _settings.fixCloudJitter ? 1.0f : 0.0f, 0.0f, 0.0f };
 		p[ATMOSPHERE_ROW_VEIL] = { _inputs.fogVeil * fogDensity, _inputs.fogVeilStart, 1.0f / (std::max)(_inputs.fogVeilWidth, 1e-4f),
 			_inputs.interior ? 0.0f : authored * _settings.coveredStockFog };
+		const atmosphere::celestial::Inputs celestial{ .sunDisc = _inputs.sunDir,
+			.sunIlluminance = sun,
+			.moonIlluminance = moonMeasured,
+			.moonDirection = _inputs.moonDir,
+			.moonRadius = _inputs.moonVisible ? _inputs.moonRadius : 0.0f,
+			.sunFade = _inputs.sunFade,
+			.moonFade = _inputs.moonFade,
+			.interior = _inputs.interior };
+		const auto celestialRows = atmosphere::celestial::MakeRows(_settings, celestial);
+		_celestialSources = atmosphere::celestial::MakeSources(_settings, celestial);
+		p[ATMOSPHERE_ROW_SUN_DISC] = { celestialRows.sunDisc.x, celestialRows.sunDisc.y, celestialRows.sunDisc.z, celestialRows.sunDisc.w };
+		p[ATMOSPHERE_ROW_CELESTIAL] = { celestialRows.celestial.x, celestialRows.celestial.y, celestialRows.celestial.z, celestialRows.celestial.w };
 		return p;
 	}
 
@@ -1248,6 +1288,7 @@ namespace cs::features
 		if (!CanRun() || (_inputs.interior && !(_settings.volumetricInteriors && _settings.fog)) || (!_inputs.interior && cs::engine::IsSkyHidden())) {
 			_produced.store(false, std::memory_order_release);
 			SkySync::GetSingleton()->RequestGodrayScale(1.0f);
+			cs::engine::SuppressSunLensFlare(false);
 			return;
 		}
 		auto* context = cs::engine::GetImmediateContext();
@@ -1265,6 +1306,8 @@ namespace cs::features
 		}
 		_lastGameHour = _inputs.gameHour;
 		_params = BuildParams();
+		// The sky's own sun takes the camera's glare instead of the weather's painted lens flare.
+		cs::engine::SuppressSunLensFlare(_params[ATMOSPHERE_ROW_CELESTIAL].z > 0.5f);
 		if (_snapFrames > 0)
 			--_snapFrames;
 		CS_LOG_EVERY_MS(L, 3000, spdlog::level::info,
@@ -1359,34 +1402,41 @@ namespace cs::features
 		a_context->CSSetConstantBuffers(0, 1, &buffer);
 	}
 
+	Atmosphere::ConsumerViews Atmosphere::GetConsumerViews(bool a_cubeCapture) const
+	{
+		const bool ready = _produced.load(std::memory_order_acquire) && _transmittance && _skyViewSRV;
+		const bool fog = ready && _aerialValid.load(std::memory_order_acquire) && _ambient;
+		ConsumerViews views;
+		views.sky = { ready ? _transmittance->srv.get() : nullptr, ready ? _skyViewSRV.get() : nullptr, fog ? _aerialSRV.get() : nullptr,
+			fog ? _ambient->srv.get() : nullptr };
+		views.froxel = { fog && _froxelValid.load(std::memory_order_acquire) ? _integratedSRV.get() : nullptr,
+			fog && _skyFogWeight.load(std::memory_order_relaxed) > 0.0f ? _skyFogSRV.get() : nullptr };
+		// The clouds for the reflection cube, only while the host renders it (the main view takes PostForwardSky's
+		// composite), and their opacity over the main view for the stars, moon and sun behind them.
+		const bool clouds = ready && _volumetricClouds && CloudLayersReplaced() > 0.0f;
+		views.clouds = { clouds && a_cubeCapture ? _volumetricClouds->CloudCube() : nullptr, clouds && !a_cubeCapture ? _volumetricClouds->CloudMask() : nullptr };
+		return views;
+	}
+
 	void Atmosphere::BindConsumers(ID3D11DeviceContext* a_context)
 	{
 		if (!a_context)
 			return;
-		const bool ready = _produced.load(std::memory_order_acquire) && _transmittance && _skyViewSRV;
-		const bool fog = ready && _aerialValid.load(std::memory_order_acquire) && _ambient;
-		ID3D11ShaderResourceView* views[4]{
-			ready ? _transmittance->srv.get() : nullptr,
-			ready ? _skyViewSRV.get() : nullptr,
-			fog ? _aerialSRV.get() : nullptr,
-			fog ? _ambient->srv.get() : nullptr
-		};
-		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereSkySlot.first, 4, views);
-		ID3D11ShaderResourceView* froxel[2]{ fog && _froxelValid.load(std::memory_order_acquire) ? _integratedSRV.get() : nullptr,
-			fog && _skyFogWeight.load(std::memory_order_relaxed) > 0.0f ? _skyFogSRV.get() : nullptr };
-		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereFroxelSlot.first, 2, froxel);
-		// The clouds for the reflection cube, only while the host renders it (the main view takes PostForwardSky's
-		// composite), and their opacity over the main view for the stars, moon and sun behind them.
-		const bool clouds = ready && _volumetricClouds && CloudLayersReplaced() > 0.0f;
-		const bool cubeCapture = cs::engine::GetSkyReflectionCubeCapture().has_value();
-		ID3D11ShaderResourceView* cloudViews[2]{ clouds && cubeCapture ? _volumetricClouds->CloudCube() : nullptr,
-			clouds && !cubeCapture ? _volumetricClouds->CloudMask() : nullptr };
-		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereCloudSlot.first, 2, cloudViews);
+		auto views = GetConsumerViews(cs::engine::GetSkyReflectionCubeCapture().has_value());
+		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereSkySlot.first, 4, views.sky.data());
+		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereFroxelSlot.first, 2, views.froxel.data());
+		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereCloudSlot.first, 2, views.clouds.data());
 	}
 
 	void Atmosphere::OnPreComposite()
 	{
 		RenderClouds();
+		RenderFog();
+		UpdateBrightSources();
+	}
+
+	void Atmosphere::RenderFog()
+	{
 		if (!_produced.load(std::memory_order_acquire) || !_settings.fog || !_aerialCS || !_aerialUAV) {
 			// Without the volume this frame: the native godrays back at full scale, and no stale history on resume.
 			SkySync::GetSingleton()->RequestGodrayScale(1.0f);
@@ -1432,6 +1482,39 @@ namespace cs::features
 		D3D11_TEXTURE2D_DESC desc{};
 		texture->GetDesc(&desc);
 		RenderFroxels(context, desc.Width, desc.Height);
+	}
+
+	void Atmosphere::UpdateBrightSources()
+	{
+		if (!_brightSources)
+			return;
+		auto* context = cs::engine::GetImmediateContext();
+		if (!context || !CanRun() || !_produced.load(std::memory_order_acquire) || _inputs.interior) {
+			_brightSources->Reset();
+			return;
+		}
+		const auto* timer = RE::BSTimer::GetSingleton();
+		const float delta = timer ? (std::max)(timer->realTimeDelta, 0.0f) : 0.0f;
+		// The sky's own lookups (Fog.hlsli, Sky.hlsli) as the main view's sky draws bind them, the clouds' opacity among them.
+		const auto consumers = GetConsumerViews(false);
+		atmosphere::celestial::SourceViews views{ .depth = cs::engine::GetDepthStencilDepthSRV(RE::BSGraphics::DepthStencilTargetID::kMain) };
+		if (consumers.clouds[1] && _volumetricClouds) {
+			views.cloudHistory = _volumetricClouds->CloudHistory();
+			views.cloudMask = consumers.clouds[1];
+		}
+		cs::render::ScopedComputeSharedDataBinding substrate(context);
+		context->CSSetShaderResources(cs::render::kAtmosphereSkySlot.first, 4, consumers.sky.data());
+		context->CSSetShaderResources(cs::render::kAtmosphereFroxelSlot.first, 2, consumers.froxel.data());
+		context->CSSetShaderResources(cs::render::kAtmosphereCloudSlot.first, 2, consumers.clouds.data());
+		ID3D11SamplerState* sampler = cs::render::GetLinearClampSampler();
+		context->CSSetSamplers(cs::render::kLinearClampSamplerSlot.first, 1, &sampler);
+		_brightSources->Update(context, _celestialSources, views, delta);
+		const ConsumerViews none;
+		context->CSSetShaderResources(cs::render::kAtmosphereSkySlot.first, 4, none.sky.data());
+		context->CSSetShaderResources(cs::render::kAtmosphereFroxelSlot.first, 2, none.froxel.data());
+		context->CSSetShaderResources(cs::render::kAtmosphereCloudSlot.first, 2, none.clouds.data());
+		ID3D11SamplerState* noSampler = nullptr;
+		context->CSSetSamplers(cs::render::kLinearClampSamplerSlot.first, 1, &noSampler);
 	}
 
 	// The volumetric clouds' frame: the weather's coverage and type, the layer from the settings, the wind's drift.
@@ -1864,6 +1947,8 @@ namespace cs::features
 			field(&Settings::cloudRelight, { .format = "%.2f" });
 			field(&Settings::sunGlare, { .format = "%.2f" });
 			field(&Settings::starBrightness, { .format = "%.2f" });
+			field(&Settings::sunDiameter, { .format = "%.2f deg" });
+			field(&Settings::sunDiscBrightness, { .format = "%.0f", .flags = dmui::ui::SliderFlags::kLogarithmic });
 		}
 		if (const ui::Section section{ "atmosphere-medium", "Atmosphere" }; section) {
 			field(&Settings::haze, { .format = "%.2f" });
@@ -2024,6 +2109,7 @@ namespace cs::features
 		}
 		if (const ui::Section section{ "atmosphere-night", "Night" }; section) {
 			field(&Settings::moonBrightness, { .format = "%.2f" });
+			field(&Settings::moonDiscBrightness, { .format = "%.1f", .flags = dmui::ui::SliderFlags::kLogarithmic });
 			field(&Settings::nightAirglow, { .format = "%.4f" });
 			field(&Settings::sunIlluminance, { .format = "%.2f" });
 		}
@@ -2031,6 +2117,7 @@ namespace cs::features
 		if (const ui::Section section{ "atmosphere-review", "Baseline fixes (review)" }; section) {
 			field(&Settings::fixCloudOcclusion);
 			field(&Settings::fixCloudJitter);
+			field(&Settings::fixCelestialBodies);
 		}
 		if (const ui::Section section{ "atmosphere-performance", "Performance" }; section) {
 			field(&Settings::skyViewSteps);

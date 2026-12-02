@@ -140,5 +140,9 @@ namespace cs::features
 		// Frame whose PreImagespace produced exposure, bloom and LUT for the tonemap; others keep the vanilla path.
 		std::atomic<std::uint64_t> _producedFrame{ ~0ull };
 		TonemapCB _tonemapData{};
+		// The camera's glare: this frame's bright sources (Sky & Atmosphere's, Render/BrightSources.h) into the tonemap's
+		// constants, and their light for BindTonemap; null without a producer this frame.
+		void StoreGlare(TonemapCB& a_data);
+		ID3D11ShaderResourceView* _glareSources = nullptr;
 	};
 }

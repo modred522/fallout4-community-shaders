@@ -92,6 +92,11 @@ namespace Atmosphere
 		float stockFogShare;     // the stock fog's share outdoors (covered weathers)
 		float layerVisibility;   // the game's 2D cloud layers (the volumetric clouds replace them)
 		bool cloudUnjittered;    // the clouds' history is traced without the anti-aliasing's jitter (CloudHistory.hlsli)
+		float3 sunDisc;          // the drawn sun disc's direction (without the twilight lift)
+		float sunRadius;         // its angular radius (radians)
+		float sunLuminance;      // the sun disc's mean luminance above the atmosphere (FO4 units)
+		float moonLuminance;     // the full texture moon's mean luminance above the atmosphere (FO4 units)
+		bool celestialBodies;    // the sky draws the sun and moon itself (Sky.hlsli Sun, Moon)
 	};
 
 	Frame MakeFrame(float4 a[ATMOSPHERE_ROW_COUNT])
@@ -131,6 +136,11 @@ namespace Atmosphere
 		f.stockFogShare = a[ATMOSPHERE_ROW_VEIL].w;
 		f.layerVisibility = a[ATMOSPHERE_ROW_LAYERS].x;
 		f.cloudUnjittered = a[ATMOSPHERE_ROW_LAYERS].y > 0.5;
+		f.sunDisc = a[ATMOSPHERE_ROW_SUN_DISC].xyz;
+		f.sunRadius = a[ATMOSPHERE_ROW_SUN_DISC].w;
+		f.sunLuminance = a[ATMOSPHERE_ROW_CELESTIAL].x;
+		f.moonLuminance = a[ATMOSPHERE_ROW_CELESTIAL].y;
+		f.celestialBodies = a[ATMOSPHERE_ROW_CELESTIAL].z > 0.5;
 		return f;
 	}
 

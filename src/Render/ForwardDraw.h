@@ -23,10 +23,16 @@ namespace cs
 
 namespace cs::render::forward_draw
 {
-	// Mirrors Permutation::ExtraFlags in FO4\Permutation.hlsli.
+	// Mirrors Permutation::ExtraFlags in FO4\Permutation.hlsli (the bits upstream uses for the same meanings).
 	enum ExtraFlags : std::uint32_t
 	{
-		kInWorld = 1u << 0
+		kInWorld = 1u << 0,
+		// Sky draws only: the host's sky reflection cube capture (engine::GetSkyReflectionCubeCapture).
+		kInReflection = 1u << 1,
+		// Sky draws only: the sun's disc billboard and the moons' billboards (engine::ClassifySkyGeometry), which the
+		// sky shader's TEX technique draws alike.
+		kIsSun = 1u << 4,
+		kIsMoon = 1u << 11
 	};
 
 	// Mirrors cbuffer PerShader in FO4\Permutation.hlsli.
@@ -38,7 +44,7 @@ namespace cs::render::forward_draw
 	};
 	static_assert(sizeof(ForwardDrawCB) == 16);
 
-	inline constexpr std::array kTargets{ engine::ShaderInjectionTarget::kEffect, engine::ShaderInjectionTarget::kBsWater };
+	inline constexpr std::array kTargets{ engine::ShaderInjectionTarget::kEffect, engine::ShaderInjectionTarget::kBsWater, engine::ShaderInjectionTarget::kBsSky };
 
 	[[nodiscard]] constexpr bool Covers(engine::ShaderInjectionTarget a_target) noexcept
 	{
@@ -57,7 +63,7 @@ namespace cs::render::forward_draw
 	};
 
 	using Observer = void (*)(const Draw&);
-	// Startup only; runs before the engine SetupGeometry, quarantined.
+	// Startup only; runs before the engine SetupGeometry of effect and water draws, quarantined.
 	void Subscribe(Feature* a_owner, std::string_view a_label, Observer a_observer);
 
 	void Install();

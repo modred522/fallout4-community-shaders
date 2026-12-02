@@ -6,7 +6,9 @@
 
 #include "RE/B/BSGeometry.h"
 #include "RE/B/BSSkyShaderProperty.h"
+#include "RE/B/BSTriShape.h"
 #include "RE/I/ImageSpaceManager.h"
+#include "RE/M/Moon.h"
 #include "RE/N/NiAVObject.h"
 #include "RE/N/NiLight.h"
 #include "RE/N/NiNode.h"
@@ -47,6 +49,30 @@ namespace cs::engine
 	const RE::BSSkyShaderProperty* GetSkyShaderProperty(const RE::BSGeometry* a_geometry)
 	{
 		return GetSkyShaderProperty(const_cast<RE::BSGeometry*>(a_geometry));
+	}
+
+	SkyObject ClassifySkyGeometry(const RE::BSGeometry* a_geometry) noexcept
+	{
+		const auto* sky = RE::Sky::GetSingleton();
+		if (!sky || !a_geometry)
+			return SkyObject::kOther;
+		if (const auto* sun = sky->sun) {
+			if (a_geometry == sun->sunBase.get())
+				return SkyObject::kSun;
+			if (a_geometry == sun->sunQuery.get())
+				return SkyObject::kSunQuery;
+			if (a_geometry == sun->sunGlare.get())
+				return SkyObject::kSunGlare;
+		}
+		for (const auto* moon : { sky->masser, sky->secunda }) {
+			if (!moon)
+				continue;
+			if (a_geometry == moon->moonMesh.get())
+				return SkyObject::kMoon;
+			if (a_geometry == moon->shadowMesh.get())
+				return SkyObject::kMoonShadow;
+		}
+		return SkyObject::kOther;
 	}
 
 	bool TryGetSunDiscDirectionWS(float& outX, float& outY, float& outZ) noexcept

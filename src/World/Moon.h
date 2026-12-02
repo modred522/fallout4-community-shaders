@@ -73,6 +73,29 @@ namespace cs::engine::moon
 		return dir;
 	}
 
+	// The billboard's fade, which Moon::Update keeps in the moon mesh's blend alpha (GetLightColor's alpha).
+	inline float GetFade(const RE::Moon& a_moon)
+	{
+		const auto* prop = a_moon.moonMesh ? GetSkyShaderProperty(a_moon.moonMesh.get()) : nullptr;
+		return prop ? prop->kBlendColor.a : 0.0f;
+	}
+
+	// The share of their width that the vanilla phase textures' disc spans (Textures\Sky\Secunda_*.dds).
+	inline constexpr float kDiscShareOfTexture = 0.161f;
+
+	// The angular radius (radians) of the moon's disc seen from a_camera (world): its billboard is a square quad facing
+	// the camera, half its bound's diagonal across. Zero without the mesh or its bound.
+	inline float GetDiscRadius(const RE::Moon& a_moon, const RE::NiPoint3& a_camera)
+	{
+		if (!a_moon.moonMesh)
+			return 0.0f;
+		const auto& bound = a_moon.moonMesh->worldBound;
+		const float distance = (bound.center - a_camera).Length();
+		if (!(distance > 0.0f) || !(bound.fRadius > 0.0f))
+			return 0.0f;
+		return std::atan(kDiscShareOfTexture * bound.fRadius * 0.70710678f / distance);
+	}
+
 	inline LightColor GetLightColor(const RE::Sky& a_sky, const RE::Moon* a_moon, const LightColor& a_base, float a_newMoon = kNewMoonIntensityFactor, float a_crescent = kCrescentMoonIntensityFactor, float a_full = kFullMoonIntensityFactor)
 	{
 		if (!a_moon || !a_moon->moonMesh)

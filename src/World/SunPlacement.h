@@ -15,6 +15,10 @@ namespace cs::engine
 	// Culls the glare until the next Sun::Update unculls it.
 	void HideSunGlare(const RE::Sun& a_sun);
 
+	// Holds back the sun's lens flare (TESWeather::sunGlareLensFlare) of the sky's weathers while a_suppress, for a sky
+	// that draws its own sun with the camera's glare; false hands every held flare back. Once a frame, from any thread.
+	void SuppressSunLensFlare(bool a_suppress) noexcept;
+
 	// Points the sun and cloud lights away from a sky-local body direction.
 	void SetSunLightDirection(const RE::Sky& a_sky, const RE::NiPoint3& a_towardsBody);
 }

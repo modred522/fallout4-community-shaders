@@ -119,6 +119,7 @@ VS_OUTPUT main(VS_INPUT input)
 // frames it did not produce keep the stock colors.
 #	if defined(ATMOSPHERE) && defined(FO4CS_SUBSTRATE)
 #		include "FO4/Atmosphere/Sky.hlsli"
+#		include "FO4/Permutation.hlsli"
 #		define FO4_ATMOSPHERE_SKY
 #	endif
 
@@ -333,8 +334,23 @@ PS_OUTPUT main(PS_INPUT_TEXTURE input)
 		color *= PParams[0].y;
 	}
 #					ifdef FO4_ATMOSPHERE_SKY
-	if (Atmosphere::Active())
-		color = Atmosphere::CelestialBody(normalize(input.currentPosition.xyz), FO4Forward::ScreenUV(input.screenPosition.xyz), color);
+	if (Atmosphere::Active()) {
+		const float3 dir = normalize(input.currentPosition.xyz);
+		const float2 uv = FO4Forward::ScreenUV(input.screenPosition.xyz);
+		// The sun's disc and the moons draw alike here; the per-draw descriptor tells them apart. The sky's own take
+		// keeps the billboard's alpha, the game's and Sky Sync's fades, and leaves out its texture's look.
+		const uint descriptor = Permutation::ExtraShaderDescriptor;
+		const bool reflection = (descriptor & Permutation::ExtraFlags::InReflection) != 0;
+		const bool own = Atmosphere::DrawsCelestialBodies();
+		if (own && (descriptor & Permutation::ExtraFlags::IsSun)) {
+			color = Atmosphere::Sun(dir, uv, reflection);
+			output.color.w = input.color.w;
+		} else if (own && (descriptor & Permutation::ExtraFlags::IsMoon)) {
+			color = Atmosphere::Moon(dir, uv, texel, reflection);
+			output.color.w = input.color.w;
+		} else
+			color = Atmosphere::CelestialBody(dir, uv, color);
+	}
 #					endif
 	output.color.xyz = color;
 	output.motion = motionVector(input.currentPosition, input.previousPosition);

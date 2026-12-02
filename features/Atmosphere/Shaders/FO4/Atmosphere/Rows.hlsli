@@ -56,7 +56,12 @@
 // x the visibility of the game's 2D cloud layers (the volumetric clouds replace them), y 1 while the volumetric clouds'
 // history is traced without the anti-aliasing's jitter (FO4/Atmosphere/CloudHistory.hlsli; the W0.3 review), zw reserved.
 #define ATMOSPHERE_ROW_LAYERS 20
-// Rows 21-23 are reserved.
+// xyz the drawn sun disc's direction (without the twilight lift), w its angular radius (radians).
+#define ATMOSPHERE_ROW_SUN_DISC 21
+// The sun and moon the sky draws itself (FO4/Atmosphere/Sky.hlsli Sun and Moon; the W0.3 review): x the sun disc's mean
+// luminance and y the full texture moon's, above the atmosphere (FO4 units), z 1 while the sky draws them, w reserved.
+#define ATMOSPHERE_ROW_CELESTIAL 22
+// Row 23 is reserved.
 #define ATMOSPHERE_ROW_COUNT 24
 
 #endif

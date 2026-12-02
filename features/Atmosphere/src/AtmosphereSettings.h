@@ -26,6 +26,11 @@ namespace cs::features::atmosphere
 		float cloudRelight = 0.5f;
 		float sunGlare = 1.0f;
 		float starBrightness = 1.0f;
+		// The sun and moon the sky draws itself (fixCelestialBodies). The disc's angular diameter (degrees; the real sun
+		// 0.53) and its mean luminance over a white surface lit by the same sunlight: physically pi over its solid angle,
+		// about 46,000 at 0.53 degrees, which bloom, local exposure and the anti-aliasing cannot carry.
+		float sunDiameter = 0.53f;
+		float sunDiscBrightness = 2000.0f;
 		// Atmosphere.
 		float haze = 1.0f;
 		bool weatherHaze = true;
@@ -34,6 +39,11 @@ namespace cs::features::atmosphere
 		float multipleScattering = 1.0f;
 		// Night.
 		float moonBrightness = 1.0f;
+		// The moon's disc (fixCelestialBodies): its mean luminance over a white surface lit by its own light. The game's
+		// moon is drawn about six times wider than the real one, where physically its disc would sit about 1300 times above
+		// that surface, far past the tone curve, so its texture would be lost. Under NAC's moonlight 30 matches the weather's
+		// moon, 50 sits a little brighter with the maria intact and 80 starts to wash them out (2026-12-02, w03b_moon).
+		float moonDiscBrightness = 50.0f;
 		float nightAirglow = 0.002f;
 		// Sun illuminance (FO4 light units) until the sun light has been measured once.
 		float sunIlluminance = 3.0f;
@@ -144,8 +154,9 @@ namespace cs::features::atmosphere
 		float cloudDeepTint = 0.5f;           // how far the diffused light deep in a cloud turns to the sky light's colour (0.5: decks as grey as NAC's, 2026-12-01)
 		std::uint32_t cloudDebugView = 0;     // development views: 1 the optical depth toward the light, 2 the light alone, 3 the sky light alone, 4 the opacity
 		// The W0.3 review (architecture audit 2.2): each baseline fix behind its own toggle, off until the user signs it off.
-		bool fixCloudOcclusion = false;  // the sun, moon and stars behind a volumetric cloud dimmed once, not twice
-		bool fixCloudJitter = false;     // the cloud trace's rays without the anti-aliasing's jitter, which its reprojection does not undo
+		bool fixCloudOcclusion = false;   // the sun, moon and stars behind a volumetric cloud dimmed once, not twice
+		bool fixCloudJitter = false;      // the cloud trace's rays without the anti-aliasing's jitter, which its reprojection does not undo
+		bool fixCelestialBodies = false;  // the sky draws the sun's disc and relights the moon by their own light (item 3d)
 		// Quality.
 		std::uint32_t skyViewSteps = 48;
 	};
@@ -160,12 +171,15 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudRelight", "Cloud relighting", &Settings::cloudRelight, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the cloud color comes from the atmosphere's sun, moon and sky light; the authored brightness stays."),
 			settings::Field{ "SunGlare", "Sun glare", &Settings::sunGlare, {}, settings::Range{ 0.0f, 2.0f } }.Help("Scale of the weather's sun glare billboard; the physical sky already holds the aureole."),
 			settings::Field{ "StarBrightness", "Star brightness", &Settings::starBrightness, {}, settings::Range{ 0.0f, 4.0f } }.Help("Scale of the stars after atmospheric extinction."),
+			settings::Field{ "SunDiameter", "Sun diameter", &Settings::sunDiameter, settings::Range{ 0.1f, 5.0f }, settings::Range{ 0.2f, 3.0f } }.Help("Angular diameter of the sun's disc the sky draws (Fix: the sky draws the sun and moon); the real sun is 0.53 degrees."),
+			settings::Field{ "SunDiscBrightness", "Sun disc brightness", &Settings::sunDiscBrightness, settings::Range{ 1.0f, 100000.0f }, settings::Range{ 10.0f, 50000.0f } }.Help("The drawn disc's mean luminance over a white surface lit by the same sunlight, before the atmosphere dims and reddens it along the view. Physically it is pi over the disc's solid angle (about 46,000 at 0.53 degrees); lower keeps bloom and local exposure in range."),
 			settings::Field{ "Haze", "Haze", &Settings::haze, {}, settings::Range{ 0.1f, 10.0f } }.Help("Aerosol density multiplier: whiter, brighter skies and redder sunsets."),
 			settings::Field{ "WeatherHaze", "Haze from weather", &Settings::weatherHaze }.Help("Scales the aerosol density by the weather's fog distance."),
 			settings::Field{ "Ozone", "Ozone", &Settings::ozone, {}, settings::Range{ 0.0f, 3.0f } }.Help("Ozone absorption scale; it keeps the twilight sky blue."),
 			settings::Field{ "GroundAlbedo", "Ground albedo", &Settings::groundAlbedo, {}, settings::Range{ 0.0f, 1.0f } }.Help("Ground reflectance in the multiple scattering."),
 			settings::Field{ "MultipleScattering", "Multiple scattering", &Settings::multipleScattering, {}, settings::Range{ 0.0f, 2.0f } }.Help("Scale of the higher scattering orders."),
 			settings::Field{ "MoonBrightness", "Moon sky brightness", &Settings::moonBrightness, {}, settings::Range{ 0.0f, 10.0f } }.Help("Scale of the moonlit sky against the game's moonlight."),
+			settings::Field{ "MoonDiscBrightness", "Moon disc brightness", &Settings::moonDiscBrightness, settings::Range{ 0.0f, 10000.0f }, settings::Range{ 1.0f, 2000.0f } }.Help("The moon's mean luminance (its phase texture, without the glow the texture paints around it) over a white surface lit by the game's moonlight (Fix: the sky draws the sun and moon). Physically about 1300 at the game's moon size, which would wash its texture out; under NAC's moonlight 30 matches the weather's moon and 50 sits a little brighter with the maria intact."),
 			settings::Field{ "NightAirglow", "Night airglow", &Settings::nightAirglow, {}, settings::Range{ 0.0f, 0.05f } }.Help("Faint sky radiance that keeps moonless nights from going black."),
 			settings::Field{ "SunIlluminance", "Fallback sun illuminance", &Settings::sunIlluminance, {}, settings::Range{ 0.1f, 20.0f } }.Help("Sun illuminance used until the game's sunlight has been measured."),
 			settings::Field{ "Fog", "Physical fog", &Settings::fog }.Help("Replaces the stock distance fog with the atmosphere's haze and a height fog shaped by the weather and lit by the sun, moon and sky."),
@@ -297,6 +311,7 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudFreeze", "Freeze the clouds", &Settings::cloudFreeze }.Help("Development aid: the clouds stop drifting with the wind and stay the same between captures."),
 			settings::Field{ "CloudReplaceLayers", "Replace the 2D clouds", &Settings::cloudReplaceLayers }.Help("Where the volumetric clouds draw, the weather's 2D cloud layers fade out and the surfaces take the volumetric clouds' shadows (through Cloud Shadows)."),
 			settings::Field{ "FixCloudOcclusion", "Fix: clouds hide the sun once", &Settings::fixCloudOcclusion }.Help("Review toggle (W0.3, item 1): the sun, moon and stars behind a volumetric cloud are dimmed by its opacity once. Off, the sky dims them by the opacity and the cloud's composite again by its transmittance: a cloud of opacity 0.5 leaves a quarter of them."),
+			settings::Field{ "FixCelestialBodies", "Fix: the sky draws the sun and moon", &Settings::fixCelestialBodies }.Help("Review toggle (W0.3, item 3d): the sky shader draws the sun as a limb-darkened disc lit by the measured sunlight and relights the moon's phase texture by the moonlight, both through the atmosphere's transmittance, the sky's fog and the volumetric clouds; neither is drawn into the reflection cube. Off, both keep the weather's billboard textures and their painted glow."),
 			settings::Field{ "FixCloudJitter", "Fix: unjittered cloud rays", &Settings::fixCloudJitter }.Help("Review toggle (W0.3, item 2): the cloud trace's rays leave out the anti-aliasing's sub-pixel jitter, which the history's reprojection does not undo. The composite and the sky's mask then look the history up at their direction's unjittered position, so the anti-aliasing still gets the jitter it expects. Off, the history resamples each frame at another jitter offset, which softens the clouds; on, they are sharper, and the trace's noise and its 2x2 refresh pattern show a little more at their edges."),
 			settings::Field{ "SkyViewSteps", "Sky-view steps", &Settings::skyViewSteps, {}, settings::Range{ 8u, 64u } }.Help("Ray-march steps of the per-frame sky-view LUT.") }
 	};

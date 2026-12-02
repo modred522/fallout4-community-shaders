@@ -11,6 +11,10 @@
 #include "RE/N/NiMatrix3.h"
 #include "RE/N/NiNode.h"
 #include "RE/N/NiUpdateData.h"
+#include "RE/T/TESWeather.h"
+
+#include <mutex>
+#include <vector>
 
 namespace cs::engine
 {
@@ -71,6 +75,44 @@ namespace cs::engine
 	void HideSunGlare(const RE::Sun& a_sun)
 	{
 		a_sun.sunGlareNode->SetAppCulled(true);
+	}
+
+	namespace
+	{
+		struct HeldLensFlare
+		{
+			RE::TESWeather* weather;
+			RE::BGSLensFlare* flare;
+		};
+		std::vector<HeldLensFlare> g_heldLensFlares;
+		std::mutex g_heldLensFlaresLock;
+	}
+
+	void SuppressSunLensFlare(bool a_suppress) noexcept
+	{
+		const std::scoped_lock lock(g_heldLensFlaresLock);
+		if (!a_suppress) {
+			for (const auto& held : g_heldLensFlares) {
+				if (!held.weather->sunGlareLensFlare)
+					held.weather->sunGlareLensFlare = held.flare;
+			}
+			g_heldLensFlares.clear();
+			return;
+		}
+		const auto* sky = RE::Sky::GetSingleton();
+		if (!sky)
+			return;
+		try {
+			// Each weather the sky may draw this frame: a weather change brings a new one in.
+			for (auto* weather : { sky->currentWeather, sky->lastWeather, sky->overrideWeather, sky->defaultWeather }) {
+				if (weather && weather->sunGlareLensFlare) {
+					g_heldLensFlares.push_back({ weather, weather->sunGlareLensFlare });
+					weather->sunGlareLensFlare = nullptr;
+				}
+			}
+		} catch (...) {
+			// Out of memory: the flare stays with its weather.
+		}
 	}
 
 	void SetSunLightDirection(const RE::Sky& a_sky, const RE::NiPoint3& a_towardsBody)

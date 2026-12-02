@@ -129,6 +129,8 @@ namespace cs::render
 		{ "PostProcessAdaptation", "PostProcessBloom", "PostProcessLUT", "PostProcessCreativeLUT" } };
 	inline constexpr SlotBlock kPostProcessLocalExposureSlot{ SlotKind::kTexture, kSlotPixel, true, 89,
 		{ "PostProcessLocalGrid", "PostProcessLocalBlurred" } };
+	// The frame's bright sources (Render/BrightSources.h) for the tonemap's glare.
+	inline constexpr SlotBlock kPostProcessGlareSlot{ SlotKind::kTexture, kSlotPixel, true, 91, { "PostProcessGlareSources" } };
 	// Sky & Atmosphere: the transmittance LUT, the per-light sky-view LUTs, the aerial perspective volume and the ambient.
 	inline constexpr SlotBlock kAtmosphereSkySlot{ SlotKind::kTexture, kSlotPixel, true, 92,
 		{ "AtmosphereTransmittance", "AtmosphereSkyView", "AtmosphereAerial", "AtmosphereAmbient" } };
@@ -172,7 +174,7 @@ namespace cs::render
 		&kSsgiCompositionSlot, &kSsgiSpecularSlot, &kSssConsumerSlot, &kSkinShadingSlot, &kSkinMicroSlot, &kSkinRegionSlot, &kScreenSpaceShadowsMaskSlot,
 		&kTerrainBlendingObjectDepthSlot, &kTerrainBlendingReplaySlot, &kVanillaPbrLiveLODSlot,
 		&kVanillaPbrAuthoredCubeSlot, &kVolumetricShadowsMapSlot, &kVolumetricShadowsLightsSlot,
-		&kWaterCausticsSlot, &kWaterCausticsSamplerSlot, &kPostProcessTonemapSlot, &kPostProcessLocalExposureSlot, &kAtmosphereSkySlot, &kAtmosphereFroxelSlot, &kAtmosphereCloudSlot, &kPostProcessConstantsSlot, &kIblSHSlot, &kSsgiConsumerSlot,
+		&kWaterCausticsSlot, &kWaterCausticsSamplerSlot, &kPostProcessTonemapSlot, &kPostProcessLocalExposureSlot, &kPostProcessGlareSlot, &kAtmosphereSkySlot, &kAtmosphereFroxelSlot, &kAtmosphereCloudSlot, &kPostProcessConstantsSlot, &kIblSHSlot, &kSsgiConsumerSlot,
 		&kSkylightingProbeSlot, &kSkylightingCoverageSlot, &kTerrainShadowsHeightSlot, &kLlfTiledSlot
 	};
 }

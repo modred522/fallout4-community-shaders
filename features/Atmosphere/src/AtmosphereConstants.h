@@ -39,6 +39,15 @@ namespace cs::features::atmosphere
 	};
 	static_assert(sizeof(SkyFogConstants) == 16);
 
+	// CelestialSources (b0), FO4/Atmosphere/CelestialCS.hlsl.
+	struct alignas(16) CelestialSourceConstants
+	{
+		DirectX::XMFLOAT4 source[2];       // Source
+		DirectX::XMFLOAT4 sourceLight[2];  // SourceLight
+		DirectX::XMFLOAT4 options;         // Options
+	};
+	static_assert(sizeof(CelestialSourceConstants) == 80);
+
 	// CloudMap (b0), FO4/Atmosphere/CloudsCS.hlsl: the 2D layers' shadow map.
 	struct alignas(16) CloudLayerShadowConstants
 	{

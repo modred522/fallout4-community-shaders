@@ -183,6 +183,15 @@ namespace cs::features::post_processing
 		float bloomRadius = 5.0f;
 		// FO4: upstream's 0.01 veils the whole frame; FO4 radiance has little dynamic range, so most of it blooms.
 		float bloomIntensity = 0.004f;
+		// Glare: the camera's glare around the sun and moon that Sky & Atmosphere publishes as the frame's bright sources
+		// (Render/BrightSources.h; its discs only, while its review toggle FixCelestialBodies draws them). The eye's
+		// veiling glare (Stiles and Holladay: 10 E / theta^2, theta in degrees) times the strength, softened inside the
+		// disc and faded past the reach; added after the metering and the local exposure, which it neither dims nor passes
+		// through.
+		bool glare = true;
+		float glareStrength = 0.05f;
+		// Degrees from the source past which the glare fades out (a Gaussian).
+		float glareReach = 20.0f;
 		// Grading LUT (64^3, ACEScg working space).
 		// FO4: ACES (upstream GT7, which clips SDR skies). Index into kTonemappers (saved by name).
 		std::uint32_t tonemapper = 2;
@@ -386,6 +395,9 @@ namespace cs::features::post_processing
 			settings::Field{ "BloomThreshold", "Bloom threshold", &Settings::bloomThreshold, {}, settings::Range{ -16.0f, 8.0f } }.Help("log2 of the scene luminance below which nothing blooms."),
 			settings::Field{ "BloomRadius", "Bloom radius", &Settings::bloomRadius, {}, settings::Range{ 1.0f, 10.0f } }.Help("Upsampling tent radius in texels."),
 			settings::Field{ "BloomIntensity", "Bloom intensity", &Settings::bloomIntensity, {}, settings::Range{ 0.0f, 0.2f } }.Help("Share of the bloom mixed into the scene."),
+			settings::Field{ "Glare", "Glare", &Settings::glare }.Help("The camera's glare around the sun and moon that Sky & Atmosphere draws itself (its review toggle: the sky draws the sun and moon); the weather's billboards keep their painted glow instead."),
+			settings::Field{ "GlareStrength", "Glare strength", &Settings::glareStrength, {}, settings::Range{ 0.0f, 1.0f } }.Help("Share of the eye's veiling glare (Stiles and Holladay); lower is a cleaner lens."),
+			settings::Field{ "GlareReach", "Glare reach", &Settings::glareReach, {}, settings::Range{ 2.0f, 60.0f } }.Help("Degrees from the source past which the glare fades out."),
 			settings::ChoiceField{ "Tonemapper", "Tone mapper", &Settings::tonemapper, kTonemapperChoices }.Help("Curve that maps scene light to the display.").ReadsIndices(kIndexedTonemappers),
 			settings::ColorField<Settings>{ "CurveParameters", "Custom curve parameters 0-3.", &Settings::curveParameters },
 			settings::ColorField<Settings>{ "CurveParameters2", "Custom curve parameters 4-7.", &Settings::curveParameters2 },

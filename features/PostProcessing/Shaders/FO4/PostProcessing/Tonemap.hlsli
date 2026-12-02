@@ -38,6 +38,13 @@ cbuffer PostProcessTonemap : register(b8)
 	float4 PPWhiteBalance[3];
 	// rgb tint color (luminance 1), a its strength.
 	float4 PPGradeTint;
+	// The camera's glare (Glare): x strength (0 off), y one over the reach squared (per square degree), w the number of
+	// sources.
+	float4 PPGlare;
+	// xy the view's half extents at unit depth (one over the projection's x and y scales).
+	float4 PPGlareView;
+	// Per source: xyz its unit direction in view space (x right, y up, z forward), w its disc's angular radius (radians).
+	float4 PPGlareSource[2];
 };
 
 StructuredBuffer<float> PostProcessAdaptation : register(t85);
@@ -46,6 +53,9 @@ Texture3D<float4> PostProcessLUT : register(t87);
 Texture3D<float4> PostProcessCreativeLUT : register(t88);
 Texture3D<float2> PostProcessLocalGrid : register(t89);
 Texture2D<float> PostProcessLocalBlurred : register(t90);
+// The frame's bright sources (Render/BrightSources.h): per source, rgb the light that reaches the camera past the scene
+// and the clouds (FO4 units), a its disc's visible share.
+StructuredBuffer<float4> PostProcessGlareSources : register(t91);
 
 namespace PostProcess
 {
@@ -150,7 +160,28 @@ namespace PostProcess
 		return lerp(color, color * PPGradeTint.rgb, PPGradeTint.a);
 	}
 
-	// Upstream Composite: scene * global exposure * local exposure + bloom * global exposure, then the scene grade.
+	// The camera's glare around the bright sources: the eye's veiling glare after Stiles and Holladay, 10 E / theta^2 with
+	// theta in degrees (the pi: FO4 units carry no 1/pi, so a white surface lit by E has radiance E), softened inside the
+	// disc, faded past the reach, times the strength. Not metered and not locally exposed, like a lens's veil.
+	float3 Glare(float2 a_uv)
+	{
+		float3 glare = 0.0;
+		[branch] if (PPGlare.x <= 0.0) return glare;
+		const float2 ndc = a_uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
+		const float3 view = normalize(float3(ndc * PPGlareView.xy, 1.0));
+		const uint count = min((uint)PPGlare.w, 2u);
+		for (uint i = 0; i < count; ++i) {
+			const float3 source = PPGlareSource[i].xyz;
+			const float angle = degrees(atan2(length(cross(view, source)), dot(view, source)));
+			const float core = degrees(PPGlareSource[i].w);
+			const float veil = 10.0 * 3.14159265 / (angle * angle + core * core);
+			glare += PostProcessGlareSources[i].rgb * veil * exp(-angle * angle * PPGlare.y);
+		}
+		return glare * PPGlare.x;
+	}
+
+	// Upstream Composite: scene * global exposure * local exposure + bloom * global exposure, then the scene grade. FO4
+	// adds the glare with the bloom.
 	float3 Expose(float3 a_scene, float2 a_uv)
 	{
 		float3 bloom = PPBloom.z > 0.5 ? Bloom(a_uv, fwidth(a_uv)) : 0.0;
@@ -159,7 +190,7 @@ namespace PostProcess
 		float local = 1.0;
 		[branch] if (PPLocal0.x > 0.0)
 			local = LocalExposure(scene, a_uv, exposure, PPExposure.w > 0.5 ? PPExposure.x : 0.18);
-		return SceneGrade(scene * exposure * local + bloom * exposure);
+		return SceneGrade(scene * exposure * local + (bloom + Glare(a_uv)) * exposure);
 	}
 
 	// Upstream Composite's Purkinje shift (https://www.ncbi.nlm.nih.gov/pmc/articles/PMC2630540/pdf/nihms80286.pdf):

@@ -5,9 +5,11 @@
 #include "LogThrottle.h"
 #include "Menu/Section.h"
 #include "Menu/SettingsEdit.h"
+#include "Render/BrightSources.h"
 #include "Render/ComputePasses.h"
 #include "Render/Engine.h"
 #include "Render/FeatureShaderBindings.h"
+#include "Render/FrameBuffer.h"
 #include "Render/FrameState.h"
 #include "Render/RenderHooks.h"
 #include "Render/RendererContext.h"
@@ -413,7 +415,37 @@ namespace cs::features
 			.local3 = { static_cast<float>(desc.Width), static_cast<float>(desc.Height), 0.0f, 0.0f }
 		};
 		StoreGrade(_frame.grade, _tonemapData);
+		StoreGlare(_tonemapData);
 		_producedFrame.store(cs::engine::GetFrameCount(), std::memory_order_release);
+	}
+
+	void PostProcessing::StoreGlare(TonemapCB& a_data)
+	{
+		_glareSources = nullptr;
+		const auto& values = _frame.values;
+		const auto* sources = cs::render::bright_sources::Current();
+		if (!values.glare || !(values.glareStrength > 0.0f) || !sources)
+			return;
+		const auto camera = cs::engine::GetCapturedWorldCameraRecord(cs::engine::GetFrameCount());
+		if (!camera)
+			return;
+		// The view's half extents from the projection's scales (the jitter left out: ISHDR runs on the resolved image).
+		const auto& projection = camera->ProjectionUnjittered;
+		if (!(projection._11 > 0.0f) || !(projection._22 > 0.0f))
+			return;
+		const auto basis = cs::engine::GetCameraWorldBasis(*camera);
+		const auto onto = [](const float (&a_direction)[3], const DirectX::XMFLOAT3& a_axis) {
+			return a_direction[0] * a_axis.x + a_direction[1] * a_axis.y + a_direction[2] * a_axis.z;
+		};
+		const std::uint32_t count = (std::min)(sources->count, cs::render::bright_sources::kMaxSources);
+		for (std::uint32_t i = 0; i < count; ++i) {
+			const auto& source = sources->sources[i];
+			a_data.glareSource[i] = { onto(source.direction, basis.right), onto(source.direction, basis.up), onto(source.direction, basis.forward), source.angularRadius };
+		}
+		const float reach = (std::max)(values.glareReach, 1.0f);
+		a_data.glare = { values.glareStrength, 1.0f / (reach * reach), 0.0f, static_cast<float>(count) };
+		a_data.glareView = { 1.0f / projection._11, 1.0f / projection._22, 0.0f, 0.0f };
+		_glareSources = sources->illuminance;
 	}
 
 	// Upstream HistogramAutoExposure: a 256-bin log histogram of the focus area, then the trimmed average adapts.
@@ -666,6 +698,9 @@ namespace cs::features
 			local ? _localBlurred->srv.get() : nullptr
 		};
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kPostProcessLocalExposureSlot.first, 2, localViews);
+		// The tonemap's glare reads it only while its row is set, which it is on the frames that publish it.
+		ID3D11ShaderResourceView* glare = produced ? _glareSources : nullptr;
+		cs::engine::BindInjectionShaderResources(a_context, cs::render::kPostProcessGlareSlot.first, 1, &glare);
 	}
 
 	void PostProcessing::EnsureCreativeLut()
@@ -781,6 +816,11 @@ namespace cs::features
 			field(&Settings::bloomRadius, { .format = "%.1f" });
 			if (custom)
 				field(&Settings::bloomIntensity, { .format = "%.3f" });
+		}
+		if (const ui::Section section{ "post-processing-glare", "Glare" }; section) {
+			field(&Settings::glare);
+			field(&Settings::glareStrength, { .format = "%.3f" });
+			field(&Settings::glareReach, { .format = "%.0f deg" });
 		}
 		if (const ui::Section section{ "post-processing-grading", "Tone Mapping and Grading" }; section) {
 			static const auto choices = [] {

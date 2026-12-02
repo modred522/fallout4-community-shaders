@@ -123,7 +123,10 @@ namespace cs::features::post_processing
 		Float4 grade;            // PPGrade
 		Float4 whiteBalance[3];  // PPWhiteBalance
 		Float4 gradeTint;        // PPGradeTint
+		Float4 glare;            // PPGlare
+		Float4 glareView;        // PPGlareView
+		Float4 glareSource[2];   // PPGlareSource
 		bool operator==(const TonemapConstants&) const = default;
 	};
-	static_assert(sizeof(TonemapConstants) == 240);
+	static_assert(sizeof(TonemapConstants) == 304);
 }
