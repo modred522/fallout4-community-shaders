@@ -4,6 +4,7 @@
 // Sky shader consumer: the dome from the sky-view LUTs, the sun, moon and stars through the atmosphere's
 // transmittance, and the 2D cloud layers relit by the same light. Needs FO4SharedData (b7) for the parameters.
 
+#include "FO4/Atmosphere/CloudHistory.hlsli"
 #include "FO4/Atmosphere/Fog.hlsli"
 
 namespace Atmosphere
@@ -45,9 +46,9 @@ namespace Atmosphere
 	// elsewhere, where it reads as no cloud.
 	Texture2D<float2> AtmosphereCloudMask : register(t100);
 
-	float CloudVisibility(float2 a_uv)
+	float CloudVisibility(float3 a_dir, float2 a_uv)
 	{
-		return 1.0 - AtmosphereCloudMask.SampleLevel(LinearSampler, a_uv, 0).y;
+		return 1.0 - AtmosphereCloudMask.SampleLevel(LinearSampler, CloudHistoryUV(a_dir, a_uv, CurrentFrame().cloudUnjittered), 0).y;
 	}
 
 	float3 Dome(float3 a_dir, float2 a_uv, float3 a_authored)
@@ -66,7 +67,7 @@ namespace Atmosphere
 	// clouds hide them.
 	float3 CelestialBody(float3 a_dir, float2 a_uv, float3 a_authored)
 	{
-		return Retint(a_authored, CameraTransmittance(a_dir)) * SkyFogTransmittance(a_dir, a_uv) * CloudVisibility(a_uv);
+		return Retint(a_authored, CameraTransmittance(a_dir)) * SkyFogTransmittance(a_dir, a_uv) * CloudVisibility(a_dir, a_uv);
 	}
 
 	float3 SunGlare(float3 a_dir, float2 a_uv, float3 a_authored)
@@ -77,7 +78,7 @@ namespace Atmosphere
 	// Stars are dimmed by the full extinction along the view.
 	float3 Stars(float3 a_dir, float2 a_uv, float3 a_authored)
 	{
-		return a_authored * CameraTransmittance(a_dir) * CurrentFrame().starScale * SkyFogTransmittance(a_dir, a_uv) * CloudVisibility(a_uv);
+		return a_authored * CameraTransmittance(a_dir) * CurrentFrame().starScale * SkyFogTransmittance(a_dir, a_uv) * CloudVisibility(a_dir, a_uv);
 	}
 
 	// Light reaching the clouds: the sun and moon through the atmosphere plus the sky's irradiance from above.

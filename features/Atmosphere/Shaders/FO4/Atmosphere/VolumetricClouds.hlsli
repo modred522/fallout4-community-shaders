@@ -57,7 +57,8 @@ cbuffer VolumetricClouds : register(b0)
 	// 3 the sky light alone, 4 the opacity), w the share of the sky light on a surface facing back along the view over the sphere's mean.
 	float4 CloudDetail2;
 	// x the edge sharpness (the ramp from clear to opaque narrowed up to tenfold), y how far the diffused light deep in a
-	// cloud turns to the sky light's colour; zw reserved.
+	// cloud turns to the sky light's colour; the W0.3 review's fixes: z 1 the sky's mask holds the share of what lies beyond
+	// the clouds that the composite leaves, w 1 the rays leave out the anti-aliasing's jitter.
 	float4 CloudDetail3;
 };
 

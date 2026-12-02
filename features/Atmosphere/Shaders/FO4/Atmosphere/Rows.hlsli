@@ -53,7 +53,8 @@
 // The fog's near veil: x optical depth (between y and y + 1 / z km from the camera), y its start (km), z one over its
 // width (per km); w the stock fog's share outdoors (covered weathers; FO4/Atmosphere/Fog.hlsli StockShare).
 #define ATMOSPHERE_ROW_VEIL 19
-// x the visibility of the game's 2D cloud layers (the volumetric clouds replace them), yzw reserved.
+// x the visibility of the game's 2D cloud layers (the volumetric clouds replace them), y 1 while the volumetric clouds'
+// history is traced without the anti-aliasing's jitter (FO4/Atmosphere/CloudHistory.hlsli; the W0.3 review), zw reserved.
 #define ATMOSPHERE_ROW_LAYERS 20
 // Rows 21-23 are reserved.
 #define ATMOSPHERE_ROW_COUNT 24

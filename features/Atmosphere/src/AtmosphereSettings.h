@@ -143,6 +143,9 @@ namespace cs::features::atmosphere
 		float cloudEdgeSharpness = 1.0f;      // how much narrower the edge's ramp is inside the solid bodies (1: the user's pick, 2026-12-01)
 		float cloudDeepTint = 0.5f;           // how far the diffused light deep in a cloud turns to the sky light's colour (0.5: decks as grey as NAC's, 2026-12-01)
 		std::uint32_t cloudDebugView = 0;     // development views: 1 the optical depth toward the light, 2 the light alone, 3 the sky light alone, 4 the opacity
+		// The W0.3 review (architecture audit 2.2): each baseline fix behind its own toggle, off until the user signs it off.
+		bool fixCloudOcclusion = false;  // the sun, moon and stars behind a volumetric cloud dimmed once, not twice
+		bool fixCloudJitter = false;     // the cloud trace's rays without the anti-aliasing's jitter, which its reprojection does not undo
 		// Quality.
 		std::uint32_t skyViewSteps = 48;
 	};
@@ -293,6 +296,8 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudJitter", "Cloud sample pattern", &Settings::cloudJitter, {}, settings::Range{ 0u, 1u } }.Help("The march's per-pixel start offsets: 0 white noise each frame, 1 each pixel's own random start stepped by the golden ratio each frame (evener over the frames the history averages, averages away faster)."),
 			settings::Field{ "CloudFreeze", "Freeze the clouds", &Settings::cloudFreeze }.Help("Development aid: the clouds stop drifting with the wind and stay the same between captures."),
 			settings::Field{ "CloudReplaceLayers", "Replace the 2D clouds", &Settings::cloudReplaceLayers }.Help("Where the volumetric clouds draw, the weather's 2D cloud layers fade out and the surfaces take the volumetric clouds' shadows (through Cloud Shadows)."),
+			settings::Field{ "FixCloudOcclusion", "Fix: clouds hide the sun once", &Settings::fixCloudOcclusion }.Help("Review toggle (W0.3, item 1): the sun, moon and stars behind a volumetric cloud are dimmed by its opacity once. Off, the sky dims them by the opacity and the cloud's composite again by its transmittance: a cloud of opacity 0.5 leaves a quarter of them."),
+			settings::Field{ "FixCloudJitter", "Fix: unjittered cloud rays", &Settings::fixCloudJitter }.Help("Review toggle (W0.3, item 2): the cloud trace's rays leave out the anti-aliasing's sub-pixel jitter, which the history's reprojection does not undo. The composite and the sky's mask then look the history up at their direction's unjittered position, so the anti-aliasing still gets the jitter it expects. Off, the history resamples each frame at another jitter offset, which softens the clouds; on, they are sharper, and the trace's noise and its 2x2 refresh pattern show a little more at their edges."),
 			settings::Field{ "SkyViewSteps", "Sky-view steps", &Settings::skyViewSteps, {}, settings::Range{ 8u, 64u } }.Help("Ray-march steps of the per-frame sky-view LUT.") }
 	};
 }

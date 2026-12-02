@@ -48,6 +48,8 @@ namespace cs::features::atmosphere
 		float lightErosion = 0.0f, debugView = 0.0f;      // the cheap samples' share of the mean erosion; the development view
 		float skyDirection = 0.0f, edgeSharpness = 0.0f;  // the view-facing sky light's share; the edge's narrowing
 		float deepTint = 0.0f;                            // the deep diffused light's turn to the sky light's colour
+		bool singleOcclusion = false;                     // W0.3 review: the sky's mask leaves the composite to hide what lies beyond the clouds
+		bool unjitteredRays = false;                      // W0.3 review: the trace's rays without the anti-aliasing's jitter
 		bool fullResolution = false;                      // the history at the screen's resolution (the trace at half of it), else half and a quarter
 		float phase[4]{};
 		std::uint32_t frame = 0;

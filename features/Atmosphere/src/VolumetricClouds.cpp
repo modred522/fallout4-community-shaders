@@ -79,7 +79,7 @@ namespace cs::features::atmosphere
 		auto shadowMap = CompileCompute("Atmosphere/CloudShadowMap.CS", "CS_CloudShadowMap", kTracePath, substrate);
 		auto cloudCube = CompileCompute("Atmosphere/CloudCube.CS", "CS_CloudCube", kTracePath, substrate);
 		auto occlusionCopy = CompileCompute("Atmosphere/CloudShadowCubeCopy.CS", "CS_CloudShadowCubeCopy", kTracePath, substrate);
-		auto composite = cs::util::CompilePixelShader("Atmosphere/CloudComposite.PS", kCompositePath);
+		auto composite = cs::util::CompilePixelShader("Atmosphere/CloudComposite.PS", kCompositePath, substrate);
 		if (!shape || !detail || !weather || !trace || !coverage || !reproject || !shadowCube || !shadowMap || !cloudCube || !occlusionCopy || !composite)
 			return false;
 		_shapeCS = std::move(shape);
@@ -350,7 +350,7 @@ namespace cs::features::atmosphere
 			.detail = { a_inputs.forwardFade, a_inputs.forwardScattering, a_inputs.curl, a_inputs.penetration },
 			.shade = { a_inputs.skyOcclusion, a_inputs.groundBounce, a_inputs.multipleFalloff, a_inputs.powder },
 			.detail2 = { a_inputs.detailFine, a_inputs.lightErosion, a_inputs.debugView, a_inputs.skyDirection },
-			.detail3 = { a_inputs.edgeSharpness, a_inputs.deepTint, 0.0f, 0.0f }
+			.detail3 = { a_inputs.edgeSharpness, a_inputs.deepTint, a_inputs.singleOcclusion ? 1.0f : 0.0f, a_inputs.unjitteredRays ? 1.0f : 0.0f }
 		};
 		_traceCB->Update(data);
 		_lastCB = data;
@@ -540,6 +540,8 @@ namespace cs::features::atmosphere
 			return;
 		constexpr float kBlendFactor[4]{ 0.0f, 0.0f, 0.0f, 0.0f };
 		a_context->OMSetBlendState(_blend.get(), kBlendFactor, 0xFFFFFFFFu);
+		// The camera's matrices and the atmosphere's rows (Atmosphere/CloudHistory.hlsli).
+		cs::render::BindSharedData(a_context, cs::engine::ShaderStage::kPixel);
 		ID3D11ShaderResourceView* srvs[2]{ _history[_historyIndex]->srv.get(), depth };
 		a_context->PSSetShaderResources(0, 2, srvs);
 		ID3D11SamplerState* sampler = cs::render::GetLinearClampSampler();

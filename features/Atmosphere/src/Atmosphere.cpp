@@ -1232,7 +1232,7 @@ namespace cs::features
 			_settings.fogGameAmbient };
 		// The weather's 2D cloud layers give way where the volumetric clouds drew last frame.
 		const float replaced = CloudLayersReplaced();
-		p[ATMOSPHERE_ROW_LAYERS] = { 1.0f - replaced, 0.0f, 0.0f, 0.0f };
+		p[ATMOSPHERE_ROW_LAYERS] = { 1.0f - replaced, _settings.fixCloudJitter ? 1.0f : 0.0f, 0.0f, 0.0f };
 		p[ATMOSPHERE_ROW_VEIL] = { _inputs.fogVeil * fogDensity, _inputs.fogVeilStart, 1.0f / (std::max)(_inputs.fogVeilWidth, 1e-4f),
 			_inputs.interior ? 0.0f : authored * _settings.coveredStockFog };
 		return p;
@@ -1515,6 +1515,8 @@ namespace cs::features
 		inputs.skyDirection = _settings.cloudSkyDirection;
 		inputs.edgeSharpness = _settings.cloudEdgeSharpness;
 		inputs.deepTint = _settings.cloudDeepTint;
+		inputs.singleOcclusion = _settings.fixCloudOcclusion;
+		inputs.unjitteredRays = _settings.fixCloudJitter;
 		inputs.lightSamples = static_cast<float>(std::clamp(_settings.cloudLightSamples, 3u, 12u));
 		inputs.lightStep = std::clamp(_settings.cloudLightStep, 0.01f, 0.2f);
 		inputs.debugView = static_cast<float>((std::min)(_settings.cloudDebugView, 4u));
@@ -2024,6 +2026,11 @@ namespace cs::features
 			field(&Settings::moonBrightness, { .format = "%.2f" });
 			field(&Settings::nightAirglow, { .format = "%.4f" });
 			field(&Settings::sunIlluminance, { .format = "%.2f" });
+		}
+		// The W0.3 review: each baseline fix of the architecture audit behind its own toggle, off until signed off.
+		if (const ui::Section section{ "atmosphere-review", "Baseline fixes (review)" }; section) {
+			field(&Settings::fixCloudOcclusion);
+			field(&Settings::fixCloudJitter);
 		}
 		if (const ui::Section section{ "atmosphere-performance", "Performance" }; section) {
 			field(&Settings::skyViewSteps);

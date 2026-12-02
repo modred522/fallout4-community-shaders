@@ -91,6 +91,7 @@ namespace Atmosphere
 		float4 veil;             // the near veil: x optical depth, y start (km), z 1 / width (per km)
 		float stockFogShare;     // the stock fog's share outdoors (covered weathers)
 		float layerVisibility;   // the game's 2D cloud layers (the volumetric clouds replace them)
+		bool cloudUnjittered;    // the clouds' history is traced without the anti-aliasing's jitter (CloudHistory.hlsli)
 	};
 
 	Frame MakeFrame(float4 a[ATMOSPHERE_ROW_COUNT])
@@ -129,6 +130,7 @@ namespace Atmosphere
 		f.veil = a[ATMOSPHERE_ROW_VEIL];
 		f.stockFogShare = a[ATMOSPHERE_ROW_VEIL].w;
 		f.layerVisibility = a[ATMOSPHERE_ROW_LAYERS].x;
+		f.cloudUnjittered = a[ATMOSPHERE_ROW_LAYERS].y > 0.5;
 		return f;
 	}
 
