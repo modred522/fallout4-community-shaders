@@ -57,7 +57,8 @@ cbuffer VolumetricClouds : register(b0)
 	// 3 the sky light alone, 4 the opacity), w the share of the sky light on a surface facing back along the view over the sphere's mean.
 	float4 CloudDetail2;
 	// x the edge sharpness (the ramp from clear to opaque narrowed up to tenfold), y how far the diffused light deep in a
-	// cloud turns to the sky light's colour, zw reserved.
+	// cloud turns to the sky light's colour, z 1 while the history's clamp box is interpolated between the trace's texels
+	// (CloudTraceCS.hlsl CS_CloudReproject; CloudReconstruction bit 0, under review), w reserved.
 	float4 CloudDetail3;
 };
 

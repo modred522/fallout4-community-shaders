@@ -516,17 +516,69 @@ groupshared float g_coverage[64];
 			if (all(previousUV >= 0.0) && all(previousUV <= 1.0)) {
 				float4 low = 1e9, high = -1e9;
 				float lowOpacity = 1e9, highOpacity = -1e9;
-				[unroll] for (int y = -1; y <= 1; ++y)
+				[branch] if (CloudDetail3.z > 0.5)
 				{
-					[unroll] for (int x = -1; x <= 1; ++x)
+					// Under review (CloudReconstruction bit 0): the box at this texel's own position, the 3x3 boxes of the four
+					// nearest trace texels blended by its bilinear weights. It equals the block's box at the trace texels'
+					// centres and changes smoothly between them; one box per 2x2 block stepped at the blocks' edges, which
+					// showed as steps and clusters along cloud edges.
+					const float2 position = uv * CloudViewport.xy - 0.5;
+					const int2 origin = int2(floor(position)) - 1;
+					const float2 f = position - floor(position);
+					float4 texel[16];
+					float opacityTexel[16];
+					[unroll] for (int ty = 0; ty < 4; ++ty)
 					{
-						const int2 tap = clamp(int2(block) + int2(x, y), 0, int2(CloudViewport.xy) - 1);
-						const float4 value = TraceTexture.Load(int3(tap, 0));
-						low = min(low, value);
-						high = max(high, value);
-						const float opacity = TraceDepth.Load(int3(tap, 0)).y;
-						lowOpacity = min(lowOpacity, opacity);
-						highOpacity = max(highOpacity, opacity);
+						[unroll] for (int tx = 0; tx < 4; ++tx)
+						{
+							const int2 tap = clamp(origin + int2(tx, ty), 0, int2(CloudViewport.xy) - 1);
+							texel[ty * 4 + tx] = TraceTexture.Load(int3(tap, 0));
+							opacityTexel[ty * 4 + tx] = TraceDepth.Load(int3(tap, 0)).y;
+						}
+					}
+					low = 0.0;
+					high = 0.0;
+					lowOpacity = 0.0;
+					highOpacity = 0.0;
+					[unroll] for (int cy = 0; cy < 2; ++cy)
+					{
+						[unroll] for (int cx = 0; cx < 2; ++cx)
+						{
+							float4 boxLow = 1e9, boxHigh = -1e9;
+							float boxLowOpacity = 1e9, boxHighOpacity = -1e9;
+							[unroll] for (int y = 0; y < 3; ++y)
+							{
+								[unroll] for (int x = 0; x < 3; ++x)
+								{
+									const int index = (cy + y) * 4 + cx + x;
+									boxLow = min(boxLow, texel[index]);
+									boxHigh = max(boxHigh, texel[index]);
+									boxLowOpacity = min(boxLowOpacity, opacityTexel[index]);
+									boxHighOpacity = max(boxHighOpacity, opacityTexel[index]);
+								}
+							}
+							const float weight = (cx ? f.x : 1.0 - f.x) * (cy ? f.y : 1.0 - f.y);
+							low += boxLow * weight;
+							high += boxHigh * weight;
+							lowOpacity += boxLowOpacity * weight;
+							highOpacity += boxHighOpacity * weight;
+						}
+					}
+				}
+				else
+				{
+					[unroll] for (int y = -1; y <= 1; ++y)
+					{
+						[unroll] for (int x = -1; x <= 1; ++x)
+						{
+							const int2 tap = clamp(int2(block) + int2(x, y), 0, int2(CloudViewport.xy) - 1);
+							const float4 value = TraceTexture.Load(int3(tap, 0));
+							low = min(low, value);
+							high = max(high, value);
+							const float opacity = TraceDepth.Load(int3(tap, 0)).y;
+							lowOpacity = min(lowOpacity, opacity);
+							highOpacity = max(highOpacity, opacity);
+						}
 					}
 				}
 				const float4 history = clamp(HistoryTexture.SampleLevel(LinearSampler, previousUV, 0), low, high);

@@ -1293,7 +1293,7 @@ namespace cs::features
 			_settings.fogGameAmbient };
 		// The weather's 2D cloud layers give way where the volumetric clouds drew last frame.
 		const float replaced = CloudLayersReplaced();
-		p[ATMOSPHERE_ROW_LAYERS] = { 1.0f - replaced, 0.0f, 0.0f, 0.0f };
+		p[ATMOSPHERE_ROW_LAYERS] = { 1.0f - replaced, (_settings.cloudReconstruction & 2u) ? 1.0f : 0.0f, 0.0f, 0.0f };
 		p[ATMOSPHERE_ROW_VEIL] = { _inputs.fogVeil * fogDensity, _inputs.fogVeilStart, 1.0f / (std::max)(_inputs.fogVeilWidth, 1e-4f),
 			_inputs.interior ? 0.0f : authored * _settings.coveredStockFog };
 		const atmosphere::celestial::Inputs celestial{ .sunDisc = _inputs.sunDir,
@@ -1622,6 +1622,7 @@ namespace cs::features
 		inputs.accumulation = std::clamp(_settings.cloudAccumulation, 0.0f, 0.95f);
 		inputs.jitter = static_cast<float>((std::min)(_settings.cloudJitter, 1u));
 		inputs.fullResolution = _settings.cloudResolution != 0;
+		inputs.smoothClamp = (_settings.cloudReconstruction & 1u) != 0;
 		inputs.curl = _settings.cloudCurl;
 		inputs.penetration = _settings.cloudPenetration;
 		inputs.forwardFade = _settings.cloudForwardFade;
@@ -2046,6 +2047,7 @@ namespace cs::features
 			field(&Settings::cloudAccumulation, { .format = "%.2f" });
 			field(&Settings::cloudJitter);
 			field(&Settings::cloudResolution);
+			field(&Settings::cloudReconstruction);
 			field(&Settings::cloudCurl, { .format = "%.2f" });
 			field(&Settings::cloudPenetration, { .format = "%.2f" });
 			field(&Settings::cloudForwardFade, { .format = "%.1f" });

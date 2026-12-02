@@ -39,7 +39,7 @@ namespace Atmosphere
 
 	float CloudVisibility(float3 a_dir)
 	{
-		return 1.0 - AtmosphereCloudMask.SampleLevel(LinearSampler, CloudHistoryUV(a_dir), 0).y;
+		return 1.0 - SampleCloudHistory(AtmosphereCloudMask, LinearSampler, a_dir, CurrentFrame().cloudBSpline).y;
 	}
 
 	float3 Dome(float3 a_dir, float2 a_uv, float3 a_authored)

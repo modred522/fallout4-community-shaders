@@ -134,8 +134,11 @@ namespace cs::features::atmosphere
 		float cloudAccumulation = 0.9f;     // the history's share where a texel is traced again (0.9: about twenty frames)
 		std::uint32_t cloudJitter = 1;      // the march's start offsets: 0 white noise, 1 each pixel's own random start stepped by the golden ratio
 		std::uint32_t cloudResolution = 0;  // the clouds' history: 0 half the screen's resolution (traced at a quarter), 1 full (traced at half)
-		float cloudCurl = 0.0f;             // km the detail noise's samples are swirled by (HZD's curl distortion)
-		float cloudPenetration = 0.0f;      // light carried deep into the clouds (Nubis 2017's attenuation clamp; 0.7 there)
+		// Under review (2026-12-03, the user: steps and clusters along cloud edges since W0 item 2): bit 0 the history's
+		// clamp box interpolated between the trace's texels, bit 1 the history read by a cubic B-spline.
+		std::uint32_t cloudReconstruction = 0;
+		float cloudCurl = 0.0f;         // km the detail noise's samples are swirled by (HZD's curl distortion)
+		float cloudPenetration = 0.0f;  // light carried deep into the clouds (Nubis 2017's attenuation clamp; 0.7 there)
 		// The second lighting review's defaults (2026-12-01, the user's pick): backlit clouds glow at their thin parts and
 		// edges while the thick bodies darken (the forward bias fading over 20 optical depths combines the glow and the
 		// silver lining), the sky light follows the cloud above and the face toward the eye, the ground lights the bases.
@@ -306,6 +309,7 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudForwardScattering", "Cloud forward glow", &Settings::cloudForwardScattering, {}, settings::Range{ 0.0f, 0.8f } }.Help("How much the light diffused through a cloud keeps going forward: clouds between you and the sun glow, their thin edges most (the silver lining); 0 scatters it evenly."),
 			settings::Field{ "CloudForwardFade", "Cloud forward glow depth", &Settings::cloudForwardFade, {}, settings::Range{ 0.0f, 64.0f } }.Help("Optical depth over which the forward glow fades into the cloud: small keeps it to the thin edges against the sun (a silver lining), 0 lets it grow with depth instead (whole clouds glow against the sun)."),
 			settings::Field{ "CloudResolution", "Cloud resolution", &Settings::cloudResolution, {}, settings::Range{ 0u, 1u } }.Help("0: the clouds accumulate at half the screen's resolution (traced at a quarter); 1: at the full resolution (traced at half), sharper and about four times the trace's cost."),
+			settings::Field{ "CloudReconstruction", "Cloud edge reconstruction", &Settings::cloudReconstruction, {}, settings::Range{ 0u, 3u } }.Help("Review setting: how the clouds' half-resolution history is rebuilt at their edges. 0 as before; 1 the history's clamp box is interpolated between the trace's texels instead of one box per 2x2 block, whose steps showed along cloud edges; 2 the history is read by a cubic B-spline instead of bilinearly, which smooths its texels (about 0.6 texel); 3 both."),
 			settings::Field{ "CloudJitter", "Cloud sample pattern", &Settings::cloudJitter, {}, settings::Range{ 0u, 1u } }.Help("The march's per-pixel start offsets: 0 white noise each frame, 1 each pixel's own random start stepped by the golden ratio each frame (evener over the frames the history averages, averages away faster)."),
 			settings::Field{ "CloudFreeze", "Freeze the clouds", &Settings::cloudFreeze }.Help("Development aid: the clouds stop drifting with the wind and stay the same between captures."),
 			settings::Field{ "CloudReplaceLayers", "Replace the 2D clouds", &Settings::cloudReplaceLayers }.Help("Where the volumetric clouds draw, the weather's 2D cloud layers fade out and the surfaces take the volumetric clouds' shadows (through Cloud Shadows)."),

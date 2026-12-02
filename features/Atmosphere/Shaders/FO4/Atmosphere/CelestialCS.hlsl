@@ -73,7 +73,7 @@ float2 DiscPoint(uint a_index)
 			if (SceneDepth.Load(int3(texel, 0)) >= 1.0) {
 				visible = 1.0;
 				if (Options.y > 0.5) {
-					const float composite = CloudHistory.SampleLevel(LinearSampler, Atmosphere::CloudHistoryUV(dir), 0).a;
+					const float composite = Atmosphere::SampleCloudHistory(CloudHistory, LinearSampler, dir, Atmosphere::CurrentFrame().cloudBSpline).a;
 					visible = composite * Atmosphere::CloudVisibility(dir);
 				}
 			}

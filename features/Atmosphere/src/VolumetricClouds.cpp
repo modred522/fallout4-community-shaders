@@ -359,7 +359,7 @@ namespace cs::features::atmosphere
 			.detail = { a_inputs.forwardFade, a_inputs.forwardScattering, a_inputs.curl, a_inputs.penetration },
 			.shade = { a_inputs.skyOcclusion, a_inputs.groundBounce, a_inputs.multipleFalloff, a_inputs.powder },
 			.detail2 = { a_inputs.detailFine, a_inputs.lightErosion, a_inputs.debugView, a_inputs.skyDirection },
-			.detail3 = { a_inputs.edgeSharpness, a_inputs.deepTint, 0.0f, 0.0f }
+			.detail3 = { a_inputs.edgeSharpness, a_inputs.deepTint, a_inputs.smoothClamp ? 1.0f : 0.0f, 0.0f }
 		};
 		_traceCB->Update(data);
 		_lastCB = data;
