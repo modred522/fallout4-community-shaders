@@ -176,6 +176,18 @@ namespace cs::render::profiling
 			state.profiler.BeginPass(state.passStack.back());
 	}
 
+	void MarkPassSkipped(std::string_view a_name) noexcept
+	{
+		auto& state = State();
+		if (!state.initialized)
+			return;
+		try {
+			state.profiler.MarkPassSkipped(a_name);
+		} catch (...) {
+			// The mark only shapes a timing row.
+		}
+	}
+
 	bool InstallDeferredCompositePass()
 	{
 		// Stock composite only; feature callbacks stay outside the pass.

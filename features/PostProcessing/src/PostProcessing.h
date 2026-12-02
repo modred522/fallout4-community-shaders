@@ -52,7 +52,8 @@ namespace cs::features
 
 	private:
 		using F4 = std::array<float, 4>;
-		static constexpr std::uint32_t kBloomMips = 9;
+		// Upstream allocates 9; its mip weights leave the last at 0, so the chain stops one short and that mip went unused.
+		static constexpr std::uint32_t kBloomMips = 8;
 		static constexpr std::uint32_t kLutSize = 64;
 		// Upstream LocalExposure: the broad blur runs on mip 5 of the log luminance; the grid has 64-pixel tiles and
 		// 32 luminance bins.

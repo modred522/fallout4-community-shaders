@@ -282,6 +282,31 @@ namespace cs::features
 			return sum / 5.0f;
 		}
 
+		// MeanSkyLuminance (about 4,500 exp a call) again only when its inputs changed.
+		class MeanSkyCache
+		{
+		public:
+			float Get(float a_altitudeKm, const DirectX::XMFLOAT3& a_light, const Medium& a_medium)
+			{
+				if (!_valid || _altitudeKm != a_altitudeKm || _light.x != a_light.x || _light.y != a_light.y || _light.z != a_light.z ||
+					std::memcmp(&_medium, &a_medium, sizeof(Medium)) != 0) {
+					_value = MeanSkyLuminance(a_altitudeKm, a_light, a_medium);
+					_valid = true;
+					_altitudeKm = a_altitudeKm;
+					_light = a_light;
+					_medium = a_medium;
+				}
+				return _value;
+			}
+
+		private:
+			bool _valid = false;
+			float _altitudeKm = 0.0f;
+			DirectX::XMFLOAT3 _light{};
+			Medium _medium{};
+			float _value = 0.0f;
+		};
+
 		// Distance at which the weather's fog (FNAM: near, far, power for day and night) reaches half: fog grows as
 		// ((d - near) / (far - near))^power. Day or night by the sun's height.
 		float FogHalfDistance(const RE::TESWeather* a_weather, float a_day)
@@ -877,6 +902,7 @@ namespace cs::features
 			FAILED(a_device->CreateUnorderedAccessView(_skyView.get(), &uav, _skyViewUAV.put())))
 			return false;
 		cs::render::annotation::SetName(_skyView.get(), "Atmosphere/SkyView");
+		_skyViewMoonFilled = false;
 
 		CompilePasses();
 
@@ -1219,8 +1245,10 @@ namespace cs::features
 		// sky the game's ambient implies, followed by the chosen share of their log ratio and smoothed over half a second.
 		{
 			const float multiple = 1.0f + 0.4f * _settings.multipleScattering;
-			const float physical = (sun * MeanSkyLuminance(_inputs.cameraAltitudeKm, skySun, medium) +
-									   moon * MeanSkyLuminance(_inputs.cameraAltitudeKm, _inputs.moonDir, medium)) *
+			// Render thread only (BuildParams); the moon's term only while it shines (W0.4).
+			static MeanSkyCache sunMean, moonMean;
+			const float physical = (sun * sunMean.Get(_inputs.cameraAltitudeKm, skySun, medium) +
+									   (moon > 0.0f ? moon * moonMean.Get(_inputs.cameraAltitudeKm, _inputs.moonDir, medium) : 0.0f)) *
 			                           multiple * kPi * _settings.skyBrightness +
 			                       Luminance(glow * 0.5f, glow * 0.65f, glow);
 			_inputs.physicalLuminance = physical;
@@ -1394,8 +1422,12 @@ namespace cs::features
 		}
 		if (_scheduler.Due(_skyViewTask)) {
 			cs::render::annotation::ScopedEvent event("Atmosphere::SkyView");
+			// The moon's slice (1) only while the moon lights anything: every reader scales it by the moon's illuminance
+			// (W0.4). It is drawn once first, so it never holds the texture's initial contents.
+			const bool moonSlice = a_params[ATMOSPHERE_ROW_MOON_LIGHT].x > 0.0f || !_skyViewMoonFilled;
 			pass(_skyViewCS.get(), { _transmittance->srv.get(), _multiScattering->srv.get() }, 2, _skyViewUAV.get(),
-				Groups(kSkyViewWidth, 8), Groups(kSkyViewHeight, 8), kSkyViewSlices);
+				Groups(kSkyViewWidth, 8), Groups(kSkyViewHeight, 8), moonSlice ? kSkyViewSlices : 1u);
+			_skyViewMoonFilled = _skyViewMoonFilled || moonSlice;
 		}
 		if (_ambientCS && _ambient) {
 			cs::render::annotation::ScopedEvent event("Atmosphere::Ambient");

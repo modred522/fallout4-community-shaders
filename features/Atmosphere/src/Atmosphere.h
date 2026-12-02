@@ -267,6 +267,8 @@ namespace cs::features
 		Inputs _inputs;
 		Params _params{};
 		bool _mediumValid = false;
+		// The sky-view LUT's moon slice has been drawn since it was created (it is then skipped while the moon is dark).
+		bool _skyViewMoonFilled = false;
 		std::atomic_bool _produced{ false };
 		std::uint64_t _frames = 0;
 		// Luminance of the engine's ambient (DALC) on an up-facing surface, from the last shared-data write.

@@ -37,6 +37,8 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <tuple>
+#include <type_traits>
 #include <vector>
 
 namespace cs::features
@@ -55,8 +57,6 @@ namespace cs::features
 		constexpr int kInputSpace = 0;
 		constexpr int kWorkingSpace = 5;
 		constexpr int kOutputSpace = 0;
-		// Upstream's mip weights leave the last mip at 0, so the chain stops one short.
-		constexpr std::uint32_t kUsedBloomMips = 8;
 		// Upstream standalone auto exposure maps the metered luminance to middle grey.
 		constexpr float kExposureTarget = 0.18f;
 		// Tonemap.hlsli runs the feature only when both markers hold exactly this value.
@@ -78,6 +78,28 @@ namespace cs::features
 		{
 			for (int row = 0; row < 3; ++row)
 				a_out[row] = { a_matrix(row, 0), a_matrix(row, 1), a_matrix(row, 2), 0.0f };
+		}
+
+		// getWhiteAdaptedRGBMatrix between two of the available spaces, built once: it formats names and searches tables,
+		// and the LUT's key is rebuilt every frame (W0.4). Render thread.
+		const DirectX::SimpleMath::Matrix& AdaptedMatrix(std::size_t a_in, std::size_t a_out)
+		{
+			const auto& spaces = pp::getAvailableColorSpaces();
+			constexpr std::size_t kSpaces = std::tuple_size_v<std::remove_cvref_t<decltype(pp::getAvailableColorSpaces())>>;
+			static std::array<std::array<std::optional<DirectX::SimpleMath::Matrix>, kSpaces>, kSpaces> cache;
+			auto& entry = cache.at(a_in).at(a_out);
+			if (!entry)
+				entry = pp::getWhiteAdaptedRGBMatrix(spaces[a_in], spaces[a_out]);
+			return *entry;
+		}
+
+		std::size_t SpaceIndex(std::string_view a_name)
+		{
+			const auto& spaces = pp::getAvailableColorSpaces();
+			std::size_t index = 0;
+			while (index < spaces.size() && a_name != spaces[index])
+				++index;
+			return index;
 		}
 
 		// The scene grade's constants (Tonemap.hlsli SceneGrade); a neutral grade leaves the stage off.
@@ -492,10 +514,16 @@ namespace cs::features
 		ID3D11ShaderResourceView* inputs[2]{ a_scene, depth };
 		a_context->CSSetShaderResources(0, 2, inputs);
 		// Each 32x32 group thread samples one pixel of an 8x8 cell.
-		a_context->CSSetShader(_histogramCS.get(), nullptr, 0);
-		a_context->Dispatch(Groups(Groups(a_width, 32), 8), Groups(Groups(a_height, 32), 8), 1);
-		a_context->CSSetShader(_averageCS.get(), nullptr, 0);
-		a_context->Dispatch(1, 1, 1);
+		{
+			cs::render::annotation::ScopedEvent event("PostProcessing::Histogram");
+			a_context->CSSetShader(_histogramCS.get(), nullptr, 0);
+			a_context->Dispatch(Groups(Groups(a_width, 32), 8), Groups(Groups(a_height, 32), 8), 1);
+		}
+		{
+			cs::render::annotation::ScopedEvent event("PostProcessing::Average");
+			a_context->CSSetShader(_averageCS.get(), nullptr, 0);
+			a_context->Dispatch(1, 1, 1);
+		}
 		ID3D11ShaderResourceView* noSRVs[2]{};
 		ID3D11UnorderedAccessView* noUAVs[2]{};
 		a_context->CSSetShaderResources(0, 2, noSRVs);
@@ -525,12 +553,21 @@ namespace cs::features
 			a_context->CSSetShaderResources(0, 2, none);
 		};
 
-		pass(_thresholdCS.get(), a_scene, nullptr, 0);
-		for (UINT mip = 0; mip + 1 < kUsedBloomMips; ++mip)
-			pass(mip == 0 ? _downsampleFirstCS.get() : _downsampleCS.get(), nullptr, _bloomMipSRVs[mip].get(), mip + 1);
-		// Upstream's mip weights are all 1 up to the unused last mip.
-		for (UINT mip = kUsedBloomMips - 2; mip >= 1; --mip)
-			pass(_upsampleCS.get(), nullptr, _bloomMipSRVs[mip + 1].get(), mip);
+		{
+			cs::render::annotation::ScopedEvent event("PostProcessing::BloomThreshold");
+			pass(_thresholdCS.get(), a_scene, nullptr, 0);
+		}
+		{
+			cs::render::annotation::ScopedEvent event("PostProcessing::BloomDownsample");
+			for (UINT mip = 0; mip + 1 < kBloomMips; ++mip)
+				pass(mip == 0 ? _downsampleFirstCS.get() : _downsampleCS.get(), nullptr, _bloomMipSRVs[mip].get(), mip + 1);
+		}
+		{
+			cs::render::annotation::ScopedEvent event("PostProcessing::BloomUpsample");
+			// Upstream's mip weights are all 1 up to the unused last mip.
+			for (UINT mip = kBloomMips - 2; mip >= 1; --mip)
+				pass(_upsampleCS.get(), nullptr, _bloomMipSRVs[mip + 1].get(), mip);
+		}
 
 		ID3D11UnorderedAccessView* noUAV = nullptr;
 		a_context->CSSetUnorderedAccessViews(0, 1, &noUAV, nullptr);
@@ -581,6 +618,7 @@ namespace cs::features
 	// grid of 64-pixel tiles by 32 luminance bins. ISHDR resolves the base and the tonal remap.
 	void PostProcessing::LocalExposure(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_scene, UINT a_width, UINT a_height)
 	{
+		cs::render::annotation::ScopedEvent event("PostProcessing::LocalExposure");
 		const UINT blurWidth = _localBlurred->desc.Width, blurHeight = _localBlurred->desc.Height;
 		const auto& values = _frame.values;
 		const LocalExposureCB data{
@@ -638,7 +676,6 @@ namespace cs::features
 	PostProcessing::ColorCB PostProcessing::BuildColorConstants() const
 	{
 		const auto& tonemapper = pp::kTonemappers[_lutTonemapper];
-		const auto& spaces = pp::getAvailableColorSpaces();
 		ColorCB data{};
 		data.asccdl[0] = { 1.0f, 1.0f, 1.0f, 0.0f };
 		data.asccdl[1] = { 1.0f, 1.0f, 1.0f, 0.0f };
@@ -662,11 +699,12 @@ namespace cs::features
 		data.shadowsHighlightsRange = { 0.0f, 0.3f, 0.55f, 1.0f };
 		data.tonemapParams[0] = { params[0], params[1], params[2], params[3] };
 		data.tonemapParams[1] = { params[4], params[5], params[6], params[7] };
-		StoreMatrix(pp::getWhiteAdaptedRGBMatrix(spaces[kInputSpace], spaces[kWorkingSpace]), data.inputToWorking);
-		StoreMatrix(pp::getWhiteAdaptedRGBMatrix(spaces[kWorkingSpace], spaces[tonemapper.input]), data.workingToTonemap);
-		StoreMatrix(pp::getWhiteAdaptedRGBMatrix(spaces[tonemapper.output], spaces[kOutputSpace]), data.tonemapToOutput);
-		StoreMatrix(pp::getWhiteAdaptedRGBMatrix(spaces[kWorkingSpace], "XYZ"), data.workingToXYZ);
-		StoreMatrix(pp::getWhiteAdaptedRGBMatrix("XYZ", spaces[kWorkingSpace]), data.xyzToWorking);
+		static const std::size_t xyz = SpaceIndex("XYZ");
+		StoreMatrix(AdaptedMatrix(kInputSpace, kWorkingSpace), data.inputToWorking);
+		StoreMatrix(AdaptedMatrix(kWorkingSpace, static_cast<std::size_t>(tonemapper.input)), data.workingToTonemap);
+		StoreMatrix(AdaptedMatrix(static_cast<std::size_t>(tonemapper.output), kOutputSpace), data.tonemapToOutput);
+		StoreMatrix(AdaptedMatrix(kWorkingSpace, xyz), data.workingToXYZ);
+		StoreMatrix(AdaptedMatrix(xyz, kWorkingSpace), data.xyzToWorking);
 		data.workingWhitePoint = { 0.3127f, 0.3290f, 0.0f, 0.0f };
 		// The LUT holds grading and tone mapping only; ISHDR applies the game's cinematic, tint and fade around it.
 		data.cinematic = { 1.0f, 1.0f, 1.0f, 1.0f };
@@ -684,6 +722,7 @@ namespace cs::features
 		const ColorCB data = BuildColorConstants();
 		if (_lutValid && std::memcmp(&data, _lutKey.data(), sizeof(ColorCB)) == 0)
 			return;
+		cs::render::annotation::ScopedEvent event("PostProcessing::Lut");
 		_colorCB->Update(data);
 		ID3D11Buffer* buffer = _colorCB->CB();
 		a_context->CSSetConstantBuffers(1, 1, &buffer);

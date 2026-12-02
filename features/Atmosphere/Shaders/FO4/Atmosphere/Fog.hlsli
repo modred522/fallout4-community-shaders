@@ -181,7 +181,9 @@ namespace Atmosphere
 	{
 		const Frame f = CurrentFrame();
 		const float share = f.skyMatchedFog;
-		[branch] if (share <= 0.0 || a_distance <= 0.0) return;
+		// Both colors reach the result only through the authored share (HeightFog, Fog's froxel path, StockShare), which
+		// clear weathers leave at 0: no cube sample there (W0.4).
+		[branch] if (share <= 0.0 || a_distance <= 0.0 || f.authoredShare <= 0.0) return;
 		const float3 sky = SkyFogColor(AtmosphereSkyFog, LinearSampler, a_offset / a_distance, a_distance * f.unitsToKm);
 		const bool gray = a_hasColor && any(abs(a_stockColor - a_authored) > 1e-4);
 		const float g = saturate(dot(a_color, float3(1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0)));

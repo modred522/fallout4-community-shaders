@@ -6,6 +6,7 @@
 #include "Render/Engine.h"
 #include "Render/EngineCallSite.h"
 #include "Render/FrameBuffer.h"
+#include "Render/FrameProfiler.h"
 #include "Render/FrameState.h"
 #include "Render/RenderHooks.h"
 #include "Render/RendererContext.h"
@@ -20,6 +21,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <exception>
@@ -152,10 +154,66 @@ namespace cs::engine
 		std::atomic<std::uint64_t> g_lastRenderFrame{ 0 };
 		Counters g_counters;
 
+		// A side face (the costly ones: the LOD draws there) redraws once what it shows has moved on, and at least every
+		// half second for what the stamp cannot see (the clouds' drift, settings, LOD streaming in). Before W0.4 each side
+		// face redrew every fourth frame whatever changed.
+		constexpr std::uint64_t kSideFaceMaxAgeMs = 500;
+		// A game minute: the sun moves a quarter of a degree.
+		constexpr float kSideFaceHourStep = 1.0f / 60.0f;
+		constexpr float kSideFaceBlendStep = 0.02f;
+		constexpr float kSideFaceFlashStep = 0.05f;
+		// World units: under a degree of parallax at the nearest LOD, two cells out.
+		constexpr float kSideFaceEyeStep = 128.0f;
+
+		// What a face shows depends on: the hour (sun, moon, stars), the weathers and their blend, the flash, the eye.
+		struct SkyMoment
+		{
+			std::uint64_t ms = 0;
+			float hour = 0.0f;
+			const RE::TESWeather* current = nullptr;
+			const RE::TESWeather* previous = nullptr;
+			float blend = 1.0f;
+			float flash = 0.0f;
+			RE::NiPoint3 eye;
+		};
+
+		[[nodiscard]] SkyMoment SnapshotMoment(const RE::Sky& a_sky, const RE::NiPoint3& a_eye) noexcept
+		{
+			const auto weather = SnapshotWeather();
+			return { .ms = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()),
+				.hour = a_sky.currentGameHour,
+				.current = weather.current,
+				.previous = weather.previous,
+				.blend = weather.transitionPct,
+				.flash = a_sky.flash,
+				.eye = a_eye };
+		}
+
+		struct FaceStamp
+		{
+			bool drawn = false;
+			SkyMoment at;
+
+			[[nodiscard]] bool Stale(const SkyMoment& a_now) const noexcept
+			{
+				if (!drawn || a_now.ms - at.ms >= kSideFaceMaxAgeMs || a_now.current != at.current || a_now.previous != at.previous)
+					return true;
+				const float hours = std::abs(a_now.hour - at.hour);
+				return (std::min)(hours, 24.0f - hours) >= kSideFaceHourStep || std::abs(a_now.blend - at.blend) >= kSideFaceBlendStep ||
+				       std::abs(a_now.flash - at.flash) >= kSideFaceFlashStep || a_now.eye.GetDistance(at.eye) >= kSideFaceEyeStep;
+			}
+
+			// Never drawn goes first, then the one drawn longest ago.
+			[[nodiscard]] bool Before(const FaceStamp& a_other) const noexcept
+			{
+				return !drawn ? a_other.drawn : a_other.drawn && at.ms < a_other.at.ms;
+			}
+		};
+
 		// Never destroyed: static teardown must not free into the game heap.
 		RE::NiPointer<CubeCamera>* g_camera = nullptr;
 		std::uint32_t g_polarNext = 0;
-		std::uint32_t g_sideNext = 0;
+		std::array<FaceStamp, std::popcount(kSideFaces)> g_sideStamps{};
 		std::uint32_t g_sidePending = kSideFaces;
 		bool g_lastLod = false;
 		std::optional<RE::NiPoint3> g_lastEye;
@@ -189,7 +247,7 @@ namespace cs::engine
 				g_counters.invalidations.fetch_add(1, std::memory_order_relaxed);
 			g_valid.store(false, std::memory_order_release);
 			g_polarNext = 0;
-			g_sideNext = 0;
+			g_sideStamps = {};
 			g_sidePending = kSideFaces;
 			g_lastEye.reset();
 			g_lodEye.reset();
@@ -274,7 +332,15 @@ namespace cs::engine
 					if (a_faces & (1u << face))
 						context->CopySubresourceRegion(_chain->resource.get(), D3D11CalcSubresource(0, face, chainMips), 0, 0, 0, _engine.get(), D3D11CalcSubresource(0, face, 1), nullptr);
 				}
-				context->GenerateMips(_chain->srv.get());
+				// Only the faces drawn this frame filter (a view's GenerateMips covers its own slices).
+				if (std::ranges::all_of(_faceSRVs, [](const auto& a_view) { return a_view != nullptr; })) {
+					for (std::uint32_t face = 0; face < 6; ++face) {
+						if (a_faces & (1u << face))
+							context->GenerateMips(_faceSRVs[face].get());
+					}
+				} else {
+					context->GenerateMips(_chain->srv.get());
+				}
 				for (std::uint32_t face = 0; face < 6; ++face) {
 					if (a_faces & (1u << face))
 						context->CopySubresourceRegion(_published->resource.get(), D3D11CalcSubresource(0, face, 1), 0, 0, 0, _chain->resource.get(), D3D11CalcSubresource(_level, face, chainMips), nullptr);
@@ -294,6 +360,7 @@ namespace cs::engine
 				_engine = nullptr;
 				_level = 0;
 				_chain.reset();
+				_faceSRVs = {};
 				_published.reset();
 				D3D11_TEXTURE2D_DESC engine{};
 				a_engine->GetDesc(&engine);
@@ -321,6 +388,20 @@ namespace cs::engine
 				srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBE;
 				srvDesc.TextureCube.MipLevels = desc.MipLevels;
 				_chain->CreateSRV(srvDesc);
+				// One view per face for its mips; without them the whole chain filters.
+				if (auto* device = GetDevice()) {
+					for (std::uint32_t face = 0; face < 6; ++face) {
+						D3D11_SHADER_RESOURCE_VIEW_DESC faceDesc{};
+						faceDesc.Format = engine.Format;
+						faceDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+						faceDesc.Texture2DArray = { .MostDetailedMip = 0, .MipLevels = desc.MipLevels, .FirstArraySlice = face, .ArraySize = 1 };
+						if (FAILED(device->CreateShaderResourceView(_chain->resource.get(), &faceDesc, _faceSRVs[face].put()))) {
+							_faceSRVs = {};
+							break;
+						}
+						cs::render::annotation::SetName(_faceSRVs[face].get(), "SkyReflectionCube/FilterChain.FaceSRV");
+					}
+				}
 
 				desc.Width = kPublishedSize;
 				desc.Height = kPublishedSize;
@@ -341,6 +422,7 @@ namespace cs::engine
 			winrt::com_ptr<ID3D11Texture2D> _engine;
 			std::uint32_t _level = 0;
 			std::unique_ptr<cs::buffer::Texture2D> _chain;
+			std::array<winrt::com_ptr<ID3D11ShaderResourceView>, 6> _faceSRVs;
 			std::unique_ptr<cs::buffer::Texture2D> _published;
 		};
 		PublishedCube g_published;
@@ -626,16 +708,19 @@ namespace cs::engine
 			g_lodWeather = weather;
 		}
 
-		// One side face per frame keeps the work constant; queued faces go first.
-		[[nodiscard]] std::optional<std::uint32_t> NextSideFace() noexcept
+		// At most one side face a frame: the queued or stale one drawn longest ago.
+		[[nodiscard]] std::optional<std::uint32_t> NextSideFace(const SkyMoment& a_now) noexcept
 		{
-			g_sidePending |= 1u << g_sideNext;
-			g_sideNext = (g_sideNext + 1) % static_cast<std::uint32_t>(std::popcount(kSideFaces));
-			if (!g_sidePending)
-				return std::nullopt;
-			const auto face = static_cast<std::uint32_t>(std::countr_zero(g_sidePending));
-			g_sidePending &= g_sidePending - 1;
-			return face;
+			std::optional<std::uint32_t> pick;
+			for (std::uint32_t face = 0; face < g_sideStamps.size(); ++face) {
+				if (g_sideStamps[face].Stale(a_now))
+					g_sidePending |= 1u << face;
+				if ((g_sidePending & (1u << face)) && (!pick || g_sideStamps[face].Before(g_sideStamps[*pick])))
+					pick = face;
+			}
+			if (pick)
+				g_sidePending &= ~(1u << *pick);
+			return pick;
 		}
 
 		void ClickFace(CubeCamera& a_camera, RE::BSMultiBoundNode& a_skyRoot, std::uint32_t a_face, bool a_lod)
@@ -666,20 +751,21 @@ namespace cs::engine
 			RE::BSGraphics::RenderTargetManager& a_manager,
 			RE::BSGraphics::RendererShadowState& a_state,
 			const float (&a_clear)[4],
-			const RE::NiPoint3& a_eye)
+			const SkyMoment& a_now)
 		{
 			const ScopedSkyRootCubeFlag skyFlag(a_skyRoot);
 			const ScopedClearColor clearColor(a_state, a_clear);
 			const ScopedCubeModeExit cubeMode(a_manager);
 			const bool lod = AnyConsumerWantsLod();
-			QueueLodRefresh(a_eye, lod);
+			QueueLodRefresh(a_now.eye, lod);
 			const auto polar = kPolarFirstFace + g_polarNext;
 			// Upstream draws LOD on every face; +Z stays sky only to bound the cost.
 			ClickFace(a_camera, a_skyRoot, polar, lod && polar == kDownFace);
 			g_polarNext ^= 1;
 			std::uint32_t faces = 1u << polar;
-			if (const auto side = NextSideFace()) {
+			if (const auto side = NextSideFace(a_now)) {
 				ClickFace(a_camera, a_skyRoot, *side, lod);
+				g_sideStamps[*side] = { true, a_now };
 				faces |= 1u << *side;
 			}
 			return faces;
@@ -760,8 +846,16 @@ namespace cs::engine
 			UnscaledRenderScope unscaled{ manager->IsDynamicResolutionCurrentlyActivated() };
 			UnbindAuxiliaryTargets(*manager, context->shadowState);
 			SetupCamera(**g_camera, eye, worldCamera->viewFrustum.far);
-			const auto faces = RenderFaces(**g_camera, *sky->root, *manager, context->shadowState, clear, eye);
-			g_published.Update(faces);
+			const auto faces = RenderFaces(**g_camera, *sky->root, *manager, context->shadowState, clear, SnapshotMoment(*sky, eye));
+			// The faces not drawn read 0, so the face rows add up to the cube's cost per frame.
+			for (std::uint32_t face = 0; face < kFaceEvents.size(); ++face) {
+				if (!(faces & (1u << face)))
+					render::profiling::MarkPassSkipped(kFaceEvents[face]);
+			}
+			{
+				cs::render::annotation::ScopedEvent publish("SkyReflectionCube::Publish");
+				g_published.Update(faces);
+			}
 
 			g_counters.renders.fetch_add(1, std::memory_order_relaxed);
 			g_lastRenderFrame.store(worldFrame, std::memory_order_relaxed);
