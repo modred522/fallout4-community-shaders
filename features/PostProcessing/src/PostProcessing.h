@@ -147,7 +147,7 @@ namespace cs::features
 			post_processing::OpenDRTSettings odrtConfig;
 		};
 
-		// ISHDR's PostProcessTonemap (b12); see FO4/PostProcessing/Tonemap.hlsli.
+		// ISHDR's PostProcessTonemap (b8); see FO4/PostProcessing/Tonemap.hlsli.
 		struct alignas(16) TonemapCB
 		{
 			F4 exposure;
@@ -194,6 +194,8 @@ namespace cs::features
 
 		bool _failed = false;
 		bool _resetAdaptation = true;
+		bool _autoExposureWasOn = false;
+		std::uint32_t _lutFailedTonemapper = ~0u;  // the curve whose LUT generator did not compile
 
 		winrt::com_ptr<ID3D11ComputeShader> _histogramCS, _averageCS;
 		winrt::com_ptr<ID3D11ComputeShader> _thresholdCS, _downsampleFirstCS, _downsampleCS, _upsampleCS;

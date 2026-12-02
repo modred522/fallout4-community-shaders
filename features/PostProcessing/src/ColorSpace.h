@@ -84,11 +84,17 @@ namespace cs::features::post_processing
 		if (in_space == out_space)
 			return DirectX::SimpleMath::Matrix::Identity;
 
+		// An unknown space reads as identity: operator[] would insert a zero matrix and grade the frame black while the
+		// produced markers stay valid.
+		const auto find = [&](const std::string& a_key) {
+			const auto found = maps.find(a_key);
+			return found != maps.end() ? DirectX::SimpleMath::Matrix{ found->second } : DirectX::SimpleMath::Matrix::Identity;
+		};
 		if (in_space == "XYZ" || out_space == "XYZ")
-			return DirectX::SimpleMath::Matrix{ maps[std::format("{}-{}", in_space, out_space)] };
+			return find(std::format("{}-{}", in_space, out_space));
 		else {
-			DirectX::SimpleMath::Matrix a = maps[std::format("{}-XYZ", in_space)];
-			DirectX::SimpleMath::Matrix b = maps[std::format("XYZ-{}", out_space)];
+			DirectX::SimpleMath::Matrix a = find(std::format("{}-XYZ", in_space));
+			DirectX::SimpleMath::Matrix b = find(std::format("XYZ-{}", out_space));
 			auto c = DirectX::XMMatrixMultiply(b, a);
 			return c;
 		}

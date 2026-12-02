@@ -232,9 +232,18 @@ namespace cs::engine
 			return AnyConsumerWants(&Consumer::wantsCube, "SkyReflectionCube::wantsCube");
 		}
 
+		// LOD faces only for a consumer that wants the cube this frame: a disabled Dynamic Cubemaps still answers its LOD
+		// setting, and IBL or Cloud Shadows alone would pay for its LOD faces.
 		[[nodiscard]] bool AnyConsumerWantsLod() noexcept
 		{
-			return AnyConsumerWants(&Consumer::wantsLod, "SkyReflectionCube::wantsLod");
+			return std::ranges::any_of(g_consumers, [](const Consumer& a_consumer) {
+				if (!a_consumer.wantsCube || !a_consumer.wantsLod)
+					return false;
+				bool wants = false;
+				return render::RunRenderCallback(a_consumer.owner, "SkyReflectionCube::wantsLod", [&] {
+					wants = a_consumer.wantsCube() && a_consumer.wantsLod();
+				}) && wants;
+			});
 		}
 
 		[[nodiscard]] RE::BSGraphics::CubeMapRenderTarget* GetEngineCube() noexcept

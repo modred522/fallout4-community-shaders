@@ -72,7 +72,7 @@ namespace cs::features::post_processing
 	{
 		// Index into kLooks, or kCustomLook.
 		std::uint32_t look = 0;
-		// Auto exposure: the 10-90 % trimmed log average of the focus area, adapted over time.
+		// Auto exposure: the trimmed log average of the focus area (the metering cuts below), adapted over time.
 		bool autoExposure = true;
 		// Stops on top of the look's base exposure (Custom: the whole compensation).
 		// +0.5 EV (2026-12-01, the user's pick with the clouds' second lighting review: the sky and the lit clouds nearer

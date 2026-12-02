@@ -50,7 +50,11 @@ namespace cs::features
 
 	bool ImageBasedLighting::Configure(const toml::table& a_config, std::string& a_error)
 	{
-		return _live.Configure(a_config, a_error) && _weather.Configure(a_config.get("weather"), a_error);
+		if (!_live.Configure(a_config, a_error) || !_weather.Configure(a_config.get("weather"), a_error))
+			return false;
+		for (const auto& warning : _weather.Warnings())
+			L->warn("Image-Based Lighting: {}", warning);
+		return true;
 	}
 
 	void ImageBasedLighting::PublishSettings()

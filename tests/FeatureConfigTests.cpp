@@ -246,6 +246,51 @@ namespace
 		CHECK(!reloaded.Get("0x2a~dlccoast.esm"));
 	}
 
+	// A bad weather entry is skipped instead of failing the feature, weather keys normalize on every lookup, and a
+	// transition that interrupts another one starts from the value on screen.
+	void TestWeatherProfileRobustness()
+	{
+		namespace ibl = cs::features::image_based_lighting;
+		using Profiles = cs::weather::VariableRegistry<std::remove_cv_t<decltype(ibl::kWeatherSchema)>>;
+		std::string error;
+		Profiles profiles{ ibl::kWeatherSchema, ibl::kWeatherVariables };
+		const auto document = toml::parse(
+			"\"0x1~Fallout4.esm\" = { __enabled = true, SkyIBLScale = 2.0, NotAVariable = 1.0 }\n"
+			"\"0x2~Fallout4.esm\" = { __enabled = true, SkyIBLScale = 'bright' }\n"
+			"\"not-a-weather\" = { __enabled = true }\n"
+			"\"0x05~Fallout4.esm\" = { __enabled = true, SkyIBLScale = 6.0 }\n"
+			"\"0x5~fallout4.esm\" = { __enabled = true, SkyIBLScale = 5.0 }\n"
+			"\"0x3~Fallout4.esm\" = { __enabled = true, SkyIBLScale = 4.0 }\n"
+			"\"0x4~Fallout4.esm\" = { __enabled = true, SkyIBLScale = 2.0 }\n"
+			"\"0x6~Fallout4.esm\" = { __enabled = true, SkyIBLScale = 8.0 }\n");
+		CHECK(profiles.Configure(&document, error));
+		CHECK(profiles.Warnings().size() == 4);
+		CHECK(profiles.IsActive("0x1~Fallout4.esm") && profiles.IsActive("0x00000001~FALLOUT4.ESM"));
+		CHECK(!profiles.IsActive("0x2~fallout4.esm"));
+		const auto kept = profiles.Get("0x1~FALLOUT4.esm");
+		CHECK(kept.has_value() && !kept->contains("NotAVariable") && kept->contains("SkyIBLScale"));
+		const auto duplicate = profiles.Get("0x5~fallout4.esm");
+		CHECK(duplicate.has_value() && (*duplicate)["SkyIBLScale"].value<double>() == 6.0);
+		// Edits stay strict.
+		const auto unknown = toml::parse("__enabled = true\nNotAVariable = 1.0\n");
+		CHECK(!profiles.Set("0x7~fallout4.esm", &unknown, error));
+		// Not a table at all: ignored with a warning, the feature still loads.
+		const auto scalar = toml::parse("weather = 1\n");
+		Profiles ignored{ ibl::kWeatherSchema, ibl::kWeatherVariables };
+		CHECK(ignored.Configure(scalar.get("weather"), error) && ignored.Warnings().size() == 1);
+
+		const ibl::Settings base{};
+		CHECK(profiles.Evaluate(base, "", "0x3~fallout4.esm", 1.0f).SkyIBLScale == 4.0f);
+		CHECK(profiles.Evaluate(base, "0x3~fallout4.esm", "0x4~fallout4.esm", 0.5f).SkyIBLScale == 3.0f);
+		// Interrupted at 3.0 by a change to 0x6: it starts at 3.0, not at 0x4's own 2.0.
+		CHECK(profiles.Evaluate(base, "0x4~fallout4.esm", "0x6~fallout4.esm", 0.0f).SkyIBLScale == 3.0f);
+		CHECK(profiles.Evaluate(base, "0x4~fallout4.esm", "0x6~fallout4.esm", 1.0f).SkyIBLScale == 8.0f);
+		// A load mid-transition starts from the previous weather's own values.
+		Profiles loaded{ ibl::kWeatherSchema, ibl::kWeatherVariables };
+		CHECK(loaded.Configure(&document, error));
+		CHECK(loaded.Evaluate(base, "0x3~fallout4.esm", "0x4~fallout4.esm", 0.0f).SkyIBLScale == 4.0f);
+	}
+
 	void TestInvalidDocument(const Registry& a_registry, const std::filesystem::path& a_path)
 	{
 		const std::string invalid = "[features.ScreenSpaceShadows\nload = true\n";
@@ -403,6 +448,7 @@ int main()
 		TestExternalEdits(registry, directory / "external.toml");
 		TestSettingsTransactions(registry, directory / "transactions.toml");
 		TestWeatherProfiles(registry, directory / "weather.toml");
+		TestWeatherProfileRobustness();
 		TestLightAuthoring();
 	} catch (const std::exception& error) {
 		std::cerr << "Unexpected exception: " << error.what() << '\n';

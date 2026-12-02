@@ -43,6 +43,7 @@ namespace cs::features
 		void OnD3D11Ready(IDXGIAdapter*, ID3D11Device* a_device) override;
 		bool ReloadShaders(std::string& a_error) override;
 		void OnEnabledChanged(bool a_enabled) noexcept override;
+		void OnRuntimeQuarantined(std::string_view a_phase, std::string_view a_reason) noexcept override;
 		void DrawSettings() override;
 		bool HasDebugUI() const override { return true; }
 		void DrawDebug() override;
@@ -169,6 +170,8 @@ namespace cs::features
 		bool EnsureFroxels(UINT a_width, UINT a_height);
 		void RenderFroxels(ID3D11DeviceContext* a_context, UINT a_width, UINT a_height);
 		void AdaptFroxels();
+		// A load, a teleport or a jump of the game's time: histories restart and the smoothed values snap.
+		void ResetHistory() noexcept;
 		winrt::com_ptr<ID3D11ComputeShader> _injectCS, _integrateCS;
 		std::unique_ptr<buffer::ConstantBuffer> _froxelCB;
 		std::array<winrt::com_ptr<ID3D11Texture3D>, 2> _scattering;
@@ -188,6 +191,9 @@ namespace cs::features
 		float _froxelMs = 0.0f;
 		DirectX::XMFLOAT3 _windOffset{};
 		std::uint32_t _froxelFrame = 0;
+		std::uint32_t _cloudFrame = 0;  // the clouds' march offsets (CloudFrameInputs::frame)
+		std::uint32_t _snapFrames = 0;  // frames the smoothed values still snap after ResetHistory
+		float _lastGameHour = -1.0f;
 		std::array<float, 4> _fogScaleLog{};
 		std::uint32_t _lastFrame = ~0u;
 

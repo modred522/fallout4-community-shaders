@@ -8,6 +8,7 @@
 #include "Render/ComputePasses.h"
 #include "Render/Engine.h"
 #include "Render/FeatureShaderBindings.h"
+#include "Render/FrameState.h"
 #include "Render/RenderHooks.h"
 #include "Render/RendererContext.h"
 #include "Render/ShaderInjection.h"
@@ -289,11 +290,17 @@ namespace cs::features
 		const auto index = (std::min)(_settings.tonemapper, static_cast<std::uint32_t>(pp::kTonemappers.size() - 1));
 		if (_lutCS && _lutTonemapper == index)
 			return true;
+		// A curve that did not compile is not retried (or logged) every frame; choosing another curve tries again.
+		if (_lutFailedTonemapper == index)
+			return false;
 		const auto& tonemapper = pp::kTonemappers[index];
 		const std::string function(tonemapper.function);
 		auto shader = Compile(std::format("PostProcessing/GradingLUT.{}.CS", tonemapper.function), kGradingPath, "CSLUTGen", { { "TONEMAP_FUNC", function.c_str() } });
-		if (!shader)
+		if (!shader) {
+			_lutFailedTonemapper = index;
 			return false;
+		}
+		_lutFailedTonemapper = ~0u;
 		_lutCS = std::move(shader);
 		_lutTonemapper = index;
 		_lutValid = false;
@@ -336,6 +343,12 @@ namespace cs::features
 			return;
 		D3D11_TEXTURE2D_DESC desc{};
 		texture->GetDesc(&desc);
+		// The first frame after a load meters afresh, and so does auto exposure switched back on; loading screens and the
+		// main menu are not metered (only a pending reset, so the first frame ever has a level).
+		const auto frameState = cs::render::GetFrameState();
+		if (frameState.HasReset(static_cast<cs::render::ResetMask>(cs::render::ResetReason::kLoad)) || (_settings.autoExposure && !_autoExposureWasOn))
+			_resetAdaptation = true;
+		_autoExposureWasOn = _settings.autoExposure;
 		try {
 			if (!EnsureResources(desc) || !EnsureLutShader())
 				return;
@@ -345,7 +358,7 @@ namespace cs::features
 				context->ClearUnorderedAccessViewUint(_histogram->UAV(), zero);
 			}
 			UpdateLut(context);
-			if (_settings.autoExposure)
+			if (_settings.autoExposure && (!frameState.mainOrLoading || _resetAdaptation))
 				Meter(context, scene, desc.Width, desc.Height);
 			_localProduced = false;
 			if (_settings.localExposure && _localSetupCS && _localDownsampleCS && _localBlurHCS && _localBlurVCS && _localGridCS &&
@@ -684,6 +697,10 @@ namespace cs::features
 		const auto field = edit.Bind(_live);
 		if (_failed)
 			dmui::ui::TextDisabled("Shaders or resources failed; the vanilla tonemap is in use.");
+		else if (_lutFailedTonemapper == (std::min)(_settings.tonemapper, static_cast<std::uint32_t>(pp::kTonemappers.size() - 1)))
+			dmui::ui::TextDisabled("%s", std::format("The {} curve did not compile; the vanilla tonemap is in use. Choose another curve.",
+											 pp::kTonemappers[_lutFailedTonemapper].name)
+											 .c_str());
 		const bool custom = _settings.look >= pp::kLooks.size();
 		if (const ui::Section section{ "post-processing-look", "Look" }; section) {
 			static const auto looks = [] {

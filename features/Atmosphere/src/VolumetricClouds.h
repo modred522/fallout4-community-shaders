@@ -84,10 +84,13 @@ namespace cs::features::atmosphere
 		// This frame's history of the cloud depth (x, km) and the clouds' own opacity (y, before the fade into the sky)
 		// over the main view; null when nothing was traced this frame.
 		[[nodiscard]] ID3D11ShaderResourceView* CloudMask() const noexcept { return _traced && _historyValid ? _historyDepth[_historyIndex]->srv.get() : nullptr; }
+		// Also drops the occlusion cube and the off-screen cloud cube, so no old shadows or reflections follow a cut.
 		void Invalidate() noexcept
 		{
 			_traced = false;
 			_historyValid = false;
+			_occlusionReady = false;
+			_cloudCubeFaces = 0;
 		}
 		// Recompiles every shader from disk and rebuilds the noise; false (the previous shaders stay) on a compile failure.
 		bool ReloadShaders();

@@ -15,6 +15,7 @@
 #include "Render/FeatureShaderBindings.h"
 #include "Render/FrameBuffer.h"
 #include "Render/FrameProfiler.h"
+#include "Render/FrameState.h"
 #include "Render/RenderHooks.h"
 #include "Render/RendererContext.h"
 #include "Render/ShaderInjection.h"
@@ -27,6 +28,9 @@
 #include "VolumetricShadows.h"
 #include "World/Moon.h"
 #include "World/Sky.h"
+
+#include "RE/T/TES.h"
+#include "RE/T/TESObjectCELL.h"
 
 #include <DearModdingUI/Client.h>
 #include <d3d11.h>
@@ -390,6 +394,10 @@ namespace cs::features
 		// An interior's fog (its XCLL, or its lighting template's when the cell has none) as the same height fog.
 		const RE::INTERIOR_DATA* InteriorLighting(const RE::TESObjectCELL& a_cell)
 		{
+			// cellData is a union: an exterior cell holds EXTERIOR_DATA there (engine::IsInterior() is also true outdoors
+			// in worldspaces without a sky).
+			if (!a_cell.IsInterior())
+				return nullptr;
 			const auto* data = a_cell.cellData.interior;
 			if ((!data || data->fogFar <= data->fogNear) && a_cell.lightingTemplate)
 				data = &a_cell.lightingTemplate->data;
@@ -903,6 +911,24 @@ namespace cs::features
 		_produced.store(false, std::memory_order_release);
 	}
 
+	// The callbacks stop but WriteSharedData still runs for an enabled feature: stop publishing the last parameters and
+	// give the engine its own godrays back.
+	void Atmosphere::OnRuntimeQuarantined(std::string_view, std::string_view) noexcept
+	{
+		_produced.store(false, std::memory_order_release);
+		_froxelValid.store(false, std::memory_order_release);
+		cs::engine::SetGodrayScale(1.0f);
+	}
+
+	void Atmosphere::ResetHistory() noexcept
+	{
+		_historyValid = false;
+		_snapFrames = 3;
+		_skyFogValid.store(false, std::memory_order_release);
+		if (_volumetricClouds)
+			_volumetricClouds->Invalidate();
+	}
+
 	void Atmosphere::UpdateInputs()
 	{
 		const float delta = [] {
@@ -976,8 +1002,12 @@ namespace cs::features
 			_inputs.authoredFog = { 0.5f * (fogNear.r + fogFar.r), 0.5f * (fogNear.g + fogFar.g), 0.5f * (fogNear.b + fogFar.b) };
 			// Interiors: the cell's fog, lit by its own lights only.
 			if (_inputs.interior) {
+				// The interior being drawn (the player's cell only as a fallback).
+				const auto* tes = RE::TES::GetSingleton();
 				const auto* player = RE::PlayerCharacter::GetSingleton();
-				const auto* cell = player ? player->parentCell : nullptr;
+				const auto* cell = tes ? tes->interiorCell : nullptr;
+				if (!cell && player)
+					cell = player->parentCell;
 				const auto* lighting = cell ? InteriorLighting(*cell) : nullptr;
 				if (lighting) {
 					DirectX::XMFLOAT3 color{};
@@ -1087,7 +1117,7 @@ namespace cs::features
 		if (haveLight && cs::engine::TryGetSunLightColor(color)) {
 			const float luminance = Luminance(color.x, color.y, color.z);
 			const float haze = _settings.haze * (_settings.weatherHaze ? _inputs.weatherHaze : 1.0f);
-			const float blend = _inputs.sunIlluminance > 0.0f ? 1.0f - std::exp(-delta / 1.0f) : 1.0f;
+			const float blend = _inputs.sunIlluminance > 0.0f && _snapFrames == 0 ? 1.0f - std::exp(-delta / 1.0f) : 1.0f;
 			if (Dot(toLight, _inputs.sunDir) > 0.995f && _inputs.sunDir.z > 0.08f) {
 				const float transmittance = TransmittanceLuminance(_inputs.cameraAltitudeKm, _inputs.sunDir.z, haze, _settings.ozone);
 				const float measured = luminance / (std::max)(transmittance, 0.05f);
@@ -1095,7 +1125,7 @@ namespace cs::features
 			} else if (_inputs.moonVisible && Dot(toLight, _inputs.moonDir) > 0.995f && _inputs.moonDir.z > 0.08f) {
 				const float transmittance = TransmittanceLuminance(_inputs.cameraAltitudeKm, _inputs.moonDir.z, haze, _settings.ozone);
 				const float measured = luminance / (std::max)(transmittance, 0.05f);
-				const float moonBlend = _inputs.moonIlluminance > 0.0f ? 1.0f - std::exp(-delta / 1.0f) : 1.0f;
+				const float moonBlend = _inputs.moonIlluminance > 0.0f && _snapFrames == 0 ? 1.0f - std::exp(-delta / 1.0f) : 1.0f;
 				_inputs.moonIlluminance = std::lerp(_inputs.moonIlluminance, measured, moonBlend);
 			}
 		}
@@ -1132,7 +1162,7 @@ namespace cs::features
 				target = std::clamp(std::pow(_inputs.ambientSkyLuminance / physical, _settings.authoredBrightness), 1.0f / 16.0f, 16.0f);
 			const auto* timer = RE::BSTimer::GetSingleton();
 			const float delta = timer ? (std::max)(timer->realTimeDelta, 0.0f) : 0.0f;
-			const float blend = _frames <= 1 ? 1.0f : 1.0f - std::exp(-delta / 0.5f);
+			const float blend = _frames <= 1 || _snapFrames > 0 ? 1.0f : 1.0f - std::exp(-delta / 0.5f);
 			_inputs.brightnessScale = std::exp(std::lerp(std::log(_inputs.brightnessScale), std::log(target), blend));
 		}
 		p[6] = { skySun.x, skySun.y, skySun.z, kSunCosRadius };
@@ -1159,7 +1189,7 @@ namespace cs::features
 			const auto* timer = RE::BSTimer::GetSingleton();
 			const float delta = timer ? (std::max)(timer->realTimeDelta, 0.0f) : 0.0f;
 			const float target = _skyFogValid.load(std::memory_order_acquire) ? 1.0f : 0.0f;
-			skyFogWeight = std::lerp(_skyFogWeight.load(std::memory_order_relaxed), target, 1.0f - std::exp(-delta / 0.5f));
+			skyFogWeight = _snapFrames > 0 ? target : std::lerp(_skyFogWeight.load(std::memory_order_relaxed), target, 1.0f - std::exp(-delta / 0.5f));
 			if (std::abs(skyFogWeight - target) < 1e-3f)
 				skyFogWeight = target;
 		}
@@ -1191,8 +1221,19 @@ namespace cs::features
 		if (!context)
 			return;
 		_scheduler.BeginFrame(++_frames);
+		if (cs::render::GetFrameState().HasReset(cs::render::kWorldAnchoredResets))
+			ResetHistory();
 		UpdateInputs();
+		// Waiting, sleeping or setting the hour jumps the sky: a cut like a teleport.
+		if (_lastGameHour >= 0.0f) {
+			const float jump = std::abs(_inputs.gameHour - _lastGameHour);
+			if ((std::min)(jump, 24.0f - jump) > 0.25f)
+				ResetHistory();
+		}
+		_lastGameHour = _inputs.gameHour;
 		_params = BuildParams();
+		if (_snapFrames > 0)
+			--_snapFrames;
 		CS_LOG_EVERY_MS(L, 3000, spdlog::level::info,
 			"Sky & Atmosphere: hour {:.2f}, sun ({:.3f}, {:.3f}, {:.3f}) illuminance {:.3f}, light z {:.3f}, moon z {:.3f} illuminance {:.4f} ({}), camera {:.3f} km, fog half {:.0f}, haze {:.2f}, sky saturation {:.2f}, weather sky {:.2f}, climate {:.2f}-{:.2f} / {:.2f}-{:.2f}, lift {:.1f} deg, sky luminance physical {:.4f} ambient {:.4f} scale {:.2f}",
 			_inputs.gameHour, _inputs.sunDir.x, _inputs.sunDir.y, _inputs.sunDir.z, _inputs.sunIlluminance, _inputs.lightZ, _inputs.moonDir.z,
@@ -1461,7 +1502,8 @@ namespace cs::features
 		inputs.phase[1] = 0.5938f;
 		inputs.phase[2] = 27.11f;
 		inputs.phase[3] = 0.4982f;
-		inputs.frame = _froxelFrame;
+		// The clouds' own counter: the froxels' only advances while the volumetric light runs.
+		inputs.frame = _cloudFrame++;
 		const atmosphere::CloudAtmosphereViews views{ .transmittance = _transmittance->srv.get(), .ambient = _ambient->srv.get(), .layerOcclusion = CloudShadows::GetSingleton()->GetOcclusionSRV() };
 		const bool traced = _volumetricClouds->Trace(context, inputs, views, desc.Width, desc.Height);
 		_cloudLayersReplaced.store(traced && _settings.cloudReplaceLayers ? inputs.opacity : 0.0f, std::memory_order_relaxed);
@@ -1702,14 +1744,18 @@ namespace cs::features
 		_froxelValid.store(true, std::memory_order_release);
 	}
 
-	// Coarsens the tiles by 4 pixels while the volume runs over budget and refines them with room to spare, waiting
-	// two seconds between changes (a change rebuilds the volumes and drops the history).
+	// Coarsens the tiles by 4 pixels while the volume runs over budget and refines them with room to spare, deciding
+	// every two seconds (a change rebuilds the volumes and drops the history). The GPU timings are kept on for the last
+	// kWindow frames of each interval only, so the profiler's queries do not run every frame for every user.
 	void Atmosphere::AdaptFroxels()
 	{
 		if (!_settings.volumetricAdaptive) {
 			_adaptiveExtra = 0;
 			return;
 		}
+		constexpr std::uint32_t kInterval = 120, kWindow = 24;
+		if (++_adaptFrames < kInterval - kWindow)
+			return;
 		cs::render::profiling::KeepActive();
 		float total = 0.0f;
 		bool found = false;
@@ -1719,18 +1765,16 @@ namespace cs::features
 				found = true;
 			}
 		}
-		if (!found)
+		if (found)
+			_froxelMs = _froxelMs > 0.0f ? std::lerp(_froxelMs, total, 0.2f) : total;
+		if (_adaptFrames < kInterval)
 			return;
-		_froxelMs = _froxelMs > 0.0f ? std::lerp(_froxelMs, total, 0.05f) : total;
-		if (++_adaptFrames < 120)
-			return;
+		_adaptFrames = 0;
 		if (_froxelMs > _settings.volumetricBudget * 1.15f && _adaptiveExtra < kMaxAdaptiveExtra) {
 			_adaptiveExtra += 4;
-			_adaptFrames = 0;
 			_froxelMs = 0.0f;
-		} else if (_froxelMs < _settings.volumetricBudget * 0.5f && _adaptiveExtra > 0) {
+		} else if (_froxelMs > 0.0f && _froxelMs < _settings.volumetricBudget * 0.5f && _adaptiveExtra > 0) {
 			_adaptiveExtra -= 4;
-			_adaptFrames = 0;
 			_froxelMs = 0.0f;
 		}
 	}
@@ -1859,7 +1903,9 @@ namespace cs::features
 			field(&Settings::cloudEdgeSharpness, { .format = "%.2f" });
 			field(&Settings::cloudDeepTint, { .format = "%.2f" });
 			field(&Settings::cloudDebugView);
-			field(&Settings::cloudLayerPull, { .format = "%.2f" });
+			// Only while the 2D layers stay (CloudReplaceLayers off); otherwise the pull is 0 and the slider does nothing.
+			if (!_settings.cloudReplaceLayers)
+				field(&Settings::cloudLayerPull, { .format = "%.2f" });
 			field(&Settings::cloudDistance, { .format = "%.0f" });
 			dmui::ui::TextDisabled("%s", std::format("Weather class {} (from {}), coverage {:.2f}, type {:.2f}, base {:.2f} km, thickness {:.2f} km", kCloudClassNames[_inputs.cloudClass % kCloudClassCount], kCloudClassNames[_inputs.cloudLastClass % kCloudClassCount], _inputs.cloudCoverage, _inputs.cloudType, _inputs.cloudBase, _inputs.cloudThickness).c_str());
 		}
