@@ -37,6 +37,7 @@ namespace
 	{
 		cs::shader_test::StockShaderRow source;
 		std::string actual;
+		std::string digest;  // the features-on compile's code (FO4CS_SHADER_TEST_DIGESTS)
 		bool owned = false;
 		bool contributed = false;
 	};
@@ -264,10 +265,18 @@ namespace
 	}
 
 	std::string Compile(const Row& a_row, const std::filesystem::path& a_shaderRoot, bool a_featuresOn, bool a_debugViews,
-		cs::engine::GameRuntime a_runtime)
+		cs::engine::GameRuntime a_runtime, std::string* a_digest = nullptr)
 	{
 		const auto family = a_row.source.Family();
 		const auto compiled = CompileStage(family, a_shaderRoot, AllContributions(a_featuresOn), a_runtime);
+		if (a_digest)
+			*a_digest = cs::shader_test::CodeDigest(compiled.bytecode.data(), compiled.bytecode.size());
+		if (const auto folder = cs::shader_test::DisassemblyRoot()) {
+			char descriptor[16];
+			std::snprintf(descriptor, sizeof(descriptor), "0x%08x", a_row.source.descriptor);
+			cs::shader_test::WriteDisassembly(*folder / (a_row.source.targetName + "_" + cs::engine::ProfileForStage(a_row.source.stage) + "_" + descriptor + ".asm"),
+				compiled.bytecode.data(), compiled.bytecode.size());
+		}
 		if (a_featuresOn) {
 			// One fullscreen debug view is selected at a time, beside every other feature.
 			for (const auto& contribution : cs::shader_test::GetFeatureShaderContributions()) {
@@ -338,6 +347,13 @@ int main(int a_argc, char** a_argv)
 				return 1;
 		}
 		ResolveOwnership(rows, shaderRoot);
+		if (const auto only = cs::shader_test::OnlyRows(); !only.empty() && featuresOn) {
+			for (auto& row : rows) {
+				char key[96];
+				std::snprintf(key, sizeof(key), ",%s:0x%08x,", row.source.targetName.c_str(), row.source.descriptor);
+				row.contributed = row.contributed && only.find(key) != std::string::npos;
+			}
+		}
 		const auto total = featuresOn ?
 		                       static_cast<std::size_t>(std::ranges::count(rows, true, &Row::contributed)) :
 		                       rows.size();
@@ -351,12 +367,25 @@ int main(int a_argc, char** a_argv)
 				return;
 			try {
 				rows[index].actual = isolated ? CompileIsolated(rows[index], shaderRoot, table.runtime) :
-				                                Compile(rows[index], shaderRoot, featuresOn, debugRows[index], table.runtime);
+				                                Compile(rows[index], shaderRoot, featuresOn, debugRows[index], table.runtime, featuresOn ? &rows[index].digest : nullptr);
 			} catch (const std::exception& error) {
 				rows[index].actual = "error: " + FirstErrorLine(error.what());
 			}
 		});
 		const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+		if (const auto folder = cs::shader_test::DigestRoot(); folder && featuresOn && !isolated) {
+			std::filesystem::create_directories(*folder);
+			const auto name = "features-on-" + std::filesystem::path(a_argv[2]).stem().string() + ".tsv";
+			std::ofstream file(*folder / name);
+			for (const auto& row : rows) {
+				if (!row.owned || !row.contributed)
+					continue;
+				char descriptor[16];
+				std::snprintf(descriptor, sizeof(descriptor), "0x%08x", row.source.descriptor);
+				file << row.source.targetName << '\t' << row.source.nativeName << '\t' << cs::engine::ProfileForStage(row.source.stage) << '\t'
+					 << descriptor << '\t' << row.source.ordinal << '\t' << (row.actual.empty() ? row.digest : "failed") << '\n';
+			}
+		}
 		std::size_t failed = 0;
 		std::size_t unowned = 0;
 		std::map<std::tuple<std::string, std::string, std::string>, std::pair<const Row*, std::size_t>> featureFailures;

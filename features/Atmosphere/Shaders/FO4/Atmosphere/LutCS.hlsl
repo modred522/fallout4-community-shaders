@@ -6,7 +6,7 @@
 
 cbuffer AtmosphereLut : register(b0)
 {
-	float4 AtmosphereData[24];
+	float4 AtmosphereData[ATMOSPHERE_ROW_COUNT];
 	// xy transmittance size, zw multiple-scattering size.
 	uint4 LutSize;
 	// xy sky-view size, z sky-view steps, w multiple-scattering directions per axis.
@@ -112,7 +112,8 @@ static const uint kMultiScatteringSteps = 20;
 	if (any(a_id.xy >= SkyViewInfo.xy))
 		return;
 	const Atmosphere::Params p = Atmosphere::MakeParams(AtmosphereData);
-	const float3 lightWorld = a_id.z == 0 ? AtmosphereData[6].xyz : AtmosphereData[8].xyz;
+	const Atmosphere::Frame f = Atmosphere::MakeFrame(AtmosphereData);
+	const float3 lightWorld = a_id.z == 0 ? f.skySun : f.moonDirection;
 	const float3 light = float3(sqrt(max(1.0 - lightWorld.z * lightWorld.z, 0.0)), 0.0, lightWorld.z);
 	const float r = Atmosphere::CameraRadius(p);
 	float zenith, azimuth;
@@ -166,11 +167,12 @@ groupshared float3 MomentZ[64];
 	const float phi = 2.0 * Atmosphere::PI * ((a_index % 8) + 0.5) / 8.0;
 	const float3 dir = float3(sinTheta * cos(phi), sinTheta * sin(phi), cosTheta);
 	const float r = Atmosphere::CameraRadius(p);
-	const float3 sunDir = AtmosphereData[6].xyz;
-	const float3 moonDir = AtmosphereData[8].xyz;
-	const float3 sky = Atmosphere::SkyView(SkyViewLut, LutSampler, p, dir, sunDir, 0.0) * AtmosphereData[7].rgb +
-	                   Atmosphere::SkyView(SkyViewLut, LutSampler, p, dir, moonDir, 1.0) * AtmosphereData[9].rgb;
-	const float3 radiance = sky * AtmosphereData[9].w + AtmosphereData[11].rgb;
+	const Atmosphere::Frame f = Atmosphere::MakeFrame(AtmosphereData);
+	const float3 sunDir = f.skySun;
+	const float3 moonDir = f.moonDirection;
+	const float3 sky = Atmosphere::SkyView(SkyViewLut, LutSampler, p, dir, sunDir, 0.0) * f.sunIlluminance +
+	                   Atmosphere::SkyView(SkyViewLut, LutSampler, p, dir, moonDir, 1.0) * f.moonIlluminance;
+	const float3 radiance = sky * f.skyRadianceScale + f.airglow;
 	AmbientSum[a_index] = radiance;
 	MomentX[a_index] = radiance * dir.x;
 	MomentY[a_index] = radiance * dir.y;
@@ -188,8 +190,8 @@ groupshared float3 MomentZ[64];
 	if (a_index == 0) {
 		const float3 skyMean = AmbientSum[0] / 64.0;
 		// FO4 radiance of the ground: albedo * (direct illuminance + the sky's irradiance over pi times pi).
-		const float3 direct = AtmosphereData[7].rgb * Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, sunDir.z) * saturate(sunDir.z) +
-		                      AtmosphereData[9].rgb * Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, moonDir.z) * saturate(moonDir.z);
+		const float3 direct = f.sunIlluminance * Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, sunDir.z) * saturate(sunDir.z) +
+		                      f.moonIlluminance * Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, moonDir.z) * saturate(moonDir.z);
 		const float3 ground = p.groundAlbedo * (direct + skyMean);
 		OutAmbient[uint2(0, 0)] = float4(0.5 * (skyMean + ground), 1.0);
 		// The sphere's first moment: half the sky's over the upper hemisphere, half the even ground's (its mean direction

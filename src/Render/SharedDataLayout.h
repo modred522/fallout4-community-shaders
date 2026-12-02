@@ -141,7 +141,7 @@ namespace cs::render
 		DirectX::XMFLOAT4 SkinParams8{};
 		DirectX::XMFLOAT4 SkinParams9{};
 		DirectX::XMFLOAT4 SkinParams10{};
-		// Atmosphere feature parameters; layout in features/Atmosphere/Shaders/FO4/Atmosphere/Model.hlsli.
+		// Atmosphere feature parameters; rows in features/Atmosphere/Shaders/FO4/Atmosphere/Rows.hlsli.
 		DirectX::XMFLOAT4 AtmosphereData[24]{};
 	};
 	static_assert(sizeof(FO4SharedDataCB) == 768);

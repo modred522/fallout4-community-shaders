@@ -1,5 +1,6 @@
 #pragma once
 
+#include "AtmosphereConstants.h"
 #include "AtmosphereSettings.h"
 #include "CloudProvider.h"
 #include "Feature.h"
@@ -54,7 +55,7 @@ namespace cs::features
 
 	private:
 		using F4 = DirectX::XMFLOAT4;
-		using Params = std::array<F4, 24>;
+		using Params = std::array<F4, ATMOSPHERE_ROW_COUNT>;
 
 		static constexpr UINT kTransmittanceWidth = 256;
 		static constexpr UINT kTransmittanceHeight = 64;
@@ -64,14 +65,7 @@ namespace cs::features
 		static constexpr UINT kSkyViewHeight = 108;
 		static constexpr UINT kSkyViewSlices = 2;
 
-		// LutCS.hlsl's AtmosphereLut (b0).
-		struct alignas(16) LutCB
-		{
-			F4 atmosphere[24];
-			std::uint32_t lutSize[4];
-			std::uint32_t skyViewInfo[4];
-		};
-		static_assert(sizeof(LutCB) == 416);
+		using LutCB = atmosphere::LutConstants;
 
 		// Engine inputs gathered each frame on the render thread.
 		struct Inputs
@@ -158,15 +152,7 @@ namespace cs::features
 		std::atomic_bool _aerialValid{ false };
 
 		// Froxel volume: two scattering volumes (this frame, last frame) and the integrated one.
-		struct alignas(16) FroxelCB
-		{
-			std::uint32_t dims[4];
-			float placement[4];
-			float temporal[4];
-			float wind[4];
-			float localLights[4];
-		};
-		static_assert(sizeof(FroxelCB) == 80);
+		using FroxelCB = atmosphere::FroxelConstants;
 		bool EnsureFroxels(UINT a_width, UINT a_height);
 		void RenderFroxels(ID3D11DeviceContext* a_context, UINT a_width, UINT a_height);
 		void AdaptFroxels();
@@ -200,8 +186,12 @@ namespace cs::features
 		// Volumetric clouds (P6, VolumetricClouds.h): traced at the deferred composite, composited after the sky.
 		void RenderClouds();
 		std::unique_ptr<atmosphere::VolumetricClouds> _volumetricClouds;
-		// Last frame's volumetric clouds took over the sky (the 2D layers and their shadows give way).
+		// How much the volumetric clouds replace the game's 2D cloud layers (0 none .. 1 all), decided once a frame by the
+		// trace (CloudReplaceLayers, the clouds' opacity) and read through CloudLayersReplaced by everything that follows
+		// it: the sky shader's layer visibility (ATMOSPHERE_ROW_LAYERS, a frame later), the surfaces' shadows
+		// (WriteLayerShadows) and the clouds in the reflection cube. W2's authority table takes the decision over.
 		std::atomic<float> _cloudLayersReplaced{ 0.0f };
+		[[nodiscard]] float CloudLayersReplaced() const noexcept { return _cloudLayersReplaced.load(std::memory_order_relaxed); }
 		bool _cloudMapVolumetric = false;
 		float _cloudWindX = 0.0f, _cloudWindY = 0.0f;
 		// The sun's last logged heading and elevation (degrees; test tooling).
@@ -210,11 +200,7 @@ namespace cs::features
 		// Sky-matched fog cube: the host's sky reflection cube blurred into 32^2 faces with mips (SkyFogCS.hlsl).
 		static constexpr UINT kSkyFogSize = 32;
 		static constexpr UINT kSkyFogMips = 6;
-		struct SkyFogCB
-		{
-			float params[4];
-		};
-		static_assert(sizeof(SkyFogCB) == 16);
+		using SkyFogCB = atmosphere::SkyFogConstants;
 		void UpdateSkyFog(ID3D11DeviceContext* a_context);
 		bool _skyCubeConsumer = false;
 		winrt::com_ptr<ID3D11ComputeShader> _skyFogCS;

@@ -23,6 +23,7 @@
 #include "Render/SharedDataLayout.h"
 #include "Render/SkyReflectionCube.h"
 #include "Render/SubstrateSlots.h"
+#include "SkySync.h"
 #include "Telemetry/Telemetry.h"
 #include "Utils/CSUtil.h"
 #include "VolumetricShadows.h"
@@ -129,8 +130,45 @@ namespace cs::features
 			return a_a.x * a_b.x + a_a.y * a_b.y + a_a.z * a_b.z;
 		}
 
+		// The atmosphere's medium: the one source of the parameter rows 1-5 (the shaders' MakeParams) and of the CPU twins
+		// of the LUTs below, so a medium the weather drives reaches the calibration and the brightness match too.
+		struct Medium
+		{
+			float rayleigh[3];  // scattering per km
+			float rayleighScaleHeight;
+			float mieScattering, mieAbsorption;  // per km
+			float mieScaleHeight, mieG;
+			float ozone[3];  // absorption per km
+			float ozoneCenter, ozoneHalfWidth;
+			float groundAlbedo;
+		};
+
+		Medium MakeMedium(float a_haze, float a_ozone, float a_groundAlbedo)
+		{
+			return { { kRayleigh[0], kRayleigh[1], kRayleigh[2] }, kRayleighScaleHeight, kMieScattering * a_haze, kMieAbsorption * a_haze, kMieScaleHeight, kMieG,
+				{ kOzone[0] * a_ozone, kOzone[1] * a_ozone, kOzone[2] * a_ozone }, kOzoneCenter, kOzoneHalfWidth, a_groundAlbedo };
+		}
+
+		// The constituents' relative densities at a height above the ground (km), as Model.hlsli's SampleMedium.
+		struct Densities
+		{
+			float rayleigh, mie, ozone;
+		};
+
+		Densities DensitiesAt(const Medium& a_medium, float a_height)
+		{
+			return { std::exp(-a_height / a_medium.rayleighScaleHeight), std::exp(-a_height / a_medium.mieScaleHeight),
+				std::clamp(1.0f - std::abs(a_height - a_medium.ozoneCenter) / a_medium.ozoneHalfWidth, 0.0f, 1.0f) };
+		}
+
+		float Extinction(const Medium& a_medium, const Densities& a_densities, int a_channel)
+		{
+			return a_medium.rayleigh[a_channel] * a_densities.rayleigh + (a_medium.mieScattering + a_medium.mieAbsorption) * a_densities.mie +
+			       a_medium.ozone[a_channel] * a_densities.ozone;
+		}
+
 		// CPU twin of the transmittance LUT (luminance only), for calibrating the sun and moon illuminance.
-		float TransmittanceLuminance(float a_altitudeKm, float a_mu, float a_haze, float a_ozone)
+		float TransmittanceLuminance(float a_altitudeKm, float a_mu, const Medium& a_medium)
 		{
 			const float r = kBottomRadius + (std::max)(a_altitudeKm, 0.001f);
 			const float horizonMu = -std::sqrt((std::max)(1.0f - (kBottomRadius * kBottomRadius) / (r * r), 0.0f));
@@ -148,11 +186,9 @@ namespace cs::features
 				const float x = sinTheta * t;
 				const float z = r + a_mu * t;
 				const float h = (std::max)(std::sqrt(x * x + z * z) - kBottomRadius, 0.0f);
-				const float rayleigh = std::exp(-h / kRayleighScaleHeight);
-				const float mie = std::exp(-h / kMieScaleHeight) * a_haze;
-				const float ozone = std::clamp(1.0f - std::abs(h - kOzoneCenter) / kOzoneHalfWidth, 0.0f, 1.0f) * a_ozone;
+				const Densities densities = DensitiesAt(a_medium, h);
 				for (int k = 0; k < 3; ++k)
-					depth[k] += (kRayleigh[k] * rayleigh + (kMieScattering + kMieAbsorption) * mie + kOzone[k] * ozone) * dt;
+					depth[k] += Extinction(a_medium, densities, k) * dt;
 			}
 			return Luminance(std::exp(-depth[0]), std::exp(-depth[1]), std::exp(-depth[2]));
 		}
@@ -163,7 +199,7 @@ namespace cs::features
 		};
 
 		// RGB transmittance to the top of the atmosphere with the LUT's soft planet shadow.
-		Rgb SunTransmittance(float a_radius, float a_mu, float a_haze, float a_ozone)
+		Rgb SunTransmittance(float a_radius, float a_mu, const Medium& a_medium)
 		{
 			const float horizonMu = -std::sqrt((std::max)(1.0f - (kBottomRadius * kBottomRadius) / (a_radius * a_radius), 0.0f));
 			const float t = std::clamp((a_mu - (horizonMu - 0.02f)) / 0.04f, 0.0f, 1.0f);
@@ -182,27 +218,26 @@ namespace cs::features
 				const float x = sinTheta * s;
 				const float z = a_radius + mu * s;
 				const float h = (std::max)(std::sqrt(x * x + z * z) - kBottomRadius, 0.0f);
-				const float rayleigh = std::exp(-h / kRayleighScaleHeight);
-				const float mie = std::exp(-h / kMieScaleHeight) * a_haze;
-				const float ozone = std::clamp(1.0f - std::abs(h - kOzoneCenter) / kOzoneHalfWidth, 0.0f, 1.0f) * a_ozone;
+				const Densities densities = DensitiesAt(a_medium, h);
 				for (int k = 0; k < 3; ++k)
-					depth[k] += (kRayleigh[k] * rayleigh + (kMieScattering + kMieAbsorption) * mie + kOzone[k] * ozone) * dt;
+					depth[k] += Extinction(a_medium, densities, k) * dt;
 			}
 			return { std::exp(-depth[0]) * visibility, std::exp(-depth[1]) * visibility, std::exp(-depth[2]) * visibility };
 		}
 
 		// Single-scattered sky luminance per unit illuminance along a direction (the CPU twin of the sky-view pass,
 		// coarser), for matching the sky's overall brightness.
-		float SingleScattering(float a_altitudeKm, const DirectX::XMFLOAT3& a_view, const DirectX::XMFLOAT3& a_light, float a_haze, float a_ozone)
+		float SingleScattering(float a_altitudeKm, const DirectX::XMFLOAT3& a_view, const DirectX::XMFLOAT3& a_light, const Medium& a_medium)
 		{
 			const float r0 = kBottomRadius + (std::max)(a_altitudeKm, 0.001f);
 			const float b = r0 * a_view.z;
 			const float length = -b + std::sqrt((std::max)(b * b - (r0 * r0 - kTopRadius * kTopRadius), 0.0f));
 			const float cosTheta = Dot(a_view, a_light);
 			const float rayleighPhase = 3.0f / (16.0f * kPi) * (1.0f + cosTheta * cosTheta);
-			const float g2 = kMieG * kMieG;
+			const float g = a_medium.mieG;
+			const float g2 = g * g;
 			const float miePhase = 3.0f / (8.0f * kPi) * (1.0f - g2) / (2.0f + g2) * (1.0f + cosTheta * cosTheta) /
-			                       std::pow((std::max)(1.0f + g2 - 2.0f * kMieG * cosTheta, 1e-4f), 1.5f);
+			                       std::pow((std::max)(1.0f + g2 - 2.0f * g * cosTheta, 1e-4f), 1.5f);
 			constexpr int kSteps = 16;
 			float throughput[3]{ 1.0f, 1.0f, 1.0f };
 			float result[3]{};
@@ -215,17 +250,16 @@ namespace cs::features
 				const DirectX::XMFLOAT3 position{ a_view.x * s, a_view.y * s, r0 + a_view.z * s };
 				const float radius = std::sqrt(Dot(position, position));
 				const float h = (std::max)(radius - kBottomRadius, 0.0f);
-				const float rayleigh = std::exp(-h / kRayleighScaleHeight);
-				const float mie = std::exp(-h / kMieScaleHeight) * a_haze;
-				const float ozone = std::clamp(1.0f - std::abs(h - kOzoneCenter) / kOzoneHalfWidth, 0.0f, 1.0f) * a_ozone;
+				const Densities densities = DensitiesAt(a_medium, h);
 				const float lightMu = (position.x * a_light.x + position.y * a_light.y + position.z * a_light.z) / radius;
-				const Rgb sun = SunTransmittance(radius, lightMu, a_haze, a_ozone);
+				const Rgb sun = SunTransmittance(radius, lightMu, a_medium);
 				const float sunRgb[3]{ sun.r, sun.g, sun.b };
 				for (int k = 0; k < 3; ++k) {
-					const float scattering = kRayleigh[k] * rayleigh + kMieScattering * mie;
-					const float extinction = scattering + kMieAbsorption * mie + kOzone[k] * ozone;
+					const float rayleigh = a_medium.rayleigh[k] * densities.rayleigh;
+					const float mie = a_medium.mieScattering * densities.mie;
+					const float extinction = Extinction(a_medium, densities, k);
 					const float step = std::exp(-extinction * dt);
-					const float scattered = (kRayleigh[k] * rayleigh * rayleighPhase + kMieScattering * mie * miePhase) * sunRgb[k];
+					const float scattered = (rayleigh * rayleighPhase + mie * miePhase) * sunRgb[k];
 					result[k] += throughput[k] * scattered * (1.0f - step) / (std::max)(extinction, 1e-6f);
 					throughput[k] *= step;
 				}
@@ -234,7 +268,7 @@ namespace cs::features
 		}
 
 		// Mean of the zenith and four directions 15 degrees up around the light.
-		float MeanSkyLuminance(float a_altitudeKm, const DirectX::XMFLOAT3& a_light, float a_haze, float a_ozone)
+		float MeanSkyLuminance(float a_altitudeKm, const DirectX::XMFLOAT3& a_light, const Medium& a_medium)
 		{
 			const float horizontal = std::sqrt(a_light.x * a_light.x + a_light.y * a_light.y);
 			const float ax = horizontal > 1e-5f ? a_light.x / horizontal : 1.0f;
@@ -244,7 +278,7 @@ namespace cs::features
 			const DirectX::XMFLOAT3 views[5]{ { 0.0f, 0.0f, 1.0f }, { ax * c, ay * c, s }, { -ay * c, ax * c, s }, { -ax * c, -ay * c, s }, { ay * c, -ax * c, s } };
 			float sum = 0.0f;
 			for (const auto& view : views)
-				sum += SingleScattering(a_altitudeKm, view, a_light, a_haze, a_ozone);
+				sum += SingleScattering(a_altitudeKm, view, a_light, a_medium);
 			return sum / 5.0f;
 		}
 
@@ -663,12 +697,7 @@ namespace cs::features
 			}
 
 		private:
-			struct alignas(16) CB
-			{
-				float map[4];
-				float slice[4];
-				float sun[4];
-			};
+			using CB = atmosphere::CloudLayerShadowConstants;
 			winrt::com_ptr<ID3D11ComputeShader> _shader;
 			std::unique_ptr<buffer::ConstantBuffer> _cb;
 		};
@@ -729,10 +758,12 @@ namespace cs::features
 		// the volumetric clouds replace the layers, they write it before the lights, so every receiver takes their shadows.
 		cs::engine::RegisterPostDeferredPrePass(
 			*this, [this] {
-				if (!CanRun() || !_volumetricClouds || _cloudLayersReplaced.load(std::memory_order_relaxed) <= 0.0f || _inputs.interior)
+				if (!CanRun() || !_volumetricClouds || CloudLayersReplaced() <= 0.0f || _inputs.interior)
 					return;
-				if (auto* context = cs::engine::GetImmediateContext())
-					_volumetricClouds->WriteLayerShadows(context, CloudShadows::GetSingleton()->GetOcclusionTexture());
+				if (auto* context = cs::engine::GetImmediateContext()) {
+					const auto target = CloudShadows::GetSingleton()->GetOcclusionTarget();
+					_volumetricClouds->WriteLayerShadows(context, target.uav, target.size);
+				}
 			},
 			cs::engine::HookPriority::Late);
 		if (!cs::engine::RegisterPreDeferredComposite(*this, [this] { OnPreComposite(); }))
@@ -917,7 +948,7 @@ namespace cs::features
 	{
 		_produced.store(false, std::memory_order_release);
 		_froxelValid.store(false, std::memory_order_release);
-		cs::engine::SetGodrayScale(1.0f);
+		SkySync::GetSingleton()->RequestGodrayScale(1.0f);
 	}
 
 	void Atmosphere::ResetHistory() noexcept
@@ -1117,13 +1148,14 @@ namespace cs::features
 		if (haveLight && cs::engine::TryGetSunLightColor(color)) {
 			const float luminance = Luminance(color.x, color.y, color.z);
 			const float haze = _settings.haze * (_settings.weatherHaze ? _inputs.weatherHaze : 1.0f);
+			const Medium medium = MakeMedium(haze, _settings.ozone, _settings.groundAlbedo);
 			const float blend = _inputs.sunIlluminance > 0.0f && _snapFrames == 0 ? 1.0f - std::exp(-delta / 1.0f) : 1.0f;
 			if (Dot(toLight, _inputs.sunDir) > 0.995f && _inputs.sunDir.z > 0.08f) {
-				const float transmittance = TransmittanceLuminance(_inputs.cameraAltitudeKm, _inputs.sunDir.z, haze, _settings.ozone);
+				const float transmittance = TransmittanceLuminance(_inputs.cameraAltitudeKm, _inputs.sunDir.z, medium);
 				const float measured = luminance / (std::max)(transmittance, 0.05f);
 				_inputs.sunIlluminance = std::lerp(_inputs.sunIlluminance, measured, _inputs.sunIlluminance > 0.0f ? blend : 1.0f);
 			} else if (_inputs.moonVisible && Dot(toLight, _inputs.moonDir) > 0.995f && _inputs.moonDir.z > 0.08f) {
-				const float transmittance = TransmittanceLuminance(_inputs.cameraAltitudeKm, _inputs.moonDir.z, haze, _settings.ozone);
+				const float transmittance = TransmittanceLuminance(_inputs.cameraAltitudeKm, _inputs.moonDir.z, medium);
 				const float measured = luminance / (std::max)(transmittance, 0.05f);
 				const float moonBlend = _inputs.moonIlluminance > 0.0f && _snapFrames == 0 ? 1.0f - std::exp(-delta / 1.0f) : 1.0f;
 				_inputs.moonIlluminance = std::lerp(_inputs.moonIlluminance, measured, moonBlend);
@@ -1141,19 +1173,20 @@ namespace cs::features
 		const float albedo = _settings.groundAlbedo;
 		const float glow = _settings.nightAirglow;
 		Params p{};
-		p[0] = { kBottomRadius, kTopRadius, _inputs.cameraAltitudeKm, kUnitsToKm };
-		p[1] = { kRayleigh[0], kRayleigh[1], kRayleigh[2], kRayleighScaleHeight };
-		p[2] = { kMieScattering * haze, kMieScattering * haze, kMieScattering * haze, kMieScaleHeight };
-		p[3] = { kMieAbsorption * haze, kMieAbsorption * haze, kMieAbsorption * haze, kMieG };
-		p[4] = { kOzone[0] * ozone, kOzone[1] * ozone, kOzone[2] * ozone, kOzoneCenter };
-		p[5] = { albedo, albedo, albedo, kOzoneHalfWidth };
+		p[ATMOSPHERE_ROW_PLANET] = { kBottomRadius, kTopRadius, _inputs.cameraAltitudeKm, kUnitsToKm };
+		const Medium medium = MakeMedium(haze, ozone, albedo);
+		p[ATMOSPHERE_ROW_RAYLEIGH] = { medium.rayleigh[0], medium.rayleigh[1], medium.rayleigh[2], medium.rayleighScaleHeight };
+		p[ATMOSPHERE_ROW_MIE_SCATTERING] = { medium.mieScattering, medium.mieScattering, medium.mieScattering, medium.mieScaleHeight };
+		p[ATMOSPHERE_ROW_MIE_ABSORPTION] = { medium.mieAbsorption, medium.mieAbsorption, medium.mieAbsorption, medium.mieG };
+		p[ATMOSPHERE_ROW_OZONE] = { medium.ozone[0], medium.ozone[1], medium.ozone[2], medium.ozoneCenter };
+		p[ATMOSPHERE_ROW_GROUND] = { medium.groundAlbedo, medium.groundAlbedo, medium.groundAlbedo, medium.ozoneHalfWidth };
 		const auto skySun = LiftNearHorizon(_inputs.sunDir, (std::min)(_inputs.twilightLift, _settings.twilightLift * kPi / 180.0f));
 		// Overall brightness: the physical mean (single scattering plus about 40 percent from higher orders) against the
 		// sky the game's ambient implies, followed by the chosen share of their log ratio and smoothed over half a second.
 		{
 			const float multiple = 1.0f + 0.4f * _settings.multipleScattering;
-			const float physical = (sun * MeanSkyLuminance(_inputs.cameraAltitudeKm, skySun, haze, ozone) +
-									   moon * MeanSkyLuminance(_inputs.cameraAltitudeKm, _inputs.moonDir, haze, ozone)) *
+			const float physical = (sun * MeanSkyLuminance(_inputs.cameraAltitudeKm, skySun, medium) +
+									   moon * MeanSkyLuminance(_inputs.cameraAltitudeKm, _inputs.moonDir, medium)) *
 			                           multiple * kPi * _settings.skyBrightness +
 			                       Luminance(glow * 0.5f, glow * 0.65f, glow);
 			_inputs.physicalLuminance = physical;
@@ -1165,25 +1198,25 @@ namespace cs::features
 			const float blend = _frames <= 1 || _snapFrames > 0 ? 1.0f : 1.0f - std::exp(-delta / 0.5f);
 			_inputs.brightnessScale = std::exp(std::lerp(std::log(_inputs.brightnessScale), std::log(target), blend));
 		}
-		p[6] = { skySun.x, skySun.y, skySun.z, kSunCosRadius };
+		p[ATMOSPHERE_ROW_SKY_SUN] = { skySun.x, skySun.y, skySun.z, kSunCosRadius };
 		const float sunLight = _inputs.interior ? 0.0f : sun;
-		p[7] = { sunLight, sunLight, sunLight, _settings.multipleScattering };
-		p[8] = { _inputs.moonDir.x, _inputs.moonDir.y, _inputs.moonDir.z, kProducedMarker };
+		p[ATMOSPHERE_ROW_SUN_LIGHT] = { sunLight, sunLight, sunLight, _settings.multipleScattering };
+		p[ATMOSPHERE_ROW_MOON] = { _inputs.moonDir.x, _inputs.moonDir.y, _inputs.moonDir.z, kProducedMarker };
 		// FO4's lights carry no 1/pi (DFLight: diffuse = color * NdotL), so radiance is pi times the physical value.
 		const float moonLight = _inputs.interior ? 0.0f : moon;
-		p[9] = { moonLight, moonLight, moonLight, kPi * _settings.skyBrightness * _inputs.brightnessScale };
+		p[ATMOSPHERE_ROW_MOON_LIGHT] = { moonLight, moonLight, moonLight, kPi * _settings.skyBrightness * _inputs.brightnessScale };
 		const float authored = (std::max)(_settings.authoredBlend, _inputs.weatherSkyBlend * _settings.weatherSkyBlend);
-		p[10] = { authored, _settings.cloudRelight, _settings.sunGlare, _settings.starBrightness };
-		p[11] = { glow * 0.5f, glow * 0.65f, glow, _inputs.cameraZKm };
+		p[ATMOSPHERE_ROW_SKY_LOOK] = { 0.0f, _settings.cloudRelight, _settings.sunGlare, _settings.starBrightness };
+		p[ATMOSPHERE_ROW_AIRGLOW] = { glow * 0.5f, glow * 0.65f, glow, _inputs.cameraZKm };
 		const float fogDensity = _settings.fog ? _settings.fogDensity : 0.0f;
-		p[12] = { _inputs.fogSigma * fogDensity, _inputs.fogFloor, _inputs.fogBase, _inputs.fogInverseHeight };
-		p[13] = { _settings.fogAlbedo, _settings.fogPhase, _settings.fog ? _inputs.fogMaxOpacity : 0.0f, _settings.fog ? _inputs.fogSkyDistance : 0.0f };
+		p[ATMOSPHERE_ROW_HEIGHT_FOG] = { _inputs.fogSigma * fogDensity, _inputs.fogFloor, _inputs.fogBase, _inputs.fogInverseHeight };
+		p[ATMOSPHERE_ROW_FOG_LOOK] = { _settings.fogAlbedo, _settings.fogPhase, _settings.fog ? _inputs.fogMaxOpacity : 0.0f, _settings.fog ? _inputs.fogSkyDistance : 0.0f };
 		const bool froxels = _settings.fog && _settings.volumetric && _froxelValid.load(std::memory_order_acquire);
-		p[14] = { kAerialDistance, _settings.fog && _ambientValid && _aerialValid.load(std::memory_order_acquire) ? 1.0f : 0.0f,
+		p[ATMOSPHERE_ROW_VOLUMES] = { kAerialDistance, _settings.fog && _ambientValid && _aerialValid.load(std::memory_order_acquire) ? 1.0f : 0.0f,
 			_settings.volumetricRange / 1000.0f, froxels ? 1.0f : 0.0f };
-		p[15] = { _inputs.authoredFog.x, _inputs.authoredFog.y, _inputs.authoredFog.z, authored };
+		p[ATMOSPHERE_ROW_AUTHORED] = { _inputs.authoredFog.x, _inputs.authoredFog.y, _inputs.authoredFog.z, authored };
 		const bool clouds = _settings.cloudShadows && !_inputs.interior && _cloudMapReady.load(std::memory_order_acquire);
-		p[16] = { _cloudOriginX, _cloudOriginY, kCloudMapExtent, clouds ? 1.0f : 0.0f };
+		p[ATMOSPHERE_ROW_CLOUD_MAP] = { _cloudOriginX, _cloudOriginY, kCloudMapExtent, clouds ? 1.0f : 0.0f };
 		float skyFogWeight = 0.0f;
 		if (!_inputs.interior) {
 			const auto* timer = RE::BSTimer::GetSingleton();
@@ -1194,13 +1227,13 @@ namespace cs::features
 				skyFogWeight = target;
 		}
 		_skyFogWeight.store(skyFogWeight, std::memory_order_relaxed);
-		p[17] = { _settings.cloudShadowStrength, skyFogWeight * _settings.skyMatchedFog, skyFogWeight * _settings.skyMatchedHaze, _settings.fogDensity };
-		p[18] = { _ambientMean[0].load(std::memory_order_relaxed), _ambientMean[1].load(std::memory_order_relaxed), _ambientMean[2].load(std::memory_order_relaxed),
+		p[ATMOSPHERE_ROW_SHARES] = { _settings.cloudShadowStrength, skyFogWeight * _settings.skyMatchedFog, skyFogWeight * _settings.skyMatchedHaze, _settings.fogDensity };
+		p[ATMOSPHERE_ROW_GAME_AMBIENT] = { _ambientMean[0].load(std::memory_order_relaxed), _ambientMean[1].load(std::memory_order_relaxed), _ambientMean[2].load(std::memory_order_relaxed),
 			_settings.fogGameAmbient };
 		// The weather's 2D cloud layers give way where the volumetric clouds drew last frame.
-		const float replaced = _cloudLayersReplaced.load(std::memory_order_relaxed);
-		p[20] = { 1.0f - replaced, 0.0f, 0.0f, 0.0f };
-		p[19] = { _inputs.fogVeil * fogDensity, _inputs.fogVeilStart, 1.0f / (std::max)(_inputs.fogVeilWidth, 1e-4f),
+		const float replaced = CloudLayersReplaced();
+		p[ATMOSPHERE_ROW_LAYERS] = { 1.0f - replaced, 0.0f, 0.0f, 0.0f };
+		p[ATMOSPHERE_ROW_VEIL] = { _inputs.fogVeil * fogDensity, _inputs.fogVeilStart, 1.0f / (std::max)(_inputs.fogVeilWidth, 1e-4f),
 			_inputs.interior ? 0.0f : authored * _settings.coveredStockFog };
 		return p;
 	}
@@ -1214,7 +1247,7 @@ namespace cs::features
 		_inputs.interior = cs::engine::IsInterior();
 		if (!CanRun() || (_inputs.interior && !(_settings.volumetricInteriors && _settings.fog)) || (!_inputs.interior && cs::engine::IsSkyHidden())) {
 			_produced.store(false, std::memory_order_release);
-			cs::engine::SetGodrayScale(1.0f);
+			SkySync::GetSingleton()->RequestGodrayScale(1.0f);
 			return;
 		}
 		auto* context = cs::engine::GetImmediateContext();
@@ -1289,13 +1322,13 @@ namespace cs::features
 		// The medium LUTs ignore the camera altitude and the lights' illuminance; the key covers what they read.
 		std::size_t key = 0;
 		const auto mix = [&key](float a_value) { key = key * 1099511628211ull ^ std::hash<float>{}(a_value); };
-		for (int row = 1; row <= 5; ++row) {
+		for (int row = ATMOSPHERE_ROW_RAYLEIGH; row <= ATMOSPHERE_ROW_GROUND; ++row) {
 			mix(a_params[row].x);
 			mix(a_params[row].y);
 			mix(a_params[row].z);
 			mix(a_params[row].w);
 		}
-		mix(a_params[7].w);
+		mix(a_params[ATMOSPHERE_ROW_SUN_LIGHT].w);
 		if (!_mediumValid)
 			at::FrameScheduler::Invalidate(_mediumTask);
 		if (_scheduler.Due(_mediumTask, key)) {
@@ -1344,7 +1377,7 @@ namespace cs::features
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereFroxelSlot.first, 2, froxel);
 		// The clouds for the reflection cube, only while the host renders it (the main view takes PostForwardSky's
 		// composite), and their opacity over the main view for the stars, moon and sun behind them.
-		const bool clouds = ready && _volumetricClouds && _cloudLayersReplaced.load(std::memory_order_relaxed) > 0.0f;
+		const bool clouds = ready && _volumetricClouds && CloudLayersReplaced() > 0.0f;
 		const bool cubeCapture = cs::engine::GetSkyReflectionCubeCapture().has_value();
 		ID3D11ShaderResourceView* cloudViews[2]{ clouds && cubeCapture ? _volumetricClouds->CloudCube() : nullptr,
 			clouds && !cubeCapture ? _volumetricClouds->CloudMask() : nullptr };
@@ -1356,7 +1389,7 @@ namespace cs::features
 		RenderClouds();
 		if (!_produced.load(std::memory_order_acquire) || !_settings.fog || !_aerialCS || !_aerialUAV) {
 			// Without the volume this frame: the native godrays back at full scale, and no stale history on resume.
-			cs::engine::SetGodrayScale(1.0f);
+			SkySync::GetSingleton()->RequestGodrayScale(1.0f);
 			_historyValid = false;
 			return;
 		}
@@ -1386,8 +1419,8 @@ namespace cs::features
 		const bool volumetric = _settings.volumetric && _injectCS && _integrateCS && _ambient;
 		// The froxels carry the sun's and moon's scattering for the physical share only; the authored share (covered
 		// weathers) keeps the weather's authored godrays, part of its look like its fog color.
-		const float authoredShare = std::clamp(_params[15].w, 0.0f, 1.0f);
-		cs::engine::SetGodrayScale(volumetric && _froxelValid.load(std::memory_order_acquire) ? std::lerp(_settings.nativeGodrays, 1.0f, authoredShare) : 1.0f);
+		const float authoredShare = std::clamp(_params[ATMOSPHERE_ROW_AUTHORED].w, 0.0f, 1.0f);
+		SkySync::GetSingleton()->RequestGodrayScale(volumetric && _froxelValid.load(std::memory_order_acquire) ? std::lerp(_settings.nativeGodrays, 1.0f, authoredShare) : 1.0f);
 		if (!volumetric) {
 			_froxelValid.store(false, std::memory_order_release);
 			_historyValid = false;
@@ -1576,7 +1609,7 @@ namespace cs::features
 			at::FrameScheduler::Invalidate(_cloudTask);
 		if (!_scheduler.Due(_cloudTask))
 			return;
-		const atmosphere::CloudMapView view{ .uav = _cloudMap->uav.get(), .size = kCloudMapSize, .originX = originX, .originY = originY, .extent = kCloudMapExtent, .cameraX = origin.x, .cameraY = origin.y, .sunX = _params[6].x, .sunY = _params[6].y, .sunZ = _params[6].z };
+		const atmosphere::CloudMapView view{ .uav = _cloudMap->uav.get(), .size = kCloudMapSize, .originX = originX, .originY = originY, .extent = kCloudMapExtent, .cameraX = origin.x, .cameraY = origin.y, .sunX = _params[ATMOSPHERE_ROW_SKY_SUN].x, .sunY = _params[ATMOSPHERE_ROW_SKY_SUN].y, .sunZ = _params[ATMOSPHERE_ROW_SKY_SUN].z };
 		cs::engine::ComputeOMScope scope(a_context, 1, 1, 1, 1);
 		cs::render::annotation::ScopedEvent event("Atmosphere::CloudShadowMap");
 		const UINT rowsPerSlice = Groups(kCloudMapSize, _cloudTask.slices);
@@ -1795,6 +1828,7 @@ namespace cs::features
 
 		if (!_produced.load(std::memory_order_acquire))
 			return;
+		static_assert(sizeof(Params) == sizeof(a_fo4.AtmosphereData), "FO4SharedDataCB::AtmosphereData holds ATMOSPHERE_ROW_COUNT rows");
 		std::memcpy(a_fo4.AtmosphereData, _params.data(), sizeof(a_fo4.AtmosphereData));
 	}
 
@@ -1857,6 +1891,8 @@ namespace cs::features
 			field(&Settings::volumetricAdaptive);
 			field(&Settings::volumetricBudget, { .format = "%.2f ms" });
 			field(&Settings::nativeGodrays, { .format = "%.2f" });
+			if (!SkySync::GetSingleton()->AppliesGodrayScale())
+				dmui::ui::TextDisabled("Native godrays: Sky Sync is not loaded, so the game's godrays stay at full strength.");
 			field(&Settings::volumetricLocalLights);
 			field(&Settings::localLightScattering, { .format = "%.2f" });
 			field(&Settings::localLightPhase, { .format = "%.2f" });

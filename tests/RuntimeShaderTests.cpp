@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <d3dcompiler.h>
 #include <filesystem>
+#include <fstream>
 #include <optional>
 #include <set>
 #include <string>
@@ -233,12 +234,14 @@ namespace
 		return text;
 	}
 
-	std::string Compile(const Job& a_job, const fs::path& a_root)
+	std::string Compile(const Job& a_job, const fs::path& a_root, std::string& a_digest)
 	{
 		std::string error;
 		const auto path = a_root / a_job.shader->file;
-		if (cs::shader_test::CompileToBlob(path, a_job.defines, a_job.shader->profile, &error, a_root, a_job.shader->entry))
+		if (const auto blob = cs::shader_test::CompileToBlob(path, a_job.defines, a_job.shader->profile, &error, a_root, a_job.shader->entry)) {
+			a_digest = cs::shader_test::CodeDigest(blob->GetBufferPointer(), blob->GetBufferSize());
 			return {};
+		}
 		return error.substr(0, error.find('\n'));
 	}
 }
@@ -256,9 +259,9 @@ int main(int a_argc, char** a_argv)
 		std::printf("not listed in RuntimeShaderTests.cpp: %s\n", file.c_str());
 
 	const auto jobs = Expand(Shaders());
-	std::vector<std::string> failures(jobs.size());
+	std::vector<std::string> failures(jobs.size()), digests(jobs.size());
 	const auto start = std::chrono::steady_clock::now();
-	ParallelFor(jobs.size(), [&](std::size_t index) { failures[index] = Compile(jobs[index], root); });
+	ParallelFor(jobs.size(), [&](std::size_t index) { failures[index] = Compile(jobs[index], root, digests[index]); });
 	const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 
 	std::size_t failed = 0;
@@ -267,6 +270,12 @@ int main(int a_argc, char** a_argv)
 			continue;
 		++failed;
 		std::printf("%s: %s\n", Describe(jobs[i]).c_str(), failures[i].c_str());
+	}
+	if (const auto folder = cs::shader_test::DigestRoot()) {
+		fs::create_directories(*folder);
+		std::ofstream file(*folder / "runtime-shaders.tsv");
+		for (std::size_t i = 0; i < jobs.size(); ++i)
+			file << Describe(jobs[i]) << '\t' << (failures[i].empty() ? digests[i] : "failed") << '\n';
 	}
 	cs::shader_test::ReportCache();
 	std::printf("Runtime shaders: %zu passed, %zu failed, %zu uncovered; %.3fs wall time (%u threads)\n",

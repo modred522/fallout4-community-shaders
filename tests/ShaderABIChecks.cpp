@@ -1,7 +1,9 @@
 #include "ShaderABIChecks.h"
 
+#include "../features/Atmosphere/src/AtmosphereConstants.h"
 #include "../features/CloudShadows/src/ShaderDefines.h"
 #include "../features/LightLimitFix/src/LightData.h"
+#include "../features/PostProcessing/src/PostProcessingConstants.h"
 #include "../features/VanillaPBR/src/BlurMatchConstants.h"
 #include "../features/VanillaPBR/src/ShaderDefines.h"
 #include "../features/VolumetricShadows/src/ShaderDefines.h"
@@ -42,6 +44,9 @@ namespace
 
 #define ABI(type, member) \
 	ABIField { #member, offsetof(type, member), sizeof(type::member) }
+// A member whose HLSL name differs from the C++ one.
+#define ABI_AS(type, member, name) \
+	ABIField { name, offsetof(type, member), sizeof(type::member) }
 
 	std::string CheckStructLayout(ID3D11ShaderReflectionType* a_type, std::span<const ABIField> a_fields)
 	{
@@ -647,7 +652,119 @@ namespace
 			return "BlurMatchCS: " + mismatch;
 		return {};
 	}
+
+	// A pass's constant buffer against its C++ mirror: the slot, the size, the member count and every member's offset and
+	// size, by the HLSL names.
+	std::string CheckPassBuffer(const std::filesystem::path& a_file, const std::filesystem::path& a_root, const char* a_profile, const char* a_entry,
+		const std::vector<std::pair<const char*, const char*>>& a_defines, const char* a_buffer, UINT a_slot, std::size_t a_size,
+		std::span<const ABIField> a_fields)
+	{
+		std::string error;
+		auto blob = cs::shader_test::CompileToBlob(a_file, a_defines, a_profile, &error, a_root, a_entry);
+		if (!blob)
+			return std::string(a_buffer) + ": " + error.substr(0, error.find('\n'));
+		Microsoft::WRL::ComPtr<ID3D11ShaderReflection> reflection;
+		if (FAILED(D3DReflect(blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(reflection.GetAddressOf()))))
+			return std::string(a_buffer) + ": ABI reflection failed";
+		D3D11_SHADER_INPUT_BIND_DESC binding{};
+		if (FAILED(reflection->GetResourceBindingDescByName(a_buffer, &binding)) || binding.BindPoint != a_slot)
+			return std::string(a_buffer) + ": ABI slot mismatch";
+		auto* cb = reflection->GetConstantBufferByName(a_buffer);
+		D3D11_SHADER_BUFFER_DESC desc{};
+		if (FAILED(cb->GetDesc(&desc)) || desc.Size != a_size || desc.Variables != a_fields.size())
+			return std::string(a_buffer) + ": ABI buffer size/member count mismatch (" + std::to_string(desc.Size) + " bytes, " +
+			       std::to_string(desc.Variables) + " members in HLSL)";
+		for (const auto& field : a_fields) {
+			D3D11_SHADER_VARIABLE_DESC value{};
+			if (FAILED(cb->GetVariableByName(field.name)->GetDesc(&value)) || value.StartOffset != field.offset || value.Size != field.size)
+				return std::string(a_buffer) + "." + field.name + ": ABI offset/size mismatch";
+		}
+		return {};
+	}
+
+	// Sky & Atmosphere's own passes (features/Atmosphere/src/AtmosphereConstants.h).
+	std::string VerifyAtmosphereABI(const std::filesystem::path& a_root)
+	{
+		using namespace cs::features::atmosphere;
+		const ABIField lut[]{ ABI_AS(LutConstants, atmosphere, "AtmosphereData"), ABI_AS(LutConstants, lutSize, "LutSize"), ABI_AS(LutConstants, skyViewInfo, "SkyViewInfo") };
+		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/LutCS.hlsl", a_root, "cs_5_0", "CS_SkyView", {}, "AtmosphereLut", 0, sizeof(LutConstants), lut); !error.empty())
+			return error;
+		const ABIField froxel[]{ ABI_AS(FroxelConstants, dims, "Dims"), ABI_AS(FroxelConstants, placement, "Placement"), ABI_AS(FroxelConstants, temporal, "Temporal"),
+			ABI_AS(FroxelConstants, wind, "Wind"), ABI_AS(FroxelConstants, localLights, "LocalLights") };
+		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/FroxelCS.hlsl", a_root, "cs_5_0", "CS_FroxelInject", { { "FO4CS_SUBSTRATE", "" }, { "VOLUMETRIC_SHADOWS", "" } },
+				"Froxel", 0, sizeof(FroxelConstants), froxel);
+			!error.empty())
+			return error;
+		const ABIField skyFog[]{ ABI_AS(SkyFogConstants, params, "Params") };
+		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/SkyFogCS.hlsl", a_root, "cs_5_0", "CS_SkyFogCube", {}, "SkyFogCube", 0, sizeof(SkyFogConstants), skyFog); !error.empty())
+			return error;
+		const ABIField layers[]{ ABI_AS(CloudLayerShadowConstants, map, "Map"), ABI_AS(CloudLayerShadowConstants, slice, "Slice"), ABI_AS(CloudLayerShadowConstants, sun, "Sun") };
+		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/CloudsCS.hlsl", a_root, "cs_5_0", "CS_CloudShadowFromLayers", {}, "CloudMap", 0, sizeof(CloudLayerShadowConstants), layers);
+			!error.empty())
+			return error;
+		const ABIField noise[]{ ABI_AS(CloudNoiseConstants, params, "Params") };
+		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/CloudNoiseCS.hlsl", a_root, "cs_5_0", "CS_CloudShapeNoise", {}, "CloudNoise", 0, sizeof(CloudNoiseConstants), noise);
+			!error.empty())
+			return error;
+		using Trace = CloudTraceConstants;
+		const ABIField trace[]{ ABI_AS(Trace, viewport, "CloudViewport"), ABI_AS(Trace, shell, "CloudShell"), ABI_AS(Trace, weather, "CloudWeather"),
+			ABI_AS(Trace, wind, "CloudWind"), ABI_AS(Trace, noise, "CloudNoise"), ABI_AS(Trace, march, "CloudMarch"), ABI_AS(Trace, camera, "CloudCamera"),
+			ABI_AS(Trace, phase, "CloudPhase"), ABI_AS(Trace, lighting, "CloudLighting"), ABI_AS(Trace, temporal, "CloudTemporal"),
+			ABI_AS(Trace, shadowMap, "CloudShadowMapView"), ABI_AS(Trace, shape, "CloudShape"), ABI_AS(Trace, types, "CloudTypes"), ABI_AS(Trace, high, "CloudHigh"),
+			ABI_AS(Trace, detail, "CloudDetail"), ABI_AS(Trace, shade, "CloudShade"), ABI_AS(Trace, detail2, "CloudDetail2"), ABI_AS(Trace, detail3, "CloudDetail3") };
+		return CheckPassBuffer(a_root / "FO4/Atmosphere/CloudTraceCS.hlsl", a_root, "cs_5_0", "CS_CloudTrace", { { "FO4CS_SUBSTRATE", "" } }, "VolumetricClouds", 0, sizeof(Trace), trace);
+	}
+
+	// Post Processing's passes and its ISHDR tonemap (features/PostProcessing/src/PostProcessingConstants.h).
+	std::string VerifyPostProcessingABI(const std::filesystem::path& a_root)
+	{
+		using namespace cs::features::post_processing;
+		using Exposure = AutoExposureConstants;
+		const ABIField exposure[]{ ABI_AS(Exposure, adaptArea, "AdaptArea"), ABI_AS(Exposure, adaptationRange, "AdaptationRange"), ABI_AS(Exposure, adaptLerp, "AdaptLerp"),
+			ABI_AS(Exposure, exposureCompensation, "ExposureCompensation"), ABI_AS(Exposure, purkinjeStartEV, "PurkinjeStartEV"),
+			ABI_AS(Exposure, purkinjeMaxEV, "PurkinjeMaxEV"), ABI_AS(Exposure, purkinjeStrength, "PurkinjeStrength"), ABI_AS(Exposure, exposureTarget, "ExposureTarget"),
+			ABI_AS(Exposure, lowPercent, "LowPercent"), ABI_AS(Exposure, highPercent, "HighPercent") };
+		if (auto error = CheckPassBuffer(a_root / "FO4/PostProcessing/HistogramCS.hlsl", a_root, "cs_5_0", "CS_Histogram", {}, "AutoExposureCB", 1, sizeof(Exposure), exposure);
+			!error.empty())
+			return error;
+		using Local = LocalExposureConstants;
+		const ABIField local[]{ ABI_AS(Local, manualExposure, "ManualExposure"), ABI_AS(Local, strength, "Strength"), ABI_AS(Local, highlightContrast, "HighlightContrast"),
+			ABI_AS(Local, shadowContrast, "ShadowContrast"), ABI_AS(Local, detailStrength, "DetailStrength"), ABI_AS(Local, baseBlend, "BaseBlend"),
+			ABI_AS(Local, blurRadius, "BlurRadius"), ABI_AS(Local, middleGreyBias, "MiddleGreyBias"), ABI_AS(Local, highlightThreshold, "HighlightThreshold"),
+			ABI_AS(Local, shadowThreshold, "ShadowThreshold"), ABI_AS(Local, highlightThresholdStrength, "HighlightThresholdStrength"),
+			ABI_AS(Local, shadowThresholdStrength, "ShadowThresholdStrength"), ABI_AS(Local, inputWidth, "InputWidth"), ABI_AS(Local, inputHeight, "InputHeight"),
+			ABI_AS(Local, blurredWidth, "BlurredWidth"), ABI_AS(Local, blurredHeight, "BlurredHeight"), ABI_AS(Local, logLuminanceMin, "LogLuminanceMin"),
+			ABI_AS(Local, logLuminanceMax, "LogLuminanceMax"), ABI_AS(Local, padding, "Padding1") };
+		if (auto error = CheckPassBuffer(a_root / "PostProcessing/LocalExposure/localexposure.cs.hlsl", a_root, "cs_5_0", "CSSetupLogLuminance", {}, "LocalExposureCB", 1,
+				sizeof(Local), local);
+			!error.empty())
+			return error;
+		const ABIField bloom[]{ ABI_AS(BloomConstants, threshold, "Threshold"), ABI_AS(BloomConstants, upsampleRadius, "UpsampleRadius"),
+			ABI_AS(BloomConstants, upsampleMult, "UpsampleMult"), ABI_AS(BloomConstants, currentMipMult, "CurrentMipMult") };
+		if (auto error = CheckPassBuffer(a_root / "PostProcessing/CODBloom/bloom.cs.hlsl", a_root, "cs_5_0", "CS_Threshold", {}, "BloomCB", 1, sizeof(BloomConstants), bloom);
+			!error.empty())
+			return error;
+		using Color = ColorConstants;
+		const ABIField color[]{ ABI(Color, asccdl), ABI(Color, liftgammagain), ABI(Color, inOutGamma), ABI(Color, oklchSaturation), ABI(Color, oklchColorMixer),
+			ABI(Color, contrast), ABI(Color, pivot), ABI(Color, exposureTemperatureTint), ABI(Color, shadows), ABI(Color, midtones), ABI(Color, highlights),
+			ABI(Color, shadowsHighlightsRange), ABI(Color, tonemapParams), ABI(Color, inputToWorking), ABI(Color, workingToTonemap), ABI(Color, tonemapToOutput),
+			ABI(Color, workingToXYZ), ABI(Color, xyzToWorking), ABI(Color, workingWhitePoint), ABI(Color, shadowsOffset), ABI(Color, midtonesOffset),
+			ABI(Color, highlightsOffset), ABI(Color, cinematic), ABI(Color, fade), ABI(Color, tint), ABI(Color, logType), ABI(Color, skipLDR), ABI(Color, skipLUT),
+			ABI(Color, enableTonemap), ABI(Color, enableColorSpaceTransform), ABI(Color, enableHDR), ABI(Color, hdrPeakNits), ABI(Color, hdrPaperWhiteNits),
+			ABI(Color, odrtConfig) };
+		if (auto error = CheckPassBuffer(a_root / "PostProcessing/ColorGrading/colorgrading.hlsl", a_root, "cs_5_0", "CSLUTGen", { { "TONEMAP_FUNC", "ACESTonemap" } }, "ColorCB", 1,
+				sizeof(Color), color);
+			!error.empty())
+			return error;
+		using Tonemap = TonemapConstants;
+		const ABIField tonemap[]{ ABI_AS(Tonemap, exposure, "PPExposure"), ABI_AS(Tonemap, bloom, "PPBloom"), ABI_AS(Tonemap, game, "PPGame"),
+			ABI_AS(Tonemap, creative, "PPCreative"), ABI_AS(Tonemap, night, "PPNight"), ABI_AS(Tonemap, nightTint, "PPNightTint"), ABI_AS(Tonemap, local0, "PPLocal0"),
+			ABI_AS(Tonemap, local1, "PPLocal1"), ABI_AS(Tonemap, local2, "PPLocal2"), ABI_AS(Tonemap, local3, "PPLocal3") };
+		return CheckPassBuffer(std::filesystem::path(FO4CS_TEST_SHADER_DIR) / "TonemapProbe.hlsl", a_root, "ps_5_0", "main", {}, "PostProcessTonemap", 8, sizeof(Tonemap),
+			tonemap);
+	}
 #undef ABI
+#undef ABI_AS
 }
 
 std::string VerifyShaderABI(const std::filesystem::path& a_root)
@@ -670,5 +787,9 @@ std::string VerifyShaderABI(const std::filesystem::path& a_root)
 		return "Cloud Shadows ABI: " + error;
 	if (auto error = VerifyVanillaPBRABI(a_root); !error.empty())
 		return "Vanilla PBR ABI: " + error;
+	if (auto error = VerifyAtmosphereABI(a_root); !error.empty())
+		return "Sky & Atmosphere ABI: " + error;
+	if (auto error = VerifyPostProcessingABI(a_root); !error.empty())
+		return "Post Processing ABI: " + error;
 	return {};
 }

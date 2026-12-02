@@ -1,5 +1,6 @@
 #pragma once
 
+#include "AtmosphereConstants.h"
 #include "CloudProvider.h"
 #include "Render/FullscreenPass.h"
 #include "Utils/CSBuffer.h"
@@ -45,7 +46,7 @@ namespace cs::features::atmosphere
 		float lightErosion = 0.0f, debugView = 0.0f;      // the cheap samples' share of the mean erosion; the development view
 		float skyDirection = 0.0f, edgeSharpness = 0.0f;  // the view-facing sky light's share; the edge's narrowing
 		float deepTint = 0.0f;                            // the deep diffused light's turn to the sky light's colour
-		bool fullResolution = false;                      // the history at the screen's resolution (the trace at half of it), else half and a quarter  // the history's share at a traced texel; the start offsets' pattern
+		bool fullResolution = false;                      // the history at the screen's resolution (the trace at half of it), else half and a quarter
 		float phase[4]{};
 		std::uint32_t frame = 0;
 	};
@@ -76,9 +77,9 @@ namespace cs::features::atmosphere
 		[[nodiscard]] bool Traced() const noexcept { return _traced; }
 		// The world shadow map's rows (the fog's and the haze's cloud shadows), after this frame's trace.
 		void RenderShadowSlice(ID3D11DeviceContext* a_context, const CloudMapView& a_view, UINT a_firstRow, UINT a_rows);
-		// Fills Cloud Shadows' occlusion cube (mip 0) from the volumetric layer, so the surfaces take its shadows; uses the
-		// last trace's parameters. False before the first trace.
-		bool WriteLayerShadows(ID3D11DeviceContext* a_context, ID3D11Texture2D* a_cube);
+		// Fills Cloud Shadows' occlusion cube (its GetOcclusionTarget: mip 0, a_size per face) from the volumetric layer, so
+		// the surfaces take its shadows; uses the last trace's parameters. False before the first trace.
+		bool WriteLayerShadows(ID3D11DeviceContext* a_context, ID3D11UnorderedAccessView* a_target, UINT a_size);
 		// The clouds for off-screen views (premultiplied radiance, transmittance); null until every face is built.
 		[[nodiscard]] ID3D11ShaderResourceView* CloudCube() const noexcept { return _cloudCubeFaces >= 6 ? _cloudCubeSRV.get() : nullptr; }
 		// This frame's history of the cloud depth (x, km) and the clouds' own opacity (y, before the fade into the sky)
@@ -109,32 +110,8 @@ namespace cs::features::atmosphere
 		static constexpr UINT kHighCloudSlices = 5;
 		static constexpr UINT kShapeSlabs = 8;  // the shape noise builds over this many frames
 
-		struct alignas(16) TraceCB
-		{
-			float viewport[4];
-			float shell[4];
-			float weather[4];
-			float wind[4];
-			float noise[4];
-			float march[4];
-			float camera[4];
-			float phase[4];
-			float lighting[4];
-			float temporal[4];
-			float shadowMap[4];
-			float shape[4];
-			float types[4];
-			float high[4];
-			float detail[4];
-			float shade[4];
-			float detail2[4];
-			float detail3[4];
-		};
-		static_assert(sizeof(TraceCB) == 288);
-		struct alignas(16) NoiseCB
-		{
-			float params[4];
-		};
+		using TraceCB = CloudTraceConstants;
+		using NoiseCB = CloudNoiseConstants;
 
 		bool Generate(ID3D11DeviceContext* a_context);
 		bool EnsureTargets(UINT a_width, UINT a_height, bool a_fullResolution);
@@ -152,9 +129,6 @@ namespace cs::features::atmosphere
 		winrt::com_ptr<ID3D11ShaderResourceView> _occlusionCubeSRV;
 		winrt::com_ptr<ID3D11UnorderedAccessView> _occlusionCubeUAV;
 		bool _occlusionReady = false;
-		ID3D11Texture2D* _layerCube = nullptr;
-		winrt::com_ptr<ID3D11UnorderedAccessView> _layerCubeUAV;
-		UINT _layerCubeSize = 0;
 		TraceCB _lastCB{};
 		winrt::com_ptr<ID3D11PixelShader> _compositePS;
 		std::unique_ptr<buffer::ConstantBuffer> _traceCB, _noiseCB;

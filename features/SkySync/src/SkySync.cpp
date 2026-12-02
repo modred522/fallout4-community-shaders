@@ -147,6 +147,7 @@ namespace cs::features
 			return;
 		}
 		engine::SetCelestialTransitionHandlerAvailable(true);
+		_godrayHook.store(true, std::memory_order_release);
 		L->info("Installed hooks");
 	}
 
@@ -271,7 +272,7 @@ namespace cs::features
 	{
 		// Sky & Atmosphere's froxel volume draws the shafts itself.
 		if (!IsEnabled() || !_active || !a_sky) {
-			a_postprocess.intensity *= engine::GetGodrayScale();
+			a_postprocess.intensity *= _godrayScale.load(std::memory_order_relaxed);
 			return;
 		}
 
@@ -288,7 +289,7 @@ namespace cs::features
 		}
 
 		a_postprocess.intensity *= (_settings.DimVolumetricLighting ? _shadowFader.intensityFactor * _currentDim : _shadowFader.intensityFactor) * _shadowFader.casterFade;
-		a_postprocess.intensity *= engine::GetGodrayScale();
+		a_postprocess.intensity *= _godrayScale.load(std::memory_order_relaxed);
 	}
 
 	float SkySync::GetDirectionalFlash(const RE::Sky& a_sky) const

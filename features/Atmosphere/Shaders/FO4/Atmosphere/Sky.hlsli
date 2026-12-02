@@ -31,9 +31,10 @@ namespace Atmosphere
 	float3 SkyRadiance(float3 a_dir)
 	{
 		const Params p = Current();
-		const float3 sun = SkyView(AtmosphereSkyView, LinearSampler, p, a_dir, FO4SharedData::AtmosphereData[6].xyz, 0.0) * FO4SharedData::AtmosphereData[7].rgb;
-		const float3 moon = SkyView(AtmosphereSkyView, LinearSampler, p, a_dir, FO4SharedData::AtmosphereData[8].xyz, 1.0) * FO4SharedData::AtmosphereData[9].rgb;
-		return (sun + moon) * FO4SharedData::AtmosphereData[9].w + FO4SharedData::AtmosphereData[11].rgb;
+		const Frame f = CurrentFrame();
+		const float3 sun = SkyView(AtmosphereSkyView, LinearSampler, p, a_dir, f.skySun, 0.0) * f.sunIlluminance;
+		const float3 moon = SkyView(AtmosphereSkyView, LinearSampler, p, a_dir, f.moonDirection, 1.0) * f.moonIlluminance;
+		return (sun + moon) * f.skyRadianceScale + f.airglow;
 	}
 
 	// The volumetric clouds for the reflection cube, which PostForwardSky's composite does not reach: premultiplied
@@ -56,7 +57,7 @@ namespace Atmosphere
 		float3 dir = a_dir;
 		dir.z = max(dir.z, 0.01);
 		dir = normalize(dir);
-		float3 dome = FogSky(a_dir, a_uv, lerp(SkyRadiance(dir), a_authored, FO4SharedData::AtmosphereData[10].x));
+		float3 dome = FogSky(a_dir, a_uv, lerp(SkyRadiance(dir), a_authored, CurrentFrame().authoredShare));
 		const float4 cloud = AtmosphereCloudCube.SampleLevel(LinearSampler, a_dir, 0);
 		return dome * (1.0 - cloud.a) + cloud.rgb;
 	}
@@ -70,34 +71,34 @@ namespace Atmosphere
 
 	float3 SunGlare(float3 a_dir, float2 a_uv, float3 a_authored)
 	{
-		return CelestialBody(a_dir, a_uv, a_authored) * FO4SharedData::AtmosphereData[10].z;
+		return CelestialBody(a_dir, a_uv, a_authored) * CurrentFrame().sunGlare;
 	}
 
 	// Stars are dimmed by the full extinction along the view.
 	float3 Stars(float3 a_dir, float2 a_uv, float3 a_authored)
 	{
-		return a_authored * CameraTransmittance(a_dir) * FO4SharedData::AtmosphereData[10].w * SkyFogTransmittance(a_dir, a_uv) * CloudVisibility(a_uv);
+		return a_authored * CameraTransmittance(a_dir) * CurrentFrame().starScale * SkyFogTransmittance(a_dir, a_uv) * CloudVisibility(a_uv);
 	}
 
 	// Light reaching the clouds: the sun and moon through the atmosphere plus the sky's irradiance from above.
 	float3 CloudLight()
 	{
 		const Params p = Current();
+		const Frame f = CurrentFrame();
 		const float r = CameraRadius(p);
-		const float3 sunDir = FO4SharedData::AtmosphereData[6].xyz;
-		const float3 moonDir = FO4SharedData::AtmosphereData[8].xyz;
-		const float3 direct = FO4SharedData::AtmosphereData[7].rgb * SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, sunDir.z) +
-		                      FO4SharedData::AtmosphereData[9].rgb * SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, moonDir.z);
+		const float3 direct = f.sunIlluminance * SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, f.skySun.z) +
+		                      f.moonIlluminance * SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, f.moonDirection.z);
 		const float3 up = float3(0.0, 0.0, 1.0);
-		const float3 sky = SkyView(AtmosphereSkyView, LinearSampler, p, up, sunDir, 0.0) * FO4SharedData::AtmosphereData[7].rgb +
-		                   SkyView(AtmosphereSkyView, LinearSampler, p, up, moonDir, 1.0) * FO4SharedData::AtmosphereData[9].rgb;
+		const float3 sky = SkyView(AtmosphereSkyView, LinearSampler, p, up, f.skySun, 0.0) * f.sunIlluminance +
+		                   SkyView(AtmosphereSkyView, LinearSampler, p, up, f.moonDirection, 1.0) * f.moonIlluminance;
 		return direct + sky * PI;
 	}
 
 	float3 Cloud(float3 a_dir, float2 a_uv, float3 a_authored)
 	{
 		// Covered weathers keep their authored clouds with their authored sky.
-		const float relight = FO4SharedData::AtmosphereData[10].y * (1.0 - FO4SharedData::AtmosphereData[15].w);
+		const Frame f = CurrentFrame();
+		const float relight = f.cloudRelight * (1.0 - f.authoredShare);
 		return FogSky(a_dir, a_uv, lerp(a_authored, Retint(a_authored, CloudLight()), relight));
 	}
 }

@@ -470,27 +470,9 @@ namespace cs::features::atmosphere
 		return true;
 	}
 
-	bool VolumetricClouds::WriteLayerShadows(ID3D11DeviceContext* a_context, ID3D11Texture2D* a_cube)
+	bool VolumetricClouds::WriteLayerShadows(ID3D11DeviceContext* a_context, ID3D11UnorderedAccessView* a_target, UINT a_size)
 	{
-		if (!a_context || !a_cube || !_generated)
-			return false;
-		if (a_cube != _layerCube) {
-			_layerCubeUAV = nullptr;
-			_layerCube = nullptr;
-			D3D11_TEXTURE2D_DESC desc{};
-			a_cube->GetDesc(&desc);
-			const D3D11_UNORDERED_ACCESS_VIEW_DESC uav{
-				.Format = desc.Format,
-				.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY,
-				.Texture2DArray = { .MipSlice = 0, .FirstArraySlice = 0, .ArraySize = 6 }
-			};
-			auto* device = cs::engine::GetDevice();
-			if (!device || FAILED(device->CreateUnorderedAccessView(a_cube, &uav, _layerCubeUAV.put())))
-				return false;
-			_layerCube = a_cube;
-			_layerCubeSize = desc.Width;
-		}
-		if (!_occlusionReady)
+		if (!a_context || !a_target || !a_size || !_generated || !_occlusionReady)
 			return false;
 		cs::engine::ComputeOMScope scope(a_context, 10, 1, 4, 0);
 		cs::render::annotation::ScopedEvent event("Atmosphere::CloudLayerShadows");
@@ -498,10 +480,10 @@ namespace cs::features::atmosphere
 		a_context->CSSetSamplers(cs::render::kLinearClampSamplerSlot.first, 1, &clamp);
 		ID3D11ShaderResourceView* occlusion = _occlusionCubeSRV.get();
 		a_context->CSSetShaderResources(9, 1, &occlusion);
-		ID3D11UnorderedAccessView* uavs[4]{ nullptr, nullptr, nullptr, _layerCubeUAV.get() };
+		ID3D11UnorderedAccessView* uavs[4]{ nullptr, nullptr, nullptr, a_target };
 		a_context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
 		a_context->CSSetShader(_occlusionCopyCS.get(), nullptr, 0);
-		a_context->Dispatch(Groups(_layerCubeSize, 8), Groups(_layerCubeSize, 8), 6);
+		a_context->Dispatch(Groups(a_size, 8), Groups(a_size, 8), 6);
 		ID3D11UnorderedAccessView* noUAVs[4]{};
 		a_context->CSSetUnorderedAccessViews(0, 4, noUAVs, nullptr);
 		occlusion = nullptr;

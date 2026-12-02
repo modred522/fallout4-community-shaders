@@ -3,6 +3,7 @@
 #include "Feature.h"
 #include "FeatureCategories.h"
 #include "OpenDRTSettings.h"
+#include "PostProcessingConstants.h"
 #include "PostProcessingSettings.h"
 #include "ShaderDefines.h"
 #include "Utils/CSBuffer.h"
@@ -57,118 +58,15 @@ namespace cs::features
 		static constexpr float kLocalLogMin = -13.0f;
 		static constexpr float kLocalLogMax = 18.0f;
 
-		// Upstream AutoExposureCB (b1 of the histogram passes).
-		struct alignas(16) AutoExposureCB
-		{
-			float adaptArea[2];
-			float adaptationRange[2];
-			float adaptLerp;
-			float exposureCompensation;
-			float purkinjeStartEV;
-			float purkinjeMaxEV;
-			float purkinjeStrength;
-			float exposureTarget;
-			// Upstream's padding; the FO4 histogram reads its trimmed range here.
-			float lowPercent;
-			float highPercent;
-		};
-		static_assert(sizeof(AutoExposureCB) == 48);
+		using AutoExposureCB = post_processing::AutoExposureConstants;
 
-		// Upstream LocalExposureCB (b1 of the local exposure passes).
-		struct alignas(16) LocalExposureCB
-		{
-			float manualExposure;
-			float strength;
-			float highlightContrast;
-			float shadowContrast;
-			float detailStrength;
-			float baseBlend;
-			float blurRadius;
-			float middleGreyBias;
-			float highlightThreshold;
-			float shadowThreshold;
-			float highlightThresholdStrength;
-			float shadowThresholdStrength;
-			std::uint32_t inputWidth;
-			std::uint32_t inputHeight;
-			std::uint32_t blurredWidth;
-			std::uint32_t blurredHeight;
-			float logLuminanceMin;
-			float logLuminanceMax;
-			float padding[2];
-		};
-		static_assert(sizeof(LocalExposureCB) == 80);
+		using LocalExposureCB = post_processing::LocalExposureConstants;
 
-		// Upstream BloomCB (b1 of the bloom passes).
-		struct alignas(16) BloomCB
-		{
-			float threshold;
-			float upsampleRadius;
-			float upsampleMult;
-			float currentMipMult;
-		};
+		using BloomCB = post_processing::BloomConstants;
 
-		// Upstream ColorCB (b1 of the LUT generator), field for field.
-		struct alignas(16) ColorCB
-		{
-			F4 asccdl[3];
-			F4 liftgammagain[3];
-			F4 inOutGamma;
-			F4 oklchSaturation;
-			F4 oklchColorMixer[7];
-			F4 contrast;
-			F4 pivot;
-			F4 exposureTemperatureTint;
-			F4 shadows;
-			F4 midtones;
-			F4 highlights;
-			F4 shadowsHighlightsRange;
-			F4 tonemapParams[2];
-			F4 inputToWorking[3];
-			F4 workingToTonemap[3];
-			F4 tonemapToOutput[3];
-			F4 workingToXYZ[3];
-			F4 xyzToWorking[3];
-			F4 workingWhitePoint;
-			F4 shadowsOffset;
-			F4 midtonesOffset;
-			F4 highlightsOffset;
-			F4 cinematic;
-			F4 fade;
-			F4 tint;
-			std::uint32_t logType;
-			std::uint32_t skipLDR;
-			std::uint32_t skipLUT;
-			std::uint32_t enableTonemap;
-			std::uint32_t enableColorSpaceTransform;
-			std::uint32_t enableHDR;
-			float hdrPeakNits;
-			float hdrPaperWhiteNits;
-			post_processing::OpenDRTSettings odrtConfig;
-		};
+		using ColorCB = post_processing::ColorConstants;
 
-		// ISHDR's PostProcessTonemap (b8); see FO4/PostProcessing/Tonemap.hlsli.
-		struct alignas(16) TonemapCB
-		{
-			F4 exposure;
-			F4 bloom;
-			F4 game;
-			// x strength, y LUT size; zero without a creative LUT.
-			F4 creative;
-			// x Purkinje strength, y fade-in and z full levels (log2 adapted luminance), w night tint weight.
-			F4 night;
-			// Night tint color with luminance 1.
-			F4 nightTint;
-			// Local exposure: x strength (0 off), y highlight and z shadow contrast, w detail strength.
-			F4 local0;
-			// x broad base blend, y middle grey bias, z highlight and w shadow threshold.
-			F4 local1;
-			// x knee width, y halo limit (stops; 8 or more is off), z and w the log luminance range.
-			F4 local2;
-			// xy analysed size.
-			F4 local3;
-			bool operator==(const TonemapCB&) const = default;
-		};
+		using TonemapCB = post_processing::TonemapConstants;
 
 		PostProcessing() = default;
 

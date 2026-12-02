@@ -4,32 +4,11 @@
 // Atmosphere model shared by the LUT passes and the consumers. Hillaire 2020 ("A Scalable and Production Ready Sky
 // and Atmosphere Rendering Technique"): Rayleigh, aerosol (Cornette-Shanks phase) and an ozone tent, a transmittance
 // LUT in Bruneton's parameterization, a multiple-scattering LUT and a sky-view LUT per light. Distances are km, world
-// z is up, positions are relative to the planet center. The parameters arrive as twenty float4 (see
-// Atmosphere::BuildParams and FO4SharedDataCB::AtmosphereData):
-//   0  x bottom radius, y top radius, z camera altitude above the ground, w world units to km
-//   1  rgb Rayleigh scattering per km, w Rayleigh scale height
-//   2  rgb aerosol scattering per km, w aerosol scale height
-//   3  rgb aerosol absorption per km, w aerosol anisotropy g
-//   4  rgb ozone absorption per km, w ozone layer center height
-//   5  rgb ground albedo, w ozone layer half width
-//   6  xyz unit direction to the sun, w cosine of the sun's angular radius
-//   7  rgb sun illuminance (FO4 light units), w multiple-scattering strength
-//   8  xyz unit direction to the moon, w produced marker (1234.5 on frames the feature produced)
-//   9  rgb moon illuminance, w sky radiance scale (pi for FO4's light convention, times the user's brightness)
-//   10 x authored sky blend, y cloud relighting, z sun glare scale, w star scale
-//   11 rgb night airglow radiance, w the camera's world z (km, unclamped): the fog's height reference
-//   12 height fog: x ground density sigma0 (per km), y share a that does not fall off, z base height h0 (km),
-//      w inverse scale height 1/H (per km); density = sigma0 * (a + (1 - a) * exp(-(h - h0) / H))
-//   13 x fog single-scattering albedo, y fog phase g, z fog maximum opacity, w fog distance over the sky (km)
-//   14 x aerial perspective distance (km), y 1 once the aerial volume and ambient exist, z the volumetric range (km),
-//      w 1 while the froxel volume is valid
-//   15 rgb the weather's authored fog color (FO4 radiance), w the authored sky share (covered weathers)
-//   16-17 the cloud shadow map (FO4/Atmosphere/Clouds.hlsli); 17 yz the sky-matched fog shares (FO4/Atmosphere/SkyFog.hlsli), w the fog density setting
-//   18 rgb the game's ambient (DALC mean over the six axes, FO4 radiance), w its share of the fog's ambient
-//   19 x the fog's near veil (optical depth, between y and y + 1 / z km from the camera), y its start (km),
-//      z one over its width (per km), w the stock fog's share outdoors (covered weathers; FO4/Atmosphere/Fog.hlsli StockShare)
-//   20 x the visibility of the game's 2D cloud layers (the volumetric clouds replace them), yzw reserved
-//   21-23 reserved
+// z is up, positions are relative to the planet center. The parameters arrive as the 24 rows of
+// FO4SharedDataCB::AtmosphereData, laid out in FO4/Atmosphere/Rows.hlsli and unpacked by MakeParams (the medium) and
+// MakeFrame (everything else); read them through those, never by row index.
+
+#include "FO4/Atmosphere/Rows.hlsli"
 
 namespace Atmosphere
 {
@@ -55,25 +34,102 @@ namespace Atmosphere
 		float multiScattering;
 	};
 
-	Params MakeParams(float4 a[24])
+	Params MakeParams(float4 a[ATMOSPHERE_ROW_COUNT])
 	{
 		Params p;
-		p.bottomRadius = a[0].x;
-		p.topRadius = a[0].y;
-		p.cameraAltitude = a[0].z;
-		p.unitsToKm = a[0].w;
-		p.rayleighScattering = a[1].rgb;
-		p.rayleighScaleHeight = a[1].w;
-		p.mieScattering = a[2].rgb;
-		p.mieScaleHeight = a[2].w;
-		p.mieAbsorption = a[3].rgb;
-		p.mieG = a[3].w;
-		p.ozoneAbsorption = a[4].rgb;
-		p.ozoneCenter = a[4].w;
-		p.groundAlbedo = a[5].rgb;
-		p.ozoneHalfWidth = a[5].w;
-		p.multiScattering = a[7].w;
+		p.bottomRadius = a[ATMOSPHERE_ROW_PLANET].x;
+		p.topRadius = a[ATMOSPHERE_ROW_PLANET].y;
+		p.cameraAltitude = a[ATMOSPHERE_ROW_PLANET].z;
+		p.unitsToKm = a[ATMOSPHERE_ROW_PLANET].w;
+		p.rayleighScattering = a[ATMOSPHERE_ROW_RAYLEIGH].rgb;
+		p.rayleighScaleHeight = a[ATMOSPHERE_ROW_RAYLEIGH].w;
+		p.mieScattering = a[ATMOSPHERE_ROW_MIE_SCATTERING].rgb;
+		p.mieScaleHeight = a[ATMOSPHERE_ROW_MIE_SCATTERING].w;
+		p.mieAbsorption = a[ATMOSPHERE_ROW_MIE_ABSORPTION].rgb;
+		p.mieG = a[ATMOSPHERE_ROW_MIE_ABSORPTION].w;
+		p.ozoneAbsorption = a[ATMOSPHERE_ROW_OZONE].rgb;
+		p.ozoneCenter = a[ATMOSPHERE_ROW_OZONE].w;
+		p.groundAlbedo = a[ATMOSPHERE_ROW_GROUND].rgb;
+		p.ozoneHalfWidth = a[ATMOSPHERE_ROW_GROUND].w;
+		p.multiScattering = a[ATMOSPHERE_ROW_SUN_LIGHT].w;
 		return p;
+	}
+
+	// The frame's lights, fog, volumes and shares (the rows MakeParams leaves, FO4/Atmosphere/Rows.hlsli).
+	struct Frame
+	{
+		float unitsToKm;        // world units to km (also Params.unitsToKm)
+		float3 skySun;          // the sky's sun direction, raised near the horizon at twilight
+		float3 sunIlluminance;  // FO4 light units
+		float3 moonDirection;
+		float produced;  // kProducedMarker on frames the feature produced
+		float3 moonIlluminance;
+		float skyRadianceScale;  // pi, times the sky brightness setting and the match to the game's ambient
+		float cloudRelight;
+		float sunGlare;
+		float starScale;
+		float3 airglow;    // night airglow radiance
+		float cameraZ;     // the camera's world z (km, unclamped): the fog's height reference
+		float4 heightFog;  // x sigma0 (per km), y share a that does not fall off, z base h0 (km), w 1/H (per km)
+		float fogAlbedo;
+		float fogPhase;
+		float fogMaxOpacity;
+		float fogSkyDistance;   // the fog's distance over the sky (km); 0 without fog
+		float aerialDistance;   // km
+		bool aerialValid;       // the aerial volume and the ambient exist
+		float volumetricRange;  // km
+		bool froxelValid;
+		float3 authoredFog;   // the weather's authored fog color (FO4 radiance)
+		float authoredShare;  // the authored sky share (covered weathers)
+		float4 cloudMap;      // the cloud shadow map: xy origin, z extent (absolute world units), w 1 while valid
+		float cloudShadowStrength;
+		float skyMatchedFog;  // the sky-matched shares (FO4/Atmosphere/SkyFog.hlsli)
+		float skyMatchedHaze;
+		float fogDensitySetting;
+		float3 gameAmbient;      // the game's ambient (DALC mean, FO4 radiance)
+		float gameAmbientShare;  // its share of the fog's ambient
+		float4 veil;             // the near veil: x optical depth, y start (km), z 1 / width (per km)
+		float stockFogShare;     // the stock fog's share outdoors (covered weathers)
+		float layerVisibility;   // the game's 2D cloud layers (the volumetric clouds replace them)
+	};
+
+	Frame MakeFrame(float4 a[ATMOSPHERE_ROW_COUNT])
+	{
+		Frame f;
+		f.unitsToKm = a[ATMOSPHERE_ROW_PLANET].w;
+		f.skySun = a[ATMOSPHERE_ROW_SKY_SUN].xyz;
+		f.sunIlluminance = a[ATMOSPHERE_ROW_SUN_LIGHT].rgb;
+		f.moonDirection = a[ATMOSPHERE_ROW_MOON].xyz;
+		f.produced = a[ATMOSPHERE_ROW_MOON].w;
+		f.moonIlluminance = a[ATMOSPHERE_ROW_MOON_LIGHT].rgb;
+		f.skyRadianceScale = a[ATMOSPHERE_ROW_MOON_LIGHT].w;
+		f.cloudRelight = a[ATMOSPHERE_ROW_SKY_LOOK].y;
+		f.sunGlare = a[ATMOSPHERE_ROW_SKY_LOOK].z;
+		f.starScale = a[ATMOSPHERE_ROW_SKY_LOOK].w;
+		f.airglow = a[ATMOSPHERE_ROW_AIRGLOW].rgb;
+		f.cameraZ = a[ATMOSPHERE_ROW_AIRGLOW].w;
+		f.heightFog = a[ATMOSPHERE_ROW_HEIGHT_FOG];
+		f.fogAlbedo = a[ATMOSPHERE_ROW_FOG_LOOK].x;
+		f.fogPhase = a[ATMOSPHERE_ROW_FOG_LOOK].y;
+		f.fogMaxOpacity = a[ATMOSPHERE_ROW_FOG_LOOK].z;
+		f.fogSkyDistance = a[ATMOSPHERE_ROW_FOG_LOOK].w;
+		f.aerialDistance = a[ATMOSPHERE_ROW_VOLUMES].x;
+		f.aerialValid = a[ATMOSPHERE_ROW_VOLUMES].y > 0.5;
+		f.volumetricRange = a[ATMOSPHERE_ROW_VOLUMES].z;
+		f.froxelValid = a[ATMOSPHERE_ROW_VOLUMES].w > 0.5;
+		f.authoredFog = a[ATMOSPHERE_ROW_AUTHORED].rgb;
+		f.authoredShare = a[ATMOSPHERE_ROW_AUTHORED].w;
+		f.cloudMap = a[ATMOSPHERE_ROW_CLOUD_MAP];
+		f.cloudShadowStrength = a[ATMOSPHERE_ROW_SHARES].x;
+		f.skyMatchedFog = a[ATMOSPHERE_ROW_SHARES].y;
+		f.skyMatchedHaze = a[ATMOSPHERE_ROW_SHARES].z;
+		f.fogDensitySetting = a[ATMOSPHERE_ROW_SHARES].w;
+		f.gameAmbient = a[ATMOSPHERE_ROW_GAME_AMBIENT].rgb;
+		f.gameAmbientShare = a[ATMOSPHERE_ROW_GAME_AMBIENT].w;
+		f.veil = a[ATMOSPHERE_ROW_VEIL];
+		f.stockFogShare = a[ATMOSPHERE_ROW_VEIL].w;
+		f.layerVisibility = a[ATMOSPHERE_ROW_LAYERS].x;
+		return f;
 	}
 
 	struct Medium

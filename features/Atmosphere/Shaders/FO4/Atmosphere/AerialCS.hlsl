@@ -19,6 +19,7 @@ RWTexture3D<float4> OutAerial : register(u0);
 	if (any(a_id >= uint2(width, height)))
 		return;
 	const Atmosphere::Params p = Atmosphere::MakeParams(FO4SharedData::AtmosphereData);
+	const Atmosphere::Frame f = Atmosphere::MakeFrame(FO4SharedData::AtmosphereData);
 
 	// The column's camera-relative world ray, through the same unprojection the consumers' screen UVs use.
 	const float2 uv = (a_id + 0.5) / float2(width, height);
@@ -26,12 +27,12 @@ RWTexture3D<float4> OutAerial : register(u0);
 	const float3 view = normalize(FrameBuffer::ViewToWorld(viewPoint.xyz / viewPoint.w, false));
 
 	const float3 origin = float3(0.0, 0.0, Atmosphere::CameraRadius(p));
-	const float3 sunDir = FO4SharedData::AtmosphereData[6].xyz;
-	const float3 moonDir = FO4SharedData::AtmosphereData[8].xyz;
-	const float3 sunE = FO4SharedData::AtmosphereData[7].rgb;
-	const float3 moonE = FO4SharedData::AtmosphereData[9].rgb;
-	const float scale = FO4SharedData::AtmosphereData[9].w;
-	const float maxDistance = FO4SharedData::AtmosphereData[14].x;
+	const float3 sunDir = f.skySun;
+	const float3 moonDir = f.moonDirection;
+	const float3 sunE = f.sunIlluminance;
+	const float3 moonE = f.moonIlluminance;
+	const float scale = f.skyRadianceScale;
+	const float maxDistance = f.aerialDistance;
 	const float sunCos = dot(view, sunDir);
 	const float moonCos = dot(view, moonDir);
 	const float sunRayleigh = Atmosphere::RayleighPhase(sunCos), sunMie = Atmosphere::CornetteShanksPhase(p.mieG, sunCos);
@@ -53,8 +54,8 @@ RWTexture3D<float4> OutAerial : register(u0);
 		const float sunMu = dot(up, sunDir);
 		const float moonMu = dot(up, moonDir);
 		// Cloud shadows on the haze: crepuscular rays through the gaps.
-		const float clouds = Atmosphere::CloudShadow(CloudShadowMap, LutSampler, FO4SharedData::AtmosphereData[16], FO4SharedData::AtmosphereData[17],
-			view * ((t - 0.5 * dt) / FO4SharedData::AtmosphereData[0].w), FrameBuffer::CameraPosAdjust.xy, sunDir);
+		const float clouds = Atmosphere::CloudShadow(CloudShadowMap, LutSampler, f.cloudMap, f.cloudShadowStrength,
+			view * ((t - 0.5 * dt) / f.unitsToKm), FrameBuffer::CameraPosAdjust.xy, sunDir);
 		const float3 sunLight = Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, radius, sunMu) * sunE * clouds;
 		const float3 moonLight = Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, radius, moonMu) * moonE;
 		const float3 multiple = (Atmosphere::MultiScattering(MultiScatteringLut, LutSampler, p, radius, sunMu) * sunE +

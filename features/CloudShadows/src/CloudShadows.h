@@ -33,9 +33,18 @@ namespace cs::features
 
 		// The cloud occlusion cube (camera-centred) for other features' compute passes; null while not produced.
 		[[nodiscard]] ID3D11ShaderResourceView* GetOcclusionSRV() const noexcept { return IsEnabled() && IsHealthy() ? _cubeSRV.get() : nullptr; }
-		// The occlusion cube itself (writable): Sky & Atmosphere's volumetric clouds fill it after the prepass, before the
-		// lights, so every receiver takes their shadows.
-		[[nodiscard]] ID3D11Texture2D* GetOcclusionTexture() const noexcept { return IsEnabled() && IsHealthy() ? _cube.get() : nullptr; }
+		// Another feature's clouds standing in for the 2D layers on the surfaces: mip 0 of the occlusion cube (all six
+		// faces), written after the prepass fills it and before the lights read it (Sky & Atmosphere's volumetric clouds, at
+		// the post-deferred prepass). The view is Cloud Shadows' and lives as long as the cube; null while not produced.
+		struct OcclusionTarget
+		{
+			ID3D11UnorderedAccessView* uav = nullptr;
+			std::uint32_t size = 0;  // the face size
+		};
+		[[nodiscard]] OcclusionTarget GetOcclusionTarget() const noexcept
+		{
+			return IsEnabled() && IsHealthy() && _cubeUAV ? OcclusionTarget{ _cubeUAV.get(), _cubeSize } : OcclusionTarget{};
+		}
 		// The shadow opacity the sun lighting uses, so other consumers shadow alike.
 		[[nodiscard]] float GetOpacity() const noexcept { return _settings.Opacity; }
 
@@ -103,6 +112,8 @@ namespace cs::features
 		// Render thread only.
 		winrt::com_ptr<ID3D11Texture2D> _cube;
 		winrt::com_ptr<ID3D11ShaderResourceView> _cubeSRV;
+		winrt::com_ptr<ID3D11UnorderedAccessView> _cubeUAV;  // GetOcclusionTarget
+		std::uint32_t _cubeSize = 0;
 		std::array<winrt::com_ptr<ID3D11RenderTargetView>, kFaceCount> _faceRTV;
 		const ID3D11Texture2D* _engineCube = nullptr;
 		winrt::com_ptr<ID3D11BlendState> _blend;

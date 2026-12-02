@@ -57,11 +57,20 @@ namespace cs::features
 		// After Sky::GetGodraysSettings: scales or rebuilds the godrays.
 		void OnGodraySettings(RE::Sky* a_sky, RE::NVGodrays::MediumSettings& a_medium, RE::NVGodrays::PostprocessSettings& a_postprocess);
 
+		// Another feature's scale on the game's godray intensity (Sky & Atmosphere lowers it while its froxel volume draws
+		// the light shafts); applied in the godray hook. Any thread.
+		void RequestGodrayScale(float a_scale) noexcept { _godrayScale.store(a_scale, std::memory_order_relaxed); }
+		// False without the godray hook (Sky Sync not loaded): a requested scale has no effect.
+		[[nodiscard]] bool AppliesGodrayScale() const noexcept { return _godrayHook.load(std::memory_order_acquire); }
+
 		bool ProducesTelemetry() const override { return true; }
 		void CollectTelemetry(telemetry::Sink& a_sink) const override;
 
 	private:
 		SkySync() = default;
+
+		std::atomic<float> _godrayScale{ 1.0f };
+		std::atomic_bool _godrayHook{ false };
 
 		settings::LiveSettingsAccess* GetLiveSettings() override { return &_live; }
 

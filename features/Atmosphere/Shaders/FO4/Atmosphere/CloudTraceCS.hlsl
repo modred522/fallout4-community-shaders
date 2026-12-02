@@ -49,7 +49,8 @@ float3 CloudSkyLight(float3 a_dir)
 		const float3 moment = AmbientTexture.Load(int3(1, 0, 0)).rgb * n.x + AmbientTexture.Load(int3(2, 0, 0)).rgb * n.y + AmbientTexture.Load(int3(3, 0, 0)).rgb * n.z;
 		sky = lerp(mean, max(mean + 2.0 * moment, 0.1 * mean), CloudDetail2.w);
 	}
-	return lerp(sky, FO4SharedData::AtmosphereData[18].rgb, FO4SharedData::AtmosphereData[18].w) * CloudLighting.x;
+	const Atmosphere::Frame f = Atmosphere::MakeFrame(FO4SharedData::AtmosphereData);
+	return lerp(sky, f.gameAmbient, f.gameAmbientShare) * CloudLighting.x;
 }
 
 // a_color's luminance in a_hue's colour (a hue of zero keeps the colour).
@@ -88,16 +89,15 @@ float AtmosphereTransmittance(Atmosphere::Params a_p, float3 a_origin, float3 a_
 // fog distance along the horizon and up to the layer's top above it.
 float WeatherFogTransmittance(float3 a_dir)
 {
-	const float4 fog0 = FO4SharedData::AtmosphereData[12];
-	const float4 fog1 = FO4SharedData::AtmosphereData[13];
-	const float skyDistance = fog1.w;
+	const Atmosphere::Frame f = Atmosphere::MakeFrame(FO4SharedData::AtmosphereData);
+	const float4 fog = f.heightFog;
+	const float skyDistance = f.fogSkyDistance;
 	[branch] if (skyDistance <= 0.0) return 1.0;
-	const float cameraHeight = FO4SharedData::AtmosphereData[11].w;
-	const float layerTop = max(fog0.z + 3.0 / max(fog0.w, 1e-4) - cameraHeight, 0.2);
+	const float layerTop = max(fog.z + 3.0 / max(fog.w, 1e-4) - f.cameraZ, 0.2);
 	const float distance = a_dir.z > 0.0 ? min(skyDistance, layerTop / a_dir.z) : skyDistance;
-	const float layer = exp(-(cameraHeight - fog0.z) * fog0.w);
-	const float opticalDepth = fog0.x * distance * (fog0.y + (1.0 - fog0.y) * min(layer, 64.0));
-	return max(exp(-opticalDepth), 1.0 - fog1.z);
+	const float layer = exp(-(f.cameraZ - fog.z) * fog.w);
+	const float opticalDepth = fog.x * distance * (fog.y + (1.0 - fog.y) * min(layer, 64.0));
+	return max(exp(-opticalDepth), 1.0 - f.fogMaxOpacity);
 }
 
 // The weather's coverage, drawn toward the share of sky the game's own cloud layers cover; every pass that samples
@@ -144,12 +144,13 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, float a_
 	const float thickness = amount * sqrt(amount);
 	const float opacity = 1.0 - exp(-thickness * a_tau / mu);
 	// The light: the sun until it sets for the cloud tops, then the moon (March).
-	const float3 sunDir = FO4SharedData::AtmosphereData[6].xyz;
-	const float3 moonDir = FO4SharedData::AtmosphereData[8].xyz;
-	const float skyScale = FO4SharedData::AtmosphereData[9].w / Clouds::PI;
+	const Atmosphere::Frame f = Atmosphere::MakeFrame(FO4SharedData::AtmosphereData);
+	const float3 sunDir = f.skySun;
+	const float3 moonDir = f.moonDirection;
+	const float skyScale = f.skyRadianceScale / Clouds::PI;
 	const bool sunLit = sunDir.z > -0.055;
 	const float3 lightDir = sunLit ? sunDir : moonDir;
-	const float lightIlluminance = (sunLit ? FO4SharedData::AtmosphereData[7].x : FO4SharedData::AtmosphereData[9].x * smoothstep(-0.055, -0.12, sunDir.z)) * skyScale;
+	const float lightIlluminance = (sunLit ? f.sunIlluminance.x : f.moonIlluminance.x * smoothstep(-0.055, -0.12, sunDir.z)) * skyScale;
 	// Self-shadowing: the sheet's thickness toward the light, from here and one blurred sample where a light ray crosses
 	// the middle of a 0.4 km slab (HDRP marches the map; one sample along the light drew no streaks in the prototype).
 	const float elevation = max(dot(up, lightDir), 0.05);
@@ -160,11 +161,11 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, float a_
 	const float diffuse = 1.0 / (1.0 + 0.11 * lightDepth);
 	const float scatter = exp(-lightDepth) * Clouds::Phase(dot(a_dir, lightDir), 1.0) + CloudMarch.w * diffuse / (4.0 * Clouds::PI);
 	const float3 lightTransmittance = Atmosphere::SunTransmittance(TransmittanceLut, LinearSampler, a_p, r, dot(position, lightDir) / r);
-	const float3 ambient = lerp(AmbientTexture.Load(int3(0, 0, 0)).rgb, FO4SharedData::AtmosphereData[18].rgb, FO4SharedData::AtmosphereData[18].w) * CloudLighting.x;
+	const float3 ambient = lerp(AmbientTexture.Load(int3(0, 0, 0)).rgb, f.gameAmbient, f.gameAmbientShare) * CloudLighting.x;
 	float3 light = lightIlluminance * lightTransmittance * scatter * Clouds::PI + ambient;
 	// The photograph's own light and shade over the lighting (0.5: the cloud's average).
 	light *= lerp(1.0, photo.y * 2.0, CloudHigh.w);
-	float fade = CloudCamera.w * AtmosphereTransmittance(a_p, a_origin, a_dir, t) * lerp(WeatherFogTransmittance(a_dir), 1.0, FO4SharedData::AtmosphereData[15].w);
+	float fade = CloudCamera.w * AtmosphereTransmittance(a_p, a_origin, a_dir, t) * lerp(WeatherFogTransmittance(a_dir), 1.0, f.authoredShare);
 	fade *= saturate((limit - t) / (0.25 * limit));
 	a_t = t;
 	return float4(light * opacity * fade, opacity * fade);
@@ -216,18 +217,19 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 		const float iterations = perspective ? a_steps * 3.0 : steps;
 		float dt = perspective ? clamp(start * growth, 0.05, 0.8) : (end - start) / steps;
 		const float jitter = a_jitter;
-		const float3 sunDir = FO4SharedData::AtmosphereData[6].xyz;
-		const float3 moonDir = FO4SharedData::AtmosphereData[8].xyz;
-		// The sky behind carries the brightness the game's ambient implies (row 9 w: pi times the user's brightness times
-		// that match, up to 16 at night); the clouds' sun and moon light take the same scale, so they keep their
-		// physical ratio to the sky around them instead of sinking below a lifted night sky.
-		const float skyScale = FO4SharedData::AtmosphereData[9].w / Clouds::PI;
+		const Atmosphere::Frame f = Atmosphere::MakeFrame(FO4SharedData::AtmosphereData);
+		const float3 sunDir = f.skySun;
+		const float3 moonDir = f.moonDirection;
+		// The sky behind carries the brightness the game's ambient implies (Frame.skyRadianceScale: pi times the user's
+		// brightness times that match, up to 16 at night); the clouds' sun and moon light take the same scale, so they
+		// keep their physical ratio to the sky around them instead of sinking below a lifted night sky.
+		const float skyScale = f.skyRadianceScale / Clouds::PI;
 		// One light: the sun until it sets for the cloud tops (SunTransmittance's soft planet shadow ends near 3 degrees
 		// below the horizon at 4 km), then the moon, fading in so the switch does not pop; the other is negligible by day.
 		// Its phase is fixed along the ray.
 		const bool sunLit = sunDir.z > -0.055;
 		const float3 lightDir = sunLit ? sunDir : moonDir;
-		const float lightIlluminance = (sunLit ? FO4SharedData::AtmosphereData[7].x : FO4SharedData::AtmosphereData[9].x * smoothstep(-0.055, -0.12, sunDir.z)) * skyScale;
+		const float lightIlluminance = (sunLit ? f.sunIlluminance.x : f.moonIlluminance.x * smoothstep(-0.055, -0.12, sunDir.z)) * skyScale;
 		const float lightCos = dot(dir, lightDir);
 		const float lightPhase = Clouds::Phase(lightCos, 1.0);
 		// The light's transmittance through the atmosphere, refreshed every 5 km along the ray (it barely changes
@@ -415,7 +417,7 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 	[branch] if (opacity > 1e-4)
 	{
 		// Weathers that keep their authored sky leave the sky unfogged (FO4/Atmosphere/Fog.hlsli SkyFog): so do the clouds.
-		fade *= AtmosphereTransmittance(p, origin, dir, depth) * lerp(WeatherFogTransmittance(dir), 1.0, FO4SharedData::AtmosphereData[15].w);
+		fade *= AtmosphereTransmittance(p, origin, dir, depth) * lerp(WeatherFogTransmittance(dir), 1.0, Atmosphere::MakeFrame(FO4SharedData::AtmosphereData).authoredShare);
 		fade *= saturate((CloudShell.w - depth) / (0.25 * CloudShell.w));
 	}
 	a_cloud = float4(radiance * fade, 1.0 - opacity * fade);
@@ -502,7 +504,7 @@ groupshared float g_coverage[64];
 	float2 resultDepth = traced ? exactDepth : currentDepth;
 	[branch] if (CloudTemporal.z > 0.5)
 	{
-		const float unitsToKm = FO4SharedData::AtmosphereData[0].w;
+		const float unitsToKm = Atmosphere::MakeFrame(FO4SharedData::AtmosphereData).unitsToKm;
 		const float3 dir = ViewRay(uv);
 		const float3 previousOffset = dir * (depth / unitsToKm) + FrameBuffer::CameraPosAdjust.xyz - FrameBuffer::CameraPreviousPosAdjust.xyz;
 		const float4 clip = mul(FrameBuffer::CameraPreviousViewProjUnjittered, float4(previousOffset, 1.0));
@@ -599,7 +601,7 @@ float3 CubeDirection(uint a_face, float2 a_uv)
 		const float t = -b + sqrt(max(b * b + (radius + shell) * (radius + shell) - radius * radius, 0.0));
 		const float3 offset = dir * t;
 		const float3 world = float3(CloudCamera.xy + offset.xy, max(CloudCamera.z, 0.0) + offset.z);
-		occlusion = (1.0 - exp(-SunOpticalDepth(world, FO4SharedData::AtmosphereData[6].xyz))) * CloudCamera.w;
+		occlusion = (1.0 - exp(-SunOpticalDepth(world, Atmosphere::MakeFrame(FO4SharedData::AtmosphereData).skySun))) * CloudCamera.w;
 	}
 	OutShadowCube[a_id] = occlusion;
 }
@@ -616,7 +618,7 @@ float3 CubeDirection(uint a_face, float2 a_uv)
 	SetCoverage();
 	const float2 ground = CloudShadowMapView.xy + ((float2(a_id.x, row) + 0.5) / size - 0.5) * CloudShadowMapView.z;
 	const float3 world = float3(ground, max(CloudCamera.z, 0.0));
-	OutShadowMap[uint2(a_id.x, row)] = exp(-SunOpticalDepth(world, FO4SharedData::AtmosphereData[6].xyz) * CloudCamera.w);
+	OutShadowMap[uint2(a_id.x, row)] = exp(-SunOpticalDepth(world, Atmosphere::MakeFrame(FO4SharedData::AtmosphereData).skySun) * CloudCamera.w);
 }
 
 // The clouds over the sky in the reflection cube (the sky shader composites them over its dome while the host renders

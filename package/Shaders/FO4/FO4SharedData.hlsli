@@ -51,7 +51,8 @@ namespace FO4SharedData
 		float4 SkinParams8;
 		float4 SkinParams9;
 		float4 SkinParams10;
-		// Atmosphere feature; layout in FO4/Atmosphere/Model.hlsli.
+		// Sky & Atmosphere's parameter rows (ATMOSPHERE_ROW_COUNT, FO4/Atmosphere/Rows.hlsli); read them by name through
+		// Atmosphere::CurrentFrame() and Atmosphere::Current() (FO4/Atmosphere/Fog.hlsli), never by index.
 		float4 AtmosphereData[24];
 	};
 #if defined(FO4CS_SUBSTRATE) && (defined(TERRAIN_SHADOWS_FULLSCREEN_DEBUG) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG) || defined(SKYLIGHTING_FULLSCREEN_DEBUG))

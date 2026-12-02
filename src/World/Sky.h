@@ -47,9 +47,4 @@ namespace cs::engine
 
 	// The engine's main sun-shadow eligibility for the current cell.
 	bool HasSunShadows() noexcept;
-
-	// Scale on the GFSDK godray intensity, applied in Sky Sync's godray hook; Sky & Atmosphere lowers it while its
-	// froxel volume draws the light shafts. Any thread.
-	void SetGodrayScale(float a_scale) noexcept;
-	[[nodiscard]] float GetGodrayScale() noexcept;
 }

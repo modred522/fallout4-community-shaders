@@ -372,7 +372,7 @@ PS_OUTPUT main(PS_INPUT_CLOUDS input)
 #					ifdef FO4_ATMOSPHERE_SKY
 	if (Atmosphere::Active()) {
 		color = Atmosphere::Cloud(normalize(input.currentPosition.xyz), FO4Forward::ScreenUV(input.screenPosition.xyz), color);
-		output.color.w *= FO4SharedData::AtmosphereData[20].x;
+		output.color.w *= Atmosphere::CurrentFrame().layerVisibility;
 	}
 #					endif
 	output.color.xyz = color;
@@ -414,7 +414,7 @@ PS_OUTPUT main(PS_INPUT_CLOUDS_LERP input)
 #				ifdef FO4_ATMOSPHERE_SKY
 	if (Atmosphere::Active()) {
 		color = Atmosphere::Cloud(normalize(input.currentPosition.xyz), FO4Forward::ScreenUV(input.screenPosition.xyz), color);
-		output.color.w *= FO4SharedData::AtmosphereData[20].x;
+		output.color.w *= Atmosphere::CurrentFrame().layerVisibility;
 	}
 #				endif
 	output.color.xyz = color;
@@ -453,7 +453,7 @@ PS_OUTPUT main(PS_INPUT_CLOUDS_FADE input)
 #				ifdef FO4_ATMOSPHERE_SKY
 	if (Atmosphere::Active()) {
 		color = Atmosphere::Cloud(normalize(input.currentPosition.xyz), FO4Forward::ScreenUV(input.screenPosition.xyz), color);
-		output.color.w *= FO4SharedData::AtmosphereData[20].x;
+		output.color.w *= Atmosphere::CurrentFrame().layerVisibility;
 	}
 #				endif
 	output.color.xyz = color;

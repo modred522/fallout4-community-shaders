@@ -21,25 +21,31 @@ TextureCube<float4> AtmosphereSkyFog : register(t97);
 
 namespace Atmosphere
 {
-	bool Active()
+	// This frame's parameter rows by name (FO4/Atmosphere/Rows.hlsli).
+	Frame CurrentFrame()
 	{
-		return FO4SharedData::AtmosphereData[8].w == kProducedMarker;
-	}
-
-	// The aerial perspective volume and the ambient have been produced.
-	bool FogActive()
-	{
-		return Active() && FO4SharedData::AtmosphereData[14].y > 0.5;
-	}
-
-	bool FroxelActive()
-	{
-		return FogActive() && FO4SharedData::AtmosphereData[14].w > 0.5;
+		return MakeFrame(FO4SharedData::AtmosphereData);
 	}
 
 	Params Current()
 	{
 		return MakeParams(FO4SharedData::AtmosphereData);
+	}
+
+	bool Active()
+	{
+		return CurrentFrame().produced == kProducedMarker;
+	}
+
+	// The aerial perspective volume and the ambient have been produced.
+	bool FogActive()
+	{
+		return Active() && CurrentFrame().aerialValid;
+	}
+
+	bool FroxelActive()
+	{
+		return FogActive() && CurrentFrame().froxelValid;
 	}
 
 	float HenyeyGreenstein(float a_g, float a_cos)
@@ -61,38 +67,33 @@ namespace Atmosphere
 	// radiance (FO4 units). Density is sigma0 * (a + (1 - a) * exp(-(h - h0) / H)), integrated in closed form.
 	void HeightFog(float3 a_offset, float3 a_authored, out float a_transmittance, out float3 a_inscatter)
 	{
-		const float4 fog0 = FO4SharedData::AtmosphereData[12];
-		const float4 fog1 = FO4SharedData::AtmosphereData[13];
-		const float unitsToKm = FO4SharedData::AtmosphereData[0].w;
-		const float length = sqrt(dot(a_offset, a_offset)) * unitsToKm;
-		const float cameraHeight = FO4SharedData::AtmosphereData[11].w;
-		const float deltaHeight = a_offset.z * unitsToKm;
-		const float x = deltaHeight * fog0.w;
+		const Frame f = CurrentFrame();
+		const float4 fog = f.heightFog;
+		const float length = sqrt(dot(a_offset, a_offset)) * f.unitsToKm;
+		const float deltaHeight = a_offset.z * f.unitsToKm;
+		const float x = deltaHeight * fog.w;
 		const float slope = abs(x) > 1e-4 ? (1.0 - exp(-x)) / x : 1.0 - 0.5 * x;
-		const float layer = exp(-(cameraHeight - fog0.z) * fog0.w);
+		const float layer = exp(-(f.cameraZ - fog.z) * fog.w);
 		// The near veil (a thin layer in front of the camera) at the camera's height.
-		const float4 veil = FO4SharedData::AtmosphereData[19];
-		const float opticalDepth = fog0.x * length * (fog0.y + (1.0 - fog0.y) * min(layer * slope, 64.0)) +
-		                           veil.x * saturate((length - veil.y) * veil.z) * (fog0.y + (1.0 - fog0.y) * min(layer, 64.0));
-		a_transmittance = max(exp(-opticalDepth), 1.0 - fog1.z);
+		const float opticalDepth = fog.x * length * (fog.y + (1.0 - fog.y) * min(layer * slope, 64.0)) +
+		                           f.veil.x * saturate((length - f.veil.y) * f.veil.z) * (fog.y + (1.0 - fog.y) * min(layer, 64.0));
+		a_transmittance = max(exp(-opticalDepth), 1.0 - f.fogMaxOpacity);
 
 		const Params p = Current();
 		const float r = CameraRadius(p);
-		const float3 view = length > 0.0 ? a_offset * (unitsToKm / length) : float3(0.0, 0.0, 1.0);
-		const float3 sunDir = FO4SharedData::AtmosphereData[6].xyz;
-		const float3 moonDir = FO4SharedData::AtmosphereData[8].xyz;
+		const float3 view = length > 0.0 ? a_offset * (f.unitsToKm / length) : float3(0.0, 0.0, 1.0);
 		// FO4 radiance carries pi: a light of illuminance E scatters pi * E * phase.
-		const float3 sun = FO4SharedData::AtmosphereData[7].rgb * SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, sunDir.z) *
-		                   HenyeyGreenstein(fog1.y, dot(view, sunDir));
-		const float3 moon = FO4SharedData::AtmosphereData[9].rgb * SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, moonDir.z) *
-		                    HenyeyGreenstein(fog1.y, dot(view, moonDir));
-		float3 ambient = lerp(AtmosphereAmbient.Load(int3(0, 0, 0)).rgb, FO4SharedData::AtmosphereData[18].rgb, FO4SharedData::AtmosphereData[18].w);
+		const float3 sun = f.sunIlluminance * SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, f.skySun.z) *
+		                   HenyeyGreenstein(f.fogPhase, dot(view, f.skySun));
+		const float3 moon = f.moonIlluminance * SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, f.moonDirection.z) *
+		                    HenyeyGreenstein(f.fogPhase, dot(view, f.moonDirection));
+		float3 ambient = lerp(AtmosphereAmbient.Load(int3(0, 0, 0)).rgb, f.gameAmbient, f.gameAmbientShare);
 		// Clear weathers: the ambient part of the airlight is the sky along the view, so far surfaces fade into the sky
 		// behind them rather than into one haze color.
-		ambient = lerp(ambient, SkyFogColor(AtmosphereSkyFog, LinearSampler, view, length), FO4SharedData::AtmosphereData[17].z);
+		ambient = lerp(ambient, SkyFogColor(AtmosphereSkyFog, LinearSampler, view, length), f.skyMatchedHaze);
 		// Under cloud cover the sky is the authored one, and so is the fog's color: the weather's fog color already holds
 		// its lighting, which the clear-sky model cannot.
-		const float3 light = lerp(fog1.x * ((sun + moon) * PI + ambient), a_authored, FO4SharedData::AtmosphereData[15].w);
+		const float3 light = lerp(f.fogAlbedo * ((sun + moon) * PI + ambient), a_authored, f.authoredShare);
 		a_inscatter = (1.0 - a_transmittance) * light;
 	}
 
@@ -111,8 +112,9 @@ namespace Atmosphere
 	// The atmosphere's haze: rgb in-scatter, a transmittance. Under cloud cover the clear-sky haze loses its blue.
 	float4 Aerial(float2 a_uv, float a_distanceKm)
 	{
-		const float4 sample = SampleSliced(AtmosphereAerial, a_uv, a_distanceKm, FO4SharedData::AtmosphereData[14].x);
-		const float3 haze = lerp(sample.rgb, dot(sample.rgb, float3(0.2126, 0.7152, 0.0722)).xxx, FO4SharedData::AtmosphereData[15].w);
+		const Frame f = CurrentFrame();
+		const float4 sample = SampleSliced(AtmosphereAerial, a_uv, a_distanceKm, f.aerialDistance);
+		const float3 haze = lerp(sample.rgb, dot(sample.rgb, float3(0.2126, 0.7152, 0.0722)).xxx, f.authoredShare);
 		return float4(haze, sample.a);
 	}
 
@@ -122,9 +124,9 @@ namespace Atmosphere
 	{
 		[branch] if (a_mainView && FroxelActive())
 		{
-			const float unitsToKm = FO4SharedData::AtmosphereData[0].w;
-			const float distance = sqrt(dot(a_offset, a_offset)) * unitsToKm;
-			const float range = FO4SharedData::AtmosphereData[14].z;
+			const Frame f = CurrentFrame();
+			const float distance = sqrt(dot(a_offset, a_offset)) * f.unitsToKm;
+			const float range = f.volumetricRange;
 			const float4 volume = SampleSliced(AtmosphereFroxel, a_uv, min(distance, range), range);
 			float beyond = 1.0;
 			float3 beyondLight = 0.0;
@@ -138,9 +140,9 @@ namespace Atmosphere
 			}
 			a_transmittance = beyond * volume.a;
 			// The volume carries the physical share and the local lights; the authored share fills its extinction.
-			a_inscatter = beyondLight * volume.a + volume.rgb + FO4SharedData::AtmosphereData[15].w * a_authored * (1.0 - volume.a);
+			a_inscatter = beyondLight * volume.a + volume.rgb + f.authoredShare * a_authored * (1.0 - volume.a);
 			// The weather's maximum opacity holds for the whole path (HeightFog caps the analytic stretch on its own).
-			const float floorTransmittance = 1.0 - FO4SharedData::AtmosphereData[13].z;
+			const float floorTransmittance = 1.0 - f.fogMaxOpacity;
 			if (a_transmittance < floorTransmittance) {
 				a_inscatter *= (1.0 - floorTransmittance) / max(1.0 - a_transmittance, 1e-4);
 				a_transmittance = floorTransmittance;
@@ -154,15 +156,17 @@ namespace Atmosphere
 	// the site has none) and its final color (a_stockColor: sun or moon glow and the stock's gray modulation, which keeps
 	// lit surfaces readable) replace the fitted model's authored share; the model keeps the physical share and the local
 	// lights. The fitted curve cannot follow every stock term (the near ramp, height blends, the gray modulation), and NAC's
-	// night fog walled buildings off flat against its sky. Row 19 w is the share (0 indoors and in clear weathers).
+	// night fog walled buildings off flat against its sky. Frame.stockFogShare is the share (0 indoors and in clear
+	// weathers).
 	void StockShare(float3 a_authored, float3 a_stockColor, float a_stockAmount, inout float a_transmittance, inout float3 a_inscatter)
 	{
-		const float share = FO4SharedData::AtmosphereData[19].w;
+		const Frame f = CurrentFrame();
+		const float share = f.stockFogShare;
 		[branch] if (share <= 0.0 || a_stockAmount < 0.0) return;
-		const float authoredShare = FO4SharedData::AtmosphereData[15].w;
+		const float authoredShare = f.authoredShare;
 		const float3 rest = max(a_inscatter - authoredShare * a_authored * (1.0 - a_transmittance), 0.0);
 		// The fog density setting scales the stock fog's optical depth as it scales the fitted model's.
-		const float stockTransmittance = pow(max(1.0 - saturate(a_stockAmount), 1e-6), max(FO4SharedData::AtmosphereData[17].w, 0.0));
+		const float stockTransmittance = pow(max(1.0 - saturate(a_stockAmount), 1e-6), max(f.fogDensitySetting, 0.0));
 		const float transmittance = lerp(a_transmittance, stockTransmittance, share);
 		a_inscatter = rest + authoredShare * lerp(a_authored, a_stockColor, share) * (1.0 - transmittance);
 		a_transmittance = transmittance;
@@ -173,9 +177,10 @@ namespace Atmosphere
 	// view; under NAC's night fog it stood brighter than the sky behind the buildings. a_hasColor: a_color is the surface.
 	void SkyMatch(float3 a_offset, float a_distance, float3 a_color, bool a_hasColor, inout float3 a_authored, inout float3 a_stockColor)
 	{
-		const float share = FO4SharedData::AtmosphereData[17].y;
+		const Frame f = CurrentFrame();
+		const float share = f.skyMatchedFog;
 		[branch] if (share <= 0.0 || a_distance <= 0.0) return;
-		const float3 sky = SkyFogColor(AtmosphereSkyFog, LinearSampler, a_offset / a_distance, a_distance * FO4SharedData::AtmosphereData[0].w);
+		const float3 sky = SkyFogColor(AtmosphereSkyFog, LinearSampler, a_offset / a_distance, a_distance * f.unitsToKm);
 		const bool gray = a_hasColor && any(abs(a_stockColor - a_authored) > 1e-4);
 		const float g = saturate(dot(a_color, float3(1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0)));
 		a_stockColor = lerp(a_stockColor, gray ? lerp(sky, g.xxx, g) : sky, share);
@@ -187,7 +192,7 @@ namespace Atmosphere
 	// there (StockShare).
 	float3 Apply(float3 a_color, float3 a_offset, float2 a_uv, float3 a_authored, float3 a_stockColor, float a_stockAmount)
 	{
-		const float unitsToKm = FO4SharedData::AtmosphereData[0].w;
+		const float unitsToKm = CurrentFrame().unitsToKm;
 		const float distance = sqrt(dot(a_offset, a_offset));
 		const bool mainView = distance > 0.0 && MainView(a_offset / distance, a_uv);
 		const float4 aerial = mainView ? Aerial(a_uv, distance * unitsToKm) : float4(0.0, 0.0, 0.0, 1.0);
@@ -208,7 +213,7 @@ namespace Atmosphere
 	// Without a stock fog color at hand: the weather's.
 	float3 Apply(float3 a_color, float3 a_offset, float2 a_uv)
 	{
-		return Apply(a_color, a_offset, a_uv, FO4SharedData::AtmosphereData[15].rgb);
+		return Apply(a_color, a_offset, a_uv, CurrentFrame().authoredFog);
 	}
 
 	// Deferred composite sites: a view-space position.
@@ -225,7 +230,7 @@ namespace Atmosphere
 	// Hardware-blended fog (lerp(destination, color, amount)): the same result with the mean transmittance.
 	float4 Layer(float3 a_offset, float2 a_uv, float3 a_authored, float3 a_stockColor, float a_stockAmount)
 	{
-		const float unitsToKm = FO4SharedData::AtmosphereData[0].w;
+		const float unitsToKm = CurrentFrame().unitsToKm;
 		const float distance = sqrt(dot(a_offset, a_offset));
 		const bool mainView = distance > 0.0 && MainView(a_offset / distance, a_uv);
 		const float4 aerial = mainView ? Aerial(a_uv, distance * unitsToKm) : float4(0.0, 0.0, 0.0, 1.0);
@@ -264,23 +269,21 @@ namespace Atmosphere
 	{
 		a_transmittance = 1.0;
 		a_inscatter = 0.0;
-		const float skyDistance = FO4SharedData::AtmosphereData[13].w;
+		const Frame f = CurrentFrame();
+		const float skyDistance = f.fogSkyDistance;
 		if (skyDistance > 0.0) {
-			const float4 fog0 = FO4SharedData::AtmosphereData[12];
-			const float unitsToKm = FO4SharedData::AtmosphereData[0].w;
-			const float cameraHeight = FO4SharedData::AtmosphereData[11].w;
-			const float layerTop = max(fog0.z + 3.0 / max(fog0.w, 1e-4) - cameraHeight, 0.2);
+			const float4 fog = f.heightFog;
+			const float layerTop = max(fog.z + 3.0 / max(fog.w, 1e-4) - f.cameraZ, 0.2);
 			const float distance = a_dir.z > 0.0 ? min(skyDistance, layerTop / a_dir.z) : skyDistance;
-			Fog(a_dir * (distance / unitsToKm), a_uv, MainView(a_dir, a_uv), FO4SharedData::AtmosphereData[15].rgb, a_transmittance, a_inscatter);
-			const float4 veil = FO4SharedData::AtmosphereData[19];
-			const float layer = exp(-(cameraHeight - fog0.z) * fog0.w);
-			const float veilTransmittance = exp(-veil.x * saturate((distance - veil.y) * veil.z) * (fog0.y + (1.0 - fog0.y) * min(layer, 64.0)));
+			Fog(a_dir * (distance / f.unitsToKm), a_uv, MainView(a_dir, a_uv), f.authoredFog, a_transmittance, a_inscatter);
+			const float layer = exp(-(f.cameraZ - fog.z) * fog.w);
+			const float veilTransmittance = exp(-f.veil.x * saturate((distance - f.veil.y) * f.veil.z) * (fog.y + (1.0 - fog.y) * min(layer, 64.0)));
 			const float transmittance = saturate(a_transmittance / max(veilTransmittance, 1e-4));
 			a_inscatter *= (1.0 - transmittance) / max(1.0 - a_transmittance, 1e-4);
 			a_transmittance = transmittance;
 		}
 		// Covered weathers keep their authored sky, which already is the fog's sky (the stock fog leaves the sky alone).
-		const float share = FO4SharedData::AtmosphereData[15].w;
+		const float share = f.authoredShare;
 		a_transmittance = lerp(a_transmittance, 1.0, share);
 		a_inscatter *= 1.0 - share;
 	}

@@ -191,7 +191,7 @@ namespace cs::features
 		engineCube->GetDesc(&desc);
 		desc.Format = DXGI_FORMAT_R8_UNORM;
 		desc.Usage = D3D11_USAGE_DEFAULT;
-		// Writable for Sky & Atmosphere's volumetric clouds (GetOcclusionTexture).
+		// Writable for another feature's clouds (GetOcclusionTarget).
 		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS;
 		desc.CPUAccessFlags = 0;
 		desc.MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE;
@@ -214,6 +214,15 @@ namespace cs::features
 			rtvDesc.Texture2DArray = { .MipSlice = 0, .FirstArraySlice = face, .ArraySize = 1 };
 			created = SUCCEEDED(device->CreateRenderTargetView(cube.get(), &rtvDesc, faces[face].put()));
 		}
+		winrt::com_ptr<ID3D11UnorderedAccessView> uav;
+		if (created) {
+			const D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{
+				.Format = desc.Format,
+				.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY,
+				.Texture2DArray = { .MipSlice = 0, .FirstArraySlice = 0, .ArraySize = kFaceCount }
+			};
+			created = SUCCEEDED(device->CreateUnorderedAccessView(cube.get(), &uavDesc, uav.put()));
+		}
 		if (!created) {
 			if (!std::exchange(_resourceFailureLogged, true))
 				L->error("Cloud occlusion cube creation failed ({}x{} R8_UNORM).", desc.Width, desc.Height);
@@ -224,8 +233,11 @@ namespace cs::features
 		cs::render::annotation::SetName(srv.get(), "CloudShadows/Occlusion.SRV");
 		for (std::uint32_t face = 0; face < kFaceCount; ++face)
 			cs::render::annotation::SetName(faces[face].get(), std::format("CloudShadows/Occlusion.RTV{}", face));
+		cs::render::annotation::SetName(uav.get(), "CloudShadows/Occlusion.UAV");
 		_cube = std::move(cube);
 		_cubeSRV = std::move(srv);
+		_cubeUAV = std::move(uav);
+		_cubeSize = desc.Width;
 		_faceRTV = std::move(faces);
 		_engineCube = engineCube;
 		_clearedSerial = 0;
