@@ -51,6 +51,9 @@ namespace cs::engine
 	// Sky::Flags::kHideSky: the sky is not rendered this frame.
 	bool IsSkyHidden() noexcept;
 
+	// Sky::flash: the weather's lightning flash on the sky's colors (0 without one, or without a sky).
+	float GetLightningFlash() noexcept;
+
 	// Sky::Mode::kFull: the exterior sky lights the scene.
 	bool IsFullSky() noexcept;
 

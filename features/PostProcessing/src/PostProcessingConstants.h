@@ -29,8 +29,14 @@ namespace cs::features::post_processing
 		// Upstream's padding; the FO4 histogram reads its trimmed range here.
 		float lowPercent;   // LowPercent
 		float highPercent;  // HighPercent
+		// FO4 (the W0.3 review): the sky's share of a pixel's weight (1 weighs it as any pixel), the lerp toward a darker
+		// level (adaptLerp is toward a brighter one) and 1 to adapt in stops.
+		float skyWeight;        // SkyWeight
+		float adaptLerpDarker;  // AdaptLerpDarker
+		float adaptInStops;     // AdaptInStops
+		float reserved;         // Reserved
 	};
-	static_assert(sizeof(AutoExposureConstants) == 48);
+	static_assert(sizeof(AutoExposureConstants) == 64);
 
 	// LocalExposureCB (b1), PostProcessing/LocalExposure/localexposure.cs.hlsl.
 	struct alignas(16) LocalExposureConstants

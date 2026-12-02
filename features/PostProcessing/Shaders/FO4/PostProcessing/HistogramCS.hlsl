@@ -15,6 +15,12 @@ cbuffer AutoExposureCB : register(b1)
 
 	float LowPercent;
 	float HighPercent;
+	// FO4 (the W0.3 review): the sky's share of a pixel's weight (1 weighs it as any pixel; TexDepth is bound only below
+	// 1), the lerp toward a darker level (AdaptLerp is toward a brighter one) and 1 to adapt in stops.
+	float SkyWeight;
+	float AdaptLerpDarker;
+	float AdaptInStops;
+	float Reserved;
 };
 #include "Common/PreExposure.hlsli"
 /// By ProfJack/五脚猫, 2024-2-17 UTC
@@ -28,6 +34,8 @@ RWStructuredBuffer<uint> RWBufferHistogram : register(u0);
 RWStructuredBuffer<float> RWBufferAdaptation : register(u1);
 
 Texture2D<float4> TexColor : register(t0);
+// The main depth, whose far plane is the sky (bound while SkyWeight < 1; it may be at the render resolution).
+Texture2D<float> TexDepth : register(t1);
 
 const static float MinLogLum = -13;
 const static float LogLumRange = 31;
@@ -99,8 +107,16 @@ float4 ComputeBoxBounds(float2 dims)
 			float weight1 = frac(fBin);
 			float weight0 = 1.0 - weight1;
 
-			InterlockedAdd(histogramShared[bin0], (uint)(weight0 * SampleWeight + 0.5));
-			InterlockedAdd(histogramShared[bin1], (uint)(weight1 * SampleWeight + 0.5));
+			float sampleWeight = SampleWeight;
+			[branch] if (SkyWeight < 1.0)
+			{
+				uint2 depthDims;
+				TexDepth.GetDimensions(depthDims.x, depthDims.y);
+				if (TexDepth[min(pxCoord * depthDims / dims, depthDims - 1)] >= 1.0)
+					sampleWeight *= SkyWeight;
+			}
+			InterlockedAdd(histogramShared[bin0], (uint)(weight0 * sampleWeight + 0.5));
+			InterlockedAdd(histogramShared[bin1], (uint)(weight1 * sampleWeight + 0.5));
 		}
 	}
 
@@ -154,7 +170,11 @@ float4 ComputeBoxBounds(float2 dims)
 			RWBufferHistogram[clearBin] = 0;
 		}
 
-		float adaptedLum = lerp(max(1e-5, RWBufferAdaptation[0]), avgLum, AdaptLerp);
+		const float previous = max(1e-5, RWBufferAdaptation[0]);
+		float adaptedLum = lerp(previous, avgLum, AdaptLerp);
+		// The W0.3 review: in stops, each direction at its own rate.
+		[branch] if (AdaptInStops > 0.5)
+			adaptedLum = exp2(lerp(log2(previous), log2(max(avgLum, 1e-5)), avgLum > previous ? AdaptLerp : AdaptLerpDarker));
 		RWBufferAdaptation[0] = adaptedLum;
 	}
 }

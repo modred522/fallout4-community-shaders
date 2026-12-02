@@ -729,7 +729,8 @@ namespace
 		const ABIField exposure[]{ ABI_AS(Exposure, adaptArea, "AdaptArea"), ABI_AS(Exposure, adaptationRange, "AdaptationRange"), ABI_AS(Exposure, adaptLerp, "AdaptLerp"),
 			ABI_AS(Exposure, exposureCompensation, "ExposureCompensation"), ABI_AS(Exposure, purkinjeStartEV, "PurkinjeStartEV"),
 			ABI_AS(Exposure, purkinjeMaxEV, "PurkinjeMaxEV"), ABI_AS(Exposure, purkinjeStrength, "PurkinjeStrength"), ABI_AS(Exposure, exposureTarget, "ExposureTarget"),
-			ABI_AS(Exposure, lowPercent, "LowPercent"), ABI_AS(Exposure, highPercent, "HighPercent") };
+			ABI_AS(Exposure, lowPercent, "LowPercent"), ABI_AS(Exposure, highPercent, "HighPercent"), ABI_AS(Exposure, skyWeight, "SkyWeight"),
+			ABI_AS(Exposure, adaptLerpDarker, "AdaptLerpDarker"), ABI_AS(Exposure, adaptInStops, "AdaptInStops"), ABI_AS(Exposure, reserved, "Reserved") };
 		if (auto error = CheckPassBuffer(a_root / "FO4/PostProcessing/HistogramCS.hlsl", a_root, "cs_5_0", "CS_Histogram", {}, "AutoExposureCB", 1, sizeof(Exposure), exposure);
 			!error.empty())
 			return error;

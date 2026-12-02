@@ -454,17 +454,34 @@ namespace cs::features
 		const auto* timer = RE::BSTimer::GetSingleton();
 		const float delta = timer ? (std::max)(timer->realTimeDelta, 0.0f) : 0.0f;
 		const auto& values = _frame.values;
+		// The W0.3 review (item 9): the adaptation in stops, faster toward a brighter level than toward a darker one, held
+		// while the weather's lightning flashes.
+		const bool stops = values.fixAdaptation;
+		const float flash = stops ? cs::engine::GetLightningFlash() : 0.0f;
+		const bool held = flash > 0.0f;
+		if (held && !_adaptationHeld)
+			L->info("Post Processing: lightning flash {:.2f}, adaptation held", flash);
+		_adaptationHeld = held;
+		const auto lerpAt = [&](float a_speed) {
+			return _resetAdaptation ? 1.0f : held ? 0.0f :
+			                                        std::clamp(1.0f - std::exp(-delta * a_speed), 0.0f, 1.0f);
+		};
+		// The W0.3 review (item 8): the sky, the main depth's far plane, metered at a quarter of its area.
+		ID3D11ShaderResourceView* depth = values.fixMeterSky ? cs::engine::GetDepthStencilDepthSRV(RE::BSGraphics::DepthStencilTargetID::kMain) : nullptr;
 		const AutoExposureCB data{
 			.adaptArea = { values.adaptAreaWidth, values.adaptAreaHeight },
 			.adaptationRange = { std::exp2(_frame.darkestEV), std::exp2(_frame.brightestEV) },
-			.adaptLerp = _resetAdaptation ? 1.0f : std::clamp(1.0f - std::exp(-delta * values.adaptSpeed), 0.0f, 1.0f),
+			.adaptLerp = lerpAt(stops ? values.adaptSpeed * pp::kAdaptBrighterScale : values.adaptSpeed),
 			.exposureCompensation = std::exp2(_frame.compensationEV),
 			.purkinjeStartEV = 0.0f,
 			.purkinjeMaxEV = 0.0f,
 			.purkinjeStrength = 0.0f,
 			.exposureTarget = kExposureTarget,
 			.lowPercent = values.meteringLow,
-			.highPercent = values.meteringHigh
+			.highPercent = values.meteringHigh,
+			.skyWeight = depth ? pp::kMeterSkyWeight : 1.0f,
+			.adaptLerpDarker = lerpAt(stops ? values.adaptSpeed * pp::kAdaptDarkerScale : values.adaptSpeed),
+			.adaptInStops = stops ? 1.0f : 0.0f
 		};
 		_resetAdaptation = false;
 		_autoExposureCB->Update(data);
@@ -472,15 +489,16 @@ namespace cs::features
 		a_context->CSSetConstantBuffers(1, 1, &buffer);
 		ID3D11UnorderedAccessView* uavs[2]{ _histogram->UAV(), _adaptation->UAV() };
 		a_context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
-		a_context->CSSetShaderResources(0, 1, &a_scene);
+		ID3D11ShaderResourceView* inputs[2]{ a_scene, depth };
+		a_context->CSSetShaderResources(0, 2, inputs);
 		// Each 32x32 group thread samples one pixel of an 8x8 cell.
 		a_context->CSSetShader(_histogramCS.get(), nullptr, 0);
 		a_context->Dispatch(Groups(Groups(a_width, 32), 8), Groups(Groups(a_height, 32), 8), 1);
 		a_context->CSSetShader(_averageCS.get(), nullptr, 0);
 		a_context->Dispatch(1, 1, 1);
-		ID3D11ShaderResourceView* noSRV = nullptr;
+		ID3D11ShaderResourceView* noSRVs[2]{};
 		ID3D11UnorderedAccessView* noUAVs[2]{};
-		a_context->CSSetShaderResources(0, 1, &noSRV);
+		a_context->CSSetShaderResources(0, 2, noSRVs);
 		a_context->CSSetUnorderedAccessViews(0, 2, noUAVs, nullptr);
 	}
 
@@ -635,7 +653,8 @@ namespace cs::features
 		for (auto& mixer : data.oklchColorMixer)
 			mixer = { 0.0f, 1.0f, 0.0f, 0.0f };
 		data.contrast = { contrast, contrast, contrast, 0.0f };
-		data.pivot = { 0.18f, 0.18f, 0.18f, 0.0f };
+		const float pivot = values.fixContrastPivot ? pp::kGreyContrastPivot : pp::kUpstreamContrastPivot;
+		data.pivot = { pivot, pivot, pivot, 0.0f };
 		data.exposureTemperatureTint = { std::exp2(values.gradingExposure), values.temperature, values.tint, 0.0f };
 		data.shadows = { values.shadowsGain[0], values.shadowsGain[1], values.shadowsGain[2], 0.0f };
 		data.midtones = { values.midtonesGain[0], values.midtonesGain[1], values.midtonesGain[2], 0.0f };
@@ -769,7 +788,7 @@ namespace cs::features
 			}
 			if (!custom)
 				dmui::ui::TextDisabled("%s", std::format("{} curve, base {:+.1f} EV, bloom {:.3f}. Choose Custom to change the curve and bloom.",
-												 pp::kTonemappers[_settings.tonemapper].name, pp::kLooks[_settings.look].exposure, _settings.bloomIntensity)
+												 pp::kTonemappers[_settings.tonemapper].name, pp::LookExposure(pp::kLooks[_settings.look], _settings.fixContrastPivot), _settings.bloomIntensity)
 												 .c_str());
 		}
 		if (const ui::Section section{ "post-processing-exposure", "Exposure" }; section) {
@@ -871,6 +890,12 @@ namespace cs::features
 			field(&Settings::gameCinematic, { .format = "%.2f" });
 			field(&Settings::gameTint, { .format = "%.2f" });
 			field(&Settings::gameFade, { .format = "%.2f" });
+		}
+		// The W0.3 review: each baseline fix of the architecture audit behind its own toggle, off until signed off.
+		if (const ui::Section section{ "post-processing-review", "Baseline fixes (review)" }; section) {
+			field(&Settings::fixContrastPivot);
+			field(&Settings::fixMeterSky);
+			field(&Settings::fixAdaptation);
 		}
 	}
 

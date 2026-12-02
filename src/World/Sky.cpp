@@ -139,6 +139,12 @@ namespace cs::engine
 		return sky && sky->flags.all(RE::Sky::Flags::kHideSky);
 	}
 
+	float GetLightningFlash() noexcept
+	{
+		const auto* sky = RE::Sky::GetSingleton();
+		return sky ? sky->flash : 0.0f;
+	}
+
 	bool IsFullSky() noexcept
 	{
 		const auto* sky = RE::Sky::GetSingleton();

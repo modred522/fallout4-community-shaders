@@ -101,6 +101,28 @@ namespace cs::features::post_processing
 	};
 	inline constexpr std::uint32_t kCustomLook = static_cast<std::uint32_t>(kLooks.size());
 
+	// The grading's contrast turns about a pivot in ACEScct. Upstream's, 0.18 there, is linear 0.0105, 4.09 stops under
+	// middle grey (ACEScct 0.4136), so a contrast c also moved middle grey by (1 - c) times those stops before the tone
+	// mapper; a look's base exposure, which comes first, made up for it divided by c (ENB-style: +1.0 EV for 0.8). The
+	// W0.3 review (item 7) turns the contrast about middle grey and drops that share.
+	inline constexpr float kUpstreamContrastPivot = 0.18f;
+	inline constexpr float kGreyContrastPivot = 0.41358846f;
+	inline constexpr float kUpstreamPivotStops = 4.0925f;
+
+	// A look's base exposure (stops): about middle grey, without the share that made up for its contrast.
+	inline float LookExposure(const Look& a_look, bool a_greyPivot)
+	{
+		return a_greyPivot ? a_look.exposure - kUpstreamPivotStops * (1.0f - a_look.contrast) / a_look.contrast : a_look.exposure;
+	}
+
+	// The W0.3 review (item 8): the sky's share of a pixel's weight in the metering.
+	inline constexpr float kMeterSkyWeight = 0.25f;
+	// The W0.3 review (item 9): the adaptation speed's scale toward a brighter and toward a darker level, adapting in
+	// stops. A four-stop step then takes as long as the linear lerp took (at speed 1.5, within half a stop after 0.77 s
+	// brighter and 2.3 s darker).
+	inline constexpr float kAdaptBrighterScale = 1.8f;
+	inline constexpr float kAdaptDarkerScale = 0.6f;
+
 	// Looks and curves are saved by name, so adding one moves no saved choice. Configs written before (W0.2) saved the
 	// index, which reads in the order of that time.
 	inline constexpr auto kLookChoices = [] {
@@ -221,6 +243,11 @@ namespace cs::features::post_processing
 		float gameCinematic = 1.0f;
 		float gameTint = 1.0f;
 		float gameFade = 1.0f;
+		// Baseline fixes under review (W0.3), each off until signed off: the grading's contrast about middle grey (item 7),
+		// the sky metered at a quarter of its area (item 8), the adaptation in stops and held through lightning (item 9).
+		bool fixContrastPivot = false;
+		bool fixMeterSky = false;
+		bool fixAdaptation = false;
 	};
 
 	// Runs on every settings path: a look overrides the curve and bloom (every look fixes both, and Custom starts from
@@ -246,7 +273,7 @@ namespace cs::features::post_processing
 	// The look's base exposure plus the user's compensation, in stops.
 	inline float Exposure(const Settings& a_settings)
 	{
-		return (a_settings.look < kLooks.size() ? kLooks[a_settings.look].exposure : 0.0f) + a_settings.exposureCompensation;
+		return (a_settings.look < kLooks.size() ? LookExposure(kLooks[a_settings.look], a_settings.fixContrastPivot) : 0.0f) + a_settings.exposureCompensation;
 	}
 
 	// The eight parameters a_curve runs with: the look's when it fixes them, Custom's when set, else the curve's
@@ -280,7 +307,7 @@ namespace cs::features::post_processing
 		result.look = kCustomLook;
 		result.tonemapper = look.tonemapper;
 		result.bloomIntensity = look.bloomIntensity;
-		result.exposureCompensation = a_settings.exposureCompensation + look.exposure;
+		result.exposureCompensation = a_settings.exposureCompensation + LookExposure(look, a_settings.fixContrastPivot);
 		result.contrast = a_settings.contrast * look.contrast;
 		result.saturation = a_settings.saturation * look.saturation;
 		const auto metering = Metering(a_settings);
@@ -415,7 +442,10 @@ namespace cs::features::post_processing
 			settings::Field{ "CreativeLutNight", "Creative LUT at night", &Settings::creativeLutNight, {}, settings::Range{ 0.0f, 1.0f } }.Help("Share of the creative LUT strength left at night."),
 			settings::Field{ "GameCinematic", "Imagespace saturation, brightness and contrast", &Settings::gameCinematic, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's imagespace grading and its modifiers (VATS, low health) applies."),
 			settings::Field{ "GameTint", "Imagespace tint", &Settings::gameTint, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's imagespace tint applies."),
-			settings::Field{ "GameFade", "Imagespace fade", &Settings::gameFade, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's fades to a color apply.") }
+			settings::Field{ "GameFade", "Imagespace fade", &Settings::gameFade, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's fades to a color apply."),
+			settings::Field{ "FixContrastPivot", "Fix: contrast about middle grey", &Settings::fixContrastPivot }.Help("Review toggle (W0.3, item 7): the grading's contrast turns about middle grey (linear 0.18, ACEScct 0.414). Off, it turns about ACEScct 0.18, linear 0.0105, four stops lower, so a contrast under 1 also darkened the picture (0.8 by 0.8 EV) and over 1 brightened it, and ENB-style's +1.0 EV base exposure made up for its 0.8. On, a look's base drops by that share (ENB-style to about 0 EV), so the look keeps its brightness and changing the contrast no longer moves the exposure. Contrast 1 (the default looks) is unchanged; a Custom look with its contrast away from 1 gets brighter (under 1) or darker (over 1)."),
+			settings::Field{ "FixMeterSky", "Fix: the sky counts less in metering", &Settings::fixMeterSky }.Help("Review toggle (W0.3, item 8): the metering counts the sky, and the clouds on it (the depth's far plane), at a quarter of its area, so the ground's exposure follows the weather's sky much less. Off, every pixel counts alike and the bright sky sets much of the metered range: in a test, doubling an overcast sky's brightness darkened the ground by 13-16 percent, with this on by 0-9. On, the exterior exposure rises by about 0.3-0.8 EV, most with much bright sky in view, and an overcast sky turns whiter; interiors are unchanged. Setting the compensation and the interiors' offset both to 0 restores the old brightness at 16:30 toward the sun, but not at every hour and weather."),
+			settings::Field{ "FixAdaptation", "Fix: adaptation in stops, held through lightning", &Settings::fixAdaptation }.Help("Review toggle (W0.3, item 9): the exposure adapts in stops rather than linearly in luminance, at 1.8 times the adaptation speed toward a brighter scene and 0.6 times toward a darker one (a four-stop step takes as long as before), and holds while the weather's lightning flashes. Off, each flash pulls the exposure down and the next seconds look darker: in a thunderstorm test up to 7 percent, with this on up to 3.") }
 	};
 
 	// The settings on switching from a look to Custom: the look folded in (FoldLook), within the settings' ranges, so
