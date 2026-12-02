@@ -75,6 +75,8 @@ namespace Atmosphere
 		float fogPhase;
 		float fogMaxOpacity;
 		float fogSkyDistance;   // the fog's distance over the sky (km); 0 without fog
+		bool skyFogClearSky;    // the fog over the sky takes the clear sky as its ambient (Fog.hlsli HeightFog)
+		bool fogBaseCap;        // the height profile stops growing under its base (FogModel.hlsli FogProfile)
 		float aerialDistance;   // km
 		bool aerialValid;       // the aerial volume and the ambient exist
 		float volumetricRange;  // km
@@ -119,6 +121,8 @@ namespace Atmosphere
 		f.fogPhase = a[ATMOSPHERE_ROW_FOG_LOOK].y;
 		f.fogMaxOpacity = a[ATMOSPHERE_ROW_FOG_LOOK].z;
 		f.fogSkyDistance = a[ATMOSPHERE_ROW_FOG_LOOK].w;
+		f.skyFogClearSky = a[ATMOSPHERE_ROW_FOG_REVIEW].x > 0.5;
+		f.fogBaseCap = a[ATMOSPHERE_ROW_FOG_REVIEW].y > 0.5;
 		f.aerialDistance = a[ATMOSPHERE_ROW_VOLUMES].x;
 		f.aerialValid = a[ATMOSPHERE_ROW_VOLUMES].y > 0.5;
 		f.volumetricRange = a[ATMOSPHERE_ROW_VOLUMES].z;

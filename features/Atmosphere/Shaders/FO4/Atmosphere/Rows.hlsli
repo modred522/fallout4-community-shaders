@@ -61,7 +61,10 @@
 // The sun and moon the sky draws itself (FO4/Atmosphere/Sky.hlsli Sun and Moon; the W0.3 review): x the sun disc's mean
 // luminance and y the full texture moon's, above the atmosphere (FO4 units), z 1 while the sky draws them, w reserved.
 #define ATMOSPHERE_ROW_CELESTIAL 22
-// Row 23 is reserved.
+// The W0.3 review's fog terms: x 1 while the fog over the sky takes the clear sky behind it as its ambient rather than
+// the sky-fog cube, which holds that fog (FO4/Atmosphere/Fog.hlsli HeightFog, item 5); y 1 while the height profile
+// stops growing under its base (FO4/Atmosphere/FogModel.hlsli FogProfile, item 6); zw reserved.
+#define ATMOSPHERE_ROW_FOG_REVIEW 23
 #define ATMOSPHERE_ROW_COUNT 24
 
 #endif

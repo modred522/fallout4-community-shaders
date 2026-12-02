@@ -29,16 +29,6 @@ namespace Atmosphere
 		return Transmittance(AtmosphereTransmittance, LinearSampler, p, CameraRadius(p), a_dir.z);
 	}
 
-	// Sky radiance in FO4 units along a world direction, without the sun and moon discs.
-	float3 SkyRadiance(float3 a_dir)
-	{
-		const Params p = Current();
-		const Frame f = CurrentFrame();
-		const float3 sun = SkyView(AtmosphereSkyView, LinearSampler, p, a_dir, f.skySun, 0.0) * f.sunIlluminance;
-		const float3 moon = SkyView(AtmosphereSkyView, LinearSampler, p, a_dir, f.moonDirection, 1.0) * f.moonIlluminance;
-		return (sun + moon) * f.skyRadianceScale + f.airglow;
-	}
-
 	// The volumetric clouds for the reflection cube, which PostForwardSky's composite does not reach: premultiplied
 	// radiance and opacity, bound only while the host renders the cube (unbound, it reads as no cloud).
 	TextureCube<float4> AtmosphereCloudCube : register(t99);

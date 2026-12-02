@@ -58,9 +58,20 @@ namespace Atmosphere
 		return dot(ray, a_dir) > 0.999;
 	}
 
+	// Sky radiance in FO4 units along a world direction, without the sun and moon discs.
+	float3 SkyRadiance(float3 a_dir)
+	{
+		const Params p = Current();
+		const Frame f = CurrentFrame();
+		const float3 sun = SkyView(AtmosphereSkyView, LinearSampler, p, a_dir, f.skySun, 0.0) * f.sunIlluminance;
+		const float3 moon = SkyView(AtmosphereSkyView, LinearSampler, p, a_dir, f.moonDirection, 1.0) * f.moonIlluminance;
+		return (sun + moon) * f.skyRadianceScale + f.airglow;
+	}
+
 	// Height fog between the camera and a camera-relative offset (world units): transmittance and in-scattered
-	// radiance (FO4 units), the FogModel.hlsli profile integrated in closed form, the near veil included.
-	void HeightFog(float3 a_offset, float3 a_authored, out float a_transmittance, out float3 a_inscatter)
+	// radiance (FO4 units), the FogModel.hlsli profile integrated in closed form, the near veil included. a_overSky: the
+	// fog in front of the sky itself (SkyFog).
+	void HeightFog(float3 a_offset, float3 a_authored, bool a_overSky, out float a_transmittance, out float3 a_inscatter)
 	{
 		const Frame f = CurrentFrame();
 		const float length = sqrt(dot(a_offset, a_offset)) * f.unitsToKm;
@@ -70,7 +81,17 @@ namespace Atmosphere
 		const Params p = Current();
 		const float r = CameraRadius(p);
 		const float3 view = length > 0.0 ? a_offset * (f.unitsToKm / length) : float3(0.0, 0.0, 1.0);
-		const float3 ambient = FogAmbient(f, AtmosphereAmbient.Load(int3(0, 0, 0)).rgb, SkyFogColor(AtmosphereSkyFog, LinearSampler, view, length));
+		// The sky behind: the sky-fog cube, the sky as drawn. Under the W0.3 review the fog over the sky takes the clear
+		// sky instead: the cube holds this fog, which then lit itself, 1 / (1 - albedo * opacity) at the horizon.
+		float3 behind;
+		[branch] if (a_overSky && f.skyFogClearSky)
+		{
+			float3 up = view;
+			up.z = max(up.z, 0.035);
+			behind = SkyRadiance(normalize(up));
+		}
+		else behind = SkyFogColor(AtmosphereSkyFog, LinearSampler, view, length);
+		const float3 ambient = FogAmbient(f, AtmosphereAmbient.Load(int3(0, 0, 0)).rgb, behind);
 		const float3 physical = FogLight(f, view, SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, f.skySun.z),
 			SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, f.moonDirection.z), 1.0, 1.0, ambient);
 		// Under cloud cover the sky is the authored one, and so is the fog's color: the weather's fog color already holds
@@ -100,8 +121,8 @@ namespace Atmosphere
 	}
 
 	// The weather's fog in front of a camera-relative offset: the froxel volume within the volumetric range (with the
-	// sun's shadows), the analytic height fog for the stretch beyond it.
-	void Fog(float3 a_offset, float2 a_uv, bool a_mainView, float3 a_authored, out float a_transmittance, out float3 a_inscatter)
+	// sun's shadows), the analytic height fog for the stretch beyond it. a_overSky: in front of the sky itself.
+	void Fog(float3 a_offset, float2 a_uv, bool a_mainView, float3 a_authored, bool a_overSky, out float a_transmittance, out float3 a_inscatter)
 	{
 		[branch] if (a_mainView && FroxelActive())
 		{
@@ -114,8 +135,8 @@ namespace Atmosphere
 			if (distance > range) {
 				float total, start;
 				float3 totalLight, startLight;
-				HeightFog(a_offset, a_authored, total, totalLight);
-				HeightFog(a_offset * (range / distance), a_authored, start, startLight);
+				HeightFog(a_offset, a_authored, a_overSky, total, totalLight);
+				HeightFog(a_offset * (range / distance), a_authored, a_overSky, start, startLight);
 				beyond = saturate(total / max(start, 1e-4));
 				beyondLight = (1.0 - beyond) * totalLight / max(1.0 - total, 1e-4);
 			}
@@ -130,7 +151,7 @@ namespace Atmosphere
 			}
 			return;
 		}
-		HeightFog(a_offset, a_authored, a_transmittance, a_inscatter);
+		HeightFog(a_offset, a_authored, a_overSky, a_transmittance, a_inscatter);
 	}
 
 	// Covered weathers outdoors follow the stock fog where a site computes it: its amount (a_stockAmount, negative when
@@ -181,7 +202,7 @@ namespace Atmosphere
 		SkyMatch(a_offset, distance, a_color, true, authored, stockColor);
 		float transmittance;
 		float3 inscatter;
-		Fog(a_offset, a_uv, mainView, authored, transmittance, inscatter);
+		Fog(a_offset, a_uv, mainView, authored, false, transmittance, inscatter);
 		StockShare(authored, stockColor, a_stockAmount, transmittance, inscatter);
 		return (a_color * aerial.a + aerial.rgb) * transmittance + inscatter;
 	}
@@ -219,7 +240,7 @@ namespace Atmosphere
 		SkyMatch(a_offset, distance, 0.0, false, authored, stockColor);
 		float transmittance;
 		float3 inscatter;
-		Fog(a_offset, a_uv, mainView, authored, transmittance, inscatter);
+		Fog(a_offset, a_uv, mainView, authored, false, transmittance, inscatter);
 		StockShare(authored, stockColor, a_stockAmount, transmittance, inscatter);
 		const float amount = 1.0 - aerial.a * transmittance;
 		return float4((aerial.rgb * transmittance + inscatter) / max(amount, 1e-4), amount);
@@ -253,7 +274,7 @@ namespace Atmosphere
 		const Frame f = CurrentFrame();
 		if (f.fogSkyDistance > 0.0) {
 			const float distance = SkyFogDistance(f, a_dir);
-			Fog(a_dir * (distance / f.unitsToKm), a_uv, MainView(a_dir, a_uv), f.authoredFog, a_transmittance, a_inscatter);
+			Fog(a_dir * (distance / f.unitsToKm), a_uv, MainView(a_dir, a_uv), f.authoredFog, true, a_transmittance, a_inscatter);
 			const float veilTransmittance = exp(-FogVeilDepth(f, distance));
 			const float transmittance = saturate(a_transmittance / max(veilTransmittance, 1e-4));
 			a_inscatter *= (1.0 - transmittance) / max(1.0 - a_transmittance, 1e-4);

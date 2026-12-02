@@ -1281,6 +1281,7 @@ namespace cs::features
 		_celestialSources = atmosphere::celestial::MakeSources(_settings, celestial);
 		p[ATMOSPHERE_ROW_SUN_DISC] = { celestialRows.sunDisc.x, celestialRows.sunDisc.y, celestialRows.sunDisc.z, celestialRows.sunDisc.w };
 		p[ATMOSPHERE_ROW_CELESTIAL] = { celestialRows.celestial.x, celestialRows.celestial.y, celestialRows.celestial.z, celestialRows.celestial.w };
+		p[ATMOSPHERE_ROW_FOG_REVIEW] = { _settings.fixSkyFogLoop ? 1.0f : 0.0f, _settings.fixFogBaseCap ? 1.0f : 0.0f, 0.0f, 0.0f };
 		return p;
 	}
 
@@ -2125,6 +2126,8 @@ namespace cs::features
 			field(&Settings::fixCloudJitter);
 			field(&Settings::fixCelestialBodies);
 			field(&Settings::fixTwilightLift);
+			field(&Settings::fixSkyFogLoop);
+			field(&Settings::fixFogBaseCap);
 		}
 		if (const ui::Section section{ "atmosphere-performance", "Performance" }; section) {
 			field(&Settings::skyViewSteps);

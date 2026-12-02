@@ -21,16 +21,32 @@ namespace Atmosphere
 	}
 
 	// The profile at a layer value, a + (1 - a) * layer, the layer capped at 64: a cell with no height range has a 0.1 m
-	// scale and overflowed under its base.
+	// scale and overflowed under its base. Under the W0.3 review (Frame.fogBaseCap) the layer stops at 1, its value at
+	// the base, so the profile stays within [a, 1] as the stock height factor does.
 	float FogProfile(Frame a_frame, float a_layer)
 	{
-		return a_frame.heightFog.y + (1.0 - a_frame.heightFog.y) * min(a_layer, 64.0);
+		return a_frame.heightFog.y + (1.0 - a_frame.heightFog.y) * min(a_layer, a_frame.fogBaseCap ? 1.0 : 64.0);
+	}
+
+	// The mean of the capped layer min(exp(-u), 1) over u from a_u0 to a_u0 + a_x (u = (h - h0) / H): 1 under the base,
+	// the exponential above it.
+	float CappedLayerMean(float a_u0, float a_x)
+	{
+		const float lo = min(a_u0, a_u0 + a_x), hi = max(a_u0, a_u0 + a_x), span = hi - lo;
+		[branch] if (hi <= 0.0) return 1.0;
+		[branch] if (lo >= 0.0) return exp(-lo) * (span > 1e-4 ? (1.0 - exp(-span)) / span : 1.0 - 0.5 * span);
+		return (1.0 - exp(-hi) - lo) / span;
 	}
 
 	// The optical depth of a straight path from the camera, in closed form: a_lengthKm long, rising a_riseKm.
 	float FogPathDepth(Frame a_frame, float a_lengthKm, float a_riseKm)
 	{
 		const float x = a_riseKm * a_frame.heightFog.w;
+		[branch] if (a_frame.fogBaseCap)
+		{
+			const float u0 = (a_frame.cameraZ - a_frame.heightFog.z) * a_frame.heightFog.w;
+			return a_frame.heightFog.x * a_lengthKm * (a_frame.heightFog.y + (1.0 - a_frame.heightFog.y) * CappedLayerMean(u0, x));
+		}
 		const float slope = abs(x) > 1e-4 ? (1.0 - exp(-x)) / x : 1.0 - 0.5 * x;
 		return a_frame.heightFog.x * a_lengthKm * FogProfile(a_frame, FogLayer(a_frame, a_frame.cameraZ) * slope);
 	}
@@ -68,6 +84,10 @@ namespace Atmosphere
 	// carries pi: a light of illuminance E scatters pi * E * phase). The sun and moon arrive through the atmosphere
 	// (a_sunTransmittance, a_moonTransmittance: the LUT at the point) and the shadows (a_cloudShadow the sun's only,
 	// a_shadow both lights'); a_ambient from FogAmbient. Covered weathers' authored share is the caller's.
+	// The sun and moon light the fog as they light the surfaces it veils, without the sky's brightness match
+	// (Frame.skyRadianceScale), which the sky, the haze and the clouds carry against the sky; the fog meets the sky through
+	// its ambient (FogAmbient). With the match the sunward fog outshone the sunlit ground (W0.3 item 4, w03e_fog: the
+	// valley washed out at 16:30, the forest glowing red at 19:15), as Unreal's volumetric fog follows its lights too.
 	float3 FogLight(Frame a_frame, float3 a_view, float3 a_sunTransmittance, float3 a_moonTransmittance, float a_cloudShadow, float a_shadow, float3 a_ambient)
 	{
 		const float3 sun = a_frame.sunIlluminance * a_sunTransmittance * HenyeyGreenstein(a_frame.fogPhase, dot(a_view, a_frame.skySun));
