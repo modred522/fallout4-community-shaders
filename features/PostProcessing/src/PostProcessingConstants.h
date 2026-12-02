@@ -16,7 +16,9 @@ namespace cs::features::post_processing
 	// AutoExposureCB (b1), FO4/PostProcessing/HistogramCS.hlsl.
 	struct alignas(16) AutoExposureConstants
 	{
-		float adaptArea[2];          // AdaptArea
+		float adaptArea[2];  // AdaptArea
+		// Upstream's layout; the FO4 meter reads neither the range nor the compensation (the tonemap clamps the adapted
+		// level and applies the compensation, PPExposure), which carry the frame's values for reference.
 		float adaptationRange[2];    // AdaptationRange
 		float adaptLerp;             // AdaptLerp
 		float exposureCompensation;  // ExposureCompensation
@@ -108,17 +110,20 @@ namespace cs::features::post_processing
 	// there.
 	struct alignas(16) TonemapConstants
 	{
-		Float4 exposure;   // PPExposure
-		Float4 bloom;      // PPBloom
-		Float4 game;       // PPGame
-		Float4 creative;   // PPCreative
-		Float4 night;      // PPNight
-		Float4 nightTint;  // PPNightTint
-		Float4 local0;     // PPLocal0
-		Float4 local1;     // PPLocal1
-		Float4 local2;     // PPLocal2
-		Float4 local3;     // PPLocal3
+		Float4 exposure;         // PPExposure
+		Float4 bloom;            // PPBloom
+		Float4 game;             // PPGame
+		Float4 creative;         // PPCreative
+		Float4 night;            // PPNight
+		Float4 nightTint;        // PPNightTint
+		Float4 local0;           // PPLocal0
+		Float4 local1;           // PPLocal1
+		Float4 local2;           // PPLocal2
+		Float4 local3;           // PPLocal3
+		Float4 grade;            // PPGrade
+		Float4 whiteBalance[3];  // PPWhiteBalance
+		Float4 gradeTint;        // PPGradeTint
 		bool operator==(const TonemapConstants&) const = default;
 	};
-	static_assert(sizeof(TonemapConstants) == 160);
+	static_assert(sizeof(TonemapConstants) == 240);
 }

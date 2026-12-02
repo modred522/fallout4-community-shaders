@@ -4,14 +4,48 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 
 namespace cs::features::post_processing
 {
+	// One of a curve's parameters as upstream ColorGrading's per-curve sliders show it: its slot in the eight, name and
+	// range. Slot 0, a scale on the curve's input, is every curve's and is left to the exposure settings.
+	struct CurveParameter
+	{
+		std::uint32_t slot;
+		std::string_view name;
+		float min;
+		float max;
+	};
+
+	namespace curve_parameters
+	{
+		inline constexpr std::array kAgX{ CurveParameter{ 1, "Slope", 0.0f, 2.0f }, CurveParameter{ 2, "Power", 0.0f, 2.0f },
+			CurveParameter{ 3, "Offset", -1.0f, 1.0f }, CurveParameter{ 4, "Saturation", 0.0f, 2.0f } };
+		inline constexpr std::array kACES{ CurveParameter{ 1, "Min luminance", 0.0001f, 1.0f } };
+		inline constexpr std::array kFrostbite{ CurveParameter{ 1, "Rolloff start", 0.0f, 1.0f }, CurveParameter{ 2, "Saturation boost", 0.0f, 1.0f },
+			CurveParameter{ 3, "Hue correction", 0.0f, 1.0f } };
+		inline constexpr std::array kNeutwo{ CurveParameter{ 1, "Clip point", 1.0f, 100.0f } };
+		inline constexpr std::array kPsychoV{ CurveParameter{ 1, "Highlights", 0.0f, 2.0f }, CurveParameter{ 2, "Shadows", 0.0f, 2.0f },
+			CurveParameter{ 3, "Contrast", 0.01f, 2.0f }, CurveParameter{ 4, "Saturation", 0.0f, 2.0f }, CurveParameter{ 5, "Cone response", 0.0f, 2.0f },
+			CurveParameter{ 6, "Gamut compression", 0.0f, 1.0f }, CurveParameter{ 7, "Compression", 0.0f, 2.0f } };
+		inline constexpr std::array kHermiteSpline{ CurveParameter{ 1, "White clip", 1.0f, 500.0f } };
+		inline constexpr std::array kUchimura{ CurveParameter{ 1, "Max brightness", 0.01f, 2.0f }, CurveParameter{ 2, "Contrast", 0.0f, 5.0f },
+			CurveParameter{ 3, "Linear section start", 0.0f, 1.0f }, CurveParameter{ 4, "Linear section length", 0.01f, 0.99f },
+			CurveParameter{ 5, "Black tightness shape", 1.0f, 3.0f }, CurveParameter{ 6, "Black tightness offset", 0.0f, 1.0f } };
+		inline constexpr std::array kLottes{ CurveParameter{ 1, "Contrast", 1.0f, 2.0f }, CurveParameter{ 2, "Shoulder", 0.01f, 2.0f },
+			CurveParameter{ 3, "Maximum HDR value", 1.0f, 10.0f }, CurveParameter{ 4, "Input mid-level", 0.0f, 1.0f },
+			CurveParameter{ 5, "Output mid-level", 0.0f, 1.0f } };
+		inline constexpr std::array kReinhardExtended{ CurveParameter{ 1, "White point", 0.0f, 10.0f } };
+	}
+
 	// Upstream ColorGrading's tone mappers: the TONEMAP_FUNC each LUT is generated with, the color space index
-	// (ColorSpace.h) it takes and returns in SDR and with HDR Display, and upstream's default parameters.
+	// (ColorSpace.h) it takes and returns in SDR and with HDR Display, upstream's default parameters and the ones its
+	// sliders edit.
 	struct Tonemapper
 	{
 		std::string_view name;
@@ -22,19 +56,20 @@ namespace cs::features::post_processing
 		int inputHDR;
 		int outputHDR;
 		std::array<float, 8> defaults;
+		std::span<const CurveParameter> parameters{};
 	};
 
 	inline constexpr std::array kTonemappers{
 		Tonemapper{ "GT7", "GT7ToneMapping", 2, 2, true, 2, 2, { 1.f, 0.f, 1000.f, 0.f, 0.f, 0.f, 0.f, 0.f } },
-		Tonemapper{ "AgX Minimal", "AgxMinimal", 0, 0, false, 0, 0, { 1.f, 1.f, 1.f, 0.f, 1.f, 0.f, 0.f, 0.f } },
-		Tonemapper{ "ACES", "ACESTonemap", 0, 0, true, 2, 2, { 1.f, 0.0001f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f } },
-		Tonemapper{ "Frostbite", "FrostbiteTonemap", 0, 0, true, 2, 2, { 1.f, 0.25f, 0.3f, 0.6f, 0.f, 0.f, 0.f, 0.f } },
-		Tonemapper{ "Neutwo", "NeutwoTonemap", 0, 0, true, 2, 2, { 1.f, 100.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f } },
-		Tonemapper{ "PsychoV", "PsychoVTonemap", 0, 0, true, 0, 0, { 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f } },
-		Tonemapper{ "Hermite Spline", "HermiteSplineTonemap", 0, 0, true, 2, 2, { 1.f, 100.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f } },
-		Tonemapper{ "Uchimura", "UchimuraFilmic", 0, 0, true, 0, 0, { 1.f, 1.f, 1.f, .22f, 0.4f, 1.33f, 0.f, 0.f } },
-		Tonemapper{ "Lottes", "LottesFilmic", 0, 0, true, 0, 0, { 1.f, 1.6f, 0.977f, 8.f, 0.18f, 0.267f, 0.f, 0.f } },
-		Tonemapper{ "Reinhard Extended", "ReinhardExt", 0, 0, false, 0, 0, { 1.f, 2.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f } },
+		Tonemapper{ "AgX Minimal", "AgxMinimal", 0, 0, false, 0, 0, { 1.f, 1.f, 1.f, 0.f, 1.f, 0.f, 0.f, 0.f }, curve_parameters::kAgX },
+		Tonemapper{ "ACES", "ACESTonemap", 0, 0, true, 2, 2, { 1.f, 0.0001f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f }, curve_parameters::kACES },
+		Tonemapper{ "Frostbite", "FrostbiteTonemap", 0, 0, true, 2, 2, { 1.f, 0.25f, 0.3f, 0.6f, 0.f, 0.f, 0.f, 0.f }, curve_parameters::kFrostbite },
+		Tonemapper{ "Neutwo", "NeutwoTonemap", 0, 0, true, 2, 2, { 1.f, 100.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f }, curve_parameters::kNeutwo },
+		Tonemapper{ "PsychoV", "PsychoVTonemap", 0, 0, true, 0, 0, { 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f }, curve_parameters::kPsychoV },
+		Tonemapper{ "Hermite Spline", "HermiteSplineTonemap", 0, 0, true, 2, 2, { 1.f, 100.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f }, curve_parameters::kHermiteSpline },
+		Tonemapper{ "Uchimura", "UchimuraFilmic", 0, 0, true, 0, 0, { 1.f, 1.f, 1.f, .22f, 0.4f, 1.33f, 0.f, 0.f }, curve_parameters::kUchimura },
+		Tonemapper{ "Lottes", "LottesFilmic", 0, 0, true, 0, 0, { 1.f, 1.6f, 0.977f, 8.f, 0.18f, 0.267f, 0.f, 0.f }, curve_parameters::kLottes },
+		Tonemapper{ "Reinhard Extended", "ReinhardExt", 0, 0, false, 0, 0, { 1.f, 2.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f }, curve_parameters::kReinhardExtended },
 	};
 
 	// A look fixes the tone mapper and bloom mix and sets a base exposure (the user's compensation adds to it); it may
@@ -66,11 +101,30 @@ namespace cs::features::post_processing
 	};
 	inline constexpr std::uint32_t kCustomLook = static_cast<std::uint32_t>(kLooks.size());
 
+	// Looks and curves are saved by name, so adding one moves no saved choice. Configs written before (W0.2) saved the
+	// index, which reads in the order of that time.
+	inline constexpr auto kLookChoices = [] {
+		std::array<settings::Choice<std::uint32_t>, kLooks.size() + 1> choices{};
+		for (std::uint32_t i = 0; i < kLooks.size(); ++i)
+			choices[i] = { kLooks[i].name, i };
+		choices[kLooks.size()] = { "Custom", kCustomLook };
+		return choices;
+	}();
+	inline constexpr auto kTonemapperChoices = [] {
+		std::array<settings::Choice<std::uint32_t>, kTonemappers.size()> choices{};
+		for (std::uint32_t i = 0; i < kTonemappers.size(); ++i)
+			choices[i] = { kTonemappers[i].name, i };
+		return choices;
+	}();
+	inline constexpr std::array<std::string_view, 5> kIndexedLooks{ "ACES", "GT7", "AgX", "ENB-style", "Custom" };
+	inline constexpr std::array<std::string_view, 10> kIndexedTonemappers{ "GT7", "AgX Minimal", "ACES", "Frostbite", "Neutwo", "PsychoV",
+		"Hermite Spline", "Uchimura", "Lottes", "Reinhard Extended" };
+
 	// Upstream HistogramAutoExposure, CODBloom and ColorGrading values unless noted. FO4 scene radiance has no
 	// physical unit, so luminance limits are log2 of the FO4 scene value instead of upstream's EV100.
 	struct Settings
 	{
-		// Index into kLooks, or kCustomLook.
+		// Index into kLooks, or kCustomLook (saved by name).
 		std::uint32_t look = 0;
 		// Auto exposure: the trimmed log average of the focus area (the metering cuts below), adapted over time.
 		bool autoExposure = true;
@@ -130,8 +184,12 @@ namespace cs::features::post_processing
 		// FO4: upstream's 0.01 veils the whole frame; FO4 radiance has little dynamic range, so most of it blooms.
 		float bloomIntensity = 0.004f;
 		// Grading LUT (64^3, ACEScg working space).
-		// FO4: ACES (upstream GT7, which clips SDR skies).
+		// FO4: ACES (upstream GT7, which clips SDR skies). Index into kTonemappers (saved by name).
 		std::uint32_t tonemapper = 2;
+		// Custom's curve parameters in the curve's eight slots (kTonemappers' parameters); all zero keeps the curve's
+		// defaults. A look fixes its own.
+		settings::Color4 curveParameters{};
+		settings::Color4 curveParameters2{};
 		float gradingExposure = 0.0f;
 		// Hundreds of kelvin; 65 is D65 (neutral).
 		float temperature = 65.0f;
@@ -182,9 +240,118 @@ namespace cs::features::post_processing
 		return (a_settings.look < kLooks.size() ? kLooks[a_settings.look].exposure : 0.0f) + a_settings.exposureCompensation;
 	}
 
+	// The eight parameters a_curve runs with: the look's when it fixes them, Custom's when set, else the curve's
+	// defaults. a_curve is the curve the LUT generator compiled, the settings' own unless that failed (then its defaults).
+	inline std::array<float, 8> CurveParameters(const Settings& a_settings, std::uint32_t a_curve)
+	{
+		const auto curve = (std::min)(a_curve, static_cast<std::uint32_t>(kTonemappers.size() - 1));
+		if (a_curve == a_settings.tonemapper) {
+			if (a_settings.look < kLooks.size()) {
+				if (kLooks[a_settings.look].params[0] != 0.0f)
+					return kLooks[a_settings.look].params;
+			} else {
+				const auto& low = a_settings.curveParameters;
+				const auto& high = a_settings.curveParameters2;
+				const std::array<float, 8> custom{ low[0], low[1], low[2], low[3], high[0], high[1], high[2], high[3] };
+				if (custom != std::array<float, 8>{})
+					return custom;
+			}
+		}
+		return kTonemappers[curve].defaults;
+	}
+
+	// The look folded into the settings, as Custom: its curve and parameters, bloom, base exposure, grading scales and
+	// metering carried into the user's values, which then give the same image. Custom comes back unchanged.
+	inline Settings FoldLook(const Settings& a_settings)
+	{
+		if (a_settings.look >= kLooks.size())
+			return a_settings;
+		const auto& look = kLooks[a_settings.look];
+		Settings result = a_settings;
+		result.look = kCustomLook;
+		result.tonemapper = look.tonemapper;
+		result.bloomIntensity = look.bloomIntensity;
+		result.exposureCompensation = a_settings.exposureCompensation + look.exposure;
+		result.contrast = a_settings.contrast * look.contrast;
+		result.saturation = a_settings.saturation * look.saturation;
+		const auto metering = Metering(a_settings);
+		result.meteringLow = metering[0];
+		result.meteringHigh = metering[1];
+		const auto& parameters = look.params[0] != 0.0f ? look.params : kTonemappers[look.tonemapper].defaults;
+		result.curveParameters = { parameters[0], parameters[1], parameters[2], parameters[3] };
+		result.curveParameters2 = { parameters[4], parameters[5], parameters[6], parameters[7] };
+		return result;
+	}
+
+	// What a frame resolves the settings against: interiors and the day's share by game hour. The weather's modifiers
+	// join here (W1, W2).
+	struct FrameInputs
+	{
+		bool interior = false;
+		float day = 1.0f;  // 1 by day, 0 by night; interiors count as day
+	};
+
+	// The per-pixel scene grade (Tonemap.hlsli SceneGrade) on the exposed scene, before the night tint, the LUT and the
+	// HDR split, so it changes the image without regenerating the LUT. Neutral, and so skipped, until the weather
+	// drives it (W2).
+	struct SceneGrade
+	{
+		float exposure = 0.0f;      // stops
+		float temperature = 65.0f;  // the source white in hundreds of kelvin; 65 is neutral
+		float tint = 0.0f;          // the source white's green to magenta shift
+		float contrast = 1.0f;      // luminance contrast around middle grey
+		float saturation = 1.0f;
+		settings::Float3 tintColor{ 1.0f, 1.0f, 1.0f };
+		float tintStrength = 0.0f;
+
+		bool operator==(const SceneGrade&) const = default;
+		[[nodiscard]] bool Neutral() const { return *this == SceneGrade{}; }
+	};
+
+	// The frame's effective parameters, resolved once at its start; every pass and the tonemap read these.
+	struct Frame
+	{
+		// The settings with the look folded in (FoldLook).
+		Settings values;
+		// The exposure compensation with the night or interior offset, and the adapted luminance limits (log2).
+		float compensationEV = 0.0f;
+		float darkestEV = 0.0f;
+		float brightestEV = 0.0f;
+		// The creative LUT's strength with its night share; the night tint's weight and its color at luminance 1.
+		float creativeLutStrength = 0.0f;
+		float nightTint = 0.0f;
+		settings::Float3 nightTintColor{ 1.0f, 1.0f, 1.0f };
+		// Purkinje: the strength (none without auto exposure), the fade-in and the full level.
+		float purkinjeStrength = 0.0f;
+		float purkinjeStart = 0.0f;
+		float purkinjeFull = 0.0f;
+		SceneGrade grade;
+	};
+
+	// Settings and frame in, the frame's parameters out (pure).
+	inline Frame Resolve(const Settings& a_settings, const FrameInputs& a_inputs)
+	{
+		Frame frame;
+		frame.values = FoldLook(a_settings);
+		const auto& v = frame.values;
+		const float day = a_inputs.interior ? 1.0f : a_inputs.day;
+		frame.compensationEV = v.exposureCompensation + (a_inputs.interior ? v.interiorExposureOffset : (1.0f - day) * v.nightExposureOffset);
+		frame.darkestEV = a_inputs.interior ? v.adaptationMinInterior : std::lerp(v.adaptationMinNight, v.adaptationMin, day);
+		frame.brightestEV = (std::max)(frame.darkestEV, v.adaptationMax);
+		frame.creativeLutStrength = v.creativeLutStrength * std::lerp(v.creativeLutNight, 1.0f, day);
+		frame.nightTint = v.nightTint * (1.0f - day);
+		const auto& tint = v.nightTintColor;
+		const float tintLuminance = (std::max)(0.2126f * tint[0] + 0.7152f * tint[1] + 0.0722f * tint[2], 1e-3f);
+		frame.nightTintColor = { tint[0] / tintLuminance, tint[1] / tintLuminance, tint[2] / tintLuminance };
+		frame.purkinjeStrength = v.autoExposure ? v.purkinjeStrength : 0.0f;
+		frame.purkinjeStart = v.purkinjeStart;
+		frame.purkinjeFull = (std::min)(v.purkinjeFull, v.purkinjeStart - 0.1f);
+		return frame;
+	}
+
 	inline constexpr settings::Schema kSchema{
 		std::tuple{
-			settings::Field{ "Look", "Look", &Settings::look, {}, settings::Range{ 0u, kCustomLook } }.Help("Calibrated tone mapper, base exposure and bloom; Custom unlocks them."),
+			settings::ChoiceField{ "Look", "Look", &Settings::look, kLookChoices }.Help("Calibrated tone mapper, base exposure and bloom; Custom unlocks them.").ReadsIndices(kIndexedLooks),
 			settings::Field{ "AutoExposure", "Auto exposure", &Settings::autoExposure }.Help("Meters the scene with a luminance histogram and adapts exposure over time."),
 			settings::Field{ "ExposureCompensation", "Exposure compensation", &Settings::exposureCompensation, {}, settings::Range{ -6.0f, 6.0f } }.Help("Stops added to the metered exposure, on top of the look's base."),
 			settings::Field{ "AdaptationMin", "Darkest adapted luminance", &Settings::adaptationMin, {}, settings::Range{ -16.0f, 8.0f } }.Help("log2 of the darkest scene luminance auto exposure brightens fully."),
@@ -219,7 +386,9 @@ namespace cs::features::post_processing
 			settings::Field{ "BloomThreshold", "Bloom threshold", &Settings::bloomThreshold, {}, settings::Range{ -16.0f, 8.0f } }.Help("log2 of the scene luminance below which nothing blooms."),
 			settings::Field{ "BloomRadius", "Bloom radius", &Settings::bloomRadius, {}, settings::Range{ 1.0f, 10.0f } }.Help("Upsampling tent radius in texels."),
 			settings::Field{ "BloomIntensity", "Bloom intensity", &Settings::bloomIntensity, {}, settings::Range{ 0.0f, 0.2f } }.Help("Share of the bloom mixed into the scene."),
-			settings::Field{ "Tonemapper", "Tone mapper", &Settings::tonemapper, {}, settings::Range{ 0u, static_cast<std::uint32_t>(kTonemappers.size() - 1) } }.Help("Curve that maps scene light to the display."),
+			settings::ChoiceField{ "Tonemapper", "Tone mapper", &Settings::tonemapper, kTonemapperChoices }.Help("Curve that maps scene light to the display.").ReadsIndices(kIndexedTonemappers),
+			settings::ColorField<Settings>{ "CurveParameters", "Custom curve parameters 0-3.", &Settings::curveParameters },
+			settings::ColorField<Settings>{ "CurveParameters2", "Custom curve parameters 4-7.", &Settings::curveParameters2 },
 			settings::Field{ "GradingExposure", "Grading exposure", &Settings::gradingExposure, {}, settings::Range{ -4.0f, 4.0f } }.Help("Stops applied before the tone mapper."),
 			settings::Field{ "Temperature", "White balance temperature", &Settings::temperature, {}, settings::Range{ 20.0f, 150.0f } }.Help("Source white in hundreds of kelvin; 65 is neutral."),
 			settings::Field{ "Tint", "White balance tint", &Settings::tint, {}, settings::Range{ -1.0f, 1.0f } }.Help("Green to magenta shift of the source white."),
@@ -236,4 +405,16 @@ namespace cs::features::post_processing
 			settings::Field{ "GameTint", "Imagespace tint", &Settings::gameTint, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's imagespace tint applies."),
 			settings::Field{ "GameFade", "Imagespace fade", &Settings::gameFade, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's fades to a color apply.") }
 	};
+
+	// The settings on switching from a look to Custom: the look folded in (FoldLook), within the settings' ranges, so
+	// the image stays as it was.
+	inline Settings EnterCustom(const Settings& a_settings)
+	{
+		Settings result = FoldLook(a_settings);
+		for (const auto member : { &Settings::exposureCompensation, &Settings::contrast, &Settings::saturation }) {
+			const auto& range = kSchema.Find(member).accepted;
+			result.*member = std::clamp(result.*member, range.min, range.max);
+		}
+		return result;
+	}
 }

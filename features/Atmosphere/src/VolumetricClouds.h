@@ -25,6 +25,8 @@ namespace cs::features::atmosphere
 		float windX = 0.0f, windY = 0.0f;
 		float shapePeriod = 9.0f, detailPeriod = 0.8f, detailErosion = 0.35f;
 		float steps = 64.0f, lightSamples = 6.0f, lightStep = 0.05f, multipleScattering = 1.0f;
+		// The sky light's scale, its share at the layer's base relative to the top (no setting sets it), and the pull of
+		// the coverage toward the 2D layers'.
 		float ambient = 1.0f, baseLight = 0.5f, layerPull = 0.5f;
 		float noiseBlur = 1.0f;  // scale of the noise filter's footprint (1: one history pixel)
 		// Cloud bodies (C1): blend from the smooth coverage field to the cell map, the coverage inside the bodies and the

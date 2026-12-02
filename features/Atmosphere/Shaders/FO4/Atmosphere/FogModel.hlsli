@@ -1,0 +1,79 @@
+#ifndef FO4_ATMOSPHERE_FOG_MODEL_HLSLI
+#define FO4_ATMOSPHERE_FOG_MODEL_HLSLI
+
+// The weather's height fog, one definition for every consumer: the analytic fog and the sky fog
+// (FO4/Atmosphere/Fog.hlsli), the froxel volume (FroxelCS.hlsl) and the clouds' fade (CloudTraceCS.hlsl). It holds the
+// density profile, the optical depths and the light the fog scatters, and samples nothing: the callers read the
+// transmittance LUT, the ambient and the sky-fog cube through their own bindings and pass the values in.
+//
+// Density (per km) is sigma0 * (a + (1 - a) * exp(-(h - h0) / H)) (Frame.heightFog: x sigma0, y a, z h0, w 1 / H), with
+// the height h in the frame of the camera's world z (Frame.cameraZ), plus the near veil in front of the camera
+// (Frame.veil).
+
+#include "FO4/Atmosphere/Model.hlsli"
+
+namespace Atmosphere
+{
+	// exp(-(h - h0) / H) at a height (km), uncapped.
+	float FogLayer(Frame a_frame, float a_heightKm)
+	{
+		return exp(-(a_heightKm - a_frame.heightFog.z) * a_frame.heightFog.w);
+	}
+
+	// The profile at a layer value, a + (1 - a) * layer, the layer capped at 64: a cell with no height range has a 0.1 m
+	// scale and overflowed under its base.
+	float FogProfile(Frame a_frame, float a_layer)
+	{
+		return a_frame.heightFog.y + (1.0 - a_frame.heightFog.y) * min(a_layer, 64.0);
+	}
+
+	// The optical depth of a straight path from the camera, in closed form: a_lengthKm long, rising a_riseKm.
+	float FogPathDepth(Frame a_frame, float a_lengthKm, float a_riseKm)
+	{
+		const float x = a_riseKm * a_frame.heightFog.w;
+		const float slope = abs(x) > 1e-4 ? (1.0 - exp(-x)) / x : 1.0 - 0.5 * x;
+		return a_frame.heightFog.x * a_lengthKm * FogProfile(a_frame, FogLayer(a_frame, a_frame.cameraZ) * slope);
+	}
+
+	// The near veil's optical depth from the camera out to a_lengthKm (the veil lies at the camera's height).
+	float FogVeilDepth(Frame a_frame, float a_lengthKm)
+	{
+		return a_frame.veil.x * saturate((a_lengthKm - a_frame.veil.y) * a_frame.veil.z) * FogProfile(a_frame, FogLayer(a_frame, a_frame.cameraZ));
+	}
+
+	// How far the fog reaches in front of the sky along a direction (km): out to the fog distance along the horizon, and
+	// higher up to the layer's top (three scale heights above its base, at least 200 m above the camera).
+	float SkyFogDistance(Frame a_frame, float3 a_dir)
+	{
+		const float layerTop = max(a_frame.heightFog.z + 3.0 / max(a_frame.heightFog.w, 1e-4) - a_frame.cameraZ, 0.2);
+		return a_dir.z > 0.0 ? min(a_frame.fogSkyDistance, layerTop / a_dir.z) : a_frame.fogSkyDistance;
+	}
+
+	float HenyeyGreenstein(float a_g, float a_cos)
+	{
+		const float g2 = a_g * a_g;
+		return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * a_g * a_cos, 1e-4), 1.5));
+	}
+
+	// The fog's ambient: the sky's (a_skyAmbient, the ambient texture's mean) blended to the game's ambient and, in clear
+	// weathers, to the sky along the view (a_skyAlongView, the sky-fog cube), so far surfaces fade into the sky behind
+	// them rather than into one haze color.
+	float3 FogAmbient(Frame a_frame, float3 a_skyAmbient, float3 a_skyAlongView)
+	{
+		const float3 ambient = lerp(a_skyAmbient, a_frame.gameAmbient, a_frame.gameAmbientShare);
+		return lerp(ambient, a_skyAlongView, a_frame.skyMatchedHaze);
+	}
+
+	// The physical fog's light: what a unit of its opacity scatters toward the viewer along a_view (FO4 radiance, which
+	// carries pi: a light of illuminance E scatters pi * E * phase). The sun and moon arrive through the atmosphere
+	// (a_sunTransmittance, a_moonTransmittance: the LUT at the point) and the shadows (a_cloudShadow the sun's only,
+	// a_shadow both lights'); a_ambient from FogAmbient. Covered weathers' authored share is the caller's.
+	float3 FogLight(Frame a_frame, float3 a_view, float3 a_sunTransmittance, float3 a_moonTransmittance, float a_cloudShadow, float a_shadow, float3 a_ambient)
+	{
+		const float3 sun = a_frame.sunIlluminance * a_sunTransmittance * HenyeyGreenstein(a_frame.fogPhase, dot(a_view, a_frame.skySun));
+		const float3 moon = a_frame.moonIlluminance * a_moonTransmittance * HenyeyGreenstein(a_frame.fogPhase, dot(a_view, a_frame.moonDirection));
+		return a_frame.fogAlbedo * ((sun * a_cloudShadow + moon) * a_shadow * PI + a_ambient);
+	}
+}
+
+#endif

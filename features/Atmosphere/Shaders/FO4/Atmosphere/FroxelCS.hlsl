@@ -6,6 +6,7 @@
 // energy-conserving step. Built at PreDeferredComposite with the substrate bound.
 
 #include "FO4/Atmosphere/Clouds.hlsli"
+#include "FO4/Atmosphere/FogModel.hlsli"
 #include "FO4/Atmosphere/Lut.hlsli"
 #include "FO4/Atmosphere/SkyFog.hlsli"
 #include "FO4/FO4ShaderData.hlsli"
@@ -66,18 +67,11 @@ float ValueNoise(float3 a_x)
 		lerp(lerp(Hash(i + float3(0, 0, 1)), Hash(i + float3(1, 0, 1)), f.x), lerp(Hash(i + float3(0, 1, 1)), Hash(i + float3(1, 1, 1)), f.x), f.y), f.z);
 }
 
-float HenyeyGreenstein(float a_g, float a_cos)
-{
-	const float g2 = a_g * a_g;
-	return (1.0 - g2) / (4.0 * Atmosphere::PI * pow(max(1.0 + g2 - 2.0 * a_g * a_cos, 1e-4), 1.5));
-}
-
 [numthreads(8, 8, 1)] void CS_FroxelInject(uint3 a_id : SV_DispatchThreadID) {
 	if (any(a_id >= Dims.xyz))
 		return;
 	const Atmosphere::Frame f = Atmosphere::MakeFrame(FO4SharedData::AtmosphereData);
 	const float unitsToKm = f.unitsToKm;
-	const float4 fog = f.heightFog;
 
 	// The froxel's center (unjittered) for the history, and the jittered sample for the new estimate.
 	const float2 centerUV = (a_id.xy + 0.5) / float2(Dims.xy);
@@ -117,9 +111,7 @@ float HenyeyGreenstein(float a_g, float a_cos)
 	const float4 veil = f.veil;
 	const float sliceStart = SliceDistance(a_id.z), sliceEnd = SliceDistance(a_id.z + 1.0);
 	const float veilDensity = veil.x * (saturate((sliceEnd - veil.y) * veil.z) - saturate((sliceStart - veil.y) * veil.z)) / max(sliceEnd - sliceStart, 1e-6);
-	// Capped as HeightFog caps it: a cell with no height range has a 0.1 m scale and overflowed under its base.
-	const float layer = min(exp(-(heightKm - fog.z) * fog.w), 64.0);
-	float density = (fog.x + veilDensity) * (fog.y + (1.0 - fog.y) * layer);
+	float density = (f.heightFog.x + veilDensity) * Atmosphere::FogProfile(f, Atmosphere::FogLayer(f, heightKm));
 	[branch] if (Temporal.y > 0.0)
 	{
 		const float3 world = offsetKm + FrameBuffer::CameraPosAdjust.xyz * unitsToKm;
@@ -143,11 +135,9 @@ float HenyeyGreenstein(float a_g, float a_cos)
 		}
 		const float clouds = Atmosphere::CloudShadow(CloudShadowMap, LutSampler, f.cloudMap, f.cloudShadowStrength, offsetKm / unitsToKm,
 			FrameBuffer::CameraPosAdjust.xy, sunDir);
-		const float3 sun = f.sunIlluminance * Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, sunDir.z) * HenyeyGreenstein(f.fogPhase, dot(view, sunDir)) * clouds;
-		const float3 moon = f.moonIlluminance * Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, moonDir.z) * HenyeyGreenstein(f.fogPhase, dot(view, moonDir));
-		float3 ambient = lerp(AmbientTexture.Load(int3(0, 0, 0)).rgb, f.gameAmbient, f.gameAmbientShare);
-		ambient = lerp(ambient, Atmosphere::SkyFogColor(SkyFogCube, LutSampler, view, distance), f.skyMatchedHaze);
-		const float3 physical = f.fogAlbedo * ((sun + moon) * shadow * Atmosphere::PI + ambient);
+		const float3 ambient = Atmosphere::FogAmbient(f, AmbientTexture.Load(int3(0, 0, 0)).rgb, Atmosphere::SkyFogColor(SkyFogCube, LutSampler, view, distance));
+		const float3 physical = Atmosphere::FogLight(f, view, Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, sunDir.z),
+			Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, moonDir.z), clouds, shadow, ambient);
 		// Covered weathers' authored share is the consumers' (with the stock fog color at each site); the volume keeps
 		// the physical share and the local lights.
 		light = physical * (1.0 - f.authoredShare);
@@ -169,7 +159,7 @@ float HenyeyGreenstein(float a_g, float a_cos)
 						continue;
 					const float3 toLight = normalize(lamp.positionWS.xyz - world);
 					const float3 color = FO4LightLimitFix::GetEffectLightColor(index, lamp, viewPosition, world, uv * Dims.xy * LocalLights.w);
-					local += max(color, 0.0) * HenyeyGreenstein(LocalLights.z, dot(view, toLight));
+					local += max(color, 0.0) * Atmosphere::HenyeyGreenstein(LocalLights.z, dot(view, toLight));
 				}
 			}
 			light += f.fogAlbedo * local * Atmosphere::PI * LocalLights.y;

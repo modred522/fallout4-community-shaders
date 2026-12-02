@@ -31,6 +31,13 @@ cbuffer PostProcessTonemap : register(b8)
 	float4 PPLocal2;
 	// xy analysed size.
 	float4 PPLocal3;
+	// Scene grade (SceneGrade): x exposure scale, y luminance contrast around the exposed middle grey, z saturation, w 1 =
+	// on (neutral is skipped).
+	float4 PPGrade;
+	// The white balance: rows of a BT.709 3x3 matrix.
+	float4 PPWhiteBalance[3];
+	// rgb tint color (luminance 1), a its strength.
+	float4 PPGradeTint;
 };
 
 StructuredBuffer<float> PostProcessAdaptation : register(t85);
@@ -129,7 +136,21 @@ namespace PostProcess
 		return exp2(clamp(adjustment * PPLocal0.x, -8.0, 8.0));
 	}
 
-	// Upstream Composite: scene * global exposure * local exposure + bloom * global exposure.
+	// The scene grade on the exposed scene, for the frame's conditions without rebuilding the LUT (Post Processing's
+	// SceneGrade): white balance, an exposure scale, luminance contrast around the exposed middle grey, saturation and a
+	// tint. It runs before the night tint, the LUT and the HDR split, so both outputs take it; skipped while neutral.
+	float3 SceneGrade(float3 a_exposed)
+	{
+		[branch] if (PPGrade.w < 0.5) return a_exposed;
+		float3 color = mul(float3x3(PPWhiteBalance[0].xyz, PPWhiteBalance[1].xyz, PPWhiteBalance[2].xyz), a_exposed) * PPGrade.x;
+		const float luminance = Color::RGBToLuminance(color);
+		const float middleGrey = PPExposure.w > 0.5 ? PPExposure.x : 0.18;
+		const float contrast = pow(max(luminance, 1e-6) / middleGrey, PPGrade.y - 1.0);
+		color = max(lerp(luminance * contrast, color * contrast, PPGrade.z), 0.0);
+		return lerp(color, color * PPGradeTint.rgb, PPGradeTint.a);
+	}
+
+	// Upstream Composite: scene * global exposure * local exposure + bloom * global exposure, then the scene grade.
 	float3 Expose(float3 a_scene, float2 a_uv)
 	{
 		float3 bloom = PPBloom.z > 0.5 ? Bloom(a_uv, fwidth(a_uv)) : 0.0;
@@ -138,7 +159,7 @@ namespace PostProcess
 		float local = 1.0;
 		[branch] if (PPLocal0.x > 0.0)
 			local = LocalExposure(scene, a_uv, exposure, PPExposure.w > 0.5 ? PPExposure.x : 0.18);
-		return scene * exposure * local + bloom * exposure;
+		return SceneGrade(scene * exposure * local + bloom * exposure);
 	}
 
 	// Upstream Composite's Purkinje shift (https://www.ncbi.nlm.nih.gov/pmc/articles/PMC2630540/pdf/nihms80286.pdf):

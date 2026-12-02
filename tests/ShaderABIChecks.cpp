@@ -759,7 +759,8 @@ namespace
 		using Tonemap = TonemapConstants;
 		const ABIField tonemap[]{ ABI_AS(Tonemap, exposure, "PPExposure"), ABI_AS(Tonemap, bloom, "PPBloom"), ABI_AS(Tonemap, game, "PPGame"),
 			ABI_AS(Tonemap, creative, "PPCreative"), ABI_AS(Tonemap, night, "PPNight"), ABI_AS(Tonemap, nightTint, "PPNightTint"), ABI_AS(Tonemap, local0, "PPLocal0"),
-			ABI_AS(Tonemap, local1, "PPLocal1"), ABI_AS(Tonemap, local2, "PPLocal2"), ABI_AS(Tonemap, local3, "PPLocal3") };
+			ABI_AS(Tonemap, local1, "PPLocal1"), ABI_AS(Tonemap, local2, "PPLocal2"), ABI_AS(Tonemap, local3, "PPLocal3"),
+			ABI_AS(Tonemap, grade, "PPGrade"), ABI_AS(Tonemap, whiteBalance, "PPWhiteBalance"), ABI_AS(Tonemap, gradeTint, "PPGradeTint") };
 		return CheckPassBuffer(std::filesystem::path(FO4CS_TEST_SHADER_DIR) / "TonemapProbe.hlsl", a_root, "ps_5_0", "main", {}, "PostProcessTonemap", 8, sizeof(Tonemap),
 			tonemap);
 	}

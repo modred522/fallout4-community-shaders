@@ -15,6 +15,11 @@
 #include <string>
 #include <winrt/base.h>
 
+namespace cs::settings
+{
+	class SettingsEdit;
+}
+
 namespace cs::features
 {
 	// Upstream Post Processing's histogram auto exposure, COD bloom and color grading LUT, applied by ISHDR's tonemap.
@@ -74,7 +79,8 @@ namespace cs::features
 
 		bool CanRun() const noexcept { return _registrationsReady && IsEnabled() && !_failed; }
 		bool CompileShaders();
-		bool EnsureLutShader();
+		// The LUT generator of a_tonemapper (an index into kTonemappers).
+		bool EnsureLutShader(std::uint32_t a_tonemapper);
 		bool EnsureResources(const D3D11_TEXTURE2D_DESC& a_scene);
 		void OnPreImagespace();
 		void Meter(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_scene, UINT a_width, UINT a_height);
@@ -85,6 +91,8 @@ namespace cs::features
 		// Loads the creative LUT file when the setting names a new one; a failure leaves none and a status.
 		void EnsureCreativeLut();
 		ColorCB BuildColorConstants() const;
+		// Custom's sliders for the chosen curve's parameters (a_values is the draft).
+		static void DrawCurveParameters(settings::SettingsEdit& a_edit, Settings& a_values);
 		void BindTonemap(ID3D11DeviceContext* a_context);
 
 		settings::LiveSettings<post_processing::kSchema> _live{ { .normalize = [](Settings& a_settings) { post_processing::Normalize(a_settings); } } };
@@ -127,6 +135,8 @@ namespace cs::features
 		std::string _creativeLutName;
 		std::string _creativeLutStatus;
 
+		// This frame's parameters (pp::Resolve at PreImagespace); the passes and BindTonemap read these, not _settings.
+		post_processing::Frame _frame{};
 		// Frame whose PreImagespace produced exposure, bloom and LUT for the tonemap; others keep the vanilla path.
 		std::atomic<std::uint64_t> _producedFrame{ ~0ull };
 		TonemapCB _tonemapData{};

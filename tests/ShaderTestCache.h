@@ -49,7 +49,7 @@ namespace cs::shader_test
 
 	// To see why two runs' digests differ: FO4CS_SHADER_TEST_ONLY limits the stock corpus to the listed rows
 	// ("<target>:<descriptor>", comma-separated, as the digest files print them) and FO4CS_SHADER_TEST_DISASM names a
-	// folder for their disassembly.
+	// folder for their disassembly; the runtime shaders write every variant's there.
 	inline std::optional<std::filesystem::path> DisassemblyRoot()
 	{
 		static const auto root = EnvironmentPath(L"FO4CS_SHADER_TEST_DISASM");

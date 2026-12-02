@@ -240,6 +240,12 @@ namespace
 		const auto path = a_root / a_job.shader->file;
 		if (const auto blob = cs::shader_test::CompileToBlob(path, a_job.defines, a_job.shader->profile, &error, a_root, a_job.shader->entry)) {
 			a_digest = cs::shader_test::CodeDigest(blob->GetBufferPointer(), blob->GetBufferSize());
+			// Every variant's disassembly, named after the variant (FO4CS_SHADER_TEST_DISASM).
+			if (const auto folder = cs::shader_test::DisassemblyRoot()) {
+				auto name = Describe(a_job);
+				std::ranges::replace_if(name, [](unsigned char c) { return !std::isalnum(c) && c != '.' && c != '_' && c != '='; }, '_');
+				cs::shader_test::WriteDisassembly(*folder / (name + ".asm"), blob->GetBufferPointer(), blob->GetBufferSize());
+			}
 			return {};
 		}
 		return error.substr(0, error.find('\n'));

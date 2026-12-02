@@ -5,5 +5,6 @@
 
 float4 main() : SV_Target
 {
-	return PPExposure + PPBloom + PPGame + PPCreative + PPNight + PPNightTint + PPLocal0 + PPLocal1 + PPLocal2 + PPLocal3;
+	return PPExposure + PPBloom + PPGame + PPCreative + PPNight + PPNightTint + PPLocal0 + PPLocal1 + PPLocal2 + PPLocal3 + PPGrade + PPWhiteBalance[0] + PPWhiteBalance[1] +
+	       PPWhiteBalance[2] + PPGradeTint;
 }

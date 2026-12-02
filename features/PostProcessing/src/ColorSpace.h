@@ -1,5 +1,7 @@
 #pragma once
 
+#include "WhiteBalance.h"
+
 #include <array>
 #include <format>
 #include <mutex>
@@ -100,17 +102,11 @@ namespace cs::features::post_processing
 		}
 	}
 
-	// Relative-colorimetric conversion for grading. XYZ denotes XYZ D65 here;
-	// getRGBMatrix remains available for unadapted RGB/XYZ basis changes.
-	inline DirectX::SimpleMath::Matrix getWhiteAdaptedRGBMatrix(std::string_view in_space, std::string_view out_space)
+	// Bradford chromatic adaptation in XYZ from one white (CIE xy) to another, matching the shared shader sRGB/AP1
+	// conversions.
+	inline DirectX::SimpleMath::Matrix BradfordAdaptation(DirectX::XMFLOAT2 a_source, DirectX::XMFLOAT2 a_destination)
 	{
 		using DirectX::SimpleMath::Matrix;
-		const auto src = getWhitePoint(in_space);
-		const auto dst = getWhitePoint(out_space);
-		if (src.x == dst.x && src.y == dst.y)
-			return getRGBMatrix(in_space, out_space);
-
-		// Bradford, matching the shared shader sRGB/AP1 conversions.
 		const Matrix cone{ DirectX::XMFLOAT3X3{
 			0.8951f, 0.2664f, -0.1614f,
 			-0.7502f, 1.7135f, 0.0367f,
@@ -120,8 +116,29 @@ namespace cs::features::post_processing
 		};
 		Matrix scale = Matrix::Identity;
 		for (int i = 0; i < 3; ++i)
-			scale(i, i) = response(dst, i) / response(src, i);
-		const Matrix adaptation = cone.Invert() * scale * cone;
+			scale(i, i) = response(a_destination, i) / response(a_source, i);
+		return cone.Invert() * scale * cone;
+	}
+
+	// Relative-colorimetric conversion for grading. XYZ denotes XYZ D65 here;
+	// getRGBMatrix remains available for unadapted RGB/XYZ basis changes.
+	inline DirectX::SimpleMath::Matrix getWhiteAdaptedRGBMatrix(std::string_view in_space, std::string_view out_space)
+	{
+		const auto src = getWhitePoint(in_space);
+		const auto dst = getWhitePoint(out_space);
+		if (src.x == dst.x && src.y == dst.y)
+			return getRGBMatrix(in_space, out_space);
+		const auto adaptation = BradfordAdaptation(src, dst);
 		return getRGBMatrix("XYZ", out_space) * adaptation * getRGBMatrix(in_space, "XYZ");
+	}
+
+	// The white balance as a BT.709 linear matrix: a_temperature (hundreds of kelvin) and a_tint name the source white
+	// (WhiteBalanceSource), which it maps to D65; identity near D65 (NearD65).
+	inline DirectX::SimpleMath::Matrix WhiteBalanceBT709(float a_temperature, float a_tint)
+	{
+		const auto source = WhiteBalanceSource(a_temperature * 100.0f, a_tint);
+		if (NearD65(source))
+			return DirectX::SimpleMath::Matrix::Identity;
+		return getRGBMatrix("XYZ", "BT709") * BradfordAdaptation({ source[0], source[1] }, getWhitePoint("BT709")) * getRGBMatrix("BT709", "XYZ");
 	}
 }

@@ -7,6 +7,7 @@
 // shadows; beyond it the fog is the analytic integral of the same exponential height profile, lit by the sun and moon
 // through the transmittance LUT and by the sky's ambient. Needs FO4SharedData (b7) and the substrate's FrameBuffer.
 
+#include "FO4/Atmosphere/FogModel.hlsli"
 #include "FO4/Atmosphere/Lut.hlsli"
 #include "FO4/Atmosphere/SkyFog.hlsli"
 #include "FO4/ForwardPosition.hlsli"
@@ -48,12 +49,6 @@ namespace Atmosphere
 		return FogActive() && CurrentFrame().froxelValid;
 	}
 
-	float HenyeyGreenstein(float a_g, float a_cos)
-	{
-		const float g2 = a_g * a_g;
-		return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * a_g * a_cos, 1e-4), 1.5));
-	}
-
 	// The screen volumes follow the main camera; other views (the sky reflection cube, water reflections) read the
 	// analytic fog only. A pixel belongs to the main view when its ray matches the main camera's ray through its UV.
 	bool MainView(float3 a_dir, float2 a_uv)
@@ -64,37 +59,23 @@ namespace Atmosphere
 	}
 
 	// Height fog between the camera and a camera-relative offset (world units): transmittance and in-scattered
-	// radiance (FO4 units). Density is sigma0 * (a + (1 - a) * exp(-(h - h0) / H)), integrated in closed form.
+	// radiance (FO4 units), the FogModel.hlsli profile integrated in closed form, the near veil included.
 	void HeightFog(float3 a_offset, float3 a_authored, out float a_transmittance, out float3 a_inscatter)
 	{
 		const Frame f = CurrentFrame();
-		const float4 fog = f.heightFog;
 		const float length = sqrt(dot(a_offset, a_offset)) * f.unitsToKm;
-		const float deltaHeight = a_offset.z * f.unitsToKm;
-		const float x = deltaHeight * fog.w;
-		const float slope = abs(x) > 1e-4 ? (1.0 - exp(-x)) / x : 1.0 - 0.5 * x;
-		const float layer = exp(-(f.cameraZ - fog.z) * fog.w);
-		// The near veil (a thin layer in front of the camera) at the camera's height.
-		const float opticalDepth = fog.x * length * (fog.y + (1.0 - fog.y) * min(layer * slope, 64.0)) +
-		                           f.veil.x * saturate((length - f.veil.y) * f.veil.z) * (fog.y + (1.0 - fog.y) * min(layer, 64.0));
+		const float opticalDepth = FogPathDepth(f, length, a_offset.z * f.unitsToKm) + FogVeilDepth(f, length);
 		a_transmittance = max(exp(-opticalDepth), 1.0 - f.fogMaxOpacity);
 
 		const Params p = Current();
 		const float r = CameraRadius(p);
 		const float3 view = length > 0.0 ? a_offset * (f.unitsToKm / length) : float3(0.0, 0.0, 1.0);
-		// FO4 radiance carries pi: a light of illuminance E scatters pi * E * phase.
-		const float3 sun = f.sunIlluminance * SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, f.skySun.z) *
-		                   HenyeyGreenstein(f.fogPhase, dot(view, f.skySun));
-		const float3 moon = f.moonIlluminance * SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, f.moonDirection.z) *
-		                    HenyeyGreenstein(f.fogPhase, dot(view, f.moonDirection));
-		float3 ambient = lerp(AtmosphereAmbient.Load(int3(0, 0, 0)).rgb, f.gameAmbient, f.gameAmbientShare);
-		// Clear weathers: the ambient part of the airlight is the sky along the view, so far surfaces fade into the sky
-		// behind them rather than into one haze color.
-		ambient = lerp(ambient, SkyFogColor(AtmosphereSkyFog, LinearSampler, view, length), f.skyMatchedHaze);
+		const float3 ambient = FogAmbient(f, AtmosphereAmbient.Load(int3(0, 0, 0)).rgb, SkyFogColor(AtmosphereSkyFog, LinearSampler, view, length));
+		const float3 physical = FogLight(f, view, SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, f.skySun.z),
+			SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, f.moonDirection.z), 1.0, 1.0, ambient);
 		// Under cloud cover the sky is the authored one, and so is the fog's color: the weather's fog color already holds
 		// its lighting, which the clear-sky model cannot.
-		const float3 light = lerp(f.fogAlbedo * ((sun + moon) * PI + ambient), a_authored, f.authoredShare);
-		a_inscatter = (1.0 - a_transmittance) * light;
+		a_inscatter = (1.0 - a_transmittance) * lerp(physical, a_authored, f.authoredShare);
 	}
 
 	// A camera-frustum volume whose slices end at range * ((k + 1) / N)^2; the first slice fades in from the camera.
@@ -270,14 +251,10 @@ namespace Atmosphere
 		a_transmittance = 1.0;
 		a_inscatter = 0.0;
 		const Frame f = CurrentFrame();
-		const float skyDistance = f.fogSkyDistance;
-		if (skyDistance > 0.0) {
-			const float4 fog = f.heightFog;
-			const float layerTop = max(fog.z + 3.0 / max(fog.w, 1e-4) - f.cameraZ, 0.2);
-			const float distance = a_dir.z > 0.0 ? min(skyDistance, layerTop / a_dir.z) : skyDistance;
+		if (f.fogSkyDistance > 0.0) {
+			const float distance = SkyFogDistance(f, a_dir);
 			Fog(a_dir * (distance / f.unitsToKm), a_uv, MainView(a_dir, a_uv), f.authoredFog, a_transmittance, a_inscatter);
-			const float layer = exp(-(f.cameraZ - fog.z) * fog.w);
-			const float veilTransmittance = exp(-f.veil.x * saturate((distance - f.veil.y) * f.veil.z) * (fog.y + (1.0 - fog.y) * min(layer, 64.0)));
+			const float veilTransmittance = exp(-FogVeilDepth(f, distance));
 			const float transmittance = saturate(a_transmittance / max(veilTransmittance, 1e-4));
 			a_inscatter *= (1.0 - transmittance) / max(1.0 - a_transmittance, 1e-4);
 			a_transmittance = transmittance;

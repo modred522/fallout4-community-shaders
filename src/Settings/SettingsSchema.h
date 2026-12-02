@@ -289,6 +289,9 @@ namespace cs::settings
 		T Settings::* member;
 		std::span<const Choice<T>> choices;
 		ApplyTiming timing;
+		// For a setting once saved as an integer index: the choice each index named then (out-of-range indices clamp,
+		// as the integer field did).
+		std::span<const std::string_view> indexedChoices{};
 
 		template <std::size_t N>
 		constexpr ChoiceField(
@@ -300,11 +303,21 @@ namespace cs::settings
 			key(a_key), description(a_description), member(a_member), choices(a_choices), timing(a_timing)
 		{}
 
+		template <std::size_t N>
+		constexpr ChoiceField ReadsIndices(const std::array<std::string_view, N>& a_indexed) const
+		{
+			ChoiceField copy = *this;
+			copy.indexedChoices = a_indexed;
+			return copy;
+		}
+
 		bool Read(const toml::table& a_table, Settings& a_value, std::string& a_error) const
 		{
 			std::string text;
-			const auto status = feature_config::ReadString(a_table, key, text);
-			if (status != feature_config::ScalarReadStatus::kValid)
+			if (const auto* node = a_table.get(key); node && node->is_integer() && !indexedChoices.empty()) {
+				const auto index = std::clamp<std::int64_t>(node->as_integer()->get(), 0, static_cast<std::int64_t>(indexedChoices.size() - 1));
+				text = indexedChoices[static_cast<std::size_t>(index)];
+			} else if (const auto status = feature_config::ReadString(a_table, key, text); status != feature_config::ScalarReadStatus::kValid)
 				return AcceptSetting(status, key, "string", a_error);
 			for (const auto& choice : choices) {
 				if (choice.text == text) {

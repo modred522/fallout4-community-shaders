@@ -78,6 +78,22 @@ namespace cs::features
 				a_out[row] = { a_matrix(row, 0), a_matrix(row, 1), a_matrix(row, 2), 0.0f };
 		}
 
+		// The scene grade's constants (Tonemap.hlsli SceneGrade); a neutral grade leaves the stage off.
+		void StoreGrade(const pp::SceneGrade& a_grade, pp::TonemapConstants& a_data)
+		{
+			if (a_grade.Neutral()) {
+				a_data.grade = { 1.0f, 1.0f, 1.0f, 0.0f };
+				StoreMatrix(DirectX::SimpleMath::Matrix::Identity, a_data.whiteBalance);
+				a_data.gradeTint = { 1.0f, 1.0f, 1.0f, 0.0f };
+				return;
+			}
+			const auto& tint = a_grade.tintColor;
+			const float luminance = (std::max)(0.2126f * tint[0] + 0.7152f * tint[1] + 0.0722f * tint[2], 1e-3f);
+			a_data.grade = { std::exp2(a_grade.exposure), a_grade.contrast, a_grade.saturation, 1.0f };
+			StoreMatrix(pp::WhiteBalanceBT709(a_grade.temperature, a_grade.tint), a_data.whiteBalance);
+			a_data.gradeTint = { tint[0] / luminance, tint[1] / luminance, tint[2] / luminance, a_grade.tintStrength };
+		}
+
 		UINT Groups(UINT a_size, UINT a_group)
 		{
 			return (a_size + a_group - 1) / a_group;
@@ -281,13 +297,13 @@ namespace cs::features
 		_localBlurHCS = Compile("PostProcessing/LocalExposureBlurH.CS", kLocalExposurePath, "CSBlurHorizontal");
 		_localBlurVCS = Compile("PostProcessing/LocalExposureBlurV.CS", kLocalExposurePath, "CSBlurVertical");
 		_localGridCS = Compile("PostProcessing/LocalExposureGrid.CS", kLocalExposurePath, "CSBuildLuminanceGrid");
-		return _histogramCS && _averageCS && _thresholdCS && _downsampleFirstCS && _downsampleCS && _upsampleCS && EnsureLutShader();
+		return _histogramCS && _averageCS && _thresholdCS && _downsampleFirstCS && _downsampleCS && _upsampleCS && EnsureLutShader(_settings.tonemapper);
 	}
 
 	// One LUT generator per tone mapper (TONEMAP_FUNC); a switch compiles the new one once.
-	bool PostProcessing::EnsureLutShader()
+	bool PostProcessing::EnsureLutShader(std::uint32_t a_tonemapper)
 	{
-		const auto index = (std::min)(_settings.tonemapper, static_cast<std::uint32_t>(pp::kTonemappers.size() - 1));
+		const auto index = (std::min)(a_tonemapper, static_cast<std::uint32_t>(pp::kTonemappers.size() - 1));
 		if (_lutCS && _lutTonemapper == index)
 			return true;
 		// A curve that did not compile is not retried (or logged) every frame; choosing another curve tries again.
@@ -343,14 +359,19 @@ namespace cs::features
 			return;
 		D3D11_TEXTURE2D_DESC desc{};
 		texture->GetDesc(&desc);
+		// The frame's parameters, resolved once: the passes below and BindTonemap read them. Day and night by game hour;
+		// interiors count as day.
+		const bool interior = cs::engine::IsInterior();
+		_frame = pp::Resolve(_settings, { .interior = interior, .day = interior ? 1.0f : DayWeight() });
+		const auto& values = _frame.values;
 		// The first frame after a load meters afresh, and so does auto exposure switched back on; loading screens and the
 		// main menu are not metered (only a pending reset, so the first frame ever has a level).
 		const auto frameState = cs::render::GetFrameState();
-		if (frameState.HasReset(static_cast<cs::render::ResetMask>(cs::render::ResetReason::kLoad)) || (_settings.autoExposure && !_autoExposureWasOn))
+		if (frameState.HasReset(static_cast<cs::render::ResetMask>(cs::render::ResetReason::kLoad)) || (values.autoExposure && !_autoExposureWasOn))
 			_resetAdaptation = true;
-		_autoExposureWasOn = _settings.autoExposure;
+		_autoExposureWasOn = values.autoExposure;
 		try {
-			if (!EnsureResources(desc) || !EnsureLutShader())
+			if (!EnsureResources(desc) || !EnsureLutShader(values.tonemapper))
 				return;
 			cs::engine::ComputeOMScope scope(context);
 			if (_resetAdaptation) {
@@ -358,15 +379,15 @@ namespace cs::features
 				context->ClearUnorderedAccessViewUint(_histogram->UAV(), zero);
 			}
 			UpdateLut(context);
-			if (_settings.autoExposure && (!frameState.mainOrLoading || _resetAdaptation))
+			if (values.autoExposure && (!frameState.mainOrLoading || _resetAdaptation))
 				Meter(context, scene, desc.Width, desc.Height);
 			_localProduced = false;
-			if (_settings.localExposure && _localSetupCS && _localDownsampleCS && _localBlurHCS && _localBlurVCS && _localGridCS &&
+			if (values.localExposure && _localSetupCS && _localDownsampleCS && _localBlurHCS && _localBlurVCS && _localGridCS &&
 				EnsureLocalResources(desc)) {
 				LocalExposure(context, scene, desc.Width, desc.Height);
 				_localProduced = true;
 			}
-			if (_settings.bloom)
+			if (values.bloom)
 				Bloom(context, scene);
 		} catch (const std::exception& e) {
 			CS_LOG_EVERY_MS(L, 5000, spdlog::level::err, "Post Processing: frame skipped: {}", e.what());
@@ -375,30 +396,23 @@ namespace cs::features
 		if (!_lutValid)
 			return;
 		EnsureCreativeLut();
-		// Day, night (by game hour) and interiors: the look's exposure plus an offset, and their own darkest level.
-		const bool interior = cs::engine::IsInterior();
-		const float day = interior ? 1.0f : DayWeight();
-		const float compensationEV = pp::Exposure(_settings) +
-		                             (interior ? _settings.interiorExposureOffset : (1.0f - day) * _settings.nightExposureOffset);
-		const float darkestEV = interior ? _settings.adaptationMinInterior : std::lerp(_settings.adaptationMinNight, _settings.adaptationMin, day);
-		const float compensation = std::exp2(compensationEV);
-		const float darkest = std::exp2(darkestEV);
-		const float brightest = std::exp2((std::max)(darkestEV, _settings.adaptationMax));
-		const auto& tint = _settings.nightTintColor;
-		const float tintLuminance = (std::max)(0.2126f * tint[0] + 0.7152f * tint[1] + 0.0722f * tint[2], 1e-3f);
+		const float compensation = std::exp2(_frame.compensationEV);
+		const float darkest = std::exp2(_frame.darkestEV);
+		const float brightest = std::exp2(_frame.brightestEV);
+		const auto& tint = _frame.nightTintColor;
 		_tonemapData = {
-			.exposure = { _settings.autoExposure ? kExposureTarget * compensation : compensation, darkest, brightest, _settings.autoExposure ? 1.0f : 0.0f },
-			.bloom = { _settings.bloomIntensity, _settings.bloomRadius, _settings.bloom ? 1.0f : 0.0f, kProducedMarker },
-			.game = { _settings.gameCinematic, _settings.gameTint, _settings.gameFade, kProducedMarker },
-			.creative = { _creativeLut ? _settings.creativeLutStrength * std::lerp(_settings.creativeLutNight, 1.0f, day) : 0.0f, _creativeLutSize, 0.0f, 0.0f },
-			.night = { _settings.autoExposure ? _settings.purkinjeStrength : 0.0f, _settings.purkinjeStart,
-				(std::min)(_settings.purkinjeFull, _settings.purkinjeStart - 0.1f), _settings.nightTint * (1.0f - day) },
-			.nightTint = { tint[0] / tintLuminance, tint[1] / tintLuminance, tint[2] / tintLuminance, 0.0f },
-			.local0 = { _localProduced ? _settings.localStrength : 0.0f, _settings.localHighlightContrast, _settings.localShadowContrast, _settings.localDetail },
-			.local1 = { _settings.localBaseBlend, _settings.localMiddleGreyBias, _settings.localHighlightThreshold, _settings.localShadowThreshold },
-			.local2 = { _settings.localKnee, (std::max)(_settings.localHaloLimit, 0.25f), kLocalLogMin, kLocalLogMax },
+			.exposure = { values.autoExposure ? kExposureTarget * compensation : compensation, darkest, brightest, values.autoExposure ? 1.0f : 0.0f },
+			.bloom = { values.bloomIntensity, values.bloomRadius, values.bloom ? 1.0f : 0.0f, kProducedMarker },
+			.game = { values.gameCinematic, values.gameTint, values.gameFade, kProducedMarker },
+			.creative = { _creativeLut ? _frame.creativeLutStrength : 0.0f, _creativeLutSize, 0.0f, 0.0f },
+			.night = { _frame.purkinjeStrength, _frame.purkinjeStart, _frame.purkinjeFull, _frame.nightTint },
+			.nightTint = { tint[0], tint[1], tint[2], 0.0f },
+			.local0 = { _localProduced ? values.localStrength : 0.0f, values.localHighlightContrast, values.localShadowContrast, values.localDetail },
+			.local1 = { values.localBaseBlend, values.localMiddleGreyBias, values.localHighlightThreshold, values.localShadowThreshold },
+			.local2 = { values.localKnee, (std::max)(values.localHaloLimit, 0.25f), kLocalLogMin, kLocalLogMax },
 			.local3 = { static_cast<float>(desc.Width), static_cast<float>(desc.Height), 0.0f, 0.0f }
 		};
+		StoreGrade(_frame.grade, _tonemapData);
 		_producedFrame.store(cs::engine::GetFrameCount(), std::memory_order_release);
 	}
 
@@ -407,17 +421,18 @@ namespace cs::features
 	{
 		const auto* timer = RE::BSTimer::GetSingleton();
 		const float delta = timer ? (std::max)(timer->realTimeDelta, 0.0f) : 0.0f;
+		const auto& values = _frame.values;
 		const AutoExposureCB data{
-			.adaptArea = { _settings.adaptAreaWidth, _settings.adaptAreaHeight },
-			.adaptationRange = { std::exp2(_settings.adaptationMin), std::exp2(_settings.adaptationMax) },
-			.adaptLerp = _resetAdaptation ? 1.0f : std::clamp(1.0f - std::exp(-delta * _settings.adaptSpeed), 0.0f, 1.0f),
-			.exposureCompensation = std::exp2(_settings.exposureCompensation),
+			.adaptArea = { values.adaptAreaWidth, values.adaptAreaHeight },
+			.adaptationRange = { std::exp2(_frame.darkestEV), std::exp2(_frame.brightestEV) },
+			.adaptLerp = _resetAdaptation ? 1.0f : std::clamp(1.0f - std::exp(-delta * values.adaptSpeed), 0.0f, 1.0f),
+			.exposureCompensation = std::exp2(_frame.compensationEV),
 			.purkinjeStartEV = 0.0f,
 			.purkinjeMaxEV = 0.0f,
 			.purkinjeStrength = 0.0f,
 			.exposureTarget = kExposureTarget,
-			.lowPercent = pp::Metering(_settings)[0],
-			.highPercent = pp::Metering(_settings)[1]
+			.lowPercent = values.meteringLow,
+			.highPercent = values.meteringHigh
 		};
 		_resetAdaptation = false;
 		_autoExposureCB->Update(data);
@@ -440,7 +455,7 @@ namespace cs::features
 	// Upstream CODBloom (compute form): threshold into mip 0, downsample the chain, then upsample-accumulate to mip 1.
 	void PostProcessing::Bloom(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_scene)
 	{
-		BloomCB data{ .threshold = std::exp2(_settings.bloomThreshold), .upsampleRadius = _settings.bloomRadius, .upsampleMult = 1.0f, .currentMipMult = 1.0f };
+		BloomCB data{ .threshold = std::exp2(_frame.values.bloomThreshold), .upsampleRadius = _frame.values.bloomRadius, .upsampleMult = 1.0f, .currentMipMult = 1.0f };
 		_bloomCB->Update(data);
 		ID3D11Buffer* buffer = _bloomCB->CB();
 		a_context->CSSetConstantBuffers(1, 1, &buffer);
@@ -517,17 +532,18 @@ namespace cs::features
 	void PostProcessing::LocalExposure(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_scene, UINT a_width, UINT a_height)
 	{
 		const UINT blurWidth = _localBlurred->desc.Width, blurHeight = _localBlurred->desc.Height;
+		const auto& values = _frame.values;
 		const LocalExposureCB data{
 			.manualExposure = 1.0f,
-			.strength = _settings.localStrength,
-			.highlightContrast = _settings.localHighlightContrast,
-			.shadowContrast = _settings.localShadowContrast,
-			.detailStrength = _settings.localDetail,
-			.baseBlend = _settings.localBaseBlend,
-			.blurRadius = (std::min)(blurWidth * std::clamp(_settings.localBlurSize, 0.0f, 100.0f) * 0.005f, kMaxLocalBlurRadius),
-			.middleGreyBias = _settings.localMiddleGreyBias,
-			.highlightThreshold = _settings.localHighlightThreshold,
-			.shadowThreshold = _settings.localShadowThreshold,
+			.strength = values.localStrength,
+			.highlightContrast = values.localHighlightContrast,
+			.shadowContrast = values.localShadowContrast,
+			.detailStrength = values.localDetail,
+			.baseBlend = values.localBaseBlend,
+			.blurRadius = (std::min)(blurWidth * std::clamp(values.localBlurSize, 0.0f, 100.0f) * 0.005f, kMaxLocalBlurRadius),
+			.middleGreyBias = values.localMiddleGreyBias,
+			.highlightThreshold = values.localHighlightThreshold,
+			.shadowThreshold = values.localShadowThreshold,
 			.inputWidth = a_width,
 			.inputHeight = a_height,
 			.blurredWidth = blurWidth,
@@ -578,20 +594,20 @@ namespace cs::features
 		data.asccdl[1] = { 1.0f, 1.0f, 1.0f, 0.0f };
 		data.liftgammagain[2] = { 1.0f, 1.0f, 1.0f, 1.0f };
 		data.inOutGamma = { 1.0f, 1.0f, 1.0f, 1.0f };
-		// A look may flatten the grading (ENB-style) and override the curve's parameters.
-		const auto* look = _settings.look < pp::kLooks.size() ? &pp::kLooks[_settings.look] : nullptr;
-		const float saturation = _settings.saturation * (look ? look->saturation : 1.0f);
-		const float contrast = _settings.contrast * (look ? look->contrast : 1.0f);
-		const auto& params = look && look->params[0] != 0.0f ? look->params : tonemapper.defaults;
-		data.oklchSaturation = { saturation, _settings.vibrance, 0.0f, 0.0f };
+		// The look is folded in: it may flatten the grading (ENB-style) and fix the curve's parameters.
+		const auto& values = _frame.values;
+		const float saturation = values.saturation;
+		const float contrast = values.contrast;
+		const auto params = pp::CurveParameters(values, _lutTonemapper);
+		data.oklchSaturation = { saturation, values.vibrance, 0.0f, 0.0f };
 		for (auto& mixer : data.oklchColorMixer)
 			mixer = { 0.0f, 1.0f, 0.0f, 0.0f };
 		data.contrast = { contrast, contrast, contrast, 0.0f };
 		data.pivot = { 0.18f, 0.18f, 0.18f, 0.0f };
-		data.exposureTemperatureTint = { std::exp2(_settings.gradingExposure), _settings.temperature, _settings.tint, 0.0f };
-		data.shadows = { _settings.shadowsGain[0], _settings.shadowsGain[1], _settings.shadowsGain[2], 0.0f };
-		data.midtones = { _settings.midtonesGain[0], _settings.midtonesGain[1], _settings.midtonesGain[2], 0.0f };
-		data.highlights = { _settings.highlightsGain[0], _settings.highlightsGain[1], _settings.highlightsGain[2], 0.0f };
+		data.exposureTemperatureTint = { std::exp2(values.gradingExposure), values.temperature, values.tint, 0.0f };
+		data.shadows = { values.shadowsGain[0], values.shadowsGain[1], values.shadowsGain[2], 0.0f };
+		data.midtones = { values.midtonesGain[0], values.midtonesGain[1], values.midtonesGain[2], 0.0f };
+		data.highlights = { values.highlightsGain[0], values.highlightsGain[1], values.highlightsGain[2], 0.0f };
 		data.shadowsHighlightsRange = { 0.0f, 0.3f, 0.55f, 1.0f };
 		data.tonemapParams[0] = { params[0], params[1], params[2], params[3] };
 		data.tonemapParams[1] = { params[4], params[5], params[6], params[7] };
@@ -639,7 +655,7 @@ namespace cs::features
 		cs::engine::BindInjectionConstantBuffers(a_context, cs::render::kPostProcessConstantsSlot.first, 1, &buffer);
 		ID3D11ShaderResourceView* views[4]{
 			produced ? _adaptation->SRV() : nullptr,
-			produced && _settings.bloom && _bloom ? _bloomMipSRVs[1].get() : nullptr,
+			produced && _frame.values.bloom && _bloom ? _bloomMipSRVs[1].get() : nullptr,
 			produced ? _lut->srv.get() : nullptr,
 			produced ? _creativeLut.get() : nullptr
 		};
@@ -654,9 +670,9 @@ namespace cs::features
 
 	void PostProcessing::EnsureCreativeLut()
 	{
-		if (_settings.creativeLut == _creativeLutName)
+		if (_frame.values.creativeLut == _creativeLutName)
 			return;
-		_creativeLutName = _settings.creativeLut;
+		_creativeLutName = _frame.values.creativeLut;
 		_creativeLut = nullptr;
 		_creativeLutSize = 0.0f;
 		if (_creativeLutName.empty()) {
@@ -710,7 +726,12 @@ namespace cs::features
 				options[pp::kLooks.size()] = { pp::kCustomLook, "Custom", "custom" };
 				return options;
 			}();
-			field.Choice(&Settings::look, looks);
+			// Custom starts from the look's effective values, so switching to it keeps the image.
+			if (const auto before = field.Values().look; field.Choice(&Settings::look, looks) && before < pp::kLooks.size() && field.Values().look == pp::kCustomLook) {
+				auto previous = field.Values();
+				previous.look = before;
+				field.Values() = pp::EnterCustom(previous);
+			}
 			if (!custom)
 				dmui::ui::TextDisabled("%s", std::format("{} curve, base {:+.1f} EV, bloom {:.3f}. Choose Custom to change the curve and bloom.",
 												 pp::kTonemappers[_settings.tonemapper].name, pp::kLooks[_settings.look].exposure, _settings.bloomIntensity)
@@ -768,8 +789,14 @@ namespace cs::features
 					options[i] = { i, std::string(pp::kTonemappers[i].name), std::string(pp::kTonemappers[i].function) };
 				return options;
 			}();
-			if (custom)
-				field.Choice(&Settings::tonemapper, choices);
+			if (custom) {
+				// Another curve's parameters mean other things: a new curve starts from its defaults.
+				if (const auto before = field.Values().tonemapper; field.Choice(&Settings::tonemapper, choices) && field.Values().tonemapper != before) {
+					field.Values().curveParameters = {};
+					field.Values().curveParameters2 = {};
+				}
+				DrawCurveParameters(edit, field.Values());
+			}
 			field(&Settings::gradingExposure, { .format = "%.2f EV" });
 			field(&Settings::temperature, { .format = "%.0f" });
 			field(&Settings::tint, { .format = "%.2f" });
@@ -804,6 +831,29 @@ namespace cs::features
 			field(&Settings::gameCinematic, { .format = "%.2f" });
 			field(&Settings::gameTint, { .format = "%.2f" });
 			field(&Settings::gameFade, { .format = "%.2f" });
+		}
+	}
+
+	// Upstream ColorGrading's per-curve sliders for Custom: the curve's parameters, each with a Reset to its default.
+	void PostProcessing::DrawCurveParameters(settings::SettingsEdit& a_edit, Settings& a_values)
+	{
+		static constexpr std::array<std::string_view, 8> kIds{ "CurveParameter0", "CurveParameter1", "CurveParameter2", "CurveParameter3",
+			"CurveParameter4", "CurveParameter5", "CurveParameter6", "CurveParameter7" };
+		const auto curve = (std::min)(a_values.tonemapper, static_cast<std::uint32_t>(pp::kTonemappers.size() - 1));
+		const auto& tonemapper = pp::kTonemappers[curve];
+		auto parameters = pp::CurveParameters(a_values, curve);
+		bool changed = false;
+		for (const auto& parameter : tonemapper.parameters) {
+			float value = parameters[parameter.slot];
+			const ui::FieldSpec spec{ .id = kIds[parameter.slot], .look = { .label = parameter.name, .help = "A parameter of the curve (upstream Color Grading's).", .format = parameter.min < 0.01f && parameter.min > 0.0f ? "%.4f" : "%.2f" } };
+			if (a_edit.Apply(ui::EditSetting(spec, value, tonemapper.defaults[parameter.slot], settings::Range<float>{ parameter.min, parameter.max }))) {
+				parameters[parameter.slot] = value;
+				changed = true;
+			}
+		}
+		if (changed) {
+			a_values.curveParameters = { parameters[0], parameters[1], parameters[2], parameters[3] };
+			a_values.curveParameters2 = { parameters[4], parameters[5], parameters[6], parameters[7] };
 		}
 	}
 

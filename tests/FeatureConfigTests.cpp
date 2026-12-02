@@ -24,6 +24,7 @@
 #include "SubsurfaceScatteringSettings.h"
 #include "TerrainVariationSettings.h"
 #include "VanillaPBRSettings.h"
+#include "WhiteBalance.h"
 #include "World/WeatherVariableRegistry.h"
 
 #include "Check.h"
@@ -291,6 +292,66 @@ namespace
 		CHECK(loaded.Evaluate(base, "0x3~fallout4.esm", "0x4~fallout4.esm", 0.0f).SkyIBLScale == 4.0f);
 	}
 
+	void TestPostProcessing()
+	{
+		namespace pp = cs::features::post_processing;
+		std::string error;
+		// Looks and curves are saved by name; configs from the index era read by that era's order.
+		const auto read = [&](std::string_view a_text, pp::Settings& a_value) {
+			a_value = {};
+			return ParseTable(pp::kSchema, toml::parse(a_text), a_value, error);
+		};
+		pp::Settings value;
+		CHECK(read("Look = 3\nTonemapper = 9\n", value) && value.look == 3 && value.tonemapper == 9);
+		CHECK(read("Look = 4\n", value) && value.look == pp::kCustomLook);
+		CHECK(read("Look = 99\nTonemapper = -2\n", value) && value.look == pp::kCustomLook && value.tonemapper == 0);
+		CHECK(read("Look = 'AgX'\nTonemapper = 'Lottes'\n", value) && value.look == 2 && value.tonemapper == 8);
+		CHECK(read("Look = 'Custom'\n", value) && value.look == pp::kCustomLook);
+		CHECK(!read("Look = 'Not a look'\n", value));
+		value = {};
+		value.look = 3;
+		const auto saved = SerializeFull(pp::kSchema, value);
+		CHECK(saved["Look"].value<std::string>() == "ENB-style" && saved["Tonemapper"].value<std::string>() == "ACES");
+
+		// The frame matches the formulas before Resolve, and Custom entered from a look gives the same frame.
+		const pp::FrameInputs dusk{ .interior = false, .day = 0.3f };
+		for (std::uint32_t look = 0; look < pp::kLooks.size(); ++look) {
+			pp::Settings settings{};
+			settings.look = look;
+			settings.nightExposureOffset = 0.75f;
+			pp::Normalize(settings);
+			const auto frame = pp::Resolve(settings, dusk);
+			CHECK(frame.compensationEV == pp::Exposure(settings) + 0.7f * settings.nightExposureOffset);
+			CHECK(frame.values.contrast == settings.contrast * pp::kLooks[look].contrast);
+			CHECK(frame.values.meteringLow == pp::Metering(settings)[0] && frame.values.meteringHigh == pp::Metering(settings)[1]);
+			const auto custom = pp::Resolve(pp::EnterCustom(settings), dusk);
+			CHECK(custom.values.look == pp::kCustomLook);
+			CHECK(custom.compensationEV == frame.compensationEV && custom.darkestEV == frame.darkestEV);
+			CHECK(custom.values.contrast == frame.values.contrast && custom.values.saturation == frame.values.saturation);
+			CHECK(custom.values.tonemapper == frame.values.tonemapper && custom.values.bloomIntensity == frame.values.bloomIntensity);
+			CHECK(custom.values.meteringLow == frame.values.meteringLow && custom.values.meteringHigh == frame.values.meteringHigh);
+			CHECK(pp::CurveParameters(custom.values, custom.values.tonemapper) == pp::CurveParameters(frame.values, frame.values.tonemapper));
+			CHECK(frame.grade.Neutral() && custom.grade.Neutral());
+		}
+		// Custom's parameters: all zero is the curve's defaults; set ones apply to their curve only.
+		pp::Settings custom{};
+		custom.look = pp::kCustomLook;
+		custom.tonemapper = 9;
+		CHECK(pp::CurveParameters(custom, 9) == pp::kTonemappers[9].defaults);
+		custom.curveParameters = { 1.0f, 6.0f, 0.0f, 0.0f };
+		CHECK(pp::CurveParameters(custom, 9)[1] == 6.0f && pp::CurveParameters(custom, 2) == pp::kTonemappers[2].defaults);
+		// Interiors count as day: no night offset, the interior one instead.
+		const auto interior = pp::Resolve(pp::Settings{}, { .interior = true, .day = 0.0f });
+		CHECK(interior.compensationEV == pp::Exposure(pp::Settings{}) + pp::Settings{}.interiorExposureOffset && interior.nightTint == 0.0f);
+
+		// White balance: 6500 K without tint is D65 within upstream's tolerance; warmer sources are not; a positive tint
+		// moves the source toward green (higher y).
+		CHECK(pp::NearD65(pp::WhiteBalanceSource(6500.0f, 0.0f)));
+		CHECK(!pp::NearD65(pp::WhiteBalanceSource(3200.0f, 0.0f)) && !pp::NearD65(pp::WhiteBalanceSource(6500.0f, 0.5f)));
+		CHECK(pp::WhiteBalanceSource(6500.0f, 0.5f)[1] > pp::WhiteBalanceSource(6500.0f, 0.0f)[1]);
+		CHECK(pp::WhiteBalanceSource(3200.0f, 0.0f)[0] > pp::WhiteBalanceSource(6500.0f, 0.0f)[0]);
+	}
+
 	void TestInvalidDocument(const Registry& a_registry, const std::filesystem::path& a_path)
 	{
 		const std::string invalid = "[features.ScreenSpaceShadows\nload = true\n";
@@ -449,6 +510,7 @@ int main()
 		TestSettingsTransactions(registry, directory / "transactions.toml");
 		TestWeatherProfiles(registry, directory / "weather.toml");
 		TestWeatherProfileRobustness();
+		TestPostProcessing();
 		TestLightAuthoring();
 	} catch (const std::exception& error) {
 		std::cerr << "Unexpected exception: " << error.what() << '\n';

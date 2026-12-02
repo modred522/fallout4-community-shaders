@@ -4,6 +4,7 @@
 // both), so distant clouds sink into the horizon haze. CS_CloudCoverage reduces the game's 2D cloud layers (Cloud
 // Shadows' occlusion cube) to the share of sky they cover, which steers the volumetric coverage.
 
+#include "FO4/Atmosphere/FogModel.hlsli"
 #include "FO4/Atmosphere/Lut.hlsli"
 #include "FO4/Atmosphere/VolumetricClouds.hlsli"
 #include "FO4/FO4ShaderData.hlsli"
@@ -86,17 +87,13 @@ float AtmosphereTransmittance(Atmosphere::Params a_p, float3 a_origin, float3 a_
 }
 
 // The weather's fog in front of the sky (FO4/Atmosphere/Fog.hlsli SkyFog without the veil): a ground layer out to the
-// fog distance along the horizon and up to the layer's top above it.
+// fog distance along the horizon and up to the layer's top above it. Unlike SkyFog it keeps the layer's density at the
+// camera along the whole path (no FogPathDepth rise), so it is the denser of the two toward the zenith.
 float WeatherFogTransmittance(float3 a_dir)
 {
 	const Atmosphere::Frame f = Atmosphere::MakeFrame(FO4SharedData::AtmosphereData);
-	const float4 fog = f.heightFog;
-	const float skyDistance = f.fogSkyDistance;
-	[branch] if (skyDistance <= 0.0) return 1.0;
-	const float layerTop = max(fog.z + 3.0 / max(fog.w, 1e-4) - f.cameraZ, 0.2);
-	const float distance = a_dir.z > 0.0 ? min(skyDistance, layerTop / a_dir.z) : skyDistance;
-	const float layer = exp(-(f.cameraZ - fog.z) * fog.w);
-	const float opticalDepth = fog.x * distance * (fog.y + (1.0 - fog.y) * min(layer, 64.0));
+	[branch] if (f.fogSkyDistance <= 0.0) return 1.0;
+	const float opticalDepth = f.heightFog.x * Atmosphere::SkyFogDistance(f, a_dir) * Atmosphere::FogProfile(f, Atmosphere::FogLayer(f, f.cameraZ));
 	return max(exp(-opticalDepth), 1.0 - f.fogMaxOpacity);
 }
 
