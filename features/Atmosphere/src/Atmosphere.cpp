@@ -1194,12 +1194,11 @@ namespace cs::features
 			const float target = -kSix + 2.0f * kSix * std::clamp(progress, -1.0f, 1.0f);
 			const float elevation = std::asin(std::clamp(_inputs.sunDir.z, -1.0f, 1.0f));
 			_inputs.twilightLift = (std::max)(target - elevation, 0.0f);
-			// The W0.3 review: the sky's sun no higher than the disc while it is up, and than the horizon while it is down. The
-			// engine puts the disc on the horizon before the sunrise window's middle and after the sunset window's (half
-			// fSunAlphaTransTime, Sky Sync's GetSunHorizonHours), where the target crosses 0, so this binds only where a
-			// short window's target climbs faster than the disc.
-			if (_settings.fixTwilightLift)
-				_inputs.twilightLift = (std::min)(_inputs.twilightLift, (std::max)(-elevation, 0.0f));
+			// The sky's sun no higher than the disc while it is up, and than the horizon while it is down. The engine puts the
+			// disc on the horizon before the sunrise window's middle and after the sunset window's (half fSunAlphaTransTime,
+			// Sky Sync's GetSunHorizonHours), where the target crosses 0, so this binds only where a short window's target
+			// climbs faster than the disc.
+			_inputs.twilightLift = (std::min)(_inputs.twilightLift, (std::max)(-elevation, 0.0f));
 		}
 
 		// Calibration: the game's directional light divided by this model's transmittance gives the illuminance above
@@ -1294,7 +1293,7 @@ namespace cs::features
 			_settings.fogGameAmbient };
 		// The weather's 2D cloud layers give way where the volumetric clouds drew last frame.
 		const float replaced = CloudLayersReplaced();
-		p[ATMOSPHERE_ROW_LAYERS] = { 1.0f - replaced, _settings.fixCloudJitter ? 1.0f : 0.0f, 0.0f, 0.0f };
+		p[ATMOSPHERE_ROW_LAYERS] = { 1.0f - replaced, 0.0f, 0.0f, 0.0f };
 		p[ATMOSPHERE_ROW_VEIL] = { _inputs.fogVeil * fogDensity, _inputs.fogVeilStart, 1.0f / (std::max)(_inputs.fogVeilWidth, 1e-4f),
 			_inputs.interior ? 0.0f : authored * _settings.coveredStockFog };
 		const atmosphere::celestial::Inputs celestial{ .sunDisc = _inputs.sunDir,
@@ -1309,7 +1308,6 @@ namespace cs::features
 		_celestialSources = atmosphere::celestial::MakeSources(_settings, celestial);
 		p[ATMOSPHERE_ROW_SUN_DISC] = { celestialRows.sunDisc.x, celestialRows.sunDisc.y, celestialRows.sunDisc.z, celestialRows.sunDisc.w };
 		p[ATMOSPHERE_ROW_CELESTIAL] = { celestialRows.celestial.x, celestialRows.celestial.y, celestialRows.celestial.z, celestialRows.celestial.w };
-		p[ATMOSPHERE_ROW_FOG_REVIEW] = { _settings.fixSkyFogLoop ? 1.0f : 0.0f, _settings.fixFogBaseCap ? 1.0f : 0.0f, 0.0f, 0.0f };
 		return p;
 	}
 
@@ -1637,10 +1635,7 @@ namespace cs::features
 		inputs.skyDirection = _settings.cloudSkyDirection;
 		inputs.edgeSharpness = _settings.cloudEdgeSharpness;
 		inputs.deepTint = _settings.cloudDeepTint;
-		inputs.singleOcclusion = _settings.fixCloudOcclusion;
-		inputs.unjitteredRays = _settings.fixCloudJitter;
 		inputs.cloudCellSize = _settings.fixCloudCellSize;
-		inputs.cloudPillars = _settings.fixCloudPillars;
 		inputs.lightSamples = static_cast<float>(std::clamp(_settings.cloudLightSamples, 3u, 12u));
 		inputs.lightStep = std::clamp(_settings.cloudLightStep, 0.01f, 0.2f);
 		inputs.debugView = static_cast<float>((std::min)(_settings.cloudDebugView, 4u));
@@ -2154,17 +2149,9 @@ namespace cs::features
 			field(&Settings::nightAirglow, { .format = "%.4f" });
 			field(&Settings::sunIlluminance, { .format = "%.2f" });
 		}
-		// The W0.3 review: each baseline fix of the architecture audit behind its own toggle, off until signed off.
-		if (const ui::Section section{ "atmosphere-review", "Baseline fixes (review)" }; section) {
-			field(&Settings::fixCloudOcclusion);
-			field(&Settings::fixCloudJitter);
-			field(&Settings::fixCelestialBodies);
-			field(&Settings::fixTwilightLift);
-			field(&Settings::fixSkyFogLoop);
-			field(&Settings::fixFogBaseCap);
+		// The W0 review's fixes the user adopted (2026-12-02) are part of the model; the one kept for later stays a toggle.
+		if (const ui::Section section{ "atmosphere-review", "Baseline fixes (review)" }; section)
 			field(&Settings::fixCloudCellSize);
-			field(&Settings::fixCloudPillars);
-		}
 		if (const ui::Section section{ "atmosphere-performance", "Performance" }; section) {
 			field(&Settings::skyViewSteps);
 			cs::render::profiling::KeepActive();

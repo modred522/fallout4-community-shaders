@@ -64,10 +64,10 @@ float3 CloudRetint(float3 a_color, float3 a_hue)
 
 float3 ViewRay(float2 a_uv)
 {
-	// The anti-aliasing's jitter moves the rays by a sub-pixel offset each frame, while the reprojection maps through the
-	// unjittered matrices; without the jitter (CloudDetail3.w, the W0.3 review) a still camera's history keeps still.
+	// The rays leave out the anti-aliasing's sub-pixel jitter, which the reprojection (through the unjittered matrices)
+	// does not undo, so a still camera's history keeps still (its readers: FO4/Atmosphere/CloudHistory.hlsli).
 	const float4 ndc = float4(a_uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.5, 1.0);
-	const float4 viewPoint = CloudDetail3.w > 0.5 ? mul(FrameBuffer::CameraProjUnjitteredInverse, ndc) : mul(FrameBuffer::CameraProjInverse, ndc);
+	const float4 viewPoint = mul(FrameBuffer::CameraProjUnjitteredInverse, ndc);
 	return normalize(FrameBuffer::ViewToWorld(viewPoint.xyz / viewPoint.w, false));
 }
 
@@ -462,9 +462,9 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 	March(dir, jitter, CloudMarch.x, CloudMarch.y, pixelAngle, cloud, depth, opacity);
 	OutCloud[a_id] = cloud;
 	// The sky dims what lies beyond the atmosphere by 1 - mask (Sky.hlsli CloudVisibility) and the composite again by the
-	// clouds' transmittance (cloud.a). With CloudDetail3.z (the W0.3 review) the mask holds only the share the composite
-	// leaves, so the two together dim it by the clouds' full opacity once.
-	OutDepth[a_id] = float2(depth, CloudDetail3.z > 0.5 ? 1.0 - saturate((1.0 - opacity) / max(cloud.a, 1e-4)) : opacity);
+	// clouds' transmittance (cloud.a). The mask holds only the share the composite leaves, so the two together dim it by
+	// the clouds' full opacity once.
+	OutDepth[a_id] = float2(depth, 1.0 - saturate((1.0 - opacity) / max(cloud.a, 1e-4)));
 }
 
 // The share of the upper sky the game's 2D cloud layers cover (one group, 64 directions).

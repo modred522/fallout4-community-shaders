@@ -102,7 +102,7 @@ namespace cs::features
 		bool _failed = false;
 		bool _resetAdaptation = true;
 		bool _autoExposureWasOn = false;
-		bool _adaptationHeld = false;              // the W0.3 review: the adaptation held through a lightning flash
+		bool _adaptationHeld = false;              // the adaptation held through a lightning flash
 		std::uint32_t _lutFailedTonemapper = ~0u;  // the curve whose LUT generator did not compile
 
 		winrt::com_ptr<ID3D11ComputeShader> _histogramCS, _averageCS;

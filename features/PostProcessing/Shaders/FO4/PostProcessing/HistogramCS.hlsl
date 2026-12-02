@@ -15,12 +15,11 @@ cbuffer AutoExposureCB : register(b1)
 
 	float LowPercent;
 	float HighPercent;
-	// FO4 (the W0.3 review): the sky's share of a pixel's weight (1 weighs it as any pixel; TexDepth is bound only below
-	// 1), the lerp toward a darker level (AdaptLerp is toward a brighter one) and 1 to adapt in stops.
+	// FO4: the sky's share of a pixel's weight (1 weighs it as any pixel; TexDepth is bound only below 1) and the lerp in
+	// stops toward a darker level (AdaptLerp is toward a brighter one).
 	float SkyWeight;
 	float AdaptLerpDarker;
-	float AdaptInStops;
-	float Reserved;
+	float2 Reserved;
 };
 #include "Common/PreExposure.hlsli"
 /// By ProfJack/五脚猫, 2024-2-17 UTC
@@ -171,10 +170,7 @@ float4 ComputeBoxBounds(float2 dims)
 		}
 
 		const float previous = max(1e-5, RWBufferAdaptation[0]);
-		float adaptedLum = lerp(previous, avgLum, AdaptLerp);
-		// The W0.3 review: in stops, each direction at its own rate.
-		[branch] if (AdaptInStops > 0.5)
-			adaptedLum = exp2(lerp(log2(previous), log2(max(avgLum, 1e-5)), avgLum > previous ? AdaptLerp : AdaptLerpDarker));
-		RWBufferAdaptation[0] = adaptedLum;
+		// FO4: in stops, each direction at its own rate (upstream lerps the luminance at one rate).
+		RWBufferAdaptation[0] = exp2(lerp(log2(previous), log2(max(avgLum, 1e-5)), avgLum > previous ? AdaptLerp : AdaptLerpDarker));
 	}
 }

@@ -711,8 +711,7 @@ namespace
 			ABI_AS(Trace, wind, "CloudWind"), ABI_AS(Trace, noise, "CloudNoise"), ABI_AS(Trace, march, "CloudMarch"), ABI_AS(Trace, camera, "CloudCamera"),
 			ABI_AS(Trace, phase, "CloudPhase"), ABI_AS(Trace, lighting, "CloudLighting"), ABI_AS(Trace, temporal, "CloudTemporal"),
 			ABI_AS(Trace, shadowMap, "CloudShadowMapView"), ABI_AS(Trace, shape, "CloudShape"), ABI_AS(Trace, types, "CloudTypes"), ABI_AS(Trace, high, "CloudHigh"),
-			ABI_AS(Trace, detail, "CloudDetail"), ABI_AS(Trace, shade, "CloudShade"), ABI_AS(Trace, detail2, "CloudDetail2"), ABI_AS(Trace, detail3, "CloudDetail3"),
-			ABI_AS(Trace, review, "CloudReview") };
+			ABI_AS(Trace, detail, "CloudDetail"), ABI_AS(Trace, shade, "CloudShade"), ABI_AS(Trace, detail2, "CloudDetail2"), ABI_AS(Trace, detail3, "CloudDetail3") };
 		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/CloudTraceCS.hlsl", a_root, "cs_5_0", "CS_CloudTrace", { { "FO4CS_SUBSTRATE", "" } }, "VolumetricClouds", 0, sizeof(Trace), trace);
 			!error.empty())
 			return error;
@@ -731,7 +730,7 @@ namespace
 			ABI_AS(Exposure, exposureCompensation, "ExposureCompensation"), ABI_AS(Exposure, purkinjeStartEV, "PurkinjeStartEV"),
 			ABI_AS(Exposure, purkinjeMaxEV, "PurkinjeMaxEV"), ABI_AS(Exposure, purkinjeStrength, "PurkinjeStrength"), ABI_AS(Exposure, exposureTarget, "ExposureTarget"),
 			ABI_AS(Exposure, lowPercent, "LowPercent"), ABI_AS(Exposure, highPercent, "HighPercent"), ABI_AS(Exposure, skyWeight, "SkyWeight"),
-			ABI_AS(Exposure, adaptLerpDarker, "AdaptLerpDarker"), ABI_AS(Exposure, adaptInStops, "AdaptInStops"), ABI_AS(Exposure, reserved, "Reserved") };
+			ABI_AS(Exposure, adaptLerpDarker, "AdaptLerpDarker"), ABI_AS(Exposure, reserved, "Reserved") };
 		if (auto error = CheckPassBuffer(a_root / "FO4/PostProcessing/HistogramCS.hlsl", a_root, "cs_5_0", "CS_Histogram", {}, "AutoExposureCB", 1, sizeof(Exposure), exposure);
 			!error.empty())
 			return error;

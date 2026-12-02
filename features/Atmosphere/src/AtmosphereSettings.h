@@ -26,7 +26,7 @@ namespace cs::features::atmosphere
 		float cloudRelight = 0.5f;
 		float sunGlare = 1.0f;
 		float starBrightness = 1.0f;
-		// The sun and moon the sky draws itself (fixCelestialBodies). The disc's angular diameter (degrees; the real sun
+		// The sun and moon the sky draws itself outdoors. The disc's angular diameter (degrees; the real sun
 		// 0.53) and its mean luminance over a white surface lit by the same sunlight: physically pi over its solid angle,
 		// about 46,000 at 0.53 degrees, which bloom, local exposure and the anti-aliasing cannot carry.
 		float sunDiameter = 0.53f;
@@ -39,7 +39,7 @@ namespace cs::features::atmosphere
 		float multipleScattering = 1.0f;
 		// Night.
 		float moonBrightness = 1.0f;
-		// The moon's disc (fixCelestialBodies): its mean luminance over a white surface lit by its own light. The game's
+		// The moon's disc the sky draws: its mean luminance over a white surface lit by its own light. The game's
 		// moon is drawn about six times wider than the real one, where physically its disc would sit about 1300 times above
 		// that surface, far past the tone curve, so its texture would be lost. Under NAC's moonlight 30 matches the weather's
 		// moon, 50 sits a little brighter with the maria intact and 80 starts to wash them out (2026-12-02, w03b_moon).
@@ -153,16 +153,9 @@ namespace cs::features::atmosphere
 		float cloudEdgeSharpness = 1.0f;      // how much narrower the edge's ramp is inside the solid bodies (1: the user's pick, 2026-12-01)
 		float cloudDeepTint = 0.5f;           // how far the diffused light deep in a cloud turns to the sky light's colour (0.5: decks as grey as NAC's, 2026-12-01)
 		std::uint32_t cloudDebugView = 0;     // development views: 1 the optical depth toward the light, 2 the light alone, 3 the sky light alone, 4 the opacity
-		// The W0.3 review (architecture audit 2.2): each baseline fix behind its own toggle, off until the user signs it off.
-		bool fixCloudOcclusion = false;   // the sun, moon and stars behind a volumetric cloud dimmed once, not twice
-		bool fixCloudJitter = false;      // the cloud trace's rays without the anti-aliasing's jitter, which its reprojection does not undo
-		bool fixCelestialBodies = false;  // the sky draws the sun's disc and relights the moon by their own light (item 3d)
-		bool fixTwilightLift = false;     // the sky's sun is not raised above the disc while it is up, nor above the horizon (item 3a)
-		bool fixSkyFogLoop = false;       // the fog over the sky is lit by the clear sky, not by the drawn sky that holds it (item 5)
-		bool fixFogBaseCap = false;       // the height fog no denser under its base than at it (item 6)
-		// The W0 review's cloud shapes, from the parked WIP (1981995c); its per-weather looks wait for the weather profiles (W5).
+		// The W0 review's cloud shape kept for later (2026-12-02): from the parked WIP (1981995c), decided with the weather
+		// profiles' largest cloud sizes (W5). The other W0 fixes are part of the model.
 		bool fixCloudCellSize = false;  // a cloud's size averaged over the weather map's cells, not the strongest cell's
-		bool fixCloudPillars = false;   // small and weak cells and the fragments stay low
 		// Quality.
 		std::uint32_t skyViewSteps = 48;
 	};
@@ -316,14 +309,7 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudJitter", "Cloud sample pattern", &Settings::cloudJitter, {}, settings::Range{ 0u, 1u } }.Help("The march's per-pixel start offsets: 0 white noise each frame, 1 each pixel's own random start stepped by the golden ratio each frame (evener over the frames the history averages, averages away faster)."),
 			settings::Field{ "CloudFreeze", "Freeze the clouds", &Settings::cloudFreeze }.Help("Development aid: the clouds stop drifting with the wind and stay the same between captures."),
 			settings::Field{ "CloudReplaceLayers", "Replace the 2D clouds", &Settings::cloudReplaceLayers }.Help("Where the volumetric clouds draw, the weather's 2D cloud layers fade out and the surfaces take the volumetric clouds' shadows (through Cloud Shadows)."),
-			settings::Field{ "FixCloudOcclusion", "Fix: clouds hide the sun once", &Settings::fixCloudOcclusion }.Help("Review toggle (W0.3, item 1): the sun, moon and stars behind a volumetric cloud are dimmed by its opacity once. Off, the sky dims them by the opacity and the cloud's composite again by its transmittance: a cloud of opacity 0.5 leaves a quarter of them."),
-			settings::Field{ "FixCelestialBodies", "Fix: the sky draws the sun and moon", &Settings::fixCelestialBodies }.Help("Review toggle (W0.3, item 3d): the sky shader draws the sun as a limb-darkened disc lit by the measured sunlight and relights the moon's phase texture by the moonlight, both through the atmosphere's transmittance, the sky's fog and the volumetric clouds; neither is drawn into the reflection cube. Off, both keep the weather's billboard textures and their painted glow."),
-			settings::Field{ "FixTwilightLift", "Fix: the sky's sun stays with the disc", &Settings::fixTwilightLift }.Help("Review toggle (W0.3, item 3a): the sky's sun (the sky's glow and the light the atmosphere and the fog are lit by) is never raised above the disc while the disc is up, nor above the horizon while it is down. Off, a climate whose sunrise or sunset window is shorter than about 1.3 hours raises the sky's sun up to a few degrees above the disc just after sunrise and before sunset. With four-hour windows (NAC's climate) both settings look the same."),
-			settings::Field{ "FixSkyFogLoop", "Fix: the sky's fog does not light itself", &Settings::fixSkyFogLoop }.Help("Review toggle (W0.3, item 5): the fog in front of the sky takes the clear sky behind it as its ambient. The sky-fog cube it read holds the sky as drawn, this fog included, so the fog lit itself from the last frames: its sunlit glow came back over and over (brighter toward the sun), the sky behind it lost the fog's absorption on every pass (darker away from it), and the horizon lagged behind changes. On a clear day the horizon changes by up to about 7 percent. Surfaces' fog still fades into the sky as drawn."),
-			settings::Field{ "FixFogBaseCap", "Fix: no denser fog under its base", &Settings::fixFogBaseCap }.Help("Review toggle (W0.3, item 6): under the weather's or the cell's fog height (its height mid) the fog stays as dense as at it, as the stock height factor stays between the high density scale and 1. Off, the density keeps growing downward, up to 64 times: in NAC's misty weathers (height mid 600, high density scale 0.25) about twice as dense at sea level, and much denser on the floor of a cell whose fog height lies far above it."),
-			settings::Field{ "FixCloudJitter", "Fix: unjittered cloud rays", &Settings::fixCloudJitter }.Help("Review toggle (W0.3, item 2): the cloud trace's rays leave out the anti-aliasing's sub-pixel jitter, which the history's reprojection does not undo. The composite and the sky's mask then look the history up at their direction's unjittered position, so the anti-aliasing still gets the jitter it expects. Off, the history resamples each frame at another jitter offset, which softens the clouds; on, they are sharper, and the trace's noise and its 2x2 refresh pattern show a little more at their edges."),
 			settings::Field{ "FixCloudCellSize", "Fix: cloud sizes blend between cells", &Settings::fixCloudCellSize }.Help("Review toggle (W0, cloud shapes): a cloud's size, which sets how deep its body is and how it is shaped, is averaged over the weather map's overlapping cells, weighted by their strength, instead of taken from the strongest cell alone. Off, the size jumps where two cells' strengths cross, which can step a cloud that spans both into blocks with straight sides (seen with per-weather limits on the largest clouds); with the default coverage only some outlines change. The weather map is rebuilt when this changes."),
-			settings::Field{ "FixCloudPillars", "Fix: small clouds stay low", &Settings::fixCloudPillars }.Help("Review toggle (W0, cloud shapes): small and weak clouds stay low, as small fair-weather cumulus are wider than tall. The loose fragments stay in the layer's lowest 40 percent, the smallest cells keep half their body's depth and the weakest, which a low coverage shrinks to a narrow core, 35 percent of it. Off, the fragments spread over the cloud type's whole height: seen from the side, a spray of them rises above the cumulus tops, and in clear weather they can stack into a column."),
 			settings::Field{ "SkyViewSteps", "Sky-view steps", &Settings::skyViewSteps, {}, settings::Range{ 8u, 64u } }.Help("Ray-march steps of the per-frame sky-view LUT.") }
 	};
 }

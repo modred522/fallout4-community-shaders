@@ -81,10 +81,10 @@ namespace Atmosphere
 		const Params p = Current();
 		const float r = CameraRadius(p);
 		const float3 view = length > 0.0 ? a_offset * (f.unitsToKm / length) : float3(0.0, 0.0, 1.0);
-		// The sky behind: the sky-fog cube, the sky as drawn. Under the W0.3 review the fog over the sky takes the clear
-		// sky instead: the cube holds this fog, which then lit itself, 1 / (1 - albedo * opacity) at the horizon.
+		// The sky behind: the sky-fog cube, the sky as drawn, for surfaces; the fog over the sky takes the clear sky, as the
+		// cube holds this fog, which would light itself, 1 / (1 - albedo * opacity) at the horizon.
 		float3 behind;
-		[branch] if (a_overSky && f.skyFogClearSky)
+		[branch] if (a_overSky)
 		{
 			float3 up = view;
 			up.z = max(up.z, 0.035);

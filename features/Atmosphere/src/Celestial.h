@@ -14,7 +14,7 @@
 
 namespace cs::features::atmosphere::celestial
 {
-	// The sun and moon as the sky draws them (the W0.3 review's item 3d, FO4/Atmosphere/Sky.hlsli Sun and Moon). Where
+	// The sun and moon as the sky draws them outdoors (FO4/Atmosphere/Sky.hlsli Sun and Moon). Where
 	// they stand stays the game's and Sky Sync's (the billboards' placement, their fades, the scene light); how they look
 	// is the atmosphere's, from the light each casts: the disc's luminance is a multiple of a white surface lit by that
 	// light (FO4 units, which carry no 1/pi, so that surface's radiance is the illuminance itself).

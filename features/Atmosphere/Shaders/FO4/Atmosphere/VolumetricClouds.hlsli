@@ -57,12 +57,8 @@ cbuffer VolumetricClouds : register(b0)
 	// 3 the sky light alone, 4 the opacity), w the share of the sky light on a surface facing back along the view over the sphere's mean.
 	float4 CloudDetail2;
 	// x the edge sharpness (the ramp from clear to opaque narrowed up to tenfold), y how far the diffused light deep in a
-	// cloud turns to the sky light's colour; the W0.3 review's fixes: z 1 the sky's mask holds the share of what lies beyond
-	// the clouds that the composite leaves, w 1 the rays leave out the anti-aliasing's jitter.
+	// cloud turns to the sky light's colour, zw reserved.
 	float4 CloudDetail3;
-	// The W0 review's cloud shapes (from the parked WIP, 1981995c): x 1 small and weak cells and the fragments stay low
-	// (FixCloudPillars); yzw reserved. The cells' size (FixCloudCellSize) is the weather map's (CloudNoiseCS.hlsl).
-	float4 CloudReview;
 };
 
 // The noise and weather textures tile: a wrapping sampler.
@@ -146,10 +142,9 @@ namespace Clouds
 		const float tower = 1.0 + 0.7 * smoothstep(0.7, 1.0, convection) * smoothstep(0.75, 1.0, size) * smoothstep(0.6, 0.95, a_variation);
 		const float cumulus = lerp(0.7, 3.2, size * lerp(0.6, 1.0, convection)) * lerp(0.85, 1.15, a_variation) * tower;
 		float depth = a_type < 0.5 ? lerp(stratus, stratocumulus, a_type * 2.0) : lerp(stratocumulus, cumulus, a_type * 2.0 - 1.0);
-		// The W0 review (FixCloudPillars): the smallest cells stay low, as cumulus humilis are wider than tall. At the
-		// envelope's full depth a small cell, which the coverage shrinks to its core, stood as a thin pillar.
-		if (CloudReview.x > 0.5)
-			depth *= lerp(0.5, 1.0, saturate(size / 0.5));
+		// The smallest cells stay low, as cumulus humilis are wider than tall. At the envelope's full depth a small cell,
+		// which the coverage shrinks to its core, stood as a thin pillar.
+		depth *= lerp(0.5, 1.0, saturate(size / 0.5));
 		return float2(base, depth * CloudShape.z);
 	}
 
@@ -313,10 +308,9 @@ namespace Clouds
 			{
 				const float3 profile = ColumnProfile(a_position.xy);
 				float2 range = BodyRange(column.y, column.w, profile);
-				// The W0 review (FixCloudPillars): weak cells stay low. At a low coverage a cell keeps only a narrow core, which
-				// at its size's full height stood as a pillar (NAC_HalfClear toward the sun); the strong cores keep theirs.
-				if (CloudReview.x > 0.5)
-					range.y *= lerp(0.35, 1.0, saturate(column.x / 0.6));
+				// Weak cells stay low. At a low coverage a cell keeps only a narrow core, which at its size's full height stood
+				// as a pillar (NAC_HalfClear toward the sun); the strong cores keep theirs.
+				range.y *= lerp(0.35, 1.0, saturate(column.x / 0.6));
 				const float h = (a_position.z - CloudShell.x - range.x) / max(range.y, 1e-3);
 				[branch] if (h >= 0.0 && h < 1.0)
 				{
@@ -335,9 +329,9 @@ namespace Clouds
 			const float legacy = (a_position.z - CloudShell.x) / max(CloudShell.y - CloudShell.x, 1e-3);
 			[branch] if (CloudTypes.x > 0.0 && bodyFade > 0.0 && base * scale < 1.0 && legacy > 0.0 && legacy < 1.0)
 			{
-				// The W0 review (FixCloudPillars): the fragments stay in the layer's lowest 40 percent, as cumulus humilis and
-				// fractus are low and flat; over the type's full profile a fragment's small footprint rose a couple of km.
-				const float low = CloudReview.x > 0.5 ? saturate((0.4 - legacy) / 0.15) : 1.0;
+				// The fragments stay in the layer's lowest 40 percent, as cumulus humilis and fractus are low and flat; over the
+				// type's full profile a fragment's small footprint rose a couple of km.
+				const float low = saturate((0.4 - legacy) / 0.15);
 				const float fragment = ShapeBase(a_position, a_footprint, CloudNoise.x, HeightGradient(legacy, column.y) * low, saturate(field * CloudTypes.x * bodyFade), 1.0);
 				if (fragment > base * scale) {
 					base = fragment;

@@ -53,18 +53,14 @@
 // The fog's near veil: x optical depth (between y and y + 1 / z km from the camera), y its start (km), z one over its
 // width (per km); w the stock fog's share outdoors (covered weathers; FO4/Atmosphere/Fog.hlsli StockShare).
 #define ATMOSPHERE_ROW_VEIL 19
-// x the visibility of the game's 2D cloud layers (the volumetric clouds replace them), y 1 while the volumetric clouds'
-// history is traced without the anti-aliasing's jitter (FO4/Atmosphere/CloudHistory.hlsli; the W0.3 review), zw reserved.
+// x the visibility of the game's 2D cloud layers (the volumetric clouds replace them), yzw reserved.
 #define ATMOSPHERE_ROW_LAYERS 20
 // xyz the drawn sun disc's direction (without the twilight lift), w its angular radius (radians).
 #define ATMOSPHERE_ROW_SUN_DISC 21
-// The sun and moon the sky draws itself (FO4/Atmosphere/Sky.hlsli Sun and Moon; the W0.3 review): x the sun disc's mean
-// luminance and y the full texture moon's, above the atmosphere (FO4 units), z 1 while the sky draws them, w reserved.
+// The sun and moon the sky draws itself (FO4/Atmosphere/Sky.hlsli Sun and Moon): x the sun disc's mean luminance and y
+// the full texture moon's, above the atmosphere (FO4 units), z 1 while the sky draws them (outdoors), w reserved.
 #define ATMOSPHERE_ROW_CELESTIAL 22
-// The W0.3 review's fog terms: x 1 while the fog over the sky takes the clear sky behind it as its ambient rather than
-// the sky-fog cube, which holds that fog (FO4/Atmosphere/Fog.hlsli HeightFog, item 5); y 1 while the height profile
-// stops growing under its base (FO4/Atmosphere/FogModel.hlsli FogProfile, item 6); zw reserved.
-#define ATMOSPHERE_ROW_FOG_REVIEW 23
+// Row 23 is reserved.
 #define ATMOSPHERE_ROW_COUNT 24
 
 #endif

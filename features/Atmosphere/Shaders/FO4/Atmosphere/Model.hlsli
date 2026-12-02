@@ -75,8 +75,6 @@ namespace Atmosphere
 		float fogPhase;
 		float fogMaxOpacity;
 		float fogSkyDistance;   // the fog's distance over the sky (km); 0 without fog
-		bool skyFogClearSky;    // the fog over the sky takes the clear sky as its ambient (Fog.hlsli HeightFog)
-		bool fogBaseCap;        // the height profile stops growing under its base (FogModel.hlsli FogProfile)
 		float aerialDistance;   // km
 		bool aerialValid;       // the aerial volume and the ambient exist
 		float volumetricRange;  // km
@@ -93,12 +91,11 @@ namespace Atmosphere
 		float4 veil;             // the near veil: x optical depth, y start (km), z 1 / width (per km)
 		float stockFogShare;     // the stock fog's share outdoors (covered weathers)
 		float layerVisibility;   // the game's 2D cloud layers (the volumetric clouds replace them)
-		bool cloudUnjittered;    // the clouds' history is traced without the anti-aliasing's jitter (CloudHistory.hlsli)
 		float3 sunDisc;          // the drawn sun disc's direction (without the twilight lift)
 		float sunRadius;         // its angular radius (radians)
 		float sunLuminance;      // the sun disc's mean luminance above the atmosphere (FO4 units)
 		float moonLuminance;     // the full texture moon's mean luminance above the atmosphere (FO4 units)
-		bool celestialBodies;    // the sky draws the sun and moon itself (Sky.hlsli Sun, Moon)
+		bool celestialBodies;    // the sky draws the sun and moon itself (outdoors; Sky.hlsli Sun, Moon)
 	};
 
 	Frame MakeFrame(float4 a[ATMOSPHERE_ROW_COUNT])
@@ -121,8 +118,6 @@ namespace Atmosphere
 		f.fogPhase = a[ATMOSPHERE_ROW_FOG_LOOK].y;
 		f.fogMaxOpacity = a[ATMOSPHERE_ROW_FOG_LOOK].z;
 		f.fogSkyDistance = a[ATMOSPHERE_ROW_FOG_LOOK].w;
-		f.skyFogClearSky = a[ATMOSPHERE_ROW_FOG_REVIEW].x > 0.5;
-		f.fogBaseCap = a[ATMOSPHERE_ROW_FOG_REVIEW].y > 0.5;
 		f.aerialDistance = a[ATMOSPHERE_ROW_VOLUMES].x;
 		f.aerialValid = a[ATMOSPHERE_ROW_VOLUMES].y > 0.5;
 		f.volumetricRange = a[ATMOSPHERE_ROW_VOLUMES].z;
@@ -139,7 +134,6 @@ namespace Atmosphere
 		f.veil = a[ATMOSPHERE_ROW_VEIL];
 		f.stockFogShare = a[ATMOSPHERE_ROW_VEIL].w;
 		f.layerVisibility = a[ATMOSPHERE_ROW_LAYERS].x;
-		f.cloudUnjittered = a[ATMOSPHERE_ROW_LAYERS].y > 0.5;
 		f.sunDisc = a[ATMOSPHERE_ROW_SUN_DISC].xyz;
 		f.sunRadius = a[ATMOSPHERE_ROW_SUN_DISC].w;
 		f.sunLuminance = a[ATMOSPHERE_ROW_CELESTIAL].x;

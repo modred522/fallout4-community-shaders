@@ -211,7 +211,7 @@ namespace cs::features
 		[[nodiscard]] float CloudLayersReplaced() const noexcept { return _cloudLayersReplaced.load(std::memory_order_relaxed); }
 		bool _cloudMapVolumetric = false;
 		float _cloudWindX = 0.0f, _cloudWindY = 0.0f;
-		// The sun's and moon's light that reaches the camera, for Post Processing's glare (W0.3 review, item 3d): the
+		// The sun's and moon's light that reaches the camera, for Post Processing's glare: the
 		// sources from the frame's parameters, the game's 2D layers' share at the post-deferred prepass (before the
 		// volumetric clouds take Cloud Shadows' cube over), the rest once the clouds and the fog are rendered.
 		void UpdateBrightSources();

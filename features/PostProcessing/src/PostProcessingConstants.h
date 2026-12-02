@@ -29,12 +29,11 @@ namespace cs::features::post_processing
 		// Upstream's padding; the FO4 histogram reads its trimmed range here.
 		float lowPercent;   // LowPercent
 		float highPercent;  // HighPercent
-		// FO4 (the W0.3 review): the sky's share of a pixel's weight (1 weighs it as any pixel), the lerp toward a darker
-		// level (adaptLerp is toward a brighter one) and 1 to adapt in stops.
+		// FO4: the sky's share of a pixel's weight (1 weighs it as any pixel) and the lerp in stops toward a darker level
+		// (adaptLerp is toward a brighter one).
 		float skyWeight;        // SkyWeight
 		float adaptLerpDarker;  // AdaptLerpDarker
-		float adaptInStops;     // AdaptInStops
-		float reserved;         // Reserved
+		float reserved[2];      // Reserved
 	};
 	static_assert(sizeof(AutoExposureConstants) == 64);
 

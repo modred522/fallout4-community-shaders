@@ -65,7 +65,7 @@ namespace cs::features::atmosphere::celestial
 	Rows MakeRows(const Settings& a_settings, const Inputs& a_inputs) noexcept
 	{
 		const float radius = SunRadius(a_settings);
-		const bool drawn = a_settings.fixCelestialBodies && !a_inputs.interior;
+		const bool drawn = !a_inputs.interior;
 		// Never above the physical ratio, past which the disc would carry more light than the sunlight it stands for.
 		const float sunRatio = (std::min)(a_settings.sunDiscBrightness, PhysicalDiscRatio(radius));
 		Rows rows;
@@ -78,8 +78,8 @@ namespace cs::features::atmosphere::celestial
 	std::array<Source, 2> MakeSources(const Settings& a_settings, const Inputs& a_inputs) noexcept
 	{
 		std::array<Source, 2> sources{};
-		// The weather's billboards keep their painted glow and lens flare; the glare is the drawn discs' only.
-		if (!a_settings.fixCelestialBodies || a_inputs.interior)
+		// Interiors keep the weather's billboards with their painted glow and lens flare; the glare is the drawn discs' only.
+		if (a_inputs.interior)
 			return sources;
 		// The glare stands for the light itself, not the disc's capped luminance (MakeRows).
 		sources[kSun] = { a_inputs.sunDisc, SunRadius(a_settings), (std::max)(a_inputs.sunIlluminance * a_inputs.sunFade, 0.0f) };
