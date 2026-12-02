@@ -247,9 +247,9 @@ namespace cs::features::atmosphere
 
 	// One slab of the shape noise a frame (its Worley octaves are the heaviest part), then the detail noise, the weather
 	// map and the mips.
-	bool VolumetricClouds::Generate(ID3D11DeviceContext* a_context)
+	bool VolumetricClouds::Generate(ID3D11DeviceContext* a_context, bool a_cellSize)
 	{
-		if (_generated)
+		if (_generated && a_cellSize == _weatherCellSize)
 			return true;
 		cs::engine::ComputeOMScope scope(a_context, 0, 0, 2, 1);
 		cs::render::annotation::ScopedEvent event("Atmosphere::CloudNoise");
@@ -267,15 +267,17 @@ namespace cs::features::atmosphere
 			++_shapeSlab;
 			return false;
 		}
-		_noiseCB->Update(NoiseCB{ { static_cast<float>(kDetailSize), 2.0f, 0.0f, 0.0f } });
-		a_context->CSSetConstantBuffers(0, 1, &buffer);
-		ID3D11UnorderedAccessView* uav = _detail->uav.get();
-		a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-		a_context->CSSetShader(_detailCS.get(), nullptr, 0);
-		a_context->Dispatch(Groups(kDetailSize, 4), Groups(kDetailSize, 4), Groups(kDetailSize, 4));
-		a_context->CSSetUnorderedAccessViews(0, 1, none, nullptr);
+		if (!_generated) {
+			_noiseCB->Update(NoiseCB{ { static_cast<float>(kDetailSize), 2.0f, 0.0f, 0.0f } });
+			a_context->CSSetConstantBuffers(0, 1, &buffer);
+			ID3D11UnorderedAccessView* uav = _detail->uav.get();
+			a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+			a_context->CSSetShader(_detailCS.get(), nullptr, 0);
+			a_context->Dispatch(Groups(kDetailSize, 4), Groups(kDetailSize, 4), Groups(kDetailSize, 4));
+			a_context->CSSetUnorderedAccessViews(0, 1, none, nullptr);
+		}
 
-		_noiseCB->Update(NoiseCB{ { static_cast<float>(kWeatherSize), 3.0f, 0.0f, 0.0f } });
+		_noiseCB->Update(NoiseCB{ { static_cast<float>(kWeatherSize), 3.0f, 0.0f, a_cellSize ? 1.0f : 0.0f } });
 		a_context->CSSetConstantBuffers(0, 1, &buffer);
 		ID3D11UnorderedAccessView* weather[3]{ nullptr, _weather->uav.get(), _profile->uav.get() };
 		a_context->CSSetUnorderedAccessViews(0, 3, weather, nullptr);
@@ -284,6 +286,13 @@ namespace cs::features::atmosphere
 		a_context->CSSetUnorderedAccessViews(0, 3, none, nullptr);
 		buffer = nullptr;
 		a_context->CSSetConstantBuffers(0, 1, &buffer);
+		_weatherCellSize = a_cellSize;
+		if (_generated) {
+			// The clouds moved: the history no longer matches them.
+			_historyValid = false;
+			L->info("Sky & Atmosphere: cloud weather map rebuilt (FixCloudCellSize {})", a_cellSize);
+			return true;
+		}
 		a_context->GenerateMips(_shape->srv.get());
 		a_context->GenerateMips(_detail->srv.get());
 		_generated = true;
@@ -319,7 +328,7 @@ namespace cs::features::atmosphere
 	bool VolumetricClouds::Trace(ID3D11DeviceContext* a_context, const CloudFrameInputs& a_inputs, const CloudAtmosphereViews& a_views, UINT a_width, UINT a_height)
 	{
 		_traced = false;
-		if (!a_context || !_traceCS || !Generate(a_context) || !EnsureTargets(a_width, a_height, a_inputs.fullResolution) || !a_views.transmittance || !a_views.ambient)
+		if (!a_context || !_traceCS || !Generate(a_context, a_inputs.cloudCellSize) || !EnsureTargets(a_width, a_height, a_inputs.fullResolution) || !a_views.transmittance || !a_views.ambient)
 			return false;
 		const float layerPull = a_views.layerOcclusion ? a_inputs.layerPull : 0.0f;
 		// A teleport or a cell change breaks the reprojection.
@@ -350,7 +359,8 @@ namespace cs::features::atmosphere
 			.detail = { a_inputs.forwardFade, a_inputs.forwardScattering, a_inputs.curl, a_inputs.penetration },
 			.shade = { a_inputs.skyOcclusion, a_inputs.groundBounce, a_inputs.multipleFalloff, a_inputs.powder },
 			.detail2 = { a_inputs.detailFine, a_inputs.lightErosion, a_inputs.debugView, a_inputs.skyDirection },
-			.detail3 = { a_inputs.edgeSharpness, a_inputs.deepTint, a_inputs.singleOcclusion ? 1.0f : 0.0f, a_inputs.unjitteredRays ? 1.0f : 0.0f }
+			.detail3 = { a_inputs.edgeSharpness, a_inputs.deepTint, a_inputs.singleOcclusion ? 1.0f : 0.0f, a_inputs.unjitteredRays ? 1.0f : 0.0f },
+			.review = { a_inputs.cloudPillars ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f }
 		};
 		_traceCB->Update(data);
 		_lastCB = data;

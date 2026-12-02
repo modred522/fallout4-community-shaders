@@ -50,6 +50,8 @@ namespace cs::features::atmosphere
 		float deepTint = 0.0f;                            // the deep diffused light's turn to the sky light's colour
 		bool singleOcclusion = false;                     // W0.3 review: the sky's mask leaves the composite to hide what lies beyond the clouds
 		bool unjitteredRays = false;                      // W0.3 review: the trace's rays without the anti-aliasing's jitter
+		bool cloudCellSize = false;                       // W0 review: the weather map averages a cloud's size over its cells
+		bool cloudPillars = false;                        // W0 review: small and weak cells and the fragments stay low
 		bool fullResolution = false;                      // the history at the screen's resolution (the trace at half of it), else half and a quarter
 		float phase[4]{};
 		std::uint32_t frame = 0;
@@ -120,7 +122,8 @@ namespace cs::features::atmosphere
 		using TraceCB = CloudTraceConstants;
 		using NoiseCB = CloudNoiseConstants;
 
-		bool Generate(ID3D11DeviceContext* a_context);
+		// Builds the noise over the first frames; afterwards rebuilds only the weather map when a_cellSize changes.
+		bool Generate(ID3D11DeviceContext* a_context, bool a_cellSize);
 		bool EnsureTargets(UINT a_width, UINT a_height, bool a_fullResolution);
 
 		winrt::com_ptr<ID3D11ComputeShader> _shapeCS, _detailCS, _weatherCS, _traceCS, _coverageCS, _reprojectCS, _shadowCubeCS, _shadowMapCS;
@@ -155,6 +158,7 @@ namespace cs::features::atmosphere
 		UINT _width = 0, _height = 0;
 		UINT _shapeSlab = 0;
 		bool _generated = false;
+		bool _weatherCellSize = false;  // the weather map was built with FixCloudCellSize
 		bool _traced = false;
 	};
 }

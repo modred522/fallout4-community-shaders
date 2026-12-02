@@ -1639,6 +1639,8 @@ namespace cs::features
 		inputs.deepTint = _settings.cloudDeepTint;
 		inputs.singleOcclusion = _settings.fixCloudOcclusion;
 		inputs.unjitteredRays = _settings.fixCloudJitter;
+		inputs.cloudCellSize = _settings.fixCloudCellSize;
+		inputs.cloudPillars = _settings.fixCloudPillars;
 		inputs.lightSamples = static_cast<float>(std::clamp(_settings.cloudLightSamples, 3u, 12u));
 		inputs.lightStep = std::clamp(_settings.cloudLightStep, 0.01f, 0.2f);
 		inputs.debugView = static_cast<float>((std::min)(_settings.cloudDebugView, 4u));
@@ -2160,6 +2162,8 @@ namespace cs::features
 			field(&Settings::fixTwilightLift);
 			field(&Settings::fixSkyFogLoop);
 			field(&Settings::fixFogBaseCap);
+			field(&Settings::fixCloudCellSize);
+			field(&Settings::fixCloudPillars);
 		}
 		if (const ui::Section section{ "atmosphere-performance", "Performance" }; section) {
 			field(&Settings::skyViewSteps);

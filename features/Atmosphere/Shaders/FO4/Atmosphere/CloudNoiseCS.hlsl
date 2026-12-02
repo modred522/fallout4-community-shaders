@@ -7,7 +7,8 @@
 
 cbuffer CloudNoise : register(b0)
 {
-	// x texture size (texels per side), y seed, z first slice (the shape noise builds in slabs), w unused.
+	// x texture size (texels per side), y seed, z first slice (the shape noise builds in slabs); w 1 (the weather map, the
+	// W0 review's FixCloudCellSize) averages a cloud's size over the cells instead of taking the strongest cell's.
 	float4 Params;
 };
 
@@ -159,8 +160,9 @@ float PerlinFbmSeed(float2 a_uv, float a_period, float a_seed, int a_octaves)
 }
 
 // Clouds of varied radius on a jittered grid: 1 at a cloud's centre falling to 0 at its radius (cells, a_minRadius to
-// 1), the strongest neighbour; a_variation takes that cloud's own random value.
-float Cells(float2 a_uv, float a_period, float a_seed, float a_minRadius, inout float a_best, inout float a_variation, inout float a_size, float a_weight, float a_scale)
+// 1), the strongest neighbour; a_variation takes that cloud's own random value. a_sizeSum gathers every cell's size
+// weighted by its strength to the fourth (a soft maximum).
+float Cells(float2 a_uv, float a_period, float a_seed, float a_minRadius, inout float a_best, inout float a_variation, inout float a_size, inout float2 a_sizeSum, float a_weight, float a_scale)
 {
 	const float2 q = a_uv * a_period;
 	const float2 cell = floor(q);
@@ -183,6 +185,9 @@ float Cells(float2 a_uv, float a_period, float a_seed, float a_minRadius, inout 
 				// The cloud's own size: its grid's scale times its radius (cumulus species follow it).
 				a_size = a_scale * radius;
 			}
+			const float strength = value * a_weight;
+			const float share = (strength * strength) * (strength * strength);
+			a_sizeSum += float2(share * a_scale * radius, share);
 		}
 	}
 	return best;
@@ -201,10 +206,16 @@ float BodyField(float2 a_uv, out float a_variation, out float a_size)
 	float strongest = 0.0;
 	a_variation = 0.5;
 	a_size = 0.0;
+	float2 sizeSum = 0.0;
 	const float bigWeight = 0.5 + 0.6 * region, midWeight = 0.4 + 0.5 * region, smallWeight = 0.35 + 0.25 * region;
-	const float big = Cells(w, 9.0, 11.0, 0.45, strongest, a_variation, a_size, bigWeight, 1.0);
-	const float mid = Cells(w + 0.13, 20.0, 13.0, 0.4, strongest, a_variation, a_size, midWeight, 0.55);
-	const float small = Cells(w + 0.37, 44.0, 17.0, 0.35, strongest, a_variation, a_size, smallWeight, 0.28);
+	const float big = Cells(w, 9.0, 11.0, 0.45, strongest, a_variation, a_size, sizeSum, bigWeight, 1.0);
+	const float mid = Cells(w + 0.13, 20.0, 13.0, 0.4, strongest, a_variation, a_size, sizeSum, midWeight, 0.55);
+	const float small = Cells(w + 0.37, 44.0, 17.0, 0.35, strongest, a_variation, a_size, sizeSum, smallWeight, 0.28);
+	// The W0 review (FixCloudCellSize): the size averaged over the cells by the soft maximum of their strength. The
+	// strongest cell's alone jumps where two cells' strengths cross, and the bodies' heights follow the size, so a cloud
+	// spanning two cells stepped there into blocks with straight sides (from the parked WIP, 1981995c).
+	if (Params.w > 0.5 && sizeSum.y > 1e-8)
+		a_size = sizeSum.x / sizeSum.y;
 	float field = max(max(big * bigWeight, mid * midWeight), small * smallWeight);
 	field += (PerlinFbmSeed(w, 24.0, 9.0, 3) - 0.5) * 0.35;
 	return field * (0.65 + 0.45 * region);

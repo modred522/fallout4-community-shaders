@@ -86,6 +86,7 @@ namespace cs::features::atmosphere
 		float shade[4];      // CloudShade
 		float detail2[4];    // CloudDetail2
 		float detail3[4];    // CloudDetail3
+		float review[4];     // CloudReview
 	};
-	static_assert(sizeof(CloudTraceConstants) == 288);
+	static_assert(sizeof(CloudTraceConstants) == 304);
 }
