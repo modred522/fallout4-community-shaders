@@ -1168,6 +1168,12 @@ namespace cs::features
 			const float target = -kSix + 2.0f * kSix * std::clamp(progress, -1.0f, 1.0f);
 			const float elevation = std::asin(std::clamp(_inputs.sunDir.z, -1.0f, 1.0f));
 			_inputs.twilightLift = (std::max)(target - elevation, 0.0f);
+			// The W0.3 review: the sky's sun no higher than the disc while it is up, and than the horizon while it is down. The
+			// engine puts the disc on the horizon before the sunrise window's middle and after the sunset window's (half
+			// fSunAlphaTransTime, Sky Sync's GetSunHorizonHours), where the target crosses 0, so this binds only where a
+			// short window's target climbs faster than the disc.
+			if (_settings.fixTwilightLift)
+				_inputs.twilightLift = (std::min)(_inputs.twilightLift, (std::max)(-elevation, 0.0f));
 		}
 
 		// Calibration: the game's directional light divided by this model's transmittance gives the illuminance above
@@ -2118,6 +2124,7 @@ namespace cs::features
 			field(&Settings::fixCloudOcclusion);
 			field(&Settings::fixCloudJitter);
 			field(&Settings::fixCelestialBodies);
+			field(&Settings::fixTwilightLift);
 		}
 		if (const ui::Section section{ "atmosphere-performance", "Performance" }; section) {
 			field(&Settings::skyViewSteps);

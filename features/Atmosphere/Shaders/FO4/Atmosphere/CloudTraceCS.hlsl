@@ -587,7 +587,9 @@ float3 CubeDirection(uint a_face, float2 a_uv)
 
 // Cloud Shadows' lookup (CloudShadows.hlsli): a surface point moves along the sun to a shell 2 km above the camera,
 // and the cube holds the clouds' occlusion in that point's direction from the camera. Filled from the volumetric layer,
-// the surfaces' shadows follow the volumetric clouds.
+// the surfaces' shadows follow the volumetric clouds. The occlusion is taken along the direction the lookup follows
+// (CLOUD_SHADOWS_SUN_DIRECTION, FO4/ShadowSamplingConsumer.hlsli: the drawn disc), not the sky's raised sun, or the
+// shadows would fall where no lookup finds them.
 [numthreads(8, 8, 1)] void CS_CloudShadowCube(uint3 a_id : SV_DispatchThreadID) {
 	uint size, height, faces;
 	OutShadowCube.GetDimensions(size, height, faces);
@@ -596,7 +598,8 @@ float3 CubeDirection(uint a_face, float2 a_uv)
 	SetCoverage();
 	const float3 dir = normalize(CubeDirection(a_id.z, (a_id.xy + 0.5) / size * 2.0 - 1.0));
 	float occlusion = 0.0;
-	[branch] if (dir.z > 0.01 && CloudCamera.w > 0.0)
+	const float3 sun = FO4SharedData::SunDiscDirection.xyz;
+	[branch] if (dir.z > 0.01 && CloudCamera.w > 0.0 && dot(sun, sun) > 0.25)
 	{
 		// Cloud Shadows' shell: 2 km above a planet of 6371 km, the camera on its surface.
 		const float radius = 6371.0, shell = 2.0;
@@ -604,7 +607,7 @@ float3 CubeDirection(uint a_face, float2 a_uv)
 		const float t = -b + sqrt(max(b * b + (radius + shell) * (radius + shell) - radius * radius, 0.0));
 		const float3 offset = dir * t;
 		const float3 world = float3(CloudCamera.xy + offset.xy, max(CloudCamera.z, 0.0) + offset.z);
-		occlusion = (1.0 - exp(-SunOpticalDepth(world, Atmosphere::MakeFrame(FO4SharedData::AtmosphereData).skySun))) * CloudCamera.w;
+		occlusion = (1.0 - exp(-SunOpticalDepth(world, normalize(sun)))) * CloudCamera.w;
 	}
 	OutShadowCube[a_id] = occlusion;
 }

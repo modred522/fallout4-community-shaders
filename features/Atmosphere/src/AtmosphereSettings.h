@@ -157,6 +157,7 @@ namespace cs::features::atmosphere
 		bool fixCloudOcclusion = false;   // the sun, moon and stars behind a volumetric cloud dimmed once, not twice
 		bool fixCloudJitter = false;      // the cloud trace's rays without the anti-aliasing's jitter, which its reprojection does not undo
 		bool fixCelestialBodies = false;  // the sky draws the sun's disc and relights the moon by their own light (item 3d)
+		bool fixTwilightLift = false;     // the sky's sun is not raised above the disc while it is up, nor above the horizon (item 3a)
 		// Quality.
 		std::uint32_t skyViewSteps = 48;
 	};
@@ -312,6 +313,7 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudReplaceLayers", "Replace the 2D clouds", &Settings::cloudReplaceLayers }.Help("Where the volumetric clouds draw, the weather's 2D cloud layers fade out and the surfaces take the volumetric clouds' shadows (through Cloud Shadows)."),
 			settings::Field{ "FixCloudOcclusion", "Fix: clouds hide the sun once", &Settings::fixCloudOcclusion }.Help("Review toggle (W0.3, item 1): the sun, moon and stars behind a volumetric cloud are dimmed by its opacity once. Off, the sky dims them by the opacity and the cloud's composite again by its transmittance: a cloud of opacity 0.5 leaves a quarter of them."),
 			settings::Field{ "FixCelestialBodies", "Fix: the sky draws the sun and moon", &Settings::fixCelestialBodies }.Help("Review toggle (W0.3, item 3d): the sky shader draws the sun as a limb-darkened disc lit by the measured sunlight and relights the moon's phase texture by the moonlight, both through the atmosphere's transmittance, the sky's fog and the volumetric clouds; neither is drawn into the reflection cube. Off, both keep the weather's billboard textures and their painted glow."),
+			settings::Field{ "FixTwilightLift", "Fix: the sky's sun stays with the disc", &Settings::fixTwilightLift }.Help("Review toggle (W0.3, item 3a): the sky's sun (the sky's glow and the light the atmosphere and the fog are lit by) is never raised above the disc while the disc is up, nor above the horizon while it is down. Off, a climate whose sunrise or sunset window is shorter than about 1.3 hours raises the sky's sun up to a few degrees above the disc just after sunrise and before sunset. With four-hour windows (NAC's climate) both settings look the same."),
 			settings::Field{ "FixCloudJitter", "Fix: unjittered cloud rays", &Settings::fixCloudJitter }.Help("Review toggle (W0.3, item 2): the cloud trace's rays leave out the anti-aliasing's sub-pixel jitter, which the history's reprojection does not undo. The composite and the sky's mask then look the history up at their direction's unjittered position, so the anti-aliasing still gets the jitter it expects. Off, the history resamples each frame at another jitter offset, which softens the clouds; on, they are sharper, and the trace's noise and its 2x2 refresh pattern show a little more at their edges."),
 			settings::Field{ "SkyViewSteps", "Sky-view steps", &Settings::skyViewSteps, {}, settings::Range{ 8u, 64u } }.Help("Ray-march steps of the per-frame sky-view LUT.") }
 	};
