@@ -18,6 +18,7 @@
 #include "Settings/FeatureConfig.h"
 #include "Settings/SettingsRegistry.h"
 #include "Telemetry/Telemetry.h"
+#include "World/EditorIDs.h"
 #include "World/Weather/Core.h"
 
 namespace
@@ -60,6 +61,7 @@ static void OnMessage(F4SE::MessagingInterface::Message* a_msg)
 		cs::host::HostClient::Get().DiscoverAndRegister();
 		break;
 	case F4SE::MessagingInterface::kGameDataReady:
+		cs::engine::LogWeatherEditorIDs();
 		// The weather packs before the features, whose data-loaded work may read a weather's template.
 		cs::weather::LoadPacks();
 		cs::FeatureManager::Get().OnDataLoadedAll();
@@ -115,6 +117,10 @@ extern "C" DLLEXPORT bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadInterface* a_f
 	cs::engine::InstallShaderSubclassHooks();
 	cs::engine::InstallShaderCompileLoadGate();
 	cs::render::TemporalPipeline::Get().RegisterCreationRouter();
+
+	// Weather names for the review tools and log lines. Forms record their editor IDs as they load, so this
+	// precedes game data; it must not wait for a feature, since CS Editor is off by default.
+	cs::engine::InstallEditorIDCache();
 
 	auto& featureManager = cs::FeatureManager::Get();
 	featureManager.PrepareAll();

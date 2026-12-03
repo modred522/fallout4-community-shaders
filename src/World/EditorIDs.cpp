@@ -1,16 +1,22 @@
 #include "World/EditorIDs.h"
 
+#include "Log.h"
+
+#include "RE/T/TESDataHandler.h"
 #include "RE/T/TESWeather.h"
 
 #include <mutex>
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
+#include <utility>
 
 namespace cs::engine
 {
 	namespace
 	{
+		auto* L = log::Get("cs.weather");
+
 		struct Cache
 		{
 			std::shared_mutex mutex;
@@ -42,7 +48,31 @@ namespace cs::engine
 
 	void InstallEditorIDCache()
 	{
+		// A second write would chain the thunk to itself.
+		static bool installed = false;
+		if (std::exchange(installed, true))
+			return;
 		stl::write_vfunc<RE::TESWeather, SetFormEditorID<RE::TESWeather>>();
+	}
+
+	void LogWeatherEditorIDs()
+	{
+		auto* dataHandler = RE::TESDataHandler::GetSingleton();
+		if (!dataHandler)
+			return;
+		std::size_t total = 0;
+		std::size_t named = 0;
+		for (const auto* weather : dataHandler->GetFormArray<RE::TESWeather>()) {
+			if (!weather)
+				continue;
+			++total;
+			if (!GetEditorID(weather).empty())
+				++named;
+		}
+		if (total > 0 && named == 0)
+			L->warn("No weather editor IDs were recorded; weathers show by their form keys");
+		else
+			L->info("Weather editor IDs: {} of {} weathers named", named, total);
 	}
 
 	std::string_view GetEditorID(const RE::TESForm* a_form) noexcept

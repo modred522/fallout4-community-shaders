@@ -1,7 +1,6 @@
 #include "CSEditor.h"
 
 #include "Menu/Section.h"
-#include "World/EditorIDs.h"
 #include "World/GameTime.h"
 #include "World/Weather.h"
 #include "World/WeatherControl.h"
@@ -21,8 +20,6 @@ namespace cs::features
 
 	void CSEditor::Load()
 	{
-		// Editor IDs are recorded as forms load, so the cache must precede game data.
-		engine::InstallEditorIDCache();
 		engine::InstallWeatherLockHooks();
 	}
 
