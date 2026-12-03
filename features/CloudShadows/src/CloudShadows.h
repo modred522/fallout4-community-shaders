@@ -7,6 +7,7 @@
 #include "Render/RgbaPreview.h"
 #include "Render/SharedFeatureData.h"
 #include "ShaderDefines.h"
+#include "World/Weather/Block.h"
 
 #include <d3d11.h>
 #include <d3d11_1.h>
@@ -45,8 +46,9 @@ namespace cs::features
 		{
 			return IsEnabled() && IsHealthy() && _cubeUAV ? OcclusionTarget{ _cubeUAV.get(), _cubeSize } : OcclusionTarget{};
 		}
-		// The shadow opacity the sun lighting uses, so other consumers shadow alike.
-		[[nodiscard]] float GetOpacity() const noexcept { return _settings.Opacity; }
+		// The shadow opacity the sun lighting uses this frame (the weather's override outdoors), so other consumers shadow
+		// alike.
+		[[nodiscard]] float GetOpacity() const noexcept { return _opacity.load(std::memory_order_relaxed); }
 
 		std::string_view GetName() const override { return "CloudShadows"; }
 		std::string_view GetDisplayName() const override { return "Cloud Shadows"; }
@@ -77,6 +79,7 @@ namespace cs::features
 		CloudShadows() = default;
 
 		settings::LiveSettingsAccess* GetLiveSettings() override { return &_live; }
+		weather::Profiles* GetWeatherProfiles() override { return &_weather; }
 
 		static constexpr std::uint32_t kFaceCount = 6;
 		static constexpr std::uint32_t kPreviewWidth = 512;
@@ -108,6 +111,9 @@ namespace cs::features
 
 		settings::LiveSettings<cloud_shadows::kSchema> _live;
 		const Settings& _settings = _live.Get();
+		// The opacity a weather overrides, evaluated once a frame in WriteSharedData.
+		weather::Block<std::remove_cv_t<decltype(cloud_shadows::kSchema)>> _weather{ "cloudshadows", cloud_shadows::kSchema, cloud_shadows::kWeatherVariables };
+		std::atomic<float> _opacity{ Settings{}.Opacity };
 
 		// Render thread only.
 		winrt::com_ptr<ID3D11Texture2D> _cube;

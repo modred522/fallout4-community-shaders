@@ -11,6 +11,7 @@
 #include "Utils/CSBuffer.h"
 #include "VolumetricClouds.h"
 #include "World/Weather/Block.h"
+#include "World/Weather/Group.h"
 
 #include <DirectXMath.h>
 #include <d3d11.h>
@@ -54,7 +55,7 @@ namespace cs::features
 		void CollectTelemetry(cs::telemetry::Sink& a_sink) const override;
 		void WriteSharedData(cs::render::SharedFeatureDataCB&, cs::render::FO4SharedDataCB& a_fo4) override;
 		settings::LiveSettingsAccess* GetLiveSettings() override { return &_live; }
-		weather::Profiles* GetWeatherProfiles() override { return &_cloudsWeather; }
+		weather::Profiles* GetWeatherProfiles() override { return &_weatherProfiles; }
 
 	private:
 		using F4 = DirectX::XMFLOAT4;
@@ -156,9 +157,16 @@ namespace cs::features
 		void RenderFog();
 
 		settings::LiveSettings<atmosphere::kSchema> _live;
+		// The settings a weather overrides (kWeatherVariables), over these settings.
+		weather::Block<std::remove_cv_t<decltype(atmosphere::kSchema)>> _weather{ "atmosphere", atmosphere::kSchema, atmosphere::kWeatherVariables };
 		// The weather core's clouds block (W1's compatibility block, Weather/Templates.toml), edited per weather or template.
 		weather::Block<std::remove_cv_t<decltype(atmosphere::kCloudsWeatherSchema)>> _cloudsWeather{ "clouds", atmosphere::kCloudsWeatherSchema, atmosphere::kCloudsWeatherVariables };
-		const Settings& _settings = _live.Get();
+		// Both, as the Weather page edits them and [features.Atmosphere.weather] stores them.
+		weather::Group _weatherProfiles{ &_weather, &_cloudsWeather };
+		// This frame's settings: the live settings under the weather's overrides outdoors, evaluated at the start of OnFrame;
+		// everything that renders reads these. The menu edits the live settings.
+		Settings _frameSettings{};
+		const Settings& _settings = _frameSettings;
 
 		bool _failed = false;
 		winrt::com_ptr<ID3D11ComputeShader> _transmittanceCS, _multiScatteringCS, _skyViewCS, _ambientCS, _aerialCS;

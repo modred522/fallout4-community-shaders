@@ -32,6 +32,7 @@
 #include "Render/SkyReflectionCube.h"
 #include "Render/SubstrateSlots.h"
 #include "Telemetry/Telemetry.h"
+#include "World/Weather/Core.h"
 #include "Utils/CSUtil.h"
 #include "World/Sky.h"
 
@@ -119,7 +120,13 @@ namespace cs::features
 
 	bool CloudShadows::Configure(const toml::table& a_config, std::string& a_error)
 	{
-		return _live.Configure(a_config, a_error);
+		if (!_live.Configure(a_config, a_error) || !_weather.Configure(a_config.get("weather"), a_error))
+			return false;
+		for (const auto& warning : _weather.Warnings())
+			L->warn("Cloud Shadows: weather {}", warning);
+		cs::weather::Attach(_weather, std::function<Settings()>([this] { return _live.Get(); }));
+		_opacity.store(_settings.Opacity, std::memory_order_relaxed);
+		return true;
 	}
 
 	void CloudShadows::Load()
@@ -643,7 +650,10 @@ namespace cs::features
 
 	void CloudShadows::WriteSharedData(cs::render::SharedFeatureDataCB& a_feature, cs::render::FO4SharedDataCB&)
 	{
-		a_feature.cloudShadowsSettings = { .Opacity = _settings.Opacity };
+		// The weather's override outdoors, blended through its transition; the sun lighting and GetOpacity's readers agree.
+		const float opacity = cs::weather::Evaluate(_weather, _settings).Opacity;
+		_opacity.store(opacity, std::memory_order_relaxed);
+		a_feature.cloudShadowsSettings = { .Opacity = opacity };
 	}
 
 	std::span<const FeatureDebugView> CloudShadows::GetDebugViews() const noexcept

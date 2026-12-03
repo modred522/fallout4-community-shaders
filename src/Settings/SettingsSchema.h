@@ -159,7 +159,7 @@ namespace cs::settings
 		{
 			const auto& value = a_value.*member;
 			if constexpr (std::floating_point<T>)
-				a_table.insert_or_assign(key, static_cast<double>(value));
+				a_table.insert_or_assign(key, feature_config::TomlDouble(value));
 			else if constexpr ((std::integral<T> && !std::same_as<T, bool>) || std::is_enum_v<T>) {
 				if constexpr (std::is_unsigned_v<ScalarType>) {
 					if (static_cast<std::uint64_t>(value) > static_cast<std::uint64_t>(INT64_MAX))
@@ -217,7 +217,7 @@ namespace cs::settings
 		{
 			toml::array values;
 			for (float value : a_value.*member)
-				values.push_back(static_cast<double>(value));
+				values.push_back(feature_config::TomlDouble(value));
 			a_table.insert_or_assign(key, std::move(values));
 		}
 	};

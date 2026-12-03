@@ -236,6 +236,22 @@ namespace cs::features::atmosphere
 			settings::Field{ "SkyViewSteps", "Sky-view steps", &Settings::skyViewSteps, {}, settings::Range{ 8u, 64u } }.Help("Ray-march steps of the per-frame sky-view LUT.") }
 	};
 
+	// The settings a weather (or "@template") may override, the "atmosphere" block (the Weather page, step 3; the list the
+	// user reviewed on 2026-12-03 in SkinTests/refs/weather_overrides_list.md): looks that change with the weather and
+	// blend smoothly through a transition. Not quality or cost, development, interiors, calibration, what would move the sun
+	// or rescale the noise in a transition, nor what the clouds block already sets per weather.
+	inline constexpr std::array<std::string_view, 33> kWeatherVariables{
+		// Sky, sun and atmosphere.
+		"SkyBrightness", "AuthoredBlend", "WeatherSkyBlend", "AuthoredBrightness", "CloudRelight", "SunGlare", "Haze", "GroundAlbedo",
+		// Fog and volumetric light.
+		"FogDensity", "FogPhase", "FogAlbedo", "FogGameAmbient", "CoveredStockFog", "SkyMatchedFog", "SkyMatchedHaze",
+		"VolumetricNoise", "NativeGodrays", "LocalLightScattering", "LocalLightPhase", "CloudShadowStrength",
+		// The clouds' shape, edges and the altocumulus photograph.
+		"CloudBodyFill", "CloudBodyTop", "CloudFragments", "CloudDetail", "CloudCurl", "CloudEdgeSharpness", "CloudDetailFine", "CloudMidTexture",
+		// The clouds' brightness and colour.
+		"CloudAmbient", "CloudMultipleScattering", "CloudGroundBounce", "CloudDeepTint", "CloudForwardScattering"
+	};
+
 	// The weather core's "clouds" block (W1's compatibility block): the volumetric clouds' classes as they stood before
 	// W1, now the templates in Weather/Templates.toml; a weather takes its template's values and a transition blends
 	// them. The defaults are the fair template's, for a weather no pack reaches. W2 replaces the block with the cloud slots.

@@ -44,7 +44,7 @@ namespace cs::weather
 
 		// Your edits. A bad entry never fails the feature: it is skipped (an unknown variable only drops that variable) and
 		// the reason is kept in Warnings() for the feature's log.
-		bool Configure(const toml::node* a_node, std::string&)
+		bool Configure(const toml::node* a_node, std::string&) override
 		{
 			std::map<std::string, Override, std::less<>> candidate;
 			std::vector<std::string> warnings;
@@ -81,7 +81,7 @@ namespace cs::weather
 		}
 
 		// Your edits' skipped entries, then the packs' skipped fields for this block.
-		std::vector<std::string> Warnings() const
+		std::vector<std::string> Warnings() const override
 		{
 			const std::scoped_lock lock(_mutex);
 			auto warnings = _warnings;
@@ -112,6 +112,10 @@ namespace cs::weather
 			Settings result = to;
 			std::apply([&](const auto&... fields) {
 				const auto blend = [&](const auto& field) {
+					// Only the variables follow the weather; the other settings are the base's as they are now, so an edit of
+					// one applies at once, mid-transition too.
+					if (std::ranges::find(_keys, field.key) == _keys.end())
+						return;
 					const auto& first = _start.*field.member;
 					const auto& last = to.*field.member;
 					auto& value = result.*field.member;

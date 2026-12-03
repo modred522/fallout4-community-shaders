@@ -57,7 +57,7 @@ namespace cs::settings
 			if constexpr (std::same_as<T, Float2> || std::same_as<T, Float3> || std::same_as<T, Color4>) {
 				toml::array components;
 				for (float component : value)
-					components.push_back(static_cast<double>(component));
+					components.push_back(feature_config::TomlDouble(component));
 				a_table.insert_or_assign(a_key, std::move(components));
 			} else if constexpr (std::same_as<T, StringList>) {
 				toml::array texts;
@@ -65,7 +65,7 @@ namespace cs::settings
 					texts.push_back(text);
 				a_table.insert_or_assign(a_key, std::move(texts));
 			} else if constexpr (std::same_as<T, float>) {
-				a_table.insert_or_assign(a_key, static_cast<double>(value));
+				a_table.insert_or_assign(a_key, feature_config::TomlDouble(value));
 			} else if constexpr (std::same_as<T, std::uint64_t>) {
 				a_table.insert_or_assign(a_key, static_cast<std::int64_t>(value));
 			} else {

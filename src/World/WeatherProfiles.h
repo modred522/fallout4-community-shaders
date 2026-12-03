@@ -32,6 +32,11 @@ namespace cs::weather
 	public:
 		virtual ~Profiles() = default;
 
+		// Reads your overrides from the feature's weather table; a bad entry is skipped, never failing the feature, and the
+		// reason kept for Warnings().
+		virtual bool Configure(const toml::node* a_node, std::string& a_error) = 0;
+		// What Configure skipped, then the data packs' skipped fields.
+		virtual std::vector<std::string> Warnings() const = 0;
 		// The overridable variables, in registration order.
 		virtual settings::SchemaView Variables() const = 0;
 		// True when the weather has an enabled override.

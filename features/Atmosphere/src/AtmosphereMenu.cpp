@@ -62,7 +62,7 @@ namespace cs::features
 			field(&Settings::cloudCoverage, { .format = "%.2f" });
 			field(&Settings::cloudDistance, { .format = "%.0f" });
 			// Only while the 2D layers stay (CloudReplaceLayers off); otherwise the pull is 0 and the slider does nothing.
-			if (!_settings.cloudReplaceLayers)
+			if (!_live.Get().cloudReplaceLayers)
 				field(&Settings::cloudLayerPull, { .format = "%.2f" });
 			field(&Settings::cloudPrecipitation);
 			dmui::ui::TextDisabled("%s", std::format("Weather template {} (from {}), coverage {:.2f}, type {:.2f}, base {:.2f} km, thickness {:.2f} km", _inputs.cloudTemplate, _inputs.cloudLastTemplate, _inputs.cloudCoverage, _inputs.cloudType, _inputs.cloudBase, _inputs.cloudThickness).c_str());

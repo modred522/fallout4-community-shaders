@@ -117,11 +117,13 @@ namespace cs::features
 
 	bool Atmosphere::Configure(const toml::table& a_config, std::string& a_error)
 	{
-		if (!_live.Configure(a_config, a_error) || !_cloudsWeather.Configure(a_config.get("weather"), a_error))
+		if (!_live.Configure(a_config, a_error) || !_weatherProfiles.Configure(a_config.get("weather"), a_error))
 			return false;
-		for (const auto& warning : _cloudsWeather.Warnings())
-			L->warn("Sky & Atmosphere: weather clouds {}", warning);
+		for (const auto& warning : _weatherProfiles.Warnings())
+			L->warn("Sky & Atmosphere: weather {}", warning);
+		cs::weather::Attach(_weather, std::function<Settings()>([this] { return _live.Get(); }));
 		cs::weather::Attach(_cloudsWeather, std::function<atmosphere::CloudsWeather()>([] { return atmosphere::CloudsWeather{}; }));
+		_frameSettings = _live.Get();
 		return true;
 	}
 
@@ -394,6 +396,8 @@ namespace cs::features
 			return;
 		_lastFrame = frame;
 		_inputs.interior = cs::engine::IsInterior();
+		// The weather's overrides of the settings, blended through its transition (indoors the live settings).
+		_frameSettings = cs::weather::Evaluate(_weather, _live.Get());
 		if (!CanRun() || (_inputs.interior && !(_settings.volumetricInteriors && _settings.fog)) || (!_inputs.interior && cs::engine::IsSkyHidden())) {
 			_produced.store(false, std::memory_order_release);
 			SkySync::GetSingleton()->RequestGodrayScale(1.0f);

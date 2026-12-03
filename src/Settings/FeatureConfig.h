@@ -4,12 +4,14 @@
 #include "Settings/SettingsMetadata.h"
 
 #include <array>
+#include <charconv>
 #include <cstdint>
 #include <filesystem>
 #include <limits>
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 #include <toml++/toml.hpp>
 
@@ -138,6 +140,19 @@ namespace cs::feature_config
 		std::uint64_t& a_value,
 		std::uint64_t a_min = std::numeric_limits<std::uint64_t>::min(),
 		std::uint64_t a_max = std::numeric_limits<std::uint64_t>::max());
+	// A float as the double of its shortest decimal (0.6f as 0.6, not 0.6000000238418579), so the file shows the value as
+	// it was set; the float's own double where that decimal would not read back as the same float.
+	[[nodiscard]] inline double TomlDouble(float a_value) noexcept
+	{
+		std::array<char, 32> buffer{};
+		const auto [end, error] = std::to_chars(buffer.data(), buffer.data() + buffer.size(), a_value);
+		double shortest = 0.0;
+		if (error == std::errc{} && std::from_chars(buffer.data(), end, shortest).ec == std::errc{} && static_cast<float>(shortest) == a_value)
+			return shortest;
+		return static_cast<double>(a_value);
+	}
+	[[nodiscard]] inline double TomlDouble(double a_value) noexcept { return a_value; }
+
 	ScalarReadStatus ReadFloat(
 		const toml::table& a_table,
 		std::string_view a_key,

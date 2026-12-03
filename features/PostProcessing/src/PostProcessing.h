@@ -7,6 +7,7 @@
 #include "PostProcessingSettings.h"
 #include "ShaderDefines.h"
 #include "Utils/CSBuffer.h"
+#include "World/Weather/Block.h"
 
 #include <array>
 #include <atomic>
@@ -49,6 +50,7 @@ namespace cs::features
 		}
 		void DrawSettings() override;
 		settings::LiveSettingsAccess* GetLiveSettings() override { return &_live; }
+		weather::Profiles* GetWeatherProfiles() override { return &_weather; }
 
 	private:
 		using F4 = std::array<float, 4>;
@@ -98,6 +100,8 @@ namespace cs::features
 
 		settings::LiveSettings<post_processing::kSchema> _live{ { .normalize = [](Settings& a_settings) { post_processing::Normalize(a_settings); } } };
 		const Settings& _settings = _live.Get();
+		// The grading a weather overrides (kWeatherVariables); OnPreImagespace resolves the frame from these values.
+		weather::Block<std::remove_cv_t<decltype(post_processing::kSchema)>> _weather{ "postprocessing", post_processing::kSchema, post_processing::kWeatherVariables };
 
 		bool _failed = false;
 		bool _resetAdaptation = true;

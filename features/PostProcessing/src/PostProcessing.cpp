@@ -18,6 +18,7 @@
 #include "Render/SubstrateSlots.h"
 #include "Utils/CSUtil.h"
 #include "World/Sky.h"
+#include "World/Weather/Core.h"
 
 #include <DearModdingUI/Client.h>
 #include <DirectXTex.h>
@@ -235,7 +236,12 @@ namespace cs::features
 
 	bool PostProcessing::Configure(const toml::table& a_config, std::string& a_error)
 	{
-		return _live.Configure(a_config, a_error);
+		if (!_live.Configure(a_config, a_error) || !_weather.Configure(a_config.get("weather"), a_error))
+			return false;
+		for (const auto& warning : _weather.Warnings())
+			L->warn("Post Processing: weather {}", warning);
+		cs::weather::Attach(_weather, std::function<Settings()>([this] { return _live.Get(); }));
+		return true;
 	}
 
 	void PostProcessing::Load()
@@ -384,9 +390,9 @@ namespace cs::features
 		D3D11_TEXTURE2D_DESC desc{};
 		texture->GetDesc(&desc);
 		// The frame's parameters, resolved once: the passes below and BindTonemap read them. Day and night by game hour;
-		// interiors count as day.
+		// interiors count as day. Outdoors the weather's overrides of the grading come first, blended through its transition.
 		const bool interior = cs::engine::IsInterior();
-		_frame = pp::Resolve(_settings, { .interior = interior, .day = interior ? 1.0f : DayWeight() });
+		_frame = pp::Resolve(cs::weather::Evaluate(_weather, _settings), { .interior = interior, .day = interior ? 1.0f : DayWeight() });
 		const auto& values = _frame.values;
 		// The first frame after a load meters afresh, and so does auto exposure switched back on; loading screens and the
 		// main menu are not metered (only a pending reset, so the first frame ever has a level).

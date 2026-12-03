@@ -139,6 +139,79 @@ namespace
 		CHECK(ofTemplate.size() == 2 && matches(ofTemplate[0], "EnvIBLScale", "@a", "Templates.toml", "0.5") && matches(ofTemplate[1], "SkyIBLScale", "@a", "Templates.toml", "2.0"));
 	}
 
+	// A feature's several blocks as one set of overrides (the Weather page, step 3): one table per weather, each block
+	// taking its own variables; every block's variable list names fields of its schema; only variables blend.
+	void TestWeatherGroup()
+	{
+		namespace ibl = cs::features::image_based_lighting;
+		namespace atmosphere = cs::features::atmosphere;
+		namespace post = cs::features::post_processing;
+		namespace shadows = cs::features::cloud_shadows;
+		using Light = cs::weather::Block<std::remove_cv_t<decltype(ibl::kWeatherSchema)>>;
+		using Clouds = cs::weather::Block<std::remove_cv_t<decltype(atmosphere::kCloudsWeatherSchema)>>;
+		// Variables() drops a name its schema lacks, so each list must resolve in full.
+		const cs::weather::Block<std::remove_cv_t<decltype(atmosphere::kSchema)>> sky{ "atmosphere", atmosphere::kSchema, atmosphere::kWeatherVariables };
+		const cs::weather::Block<std::remove_cv_t<decltype(post::kSchema)>> grading{ "postprocessing", post::kSchema, post::kWeatherVariables };
+		const cs::weather::Block<std::remove_cv_t<decltype(shadows::kSchema)>> shadow{ "cloudshadows", shadows::kSchema, shadows::kWeatherVariables };
+		const Light lightVariables{ "ibl", ibl::kWeatherSchema, ibl::kWeatherVariables };
+		const Clouds cloudVariables{ "clouds", atmosphere::kCloudsWeatherSchema, atmosphere::kCloudsWeatherVariables };
+		CHECK(sky.Variables().size() == atmosphere::kWeatherVariables.size() && grading.Variables().size() == post::kWeatherVariables.size());
+		CHECK(shadow.Variables().size() == shadows::kWeatherVariables.size() && lightVariables.Variables().size() == ibl::kWeatherVariables.size());
+		CHECK(cloudVariables.Variables().size() == atmosphere::kCloudsWeatherVariables.size());
+
+		Light light{ "ibl", ibl::kWeatherSchema, ibl::kWeatherVariables };
+		Clouds clouds{ "clouds", atmosphere::kCloudsWeatherSchema, atmosphere::kCloudsWeatherVariables };
+		cs::weather::Group group{ &light, &clouds };
+		CHECK(group.Variables().size() == ibl::kWeatherVariables.size() + atmosphere::kCloudsWeatherVariables.size());
+		std::string error;
+		const auto edits = toml::parse(
+			"\"0x10~Test.esp\" = { __enabled = true, SkyIBLScale = 2.0, coverage = 0.5, Unknown = 1.0 }\n"
+			"\"@a\" = { __enabled = false, density = 300.0 }\n"
+			"\"0x11~Test.esp\" = { __enabled = true }\n");
+		CHECK(group.Configure(&edits, error));
+		// The unknown variable is dropped once, by the group.
+		CHECK(group.Warnings().size() == 1);
+		CHECK(light.IsActive("0x10~test.esp") && clouds.IsActive("0x10~test.esp") && !light.Get("@a") && clouds.Get("@a") && !group.IsActive("@a"));
+		const auto both = group.Get("0x10~Test.esp");
+		CHECK(both && both->size() == 3 && (*both)["SkyIBLScale"].value<double>() == 2.0 && (*both)["coverage"].value<double>() == 0.5 &&
+			  (*both)[cs::weather::kEnabledKey].value<bool>() == true);
+		// An entry without variables stays, in the first block.
+		CHECK(light.Get("0x11~test.esp") && group.Get("0x11~test.esp")->size() == 1);
+		// One file table per weather.
+		const auto serialized = group.Serialize();
+		CHECK(serialized.size() == 3 && serialized["0x10~test.esp"]["coverage"].value<double>() == 0.5 && serialized["0x10~test.esp"]["SkyIBLScale"].value<double>() == 2.0);
+		// An edit gives each block its variables: the light block's share goes, the clouds' changes.
+		const auto edit = toml::parse("__enabled = true\ncoverage = 0.25\n");
+		CHECK(group.Set("0x10~test.esp", &edit, error) && !light.Get("0x10~test.esp") && clouds.Get("0x10~test.esp"));
+		CHECK(group.Get("0x10~test.esp")->size() == 2 && (*group.Get("0x10~test.esp"))["coverage"].value<double>() == 0.25);
+		// A variable no block has fails the edit and changes nothing; a value a block refuses rolls the others back.
+		const auto unknown = toml::parse("__enabled = true\ncoverage = 0.75\nNope = 1.0\n");
+		CHECK(!group.Set("0x10~test.esp", &unknown, error) && (*group.Get("0x10~test.esp"))["coverage"].value<double>() == 0.25);
+		const auto refused = toml::parse("__enabled = true\nSkyIBLScale = 3.0\ncoverage = 'x'\n");
+		CHECK(!group.Set("0x10~test.esp", &refused, error) && !light.Get("0x10~test.esp") && (*group.Get("0x10~test.esp"))["coverage"].value<double>() == 0.25);
+		// Removing the weather removes it from every block.
+		CHECK(group.Set("0x10~test.esp", nullptr, error) && !group.Get("0x10~test.esp") && !group.IsActive("0x10~test.esp"));
+
+		// Mid-transition only the variables blend (numbers along it, switches past half); an edit of another setting
+		// applies at once.
+		Light blend{ "ibl", ibl::kWeatherSchema, ibl::kWeatherVariables };
+		const auto weathers = toml::parse("\"0x20~Test.esp\" = { __enabled = true, SkyIBLScale = 3.0, EnableIBL = false }\n");
+		CHECK(blend.Configure(&weathers, error));
+		ibl::Settings base{};
+		const auto quarter = blend.Evaluate(base, "0x21~test.esp", "0x20~test.esp", 0.25f);
+		CHECK(quarter.SkyIBLScale == 1.5f && quarter.EnableIBL);
+		base.DALCMode = 0;
+		const auto half = blend.Evaluate(base, "0x21~test.esp", "0x20~test.esp", 0.5f);
+		CHECK(half.DALCMode == 0 && half.SkyIBLScale == 2.0f && half.EnableIBL);
+		const auto late = blend.Evaluate(base, "0x21~test.esp", "0x20~test.esp", 0.75f);
+		CHECK(late.SkyIBLScale == 2.5f && !late.EnableIBL);
+		// An edit reaches the file as the shortest decimal of each float (0.6, not 0.6000000238418579) and reads back as the
+		// same float.
+		CHECK(cs::feature_config::TomlDouble(0.6f) == 0.6 && cs::feature_config::TomlDouble(2.0f) == 2.0 && cs::feature_config::TomlDouble(0.1f) == 0.1);
+		for (const float value : { 1.0f / 3.0f, 3.14159265f, 1e-7f, 123456.789f, -0.35f, 16777217.0f })
+			CHECK(static_cast<float>(cs::feature_config::TomlDouble(value)) == value);
+	}
+
 	void TestWeatherTransition()
 	{
 		cs::weather::TransitionTracker<int> tracker;
