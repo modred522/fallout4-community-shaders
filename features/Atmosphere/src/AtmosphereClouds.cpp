@@ -1,0 +1,189 @@
+// Sky & Atmosphere: the cloud stack, the volumetric clouds' frame and the cloud shadow map.
+
+#include "Atmosphere.h"
+#include "AtmosphereInternal.h"
+
+#include "CloudShadows.h"
+#include "Render/Annotation.h"
+#include "Render/Engine.h"
+#include "Render/FrameBuffer.h"
+#include "Render/RendererContext.h"
+#include "Render/SharedData.h"
+#include "Render/SubstrateSlots.h"
+
+#include <d3d11.h>
+
+#include <algorithm>
+#include <cmath>
+
+namespace cs::features
+{
+	using namespace atmosphere::detail;
+
+	namespace
+	{
+		namespace at = atmosphere;
+	}
+
+	// The volumetric clouds' frame: the weather's coverage and type, the layer from the settings, the wind's drift.
+	void Atmosphere::RenderClouds()
+	{
+		if (!_volumetricClouds)
+			return;
+		auto* context = cs::engine::GetImmediateContext();
+		auto* texture = cs::engine::GetRenderTargetTexture(RE::BSGraphics::RenderTargetID::kMain);
+		const auto camera = cs::engine::GetCapturedWorldCameraRecord();
+		if (!_settings.volumetricClouds || !_produced.load(std::memory_order_acquire) || _inputs.interior || !_transmittance || !_ambient || !context || !texture || !camera) {
+			_volumetricClouds->Invalidate();
+			_cloudLayersReplaced.store(0.0f, std::memory_order_relaxed);
+			return;
+		}
+		const auto* timer = RE::BSTimer::GetSingleton();
+		const float delta = timer ? (std::max)(timer->realTimeDelta, 0.0f) : 0.0f;
+		if (const auto* sky = RE::Sky::GetSingleton(); sky && sky->currentWeather) {
+			const auto* data = sky->currentWeather->weatherData;
+			const float speed = 0.004f + 0.016f * (static_cast<std::uint8_t>(data[0]) / 255.0f);  // km/s
+			const float angle = static_cast<std::uint8_t>(data[static_cast<int>(RE::TESWeather::WeatherData::kWindDir)]) / 256.0f * 2.0f * kPi;
+			// The map shifts against the wind, so the clouds drift with it; wrapped to the map's tile.
+			_cloudWindX = std::fmod(_cloudWindX - std::sin(angle) * speed * delta, 32.0f);
+			_cloudWindY = std::fmod(_cloudWindY - std::cos(angle) * speed * delta, 32.0f);
+			// Frozen for comparisons: the same clouds in every capture.
+			if (_settings.cloudFreeze) {
+				_cloudWindX = 0.0f;
+				_cloudWindY = 0.0f;
+			}
+		}
+		D3D11_TEXTURE2D_DESC desc{};
+		texture->GetDesc(&desc);
+		const auto origin = cs::engine::CameraWorldOrigin(*camera);
+		atmosphere::CloudFrameInputs inputs;
+		inputs.coverage = std::clamp(_inputs.cloudCoverage * _settings.cloudCoverage, 0.0f, 1.0f);
+		inputs.type = _inputs.cloudType;
+		inputs.extinction = _inputs.cloudDensity;
+		// Rain, snow and tinted weathers keep their authored layers; fog hides the sky (the weather's fog half distance).
+		const float fogLike = 1.0f - SmoothStep(8000.0f, 20000.0f, _inputs.fogFar);
+		inputs.opacity = (1.0f - _inputs.cloudSuppress) * (1.0f - fogLike);
+		inputs.bottom = _inputs.cloudBase;
+		inputs.top = _inputs.cloudBase + _inputs.cloudThickness;
+		inputs.planetRadius = kBottomRadius;
+		inputs.maxDistance = _settings.cloudDistance;
+		inputs.cameraX = origin.x * kUnitsToKm;
+		inputs.cameraY = origin.y * kUnitsToKm;
+		inputs.cameraZ = origin.z * kUnitsToKm;
+		inputs.windX = _cloudWindX;
+		inputs.windY = _cloudWindY;
+		inputs.shapePeriod = _settings.cloudShapeSize;
+		inputs.detailPeriod = _settings.cloudDetailSize;
+		inputs.detailErosion = _settings.cloudDetail;
+		inputs.steps = static_cast<float>(_settings.cloudSteps);
+		inputs.ambient = _settings.cloudAmbient;
+		inputs.multipleScattering = _settings.cloudMultipleScattering;
+		inputs.noiseBlur = _settings.cloudNoiseBlur;
+		inputs.bodies = _settings.cloudBodies;
+		inputs.bodyFill = _settings.cloudBodyFill;
+		inputs.bodyTop = _settings.cloudBodyTop;
+		inputs.fragments = _settings.cloudFragments;
+		inputs.typeProfiles = _settings.cloudTypeProfiles;
+		// The high layers go with the cloud bodies (reviewed with them; the smooth field's default look keeps none).
+		const bool highLayers = _settings.cloudBodies > 0.5f;
+		inputs.midLayer = highLayers ? _inputs.cloudAltocumulus : 0.0f;
+		inputs.midTexture = static_cast<float>((std::min)(_settings.cloudMidTexture, 3u));
+		inputs.cirrus = highLayers ? _inputs.cloudCirrus : 0.0f;
+		inputs.highShading = _settings.cloudHighShading;
+		inputs.accumulation = std::clamp(_settings.cloudAccumulation, 0.0f, 0.95f);
+		inputs.fullResolution = _settings.cloudResolution != 0;
+		inputs.capture = _settings.cloudCapture;
+		inputs.curl = _settings.cloudCurl;
+		inputs.penetration = _settings.cloudPenetration;
+		inputs.forwardFade = _settings.cloudForwardFade;
+		inputs.forwardScattering = _settings.cloudForwardScattering;
+		inputs.skyOcclusion = _settings.cloudSkyOcclusion;
+		inputs.groundBounce = _settings.cloudGroundBounce;
+		inputs.multipleFalloff = _settings.cloudMultipleFalloff;
+		inputs.powder = _settings.cloudPowder;
+		inputs.detailFine = _settings.cloudDetailFine;
+		inputs.lightErosion = _settings.cloudLightErosion;
+		inputs.skyDirection = _settings.cloudSkyDirection;
+		inputs.edgeSharpness = _settings.cloudEdgeSharpness;
+		inputs.deepTint = _settings.cloudDeepTint;
+		inputs.cloudCellSize = _settings.fixCloudCellSize;
+		inputs.lightSamples = static_cast<float>(std::clamp(_settings.cloudLightSamples, 3u, 12u));
+		inputs.lightStep = std::clamp(_settings.cloudLightStep, 0.01f, 0.2f);
+		inputs.debugView = static_cast<float>((std::min)(_settings.cloudDebugView, 4u));
+		{
+			// Fair-weather convection over the day: cumulus grow from late morning, peak in the afternoon and flatten
+			// toward evening (0.35 at night, about 0.5 at 9:00, 1 from 14:00 to 16:00, about 0.55 at 18:45).
+			const float hour = _inputs.gameHour;
+			const float rise = SmoothStep(7.0f, 14.0f, hour);
+			const float fall = 1.0f - SmoothStep(16.0f, 20.5f, hour);
+			inputs.convection = 0.35f + 0.65f * rise * fall;
+		}
+		// The 2D layers' coverage only while they stay: replaced, Cloud Shadows' cube holds the volumetric layer's own
+		// occlusion, and following it fed the coverage back on itself.
+		inputs.layerPull = _settings.cloudReplaceLayers ? 0.0f : _settings.cloudLayerPull;
+		// Jendersie and d'Eon 2023 for 20 um droplets; the diffraction lobe's g (0.995) is held to 0.9: its spike lies
+		// inside the sun's disc, which a point light would turn into fireflies.
+		inputs.phase[0] = 0.9f;
+		inputs.phase[1] = 0.5938f;
+		inputs.phase[2] = 27.11f;
+		inputs.phase[3] = 0.4982f;
+		// The clouds' own counter: the froxels' only advances while the volumetric light runs.
+		inputs.frame = _cloudFrame++;
+		const atmosphere::CloudAtmosphereViews views{ .transmittance = _transmittance->srv.get(), .ambient = _ambient->srv.get(), .layerOcclusion = CloudShadows::GetSingleton()->GetOcclusionSRV() };
+		const bool traced = _volumetricClouds->Trace(context, inputs, views, desc.Width, desc.Height);
+		_cloudLayersReplaced.store(traced && _settings.cloudReplaceLayers ? inputs.opacity : 0.0f, std::memory_order_relaxed);
+	}
+
+	// The map follows the camera on a grid of 1/16 of its extent; a move redraws it whole, otherwise the provider
+	// refreshes one slice a frame (the clouds drift and the sun moves slowly).
+	void Atmosphere::UpdateCloudMap(ID3D11DeviceContext* a_context)
+	{
+		// The volumetric clouds write the map when they traced this frame; the 2D layers' provider otherwise.
+		const bool volumetric = _volumetricClouds && _volumetricClouds->Traced();
+		if (volumetric != _cloudMapVolumetric) {
+			_cloudMapVolumetric = volumetric;
+			_cloudMapValid = false;
+		}
+		if (!_settings.cloudShadows || _inputs.interior || !_cloudMap || (!volumetric && (!_cloudProvider || !_cloudProvider->Available()))) {
+			_cloudMapReady.store(false, std::memory_order_release);
+			_cloudMapValid = false;
+			return;
+		}
+		const auto camera = cs::engine::GetCapturedWorldCameraRecord();
+		if (!camera)
+			return;
+		const auto origin = cs::engine::CameraWorldOrigin(*camera);
+		const float snap = kCloudMapExtent / 16.0f;
+		const float originX = std::round(origin.x / snap) * snap;
+		const float originY = std::round(origin.y / snap) * snap;
+		const bool moved = !_cloudMapValid || originX != _cloudOriginX || originY != _cloudOriginY;
+		_cloudTask.slices = volumetric ? 4u : (std::max)(_cloudProvider->ShadowSlices(), 1u);
+		if (moved)
+			at::FrameScheduler::Invalidate(_cloudTask);
+		if (!_scheduler.Due(_cloudTask))
+			return;
+		const atmosphere::CloudMapView view{ .uav = _cloudMap->uav.get(), .size = kCloudMapSize, .originX = originX, .originY = originY, .extent = kCloudMapExtent, .cameraX = origin.x, .cameraY = origin.y, .sunX = _params[ATMOSPHERE_ROW_SKY_SUN].x, .sunY = _params[ATMOSPHERE_ROW_SKY_SUN].y, .sunZ = _params[ATMOSPHERE_ROW_SKY_SUN].z };
+		cs::engine::ComputeOMScope scope(a_context, 1, 1, 1, 1);
+		cs::render::annotation::ScopedEvent event("Atmosphere::CloudShadowMap");
+		const UINT rowsPerSlice = Groups(kCloudMapSize, _cloudTask.slices);
+		if (moved) {
+			if (volumetric)
+				_volumetricClouds->RenderShadowSlice(a_context, view, 0, kCloudMapSize);
+			else
+				_cloudProvider->RenderShadowSlice(a_context, view, 0, kCloudMapSize);
+		} else {
+			const UINT slice = _scheduler.Slice(_cloudTask);
+			const UINT first = slice * rowsPerSlice;
+			if (first < kCloudMapSize) {
+				if (volumetric)
+					_volumetricClouds->RenderShadowSlice(a_context, view, first, (std::min)(rowsPerSlice, kCloudMapSize - first));
+				else
+					_cloudProvider->RenderShadowSlice(a_context, view, first, (std::min)(rowsPerSlice, kCloudMapSize - first));
+			}
+		}
+		_cloudOriginX = originX;
+		_cloudOriginY = originY;
+		_cloudMapValid = true;
+		_cloudMapReady.store(true, std::memory_order_release);
+	}
+}
