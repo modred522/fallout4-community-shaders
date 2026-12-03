@@ -133,6 +133,8 @@ namespace cs::features
 		inputs.frame = _cloudFrame++;
 		const atmosphere::CloudAtmosphereViews views{ .transmittance = _transmittance->srv.get(), .ambient = _ambient->srv.get(), .layerOcclusion = CloudShadows::GetSingleton()->GetOcclusionSRV() };
 		const bool traced = _volumetricClouds->Trace(context, inputs, views, desc.Width, desc.Height);
+		if (traced)
+			_volumetricClouds->SnapshotDepth(context);
 		_cloudLayersReplaced.store(traced && _settings.cloudReplaceLayers ? inputs.opacity : 0.0f, std::memory_order_relaxed);
 	}
 

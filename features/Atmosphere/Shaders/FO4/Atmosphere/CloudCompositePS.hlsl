@@ -1,18 +1,23 @@
 // Volumetric clouds over the sky (after the sky and its 2D layers draw): the trace's premultiplied radiance and
 // transmittance, blended as destination * transmittance + radiance (source ONE, destination SRC_ALPHA). Surfaces hide
-// the clouds; only sky pixels (depth 1) take them.
+// the clouds; only sky pixels take them.
 
 #include "FO4/Atmosphere/CloudHistory.hlsli"
 #include "FO4/Atmosphere/Model.hlsli"
 #include "FO4/FO4ShaderData.hlsli"
 
 Texture2D<float4> CloudTexture : register(t0);
-Texture2D<float> SceneDepth : register(t1);
+Texture2D<float> SceneDepth : register(t1);    // as drawn, the sky's draws included
+Texture2D<float> SurfaceDepth : register(t2);  // before the sky draws (VolumetricClouds::SnapshotDepth)
 SamplerState LinearSampler : register(s0);
 
 float4 main(float4 a_position : SV_Position) : SV_Target
 {
-	if (SceneDepth.Load(int3(a_position.xy, 0)) < 1.0)
+	// The moon's mask writes depth 2 to 4 steps of the 24-bit depth short of 1 over its disc, to hide the stars behind it,
+	// and the depth as drawn left the disc uncovered (2026-12-03). Surfaces are what the depth before the sky holds, and
+	// anything drawn since in front of the sky's last 64 steps.
+	const int3 pixel = int3(a_position.xy, 0);
+	if (SurfaceDepth.Load(pixel) < 1.0 || SceneDepth.Load(pixel) < 1.0 - 64.0 / 16777215.0)
 		discard;
 	uint width, height;
 	SceneDepth.GetDimensions(width, height);

@@ -21,6 +21,7 @@
 #include <format>
 #include <fstream>
 #include <objbase.h>
+#include <utility>
 #include <vector>
 
 namespace cs::features::atmosphere
@@ -441,6 +442,7 @@ namespace cs::features::atmosphere
 	bool VolumetricClouds::Trace(ID3D11DeviceContext* a_context, const CloudFrameInputs& a_inputs, const CloudAtmosphereViews& a_views, UINT a_width, UINT a_height)
 	{
 		_traced = false;
+		_surfaceDepthFresh = false;
 		if (!a_context || !_traceCS || !Generate(a_context, a_inputs.cloudCellSize) || !EnsureTargets(a_width, a_height, a_inputs.fullResolution) || !a_views.transmittance || !a_views.ambient)
 			return false;
 		const float layerPull = a_views.layerOcclusion ? a_inputs.layerPull : 0.0f;
@@ -649,6 +651,44 @@ namespace cs::features::atmosphere
 		a_context->CSSetShaderResources(0, 4, noSRVs);
 	}
 
+	void VolumetricClouds::SnapshotDepth(ID3D11DeviceContext* a_context)
+	{
+		_surfaceDepthFresh = false;
+		auto* depth = cs::engine::GetDepthStencilTexture(RE::BSGraphics::DepthStencilTargetID::kMain);
+		auto* depthView = cs::engine::GetDepthStencilDepthSRV(RE::BSGraphics::DepthStencilTargetID::kMain);
+		if (!_traced || !a_context || !depth || !depthView)
+			return;
+		D3D11_TEXTURE2D_DESC desc{};
+		depth->GetDesc(&desc);
+		D3D11_TEXTURE2D_DESC held{};
+		if (_surfaceDepth)
+			_surfaceDepth->GetDesc(&held);
+		if (!_surfaceDepth || held.Width != desc.Width || held.Height != desc.Height || held.Format != desc.Format || held.ArraySize != desc.ArraySize) {
+			_surfaceDepth = nullptr;
+			_surfaceDepthSRV = nullptr;
+			winrt::com_ptr<ID3D11Device> device;
+			a_context->GetDevice(device.put());
+			// The engine's description and depth view, so the copy reads as the depth does.
+			D3D11_TEXTURE2D_DESC copy = desc;
+			copy.Usage = D3D11_USAGE_DEFAULT;
+			copy.CPUAccessFlags = 0;
+			copy.MiscFlags = 0;
+			D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+			depthView->GetDesc(&view);
+			if (!device || FAILED(device->CreateTexture2D(&copy, nullptr, _surfaceDepth.put())) ||
+				FAILED(device->CreateShaderResourceView(_surfaceDepth.get(), &view, _surfaceDepthSRV.put()))) {
+				_surfaceDepth = nullptr;
+				_surfaceDepthSRV = nullptr;
+				if (!std::exchange(_surfaceDepthFailed, true))
+					L->warn("Sky & Atmosphere: no copy of the depth ({}x{}, format {}); the clouds leave the moon's disc uncovered.", desc.Width, desc.Height, static_cast<int>(desc.Format));
+				return;
+			}
+			cs::render::annotation::SetName(_surfaceDepth.get(), "Atmosphere/CloudSurfaceDepth");
+		}
+		a_context->CopyResource(_surfaceDepth.get(), depth);
+		_surfaceDepthFresh = true;
+	}
+
 	void VolumetricClouds::Composite(ID3D11DeviceContext* a_context)
 	{
 		if (!_traced || !a_context || !_compositePS || !_pass.Ready())
@@ -668,8 +708,10 @@ namespace cs::features::atmosphere
 		a_context->OMSetBlendState(_blend.get(), kBlendFactor, 0xFFFFFFFFu);
 		// The camera's matrices and the atmosphere's rows (Atmosphere/CloudHistory.hlsli).
 		cs::render::BindSharedData(a_context, cs::engine::ShaderStage::kPixel);
-		ID3D11ShaderResourceView* srvs[2]{ _history[_historyIndex]->srv.get(), depth };
-		a_context->PSSetShaderResources(0, 2, srvs);
+		// Without this frame's copy the surfaces' depth is the depth as drawn: the moon's disc stays uncovered.
+		ID3D11ShaderResourceView* surfaces = _surfaceDepthFresh && _surfaceDepthSRV ? _surfaceDepthSRV.get() : depth;
+		ID3D11ShaderResourceView* srvs[3]{ _history[_historyIndex]->srv.get(), depth, surfaces };
+		a_context->PSSetShaderResources(0, 3, srvs);
 		ID3D11SamplerState* sampler = cs::render::GetLinearClampSampler();
 		a_context->PSSetSamplers(0, 1, &sampler);
 		pass.Draw(_compositePS.get());

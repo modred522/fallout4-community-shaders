@@ -77,6 +77,10 @@ namespace cs::features::atmosphere
 		// Traces a quarter of the main target per axis and accumulates a half-resolution history (one texel of every 2x2
 		// block per frame, the rest reprojected); false while the noise is still building.
 		bool Trace(ID3D11DeviceContext* a_context, const CloudFrameInputs& a_inputs, const CloudAtmosphereViews& a_views, UINT a_width, UINT a_height);
+		// Copies the main depth as the surfaces left it, before the sky draws (at the deferred composite, after this frame's
+		// trace), for the composite: the moon's mask writes depth a few steps short of 1 over its disc, to hide the stars
+		// behind it, and the clouds cover the moon.
+		void SnapshotDepth(ID3D11DeviceContext* a_context);
 		// Over the sky pixels of the main target, after the sky draws.
 		void Composite(ID3D11DeviceContext* a_context);
 		[[nodiscard]] bool Traced() const noexcept { return _traced; }
@@ -180,5 +184,10 @@ namespace cs::features::atmosphere
 		bool _generated = false;
 		bool _weatherCellSize = false;  // the weather map was built with FixCloudCellSize
 		bool _traced = false;
+		// SnapshotDepth's copy (the engine's format) and whether it holds this frame's depth.
+		winrt::com_ptr<ID3D11Texture2D> _surfaceDepth;
+		winrt::com_ptr<ID3D11ShaderResourceView> _surfaceDepthSRV;
+		bool _surfaceDepthFresh = false;
+		bool _surfaceDepthFailed = false;  // logged once
 	};
 }
