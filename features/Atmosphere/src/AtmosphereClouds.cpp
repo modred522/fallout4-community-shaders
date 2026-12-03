@@ -23,6 +23,22 @@ namespace cs::features
 	namespace
 	{
 		namespace at = atmosphere;
+
+		// Whether the moon's billboard can reach the main view this frame: its direction inside the view, with three disc
+		// radii of margin for the quad's glow (at least 0.03 radians; the game's disc is about 0.028). Its mask is what
+		// the clouds' depth copy is for.
+		bool MoonInView(const DirectX::XMFLOAT3& a_direction, float a_radius)
+		{
+			const auto camera = cs::engine::GetCapturedWorldCameraRecord();
+			if (!camera)
+				return true;
+			const auto clip = DirectX::XMVector4Transform(DirectX::XMVectorSet(a_direction.x, a_direction.y, a_direction.z, 0.0f), DirectX::XMLoadFloat4x4(&camera->ViewProjection));
+			const float w = DirectX::XMVectorGetW(clip);
+			if (!(w > 0.0f))
+				return false;
+			const float margin = 1.0f + 3.0f * (std::max)(a_radius, 0.03f) * (std::max)(std::abs(camera->Projection._11), std::abs(camera->Projection._22));
+			return std::abs(DirectX::XMVectorGetX(clip) / w) <= margin && std::abs(DirectX::XMVectorGetY(clip) / w) <= margin;
+		}
 	}
 
 	// The volumetric clouds' frame: the weather's coverage and type, the layer from the settings, the wind's drift.
@@ -133,7 +149,9 @@ namespace cs::features
 		inputs.frame = _cloudFrame++;
 		const atmosphere::CloudAtmosphereViews views{ .transmittance = _transmittance->srv.get(), .ambient = _ambient->srv.get(), .layerOcclusion = CloudShadows::GetSingleton()->GetOcclusionSRV() };
 		const bool traced = _volumetricClouds->Trace(context, inputs, views, desc.Width, desc.Height);
-		if (traced)
+		// The moon's mask writes depth just short of 1 over its disc; while it cannot be on screen, the depth as drawn tells
+		// the composite the surfaces alone (the copy costs 0.07 ms at 4K).
+		if (traced && _inputs.moonVisible && MoonInView(_inputs.moonDir, _inputs.moonRadius))
 			_volumetricClouds->SnapshotDepth(context);
 		_cloudLayersReplaced.store(traced && _settings.cloudReplaceLayers ? inputs.opacity : 0.0f, std::memory_order_relaxed);
 	}

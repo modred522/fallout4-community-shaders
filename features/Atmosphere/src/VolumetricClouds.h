@@ -79,7 +79,7 @@ namespace cs::features::atmosphere
 		bool Trace(ID3D11DeviceContext* a_context, const CloudFrameInputs& a_inputs, const CloudAtmosphereViews& a_views, UINT a_width, UINT a_height);
 		// Copies the main depth as the surfaces left it, before the sky draws (at the deferred composite, after this frame's
 		// trace), for the composite: the moon's mask writes depth a few steps short of 1 over its disc, to hide the stars
-		// behind it, and the clouds cover the moon.
+		// behind it, and the clouds cover the moon. Called only while the moon can be on screen.
 		void SnapshotDepth(ID3D11DeviceContext* a_context);
 		// Over the sky pixels of the main target, after the sky draws.
 		void Composite(ID3D11DeviceContext* a_context);

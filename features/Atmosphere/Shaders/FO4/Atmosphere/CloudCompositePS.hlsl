@@ -14,11 +14,18 @@ SamplerState LinearSampler : register(s0);
 float4 main(float4 a_position : SV_Position) : SV_Target
 {
 	// The moon's mask writes depth 2 to 4 steps of the 24-bit depth short of 1 over its disc, to hide the stars behind it,
-	// and the depth as drawn left the disc uncovered (2026-12-03). Surfaces are what the depth before the sky holds, and
-	// anything drawn since in front of the sky's last 64 steps.
+	// and the depth as drawn left the disc uncovered (2026-12-03). Surfaces are anything in front of the depth's last 64
+	// steps, and within them what the depth before the sky holds (the farthest terrain reaches 1 to 4 steps). Without a
+	// copy this frame SurfaceDepth is the depth as drawn.
 	const int3 pixel = int3(a_position.xy, 0);
-	if (SurfaceDepth.Load(pixel) < 1.0 || SceneDepth.Load(pixel) < 1.0 - 64.0 / 16777215.0)
-		discard;
+	const float depth = SceneDepth.Load(pixel);
+	[branch] if (depth < 1.0)
+	{
+		[branch] if (depth < 1.0 - 64.0 / 16777215.0)
+			discard;
+		[branch] if (SurfaceDepth.Load(pixel) < 1.0)
+			discard;
+	}
 	uint width, height;
 	SceneDepth.GetDimensions(width, height);
 	const float2 uv = a_position.xy / float2(width, height);

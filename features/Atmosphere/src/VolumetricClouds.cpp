@@ -658,6 +658,7 @@ namespace cs::features::atmosphere
 		auto* depthView = cs::engine::GetDepthStencilDepthSRV(RE::BSGraphics::DepthStencilTargetID::kMain);
 		if (!_traced || !a_context || !depth || !depthView)
 			return;
+		cs::render::annotation::ScopedEvent event("Atmosphere::CloudSurfaceDepth");
 		D3D11_TEXTURE2D_DESC desc{};
 		depth->GetDesc(&desc);
 		D3D11_TEXTURE2D_DESC held{};
