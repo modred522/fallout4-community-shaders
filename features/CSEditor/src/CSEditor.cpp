@@ -1,9 +1,7 @@
 #include "CSEditor.h"
 
 #include "Menu/Section.h"
-#include "World/GameTime.h"
 #include "World/Weather.h"
-#include "World/WeatherControl.h"
 
 #include "RE/S/Sky.h"
 
@@ -16,21 +14,6 @@ namespace cs::features
 	{
 		static CSEditor instance;
 		return &instance;
-	}
-
-	void CSEditor::Load()
-	{
-		engine::InstallWeatherLockHooks();
-	}
-
-	void CSEditor::OnDataLoaded()
-	{
-		engine::InstallGameTimeMenuGuard();
-	}
-
-	void CSEditor::Prepass()
-	{
-		engine::MaintainWeatherLock();
 	}
 
 	void CSEditor::DrawSettings()

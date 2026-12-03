@@ -19,7 +19,9 @@
 #include "Settings/SettingsRegistry.h"
 #include "Telemetry/Telemetry.h"
 #include "World/EditorIDs.h"
+#include "World/GameTime.h"
 #include "World/Weather/Core.h"
+#include "World/WeatherControl.h"
 
 namespace
 {
@@ -118,9 +120,12 @@ extern "C" DLLEXPORT bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadInterface* a_f
 	cs::engine::InstallShaderCompileLoadGate();
 	cs::render::TemporalPipeline::Get().RegisterCreationRouter();
 
-	// Weather names for the review tools and log lines. Forms record their editor IDs as they load, so this
-	// precedes game data; it must not wait for a feature, since CS Editor is off by default.
+	// The weather review tools (the review bar, the remote tool) work without CS Editor, which is off by default, so
+	// their engine hooks install here. Editor IDs are recorded as forms load, so that cache precedes game data. With
+	// nothing locked or paused the lock detours forward, the upkeep returns at once and the menu guard does nothing.
 	cs::engine::InstallEditorIDCache();
+	cs::engine::InstallWeatherLockHooks();
+	cs::engine::InstallGameTimeMenuGuard();
 
 	auto& featureManager = cs::FeatureManager::Get();
 	featureManager.PrepareAll();
@@ -136,6 +141,8 @@ extern "C" DLLEXPORT bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadInterface* a_f
 	cs::render::frame_annotations::Install();
 	// Registration closes once the boundary installs.
 	cs::render::RegisterPostSwap(&cs::engine::StopShaderCompileOnQuit);
+	if (!cs::render::RegisterPostSwap(&cs::engine::MaintainWeatherLock))
+		L->error("Weather lock upkeep registration failed; a lock is not re-applied each frame");
 	cs::render::InstallFrameBoundary();
 	if (!cs::render::InstallSwapChainHook()) {
 		L->error("D3D11 swap-chain hook installation failed");

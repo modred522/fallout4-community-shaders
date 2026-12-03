@@ -6,7 +6,6 @@
 #include "RE/C/Calendar.h"
 #include "RE/T/TESGlobal.h"
 
-#include <algorithm>
 #include <mutex>
 
 namespace cs::engine
@@ -21,7 +20,6 @@ namespace cs::engine
 			float savedTimeScale = kVanillaTimeScale;
 			bool paused = false;
 			bool restoredForMenu = false;
-			bool wasPausedBeforeMenu = false;
 		};
 
 		State& GetState()
@@ -64,6 +62,8 @@ namespace cs::engine
 			return render::IsAnyMenuOpen({ TrackedMenu::kLoading, TrackedMenu::kSleepWait, TrackedMenu::kPipboy });
 		}
 
+		// Our pause only: the guard runs for every user, so a zero timescale set elsewhere (the console, another mod)
+		// is left as it is.
 		void SetTimeRunningForMenu(bool a_needsRunningTime)
 		{
 			auto& state = GetState();
@@ -72,23 +72,16 @@ namespace cs::engine
 			if (!timeScale)
 				return;
 			if (a_needsRunningTime) {
-				if (state.restoredForMenu || timeScale->value != 0.0f)
+				if (state.restoredForMenu || !state.paused || timeScale->value != 0.0f)
 					return;
-				// Re-pause only our own pause; a foreign zero timescale stays restored.
-				state.wasPausedBeforeMenu = state.paused;
 				// A non-positive snapshot would restore straight back to frozen time.
 				if (state.savedTimeScale <= 0.0f)
 					state.savedTimeScale = kVanillaTimeScale;
-				if (state.paused)
-					ResumeLocked(state);
-				else
-					timeScale->value = std::max(state.savedTimeScale, kVanillaTimeScale);
+				ResumeLocked(state);
 				state.restoredForMenu = true;
 			} else if (state.restoredForMenu) {
-				if (state.wasPausedBeforeMenu)
-					PauseLocked(state);
+				PauseLocked(state);
 				state.restoredForMenu = false;
-				state.wasPausedBeforeMenu = false;
 			}
 		}
 

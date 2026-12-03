@@ -19,9 +19,6 @@ namespace cs::features
 		bool SupportsEnableToggle() const override { return false; }
 		std::string GetCategory() const override { return FeatureCategories::kUtility; }
 
-		void Load() override;
-		void OnDataLoaded() override;
-		void Prepass() override;
 		void DrawSettings() override;
 
 		// The review bar (weather plan W1), also drawn at the top of the Sky & Atmosphere page.

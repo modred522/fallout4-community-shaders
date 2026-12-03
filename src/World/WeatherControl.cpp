@@ -7,6 +7,7 @@
 #include "RE/T/TESWeather.h"
 
 #include <atomic>
+#include <utility>
 
 namespace cs::engine
 {
@@ -98,6 +99,10 @@ namespace cs::engine
 
 	void InstallWeatherLockHooks()
 	{
+		// A second detour would chain the thunks to themselves.
+		static bool attempted = false;
+		if (std::exchange(attempted, true))
+			return;
 		stl::detour_thunk<SetWeather_Hook>(RE::ID::Sky::SetWeather);
 		stl::detour_thunk<ForceWeather_Hook>(RE::ID::Sky::ForceWeather);
 		if (SetWeather_Hook::func.address() == 0 || ForceWeather_Hook::func.address() == 0) {

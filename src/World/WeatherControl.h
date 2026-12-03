@@ -7,7 +7,7 @@ namespace RE
 
 namespace cs::engine
 {
-	// Detours SetWeather/ForceWeather so a lock outranks every caller.
+	// Detours SetWeather/ForceWeather so a lock outranks every caller; at plugin load, once.
 	void InstallWeatherLockHooks();
 	bool AreWeatherLockHooksInstalled() noexcept;
 
@@ -19,6 +19,6 @@ namespace cs::engine
 	void LockWeather(RE::TESWeather* a_weather);
 	void UnlockWeather();
 	RE::TESWeather* GetLockedWeather() noexcept;
-	// Per frame: reclaims the sky when anything moved it off the locked weather.
+	// Per frame (after Swap): reclaims the sky when anything moved it off the locked weather.
 	void MaintainWeatherLock();
 }
