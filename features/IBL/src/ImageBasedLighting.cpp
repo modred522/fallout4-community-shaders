@@ -27,6 +27,7 @@
 #include "Telemetry/Telemetry.h"
 #include "Utils/CSUtil.h"
 #include "World/Sky.h"
+#include "World/Weather/Core.h"
 
 namespace cs::features
 {
@@ -160,7 +161,7 @@ namespace cs::features
 			const std::lock_guard lock(_settingsMutex);
 			published = _published;
 		}
-		_frame.settings = _weather.EvaluateCurrentWeather(published);
+		_frame.settings = weather::Evaluate(_weather, published);
 		_frame.sceneDisabled = IsSceneDisabled(_frame.settings);
 		_frame.active = IsEnabled() && _frame.settings.EnableIBL && !_frame.sceneDisabled;
 		_frame.frame = frame;

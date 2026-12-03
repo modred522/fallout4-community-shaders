@@ -29,6 +29,9 @@ namespace cs::weather
 		virtual bool Set(std::string_view a_weather, const toml::table* a_profile, std::string& a_error) = 0;
 		// Every override, as written to [features.<key>.weather].
 		virtual toml::table Serialize() const = 0;
+		// The values a weather (or "@template") shows without your edits of it, when the block layers data packs over the
+		// feature's settings; nullopt reads the feature's live settings instead.
+		virtual std::optional<toml::table> Base(std::string_view) const { return std::nullopt; }
 	};
 
 	// Persists the feature's overrides to its weather table.

@@ -1,0 +1,34 @@
+# The base game's weathers. The templates were picked by the look of the authored 2D skies with NAC installed (NAC
+# overrides most of these records; NAC's name first): NAC's clear sky has no clouds at all, its clear a few small
+# cumulus, the overcasts and fog a grey deck, rain a low deck (SkinTests runs/20261201-170952_weathers_map).
+
+[weathers."0x1D670E~Fallout4.esm"] # NAC_ClearSky / CommonwealthClearestSkies
+inherit = "clear"
+[weathers."0x02B52A~Fallout4.esm"] # NAC_Clear / CommonwealthClear
+inherit = "fair"
+[weathers."0x1CC186~Fallout4.esm"] # NAC_Mist / CommonwealthMisty
+inherit = "fair"
+[weathers."0x1C8556~Fallout4.esm"] # NAC_Overcast / CommonwealthOvercast
+inherit = "overcast"
+[weathers."0x1C3473~Fallout4.esm"] # NAC_Fog / CommonwealthFoggy
+inherit = "overcast"
+[weathers."0x1E5E60~Fallout4.esm"] # CommonwealthDarkSkies
+inherit = "dark_overcast"
+[weathers."0x2385FB~Fallout4.esm"] # CommonwealthDarkSkies2
+inherit = "dark_overcast"
+[weathers."0x226448~Fallout4.esm"] # CommonwealthDarkSkies3
+inherit = "dark_overcast"
+[weathers."0x1CA7E4~Fallout4.esm"] # NAC_Rain / CommonwealthRain
+inherit = "rain"
+[weathers."0x1CD096~Fallout4.esm"] # NAC_MistyRainy / CommonwealthMistyRainy
+inherit = "rain"
+[weathers."0x1C3D5E~Fallout4.esm"] # NAC_Radstorm / CommonwealthGSRadstorm
+inherit = "keep_layers"
+[weathers."0x0F1033~Fallout4.esm"] # NAC_RadFog / CommonwealthGSOvercast
+inherit = "keep_layers"
+[weathers."0x1BD481~Fallout4.esm"] # CommonwealthGSFoggy
+inherit = "keep_layers"
+[weathers."0x1EB2FF~Fallout4.esm"] # CommonwealthPolluted
+inherit = "keep_layers"
+[weathers."0x1F61A1~Fallout4.esm"] # CommonwealthDusty
+inherit = "keep_layers"

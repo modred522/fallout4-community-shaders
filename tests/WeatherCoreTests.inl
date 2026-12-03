@@ -1,0 +1,210 @@
+// The weather core's game-independent parts (plan W1): packs, inheritance, the layering order, the held previous weather
+// and the shipped packs against the cloud classes they replaced. Included by FeatureConfigTests.cpp.
+
+namespace
+{
+	std::filesystem::path FindPackDirectory()
+	{
+		for (auto dir = std::filesystem::current_path(); !dir.empty(); dir = dir.parent_path()) {
+			const auto candidate = dir / "package" / "F4SE" / "Plugins" / "FO4CommunityShaders" / "Weather";
+			if (std::filesystem::exists(candidate))
+				return candidate;
+			if (dir == dir.parent_path())
+				break;
+		}
+		return {};
+	}
+
+	void TestWeatherCatalog()
+	{
+		using cs::weather::Catalog;
+		using cs::weather::PackSource;
+		CHECK(Catalog::NormalizeWeatherKey("0x0001D670E~Fallout4.esm") == "0x1d670e~fallout4.esm");
+		CHECK(Catalog::NormalizeWeatherKey("1D670E~Fallout4.esm") == "0x1d670e~fallout4.esm");
+		CHECK(Catalog::NormalizeWeatherKey("0x0~Fallout4.esm").empty() && Catalog::NormalizeWeatherKey("0x1~").empty() &&
+			  Catalog::NormalizeWeatherKey("nope").empty() && Catalog::NormalizeWeatherKey("0x1000000~a.esp").empty());
+
+		std::vector<PackSource> packs{
+			{ "Zeta.toml",
+				"[weathers.\"0x10~TEST.ESP\"]\nclouds = { coverage = 0.3 }\n"
+				"[[review]]\nweather = \"0x10~Test.esp\"\nhour = 13.5\nlabel = \"A\"\n"
+				"[[review]]\nweather = \"0x10~Test.esp\"\nhour = 25.0\n" },
+			{ "Mods.toml",
+				"[weathers.\"0x10~Test.esp\"]\ninherit = \"b\"\nclouds = { density = 300.0 }\n"
+				"[weathers.\"0x11~Test.esp\"]\ninherit = \"missing\"\n"
+				"[weathers.nope]\ninherit = \"a\"\n"
+				"[weathers.\"0x12~Test.esp\"]\nclouds = 1\n" },
+			{ "templates.toml",
+				"[fallback]\nrainy = \"b\"\ndefault = \"a\"\nsunny = \"a\"\n"
+				"[templates.a]\nclouds = { coverage = 0.1, type = 0.5 }\n"
+				"[templates.b]\ninherit = \"a\"\nclouds = { coverage = 0.2 }\n"
+				"[templates.c]\ninherit = \"d\"\n[templates.d]\ninherit = \"c\"\n" },
+			{ "Broken.toml", "[templates.x\n" },
+		};
+		Catalog::SortPacks(packs);
+		CHECK(packs[0].name == "templates.toml" && packs[1].name == "Broken.toml" && packs[2].name == "Mods.toml" && packs[3].name == "Zeta.toml");
+		Catalog catalog;
+		catalog.Load(packs);
+		CHECK(catalog.Packs().size() == 3 && catalog.Generation() == 1);
+		// Broken.toml, fallback.sunny, weathers.nope, the scalar block, the two looping templates, 0x11's missing template,
+		// the built-in fallback's snow and cloudy, which this catalog lacks, and the review stop at 25 o'clock.
+		for (const auto& warning : catalog.Warnings())
+			std::cout << "  expected warning: " << warning << '\n';
+		CHECK(catalog.Warnings().size() == 10);
+		CHECK(catalog.Review().size() == 1 && catalog.Review()[0].weather == "0x10~test.esp" && catalog.Review()[0].hour == 13.5f && catalog.Review()[0].label == "A");
+
+		const auto resolved = catalog.Resolve("0x10~test.esp", 0);
+		CHECK(resolved.templateName == "b" && resolved.templateOrigin == "Mods.toml");
+		CHECK(resolved.levels.size() == 3 && resolved.levels[0].identity == "@a" && resolved.levels[1].identity == "@b" && resolved.levels[2].identity == "0x10~test.esp");
+		const auto& own = resolved.levels[2];
+		CHECK(own.blocks["clouds"]["coverage"].value<double>() == 0.3 && own.blocks["clouds"]["density"].value<double>() == 300.0);
+		CHECK(own.fieldPacks.at("clouds.coverage") == "Zeta.toml" && own.fieldPacks.at("clouds.density") == "Mods.toml");
+		// No entry, or an entry whose template no pack defines: the flags pick the template.
+		CHECK(catalog.Resolve("0x99~test.esp", cs::weather::flags::kRainy).templateName == "b");
+		const auto unknown = catalog.Resolve("0x99~test.esp", cs::weather::flags::kPleasant);
+		CHECK(unknown.templateName == "a" && unknown.templateOrigin == "flags" && unknown.levels.size() == 1);
+		const auto missing = catalog.Resolve("0x11~test.esp", 0);
+		CHECK(missing.templateName == "a" && missing.templateOrigin == "flags" && missing.levels.size() == 2);
+		// The built-in fallback names templates this catalog lacks: no levels, no crash.
+		CHECK(catalog.Resolve("0x99~test.esp", cs::weather::flags::kSnow).levels.empty());
+		const auto loop = catalog.ResolveTemplate("c");
+		CHECK(loop.levels.size() == 2);
+	}
+
+	void TestWeatherLayering()
+	{
+		namespace ibl = cs::features::image_based_lighting;
+		using Block = cs::weather::Block<std::remove_cv_t<decltype(ibl::kWeatherSchema)>>;
+		cs::weather::Catalog catalog;
+		const std::vector<cs::weather::PackSource> packs{
+			{ "Templates.toml", "[fallback]\nrainy = \"a\"\nsnowy = \"a\"\ncloudy = \"a\"\ndefault = \"a\"\n[templates.a]\nibl = { SkyIBLScale = 2.0, EnvIBLScale = 0.5, Unknown = 1.0, FogAmount = 'x' }\n" },
+			{ "Test.toml", "[weathers.\"0x10~Test.esp\"]\ninherit = \"a\"\nibl = { SkyIBLScale = 3.0 }\n[weathers.\"0x11~Test.esp\"]\ninherit = \"a\"\n" },
+		};
+		catalog.Load(packs);
+		CHECK(catalog.Warnings().empty());
+		std::string error;
+		Block block{ "ibl", ibl::kWeatherSchema, ibl::kWeatherVariables };
+		const auto edits = toml::parse(
+			"\"@a\" = { __enabled = true, SkyIBLScale = 5.0 }\n"
+			"\"0x10~Test.esp\" = { __enabled = true, EnvIBLScale = 0.25 }\n");
+		CHECK(block.Configure(&edits, error));
+		const ibl::Settings base{};
+		const auto with = catalog.Resolve("0x10~test.esp", 0), without = catalog.Resolve("0x11~test.esp", 0);
+		// The weather's own pack value beats your template edit; your weather edit beats both.
+		const auto own = block.Layer(base, with, "0x10~test.esp", catalog.Generation());
+		CHECK(own.SkyIBLScale == 3.0f && own.EnvIBLScale == 0.25f);
+		const auto inherited = block.Layer(base, without, "0x11~test.esp", catalog.Generation());
+		CHECK(inherited.SkyIBLScale == 5.0f && inherited.EnvIBLScale == 0.5f && inherited.FogAmount == base.FogAmount);
+		// The packs' bad fields are skipped, each once per generation.
+		CHECK(block.Warnings().size() == 2);
+		// The editor's base values leave out the edits of the identity being edited.
+		CHECK(block.Layer(base, with, "0x10~test.esp", catalog.Generation(), "0x10~test.esp").EnvIBLScale == 0.5f);
+		CHECK(block.Layer(base, catalog.ResolveTemplate("a"), "@a", catalog.Generation(), "@a").SkyIBLScale == 2.0f);
+		// A transition blends the layered values.
+		CHECK(block.Evaluate(base, nullptr, "", &without, "0x11~test.esp", 1.0f, catalog.Generation()).SkyIBLScale == 5.0f);
+		CHECK(block.Evaluate(base, &without, "0x11~test.esp", &with, "0x10~test.esp", 0.5f, catalog.Generation()).SkyIBLScale == 4.0f);
+		// "@Template" keys normalize; malformed ones are refused.
+		const auto edit = toml::parse("__enabled = true\nSkyIBLScale = 1.5\n");
+		CHECK(block.Set("@A", &edit, error) && block.IsActive("@a") && !block.Set("@a-b", &edit, error));
+	}
+
+	void TestWeatherTransition()
+	{
+		cs::weather::TransitionTracker<int> tracker;
+		tracker.Step(1, 0);
+		CHECK(tracker.previous == 0);
+		tracker.Step(2, 1);
+		CHECK(tracker.previous == 1);
+		// The engine clears its last weather before the transition ends: the previous one is held.
+		tracker.Step(2, 0);
+		CHECK(tracker.previous == 1);
+		tracker.Step(3, 2);
+		CHECK(tracker.previous == 2);
+		// An instant change has no previous weather.
+		tracker.Step(4, 0);
+		CHECK(tracker.previous == 0);
+	}
+
+	void TestWeatherClassify()
+	{
+		namespace classify = cs::weather::classify;
+		CHECK(classify::Covered(cs::weather::flags::kPleasant) == 0.0f && classify::Covered(cs::weather::flags::kRainy) == 1.0f);
+		// r | g << 8 | b << 16: a sky blue is not tinted, a yellow-green is.
+		CHECK(classify::Tint(0x00E0A060u) == 0.0f);
+		CHECK(classify::Tint(0x0020C0A0u) == 1.0f);
+		CHECK(classify::Tinted(0x00E0A060u, 0x0020C0A0u) == 1.0f);
+		CHECK(classify::Saturation(0.5f, 0.5f, 0.5f) == 0.0f && classify::Saturation(1.0f, 0.5f, 0.0f) == 1.0f);
+	}
+
+	// The shipped packs: no warnings, every weather of the table they replaced, and each template's clouds as the class
+	// settings gave them before W1 (the picture must not change).
+	void TestShippedWeatherPacks()
+	{
+		namespace atmosphere = cs::features::atmosphere;
+		const auto directory = FindPackDirectory();
+		CHECK(!directory.empty());
+		if (directory.empty())
+			return;
+		std::vector<cs::weather::PackSource> packs;
+		for (const auto& entry : std::filesystem::directory_iterator(directory)) {
+			std::ifstream file(entry.path(), std::ios::binary);
+			std::stringstream text;
+			text << file.rdbuf();
+			packs.push_back({ entry.path().filename().string(), text.str() });
+		}
+		cs::weather::Catalog::SortPacks(packs);
+		cs::weather::Catalog catalog;
+		catalog.Load(packs);
+		for (const auto& warning : catalog.Warnings())
+			std::cerr << "pack warning: " << warning << '\n';
+		CHECK(catalog.Warnings().empty() && catalog.Packs().size() == 6 && catalog.Review().size() == 13);
+		// Every review stop names a weather the packs list.
+		for (const auto& stop : catalog.Review())
+			CHECK(std::ranges::any_of(catalog.Weathers(), [&](const auto& a_weather) { return a_weather.first == stop.weather; }));
+		CHECK(catalog.TemplateNames().size() == 10 && catalog.Weathers().size() == 61);
+
+		using Block = cs::weather::Block<std::remove_cv_t<decltype(atmosphere::kCloudsWeatherSchema)>>;
+		Block clouds{ "clouds", atmosphere::kCloudsWeatherSchema, atmosphere::kCloudsWeatherVariables };
+		std::string error;
+		CHECK(clouds.Configure(nullptr, error));
+		struct Expected
+		{
+			const char* name;
+			std::array<float, 8> values;  // coverage, type, altocumulus, cirrus, base, thickness, density, keepLayers
+		};
+		constexpr Expected kExpected[]{
+			{ "clear", { 0.08f, 0.95f, 0.0f, 0.35f, 1.6f, 1.6f, 200.0f, 0.0f } },
+			{ "fair", { 0.22f, 0.9f, 0.25f, 0.4f, 1.5f, 2.2f, 200.0f, 0.0f } },
+			{ "cloudy", { 0.42f, 0.8f, 0.45f, 0.4f, 1.4f, 2.6f, 200.0f, 0.0f } },
+			{ "very_cloudy", { 0.8f, 0.45f, 0.5f, 0.2f, 1.3f, 2.6f, 120.0f, 0.0f } },
+			{ "bright_overcast", { 0.92f, 0.4f, 0.3f, 0.0f, 1.2f, 2.0f, 170.0f, 0.0f } },
+			{ "overcast", { 0.95f, 0.3f, 0.2f, 0.0f, 1.0f, 2.0f, 220.0f, 0.0f } },
+			{ "dark_overcast", { 1.0f, 0.2f, 0.0f, 0.0f, 0.9f, 2.4f, 300.0f, 0.0f } },
+			{ "rain", { 1.0f, 0.15f, 0.0f, 0.0f, 0.7f, 2.6f, 260.0f, 0.0f } },
+			{ "snow", { 1.0f, 0.15f, 0.0f, 0.0f, 0.8f, 2.0f, 220.0f, 0.0f } },
+			// The old fallback for the 2D-layer class: the overcast deck without high layers, suppressed.
+			{ "keep_layers", { 0.95f, 0.3f, 0.0f, 0.0f, 1.0f, 2.0f, 220.0f, 1.0f } },
+		};
+		for (const auto& expected : kExpected) {
+			const auto name = std::string("@") + expected.name;
+			const auto v = clouds.Layer(atmosphere::CloudsWeather{}, catalog.ResolveTemplate(expected.name), name, catalog.Generation());
+			const std::array<float, 8> got{ v.coverage, v.type, v.altocumulus, v.cirrus, v.base, v.thickness, v.density, v.keepLayers };
+			if (got != expected.values)
+				std::cerr << "template " << expected.name << " differs from the class it replaced\n";
+			CHECK(got == expected.values);
+		}
+		CHECK(clouds.Warnings().empty());
+
+		const std::pair<const char*, const char*> kSpots[]{
+			{ "0x1d670e~fallout4.esm", "clear" }, { "0x9111~nac.esp", "cloudy" }, { "0x40cd2~nac.esp", "very_cloudy" },
+			{ "0x40cb7~nac.esp", "keep_layers" }, { "0x74fa~dlccoast.esm", "rain" }, { "0x30ace~dlcnukaworld.esm", "keep_layers" }
+		};
+		for (const auto& [key, name] : kSpots)
+			CHECK(catalog.Resolve(key, 0).templateName == name);
+		// Weathers no pack lists fall back by their flags as before: rain, snow, cloudy, else fair.
+		CHECK(catalog.FallbackTemplate(cs::weather::flags::kRainy | cs::weather::flags::kCloudy) == "rain");
+		CHECK(catalog.FallbackTemplate(cs::weather::flags::kSnow) == "snow");
+		CHECK(catalog.FallbackTemplate(cs::weather::flags::kCloudy) == "cloudy");
+		CHECK(catalog.FallbackTemplate(cs::weather::flags::kPleasant) == "fair");
+	}
+}

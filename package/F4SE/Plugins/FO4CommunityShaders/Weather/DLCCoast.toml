@@ -1,0 +1,16 @@
+# Far Harbor's weathers.
+
+[weathers."0x009962~DLCCoast.esm"] # DLC03_ClearWeather
+inherit = "fair"
+[weathers."0x045F6F~DLCCoast.esm"] # DLC03_ClearWeatherFast
+inherit = "fair"
+[weathers."0x0074FA~DLCCoast.esm"] # DLC03_RainWeather
+inherit = "rain"
+[weathers."0x0074F5~DLCCoast.esm"] # DLC03_RadMistWeather
+inherit = "keep_layers"
+[weathers."0x05D0C4~DLCCoast.esm"] # dlc03_radmistweatherFast
+inherit = "keep_layers"
+[weathers."0x007FBA~DLCCoast.esm"] # DLC03_RadFogWeather
+inherit = "keep_layers"
+[weathers."0x0074C6~DLCCoast.esm"] # DLC03_RadStorm
+inherit = "keep_layers"

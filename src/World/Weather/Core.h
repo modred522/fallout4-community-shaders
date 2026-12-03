@@ -1,0 +1,93 @@
+#pragma once
+
+#include "World/Weather/Block.h"
+#include "World/Weather/Catalog.h"
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+
+namespace RE
+{
+	class Sky;
+	class TESWeather;
+}
+
+// The weather core (plan 四.2, W1): the one place that reads the engine's weather, classifies a weather and resolves it
+// through the data packs. Renderers read its results.
+namespace cs::weather
+{
+	// What one weather record is, read once per record and catalog generation.
+	struct Traits
+	{
+		std::string key;          // engine::WeatherKey; empty for runtime-created weathers
+		std::string description;  // "EditorID (key)"
+		std::uint8_t flags = 0;   // DATA flags (pleasant 0x1, cloudy 0x2, rainy 0x4, snow 0x8)
+		float covered = 0.0f;     // classify::Covered
+		float tinted = 0.0f;      // classify::Tinted
+		Resolved resolved;        // template chain and the weather's own pack entry
+		std::size_t generation = 0;
+	};
+	using TraitsPtr = std::shared_ptr<const Traits>;
+
+	// This frame's weather.
+	struct Moment
+	{
+		// As the engine holds it; Sky Sync's color blends follow it.
+		const RE::TESWeather* current = nullptr;
+		const RE::TESWeather* last = nullptr;
+		float pct = 1.0f;
+		// The weather the transition comes from, held to its end (TransitionTracker); ReadEngine gives the engine's.
+		const RE::TESWeather* previous = nullptr;
+		float hour = 0.0f;
+		// The climate's sunrise and sunset windows, in hours.
+		bool climate = false;
+		float sunriseBegin = 0.0f, sunriseEnd = 0.0f, sunsetBegin = 0.0f, sunsetEnd = 0.0f;
+		bool fullSky = false;
+		float flash = 0.0f;
+		// The saturation of the upper sky color the engine interpolated (classify::Saturation).
+		float skySaturation = 0.0f;
+	};
+
+	// The engine's state alone, with nothing held across frames (engine-coupled code such as Sky Sync's color blends).
+	Moment ReadEngine(const RE::Sky& a_sky);
+	// The engine's state with the previous weather held to the transition's end; updated once per graphics frame, so
+	// every reader in a frame sees the same weather. An empty moment while the sky is unavailable.
+	Moment Current();
+
+	// Null for a null weather.
+	TraitsPtr TraitsOf(const RE::TESWeather* a_weather);
+
+	// Reads Data/F4SE/Plugins/FO4CommunityShaders/Weather/*.toml (Templates.toml first, then by name) and logs what it
+	// skipped; at game data load and on request.
+	void LoadPacks();
+	std::shared_ptr<const Catalog> GetCatalog();
+	// A weather key or "@template" resolved through the packs, with the catalog's generation; nullopt for a weather key
+	// no loaded plugin defines.
+	std::optional<std::pair<Resolved, std::size_t>> ResolveIdentity(std::string_view a_identity);
+
+	// A block's values for this frame's weather and transition.
+	template <class Schema>
+	typename Schema::SettingsType Evaluate(Block<Schema>& a_block, const typename Schema::SettingsType& a_base)
+	{
+		const auto moment = Current();
+		const auto current = TraitsOf(moment.current);
+		const auto previous = moment.previous ? TraitsOf(moment.previous) : TraitsPtr{};
+		const std::size_t generation = current ? current->generation : previous ? previous->generation :
+		                                                                          0;
+		return a_block.Evaluate(a_base,
+			previous ? &previous->resolved : nullptr, previous ? std::string_view(previous->key) : std::string_view{},
+			current ? &current->resolved : nullptr, current ? std::string_view(current->key) : std::string_view{},
+			moment.pct, generation);
+	}
+
+	// Wires a block's editor base values to the core: the feature's base settings, then the packs.
+	template <class Schema>
+	void Attach(Block<Schema>& a_block, std::function<typename Schema::SettingsType()> a_base)
+	{
+		a_block.SetContext({ .base = std::move(a_base), .resolve = [](std::string_view a_identity) { return ResolveIdentity(a_identity); } });
+	}
+}

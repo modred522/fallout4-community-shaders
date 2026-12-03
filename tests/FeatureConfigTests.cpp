@@ -25,7 +25,10 @@
 #include "TerrainVariationSettings.h"
 #include "VanillaPBRSettings.h"
 #include "WhiteBalance.h"
-#include "World/WeatherVariableRegistry.h"
+#include "World/Weather/Block.h"
+#include "World/Weather/Catalog.h"
+#include "World/Weather/Classify.h"
+#include "World/Weather/Transition.h"
 
 #include "Check.h"
 #include <filesystem>
@@ -219,11 +222,11 @@ namespace
 	void TestWeatherProfiles(const Registry& a_registry, const std::filesystem::path& a_path)
 	{
 		namespace ibl = cs::features::image_based_lighting;
-		using Profiles = cs::weather::VariableRegistry<std::remove_cv_t<decltype(ibl::kWeatherSchema)>>;
+		using Profiles = cs::weather::Block<std::remove_cv_t<decltype(ibl::kWeatherSchema)>>;
 		WriteFile(a_path, "[features.ImageBasedLighting.weather]\n\"0x1~Fallout4.esm\" = { __enabled = true, SkyIBLScale = 2.0 }\n");
 		CHECK(InitializeAt(a_path, a_registry).error.empty());
 		std::string error;
-		Profiles edited{ ibl::kWeatherSchema, ibl::kWeatherVariables };
+		Profiles edited{ "ibl", ibl::kWeatherSchema, ibl::kWeatherVariables };
 		CHECK(edited.Configure(LoadFile(a_path).table["features"]["ImageBasedLighting"]["weather"].node(), error));
 		CHECK(edited.IsActive("0x1~fallout4.esm"));
 
@@ -239,7 +242,7 @@ namespace
 			std::string_view("features"), std::string_view("ImageBasedLighting"), std::string_view("weather")
 		};
 		CHECK(UpdateOwnedSettings(path, edited.Serialize()));
-		Profiles reloaded{ ibl::kWeatherSchema, ibl::kWeatherVariables };
+		Profiles reloaded{ "ibl", ibl::kWeatherSchema, ibl::kWeatherVariables };
 		CHECK(reloaded.Configure(LoadFile(a_path).table["features"]["ImageBasedLighting"]["weather"].node(), error));
 		CHECK(reloaded.Serialize() == edited.Serialize());
 
@@ -252,9 +255,9 @@ namespace
 	void TestWeatherProfileRobustness()
 	{
 		namespace ibl = cs::features::image_based_lighting;
-		using Profiles = cs::weather::VariableRegistry<std::remove_cv_t<decltype(ibl::kWeatherSchema)>>;
+		using Profiles = cs::weather::Block<std::remove_cv_t<decltype(ibl::kWeatherSchema)>>;
 		std::string error;
-		Profiles profiles{ ibl::kWeatherSchema, ibl::kWeatherVariables };
+		Profiles profiles{ "ibl", ibl::kWeatherSchema, ibl::kWeatherVariables };
 		const auto document = toml::parse(
 			"\"0x1~Fallout4.esm\" = { __enabled = true, SkyIBLScale = 2.0, NotAVariable = 1.0 }\n"
 			"\"0x2~Fallout4.esm\" = { __enabled = true, SkyIBLScale = 'bright' }\n"
@@ -277,7 +280,7 @@ namespace
 		CHECK(!profiles.Set("0x7~fallout4.esm", &unknown, error));
 		// Not a table at all: ignored with a warning, the feature still loads.
 		const auto scalar = toml::parse("weather = 1\n");
-		Profiles ignored{ ibl::kWeatherSchema, ibl::kWeatherVariables };
+		Profiles ignored{ "ibl", ibl::kWeatherSchema, ibl::kWeatherVariables };
 		CHECK(ignored.Configure(scalar.get("weather"), error) && ignored.Warnings().size() == 1);
 
 		const ibl::Settings base{};
@@ -287,7 +290,7 @@ namespace
 		CHECK(profiles.Evaluate(base, "0x4~fallout4.esm", "0x6~fallout4.esm", 0.0f).SkyIBLScale == 3.0f);
 		CHECK(profiles.Evaluate(base, "0x4~fallout4.esm", "0x6~fallout4.esm", 1.0f).SkyIBLScale == 8.0f);
 		// A load mid-transition starts from the previous weather's own values.
-		Profiles loaded{ ibl::kWeatherSchema, ibl::kWeatherVariables };
+		Profiles loaded{ "ibl", ibl::kWeatherSchema, ibl::kWeatherVariables };
 		CHECK(loaded.Configure(&document, error));
 		CHECK(loaded.Evaluate(base, "0x3~fallout4.esm", "0x4~fallout4.esm", 0.0f).SkyIBLScale == 4.0f);
 	}
@@ -496,6 +499,8 @@ size = nan
 	}
 }
 
+#include "WeatherCoreTests.inl"
+
 int main()
 {
 	const auto directory = std::filesystem::temp_directory_path() / "fo4cs-feature-config-tests";
@@ -510,6 +515,11 @@ int main()
 		TestSettingsTransactions(registry, directory / "transactions.toml");
 		TestWeatherProfiles(registry, directory / "weather.toml");
 		TestWeatherProfileRobustness();
+		TestWeatherCatalog();
+		TestWeatherLayering();
+		TestWeatherTransition();
+		TestWeatherClassify();
+		TestShippedWeatherPacks();
 		TestPostProcessing();
 		TestLightAuthoring();
 	} catch (const std::exception& error) {

@@ -1,0 +1,68 @@
+# The review sequence: the CS review bar (Sky & Atmosphere and CS Editor pages) steps through these stops with Previous
+# and Next, applying the weather at once, holding it and setting the hour; SkinTests' surveys read the same stops, so
+# the screenshots show what you look at. Later packs add their stops after these.
+
+[[review]]
+label = "Clear, noon"
+weather = "0x1D670E~Fallout4.esm" # NAC_ClearSky
+hour = 12.0
+
+[[review]]
+label = "Clear, sunrise"
+weather = "0x1D670E~Fallout4.esm"
+hour = 6.0
+
+[[review]]
+label = "Clear, sunset"
+weather = "0x1D670E~Fallout4.esm"
+hour = 19.5
+
+[[review]]
+label = "Clear, night"
+weather = "0x1D670E~Fallout4.esm"
+hour = 23.0
+
+[[review]]
+label = "Cloudy"
+weather = "0x009111~NAC.esp" # NAC_Cloudy
+hour = 13.0
+
+[[review]]
+label = "Very cloudy"
+weather = "0x00B721~NAC.esp" # NAC_VeryCloudy
+hour = 13.0
+
+[[review]]
+label = "Bright overcast"
+weather = "0x011A10~NAC.esp" # NAC_BrightOvercast
+hour = 13.0
+
+[[review]]
+label = "Overcast"
+weather = "0x1C8556~Fallout4.esm" # NAC_Overcast
+hour = 13.0
+
+[[review]]
+label = "Dark overcast"
+weather = "0x00B71F~NAC.esp" # NAC_DarkOvercast
+hour = 13.0
+
+[[review]]
+label = "Rain"
+weather = "0x1CA7E4~Fallout4.esm" # NAC_Rain
+hour = 13.0
+
+[[review]]
+label = "Fog"
+weather = "0x1C3473~Fallout4.esm" # NAC_Fog
+hour = 9.0
+
+[[review]]
+label = "Snow"
+weather = "0x040CB3~NAC.esp" # NAC_Snow
+hour = 13.0
+
+[[review]]
+label = "Radstorm"
+weather = "0x1C3D5E~Fallout4.esm" # NAC_Radstorm
+hour = 13.0

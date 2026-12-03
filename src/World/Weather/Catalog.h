@@ -1,0 +1,114 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <toml++/toml.hpp>
+
+namespace cs::weather
+{
+	// One data pack: its file name and text (Data/F4SE/Plugins/FO4CommunityShaders/Weather/*.toml).
+	struct PackSource
+	{
+		std::string name;
+		std::string text;
+	};
+
+	// The record's DATA flags the fallback reads (TESWeather::WeatherDataFlags).
+	namespace flags
+	{
+		inline constexpr std::uint8_t kPleasant = 0x1;
+		inline constexpr std::uint8_t kCloudy = 0x2;
+		inline constexpr std::uint8_t kRainy = 0x4;
+		inline constexpr std::uint8_t kSnow = 0x8;
+	}
+
+	// One level of a weather's description: a template or the weather's own entry, with the pack it came from.
+	struct Level
+	{
+		// "@name" for a template, the weather key for the weather's own entry.
+		std::string identity;
+		// Block name -> the fields this level sets.
+		toml::table blocks;
+		// "block.field" -> the pack that set it.
+		std::map<std::string, std::string, std::less<>> fieldPacks;
+	};
+
+	// One stop of the review sequence ([[review]] in a pack): the CS review bar and SkinTests' surveys step through them.
+	struct ReviewStop
+	{
+		std::string label;
+		std::string weather;  // a weather key
+		float hour = 12.0f;
+		std::string pack;
+	};
+
+	// A weather resolved through the packs: its levels from the outermost template to the weather's own entry.
+	struct Resolved
+	{
+		std::string templateName;
+		// The pack that named the template, or "flags" when the record's flags picked it.
+		std::string templateOrigin;
+		std::vector<Level> levels;
+	};
+
+	// The weather descriptions the packs give (plan 四.7): templates with `inherit`, weathers keyed by
+	// engine::WeatherKey with `inherit = "<template>"` and their own block values, the templates by the record's flags
+	// for weathers no pack lists, and the review sequence. Later packs override earlier ones field by field. A bad entry never fails the
+	// load: it is skipped and the reason kept in Warnings().
+	class Catalog
+	{
+	public:
+		// Reads the packs in the given order (see SortPacks).
+		void Load(std::span<const PackSource> a_packs);
+
+		[[nodiscard]] Resolved Resolve(std::string_view a_weatherKey, std::uint8_t a_flags) const;
+		// A template's own chain, for editing "@name".
+		[[nodiscard]] Resolved ResolveTemplate(std::string_view a_name) const;
+		// The template the flags pick when no pack lists the weather.
+		[[nodiscard]] std::string FallbackTemplate(std::uint8_t a_flags) const;
+
+		[[nodiscard]] bool HasTemplate(std::string_view a_name) const { return _templates.contains(a_name); }
+		[[nodiscard]] std::vector<std::string> TemplateNames() const;
+		// The weather keys the packs list, with their template.
+		[[nodiscard]] std::vector<std::pair<std::string, std::string>> Weathers() const;
+		[[nodiscard]] std::span<const std::string> Packs() const { return _packs; }
+		// Every pack's [[review]] stops, in pack order.
+		[[nodiscard]] std::span<const ReviewStop> Review() const { return _review; }
+		[[nodiscard]] std::span<const std::string> Warnings() const { return _warnings; }
+		// Increments on every Load, so cached resolutions can tell they are stale.
+		[[nodiscard]] std::size_t Generation() const noexcept { return _generation; }
+
+		// Templates.toml first, then the rest by name (case-insensitive).
+		static void SortPacks(std::vector<PackSource>& a_packs);
+		// Lowercase "0x<id>~<plugin>" for a key written in any case or with leading zeros; empty when malformed.
+		[[nodiscard]] static std::string NormalizeWeatherKey(std::string_view a_key);
+
+	private:
+		struct Entry
+		{
+			std::string inherit;
+			std::string inheritPack;
+			toml::table blocks;
+			// The pack each block field came from ("block.field" -> pack).
+			std::map<std::string, std::string, std::less<>> fieldPacks;
+		};
+
+		void MergeEntry(Entry& a_entry, const toml::table& a_source, std::string_view a_pack, std::string_view a_where);
+		void AppendChain(std::string_view a_template, std::vector<Level>& a_levels) const;
+		static Level MakeLevel(std::string a_identity, const Entry& a_entry);
+
+		std::map<std::string, Entry, std::less<>> _templates;
+		std::map<std::string, Entry, std::less<>> _weathers;
+		std::map<std::string, std::string, std::less<>> _fallback;
+		std::vector<std::string> _packs;
+		std::vector<ReviewStop> _review;
+		std::vector<std::string> _warnings;
+		std::size_t _generation = 0;
+	};
+}

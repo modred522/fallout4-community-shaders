@@ -359,7 +359,8 @@ target("FeatureConfigTests", function()
     add_files(
         "tests/FeatureConfigTests.cpp",
         "features/LightLimitFix/src/Authoring/LightAuthoring.cpp",
-        "src/Settings/FeatureConfig.cpp"
+        "src/Settings/FeatureConfig.cpp",
+        "src/World/Weather/Catalog.cpp"
     )
     add_headerfiles(
         "src/Settings/FeatureConfig.h",

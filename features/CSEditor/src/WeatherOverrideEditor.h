@@ -10,7 +10,7 @@ namespace RE
 
 namespace cs::features::cs_editor
 {
-	// Edits and persists each feature's overrides for one weather.
+	// Edits and persists each feature's weather block for one weather or its template.
 	class WeatherOverrideEditor
 	{
 	public:
@@ -18,6 +18,8 @@ namespace cs::features::cs_editor
 
 	private:
 		std::string _error;
+		// Edits the weather's template ("@name", every weather that uses it) instead of the weather.
+		bool _editTemplate = false;
 		// Features with live overrides not yet written to the TOML.
 		std::set<std::string, std::less<>> _unsaved;
 	};

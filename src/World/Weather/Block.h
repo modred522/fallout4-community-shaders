@@ -1,0 +1,376 @@
+#pragma once
+
+#include "Settings/SettingsSchema.h"
+#include "World/Weather/Catalog.h"
+#include "World/WeatherProfiles.h"
+
+#include <algorithm>
+#include <charconv>
+#include <format>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace cs::weather
+{
+	// A feature's weather parameter block (plan 四.3, 四.8). A weather's values are layered from low to high: the feature's
+	// global values; each template of the weather's chain (outermost first) as the data packs give it, then your edits of
+	// that template ("@name"); the weather's own pack entry; your edits of the weather. Your edits keep the
+	// [features.<feature>.weather] format: a table per identity with `__enabled` and the edited fields.
+	template <class Schema>
+	class Block final : public Profiles
+	{
+	public:
+		using Settings = typename Schema::SettingsType;
+
+		// What the block needs from the weather core for the editor's base values (null outside the game).
+		struct Context
+		{
+			std::function<Settings()> base;
+			// A weather key or "@template" resolved through the packs, with the catalog's generation.
+			std::function<std::optional<std::pair<Resolved, std::size_t>>(std::string_view)> resolve;
+		};
+
+		constexpr Block(std::string_view a_name, const Schema& a_schema, std::span<const std::string_view> a_keys) :
+			_name(a_name), _schema(a_schema), _keys(a_keys)
+		{}
+
+		[[nodiscard]] std::string_view Name() const noexcept { return _name; }
+		void SetContext(Context a_context) { _context = std::move(a_context); }
+
+		// Your edits. A bad entry never fails the feature: it is skipped (an unknown variable only drops that variable) and
+		// the reason is kept in Warnings() for the feature's log.
+		bool Configure(const toml::node* a_node, std::string&)
+		{
+			std::map<std::string, Override, std::less<>> candidate;
+			std::vector<std::string> warnings;
+			if (a_node) {
+				if (const auto* table = a_node->as_table()) {
+					for (const auto& [key, node] : *table) {
+						const auto identity = ParseIdentity(key.str());
+						const auto* values = node.as_table();
+						if (identity.empty() || !values) {
+							warnings.push_back("weather." + std::string(key.str()) + ": skipped, expected '0xLocalFormID~Plugin.ext' or '@template' and a settings table");
+							continue;
+						}
+						if (candidate.contains(identity)) {
+							warnings.push_back("weather." + std::string(key.str()) + ": skipped, the same weather as an earlier entry (" + identity + ")");
+							continue;
+						}
+						Override value;
+						std::string error;
+						if (!ParseOverride(*values, value, error, &warnings)) {
+							warnings.push_back("weather." + std::string(key.str()) + ": skipped, " + error);
+							continue;
+						}
+						candidate.emplace(identity, std::move(value));
+					}
+				} else {
+					warnings.push_back("weather: ignored, expected a table keyed by '0xLocalFormID~Plugin.ext' or '@template'");
+				}
+			}
+			const std::scoped_lock lock(_mutex);
+			_overrides = std::move(candidate);
+			_warnings = std::move(warnings);
+			_initialized = false;
+			return true;
+		}
+
+		// Your edits' skipped entries, then the packs' skipped fields for this block.
+		std::vector<std::string> Warnings() const
+		{
+			const std::scoped_lock lock(_mutex);
+			auto warnings = _warnings;
+			warnings.insert(warnings.end(), _packWarnings.begin(), _packWarnings.end());
+			return warnings;
+		}
+
+		// The weather's (or "@template"'s) values through its levels, then your edits of a_identity. a_skip leaves out your
+		// edits of that identity, for the editor's base values.
+		Settings Layer(const Settings& a_base, const Resolved& a_resolved, std::string_view a_identity, std::size_t a_generation, std::string_view a_skip = {}) const
+		{
+			const std::scoped_lock lock(_mutex);
+			return LayerLocked(a_base, a_resolved, a_identity, a_generation, a_skip);
+		}
+
+		// The previous and the current weather's values blended through the transition. A transition starts from what
+		// is shown: the live values, mid-blend when it interrupts another one. Only the first evaluation (a load
+		// mid-transition) starts from the previous weather's own values.
+		Settings Evaluate(const Settings& a_base, const Resolved* a_previous, std::string_view a_previousKey,
+			const Resolved* a_current, std::string_view a_currentKey, float a_factor, std::size_t a_generation)
+		{
+			const std::scoped_lock lock(_mutex);
+			static const Resolved kNone{};
+			const Settings to = !a_currentKey.empty() || a_current ? LayerLocked(a_base, a_current ? *a_current : kNone, a_currentKey, a_generation, {}) : a_base;
+			const bool begin = !_initialized || a_currentKey != _current || a_previousKey != _previous || a_factor < _factor;
+			if (begin)
+				_start = _initialized ? _live : (!a_previousKey.empty() || a_previous ? LayerLocked(a_base, a_previous ? *a_previous : kNone, a_previousKey, a_generation, {}) : to);
+			Settings result = to;
+			std::apply([&](const auto&... fields) {
+				const auto blend = [&](const auto& field) {
+					const auto& first = _start.*field.member;
+					const auto& last = to.*field.member;
+					auto& value = result.*field.member;
+					using T = typename std::remove_cvref_t<decltype(field)>::ValueType;
+					if constexpr (std::same_as<T, settings::Float3> || std::same_as<T, settings::Color4>) {
+						for (std::size_t i = 0; i < value.size(); ++i)
+							value[i] = std::lerp(first[i], last[i], a_factor);
+					} else if constexpr (std::floating_point<T>) {
+						value = std::lerp(first, last, a_factor);
+					} else {
+						value = a_factor > 0.5f ? last : first;
+					}
+				};
+				(blend(fields), ...);
+			},
+				_schema.fields);
+			_previous = a_previousKey;
+			_current = a_currentKey;
+			_factor = a_factor;
+			_initialized = true;
+			_live = result;
+			return result;
+		}
+
+		// Your edits alone, without data packs (weathers by key).
+		Settings Evaluate(const Settings& a_base, std::string_view a_previousKey, std::string_view a_currentKey, float a_factor)
+		{
+			return Evaluate(a_base, nullptr, ParseIdentity(a_previousKey), nullptr, ParseIdentity(a_currentKey), a_factor, 0);
+		}
+
+		settings::SchemaView Variables() const override
+		{
+			const auto all = settings::MakeSchemaView(_schema);
+			settings::SchemaView result;
+			for (const auto key : _keys) {
+				if (const auto found = std::ranges::find(all, key, &settings::FieldView::key); found != all.end())
+					result.push_back(*found);
+			}
+			return result;
+		}
+
+		bool IsActive(std::string_view a_weather) const override
+		{
+			const auto identity = ParseIdentity(a_weather);
+			const std::scoped_lock lock(_mutex);
+			return Find(identity) != nullptr;
+		}
+
+		std::optional<toml::table> Get(std::string_view a_weather) const override
+		{
+			const auto identity = ParseIdentity(a_weather);
+			const std::scoped_lock lock(_mutex);
+			const auto found = _overrides.find(identity);
+			if (found == _overrides.end())
+				return std::nullopt;
+			return SerializeOverride(found->second);
+		}
+
+		bool Set(std::string_view a_weather, const toml::table* a_profile, std::string& a_error) override
+		{
+			const auto identity = ParseIdentity(a_weather);
+			if (identity.empty()) {
+				a_error = "weather." + std::string(a_weather) + ": expected '0xLocalFormID~Plugin.ext' or '@template'";
+				return false;
+			}
+			std::optional<Override> value;
+			if (a_profile) {
+				value.emplace();
+				if (!ParseOverride(*a_profile, *value, a_error)) {
+					a_error = "weather." + identity + "." + a_error;
+					return false;
+				}
+			}
+			const std::scoped_lock lock(_mutex);
+			if (value)
+				_overrides.insert_or_assign(identity, std::move(*value));
+			else
+				_overrides.erase(identity);
+			return true;
+		}
+
+		toml::table Serialize() const override
+		{
+			const std::scoped_lock lock(_mutex);
+			toml::table table;
+			for (const auto& [identity, value] : _overrides)
+				table.insert(identity, SerializeOverride(value));
+			return table;
+		}
+
+		std::optional<toml::table> Base(std::string_view a_weather) const override
+		{
+			if (!_context.base || !_context.resolve)
+				return std::nullopt;
+			const auto identity = ParseIdentity(a_weather);
+			const auto resolved = _context.resolve(identity);
+			if (identity.empty() || !resolved)
+				return std::nullopt;
+			const auto values = Layer(_context.base(), resolved->first, identity, resolved->second, identity);
+			toml::table table;
+			std::apply([&](const auto&... fields) { (fields.Write(table, values), ...); }, _schema.fields);
+			return table;
+		}
+
+		// Normalizes "0xID~Plugin.ext" and "@template"; empty when malformed.
+		static std::string ParseIdentity(std::string_view a_text)
+		{
+			if (a_text.starts_with('@')) {
+				std::string name(a_text.substr(1));
+				for (auto& c : name) {
+					if (c >= 'A' && c <= 'Z')
+						c = static_cast<char>(c + ('a' - 'A'));
+					if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'))
+						return {};
+				}
+				return name.empty() ? std::string{} : "@" + name;
+			}
+			return Catalog::NormalizeWeatherKey(a_text);
+		}
+
+	private:
+		struct Patch
+		{
+			Settings values;
+			std::set<std::string, std::less<>> keys;
+		};
+		struct Override : Patch
+		{
+			bool enabled = false;
+		};
+
+		static void Apply(Settings& a_target, const Patch& a_patch, const Schema& a_schema)
+		{
+			std::apply([&](const auto&... fields) {
+				const auto apply = [&](const auto& field) {
+					if (a_patch.keys.contains(field.key))
+						a_target.*field.member = a_patch.values.*field.member;
+				};
+				(apply(fields), ...);
+			},
+				a_schema.fields);
+		}
+
+		// The pack values of one level for this block, parsed once per catalog generation.
+		const Patch& PackPatch(const Level& a_level, std::size_t a_generation) const
+		{
+			if (a_generation != _patchGeneration) {
+				_packPatches.clear();
+				_packWarnings.clear();
+				_patchGeneration = a_generation;
+			}
+			if (const auto found = _packPatches.find(a_level.identity); found != _packPatches.end())
+				return found->second;
+			Patch patch;
+			if (const auto* table = a_level.blocks[_name].as_table()) {
+				for (const auto& [key, node] : *table) {
+					const auto field = key.str();
+					if (std::ranges::find(_keys, field) == _keys.end()) {
+						_packWarnings.push_back(std::format("{}.{}.{}: skipped, not a weather variable of this block", a_level.identity, _name, field));
+						continue;
+					}
+					toml::table single;
+					single.insert(field, node);
+					std::string error;
+					if (!settings::ParseTable(_schema, single, patch.values, error)) {
+						_packWarnings.push_back(std::format("{}.{}.{}: skipped, {}", a_level.identity, _name, field, error));
+						continue;
+					}
+					patch.keys.emplace(field);
+				}
+			}
+			return _packPatches.emplace(a_level.identity, std::move(patch)).first->second;
+		}
+
+		// Each level's pack values, your edits of each template level, then your edits of the identity itself (a weather
+		// needs no pack entry to be edited).
+		Settings LayerLocked(const Settings& a_base, const Resolved& a_resolved, std::string_view a_identity, std::size_t a_generation, std::string_view a_skip) const
+		{
+			Settings values = a_base;
+			for (const auto& level : a_resolved.levels) {
+				Apply(values, PackPatch(level, a_generation), _schema);
+				if (level.identity.starts_with('@') && level.identity != a_identity && level.identity != a_skip) {
+					if (const auto* edit = Find(level.identity))
+						Apply(values, *edit, _schema);
+				}
+			}
+			if (!a_identity.empty() && a_identity != a_skip) {
+				if (const auto* edit = Find(a_identity))
+					Apply(values, *edit, _schema);
+			}
+			return values;
+		}
+
+		// With a_warnings (loading a file) an unknown variable is dropped with a warning; without (an edit) it is an error.
+		bool ParseOverride(const toml::table& a_values, Override& a_value, std::string& a_error, std::vector<std::string>* a_warnings = nullptr) const
+		{
+			if (const auto* enabled = a_values.get(kEnabledKey)) {
+				if (!enabled->is_boolean()) {
+					a_error = std::string(kEnabledKey) + ": expected boolean";
+					return false;
+				}
+				a_value.enabled = enabled->value<bool>().value();
+			}
+			auto settingsTable = a_values;
+			settingsTable.erase(kEnabledKey);
+			std::vector<std::string> unknown;
+			for (const auto& [name, entry] : settingsTable) {
+				(void)entry;
+				if (std::ranges::find(_keys, name.str()) == _keys.end()) {
+					if (!a_warnings) {
+						a_error = std::string(name.str()) + ": not a weather variable";
+						return false;
+					}
+					unknown.emplace_back(name.str());
+					continue;
+				}
+				a_value.keys.emplace(name.str());
+			}
+			for (const auto& name : unknown) {
+				settingsTable.erase(name);
+				a_warnings->push_back(name + ": dropped, not a weather variable");
+			}
+			return settings::ParseTable(_schema, settingsTable, a_value.values, a_error);
+		}
+
+		toml::table SerializeOverride(const Override& a_value) const
+		{
+			toml::table table;
+			table.insert(kEnabledKey, a_value.enabled);
+			std::apply([&](const auto&... fields) {
+				const auto write = [&](const auto& field) {
+					if (a_value.keys.contains(field.key))
+						field.Write(table, a_value.values);
+				};
+				(write(fields), ...);
+			},
+				_schema.fields);
+			return table;
+		}
+
+		const Override* Find(std::string_view a_id) const
+		{
+			const auto found = _overrides.find(a_id);
+			return found != _overrides.end() && found->second.enabled ? &found->second : nullptr;
+		}
+
+		std::string_view _name;
+		const Schema& _schema;
+		std::span<const std::string_view> _keys;
+		Context _context;
+		mutable std::mutex _mutex;
+		std::map<std::string, Override, std::less<>> _overrides;
+		std::vector<std::string> _warnings;
+		mutable std::map<std::string, Patch, std::less<>> _packPatches;
+		mutable std::vector<std::string> _packWarnings;
+		mutable std::size_t _patchGeneration = SIZE_MAX;
+		Settings _start{}, _live{};
+		std::string _previous, _current;
+		float _factor = 1;
+		bool _initialized = false;
+	};
+}

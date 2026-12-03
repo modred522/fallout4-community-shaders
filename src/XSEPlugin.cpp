@@ -18,6 +18,7 @@
 #include "Settings/FeatureConfig.h"
 #include "Settings/SettingsRegistry.h"
 #include "Telemetry/Telemetry.h"
+#include "World/Weather/Core.h"
 
 namespace
 {
@@ -59,6 +60,8 @@ static void OnMessage(F4SE::MessagingInterface::Message* a_msg)
 		cs::host::HostClient::Get().DiscoverAndRegister();
 		break;
 	case F4SE::MessagingInterface::kGameDataReady:
+		// The weather packs before the features, whose data-loaded work may read a weather's template.
+		cs::weather::LoadPacks();
 		cs::FeatureManager::Get().OnDataLoadedAll();
 		cs::render::frame_annotations::OnDataLoaded();
 		cs::render::TemporalPipeline::Get().OnDataLoaded();

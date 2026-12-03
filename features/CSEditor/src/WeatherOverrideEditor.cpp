@@ -5,6 +5,7 @@
 #include "Menu/Section.h"
 #include "Menu/SettingWidgets.h"
 #include "World/Weather.h"
+#include "World/Weather/Core.h"
 #include "World/WeatherProfiles.h"
 
 #include <DearModdingUI/UI.h>
@@ -64,13 +65,40 @@ namespace cs::features::cs_editor
 		const ui::Section section{ "cs-editor-overrides", "Weather Overrides" };
 		if (!section)
 			return;
-		const auto key = engine::WeatherKey(a_weather);
-		if (key.empty()) {
+		const auto weatherKey = engine::WeatherKey(a_weather);
+		if (weatherKey.empty()) {
 			dmui::ui::TextDisabled("No weather selected, or the weather has no source plugin.");
 			return;
 		}
-		dmui::ui::Text("Editing: %s", engine::DescribeWeather(a_weather).c_str());
-		dmui::ui::TextDisabled("Overrides apply live and blend with the weather transition.");
+		// The weather or its template: the template's edits reach every weather that uses it, below each weather's own.
+		const auto traits = weather::TraitsOf(a_weather);
+		const std::string templateName = traits ? traits->resolved.templateName : std::string{};
+		std::size_t users = 0;
+		for (const auto& [listed, name] : weather::GetCatalog()->Weathers())
+			users += name == templateName;
+		dmui::ui::Text("Weather: %s", engine::DescribeWeather(a_weather).c_str());
+		dmui::ui::TextDisabled("%s", std::format("Template: {} ({}); {} weather(s) in the packs name it.", templateName.empty() ? std::string("none") : templateName,
+										 traits && traits->resolved.templateOrigin == "flags" ? std::string("picked by the record's flags") : "from " + (traits ? traits->resolved.templateOrigin : std::string{}), users)
+										 .c_str());
+		if (templateName.empty())
+			_editTemplate = false;
+		{
+			// FO4: DmUI has no RadioButton; a two-button toggle picks what is edited.
+			const dmui::DisabledScope disabled{ templateName.empty() };
+			const auto option = [this](const std::string& a_label, bool a_template) {
+				const bool selected = _editTemplate == a_template;
+				dmui::ui::PushStyleColor(dmui::ui::Color::kButton, dmui::ui::GetStyleColor(selected ? dmui::ui::Color::kButtonActive : dmui::ui::Color::kFrameBg));
+				if (dmui::ui::Button(a_label.c_str()))
+					_editTemplate = a_template;
+				dmui::ui::PopStyleColor();
+			};
+			option("Edit this weather##cs-editor-scope", false);
+			dmui::ui::SameLine();
+			option(std::format("Edit its template ({})##cs-editor-scope", templateName), true);
+		}
+		const std::string key = _editTemplate ? "@" + templateName : weatherKey;
+		const char* scope = _editTemplate ? "template" : "weather";
+		dmui::ui::TextDisabled("Edits apply live and blend with the weather transition; unedited values show the packs' and the feature's.");
 		if (!_error.empty()) {
 			dmui::ui::TextColored(dmui::ui::GetThemeColor(&DMUI_ThemeColors::statusError), "%s", _error.c_str());
 		}
@@ -92,7 +120,7 @@ namespace cs::features::cs_editor
 				continue;
 			bool changed = false, completed = false;
 			bool enabled = profile[weather::kEnabledKey].value_or(false);
-			if (ui::EditSetting({ id + "-enabled", { .label = "Enable overrides for this weather" } }, enabled, false).changed) {
+			if (ui::EditSetting({ id + "-enabled", { .label = std::format("Enable your edits for this {}", scope) } }, enabled, false).changed) {
 				profile.insert_or_assign(weather::kEnabledKey, enabled);
 				changed = completed = true;
 			}
@@ -101,7 +129,7 @@ namespace cs::features::cs_editor
 				const bool exists = profiles->Get(key).has_value();
 				const dmui::DisabledScope disabled{ !exists };
 				clear = ui::DrawActionField(
-					{ id + "-clear", { .label = "Clear overrides", .help = "Removes every override for this weather." } },
+					{ id + "-clear", { .label = "Clear edits", .help = std::format("Removes every edit of this {}.", scope) } },
 					[](const char* a_label) {
 						const bool pressed = dmui::ui::Button(std::format("Clear{}", a_label).c_str());
 						return ui::EditResult{ pressed, pressed };
@@ -109,7 +137,8 @@ namespace cs::features::cs_editor
 				            .changed;
 			}
 
-			const auto base = FeatureManager::Get().SnapshotLiveSettings(*feature).value_or(toml::table{});
+			// A block over data packs gives the values without this identity's edits; otherwise the feature's live settings.
+			const auto base = profiles->Base(key).value_or(FeatureManager::Get().SnapshotLiveSettings(*feature).value_or(toml::table{}));
 			for (const auto& variable : variables) {
 				bool active = profile.contains(variable.key);
 				auto value = BaseValue(variable, base);
@@ -124,7 +153,7 @@ namespace cs::features::cs_editor
 					active,
 					[&](const char*) {
 						toggled = dmui::ui::Checkbox(("##override-" + variable.key).c_str(), &active);
-						ui::Tooltip("Override %s for this weather", variable.key.c_str());
+						ui::Tooltip("Edit %s for this %s", variable.key.c_str(), scope);
 						dmui::ui::SameLine();
 						const dmui::DisabledScope disabled{ !active };
 						return EditValue(variable, value);

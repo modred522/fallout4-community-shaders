@@ -6,7 +6,7 @@
 #include "Render/SharedFeatureData.h"
 #include "ShaderDefines.h"
 #include "Utils/CSBuffer.h"
-#include "World/WeatherVariableRegistry.h"
+#include "World/Weather/Block.h"
 
 #include <array>
 #include <atomic>
@@ -80,8 +80,8 @@ namespace cs::features
 		const Settings& _settings = _live.Get();
 		Settings _published;
 		mutable std::mutex _settingsMutex;
-		weather::VariableRegistry<std::remove_cv_t<decltype(image_based_lighting::kWeatherSchema)>> _weather{
-			image_based_lighting::kWeatherSchema, image_based_lighting::kWeatherVariables
+		weather::Block<std::remove_cv_t<decltype(image_based_lighting::kWeatherSchema)>> _weather{
+			"ibl", image_based_lighting::kWeatherSchema, image_based_lighting::kWeatherVariables
 		};
 		FrameState _frame;
 
