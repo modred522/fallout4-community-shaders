@@ -9,6 +9,7 @@
 #include "SkySync.h"
 #include "World/Moon.h"
 #include "World/Sky.h"
+#include "World/Weather/Classify.h"
 #include "World/Weather/Core.h"
 
 #include "RE/T/TES.h"
@@ -46,11 +47,8 @@ namespace cs::features
 		{
 			if (!a_weather)
 				return 0.0f;
-			const auto half = [](float a_near, float a_far, float a_power) {
-				return a_near + (std::max)(a_far - a_near, 0.0f) * std::pow(0.5f, 1.0f / (std::max)(a_power, 0.01f));
-			};
-			const float day = half(a_weather->fogData[0], a_weather->fogData[1], a_weather->fogData[4]);
-			const float night = half(a_weather->fogData[2], a_weather->fogData[3], a_weather->fogData[5]);
+			const float day = cs::weather::classify::FogHalfDistance(a_weather->fogData[0], a_weather->fogData[1], a_weather->fogData[4]);
+			const float night = cs::weather::classify::FogHalfDistance(a_weather->fogData[2], a_weather->fogData[3], a_weather->fogData[5]);
 			return std::lerp(night, day, a_day);
 		}
 
@@ -369,14 +367,15 @@ namespace cs::features
 				_inputs.cloudTemplate = currentTraits ? currentTraits->resolved.templateName : std::string{};
 				_inputs.cloudLastTemplate = previousTraits ? previousTraits->resolved.templateName : _inputs.cloudTemplate;
 			}
-			// Weathers that keep their own 2D layers (keepLayers), tinted ones (radiation fog and storms, dust), and rain and
-			// snow unless the clouds draw in them (CloudPrecipitation) keep their authored skies and 2D layers.
+			// Weathers that keep their own 2D layers (keepLayers), tinted ones (radiation fog and storms, dust), fog weathers
+			// (their daytime fog, classify::Foggy), and rain and snow unless the clouds draw in them (CloudPrecipitation) keep
+			// their authored skies and 2D layers.
 			const auto cloudSuppress = [this](const cs::weather::TraitsPtr& a_traits) {
 				if (!a_traits)
 					return 0.0f;
 				const float keep = _cloudsWeather.Layer(atmosphere::CloudsWeather{}, a_traits->resolved, a_traits->key, a_traits->generation).keepLayers;
 				const bool precipitation = (a_traits->flags & (cs::weather::flags::kRainy | cs::weather::flags::kSnow)) != 0;
-				return (std::max)({ keep, precipitation && !_settings.cloudPrecipitation ? 1.0f : 0.0f, a_traits->tinted });
+				return (std::max)({ keep, precipitation && !_settings.cloudPrecipitation ? 1.0f : 0.0f, a_traits->tinted, a_traits->foggy });
 			};
 			_inputs.cloudSuppress = previousTraits ? std::lerp(cloudSuppress(previousTraits), cloudSuppress(currentTraits), pct) : cloudSuppress(currentTraits);
 			const auto authoredWeather = [](const cs::weather::TraitsPtr& a_traits) { return a_traits ? (std::max)(a_traits->covered, a_traits->tinted) : 0.0f; };

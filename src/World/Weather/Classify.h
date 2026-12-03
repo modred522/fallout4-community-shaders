@@ -44,6 +44,23 @@ namespace cs::weather::classify
 		return (std::max)(Tint(a_daySkyUpper), Tint(a_dayFogNear));
 	}
 
+	// The distance (world units) at which a record's fog (FNAM: near, far, power) reaches half: the fog grows as
+	// ((d - near) / (far - near))^power. NAC keeps far at 600000 and sets the density through the power.
+	inline float FogHalfDistance(float a_near, float a_far, float a_power)
+	{
+		return a_near + (std::max)(a_far - a_near, 0.0f) * std::pow(0.5f, 1.0f / (std::max)(a_power, 0.01f));
+	}
+
+	// 1 for fog weathers, whose daytime fog reaches half within 14000 units: their fog hides the sky, so they keep their
+	// authored sky and 2D layers. NAC's fog, mist and snow weathers reach half by 6300-12200 units, its rain by 16600, its
+	// cloudy and clear ones from 21000. The day decides, as for Tinted: many weathers bring the fog closer at night while
+	// their night sky stays clear (NAC_HalfClear 21200 by day, 13250 at night). Yes or no, so a weather never shows the
+	// volumetric clouds and its 2D layers half each; a transition still crossfades them.
+	inline float Foggy(float a_dayNear, float a_dayFar, float a_dayPower)
+	{
+		return FogHalfDistance(a_dayNear, a_dayFar, a_dayPower) < 14000.0f ? 1.0f : 0.0f;
+	}
+
 	// Saturation of the authored upper sky color the engine interpolated this frame. Weather flags cannot tell overcast
 	// apart (NAC flags its clear weathers cloudy); a grey authored sky is the artist's overcast, rain or fog.
 	inline float Saturation(float a_r, float a_g, float a_b)

@@ -119,6 +119,8 @@ namespace cs::weather
 		traits->covered = classify::Covered(traits->flags);
 		const auto day = static_cast<std::size_t>(RE::TESWeather::ColorTime::kDay);
 		traits->tinted = classify::Tinted(a_weather->colorData[RE::TESWeather::kSkyUpper][day], a_weather->colorData[RE::TESWeather::kFogNear][day]);
+		// FNAM: day near, day far, night near, night far, day power, night power.
+		traits->foggy = classify::Foggy(a_weather->fogData[0], a_weather->fogData[1], a_weather->fogData[4]);
 		traits->resolved = catalog->Resolve(traits->key, traits->flags);
 		traits->generation = catalog->Generation();
 		const std::scoped_lock lock(state.mutex);
