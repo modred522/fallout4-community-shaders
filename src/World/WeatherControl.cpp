@@ -15,6 +15,11 @@ namespace cs::engine
 		auto* L = log::Get("cs.weather");
 
 		std::atomic<RE::TESWeather*> g_lockedWeather{ nullptr };
+		// A transition ApplyWeather asked for: the sky starts it on a later update, so the lock waits for it (this many
+		// upkeep frames at most) rather than forcing the weather at once.
+		std::atomic<RE::TESWeather*> g_transitionTarget{ nullptr };
+		std::atomic<int> g_transitionWait{ 0 };
+		constexpr int kTransitionWaitFrames = 300;
 		RE::TESRegion* g_regionBeforeLock = nullptr;
 		std::atomic_bool g_hooksInstalled{ false };
 
@@ -54,12 +59,12 @@ namespace cs::engine
 				a_sky->lastWeatherUpdate = a_sky->currentGameHour;
 		}
 
-		// Claims the override slot so nothing lerps away from the lock.
+		// Claims the override slot so nothing lerps away from the lock; a transition toward the locked weather runs on.
 		void ReapplyLock(RE::Sky* a_sky, RE::TESWeather* a_weather)
 		{
 			if (!a_sky || !a_weather)
 				return;
-			if (a_sky->currentWeather == a_weather && !a_sky->lastWeather) {
+			if (a_sky->currentWeather == a_weather) {
 				a_sky->overrideWeather = a_weather;
 				RenewOverrideExpiry(a_sky);
 			} else {
@@ -114,10 +119,13 @@ namespace cs::engine
 		if (!sky || !a_weather)
 			return;
 		if (a_instant) {
+			g_transitionTarget.store(nullptr, std::memory_order_release);
 			ForceWeatherOriginal(sky, a_weather, false);
 		} else {
 			RenewOverrideExpiry(sky);
 			SetWeatherOriginal(sky, a_weather, true, false);
+			g_transitionWait.store(kTransitionWaitFrames, std::memory_order_relaxed);
+			g_transitionTarget.store(a_weather, std::memory_order_release);
 		}
 		// Retarget the lock so upkeep enforces the new choice.
 		if (GetLockedWeather())
@@ -175,6 +183,13 @@ namespace cs::engine
 		const bool releasePending = sky->flags.any(RE::Sky::Flags::kReleaseWeatherOverride);
 		if (!releasePending && sky->currentWeather == locked && sky->overrideWeather == locked)
 			return;
+		// A transition toward the locked weather that the sky has not started yet.
+		if (g_transitionTarget.load(std::memory_order_acquire) == locked) {
+			if (sky->currentWeather == locked)
+				g_transitionTarget.store(nullptr, std::memory_order_release);
+			else if (!releasePending && g_transitionWait.fetch_sub(1, std::memory_order_relaxed) > 0)
+				return;
+		}
 		sky->flags.reset(RE::Sky::Flags::kReleaseWeatherOverride);
 		ReapplyLock(sky, locked);
 	}

@@ -15,6 +15,7 @@
 #include <format>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -37,6 +38,14 @@ namespace cs::features::remote_control
 			return !std::ranges::search(a_text, a_part, [](char a_l, char a_r) { return Lower(a_l) == Lower(a_r); }).empty();
 		}
 
+		// The loaded weathers, built on first use as the CS Editor builds them.
+		std::span<RE::TESWeather* const> AllWeathers()
+		{
+			if (engine::GetAllWeathers().empty())
+				engine::LoadWeatherList();
+			return engine::GetAllWeathers();
+		}
+
 		// A weather key ("0x1c8556~fallout4.esm"), a form ID as the console takes it ("001C8556") or an editor ID.
 		RE::TESWeather* Lookup(std::string_view a_name)
 		{
@@ -51,7 +60,7 @@ namespace cs::features::remote_control
 				if (auto* found = RE::TESForm::GetFormByID<RE::TESWeather>(id))
 					return found;
 			}
-			for (auto* candidate : engine::GetAllWeathers()) {
+			for (auto* candidate : AllWeathers()) {
 				if (EqualsIgnoreCase(engine::GetEditorID(candidate), a_name))
 					return candidate;
 			}
@@ -149,7 +158,7 @@ namespace cs::features::remote_control
 			for (const auto& [key, inherit] : catalog->Weathers())
 				listed.insert(key);
 			auto weathers = Json::array();
-			for (auto* candidate : engine::GetAllWeathers()) {
+			for (auto* candidate : AllWeathers()) {
 				const auto traits = weather::TraitsOf(candidate);
 				if (!traits || (!a_filter.empty() && !ContainsIgnoreCase(traits->description, a_filter)))
 					continue;
@@ -275,7 +284,7 @@ namespace cs::features::remote_control
 
 	const Tool kWeatherTool{
 		"communityshaders.weather",
-		R"({"description":"The weather and the time of day for reviews and surveys, through the weather core (data packs in Data/F4SE/Plugins/FO4CommunityShaders/Weather). Action-dispatched; every action runs at the frame boundary, and a change reaches the renderers on the following frames, so poll state to see it. state (default): {current, previous (the weather a transition comes from, held to its end), engineLast (the engine's lastWeather key), pct, transitioning, skyHour, gameHour, timePaused, timeScale, locked (key or null), fullSky, skySaturation, climate:{sunriseBegin,sunriseEnd,sunsetBegin,sunsetEnd} in hours or null, catalog:{packs,templates,weathers,review,generation,warnings}}; a weather is {key,description,editorId,formId,flags,covered,tinted,template,templateOrigin,levels} or null. list: every loaded weather {key,description,formId,flags,template,listed (a pack lists it)}, the template names and the review stops; optional filter matches the description (editor ID and key). set: params weather (a key such as 0x1c8556~fallout4.esm, a form ID as the console takes it such as 001C8556, or an editor ID), instant (default true: no transition), lock (default true: held against the climate and scripts; false also releases a lock) -> {applied, instant, locked}. unlock: releases the lock; the weather stays until the climate moves it. reset: releases the lock and returns to the climate's weather. time: params hour (0-24, sets the game hour) and/or pause (true stops game time, false lets it run) -> {gameHour, timePaused}. review: no params lists the stops (Review.toml); index (0-based) or label shows one as the CS review bar does (its weather at once and locked, time paused, its hour) -> {stop, applied}. reload: reads the packs again -> {catalog}.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["state","list","set","unlock","reset","time","review","reload"]},"weather":{"type":"string"},"instant":{"type":"boolean"},"lock":{"type":"boolean"},"hour":{"type":"number","minimum":0,"maximum":24},"pause":{"type":"boolean"},"index":{"type":"integer","minimum":0},"label":{"type":"string"},"filter":{"type":"string"}}}})",
+		R"({"description":"The weather and the time of day for reviews and surveys, through the weather core (data packs in Data/F4SE/Plugins/FO4CommunityShaders/Weather). Action-dispatched; every action runs at the frame boundary, and a change reaches the renderers on the following frames, so poll state to see it. state (default): {current, previous (the weather a transition comes from, held to its end), engineLast (the engine's lastWeather key), pct, transitioning, skyHour, gameHour, timePaused, timeScale, locked (key or null), fullSky, skySaturation, climate:{sunriseBegin,sunriseEnd,sunsetBegin,sunsetEnd} in hours or null, catalog:{packs,templates,weathers,review,generation,warnings}}; a weather is {key,description,editorId,formId,flags,covered,tinted,template,templateOrigin,levels} or null. list: every loaded weather {key,description,formId,flags,template,listed (a pack lists it)}, the template names and the review stops; optional filter matches the description (the key, and the editor ID where one is known). set: params weather (a key such as 0x1c8556~fallout4.esm, a form ID as the console takes it such as 001C8556, or an editor ID where one is known, as the description shows), instant (default true: no transition), lock (default true: held against the climate and scripts, after the transition when there is one; false also releases a lock) -> {applied, instant, locked}. unlock: releases the lock; the weather stays until the climate moves it. reset: releases the lock and returns to the climate's weather. time: params hour (0-24, sets the game hour) and/or pause (true stops game time, false lets it run) -> {gameHour, timePaused}. review: no params lists the stops (Review.toml); index (0-based) or label shows one as the CS review bar does (its weather at once and locked, time paused, its hour) -> {stop, applied}. reload: reads the packs again -> {catalog}.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["state","list","set","unlock","reset","time","review","reload"]},"weather":{"type":"string"},"instant":{"type":"boolean"},"lock":{"type":"boolean"},"hour":{"type":"number","minimum":0,"maximum":24},"pause":{"type":"boolean"},"index":{"type":"integer","minimum":0},"label":{"type":"string"},"filter":{"type":"string"}}}})",
 		&Handle
 	};
 }
