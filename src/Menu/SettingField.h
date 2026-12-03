@@ -4,6 +4,7 @@
 
 #include <DearModdingUI/Client.h>
 
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -45,13 +46,16 @@ namespace cs::ui
 		std::string_view restart;
 	};
 
-	// Carries the restart-pending settings of the page being drawn.
+	// Per field id, a note its row shows (the current weather's override of the setting).
+	using FieldNotes = std::map<std::string, std::string, std::less<>>;
+
+	// Carries the restart-pending settings and the field notes of the page being drawn.
 	class FieldPage
 	{
 	public:
-		// a_restart lists the settings (RestartPending) that need a restart.
-		explicit FieldPage(std::span<const std::string_view> a_restart) noexcept :
-			_restart(a_restart), _previous(Slot())
+		// a_restart lists the settings (RestartPending) that need a restart; a_notes, if any, outlives the page.
+		explicit FieldPage(std::span<const std::string_view> a_restart, const FieldNotes* a_notes = nullptr) noexcept :
+			_restart(a_restart), _notes(a_notes), _previous(Slot())
 		{
 			Slot() = this;
 		}
@@ -71,6 +75,14 @@ namespace cs::ui
 			return false;
 		}
 
+		[[nodiscard]] const std::string* Note(std::string_view a_id) const noexcept
+		{
+			if (!_notes)
+				return nullptr;
+			const auto found = _notes->find(a_id);
+			return found != _notes->end() ? &found->second : nullptr;
+		}
+
 	private:
 		static const FieldPage*& Slot() noexcept
 		{
@@ -79,6 +91,7 @@ namespace cs::ui
 		}
 
 		std::span<const std::string_view> _restart;
+		const FieldNotes* _notes;
 		const FieldPage* _previous;
 	};
 
@@ -107,6 +120,8 @@ namespace cs::ui
 			const auto* page = FieldPage::Current();
 			if (page && page->NeedsRestart(a_spec.restart.empty() ? a_spec.look.label : a_spec.restart))
 				static_cast<void>(field.SetFeedback(dmui::FieldFeedbackSeverity::kWarning, "Restart required"));
+			else if (const auto* note = page ? page->Note(a_spec.id) : nullptr)
+				static_cast<void>(field.SetFeedback(dmui::FieldFeedbackSeverity::kInfo, note->c_str()));
 			const auto pressed = field.End(a_reset.has_value(), a_reset.value_or(false));
 			outcome.resetPressed = pressed.value_or(false);
 			return outcome;

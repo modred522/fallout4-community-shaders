@@ -47,6 +47,9 @@ namespace cs::weather
 		bool climate = false;
 		float sunriseBegin = 0.0f, sunriseEnd = 0.0f, sunsetBegin = 0.0f, sunsetEnd = 0.0f;
 		bool fullSky = false;
+		// An interior cell, a world without a sky, or a sky not in full mode (engine::IsInterior): the weather's layers do
+		// not apply there.
+		bool interior = true;
 		float flash = 0.0f;
 		// The saturation of the upper sky color the engine interpolated (classify::Saturation).
 		float skySaturation = 0.0f;
@@ -73,11 +76,14 @@ namespace cs::weather
 	// no loaded plugin defines.
 	std::optional<std::pair<Resolved, std::size_t>> ResolveIdentity(std::string_view a_identity);
 
-	// A block's values for this frame's weather and transition.
+	// A block's values for this frame's weather and transition. Indoors the weather does not apply: the feature's own
+	// values (the data packs and your overrides describe the weather outside).
 	template <class Schema>
 	typename Schema::SettingsType Evaluate(Block<Schema>& a_block, const typename Schema::SettingsType& a_base)
 	{
 		const auto moment = Current();
+		if (moment.interior)
+			return a_base;
 		const auto current = TraitsOf(moment.current);
 		const auto previous = moment.previous ? TraitsOf(moment.previous) : TraitsPtr{};
 		const std::size_t generation = current ? current->generation : previous ? previous->generation :

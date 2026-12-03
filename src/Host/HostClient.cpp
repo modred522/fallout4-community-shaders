@@ -634,7 +634,9 @@ namespace cs::host
 
 		// Fields cannot nest in a host row, so the failure UI and controls sit outside the table.
 		const auto restartSettings = a_feature.RestartPending();
-		const ui::FieldPage page{ restartSettings };
+		// The settings the current weather overrides say so on their rows (the Weather page edits the overrides).
+		const auto weatherNotes = weather_page::OverrideNotes(a_feature);
+		const ui::FieldPage page{ restartSettings, &weatherNotes };
 		if (state.runtimeState == FeatureRuntimeState::kFailed ||
 			state.runtimeState == FeatureRuntimeState::kDegraded) {
 			try {

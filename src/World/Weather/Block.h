@@ -216,6 +216,58 @@ namespace cs::weather
 			return table;
 		}
 
+		std::vector<Origin> Origins(std::string_view a_weather, std::string_view a_skip = {}) const override
+		{
+			if (!_context.base || !_context.resolve)
+				return {};
+			const auto identity = ParseIdentity(a_weather);
+			const auto skip = a_skip.empty() ? std::string{} : ParseIdentity(a_skip);
+			const auto resolved = identity.empty() ? std::nullopt : _context.resolve(identity);
+			if (!resolved)
+				return {};
+			const auto base = _context.base();
+			const std::scoped_lock lock(_mutex);
+			// The same walk as LayerLocked; each layer that sets a key becomes its top layer.
+			std::map<std::string, Origin, std::less<>> top;
+			const auto mark = [&](const Patch& a_patch, const std::string& a_identity, const Level* a_level) {
+				for (const auto& key : a_patch.keys) {
+					std::string pack;
+					if (a_level) {
+						const auto found = a_level->fieldPacks.find(std::format("{}.{}", _name, key));
+						pack = found != a_level->fieldPacks.end() ? found->second : std::string("a data pack");
+					}
+					top.insert_or_assign(key, Origin{ key, a_identity, std::move(pack), {} });
+				}
+			};
+			for (const auto& level : resolved->first.levels) {
+				mark(PackPatch(level, resolved->second), level.identity, &level);
+				if (level.identity.starts_with('@') && level.identity != identity && level.identity != skip) {
+					if (const auto* edit = Find(level.identity))
+						mark(*edit, level.identity, nullptr);
+				}
+			}
+			if (identity != skip) {
+				if (const auto* edit = Find(identity))
+					mark(*edit, identity, nullptr);
+			}
+			const auto values = LayerLocked(base, resolved->first, identity, resolved->second, skip);
+			toml::table table;
+			std::apply([&](const auto&... fields) { (fields.Write(table, values), ...); }, _schema.fields);
+			std::vector<Origin> result;
+			for (const auto& variable : Variables()) {
+				const auto found = top.find(variable.key);
+				if (found == top.end())
+					continue;
+				auto origin = std::move(found->second);
+				if (const auto* node = table.get(variable.key)) {
+					if (const auto value = variable.read(*node))
+						origin.value = settings::FormatValue(*value);
+				}
+				result.push_back(std::move(origin));
+			}
+			return result;
+		}
+
 		// Normalizes "0xID~Plugin.ext" and "@template"; empty when malformed.
 		static std::string ParseIdentity(std::string_view a_text)
 		{

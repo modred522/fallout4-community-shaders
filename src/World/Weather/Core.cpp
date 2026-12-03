@@ -4,6 +4,7 @@
 #include "Render/Engine.h"
 #include "World/EditorIDs.h"
 #include "World/GameTime.h"
+#include "World/Sky.h"
 #include "World/Weather.h"
 #include "World/Weather/Classify.h"
 #include "World/Weather/Transition.h"
@@ -71,6 +72,7 @@ namespace cs::weather
 			moment.sunsetEnd = climate->sunsetEnd / 6.0f;
 		}
 		moment.fullSky = a_sky.mode.get() == RE::Sky::Mode::kFull;
+		moment.interior = engine::IsInterior();
 		moment.flash = a_sky.flash;
 		const auto& upper = a_sky.skyColor[RE::TESWeather::kSkyUpper];
 		moment.skySaturation = classify::Saturation(upper.r, upper.g, upper.b);

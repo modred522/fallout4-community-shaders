@@ -113,6 +113,30 @@ namespace
 		// "@Template" keys normalize; malformed ones are refused.
 		const auto edit = toml::parse("__enabled = true\nSkyIBLScale = 1.5\n");
 		CHECK(block.Set("@A", &edit, error) && block.IsActive("@a") && !block.Set("@a-b", &edit, error));
+		// Each value's top layer, for the Weather page and the feature pages' notes; it needs the core's context.
+		CHECK(block.Origins("0x10~test.esp").empty());
+		const auto generation = catalog.Generation();
+		block.SetContext({ .base = [] { return ibl::Settings{}; },
+			.resolve = [&](std::string_view a_identity) -> std::optional<std::pair<cs::weather::Resolved, std::size_t>> {
+				if (a_identity.starts_with('@'))
+					return std::pair{ catalog.ResolveTemplate(a_identity.substr(1)), generation };
+				return std::pair{ catalog.Resolve(a_identity, 0), generation };
+			} });
+		const auto matches = [](const cs::weather::Origin& a_origin, std::string_view a_key, std::string_view a_identity, std::string_view a_pack, std::string_view a_value) {
+			return a_origin.key == a_key && a_origin.identity == a_identity && a_origin.pack == a_pack && a_origin.value == a_value;
+		};
+		// The weather's own pack value beats your template override (now SkyIBLScale 1.5); your weather override wins;
+		// registration order.
+		const auto origins = block.Origins("0x10~Test.esp");
+		CHECK(origins.size() == 2 && matches(origins[0], "EnvIBLScale", "0x10~test.esp", "", "0.25") && matches(origins[1], "SkyIBLScale", "0x10~test.esp", "Test.toml", "3.0"));
+		// Without your overrides of the weather its template's pack value shows; a weather without values of its own
+		// inherits your template override.
+		const auto withoutYours = block.Origins("0x10~test.esp", "0x10~test.esp");
+		CHECK(withoutYours.size() == 2 && matches(withoutYours[0], "EnvIBLScale", "@a", "Templates.toml", "0.5") && matches(withoutYours[1], "SkyIBLScale", "0x10~test.esp", "Test.toml", "3.0"));
+		const auto plain = block.Origins("0x11~test.esp");
+		CHECK(plain.size() == 2 && matches(plain[0], "EnvIBLScale", "@a", "Templates.toml", "0.5") && matches(plain[1], "SkyIBLScale", "@a", "", "1.5"));
+		const auto ofTemplate = block.Origins("@a", "@a");
+		CHECK(ofTemplate.size() == 2 && matches(ofTemplate[0], "EnvIBLScale", "@a", "Templates.toml", "0.5") && matches(ofTemplate[1], "SkyIBLScale", "@a", "Templates.toml", "2.0"));
 	}
 
 	void TestWeatherTransition()

@@ -55,6 +55,11 @@ namespace cs::features
 			return false;
 		for (const auto& warning : _weather.Warnings())
 			L->warn("Image-Based Lighting: {}", warning);
+		// The Weather page's base values and the IBL page's notes: these settings under the packs and your overrides.
+		weather::Attach(_weather, std::function<Settings()>([this] {
+			const std::lock_guard lock(_settingsMutex);
+			return _published;
+		}));
 		return true;
 	}
 

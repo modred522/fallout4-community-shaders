@@ -6,12 +6,25 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <toml++/toml.hpp>
 
 namespace cs::weather
 {
 	inline constexpr std::string_view kEnabledKey = "__enabled";
+
+	// Where a variable's value for one weather (or "@template") comes from: the top layer that sets it.
+	struct Origin
+	{
+		std::string key;
+		// The layer: "@template" or the weather key.
+		std::string identity;
+		// The data pack that set it; empty for your override.
+		std::string pack;
+		// The value through every layer, as the settings file writes it.
+		std::string value;
+	};
 
 	// A feature's per-weather overrides, keyed by engine::WeatherKey.
 	class Profiles
@@ -32,6 +45,9 @@ namespace cs::weather
 		// The values a weather (or "@template") shows without your edits of it, when the block layers data packs over the
 		// feature's settings; nullopt reads the feature's live settings instead.
 		virtual std::optional<toml::table> Base(std::string_view) const { return std::nullopt; }
+		// The variables a weather's (or "@template"'s) layers set, the data packs and your enabled overrides, each with its
+		// top layer, in registration order; a_skip leaves out your overrides of that identity. Empty without the weather core.
+		virtual std::vector<Origin> Origins(std::string_view, std::string_view = {}) const { return {}; }
 	};
 
 	// Persists the feature's overrides to its weather table.
