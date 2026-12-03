@@ -53,9 +53,7 @@
 // The fog's near veil: x optical depth (between y and y + 1 / z km from the camera), y its start (km), z one over its
 // width (per km); w the stock fog's share outdoors (covered weathers; FO4/Atmosphere/Fog.hlsli StockShare).
 #define ATMOSPHERE_ROW_VEIL 19
-// x the visibility of the game's 2D cloud layers (the volumetric clouds replace them), y 1 while the volumetric clouds'
-// history is read by a cubic B-spline (FO4/Atmosphere/CloudHistory.hlsli; CloudReconstruction bit 1, under review), zw
-// reserved.
+// x the visibility of the game's 2D cloud layers (the volumetric clouds replace them), yzw reserved.
 #define ATMOSPHERE_ROW_LAYERS 20
 // xyz the drawn sun disc's direction (without the twilight lift), w its angular radius (radians).
 #define ATMOSPHERE_ROW_SUN_DISC 21

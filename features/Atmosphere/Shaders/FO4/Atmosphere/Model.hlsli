@@ -91,7 +91,6 @@ namespace Atmosphere
 		float4 veil;             // the near veil: x optical depth, y start (km), z 1 / width (per km)
 		float stockFogShare;     // the stock fog's share outdoors (covered weathers)
 		float layerVisibility;   // the game's 2D cloud layers (the volumetric clouds replace them)
-		bool cloudBSpline;       // the clouds' history read by a cubic B-spline (CloudHistory.hlsli; review)
 		float3 sunDisc;          // the drawn sun disc's direction (without the twilight lift)
 		float sunRadius;         // its angular radius (radians)
 		float sunLuminance;      // the sun disc's mean luminance above the atmosphere (FO4 units)
@@ -135,7 +134,6 @@ namespace Atmosphere
 		f.veil = a[ATMOSPHERE_ROW_VEIL];
 		f.stockFogShare = a[ATMOSPHERE_ROW_VEIL].w;
 		f.layerVisibility = a[ATMOSPHERE_ROW_LAYERS].x;
-		f.cloudBSpline = a[ATMOSPHERE_ROW_LAYERS].y > 0.5;
 		f.sunDisc = a[ATMOSPHERE_ROW_SUN_DISC].xyz;
 		f.sunRadius = a[ATMOSPHERE_ROW_SUN_DISC].w;
 		f.sunLuminance = a[ATMOSPHERE_ROW_CELESTIAL].x;

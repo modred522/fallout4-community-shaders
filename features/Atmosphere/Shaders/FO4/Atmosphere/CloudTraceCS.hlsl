@@ -24,6 +24,8 @@ TextureCube<float> OcclusionCube : register(t9);
 // The high layers' photographic textures (VolumetricClouds.cpp LoadHighClouds): R the cloud amount, G the photograph's
 // own shading; slices 0-3 altocumulus, 4 cirrus.
 Texture2DArray<float2> HighCloudTextures : register(t11);
+// The march's start offsets: a blue-noise tile, 128 x 128 (src/CloudBlueNoise.h, VolumetricClouds.cpp).
+Texture2D<float> CloudBlueNoise : register(t12);
 Texture2D<float4> TransmittanceLut : register(t92);
 Texture2D<float4> AmbientTexture : register(t95);
 RWTexture2D<float4> OutCloud : register(u0);
@@ -69,11 +71,6 @@ float3 ViewRay(float2 a_uv)
 	const float4 ndc = float4(a_uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.5, 1.0);
 	const float4 viewPoint = mul(FrameBuffer::CameraProjUnjitteredInverse, ndc);
 	return normalize(FrameBuffer::ViewToWorld(viewPoint.xyz / viewPoint.w, false));
-}
-
-float Hash(float2 a_p)
-{
-	return frac(sin(dot(a_p, float2(12.9898, 78.233))) * 43758.5453);
 }
 
 // Transmittance of the atmosphere between the camera and a point a_distance km along a_dir (Bruneton's ratio).
@@ -210,11 +207,16 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 		// and takes half the steps, a ray along the horizon (20 km and more for the default layer) all of them.
 		const float steps = max(round(a_steps * lerp(0.5, 1.0, saturate((end - start) / (8.0 * (CloudShell.y - CloudShell.x))))), 8.0);
 		// The cloud bodies' taller layer takes steps that grow with the distance (a constant share of it, about a constant
-		// angle per pixel; Takram's clouds grow theirs by a factor per step), 50 m to 0.8 km, twice as long after four empty
-		// samples and backing up half a step on the first one inside a cloud again (Unity HDRP's volumetric clouds).
+		// angle per pixel; Takram's clouds grow theirs by a factor per step), 50 m to 0.8 km. Over clear sky they double
+		// after four samples outside every cloud's uneroded shape (Clouds::Bound, which the erosion only cuts into); the
+		// long steps test that shape alone and back up half a step on it (HZD 2015's and Unity HDRP's cheap samples), so the
+		// gaps the erosion cuts into a cloud and its thin edges are never stepped over. Long steps that tested the eroded
+		// density skipped parts of small clouds and thin edges by each frame's start, which flickered and left small clouds
+		// about 5 percent thinner (2026-12-03).
 		const bool perspective = CloudShape.x > 0.5;
 		const float growth = 0.01 * 64.0 / a_steps;
-		const float iterations = perspective ? a_steps * 3.0 : steps;
+		// The steps' cap: twice the normal steps (the clouds' shapes take normal steps throughout).
+		const float iterations = (perspective ? a_steps * 3.0 : steps) * 2.0;
 		float dt = perspective ? clamp(start * growth, 0.05, 0.8) : (end - start) / steps;
 		const float jitter = a_jitter;
 		const Atmosphere::Frame f = Atmosphere::MakeFrame(FO4SharedData::AtmosphereData);
@@ -254,8 +256,9 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 		bool skyCached = false;
 		[loop] for (float i = 0.0; i < iterations && t < end; i += 1.0)
 		{
+			const bool longStep = perspective && empty >= 4.0;
 			[branch] if (perspective)
-				dt = clamp(t * growth, 0.05, 0.8) * (empty >= 4.0 ? 2.0 : 1.0);
+				dt = clamp(t * growth, 0.05, 0.8) * (longStep ? 2.0 : 1.0);
 			// Each step samples at its own jittered point (the growing steps let a start offset drift into bands across
 			// thin parts); the frames' different offsets average out in the history.
 			const float sampleT = perspective ? t + (frac(jitter + i * 0.618034) - 0.5) * dt : t;
@@ -266,16 +269,24 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 			// The noise filtered over the pixel's footprint at this distance (a distance-only mip, log2(1 + 0.3 t), blurred
 			// clouds a few kilometres away two mips too far).
 			const float footprint = t * a_pixelAngle * CloudLighting.w;
-			const float density = Clouds::Density(world, height, footprint, false, transmittance > 0.3);
-			[branch] if (density > 0.0)
+			// A long step tests the clouds' uneroded shape alone; in it, back up half of the step and go on with normal steps.
+			[branch] if (longStep)
 			{
-				[branch] if (perspective && empty >= 4.0)
+				[branch] if (Clouds::Bound(world, height, footprint) > 0.0)
 				{
-					// A long step over clear sky landed inside a cloud: back up half of it and go on with normal steps.
 					empty = 0.0;
 					t -= dt * 0.5;
-					continue;
 				}
+				else
+				{
+					t += dt;
+				}
+				continue;
+			}
+			float bound;
+			const float density = Clouds::Density(world, height, footprint, false, transmittance > 0.3, bound);
+			[branch] if (density > 0.0)
+			{
 				empty = 0.0;
 				// Optical depth toward the light (the moon once the sun is down): samples at doubling distances. With the light
 				// erosion on (CloudDetail2.y), the samples take the edge erosion while a segment is shorter than about a sixth of
@@ -405,7 +416,8 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 			}
 			else
 			{
-				empty += 1.0;
+				// Inside a cloud's uneroded shape (a gap the erosion cuts, a thin edge) the sky is not clear.
+				empty = bound > 0.0 ? 0.0 : empty + 1.0;
 			}
 			t += dt;
 		}
@@ -455,10 +467,15 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 	const float3 dir = ViewRay(uv);
 	// The history pixel's angular width.
 	const float pixelAngle = length(ViewRay(uv + float2(1.0 / CloudViewport.z, 0.0)) - dir);
-	// Each pixel's own random start stepped by the golden ratio each frame: low-discrepancy over the frames the history
-	// averages, uncorrelated between pixels (interleaved gradient noise barely changes down a column, so the history kept
-	// a residue per column that showed as faint vertical stripes).
-	const float jitter = CloudTypes.w > 0.5 ? frac(Hash(a_id) + CloudNoise.w * 0.6180340) : Hash(a_id + CloudNoise.w * 0.618);
+	// The march's start: a blue-noise tile across the pixels, stepped by the golden ratio once a refresh cycle (each
+	// history texel's own samples then spread evenly over the cycles, as HDRP's accumulation index is the frame over
+	// four), the cycle's four texels a quarter apart. Blue noise gives neighbouring rays starts as different as they can
+	// be, so what is left of the march's noise in the history is fine-grained and the composite's B-spline read smooths
+	// it. With each pixel's own random start (white across the pixels) the history kept texel-sized grain, redrawn about
+	// every second, that showed as cells changing along drifting edges (2026-12-03). HDRP draws its offsets from a
+	// blue-noise dithered sequence (Heitz et al. 2019), Takram's clouds from spatiotemporal blue noise.
+	const uint frame = (uint)CloudNoise.w;
+	const float jitter = frac(CloudBlueNoise.Load(int3(a_id & 127u, 0)) + (float)(frame >> 2) * 0.6180340 + (float)(frame & 3u) * 0.25);
 	March(dir, jitter, CloudMarch.x, CloudMarch.y, pixelAngle, cloud, depth, opacity);
 	OutCloud[a_id] = cloud;
 	// The sky dims what lies beyond the atmosphere by 1 - mask (Sky.hlsli CloudVisibility) and the composite again by the
@@ -514,71 +531,47 @@ groupshared float g_coverage[64];
 		if (clip.w > 0.0) {
 			const float2 previousUV = clip.xy / clip.w * float2(0.5, -0.5) + 0.5;
 			if (all(previousUV >= 0.0) && all(previousUV <= 1.0)) {
-				float4 low = 1e9, high = -1e9;
-				float lowOpacity = 1e9, highOpacity = -1e9;
-				[branch] if (CloudDetail3.z > 0.5)
+				// The clamp box at this texel's own position: the 3x3 boxes of the four nearest trace texels blended by its
+				// bilinear weights. It equals the block's box at the trace texels' centres and changes smoothly between them;
+				// one box per 2x2 block stepped at the blocks' edges, which showed as steps and clusters along cloud edges.
+				const float2 position = uv * CloudViewport.xy - 0.5;
+				const int2 origin = int2(floor(position)) - 1;
+				const float2 f = position - floor(position);
+				float4 texel[16];
+				float opacityTexel[16];
+				[unroll] for (int ty = 0; ty < 4; ++ty)
 				{
-					// Under review (CloudReconstruction bit 0): the box at this texel's own position, the 3x3 boxes of the four
-					// nearest trace texels blended by its bilinear weights. It equals the block's box at the trace texels'
-					// centres and changes smoothly between them; one box per 2x2 block stepped at the blocks' edges, which
-					// showed as steps and clusters along cloud edges.
-					const float2 position = uv * CloudViewport.xy - 0.5;
-					const int2 origin = int2(floor(position)) - 1;
-					const float2 f = position - floor(position);
-					float4 texel[16];
-					float opacityTexel[16];
-					[unroll] for (int ty = 0; ty < 4; ++ty)
+					[unroll] for (int tx = 0; tx < 4; ++tx)
 					{
-						[unroll] for (int tx = 0; tx < 4; ++tx)
-						{
-							const int2 tap = clamp(origin + int2(tx, ty), 0, int2(CloudViewport.xy) - 1);
-							texel[ty * 4 + tx] = TraceTexture.Load(int3(tap, 0));
-							opacityTexel[ty * 4 + tx] = TraceDepth.Load(int3(tap, 0)).y;
-						}
-					}
-					low = 0.0;
-					high = 0.0;
-					lowOpacity = 0.0;
-					highOpacity = 0.0;
-					[unroll] for (int cy = 0; cy < 2; ++cy)
-					{
-						[unroll] for (int cx = 0; cx < 2; ++cx)
-						{
-							float4 boxLow = 1e9, boxHigh = -1e9;
-							float boxLowOpacity = 1e9, boxHighOpacity = -1e9;
-							[unroll] for (int y = 0; y < 3; ++y)
-							{
-								[unroll] for (int x = 0; x < 3; ++x)
-								{
-									const int index = (cy + y) * 4 + cx + x;
-									boxLow = min(boxLow, texel[index]);
-									boxHigh = max(boxHigh, texel[index]);
-									boxLowOpacity = min(boxLowOpacity, opacityTexel[index]);
-									boxHighOpacity = max(boxHighOpacity, opacityTexel[index]);
-								}
-							}
-							const float weight = (cx ? f.x : 1.0 - f.x) * (cy ? f.y : 1.0 - f.y);
-							low += boxLow * weight;
-							high += boxHigh * weight;
-							lowOpacity += boxLowOpacity * weight;
-							highOpacity += boxHighOpacity * weight;
-						}
+						const int2 tap = clamp(origin + int2(tx, ty), 0, int2(CloudViewport.xy) - 1);
+						texel[ty * 4 + tx] = TraceTexture.Load(int3(tap, 0));
+						opacityTexel[ty * 4 + tx] = TraceDepth.Load(int3(tap, 0)).y;
 					}
 				}
-				else
+				float4 low = 0.0, high = 0.0;
+				float lowOpacity = 0.0, highOpacity = 0.0;
+				[unroll] for (int cy = 0; cy < 2; ++cy)
 				{
-					[unroll] for (int y = -1; y <= 1; ++y)
+					[unroll] for (int cx = 0; cx < 2; ++cx)
 					{
-						[unroll] for (int x = -1; x <= 1; ++x)
+						float4 boxLow = 1e9, boxHigh = -1e9;
+						float boxLowOpacity = 1e9, boxHighOpacity = -1e9;
+						[unroll] for (int y = 0; y < 3; ++y)
 						{
-							const int2 tap = clamp(int2(block) + int2(x, y), 0, int2(CloudViewport.xy) - 1);
-							const float4 value = TraceTexture.Load(int3(tap, 0));
-							low = min(low, value);
-							high = max(high, value);
-							const float opacity = TraceDepth.Load(int3(tap, 0)).y;
-							lowOpacity = min(lowOpacity, opacity);
-							highOpacity = max(highOpacity, opacity);
+							[unroll] for (int x = 0; x < 3; ++x)
+							{
+								const int index = (cy + y) * 4 + cx + x;
+								boxLow = min(boxLow, texel[index]);
+								boxHigh = max(boxHigh, texel[index]);
+								boxLowOpacity = min(boxLowOpacity, opacityTexel[index]);
+								boxHighOpacity = max(boxHighOpacity, opacityTexel[index]);
+							}
 						}
+						const float weight = (cx ? f.x : 1.0 - f.x) * (cy ? f.y : 1.0 - f.y);
+						low += boxLow * weight;
+						high += boxHigh * weight;
+						lowOpacity += boxLowOpacity * weight;
+						highOpacity += boxHighOpacity * weight;
 					}
 				}
 				const float4 history = clamp(HistoryTexture.SampleLevel(LinearSampler, previousUV, 0), low, high);
@@ -586,7 +579,7 @@ groupshared float g_coverage[64];
 				// others take a fifth of it from the trace's upsampling.
 				const float fresh = 1.0 - CloudTypes.z;
 				const float weight = traced ? fresh : 0.2 * fresh;
-				result = lerp(history, traced ? exact : current, weight);
+				result = lerp(history, result, weight);
 				float2 historyDepth = HistoryDepth.SampleLevel(LinearSampler, previousUV, 0);
 				historyDepth.y = clamp(historyDepth.y, lowOpacity, highOpacity);
 				resultDepth = lerp(historyDepth, resultDepth, weight);

@@ -6,9 +6,9 @@
 // composite, the sky's mask) look it up at their direction's unjittered position, which puts the geometry's jitter back
 // on the clouds the TAA resolves. Needs the substrate (FrameBuffer).
 //
-// The history has half the screen's resolution (CloudResolution 0). Read bilinearly its texels show at cloud edges as
-// steps and clusters; under review (CloudReconstruction bit 1, Frame.cloudBSpline) the readers take a cubic B-spline
-// instead (Sigg and Hadwiger 2005, GPU Gems 2 ch. 20: four bilinear taps), a smoothing filter about 0.6 texel wide.
+// The history has half the screen's resolution (CloudResolution 0). Read bilinearly its texels showed at cloud edges as
+// steps and clusters; the readers take a cubic B-spline instead (Sigg and Hadwiger 2005, GPU Gems 2 ch. 20: four
+// bilinear taps), a smoothing filter about 0.6 texel wide.
 
 #include "FO4/FO4ShaderData.hlsli"
 
@@ -39,10 +39,9 @@ namespace Atmosphere
 		a_weights = float4(g0.x, g1.x, g0.y, g1.y);
 	}
 
-	float4 SampleCloudHistory(Texture2D<float4> a_texture, SamplerState a_sampler, float3 a_dir, bool a_bspline)
+	float4 SampleCloudHistory(Texture2D<float4> a_texture, SamplerState a_sampler, float3 a_dir)
 	{
 		const float2 uv = CloudHistoryUV(a_dir);
-		[branch] if (!a_bspline) return a_texture.SampleLevel(a_sampler, uv, 0);
 		uint width, height;
 		a_texture.GetDimensions(width, height);
 		float4 t, w;
@@ -51,10 +50,9 @@ namespace Atmosphere
 		       (a_texture.SampleLevel(a_sampler, t.xw, 0) * w.x + a_texture.SampleLevel(a_sampler, t.yw, 0) * w.y) * w.w;
 	}
 
-	float2 SampleCloudHistory(Texture2D<float2> a_texture, SamplerState a_sampler, float3 a_dir, bool a_bspline)
+	float2 SampleCloudHistory(Texture2D<float2> a_texture, SamplerState a_sampler, float3 a_dir)
 	{
 		const float2 uv = CloudHistoryUV(a_dir);
-		[branch] if (!a_bspline) return a_texture.SampleLevel(a_sampler, uv, 0);
 		uint width, height;
 		a_texture.GetDimensions(width, height);
 		float4 t, w;

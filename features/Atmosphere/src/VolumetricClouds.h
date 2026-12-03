@@ -7,6 +7,7 @@
 
 #include <d3d11.h>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <winrt/base.h>
@@ -38,7 +39,7 @@ namespace cs::features::atmosphere
 		// The high layers: the altocumulus patches' share of the sky and photograph, the cirrus patches' share, the
 		// photographs' own shading.
 		float midLayer = 0.0f, midTexture = 0.0f, cirrus = 0.0f, highShading = 0.6f;
-		float accumulation = 0.9f, jitter = 1.0f;
+		float accumulation = 0.9f;
 		float curl = 0.0f;                                // the swirl of the edges' detail noise (km)
 		float penetration = 0.0f, forwardFade = 16.0f;    // the light's deep share; the depth the forward glow fades over
 		float forwardScattering = 0.0f;                   // the diffused light's eccentricity
@@ -49,7 +50,7 @@ namespace cs::features::atmosphere
 		float skyDirection = 0.0f, edgeSharpness = 0.0f;  // the view-facing sky light's share; the edge's narrowing
 		float deepTint = 0.0f;                            // the deep diffused light's turn to the sky light's colour
 		bool cloudCellSize = false;                       // W0 review: the weather map averages a cloud's size over its cells
-		bool smoothClamp = false;                         // review: the history's clamp box interpolated between the trace's texels
+		std::uint32_t capture = 0;                        // development: a new value captures the next frames (CloudCapture)
 		bool fullResolution = false;                      // the history at the screen's resolution (the trace at half of it), else half and a quarter
 		float phase[4]{};
 		std::uint32_t frame = 0;
@@ -114,6 +115,8 @@ namespace cs::features::atmosphere
 		static constexpr UINT kProfileSlot = 10;
 		// The high layers' textures: an array of the altocumulus photographs and the cirrus one (CloudTraceCS t11).
 		static constexpr UINT kHighCloudSlot = 11;
+		// The ray offsets' blue-noise tile (CloudBlueNoise.h; CloudTraceCS t12, CloudJitter 2).
+		static constexpr UINT kBlueNoiseSlot = 12;
 		static constexpr UINT kHighCloudSlices = 5;
 		static constexpr UINT kShapeSlabs = 8;  // the shape noise builds over this many frames
 
@@ -123,6 +126,24 @@ namespace cs::features::atmosphere
 		// Builds the noise over the first frames; afterwards rebuilds only the weather map when a_cellSize changes.
 		bool Generate(ID3D11DeviceContext* a_context, bool a_cellSize);
 		bool EnsureTargets(UINT a_width, UINT a_height, bool a_fullResolution);
+
+		// Development (CloudCapture): the history, its depth and opacity and the trace of kCaptureFrames consecutive frames
+		// copied to staging textures after the reprojection, written a frame after the last copy (raw half floats and a
+		// manifest, in F4SE's user folder under FO4CommunityShaders/captures/clouds/<value>).
+		static constexpr UINT kCaptureFrames = 16;
+		struct CaptureFrame
+		{
+			winrt::com_ptr<ID3D11Texture2D> history, historyDepth, trace;
+			float phase[2]{};
+			float wind[2]{};
+			double time = 0.0;
+		};
+		void Capture(ID3D11DeviceContext* a_context, std::uint32_t a_request);
+		void WriteCapture(ID3D11DeviceContext* a_context);
+		std::array<CaptureFrame, kCaptureFrames> _capture{};
+		std::uint32_t _captureRequest = 0;
+		UINT _captureCount = 0;
+		bool _capturing = false;
 
 		winrt::com_ptr<ID3D11ComputeShader> _shapeCS, _detailCS, _weatherCS, _traceCS, _coverageCS, _reprojectCS, _shadowCubeCS, _shadowMapCS;
 		static constexpr UINT kCloudCubeSize = 64;
@@ -144,6 +165,7 @@ namespace cs::features::atmosphere
 		// _profile: the cloud bodies' heights (R base offset, G convective strength; B, A reserved for the upper layers).
 		std::unique_ptr<buffer::Texture2D> _weather, _profile, _coverage, _cloud, _depth;
 		winrt::com_ptr<ID3D11ShaderResourceView> _highClouds;
+		winrt::com_ptr<ID3D11ShaderResourceView> _blueNoise;
 		std::unique_ptr<buffer::Texture2D> _history[2], _historyDepth[2];
 		UINT _historyIndex = 0;
 		UINT _historyWidth = 0, _historyHeight = 0;

@@ -20,5 +20,5 @@ float4 main(float4 a_position : SV_Position) : SV_Target
 	// The pixel's view direction through this frame's (jittered) projection, as the sky draws it.
 	const float4 viewPoint = mul(FrameBuffer::CameraProjInverse, float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.5, 1.0));
 	const float3 dir = normalize(FrameBuffer::ViewToWorld(viewPoint.xyz / viewPoint.w, false));
-	return Atmosphere::SampleCloudHistory(CloudTexture, LinearSampler, dir, Atmosphere::MakeFrame(FO4SharedData::AtmosphereData).cloudBSpline);
+	return Atmosphere::SampleCloudHistory(CloudTexture, LinearSampler, dir);
 }

@@ -38,7 +38,7 @@ cbuffer VolumetricClouds : register(b0)
 	float4 CloudShape;
 	// Cloud types: x the fragments between the bodies (scale of the fair-weather field's coverage there), y the types'
 	// own profiles and shaping (0: the cumulus and stratocumulus profiles alone); the temporal filter: z the history's
-	// share at a traced texel, w the start offsets' pattern (0 white noise, 1 interleaved gradient noise).
+	// share at a traced texel, w reserved.
 	float4 CloudTypes;
 	// The high layers: x the altocumulus patches' share of the sky (0: none), y its photograph (array slice), z the cirrus
 	// patches' share, w how much of the photographs' own shading lies over the lighting.
@@ -57,8 +57,7 @@ cbuffer VolumetricClouds : register(b0)
 	// 3 the sky light alone, 4 the opacity), w the share of the sky light on a surface facing back along the view over the sphere's mean.
 	float4 CloudDetail2;
 	// x the edge sharpness (the ramp from clear to opaque narrowed up to tenfold), y how far the diffused light deep in a
-	// cloud turns to the sky light's colour, z 1 while the history's clamp box is interpolated between the trace's texels
-	// (CloudTraceCS.hlsl CS_CloudReproject; CloudReconstruction bit 0, under review), w reserved.
+	// cloud turns to the sky light's colour, zw reserved.
 	float4 CloudDetail3;
 };
 
@@ -283,16 +282,20 @@ namespace Clouds
 		return lerp(1.0, a_threshold + 0.1 * (1.0 - a_threshold), share);
 	}
 
-	// Density (0..1) at a world position (km) of height fraction a_height (the smooth field's shell); a_footprint (km) is
-	// the width the sample stands for, which picks each noise's mip (a texel per footprint); a_cheap skips the detail
-	// erosion, a_fine its finer octave (the light's samples and the view's past 70 percent opacity, where it barely shows).
-	float Density(float3 a_position, float a_height, float a_footprint, bool a_cheap, bool a_fine = true)
+	// The uneroded density at a world position (km) of height fraction a_height: the clouds' outer bound, as the erosion
+	// only removes. Density's first half; the outs are what the erosion takes from it (a_scale scales the eroded density,
+	// a_erodeHeight is the height fraction the erosion follows, a_erosionScale and a_sharpness its strength and the edge's).
+	float BaseDensity(float3 a_position, float a_height, float a_footprint, out float a_scale, out float a_erodeHeight, out float a_erosionScale, out float a_sharpness)
 	{
 		float field;
 		float2 deck;
 		const float4 column = Column(a_position.xy, field, deck);
 		const float2 shaping = TypeShaping(column.y);
 		float base = 0.0, scale = 1.0, height = a_height, erosionScale = 1.0, sharpness = 1.0;
+		a_scale = 1.0;
+		a_erodeHeight = a_height;
+		a_erosionScale = 1.0;
+		a_sharpness = 1.0;
 		[branch] if (CloudShape.x < 0.5)
 		{
 			[branch] if (column.x <= 0.0) return 0.0;
@@ -360,6 +363,30 @@ namespace Clouds
 				}
 			}
 		}
+		a_scale = scale;
+		a_erodeHeight = height;
+		a_erosionScale = erosionScale;
+		a_sharpness = sharpness;
+		return base;
+	}
+
+	// The clouds' outer bound at a world position: the uneroded density, 0 outside every cloud (the long steps over clear
+	// sky test it alone: CloudTraceCS.hlsl March).
+	float Bound(float3 a_position, float a_height, float a_footprint)
+	{
+		float scale, height, erosionScale, sharpness;
+		return BaseDensity(a_position, a_height, a_footprint, scale, height, erosionScale, sharpness) * scale;
+	}
+
+	// Density (0..1) at a world position (km) of height fraction a_height (the smooth field's shell); a_footprint (km) is
+	// the width the sample stands for, which picks each noise's mip (a texel per footprint); a_cheap skips the detail
+	// erosion, a_fine its finer octave (the light's samples and the view's past 70 percent opacity, where it barely shows).
+	// a_bound returns the uneroded density (Bound).
+	float Density(float3 a_position, float a_height, float a_footprint, bool a_cheap, bool a_fine, out float a_bound)
+	{
+		float scale, height, erosionScale, sharpness;
+		const float base = BaseDensity(a_position, a_height, a_footprint, scale, height, erosionScale, sharpness);
+		a_bound = base * scale;
 		[branch] if (base <= 0.0) return base * scale;
 		[branch] if (a_cheap)
 		{
@@ -412,6 +439,12 @@ namespace Clouds
 		const float erosion = CloudNoise.z * erosionScale * (1.0 + 0.8 * (1.0 - saturate(height * 6.0)));
 		const float threshold = modifier * erosion;
 		return saturate(Remap(base, threshold, EdgeTop(threshold, height, base, sharpness), 0.0, 1.0)) * scale;
+	}
+
+	float Density(float3 a_position, float a_height, float a_footprint, bool a_cheap, bool a_fine = true)
+	{
+		float bound;
+		return Density(a_position, a_height, a_footprint, a_cheap, a_fine, bound);
 	}
 
 	float HenyeyGreenstein(float a_g, float a_cos)

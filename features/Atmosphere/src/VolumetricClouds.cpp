@@ -1,5 +1,7 @@
 #include "VolumetricClouds.h"
 
+#include "CloudBlueNoise.h"
+
 #include "Log.h"
 #include "Render/Annotation.h"
 #include "Render/ComputePasses.h"
@@ -8,11 +10,16 @@
 #include "Render/SharedData.h"
 #include "Render/SubstrateSlots.h"
 #include "Utils/CSUtil.h"
+#include "Utils/F4SEUserDirectory.h"
+#include "Utils/PathUtf8.h"
 
 #include <DirectXTex.h>
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <objbase.h>
 #include <vector>
 
@@ -178,6 +185,25 @@ namespace cs::features::atmosphere
 		_weather = cs::render::CreateComputeTexture(kWeatherSize, kWeatherSize, DXGI_FORMAT_R8G8B8A8_UNORM, "Atmosphere/CloudWeatherMap");
 		_profile = cs::render::CreateComputeTexture(kWeatherSize, kWeatherSize, DXGI_FORMAT_R8G8B8A8_UNORM, "Atmosphere/CloudProfileMap");
 		_coverage = cs::render::CreateComputeTexture(1, 1, DXGI_FORMAT_R16_FLOAT, "Atmosphere/CloudLayerCoverage");
+		{
+			// The ray offsets' blue-noise tile (CloudJitter 2).
+			const D3D11_TEXTURE2D_DESC desc{
+				.Width = kCloudBlueNoiseSize,
+				.Height = kCloudBlueNoiseSize,
+				.MipLevels = 1,
+				.ArraySize = 1,
+				.Format = DXGI_FORMAT_R16_UNORM,
+				.SampleDesc = { 1, 0 },
+				.Usage = D3D11_USAGE_IMMUTABLE,
+				.BindFlags = D3D11_BIND_SHADER_RESOURCE,
+				.CPUAccessFlags = 0,
+				.MiscFlags = 0
+			};
+			const D3D11_SUBRESOURCE_DATA data{ kCloudBlueNoise, kCloudBlueNoiseSize * sizeof(std::uint16_t), 0 };
+			winrt::com_ptr<ID3D11Texture2D> texture;
+			DX::ThrowIfFailed(a_device->CreateTexture2D(&desc, &data, texture.put()));
+			DX::ThrowIfFailed(a_device->CreateShaderResourceView(texture.get(), nullptr, _blueNoise.put()));
+		}
 		if (!LoadHighClouds(a_device))
 			L->warn("Sky & Atmosphere: no high cloud textures (Data/Shaders/FO4/Atmosphere/HighClouds); the high layers stay off.");
 		{
@@ -300,6 +326,93 @@ namespace cs::features::atmosphere
 		return true;
 	}
 
+	void VolumetricClouds::Capture(ID3D11DeviceContext* a_context, std::uint32_t a_request)
+	{
+		if (a_request != 0 && a_request != _captureRequest) {
+			_captureRequest = a_request;
+			_capturing = true;
+			_captureCount = 0;
+			L->info("Sky & Atmosphere: capturing {} cloud frames ({})", kCaptureFrames, a_request);
+		}
+		if (!_capturing)
+			return;
+		if (_captureCount == kCaptureFrames) {
+			// A frame after the last copy, so the maps barely wait for the GPU.
+			WriteCapture(a_context);
+			_capturing = false;
+			return;
+		}
+		winrt::com_ptr<ID3D11Device> device;
+		a_context->GetDevice(device.put());
+		const auto copy = [&](const buffer::Texture2D& a_source, winrt::com_ptr<ID3D11Texture2D>& a_target) {
+			D3D11_TEXTURE2D_DESC desc = a_source.desc;
+			desc.MipLevels = 1;
+			desc.Usage = D3D11_USAGE_STAGING;
+			desc.BindFlags = 0;
+			desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			desc.MiscFlags = 0;
+			D3D11_TEXTURE2D_DESC have{};
+			if (a_target)
+				a_target->GetDesc(&have);
+			if (!a_target || have.Width != desc.Width || have.Height != desc.Height || have.Format != desc.Format) {
+				a_target = nullptr;
+				if (FAILED(device->CreateTexture2D(&desc, nullptr, a_target.put())))
+					return false;
+			}
+			a_context->CopySubresourceRegion(a_target.get(), 0, 0, 0, 0, a_source.resource.get(), 0, nullptr);
+			return true;
+		};
+		auto& frame = _capture[_captureCount];
+		if (!copy(*_history[_historyIndex], frame.history) || !copy(*_historyDepth[_historyIndex], frame.historyDepth) || !copy(*_cloud, frame.trace)) {
+			L->warn("Sky & Atmosphere: cloud capture {} failed (staging texture)", _captureRequest);
+			_capturing = false;
+			return;
+		}
+		frame.phase[0] = _lastCB.temporal[0];
+		frame.phase[1] = _lastCB.temporal[1];
+		frame.wind[0] = _lastCB.wind[0];
+		frame.wind[1] = _lastCB.wind[1];
+		frame.time = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+		++_captureCount;
+	}
+
+	void VolumetricClouds::WriteCapture(ID3D11DeviceContext* a_context)
+	{
+		auto folder = cs::util::F4SEUserDirectory();
+		if (folder.empty()) {
+			L->warn("Sky & Atmosphere: cloud capture {}: no user folder", _captureRequest);
+			return;
+		}
+		folder /= std::format("FO4CommunityShaders/captures/clouds/{}", _captureRequest);
+		std::error_code error;
+		std::filesystem::create_directories(folder, error);
+		// Rows without the map's padding: history and trace RGBA16F (8 bytes a texel), the history's depth RG16F (4).
+		const auto write = [&](ID3D11Texture2D* a_texture, UINT a_texelBytes, const std::filesystem::path& a_path) {
+			D3D11_TEXTURE2D_DESC desc{};
+			a_texture->GetDesc(&desc);
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			if (FAILED(a_context->Map(a_texture, 0, D3D11_MAP_READ, 0, &mapped)))
+				return false;
+			std::ofstream out(a_path, std::ios::binary);
+			for (UINT y = 0; y < desc.Height; ++y)
+				out.write(static_cast<const char*>(mapped.pData) + static_cast<std::size_t>(y) * mapped.RowPitch, static_cast<std::streamsize>(desc.Width) * a_texelBytes);
+			a_context->Unmap(a_texture, 0);
+			return static_cast<bool>(out);
+		};
+		std::string frames;
+		bool ok = true;
+		for (UINT i = 0; i < kCaptureFrames; ++i) {
+			auto& frame = _capture[i];
+			ok = write(frame.history.get(), 8, folder / std::format("history_{:02}.bin", i)) && ok;
+			ok = write(frame.historyDepth.get(), 4, folder / std::format("depth_{:02}.bin", i)) && ok;
+			ok = write(frame.trace.get(), 8, folder / std::format("trace_{:02}.bin", i)) && ok;
+			frames += std::format("{}{{\"phase\": [{}, {}], \"wind\": [{:.9f}, {:.9f}], \"time\": {:.6f}}}", i ? ", " : "", frame.phase[0], frame.phase[1], frame.wind[0], frame.wind[1], frame.time);
+		}
+		std::ofstream manifest(folder / "manifest.json");
+		manifest << std::format("{{\"frames\": {}, \"history\": [{}, {}], \"trace\": [{}, {}], \"accumulation\": {:.4f}, \"capture\": [{}]}}\n", kCaptureFrames, _historyWidth, _historyHeight, _width, _height, _lastCB.types[2], frames);
+		L->info("Sky & Atmosphere: cloud capture {} written to {} ({})", _captureRequest, cs::util::PathToUtf8(folder), ok ? "ok" : "incomplete");
+	}
+
 	bool VolumetricClouds::EnsureTargets(UINT a_width, UINT a_height, bool a_fullResolution)
 	{
 		// The history at the screen's resolution or half of it; the trace refreshes one texel of each 2x2 block a frame.
@@ -354,12 +467,12 @@ namespace cs::features::atmosphere
 			.temporal = { offset[0], offset[1], _historyValid ? 1.0f : 0.0f, 0.0f },
 			.shadowMap = {},
 			.shape = { a_inputs.bodies, a_inputs.bodyFill, a_inputs.bodyTop, a_inputs.convection },
-			.types = { a_inputs.fragments, a_inputs.typeProfiles, a_inputs.accumulation, a_inputs.jitter },
+			.types = { a_inputs.fragments, a_inputs.typeProfiles, a_inputs.accumulation, 0.0f },
 			.high = { _highClouds ? a_inputs.midLayer : 0.0f, a_inputs.midTexture, _highClouds ? a_inputs.cirrus : 0.0f, a_inputs.highShading },
 			.detail = { a_inputs.forwardFade, a_inputs.forwardScattering, a_inputs.curl, a_inputs.penetration },
 			.shade = { a_inputs.skyOcclusion, a_inputs.groundBounce, a_inputs.multipleFalloff, a_inputs.powder },
 			.detail2 = { a_inputs.detailFine, a_inputs.lightErosion, a_inputs.debugView, a_inputs.skyDirection },
-			.detail3 = { a_inputs.edgeSharpness, a_inputs.deepTint, a_inputs.smoothClamp ? 1.0f : 0.0f, 0.0f }
+			.detail3 = { a_inputs.edgeSharpness, a_inputs.deepTint, 0.0f, 0.0f }
 		};
 		_traceCB->Update(data);
 		_lastCB = data;
@@ -391,6 +504,8 @@ namespace cs::features::atmosphere
 			a_context->CSSetShaderResources(kProfileSlot, 1, &profile);
 			ID3D11ShaderResourceView* high = _highClouds.get();
 			a_context->CSSetShaderResources(kHighCloudSlot, 1, &high);
+			ID3D11ShaderResourceView* blueNoise = _blueNoise.get();
+			a_context->CSSetShaderResources(kBlueNoiseSlot, 1, &blueNoise);
 			ID3D11ShaderResourceView* transmittance = a_views.transmittance;
 			ID3D11ShaderResourceView* ambient = a_views.ambient;
 			a_context->CSSetShaderResources(kTransmittanceSlot, 1, &transmittance);
@@ -406,6 +521,7 @@ namespace cs::features::atmosphere
 			a_context->CSSetShaderResources(kTransmittanceSlot, 1, noSRVs);
 			a_context->CSSetShaderResources(kAmbientSlot, 1, noSRVs);
 			a_context->CSSetShaderResources(kHighCloudSlot, 1, noSRVs);
+			a_context->CSSetShaderResources(kBlueNoiseSlot, 1, noSRVs);
 		}
 		{
 			cs::render::annotation::ScopedEvent event("Atmosphere::CloudReproject");
@@ -423,6 +539,7 @@ namespace cs::features::atmosphere
 			_historyIndex = current;
 			_historyValid = true;
 		}
+		Capture(a_context, a_inputs.capture);
 		if (!_occlusionReady || (_temporalFrame & 3u) == 0) {
 			// The layer's occlusion in Cloud Shadows' lookup, every fourth frame (the clouds drift slowly).
 			cs::render::annotation::ScopedEvent event("Atmosphere::CloudOcclusion");
