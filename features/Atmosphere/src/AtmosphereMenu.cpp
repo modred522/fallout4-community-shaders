@@ -3,7 +3,6 @@
 #include "Atmosphere.h"
 #include "AtmosphereInternal.h"
 
-#include "CSEditor.h"
 #include "CloudShadows.h"
 #include "LightLimitFix.h"
 #include "Menu/Section.h"
@@ -27,24 +26,29 @@ namespace cs::features
 
 	void Atmosphere::DrawSettings()
 	{
-		// The review bar the CS Editor page shares: weather, hour and the review sequence, to check this page's settings.
-		if (const ui::Section section{ "atmosphere-review", "Review" }; section)
-			CSEditor::GetSingleton()->DrawReviewBar();
 		settings::SettingsEdit edit{ *this };
 		const auto field = edit.Bind(_live);
+		// Detail sections start closed; the weather, the hour and the review sequence are on the Weather page.
+		constexpr ui::Collapsible closed{};
 		if (_failed)
 			dmui::ui::TextDisabled("Shaders or resources failed; the stock sky is in use.");
 		if (const ui::Section section{ "atmosphere-sky", "Sky" }; section) {
 			field(&Settings::skyBrightness, { .format = "%.2f" });
 			field(&Settings::authoredBlend, { .format = "%.2f" });
 			field(&Settings::weatherSkyBlend, { .format = "%.2f" });
-			field(&Settings::twilightLift, { .format = "%.1f deg" });
 			field(&Settings::authoredBrightness, { .format = "%.2f" });
+			field(&Settings::twilightLift, { .format = "%.1f deg" });
 			field(&Settings::cloudRelight, { .format = "%.2f" });
-			field(&Settings::sunGlare, { .format = "%.2f" });
-			field(&Settings::starBrightness, { .format = "%.2f" });
+		}
+		if (const ui::Section section{ "atmosphere-celestial", "Sun, Moon & Stars" }; section) {
 			field(&Settings::sunDiameter, { .format = "%.2f deg" });
 			field(&Settings::sunDiscBrightness, { .format = "%.0f", .flags = dmui::ui::SliderFlags::kLogarithmic });
+			field(&Settings::sunGlare, { .format = "%.2f" });
+			field(&Settings::moonBrightness, { .format = "%.2f" });
+			field(&Settings::moonDiscBrightness, { .format = "%.1f", .flags = dmui::ui::SliderFlags::kLogarithmic });
+			field(&Settings::starBrightness, { .format = "%.2f" });
+			field(&Settings::nightAirglow, { .format = "%.4f" });
+			field(&Settings::sunIlluminance, { .format = "%.2f" });
 		}
 		if (const ui::Section section{ "atmosphere-medium", "Atmosphere" }; section) {
 			field(&Settings::haze, { .format = "%.2f" });
@@ -52,6 +56,54 @@ namespace cs::features
 			field(&Settings::ozone, { .format = "%.2f" });
 			field(&Settings::groundAlbedo, { .format = "%.2f" });
 			field(&Settings::multipleScattering, { .format = "%.2f" });
+		}
+		if (const ui::Section section{ "atmosphere-clouds", "Volumetric Clouds" }; section) {
+			field(&Settings::volumetricClouds);
+			field(&Settings::cloudCoverage, { .format = "%.2f" });
+			field(&Settings::cloudDistance, { .format = "%.0f" });
+			// Only while the 2D layers stay (CloudReplaceLayers off); otherwise the pull is 0 and the slider does nothing.
+			if (!_settings.cloudReplaceLayers)
+				field(&Settings::cloudLayerPull, { .format = "%.2f" });
+			field(&Settings::cloudPrecipitation);
+			dmui::ui::TextDisabled("%s", std::format("Weather template {} (from {}), coverage {:.2f}, type {:.2f}, base {:.2f} km, thickness {:.2f} km", _inputs.cloudTemplate, _inputs.cloudLastTemplate, _inputs.cloudCoverage, _inputs.cloudType, _inputs.cloudBase, _inputs.cloudThickness).c_str());
+			dmui::ui::TextWrapped("Each weather takes the clouds of its template (Data/F4SE/Plugins/FO4CommunityShaders/Weather/*.toml). Edit a weather's clouds, or its template's for every weather that uses it, on the Weather page under Per-Weather Overrides.");
+		}
+		if (const ui::Section section{ "atmosphere-cloud-shape", "Cloud Shape", closed }; section) {
+			field(&Settings::cloudBodies, { .format = "%.2f" });
+			field(&Settings::cloudBodyFill, { .format = "%.2f" });
+			field(&Settings::cloudBodyTop, { .format = "%.2f" });
+			field(&Settings::cloudFragments, { .format = "%.2f" });
+			field(&Settings::cloudTypeProfiles, { .format = "%.2f" });
+			field(&Settings::cloudShapeSize, { .format = "%.1f" });
+			field(&Settings::cloudDetailSize, { .format = "%.2f" });
+			field(&Settings::cloudDetail, { .format = "%.2f" });
+			field(&Settings::cloudDetailFine, { .format = "%.2f" });
+			field(&Settings::cloudCurl, { .format = "%.2f" });
+			field(&Settings::cloudEdgeSharpness, { .format = "%.2f" });
+			field(&Settings::cloudMidTexture);
+		}
+		if (const ui::Section section{ "atmosphere-cloud-lighting", "Cloud Lighting", closed }; section) {
+			field(&Settings::cloudAmbient, { .format = "%.2f" });
+			field(&Settings::cloudSkyOcclusion, { .format = "%.2f" });
+			field(&Settings::cloudSkyDirection, { .format = "%.2f" });
+			field(&Settings::cloudGroundBounce, { .format = "%.2f" });
+			field(&Settings::cloudMultipleScattering, { .format = "%.2f" });
+			field(&Settings::cloudMultipleFalloff, { .format = "%.2f" });
+			field(&Settings::cloudPenetration, { .format = "%.2f" });
+			field(&Settings::cloudForwardScattering, { .format = "%.2f" });
+			field(&Settings::cloudForwardFade, { .format = "%.1f" });
+			field(&Settings::cloudPowder, { .format = "%.2f" });
+			field(&Settings::cloudDeepTint, { .format = "%.2f" });
+			field(&Settings::cloudLightErosion, { .format = "%.2f" });
+			field(&Settings::cloudHighShading, { .format = "%.2f" });
+		}
+		if (const ui::Section section{ "atmosphere-cloud-quality", "Cloud Quality", closed }; section) {
+			field(&Settings::cloudSteps);
+			field(&Settings::cloudResolution);
+			field(&Settings::cloudAccumulation, { .format = "%.2f" });
+			field(&Settings::cloudNoiseBlur, { .format = "%.2f" });
+			field(&Settings::cloudLightSamples);
+			field(&Settings::cloudLightStep, { .format = "%.3f" });
 		}
 		if (const ui::Section section{ "atmosphere-fog", "Fog" }; section) {
 			field(&Settings::fog);
@@ -62,85 +114,37 @@ namespace cs::features
 			field(&Settings::coveredStockFog, { .format = "%.2f" });
 			field(&Settings::skyMatchedFog, { .format = "%.2f" });
 			field(&Settings::skyMatchedHaze, { .format = "%.2f" });
+			field(&Settings::volumetricInteriors);
+			field(&Settings::interiorFogDensity, { .format = "%.2f" });
 		}
 		if (const ui::Section section{ "atmosphere-volumetric", "Volumetric Light" }; section) {
 			field(&Settings::volumetric);
 			field(&Settings::volumetricRange, { .format = "%.0f m" });
-			field(&Settings::volumetricQuality);
-			field(&Settings::volumetricHistory, { .format = "%.2f" });
 			field(&Settings::volumetricNoise, { .format = "%.2f" });
 			field(&Settings::volumetricNoiseSize, { .format = "%.0f m" });
-			field(&Settings::volumetricCheckerboard);
-			field(&Settings::volumetricAdaptive);
-			field(&Settings::volumetricBudget, { .format = "%.2f ms" });
 			field(&Settings::nativeGodrays, { .format = "%.2f" });
 			if (!SkySync::GetSingleton()->AppliesGodrayScale())
 				dmui::ui::TextDisabled("Native godrays: Sky Sync is not loaded, so the game's godrays stay at full strength.");
 			field(&Settings::volumetricLocalLights);
 			field(&Settings::localLightScattering, { .format = "%.2f" });
 			field(&Settings::localLightPhase, { .format = "%.2f" });
-			field(&Settings::volumetricInteriors);
 			field(&Settings::cloudShadows);
 			field(&Settings::cloudShadowStrength, { .format = "%.2f" });
 			dmui::ui::TextDisabled("%s", std::format("Cloud provider: {}", _cloudProvider ? _cloudProvider->Name() : std::string_view{ "none" }).c_str());
-			field(&Settings::interiorFogDensity, { .format = "%.2f" });
+		}
+		if (const ui::Section section{ "atmosphere-volumetric-quality", "Volumetric Light Quality", closed }; section) {
+			field(&Settings::volumetricQuality);
+			field(&Settings::volumetricHistory, { .format = "%.2f" });
+			field(&Settings::volumetricCheckerboard);
+			field(&Settings::volumetricAdaptive);
+			field(&Settings::volumetricBudget, { .format = "%.2f ms" });
 			dmui::ui::TextDisabled("%s", std::format("Froxels {}x{}x{} ({}-pixel tiles), {:.2f} ms", _froxelDims[0], _froxelDims[1], _froxelDims[2], _froxelTile, _froxelMs).c_str());
 		}
-		if (const ui::Section section{ "atmosphere-clouds", "Volumetric Clouds" }; section) {
-			field(&Settings::volumetricClouds);
-			field(&Settings::cloudCoverage, { .format = "%.2f" });
-			field(&Settings::cloudShapeSize, { .format = "%.1f" });
-			field(&Settings::cloudDetailSize, { .format = "%.2f" });
-			field(&Settings::cloudDetail, { .format = "%.2f" });
-			field(&Settings::cloudSteps);
-			field(&Settings::cloudAmbient, { .format = "%.2f" });
-			field(&Settings::cloudMultipleScattering, { .format = "%.2f" });
-			field(&Settings::cloudNoiseBlur, { .format = "%.2f" });
-			field(&Settings::cloudBodies, { .format = "%.2f" });
-			field(&Settings::cloudBodyFill, { .format = "%.2f" });
-			field(&Settings::cloudBodyTop, { .format = "%.2f" });
-			field(&Settings::cloudFragments, { .format = "%.2f" });
-			field(&Settings::cloudTypeProfiles, { .format = "%.2f" });
-			field(&Settings::cloudMidTexture);
-			field(&Settings::cloudHighShading, { .format = "%.2f" });
-			field(&Settings::cloudAccumulation, { .format = "%.2f" });
-			field(&Settings::cloudResolution);
-			field(&Settings::cloudCurl, { .format = "%.2f" });
-			field(&Settings::cloudPenetration, { .format = "%.2f" });
-			field(&Settings::cloudForwardFade, { .format = "%.1f" });
-			field(&Settings::cloudForwardScattering, { .format = "%.2f" });
-			field(&Settings::cloudSkyOcclusion, { .format = "%.2f" });
-			field(&Settings::cloudGroundBounce, { .format = "%.2f" });
-			field(&Settings::cloudMultipleFalloff, { .format = "%.2f" });
-			field(&Settings::cloudPowder, { .format = "%.2f" });
-			field(&Settings::cloudDetailFine, { .format = "%.2f" });
-			field(&Settings::cloudLightErosion, { .format = "%.2f" });
-			field(&Settings::cloudLightSamples);
-			field(&Settings::cloudLightStep, { .format = "%.3f" });
-			field(&Settings::cloudSkyDirection, { .format = "%.2f" });
-			field(&Settings::cloudEdgeSharpness, { .format = "%.2f" });
-			field(&Settings::cloudDeepTint, { .format = "%.2f" });
-			field(&Settings::cloudDebugView);
-			// Only while the 2D layers stay (CloudReplaceLayers off); otherwise the pull is 0 and the slider does nothing.
-			if (!_settings.cloudReplaceLayers)
-				field(&Settings::cloudLayerPull, { .format = "%.2f" });
-			field(&Settings::cloudDistance, { .format = "%.0f" });
-			dmui::ui::TextDisabled("%s", std::format("Weather template {} (from {}), coverage {:.2f}, type {:.2f}, base {:.2f} km, thickness {:.2f} km", _inputs.cloudTemplate, _inputs.cloudLastTemplate, _inputs.cloudCoverage, _inputs.cloudType, _inputs.cloudBase, _inputs.cloudThickness).c_str());
-		}
-		if (const ui::Section section{ "atmosphere-cloud-weathers", "Clouds by Weather" }; section) {
-			field(&Settings::cloudPrecipitation);
-			dmui::ui::TextDisabled("%s", std::format("This weather's template: {}.", _inputs.cloudTemplate.empty() ? std::string("none") : _inputs.cloudTemplate).c_str());
-			dmui::ui::TextWrapped("Each weather takes the clouds of its template (Data/F4SE/Plugins/FO4CommunityShaders/Weather/*.toml). Edit a weather's clouds, or its template's for every weather that uses it, in the CS Editor's Weather Overrides.");
-		}
-		if (const ui::Section section{ "atmosphere-night", "Night" }; section) {
-			field(&Settings::moonBrightness, { .format = "%.2f" });
-			field(&Settings::moonDiscBrightness, { .format = "%.1f", .flags = dmui::ui::SliderFlags::kLogarithmic });
-			field(&Settings::nightAirglow, { .format = "%.4f" });
-			field(&Settings::sunIlluminance, { .format = "%.2f" });
-		}
 		// The W0 review's fixes the user adopted (2026-12-02) are part of the model; the one kept for later stays a toggle.
-		if (const ui::Section section{ "atmosphere-review", "Baseline fixes (review)" }; section)
+		if (const ui::Section section{ "atmosphere-development", "Development", closed }; section) {
 			field(&Settings::fixCloudCellSize);
+			field(&Settings::cloudDebugView);
+		}
 		if (const ui::Section section{ "atmosphere-performance", "Performance" }; section) {
 			field(&Settings::skyViewSteps);
 			cs::render::profiling::KeepActive();

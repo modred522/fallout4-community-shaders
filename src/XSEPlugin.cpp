@@ -120,9 +120,9 @@ extern "C" DLLEXPORT bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadInterface* a_f
 	cs::engine::InstallShaderCompileLoadGate();
 	cs::render::TemporalPipeline::Get().RegisterCreationRouter();
 
-	// The weather review tools (the review bar, the remote tool) work without CS Editor, which is off by default, so
-	// their engine hooks install here. Editor IDs are recorded as forms load, so that cache precedes game data. With
-	// nothing locked or paused the lock detours forward, the upkeep returns at once and the menu guard does nothing.
+	// The weather tools (the Weather page, the remote tool) are always there, so their engine hooks install here. Editor
+	// IDs are recorded as forms load, so that cache precedes game data. With nothing locked or paused the lock detours
+	// forward, the upkeep returns at once and the menu guard does nothing.
 	cs::engine::InstallEditorIDCache();
 	cs::engine::InstallWeatherLockHooks();
 	cs::engine::InstallGameTimeMenuGuard();

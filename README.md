@@ -77,9 +77,10 @@ Report problems through [Issues](https://github.com/northaxosky/fallout4-communi
 | **Frame Generation** | FSR 3/4, DLSS, and supported Multi Frame Generation modes. |
 | **HDR Display** | HDR10 output with configurable paper white and peak brightness; needs borderless windowed mode and Windows HDR on at launch. |
 | **Performance Overlay** | FPS, frame-time, and latency graphs, plus per-feature GPU timings. |
-| **CS Editor** | Weather picker, weather lock, time controls, and per-weather feature overrides. |
 | **RenderDoc** | In-game frame capture for debugging. |
 | **Remote Control** | Drives Community Shaders from AI assistants and scripts through the [DevBench](https://github.com/northaxosky/bethesda-devbench) plugin. |
+
+The menu's **Weather** page, always there, picks and holds the weather, sets the time of day, steps through a review sequence of weathers and hours, and edits per-weather overrides of feature settings.
 
 ---
 

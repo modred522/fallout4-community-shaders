@@ -8,6 +8,7 @@
 #include "Menu/SettingField.h"
 #include "Menu/SettingsEdit.h"
 #include "Menu/SettingsLayout.h"
+#include "Menu/Weather/WeatherPage.h"
 #include "Plugin.h"
 #include "Render/Engine.h"
 #include "Render/FrameDispatcher.h"
@@ -433,6 +434,9 @@ namespace cs::host
 			break;
 		case HostPageKind::kSplitDividerOverlay:
 			DrawSplitDividerOverlayPage();
+			break;
+		case HostPageKind::kWeather:
+			weather_page::Draw();
 			break;
 		}
 	}

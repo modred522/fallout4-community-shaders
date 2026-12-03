@@ -3,7 +3,6 @@
 #include "Feature.h"
 #include "Host/HostClient.h"
 #include "Log.h"
-#include "Menu/Section.h"
 #include "Menu/SettingWidgets.h"
 #include "World/EditorIDs.h"
 #include "World/GameTime.h"
@@ -28,11 +27,11 @@
 #include <numbers>
 #include <string_view>
 
-namespace cs::features::cs_editor
+namespace cs::weather_page
 {
 	namespace
 	{
-		auto* L = cs::log::Get("cs.feature.cs_editor");
+		auto* L = cs::log::Get("cs.weather");
 
 		using Data = RE::TESWeather::WeatherData;
 		using Flag = RE::TESWeather::WeatherDataFlags;
@@ -43,6 +42,8 @@ namespace cs::features::cs_editor
 		constexpr float kGameHourMax = 23.99f;
 		constexpr float kTimeScaleMin = 0.1f;
 		constexpr float kTimeScaleMax = 4000.0f;
+		// A picker's or slider's share of the page width, its buttons beside it.
+		constexpr float kControlWidth = 0.55f;
 
 		struct FlagInfo
 		{
@@ -125,6 +126,13 @@ namespace cs::features::cs_editor
 			return std::format("{} [{}]", engine::DescribeWeather(a_weather), FlagNames(*a_weather));
 		}
 
+		std::string IdentityText(const RE::TESWeather* a_weather)
+		{
+			const auto editorID = engine::GetEditorID(a_weather);
+			return std::format("Editor ID: {}\nForm ID: 0x{:08X}\nFlags: {}",
+				editorID.empty() ? "None" : std::string(editorID), a_weather->GetFormID(), FlagNames(*a_weather));
+		}
+
 		bool MatchesSearch(std::string_view a_text, std::string_view a_search)
 		{
 			const auto lower = [](char a_c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(a_c))); };
@@ -136,6 +144,63 @@ namespace cs::features::cs_editor
 			dmui::ui::Text("- %s", std::vformat(a_format, std::make_format_args(a_args...)).c_str());
 		}
 
+		std::string FlagsText(std::uint8_t a_flags)
+		{
+			std::string text;
+			const auto add = [&](std::uint8_t a_flag, const char* a_name) {
+				if (a_flags & a_flag)
+					text += (text.empty() ? "" : ", ") + std::string(a_name);
+			};
+			add(weather::flags::kPleasant, "pleasant");
+			add(weather::flags::kCloudy, "cloudy");
+			add(weather::flags::kRainy, "rainy");
+			add(weather::flags::kSnow, "snow");
+			return text.empty() ? std::string("none") : text;
+		}
+
+		std::string OriginText(const weather::Traits& a_traits)
+		{
+			return a_traits.resolved.templateOrigin == "flags" ? std::string("by its flags") : a_traits.resolved.templateOrigin;
+		}
+
+		std::string HourText(float a_hour)
+		{
+			const int minutes = static_cast<int>(std::lround(std::fmod(a_hour + 24.0f, 24.0f) * 60.0f)) % (24 * 60);
+			return std::format("{:02}:{:02}", minutes / 60, minutes % 60);
+		}
+
+		// The climate's sunrise and sunset windows; without a climate (indoors) the usual 5-9 and 17-21.
+		struct Day
+		{
+			float riseBegin = 5.0f, riseEnd = 9.0f, setBegin = 17.0f, setEnd = 21.0f;
+		};
+
+		Day DayOf(const weather::Moment& a_moment)
+		{
+			if (!a_moment.climate)
+				return {};
+			return { a_moment.sunriseBegin, a_moment.sunriseEnd, a_moment.sunsetBegin, a_moment.sunsetEnd };
+		}
+
+		std::string DayText(const Day& a_day)
+		{
+			return std::format("sunrise {}-{}, sunset {}-{}", HourText(a_day.riseBegin), HourText(a_day.riseEnd), HourText(a_day.setBegin), HourText(a_day.setEnd));
+		}
+
+		// The features with your own enabled edits (Per-Weather Overrides) of a weather key or "@template".
+		std::string EditedBy(std::string_view a_identity)
+		{
+			std::string names;
+			if (a_identity.empty() || a_identity == "@")
+				return names;
+			for (auto* feature : FeatureManager::Get().GetAll()) {
+				const auto* profiles = feature->GetWeatherProfiles();
+				if (profiles && profiles->IsActive(a_identity))
+					names += (names.empty() ? "" : ", ") + std::string(feature->GetDisplayName());
+			}
+			return names;
+		}
+
 		void DisplayBasicInfo(const RE::TESWeather* a_weather, float a_pct)
 		{
 			if (!a_weather) {
@@ -143,11 +208,7 @@ namespace cs::features::cs_editor
 				return;
 			}
 			dmui::ui::TextColored(WeatherColor(a_weather), "- %s", FormatWeather(a_weather).c_str());
-			ui::Tooltip([&] {
-				const auto editorID = engine::GetEditorID(a_weather);
-				return std::format("Editor ID: {}\nForm ID: 0x{:08X}\nFlags: {}",
-					editorID.empty() ? "None" : std::string(editorID), a_weather->GetFormID(), FlagNames(*a_weather));
-			});
+			ui::Tooltip([&] { return IdentityText(a_weather); });
 			if (a_pct >= 0.0f)
 				Bullet("Weather Percentage: {:.1f}%", a_pct * 100.0f);
 		}
@@ -176,7 +237,7 @@ namespace cs::features::cs_editor
 				"Raw values: 0-255 (uint8), Normalized: 0.0-1.0");
 		}
 
-		void DisplayLightningInfo(RE::TESWeather* a_weather, bool a_interactive)
+		void DisplayLightningInfo(RE::TESWeather* a_weather)
 		{
 			if (!a_weather || Raw(*a_weather, Data::kThunderFreq) == 0)
 				return;
@@ -185,15 +246,14 @@ namespace cs::features::cs_editor
 			constexpr std::array<std::pair<Data, const char*>, 3> channels{
 				std::pair{ Data::kLightningR, "R" }, std::pair{ Data::kLightningG, "G" }, std::pair{ Data::kLightningB, "B" }
 			};
-			dmui::ui::BeginDisabled(!a_interactive);
 			for (const auto& [index, name] : channels) {
 				int value = Raw(*a_weather, index);
 				constexpr int min = 0, max = 255;
 				const auto label = std::format("{}##lightning-{:08X}", name, a_weather->GetFormID());
 				if (dmui::ui::SliderScalar(label.c_str(), &value, &min, &max))
 					a_weather->weatherData[static_cast<std::size_t>(index)] = static_cast<std::int8_t>(static_cast<std::uint8_t>(value));
+				ui::Tooltip("Edits the loaded record until the game restarts; nothing is saved");
 			}
-			dmui::ui::EndDisabled();
 			Bullet("Thunder Frequency: {}", Raw(*a_weather, Data::kThunderFreq));
 			ui::Tooltip(
 				"Thunder frequency raw value (0-255):\n\n"
@@ -237,98 +297,111 @@ namespace cs::features::cs_editor
 		{
 			DisplayBasicInfo(a_weather, a_pct);
 			DisplayPrecipitationInfo(a_weather);
-			DisplayLightningInfo(a_weather, true);
+			DisplayLightningInfo(a_weather);
 			DisplayWindInfo(a_weather, a_sky);
 		}
-
-		bool HasCustomSettings(const RE::TESWeather* a_weather)
-		{
-			const auto key = engine::WeatherKey(a_weather);
-			return !key.empty() && std::ranges::any_of(FeatureManager::Get().GetAll(), [&](Feature* a_feature) {
-				const auto* profiles = a_feature->GetWeatherProfiles();
-				return profiles && profiles->IsActive(key);
-			});
-		}
 	}
 
-	void WeatherPanel::DrawTimeControls()
+	void WeatherPanel::Prepare(RE::Sky& a_sky)
 	{
-		const auto hour = engine::GetGameHour();
-		const auto scale = engine::GetTimeScale();
-		if (!hour || !scale)
-			return;
-		const bool paused = engine::IsGameTimePaused();
-		if (dmui::ui::Button(paused ? "Resume Time" : "Pause Time")) {
-			if (paused)
-				engine::ResumeGameTime();
-			else
-				engine::PauseGameTime();
-		}
-		ui::Tooltip("Pause or resume game time progression");
-		dmui::ui::SameLine();
-		float gameHour = *hour;
-		constexpr float hourMin = 0.0f, hourMax = kGameHourMax;
-		if (dmui::ui::SliderScalar("Game Time", &gameHour, &hourMin, &hourMax, "%.2f"))
-			engine::SetGameHour(gameHour);
-		ui::Tooltip("Adjust the current game time");
-
-		// Sync slider with actual value.
-		if (paused)
-			_timeScaleSlider = std::max(*scale, kTimeScaleMin);
-		else if (std::abs(*scale - _timeScaleSlider) > 0.01f)
-			_timeScaleSlider = *scale;
-		if (dmui::ui::Button("Reset Speed")) {
-			engine::ResetTimeScale();
-			_timeScaleSlider = engine::kVanillaTimeScale;
-		}
-		ui::Tooltip("Reset time speed to vanilla (%.1fx)", engine::kVanillaTimeScale);
-		dmui::ui::SameLine();
-		dmui::ui::BeginDisabled(paused);
-		constexpr float scaleMin = kTimeScaleMin, scaleMax = kTimeScaleMax;
-		if (dmui::ui::SliderScalar("##TimeScale", &_timeScaleSlider, &scaleMin, &scaleMax,
-				_timeScaleSlider == engine::kVanillaTimeScale ? "Vanilla Speed" : "%.1f", dmui::ui::SliderFlags::kLogarithmic))
-			engine::SetTimeScale(_timeScaleSlider);
-		dmui::ui::EndDisabled();
-		dmui::ui::SameLine();
-		dmui::ui::Text("%.1fx", *scale);
-		ui::Tooltip("Adjust how fast time passes (vanilla: %.1fx)", engine::kVanillaTimeScale);
+		if (engine::GetAllWeathers().empty())
+			engine::LoadWeatherList();
+		UpdateFilteredWeathers();
+		// Keep the last weather once the engine clears it.
+		if (a_sky.lastWeather)
+			_cachedLastWeather = a_sky.lastWeather;
 	}
 
-	void WeatherPanel::DrawStatus(RE::Sky& a_sky)
+	void WeatherPanel::DrawCurrent(RE::Sky& a_sky)
 	{
 		auto* current = a_sky.currentWeather;
 		if (!current) {
-			dmui::ui::TextColored(dmui::ui::GetThemeColor(&DMUI_ThemeColors::statusWarning), "No Active Weather");
+			dmui::ui::TextColored(dmui::ui::GetThemeColor(&DMUI_ThemeColors::statusWarning), "No active weather");
 			return;
 		}
-		if (HasCustomSettings(current)) {
-			dmui::ui::TextColored(dmui::ui::GetThemeColor(&DMUI_ThemeColors::statusSuccess), "Has Custom Settings");
-		} else {
-			dmui::ui::TextColored(dmui::ui::GetThemeColor(&DMUI_ThemeColors::statusDisable), "Using Default Settings");
-		}
-		dmui::ui::Text("Current Weather: %s", engine::DescribeWeather(current).c_str());
+		const auto moment = weather::Current();
+		dmui::ui::TextColored(WeatherColor(current), "%s", FormatWeather(current).c_str());
+		ui::Tooltip([&] { return IdentityText(current); });
 
+		// The weather the transition comes from, as the core holds it to the end. The line and the bar always show, so
+		// the page does not jump when a transition starts or ends.
 		const float pct = std::clamp(a_sky.currentWeatherPct, 0.0f, 1.0f);
-		const bool transitioning = a_sky.lastWeather && pct < 1.0f;
-		// Always reserve space for transition info to prevent UI shifting.
+		const bool transitioning = moment.previous && pct < 1.0f;
 		if (transitioning)
-			dmui::ui::Text("Transitioning From: %s", engine::DescribeWeather(a_sky.lastWeather).c_str());
+			dmui::ui::Text("%s", std::format("From {}", engine::DescribeWeather(moment.previous)).c_str());
 		else
-			dmui::ui::Text("Transitioning From: No Transition");
-
-		// Show background color when transition is complete.
+			dmui::ui::TextDisabled("No transition");
 		if (!transitioning)
 			dmui::ui::PushStyleColor(dmui::ui::Color::kPlotHistogram, dmui::ui::GetStyleColor(dmui::ui::Color::kFrameBg));
-		const auto overlay = transitioning ? std::format("Transition: {:.1f}%", pct * 100.0f) : std::string{};
+		const auto overlay = transitioning ? std::format("Transition {:.0f}%", pct * 100.0f) : std::string{};
 		dmui::ui::ProgressBar(transitioning ? pct : 1.0f, { -1.0f, 0.0f }, overlay.c_str());
 		if (!transitioning)
 			dmui::ui::PopStyleColor();
+
+		// What the core makes of it, and your edits of it.
+		const auto traits = weather::TraitsOf(current);
+		if (traits)
+			dmui::ui::Text("%s", std::format("Template {} ({}), flags {}", traits->resolved.templateName, OriginText(*traits), FlagsText(traits->flags)).c_str());
+		const auto own = EditedBy(engine::WeatherKey(current));
+		const auto shared = traits ? EditedBy("@" + traits->resolved.templateName) : std::string{};
+		if (own.empty() && shared.empty()) {
+			dmui::ui::TextDisabled("Your overrides: none for this weather or its template");
+		} else {
+			std::string text = "Your overrides: ";
+			if (!own.empty())
+				text += std::format("this weather ({})", own);
+			if (!shared.empty())
+				text += std::format("{}its template ({})", own.empty() ? "" : "; ", shared);
+			dmui::ui::TextColored(dmui::ui::GetThemeColor(&DMUI_ThemeColors::statusSuccess), "%s", text.c_str());
+		}
+
+		// The hour and what holds the weather and time.
+		dmui::ui::Text("%s", std::format("Hour {}; the climate's {}{}", HourText(moment.hour), DayText(DayOf(moment)), moment.climate ? "" : " (no climate: the usual hours)").c_str());
+		std::string holds = engine::GetLockedWeather() ? std::format("Held: {}", engine::DescribeWeather(engine::GetLockedWeather())) :
+		                                                 std::string("Not held: the climate and scripts change it");
+		if (engine::IsGameTimePaused())
+			holds += "; time paused";
+		else if (const auto scale = engine::GetTimeScale())
+			holds += std::format("; time runs at {:.1f}x", *scale);
+		dmui::ui::TextDisabled("%s", holds.c_str());
+	}
+
+	void WeatherPanel::DrawChange(RE::Sky& a_sky)
+	{
+		dmui::ui::SetNextItemWidth(dmui::ui::GetContentRegionAvail().x * kControlWidth);
+		DrawWeatherCombo();
+		dmui::ui::SameLine();
+		static_cast<void>(dmui::ui::Checkbox("Instant", &_instantChange));
+		ui::Tooltip("A picked weather shows at once, without the transition");
+		dmui::ui::SameLine();
+		bool held = engine::GetLockedWeather() != nullptr;
+		if (dmui::ui::Checkbox("Hold", &held)) {
+			if (held && a_sky.currentWeather)
+				engine::LockWeather(a_sky.currentWeather);
+			else
+				engine::UnlockWeather();
+		}
+		if (engine::AreWeatherLockHooksInstalled())
+			ui::Tooltip("Keep the weather: the climate and scripts cannot change it. A picked weather moves the hold to it.");
+		else
+			ui::Tooltip("Keep the weather: the climate and scripts cannot change it. The lock hooks failed to install, so the weather may flash for a frame before the hold restores it.");
+		if (dmui::ui::Button("Back to the climate")) {
+			engine::UnlockWeather();
+			engine::ResetWeather();
+			_selected = nullptr;
+		}
+		ui::Tooltip("Releases the hold and returns to the climate's weather");
 	}
 
 	void WeatherPanel::UpdateFilteredWeathers()
 	{
+		const auto all = engine::GetAllWeathers();
+		if (_lastFlagFilter == _flagFilter && _loadedCount == all.size())
+			return;
+		_lastFlagFilter = _flagFilter;
+		_loadedCount = all.size();
 		_filtered.clear();
-		for (auto* weather : engine::GetAllWeathers()) {
+		for (auto* weather : all) {
 			const auto flags = Flags(*weather);
 			// Unclassified includes weathers with no flags or only untracked flags.
 			const bool include = _flagFilter == kAllWeatherFlags ||
@@ -339,16 +412,14 @@ namespace cs::features::cs_editor
 		}
 	}
 
-	void WeatherPanel::DrawControls(RE::Sky& a_sky)
+	void WeatherPanel::DrawTypeFilter()
 	{
-		dmui::ui::Text("Filter by Weather Type:");
-		if (dmui::ui::Button("Select All"))
+		if (dmui::ui::Button("All types"))
 			_flagFilter = kAllWeatherFlags;
 		dmui::ui::SameLine();
-		if (dmui::ui::Button("Clear All"))
+		if (dmui::ui::Button("No types"))
 			_flagFilter = 0;
-
-		// Dynamic checkbox layout - calculate how many fit per row.
+		// As many checkboxes per row as fit.
 		constexpr float checkboxWidth = 110.0f;
 		const int perRow = std::max(1, static_cast<int>(dmui::ui::GetContentRegionAvail().x / checkboxWidth));
 		for (std::size_t i = 0; i <= kFilterOrder.size(); ++i) {
@@ -368,60 +439,28 @@ namespace cs::features::cs_editor
 					"Includes weathers with no flags or only untracked flags.\n"
 					"Categories tracked: Pleasant, Cloudy, Rainy, Dusty, Radstorm, Radstorm Sun");
 		}
-
-		// Update filtered weathers when the filter or the weather list changes.
-		if (_lastFlagFilter != _flagFilter || _loadedCount != engine::GetAllWeathers().size()) {
-			UpdateFilteredWeathers();
-			_lastFlagFilter = _flagFilter;
-			_loadedCount = engine::GetAllWeathers().size();
-		}
-
-		static_cast<void>(dmui::ui::Checkbox("Accelerate Weather Change", &_instantChange));
-		ui::Tooltip("When enabled, weather changes instantly");
-		if (dmui::ui::Button("Reset Weather")) {
-			engine::ResetWeather();
-			// Update the selection to reflect the reset weather without double-applying.
-			_selected = a_sky.defaultWeather;
-		}
-		ui::Tooltip("Resets weather to default");
-
-		dmui::ui::SameLine();
-		const bool locked = engine::GetLockedWeather() != nullptr;
-		if (locked)
-			dmui::ui::PushStyleColor(dmui::ui::Color::kButton, dmui::ui::GetThemeColor(&DMUI_ThemeColors::statusSuccess));
-		if (dmui::ui::Button(locked ? "Unlock Weather" : "Lock Weather")) {
-			if (locked)
-				engine::UnlockWeather();
-			else if (a_sky.currentWeather)
-				engine::LockWeather(a_sky.currentWeather);
-		}
-		if (locked)
-			dmui::ui::PopStyleColor();
-		if (!engine::AreWeatherLockHooksInstalled())
-			ui::Tooltip("Weather-lock hooks failed to install; the lock still works but weather may briefly flash before correcting");
-		else
-			ui::Tooltip(locked ? "Unlock weather to allow natural changes" : "Lock current weather to prevent changes");
-
-		DrawWeatherCombo();
 	}
 
 	void WeatherPanel::DrawWeatherCombo()
 	{
-		const auto preview = _selected ? FormatWeather(_selected) : std::string("Select Weather");
+		const auto preview = _selected ? FormatWeather(_selected) : std::string("Pick a weather");
 		if (!dmui::ui::BeginCombo("Weather", preview.c_str())) {
 			_search.clear();
 			return;
 		}
-		static_cast<void>(host::HostClient::Get().Client().DrawSearchInput("##cs-editor-weather-search", "Search", _search));
+		// The search and the type filter narrow the list.
+		static_cast<void>(host::HostClient::Get().Client().DrawSearchInput("##weather-search", "Search", _search));
+		DrawTypeFilter();
+		UpdateFilteredWeathers();
+		dmui::ui::Separator();
 		for (auto* weather : _filtered) {
-			const auto label = FormatWeather(weather);
 			// Filter by editor ID and form ID only, not classification tags.
 			if (!MatchesSearch(engine::DescribeWeather(weather), _search) &&
 				!MatchesSearch(std::format("{:08X}", weather->GetFormID()), _search))
 				continue;
 			const bool isSelected = weather == _selected;
 			dmui::ui::PushStyleColor(dmui::ui::Color::kText, WeatherColor(weather));
-			const bool picked = dmui::ui::Selectable(std::format("{}##{:08X}", label, weather->GetFormID()).c_str(), isSelected);
+			const bool picked = dmui::ui::Selectable(std::format("{}##{:08X}", FormatWeather(weather), weather->GetFormID()).c_str(), isSelected);
 			dmui::ui::PopStyleColor();
 			if (picked) {
 				_selected = weather;
@@ -429,71 +468,69 @@ namespace cs::features::cs_editor
 				_search.clear();
 				break;
 			}
-			ui::Tooltip([&] {
-				const auto editorID = engine::GetEditorID(weather);
-				return std::format("Editor ID: {}\nForm ID: 0x{:08X}",
-					editorID.empty() ? "None" : std::string(editorID), weather->GetFormID());
-			});
+			ui::Tooltip([&] { return IdentityText(weather); });
 			if (isSelected)
 				dmui::ui::SetItemDefaultFocus();
 		}
 		dmui::ui::EndCombo();
 	}
 
-	void WeatherPanel::DrawInformation(RE::Sky& a_sky)
+	void WeatherPanel::DrawTime()
 	{
-		// Keep the last weather once the engine clears it.
-		if (a_sky.lastWeather)
-			_cachedLastWeather = a_sky.lastWeather;
-		auto* last = a_sky.lastWeather ? a_sky.lastWeather : _cachedLastWeather;
-		using dmui::ui::TableFlags;
-		if (!dmui::ui::BeginTable("cs-editor-weather-comparison", 2, TableFlags::kResizable | TableFlags::kBorders))
+		const auto hour = engine::GetGameHour();
+		const auto scale = engine::GetTimeScale();
+		if (!hour || !scale) {
+			dmui::ui::TextDisabled("Game time is not available yet.");
 			return;
-		dmui::ui::TableSetupColumn("Current Weather", dmui::ui::TableColumnFlags::kWidthStretch, 0.5f);
-		dmui::ui::TableSetupColumn("Last Weather", dmui::ui::TableColumnFlags::kWidthStretch, 0.5f);
-		dmui::ui::TableHeadersRow();
-		dmui::ui::TableNextRow();
-		static_cast<void>(dmui::ui::TableNextColumn());
-		dmui::ui::PushID("current");
-		DisplayWeatherInfo(a_sky.currentWeather, a_sky.currentWeatherPct, a_sky);
-		dmui::ui::PopID();
-		static_cast<void>(dmui::ui::TableNextColumn());
-		dmui::ui::PushID("last");
-		DisplayWeatherInfo(last, std::abs(a_sky.currentWeatherPct - 1.0f), a_sky);
-		dmui::ui::PopID();
-		dmui::ui::EndTable();
-	}
+		}
+		const bool paused = engine::IsGameTimePaused();
+		float value = *hour;
+		constexpr float hourMin = 0.0f, hourMax = kGameHourMax;
+		dmui::ui::SetNextItemWidth(dmui::ui::GetContentRegionAvail().x * kControlWidth);
+		if (dmui::ui::SliderScalar("Hour", &value, &hourMin, &hourMax, HourText(*hour).c_str()))
+			engine::SetGameHour(value);
+		ui::Tooltip("Sets the game hour; the sun, the sky and the clouds' light follow at once");
+		dmui::ui::SameLine();
+		if (dmui::ui::Button(paused ? "Resume time" : "Pause time")) {
+			if (paused)
+				engine::ResumeGameTime();
+			else
+				engine::PauseGameTime();
+		}
+		ui::Tooltip(paused ? "Lets game time run again at its speed" : "Stops game time; the hour stays where it is");
 
-	RE::TESWeather* WeatherPanel::GetTargetWeather(const RE::Sky& a_sky) const
-	{
-		return _selected ? _selected : a_sky.currentWeather;
-	}
-
-	namespace
-	{
-		std::string FlagsText(std::uint8_t a_flags)
-		{
-			std::string text;
-			const auto add = [&](std::uint8_t a_flag, const char* a_name) {
-				if (a_flags & a_flag)
-					text += (text.empty() ? "" : ", ") + std::string(a_name);
-			};
-			add(weather::flags::kPleasant, "pleasant");
-			add(weather::flags::kCloudy, "cloudy");
-			add(weather::flags::kRainy, "rainy");
-			add(weather::flags::kSnow, "snow");
-			return text.empty() ? std::string("none") : text;
+		// The climate's moments.
+		const auto day = DayOf(weather::Current());
+		const std::array<std::pair<const char*, float>, 6> presets{
+			std::pair{ "Sunrise", (day.riseBegin + day.riseEnd) * 0.5f }, std::pair{ "Morning", day.riseEnd }, std::pair{ "Noon", (day.riseEnd + day.setBegin) * 0.5f },
+			std::pair{ "Sunset", (day.setBegin + day.setEnd) * 0.5f }, std::pair{ "Dusk", day.setEnd }, std::pair{ "Midnight", 0.0f }
+		};
+		for (std::size_t i = 0; i < presets.size(); ++i) {
+			if (i > 0)
+				dmui::ui::SameLine();
+			if (dmui::ui::Button(presets[i].first))
+				engine::SetGameHour(presets[i].second);
+			ui::Tooltip([&] { return std::format("{} (the climate's {})", HourText(presets[i].second), DayText(day)); });
 		}
 
-		std::string OriginText(const weather::Traits& a_traits)
+		// The speed, kept while paused for when time runs again.
+		if (paused)
+			_timeScaleSlider = std::max(*scale, kTimeScaleMin);
+		else if (std::abs(*scale - _timeScaleSlider) > 0.01f)
+			_timeScaleSlider = *scale;
 		{
-			return a_traits.resolved.templateOrigin == "flags" ? std::string("by its flags") : a_traits.resolved.templateOrigin;
+			const dmui::DisabledScope disabled{ paused };
+			constexpr float scaleMin = kTimeScaleMin, scaleMax = kTimeScaleMax;
+			dmui::ui::SetNextItemWidth(dmui::ui::GetContentRegionAvail().x * kControlWidth);
+			if (dmui::ui::SliderScalar("Time speed", &_timeScaleSlider, &scaleMin, &scaleMax,
+					_timeScaleSlider == engine::kVanillaTimeScale ? "Vanilla (20x)" : "%.1fx", dmui::ui::SliderFlags::kLogarithmic))
+				engine::SetTimeScale(_timeScaleSlider);
 		}
-
-		std::string HourText(float a_hour)
-		{
-			const int minutes = static_cast<int>(std::lround(std::fmod(a_hour + 24.0f, 24.0f) * 60.0f)) % (24 * 60);
-			return std::format("{:02}:{:02}", minutes / 60, minutes % 60);
+		ui::Tooltip("How fast game time runs (vanilla %.0fx); paused time keeps it", engine::kVanillaTimeScale);
+		dmui::ui::SameLine();
+		if (dmui::ui::Button("Vanilla speed")) {
+			engine::ResetTimeScale();
+			_timeScaleSlider = engine::kVanillaTimeScale;
 		}
 	}
 
@@ -503,111 +540,76 @@ namespace cs::features::cs_editor
 		const auto stops = catalog->Review();
 		if (stops.empty())
 			return;
-		_stop = a_index % stops.size();
-		const auto& stop = stops[_stop];
+		const auto index = a_index % stops.size();
+		_stop = index;
+		const auto& stop = stops[index];
 		auto* weather = weather::FindWeather(stop.weather);
 		if (!weather) {
-			L->warn("CS Editor: review stop {} names {}, which no loaded plugin defines", _stop + 1, stop.weather);
+			L->warn("Weather page: review stop {} names {}, which no loaded plugin defines", index + 1, stop.weather);
 			return;
 		}
 		_selected = weather;
 		weather::ShowForReview(weather, stop.hour);
 	}
 
-	void WeatherPanel::DrawReviewBar(RE::Sky& a_sky)
+	void WeatherPanel::DrawReview()
 	{
-		dmui::ui::PushID("cs-review-bar");
-		if (engine::GetAllWeathers().empty())
-			engine::LoadWeatherList();
-		if (_lastFlagFilter != _flagFilter || _loadedCount != engine::GetAllWeathers().size()) {
-			UpdateFilteredWeathers();
-			_lastFlagFilter = _flagFilter;
-			_loadedCount = engine::GetAllWeathers().size();
-		}
-		if (!_selected)
-			_selected = a_sky.currentWeather;
-
-		// The weather: a pick retargets the hold.
-		dmui::ui::SetNextItemWidth(dmui::ui::GetContentRegionAvail().x * 0.55f);
-		DrawWeatherCombo();
-		dmui::ui::SameLine();
-		static_cast<void>(dmui::ui::Checkbox("Instant", &_instantChange));
-		ui::Tooltip("Weather changes skip the transition");
-		dmui::ui::SameLine();
-		bool held = engine::GetLockedWeather() != nullptr;
-		if (dmui::ui::Checkbox("Hold", &held)) {
-			if (held && a_sky.currentWeather)
-				engine::LockWeather(a_sky.currentWeather);
-			else
-				engine::UnlockWeather();
-		}
-		ui::Tooltip("Keep the weather: the climate and scripts cannot change it");
-
-		// The hour, and the climate's moments.
-		const auto moment = weather::Current();
-		if (const auto hour = engine::GetGameHour()) {
-			float value = *hour;
-			constexpr float hourMin = 0.0f, hourMax = kGameHourMax;
-			dmui::ui::SetNextItemWidth(dmui::ui::GetContentRegionAvail().x * 0.55f);
-			if (dmui::ui::SliderScalar("Hour", &value, &hourMin, &hourMax, HourText(*hour).c_str()))
-				engine::SetGameHour(value);
-			dmui::ui::SameLine();
-			const bool paused = engine::IsGameTimePaused();
-			if (dmui::ui::Button(paused ? "Resume time" : "Pause time")) {
-				if (paused)
-					engine::ResumeGameTime();
-				else
-					engine::PauseGameTime();
-			}
-		}
-		const float riseBegin = moment.climate ? moment.sunriseBegin : 5.0f, riseEnd = moment.climate ? moment.sunriseEnd : 9.0f;
-		const float setBegin = moment.climate ? moment.sunsetBegin : 17.0f, setEnd = moment.climate ? moment.sunsetEnd : 21.0f;
-		const std::array<std::pair<const char*, float>, 6> presets{
-			std::pair{ "Sunrise", (riseBegin + riseEnd) * 0.5f }, std::pair{ "Morning", riseEnd }, std::pair{ "Noon", (riseEnd + setBegin) * 0.5f },
-			std::pair{ "Sunset", (setBegin + setEnd) * 0.5f }, std::pair{ "Dusk", setEnd }, std::pair{ "Midnight", 0.0f }
-		};
-		for (std::size_t i = 0; i < presets.size(); ++i) {
-			if (i > 0)
-				dmui::ui::SameLine();
-			if (dmui::ui::Button(presets[i].first))
-				engine::SetGameHour(presets[i].second);
-			ui::Tooltip([&] { return std::format("{} (the climate's sunrise {}-{}, sunset {}-{})", HourText(presets[i].second), HourText(riseBegin), HourText(riseEnd), HourText(setBegin), HourText(setEnd)); });
-		}
-
-		// The review sequence.
 		const auto catalog = weather::GetCatalog();
 		const auto stops = catalog->Review();
-		if (!stops.empty()) {
-			if (dmui::ui::Button("< Previous"))
-				ApplyStop(_stop + stops.size() - 1);
-			dmui::ui::SameLine();
-			if (dmui::ui::Button("Next >"))
-				ApplyStop(_stop + 1);
-			dmui::ui::SameLine();
-			const auto& stop = stops[_stop % stops.size()];
-			dmui::ui::Text("%s", std::format("Review {}/{}: {}, {}", _stop % stops.size() + 1, stops.size(), stop.label.empty() ? stop.weather : stop.label, HourText(stop.hour)).c_str());
-			ui::Tooltip("Each stop applies its weather at once, holds it, pauses time and sets the hour (Weather/Review.toml)");
+		if (stops.empty()) {
+			dmui::ui::TextDisabled("No review stops: Weather/Review.toml and the data packs list them.");
+			return;
 		}
+		const auto count = stops.size();
+		const auto shown = _stop ? std::optional<std::size_t>(*_stop % count) : std::nullopt;
+		const auto name = [&](std::size_t a_index) {
+			const auto& stop = stops[a_index];
+			return std::format("{}/{}: {}, {}", a_index + 1, count, stop.label.empty() ? stop.weather : stop.label, HourText(stop.hour));
+		};
 
-		// What the weather core reads.
-		if (const auto traits = weather::TraitsOf(moment.current)) {
-			const auto previous = weather::TraitsOf(moment.previous);
-			std::string line = std::format("Template {} ({}), flags {}", traits->resolved.templateName, OriginText(*traits), FlagsText(traits->flags));
-			if (previous && moment.pct < 1.0f)
-				line += std::format("; {:.0f}% from {}{}", moment.pct * 100.0f, previous->description, moment.last ? "" : " (held: the engine cleared it)");
-			dmui::ui::TextDisabled("%s", line.c_str());
+		const auto preview = shown ? name(*shown) : std::format("{} stops", count);
+		dmui::ui::SetNextItemWidth(dmui::ui::GetContentRegionAvail().x * kControlWidth);
+		if (dmui::ui::BeginCombo("##review-stop", preview.c_str())) {
+			for (std::size_t i = 0; i < count; ++i) {
+				const bool loaded = weather::FindWeather(stops[i].weather) != nullptr;
+				if (!loaded)
+					dmui::ui::PushStyleColor(dmui::ui::Color::kText, dmui::ui::GetThemeColor(&DMUI_ThemeColors::statusDisable));
+				if (dmui::ui::Selectable(std::format("{}##review-stop-{}", name(i), i).c_str(), shown == i))
+					ApplyStop(i);
+				if (!loaded)
+					dmui::ui::PopStyleColor();
+				ui::Tooltip([&] {
+					const auto& stop = stops[i];
+					return loaded ? std::format("{} (from {})", stop.weather, stop.pack) : std::format("{} (from {}): no loaded plugin defines it", stop.weather, stop.pack);
+				});
+			}
+			dmui::ui::EndCombo();
 		}
-		dmui::ui::PopID();
+		ui::Tooltip("Each stop shows its weather at once and held, pauses time and sets its hour (Weather/Review.toml and the packs)");
+		dmui::ui::SameLine();
+		if (dmui::ui::Button("< Previous"))
+			ApplyStop(shown ? *shown + count - 1 : count - 1);
+		dmui::ui::SameLine();
+		if (dmui::ui::Button("Next >"))
+			ApplyStop(shown ? *shown + 1 : 0);
+		if (shown) {
+			if (dmui::ui::Button("End review")) {
+				engine::UnlockWeather();
+				engine::ResetWeather();
+				if (engine::IsGameTimePaused())
+					engine::ResumeGameTime();
+				_stop.reset();
+				_selected = nullptr;
+			}
+			ui::Tooltip("Back to the climate's weather, and time runs again");
+		}
 	}
 
-	void WeatherPanel::DrawCoreReadout()
+	void WeatherPanel::DrawCoreReading()
 	{
 		const auto moment = weather::Current();
 		const auto catalog = weather::GetCatalog();
-		dmui::ui::Text("%s", std::format("Hour {}, climate sunrise {}-{}, sunset {}-{}{}", HourText(moment.hour), HourText(moment.sunriseBegin), HourText(moment.sunriseEnd),
-								 HourText(moment.sunsetBegin), HourText(moment.sunsetEnd), moment.climate ? "" : " (no climate)")
-								 .c_str());
-		dmui::ui::Text("%s", std::format("Transition {:.1f}%, the engine's last weather {}, held {}", moment.pct * 100.0f, moment.last ? "set" : "cleared", moment.previous ? "yes" : "no").c_str());
+		dmui::ui::Text("%s", std::format("Transition {:.1f}%; the engine's last weather {}, the core holds the previous one: {}", moment.pct * 100.0f, moment.last ? "set" : "cleared", moment.previous ? "yes" : "no").c_str());
 		dmui::ui::Text("Authored sky saturation %.2f", moment.skySaturation);
 		std::string packs;
 		for (const auto& name : catalog->Packs())
@@ -617,7 +619,7 @@ namespace cs::features::cs_editor
 			dmui::ui::TextColored(dmui::ui::GetThemeColor(&DMUI_ThemeColors::statusWarning), "%zu pack warning(s): see the log", catalog->Warnings().size());
 
 		using dmui::ui::TableFlags;
-		if (!dmui::ui::BeginTable("cs-editor-weather-core", 2, TableFlags::kResizable | TableFlags::kBorders))
+		if (!dmui::ui::BeginTable("weather-core-reading", 2, TableFlags::kResizable | TableFlags::kBorders))
 			return;
 		dmui::ui::TableSetupColumn("Current weather", dmui::ui::TableColumnFlags::kWidthStretch, 0.5f);
 		dmui::ui::TableSetupColumn("Transition from", dmui::ui::TableColumnFlags::kWidthStretch, 0.5f);
@@ -644,5 +646,31 @@ namespace cs::features::cs_editor
 			}
 		}
 		dmui::ui::EndTable();
+	}
+
+	void WeatherPanel::DrawRecords(RE::Sky& a_sky)
+	{
+		auto* last = a_sky.lastWeather ? a_sky.lastWeather : _cachedLastWeather;
+		using dmui::ui::TableFlags;
+		if (!dmui::ui::BeginTable("weather-records", 2, TableFlags::kResizable | TableFlags::kBorders))
+			return;
+		dmui::ui::TableSetupColumn("Current weather", dmui::ui::TableColumnFlags::kWidthStretch, 0.5f);
+		dmui::ui::TableSetupColumn("Last weather", dmui::ui::TableColumnFlags::kWidthStretch, 0.5f);
+		dmui::ui::TableHeadersRow();
+		dmui::ui::TableNextRow();
+		static_cast<void>(dmui::ui::TableNextColumn());
+		dmui::ui::PushID("current");
+		DisplayWeatherInfo(a_sky.currentWeather, a_sky.currentWeatherPct, a_sky);
+		dmui::ui::PopID();
+		static_cast<void>(dmui::ui::TableNextColumn());
+		dmui::ui::PushID("last");
+		DisplayWeatherInfo(last, std::abs(a_sky.currentWeatherPct - 1.0f), a_sky);
+		dmui::ui::PopID();
+		dmui::ui::EndTable();
+	}
+
+	RE::TESWeather* WeatherPanel::GetTargetWeather(const RE::Sky& a_sky) const
+	{
+		return _selected ? _selected : a_sky.currentWeather;
 	}
 }

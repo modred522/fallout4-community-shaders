@@ -62,7 +62,7 @@ if ($PSCmdlet.ShouldProcess($modPath, "build, install and deploy with $Toml")) {
 		ForEach-Object { $_.Matches[0].Groups[1].Value } | Sort-Object -Unique
 	if (-not $features) { throw 'No feature names found under features\.' }
 	# Pin dev tool loading so every deployed build can be inspected.
-	$tools = @{ RemoteControl = $true; CSEditor = $true; RenderDoc = -not $NoRenderDoc.IsPresent }
+	$tools = @{ RemoteControl = $true; RenderDoc = -not $NoRenderDoc.IsPresent }
 	foreach ($feature in $features) {
 		$pinned = $tools.ContainsKey($feature)
 		$load = "load = $(($pinned ? $tools[$feature] : $true).ToString().ToLower())"

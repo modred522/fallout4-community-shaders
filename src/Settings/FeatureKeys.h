@@ -6,7 +6,7 @@
 
 namespace cs::feature_config
 {
-	inline constexpr std::array<std::string_view, 29> kAllFeatureKeys{
+	inline constexpr std::array<std::string_view, 28> kAllFeatureKeys{
 		"ScreenSpaceGI",
 		"Skin",
 		"Skylighting",
@@ -34,8 +34,7 @@ namespace cs::feature_config
 		"PerformanceOverlay",
 		"RenderDoc",
 		"Screenshot",
-		"RemoteControl",
-		"CSEditor"
+		"RemoteControl"
 	};
 
 	// Activation follows this order, and IBL fails to load before Dynamic Cubemaps.

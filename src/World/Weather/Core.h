@@ -62,7 +62,7 @@ namespace cs::weather
 	TraitsPtr TraitsOf(const RE::TESWeather* a_weather);
 	// The loaded weather a key ("0x<id>~<plugin>", any case) names; null when no loaded plugin defines it.
 	RE::TESWeather* FindWeather(std::string_view a_key);
-	// A review stop as the review bar and the remote tool show it: the weather at once and held, time paused, the hour.
+	// A review stop as the Weather page and the remote tool show it: the weather at once and held, time paused, the hour.
 	void ShowForReview(RE::TESWeather* a_weather, float a_hour);
 
 	// Reads Data/F4SE/Plugins/FO4CommunityShaders/Weather/*.toml (Templates.toml first, then by name) and logs what it

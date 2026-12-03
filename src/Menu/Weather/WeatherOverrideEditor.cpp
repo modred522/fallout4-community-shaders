@@ -14,7 +14,7 @@
 #include <format>
 #include <variant>
 
-namespace cs::features::cs_editor
+namespace cs::weather_page
 {
 	namespace
 	{
@@ -62,9 +62,6 @@ namespace cs::features::cs_editor
 
 	void WeatherOverrideEditor::Draw(const RE::TESWeather* a_weather)
 	{
-		const ui::Section section{ "cs-editor-overrides", "Weather Overrides" };
-		if (!section)
-			return;
 		const auto weatherKey = engine::WeatherKey(a_weather);
 		if (weatherKey.empty()) {
 			dmui::ui::TextDisabled("No weather selected, or the weather has no source plugin.");
@@ -92,9 +89,9 @@ namespace cs::features::cs_editor
 					_editTemplate = a_template;
 				dmui::ui::PopStyleColor();
 			};
-			option("Edit this weather##cs-editor-scope", false);
+			option("Edit this weather##weather-overrides-scope", false);
 			dmui::ui::SameLine();
-			option(std::format("Edit its template ({})##cs-editor-scope", templateName), true);
+			option(std::format("Edit its template ({})##weather-overrides-scope", templateName), true);
 		}
 		const std::string key = _editTemplate ? "@" + templateName : weatherKey;
 		const char* scope = _editTemplate ? "template" : "weather";
@@ -113,7 +110,7 @@ namespace cs::features::cs_editor
 			for (const auto& variable : variables)
 				overridden += profile.contains(variable.key);
 
-			const auto id = std::format("cs-editor-overrides-{}", feature->GetName());
+			const auto id = std::format("weather-overrides-{}", feature->GetName());
 			const ui::Section featureSection{ id.c_str(), std::string(feature->GetDisplayName()).c_str(),
 				ui::Collapsible{ .count = overridden, .framed = false } };
 			if (!featureSection)

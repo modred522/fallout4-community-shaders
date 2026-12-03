@@ -8,9 +8,10 @@ namespace RE
 	class TESWeather;
 }
 
-namespace cs::features::cs_editor
+namespace cs::weather_page
 {
-	// Edits and persists each feature's weather block for one weather or its template.
+	// Edits and persists each feature's weather block for one weather or its template: the Weather page's Per-Weather
+	// Overrides section.
 	class WeatherOverrideEditor
 	{
 	public:

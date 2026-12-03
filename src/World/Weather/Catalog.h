@@ -39,7 +39,7 @@ namespace cs::weather
 		std::map<std::string, std::string, std::less<>> fieldPacks;
 	};
 
-	// One stop of the review sequence ([[review]] in a pack): the CS review bar and SkinTests' surveys step through them.
+	// One stop of the review sequence ([[review]] in a pack): the Weather page and SkinTests' surveys step through them.
 	struct ReviewStop
 	{
 		std::string label;

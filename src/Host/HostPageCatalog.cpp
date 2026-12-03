@@ -35,6 +35,7 @@ namespace cs::host
 
 		constexpr std::array kKnownCategories{
 			KnownCategory{ kGeneralCategoryId, kGeneralCategory },
+			KnownCategory{ kWeatherCategoryId, kWeatherCategory, "cloud" },
 			KnownCategory{ kOtherCategoryId, kUncategorized },
 			KnownCategory{ kUnloadedCategoryId, kUnloadedCategory },
 			KnownCategory{ kOverlayCategoryId, kOverlayCategory }
@@ -60,6 +61,9 @@ namespace cs::host
 		{
 			if (a_displayName == kGeneralCategory)
 				return 0;
+			// Between General and the feature categories.
+			if (a_displayName == kWeatherCategory)
+				return 50;
 			const auto liveCategory = std::ranges::find(
 				FeatureCategories::kCategories, a_displayName, &FeatureCategories::Category::displayName);
 			if (liveCategory != FeatureCategories::kCategories.end()) {
@@ -133,7 +137,7 @@ namespace cs::host
 		HostPageCatalog catalog;
 		auto& categories = catalog.categories;
 		auto& pages = catalog.pages;
-		pages.reserve(a_features.size() + kBuiltInPages.size() + 1);
+		pages.reserve(a_features.size() + kBuiltInPages.size() + 4);
 
 		for (const auto& builtIn : kBuiltInPages) {
 			pages.push_back(HostPageDescriptor{
@@ -145,8 +149,17 @@ namespace cs::host
 				.kind = builtIn.kind });
 		}
 
+		pages.push_back(HostPageDescriptor{
+			.id = std::string(kWeatherPageId),
+			.displayName = "Weather",
+			.categoryId = std::string(kWeatherCategoryId),
+			.summary = "The weather and the time of day, the review sequence, and per-weather overrides of feature settings.",
+			.sortKey = 0,
+			.kind = HostPageKind::kWeather });
+
 		std::set<std::string> categoryNames{
 			std::string(kGeneralCategory),
+			std::string(kWeatherCategory),
 			std::string(kOverlayCategory)
 		};
 		for (const auto& feature : a_features) {

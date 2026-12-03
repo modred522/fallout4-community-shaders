@@ -76,13 +76,12 @@ namespace
 			std::pair{ "PerformanceOverlay", MakeSchemaView(performance_overlay::kSchema) },
 			std::pair{ "RenderDoc", MakeSchemaView(renderdoc_settings::kSchema) },
 			std::pair{ "Screenshot", MakeSchemaView(screenshot_settings::kSchema) },
-			std::pair{ "RemoteControl", SchemaView{} },
-			std::pair{ "CSEditor", SchemaView{} }
+			std::pair{ "RemoteControl", SchemaView{} }
 		};
 		CHECK(features.size() == kAllFeatureKeys.size());
 		// Mirrors Feature::SupportsEnableToggle and DefaultEnabled.
 		const auto enabledDefault = [](std::string_view a_key) -> std::optional<bool> {
-			for (const auto optOut : { "LightLimitFix", "Upscaling", "FrameGeneration", "HDRDisplay", "PerformanceOverlay", "RenderDoc", "Screenshot", "CSEditor" }) {
+			for (const auto optOut : { "LightLimitFix", "Upscaling", "FrameGeneration", "HDRDisplay", "PerformanceOverlay", "RenderDoc", "Screenshot" }) {
 				if (a_key == optOut)
 					return std::nullopt;
 			}

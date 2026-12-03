@@ -1,6 +1,6 @@
-# The review sequence: the CS review bar (Sky & Atmosphere and CS Editor pages) steps through these stops with Previous
-# and Next, applying the weather at once, holding it and setting the hour; SkinTests' surveys read the same stops, so
-# the screenshots show what you look at. Later packs add their stops after these.
+# The review sequence: the Weather page's Review Sequence steps through these stops with Previous and Next, applying
+# the weather at once, holding it and setting the hour; SkinTests' surveys read the same stops, so the screenshots
+# show what you look at. Later packs add their stops after these.
 
 [[review]]
 label = "Clear, noon"

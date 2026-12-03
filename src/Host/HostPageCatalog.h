@@ -19,7 +19,9 @@ namespace cs::host
 		kFeature,
 		kOverlay,
 		kShaderCompileOverlay,
-		kSplitDividerOverlay
+		kSplitDividerOverlay,
+		// The weather core's page (src/Menu/Weather), in a category of its own.
+		kWeather
 	};
 
 	struct FeaturePageInput
@@ -69,6 +71,9 @@ namespace cs::host
 	inline constexpr std::string_view kOverlayPageId = "overlay";
 	inline constexpr std::string_view kShaderCompileOverlayPageId = "shader-compile-overlay";
 	inline constexpr std::string_view kSplitDividerOverlayPageId = "split-divider-overlay";
+	inline constexpr std::string_view kWeatherCategoryId = "weather";
+	inline constexpr std::string_view kWeatherCategory = "Weather";
+	inline constexpr std::string_view kWeatherPageId = "weather";
 
 	HostPageCatalog BuildPageCatalog(const std::vector<FeaturePageInput>& a_features);
 }
