@@ -3,6 +3,7 @@
 #include <limits>
 #include <mutex>
 
+#include "CSEditor.h"
 #include "Celestial.h"
 #include "CloudShadows.h"
 #include "LightLimitFix.h"
@@ -1788,6 +1789,9 @@ namespace cs::features
 
 	void Atmosphere::DrawSettings()
 	{
+		// The review bar the CS Editor page shares: weather, hour and the review sequence, to check this page's settings.
+		if (const ui::Section section{ "atmosphere-review", "Review" }; section)
+			CSEditor::GetSingleton()->DrawReviewBar();
 		settings::SettingsEdit edit{ *this };
 		const auto field = edit.Bind(_live);
 		if (_failed)

@@ -42,6 +42,8 @@ namespace cs::features
 			dmui::ui::TextColored(dmui::ui::GetThemeColor(&DMUI_ThemeColors::statusError), "%s", a_message);
 		};
 
+		if (const ui::Section section{ "cs-editor-review", "Review" }; section)
+			DrawReviewBar();
 		if (const ui::Section section{ "cs-editor-time", "Time" }; section)
 			_weather.DrawTimeControls();
 
@@ -63,7 +65,19 @@ namespace cs::features
 			_weather.DrawControls(*sky);
 		if (const ui::Section section{ "cs-editor-information", "Weather Information" }; section)
 			_weather.DrawInformation(*sky);
+		if (const ui::Section section{ "cs-editor-core", "Weather Core" }; section)
+			_weather.DrawCoreReadout();
 		_overrides.Draw(_weather.GetTargetWeather(*sky));
+	}
+
+	void CSEditor::DrawReviewBar()
+	{
+		auto* sky = RE::Sky::GetSingleton();
+		if (!sky || sky->mode.get() != RE::Sky::Mode::kFull) {
+			dmui::ui::TextDisabled("The review bar needs the full sky (outdoors or a cell with weather).");
+			return;
+		}
+		_weather.DrawReviewBar(*sky);
 	}
 
 	namespace

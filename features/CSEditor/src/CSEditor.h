@@ -24,6 +24,9 @@ namespace cs::features
 		void Prepass() override;
 		void DrawSettings() override;
 
+		// The review bar (weather plan W1), also drawn at the top of the Sky & Atmosphere page.
+		void DrawReviewBar();
+
 	private:
 		cs_editor::WeatherPanel _weather;
 		cs_editor::WeatherOverrideEditor _overrides;

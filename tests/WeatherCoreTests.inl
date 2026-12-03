@@ -103,6 +103,13 @@ namespace
 		// A transition blends the layered values.
 		CHECK(block.Evaluate(base, nullptr, "", &without, "0x11~test.esp", 1.0f, catalog.Generation()).SkyIBLScale == 5.0f);
 		CHECK(block.Evaluate(base, &without, "0x11~test.esp", &with, "0x10~test.esp", 0.5f, catalog.Generation()).SkyIBLScale == 4.0f);
+		// A reload goes on from the old generation (weather::LoadPacks loads into a copy of the catalog), so the block
+		// drops the pack values it cached.
+		auto reloaded = catalog;
+		const std::vector<cs::weather::PackSource> changed{ packs[0], { "Test.toml", "[weathers.\"0x10~Test.esp\"]\ninherit = \"a\"\nibl = { SkyIBLScale = 6.0 }\n" } };
+		reloaded.Load(changed);
+		CHECK(reloaded.Generation() == catalog.Generation() + 1);
+		CHECK(block.Layer(base, reloaded.Resolve("0x10~test.esp", 0), "0x10~test.esp", reloaded.Generation()).SkyIBLScale == 6.0f);
 		// "@Template" keys normalize; malformed ones are refused.
 		const auto edit = toml::parse("__enabled = true\nSkyIBLScale = 1.5\n");
 		CHECK(block.Set("@A", &edit, error) && block.IsActive("@a") && !block.Set("@a-b", &edit, error));

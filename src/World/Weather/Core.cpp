@@ -3,15 +3,18 @@
 #include "Log.h"
 #include "Render/Engine.h"
 #include "World/EditorIDs.h"
+#include "World/GameTime.h"
 #include "World/Weather.h"
 #include "World/Weather/Classify.h"
 #include "World/Weather/Transition.h"
+#include "World/WeatherControl.h"
 
 #include "RE/S/Sky.h"
 #include "RE/T/TESClimate.h"
 #include "RE/T/TESDataHandler.h"
 #include "RE/T/TESWeather.h"
 
+#include <charconv>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -138,7 +141,9 @@ namespace cs::weather
 		if (error)
 			Logger()->warn("Weather: cannot read {}: {}", kPackDirectory, error.message());
 		Catalog::SortPacks(packs);
-		auto catalog = std::make_shared<Catalog>();
+		// Loaded into a copy of the current catalog so the generation goes on: blocks then drop the pack values they
+		// cached from the old one.
+		auto catalog = std::make_shared<Catalog>(*GetCatalog());
 		catalog->Load(packs);
 		for (const auto& warning : catalog->Warnings())
 			Logger()->warn("Weather pack {}", warning);
@@ -165,18 +170,34 @@ namespace cs::weather
 		if (a_identity.starts_with('@'))
 			return std::pair{ catalog->ResolveTemplate(a_identity.substr(1)), catalog->Generation() };
 		// "0x<id>~<plugin>": the record's flags pick the template when no pack lists it.
-		const auto separator = a_identity.find('~');
-		auto* handler = RE::TESDataHandler::GetSingleton();
-		if (separator == std::string_view::npos || !handler)
+		const auto traits = TraitsOf(FindWeather(a_identity));
+		if (!traits)
 			return std::nullopt;
-		std::uint32_t local = 0;
-		const auto id = a_identity.substr(2, separator - 2);
-		if (std::from_chars(id.data(), id.data() + id.size(), local, 16).ec != std::errc{})
-			return std::nullopt;
-		auto* weather = handler->LookupForm<RE::TESWeather>(local, a_identity.substr(separator + 1));
-		if (!weather)
-			return std::nullopt;
-		const auto traits = TraitsOf(weather);
 		return std::pair{ traits->resolved, traits->generation };
+	}
+
+	void ShowForReview(RE::TESWeather* a_weather, float a_hour)
+	{
+		if (a_weather) {
+			engine::ApplyWeather(a_weather, true);
+			engine::LockWeather(a_weather);
+		}
+		if (!engine::IsGameTimePaused())
+			engine::PauseGameTime();
+		engine::SetGameHour(a_hour);
+	}
+
+	RE::TESWeather* FindWeather(std::string_view a_key)
+	{
+		const auto key = Catalog::NormalizeWeatherKey(a_key);
+		const auto separator = key.find('~');
+		auto* handler = RE::TESDataHandler::GetSingleton();
+		if (key.empty() || !handler)
+			return nullptr;
+		std::uint32_t local = 0;
+		const auto id = std::string_view(key).substr(2, separator - 2);
+		if (std::from_chars(id.data(), id.data() + id.size(), local, 16).ec != std::errc{})
+			return nullptr;
+		return handler->LookupForm<RE::TESWeather>(local, std::string_view(key).substr(separator + 1));
 	}
 }
