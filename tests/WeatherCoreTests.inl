@@ -403,17 +403,17 @@ namespace
 		CHECK(none.ClearReferences().size() == 1 && none.ClearReferences()[0] == "0x1d670e~fallout4.esm" && referenceWarnings(none) == 0);
 	}
 
-	// The inferrer (W2 step 3): one record per rule, in the rules' order, and the catalog taking its template only for a
-	// weather no pack lists.
+	// The inferrer (W2 step 3, W2.5 step 4): one record per rule, in the rules' order, records as the base game and NAC define
+	// them, each against its own game's clear sky, and the catalog taking its template only for a weather no pack lists.
 	void TestWeatherInference()
 	{
 		using cs::weather::Record;
 		namespace flags = cs::weather::flags;
-		constexpr float kClear = cs::weather::kNominalClearSunlight;
+		constexpr Record kClear = cs::weather::kBaseClearSky;
 		const auto rgb = [](int a_r, int a_g, int a_b) { return static_cast<std::uint32_t>(a_r | a_g << 8 | a_b << 16); };
 		// A grey sunlight at a share of the clear sky's.
 		const auto sun = [&](float a_ratio) {
-			const int v = static_cast<int>(std::lround(a_ratio * kClear * 255.0f));
+			const int v = static_cast<int>(std::lround(a_ratio * cs::weather::analyzer::PackedLuminance(kClear.sunlight) * 255.0f));
 			return rgb(v, v, v);
 		};
 		// Fog reaching half at a distance (power 1).
@@ -437,12 +437,16 @@ namespace
 			return a_record;
 		};
 
+		// Clear is no more 2D clouds than the clear sky's.
 		CHECK(infer(blue) == "clear");
-		CHECK(infer(with(blue, [](Record& r) { r.cloudAlpha = 3.0f; })) == "fair");
+		CHECK(infer(with(blue, [&](Record& r) { r.cloudAlpha = kClear.cloudAlpha + 0.5f; })) == "clear");
+		CHECK(infer(with(blue, [&](Record& r) { r.cloudAlpha = kClear.cloudAlpha + 3.0f; })) == "fair");
 		// Many 2D clouds under a full sun; radstorm bits alone do not make a storm (NAC_HalfClear).
-		CHECK(infer(with(blue, [](Record& r) { r.cloudAlpha = 8.0f; r.flags = flags::kCloudy | 0x30; })) == "cloudy");
+		CHECK(infer(with(blue, [&](Record& r) { r.cloudAlpha = kClear.cloudAlpha + 8.0f; r.flags = flags::kCloudy | 0x30; })) == "cloudy");
 		CHECK(infer(with(blue, [&](Record& r) { r.sunlight = sun(0.85f); r.cloudAlpha = 4.0f; })) == "cloudy");
 		CHECK(infer(with(blue, [&](Record& r) { r.sunlight = sun(0.7f); })) == "very_cloudy");
+		// Below half the clear sky's sun the sky is overcast, even painted blue.
+		CHECK(infer(with(blue, [&](Record& r) { r.sunlight = sun(0.4f); })) == "overcast");
 		Record grey = with(blue, [&](Record& r) { r.skyUpper = rgb(200, 200, 200); r.flags = flags::kCloudy; });
 		CHECK(infer(with(grey, [&](Record& r) { r.sunlight = sun(0.8f); })) == "bright_overcast");
 		CHECK(infer(with(grey, [&](Record& r) { r.sunlight = sun(0.6f); })) == "very_cloudy");
@@ -451,12 +455,19 @@ namespace
 		// Fog hides the clouds; under a dark sun it is a dark deck.
 		CHECK(infer(withFog(grey, 7000.0f)) == "fair");
 		CHECK(infer(with(withFog(grey, 7000.0f), [&](Record& r) { r.sunlight = sun(0.3f); })) == "dark_overcast");
+		// Fog against the game's own clear sky: half by 10000 units is a fog weather where the clear sky reaches 70000 (NAC),
+		// not where it reaches 37000 (the base game).
+		CHECK(cs::weather::classify::Visibility(10000.0f, 0.0f) == 1.0f);
+		CHECK(infer(withFog(grey, 10000.0f)) == "bright_overcast");
+		CHECK(cs::weather::Infer(withFog(grey, 10000.0f), withFog(kClear, 70000.0f)).templateName == "fair");
 		// Precipitation; the rainy flag alone.
 		CHECK(infer(with(grey, [](Record& r) { r.flags = flags::kRainy | 0xC0; r.precipitation = true; })) == "rain");
 		CHECK(infer(with(grey, [](Record& r) { r.flags = flags::kRainy | 0xC0; })) == "rain");
 		CHECK(infer(with(grey, [](Record& r) { r.flags = flags::kSnow | 0xC0; r.precipitation = true; })) == "snow");
-		// Skies kept as authored: tinted, a radstorm, ash, dust, dense fog.
-		CHECK(infer(with(grey, [&](Record& r) { r.horizon = rgb(225, 196, 120); })) == "keep_layers");
+		// Skies kept as authored: tinted, a radstorm, ash, dust, dense fog. A colored horizon counts under fog only.
+		CHECK(infer(with(grey, [&](Record& r) { r.skyUpper = rgb(120, 160, 60); })) == "keep_layers");
+		CHECK(infer(with(withFog(grey, 7000.0f), [&](Record& r) { r.horizon = rgb(225, 196, 120); })) == "keep_layers");
+		CHECK(infer(with(grey, [&](Record& r) { r.horizon = rgb(225, 196, 120); r.sunlight = sun(0.8f); })) == "bright_overcast");
 		CHECK(infer(with(grey, [&](Record& r) { r.flags = flags::kSnow | 0x10; r.sunlight = sun(0.3f); })) == "keep_layers");
 		CHECK(infer(with(grey, [](Record& r) { r.flags = 0x40; r.precipitation = true; })) == "keep_layers");
 		CHECK(infer(with(grey, [](Record& r) { r.flags = flags::kSnow; })) == "keep_layers");
@@ -464,6 +475,29 @@ namespace
 		// A dense fog with its own particles, or a pleasant one, is not kept.
 		CHECK(infer(with(withFog(grey, 2000.0f), [](Record& r) { r.precipitation = true; })) == "fair");
 		CHECK(!cs::weather::Infer(withFog(grey, 2000.0f), kClear).reason.empty());
+
+		// The base game's records (Fallout4.esm, DLCCoast.esm) against its clearest skies: flags, precipitation, the day fog's
+		// near, far and power, the day sky upper, lower and horizon, near fog and sunlight colors, the 2D clouds' alpha.
+		CHECK(infer(kClear) == "clear");
+		CHECK(infer({ 0x01, false, 3000.0f, 250000.0f, 0.35f, 0x634026, 0x9D7A5C, 0xA29182, 0xB17C4E, 0xE1E1E1, 5.1f }) == "fair");           // CommonwealthClear
+		CHECK(infer({ 0x02, false, 1600.0f, 250000.0f, 0.28f, 0x7F613D, 0xEABD8D, 0xC5BA9F, 0x524437, 0x6B6159, 4.0f }) == "overcast");       // CommonwealthOvercast
+		CHECK(infer({ 0x01, false, 1500.0f, 250000.0f, 0.35f, 0x362F2A, 0x5D4C3A, 0x504333, 0x8B7258, 0x5A6062, 2.0f }) == "dark_overcast");  // CommonwealthDarkSkies2
+		CHECK(infer({ 0x02, false, 800.0f, 160000.0f, 0.15f, 0x906F51, 0xBAA693, 0xBEAA98, 0x956D4A, 0xA5A5A5, 2.0f }) == "keep_layers");     // CommonwealthMisty
+		CHECK(infer({ 0xC4, true, 800.0f, 250000.0f, 0.19f, 0xA39574, 0x6F604A, 0x645740, 0x463D30, 0x625B4E, 2.0f }) == "rain");             // CommonwealthRain
+		CHECK(infer({ 0x18, false, 1200.0f, 8500.0f, 0.25f, 0x28504A, 0x203532, 0x1E312E, 0x1B2A28, 0x243A38, 1.0f }) == "keep_layers");      // CommonwealthGSRadstorm
+		CHECK(infer({ 0x01, false, 800.0f, 200000.0f, 0.35f, 0x4B3416, 0xBCA377, 0x92B7D9, 0xB65404, 0xC4DAF2, 4.0f }) == "clear");           // CommonwealthSanctuaryClear
+		CHECK(infer({ 0x01, false, 1000.0f, 50000.0f, 0.35f, 0x634026, 0x9D7A5C, 0xA29182, 0xB17C4E, 0xFFFFFF, 5.1f }) == "fair");            // DLC03_ClearWeather
+		CHECK(infer({ 0x02, false, 356.0f, 7000.0f, 0.5f, 0xA39574, 0x6F604A, 0x645540, 0x6E5E3F, 0xAAA195, 1.9f }) == "keep_layers");        // DLC03_RadMistWeather
+		// NAC's records (NAC.esp) against NAC_ClearSky.
+		constexpr Record kNacClearSky{ 0x01, false, 1000.0f, 600000.0f, 0.32f, 0xBE8456, 0xD2A67F, 0xC8B3A1, 0x0D0C0B, 0xEBEEF0, 0.0f };
+		const auto nac = [&](const Record& a_record) { return cs::weather::Infer(a_record, kNacClearSky).templateName; };
+		CHECK(nac(kNacClearSky) == "clear");
+		CHECK(nac({ 0x01, false, 1000.0f, 600000.0f, 0.65f, 0x58371F, 0x5F4636, 0x6E5943, 0x0A0908, 0xF9F9F9, 2.5f }) == "fair");             // NAC_Clear
+		CHECK(nac({ 0x02, false, 1000.0f, 100000.0f, 0.65f, 0x825636, 0xA99076, 0xA79683, 0x050505, 0xBEC8C9, 4.55f }) == "cloudy");          // NAC_Cloudy
+		CHECK(nac({ 0x32, false, 1000.0f, 65000.0f, 0.6f, 0xBE8456, 0xD2A67F, 0xC8B3A1, 0x0D0C0B, 0xEBEEF0, 7.9f }) == "cloudy");              // NAC_HalfClear
+		CHECK(nac({ 0x02, false, 1000.0f, 80000.0f, 0.55f, 0xDCC5B1, 0xC8BEB4, 0xA08D7A, 0x000000, 0xC4C7C8, 4.05f }) == "bright_overcast");  // NAC_SunnyOvercast
+		CHECK(nac({ 0x02, false, 1000.0f, 600000.0f, 0.28f, 0xFFFCF5, 0xB4B1A9, 0x96908A, 0x050505, 0x6A6966, 4.35f }) == "overcast");        // NAC_Overcast
+		CHECK(nac({ 0x02, false, 1000.0f, 600000.0f, 0.15f, 0x906F51, 0x645A50, 0x645447, 0x7B7771, 0xF4F4F4, 2.0f }) == "fair");             // NAC_Mist
 
 		// The catalog: a listed weather keeps the pack's template, an unlisted one takes the inferred one, and an inferred
 		// name no pack defines falls back to the flags.
@@ -538,7 +572,8 @@ namespace
 		// Every review stop names a weather the packs list.
 		for (const auto& stop : catalog.Review())
 			CHECK(std::ranges::any_of(catalog.Weathers(), [&](const auto& a_weather) { return a_weather.first == stop.weather; }));
-		CHECK(catalog.TemplateNames().size() == 10 && catalog.Weathers().size() == 61);
+		// 61 climate weathers, and five special ones Fallout4.toml keeps on their pre-W2.5-step-4 templates.
+		CHECK(catalog.TemplateNames().size() == 10 && catalog.Weathers().size() == 66);
 
 		using Block = cs::weather::Block<std::remove_cv_t<decltype(cs::weather::kDescriptionSchema)>>;
 		Block description{ "description", cs::weather::kDescriptionSchema, cs::weather::kDescriptionVariables };

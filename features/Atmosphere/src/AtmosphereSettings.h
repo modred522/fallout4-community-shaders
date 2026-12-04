@@ -50,6 +50,8 @@ namespace cs::features::atmosphere
 		// Atmosphere.
 		float haze = 1.0f;
 		bool weatherHaze = true;
+		// Haze from weather against the climate's clear sky instead of NAC's (W2.5 step 4).
+		bool hazeFromClearSky = false;
 		float ozone = 1.0f;
 		float groundAlbedo = 0.3f;
 		float multipleScattering = 1.0f;
@@ -177,6 +179,7 @@ namespace cs::features::atmosphere
 			settings::Field{ "SunDiscBrightness", "Sun disc brightness", &Settings::sunDiscBrightness, settings::Range{ 1.0f, 100000.0f }, settings::Range{ 10.0f, 50000.0f } }.Help("The drawn disc's mean luminance over a white surface lit by the same sunlight, before the atmosphere dims and reddens it along the view. Physically it is pi over the disc's solid angle (about 46,000 at 0.53 degrees); lower keeps bloom and local exposure in range."),
 			settings::Field{ "Haze", "Haze", &Settings::haze, {}, settings::Range{ 0.1f, 10.0f } }.Help("Aerosol density multiplier: whiter, brighter skies and redder sunsets."),
 			settings::Field{ "WeatherHaze", "Haze from weather", &Settings::weatherHaze }.Help("Scales the aerosol density by the weather's fog distance."),
+			settings::Field{ "HazeFromClearSky", "Haze against the clear sky", &Settings::hazeFromClearSky }.Help("Haze from weather measures the weather's fog against the climate's clear-sky reference at the same time of day, not against NAC's clear sky (fog at half by 70000 units). Each game sets its own fog scale: the base game's clear sky reaches half by 37000 units, so against NAC's it took 1.9 times the aerosol and a milky veil, and Far Harbor's clear sky the most there is. On, a clear day keeps the base haze in any game and foggier weathers add to it; with NAC the Commonwealth stays as it was. For review (weather framework W2.5)."),
 			settings::Field{ "Ozone", "Ozone", &Settings::ozone, {}, settings::Range{ 0.0f, 3.0f } }.Help("Ozone absorption scale; it keeps the twilight sky blue."),
 			settings::Field{ "GroundAlbedo", "Ground albedo", &Settings::groundAlbedo, {}, settings::Range{ 0.0f, 1.0f } }.Help("Ground reflectance in the multiple scattering."),
 			settings::Field{ "MultipleScattering", "Multiple scattering", &Settings::multipleScattering, {}, settings::Range{ 0.0f, 2.0f } }.Help("Scale of the higher scattering orders."),

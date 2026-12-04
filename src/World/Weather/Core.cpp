@@ -170,33 +170,31 @@ namespace cs::weather
 			return cache;
 		}
 
-		// The clear sky's day sunlight the inferrer compares with: the packs' reference, else the first loaded weather the packs
-		// put on the "clear" template, else NAC_ClearSky's. Per catalog generation, so a weather's inference does not depend
-		// on where it is shown.
-		float InferenceClearSunlight(const Catalog& a_catalog)
+		// The clear sky the inferrer reads a record against (Infer): the packs' reference, else the first loaded weather the
+		// packs put on the "clear" template, else the base game's clearest skies as Fallout4.esm defines them. Per catalog
+		// generation, so a weather's inference does not depend on where it is shown.
+		Record InferenceReference(const Catalog& a_catalog)
 		{
 			static std::mutex mutex;
 			static std::size_t generation = SIZE_MAX;
-			static float sunlight = kNominalClearSunlight;
+			static Record reference = kBaseClearSky;
 			const std::scoped_lock lock(mutex);
 			if (generation != a_catalog.Generation()) {
 				generation = a_catalog.Generation();
-				sunlight = kNominalClearSunlight;
-				const RE::TESWeather* reference = nullptr;
+				const RE::TESWeather* weather = nullptr;
 				for (const auto& key : a_catalog.ClearReferences()) {
-					if ((reference = FindWeather(key)))
+					if ((weather = FindWeather(key)))
 						break;
 				}
-				if (!reference) {
+				if (!weather) {
 					for (const auto& [key, name] : a_catalog.Weathers()) {
-						if (name == "clear" && (reference = FindWeather(key)))
+						if (name == "clear" && (weather = FindWeather(key)))
 							break;
 					}
 				}
-				if (reference)
-					sunlight = DaySunlight(*reference);
+				reference = weather ? ReadRecord(*weather) : kBaseClearSky;
 			}
-			return sunlight;
+			return reference;
 		}
 
 		// The clear-sky reference for a climate, cached per climate and catalog generation (see ClearReference).
@@ -429,7 +427,7 @@ namespace cs::weather
 		traits->tinted = classify::Tinted(a_weather->colorData[RE::TESWeather::kSkyUpper][day], a_weather->colorData[RE::TESWeather::kFogNear][day]);
 		// FNAM: day near, day far, night near, night far, day power, night power.
 		traits->foggy = classify::Foggy(a_weather->fogData[0], a_weather->fogData[1], a_weather->fogData[4]);
-		traits->inference = Infer(ReadRecord(*a_weather), InferenceClearSunlight(*catalog));
+		traits->inference = Infer(ReadRecord(*a_weather), InferenceReference(*catalog));
 		traits->resolved = catalog->Resolve(traits->key, traits->flags, traits->inference.templateName);
 		traits->generation = catalog->Generation();
 		const std::scoped_lock lock(state.mutex);

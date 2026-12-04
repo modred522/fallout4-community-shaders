@@ -71,6 +71,7 @@ namespace cs::features
 		if (const ui::Section section{ "atmosphere-medium", "Atmosphere" }; section) {
 			field(&Settings::haze, { .format = "%.2f" });
 			field(&Settings::weatherHaze);
+			field(&Settings::hazeFromClearSky);
 			field(&Settings::ozone, { .format = "%.2f" });
 			field(&Settings::groundAlbedo, { .format = "%.2f" });
 			field(&Settings::multipleScattering, { .format = "%.2f" });

@@ -33,9 +33,10 @@ namespace cs::features
 		auto* L = cs::log::Get("cs.feature.atmosphere");
 		namespace at = atmosphere;
 
-		// Distance (world units) at which the weather's fog reaches half its density for a haze multiplier of 1. NAC keeps
-		// the fog far distance at 600000 for every weather and sets density through the fog power (clear 0.32, overcast
-		// 0.28, rain 0.19, fog 0.08), so the half distance is the visibility measure; NAC clear gives about 70000.
+		// Distance (world units) at which the weather's fog reaches half its density for a haze multiplier of 1 without
+		// HazeFromClearSky. NAC keeps the fog far distance at 600000 for every weather and sets density through the fog power
+		// (clear 0.32, overcast 0.28, rain 0.19, fog 0.08), so the half distance is the visibility measure; NAC clear gives
+		// about 70000. The base game's clear sky reaches half by 37000, so against this it took 1.9 times the aerosol.
 		constexpr float kReferenceFogHalf = 70000.0f;
 		// Sky radiance the game's ambient implies: an up-facing surface's ambient color equals the sky's cosine-weighted
 		// irradiance over pi, and FO4 radiance carries pi (no 1/pi in its lights), so the sky's mean radiance is about pi
@@ -52,6 +53,21 @@ namespace cs::features
 			const float day = cs::weather::classify::FogHalfDistance(a_weather->fogData[0], a_weather->fogData[1], a_weather->fogData[4]);
 			const float night = cs::weather::classify::FogHalfDistance(a_weather->fogData[2], a_weather->fogData[3], a_weather->fogData[5]);
 			return std::lerp(night, day, a_day);
+		}
+
+		// The fog half distance a weather's haze is measured against at the same time of day: the climate's clear-sky
+		// reference's (HazeFromClearSky; the reference the sun calibration uses), else NAC's clear sky's; 0 without a
+		// reference.
+		float ClearFogHalf(bool a_fromClearSky, const RE::TESClimate* a_climate, float a_day)
+		{
+			return a_fromClearSky ? FogHalfDistance(cs::weather::ClearReference(a_climate), a_day) : kReferenceFogHalf;
+		}
+
+		// The aerosol multiplier of a fog reaching half at a_half where the clear sky's reaches it at a_clear: 1 as hazy as
+		// the clear sky, more for a nearer fog, within 0.75 to 8; 1 without either.
+		float HazeFor(float a_half, float a_clear)
+		{
+			return a_half > 0.0f && a_clear > 0.0f ? std::clamp(a_clear / a_half, 0.75f, 8.0f) : 1.0f;
 		}
 
 		// The stock fog min(((d - near) / (far - near))^power, max) as a medium: a uniform extinction sigma (per km) plus a
@@ -251,8 +267,8 @@ namespace cs::features
 			return reading;
 		reading.reference = daylight.clear;
 		reading.noonZ = SkySync::GetSingleton()->GetNoonSunHeight(engine::climate::GetTiming(*sky->currentClimate));
-		const float clearHalf = FogHalfDistance(daylight.clear, 1.0f);
-		const float clearHaze = clearHalf > 0.0f ? std::clamp(kReferenceFogHalf / clearHalf, 0.75f, 8.0f) : 1.0f;
+		// The reference's own haze as the sky gives it (UpdateInputs): 1 with HazeFromClearSky, which measures it against itself.
+		const float clearHaze = HazeFor(FogHalfDistance(daylight.clear, 1.0f), ClearFogHalf(_settings.hazeFromClearSky, sky->currentClimate, 1.0f));
 		const float haze = _settings.haze * (_settings.weatherHaze ? clearHaze : 1.0f);
 		const float transmittance = TransmittanceLuminance(0.0f, (std::max)(reading.noonZ, 0.08f), MakeMedium(haze, _settings.ozone, _settings.groundAlbedo));
 		reading.top = daylight.clearDaySunlight / (std::max)(transmittance, 0.05f);
@@ -341,7 +357,7 @@ namespace cs::features
 			const float current = FogHalfDistance(currentWeather, day);
 			const float last = FogHalfDistance(previousWeather, day);
 			_inputs.fogFar = previousWeather && last > 0.0f ? std::lerp(last, current, pct) : current;
-			_inputs.weatherHaze = _inputs.fogFar > 0.0f ? std::clamp(kReferenceFogHalf / _inputs.fogFar, 0.75f, 8.0f) : 1.0f;
+			_inputs.weatherHaze = HazeFor(_inputs.fogFar, ClearFogHalf(_settings.hazeFromClearSky, sky->currentClimate, day));
 			const FogShape currentFog = WeatherFog(currentWeather, day);
 			_inputs.weatherID = currentWeather ? currentWeather->GetFormID() : 0;
 			const FogShape fog = previousWeather ? Lerp(WeatherFog(previousWeather, day), currentFog, pct) : currentFog;

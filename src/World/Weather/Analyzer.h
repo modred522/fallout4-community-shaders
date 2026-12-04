@@ -9,12 +9,17 @@
 #include <string>
 #include <string_view>
 
-// The inferrer (plan W2 step 3): a weather's template from its record alone, for the weathers no pack lists (other weather
-// mods), in place of the flags' fallback. Calibrated in SkinTests/weather_checks/infer_calibrate.py against the 61 weathers
-// the packs list: 57 agree. The four that differ are judgment calls the colors cannot tell: NAC_DarkOvercast has
-// NAC_LowSkyOvercast's colors (dark_overcast and overcast), NAC_CloudyMist is a hazy blue sky the review made very_cloudy,
-// NAC_Fog a fog weather the review made overcast, and NAC_RadPolluted a rainy record without precipitation.
-// Pure: the core reads the record into Record.
+// The inferrer (plan W2 step 3, recalibrated in W2.5 step 4): a weather's template from its record alone, for the weathers
+// no pack lists (other weather mods), in place of the flags' fallback. Each game sets its own scale (the base game's clear
+// sky reaches half fog by 37000 units and draws 3.2 alpha of 2D clouds; NAC's reaches it by 70000 and draws none), so the
+// record is read against the clear-sky reference of the same load order, never against fixed values from one of them.
+// Calibrated in SkinTests/weather_checks/infer_v2.py, which mirrors these rules, against the templates the packs give:
+// 22 of the base game's 26 listed weathers and 57 of NAC's 61 agree. The base game's four: CommonwealthMisty and
+// CommonwealthFoggy are fogs denser than 2500 units, which hide the sky whatever template they take; the two Nuka-World
+// clears draw as few 2D clouds as the clearest skies and read clear where the pack says fair. NAC's four are judgment
+// calls the record cannot tell: NAC_DarkOvercast has NAC_LowSkyOvercast's colors (dark_overcast and overcast),
+// NAC_CloudyMist is a hazy blue sky the review made very_cloudy, NAC_Fog a fog weather the review made overcast, and
+// NAC_RadPolluted a rainy record without precipitation. Pure: the core reads the record into Record.
 namespace cs::weather
 {
 	// What the inferrer reads from a WTHR record, at the record's day time.
@@ -36,14 +41,20 @@ namespace cs::weather
 		std::string reason;
 	};
 
-	// The clear-sky reference's day sunlight luminance when no reference is loaded: NAC_ClearSky's.
-	inline constexpr float kNominalClearSunlight = 0.934f;
+	// The clear-sky reference when no pack names one and no loaded weather is on the clear template (no packs): the base
+	// game's CommonwealthClearestSkies (0x1D670E~Fallout4.esm) as Fallout4.esm defines it.
+	inline constexpr Record kBaseClearSky{ flags::kPleasant, false, 3000.0f, 250000.0f, 0.35f, 0x5D3D23, 0x9D795C, 0xA29182, 0xB1814E, 0xDBDBDB, 3.2f };
 
 	namespace analyzer
 	{
 		inline constexpr std::uint8_t kAurora = 0x10;  // FO4's radstorms
 		inline constexpr std::uint8_t kAuroraSun = 0x20;
 		inline constexpr std::uint8_t kRainOcclusion = 0x40;  // particles under cover: rain, snow, ash
+		// A fog that reaches half within this distance (world units: 36 m) hides the sky in any game.
+		inline constexpr float kDenseFog = 2500.0f;
+		// Visibility (classify::Visibility) below which a weather's fog hides its clouds: 14000 units on NAC, as the fixed
+		// distance before, and 7400 on the base game.
+		inline constexpr float kFogVisibility = 0.2f;
 
 		[[nodiscard]] inline float PackedLuminance(std::uint32_t a_rgba)
 		{
@@ -54,18 +65,30 @@ namespace cs::weather
 		{
 			return classify::Saturation((a_rgba & 0xFF) / 255.0f, ((a_rgba >> 8) & 0xFF) / 255.0f, ((a_rgba >> 16) & 0xFF) / 255.0f);
 		}
+
+		[[nodiscard]] inline float FogHalf(const Record& a_record)
+		{
+			return classify::FogHalfDistance(a_record.fogNear, a_record.fogFar, a_record.fogPower);
+		}
 	}
 
-	// The template a record describes, with the reason. a_clearSunlight: the clear-sky reference's day sunlight luminance.
-	[[nodiscard]] inline Inference Infer(const Record& a_record, float a_clearSunlight)
+	// The template a record describes, with the reason, read against the clear-sky reference's record (the packs'
+	// reference, else the first loaded weather on the clear template, else kBaseClearSky). The sunlight is its color's
+	// luminance against the reference's: the imagespaces' HDR sunlight scales are an exposure choice that differs by
+	// climate and author (the base game's clear 4.5, Far Harbor's 1.6, NAC's 1.8), so as light the same base-game record
+	// reads twice as sunny under NAC's reference.
+	[[nodiscard]] inline Inference Infer(const Record& a_record, const Record& a_reference)
 	{
 		using namespace analyzer;
 		const auto flagsSet = [&](std::uint8_t a_flags) { return (a_record.flags & a_flags) != 0; };
-		const float ratio = PackedLuminance(a_record.sunlight) / (std::max)(a_clearSunlight, 1e-3f);
+		const float ratio = PackedLuminance(a_record.sunlight) / (std::max)(PackedLuminance(a_reference.sunlight), 1e-3f);
+		const float fog = FogHalf(a_record);
+		const float visibility = classify::Visibility(fog, FogHalf(a_reference));
+		const bool foggy = visibility < kFogVisibility;
 		// The sky's own colors and the near fog; not the sunlight (a storm's dim warm sun) or the far fog (Nuka-World's
-		// clear desert haze).
-		const float tint = (std::max)({ classify::Tint(a_record.skyUpper), classify::Tint(a_record.skyLower), classify::Tint(a_record.horizon), classify::Tint(a_record.fogNearColor) });
-		const float fog = classify::FogHalfDistance(a_record.fogNear, a_record.fogFar, a_record.fogPower);
+		// clear desert haze). A colored horizon counts under fog, where it is the fog's color; over a clear sky it is a glow
+		// the physical sky draws its own way (CommonwealthSanctuaryClear).
+		const float tint = (std::max)({ classify::Tint(a_record.skyUpper), classify::Tint(a_record.skyLower), classify::Tint(a_record.fogNearColor), foggy ? classify::Tint(a_record.horizon) : 0.0f });
 		// Skies the clear-sky model would repaint keep their own layers: tinted, radiation storms, ash, dust, dense fog.
 		if (tint >= 0.5f)
 			return { "keep_layers", std::format("a day sky or fog color tinted away from blue ({:.2f})", tint) };
@@ -79,28 +102,33 @@ namespace cs::weather
 			return { "keep_layers", "particles that are not rain or snow (ash, fallout)" };
 		if (flagsSet(flags::kSnow))
 			return { "keep_layers", "the snow flag without precipitation (haze, dust)" };
-		if (fog < 2500.0f && !a_record.precipitation && !flagsSet(flags::kPleasant))
+		if (fog < kDenseFog && !a_record.precipitation && !flagsSet(flags::kPleasant))
 			return { "keep_layers", std::format("fog that hides the sky (half within {:.0f} units)", fog) };
 		if (flagsSet(flags::kRainy))
 			return { "rain", "rainy" };
-		if (fog < 14000.0f) {
+		if (foggy) {
 			if (ratio < 0.35f)
-				return { "dark_overcast", std::format("fog (half within {:.0f} units) under a dark sun ({:.2f})", fog, ratio) };
-			return { "fair", std::format("fog (half within {:.0f} units): it hides the clouds", fog) };
+				return { "dark_overcast", std::format("fog (visibility {:.2f} of the clear sky's) under a dark sun ({:.2f})", visibility, ratio) };
+			return { "fair", std::format("fog (visibility {:.2f} of the clear sky's): it hides the clouds", visibility) };
 		}
 		const float saturation = PackedSaturation(a_record.skyUpper);
 		if (saturation >= 0.45f) {
-			// Blue sky between the clouds.
+			// Blue sky between the clouds, unless the sun says otherwise.
 			if (ratio >= 0.95f) {
-				if (a_record.cloudAlpha < 1.0f)
-					return { "clear", std::format("a blue sky, full sun, no 2D clouds (alpha {:.1f})", a_record.cloudAlpha) };
-				if (a_record.cloudAlpha < 6.0f)
-					return { "fair", std::format("a blue sky, full sun, some 2D clouds (alpha {:.1f})", a_record.cloudAlpha) };
-				return { "cloudy", std::format("a blue sky, full sun, many 2D clouds (alpha {:.1f})", a_record.cloudAlpha) };
+				const float clouds = a_record.cloudAlpha - a_reference.cloudAlpha;
+				if (clouds < 1.0f)
+					return { "clear", std::format("a blue sky, full sun, no more 2D clouds than the clear sky ({:+.1f} alpha)", clouds) };
+				if (clouds < 6.0f)
+					return { "fair", std::format("a blue sky, full sun, some 2D clouds ({:+.1f} alpha)", clouds) };
+				return { "cloudy", std::format("a blue sky, full sun, many 2D clouds ({:+.1f} alpha)", clouds) };
 			}
 			if (ratio >= 0.82f)
 				return { "cloudy", std::format("a blue sky, the sun dimmed a little ({:.2f})", ratio) };
-			return { "very_cloudy", std::format("a blue sky, the sun dimmed ({:.2f})", ratio) };
+			if (ratio >= 0.5f)
+				return { "very_cloudy", std::format("a blue sky, the sun dimmed ({:.2f})", ratio) };
+			// The light outweighs the painted color (the base game's CommonwealthOvercast draws its deck as 2D layers over a
+			// blue sky).
+			return { "overcast", std::format("the sun below half the clear sky's ({:.2f}) under a sky painted blue", ratio) };
 		}
 		// A grey sky.
 		const float sky = PackedLuminance(a_record.skyUpper);

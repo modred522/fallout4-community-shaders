@@ -2,10 +2,10 @@
 # gives them its own templates in its pack, which applies after this one when the mod is loaded (NAC.toml for NAC).
 #
 # These templates were picked by the look with NAC installed (SkinTests runs/20261201-170952_weathers_map) and stay
-# until W2.5 step 6 picks them from the base game's own sky. The inferrer gives other templates for four of the base
-# game's records (SkinTests weather_checks/infer_vanilla.py), but on the base game's skies it is not better: it reads
-# CommonwealthOvercast's bluish authored sky as a blue sky and makes it very cloudy, cumulus and blue gaps where the
-# weather is overcast (runs/20261204-205442_w25_vanilla_fixedsun, with the inferrer's pick). CommonwealthClearestSkies
+# until W2.5 step 6 picks them by each weather's meaning and the best look we draw for it, not by the base game's look.
+# The inferrer, recalibrated in W2.5 step 4 against the base game's own clear sky (SkinTests weather_checks/
+# infer_v2.py), agrees on 22 of the 26 climate weathers listed here and in the DLC packs: CommonwealthMisty and
+# CommonwealthFoggy are fogs too dense to show any sky, and the Nuka-World clears read clear. CommonwealthClearestSkies
 # is also the clear-sky reference that the sun calibration and the inferrer measure against.
 
 [weathers."0x1D670E~Fallout4.esm"] # CommonwealthClearestSkies: the clear-sky reference
@@ -14,7 +14,7 @@ inherit = "clear"
 inherit = "fair"
 [weathers."0x1CC186~Fallout4.esm"] # CommonwealthMisty (NAC's look; the inferrer: keep_layers)
 inherit = "fair"
-[weathers."0x1C8556~Fallout4.esm"] # CommonwealthOvercast (NAC's look; the inferrer: very_cloudy)
+[weathers."0x1C8556~Fallout4.esm"] # CommonwealthOvercast
 inherit = "overcast"
 [weathers."0x1C3473~Fallout4.esm"] # CommonwealthFoggy (NAC's look; the inferrer: keep_layers)
 inherit = "overcast"
@@ -38,3 +38,18 @@ inherit = "keep_layers"
 inherit = "keep_layers"
 [weathers."0x1F61A1~Fallout4.esm"] # CommonwealthDusty
 inherit = "keep_layers"
+
+# Weathers no climate lists, which scenes and quests can set outdoors, on the templates the inferrer gave them before
+# W2.5 step 4, so that its recalibration changes no picture (the others it reads differently are backups and unused test
+# records); step 6 re-picks them with the rest. The step-4 inferrer reads the bombs' and the Sanctuary weathers as clear
+# (their colored horizon glows over a clear sky), the museum's as clear and the VBFog overcast as overcast.
+[weathers."0x1F61FD~Fallout4.esm"] # CGPrewarNukeFXWeather: the bombs fall
+inherit = "keep_layers"
+[weathers."0x12A18E~Fallout4.esm"] # CommonwealthSanctuaryClear
+inherit = "keep_layers"
+[weathers."0x225922~Fallout4.esm"] # CommonwealthSanctuaryClearNoAttach
+inherit = "keep_layers"
+[weathers."0x1A65E5~Fallout4.esm"] # ConcMuseumWeather
+inherit = "fair"
+[weathers."0x2486A5~Fallout4.esm"] # CommonwealthOvercast_VBFog
+inherit = "fair"
