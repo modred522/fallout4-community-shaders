@@ -442,7 +442,8 @@ namespace cs::features
 			const float hour = _inputs.gameHour;
 			const bool morning = hour < (_inputs.sunriseEnd + _inputs.sunsetBegin) * 0.5f;
 			const float progress = morning ? (hour - _inputs.sunriseBegin) / (_inputs.sunriseEnd - _inputs.sunriseBegin) : (_inputs.sunsetEnd - hour) / (_inputs.sunsetEnd - _inputs.sunsetBegin);
-			// Before the window the target keeps falling at the same rate, reaching -18 degrees (night) a window early.
+			// Outside the window the target keeps falling at the same rate, to -18 degrees (night) a window before sunrise's and
+			// after sunset's, however deep the disc: the game lights the long windows (17:00 to 21:00) to their end.
 			const float target = -kSix + 2.0f * kSix * std::clamp(progress, -1.0f, 1.0f);
 			const float elevation = std::asin(std::clamp(_inputs.sunDir.z, -1.0f, 1.0f));
 			_inputs.twilightLift = (std::max)(target - elevation, 0.0f);

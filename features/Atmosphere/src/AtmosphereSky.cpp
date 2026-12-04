@@ -249,15 +249,8 @@ namespace cs::features
 		p[ATMOSPHERE_ROW_MIE_ABSORPTION] = { medium.mieAbsorption, medium.mieAbsorption, medium.mieAbsorption, medium.mieG };
 		p[ATMOSPHERE_ROW_OZONE] = { medium.ozone[0], medium.ozone[1], medium.ozone[2], medium.ozoneCenter };
 		p[ATMOSPHERE_ROW_GROUND] = { medium.groundAlbedo, medium.groundAlbedo, medium.groundAlbedo, medium.ozoneHalfWidth };
-		// The sky's sun raised to the climate's twilight (UpdateInputs; never above the horizon while the disc is down). Without
-		// TwilightToWindowEnd, Twilight lift caps the raise and it fades out while the disc is 10 to 20 degrees down.
-		float lift = _inputs.twilightLift;
-		if (!_settings.twilightToWindowEnd) {
-			constexpr float kDegree = kPi / 180.0f;
-			const float elevation = std::asin(std::clamp(_inputs.sunDir.z, -1.0f, 1.0f));
-			lift = (std::min)(lift, _settings.twilightLift * kDegree) * SmoothStep(-20.0f * kDegree, -10.0f * kDegree, elevation);
-		}
-		const auto skySun = RaiseElevation(_inputs.sunDir, lift);
+		// The sky's sun raised to the climate's twilight (UpdateInputs; never above the horizon while the disc is down).
+		const auto skySun = RaiseElevation(_inputs.sunDir, _inputs.twilightLift);
 		// Overall brightness: the physical mean (single scattering plus about 40 percent from higher orders) against the
 		// game's own sky (its dome with FollowSkyDome, else the sky its ambient implies), followed by the chosen share of
 		// their log ratio and smoothed over half a second.
