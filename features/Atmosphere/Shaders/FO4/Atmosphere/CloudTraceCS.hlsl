@@ -231,7 +231,7 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 		// Its phase is fixed along the ray.
 		const bool sunLit = sunDir.z > -0.055;
 		const float3 lightDir = sunLit ? sunDir : moonDir;
-		// The light as a brightness and a colour (white but for SunColorFromWeather's sun): the colour rides on the
+		// The light as a brightness and a colour (white: the sun above the atmosphere has no colour of its own): the colour rides on the
 		// atmosphere's transmittance below, so the march's light terms stay one channel wide (a float3 illuminance held
 		// through the loop cost about 8 percent of the trace), and the deep light's retint toward the ambient starts from
 		// the coloured light. White gives the one-channel code exactly.

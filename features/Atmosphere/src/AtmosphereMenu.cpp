@@ -37,9 +37,6 @@ namespace cs::features
 			field(&Settings::authoredBlend, { .format = "%.2f" });
 			field(&Settings::weatherSkyBlend, { .format = "%.2f" });
 			field(&Settings::sunFromClearSky);
-			field(&Settings::sunColorFromWeather);
-			if (_live.Draft().sunColorFromWeather)
-				field(&Settings::sunChromaLimit, { .format = "%.2f" });
 			field(&Settings::groundSunTint, { .format = "%.2f" });
 			field(&Settings::cloudLitSun, { .format = "%.2f" });
 			if (_live.Draft().cloudLitSun > 0.0f || _settings.cloudLitSun > 0.0f)

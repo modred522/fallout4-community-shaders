@@ -60,12 +60,6 @@ namespace cs::weather
 		// blend before Sky Sync dims it under the horizon, and the reference's at the same times.
 		RE::NiColor sunlightColor{};
 		RE::NiColor clearSunlightColor{};
-		// The low sun (SunColorFromWeather): the sunlight at the weather's low-sun time, early sunset after noon and late
-		// sunrise before, the current and the last weather weighted as the engine weighted this frame's blend; the
-		// reference's at that time; and the time's imagespace HDR sunlight scale, 0 when a weather has no imagespace there.
-		RE::NiColor lowSunColor{};
-		RE::NiColor clearLowSunColor{};
-		float lowSunHdrScale = 0.0f;
 
 		// This frame's sunlight over the clear sky's, in the colors' gamma; 0 when either is unknown.
 		[[nodiscard]] float Ratio() const noexcept { return clearSunlight > 0.0f ? sunlight / clearSunlight : 0.0f; }

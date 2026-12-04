@@ -262,7 +262,7 @@ namespace cs::features
 		}
 		p[ATMOSPHERE_ROW_SKY_SUN] = { skySun.x, skySun.y, skySun.z, std::cos(atmosphere::celestial::SunRadius(_settings)) };
 		const float sunLight = _inputs.interior ? 0.0f : sun;
-		// The sun's color above the atmosphere (luminance 1; white unless SunColorFromWeather).
+		// The sun's color above the atmosphere (luminance 1; white, its colours come from the transmittance).
 		p[ATMOSPHERE_ROW_SUN_LIGHT] = { sunLight * _inputs.sunColor.x, sunLight * _inputs.sunColor.y, sunLight * _inputs.sunColor.z, _settings.multipleScattering };
 		p[ATMOSPHERE_ROW_SUN_COLOR] = { _inputs.sunColor.x, _inputs.sunColor.y, _inputs.sunColor.z, _inputs.groundSunGain - 1.0f };
 		p[ATMOSPHERE_ROW_MOON] = { _inputs.moonDir.x, _inputs.moonDir.y, _inputs.moonDir.z, kProducedMarker };
