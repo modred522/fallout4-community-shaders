@@ -20,6 +20,12 @@ namespace cs::features::atmosphere
 		// The sky's sun brightness from the clear-sky reference's sunlight at the same time of day (the weather core's
 		// daylight) instead of this weather's, which NAC dims under cloud cover (W2 authority switch 2, for review).
 		bool sunFromClearSky = false;
+		// The sky's sun from the weather's sunlight at this hour, per channel and history-free (W2 七.2 item 3a, for review;
+		// AtmosphereWeather.cpp SunFromWeather): its light over the transmittance to the sun, giving way near the horizon to
+		// the weather's low-sun light, kept below. Colored only in the weather's sunrise and sunset times, within
+		// sunChromaLimit of white (0: the brightness alone).
+		bool sunColorFromWeather = false;
+		float sunChromaLimit = 0.5f;
 		// Most degrees the sky's sun is raised near the horizon so its twilight follows the climate's sunrise and
 		// sunset windows, which FO4 lights as day while the disc is still 9 degrees under the horizon; 0 is physical.
 		float twilightLift = 12.0f;
@@ -154,6 +160,8 @@ namespace cs::features::atmosphere
 			settings::Field{ "SkyBrightness", "Sky brightness", &Settings::skyBrightness, {}, settings::Range{ 0.1f, 4.0f } }.Help("Scale of the physical sky's radiance."),
 			settings::Field{ "AuthoredBlend", "Weather sky colors", &Settings::authoredBlend, {}, settings::Range{ 0.0f, 1.0f } }.Help("0 draws the physical sky; 1 keeps the weather's authored sky colors (NAC, vanilla)."),
 			settings::Field{ "WeatherSkyBlend", "Overcast weathers keep their sky", &Settings::weatherSkyBlend, {}, settings::Range{ 0.0f, 1.0f } }.Help("Cloudy, rainy and snowy weathers, and any whose authored sky is grey, keep their authored sky; the clear-sky model cannot light cloud cover or precipitation yet."),
+			settings::Field{ "SunColorFromWeather", "Sun color from the weather", &Settings::sunColorFromWeather }.Help("The physical sky's sun is worked out from the weather's sunlight at this hour (as light, before Sky Sync dims it), so the sky no longer depends on what came before (a review stop, a load, fast travel, sleeping across dusk); near and under the horizon it keeps the weather's low-sun light (its early sunset or late sunrise sunlight). In the weather's sunrise and sunset times the sun also takes the weather's sunlight color within the color limit, so the sky and the clouds are lit in the color the ground is; a limit of 0 keeps the brightness alone. Off calibrates the brightness from the light while the sun is up and keeps the last value after. For review (weather framework W2)."),
+			settings::Field{ "SunChromaLimit", "Sun color limit", &Settings::sunChromaLimit, {}, settings::Range{ 0.0f, 1.0f } }.Help("With Sun color from the weather: how far the sun's color above the atmosphere may move from white, per channel as a share of its brightness; 0 keeps the sun white (the weather's brightness only)."),
 			settings::Field{ "SunFromClearSky", "Sun brightness from the clear sky", &Settings::sunFromClearSky }.Help("The physical sky's sun takes the clear-sky reference's sunlight at the same time of day instead of this weather's, which NAC dims under cloud cover; the same in the reference weather itself. Off follows the weather's sunlight. For review (weather framework W2)."),
 			settings::Field{ "TwilightLift", "Twilight lift", &Settings::twilightLift, {}, settings::Range{ 0.0f, 12.0f } }.Help("Most degrees the sky's sun is raised near the horizon: the climate's sunrise and sunset windows map onto civil twilight (-6 to +6 degrees) as the game lights them; 0 is physical."),
 			settings::Field{ "AuthoredBrightness", "Follow authored brightness", &Settings::authoredBrightness, {}, settings::Range{ 0.0f, 1.0f } }.Help("How far the sky's overall brightness follows the game's authored ambient light (NAC, vanilla), so sky and scene stay consistent; colors and gradients stay physical. 0 is physical."),

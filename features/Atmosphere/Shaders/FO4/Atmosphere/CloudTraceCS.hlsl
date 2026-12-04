@@ -147,7 +147,7 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, float a_
 	const float skyScale = f.skyRadianceScale / Clouds::PI;
 	const bool sunLit = sunDir.z > -0.055;
 	const float3 lightDir = sunLit ? sunDir : moonDir;
-	const float lightIlluminance = (sunLit ? f.sunIlluminance.x : f.moonIlluminance.x * smoothstep(-0.055, -0.12, sunDir.z)) * skyScale;
+	const float3 lightIlluminance = (sunLit ? f.sunIlluminance : f.moonIlluminance * smoothstep(-0.055, -0.12, sunDir.z)) * skyScale;
 	// Self-shadowing: the sheet's thickness toward the light, from here and one blurred sample where a light ray crosses
 	// the middle of a 0.4 km slab (HDRP marches the map; one sample along the light drew no streaks in the prototype).
 	const float elevation = max(dot(up, lightDir), 0.05);
@@ -231,7 +231,7 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 		// Its phase is fixed along the ray.
 		const bool sunLit = sunDir.z > -0.055;
 		const float3 lightDir = sunLit ? sunDir : moonDir;
-		const float lightIlluminance = (sunLit ? f.sunIlluminance.x : f.moonIlluminance.x * smoothstep(-0.055, -0.12, sunDir.z)) * skyScale;
+		const float3 lightIlluminance = (sunLit ? f.sunIlluminance : f.moonIlluminance * smoothstep(-0.055, -0.12, sunDir.z)) * skyScale;
 		const float lightCos = dot(dir, lightDir);
 		const float lightPhase = Clouds::Phase(lightCos, 1.0);
 		// The light's transmittance through the atmosphere, refreshed every 5 km along the ray (it barely changes

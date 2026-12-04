@@ -4,6 +4,7 @@
 #include <d3d11.h>
 
 #include <algorithm>
+#include <array>
 
 // What the Sky & Atmosphere sources share (Atmosphere.cpp and the AtmosphereSky, AtmosphereWeather, AtmosphereFog,
 // AtmosphereClouds and AtmosphereMenu parts); not the feature's interface.
@@ -51,6 +52,7 @@ namespace cs::features::atmosphere::detail
 	};
 
 	Medium MakeMedium(float a_haze, float a_ozone, float a_groundAlbedo);
-	// CPU twin of the transmittance LUT (luminance only), for calibrating the sun and moon illuminance.
+	// CPU twin of the transmittance LUT, for calibrating the sun and moon illuminance: per channel, and its luminance.
+	std::array<float, 3> TransmittanceRgb(float a_altitudeKm, float a_mu, const Medium& a_medium);
 	float TransmittanceLuminance(float a_altitudeKm, float a_mu, const Medium& a_medium);
 }

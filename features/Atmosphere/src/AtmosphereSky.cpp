@@ -191,12 +191,12 @@ namespace cs::features
 				{ kOzone[0] * a_ozone, kOzone[1] * a_ozone, kOzone[2] * a_ozone }, kOzoneCenter, kOzoneHalfWidth, a_groundAlbedo };
 		}
 
-		float TransmittanceLuminance(float a_altitudeKm, float a_mu, const Medium& a_medium)
+		std::array<float, 3> TransmittanceRgb(float a_altitudeKm, float a_mu, const Medium& a_medium)
 		{
 			const float r = kBottomRadius + (std::max)(a_altitudeKm, 0.001f);
 			const float horizonMu = -std::sqrt((std::max)(1.0f - (kBottomRadius * kBottomRadius) / (r * r), 0.0f));
 			if (a_mu < horizonMu)
-				return 0.0f;
+				return {};
 			const float sinTheta = std::sqrt((std::max)(1.0f - a_mu * a_mu, 0.0f));
 			const float b = r * a_mu;
 			const float c = r * r - kTopRadius * kTopRadius;
@@ -213,7 +213,13 @@ namespace cs::features
 				for (int k = 0; k < 3; ++k)
 					depth[k] += Extinction(a_medium, densities, k) * dt;
 			}
-			return Luminance(std::exp(-depth[0]), std::exp(-depth[1]), std::exp(-depth[2]));
+			return { std::exp(-depth[0]), std::exp(-depth[1]), std::exp(-depth[2]) };
+		}
+
+		float TransmittanceLuminance(float a_altitudeKm, float a_mu, const Medium& a_medium)
+		{
+			const auto t = TransmittanceRgb(a_altitudeKm, a_mu, a_medium);
+			return Luminance(t[0], t[1], t[2]);
 		}
 	}
 
@@ -256,7 +262,9 @@ namespace cs::features
 		}
 		p[ATMOSPHERE_ROW_SKY_SUN] = { skySun.x, skySun.y, skySun.z, std::cos(atmosphere::celestial::SunRadius(_settings)) };
 		const float sunLight = _inputs.interior ? 0.0f : sun;
-		p[ATMOSPHERE_ROW_SUN_LIGHT] = { sunLight, sunLight, sunLight, _settings.multipleScattering };
+		// The sun's color above the atmosphere (luminance 1; white unless SunColorFromWeather).
+		p[ATMOSPHERE_ROW_SUN_LIGHT] = { sunLight * _inputs.sunColor.x, sunLight * _inputs.sunColor.y, sunLight * _inputs.sunColor.z, _settings.multipleScattering };
+		p[ATMOSPHERE_ROW_SUN_COLOR] = { _inputs.sunColor.x, _inputs.sunColor.y, _inputs.sunColor.z, 0.0f };
 		p[ATMOSPHERE_ROW_MOON] = { _inputs.moonDir.x, _inputs.moonDir.y, _inputs.moonDir.z, kProducedMarker };
 		// FO4's lights carry no 1/pi (DFLight: diffuse = color * NdotL), so radiance is pi times the physical value.
 		const float moonLight = _inputs.interior ? 0.0f : moon;

@@ -20,6 +20,7 @@
 #include <cmath>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <string>
 
 namespace cs::features
@@ -30,6 +31,63 @@ namespace cs::features
 	{
 		auto* L = cs::log::Get("cs.feature.atmosphere");
 		namespace at = atmosphere;
+
+		// SunColorFromWeather (W2 七.2 item 3a): the sky's sun above the atmosphere from the weather's sunlight, per channel
+		// and history-free. The sunlight the engine blends this frame, before Sky Sync dims it under the horizon, as light
+		// (pow 2.2 times the light's dimmer and the HDR sunlight scale, as the deferred sun pass takes it), over the
+		// transmittance to the sun. Near the horizon that light stops being the sun's (the weather's sunset colors stand for
+		// the twilight, and Sky Sync turns the light off), so from sun z 0.16 down to 0.08 it gives way to the weather's low
+		// sun: its sunlight at its low-sun time (early sunset, late sunrise) with that time's HDR scale, over the
+		// transmittance at z 0.08, kept below as the sun does not dim above the atmosphere (as the luminance calibration
+		// keeps its last measurement, without depending on what came before). The color is the departure from white within
+		// the chroma limit, in the weather's sunrise and sunset times only: in its day time the sun stays white, so the day
+		// sky stays as reviewed. SunFromClearSky takes the clear-sky reference's sunlight colors in place of this weather's.
+		struct WeatherSun
+		{
+			float luminance = 0.0f;
+			DirectX::XMFLOAT3 color{ 1.0f, 1.0f, 1.0f };  // luminance 1
+		};
+
+		std::array<float, 3> AsLight(const RE::NiColor& a_color, float a_scale)
+		{
+			const auto channel = [a_scale](float a_value) { return std::pow((std::max)(a_value, 0.0f), 2.2f) * a_scale; };
+			return { channel(a_color.r), channel(a_color.g), channel(a_color.b) };
+		}
+
+		std::optional<WeatherSun> SunFromWeather(float a_altitudeKm, float a_sunZ, const Medium& a_medium, bool a_clearSky, float a_chromaLimit)
+		{
+			constexpr float kLowSunZ = 0.08f;  // the luminance calibration's lowest sun
+			constexpr float kLiveSunZ = 0.16f;
+			const auto daylight = cs::weather::Current().daylight;
+			cs::engine::SunLightRaw raw;
+			if (!daylight.phase.Valid() || !(daylight.sunlight > 0.0f) || !cs::engine::TryGetSunLightRaw(raw))
+				return std::nullopt;
+			const bool clear = a_clearSky && daylight.clear;
+			const auto live = AsLight(clear ? daylight.clearSunlightColor : daylight.sunlightColor, raw.dimmer * raw.hdrScale);
+			const auto low = AsLight(clear ? daylight.clearLowSunColor : daylight.lowSunColor,
+				raw.dimmer * (daylight.lowSunHdrScale > 0.0f ? daylight.lowSunHdrScale : raw.hdrScale));
+			const auto liveTransmittance = TransmittanceRgb(a_altitudeKm, (std::max)(a_sunZ, kLowSunZ), a_medium);
+			const auto lowTransmittance = TransmittanceRgb(a_altitudeKm, kLowSunZ, a_medium);
+			const float t = std::clamp((a_sunZ - kLowSunZ) / (kLiveSunZ - kLowSunZ), 0.0f, 1.0f);
+			const float liveShare = t * t * (3.0f - 2.0f * t);
+			std::array<float, 3> top{};
+			for (std::size_t k = 0; k < 3; ++k)
+				top[k] = std::lerp(low[k] / (std::max)(lowTransmittance[k], 0.05f), live[k] / (std::max)(liveTransmittance[k], 0.05f), liveShare);
+			WeatherSun sun;
+			sun.luminance = Luminance(top[0], top[1], top[2]);
+			if (!(sun.luminance > 0.0f) || !std::isfinite(sun.luminance))
+				return std::nullopt;
+			// Each channel's departure from the luminance, scaled down together until the largest is within the limit, then
+			// by the share of the sunrise and sunset times; the luminance stays (the weights sum to 1).
+			float spread = 0.0f;
+			for (const float channel : top)
+				spread = (std::max)(spread, std::abs(channel / sun.luminance - 1.0f));
+			const float day = daylight.phase.WeightOf(static_cast<std::uint8_t>(RE::TESWeather::ColorTime::kDay));
+			const float keep = (spread > a_chromaLimit ? a_chromaLimit / spread : 1.0f) * (1.0f - day);
+			sun.color = { 1.0f + (top[0] / sun.luminance - 1.0f) * keep, 1.0f + (top[1] / sun.luminance - 1.0f) * keep,
+				1.0f + (top[2] / sun.luminance - 1.0f) * keep };
+			return sun;
+		}
 
 		// Distance (world units) at which the weather's fog reaches half its density for a haze multiplier of 1. NAC keeps
 		// the fog far distance at 600000 for every weather and sets density through the fog power (clear 0.32, overcast
@@ -417,19 +475,29 @@ namespace cs::features
 			const float haze = _settings.haze * (_settings.weatherHaze ? _inputs.weatherHaze : 1.0f);
 			const Medium medium = MakeMedium(haze, _settings.ozone, _settings.groundAlbedo);
 			const float blend = _inputs.sunIlluminance > 0.0f && _snapFrames == 0 ? 1.0f - std::exp(-delta / 1.0f) : 1.0f;
-			if (Dot(toLight, _inputs.sunDir) > 0.995f && _inputs.sunDir.z > 0.08f) {
+			const auto weatherSun = _settings.sunColorFromWeather ?
+			                            SunFromWeather(_inputs.cameraAltitudeKm, _inputs.sunDir.z, medium, _settings.sunFromClearSky, _settings.sunChromaLimit) :
+			                            std::nullopt;
+			if (weatherSun) {
+				_inputs.sunColor = weatherSun->color;
+				_inputs.sunIlluminance = std::lerp(_inputs.sunIlluminance, weatherSun->luminance, _inputs.sunIlluminance > 0.0f ? blend : 1.0f);
+			} else {
+				_inputs.sunColor = { 1.0f, 1.0f, 1.0f };
+			}
+			const bool lightIsSun = Dot(toLight, _inputs.sunDir) > 0.995f && _inputs.sunDir.z > 0.08f;
+			if (lightIsSun && !weatherSun) {
 				// SunFromClearSky: the clear sky's sunlight at the same time of day in place of this weather's (the same in the
-				// reference weather). Sky Sync's dimming and the light's own scale stay in, as they scale both alike.
+				// reference weather), as light (pow 2.2). Sky Sync's dimming and the light's own scale stay in, as they scale
+				// both alike.
 				float sunLuminance = luminance;
 				if (_settings.sunFromClearSky) {
-					const auto daylight = cs::weather::Current().daylight;
-					if (daylight.sunlight > 1e-4f && daylight.clearSunlight > 0.0f)
-						sunLuminance *= daylight.clearSunlight / daylight.sunlight;
+					if (const float ratio = cs::weather::Current().daylight.LinearRatio(); ratio > 1e-4f)
+						sunLuminance /= ratio;
 				}
 				const float transmittance = TransmittanceLuminance(_inputs.cameraAltitudeKm, _inputs.sunDir.z, medium);
 				const float measured = sunLuminance / (std::max)(transmittance, 0.05f);
 				_inputs.sunIlluminance = std::lerp(_inputs.sunIlluminance, measured, _inputs.sunIlluminance > 0.0f ? blend : 1.0f);
-			} else if (_inputs.moonVisible && Dot(toLight, _inputs.moonDir) > 0.995f && _inputs.moonDir.z > 0.08f) {
+			} else if (!lightIsSun && _inputs.moonVisible && Dot(toLight, _inputs.moonDir) > 0.995f && _inputs.moonDir.z > 0.08f) {
 				const float transmittance = TransmittanceLuminance(_inputs.cameraAltitudeKm, _inputs.moonDir.z, medium);
 				const float measured = luminance / (std::max)(transmittance, 0.05f);
 				const float moonBlend = _inputs.moonIlluminance > 0.0f && _snapFrames == 0 ? 1.0f - std::exp(-delta / 1.0f) : 1.0f;

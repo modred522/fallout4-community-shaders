@@ -6,6 +6,8 @@
 #include "World/Weather/DayPhase.h"
 #include "World/Weather/Description.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -54,9 +56,33 @@ namespace cs::weather
 		bool clearFromPacks = false;
 		// The reference's sunlight luminance at the same time of day; 0 without a phase or a reference.
 		float clearSunlight = 0.0f;
+		// The colors themselves, as the engine keeps them (gamma: the directional light is their power 2.2): this frame's
+		// blend before Sky Sync dims it under the horizon, and the reference's at the same times.
+		RE::NiColor sunlightColor{};
+		RE::NiColor clearSunlightColor{};
+		// The low sun (SunColorFromWeather): the sunlight at the weather's low-sun time, early sunset after noon and late
+		// sunrise before, the current and the last weather weighted as the engine weighted this frame's blend; the
+		// reference's at that time; and the time's imagespace HDR sunlight scale, 0 when a weather has no imagespace there.
+		RE::NiColor lowSunColor{};
+		RE::NiColor clearLowSunColor{};
+		float lowSunHdrScale = 0.0f;
 
-		// This frame's sunlight over the clear sky's; 0 when either is unknown.
+		// This frame's sunlight over the clear sky's, in the colors' gamma; 0 when either is unknown.
 		[[nodiscard]] float Ratio() const noexcept { return clearSunlight > 0.0f ? sunlight / clearSunlight : 0.0f; }
+
+		// The luminance of a sky color as light: pow(color, 2.2), as the deferred sun pass takes the directional light.
+		[[nodiscard]] static float LinearLuminance(const RE::NiColor& a_color) noexcept
+		{
+			const auto linear = [](float a_value) { return std::pow((std::max)(a_value, 0.0f), 2.2f); };
+			return 0.2126f * linear(a_color.r) + 0.7152f * linear(a_color.g) + 0.0722f * linear(a_color.b);
+		}
+
+		// The same ratio in linear light, as the ground receives it; 0 when either is unknown.
+		[[nodiscard]] float LinearRatio() const noexcept
+		{
+			const float reference = clearSunlight > 0.0f ? LinearLuminance(clearSunlightColor) : 0.0f;
+			return reference > 0.0f ? LinearLuminance(sunlightColor) / reference : 0.0f;
+		}
 	};
 
 	// This frame's weather.

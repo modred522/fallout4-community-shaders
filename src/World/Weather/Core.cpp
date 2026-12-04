@@ -13,6 +13,7 @@
 #include "RE/S/Sky.h"
 #include "RE/T/TESClimate.h"
 #include "RE/T/TESDataHandler.h"
+#include "RE/T/TESImageSpace.h"
 #include "RE/T/TESWeather.h"
 #include "RE/W/WeatherEntry.h"
 
@@ -130,7 +131,18 @@ namespace cs::weather
 			return *reinterpret_cast<const ColorTable*>(&a_weather.colorData);
 		}
 
-		// The engine's blend of one color type of a weather at a phase, through the original Sky::SetColor.
+		// A blend through the original Sky::SetColor.
+		RE::NiColor Blend(RE::Sky& a_sky, const RE::Sky::COLOR_BLEND& a_blend)
+		{
+			RE::NiColor color{};
+			if (g_colorCapture.load(std::memory_order_acquire))
+				Sky_SetColor::func(&a_sky, color, &a_blend, 0.0f);
+			else
+				a_sky.SetColor(color, a_blend, 0.0f);
+			return color;
+		}
+
+		// The engine's blend of one color type of a weather at a phase.
 		RE::NiColor BlendAt(RE::Sky& a_sky, const RE::TESWeather& a_weather, std::size_t a_type, const DayPhase& a_phase)
 		{
 			RE::Sky::COLOR_BLEND blend{};
@@ -140,12 +152,22 @@ namespace cs::weather
 				blend.colors[k] = a_weather.colorData[a_type][a_phase.times[k]];
 				blend.weights[k] = a_phase.weights[k];
 			}
-			RE::NiColor color{};
-			if (g_colorCapture.load(std::memory_order_acquire))
-				Sky_SetColor::func(&a_sky, color, &blend, 0.0f);
-			else
-				a_sky.SetColor(color, blend, 0.0f);
-			return color;
+			return Blend(a_sky, blend);
+		}
+
+		// One color type at one time, the current weather and the last one weighted by a_currentShare as the engine weights
+		// a transition (colors 0 and 2 of its blend).
+		RE::NiColor BlendTime(RE::Sky& a_sky, const RE::TESWeather& a_current, const RE::TESWeather* a_last, float a_currentShare, std::size_t a_type,
+			std::size_t a_time)
+		{
+			RE::Sky::COLOR_BLEND blend{};
+			blend.colors[0] = a_current.colorData[a_type][a_time];
+			blend.weights[0] = a_last ? a_currentShare : 1.0f;
+			if (a_last) {
+				blend.colors[2] = a_last->colorData[a_type][a_time];
+				blend.weights[2] = 1.0f - a_currentShare;
+			}
+			return Blend(a_sky, blend);
 		}
 
 		struct ClearReferenceCache
@@ -254,6 +276,7 @@ namespace cs::weather
 				return daylight;
 			std::vector<ColorBlendCall> calls;
 			RE::NiColor sunlight{};
+			std::array<float, 4> sunlightWeights{ 1.0f, 0.0f, 0.0f, 0.0f };
 			{
 				auto& capture = GetColorCapture();
 				const std::scoped_lock lock(capture.mutex);
@@ -266,14 +289,37 @@ namespace cs::weather
 						calls.push_back(capture.calls[type]);
 				}
 				sunlight = capture.sunlight;
+				if (capture.frames[RE::TESWeather::kSunlight] == latest)
+					std::ranges::copy(capture.calls[RE::TESWeather::kSunlight].weights, sunlightWeights.begin());
 			}
 			daylight.phase = ResolveDayPhase(calls, &TableOf(*a_moment.current), a_moment.last ? &TableOf(*a_moment.last) : nullptr, a_previous);
 			if (!daylight.phase.Valid())
 				return daylight;
 			daylight.sunlight = Luminance(sunlight);
+			daylight.sunlightColor = sunlight;
 			daylight.clear = PickClearReference(a_catalog, a_sky.currentClimate, &daylight.clearFromPacks);
+			if (daylight.clear) {
+				daylight.clearSunlightColor = BlendAt(a_sky, *daylight.clear, RE::TESWeather::kSunlight, daylight.phase);
+				daylight.clearSunlight = Luminance(daylight.clearSunlightColor);
+			}
+			// The low sun, with the current weather's share of this frame's sunlight blend (its colors 0 and 1).
+			const auto lowTime = static_cast<std::size_t>(
+				a_moment.hour < 12.0f ? RE::TESWeather::ColorTime::kLateSunrise : RE::TESWeather::ColorTime::kEarlySunset);
+			const float currentWeight = sunlightWeights[0] + sunlightWeights[1];
+			const float lastWeight = sunlightWeights[2] + sunlightWeights[3];
+			const auto* last = a_moment.last != a_moment.current ? a_moment.last : nullptr;
+			const float currentShare = last && currentWeight + lastWeight > 0.0f ? currentWeight / (currentWeight + lastWeight) : 1.0f;
+			daylight.lowSunColor = BlendTime(a_sky, *a_moment.current, last, currentShare, RE::TESWeather::kSunlight, lowTime);
 			if (daylight.clear)
-				daylight.clearSunlight = Luminance(BlendAt(a_sky, *daylight.clear, RE::TESWeather::kSunlight, daylight.phase));
+				daylight.clearLowSunColor = BlendTime(a_sky, *daylight.clear, nullptr, 1.0f, RE::TESWeather::kSunlight, lowTime);
+			const auto hdrScale = [lowTime](const RE::TESWeather* a_weather) {
+				const auto* space = a_weather->imageSpace[lowTime];
+				return space ? space->data.hdrData.sunlightScale : 0.0f;
+			};
+			const float currentScale = hdrScale(a_moment.current);
+			const float lastScale = last ? hdrScale(last) : currentScale;
+			if (currentScale > 0.0f && lastScale > 0.0f)
+				daylight.lowSunHdrScale = std::lerp(lastScale, currentScale, currentShare);
 			return daylight;
 		}
 

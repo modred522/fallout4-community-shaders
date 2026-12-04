@@ -48,6 +48,17 @@ namespace cs::weather
 		bool ambiguous = false;
 
 		[[nodiscard]] bool Valid() const noexcept { return times[0] != kNoTime; }
+
+		// The weight of one TESWeather::ColorTime in the blend; 0 when it is not one of the two.
+		[[nodiscard]] constexpr float WeightOf(std::uint8_t a_time) const noexcept
+		{
+			float weight = 0.0f;
+			for (std::size_t k = 0; k < times.size(); ++k) {
+				if (times[k] == a_time)
+					weight += weights[k];
+			}
+			return weight;
+		}
 	};
 
 	namespace detail

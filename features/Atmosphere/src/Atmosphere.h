@@ -84,6 +84,8 @@ namespace cs::features
 			float cameraAltitudeKm = 0.01f;
 			// Measured top-of-atmosphere illuminance (luminance, FO4 light units); 0 until measured.
 			float sunIlluminance = 0.0f;
+			// The sun's color above the atmosphere, luminance 1: white, or the weather's with SunColorFromWeather.
+			DirectX::XMFLOAT3 sunColor{ 1.0f, 1.0f, 1.0f };
 			float moonIlluminance = 0.0f;
 			// Distance at which the weather's fog reaches half its density (world units).
 			float fogFar = 0.0f;

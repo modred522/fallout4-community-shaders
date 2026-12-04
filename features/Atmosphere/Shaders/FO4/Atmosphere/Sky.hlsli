@@ -83,7 +83,7 @@ namespace Atmosphere
 		// Before any branch: the disc's edge takes the angle's screen derivative.
 		const float3 disc = Celestial::Disc(a_dir, f.sunDisc, f.sunRadius);
 		[branch] if (a_inReflection || !any(disc > 0.0)) return 0.0;
-		return disc * f.sunLuminance * CameraTransmittance(a_dir) * SkyFogTransmittance(a_dir, a_uv) * CloudVisibility(a_dir);
+		return disc * f.sunLuminance * f.sunColor * CameraTransmittance(a_dir) * SkyFogTransmittance(a_dir, a_uv) * CloudVisibility(a_dir);
 	}
 
 	// The game's phase texture at the luminance of the moonlight the game casts, through the same atmosphere, fog and

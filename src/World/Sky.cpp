@@ -109,6 +109,20 @@ namespace cs::engine
 		}
 	}
 
+	bool TryGetSunLightRaw(SunLightRaw& a_raw) noexcept
+	{
+		auto* sky = RE::Sky::GetSingleton();
+		if (!sky || !sky->sun || !sky->sun->light)
+			return false;
+		const auto* light = reinterpret_cast<const RE::NiLight*>(sky->sun->light.get());
+		a_raw.diffuse = { light->diff.r, light->diff.g, light->diff.b };
+		a_raw.dimmer = light->dimmer;
+		a_raw.hdrScale = 1.0f;
+		if (const auto* imageSpace = RE::ImageSpaceManager::GetSingleton())
+			a_raw.hdrScale = imageSpace->currentEOFData.baseData.hdrData.sunlightScale;
+		return std::isfinite(a_raw.dimmer) && std::isfinite(a_raw.hdrScale);
+	}
+
 	bool TryGetSunLightColor(DirectX::XMFLOAT3& a_color) noexcept
 	{
 		// BSDFLightShader::SetupGeometry: pow(diffuse, 2.2) * dimmer * HDR sunlight scale.

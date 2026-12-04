@@ -60,7 +60,9 @@
 // The sun and moon the sky draws itself (FO4/Atmosphere/Sky.hlsli Sun and Moon): x the sun disc's mean luminance and y
 // the full texture moon's, above the atmosphere (FO4 units), z 1 while the sky draws them (outdoors), w reserved.
 #define ATMOSPHERE_ROW_CELESTIAL 22
-// Row 23 is reserved.
+// rgb the sun's color above the atmosphere at luminance 1 (white unless Sky & Atmosphere's SunColorFromWeather; the sun's
+// illuminance in ATMOSPHERE_ROW_SUN_LIGHT carries it), for the drawn disc; w reserved.
+#define ATMOSPHERE_ROW_SUN_COLOR 23
 #define ATMOSPHERE_ROW_COUNT 24
 
 #endif
