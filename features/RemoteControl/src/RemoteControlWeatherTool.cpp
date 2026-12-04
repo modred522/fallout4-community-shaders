@@ -1,11 +1,14 @@
 #include "RemoteControlTools.h"
 
+#include "Feature.h"
+#include "Settings/SettingsJson.h"
 #include "World/EditorIDs.h"
 #include "World/GameTime.h"
 #include "World/Sky.h"
 #include "World/Weather.h"
 #include "World/Weather/Core.h"
 #include "World/WeatherControl.h"
+#include "World/WeatherProfiles.h"
 
 #include "RE/T/TESForm.h"
 #include "RE/T/TESWeather.h"
@@ -14,11 +17,13 @@
 #include <cctype>
 #include <charconv>
 #include <format>
+#include <functional>
 #include <optional>
 #include <set>
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace cs::features::remote_control
 {
@@ -302,6 +307,219 @@ namespace cs::features::remote_control
 			});
 		}
 
+		// ---- Your per-weather overrides by block (W2 step 6), the blocks the Weather page edits.
+
+		// A block your overrides of a weather (or "@template") go into: the weather core's description, then each feature's.
+		struct OverrideBlock
+		{
+			std::string name;  // "description", or the feature's short name
+			weather::Profiles* profiles = nullptr;
+			std::function<feature_config::WriteResult()> save;
+			const Feature* feature = nullptr;  // null for the description
+		};
+
+		std::vector<OverrideBlock> OverrideBlocks()
+		{
+			std::vector<OverrideBlock> blocks;
+			blocks.push_back({ .name = "description", .profiles = &weather::GetDescriptionBlock(), .save = [] { return weather::SaveDescription(); } });
+			for (auto* feature : FeatureManager::Get().GetAll()) {
+				auto* profiles = feature->GetWeatherProfiles();
+				if (!profiles)
+					continue;
+				const std::string configKey(feature->GetConfigKey());
+				blocks.push_back({ .name = std::string(feature->GetName()), .profiles = profiles, .save = [configKey, profiles] { return weather::Save(configKey, *profiles); }, .feature = feature });
+			}
+			return blocks;
+		}
+
+		Json BlockNames()
+		{
+			auto names = Json::array();
+			for (const auto& block : OverrideBlocks())
+				names.push_back(block.name);
+			return names;
+		}
+
+		// One block by name (case ignored), or all of them for an empty name.
+		std::vector<OverrideBlock> SelectBlocks(const std::string& a_name, std::string& a_error)
+		{
+			auto blocks = OverrideBlocks();
+			if (a_name.empty())
+				return blocks;
+			for (auto& block : blocks) {
+				if (EqualsIgnoreCase(block.name, a_name))
+					return { std::move(block) };
+			}
+			a_error = "no block by that name";
+			return {};
+		}
+
+		// The identity an override is kept under: "@template" for a template the packs define, else a loaded weather's key
+		// ("current": the current weather's); empty with a_error when there is none.
+		std::string OverrideIdentity(std::string_view a_name, std::string& a_error)
+		{
+			if (a_name.starts_with('@')) {
+				if (weather::GetCatalog()->HasTemplate(a_name.substr(1)))
+					return std::string(a_name);
+				a_error = "no template by that name (list shows them)";
+				return {};
+			}
+			const RE::TESWeather* found = EqualsIgnoreCase(a_name, "current") ? weather::Current().current : Lookup(a_name);
+			if (!found) {
+				a_error = "no loaded weather by that name";
+				return {};
+			}
+			return engine::WeatherKey(found);
+		}
+
+		// An origin's value (TOML, as the settings file writes it) as JSON; the text itself when it does not parse.
+		Json OriginValue(const std::string& a_value)
+		{
+			try {
+				const auto parsed = settings::TomlToJson(toml::parse("v = " + a_value));
+				if (const auto found = parsed.find("v"); found != parsed.end())
+					return *found;
+			} catch (const std::exception&) {
+			}
+			return a_value;
+		}
+
+		// One block's view of an identity: your override (null without one), whether it is active, and every variable's
+		// value with its source: your override, a data pack's layer (its pack and the layer, "@template" or the weather), or
+		// below them the feature's settings (the defaults for the description).
+		Json BlockJson(const OverrideBlock& a_block, const std::string& a_identity)
+		{
+			const auto variables = a_block.profiles->Variables();
+			const auto stored = a_block.profiles->Get(a_identity);
+			const toml::table base = a_block.profiles->Base(a_identity).value_or(a_block.feature ? FeatureManager::Get().SnapshotLiveSettings(*a_block.feature).value_or(toml::table{}) : settings::DefaultValues(variables));
+			const auto baseJson = settings::TomlToJson(base);
+			const auto origins = a_block.profiles->Origins(a_identity);
+			Json values = Json::object();
+			for (const auto& field : variables) {
+				const auto origin = std::ranges::find(origins, field.key, &weather::Origin::key);
+				if (origin != origins.end()) {
+					values[field.key] = { { "value", OriginValue(origin->value) }, { "source", origin->pack.empty() ? "override" : "pack" }, { "layer", origin->identity }, { "pack", origin->pack } };
+				} else {
+					const auto found = baseJson.find(field.key);
+					values[field.key] = { { "value", found != baseJson.end() ? *found : Json(nullptr) }, { "source", a_block.feature ? "settings" : "default" } };
+				}
+			}
+			return { { "block", a_block.name }, { "override", stored ? settings::TomlToJson(*stored) : Json(nullptr) }, { "active", a_block.profiles->IsActive(a_identity) }, { "values", std::move(values) } };
+		}
+
+		Json SavedJson(const OverrideBlock& a_block, Json a_result)
+		{
+			const auto saved = a_block.save();
+			a_result["saved"] = saved.success;
+			if (!saved)
+				a_result["saveError"] = saved.error;
+			return a_result;
+		}
+
+		Json OverrideGet(const Json& a_args)
+		{
+			const auto name = a_args.value("weather", std::string{ "current" });
+			const auto blockName = a_args.value("block", std::string{});
+			return OnFrame([name, blockName]() -> Json {
+				std::string error;
+				const auto identity = OverrideIdentity(name, error);
+				if (identity.empty())
+					return Error(error, { { "weather", name } });
+				const auto blocks = SelectBlocks(blockName, error);
+				if (blocks.empty())
+					return Error(error, { { "block", blockName }, { "blocks", BlockNames() } });
+				auto result = Json::array();
+				for (const auto& block : blocks)
+					result.push_back(BlockJson(block, identity));
+				return { { "identity", identity }, { "blocks", std::move(result) } };
+			});
+		}
+
+		Json OverrideSet(const Json& a_args)
+		{
+			const auto name = a_args.value("weather", std::string{});
+			const auto blockName = a_args.value("block", std::string{});
+			if (name.empty() || blockName.empty())
+				return Error("override needs weather (a key, a form ID, an editor ID, \"current\" or \"@template\") and block", { { "blocks", BlockNames() } });
+			const auto values = a_args.find("values");
+			if (values == a_args.end() || !values->is_object() || values->empty())
+				return Error("override needs values: an object of variable names and values");
+			auto converted = settings::JsonToToml(*values);
+			if (!converted)
+				return Error(converted.error());
+			const bool enabled = OptionalBool(a_args, "enabled").value_or(true);
+			const bool save = OptionalBool(a_args, "save").value_or(false);
+			return OnFrame([name, blockName, table = std::move(*converted), enabled, save]() -> Json {
+				std::string error;
+				const auto identity = OverrideIdentity(name, error);
+				if (identity.empty())
+					return Error(error, { { "weather", name } });
+				const auto blocks = SelectBlocks(blockName, error);
+				if (blocks.empty())
+					return Error(error, { { "block", blockName }, { "blocks", BlockNames() } });
+				const auto& block = blocks.front();
+				// Onto your override as it is: the values given replace theirs, the others stay.
+				toml::table profile = block.profiles->Get(identity).value_or(toml::table{});
+				for (const auto& [key, node] : table)
+					profile.insert_or_assign(key, node);
+				profile.insert_or_assign(weather::kEnabledKey, enabled);
+				if (!block.profiles->Set(identity, &profile, error))
+					return Error(error, { { "block", block.name } });
+				auto result = BlockJson(block, identity);
+				result["identity"] = identity;
+				return save ? SavedJson(block, std::move(result)) : result;
+			});
+		}
+
+		Json OverrideClear(const Json& a_args)
+		{
+			const auto name = a_args.value("weather", std::string{});
+			if (name.empty())
+				return Error("clear needs weather (a key, a form ID, an editor ID, \"current\" or \"@template\"); block and variables are optional");
+			const auto blockName = a_args.value("block", std::string{});
+			std::vector<std::string> names;
+			if (const auto found = a_args.find("variables"); found != a_args.end() && !found->is_null()) {
+				if (!found->is_array())
+					return Error("variables must be an array of variable names");
+				for (const auto& entry : *found) {
+					if (!entry.is_string())
+						return Error("variables must be an array of variable names");
+					names.push_back(entry.get<std::string>());
+				}
+			}
+			const bool save = OptionalBool(a_args, "save").value_or(false);
+			return OnFrame([name, blockName, names, save]() -> Json {
+				std::string error;
+				const auto identity = OverrideIdentity(name, error);
+				if (identity.empty())
+					return Error(error, { { "weather", name } });
+				const auto blocks = SelectBlocks(blockName, error);
+				if (blocks.empty())
+					return Error(error, { { "block", blockName }, { "blocks", BlockNames() } });
+				auto cleared = Json::array();
+				for (const auto& block : blocks) {
+					auto profile = block.profiles->Get(identity);
+					if (!profile)
+						continue;
+					// Some variables: the override stays while it sets any other; all of them: it goes.
+					bool keep = false;
+					if (!names.empty()) {
+						for (const auto& variable : names)
+							profile->erase(variable);
+						for (const auto& [key, node] : *profile) {
+							(void)node;
+							keep = keep || key.str() != weather::kEnabledKey;
+						}
+					}
+					if (!block.profiles->Set(identity, keep ? &*profile : nullptr, error))
+						return Error(error, { { "block", block.name } });
+					Json entry{ { "block", block.name }, { "removed", keep ? "variables" : "override" } };
+					cleared.push_back(save ? SavedJson(block, std::move(entry)) : entry);
+				}
+				return { { "identity", identity }, { "cleared", std::move(cleared) } };
+			});
+		}
+
 		Json Handle(const Json& a_args)
 		{
 			const auto action = a_args.value("action", std::string{ "state" });
@@ -321,13 +539,19 @@ namespace cs::features::remote_control
 				return Review(a_args);
 			if (action == "reload")
 				return OnFrame([]() -> Json { weather::LoadPacks(); return { { "catalog", CatalogJson(*weather::GetCatalog()) } }; });
-			return Error("unknown action (state|list|set|unlock|reset|time|review|reload)", { { "action", action } });
+			if (action == "get")
+				return OverrideGet(a_args);
+			if (action == "override")
+				return OverrideSet(a_args);
+			if (action == "clear")
+				return OverrideClear(a_args);
+			return Error("unknown action (state|list|set|unlock|reset|time|review|reload|get|override|clear)", { { "action", action } });
 		}
 	}
 
 	const Tool kWeatherTool{
 		"communityshaders.weather",
-		R"({"description":"The weather and the time of day for reviews and surveys, through the weather core (data packs in Data/F4SE/Plugins/FO4CommunityShaders/Weather). Action-dispatched; every action runs at the frame boundary, and a change reaches the renderers on the following frames, so poll state to see it. state (default): {current, previous (the weather a transition comes from, held to its end), engineLast (the engine's lastWeather key), pct, transitioning, skyHour, gameHour, timePaused, timeScale, locked (key or null), fullSky, interior (the weather's layers do not apply), skySaturation, daylight:{times:[{time,index,weight}] (the engine's two weather color times; empty when not read), ambiguous, sunlight (luminance of the engine's sunlight color), clear (the clear-sky reference key), clearFromPacks, clearSunlight (its sunlight at the same times), ratio, linearRatio (the same as light, pow 2.2), sunlightColor and clearSunlightColor (gamma, as the engine blends them), lowSunColor and clearLowSunColor (the same at the low-sun time: early sunset after noon, late sunrise before), lowSunHdrScale (that time's imagespace HDR sunlight scale, 0 when unknown), sunlightBlend:{colors,weights} (the engine's last sunlight blend)}, sunLight:{diffuse (gamma, after Sky Sync), dimmer, hdrScale} or null, climate:{sunriseBegin,sunriseEnd,sunsetBegin,sunsetEnd} in hours or null, catalog:{packs,templates,weathers,review,generation,warnings}}; a weather is {key,description,editorId,formId,flags,covered,tinted,foggy,template,templateOrigin (a pack, "inferred" or "flags"),inferred (the inferrer's template from the record),inferredReason,levels} or null. list: every loaded weather {key,description,formId,flags,template,inferred,listed (a pack lists it)}, the template names and the review stops; optional filter matches the description (the key, and the editor ID where one is known). set: params weather (a key such as 0x1c8556~fallout4.esm, a form ID as the console takes it such as 001C8556, or an editor ID where one is known, as the description shows), instant (default true: no transition), lock (default true: held against the climate and scripts, after the transition when there is one; false also releases a lock) -> {applied, instant, locked}. unlock: releases the lock; the weather stays until the climate moves it. reset: releases the lock and returns to the climate's weather. time: params hour (0-24, sets the game hour) and/or pause (true stops game time, false lets it run) -> {gameHour, timePaused}. review: no params lists the stops (Review.toml); index (0-based) or label shows one as the Weather page's review sequence does (its weather at once and locked, time paused, its hour) -> {stop, applied}. reload: reads the packs again -> {catalog}.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["state","list","set","unlock","reset","time","review","reload"]},"weather":{"type":"string"},"instant":{"type":"boolean"},"lock":{"type":"boolean"},"hour":{"type":"number","minimum":0,"maximum":24},"pause":{"type":"boolean"},"index":{"type":"integer","minimum":0},"label":{"type":"string"},"filter":{"type":"string"}}}})",
+		R"({"description":"The weather and the time of day for reviews and surveys, through the weather core (data packs in Data/F4SE/Plugins/FO4CommunityShaders/Weather). Action-dispatched; every action runs at the frame boundary, and a change reaches the renderers on the following frames, so poll state to see it. state (default): {current, previous (the weather a transition comes from, held to its end), engineLast (the engine's lastWeather key), pct, transitioning, skyHour, gameHour, timePaused, timeScale, locked (key or null), fullSky, interior (the weather's layers do not apply), skySaturation, daylight:{times:[{time,index,weight}] (the engine's two weather color times; empty when not read), ambiguous, sunlight (luminance of the engine's sunlight color), clear (the clear-sky reference key), clearFromPacks, clearSunlight (its sunlight at the same times), ratio, linearRatio (the same as light, pow 2.2), sunlightColor and clearSunlightColor (gamma, as the engine blends them), lowSunColor and clearLowSunColor (the same at the low-sun time: early sunset after noon, late sunrise before), lowSunHdrScale (that time's imagespace HDR sunlight scale, 0 when unknown), sunlightBlend:{colors,weights} (the engine's last sunlight blend)}, sunLight:{diffuse (gamma, after Sky Sync), dimmer, hdrScale} or null, climate:{sunriseBegin,sunriseEnd,sunsetBegin,sunsetEnd} in hours or null, catalog:{packs,templates,weathers,review,generation,warnings}}; a weather is {key,description,editorId,formId,flags,covered,tinted,foggy,template,templateOrigin (a pack, "inferred" or "flags"),inferred (the inferrer's template from the record),inferredReason,levels} or null. list: every loaded weather {key,description,formId,flags,template,inferred,listed (a pack lists it)}, the template names and the review stops; optional filter matches the description (the key, and the editor ID where one is known). set: params weather (a key such as 0x1c8556~fallout4.esm, a form ID as the console takes it such as 001C8556, or an editor ID where one is known, as the description shows), instant (default true: no transition), lock (default true: held against the climate and scripts, after the transition when there is one; false also releases a lock) -> {applied, instant, locked}. unlock: releases the lock; the weather stays until the climate moves it. reset: releases the lock and returns to the climate's weather. time: params hour (0-24, sets the game hour) and/or pause (true stops game time, false lets it run) -> {gameHour, timePaused}. review: no params lists the stops (Review.toml); index (0-based) or label shows one as the Weather page's review sequence does (its weather at once and locked, time paused, its hour) -> {stop, applied}. reload: reads the packs again -> {catalog}. Your per-weather overrides, by block (the Weather page's: \"description\", the weather core's, and each feature's with weather variables, by its short name such as Atmosphere), for weather (a key, a form ID, an editor ID, \"current\", or \"@template\" for a template): get (weather defaults to current; block optional, all without) -> {identity, blocks:[{block, override (your table with __enabled, or null), active, values:{Variable:{value, source: override|pack|settings|default, layer, pack}}}]}. override: params block, values (an object of variables and values; merged into your override, the others kept), enabled (default true), save (default false: live only, until cleared or the game restarts; the Weather page's next save of that block writes it too; true writes it as the page does) -> the block as get shows it, with identity. clear: params block (optional: every block), variables (optional: only these, the override goes when none is left), save (default false) -> {identity, cleared:[{block, removed}]}.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["state","list","set","unlock","reset","time","review","reload","get","override","clear"]},"weather":{"type":"string"},"instant":{"type":"boolean"},"lock":{"type":"boolean"},"hour":{"type":"number","minimum":0,"maximum":24},"pause":{"type":"boolean"},"index":{"type":"integer","minimum":0},"label":{"type":"string"},"filter":{"type":"string"},"block":{"type":"string"},"values":{"type":"object"},"enabled":{"type":"boolean"},"save":{"type":"boolean"},"variables":{"type":"array","items":{"type":"string"}}}}})",
 		&Handle
 	};
 }
