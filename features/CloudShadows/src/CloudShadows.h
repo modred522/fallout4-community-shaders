@@ -46,9 +46,18 @@ namespace cs::features
 		{
 			return IsEnabled() && IsHealthy() && _cubeUAV ? OcclusionTarget{ _cubeUAV.get(), _cubeSize } : OcclusionTarget{};
 		}
-		// The shadow opacity the sun lighting uses this frame (the weather's override outdoors), so other consumers shadow
-		// alike.
+		// The shadow opacity the sun lighting uses this frame (the weather's override outdoors, then another feature's
+		// request), so other consumers shadow alike.
 		[[nodiscard]] float GetOpacity() const noexcept { return _opacity.load(std::memory_order_relaxed); }
+		// The weather's opacity this frame, before another feature's request.
+		[[nodiscard]] float GetWeatherOpacity() const noexcept { return _weatherOpacity.load(std::memory_order_relaxed); }
+		// Another feature's opacity (Sky & Atmosphere's CloudLitSun): from the next frame the shadows move from the weather's
+		// opacity toward it by the share; a share of 0 for none. Any thread.
+		void RequestOpacity(float a_opacity, float a_share) noexcept
+		{
+			_requestedOpacity.store(a_opacity, std::memory_order_relaxed);
+			_requestedShare.store(a_share, std::memory_order_relaxed);
+		}
 
 		std::string_view GetName() const override { return "CloudShadows"; }
 		std::string_view GetDisplayName() const override { return "Cloud Shadows"; }
@@ -114,6 +123,9 @@ namespace cs::features
 		// The opacity a weather overrides, evaluated once a frame in WriteSharedData.
 		weather::Block<std::remove_cv_t<decltype(cloud_shadows::kSchema)>> _weather{ "cloudshadows", cloud_shadows::kSchema, cloud_shadows::kWeatherVariables };
 		std::atomic<float> _opacity{ Settings{}.Opacity };
+		std::atomic<float> _weatherOpacity{ Settings{}.Opacity };
+		std::atomic<float> _requestedOpacity{ 1.0f };  // RequestOpacity
+		std::atomic<float> _requestedShare{ 0.0f };
 
 		// Render thread only.
 		winrt::com_ptr<ID3D11Texture2D> _cube;

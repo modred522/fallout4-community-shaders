@@ -264,7 +264,7 @@ namespace cs::features
 		const float sunLight = _inputs.interior ? 0.0f : sun;
 		// The sun's color above the atmosphere (luminance 1; white unless SunColorFromWeather).
 		p[ATMOSPHERE_ROW_SUN_LIGHT] = { sunLight * _inputs.sunColor.x, sunLight * _inputs.sunColor.y, sunLight * _inputs.sunColor.z, _settings.multipleScattering };
-		p[ATMOSPHERE_ROW_SUN_COLOR] = { _inputs.sunColor.x, _inputs.sunColor.y, _inputs.sunColor.z, 0.0f };
+		p[ATMOSPHERE_ROW_SUN_COLOR] = { _inputs.sunColor.x, _inputs.sunColor.y, _inputs.sunColor.z, _inputs.groundSunGain - 1.0f };
 		p[ATMOSPHERE_ROW_MOON] = { _inputs.moonDir.x, _inputs.moonDir.y, _inputs.moonDir.z, kProducedMarker };
 		// FO4's lights carry no 1/pi (DFLight: diffuse = color * NdotL), so radiance is pi times the physical value.
 		const float moonLight = _inputs.interior ? 0.0f : moon;

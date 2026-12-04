@@ -73,6 +73,9 @@ namespace cs::features
 			float scale = 1.0f;                   // on the luminance as light
 		};
 		void SetSunlightAdjust(const SunlightAdjust& a_adjust);
+		// What the adjustment did to the directional light's luminance as light at the last color update (the light over
+		// the light without it; 1 when none applied), so a reader of the light can take it back out.
+		[[nodiscard]] float AppliedSunlightGain() const noexcept { return _sunlightGain.load(std::memory_order_relaxed); }
 
 		bool ProducesTelemetry() const override { return true; }
 		void CollectTelemetry(telemetry::Sink& a_sink) const override;
@@ -83,7 +86,8 @@ namespace cs::features
 		std::atomic<float> _godrayScale{ 1.0f };
 		std::atomic_bool _godrayHook{ false };
 		std::mutex _adjustMutex;
-		SunlightAdjust _sunlightAdjust;  // SetSunlightAdjust; read by the color update
+		SunlightAdjust _sunlightAdjust;            // SetSunlightAdjust; read by the color update
+		std::atomic<float> _sunlightGain{ 1.0f };  // AppliedSunlightGain; written by the color update
 
 		settings::LiveSettingsAccess* GetLiveSettings() override { return &_live; }
 

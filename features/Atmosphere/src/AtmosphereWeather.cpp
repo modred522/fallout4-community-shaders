@@ -3,6 +3,7 @@
 #include "Atmosphere.h"
 #include "AtmosphereInternal.h"
 
+#include "CloudShadows.h"
 #include "Log.h"
 #include "Render/Engine.h"
 #include "Render/FrameBuffer.h"
@@ -293,6 +294,8 @@ namespace cs::features
 	void Atmosphere::ReleaseGroundSun() noexcept
 	{
 		SkySync::GetSingleton()->SetSunlightAdjust({});
+		CloudShadows::GetSingleton()->RequestOpacity(0.0f, 0.0f);
+		_cloudOcclusionFresh = true;
 	}
 
 	void Atmosphere::UpdateInputs()
@@ -474,6 +477,7 @@ namespace cs::features
 
 		// Calibration: the game's directional light divided by this model's transmittance gives the illuminance above
 		// the atmosphere, so the sky's brightness follows the weather's sunlight and moonlight.
+		_inputs.groundSunGain = SkySync::GetSingleton()->AppliedSunlightGain();
 		DirectX::XMFLOAT3 color{};
 		if (haveLight && cs::engine::TryGetSunLightColor(color)) {
 			const float luminance = Luminance(color.x, color.y, color.z);
@@ -494,7 +498,8 @@ namespace cs::features
 				// SunFromClearSky: the clear sky's sunlight at the same time of day in place of this weather's (the same in the
 				// reference weather), as light (pow 2.2). Sky Sync's dimming and the light's own scale stay in, as they scale
 				// both alike.
-				float sunLuminance = luminance;
+				// CloudLitSun's gain on the light is the ground's under the clouds, not the sun's above the atmosphere.
+				float sunLuminance = luminance / (std::max)(_inputs.groundSunGain, 1e-3f);
 				if (_settings.sunFromClearSky) {
 					if (const float ratio = cs::weather::Current().daylight.LinearRatio(); ratio > 1e-4f)
 						sunLuminance /= ratio;
@@ -524,6 +529,43 @@ namespace cs::features
 				groundSun.hueShare = (std::min)(_settings.groundSunTint, 1.0f);
 			}
 		}
+
+		// CloudLitSun (W2 七.2 item 3c): the ground's sun is the clear sky's through the clouds overhead, its mean the
+		// weather's: today the weather's dimmed sunlight is shadowed again at the weather's opacity. From Cloud Shadows'
+		// occlusion around the camera (its mean and the mean of its square, read back from the GPU): a broken field (all or
+		// nothing) casts its full shadow, an even cover none (an even shadow only dims, which the weather's sunlight already
+		// does), the contrast between; the light rises so its mean under that shadow moves from today's toward the weather's
+		// own by the share, never above the clear sky's sun at this hour, nor dimmed. It fades out toward the horizon, where
+		// the shadow lookups end.
+		auto* shadows = CloudShadows::GetSingleton();
+		float cloudLitShare = 0.0f;
+		const float occlusionRead = _cloudOcclusionRead.load(std::memory_order_relaxed);
+		if (occlusionRead >= 0.0f && _settings.cloudLitSun > 0.0f && !_inputs.interior && shadows->IsEnabled() && SkySync::GetSingleton()->IsEnabled()) {
+			const float squareRead = _cloudOcclusionSquareRead.load(std::memory_order_relaxed);
+			const float blend = _cloudOcclusionFresh || _snapFrames > 0 ? 1.0f : 1.0f - std::exp(-delta / 2.0f);
+			_cloudOcclusion = std::lerp(_cloudOcclusion, occlusionRead, blend);
+			_cloudOcclusionSquare = std::lerp(_cloudOcclusionSquare, squareRead, blend);
+			_cloudOcclusionFresh = false;
+			cloudLitShare = (std::min)(_settings.cloudLitSun, 1.0f) * SmoothStep(0.02f, 0.08f, _inputs.sunDir.z);
+		} else {
+			_cloudOcclusionFresh = true;
+		}
+		_inputs.groundSunScale = 1.0f;
+		_cloudLitOpacity = 0.0f;
+		if (cloudLitShare > 0.0f) {
+			const float occlusion = _cloudOcclusion;
+			const float spread = occlusion * (1.0f - occlusion);  // the variance of an all-or-nothing field of this mean
+			_cloudContrast = spread > 1e-4f ? std::clamp((_cloudOcclusionSquare - occlusion * occlusion) / spread, 0.0f, 1.0f) : 0.0f;
+			_cloudLitOpacity = _cloudContrast;
+			const float weatherOpacity = shadows->GetWeatherOpacity();
+			const float todayMean = 1.0f - occlusion * weatherOpacity;
+			const float mean = 1.0f - occlusion * std::lerp(weatherOpacity, _cloudLitOpacity, cloudLitShare);
+			const float ratio = cs::weather::Current().daylight.LinearRatio();  // this weather's sunlight over the clear sky's
+			const float limit = ratio > 1e-4f ? (std::max)(1.0f / ratio, 1.0f) : 1.0f;
+			_inputs.groundSunScale = std::clamp(std::lerp(todayMean, 1.0f, cloudLitShare) / (std::max)(mean, 1e-3f), 1.0f, limit);
+		}
+		groundSun.scale = _inputs.groundSunScale;
+		shadows->RequestOpacity(_cloudLitOpacity, cloudLitShare);
 		SkySync::GetSingleton()->SetSunlightAdjust(groundSun);
 	}
 }

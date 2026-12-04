@@ -128,6 +128,10 @@ namespace cs::features
 			float physicalLuminance = 0.0f;
 			float ambientSkyLuminance = 0.0f;
 			float brightnessScale = 1.0f;
+			// CloudLitSun: the scale it asks of the ground's sunlight (1 off), and what Sky Sync did to the light at its last
+			// color update (the fog takes it, the sky's calibration takes it back out).
+			float groundSunScale = 1.0f;
+			float groundSunGain = 1.0f;
 		};
 
 		Atmosphere() = default;
@@ -255,8 +259,29 @@ namespace cs::features
 		static constexpr UINT kCloudMapSize = 256;
 		static constexpr float kCloudMapExtent = 32.0f * 70000.0f;  // 32 km across
 		void UpdateCloudMap(ID3D11DeviceContext* a_context);
-		// Gives back what the ground's sun switch (GroundSunTint) asked of Sky Sync, while this feature does not run.
+		// Gives back what the ground's sun switches (GroundSunTint, CloudLitSun) asked of Sky Sync and Cloud Shadows, while
+		// this feature does not run.
 		void ReleaseGroundSun() noexcept;
+		// CloudLitSun (W2 七.2 item 3c): Cloud Shadows' mean occlusion and the mean of its square over 8 km around the camera,
+		// as the ground's lighting looks it up, read back kCloudMeanLatency frames later without waiting.
+		void UpdateCloudOcclusionMean();
+		static constexpr std::size_t kCloudMeanLatency = 3;
+		winrt::com_ptr<ID3D11ComputeShader> _cloudMeanCS;
+		std::unique_ptr<buffer::ConstantBuffer> _cloudMeanCB;
+		winrt::com_ptr<ID3D11Buffer> _cloudMeanBuffer;
+		winrt::com_ptr<ID3D11UnorderedAccessView> _cloudMeanUAV;
+		std::array<winrt::com_ptr<ID3D11Buffer>, kCloudMeanLatency> _cloudMeanStaging;
+		std::array<bool, kCloudMeanLatency> _cloudMeanPending{};
+		std::size_t _cloudMeanSlot = 0;
+		// The latest readback (negative: none, off), smoothed in UpdateInputs; the field's contrast (0 even, 1 all or nothing)
+		// and the shadow opacity CloudLitSun asks of Cloud Shadows.
+		std::atomic<float> _cloudOcclusionRead{ -1.0f };
+		std::atomic<float> _cloudOcclusionSquareRead{ 0.0f };
+		float _cloudOcclusion = 0.0f;
+		float _cloudOcclusionSquare = 0.0f;
+		float _cloudContrast = 0.0f;
+		float _cloudLitOpacity = 0.0f;
+		bool _cloudOcclusionFresh = true;  // the next reading is taken as it is
 		std::unique_ptr<atmosphere::CloudProvider> _cloudProvider;
 		std::unique_ptr<buffer::Texture2D> _cloudMap;
 		float _cloudOriginX = 0.0f, _cloudOriginY = 0.0f;

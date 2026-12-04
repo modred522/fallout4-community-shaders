@@ -41,6 +41,9 @@ namespace cs::features
 			if (_live.Draft().sunColorFromWeather)
 				field(&Settings::sunChromaLimit, { .format = "%.2f" });
 			field(&Settings::groundSunTint, { .format = "%.2f" });
+			field(&Settings::cloudLitSun, { .format = "%.2f" });
+			if (_live.Draft().cloudLitSun > 0.0f || _settings.cloudLitSun > 0.0f)
+				dmui::ui::TextDisabled("%s", std::format("Clouds around you: occlusion {:.2f}, contrast {:.2f}; shadow opacity {:.2f}, sunlight x{:.2f}", _cloudOcclusion, _cloudContrast, _cloudLitOpacity, _inputs.groundSunScale).c_str());
 			field(&Settings::authoredBrightness, { .format = "%.2f" });
 			field(&Settings::twilightLift, { .format = "%.1f deg" });
 			field(&Settings::cloudRelight, { .format = "%.2f" });

@@ -92,6 +92,13 @@ namespace cs::features
 			a_postprocess.intensity += a_weight * data.intensity;
 		}
 
+		// A sky color's (gamma) luminance as light (pow 2.2, as the deferred sun pass takes the directional light).
+		float LuminanceAsLight(const RE::NiColor& a_color)
+		{
+			const auto linear = [](float a_value) { return std::pow((std::max)(a_value, 0.0f), 2.2f); };
+			return 0.2126f * linear(a_color.r) + 0.7152f * linear(a_color.g) + 0.0722f * linear(a_color.b);
+		}
+
 		// A sky color (gamma, as the engine keeps them) as light (pow 2.2, as the deferred sun pass takes the directional
 		// light), moved toward the adjustment's hue at its own luminance by the hue share (a blend of two colors of one
 		// luminance keeps it), then scaled.
@@ -236,6 +243,7 @@ namespace cs::features
 	{
 		if (!IsEnabled() || !_active || !a_sky) {
 			_flashWeight = 0.0f;
+			_sunlightGain.store(1.0f, std::memory_order_relaxed);
 			return;
 		}
 
@@ -252,14 +260,19 @@ namespace cs::features
 			const std::scoped_lock lock(_adjustMutex);
 			adjust = _sunlightAdjust;
 		}
+		const RE::NiColor plain{ (dirLight.r - flashLight.r) * lightFactor + flashLight.r,
+			(dirLight.g - flashLight.g) * lightFactor + flashLight.g,
+			(dirLight.b - flashLight.b) * lightFactor + flashLight.b };
+		float gain = 1.0f;
 		if (adjust.hueShare > 0.0f || adjust.scale != 1.0f) {
 			const RE::NiColor sun = AdjustedLight({ (dirLight.r - flashLight.r) * lightFactor, (dirLight.g - flashLight.g) * lightFactor, (dirLight.b - flashLight.b) * lightFactor }, adjust);
 			dirLight = { sun.r + flashLight.r, sun.g + flashLight.g, sun.b + flashLight.b };
+			if (const float before = LuminanceAsLight(plain); before > 1e-8f)
+				gain = LuminanceAsLight(dirLight) / before;
 		} else {
-			dirLight = { (dirLight.r - flashLight.r) * lightFactor + flashLight.r,
-				(dirLight.g - flashLight.g) * lightFactor + flashLight.g,
-				(dirLight.b - flashLight.b) * lightFactor + flashLight.b };
+			dirLight = plain;
 		}
+		_sunlightGain.store(gain, std::memory_order_relaxed);
 		const float totalLight = dirLight.r + dirLight.g + dirLight.b;
 		_flashWeight = totalLight > 0.0f ? (flashLight.r + flashLight.g + flashLight.b) / totalLight : 0.0f;
 	}

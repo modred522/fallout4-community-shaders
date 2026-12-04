@@ -95,6 +95,7 @@ namespace Atmosphere
 		float sunRadius;         // its angular radius (radians)
 		float sunLuminance;      // the sun disc's mean luminance above the atmosphere (FO4 units)
 		float3 sunColor;         // the sun's color above the atmosphere (luminance 1)
+		float groundSunGain;     // the ground's sunlight over this sun's (CloudLitSun; 1 off), which the fog takes
 		float moonLuminance;     // the full texture moon's mean luminance above the atmosphere (FO4 units)
 		bool celestialBodies;    // the sky draws the sun and moon itself (outdoors; Sky.hlsli Sun, Moon)
 	};
@@ -139,6 +140,7 @@ namespace Atmosphere
 		f.sunRadius = a[ATMOSPHERE_ROW_SUN_DISC].w;
 		f.sunLuminance = a[ATMOSPHERE_ROW_CELESTIAL].x;
 		f.sunColor = a[ATMOSPHERE_ROW_SUN_COLOR].rgb;
+		f.groundSunGain = 1.0 + a[ATMOSPHERE_ROW_SUN_COLOR].w;
 		f.moonLuminance = a[ATMOSPHERE_ROW_CELESTIAL].y;
 		f.celestialBodies = a[ATMOSPHERE_ROW_CELESTIAL].z > 0.5;
 		return f;

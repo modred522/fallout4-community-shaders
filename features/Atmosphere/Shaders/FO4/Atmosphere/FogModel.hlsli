@@ -86,7 +86,8 @@ namespace Atmosphere
 	// valley washed out at 16:30, the forest glowing red at 19:15), as Unreal's volumetric fog follows its lights too.
 	float3 FogLight(Frame a_frame, float3 a_view, float3 a_sunTransmittance, float3 a_moonTransmittance, float a_cloudShadow, float a_shadow, float3 a_ambient)
 	{
-		const float3 sun = a_frame.sunIlluminance * a_sunTransmittance * HenyeyGreenstein(a_frame.fogPhase, dot(a_view, a_frame.skySun));
+		// The ground's sunlight (CloudLitSun's gain on it included), as the surfaces take it.
+		const float3 sun = a_frame.sunIlluminance * a_frame.groundSunGain * a_sunTransmittance * HenyeyGreenstein(a_frame.fogPhase, dot(a_view, a_frame.skySun));
 		const float3 moon = a_frame.moonIlluminance * a_moonTransmittance * HenyeyGreenstein(a_frame.fogPhase, dot(a_view, a_frame.moonDirection));
 		return a_frame.fogAlbedo * ((sun * a_cloudShadow + moon) * a_shadow * PI + a_ambient);
 	}
