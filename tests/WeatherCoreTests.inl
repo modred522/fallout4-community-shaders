@@ -16,6 +16,17 @@ namespace
 		return {};
 	}
 
+	// A load order as the packs' plugin lookup: a plugin's place in the list, nullopt when it is not in it.
+	cs::weather::PluginLookup LoadOrder(std::vector<std::string_view> a_plugins)
+	{
+		return [plugins = std::move(a_plugins)](std::string_view a_plugin) -> std::optional<std::uint32_t> {
+			const auto found = std::ranges::find(plugins, a_plugin);
+			if (found == plugins.end())
+				return std::nullopt;
+			return static_cast<std::uint32_t>(found - plugins.begin());
+		};
+	}
+
 	void TestWeatherCatalog()
 	{
 		using cs::weather::Catalog;
@@ -70,6 +81,59 @@ namespace
 		CHECK(catalog.Resolve("0x99~test.esp", cs::weather::flags::kSnow).levels.empty());
 		const auto loop = catalog.ResolveTemplate("c");
 		CHECK(loop.levels.size() == 2);
+	}
+
+	// [pack] requires (W2.5 step 3): a weather mod's pack applies only with its plugins loaded, after the packs without
+	// [pack] and in its plugins' load order, so it can retemplate the base game's records the mod overrides without
+	// touching a game without it, whatever its file is called.
+	void TestWeatherPackRequires()
+	{
+		using cs::weather::Catalog;
+		using cs::weather::PackSource;
+		std::vector<PackSource> packs{
+			{ "Templates.toml", "[templates.clear]\nclouds = { coverage = 0.0 }\n[templates.fair]\nclouds = { coverage = 0.2 }\n[templates.cloudy]\nclouds = { coverage = 0.5 }\n" },
+			{ "Fallout4.toml", "[weathers.\"0x1d670e~Fallout4.esm\"]\ninherit = \"fair\"\n[weathers.\"0x1c8556~Fallout4.esm\"]\ninherit = \"fair\"\n" },
+			{ "Review.toml", "[[review]]\nweather = \"0x1d670e~Fallout4.esm\"\nhour = 12.0\n" },
+			{ "NAC.toml", "[pack]\nrequires = \"NAC.esp\"\n[weathers.\"0x1d670e~Fallout4.esm\"]\ninherit = \"clear\"\n[[review]]\nweather = \"0x9111~NAC.esp\"\nhour = 13.0\n" },
+			// Before Fallout4.toml by name, but it names a plugin, so it applies after it.
+			{ "ABC.toml", "[pack]\nrequires = \"ABC.esp\"\n[weathers.\"0x1d670e~Fallout4.esm\"]\ninherit = \"cloudy\"\n[weathers.\"0x1c8556~Fallout4.esm\"]\ninherit = \"cloudy\"\n" },
+			{ "Pair.toml", "[pack]\nrequires = [\"NAC.esp\", \"Other.esp\"]\nunknown = 1\n[weathers.\"0x10~Other.esp\"]\ninherit = \"clear\"\n" },
+			{ "Bad.toml", "pack = \"NAC.esp\"\n" },
+		};
+		Catalog::SortPacks(packs);
+		const auto countWarnings = [](const Catalog& a_catalog, std::string_view a_text) {
+			return std::ranges::count_if(a_catalog.Warnings(), [&](const std::string& a_warning) { return a_warning.find(a_text) != std::string::npos; });
+		};
+		// The base game alone: the three packs that name plugins are skipped and the base game's packs decide. A [pack]
+		// that is not a table warns, and its pack is still used.
+		Catalog vanilla;
+		vanilla.Load(packs, LoadOrder({ "Fallout4.esm" }));
+		CHECK(vanilla.Packs().size() == 4 && vanilla.Skipped().size() == 3);
+		CHECK(vanilla.Skipped()[0].name == "ABC.toml" && vanilla.Skipped()[0].missing == "ABC.esp");
+		CHECK(vanilla.Skipped()[2].name == "Pair.toml" && vanilla.Skipped()[2].missing == "NAC.esp, Other.esp");
+		CHECK(vanilla.Resolve("0x1d670e~fallout4.esm", 0).templateName == "fair" && vanilla.Review().size() == 1);
+		CHECK(countWarnings(vanilla, "Bad.toml: pack: skipped") == 1);
+		// With NAC: NAC.toml applies after Fallout4.toml and Review.toml, so it wins and its stop comes after theirs.
+		Catalog nac;
+		nac.Load(packs, LoadOrder({ "Fallout4.esm", "NAC.esp" }));
+		CHECK(nac.Packs().size() == 5 && nac.Packs().back() == "NAC.toml");
+		CHECK(nac.Skipped().size() == 2 && nac.Skipped()[1].missing == "Other.esp");
+		const auto resolved = nac.Resolve("0x1d670e~fallout4.esm", 0);
+		CHECK(resolved.templateName == "clear" && resolved.templateOrigin == "NAC.toml");
+		CHECK(nac.Review().size() == 2 && nac.Review()[0].pack == "Review.toml" && nac.Review()[1].pack == "NAC.toml");
+		// Two mods: where both list a record, the one later in the load order wins.
+		Catalog abcLast;
+		abcLast.Load(packs, LoadOrder({ "Fallout4.esm", "NAC.esp", "ABC.esp" }));
+		CHECK(abcLast.Resolve("0x1d670e~fallout4.esm", 0).templateName == "cloudy");
+		Catalog nacLast;
+		nacLast.Load(packs, LoadOrder({ "Fallout4.esm", "ABC.esp", "NAC.esp" }));
+		CHECK(nacLast.Resolve("0x1d670e~fallout4.esm", 0).templateName == "clear" && nacLast.Resolve("0x1c8556~fallout4.esm", 0).templateName == "cloudy");
+		// No lookup: every plugin counts as loaded, at one place, so the packs that name plugins keep their name order. The
+		// unknown [pack] field warns.
+		Catalog all;
+		all.Load(packs);
+		CHECK(all.Packs().size() == 7 && all.Skipped().empty() && all.Resolve("0x1d670e~fallout4.esm", 0).templateName == "clear");
+		CHECK(countWarnings(all, "pack.unknown") == 1);
 	}
 
 	void TestWeatherLayering()
@@ -524,5 +588,19 @@ namespace
 		CHECK(catalog.FallbackTemplate(cs::weather::flags::kSnow) == "snow");
 		CHECK(catalog.FallbackTemplate(cs::weather::flags::kCloudy) == "cloudy");
 		CHECK(catalog.FallbackTemplate(cs::weather::flags::kPleasant) == "fair");
+
+		// The base game alone (W2.5 step 3): NAC.toml is not used; the clear-sky reference keeps clear, and the base game's
+		// overcast, which NAC.toml retemplates, is left to the inferrer. The review stops keep their numbers.
+		cs::weather::Catalog vanilla;
+		vanilla.Load(packs, LoadOrder({ "Fallout4.esm", "DLCCoast.esm", "DLCNukaWorld.esm" }));
+		CHECK(vanilla.Warnings().empty() && vanilla.Packs().size() == 5 && vanilla.Skipped().size() == 1 && vanilla.Skipped()[0].name == "NAC.toml");
+		CHECK(vanilla.Review().size() == 13 && vanilla.Resolve("0x1d670e~fallout4.esm", 0).templateName == "clear");
+		CHECK(vanilla.Resolve("0x1c8556~fallout4.esm", 0).templateOrigin == "flags");
+		// With NAC: its pack applies last and puts NAC's overcast on overcast.
+		cs::weather::Catalog nac;
+		nac.Load(packs, LoadOrder({ "Fallout4.esm", "DLCCoast.esm", "DLCNukaWorld.esm", "NAC.esp" }));
+		CHECK(nac.Packs().size() == 6 && nac.Packs().back() == "NAC.toml" && nac.Skipped().empty());
+		const auto overcast = nac.Resolve("0x1c8556~fallout4.esm", 0);
+		CHECK(overcast.templateName == "overcast" && overcast.templateOrigin == "NAC.toml");
 	}
 }

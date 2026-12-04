@@ -1,6 +1,9 @@
 # The review sequence: the Weather page's Review Sequence steps through these stops with Previous and Next, applying
 # the weather at once, holding it and setting the hour; SkinTests' surveys read the same stops, so the screenshots
-# show what you look at. Later packs add their stops after these.
+# show what you look at. A weather mod's pack ([pack] requires) adds its stops after these.
+#
+# The stops of NAC's weathers stay in this one file so the numbering is the same with and without NAC (the surveys
+# name stops by number). Without NAC they are listed greyed out, and Previous and Next pass over them.
 
 [[review]]
 label = "Clear, noon"

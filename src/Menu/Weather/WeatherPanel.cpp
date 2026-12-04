@@ -606,11 +606,21 @@ namespace cs::weather_page
 		}
 		ui::Tooltip("Each stop shows its weather at once and held, pauses time and sets its hour (Weather/Review.toml and the packs)");
 		dmui::ui::SameLine();
+		// Previous and Next pass over the stops whose weather no loaded plugin defines (Review.toml also lists NAC's), so the
+		// numbering stays the same with and without the mod.
+		const auto loadedFrom = [&](std::size_t a_start, bool a_forward) {
+			for (std::size_t n = 0; n < count; ++n) {
+				const auto index = a_forward ? (a_start + n) % count : (a_start + count - n) % count;
+				if (weather::FindWeather(stops[index].weather))
+					return index;
+			}
+			return a_start % count;
+		};
 		if (dmui::ui::Button("< Previous"))
-			ApplyStop(shown ? *shown + count - 1 : count - 1);
+			ApplyStop(loadedFrom(shown ? *shown + count - 1 : count - 1, false));
 		dmui::ui::SameLine();
 		if (dmui::ui::Button("Next >"))
-			ApplyStop(shown ? *shown + 1 : 0);
+			ApplyStop(loadedFrom(shown ? *shown + 1 : 0, true));
 		if (shown) {
 			if (dmui::ui::Button("End review")) {
 				engine::UnlockWeather();
@@ -646,6 +656,13 @@ namespace cs::weather_page
 		for (const auto& name : catalog->Packs())
 			packs += (packs.empty() ? "" : ", ") + name;
 		dmui::ui::TextDisabled("%s", std::format("Packs: {}; {} templates, {} weathers, {} review stops", packs, catalog->TemplateNames().size(), catalog->Weathers().size(), catalog->Review().size()).c_str());
+		// The packs for plugins not loaded ([pack] requires), such as NAC.toml in a game without NAC.
+		if (!catalog->Skipped().empty()) {
+			std::string skipped;
+			for (const auto& pack : catalog->Skipped())
+				skipped += std::format("{}{} (needs {})", skipped.empty() ? "" : ", ", pack.name, pack.missing);
+			dmui::ui::TextDisabled("%s", std::format("Not used: {}", skipped).c_str());
+		}
 		if (!catalog->Warnings().empty())
 			dmui::ui::TextColored(dmui::ui::GetThemeColor(&DMUI_ThemeColors::statusWarning), "%zu pack warning(s): see the log", catalog->Warnings().size());
 

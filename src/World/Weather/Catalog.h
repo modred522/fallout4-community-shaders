@@ -2,7 +2,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -39,6 +41,16 @@ namespace cs::weather
 		std::map<std::string, std::string, std::less<>> fieldPacks;
 	};
 
+	// A pack not used because a plugin its [pack] requires names is not loaded (W2.5 step 3).
+	struct SkippedPack
+	{
+		std::string name;
+		std::string missing;  // the plugins not loaded, comma-separated
+	};
+
+	// A plugin's place in the load order, or nullopt when it is not loaded (Catalog::Load).
+	using PluginLookup = std::function<std::optional<std::uint32_t>(std::string_view)>;
+
 	// One stop of the review sequence ([[review]] in a pack): the Weather page and SkinTests' surveys step through them.
 	struct ReviewStop
 	{
@@ -64,8 +76,14 @@ namespace cs::weather
 	class Catalog
 	{
 	public:
-		// Reads the packs in the given order (see SortPacks).
-		void Load(std::span<const PackSource> a_packs);
+		// Reads the packs in the given order (see SortPacks). A pack may start with [pack] requires = "Plugin.esp" (or a list):
+		// it applies only when every plugin it names is loaded, so a weather mod's pack (NAC.toml) can also retemplate the
+		// base game's records the mod overrides without touching a game without the mod. Such packs apply after the packs
+		// without [pack], in the load order of the last plugin each names (ties in name order): a weather mod's pack
+		// overrides the base game's packs whatever its file is called, its review stops come after theirs, and of two mods
+		// the one later in the load order wins, as its records do. a_plugins gives the load order; without it every plugin
+		// counts as loaded, at one place.
+		void Load(std::span<const PackSource> a_packs, const PluginLookup& a_plugins = {});
 
 		[[nodiscard]] Resolved Resolve(std::string_view a_weatherKey, std::uint8_t a_flags) const;
 		// As above, with the inferrer's template (Analyzer.h) for a weather no pack gives one; the flags' fallback when it
@@ -82,7 +100,10 @@ namespace cs::weather
 		[[nodiscard]] std::vector<std::string> TemplateNames() const;
 		// The weather keys the packs list, with their template.
 		[[nodiscard]] std::vector<std::pair<std::string, std::string>> Weathers() const;
+		// The packs in use, in the order they applied.
 		[[nodiscard]] std::span<const std::string> Packs() const { return _packs; }
+		// The packs [pack] requires kept out, with the plugins missing.
+		[[nodiscard]] std::span<const SkippedPack> Skipped() const { return _skipped; }
 		// Every pack's [[review]] stops, in pack order.
 		[[nodiscard]] std::span<const ReviewStop> Review() const { return _review; }
 		// [reference] clear: the clear-sky reference weathers by key, the first loaded one counting (W2 step 2); the last pack
@@ -116,6 +137,7 @@ namespace cs::weather
 		std::map<std::string, Entry, std::less<>> _weathers;
 		std::map<std::string, std::string, std::less<>> _fallback;
 		std::vector<std::string> _packs;
+		std::vector<SkippedPack> _skipped;
 		std::vector<ReviewStop> _review;
 		std::vector<std::string> _clearReferences;
 		std::string _clearReferencePack;

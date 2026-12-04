@@ -457,9 +457,23 @@ namespace cs::weather
 		// Loaded into a copy of the current catalog so the generation goes on: blocks then drop the pack values they
 		// cached from the old one.
 		auto catalog = std::make_shared<Catalog>(*GetCatalog());
-		catalog->Load(packs);
+		// The load order for the packs that name plugins ([pack] requires): full plugins by their compile index, light ones
+		// after all of them (their place among the full ones is not kept).
+		PluginLookup place;
+		if (auto* handler = RE::TESDataHandler::GetSingleton()) {
+			place = [handler](std::string_view a_plugin) -> std::optional<std::uint32_t> {
+				if (const auto* file = handler->LookupLoadedModByName(a_plugin))
+					return file->GetCompileIndex();
+				if (const auto* file = handler->LookupLoadedLightModByName(a_plugin))
+					return 0x100u + file->GetSmallFileCompileIndex();
+				return std::nullopt;
+			};
+		}
+		catalog->Load(packs, place);
 		for (const auto& warning : catalog->Warnings())
 			Logger()->warn("Weather pack {}", warning);
+		for (const auto& skipped : catalog->Skipped())
+			Logger()->info("Weather: pack {} not used, {} not loaded", skipped.name, skipped.missing);
 		std::string names;
 		for (const auto& name : catalog->Packs())
 			names += (names.empty() ? "" : ", ") + name;

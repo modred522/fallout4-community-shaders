@@ -1,4 +1,7 @@
-# Far Harbor's weathers.
+# Far Harbor's weathers (DLCCoast.esm).
+
+[pack]
+requires = "DLCCoast.esm"
 
 [weathers."0x009962~DLCCoast.esm"] # DLC03_ClearWeather
 inherit = "fair"

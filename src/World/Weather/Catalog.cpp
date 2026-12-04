@@ -90,28 +90,93 @@ namespace cs::weather
 		}
 	}
 
-	void Catalog::Load(std::span<const PackSource> a_packs)
+	void Catalog::Load(std::span<const PackSource> a_packs, const PluginLookup& a_plugins)
 	{
 		_templates.clear();
 		_weathers.clear();
 		_fallback = DefaultFallback();
 		_packs.clear();
+		_skipped.clear();
 		_review.clear();
 		_clearReferences.clear();
 		_clearReferencePack.clear();
 		_warnings.clear();
 		++_generation;
-		for (const auto& pack : a_packs) {
+		// Every pack is read first: those whose [pack] requires names plugins apply after the others, in the load order of
+		// the last plugin each names (see Load in the header).
+		struct Parsed
+		{
+			const PackSource* source = nullptr;
 			toml::table root;
+			bool forPlugins = false;
+			std::uint32_t place = 0;
+		};
+		std::vector<Parsed> parsed;
+		parsed.reserve(a_packs.size());
+		for (const auto& pack : a_packs) {
+			Parsed entry{ .source = &pack };
 			try {
-				root = toml::parse(pack.text, pack.name);
+				entry.root = toml::parse(pack.text, pack.name);
 			} catch (const toml::parse_error& error) {
 				_warnings.push_back(std::format("{}: skipped, {} (line {})", pack.name, error.description(), error.source().begin.line));
 				continue;
 			}
+			const auto* node = entry.root.get("pack");
+			const auto* header = node ? node->as_table() : nullptr;
+			if (node && !header)
+				_warnings.push_back(std::format("{}: pack: skipped, expected a [pack] table", pack.name));
+			if (header) {
+				std::vector<std::string> required;
+				bool valid = true;
+				for (const auto& [field, value] : *header) {
+					if (field.str() != "requires") {
+						_warnings.push_back(std::format("{}: pack.{}: skipped, expected requires = \"Plugin.esp\" or a list of them", pack.name, field.str()));
+						continue;
+					}
+					if (const auto text = value.value<std::string>()) {
+						required.push_back(*text);
+					} else if (const auto* list = value.as_array()) {
+						for (const auto& item : *list) {
+							if (const auto plugin = item.value<std::string>())
+								required.push_back(*plugin);
+							else
+								valid = false;
+						}
+					} else {
+						valid = false;
+					}
+				}
+				if (!valid)
+					_warnings.push_back(std::format("{}: pack.requires: expected a plugin name or a list of them; the names read are kept", pack.name));
+				std::string missing;
+				for (const auto& plugin : required) {
+					const auto place = a_plugins ? a_plugins(plugin) : std::optional<std::uint32_t>(0);
+					if (place)
+						entry.place = std::max(entry.place, *place);
+					else
+						missing += (missing.empty() ? "" : ", ") + plugin;
+				}
+				if (!missing.empty()) {
+					_skipped.push_back({ .name = pack.name, .missing = std::move(missing) });
+					continue;
+				}
+				entry.forPlugins = !required.empty();
+			}
+			parsed.push_back(std::move(entry));
+		}
+		std::ranges::stable_sort(parsed, [](const Parsed& a_left, const Parsed& a_right) {
+			if (a_left.forPlugins != a_right.forPlugins)
+				return a_right.forPlugins;
+			return a_left.place < a_right.place;
+		});
+		for (const auto& read : parsed) {
+			const auto& pack = *read.source;
+			const auto& root = read.root;
 			_packs.push_back(pack.name);
 			for (const auto& [section, node] : root) {
 				const auto name = section.str();
+				if (name == "pack")
+					continue;
 				if (name == "review") {
 					const auto* stops = node.as_array();
 					if (!stops) {
@@ -182,7 +247,7 @@ namespace cs::weather
 						_clearReferencePack = pack.name;
 					}
 				} else {
-					_warnings.push_back(std::format("{}: [{}]: skipped, expected [templates], [weathers], [fallback], [reference] or [[review]]", pack.name, name));
+					_warnings.push_back(std::format("{}: [{}]: skipped, expected [pack], [templates], [weathers], [fallback], [reference] or [[review]]", pack.name, name));
 				}
 			}
 		}

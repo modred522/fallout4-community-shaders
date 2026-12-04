@@ -1,5 +1,32 @@
-# NAC's own weathers (NAC.esp). The base game's records NAC overrides are in Fallout4.toml.
+# NAC (NAC.esp): the base game's records it overrides and its own weathers, on templates picked by the look of its
+# authored skies (SkinTests runs/20261201-170952_weathers_map). The pack applies only with NAC.esp loaded, after the base
+# game's packs, so a game without NAC keeps the base game's templates.
 
+[pack]
+requires = "NAC.esp"
+
+# The base game's records NAC overrides (NAC's name / the base game's): NAC's clear sky has no clouds at all, its clear a
+# few small cumulus, the overcasts and fog a grey deck, rain a low deck.
+[weathers."0x1D670E~Fallout4.esm"] # NAC_ClearSky / CommonwealthClearestSkies
+inherit = "clear"
+[weathers."0x02B52A~Fallout4.esm"] # NAC_Clear / CommonwealthClear
+inherit = "fair"
+[weathers."0x1CC186~Fallout4.esm"] # NAC_Mist / CommonwealthMisty
+inherit = "fair"
+[weathers."0x1C8556~Fallout4.esm"] # NAC_Overcast / CommonwealthOvercast
+inherit = "overcast"
+[weathers."0x1C3473~Fallout4.esm"] # NAC_Fog / CommonwealthFoggy
+inherit = "overcast"
+[weathers."0x1CA7E4~Fallout4.esm"] # NAC_Rain / CommonwealthRain
+inherit = "rain"
+[weathers."0x1CD096~Fallout4.esm"] # NAC_MistyRainy / CommonwealthMistyRainy
+inherit = "rain"
+[weathers."0x1C3D5E~Fallout4.esm"] # NAC_Radstorm / CommonwealthGSRadstorm
+inherit = "keep_layers"
+[weathers."0x0F1033~Fallout4.esm"] # NAC_RadFog / CommonwealthGSOvercast
+inherit = "keep_layers"
+
+# NAC's own weathers.
 [weathers."0x00B720~NAC.esp"] # NAC_DarkSky
 inherit = "dark_overcast"
 [weathers."0x01B9FD~NAC.esp"] # NAC_SpringLitetFog

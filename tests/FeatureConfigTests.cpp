@@ -35,6 +35,7 @@
 #include "World/Weather/Transition.h"
 
 #include "Check.h"
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 
@@ -519,6 +520,7 @@ int main()
 		TestWeatherProfiles(registry, directory / "weather.toml");
 		TestWeatherProfileRobustness();
 		TestWeatherCatalog();
+		TestWeatherPackRequires();
 		TestWeatherLayering();
 		TestWeatherGroup();
 		TestWeatherDescription();

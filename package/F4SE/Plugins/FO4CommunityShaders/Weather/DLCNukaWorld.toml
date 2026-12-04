@@ -1,4 +1,7 @@
-# Nuka-World's weathers.
+# Nuka-World's weathers (DLCNukaWorld.esm).
+
+[pack]
+requires = "DLCNukaWorld.esm"
 
 [weathers."0x007E3B~DLCNukaWorld.esm"] # DLC04NukaWorldClear
 inherit = "fair"

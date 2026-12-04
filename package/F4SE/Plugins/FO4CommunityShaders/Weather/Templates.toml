@@ -1,6 +1,16 @@
 # Weather templates (weather framework plan, section 4.7). Packs load in this order: Templates.toml, then the other
-# files by name; later files override earlier ones field by field, and your in-game edits ([weather.description] and the
-# features' [features.<feature>.weather], keyed by weather or "@template") override the packs.
+# files by name, then the packs whose [pack] names plugins, in the load order of the last plugin each names. Later files
+# override earlier ones field by field, and your in-game edits ([weather.description] and the features'
+# [features.<feature>.weather], keyed by weather or "@template") override the packs.
+#
+# A pack for a weather mod: name it after the mod's plugin (NAC.toml for NAC.esp) and start it with
+#   [pack]
+#   requires = "Plugin.esp"        (or a list, ["A.esp", "B.esp"]: every one must be loaded)
+# It applies only when the plugin is loaded, so it can put the base game's records the mod overrides on its own
+# templates without changing a game that lacks the mod; it also lists the mod's own weathers ([weathers], keyed
+# "0xLocalFormID~Plugin.ext"). It applies after the base game's packs whatever its file is called, and where two mods'
+# packs list the same record the later plugin in the load order wins, as its records do. A weather no pack lists takes
+# the template the inferrer reads from its record (below).
 #
 # description (the weather core's description, W2; src/World/Weather/Description.h): what the sky holds, by slot.
 #   LowGenus        none, cumulus, stratocumulus, stratus, nimbostratus or cumulonimbus (bases below about 2 km)
