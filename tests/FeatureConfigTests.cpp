@@ -31,6 +31,7 @@
 #include "World/Weather/Classify.h"
 #include "World/Weather/DayPhase.h"
 #include "World/Weather/Description.h"
+#include "World/Weather/Dome.h"
 #include "World/Weather/Group.h"
 #include "World/Weather/Transition.h"
 
@@ -529,6 +530,7 @@ int main()
 		TestWeatherInference();
 		TestWeatherTransition();
 		TestWeatherClassify();
+		TestStockDome();
 		TestShippedWeatherPacks();
 		TestPostProcessing();
 		TestLightAuthoring();

@@ -56,7 +56,9 @@ namespace cs::features
 			if (_live.Draft().cloudLitSun > 0.0f || _settings.cloudLitSun > 0.0f)
 				dmui::ui::TextDisabled("%s", std::format("Clouds around you: occlusion {:.2f}, contrast {:.2f}; shadow opacity {:.2f}, sunlight x{:.2f}", _cloudOcclusion, _cloudContrast, _cloudLitOpacity, _inputs.groundSunScale).c_str());
 			field(&Settings::authoredBrightness, { .format = "%.2f" });
+			field(&Settings::followSkyDome);
 			field(&Settings::twilightLift, { .format = "%.1f deg" });
+			field(&Settings::twilightToWindowEnd);
 			field(&Settings::cloudRelight, { .format = "%.2f" });
 		}
 		if (const ui::Section section{ "atmosphere-celestial", "Sun, Moon & Stars" }; section) {

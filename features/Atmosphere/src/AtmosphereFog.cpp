@@ -116,7 +116,7 @@ namespace cs::features
 		if (_skyFogValid.load(std::memory_order_acquire) && !_scheduler.Due(_skyFogTask))
 			return;
 		// The sun disc and the moon would dominate a blurred texel; the fog's own term scatters them.
-		const float brightest = 8.0f * (std::max)(_inputs.ambientSkyLuminance, 1e-3f);
+		const float brightest = 8.0f * (std::max)(_inputs.gameSkyLuminance, 1e-3f);
 		_skyFogCB->Update(SkyFogCB{ { brightest, kSkyCubeSign, static_cast<float>(kSkyFogSize), 0.0f } });
 		cs::engine::ComputeOMScope scope(a_context, 1, 1, 1, 1);
 		cs::render::annotation::ScopedEvent event("Atmosphere::SkyFogCube");

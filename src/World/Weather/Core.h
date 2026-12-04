@@ -5,6 +5,7 @@
 #include "World/Weather/Catalog.h"
 #include "World/Weather/DayPhase.h"
 #include "World/Weather/Description.h"
+#include "World/Weather/Dome.h"
 
 #include <algorithm>
 #include <cmath>
@@ -108,6 +109,9 @@ namespace cs::weather
 		float flash = 0.0f;
 		// The saturation of the upper sky color the engine interpolated (classify::Saturation).
 		float skySaturation = 0.0f;
+		// The engine's sky dome this frame (Dome.h: its colors as Sky::UpdateColors interpolated them and the imagespace's
+		// HDR sky scale; dome::Luminance gives what it draws).
+		dome::Colors dome;
 		// Current() fills it from the engine's color update; ReadEngine leaves it empty.
 		Daylight daylight;
 	};

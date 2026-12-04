@@ -514,6 +514,35 @@ namespace
 		CHECK(classify::Foggy(0.0f, 600000.0f, 0.19f) == 0.0f && classify::Foggy(0.0f, 600000.0f, 0.32f) == 0.0f);
 	}
 
+	// The stock sky dome (W2.5 night, B): the mesh's weights by elevation, and what the Sky shader draws.
+	void TestStockDome()
+	{
+		namespace dome = cs::weather::dome;
+		constexpr float kDegree = 3.14159265f / 180.0f;
+		const auto near = [](float a_value, float a_expected, float a_tolerance) { return std::abs(a_value - a_expected) <= a_tolerance; };
+		// The rings run from below the horizon to the zenith; the horizon color is gone by 13 degrees, the lower by 74.
+		CHECK(std::ranges::is_sorted(dome::kRings, {}, &dome::Ring::elevation));
+		const auto below = dome::WeightsAt(-5.0f * kDegree);
+		CHECK(below.horizon == 1.0f && below.lower == 0.0f && below.upper == 0.0f);
+		const auto zenith = dome::WeightsAt(90.0f * kDegree);
+		CHECK(zenith.horizon == 0.0f && zenith.lower == 0.0f && zenith.upper == 1.0f);
+		CHECK(dome::WeightsAt(13.1f * kDegree).horizon == 0.0f && dome::WeightsAt(75.0f * kDegree).lower == 0.0f);
+		// On a ring its own vertex color; between rings linear in elevation: 15 degrees up, lower 0.509 and upper 0.487.
+		const auto ring = dome::WeightsAt(15.87f * kDegree);
+		CHECK(near(ring.lower, 118.0f / 255.0f, 1e-4f) && near(ring.upper, 136.0f / 255.0f, 1e-4f));
+		const auto view = dome::WeightsAt(15.0f * kDegree);
+		CHECK(near(view.lower, 0.509f, 0.001f) && near(view.upper, 0.487f, 0.001f) && view.horizon == 0.0f);
+		// What it draws: the colors as light times the HDR sky scale. A gray dome is that gray at every height (the
+		// weights sum to 254 or 255), and the zenith shows the upper color alone.
+		const dome::Colors gray{ { 0.5f, 0.5f, 0.5f }, { 0.5f, 0.5f, 0.5f }, { 0.5f, 0.5f, 0.5f }, 2.0f };
+		const float light = 2.0f * std::pow(0.5f, 2.2f);
+		for (const float degrees : { -5.0f, 0.0f, 5.0f, 15.0f, 40.0f, 90.0f })
+			CHECK(near(dome::Luminance(gray, degrees * kDegree), light, light * 0.005f));
+		const dome::Colors primaries{ { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f }, 1.0f };
+		CHECK(near(dome::Luminance(primaries, 90.0f * kDegree), 0.0722f, 1e-5f));
+		CHECK(near(dome::Luminance(primaries, 15.0f * kDegree), 0.7152f * view.lower + 0.0722f * view.upper, 1e-5f));
+	}
+
 	// The shipped packs: no warnings, every weather of the table they replaced, and each template's description as the class
 	// settings gave the clouds before W1 (the picture must not change).
 	void TestShippedWeatherPacks()

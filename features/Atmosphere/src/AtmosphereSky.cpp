@@ -129,8 +129,10 @@ namespace cs::features
 			return Luminance(result[0], result[1], result[2]);
 		}
 
-		// Mean of the zenith and four directions 15 degrees up around the light.
-		float MeanSkyLuminance(float a_altitudeKm, const DirectX::XMFLOAT3& a_light, const Medium& a_medium)
+		// A sky's mean luminance as the brightness follow measures it, for the physical sky and the game's alike: the
+		// zenith and four directions 15 degrees up around the light, each a fifth. a_sky gives the luminance in a view.
+		template <class Sky>
+		float FollowMean(const DirectX::XMFLOAT3& a_light, Sky&& a_sky)
 		{
 			const float horizontal = std::sqrt(a_light.x * a_light.x + a_light.y * a_light.y);
 			const float ax = horizontal > 1e-5f ? a_light.x / horizontal : 1.0f;
@@ -140,8 +142,19 @@ namespace cs::features
 			const DirectX::XMFLOAT3 views[5]{ { 0.0f, 0.0f, 1.0f }, { ax * c, ay * c, s }, { -ay * c, ax * c, s }, { -ax * c, -ay * c, s }, { ay * c, -ax * c, s } };
 			float sum = 0.0f;
 			for (const auto& view : views)
-				sum += SingleScattering(a_altitudeKm, view, a_light, a_medium);
+				sum += a_sky(view);
 			return sum / 5.0f;
+		}
+
+		float MeanSkyLuminance(float a_altitudeKm, const DirectX::XMFLOAT3& a_light, const Medium& a_medium)
+		{
+			return FollowMean(a_light, [&](const DirectX::XMFLOAT3& a_view) { return SingleScattering(a_altitudeKm, a_view, a_light, a_medium); });
+		}
+
+		// The game's own sky by the same views: the stock dome as the Sky shader draws it (W2.5 night, B).
+		float MeanDomeLuminance(const cs::weather::dome::Colors& a_dome, const DirectX::XMFLOAT3& a_light)
+		{
+			return FollowMean(a_light, [&](const DirectX::XMFLOAT3& a_view) { return cs::weather::dome::Luminance(a_dome, std::asin(std::clamp(a_view.z, -1.0f, 1.0f))); });
 		}
 
 		// MeanSkyLuminance (about 4,500 exp a call) again only when its inputs changed.
@@ -169,14 +182,10 @@ namespace cs::features
 			float _value = 0.0f;
 		};
 
-		// Raises a direction's elevation by up to a_lift radians around the horizon (full from -10 to +2 degrees,
-		// none below -20 or above +15).
-		DirectX::XMFLOAT3 LiftNearHorizon(const DirectX::XMFLOAT3& a_dir, float a_lift)
+		// A direction raised by a_lift radians of elevation, its azimuth kept.
+		DirectX::XMFLOAT3 RaiseElevation(const DirectX::XMFLOAT3& a_dir, float a_lift)
 		{
-			const float elevation = std::asin(std::clamp(a_dir.z, -1.0f, 1.0f));
-			constexpr float kDegree = 3.14159265f / 180.0f;
-			const float weight = SmoothStep(-20.0f * kDegree, -10.0f * kDegree, elevation) * (1.0f - SmoothStep(2.0f * kDegree, 15.0f * kDegree, elevation));
-			const float lifted = elevation + a_lift * weight;
+			const float lifted = std::asin(std::clamp(a_dir.z, -1.0f, 1.0f)) + a_lift;
 			const float horizontal = std::sqrt(a_dir.x * a_dir.x + a_dir.y * a_dir.y);
 			const float scale = horizontal > 1e-5f ? std::cos(lifted) / horizontal : 0.0f;
 			return { a_dir.x * scale, a_dir.y * scale, std::sin(lifted) };
@@ -240,9 +249,18 @@ namespace cs::features
 		p[ATMOSPHERE_ROW_MIE_ABSORPTION] = { medium.mieAbsorption, medium.mieAbsorption, medium.mieAbsorption, medium.mieG };
 		p[ATMOSPHERE_ROW_OZONE] = { medium.ozone[0], medium.ozone[1], medium.ozone[2], medium.ozoneCenter };
 		p[ATMOSPHERE_ROW_GROUND] = { medium.groundAlbedo, medium.groundAlbedo, medium.groundAlbedo, medium.ozoneHalfWidth };
-		const auto skySun = LiftNearHorizon(_inputs.sunDir, (std::min)(_inputs.twilightLift, _settings.twilightLift * kPi / 180.0f));
+		// The sky's sun raised to the climate's twilight (UpdateInputs; never above the horizon while the disc is down). Without
+		// TwilightToWindowEnd, Twilight lift caps the raise and it fades out while the disc is 10 to 20 degrees down.
+		float lift = _inputs.twilightLift;
+		if (!_settings.twilightToWindowEnd) {
+			constexpr float kDegree = kPi / 180.0f;
+			const float elevation = std::asin(std::clamp(_inputs.sunDir.z, -1.0f, 1.0f));
+			lift = (std::min)(lift, _settings.twilightLift * kDegree) * SmoothStep(-20.0f * kDegree, -10.0f * kDegree, elevation);
+		}
+		const auto skySun = RaiseElevation(_inputs.sunDir, lift);
 		// Overall brightness: the physical mean (single scattering plus about 40 percent from higher orders) against the
-		// sky the game's ambient implies, followed by the chosen share of their log ratio and smoothed over half a second.
+		// game's own sky (its dome with FollowSkyDome, else the sky its ambient implies), followed by the chosen share of
+		// their log ratio and smoothed over half a second.
 		{
 			const float multiple = 1.0f + 0.4f * _settings.multipleScattering;
 			// Render thread only (BuildParams); the moon's term only while it shines (W0.4).
@@ -252,9 +270,12 @@ namespace cs::features
 			                           multiple * kPi * _settings.skyBrightness +
 			                       Luminance(glow * 0.5f, glow * 0.65f, glow);
 			_inputs.physicalLuminance = physical;
+			_inputs.domeSkyLuminance = MeanDomeLuminance(_inputs.dome, skySun);
+			_inputs.gameSkyLuminance = _settings.followSkyDome ? _inputs.domeSkyLuminance : _inputs.ambientSkyLuminance;
+			const float game = _inputs.gameSkyLuminance;
 			float target = 1.0f;
-			if (_settings.authoredBrightness > 0.0f && physical > 1e-6f && _inputs.ambientSkyLuminance > 1e-6f)
-				target = std::clamp(std::pow(_inputs.ambientSkyLuminance / physical, _settings.authoredBrightness), 1.0f / 16.0f, 16.0f);
+			if (_settings.authoredBrightness > 0.0f && physical > 1e-6f && game > 1e-6f)
+				target = std::clamp(std::pow(game / physical, _settings.authoredBrightness), 1.0f / 16.0f, 16.0f);
 			const auto* timer = RE::BSTimer::GetSingleton();
 			const float delta = timer ? (std::max)(timer->realTimeDelta, 0.0f) : 0.0f;
 			const float blend = _frames <= 1 || _snapFrames > 0 ? 1.0f : 1.0f - std::exp(-delta / 0.5f);
