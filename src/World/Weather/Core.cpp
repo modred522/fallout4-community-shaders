@@ -10,7 +10,6 @@
 #include "World/Weather/Transition.h"
 #include "World/WeatherControl.h"
 
-#include "RE/I/ImageSpaceManager.h"
 #include "RE/S/Sky.h"
 #include "RE/T/TESClimate.h"
 #include "RE/T/TESDataHandler.h"
@@ -384,12 +383,6 @@ namespace cs::weather
 		moment.flash = a_sky.flash;
 		const auto& upper = a_sky.skyColor[RE::TESWeather::kSkyUpper];
 		moment.skySaturation = classify::Saturation(upper.r, upper.g, upper.b);
-		const auto rgb = [](const RE::NiColor& a_color) { return dome::Rgb{ a_color.r, a_color.g, a_color.b }; };
-		moment.dome.horizon = rgb(a_sky.skyColor[RE::TESWeather::kHorizon]);
-		moment.dome.lower = rgb(a_sky.skyColor[RE::TESWeather::kSkyLower]);
-		moment.dome.upper = rgb(upper);
-		if (const auto* imageSpace = RE::ImageSpaceManager::GetSingleton())
-			moment.dome.skyScale = imageSpace->currentEOFData.baseData.hdrData.skyScale;
 		return moment;
 	}
 

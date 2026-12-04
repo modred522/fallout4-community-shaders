@@ -38,9 +38,6 @@ namespace cs::features::atmosphere
 		// The game keeps its authored sunlight and ambient (NAC); a sky far darker than that ambient makes auto exposure
 		// lift the scene and dims the sky-cube ambient. Hue and gradients stay physical. 0 is physical.
 		float authoredBrightness = 0.8f;
-		// What the overall brightness follows (W2.5 night, B): the game's own sky dome, by the same views as the physical
-		// mean, or, off, the sky the game's ambient implies. For review; the path not chosen goes.
-		bool followSkyDome = false;
 		// Share of the cloud color taken from the atmosphere's light; the authored brightness stays.
 		float cloudRelight = 0.5f;
 		float sunGlare = 1.0f;
@@ -173,7 +170,6 @@ namespace cs::features::atmosphere
 			settings::Field{ "SunFromClearSky", "Sun brightness from the clear sky", &Settings::sunFromClearSky }.Help("The physical sky's sun takes the clear-sky reference's sunlight at the same time of day instead of this weather's, which NAC dims under cloud cover; the same in the reference weather itself. Off follows the weather's sunlight. For review (weather framework W2)."),
 			settings::Field{ "FixedSunCalibration", "Sun calibration from the climate", &Settings::fixedSunCalibration }.Help("The physical sky's sun above the atmosphere is white and its brightness is set once per climate: the clear-sky reference's day sunlight (its record, as light with the day imagespace's HDR sunlight scale) over the transmittance at the climate's noon sun, so at noon on a clear day the sky's sun is the game's. Each weather dims it by its own day sunlight over the reference's (at most 1), a grey stand-in for its clouds until the cloud decks; Sun brightness from the clear sky leaves it at 1. Nothing depends on the hour, a load or where you were, and no color is taken from the weather. Off measures the game's sunlight live and keeps the last value while the sun is low. For review (weather framework W2.5)."),
 			settings::Field{ "AuthoredBrightness", "Follow authored brightness", &Settings::authoredBrightness, {}, settings::Range{ 0.0f, 1.0f } }.Help("How far the sky's overall brightness follows the game's authored ambient light (NAC, vanilla), so sky and scene stay consistent; colors and gradients stay physical. 0 is physical."),
-			settings::Field{ "FollowSkyDome", "Follow the game's sky dome", &Settings::followSkyDome }.Help("The overall brightness follows the game's own sky dome: its horizon, lower and upper colors through the dome mesh's weights, at the same views as the physical mean (the zenith and four directions 15 degrees up), as the Sky shader draws them. Off, it follows the sky the game's ambient implies (pi x 0.65 x the up-facing ambient, fitted at NAC's clear noon), which the base game's nights leave far too bright. For review (weather framework W2.5)."),
 			settings::Field{ "CloudRelight", "Cloud relighting", &Settings::cloudRelight, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the cloud color comes from the atmosphere's sun, moon and sky light; the authored brightness stays."),
 			settings::Field{ "SunGlare", "Sun glare", &Settings::sunGlare, {}, settings::Range{ 0.0f, 2.0f } }.Help("Scale of the weather's sun glare billboard; the physical sky already holds the aureole."),
 			settings::Field{ "StarBrightness", "Star brightness", &Settings::starBrightness, {}, settings::Range{ 0.0f, 4.0f } }.Help("Scale of the stars after atmospheric extinction."),

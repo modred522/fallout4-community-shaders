@@ -640,8 +640,6 @@ namespace cs::weather_page
 		const auto catalog = weather::GetCatalog();
 		dmui::ui::Text("%s", std::format("Transition {:.1f}%; the engine's last weather {}, the core holds the previous one: {}", moment.pct * 100.0f, moment.last ? "set" : "cleared", moment.previous ? "yes" : "no").c_str());
 		dmui::ui::Text("Authored sky saturation %.2f", moment.skySaturation);
-		constexpr float kDegree = 3.14159265f / 180.0f;
-		dmui::ui::Text("%s", std::format("Sky dome as drawn (luminance): zenith {:.4f}, 15 degrees up {:.4f}, horizon {:.4f}; HDR sky scale {:.2f}", weather::dome::Luminance(moment.dome, 90.0f * kDegree), weather::dome::Luminance(moment.dome, 15.0f * kDegree), weather::dome::Luminance(moment.dome, 0.0f), moment.dome.skyScale).c_str());
 		dmui::ui::TextWrapped("%s", std::format("Description this frame{}: {}", moment.interior ? " (indoors: the defaults)" : "", DescriptionText(weather::CurrentDescription())).c_str());
 		// The engine's color times and the sunlight against the clear sky's at the same time (W2 step 2).
 		if (const auto& daylight = moment.daylight; daylight.phase.Valid()) {

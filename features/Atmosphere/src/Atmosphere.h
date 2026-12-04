@@ -11,7 +11,6 @@
 #include "Utils/CSBuffer.h"
 #include "VolumetricClouds.h"
 #include "World/Weather/Block.h"
-#include "World/Weather/Dome.h"
 
 #include <DirectXMath.h>
 #include <d3d11.h>
@@ -118,8 +117,6 @@ namespace cs::features
 			// saturation), WeatherSkyBlend's of the covered and grey part; 1 indoors.
 			float weatherSkyBlend = 0.0f;
 			float skySaturation = 0.0f;
-			// The engine's sky dome this frame (the weather core's reading).
-			cs::weather::dome::Colors dome;
 			float lightZ = 0.0f;
 			float gameHour = 0.0f;
 			// Climate sunrise and sunset windows (hours) and the sky sun's lift (radians) they imply.
@@ -128,12 +125,9 @@ namespace cs::features
 			float sunsetBegin = 18.0f;
 			float sunsetEnd = 20.0f;
 			float twilightLift = 0.0f;
-			// Mean sky luminance by the brightness follow's views: the physical estimate; the game's own sky as its dome draws
-			// it and as its ambient implies, and the one the follow takes (FollowSkyDome); the smoothed scale.
+			// Mean sky luminance: the physical estimate, the one the game's ambient implies, and the smoothed scale.
 			float physicalLuminance = 0.0f;
-			float domeSkyLuminance = 0.0f;
 			float ambientSkyLuminance = 0.0f;
-			float gameSkyLuminance = 0.0f;
 			float brightnessScale = 1.0f;
 			// CloudLitSun: the scale it asks of the ground's sunlight (1 off), and what Sky Sync did to the light at its last
 			// color update (the fog takes it, the sky's calibration takes it back out).

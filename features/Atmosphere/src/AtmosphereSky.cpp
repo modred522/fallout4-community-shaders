@@ -129,10 +129,8 @@ namespace cs::features
 			return Luminance(result[0], result[1], result[2]);
 		}
 
-		// A sky's mean luminance as the brightness follow measures it, for the physical sky and the game's alike: the
-		// zenith and four directions 15 degrees up around the light, each a fifth. a_sky gives the luminance in a view.
-		template <class Sky>
-		float FollowMean(const DirectX::XMFLOAT3& a_light, Sky&& a_sky)
+		// Mean of the zenith and four directions 15 degrees up around the light.
+		float MeanSkyLuminance(float a_altitudeKm, const DirectX::XMFLOAT3& a_light, const Medium& a_medium)
 		{
 			const float horizontal = std::sqrt(a_light.x * a_light.x + a_light.y * a_light.y);
 			const float ax = horizontal > 1e-5f ? a_light.x / horizontal : 1.0f;
@@ -142,19 +140,8 @@ namespace cs::features
 			const DirectX::XMFLOAT3 views[5]{ { 0.0f, 0.0f, 1.0f }, { ax * c, ay * c, s }, { -ay * c, ax * c, s }, { -ax * c, -ay * c, s }, { ay * c, -ax * c, s } };
 			float sum = 0.0f;
 			for (const auto& view : views)
-				sum += a_sky(view);
+				sum += SingleScattering(a_altitudeKm, view, a_light, a_medium);
 			return sum / 5.0f;
-		}
-
-		float MeanSkyLuminance(float a_altitudeKm, const DirectX::XMFLOAT3& a_light, const Medium& a_medium)
-		{
-			return FollowMean(a_light, [&](const DirectX::XMFLOAT3& a_view) { return SingleScattering(a_altitudeKm, a_view, a_light, a_medium); });
-		}
-
-		// The game's own sky by the same views: the stock dome as the Sky shader draws it (W2.5 night, B).
-		float MeanDomeLuminance(const cs::weather::dome::Colors& a_dome, const DirectX::XMFLOAT3& a_light)
-		{
-			return FollowMean(a_light, [&](const DirectX::XMFLOAT3& a_view) { return cs::weather::dome::Luminance(a_dome, std::asin(std::clamp(a_view.z, -1.0f, 1.0f))); });
 		}
 
 		// MeanSkyLuminance (about 4,500 exp a call) again only when its inputs changed.
@@ -252,8 +239,7 @@ namespace cs::features
 		// The sky's sun raised to the climate's twilight (UpdateInputs; never above the horizon while the disc is down).
 		const auto skySun = RaiseElevation(_inputs.sunDir, _inputs.twilightLift);
 		// Overall brightness: the physical mean (single scattering plus about 40 percent from higher orders) against the
-		// game's own sky (its dome with FollowSkyDome, else the sky its ambient implies), followed by the chosen share of
-		// their log ratio and smoothed over half a second.
+		// sky the game's ambient implies, followed by the chosen share of their log ratio and smoothed over half a second.
 		{
 			const float multiple = 1.0f + 0.4f * _settings.multipleScattering;
 			// Render thread only (BuildParams); the moon's term only while it shines (W0.4).
@@ -263,12 +249,9 @@ namespace cs::features
 			                           multiple * kPi * _settings.skyBrightness +
 			                       Luminance(glow * 0.5f, glow * 0.65f, glow);
 			_inputs.physicalLuminance = physical;
-			_inputs.domeSkyLuminance = MeanDomeLuminance(_inputs.dome, skySun);
-			_inputs.gameSkyLuminance = _settings.followSkyDome ? _inputs.domeSkyLuminance : _inputs.ambientSkyLuminance;
-			const float game = _inputs.gameSkyLuminance;
 			float target = 1.0f;
-			if (_settings.authoredBrightness > 0.0f && physical > 1e-6f && game > 1e-6f)
-				target = std::clamp(std::pow(game / physical, _settings.authoredBrightness), 1.0f / 16.0f, 16.0f);
+			if (_settings.authoredBrightness > 0.0f && physical > 1e-6f && _inputs.ambientSkyLuminance > 1e-6f)
+				target = std::clamp(std::pow(_inputs.ambientSkyLuminance / physical, _settings.authoredBrightness), 1.0f / 16.0f, 16.0f);
 			const auto* timer = RE::BSTimer::GetSingleton();
 			const float delta = timer ? (std::max)(timer->realTimeDelta, 0.0f) : 0.0f;
 			const float blend = _frames <= 1 || _snapFrames > 0 ? 1.0f : 1.0f - std::exp(-delta / 0.5f);

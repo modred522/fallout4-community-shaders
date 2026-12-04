@@ -391,7 +391,6 @@ namespace cs::features
 			}
 			_inputs.ambientSkyLuminance = kPi * kAmbientSkyShare * _ambientUp.load(std::memory_order_relaxed);
 			_inputs.skySaturation = moment.skySaturation;
-			_inputs.dome = moment.dome;
 			// The volumetric clouds and photo layers by the weather core's description (Weather/*.toml; the record's flags
 			// pick a template for a weather no pack lists), with your edits, blended through the transition: the low slot
 			// by its form, the middle slot's altocumulus, the high slot's cirrus.
