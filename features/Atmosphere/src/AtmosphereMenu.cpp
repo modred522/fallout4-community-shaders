@@ -9,9 +9,11 @@
 #include "Menu/SettingsEdit.h"
 #include "Render/FrameProfiler.h"
 #include "SkySync.h"
+#include "World/EditorIDs.h"
 
 #include <DearModdingUI/Client.h>
 
+#include <cmath>
 #include <format>
 #include <string>
 
@@ -37,6 +39,18 @@ namespace cs::features
 			field(&Settings::authoredBlend, { .format = "%.2f" });
 			field(&Settings::weatherSkyBlend, { .format = "%.2f" });
 			field(&Settings::sunFromClearSky);
+			field(&Settings::fixedSunCalibration);
+			if (_live.Draft().fixedSunCalibration || _settings.fixedSunCalibration) {
+				if (_fixedSun.valid) {
+					const auto name = cs::engine::GetEditorID(_fixedSun.reference);
+					const float noon = std::asin(std::clamp(_fixedSun.noonZ, -1.0f, 1.0f)) * 180.0f / 3.14159265f;
+					dmui::ui::TextDisabled("%s", std::format("Sun above the atmosphere {:.3f}: clear sky {:.3f} ({}, noon sun {:.1f} deg) x weather {:.2f}", _fixedSun.illuminance,
+													 _fixedSun.top, name.empty() ? std::string_view{ "clear-sky reference" } : name, noon, _fixedSun.factor)
+													 .c_str());
+				} else {
+					dmui::ui::TextDisabled("No clear-sky reference in this climate: the last value stays.");
+				}
+			}
 			field(&Settings::groundSunTint, { .format = "%.2f" });
 			field(&Settings::cloudLitSun, { .format = "%.2f" });
 			if (_live.Draft().cloudLitSun > 0.0f || _settings.cloudLitSun > 0.0f)

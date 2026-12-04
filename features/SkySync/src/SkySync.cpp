@@ -514,6 +514,12 @@ namespace cs::features
 		a_shadowDir = GetSunDirectionAtHour(a_timing, GetSunCrossingHour(a_timing, minElevation, rising));
 	}
 
+	float SkySync::GetNoonSunHeight(const engine::climate::Timing& a_timing) const
+	{
+		const auto [sunrise, sunset] = GetSunHorizonHours(a_timing);
+		return GetSunDirectionAtHour(a_timing, (sunrise + sunset) * 0.5f).z;
+	}
+
 	RE::NiPoint3 SkySync::GetSunDirectionAtHour(const engine::climate::Timing& a_timing, float a_hour) const
 	{
 		const auto [sunrise, sunset] = GetSunHorizonHours(a_timing);

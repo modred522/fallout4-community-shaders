@@ -145,6 +145,18 @@ namespace cs::features
 		bool CompilePasses();
 		void OnFrame();
 		void UpdateInputs();
+		// FixedSunCalibration's reading for this frame (W2.5 step 2; AtmosphereWeather.cpp). valid is false when the climate
+		// or the clear-sky reference is unknown.
+		struct FixedSunReading
+		{
+			bool valid = false;
+			float illuminance = 0.0f;  // the sky's sun above the atmosphere: top times factor
+			float top = 0.0f;          // the climate's clear-sky value
+			float factor = 1.0f;       // the weather's grey factor
+			float noonZ = 0.0f;        // the climate's noon sun height
+			const RE::TESWeather* reference = nullptr;
+		};
+		[[nodiscard]] FixedSunReading ReadFixedSun() const;
 		Params BuildParams();
 		void RenderLuts(ID3D11DeviceContext* a_context, const Params& a_params);
 		// The sky consumers' textures (FO4/Atmosphere/Fog.hlsli and Sky.hlsli) at their slots, for the frame's draws or, at
@@ -282,6 +294,7 @@ namespace cs::features
 		float _cloudOcclusionSquare = 0.0f;
 		float _cloudContrast = 0.0f;
 		float _cloudLitOpacity = 0.0f;
+		FixedSunReading _fixedSun;         // this frame's, for the menu (UpdateInputs)
 		bool _cloudOcclusionFresh = true;  // the next reading is taken as it is
 		std::unique_ptr<atmosphere::CloudProvider> _cloudProvider;
 		std::unique_ptr<buffer::Texture2D> _cloudMap;

@@ -76,6 +76,9 @@ namespace cs::features
 		// What the adjustment did to the directional light's luminance as light at the last color update (the light over
 		// the light without it; 1 when none applied), so a reader of the light can take it back out.
 		[[nodiscard]] float AppliedSunlightGain() const noexcept { return _sunlightGain.load(std::memory_order_relaxed); }
+		// The sun's height (its direction's z) at the middle of the climate's day on the path the sky draws (the vanilla arc
+		// or the alternate one): the day's highest sun. Depends only on the climate and the settings.
+		[[nodiscard]] float GetNoonSunHeight(const engine::climate::Timing& a_timing) const;
 
 		bool ProducesTelemetry() const override { return true; }
 		void CollectTelemetry(telemetry::Sink& a_sink) const override;

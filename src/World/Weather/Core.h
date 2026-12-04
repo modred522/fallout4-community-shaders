@@ -60,6 +60,12 @@ namespace cs::weather
 		// blend before Sky Sync dims it under the horizon, and the reference's at the same times.
 		RE::NiColor sunlightColor{};
 		RE::NiColor clearSunlightColor{};
+		// The day time's sunlight as the deferred sun pass takes it, from the records (the fixed sun calibration, W2.5 step 2):
+		// its color's luminance as light (pow 2.2) times the day imagespace's HDR sunlight scale (1 without one), so the hour, a
+		// load or what came before do not matter. This weather's, a transition's last weather weighted out by the engine's
+		// progress, and the clear-sky reference's; 0 when unknown.
+		float daySunlight = 0.0f;
+		float clearDaySunlight = 0.0f;
 
 		// This frame's sunlight over the clear sky's, in the colors' gamma; 0 when either is unknown.
 		[[nodiscard]] float Ratio() const noexcept { return clearSunlight > 0.0f ? sunlight / clearSunlight : 0.0f; }
@@ -70,6 +76,9 @@ namespace cs::weather
 			const auto linear = [](float a_value) { return std::pow((std::max)(a_value, 0.0f), 2.2f); };
 			return 0.2126f * linear(a_color.r) + 0.7152f * linear(a_color.g) + 0.0722f * linear(a_color.b);
 		}
+
+		// This weather's day sunlight over the clear sky's, as light: a grey stand-in for its clouds; 0 when either is unknown.
+		[[nodiscard]] float DayRatio() const noexcept { return clearDaySunlight > 0.0f ? daySunlight / clearDaySunlight : 0.0f; }
 
 		// The same ratio in linear light, as the ground receives it; 0 when either is unknown.
 		[[nodiscard]] float LinearRatio() const noexcept

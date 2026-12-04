@@ -537,6 +537,10 @@ namespace cs::features
 		a_sink.Field("camera_altitude_km", static_cast<double>(_inputs.cameraAltitudeKm));
 		a_sink.Field("sun_illuminance", static_cast<double>(_inputs.sunIlluminance));
 		a_sink.Field("moon_illuminance", static_cast<double>(_inputs.moonIlluminance));
+		a_sink.Field("sun_fixed", _fixedSun.valid);
+		a_sink.Field("sun_top", static_cast<double>(_fixedSun.top));
+		a_sink.Field("sun_weather_factor", static_cast<double>(_fixedSun.factor));
+		a_sink.Field("noon_sun_z", static_cast<double>(_fixedSun.noonZ));
 		a_sink.Field("fog_far", static_cast<double>(_inputs.fogFar));
 		a_sink.Field("weather_haze", static_cast<double>(_inputs.weatherHaze));
 		a_sink.Field("medium_rebuilds", static_cast<std::int64_t>(_mediumTask.runs));

@@ -234,6 +234,35 @@ namespace cs::features
 		}
 	}
 
+	// FixedSunCalibration (W2.5 step 2): the sky's sun above the atmosphere is white and its illuminance one value per
+	// climate, the clear-sky reference's day sunlight as the deferred sun pass takes it (its record's color as light times
+	// the day imagespace's HDR sunlight scale; the light's dimmer is 1) over this model's transmittance at the climate's
+	// noon sun, from sea level through the reference's own haze, so at noon on a clear day the sky's sun is the game's.
+	// The weather enters as a grey factor, its day sunlight over the reference's, at most 1 (clouds and fog only take light
+	// away), standing in for its clouds until the cloud decks (W3); SunFromClearSky leaves it at 1. Only directions, scales
+	// and greys come from the game, never its colors: UE's SkyAtmosphere and upstream Physical Sky also keep the sun above
+	// the atmosphere fixed and light the ground through the transmittance.
+	Atmosphere::FixedSunReading Atmosphere::ReadFixedSun() const
+	{
+		FixedSunReading reading;
+		const auto daylight = cs::weather::Current().daylight;
+		const auto* sky = RE::Sky::GetSingleton();
+		if (!sky || !sky->currentClimate || !daylight.clear || !(daylight.clearDaySunlight > 0.0f))
+			return reading;
+		reading.reference = daylight.clear;
+		reading.noonZ = SkySync::GetSingleton()->GetNoonSunHeight(engine::climate::GetTiming(*sky->currentClimate));
+		const float clearHalf = FogHalfDistance(daylight.clear, 1.0f);
+		const float clearHaze = clearHalf > 0.0f ? std::clamp(kReferenceFogHalf / clearHalf, 0.75f, 8.0f) : 1.0f;
+		const float haze = _settings.haze * (_settings.weatherHaze ? clearHaze : 1.0f);
+		const float transmittance = TransmittanceLuminance(0.0f, (std::max)(reading.noonZ, 0.08f), MakeMedium(haze, _settings.ozone, _settings.groundAlbedo));
+		reading.top = daylight.clearDaySunlight / (std::max)(transmittance, 0.05f);
+		const float ratio = daylight.DayRatio();
+		reading.factor = _settings.sunFromClearSky || !(ratio > 0.0f) ? 1.0f : (std::min)(ratio, 1.0f);
+		reading.illuminance = reading.top * reading.factor;
+		reading.valid = std::isfinite(reading.illuminance) && reading.illuminance > 0.0f;
+		return reading;
+	}
+
 	void Atmosphere::ReleaseGroundSun() noexcept
 	{
 		SkySync::GetSingleton()->SetSunlightAdjust({});
@@ -423,9 +452,15 @@ namespace cs::features
 			_inputs.twilightLift = (std::min)(_inputs.twilightLift, (std::max)(-elevation, 0.0f));
 		}
 
-		// Calibration: the game's directional light divided by this model's transmittance gives the illuminance above
-		// the atmosphere, so the sky's brightness follows the weather's sunlight and moonlight.
+		// Calibration of the sky's sun above the atmosphere. FixedSunCalibration: once per climate from the records
+		// (ReadFixedSun); while it cannot be read, the last value stays, and before there is one it is measured. Otherwise
+		// the game's directional light divided by this model's transmittance gives the illuminance above the atmosphere, so
+		// the sky's brightness follows the weather's sunlight. The moonlight is measured either way.
 		_inputs.groundSunGain = SkySync::GetSingleton()->AppliedSunlightGain();
+		_fixedSun = _settings.fixedSunCalibration ? ReadFixedSun() : FixedSunReading{};
+		if (_fixedSun.valid)
+			_inputs.sunIlluminance = _fixedSun.illuminance;
+		const bool measureSun = !_settings.fixedSunCalibration || (!_fixedSun.valid && !(_inputs.sunIlluminance > 0.0f));
 		DirectX::XMFLOAT3 color{};
 		if (haveLight && cs::engine::TryGetSunLightColor(color)) {
 			const float luminance = Luminance(color.x, color.y, color.z);
@@ -433,7 +468,7 @@ namespace cs::features
 			const Medium medium = MakeMedium(haze, _settings.ozone, _settings.groundAlbedo);
 			const float blend = _inputs.sunIlluminance > 0.0f && _snapFrames == 0 ? 1.0f - std::exp(-delta / 1.0f) : 1.0f;
 			const bool lightIsSun = Dot(toLight, _inputs.sunDir) > 0.995f && _inputs.sunDir.z > 0.08f;
-			if (lightIsSun) {
+			if (lightIsSun && measureSun) {
 				// SunFromClearSky: the clear sky's sunlight at the same time of day in place of this weather's (the same in the
 				// reference weather), as light (pow 2.2). Sky Sync's dimming and the light's own scale stay in, as they scale
 				// both alike.

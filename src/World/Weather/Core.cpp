@@ -284,6 +284,21 @@ namespace cs::weather
 				daylight.clearSunlightColor = BlendAt(a_sky, *daylight.clear, RE::TESWeather::kSunlight, daylight.phase);
 				daylight.clearSunlight = Luminance(daylight.clearSunlightColor);
 			}
+			// The day time's sunlight as light, from the records (see Daylight::daySunlight).
+			const auto daySunlightOf = [&a_sky](const RE::TESWeather& a_weather) {
+				constexpr auto kDay = static_cast<std::size_t>(RE::TESWeather::ColorTime::kDay);
+				RE::Sky::COLOR_BLEND blend{};
+				blend.colors[0] = a_weather.colorData[RE::TESWeather::kSunlight][kDay];
+				blend.weights[0] = 1.0f;
+				const auto* space = a_weather.imageSpace[kDay];
+				const float scale = space && space->data.hdrData.sunlightScale > 0.0f ? space->data.hdrData.sunlightScale : 1.0f;
+				return Daylight::LinearLuminance(Blend(a_sky, blend)) * scale;
+			};
+			const float current = daySunlightOf(*a_moment.current);
+			const auto* last = a_moment.last != a_moment.current ? a_moment.last : nullptr;
+			daylight.daySunlight = last ? std::lerp(daySunlightOf(*last), current, std::clamp(a_moment.pct, 0.0f, 1.0f)) : current;
+			if (daylight.clear)
+				daylight.clearDaySunlight = daySunlightOf(*daylight.clear);
 			return daylight;
 		}
 
