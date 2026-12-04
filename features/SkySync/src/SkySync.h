@@ -63,6 +63,17 @@ namespace cs::features
 		// False without the godray hook (Sky Sync not loaded): a requested scale has no effect.
 		[[nodiscard]] bool AppliesGodrayScale() const noexcept { return _godrayHook.load(std::memory_order_acquire); }
 
+		// Another feature's adjustment of the sun's light (Sky & Atmosphere's ground sun settings), applied to the sun's share
+		// of the directional light at the next color update; not the moon's light under the horizon, nor the lightning's.
+		// Any thread.
+		struct SunlightAdjust
+		{
+			RE::NiColor hue{ 1.0f, 1.0f, 1.0f };  // linear, luminance 1
+			float hueShare = 0.0f;                // how far the light's own hue moves to it, its luminance as light kept
+			float scale = 1.0f;                   // on the luminance as light
+		};
+		void SetSunlightAdjust(const SunlightAdjust& a_adjust);
+
 		bool ProducesTelemetry() const override { return true; }
 		void CollectTelemetry(telemetry::Sink& a_sink) const override;
 
@@ -71,6 +82,8 @@ namespace cs::features
 
 		std::atomic<float> _godrayScale{ 1.0f };
 		std::atomic_bool _godrayHook{ false };
+		std::mutex _adjustMutex;
+		SunlightAdjust _sunlightAdjust;  // SetSunlightAdjust; read by the color update
 
 		settings::LiveSettingsAccess* GetLiveSettings() override { return &_live; }
 

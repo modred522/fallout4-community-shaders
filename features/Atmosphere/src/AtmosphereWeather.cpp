@@ -290,6 +290,11 @@ namespace cs::features
 		}
 	}
 
+	void Atmosphere::ReleaseGroundSun() noexcept
+	{
+		SkySync::GetSingleton()->SetSunlightAdjust({});
+	}
+
 	void Atmosphere::UpdateInputs()
 	{
 		const float delta = [] {
@@ -504,5 +509,21 @@ namespace cs::features
 				_inputs.moonIlluminance = std::lerp(_inputs.moonIlluminance, measured, moonBlend);
 			}
 		}
+
+		// GroundSunTint (W2 七.2 item 3b): the ground's sunlight toward the hue of this model's sun at the camera, its color
+		// above the atmosphere through the transmittance to it; Sky Sync keeps the light's luminance.
+		SkySync::SunlightAdjust groundSun;
+		if (_settings.groundSunTint > 0.0f && !_inputs.interior && _inputs.sunDir.z > 0.0f) {
+			const float haze = _settings.haze * (_settings.weatherHaze ? _inputs.weatherHaze : 1.0f);
+			const auto transmittance = TransmittanceRgb(_inputs.cameraAltitudeKm, _inputs.sunDir.z, MakeMedium(haze, _settings.ozone, _settings.groundAlbedo));
+			const float r = _inputs.sunColor.x * transmittance[0];
+			const float g = _inputs.sunColor.y * transmittance[1];
+			const float b = _inputs.sunColor.z * transmittance[2];
+			if (const float y = Luminance(r, g, b); y > 1e-6f) {
+				groundSun.hue = RE::NiColor{ r / y, g / y, b / y };
+				groundSun.hueShare = (std::min)(_settings.groundSunTint, 1.0f);
+			}
+		}
+		SkySync::GetSingleton()->SetSunlightAdjust(groundSun);
 	}
 }

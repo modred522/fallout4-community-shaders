@@ -365,6 +365,7 @@ namespace cs::features
 		at::FrameScheduler::Invalidate(_skyViewTask);
 		_produced.store(false, std::memory_order_release);
 		cs::engine::SuppressSunLensFlare(false);
+		ReleaseGroundSun();
 	}
 
 	// The callbacks stop but WriteSharedData still runs for an enabled feature: stop publishing the last parameters and
@@ -375,6 +376,7 @@ namespace cs::features
 		_froxelValid.store(false, std::memory_order_release);
 		SkySync::GetSingleton()->RequestGodrayScale(1.0f);
 		cs::engine::SuppressSunLensFlare(false);
+		ReleaseGroundSun();
 	}
 
 	void Atmosphere::ResetHistory() noexcept
@@ -401,6 +403,7 @@ namespace cs::features
 			_produced.store(false, std::memory_order_release);
 			SkySync::GetSingleton()->RequestGodrayScale(1.0f);
 			cs::engine::SuppressSunLensFlare(false);
+			ReleaseGroundSun();
 			return;
 		}
 		auto* context = cs::engine::GetImmediateContext();

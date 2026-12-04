@@ -40,6 +40,7 @@ namespace cs::features
 			field(&Settings::sunColorFromWeather);
 			if (_live.Draft().sunColorFromWeather)
 				field(&Settings::sunChromaLimit, { .format = "%.2f" });
+			field(&Settings::groundSunTint, { .format = "%.2f" });
 			field(&Settings::authoredBrightness, { .format = "%.2f" });
 			field(&Settings::twilightLift, { .format = "%.1f deg" });
 			field(&Settings::cloudRelight, { .format = "%.2f" });

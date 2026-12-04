@@ -255,6 +255,8 @@ namespace cs::features
 		static constexpr UINT kCloudMapSize = 256;
 		static constexpr float kCloudMapExtent = 32.0f * 70000.0f;  // 32 km across
 		void UpdateCloudMap(ID3D11DeviceContext* a_context);
+		// Gives back what the ground's sun switch (GroundSunTint) asked of Sky Sync, while this feature does not run.
+		void ReleaseGroundSun() noexcept;
 		std::unique_ptr<atmosphere::CloudProvider> _cloudProvider;
 		std::unique_ptr<buffer::Texture2D> _cloudMap;
 		float _cloudOriginX = 0.0f, _cloudOriginY = 0.0f;

@@ -92,6 +92,21 @@ namespace cs::features
 			a_postprocess.intensity += a_weight * data.intensity;
 		}
 
+		// A sky color (gamma, as the engine keeps them) as light (pow 2.2, as the deferred sun pass takes the directional
+		// light), moved toward the adjustment's hue at its own luminance by the hue share (a blend of two colors of one
+		// luminance keeps it), then scaled.
+		RE::NiColor AdjustedLight(const RE::NiColor& a_color, const SkySync::SunlightAdjust& a_adjust)
+		{
+			const auto linear = [](float a_value) { return std::pow((std::max)(a_value, 0.0f), 2.2f); };
+			const auto gamma = [](float a_value) { return std::pow((std::max)(a_value, 0.0f), 1.0f / 2.2f); };
+			const float r = linear(a_color.r), g = linear(a_color.g), b = linear(a_color.b);
+			const float luminance = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+			const float share = std::clamp(a_adjust.hueShare, 0.0f, 1.0f);
+			const float scale = (std::max)(a_adjust.scale, 0.0f);
+			return { gamma((r + (luminance * a_adjust.hue.r - r) * share) * scale), gamma((g + (luminance * a_adjust.hue.g - g) * share) * scale),
+				gamma((b + (luminance * a_adjust.hue.b - b) * share) * scale) };
+		}
+
 		struct Sky_Update
 		{
 			static void thunk(RE::Sky* a_sky, float a_delta)
@@ -211,6 +226,12 @@ namespace cs::features
 			.Field("completed_transitions", _telemetry.completedTransitions.load(std::memory_order_relaxed));
 	}
 
+	void SkySync::SetSunlightAdjust(const SunlightAdjust& a_adjust)
+	{
+		const std::scoped_lock lock(_adjustMutex);
+		_sunlightAdjust = a_adjust;
+	}
+
 	void SkySync::OnSkyUpdateColors(RE::Sky* a_sky)
 	{
 		if (!IsEnabled() || !_active || !a_sky) {
@@ -225,9 +246,20 @@ namespace cs::features
 		// Lightning strikes overhead, so only the light under the flash dims
 		const float flash = GetDirectionalFlash(*a_sky);
 		const RE::NiColor flashLight{ std::min(flash, dirLight.r), std::min(flash, dirLight.g), std::min(flash, dirLight.b) };
-		dirLight = { (dirLight.r - flashLight.r) * lightFactor + flashLight.r,
-			(dirLight.g - flashLight.g) * lightFactor + flashLight.g,
-			(dirLight.b - flashLight.b) * lightFactor + flashLight.b };
+		// Another feature's adjustment of the sun's light (not the moon's under the horizon, nor the lightning's).
+		SunlightAdjust adjust;
+		if (!_sunBelowHorizon) {
+			const std::scoped_lock lock(_adjustMutex);
+			adjust = _sunlightAdjust;
+		}
+		if (adjust.hueShare > 0.0f || adjust.scale != 1.0f) {
+			const RE::NiColor sun = AdjustedLight({ (dirLight.r - flashLight.r) * lightFactor, (dirLight.g - flashLight.g) * lightFactor, (dirLight.b - flashLight.b) * lightFactor }, adjust);
+			dirLight = { sun.r + flashLight.r, sun.g + flashLight.g, sun.b + flashLight.b };
+		} else {
+			dirLight = { (dirLight.r - flashLight.r) * lightFactor + flashLight.r,
+				(dirLight.g - flashLight.g) * lightFactor + flashLight.g,
+				(dirLight.b - flashLight.b) * lightFactor + flashLight.b };
+		}
 		const float totalLight = dirLight.r + dirLight.g + dirLight.b;
 		_flashWeight = totalLight > 0.0f ? (flashLight.r + flashLight.g + flashLight.b) / totalLight : 0.0f;
 	}
