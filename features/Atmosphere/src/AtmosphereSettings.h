@@ -14,8 +14,9 @@ namespace cs::features::atmosphere
 		float skyBrightness = 1.0f;
 		// 0 draws the physical sky, 1 the weather's authored sky colors.
 		float authoredBlend = 0.0f;
-		// Cloudy weathers take this share of their authored sky, rainy and snowy ones all of it, until volumetric
-		// clouds can light an overcast sky; a clear-sky model alone shows dark gaps between overcast cloud layers.
+		// Covered weathers (cloudy, rainy, snowy, foggy) and grey skies take this share of their authored sky, until
+		// volumetric clouds can light an overcast sky; a clear-sky model alone shows dark gaps between overcast cloud
+		// layers. Tinted skies (radiation storms) and interiors keep all of theirs (W2 authority switch 1 is this at 0).
 		float weatherSkyBlend = 1.0f;
 		// The sky's sun brightness from the clear-sky reference's sunlight at the same time of day (the weather core's
 		// daylight) instead of this weather's, which NAC dims under cloud cover (W2 authority switch 2, for review).
@@ -168,7 +169,7 @@ namespace cs::features::atmosphere
 		std::tuple{
 			settings::Field{ "SkyBrightness", "Sky brightness", &Settings::skyBrightness, {}, settings::Range{ 0.1f, 4.0f } }.Help("Scale of the physical sky's radiance."),
 			settings::Field{ "AuthoredBlend", "Weather sky colors", &Settings::authoredBlend, {}, settings::Range{ 0.0f, 1.0f } }.Help("0 draws the physical sky; 1 keeps the weather's authored sky colors (NAC, vanilla)."),
-			settings::Field{ "WeatherSkyBlend", "Overcast weathers keep their sky", &Settings::weatherSkyBlend, {}, settings::Range{ 0.0f, 1.0f } }.Help("Cloudy, rainy and snowy weathers, and any whose authored sky is grey, keep their authored sky; the clear-sky model cannot light cloud cover or precipitation yet."),
+			settings::Field{ "WeatherSkyBlend", "Overcast weathers keep their sky", &Settings::weatherSkyBlend, {}, settings::Range{ 0.0f, 1.0f } }.Help("Cloudy, rainy, snowy and foggy weathers, and any whose authored sky is grey, keep this share of their authored sky; the clear-sky model cannot light cloud cover or precipitation yet. Tinted skies (radiation storms) and interiors always keep theirs. 0 gives covered weathers the physical sky (for review, weather framework W2)."),
 			settings::Field{ "SunColorFromWeather", "Sun color from the weather", &Settings::sunColorFromWeather }.Help("The physical sky's sun is worked out from the weather's sunlight at this hour (as light, before Sky Sync dims it), so the sky no longer depends on what came before (a review stop, a load, fast travel, sleeping across dusk); near and under the horizon it keeps the weather's low-sun light (its early sunset or late sunrise sunlight). In the weather's sunrise and sunset times the sun also takes the weather's sunlight color within the color limit, so the sky and the clouds are lit in the color the ground is; a limit of 0 keeps the brightness alone. Off calibrates the brightness from the light while the sun is up and keeps the last value after. For review (weather framework W2)."),
 			settings::Field{ "SunChromaLimit", "Sun color limit", &Settings::sunChromaLimit, {}, settings::Range{ 0.0f, 1.0f } }.Help("With Sun color from the weather: how far the sun's color above the atmosphere may move from white, per channel as a share of its brightness; 0 keeps the sun white (the weather's brightness only)."),
 			settings::Field{ "GroundSunTint", "Ground sunlight hue from the sky", &Settings::groundSunTint, {}, settings::Range{ 0.0f, 1.0f } }.Help("How far the sunlight on the ground takes the hue of the physical sky's sun where you stand (its light through the atmosphere, as upstream Physical Sky lights the ground), keeping the weather's brightness (NAC's): 0 the weather's hue, 1 the sky's. With Sun color from the weather on, the two agree within its color limit, so this changes little. Not the moonlight. Needs Sky Sync. For review (weather framework W2)."),
@@ -263,9 +264,11 @@ namespace cs::features::atmosphere
 	// user reviewed on 2026-12-03 in SkinTests/refs/weather_overrides_list.md): looks that change with the weather and
 	// blend smoothly through a transition. Not quality or cost, development, interiors, calibration, what would move the sun
 	// or rescale the noise in a transition, nor what the clouds block already sets per weather.
-	inline constexpr std::array<std::string_view, 33> kWeatherVariables{
+	inline constexpr std::array<std::string_view, 38> kWeatherVariables{
 		// Sky, sun and atmosphere.
 		"SkyBrightness", "AuthoredBlend", "WeatherSkyBlend", "AuthoredBrightness", "CloudRelight", "SunGlare", "Haze", "GroundAlbedo",
+		// Who decides the sun (W2's authority switches), so a switch can be on for some weathers or templates only.
+		"SunFromClearSky", "SunColorFromWeather", "SunChromaLimit", "GroundSunTint", "CloudLitSun",
 		// Fog and volumetric light.
 		"FogDensity", "FogPhase", "FogAlbedo", "FogGameAmbient", "CoveredStockFog", "SkyMatchedFog", "SkyMatchedHaze",
 		"VolumetricNoise", "NativeGodrays", "LocalLightScattering", "LocalLightPhase", "CloudShadowStrength",

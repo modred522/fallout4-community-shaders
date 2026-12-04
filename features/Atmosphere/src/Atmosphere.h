@@ -113,7 +113,8 @@ namespace cs::features
 			DirectX::XMFLOAT3 authoredFog{};
 			bool interior = false;
 			float weatherHaze = 1.0f;
-			// Overcast estimate from the authored upper sky color's saturation (grey = overcast).
+			// The authored sky's share the weather keeps (covered, tinted, or grey in the authored upper sky color's
+			// saturation), WeatherSkyBlend's of the covered and grey part; 1 indoors.
 			float weatherSkyBlend = 0.0f;
 			float skySaturation = 0.0f;
 			float lightZ = 0.0f;

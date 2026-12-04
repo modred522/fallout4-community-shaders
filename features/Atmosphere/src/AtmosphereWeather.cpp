@@ -445,9 +445,14 @@ namespace cs::features
 				return (std::max)({ keep, precipitation && !_settings.cloudPrecipitation ? 1.0f : 0.0f, a_traits->tinted, a_traits->foggy });
 			};
 			_inputs.cloudSuppress = previousTraits ? std::lerp(cloudSuppress(previousTraits), cloudSuppress(currentTraits), pct) : cloudSuppress(currentTraits);
-			const auto authoredWeather = [](const cs::weather::TraitsPtr& a_traits) { return a_traits ? (std::max)(a_traits->covered, a_traits->tinted) : 0.0f; };
+			// The authored sky's share: WeatherSkyBlend's of covered weathers and grey skies (switch 1 at 0 frees them), all
+			// of a tinted one's (radiation storms, dust: no physical sky stands in for them).
+			const float coveredShare = _settings.weatherSkyBlend;
+			const auto authoredWeather = [coveredShare](const cs::weather::TraitsPtr& a_traits) {
+				return a_traits ? (std::max)(a_traits->covered * coveredShare, a_traits->tinted) : 0.0f;
+			};
 			const float covered = previousTraits ? std::lerp(authoredWeather(previousTraits), authoredWeather(currentTraits), pct) : authoredWeather(currentTraits);
-			_inputs.weatherSkyBlend = (std::max)(covered, 1.0f - SmoothStep(0.15f, 0.35f, _inputs.skySaturation));
+			_inputs.weatherSkyBlend = (std::max)(covered, (1.0f - SmoothStep(0.15f, 0.35f, _inputs.skySaturation)) * coveredShare);
 			// Interiors take their cell's fog color whatever the weather outside.
 			if (_inputs.interior)
 				_inputs.weatherSkyBlend = 1.0f;
@@ -487,12 +492,12 @@ namespace cs::features
 			const auto weatherSun = _settings.sunColorFromWeather ?
 			                            SunFromWeather(_inputs.cameraAltitudeKm, _inputs.sunDir.z, medium, _settings.sunFromClearSky, _settings.sunChromaLimit) :
 			                            std::nullopt;
-			if (weatherSun) {
-				_inputs.sunColor = weatherSun->color;
+			// The sun's color takes the brightness's blend (a weather's override of SunColorFromWeather flips at the middle of
+			// a transition); white without it.
+			const DirectX::XMFLOAT3 sunColor = weatherSun ? weatherSun->color : DirectX::XMFLOAT3{ 1.0f, 1.0f, 1.0f };
+			_inputs.sunColor = { std::lerp(_inputs.sunColor.x, sunColor.x, blend), std::lerp(_inputs.sunColor.y, sunColor.y, blend), std::lerp(_inputs.sunColor.z, sunColor.z, blend) };
+			if (weatherSun)
 				_inputs.sunIlluminance = std::lerp(_inputs.sunIlluminance, weatherSun->luminance, _inputs.sunIlluminance > 0.0f ? blend : 1.0f);
-			} else {
-				_inputs.sunColor = { 1.0f, 1.0f, 1.0f };
-			}
 			const bool lightIsSun = Dot(toLight, _inputs.sunDir) > 0.995f && _inputs.sunDir.z > 0.08f;
 			if (lightIsSun && !weatherSun) {
 				// SunFromClearSky: the clear sky's sunlight at the same time of day in place of this weather's (the same in the
