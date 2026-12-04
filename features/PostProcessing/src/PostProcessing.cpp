@@ -124,15 +124,23 @@ namespace cs::features
 			return (a_size + a_group - 1) / a_group;
 		}
 
-		// ENB-style day weight from the game hour: night until 5, day from 7 to 19, night again from 21.
-		float DayWeight()
+		// The day weight. ENB's from the game hour: night until 5, day from 7 to 19, night again from 21. With DayFromClimate
+		// the climate's windows as the game lights them (the weather core's frame): night to day over the first half of the
+		// sunrise window, until the sun reaches the horizon, and back over the second half of the sunset window; NAC's
+		// climate (5 to 9, 17 to 21) gives ENB's hours.
+		float DayWeight(const cs::weather::Moment& a_moment, bool a_fromClimate)
 		{
-			const auto* calendar = RE::Calendar::GetSingleton();
-			const float hour = calendar && calendar->gameHour ? calendar->gameHour->value : 12.0f;
 			const auto ramp = [](float a_from, float a_to, float a_x) {
-				const float t = std::clamp((a_x - a_from) / (a_to - a_from), 0.0f, 1.0f);
+				const float t = std::clamp((a_x - a_from) / (std::max)(a_to - a_from, 1e-3f), 0.0f, 1.0f);
 				return t * t * (3.0f - 2.0f * t);
 			};
+			if (a_fromClimate && a_moment.climate) {
+				const float sunriseMiddle = (a_moment.sunriseBegin + a_moment.sunriseEnd) * 0.5f;
+				const float sunsetMiddle = (a_moment.sunsetBegin + a_moment.sunsetEnd) * 0.5f;
+				return ramp(a_moment.sunriseBegin, sunriseMiddle, a_moment.hour) * (1.0f - ramp(sunsetMiddle, a_moment.sunsetEnd, a_moment.hour));
+			}
+			const auto* calendar = RE::Calendar::GetSingleton();
+			const float hour = calendar && calendar->gameHour ? calendar->gameHour->value : 12.0f;
 			return ramp(5.0f, 7.0f, hour) * (1.0f - ramp(19.0f, 21.0f, hour));
 		}
 
@@ -389,10 +397,13 @@ namespace cs::features
 			return;
 		D3D11_TEXTURE2D_DESC desc{};
 		texture->GetDesc(&desc);
-		// The frame's parameters, resolved once: the passes below and BindTonemap read them. Day and night by game hour;
-		// interiors count as day. Outdoors the weather's overrides of the grading come first, blended through its transition.
-		const bool interior = cs::engine::IsInterior();
-		_frame = pp::Resolve(cs::weather::Evaluate(_weather, _settings), { .interior = interior, .day = interior ? 1.0f : DayWeight() });
+		// The frame's parameters, resolved once: the passes below and BindTonemap read them. Day and night by game hour (or
+		// the climate's windows); interiors count as day. The weather core's frame gives the interior flag, the hour and the
+		// climate. Outdoors the weather's overrides of the grading come first, blended through its transition.
+		const auto moment = cs::weather::Current();
+		const bool interior = moment.interior;
+		const auto evaluated = cs::weather::Evaluate(_weather, _settings);
+		_frame = pp::Resolve(evaluated, { .interior = interior, .day = interior ? 1.0f : DayWeight(moment, evaluated.dayFromClimate) });
 		const auto& values = _frame.values;
 		// The first frame after a load meters afresh, and so does auto exposure switched back on; loading screens and the
 		// main menu are not metered (only a pending reset, so the first frame ever has a level).
@@ -484,7 +495,7 @@ namespace cs::features
 		const auto& values = _frame.values;
 		// FO4: the adaptation in stops, faster toward a brighter level than toward a darker one, held while the weather's
 		// lightning flashes.
-		const float flash = cs::engine::GetLightningFlash();
+		const float flash = cs::weather::Current().flash;
 		const bool held = flash > 0.0f;
 		if (held && !_adaptationHeld)
 			L->info("Post Processing: lightning flash {:.2f}, adaptation held", flash);
@@ -851,6 +862,7 @@ namespace cs::features
 			field(&Settings::adaptationMinNight, { .format = "%.1f" });
 			field(&Settings::interiorExposureOffset, { .format = "%.2f EV" });
 			field(&Settings::adaptationMinInterior, { .format = "%.1f" });
+			field(&Settings::dayFromClimate);
 			field(&Settings::nightTint, { .format = "%.2f" });
 			field(&Settings::nightTintColor, { .label = "Night tint color" });
 			field(&Settings::purkinjeStrength, { .format = "%.2f" });
