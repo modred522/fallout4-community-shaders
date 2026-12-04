@@ -160,7 +160,11 @@ namespace cs::weather_page
 
 		std::string OriginText(const weather::Traits& a_traits)
 		{
-			return a_traits.resolved.templateOrigin == "flags" ? std::string("by its flags") : a_traits.resolved.templateOrigin;
+			if (a_traits.resolved.templateOrigin == "flags")
+				return "by its flags";
+			if (a_traits.resolved.templateOrigin == "inferred")
+				return "inferred from the record";
+			return a_traits.resolved.templateOrigin;
 		}
 
 		std::string HourText(float a_hour)
@@ -661,6 +665,8 @@ namespace cs::weather_page
 			}
 			dmui::ui::TextWrapped("%s", traits->description.c_str());
 			Bullet("Template: {} ({})", traits->resolved.templateName, OriginText(*traits));
+			// The inferrer's reading of the record: the template of a weather no pack lists, a comparison for the others.
+			dmui::ui::TextWrapped("- %s", std::format("Inferred: {}, {}", traits->inference.templateName, traits->inference.reason).c_str());
 			std::string chain;
 			for (const auto& level : traits->resolved.levels)
 				chain += (chain.empty() ? "" : " > ") + level.identity;

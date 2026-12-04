@@ -149,7 +149,9 @@ namespace cs::weather_page
 			users += name == templateName;
 		dmui::ui::Text("Weather: %s", engine::DescribeWeather(a_weather).c_str());
 		dmui::ui::TextDisabled("%s", std::format("Template: {} ({}); {} weather(s) in the packs name it.", templateName.empty() ? std::string("none") : templateName,
-										 traits && traits->resolved.templateOrigin == "flags" ? std::string("picked by the record's flags") : "from " + (traits ? traits->resolved.templateOrigin : std::string{}), users)
+										 traits && traits->resolved.templateOrigin == "flags" ? std::string("picked by the record's flags") : traits && traits->resolved.templateOrigin == "inferred" ? std::string("inferred from the record") :
+																																																		"from " + (traits ? traits->resolved.templateOrigin : std::string{}),
+										 users)
 										 .c_str());
 		if (templateName.empty())
 			_editTemplate = false;

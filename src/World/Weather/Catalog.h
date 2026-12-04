@@ -68,6 +68,11 @@ namespace cs::weather
 		void Load(std::span<const PackSource> a_packs);
 
 		[[nodiscard]] Resolved Resolve(std::string_view a_weatherKey, std::uint8_t a_flags) const;
+		// As above, with the inferrer's template (Analyzer.h) for a weather no pack gives one; the flags' fallback when it
+		// names no template.
+		[[nodiscard]] Resolved Resolve(std::string_view a_weatherKey, std::uint8_t a_flags, std::string_view a_inferred) const;
+		// Whether a pack names the weather's template.
+		[[nodiscard]] bool Lists(std::string_view a_weatherKey) const;
 		// A template's own chain, for editing "@name".
 		[[nodiscard]] Resolved ResolveTemplate(std::string_view a_name) const;
 		// The template the flags pick when no pack lists the weather.

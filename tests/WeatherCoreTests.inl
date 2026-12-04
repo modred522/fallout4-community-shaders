@@ -339,6 +339,84 @@ namespace
 		CHECK(none.ClearReferences().size() == 1 && none.ClearReferences()[0] == "0x1d670e~fallout4.esm" && referenceWarnings(none) == 0);
 	}
 
+	// The inferrer (W2 step 3): one record per rule, in the rules' order, and the catalog taking its template only for a
+	// weather no pack lists.
+	void TestWeatherInference()
+	{
+		using cs::weather::Record;
+		namespace flags = cs::weather::flags;
+		constexpr float kClear = cs::weather::kNominalClearSunlight;
+		const auto rgb = [](int a_r, int a_g, int a_b) { return static_cast<std::uint32_t>(a_r | a_g << 8 | a_b << 16); };
+		// A grey sunlight at a share of the clear sky's.
+		const auto sun = [&](float a_ratio) {
+			const int v = static_cast<int>(std::lround(a_ratio * kClear * 255.0f));
+			return rgb(v, v, v);
+		};
+		// Fog reaching half at a distance (power 1).
+		const auto withFog = [](Record a_record, float a_half) {
+			a_record.fogNear = 0.0f;
+			a_record.fogFar = 2.0f * a_half;
+			a_record.fogPower = 1.0f;
+			return a_record;
+		};
+		Record blue;
+		blue.skyUpper = rgb(86, 132, 190);
+		blue.skyLower = rgb(127, 166, 210);
+		blue.horizon = rgb(161, 179, 200);
+		blue.fogNearColor = rgb(11, 12, 13);
+		blue.sunlight = sun(1.0f);
+		blue = withFog(blue, 70000.0f);
+		blue.flags = flags::kPleasant;
+		const auto infer = [&](const Record& a_record) { return cs::weather::Infer(a_record, kClear).templateName; };
+		const auto with = [](Record a_record, auto a_change) {
+			a_change(a_record);
+			return a_record;
+		};
+
+		CHECK(infer(blue) == "clear");
+		CHECK(infer(with(blue, [](Record& r) { r.cloudAlpha = 3.0f; })) == "fair");
+		// Many 2D clouds under a full sun; radstorm bits alone do not make a storm (NAC_HalfClear).
+		CHECK(infer(with(blue, [](Record& r) { r.cloudAlpha = 8.0f; r.flags = flags::kCloudy | 0x30; })) == "cloudy");
+		CHECK(infer(with(blue, [&](Record& r) { r.sunlight = sun(0.85f); r.cloudAlpha = 4.0f; })) == "cloudy");
+		CHECK(infer(with(blue, [&](Record& r) { r.sunlight = sun(0.7f); })) == "very_cloudy");
+		Record grey = with(blue, [&](Record& r) { r.skyUpper = rgb(200, 200, 200); r.flags = flags::kCloudy; });
+		CHECK(infer(with(grey, [&](Record& r) { r.sunlight = sun(0.8f); })) == "bright_overcast");
+		CHECK(infer(with(grey, [&](Record& r) { r.sunlight = sun(0.6f); })) == "very_cloudy");
+		CHECK(infer(with(grey, [&](Record& r) { r.sunlight = sun(0.4f); })) == "overcast");
+		CHECK(infer(with(grey, [&](Record& r) { r.skyUpper = rgb(60, 60, 60); r.sunlight = sun(0.8f); })) == "dark_overcast");
+		// Fog hides the clouds; under a dark sun it is a dark deck.
+		CHECK(infer(withFog(grey, 7000.0f)) == "fair");
+		CHECK(infer(with(withFog(grey, 7000.0f), [&](Record& r) { r.sunlight = sun(0.3f); })) == "dark_overcast");
+		// Precipitation; the rainy flag alone.
+		CHECK(infer(with(grey, [](Record& r) { r.flags = flags::kRainy | 0xC0; r.precipitation = true; })) == "rain");
+		CHECK(infer(with(grey, [](Record& r) { r.flags = flags::kRainy | 0xC0; })) == "rain");
+		CHECK(infer(with(grey, [](Record& r) { r.flags = flags::kSnow | 0xC0; r.precipitation = true; })) == "snow");
+		// Skies kept as authored: tinted, a radstorm, ash, dust, dense fog.
+		CHECK(infer(with(grey, [&](Record& r) { r.horizon = rgb(225, 196, 120); })) == "keep_layers");
+		CHECK(infer(with(grey, [&](Record& r) { r.flags = flags::kSnow | 0x10; r.sunlight = sun(0.3f); })) == "keep_layers");
+		CHECK(infer(with(grey, [](Record& r) { r.flags = 0x40; r.precipitation = true; })) == "keep_layers");
+		CHECK(infer(with(grey, [](Record& r) { r.flags = flags::kSnow; })) == "keep_layers");
+		CHECK(infer(withFog(grey, 2000.0f)) == "keep_layers");
+		// A dense fog with its own particles, or a pleasant one, is not kept.
+		CHECK(infer(with(withFog(grey, 2000.0f), [](Record& r) { r.precipitation = true; })) == "fair");
+		CHECK(!cs::weather::Infer(withFog(grey, 2000.0f), kClear).reason.empty());
+
+		// The catalog: a listed weather keeps the pack's template, an unlisted one takes the inferred one, and an inferred
+		// name no pack defines falls back to the flags.
+		const std::vector<cs::weather::PackSource> packs{
+			{ "Templates.toml", "[templates.fair.description]\nLowCoverage = 0.2\n[templates.rain.description]\nLowCoverage = 1.0\n[templates.cloudy]\n[templates.snow]\n[templates.clear]\n" },
+			{ "Mods.toml", "[weathers.\"0x10~Test.esp\"]\ninherit = \"clear\"\n" },
+		};
+		cs::weather::Catalog catalog;
+		catalog.Load(packs);
+		const auto listed = catalog.Resolve("0x10~test.esp", flags::kRainy, "rain");
+		CHECK(listed.templateName == "clear" && listed.templateOrigin == "Mods.toml" && catalog.Lists("0x10~test.esp"));
+		const auto inferred = catalog.Resolve("0x11~test.esp", flags::kPleasant, "rain");
+		CHECK(inferred.templateName == "rain" && inferred.templateOrigin == "inferred" && !catalog.Lists("0x11~test.esp"));
+		const auto unknown = catalog.Resolve("0x11~test.esp", flags::kRainy, "keep_layers");
+		CHECK(unknown.templateName == "rain" && unknown.templateOrigin == "flags");
+	}
+
 	void TestWeatherTransition()
 	{
 		cs::weather::TransitionTracker<int> tracker;

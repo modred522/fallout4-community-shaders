@@ -163,6 +163,35 @@ namespace cs::weather
 			return cache;
 		}
 
+		// The clear sky's day sunlight the inferrer compares with: the packs' reference, else the first loaded weather the packs
+		// put on the "clear" template, else NAC_ClearSky's. Per catalog generation, so a weather's inference does not depend
+		// on where it is shown.
+		float InferenceClearSunlight(const Catalog& a_catalog)
+		{
+			static std::mutex mutex;
+			static std::size_t generation = SIZE_MAX;
+			static float sunlight = kNominalClearSunlight;
+			const std::scoped_lock lock(mutex);
+			if (generation != a_catalog.Generation()) {
+				generation = a_catalog.Generation();
+				sunlight = kNominalClearSunlight;
+				const RE::TESWeather* reference = nullptr;
+				for (const auto& key : a_catalog.ClearReferences()) {
+					if ((reference = FindWeather(key)))
+						break;
+				}
+				if (!reference) {
+					for (const auto& [key, name] : a_catalog.Weathers()) {
+						if (name == "clear" && (reference = FindWeather(key)))
+							break;
+					}
+				}
+				if (reference)
+					sunlight = DaySunlight(*reference);
+			}
+			return sunlight;
+		}
+
 		// The clear-sky reference for a climate, cached per climate and catalog generation (see ClearReference).
 		const RE::TESWeather* PickClearReference(const Catalog& a_catalog, const RE::TESClimate* a_climate, bool* a_fromPacks)
 		{
@@ -375,7 +404,8 @@ namespace cs::weather
 		traits->tinted = classify::Tinted(a_weather->colorData[RE::TESWeather::kSkyUpper][day], a_weather->colorData[RE::TESWeather::kFogNear][day]);
 		// FNAM: day near, day far, night near, night far, day power, night power.
 		traits->foggy = classify::Foggy(a_weather->fogData[0], a_weather->fogData[1], a_weather->fogData[4]);
-		traits->resolved = catalog->Resolve(traits->key, traits->flags);
+		traits->inference = Infer(ReadRecord(*a_weather), InferenceClearSunlight(*catalog));
+		traits->resolved = catalog->Resolve(traits->key, traits->flags, traits->inference.templateName);
 		traits->generation = catalog->Generation();
 		const std::scoped_lock lock(state.mutex);
 		// A reload in between replaced the catalog: these traits are stale, so they are returned but not kept.
@@ -455,6 +485,29 @@ namespace cs::weather
 		if (a_type >= kColorTypes || capture.frames[a_type] == 0)
 			return std::nullopt;
 		return capture.calls[a_type];
+	}
+
+	Record ReadRecord(const RE::TESWeather& a_weather)
+	{
+		constexpr auto day = static_cast<std::size_t>(RE::TESWeather::ColorTime::kDay);
+		Record record;
+		record.flags = Flags(a_weather);
+		record.precipitation = a_weather.precipitationData != nullptr;
+		// FNAM: day near, day far, night near, night far, day power.
+		record.fogNear = a_weather.fogData[0];
+		record.fogFar = a_weather.fogData[1];
+		record.fogPower = a_weather.fogData[4];
+		record.skyUpper = a_weather.colorData[RE::TESWeather::kSkyUpper][day];
+		record.skyLower = a_weather.colorData[RE::TESWeather::kSkyLower][day];
+		record.horizon = a_weather.colorData[RE::TESWeather::kHorizon][day];
+		record.fogNearColor = a_weather.colorData[RE::TESWeather::kFogNear][day];
+		record.sunlight = a_weather.colorData[RE::TESWeather::kSunlight][day];
+		for (std::size_t layer = 0; layer < std::size(a_weather.cloudTexture); ++layer) {
+			if (a_weather.cloudTexture[layer].textureName.empty() || (a_weather.cloudLayerDisabledBits & (1u << layer)))
+				continue;
+			record.cloudAlpha += a_weather.cloudAlpha[layer][day];
+		}
+		return record;
 	}
 
 	float DaySunlight(const RE::TESWeather& a_weather)

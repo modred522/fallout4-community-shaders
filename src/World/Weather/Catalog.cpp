@@ -249,11 +249,25 @@ namespace cs::weather
 
 	Resolved Catalog::Resolve(std::string_view a_weatherKey, std::uint8_t a_flags) const
 	{
+		return Resolve(a_weatherKey, a_flags, {});
+	}
+
+	bool Catalog::Lists(std::string_view a_weatherKey) const
+	{
+		const auto found = _weathers.find(a_weatherKey);
+		return found != _weathers.end() && !found->second.inherit.empty() && _templates.contains(found->second.inherit);
+	}
+
+	Resolved Catalog::Resolve(std::string_view a_weatherKey, std::uint8_t a_flags, std::string_view a_inferred) const
+	{
 		Resolved result;
 		const auto found = _weathers.find(a_weatherKey);
-		if (found != _weathers.end() && !found->second.inherit.empty() && _templates.contains(found->second.inherit)) {
+		if (Lists(a_weatherKey)) {
 			result.templateName = found->second.inherit;
 			result.templateOrigin = found->second.inheritPack;
+		} else if (!a_inferred.empty() && _templates.contains(a_inferred)) {
+			result.templateName = a_inferred;
+			result.templateOrigin = "inferred";
 		} else {
 			result.templateName = FallbackTemplate(a_flags);
 			result.templateOrigin = "flags";

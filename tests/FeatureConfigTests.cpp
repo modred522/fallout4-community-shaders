@@ -25,6 +25,7 @@
 #include "TerrainVariationSettings.h"
 #include "VanillaPBRSettings.h"
 #include "WhiteBalance.h"
+#include "World/Weather/Analyzer.h"
 #include "World/Weather/Block.h"
 #include "World/Weather/Catalog.h"
 #include "World/Weather/Classify.h"
@@ -523,6 +524,7 @@ int main()
 		TestWeatherDescription();
 		TestDayPhase();
 		TestClearReference();
+		TestWeatherInference();
 		TestWeatherTransition();
 		TestWeatherClassify();
 		TestShippedWeatherPacks();

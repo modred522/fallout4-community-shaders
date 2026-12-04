@@ -1,5 +1,6 @@
 #pragma once
 
+#include "World/Weather/Analyzer.h"
 #include "World/Weather/Block.h"
 #include "World/Weather/Catalog.h"
 #include "World/Weather/DayPhase.h"
@@ -32,7 +33,10 @@ namespace cs::weather
 		float covered = 0.0f;     // classify::Covered
 		float tinted = 0.0f;      // classify::Tinted
 		float foggy = 0.0f;       // classify::Foggy, from the record's daytime fog
-		Resolved resolved;        // template chain and the weather's own pack entry
+		// The inferrer's reading of the record (Analyzer.h); the template for a weather no pack lists, shown beside the
+		// packs' for the others.
+		Inference inference;
+		Resolved resolved;  // template chain and the weather's own pack entry
 		std::size_t generation = 0;
 	};
 	using TraitsPtr = std::shared_ptr<const Traits>;
@@ -101,6 +105,8 @@ namespace cs::weather
 	const RE::TESWeather* ClearReference(const RE::TESClimate* a_climate, bool* a_fromPacks = nullptr);
 	// The luminance of a weather's packed sunlight color at its day time (TESWeather::colorData).
 	float DaySunlight(const RE::TESWeather& a_weather);
+	// What the inferrer reads from a weather record.
+	Record ReadRecord(const RE::TESWeather& a_weather);
 
 	// Reads Data/F4SE/Plugins/FO4CommunityShaders/Weather/*.toml (Templates.toml first, then by name) and logs what it
 	// skipped; at game data load and on request.
