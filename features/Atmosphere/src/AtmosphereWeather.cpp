@@ -353,27 +353,28 @@ namespace cs::features
 			}
 			_inputs.ambientSkyLuminance = kPi * kAmbientSkyShare * _ambientUp.load(std::memory_order_relaxed);
 			_inputs.skySaturation = moment.skySaturation;
-			// The volumetric clouds by the weather's template (Weather/*.toml; the record's flags pick one for a weather no
-			// pack lists): the template's clouds block with your edits, blended through the transition.
+			// The volumetric clouds and photo layers by the weather core's description (Weather/*.toml; the record's flags
+			// pick a template for a weather no pack lists), with your edits, blended through the transition: the low slot
+			// by its form, the middle slot's altocumulus, the high slot's cirrus.
 			{
-				const auto clouds = cs::weather::Evaluate(_cloudsWeather, atmosphere::CloudsWeather{});
-				_inputs.cloudCoverage = clouds.coverage;
-				_inputs.cloudType = clouds.type;
-				_inputs.cloudAltocumulus = clouds.altocumulus;
-				_inputs.cloudCirrus = clouds.cirrus;
-				_inputs.cloudBase = clouds.base;
-				_inputs.cloudThickness = clouds.thickness;
-				_inputs.cloudDensity = clouds.density;
+				const auto description = cs::weather::CurrentDescription();
+				_inputs.cloudCoverage = description.lowCoverage;
+				_inputs.cloudType = description.lowForm;
+				_inputs.cloudAltocumulus = cs::weather::AltocumulusShare(description);
+				_inputs.cloudCirrus = cs::weather::CirrusShare(description);
+				_inputs.cloudBase = description.lowBase;
+				_inputs.cloudThickness = description.lowThickness;
+				_inputs.cloudDensity = description.lowDensity;
 				_inputs.cloudTemplate = currentTraits ? currentTraits->resolved.templateName : std::string{};
 				_inputs.cloudLastTemplate = previousTraits ? previousTraits->resolved.templateName : _inputs.cloudTemplate;
 			}
-			// Weathers that keep their own 2D layers (keepLayers), tinted ones (radiation fog and storms, dust), fog weathers
-			// (their daytime fog, classify::Foggy), and rain and snow unless the clouds draw in them (CloudPrecipitation) keep
-			// their authored skies and 2D layers.
+			// Weathers that keep their own 2D layers (the description's AuthoredSky), tinted ones (radiation fog and storms,
+			// dust), fog weathers (their daytime fog, classify::Foggy), and rain and snow unless the clouds draw in them
+			// (CloudPrecipitation) keep their authored skies and 2D layers.
 			const auto cloudSuppress = [this](const cs::weather::TraitsPtr& a_traits) {
 				if (!a_traits)
 					return 0.0f;
-				const float keep = _cloudsWeather.Layer(atmosphere::CloudsWeather{}, a_traits->resolved, a_traits->key, a_traits->generation).keepLayers;
+				const float keep = cs::weather::DescriptionOf(*a_traits).authoredSky;
 				const bool precipitation = (a_traits->flags & (cs::weather::flags::kRainy | cs::weather::flags::kSnow)) != 0;
 				return (std::max)({ keep, precipitation && !_settings.cloudPrecipitation ? 1.0f : 0.0f, a_traits->tinted, a_traits->foggy });
 			};

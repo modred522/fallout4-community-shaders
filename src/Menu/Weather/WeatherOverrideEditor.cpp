@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cctype>
 #include <format>
+#include <functional>
 #include <variant>
 #include <vector>
 
@@ -46,7 +47,25 @@ namespace cs::weather_page
 			const std::string hidden = "##" + a_field.key;
 			return std::visit([&](auto& a_v) -> ui::EditResult {
 				using T = std::remove_cvref_t<decltype(a_v)>;
-				if constexpr (std::same_as<T, std::string> || std::same_as<T, settings::Float2> || std::same_as<T, settings::StringList>) {
+				if constexpr (std::same_as<T, std::string>) {
+					// A choice field (a genus): its options in a dropdown.
+					if (a_field.choices.empty()) {
+						dmui::ui::TextDisabled("Not editable here");
+						return {};
+					}
+					ui::EditResult result;
+					dmui::ui::SetNextItemWidth(dmui::ui::GetContentRegionAvail().x);
+					if (dmui::ui::BeginCombo(hidden.c_str(), a_v.c_str())) {
+						for (const auto& choice : a_field.choices) {
+							if (dmui::ui::Selectable(choice.c_str(), choice == a_v) && choice != a_v) {
+								a_v = choice;
+								result.changed = result.completed = true;
+							}
+						}
+						dmui::ui::EndCombo();
+					}
+					return result;
+				} else if constexpr (std::same_as<T, settings::Float2> || std::same_as<T, settings::StringList>) {
 					dmui::ui::TextDisabled("Not editable here");
 					return {};
 				} else if constexpr (std::same_as<T, settings::Float3> || std::same_as<T, settings::Color4>) {
@@ -84,21 +103,28 @@ namespace cs::weather_page
 			return found != a_origins.end() ? &*found : nullptr;
 		}
 
-		// Where a value comes from, as seen from a_identity (the weather or "@template" shown).
-		std::string DescribeOrigin(const weather::Origin* a_origin, std::string_view a_identity)
+		// Where a value comes from, as seen from a_identity (the weather or "@template" shown); a_none names the source's own
+		// value, where no level sets it.
+		std::string DescribeOrigin(const weather::Origin* a_origin, std::string_view a_identity, std::string_view a_none = "the feature's setting")
 		{
 			if (!a_origin)
-				return "the feature's setting";
+				return std::string(a_none);
 			const bool own = a_origin->identity == a_identity;
 			if (a_origin->pack.empty())
 				return own ? std::string("your override") : std::format("your override of {}", a_origin->identity);
 			return own ? std::format("its entry in {}", a_origin->pack) : std::format("{} in {}", a_origin->identity, a_origin->pack);
 		}
 
-		// One feature's side of the identity shown: its overridable settings, your overrides, and the values without them.
+		// One source's side of the identity shown (the weather core's description, then each feature with a weather block):
+		// its overridable settings, your overrides, and the values without them.
 		struct FeatureView
 		{
-			Feature* feature = nullptr;
+			std::string name;
+			std::string display;
+			// Writes the source's overrides to its table of the settings file.
+			std::function<feature_config::WriteResult()> save;
+			// A value no level sets: the feature's setting, or the description's default.
+			std::string none = "the feature's setting";
 			weather::Profiles* profiles = nullptr;
 			settings::SchemaView variables;
 			std::optional<toml::table> stored;
@@ -148,11 +174,20 @@ namespace cs::weather_page
 			dmui::ui::TextColored(dmui::ui::GetThemeColor(&DMUI_ThemeColors::statusError), "%s", _error.c_str());
 
 		std::vector<FeatureView> views;
+		{
+			// The weather core's description ([weather.description]): the clouds by slot and the authored sky.
+			auto& block = weather::GetDescriptionBlock();
+			FeatureView view{ .name = "WeatherDescription", .display = "Weather description", .save = [] { return weather::SaveDescription(); }, .none = "the default", .profiles = &block, .variables = block.Variables(), .stored = block.Get(key) };
+			view.base = block.Base(key).value_or(settings::DefaultValues(view.variables));
+			view.origins = block.Origins(key, key);
+			views.push_back(std::move(view));
+		}
 		for (auto* feature : FeatureManager::Get().GetAll()) {
 			auto* profiles = feature->GetWeatherProfiles();
 			if (!profiles)
 				continue;
-			FeatureView view{ .feature = feature, .profiles = profiles, .variables = profiles->Variables(), .stored = profiles->Get(key) };
+			const std::string configKey(feature->GetConfigKey());
+			FeatureView view{ .name = std::string(feature->GetName()), .display = std::string(feature->GetDisplayName()), .save = [configKey, profiles] { return weather::Save(configKey, *profiles); }, .profiles = profiles, .variables = profiles->Variables(), .stored = profiles->Get(key) };
 			// A block on the weather core gives the values without this identity's overrides; otherwise the feature's settings.
 			view.base = profiles->Base(key).value_or(FeatureManager::Get().SnapshotLiveSettings(*feature).value_or(toml::table{}));
 			view.origins = profiles->Origins(key, key);
@@ -162,11 +197,11 @@ namespace cs::weather_page
 		// Applies a feature's changed overrides live; writes them once an edit completes (a released slider completes on a
 		// later frame than its last change).
 		const auto commit = [&](FeatureView& a_view, const toml::table* a_profile, bool a_changed, bool a_completed) {
-			const std::string name(a_view.feature->GetName());
+			const std::string& name = a_view.name;
 			if (a_changed) {
 				std::string error;
 				if (!a_view.profiles->Set(key, a_profile, error)) {
-					_error = std::format("{}: {}", a_view.feature->GetDisplayName(), error);
+					_error = std::format("{}: {}", a_view.display, error);
 					return;
 				}
 				_error.clear();
@@ -174,10 +209,10 @@ namespace cs::weather_page
 			}
 			if (!a_completed || !_unsaved.contains(name))
 				return;
-			if (const auto saved = weather::Save(a_view.feature->GetConfigKey(), *a_view.profiles); saved)
+			if (const auto saved = a_view.save(); saved)
 				_unsaved.erase(name);
 			else
-				Menu::ShowToast(saved.error, 6.0, DMUI_STATUS_SEVERITY_ERROR, std::string(a_view.feature->GetDisplayName()));
+				Menu::ShowToast(saved.error, 6.0, DMUI_STATUS_SEVERITY_ERROR, a_view.display);
 		};
 
 		// Your overrides, per feature: each a row whose Reset removes it.
@@ -187,8 +222,8 @@ namespace cs::weather_page
 				continue;
 			++listed;
 			auto profile = *view.stored;
-			const auto id = std::format("weather-overrides-{}", view.feature->GetName());
-			const std::string display(view.feature->GetDisplayName());
+			const auto id = std::format("weather-overrides-{}", view.name);
+			const std::string& display = view.display;
 			dmui::ui::Spacing();
 			dmui::ui::TextColored(dmui::ui::GetThemeColor(&DMUI_ThemeColors::statusInfo), "%s", display.c_str());
 			dmui::ui::SameLine();
@@ -208,7 +243,7 @@ namespace cs::weather_page
 			ui::FieldNotes notes;
 			for (const auto& variable : view.variables) {
 				if (profile.contains(variable.key))
-					notes.emplace(id + "-" + variable.key, std::format("Without it: {} ({})", settings::FormatValue(BaseValue(variable, view.base)), DescribeOrigin(FindOrigin(view.origins, variable.key), key)));
+					notes.emplace(id + "-" + variable.key, std::format("Without it: {} ({})", settings::FormatValue(BaseValue(variable, view.base)), DescribeOrigin(FindOrigin(view.origins, variable.key), key, view.none)));
 			}
 			const ui::FieldPage page{ {}, &notes };
 			for (const auto& variable : view.variables) {
@@ -252,7 +287,7 @@ namespace cs::weather_page
 			dmui::ui::Separator();
 			bool added = false;
 			for (auto& view : views) {
-				const std::string display(view.feature->GetDisplayName());
+				const std::string& display = view.display;
 				for (const auto& variable : view.variables) {
 					if (added)
 						break;
@@ -261,7 +296,7 @@ namespace cs::weather_page
 					const auto label = std::format("{}: {}", display, Label(variable));
 					if (!MatchesSearch(label, _search) && !MatchesSearch(variable.key, _search))
 						continue;
-					if (dmui::ui::Selectable(std::format("{}##add-{}-{}", label, view.feature->GetName(), variable.key).c_str(), false)) {
+					if (dmui::ui::Selectable(std::format("{}##add-{}-{}", label, view.name, variable.key).c_str(), false)) {
 						auto profile = view.stored.value_or(toml::table{ { weather::kEnabledKey, true } });
 						settings::WriteValue(profile, variable.key, BaseValue(variable, view.base));
 						commit(view, &profile, true, true);
@@ -270,7 +305,7 @@ namespace cs::weather_page
 						break;
 					}
 					ui::Tooltip([&] {
-						return std::format("Now {} ({}){}{}", settings::FormatValue(BaseValue(variable, view.base)), DescribeOrigin(FindOrigin(view.origins, variable.key), key),
+						return std::format("Now {} ({}){}{}", settings::FormatValue(BaseValue(variable, view.base)), DescribeOrigin(FindOrigin(view.origins, variable.key), key, view.none),
 							variable.help.empty() ? "" : "\n\n", variable.help);
 					});
 				}
@@ -293,7 +328,7 @@ namespace cs::weather_page
 		for (const auto& view : views) {
 			for (const auto& origin : view.origins) {
 				const auto variable = std::ranges::find(view.variables, origin.key, &settings::FieldView::key);
-				dmui::ui::Text("- %s", std::format("{}: {} = {} ({})", view.feature->GetDisplayName(), variable != view.variables.end() ? Label(*variable) : origin.key, origin.value, DescribeOrigin(&origin, key)).c_str());
+				dmui::ui::Text("- %s", std::format("{}: {} = {} ({})", view.display, variable != view.variables.end() ? Label(*variable) : origin.key, origin.value, DescribeOrigin(&origin, key)).c_str());
 			}
 		}
 	}

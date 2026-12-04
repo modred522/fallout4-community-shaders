@@ -1,5 +1,6 @@
-// The weather core's game-independent parts (plan W1): packs, inheritance, the layering order, the held previous weather
-// and the shipped packs against the cloud classes they replaced. Included by FeatureConfigTests.cpp.
+// The weather core's game-independent parts (plans W1 and W2): packs, inheritance, the layering order, the held previous
+// weather, the description and the shipped packs against the cloud classes they replaced. Included by
+// FeatureConfigTests.cpp.
 
 namespace
 {
@@ -148,47 +149,47 @@ namespace
 		namespace post = cs::features::post_processing;
 		namespace shadows = cs::features::cloud_shadows;
 		using Light = cs::weather::Block<std::remove_cv_t<decltype(ibl::kWeatherSchema)>>;
-		using Clouds = cs::weather::Block<std::remove_cv_t<decltype(atmosphere::kCloudsWeatherSchema)>>;
+		using Clouds = cs::weather::Block<std::remove_cv_t<decltype(cs::weather::kDescriptionSchema)>>;
 		// Variables() drops a name its schema lacks, so each list must resolve in full.
 		const cs::weather::Block<std::remove_cv_t<decltype(atmosphere::kSchema)>> sky{ "atmosphere", atmosphere::kSchema, atmosphere::kWeatherVariables };
 		const cs::weather::Block<std::remove_cv_t<decltype(post::kSchema)>> grading{ "postprocessing", post::kSchema, post::kWeatherVariables };
 		const cs::weather::Block<std::remove_cv_t<decltype(shadows::kSchema)>> shadow{ "cloudshadows", shadows::kSchema, shadows::kWeatherVariables };
 		const Light lightVariables{ "ibl", ibl::kWeatherSchema, ibl::kWeatherVariables };
-		const Clouds cloudVariables{ "clouds", atmosphere::kCloudsWeatherSchema, atmosphere::kCloudsWeatherVariables };
+		const Clouds descriptionVariables{ "description", cs::weather::kDescriptionSchema, cs::weather::kDescriptionVariables };
 		CHECK(sky.Variables().size() == atmosphere::kWeatherVariables.size() && grading.Variables().size() == post::kWeatherVariables.size());
 		CHECK(shadow.Variables().size() == shadows::kWeatherVariables.size() && lightVariables.Variables().size() == ibl::kWeatherVariables.size());
-		CHECK(cloudVariables.Variables().size() == atmosphere::kCloudsWeatherVariables.size());
+		CHECK(descriptionVariables.Variables().size() == cs::weather::kDescriptionVariables.size());
 
 		Light light{ "ibl", ibl::kWeatherSchema, ibl::kWeatherVariables };
-		Clouds clouds{ "clouds", atmosphere::kCloudsWeatherSchema, atmosphere::kCloudsWeatherVariables };
+		Clouds clouds{ "description", cs::weather::kDescriptionSchema, cs::weather::kDescriptionVariables };
 		cs::weather::Group group{ &light, &clouds };
-		CHECK(group.Variables().size() == ibl::kWeatherVariables.size() + atmosphere::kCloudsWeatherVariables.size());
+		CHECK(group.Variables().size() == ibl::kWeatherVariables.size() + cs::weather::kDescriptionVariables.size());
 		std::string error;
 		const auto edits = toml::parse(
-			"\"0x10~Test.esp\" = { __enabled = true, SkyIBLScale = 2.0, coverage = 0.5, Unknown = 1.0 }\n"
-			"\"@a\" = { __enabled = false, density = 300.0 }\n"
+			"\"0x10~Test.esp\" = { __enabled = true, SkyIBLScale = 2.0, LowCoverage = 0.5, Unknown = 1.0 }\n"
+			"\"@a\" = { __enabled = false, LowDensity = 300.0 }\n"
 			"\"0x11~Test.esp\" = { __enabled = true }\n");
 		CHECK(group.Configure(&edits, error));
 		// The unknown variable is dropped once, by the group.
 		CHECK(group.Warnings().size() == 1);
 		CHECK(light.IsActive("0x10~test.esp") && clouds.IsActive("0x10~test.esp") && !light.Get("@a") && clouds.Get("@a") && !group.IsActive("@a"));
 		const auto both = group.Get("0x10~Test.esp");
-		CHECK(both && both->size() == 3 && (*both)["SkyIBLScale"].value<double>() == 2.0 && (*both)["coverage"].value<double>() == 0.5 &&
+		CHECK(both && both->size() == 3 && (*both)["SkyIBLScale"].value<double>() == 2.0 && (*both)["LowCoverage"].value<double>() == 0.5 &&
 			  (*both)[cs::weather::kEnabledKey].value<bool>() == true);
 		// An entry without variables stays, in the first block.
 		CHECK(light.Get("0x11~test.esp") && group.Get("0x11~test.esp")->size() == 1);
 		// One file table per weather.
 		const auto serialized = group.Serialize();
-		CHECK(serialized.size() == 3 && serialized["0x10~test.esp"]["coverage"].value<double>() == 0.5 && serialized["0x10~test.esp"]["SkyIBLScale"].value<double>() == 2.0);
-		// An edit gives each block its variables: the light block's share goes, the clouds' changes.
-		const auto edit = toml::parse("__enabled = true\ncoverage = 0.25\n");
+		CHECK(serialized.size() == 3 && serialized["0x10~test.esp"]["LowCoverage"].value<double>() == 0.5 && serialized["0x10~test.esp"]["SkyIBLScale"].value<double>() == 2.0);
+		// An edit gives each block its variables: the light block's share goes, the description's changes.
+		const auto edit = toml::parse("__enabled = true\nLowCoverage = 0.25\n");
 		CHECK(group.Set("0x10~test.esp", &edit, error) && !light.Get("0x10~test.esp") && clouds.Get("0x10~test.esp"));
-		CHECK(group.Get("0x10~test.esp")->size() == 2 && (*group.Get("0x10~test.esp"))["coverage"].value<double>() == 0.25);
+		CHECK(group.Get("0x10~test.esp")->size() == 2 && (*group.Get("0x10~test.esp"))["LowCoverage"].value<double>() == 0.25);
 		// A variable no block has fails the edit and changes nothing; a value a block refuses rolls the others back.
-		const auto unknown = toml::parse("__enabled = true\ncoverage = 0.75\nNope = 1.0\n");
-		CHECK(!group.Set("0x10~test.esp", &unknown, error) && (*group.Get("0x10~test.esp"))["coverage"].value<double>() == 0.25);
-		const auto refused = toml::parse("__enabled = true\nSkyIBLScale = 3.0\ncoverage = 'x'\n");
-		CHECK(!group.Set("0x10~test.esp", &refused, error) && !light.Get("0x10~test.esp") && (*group.Get("0x10~test.esp"))["coverage"].value<double>() == 0.25);
+		const auto unknown = toml::parse("__enabled = true\nLowCoverage = 0.75\nNope = 1.0\n");
+		CHECK(!group.Set("0x10~test.esp", &unknown, error) && (*group.Get("0x10~test.esp"))["LowCoverage"].value<double>() == 0.25);
+		const auto refused = toml::parse("__enabled = true\nSkyIBLScale = 3.0\nLowCoverage = 'x'\n");
+		CHECK(!group.Set("0x10~test.esp", &refused, error) && !light.Get("0x10~test.esp") && (*group.Get("0x10~test.esp"))["LowCoverage"].value<double>() == 0.25);
 		// Removing the weather removes it from every block.
 		CHECK(group.Set("0x10~test.esp", nullptr, error) && !group.Get("0x10~test.esp") && !group.IsActive("0x10~test.esp"));
 
@@ -210,6 +211,44 @@ namespace
 		CHECK(cs::feature_config::TomlDouble(0.6f) == 0.6 && cs::feature_config::TomlDouble(2.0f) == 2.0 && cs::feature_config::TomlDouble(0.1f) == 0.1);
 		for (const float value : { 1.0f / 3.0f, 3.14159265f, 1e-7f, 123456.789f, -0.35f, 16777217.0f })
 			CHECK(static_cast<float>(cs::feature_config::TomlDouble(value)) == value);
+	}
+
+	// The weather description (W2): the genera are choices by name (an unknown one is refused), the schema view lists their
+	// options for the editor, a genus switches halfway through a transition while the amounts blend, and the W2 photo
+	// layers read only their own genus.
+	void TestWeatherDescription()
+	{
+		using cs::weather::Description;
+		using Block = cs::weather::Block<std::remove_cv_t<decltype(cs::weather::kDescriptionSchema)>>;
+		const auto view = cs::settings::MakeSchemaView(cs::weather::kDescriptionSchema);
+		CHECK(view.size() == cs::weather::kDescriptionVariables.size());
+		const auto low = std::ranges::find(view, std::string("LowGenus"), &cs::settings::FieldView::key);
+		const auto coverage = std::ranges::find(view, std::string("LowCoverage"), &cs::settings::FieldView::key);
+		CHECK(low != view.end() && low->choices.size() == cs::weather::kLowGenera.size() && low->choices[2] == "stratocumulus");
+		CHECK(coverage != view.end() && coverage->choices.empty());
+		CHECK(cs::weather::GenusName(cs::weather::kHighGenera, cs::weather::HighGenus::kCirrostratus) == "cirrostratus");
+
+		Block block{ "description", cs::weather::kDescriptionSchema, cs::weather::kDescriptionVariables };
+		std::string error;
+		const auto edits = toml::parse(
+			"\"0x30~Test.esp\" = { __enabled = true, LowGenus = \"stratus\", LowCoverage = 1.0, MiddleGenus = \"altostratus\", MiddleCoverage = 0.6 }\n"
+			"\"0x31~Test.esp\" = { __enabled = true, LowGenus = \"cumulus\", LowCoverage = 0.2, HighCoverage = 0.0 }\n");
+		CHECK(block.Configure(&edits, error) && block.Warnings().empty());
+		const auto bad = toml::parse("__enabled = true\nLowGenus = \"cumulonimbuss\"\n");
+		CHECK(!block.Set("0x32~test.esp", &bad, error) && !block.Get("0x32~test.esp"));
+		const Description base{};
+		const auto quarter = block.Evaluate(base, "0x31~test.esp", "0x30~test.esp", 0.25f);
+		CHECK(quarter.lowGenus == cs::weather::LowGenus::kCumulus && quarter.lowCoverage == std::lerp(0.2f, 1.0f, 0.25f));
+		CHECK(quarter.middleGenus == cs::weather::MiddleGenus::kAltocumulus && quarter.middleCoverage == std::lerp(0.25f, 0.6f, 0.25f));
+		const auto late = block.Evaluate(base, "0x31~test.esp", "0x30~test.esp", 0.75f);
+		CHECK(late.lowGenus == cs::weather::LowGenus::kStratus && late.middleGenus == cs::weather::MiddleGenus::kAltostratus);
+		CHECK(late.highCoverage == std::lerp(0.0f, 0.4f, 0.75f));
+		// Altostratus is not the altocumulus photo layer: past half its share is 0 (W3 draws it).
+		CHECK(cs::weather::AltocumulusShare(quarter) == quarter.middleCoverage && cs::weather::AltocumulusShare(late) == 0.0f);
+		CHECK(cs::weather::CirrusShare(late) == late.highCoverage);
+		// Edits are written with the genus's name.
+		const auto serialized = block.Serialize();
+		CHECK(serialized["0x30~test.esp"]["LowGenus"].value<std::string>() == "stratus");
 	}
 
 	void TestWeatherTransition()
@@ -245,11 +284,10 @@ namespace
 		CHECK(classify::Foggy(0.0f, 600000.0f, 0.19f) == 0.0f && classify::Foggy(0.0f, 600000.0f, 0.32f) == 0.0f);
 	}
 
-	// The shipped packs: no warnings, every weather of the table they replaced, and each template's clouds as the class
-	// settings gave them before W1 (the picture must not change).
+	// The shipped packs: no warnings, every weather of the table they replaced, and each template's description as the class
+	// settings gave the clouds before W1 (the picture must not change).
 	void TestShippedWeatherPacks()
 	{
-		namespace atmosphere = cs::features::atmosphere;
 		const auto directory = FindPackDirectory();
 		CHECK(!directory.empty());
 		if (directory.empty())
@@ -272,37 +310,42 @@ namespace
 			CHECK(std::ranges::any_of(catalog.Weathers(), [&](const auto& a_weather) { return a_weather.first == stop.weather; }));
 		CHECK(catalog.TemplateNames().size() == 10 && catalog.Weathers().size() == 61);
 
-		using Block = cs::weather::Block<std::remove_cv_t<decltype(atmosphere::kCloudsWeatherSchema)>>;
-		Block clouds{ "clouds", atmosphere::kCloudsWeatherSchema, atmosphere::kCloudsWeatherVariables };
+		using Block = cs::weather::Block<std::remove_cv_t<decltype(cs::weather::kDescriptionSchema)>>;
+		Block description{ "description", cs::weather::kDescriptionSchema, cs::weather::kDescriptionVariables };
 		std::string error;
-		CHECK(clouds.Configure(nullptr, error));
+		CHECK(description.Configure(nullptr, error));
+		using cs::weather::LowGenus;
 		struct Expected
 		{
 			const char* name;
-			std::array<float, 8> values;  // coverage, type, altocumulus, cirrus, base, thickness, density, keepLayers
+			LowGenus low;
+			// The old classes' clouds: coverage, type, altocumulus, cirrus, base, thickness, density, keepLayers.
+			std::array<float, 8> values;
 		};
 		constexpr Expected kExpected[]{
-			{ "clear", { 0.08f, 0.95f, 0.0f, 0.35f, 1.6f, 1.6f, 200.0f, 0.0f } },
-			{ "fair", { 0.22f, 0.9f, 0.25f, 0.4f, 1.5f, 2.2f, 200.0f, 0.0f } },
-			{ "cloudy", { 0.42f, 0.8f, 0.45f, 0.4f, 1.4f, 2.6f, 200.0f, 0.0f } },
-			{ "very_cloudy", { 0.8f, 0.45f, 0.5f, 0.2f, 1.3f, 2.6f, 120.0f, 0.0f } },
-			{ "bright_overcast", { 0.92f, 0.4f, 0.3f, 0.0f, 1.2f, 2.0f, 170.0f, 0.0f } },
-			{ "overcast", { 0.95f, 0.3f, 0.2f, 0.0f, 1.0f, 2.0f, 220.0f, 0.0f } },
-			{ "dark_overcast", { 1.0f, 0.2f, 0.0f, 0.0f, 0.9f, 2.4f, 300.0f, 0.0f } },
-			{ "rain", { 1.0f, 0.15f, 0.0f, 0.0f, 0.7f, 2.6f, 260.0f, 0.0f } },
-			{ "snow", { 1.0f, 0.15f, 0.0f, 0.0f, 0.8f, 2.0f, 220.0f, 0.0f } },
+			{ "clear", LowGenus::kCumulus, { 0.08f, 0.95f, 0.0f, 0.35f, 1.6f, 1.6f, 200.0f, 0.0f } },
+			{ "fair", LowGenus::kCumulus, { 0.22f, 0.9f, 0.25f, 0.4f, 1.5f, 2.2f, 200.0f, 0.0f } },
+			{ "cloudy", LowGenus::kCumulus, { 0.42f, 0.8f, 0.45f, 0.4f, 1.4f, 2.6f, 200.0f, 0.0f } },
+			{ "very_cloudy", LowGenus::kStratocumulus, { 0.8f, 0.45f, 0.5f, 0.2f, 1.3f, 2.6f, 120.0f, 0.0f } },
+			{ "bright_overcast", LowGenus::kStratocumulus, { 0.92f, 0.4f, 0.3f, 0.0f, 1.2f, 2.0f, 170.0f, 0.0f } },
+			{ "overcast", LowGenus::kStratocumulus, { 0.95f, 0.3f, 0.2f, 0.0f, 1.0f, 2.0f, 220.0f, 0.0f } },
+			{ "dark_overcast", LowGenus::kStratus, { 1.0f, 0.2f, 0.0f, 0.0f, 0.9f, 2.4f, 300.0f, 0.0f } },
+			{ "rain", LowGenus::kNimbostratus, { 1.0f, 0.15f, 0.0f, 0.0f, 0.7f, 2.6f, 260.0f, 0.0f } },
+			{ "snow", LowGenus::kNimbostratus, { 1.0f, 0.15f, 0.0f, 0.0f, 0.8f, 2.0f, 220.0f, 0.0f } },
 			// The old fallback for the 2D-layer class: the overcast deck without high layers, suppressed.
-			{ "keep_layers", { 0.95f, 0.3f, 0.0f, 0.0f, 1.0f, 2.0f, 220.0f, 1.0f } },
+			{ "keep_layers", LowGenus::kStratocumulus, { 0.95f, 0.3f, 0.0f, 0.0f, 1.0f, 2.0f, 220.0f, 1.0f } },
 		};
 		for (const auto& expected : kExpected) {
 			const auto name = std::string("@") + expected.name;
-			const auto v = clouds.Layer(atmosphere::CloudsWeather{}, catalog.ResolveTemplate(expected.name), name, catalog.Generation());
-			const std::array<float, 8> got{ v.coverage, v.type, v.altocumulus, v.cirrus, v.base, v.thickness, v.density, v.keepLayers };
+			const auto v = description.Layer(cs::weather::Description{}, catalog.ResolveTemplate(expected.name), name, catalog.Generation());
+			const std::array<float, 8> got{ v.lowCoverage, v.lowForm, cs::weather::AltocumulusShare(v), cs::weather::CirrusShare(v), v.lowBase, v.lowThickness, v.lowDensity, v.authoredSky };
 			if (got != expected.values)
 				std::cerr << "template " << expected.name << " differs from the class it replaced\n";
 			CHECK(got == expected.values);
+			// Every template keeps the W2 photo layers' genera, so they fade through a transition.
+			CHECK(v.lowGenus == expected.low && v.middleGenus == cs::weather::MiddleGenus::kAltocumulus && v.highGenus == cs::weather::HighGenus::kCirrus);
 		}
-		CHECK(clouds.Warnings().empty());
+		CHECK(description.Warnings().empty());
 
 		const std::pair<const char*, const char*> kSpots[]{
 			{ "0x1d670e~fallout4.esm", "clear" }, { "0x9111~nac.esp", "cloudy" }, { "0x40cd2~nac.esp", "very_cloudy" },

@@ -6,7 +6,7 @@
 | Forced | Type filters: Pleasant, Cloudy, Rainy, Snow, Aurora, Aurora Sun | Same bits labeled Pleasant, Cloudy, Rainy, Dusty, Radstorm, Radstorm Sun; radstorm outranks dust for color | Vanilla FO4 sets the Snow bit only on Glowing Sea haze, dust and radstorms, and the aurora bits only on radstorms |
 | Divergence | Time-sensitive menus: Loading, SleepWait, Map | Loading, SleepWait, Pipboy | FO4 fast travel starts from the Pip-Boy map |
 | Divergence | An opt-in CS Editor feature page | The menu's Weather page, always there, with the weather core's review sequence and its reading | The weather tools are the weather core's interface |
-| Divergence | Weather overrides edited in the Weather Widget, stored as per-weather JSON | Edited on the Weather page, stored in each feature's `[features.<key>.weather]` TOML map | Reuses the typed weather profiles |
+| Divergence | Weather overrides edited in the Weather Widget, stored as per-weather JSON | Edited on the Weather page, stored in each feature's `[features.<key>.weather]` TOML map, and the weather core's description (cloud genera and amounts by slot) in `[weather.description]` | Reuses the typed weather profiles |
 | Divergence | Lightning color uses a color editor | Three 0-255 sliders | The forwarding UI has no color editor |
 | Divergence | Wind panel shows wind relative to the player using a 30.5 degree offset | Player heading only | The offset is Skyrim-calibrated |
 | Pending | Game-hour scrubbing requests a time-jump transition | Not ported | |

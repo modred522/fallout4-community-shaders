@@ -251,35 +251,4 @@ namespace cs::features::atmosphere
 		// The clouds' brightness and colour.
 		"CloudAmbient", "CloudMultipleScattering", "CloudGroundBounce", "CloudDeepTint", "CloudForwardScattering"
 	};
-
-	// The weather core's "clouds" block (W1's compatibility block): the volumetric clouds' classes as they stood before
-	// W1, now the templates in Weather/Templates.toml; a weather takes its template's values and a transition blends
-	// them. The defaults are the fair template's, for a weather no pack reaches. W2 replaces the block with the cloud slots.
-	struct CloudsWeather
-	{
-		float coverage = 0.22f;
-		float type = 0.9f;
-		float altocumulus = 0.25f;
-		float cirrus = 0.4f;
-		float base = 1.5f;
-		float thickness = 2.2f;
-		float density = 200.0f;
-		float keepLayers = 0.0f;
-	};
-
-	inline constexpr std::array<std::string_view, 8> kCloudsWeatherVariables{
-		"coverage", "type", "altocumulus", "cirrus", "base", "thickness", "density", "keepLayers"
-	};
-
-	inline constexpr settings::Schema kCloudsWeatherSchema{
-		std::tuple{
-			settings::Field{ "coverage", "Coverage", &CloudsWeather::coverage, {}, settings::Range{ 0.0f, 1.0f } }.Help("The share of the sky the clouds cover in this weather (before the global coverage scale)."),
-			settings::Field{ "type", "Type", &CloudsWeather::type, {}, settings::Range{ 0.0f, 1.0f } }.Help("The clouds' kind: 0 stratus sheets, 0.5 stratocumulus, 1 cumulus (the weather map varies it by about 0.3 around this)."),
-			settings::Field{ "altocumulus", "Altocumulus", &CloudsWeather::altocumulus, {}, settings::Range{ 0.0f, 1.0f } }.Help("The altocumulus photo layer's share (4.3 km)."),
-			settings::Field{ "cirrus", "Cirrus", &CloudsWeather::cirrus, {}, settings::Range{ 0.0f, 1.0f } }.Help("The cirrus photo layer's share (8.5 km)."),
-			settings::Field{ "base", "Base", &CloudsWeather::base, {}, settings::Range{ 0.3f, 6.0f } }.Help("Kilometres above the ground to the cloud layer's base."),
-			settings::Field{ "thickness", "Thickness", &CloudsWeather::thickness, {}, settings::Range{ 0.3f, 8.0f } }.Help("Kilometres from the cloud layer's base to its top."),
-			settings::Field{ "density", "Density", &CloudsWeather::density, {}, settings::Range{ 1.0f, 600.0f } }.Help("Extinction per km at full density."),
-			settings::Field{ "keepLayers", "Keep the 2D layers", &CloudsWeather::keepLayers, {}, settings::Range{ 0.0f, 1.0f } }.Help("1 keeps the weather's own 2D layers and authored sky: the volumetric clouds are suppressed (radiation storms, dust and other tinted skies).") }
-	};
 }

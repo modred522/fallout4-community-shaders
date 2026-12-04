@@ -117,12 +117,11 @@ namespace cs::features
 
 	bool Atmosphere::Configure(const toml::table& a_config, std::string& a_error)
 	{
-		if (!_live.Configure(a_config, a_error) || !_weatherProfiles.Configure(a_config.get("weather"), a_error))
+		if (!_live.Configure(a_config, a_error) || !_weather.Configure(a_config.get("weather"), a_error))
 			return false;
-		for (const auto& warning : _weatherProfiles.Warnings())
+		for (const auto& warning : _weather.Warnings())
 			L->warn("Sky & Atmosphere: weather {}", warning);
 		cs::weather::Attach(_weather, std::function<Settings()>([this] { return _live.Get(); }));
-		cs::weather::Attach(_cloudsWeather, std::function<atmosphere::CloudsWeather()>([] { return atmosphere::CloudsWeather{}; }));
 		_frameSettings = _live.Get();
 		return true;
 	}

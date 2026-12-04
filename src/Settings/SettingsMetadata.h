@@ -39,6 +39,8 @@ namespace cs::settings
 		std::optional<Value> editMaximum;
 		ApplyTiming timing = ApplyTiming::kImmediate;
 		std::function<std::optional<Value>(const toml::node&)> read;
+		// A choice field's options, as its string values name them; empty for other fields.
+		std::vector<std::string> choices;
 	};
 
 	using SchemaView = std::vector<FieldView>;

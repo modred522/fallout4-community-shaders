@@ -15,6 +15,7 @@
 #include "RE/T/TESDataHandler.h"
 #include "RE/T/TESWeather.h"
 
+#include <array>
 #include <charconv>
 #include <filesystem>
 #include <fstream>
@@ -54,6 +55,66 @@ namespace cs::weather
 		{
 			return static_cast<std::uint8_t>(a_weather.weatherData[static_cast<int>(RE::TESWeather::WeatherData::kFlags)]);
 		}
+
+		// The frame's description, so the block's transition state advances once per frame whoever reads it.
+		struct DescriptionFrame
+		{
+			std::mutex mutex;
+			std::uint32_t frame = UINT32_MAX;
+			Description value{};
+		};
+
+		DescriptionFrame& GetDescriptionFrame()
+		{
+			static DescriptionFrame frame;
+			return frame;
+		}
+	}
+
+	DescriptionBlock& GetDescriptionBlock()
+	{
+		static DescriptionBlock block{ "description", kDescriptionSchema, kDescriptionVariables };
+		static const bool attached = [] {
+			Attach(block, std::function<Description()>([] { return Description{}; }));
+			return true;
+		}();
+		static_cast<void>(attached);
+		return block;
+	}
+
+	void ConfigureDescription(const toml::table& a_root)
+	{
+		const auto* weather = a_root["weather"].as_table();
+		const toml::node* edits = weather ? weather->get("description") : nullptr;
+		auto& block = GetDescriptionBlock();
+		std::string error;
+		block.Configure(edits, error);
+		for (const auto& warning : block.Warnings())
+			Logger()->warn("Weather description: {}", warning);
+	}
+
+	feature_config::WriteResult SaveDescription()
+	{
+		const std::array path{ std::string_view("weather"), std::string_view("description") };
+		return feature_config::UpdateOwnedSettings(path, GetDescriptionBlock().Serialize());
+	}
+
+	Description CurrentDescription()
+	{
+		const auto* graphics = engine::GetGraphicsState();
+		const auto frame = graphics ? graphics->frameCount : UINT32_MAX;
+		auto& state = GetDescriptionFrame();
+		const std::scoped_lock lock(state.mutex);
+		if (frame != UINT32_MAX && frame == state.frame)
+			return state.value;
+		state.value = Evaluate(GetDescriptionBlock(), Description{});
+		state.frame = frame;
+		return state.value;
+	}
+
+	Description DescriptionOf(const Traits& a_traits)
+	{
+		return GetDescriptionBlock().Layer(Description{}, a_traits.resolved, a_traits.key, a_traits.generation);
 	}
 
 	Moment ReadEngine(const RE::Sky& a_sky)

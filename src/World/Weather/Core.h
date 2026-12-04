@@ -2,6 +2,7 @@
 
 #include "World/Weather/Block.h"
 #include "World/Weather/Catalog.h"
+#include "World/Weather/Description.h"
 
 #include <cstdint>
 #include <memory>
@@ -101,4 +102,18 @@ namespace cs::weather
 	{
 		a_block.SetContext({ .base = std::move(a_base), .resolve = [](std::string_view a_identity) { return ResolveIdentity(a_identity); } });
 	}
+
+	// The weather description (plan 四.3, W2; Description.h): the packs' description tables under your edits, which
+	// [weather.description] keeps. The core owns it, so it is there whichever features run.
+	using DescriptionBlock = Block<std::remove_cv_t<decltype(kDescriptionSchema)>>;
+	DescriptionBlock& GetDescriptionBlock();
+	// Reads your edits from the settings root and logs what it skipped; at plugin load.
+	void ConfigureDescription(const toml::table& a_root);
+	// Writes your edits to [weather.description].
+	feature_config::WriteResult SaveDescription();
+	// This frame's description: the current weather's, blended through the transition from the previous one, evaluated once
+	// per graphics frame. Indoors the defaults (the weather's layers do not apply there).
+	Description CurrentDescription();
+	// A weather's own description: its levels and your edits, without the transition.
+	Description DescriptionOf(const Traits& a_traits);
 }

@@ -132,7 +132,9 @@ namespace cs::settings
 			{ { "diagnostics" }, MakeSchemaView(core::kDiagnostics) },
 			{ { "menu" }, MakeSchemaView(core::kMenu) },
 			{ { "menu", "debug_view_previews" }, {}, true },
-			{ { "preset" }, MakeSchemaView(core::kPreset) }
+			{ { "preset" }, MakeSchemaView(core::kPreset) },
+			{ { "weather", "description" }, {}, true,
+				"Your edits of the weather core's description (the Weather page's Per-Weather Overrides), keyed by weather ('0xLocalFormID~Plugin.ext') or '@template'." }
 		};
 		for (const auto& target : engine::GetShaderInjectionTargets()) {
 			auto fields = MakeSchemaView(core::ShaderTargetSchema(target.name));

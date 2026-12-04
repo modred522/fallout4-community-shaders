@@ -126,6 +126,8 @@ extern "C" DLLEXPORT bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadInterface* a_f
 	cs::engine::InstallEditorIDCache();
 	cs::engine::InstallWeatherLockHooks();
 	cs::engine::InstallGameTimeMenuGuard();
+	// Your edits of the weather description; the data packs load with the game data.
+	cs::weather::ConfigureDescription(config.root);
 
 	auto& featureManager = cs::FeatureManager::Get();
 	featureManager.PrepareAll();

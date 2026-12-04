@@ -28,6 +28,7 @@
 #include "World/Weather/Block.h"
 #include "World/Weather/Catalog.h"
 #include "World/Weather/Classify.h"
+#include "World/Weather/Description.h"
 #include "World/Weather/Group.h"
 #include "World/Weather/Transition.h"
 
@@ -518,6 +519,7 @@ int main()
 		TestWeatherCatalog();
 		TestWeatherLayering();
 		TestWeatherGroup();
+		TestWeatherDescription();
 		TestWeatherTransition();
 		TestWeatherClassify();
 		TestShippedWeatherPacks();

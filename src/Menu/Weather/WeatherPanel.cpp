@@ -187,12 +187,27 @@ namespace cs::weather_page
 			return std::format("sunrise {}-{}, sunset {}-{}", HourText(a_day.riseBegin), HourText(a_day.riseEnd), HourText(a_day.setBegin), HourText(a_day.setEnd));
 		}
 
-		// The features with your own enabled edits (Per-Weather Overrides) of a weather key or "@template".
+		// A description in one line: the cloud slots by height, then the authored sky where it is kept.
+		std::string DescriptionText(const weather::Description& a_description)
+		{
+			auto text = std::format("low {} {:.0f}% (form {:.2f}, base {:.1f} km, {:.1f} km thick, density {:.0f}), middle {} {:.0f}%, high {} {:.0f}%",
+				weather::GenusName(weather::kLowGenera, a_description.lowGenus), a_description.lowCoverage * 100.0f, a_description.lowForm, a_description.lowBase,
+				a_description.lowThickness, a_description.lowDensity, weather::GenusName(weather::kMiddleGenera, a_description.middleGenus),
+				a_description.middleCoverage * 100.0f, weather::GenusName(weather::kHighGenera, a_description.highGenus), a_description.highCoverage * 100.0f);
+			if (a_description.authoredSky > 0.0f)
+				text += std::format(", authored sky {:.2f}", a_description.authoredSky);
+			return text;
+		}
+
+		// The sources with your own enabled edits (Per-Weather Overrides) of a weather key or "@template": the weather
+		// description, then the features.
 		std::string EditedBy(std::string_view a_identity)
 		{
 			std::string names;
 			if (a_identity.empty() || a_identity == "@")
 				return names;
+			if (weather::GetDescriptionBlock().IsActive(a_identity))
+				names = "Weather description";
 			for (auto* feature : FeatureManager::Get().GetAll()) {
 				const auto* profiles = feature->GetWeatherProfiles();
 				if (profiles && profiles->IsActive(a_identity))
@@ -611,6 +626,7 @@ namespace cs::weather_page
 		const auto catalog = weather::GetCatalog();
 		dmui::ui::Text("%s", std::format("Transition {:.1f}%; the engine's last weather {}, the core holds the previous one: {}", moment.pct * 100.0f, moment.last ? "set" : "cleared", moment.previous ? "yes" : "no").c_str());
 		dmui::ui::Text("Authored sky saturation %.2f", moment.skySaturation);
+		dmui::ui::TextWrapped("%s", std::format("Description this frame{}: {}", moment.interior ? " (indoors: the defaults)" : "", DescriptionText(weather::CurrentDescription())).c_str());
 		std::string packs;
 		for (const auto& name : catalog->Packs())
 			packs += (packs.empty() ? "" : ", ") + name;
@@ -640,6 +656,7 @@ namespace cs::weather_page
 			Bullet("Levels: {}", chain.empty() ? std::string("none") : chain);
 			Bullet("Flags: {}", FlagsText(traits->flags));
 			Bullet("Cloud cover {:.0f}, tint {:.2f}, fog {:.0f}", traits->covered, traits->tinted, traits->foggy);
+			dmui::ui::TextWrapped("- %s", std::format("Description: {}", DescriptionText(weather::DescriptionOf(*traits))).c_str());
 			for (const auto& level : traits->resolved.levels) {
 				for (const auto& [field, pack] : level.fieldPacks)
 					Bullet("{} {} from {}", level.identity, field, pack);

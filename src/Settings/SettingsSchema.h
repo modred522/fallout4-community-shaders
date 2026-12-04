@@ -442,6 +442,10 @@ namespace cs::settings
 					view.editMinimum = EncodeValue(field.edit.min);
 					view.editMaximum = EncodeValue(field.edit.max);
 				}
+				if constexpr (requires { field.choices; }) {
+					for (const auto& choice : field.choices)
+						view.choices.emplace_back(choice.text);
+				}
 				result.push_back(std::move(view));
 			};
 			(append(a_fields), ...);
