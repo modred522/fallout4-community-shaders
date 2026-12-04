@@ -1,17 +1,23 @@
 # The base game's weathers (Fallout4.esm) as the base game draws them. A weather mod that overrides some of these records
 # gives them its own templates in its pack, which applies after this one when the mod is loaded (NAC.toml for NAC).
 #
-# These templates were first picked by the look with NAC installed (SkinTests runs/20261201-170952_weathers_map). Of
-# those, the ones the inferrer also gives the base game's own records stay here (SkinTests
-# weather_checks/infer_vanilla.py: 22 of 26 agreed). CommonwealthMisty, CommonwealthFoggy and CommonwealthOvercast take
-# the inferrer's template until they are picked from the base game's own sky (W2.5 step 6). CommonwealthClearestSkies
-# stays on clear, though the inferrer gives fair for its few 2D clouds: it is the clear-sky reference that the sun
-# calibration and the inferrer measure against.
+# These templates were picked by the look with NAC installed (SkinTests runs/20261201-170952_weathers_map) and stay
+# until W2.5 step 6 picks them from the base game's own sky. The inferrer gives other templates for four of the base
+# game's records (SkinTests weather_checks/infer_vanilla.py), but on the base game's skies it is not better: it reads
+# CommonwealthOvercast's bluish authored sky as a blue sky and makes it very cloudy, cumulus and blue gaps where the
+# weather is overcast (runs/20261204-205442_w25_vanilla_fixedsun, with the inferrer's pick). CommonwealthClearestSkies
+# is also the clear-sky reference that the sun calibration and the inferrer measure against.
 
 [weathers."0x1D670E~Fallout4.esm"] # CommonwealthClearestSkies: the clear-sky reference
 inherit = "clear"
 [weathers."0x02B52A~Fallout4.esm"] # CommonwealthClear
 inherit = "fair"
+[weathers."0x1CC186~Fallout4.esm"] # CommonwealthMisty (NAC's look; the inferrer: keep_layers)
+inherit = "fair"
+[weathers."0x1C8556~Fallout4.esm"] # CommonwealthOvercast (NAC's look; the inferrer: very_cloudy)
+inherit = "overcast"
+[weathers."0x1C3473~Fallout4.esm"] # CommonwealthFoggy (NAC's look; the inferrer: keep_layers)
+inherit = "overcast"
 [weathers."0x1E5E60~Fallout4.esm"] # CommonwealthDarkSkies
 inherit = "dark_overcast"
 [weathers."0x2385FB~Fallout4.esm"] # CommonwealthDarkSkies2

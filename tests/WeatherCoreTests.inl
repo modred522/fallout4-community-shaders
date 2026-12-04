@@ -589,13 +589,14 @@ namespace
 		CHECK(catalog.FallbackTemplate(cs::weather::flags::kCloudy) == "cloudy");
 		CHECK(catalog.FallbackTemplate(cs::weather::flags::kPleasant) == "fair");
 
-		// The base game alone (W2.5 step 3): NAC.toml is not used; the clear-sky reference keeps clear, and the base game's
-		// overcast, which NAC.toml retemplates, is left to the inferrer. The review stops keep their numbers.
+		// The base game alone (W2.5 step 3): NAC.toml is not used, and the base game's pack names the templates, the
+		// clear-sky reference's clear among them. The review stops keep their numbers.
 		cs::weather::Catalog vanilla;
 		vanilla.Load(packs, LoadOrder({ "Fallout4.esm", "DLCCoast.esm", "DLCNukaWorld.esm" }));
 		CHECK(vanilla.Warnings().empty() && vanilla.Packs().size() == 5 && vanilla.Skipped().size() == 1 && vanilla.Skipped()[0].name == "NAC.toml");
 		CHECK(vanilla.Review().size() == 13 && vanilla.Resolve("0x1d670e~fallout4.esm", 0).templateName == "clear");
-		CHECK(vanilla.Resolve("0x1c8556~fallout4.esm", 0).templateOrigin == "flags");
+		const auto baseOvercast = vanilla.Resolve("0x1c8556~fallout4.esm", 0);
+		CHECK(baseOvercast.templateName == "overcast" && baseOvercast.templateOrigin == "Fallout4.toml");
 		// With NAC: its pack applies last and puts NAC's overcast on overcast.
 		cs::weather::Catalog nac;
 		nac.Load(packs, LoadOrder({ "Fallout4.esm", "DLCCoast.esm", "DLCNukaWorld.esm", "NAC.esp" }));
