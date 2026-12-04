@@ -97,6 +97,8 @@ namespace cs::weather
 		_fallback = DefaultFallback();
 		_packs.clear();
 		_review.clear();
+		_clearReferences.clear();
+		_clearReferencePack.clear();
 		_warnings.clear();
 		++_generation;
 		for (const auto& pack : a_packs) {
@@ -159,8 +161,28 @@ namespace cs::weather
 						}
 						_fallback.insert_or_assign(std::string(flag.str()), *text);
 					}
+				} else if (name == "reference") {
+					for (const auto& [field, value] : *table) {
+						// One key or a list of keys, the first loaded one counting.
+						std::vector<std::string> keys;
+						bool valid = field.str() == "clear";
+						if (const auto text = value.value<std::string>()) {
+							keys.push_back(NormalizeWeatherKey(*text));
+						} else if (const auto* list = value.as_array()) {
+							for (const auto& item : *list)
+								keys.push_back(NormalizeWeatherKey(item.value_or(std::string{})));
+						} else {
+							valid = false;
+						}
+						if (!valid || keys.empty() || std::ranges::any_of(keys, &std::string::empty)) {
+							_warnings.push_back(std::format("{}: reference.{}: skipped, expected clear = \"0xLocalFormID~Plugin.ext\" or a list of them", pack.name, field.str()));
+							continue;
+						}
+						_clearReferences = std::move(keys);
+						_clearReferencePack = pack.name;
+					}
 				} else {
-					_warnings.push_back(std::format("{}: [{}]: skipped, expected [templates], [weathers], [fallback] or [[review]]", pack.name, name));
+					_warnings.push_back(std::format("{}: [{}]: skipped, expected [templates], [weathers], [fallback], [reference] or [[review]]", pack.name, name));
 				}
 			}
 		}

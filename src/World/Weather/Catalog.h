@@ -59,7 +59,7 @@ namespace cs::weather
 
 	// The weather descriptions the packs give (plan 四.7): templates with `inherit`, weathers keyed by
 	// engine::WeatherKey with `inherit = "<template>"` and their own block values, the templates by the record's flags
-	// for weathers no pack lists, and the review sequence. Later packs override earlier ones field by field. A bad entry never fails the
+	// for weathers no pack lists, the review sequence and the clear-sky reference. Later packs override earlier ones field by field. A bad entry never fails the
 	// load: it is skipped and the reason kept in Warnings().
 	class Catalog
 	{
@@ -80,6 +80,10 @@ namespace cs::weather
 		[[nodiscard]] std::span<const std::string> Packs() const { return _packs; }
 		// Every pack's [[review]] stops, in pack order.
 		[[nodiscard]] std::span<const ReviewStop> Review() const { return _review; }
+		// [reference] clear: the clear-sky reference weathers by key, the first loaded one counting (W2 step 2); the last pack
+		// that sets it wins. Empty: the core picks one from the climate.
+		[[nodiscard]] std::span<const std::string> ClearReferences() const { return _clearReferences; }
+		[[nodiscard]] const std::string& ClearReferencePack() const { return _clearReferencePack; }
 		[[nodiscard]] std::span<const std::string> Warnings() const { return _warnings; }
 		// Increments on every Load, so cached resolutions can tell they are stale.
 		[[nodiscard]] std::size_t Generation() const noexcept { return _generation; }
@@ -108,6 +112,8 @@ namespace cs::weather
 		std::map<std::string, std::string, std::less<>> _fallback;
 		std::vector<std::string> _packs;
 		std::vector<ReviewStop> _review;
+		std::vector<std::string> _clearReferences;
+		std::string _clearReferencePack;
 		std::vector<std::string> _warnings;
 		std::size_t _generation = 0;
 	};

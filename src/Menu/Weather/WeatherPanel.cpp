@@ -627,6 +627,17 @@ namespace cs::weather_page
 		dmui::ui::Text("%s", std::format("Transition {:.1f}%; the engine's last weather {}, the core holds the previous one: {}", moment.pct * 100.0f, moment.last ? "set" : "cleared", moment.previous ? "yes" : "no").c_str());
 		dmui::ui::Text("Authored sky saturation %.2f", moment.skySaturation);
 		dmui::ui::TextWrapped("%s", std::format("Description this frame{}: {}", moment.interior ? " (indoors: the defaults)" : "", DescriptionText(weather::CurrentDescription())).c_str());
+		// The engine's color times and the sunlight against the clear sky's at the same time (W2 step 2).
+		if (const auto& daylight = moment.daylight; daylight.phase.Valid()) {
+			auto times = std::format("{} {:.0f}%", weather::TimeName(daylight.phase.times[0]), daylight.phase.weights[0] * 100.0f);
+			if (daylight.phase.times[1] != weather::kNoTime)
+				times += std::format(", {} {:.0f}%", weather::TimeName(daylight.phase.times[1]), daylight.phase.weights[1] * 100.0f);
+			dmui::ui::TextWrapped("%s", std::format("Color times {}{}; sunlight {:.3f}, the clear sky's {:.3f} ({}, {}), ratio {:.2f}", times, daylight.phase.ambiguous ? " (times with the same colors: the previous one kept)" : "",
+											daylight.sunlight, daylight.clearSunlight, daylight.clear ? engine::DescribeWeather(daylight.clear) : std::string("no reference"), daylight.clearFromPacks ? "the packs' reference" : "the climate's clearest", daylight.Ratio())
+											.c_str());
+		} else {
+			dmui::ui::TextDisabled("Color times: not read this frame (indoors, a lighting template, or the sky not updating)");
+		}
 		std::string packs;
 		for (const auto& name : catalog->Packs())
 			packs += (packs.empty() ? "" : ", ") + name;

@@ -127,6 +127,33 @@ namespace cs::features::remote_control
 			return a_value ? Json(*a_value) : Json(nullptr);
 		}
 
+		std::string HexColor(std::uint32_t a_packed)
+		{
+			return std::format("#{:02x}{:02x}{:02x}", a_packed & 0xFF, (a_packed >> 8) & 0xFF, (a_packed >> 16) & 0xFF);
+		}
+
+		// The engine's color times this frame, its sunlight against the clear sky's, and the raw sunlight blend.
+		Json DaylightJson(const weather::Daylight& a_daylight)
+		{
+			Json result{ { "times", Json::array() }, { "ambiguous", a_daylight.phase.ambiguous }, { "sunlight", a_daylight.sunlight },
+				{ "clear", a_daylight.clear ? Json(engine::WeatherKey(a_daylight.clear)) : Json(nullptr) }, { "clearFromPacks", a_daylight.clearFromPacks },
+				{ "clearSunlight", a_daylight.clearSunlight }, { "ratio", a_daylight.Ratio() }, { "sunlightBlend", nullptr } };
+			for (std::size_t k = 0; k < 2; ++k) {
+				if (a_daylight.phase.times[k] != weather::kNoTime)
+					result["times"].push_back({ { "time", std::string(weather::TimeName(a_daylight.phase.times[k])) }, { "index", a_daylight.phase.times[k] }, { "weight", a_daylight.phase.weights[k] } });
+			}
+			if (const auto blend = weather::LastColorBlend(RE::TESWeather::kSunlight)) {
+				Json colors = Json::array();
+				Json weights = Json::array();
+				for (std::size_t i = 0; i < 4; ++i) {
+					colors.push_back(HexColor(blend->colors[i]));
+					weights.push_back(blend->weights[i]);
+				}
+				result["sunlightBlend"] = { { "colors", colors }, { "weights", weights } };
+			}
+			return result;
+		}
+
 		Json StateJson()
 		{
 			const auto moment = weather::Current();
@@ -145,6 +172,7 @@ namespace cs::features::remote_control
 				{ "fullSky", moment.fullSky },
 				{ "interior", moment.interior },
 				{ "skySaturation", moment.skySaturation },
+				{ "daylight", DaylightJson(moment.daylight) },
 				{ "climate", nullptr },
 				{ "catalog", CatalogJson(*weather::GetCatalog()) },
 			};
@@ -286,7 +314,7 @@ namespace cs::features::remote_control
 
 	const Tool kWeatherTool{
 		"communityshaders.weather",
-		R"({"description":"The weather and the time of day for reviews and surveys, through the weather core (data packs in Data/F4SE/Plugins/FO4CommunityShaders/Weather). Action-dispatched; every action runs at the frame boundary, and a change reaches the renderers on the following frames, so poll state to see it. state (default): {current, previous (the weather a transition comes from, held to its end), engineLast (the engine's lastWeather key), pct, transitioning, skyHour, gameHour, timePaused, timeScale, locked (key or null), fullSky, interior (the weather's layers do not apply), skySaturation, climate:{sunriseBegin,sunriseEnd,sunsetBegin,sunsetEnd} in hours or null, catalog:{packs,templates,weathers,review,generation,warnings}}; a weather is {key,description,editorId,formId,flags,covered,tinted,foggy,template,templateOrigin,levels} or null. list: every loaded weather {key,description,formId,flags,template,listed (a pack lists it)}, the template names and the review stops; optional filter matches the description (the key, and the editor ID where one is known). set: params weather (a key such as 0x1c8556~fallout4.esm, a form ID as the console takes it such as 001C8556, or an editor ID where one is known, as the description shows), instant (default true: no transition), lock (default true: held against the climate and scripts, after the transition when there is one; false also releases a lock) -> {applied, instant, locked}. unlock: releases the lock; the weather stays until the climate moves it. reset: releases the lock and returns to the climate's weather. time: params hour (0-24, sets the game hour) and/or pause (true stops game time, false lets it run) -> {gameHour, timePaused}. review: no params lists the stops (Review.toml); index (0-based) or label shows one as the Weather page's review sequence does (its weather at once and locked, time paused, its hour) -> {stop, applied}. reload: reads the packs again -> {catalog}.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["state","list","set","unlock","reset","time","review","reload"]},"weather":{"type":"string"},"instant":{"type":"boolean"},"lock":{"type":"boolean"},"hour":{"type":"number","minimum":0,"maximum":24},"pause":{"type":"boolean"},"index":{"type":"integer","minimum":0},"label":{"type":"string"},"filter":{"type":"string"}}}})",
+		R"({"description":"The weather and the time of day for reviews and surveys, through the weather core (data packs in Data/F4SE/Plugins/FO4CommunityShaders/Weather). Action-dispatched; every action runs at the frame boundary, and a change reaches the renderers on the following frames, so poll state to see it. state (default): {current, previous (the weather a transition comes from, held to its end), engineLast (the engine's lastWeather key), pct, transitioning, skyHour, gameHour, timePaused, timeScale, locked (key or null), fullSky, interior (the weather's layers do not apply), skySaturation, daylight:{times:[{time,index,weight}] (the engine's two weather color times; empty when not read), ambiguous, sunlight (luminance of the engine's sunlight color), clear (the clear-sky reference key), clearFromPacks, clearSunlight (its sunlight at the same times), ratio, sunlightBlend:{colors,weights} (the engine's last sunlight blend)}, climate:{sunriseBegin,sunriseEnd,sunsetBegin,sunsetEnd} in hours or null, catalog:{packs,templates,weathers,review,generation,warnings}}; a weather is {key,description,editorId,formId,flags,covered,tinted,foggy,template,templateOrigin,levels} or null. list: every loaded weather {key,description,formId,flags,template,listed (a pack lists it)}, the template names and the review stops; optional filter matches the description (the key, and the editor ID where one is known). set: params weather (a key such as 0x1c8556~fallout4.esm, a form ID as the console takes it such as 001C8556, or an editor ID where one is known, as the description shows), instant (default true: no transition), lock (default true: held against the climate and scripts, after the transition when there is one; false also releases a lock) -> {applied, instant, locked}. unlock: releases the lock; the weather stays until the climate moves it. reset: releases the lock and returns to the climate's weather. time: params hour (0-24, sets the game hour) and/or pause (true stops game time, false lets it run) -> {gameHour, timePaused}. review: no params lists the stops (Review.toml); index (0-based) or label shows one as the Weather page's review sequence does (its weather at once and locked, time paused, its hour) -> {stop, applied}. reload: reads the packs again -> {catalog}.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["state","list","set","unlock","reset","time","review","reload"]},"weather":{"type":"string"},"instant":{"type":"boolean"},"lock":{"type":"boolean"},"hour":{"type":"number","minimum":0,"maximum":24},"pause":{"type":"boolean"},"index":{"type":"integer","minimum":0},"label":{"type":"string"},"filter":{"type":"string"}}}})",
 		&Handle
 	};
 }

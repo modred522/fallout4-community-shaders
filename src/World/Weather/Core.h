@@ -2,6 +2,7 @@
 
 #include "World/Weather/Block.h"
 #include "World/Weather/Catalog.h"
+#include "World/Weather/DayPhase.h"
 #include "World/Weather/Description.h"
 
 #include <cstdint>
@@ -14,6 +15,7 @@
 namespace RE
 {
 	class Sky;
+	class TESClimate;
 	class TESWeather;
 }
 
@@ -35,6 +37,24 @@ namespace cs::weather
 	};
 	using TraitsPtr = std::shared_ptr<const Traits>;
 
+	// This frame's daylight against a clear sky (plan W2 step 2): the engine's time of day for the weather colors, its
+	// sunlight, and the clear-sky reference's sunlight at the same time.
+	struct Daylight
+	{
+		DayPhase phase;
+		// The luminance of the engine's sunlight color as Sky::UpdateColors blended it (lightning included, before Sky Sync
+		// dims it at night); 0 when the colors were not read.
+		float sunlight = 0.0f;
+		// The clear-sky reference: the packs' [reference] clear, else the climate's clearest weather.
+		const RE::TESWeather* clear = nullptr;
+		bool clearFromPacks = false;
+		// The reference's sunlight luminance at the same time of day; 0 without a phase or a reference.
+		float clearSunlight = 0.0f;
+
+		// This frame's sunlight over the clear sky's; 0 when either is unknown.
+		[[nodiscard]] float Ratio() const noexcept { return clearSunlight > 0.0f ? sunlight / clearSunlight : 0.0f; }
+	};
+
 	// This frame's weather.
 	struct Moment
 	{
@@ -55,6 +75,8 @@ namespace cs::weather
 		float flash = 0.0f;
 		// The saturation of the upper sky color the engine interpolated (classify::Saturation).
 		float skySaturation = 0.0f;
+		// Current() fills it from the engine's color update; ReadEngine leaves it empty.
+		Daylight daylight;
 	};
 
 	// The engine's state alone, with nothing held across frames (engine-coupled code such as Sky Sync's color blends).
@@ -69,6 +91,16 @@ namespace cs::weather
 	RE::TESWeather* FindWeather(std::string_view a_key);
 	// A review stop as the Weather page and the remote tool show it: the weather at once and held, time paused, the hour.
 	void ShowForReview(RE::TESWeather* a_weather, float a_hour);
+
+	// Reads the engine's weather color blends (the Sky::SetColor calls of Sky::UpdateColors) for Moment::daylight; at plugin
+	// load. Without it the daylight stays empty.
+	void InstallSkyColorCapture();
+	// The engine's latest blend of one color type (a Sky::skyColor index), as the capture saw it; for the remote tool.
+	std::optional<ColorBlendCall> LastColorBlend(std::size_t a_type);
+	// The clear-sky reference for a climate (see Daylight::clear); null when the climate has no weather to pick.
+	const RE::TESWeather* ClearReference(const RE::TESClimate* a_climate, bool* a_fromPacks = nullptr);
+	// The luminance of a weather's packed sunlight color at its day time (TESWeather::colorData).
+	float DaySunlight(const RE::TESWeather& a_weather);
 
 	// Reads Data/F4SE/Plugins/FO4CommunityShaders/Weather/*.toml (Templates.toml first, then by name) and logs what it
 	// skipped; at game data load and on request.

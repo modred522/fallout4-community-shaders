@@ -251,6 +251,94 @@ namespace
 		CHECK(serialized["0x30~test.esp"]["LowGenus"].value<std::string>() == "stratus");
 	}
 
+	// The engine's color times read back from its blends (W2 step 2): every type agrees on the two times, the last weather's
+	// colors constrain them too, colors from elsewhere give no phase, and times with the same colors keep the previous
+	// phase or follow the day's order.
+	void TestDayPhase()
+	{
+		using cs::weather::ColorBlendCall;
+		using cs::weather::ColorTable;
+		using cs::weather::DayPhase;
+		using cs::weather::kNoTime;
+		constexpr std::uint8_t kSunrise = 0, kDay = 1, kNight = 3, kEarlySunrise = 4, kEarlySunset = 6;
+		// Every type and time its own color; the last weather's differ from the current's.
+		const auto table = [](std::uint32_t a_seed) {
+			ColorTable result{};
+			for (std::size_t type = 0; type < cs::weather::kColorTypes; ++type) {
+				for (std::size_t time = 0; time < cs::weather::kColorTimes; ++time)
+					result[type][time] = a_seed + static_cast<std::uint32_t>(type * 16 + time);
+			}
+			return result;
+		};
+		const auto current = table(0x10000);
+		const auto last = table(0x20000);
+		const auto calls = [](const ColorTable& a_current, const ColorTable* a_last, std::uint8_t a_first, std::uint8_t a_second, float a_weight, float a_pct) {
+			std::vector<ColorBlendCall> result;
+			for (std::size_t type = 0; type < cs::weather::kColorTypes; ++type) {
+				ColorBlendCall call{ .type = static_cast<std::uint8_t>(type) };
+				call.colors = { a_current[type][a_first], a_current[type][a_second], a_last ? (*a_last)[type][a_first] : 0u, a_last ? (*a_last)[type][a_second] : 0u };
+				call.weights = { a_pct * (1.0f - a_weight), a_pct * a_weight, a_last ? (1.0f - a_pct) * (1.0f - a_weight) : 0.0f, a_last ? (1.0f - a_pct) * a_weight : 0.0f };
+				result.push_back(call);
+			}
+			return result;
+		};
+		const auto near = [](float a_left, float a_right) { return std::abs(a_left - a_right) < 1e-5f; };
+
+		const auto plain = cs::weather::ResolveDayPhase(calls(current, nullptr, kDay, kEarlySunset, 0.3f, 1.0f), &current, nullptr, {});
+		CHECK(plain.Valid() && plain.times[0] == kDay && plain.times[1] == kEarlySunset && near(plain.weights[1], 0.3f) && !plain.ambiguous);
+		// Mid-transition the time weights come out of the transition's.
+		const auto blended = cs::weather::ResolveDayPhase(calls(current, &last, kDay, kEarlySunset, 0.3f, 0.25f), &current, &last, {});
+		CHECK(blended.Valid() && blended.times[0] == kDay && blended.times[1] == kEarlySunset && near(blended.weights[0], 0.7f) && near(blended.weights[1], 0.3f));
+		// A full weight on one time: no second time.
+		const auto whole = cs::weather::ResolveDayPhase(calls(current, nullptr, kNight, kEarlySunrise, 0.0f, 1.0f), &current, nullptr, {});
+		CHECK(whole.Valid() && whole.times[0] == kNight && whole.times[1] == kNoTime && near(whole.weights[0], 1.0f));
+		// Colors from elsewhere (a lighting template): no phase; nothing read: no phase.
+		auto foreign = calls(current, nullptr, kDay, kEarlySunset, 0.3f, 1.0f);
+		foreign[4].colors[0] = 0xABCDEF;
+		CHECK(!cs::weather::ResolveDayPhase(foreign, &current, nullptr, {}).Valid());
+		CHECK(!cs::weather::ResolveDayPhase({}, &current, nullptr, {}).Valid());
+
+		// Night and early sunrise the same in every type (NAC_DarkSky, NAC_SnowStorm).
+		auto same = current;
+		for (auto& row : same)
+			row[kEarlySunrise] = row[kNight];
+		const auto both = cs::weather::ResolveDayPhase(calls(same, nullptr, kNight, kEarlySunrise, 0.4f, 1.0f), &same, nullptr, {});
+		CHECK(both.Valid() && both.ambiguous && both.times[0] == kNight && both.times[1] == kEarlySunrise);
+		// The unique side anchors the other next to it in the day's order.
+		const auto anchored = cs::weather::ResolveDayPhase(calls(same, nullptr, kEarlySunrise, kSunrise, 0.5f, 1.0f), &same, nullptr, {});
+		CHECK(anchored.Valid() && anchored.ambiguous && anchored.times[0] == kEarlySunrise && anchored.times[1] == kSunrise);
+		// The previous phase wins a tie; a transition from a weather without the tie settles it.
+		DayPhase previous;
+		previous.times = { kEarlySunrise, kNoTime };
+		const auto kept = cs::weather::ResolveDayPhase(calls(same, nullptr, kNight, kNight, 0.0f, 1.0f), &same, nullptr, previous);
+		CHECK(kept.Valid() && kept.times[0] == kEarlySunrise);
+		const auto settled = cs::weather::ResolveDayPhase(calls(same, &last, kNight, kSunrise, 0.0f, 0.5f), &same, &last, previous);
+		CHECK(settled.Valid() && !settled.ambiguous && settled.times[0] == kNight);
+		CHECK(cs::weather::TimeName(kEarlySunset) == "early sunset" && cs::weather::TimeName(kNoTime) == "none");
+	}
+
+	// [reference] clear in the packs: one key or a list, normalized; the last pack that sets it wins; anything else warns.
+	void TestClearReference()
+	{
+		const std::vector<cs::weather::PackSource> packs{
+			{ "A.toml", "[reference]\nclear = \"0x1D670E~Fallout4.esm\"\n" },
+			{ "B.toml", "[reference]\nclear = [\"0x9111~NAC.esp\", \"0x001d670e~fallout4.esm\"]\n" },
+			{ "C.toml", "[reference]\nclear = 5\nsunny = \"0x1~a.esp\"\n" },
+		};
+		cs::weather::Catalog catalog;
+		catalog.Load(packs);
+		// The test packs define no templates, so the fallback's warnings come too; only the reference's count here.
+		const auto referenceWarnings = [](const cs::weather::Catalog& a_catalog) {
+			return std::ranges::count_if(a_catalog.Warnings(), [](const std::string& a_warning) { return a_warning.find("reference.") != std::string::npos; });
+		};
+		CHECK(referenceWarnings(catalog) == 2);
+		const auto references = catalog.ClearReferences();
+		CHECK(references.size() == 2 && references[0] == "0x9111~nac.esp" && references[1] == "0x1d670e~fallout4.esm" && catalog.ClearReferencePack() == "B.toml");
+		cs::weather::Catalog none;
+		none.Load(std::span(packs).first(1));
+		CHECK(none.ClearReferences().size() == 1 && none.ClearReferences()[0] == "0x1d670e~fallout4.esm" && referenceWarnings(none) == 0);
+	}
+
 	void TestWeatherTransition()
 	{
 		cs::weather::TransitionTracker<int> tracker;

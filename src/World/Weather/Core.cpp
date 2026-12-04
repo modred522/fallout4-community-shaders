@@ -14,14 +14,18 @@
 #include "RE/T/TESClimate.h"
 #include "RE/T/TESDataHandler.h"
 #include "RE/T/TESWeather.h"
+#include "RE/W/WeatherEntry.h"
 
 #include <array>
+#include <atomic>
 #include <charconv>
 #include <filesystem>
 #include <fstream>
+#include <intrin.h>
 #include <mutex>
 #include <sstream>
 #include <unordered_map>
+#include <vector>
 
 namespace cs::weather
 {
@@ -54,6 +58,194 @@ namespace cs::weather
 		std::uint8_t Flags(const RE::TESWeather& a_weather)
 		{
 			return static_cast<std::uint8_t>(a_weather.weatherData[static_cast<int>(RE::TESWeather::WeatherData::kFlags)]);
+		}
+
+		// The engine's last color update as the Sky::SetColor detour saw it: each color type's blend from the latest frame
+		// that wrote it, and the sunlight that came out.
+		struct ColorCapture
+		{
+			std::mutex mutex;
+			std::array<ColorBlendCall, kColorTypes> calls{};
+			// The frame (GetFrameCount() + 1) each type was last written in; 0 never.
+			std::array<std::uint32_t, kColorTypes> frames{};
+			RE::NiColor sunlight{};
+		};
+
+		ColorCapture& GetColorCapture()
+		{
+			static ColorCapture capture;
+			return capture;
+		}
+
+		bool CalledByGame(const void* a_return)
+		{
+			static const auto range = [] {
+				const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+				const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+				const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+				return std::pair{ base, base + nt->OptionalHeader.SizeOfImage };
+			}();
+			const auto address = reinterpret_cast<std::uintptr_t>(a_return);
+			return address >= range.first && address < range.second;
+		}
+
+		void Capture(const RE::Sky& a_sky, const RE::NiColor& a_out, const RE::Sky::COLOR_BLEND& a_blend)
+		{
+			const auto offset = reinterpret_cast<std::uintptr_t>(&a_out) - reinterpret_cast<std::uintptr_t>(&a_sky.skyColor[0]);
+			if (offset % sizeof(RE::NiColor) != 0 || offset / sizeof(RE::NiColor) >= kColorTypes)
+				return;
+			const auto index = offset / sizeof(RE::NiColor);
+			auto& capture = GetColorCapture();
+			const std::scoped_lock lock(capture.mutex);
+			auto& call = capture.calls[index];
+			call.type = static_cast<std::uint8_t>(index);
+			std::ranges::copy(a_blend.colors, call.colors.begin());
+			std::ranges::copy(a_blend.weights, call.weights.begin());
+			capture.frames[index] = engine::GetFrameCount() + 1;
+			if (index == RE::TESWeather::kSunlight)
+				capture.sunlight = a_out;
+		}
+
+		// Only the game's own calls count: Sky Sync and other plugins re-blend some colors after the engine's update.
+		struct Sky_SetColor
+		{
+			static void thunk(RE::Sky* a_sky, RE::NiColor& a_out, const RE::Sky::COLOR_BLEND* a_blend, float a_flash)
+			{
+				func(a_sky, a_out, a_blend, a_flash);
+				if (a_sky && a_blend && CalledByGame(_ReturnAddress()))
+					Capture(*a_sky, a_out, *a_blend);
+			}
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+		std::atomic_bool g_colorCapture{ false };
+
+		float Luminance(const RE::NiColor& a_color)
+		{
+			return 0.2126f * a_color.r + 0.7152f * a_color.g + 0.0722f * a_color.b;
+		}
+
+		const ColorTable& TableOf(const RE::TESWeather& a_weather)
+		{
+			static_assert(sizeof(ColorTable) == sizeof(a_weather.colorData));
+			return *reinterpret_cast<const ColorTable*>(&a_weather.colorData);
+		}
+
+		// The engine's blend of one color type of a weather at a phase, through the original Sky::SetColor.
+		RE::NiColor BlendAt(RE::Sky& a_sky, const RE::TESWeather& a_weather, std::size_t a_type, const DayPhase& a_phase)
+		{
+			RE::Sky::COLOR_BLEND blend{};
+			for (std::size_t k = 0; k < 2; ++k) {
+				if (a_phase.times[k] >= kColorTimes)
+					continue;
+				blend.colors[k] = a_weather.colorData[a_type][a_phase.times[k]];
+				blend.weights[k] = a_phase.weights[k];
+			}
+			RE::NiColor color{};
+			if (g_colorCapture.load(std::memory_order_acquire))
+				Sky_SetColor::func(&a_sky, color, &blend, 0.0f);
+			else
+				a_sky.SetColor(color, blend, 0.0f);
+			return color;
+		}
+
+		struct ClearReferenceCache
+		{
+			std::mutex mutex;
+			const RE::TESClimate* climate = nullptr;
+			std::size_t generation = SIZE_MAX;
+			const RE::TESWeather* weather = nullptr;
+			bool fromPacks = false;
+		};
+
+		ClearReferenceCache& GetClearReferenceCache()
+		{
+			static ClearReferenceCache cache;
+			return cache;
+		}
+
+		// The clear-sky reference for a climate, cached per climate and catalog generation (see ClearReference).
+		const RE::TESWeather* PickClearReference(const Catalog& a_catalog, const RE::TESClimate* a_climate, bool* a_fromPacks)
+		{
+			const auto* catalog = &a_catalog;
+			auto& cache = GetClearReferenceCache();
+			const std::scoped_lock lock(cache.mutex);
+			if (cache.climate != a_climate || cache.generation != catalog->Generation()) {
+				cache.climate = a_climate;
+				cache.generation = catalog->Generation();
+				cache.weather = nullptr;
+				cache.fromPacks = false;
+				// The packs' choice, the first that is loaded.
+				for (const auto& key : catalog->ClearReferences()) {
+					if (auto* weather = FindWeather(key)) {
+						cache.weather = weather;
+						cache.fromPacks = true;
+						break;
+					}
+				}
+				// Else the climate's weather on the "clear" template, then a pleasant one that is neither foggy nor tinted, then
+				// any pleasant one, each time the brightest daytime sunlight.
+				if (!cache.weather && a_climate) {
+					float best = -1.0f;
+					int bestTier = 3;
+					// CommonLibF4's const BSSimpleList::begin() lacks its return, so the list is read through a mutable view.
+					for (const auto* entry : const_cast<RE::TESWeatherList&>(a_climate->weatherList)) {
+						const auto* weather = entry ? entry->weather : nullptr;
+						if (!weather)
+							continue;
+						const auto weatherFlags = Flags(*weather);
+						const auto key = engine::WeatherKey(weather);
+						const auto day = static_cast<std::size_t>(RE::TESWeather::ColorTime::kDay);
+						const bool clear = !key.empty() && catalog->Resolve(key, weatherFlags).templateName == "clear";
+						const bool pleasant = (weatherFlags & flags::kPleasant) != 0;
+						const bool plain = pleasant && classify::Foggy(weather->fogData[0], weather->fogData[1], weather->fogData[4]) < 0.5f &&
+						                   classify::Tinted(weather->colorData[RE::TESWeather::kSkyUpper][day], weather->colorData[RE::TESWeather::kFogNear][day]) < 0.5f;
+						const int tier = clear ? 0 : plain ? 1 :
+						                         pleasant  ? 2 :
+						                                     3;
+						const float sun = DaySunlight(*weather);
+						if (tier < 3 && (tier < bestTier || (tier == bestTier && sun > best))) {
+							bestTier = tier;
+							best = sun;
+							cache.weather = weather;
+						}
+					}
+				}
+			}
+			if (a_fromPacks)
+				*a_fromPacks = cache.fromPacks;
+			return cache.weather;
+		}
+
+		// The engine's time of day from its latest color update, the sunlight that came out, and the clear sky's at the same
+		// time. a_previous breaks ties between times with the same colors.
+		Daylight ReadDaylight(RE::Sky& a_sky, const Moment& a_moment, const DayPhase& a_previous, const Catalog& a_catalog)
+		{
+			Daylight daylight;
+			if (!g_colorCapture.load(std::memory_order_acquire) || !a_moment.current)
+				return daylight;
+			std::vector<ColorBlendCall> calls;
+			RE::NiColor sunlight{};
+			{
+				auto& capture = GetColorCapture();
+				const std::scoped_lock lock(capture.mutex);
+				const auto latest = *std::ranges::max_element(capture.frames);
+				// Nothing from the last couple of frames: the sky has not been updating its colors (a menu, a load).
+				if (latest == 0 || engine::GetFrameCount() + 1 - latest > 2)
+					return daylight;
+				for (std::size_t type = 0; type < kColorTypes; ++type) {
+					if (capture.frames[type] == latest)
+						calls.push_back(capture.calls[type]);
+				}
+				sunlight = capture.sunlight;
+			}
+			daylight.phase = ResolveDayPhase(calls, &TableOf(*a_moment.current), a_moment.last ? &TableOf(*a_moment.last) : nullptr, a_previous);
+			if (!daylight.phase.Valid())
+				return daylight;
+			daylight.sunlight = Luminance(sunlight);
+			daylight.clear = PickClearReference(a_catalog, a_sky.currentClimate, &daylight.clearFromPacks);
+			if (daylight.clear)
+				daylight.clearSunlight = Luminance(BlendAt(a_sky, *daylight.clear, RE::TESWeather::kSunlight, daylight.phase));
+			return daylight;
 		}
 
 		// The frame's description, so the block's transition state advances once per frame whoever reads it.
@@ -148,7 +340,7 @@ namespace cs::weather
 		const std::scoped_lock lock(state.mutex);
 		if (frame != UINT32_MAX && frame == state.frame)
 			return state.moment;
-		const auto* sky = RE::Sky::GetSingleton();
+		auto* sky = RE::Sky::GetSingleton();
 		if (!sky) {
 			state.moment = {};
 			return state.moment;
@@ -156,6 +348,7 @@ namespace cs::weather
 		auto moment = ReadEngine(*sky);
 		state.tracker.Step(moment.current, moment.last);
 		moment.previous = state.tracker.previous;
+		moment.daylight = ReadDaylight(*sky, moment, state.moment.daylight.phase, *state.catalog);
 		state.moment = moment;
 		state.frame = frame;
 		return moment;
@@ -239,6 +432,41 @@ namespace cs::weather
 		if (!traits)
 			return std::nullopt;
 		return std::pair{ traits->resolved, traits->generation };
+	}
+
+	void InstallSkyColorCapture()
+	{
+		// A second detour would chain the thunk to itself.
+		static bool attempted = false;
+		if (std::exchange(attempted, true))
+			return;
+		stl::detour_thunk<Sky_SetColor>(RE::ID::Sky::SetColor);
+		if (Sky_SetColor::func.address() == 0) {
+			Logger()->warn("Weather: Sky::SetColor detour failed; the daylight reading stays empty");
+			return;
+		}
+		g_colorCapture.store(true, std::memory_order_release);
+	}
+
+	std::optional<ColorBlendCall> LastColorBlend(std::size_t a_type)
+	{
+		auto& capture = GetColorCapture();
+		const std::scoped_lock lock(capture.mutex);
+		if (a_type >= kColorTypes || capture.frames[a_type] == 0)
+			return std::nullopt;
+		return capture.calls[a_type];
+	}
+
+	float DaySunlight(const RE::TESWeather& a_weather)
+	{
+		const auto packed = a_weather.colorData[RE::TESWeather::kSunlight][static_cast<std::size_t>(RE::TESWeather::ColorTime::kDay)];
+		const RE::NiColor color{ static_cast<float>(packed & 0xFF) / 255.0f, static_cast<float>((packed >> 8) & 0xFF) / 255.0f, static_cast<float>((packed >> 16) & 0xFF) / 255.0f };
+		return Luminance(color);
+	}
+
+	const RE::TESWeather* ClearReference(const RE::TESClimate* a_climate, bool* a_fromPacks)
+	{
+		return PickClearReference(*GetCatalog(), a_climate, a_fromPacks);
 	}
 
 	void ShowForReview(RE::TESWeather* a_weather, float a_hour)
