@@ -10,6 +10,7 @@
 #include "World/WeatherControl.h"
 #include "World/WeatherProfiles.h"
 
+#include "RE/I/ImageSpaceManager.h"
 #include "RE/T/TESForm.h"
 #include "RE/T/TESWeather.h"
 
@@ -168,6 +169,52 @@ namespace cs::features::remote_control
 			return result;
 		}
 
+		Json ImageSpaceBaseJson(const RE::ImageSpaceBaseData& a_data)
+		{
+			const auto& hdr = a_data.hdrData;
+			return { { "cinematic", { { "saturation", a_data.cinematicData.saturation }, { "brightness", a_data.cinematicData.brightness }, { "contrast", a_data.cinematicData.contrast } } },
+				{ "tint", { { "amount", a_data.tintData.amount }, { "color", Json::array({ a_data.tintData.color.red, a_data.tintData.color.green, a_data.tintData.color.blue }) } } },
+				{ "hdr", { { "eyeAdaptSpeed", hdr.eyeAdaptSpeed }, { "tonemapE", hdr.tonemapE }, { "bloomThreshold", hdr.bloomThreshold }, { "bloomScale", hdr.bloomScale },
+							 { "autoExposureMax", hdr.autoExposureMax }, { "autoExposureMin", hdr.autoExposureMin }, { "sunlightScale", hdr.sunlightScale }, { "skyScale", hdr.skyScale },
+							 { "middleGray", hdr.middleGray } } } };
+		}
+
+		// The game's imagespace this frame as the ImageSpaceManager holds it: the base the weather, the time of day and the
+		// cell give (and the override and underwater bases, null when unset), and the values after the modifiers (VATS,
+		// damage, drugs) with the modifiers' own fade, blurs and highest tint and fade.
+		// The LUT slots in use: {file, weight} where a slot names a file or carries weight.
+		Json ImageSpaceLutJson(const RE::ImageSpaceLUTData& a_data)
+		{
+			auto slots = Json::array();
+			for (int i = 0; i < 4; ++i) {
+				const char* file = a_data.filename[i].c_str();
+				if ((file && *file) || a_data.weight[i] != 0.0f)
+					slots.push_back({ { "file", file ? file : "" }, { "weight", a_data.weight[i] }, { "texture", a_data.texture[i] != nullptr } });
+			}
+			return slots;
+		}
+
+		Json ImageSpaceJson()
+		{
+			const auto* manager = RE::ImageSpaceManager::GetSingleton();
+			if (!manager)
+				return nullptr;
+			const auto& current = manager->currentEOFData;
+			const auto& mod = current.modData;
+			return { { "base", manager->baseData ? ImageSpaceBaseJson(*manager->baseData) : Json(nullptr) },
+				{ "overrideBase", manager->overRideBaseData ? ImageSpaceBaseJson(*manager->overRideBaseData) : Json(nullptr) },
+				{ "underwaterBase", manager->underwaterBaseData ? ImageSpaceBaseJson(*manager->underwaterBaseData) : Json(nullptr) },
+				{ "current", ImageSpaceBaseJson(current.baseData) },
+				{ "fade", Json::array({ mod.fadeAmount, mod.fadeR, mod.fadeG, mod.fadeB }) },
+				{ "blurRadius", mod.blurRadius },
+				{ "doubleVision", mod.doubleVisionStrength },
+				{ "radialBlur", mod.radiusBlurStrength },
+				{ "highestTint", current.highestTintAmount },
+				{ "highestFade", current.highestFadeAmount },
+				{ "lut", ImageSpaceLutJson(manager->lutData) },
+				{ "overrideLut", manager->overrideLUTData ? ImageSpaceLutJson(*manager->overrideLUTData) : Json(nullptr) } };
+		}
+
 		Json StateJson()
 		{
 			const auto moment = weather::Current();
@@ -190,6 +237,7 @@ namespace cs::features::remote_control
 				{ "sunLight", nullptr },
 				{ "climate", nullptr },
 				{ "catalog", CatalogJson(*weather::GetCatalog()) },
+				{ "imageSpace", ImageSpaceJson() },
 			};
 			if (engine::SunLightRaw raw; engine::TryGetSunLightRaw(raw))
 				result["sunLight"] = { { "diffuse", Json::array({ raw.diffuse.x, raw.diffuse.y, raw.diffuse.z }) }, { "dimmer", raw.dimmer }, { "hdrScale", raw.hdrScale } };
@@ -551,7 +599,7 @@ namespace cs::features::remote_control
 
 	const Tool kWeatherTool{
 		"communityshaders.weather",
-		R"({"description":"The weather and the time of day for reviews and surveys, through the weather core (data packs in Data/F4SE/Plugins/FO4CommunityShaders/Weather). Action-dispatched; every action runs at the frame boundary, and a change reaches the renderers on the following frames, so poll state to see it. state (default): {current, previous (the weather a transition comes from, held to its end), engineLast (the engine's lastWeather key), pct, transitioning, skyHour, gameHour, timePaused, timeScale, locked (key or null), fullSky, interior (the weather's layers do not apply), skySaturation, daylight:{times:[{time,index,weight}] (the engine's two weather color times; empty when not read), ambiguous, sunlight (luminance of the engine's sunlight color), clear (the clear-sky reference key), clearFromPacks, clearSunlight (its sunlight at the same times), ratio, linearRatio (the same as light, pow 2.2), sunlightColor and clearSunlightColor (gamma, as the engine blends them), lowSunColor and clearLowSunColor (the same at the low-sun time: early sunset after noon, late sunrise before), lowSunHdrScale (that time's imagespace HDR sunlight scale, 0 when unknown), sunlightBlend:{colors,weights} (the engine's last sunlight blend)}, sunLight:{diffuse (gamma, after Sky Sync), dimmer, hdrScale} or null, climate:{sunriseBegin,sunriseEnd,sunsetBegin,sunsetEnd} in hours or null, catalog:{packs,templates,weathers,review,generation,warnings}}; a weather is {key,description,editorId,formId,flags,covered,tinted,foggy,template,templateOrigin (a pack, "inferred" or "flags"),inferred (the inferrer's template from the record),inferredReason,levels} or null. list: every loaded weather {key,description,formId,flags,template,inferred,listed (a pack lists it)}, the template names and the review stops; optional filter matches the description (the key, and the editor ID where one is known). set: params weather (a key such as 0x1c8556~fallout4.esm, a form ID as the console takes it such as 001C8556, or an editor ID where one is known, as the description shows), instant (default true: no transition), lock (default true: held against the climate and scripts, after the transition when there is one; false also releases a lock) -> {applied, instant, locked}. unlock: releases the lock; the weather stays until the climate moves it. reset: releases the lock and returns to the climate's weather. time: params hour (0-24, sets the game hour) and/or pause (true stops game time, false lets it run) -> {gameHour, timePaused}. review: no params lists the stops (Review.toml); index (0-based) or label shows one as the Weather page's review sequence does (its weather at once and locked, time paused, its hour) -> {stop, applied}. reload: reads the packs again -> {catalog}. Your per-weather overrides, by block (the Weather page's: \"description\", the weather core's, and each feature's with weather variables, by its short name such as Atmosphere), for weather (a key, a form ID, an editor ID, \"current\", or \"@template\" for a template): get (weather defaults to current; block optional, all without) -> {identity, blocks:[{block, override (your table with __enabled, or null), active, values:{Variable:{value, source: override|pack|settings|default, layer, pack}}}]}. override: params block, values (an object of variables and values; merged into your override, the others kept), enabled (default true), save (default false: live only, until cleared or the game restarts; the Weather page's next save of that block writes it too; true writes it as the page does) -> the block as get shows it, with identity. clear: params block (optional: every block), variables (optional: only these, the override goes when none is left), save (default false) -> {identity, cleared:[{block, removed}]}.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["state","list","set","unlock","reset","time","review","reload","get","override","clear"]},"weather":{"type":"string"},"instant":{"type":"boolean"},"lock":{"type":"boolean"},"hour":{"type":"number","minimum":0,"maximum":24},"pause":{"type":"boolean"},"index":{"type":"integer","minimum":0},"label":{"type":"string"},"filter":{"type":"string"},"block":{"type":"string"},"values":{"type":"object"},"enabled":{"type":"boolean"},"save":{"type":"boolean"},"variables":{"type":"array","items":{"type":"string"}}}}})",
+		R"({"description":"The weather and the time of day for reviews and surveys, through the weather core (data packs in Data/F4SE/Plugins/FO4CommunityShaders/Weather). Action-dispatched; every action runs at the frame boundary, and a change reaches the renderers on the following frames, so poll state to see it. state (default): {current, previous (the weather a transition comes from, held to its end), engineLast (the engine's lastWeather key), pct, transitioning, skyHour, gameHour, timePaused, timeScale, locked (key or null), fullSky, interior (the weather's layers do not apply), skySaturation, daylight:{times:[{time,index,weight}] (the engine's two weather color times; empty when not read), ambiguous, sunlight (luminance of the engine's sunlight color), clear (the clear-sky reference key), clearFromPacks, clearSunlight (its sunlight at the same times), ratio, linearRatio (the same as light, pow 2.2), sunlightColor and clearSunlightColor (gamma, as the engine blends them), lowSunColor and clearLowSunColor (the same at the low-sun time: early sunset after noon, late sunrise before), lowSunHdrScale (that time's imagespace HDR sunlight scale, 0 when unknown), sunlightBlend:{colors,weights} (the engine's last sunlight blend)}, sunLight:{diffuse (gamma, after Sky Sync), dimmer, hdrScale} or null, climate:{sunriseBegin,sunriseEnd,sunsetBegin,sunsetEnd} in hours or null, catalog:{packs,templates,weathers,review,generation,warnings}, imageSpace:{base, overrideBase, underwaterBase (the imagespace bases: the weather's by the time of day, or the cell's; null when unset), current (after the modifiers: VATS, damage, drugs), each {cinematic:{saturation,brightness,contrast}, tint:{amount,color}, hdr:{...}}; fade [amount,r,g,b], blurRadius, doubleVision, radialBlur, highestTint, highestFade, lut and overrideLut (the LUT slots in use, [{file, weight, texture}]; overrideLut null when unset)} or null}; a weather is {key,description,editorId,formId,flags,covered,tinted,foggy,template,templateOrigin (a pack, "inferred" or "flags"),inferred (the inferrer's template from the record),inferredReason,levels} or null. list: every loaded weather {key,description,formId,flags,template,inferred,listed (a pack lists it)}, the template names and the review stops; optional filter matches the description (the key, and the editor ID where one is known). set: params weather (a key such as 0x1c8556~fallout4.esm, a form ID as the console takes it such as 001C8556, or an editor ID where one is known, as the description shows), instant (default true: no transition), lock (default true: held against the climate and scripts, after the transition when there is one; false also releases a lock) -> {applied, instant, locked}. unlock: releases the lock; the weather stays until the climate moves it. reset: releases the lock and returns to the climate's weather. time: params hour (0-24, sets the game hour) and/or pause (true stops game time, false lets it run) -> {gameHour, timePaused}. review: no params lists the stops (Review.toml); index (0-based) or label shows one as the Weather page's review sequence does (its weather at once and locked, time paused, its hour) -> {stop, applied}. reload: reads the packs again -> {catalog}. Your per-weather overrides, by block (the Weather page's: \"description\", the weather core's, and each feature's with weather variables, by its short name such as Atmosphere), for weather (a key, a form ID, an editor ID, \"current\", or \"@template\" for a template): get (weather defaults to current; block optional, all without) -> {identity, blocks:[{block, override (your table with __enabled, or null), active, values:{Variable:{value, source: override|pack|settings|default, layer, pack}}}]}. override: params block, values (an object of variables and values; merged into your override, the others kept), enabled (default true), save (default false: live only, until cleared or the game restarts; the Weather page's next save of that block writes it too; true writes it as the page does) -> the block as get shows it, with identity. clear: params block (optional: every block), variables (optional: only these, the override goes when none is left), save (default false) -> {identity, cleared:[{block, removed}]}.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["state","list","set","unlock","reset","time","review","reload","get","override","clear"]},"weather":{"type":"string"},"instant":{"type":"boolean"},"lock":{"type":"boolean"},"hour":{"type":"number","minimum":0,"maximum":24},"pause":{"type":"boolean"},"index":{"type":"integer","minimum":0},"label":{"type":"string"},"filter":{"type":"string"},"block":{"type":"string"},"values":{"type":"object"},"enabled":{"type":"boolean"},"save":{"type":"boolean"},"variables":{"type":"array","items":{"type":"string"}}}}})",
 		&Handle
 	};
 }
