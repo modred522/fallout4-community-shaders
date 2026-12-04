@@ -231,7 +231,13 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 		// Its phase is fixed along the ray.
 		const bool sunLit = sunDir.z > -0.055;
 		const float3 lightDir = sunLit ? sunDir : moonDir;
-		const float3 lightIlluminance = (sunLit ? f.sunIlluminance : f.moonIlluminance * smoothstep(-0.055, -0.12, sunDir.z)) * skyScale;
+		// The light as a brightness and a colour (white but for SunColorFromWeather's sun): the colour rides on the
+		// atmosphere's transmittance below, so the march's light terms stay one channel wide (a float3 illuminance held
+		// through the loop cost about 8 percent of the trace), and the deep light's retint toward the ambient starts from
+		// the coloured light. White gives the one-channel code exactly.
+		const float3 lightRgb = (sunLit ? f.sunIlluminance : f.moonIlluminance * smoothstep(-0.055, -0.12, sunDir.z)) * skyScale;
+		const float lightIlluminance = max(lightRgb.r, max(lightRgb.g, lightRgb.b));
+		const float3 lightColor = lightIlluminance > 0.0 ? lightRgb / lightIlluminance : 1.0;
 		const float lightCos = dot(dir, lightDir);
 		const float lightPhase = Clouds::Phase(lightCos, 1.0);
 		// The light's transmittance through the atmosphere, refreshed every 5 km along the ray (it barely changes
@@ -320,7 +326,7 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 				}
 				[branch] if (t - lightT > 5.0)
 				{
-					lightTransmittance = Atmosphere::SunTransmittance(TransmittanceLut, LinearSampler, p, r, dot(position, lightDir) / r);
+					lightTransmittance = Atmosphere::SunTransmittance(TransmittanceLut, LinearSampler, p, r, dot(position, lightDir) / r) * lightColor;
 					lightT = t;
 				}
 				// Single scattering through the cloud toward the light, plus the multiply scattered light: for an
