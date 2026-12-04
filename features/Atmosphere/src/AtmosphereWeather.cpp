@@ -418,8 +418,16 @@ namespace cs::features
 			const Medium medium = MakeMedium(haze, _settings.ozone, _settings.groundAlbedo);
 			const float blend = _inputs.sunIlluminance > 0.0f && _snapFrames == 0 ? 1.0f - std::exp(-delta / 1.0f) : 1.0f;
 			if (Dot(toLight, _inputs.sunDir) > 0.995f && _inputs.sunDir.z > 0.08f) {
+				// SunFromClearSky: the clear sky's sunlight at the same time of day in place of this weather's (the same in the
+				// reference weather). Sky Sync's dimming and the light's own scale stay in, as they scale both alike.
+				float sunLuminance = luminance;
+				if (_settings.sunFromClearSky) {
+					const auto daylight = cs::weather::Current().daylight;
+					if (daylight.sunlight > 1e-4f && daylight.clearSunlight > 0.0f)
+						sunLuminance *= daylight.clearSunlight / daylight.sunlight;
+				}
 				const float transmittance = TransmittanceLuminance(_inputs.cameraAltitudeKm, _inputs.sunDir.z, medium);
-				const float measured = luminance / (std::max)(transmittance, 0.05f);
+				const float measured = sunLuminance / (std::max)(transmittance, 0.05f);
 				_inputs.sunIlluminance = std::lerp(_inputs.sunIlluminance, measured, _inputs.sunIlluminance > 0.0f ? blend : 1.0f);
 			} else if (_inputs.moonVisible && Dot(toLight, _inputs.moonDir) > 0.995f && _inputs.moonDir.z > 0.08f) {
 				const float transmittance = TransmittanceLuminance(_inputs.cameraAltitudeKm, _inputs.moonDir.z, medium);

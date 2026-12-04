@@ -36,6 +36,7 @@ namespace cs::features
 			field(&Settings::skyBrightness, { .format = "%.2f" });
 			field(&Settings::authoredBlend, { .format = "%.2f" });
 			field(&Settings::weatherSkyBlend, { .format = "%.2f" });
+			field(&Settings::sunFromClearSky);
 			field(&Settings::authoredBrightness, { .format = "%.2f" });
 			field(&Settings::twilightLift, { .format = "%.1f deg" });
 			field(&Settings::cloudRelight, { .format = "%.2f" });

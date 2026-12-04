@@ -17,6 +17,9 @@ namespace cs::features::atmosphere
 		// Cloudy weathers take this share of their authored sky, rainy and snowy ones all of it, until volumetric
 		// clouds can light an overcast sky; a clear-sky model alone shows dark gaps between overcast cloud layers.
 		float weatherSkyBlend = 1.0f;
+		// The sky's sun brightness from the clear-sky reference's sunlight at the same time of day (the weather core's
+		// daylight) instead of this weather's, which NAC dims under cloud cover (W2 authority switch 2, for review).
+		bool sunFromClearSky = false;
 		// Most degrees the sky's sun is raised near the horizon so its twilight follows the climate's sunrise and
 		// sunset windows, which FO4 lights as day while the disc is still 9 degrees under the horizon; 0 is physical.
 		float twilightLift = 12.0f;
@@ -151,6 +154,7 @@ namespace cs::features::atmosphere
 			settings::Field{ "SkyBrightness", "Sky brightness", &Settings::skyBrightness, {}, settings::Range{ 0.1f, 4.0f } }.Help("Scale of the physical sky's radiance."),
 			settings::Field{ "AuthoredBlend", "Weather sky colors", &Settings::authoredBlend, {}, settings::Range{ 0.0f, 1.0f } }.Help("0 draws the physical sky; 1 keeps the weather's authored sky colors (NAC, vanilla)."),
 			settings::Field{ "WeatherSkyBlend", "Overcast weathers keep their sky", &Settings::weatherSkyBlend, {}, settings::Range{ 0.0f, 1.0f } }.Help("Cloudy, rainy and snowy weathers, and any whose authored sky is grey, keep their authored sky; the clear-sky model cannot light cloud cover or precipitation yet."),
+			settings::Field{ "SunFromClearSky", "Sun brightness from the clear sky", &Settings::sunFromClearSky }.Help("The physical sky's sun takes the clear-sky reference's sunlight at the same time of day instead of this weather's, which NAC dims under cloud cover; the same in the reference weather itself. Off follows the weather's sunlight. For review (weather framework W2)."),
 			settings::Field{ "TwilightLift", "Twilight lift", &Settings::twilightLift, {}, settings::Range{ 0.0f, 12.0f } }.Help("Most degrees the sky's sun is raised near the horizon: the climate's sunrise and sunset windows map onto civil twilight (-6 to +6 degrees) as the game lights them; 0 is physical."),
 			settings::Field{ "AuthoredBrightness", "Follow authored brightness", &Settings::authoredBrightness, {}, settings::Range{ 0.0f, 1.0f } }.Help("How far the sky's overall brightness follows the game's authored ambient light (NAC, vanilla), so sky and scene stay consistent; colors and gradients stay physical. 0 is physical."),
 			settings::Field{ "CloudRelight", "Cloud relighting", &Settings::cloudRelight, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the cloud color comes from the atmosphere's sun, moon and sky light; the authored brightness stays."),
