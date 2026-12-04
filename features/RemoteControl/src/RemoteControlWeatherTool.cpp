@@ -254,8 +254,8 @@ namespace cs::features::remote_control
 			return OnFrame([hour, pause]() -> Json {
 				if (pause && *pause && !engine::IsGameTimePaused())
 					engine::PauseGameTime();
-				else if (pause && !*pause && engine::IsGameTimePaused())
-					engine::ResumeGameTime();
+				else if (pause && !*pause)
+					engine::ResumeGameTime();  // also a zero timescale set from the console
 				if (hour)
 					engine::SetGameHour(*hour);
 				return { { "gameHour", Optional(engine::GetGameHour()) }, { "timePaused", engine::IsGameTimePaused() } };

@@ -50,6 +50,10 @@ namespace cs::engine
 			auto* timeScale = TimeScaleGlobal();
 			if (!a_state.paused || !timeScale)
 				return;
+			// Paused while the timescale was already 0 (a console "set timescale to 0"): resuming means time runs, so the
+			// vanilla scale, as the menu guard does.
+			if (a_state.savedTimeScale <= 0.0f)
+				a_state.savedTimeScale = kVanillaTimeScale;
 			timeScale->value = a_state.savedTimeScale;
 			a_state.paused = false;
 			L->info("Time resumed (timescale: {})", a_state.savedTimeScale);
@@ -110,6 +114,14 @@ namespace cs::engine
 	{
 		auto& state = GetState();
 		const std::scoped_lock lock(state.mutex);
+		if (!state.paused) {
+			// Stopped elsewhere (a console "set timescale to 0", as the survey scripts leave it): resuming means time runs.
+			if (auto* timeScale = TimeScaleGlobal(); timeScale && timeScale->value <= 0.0f) {
+				timeScale->value = kVanillaTimeScale;
+				L->info("Time resumed from a zero timescale set elsewhere (timescale: {})", kVanillaTimeScale);
+			}
+			return;
+		}
 		ResumeLocked(state);
 	}
 
