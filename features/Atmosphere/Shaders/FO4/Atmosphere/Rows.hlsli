@@ -29,7 +29,8 @@
 // rgb moon illuminance, w the sky radiance scale (pi, times the sky brightness setting and the match to the game's
 // ambient).
 #define ATMOSPHERE_ROW_MOON_LIGHT 9
-// x unused (the authored sky share is ATMOSPHERE_ROW_AUTHORED w), y cloud relighting, z sun glare scale, w star scale.
+// x the share of the authored sky (ATMOSPHERE_ROW_AUTHORED w) that keeps its colours (1 unless CoveredSkyGrey), y cloud
+// relighting, z sun glare scale, w star scale.
 #define ATMOSPHERE_ROW_SKY_LOOK 10
 // rgb night airglow radiance, w the camera's world z (km, unclamped): the fog's height reference.
 #define ATMOSPHERE_ROW_AIRGLOW 11

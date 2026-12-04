@@ -267,7 +267,10 @@ namespace cs::features
 		const float moonLight = _inputs.interior ? 0.0f : moon;
 		p[ATMOSPHERE_ROW_MOON_LIGHT] = { moonLight, moonLight, moonLight, kPi * _settings.skyBrightness * _inputs.brightnessScale };
 		const float authored = (std::max)(_settings.authoredBlend, _inputs.weatherSkyBlend);
-		p[ATMOSPHERE_ROW_SKY_LOOK] = { 0.0f, _settings.cloudRelight, _settings.sunGlare, _settings.starBrightness };
+		// The share of that authored sky that keeps its colours: all of it, unless CoveredSkyGrey keeps them only for the
+		// tinted skies' part and AuthoredBlend's; the rest gives only its brightness (Fog.hlsli AuthoredSky).
+		const float authoredHue = !_settings.coveredSkyGrey || authored <= 0.0f ? 1.0f : (std::min)((std::max)(_settings.authoredBlend, _inputs.tintedSkyBlend) / authored, 1.0f);
+		p[ATMOSPHERE_ROW_SKY_LOOK] = { authoredHue, _settings.cloudRelight, _settings.sunGlare, _settings.starBrightness };
 		p[ATMOSPHERE_ROW_AIRGLOW] = { glow * 0.5f, glow * 0.65f, glow, _inputs.cameraZKm };
 		const float fogDensity = _settings.fog ? _settings.fogDensity : 0.0f;
 		p[ATMOSPHERE_ROW_HEIGHT_FOG] = { _inputs.fogSigma * fogDensity, _inputs.fogFloor, _inputs.fogBase, _inputs.fogInverseHeight };

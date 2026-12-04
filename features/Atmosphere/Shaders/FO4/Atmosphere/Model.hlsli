@@ -65,6 +65,7 @@ namespace Atmosphere
 		float produced;  // kProducedMarker on frames the feature produced
 		float3 moonIlluminance;
 		float skyRadianceScale;  // pi, times the sky brightness setting and the match to the game's ambient
+		float authoredHue;       // the share of the authored sky that keeps its colours (Fog.hlsli AuthoredSky)
 		float cloudRelight;
 		float sunGlare;
 		float starScale;
@@ -110,6 +111,7 @@ namespace Atmosphere
 		f.produced = a[ATMOSPHERE_ROW_MOON].w;
 		f.moonIlluminance = a[ATMOSPHERE_ROW_MOON_LIGHT].rgb;
 		f.skyRadianceScale = a[ATMOSPHERE_ROW_MOON_LIGHT].w;
+		f.authoredHue = a[ATMOSPHERE_ROW_SKY_LOOK].x;
 		f.cloudRelight = a[ATMOSPHERE_ROW_SKY_LOOK].y;
 		f.sunGlare = a[ATMOSPHERE_ROW_SKY_LOOK].z;
 		f.starScale = a[ATMOSPHERE_ROW_SKY_LOOK].w;

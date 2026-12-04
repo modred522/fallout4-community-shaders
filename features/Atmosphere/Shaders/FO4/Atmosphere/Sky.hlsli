@@ -10,19 +10,6 @@
 
 namespace Atmosphere
 {
-	float Luminance(float3 a_color)
-	{
-		return dot(a_color, float3(0.2126, 0.7152, 0.0722));
-	}
-
-	// The authored color's luminance in the physical hue.
-	float3 Retint(float3 a_authored, float3 a_hue)
-	{
-		const float hue = Luminance(a_hue);
-		// Unlit (the sun and moon both down) keeps the authored color: a hue of zero is no hue.
-		return hue > 1e-8 ? a_hue * (Luminance(a_authored) / hue) : a_authored;
-	}
-
 	float3 CameraTransmittance(float3 a_dir)
 	{
 		const Params p = Current();
@@ -49,7 +36,7 @@ namespace Atmosphere
 		float3 dir = a_dir;
 		dir.z = max(dir.z, 0.01);
 		dir = normalize(dir);
-		float3 dome = FogSky(a_dir, a_uv, lerp(SkyRadiance(dir), a_authored, CurrentFrame().authoredShare));
+		float3 dome = FogSky(a_dir, a_uv, lerp(SkyRadiance(dir), AuthoredSky(a_authored), CurrentFrame().authoredShare));
 		const float4 cloud = AtmosphereCloudCube.SampleLevel(LinearSampler, a_dir, 0);
 		return dome * (1.0 - cloud.a) + cloud.rgb;
 	}
@@ -122,10 +109,11 @@ namespace Atmosphere
 
 	float3 Cloud(float3 a_dir, float2 a_uv, float3 a_authored)
 	{
-		// Covered weathers keep their authored clouds with their authored sky.
+		// Relit by Cloud relighting's share under the clear sky; covered weathers keep their authored clouds with their
+		// authored sky.
 		const Frame f = CurrentFrame();
-		const float relight = f.cloudRelight * (1.0 - f.authoredShare);
-		return FogSky(a_dir, a_uv, lerp(a_authored, Retint(a_authored, CloudLight()), relight));
+		const float3 relit = lerp(a_authored, Retint(a_authored, CloudLight()), f.cloudRelight);
+		return FogSky(a_dir, a_uv, lerp(relit, AuthoredSky(a_authored), f.authoredShare));
 	}
 }
 

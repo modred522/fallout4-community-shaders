@@ -68,6 +68,37 @@ namespace Atmosphere
 		return (sun + moon) * f.skyRadianceScale + f.airglow;
 	}
 
+	float Luminance(float3 a_color)
+	{
+		return dot(a_color, float3(0.2126, 0.7152, 0.0722));
+	}
+
+	// The authored color's luminance in the physical hue.
+	float3 Retint(float3 a_authored, float3 a_hue)
+	{
+		const float hue = Luminance(a_hue);
+		// Unlit (the sun and moon both down) keeps the authored color: a hue of zero is no hue.
+		return hue > 1e-8 ? a_hue * (Luminance(a_authored) / hue) : a_authored;
+	}
+
+	// The light a cloud deck overhead passes on, its color under cover: the light on a level surface above it, the sun and
+	// moon at their elevation plus the clear sky's irradiance, at their physical ratio (CS_SkyAmbient texel 4). It reads 0
+	// while the ambient is missing, which Retint takes for no hue.
+	float3 DeckLight()
+	{
+		return AtmosphereAmbient.Load(int3(4, 0, 0)).rgb;
+	}
+
+	// An authored sky color (the dome, its 2D clouds, the weather's fog color over it) as the sky draws it: under
+	// CoveredSkyGrey only its luminance, in the hue of the deck's light. Frame.authoredHue, the part of the authored share
+	// that keeps its colours (tinted skies, interiors, AuthoredBlend), keeps them.
+	float3 AuthoredSky(float3 a_authored)
+	{
+		const float hue = CurrentFrame().authoredHue;
+		[branch] if (hue >= 1.0) return a_authored;
+		return lerp(Retint(a_authored, DeckLight()), a_authored, hue);
+	}
+
 	// Height fog between the camera and a camera-relative offset (world units): transmittance and in-scattered
 	// radiance (FO4 units), the FogModel.hlsli profile integrated in closed form, the near veil included. a_overSky: the
 	// fog in front of the sky itself (SkyFog).
@@ -274,18 +305,15 @@ namespace Atmosphere
 		a_transmittance = 1.0;
 		a_inscatter = 0.0;
 		const Frame f = CurrentFrame();
-		if (f.fogSkyDistance > 0.0) {
-			const float distance = SkyFogDistance(f, a_dir);
-			Fog(a_dir * (distance / f.unitsToKm), a_uv, MainView(a_dir, a_uv), f.authoredFog, true, a_transmittance, a_inscatter);
-			const float veilTransmittance = exp(-FogVeilDepth(f, distance));
-			const float transmittance = saturate(a_transmittance / max(veilTransmittance, 1e-4));
-			a_inscatter *= (1.0 - transmittance) / max(1.0 - a_transmittance, 1e-4);
-			a_transmittance = transmittance;
-		}
 		// Covered weathers keep their authored sky, which already is the fog's sky (the stock fog leaves the sky alone).
 		const float share = f.authoredShare;
-		a_transmittance = lerp(a_transmittance, 1.0, share);
-		a_inscatter *= 1.0 - share;
+		[branch] if (f.fogSkyDistance <= 0.0 || share >= 1.0) return;
+		const float distance = SkyFogDistance(f, a_dir);
+		Fog(a_dir * (distance / f.unitsToKm), a_uv, MainView(a_dir, a_uv), AuthoredSky(f.authoredFog), true, a_transmittance, a_inscatter);
+		const float veilTransmittance = exp(-FogVeilDepth(f, distance));
+		const float transmittance = saturate(a_transmittance / max(veilTransmittance, 1e-4));
+		a_inscatter *= (1.0 - transmittance) / max(1.0 - a_transmittance, 1e-4) * (1.0 - share);
+		a_transmittance = lerp(transmittance, 1.0, share);
 	}
 
 	// Alpha-blended sky layers (dome, clouds): over the fogged dome, a fogged layer composites to the fogged result.

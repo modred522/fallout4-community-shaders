@@ -154,7 +154,8 @@ static const uint kMultiScatteringSteps = 20;
 // Ambient radiance for the fog (and later the froxel volume): the mean over the sphere of the sky above (FO4 units,
 // with the brightness scale) and the ground below, lit by the sun, moon and that sky, in texel 0; its first moment (the
 // mean of the radiance times the direction, per axis) in texels 1-3, the L1 harmonics the clouds take their sky light
-// by direction from (E(n) / pi = M0 + 2 M1.n). One group of 64 stratified directions over the upper hemisphere.
+// by direction from (E(n) / pi = M0 + 2 M1.n); in texel 4 the light on a level white surface above the clouds, which a
+// cloud deck passes on (Fog.hlsli DeckLight). One group of 64 stratified directions over the upper hemisphere.
 groupshared float3 AmbientSum[64];
 groupshared float3 MomentX[64];
 groupshared float3 MomentY[64];
@@ -199,5 +200,11 @@ groupshared float3 MomentZ[64];
 		OutAmbient[uint2(1, 0)] = float4(0.5 * MomentX[0] / 64.0, 1.0);
 		OutAmbient[uint2(2, 0)] = float4(0.5 * MomentY[0] / 64.0, 1.0);
 		OutAmbient[uint2(3, 0)] = float4(0.5 * (MomentZ[0] / 64.0 - 0.5 * ground), 1.0);
+		// Above the clouds the sun and the sky keep their physical ratio: the clear sky's irradiance on a level surface
+		// (2 pi times the hemisphere's mean of the radiance times cos), without the brightness scales the drawn sky carries
+		// and the game's ambient sets (they lifted the sky over the weather's dimmed sun, and a rain sky went blue), plus the
+		// airglow, which shines from above them.
+		const float3 skyIrradiance = 2.0 * Atmosphere::PI * (MomentZ[0] / 64.0 - 0.5 * f.airglow) / max(f.skyRadianceScale, 1e-6) + f.airglow;
+		OutAmbient[uint2(4, 0)] = float4(direct + skyIrradiance, 1.0);
 	}
 }

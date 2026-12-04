@@ -296,8 +296,9 @@ namespace cs::features
 
 		CompilePasses();
 
-		// Texel 0 the mean radiance over the sphere, 1-3 its first moment per axis (L1 harmonics: the clouds' sky light by direction).
-		_ambient = cs::render::CreateComputeTexture(4, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, "Atmosphere/Ambient");
+		// Texel 0 the mean radiance over the sphere, 1-3 its first moment per axis (L1 harmonics: the clouds' sky light by direction),
+		// 4 the light on a level white surface above the clouds (an overcast deck's colour).
+		_ambient = cs::render::CreateComputeTexture(5, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, "Atmosphere/Ambient");
 		const D3D11_TEXTURE3D_DESC aerial{
 			.Width = kAerialSize,
 			.Height = kAerialSize,
@@ -477,10 +478,12 @@ namespace cs::features
 	Atmosphere::ConsumerViews Atmosphere::GetConsumerViews(bool a_cubeCapture) const
 	{
 		const bool ready = _produced.load(std::memory_order_acquire) && _transmittance && _skyViewSRV;
-		const bool fog = ready && _aerialValid.load(std::memory_order_acquire) && _ambient;
+		const bool ambient = ready && _ambientValid && _ambient;
+		const bool fog = ambient && _aerialValid.load(std::memory_order_acquire);
 		ConsumerViews views;
+		// The ambient also without the fog: the sky takes an overcast deck's colour from it (Fog.hlsli DeckLight).
 		views.sky = { ready ? _transmittance->srv.get() : nullptr, ready ? _skyViewSRV.get() : nullptr, fog ? _aerialSRV.get() : nullptr,
-			fog ? _ambient->srv.get() : nullptr };
+			ambient ? _ambient->srv.get() : nullptr };
 		views.froxel = { fog && _froxelValid.load(std::memory_order_acquire) ? _integratedSRV.get() : nullptr,
 			fog && _skyFogWeight.load(std::memory_order_relaxed) > 0.0f ? _skyFogSRV.get() : nullptr };
 		// The clouds for the reflection cube, only while the host renders it (the main view takes PostForwardSky's

@@ -403,7 +403,6 @@ namespace cs::features
 					_inputs.fogSigma = 0.0f;
 					_inputs.fogVeil = 0.0f;
 				}
-				_inputs.weatherSkyBlend = 1.0f;
 			}
 			_inputs.ambientSkyLuminance = kPi * kAmbientSkyShare * _ambientUp.load(std::memory_order_relaxed);
 			_inputs.skySaturation = moment.skySaturation;
@@ -422,6 +421,10 @@ namespace cs::features
 				_inputs.cloudTemplate = currentTraits ? currentTraits->resolved.templateName : std::string{};
 				_inputs.cloudLastTemplate = previousTraits ? previousTraits->resolved.templateName : _inputs.cloudTemplate;
 			}
+			// A weather's value, blended through the transition.
+			const auto throughTransition = [&](const auto& a_of) {
+				return previousTraits ? std::lerp(a_of(previousTraits), a_of(currentTraits), pct) : a_of(currentTraits);
+			};
 			// Weathers that keep their own 2D layers (the description's AuthoredSky), tinted ones (radiation fog and storms,
 			// dust), fog weathers (their daytime fog, classify::Foggy), and rain and snow unless the clouds draw in them
 			// (CloudPrecipitation) keep their authored skies and 2D layers.
@@ -432,18 +435,21 @@ namespace cs::features
 				const bool precipitation = (a_traits->flags & (cs::weather::flags::kRainy | cs::weather::flags::kSnow)) != 0;
 				return (std::max)({ keep, precipitation && !_settings.cloudPrecipitation ? 1.0f : 0.0f, a_traits->tinted, a_traits->foggy });
 			};
-			_inputs.cloudSuppress = previousTraits ? std::lerp(cloudSuppress(previousTraits), cloudSuppress(currentTraits), pct) : cloudSuppress(currentTraits);
+			_inputs.cloudSuppress = throughTransition(cloudSuppress);
 			// The authored sky's share: WeatherSkyBlend's of covered weathers and grey skies (switch 1 at 0 frees them), all
 			// of a tinted one's (radiation storms, dust: no physical sky stands in for them).
 			const float coveredShare = _settings.weatherSkyBlend;
 			const auto authoredWeather = [coveredShare](const cs::weather::TraitsPtr& a_traits) {
 				return a_traits ? (std::max)(a_traits->covered * coveredShare, a_traits->tinted) : 0.0f;
 			};
-			const float covered = previousTraits ? std::lerp(authoredWeather(previousTraits), authoredWeather(currentTraits), pct) : authoredWeather(currentTraits);
-			_inputs.weatherSkyBlend = (std::max)(covered, (1.0f - SmoothStep(0.15f, 0.35f, _inputs.skySaturation)) * coveredShare);
+			_inputs.weatherSkyBlend = (std::max)(throughTransition(authoredWeather), (1.0f - SmoothStep(0.15f, 0.35f, _inputs.skySaturation)) * coveredShare);
+			// The part of it that keeps its colours whatever CoveredSkyGrey says: the tinted weathers'.
+			_inputs.tintedSkyBlend = throughTransition([](const cs::weather::TraitsPtr& a_traits) { return a_traits ? a_traits->tinted : 0.0f; });
 			// Interiors take their cell's fog color whatever the weather outside.
-			if (_inputs.interior)
+			if (_inputs.interior) {
 				_inputs.weatherSkyBlend = 1.0f;
+				_inputs.tintedSkyBlend = 1.0f;
+			}
 			_inputs.gameHour = sky->currentGameHour;
 			// The climate's sunrise and sunset windows (10-minute units) are where the game lights dawn and dusk; they
 			// map onto civil twilight and sunrise, -6 to +6 degrees, and the sky's sun is raised to that, never lowered.

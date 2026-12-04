@@ -116,6 +116,9 @@ namespace cs::features
 			// The authored sky's share the weather keeps (covered, tinted, or grey in the authored upper sky color's
 			// saturation), WeatherSkyBlend's of the covered and grey part; 1 indoors.
 			float weatherSkyBlend = 0.0f;
+			// The part of it that keeps the authored colours whatever CoveredSkyGrey says: tinted weathers' (radiation storms,
+			// dust), blended through the transition; 1 indoors.
+			float tintedSkyBlend = 0.0f;
 			float skySaturation = 0.0f;
 			float lightZ = 0.0f;
 			float gameHour = 0.0f;

@@ -38,6 +38,7 @@ namespace cs::features
 			field(&Settings::skyBrightness, { .format = "%.2f" });
 			field(&Settings::authoredBlend, { .format = "%.2f" });
 			field(&Settings::weatherSkyBlend, { .format = "%.2f" });
+			field(&Settings::coveredSkyGrey);
 			field(&Settings::sunFromClearSky);
 			field(&Settings::fixedSunCalibration);
 			if (_live.Draft().fixedSunCalibration || _settings.fixedSunCalibration) {
