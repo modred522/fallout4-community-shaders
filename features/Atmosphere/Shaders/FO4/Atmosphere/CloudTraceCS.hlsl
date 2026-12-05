@@ -375,7 +375,38 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 				// the even scattering (as Nubis 2017 adds its silver lining lobe by a max): alone it took light from the back angles
 				// and greyed the clouds seen with the sun behind the camera.
 				const float diffusedPhase = max(1.0 / (4.0 * Clouds::PI), Clouds::HenyeyGreenstein(CloudDetail.y * (1.0 - exp(-lightDepth / 2.0)) * (CloudDetail.x > 0.0 ? exp(-lightDepth / CloudDetail.x) : 1.0), lightCos));
-				const float multiple = msStrength * diffuse * diffusedPhase;
+				float multiple = msStrength * diffuse * diffusedPhase;
+				// CloudDiffusion (CloudDetail3.z; W3.3 step 4b): diffusion theory, the cloud deck's two-stream solution
+				// (features/Atmosphere/src/CloudDeck.h) taken along the light through the point. With a = 3/4 (1 - g) times the
+				// optical depth toward the light and b the same beyond the point, a conservative slab's fluence is 2 F (1 + 2b) /
+				// (1 + a + b) (4 F just under a thick slab's lit face, 2 T F at its base, T = 1 / (1 + a + b)) and its net flux T F
+				// flows on along the light. The diffused light scattered toward the eye is the fluence over 4 pi plus 3 g times the
+				// net flux along the view over 4 pi (the first order, as the fog's sky light: Deck.hlsli SkyLight), so a base seen
+				// from below shines 2.5 times the mean (the Eddington solution's zenith radiance, the CIE overcast zenith the deck
+				// takes) and a lit face as a white Lambertian surface. A slab thin enough to scatter little holds little of it: times
+				// 1 - exp(-(optical depth toward the light and beyond)). The build-up just under a lit surface (CloudShade.w) stays.
+				[branch] if (CloudDetail3.z > 0.5)
+				{
+					float beyond = 0.0, last = 0.0;
+					[unroll] for (int k = 0; k < 3; ++k)
+					{
+						const float d = 0.1 * exp2(k * 1.5);
+						const float3 on = world - lightDir * d;
+						beyond += Clouds::Density(on, saturate((on.z - CloudShell.x) / thickness), max(footprint * 2.0, d - last), true) * (d - last);
+						last = d;
+					}
+					beyond *= extinction;
+					// A deck goes on past the samples, down to its base at its mean density (as the light ray goes on up to its top).
+					[branch] if (deckDensity > 0.0)
+					{
+						const float rest = (world.z - f.deckBottom) / max(lightDir.z, 0.02) - last;
+						beyond += deckDensity * extinction * clamp(rest, 0.0, 40.0);
+					}
+					const float dropletG = 0.85;
+					const float toward = 0.75 * (1.0 - dropletG) * lightDepth, past = 0.75 * (1.0 - dropletG) * beyond;
+					const float flow = max(2.0 * (1.0 + 2.0 * past) + 3.0 * dropletG * lightCos, 0.0) / (1.0 + toward + past);
+					multiple = (1.0 - exp(-(lightDepth + beyond))) * flow / (4.0 * Clouds::PI) * (1.0 - CloudShade.w * exp(-lightDepth / 1.5));
+				}
 				// Nubis 2017's attenuation clamp: a share of the light falls off four times slower, the forward-scattered light that
 				// reaches deep into a cloud and through its thin edges (plain Beer's law leaves a backlit edge, crossed by a few
 				// hundred metres of thin cloud, black).

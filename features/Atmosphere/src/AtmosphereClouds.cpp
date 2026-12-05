@@ -126,6 +126,7 @@ namespace cs::features
 		inputs.skyDirection = _settings.cloudSkyDirection;
 		inputs.edgeSharpness = _settings.cloudEdgeSharpness;
 		inputs.deepTint = _settings.cloudDeepTint;
+		inputs.diffusion = _settings.cloudDiffusion;
 		inputs.cloudCellSize = _settings.fixCloudCellSize;
 		inputs.lightSamples = static_cast<float>(std::clamp(_settings.cloudLightSamples, 3u, 12u));
 		inputs.lightStep = std::clamp(_settings.cloudLightStep, 0.01f, 0.2f);

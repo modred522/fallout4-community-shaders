@@ -114,6 +114,7 @@ namespace cs::features
 			field(&Settings::cloudForwardFade, { .format = "%.1f" });
 			field(&Settings::cloudPowder, { .format = "%.2f" });
 			field(&Settings::cloudDeepTint, { .format = "%.2f" });
+			field(&Settings::cloudDiffusion);
 			field(&Settings::cloudLightErosion, { .format = "%.2f" });
 			field(&Settings::cloudHighShading, { .format = "%.2f" });
 		}
