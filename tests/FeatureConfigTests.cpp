@@ -504,6 +504,7 @@ size = nan
 }
 
 #include "WeatherCoreTests.inl"
+#include "CloudDeckTests.inl"
 
 int main()
 {
@@ -525,6 +526,7 @@ int main()
 		TestWeatherGroup();
 		TestWeatherDescription();
 		TestWeatherAir();
+		TestCloudDeck();
 		TestDayPhase();
 		TestClearReference();
 		TestWeatherInference();

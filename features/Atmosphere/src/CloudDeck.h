@@ -1,0 +1,126 @@
+#pragma once
+
+// Cloud decks (weather framework W3.2; SkinTests/refs/w3_design.md section 8): how a closed, horizontally extensive cloud
+// layer passes the sun's, the moon's and the sky's light. Droplets barely absorb visible light (single-scattering albedo
+// 1) and scatter strongly forward (g about 0.85). The delta-Eddington two-stream solution for conservative scattering
+// (Joseph, Wiscombe and Weinman 1976) gives the layer's transmittance by the light's zenith cosine; under it the deck's
+// base follows the CIE standard overcast sky (FO4/Atmosphere/Deck.hlsli). Broken cumuliform fields keep the clear sky's
+// diffuse light, as their sides scatter light into the gaps (the independent column approximation darkens them): only
+// the volumetric clouds' deck share is a slab. Pure math, shared by the renderer and the unit tests.
+
+#include <algorithm>
+#include <cmath>
+
+namespace cs::features::atmosphere::deck
+{
+	// Water droplets' asymmetry in visible light.
+	inline constexpr float kDropletG = 0.85f;
+
+	// A deck's vertical optical depth in visible light and its droplets' asymmetry.
+	struct Layer
+	{
+		float opticalDepth = 0.0f;
+		float g = kDropletG;
+	};
+
+	// The beam that crosses unscattered at zenith cosine a_mu0, Beer's law as the cloud shadow map takes it: the sun's
+	// disc seen through the deck and the shadows it casts.
+	[[nodiscard]] inline float DirectTransmittance(const Layer& a_layer, float a_mu0)
+	{
+		return std::exp(-a_layer.opticalDepth / std::clamp(a_mu0, 1e-3f, 1.0f));
+	}
+
+	// All of a beam at zenith cosine a_mu0 that comes out below, direct and diffuse (delta-Eddington, conservative):
+	// (1/2 + 3/4 mu0 + (1/2 - 3/4 mu0) exp(-tau' / mu0)) / (1 + 3/4 (1 - g) tau), with tau' = (1 - g^2) tau the
+	// delta-scaled depth; (1 - g) tau is the same before and after the scaling. The rest is reflected.
+	[[nodiscard]] inline float Transmittance(const Layer& a_layer, float a_mu0)
+	{
+		const float mu = std::clamp(a_mu0, 1e-3f, 1.0f);
+		const float scaled = std::exp(-(1.0f - a_layer.g * a_layer.g) * a_layer.opticalDepth / mu);
+		const float total = (0.5f + 0.75f * mu + (0.5f - 0.75f * mu) * scaled) / (1.0f + 0.75f * (1.0f - a_layer.g) * a_layer.opticalDepth);
+		return std::clamp(total, 0.0f, 1.0f);
+	}
+
+	// The beam's light scattered through: the total less the unscattered beam. The droplets' forward peak, which stays a
+	// few degrees about the beam, counts here, so a thin deck's aureole spreads into its diffuse light.
+	[[nodiscard]] inline float DiffuseTransmittance(const Layer& a_layer, float a_mu0)
+	{
+		return (std::max)(Transmittance(a_layer, a_mu0) - DirectTransmittance(a_layer, a_mu0), 0.0f);
+	}
+
+	// Diffuse light from the hemisphere above (the sky's), 1 / (1 + 3/4 (1 - g) tau): the beam's at mu0 = 2/3, where the
+	// exponential term vanishes.
+	[[nodiscard]] inline float SkyTransmittance(const Layer& a_layer)
+	{
+		return 1.0f / (1.0f + 0.75f * (1.0f - a_layer.g) * a_layer.opticalDepth);
+	}
+
+	// Diffuse light from below (the ground's) that the base sends back down; conservative, so the rest of the sky's.
+	[[nodiscard]] inline float SkyReflectance(const Layer& a_layer)
+	{
+		return 1.0f - SkyTransmittance(a_layer);
+	}
+
+	// The ground and the deck's base reflect the light between them: the series 1 + A R + (A R)^2 + ... on the light
+	// under the deck, for ground albedo a_albedo.
+	[[nodiscard]] inline float Interreflection(const Layer& a_layer, float a_albedo)
+	{
+		return 1.0f / (1.0f - std::clamp(a_albedo, 0.0f, 1.0f) * SkyReflectance(a_layer));
+	}
+
+	// The CIE standard overcast sky (Moon and Spencer 1942; CIE S 011): the base's radiance at zenith cosine a_cos per unit
+	// of the level irradiance it gives, 3 (1 + 2 cos) / (7 pi); the horizon a third of the zenith. Physical units; FO4's
+	// radiance carries pi more.
+	[[nodiscard]] inline float OvercastRadiance(float a_cos)
+	{
+		return 3.0f * (1.0f + 2.0f * std::clamp(a_cos, 0.0f, 1.0f)) / (7.0f * 3.14159265f);
+	}
+
+	// The volumetric clouds' deck (FO4/Atmosphere/VolumetricClouds.hlsli DeckShare): the share of the sky it covers,
+	// smoothstep(0.6, 0.9) of the coverage.
+	[[nodiscard]] inline float DeckShare(float a_coverage)
+	{
+		const float x = std::clamp((a_coverage - 0.6f) / 0.3f, 0.0f, 1.0f);
+		return x * x * (3.0f - 2.0f * x);
+	}
+
+	// The deck the volumetric clouds draw for a low layer (coverage, type 0 stratiform to 1 cumuliform, extinction per
+	// km, bottom and top in km): its share of the sky, its mean density relative to the extinction (it closes past half
+	// its share) and its top, the clouds' DeckGradient's with room for the cells' relief. The clouds' light rays go on
+	// through it past their samples' reach, and its optical depth follows from them.
+	struct Deck
+	{
+		float share = 0.0f;
+		float meanDensity = 0.0f;
+		float bottom = 0.0f;
+		float top = 0.0f;
+		Layer layer{};
+	};
+
+	[[nodiscard]] inline Deck LowDeck(float a_coverage, float a_type, float a_extinction, float a_bottom, float a_top)
+	{
+		Deck deck;
+		deck.share = DeckShare(a_coverage);
+		deck.meanDensity = 0.25f * std::clamp(2.0f * deck.share - 1.0f, 0.0f, 1.0f);
+		deck.bottom = a_bottom;
+		const float profileTop = 0.6f + 0.3f * std::clamp(a_type * 2.0f, 0.0f, 1.0f);
+		deck.top = a_bottom + profileTop * 0.8f * (std::max)(a_top - a_bottom, 0.0f);
+		deck.layer.opticalDepth = (std::max)(a_extinction, 0.0f) * deck.meanDensity * (deck.top - deck.bottom);
+		return deck;
+	}
+
+	// How the deck passes one light at zenith cosine a_mu0, per unit of its level irradiance above the deck: unscattered
+	// and scattered through. Under the deck only; the gaps pass all of it.
+	struct Passage
+	{
+		float direct = 1.0f;
+		float diffuse = 0.0f;
+	};
+
+	[[nodiscard]] inline Passage Pass(const Layer& a_layer, float a_mu0)
+	{
+		if (a_mu0 <= 0.0f)
+			return { 0.0f, 0.0f };
+		return { DirectTransmittance(a_layer, a_mu0), DiffuseTransmittance(a_layer, a_mu0) };
+	}
+}
