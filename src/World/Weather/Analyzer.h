@@ -41,8 +41,9 @@ namespace cs::weather
 		std::string reason;
 	};
 
-	// The clear-sky reference when no pack names one and no loaded weather is on the clear template (no packs): the base
-	// game's CommonwealthClearestSkies (0x1D670E~Fallout4.esm) as Fallout4.esm defines it.
+	// The inferrer's clear-sky reference when no pack names one: the base game's CommonwealthClearestSkies as the load order
+	// defines it (kBaseClearSkyKey), else this, its record as Fallout4.esm ships it.
+	inline constexpr std::string_view kBaseClearSkyKey = "0x1D670E~Fallout4.esm";
 	inline constexpr Record kBaseClearSky{ flags::kPleasant, false, 3000.0f, 250000.0f, 0.35f, 0x5D3D23, 0x9D795C, 0xA29182, 0xB1814E, 0xDBDBDB, 3.2f };
 
 	namespace analyzer
@@ -73,10 +74,10 @@ namespace cs::weather
 	}
 
 	// The template a record describes, with the reason, read against the clear-sky reference's record (the packs'
-	// reference, else the first loaded weather on the clear template, else kBaseClearSky). The sunlight is its color's
-	// luminance against the reference's: the imagespaces' HDR sunlight scales are an exposure choice that differs by
-	// climate and author (the base game's clear 4.5, Far Harbor's 1.6, NAC's 1.8), so as light the same base-game record
-	// reads twice as sunny under NAC's reference.
+	// reference, else CommonwealthClearestSkies, see kBaseClearSky). The sunlight is its color's luminance against the
+	// reference's: the imagespaces' HDR sunlight scales are an exposure choice that differs by climate and author (the
+	// base game's clear 4.5, Far Harbor's 1.6, NAC's 1.8), so as light the same base-game record reads twice as sunny
+	// under NAC's reference.
 	[[nodiscard]] inline Inference Infer(const Record& a_record, const Record& a_reference)
 	{
 		using namespace analyzer;

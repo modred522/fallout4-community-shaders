@@ -170,12 +170,15 @@ namespace cs::weather
 			return cache;
 		}
 
-		// The clear sky the inferrer reads a record against (Infer): the packs' reference, else the first loaded weather the
-		// packs put on the "clear" template, else the base game's clearest skies as Fallout4.esm defines them. Per catalog
-		// generation, so a weather's inference does not depend on where it is shown. There are two clear-sky references on
-		// purpose: this one is the same everywhere, PickClearReference's (the daylight calibration's) is the climate's own;
-		// both take the packs' reference first, so where a pack names one they are the same weather. Only weather records
-		// call this, so the data is loaded and a reference not found now is not found later: the generation is the only key.
+		// The clear sky the inferrer reads a record against (Infer): the packs' reference, else the base game's clearest skies
+		// (CommonwealthClearestSkies) as the load order defines them, else as Fallout4.esm ships them (kBaseClearSky). Not
+		// the first weather on the "clear" template: the catalog keys its weathers by form ID, so that would be whichever ID
+		// sorts first (a Nuka-World clear once a pack put it there), and one weather's template would move every weather's
+		// inference. Per catalog generation, so a weather's inference does not depend on where it is shown. There are two
+		// clear-sky references on purpose: this one is the same everywhere, PickClearReference's (the daylight calibration's)
+		// is the climate's own; both take the packs' reference first, so where a pack names one they are the same weather.
+		// Only weather records call this, so the data is loaded and a reference not found now is not found later: the
+		// generation is the only key.
 		Record InferenceReference(const Catalog& a_catalog)
 		{
 			static std::mutex mutex;
@@ -189,12 +192,8 @@ namespace cs::weather
 					if ((weather = FindWeather(key)))
 						break;
 				}
-				if (!weather) {
-					for (const auto& [key, name] : a_catalog.Weathers()) {
-						if (name == "clear" && (weather = FindWeather(key)))
-							break;
-					}
-				}
+				if (!weather)
+					weather = FindWeather(kBaseClearSkyKey);
 				reference = weather ? ReadRecord(*weather) : kBaseClearSky;
 			}
 			return reference;
