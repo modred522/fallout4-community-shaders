@@ -68,7 +68,8 @@
 #define ATMOSPHERE_ROW_CELESTIAL 22
 // x what Sky & Atmosphere's CloudLitSun did to the ground's sunlight, less 1 (0 off), for the fog it lights; y the share of
 // the sky's diffuse light the cloud deck passes (features/Atmosphere/src/CloudDeck.h SkyTransmittance; 1 without the
-// switch); z 1 while the cloud deck model runs (CloudDeckSky, outdoors; weather framework W3.2); w reserved. (The sun
+// switch); z 1 while the cloud deck model runs (CloudDeckSky, outdoors; weather framework W3.2); w 1 while the fog's sky
+// light is the model's, weighted by its phase function (ModelFog, outdoors; W3.3; FO4/Atmosphere/Deck.hlsli SkyLight). (The sun
 // above the atmosphere is white: ATMOSPHERE_ROW_SUN_LIGHT carries its illuminance in every channel.)
 #define ATMOSPHERE_ROW_LIGHT_SCALES 23
 // The cloud deck (FO4/Atmosphere/Deck.hlsli, features/Atmosphere/src/CloudDeck.h): x the share of the sky its light model

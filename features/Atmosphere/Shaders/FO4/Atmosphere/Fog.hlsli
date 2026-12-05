@@ -143,7 +143,7 @@ namespace Atmosphere
 			behind = SkySeen(normalize(up));
 		}
 		else behind = SkyFogColor(AtmosphereSkyFog, LinearSampler, view, length);
-		const float3 ambient = FogAmbient(f, SkyMean(f, AtmosphereAmbient, f.cameraZ), behind);
+		const float3 ambient = FogAmbient(f, SkyLight(f, AtmosphereAmbient, f.cameraZ, view, f.fogPhase), behind);
 		// The sun and moon through the cloud deck at the camera's height (no shadow map reaches this far).
 		const float3 physical = FogLight(f, view, SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, f.skySun.z),
 			SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, f.moonDirection.z), DeckShadow(f, f.cameraZ, f.deckSun.x),

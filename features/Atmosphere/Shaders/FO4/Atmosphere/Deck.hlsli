@@ -7,8 +7,8 @@
 // the deck's base shines as the CIE standard overcast sky, the ground and the base reflect the light between them, and
 // the air under the deck is lit by both instead of the clear sky's multiple scattering. The ambient pass
 // (LutCS.hlsl CS_SkyAmbient) keeps the light under the deck in the ambient texture: texel 5 the base's level irradiance,
-// texel 6 the mean radiance about a point under it, both without the drawn sky's brightness scales, as the LUTs'
-// radiance times the lights' illuminance.
+// texel 6 the mean radiance about a point under it, texel 7 its first moment (z: the base above, the ground below), all
+// without the drawn sky's brightness scales, as the LUTs' radiance times the lights' illuminance.
 
 #include "FO4/Atmosphere/Lut.hlsli"
 
@@ -30,8 +30,9 @@ namespace Atmosphere
 
 	struct DeckUnder
 	{
-		float3 down;  // the base's level irradiance downward, the light the ground and the base reflect between them included
-		float3 mean;  // the mean radiance about a point under the deck: the base above, the ground below
+		float3 down;    // the base's level irradiance downward, the light the ground and the base reflect between them included
+		float3 mean;    // the mean radiance about a point under the deck: the base above, the ground below
+		float3 moment;  // its first moment's z, the mean of the radiance times the direction's z (x and y are 0)
 	};
 
 	// The light under a closed deck from the light on a level surface over it: a_sunTop and a_moonTop the beams' level
@@ -46,6 +47,9 @@ namespace Atmosphere
 		DeckUnder under;
 		under.down = ground - direct;
 		under.mean = 0.5 * (6.0 / (7.0 * PI)) * under.down + 0.5 * a_albedo * ground / PI;
+		// Over the sphere (4 pi): the base's radiance times cos over the upper hemisphere is its level irradiance, the ground's
+		// over the lower one the light it reflects.
+		under.moment = (under.down - a_albedo * ground) / (4.0 * PI);
 		return under;
 	}
 
@@ -54,6 +58,7 @@ namespace Atmosphere
 		DeckUnder under;
 		under.down = a_ambient.Load(int3(5, 0, 0)).rgb;
 		under.mean = a_ambient.Load(int3(6, 0, 0)).rgb;
+		under.moment = a_ambient.Load(int3(7, 0, 0)).rgb;
 		return under;
 	}
 
@@ -66,6 +71,25 @@ namespace Atmosphere
 		const float share = DeckShareAt(f);
 		[branch] if (share <= 0.0 || a_heightKm >= f.deckBottom) return clear;
 		return lerp(clear, a_ambient.Load(int3(6, 0, 0)).rgb * f.skyRadianceScale, share);
+	}
+
+	// The sky's light the fog scatters toward the eye along a_view (world) at a_heightKm (FO4 units, with the drawn sky's
+	// brightness scale): the radiance about the point to first order, M0 + 3 M1.w (the ambient texture's texels 0-3, the
+	// clouds' sky light's), weighted by the phase function of mean cosine a_g, M0 + 3 g M1.v (Unreal's volumetric fog: the
+	// sky light's harmonics times Henyey-Greenstein's zonal ones, VolumetricFog.usf). Below the deck's base its share of the
+	// light under it (texels 6 and 7), as SkyMean. Without ModelFog the mean alone (SkyMean). The first order overshoots
+	// below zero for a strongly lopsided sky: kept above a tenth of the mean, as the clouds' (CloudTraceCS.hlsl).
+	float3 SkyLight(Frame f, Texture2D<float4> a_ambient, float a_heightKm, float3 a_view, float a_g)
+	{
+		[branch] if (!f.modelFog) return SkyMean(f, a_ambient, a_heightKm);
+		const float3 mean = a_ambient.Load(int3(0, 0, 0)).rgb;
+		const float3 moment = a_ambient.Load(int3(1, 0, 0)).rgb * a_view.x + a_ambient.Load(int3(2, 0, 0)).rgb * a_view.y + a_ambient.Load(int3(3, 0, 0)).rgb * a_view.z;
+		const float3 clear = max(mean + 3.0 * a_g * moment, 0.1 * mean);
+		const float share = DeckShareAt(f);
+		[branch] if (share <= 0.0 || a_heightKm >= f.deckBottom) return clear;
+		const float3 deckMean = a_ambient.Load(int3(6, 0, 0)).rgb;
+		const float3 deck = max(deckMean + 3.0 * a_g * a_ambient.Load(int3(7, 0, 0)).rgb * a_view.z, 0.1 * deckMean) * f.skyRadianceScale;
+		return lerp(clear, deck, share);
 	}
 
 	// Where the deck stops the clear sky's light: the sun's or moon's beam (a_direct, its unscattered share under the

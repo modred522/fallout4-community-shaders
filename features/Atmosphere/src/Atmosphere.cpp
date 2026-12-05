@@ -298,7 +298,7 @@ namespace cs::features
 
 		// Texel 0 the mean radiance over the sphere, 1-3 its first moment per axis (L1 harmonics: the clouds' sky light by direction),
 		// 4 the light on a level white surface above the clouds (an overcast deck's colour).
-		_ambient = cs::render::CreateComputeTexture(7, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, "Atmosphere/Ambient");
+		_ambient = cs::render::CreateComputeTexture(8, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, "Atmosphere/Ambient");
 		const D3D11_TEXTURE3D_DESC aerial{
 			.Width = kAerialSize,
 			.Height = kAerialSize,

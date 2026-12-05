@@ -356,7 +356,9 @@ namespace cs::features
 		// White: the sun above the atmosphere has no colour of its own, the sky's come from the transmittance (W2.5).
 		p[ATMOSPHERE_ROW_SUN_LIGHT] = { sunLight, sunLight, sunLight, _settings.multipleScattering };
 		const bool deckModel = _settings.cloudDeckSky && !_inputs.interior;
-		p[ATMOSPHERE_ROW_LIGHT_SCALES] = { _inputs.groundSunGain - 1.0f, deck::SkyTransmittance(cloudDeck.layer), deckModel ? 1.0f : 0.0f, 0.0f };
+		// ModelFog (weather framework W3.3): the fog's sky light is the model's, weighted by its phase function.
+		const bool modelFog = _settings.modelFog && !_inputs.interior;
+		p[ATMOSPHERE_ROW_LIGHT_SCALES] = { _inputs.groundSunGain - 1.0f, deck::SkyTransmittance(cloudDeck.layer), deckModel ? 1.0f : 0.0f, modelFog ? 1.0f : 0.0f };
 		p[ATMOSPHERE_ROW_MOON] = { _inputs.moonDir.x, _inputs.moonDir.y, _inputs.moonDir.z, kProducedMarker };
 		// FO4's lights carry no 1/pi (DFLight: diffuse = color * NdotL), so radiance is pi times the physical value.
 		const float moonLight = _inputs.interior ? 0.0f : moon;
@@ -394,11 +396,13 @@ namespace cs::features
 				skyFogWeight = target;
 		}
 		_skyFogWeight.store(skyFogWeight, std::memory_order_relaxed);
-		p[ATMOSPHERE_ROW_SHARES] = { _settings.cloudShadowStrength, skyFogWeight * _settings.skyMatchedFog, skyFogWeight * _settings.skyMatchedHaze, _settings.fogDensity };
+		// The ambient part of the haze from the sky drawn along the view; none under ModelFog, whose sky light is the model's.
+		p[ATMOSPHERE_ROW_SHARES] = { _settings.cloudShadowStrength, skyFogWeight * _settings.skyMatchedFog, modelFog ? 0.0f : skyFogWeight * _settings.skyMatchedHaze,
+			_settings.fogDensity };
 		// FogGameAmbient's pull of the fog's and the clouds' sky light toward the game's ambient; none under the cloud deck
-		// model, whose light is its own.
+		// model, whose light is its own, nor under ModelFog.
 		p[ATMOSPHERE_ROW_GAME_AMBIENT] = { _ambientMean[0].load(std::memory_order_relaxed), _ambientMean[1].load(std::memory_order_relaxed), _ambientMean[2].load(std::memory_order_relaxed),
-			deckModel ? 0.0f : _settings.fogGameAmbient };
+			deckModel || modelFog ? 0.0f : _settings.fogGameAmbient };
 		// The weather's 2D cloud layers give way where the volumetric clouds drew last frame, and to the cloud deck the dome
 		// draws (CloudDeckSky): they stood in for the same clouds (their authored colours retinted by the light above them).
 		const float replaced = CloudLayersReplaced();

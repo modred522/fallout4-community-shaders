@@ -138,7 +138,7 @@ float ValueNoise(float3 a_x)
 		// (AerialCS.hlsl); the moon through the deck (the map holds the sun's shadows only).
 		const float clouds = Atmosphere::CloudShadow(CloudShadowMap, LutSampler, f.cloudMap, f.cloudShadowStrength, offsetKm / unitsToKm,
 			FrameBuffer::CameraPosAdjust.xy, sunDir, Atmosphere::DeckShadow(f, heightKm, f.deckSun.x));
-		const float3 ambient = Atmosphere::FogAmbient(f, Atmosphere::SkyMean(f, AmbientTexture, heightKm), Atmosphere::SkyFogColor(SkyFogCube, LutSampler, view, distance));
+		const float3 ambient = Atmosphere::FogAmbient(f, Atmosphere::SkyLight(f, AmbientTexture, heightKm, view, f.fogPhase), Atmosphere::SkyFogColor(SkyFogCube, LutSampler, view, distance));
 		const float3 physical = Atmosphere::FogLight(f, view, Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, sunDir.z),
 			Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, moonDir.z), clouds, Atmosphere::DeckShadow(f, heightKm, f.deckMoon.x), shadow, ambient);
 		// Covered weathers' authored share is the consumers' (with the stock fog color at each site); the volume keeps

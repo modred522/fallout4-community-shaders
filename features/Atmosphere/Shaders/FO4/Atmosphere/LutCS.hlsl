@@ -155,7 +155,7 @@ static const uint kMultiScatteringSteps = 20;
 // with the brightness scale) and the ground below, lit by the sun, moon and that sky, in texel 0; its first moment (the
 // mean of the radiance times the direction, per axis) in texels 1-3, the L1 harmonics the clouds take their sky light
 // by direction from (E(n) / pi = M0 + 2 M1.n); in texel 4 the light on a level white surface above the clouds, which a
-// cloud deck passes on (Fog.hlsli DeckLight); in texels 5 and 6 the light under the cloud deck (CloudDeckSky,
+// cloud deck passes on (Fog.hlsli DeckLight); in texels 5-7 the light under the cloud deck (CloudDeckSky,
 // FO4/Atmosphere/Deck.hlsli). One group of 64 stratified directions over the upper hemisphere.
 groupshared float3 AmbientSum[64];
 groupshared float3 MomentX[64];
@@ -212,5 +212,6 @@ groupshared float3 MomentZ[64];
 		const Atmosphere::DeckUnder under = Atmosphere::UnderDeck(f, p.groundAlbedo, sunTop, moonTop, skyIrradiance);
 		OutAmbient[uint2(5, 0)] = float4(under.down, 1.0);
 		OutAmbient[uint2(6, 0)] = float4(under.mean, 1.0);
+		OutAmbient[uint2(7, 0)] = float4(under.moment, 1.0);
 	}
 }
