@@ -540,7 +540,9 @@ namespace cs::features
 		a_sink.Field("camera_altitude_km", static_cast<double>(_inputs.cameraAltitudeKm));
 		a_sink.Field("sun_illuminance", static_cast<double>(_inputs.sunIlluminance));
 		a_sink.Field("moon_illuminance", static_cast<double>(_inputs.moonIlluminance));
-		a_sink.Field("sun_fixed", _fixedSun.valid);
+		a_sink.Field("moon_from_sun", static_cast<double>(_inputs.moonFromSun));
+		a_sink.Field("brightness_scale", static_cast<double>(_inputs.brightnessScale));
+		a_sink.Field("sun_fixed", _settings.fixedSunCalibration && _fixedSun.valid);
 		a_sink.Field("sun_top", static_cast<double>(_fixedSun.top));
 		a_sink.Field("sun_weather_factor", static_cast<double>(_fixedSun.factor));
 		a_sink.Field("noon_sun_z", static_cast<double>(_fixedSun.noonZ));

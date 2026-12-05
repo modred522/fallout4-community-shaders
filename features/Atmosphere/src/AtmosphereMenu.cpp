@@ -64,6 +64,10 @@ namespace cs::features
 			field(&Settings::sunDiscBrightness, { .format = "%.0f", .flags = dmui::ui::SliderFlags::kLogarithmic });
 			field(&Settings::sunGlare, { .format = "%.2f" });
 			field(&Settings::moonBrightness, { .format = "%.2f" });
+			field(&Settings::moonFromSun);
+			if (_live.Draft().moonFromSun || _settings.moonFromSun)
+				field(&Settings::moonExposure, { .format = "%.1f EV" });
+			field(&Settings::nightFollowFade);
 			field(&Settings::moonDiscBrightness, { .format = "%.1f", .flags = dmui::ui::SliderFlags::kLogarithmic });
 			field(&Settings::starBrightness, { .format = "%.2f" });
 			field(&Settings::nightAirglow, { .format = "%.4f" });

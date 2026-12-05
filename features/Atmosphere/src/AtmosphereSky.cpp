@@ -223,8 +223,10 @@ namespace cs::features
 	{
 		const float haze = _settings.haze * (_settings.weatherHaze ? _inputs.weatherHaze : 1.0f);
 		const float sun = _inputs.sunIlluminance > 0.0f ? _inputs.sunIlluminance : _settings.sunIlluminance;
+		// The moon above the atmosphere: MoonFromSun's from the climate's sun, otherwise the game's moonlight as measured.
 		const float moonMeasured = _inputs.moonIlluminance > 0.0f ? _inputs.moonIlluminance : sun * 0.01f;
-		const float moon = _inputs.moonVisible ? moonMeasured * _settings.moonBrightness : 0.0f;
+		const float moonTop = _inputs.moonFromSun > 0.0f ? _inputs.moonFromSun : moonMeasured;
+		const float moon = _inputs.moonVisible ? moonTop * _settings.moonBrightness : 0.0f;
 		const float ozone = _settings.ozone;
 		const float albedo = _settings.groundAlbedo;
 		const float glow = _settings.nightAirglow;
@@ -249,9 +251,12 @@ namespace cs::features
 			                           multiple * kPi * _settings.skyBrightness +
 			                       Luminance(glow * 0.5f, glow * 0.65f, glow);
 			_inputs.physicalLuminance = physical;
+			// NightFollowFade: the follow fades out as the sky's sun (the twilight lift's, which lights this sky) goes 11.5
+			// degrees under the horizon.
+			const float follow = _settings.authoredBrightness * (_settings.nightFollowFade ? SmoothStep(-0.2f, 0.0f, skySun.z) : 1.0f);
 			float target = 1.0f;
-			if (_settings.authoredBrightness > 0.0f && physical > 1e-6f && _inputs.ambientSkyLuminance > 1e-6f)
-				target = std::clamp(std::pow(_inputs.ambientSkyLuminance / physical, _settings.authoredBrightness), 1.0f / 16.0f, 16.0f);
+			if (follow > 0.0f && physical > 1e-6f && _inputs.ambientSkyLuminance > 1e-6f)
+				target = std::clamp(std::pow(_inputs.ambientSkyLuminance / physical, follow), 1.0f / 16.0f, 16.0f);
 			const auto* timer = RE::BSTimer::GetSingleton();
 			const float delta = timer ? (std::max)(timer->realTimeDelta, 0.0f) : 0.0f;
 			const float blend = _frames <= 1 || _snapFrames > 0 ? 1.0f : 1.0f - std::exp(-delta / 0.5f);
@@ -301,7 +306,7 @@ namespace cs::features
 			_inputs.interior ? 0.0f : authored * _settings.coveredStockFog };
 		const atmosphere::celestial::Inputs celestial{ .sunDisc = _inputs.sunDir,
 			.sunIlluminance = sun,
-			.moonIlluminance = moonMeasured,
+			.moonIlluminance = moonTop,
 			.moonDirection = _inputs.moonDir,
 			.moonRadius = _inputs.moonVisible ? _inputs.moonRadius : 0.0f,
 			.sunFade = _inputs.sunFade,

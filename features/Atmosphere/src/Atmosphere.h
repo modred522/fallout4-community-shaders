@@ -87,6 +87,8 @@ namespace cs::features
 			// The sun's color above the atmosphere, luminance 1: white; the sky's colours come from the transmittance, never from the weather's authored sunlight (W2.5).
 			DirectX::XMFLOAT3 sunColor{ 1.0f, 1.0f, 1.0f };
 			float moonIlluminance = 0.0f;
+			// MoonFromSun: the moon above the atmosphere from the climate's sun (0 off, or before the sun can be read).
+			float moonFromSun = 0.0f;
 			// Distance at which the weather's fog reaches half its density (world units).
 			float fogFar = 0.0f;
 			// The weather's fog as an exponential height fog (blended through transitions and day and night).
@@ -148,8 +150,8 @@ namespace cs::features
 		bool CompilePasses();
 		void OnFrame();
 		void UpdateInputs();
-		// FixedSunCalibration's reading for this frame (W2.5 step 2; AtmosphereWeather.cpp). valid is false when the climate
-		// or the clear-sky reference is unknown.
+		// The climate's sun above the atmosphere (W2.5 step 2; AtmosphereWeather.cpp), which FixedSunCalibration and
+		// MoonFromSun take. valid is false when the climate or the clear-sky reference is unknown.
 		struct FixedSunReading
 		{
 			bool valid = false;
@@ -297,7 +299,7 @@ namespace cs::features
 		float _cloudOcclusionSquare = 0.0f;
 		float _cloudContrast = 0.0f;
 		float _cloudLitOpacity = 0.0f;
-		FixedSunReading _fixedSun;         // this frame's, for the menu (UpdateInputs)
+		FixedSunReading _fixedSun;         // the climate's sun this frame, with FixedSunCalibration or MoonFromSun (UpdateInputs)
 		bool _cloudOcclusionFresh = true;  // the next reading is taken as it is
 		std::unique_ptr<atmosphere::CloudProvider> _cloudProvider;
 		std::unique_ptr<buffer::Texture2D> _cloudMap;

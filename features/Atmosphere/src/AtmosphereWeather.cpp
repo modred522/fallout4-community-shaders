@@ -43,6 +43,17 @@ namespace cs::features
 		// times that color, of which the sky (not the bounce) supplies about this share; 0.65 matches the stock sky at a
 		// clear NAC noon with exposure locked (2026-11-29).
 		constexpr float kAmbientSkyShare = 0.65f;
+		// The full moon's illuminance over the sun's (about 0.25 lux against 100000 at the ground).
+		constexpr float kFullMoonShare = 1.0f / 400000.0f;
+
+		// A phase's share of the full moon's light: Allen's lunar phase law, -2.5 log10 = 0.026 a + 4e-9 a^4 for a phase
+		// angle a in degrees, 45 a step from full (the half moon gives about a tenth, a crescent about a hundredth).
+		float MoonPhaseShare(RE::Moon::Phase a_phase)
+		{
+			const int step = static_cast<int>(a_phase);
+			const float angle = 45.0f * static_cast<float>((std::min)(step, 8 - step));
+			return std::pow(10.0f, -0.4f * (0.026f * angle + 4e-9f * angle * angle * angle * angle));
+		}
 
 		// Distance at which the weather's fog (FNAM: near, far, power for day and night) reaches half: fog grows as
 		// ((d - near) / (far - near))^power. Day or night by the sun's height.
@@ -480,9 +491,15 @@ namespace cs::features
 		// the game's directional light divided by this model's transmittance gives the illuminance above the atmosphere, so
 		// the sky's brightness follows the weather's sunlight. The moonlight is measured either way.
 		_inputs.groundSunGain = SkySync::GetSingleton()->AppliedSunlightGain();
-		_fixedSun = _settings.fixedSunCalibration ? ReadFixedSun() : FixedSunReading{};
-		if (_fixedSun.valid)
+		// The climate's sun is read once, for both that use it.
+		_fixedSun = _settings.fixedSunCalibration || _settings.moonFromSun ? ReadFixedSun() : FixedSunReading{};
+		if (_settings.fixedSunCalibration && _fixedSun.valid)
 			_inputs.sunIlluminance = _fixedSun.illuminance;
+		// MoonFromSun: the moon above the atmosphere from the same climate's sun, the weather's grey included, so nothing
+		// depends on the hour or a load: the real full moon's share times its phase's and the exposure.
+		_inputs.moonFromSun = 0.0f;
+		if (const auto* sky = _settings.moonFromSun && _fixedSun.valid ? RE::Sky::GetSingleton() : nullptr)
+			_inputs.moonFromSun = _fixedSun.illuminance * kFullMoonShare * MoonPhaseShare(cs::engine::moon::GetPhase(*sky)) * std::exp2(_settings.moonExposure);
 		const bool measureSun = !_settings.fixedSunCalibration || (!_fixedSun.valid && !(_inputs.sunIlluminance > 0.0f));
 		DirectX::XMFLOAT3 color{};
 		if (haveLight && cs::engine::TryGetSunLightColor(color)) {
