@@ -142,9 +142,9 @@ namespace cs::render
 		DirectX::XMFLOAT4 SkinParams9{};
 		DirectX::XMFLOAT4 SkinParams10{};
 		// Atmosphere feature parameters; rows in features/Atmosphere/Shaders/FO4/Atmosphere/Rows.hlsli.
-		DirectX::XMFLOAT4 AtmosphereData[27]{};
+		DirectX::XMFLOAT4 AtmosphereData[28]{};
 	};
-	static_assert(sizeof(FO4SharedDataCB) == 816);
+	static_assert(sizeof(FO4SharedDataCB) == 832);
 	static_assert(offsetof(FO4SharedDataCB, AtmosphereData) == 384);
 	static_assert(offsetof(FO4SharedDataCB, DebugOwner) == 0);
 	static_assert(offsetof(FO4SharedDataCB, DebugMode) == 4);

@@ -112,7 +112,11 @@ float ValueNoise(float3 a_x)
 	const float4 veil = f.veil;
 	const float sliceStart = SliceDistance(a_id.z), sliceEnd = SliceDistance(a_id.z + 1.0);
 	const float veilDensity = veil.x * (saturate((sliceEnd - veil.y) * veil.z) - saturate((sliceStart - veil.y) * veil.z)) / max(sliceEnd - sliceStart, 1e-6);
-	float density = (f.heightFog.x + veilDensity) * Atmosphere::FogProfile(f, Atmosphere::FogLayer(f, heightKm));
+	const float hazeDensity = (f.heightFog.x + veilDensity) * Atmosphere::FogProfile(f, Atmosphere::FogLayer(f, heightKm));
+	// The fog layer's droplets (ModelFog, W3.3 step 4), and how much of them lies above the froxel.
+	float dropletDensity;
+	const Atmosphere::LayerPoint layer = Atmosphere::FogLayerAt(f, hazeDensity, heightKm, dropletDensity);
+	float density = hazeDensity + dropletDensity;
 	[branch] if (Temporal.y > 0.0)
 	{
 		const float3 world = offsetKm + FrameBuffer::CameraPosAdjust.xyz * unitsToKm;
@@ -138,9 +142,10 @@ float ValueNoise(float3 a_x)
 		// (AerialCS.hlsl); the moon through the deck (the map holds the sun's shadows only).
 		const float clouds = Atmosphere::CloudShadow(CloudShadowMap, LutSampler, f.cloudMap, f.cloudShadowStrength, offsetKm / unitsToKm,
 			FrameBuffer::CameraPosAdjust.xy, sunDir, Atmosphere::DeckShadow(f, heightKm, f.deckSun.x));
-		const float3 ambient = Atmosphere::FogAmbient(f, Atmosphere::SkyLight(f, AmbientTexture, heightKm, view, f.fogPhase), Atmosphere::SkyFogColor(SkyFogCube, LutSampler, view, distance));
+		const float3 ambient = Atmosphere::FogAmbient(f, Atmosphere::SkyLight(f, AmbientTexture, heightKm, view, Atmosphere::FogScattering(f, layer.droplets).y), Atmosphere::SkyFogColor(SkyFogCube, LutSampler, view, distance));
 		const float3 physical = Atmosphere::FogLight(f, view, Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, sunDir.z),
-			Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, moonDir.z), clouds, Atmosphere::DeckShadow(f, heightKm, f.deckMoon.x), shadow, ambient);
+			Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, moonDir.z), clouds, Atmosphere::DeckShadow(f, heightKm, f.deckMoon.x), shadow, ambient, layer,
+			p.groundAlbedo);
 		// Covered weathers' authored share is the consumers' (with the stock fog color at each site); the volume keeps
 		// the physical share and the local lights.
 		light = physical * (1.0 - f.authoredShare);

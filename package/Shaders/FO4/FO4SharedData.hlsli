@@ -53,7 +53,7 @@ namespace FO4SharedData
 		float4 SkinParams10;
 		// Sky & Atmosphere's parameter rows (ATMOSPHERE_ROW_COUNT, FO4/Atmosphere/Rows.hlsli); read them by name through
 		// Atmosphere::CurrentFrame() and Atmosphere::Current() (FO4/Atmosphere/Fog.hlsli), never by index.
-		float4 AtmosphereData[27];
+		float4 AtmosphereData[28];
 	};
 #if defined(FO4CS_SUBSTRATE) && (defined(TERRAIN_SHADOWS_FULLSCREEN_DEBUG) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG) || defined(SKYLIGHTING_FULLSCREEN_DEBUG))
 	Texture2D<float4> DebugTexture : register(t61);

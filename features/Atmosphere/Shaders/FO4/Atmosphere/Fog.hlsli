@@ -126,12 +126,21 @@ namespace Atmosphere
 	{
 		const Frame f = CurrentFrame();
 		const float length = sqrt(dot(a_offset, a_offset)) * f.unitsToKm;
-		const float opticalDepth = FogPathDepth(f, length, a_offset.z * f.unitsToKm) + FogVeilDepth(f, length);
+		const float3 view = length > 0.0 ? a_offset * (f.unitsToKm / length) : float3(0.0, 0.0, 1.0);
+		// Over the sky the haze and the fog layer each reach as far as they do (SkyFogDistance, FogLayerSkyDistance).
+		const float hazeLength = a_overSky ? min(length, SkyFogDistance(f, view)) : length;
+		const float layerLength = a_overSky ? min(length, FogLayerSkyDistance(f, view)) : length;
+		const float hazeDepth = FogPathDepth(f, hazeLength, view.z * hazeLength);
+		const float layerDepth = FogLayerPathDepth(f, layerLength, view.z * layerLength);
+		const float opticalDepth = hazeDepth + layerDepth + FogVeilDepth(f, length);
 		a_transmittance = max(exp(-opticalDepth), 1.0 - f.fogMaxOpacity);
+		// The droplets' share along the path, lit as at the camera, under all of the layer.
+		LayerPoint layer;
+		layer.droplets = layerDepth / max(hazeDepth + layerDepth, 1e-6);
+		layer.above = f.fogLayer.x * f.fogLayer.y;
 
 		const Params p = Current();
 		const float r = CameraRadius(p);
-		const float3 view = length > 0.0 ? a_offset * (f.unitsToKm / length) : float3(0.0, 0.0, 1.0);
 		// The sky behind: the sky-fog cube, the sky as drawn, for surfaces; the fog over the sky takes the sky as seen
 		// without this fog (SkySeen: under a cloud deck its base, not the clear sky behind the volumetric clouds), as the
 		// cube holds this fog, which would light itself, 1 / (1 - albedo * opacity) at the horizon.
@@ -143,11 +152,11 @@ namespace Atmosphere
 			behind = SkySeen(normalize(up));
 		}
 		else behind = SkyFogColor(AtmosphereSkyFog, LinearSampler, view, length);
-		const float3 ambient = FogAmbient(f, SkyLight(f, AtmosphereAmbient, f.cameraZ, view, f.fogPhase), behind);
+		const float3 ambient = FogAmbient(f, SkyLight(f, AtmosphereAmbient, f.cameraZ, view, FogScattering(f, layer.droplets).y), behind);
 		// The sun and moon through the cloud deck at the camera's height (no shadow map reaches this far).
 		const float3 physical = FogLight(f, view, SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, f.skySun.z),
 			SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, f.moonDirection.z), DeckShadow(f, f.cameraZ, f.deckSun.x),
-			DeckShadow(f, f.cameraZ, f.deckMoon.x), 1.0, ambient);
+			DeckShadow(f, f.cameraZ, f.deckMoon.x), 1.0, ambient, layer, p.groundAlbedo);
 		// Where the weather keeps its authored sky (and AuthoredBlend's share; without the cloud deck model the covered
 		// weathers' too) so does the fog: the weather's fog color already holds its lighting.
 		a_inscatter = (1.0 - a_transmittance) * lerp(physical, a_authored, f.authoredShare);
@@ -335,7 +344,7 @@ namespace Atmosphere
 		// Weathers that keep their authored sky: it already is the fog's sky (the stock fog leaves the sky alone).
 		const float share = f.authoredShare;
 		[branch] if (f.fogSkyDistance <= 0.0 || share >= 1.0) return;
-		const float distance = min(a_distanceKm, SkyFogDistance(f, a_dir));
+		const float distance = min(a_distanceKm, max(SkyFogDistance(f, a_dir), FogLayerSkyDistance(f, a_dir)));
 		Fog(a_dir * (distance / f.unitsToKm), a_uv, a_mainView, AuthoredSky(f.authoredFog), true, a_transmittance, a_inscatter);
 		const float veilTransmittance = exp(-FogVeilDepth(f, distance));
 		const float transmittance = saturate(a_transmittance / max(veilTransmittance, 1e-4));

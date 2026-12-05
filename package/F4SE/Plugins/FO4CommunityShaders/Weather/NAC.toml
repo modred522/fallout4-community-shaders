@@ -16,7 +16,7 @@ inherit = "fair"
 [weathers."0x1C8556~Fallout4.esm"] # NAC_Overcast / CommonwealthOvercast
 inherit = "overcast"
 [weathers."0x1C3473~Fallout4.esm"] # NAC_Fog / CommonwealthFoggy
-inherit = "overcast"
+inherit = "fog"
 [weathers."0x1CA7E4~Fallout4.esm"] # NAC_Rain / CommonwealthRain
 inherit = "rain"
 [weathers."0x1CD096~Fallout4.esm"] # NAC_MistyRainy / CommonwealthMistyRainy

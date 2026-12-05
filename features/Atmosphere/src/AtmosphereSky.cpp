@@ -433,6 +433,10 @@ namespace cs::features
 		p[ATMOSPHERE_ROW_DECK_LIGHT] = { sunPass.direct, sunPass.diffuse, moonPass.direct, moonPass.diffuse };
 		const float cloudOpacity = _settings.volumetricClouds && !_inputs.interior ? 1.0f - std::clamp(_inputs.cloudSuppress, 0.0f, 1.0f) : 0.0f;
 		p[ATMOSPHERE_ROW_DECK_VIEW] = { 0.75f * _settings.cloudDistance, _settings.cloudDistance, cloudOpacity, 0.0f };
+		// The fog layer (ModelFog, W3.3 step 4): water droplets as the cloud deck's, out along the horizon to where a level
+		// ray leaves a layer that deep on the round planet.
+		p[ATMOSPHERE_ROW_FOG_LAYER] = { modelFog ? _inputs.fogLayerSigma * fogDensity : 0.0f, _inputs.fogLayerDepth, deck::kDropletG,
+			std::sqrt(2.0f * kBottomRadius * _inputs.fogLayerDepth) };
 		_inputs.deckShare = cloudDeck.share;
 		_inputs.deckOpticalDepth = cloudDeck.layer.opticalDepth;
 		return p;

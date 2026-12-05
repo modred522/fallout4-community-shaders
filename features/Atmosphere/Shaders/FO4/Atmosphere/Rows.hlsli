@@ -82,6 +82,9 @@
 // x and y the distances (km) over which the volumetric clouds fade into the sky behind them, where the dome takes the
 // deck over; z the volumetric clouds' opacity (0 where they do not draw); w unused.
 #define ATMOSPHERE_ROW_DECK_VIEW 26
-#define ATMOSPHERE_ROW_COUNT 27
+// The fog layer (ModelFog, weather framework W3.3 step 4; FO4/Atmosphere/FogModel.hlsli): x its droplets' extinction per
+// km (0 without one), y its depth above the camera (km), z the droplets' asymmetry, w its reach along the horizon (km).
+#define ATMOSPHERE_ROW_FOG_LAYER 27
+#define ATMOSPHERE_ROW_COUNT 28
 
 #endif

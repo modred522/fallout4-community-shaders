@@ -114,6 +114,7 @@ namespace Atmosphere
 		float deckMeanDensity;   // relative to the volumetric clouds' extinction
 		float deckGroundSun;     // the share of the sun's beam that reaches the ground under the deck and its gaps
 		float deckGroundMoon;    // the moon's
+		float4 fogLayer;         // the fog layer: x extinction per km, y depth above the camera (km), z g, w reach (km)
 	};
 
 	Frame MakeFrame(float4 a[ATMOSPHERE_ROW_COUNT])
@@ -174,6 +175,7 @@ namespace Atmosphere
 		f.deckMeanDensity = a[ATMOSPHERE_ROW_LAYERS].y;
 		f.deckGroundSun = a[ATMOSPHERE_ROW_LAYERS].z;
 		f.deckGroundMoon = a[ATMOSPHERE_ROW_LAYERS].w;
+		f.fogLayer = a[ATMOSPHERE_ROW_FOG_LAYER];
 		return f;
 	}
 

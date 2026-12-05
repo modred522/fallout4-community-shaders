@@ -96,6 +96,8 @@ namespace cs::weather
 		float fogReachNight = 8.0f;
 		float hazeTop = 0.2f;
 		float hazeTopNight = 0.2f;
+		float fogLayerExtinction = 0.0f;
+		float fogLayerDepth = 0.3f;
 	};
 
 	inline constexpr settings::Schema kDescriptionSchema{
@@ -124,13 +126,15 @@ namespace cs::weather
 			settings::Field{ "FogReach", "Haze's reach over the sky by day", &Description::fogReach, {}, settings::Range{ 0.05f, 20.0f } }.Help("Kilometres the haze reaches in front of the sky along the horizon by day; higher up it stops at its top (Haze top). The weather's record gives it (its fog's far distance: 8.6 km on NAC's clear days, 0.12 km in the radiation storms, whose authored sky shows through). Weather framework W3.3 (ModelFog)."),
 			settings::Field{ "FogReachNight", "Haze's reach over the sky by night", &Description::fogReachNight, {}, settings::Range{ 0.05f, 20.0f } }.Help("The same at night."),
 			settings::Field{ "HazeTop", "Haze top by day", &Description::hazeTop, {}, settings::Range{ 0.0f, 2.0f } }.Help("The world height (km) the haze near the ground reaches up to over the sky by day: the air close to the ground holds the haze, so the sky overhead stays clear while the horizon fades. Where the camera stands higher, the haze over the sky still reaches 200 m above it. The weather's record gives it (its fog's height range: 0.36 km on clear days, 0.21 overcast). Weather framework W3.3 (ModelFog)."),
-			settings::Field{ "HazeTopNight", "Haze top by night", &Description::hazeTopNight, {}, settings::Range{ 0.0f, 2.0f } }.Help("The same at night.") }
+			settings::Field{ "HazeTopNight", "Haze top by night", &Description::hazeTopNight, {}, settings::Range{ 0.0f, 2.0f } }.Help("The same at night."),
+			settings::Field{ "FogLayerExtinction", "Fog layer: extinction", &Description::fogLayerExtinction, {}, settings::Range{ 0.0f, 20.0f } }.Help("Extinction per km of the fog layer, water droplets lying on the ground, in the world's distances as the haze's: you see 3.912 over it km through it (Koschmieder), 2 km at 2. 0: no fog layer (an extinction, not a visibility, so a transition thickens it evenly). Unlike the haze its droplets do not absorb, scatter strongly forward and are grey; above you they hide the clouds and the sun as the layer deepens, and turn their light into the even light of a foggy day, as a cloud deck does. The game's records hold no such value: the fog template gives it. Weather framework W3.3 (Sky & Atmosphere's ModelFog)."),
+			settings::Field{ "FogLayerDepth", "Fog layer: depth", &Description::fogLayerDepth, {}, settings::Range{ 0.01f, 2.0f } }.Help("Kilometres the fog layer reaches above the ground wherever you stand: its optical depth over you is its extinction times this, which sets how much of the sky and the sun shows through. Weather framework W3.3 (ModelFog).") }
 	};
 
-	inline constexpr std::array<std::string_view, 25> kDescriptionVariables{
+	inline constexpr std::array<std::string_view, 27> kDescriptionVariables{
 		"LowGenus", "LowCoverage", "LowForm", "LowBase", "LowThickness", "LowDensity", "MiddleGenus", "MiddleCoverage", "HighGenus", "HighCoverage", "AuthoredSky",
 		"Visibility", "VisibilityNight", "WindSpeed", "WindDirection", "FogMist", "FogMistNight", "FogMistStart", "FogMistStartNight", "FogMaxOpacity", "FogMaxOpacityNight", "FogReach",
-		"FogReachNight", "HazeTop", "HazeTopNight"
+		"FogReachNight", "HazeTop", "HazeTopNight", "FogLayerExtinction", "FogLayerDepth"
 	};
 
 	// What the block's straight blend through a transition (Block::Evaluate) gets wrong: the wind direction turns the short

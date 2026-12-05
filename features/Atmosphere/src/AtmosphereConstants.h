@@ -19,7 +19,7 @@ namespace cs::features::atmosphere
 		std::uint32_t lutSize[4];                            // LutSize
 		std::uint32_t skyViewInfo[4];                        // SkyViewInfo
 	};
-	static_assert(sizeof(LutConstants) == 464);
+	static_assert(sizeof(LutConstants) == 480);
 
 	// Froxel (b0), FO4/Atmosphere/FroxelCS.hlsl.
 	struct alignas(16) FroxelConstants

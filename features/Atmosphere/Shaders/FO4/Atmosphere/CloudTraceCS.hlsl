@@ -96,7 +96,8 @@ float WeatherFogTransmittance(float3 a_dir)
 {
 	const Atmosphere::Frame f = Atmosphere::MakeFrame(FO4SharedData::AtmosphereData);
 	[branch] if (f.fogSkyDistance <= 0.0) return 1.0;
-	const float opticalDepth = f.heightFog.x * Atmosphere::SkyFogDistance(f, a_dir) * Atmosphere::FogProfile(f, Atmosphere::FogLayer(f, f.cameraZ));
+	const float opticalDepth = f.heightFog.x * Atmosphere::SkyFogDistance(f, a_dir) * Atmosphere::FogProfile(f, Atmosphere::FogLayer(f, f.cameraZ)) +
+	                           f.fogLayer.x * Atmosphere::FogLayerSkyDistance(f, a_dir);
 	return max(exp(-opticalDepth), 1.0 - f.fogMaxOpacity);
 }
 

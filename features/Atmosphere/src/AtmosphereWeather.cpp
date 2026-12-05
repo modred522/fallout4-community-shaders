@@ -301,6 +301,12 @@ namespace cs::features
 				_inputs.fogBase = 0.0f;
 				_inputs.fogInverseHeight = 3.0f / top;
 				_inputs.fogSkyDistance = cs::weather::ReachAt(description, day);
+				// The fog layer (W3.3 step 4): the description's extinction and depth.
+				_inputs.fogLayerSigma = (std::max)(description.fogLayerExtinction, 0.0f);
+				_inputs.fogLayerDepth = _inputs.fogLayerSigma > 0.0f ? (std::max)(description.fogLayerDepth, 0.01f) : 0.0f;
+			} else {
+				_inputs.fogLayerSigma = 0.0f;
+				_inputs.fogLayerDepth = 0.0f;
 			}
 			// The authored fog color (FO4 radiance of fully fogged pixels), for weathers that keep their authored sky.
 			if (const auto* weather = currentWeather) {
@@ -361,14 +367,14 @@ namespace cs::features
 			const auto keptOf = [](const cs::weather::TraitsPtr& a_traits) { return a_traits ? cs::weather::DescriptionOf(*a_traits).authoredSky : 0.0f; };
 			const float keptPrevious = keptOf(previousTraits), keptCurrent = keptOf(currentTraits);
 			const auto kept = [&](const cs::weather::TraitsPtr& a_traits) { return a_traits == currentTraits ? keptCurrent : keptPrevious; };
-			// The kept weathers, fog weathers (their daytime fog, classify::Foggy, until the fog layers (W3.3) are thick
-			// enough to hide the clouds themselves), and rain and snow unless the clouds draw in them (CloudPrecipitation)
-			// keep their 2D layers.
+			// The kept weathers, fog weathers (their daytime fog, classify::Foggy; under ModelFog the fog layer hides the
+			// clouds itself, W3.3 step 4), and rain and snow unless the clouds draw in them (CloudPrecipitation) keep their 2D
+			// layers.
 			const auto cloudSuppress = [&](const cs::weather::TraitsPtr& a_traits) {
 				if (!a_traits)
 					return 0.0f;
 				const bool precipitation = (a_traits->flags & (cs::weather::flags::kRainy | cs::weather::flags::kSnow)) != 0;
-				return (std::max)({ kept(a_traits), precipitation && !_settings.cloudPrecipitation ? 1.0f : 0.0f, a_traits->foggy });
+				return (std::max)({ kept(a_traits), precipitation && !_settings.cloudPrecipitation ? 1.0f : 0.0f, _settings.modelFog ? 0.0f : a_traits->foggy });
 			};
 			_inputs.cloudSuppress = throughTransition(cloudSuppress);
 			// The authored sky's share: WeatherSkyBlend's of covered weathers and grey skies (switch 1 at 0 frees them), all

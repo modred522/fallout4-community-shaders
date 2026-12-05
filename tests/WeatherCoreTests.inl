@@ -648,8 +648,9 @@ namespace
 		// Every review stop names a weather the packs list.
 		for (const auto& stop : catalog.Review())
 			CHECK(std::ranges::any_of(catalog.Weathers(), [&](const auto& a_weather) { return a_weather.first == stop.weather; }));
-		// 61 climate weathers, and five special ones Fallout4.toml keeps on their pre-W2.5-step-4 templates.
-		CHECK(catalog.TemplateNames().size() == 10 && catalog.Weathers().size() == 66);
+		// 61 climate weathers, and five special ones Fallout4.toml keeps on their pre-W2.5-step-4 templates; 11 templates with fog
+		// (W3.3 step 4).
+		CHECK(catalog.TemplateNames().size() == 11 && catalog.Weathers().size() == 66);
 
 		using Block = cs::weather::Block<std::remove_cv_t<decltype(cs::weather::kDescriptionSchema)>>;
 		Block description{ "description", cs::weather::kDescriptionSchema, cs::weather::kDescriptionVariables };

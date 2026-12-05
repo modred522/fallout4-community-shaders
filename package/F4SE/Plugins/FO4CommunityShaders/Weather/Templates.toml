@@ -127,6 +127,18 @@ MiddleCoverage = 0.2
 HighGenus = "cirrus"
 HighCoverage = 0.0
 
+# Fog weathers: the overcast deck over a fog layer lying on the ground (weather framework W3.3, Sky & Atmosphere's
+# ModelFog). Its droplets hide the clouds and turn the sun's light into the even light of a foggy day; the record's
+# near veil, the game's immediate fade, gives way to the layer for most of its depth. First values, to be judged by eye.
+[templates.fog]
+inherit = "overcast"
+
+[templates.fog.description]
+FogLayerExtinction = 2.0
+FogLayerDepth = 0.8
+FogMist = 0.4
+FogMistNight = 0.4
+
 # NAC's dark overcasts and dark sky, the base game's dark skies: a thick, low, dark deck.
 [templates.dark_overcast.description]
 LowGenus = "stratus"
