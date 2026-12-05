@@ -264,7 +264,14 @@ namespace cs::features
 			(dirLight.g - flashLight.g) * lightFactor + flashLight.g,
 			(dirLight.b - flashLight.b) * lightFactor + flashLight.b };
 		float gain = 1.0f;
-		if (adjust.hueShare > 0.0f || adjust.scale != 1.0f) {
+		if (adjust.absolute) {
+			// Back through the light's dimmer and the HDR sunlight scale (engine::TryGetSunLightColor) to the gamma color.
+			engine::SunLightRaw raw;
+			const float divisor = engine::TryGetSunLightRaw(raw) ? (std::max)(raw.dimmer * raw.hdrScale, 1e-4f) : 1.0f;
+			const float factor = _shadowFader.intensityFactor * _shadowFader.casterFade / divisor;
+			const auto gamma = [factor](float a_value) { return std::pow((std::max)(a_value * factor, 0.0f), 1.0f / 2.2f); };
+			dirLight = { gamma(adjust.light.r) + flashLight.r, gamma(adjust.light.g) + flashLight.g, gamma(adjust.light.b) + flashLight.b };
+		} else if (adjust.hueShare > 0.0f || adjust.scale != 1.0f) {
 			const RE::NiColor sun = AdjustedLight({ (dirLight.r - flashLight.r) * lightFactor, (dirLight.g - flashLight.g) * lightFactor, (dirLight.b - flashLight.b) * lightFactor }, adjust);
 			dirLight = { sun.r + flashLight.r, sun.g + flashLight.g, sun.b + flashLight.b };
 			if (const float before = LuminanceAsLight(plain); before > 1e-8f)

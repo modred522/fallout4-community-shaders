@@ -310,6 +310,7 @@ namespace cs::features
 		p[ATMOSPHERE_ROW_GROUND] = { medium.groundAlbedo, medium.groundAlbedo, medium.groundAlbedo, medium.ozoneHalfWidth };
 		// The sky's sun raised to the climate's twilight (UpdateInputs; never above the horizon while the disc is down).
 		const auto skySun = RaiseElevation(_inputs.sunDir, _inputs.twilightLift);
+		_skySunZ = skySun.z;  // the ground's sun under GroundSunFromModel is this one (W3.4)
 		// The volumetric clouds' deck from the weather's low layer as they draw it (its coverage, type, extinction and layer;
 		// CloudDeck.h LowDeck): its geometry and mean density, which the clouds' light rays go on through past their
 		// samples' reach, with or without the switch. Under CloudDeckSky (weather framework W3.2) its light model: how it

@@ -673,6 +673,11 @@ groupshared float g_coverage[64];
 // layer's base and top without the detail erosion.
 float SunOpticalDepth(float3 a_point, float3 a_sunDir)
 {
+	// Under GroundSunFromModel (CloudDetail3.w; W3.4) the surfaces' sun is the model's down to the horizon, so a sun
+	// under 1.1 degrees crosses the layer as one at 1.1 degrees (already some 50 thicknesses: a deck stays opaque)
+	// rather than leaving the surfaces unshadowed.
+	[branch] if (CloudDetail3.w > 0.5 && a_sunDir.z >= 0.0 && a_sunDir.z < 0.02)
+		a_sunDir = normalize(float3(a_sunDir.xy, 0.02 * length(a_sunDir.xy)));
 	[branch] if (a_sunDir.z < 0.02) return 0.0;
 	// The whole crossing of the layer by the sun's ray through the point (a point inside the layer counts the part below
 	// it too: Cloud Shadows' shell point stands for the ground point under it).
@@ -720,7 +725,10 @@ float3 CubeDirection(uint a_face, float2 a_uv)
 	if (any(a_id.xy >= size) || a_id.z >= 6)
 		return;
 	SetCoverage();
-	const float3 dir = normalize(CubeDirection(a_id.z, (a_id.xy + 0.5) / size * 2.0 - 1.0));
+	float3 dir = normalize(CubeDirection(a_id.z, (a_id.xy + 0.5) / size * 2.0 - 1.0));
+	// Under GroundSunFromModel the band under 0.6 degrees holds the occlusion just above it: a low sun's lookups end there.
+	[branch] if (CloudDetail3.w > 0.5 && dir.z <= 0.01)
+		dir = normalize(float3(dir.xy, 0.0101 * max(length(dir.xy), 1e-3)));
 	float occlusion = 0.0;
 	const float3 sun = FO4SharedData::SunDiscDirection.xyz;
 	[branch] if (dir.z > 0.01 && CloudCamera.w > 0.0 && dot(sun, sun) > 0.25)

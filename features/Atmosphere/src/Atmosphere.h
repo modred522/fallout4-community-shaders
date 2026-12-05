@@ -142,6 +142,7 @@ namespace cs::features
 			// color update (the fog takes it, the sky's calibration takes it back out).
 			float groundSunScale = 1.0f;
 			float groundSunGain = 1.0f;
+			bool groundSunFromModel = false;  // GroundSunFromModel in effect this frame (W3.4)
 		};
 
 		Atmosphere() = default;
@@ -245,6 +246,8 @@ namespace cs::features
 		// (WriteLayerShadows) and the clouds in the reflection cube. W2's authority table takes the decision over.
 		std::atomic<float> _cloudLayersReplaced{ 0.0f };
 		[[nodiscard]] float CloudLayersReplaced() const noexcept { return _cloudLayersReplaced.load(std::memory_order_relaxed); }
+		std::array<float, 3> _groundSunLight{};  // GroundSunFromModel's light (linear, as the deferred sun pass takes it)
+		float _skySunZ = 1.0f;                   // the sky's sun's height at the last parameter build, which that light takes
 		bool _cloudMapVolumetric = false;
 		float _cloudWindX = 0.0f, _cloudWindY = 0.0f;
 		// The sun's and moon's light that reaches the camera, for Post Processing's glare: the

@@ -71,10 +71,17 @@ namespace cs::features
 			RE::NiColor hue{ 1.0f, 1.0f, 1.0f };  // linear, luminance 1
 			float hueShare = 0.0f;                // how far the light's own hue moves to it, its luminance as light kept
 			float scale = 1.0f;                   // on the luminance as light
+			// The sun's light given outright instead (Sky & Atmosphere's GroundSunFromModel, weather framework W3.4): linear,
+			// as the deferred sun pass takes it (pow 2.2 times the light's dimmer and the HDR sunlight scale). The hue share
+			// and the scale do not apply, nor the horizon dim (the light's own transmittance dims it); the shadow fader's
+			// caster change and fade do.
+			bool absolute = false;
+			RE::NiColor light{ 0.0f, 0.0f, 0.0f };
 		};
 		void SetSunlightAdjust(const SunlightAdjust& a_adjust);
 		// What the adjustment did to the directional light's luminance as light at the last color update (the light over
-		// the light without it; 1 when none applied), so a reader of the light can take it back out.
+		// the light without it; 1 when none applied, and when the light was given outright: its giver knows it), so a reader
+		// of the light can take it back out.
 		[[nodiscard]] float AppliedSunlightGain() const noexcept { return _sunlightGain.load(std::memory_order_relaxed); }
 		// The sun's height (its direction's z) at the middle of the climate's day on the path the sky draws (the vanilla arc
 		// or the alternate one): the day's highest sun. Depends only on the climate and the settings.

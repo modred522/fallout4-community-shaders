@@ -180,7 +180,11 @@ namespace cs::features
 				if (!_volumetricClouds || CloudLayersReplaced() <= 0.0f)
 					return;
 				const auto target = cloudShadows->GetOcclusionTarget();
-				_volumetricClouds->WriteLayerShadows(context, target.uav, target.size);
+				// Writing the cube unbinds it from the lights (Cloud Shadows' RebindOcclusion); bound again under GroundSunFromModel
+				// (weather framework W3.4), which needs the shadows. Without it the volumetric clouds have shadowed no surface
+				// since they took the cube over; the review decides whether every weather gets them back.
+				if (_volumetricClouds->WriteLayerShadows(context, target.uav, target.size) && _inputs.groundSunFromModel)
+					cloudShadows->RebindOcclusion(context);
 			},
 			cs::engine::HookPriority::Late);
 		if (!cs::engine::RegisterPreDeferredComposite(*this, [this] { OnPreComposite(); }))

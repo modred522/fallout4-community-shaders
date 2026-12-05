@@ -433,10 +433,24 @@ namespace cs::features
 				_inputs.moonIlluminance = _fixedSun.illuminance * kFullMoonShare * MoonPhaseShare(cs::engine::moon::GetPhase(*sky)) * std::exp2(_settings.moonExposure);
 		}
 
+		// GroundSunFromModel (W3.4 step 1): the ground's sun is this model's sun at the camera, the sky's own (the climate's
+		// calibrated sun with its grey factor while no cloud deck stands for the clouds, at the height BuildParams gave the
+		// sky's: the twilight lift raises both) through the atmosphere to the camera, set outright by Sky Sync. The clouds
+		// take their share as Cloud Shadows' shadows at full opacity: the volumetric layer fills them with its own
+		// transmittance to the sun (UE's cloud shadow on surfaces at strength 1), so a deck lets no direct sun through and
+		// broken clouds cast their shadows. Without Sky Sync, Cloud Shadows or that layer the game's light stays. The fog
+		// takes the same light (Sky Sync reports no gain for it). GroundSunTint and CloudLitSun, its stand-ins, step aside
+		// under it.
+		auto* shadows = CloudShadows::GetSingleton();
+		auto* skySync = SkySync::GetSingleton();
+		const bool modelSun = _settings.groundSunFromModel && !_inputs.interior && _fixedSun.valid && skySync->IsEnabled() && shadows->IsEnabled() &&
+		                      CloudLayersReplaced() > 0.0f;
+		_inputs.groundSunFromModel = modelSun;
+
 		// GroundSunTint (W2 七.2 item 3b): the ground's sunlight toward the hue of this model's sun at the camera, its color
 		// above the atmosphere through the transmittance to it; Sky Sync keeps the light's luminance.
 		SkySync::SunlightAdjust groundSun;
-		if (_settings.groundSunTint > 0.0f && !_inputs.interior && _inputs.sunDir.z > 0.0f) {
+		if (!modelSun && _settings.groundSunTint > 0.0f && !_inputs.interior && _inputs.sunDir.z > 0.0f) {
 			// The sun above the atmosphere is white, so its hue at the camera is the transmittance's.
 			const auto [r, g, b] = TransmittanceRgb(_inputs.cameraAltitudeKm, _inputs.sunDir.z,
 				MakeMedium(_settings, _inputs.weatherHaze, _inputs.aerosolFromDescription ? &_inputs.aerosol : nullptr));
@@ -453,10 +467,9 @@ namespace cs::features
 		// does), the contrast between; the light rises so its mean under that shadow moves from today's toward the weather's
 		// own by the share, never above the clear sky's sun at this hour, nor dimmed. It fades out toward the horizon, where
 		// the shadow lookups end.
-		auto* shadows = CloudShadows::GetSingleton();
 		float cloudLitShare = 0.0f;
 		const float occlusionRead = _cloudOcclusionRead.load(std::memory_order_relaxed);
-		if (occlusionRead >= 0.0f && _settings.cloudLitSun > 0.0f && !_inputs.interior && shadows->IsEnabled() && SkySync::GetSingleton()->IsEnabled()) {
+		if (!modelSun && occlusionRead >= 0.0f && _settings.cloudLitSun > 0.0f && !_inputs.interior && shadows->IsEnabled() && skySync->IsEnabled()) {
 			const float squareRead = _cloudOcclusionSquareRead.load(std::memory_order_relaxed);
 			const float blend = _cloudOcclusionFresh || _snapFrames > 0 ? 1.0f : 1.0f - std::exp(-delta / 2.0f);
 			_cloudOcclusion = std::lerp(_cloudOcclusion, occlusionRead, blend);
@@ -481,7 +494,17 @@ namespace cs::features
 			_inputs.groundSunScale = std::clamp(std::lerp(todayMean, 1.0f, cloudLitShare) / (std::max)(mean, 1e-3f), 1.0f, limit);
 		}
 		groundSun.scale = _inputs.groundSunScale;
-		shadows->RequestOpacity(_cloudLitOpacity, cloudLitShare);
-		SkySync::GetSingleton()->SetSunlightAdjust(groundSun);
+		_groundSunLight = {};
+		if (modelSun) {
+			const auto transmittance = TransmittanceRgb(_inputs.cameraAltitudeKm, _skySunZ,
+				MakeMedium(_settings, _inputs.weatherHaze, _inputs.aerosolFromDescription ? &_inputs.aerosol : nullptr));
+			for (int k = 0; k < 3; ++k)
+				_groundSunLight[k] = _inputs.sunIlluminance * transmittance[k];
+			groundSun = {};
+			groundSun.absolute = true;
+			groundSun.light = RE::NiColor{ _groundSunLight[0], _groundSunLight[1], _groundSunLight[2] };
+		}
+		shadows->RequestOpacity(modelSun ? 1.0f : _cloudLitOpacity, modelSun ? 1.0f : cloudLitShare);
+		skySync->SetSunlightAdjust(groundSun);
 	}
 }

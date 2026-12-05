@@ -53,6 +53,10 @@ namespace cs::features
 			}
 			field(&Settings::groundSunTint, { .format = "%.2f" });
 			field(&Settings::cloudLitSun, { .format = "%.2f" });
+			field(&Settings::groundSunFromModel);
+			if (_settings.groundSunFromModel)
+				dmui::ui::TextDisabled("%s", _inputs.groundSunFromModel ? std::format("Ground sun from the model: {:.3f} {:.3f} {:.3f}", _groundSunLight[0], _groundSunLight[1], _groundSunLight[2]).c_str() :
+																		  "Ground sun from the model: needs Sky Sync, Cloud Shadows and the volumetric clouds; the game's light stays.");
 			if (_live.Draft().cloudLitSun > 0.0f || _settings.cloudLitSun > 0.0f)
 				dmui::ui::TextDisabled("%s", std::format("Clouds around you: occlusion {:.2f}, contrast {:.2f}; shadow opacity {:.2f}, sunlight x{:.2f}", _cloudOcclusion, _cloudContrast, _cloudLitOpacity, _inputs.groundSunScale).c_str());
 			field(&Settings::authoredBrightness, { .format = "%.2f" });

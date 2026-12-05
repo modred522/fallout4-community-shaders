@@ -422,6 +422,14 @@ namespace cs::features
 		RenderDebugPreview(context);
 	}
 
+	void CloudShadows::RebindOcclusion(ID3D11DeviceContext* a_context) const noexcept
+	{
+		if (!a_context || !IsEnabled() || !IsHealthy() || !_cubeSRV)
+			return;
+		ID3D11ShaderResourceView* const cube = _cubeSRV.get();
+		cs::engine::BindFrameShaderResources(a_context, cs::engine::ShaderStage::kPixel, cs::render::kCloudShadowsSlot, 1, &cube);
+	}
+
 	void CloudShadows::BuildOverlayResources(ID3D11Device* a_device)
 	{
 		_overlayPass.Create(a_device);

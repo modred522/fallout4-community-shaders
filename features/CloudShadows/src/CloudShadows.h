@@ -46,6 +46,10 @@ namespace cs::features
 		{
 			return IsEnabled() && IsHealthy() && _cubeUAV ? OcclusionTarget{ _cubeUAV.get(), _cubeSize } : OcclusionTarget{};
 		}
+		// Binds the cube for the lights again (pixel stage, as the prepass does) after another feature wrote it through
+		// GetOcclusionTarget: binding its UAV unbinds the cube's views from every stage (D3D11), and the frame's binding
+		// cache, still holding it as bound, would not bind it again, so the lights would sample nothing.
+		void RebindOcclusion(ID3D11DeviceContext* a_context) const noexcept;
 		// The shadow opacity the sun lighting uses this frame (the weather's override outdoors, then another feature's
 		// request), so other consumers shadow alike.
 		[[nodiscard]] float GetOpacity() const noexcept { return _opacity.load(std::memory_order_relaxed); }
