@@ -144,13 +144,16 @@ namespace cs::weather
 	}
 
 	// What a record says about the air (W3.1, the description's record level): its fog's half distances by day and by night
-	// (classify::FogHalfDistance on FNAM) and its wind (DATA: the speed 0-255, the direction 0-255 for a full turn).
+	// (classify::FogHalfDistance on FNAM), its fog curve's extinction (per km, FogFit.h: the curve's far part, its near veil
+	// left out; W3.3) and its wind (DATA: the speed 0-255, the direction 0-255 for a full turn).
 	struct Air
 	{
 		float fogDay = 0.0f;
 		float fogNight = 0.0f;
 		std::uint8_t windSpeed = 0;
 		std::uint8_t windDirection = 0;
+		float extinctionDay = 0.0f;
+		float extinctionNight = 0.0f;
 	};
 
 	// The air as the description's physical parameters (Description.h).
@@ -166,15 +169,26 @@ namespace cs::weather
 	// the extinction goes as one over the visibility (Koschmieder), so the haze is the reference's over it. Each game sets its
 	// own scale (the base game's clear sky reaches half by 37000 units, NAC's by 70000: 3 and 5.6 km of visibility, where a
 	// real clear day sees 20 to 50), so only the ratio carries over. Within 0.125 to 1.33: from 8 times the clear sky's haze to
-	// three quarters of it, the range before W3.1; 1 without a reference. The record's wind speed moved the clouds at 4 to
-	// 20 m/s: that is the wind at their 1.5 km base, 2.05 times the 10 m wind on Description.h's power law (WindAt).
-	inline AirParameters ReadAirParameters(const Air& a_weather, const Air* a_reference)
+	// three quarters of it, the range before W3.1; 1 without a reference.
+	// a_fromExtinction (W3.3, SetVisibilityFromExtinction): the clear sky's fog extinction over the weather's instead, so
+	// the visibility is the air's alone: a low power's immediate veil (rain, fog) puts the half distance inside the veil
+	// (NAC's fog weather: 20 m, eight times the clear sky's haze) while the air beyond it is 1.5 times the clear sky's.
+	// Within 0.05 (the description's floor) to 1.33.
+	// The record's wind speed moved the clouds at 4 to 20 m/s: that is the wind at their 1.5 km base, 2.05 times the 10 m
+	// wind on Description.h's power law (WindAt).
+	inline AirParameters ReadAirParameters(const Air& a_weather, const Air* a_reference, bool a_fromExtinction = false)
 	{
 		AirParameters air;
 		const auto ratio = [](float a_half, float a_clear) {
 			return a_half > 0.0f && a_clear > 0.0f ? std::clamp(a_half / a_clear, 0.125f, 4.0f / 3.0f) : 1.0f;
 		};
-		if (a_reference) {
+		const auto extinctionRatio = [](float a_extinction, float a_clear) {
+			return a_extinction > 0.0f && a_clear > 0.0f ? std::clamp(a_clear / a_extinction, 0.05f, 4.0f / 3.0f) : 1.0f;
+		};
+		if (a_reference && a_fromExtinction) {
+			air.visibility = extinctionRatio(a_weather.extinctionDay, a_reference->extinctionDay);
+			air.visibilityNight = extinctionRatio(a_weather.extinctionNight, a_reference->extinctionNight);
+		} else if (a_reference) {
 			air.visibility = ratio(a_weather.fogDay, a_reference->fogDay);
 			air.visibilityNight = ratio(a_weather.fogNight, a_reference->fogNight);
 		}

@@ -133,6 +133,20 @@ namespace cs::weather
 	const RE::TESWeather* ClearReference(const RE::TESClimate* a_climate, bool* a_fromPacks = nullptr);
 	// The luminance of a weather's packed sunlight color at its day time (TESWeather::colorData).
 	float DaySunlight(const RE::TESWeather& a_weather);
+	// The air of a climate's clear-sky reference (ClearReference), the world haze's calibration (weather framework W3.3):
+	// its fog curve's extinction by day and by night (per km, FogFit.h), against which the description's visibility is read
+	// (Analyzer.h ReadAirParameters). Zero without a reference.
+	struct ClearAir
+	{
+		float day = 0.0f;
+		float night = 0.0f;
+	};
+	ClearAir ClearAirOf(const RE::TESClimate* a_climate);
+	// How the description's record level reads a weather's visibility (weather framework W3.3; Sky & Atmosphere's ModelFog
+	// sets it every frame): from its fog curve's extinction over the clear sky's (FogFit.h) instead of its half distance's.
+	// Off until reviewed.
+	void SetVisibilityFromExtinction(bool a_on);
+	[[nodiscard]] bool VisibilityFromExtinction();
 	// What the inferrer reads from a weather record.
 	Record ReadRecord(const RE::TESWeather& a_weather);
 

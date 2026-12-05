@@ -12,6 +12,7 @@
 #include "World/Sky.h"
 #include "World/Weather/Classify.h"
 #include "World/Weather/Core.h"
+#include "World/Weather/FogFit.h"
 
 #include "RE/T/TES.h"
 #include "RE/T/TESObjectCELL.h"
@@ -50,82 +51,8 @@ namespace cs::features
 			return std::pow(10.0f, -0.4f * (0.026f * angle + 4e-9f * angle * angle * angle * angle));
 		}
 
-		// The stock fog min(((d - near) / (far - near))^power, max) as a medium: a uniform extinction sigma (per km) plus a
-		// veil, a thin layer of optical depth `veil` between near and near + width (VeilWidth) in front of the camera,
-		// fitted in least squares over log-spaced distances between a_from and a_to (world units). Low powers are an
-		// immediate veil that then grows slowly (NAC's fog weather: power 0.08 is 60 percent at 30 m and 92 at 3 km); a
-		// lone exponential either misses the veil or walls off everything past 250 m. Powers of 1 and up fit no veil.
-		struct FogFit
-		{
-			float sigma = 0.0f;
-			float veil = 0.0f;
-		};
-
-		float VeilWidth(float a_near, float a_from) { return (std::max)(a_near, a_from); }
-
-		FogFit FitFog(float a_near, float a_far, float a_power, float a_max, float a_from, float a_to)
-		{
-			constexpr int kSamples = 12;
-			std::array<float, kSamples> distance{}, target{}, ramp{};
-			const float width = VeilWidth(a_near, a_from);
-			for (int i = 0; i < kSamples; ++i) {
-				distance[i] = a_from * std::pow(a_to / a_from, i / (kSamples - 1.0f));
-				const float x = std::clamp((distance[i] - a_near) / (std::max)(a_far - a_near, 1.0f), 0.0f, 1.0f);
-				target[i] = (std::min)(std::pow(x, a_power), a_max);
-				ramp[i] = std::clamp((distance[i] - a_near) / width, 0.0f, 1.0f);
-			}
-			const auto error = [&](float a_logSigma, float a_veil) {
-				const float sigma = std::exp(a_logSigma);
-				float sum = 0.0f;
-				for (int i = 0; i < kSamples; ++i) {
-					const float fog = (std::min)(1.0f - std::exp(-a_veil * ramp[i] - sigma * distance[i] * kUnitsToKm), a_max);
-					sum += (fog - target[i]) * (fog - target[i]);
-				}
-				return sum;
-			};
-			FogFit best;
-			float bestError = (std::numeric_limits<float>::max)();
-			for (int v = 0; v <= 60; ++v) {
-				const float veil = 0.05f * v;
-				float low = std::log(1e-4f), high = std::log(1e3f);
-				for (int step = 0; step < 40; ++step) {
-					const float a = low + (high - low) * 0.381966f, b = low + (high - low) * 0.618034f;
-					if (error(a, veil) < error(b, veil))
-						high = b;
-					else
-						low = a;
-				}
-				const float logSigma = 0.5f * (low + high);
-				if (const float e = error(logSigma, veil); e < bestError) {
-					bestError = e;
-					best = { std::exp(logSigma), veil };
-				}
-			}
-			return best;
-		}
-
-		// The fit runs once per distinct fog (a weather's day and night values are fitted apart and blended).
-		FogFit CachedFogFit(float a_near, float a_far, float a_power, float a_max, float a_from, float a_to)
-		{
-			struct Entry
-			{
-				std::array<float, 6> key{};
-				FogFit fit;
-			};
-			static std::mutex mutex;
-			static std::array<Entry, 16> cache{};
-			static std::size_t used = 0, next = 0;
-			const std::array<float, 6> key{ a_near, a_far, a_power, a_max, a_from, a_to };
-			std::scoped_lock lock(mutex);
-			for (std::size_t i = 0; i < used; ++i)
-				if (cache[i].key == key)
-					return cache[i].fit;
-			const FogFit fit = FitFog(a_near, a_far, a_power, a_max, a_from, a_to);
-			cache[next] = { key, fit };
-			next = (next + 1) % cache.size();
-			used = (std::min)(used + 1, cache.size());
-			return fit;
-		}
+		// The weather's fog curve as a medium: cs::weather::fog (World/Weather/FogFit.h) fits it, the weather core's own.
+		namespace fogfit = cs::weather::fog;
 
 		// The weather's FO4 fog as an exponential height fog: extinction and near veil fitted to the stock curve over 30 m
 		// to 3 km (FitFog). The height profile comes from the near height mid and range
@@ -160,11 +87,11 @@ namespace cs::features
 			const float power = (std::max)(a_fog[4 + n], 0.01f);
 			shape.maxOpacity = std::clamp(a_fog[6 + n], 0.05f, 1.0f);
 			constexpr float kFrom = 2100.0f, kTo = 210000.0f;
-			const FogFit fit = CachedFogFit(nearDistance, farDistance, power, shape.maxOpacity, kFrom, kTo);
+			const auto fit = fogfit::CachedFit(nearDistance, farDistance, power, shape.maxOpacity, kFrom, kTo);
 			shape.sigma = fit.sigma;
 			shape.veil = fit.veil;
 			shape.veilStart = nearDistance;
-			shape.veilWidth = VeilWidth(nearDistance, kFrom);
+			shape.veilWidth = fogfit::VeilWidth(nearDistance, kFrom);
 			shape.base = a_fog[8 + 2 * n];
 			shape.height = (std::max)(a_fog[9 + 2 * n] / 3.0f, 1.0f);
 			shape.floor = std::clamp(a_fog[12 + n], 0.0f, 1.0f);
@@ -201,11 +128,11 @@ namespace cs::features
 			shape.maxOpacity = std::clamp(a_data.fogClamp > 0.0f ? a_data.fogClamp : 1.0f, 0.05f, 1.0f);
 			// Interiors are seen from 1 m to 60 m.
 			constexpr float kFrom = 70.0f, kTo = 4200.0f;
-			const FogFit fit = CachedFogFit(nearDistance, farDistance, power, shape.maxOpacity, kFrom, kTo);
+			const auto fit = fogfit::CachedFit(nearDistance, farDistance, power, shape.maxOpacity, kFrom, kTo);
 			shape.sigma = fit.sigma;
 			shape.veil = fit.veil;
 			shape.veilStart = nearDistance;
-			shape.veilWidth = VeilWidth(nearDistance, kFrom);
+			shape.veilWidth = fogfit::VeilWidth(nearDistance, kFrom);
 			shape.base = a_data.fogHeightMid;
 			shape.height = (std::max)(a_data.fogHeightRange / 3.0f, 1.0f);
 			shape.floor = a_data.fogHeightRange > 0.0f ? std::clamp(a_data.fogHighDensityScale, 0.0f, 1.0f) : 1.0f;
@@ -333,6 +260,9 @@ namespace cs::features
 			const auto previousTraits = cs::weather::TraitsOf(previousWeather);
 			// The weather core's description: the current weather's, blended through the transition (Weather/*.toml, the
 			// record level, your edits).
+			// ModelFog (W3.3): the record level reads a weather's visibility from its fog curve's extinction (the air's alone,
+			// its near veil left out) instead of its half distance.
+			cs::weather::SetVisibilityFromExtinction(_settings.modelFog);
 			const auto description = cs::weather::CurrentDescription();
 			// The haze from its visibility against the climate's clear sky: the extinction goes as one over the visibility
 			// (Koschmieder), which moves between night and day with the sun.
@@ -351,6 +281,15 @@ namespace cs::features
 			_inputs.fogInverseHeight = 1.0f / (std::max)(fog.height * kUnitsToKm, 1e-4f);
 			_inputs.fogMaxOpacity = fog.maxOpacity;
 			_inputs.fogSkyDistance = fog.farDistance * kUnitsToKm;
+			// ModelFog (W3.3): the air's extinction is the description's, its one knob for the sky's haze and the world's: the
+			// climate's clear sky's (the world haze's calibration, its fog curve's extinction: the world's distances are
+			// compressed, so it is 90 to 170 times the sky's aerosol at the ground) over the visibility. The record's fit
+			// keeps the near veil, the height profile and the cap until they enter the description.
+			if (_settings.modelFog) {
+				const auto clearAir = cs::weather::ClearAirOf(sky->currentClimate);
+				if (clearAir.day > 0.0f && clearAir.night > 0.0f)
+					_inputs.fogSigma = std::lerp(clearAir.night, clearAir.day, day) / (std::max)(_inputs.visibility, 0.05f);
+			}
 			// The authored fog color (FO4 radiance of fully fogged pixels), for weathers that keep their authored sky.
 			if (const auto* weather = currentWeather) {
 				_fogScaleLog = { weather->fogColorScales[0][1], weather->fogColorScales[0][3], weather->fogColorScales[1][1], weather->fogColorScales[1][3] };

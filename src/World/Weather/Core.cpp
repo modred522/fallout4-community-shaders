@@ -7,6 +7,7 @@
 #include "World/Sky.h"
 #include "World/Weather.h"
 #include "World/Weather/Classify.h"
+#include "World/Weather/FogFit.h"
 #include "World/Weather/Transition.h"
 #include "World/WeatherControl.h"
 
@@ -303,15 +304,18 @@ namespace cs::weather
 		}
 
 		// A weather record's air (Analyzer.h Air): its fog's half distances by day and night (FNAM: day near, day far, night
-		// near, night far, day power, night power) and its wind (DATA).
+		// near, night far, day power, night power), its fog curve's extinction (FogFit.h) and its wind (DATA).
 		Air ReadAir(const RE::TESWeather& a_weather)
 		{
 			const auto* fog = a_weather.fogData;
 			const auto* data = a_weather.weatherData;
 			return { classify::FogHalfDistance(fog[0], fog[1], fog[4]), classify::FogHalfDistance(fog[2], fog[3], fog[5]),
 				static_cast<std::uint8_t>(data[static_cast<int>(RE::TESWeather::WeatherData::kWindSpeed)]),
-				static_cast<std::uint8_t>(data[static_cast<int>(RE::TESWeather::WeatherData::kWindDir)]) };
+				static_cast<std::uint8_t>(data[static_cast<int>(RE::TESWeather::WeatherData::kWindDir)]),
+				fog::CachedFit(fog::CurveOf(fog, false)).sigma, fog::CachedFit(fog::CurveOf(fog, true)).sigma };
 		}
+
+		std::atomic<bool> g_visibilityFromExtinction{ false };
 
 		// The description's record level (W3.1): the air a weather's record gives as physical parameters, its visibility
 		// against the clear-sky reference of the climate it is shown in (the one the sun calibration reads; the packs' where
@@ -324,7 +328,7 @@ namespace cs::weather
 			const auto* sky = RE::Sky::GetSingleton();
 			const auto* reference = PickClearReference(*GetCatalog(), sky ? sky->currentClimate : nullptr, nullptr);
 			const Air clear = reference ? ReadAir(*reference) : Air{};
-			const auto air = ReadAirParameters(ReadAir(*weather), reference ? &clear : nullptr);
+			const auto air = ReadAirParameters(ReadAir(*weather), reference ? &clear : nullptr, VisibilityFromExtinction());
 			a_values.visibility = air.visibility;
 			a_values.visibilityNight = air.visibilityNight;
 			a_values.windSpeed = air.windSpeed;
@@ -590,6 +594,25 @@ namespace cs::weather
 	const RE::TESWeather* ClearReference(const RE::TESClimate* a_climate, bool* a_fromPacks)
 	{
 		return PickClearReference(*GetCatalog(), a_climate, a_fromPacks);
+	}
+
+	ClearAir ClearAirOf(const RE::TESClimate* a_climate)
+	{
+		const auto* reference = PickClearReference(*GetCatalog(), a_climate, nullptr);
+		if (!reference)
+			return {};
+		const Air air = ReadAir(*reference);
+		return { air.extinctionDay, air.extinctionNight };
+	}
+
+	void SetVisibilityFromExtinction(bool a_on)
+	{
+		g_visibilityFromExtinction.store(a_on, std::memory_order_relaxed);
+	}
+
+	bool VisibilityFromExtinction()
+	{
+		return g_visibilityFromExtinction.load(std::memory_order_relaxed);
 	}
 
 	void ShowForReview(RE::TESWeather* a_weather, float a_hour)

@@ -31,6 +31,7 @@
 #include "World/Weather/Classify.h"
 #include "World/Weather/DayPhase.h"
 #include "World/Weather/Description.h"
+#include "World/Weather/FogFit.h"
 #include "World/Weather/Group.h"
 #include "World/Weather/Transition.h"
 

@@ -337,6 +337,18 @@ namespace
 		const auto calm = cs::weather::ReadAirParameters(Air{ 90000.0f, 0.0f, 0, 0 }, &clear);
 		CHECK(near(calm.visibility, 4.0f / 3.0f) && calm.visibilityNight == 1.0f && near(calm.windSpeed, 4.0f / std::pow(150.0f, 1.0f / 7.0f)));
 		CHECK(cs::weather::ReadAirParameters(Air{ 18544.5f, 1000.0f, 0, 0 }, nullptr).visibility == 1.0f);
+		// W3.3: from the fog curve's extinction (FogFit.h) instead. NAC's clear sky fits 0.392 per km and a 0.25 veil, its
+		// fog weather 0.574 and a 1.2 veil: the air 1.46 times the clear sky's, where the half distance (20 m, inside the
+		// veil) gave eight times.
+		const auto curve = cs::weather::fog::FitCurve(980.0f, 600000.0f, 0.32f, 0.85f);
+		CHECK(near(curve.veil, 0.25f) && std::abs(curve.sigma - 0.392f) < 0.01f);
+		const Air clearAir{ 70000.0f, 70000.0f, 0, 0, 0.392f, 0.392f };
+		const auto foggy = cs::weather::ReadAirParameters(Air{ 1400.0f, 1400.0f, 0, 0, 0.574f, 0.0f }, &clearAir, true);
+		CHECK(near(foggy.visibility, 0.392f / 0.574f) && foggy.visibilityNight == 1.0f);
+		CHECK(near(cs::weather::ReadAirParameters(Air{ 1400.0f, 1400.0f, 0, 0, 0.574f, 0.574f }, &clearAir, false).visibility, 0.125f));
+		// Within 0.05 to 1.33: the base game's radiation storm (28.6 per km) against its clear sky (0.761).
+		CHECK(cs::weather::ReadAirParameters(Air{ 0.0f, 0.0f, 0, 0, 28.6f, 0.1f }, &clearAir, true).visibility == 0.05f);
+		CHECK(near(cs::weather::ReadAirParameters(Air{ 0.0f, 0.0f, 0, 0, 28.6f, 0.1f }, &clearAir, true).visibilityNight, 4.0f / 3.0f));
 		Description air{};
 		air.windSpeed = 4.0f;
 		air.visibility = 1.0f;
