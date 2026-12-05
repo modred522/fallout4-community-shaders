@@ -235,7 +235,8 @@ namespace cs::features
 	// light times the day imagespace's HDR sunlight scale; the light's dimmer is 1) over this model's transmittance at the
 	// climate's noon sun, from sea level through the reference's own haze, so at noon on a clear day the sky's sun is the
 	// game's. The weather enters as a grey factor, its day sunlight over the reference's, at most 1 (clouds and fog only take
-	// light away), standing in for its clouds until the cloud decks (W3); SunFromClearSky leaves it at 1. Only directions,
+	// light away), standing in for its clouds until the cloud decks (W3); SunFromClearSky leaves it at 1, and so does
+	// CloudDeckSky, whose deck takes the light away instead (with both the same clouds dimmed the sun twice). Only directions,
 	// scales and greys come from the game, never its colors: UE's SkyAtmosphere and upstream Physical Sky also keep the sun
 	// above the atmosphere fixed and light the ground through the transmittance.
 	Atmosphere::FixedSunReading Atmosphere::ReadFixedSun() const
@@ -251,7 +252,7 @@ namespace cs::features
 		const float transmittance = TransmittanceLuminance(0.0f, (std::max)(reading.noonZ, 0.08f), MakeMedium(_settings, 1.0f));
 		reading.top = daylight.clearDaySunlight / (std::max)(transmittance, 0.05f);
 		const float ratio = daylight.DayRatio();
-		reading.factor = _settings.sunFromClearSky || !(ratio > 0.0f) ? 1.0f : (std::min)(ratio, 1.0f);
+		reading.factor = _settings.sunFromClearSky || _settings.cloudDeckSky || !(ratio > 0.0f) ? 1.0f : (std::min)(ratio, 1.0f);
 		reading.illuminance = reading.top * reading.factor;
 		reading.valid = std::isfinite(reading.illuminance) && reading.illuminance > 0.0f;
 		return reading;
@@ -409,8 +410,9 @@ namespace cs::features
 			const auto keptOf = [](const cs::weather::TraitsPtr& a_traits) { return a_traits ? cs::weather::DescriptionOf(*a_traits).authoredSky : 0.0f; };
 			const float keptPrevious = keptOf(previousTraits), keptCurrent = keptOf(currentTraits);
 			const auto kept = [&](const cs::weather::TraitsPtr& a_traits) { return a_traits == currentTraits ? keptCurrent : keptPrevious; };
-			// The kept weathers, fog weathers (their daytime fog, classify::Foggy), and rain and snow unless the clouds draw
-			// in them (CloudPrecipitation) keep their 2D layers.
+			// The kept weathers, fog weathers (their daytime fog, classify::Foggy, until the fog layers (W3.3) are thick
+			// enough to hide the clouds themselves), and rain and snow unless the clouds draw in them (CloudPrecipitation)
+			// keep their 2D layers.
 			const auto cloudSuppress = [&](const cs::weather::TraitsPtr& a_traits) {
 				if (!a_traits)
 					return 0.0f;

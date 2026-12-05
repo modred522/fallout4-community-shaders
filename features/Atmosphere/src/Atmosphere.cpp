@@ -298,7 +298,7 @@ namespace cs::features
 
 		// Texel 0 the mean radiance over the sphere, 1-3 its first moment per axis (L1 harmonics: the clouds' sky light by direction),
 		// 4 the light on a level white surface above the clouds (an overcast deck's colour).
-		_ambient = cs::render::CreateComputeTexture(5, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, "Atmosphere/Ambient");
+		_ambient = cs::render::CreateComputeTexture(7, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, "Atmosphere/Ambient");
 		const D3D11_TEXTURE3D_DESC aerial{
 			.Width = kAerialSize,
 			.Height = kAerialSize,
@@ -462,9 +462,9 @@ namespace cs::features
 			_inputs.moonIlluminance, _inputs.moonVisible ? "visible" : "hidden", _inputs.cameraAltitudeKm, _inputs.visibility, _inputs.weatherHaze,
 			_inputs.skySaturation, _inputs.weatherSkyBlend, _inputs.sunriseBegin, _inputs.sunriseEnd, _inputs.sunsetBegin, _inputs.sunsetEnd, _inputs.twilightLift * 180.0f / kPi,
 			_inputs.physicalLuminance, _inputs.ambientSkyLuminance, _inputs.brightnessScale, _inputs.groundSunScale, _inputs.groundSunGain, _cloudOcclusion, _cloudContrast, _cloudLitOpacity);
-		CS_LOG_EVERY_MS(L, 3000, spdlog::level::info, "Sky & Atmosphere: weather {:08X}, interior {}, fog sigma {:.3f}/km, veil {:.2f}, max {:.2f}, authored fog ({:.3f}, {:.3f}, {:.3f}), scales near day {:.2f} night {:.2f} far day {:.2f} night {:.2f}, cloud template {} (from {}) coverage {:.2f} type {:.2f} base {:.2f} km thickness {:.2f} km density {:.0f} suppressed {:.2f}",
+		CS_LOG_EVERY_MS(L, 3000, spdlog::level::info, "Sky & Atmosphere: weather {:08X}, interior {}, fog sigma {:.3f}/km, veil {:.2f}, max {:.2f}, authored fog ({:.3f}, {:.3f}, {:.3f}), scales near day {:.2f} night {:.2f} far day {:.2f} night {:.2f}, cloud template {} (from {}) coverage {:.2f} type {:.2f} base {:.2f} km thickness {:.2f} km density {:.0f} suppressed {:.2f}, deck {:.2f} tau {:.1f}",
 			_inputs.weatherID, _inputs.interior, _inputs.fogSigma, _inputs.fogVeil, _inputs.fogMaxOpacity, _inputs.authoredFog.x, _inputs.authoredFog.y, _inputs.authoredFog.z, _fogScaleLog[0], _fogScaleLog[1], _fogScaleLog[2], _fogScaleLog[3],
-			_inputs.cloudTemplate, _inputs.cloudLastTemplate, _inputs.cloudCoverage, _inputs.cloudType, _inputs.cloudBase, _inputs.cloudThickness, _inputs.cloudDensity, _inputs.cloudSuppress);
+			_inputs.cloudTemplate, _inputs.cloudLastTemplate, _inputs.cloudCoverage, _inputs.cloudType, _inputs.cloudBase, _inputs.cloudThickness, _inputs.cloudDensity, _inputs.cloudSuppress, _inputs.deckShare, _inputs.deckOpticalDepth);
 		try {
 			RenderLuts(context, _params);
 		} catch (const std::exception& e) {
@@ -547,6 +547,9 @@ namespace cs::features
 		a_sink.Field("noon_sun_z", static_cast<double>(_fixedSun.noonZ));
 		a_sink.Field("visibility", static_cast<double>(_inputs.visibility));
 		a_sink.Field("weather_haze", static_cast<double>(_inputs.weatherHaze));
+		a_sink.Field("deck_share", static_cast<double>(_inputs.deckShare));
+		a_sink.Field("deck_optical_depth", static_cast<double>(_inputs.deckOpticalDepth));
+		a_sink.Field("physical_luminance", static_cast<double>(_inputs.physicalLuminance));
 		a_sink.Field("medium_rebuilds", static_cast<std::int64_t>(_mediumTask.runs));
 		cs::render::profiling::CollectPassTimings(a_sink, *this);
 	}
@@ -558,6 +561,9 @@ namespace cs::features
 										 .c_str());
 		dmui::ui::TextDisabled("%s", std::format("Sun illuminance {:.3f}, moon {:.4f}, visibility {:.2f}, weather haze {:.2f}",
 										 _inputs.sunIlluminance, _inputs.moonIlluminance, _inputs.visibility, _inputs.weatherHaze)
+										 .c_str());
+		dmui::ui::TextDisabled("%s", std::format("Cloud deck {:.2f}, optical depth {:.1f}; physical sky luminance {:.4f}", _inputs.deckShare, _inputs.deckOpticalDepth,
+										 _inputs.physicalLuminance)
 										 .c_str());
 	}
 

@@ -76,6 +76,8 @@ float2 DiscPoint(uint a_index)
 					const float composite = Atmosphere::SampleCloudHistory(CloudHistory, LinearSampler, dir).a;
 					visible = composite * Atmosphere::CloudVisibility(dir);
 				}
+				// A cloud deck past the volumetric clouds' reach (FO4/Atmosphere/Deck.hlsli).
+				visible *= Atmosphere::DeckVisibility(Atmosphere::Current(), Atmosphere::CurrentFrame(), dir);
 			}
 		}
 	}

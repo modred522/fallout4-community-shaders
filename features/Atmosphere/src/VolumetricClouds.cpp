@@ -34,9 +34,10 @@ namespace cs::features::atmosphere
 		constexpr auto kNoisePath = L"Data\\Shaders\\FO4\\Atmosphere\\CloudNoiseCS.hlsl";
 		constexpr auto kTracePath = L"Data\\Shaders\\FO4\\Atmosphere\\CloudTraceCS.hlsl";
 		constexpr auto kCompositePath = L"Data\\Shaders\\FO4\\Atmosphere\\CloudCompositePS.hlsl";
-		// The atmosphere's slots in the trace, as the fog consumers bind them (Fog.hlsli).
-		constexpr UINT kTransmittanceSlot = 92;
-		constexpr UINT kAmbientSlot = 95;
+		// The atmosphere's slots in the trace, as the fog consumers bind them (Fog.hlsli): the transmittance, the sky view,
+		// the aerial perspective volume and the ambient; the froxel volume and the sky-fog cube.
+		constexpr UINT kSkySlot = cs::render::kAtmosphereSkySlot.first;
+		constexpr UINT kFroxelSlot = cs::render::kAtmosphereFroxelSlot.first;
 
 		winrt::com_ptr<ID3D11ComputeShader> CompileCompute(std::string_view a_name, const char* a_entry, const wchar_t* a_path, const cs::util::ShaderDefines& a_defines = {})
 		{
@@ -509,10 +510,10 @@ namespace cs::features::atmosphere
 			a_context->CSSetShaderResources(kHighCloudSlot, 1, &high);
 			ID3D11ShaderResourceView* blueNoise = _blueNoise.get();
 			a_context->CSSetShaderResources(kBlueNoiseSlot, 1, &blueNoise);
-			ID3D11ShaderResourceView* transmittance = a_views.transmittance;
-			ID3D11ShaderResourceView* ambient = a_views.ambient;
-			a_context->CSSetShaderResources(kTransmittanceSlot, 1, &transmittance);
-			a_context->CSSetShaderResources(kAmbientSlot, 1, &ambient);
+			ID3D11ShaderResourceView* sky[4]{ a_views.transmittance, a_views.skyView, a_views.aerial, a_views.ambient };
+			a_context->CSSetShaderResources(kSkySlot, 4, sky);
+			ID3D11ShaderResourceView* fog[2]{ a_views.froxel, a_views.skyFog };
+			a_context->CSSetShaderResources(kFroxelSlot, 2, fog);
 			ID3D11UnorderedAccessView* uavs[2]{ _cloud->uav.get(), _depth->uav.get() };
 			a_context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
 			a_context->CSSetShader(_traceCS.get(), nullptr, 0);
@@ -521,8 +522,8 @@ namespace cs::features::atmosphere
 			a_context->CSSetUnorderedAccessViews(0, 2, noUAVs, nullptr);
 			ID3D11ShaderResourceView* noSRVs[5]{};
 			a_context->CSSetShaderResources(0, 5, noSRVs);
-			a_context->CSSetShaderResources(kTransmittanceSlot, 1, noSRVs);
-			a_context->CSSetShaderResources(kAmbientSlot, 1, noSRVs);
+			a_context->CSSetShaderResources(kSkySlot, 4, noSRVs);
+			a_context->CSSetShaderResources(kFroxelSlot, 2, noSRVs);
 			a_context->CSSetShaderResources(kHighCloudSlot, 1, noSRVs);
 			a_context->CSSetShaderResources(kBlueNoiseSlot, 1, noSRVs);
 		}
@@ -573,10 +574,10 @@ namespace cs::features::atmosphere
 			a_context->CSSetShaderResources(kProfileSlot, 1, &profile);
 			ID3D11ShaderResourceView* high = _highClouds.get();
 			a_context->CSSetShaderResources(kHighCloudSlot, 1, &high);
-			ID3D11ShaderResourceView* transmittance = a_views.transmittance;
-			ID3D11ShaderResourceView* ambient = a_views.ambient;
-			a_context->CSSetShaderResources(kTransmittanceSlot, 1, &transmittance);
-			a_context->CSSetShaderResources(kAmbientSlot, 1, &ambient);
+			ID3D11ShaderResourceView* sky[4]{ a_views.transmittance, a_views.skyView, a_views.aerial, a_views.ambient };
+			a_context->CSSetShaderResources(kSkySlot, 4, sky);
+			ID3D11ShaderResourceView* fog[2]{ a_views.froxel, a_views.skyFog };
+			a_context->CSSetShaderResources(kFroxelSlot, 2, fog);
 			ID3D11UnorderedAccessView* uavs[6]{ nullptr, nullptr, nullptr, nullptr, nullptr, _cloudCubeUAV.get() };
 			a_context->CSSetUnorderedAccessViews(0, 6, uavs, nullptr);
 			a_context->CSSetShader(_cloudCubeCS.get(), nullptr, 0);
@@ -585,8 +586,8 @@ namespace cs::features::atmosphere
 			a_context->CSSetUnorderedAccessViews(0, 6, noUAVs, nullptr);
 			ID3D11ShaderResourceView* noSRVs[4]{};
 			a_context->CSSetShaderResources(0, 4, noSRVs);
-			a_context->CSSetShaderResources(kTransmittanceSlot, 1, noSRVs);
-			a_context->CSSetShaderResources(kAmbientSlot, 1, noSRVs);
+			a_context->CSSetShaderResources(kSkySlot, 4, noSRVs);
+			a_context->CSSetShaderResources(kFroxelSlot, 2, noSRVs);
 			a_context->CSSetShaderResources(kHighCloudSlot, 1, noSRVs);
 			_traceCB->Update(data);
 			_cloudCubeFaces = (std::min)(_cloudCubeFaces + 1, 6u);

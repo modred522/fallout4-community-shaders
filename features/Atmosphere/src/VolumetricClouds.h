@@ -61,6 +61,12 @@ namespace cs::features::atmosphere
 	{
 		ID3D11ShaderResourceView* transmittance = nullptr;
 		ID3D11ShaderResourceView* ambient = nullptr;
+		// The fog consumers' other lookups (FO4/Atmosphere/Fog.hlsli; null while missing): the air and the fog over the
+		// clouds under the cloud deck model (CloudTraceCS.hlsl AirOver).
+		ID3D11ShaderResourceView* skyView = nullptr;
+		ID3D11ShaderResourceView* aerial = nullptr;
+		ID3D11ShaderResourceView* froxel = nullptr;
+		ID3D11ShaderResourceView* skyFog = nullptr;
 		ID3D11ShaderResourceView* layerOcclusion = nullptr;  // Cloud Shadows' cube of the game's 2D layers
 	};
 

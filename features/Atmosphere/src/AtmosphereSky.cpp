@@ -4,6 +4,7 @@
 #include "AtmosphereInternal.h"
 
 #include "Celestial.h"
+#include "CloudDeck.h"
 #include "Render/Annotation.h"
 #include "Render/Engine.h"
 #include "Render/FrameBuffer.h"
@@ -169,6 +170,68 @@ namespace cs::features
 			float _value = 0.0f;
 		};
 
+		// The clear sky's irradiance on a level surface per unit of the light's illuminance above the atmosphere: its single
+		// scattering over three rings of zenith cosine (0.88, 0.57 and 0.23, the cosine-weighted centres of the bands 0.75 to
+		// 1, 0.35 to 0.75 and 0 to 0.35, weighted pi (b^2 - a^2)) at four azimuths from the light. What lights a cloud deck
+		// from above besides the beam (CloudDeckSky; the follow's deck factor in BuildParams).
+		float SkyIrradiance(float a_altitudeKm, const DirectX::XMFLOAT3& a_light, const Medium& a_medium)
+		{
+			constexpr float kRings[3][2]{ { 0.881f, 1.3744f }, { 0.574f, 1.3823f }, { 0.233f, 0.3848f } };
+			const float horizontal = std::sqrt(a_light.x * a_light.x + a_light.y * a_light.y);
+			const float ax = horizontal > 1e-5f ? a_light.x / horizontal : 1.0f;
+			const float ay = horizontal > 1e-5f ? a_light.y / horizontal : 0.0f;
+			float irradiance = 0.0f;
+			for (const auto& ring : kRings) {
+				const float s = std::sqrt(1.0f - ring[0] * ring[0]);
+				const DirectX::XMFLOAT3 views[4]{ { ax * s, ay * s, ring[0] }, { -ay * s, ax * s, ring[0] }, { -ax * s, -ay * s, ring[0] }, { ay * s, -ax * s, ring[0] } };
+				float sum = 0.0f;
+				for (const auto& view : views)
+					sum += SingleScattering(a_altitudeKm, view, a_light, a_medium);
+				irradiance += ring[1] * sum / 4.0f;
+			}
+			return irradiance;
+		}
+
+		// SkyIrradiance again only when the light has moved by a thousandth or the air has changed: the sun creeps every
+		// frame, and twelve single-scattering rays a frame are not needed for a factor the follow smooths over half a second.
+		class SkyIrradianceCache
+		{
+		public:
+			float Get(float a_altitudeKm, const DirectX::XMFLOAT3& a_light, const Medium& a_medium)
+			{
+				const float moved = std::abs(_light.x - a_light.x) + std::abs(_light.y - a_light.y) + std::abs(_light.z - a_light.z);
+				if (!_valid || moved > 1e-3f || std::abs(_altitudeKm - a_altitudeKm) > 1e-3f || std::memcmp(&_medium, &a_medium, sizeof(Medium)) != 0) {
+					_value = SkyIrradiance(a_altitudeKm, a_light, a_medium);
+					_valid = true;
+					_altitudeKm = a_altitudeKm;
+					_light = a_light;
+					_medium = a_medium;
+				}
+				return _value;
+			}
+
+		private:
+			bool _valid = false;
+			float _altitudeKm = 0.0f;
+			DirectX::XMFLOAT3 _light{};
+			Medium _medium{};
+			float _value = 0.0f;
+		};
+
+		// The sky under a cloud deck at MeanSkyLuminance's five directions (the zenith and four 15 degrees up) per unit of
+		// one light's illuminance above the atmosphere: the deck's base, the CIE overcast sky, lit by what the deck passes of
+		// the light's beam (a_beamTop, its level irradiance over the deck) and of the clear sky's light (a_skyTop), the ground
+		// (albedo a_albedo) and the base reflecting between them (CloudDeck.h; on the GPU FO4/Atmosphere/Deck.hlsli).
+		float DeckMeanSky(const atmosphere::deck::Deck& a_deck, const atmosphere::deck::Passage& a_pass, float a_beamTop, float a_skyTop, float a_albedo)
+		{
+			namespace deck = atmosphere::deck;
+			const float direct = a_beamTop * a_pass.direct;
+			const float diffuse = a_beamTop * a_pass.diffuse + a_skyTop * deck::SkyTransmittance(a_deck.layer);
+			const float down = (direct + diffuse) * deck::Interreflection(a_deck.layer, a_albedo) - direct;
+			const float up15 = std::sin(15.0f * kPi / 180.0f);
+			return down * (deck::OvercastRadiance(1.0f) + 4.0f * deck::OvercastRadiance(up15)) / 5.0f;
+		}
+
 		// A direction raised by a_lift radians of elevation, its azimuth kept.
 		DirectX::XMFLOAT3 RaiseElevation(const DirectX::XMFLOAT3& a_dir, float a_lift)
 		{
@@ -235,16 +298,47 @@ namespace cs::features
 		p[ATMOSPHERE_ROW_GROUND] = { medium.groundAlbedo, medium.groundAlbedo, medium.groundAlbedo, medium.ozoneHalfWidth };
 		// The sky's sun raised to the climate's twilight (UpdateInputs; never above the horizon while the disc is down).
 		const auto skySun = RaiseElevation(_inputs.sunDir, _inputs.twilightLift);
+		// The volumetric clouds' deck from the weather's low layer as they draw it (its coverage, type, extinction and layer;
+		// CloudDeck.h LowDeck): its geometry and mean density, which the clouds' light rays go on through past their
+		// samples' reach, with or without the switch. Under CloudDeckSky (weather framework W3.2) its light model: how it
+		// passes the sky's sun, the moon and the sky; none without the switch, indoors, and for the share of the weather
+		// that keeps its authored sky.
+		namespace deck = atmosphere::deck;
+		const deck::Deck lowDeck = deck::LowDeck(std::clamp(_inputs.cloudCoverage * _settings.cloudCoverage, 0.0f, 1.0f), _inputs.cloudType, _inputs.cloudDensity,
+			_inputs.cloudBase, _inputs.cloudBase + _inputs.cloudThickness);
+		deck::Deck cloudDeck{};
+		if (_settings.cloudDeckSky && !_inputs.interior) {
+			cloudDeck = lowDeck;
+			cloudDeck.share *= 1.0f - std::clamp(_inputs.keptSkyBlend, 0.0f, 1.0f);
+		}
+		const auto sunPass = deck::Pass(cloudDeck.layer, skySun.z);
+		const auto moonPass = deck::Pass(cloudDeck.layer, _inputs.moonDir.z);
 		// Overall brightness: the physical mean (single scattering plus about 40 percent from higher orders) against the
 		// sky the game's ambient implies, followed by the chosen share of their log ratio and smoothed over half a second.
 		{
 			const float multiple = 1.0f + 0.4f * _settings.multipleScattering;
 			// Render thread only (BuildParams); the moon's term only while it shines (W0.4).
 			static MeanSkyCache sunMean, moonMean;
-			const float physical = (sun * sunMean.Get(_inputs.cameraAltitudeKm, skySun, medium) +
-									   (moon > 0.0f ? moon * moonMean.Get(_inputs.cameraAltitudeKm, _inputs.moonDir, medium) : 0.0f)) *
-			                           multiple * kPi * _settings.skyBrightness +
-			                       Luminance(glow * 0.5f, glow * 0.65f, glow);
+			float physical = (sun * sunMean.Get(_inputs.cameraAltitudeKm, skySun, medium) +
+								 (moon > 0.0f ? moon * moonMean.Get(_inputs.cameraAltitudeKm, _inputs.moonDir, medium) : 0.0f)) *
+			                     multiple * kPi * _settings.skyBrightness +
+			                 Luminance(glow * 0.5f, glow * 0.65f, glow);
+			// Under a cloud deck the mean is the deck's over its share (the clear sky's in the gaps), so the follow lifts a
+			// deck-lit sky toward the game's ambient as it lifts a clear one instead of dimming it a second time.
+			if (cloudDeck.share > 0.0f) {
+				static SkyIrradianceCache sunSky, moonSky;
+				const float altitude = _inputs.cameraAltitudeKm;
+				const auto under = [&](const DirectX::XMFLOAT3& a_light, const deck::Passage& a_pass, MeanSkyCache& a_mean, SkyIrradianceCache& a_sky) {
+					const float clear = a_mean.Get(altitude, a_light, medium) * multiple;
+					const float beamTop = TransmittanceLuminance(altitude, a_light.z, medium) * (std::max)(a_light.z, 0.0f);
+					const float covered = DeckMeanSky(cloudDeck, a_pass, beamTop, a_sky.Get(altitude, a_light, medium) * multiple, _settings.groundAlbedo);
+					return std::lerp(clear, covered, cloudDeck.share);
+				};
+				const float glowUnder = std::lerp(1.0f, deck::SkyTransmittance(cloudDeck.layer), cloudDeck.share);
+				physical = (sun * under(skySun, sunPass, sunMean, sunSky) + (moon > 0.0f ? moon * under(_inputs.moonDir, moonPass, moonMean, moonSky) : 0.0f)) *
+				               kPi * _settings.skyBrightness +
+				           Luminance(glow * 0.5f, glow * 0.65f, glow) * glowUnder;
+			}
 			_inputs.physicalLuminance = physical;
 			// NightFollowFade: the follow fades out as the sky's sun (the twilight lift's, which lights this sky) goes 11.5
 			// degrees under the horizon.
@@ -261,12 +355,15 @@ namespace cs::features
 		const float sunLight = _inputs.interior ? 0.0f : sun;
 		// White: the sun above the atmosphere has no colour of its own, the sky's come from the transmittance (W2.5).
 		p[ATMOSPHERE_ROW_SUN_LIGHT] = { sunLight, sunLight, sunLight, _settings.multipleScattering };
-		p[ATMOSPHERE_ROW_GROUND_SUN] = { _inputs.groundSunGain - 1.0f, 0.0f, 0.0f, 0.0f };
+		const bool deckModel = _settings.cloudDeckSky && !_inputs.interior;
+		p[ATMOSPHERE_ROW_LIGHT_SCALES] = { _inputs.groundSunGain - 1.0f, deck::SkyTransmittance(cloudDeck.layer), deckModel ? 1.0f : 0.0f, 0.0f };
 		p[ATMOSPHERE_ROW_MOON] = { _inputs.moonDir.x, _inputs.moonDir.y, _inputs.moonDir.z, kProducedMarker };
 		// FO4's lights carry no 1/pi (DFLight: diffuse = color * NdotL), so radiance is pi times the physical value.
 		const float moonLight = _inputs.interior ? 0.0f : moon;
 		p[ATMOSPHERE_ROW_MOON_LIGHT] = { moonLight, moonLight, moonLight, kPi * _settings.skyBrightness * _inputs.brightnessScale };
-		const float authored = (std::max)(_settings.authoredBlend, _inputs.weatherSkyBlend);
+		// The authored sky's and fog's share: under the cloud deck model only what the weather keeps (keep_layers) and
+		// AuthoredBlend's; the covered weathers' authored share (WeatherSkyBlend) is the model's.
+		const float authored = (std::max)(_settings.authoredBlend, deckModel ? _inputs.keptSkyBlend : _inputs.weatherSkyBlend);
 		// The share of that authored sky that keeps its colours: all of it, unless CoveredSkyGrey keeps them only for the
 		// tinted skies' part and AuthoredBlend's; the rest gives only its brightness (Fog.hlsli AuthoredSky).
 		const float authoredHue = !_settings.coveredSkyGrey || authored <= 0.0f ? 1.0f : (std::min)((std::max)(_settings.authoredBlend, _inputs.keptSkyBlend) / authored, 1.0f);
@@ -276,10 +373,16 @@ namespace cs::features
 		p[ATMOSPHERE_ROW_HEIGHT_FOG] = { _inputs.fogSigma * fogDensity, _inputs.fogFloor, _inputs.fogBase, _inputs.fogInverseHeight };
 		p[ATMOSPHERE_ROW_FOG_LOOK] = { _settings.fogAlbedo, _settings.fogPhase, _settings.fog ? _inputs.fogMaxOpacity : 0.0f, _settings.fog ? _inputs.fogSkyDistance : 0.0f };
 		const bool froxels = _settings.fog && _settings.volumetric && _froxelValid.load(std::memory_order_acquire);
-		p[ATMOSPHERE_ROW_VOLUMES] = { kAerialDistance, _settings.fog && _ambientValid && _aerialValid.load(std::memory_order_acquire) ? 1.0f : 0.0f,
+		// Under the cloud deck model the volumetric clouds take their haze from the volume (CloudTraceCS.hlsl AirOver): it
+		// reaches as far as they do.
+		const float aerialRange = deckModel ? (std::max)(kAerialDistance, _settings.cloudDistance) : kAerialDistance;
+		p[ATMOSPHERE_ROW_VOLUMES] = { aerialRange, _settings.fog && _ambientValid && _aerialValid.load(std::memory_order_acquire) ? 1.0f : 0.0f,
 			_settings.volumetricRange / 1000.0f, froxels ? 1.0f : 0.0f };
 		p[ATMOSPHERE_ROW_AUTHORED] = { _inputs.authoredFog.x, _inputs.authoredFog.y, _inputs.authoredFog.z, authored };
-		const bool clouds = _settings.cloudShadows && !_inputs.interior && _cloudMapReady.load(std::memory_order_acquire);
+		// The air and the fog take the clouds' shadows on the sun from the map; where the cloud deck replaces the 2D layers
+		// (CloudDeckSky) their map gives way with them, and the deck's mean shadows the sun (Deck.hlsli DeckShadow).
+		const bool clouds = _settings.cloudShadows && !_inputs.interior && _cloudMapReady.load(std::memory_order_acquire) &&
+		                    (_cloudMapVolumetric || cloudDeck.share <= 0.0f);
 		p[ATMOSPHERE_ROW_CLOUD_MAP] = { _cloudOriginX, _cloudOriginY, kCloudMapExtent, clouds ? 1.0f : 0.0f };
 		float skyFogWeight = 0.0f;
 		if (!_inputs.interior) {
@@ -292,11 +395,20 @@ namespace cs::features
 		}
 		_skyFogWeight.store(skyFogWeight, std::memory_order_relaxed);
 		p[ATMOSPHERE_ROW_SHARES] = { _settings.cloudShadowStrength, skyFogWeight * _settings.skyMatchedFog, skyFogWeight * _settings.skyMatchedHaze, _settings.fogDensity };
+		// FogGameAmbient's pull of the fog's and the clouds' sky light toward the game's ambient; none under the cloud deck
+		// model, whose light is its own.
 		p[ATMOSPHERE_ROW_GAME_AMBIENT] = { _ambientMean[0].load(std::memory_order_relaxed), _ambientMean[1].load(std::memory_order_relaxed), _ambientMean[2].load(std::memory_order_relaxed),
-			_settings.fogGameAmbient };
-		// The weather's 2D cloud layers give way where the volumetric clouds drew last frame.
+			deckModel ? 0.0f : _settings.fogGameAmbient };
+		// The weather's 2D cloud layers give way where the volumetric clouds drew last frame, and to the cloud deck the dome
+		// draws (CloudDeckSky): they stood in for the same clouds (their authored colours retinted by the light above them).
 		const float replaced = CloudLayersReplaced();
-		p[ATMOSPHERE_ROW_LAYERS] = { 1.0f - replaced, 0.0f, 0.0f, 0.0f };
+		// The deck's for the volumetric clouds (CloudTraceCS.hlsl): its mean density, and under the switch how much of the
+		// sun's and the moon's beam reaches the ground under it and its gaps, which the ground reflects onto their bases.
+		const auto groundLight = [&](const deck::Passage& a_pass) {
+			return std::lerp(1.0f, (a_pass.direct + a_pass.diffuse) * deck::Interreflection(cloudDeck.layer, _settings.groundAlbedo), cloudDeck.share);
+		};
+		p[ATMOSPHERE_ROW_LAYERS] = { (1.0f - replaced) * (1.0f - cloudDeck.share), lowDeck.meanDensity, cloudDeck.share > 0.0f ? groundLight(sunPass) : 0.0f,
+			cloudDeck.share > 0.0f ? groundLight(moonPass) : 0.0f };
 		p[ATMOSPHERE_ROW_VEIL] = { _inputs.fogVeil * fogDensity, _inputs.fogVeilStart, 1.0f / (std::max)(_inputs.fogVeilWidth, 1e-4f),
 			_inputs.interior ? 0.0f : authored * _settings.coveredStockFog };
 		const atmosphere::celestial::Inputs celestial{ .sunDisc = _inputs.sunDir,
@@ -311,6 +423,14 @@ namespace cs::features
 		_celestialSources = atmosphere::celestial::MakeSources(_settings, celestial);
 		p[ATMOSPHERE_ROW_SUN_DISC] = { celestialRows.sunDisc.x, celestialRows.sunDisc.y, celestialRows.sunDisc.z, celestialRows.sunDisc.w };
 		p[ATMOSPHERE_ROW_CELESTIAL] = { celestialRows.celestial.x, celestialRows.celestial.y, celestialRows.celestial.z, celestialRows.celestial.w };
+		// The cloud deck (FO4/Atmosphere/Deck.hlsli). The dome takes it over where the volumetric clouds fade out (the last
+		// quarter of their distance, CloudTraceCS.hlsl) or do not draw.
+		p[ATMOSPHERE_ROW_DECK] = { cloudDeck.share, lowDeck.bottom, lowDeck.top, cloudDeck.layer.opticalDepth };
+		p[ATMOSPHERE_ROW_DECK_LIGHT] = { sunPass.direct, sunPass.diffuse, moonPass.direct, moonPass.diffuse };
+		const float cloudOpacity = _settings.volumetricClouds && !_inputs.interior ? 1.0f - std::clamp(_inputs.cloudSuppress, 0.0f, 1.0f) : 0.0f;
+		p[ATMOSPHERE_ROW_DECK_VIEW] = { 0.75f * _settings.cloudDistance, _settings.cloudDistance, cloudOpacity, 0.0f };
+		_inputs.deckShare = cloudDeck.share;
+		_inputs.deckOpticalDepth = cloudDeck.layer.opticalDepth;
 		return p;
 	}
 

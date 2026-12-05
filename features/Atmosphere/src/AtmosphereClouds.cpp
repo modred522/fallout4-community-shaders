@@ -149,7 +149,14 @@ namespace cs::features
 		inputs.phase[3] = 0.4982f;
 		// The clouds' own counter: the froxels' only advances while the volumetric light runs.
 		inputs.frame = _cloudFrame++;
-		const atmosphere::CloudAtmosphereViews views{ .transmittance = _transmittance->srv.get(), .ambient = _ambient->srv.get(), .layerOcclusion = CloudShadows::GetSingleton()->GetOcclusionSRV() };
+		const auto consumers = GetConsumerViews(false);
+		const atmosphere::CloudAtmosphereViews views{ .transmittance = _transmittance->srv.get(),
+			.ambient = _ambient->srv.get(),
+			.skyView = consumers.sky[1],
+			.aerial = consumers.sky[2],
+			.froxel = consumers.froxel[0],
+			.skyFog = consumers.froxel[1],
+			.layerOcclusion = CloudShadows::GetSingleton()->GetOcclusionSRV() };
 		const bool traced = _volumetricClouds->Trace(context, inputs, views, desc.Width, desc.Height);
 		// The moon's mask writes depth just short of 1 over its disc; while it cannot be on screen, the depth as drawn tells
 		// the composite the surfaces alone (the copy costs 0.07 ms at 4K).

@@ -6,6 +6,7 @@
 // energy-conserving step. Built at PreDeferredComposite with the substrate bound.
 
 #include "FO4/Atmosphere/Clouds.hlsli"
+#include "FO4/Atmosphere/Deck.hlsli"
 #include "FO4/Atmosphere/FogModel.hlsli"
 #include "FO4/Atmosphere/Lut.hlsli"
 #include "FO4/Atmosphere/SkyFog.hlsli"
@@ -133,11 +134,13 @@ float ValueNoise(float3 a_x)
 			float detailed;
 			shadow = ShadowSampling::GetLightingShadow(offsetKm / unitsToKm, detailed);
 		}
+		// The sun through the clouds' shadow map, past it (or without it) through the cloud deck's mean, as the air's
+		// (AerialCS.hlsl); the moon through the deck (the map holds the sun's shadows only).
 		const float clouds = Atmosphere::CloudShadow(CloudShadowMap, LutSampler, f.cloudMap, f.cloudShadowStrength, offsetKm / unitsToKm,
-			FrameBuffer::CameraPosAdjust.xy, sunDir);
-		const float3 ambient = Atmosphere::FogAmbient(f, AmbientTexture.Load(int3(0, 0, 0)).rgb, Atmosphere::SkyFogColor(SkyFogCube, LutSampler, view, distance));
+			FrameBuffer::CameraPosAdjust.xy, sunDir, Atmosphere::DeckShadow(f, heightKm, f.deckSun.x));
+		const float3 ambient = Atmosphere::FogAmbient(f, Atmosphere::SkyMean(f, AmbientTexture, heightKm), Atmosphere::SkyFogColor(SkyFogCube, LutSampler, view, distance));
 		const float3 physical = Atmosphere::FogLight(f, view, Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, sunDir.z),
-			Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, moonDir.z), clouds, shadow, ambient);
+			Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, moonDir.z), clouds, Atmosphere::DeckShadow(f, heightKm, f.deckMoon.x), shadow, ambient);
 		// Covered weathers' authored share is the consumers' (with the stock fog color at each site); the volume keeps
 		// the physical share and the local lights.
 		light = physical * (1.0 - f.authoredShare);

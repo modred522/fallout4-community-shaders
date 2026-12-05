@@ -58,20 +58,24 @@ until = "W3.2 (covered, saturation), W3.3 (the fog rule, precipitation from the 
 [[rule]]
 id = "authored-sky"
 what = "The weather's authored sky dome mixed into the physical sky, or retinted"
-pattern = '\b(weatherSkyBlend|WeatherSkyBlend|authoredBlend|AuthoredBlend|coveredSkyGrey|CoveredSkyGrey|authoredHue|AuthoredSky|authoredShare|a_authored|authored)\b'
+pattern = '\b(weatherSkyBlend|WeatherSkyBlend|authoredBlend|AuthoredBlend|coveredSkyGrey|CoveredSkyGrey|authoredHue|AuthoredSky|authoredShare|skyAuthoredShare|skyAuthored|a_authored|authored)\b'
 until = "W3.2"
+why = "keep: the one authored share of the sky and the fog, which under CloudDeckSky only the weathers that keep their layers (keep_layers, the one explicit authored look) and AuthoredBlend set: its row and its computation"
+[rule.keep]
+"features/Atmosphere/Shaders/FO4/Atmosphere/Model.hlsli" = 2
+"features/Atmosphere/src/AtmosphereSky.cpp" = 3
 [rule.legacy]
 "features/Atmosphere/Shaders/FO4/Atmosphere/CloudTraceCS.hlsl" = 2
 "features/Atmosphere/Shaders/FO4/Atmosphere/Fog.hlsli" = 61
 "features/Atmosphere/Shaders/FO4/Atmosphere/FroxelCS.hlsl" = 1
-"features/Atmosphere/Shaders/FO4/Atmosphere/Model.hlsli" = 4
+"features/Atmosphere/Shaders/FO4/Atmosphere/Model.hlsli" = 2
 "features/Atmosphere/Shaders/FO4/Atmosphere/Sky.hlsli" = 16
 "features/Atmosphere/src/Atmosphere.cpp" = 1
 "features/Atmosphere/src/Atmosphere.h" = 1
 "features/Atmosphere/src/AtmosphereFog.cpp" = 2
 "features/Atmosphere/src/AtmosphereMenu.cpp" = 3
 "features/Atmosphere/src/AtmosphereSettings.h" = 6
-"features/Atmosphere/src/AtmosphereSky.cpp" = 11
+"features/Atmosphere/src/AtmosphereSky.cpp" = 8
 "features/Atmosphere/src/AtmosphereWeather.cpp" = 3
 
 [[rule]]

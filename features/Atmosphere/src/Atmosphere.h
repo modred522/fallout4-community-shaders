@@ -118,6 +118,9 @@ namespace cs::features
 			// The part of it that keeps the authored colours whatever CoveredSkyGrey says: the kept weathers' (the
 			// description's AuthoredSky: radiation storms, dust), blended through the transition; 1 indoors.
 			float keptSkyBlend = 0.0f;
+			// The cloud deck under CloudDeckSky (BuildParams; CloudDeck.h): its share of the sky and its optical depth.
+			float deckShare = 0.0f;
+			float deckOpticalDepth = 0.0f;
 			float skySaturation = 0.0f;
 			float lightZ = 0.0f;
 			float gameHour = 0.0f;

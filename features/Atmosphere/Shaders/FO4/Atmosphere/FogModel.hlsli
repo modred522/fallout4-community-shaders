@@ -78,18 +78,20 @@ namespace Atmosphere
 
 	// The physical fog's light: what a unit of its opacity scatters toward the viewer along a_view (FO4 radiance, which
 	// carries pi: a light of illuminance E scatters pi * E * phase). The sun and moon arrive through the atmosphere
-	// (a_sunTransmittance, a_moonTransmittance: the LUT at the point) and the shadows (a_cloudShadow the sun's only,
-	// a_shadow both lights'); a_ambient from FogAmbient. Covered weathers' authored share is the caller's.
+	// (a_sunTransmittance, a_moonTransmittance: the LUT at the point) and the shadows (a_cloudShadow the clouds' on the
+	// sun, a_moonCloudShadow on the moon: the cloud deck's, FO4/Atmosphere/Deck.hlsli DeckShadow, where no shadow map holds
+	// them; a_shadow both lights' local shadow); a_ambient from FogAmbient. The authored share is the caller's.
 	// The sun and moon light the fog as they light the surfaces it veils, without the sky's brightness match
 	// (Frame.skyRadianceScale), which the sky, the haze and the clouds carry against the sky; the fog meets the sky through
 	// its ambient (FogAmbient). With the match the sunward fog outshone the sunlit ground (W0.3 item 4, w03e_fog: the
 	// valley washed out at 16:30, the forest glowing red at 19:15), as Unreal's volumetric fog follows its lights too.
-	float3 FogLight(Frame a_frame, float3 a_view, float3 a_sunTransmittance, float3 a_moonTransmittance, float a_cloudShadow, float a_shadow, float3 a_ambient)
+	float3 FogLight(Frame a_frame, float3 a_view, float3 a_sunTransmittance, float3 a_moonTransmittance, float a_cloudShadow, float a_moonCloudShadow, float a_shadow,
+		float3 a_ambient)
 	{
 		// The ground's sunlight (CloudLitSun's gain on it included), as the surfaces take it.
 		const float3 sun = a_frame.sunIlluminance * a_frame.groundSunGain * a_sunTransmittance * HenyeyGreenstein(a_frame.fogPhase, dot(a_view, a_frame.skySun));
 		const float3 moon = a_frame.moonIlluminance * a_moonTransmittance * HenyeyGreenstein(a_frame.fogPhase, dot(a_view, a_frame.moonDirection));
-		return a_frame.fogAlbedo * ((sun * a_cloudShadow + moon) * a_shadow * PI + a_ambient);
+		return a_frame.fogAlbedo * ((sun * a_cloudShadow + moon * a_moonCloudShadow) * a_shadow * PI + a_ambient);
 	}
 }
 

@@ -65,12 +65,14 @@ namespace cs::features
 			return;
 		UpdateCloudMap(context);
 		UpdateSkyFog(context);
-		cs::engine::ComputeOMScope scope(context, 3, 1, 1, 0);
+		cs::engine::ComputeOMScope scope(context, 4, 1, 1, 0);
 		cs::render::ScopedComputeSharedDataBinding substrate(context);
 		cs::render::annotation::ScopedEvent event("Atmosphere::Aerial");
 		// Bound while it exists: row 16 w (from the frame's start) decides its use, and a null map would read as full shadow.
-		ID3D11ShaderResourceView* srvs[3]{ _transmittance->srv.get(), _multiScattering->srv.get(), _cloudMap ? _cloudMap->srv.get() : nullptr };
-		context->CSSetShaderResources(0, 3, srvs);
+		// The ambient's texel 6 lights the air under a cloud deck (CloudDeckSky).
+		ID3D11ShaderResourceView* srvs[4]{ _transmittance->srv.get(), _multiScattering->srv.get(), _cloudMap ? _cloudMap->srv.get() : nullptr,
+			_ambient ? _ambient->srv.get() : nullptr };
+		context->CSSetShaderResources(0, 4, srvs);
 		ID3D11SamplerState* sampler = cs::render::GetLinearClampSampler();
 		context->CSSetSamplers(0, 1, &sampler);
 		ID3D11UnorderedAccessView* uav = _aerialUAV.get();
@@ -79,8 +81,8 @@ namespace cs::features
 		context->Dispatch(Groups(kAerialSize, 8), Groups(kAerialSize, 8), 1);
 		uav = nullptr;
 		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-		ID3D11ShaderResourceView* noSRVs[3]{};
-		context->CSSetShaderResources(0, 3, noSRVs);
+		ID3D11ShaderResourceView* noSRVs[4]{};
+		context->CSSetShaderResources(0, 4, noSRVs);
 		_aerialValid.store(true, std::memory_order_release);
 
 		const bool volumetric = _settings.volumetric && _injectCS && _integrateCS && _ambient;

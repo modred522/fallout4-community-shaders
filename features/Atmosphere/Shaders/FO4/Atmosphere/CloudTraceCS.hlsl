@@ -1,9 +1,11 @@
 // Volumetric cloud trace (FO4/Atmosphere/VolumetricClouds.hlsli): one ray per trace texel through the cloud shell,
-// written as premultiplied radiance (FO4 units) and transmittance, with the transmittance-weighted cloud depth. The
-// atmosphere's transmittance and the weather's fog fade the clouds toward the sky behind them (which already carries
+// written as premultiplied radiance (FO4 units) and transmittance, with the transmittance-weighted cloud depth. Under the
+// cloud deck model the air and the weather's fog in front of the clouds scatter their own light over them (AirOver);
+// without it the atmosphere's transmittance and the fog fade the clouds toward the sky behind them (which already carries
 // both), so distant clouds sink into the horizon haze. CS_CloudCoverage reduces the game's 2D cloud layers (Cloud
 // Shadows' occlusion cube) to the share of sky they cover, which steers the volumetric coverage.
 
+#include "FO4/Atmosphere/Fog.hlsli"
 #include "FO4/Atmosphere/FogModel.hlsli"
 #include "FO4/Atmosphere/Lut.hlsli"
 #include "FO4/Atmosphere/VolumetricClouds.hlsli"
@@ -26,8 +28,9 @@ TextureCube<float> OcclusionCube : register(t9);
 Texture2DArray<float2> HighCloudTextures : register(t11);
 // The march's start offsets: a blue-noise tile, 128 x 128 (src/CloudBlueNoise.h, VolumetricClouds.cpp).
 Texture2D<float> CloudBlueNoise : register(t12);
-Texture2D<float4> TransmittanceLut : register(t92);
-Texture2D<float4> AmbientTexture : register(t95);
+// The atmosphere's lookups at t92-t97 (FO4/Atmosphere/Fog.hlsli: the transmittance, the sky view, the aerial perspective
+// volume, the ambient, the froxel volume and the sky-fog cube), bound for the trace and the cube as the fog consumers
+// bind them.
 RWTexture2D<float4> OutCloud : register(u0);
 RWTexture2D<float2> OutDepth : register(u1);
 RWTexture2D<float> OutCoverage : register(u2);
@@ -44,12 +47,12 @@ RWTexture2DArray<float4> OutCloudCube : register(u5);
 // around the sun. The L1 field can overshoot below zero for a strongly lopsided sky: kept above a tenth of the mean.
 float3 CloudSkyLight(float3 a_dir)
 {
-	const float3 mean = AmbientTexture.Load(int3(0, 0, 0)).rgb;
+	const float3 mean = AtmosphereAmbient.Load(int3(0, 0, 0)).rgb;
 	float3 sky = mean;
 	[branch] if (CloudDetail2.w > 0.0)
 	{
 		const float3 n = -a_dir;
-		const float3 moment = AmbientTexture.Load(int3(1, 0, 0)).rgb * n.x + AmbientTexture.Load(int3(2, 0, 0)).rgb * n.y + AmbientTexture.Load(int3(3, 0, 0)).rgb * n.z;
+		const float3 moment = AtmosphereAmbient.Load(int3(1, 0, 0)).rgb * n.x + AtmosphereAmbient.Load(int3(2, 0, 0)).rgb * n.y + AtmosphereAmbient.Load(int3(3, 0, 0)).rgb * n.z;
 		sky = lerp(mean, max(mean + 2.0 * moment, 0.1 * mean), CloudDetail2.w);
 	}
 	const Atmosphere::Frame f = Atmosphere::MakeFrame(FO4SharedData::AtmosphereData);
@@ -74,15 +77,15 @@ float3 ViewRay(float2 a_uv)
 }
 
 // Transmittance of the atmosphere between the camera and a point a_distance km along a_dir (Bruneton's ratio).
-float AtmosphereTransmittance(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, float a_distance)
+float ViewTransmittance(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, float a_distance)
 {
 	const float r0 = length(a_origin);
 	const float mu0 = dot(a_origin, a_dir) / r0;
 	const float3 end = a_origin + a_dir * a_distance;
 	const float r1 = length(end);
 	const float mu1 = dot(end, a_dir) / r1;
-	const float3 t0 = Atmosphere::Transmittance(TransmittanceLut, LinearSampler, a_p, r0, mu0);
-	const float3 t1 = Atmosphere::Transmittance(TransmittanceLut, LinearSampler, a_p, r1, mu1);
+	const float3 t0 = Atmosphere::Transmittance(AtmosphereTransmittance, LinearSampler, a_p, r0, mu0);
+	const float3 t1 = Atmosphere::Transmittance(AtmosphereTransmittance, LinearSampler, a_p, r1, mu1);
 	return saturate(dot(t0 / max(t1, 1e-6), float3(0.2126, 0.7152, 0.0722)));
 }
 
@@ -97,6 +100,26 @@ float WeatherFogTransmittance(float3 a_dir)
 	return max(exp(-opticalDepth), 1.0 - f.fogMaxOpacity);
 }
 
+// Under the cloud deck model (Frame.deckModel; CloudDeckSky, weather framework W3.2): the air and the weather's fog in front
+// of a cloud a_distance km along a_dir scatter their own light over it, and the cloud keeps its opacity, as Unreal applies
+// its aerial perspective and height fog over its volumetric clouds (VolumetricCloud.usf: luminance times the
+// transmittance plus the in-scatter times the coverage). The haze is the aerial perspective volume's in the main view, as
+// surfaces take it (none in other views, as for surfaces: Fog.hlsli Apply); the fog is the weather's over the sky, out to
+// the cloud (Fog.hlsli SkyFogTo). a_radiance is premultiplied by a_opacity.
+float3 AirOver(float3 a_radiance, float a_opacity, float3 a_dir, float2 a_uv, bool a_mainView, float a_distance)
+{
+	float3 radiance = a_radiance;
+	[branch] if (a_mainView && Atmosphere::FogActive())
+	{
+		const float4 aerial = Atmosphere::Aerial(a_uv, a_distance);
+		radiance = radiance * aerial.a + aerial.rgb * a_opacity;
+	}
+	float transmittance;
+	float3 inscatter;
+	Atmosphere::SkyFogTo(a_dir, a_uv, a_mainView, a_distance, transmittance, inscatter);
+	return radiance * transmittance + inscatter * a_opacity;
+}
+
 // The weather's coverage, drawn toward the share of sky the game's own cloud layers cover; every pass that samples
 // the density sets it first.
 void SetCoverage()
@@ -109,9 +132,10 @@ void SetCoverage()
 // the same model) with Unity HDRP's Cloud Layer self-shadowing (the map sampled toward the light): a thin sheet a_altitude
 // km above sea level, its texture a_slice tiling every a_tile km (a whole number of tiles per weather map, so it wraps
 // with the wind), in patches where the weather's smooth field (at its own offset) is above 1 - a_share, at most a_tau
-// optical depth through it vertically. Returns premultiplied radiance and opacity, faded like the volumetric clouds by
-// the atmosphere and fog in front; a_t the distance (km, -1: missed).
-float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, float a_altitude, float a_slice, float a_tile, float a_share, float2 a_patchOffset, float a_tau, float a_pixelAngle, out float a_t)
+// optical depth through it vertically. Returns premultiplied radiance and opacity, with the atmosphere and fog in front as
+// the volumetric clouds take them (a_uv and a_mainView as for AirOver); a_t the distance (km, -1: missed).
+float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, float a_altitude, float a_slice, float a_tile, float a_share, float2 a_patchOffset, float a_tau, float a_pixelAngle,
+	float2 a_uv, bool a_mainView, out float a_t)
 {
 	a_t = -1.0;
 	const float radius = CloudShell.z;
@@ -157,21 +181,23 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, float a_
 	const float lightDepth = (0.5 * thickness + 0.5 * far * sqrt(far)) * a_tau / elevation;
 	const float diffuse = 1.0 / (1.0 + 0.11 * lightDepth);
 	const float scatter = exp(-lightDepth) * Clouds::Phase(dot(a_dir, lightDir), 1.0) + CloudMarch.w * diffuse / (4.0 * Clouds::PI);
-	const float3 lightTransmittance = Atmosphere::SunTransmittance(TransmittanceLut, LinearSampler, a_p, r, dot(position, lightDir) / r);
-	const float3 ambient = lerp(AmbientTexture.Load(int3(0, 0, 0)).rgb, f.gameAmbient, f.gameAmbientShare) * CloudLighting.x;
+	const float3 lightTransmittance = Atmosphere::SunTransmittance(AtmosphereTransmittance, LinearSampler, a_p, r, dot(position, lightDir) / r);
+	const float3 ambient = lerp(AtmosphereAmbient.Load(int3(0, 0, 0)).rgb, f.gameAmbient, f.gameAmbientShare) * CloudLighting.x;
 	float3 light = lightIlluminance * lightTransmittance * scatter * Clouds::PI + ambient;
 	// The photograph's own light and shade over the lighting (0.5: the cloud's average).
 	light *= lerp(1.0, photo.y * 2.0, CloudHigh.w);
-	float fade = CloudCamera.w * AtmosphereTransmittance(a_p, a_origin, a_dir, t) * lerp(WeatherFogTransmittance(a_dir), 1.0, f.authoredShare);
-	fade *= saturate((limit - t) / (0.25 * limit));
 	a_t = t;
+	const float reach = CloudCamera.w * saturate((limit - t) / (0.25 * limit));
+	[branch] if (f.deckModel) return float4(AirOver(light * opacity, opacity, a_dir, a_uv, a_mainView, t), opacity) * reach;
+	const float fade = reach * ViewTransmittance(a_p, a_origin, a_dir, t) * lerp(WeatherFogTransmittance(a_dir), 1.0, f.authoredShare);
 	return float4(light * opacity * fade, opacity * fade);
 }
 
 // One ray through the cloud shell: premultiplied radiance and transmittance (faded into the sky behind), the
 // transmittance-weighted cloud depth (km) and the clouds' own opacity before the fade. a_jitter offsets the first step;
-// a_steps and a_lightSamples set the cost.
-void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, float a_pixelAngle, out float4 a_cloud, out float a_depth, out float a_opacity)
+// a_steps and a_lightSamples set the cost; a_uv is the ray's screen position where a_mainView (AirOver).
+void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, float a_pixelAngle, float2 a_uv, bool a_mainView, out float4 a_cloud, out float a_depth,
+	out float a_opacity)
 {
 	const Atmosphere::Params p = Atmosphere::MakeParams(FO4SharedData::AtmosphereData);
 	const float radius = CloudShell.z;
@@ -253,8 +279,11 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 		// A closed deck's mean density and its top (km above sea level; Clouds::DeckGradient's top, a fifth below it for the
 		// cells' relief): the light's optical depth past the samples' reach. The deck only closes past half its share (the
 		// coverage's remap of a profile and noise of about half): broken skies (very cloudy) have gaps the light comes through.
-		const float deckDensity = 0.25 * saturate(2.0 * Clouds::DeckShare(Clouds::g_coverage) - 1.0);
-		const float deckTop = CloudShell.x + lerp(0.6, 0.9, saturate(CloudWeather.y * 2.0)) * 0.8 * thickness;
+		// One definition with the cloud deck's light model (features/Atmosphere/src/CloudDeck.h LowDeck), which the switch
+		// CloudDeckSky turns on (deckModel).
+		const bool deckModel = f.deckShare > 0.0;
+		const float deckDensity = f.deckMeanDensity;
+		const float deckTop = f.deckTop;
 		const float lightReach = CloudMarch.z * exp2(a_lightSamples - 1.0);
 		float t = start + dt * jitter;
 		float empty = 0.0;
@@ -326,7 +355,7 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 				}
 				[branch] if (t - lightT > 5.0)
 				{
-					lightTransmittance = Atmosphere::SunTransmittance(TransmittanceLut, LinearSampler, p, r, dot(position, lightDir) / r) * lightColor;
+					lightTransmittance = Atmosphere::SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, dot(position, lightDir) / r) * lightColor;
 					lightT = t;
 				}
 				// Single scattering through the cloud toward the light, plus the multiply scattered light: for an
@@ -386,8 +415,10 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 							under += Clouds::Density(down, saturate((down.z - CloudShell.x) / thickness), max(footprint * 2.0, d - last), true) * (d - last);
 							last = d;
 						}
-						// Under a deck the ground lies in its shadow: the deck's diffuse transmission (about a tenth) lights it.
-						const float groundLit = 1.0 - 0.9 * Clouds::DeckShare(Clouds::g_coverage);
+						// Under a deck the ground lies in its shadow: the deck's diffuse transmission (about a tenth) lights it;
+						// under CloudDeckSky what the cloud deck model passes of this light, the ground and the base reflecting
+						// between them.
+						const float groundLit = deckModel ? (sunLit ? f.deckGroundSun : f.deckGroundMoon) : 1.0 - 0.9 * Clouds::DeckShare(Clouds::g_coverage);
 						skyLight += lightIlluminance * lightTransmittance * (CloudShade.y * groundLit * lightDir.z / (4.0 * Clouds::PI)) * Clouds::PI / (1.0 + 0.11 * under * extinction);
 					}
 					cachedSky = skyLight;
@@ -430,15 +461,25 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 	}
 	const float opacity = 1.0 - transmittance;
 	const float depth = opacity > 1e-4 ? depthSum / opacity : end;
-	// Distant clouds sink into the sky behind them, which already carries the atmosphere and the weather's fog.
-	float fade = CloudCamera.w;
+	// Distant clouds sink into the sky behind them over the last quarter of their reach, where the dome's deck takes over.
+	float reach = CloudCamera.w;
 	[branch] if (opacity > 1e-4)
+		reach *= saturate((CloudShell.w - depth) / (0.25 * CloudShell.w));
+	[branch] if (opacity > 1e-4 && Atmosphere::MakeFrame(FO4SharedData::AtmosphereData).deckModel)
 	{
-		// Weathers that keep their authored sky leave the sky unfogged (FO4/Atmosphere/Fog.hlsli SkyFog): so do the clouds.
-		fade *= AtmosphereTransmittance(p, origin, dir, depth) * lerp(WeatherFogTransmittance(dir), 1.0, Atmosphere::MakeFrame(FO4SharedData::AtmosphereData).authoredShare);
-		fade *= saturate((CloudShell.w - depth) / (0.25 * CloudShell.w));
+		// Under the cloud deck model the air and the weather's fog in front scatter their own light over the cloud, which
+		// keeps its opacity (AirOver).
+		a_cloud = float4(AirOver(radiance, opacity, dir, a_uv, a_mainView, depth) * reach, 1.0 - opacity * reach);
 	}
-	a_cloud = float4(radiance * fade, 1.0 - opacity * fade);
+	else
+	{
+		// Otherwise they fade it into the sky behind, which already carries the atmosphere and the weather's fog. Weathers
+		// that keep their authored sky leave the sky unfogged (FO4/Atmosphere/Fog.hlsli SkyFog): so do the clouds.
+		float fade = reach;
+		[branch] if (opacity > 1e-4)
+			fade *= ViewTransmittance(p, origin, dir, depth) * lerp(WeatherFogTransmittance(dir), 1.0, Atmosphere::MakeFrame(FO4SharedData::AtmosphereData).authoredShare);
+		a_cloud = float4(radiance * fade, 1.0 - opacity * fade);
+	}
 	a_depth = depth;
 	// The fade reveals the sky behind as the haze in front of a distant cloud; whatever lies beyond the atmosphere (stars,
 	// moon, sun) stays behind the cloud's full opacity.
@@ -449,8 +490,8 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 	[branch] if ((CloudHigh.x > 0.0 || CloudHigh.z > 0.0) && opacity < 0.99)
 	{
 		float tMid, tHigh;
-		const float4 mid = HighLayer(p, origin, dir, 4.3, CloudHigh.y, CloudWeather.w / 5.0, CloudHigh.x, float2(0.37, 0.61), 2.0, a_pixelAngle, tMid);
-		const float4 high = HighLayer(p, origin, dir, 8.5, 4.0, CloudWeather.w / 4.0, CloudHigh.z, float2(0.71, 0.13), 0.8, a_pixelAngle, tHigh);
+		const float4 mid = HighLayer(p, origin, dir, 4.3, CloudHigh.y, CloudWeather.w / 5.0, CloudHigh.x, float2(0.37, 0.61), 2.0, a_pixelAngle, a_uv, a_mainView, tMid);
+		const float4 high = HighLayer(p, origin, dir, 8.5, 4.0, CloudWeather.w / 4.0, CloudHigh.z, float2(0.71, 0.13), 0.8, a_pixelAngle, a_uv, a_mainView, tHigh);
 		// Behind the volumetric clouds' own transmittance, not their faded opacity: a distant cloud sinks into the haze in
 		// front of it (the sky's colour), it does not turn transparent to the layers behind.
 		const float through = 1.0 - opacity;
@@ -482,7 +523,7 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 	// blue-noise dithered sequence (Heitz et al. 2019), Takram's clouds from spatiotemporal blue noise.
 	const uint frame = (uint)CloudNoise.w;
 	const float jitter = frac(CloudBlueNoise.Load(int3(a_id & 127u, 0)) + (float)(frame >> 2) * 0.6180340 + (float)(frame & 3u) * 0.25);
-	March(dir, jitter, CloudMarch.x, CloudMarch.y, pixelAngle, cloud, depth, opacity);
+	March(dir, jitter, CloudMarch.x, CloudMarch.y, pixelAngle, uv, true, cloud, depth, opacity);
 	OutCloud[a_id] = cloud;
 	// The sky dims what lies beyond the atmosphere by 1 - mask (Sky.hlsli CloudVisibility) and the composite again by the
 	// clouds' transmittance (cloud.a). The mask holds only the share the composite leaves, so the two together dim it by
@@ -692,7 +733,7 @@ float3 CubeDirection(uint a_face, float2 a_uv)
 	float4 cloud = float4(0.0, 0.0, 0.0, 1.0);
 	float depth, opacity;
 	[branch] if (dir.z > -0.05)
-		March(dir, 0.5, 32.0, 3.0, 2.0 / size, cloud, depth, opacity);
+		March(dir, 0.5, 32.0, 3.0, 2.0 / size, 0.0, false, cloud, depth, opacity);
 	OutCloudCube[uint3(a_id, face)] = float4(cloud.rgb, 1.0 - cloud.a);
 }
 

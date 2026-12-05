@@ -42,10 +42,11 @@ namespace Atmosphere
 	}
 
 	// Sun and moon billboards keep their authored brightness; the hue is the transmittance along the view. The volumetric
-	// clouds hide them.
+	// clouds and a cloud deck hide them.
 	float3 CelestialBody(float3 a_dir, float2 a_uv, float3 a_authored)
 	{
-		return Retint(a_authored, CameraTransmittance(a_dir)) * SkyFogTransmittance(a_dir, a_uv) * CloudVisibility(a_dir);
+		return Retint(a_authored, CameraTransmittance(a_dir)) * SkyFogTransmittance(a_dir, a_uv) * CloudVisibility(a_dir) *
+		       DeckVisibility(Current(), CurrentFrame(), a_dir);
 	}
 
 	float3 SunGlare(float3 a_dir, float2 a_uv, float3 a_authored)
@@ -70,7 +71,8 @@ namespace Atmosphere
 		// Before any branch: the disc's edge takes the angle's screen derivative.
 		const float3 disc = Celestial::Disc(a_dir, f.sunDisc, f.sunRadius);
 		[branch] if (a_inReflection || !any(disc > 0.0)) return 0.0;
-		return disc * f.sunLuminance * CameraTransmittance(a_dir) * SkyFogTransmittance(a_dir, a_uv) * CloudVisibility(a_dir);
+		return disc * f.sunLuminance * CameraTransmittance(a_dir) * SkyFogTransmittance(a_dir, a_uv) * CloudVisibility(a_dir) *
+		       DeckVisibility(Current(), f, a_dir);
 	}
 
 	// The game's phase texture at the luminance of the moonlight the game casts, through the same atmosphere, fog and
@@ -83,14 +85,18 @@ namespace Atmosphere
 		const float kFullMoonTexel = 0.79;
 		const float disc = smoothstep(0.4, 0.6, a_texel.a);
 		[branch] if (a_inReflection || disc <= 0.0) return 0.0;
-		const float luminance = CurrentFrame().moonLuminance * disc / kFullMoonTexel;
-		return a_texel.rgb * luminance * CameraTransmittance(a_dir) * SkyFogTransmittance(a_dir, a_uv) * CloudVisibility(a_dir);
+		const Frame f = CurrentFrame();
+		const float luminance = f.moonLuminance * disc / kFullMoonTexel;
+		return a_texel.rgb * luminance * CameraTransmittance(a_dir) * SkyFogTransmittance(a_dir, a_uv) * CloudVisibility(a_dir) *
+		       DeckVisibility(Current(), f, a_dir);
 	}
 
 	// Stars are dimmed by the full extinction along the view.
 	float3 Stars(float3 a_dir, float2 a_uv, float3 a_authored)
 	{
-		return a_authored * CameraTransmittance(a_dir) * CurrentFrame().starScale * SkyFogTransmittance(a_dir, a_uv) * CloudVisibility(a_dir);
+		const Frame f = CurrentFrame();
+		return a_authored * CameraTransmittance(a_dir) * f.starScale * SkyFogTransmittance(a_dir, a_uv) * CloudVisibility(a_dir) *
+		       DeckVisibility(Current(), f, a_dir);
 	}
 
 	// Light reaching the clouds: the sun and moon through the atmosphere plus the sky's irradiance from above.

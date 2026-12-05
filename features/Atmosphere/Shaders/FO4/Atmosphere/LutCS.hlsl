@@ -2,7 +2,7 @@
 // change) and the sky-view LUT per light (every frame; slice 0 the sun, slice 1 the moon). Radiance is stored per
 // unit light illuminance, so the consumers scale it by the current sun and moon illuminance.
 
-#include "FO4/Atmosphere/Lut.hlsli"
+#include "FO4/Atmosphere/Deck.hlsli"
 
 cbuffer AtmosphereLut : register(b0)
 {
@@ -155,7 +155,8 @@ static const uint kMultiScatteringSteps = 20;
 // with the brightness scale) and the ground below, lit by the sun, moon and that sky, in texel 0; its first moment (the
 // mean of the radiance times the direction, per axis) in texels 1-3, the L1 harmonics the clouds take their sky light
 // by direction from (E(n) / pi = M0 + 2 M1.n); in texel 4 the light on a level white surface above the clouds, which a
-// cloud deck passes on (Fog.hlsli DeckLight). One group of 64 stratified directions over the upper hemisphere.
+// cloud deck passes on (Fog.hlsli DeckLight); in texels 5 and 6 the light under the cloud deck (CloudDeckSky,
+// FO4/Atmosphere/Deck.hlsli). One group of 64 stratified directions over the upper hemisphere.
 groupshared float3 AmbientSum[64];
 groupshared float3 MomentX[64];
 groupshared float3 MomentY[64];
@@ -191,8 +192,9 @@ groupshared float3 MomentZ[64];
 	if (a_index == 0) {
 		const float3 skyMean = AmbientSum[0] / 64.0;
 		// FO4 radiance of the ground: albedo * (direct illuminance + the sky's irradiance over pi times pi).
-		const float3 direct = f.sunIlluminance * Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, sunDir.z) * saturate(sunDir.z) +
-		                      f.moonIlluminance * Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, moonDir.z) * saturate(moonDir.z);
+		const float3 sunTop = f.sunIlluminance * Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, sunDir.z) * saturate(sunDir.z);
+		const float3 moonTop = f.moonIlluminance * Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, moonDir.z) * saturate(moonDir.z);
+		const float3 direct = sunTop + moonTop;
 		const float3 ground = p.groundAlbedo * (direct + skyMean);
 		OutAmbient[uint2(0, 0)] = float4(0.5 * (skyMean + ground), 1.0);
 		// The sphere's first moment: half the sky's over the upper hemisphere, half the even ground's (its mean direction
@@ -206,5 +208,9 @@ groupshared float3 MomentZ[64];
 		// airglow, which shines from above them.
 		const float3 skyIrradiance = 2.0 * Atmosphere::PI * (MomentZ[0] / 64.0 - 0.5 * f.airglow) / max(f.skyRadianceScale, 1e-6) + f.airglow;
 		OutAmbient[uint2(4, 0)] = float4(direct + skyIrradiance, 1.0);
+		// Under the cloud deck, from that light over it.
+		const Atmosphere::DeckUnder under = Atmosphere::UnderDeck(f, p.groundAlbedo, sunTop, moonTop, skyIrradiance);
+		OutAmbient[uint2(5, 0)] = float4(under.down, 1.0);
+		OutAmbient[uint2(6, 0)] = float4(under.mean, 1.0);
 	}
 }

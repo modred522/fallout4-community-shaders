@@ -81,7 +81,7 @@ namespace Atmosphere
 		float volumetricRange;  // km
 		bool froxelValid;
 		float3 authoredFog;   // the weather's authored fog color (FO4 radiance)
-		float authoredShare;  // the authored sky share (covered weathers)
+		float authoredShare;  // the authored share of the sky and the fog (ATMOSPHERE_ROW_AUTHORED w)
 		float4 cloudMap;      // the cloud shadow map: xy origin, z extent (absolute world units), w 1 while valid
 		float cloudShadowStrength;
 		float skyMatchedFog;  // the sky-matched shares (FO4/Atmosphere/SkyFog.hlsli)
@@ -98,6 +98,21 @@ namespace Atmosphere
 		float groundSunGain;     // the ground's sunlight over this sun's (CloudLitSun; 1 off), which the fog takes
 		float moonLuminance;     // the full texture moon's mean luminance above the atmosphere (FO4 units)
 		bool celestialBodies;    // the sky draws the sun and moon itself (outdoors; Sky.hlsli Sun, Moon)
+		// The cloud deck (CloudDeckSky; FO4/Atmosphere/Deck.hlsli).
+		float deckShare;             // the share of the sky it covers; 0 off
+		float deckBottom;            // its base, km (world z)
+		float deckTop;               // its top, km
+		float deckOpticalDepth;      // vertical, droplets (CloudDeck.h)
+		float deckSkyTransmittance;  // the share of the sky's diffuse light it passes (CloudDeck.h SkyTransmittance; 1 off)
+		bool deckModel;              // the cloud deck model runs (CloudDeckSky, outdoors)
+		float2 deckSun;              // the sun's beam it passes, per unit above: x unscattered, y scattered through
+		float2 deckMoon;             // the moon's
+		float deckFadeStart;         // the distances (km) over which the volumetric clouds fade into the sky behind them
+		float deckFadeEnd;
+		float deckCloudOpacity;  // the volumetric clouds' opacity (0 where they do not draw)
+		float deckMeanDensity;   // relative to the volumetric clouds' extinction
+		float deckGroundSun;     // the share of the sun's beam that reaches the ground under the deck and its gaps
+		float deckGroundMoon;    // the moon's
 	};
 
 	Frame MakeFrame(float4 a[ATMOSPHERE_ROW_COUNT])
@@ -140,9 +155,23 @@ namespace Atmosphere
 		f.sunDisc = a[ATMOSPHERE_ROW_SUN_DISC].xyz;
 		f.sunRadius = a[ATMOSPHERE_ROW_SUN_DISC].w;
 		f.sunLuminance = a[ATMOSPHERE_ROW_CELESTIAL].x;
-		f.groundSunGain = 1.0 + a[ATMOSPHERE_ROW_GROUND_SUN].x;
+		f.groundSunGain = 1.0 + a[ATMOSPHERE_ROW_LIGHT_SCALES].x;
+		f.deckSkyTransmittance = a[ATMOSPHERE_ROW_LIGHT_SCALES].y;
+		f.deckModel = a[ATMOSPHERE_ROW_LIGHT_SCALES].z > 0.5;
 		f.moonLuminance = a[ATMOSPHERE_ROW_CELESTIAL].y;
 		f.celestialBodies = a[ATMOSPHERE_ROW_CELESTIAL].z > 0.5;
+		f.deckShare = a[ATMOSPHERE_ROW_DECK].x;
+		f.deckBottom = a[ATMOSPHERE_ROW_DECK].y;
+		f.deckTop = a[ATMOSPHERE_ROW_DECK].z;
+		f.deckOpticalDepth = a[ATMOSPHERE_ROW_DECK].w;
+		f.deckSun = a[ATMOSPHERE_ROW_DECK_LIGHT].xy;
+		f.deckMoon = a[ATMOSPHERE_ROW_DECK_LIGHT].zw;
+		f.deckFadeStart = a[ATMOSPHERE_ROW_DECK_VIEW].x;
+		f.deckFadeEnd = a[ATMOSPHERE_ROW_DECK_VIEW].y;
+		f.deckCloudOpacity = a[ATMOSPHERE_ROW_DECK_VIEW].z;
+		f.deckMeanDensity = a[ATMOSPHERE_ROW_LAYERS].y;
+		f.deckGroundSun = a[ATMOSPHERE_ROW_LAYERS].z;
+		f.deckGroundMoon = a[ATMOSPHERE_ROW_LAYERS].w;
 		return f;
 	}
 

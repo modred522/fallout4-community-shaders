@@ -39,6 +39,7 @@ namespace cs::features
 			field(&Settings::authoredBlend, { .format = "%.2f" });
 			field(&Settings::weatherSkyBlend, { .format = "%.2f" });
 			field(&Settings::coveredSkyGrey);
+			field(&Settings::cloudDeckSky);
 			field(&Settings::sunFromClearSky);
 			if (_fixedSun.valid) {
 				const auto name = cs::engine::GetEditorID(_fixedSun.reference);
