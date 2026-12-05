@@ -98,6 +98,9 @@ namespace cs::weather
 		float hazeTopNight = 0.2f;
 		float fogLayerExtinction = 0.0f;
 		float fogLayerDepth = 0.3f;
+		float aerosolAlbedo = 0.9f;
+		float aerosolAsymmetry = 0.8f;
+		float aerosolAngstrom = 0.0f;
 	};
 
 	inline constexpr settings::Schema kDescriptionSchema{
@@ -128,13 +131,16 @@ namespace cs::weather
 			settings::Field{ "HazeTop", "Haze top by day", &Description::hazeTop, {}, settings::Range{ 0.0f, 2.0f } }.Help("The world height (km) the haze near the ground reaches up to over the sky by day: the air close to the ground holds the haze, so the sky overhead stays clear while the horizon fades. Where the camera stands higher, the haze over the sky still reaches 200 m above it. The weather's record gives it (its fog's height range: 0.36 km on clear days, 0.21 overcast). Weather framework W3.3 (ModelFog)."),
 			settings::Field{ "HazeTopNight", "Haze top by night", &Description::hazeTopNight, {}, settings::Range{ 0.0f, 2.0f } }.Help("The same at night."),
 			settings::Field{ "FogLayerExtinction", "Fog layer: extinction", &Description::fogLayerExtinction, {}, settings::Range{ 0.0f, 20.0f } }.Help("Extinction per km of the fog layer, water droplets lying on the ground, in the world's distances as the haze's: you see 3.912 over it km through it (Koschmieder), 2 km at 2. 0: no fog layer (an extinction, not a visibility, so a transition thickens it evenly). Unlike the haze its droplets do not absorb, scatter strongly forward and are grey; above you they hide the clouds and the sun as the layer deepens, and turn their light into the even light of a foggy day, as a cloud deck does. The game's records hold no such value: the fog template gives it. Weather framework W3.3 (Sky & Atmosphere's ModelFog)."),
-			settings::Field{ "FogLayerDepth", "Fog layer: depth", &Description::fogLayerDepth, {}, settings::Range{ 0.01f, 2.0f } }.Help("Kilometres the fog layer reaches above the ground wherever you stand: its optical depth over you is its extinction times this, which sets how much of the sky and the sun shows through. Weather framework W3.3 (ModelFog).") }
+			settings::Field{ "FogLayerDepth", "Fog layer: depth", &Description::fogLayerDepth, {}, settings::Range{ 0.01f, 2.0f } }.Help("Kilometres the fog layer reaches above the ground wherever you stand: its optical depth over you is its extinction times this, which sets how much of the sky and the sun shows through. Weather framework W3.3 (ModelFog)."),
+			settings::Field{ "AerosolAlbedo", "Aerosol: albedo", &Description::aerosolAlbedo, {}, settings::Range{ 0.5f, 1.0f } }.Help("The share of the haze's extinction that scatters rather than absorbs (single-scattering albedo at 550 nm), for the sky's haze and the haze over the world alike. OPAC's mixtures (Hess, Koepke and Schult 1998): clean continental 0.97, average continental 0.93, urban 0.82, desert 0.89, clean maritime 1.0; 0.9 the sky's former constant. Weather framework W3.3 (ModelFog)."),
+			settings::Field{ "AerosolAsymmetry", "Aerosol: forward scattering", &Description::aerosolAsymmetry, {}, settings::Range{ 0.0f, 0.95f } }.Help("The haze particles' asymmetry g (Henyey-Greenstein): how strongly they scatter forward, brightening the haze toward the sun. OPAC: continental and urban 0.69-0.71, desert 0.73, maritime 0.77; 0.8 the sky's former constant (the world's haze took 0.5 before, Fog forward scattering). Weather framework W3.3 (ModelFog)."),
+			settings::Field{ "AerosolAngstrom", "Aerosol: colour (Angstrom)", &Description::aerosolAngstrom, {}, settings::Range{ -0.5f, 2.5f } }.Help("How the haze's scattering falls with wavelength, as wavelength to the minus this power (Angstrom): 0 grey, as before; small particles (continental, urban, smoke: 1.1-1.4) scatter blue more and redden the low sun, large ones (desert dust, sea salt: 0.1-0.2) stay grey. Weather framework W3.3 (ModelFog).") }
 	};
 
-	inline constexpr std::array<std::string_view, 27> kDescriptionVariables{
+	inline constexpr std::array<std::string_view, 30> kDescriptionVariables{
 		"LowGenus", "LowCoverage", "LowForm", "LowBase", "LowThickness", "LowDensity", "MiddleGenus", "MiddleCoverage", "HighGenus", "HighCoverage", "AuthoredSky",
 		"Visibility", "VisibilityNight", "WindSpeed", "WindDirection", "FogMist", "FogMistNight", "FogMistStart", "FogMistStartNight", "FogMaxOpacity", "FogMaxOpacityNight", "FogReach",
-		"FogReachNight", "HazeTop", "HazeTopNight", "FogLayerExtinction", "FogLayerDepth"
+		"FogReachNight", "HazeTop", "HazeTopNight", "FogLayerExtinction", "FogLayerDepth", "AerosolAlbedo", "AerosolAsymmetry", "AerosolAngstrom"
 	};
 
 	// What the block's straight blend through a transition (Block::Evaluate) gets wrong: the wind direction turns the short

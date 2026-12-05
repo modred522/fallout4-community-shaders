@@ -304,9 +304,13 @@ namespace cs::features
 				// The fog layer (W3.3 step 4): the description's extinction and depth.
 				_inputs.fogLayerSigma = (std::max)(description.fogLayerExtinction, 0.0f);
 				_inputs.fogLayerDepth = _inputs.fogLayerSigma > 0.0f ? (std::max)(description.fogLayerDepth, 0.01f) : 0.0f;
+				// The aerosol (W3.3 step 5): one for the sky's haze and the world's.
+				_inputs.aerosol = { description.aerosolAlbedo, description.aerosolAsymmetry, description.aerosolAngstrom };
+				_inputs.aerosolFromDescription = !_inputs.interior;
 			} else {
 				_inputs.fogLayerSigma = 0.0f;
 				_inputs.fogLayerDepth = 0.0f;
+				_inputs.aerosolFromDescription = false;
 			}
 			// The authored fog color (FO4 radiance of fully fogged pixels), for weathers that keep their authored sky.
 			if (const auto* weather = currentWeather) {
@@ -434,7 +438,8 @@ namespace cs::features
 		SkySync::SunlightAdjust groundSun;
 		if (_settings.groundSunTint > 0.0f && !_inputs.interior && _inputs.sunDir.z > 0.0f) {
 			// The sun above the atmosphere is white, so its hue at the camera is the transmittance's.
-			const auto [r, g, b] = TransmittanceRgb(_inputs.cameraAltitudeKm, _inputs.sunDir.z, MakeMedium(_settings, _inputs.weatherHaze));
+			const auto [r, g, b] = TransmittanceRgb(_inputs.cameraAltitudeKm, _inputs.sunDir.z,
+				MakeMedium(_settings, _inputs.weatherHaze, _inputs.aerosolFromDescription ? &_inputs.aerosol : nullptr));
 			if (const float y = Luminance(r, g, b); y > 1e-6f) {
 				groundSun.hue = RE::NiColor{ r / y, g / y, b / y };
 				groundSun.hueShare = (std::min)(_settings.groundSunTint, 1.0f);

@@ -46,19 +46,21 @@ namespace cs::features::atmosphere::detail
 	{
 		float rayleigh[3];  // scattering per km
 		float rayleighScaleHeight;
-		float mieScattering, mieAbsorption;  // per km
+		float mieScattering[3];  // per km, per channel
+		float mieAbsorption;     // per km
 		float mieScaleHeight, mieG;
 		float ozone[3];  // absorption per km
 		float ozoneCenter, ozoneHalfWidth;
 		float groundAlbedo;
 	};
 
-	Medium MakeMedium(float a_haze, float a_ozone, float a_groundAlbedo);
+	// Without an aerosol (Aerosol, AtmosphereSettings.h), the former constants (albedo 0.9, g 0.8, grey).
+	Medium MakeMedium(float a_haze, float a_ozone, float a_groundAlbedo, const Aerosol* a_aerosol = nullptr);
 	// The medium the settings give at a weather's haze (UpdateInputs' weatherHaze; 1 the clear-sky reference's): Haze from
 	// weather scales the settings' haze by it.
-	inline Medium MakeMedium(const Settings& a_settings, float a_weatherHaze)
+	inline Medium MakeMedium(const Settings& a_settings, float a_weatherHaze, const Aerosol* a_aerosol = nullptr)
 	{
-		return MakeMedium(a_settings.haze * (a_settings.weatherHaze ? a_weatherHaze : 1.0f), a_settings.ozone, a_settings.groundAlbedo);
+		return MakeMedium(a_settings.haze * (a_settings.weatherHaze ? a_weatherHaze : 1.0f), a_settings.ozone, a_settings.groundAlbedo, a_aerosol);
 	}
 	// CPU twin of the transmittance LUT, for calibrating the sun and moon illuminance: per channel, and its luminance.
 	std::array<float, 3> TransmittanceRgb(float a_altitudeKm, float a_mu, const Medium& a_medium);

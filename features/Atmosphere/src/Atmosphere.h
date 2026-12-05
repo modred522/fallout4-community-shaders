@@ -108,9 +108,11 @@ namespace cs::features
 			float fogBase = 0.0f;                          // km
 			float fogInverseHeight = 1.0f;                 // per km
 			float fogMaxOpacity = 1.0f;
-			float fogSkyDistance = 0.0f;  // km
-			float fogLayerSigma = 0.0f;   // the fog layer's droplets, per km (ModelFog)
-			float fogLayerDepth = 0.0f;   // km above the camera
+			float fogSkyDistance = 0.0f;    // km
+			float fogLayerSigma = 0.0f;     // the fog layer's droplets, per km (ModelFog)
+			float fogLayerDepth = 0.0f;     // km above the camera
+			atmosphere::Aerosol aerosol{};  // the description's (ModelFog), for the sky's Mie and the world's haze
+			bool aerosolFromDescription = false;
 			DirectX::XMFLOAT3 authoredFog{};
 			bool interior = false;
 			float weatherHaze = 1.0f;

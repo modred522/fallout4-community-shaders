@@ -52,7 +52,7 @@ namespace cs::features
 
 		float Extinction(const Medium& a_medium, const Densities& a_densities, int a_channel)
 		{
-			return a_medium.rayleigh[a_channel] * a_densities.rayleigh + (a_medium.mieScattering + a_medium.mieAbsorption) * a_densities.mie +
+			return a_medium.rayleigh[a_channel] * a_densities.rayleigh + (a_medium.mieScattering[a_channel] + a_medium.mieAbsorption) * a_densities.mie +
 			       a_medium.ozone[a_channel] * a_densities.ozone;
 		}
 
@@ -119,7 +119,7 @@ namespace cs::features
 				const float sunRgb[3]{ sun.r, sun.g, sun.b };
 				for (int k = 0; k < 3; ++k) {
 					const float rayleigh = a_medium.rayleigh[k] * densities.rayleigh;
-					const float mie = a_medium.mieScattering * densities.mie;
+					const float mie = a_medium.mieScattering[k] * densities.mie;
 					const float extinction = Extinction(a_medium, densities, k);
 					const float step = std::exp(-extinction * dt);
 					const float scattered = (rayleigh * rayleighPhase + mie * miePhase) * sunRgb[k];
@@ -244,10 +244,22 @@ namespace cs::features
 
 	namespace atmosphere::detail
 	{
-		Medium MakeMedium(float a_haze, float a_ozone, float a_groundAlbedo)
+		Medium MakeMedium(float a_haze, float a_ozone, float a_groundAlbedo, const Aerosol* a_aerosol)
 		{
-			return { { kRayleigh[0], kRayleigh[1], kRayleigh[2] }, kRayleighScaleHeight, kMieScattering * a_haze, kMieAbsorption * a_haze, kMieScaleHeight, kMieG,
-				{ kOzone[0] * a_ozone, kOzone[1] * a_ozone, kOzone[2] * a_ozone }, kOzoneCenter, kOzoneHalfWidth, a_groundAlbedo };
+			Medium medium{ { kRayleigh[0], kRayleigh[1], kRayleigh[2] }, kRayleighScaleHeight, { kMieScattering * a_haze, kMieScattering * a_haze, kMieScattering * a_haze },
+				kMieAbsorption * a_haze, kMieScaleHeight, kMieG, { kOzone[0] * a_ozone, kOzone[1] * a_ozone, kOzone[2] * a_ozone }, kOzoneCenter, kOzoneHalfWidth,
+				a_groundAlbedo };
+			// The description's aerosol (W3.3 step 5): the same scattering at 550 nm, falling with wavelength to the minus the
+			// Angstrom exponent at the channels' 680, 550 and 440 nm (Bruneton's), the absorption the albedo leaves, its g.
+			if (a_aerosol) {
+				constexpr float kWavelength[3]{ 680.0f, 550.0f, 440.0f };
+				for (int k = 0; k < 3; ++k)
+					medium.mieScattering[k] = kMieScattering * a_haze * std::pow(kWavelength[k] / 550.0f, -a_aerosol->angstrom);
+				const float albedo = std::clamp(a_aerosol->albedo, 0.05f, 1.0f);
+				medium.mieAbsorption = kMieScattering * a_haze * (1.0f - albedo) / albedo;
+				medium.mieG = std::clamp(a_aerosol->asymmetry, 0.0f, 0.95f);
+			}
+			return medium;
 		}
 
 		std::array<float, 3> TransmittanceRgb(float a_altitudeKm, float a_mu, const Medium& a_medium)
@@ -290,9 +302,9 @@ namespace cs::features
 		const float glow = _settings.nightAirglow;
 		Params p{};
 		p[ATMOSPHERE_ROW_PLANET] = { kBottomRadius, kTopRadius, _inputs.cameraAltitudeKm, kUnitsToKm };
-		const Medium medium = MakeMedium(_settings, _inputs.weatherHaze);
+		const Medium medium = MakeMedium(_settings, _inputs.weatherHaze, _inputs.aerosolFromDescription ? &_inputs.aerosol : nullptr);
 		p[ATMOSPHERE_ROW_RAYLEIGH] = { medium.rayleigh[0], medium.rayleigh[1], medium.rayleigh[2], medium.rayleighScaleHeight };
-		p[ATMOSPHERE_ROW_MIE_SCATTERING] = { medium.mieScattering, medium.mieScattering, medium.mieScattering, medium.mieScaleHeight };
+		p[ATMOSPHERE_ROW_MIE_SCATTERING] = { medium.mieScattering[0], medium.mieScattering[1], medium.mieScattering[2], medium.mieScaleHeight };
 		p[ATMOSPHERE_ROW_MIE_ABSORPTION] = { medium.mieAbsorption, medium.mieAbsorption, medium.mieAbsorption, medium.mieG };
 		p[ATMOSPHERE_ROW_OZONE] = { medium.ozone[0], medium.ozone[1], medium.ozone[2], medium.ozoneCenter };
 		p[ATMOSPHERE_ROW_GROUND] = { medium.groundAlbedo, medium.groundAlbedo, medium.groundAlbedo, medium.ozoneHalfWidth };
@@ -373,7 +385,9 @@ namespace cs::features
 		p[ATMOSPHERE_ROW_AIRGLOW] = { glow * 0.5f, glow * 0.65f, glow, _inputs.cameraZKm };
 		const float fogDensity = _settings.fog ? _settings.fogDensity : 0.0f;
 		p[ATMOSPHERE_ROW_HEIGHT_FOG] = { _inputs.fogSigma * fogDensity, _inputs.fogFloor, _inputs.fogBase, _inputs.fogInverseHeight };
-		p[ATMOSPHERE_ROW_FOG_LOOK] = { _settings.fogAlbedo, _settings.fogPhase, _settings.fog ? _inputs.fogMaxOpacity : 0.0f, _settings.fog ? _inputs.fogSkyDistance : 0.0f };
+		// Under ModelFog the world's haze is the sky's aerosol (W3.3 step 5): its albedo and its g.
+		const bool aerosolHaze = _inputs.aerosolFromDescription;
+		p[ATMOSPHERE_ROW_FOG_LOOK] = { aerosolHaze ? _inputs.aerosol.albedo : _settings.fogAlbedo, aerosolHaze ? _inputs.aerosol.asymmetry : _settings.fogPhase, _settings.fog ? _inputs.fogMaxOpacity : 0.0f, _settings.fog ? _inputs.fogSkyDistance : 0.0f };
 		const bool froxels = _settings.fog && _settings.volumetric && _froxelValid.load(std::memory_order_acquire);
 		// Under the cloud deck model the volumetric clouds take their haze from the volume (CloudTraceCS.hlsl AirOver): it
 		// reaches as far as they do.

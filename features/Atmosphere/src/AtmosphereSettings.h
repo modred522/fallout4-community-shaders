@@ -8,6 +8,15 @@
 
 namespace cs::features::atmosphere
 {
+	// The aerosol as the weather's description gives it (W3.3 step 5, ModelFog): single-scattering albedo, asymmetry and
+	// Angstrom exponent, for the sky's Mie scattering (the scattering at 550 nm stays the medium's) and the world's haze.
+	struct Aerosol
+	{
+		float albedo = 0.9f;
+		float asymmetry = 0.8f;
+		float angstrom = 0.0f;
+	};
+
 	struct Settings
 	{
 		// Sky.
@@ -176,7 +185,9 @@ namespace cs::features::atmosphere
 		float cloudLightStep = 0.05f;         // km to the first of them
 		float cloudSkyDirection = 1.0f;       // the sky light on a surface facing back along the view (L1 harmonics) over the sphere's mean
 		float cloudEdgeSharpness = 1.0f;      // how much narrower the edge's ramp is inside the solid bodies (1: the user's pick, 2026-12-01)
-		float cloudDeepTint = 0.5f;           // how far the diffused light deep in a cloud turns to the sky light's colour (0.5: decks as grey as NAC's, 2026-12-01)
+		// How far the diffused light deep in a cloud turns to the sky light's colour: an art parameter (physically 0; W3.3 step 6),
+		// 0.5 to make decks as grey as NAC's (2026-12-01).
+		float cloudDeepTint = 0.5f;
 		// The clouds' multiply scattered light from diffusion theory (weather framework W3.3 step 4b; FO4/Atmosphere/CloudTraceCS.hlsl):
 		// the light about a point by how much cloud lies toward the light and beyond it, plus its net flow along the light,
 		// instead of CloudMultipleScattering's lit-face fluence everywhere. Off until reviewed.
@@ -272,7 +283,7 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudLightSamples", "Cloud light samples", &Settings::cloudLightSamples, {}, settings::Range{ 3u, 12u } }.Help("Density samples toward the light at each step, at doubling distances: more reach farther or, with a shorter first step, resolve smaller lobes."),
 			settings::Field{ "CloudLightStep", "Cloud light first step", &Settings::cloudLightStep, {}, settings::Range{ 0.01f, 0.2f } }.Help("Kilometres to the first density sample toward the light; the others double it."),
 			settings::Field{ "CloudSkyDirection", "Cloud sky light direction", &Settings::cloudSkyDirection, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much the sky light follows the part of the sky a cloud's visible face looks at (it faces back toward you on average): clouds toward a low sun take the bluer sky behind you in their shadows, clouds with the sun behind you the bright sky around it; 0 takes the whole sky's mean."),
-			settings::Field{ "CloudDeepTint", "Cloud deep light colour", &Settings::cloudDeepTint, {}, settings::Range{ 0.0f, 1.0f } }.Help("How far the light diffused deep inside a cloud takes the colour of the sky light around it instead of the sun's: thick decks and the bases of large clouds go the grey of an overcast instead of the sun's warmth. 0 keeps the sun's colour throughout."),
+			settings::Field{ "CloudDeepTint", "Cloud deep light colour", &Settings::cloudDeepTint, {}, settings::Range{ 0.0f, 1.0f } }.Help("How far the light diffused deep inside a cloud takes the colour of the sky light around it instead of the sun's: thick decks and the bases of large clouds go the grey of an overcast instead of the sun's warmth. 0 keeps the sun's colour throughout. An art parameter, not physics (weather framework W3.3 step 6): light scattered many times keeps the colour of the light that went in, the sun's and the sky's by their strength (the sky's comes in apart, as the clouds' sky light, and at noon the sun's diffused light outshines it tenfold), so physically this is 0; 0.5 was set to make decks as grey as NAC's (2026-12-01). A weather variable, so a weather or template can set its own."),
 			settings::Field{ "CloudDiffusion", "Cloud light by diffusion", &Settings::cloudDiffusion }.Help("The light scattered many times inside the volumetric clouds follows diffusion theory, the cloud deck's two-stream solution: about a point it is brightest where much cloud lies beyond it to send the light back (4 times the sunlight just under a thick cloud's lit face), falls to twice the light the cloud passes at its base, and flows on along the light, so a base seen from below shines as a deck's does (the CIE overcast zenith) and a thin wisp, which scatters little, stays dim. It replaces Cloud multiple scattering's lit-face fluence (3.4) applied everywhere, which left thick clouds' sides and bases a quarter to a half darker than the theory and lit thin wisps as thick ones. Weather framework W3.3, off until reviewed."),
 			settings::Field{ "CloudEdgeSharpness", "Cloud edge sharpness", &Settings::cloudEdgeSharpness, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much narrower the clouds' edges are, from clear to opaque (up to a tenth of the noise's ramp): crisper outlines and lobes; less toward the base, whose wisps stay soft. 0 leaves the noise's ramp."),
 			settings::Field{ "CloudDebugView", "Cloud debug view", &Settings::cloudDebugView, {}, settings::Range{ 0u, 4u } }.Help("Development aid: 1 the optical depth toward the light (red within 2, green within 10, blue within 50), 2 the light alone, 3 the sky light alone, 4 the opacity alone (an even grey cloud: the outline's sharpness); 0 off."),
