@@ -82,13 +82,12 @@ namespace cs::features
 			float moonFade = 0.0f;
 			float moonRadius = 0.0f;
 			float cameraAltitudeKm = 0.01f;
-			// Measured top-of-atmosphere illuminance (luminance, FO4 light units); 0 until measured.
+			// The sky's sun and moon above the atmosphere (luminance, FO4 light units): the climate's sun (ReadFixedSun) and the
+			// moon from it; 0 until the climate's sun is first read.
 			float sunIlluminance = 0.0f;
 			float moonIlluminance = 0.0f;
-			// MoonFromSun: the moon above the atmosphere from the climate's sun (0 off, or before the sun can be read).
-			float moonFromSun = 0.0f;
-			// Distance at which the weather's fog reaches half its density (world units).
-			float fogFar = 0.0f;
+			// The description's visibility at this time of day, against the climate's clear sky (the haze is one over it).
+			float visibility = 1.0f;
 			// The weather's fog as an exponential height fog (blended through transitions and day and night).
 			float fogSigma = 0.0f;          // per km
 			float fogVeil = 0.0f;           // optical depth of the near veil (FitFog)
@@ -100,7 +99,7 @@ namespace cs::features
 			float cloudThickness = 2.5f;                   // km
 			float cloudDensity = 200.0f;                   // per km
 			std::string cloudTemplate, cloudLastTemplate;  // the weather's template and its transition's, for the menu and the log
-			float cloudSuppress = 0.0f;                    // 1 for weathers that keep their 2D layers (rain, snow, radiation tints)
+			float cloudSuppress = 0.0f;                    // 1 for weathers that keep their 2D layers (kept, fog, rain, snow)
 			float cameraZKm = 0.0f;                        // the camera's world z, unclamped (the fog's height reference)
 			std::uint32_t weatherID = 0;                   // for the log
 			float fogVeilStart = 0.0f;                     // km
@@ -113,12 +112,12 @@ namespace cs::features
 			DirectX::XMFLOAT3 authoredFog{};
 			bool interior = false;
 			float weatherHaze = 1.0f;
-			// The authored sky's share the weather keeps (covered, tinted, or grey in the authored upper sky color's
+			// The authored sky's share the weather keeps (covered, kept, or grey in the authored upper sky color's
 			// saturation), WeatherSkyBlend's of the covered and grey part; 1 indoors.
 			float weatherSkyBlend = 0.0f;
-			// The part of it that keeps the authored colours whatever CoveredSkyGrey says: tinted weathers' (radiation storms,
-			// dust), blended through the transition; 1 indoors.
-			float tintedSkyBlend = 0.0f;
+			// The part of it that keeps the authored colours whatever CoveredSkyGrey says: the kept weathers' (the
+			// description's AuthoredSky: radiation storms, dust), blended through the transition; 1 indoors.
+			float keptSkyBlend = 0.0f;
 			float skySaturation = 0.0f;
 			float lightZ = 0.0f;
 			float gameHour = 0.0f;
@@ -148,8 +147,8 @@ namespace cs::features
 		bool CompilePasses();
 		void OnFrame();
 		void UpdateInputs();
-		// The climate's sun above the atmosphere (W2.5 step 2; AtmosphereWeather.cpp), which FixedSunCalibration and
-		// MoonFromSun take. valid is false when the climate or the clear-sky reference is unknown.
+		// The climate's sun above the atmosphere (W2.5 step 2; AtmosphereWeather.cpp), the sky's sun and its moon. valid is
+		// false when the climate or the clear-sky reference is unknown.
 		struct FixedSunReading
 		{
 			bool valid = false;
@@ -297,7 +296,7 @@ namespace cs::features
 		float _cloudOcclusionSquare = 0.0f;
 		float _cloudContrast = 0.0f;
 		float _cloudLitOpacity = 0.0f;
-		FixedSunReading _fixedSun;         // the climate's sun this frame, with FixedSunCalibration or MoonFromSun (UpdateInputs)
+		FixedSunReading _fixedSun;         // the climate's sun this frame (UpdateInputs)
 		bool _cloudOcclusionFresh = true;  // the next reading is taken as it is
 		std::unique_ptr<atmosphere::CloudProvider> _cloudProvider;
 		std::unique_ptr<buffer::Texture2D> _cloudMap;

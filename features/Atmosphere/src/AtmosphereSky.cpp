@@ -222,10 +222,8 @@ namespace cs::features
 	Atmosphere::Params Atmosphere::BuildParams()
 	{
 		const float sun = _inputs.sunIlluminance > 0.0f ? _inputs.sunIlluminance : _settings.sunIlluminance;
-		// The moon above the atmosphere: MoonFromSun's from the climate's sun, otherwise the game's moonlight as measured.
-		const float moonMeasured = _inputs.moonIlluminance > 0.0f ? _inputs.moonIlluminance : sun * 0.01f;
-		const float moonTop = _inputs.moonFromSun > 0.0f ? _inputs.moonFromSun : moonMeasured;
-		const float moon = _inputs.moonVisible ? moonTop * _settings.moonBrightness : 0.0f;
+		// The moon above the atmosphere (UpdateInputs: the climate's sun at the full moon's share and its phase's).
+		const float moon = _inputs.moonVisible ? _inputs.moonIlluminance * _settings.moonBrightness : 0.0f;
 		const float glow = _settings.nightAirglow;
 		Params p{};
 		p[ATMOSPHERE_ROW_PLANET] = { kBottomRadius, kTopRadius, _inputs.cameraAltitudeKm, kUnitsToKm };
@@ -271,7 +269,7 @@ namespace cs::features
 		const float authored = (std::max)(_settings.authoredBlend, _inputs.weatherSkyBlend);
 		// The share of that authored sky that keeps its colours: all of it, unless CoveredSkyGrey keeps them only for the
 		// tinted skies' part and AuthoredBlend's; the rest gives only its brightness (Fog.hlsli AuthoredSky).
-		const float authoredHue = !_settings.coveredSkyGrey || authored <= 0.0f ? 1.0f : (std::min)((std::max)(_settings.authoredBlend, _inputs.tintedSkyBlend) / authored, 1.0f);
+		const float authoredHue = !_settings.coveredSkyGrey || authored <= 0.0f ? 1.0f : (std::min)((std::max)(_settings.authoredBlend, _inputs.keptSkyBlend) / authored, 1.0f);
 		p[ATMOSPHERE_ROW_SKY_LOOK] = { authoredHue, _settings.cloudRelight, _settings.sunGlare, _settings.starBrightness };
 		p[ATMOSPHERE_ROW_AIRGLOW] = { glow * 0.5f, glow * 0.65f, glow, _inputs.cameraZKm };
 		const float fogDensity = _settings.fog ? _settings.fogDensity : 0.0f;
@@ -303,7 +301,7 @@ namespace cs::features
 			_inputs.interior ? 0.0f : authored * _settings.coveredStockFog };
 		const atmosphere::celestial::Inputs celestial{ .sunDisc = _inputs.sunDir,
 			.sunIlluminance = sun,
-			.moonIlluminance = moonTop,
+			.moonIlluminance = _inputs.moonIlluminance,
 			.moonDirection = _inputs.moonDir,
 			.moonRadius = _inputs.moonVisible ? _inputs.moonRadius : 0.0f,
 			.sunFade = _inputs.sunFade,

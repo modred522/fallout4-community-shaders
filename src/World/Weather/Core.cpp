@@ -302,6 +302,36 @@ namespace cs::weather
 			return daylight;
 		}
 
+		// A weather record's air (Analyzer.h Air): its fog's half distances by day and night (FNAM: day near, day far, night
+		// near, night far, day power, night power) and its wind (DATA).
+		Air ReadAir(const RE::TESWeather& a_weather)
+		{
+			const auto* fog = a_weather.fogData;
+			const auto* data = a_weather.weatherData;
+			return { classify::FogHalfDistance(fog[0], fog[1], fog[4]), classify::FogHalfDistance(fog[2], fog[3], fog[5]),
+				static_cast<std::uint8_t>(data[static_cast<int>(RE::TESWeather::WeatherData::kWindSpeed)]),
+				static_cast<std::uint8_t>(data[static_cast<int>(RE::TESWeather::WeatherData::kWindDir)]) };
+		}
+
+		// The description's record level (W3.1): the air a weather's record gives as physical parameters, its visibility
+		// against the clear-sky reference of the climate it is shown in (the one the sun calibration reads; the packs' where
+		// they name one).
+		std::vector<std::string_view> RecordLevel(std::string_view a_identity, Description& a_values)
+		{
+			const auto* weather = FindWeather(a_identity);
+			if (!weather)
+				return {};
+			const auto* sky = RE::Sky::GetSingleton();
+			const auto* reference = PickClearReference(*GetCatalog(), sky ? sky->currentClimate : nullptr, nullptr);
+			const Air clear = reference ? ReadAir(*reference) : Air{};
+			const auto air = ReadAirParameters(ReadAir(*weather), reference ? &clear : nullptr);
+			a_values.visibility = air.visibility;
+			a_values.visibilityNight = air.visibilityNight;
+			a_values.windSpeed = air.windSpeed;
+			a_values.windDirection = air.windDirection;
+			return { "Visibility", "VisibilityNight", "WindSpeed", "WindDirection" };
+		}
+
 		// The frame's description, so the block's transition state advances once per frame whoever reads it.
 		struct DescriptionFrame
 		{
@@ -322,6 +352,7 @@ namespace cs::weather
 		static DescriptionBlock block{ "description", kDescriptionSchema, kDescriptionVariables };
 		static const bool attached = [] {
 			Attach(block, std::function<Description()>([] { return Description{}; }));
+			block.SetRecordLevel(RecordLevel);
 			return true;
 		}();
 		static_cast<void>(attached);

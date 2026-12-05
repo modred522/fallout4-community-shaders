@@ -2,14 +2,17 @@
 
 #include "Settings/SettingsSchema.h"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <string_view>
 
 // The weather core's description of a weather (plan 四.3, W2): what the sky holds, not how a renderer draws it. Three cloud
-// slots by height, each a genus and its amount, and how much of the weather's own authored sky it keeps. The data packs
-// give it per template and weather ([templates.<name>.description], [weathers.<key>.description]); your edits are kept in
-// [weather.description].
+// slots by height, each a genus and its amount, how much of the weather's own authored sky it keeps, and the air: its
+// visibility and wind (W3.1). The data packs give it per template and weather ([templates.<name>.description],
+// [weathers.<key>.description]); your edits are kept in [weather.description]. Below the templates, the record level gives
+// what the weather's own record says about the air (Analyzer.h ReadAirParameters), so the packs and your edits still set it.
 //
 // W2's renderers: the volumetric clouds draw the low slot by its form, the photo layers the middle slot's altocumulus and
 // the high slot's cirrus. The other genera are descriptions the cloud stack draws from W3 on. A genus switches halfway
@@ -64,7 +67,8 @@ namespace cs::weather
 		settings::Choice<HighGenus>{ "cirrocumulus", HighGenus::kCirrocumulus }
 	};
 
-	// The defaults are the fair template's, what a weather shows where no level sets a field.
+	// The defaults are the fair template's, what a weather shows where no level sets a field. The air's are a calm clear day,
+	// what interiors get (the record level gives every weather its own).
 	struct Description
 	{
 		LowGenus lowGenus = LowGenus::kCumulus;
@@ -78,6 +82,10 @@ namespace cs::weather
 		HighGenus highGenus = HighGenus::kCirrus;
 		float highCoverage = 0.4f;
 		float authoredSky = 0.0f;
+		float visibility = 1.0f;
+		float visibilityNight = 1.0f;
+		float windSpeed = 0.0f;
+		float windDirection = 0.0f;
 	};
 
 	inline constexpr settings::Schema kDescriptionSchema{
@@ -92,12 +100,38 @@ namespace cs::weather
 			settings::Field{ "MiddleCoverage", "Middle clouds: coverage", &Description::middleCoverage, {}, settings::Range{ 0.0f, 1.0f } }.Help("The middle clouds' share of the sky."),
 			settings::ChoiceField{ "HighGenus", "High clouds", &Description::highGenus, kHighGenera }.Help("The high clouds' genus (6 to 12 km). W2 draws cirrus with its photo layer (8.5 km); cirrostratus and cirrocumulus are drawn from W3 on."),
 			settings::Field{ "HighCoverage", "High clouds: coverage", &Description::highCoverage, {}, settings::Range{ 0.0f, 1.0f } }.Help("The high clouds' share of the sky."),
-			settings::Field{ "AuthoredSky", "Authored sky", &Description::authoredSky, {}, settings::Range{ 0.0f, 1.0f } }.Help("1 keeps the weather's own 2D layers and authored sky: the volumetric clouds are suppressed (radiation storms, dust and other tinted skies).") }
+			settings::Field{ "AuthoredSky", "Authored sky", &Description::authoredSky, {}, settings::Range{ 0.0f, 1.0f } }.Help("1 keeps the weather's own 2D layers and authored sky: the volumetric clouds are suppressed (radiation storms, dust and other tinted skies)."),
+			settings::Field{ "Visibility", "Visibility by day", &Description::visibility, {}, settings::Range{ 0.05f, 2.0f } }.Help("How far you see through the air by day against the climate's clear sky: 1 as far, 0.5 half as far, which is twice the haze (the extinction goes as one over the visibility). The weather's record gives it from its fog distance, within 0.125 to 1.33."),
+			settings::Field{ "VisibilityNight", "Visibility by night", &Description::visibilityNight, {}, settings::Range{ 0.05f, 2.0f } }.Help("The same at night: many weathers bring the fog closer after dark. Between the two the visibility follows the sun, as the game's fog distance does."),
+			settings::Field{ "WindSpeed", "Wind speed", &Description::windSpeed, {}, settings::Range{ 0.0f, 30.0f } }.Help("Metres a second at 10 m above the ground; higher up it grows on a 1/7 power law, about twice that at 1.5 km. The clouds drift with the wind at their base, the fog's grain with the ground's. The weather's record gives it."),
+			settings::Field{ "WindDirection", "Wind direction", &Description::windDirection, {}, settings::Range{ 0.0f, 360.0f } }.Help("Where the wind blows to, degrees clockwise from north. A transition turns it the short way round.") }
 	};
 
-	inline constexpr std::array<std::string_view, 11> kDescriptionVariables{
-		"LowGenus", "LowCoverage", "LowForm", "LowBase", "LowThickness", "LowDensity", "MiddleGenus", "MiddleCoverage", "HighGenus", "HighCoverage", "AuthoredSky"
+	inline constexpr std::array<std::string_view, 15> kDescriptionVariables{
+		"LowGenus", "LowCoverage", "LowForm", "LowBase", "LowThickness", "LowDensity", "MiddleGenus", "MiddleCoverage", "HighGenus", "HighCoverage", "AuthoredSky",
+		"Visibility", "VisibilityNight", "WindSpeed", "WindDirection"
 	};
+
+	// What the block's straight blend through a transition (Block::Evaluate) gets wrong: the wind direction turns the short
+	// way round, so 350 to 10 degrees passes north, not south.
+	inline void FinishBlend(const Description& a_from, const Description& a_to, float a_factor, Description& a_result)
+	{
+		const float turn = std::fmod(a_to.windDirection - a_from.windDirection + 540.0f, 360.0f) - 180.0f;
+		a_result.windDirection = std::fmod(a_from.windDirection + turn * a_factor + 360.0f, 360.0f);
+	}
+
+	// The visibility between night (0) and day (1): the distance itself blends, as the game blends its fog's.
+	[[nodiscard]] inline float VisibilityAt(const Description& a_description, float a_day)
+	{
+		return std::lerp(a_description.visibilityNight, a_description.visibility, std::clamp(a_day, 0.0f, 1.0f));
+	}
+
+	// The wind (m/s) at a height in km above the ground: the 10 m wind on the 1/7 power law of a neutral atmosphere over
+	// open land (Hellmann), 2.05 times it at 1.5 km.
+	[[nodiscard]] inline float WindAt(const Description& a_description, float a_heightKm)
+	{
+		return a_description.windSpeed * std::pow((std::max)(a_heightKm, 0.01f) / 0.01f, 1.0f / 7.0f);
+	}
 
 	// The volumetric clouds' and photo layers' amounts W2 draws (see above).
 	[[nodiscard]] inline float AltocumulusShare(const Description& a_description)

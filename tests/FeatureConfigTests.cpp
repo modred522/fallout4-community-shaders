@@ -524,6 +524,7 @@ int main()
 		TestWeatherLayering();
 		TestWeatherGroup();
 		TestWeatherDescription();
+		TestWeatherAir();
 		TestDayPhase();
 		TestClearReference();
 		TestWeatherInference();

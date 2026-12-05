@@ -17,10 +17,16 @@
 
 namespace cs::weather
 {
+	// What a block's settings type adds to the straight blend of a transition (Block::Evaluate), found next to the type:
+	// FinishBlend(from, to, factor, result) after every field has blended (Description.h: the wind turns the short way).
+	template <class T>
+	concept FinishesBlend = requires(const T& a_from, float a_factor, T& a_result) { FinishBlend(a_from, a_from, a_factor, a_result); };
+
 	// A feature's weather parameter block (plan 四.3, 四.8). A weather's values are layered from low to high: the feature's
-	// global values; each template of the weather's chain (outermost first) as the data packs give it, then your edits of
-	// that template ("@name"); the weather's own pack entry; your edits of the weather. Your edits keep the
-	// [features.<feature>.weather] format: a table per identity with `__enabled` and the edited fields.
+	// global values; the record level, when the block has one (W3.1: what the weather's own record gives); each template of
+	// the weather's chain (outermost first) as the data packs give it, then your edits of that template ("@name"); the
+	// weather's own pack entry; your edits of the weather. Your edits keep the [features.<feature>.weather] format: a table
+	// per identity with `__enabled` and the edited fields.
 	template <class Schema>
 	class Block final : public Profiles
 	{
@@ -35,12 +41,18 @@ namespace cs::weather
 			std::function<std::optional<std::pair<Resolved, std::size_t>>(std::string_view)> resolve;
 		};
 
+		// The record level: sets what a weather's record gives (a weather key; never a template) into the values and returns
+		// those variables' keys, none for a weather it cannot read.
+		using RecordLevel = std::function<std::vector<std::string_view>(std::string_view a_identity, Settings& a_values)>;
+
 		constexpr Block(std::string_view a_name, const Schema& a_schema, std::span<const std::string_view> a_keys) :
 			_name(a_name), _schema(a_schema), _keys(a_keys)
 		{}
 
 		[[nodiscard]] std::string_view Name() const noexcept { return _name; }
 		void SetContext(Context a_context) { _context = std::move(a_context); }
+		// Once, before the block is evaluated.
+		void SetRecordLevel(RecordLevel a_record) { _record = std::move(a_record); }
 
 		// Your edits. A bad entry never fails the feature: it is skipped (an unknown variable only drops that variable) and
 		// the reason is kept in Warnings() for the feature's log.
@@ -132,6 +144,8 @@ namespace cs::weather
 				(blend(fields), ...);
 			},
 				_schema.fields);
+			if constexpr (FinishesBlend<Settings>)
+				FinishBlend(_start, to, a_factor, result);
 			_previous = a_previousKey;
 			_current = a_currentKey;
 			_factor = a_factor;
@@ -231,8 +245,14 @@ namespace cs::weather
 				return {};
 			const auto base = _context.base();
 			const std::scoped_lock lock(_mutex);
-			// The same walk as LayerLocked; each layer that sets a key becomes its top layer.
+			// The same walk as LayerLocked; each layer that sets a key becomes its top layer. The record level is the weather's
+			// own, from its record.
 			std::map<std::string, Origin, std::less<>> top;
+			if (_record && !identity.starts_with('@')) {
+				auto values = base;
+				for (const auto key : _record(identity, values))
+					top.insert_or_assign(std::string(key), Origin{ std::string(key), identity, std::string(kRecordOrigin), {} });
+			}
 			const auto mark = [&](const Patch& a_patch, const std::string& a_identity, const Level* a_level) {
 				for (const auto& key : a_patch.keys) {
 					std::string pack;
@@ -342,11 +362,13 @@ namespace cs::weather
 			return _packPatches.emplace(a_level.identity, std::move(patch)).first->second;
 		}
 
-		// Each level's pack values, your edits of each template level, then your edits of the identity itself (a weather
-		// needs no pack entry to be edited).
+		// The record level, each level's pack values, your edits of each template level, then your edits of the identity
+		// itself (a weather needs no pack entry to be edited).
 		Settings LayerLocked(const Settings& a_base, const Resolved& a_resolved, std::string_view a_identity, std::size_t a_generation, std::string_view a_skip) const
 		{
 			Settings values = a_base;
+			if (_record && !a_identity.empty() && !a_identity.starts_with('@'))
+				_record(a_identity, values);
 			for (const auto& level : a_resolved.levels) {
 				Apply(values, PackPatch(level, a_generation), _schema);
 				if (level.identity.starts_with('@') && level.identity != a_identity && level.identity != a_skip) {
@@ -418,6 +440,7 @@ namespace cs::weather
 		const Schema& _schema;
 		std::span<const std::string_view> _keys;
 		Context _context;
+		RecordLevel _record;
 		mutable std::mutex _mutex;
 		std::map<std::string, Override, std::less<>> _overrides;
 		std::vector<std::string> _warnings;

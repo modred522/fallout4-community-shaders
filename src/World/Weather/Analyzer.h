@@ -4,6 +4,7 @@
 #include "World/Weather/Classify.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <format>
 #include <string>
@@ -140,5 +141,47 @@ namespace cs::weather
 		if (ratio >= 0.5f)
 			return { "very_cloudy", std::format("a grey sky, the sun at half ({:.2f})", ratio) };
 		return { "overcast", std::format("a grey sky, a dim sun ({:.2f})", ratio) };
+	}
+
+	// What a record says about the air (W3.1, the description's record level): its fog's half distances by day and by night
+	// (classify::FogHalfDistance on FNAM) and its wind (DATA: the speed 0-255, the direction 0-255 for a full turn).
+	struct Air
+	{
+		float fogDay = 0.0f;
+		float fogNight = 0.0f;
+		std::uint8_t windSpeed = 0;
+		std::uint8_t windDirection = 0;
+	};
+
+	// The air as the description's physical parameters (Description.h).
+	struct AirParameters
+	{
+		float visibility = 1.0f;
+		float visibilityNight = 1.0f;
+		float windSpeed = 0.0f;      // m/s at 10 m
+		float windDirection = 0.0f;  // degrees the wind blows to, clockwise from north
+	};
+
+	// The visibility is the fog's half distance over the clear-sky reference's at the same time of day (classify::Visibility):
+	// the extinction goes as one over the visibility (Koschmieder), so the haze is the reference's over it. Each game sets its
+	// own scale (the base game's clear sky reaches half by 37000 units, NAC's by 70000: 3 and 5.6 km of visibility, where a
+	// real clear day sees 20 to 50), so only the ratio carries over. Within 0.125 to 1.33: from 8 times the clear sky's haze to
+	// three quarters of it, the range before W3.1; 1 without a reference. The record's wind speed moved the clouds at 4 to
+	// 20 m/s: that is the wind at their 1.5 km base, 2.05 times the 10 m wind on Description.h's power law (WindAt).
+	inline AirParameters ReadAirParameters(const Air& a_weather, const Air* a_reference)
+	{
+		AirParameters air;
+		const auto ratio = [](float a_half, float a_clear) {
+			return a_half > 0.0f && a_clear > 0.0f ? std::clamp(a_half / a_clear, 0.125f, 4.0f / 3.0f) : 1.0f;
+		};
+		if (a_reference) {
+			air.visibility = ratio(a_weather.fogDay, a_reference->fogDay);
+			air.visibilityNight = ratio(a_weather.fogNight, a_reference->fogNight);
+		}
+		constexpr float kCloudBase = 1.5f;  // km
+		const float cloudWind = 4.0f + 16.0f * (static_cast<float>(a_weather.windSpeed) / 255.0f);
+		air.windSpeed = cloudWind / std::pow(kCloudBase / 0.01f, 1.0f / 7.0f);
+		air.windDirection = static_cast<float>(a_weather.windDirection) / 256.0f * 360.0f;
+		return air;
 	}
 }

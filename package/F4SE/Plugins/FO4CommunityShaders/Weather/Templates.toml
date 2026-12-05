@@ -14,7 +14,8 @@
 # A [pack] that cannot be read (not a table, a field other than requires, a requires that is not plugin names) skips
 # its pack, with a warning in the log.
 #
-# description (the weather core's description, W2; src/World/Weather/Description.h): what the sky holds, by slot.
+# description (the weather core's description, W2; src/World/Weather/Description.h): what the sky holds, by slot, and
+# the air (W3.1).
 #   LowGenus        none, cumulus, stratocumulus, stratus, nimbostratus or cumulonimbus (bases below about 2 km)
 #   LowCoverage     the share of the sky the low clouds cover, before the global coverage scale
 #   LowForm         0 stratiform sheets, 0.5 stratocumulus, 1 cumuliform heaps (the weather map varies it by about 0.3)
@@ -26,6 +27,12 @@
 #   HighGenus       none, cirrus, cirrostratus or cirrocumulus (6 to 12 km)
 #   HighCoverage    the high clouds' share
 #   AuthoredSky     1 keeps the weather's own 2D layers and its authored sky (the volumetric clouds suppressed)
+#   Visibility      how far you see by day against the climate's clear sky (1 as far; the haze is one over it)
+#   VisibilityNight the same at night
+#   WindSpeed       m/s at 10 m above the ground (the clouds drift with it at their base, on a 1/7 power law)
+#   WindDirection   where the wind blows to, degrees clockwise from north
+# The air comes from each weather's own record (its fog distance and wind), below the templates, so a template or a
+# weather's entry here sets it only to change what the record says.
 #
 # W2 draws the low slot with the volumetric clouds by its form, and the middle slot's altocumulus and the high slot's
 # cirrus with the photo layers; the other genera are drawn from W3 on. The genera switch halfway through a transition

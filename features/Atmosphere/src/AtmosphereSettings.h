@@ -23,15 +23,10 @@ namespace cs::features::atmosphere
 		// lost the blue between their clouds, and it retints authored data instead of lighting a deck. W3's cloud decks
 		// replace this and WeatherSkyBlend together.
 		bool coveredSkyGrey = false;
-		// The weather does not dim the sky's sun (W2 authority switch 2, off since the W2 review): with
-		// FixedSunCalibration the weather's grey factor is 1, without it the sun is measured from the clear-sky
-		// reference's sunlight at the same time of day (the weather core's daylight) instead of this weather's. Covered
-		// skies turn 9-16 levels brighter until W3's cloud decks take the light away.
+		// The weather does not dim the sky's sun (W2 authority switch 2, off since the W2 review): the weather's grey factor
+		// on the climate's sun (Atmosphere::ReadFixedSun, the only calibration since W3.1) is 1. Covered skies turn 9-16
+		// levels brighter until W3's cloud decks take the light away.
 		bool sunFromClearSky = false;
-		// The sky's sun above the atmosphere set once per climate from the records instead of measured from the game's light
-		// (W2.5 step 2, on since the W2.5 review; Atmosphere::ReadFixedSun): white, the clear-sky reference's day sunlight
-		// over the transmittance at the climate's noon sun, times the weather's grey factor.
-		bool fixedSunCalibration = true;
 		// How far the ground's sunlight moves to the hue of this model's sun at the camera, its brightness the weather's (W2
 		// 七.2 item 3b, 0 since the W2 and W2.5 reviews; upstream Physical Sky lights the ground with its sun outright).
 		// Sky Sync applies it; a share rather than a switch, so a weather's override blends through a transition.
@@ -57,18 +52,13 @@ namespace cs::features::atmosphere
 		// Atmosphere.
 		float haze = 1.0f;
 		bool weatherHaze = true;
-		// Haze from weather against the climate's clear sky instead of NAC's (W2.5 step 4, on since the W2.5 review).
-		bool hazeFromClearSky = true;
 		float ozone = 1.0f;
 		float groundAlbedo = 0.3f;
 		float multipleScattering = 1.0f;
 		// Night.
 		float moonBrightness = 1.0f;
-		// The sky's moon above the atmosphere from the climate's clear-sky sun (the fixed calibration's) at the real full
-		// moon's share, its phase's share and moonExposure, in place of the game's moonlight (W2.5 night, on since the W2.5
-		// review). The ground keeps the game's.
-		bool moonFromSun = true;
-		// EV over the real full moon (1/400000 of the sun): 9 puts it at about 1/800 of the sun, between NAC's moon (1/500)
+		// The sky's moon above the atmosphere is the climate's sun (the fixed calibration's) at the real full moon's share
+		// and its phase's (W2.5 night; the only moon since W3.1), times this: EV over the real full moon (1/400000 of the sun): 9 puts it at about 1/800 of the sun, between NAC's moon (1/500)
 		// and the real one, which no exposure range spans.
 		float moonExposure = 9.0f;
 		// The follow of the game's ambient (authoredBrightness) fades out as the sun goes 11.5 degrees under the horizon,
@@ -187,8 +177,7 @@ namespace cs::features::atmosphere
 			settings::Field{ "GroundSunTint", "Ground sunlight hue from the sky", &Settings::groundSunTint, {}, settings::Range{ 0.0f, 1.0f } }.Help("How far the sunlight on the ground takes the hue of the physical sky's sun where you stand (its light through the atmosphere, as upstream Physical Sky lights the ground), keeping the weather's brightness (NAC's): 0 the weather's hue, 1 the sky's. Not the moonlight. Needs Sky Sync."),
 			settings::Field{ "CloudLitSun", "Sunlight through the clouds", &Settings::cloudLitSun, {}, settings::Range{ 0.0f, 1.0f } }.Help("How far the sunlight on the ground is the clear sky's sun through the clouds overhead, its mean the weather's (NAC's). Cloud Shadows takes its opacity from the clouds around you: broken clouds cast their full shadow, an even cover none (it would only dim the whole ground, which the weather's sunlight already does), and the sun is raised so that its mean over the 8 km around you stays the weather's, never above the clear sky's sun at this hour. The fog is lit by the same sunlight. 0 keeps the weather's dimmed sunlight under shadows at the weather's opacity, so cloudy weathers are dimmed twice. Fades out near the horizon. Needs Sky Sync and Cloud Shadows."),
 			settings::Field{ "CoveredSkyGrey", "Overcast skies keep only their brightness", &Settings::coveredSkyGrey }.Help("The authored sky that cloudy, rainy, snowy and foggy weathers keep (Overcast weathers keep their sky) gives only its brightness: its colour, and its 2D clouds', is the hue of the light a cloud deck passes on, the light on a level surface under the physical clear sky (the sun and moon at their elevation plus the sky's light). The base game's rain sky is saturated cyan. The fog over the sky follows, and so does the fog on the ground where it takes its colour from the sky (Fog color from the sky). Tinted skies (radiation storms, dust), interiors and Weather sky colors keep their colours. A stopgap until the cloud decks (weather framework W3), off: it also greys the blue between a cloudy weather's cumulus."),
-			settings::Field{ "SunFromClearSky", "Sun brightness from the clear sky", &Settings::sunFromClearSky }.Help("The weather does not dim the physical sky's sun. With Sun calibration from the climate the weather's grey factor (its day sunlight over the clear-sky reference's) is 1; without it the sun is measured from the clear-sky reference's sunlight at the same time of day instead of this weather's. Off lets cloudy and rainy weathers dim it, standing in for their clouds until the cloud decks do (weather framework W3)."),
-			settings::Field{ "FixedSunCalibration", "Sun calibration from the climate", &Settings::fixedSunCalibration }.Help("The physical sky's sun above the atmosphere is white and its brightness is set once per climate: the clear-sky reference's day sunlight (its record, as light with the day imagespace's HDR sunlight scale) over the transmittance at the climate's noon sun, so at noon on a clear day the sky's sun is the game's. Each weather dims it by its own day sunlight over the reference's (at most 1), a grey stand-in for its clouds until the cloud decks; Sun brightness from the clear sky leaves it at 1. Nothing depends on the hour, a load or where you were, and no color is taken from the weather. Off measures the game's sunlight live and keeps the last value while the sun is low."),
+			settings::Field{ "SunFromClearSky", "Sun brightness from the clear sky", &Settings::sunFromClearSky }.Help("The weather does not dim the physical sky's sun: its grey factor (its day sunlight over the clear-sky reference's) is 1. Off lets cloudy and rainy weathers dim it, standing in for their clouds until the cloud decks do (weather framework W3). The sun above the atmosphere is white and set once per climate: the clear-sky reference's day sunlight (its record, as light with the day imagespace's HDR sunlight scale) over the transmittance at the climate's noon sun, so at noon on a clear day the sky's sun is the game's; nothing depends on the hour, a load or where you were."),
 			settings::Field{ "AuthoredBrightness", "Follow authored brightness", &Settings::authoredBrightness, {}, settings::Range{ 0.0f, 1.0f } }.Help("How far the sky's overall brightness follows the game's authored ambient light (NAC, vanilla), so sky and scene stay consistent; colors and gradients stay physical. 0 is physical."),
 			settings::Field{ "CloudRelight", "Cloud relighting", &Settings::cloudRelight, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the cloud color comes from the atmosphere's sun, moon and sky light; the authored brightness stays."),
 			settings::Field{ "SunGlare", "Sun glare", &Settings::sunGlare, {}, settings::Range{ 0.0f, 2.0f } }.Help("Scale of the weather's sun glare billboard; the physical sky already holds the aureole."),
@@ -196,18 +185,16 @@ namespace cs::features::atmosphere
 			settings::Field{ "SunDiameter", "Sun diameter", &Settings::sunDiameter, settings::Range{ 0.1f, 5.0f }, settings::Range{ 0.2f, 3.0f } }.Help("Angular diameter of the sun's disc the sky draws (Fix: the sky draws the sun and moon); the real sun is 0.53 degrees."),
 			settings::Field{ "SunDiscBrightness", "Sun disc brightness", &Settings::sunDiscBrightness, settings::Range{ 1.0f, 100000.0f }, settings::Range{ 10.0f, 50000.0f } }.Help("The drawn disc's mean luminance over a white surface lit by the same sunlight, before the atmosphere dims and reddens it along the view. Physically it is pi over the disc's solid angle (about 46,000 at 0.53 degrees); lower keeps bloom and local exposure in range."),
 			settings::Field{ "Haze", "Haze", &Settings::haze, {}, settings::Range{ 0.1f, 10.0f } }.Help("Aerosol density multiplier: whiter, brighter skies and redder sunsets."),
-			settings::Field{ "WeatherHaze", "Haze from weather", &Settings::weatherHaze }.Help("Scales the aerosol density by the weather's fog distance."),
-			settings::Field{ "HazeFromClearSky", "Haze against the clear sky", &Settings::hazeFromClearSky }.Help("Haze from weather measures the weather's fog against the climate's clear-sky reference at the same time of day, not against NAC's clear sky (fog at half by 70000 units). Each game sets its own fog scale: the base game's clear sky reaches half by 37000 units, so against NAC's it took 1.9 times the aerosol and a milky veil, and Far Harbor's clear sky the most there is. On, a clear day keeps the base haze in any game and foggier weathers add to it; with NAC the Commonwealth stays as it was."),
+			settings::Field{ "WeatherHaze", "Haze from weather", &Settings::weatherHaze }.Help("Scales the aerosol density by one over the weather's visibility, the weather description's (its record's fog distance against the climate's clear sky's), so a clear day keeps the base haze in any game and foggier weathers add to it."),
 			settings::Field{ "Ozone", "Ozone", &Settings::ozone, {}, settings::Range{ 0.0f, 3.0f } }.Help("Ozone absorption scale; it keeps the twilight sky blue."),
 			settings::Field{ "GroundAlbedo", "Ground albedo", &Settings::groundAlbedo, {}, settings::Range{ 0.0f, 1.0f } }.Help("Ground reflectance in the multiple scattering."),
 			settings::Field{ "MultipleScattering", "Multiple scattering", &Settings::multipleScattering, {}, settings::Range{ 0.0f, 2.0f } }.Help("Scale of the higher scattering orders."),
 			settings::Field{ "MoonBrightness", "Moon sky brightness", &Settings::moonBrightness, {}, settings::Range{ 0.0f, 10.0f } }.Help("Scale of the moonlit sky against the game's moonlight."),
-			settings::Field{ "MoonFromSun", "Moon from the sun", &Settings::moonFromSun }.Help("The moon above the atmosphere that lights the sky, the fog and the clouds is the climate's clear-sky sun (as Sun calibration from the climate reads it, whether or not that is on) at the real full moon's share of it, 1/400000, times its phase's share (half moon about a tenth) and Moon exposure, in place of the game's moonlight; the base game's is 1/50 of its sun, NAC's 1/500. The ground keeps the game's moonlight."),
-			settings::Field{ "MoonExposure", "Moon exposure", &Settings::moonExposure, {}, settings::Range{ 0.0f, 14.0f } }.Help("With Moon from the sun: EV over the real full moon. No exposure range spans the real moon (18 EV under the sun); 9 puts it at about 1/800 of the sun."),
+			settings::Field{ "MoonExposure", "Moon exposure", &Settings::moonExposure, {}, settings::Range{ 0.0f, 14.0f } }.Help("The moon that lights the sky, the fog and the clouds is the climate's sun at the real full moon's share (1/400000) times its phase's (half moon about a tenth) and this, in EV: no exposure range spans the real moon (18 EV under the sun); 9 puts it at about 1/800 of the sun. The ground keeps the game's moonlight."),
 			settings::Field{ "NightFollowFade", "Night sky without the follow", &Settings::nightFollowFade }.Help("Follow authored brightness fades out as the sun sets, gone 11.5 degrees under the horizon, so the night sky is the one its moon and airglow light instead of one lifted to the game's night ambient (the base game's is 1/13 of its day)."),
 			settings::Field{ "MoonDiscBrightness", "Moon disc brightness", &Settings::moonDiscBrightness, settings::Range{ 0.0f, 10000.0f }, settings::Range{ 1.0f, 2000.0f } }.Help("The moon's mean luminance (its phase texture, without the glow the texture paints around it) over a white surface lit by the game's moonlight (Fix: the sky draws the sun and moon). Physically about 1300 at the game's moon size, which would wash its texture out; under NAC's moonlight 30 matches the weather's moon and 50 sits a little brighter with the maria intact."),
 			settings::Field{ "NightAirglow", "Night airglow", &Settings::nightAirglow, {}, settings::Range{ 0.0f, 0.05f } }.Help("Faint sky radiance that keeps moonless nights from going black."),
-			settings::Field{ "SunIlluminance", "Fallback sun illuminance", &Settings::sunIlluminance, {}, settings::Range{ 0.1f, 20.0f } }.Help("Sun illuminance used until the game's sunlight has been measured."),
+			settings::Field{ "SunIlluminance", "Fallback sun illuminance", &Settings::sunIlluminance, {}, settings::Range{ 0.1f, 20.0f } }.Help("Sun illuminance used until the climate's sun has been read (the first frames after a load)."),
 			settings::Field{ "Fog", "Physical fog", &Settings::fog }.Help("Replaces the stock distance fog with the atmosphere's haze and a height fog shaped by the weather and lit by the sun, moon and sky."),
 			settings::Field{ "FogDensity", "Fog density", &Settings::fogDensity, {}, settings::Range{ 0.0f, 4.0f } }.Help("Scale of the weather's fog density; in cloudy, rainy, snowy and foggy weathers outdoors it scales the game's own fog."),
 			settings::Field{ "FogPhase", "Fog forward scattering", &Settings::fogPhase, {}, settings::Range{ 0.0f, 0.95f } }.Help("Henyey-Greenstein anisotropy: higher brightens fog toward the sun."),

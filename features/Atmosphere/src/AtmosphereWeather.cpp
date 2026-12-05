@@ -33,11 +33,6 @@ namespace cs::features
 		auto* L = cs::log::Get("cs.feature.atmosphere");
 		namespace at = atmosphere;
 
-		// Distance (world units) at which the weather's fog reaches half its density for a haze multiplier of 1 without
-		// HazeFromClearSky. NAC keeps the fog far distance at 600000 for every weather and sets density through the fog power
-		// (clear 0.32, overcast 0.28, rain 0.19, fog 0.08), so the half distance is the visibility measure; NAC clear gives
-		// about 70000. The base game's clear sky reaches half by 37000, so against this it took 1.9 times the aerosol.
-		constexpr float kReferenceFogHalf = 70000.0f;
 		// Sky radiance the game's ambient implies: an up-facing surface's ambient color equals the sky's cosine-weighted
 		// irradiance over pi, and FO4 radiance carries pi (no 1/pi in its lights), so the sky's mean radiance is about pi
 		// times that color, of which the sky (not the bounce) supplies about this share; 0.65 matches the stock sky at a
@@ -53,32 +48,6 @@ namespace cs::features
 			const int step = static_cast<int>(a_phase);
 			const float angle = 45.0f * static_cast<float>((std::min)(step, 8 - step));
 			return std::pow(10.0f, -0.4f * (0.026f * angle + 4e-9f * angle * angle * angle * angle));
-		}
-
-		// Distance at which the weather's fog (FNAM: near, far, power for day and night) reaches half: fog grows as
-		// ((d - near) / (far - near))^power. Day or night by the sun's height.
-		float FogHalfDistance(const RE::TESWeather* a_weather, float a_day)
-		{
-			if (!a_weather)
-				return 0.0f;
-			const float day = cs::weather::classify::FogHalfDistance(a_weather->fogData[0], a_weather->fogData[1], a_weather->fogData[4]);
-			const float night = cs::weather::classify::FogHalfDistance(a_weather->fogData[2], a_weather->fogData[3], a_weather->fogData[5]);
-			return std::lerp(night, day, a_day);
-		}
-
-		// The fog half distance a weather's haze is measured against at the same time of day: the climate's clear-sky
-		// reference's (HazeFromClearSky; the reference the sun calibration uses), else NAC's clear sky's; 0 without a
-		// reference.
-		float ClearFogHalf(bool a_fromClearSky, const RE::TESClimate* a_climate, float a_day)
-		{
-			return a_fromClearSky ? FogHalfDistance(cs::weather::ClearReference(a_climate), a_day) : kReferenceFogHalf;
-		}
-
-		// The aerosol multiplier of a fog reaching half at a_half where the clear sky's reaches it at a_clear: 1 as hazy as
-		// the clear sky, more for a nearer fog, within 0.75 to 8; 1 without either.
-		float HazeFor(float a_half, float a_clear)
-		{
-			return a_half > 0.0f && a_clear > 0.0f ? std::clamp(a_clear / a_half, 0.75f, 8.0f) : 1.0f;
 		}
 
 		// The stock fog min(((d - near) / (far - near))^power, max) as a medium: a uniform extinction sigma (per km) plus a
@@ -261,14 +230,14 @@ namespace cs::features
 		}
 	}
 
-	// FixedSunCalibration (W2.5 step 2): the sky's sun above the atmosphere is white and its illuminance one value per
-	// climate, the clear-sky reference's day sunlight as the deferred sun pass takes it (its record's color as light times
-	// the day imagespace's HDR sunlight scale; the light's dimmer is 1) over this model's transmittance at the climate's
-	// noon sun, from sea level through the reference's own haze, so at noon on a clear day the sky's sun is the game's.
-	// The weather enters as a grey factor, its day sunlight over the reference's, at most 1 (clouds and fog only take light
-	// away), standing in for its clouds until the cloud decks (W3); SunFromClearSky leaves it at 1. Only directions, scales
-	// and greys come from the game, never its colors: UE's SkyAtmosphere and upstream Physical Sky also keep the sun above
-	// the atmosphere fixed and light the ground through the transmittance.
+	// The sky's sun (W2.5 step 2; the only calibration since W3.1): above the atmosphere it is white and its illuminance one
+	// value per climate, the clear-sky reference's day sunlight as the deferred sun pass takes it (its record's color as
+	// light times the day imagespace's HDR sunlight scale; the light's dimmer is 1) over this model's transmittance at the
+	// climate's noon sun, from sea level through the reference's own haze, so at noon on a clear day the sky's sun is the
+	// game's. The weather enters as a grey factor, its day sunlight over the reference's, at most 1 (clouds and fog only take
+	// light away), standing in for its clouds until the cloud decks (W3); SunFromClearSky leaves it at 1. Only directions,
+	// scales and greys come from the game, never its colors: UE's SkyAtmosphere and upstream Physical Sky also keep the sun
+	// above the atmosphere fixed and light the ground through the transmittance.
 	Atmosphere::FixedSunReading Atmosphere::ReadFixedSun() const
 	{
 		FixedSunReading reading;
@@ -278,9 +247,8 @@ namespace cs::features
 			return reading;
 		reading.reference = daylight.clear;
 		reading.noonZ = SkySync::GetSingleton()->GetNoonSunHeight(engine::climate::GetTiming(*sky->currentClimate));
-		// The reference's own haze as the sky gives it (UpdateInputs): 1 with HazeFromClearSky, which measures it against itself.
-		const float clearHaze = HazeFor(FogHalfDistance(daylight.clear, 1.0f), ClearFogHalf(_settings.hazeFromClearSky, sky->currentClimate, 1.0f));
-		const float transmittance = TransmittanceLuminance(0.0f, (std::max)(reading.noonZ, 0.08f), MakeMedium(_settings, clearHaze));
+		// The reference's own haze is the clear sky's: its visibility is 1 against itself.
+		const float transmittance = TransmittanceLuminance(0.0f, (std::max)(reading.noonZ, 0.08f), MakeMedium(_settings, 1.0f));
 		reading.top = daylight.clearDaySunlight / (std::max)(transmittance, 0.05f);
 		const float ratio = daylight.DayRatio();
 		reading.factor = _settings.sunFromClearSky || !(ratio > 0.0f) ? 1.0f : (std::min)(ratio, 1.0f);
@@ -362,12 +330,14 @@ namespace cs::features
 			const float pct = moment.pct;
 			const auto currentTraits = cs::weather::TraitsOf(currentWeather);
 			const auto previousTraits = cs::weather::TraitsOf(previousWeather);
-			// Haze from the weather's fog distance, blended through weather transitions.
+			// The weather core's description: the current weather's, blended through the transition (Weather/*.toml, the
+			// record level, your edits).
+			const auto description = cs::weather::CurrentDescription();
+			// The haze from its visibility against the climate's clear sky: the extinction goes as one over the visibility
+			// (Koschmieder), which moves between night and day with the sun.
 			const float day = std::clamp((_inputs.sunDir.z + 0.1f) / 0.2f, 0.0f, 1.0f);
-			const float current = FogHalfDistance(currentWeather, day);
-			const float last = FogHalfDistance(previousWeather, day);
-			_inputs.fogFar = previousWeather && last > 0.0f ? std::lerp(last, current, pct) : current;
-			_inputs.weatherHaze = HazeFor(_inputs.fogFar, ClearFogHalf(_settings.hazeFromClearSky, sky->currentClimate, day));
+			_inputs.visibility = cs::weather::VisibilityAt(description, day);
+			_inputs.weatherHaze = 1.0f / (std::max)(_inputs.visibility, 0.05f);
 			const FogShape currentFog = WeatherFog(currentWeather, day);
 			_inputs.weatherID = currentWeather ? currentWeather->GetFormID() : 0;
 			const FogShape fog = previousWeather ? Lerp(WeatherFog(previousWeather, day), currentFog, pct) : currentFog;
@@ -416,11 +386,9 @@ namespace cs::features
 			}
 			_inputs.ambientSkyLuminance = kPi * kAmbientSkyShare * _ambientUp.load(std::memory_order_relaxed);
 			_inputs.skySaturation = moment.skySaturation;
-			// The volumetric clouds and photo layers by the weather core's description (Weather/*.toml; the record's flags
-			// pick a template for a weather no pack lists), with your edits, blended through the transition: the low slot
-			// by its form, the middle slot's altocumulus, the high slot's cirrus.
+			// The volumetric clouds and photo layers by the description (the inferrer or the record's flags pick a template
+			// for a weather no pack lists): the low slot by its form, the middle slot's altocumulus, the high slot's cirrus.
 			{
-				const auto description = cs::weather::CurrentDescription();
 				_inputs.cloudCoverage = description.lowCoverage;
 				_inputs.cloudType = description.lowForm;
 				_inputs.cloudAltocumulus = cs::weather::AltocumulusShare(description);
@@ -435,30 +403,34 @@ namespace cs::features
 			const auto throughTransition = [&](const auto& a_of) {
 				return previousTraits ? std::lerp(a_of(previousTraits), a_of(currentTraits), pct) : a_of(currentTraits);
 			};
-			// Weathers that keep their own 2D layers (the description's AuthoredSky), tinted ones (radiation fog and storms,
-			// dust), fog weathers (their daytime fog, classify::Foggy), and rain and snow unless the clouds draw in them
-			// (CloudPrecipitation) keep their authored skies and 2D layers.
-			const auto cloudSuppress = [this](const cs::weather::TraitsPtr& a_traits) {
+			// The weathers that keep their authored sky and 2D layers: the description's AuthoredSky (the keep_layers
+			// template: radiation storms, dust, the bombs falling; no physical sky stands in for them). Since W3.1 the packs
+			// and the inferrer decide it, not the record's colours at render time.
+			const auto keptOf = [](const cs::weather::TraitsPtr& a_traits) { return a_traits ? cs::weather::DescriptionOf(*a_traits).authoredSky : 0.0f; };
+			const float keptPrevious = keptOf(previousTraits), keptCurrent = keptOf(currentTraits);
+			const auto kept = [&](const cs::weather::TraitsPtr& a_traits) { return a_traits == currentTraits ? keptCurrent : keptPrevious; };
+			// The kept weathers, fog weathers (their daytime fog, classify::Foggy), and rain and snow unless the clouds draw
+			// in them (CloudPrecipitation) keep their 2D layers.
+			const auto cloudSuppress = [&](const cs::weather::TraitsPtr& a_traits) {
 				if (!a_traits)
 					return 0.0f;
-				const float keep = cs::weather::DescriptionOf(*a_traits).authoredSky;
 				const bool precipitation = (a_traits->flags & (cs::weather::flags::kRainy | cs::weather::flags::kSnow)) != 0;
-				return (std::max)({ keep, precipitation && !_settings.cloudPrecipitation ? 1.0f : 0.0f, a_traits->tinted, a_traits->foggy });
+				return (std::max)({ kept(a_traits), precipitation && !_settings.cloudPrecipitation ? 1.0f : 0.0f, a_traits->foggy });
 			};
 			_inputs.cloudSuppress = throughTransition(cloudSuppress);
 			// The authored sky's share: WeatherSkyBlend's of covered weathers and grey skies (switch 1 at 0 frees them), all
-			// of a tinted one's (radiation storms, dust: no physical sky stands in for them).
+			// of a kept one's.
 			const float coveredShare = _settings.weatherSkyBlend;
-			const auto authoredWeather = [coveredShare](const cs::weather::TraitsPtr& a_traits) {
-				return a_traits ? (std::max)(a_traits->covered * coveredShare, a_traits->tinted) : 0.0f;
+			const auto authoredWeather = [&](const cs::weather::TraitsPtr& a_traits) {
+				return a_traits ? (std::max)(a_traits->covered * coveredShare, kept(a_traits)) : 0.0f;
 			};
 			_inputs.weatherSkyBlend = (std::max)(throughTransition(authoredWeather), (1.0f - SmoothStep(0.15f, 0.35f, _inputs.skySaturation)) * coveredShare);
-			// The part of it that keeps its colours whatever CoveredSkyGrey says: the tinted weathers'.
-			_inputs.tintedSkyBlend = throughTransition([](const cs::weather::TraitsPtr& a_traits) { return a_traits ? a_traits->tinted : 0.0f; });
+			// The part of it that keeps its colours whatever CoveredSkyGrey says: the kept weathers'.
+			_inputs.keptSkyBlend = throughTransition(kept);
 			// Interiors take their cell's fog color whatever the weather outside.
 			if (_inputs.interior) {
 				_inputs.weatherSkyBlend = 1.0f;
-				_inputs.tintedSkyBlend = 1.0f;
+				_inputs.keptSkyBlend = 1.0f;
 			}
 			_inputs.gameHour = sky->currentGameHour;
 			// The climate's sunrise and sunset windows (10-minute units) are where the game lights dawn and dusk; they
@@ -486,46 +458,16 @@ namespace cs::features
 			_inputs.twilightLift = (std::min)(_inputs.twilightLift, (std::max)(-elevation, 0.0f));
 		}
 
-		// Calibration of the sky's sun above the atmosphere. FixedSunCalibration: once per climate from the records
-		// (ReadFixedSun); while it cannot be read, the last value stays, and before there is one it is measured. Otherwise
-		// the game's directional light divided by this model's transmittance gives the illuminance above the atmosphere, so
-		// the sky's brightness follows the weather's sunlight. The moonlight is measured either way.
+		// The sky's sun and moon above the atmosphere, once per climate from the records (ReadFixedSun); while the climate's
+		// sun cannot be read (a menu, a load) the last ones stay. The moon is the same sun, the weather's grey included, at
+		// the real full moon's share times its phase's and the exposure, so nothing depends on the hour or a load. The game's
+		// own sunlight and moonlight are never read (W3.1).
 		_inputs.groundSunGain = SkySync::GetSingleton()->AppliedSunlightGain();
-		// The climate's sun is read once, for both that use it.
-		_fixedSun = _settings.fixedSunCalibration || _settings.moonFromSun ? ReadFixedSun() : FixedSunReading{};
-		if (_settings.fixedSunCalibration && _fixedSun.valid)
+		_fixedSun = ReadFixedSun();
+		if (_fixedSun.valid) {
 			_inputs.sunIlluminance = _fixedSun.illuminance;
-		// MoonFromSun: the moon above the atmosphere from the same climate's sun, the weather's grey included, so nothing
-		// depends on the hour or a load: the real full moon's share times its phase's and the exposure.
-		_inputs.moonFromSun = 0.0f;
-		if (const auto* sky = _settings.moonFromSun && _fixedSun.valid ? RE::Sky::GetSingleton() : nullptr)
-			_inputs.moonFromSun = _fixedSun.illuminance * kFullMoonShare * MoonPhaseShare(cs::engine::moon::GetPhase(*sky)) * std::exp2(_settings.moonExposure);
-		const bool measureSun = !_settings.fixedSunCalibration || (!_fixedSun.valid && !(_inputs.sunIlluminance > 0.0f));
-		DirectX::XMFLOAT3 color{};
-		if (haveLight && cs::engine::TryGetSunLightColor(color)) {
-			const float luminance = Luminance(color.x, color.y, color.z);
-			const Medium medium = MakeMedium(_settings, _inputs.weatherHaze);
-			const float blend = _inputs.sunIlluminance > 0.0f && _snapFrames == 0 ? 1.0f - std::exp(-delta / 1.0f) : 1.0f;
-			const bool lightIsSun = Dot(toLight, _inputs.sunDir) > 0.995f && _inputs.sunDir.z > 0.08f;
-			if (lightIsSun && measureSun) {
-				// SunFromClearSky: the clear sky's sunlight at the same time of day in place of this weather's (the same in the
-				// reference weather), as light (pow 2.2). Sky Sync's dimming and the light's own scale stay in, as they scale
-				// both alike.
-				// CloudLitSun's gain on the light is the ground's under the clouds, not the sun's above the atmosphere.
-				float sunLuminance = luminance / (std::max)(_inputs.groundSunGain, 1e-3f);
-				if (_settings.sunFromClearSky) {
-					if (const float ratio = cs::weather::Current().daylight.LinearRatio(); ratio > 1e-4f)
-						sunLuminance /= ratio;
-				}
-				const float transmittance = TransmittanceLuminance(_inputs.cameraAltitudeKm, _inputs.sunDir.z, medium);
-				const float measured = sunLuminance / (std::max)(transmittance, 0.05f);
-				_inputs.sunIlluminance = std::lerp(_inputs.sunIlluminance, measured, _inputs.sunIlluminance > 0.0f ? blend : 1.0f);
-			} else if (!lightIsSun && _inputs.moonVisible && Dot(toLight, _inputs.moonDir) > 0.995f && _inputs.moonDir.z > 0.08f) {
-				const float transmittance = TransmittanceLuminance(_inputs.cameraAltitudeKm, _inputs.moonDir.z, medium);
-				const float measured = luminance / (std::max)(transmittance, 0.05f);
-				const float moonBlend = _inputs.moonIlluminance > 0.0f && _snapFrames == 0 ? 1.0f - std::exp(-delta / 1.0f) : 1.0f;
-				_inputs.moonIlluminance = std::lerp(_inputs.moonIlluminance, measured, moonBlend);
-			}
+			if (const auto* sky = RE::Sky::GetSingleton())
+				_inputs.moonIlluminance = _fixedSun.illuminance * kFullMoonShare * MoonPhaseShare(cs::engine::moon::GetPhase(*sky)) * std::exp2(_settings.moonExposure);
 		}
 
 		// GroundSunTint (W2 七.2 item 3b): the ground's sunlight toward the hue of this model's sun at the camera, its color

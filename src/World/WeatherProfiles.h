@@ -13,6 +13,8 @@
 namespace cs::weather
 {
 	inline constexpr std::string_view kEnabledKey = "__enabled";
+	// Origin::pack for a value the weather's own record gives (a block's record level, W3.1).
+	inline constexpr std::string_view kRecordOrigin = "its record";
 
 	// Where a variable's value for one weather (or "@template") comes from: the top layer that sets it.
 	struct Origin

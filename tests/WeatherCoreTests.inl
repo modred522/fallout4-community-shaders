@@ -321,6 +321,64 @@ namespace
 		CHECK(serialized["0x30~test.esp"]["LowGenus"].value<std::string>() == "stratus");
 	}
 
+	// The air (W3.1): the record's fog and wind as the description's physical parameters, the record level under the
+	// templates and your edits, and the wind turning the short way round through a transition.
+	void TestWeatherAir()
+	{
+		using cs::weather::Air;
+		using cs::weather::Description;
+		const auto near = [](float a_value, float a_expected) { return std::abs(a_value - a_expected) <= 1e-3f * (std::max)(1.0f, std::abs(a_expected)); };
+		// The base game's clear sky reaches half by 37089 units by day and 25524 at night.
+		const Air clear{ 37089.0f, 25524.0f, 0, 0 };
+		const auto hazy = cs::weather::ReadAirParameters(Air{ 18544.5f, 1000.0f, 255, 64 }, &clear);
+		CHECK(near(hazy.visibility, 0.5f) && hazy.visibilityNight == 0.125f);
+		// The record's wind moved the clouds at 4 to 20 m/s at their 1.5 km base: 2.05 times the 10 m wind.
+		CHECK(near(hazy.windSpeed, 20.0f / std::pow(150.0f, 1.0f / 7.0f)) && near(hazy.windDirection, 90.0f));
+		const auto calm = cs::weather::ReadAirParameters(Air{ 90000.0f, 0.0f, 0, 0 }, &clear);
+		CHECK(near(calm.visibility, 4.0f / 3.0f) && calm.visibilityNight == 1.0f && near(calm.windSpeed, 4.0f / std::pow(150.0f, 1.0f / 7.0f)));
+		CHECK(cs::weather::ReadAirParameters(Air{ 18544.5f, 1000.0f, 0, 0 }, nullptr).visibility == 1.0f);
+		Description air{};
+		air.windSpeed = 4.0f;
+		air.visibility = 1.0f;
+		air.visibilityNight = 0.5f;
+		CHECK(near(cs::weather::WindAt(air, 1.5f), 4.0f * std::pow(150.0f, 1.0f / 7.0f)) && near(cs::weather::WindAt(air, 0.0f), 4.0f));
+		CHECK(cs::weather::VisibilityAt(air, 0.0f) == 0.5f && cs::weather::VisibilityAt(air, 1.0f) == 1.0f && near(cs::weather::VisibilityAt(air, 0.5f), 0.75f));
+
+		using Block = cs::weather::Block<std::remove_cv_t<decltype(cs::weather::kDescriptionSchema)>>;
+		Block block{ "description", cs::weather::kDescriptionSchema, cs::weather::kDescriptionVariables };
+		// The record level: 0x40 reads hazy and windy from its record, 0x41 too but your edit sets its visibility.
+		block.SetRecordLevel([](std::string_view a_identity, Description& a_values) -> std::vector<std::string_view> {
+			if (a_identity != "0x40~test.esp" && a_identity != "0x41~test.esp")
+				return {};
+			a_values.visibility = 0.25f;
+			a_values.windSpeed = 6.0f;
+			a_values.windDirection = a_identity == "0x40~test.esp" ? 350.0f : 10.0f;
+			return { "Visibility", "WindSpeed", "WindDirection" };
+		});
+		block.SetContext({ .base = [] { return Description{}; }, .resolve = [](std::string_view) {
+							  return std::optional<std::pair<cs::weather::Resolved, std::size_t>>{ std::pair{ cs::weather::Resolved{}, std::size_t{ 0 } } };
+						  } });
+		std::string error;
+		const auto edits = toml::parse("\"0x41~Test.esp\" = { __enabled = true, Visibility = 0.9 }\n");
+		CHECK(block.Configure(&edits, error) && block.Warnings().empty());
+		const auto own = block.Evaluate(Description{}, "", "0x40~test.esp", 1.0f);
+		CHECK(own.visibility == 0.25f && own.windSpeed == 6.0f && own.windDirection == 350.0f && own.visibilityNight == 1.0f);
+		// From 350 to 10 degrees the wind passes north, not south; the other fields blend straight.
+		const auto half = block.Evaluate(Description{}, "0x40~test.esp", "0x41~test.esp", 0.5f);
+		CHECK((near(half.windDirection, 0.0f) || near(half.windDirection, 360.0f)) && near(half.visibility, 0.575f));
+		const auto edited = block.Evaluate(Description{}, "0x40~test.esp", "0x41~test.esp", 1.0f);
+		CHECK(edited.visibility == 0.9f && near(edited.windDirection, 10.0f));
+		const auto quarter = block.Evaluate(Description{}, "0x41~test.esp", "0x40~test.esp", 0.25f);
+		CHECK(near(quarter.windDirection, 5.0f));
+		// The editor names the record as the values' origin; your edit wins over it.
+		const auto origins = block.Origins("0x41~test.esp");
+		const auto origin = [&](std::string_view a_key) { return std::ranges::find(origins, a_key, &cs::weather::Origin::key); };
+		CHECK(origin("WindSpeed") != origins.end() && origin("WindSpeed")->pack == cs::weather::kRecordOrigin);
+		CHECK(origin("Visibility") != origins.end() && origin("Visibility")->pack.empty());
+		// Templates have no record.
+		CHECK(block.Evaluate(Description{}, "", "@fair", 1.0f).windSpeed == 0.0f);
+	}
+
 	// The engine's color times read back from its blends (W2 step 2): every type agrees on the two times, the last weather's
 	// colors constrain them too, colors from elsewhere give no phase, and times with the same colors keep the previous
 	// phase or follow the day's order.

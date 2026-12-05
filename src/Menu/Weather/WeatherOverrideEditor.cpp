@@ -109,6 +109,8 @@ namespace cs::weather_page
 		{
 			if (!a_origin)
 				return std::string(a_none);
+			if (a_origin->pack == weather::kRecordOrigin)
+				return "read from its record";
 			const bool own = a_origin->identity == a_identity;
 			if (a_origin->pack.empty())
 				return own ? std::string("your override") : std::format("your override of {}", a_origin->identity);

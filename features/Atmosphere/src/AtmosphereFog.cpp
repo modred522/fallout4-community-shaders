@@ -15,6 +15,7 @@
 #include "Render/SubstrateSlots.h"
 #include "SkySync.h"
 #include "VolumetricShadows.h"
+#include "World/Weather/Core.h"
 
 #include <d3d11.h>
 
@@ -193,11 +194,12 @@ namespace cs::features
 			return;
 		const auto* timer = RE::BSTimer::GetSingleton();
 		const float delta = timer ? (std::max)(timer->realTimeDelta, 0.0f) : 0.0f;
-		// Wind drifts the fog's noise: the weather's wind direction and speed, a few metres a second.
-		if (const auto* sky = RE::Sky::GetSingleton(); sky && sky->currentWeather) {
-			const auto* data = sky->currentWeather->weatherData;
-			const float speed = 0.002f + 0.006f * (static_cast<std::uint8_t>(data[0]) / 255.0f);  // km/s
-			const float angle = static_cast<std::uint8_t>(data[static_cast<int>(RE::TESWeather::WeatherData::kWindDir)]) / 256.0f * 2.0f * kPi;
+		// The ground's wind drifts the fog's noise: the description's (10 m), blended through the transition; still air
+		// indoors.
+		{
+			const auto description = cs::weather::CurrentDescription();
+			const float speed = description.windSpeed * 0.001f;  // km/s
+			const float angle = description.windDirection * (kPi / 180.0f);
 			const float frequency = 1000.0f / (std::max)(_settings.volumetricNoiseSize, 1.0f);
 			_windOffset.x -= std::sin(angle) * speed * delta * frequency;
 			_windOffset.y -= std::cos(angle) * speed * delta * frequency;

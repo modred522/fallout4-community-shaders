@@ -24,17 +24,15 @@ until = "W3.3"
 id = "record-data"
 what = "A weather record's fog (FNAM) or DATA fields read by the renderer instead of the description"
 pattern = '\bfogData\b|\bWeatherData::k\w+'
-until = "W3.1"
+until = "W3.3 (the fog's shape from FNAM; W3.1 moved the visibility and the wind into the description)"
 [rule.legacy]
-"features/Atmosphere/src/AtmosphereClouds.cpp" = 1
-"features/Atmosphere/src/AtmosphereFog.cpp" = 1
-"features/Atmosphere/src/AtmosphereWeather.cpp" = 8
+"features/Atmosphere/src/AtmosphereWeather.cpp" = 2
 
 [[rule]]
 id = "game-light"
 what = "The game's own light (its sunlight colour, its ambient, DALC) used to light or scale the physical sky"
 pattern = '\b(TryGetSunLightColor|_ambientUp|_ambientMean|ambientSkyLuminance|gameAmbient|gameAmbientShare|fogGameAmbient|FogGameAmbient)\b'
-until = "W3.3 (fog and cloud ambient), W3.5 (brightness, measured sun and moon)"
+until = "W3.3 (fog and cloud ambient), W3.5 (brightness); the measured sun and moon went in W3.1"
 [rule.legacy]
 "features/Atmosphere/Shaders/FO4/Atmosphere/CloudTraceCS.hlsl" = 4
 "features/Atmosphere/Shaders/FO4/Atmosphere/FogModel.hlsli" = 2
@@ -45,18 +43,17 @@ until = "W3.3 (fog and cloud ambient), W3.5 (brightness, measured sun and moon)"
 "features/Atmosphere/src/AtmosphereMenu.cpp" = 1
 "features/Atmosphere/src/AtmosphereSettings.h" = 2
 "features/Atmosphere/src/AtmosphereSky.cpp" = 6
-"features/Atmosphere/src/AtmosphereWeather.cpp" = 3
+"features/Atmosphere/src/AtmosphereWeather.cpp" = 2
 
 [[rule]]
 id = "authored-traits"
 what = "A weather classified at render time from its record (flags, authored sky saturation, tint, fog distance)"
 pattern = '->(tinted|foggy|covered|flags)\b|\b(tintedSkyBlend|skySaturation)\b'
-until = "W3.1 (tint, fog rule), W3.2 (covered, saturation)"
+until = "W3.2 (covered, saturation), W3.3 (the fog rule, precipitation from the description); the tint went in W3.1"
 [rule.legacy]
 "features/Atmosphere/src/Atmosphere.cpp" = 1
-"features/Atmosphere/src/Atmosphere.h" = 2
-"features/Atmosphere/src/AtmosphereSky.cpp" = 1
-"features/Atmosphere/src/AtmosphereWeather.cpp" = 11
+"features/Atmosphere/src/Atmosphere.h" = 1
+"features/Atmosphere/src/AtmosphereWeather.cpp" = 6
 
 [[rule]]
 id = "authored-sky"
@@ -111,9 +108,7 @@ until = "W3.5"
 id = "nac-constants"
 what = "A constant calibrated on NAC's look (its clear sky's fog distance)"
 pattern = '\bkReferenceFogHalf\b'
-until = "W3.1"
-[rule.legacy]
-"features/Atmosphere/src/AtmosphereWeather.cpp" = 2
+until = "W3.1 (done; the rule stays so it does not come back)"
 
 [[rule]]
 id = "sun-stand-ins"
@@ -129,7 +124,7 @@ until = "W3.4"
 "features/Atmosphere/src/AtmosphereMenu.cpp" = 4
 "features/Atmosphere/src/AtmosphereSettings.h" = 4
 "features/Atmosphere/src/AtmosphereSky.cpp" = 1
-"features/Atmosphere/src/AtmosphereWeather.cpp" = 9
+"features/Atmosphere/src/AtmosphereWeather.cpp" = 6
 
 [[rule]]
 id = "moon-models"

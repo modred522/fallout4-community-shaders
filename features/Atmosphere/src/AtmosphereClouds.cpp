@@ -10,6 +10,7 @@
 #include "Render/RendererContext.h"
 #include "Render/SharedData.h"
 #include "Render/SubstrateSlots.h"
+#include "World/Weather/Core.h"
 
 #include <d3d11.h>
 
@@ -56,11 +57,12 @@ namespace cs::features
 		}
 		const auto* timer = RE::BSTimer::GetSingleton();
 		const float delta = timer ? (std::max)(timer->realTimeDelta, 0.0f) : 0.0f;
-		if (const auto* sky = RE::Sky::GetSingleton(); sky && sky->currentWeather) {
-			const auto* data = sky->currentWeather->weatherData;
-			const float speed = 0.004f + 0.016f * (static_cast<std::uint8_t>(data[0]) / 255.0f);  // km/s
-			const float angle = static_cast<std::uint8_t>(data[static_cast<int>(RE::TESWeather::WeatherData::kWindDir)]) / 256.0f * 2.0f * kPi;
-			// The map shifts against the wind, so the clouds drift with it; wrapped to the map's tile.
+		// The description's wind at the clouds' base, blended through the transition. The map shifts against the wind, so
+		// the clouds drift with it; wrapped to the map's tile.
+		{
+			const auto description = cs::weather::CurrentDescription();
+			const float speed = cs::weather::WindAt(description, description.lowBase) * 0.001f;  // km/s
+			const float angle = description.windDirection * (kPi / 180.0f);
 			_cloudWindX = std::fmod(_cloudWindX - std::sin(angle) * speed * delta, 32.0f);
 			_cloudWindY = std::fmod(_cloudWindY - std::cos(angle) * speed * delta, 32.0f);
 			// Frozen for comparisons: the same clouds in every capture.
