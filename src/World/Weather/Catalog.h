@@ -64,15 +64,17 @@ namespace cs::weather
 	struct Resolved
 	{
 		std::string templateName;
-		// The pack that named the template, or "flags" when the record's flags picked it.
+		// The pack that named the template, "inferred" when the inferrer read it from the record (Analyzer.h), or "flags"
+		// when the record's flags picked it.
 		std::string templateOrigin;
 		std::vector<Level> levels;
 	};
 
 	// The weather descriptions the packs give (plan 四.7): templates with `inherit`, weathers keyed by
-	// engine::WeatherKey with `inherit = "<template>"` and their own block values, the templates by the record's flags
-	// for weathers no pack lists, the review sequence and the clear-sky reference. Later packs override earlier ones field by field. A bad entry never fails the
-	// load: it is skipped and the reason kept in Warnings().
+	// engine::WeatherKey with `inherit = "<template>"` and their own block values, for weathers no pack lists the
+	// inferrer's template or else the record's flags', the review sequence and the clear-sky reference. Later packs
+	// override earlier ones field by field. A bad entry never fails the load: it is skipped and the reason kept in
+	// Warnings().
 	class Catalog
 	{
 	public:
@@ -82,7 +84,8 @@ namespace cs::weather
 		// without [pack], in the load order of the last plugin each names (ties in name order): a weather mod's pack
 		// overrides the base game's packs whatever its file is called, its review stops come after theirs, and of two mods
 		// the one later in the load order wins, as its records do. a_plugins gives the load order; without it every plugin
-		// counts as loaded, at one place.
+		// counts as loaded, at one place. A [pack] that cannot be read (not a table, a field other than requires, a
+		// requires that is not plugin names) skips its pack with a warning: it fails closed.
 		void Load(std::span<const PackSource> a_packs, const PluginLookup& a_plugins = {});
 
 		[[nodiscard]] Resolved Resolve(std::string_view a_weatherKey, std::uint8_t a_flags) const;

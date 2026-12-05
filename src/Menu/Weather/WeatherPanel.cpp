@@ -646,8 +646,8 @@ namespace cs::weather_page
 			auto times = std::format("{} {:.0f}%", weather::TimeName(daylight.phase.times[0]), daylight.phase.weights[0] * 100.0f);
 			if (daylight.phase.times[1] != weather::kNoTime)
 				times += std::format(", {} {:.0f}%", weather::TimeName(daylight.phase.times[1]), daylight.phase.weights[1] * 100.0f);
-			dmui::ui::TextWrapped("%s", std::format("Color times {}{}; sunlight {:.3f}, the clear sky's {:.3f} ({}, {}), ratio {:.2f}", times, daylight.phase.ambiguous ? " (times with the same colors: the previous one kept)" : "",
-											daylight.sunlight, daylight.clearSunlight, daylight.clear ? engine::DescribeWeather(daylight.clear) : std::string("no reference"), daylight.clearFromPacks ? "the packs' reference" : "the climate's clearest", daylight.Ratio())
+			dmui::ui::TextWrapped("%s", std::format("Color times {}{}; sunlight {:.3f}, the clear sky's {:.3f} ({}, {}), ratio as light {:.2f}, by day from the records {:.2f}", times, daylight.phase.ambiguous ? " (times with the same colors: the previous one kept)" : "",
+											daylight.sunlight, daylight.clearSunlight, daylight.clear ? engine::DescribeWeather(daylight.clear) : std::string("no reference"), daylight.clearFromPacks ? "the packs' reference" : "the climate's clearest", daylight.LinearRatio(), daylight.DayRatio())
 											.c_str());
 		} else {
 			dmui::ui::TextDisabled("Color times: not read this frame (indoors, a lighting template, or the sky not updating)");

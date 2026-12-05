@@ -11,6 +11,8 @@
 # "0xLocalFormID~Plugin.ext"). It applies after the base game's packs whatever its file is called, and where two mods'
 # packs list the same record the later plugin in the load order wins, as its records do. A weather no pack lists takes
 # the template the inferrer reads from its record (below).
+# A [pack] that cannot be read (not a table, a field other than requires, a requires that is not plugin names) skips
+# its pack, with a warning in the log.
 #
 # description (the weather core's description, W2; src/World/Weather/Description.h): what the sky holds, by slot.
 #   LowGenus        none, cumulus, stratocumulus, stratus, nimbostratus or cumulonimbus (bases below about 2 km)

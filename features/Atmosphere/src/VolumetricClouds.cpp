@@ -1,5 +1,6 @@
 #include "VolumetricClouds.h"
 
+#include "AtmosphereInternal.h"
 #include "CloudBlueNoise.h"
 
 #include "Log.h"
@@ -627,7 +628,7 @@ namespace cs::features::atmosphere
 			return;
 		TraceCB data = _lastCB;
 		data.temporal[3] = static_cast<float>(a_firstRow);
-		constexpr float kUnitsToKm = 1.0f / 70000.0f;
+		using detail::kUnitsToKm;
 		data.shadowMap[0] = a_view.originX * kUnitsToKm;
 		data.shadowMap[1] = a_view.originY * kUnitsToKm;
 		data.shadowMap[2] = a_view.extent * kUnitsToKm;

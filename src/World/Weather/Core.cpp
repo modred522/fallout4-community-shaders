@@ -172,7 +172,10 @@ namespace cs::weather
 
 		// The clear sky the inferrer reads a record against (Infer): the packs' reference, else the first loaded weather the
 		// packs put on the "clear" template, else the base game's clearest skies as Fallout4.esm defines them. Per catalog
-		// generation, so a weather's inference does not depend on where it is shown.
+		// generation, so a weather's inference does not depend on where it is shown. There are two clear-sky references on
+		// purpose: this one is the same everywhere, PickClearReference's (the daylight calibration's) is the climate's own;
+		// both take the packs' reference first, so where a pack names one they are the same weather. Only weather records
+		// call this, so the data is loaded and a reference not found now is not found later: the generation is the only key.
 		Record InferenceReference(const Catalog& a_catalog)
 		{
 			static std::mutex mutex;

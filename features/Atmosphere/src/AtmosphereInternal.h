@@ -1,5 +1,7 @@
 #pragma once
 
+#include "AtmosphereSettings.h"
+
 #include <DirectXMath.h>
 #include <d3d11.h>
 
@@ -52,6 +54,12 @@ namespace cs::features::atmosphere::detail
 	};
 
 	Medium MakeMedium(float a_haze, float a_ozone, float a_groundAlbedo);
+	// The medium the settings give at a weather's haze (UpdateInputs' weatherHaze; 1 the clear-sky reference's): Haze from
+	// weather scales the settings' haze by it.
+	inline Medium MakeMedium(const Settings& a_settings, float a_weatherHaze)
+	{
+		return MakeMedium(a_settings.haze * (a_settings.weatherHaze ? a_weatherHaze : 1.0f), a_settings.ozone, a_settings.groundAlbedo);
+	}
 	// CPU twin of the transmittance LUT, for calibrating the sun and moon illuminance: per channel, and its luminance.
 	std::array<float, 3> TransmittanceRgb(float a_altitudeKm, float a_mu, const Medium& a_medium);
 	float TransmittanceLuminance(float a_altitudeKm, float a_mu, const Medium& a_medium);

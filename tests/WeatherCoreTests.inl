@@ -97,26 +97,32 @@ namespace
 			{ "NAC.toml", "[pack]\nrequires = \"NAC.esp\"\n[weathers.\"0x1d670e~Fallout4.esm\"]\ninherit = \"clear\"\n[[review]]\nweather = \"0x9111~NAC.esp\"\nhour = 13.0\n" },
 			// Before Fallout4.toml by name, but it names a plugin, so it applies after it.
 			{ "ABC.toml", "[pack]\nrequires = \"ABC.esp\"\n[weathers.\"0x1d670e~Fallout4.esm\"]\ninherit = \"cloudy\"\n[weathers.\"0x1c8556~Fallout4.esm\"]\ninherit = \"cloudy\"\n" },
-			{ "Pair.toml", "[pack]\nrequires = [\"NAC.esp\", \"Other.esp\"]\nunknown = 1\n[weathers.\"0x10~Other.esp\"]\ninherit = \"clear\"\n" },
-			{ "Bad.toml", "pack = \"NAC.esp\"\n" },
+			{ "Pair.toml", "[pack]\nrequires = [\"NAC.esp\", \"Other.esp\"]\n[weathers.\"0x10~Other.esp\"]\ninherit = \"clear\"\n" },
+			// Headers that cannot be read: skipped everywhere, so a misspelled requires never applies a mod's pack to every game.
+			{ "Bad.toml", "pack = \"NAC.esp\"\n[weathers.\"0x1c8556~Fallout4.esm\"]\ninherit = \"clear\"\n" },
+			{ "Typo.toml", "[pack]\nrequire = \"NAC.esp\"\n[weathers.\"0x1c8556~Fallout4.esm\"]\ninherit = \"clear\"\n" },
+			{ "List.toml", "[pack]\nrequires = [\"NAC.esp\", 5]\n[weathers.\"0x1c8556~Fallout4.esm\"]\ninherit = \"clear\"\n" },
 		};
 		Catalog::SortPacks(packs);
 		const auto countWarnings = [](const Catalog& a_catalog, std::string_view a_text) {
 			return std::ranges::count_if(a_catalog.Warnings(), [&](const std::string& a_warning) { return a_warning.find(a_text) != std::string::npos; });
 		};
-		// The base game alone: the three packs that name plugins are skipped and the base game's packs decide. A [pack]
-		// that is not a table warns, and its pack is still used.
+		// The base game alone: the three packs that name plugins are skipped and the base game's packs decide. The packs
+		// whose [pack] cannot be read warn and are not used.
 		Catalog vanilla;
 		vanilla.Load(packs, LoadOrder({ "Fallout4.esm" }));
-		CHECK(vanilla.Packs().size() == 4 && vanilla.Skipped().size() == 3);
+		CHECK(vanilla.Packs().size() == 3 && vanilla.Skipped().size() == 3);
 		CHECK(vanilla.Skipped()[0].name == "ABC.toml" && vanilla.Skipped()[0].missing == "ABC.esp");
 		CHECK(vanilla.Skipped()[2].name == "Pair.toml" && vanilla.Skipped()[2].missing == "NAC.esp, Other.esp");
 		CHECK(vanilla.Resolve("0x1d670e~fallout4.esm", 0).templateName == "fair" && vanilla.Review().size() == 1);
-		CHECK(countWarnings(vanilla, "Bad.toml: pack: skipped") == 1);
+		CHECK(vanilla.Resolve("0x1c8556~fallout4.esm", 0).templateName == "fair");
+		CHECK(countWarnings(vanilla, "Bad.toml: skipped, expected a [pack] table") == 1);
+		CHECK(countWarnings(vanilla, "Typo.toml: skipped, pack.require: unknown field") == 1);
+		CHECK(countWarnings(vanilla, "List.toml: skipped, pack.requires: expected") == 1);
 		// With NAC: NAC.toml applies after Fallout4.toml and Review.toml, so it wins and its stop comes after theirs.
 		Catalog nac;
 		nac.Load(packs, LoadOrder({ "Fallout4.esm", "NAC.esp" }));
-		CHECK(nac.Packs().size() == 5 && nac.Packs().back() == "NAC.toml");
+		CHECK(nac.Packs().size() == 4 && nac.Packs().back() == "NAC.toml");
 		CHECK(nac.Skipped().size() == 2 && nac.Skipped()[1].missing == "Other.esp");
 		const auto resolved = nac.Resolve("0x1d670e~fallout4.esm", 0);
 		CHECK(resolved.templateName == "clear" && resolved.templateOrigin == "NAC.toml");
@@ -129,11 +135,11 @@ namespace
 		nacLast.Load(packs, LoadOrder({ "Fallout4.esm", "ABC.esp", "NAC.esp" }));
 		CHECK(nacLast.Resolve("0x1d670e~fallout4.esm", 0).templateName == "clear" && nacLast.Resolve("0x1c8556~fallout4.esm", 0).templateName == "cloudy");
 		// No lookup: every plugin counts as loaded, at one place, so the packs that name plugins keep their name order. The
-		// unknown [pack] field warns.
+		// unreadable headers still skip their packs.
 		Catalog all;
 		all.Load(packs);
-		CHECK(all.Packs().size() == 7 && all.Skipped().empty() && all.Resolve("0x1d670e~fallout4.esm", 0).templateName == "clear");
-		CHECK(countWarnings(all, "pack.unknown") == 1);
+		CHECK(all.Packs().size() == 6 && all.Skipped().empty() && all.Resolve("0x1d670e~fallout4.esm", 0).templateName == "clear");
+		CHECK(countWarnings(all, ": skipped, ") == 3);
 	}
 
 	void TestWeatherLayering()

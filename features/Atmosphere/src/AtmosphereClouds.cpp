@@ -236,7 +236,7 @@ namespace cs::features
 				_cloudOcclusionRead.store(std::clamp(mean, 0.0f, 1.0f), std::memory_order_relaxed);
 			}
 		}
-		constexpr float kSquare = 8.0f * 70000.0f;  // 8 km
+		constexpr float kSquare = 8.0f / kUnitsToKm;  // 8 km
 		_cloudMeanCB->Update(atmosphere::CloudMeanConstants{ .sun = { _inputs.sunDir.x, _inputs.sunDir.y, _inputs.sunDir.z, kSquare } });
 		{
 			cs::engine::ComputeOMScope scope(context, 1, 1, 2, 2);

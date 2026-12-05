@@ -280,8 +280,7 @@ namespace cs::features
 		reading.noonZ = SkySync::GetSingleton()->GetNoonSunHeight(engine::climate::GetTiming(*sky->currentClimate));
 		// The reference's own haze as the sky gives it (UpdateInputs): 1 with HazeFromClearSky, which measures it against itself.
 		const float clearHaze = HazeFor(FogHalfDistance(daylight.clear, 1.0f), ClearFogHalf(_settings.hazeFromClearSky, sky->currentClimate, 1.0f));
-		const float haze = _settings.haze * (_settings.weatherHaze ? clearHaze : 1.0f);
-		const float transmittance = TransmittanceLuminance(0.0f, (std::max)(reading.noonZ, 0.08f), MakeMedium(haze, _settings.ozone, _settings.groundAlbedo));
+		const float transmittance = TransmittanceLuminance(0.0f, (std::max)(reading.noonZ, 0.08f), MakeMedium(_settings, clearHaze));
 		reading.top = daylight.clearDaySunlight / (std::max)(transmittance, 0.05f);
 		const float ratio = daylight.DayRatio();
 		reading.factor = _settings.sunFromClearSky || !(ratio > 0.0f) ? 1.0f : (std::min)(ratio, 1.0f);
@@ -464,6 +463,7 @@ namespace cs::features
 			_inputs.gameHour = sky->currentGameHour;
 			// The climate's sunrise and sunset windows (10-minute units) are where the game lights dawn and dusk; they
 			// map onto civil twilight and sunrise, -6 to +6 degrees, and the sky's sun is raised to that, never lowered.
+			// Without a climate (a load in between) the last climate's windows stay, before any the Inputs defaults.
 			if (const auto* climate = sky->currentClimate) {
 				_inputs.sunriseBegin = climate->sunriseBegin / 6.0f;
 				_inputs.sunriseEnd = (std::max)(climate->sunriseEnd / 6.0f, _inputs.sunriseBegin + 0.25f);
@@ -504,8 +504,7 @@ namespace cs::features
 		DirectX::XMFLOAT3 color{};
 		if (haveLight && cs::engine::TryGetSunLightColor(color)) {
 			const float luminance = Luminance(color.x, color.y, color.z);
-			const float haze = _settings.haze * (_settings.weatherHaze ? _inputs.weatherHaze : 1.0f);
-			const Medium medium = MakeMedium(haze, _settings.ozone, _settings.groundAlbedo);
+			const Medium medium = MakeMedium(_settings, _inputs.weatherHaze);
 			const float blend = _inputs.sunIlluminance > 0.0f && _snapFrames == 0 ? 1.0f - std::exp(-delta / 1.0f) : 1.0f;
 			const bool lightIsSun = Dot(toLight, _inputs.sunDir) > 0.995f && _inputs.sunDir.z > 0.08f;
 			if (lightIsSun && measureSun) {
@@ -533,11 +532,8 @@ namespace cs::features
 		// above the atmosphere through the transmittance to it; Sky Sync keeps the light's luminance.
 		SkySync::SunlightAdjust groundSun;
 		if (_settings.groundSunTint > 0.0f && !_inputs.interior && _inputs.sunDir.z > 0.0f) {
-			const float haze = _settings.haze * (_settings.weatherHaze ? _inputs.weatherHaze : 1.0f);
-			const auto transmittance = TransmittanceRgb(_inputs.cameraAltitudeKm, _inputs.sunDir.z, MakeMedium(haze, _settings.ozone, _settings.groundAlbedo));
-			const float r = _inputs.sunColor.x * transmittance[0];
-			const float g = _inputs.sunColor.y * transmittance[1];
-			const float b = _inputs.sunColor.z * transmittance[2];
+			// The sun above the atmosphere is white, so its hue at the camera is the transmittance's.
+			const auto [r, g, b] = TransmittanceRgb(_inputs.cameraAltitudeKm, _inputs.sunDir.z, MakeMedium(_settings, _inputs.weatherHaze));
 			if (const float y = Luminance(r, g, b); y > 1e-6f) {
 				groundSun.hue = RE::NiColor{ r / y, g / y, b / y };
 				groundSun.hueShare = (std::min)(_settings.groundSunTint, 1.0f);

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <expected>
 #include <format>
 
 namespace cs::weather
@@ -27,6 +28,36 @@ namespace cs::weather
 				{ "rainy", "rain" }, { "snowy", "snow" }, { "cloudy", "cloudy" }, { "default", "fair" }
 			};
 			return fallback;
+		}
+
+		// The plugins a [pack] header requires. The header decides where its pack applies, so anything in it that cannot be
+		// read fails closed: the error, and the pack is not used (a misspelled requires must not apply a weather mod's pack
+		// to every game).
+		std::expected<std::vector<std::string>, std::string> ReadRequires(const toml::node& a_header)
+		{
+			constexpr std::string_view kExpected = "pack.requires: expected \"Plugin.esp\" or a list of them";
+			const auto* header = a_header.as_table();
+			if (!header)
+				return std::unexpected("expected a [pack] table");
+			std::vector<std::string> required;
+			for (const auto& [field, value] : *header) {
+				if (field.str() != "requires")
+					return std::unexpected(std::format("pack.{}: unknown field, [pack] has only requires", field.str()));
+				if (const auto text = value.value<std::string>()) {
+					required.push_back(*text);
+					continue;
+				}
+				const auto* list = value.as_array();
+				if (!list)
+					return std::unexpected(std::string(kExpected));
+				for (const auto& item : *list) {
+					const auto plugin = item.value<std::string>();
+					if (!plugin)
+						return std::unexpected(std::string(kExpected));
+					required.push_back(*plugin);
+				}
+			}
+			return required;
 		}
 	}
 
@@ -121,35 +152,14 @@ namespace cs::weather
 				_warnings.push_back(std::format("{}: skipped, {} (line {})", pack.name, error.description(), error.source().begin.line));
 				continue;
 			}
-			const auto* node = entry.root.get("pack");
-			const auto* header = node ? node->as_table() : nullptr;
-			if (node && !header)
-				_warnings.push_back(std::format("{}: pack: skipped, expected a [pack] table", pack.name));
-			if (header) {
-				std::vector<std::string> required;
-				bool valid = true;
-				for (const auto& [field, value] : *header) {
-					if (field.str() != "requires") {
-						_warnings.push_back(std::format("{}: pack.{}: skipped, expected requires = \"Plugin.esp\" or a list of them", pack.name, field.str()));
-						continue;
-					}
-					if (const auto text = value.value<std::string>()) {
-						required.push_back(*text);
-					} else if (const auto* list = value.as_array()) {
-						for (const auto& item : *list) {
-							if (const auto plugin = item.value<std::string>())
-								required.push_back(*plugin);
-							else
-								valid = false;
-						}
-					} else {
-						valid = false;
-					}
+			if (const auto* header = entry.root.get("pack")) {
+				const auto required = ReadRequires(*header);
+				if (!required) {
+					_warnings.push_back(std::format("{}: skipped, {}", pack.name, required.error()));
+					continue;
 				}
-				if (!valid)
-					_warnings.push_back(std::format("{}: pack.requires: expected a plugin name or a list of them; the names read are kept", pack.name));
 				std::string missing;
-				for (const auto& plugin : required) {
+				for (const auto& plugin : *required) {
 					const auto place = a_plugins ? a_plugins(plugin) : std::optional<std::uint32_t>(0);
 					if (place)
 						entry.place = std::max(entry.place, *place);
@@ -160,7 +170,7 @@ namespace cs::weather
 					_skipped.push_back({ .name = pack.name, .missing = std::move(missing) });
 					continue;
 				}
-				entry.forPlugins = !required.empty();
+				entry.forPlugins = !required->empty();
 			}
 			parsed.push_back(std::move(entry));
 		}

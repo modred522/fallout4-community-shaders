@@ -221,18 +221,15 @@ namespace cs::features
 
 	Atmosphere::Params Atmosphere::BuildParams()
 	{
-		const float haze = _settings.haze * (_settings.weatherHaze ? _inputs.weatherHaze : 1.0f);
 		const float sun = _inputs.sunIlluminance > 0.0f ? _inputs.sunIlluminance : _settings.sunIlluminance;
 		// The moon above the atmosphere: MoonFromSun's from the climate's sun, otherwise the game's moonlight as measured.
 		const float moonMeasured = _inputs.moonIlluminance > 0.0f ? _inputs.moonIlluminance : sun * 0.01f;
 		const float moonTop = _inputs.moonFromSun > 0.0f ? _inputs.moonFromSun : moonMeasured;
 		const float moon = _inputs.moonVisible ? moonTop * _settings.moonBrightness : 0.0f;
-		const float ozone = _settings.ozone;
-		const float albedo = _settings.groundAlbedo;
 		const float glow = _settings.nightAirglow;
 		Params p{};
 		p[ATMOSPHERE_ROW_PLANET] = { kBottomRadius, kTopRadius, _inputs.cameraAltitudeKm, kUnitsToKm };
-		const Medium medium = MakeMedium(haze, ozone, albedo);
+		const Medium medium = MakeMedium(_settings, _inputs.weatherHaze);
 		p[ATMOSPHERE_ROW_RAYLEIGH] = { medium.rayleigh[0], medium.rayleigh[1], medium.rayleigh[2], medium.rayleighScaleHeight };
 		p[ATMOSPHERE_ROW_MIE_SCATTERING] = { medium.mieScattering, medium.mieScattering, medium.mieScattering, medium.mieScaleHeight };
 		p[ATMOSPHERE_ROW_MIE_ABSORPTION] = { medium.mieAbsorption, medium.mieAbsorption, medium.mieAbsorption, medium.mieG };
@@ -264,9 +261,9 @@ namespace cs::features
 		}
 		p[ATMOSPHERE_ROW_SKY_SUN] = { skySun.x, skySun.y, skySun.z, std::cos(atmosphere::celestial::SunRadius(_settings)) };
 		const float sunLight = _inputs.interior ? 0.0f : sun;
-		// The sun's color above the atmosphere (luminance 1; white, its colours come from the transmittance).
-		p[ATMOSPHERE_ROW_SUN_LIGHT] = { sunLight * _inputs.sunColor.x, sunLight * _inputs.sunColor.y, sunLight * _inputs.sunColor.z, _settings.multipleScattering };
-		p[ATMOSPHERE_ROW_SUN_COLOR] = { _inputs.sunColor.x, _inputs.sunColor.y, _inputs.sunColor.z, _inputs.groundSunGain - 1.0f };
+		// White: the sun above the atmosphere has no colour of its own, the sky's come from the transmittance (W2.5).
+		p[ATMOSPHERE_ROW_SUN_LIGHT] = { sunLight, sunLight, sunLight, _settings.multipleScattering };
+		p[ATMOSPHERE_ROW_GROUND_SUN] = { _inputs.groundSunGain - 1.0f, 0.0f, 0.0f, 0.0f };
 		p[ATMOSPHERE_ROW_MOON] = { _inputs.moonDir.x, _inputs.moonDir.y, _inputs.moonDir.z, kProducedMarker };
 		// FO4's lights carry no 1/pi (DFLight: diffuse = color * NdotL), so radiance is pi times the physical value.
 		const float moonLight = _inputs.interior ? 0.0f : moon;

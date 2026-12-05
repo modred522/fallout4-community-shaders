@@ -67,9 +67,6 @@ namespace cs::weather
 		float daySunlight = 0.0f;
 		float clearDaySunlight = 0.0f;
 
-		// This frame's sunlight over the clear sky's, in the colors' gamma; 0 when either is unknown.
-		[[nodiscard]] float Ratio() const noexcept { return clearSunlight > 0.0f ? sunlight / clearSunlight : 0.0f; }
-
 		// The luminance of a sky color as light: pow(color, 2.2), as the deferred sun pass takes the directional light.
 		[[nodiscard]] static float LinearLuminance(const RE::NiColor& a_color) noexcept
 		{
@@ -77,10 +74,12 @@ namespace cs::weather
 			return 0.2126f * linear(a_color.r) + 0.7152f * linear(a_color.g) + 0.0722f * linear(a_color.b);
 		}
 
-		// This weather's day sunlight over the clear sky's, as light: a grey stand-in for its clouds; 0 when either is unknown.
+		// Two ratios of this weather's sunlight over the clear sky's, both as light, for two uses (0 when either is unknown).
+		// By day, from the records: the fixed calibration's grey factor, a stand-in for its clouds until the cloud decks (W3).
 		[[nodiscard]] float DayRatio() const noexcept { return clearDaySunlight > 0.0f ? daySunlight / clearDaySunlight : 0.0f; }
 
-		// The same ratio in linear light, as the ground receives it; 0 when either is unknown.
+		// This frame's, at the same color times, as the ground receives it: the measured calibration's SunFromClearSky and
+		// CloudLitSun's limit.
 		[[nodiscard]] float LinearRatio() const noexcept
 		{
 			const float reference = clearSunlight > 0.0f ? LinearLuminance(clearSunlightColor) : 0.0f;

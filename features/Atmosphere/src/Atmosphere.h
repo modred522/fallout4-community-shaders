@@ -84,8 +84,6 @@ namespace cs::features
 			float cameraAltitudeKm = 0.01f;
 			// Measured top-of-atmosphere illuminance (luminance, FO4 light units); 0 until measured.
 			float sunIlluminance = 0.0f;
-			// The sun's color above the atmosphere, luminance 1: white; the sky's colours come from the transmittance, never from the weather's authored sunlight (W2.5).
-			DirectX::XMFLOAT3 sunColor{ 1.0f, 1.0f, 1.0f };
 			float moonIlluminance = 0.0f;
 			// MoonFromSun: the moon above the atmosphere from the climate's sun (0 off, or before the sun can be read).
 			float moonFromSun = 0.0f;
@@ -197,7 +195,7 @@ namespace cs::features
 		winrt::com_ptr<ID3D11Texture3D> _aerial;
 		winrt::com_ptr<ID3D11ShaderResourceView> _aerialSRV;
 		winrt::com_ptr<ID3D11UnorderedAccessView> _aerialUAV;
-		bool _ambientValid = false;
+		bool _ambientValid = false;  // render thread only, as everything that reads it (BuildParams, BindConsumers)
 		std::atomic_bool _aerialValid{ false };
 
 		// Froxel volume: two scattering volumes (this frame, last frame) and the integrated one.
