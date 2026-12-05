@@ -372,6 +372,21 @@ target("FeatureConfigTests", function()
     add_packages("spdlog", "vcpkg::tomlplusplus")
 end)
 
+-- The physical sky's contract (features/Atmosphere/SkyContract.toml): the renderer reads no weather records, game light
+-- or authored colours beyond the ledger's legacy list, which only shrinks.
+target("SkyContract", function()
+    set_kind("phony")
+    set_default(false)
+    set_group("unit")
+    add_tests("SkyContract")
+    on_test(function(target, opt)
+        return try { function()
+            os.vrunv("python", { path.join(os.projectdir(), "scripts", "sky-contract.py") })
+            return true
+        end } == true
+    end)
+end)
+
 target("AgilityBootstrapTests", function()
     set_kind("binary")
     set_default(false)

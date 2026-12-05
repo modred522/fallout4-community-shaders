@@ -1,0 +1,168 @@
+# The physical sky's contract (weather framework W3; checked by scripts/sky-contract.py).
+#
+# The sky, its clouds and its fog are one physical model. Its parameters come from the weather core's description
+# (packs, the inferrer reading the weather records, your overrides), its light from the sun and moon above the
+# atmosphere (white, one calibration per climate), and art sits on top as named parameters that weathers may override.
+# So the renderer (this feature) does not read weather records, the game's own light or authored colours.
+#
+# Each rule names one such source by the identifiers that carry it (comments and strings do not count). Its "legacy"
+# table lists the uses still allowed, per file, until the W3 step in "until" replaces them; "keep" lists the few that
+# stay by design, with "why". The check fails on a use the ledger does not allow, and on a file that has fewer uses
+# than the ledger, until the ledger is lowered: the legacy list only shrinks.
+
+scope = ["features/Atmosphere/src", "features/Atmosphere/Shaders"]
+
+[[rule]]
+id = "record-colours"
+what = "A weather record's or the engine's authored colour (sky, fog, cloud layer colours and their scales)"
+pattern = '\b(colorData|fogColorScales|cloudColorData|cloudAlpha|skyColor)\b'
+until = "W3.3"
+[rule.legacy]
+"features/Atmosphere/src/AtmosphereWeather.cpp" = 6
+
+[[rule]]
+id = "record-data"
+what = "A weather record's fog (FNAM) or DATA fields read by the renderer instead of the description"
+pattern = '\bfogData\b|\bWeatherData::k\w+'
+until = "W3.1"
+[rule.legacy]
+"features/Atmosphere/src/AtmosphereClouds.cpp" = 1
+"features/Atmosphere/src/AtmosphereFog.cpp" = 1
+"features/Atmosphere/src/AtmosphereWeather.cpp" = 8
+
+[[rule]]
+id = "game-light"
+what = "The game's own light (its sunlight colour, its ambient, DALC) used to light or scale the physical sky"
+pattern = '\b(TryGetSunLightColor|_ambientUp|_ambientMean|ambientSkyLuminance|gameAmbient|gameAmbientShare|fogGameAmbient|FogGameAmbient)\b'
+until = "W3.3 (fog and cloud ambient), W3.5 (brightness, measured sun and moon)"
+[rule.legacy]
+"features/Atmosphere/Shaders/FO4/Atmosphere/CloudTraceCS.hlsl" = 4
+"features/Atmosphere/Shaders/FO4/Atmosphere/FogModel.hlsli" = 2
+"features/Atmosphere/Shaders/FO4/Atmosphere/Model.hlsli" = 4
+"features/Atmosphere/src/Atmosphere.cpp" = 3
+"features/Atmosphere/src/Atmosphere.h" = 3
+"features/Atmosphere/src/AtmosphereFog.cpp" = 1
+"features/Atmosphere/src/AtmosphereMenu.cpp" = 1
+"features/Atmosphere/src/AtmosphereSettings.h" = 2
+"features/Atmosphere/src/AtmosphereSky.cpp" = 6
+"features/Atmosphere/src/AtmosphereWeather.cpp" = 3
+
+[[rule]]
+id = "authored-traits"
+what = "A weather classified at render time from its record (flags, authored sky saturation, tint, fog distance)"
+pattern = '->(tinted|foggy|covered|flags)\b|\b(tintedSkyBlend|skySaturation)\b'
+until = "W3.1 (tint, fog rule), W3.2 (covered, saturation)"
+[rule.legacy]
+"features/Atmosphere/src/Atmosphere.cpp" = 1
+"features/Atmosphere/src/Atmosphere.h" = 2
+"features/Atmosphere/src/AtmosphereSky.cpp" = 1
+"features/Atmosphere/src/AtmosphereWeather.cpp" = 11
+
+[[rule]]
+id = "authored-sky"
+what = "The weather's authored sky dome mixed into the physical sky, or retinted"
+pattern = '\b(weatherSkyBlend|WeatherSkyBlend|authoredBlend|AuthoredBlend|coveredSkyGrey|CoveredSkyGrey|authoredHue|AuthoredSky|authoredShare|a_authored|authored)\b'
+until = "W3.2"
+[rule.legacy]
+"features/Atmosphere/Shaders/FO4/Atmosphere/CloudTraceCS.hlsl" = 2
+"features/Atmosphere/Shaders/FO4/Atmosphere/Fog.hlsli" = 61
+"features/Atmosphere/Shaders/FO4/Atmosphere/FroxelCS.hlsl" = 1
+"features/Atmosphere/Shaders/FO4/Atmosphere/Model.hlsli" = 4
+"features/Atmosphere/Shaders/FO4/Atmosphere/Sky.hlsli" = 16
+"features/Atmosphere/src/Atmosphere.cpp" = 1
+"features/Atmosphere/src/Atmosphere.h" = 1
+"features/Atmosphere/src/AtmosphereFog.cpp" = 2
+"features/Atmosphere/src/AtmosphereMenu.cpp" = 3
+"features/Atmosphere/src/AtmosphereSettings.h" = 6
+"features/Atmosphere/src/AtmosphereSky.cpp" = 11
+"features/Atmosphere/src/AtmosphereWeather.cpp" = 3
+
+[[rule]]
+id = "authored-fog"
+what = "The game's own fog colour and amount, or a fog colour matched to the sky behind it"
+pattern = '\b(authoredFog|stockFogShare|StockShare|stockColor|a_stockColor|a_stockAmount|coveredStockFog|CoveredStockFog|SkyMatch|skyMatchedFog|skyMatchedHaze|SkyMatchedFog|SkyMatchedHaze)\b'
+until = "W3.3"
+[rule.legacy]
+"features/Atmosphere/Shaders/FO4/Atmosphere/Fog.hlsli" = 41
+"features/Atmosphere/Shaders/FO4/Atmosphere/FogModel.hlsli" = 1
+"features/Atmosphere/Shaders/FO4/Atmosphere/Model.hlsli" = 8
+"features/Atmosphere/src/Atmosphere.cpp" = 5
+"features/Atmosphere/src/Atmosphere.h" = 1
+"features/Atmosphere/src/AtmosphereFog.cpp" = 2
+"features/Atmosphere/src/AtmosphereMenu.cpp" = 3
+"features/Atmosphere/src/AtmosphereSettings.h" = 6
+"features/Atmosphere/src/AtmosphereSky.cpp" = 6
+"features/Atmosphere/src/AtmosphereWeather.cpp" = 2
+
+[[rule]]
+id = "brightness-follow"
+what = "The sky's brightness pulled toward the game's ambient, and the fade that patches it at night"
+pattern = '\b(authoredBrightness|AuthoredBrightness|nightFollowFade|NightFollowFade|brightnessScale|kAmbientSkyShare)\b'
+until = "W3.5"
+[rule.legacy]
+"features/Atmosphere/src/Atmosphere.cpp" = 2
+"features/Atmosphere/src/Atmosphere.h" = 1
+"features/Atmosphere/src/AtmosphereMenu.cpp" = 2
+"features/Atmosphere/src/AtmosphereSettings.h" = 4
+"features/Atmosphere/src/AtmosphereSky.cpp" = 5
+"features/Atmosphere/src/AtmosphereWeather.cpp" = 2
+
+[[rule]]
+id = "nac-constants"
+what = "A constant calibrated on NAC's look (its clear sky's fog distance)"
+pattern = '\bkReferenceFogHalf\b'
+until = "W3.1"
+[rule.legacy]
+"features/Atmosphere/src/AtmosphereWeather.cpp" = 2
+
+[[rule]]
+id = "sun-stand-ins"
+what = "Stand-ins for the clouds' transmittance (the weather's grey factor and its switch) and the ground's cloud-lit gain"
+pattern = '\b(sunFromClearSky|SunFromClearSky|DayRatio|LinearRatio|groundSunGain|cloudLitSun|CloudLitSun)\b'
+until = "W3.4"
+[rule.legacy]
+"features/Atmosphere/Shaders/FO4/Atmosphere/FogModel.hlsli" = 1
+"features/Atmosphere/Shaders/FO4/Atmosphere/Model.hlsli" = 2
+"features/Atmosphere/src/Atmosphere.cpp" = 1
+"features/Atmosphere/src/Atmosphere.h" = 1
+"features/Atmosphere/src/AtmosphereClouds.cpp" = 1
+"features/Atmosphere/src/AtmosphereMenu.cpp" = 4
+"features/Atmosphere/src/AtmosphereSettings.h" = 4
+"features/Atmosphere/src/AtmosphereSky.cpp" = 1
+"features/Atmosphere/src/AtmosphereWeather.cpp" = 9
+
+[[rule]]
+id = "moon-models"
+what = "A second moonlight model: the sky's exposure factor on the moon, Sky Sync's phase table for the ground's"
+pattern = '\b(moonExposure|MoonExposure|NewMoonIntensity|CrescentMoonIntensity|FullMoonIntensity)\b'
+scope = ["features/Atmosphere/src", "features/Atmosphere/Shaders", "features/SkySync/src"]
+until = "W3.5"
+[rule.legacy]
+"features/Atmosphere/src/AtmosphereMenu.cpp" = 1
+"features/Atmosphere/src/AtmosphereSettings.h" = 2
+"features/Atmosphere/src/AtmosphereWeather.cpp" = 1
+"features/SkySync/src/SkySync.cpp" = 6
+"features/SkySync/src/SkySyncSettings.h" = 6
+
+[[rule]]
+id = "two-suns"
+what = "The sky lit by a raised sun while the ground keeps the game's (the twilight lift)"
+pattern = '\b(twilightLift|RaiseElevation)\b'
+until = "W3.4 (one time-to-sun mapping for sky and ground, or an explicit art parameter: the user decides)"
+[rule.legacy]
+"features/Atmosphere/src/Atmosphere.cpp" = 1
+"features/Atmosphere/src/Atmosphere.h" = 1
+"features/Atmosphere/src/AtmosphereSky.cpp" = 3
+"features/Atmosphere/src/AtmosphereWeather.cpp" = 3
+
+[[rule]]
+id = "authored-layer-relight"
+what = "The game's 2D cloud layers in their authored colours, partly relit"
+pattern = '\b(cloudRelight|CloudRelight)\b'
+until = "W3.6"
+[rule.legacy]
+"features/Atmosphere/Shaders/FO4/Atmosphere/Model.hlsli" = 2
+"features/Atmosphere/Shaders/FO4/Atmosphere/Sky.hlsli" = 1
+"features/Atmosphere/src/AtmosphereMenu.cpp" = 1
+"features/Atmosphere/src/AtmosphereSettings.h" = 2
+"features/Atmosphere/src/AtmosphereSky.cpp" = 1
