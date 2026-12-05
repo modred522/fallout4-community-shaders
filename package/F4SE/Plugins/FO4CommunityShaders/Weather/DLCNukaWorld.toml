@@ -4,9 +4,9 @@
 requires = "DLCNukaWorld.esm"
 
 [weathers."0x007E3B~DLCNukaWorld.esm"] # DLC04NukaWorldClear
-inherit = "fair"
-[weathers."0x0367CA~DLCNukaWorld.esm"] # DLC04NukaWorldClearDusty
-inherit = "fair"
+inherit = "clear"
+[weathers."0x0367CA~DLCNukaWorld.esm"] # DLC04NukaWorldClearDusty: its dust is the fog's and the imagespace's
+inherit = "clear"
 [weathers."0x030ACD~DLCNukaWorld.esm"] # DLC04NukaWorldRain
 inherit = "rain"
 [weathers."0x030ACE~DLCNukaWorld.esm"] # DLC04NukaWorldDust
