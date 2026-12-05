@@ -304,15 +304,19 @@ namespace cs::weather
 		}
 
 		// A weather record's air (Analyzer.h Air): its fog's half distances by day and night (FNAM: day near, day far, night
-		// near, night far, day power, night power), its fog curve's extinction (FogFit.h) and its wind (DATA).
+		// near, night far, day power, night power), its wind (DATA) and its fog as the description's air: the curve's fit
+		// (FogFit.h), its near distances, greatest opacities and the height ranges' tops (FNAM 8-11: day height near and
+		// range, night height near and range).
 		Air ReadAir(const RE::TESWeather& a_weather)
 		{
 			const auto* fog = a_weather.fogData;
 			const auto* data = a_weather.weatherData;
+			const auto day = fog::CurveOf(fog, false), night = fog::CurveOf(fog, true);
+			const auto dayFit = fog::CachedFit(day), nightFit = fog::CachedFit(night);
 			return { classify::FogHalfDistance(fog[0], fog[1], fog[4]), classify::FogHalfDistance(fog[2], fog[3], fog[5]),
 				static_cast<std::uint8_t>(data[static_cast<int>(RE::TESWeather::WeatherData::kWindSpeed)]),
-				static_cast<std::uint8_t>(data[static_cast<int>(RE::TESWeather::WeatherData::kWindDir)]),
-				fog::CachedFit(fog::CurveOf(fog, false)).sigma, fog::CachedFit(fog::CurveOf(fog, true)).sigma };
+				static_cast<std::uint8_t>(data[static_cast<int>(RE::TESWeather::WeatherData::kWindDir)]), dayFit.sigma, nightFit.sigma, dayFit.veil, nightFit.veil,
+				day.maxOpacity, night.maxOpacity, day.nearDistance, night.nearDistance, fog[8] + fog[9], fog[10] + fog[11], day.farDistance, night.farDistance };
 		}
 
 		std::atomic<bool> g_visibilityFromExtinction{ false };
@@ -333,7 +337,18 @@ namespace cs::weather
 			a_values.visibilityNight = air.visibilityNight;
 			a_values.windSpeed = air.windSpeed;
 			a_values.windDirection = air.windDirection;
-			return { "Visibility", "VisibilityNight", "WindSpeed", "WindDirection" };
+			a_values.fogMist = air.mist;
+			a_values.fogMistNight = air.mistNight;
+			a_values.fogMaxOpacity = air.maxOpacity;
+			a_values.fogMaxOpacityNight = air.maxOpacityNight;
+			a_values.fogMistStart = air.mistStart;
+			a_values.fogMistStartNight = air.mistStartNight;
+			a_values.hazeTop = air.hazeTop;
+			a_values.hazeTopNight = air.hazeTopNight;
+			a_values.fogReach = air.reach;
+			a_values.fogReachNight = air.reachNight;
+			return { "Visibility", "VisibilityNight", "WindSpeed", "WindDirection", "FogMist", "FogMistNight", "FogMistStart", "FogMistStartNight", "FogMaxOpacity", "FogMaxOpacityNight", "FogReach", "FogReachNight", "HazeTop",
+				"HazeTopNight" };
 		}
 
 		// The frame's description, so the block's transition state advances once per frame whoever reads it.

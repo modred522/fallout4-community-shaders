@@ -281,14 +281,26 @@ namespace cs::features
 			_inputs.fogInverseHeight = 1.0f / (std::max)(fog.height * kUnitsToKm, 1e-4f);
 			_inputs.fogMaxOpacity = fog.maxOpacity;
 			_inputs.fogSkyDistance = fog.farDistance * kUnitsToKm;
-			// ModelFog (W3.3): the air's extinction is the description's, its one knob for the sky's haze and the world's: the
-			// climate's clear sky's (the world haze's calibration, its fog curve's extinction: the world's distances are
-			// compressed, so it is 90 to 170 times the sky's aerosol at the ground) over the visibility. The record's fit
-			// keeps the near veil, the height profile and the cap until they enter the description.
+			// ModelFog (W3.3): the air is the description's alone. Its extinction is the haze's one knob for the sky and the
+			// world: the climate's clear sky's (the world haze's calibration, its fog curve's extinction: the world's distances
+			// are compressed, so it is 90 to 170 times the sky's aerosol at the ground) over the visibility. The near veil fades
+			// in from where the game's fog starts over as far again (at least 30 m, FogFit.h VeilWidth); the greatest opacity
+			// caps the whole path. The haze is even with height (the record's height values barely varied it: 80 to 98 percent
+			// higher up) up to the description's top, which the fog over the sky reaches through (Fog.hlsli SkyFogDistance:
+			// base + 3 / w, at least 200 m above the camera), out to the description's reach along the horizon.
 			if (_settings.modelFog) {
 				const auto clearAir = cs::weather::ClearAirOf(sky->currentClimate);
-				if (clearAir.day > 0.0f && clearAir.night > 0.0f)
-					_inputs.fogSigma = std::lerp(clearAir.night, clearAir.day, day) / (std::max)(_inputs.visibility, 0.05f);
+				_inputs.fogSigma = clearAir.day > 0.0f && clearAir.night > 0.0f ? std::lerp(clearAir.night, clearAir.day, day) / (std::max)(_inputs.visibility, 0.05f) : 0.0f;
+				_inputs.fogVeil = cs::weather::MistAt(description, day);
+				const float veilStart = cs::weather::MistStartAt(description, day) * 70.0f;
+				_inputs.fogVeilStart = veilStart * kUnitsToKm;
+				_inputs.fogVeilWidth = fogfit::VeilWidth(veilStart, fogfit::kFitFrom) * kUnitsToKm;
+				_inputs.fogMaxOpacity = std::clamp(cs::weather::MaxOpacityAt(description, day), 0.05f, 1.0f);
+				const float top = (std::max)(cs::weather::HazeTopAt(description, day), 3e-4f);
+				_inputs.fogFloor = 1.0f;
+				_inputs.fogBase = 0.0f;
+				_inputs.fogInverseHeight = 3.0f / top;
+				_inputs.fogSkyDistance = cs::weather::ReachAt(description, day);
 			}
 			// The authored fog color (FO4 radiance of fully fogged pixels), for weathers that keep their authored sky.
 			if (const auto* weather = currentWeather) {

@@ -144,8 +144,9 @@ namespace cs::weather
 	}
 
 	// What a record says about the air (W3.1, the description's record level): its fog's half distances by day and by night
-	// (classify::FogHalfDistance on FNAM), its fog curve's extinction (per km, FogFit.h: the curve's far part, its near veil
-	// left out; W3.3) and its wind (DATA: the speed 0-255, the direction 0-255 for a full turn).
+	// (classify::FogHalfDistance on FNAM), its wind (DATA: the speed 0-255, the direction 0-255 for a full turn), and its fog
+	// as the description's air (W3.3): the curve's extinction (per km) and near veil (FogFit.h), where it starts (its near
+	// distance, world units), its greatest opacity and the height range's top (world units: its base plus its range).
 	struct Air
 	{
 		float fogDay = 0.0f;
@@ -154,6 +155,16 @@ namespace cs::weather
 		std::uint8_t windDirection = 0;
 		float extinctionDay = 0.0f;
 		float extinctionNight = 0.0f;
+		float mistDay = 0.0f;
+		float mistNight = 0.0f;
+		float maxOpacityDay = 1.0f;
+		float maxOpacityNight = 1.0f;
+		float mistStartDay = 0.0f;
+		float mistStartNight = 0.0f;
+		float topDay = 0.0f;
+		float topNight = 0.0f;
+		float reachDay = 0.0f;
+		float reachNight = 0.0f;
 	};
 
 	// The air as the description's physical parameters (Description.h).
@@ -163,6 +174,16 @@ namespace cs::weather
 		float visibilityNight = 1.0f;
 		float windSpeed = 0.0f;      // m/s at 10 m
 		float windDirection = 0.0f;  // degrees the wind blows to, clockwise from north
+		float mist = 0.0f;           // the near veil's optical depth (W3.3)
+		float mistNight = 0.0f;
+		float maxOpacity = 1.0f;  // the haze's greatest opacity (W3.3)
+		float maxOpacityNight = 1.0f;
+		float mistStart = 0.0f;  // m (W3.3)
+		float mistStartNight = 0.0f;
+		float hazeTop = 0.0f;  // km, world height (W3.3)
+		float hazeTopNight = 0.0f;
+		float reach = 0.0f;  // km (W3.3)
+		float reachNight = 0.0f;
 	};
 
 	// The visibility is the fog's half distance over the clear-sky reference's at the same time of day (classify::Visibility):
@@ -196,6 +217,17 @@ namespace cs::weather
 		const float cloudWind = 4.0f + 16.0f * (static_cast<float>(a_weather.windSpeed) / 255.0f);
 		air.windSpeed = cloudWind / std::pow(kCloudBase / 0.01f, 1.0f / 7.0f);
 		air.windDirection = static_cast<float>(a_weather.windDirection) / 256.0f * 360.0f;
+		air.mist = a_weather.mistDay;
+		air.mistNight = a_weather.mistNight;
+		air.maxOpacity = a_weather.maxOpacityDay;
+		air.maxOpacityNight = a_weather.maxOpacityNight;
+		// Bethesda's 70 units per metre.
+		air.mistStart = a_weather.mistStartDay / 70.0f;
+		air.mistStartNight = a_weather.mistStartNight / 70.0f;
+		air.hazeTop = a_weather.topDay / 70000.0f;
+		air.hazeTopNight = a_weather.topNight / 70000.0f;
+		air.reach = a_weather.reachDay / 70000.0f;
+		air.reachNight = a_weather.reachNight / 70000.0f;
 		return air;
 	}
 }

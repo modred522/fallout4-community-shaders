@@ -86,6 +86,16 @@ namespace cs::weather
 		float visibilityNight = 1.0f;
 		float windSpeed = 0.0f;
 		float windDirection = 0.0f;
+		float fogMist = 0.0f;
+		float fogMistNight = 0.0f;
+		float fogMistStart = 15.0f;
+		float fogMistStartNight = 15.0f;
+		float fogMaxOpacity = 1.0f;
+		float fogMaxOpacityNight = 1.0f;
+		float fogReach = 8.0f;
+		float fogReachNight = 8.0f;
+		float hazeTop = 0.2f;
+		float hazeTopNight = 0.2f;
 	};
 
 	inline constexpr settings::Schema kDescriptionSchema{
@@ -104,12 +114,23 @@ namespace cs::weather
 			settings::Field{ "Visibility", "Visibility by day", &Description::visibility, {}, settings::Range{ 0.05f, 2.0f } }.Help("How far you see through the air by day against the climate's clear sky: 1 as far, 0.5 half as far, which is twice the haze (the extinction goes as one over the visibility). The weather's record gives it from its fog distance, within 0.125 to 1.33."),
 			settings::Field{ "VisibilityNight", "Visibility by night", &Description::visibilityNight, {}, settings::Range{ 0.05f, 2.0f } }.Help("The same at night: many weathers bring the fog closer after dark. Between the two the visibility follows the sun, as the game's fog distance does."),
 			settings::Field{ "WindSpeed", "Wind speed", &Description::windSpeed, {}, settings::Range{ 0.0f, 30.0f } }.Help("Metres a second at 10 m above the ground; higher up it grows on a 1/7 power law, about twice that at 1.5 km. The clouds drift with the wind at their base, the fog's grain with the ground's. The weather's record gives it."),
-			settings::Field{ "WindDirection", "Wind direction", &Description::windDirection, {}, settings::Range{ 0.0f, 360.0f } }.Help("Where the wind blows to, degrees clockwise from north. A transition turns it the short way round.") }
+			settings::Field{ "WindDirection", "Wind direction", &Description::windDirection, {}, settings::Range{ 0.0f, 360.0f } }.Help("Where the wind blows to, degrees clockwise from north. A transition turns it the short way round."),
+			settings::Field{ "FogMist", "Near veil by day", &Description::fogMist, {}, settings::Range{ 0.0f, 3.0f } }.Help("The veil the game's fog lays at once where it starts (Near veil starts) by day, as an optical depth: 0.25 a fifth of the way to the fog's colour (clear days), 1.2 seventy percent (NAC's fog weather). Not a medium: the immediate fade of the game's fog curves, which no physical fog gives; it lies about you wherever you stand and leaves the sky alone. The weather's record gives it. Weather framework W3.3 (Sky & Atmosphere's ModelFog)."),
+			settings::Field{ "FogMistNight", "Near veil by night", &Description::fogMistNight, {}, settings::Range{ 0.0f, 3.0f } }.Help("The same at night; between the two it follows the sun, as the visibility does."),
+			settings::Field{ "FogMistStart", "Near veil starts by day", &Description::fogMistStart, {}, settings::Range{ 0.0f, 300.0f } }.Help("Metres from the camera where the game's fog starts by day: the veil fades in from there over as far again (at least 30 m), and nothing nearer is veiled. The weather's record gives it (its fog's near distance: 14 m in most weathers). Weather framework W3.3 (ModelFog)."),
+			settings::Field{ "FogMistStartNight", "Near veil starts by night", &Description::fogMistStartNight, {}, settings::Range{ 0.0f, 300.0f } }.Help("The same at night."),
+			settings::Field{ "FogMaxOpacity", "Haze's greatest opacity by day", &Description::fogMaxOpacity, {}, settings::Range{ 0.05f, 1.0f } }.Help("The most the haze and the veil hide of what lies behind them by day, however far: the game's fog never hides distant terrain entirely (0.85 on clear days). The game's look, not a physical medium's. The weather's record gives it. Weather framework W3.3 (ModelFog)."),
+			settings::Field{ "FogMaxOpacityNight", "Haze's greatest opacity by night", &Description::fogMaxOpacityNight, {}, settings::Range{ 0.05f, 1.0f } }.Help("The same at night."),
+			settings::Field{ "FogReach", "Haze's reach over the sky by day", &Description::fogReach, {}, settings::Range{ 0.05f, 20.0f } }.Help("Kilometres the haze reaches in front of the sky along the horizon by day; higher up it stops at its top (Haze top). The weather's record gives it (its fog's far distance: 8.6 km on NAC's clear days, 0.12 km in the radiation storms, whose authored sky shows through). Weather framework W3.3 (ModelFog)."),
+			settings::Field{ "FogReachNight", "Haze's reach over the sky by night", &Description::fogReachNight, {}, settings::Range{ 0.05f, 20.0f } }.Help("The same at night."),
+			settings::Field{ "HazeTop", "Haze top by day", &Description::hazeTop, {}, settings::Range{ 0.0f, 2.0f } }.Help("The world height (km) the haze near the ground reaches up to over the sky by day: the air close to the ground holds the haze, so the sky overhead stays clear while the horizon fades. Where the camera stands higher, the haze over the sky still reaches 200 m above it. The weather's record gives it (its fog's height range: 0.36 km on clear days, 0.21 overcast). Weather framework W3.3 (ModelFog)."),
+			settings::Field{ "HazeTopNight", "Haze top by night", &Description::hazeTopNight, {}, settings::Range{ 0.0f, 2.0f } }.Help("The same at night.") }
 	};
 
-	inline constexpr std::array<std::string_view, 15> kDescriptionVariables{
+	inline constexpr std::array<std::string_view, 25> kDescriptionVariables{
 		"LowGenus", "LowCoverage", "LowForm", "LowBase", "LowThickness", "LowDensity", "MiddleGenus", "MiddleCoverage", "HighGenus", "HighCoverage", "AuthoredSky",
-		"Visibility", "VisibilityNight", "WindSpeed", "WindDirection"
+		"Visibility", "VisibilityNight", "WindSpeed", "WindDirection", "FogMist", "FogMistNight", "FogMistStart", "FogMistStartNight", "FogMaxOpacity", "FogMaxOpacityNight", "FogReach",
+		"FogReachNight", "HazeTop", "HazeTopNight"
 	};
 
 	// What the block's straight blend through a transition (Block::Evaluate) gets wrong: the wind direction turns the short
@@ -124,6 +145,33 @@ namespace cs::weather
 	[[nodiscard]] inline float VisibilityAt(const Description& a_description, float a_day)
 	{
 		return std::lerp(a_description.visibilityNight, a_description.visibility, std::clamp(a_day, 0.0f, 1.0f));
+	}
+
+	// The near veil, where it starts (m), the haze's greatest opacity, its reach over the sky and its top (km) between night
+	// (0) and day (1), as the visibility.
+	[[nodiscard]] inline float MistAt(const Description& a_description, float a_day)
+	{
+		return std::lerp(a_description.fogMistNight, a_description.fogMist, std::clamp(a_day, 0.0f, 1.0f));
+	}
+
+	[[nodiscard]] inline float MistStartAt(const Description& a_description, float a_day)
+	{
+		return std::lerp(a_description.fogMistStartNight, a_description.fogMistStart, std::clamp(a_day, 0.0f, 1.0f));
+	}
+
+	[[nodiscard]] inline float ReachAt(const Description& a_description, float a_day)
+	{
+		return std::lerp(a_description.fogReachNight, a_description.fogReach, std::clamp(a_day, 0.0f, 1.0f));
+	}
+
+	[[nodiscard]] inline float HazeTopAt(const Description& a_description, float a_day)
+	{
+		return std::lerp(a_description.hazeTopNight, a_description.hazeTop, std::clamp(a_day, 0.0f, 1.0f));
+	}
+
+	[[nodiscard]] inline float MaxOpacityAt(const Description& a_description, float a_day)
+	{
+		return std::lerp(a_description.fogMaxOpacityNight, a_description.fogMaxOpacity, std::clamp(a_day, 0.0f, 1.0f));
 	}
 
 	// The wind (m/s) at a height in km above the ground: the 10 m wind on the 1/7 power law of a neutral atmosphere over
