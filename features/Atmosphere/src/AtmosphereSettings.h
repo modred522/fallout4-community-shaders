@@ -61,15 +61,15 @@ namespace cs::features::atmosphere
 		// Night.
 		float moonBrightness = 1.0f;
 		// The sky's moon above the atmosphere from the climate's clear-sky sun (the fixed calibration's) at the real full
-		// moon's share, its phase's share and moonExposure, in place of the game's moonlight (W2.5 night, for review). The
-		// ground keeps the game's.
-		bool moonFromSun = false;
+		// moon's share, its phase's share and moonExposure, in place of the game's moonlight (W2.5 night, on since the W2.5
+		// review). The ground keeps the game's.
+		bool moonFromSun = true;
 		// EV over the real full moon (1/400000 of the sun): 9 puts it at about 1/800 of the sun, between NAC's moon (1/500)
 		// and the real one, which no exposure range spans.
 		float moonExposure = 9.0f;
 		// The follow of the game's ambient (authoredBrightness) fades out as the sun goes 11.5 degrees under the horizon,
-		// so the night sky is the moonlit one (W2.5 night, for review).
-		bool nightFollowFade = false;
+		// so the night sky is the moonlit one (W2.5 night, on since the W2.5 review).
+		bool nightFollowFade = true;
 		// The moon's disc the sky draws: its mean luminance over a white surface lit by its own light. The game's
 		// moon is drawn about six times wider than the real one, where physically its disc would sit about 1300 times above
 		// that surface, far past the tone curve, so its texture would be lost. Under NAC's moonlight 30 matches the weather's
@@ -198,9 +198,9 @@ namespace cs::features::atmosphere
 			settings::Field{ "GroundAlbedo", "Ground albedo", &Settings::groundAlbedo, {}, settings::Range{ 0.0f, 1.0f } }.Help("Ground reflectance in the multiple scattering."),
 			settings::Field{ "MultipleScattering", "Multiple scattering", &Settings::multipleScattering, {}, settings::Range{ 0.0f, 2.0f } }.Help("Scale of the higher scattering orders."),
 			settings::Field{ "MoonBrightness", "Moon sky brightness", &Settings::moonBrightness, {}, settings::Range{ 0.0f, 10.0f } }.Help("Scale of the moonlit sky against the game's moonlight."),
-			settings::Field{ "MoonFromSun", "Moon from the sun", &Settings::moonFromSun }.Help("The moon above the atmosphere that lights the sky, the fog and the clouds is the climate's clear-sky sun (as Sun calibration from the climate reads it, whether or not that is on) at the real full moon's share of it, 1/400000, times its phase's share (half moon about a tenth) and Moon exposure, in place of the game's moonlight; the base game's is 1/50 of its sun, NAC's 1/500. The ground keeps the game's moonlight. For review (weather framework W2.5)."),
+			settings::Field{ "MoonFromSun", "Moon from the sun", &Settings::moonFromSun }.Help("The moon above the atmosphere that lights the sky, the fog and the clouds is the climate's clear-sky sun (as Sun calibration from the climate reads it, whether or not that is on) at the real full moon's share of it, 1/400000, times its phase's share (half moon about a tenth) and Moon exposure, in place of the game's moonlight; the base game's is 1/50 of its sun, NAC's 1/500. The ground keeps the game's moonlight."),
 			settings::Field{ "MoonExposure", "Moon exposure", &Settings::moonExposure, {}, settings::Range{ 0.0f, 14.0f } }.Help("With Moon from the sun: EV over the real full moon. No exposure range spans the real moon (18 EV under the sun); 9 puts it at about 1/800 of the sun."),
-			settings::Field{ "NightFollowFade", "Night sky without the follow", &Settings::nightFollowFade }.Help("Follow authored brightness fades out as the sun sets, gone 11.5 degrees under the horizon, so the night sky is the one its moon and airglow light instead of one lifted to the game's night ambient (the base game's is 1/13 of its day). For review (weather framework W2.5)."),
+			settings::Field{ "NightFollowFade", "Night sky without the follow", &Settings::nightFollowFade }.Help("Follow authored brightness fades out as the sun sets, gone 11.5 degrees under the horizon, so the night sky is the one its moon and airglow light instead of one lifted to the game's night ambient (the base game's is 1/13 of its day)."),
 			settings::Field{ "MoonDiscBrightness", "Moon disc brightness", &Settings::moonDiscBrightness, settings::Range{ 0.0f, 10000.0f }, settings::Range{ 1.0f, 2000.0f } }.Help("The moon's mean luminance (its phase texture, without the glow the texture paints around it) over a white surface lit by the game's moonlight (Fix: the sky draws the sun and moon). Physically about 1300 at the game's moon size, which would wash its texture out; under NAC's moonlight 30 matches the weather's moon and 50 sits a little brighter with the maria intact."),
 			settings::Field{ "NightAirglow", "Night airglow", &Settings::nightAirglow, {}, settings::Range{ 0.0f, 0.05f } }.Help("Faint sky radiance that keeps moonless nights from going black."),
 			settings::Field{ "SunIlluminance", "Fallback sun illuminance", &Settings::sunIlluminance, {}, settings::Range{ 0.1f, 20.0f } }.Help("Sun illuminance used until the game's sunlight has been measured."),
