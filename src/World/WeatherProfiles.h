@@ -19,27 +19,23 @@ namespace cs::weather
 	inline constexpr std::string_view kRecordOrigin = "its record";
 
 	// What a weather variable is (weather framework W3.7), as the Weather page groups them: a parameter of the physical
-	// model (the description's clouds and air, a renderer's own model), a named art parameter that acts in one place and
+	// model (the description's clouds and air, a renderer's own model) or a named art parameter that acts in one place and
 	// at its default changes nothing (UE's SkyAtmosphere "Art Direction", HDRP's physically based sky "Artistic
-	// Overrides"), or an old path the W3 model chain replaces, removed when its defaults change.
+	// Overrides"). The old paths the W3 model chain replaced, a third kind, went with W3's switch-over.
 	enum class VariableKind
 	{
 		kPhysical,
-		kArt,
-		kOldPath
+		kArt
 	};
 
-	// A block's kinds: the variables it lists as art or as old paths, the rest `rest`.
+	// A block's kinds: the variables it lists as art, the rest `rest`.
 	struct VariableKinds
 	{
 		VariableKind rest = VariableKind::kPhysical;
 		std::span<const std::string_view> art{};
-		std::span<const std::string_view> oldPaths{};
 
 		[[nodiscard]] constexpr VariableKind Of(std::string_view a_key) const
 		{
-			if (std::ranges::find(oldPaths, a_key) != oldPaths.end())
-				return VariableKind::kOldPath;
 			if (std::ranges::find(art, a_key) != art.end())
 				return VariableKind::kArt;
 			return rest;

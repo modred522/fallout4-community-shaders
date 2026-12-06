@@ -118,7 +118,7 @@ namespace Atmosphere
 		const float3 physical = FogLight(f, view, SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, f.skySun.z),
 			SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, f.moonDirection.z), DeckShadow(f, f.cameraZ, f.deckSun.x),
 			DeckShadow(f, f.cameraZ, f.deckMoon.x), 1.0, ambient, layer, p.groundAlbedo);
-		// Where the weather keeps its authored sky (and AuthoredBlend's share) so does the fog: the weather's fog color
+		// Where the weather keeps its authored sky so does the fog: the weather's fog color
 		// already holds its lighting.
 		a_inscatter = (1.0 - a_transmittance) * lerp(physical, a_authored, f.authoredShare);
 	}

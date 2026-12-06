@@ -36,7 +36,6 @@ namespace cs::features
 			dmui::ui::TextDisabled("Shaders or resources failed; the stock sky is in use.");
 		if (const ui::Section section{ "atmosphere-sky", "Sky" }; section) {
 			field(&Settings::skyBrightness, { .format = "%.2f" });
-			field(&Settings::authoredBlend, { .format = "%.2f" });
 			if (_fixedSun.valid) {
 				const auto name = cs::engine::GetEditorID(_fixedSun.reference);
 				const float noon = std::asin(std::clamp(_fixedSun.noonZ, -1.0f, 1.0f)) * 180.0f / 3.14159265f;

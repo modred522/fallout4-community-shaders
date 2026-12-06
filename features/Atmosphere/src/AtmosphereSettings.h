@@ -21,8 +21,6 @@ namespace cs::features::atmosphere
 	{
 		// Sky.
 		float skyBrightness = 1.0f;
-		// 0 draws the physical sky, 1 the weather's authored sky colors.
-		float authoredBlend = 0.0f;
 		float sunGlare = 1.0f;
 		float starBrightness = 1.0f;
 		// The sun and moon the sky draws itself outdoors. The disc's angular diameter (degrees; the real sun
@@ -124,7 +122,7 @@ namespace cs::features::atmosphere
 		float cloudSkyDirection = 1.0f;       // the sky light on a surface facing back along the view (L1 harmonics) over the sphere's mean
 		float cloudEdgeSharpness = 1.0f;      // how much narrower the edge's ramp is inside the solid bodies (1: the user's pick, 2026-12-01)
 		// How far the diffused light deep in a cloud turns to the sky light's colour: an art parameter (physically 0; W3.3 step 6).
-		// 0 since W3's switch-over (review item 6, 2026-12-06): the cloud deck's own light makes decks grey; 0.5 had been set
+		// 0 since W3's switch-over (review item 9, 2026-12-06): the cloud deck's own light makes decks grey; 0.5 had been set
 		// to make them as grey as NAC's (2026-12-01).
 		float cloudDeepTint = 0.0f;
 		std::uint32_t cloudDebugView = 0;  // development views: 1 the optical depth toward the light, 2 the light alone, 3 the sky light alone, 4 the opacity
@@ -138,7 +136,6 @@ namespace cs::features::atmosphere
 	inline constexpr settings::Schema kSchema{
 		std::tuple{
 			settings::Field{ "SkyBrightness", "Sky brightness", &Settings::skyBrightness, {}, settings::Range{ 0.1f, 4.0f } }.Help("Scale of the physical sky's radiance."),
-			settings::Field{ "AuthoredBlend", "Weather sky colors", &Settings::authoredBlend, {}, settings::Range{ 0.0f, 1.0f } }.Help("0 draws the physical sky; 1 keeps the weather's authored sky colors (NAC, vanilla)."),
 			settings::Field{ "SunGlare", "Sun glare", &Settings::sunGlare, {}, settings::Range{ 0.0f, 2.0f } }.Help("Scale of the weather's sun glare billboard; the physical sky already holds the aureole."),
 			settings::Field{ "StarBrightness", "Star brightness", &Settings::starBrightness, {}, settings::Range{ 0.0f, 4.0f } }.Help("Scale of the stars after atmospheric extinction."),
 			settings::Field{ "SunDiameter", "Sun diameter", &Settings::sunDiameter, settings::Range{ 0.1f, 5.0f }, settings::Range{ 0.2f, 3.0f } }.Help("Angular diameter of the sun's disc the sky draws (Fix: the sky draws the sun and moon); the real sun is 0.53 degrees."),
@@ -218,9 +215,9 @@ namespace cs::features::atmosphere
 	// user reviewed on 2026-12-03 in SkinTests/refs/weather_overrides_list.md): looks that change with the weather and
 	// blend smoothly through a transition. Not quality or cost, development, interiors, calibration, what would move the sun
 	// or rescale the noise in a transition, nor what the clouds block already sets per weather.
-	inline constexpr std::array<std::string_view, 21> kWeatherVariables{
+	inline constexpr std::array<std::string_view, 20> kWeatherVariables{
 		// Sky, sun and atmosphere.
-		"SkyBrightness", "AuthoredBlend", "SunGlare", "Haze", "GroundAlbedo",
+		"SkyBrightness", "SunGlare", "Haze", "GroundAlbedo",
 		// Fog and volumetric light.
 		"FogDensity",
 		"VolumetricNoise", "NativeGodrays", "LocalLightScattering", "CloudShadowStrength",
@@ -235,15 +232,10 @@ namespace cs::features::atmosphere
 	// SkyLuminanceFactor), the sun's glare billboard, the haze and fog amounts over the description's visibility (its
 	// AerialPespectiveViewDistanceScale), the sky's light on the clouds and their multiple scattering, their deep light's
 	// colour, the clouds' shadows in the air, the game's godrays, the fog's noise and the lamps' scattering in it (a
-	// light's VolumetricScatteringIntensity). Old paths: what the W3 model chain replaces (CloudDeckSky, ModelFog,
-	// GroundSunFromModel, AmbientFromModel; the description's aerosol for the fog's albedo and phase, which the lamps take
-	// too under ModelFog), removed when its defaults change. The rest are the physical model's own parameters: the
-	// ground's albedo and the volumetric clouds' shape and phase.
+	// light's VolumetricScatteringIntensity). The rest are the physical model's own parameters: the ground's albedo and
+	// the volumetric clouds' shape and phase. (The old paths the W3 model chain replaced went with W3's switch-over.)
 	inline constexpr std::array<std::string_view, 11> kWeatherArtVariables{
 		"SkyBrightness", "SunGlare", "Haze", "FogDensity", "CloudAmbient", "CloudMultipleScattering", "CloudDeepTint", "CloudShadowStrength",
 		"NativeGodrays", "VolumetricNoise", "LocalLightScattering"
-	};
-	inline constexpr std::array<std::string_view, 1> kWeatherOldPaths{
-		"AuthoredBlend",
 	};
 }

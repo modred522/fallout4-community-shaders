@@ -47,7 +47,7 @@ id = "authored-sky"
 what = "The weather's authored sky dome mixed into the physical sky, or retinted"
 pattern = '\b(weatherSkyBlend|WeatherSkyBlend|authoredBlend|AuthoredBlend|coveredSkyGrey|CoveredSkyGrey|authoredHue|AuthoredSky|authoredShare|skyAuthoredShare|skyAuthored|a_authored|authored)\b'
 until = "W3.2"
-why = "keep: the one authored share of the sky and the fog, which under CloudDeckSky only the weathers that keep their layers (keep_layers, the one explicit authored look) and AuthoredBlend set: its row and its computation"
+why = "keep: the one authored share of the sky and the fog, which only the weathers that keep their layers set (keep_layers, the one explicit authored look): its row and its computation"
 [rule.keep]
 "features/Atmosphere/Shaders/FO4/Atmosphere/Model.hlsli" = 2
 "features/Atmosphere/src/AtmosphereSky.cpp" = 3
@@ -57,9 +57,6 @@ why = "keep: the one authored share of the sky and the fog, which under CloudDec
 "features/Atmosphere/Shaders/FO4/Atmosphere/FroxelCS.hlsl" = 1
 "features/Atmosphere/Shaders/FO4/Atmosphere/Sky.hlsli" = 11
 "features/Atmosphere/src/AtmosphereFog.cpp" = 2
-"features/Atmosphere/src/AtmosphereMenu.cpp" = 1
-"features/Atmosphere/src/AtmosphereSettings.h" = 2
-"features/Atmosphere/src/AtmosphereSky.cpp" = 1
 
 [[rule]]
 id = "authored-fog"

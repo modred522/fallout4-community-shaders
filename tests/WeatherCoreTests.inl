@@ -222,12 +222,11 @@ namespace
 		const auto within = [](const auto& a_list, const auto& a_variables) {
 			return std::ranges::all_of(a_list, [&](std::string_view a_key) { return std::ranges::find(a_variables, a_key) != a_variables.end(); });
 		};
-		CHECK(within(atmosphere::kWeatherArtVariables, atmosphere::kWeatherVariables) && within(atmosphere::kWeatherOldPaths, atmosphere::kWeatherVariables));
+		CHECK(within(atmosphere::kWeatherArtVariables, atmosphere::kWeatherVariables));
 		CHECK(within(cs::weather::kDescriptionArtVariables, cs::weather::kDescriptionVariables));
-		CHECK(std::ranges::none_of(atmosphere::kWeatherArtVariables, [](std::string_view a_key) { return std::ranges::find(atmosphere::kWeatherOldPaths, a_key) != atmosphere::kWeatherOldPaths.end(); }));
 		const cs::weather::Block<std::remove_cv_t<decltype(atmosphere::kSchema)>> sky{ "atmosphere", atmosphere::kSchema, atmosphere::kWeatherVariables,
-			{ .art = atmosphere::kWeatherArtVariables, .oldPaths = atmosphere::kWeatherOldPaths } };
-		CHECK(sky.KindOf("SkyBrightness") == VariableKind::kArt && sky.KindOf("AuthoredBlend") == VariableKind::kOldPath && sky.KindOf("GroundAlbedo") == VariableKind::kPhysical);
+			{ .art = atmosphere::kWeatherArtVariables } };
+		CHECK(sky.KindOf("SkyBrightness") == VariableKind::kArt && sky.KindOf("GroundAlbedo") == VariableKind::kPhysical);
 		cs::weather::Block<std::remove_cv_t<decltype(ibl::kWeatherSchema)>> light{ "ibl", ibl::kWeatherSchema, ibl::kWeatherVariables, { .rest = VariableKind::kArt } };
 		cs::weather::Block<std::remove_cv_t<decltype(cs::weather::kDescriptionSchema)>> clouds{ "description", cs::weather::kDescriptionSchema, cs::weather::kDescriptionVariables,
 			{ .art = cs::weather::kDescriptionArtVariables } };

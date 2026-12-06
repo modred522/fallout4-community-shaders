@@ -42,7 +42,7 @@
 // w 1 while the froxel volume is valid.
 #define ATMOSPHERE_ROW_VOLUMES 14
 // rgb the weather's authored fog color (FO4 radiance), w the authored share: of the dome, the 2D cloud layers, the haze
-// and the fog (the weathers that keep their layers, AuthoredBlend's, and without CloudDeckSky the covered weathers').
+// and the fog (the weathers that keep their layers; all of it indoors).
 #define ATMOSPHERE_ROW_AUTHORED 15
 // The cloud shadow map (FO4/Atmosphere/Clouds.hlsli): xy origin, z extent (absolute world units), w 1 while valid (not
 // the 2D layers' map where a cloud deck replaces them, CloudDeckSky).

@@ -417,8 +417,9 @@ namespace cs::features
 		// FO4's lights carry no 1/pi (DFLight: diffuse = color * NdotL), so radiance is pi times the physical value.
 		const float moonLight = _inputs.interior ? 0.0f : moon;
 		p[ATMOSPHERE_ROW_MOON_LIGHT] = { moonLight, moonLight, moonLight, kPi * _settings.skyBrightness };
-		// The authored sky's and fog's share: what the weather keeps (keep_layers; all of it indoors) and AuthoredBlend's.
-		const float authored = (std::max)(_settings.authoredBlend, _inputs.keptSkyBlend);
+		// The authored sky's and fog's share: what the weather keeps (keep_layers, the one explicit authored look; all of it
+		// indoors).
+		const float authored = _inputs.keptSkyBlend;
 		p[ATMOSPHERE_ROW_SKY_LOOK] = { 0.0f, 0.0f, _settings.sunGlare, _settings.starBrightness };
 		p[ATMOSPHERE_ROW_AIRGLOW] = { glow * 0.5f, glow * 0.65f, glow, _inputs.cameraZKm };
 		const float fogDensity = _settings.fog ? _settings.fogDensity : 0.0f;

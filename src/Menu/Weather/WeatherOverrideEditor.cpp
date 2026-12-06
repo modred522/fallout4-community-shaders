@@ -92,17 +92,15 @@ namespace cs::weather_page
 			return a_variable.description.empty() ? a_variable.key : a_variable.description;
 		}
 
-		// The page's groups (weather framework W3.7, weather::VariableKind): the physical model's parameters, the art on top
-		// of it, and the old paths the physical sky's model chain replaces.
-		constexpr std::array kKinds{ weather::VariableKind::kPhysical, weather::VariableKind::kArt, weather::VariableKind::kOldPath };
+		// The page's groups (weather framework W3.7, weather::VariableKind): the physical model's parameters and the art on
+		// top of it.
+		constexpr std::array kKinds{ weather::VariableKind::kPhysical, weather::VariableKind::kArt };
 
 		const char* KindTitle(weather::VariableKind a_kind)
 		{
 			switch (a_kind) {
 			case weather::VariableKind::kArt:
 				return "Art parameters";
-			case weather::VariableKind::kOldPath:
-				return "Old paths";
 			default:
 				return "Physical parameters";
 			}
@@ -113,8 +111,6 @@ namespace cs::weather_page
 			switch (a_kind) {
 			case weather::VariableKind::kArt:
 				return "Named art parameters, each acting in one place (a scale, a colour, the game's own look); at their defaults they change nothing";
-			case weather::VariableKind::kOldPath:
-				return "What the physical sky's model chain replaces (cloud deck, fog, ground sun and ambient from the model); removed when its defaults change";
 			default:
 				return "The physical model's parameters: the sky's clouds and air in the weather description, and the renderers' own models";
 			}
