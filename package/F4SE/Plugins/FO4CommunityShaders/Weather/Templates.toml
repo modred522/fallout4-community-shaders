@@ -66,16 +66,19 @@ MiddleCoverage = 0.0
 HighGenus = "cirrus"
 HighCoverage = 0.35
 
-# NAC's clear, light fog and hazy weathers: scattered small cumulus.
+# NAC's clear, light fog and hazy weathers: scattered small cumulus. Its opaque cloud (cumulus and altocumulus) is
+# 1.6/8 of the sky, "mostly clear / mostly sunny" in the US National Weather Service's sky-condition classes (1-2/8 of
+# opaque cloud; thin cirrus does not count) and "fair" in its glossary (under 4/10). The old classes' 0.22 and 0.25
+# (3.3/8, "partly cloudy") had no source (W3 review item 19, the user, 12-06); 0.15 and 0.05 sit in the class (estimates).
 [templates.fair.description]
 LowGenus = "cumulus"
-LowCoverage = 0.22
+LowCoverage = 0.15
 LowForm = 0.9
 LowBase = 1.5
 LowThickness = 2.2
 LowDensity = 200.0
 MiddleGenus = "altocumulus"
-MiddleCoverage = 0.25
+MiddleCoverage = 0.05
 HighGenus = "cirrus"
 HighCoverage = 0.4
 

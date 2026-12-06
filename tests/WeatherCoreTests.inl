@@ -724,7 +724,8 @@ namespace
 		};
 		constexpr Expected kExpected[]{
 			{ "clear", LowGenus::kCumulus, { 0.08f, 0.95f, 0.0f, 0.35f, 1.6f, 1.6f, 200.0f, 0.0f } },
-			{ "fair", LowGenus::kCumulus, { 0.22f, 0.9f, 0.25f, 0.4f, 1.5f, 2.2f, 200.0f, 0.0f } },
+			// Fair: NWS "mostly clear" amounts since W3 review item 19 (the old class had 0.22 and 0.25).
+			{ "fair", LowGenus::kCumulus, { 0.15f, 0.9f, 0.05f, 0.4f, 1.5f, 2.2f, 200.0f, 0.0f } },
 			{ "cloudy", LowGenus::kCumulus, { 0.42f, 0.8f, 0.45f, 0.4f, 1.4f, 2.6f, 200.0f, 0.0f } },
 			{ "very_cloudy", LowGenus::kStratocumulus, { 0.8f, 0.45f, 0.5f, 0.2f, 1.3f, 2.6f, 120.0f, 0.0f } },
 			{ "bright_overcast", LowGenus::kStratocumulus, { 0.92f, 0.4f, 0.3f, 0.0f, 1.2f, 2.0f, 170.0f, 0.0f } },
