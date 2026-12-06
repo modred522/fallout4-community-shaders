@@ -177,7 +177,7 @@ namespace cs::features::atmosphere
 			return srv;
 		}
 
-		// The genera in UpperGeneraTextures by their choices (High clouds by genus): R the cloud amount, G its own shading. The
+		// The genera in UpperGeneraTextures by their choices (W3.6): R the cloud amount, G its own shading. The
 		// cirrus photograph and pictures by Seedream 5.5 looking straight up (SkinTests/refs/proto/highclouds/seedream, made to tile
 		// by SkinTests/highcloud_photo.py; CREDITS.md in the folder).
 		constexpr std::array<std::array<const wchar_t*, 3>, 4> kUpperGeneraFiles{ { { L"as_smooth.png", L"as_striated.png", nullptr },

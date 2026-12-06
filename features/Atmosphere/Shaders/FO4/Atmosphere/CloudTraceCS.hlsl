@@ -26,7 +26,7 @@ TextureCube<float> OcclusionCube : register(t9);
 // The high layers' photographic textures (VolumetricClouds.cpp LoadHighClouds): R the cloud amount, G the photograph's
 // own shading; slices 0-3 altocumulus, 4 cirrus.
 Texture2DArray<float2> HighCloudTextures : register(t11);
-// The genera without a photograph choice of their own (High clouds by genus; VolumetricClouds.cpp EnsureUpperGenera):
+// The genera without a photograph choice of their own (W3.6; VolumetricClouds.cpp EnsureUpperGenera):
 // altostratus, cirrus, cirrostratus and cirrocumulus, R and G as HighCloudTextures, its size.
 Texture2DArray<float2> UpperGeneraTextures : register(t13);
 // The march's start offsets: a blue-noise tile, 128 x 128 (src/CloudBlueNoise.h, VolumetricClouds.cpp).

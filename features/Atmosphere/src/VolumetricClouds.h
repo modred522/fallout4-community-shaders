@@ -141,7 +141,7 @@ namespace cs::features::atmosphere
 		// The ray offsets' blue-noise tile (CloudBlueNoise.h; CloudTraceCS t12, CloudJitter 2).
 		static constexpr UINT kBlueNoiseSlot = 12;
 		static constexpr UINT kHighCloudSlices = 4;
-		// The genera without a photograph choice of their own (High clouds by genus; CloudTraceCS t13), loaded while it is on.
+		// The genera without a photograph choice of their own (W3.6; CloudTraceCS t13), loaded while the sheets draw.
 		static constexpr UINT kUpperGeneraSlot = 13;
 		static constexpr UINT kUpperGeneraSlices = 4;
 		// Loads the chosen textures when they are not the loaded ones; false while they cannot be.

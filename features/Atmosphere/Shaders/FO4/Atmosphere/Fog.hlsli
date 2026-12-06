@@ -183,8 +183,8 @@ namespace Atmosphere
 	// the site has none) and its final color (a_stockColor: sun or moon glow and the stock's gray modulation, which keeps
 	// lit surfaces readable) replace the fitted model's authored share; the model keeps the physical share and the local
 	// lights. The fitted curve cannot follow every stock term (the near ramp, height blends, the gray modulation), and NAC's
-	// night fog walled buildings off flat against its sky. Frame.stockFogShare is the share (0 indoors and in clear
-	// weathers).
+	// night fog walled buildings off flat against its sky. Frame.stockFogShare is the share (the kept weathers'
+	// authored share outdoors; 0 indoors and in every other weather).
 	void StockShare(float3 a_authored, float3 a_stockColor, float a_stockAmount, inout float a_transmittance, inout float3 a_inscatter)
 	{
 		const Frame f = CurrentFrame();

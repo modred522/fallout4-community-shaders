@@ -93,7 +93,7 @@ namespace cs::features
 			float fogVeil = 0.0f;        // optical depth of the near veil (FitFog)
 			float cloudCoverage = 0.0f;  // the weather's volumetric cloud coverage
 			float cloudType = 0.5f;      // 0 stratus .. 1 cumulus
-			// The middle and high clouds by genus (High clouds by genus, W3.6; cs::weather::UpperGenera): each genus's share and
+			// The middle and high clouds by genus (W3.6; cs::weather::UpperGenera): each genus's share and
 			// optical depth where thickest, through the transition.
 			std::array<float, 5> cloudGeneraShare{}, cloudGeneraDepth{}, cloudGeneraPristine{};
 			float cloudBase = 1.5f;                        // km, the weather class's cloud layer
