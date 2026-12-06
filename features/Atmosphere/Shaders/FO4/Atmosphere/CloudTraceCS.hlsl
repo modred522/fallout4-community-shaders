@@ -306,7 +306,7 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, int a_sh
 	const float lightCos = dot(a_dir, lightDir);
 	// The volumetric clouds' diffusion formula (March; W3.6 step 4), the slab seen at its middle, half its optical depth
 	// along the light on either side, with its particles' asymmetry (droplets 0.85 in the middle sheet, ice 0.75 in the high
-	// one): a thin veil holds little diffused light, a thick altostratus's base shines as the deck's. The build-up just under
+	// one: the MODIS Collection 6 ice model, severely roughened aggregated columns (Yang et al. 2013): g about 0.75 in the mid-visible (ACPD 15, 29455, 2015)): a thin veil holds little diffused light, a thick altostratus's base shines as the deck's. The build-up just under
 	// the lit face (CloudShade.w) as the volumetric clouds take it; CloudMarch.w the art scale (CloudMultipleScattering).
 	const float g = a_sheet == 0 ? 0.85 : 0.75;
 	const float side = 0.375 * (1.0 - g) * lightDepth;

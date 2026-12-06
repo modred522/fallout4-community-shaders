@@ -54,7 +54,8 @@ namespace Atmosphere
 	}
 
 	// How far the fog reaches in front of the sky along a direction (km): out to the fog distance along the horizon, and
-	// higher up to the layer's top (three scale heights above its base, at least 200 m above the camera).
+	// higher up to the layer's top (three scale heights above its base, under which 95 percent of an exponential layer's
+	// column lies, 1 - e^-3; at least 200 m above the camera, an estimate).
 	float SkyFogDistance(Frame a_frame, float3 a_dir)
 	{
 		const float layerTop = max(a_frame.heightFog.z + 3.0 / max(a_frame.heightFog.w, 1e-4) - a_frame.cameraZ, 0.2);

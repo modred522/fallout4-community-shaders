@@ -115,6 +115,8 @@ namespace Atmosphere
 	{
 		const float3 mean = a_ambient.Load(int3(0, 0, 0)).rgb;
 		const float3 moment = a_ambient.Load(int3(1, 0, 0)).rgb * a_view.x + a_ambient.Load(int3(2, 0, 0)).rgb * a_view.y + a_ambient.Load(int3(3, 0, 0)).rgb * a_view.z;
+		// Kept above a tenth of the mean where the first-order field overshoots below zero, as the clouds' sky light
+		// (CloudTraceCS.hlsl CloudSkyLight): a guard, the tenth an estimate.
 		const float3 clear = max(mean + 3.0 * a_g * moment, 0.1 * mean);
 		const float share = DeckShareAt(f);
 		[branch] if (share <= 0.0 || a_heightKm >= f.deckBottom) return clear;

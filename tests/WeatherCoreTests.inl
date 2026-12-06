@@ -331,7 +331,7 @@ namespace
 		const Description base{};
 		const auto quarter = block.Evaluate(base, "0x31~test.esp", "0x30~test.esp", 0.25f);
 		CHECK(quarter.lowGenus == cs::weather::LowGenus::kCumulus && quarter.lowCoverage == std::lerp(0.2f, 1.0f, 0.25f));
-		CHECK(quarter.middleGenus == cs::weather::MiddleGenus::kAltocumulus && quarter.middleCoverage == std::lerp(0.25f, 0.6f, 0.25f));
+		CHECK(quarter.middleGenus == cs::weather::MiddleGenus::kAltocumulus && quarter.middleCoverage == std::lerp(base.middleCoverage, 0.6f, 0.25f));
 		const auto late = block.Evaluate(base, "0x31~test.esp", "0x30~test.esp", 0.75f);
 		CHECK(late.lowGenus == cs::weather::LowGenus::kStratus && late.middleGenus == cs::weather::MiddleGenus::kAltostratus);
 		CHECK(late.highCoverage == std::lerp(0.0f, 0.4f, 0.75f));

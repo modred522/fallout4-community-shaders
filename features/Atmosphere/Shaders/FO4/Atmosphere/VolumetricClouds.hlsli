@@ -506,7 +506,7 @@ namespace Clouds
 
 	// Ice crystals' phase function (weather framework W3.6): the droplets' forward diffraction peak (half the extinction for any
 	// particle much larger than the wavelength, the extinction paradox), and outside it the distorted crystals' smooth lobe,
-	// its asymmetry such that the whole is the high sheet's 0.75, mixed with the pristine crystals' halo: a_pristine their
+	// its asymmetry such that the whole is the high sheet's 0.75 (the MODIS Collection 6 ice model, severely roughened aggregated columns (Yang et al. 2013): g about 0.75 in the mid-visible (ACPD 15, 29455, 2015)), mixed with the pristine crystals' halo: a_pristine their
 	// share of the scattering, about a third of their light taking the 60 degree prism paths (an estimate). a_peakFree:
 	// outside the peak alone (the delta-M view).
 	float3 IcePhase(float a_cos, float a_pristine, bool a_peakFree)

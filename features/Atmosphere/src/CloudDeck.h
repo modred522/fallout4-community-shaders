@@ -112,7 +112,8 @@ namespace cs::features::atmosphere::deck
 	}
 
 	// The volumetric clouds' deck (FO4/Atmosphere/VolumetricClouds.hlsli DeckShare): the share of the sky it covers,
-	// smoothstep(0.6, 0.9) of the coverage.
+	// smoothstep(0.6, 0.9) of the coverage, the clouds' own remap (the thresholds are estimates of where their cells close
+	// up, not measured).
 	[[nodiscard]] inline float DeckShare(float a_coverage)
 	{
 		const float x = std::clamp((a_coverage - 0.6f) / 0.3f, 0.0f, 1.0f);
@@ -122,7 +123,9 @@ namespace cs::features::atmosphere::deck
 	// The deck the volumetric clouds draw for a low layer (coverage, type 0 stratiform to 1 cumuliform, extinction per
 	// km, bottom and top in km): its share of the sky, its mean density relative to the extinction (it closes past half
 	// its share) and its top, the clouds' DeckGradient's with room for the cells' relief. The clouds' light rays go on
-	// through it past their samples' reach, and its optical depth follows from them.
+	// through it past their samples' reach, and its optical depth follows from them. The quarter mean density past half
+	// the share, the profile's top (0.6 + 0.3 by type) and the fifth below it are estimates matched to the volumetric
+	// clouds' profile, not measured.
 	struct Deck
 	{
 		float share = 0.0f;

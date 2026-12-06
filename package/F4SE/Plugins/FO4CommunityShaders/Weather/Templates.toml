@@ -43,7 +43,9 @@
 # while the amounts blend, so these templates keep altocumulus and cirrus in their slots, at coverage 0 where a weather
 # has none, and the photo layers fade through transitions. The values are the volumetric clouds' nine classes as they
 # stood before the weather core, unchanged, plus keep_layers for weathers that keep their own 2D layers (radiation storms,
-# dust and other tinted skies).
+# dust and other tinted skies). Those classes were judged by eye against the game's weathers (W0-W1): estimates, not
+# measured. Fair's opaque clouds follow the NWS sky-condition categories (6f69543b), a category's middle, also an
+# estimate within it.
 
 # A weather no pack lists takes the template the inferrer reads from its record (src/World/Weather/Analyzer.h). When
 # no pack defines that template, the record's DATA flags pick one here, in this order.
