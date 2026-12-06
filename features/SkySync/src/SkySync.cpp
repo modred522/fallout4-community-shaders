@@ -14,6 +14,7 @@
 #include "World/SunPlacement.h"
 
 #include "RE/B/BGSGodRays.h"
+#include "RE/B/BSShaderManager.h"
 #include "RE/B/BSTimer.h"
 #include "RE/B/BSTriShape.h"
 #include "RE/C/Calendar.h"
@@ -239,6 +240,12 @@ namespace cs::features
 		_sunlightAdjust = a_adjust;
 	}
 
+	void SkySync::SetAmbientAdjust(const AmbientAdjust& a_adjust)
+	{
+		const std::scoped_lock lock(_adjustMutex);
+		_ambientAdjust = a_adjust;
+	}
+
 	void SkySync::OnSkyUpdateColors(RE::Sky* a_sky)
 	{
 		if (!IsEnabled() || !_active || !a_sky) {
@@ -248,6 +255,44 @@ namespace cs::features
 		}
 
 		ApplyMoonlightColors(*a_sky);
+
+		// Another feature's directional ambient (AmbientFromModel), as the engine keeps it (gamma, per axis and sign), and the
+		// transform the lights and the shared data read (BSShaderManager::State; channel c is pow(dot((N, 1), M[c]), 2.2)): it is
+		// built from the colours before this hook and the next Sky::UpdateColors rebuilds them, so the colours alone never
+		// reach a surface (12-06). Per channel, half the difference along each axis and the mean of the axes' midpoints:
+		// exact at the six axes when the midpoints agree.
+		{
+			AmbientAdjust ambient;
+			{
+				const std::scoped_lock lock(_adjustMutex);
+				ambient = _ambientAdjust;
+			}
+			if (ambient.absolute) {
+				const auto gamma = [](float a_value) { return std::pow((std::max)(a_value, 0.0f), 1.0f / 2.2f); };
+				for (std::size_t axis = 0; axis < 3; ++axis) {
+					for (std::size_t sign = 0; sign < 2; ++sign) {
+						const auto& color = ambient.axes[axis * 2 + sign];
+						a_sky->directionalAmbientColorsA[axis][sign] = RE::NiColor{ gamma(color.r), gamma(color.g), gamma(color.b) };
+					}
+				}
+				if (auto* state = RE::BSShaderManager::State::GetSingleton()) {
+					auto& transform = state->GetDirectionalAmbientTransform();
+					float translate[3]{};
+					for (std::size_t axis = 0; axis < 3; ++axis) {
+						const auto& plus = a_sky->directionalAmbientColorsA[axis][0];
+						const auto& minus = a_sky->directionalAmbientColorsA[axis][1];
+						transform.rotate.entry[axis].x = 0.5f * (plus.r - minus.r);
+						transform.rotate.entry[axis].y = 0.5f * (plus.g - minus.g);
+						transform.rotate.entry[axis].z = 0.5f * (plus.b - minus.b);
+						translate[0] += (plus.r + minus.r) / 6.0f;
+						translate[1] += (plus.g + minus.g) / 6.0f;
+						translate[2] += (plus.b + minus.b) / 6.0f;
+					}
+					transform.translate = { translate[0], translate[1], translate[2] };
+					transform.scale = 1.0f;
+				}
+			}
+		}
 
 		const float lightFactor = (_settings.DimSunlightUnderHorizon ? _shadowFader.intensityFactor * _currentDim : _shadowFader.intensityFactor) * _shadowFader.casterFade;
 		auto& dirLight = a_sky->skyColor[RE::TESWeather::kSunlight];

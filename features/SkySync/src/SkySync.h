@@ -12,6 +12,7 @@
 #include "RE/T/TESWorldSpace.h"
 
 #include <DirectXMath.h>
+#include <array>
 
 #include <atomic>
 #include <cfloat>
@@ -79,6 +80,15 @@ namespace cs::features
 			RE::NiColor light{ 0.0f, 0.0f, 0.0f };
 		};
 		void SetSunlightAdjust(const SunlightAdjust& a_adjust);
+		// Another feature's directional ambient given outright (Sky & Atmosphere's AmbientFromModel, weather framework
+		// W3.5): linear, the game's ambient colour a surface facing each axis gets (+x, -x, +y, -y, +z, -z), written over
+		// the weather's at the next color update. Any thread.
+		struct AmbientAdjust
+		{
+			bool absolute = false;
+			std::array<RE::NiColor, 6> axes{};
+		};
+		void SetAmbientAdjust(const AmbientAdjust& a_adjust);
 		// What the adjustment did to the directional light's luminance as light at the last color update (the light over
 		// the light without it; 1 when none applied, and when the light was given outright: its giver knows it), so a reader
 		// of the light can take it back out.
@@ -97,6 +107,7 @@ namespace cs::features
 		std::atomic_bool _godrayHook{ false };
 		std::mutex _adjustMutex;
 		SunlightAdjust _sunlightAdjust;            // SetSunlightAdjust; read by the color update
+		AmbientAdjust _ambientAdjust;              // SetAmbientAdjust; read by the color update
 		std::atomic<float> _sunlightGain{ 1.0f };  // AppliedSunlightGain; written by the color update
 
 		settings::LiveSettingsAccess* GetLiveSettings() override { return &_live; }

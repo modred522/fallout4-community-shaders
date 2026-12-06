@@ -12,6 +12,7 @@
 #include "Render/SharedData.h"
 #include "Render/SubstrateSlots.h"
 
+#include <DirectXPackedVector.h>
 #include <d3d11.h>
 
 #include <algorithm>
@@ -294,6 +295,41 @@ namespace cs::features
 		}
 	}
 
+	void Atmosphere::ReadBackAmbient(ID3D11DeviceContext* a_context)
+	{
+		if (!_settings.ambientFromModel || !a_context || !_ambient) {
+			// Copies in flight are dropped; a new request starts over.
+			_ambientPending.fill(false);
+			_ambientReadValid = false;
+			return;
+		}
+		auto& staging = _ambientStaging[_ambientSlot];
+		if (!staging)
+			return;
+		// The oldest copy first; while the GPU has not reached it, no new copy takes its slot.
+		if (_ambientPending[_ambientSlot]) {
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			if (FAILED(a_context->Map(staging.get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped)))
+				return;
+			const auto* halves = static_cast<const DirectX::PackedVector::HALF*>(mapped.pData);
+			std::array<float, 32> read{};
+			bool finite = true;
+			for (std::size_t i = 0; i < read.size(); ++i) {
+				read[i] = DirectX::PackedVector::XMConvertHalfToFloat(halves[i]);
+				finite = finite && std::isfinite(read[i]);
+			}
+			a_context->Unmap(staging.get(), 0);
+			_ambientPending[_ambientSlot] = false;
+			if (finite) {
+				_ambientRead = read;
+				_ambientReadValid = true;
+			}
+		}
+		a_context->CopyResource(staging.get(), _ambient->resource.get());
+		_ambientPending[_ambientSlot] = true;
+		_ambientSlot = (_ambientSlot + 1) % kAmbientLatency;
+	}
+
 	Atmosphere::Params Atmosphere::BuildParams()
 	{
 		const float sun = _inputs.sunIlluminance > 0.0f ? _inputs.sunIlluminance : _settings.sunIlluminance;
@@ -355,7 +391,8 @@ namespace cs::features
 			_inputs.physicalLuminance = physical;
 			// NightFollowFade: the follow fades out as the sky's sun (the twilight lift's, which lights this sky) goes 11.5
 			// degrees under the horizon.
-			const float follow = _settings.authoredBrightness * (_settings.nightFollowFade ? SmoothStep(-0.2f, 0.0f, skySun.z) : 1.0f);
+			// AmbientFromModel (W3.5): the ground's ambient is the model's, the sky follows nothing.
+			const float follow = _modelAmbientActive ? 0.0f : _settings.authoredBrightness * (_settings.nightFollowFade ? SmoothStep(-0.2f, 0.0f, skySun.z) : 1.0f);
 			float target = 1.0f;
 			if (follow > 0.0f && physical > 1e-6f && _inputs.ambientSkyLuminance > 1e-6f)
 				target = std::clamp(std::pow(_inputs.ambientSkyLuminance / physical, follow), 1.0f / 16.0f, 16.0f);
@@ -526,6 +563,7 @@ namespace cs::features
 			cs::render::annotation::ScopedEvent event("Atmosphere::Ambient");
 			pass(_ambientCS.get(), { _transmittance->srv.get(), _multiScattering->srv.get(), _skyViewSRV.get() }, 3, _ambient->uav.get(), 1, 1, 1);
 			_ambientValid = true;
+			ReadBackAmbient(a_context);
 		}
 
 		ID3D11SamplerState* noSampler = nullptr;

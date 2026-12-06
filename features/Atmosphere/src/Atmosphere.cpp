@@ -303,6 +303,22 @@ namespace cs::features
 		// Texel 0 the mean radiance over the sphere, 1-3 its first moment per axis (L1 harmonics: the clouds' sky light by direction),
 		// 4 the light on a level white surface above the clouds (an overcast deck's colour).
 		_ambient = cs::render::CreateComputeTexture(8, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, "Atmosphere/Ambient");
+		{
+			// AmbientFromModel's copies of it, read back without waiting.
+			D3D11_TEXTURE2D_DESC staging{};
+			staging.Width = 8;
+			staging.Height = 1;
+			staging.MipLevels = 1;
+			staging.ArraySize = 1;
+			staging.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+			staging.SampleDesc.Count = 1;
+			staging.Usage = D3D11_USAGE_STAGING;
+			staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			for (auto& texture : _ambientStaging) {
+				if (SUCCEEDED(a_device->CreateTexture2D(&staging, nullptr, texture.put())))
+					cs::render::annotation::SetName(texture.get(), "Atmosphere/Ambient.Readback");
+			}
+		}
 		const D3D11_TEXTURE3D_DESC aerial{
 			.Width = kAerialSize,
 			.Height = kAerialSize,
@@ -466,6 +482,11 @@ namespace cs::features
 			_inputs.moonIlluminance, _inputs.moonVisible ? "visible" : "hidden", _inputs.cameraAltitudeKm, _inputs.visibility, _inputs.weatherHaze,
 			_inputs.skySaturation, _inputs.weatherSkyBlend, _inputs.sunriseBegin, _inputs.sunriseEnd, _inputs.sunsetBegin, _inputs.sunsetEnd, _inputs.twilightLift * 180.0f / kPi,
 			_inputs.physicalLuminance, _inputs.ambientSkyLuminance, _inputs.brightnessScale, _inputs.groundSunScale, _inputs.groundSunGain, _cloudOcclusion, _cloudContrast, _cloudLitOpacity);
+		// AmbientFromModel's check: the model's up and down colours, against the ambient the weather line logs (the engine's
+		// directional ambient facing up, which under the switch is the model's up colour).
+		if (_modelAmbientActive)
+			CS_LOG_EVERY_MS(L, 3000, spdlog::level::info, "Sky & Atmosphere: model ambient up ({:.4f}, {:.4f}, {:.4f}) down ({:.4f}, {:.4f}, {:.4f})",
+				_modelAmbient[12], _modelAmbient[13], _modelAmbient[14], _modelAmbient[15], _modelAmbient[16], _modelAmbient[17]);
 		CS_LOG_EVERY_MS(L, 3000, spdlog::level::info, "Sky & Atmosphere: weather {:08X}, interior {}, fog sigma {:.3f}/km, veil {:.2f}, max {:.2f}, authored fog ({:.3f}, {:.3f}, {:.3f}), scales near day {:.2f} night {:.2f} far day {:.2f} night {:.2f}, cloud template {} (from {}) coverage {:.2f} type {:.2f} base {:.2f} km thickness {:.2f} km density {:.0f} suppressed {:.2f}, deck {:.2f} tau {:.1f}",
 			_inputs.weatherID, _inputs.interior, _inputs.fogSigma, _inputs.fogVeil, _inputs.fogMaxOpacity, _inputs.authoredFog.x, _inputs.authoredFog.y, _inputs.authoredFog.z, _fogScaleLog[0], _fogScaleLog[1], _fogScaleLog[2], _fogScaleLog[3],
 			_inputs.cloudTemplate, _inputs.cloudLastTemplate, _inputs.cloudCoverage, _inputs.cloudType, _inputs.cloudBase, _inputs.cloudThickness, _inputs.cloudDensity, _inputs.cloudSuppress, _inputs.deckShare, _inputs.deckOpticalDepth);

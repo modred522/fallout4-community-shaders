@@ -506,5 +506,35 @@ namespace cs::features
 		}
 		shadows->RequestOpacity(modelSun ? 1.0f : _cloudLitOpacity, modelSun ? 1.0f : cloudLitShare);
 		skySync->SetSunlightAdjust(groundSun);
+
+		// AmbientFromModel (W3.5 step 1): the ground's ambient is this model's light about the camera, the ambient texture the
+		// fog and the clouds take their sky light from (read back a few frames late; Deck.hlsli SkyLight): the clear sky's
+		// and the ground's mean radiance and first moment, under a cloud deck its share of the light under it (the deck's
+		// texels carry no brightness scale, the clear ones the drawn sky's). A surface facing n gets the mean plus twice the
+		// moment along n: the first order's irradiance over pi, the game's ambient colour (a uniform sky over an even ground
+		// gives the sky's radiance facing up, the ground's facing down, their mean sideways). Sky Sync sets one colour per
+		// axis outright; the sky's follow of the game's ambient is off under it (BuildParams).
+		SkySync::AmbientAdjust ambient;
+		_modelAmbientActive = _settings.ambientFromModel && !_inputs.interior && _ambientReadValid && skySync->IsEnabled();
+		if (_modelAmbientActive) {
+			// The deck's texels times the drawn sky's scale, which under the switch is the model's own: pi times the sky
+			// brightness, nothing followed.
+			const float scale = kPi * _settings.skyBrightness;
+			const float share = std::clamp(_inputs.deckShare, 0.0f, 1.0f);
+			const auto texel = [this](int a_index, int a_channel) { return _ambientRead[a_index * 4 + a_channel]; };
+			for (int channel = 0; channel < 3; ++channel) {
+				const float mean = std::lerp(texel(0, channel), texel(6, channel) * scale, share);
+				const float moment[3]{ (1.0f - share) * texel(1, channel), (1.0f - share) * texel(2, channel),
+					std::lerp(texel(3, channel), texel(7, channel) * scale, share) };
+				for (int axis = 0; axis < 3; ++axis) {
+					_modelAmbient[(axis * 2) * 3 + channel] = (std::max)(mean + 2.0f * moment[axis], 0.0f);
+					_modelAmbient[(axis * 2 + 1) * 3 + channel] = (std::max)(mean - 2.0f * moment[axis], 0.0f);
+				}
+			}
+			ambient.absolute = true;
+			for (int axis = 0; axis < 6; ++axis)
+				ambient.axes[axis] = RE::NiColor{ _modelAmbient[axis * 3], _modelAmbient[axis * 3 + 1], _modelAmbient[axis * 3 + 2] };
+		}
+		skySync->SetAmbientAdjust(ambient);
 	}
 }

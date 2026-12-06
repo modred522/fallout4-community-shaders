@@ -54,6 +54,10 @@ namespace cs::features
 			field(&Settings::groundSunTint, { .format = "%.2f" });
 			field(&Settings::cloudLitSun, { .format = "%.2f" });
 			field(&Settings::groundSunFromModel);
+			field(&Settings::ambientFromModel);
+			if (_settings.ambientFromModel)
+				dmui::ui::TextDisabled("%s", _modelAmbientActive ? std::format("Ambient from the model: up {:.3f} {:.3f} {:.3f}, down {:.3f} {:.3f} {:.3f}", _modelAmbient[12], _modelAmbient[13], _modelAmbient[14], _modelAmbient[15], _modelAmbient[16], _modelAmbient[17]).c_str() :
+																   "Ambient from the model: needs Sky Sync and the sky's light read back; the game's ambient stays.");
 			if (_settings.groundSunFromModel)
 				dmui::ui::TextDisabled("%s", _inputs.groundSunFromModel ? std::format("Ground sun from the model: {:.3f} {:.3f} {:.3f}", _groundSunLight[0], _groundSunLight[1], _groundSunLight[2]).c_str() :
 																		  "Ground sun from the model: needs Sky Sync, Cloud Shadows and the volumetric clouds; the game's light stays.");
