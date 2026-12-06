@@ -447,7 +447,7 @@ namespace cs::features
 			.game = { values.gameCinematic, values.gameTint, values.gameFade, kProducedMarker },
 			.creative = { _creativeLut ? _frame.creativeLutStrength : 0.0f, _creativeLutSize, 0.0f, 0.0f },
 			.night = { _frame.purkinjeStrength, _frame.purkinjeStart, _frame.purkinjeFull, _frame.nightTint },
-			.nightTint = { tint[0], tint[1], tint[2], 0.0f },
+			.nightTint = { tint[0], tint[1], tint[2], _frame.purkinjeScotopic ? 1.0f : 0.0f },
 			.local0 = { _localProduced ? values.localStrength : 0.0f, values.localHighlightContrast, values.localShadowContrast, values.localDetail },
 			.local1 = { values.localBaseBlend, values.localMiddleGreyBias, values.localHighlightThreshold, values.localShadowThreshold },
 			.local2 = { values.localKnee, (std::max)(values.localHaloLimit, 0.25f), kLocalLogMin, kLocalLogMax },
@@ -866,6 +866,7 @@ namespace cs::features
 			field(&Settings::nightTint, { .format = "%.2f" });
 			field(&Settings::nightTintColor, { .label = "Night tint color" });
 			field(&Settings::purkinjeStrength, { .format = "%.2f" });
+			field(&Settings::purkinjeScotopic);
 			field(&Settings::purkinjeStart, { .format = "%.1f" });
 			field(&Settings::purkinjeFull, { .format = "%.1f" });
 		}

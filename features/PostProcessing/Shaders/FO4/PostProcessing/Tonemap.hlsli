@@ -221,7 +221,32 @@ namespace PostProcess
 		return mul(LMS2RGB, lmsr.rgb + gain) / logExposure;
 	}
 
-	// Purkinje by the adapted level, then the night tint on the darker tones (bright lamps keep their color).
+	// Night vision (PurkinjeScotopic, PPNightTint.w; weather framework W3.7): Jensen et al. 2000 (Night Rendering,
+	// UUCS-00-016 section 3.1). By a_night, the rods' share (1 - s there), the chromaticity moves toward a desaturated
+	// blue, (x, y) = (0.29, 0.28): the mean they measured over the dark parts of ten realist night paintings (standard
+	// deviation 0.03), not the bluest, (0.25, 0.25), they chose to allow for the printing process (a screen has none;
+	// at (0.25, 0.25) a white turned 2.8 times as blue as red, at the mean 1.4). The
+	// luminance to the scotopic one scaled so a white field keeps its own: V from Larson, Rushmeier and Piatko 1997 eq. 13,
+	// Y (1.33 (1 + (Y + Z) / X) - 1.68) (fitted to the Macbeth chart), and Y / V of the D65 white, 0.3886 (Jensen et al.'s
+	// 0.4468 is the same ratio for their white). Reds darken, blues brighten, colour fades.
+	float3 Scotopic(float3 a_color, float a_night)
+	{
+		const float3x3 toXYZ = float3x3(0.4124, 0.3576, 0.1805, 0.2126, 0.7152, 0.0722, 0.0193, 0.1192, 0.9505);
+		const float3x3 toRGB = float3x3(3.2406, -1.5372, -0.4986, -0.9689, 1.8758, 0.0415, 0.0557, -0.2040, 1.0570);
+		const float3 xyz = mul(toXYZ, max(a_color, 0.0));
+		const float sum = xyz.x + xyz.y + xyz.z;
+		[branch] if (sum <= 1e-8) return a_color;
+		const float scotopic = max(xyz.y * (1.33 * (1.0 + (xyz.y + xyz.z) / max(xyz.x, 1e-8)) - 1.68), 0.0);
+		const float2 chroma = lerp(xyz.xy / sum, float2(0.29, 0.28), a_night);
+		const float luminance = lerp(xyz.y, 0.3886 * scotopic, a_night);
+		return max(mul(toRGB, float3(chroma.x, chroma.y, 1.0 - chroma.x - chroma.y) * (luminance / chroma.y)), 0.0);
+	}
+
+	// Purkinje by the adapted level, then the night tint on the darker tones (bright lamps keep their color). Under
+	// PurkinjeScotopic night vision instead (Scotopic): the adapted level gates it as the rods saturate in daylight, and
+	// each pixel's own level (its exposed luminance back at the adapted scale) keeps bright lamps in colour, as Jensen
+	// et al.'s rod saturation follows each pixel's luminance (cubic smoothstep, as theirs, between the full and start
+	// levels).
 	float3 Night(float3 a_exposed)
 	{
 		float3 color = a_exposed;
@@ -229,7 +254,14 @@ namespace PostProcess
 		{
 			float level = log2(max(PostProcessAdaptation[0], 1e-6));
 			float mix = PPNight.x * (1.0 - saturate((level - PPNight.z) / (PPNight.y - PPNight.z)));
-			if (mix > 1e-3)
+			[branch] if (PPNightTint.w > 0.5)
+			{
+				const float pixel = level + log2(max(Color::RGBToLuminance(color), 1e-8) / max(PPExposure.x, 1e-6));
+				mix *= 1.0 - smoothstep(PPNight.z, PPNight.y, pixel);
+				if (mix > 1e-3)
+					color = Scotopic(color, mix);
+			}
+			else if (mix > 1e-3)
 				color = max(PurkinjeShift(color, mix), 0.0);
 		}
 		[branch] if (PPNight.w > 0.0)

@@ -179,6 +179,9 @@ namespace cs::features::post_processing
 		float purkinjeStrength = 0.0f;
 		float purkinjeStart = -4.0f;
 		float purkinjeFull = -7.0f;
+		// The shift as night vision (Jensen et al. 2000, weather framework W3.7): toward a desaturated blue and the
+		// scotopic luminance instead of upstream's rod signal added on top. Off until reviewed.
+		bool purkinjeScotopic = false;
 		// Night tint: ENB-style moonlight color on the darker tones at night; bright lamps keep their color.
 		float nightTint = 0.0f;
 		settings::Float3 nightTintColor{ 0.47f, 0.71f, 1.0f };
@@ -359,6 +362,7 @@ namespace cs::features::post_processing
 		float purkinjeStrength = 0.0f;
 		float purkinjeStart = 0.0f;
 		float purkinjeFull = 0.0f;
+		bool purkinjeScotopic = false;
 		SceneGrade grade;
 	};
 
@@ -380,6 +384,7 @@ namespace cs::features::post_processing
 		frame.purkinjeStrength = v.autoExposure ? v.purkinjeStrength : 0.0f;
 		frame.purkinjeStart = v.purkinjeStart;
 		frame.purkinjeFull = (std::min)(v.purkinjeFull, v.purkinjeStart - 0.1f);
+		frame.purkinjeScotopic = v.purkinjeScotopic;
 		return frame;
 	}
 
@@ -402,6 +407,7 @@ namespace cs::features::post_processing
 			settings::Field{ "DayFromClimate", "Day and night from the climate", &Settings::dayFromClimate }.Help("Night turns to day over the first half of the climate's sunrise window (until the sun reaches the horizon) and back over the second half of its sunset window, as the game lights them; off keeps ENB's fixed hours (night until 5, day from 7 to 19, night from 21). NAC's climate (sunrise 5 to 9, sunset 17 to 21) gives the same hours; other climates (the DLC worlds, weather mods) differ."),
 			settings::Field{ "PurkinjeStrength", "Purkinje shift", &Settings::purkinjeStrength, {}, settings::Range{ 0.0f, 1.0f } }.Help("Blue shift of dim scenes, as rod vision sees them: a style choice, off (0) by default; raise it for a bluer night. It follows the adapted luminance of Auto exposure."),
 			settings::Field{ "PurkinjeStart", "Purkinje fade-in level", &Settings::purkinjeStart, {}, settings::Range{ -16.0f, 8.0f } }.Help("log2 of the adapted luminance below which the shift starts."),
+			settings::Field{ "PurkinjeScotopic", "Purkinje as night vision", &Settings::purkinjeScotopic }.Help("The shift as night vision instead of upstream's rod signal added on top of the colour (which brightened and saturated the night into a blue day, weather framework W3.7 review item 29): toward night vision a colour's chromaticity moves to a desaturated blue, (x, y) = (0.29, 0.28), the mean of the dark parts of ten realist night paintings (Jensen et al. chose the bluest, (0.25, 0.25), to allow for printing), and its luminance to the scotopic one, red dimming and blue brightening (Jensen et al. 2000, Night Rendering, UUCS-00-016 section 3.1; the scotopic luminance from Larson, Rushmeier and Piatko 1997, eq. 13). The adapted level gates it (rods saturate in daylight); each pixel's own level keeps bright lamps in colour. The levels are upstream's, not measured. Weather framework W3.7, off until reviewed."),
 			settings::Field{ "PurkinjeFull", "Purkinje full level", &Settings::purkinjeFull, {}, settings::Range{ -16.0f, 8.0f } }.Help("log2 of the adapted luminance at which the shift is full."),
 			settings::Field{ "NightTint", "Night tint", &Settings::nightTint, {}, settings::Range{ 0.0f, 1.0f } }.Help("Moonlight color on darker tones at night; lamps keep theirs."),
 			settings::Float3Field<Settings>{ "NightTintColor", "Night tint color.", &Settings::nightTintColor },
