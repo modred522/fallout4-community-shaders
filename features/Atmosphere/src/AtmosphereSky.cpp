@@ -335,6 +335,7 @@ namespace cs::features
 		const float sun = _inputs.sunIlluminance > 0.0f ? _inputs.sunIlluminance : _settings.sunIlluminance;
 		// The moon above the atmosphere (UpdateInputs: the climate's sun at the full moon's share and its phase's).
 		const float moon = _inputs.moonVisible ? _inputs.moonIlluminance * _settings.moonBrightness : 0.0f;
+		_skyMoon = moon;  // the ground's moon under GroundMoonFromModel is this one (W3.5)
 		const float glow = _settings.nightAirglow;
 		Params p{};
 		p[ATMOSPHERE_ROW_PLANET] = { kBottomRadius, kTopRadius, _inputs.cameraAltitudeKm, kUnitsToKm };

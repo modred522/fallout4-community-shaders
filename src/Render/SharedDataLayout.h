@@ -106,7 +106,8 @@ namespace cs::render
 		DirectX::XMFLOAT4 DirectionalAmbient[3]{};
 		std::uint32_t EnabledLODBlending = 0, EnabledLightLimitFix = 0;
 		std::uint32_t EnabledMotionVectorFixes = 0, pad1 = 0;
-		// Unit direction to the drawn sun disc; the light's if unavailable.
+		// Unit direction to the drawn sun disc; the light's if unavailable. The cloud shadows' direction (its only readers):
+		// by night the moon's under Sky & Atmosphere's GroundMoonFromModel.
 		DirectX::XMFLOAT4 SunDiscDirection{};
 		// BSDFComposite's fog sun glare color; w is its weight, zero when off.
 		DirectX::XMFLOAT4 SunGlareColor{};

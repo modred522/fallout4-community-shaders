@@ -183,7 +183,7 @@ namespace cs::features
 				// Writing the cube unbinds it from the lights (Cloud Shadows' RebindOcclusion); bound again under GroundSunFromModel
 				// (weather framework W3.4), which needs the shadows. Without it the volumetric clouds have shadowed no surface
 				// since they took the cube over; the review decides whether every weather gets them back.
-				if (_volumetricClouds->WriteLayerShadows(context, target.uav, target.size) && _inputs.groundSunFromModel)
+				if (_volumetricClouds->WriteLayerShadows(context, target.uav, target.size) && (_inputs.groundSunFromModel || _inputs.groundMoonFromModel))
 					cloudShadows->RebindOcclusion(context);
 			},
 			cs::engine::HookPriority::Late);
@@ -538,6 +538,11 @@ namespace cs::features
 
 	void Atmosphere::WriteSharedData(cs::render::SharedFeatureDataCB&, cs::render::FO4SharedDataCB& a_fo4)
 	{
+		// GroundMoonFromModel: by night the clouds' shadows follow the moon that lights the ground. The host's sun disc
+		// direction is the cloud shadows' (the shadow cube kernel traces toward it, the surfaces look the cube up along it),
+		// and by night it points below the horizon.
+		if (_inputs.groundMoonFromModel && _inputs.moonVisible && SkySync::GetSingleton()->LightsFromMoon())
+			a_fo4.SunDiscDirection = { _inputs.moonDir.x, _inputs.moonDir.y, _inputs.moonDir.z, 0.0f };
 		// The host has filled the engine's DALC rows (gamma 2.2 coefficients); an up-facing normal reads z + w.
 		const auto& rows = a_fo4.DirectionalAmbient;
 		const auto up = [](const DirectX::XMFLOAT4& a_row) { return std::pow((std::max)(a_row.z + a_row.w, 0.0f), 2.2f); };

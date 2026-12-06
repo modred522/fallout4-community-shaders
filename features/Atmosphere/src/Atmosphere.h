@@ -142,7 +142,8 @@ namespace cs::features
 			// color update (the fog takes it, the sky's calibration takes it back out).
 			float groundSunScale = 1.0f;
 			float groundSunGain = 1.0f;
-			bool groundSunFromModel = false;  // GroundSunFromModel in effect this frame (W3.4)
+			bool groundSunFromModel = false;   // GroundSunFromModel in effect this frame (W3.4)
+			bool groundMoonFromModel = false;  // GroundMoonFromModel in effect this frame (W3.5)
 		};
 
 		Atmosphere() = default;
@@ -164,6 +165,8 @@ namespace cs::features
 			float top = 0.0f;          // the climate's clear-sky value
 			float factor = 1.0f;       // the weather's grey factor
 			float noonZ = 0.0f;        // the climate's noon sun height
+			float moonTop = 0.0f;      // the climate's clear night as the full moon above the atmosphere (MoonFromClearNight)
+			float moonEv = 0.0f;       // that moon over the real full moon (the sun's top at its share), in EV
 			const RE::TESWeather* reference = nullptr;
 		};
 		[[nodiscard]] FixedSunReading ReadFixedSun() const;
@@ -246,8 +249,10 @@ namespace cs::features
 		// (WriteLayerShadows) and the clouds in the reflection cube. W2's authority table takes the decision over.
 		std::atomic<float> _cloudLayersReplaced{ 0.0f };
 		[[nodiscard]] float CloudLayersReplaced() const noexcept { return _cloudLayersReplaced.load(std::memory_order_relaxed); }
-		std::array<float, 3> _groundSunLight{};  // GroundSunFromModel's light (linear, as the deferred sun pass takes it)
-		float _skySunZ = 1.0f;                   // the sky's sun's height at the last parameter build, which that light takes
+		std::array<float, 3> _groundSunLight{};   // GroundSunFromModel's light (linear, as the deferred sun pass takes it)
+		float _skySunZ = 1.0f;                    // the sky's sun's height at the last parameter build, which that light takes
+		std::array<float, 3> _groundMoonLight{};  // GroundMoonFromModel's light (linear, as the deferred sun pass takes it)
+		float _skyMoon = 0.0f;                    // the sky's moon above the atmosphere at the last parameter build
 		// AmbientFromModel (W3.5 step 1): the ambient texture read back kAmbientLatency frames later without waiting (its
 		// eight texels' four half floats), and the six axes' colours Sky Sync last got (+x, -x, +y, -y, +z, -z; rgb).
 		static constexpr std::size_t kAmbientLatency = 3;

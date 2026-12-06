@@ -80,6 +80,13 @@ namespace cs::features
 			RE::NiColor light{ 0.0f, 0.0f, 0.0f };
 		};
 		void SetSunlightAdjust(const SunlightAdjust& a_adjust);
+		// By night, the moonlight given outright (Sky & Atmosphere's GroundMoonFromModel, weather framework W3.5): only an
+		// absolute adjustment applies, as the sun's (the hue share and the scale do not, nor the moonlight's fade and
+		// horizon dim). Any thread.
+		void SetMoonlightAdjust(const SunlightAdjust& a_adjust);
+		// Whether a moon lights the ground (the sun below the horizon on the path the sky draws), as of the last color
+		// update. Any thread.
+		[[nodiscard]] bool LightsFromMoon() const noexcept { return _lightsFromMoon.load(std::memory_order_relaxed); }
 		// Another feature's directional ambient given outright (Sky & Atmosphere's AmbientFromModel, weather framework
 		// W3.5): linear, the game's ambient colour a surface facing each axis gets (+x, -x, +y, -y, +z, -z), written over
 		// the weather's at the next color update. Any thread.
@@ -106,9 +113,11 @@ namespace cs::features
 		std::atomic<float> _godrayScale{ 1.0f };
 		std::atomic_bool _godrayHook{ false };
 		std::mutex _adjustMutex;
-		SunlightAdjust _sunlightAdjust;            // SetSunlightAdjust; read by the color update
-		AmbientAdjust _ambientAdjust;              // SetAmbientAdjust; read by the color update
-		std::atomic<float> _sunlightGain{ 1.0f };  // AppliedSunlightGain; written by the color update
+		SunlightAdjust _sunlightAdjust;             // SetSunlightAdjust; read by the color update
+		SunlightAdjust _moonlightAdjust;            // SetMoonlightAdjust; read by the color update
+		std::atomic_bool _lightsFromMoon{ false };  // LightsFromMoon; written by the sun's update
+		AmbientAdjust _ambientAdjust;               // SetAmbientAdjust; read by the color update
+		std::atomic<float> _sunlightGain{ 1.0f };   // AppliedSunlightGain; written by the color update
 
 		settings::LiveSettingsAccess* GetLiveSettings() override { return &_live; }
 

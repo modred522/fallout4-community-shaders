@@ -66,6 +66,8 @@ namespace cs::weather
 		// progress, and the clear-sky reference's; 0 when unknown.
 		float daySunlight = 0.0f;
 		float clearDaySunlight = 0.0f;
+		// The clear-sky reference's night time sunlight, the same way (the night imagespace's scale): the moon's calibration.
+		float clearNightSunlight = 0.0f;
 
 		// The luminance of a sky color as light: pow(color, 2.2), as the deferred sun pass takes the directional light.
 		[[nodiscard]] static float LinearLuminance(const RE::NiColor& a_color) noexcept

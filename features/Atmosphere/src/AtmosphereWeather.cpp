@@ -178,6 +178,9 @@ namespace cs::features
 		// The reference's own haze is the clear sky's: its visibility is 1 against itself.
 		const float transmittance = TransmittanceLuminance(0.0f, (std::max)(reading.noonZ, 0.08f), MakeMedium(_settings, 1.0f));
 		reading.top = daylight.clearDaySunlight / (std::max)(transmittance, 0.05f);
+		// The full moon at midnight stands about where the sun stands at noon: the same transmittance.
+		reading.moonTop = (std::max)(daylight.clearNightSunlight, 0.0f) / (std::max)(transmittance, 0.05f);
+		reading.moonEv = reading.moonTop > 0.0f ? std::log2(reading.moonTop / (reading.top * kFullMoonShare)) : 0.0f;
 		const float ratio = daylight.DayRatio();
 		reading.factor = _settings.sunFromClearSky || _settings.cloudDeckSky || !(ratio > 0.0f) ? 1.0f : (std::min)(ratio, 1.0f);
 		reading.illuminance = reading.top * reading.factor;
@@ -429,8 +432,14 @@ namespace cs::features
 		_fixedSun = ReadFixedSun();
 		if (_fixedSun.valid) {
 			_inputs.sunIlluminance = _fixedSun.illuminance;
-			if (const auto* sky = RE::Sky::GetSingleton())
-				_inputs.moonIlluminance = _fixedSun.illuminance * kFullMoonShare * MoonPhaseShare(cs::engine::moon::GetPhase(*sky)) * std::exp2(_settings.moonExposure);
+			if (const auto* sky = RE::Sky::GetSingleton()) {
+				const float phase = MoonPhaseShare(cs::engine::moon::GetPhase(*sky));
+				// MoonFromClearNight (W3.5 step 3): the climate's clear night as the full moon, with the weather's grey factor as
+				// the sun has it; else the sun at the real full moon's share and the exposure.
+				_inputs.moonIlluminance = _settings.moonFromClearNight && _fixedSun.moonTop > 0.0f ?
+				                              _fixedSun.moonTop * _fixedSun.factor * phase :
+				                              _fixedSun.illuminance * kFullMoonShare * phase * std::exp2(_settings.moonExposure);
+			}
 		}
 
 		// GroundSunFromModel (W3.4 step 1): the ground's sun is this model's sun at the camera, the sky's own (the climate's
@@ -504,8 +513,29 @@ namespace cs::features
 			groundSun.absolute = true;
 			groundSun.light = RE::NiColor{ _groundSunLight[0], _groundSunLight[1], _groundSunLight[2] };
 		}
-		shadows->RequestOpacity(modelSun ? 1.0f : _cloudLitOpacity, modelSun ? 1.0f : cloudLitShare);
+		// GroundMoonFromModel (W3.5 step 2): by night the ground's moonlight is this model's moon at the camera, the sky's own
+		// (BuildParams: the moon above the atmosphere UpdateInputs gives, with its phase) through the atmosphere to
+		// the camera, set outright by Sky Sync as the sun is; the game's night light is the weather's, the same at every
+		// phase. The clouds take their share as the sun's: shadows at full opacity, traced toward the moon (WriteSharedData).
+		const bool modelMoon = _settings.groundMoonFromModel && !_inputs.interior && _fixedSun.valid && skySync->IsEnabled() && shadows->IsEnabled() &&
+		                       CloudLayersReplaced() > 0.0f;
+		_inputs.groundMoonFromModel = modelMoon;
+		SkySync::SunlightAdjust groundMoon;
+		_groundMoonLight = {};
+		if (modelMoon) {
+			const auto transmittance = TransmittanceRgb(_inputs.cameraAltitudeKm, _inputs.moonDir.z,
+				MakeMedium(_settings, _inputs.weatherHaze, _inputs.aerosolFromDescription ? &_inputs.aerosol : nullptr));
+			for (int k = 0; k < 3; ++k)
+				_groundMoonLight[k] = _skyMoon * transmittance[k];
+			groundMoon.absolute = true;
+			groundMoon.light = RE::NiColor{ _groundMoonLight[0], _groundMoonLight[1], _groundMoonLight[2] };
+		}
+		// Full opacity while the ground's direct light is the model's: the sun's by day, the moon's by night (Sky Sync knows
+		// which body lights the ground).
+		const bool modelLight = skySync->LightsFromMoon() ? modelMoon : modelSun;
+		shadows->RequestOpacity(modelLight ? 1.0f : _cloudLitOpacity, modelLight ? 1.0f : cloudLitShare);
 		skySync->SetSunlightAdjust(groundSun);
+		skySync->SetMoonlightAdjust(groundMoon);
 
 		// AmbientFromModel (W3.5 step 1): the ground's ambient is this model's light about the camera, the ambient texture the
 		// fog and the clouds take their sky light from (read back a few frames late; Deck.hlsli SkyLight): the clear sky's

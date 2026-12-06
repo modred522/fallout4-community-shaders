@@ -240,6 +240,12 @@ namespace cs::features
 		_sunlightAdjust = a_adjust;
 	}
 
+	void SkySync::SetMoonlightAdjust(const SunlightAdjust& a_adjust)
+	{
+		const std::scoped_lock lock(_adjustMutex);
+		_moonlightAdjust = a_adjust;
+	}
+
 	void SkySync::SetAmbientAdjust(const AmbientAdjust& a_adjust)
 	{
 		const std::scoped_lock lock(_adjustMutex);
@@ -299,11 +305,14 @@ namespace cs::features
 		// Lightning strikes overhead, so only the light under the flash dims
 		const float flash = GetDirectionalFlash(*a_sky);
 		const RE::NiColor flashLight{ std::min(flash, dirLight.r), std::min(flash, dirLight.g), std::min(flash, dirLight.b) };
-		// Another feature's adjustment of the sun's light (not the moon's under the horizon, nor the lightning's).
+		// Another feature's adjustment of the sun's light, or by night the moonlight it gives outright (not the lightning's).
 		SunlightAdjust adjust;
-		if (!_sunBelowHorizon) {
+		{
 			const std::scoped_lock lock(_adjustMutex);
-			adjust = _sunlightAdjust;
+			if (!_sunBelowHorizon)
+				adjust = _sunlightAdjust;
+			else if (_moonlightAdjust.absolute)
+				adjust = _moonlightAdjust;
 		}
 		const RE::NiColor plain{ (dirLight.r - flashLight.r) * lightFactor + flashLight.r,
 			(dirLight.g - flashLight.g) * lightFactor + flashLight.g,
@@ -472,6 +481,7 @@ namespace cs::features
 		ProcessMoon(*a_sky, Caster::kSecunda, directions, intensities);
 
 		_sunBelowHorizon = sunHeight < 0.0f;
+		_lightsFromMoon.store(_sunBelowHorizon, std::memory_order_relaxed);
 		// A sun below the horizon never casts, so skip the search
 		if (!_sunBelowHorizon)
 			HoldLowSunDirection(timing, hour, sunDir, directions[static_cast<int>(Caster::kSun)]);
