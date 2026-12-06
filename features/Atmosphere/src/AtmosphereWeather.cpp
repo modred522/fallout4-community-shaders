@@ -161,10 +161,9 @@ namespace cs::features
 	// value per climate, the clear-sky reference's day sunlight as the deferred sun pass takes it (its record's color as
 	// light times the day imagespace's HDR sunlight scale; the light's dimmer is 1) over this model's transmittance at the
 	// climate's noon sun, from sea level through the reference's own haze, so at noon on a clear day the sky's sun is the
-	// game's. The weather enters as a grey factor, its day sunlight over the reference's, at most 1 (clouds and fog only take
-	// light away), standing in for its clouds until the cloud decks (W3); SunFromClearSky leaves it at 1, and so does
-	// CloudDeckSky, whose deck takes the light away instead (with both the same clouds dimmed the sun twice). Only directions,
-	// scales and greys come from the game, never its colors: UE's SkyAtmosphere and upstream Physical Sky also keep the sun
+	// game's. The weather takes no light away here: its cloud deck does (W3; the grey factor that stood in for the clouds
+	// went in the switch-over, with both the same clouds dimmed the sun twice). Only directions and scales come from the
+	// game, never its colors: UE's SkyAtmosphere and upstream Physical Sky also keep the sun
 	// above the atmosphere fixed and light the ground through the transmittance.
 	Atmosphere::FixedSunReading Atmosphere::ReadFixedSun() const
 	{
@@ -181,9 +180,7 @@ namespace cs::features
 		// The full moon at midnight stands about where the sun stands at noon: the same transmittance.
 		reading.moonTop = (std::max)(daylight.clearNightSunlight, 0.0f) / (std::max)(transmittance, 0.05f);
 		reading.moonEv = reading.moonTop > 0.0f ? std::log2(reading.moonTop / (reading.top * kFullMoonShare)) : 0.0f;
-		const float ratio = daylight.DayRatio();
-		reading.factor = _settings.sunFromClearSky || _settings.cloudDeckSky || !(ratio > 0.0f) ? 1.0f : (std::min)(ratio, 1.0f);
-		reading.illuminance = reading.top * reading.factor;
+		reading.illuminance = reading.top;
 		reading.valid = std::isfinite(reading.illuminance) && reading.illuminance > 0.0f;
 		return reading;
 	}
@@ -350,7 +347,6 @@ namespace cs::features
 				}
 			}
 			_inputs.ambientSkyLuminance = kPi * kAmbientSkyShare * _ambientUp.load(std::memory_order_relaxed);
-			_inputs.skySaturation = moment.skySaturation;
 			// The volumetric clouds and photo layers by the description (the inferrer or the record's flags pick a template
 			// for a weather no pack lists): the low slot by its form, the middle slot's altocumulus, the high slot's cirrus.
 			{
@@ -393,20 +389,11 @@ namespace cs::features
 				return (std::max)({ kept(a_traits), precipitation && !_settings.cloudPrecipitation ? 1.0f : 0.0f, _settings.modelFog ? 0.0f : a_traits->foggy });
 			};
 			_inputs.cloudSuppress = throughTransition(cloudSuppress);
-			// The authored sky's share: WeatherSkyBlend's of covered weathers and grey skies (switch 1 at 0 frees them), all
-			// of a kept one's.
-			const float coveredShare = _settings.weatherSkyBlend;
-			const auto authoredWeather = [&](const cs::weather::TraitsPtr& a_traits) {
-				return a_traits ? (std::max)(a_traits->covered * coveredShare, kept(a_traits)) : 0.0f;
-			};
-			_inputs.weatherSkyBlend = (std::max)(throughTransition(authoredWeather), (1.0f - SmoothStep(0.15f, 0.35f, _inputs.skySaturation)) * coveredShare);
-			// The part of it that keeps its colours whatever CoveredSkyGrey says: the kept weathers'.
+			// The authored sky's share: a kept weather's, through the transition (the cloud deck draws every other weather's).
 			_inputs.keptSkyBlend = throughTransition(kept);
 			// Interiors take their cell's fog color whatever the weather outside.
-			if (_inputs.interior) {
-				_inputs.weatherSkyBlend = 1.0f;
+			if (_inputs.interior)
 				_inputs.keptSkyBlend = 1.0f;
-			}
 			_inputs.gameHour = sky->currentGameHour;
 			// The climate's sunrise and sunset windows (10-minute units) are where the game lights dawn and dusk; they
 			// map onto civil twilight and sunrise, -6 to +6 degrees, and the sky's sun is raised to that, never lowered.
@@ -446,7 +433,7 @@ namespace cs::features
 				// MoonFromClearNight (W3.5 step 3): the climate's clear night as the full moon, with the weather's grey factor as
 				// the sun has it; else the sun at the real full moon's share and the exposure.
 				_inputs.moonIlluminance = _settings.moonFromClearNight && _fixedSun.moonTop > 0.0f ?
-				                              _fixedSun.moonTop * _fixedSun.factor * phase :
+				                              _fixedSun.moonTop * phase :
 				                              _fixedSun.illuminance * kFullMoonShare * phase * std::exp2(_settings.moonExposure);
 			}
 		}

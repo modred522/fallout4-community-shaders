@@ -421,8 +421,7 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 		// A closed deck's mean density and its top (km above sea level; Clouds::DeckGradient's top, a fifth below it for the
 		// cells' relief): the light's optical depth past the samples' reach. The deck only closes past half its share (the
 		// coverage's remap of a profile and noise of about half): broken skies (very cloudy) have gaps the light comes through.
-		// One definition with the cloud deck's light model (features/Atmosphere/src/CloudDeck.h LowDeck), which the switch
-		// CloudDeckSky turns on (deckModel).
+		// One definition with the cloud deck's light model (features/Atmosphere/src/CloudDeck.h LowDeck).
 		const bool deckModel = f.deckShare > 0.0;
 		const float deckDensity = f.deckMeanDensity;
 		const float deckTop = f.deckTop;

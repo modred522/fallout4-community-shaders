@@ -37,17 +37,13 @@ namespace cs::features
 		if (const ui::Section section{ "atmosphere-sky", "Sky" }; section) {
 			field(&Settings::skyBrightness, { .format = "%.2f" });
 			field(&Settings::authoredBlend, { .format = "%.2f" });
-			field(&Settings::weatherSkyBlend, { .format = "%.2f" });
-			field(&Settings::coveredSkyGrey);
-			field(&Settings::cloudDeckSky);
 			field(&Settings::cloudDeckAirLight);
 			field(&Settings::modelFog);
-			field(&Settings::sunFromClearSky);
 			if (_fixedSun.valid) {
 				const auto name = cs::engine::GetEditorID(_fixedSun.reference);
 				const float noon = std::asin(std::clamp(_fixedSun.noonZ, -1.0f, 1.0f)) * 180.0f / 3.14159265f;
-				dmui::ui::TextDisabled("%s", std::format("Sun above the atmosphere {:.3f}: clear sky {:.3f} ({}, noon sun {:.1f} deg) x weather {:.2f}", _fixedSun.illuminance,
-												 _fixedSun.top, name.empty() ? std::string_view{ "clear-sky reference" } : name, noon, _fixedSun.factor)
+				dmui::ui::TextDisabled("%s", std::format("Sun above the atmosphere {:.3f} ({}, noon sun {:.1f} deg)", _fixedSun.illuminance,
+												 name.empty() ? std::string_view{ "clear-sky reference" } : name, noon)
 												 .c_str());
 			} else {
 				dmui::ui::TextDisabled("No clear-sky reference in this climate: the last sun stays.");
@@ -69,7 +65,6 @@ namespace cs::features
 			if (_live.Draft().cloudLitSun > 0.0f || _settings.cloudLitSun > 0.0f)
 				dmui::ui::TextDisabled("%s", std::format("Clouds around you: occlusion {:.2f}, contrast {:.2f}; shadow opacity {:.2f}, sunlight x{:.2f}", _cloudOcclusion, _cloudContrast, _cloudLitOpacity, _inputs.groundSunScale).c_str());
 			field(&Settings::authoredBrightness, { .format = "%.2f" });
-			field(&Settings::cloudRelight, { .format = "%.2f" });
 		}
 		if (const ui::Section section{ "atmosphere-celestial", "Sun, Moon & Stars" }; section) {
 			field(&Settings::sunDiameter, { .format = "%.2f deg" });

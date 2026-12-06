@@ -366,14 +366,13 @@ namespace cs::features
 		_skySunZ = skySun.z;  // the ground's sun under GroundSunFromModel is this one (W3.4)
 		// The volumetric clouds' deck from the weather's low layer as they draw it (its coverage, type, extinction and layer;
 		// CloudDeck.h LowDeck): its geometry and mean density, which the clouds' light rays go on through past their
-		// samples' reach, with or without the switch. Under CloudDeckSky (weather framework W3.2) its light model: how it
-		// passes the sky's sun, the moon and the sky; none without the switch, indoors, and for the share of the weather
-		// that keeps its authored sky.
+		// samples' reach. Outdoors its light model (weather framework W3.2): how it passes the sky's sun, the moon and the sky;
+		// none indoors and for the share of the weather that keeps its authored sky.
 		namespace deck = atmosphere::deck;
 		const deck::Deck lowDeck = deck::LowDeck(std::clamp(_inputs.cloudCoverage * _settings.cloudCoverage, 0.0f, 1.0f), _inputs.cloudType, _inputs.cloudDensity,
 			_inputs.cloudBase, _inputs.cloudBase + _inputs.cloudThickness);
 		deck::Deck cloudDeck{};
-		if (_settings.cloudDeckSky && !_inputs.interior) {
+		if (!_inputs.interior) {
 			cloudDeck = lowDeck;
 			cloudDeck.share *= 1.0f - std::clamp(_inputs.keptSkyBlend, 0.0f, 1.0f);
 			cloudDeck.layer.beam = _settings.cloudForwardPeak ? deck::kDropletPeakFree : 1.0f;
@@ -426,7 +425,7 @@ namespace cs::features
 		const float sunLight = _inputs.interior ? 0.0f : sun;
 		// White: the sun above the atmosphere has no colour of its own, the sky's come from the transmittance (W2.5).
 		p[ATMOSPHERE_ROW_SUN_LIGHT] = { sunLight, sunLight, sunLight, _settings.multipleScattering };
-		const bool deckModel = _settings.cloudDeckSky && !_inputs.interior;
+		const bool deckModel = !_inputs.interior;  // the cloud deck model runs outdoors (W3.2)
 		// ModelFog (weather framework W3.3): the fog's sky light is the model's, weighted by its phase function.
 		const bool modelFog = _settings.modelFog && !_inputs.interior;
 		p[ATMOSPHERE_ROW_LIGHT_SCALES] = { _inputs.groundSunGain - 1.0f, deck::SkyTransmittance(cloudDeck.layer), deckModel ? 1.0f : 0.0f, modelFog ? 1.0f : 0.0f };
@@ -434,13 +433,9 @@ namespace cs::features
 		// FO4's lights carry no 1/pi (DFLight: diffuse = color * NdotL), so radiance is pi times the physical value.
 		const float moonLight = _inputs.interior ? 0.0f : moon;
 		p[ATMOSPHERE_ROW_MOON_LIGHT] = { moonLight, moonLight, moonLight, kPi * _settings.skyBrightness * _inputs.brightnessScale };
-		// The authored sky's and fog's share: under the cloud deck model only what the weather keeps (keep_layers) and
-		// AuthoredBlend's; the covered weathers' authored share (WeatherSkyBlend) is the model's.
-		const float authored = (std::max)(_settings.authoredBlend, deckModel ? _inputs.keptSkyBlend : _inputs.weatherSkyBlend);
-		// The share of that authored sky that keeps its colours: all of it, unless CoveredSkyGrey keeps them only for the
-		// tinted skies' part and AuthoredBlend's; the rest gives only its brightness (Fog.hlsli AuthoredSky).
-		const float authoredHue = !_settings.coveredSkyGrey || authored <= 0.0f ? 1.0f : (std::min)((std::max)(_settings.authoredBlend, _inputs.keptSkyBlend) / authored, 1.0f);
-		p[ATMOSPHERE_ROW_SKY_LOOK] = { authoredHue, _settings.cloudRelight, _settings.sunGlare, _settings.starBrightness };
+		// The authored sky's and fog's share: what the weather keeps (keep_layers; all of it indoors) and AuthoredBlend's.
+		const float authored = (std::max)(_settings.authoredBlend, _inputs.keptSkyBlend);
+		p[ATMOSPHERE_ROW_SKY_LOOK] = { 0.0f, 0.0f, _settings.sunGlare, _settings.starBrightness };
 		p[ATMOSPHERE_ROW_AIRGLOW] = { glow * 0.5f, glow * 0.65f, glow, _inputs.cameraZKm };
 		const float fogDensity = _settings.fog ? _settings.fogDensity : 0.0f;
 		p[ATMOSPHERE_ROW_HEIGHT_FOG] = { _inputs.fogSigma * fogDensity, _inputs.fogFloor, _inputs.fogBase, _inputs.fogInverseHeight };
@@ -455,7 +450,7 @@ namespace cs::features
 			_settings.volumetricRange / 1000.0f, froxels ? 1.0f : 0.0f };
 		p[ATMOSPHERE_ROW_AUTHORED] = { _inputs.authoredFog.x, _inputs.authoredFog.y, _inputs.authoredFog.z, authored };
 		// The air and the fog take the clouds' shadows on the sun from the map; where the cloud deck replaces the 2D layers
-		// (CloudDeckSky) their map gives way with them, and the deck's mean shadows the sun (Deck.hlsli DeckShadow).
+		// their map gives way with them, and the deck's mean shadows the sun (Deck.hlsli DeckShadow).
 		const bool clouds = _settings.cloudShadows && !_inputs.interior && _cloudMapReady.load(std::memory_order_acquire) &&
 		                    (_cloudMapVolumetric || cloudDeck.share <= 0.0f);
 		p[ATMOSPHERE_ROW_CLOUD_MAP] = { _cloudOriginX, _cloudOriginY, kCloudMapExtent, clouds ? 1.0f : 0.0f };
@@ -477,7 +472,7 @@ namespace cs::features
 		p[ATMOSPHERE_ROW_GAME_AMBIENT] = { _ambientMean[0].load(std::memory_order_relaxed), _ambientMean[1].load(std::memory_order_relaxed), _ambientMean[2].load(std::memory_order_relaxed),
 			deckModel || modelFog ? 0.0f : _settings.fogGameAmbient };
 		// The weather's 2D cloud layers give way where the volumetric clouds drew last frame, and to the cloud deck the dome
-		// draws (CloudDeckSky): they stood in for the same clouds (their authored colours retinted by the light above them).
+		// draws: they stood in for the same clouds.
 		const float replaced = CloudLayersReplaced();
 		// The deck's for the volumetric clouds (CloudTraceCS.hlsl): its mean density, and under the switch how much of the
 		// sun's and the moon's beam reaches the ground under it and its gaps, which the ground reflects onto their bases.

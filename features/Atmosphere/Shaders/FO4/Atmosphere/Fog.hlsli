@@ -101,24 +101,6 @@ namespace Atmosphere
 		return hue > 1e-8 ? a_hue * (Luminance(a_authored) / hue) : a_authored;
 	}
 
-	// The light a cloud deck overhead passes on, its color under cover: the light on a level surface above it, the sun and
-	// moon at their elevation plus the clear sky's irradiance, at their physical ratio (CS_SkyAmbient texel 4). It reads 0
-	// while the ambient is missing, which Retint takes for no hue.
-	float3 DeckLight()
-	{
-		return AtmosphereAmbient.Load(int3(4, 0, 0)).rgb;
-	}
-
-	// An authored sky color (the dome, its 2D clouds, the weather's fog color over it) as the sky draws it: under
-	// CoveredSkyGrey only its luminance, in the hue of the deck's light. Frame.authoredHue, the part of the authored share
-	// that keeps its colours (tinted skies, interiors, AuthoredBlend), keeps them.
-	float3 AuthoredSky(float3 a_authored)
-	{
-		const float hue = CurrentFrame().authoredHue;
-		[branch] if (hue >= 1.0) return a_authored;
-		return lerp(Retint(a_authored, DeckLight()), a_authored, hue);
-	}
-
 	// Height fog between the camera and a camera-relative offset (world units): transmittance and in-scattered
 	// radiance (FO4 units), the FogModel.hlsli profile integrated in closed form, the near veil included. a_overSky: the
 	// fog in front of the sky itself (SkyFog).
@@ -345,7 +327,7 @@ namespace Atmosphere
 		const float share = f.authoredShare;
 		[branch] if (f.fogSkyDistance <= 0.0 || share >= 1.0) return;
 		const float distance = min(a_distanceKm, max(SkyFogDistance(f, a_dir), FogLayerSkyDistance(f, a_dir)));
-		Fog(a_dir * (distance / f.unitsToKm), a_uv, a_mainView, AuthoredSky(f.authoredFog), true, a_transmittance, a_inscatter);
+		Fog(a_dir * (distance / f.unitsToKm), a_uv, a_mainView, f.authoredFog, true, a_transmittance, a_inscatter);
 		const float veilTransmittance = exp(-FogVeilDepth(f, distance));
 		const float transmittance = saturate(a_transmittance / max(veilTransmittance, 1e-4));
 		a_inscatter *= (1.0 - transmittance) / max(1.0 - a_transmittance, 1e-4) * (1.0 - share);

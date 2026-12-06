@@ -36,7 +36,7 @@ namespace Atmosphere
 		float3 dir = a_dir;
 		dir.z = max(dir.z, 0.01);
 		dir = normalize(dir);
-		float3 dome = FogSky(a_dir, a_uv, lerp(SkyRadiance(dir), AuthoredSky(a_authored), CurrentFrame().authoredShare));
+		float3 dome = FogSky(a_dir, a_uv, lerp(SkyRadiance(dir), a_authored, CurrentFrame().authoredShare));
 		const float4 cloud = AtmosphereCloudCube.SampleLevel(LinearSampler, a_dir, 0);
 		return dome * (1.0 - cloud.a) + cloud.rgb;
 	}
@@ -99,27 +99,12 @@ namespace Atmosphere
 		       DeckVisibility(Current(), f, a_dir);
 	}
 
-	// Light reaching the clouds: the sun and moon through the atmosphere plus the sky's irradiance from above.
-	float3 CloudLight()
-	{
-		const Params p = Current();
-		const Frame f = CurrentFrame();
-		const float r = CameraRadius(p);
-		const float3 direct = f.sunIlluminance * SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, f.skySun.z) +
-		                      f.moonIlluminance * SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, f.moonDirection.z);
-		const float3 up = float3(0.0, 0.0, 1.0);
-		const float3 sky = SkyView(AtmosphereSkyView, LinearSampler, p, up, f.skySun, 0.0) * f.sunIlluminance +
-		                   SkyView(AtmosphereSkyView, LinearSampler, p, up, f.moonDirection, 1.0) * f.moonIlluminance;
-		return direct + sky * PI;
-	}
-
+	// The game's 2D cloud layers where they still draw (the weathers that keep their layers, and the fallbacks without
+	// the volumetric clouds): as their author painted them (keep_layers is the one explicit authored look; CloudRelight's
+	// partial relight went in W3's switch-over, review item 25).
 	float3 Cloud(float3 a_dir, float2 a_uv, float3 a_authored)
 	{
-		// Relit by Cloud relighting's share under the clear sky; covered weathers keep their authored clouds with their
-		// authored sky.
-		const Frame f = CurrentFrame();
-		const float3 relit = lerp(a_authored, Retint(a_authored, CloudLight()), f.cloudRelight);
-		return FogSky(a_dir, a_uv, lerp(relit, AuthoredSky(a_authored), f.authoredShare));
+		return FogSky(a_dir, a_uv, a_authored);
 	}
 }
 

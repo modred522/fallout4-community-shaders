@@ -65,8 +65,6 @@ namespace Atmosphere
 		float produced;  // kProducedMarker on frames the feature produced
 		float3 moonIlluminance;
 		float skyRadianceScale;  // pi, times the sky brightness setting and the match to the game's ambient
-		float authoredHue;       // the share of the authored sky that keeps its colours (Fog.hlsli AuthoredSky)
-		float cloudRelight;
 		float sunGlare;
 		float starScale;
 		float3 airglow;    // night airglow radiance
@@ -98,13 +96,13 @@ namespace Atmosphere
 		float groundSunGain;     // the ground's sunlight over this sun's (CloudLitSun; 1 off), which the fog takes
 		float moonLuminance;     // the full texture moon's mean luminance above the atmosphere (FO4 units)
 		bool celestialBodies;    // the sky draws the sun and moon itself (outdoors; Sky.hlsli Sun, Moon)
-		// The cloud deck (CloudDeckSky; FO4/Atmosphere/Deck.hlsli).
+		// The cloud deck (W3.2; FO4/Atmosphere/Deck.hlsli).
 		float deckShare;             // the share of the sky it covers; 0 off
 		float deckBottom;            // its base, km (world z)
 		float deckTop;               // its top, km
 		float deckOpticalDepth;      // vertical, droplets (CloudDeck.h)
 		float deckSkyTransmittance;  // the share of the sky's diffuse light it passes (CloudDeck.h SkyTransmittance; 1 off)
-		bool deckModel;              // the cloud deck model runs (CloudDeckSky, outdoors)
+		bool deckModel;              // the cloud deck model runs (outdoors)
 		bool modelFog;               // the fog's sky light is weighted by its phase function (ModelFog, outdoors)
 		bool deckAirLight;           // the air over the deck sends back part of what its top reflects (CloudDeckAirLight)
 		float2 deckSun;              // the sun's beam it passes, per unit above: x unscattered, y scattered through
@@ -128,8 +126,6 @@ namespace Atmosphere
 		f.produced = a[ATMOSPHERE_ROW_MOON].w;
 		f.moonIlluminance = a[ATMOSPHERE_ROW_MOON_LIGHT].rgb;
 		f.skyRadianceScale = a[ATMOSPHERE_ROW_MOON_LIGHT].w;
-		f.authoredHue = a[ATMOSPHERE_ROW_SKY_LOOK].x;
-		f.cloudRelight = a[ATMOSPHERE_ROW_SKY_LOOK].y;
 		f.sunGlare = a[ATMOSPHERE_ROW_SKY_LOOK].z;
 		f.starScale = a[ATMOSPHERE_ROW_SKY_LOOK].w;
 		f.airglow = a[ATMOSPHERE_ROW_AIRGLOW].rgb;

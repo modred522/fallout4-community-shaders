@@ -119,16 +119,12 @@ namespace cs::features
 			DirectX::XMFLOAT3 authoredFog{};
 			bool interior = false;
 			float weatherHaze = 1.0f;
-			// The authored sky's share the weather keeps (covered, kept, or grey in the authored upper sky color's
-			// saturation), WeatherSkyBlend's of the covered and grey part; 1 indoors.
-			float weatherSkyBlend = 0.0f;
-			// The part of it that keeps the authored colours whatever CoveredSkyGrey says: the kept weathers' (the
-			// description's AuthoredSky: radiation storms, dust), blended through the transition; 1 indoors.
+			// The authored sky's share the weather keeps: the kept weathers' (the description's AuthoredSky: radiation storms,
+			// dust), blended through the transition; 1 indoors.
 			float keptSkyBlend = 0.0f;
-			// The cloud deck under CloudDeckSky (BuildParams; CloudDeck.h): its share of the sky and its optical depth.
+			// The cloud deck (BuildParams; CloudDeck.h): its share of the sky and its optical depth.
 			float deckShare = 0.0f;
 			float deckOpticalDepth = 0.0f;
-			float skySaturation = 0.0f;
 			float lightZ = 0.0f;
 			float gameHour = 0.0f;
 			// Climate sunrise and sunset windows (hours) and the sky sun's lift (radians) they imply.
@@ -164,9 +160,8 @@ namespace cs::features
 		struct FixedSunReading
 		{
 			bool valid = false;
-			float illuminance = 0.0f;  // the sky's sun above the atmosphere: top times factor
-			float top = 0.0f;          // the climate's clear-sky value
-			float factor = 1.0f;       // the weather's grey factor
+			float illuminance = 0.0f;  // the sky's sun above the atmosphere: the climate's clear-sky value
+			float top = 0.0f;          // the same (the weather's grey factor went with the switch-over: the cloud deck takes the light)
 			float noonZ = 0.0f;        // the climate's noon sun height
 			float moonTop = 0.0f;      // the climate's clear night as the full moon above the atmosphere (MoonFromClearNight)
 			float moonEv = 0.0f;       // that moon over the real full moon (the sun's top at its share), in EV

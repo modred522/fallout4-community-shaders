@@ -478,10 +478,10 @@ namespace cs::features
 		if (_snapFrames > 0)
 			--_snapFrames;
 		CS_LOG_EVERY_MS(L, 3000, spdlog::level::info,
-			"Sky & Atmosphere: hour {:.2f}, sun ({:.3f}, {:.3f}, {:.3f}) illuminance {:.3f}, light z {:.3f}, moon z {:.3f} illuminance {:.4f} ({}), camera {:.3f} km, visibility {:.2f}, haze {:.2f}, sky saturation {:.2f}, weather sky {:.2f}, climate {:.2f}-{:.2f} / {:.2f}-{:.2f}, lift {:.1f} deg, sky luminance physical {:.4f} ambient {:.4f} scale {:.2f}, ground sun x{:.2f} gain {:.2f} (cloud occlusion {:.2f} contrast {:.2f}, opacity {:.2f})",
+			"Sky & Atmosphere: hour {:.2f}, sun ({:.3f}, {:.3f}, {:.3f}) illuminance {:.3f}, light z {:.3f}, moon z {:.3f} illuminance {:.4f} ({}), camera {:.3f} km, visibility {:.2f}, haze {:.2f}, climate {:.2f}-{:.2f} / {:.2f}-{:.2f}, lift {:.1f} deg, sky luminance physical {:.4f} ambient {:.4f} scale {:.2f}, ground sun x{:.2f} gain {:.2f} (cloud occlusion {:.2f} contrast {:.2f}, opacity {:.2f})",
 			_inputs.gameHour, _inputs.sunDir.x, _inputs.sunDir.y, _inputs.sunDir.z, _inputs.sunIlluminance, _inputs.lightZ, _inputs.moonDir.z,
 			_inputs.moonIlluminance, _inputs.moonVisible ? "visible" : "hidden", _inputs.cameraAltitudeKm, _inputs.visibility, _inputs.weatherHaze,
-			_inputs.skySaturation, _inputs.weatherSkyBlend, _inputs.sunriseBegin, _inputs.sunriseEnd, _inputs.sunsetBegin, _inputs.sunsetEnd, _inputs.twilightLift * 180.0f / kPi,
+			_inputs.sunriseBegin, _inputs.sunriseEnd, _inputs.sunsetBegin, _inputs.sunsetEnd, _inputs.twilightLift * 180.0f / kPi,
 			_inputs.physicalLuminance, _inputs.ambientSkyLuminance, _inputs.brightnessScale, _inputs.groundSunScale, _inputs.groundSunGain, _cloudOcclusion, _cloudContrast, _cloudLitOpacity);
 		// AmbientFromModel's check: the model's up and down colours, against the ambient the weather line logs (the engine's
 		// directional ambient facing up, which under the switch is the model's up colour).
@@ -574,7 +574,6 @@ namespace cs::features
 		a_sink.Field("brightness_scale", static_cast<double>(_inputs.brightnessScale));
 		a_sink.Field("sun_fixed", _fixedSun.valid);
 		a_sink.Field("sun_top", static_cast<double>(_fixedSun.top));
-		a_sink.Field("sun_weather_factor", static_cast<double>(_fixedSun.factor));
 		a_sink.Field("noon_sun_z", static_cast<double>(_fixedSun.noonZ));
 		a_sink.Field("visibility", static_cast<double>(_inputs.visibility));
 		a_sink.Field("weather_haze", static_cast<double>(_inputs.weatherHaze));

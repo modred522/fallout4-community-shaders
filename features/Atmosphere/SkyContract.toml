@@ -51,9 +51,7 @@ what = "A weather classified at render time from its record (flags, authored sky
 pattern = '->(tinted|foggy|covered|flags)\b|\b(tintedSkyBlend|skySaturation)\b'
 until = "W3.2 (covered, saturation), W3.3 (the fog rule, precipitation from the description); the tint went in W3.1"
 [rule.legacy]
-"features/Atmosphere/src/Atmosphere.cpp" = 1
-"features/Atmosphere/src/Atmosphere.h" = 1
-"features/Atmosphere/src/AtmosphereWeather.cpp" = 6
+"features/Atmosphere/src/AtmosphereWeather.cpp" = 2
 
 [[rule]]
 id = "authored-sky"
@@ -66,17 +64,13 @@ why = "keep: the one authored share of the sky and the fog, which under CloudDec
 "features/Atmosphere/src/AtmosphereSky.cpp" = 3
 [rule.legacy]
 "features/Atmosphere/Shaders/FO4/Atmosphere/CloudTraceCS.hlsl" = 2
-"features/Atmosphere/Shaders/FO4/Atmosphere/Fog.hlsli" = 61
+"features/Atmosphere/Shaders/FO4/Atmosphere/Fog.hlsli" = 54
 "features/Atmosphere/Shaders/FO4/Atmosphere/FroxelCS.hlsl" = 1
-"features/Atmosphere/Shaders/FO4/Atmosphere/Model.hlsli" = 2
-"features/Atmosphere/Shaders/FO4/Atmosphere/Sky.hlsli" = 16
-"features/Atmosphere/src/Atmosphere.cpp" = 1
-"features/Atmosphere/src/Atmosphere.h" = 1
+"features/Atmosphere/Shaders/FO4/Atmosphere/Sky.hlsli" = 11
 "features/Atmosphere/src/AtmosphereFog.cpp" = 2
-"features/Atmosphere/src/AtmosphereMenu.cpp" = 3
-"features/Atmosphere/src/AtmosphereSettings.h" = 6
-"features/Atmosphere/src/AtmosphereSky.cpp" = 8
-"features/Atmosphere/src/AtmosphereWeather.cpp" = 3
+"features/Atmosphere/src/AtmosphereMenu.cpp" = 1
+"features/Atmosphere/src/AtmosphereSettings.h" = 2
+"features/Atmosphere/src/AtmosphereSky.cpp" = 1
 
 [[rule]]
 id = "authored-fog"
@@ -125,10 +119,10 @@ until = "W3.4"
 "features/Atmosphere/src/Atmosphere.cpp" = 1
 "features/Atmosphere/src/Atmosphere.h" = 1
 "features/Atmosphere/src/AtmosphereClouds.cpp" = 1
-"features/Atmosphere/src/AtmosphereMenu.cpp" = 4
-"features/Atmosphere/src/AtmosphereSettings.h" = 4
+"features/Atmosphere/src/AtmosphereMenu.cpp" = 3
+"features/Atmosphere/src/AtmosphereSettings.h" = 2
 "features/Atmosphere/src/AtmosphereSky.cpp" = 1
-"features/Atmosphere/src/AtmosphereWeather.cpp" = 6
+"features/Atmosphere/src/AtmosphereWeather.cpp" = 4
 
 [[rule]]
 id = "moon-models"
@@ -160,8 +154,3 @@ what = "The game's 2D cloud layers in their authored colours, partly relit"
 pattern = '\b(cloudRelight|CloudRelight)\b'
 until = "W3.6"
 [rule.legacy]
-"features/Atmosphere/Shaders/FO4/Atmosphere/Model.hlsli" = 2
-"features/Atmosphere/Shaders/FO4/Atmosphere/Sky.hlsli" = 1
-"features/Atmosphere/src/AtmosphereMenu.cpp" = 1
-"features/Atmosphere/src/AtmosphereSettings.h" = 2
-"features/Atmosphere/src/AtmosphereSky.cpp" = 1

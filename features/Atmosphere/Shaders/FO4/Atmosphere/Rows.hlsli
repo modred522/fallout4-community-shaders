@@ -29,8 +29,7 @@
 // rgb moon illuminance, w the sky radiance scale (pi, times the sky brightness setting and the match to the game's
 // ambient).
 #define ATMOSPHERE_ROW_MOON_LIGHT 9
-// x the share of the authored sky (ATMOSPHERE_ROW_AUTHORED w) that keeps its colours (1 unless CoveredSkyGrey), y cloud
-// relighting, z sun glare scale, w star scale.
+// z sun glare scale, w star scale; x and y free (CoveredSkyGrey's and CloudRelight's, gone in W3's switch-over).
 #define ATMOSPHERE_ROW_SKY_LOOK 10
 // rgb night airglow radiance, w the camera's world z (km, unclamped): the fog's height reference.
 #define ATMOSPHERE_ROW_AIRGLOW 11
@@ -68,12 +67,12 @@
 #define ATMOSPHERE_ROW_CELESTIAL 22
 // x what Sky & Atmosphere's CloudLitSun did to the ground's sunlight, less 1 (0 off), for the fog it lights; y the share of
 // the sky's diffuse light the cloud deck passes (features/Atmosphere/src/CloudDeck.h SkyTransmittance; 1 without the
-// switch); z 1 while the cloud deck model runs (CloudDeckSky, outdoors; weather framework W3.2); w 1 while the fog's sky
+// switch); z 1 while the cloud deck model runs (outdoors; weather framework W3.2); w 1 while the fog's sky
 // light is the model's, weighted by its phase function (ModelFog, outdoors; W3.3; FO4/Atmosphere/Deck.hlsli SkyLight). (The sun
 // above the atmosphere is white: ATMOSPHERE_ROW_SUN_LIGHT carries its illuminance in every channel.)
 #define ATMOSPHERE_ROW_LIGHT_SCALES 23
 // The cloud deck (FO4/Atmosphere/Deck.hlsli, features/Atmosphere/src/CloudDeck.h): x the share of the sky its light model
-// covers (CloudDeckSky, weather framework W3.2; 0 off, indoors and where the weather keeps its authored sky), y the
+// covers (weather framework W3.2; 0 indoors and where the weather keeps its authored sky), y the
 // volumetric clouds' deck's base and z its top (km, world z; with or without the switch), w its optical depth (0 off).
 #define ATMOSPHERE_ROW_DECK 24
 // How the deck passes the lights, per unit of their level irradiance above it: x the sun's beam unscattered, y scattered
