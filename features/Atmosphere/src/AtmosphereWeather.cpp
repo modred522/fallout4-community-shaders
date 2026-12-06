@@ -34,11 +34,6 @@ namespace cs::features
 		auto* L = cs::log::Get("cs.feature.atmosphere");
 		namespace at = atmosphere;
 
-		// Sky radiance the game's ambient implies: an up-facing surface's ambient color equals the sky's cosine-weighted
-		// irradiance over pi, and FO4 radiance carries pi (no 1/pi in its lights), so the sky's mean radiance is about pi
-		// times that color, of which the sky (not the bounce) supplies about this share; 0.65 matches the stock sky at a
-		// clear NAC noon with exposure locked (2026-11-29).
-		constexpr float kAmbientSkyShare = 0.65f;
 		// The full moon's illuminance over the sun's (about 0.25 lux against 100000 at the ground).
 		constexpr float kFullMoonShare = 1.0f / 400000.0f;
 
@@ -286,7 +281,6 @@ namespace cs::features
 					_inputs.fogVeil = 0.0f;
 				}
 			}
-			_inputs.ambientSkyLuminance = kPi * kAmbientSkyShare * _ambientUp.load(std::memory_order_relaxed);
 			// The volumetric clouds and photo layers by the description (the inferrer or the record's flags pick a template
 			// for a weather no pack lists): the low slot by its form, the middle slot's altocumulus, the high slot's cirrus.
 			{
@@ -434,13 +428,11 @@ namespace cs::features
 		// texels carry no brightness scale, the clear ones the drawn sky's). A surface facing n gets the mean plus twice the
 		// moment along n: the first order's irradiance over pi, the game's ambient colour (a uniform sky over an even ground
 		// gives the sky's radiance facing up, the ground's facing down, their mean sideways). Sky Sync sets one colour per
-		// axis outright, by the model's share (the kept weathers keep their own); the sky's follow of the game's ambient is
-		// off under it (BuildParams).
+		// axis outright, by the model's share (the kept weathers keep their own). The default since W3's switch-over.
 		SkySync::AmbientAdjust ambient;
-		_modelAmbientActive = _settings.ambientFromModel && !_inputs.interior && _ambientReadValid && skySync->IsEnabled();
+		_modelAmbientActive = !_inputs.interior && _ambientReadValid && skySync->IsEnabled();
 		if (_modelAmbientActive) {
-			// The deck's texels times the drawn sky's scale, which under the switch is the model's own: pi times the sky
-			// brightness, nothing followed.
+			// The deck's texels times the drawn sky's scale: pi times the sky brightness.
 			const float scale = kPi * _settings.skyBrightness;
 			const float share = std::clamp(_inputs.deckShare, 0.0f, 1.0f);
 			const auto texel = [this](int a_index, int a_channel) { return _ambientRead[a_index * 4 + a_channel]; };

@@ -33,11 +33,6 @@ what = "The game's own light (its sunlight colour, its ambient, DALC) used to li
 pattern = '\b(TryGetSunLightColor|_ambientUp|_ambientMean|ambientSkyLuminance|gameAmbient|gameAmbientShare|fogGameAmbient|FogGameAmbient)\b'
 until = "W3.3 (fog and cloud ambient), W3.5 (brightness); the measured sun and moon went in W3.1"
 [rule.legacy]
-"features/Atmosphere/src/Atmosphere.cpp" = 2
-"features/Atmosphere/src/Atmosphere.h" = 2
-"features/Atmosphere/src/AtmosphereFog.cpp" = 1
-"features/Atmosphere/src/AtmosphereSky.cpp" = 2
-"features/Atmosphere/src/AtmosphereWeather.cpp" = 2
 
 [[rule]]
 id = "authored-traits"
@@ -85,12 +80,6 @@ what = "The sky's brightness pulled toward the game's ambient, and the fade that
 pattern = '\b(authoredBrightness|AuthoredBrightness|nightFollowFade|NightFollowFade|brightnessScale|kAmbientSkyShare)\b'
 until = "W3.5"
 [rule.legacy]
-"features/Atmosphere/src/Atmosphere.cpp" = 2
-"features/Atmosphere/src/Atmosphere.h" = 1
-"features/Atmosphere/src/AtmosphereMenu.cpp" = 2
-"features/Atmosphere/src/AtmosphereSettings.h" = 4
-"features/Atmosphere/src/AtmosphereSky.cpp" = 5
-"features/Atmosphere/src/AtmosphereWeather.cpp" = 2
 
 [[rule]]
 id = "nac-constants"

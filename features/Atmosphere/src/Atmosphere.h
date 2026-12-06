@@ -135,8 +135,6 @@ namespace cs::features
 			float twilightLift = 0.0f;
 			// Mean sky luminance: the physical estimate, the one the game's ambient implies, and the smoothed scale.
 			float physicalLuminance = 0.0f;
-			float ambientSkyLuminance = 0.0f;
-			float brightnessScale = 1.0f;
 			bool groundSunFromModel = false;   // the model's sun lights the ground this frame (W3.4)
 			bool groundMoonFromModel = false;  // GroundMoonFromModel in effect this frame (W3.5)
 		};
@@ -327,7 +325,5 @@ namespace cs::features
 		bool _skyViewMoonFilled = false;
 		std::atomic_bool _produced{ false };
 		std::uint64_t _frames = 0;
-		// Luminance of the engine's ambient (DALC) on an up-facing surface, from the last shared-data write.
-		std::atomic<float> _ambientUp{ 0.0f };
 	};
 }

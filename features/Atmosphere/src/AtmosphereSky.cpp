@@ -313,7 +313,7 @@ namespace cs::features
 
 	void Atmosphere::ReadBackAmbient(ID3D11DeviceContext* a_context)
 	{
-		if (!_settings.ambientFromModel || !a_context || !_ambient) {
+		if (!a_context || !_ambient) {
 			// Copies in flight are dropped; a new request starts over.
 			_ambientPending.fill(false);
 			_ambientReadValid = false;
@@ -379,8 +379,8 @@ namespace cs::features
 		}
 		const auto sunPass = deck::Pass(cloudDeck.layer, skySun.z);
 		const auto moonPass = deck::Pass(cloudDeck.layer, _inputs.moonDir.z);
-		// Overall brightness: the physical mean (single scattering plus about 40 percent from higher orders) against the
-		// sky the game's ambient implies, followed by the chosen share of their log ratio and smoothed over half a second.
+		// The sky's mean luminance about the camera (single scattering plus about 40 percent from higher orders), which the
+		// sky-fog cube's clamp takes (the sun disc and the moon over it) and the diagnostics show.
 		{
 			const float multiple = 1.0f + 0.4f * _settings.multipleScattering;
 			// Render thread only (BuildParams); the moon's term only while it shines (W0.4).
@@ -389,8 +389,7 @@ namespace cs::features
 								 (moon > 0.0f ? moon * moonMean.Get(_inputs.cameraAltitudeKm, _inputs.moonDir, medium) : 0.0f)) *
 			                     multiple * kPi * _settings.skyBrightness +
 			                 Luminance(glow * 0.5f, glow * 0.65f, glow);
-			// Under a cloud deck the mean is the deck's over its share (the clear sky's in the gaps), so the follow lifts a
-			// deck-lit sky toward the game's ambient as it lifts a clear one instead of dimming it a second time.
+			// Under a cloud deck the mean is the deck's over its share (the clear sky's in the gaps).
 			if (cloudDeck.share > 0.0f) {
 				static SkyIrradianceCache sunSky, moonSky;
 				const float altitude = _inputs.cameraAltitudeKm;
@@ -407,17 +406,6 @@ namespace cs::features
 				           Luminance(glow * 0.5f, glow * 0.65f, glow) * glowUnder;
 			}
 			_inputs.physicalLuminance = physical;
-			// NightFollowFade: the follow fades out as the sky's sun (the twilight lift's, which lights this sky) goes 11.5
-			// degrees under the horizon.
-			// AmbientFromModel (W3.5): the ground's ambient is the model's, the sky follows nothing.
-			const float follow = _modelAmbientActive ? 0.0f : _settings.authoredBrightness * (_settings.nightFollowFade ? SmoothStep(-0.2f, 0.0f, skySun.z) : 1.0f);
-			float target = 1.0f;
-			if (follow > 0.0f && physical > 1e-6f && _inputs.ambientSkyLuminance > 1e-6f)
-				target = std::clamp(std::pow(_inputs.ambientSkyLuminance / physical, follow), 1.0f / 16.0f, 16.0f);
-			const auto* timer = RE::BSTimer::GetSingleton();
-			const float delta = timer ? (std::max)(timer->realTimeDelta, 0.0f) : 0.0f;
-			const float blend = _frames <= 1 || _snapFrames > 0 ? 1.0f : 1.0f - std::exp(-delta / 0.5f);
-			_inputs.brightnessScale = std::exp(std::lerp(std::log(_inputs.brightnessScale), std::log(target), blend));
 		}
 		p[ATMOSPHERE_ROW_SKY_SUN] = { skySun.x, skySun.y, skySun.z, std::cos(atmosphere::celestial::SunRadius(_settings)) };
 		const float sunLight = _inputs.interior ? 0.0f : sun;
@@ -428,7 +416,7 @@ namespace cs::features
 		p[ATMOSPHERE_ROW_MOON] = { _inputs.moonDir.x, _inputs.moonDir.y, _inputs.moonDir.z, kProducedMarker };
 		// FO4's lights carry no 1/pi (DFLight: diffuse = color * NdotL), so radiance is pi times the physical value.
 		const float moonLight = _inputs.interior ? 0.0f : moon;
-		p[ATMOSPHERE_ROW_MOON_LIGHT] = { moonLight, moonLight, moonLight, kPi * _settings.skyBrightness * _inputs.brightnessScale };
+		p[ATMOSPHERE_ROW_MOON_LIGHT] = { moonLight, moonLight, moonLight, kPi * _settings.skyBrightness };
 		// The authored sky's and fog's share: what the weather keeps (keep_layers; all of it indoors) and AuthoredBlend's.
 		const float authored = (std::max)(_settings.authoredBlend, _inputs.keptSkyBlend);
 		p[ATMOSPHERE_ROW_SKY_LOOK] = { 0.0f, 0.0f, _settings.sunGlare, _settings.starBrightness };

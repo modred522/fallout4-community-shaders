@@ -446,11 +446,11 @@ namespace cs::features
 		if (_snapFrames > 0)
 			--_snapFrames;
 		CS_LOG_EVERY_MS(L, 3000, spdlog::level::info,
-			"Sky & Atmosphere: hour {:.2f}, sun ({:.3f}, {:.3f}, {:.3f}) illuminance {:.3f}, light z {:.3f}, moon z {:.3f} illuminance {:.4f} ({}), camera {:.3f} km, visibility {:.2f}, haze {:.2f}, climate {:.2f}-{:.2f} / {:.2f}-{:.2f}, lift {:.1f} deg, sky luminance physical {:.4f} ambient {:.4f} scale {:.2f}, ground sun {} ({:.3f}, {:.3f}, {:.3f})",
+			"Sky & Atmosphere: hour {:.2f}, sun ({:.3f}, {:.3f}, {:.3f}) illuminance {:.3f}, light z {:.3f}, moon z {:.3f} illuminance {:.4f} ({}), camera {:.3f} km, visibility {:.2f}, haze {:.2f}, climate {:.2f}-{:.2f} / {:.2f}-{:.2f}, lift {:.1f} deg, sky luminance {:.4f}, ground sun {} ({:.3f}, {:.3f}, {:.3f})",
 			_inputs.gameHour, _inputs.sunDir.x, _inputs.sunDir.y, _inputs.sunDir.z, _inputs.sunIlluminance, _inputs.lightZ, _inputs.moonDir.z,
 			_inputs.moonIlluminance, _inputs.moonVisible ? "visible" : "hidden", _inputs.cameraAltitudeKm, _inputs.visibility, _inputs.weatherHaze,
 			_inputs.sunriseBegin, _inputs.sunriseEnd, _inputs.sunsetBegin, _inputs.sunsetEnd, _inputs.twilightLift * 180.0f / kPi,
-			_inputs.physicalLuminance, _inputs.ambientSkyLuminance, _inputs.brightnessScale, _inputs.groundSunFromModel ? "model" : "game", _groundSunLight[0], _groundSunLight[1], _groundSunLight[2]);
+			_inputs.physicalLuminance, _inputs.groundSunFromModel ? "model" : "game", _groundSunLight[0], _groundSunLight[1], _groundSunLight[2]);
 		// AmbientFromModel's check: the model's up and down colours, against the ambient the weather line logs (the engine's
 		// directional ambient facing up, which under the switch is the model's up colour).
 		if (_modelAmbientActive)
@@ -511,11 +511,6 @@ namespace cs::features
 		// and by night it points below the horizon.
 		if (_inputs.groundMoonFromModel && _inputs.moonVisible && SkySync::GetSingleton()->LightsFromMoon())
 			a_fo4.SunDiscDirection = { _inputs.moonDir.x, _inputs.moonDir.y, _inputs.moonDir.z, 0.0f };
-		// The host has filled the engine's DALC rows (gamma 2.2 coefficients); an up-facing normal reads z + w.
-		const auto& rows = a_fo4.DirectionalAmbient;
-		const auto up = [](const DirectX::XMFLOAT4& a_row) { return std::pow((std::max)(a_row.z + a_row.w, 0.0f), 2.2f); };
-		_ambientUp.store(Luminance(up(rows[0]), up(rows[1]), up(rows[2])), std::memory_order_relaxed);
-
 		if (!_produced.load(std::memory_order_acquire))
 			return;
 		static_assert(sizeof(Params) == sizeof(a_fo4.AtmosphereData), "FO4SharedDataCB::AtmosphereData holds ATMOSPHERE_ROW_COUNT rows");
@@ -531,7 +526,6 @@ namespace cs::features
 		a_sink.Field("camera_altitude_km", static_cast<double>(_inputs.cameraAltitudeKm));
 		a_sink.Field("sun_illuminance", static_cast<double>(_inputs.sunIlluminance));
 		a_sink.Field("moon_illuminance", static_cast<double>(_inputs.moonIlluminance));
-		a_sink.Field("brightness_scale", static_cast<double>(_inputs.brightnessScale));
 		a_sink.Field("sun_fixed", _fixedSun.valid);
 		a_sink.Field("sun_top", static_cast<double>(_fixedSun.top));
 		a_sink.Field("noon_sun_z", static_cast<double>(_fixedSun.noonZ));
