@@ -230,7 +230,6 @@ namespace cs::features
 		std::uint32_t _cloudFrame = 0;  // the clouds' march offsets (CloudFrameInputs::frame)
 		std::uint32_t _snapFrames = 0;  // frames the smoothed values still snap after ResetHistory
 		float _lastGameHour = -1.0f;
-		std::array<float, 4> _fogScaleLog{};
 		std::uint32_t _lastFrame = ~0u;
 
 		// Volumetric clouds (P6, VolumetricClouds.h): traced at the deferred composite, composited after the sky.

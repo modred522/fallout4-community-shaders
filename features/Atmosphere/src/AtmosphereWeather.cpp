@@ -248,9 +248,6 @@ namespace cs::features
 				_inputs.aerosolFromDescription = !_inputs.interior;
 			}
 			// The authored fog color (FO4 radiance of fully fogged pixels), for weathers that keep their authored sky.
-			if (const auto* weather = currentWeather) {
-				_fogScaleLog = { weather->fogColorScales[0][1], weather->fogColorScales[0][3], weather->fogColorScales[1][1], weather->fogColorScales[1][3] };
-			}
 			const auto& fogNear = sky->skyColor[RE::TESWeather::kFogNear];
 			const auto& fogFar = sky->skyColor[RE::TESWeather::kFogFar];
 			_inputs.authoredFog = { 0.5f * (fogNear.r + fogFar.r), 0.5f * (fogNear.g + fogFar.g), 0.5f * (fogNear.b + fogFar.b) };

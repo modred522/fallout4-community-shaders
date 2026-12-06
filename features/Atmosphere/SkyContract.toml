@@ -18,7 +18,7 @@ what = "A weather record's or the engine's authored colour (sky, fog, cloud laye
 pattern = '\b(colorData|fogColorScales|cloudColorData|cloudAlpha|skyColor)\b'
 until = "W3.3"
 [rule.legacy]
-"features/Atmosphere/src/AtmosphereWeather.cpp" = 6
+"features/Atmosphere/src/AtmosphereWeather.cpp" = 2
 
 [[rule]]
 id = "record-data"
