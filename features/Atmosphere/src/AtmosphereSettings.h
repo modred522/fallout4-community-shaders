@@ -164,10 +164,9 @@ namespace cs::features::atmosphere
 		std::uint32_t cloudSteps = 48;
 		// Scale of the sky light on the clouds: 0.8 (2026-12-01, from 1) with the sky occlusion and the ground light.
 		float cloudAmbient = 0.8f;
-		// Scale of the diffusion term (light scattered many times inside the cloud). 3.4 (2026-11-30, from 2.5): the lit
-		// faces of a thick cloud reflect about 0.85 of the sunlight, and the denser bodies keep their brightness; 3.8
-		// (2026-12-01) with the steeper falloff below.
-		float cloudMultipleScattering = 3.8f;
+		// Art scale of the light scattered many times inside the clouds over diffusion theory's (1; weather framework W3's
+		// switch-over: the theory replaced the old lit-face fluence of 3.8 applied everywhere).
+		float cloudMultipleScattering = 1.0f;
 		float cloudNoiseBlur = 1.0f;     // scale of the noise filter's footprint (1: one pixel)
 		float cloudLayerPull = 0.25f;    // pull of the game's 2D layer coverage
 		float cloudDistance = 60.0f;     // km
@@ -201,13 +200,9 @@ namespace cs::features::atmosphere
 		std::uint32_t cloudResolution = 0;           // the clouds' history: 0 half the screen's resolution (traced at a quarter), 1 full (traced at half)
 		float cloudCurl = 0.0f;                      // km the detail noise's samples are swirled by (HZD's curl distortion)
 		float cloudPenetration = 0.0f;               // light carried deep into the clouds (Nubis 2017's attenuation clamp; 0.7 there)
-		// The second lighting review's defaults (2026-12-01, the user's pick): backlit clouds glow at their thin parts and
-		// edges while the thick bodies darken (the forward bias fading over 20 optical depths combines the glow and the
-		// silver lining), the sky light follows the cloud above and the face toward the eye, the ground lights the bases.
-		float cloudForwardFade = 20.0f;       // the optical depth over which the diffused light's forward bias fades (0: it grows instead)
-		float cloudForwardScattering = 0.7f;  // the eccentricity of the light diffused through the clouds (Wrenninge's octaves, UE5)
+		// The second lighting review's defaults (2026-12-01, the user's pick): the sky light follows the cloud above and the
+		// face toward the eye, the ground lights the bases.
 		float cloudSkyOcclusion = 1.0f;       // the sky light dimmed by the cloud above a point (Nubis Cubed, HDRP); 0: by height only
-		float cloudMultipleFalloff = 1.3f;    // how fast the diffused light falls off with the optical depth toward the light (1: two-stream diffusion)
 		float cloudPowder = 0.0f;             // the diffused light building up below a lit surface (HZD's powder effect)
 		float cloudDetailFine = 0.35f;        // a finer octave of the edge noise (a third of its tile) mixed in
 		float cloudLightErosion = 1.0f;       // the light sees the drawn cloud: mean erosion on its cheap samples, the edge noise on its near ones
@@ -218,10 +213,6 @@ namespace cs::features::atmosphere
 		// How far the diffused light deep in a cloud turns to the sky light's colour: an art parameter (physically 0; W3.3 step 6),
 		// 0.5 to make decks as grey as NAC's (2026-12-01).
 		float cloudDeepTint = 0.5f;
-		// The clouds' multiply scattered light from diffusion theory (weather framework W3.3 step 4b; FO4/Atmosphere/CloudTraceCS.hlsl):
-		// the light about a point by how much cloud lies toward the light and beyond it, plus its net flow along the light,
-		// instead of CloudMultipleScattering's lit-face fluence everywhere. Off until reviewed.
-		bool cloudDiffusion = false;
 		// The clouds' forward diffraction peak lights as the beam does (W3.6 step 3a): the beam that lights the scene crosses
 		// the droplet phase function's share of the optical depth outside its peak. Off until reviewed.
 		bool cloudForwardPeak = false;
@@ -298,7 +289,7 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudDetail", "Cloud edge erosion", &Settings::cloudDetail, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much the edge noise eats into the clouds."),
 			settings::Field{ "CloudSteps", "Cloud ray-march steps", &Settings::cloudSteps, {}, settings::Range{ 16u, 256u } }.Help("Primary steps through the cloud layer along the horizon; steep rays, which cross it in a few kilometres, take down to half."),
 			settings::Field{ "CloudAmbient", "Cloud sky light", &Settings::cloudAmbient, {}, settings::Range{ 0.0f, 4.0f } }.Help("Scale of the sky's light on the clouds."),
-			settings::Field{ "CloudMultipleScattering", "Cloud multiple scattering", &Settings::cloudMultipleScattering, {}, settings::Range{ 0.0f, 4.0f } }.Help("Scale of the light scattered many times inside the clouds: brighter, softer cloud bodies."),
+			settings::Field{ "CloudMultipleScattering", "Cloud multiple scattering", &Settings::cloudMultipleScattering, {}, settings::Range{ 0.0f, 2.0f } }.Help("Art scale of the light scattered many times inside the clouds, over diffusion theory's (1): brighter, softer cloud bodies above 1. The theory is the cloud deck's two-stream solution taken along the light through each point: brightest where much cloud lies beyond a point to send the light back (4 times the sunlight just under a thick cloud's lit face), twice the light the cloud passes at its base, flowing on along the light, so a base seen from below shines as a deck's does (the CIE overcast zenith) and a thin wisp stays dim; the middle and high sheets take it as slabs seen at their middle (weather framework W3.3 and W3.6)."),
 			settings::Field{ "CloudNoiseBlur", "Cloud noise blur", &Settings::cloudNoiseBlur, {}, settings::Range{ 0.25f, 16.0f } }.Help("Width the cloud noise is filtered over, in pixels: higher is softer and steadier, lower is sharper and noisier."),
 			settings::Field{ "CloudLayerPull", "Follow the game's clouds", &Settings::cloudLayerPull, {}, settings::Range{ 0.0f, 1.0f } }.Help("How far the coverage follows the share of sky the weather's own 2D cloud layers cover (needs Cloud Shadows; only while the 2D layers stay)."),
 			settings::Field{ "CloudDistance", "Cloud distance", &Settings::cloudDistance, {}, settings::Range{ 10.0f, 200.0f } }.Help("Kilometres to the farthest traced cloud; they fade out before it."),
@@ -320,7 +311,6 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudCurl", "Cloud edge swirl", &Settings::cloudCurl, {}, settings::Range{ 0.0f, 0.5f } }.Help("Kilometres the edge noise is swirled by (strongest at the base): breaks straight edges and adds turbulence; 0 leaves it off."),
 			settings::Field{ "CloudPenetration", "Cloud light penetration", &Settings::cloudPenetration, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much sunlight reaches deep into the clouds through forward scattering (the light falls off four times slower for this share): lit, luminous clouds and glowing edges against the sun; 0 leaves the plain falloff."),
 			settings::Field{ "CloudSkyOcclusion", "Cloud sky occlusion", &Settings::cloudSkyOcclusion, {}, settings::Range{ 0.0f, 3.0f } }.Help("How much the cloud above a point dims the sky light reaching it: bright tops, darker bases and cores; 0 dims it by height only."),
-			settings::Field{ "CloudMultipleFalloff", "Cloud light falloff", &Settings::cloudMultipleFalloff, {}, settings::Range{ 0.5f, 3.0f } }.Help("How fast the light diffused through a cloud falls off with depth: higher keeps the lit side bright and the shadowed side dark; 1 is two-stream diffusion."),
 			settings::Field{ "CloudPowder", "Cloud powder", &Settings::cloudPowder, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much dimmer the diffused light is right at a lit surface than a little inside it (HZD's powdered sugar look): rounded lobes with darker rims and brighter folds; 0 leaves it out."),
 			settings::Field{ "CloudLightErosion", "Cloud light sample erosion", &Settings::cloudLightErosion, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much the light sees the cloud that is drawn: the cheap density samples toward the light and the sky take the edge noise's mean erosion, and the light samples within a lobe's size take the edge noise itself, so the lobes shade one another. Without it the light sees a fatter, smooth cloud whose outer shell shadows the lit faces too, and the clouds turn one even grey; 0 leaves it off."),
 			settings::Field{ "CloudLightSamples", "Cloud light samples", &Settings::cloudLightSamples, {}, settings::Range{ 3u, 12u } }.Help("Density samples toward the light at each step, at doubling distances: more reach farther or, with a shorter first step, resolve smaller lobes."),
@@ -329,12 +319,9 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudDeepTint", "Cloud deep light colour", &Settings::cloudDeepTint, {}, settings::Range{ 0.0f, 1.0f } }.Help("How far the light diffused deep inside a cloud takes the colour of the sky light around it instead of the sun's: thick decks and the bases of large clouds go the grey of an overcast instead of the sun's warmth. 0 keeps the sun's colour throughout. An art parameter, not physics (weather framework W3.3 step 6): light scattered many times keeps the colour of the light that went in, the sun's and the sky's by their strength (the sky's comes in apart, as the clouds' sky light, and at noon the sun's diffused light outshines it tenfold), so physically this is 0; 0.5 was set to make decks as grey as NAC's (2026-12-01). A weather variable, so a weather or template can set its own."),
 			settings::Field{ "CloudForwardPeak", "Forward peak lights as the sun", &Settings::cloudForwardPeak }.Help("Half of what a cloud takes from a beam is diffraction, which stays within a degree or two of the sun (for droplets and ice crystals much larger than the wavelength), so it lights the ground and the clouds below as the sun itself does. With it the cloud shadows, the high cloud sheets' and the cloud deck's direct light cross only the other half of their optical depth (the droplet phase function's own share outside its peak, Jendersie and d'Eon 2023), as delta-M scaling does: shadows stay under thin cirrostratus and altostratus and at the thin edges of cumulus, and the clouds below a thin veil keep their sunlight. What is seen does not change: the sheets and the sun's disc in the sky take the whole optical depth, the aureole stays drawn. Weather framework W3.6, off until reviewed."),
 			settings::Field{ "CloudDeckAirLight", "Air light over the cloud deck", &Settings::cloudDeckAirLight }.Help("The air above a cloud deck sends part of the light the deck's bright top reflects back down onto it, more of the blue (Rayleigh scattering): the sky's light over the deck is the clear sky's with the ground's bounce off the air replaced by the deck top's, the surface-atmosphere coupling 1 / (1 - S R) (Tanre et al. 1979; the 6S code), S the air's spherical albedo over the deck from its scattering optical depth (the deck's delta-Eddington). Without it the light under the deck kept the colour of the clear day's light over it, warmer and dimmer than the volumetric clouds draw the deck (weather framework W3.7 review item 6: blue/red 0.93 against 0.99), where overcast skies are bluer than clear daylight (Lee and Hernandez-Andres 2005). The fog, the ground's ambient and the deck's dome take the light under the deck. Weather framework W3.7, off until reviewed."),
-			settings::Field{ "CloudDiffusion", "Cloud light by diffusion", &Settings::cloudDiffusion }.Help("The light scattered many times inside the volumetric clouds follows diffusion theory, the cloud deck's two-stream solution: about a point it is brightest where much cloud lies beyond it to send the light back (4 times the sunlight just under a thick cloud's lit face), falls to twice the light the cloud passes at its base, and flows on along the light, so a base seen from below shines as a deck's does (the CIE overcast zenith) and a thin wisp, which scatters little, stays dim. It replaces Cloud multiple scattering's lit-face fluence (3.4) applied everywhere, which left thick clouds' sides and bases a quarter to a half darker than the theory and lit thin wisps as thick ones. The middle and high cloud sheets take the same formula (W3.6), as a slab seen at its middle with their particles' asymmetry (droplets in the middle sheet, ice in the high one), so a thin cirrostratus veil stays translucent instead of shining as a thick cloud's lit face. Weather framework W3.3, off until reviewed."),
 			settings::Field{ "CloudEdgeSharpness", "Cloud edge sharpness", &Settings::cloudEdgeSharpness, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much narrower the clouds' edges are, from clear to opaque (up to a tenth of the noise's ramp): crisper outlines and lobes; less toward the base, whose wisps stay soft. 0 leaves the noise's ramp."),
 			settings::Field{ "CloudDebugView", "Cloud debug view", &Settings::cloudDebugView, {}, settings::Range{ 0u, 4u } }.Help("Development aid: 1 the optical depth toward the light (red within 2, green within 10, blue within 50), 2 the light alone, 3 the sky light alone, 4 the opacity alone (an even grey cloud: the outline's sharpness); 0 off."),
 			settings::Field{ "CloudDetailFine", "Cloud fine detail", &Settings::cloudDetailFine, {}, settings::Range{ 0.0f, 1.0f } }.Help("A finer octave of the edge noise (a third of its tile) mixed into the erosion: texture within the lobes; it fades out with distance. 0 leaves it out."),
-			settings::Field{ "CloudForwardScattering", "Cloud forward glow", &Settings::cloudForwardScattering, {}, settings::Range{ 0.0f, 0.8f } }.Help("How much the light diffused through a cloud keeps going forward: clouds between you and the sun glow, their thin edges most (the silver lining); 0 scatters it evenly."),
-			settings::Field{ "CloudForwardFade", "Cloud forward glow depth", &Settings::cloudForwardFade, {}, settings::Range{ 0.0f, 64.0f } }.Help("Optical depth over which the forward glow fades into the cloud: small keeps it to the thin edges against the sun (a silver lining), 0 lets it grow with depth instead (whole clouds glow against the sun)."),
 			settings::Field{ "CloudResolution", "Cloud resolution", &Settings::cloudResolution, {}, settings::Range{ 0u, 1u } }.Help("0: the clouds accumulate at half the screen's resolution (traced at a quarter); 1: at the full resolution (traced at half), sharper and about four times the trace's cost."),
 			settings::Field{ "CloudFreeze", "Freeze the clouds", &Settings::cloudFreeze }.Help("Development aid: the clouds stop drifting with the wind and stay the same between captures."),
 			settings::Field{ "CloudCapture", "Capture cloud frames", &Settings::cloudCapture, {}, settings::Range{ 0u, 999999u } }.Help("Development aid: each new value copies the next 16 consecutive frames of the clouds' history, its opacity and the trace to Documents/My Games/Fallout4/F4SE/FO4CommunityShaders/captures/clouds/<value> as raw half floats, with a manifest (the motion tests read them); 0 off."),
@@ -347,7 +334,7 @@ namespace cs::features::atmosphere
 	// user reviewed on 2026-12-03 in SkinTests/refs/weather_overrides_list.md): looks that change with the weather and
 	// blend smoothly through a transition. Not quality or cost, development, interiors, calibration, what would move the sun
 	// or rescale the noise in a transition, nor what the clouds block already sets per weather.
-	inline constexpr std::array<std::string_view, 35> kWeatherVariables{
+	inline constexpr std::array<std::string_view, 34> kWeatherVariables{
 		// Sky, sun and atmosphere.
 		"SkyBrightness", "AuthoredBlend", "WeatherSkyBlend", "AuthoredBrightness", "CloudRelight", "SunGlare", "Haze", "GroundAlbedo",
 		// Who decides the sun (W2's authority switches), so a switch can be on for some weathers or templates only.
@@ -358,7 +345,7 @@ namespace cs::features::atmosphere
 		// The clouds' shape, edges and the altocumulus photograph.
 		"CloudBodyFill", "CloudBodyTop", "CloudFragments", "CloudDetail", "CloudCurl", "CloudEdgeSharpness", "CloudDetailFine", "CloudMidTexture",
 		// The clouds' brightness and colour.
-		"CloudAmbient", "CloudMultipleScattering", "CloudDeepTint", "CloudForwardScattering"
+		"CloudAmbient", "CloudMultipleScattering", "CloudDeepTint"
 	};
 
 	// The weather variables' kinds (weather framework W3.7, weather::VariableKind; SkinTests/refs/w3_design.md section 十三).

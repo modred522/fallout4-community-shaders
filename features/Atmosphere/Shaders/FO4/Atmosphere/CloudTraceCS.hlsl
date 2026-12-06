@@ -307,18 +307,14 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, int a_sh
 	const float opacity = 1.0 - exp(-share * depth / mu);
 	const float lightDepth = (0.5 * depth + 0.5 * farDepth) / elevation;
 	const float lightCos = dot(a_dir, lightDir);
-	float multiple = CloudMarch.w / (1.0 + 0.11 * lightDepth) / (4.0 * Clouds::PI);
-	// CloudDiffusion (CloudDetail3.z; W3.6 step 4): the volumetric clouds' diffusion formula (March), the slab seen at its
-	// middle, half its optical depth along the light on either side, with its particles' asymmetry (droplets 0.85 in the
-	// middle sheet, ice 0.75 in the high one): a thin veil holds little diffused light, a thick altostratus's base shines as
-	// the deck's. The build-up just under the lit face (CloudShade.w) as the volumetric clouds take it.
-	[branch] if (CloudDetail3.z > 0.5)
-	{
-		const float g = a_sheet == 0 ? 0.85 : 0.75;
-		const float side = 0.375 * (1.0 - g) * lightDepth;
-		const float flow = max(2.0 * (1.0 + 2.0 * side) + 3.0 * g * lightCos, 0.0) / (1.0 + 2.0 * side);
-		multiple = (1.0 - exp(-lightDepth)) * flow / (4.0 * Clouds::PI) * (1.0 - CloudShade.w * exp(-lightDepth / 3.0));
-	}
+	// The volumetric clouds' diffusion formula (March; W3.6 step 4), the slab seen at its middle, half its optical depth
+	// along the light on either side, with its particles' asymmetry (droplets 0.85 in the middle sheet, ice 0.75 in the high
+	// one): a thin veil holds little diffused light, a thick altostratus's base shines as the deck's. The build-up just under
+	// the lit face (CloudShade.w) as the volumetric clouds take it; CloudMarch.w the art scale (CloudMultipleScattering).
+	const float g = a_sheet == 0 ? 0.85 : 0.75;
+	const float side = 0.375 * (1.0 - g) * lightDepth;
+	const float flow = max(2.0 * (1.0 + 2.0 * side) + 3.0 * g * lightCos, 0.0) / (1.0 + 2.0 * side);
+	const float multiple = CloudMarch.w * (1.0 - exp(-lightDepth)) * flow / (4.0 * Clouds::PI) * (1.0 - CloudShade.w * exp(-lightDepth / 3.0));
 	// The high sheet is ice (CloudIcePhase): the ice crystals' phase function, with the halo, per channel.
 	float3 phase = (peakFree ? Clouds::PhaseOutsidePeak(lightCos) : Clouds::Phase(lightCos, 1.0)).xxx;
 	[branch] if (a_sheet == 1 && CloudIceGenera.w > 0.5) phase = Clouds::IcePhase(lightCos, pristine / depth, peakFree);
@@ -420,7 +416,7 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 		// moonlit clouds near black against NAC's nights.
 		const float3 ambient = CloudSkyLight(dir);
 		const float extinction = CloudWeather.z;
-		const float msStrength = CloudMarch.w;
+		const float msStrength = CloudMarch.w;  // the art scale on the diffused light (CloudMultipleScattering, 1: the theory)
 		const float thickness = CloudShell.y - CloudShell.x;
 		// A closed deck's mean density and its top (km above sea level; Clouds::DeckGradient's top, a fifth below it for the
 		// cells' relief): the light's optical depth past the samples' reach. The deck only closes past half its share (the
@@ -504,24 +500,9 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 					lightTransmittance = Atmosphere::SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, dot(position, lightDir) / r) * lightColor;
 					lightT = t;
 				}
-				// Single scattering through the cloud toward the light, plus the multiply scattered light: for an
-				// optically thick, conservative medium the diffuse transmission falls as 1 / (1 + 0.75 (1 - g) tau)
-				// (two-stream diffusion, g about 0.85 for droplets), scattered about isotropically. Octave sums
-				// (Wrenninge) lose most of this energy in thick clouds, which then render as storm grey. Near the lit
-				// surface the diffusive field's fluence is two to three times the incident flux, so the isotropic share
-				// 1 / (4 pi) is scaled by CloudMarch.w (3.4 by default: a thick cloud's lit face reflects about 0.85 of the light).
-				// The falloff's exponent (CloudShade.z: 1 is the diffusion formula above) and the build-up just below a lit surface,
-				// where fewer scattered paths have joined yet (HZD 2015's powdered sugar look: rounded lobes with darker rims).
-				const float diffuse = pow(1.0 + 0.11 * lightDepth, -CloudShade.z) * (1.0 - CloudShade.w * exp(-lightDepth / 1.5));
-				// The diffused light keeps part of the droplets' forward bias (Wrenninge 2013 lowers the eccentricity per scattering
-				// order, UE5 likewise): after a few scatterings, where the light has crossed a thin part of the cloud (an edge
-				// against the sun), it still goes on forward; deep inside, after many, it has turned about even. So the thin edges
-				// between the camera and the sun glow brightest (the silver lining) and the thick body less. The lobe only adds over
-				// the even scattering (as Nubis 2017 adds its silver lining lobe by a max): alone it took light from the back angles
-				// and greyed the clouds seen with the sun behind the camera.
-				const float diffusedPhase = max(1.0 / (4.0 * Clouds::PI), Clouds::HenyeyGreenstein(CloudDetail.y * (1.0 - exp(-lightDepth / 2.0)) * (CloudDetail.x > 0.0 ? exp(-lightDepth / CloudDetail.x) : 1.0), lightCos));
-				float multiple = msStrength * diffuse * diffusedPhase;
-				// CloudDiffusion (CloudDetail3.z; W3.3 step 4b): diffusion theory, the cloud deck's two-stream solution
+				// Single scattering through the cloud toward the light, plus the multiply scattered light from diffusion theory
+				// (W3.3 step 4b; octave sums (Wrenninge) lose most of this energy in thick clouds, which then render as storm
+				// grey), the cloud deck's two-stream solution
 				// (features/Atmosphere/src/CloudDeck.h) taken along the light through the point. With a = 3/4 (1 - g) times the
 				// optical depth toward the light and b the same beyond the point, a conservative slab's fluence is 2 F (1 + 2b) /
 				// (1 + a + b) (4 F just under a thick slab's lit face, 2 T F at its base, T = 1 / (1 + a + b)) and its net flux T F
@@ -530,7 +511,7 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 				// from below shines 2.5 times the mean (the Eddington solution's zenith radiance, the CIE overcast zenith the deck
 				// takes) and a lit face as a white Lambertian surface. A slab thin enough to scatter little holds little of it: times
 				// 1 - exp(-(optical depth toward the light and beyond)). The build-up just under a lit surface (CloudShade.w) stays.
-				[branch] if (CloudDetail3.z > 0.5)
+				float multiple;
 				{
 					float beyond = 0.0, last = 0.0;
 					[unroll] for (int k = 0; k < 3; ++k)
@@ -550,7 +531,7 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 					const float dropletG = 0.85;
 					const float toward = 0.75 * (1.0 - dropletG) * lightDepth, past = 0.75 * (1.0 - dropletG) * beyond;
 					const float flow = max(2.0 * (1.0 + 2.0 * past) + 3.0 * dropletG * lightCos, 0.0) / (1.0 + toward + past);
-					multiple = (1.0 - exp(-(lightDepth + beyond))) * flow / (4.0 * Clouds::PI) * (1.0 - CloudShade.w * exp(-lightDepth / 1.5));
+					multiple = msStrength * (1.0 - exp(-(lightDepth + beyond))) * flow / (4.0 * Clouds::PI) * (1.0 - CloudShade.w * exp(-lightDepth / 1.5));
 				}
 				// Nubis 2017's attenuation clamp: a share of the light falls off four times slower, the forward-scattered light that
 				// reaches deep into a cloud and through its thin edges (plain Beer's law leaves a backlit edge, crossed by a few

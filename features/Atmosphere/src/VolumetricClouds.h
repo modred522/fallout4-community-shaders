@@ -54,15 +54,13 @@ namespace cs::features::atmosphere
 		// The share of the clouds' optical depth the beam that lights the scene crosses (CloudForwardPeak; 1: all of it).
 		float beamShare = 1.0f;
 		float curl = 0.0f;                                // the swirl of the edges' detail noise (km)
-		float penetration = 0.0f, forwardFade = 16.0f;    // the light's deep share; the depth the forward glow fades over
-		float forwardScattering = 0.0f;                   // the diffused light's eccentricity
+		float penetration = 0.0f;                         // the light's deep share
 		float skyOcclusion = 0.0f, groundBounce = 0.0f;   // the sky light's occlusion by the cloud above; the ground's albedo
-		float multipleFalloff = 1.0f, powder = 0.0f;      // the diffused light's falloff exponent; its build-up below the surface
+		float powder = 0.0f;                              // the diffused light's build-up below a lit surface
 		float detailFine = 0.0f;                          // the edge noise's finer octave
 		float lightErosion = 0.0f, debugView = 0.0f;      // the cheap samples' share of the mean erosion; the development view
 		float skyDirection = 0.0f, edgeSharpness = 0.0f;  // the view-facing sky light's share; the edge's narrowing
 		float deepTint = 0.0f;                            // the deep diffused light's turn to the sky light's colour
-		bool diffusion = false;                           // the multiply scattered light from diffusion theory (CloudDiffusion)
 		bool lowSunShadows = false;                       // the surfaces' shadows down to the horizon (GroundSunFromModel)
 		bool cloudCellSize = false;                       // W0 review: the weather map averages a cloud's size over its cells
 		std::uint32_t capture = 0;                        // development: a new value captures the next frames (CloudCapture)

@@ -132,13 +132,9 @@ namespace cs::features
 			field(&Settings::cloudSkyOcclusion, { .format = "%.2f" });
 			field(&Settings::cloudSkyDirection, { .format = "%.2f" });
 			field(&Settings::cloudMultipleScattering, { .format = "%.2f" });
-			field(&Settings::cloudMultipleFalloff, { .format = "%.2f" });
 			field(&Settings::cloudPenetration, { .format = "%.2f" });
-			field(&Settings::cloudForwardScattering, { .format = "%.2f" });
-			field(&Settings::cloudForwardFade, { .format = "%.1f" });
 			field(&Settings::cloudPowder, { .format = "%.2f" });
 			field(&Settings::cloudDeepTint, { .format = "%.2f" });
-			field(&Settings::cloudDiffusion);
 			field(&Settings::cloudForwardPeak);
 			field(&Settings::cloudLightErosion, { .format = "%.2f" });
 			field(&Settings::cloudHighShading, { .format = "%.2f" });

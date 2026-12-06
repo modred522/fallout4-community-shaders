@@ -44,22 +44,18 @@ cbuffer VolumetricClouds : register(b0)
 	// The high layers: x the altocumulus patches' share of the sky (0: none), y its photograph (array slice), z the cirrus
 	// patches' share, w how much of the photographs' own shading lies over the lighting.
 	float4 CloudHigh;
-	// The edges' detail and the light's: x the optical depth the forward glow fades over (0: it grows with depth instead), z
-	// the swirl of the detail noise's samples (km),
-	// w the light's deep share (Nubis 2017's attenuation clamp), y the diffused light's eccentricity where it has crossed the
-	// cloud (Wrenninge's octaves, UE5's multiple scattering eccentricity).
+	// The edges' detail and the light's: z the swirl of the detail noise's samples (km), w the light's deep share (Nubis
+	// 2017's attenuation clamp); x and y free (the old diffused light's forward lobe, gone in W3's switch-over).
 	float4 CloudDetail;
 	// The clouds' shading: x the sky light's occlusion by the cloud above a point (0: by height only), y the ground's albedo
-	// lighting the bases from below, z the diffused light's falloff exponent (1: two-stream diffusion), w its build-up below
-	// a lit surface (HZD's powder).
+	// lighting the bases from below, w the diffused light's build-up below a lit surface (HZD's powder); z free.
 	float4 CloudShade;
 	// More detail: x the edge noise's finer octave (a third of its tile) mixed into the erosion, y the cheap samples' share
 	// of the edge noise's mean erosion, z the development view (1 the optical depth toward the light, 2 the light alone,
 	// 3 the sky light alone, 4 the opacity), w the share of the sky light on a surface facing back along the view over the sphere's mean.
 	float4 CloudDetail2;
 	// x the edge sharpness (the ramp from clear to opaque narrowed up to tenfold), y how far the diffused light deep in a
-	// cloud turns to the sky light's colour, z the multiply scattered light by diffusion theory (CloudDiffusion), w the
-	// surfaces' shadows down to the horizon (GroundSunFromModel).
+	// cloud turns to the sky light's colour, w the surfaces' shadows down to the horizon (GroundSunFromModel); z free.
 	float4 CloudDetail3;
 	// The middle and high clouds by genus (High clouds by genus, weather framework W3.6; CloudTraceCS.hlsl HighLayer), each
 	// genus's share of the sky and its optical depth where thickest: x, y altocumulus, z, w altostratus.
