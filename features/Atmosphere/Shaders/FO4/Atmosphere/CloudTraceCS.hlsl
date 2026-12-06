@@ -284,8 +284,20 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, int a_sh
 	[branch] if (depth <= 0.0) return 0.0;
 	const float opacity = 1.0 - exp(-depth / mu);
 	const float lightDepth = (0.5 * depth + 0.5 * farDepth) / elevation;
-	const float diffuse = 1.0 / (1.0 + 0.11 * lightDepth);
-	const float scatter = exp(-lightDepth) * Clouds::Phase(dot(a_dir, lightDir), 1.0) + CloudMarch.w * diffuse / (4.0 * Clouds::PI);
+	const float lightCos = dot(a_dir, lightDir);
+	float multiple = CloudMarch.w / (1.0 + 0.11 * lightDepth) / (4.0 * Clouds::PI);
+	// CloudDiffusion (CloudDetail3.z; W3.6 step 4): the volumetric clouds' diffusion formula (March), the slab seen at its
+	// middle, half its optical depth along the light on either side, with its particles' asymmetry (droplets 0.85 in the
+	// middle sheet, ice 0.75 in the high one): a thin veil holds little diffused light, a thick altostratus's base shines as
+	// the deck's. The build-up just under the lit face (CloudShade.w) as the volumetric clouds take it.
+	[branch] if (CloudDetail3.z > 0.5)
+	{
+		const float g = a_sheet == 0 ? 0.85 : 0.75;
+		const float side = 0.375 * (1.0 - g) * lightDepth;
+		const float flow = max(2.0 * (1.0 + 2.0 * side) + 3.0 * g * lightCos, 0.0) / (1.0 + 2.0 * side);
+		multiple = (1.0 - exp(-lightDepth)) * flow / (4.0 * Clouds::PI) * (1.0 - CloudShade.w * exp(-lightDepth / 3.0));
+	}
+	const float scatter = exp(-lightDepth) * Clouds::Phase(lightCos, 1.0) + multiple;
 	const float3 lightTransmittance = Atmosphere::SunTransmittance(AtmosphereTransmittance, LinearSampler, a_p, r, dot(position, lightDir) / r);
 	// The light about the sheet without the sheets (texel 8, texel 0's without CloudSheetLight): it does not take its own.
 	const float3 ambient = lerp(AtmosphereAmbient.Load(int3(8, 0, 0)).rgb, f.gameAmbient, f.gameAmbientShare) * CloudLighting.x;
