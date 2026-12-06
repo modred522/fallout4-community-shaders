@@ -43,6 +43,7 @@ namespace cs::features::atmosphere
 		// depth where thickest (altocumulus, altostratus, cirrus, cirrostratus, cirrocumulus) and the textures chosen for the
 		// four in UpperGeneraTextures (altostratus, cirrus, cirrostratus, cirrocumulus; kUpperGeneraFiles).
 		bool upperGenera = false;
+		bool sheetLight = false;  // the sheets pass the light to what lies below them (CloudSheetLight, W3.6 step 2)
 		std::array<float, 5> generaShare{}, generaDepth{};
 		std::array<std::uint32_t, 4> generaTexture{};
 		float accumulation = 0.9f;
@@ -111,6 +112,9 @@ namespace cs::features::atmosphere
 		// This frame's history over the main view (premultiplied radiance, transmittance), which the composite draws over
 		// the sky; null when nothing was traced this frame.
 		[[nodiscard]] ID3D11ShaderResourceView* CloudHistory() const noexcept { return _traced && _historyValid ? _history[_historyIndex]->srv.get() : nullptr; }
+		// The middle and high sheets in the sky ambient's directions and their opacity along the lights, as the last trace drew
+		// them (CS_SheetSky, CloudSheetLight), for the next frame's ambient (LutCS.hlsl SheetSky); null when it did not.
+		[[nodiscard]] ID3D11ShaderResourceView* SheetSky() const noexcept { return _sheetSkyValid ? _sheetSky->srv.get() : nullptr; }
 		// Also drops the occlusion cube and the off-screen cloud cube, so no old shadows or reflections follow a cut.
 		void Invalidate() noexcept
 		{
@@ -118,6 +122,7 @@ namespace cs::features::atmosphere
 			_historyValid = false;
 			_occlusionReady = false;
 			_cloudCubeFaces = 0;
+			_sheetSkyValid = false;
 		}
 		// Recompiles every shader from disk and rebuilds the noise; false (the previous shaders stay) on a compile failure.
 		bool ReloadShaders();
@@ -141,6 +146,8 @@ namespace cs::features::atmosphere
 		static constexpr UINT kUpperGeneraSlices = 4;
 		// Loads the chosen textures when they are not the loaded ones; false while they cannot be.
 		bool EnsureUpperGenera(ID3D11DeviceContext* a_context, const std::array<std::uint32_t, kUpperGeneraSlices>& a_choice);
+		// The sheets' textures for a pass that reads them (bound: true; false unbinds).
+		void BindSheets(ID3D11DeviceContext* a_context, bool a_bind);
 		static constexpr UINT kShapeSlabs = 8;  // the shape noise builds over this many frames
 
 		using TraceCB = CloudTraceConstants;
@@ -186,6 +193,12 @@ namespace cs::features::atmosphere
 		winrt::com_ptr<ID3D11ShaderResourceView> _upperGenera;
 		std::array<std::uint32_t, kUpperGeneraSlices> _upperGeneraChoice{};
 		bool _upperGeneraFailed = false;
+		// The sheets in the sky ambient's 64 directions, texel 64 their opacity along the lights (CS_SheetSky; CloudTraceCS u6).
+		static constexpr UINT kSheetSkyTexels = 65;
+		static constexpr UINT kSheetSkySlot = 6;
+		winrt::com_ptr<ID3D11ComputeShader> _sheetSkyCS;
+		std::unique_ptr<buffer::Texture2D> _sheetSky;
+		bool _sheetSkyValid = false;
 		winrt::com_ptr<ID3D11PixelShader> _compositePS;
 		std::unique_ptr<buffer::ConstantBuffer> _traceCB, _noiseCB;
 		std::unique_ptr<buffer::Texture3D> _shape, _detail;

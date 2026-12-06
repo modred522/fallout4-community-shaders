@@ -301,12 +301,13 @@ namespace cs::features
 		CompilePasses();
 
 		// Texel 0 the mean radiance over the sphere, 1-3 its first moment per axis (L1 harmonics: the clouds' sky light by direction),
-		// 4 the light on a level white surface above the clouds (an overcast deck's colour).
-		_ambient = cs::render::CreateComputeTexture(8, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, "Atmosphere/Ambient");
+		// 4 the light on a level white surface above the clouds (an overcast deck's colour), 5-7 the light under the deck, 8 the
+		// mean without the middle and high sheets (their own light).
+		_ambient = cs::render::CreateComputeTexture(kAmbientTexels, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, "Atmosphere/Ambient");
 		{
 			// AmbientFromModel's copies of it, read back without waiting.
 			D3D11_TEXTURE2D_DESC staging{};
-			staging.Width = 8;
+			staging.Width = kAmbientTexels;
 			staging.Height = 1;
 			staging.MipLevels = 1;
 			staging.ArraySize = 1;

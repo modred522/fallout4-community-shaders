@@ -562,7 +562,12 @@ namespace cs::features
 		}
 		if (_ambientCS && _ambient) {
 			cs::render::annotation::ScopedEvent event("Atmosphere::Ambient");
+			// The sheets as the clouds drew them the frame before (CloudSheetLight), or none.
+			ID3D11ShaderResourceView* sheets = _volumetricClouds ? _volumetricClouds->SheetSky() : nullptr;
+			a_context->CSSetShaderResources(3, 1, &sheets);
 			pass(_ambientCS.get(), { _transmittance->srv.get(), _multiScattering->srv.get(), _skyViewSRV.get() }, 3, _ambient->uav.get(), 1, 1, 1);
+			sheets = nullptr;
+			a_context->CSSetShaderResources(3, 1, &sheets);
 			_ambientValid = true;
 			ReadBackAmbient(a_context);
 		}

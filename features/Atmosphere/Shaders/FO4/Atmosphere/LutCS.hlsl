@@ -16,6 +16,10 @@ cbuffer AtmosphereLut : register(b0)
 Texture2D<float4> TransmittanceLut : register(t0);
 Texture2D<float4> MultiScatteringLut : register(t1);
 Texture2DArray<float4> SkyViewLut : register(t2);
+// The middle and high cloud sheets in the ambient pass's directions as the sky draws them, premultiplied radiance and
+// opacity (CloudTraceCS.hlsl CS_SheetSky, the frame before; CloudSheetLight, weather framework W3.6 step 2); texel 64
+// their opacity along the sun (x) and the moon (y) from the camera. Unbound without CloudSheetLight: zero, no sheets.
+Texture2D<float4> SheetSky : register(t3);
 SamplerState LutSampler : register(s0);
 
 RWTexture2D<float4> OutTransmittance : register(u0);
@@ -156,26 +160,30 @@ static const uint kMultiScatteringSteps = 20;
 // mean of the radiance times the direction, per axis) in texels 1-3, the L1 harmonics the clouds take their sky light
 // by direction from (E(n) / pi = M0 + 2 M1.n); in texel 4 the light on a level white surface above the clouds, which a
 // cloud deck passes on (Fog.hlsli DeckLight); in texels 5-7 the light under the cloud deck (CloudDeckSky,
-// FO4/Atmosphere/Deck.hlsli). One group of 64 stratified directions over the upper hemisphere.
+// FO4/Atmosphere/Deck.hlsli). The sky holds the middle and high sheets as it draws them, and the beams pass through them
+// (SheetSky, CloudSheetLight); texel 8 is texel 0 without them, the light about the sheets themselves (CloudTraceCS.hlsl
+// HighLayer), which do not take their own. One group of 64 stratified directions over the upper hemisphere
+// (Atmosphere::AmbientDirection).
 groupshared float3 AmbientSum[64];
+groupshared float3 ClearSum[64];
 groupshared float3 MomentX[64];
 groupshared float3 MomentY[64];
 groupshared float3 MomentZ[64];
 
 [numthreads(64, 1, 1)] void CS_SkyAmbient(uint a_index : SV_GroupIndex) {
 	const Atmosphere::Params p = Atmosphere::MakeParams(AtmosphereData);
-	const float cosTheta = ((a_index / 8) + 0.5) / 8.0;
-	const float sinTheta = sqrt(max(1.0 - cosTheta * cosTheta, 0.0));
-	const float phi = 2.0 * Atmosphere::PI * ((a_index % 8) + 0.5) / 8.0;
-	const float3 dir = float3(sinTheta * cos(phi), sinTheta * sin(phi), cosTheta);
+	const float3 dir = Atmosphere::AmbientDirection(a_index);
 	const float r = Atmosphere::CameraRadius(p);
 	const Atmosphere::Frame f = Atmosphere::MakeFrame(AtmosphereData);
 	const float3 sunDir = f.skySun;
 	const float3 moonDir = f.moonDirection;
 	const float3 sky = Atmosphere::SkyView(SkyViewLut, LutSampler, p, dir, sunDir, 0.0) * f.sunIlluminance +
 	                   Atmosphere::SkyView(SkyViewLut, LutSampler, p, dir, moonDir, 1.0) * f.moonIlluminance;
-	const float3 radiance = sky * f.skyRadianceScale + f.airglow;
+	const float3 clear = sky * f.skyRadianceScale + f.airglow;
+	const float4 sheet = SheetSky.Load(int3(a_index, 0, 0));
+	const float3 radiance = clear * (1.0 - sheet.a) + sheet.rgb;
 	AmbientSum[a_index] = radiance;
+	ClearSum[a_index] = clear;
 	MomentX[a_index] = radiance * dir.x;
 	MomentY[a_index] = radiance * dir.y;
 	MomentZ[a_index] = radiance * dir.z;
@@ -183,6 +191,7 @@ groupshared float3 MomentZ[64];
 	for (uint stride = 32; stride > 0; stride >>= 1) {
 		if (a_index < stride) {
 			AmbientSum[a_index] += AmbientSum[a_index + stride];
+			ClearSum[a_index] += ClearSum[a_index + stride];
 			MomentX[a_index] += MomentX[a_index + stride];
 			MomentY[a_index] += MomentY[a_index + stride];
 			MomentZ[a_index] += MomentZ[a_index + stride];
@@ -192,8 +201,11 @@ groupshared float3 MomentZ[64];
 	if (a_index == 0) {
 		const float3 skyMean = AmbientSum[0] / 64.0;
 		// FO4 radiance of the ground: albedo * (direct illuminance + the sky's irradiance over pi times pi).
-		const float3 sunTop = f.sunIlluminance * Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, sunDir.z) * saturate(sunDir.z);
-		const float3 moonTop = f.moonIlluminance * Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, moonDir.z) * saturate(moonDir.z);
+		const float3 sunClear = f.sunIlluminance * Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, sunDir.z) * saturate(sunDir.z);
+		const float3 moonClear = f.moonIlluminance * Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, moonDir.z) * saturate(moonDir.z);
+		const float2 sheetsPass = 1.0 - SheetSky.Load(int3(64, 0, 0)).xy;
+		const float3 sunTop = sunClear * sheetsPass.x;
+		const float3 moonTop = moonClear * sheetsPass.y;
 		const float3 direct = sunTop + moonTop;
 		const float3 ground = p.groundAlbedo * (direct + skyMean);
 		OutAmbient[uint2(0, 0)] = float4(0.5 * (skyMean + ground), 1.0);
@@ -213,5 +225,7 @@ groupshared float3 MomentZ[64];
 		OutAmbient[uint2(5, 0)] = float4(under.down, 1.0);
 		OutAmbient[uint2(6, 0)] = float4(under.mean, 1.0);
 		OutAmbient[uint2(7, 0)] = float4(under.moment, 1.0);
+		const float3 clearMean = ClearSum[0] / 64.0;
+		OutAmbient[uint2(8, 0)] = float4(0.5 * (clearMean + p.groundAlbedo * (sunClear + moonClear + clearMean)), 1.0);
 	}
 }

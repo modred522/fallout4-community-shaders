@@ -204,6 +204,8 @@ namespace cs::features
 		static constexpr UINT kAerialSize = 32;
 		// Aerial perspective reach (km): FO4's farthest LOD views stay within it.
 		static constexpr float kAerialDistance = 24.0f;
+		// The ambient texture's texels (LutCS.hlsl CS_SkyAmbient).
+		static constexpr UINT kAmbientTexels = 9;
 		std::unique_ptr<buffer::Texture2D> _ambient;
 		winrt::com_ptr<ID3D11Texture3D> _aerial;
 		winrt::com_ptr<ID3D11ShaderResourceView> _aerialSRV;

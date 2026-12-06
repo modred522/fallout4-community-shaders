@@ -65,7 +65,8 @@ cbuffer VolumetricClouds : register(b0)
 	float4 CloudMiddleGenera;
 	// x, y cirrus, z, w cirrostratus.
 	float4 CloudHighGenera;
-	// x, y cirrocumulus; z 1 draws the sheets by genus (else CloudHigh's altocumulus and cirrus), w reserved.
+	// x, y cirrocumulus; z 1 draws the sheets by genus (else CloudHigh's altocumulus and cirrus), w 1 lets the sheets pass the
+	// light to what lies below them (CloudSheetLight: the shadows, the volumetric clouds, the middle sheet, the sky's ambient).
 	float4 CloudUpperGenera;
 };
 

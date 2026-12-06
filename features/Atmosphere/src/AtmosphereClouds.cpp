@@ -111,6 +111,7 @@ namespace cs::features
 		inputs.cirrus = highLayers ? _inputs.cloudCirrus : 0.0f;
 		inputs.highShading = _settings.cloudHighShading;
 		inputs.upperGenera = highLayers && _settings.cloudUpperGenera;
+		inputs.sheetLight = highLayers && _settings.cloudSheetLight;
 		inputs.generaShare = _inputs.cloudGeneraShare;
 		inputs.generaDepth = _inputs.cloudGeneraDepth;
 		inputs.generaTexture = { _settings.cloudAltostratusTexture, _settings.cloudCirrusTexture, _settings.cloudCirrostratusTexture, _settings.cloudCirrocumulusTexture };

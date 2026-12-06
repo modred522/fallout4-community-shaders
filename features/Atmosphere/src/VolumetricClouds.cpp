@@ -89,8 +89,9 @@ namespace cs::features::atmosphere
 		auto shadowMap = CompileCompute("Atmosphere/CloudShadowMap.CS", "CS_CloudShadowMap", kTracePath, substrate);
 		auto cloudCube = CompileCompute("Atmosphere/CloudCube.CS", "CS_CloudCube", kTracePath, substrate);
 		auto occlusionCopy = CompileCompute("Atmosphere/CloudShadowCubeCopy.CS", "CS_CloudShadowCubeCopy", kTracePath, substrate);
+		auto sheetSky = CompileCompute("Atmosphere/SheetSky.CS", "CS_SheetSky", kTracePath, substrate);
 		auto composite = cs::util::CompilePixelShader("Atmosphere/CloudComposite.PS", kCompositePath, substrate);
-		if (!shape || !detail || !weather || !trace || !coverage || !reproject || !shadowCube || !shadowMap || !cloudCube || !occlusionCopy || !composite)
+		if (!shape || !detail || !weather || !trace || !coverage || !reproject || !shadowCube || !shadowMap || !cloudCube || !occlusionCopy || !sheetSky || !composite)
 			return false;
 		_shapeCS = std::move(shape);
 		_detailCS = std::move(detail);
@@ -102,6 +103,7 @@ namespace cs::features::atmosphere
 		_shadowMapCS = std::move(shadowMap);
 		_cloudCubeCS = std::move(cloudCube);
 		_occlusionCopyCS = std::move(occlusionCopy);
+		_sheetSkyCS = std::move(sheetSky);
 		_compositePS = std::move(composite);
 		return true;
 	}
@@ -214,6 +216,14 @@ namespace cs::features::atmosphere
 		return true;
 	}
 
+	void VolumetricClouds::BindSheets(ID3D11DeviceContext* a_context, bool a_bind)
+	{
+		ID3D11ShaderResourceView* high = a_bind ? _highClouds.get() : nullptr;
+		ID3D11ShaderResourceView* upper = a_bind ? _upperGenera.get() : nullptr;
+		a_context->CSSetShaderResources(kHighCloudSlot, 1, &high);
+		a_context->CSSetShaderResources(kUpperGeneraSlot, 1, &upper);
+	}
+
 	bool VolumetricClouds::LoadHighClouds(ID3D11Device* a_device)
 	{
 		// R the cloud amount, G the photograph's own shading (SkinTests/highcloud_photo.py; sources in CREDITS.md there).
@@ -276,6 +286,7 @@ namespace cs::features::atmosphere
 		_weather = cs::render::CreateComputeTexture(kWeatherSize, kWeatherSize, DXGI_FORMAT_R8G8B8A8_UNORM, "Atmosphere/CloudWeatherMap");
 		_profile = cs::render::CreateComputeTexture(kWeatherSize, kWeatherSize, DXGI_FORMAT_R8G8B8A8_UNORM, "Atmosphere/CloudProfileMap");
 		_coverage = cs::render::CreateComputeTexture(1, 1, DXGI_FORMAT_R16_FLOAT, "Atmosphere/CloudLayerCoverage");
+		_sheetSky = cs::render::CreateComputeTexture(kSheetSkyTexels, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, "Atmosphere/SheetSky");
 		{
 			// The ray offsets' blue-noise tile (CloudJitter 2).
 			const D3D11_TEXTURE2D_DESC desc{
@@ -533,6 +544,7 @@ namespace cs::features::atmosphere
 	{
 		_traced = false;
 		_surfaceDepthFresh = false;
+		_sheetSkyValid = false;
 		if (!a_context || !_traceCS || !Generate(a_context, a_inputs.cloudCellSize) || !EnsureTargets(a_width, a_height, a_inputs.fullResolution) || !a_views.transmittance || !a_views.ambient)
 			return false;
 		const float layerPull = a_views.layerOcclusion ? a_inputs.layerPull : 0.0f;
@@ -575,7 +587,7 @@ namespace cs::features::atmosphere
 			.detail3 = { a_inputs.edgeSharpness, a_inputs.deepTint, a_inputs.diffusion ? 1.0f : 0.0f, a_inputs.lowSunShadows ? 1.0f : 0.0f },
 			.middleGenera = { genus(0), depth(0), genus(1), depth(1) },
 			.highGenera = { genus(2), depth(2), genus(3), depth(3) },
-			.upperGenera = { genus(4), depth(4), genera ? 1.0f : 0.0f, 0.0f }
+			.upperGenera = { genus(4), depth(4), genera ? 1.0f : 0.0f, a_inputs.sheetLight && _highClouds ? 1.0f : 0.0f }
 		};
 		_traceCB->Update(data);
 		_lastCB = data;
@@ -621,6 +633,16 @@ namespace cs::features::atmosphere
 			a_context->Dispatch(Groups(_width, 8), Groups(_height, 8), 1);
 			ID3D11UnorderedAccessView* noUAVs[2]{};
 			a_context->CSSetUnorderedAccessViews(0, 2, noUAVs, nullptr);
+			// The sheets in the sky ambient's directions (CloudSheetLight), with the trace's resources: the next frame's ambient.
+			if (data.upperGenera[3] > 0.5f && _sheetSkyCS && _sheetSky) {
+				ID3D11UnorderedAccessView* sheetSky = _sheetSky->uav.get();
+				a_context->CSSetUnorderedAccessViews(kSheetSkySlot, 1, &sheetSky, nullptr);
+				a_context->CSSetShader(_sheetSkyCS.get(), nullptr, 0);
+				a_context->Dispatch(1, 1, 1);
+				sheetSky = nullptr;
+				a_context->CSSetUnorderedAccessViews(kSheetSkySlot, 1, &sheetSky, nullptr);
+				_sheetSkyValid = true;
+			}
 			ID3D11ShaderResourceView* noSRVs[5]{};
 			a_context->CSSetShaderResources(0, 5, noSRVs);
 			a_context->CSSetShaderResources(kSkySlot, 4, noSRVs);
@@ -653,6 +675,7 @@ namespace cs::features::atmosphere
 			a_context->CSSetShaderResources(0, 4, srvs);
 			ID3D11ShaderResourceView* profile = _profile->srv.get();
 			a_context->CSSetShaderResources(kProfileSlot, 1, &profile);
+			BindSheets(a_context, true);
 			ID3D11UnorderedAccessView* uavs[4]{ nullptr, nullptr, nullptr, _occlusionCubeUAV.get() };
 			a_context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
 			a_context->CSSetShader(_shadowCubeCS.get(), nullptr, 0);
@@ -661,6 +684,7 @@ namespace cs::features::atmosphere
 			a_context->CSSetUnorderedAccessViews(0, 4, noUAVs, nullptr);
 			ID3D11ShaderResourceView* noSRVs[4]{};
 			a_context->CSSetShaderResources(0, 4, noSRVs);
+			BindSheets(a_context, false);
 			_occlusionReady = true;
 		}
 		{
@@ -748,6 +772,7 @@ namespace cs::features::atmosphere
 		a_context->CSSetShaderResources(0, 4, srvs);
 		ID3D11ShaderResourceView* profile = _profile->srv.get();
 		a_context->CSSetShaderResources(kProfileSlot, 1, &profile);
+		BindSheets(a_context, true);
 		ID3D11UnorderedAccessView* uavs[5]{ nullptr, nullptr, nullptr, nullptr, a_view.uav };
 		a_context->CSSetUnorderedAccessViews(0, 5, uavs, nullptr);
 		a_context->CSSetShader(_shadowMapCS.get(), nullptr, 0);
@@ -756,6 +781,7 @@ namespace cs::features::atmosphere
 		a_context->CSSetUnorderedAccessViews(0, 5, noUAVs, nullptr);
 		ID3D11ShaderResourceView* noSRVs[4]{};
 		a_context->CSSetShaderResources(0, 4, noSRVs);
+		BindSheets(a_context, false);
 	}
 
 	void VolumetricClouds::SnapshotDepth(ID3D11DeviceContext* a_context)

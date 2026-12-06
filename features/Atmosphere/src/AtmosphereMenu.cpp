@@ -117,6 +117,7 @@ namespace cs::features
 			field(&Settings::cloudEdgeSharpness, { .format = "%.2f" });
 			field(&Settings::cloudMidTexture);
 			field(&Settings::cloudUpperGenera);
+			field(&Settings::cloudSheetLight);
 			if (_live.Get().cloudUpperGenera) {
 				field(&Settings::cloudAltostratusTexture);
 				field(&Settings::cloudCirrusTexture);
