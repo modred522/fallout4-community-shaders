@@ -3,6 +3,7 @@
 #include "Atmosphere.h"
 #include "AtmosphereInternal.h"
 
+#include "CloudDeck.h"
 #include "CloudShadows.h"
 #include "Render/Annotation.h"
 #include "Render/Engine.h"
@@ -153,7 +154,8 @@ namespace cs::features
 		inputs.phase[0] = 0.9f;
 		inputs.phase[1] = 0.5938f;
 		inputs.phase[2] = 27.11f;
-		inputs.phase[3] = 0.4982f;
+		inputs.phase[3] = atmosphere::deck::kDropletPeakFree;
+		inputs.beamShare = _settings.cloudForwardPeak ? atmosphere::deck::kDropletPeakFree : 1.0f;
 		// The clouds' own counter: the froxels' only advances while the volumetric light runs.
 		inputs.frame = _cloudFrame++;
 		const auto consumers = GetConsumerViews(false);

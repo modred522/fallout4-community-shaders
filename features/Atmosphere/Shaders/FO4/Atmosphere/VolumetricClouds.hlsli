@@ -38,7 +38,8 @@ cbuffer VolumetricClouds : register(b0)
 	float4 CloudShape;
 	// Cloud types: x the fragments between the bodies (scale of the fair-weather field's coverage there), y the types'
 	// own profiles and shaping (0: the cumulus and stratocumulus profiles alone); the temporal filter: z the history's
-	// share at a traced texel, w reserved.
+	// share at a traced texel; w the share of the optical depth the beam that lights the scene crosses (CloudForwardPeak:
+	// the phase function's share outside its forward peak, CloudPhase.w; 1: all of it).
 	float4 CloudTypes;
 	// The high layers: x the altocumulus patches' share of the sky (0: none), y its photograph (array slice), z the cirrus
 	// patches' share, w how much of the photographs' own shading lies over the lighting.
@@ -462,14 +463,26 @@ namespace Clouds
 		return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * a_g * a_cos, 1e-4), 1.5));
 	}
 
+	// Draine's phase function (normalized): eccentricity a_g, a_alpha the weight of its cos^2 term.
+	float Draine(float a_cos, float a_g, float a_alpha)
+	{
+		const float g2 = a_g * a_g;
+		return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * a_g * a_cos, 1e-4), 1.5)) * (1.0 + a_alpha * a_cos * a_cos) /
+		       (1.0 + a_alpha * (1.0 + 2.0 * g2) / 3.0);
+	}
+
 	// Jendersie and d'Eon 2023: a Henyey-Greenstein lobe for the forward peak and Draine's for the rest.
 	float Phase(float a_cos, float a_gScale)
 	{
 		const float gHG = CloudPhase.x * a_gScale, gD = CloudPhase.y * a_gScale, alpha = CloudPhase.z, weight = CloudPhase.w;
-		const float g2 = gD * gD;
-		const float draine = (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * gD * a_cos, 1e-4), 1.5)) *
-		                     (1.0 + alpha * a_cos * a_cos) / (1.0 + alpha * (1.0 + 2.0 * g2) / 3.0);
-		return lerp(HenyeyGreenstein(gHG, a_cos), draine, weight);
+		return lerp(HenyeyGreenstein(gHG, a_cos), Draine(a_cos, gD, alpha), weight);
+	}
+
+	// The phase function without its forward peak (Draine's lobe alone), where the peak lights with the beam
+	// (CloudForwardPeak, delta-M scaling).
+	float PhaseOutsidePeak(float a_cos)
+	{
+		return Draine(a_cos, CloudPhase.y, CloudPhase.z);
 	}
 }
 

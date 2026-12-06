@@ -217,7 +217,8 @@ float SheetOpticalDepth(float3 a_point, float3 a_lightDir, float a_footprint)
 			vertical += GenusDepth(genera[k], field, drift / tile, lod).x;
 		depth += vertical / mu;
 	}
-	return depth;
+	// The beam that lights the scene crosses CloudTypes.w of it (CloudForwardPeak).
+	return depth * CloudTypes.w;
 }
 
 // The high cloud layers, as Horizon Zero Dawn draws its alto and cirro clouds (Schneider 2015, slides 72, 85, 86:
@@ -230,7 +231,10 @@ float SheetOpticalDepth(float3 a_point, float3 a_lightDir, float a_footprint)
 // optical depths add, as they lie at one height in one light, so through a transition the genus leaving fades as the one
 // arriving grows. Returns premultiplied radiance and opacity, with the atmosphere and fog in front as the volumetric
 // clouds take them (a_uv and a_mainView as for AirOver); a_t the distance (km, -1: missed).
-float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, int a_sheet, float a_pixelAngle, float2 a_uv, bool a_mainView, out float a_t)
+// a_peakFree (the sky ambient's sheets, CS_SheetSky) takes the sheet without its forward peak where the peak lights with
+// the beam (CloudForwardPeak): CloudTypes.w of its optical depth, the phase function outside the peak (delta-M scaling).
+float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, int a_sheet, float a_pixelAngle, float2 a_uv, bool a_mainView, bool a_peakFree,
+	out float a_t)
 {
 	a_t = -1.0;
 	float altitude, tile;
@@ -282,7 +286,9 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, int a_sh
 		shading += own.x * own.y;
 	}
 	[branch] if (depth <= 0.0) return 0.0;
-	const float opacity = 1.0 - exp(-depth / mu);
+	const bool peakFree = a_peakFree && CloudTypes.w < 1.0;
+	const float share = peakFree ? CloudTypes.w : 1.0;
+	const float opacity = 1.0 - exp(-share * depth / mu);
 	const float lightDepth = (0.5 * depth + 0.5 * farDepth) / elevation;
 	const float lightCos = dot(a_dir, lightDir);
 	float multiple = CloudMarch.w / (1.0 + 0.11 * lightDepth) / (4.0 * Clouds::PI);
@@ -297,7 +303,7 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, int a_sh
 		const float flow = max(2.0 * (1.0 + 2.0 * side) + 3.0 * g * lightCos, 0.0) / (1.0 + 2.0 * side);
 		multiple = (1.0 - exp(-lightDepth)) * flow / (4.0 * Clouds::PI) * (1.0 - CloudShade.w * exp(-lightDepth / 3.0));
 	}
-	const float scatter = exp(-lightDepth) * Clouds::Phase(lightCos, 1.0) + multiple;
+	const float scatter = exp(-share * lightDepth) * (peakFree ? Clouds::PhaseOutsidePeak(lightCos) : Clouds::Phase(lightCos, 1.0)) + multiple;
 	const float3 lightTransmittance = Atmosphere::SunTransmittance(AtmosphereTransmittance, LinearSampler, a_p, r, dot(position, lightDir) / r);
 	// The light about the sheet without the sheets (texel 8, texel 0's without CloudSheetLight): it does not take its own.
 	const float3 ambient = lerp(AtmosphereAmbient.Load(int3(8, 0, 0)).rgb, f.gameAmbient, f.gameAmbientShare) * CloudLighting.x;
@@ -646,8 +652,8 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 	[branch] if (middle[0].x + middle[1].x + upper[0].x + upper[1].x + upper[2].x > 0.0 && opacity < 0.99)
 	{
 		float tMid, tHigh;
-		const float4 mid = HighLayer(p, origin, dir, 0, a_pixelAngle, a_uv, a_mainView, tMid);
-		const float4 high = HighLayer(p, origin, dir, 1, a_pixelAngle, a_uv, a_mainView, tHigh);
+		const float4 mid = HighLayer(p, origin, dir, 0, a_pixelAngle, a_uv, a_mainView, false, tMid);
+		const float4 high = HighLayer(p, origin, dir, 1, a_pixelAngle, a_uv, a_mainView, false, tHigh);
 		// Behind the volumetric clouds' own transmittance, not their faded opacity: a distant cloud sinks into the haze in
 		// front of it (the sky's colour), it does not turn transparent to the layers behind.
 		const float through = 1.0 - opacity;
@@ -816,7 +822,8 @@ float SunOpticalDepth(float3 a_point, float3 a_sunDir)
 		const float3 position = a_point + a_sunDir * (start + span * (i + 0.5) / 12.0);
 		depth += Clouds::Density(position, (position.z - CloudShell.x) / thickness, span / 12.0, true);
 	}
-	return depth * CloudWeather.z * span / 12.0;
+	// The beam that lights the scene crosses CloudTypes.w of it (CloudForwardPeak).
+	return depth * CloudWeather.z * span / 12.0 * CloudTypes.w;
 }
 
 // The D3D cube face convention: the direction through (u, v) in [-1, 1] on a face.
@@ -914,8 +921,8 @@ float3 CubeDirection(uint a_face, float2 a_uv)
 	const float3 origin = float3(0.0, 0.0, CloudShell.z + max(CloudCamera.z, 0.0));
 	const float3 dir = Atmosphere::AmbientDirection(a_index);
 	float tMid, tHigh;
-	const float4 mid = HighLayer(p, origin, dir, 0, Atmosphere::kAmbientStratum, 0.0, false, tMid);
-	const float4 high = HighLayer(p, origin, dir, 1, Atmosphere::kAmbientStratum, 0.0, false, tHigh);
+	const float4 mid = HighLayer(p, origin, dir, 0, Atmosphere::kAmbientStratum, 0.0, false, true, tMid);
+	const float4 high = HighLayer(p, origin, dir, 1, Atmosphere::kAmbientStratum, 0.0, false, true, tHigh);
 	OutSheetSky[uint2(a_index, 0)] = float4(mid.rgb + (1.0 - mid.a) * high.rgb, 1.0 - (1.0 - mid.a) * (1.0 - high.a));
 	[branch] if (a_index == 0)
 	{

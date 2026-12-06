@@ -47,6 +47,8 @@ namespace cs::features::atmosphere
 		std::array<float, 5> generaShare{}, generaDepth{};
 		std::array<std::uint32_t, 4> generaTexture{};
 		float accumulation = 0.9f;
+		// The share of the clouds' optical depth the beam that lights the scene crosses (CloudForwardPeak; 1: all of it).
+		float beamShare = 1.0f;
 		float curl = 0.0f;                                // the swirl of the edges' detail noise (km)
 		float penetration = 0.0f, forwardFade = 16.0f;    // the light's deep share; the depth the forward glow fades over
 		float forwardScattering = 0.0f;                   // the diffused light's eccentricity

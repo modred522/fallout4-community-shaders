@@ -45,6 +45,18 @@ namespace
 			last = overhead;
 		}
 		CHECK(deck::Transmittance(deck::Layer{ 1e5f }, 1.0f) < 1e-3f);
+		// The forward peak with the beam (CloudForwardPeak): more beam, less diffuse, the same total, never more than it.
+		for (const float tau : { 0.5f, 2.0f, 10.0f }) {
+			for (const float mu : { 1.0f, 0.5f, 0.15f }) {
+				const deck::Layer plain{ tau }, peak{ tau, deck::kDropletG, deck::kDropletPeakFree };
+				const auto a = deck::Pass(plain, mu), b = deck::Pass(peak, mu);
+				CHECK(b.direct >= a.direct && b.diffuse <= a.diffuse && b.direct <= deck::Transmittance(peak, mu));
+				CHECK(near(a.direct + a.diffuse, b.direct + b.diffuse, 1e-6f));
+				CHECK(near(b.direct, std::exp(-deck::kDropletPeakFree * tau / mu), 1e-6f));
+			}
+		}
+		const deck::Layer thin{ 2.0f }, thinPeak{ 2.0f, deck::kDropletG, deck::kDropletPeakFree };
+		CHECK(deck::Pass(thinPeak, 0.5f).direct > deck::Pass(thin, 0.5f).direct && deck::Pass(thinPeak, 0.5f).diffuse < deck::Pass(thin, 0.5f).diffuse);
 		const auto below = deck::Pass(ten, -0.1f);
 		CHECK(below.direct == 0.0f && below.diffuse == 0.0f);
 

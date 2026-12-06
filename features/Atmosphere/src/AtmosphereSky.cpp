@@ -360,6 +360,7 @@ namespace cs::features
 		if (_settings.cloudDeckSky && !_inputs.interior) {
 			cloudDeck = lowDeck;
 			cloudDeck.share *= 1.0f - std::clamp(_inputs.keptSkyBlend, 0.0f, 1.0f);
+			cloudDeck.layer.beam = _settings.cloudForwardPeak ? deck::kDropletPeakFree : 1.0f;
 		}
 		const auto sunPass = deck::Pass(cloudDeck.layer, skySun.z);
 		const auto moonPass = deck::Pass(cloudDeck.layer, _inputs.moonDir.z);

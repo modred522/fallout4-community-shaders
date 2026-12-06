@@ -16,18 +16,27 @@ namespace cs::features::atmosphere::deck
 	// Water droplets' asymmetry in visible light.
 	inline constexpr float kDropletG = 0.85f;
 
-	// A deck's vertical optical depth in visible light and its droplets' asymmetry.
+	// The droplets' scattering outside their forward diffraction peak (Jendersie and d'Eon 2023, 20 um: the Draine lobe's
+	// weight; the volumetric clouds' phase function, CloudPhase.w). The peak carries the other half of the extinction, as
+	// the extinction paradox has it for particles much larger than the wavelength, within a degree or two of the beam.
+	inline constexpr float kDropletPeakFree = 0.4982f;
+
+	// A deck's vertical optical depth in visible light, its droplets' asymmetry and the share of the optical depth the
+	// beam that lights the scene crosses (CloudForwardPeak, weather framework W3.6 step 3a: kDropletPeakFree, the forward
+	// peak lighting as the beam does; 1: the beam is the unscattered light alone).
 	struct Layer
 	{
 		float opticalDepth = 0.0f;
 		float g = kDropletG;
+		float beam = 1.0f;
 	};
 
-	// The beam that crosses unscattered at zenith cosine a_mu0, Beer's law as the cloud shadow map takes it: the sun's
-	// disc seen through the deck and the shadows it casts.
+	// The beam at zenith cosine a_mu0 that lights what lies below as the sun does, Beer's law over the layer's beam share
+	// of its optical depth, as the cloud shadows take it (the sun's disc seen through the deck keeps the whole one,
+	// FO4/Atmosphere/Deck.hlsli DeckVisibility).
 	[[nodiscard]] inline float DirectTransmittance(const Layer& a_layer, float a_mu0)
 	{
-		return std::exp(-a_layer.opticalDepth / std::clamp(a_mu0, 1e-3f, 1.0f));
+		return std::exp(-a_layer.beam * a_layer.opticalDepth / std::clamp(a_mu0, 1e-3f, 1.0f));
 	}
 
 	// All of a beam at zenith cosine a_mu0 that comes out below, direct and diffuse (delta-Eddington, conservative):
@@ -41,8 +50,9 @@ namespace cs::features::atmosphere::deck
 		return std::clamp(total, 0.0f, 1.0f);
 	}
 
-	// The beam's light scattered through: the total less the unscattered beam. The droplets' forward peak, which stays a
-	// few degrees about the beam, counts here, so a thin deck's aureole spreads into its diffuse light.
+	// The beam's light scattered through: the total less the beam. Without CloudForwardPeak the droplets' forward peak,
+	// which stays a degree or two about the beam, counts here, so a thin deck's aureole spreads into its diffuse light;
+	// with it, it lights with the beam.
 	[[nodiscard]] inline float DiffuseTransmittance(const Layer& a_layer, float a_mu0)
 	{
 		return (std::max)(Transmittance(a_layer, a_mu0) - DirectTransmittance(a_layer, a_mu0), 0.0f);
