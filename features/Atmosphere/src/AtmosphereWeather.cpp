@@ -343,8 +343,11 @@ namespace cs::features
 
 		// The sky's sun and moon above the atmosphere, once per climate from the records (ReadFixedSun); while the climate's
 		// sun cannot be read (a menu, a load) the last ones stay, so nothing depends on the hour or a load. The game's own
-		// sunlight and moonlight are never read (W3.1).
-		_fixedSun = ReadFixedSun();
+		// sunlight and moonlight are never read (W3.1). Only a reading replaces the last one: the sky's colours stop while a
+		// menu pauses the game (ReadDaylight), and an unread frame had sent the ground's sun and moon back to the game's light
+		// behind every menu, the CS menu's own included (W3 menu check, 12-06).
+		if (auto reading = ReadFixedSun(); reading.valid)
+			_fixedSun = reading;
 		if (_fixedSun.valid) {
 			_inputs.sunIlluminance = _fixedSun.illuminance;
 			if (const auto* sky = RE::Sky::GetSingleton()) {

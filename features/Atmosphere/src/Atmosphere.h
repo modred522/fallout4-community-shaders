@@ -294,7 +294,7 @@ namespace cs::features
 		// Gives back what the ground's light from the model (its sun and moon) asked of Sky Sync and Cloud Shadows, while this
 		// feature does not run.
 		void ReleaseGroundSun() noexcept;
-		FixedSunReading _fixedSun;  // the climate's sun this frame (UpdateInputs)
+		FixedSunReading _fixedSun;  // the climate's sun, the last one read (UpdateInputs; a menu or a load keeps it)
 		std::unique_ptr<atmosphere::CloudProvider> _cloudProvider;
 		std::unique_ptr<buffer::Texture2D> _cloudMap;
 		float _cloudOriginX = 0.0f, _cloudOriginY = 0.0f;

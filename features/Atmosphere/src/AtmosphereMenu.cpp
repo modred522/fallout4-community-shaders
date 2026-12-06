@@ -43,7 +43,7 @@ namespace cs::features
 												 name.empty() ? std::string_view{ "clear-sky reference" } : name, noon)
 												 .c_str());
 			} else {
-				dmui::ui::TextDisabled("No clear-sky reference in this climate: the last sun stays.");
+				dmui::ui::TextDisabled("No climate's sun read yet (no clear-sky reference): the fallback sun lights the sky.");
 			}
 			dmui::ui::TextDisabled("%s", _inputs.groundMoonFromModel ? std::format("Ground moon from the model: {:.5f} {:.5f} {:.5f}", _groundMoonLight[0], _groundMoonLight[1], _groundMoonLight[2]).c_str() :
 																	   "Ground moon from the model: needs Sky Sync, Cloud Shadows and the volumetric clouds; the game's light stays.");
