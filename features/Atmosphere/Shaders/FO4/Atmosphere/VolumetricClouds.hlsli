@@ -496,11 +496,17 @@ namespace Clouds
 	// Normalized over the sphere: 2 pi sin(D + half the tail) times the profile's integral, sqrt(pi tail).
 	float3 IceHalo(float a_cos)
 	{
+		// The caustic, broadened (weather framework W3.7): the crystals' finite size, the sun's disc and each channel's
+		// spectral width spread it over a Gaussian of 1 degree (kBroad), which three Wikimedia Commons photographs give
+		// (measured 12-06: full width at half maximum about 3.4 degrees, the peak about 1.4 outside the inner half maximum;
+		// SkinTests/refs/photos/halo). The shift, onset and softened caustic below follow that convolution to 2% of its peak
+		// (halo_fit2.py there); kNorm normalises each channel over the sphere.
 		static const float3 kMinDeviation = float3(0.37838, 0.38188, 0.38781);
-		static const float kTail = 0.1, kSoft = 0.0047;
-		const float3 x = acos(clamp(a_cos, -1.0, 1.0)) - kMinDeviation;
-		const float3 lobe = exp(-max(x, 0.0) / kTail) * rsqrt(max(x, 0.0) + kSoft) * smoothstep(-kSoft, kSoft, x);
-		return lobe / (2.0 * PI * sin(kMinDeviation + 0.5 * kTail) * sqrt(PI * kTail));
+		static const float kTail = 0.1, kBroad = 0.01745;
+		static const float3 kNorm = float3(1.47391, 1.48510, 1.50402);
+		const float3 x = acos(clamp(a_cos, -1.0, 1.0)) - kMinDeviation - 0.72 * kBroad;
+		const float3 lobe = smoothstep(-3.3 * kBroad, 1.1 * kBroad, x) * exp(-max(x, 0.0) / kTail) * rsqrt(max(x, 0.0) + 0.73 * kBroad);
+		return lobe / kNorm;
 	}
 
 	// Ice crystals' phase function (CloudIcePhase): the droplets' forward diffraction peak (half the extinction for any
