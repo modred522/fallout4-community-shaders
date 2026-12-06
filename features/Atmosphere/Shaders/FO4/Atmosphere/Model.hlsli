@@ -82,13 +82,10 @@ namespace Atmosphere
 		float authoredShare;  // the authored share of the sky and the fog (ATMOSPHERE_ROW_AUTHORED w)
 		float4 cloudMap;      // the cloud shadow map: xy origin, z extent (absolute world units), w 1 while valid
 		float cloudShadowStrength;
-		float skyMatchedFog;  // the sky-matched shares (FO4/Atmosphere/SkyFog.hlsli)
-		float skyMatchedHaze;
+		float skyMatchedFog;  // the kept weathers' sky-matched fog weight (FO4/Atmosphere/SkyFog.hlsli)
 		float fogDensitySetting;
-		float3 gameAmbient;      // the game's ambient (DALC mean, FO4 radiance)
-		float gameAmbientShare;  // its share of the fog's ambient
 		float4 veil;             // the near veil: x optical depth, y start (km), z 1 / width (per km)
-		float stockFogShare;     // the stock fog's share outdoors (covered weathers)
+		float stockFogShare;     // the stock fog's share outdoors (the kept weathers)
 		float layerVisibility;   // the game's 2D cloud layers (the volumetric clouds replace them)
 		float3 sunDisc;          // the drawn sun disc's direction (without the twilight lift)
 		float sunRadius;         // its angular radius (radians)
@@ -103,8 +100,6 @@ namespace Atmosphere
 		float deckOpticalDepth;      // vertical, droplets (CloudDeck.h)
 		float deckSkyTransmittance;  // the share of the sky's diffuse light it passes (CloudDeck.h SkyTransmittance; 1 off)
 		bool deckModel;              // the cloud deck model runs (outdoors)
-		bool modelFog;               // the fog's sky light is weighted by its phase function (ModelFog, outdoors)
-		bool deckAirLight;           // the air over the deck sends back part of what its top reflects (CloudDeckAirLight)
 		float2 deckSun;              // the sun's beam it passes, per unit above: x unscattered, y scattered through
 		float2 deckMoon;             // the moon's
 		float deckFadeStart;         // the distances (km) over which the volumetric clouds fade into the sky behind them
@@ -144,10 +139,7 @@ namespace Atmosphere
 		f.cloudMap = a[ATMOSPHERE_ROW_CLOUD_MAP];
 		f.cloudShadowStrength = a[ATMOSPHERE_ROW_SHARES].x;
 		f.skyMatchedFog = a[ATMOSPHERE_ROW_SHARES].y;
-		f.skyMatchedHaze = a[ATMOSPHERE_ROW_SHARES].z;
 		f.fogDensitySetting = a[ATMOSPHERE_ROW_SHARES].w;
-		f.gameAmbient = a[ATMOSPHERE_ROW_GAME_AMBIENT].rgb;
-		f.gameAmbientShare = a[ATMOSPHERE_ROW_GAME_AMBIENT].w;
 		f.veil = a[ATMOSPHERE_ROW_VEIL];
 		f.stockFogShare = a[ATMOSPHERE_ROW_VEIL].w;
 		f.layerVisibility = a[ATMOSPHERE_ROW_LAYERS].x;
@@ -157,7 +149,6 @@ namespace Atmosphere
 		f.groundSunGain = 1.0 + a[ATMOSPHERE_ROW_LIGHT_SCALES].x;
 		f.deckSkyTransmittance = a[ATMOSPHERE_ROW_LIGHT_SCALES].y;
 		f.deckModel = a[ATMOSPHERE_ROW_LIGHT_SCALES].z > 0.5;
-		f.modelFog = a[ATMOSPHERE_ROW_LIGHT_SCALES].w > 0.5;
 		f.moonLuminance = a[ATMOSPHERE_ROW_CELESTIAL].y;
 		f.celestialBodies = a[ATMOSPHERE_ROW_CELESTIAL].z > 0.5;
 		f.deckShare = a[ATMOSPHERE_ROW_DECK].x;
@@ -169,7 +160,6 @@ namespace Atmosphere
 		f.deckFadeStart = a[ATMOSPHERE_ROW_DECK_VIEW].x;
 		f.deckFadeEnd = a[ATMOSPHERE_ROW_DECK_VIEW].y;
 		f.deckCloudOpacity = a[ATMOSPHERE_ROW_DECK_VIEW].z;
-		f.deckAirLight = a[ATMOSPHERE_ROW_DECK_VIEW].w > 0.5;
 		f.deckMeanDensity = a[ATMOSPHERE_ROW_LAYERS].y;
 		f.deckGroundSun = a[ATMOSPHERE_ROW_LAYERS].z;
 		f.deckGroundMoon = a[ATMOSPHERE_ROW_LAYERS].w;

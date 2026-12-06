@@ -144,11 +144,6 @@ namespace cs::weather
 		float night = 0.0f;
 	};
 	ClearAir ClearAirOf(const RE::TESClimate* a_climate);
-	// How the description's record level reads a weather's visibility (weather framework W3.3; Sky & Atmosphere's ModelFog
-	// sets it every frame): from its fog curve's extinction over the clear sky's (FogFit.h) instead of its half distance's.
-	// Off until reviewed.
-	void SetVisibilityFromExtinction(bool a_on);
-	[[nodiscard]] bool VisibilityFromExtinction();
 	// What the inferrer reads from a weather record.
 	Record ReadRecord(const RE::TESWeather& a_weather);
 

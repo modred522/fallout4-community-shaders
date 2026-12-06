@@ -322,8 +322,6 @@ namespace cs::weather
 				day.maxOpacity, night.maxOpacity, day.nearDistance, night.nearDistance, fog[8] + fog[9], fog[10] + fog[11], day.farDistance, night.farDistance };
 		}
 
-		std::atomic<bool> g_visibilityFromExtinction{ false };
-
 		// The description's record level (W3.1): the air a weather's record gives as physical parameters, its visibility
 		// against the clear-sky reference of the climate it is shown in (the one the sun calibration reads; the packs' where
 		// they name one).
@@ -335,7 +333,7 @@ namespace cs::weather
 			const auto* sky = RE::Sky::GetSingleton();
 			const auto* reference = PickClearReference(*GetCatalog(), sky ? sky->currentClimate : nullptr, nullptr);
 			const Air clear = reference ? ReadAir(*reference) : Air{};
-			const auto air = ReadAirParameters(ReadAir(*weather), reference ? &clear : nullptr, VisibilityFromExtinction());
+			const auto air = ReadAirParameters(ReadAir(*weather), reference ? &clear : nullptr, true);
 			a_values.visibility = air.visibility;
 			a_values.visibilityNight = air.visibilityNight;
 			a_values.windSpeed = air.windSpeed;
@@ -621,16 +619,6 @@ namespace cs::weather
 			return {};
 		const Air air = ReadAir(*reference);
 		return { air.extinctionDay, air.extinctionNight };
-	}
-
-	void SetVisibilityFromExtinction(bool a_on)
-	{
-		g_visibilityFromExtinction.store(a_on, std::memory_order_relaxed);
-	}
-
-	bool VisibilityFromExtinction()
-	{
-		return g_visibilityFromExtinction.load(std::memory_order_relaxed);
 	}
 
 	void ShowForReview(RE::TESWeather* a_weather, float a_hour)

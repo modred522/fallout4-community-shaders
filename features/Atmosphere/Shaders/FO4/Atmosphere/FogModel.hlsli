@@ -144,20 +144,11 @@ namespace Atmosphere
 		return haze * HenyeyGreenstein(a_frame.fogPhase, a_cos) + a_droplets * HenyeyGreenstein(a_frame.fogLayer.z, a_cos);
 	}
 
-	// The fog's ambient: the sky's (a_skyAmbient, the ambient texture's mean) blended to the game's ambient and, in clear
-	// weathers, to the sky along the view (a_skyAlongView, the sky-fog cube), so far surfaces fade into the sky behind
-	// them rather than into one haze color.
-	float3 FogAmbient(Frame a_frame, float3 a_skyAmbient, float3 a_skyAlongView)
-	{
-		const float3 ambient = lerp(a_skyAmbient, a_frame.gameAmbient, a_frame.gameAmbientShare);
-		return lerp(ambient, a_skyAlongView, a_frame.skyMatchedHaze);
-	}
-
 	// The physical fog's light: what a unit of its opacity scatters toward the viewer along a_view (FO4 radiance, which
 	// carries pi: a light of illuminance E scatters pi * E * phase). The sun and moon arrive through the atmosphere
 	// (a_sunTransmittance, a_moonTransmittance: the LUT at the point) and the shadows (a_cloudShadow the clouds' on the
 	// sun, a_moonCloudShadow on the moon: the cloud deck's, FO4/Atmosphere/Deck.hlsli DeckShadow, where no shadow map holds
-	// them; a_shadow both lights' local shadow); a_ambient from FogAmbient. The authored share is the caller's.
+	// them; a_shadow both lights' local shadow); a_ambient the sky's light about the point (Deck.hlsli SkyLight). The authored share is the caller's.
 	// Under the fog layer's droplets above the point (a_layer; ModelFog, W3.3 step 4) the beams pass within their forward
 	// peak (SlabPassage x) and the rest of what the droplets pass comes down as diffuse light, as under the cloud deck: from
 	// above evenly, from the ground (a_groundAlbedo) its share, the ground and the layer reflecting between them (Deck.hlsli

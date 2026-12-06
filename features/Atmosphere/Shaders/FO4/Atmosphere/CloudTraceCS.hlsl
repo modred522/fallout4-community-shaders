@@ -61,7 +61,7 @@ float3 CloudSkyLight(float3 a_dir)
 		sky = lerp(mean, max(mean + 2.0 * moment, 0.1 * mean), CloudDetail2.w);
 	}
 	const Atmosphere::Frame f = Atmosphere::MakeFrame(FO4SharedData::AtmosphereData);
-	return lerp(sky, f.gameAmbient, f.gameAmbientShare) * CloudLighting.x;
+	return sky * CloudLighting.x;
 }
 
 // a_color's luminance in a_hue's colour (a hue of zero keeps the colour).
@@ -321,7 +321,7 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, int a_sh
 	const float3 scatter = exp(-share * lightDepth) * phase + multiple;
 	const float3 lightTransmittance = Atmosphere::SunTransmittance(AtmosphereTransmittance, LinearSampler, a_p, r, dot(position, lightDir) / r);
 	// The light about the sheet without the sheets (texel 8, texel 0's without CloudSheetLight): it does not take its own.
-	const float3 ambient = lerp(AtmosphereAmbient.Load(int3(8, 0, 0)).rgb, f.gameAmbient, f.gameAmbientShare) * CloudLighting.x;
+	const float3 ambient = AtmosphereAmbient.Load(int3(8, 0, 0)).rgb * CloudLighting.x;
 	float3 light = lightIlluminance * lightTransmittance * scatter * Clouds::PI + ambient;
 	// The textures' own light and shade over the lighting (0.5: the cloud's average).
 	light *= lerp(1.0, shading / depth * 2.0, CloudHigh.w);

@@ -191,7 +191,7 @@ namespace cs::weather
 	// own scale (the base game's clear sky reaches half by 37000 units, NAC's by 70000: 3 and 5.6 km of visibility, where a
 	// real clear day sees 20 to 50), so only the ratio carries over. Within 0.125 to 1.33: from 8 times the clear sky's haze to
 	// three quarters of it, the range before W3.1; 1 without a reference.
-	// a_fromExtinction (W3.3, SetVisibilityFromExtinction): the clear sky's fog extinction over the weather's instead, so
+	// a_fromExtinction (W3.3; the record level always reads it so since W3's switch-over): the clear sky's fog extinction over the weather's instead, so
 	// the visibility is the air's alone: a low power's immediate veil (rain, fog) puts the half distance inside the veil
 	// (NAC's fog weather: 20 m, eight times the clear sky's haze) while the air beyond it is 1.5 times the clear sky's.
 	// Within 0.05 (the description's floor) to 1.33.

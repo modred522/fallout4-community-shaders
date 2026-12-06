@@ -394,9 +394,7 @@ namespace cs::features
 			if (cloudDeck.share > 0.0f) {
 				static SkyIrradianceCache sunSky, moonSky;
 				const float altitude = _inputs.cameraAltitudeKm;
-				const std::array<float, 2> air = _settings.cloudDeckAirLight ?
-				                                     std::array<float, 2>{ AirReflectanceLuminance(medium, cloudDeck.top), AirReflectanceLuminance(medium, altitude) } :
-				                                     std::array<float, 2>{ 0.0f, 0.0f };
+				const std::array<float, 2> air{ AirReflectanceLuminance(medium, cloudDeck.top), AirReflectanceLuminance(medium, altitude) };
 				const auto under = [&](const DirectX::XMFLOAT3& a_light, const deck::Passage& a_pass, MeanSkyCache& a_mean, SkyIrradianceCache& a_sky) {
 					const float clear = a_mean.Get(altitude, a_light, medium) * multiple;
 					const float beamTop = TransmittanceLuminance(altitude, a_light.z, medium) * (std::max)(a_light.z, 0.0f);
@@ -426,9 +424,7 @@ namespace cs::features
 		// White: the sun above the atmosphere has no colour of its own, the sky's come from the transmittance (W2.5).
 		p[ATMOSPHERE_ROW_SUN_LIGHT] = { sunLight, sunLight, sunLight, _settings.multipleScattering };
 		const bool deckModel = !_inputs.interior;  // the cloud deck model runs outdoors (W3.2)
-		// ModelFog (weather framework W3.3): the fog's sky light is the model's, weighted by its phase function.
-		const bool modelFog = _settings.modelFog && !_inputs.interior;
-		p[ATMOSPHERE_ROW_LIGHT_SCALES] = { _inputs.groundSunGain - 1.0f, deck::SkyTransmittance(cloudDeck.layer), deckModel ? 1.0f : 0.0f, modelFog ? 1.0f : 0.0f };
+		p[ATMOSPHERE_ROW_LIGHT_SCALES] = { _inputs.groundSunGain - 1.0f, deck::SkyTransmittance(cloudDeck.layer), deckModel ? 1.0f : 0.0f, 0.0f };
 		p[ATMOSPHERE_ROW_MOON] = { _inputs.moonDir.x, _inputs.moonDir.y, _inputs.moonDir.z, kProducedMarker };
 		// FO4's lights carry no 1/pi (DFLight: diffuse = color * NdotL), so radiance is pi times the physical value.
 		const float moonLight = _inputs.interior ? 0.0f : moon;
@@ -439,9 +435,12 @@ namespace cs::features
 		p[ATMOSPHERE_ROW_AIRGLOW] = { glow * 0.5f, glow * 0.65f, glow, _inputs.cameraZKm };
 		const float fogDensity = _settings.fog ? _settings.fogDensity : 0.0f;
 		p[ATMOSPHERE_ROW_HEIGHT_FOG] = { _inputs.fogSigma * fogDensity, _inputs.fogFloor, _inputs.fogBase, _inputs.fogInverseHeight };
-		// Under ModelFog the world's haze is the sky's aerosol (W3.3 step 5): its albedo and its g.
+		// Outdoors the world's haze is the sky's aerosol (W3.3 step 5): its albedo and its g. Interiors have no description:
+		// their fog keeps the medium it had, the old FogAlbedo and LocalLightPhase defaults (their lamps' scattering; no sun
+		// lights an interior's fog).
+		constexpr float kInteriorFogAlbedo = 0.9f, kInteriorFogPhase = 0.3f;
 		const bool aerosolHaze = _inputs.aerosolFromDescription;
-		p[ATMOSPHERE_ROW_FOG_LOOK] = { aerosolHaze ? _inputs.aerosol.albedo : _settings.fogAlbedo, aerosolHaze ? _inputs.aerosol.asymmetry : _settings.fogPhase, _settings.fog ? _inputs.fogMaxOpacity : 0.0f, _settings.fog ? _inputs.fogSkyDistance : 0.0f };
+		p[ATMOSPHERE_ROW_FOG_LOOK] = { aerosolHaze ? _inputs.aerosol.albedo : kInteriorFogAlbedo, aerosolHaze ? _inputs.aerosol.asymmetry : kInteriorFogPhase, _settings.fog ? _inputs.fogMaxOpacity : 0.0f, _settings.fog ? _inputs.fogSkyDistance : 0.0f };
 		const bool froxels = _settings.fog && _settings.volumetric && _froxelValid.load(std::memory_order_acquire);
 		// Under the cloud deck model the volumetric clouds take their haze from the volume (CloudTraceCS.hlsl AirOver): it
 		// reaches as far as they do.
@@ -464,13 +463,9 @@ namespace cs::features
 				skyFogWeight = target;
 		}
 		_skyFogWeight.store(skyFogWeight, std::memory_order_relaxed);
-		// The ambient part of the haze from the sky drawn along the view; none under ModelFog, whose sky light is the model's.
-		p[ATMOSPHERE_ROW_SHARES] = { _settings.cloudShadowStrength, skyFogWeight * _settings.skyMatchedFog, modelFog ? 0.0f : skyFogWeight * _settings.skyMatchedHaze,
-			_settings.fogDensity };
-		// FogGameAmbient's pull of the fog's and the clouds' sky light toward the game's ambient; none under the cloud deck
-		// model, whose light is its own, nor under ModelFog.
-		p[ATMOSPHERE_ROW_GAME_AMBIENT] = { _ambientMean[0].load(std::memory_order_relaxed), _ambientMean[1].load(std::memory_order_relaxed), _ambientMean[2].load(std::memory_order_relaxed),
-			deckModel || modelFog ? 0.0f : _settings.fogGameAmbient };
+		// The kept weathers' fog takes the sky drawn along the view (Fog.hlsli SkyMatch) once the sky-fog cube is ready.
+		p[ATMOSPHERE_ROW_SHARES] = { _settings.cloudShadowStrength, skyFogWeight, 0.0f, _settings.fogDensity };
+		p[ATMOSPHERE_ROW_GAME_AMBIENT] = { 0.0f, 0.0f, 0.0f, 0.0f };
 		// The weather's 2D cloud layers give way where the volumetric clouds drew last frame, and to the cloud deck the dome
 		// draws: they stood in for the same clouds.
 		const float replaced = CloudLayersReplaced();
@@ -482,7 +477,7 @@ namespace cs::features
 		p[ATMOSPHERE_ROW_LAYERS] = { (1.0f - replaced) * (1.0f - cloudDeck.share), lowDeck.meanDensity, cloudDeck.share > 0.0f ? groundLight(sunPass) : 0.0f,
 			cloudDeck.share > 0.0f ? groundLight(moonPass) : 0.0f };
 		p[ATMOSPHERE_ROW_VEIL] = { _inputs.fogVeil * fogDensity, _inputs.fogVeilStart, 1.0f / (std::max)(_inputs.fogVeilWidth, 1e-4f),
-			_inputs.interior ? 0.0f : authored * _settings.coveredStockFog };
+			_inputs.interior ? 0.0f : authored };
 		const atmosphere::celestial::Inputs celestial{ .sunDisc = _inputs.sunDir,
 			.sunIlluminance = sun,
 			.moonIlluminance = _inputs.moonIlluminance,
@@ -500,10 +495,10 @@ namespace cs::features
 		p[ATMOSPHERE_ROW_DECK] = { cloudDeck.share, lowDeck.bottom, lowDeck.top, cloudDeck.layer.opticalDepth };
 		p[ATMOSPHERE_ROW_DECK_LIGHT] = { sunPass.direct, sunPass.diffuse, moonPass.direct, moonPass.diffuse };
 		const float cloudOpacity = _settings.volumetricClouds && !_inputs.interior ? 1.0f - std::clamp(_inputs.cloudSuppress, 0.0f, 1.0f) : 0.0f;
-		p[ATMOSPHERE_ROW_DECK_VIEW] = { 0.75f * _settings.cloudDistance, _settings.cloudDistance, cloudOpacity, _settings.cloudDeckAirLight ? 1.0f : 0.0f };
-		// The fog layer (ModelFog, W3.3 step 4): water droplets as the cloud deck's, out along the horizon to where a level
+		p[ATMOSPHERE_ROW_DECK_VIEW] = { 0.75f * _settings.cloudDistance, _settings.cloudDistance, cloudOpacity, 0.0f };
+		// The fog layer (W3.3 step 4), outdoors: water droplets as the cloud deck's, out along the horizon to where a level
 		// ray leaves a layer that deep on the round planet.
-		p[ATMOSPHERE_ROW_FOG_LAYER] = { modelFog ? _inputs.fogLayerSigma * fogDensity : 0.0f, _inputs.fogLayerDepth, deck::kDropletG,
+		p[ATMOSPHERE_ROW_FOG_LAYER] = { !_inputs.interior ? _inputs.fogLayerSigma * fogDensity : 0.0f, _inputs.fogLayerDepth, deck::kDropletG,
 			std::sqrt(2.0f * kBottomRadius * _inputs.fogLayerDepth) };
 		_inputs.deckShare = cloudDeck.share;
 		_inputs.deckOpticalDepth = cloudDeck.layer.opticalDepth;

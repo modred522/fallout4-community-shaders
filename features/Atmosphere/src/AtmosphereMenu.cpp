@@ -37,8 +37,6 @@ namespace cs::features
 		if (const ui::Section section{ "atmosphere-sky", "Sky" }; section) {
 			field(&Settings::skyBrightness, { .format = "%.2f" });
 			field(&Settings::authoredBlend, { .format = "%.2f" });
-			field(&Settings::cloudDeckAirLight);
-			field(&Settings::modelFog);
 			if (_fixedSun.valid) {
 				const auto name = cs::engine::GetEditorID(_fixedSun.reference);
 				const float noon = std::asin(std::clamp(_fixedSun.noonZ, -1.0f, 1.0f)) * 180.0f / 3.14159265f;
@@ -145,12 +143,6 @@ namespace cs::features
 		if (const ui::Section section{ "atmosphere-fog", "Fog" }; section) {
 			field(&Settings::fog);
 			field(&Settings::fogDensity, { .format = "%.2f" });
-			field(&Settings::fogPhase, { .format = "%.2f" });
-			field(&Settings::fogAlbedo, { .format = "%.2f" });
-			field(&Settings::fogGameAmbient, { .format = "%.2f" });
-			field(&Settings::coveredStockFog, { .format = "%.2f" });
-			field(&Settings::skyMatchedFog, { .format = "%.2f" });
-			field(&Settings::skyMatchedHaze, { .format = "%.2f" });
 			field(&Settings::volumetricInteriors);
 			field(&Settings::interiorFogDensity, { .format = "%.2f" });
 		}
@@ -164,7 +156,6 @@ namespace cs::features
 				dmui::ui::TextDisabled("Native godrays: Sky Sync is not loaded, so the game's godrays stay at full strength.");
 			field(&Settings::volumetricLocalLights);
 			field(&Settings::localLightScattering, { .format = "%.2f" });
-			field(&Settings::localLightPhase, { .format = "%.2f" });
 			field(&Settings::cloudShadows);
 			field(&Settings::cloudShadowStrength, { .format = "%.2f" });
 			dmui::ui::TextDisabled("%s", std::format("Cloud provider: {}", _cloudProvider ? _cloudProvider->Name() : std::string_view{ "none" }).c_str());

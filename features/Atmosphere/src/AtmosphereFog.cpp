@@ -107,7 +107,7 @@ namespace cs::features
 	// frame (0.01 ms) and its mips by the hardware.
 	void Atmosphere::UpdateSkyFog(ID3D11DeviceContext* a_context)
 	{
-		const bool wanted = _skyCubeConsumer && !_inputs.interior && _skyFogUAV && (_settings.skyMatchedFog > 0.0f || _settings.skyMatchedHaze > 0.0f);
+		const bool wanted = _skyCubeConsumer && !_inputs.interior && _skyFogUAV;
 		ID3D11ShaderResourceView* source = wanted ? cs::engine::GetSkyReflectionCubeSRV() : nullptr;
 		if (!source) {
 			// A short dropout keeps the last cube; indoors, or a long one, lets the fog fade back to its own colors.
@@ -222,7 +222,7 @@ namespace cs::features
 			.temporal = { _historyValid ? _settings.volumetricHistory : 0.0f, _settings.volumetricNoise, 1000.0f / (std::max)(_settings.volumetricNoiseSize, 1.0f),
 				_settings.volumetricCheckerboard && _historyValid ? 1.0f : 0.0f },
 			.wind = { _windOffset.x, _windOffset.y, _windOffset.z, shadowMap && shadowLights ? 1.0f : 0.0f },
-			.localLights = { localLights ? 1.0f : 0.0f, _settings.localLightScattering, _settings.localLightPhase, static_cast<float>(_froxelTile) }
+			.localLights = { localLights ? 1.0f : 0.0f, _settings.localLightScattering, 0.0f, static_cast<float>(_froxelTile) }
 		};
 		_froxelCB->Update(data);
 

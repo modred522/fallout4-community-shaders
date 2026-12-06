@@ -142,7 +142,7 @@ float ValueNoise(float3 a_x)
 		// (AerialCS.hlsl); the moon through the deck (the map holds the sun's shadows only).
 		const float clouds = Atmosphere::CloudShadow(CloudShadowMap, LutSampler, f.cloudMap, f.cloudShadowStrength, offsetKm / unitsToKm,
 			FrameBuffer::CameraPosAdjust.xy, sunDir, Atmosphere::DeckShadow(f, heightKm, f.deckSun.x));
-		const float3 ambient = Atmosphere::FogAmbient(f, Atmosphere::SkyLight(f, AmbientTexture, heightKm, view, Atmosphere::FogScattering(f, layer.droplets).y), Atmosphere::SkyFogColor(SkyFogCube, LutSampler, view, distance));
+		const float3 ambient = Atmosphere::SkyLight(f, AmbientTexture, heightKm, view, Atmosphere::FogScattering(f, layer.droplets).y);
 		const float3 physical = Atmosphere::FogLight(f, view, Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, sunDir.z),
 			Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, moonDir.z), clouds, Atmosphere::DeckShadow(f, heightKm, f.deckMoon.x), shadow, ambient, layer,
 			p.groundAlbedo);
@@ -167,10 +167,10 @@ float ValueNoise(float3 a_x)
 						continue;
 					const float3 toLight = normalize(lamp.positionWS.xyz - world);
 					const float3 color = FO4LightLimitFix::GetEffectLightColor(index, lamp, viewPosition, world, uv * Dims.xy * LocalLights.w);
-					// Under ModelFog the lamps scatter as the sun does, by the fog's medium (the haze's aerosol, the fog layer's
-					// droplets); without it by Local light anisotropy at the fog's albedo.
+					// The lamps scatter as the sun does, by the fog's medium (the haze's aerosol, the fog layer's droplets; review
+					// item 26: one phase function for every light, as UE's volumetric fog).
 					const float cosine = dot(view, toLight);
-					local += max(color, 0.0) * (f.modelFog ? Atmosphere::FogPhase(f, layer.droplets, cosine) : f.fogAlbedo * Atmosphere::HenyeyGreenstein(LocalLights.z, cosine));
+					local += max(color, 0.0) * Atmosphere::FogPhase(f, layer.droplets, cosine);
 				}
 			}
 			light += local * Atmosphere::PI * LocalLights.y;

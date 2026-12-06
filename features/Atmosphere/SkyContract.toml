@@ -26,7 +26,6 @@ what = "A weather record's fog (FNAM) or DATA fields read by the renderer instea
 pattern = '\bfogData\b|\bWeatherData::k\w+'
 until = "W3.3 (the fog's shape from FNAM; W3.1 moved the visibility and the wind into the description)"
 [rule.legacy]
-"features/Atmosphere/src/AtmosphereWeather.cpp" = 2
 
 [[rule]]
 id = "game-light"
@@ -34,15 +33,10 @@ what = "The game's own light (its sunlight colour, its ambient, DALC) used to li
 pattern = '\b(TryGetSunLightColor|_ambientUp|_ambientMean|ambientSkyLuminance|gameAmbient|gameAmbientShare|fogGameAmbient|FogGameAmbient)\b'
 until = "W3.3 (fog and cloud ambient), W3.5 (brightness); the measured sun and moon went in W3.1"
 [rule.legacy]
-"features/Atmosphere/Shaders/FO4/Atmosphere/CloudTraceCS.hlsl" = 4
-"features/Atmosphere/Shaders/FO4/Atmosphere/FogModel.hlsli" = 2
-"features/Atmosphere/Shaders/FO4/Atmosphere/Model.hlsli" = 4
-"features/Atmosphere/src/Atmosphere.cpp" = 3
-"features/Atmosphere/src/Atmosphere.h" = 3
+"features/Atmosphere/src/Atmosphere.cpp" = 2
+"features/Atmosphere/src/Atmosphere.h" = 2
 "features/Atmosphere/src/AtmosphereFog.cpp" = 1
-"features/Atmosphere/src/AtmosphereMenu.cpp" = 1
-"features/Atmosphere/src/AtmosphereSettings.h" = 2
-"features/Atmosphere/src/AtmosphereSky.cpp" = 6
+"features/Atmosphere/src/AtmosphereSky.cpp" = 2
 "features/Atmosphere/src/AtmosphereWeather.cpp" = 2
 
 [[rule]]
@@ -51,7 +45,7 @@ what = "A weather classified at render time from its record (flags, authored sky
 pattern = '->(tinted|foggy|covered|flags)\b|\b(tintedSkyBlend|skySaturation)\b'
 until = "W3.2 (covered, saturation), W3.3 (the fog rule, precipitation from the description); the tint went in W3.1"
 [rule.legacy]
-"features/Atmosphere/src/AtmosphereWeather.cpp" = 2
+"features/Atmosphere/src/AtmosphereWeather.cpp" = 1
 
 [[rule]]
 id = "authored-sky"
@@ -79,14 +73,10 @@ pattern = '\b(authoredFog|stockFogShare|StockShare|stockColor|a_stockColor|a_sto
 until = "W3.3"
 [rule.legacy]
 "features/Atmosphere/Shaders/FO4/Atmosphere/Fog.hlsli" = 41
-"features/Atmosphere/Shaders/FO4/Atmosphere/FogModel.hlsli" = 1
-"features/Atmosphere/Shaders/FO4/Atmosphere/Model.hlsli" = 8
-"features/Atmosphere/src/Atmosphere.cpp" = 5
+"features/Atmosphere/Shaders/FO4/Atmosphere/Model.hlsli" = 6
+"features/Atmosphere/src/Atmosphere.cpp" = 3
 "features/Atmosphere/src/Atmosphere.h" = 1
-"features/Atmosphere/src/AtmosphereFog.cpp" = 2
-"features/Atmosphere/src/AtmosphereMenu.cpp" = 3
-"features/Atmosphere/src/AtmosphereSettings.h" = 6
-"features/Atmosphere/src/AtmosphereSky.cpp" = 6
+"features/Atmosphere/src/AtmosphereSky.cpp" = 3
 "features/Atmosphere/src/AtmosphereWeather.cpp" = 2
 
 [[rule]]

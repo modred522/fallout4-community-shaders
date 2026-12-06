@@ -63,7 +63,6 @@ namespace Atmosphere
 	// W3.7 review item 6). The light under the deck (UnderDeck) and the clouds' sky light (LutCS.hlsl) take the same.
 	float3 DeckSkyTop(Params p, Frame f, float3 a_albedo, float3 a_sunTop, float3 a_moonTop, float3 a_skyTop)
 	{
-		[branch] if (!f.deckAirLight) return a_skyTop;
 		const float3 reflected = a_sunTop * (1.0 - f.deckSun.x - f.deckSun.y) + a_moonTop * (1.0 - f.deckMoon.x - f.deckMoon.y);
 		return SkyOverDeck(a_skyTop, a_sunTop + a_moonTop, reflected, 1.0 - f.deckSkyTransmittance, a_albedo, AirReflectance(p, f.deckTop), AirReflectance(p, f.cameraZ));
 	}
@@ -110,11 +109,10 @@ namespace Atmosphere
 	// brightness scale): the radiance about the point to first order, M0 + 3 M1.w (the ambient texture's texels 0-3, the
 	// clouds' sky light's), weighted by the phase function of mean cosine a_g, M0 + 3 g M1.v (Unreal's volumetric fog: the
 	// sky light's harmonics times Henyey-Greenstein's zonal ones, VolumetricFog.usf). Below the deck's base its share of the
-	// light under it (texels 6 and 7), as SkyMean. Without ModelFog the mean alone (SkyMean). The first order overshoots
+	// light under it (texels 6 and 7), as SkyMean. The first order overshoots
 	// below zero for a strongly lopsided sky: kept above a tenth of the mean, as the clouds' (CloudTraceCS.hlsl).
 	float3 SkyLight(Frame f, Texture2D<float4> a_ambient, float a_heightKm, float3 a_view, float a_g)
 	{
-		[branch] if (!f.modelFog) return SkyMean(f, a_ambient, a_heightKm);
 		const float3 mean = a_ambient.Load(int3(0, 0, 0)).rgb;
 		const float3 moment = a_ambient.Load(int3(1, 0, 0)).rgb * a_view.x + a_ambient.Load(int3(2, 0, 0)).rgb * a_view.y + a_ambient.Load(int3(3, 0, 0)).rgb * a_view.z;
 		const float3 clear = max(mean + 3.0 * a_g * moment, 0.1 * mean);
@@ -191,15 +189,6 @@ namespace Atmosphere
 		const float cover = DeckCover(p, f, a_dir, distance);
 		[branch] if (cover <= 0.0) return a_clear;
 		return lerp(a_clear, DeckBase(a_transmittance, a_sampler, p, f, a_dir, distance, a_under), cover);
-	}
-
-	// The sky as seen along a_dir (world) from under the deck, the clouds included: the clear sky (a_clear) and the deck's
-	// base by the deck's share, the volumetric clouds being the deck where they draw (its mean); DeckSky leaves them out.
-	float3 DeckSkySeen(Texture2D<float4> a_transmittance, SamplerState a_sampler, Params p, Frame f, float3 a_dir, float3 a_clear, DeckUnder a_under)
-	{
-		const float distance = DeckBaseDistance(p, f, a_dir);
-		[branch] if (distance <= 0.0) return a_clear;
-		return lerp(a_clear, DeckBase(a_transmittance, a_sampler, p, f, a_dir, distance, a_under), DeckShareAt(f));
 	}
 }
 

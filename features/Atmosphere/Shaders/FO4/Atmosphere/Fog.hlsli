@@ -78,16 +78,6 @@ namespace Atmosphere
 		return DeckSky(AtmosphereTransmittance, LinearSampler, Current(), CurrentFrame(), a_dir, clear, LoadDeckUnder(AtmosphereAmbient));
 	}
 
-	// The sky as seen, the clouds included: the clear sky, under a cloud deck its base by the deck's share (Deck.hlsli
-	// DeckSkySeen), as the volumetric clouds are where they draw. The dome (SkyRadiance) is the sky behind them, which
-	// under the deck is the clear sky above it.
-	float3 SkySeen(float3 a_dir)
-	{
-		const float3 clear = ClearSkyRadiance(a_dir);
-		[branch] if (CurrentFrame().deckShare <= 0.0) return clear;
-		return DeckSkySeen(AtmosphereTransmittance, LinearSampler, Current(), CurrentFrame(), a_dir, clear, LoadDeckUnder(AtmosphereAmbient));
-	}
-
 	float Luminance(float3 a_color)
 	{
 		return dot(a_color, float3(0.2126, 0.7152, 0.0722));
@@ -123,24 +113,13 @@ namespace Atmosphere
 
 		const Params p = Current();
 		const float r = CameraRadius(p);
-		// The sky behind: the sky-fog cube, the sky as drawn, for surfaces; the fog over the sky takes the sky as seen
-		// without this fog (SkySeen: under a cloud deck its base, not the clear sky behind the volumetric clouds), as the
-		// cube holds this fog, which would light itself, 1 / (1 - albedo * opacity) at the horizon.
-		float3 behind;
-		[branch] if (a_overSky)
-		{
-			float3 up = view;
-			up.z = max(up.z, 0.035);
-			behind = SkySeen(normalize(up));
-		}
-		else behind = SkyFogColor(AtmosphereSkyFog, LinearSampler, view, length);
-		const float3 ambient = FogAmbient(f, SkyLight(f, AtmosphereAmbient, f.cameraZ, view, FogScattering(f, layer.droplets).y), behind);
+		const float3 ambient = SkyLight(f, AtmosphereAmbient, f.cameraZ, view, FogScattering(f, layer.droplets).y);
 		// The sun and moon through the cloud deck at the camera's height (no shadow map reaches this far).
 		const float3 physical = FogLight(f, view, SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, f.skySun.z),
 			SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, f.moonDirection.z), DeckShadow(f, f.cameraZ, f.deckSun.x),
 			DeckShadow(f, f.cameraZ, f.deckMoon.x), 1.0, ambient, layer, p.groundAlbedo);
-		// Where the weather keeps its authored sky (and AuthoredBlend's share; without the cloud deck model the covered
-		// weathers' too) so does the fog: the weather's fog color already holds its lighting.
+		// Where the weather keeps its authored sky (and AuthoredBlend's share) so does the fog: the weather's fog color
+		// already holds its lighting.
 		a_inscatter = (1.0 - a_transmittance) * lerp(physical, a_authored, f.authoredShare);
 	}
 

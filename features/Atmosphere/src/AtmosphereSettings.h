@@ -23,20 +23,6 @@ namespace cs::features::atmosphere
 		float skyBrightness = 1.0f;
 		// 0 draws the physical sky, 1 the weather's authored sky colors.
 		float authoredBlend = 0.0f;
-		// The air over the cloud deck sends part of what its bright top reflects back down onto it (weather framework W3.7;
-		// CloudDeck.h SkyOverDeck). Off until reviewed.
-		bool cloudDeckAirLight = false;
-		// The fog from the model (weather framework W3.3; SkinTests/refs/w3_design.md section 9), outdoors: so far its sky
-		// light, the sky's to first order weighted by the fog's phase function (FO4/Atmosphere/Deck.hlsli SkyLight), instead of
-		// the game's ambient (FogGameAmbient, for the clouds too) and the drawn sky along the view (SkyMatchedHaze); and the
-		// air's extinction from the description's visibility, which the record level then reads from the fog curve's
-		// extinction (World/Weather/FogFit.h) instead of its half distance, one knob for the sky's haze and the world's; and
-		// the rest of the fog's shape from the description too (its near veil and where it starts, greatest opacity and haze top, which the
-		// record level reads from the fog curve), so the renderer no longer reads the record's fog; and a fog layer of water
-		// droplets (the description's FogLayerExtinction and FogLayerDepth, from the fog template) lit under the droplets
-		// above each point as under the cloud deck (FO4/Atmosphere/FogModel.hlsli), which replaces the fog weathers' cloud
-		// suppression (classify::Foggy). Off until reviewed.
-		bool modelFog = false;
 		// How far the ground's sunlight moves to the hue of this model's sun at the camera, its brightness the weather's (W2
 		// 七.2 item 3b, 0 since the W2 and W2.5 reviews; upstream Physical Sky lights the ground with its sun outright).
 		// Sky Sync applies it; a share rather than a switch, so a weather's override blends through a transition.
@@ -99,17 +85,6 @@ namespace cs::features::atmosphere
 		// Fog: the weather's fog as a physical height fog lit by the sun, moon and sky, with the atmosphere's haze.
 		bool fog = true;
 		float fogDensity = 1.0f;
-		float fogPhase = 0.5f;
-		float fogAlbedo = 0.9f;
-		// Share of the fog's ambient light taken from the game's authored ambient (DALC) rather than the physical sky,
-		// so the haze matches the scene's NAC lighting (the physical twilight sky would tint it magenta).
-		float fogGameAmbient = 0.75f;
-		// Share of the game's own fog amount and color in covered weathers outdoors (Fog.hlsli StockShare).
-		float coveredStockFog = 1.0f;
-		// Fog color from the sky along the view (Fog.hlsli SkyMatch, SkyFog.hlsli): covered weathers' authored fog color,
-		// and the ambient part of clear weathers' haze.
-		float skyMatchedFog = 1.0f;
-		float skyMatchedHaze = 1.0f;
 		// Volumetric light: the fog near the camera as froxels lit through the sun's shadows.
 		bool volumetric = true;
 		float volumetricRange = 250.0f;  // m
@@ -125,7 +100,6 @@ namespace cs::features::atmosphere
 		// Local lights in the froxel volume (Light Limit Fix clusters, with local shadows), and interiors.
 		bool volumetricLocalLights = true;
 		float localLightScattering = 1.0f;
-		float localLightPhase = 0.3f;
 		bool volumetricInteriors = true;
 		// Cloud shadows in the fog and the aerial perspective (crepuscular rays), from the active cloud provider.
 		bool cloudShadows = true;
@@ -213,7 +187,6 @@ namespace cs::features::atmosphere
 			settings::Field{ "AmbientFromModel", "Ambient light from the sky model", &Settings::ambientFromModel }.Help("The ambient light on the ground is this model's: the sky's and the ground's light about you, under a cloud deck the light under it, as the fog and the clouds take it; a surface facing up gets the sky's, facing down the ground's, sideways between. It replaces the weather's directional ambient (NAC's). The sky then no longer follows the game's ambient (Sky brightness follows the game's ambient and its night fade do nothing): sky and ground are in the same light, and their brightness on screen is the exposure's. Image-based lighting keeps this level on surfaces (the ambient sets their brightness, the IBL only its hue); its reflections in the DALC + Sky modes add the drawn sky on top, as they do with the weather's ambient. Needs Sky Sync. Weather framework W3.5, off until reviewed."),
 			settings::Field{ "GroundMoonFromModel", "Ground moonlight from the sky model", &Settings::groundMoonFromModel }.Help("By night the moonlight on the ground is this model's moon where you stand: the sky's own moon (the climate's sun at the full moon's share, its phase's and Moon exposure) through the atmosphere to you, so the phase reaches the ground (the weather's night light is the same at every phase) and the haze and a low moon dim and redden it. The clouds' shadows follow the moon at full opacity, from the volumetric clouds' transmittance toward it. The weather's own night light (NAC's) is not used. Needs Sky Sync, Cloud Shadows and the volumetric clouds; the game's light stays without them. Weather framework W3.5, off until reviewed."),
 			settings::Field{ "CloudLitSun", "Sunlight through the clouds", &Settings::cloudLitSun, {}, settings::Range{ 0.0f, 1.0f } }.Help("How far the sunlight on the ground is the clear sky's sun through the clouds overhead, its mean the weather's (NAC's). Cloud Shadows takes its opacity from the clouds around you: broken clouds cast their full shadow, an even cover none (it would only dim the whole ground, which the weather's sunlight already does), and the sun is raised so that its mean over the 8 km around you stays the weather's, never above the clear sky's sun at this hour. The fog is lit by the same sunlight. 0 keeps the weather's dimmed sunlight under shadows at the weather's opacity, so cloudy weathers are dimmed twice. Fades out near the horizon. Needs Sky Sync and Cloud Shadows."),
-			settings::Field{ "ModelFog", "Fog from the model", &Settings::modelFog }.Help("Outdoors the fog takes its light from the model alone. So far its sky light: the light the sky (and the ground, and under a cloud deck its base) sends from every direction, weighted by the fog's forward scattering, as Unreal's volumetric fog takes its sky light; toward a low sun the fog takes the brighter sky around it, away from it the bluer sky behind you. It replaces the game's ambient (Fog ambient from the game, which the clouds' sky light leaves too) and the sky drawn along the view (Haze light from the sky). And the haze on the ground is the weather's visibility, as the sky's: the climate's clear sky's (its record's fog) over the visibility, so one value sets both. The weather's record then gives the visibility from how dense its fog is beyond the first few metres, not from where it reaches half: a fog weather's immediate veil no longer counts as eight times the clear sky's haze. The rest of the fog comes from the weather's description too: the veil right in front of the camera (Near veil, from where the game's fog starts: Near veil starts), the most the haze may hide (Haze's greatest opacity) and how high the haze reaches over the sky (Haze top), so the renderer no longer reads the weather's record. A fog layer of water droplets may lie on the ground (Fog layer: extinction and depth, from the fog template): above you it hides the clouds and the sun as it deepens and turns their light into the even light of a foggy day, the cloud deck's way, so fog weathers no longer swap their volumetric clouds for the 2D layers. Weather framework W3.3, off until reviewed; meant with Overcast sky from the cloud deck."),
 			settings::Field{ "AuthoredBrightness", "Follow authored brightness", &Settings::authoredBrightness, {}, settings::Range{ 0.0f, 1.0f } }.Help("How far the sky's overall brightness follows the game's authored ambient light (NAC, vanilla), so sky and scene stay consistent; colors and gradients stay physical. 0 is physical."),
 			settings::Field{ "SunGlare", "Sun glare", &Settings::sunGlare, {}, settings::Range{ 0.0f, 2.0f } }.Help("Scale of the weather's sun glare billboard; the physical sky already holds the aureole."),
 			settings::Field{ "StarBrightness", "Star brightness", &Settings::starBrightness, {}, settings::Range{ 0.0f, 4.0f } }.Help("Scale of the stars after atmospheric extinction."),
@@ -233,12 +206,6 @@ namespace cs::features::atmosphere
 			settings::Field{ "SunIlluminance", "Fallback sun illuminance", &Settings::sunIlluminance, {}, settings::Range{ 0.1f, 20.0f } }.Help("Sun illuminance used until the climate's sun has been read (the first frames after a load)."),
 			settings::Field{ "Fog", "Physical fog", &Settings::fog }.Help("Replaces the stock distance fog with the atmosphere's haze and a height fog shaped by the weather and lit by the sun, moon and sky."),
 			settings::Field{ "FogDensity", "Fog density", &Settings::fogDensity, {}, settings::Range{ 0.0f, 4.0f } }.Help("Scale of the weather's fog density; in cloudy, rainy, snowy and foggy weathers outdoors it scales the game's own fog."),
-			settings::Field{ "FogPhase", "Fog forward scattering", &Settings::fogPhase, {}, settings::Range{ 0.0f, 0.95f } }.Help("Henyey-Greenstein anisotropy: higher brightens fog toward the sun."),
-			settings::Field{ "FogGameAmbient", "Fog ambient from the game", &Settings::fogGameAmbient, {}, settings::Range{ 0.0f, 1.0f } }.Help("Share of the fog's ambient light from the game's authored ambient instead of the physical sky; keeps the haze in the scene's lighting. Outdoors the sky-matched haze light replaces it by its own share (Haze light from the sky)."),
-			settings::Field{ "CoveredStockFog", "Stock fog in covered weathers", &Settings::coveredStockFog, {}, settings::Range{ 0.0f, 1.0f } }.Help("Share of the game's own fog amount and color outdoors in cloudy, rainy, snowy and foggy weathers; the volumetric light keeps its local lights and shafts."),
-			settings::Field{ "SkyMatchedFog", "Fog color from the sky (covered weathers)", &Settings::skyMatchedFog, {}, settings::Range{ 0.0f, 1.0f } }.Help("Share of the fog color taken from the sky behind each surface in cloudy, rainy, snowy and foggy weathers outdoors, so distant buildings fade into the sky instead of standing out brighter than it."),
-			settings::Field{ "SkyMatchedHaze", "Haze light from the sky (clear weathers)", &Settings::skyMatchedHaze, {}, settings::Range{ 0.0f, 1.0f } }.Help("Share of the haze's ambient light taken from the sky along the view in clear weathers, so distant terrain fades into the sky's color."),
-			settings::Field{ "FogAlbedo", "Fog albedo", &Settings::fogAlbedo, {}, settings::Range{ 0.0f, 1.0f } }.Help("Share of the fog's extinction that scatters light rather than absorbing it."),
 			settings::Field{ "Volumetric", "Volumetric light", &Settings::volumetric }.Help("Fog near the camera as a froxel volume lit through the sun's cascades: light shafts through trees and buildings."),
 			settings::Field{ "VolumetricRange", "Volumetric range", &Settings::volumetricRange, {}, settings::Range{ 50.0f, 800.0f } }.Help("Metres the froxel volume reaches; the analytic fog takes over beyond."),
 			settings::Field{ "VolumetricQuality", "Volumetric quality", &Settings::volumetricQuality, {}, settings::Range{ 0u, 2u } }.Help("0 low (24-pixel tiles, 48 slices), 1 high (16, 64), 2 ultra (12, 96)."),
@@ -251,7 +218,6 @@ namespace cs::features::atmosphere
 			settings::Field{ "NativeGodrays", "Native godrays", &Settings::nativeGodrays, {}, settings::Range{ 0.0f, 1.0f } }.Help("Scale of the game's NVIDIA godrays while the volumetric light runs (needs Sky Sync); 0 avoids doubled shafts. Covered weathers keep their authored godrays."),
 			settings::Field{ "VolumetricLocalLights", "Local lights in fog", &Settings::volumetricLocalLights }.Help("Lamps, fires and spotlights scatter in the volumetric fog, shadowed by their local shadow maps (needs Light Limit Fix)."),
 			settings::Field{ "LocalLightScattering", "Local light scattering", &Settings::localLightScattering, {}, settings::Range{ 0.0f, 8.0f } }.Help("Scale of the local lights' scattering in the fog."),
-			settings::Field{ "LocalLightPhase", "Local light anisotropy", &Settings::localLightPhase, {}, settings::Range{ 0.0f, 0.9f } }.Help("Henyey-Greenstein anisotropy of the local lights' scattering without Fog from the model; under it the lamps scatter as the sun does, by the fog's own medium (the description's aerosol, the fog layer's droplets), as Unreal's volumetric fog lights every light with one scattering distribution (weather framework W3.7)."),
 			settings::Field{ "CloudShadows", "Cloud shadows in the air", &Settings::cloudShadows }.Help("The clouds shadow the volumetric fog and the distant haze: crepuscular rays through cloud gaps (the volumetric clouds' own shadows; the 2D layers' need Cloud Shadows)."),
 			settings::Field{ "CloudShadowStrength", "Cloud shadow strength", &Settings::cloudShadowStrength, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the clouds' opacity shadows the air."),
 			settings::Field{ "VolumetricInteriors", "Interior fog", &Settings::volumetricInteriors }.Help("Interiors get the volumetric fog from their lighting's fog, lit by local lights."),
@@ -293,7 +259,6 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudSkyDirection", "Cloud sky light direction", &Settings::cloudSkyDirection, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much the sky light follows the part of the sky a cloud's visible face looks at (it faces back toward you on average): clouds toward a low sun take the bluer sky behind you in their shadows, clouds with the sun behind you the bright sky around it; 0 takes the whole sky's mean."),
 			settings::Field{ "CloudDeepTint", "Cloud deep light colour", &Settings::cloudDeepTint, {}, settings::Range{ 0.0f, 1.0f } }.Help("How far the light diffused deep inside a cloud takes the colour of the sky light around it instead of the sun's: thick decks and the bases of large clouds go the grey of an overcast instead of the sun's warmth. 0 keeps the sun's colour throughout. An art parameter, not physics (weather framework W3.3 step 6): light scattered many times keeps the colour of the light that went in, the sun's and the sky's by their strength (the sky's comes in apart, as the clouds' sky light, and at noon the sun's diffused light outshines it tenfold), so physically this is 0; 0.5 was set to make decks as grey as NAC's (2026-12-01). A weather variable, so a weather or template can set its own."),
 			settings::Field{ "CloudForwardPeak", "Forward peak lights as the sun", &Settings::cloudForwardPeak }.Help("Half of what a cloud takes from a beam is diffraction, which stays within a degree or two of the sun (for droplets and ice crystals much larger than the wavelength), so it lights the ground and the clouds below as the sun itself does. With it the cloud shadows, the high cloud sheets' and the cloud deck's direct light cross only the other half of their optical depth (the droplet phase function's own share outside its peak, Jendersie and d'Eon 2023), as delta-M scaling does: shadows stay under thin cirrostratus and altostratus and at the thin edges of cumulus, and the clouds below a thin veil keep their sunlight. What is seen does not change: the sheets and the sun's disc in the sky take the whole optical depth, the aureole stays drawn. Weather framework W3.6, off until reviewed."),
-			settings::Field{ "CloudDeckAirLight", "Air light over the cloud deck", &Settings::cloudDeckAirLight }.Help("The air above a cloud deck sends part of the light the deck's bright top reflects back down onto it, more of the blue (Rayleigh scattering): the sky's light over the deck is the clear sky's with the ground's bounce off the air replaced by the deck top's, the surface-atmosphere coupling 1 / (1 - S R) (Tanre et al. 1979; the 6S code), S the air's spherical albedo over the deck from its scattering optical depth (the deck's delta-Eddington). Without it the light under the deck kept the colour of the clear day's light over it, warmer and dimmer than the volumetric clouds draw the deck (weather framework W3.7 review item 6: blue/red 0.93 against 0.99), where overcast skies are bluer than clear daylight (Lee and Hernandez-Andres 2005). The fog, the ground's ambient and the deck's dome take the light under the deck. Weather framework W3.7, off until reviewed."),
 			settings::Field{ "CloudEdgeSharpness", "Cloud edge sharpness", &Settings::cloudEdgeSharpness, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much narrower the clouds' edges are, from clear to opaque (up to a tenth of the noise's ramp): crisper outlines and lobes; less toward the base, whose wisps stay soft. 0 leaves the noise's ramp."),
 			settings::Field{ "CloudDebugView", "Cloud debug view", &Settings::cloudDebugView, {}, settings::Range{ 0u, 4u } }.Help("Development aid: 1 the optical depth toward the light (red within 2, green within 10, blue within 50), 2 the light alone, 3 the sky light alone, 4 the opacity alone (an even grey cloud: the outline's sharpness); 0 off."),
 			settings::Field{ "CloudDetailFine", "Cloud fine detail", &Settings::cloudDetailFine, {}, settings::Range{ 0.0f, 1.0f } }.Help("A finer octave of the edge noise (a third of its tile) mixed into the erosion: texture within the lobes; it fades out with distance. 0 leaves it out."),
@@ -309,14 +274,14 @@ namespace cs::features::atmosphere
 	// user reviewed on 2026-12-03 in SkinTests/refs/weather_overrides_list.md): looks that change with the weather and
 	// blend smoothly through a transition. Not quality or cost, development, interiors, calibration, what would move the sun
 	// or rescale the noise in a transition, nor what the clouds block already sets per weather.
-	inline constexpr std::array<std::string_view, 31> kWeatherVariables{
+	inline constexpr std::array<std::string_view, 24> kWeatherVariables{
 		// Sky, sun and atmosphere.
 		"SkyBrightness", "AuthoredBlend", "AuthoredBrightness", "SunGlare", "Haze", "GroundAlbedo",
 		// Who decides the sun (W2's authority switches), so a switch can be on for some weathers or templates only.
 		"GroundSunTint", "CloudLitSun",
 		// Fog and volumetric light.
-		"FogDensity", "FogPhase", "FogAlbedo", "FogGameAmbient", "CoveredStockFog", "SkyMatchedFog", "SkyMatchedHaze",
-		"VolumetricNoise", "NativeGodrays", "LocalLightScattering", "LocalLightPhase", "CloudShadowStrength",
+		"FogDensity",
+		"VolumetricNoise", "NativeGodrays", "LocalLightScattering", "CloudShadowStrength",
 		// The clouds' shape, edges and the altocumulus photograph.
 		"CloudBodyFill", "CloudBodyTop", "CloudFragments", "CloudDetail", "CloudCurl", "CloudEdgeSharpness", "CloudDetailFine", "CloudMidTexture",
 		// The clouds' brightness and colour.
@@ -336,8 +301,10 @@ namespace cs::features::atmosphere
 		"SkyBrightness", "SunGlare", "Haze", "FogDensity", "CloudAmbient", "CloudMultipleScattering", "CloudDeepTint", "CloudShadowStrength",
 		"NativeGodrays", "VolumetricNoise", "LocalLightScattering"
 	};
-	inline constexpr std::array<std::string_view, 11> kWeatherOldPaths{
-		"AuthoredBlend", "AuthoredBrightness", "GroundSunTint", "CloudLitSun",
-		"FogGameAmbient", "CoveredStockFog", "SkyMatchedFog", "SkyMatchedHaze", "FogPhase", "FogAlbedo", "LocalLightPhase"
+	inline constexpr std::array<std::string_view, 4> kWeatherOldPaths{
+		"AuthoredBlend",
+		"AuthoredBrightness",
+		"GroundSunTint",
+		"CloudLitSun",
 	};
 }

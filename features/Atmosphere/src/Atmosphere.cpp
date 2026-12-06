@@ -140,10 +140,8 @@ namespace cs::features
 			FailLoad(std::string(GetRegistrationFailureMessage()));
 			return;
 		}
-		// The sky as drawn, for the sky-matched fog color (Fog.hlsli SkyMatch).
-		_skyCubeConsumer = cs::engine::RegisterSkyReflectionCubeConsumer(*this, "Atmosphere", [this] {
-			return IsEnabled() && (_settings.skyMatchedFog > 0.0f || _settings.skyMatchedHaze > 0.0f);
-		});
+		// The sky as drawn, for the kept weathers' fog color (Fog.hlsli SkyMatch).
+		_skyCubeConsumer = cs::engine::RegisterSkyReflectionCubeConsumer(*this, "Atmosphere", [this] { return IsEnabled(); });
 		if (!_skyCubeConsumer)
 			L->warn("Sky & Atmosphere: no sky reflection cube; the fog keeps its own colors.");
 		// Before the sky reflection cube (default priority) draws the sky at the same hook.
@@ -548,13 +546,6 @@ namespace cs::features
 		const auto& rows = a_fo4.DirectionalAmbient;
 		const auto up = [](const DirectX::XMFLOAT4& a_row) { return std::pow((std::max)(a_row.z + a_row.w, 0.0f), 2.2f); };
 		_ambientUp.store(Luminance(up(rows[0]), up(rows[1]), up(rows[2])), std::memory_order_relaxed);
-		// A light color A lights a surface as albedo * A: the mean over the six axes is the FO4 radiance of the uniform
-		// environment the scene's ambient stands for.
-		for (int channel = 0; channel < 3; ++channel) {
-			const auto& row = rows[channel];
-			const auto read = [&row](float a_x, float a_y, float a_z) { return std::pow((std::max)(row.x * a_x + row.y * a_y + row.z * a_z + row.w, 0.0f), 2.2f); };
-			_ambientMean[channel].store((read(1, 0, 0) + read(-1, 0, 0) + read(0, 1, 0) + read(0, -1, 0) + read(0, 0, 1) + read(0, 0, -1)) / 6.0f, std::memory_order_relaxed);
-		}
 
 		if (!_produced.load(std::memory_order_acquire))
 			return;

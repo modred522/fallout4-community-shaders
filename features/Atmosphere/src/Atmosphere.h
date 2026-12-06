@@ -353,7 +353,5 @@ namespace cs::features
 		std::uint64_t _frames = 0;
 		// Luminance of the engine's ambient (DALC) on an up-facing surface, from the last shared-data write.
 		std::atomic<float> _ambientUp{ 0.0f };
-		// Mean of the engine's ambient over the six axes (FO4 radiance of a uniform environment), from the same write.
-		std::array<std::atomic<float>, 3> _ambientMean{};
 	};
 }

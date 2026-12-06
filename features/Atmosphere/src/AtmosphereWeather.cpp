@@ -70,42 +70,6 @@ namespace cs::features
 			float farDistance = 0.0f;  // world units
 		};
 
-		FogShape Lerp(const FogShape& a_from, const FogShape& a_to, float a_t)
-		{
-			return { std::lerp(a_from.sigma, a_to.sigma, a_t), std::lerp(a_from.veil, a_to.veil, a_t), std::lerp(a_from.veilStart, a_to.veilStart, a_t),
-				std::lerp(a_from.veilWidth, a_to.veilWidth, a_t), std::lerp(a_from.floor, a_to.floor, a_t), std::lerp(a_from.base, a_to.base, a_t),
-				std::lerp(a_from.height, a_to.height, a_t), std::lerp(a_from.maxOpacity, a_to.maxOpacity, a_t), std::lerp(a_from.farDistance, a_to.farDistance, a_t) };
-		}
-
-		// The day or night fog of a weather's FNAM (near, far for day and night; power, max; height and density pairs).
-		FogShape WeatherFogAt(const float* a_fog, bool a_night)
-		{
-			FogShape shape;
-			const int n = a_night ? 1 : 0;
-			const float nearDistance = a_fog[0 + 2 * n];
-			const float farDistance = (std::max)(a_fog[1 + 2 * n], nearDistance + 1.0f);
-			const float power = (std::max)(a_fog[4 + n], 0.01f);
-			shape.maxOpacity = std::clamp(a_fog[6 + n], 0.05f, 1.0f);
-			constexpr float kFrom = 2100.0f, kTo = 210000.0f;
-			const auto fit = fogfit::CachedFit(nearDistance, farDistance, power, shape.maxOpacity, kFrom, kTo);
-			shape.sigma = fit.sigma;
-			shape.veil = fit.veil;
-			shape.veilStart = nearDistance;
-			shape.veilWidth = fogfit::VeilWidth(nearDistance, kFrom);
-			shape.base = a_fog[8 + 2 * n];
-			shape.height = (std::max)(a_fog[9 + 2 * n] / 3.0f, 1.0f);
-			shape.floor = std::clamp(a_fog[12 + n], 0.0f, 1.0f);
-			shape.farDistance = farDistance;
-			return shape;
-		}
-
-		FogShape WeatherFog(const RE::TESWeather* a_weather, float a_day)
-		{
-			if (!a_weather)
-				return {};
-			return Lerp(WeatherFogAt(a_weather->fogData, true), WeatherFogAt(a_weather->fogData, false), a_day);
-		}
-
 		// An interior's fog (its XCLL, or its lighting template's when the cell has none) as the same height fog.
 		const RE::INTERIOR_DATA* InteriorLighting(const RE::TESObjectCELL& a_cell)
 		{
@@ -260,35 +224,21 @@ namespace cs::features
 			const auto previousTraits = cs::weather::TraitsOf(previousWeather);
 			// The weather core's description: the current weather's, blended through the transition (Weather/*.toml, the
 			// record level, your edits).
-			// ModelFog (W3.3): the record level reads a weather's visibility from its fog curve's extinction (the air's alone,
-			// its near veil left out) instead of its half distance.
-			cs::weather::SetVisibilityFromExtinction(_settings.modelFog);
 			const auto description = cs::weather::CurrentDescription();
 			// The haze from its visibility against the climate's clear sky: the extinction goes as one over the visibility
 			// (Koschmieder), which moves between night and day with the sun.
 			const float day = std::clamp((_inputs.sunDir.z + 0.1f) / 0.2f, 0.0f, 1.0f);
 			_inputs.visibility = cs::weather::VisibilityAt(description, day);
 			_inputs.weatherHaze = 1.0f / (std::max)(_inputs.visibility, 0.05f);
-			const FogShape currentFog = WeatherFog(currentWeather, day);
 			_inputs.weatherID = currentWeather ? currentWeather->GetFormID() : 0;
-			const FogShape fog = previousWeather ? Lerp(WeatherFog(previousWeather, day), currentFog, pct) : currentFog;
-			_inputs.fogSigma = fog.sigma;
-			_inputs.fogVeil = fog.veil;
-			_inputs.fogVeilStart = fog.veilStart * kUnitsToKm;
-			_inputs.fogVeilWidth = fog.veilWidth * kUnitsToKm;
-			_inputs.fogFloor = fog.floor;
-			_inputs.fogBase = fog.base * kUnitsToKm;
-			_inputs.fogInverseHeight = 1.0f / (std::max)(fog.height * kUnitsToKm, 1e-4f);
-			_inputs.fogMaxOpacity = fog.maxOpacity;
-			_inputs.fogSkyDistance = fog.farDistance * kUnitsToKm;
-			// ModelFog (W3.3): the air is the description's alone. Its extinction is the haze's one knob for the sky and the
+			// The fog from the model (W3.3): the air is the description's alone. Its extinction is the haze's one knob for the sky and the
 			// world: the climate's clear sky's (the world haze's calibration, its fog curve's extinction: the world's distances
 			// are compressed, so it is 90 to 170 times the sky's aerosol at the ground) over the visibility. The near veil fades
 			// in from where the game's fog starts over as far again (at least 30 m, FogFit.h VeilWidth); the greatest opacity
 			// caps the whole path. The haze is even with height (the record's height values barely varied it: 80 to 98 percent
 			// higher up) up to the description's top, which the fog over the sky reaches through (Fog.hlsli SkyFogDistance:
 			// base + 3 / w, at least 200 m above the camera), out to the description's reach along the horizon.
-			if (_settings.modelFog) {
+			{
 				const auto clearAir = cs::weather::ClearAirOf(sky->currentClimate);
 				_inputs.fogSigma = clearAir.day > 0.0f && clearAir.night > 0.0f ? std::lerp(clearAir.night, clearAir.day, day) / (std::max)(_inputs.visibility, 0.05f) : 0.0f;
 				_inputs.fogVeil = cs::weather::MistAt(description, day);
@@ -307,10 +257,6 @@ namespace cs::features
 				// The aerosol (W3.3 step 5): one for the sky's haze and the world's.
 				_inputs.aerosol = { description.aerosolAlbedo, description.aerosolAsymmetry, description.aerosolAngstrom };
 				_inputs.aerosolFromDescription = !_inputs.interior;
-			} else {
-				_inputs.fogLayerSigma = 0.0f;
-				_inputs.fogLayerDepth = 0.0f;
-				_inputs.aerosolFromDescription = false;
 			}
 			// The authored fog color (FO4 radiance of fully fogged pixels), for weathers that keep their authored sky.
 			if (const auto* weather = currentWeather) {
@@ -379,14 +325,13 @@ namespace cs::features
 			const auto keptOf = [](const cs::weather::TraitsPtr& a_traits) { return a_traits ? cs::weather::DescriptionOf(*a_traits).authoredSky : 0.0f; };
 			const float keptPrevious = keptOf(previousTraits), keptCurrent = keptOf(currentTraits);
 			const auto kept = [&](const cs::weather::TraitsPtr& a_traits) { return a_traits == currentTraits ? keptCurrent : keptPrevious; };
-			// The kept weathers, fog weathers (their daytime fog, classify::Foggy; under ModelFog the fog layer hides the
-			// clouds itself, W3.3 step 4), and rain and snow unless the clouds draw in them (CloudPrecipitation) keep their 2D
-			// layers.
+			// The kept weathers, and rain and snow unless the clouds draw in them (CloudPrecipitation), keep their 2D layers;
+			// in fog weathers the fog layer hides the clouds itself (W3.3 step 4).
 			const auto cloudSuppress = [&](const cs::weather::TraitsPtr& a_traits) {
 				if (!a_traits)
 					return 0.0f;
 				const bool precipitation = (a_traits->flags & (cs::weather::flags::kRainy | cs::weather::flags::kSnow)) != 0;
-				return (std::max)({ kept(a_traits), precipitation && !_settings.cloudPrecipitation ? 1.0f : 0.0f, _settings.modelFog ? 0.0f : a_traits->foggy });
+				return (std::max)(kept(a_traits), precipitation && !_settings.cloudPrecipitation ? 1.0f : 0.0f);
 			};
 			_inputs.cloudSuppress = throughTransition(cloudSuppress);
 			// The authored sky's share: a kept weather's, through the transition (the cloud deck draws every other weather's).
