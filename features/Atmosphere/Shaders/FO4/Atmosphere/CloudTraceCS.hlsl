@@ -150,32 +150,46 @@ void SheetPlace(int a_sheet, out float a_altitude, out float a_tile, out float2 
 	a_patchOffset = a_sheet == 0 ? float2(0.37, 0.61) : float2(0.71, 0.13);
 }
 
-// A sheet's genera (share, optical depth where thickest, texture as SheetTexture's slice): W2's altocumulus and cirrus
-// photographs at fixed optical depths, or under High clouds by genus (weather framework W3.6) every middle and high genus
-// the description names.
-void SheetGenera(int a_sheet, out float3 a_genera[3])
+// A sheet's genera (share, optical depth where thickest, texture as SheetTexture's slice, form): W2's altocumulus and
+// cirrus photographs at fixed optical depths, or under High clouds by genus (weather framework W3.6) every middle and high
+// genus the description names. The form, as the low layer's (0 stratiform .. 1 cumuliform), is the genus's: altocumulus,
+// cirrocumulus and cirrus come in patches and fibres (1); altostratus and cirrostratus are veils "totally or partly
+// covering the sky" (WMO International Cloud Atlas), their stratiform layers 100 to 1000 km across (0; W3.7 step 6).
+void SheetGenera(int a_sheet, out float4 a_genera[3])
 {
 	const bool genera = CloudUpperGenera.z > 0.5;
 	[branch] if (a_sheet == 0)
 	{
-		a_genera[0] = genera ? float3(CloudMiddleGenera.xy, CloudHigh.y) : float3(CloudHigh.x, 2.0, CloudHigh.y);
-		a_genera[1] = genera ? float3(CloudMiddleGenera.zw, -1.0) : float3(0.0, 0.0, 0.0);
-		a_genera[2] = float3(0.0, 0.0, 0.0);
+		a_genera[0] = genera ? float4(CloudMiddleGenera.xy, CloudHigh.y, 1.0) : float4(CloudHigh.x, 2.0, CloudHigh.y, 1.0);
+		a_genera[1] = genera ? float4(CloudMiddleGenera.zw, -1.0, 0.0) : float4(0.0, 0.0, 0.0, 1.0);
+		a_genera[2] = float4(0.0, 0.0, 0.0, 1.0);
 	}
 	else
 	{
-		a_genera[0] = genera ? float3(CloudHighGenera.xy, -2.0) : float3(CloudHigh.z, 0.8, 4.0);
-		a_genera[1] = genera ? float3(CloudHighGenera.zw, -3.0) : float3(0.0, 0.0, 0.0);
-		a_genera[2] = genera ? float3(CloudUpperGenera.xy, -4.0) : float3(0.0, 0.0, 0.0);
+		a_genera[0] = genera ? float4(CloudHighGenera.xy, -2.0, 1.0) : float4(CloudHigh.z, 0.8, 4.0, 1.0);
+		a_genera[1] = genera ? float4(CloudHighGenera.zw, -3.0, 0.0) : float4(0.0, 0.0, 0.0, 1.0);
+		a_genera[2] = genera ? float4(CloudUpperGenera.xy, -4.0, 1.0) : float4(0.0, 0.0, 0.0, 1.0);
 	}
 }
 
-// One genus's vertical optical depth at a point of its sheet (a_genus as SheetGenera's), at a_field of the weather's
-// smooth field and a_uv in its texture's tiles; y its texture's own shading. Thin where the photograph is grey-blue
-// (translucent cloud over sky), thick only in its white cores.
-float2 GenusDepth(float3 a_genus, float a_field, float2 a_uv, float a_lod)
+// The weather's smooth field under a sheet at a_drift (km) for its genera's forms: x the patches' (the weather map's
+// own period, 32 km: features a few km across), y the sheets' (eight times that, 256 km: a veil's edge and its rare gaps
+// tens of km apart, within the 100-1000 km of stratiform layers; the factor is an estimate).
+float2 SheetFields(float2 a_drift, float2 a_patchOffset)
 {
-	const float cover = smoothstep(0.0, 1.0, (a_field - (1.0 - a_genus.x)) / 0.45);
+	const float patches = CloudWeatherMap.SampleLevel(CloudWrapSampler, a_drift / CloudWeather.w + a_patchOffset, 0).r;
+	const float sheets = CloudWeatherMap.SampleLevel(CloudWrapSampler, a_drift / (8.0 * CloudWeather.w) + a_patchOffset, 0).r;
+	return float2(patches, sheets);
+}
+
+// One genus's vertical optical depth at a point of its sheet (a_genus as SheetGenera's), at a_fields of the weather's
+// smooth field (SheetFields: the patches' and the sheets', taken by the genus's form) and a_uv in its texture's tiles; y
+// its texture's own shading. Thin where the photograph is grey-blue (translucent cloud over sky), thick only in its white
+// cores.
+float2 GenusDepth(float4 a_genus, float2 a_fields, float2 a_uv, float a_lod)
+{
+	const float field = lerp(a_fields.y, a_fields.x, a_genus.w);
+	const float cover = smoothstep(0.0, 1.0, (field - (1.0 - a_genus.x)) / 0.45);
 	[branch] if (cover <= 0.0) return 0.0;
 	const float2 photo = SheetTexture(a_genus.z, a_uv, a_lod);
 	const float amount = photo.x * cover;
@@ -205,12 +219,12 @@ float SheetOpticalDepth(float3 a_point, float3 a_lightDir, float a_footprint)
 		SheetPlace(s, altitude, tile, patchOffset);
 		const float shell = radius + altitude;
 		[branch] if (r >= shell) continue;
-		float3 genera[3];
+		float4 genera[3];
 		SheetGenera(s, genera);
 		const float t = -b + sqrt(b * b + shell * shell - r * r);
 		const float mu = max((b + t) / shell, 0.02);
 		const float2 drift = a_point.xy + a_lightDir.xy * t + CloudWind.xy;
-		const float field = CloudWeatherMap.SampleLevel(CloudWrapSampler, drift / CloudWeather.w + patchOffset, 0).r;
+		const float2 field = SheetFields(drift, patchOffset);
 		const float lod = max(log2(a_footprint * width / tile), 0.0);
 		float vertical = 0.0;
 		[unroll] for (int k = 0; k < 3; ++k)
@@ -240,7 +254,7 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, int a_sh
 	float altitude, tile;
 	float2 patchOffset;
 	SheetPlace(a_sheet, altitude, tile, patchOffset);
-	float3 genera[3];
+	float4 genera[3];
 	SheetGenera(a_sheet, genera);
 	const float radius = CloudShell.z;
 	const float shell = radius + altitude;
@@ -254,7 +268,7 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, int a_sh
 	const float3 up = position / r;
 	const float mu = max(dot(up, a_dir), 0.02);
 	const float2 drift = CloudCamera.xy + a_dir.xy * t + CloudWind.xy;
-	const float field = CloudWeatherMap.SampleLevel(CloudWrapSampler, drift / CloudWeather.w + patchOffset, 0).r;
+	const float2 field = SheetFields(drift, patchOffset);
 	// The footprint's geometric mean across and along the view (the ray grazes the sheet toward the horizon).
 	uint width, height, slices, mips;
 	HighCloudTextures.GetDimensions(0, width, height, slices, mips);
@@ -651,7 +665,7 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 	// high one at 8.5 km every 8 km; the reprojection takes their distance where the volumetric clouds leave the sky clear.
 	// (Behind a cloud the march found opaque, where the march stops, the layers do not show: skipped.) Their genera:
 	// SheetGenera.
-	float3 middle[3], upper[3];
+	float4 middle[3], upper[3];
 	SheetGenera(0, middle);
 	SheetGenera(1, upper);
 	[branch] if (middle[0].x + middle[1].x + upper[0].x + upper[1].x + upper[2].x > 0.0 && opacity < 0.99)
