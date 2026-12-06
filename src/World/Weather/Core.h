@@ -34,7 +34,6 @@ namespace cs::weather
 		std::uint8_t flags = 0;   // DATA flags (pleasant 0x1, cloudy 0x2, rainy 0x4, snow 0x8)
 		float covered = 0.0f;     // classify::Covered
 		float tinted = 0.0f;      // classify::Tinted
-		float foggy = 0.0f;       // classify::Foggy, from the record's daytime fog
 		// The inferrer's reading of the record (Analyzer.h); the template for a weather no pack lists, shown beside the
 		// packs' for the others.
 		Inference inference;

@@ -219,10 +219,15 @@ namespace cs::weather
 						break;
 					}
 				}
-				// Else the climate's weather on the "clear" template, then a pleasant one that is neither foggy nor tinted, then
-				// any pleasant one, each time the brightest daytime sunlight.
+				// Else the climate's weather on the "clear" template (the brightest daytime sunlight), then the pleasant
+				// untinted one with the clearest air: the farthest daytime fog, the clear sky's own definition (classify::
+				// Visibility is 1 for the reference and lower for every foggier weather), the sunlight breaking ties; then any
+				// pleasant one (the brightest sunlight). The clearest air needs no game's fog scale: the absolute 14000 units
+				// that stood here were NAC's (classify::Foggy, gone in W3's closing audit) and pushed Far Harbor's clear
+				// weather (7763) to the last tier. On the records the picks are the same for NAC, the base game and Nuka-World.
 				if (!cache.weather && a_climate) {
 					float best = -1.0f;
+					float bestFog = -1.0f;
 					int bestTier = 3;
 					// CommonLibF4's const BSSimpleList::begin() lacks its return, so the list is read through a mutable view.
 					for (const auto* entry : const_cast<RE::TESWeatherList&>(a_climate->weatherList)) {
@@ -234,15 +239,17 @@ namespace cs::weather
 						const auto day = static_cast<std::size_t>(RE::TESWeather::ColorTime::kDay);
 						const bool clear = !key.empty() && catalog->Resolve(key, weatherFlags).templateName == "clear";
 						const bool pleasant = (weatherFlags & flags::kPleasant) != 0;
-						const bool plain = pleasant && classify::Foggy(weather->fogData[0], weather->fogData[1], weather->fogData[4]) < 0.5f &&
-						                   classify::Tinted(weather->colorData[RE::TESWeather::kSkyUpper][day], weather->colorData[RE::TESWeather::kFogNear][day]) < 0.5f;
+						const bool plain = pleasant && classify::Tinted(weather->colorData[RE::TESWeather::kSkyUpper][day], weather->colorData[RE::TESWeather::kFogNear][day]) < 0.5f;
 						const int tier = clear ? 0 : plain ? 1 :
 						                         pleasant  ? 2 :
 						                                     3;
 						const float sun = DaySunlight(*weather);
-						if (tier < 3 && (tier < bestTier || (tier == bestTier && sun > best))) {
+						// FNAM: day near, day far, night near, night far, day power, night power.
+						const float fog = tier == 1 ? classify::FogHalfDistance(weather->fogData[0], weather->fogData[1], weather->fogData[4]) : 0.0f;
+						if (tier < 3 && (tier < bestTier || (tier == bestTier && (fog > bestFog || (fog == bestFog && sun > best))))) {
 							bestTier = tier;
 							best = sun;
+							bestFog = fog;
 							cache.weather = weather;
 						}
 					}
@@ -478,8 +485,6 @@ namespace cs::weather
 		traits->covered = classify::Covered(traits->flags);
 		const auto day = static_cast<std::size_t>(RE::TESWeather::ColorTime::kDay);
 		traits->tinted = classify::Tinted(a_weather->colorData[RE::TESWeather::kSkyUpper][day], a_weather->colorData[RE::TESWeather::kFogNear][day]);
-		// FNAM: day near, day far, night near, night far, day power, night power.
-		traits->foggy = classify::Foggy(a_weather->fogData[0], a_weather->fogData[1], a_weather->fogData[4]);
 		traits->inference = Infer(ReadRecord(*a_weather), InferenceReference(*catalog));
 		traits->resolved = catalog->Resolve(traits->key, traits->flags, traits->inference.templateName);
 		traits->generation = catalog->Generation();

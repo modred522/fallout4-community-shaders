@@ -677,11 +677,11 @@ namespace
 		CHECK(classify::Tint(0x0020C0A0u) == 1.0f);
 		CHECK(classify::Tinted(0x00E0A060u, 0x0020C0A0u) == 1.0f);
 		CHECK(classify::Saturation(0.5f, 0.5f, 0.5f) == 0.0f && classify::Saturation(1.0f, 0.5f, 0.0f) == 1.0f);
-		// The fog's half distance, and fog weathers by their daytime fog. NAC keeps far at 600000 and sets the density
-		// through the power: its fog 0.08 (half by about 100 units), rain 0.19 (15600), clear 0.32 (69000).
+		// The fog's half distance. NAC keeps far at 600000 and sets the density through the power: its fog 0.08 (half by
+		// about 100 units), rain 0.19 (15600), clear 0.32 (69000), so its clear air reaches farthest.
 		CHECK(classify::FogHalfDistance(0.0f, 20000.0f, 1.0f) == 10000.0f && classify::FogHalfDistance(500.0f, 100.0f, 1.0f) == 500.0f);
-		CHECK(classify::Foggy(0.0f, 600000.0f, 0.08f) == 1.0f && classify::Foggy(0.0f, 20000.0f, 1.0f) == 1.0f);
-		CHECK(classify::Foggy(0.0f, 600000.0f, 0.19f) == 0.0f && classify::Foggy(0.0f, 600000.0f, 0.32f) == 0.0f);
+		CHECK(classify::FogHalfDistance(0.0f, 600000.0f, 0.08f) < classify::FogHalfDistance(0.0f, 600000.0f, 0.19f) &&
+		      classify::FogHalfDistance(0.0f, 600000.0f, 0.19f) < classify::FogHalfDistance(0.0f, 600000.0f, 0.32f));
 	}
 
 	// The shipped packs: no warnings, every weather of the table they replaced, and each template's description as the class

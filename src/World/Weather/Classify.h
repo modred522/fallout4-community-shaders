@@ -59,19 +59,6 @@ namespace cs::weather::classify
 		return a_referenceFogHalf > 0.0f ? a_fogHalf / a_referenceFogHalf : 1.0f;
 	}
 
-	// 1 for fog weathers, whose daytime fog reaches half within 14000 units: their fog hides the sky, so they keep their
-	// authored sky and 2D layers. NAC's fog, mist and snow weathers reach half by 6300-12200 units, its rain by 16600, its
-	// cloudy and clear ones from 21000. The day decides, as for Tinted: many weathers bring the fog closer at night while
-	// their night sky stays clear (NAC_HalfClear 21200 by day, 13250 at night). Yes or no, so a weather never shows the
-	// volumetric clouds and its 2D layers half each; a transition still crossfades them.
-	// The distance is NAC's scale: the base game's rain (7300) and Far Harbor's clear (7800) count as fog weathers. Not
-	// recalibrated (W2.5 step 4): the physical fog hides the clouds by itself, so W3's fog block replaces this rule rather
-	// than retuning it.
-	inline float Foggy(float a_dayNear, float a_dayFar, float a_dayPower)
-	{
-		return FogHalfDistance(a_dayNear, a_dayFar, a_dayPower) < 14000.0f ? 1.0f : 0.0f;
-	}
-
 	// Saturation of the authored upper sky color the engine interpolated this frame. Weather flags cannot tell overcast
 	// apart (NAC flags its clear weathers cloudy); a grey authored sky is the artist's overcast, rain or fog.
 	inline float Saturation(float a_r, float a_g, float a_b)

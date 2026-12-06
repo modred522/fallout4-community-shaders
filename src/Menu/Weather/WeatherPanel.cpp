@@ -689,7 +689,7 @@ namespace cs::weather_page
 				chain += (chain.empty() ? "" : " > ") + level.identity;
 			Bullet("Levels: {}", chain.empty() ? std::string("none") : chain);
 			Bullet("Flags: {}", FlagsText(traits->flags));
-			Bullet("Cloud cover {:.0f}, tint {:.2f}, fog {:.0f}", traits->covered, traits->tinted, traits->foggy);
+			Bullet("Cloud cover {:.0f}, tint {:.2f}", traits->covered, traits->tinted);
 			dmui::ui::TextWrapped("- %s", std::format("Description: {}", DescriptionText(weather::DescriptionOf(*traits))).c_str());
 			for (const auto& level : traits->resolved.levels) {
 				for (const auto& [field, pack] : level.fieldPacks)

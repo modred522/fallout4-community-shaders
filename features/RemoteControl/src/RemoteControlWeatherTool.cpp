@@ -90,7 +90,6 @@ namespace cs::features::remote_control
 				{ "flags", traits->flags },
 				{ "covered", traits->covered },
 				{ "tinted", traits->tinted },
-				{ "foggy", traits->foggy },
 				{ "template", traits->resolved.templateName },
 				{ "templateOrigin", traits->resolved.templateOrigin },
 				{ "inferred", traits->inference.templateName },
