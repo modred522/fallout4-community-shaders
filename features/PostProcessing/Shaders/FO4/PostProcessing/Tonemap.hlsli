@@ -19,9 +19,9 @@ cbuffer PostProcessTonemap : register(b8)
 	float4 PPGame;
 	// x creative LUT strength (0 without one), y its size.
 	float4 PPCreative;
-	// x Purkinje strength, y fade-in and z full levels (log2 adapted luminance), w night tint weight.
+	// x night vision's strength, y fade-in and z full levels (log2 adapted luminance), w night tint weight.
 	float4 PPNight;
-	// Night tint color with luminance 1.
+	// Night tint color with luminance 1; w free (the night vision switch, gone in W3's switch-over).
 	float4 PPNightTint;
 	// Local exposure: x strength (0 off), y highlight and z shadow contrast, w detail strength.
 	float4 PPLocal0;
@@ -193,35 +193,7 @@ namespace PostProcess
 		return SceneGrade(scene * exposure * local + (bloom + Glare(a_uv)) * exposure);
 	}
 
-	// Upstream Composite's Purkinje shift (https://www.ncbi.nlm.nih.gov/pmc/articles/PMC2630540/pdf/nihms80286.pdf):
-	// the blue shift of rod vision in low light, applied to the exposed image.
-	static const float4x3 RGB2LMSR = float4x3(
-										 0.31670331, 0.70299344, 0.08120592,
-										 0.10129085, 0.72118661, 0.12041039,
-										 0.01451538, 0.05643031, 0.53416779,
-										 0.01724063, 0.60147464, 0.40056206) *
-	                                 24.303;
-	static const float3x3 LMS2RGB = float3x3(
-										4.57829597, -4.48749114, 0.31554848,
-										-0.63342362, 2.03236026, -0.36183302,
-										-0.05749394, -0.09275939, 1.90172089) /
-	                                24.303;
-
-	float3 PurkinjeShift(float3 c, float nightAdaptation)
-	{
-		const float3 m = float3(0.63721, 0.39242, 1.6064);
-		const float K = 45.0, S = 10.0, k3 = 0.6, k5 = 0.2, k6 = 0.29, rw = 0.139, p = 0.6189, logExposure = 380.0;
-		float4 lmsr = mul(RGB2LMSR, c * logExposure);
-		float3 g = rsqrt(1 + (0.33 / m) * (lmsr.xyz + float3(k5, k5, k6) * lmsr.w));
-		float gx = g.x / m.x, gy = g.y / m.y, gz = g.z / m.z;
-		float rc_gr = (K / S) * ((1.0 + rw * k3) * gy - (k3 + rw) * gx) * k5 * lmsr.w;
-		float rc_by = (K / S) * (k6 * gz - k3 * (p * k5 * gx + (1.0 - p) * k5 * gy)) * lmsr.w;
-		float rc_lm = K * (p * gx + (1.0 - p) * gy) * k5 * lmsr.w;
-		float3 gain = float3(-0.5 * rc_gr + 0.5 * rc_lm, 0.5 * rc_gr + 0.5 * rc_lm, rc_by + rc_lm) * nightAdaptation;
-		return mul(LMS2RGB, lmsr.rgb + gain) / logExposure;
-	}
-
-	// Night vision (PurkinjeScotopic, PPNightTint.w; weather framework W3.7): Jensen et al. 2000 (Night Rendering,
+	// Night vision (PurkinjeStrength, PPNight.x; weather framework W3.7): Jensen et al. 2000 (Night Rendering,
 	// UUCS-00-016 section 3.1). By a_night, the rods' share (1 - s there), the chromaticity moves toward a desaturated
 	// blue, (x, y) = (0.29, 0.28): the mean they measured over the dark parts of ten realist night paintings (standard
 	// deviation 0.03), not the bluest, (0.25, 0.25), they chose to allow for the printing process (a screen has none;
@@ -242,9 +214,8 @@ namespace PostProcess
 		return max(mul(toRGB, float3(chroma.x, chroma.y, 1.0 - chroma.x - chroma.y) * (luminance / chroma.y)), 0.0);
 	}
 
-	// Purkinje by the adapted level, then the night tint on the darker tones (bright lamps keep their color). Under
-	// PurkinjeScotopic night vision instead (Scotopic): the adapted level gates it as the rods saturate in daylight, and
-	// each pixel's own level (its exposed luminance back at the adapted scale) keeps bright lamps in colour, as Jensen
+	// Night vision (Scotopic), then the night tint on the darker tones (bright lamps keep their color): the adapted level
+	// gates the night vision as the rods saturate in daylight, and each pixel's own level (its exposed luminance back at the adapted scale) keeps bright lamps in colour, as Jensen
 	// et al.'s rod saturation follows each pixel's luminance (cubic smoothstep, as theirs, between the full and start
 	// levels).
 	float3 Night(float3 a_exposed)
@@ -254,15 +225,10 @@ namespace PostProcess
 		{
 			float level = log2(max(PostProcessAdaptation[0], 1e-6));
 			float mix = PPNight.x * (1.0 - saturate((level - PPNight.z) / (PPNight.y - PPNight.z)));
-			[branch] if (PPNightTint.w > 0.5)
-			{
-				const float pixel = level + log2(max(Color::RGBToLuminance(color), 1e-8) / max(PPExposure.x, 1e-6));
-				mix *= 1.0 - smoothstep(PPNight.z, PPNight.y, pixel);
-				if (mix > 1e-3)
-					color = Scotopic(color, mix);
-			}
-			else if (mix > 1e-3)
-				color = max(PurkinjeShift(color, mix), 0.0);
+			const float pixel = level + log2(max(Color::RGBToLuminance(color), 1e-8) / max(PPExposure.x, 1e-6));
+			mix *= 1.0 - smoothstep(PPNight.z, PPNight.y, pixel);
+			if (mix > 1e-3)
+				color = Scotopic(color, mix);
 		}
 		[branch] if (PPNight.w > 0.0)
 		{

@@ -154,8 +154,9 @@ namespace cs::features::post_processing
 		// +0.5 EV (2026-12-01, the user's pick with the clouds' second lighting review: the sky and the lit clouds nearer
 		// the references' brightness).
 		float exposureCompensation = 0.5f;
-		// Vanilla clamps its exposure to luminances between 0.018 and 0.36 (-5.8 to -1.5); nights may go darker.
-		float adaptationMin = -7.0f;
+		// Vanilla clamps its exposure to luminances between 0.018 and 0.36 (-5.8 to -1.5); nights may go darker. -10 since
+		// W3's switch-over (review items 15 and 18, 2026-12-06): the model's dawns and nights lie below -7, which held them flat.
+		float adaptationMin = -10.0f;
 		float adaptationMax = 0.0f;
 		float adaptSpeed = 1.5f;
 		float adaptAreaWidth = 0.6f;
@@ -164,24 +165,23 @@ namespace cs::features::post_processing
 		// ENB-style highlight metering (about 60-90 %) keeps bright skies and lamps from blowing out.
 		float meteringLow = 0.1f;
 		float meteringHigh = 0.9f;
-		// Night (by game hour) and interiors: an offset on the look's exposure and their own darkest adaptation.
-		float nightExposureOffset = 0.0f;
+		// Night (by game hour) and interiors: an offset on the look's exposure and their own darkest adaptation. Nights 1.5
+		// EV under the metered exposure (review item 29, 2026-12-06): the eye adapts to a night only in part, so it stays dark.
+		float nightExposureOffset = -1.5f;
 		// -0.5 EV (2026-12-01, the user's pick): interiors keep the exposure they had before the +0.5 compensation, which
 		// brightened them by about a third (the Third Rail's lamps, Vault 111's cryo pods).
 		float interiorExposureOffset = -0.5f;
-		float adaptationMinNight = -7.0f;
+		float adaptationMinNight = -10.0f;
 		float adaptationMinInterior = -7.0f;
 		// Day and night from the climate's sunrise and sunset windows as the game lights them, in place of ENB's fixed hours
 		// (W2 step 5; on since the W2 review. NAC's climate gives the same hours).
 		bool dayFromClimate = true;
-		// Purkinje shift (upstream's, off by default): rod vision blues dim scenes. It fades in below the start
-		// level (log2 of the adapted luminance) and is full at the full level.
-		float purkinjeStrength = 0.0f;
+		// Night vision (Jensen et al. 2000, weather framework W3.7; the default since W3's switch-over, review item 29):
+		// toward a desaturated blue and the scotopic luminance as the rods take over. It fades in below the start level
+		// (log2 of the adapted luminance) and is full at the full level; each pixel's own level keeps bright lamps in colour.
+		float purkinjeStrength = 1.0f;
 		float purkinjeStart = -4.0f;
 		float purkinjeFull = -7.0f;
-		// The shift as night vision (Jensen et al. 2000, weather framework W3.7): toward a desaturated blue and the
-		// scotopic luminance instead of upstream's rod signal added on top. Off until reviewed.
-		bool purkinjeScotopic = false;
 		// Night tint: ENB-style moonlight color on the darker tones at night; bright lamps keep their color.
 		float nightTint = 0.0f;
 		settings::Float3 nightTintColor{ 0.47f, 0.71f, 1.0f };
@@ -358,11 +358,10 @@ namespace cs::features::post_processing
 		float creativeLutStrength = 0.0f;
 		float nightTint = 0.0f;
 		settings::Float3 nightTintColor{ 1.0f, 1.0f, 1.0f };
-		// Purkinje: the strength (none without auto exposure), the fade-in and the full level.
+		// Night vision: the strength (none without auto exposure), the fade-in and the full level.
 		float purkinjeStrength = 0.0f;
 		float purkinjeStart = 0.0f;
 		float purkinjeFull = 0.0f;
-		bool purkinjeScotopic = false;
 		SceneGrade grade;
 	};
 
@@ -384,7 +383,6 @@ namespace cs::features::post_processing
 		frame.purkinjeStrength = v.autoExposure ? v.purkinjeStrength : 0.0f;
 		frame.purkinjeStart = v.purkinjeStart;
 		frame.purkinjeFull = (std::min)(v.purkinjeFull, v.purkinjeStart - 0.1f);
-		frame.purkinjeScotopic = v.purkinjeScotopic;
 		return frame;
 	}
 
@@ -405,9 +403,8 @@ namespace cs::features::post_processing
 			settings::Field{ "AdaptationMinNight", "Darkest adapted luminance at night", &Settings::adaptationMinNight, {}, settings::Range{ -16.0f, 8.0f } }.Help("Lower lets nights brighten further."),
 			settings::Field{ "AdaptationMinInterior", "Darkest adapted luminance in interiors", &Settings::adaptationMinInterior, {}, settings::Range{ -16.0f, 8.0f } }.Help("Lower lets dark interiors brighten further."),
 			settings::Field{ "DayFromClimate", "Day and night from the climate", &Settings::dayFromClimate }.Help("Night turns to day over the first half of the climate's sunrise window (until the sun reaches the horizon) and back over the second half of its sunset window, as the game lights them; off keeps ENB's fixed hours (night until 5, day from 7 to 19, night from 21). NAC's climate (sunrise 5 to 9, sunset 17 to 21) gives the same hours; other climates (the DLC worlds, weather mods) differ."),
-			settings::Field{ "PurkinjeStrength", "Purkinje shift", &Settings::purkinjeStrength, {}, settings::Range{ 0.0f, 1.0f } }.Help("Blue shift of dim scenes, as rod vision sees them: a style choice, off (0) by default; raise it for a bluer night. It follows the adapted luminance of Auto exposure."),
+			settings::Field{ "PurkinjeStrength", "Night vision", &Settings::purkinjeStrength, {}, settings::Range{ 0.0f, 1.0f } }.Help("Night vision as the rods take over (Jensen et al. 2000, Night Rendering): toward a desaturated blue (the mean of the dark parts of realist night paintings) and the scotopic luminance, so reds darken, blues brighten and colour fades; bright lamps keep theirs. It follows the adapted luminance of Auto exposure; 0 turns it off."),
 			settings::Field{ "PurkinjeStart", "Purkinje fade-in level", &Settings::purkinjeStart, {}, settings::Range{ -16.0f, 8.0f } }.Help("log2 of the adapted luminance below which the shift starts."),
-			settings::Field{ "PurkinjeScotopic", "Purkinje as night vision", &Settings::purkinjeScotopic }.Help("The shift as night vision instead of upstream's rod signal added on top of the colour (which brightened and saturated the night into a blue day, weather framework W3.7 review item 29): toward night vision a colour's chromaticity moves to a desaturated blue, (x, y) = (0.29, 0.28), the mean of the dark parts of ten realist night paintings (Jensen et al. chose the bluest, (0.25, 0.25), to allow for printing), and its luminance to the scotopic one, red dimming and blue brightening (Jensen et al. 2000, Night Rendering, UUCS-00-016 section 3.1; the scotopic luminance from Larson, Rushmeier and Piatko 1997, eq. 13). The adapted level gates it (rods saturate in daylight); each pixel's own level keeps bright lamps in colour. The levels are upstream's, not measured. Weather framework W3.7, off until reviewed."),
 			settings::Field{ "PurkinjeFull", "Purkinje full level", &Settings::purkinjeFull, {}, settings::Range{ -16.0f, 8.0f } }.Help("log2 of the adapted luminance at which the shift is full."),
 			settings::Field{ "NightTint", "Night tint", &Settings::nightTint, {}, settings::Range{ 0.0f, 1.0f } }.Help("Moonlight color on darker tones at night; lamps keep theirs."),
 			settings::Float3Field<Settings>{ "NightTintColor", "Night tint color.", &Settings::nightTintColor },
