@@ -17,6 +17,7 @@
 #include <DearModdingUI/UI/Colors.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <format>
 #include <functional>
@@ -89,6 +90,34 @@ namespace cs::weather_page
 		std::string Label(const settings::FieldView& a_variable)
 		{
 			return a_variable.description.empty() ? a_variable.key : a_variable.description;
+		}
+
+		// The page's groups (weather framework W3.7, weather::VariableKind): the physical model's parameters, the art on top
+		// of it, and the old paths the physical sky's model chain replaces.
+		constexpr std::array kKinds{ weather::VariableKind::kPhysical, weather::VariableKind::kArt, weather::VariableKind::kOldPath };
+
+		const char* KindTitle(weather::VariableKind a_kind)
+		{
+			switch (a_kind) {
+			case weather::VariableKind::kArt:
+				return "Art parameters";
+			case weather::VariableKind::kOldPath:
+				return "Old paths";
+			default:
+				return "Physical parameters";
+			}
+		}
+
+		const char* KindHelp(weather::VariableKind a_kind)
+		{
+			switch (a_kind) {
+			case weather::VariableKind::kArt:
+				return "Named art parameters, each acting in one place (a scale, a colour, the game's own look); at their defaults they change nothing";
+			case weather::VariableKind::kOldPath:
+				return "What the physical sky's model chain replaces (cloud deck, fog, ground sun and ambient from the model); removed when its defaults change";
+			default:
+				return "The physical model's parameters: the sky's clouds and air in the weather description, and the renderers' own models";
+			}
 		}
 
 		bool MatchesSearch(std::string_view a_text, std::string_view a_search)
@@ -250,27 +279,40 @@ namespace cs::weather_page
 					notes.emplace(id + "-" + variable.key, std::format("Without it: {} ({})", settings::FormatValue(BaseValue(variable, view.base)), DescribeOrigin(FindOrigin(view.origins, variable.key), key, view.none)));
 			}
 			const ui::FieldPage page{ {}, &notes };
-			for (const auto& variable : view.variables) {
-				if (!profile.contains(variable.key))
-					continue;
-				auto value = BaseValue(variable, view.base);
-				if (auto parsed = variable.read(*profile.get(variable.key)))
-					value = *parsed;
-				bool removed = false;
-				const auto edit = ui::DrawField(
-					{ id + "-" + variable.key, { .label = Label(variable), .help = variable.help } }, true,
-					[&](const char*) { return EditValue(variable, value); },
-					[&] { removed = true; });
-				if (removed) {
-					profile.erase(variable.key);
-					changed = completed = true;
-					continue;
+			// By kind, each under its title where this source's overrides hold more than one.
+			const auto kindOf = [&](const settings::FieldView& a_variable) { return view.profiles->KindOf(a_variable.key); };
+			const auto kindsShown = std::ranges::count_if(kKinds, [&](weather::VariableKind a_kind) {
+				return std::ranges::any_of(view.variables, [&](const settings::FieldView& a_variable) { return profile.contains(a_variable.key) && kindOf(a_variable) == a_kind; });
+			});
+			for (const auto kind : kKinds) {
+				bool titled = false;
+				for (const auto& variable : view.variables) {
+					if (!profile.contains(variable.key) || kindOf(variable) != kind)
+						continue;
+					if (!titled && kindsShown > 1) {
+						dmui::ui::TextDisabled("%s", KindTitle(kind));
+						ui::Tooltip(KindHelp(kind));
+						titled = true;
+					}
+					auto value = BaseValue(variable, view.base);
+					if (auto parsed = variable.read(*profile.get(variable.key)))
+						value = *parsed;
+					bool removed = false;
+					const auto edit = ui::DrawField(
+						{ id + "-" + variable.key, { .label = Label(variable), .help = variable.help } }, true,
+						[&](const char*) { return EditValue(variable, value); },
+						[&] { removed = true; });
+					if (removed) {
+						profile.erase(variable.key);
+						changed = completed = true;
+						continue;
+					}
+					if (edit.changed) {
+						settings::WriteValue(profile, variable.key, value);
+						changed = true;
+					}
+					completed |= edit.completed;
 				}
-				if (edit.changed) {
-					settings::WriteValue(profile, variable.key, value);
-					changed = true;
-				}
-				completed |= edit.completed;
 			}
 			const bool none = std::ranges::none_of(view.variables, [&](const settings::FieldView& a_variable) { return profile.contains(a_variable.key); });
 			if (none)
@@ -290,28 +332,37 @@ namespace cs::weather_page
 			static_cast<void>(host::HostClient::Get().Client().DrawSearchInput("##weather-overrides-search", "Search", _search));
 			dmui::ui::Separator();
 			bool added = false;
-			for (auto& view : views) {
-				const std::string& display = view.display;
-				for (const auto& variable : view.variables) {
-					if (added)
-						break;
-					if (view.stored && view.stored->contains(variable.key))
-						continue;
-					const auto label = std::format("{}: {}", display, Label(variable));
-					if (!MatchesSearch(label, _search) && !MatchesSearch(variable.key, _search))
-						continue;
-					if (dmui::ui::Selectable(std::format("{}##add-{}-{}", label, view.name, variable.key).c_str(), false)) {
-						auto profile = view.stored.value_or(toml::table{ { weather::kEnabledKey, true } });
-						settings::WriteValue(profile, variable.key, BaseValue(variable, view.base));
-						commit(view, &profile, true, true);
-						_search.clear();
-						added = true;
-						break;
+			// By kind, each under its title.
+			for (const auto kind : kKinds) {
+				bool titled = false;
+				for (auto& view : views) {
+					const std::string& display = view.display;
+					for (const auto& variable : view.variables) {
+						if (added)
+							break;
+						if (view.profiles->KindOf(variable.key) != kind || (view.stored && view.stored->contains(variable.key)))
+							continue;
+						const auto label = std::format("{}: {}", display, Label(variable));
+						if (!MatchesSearch(label, _search) && !MatchesSearch(variable.key, _search))
+							continue;
+						if (!titled) {
+							dmui::ui::TextDisabled("%s", KindTitle(kind));
+							ui::Tooltip(KindHelp(kind));
+							titled = true;
+						}
+						if (dmui::ui::Selectable(std::format("{}##add-{}-{}", label, view.name, variable.key).c_str(), false)) {
+							auto profile = view.stored.value_or(toml::table{ { weather::kEnabledKey, true } });
+							settings::WriteValue(profile, variable.key, BaseValue(variable, view.base));
+							commit(view, &profile, true, true);
+							_search.clear();
+							added = true;
+							break;
+						}
+						ui::Tooltip([&] {
+							return std::format("Now {} ({}){}{}", settings::FormatValue(BaseValue(variable, view.base)), DescribeOrigin(FindOrigin(view.origins, variable.key), key, view.none),
+								variable.help.empty() ? "" : "\n\n", variable.help);
+						});
 					}
-					ui::Tooltip([&] {
-						return std::format("Now {} ({}){}{}", settings::FormatValue(BaseValue(variable, view.base)), DescribeOrigin(FindOrigin(view.origins, variable.key), key, view.none),
-							variable.help.empty() ? "" : "\n\n", variable.help);
-					});
 				}
 			}
 			dmui::ui::EndCombo();

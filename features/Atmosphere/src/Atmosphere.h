@@ -193,7 +193,8 @@ namespace cs::features
 		settings::LiveSettings<atmosphere::kSchema> _live;
 		// The settings a weather overrides (kWeatherVariables), over these settings. The clouds' amounts come from the weather
 		// core's description (weather::CurrentDescription).
-		weather::Block<std::remove_cv_t<decltype(atmosphere::kSchema)>> _weather{ "atmosphere", atmosphere::kSchema, atmosphere::kWeatherVariables };
+		weather::Block<std::remove_cv_t<decltype(atmosphere::kSchema)>> _weather{ "atmosphere", atmosphere::kSchema, atmosphere::kWeatherVariables,
+			{ .art = atmosphere::kWeatherArtVariables, .oldPaths = atmosphere::kWeatherOldPaths } };
 		// This frame's settings: the live settings under the weather's overrides outdoors, evaluated at the start of OnFrame;
 		// everything that renders reads these. The menu edits the live settings.
 		Settings _frameSettings{};

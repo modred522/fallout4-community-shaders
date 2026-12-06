@@ -371,7 +371,7 @@ namespace cs::weather
 
 	DescriptionBlock& GetDescriptionBlock()
 	{
-		static DescriptionBlock block{ "description", kDescriptionSchema, kDescriptionVariables };
+		static DescriptionBlock block{ "description", kDescriptionSchema, kDescriptionVariables, { .art = kDescriptionArtVariables } };
 		static const bool attached = [] {
 			Attach(block, std::function<Description()>([] { return Description{}; }));
 			block.SetRecordLevel(RecordLevel);

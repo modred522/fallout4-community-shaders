@@ -3,7 +3,9 @@
 #include "Settings/FeatureConfig.h"
 #include "Settings/SettingsMetadata.h"
 
+#include <algorithm>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -15,6 +17,34 @@ namespace cs::weather
 	inline constexpr std::string_view kEnabledKey = "__enabled";
 	// Origin::pack for a value the weather's own record gives (a block's record level, W3.1).
 	inline constexpr std::string_view kRecordOrigin = "its record";
+
+	// What a weather variable is (weather framework W3.7), as the Weather page groups them: a parameter of the physical
+	// model (the description's clouds and air, a renderer's own model), a named art parameter that acts in one place and
+	// at its default changes nothing (UE's SkyAtmosphere "Art Direction", HDRP's physically based sky "Artistic
+	// Overrides"), or an old path the W3 model chain replaces, removed when its defaults change.
+	enum class VariableKind
+	{
+		kPhysical,
+		kArt,
+		kOldPath
+	};
+
+	// A block's kinds: the variables it lists as art or as old paths, the rest `rest`.
+	struct VariableKinds
+	{
+		VariableKind rest = VariableKind::kPhysical;
+		std::span<const std::string_view> art{};
+		std::span<const std::string_view> oldPaths{};
+
+		[[nodiscard]] constexpr VariableKind Of(std::string_view a_key) const
+		{
+			if (std::ranges::find(oldPaths, a_key) != oldPaths.end())
+				return VariableKind::kOldPath;
+			if (std::ranges::find(art, a_key) != art.end())
+				return VariableKind::kArt;
+			return rest;
+		}
+	};
 
 	// Where a variable's value for one weather (or "@template") comes from: the top layer that sets it.
 	struct Origin
@@ -55,6 +85,8 @@ namespace cs::weather
 		// The variables a weather's (or "@template"'s) layers set, the data packs and your enabled overrides, each with its
 		// top layer, in registration order; a_skip leaves out your overrides of that identity. Empty without the weather core.
 		virtual std::vector<Origin> Origins(std::string_view, std::string_view = {}) const { return {}; }
+		// What a variable is (VariableKind); physical unless the block says otherwise.
+		virtual VariableKind KindOf(std::string_view) const { return VariableKind::kPhysical; }
 	};
 
 	// Persists the feature's overrides to its weather table.

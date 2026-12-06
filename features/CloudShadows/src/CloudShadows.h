@@ -125,7 +125,8 @@ namespace cs::features
 		settings::LiveSettings<cloud_shadows::kSchema> _live;
 		const Settings& _settings = _live.Get();
 		// The opacity a weather overrides, evaluated once a frame in WriteSharedData.
-		weather::Block<std::remove_cv_t<decltype(cloud_shadows::kSchema)>> _weather{ "cloudshadows", cloud_shadows::kSchema, cloud_shadows::kWeatherVariables };
+		weather::Block<std::remove_cv_t<decltype(cloud_shadows::kSchema)>> _weather{ "cloudshadows", cloud_shadows::kSchema, cloud_shadows::kWeatherVariables,
+			{ .rest = weather::VariableKind::kArt } };
 		std::atomic<float> _opacity{ Settings{}.Opacity };
 		std::atomic<float> _weatherOpacity{ Settings{}.Opacity };
 		std::atomic<float> _requestedOpacity{ 1.0f };  // RequestOpacity

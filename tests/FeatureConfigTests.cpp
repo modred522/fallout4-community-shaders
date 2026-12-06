@@ -525,6 +525,7 @@ int main()
 		TestWeatherPackRequires();
 		TestWeatherLayering();
 		TestWeatherGroup();
+		TestWeatherVariableKinds();
 		TestWeatherDescription();
 		TestWeatherAir();
 		TestUpperGenera();

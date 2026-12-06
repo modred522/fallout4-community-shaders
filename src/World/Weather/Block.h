@@ -45,8 +45,8 @@ namespace cs::weather
 		// those variables' keys, none for a weather it cannot read.
 		using RecordLevel = std::function<std::vector<std::string_view>(std::string_view a_identity, Settings& a_values)>;
 
-		constexpr Block(std::string_view a_name, const Schema& a_schema, std::span<const std::string_view> a_keys) :
-			_name(a_name), _schema(a_schema), _keys(a_keys)
+		constexpr Block(std::string_view a_name, const Schema& a_schema, std::span<const std::string_view> a_keys, VariableKinds a_kinds = {}) :
+			_name(a_name), _schema(a_schema), _keys(a_keys), _kinds(a_kinds)
 		{}
 
 		[[nodiscard]] std::string_view Name() const noexcept { return _name; }
@@ -170,6 +170,8 @@ namespace cs::weather
 			}
 			return result;
 		}
+
+		VariableKind KindOf(std::string_view a_key) const override { return _kinds.Of(a_key); }
 
 		bool IsActive(std::string_view a_weather) const override
 		{
@@ -439,6 +441,7 @@ namespace cs::weather
 		std::string_view _name;
 		const Schema& _schema;
 		std::span<const std::string_view> _keys;
+		VariableKinds _kinds;
 		Context _context;
 		RecordLevel _record;
 		mutable std::mutex _mutex;

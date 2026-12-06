@@ -212,6 +212,29 @@ namespace
 
 	// A feature's several blocks as one set of overrides (the Weather page, step 3): one table per weather, each block
 	// taking its own variables; every block's variable list names fields of its schema; only variables blend.
+	// The Weather page's kinds (weather framework W3.7): every art and old-path variable is one of its block's, of one kind
+	// only, and a group asks the block that has the variable.
+	void TestWeatherVariableKinds()
+	{
+		namespace ibl = cs::features::image_based_lighting;
+		namespace atmosphere = cs::features::atmosphere;
+		using cs::weather::VariableKind;
+		const auto within = [](const auto& a_list, const auto& a_variables) {
+			return std::ranges::all_of(a_list, [&](std::string_view a_key) { return std::ranges::find(a_variables, a_key) != a_variables.end(); });
+		};
+		CHECK(within(atmosphere::kWeatherArtVariables, atmosphere::kWeatherVariables) && within(atmosphere::kWeatherOldPaths, atmosphere::kWeatherVariables));
+		CHECK(within(cs::weather::kDescriptionArtVariables, cs::weather::kDescriptionVariables));
+		CHECK(std::ranges::none_of(atmosphere::kWeatherArtVariables, [](std::string_view a_key) { return std::ranges::find(atmosphere::kWeatherOldPaths, a_key) != atmosphere::kWeatherOldPaths.end(); }));
+		const cs::weather::Block<std::remove_cv_t<decltype(atmosphere::kSchema)>> sky{ "atmosphere", atmosphere::kSchema, atmosphere::kWeatherVariables,
+			{ .art = atmosphere::kWeatherArtVariables, .oldPaths = atmosphere::kWeatherOldPaths } };
+		CHECK(sky.KindOf("SkyBrightness") == VariableKind::kArt && sky.KindOf("CloudRelight") == VariableKind::kOldPath && sky.KindOf("GroundAlbedo") == VariableKind::kPhysical);
+		cs::weather::Block<std::remove_cv_t<decltype(ibl::kWeatherSchema)>> light{ "ibl", ibl::kWeatherSchema, ibl::kWeatherVariables, { .rest = VariableKind::kArt } };
+		cs::weather::Block<std::remove_cv_t<decltype(cs::weather::kDescriptionSchema)>> clouds{ "description", cs::weather::kDescriptionSchema, cs::weather::kDescriptionVariables,
+			{ .art = cs::weather::kDescriptionArtVariables } };
+		const cs::weather::Group group{ &light, &clouds };
+		CHECK(group.KindOf("SkyIBLScale") == VariableKind::kArt && group.KindOf("LowCoverage") == VariableKind::kPhysical && group.KindOf("AuthoredSky") == VariableKind::kArt);
+	}
+
 	void TestWeatherGroup()
 	{
 		namespace ibl = cs::features::image_based_lighting;

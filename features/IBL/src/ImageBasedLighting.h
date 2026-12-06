@@ -81,7 +81,7 @@ namespace cs::features
 		Settings _published;
 		mutable std::mutex _settingsMutex;
 		weather::Block<std::remove_cv_t<decltype(image_based_lighting::kWeatherSchema)>> _weather{
-			"ibl", image_based_lighting::kWeatherSchema, image_based_lighting::kWeatherVariables
+			"ibl", image_based_lighting::kWeatherSchema, image_based_lighting::kWeatherVariables, { .rest = weather::VariableKind::kArt }
 		};
 		FrameState _frame;
 

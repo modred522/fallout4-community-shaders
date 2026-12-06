@@ -358,4 +358,22 @@ namespace cs::features::atmosphere
 		// The clouds' brightness and colour.
 		"CloudAmbient", "CloudMultipleScattering", "CloudGroundBounce", "CloudDeepTint", "CloudForwardScattering"
 	};
+
+	// The weather variables' kinds (weather framework W3.7, weather::VariableKind; SkinTests/refs/w3_design.md section 十三).
+	// Art: named scales and looks, each acting in one place (UE's SkyAtmosphere Art Direction): the sky's radiance (its
+	// SkyLuminanceFactor), the sun's glare billboard, the haze and fog amounts over the description's visibility (its
+	// AerialPespectiveViewDistanceScale), the sky's light on the clouds and their multiple scattering, their deep light's
+	// colour, the clouds' shadows in the air, the game's godrays, the fog's noise and the lamps' scattering in it (a
+	// light's VolumetricScatteringIntensity). Old paths: what the W3 model chain replaces (CloudDeckSky, ModelFog,
+	// GroundSunFromModel, AmbientFromModel; the description's aerosol for the fog's albedo and phase, which the lamps take
+	// too under ModelFog), removed when its defaults change. The rest are the physical model's own parameters: the
+	// ground's albedo and the volumetric clouds' shape and phase.
+	inline constexpr std::array<std::string_view, 11> kWeatherArtVariables{
+		"SkyBrightness", "SunGlare", "Haze", "FogDensity", "CloudAmbient", "CloudMultipleScattering", "CloudDeepTint", "CloudShadowStrength",
+		"NativeGodrays", "VolumetricNoise", "LocalLightScattering"
+	};
+	inline constexpr std::array<std::string_view, 14> kWeatherOldPaths{
+		"AuthoredBlend", "WeatherSkyBlend", "AuthoredBrightness", "CloudRelight", "SunFromClearSky", "GroundSunTint", "CloudLitSun",
+		"FogGameAmbient", "CoveredStockFog", "SkyMatchedFog", "SkyMatchedHaze", "FogPhase", "FogAlbedo", "LocalLightPhase"
+	};
 }

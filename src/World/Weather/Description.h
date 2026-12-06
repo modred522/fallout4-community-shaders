@@ -151,6 +151,13 @@ namespace cs::weather
 		"FogReachNight", "HazeTop", "HazeTopNight", "FogLayerExtinction", "FogLayerDepth", "AerosolAlbedo", "AerosolAsymmetry", "AerosolAngstrom"
 	};
 
+	// The description's art (weather framework W3.7, VariableKind): the authored sky's share (keep_layers, the one explicit
+	// authored look) and the game's fog look, which no physical medium gives (the near veil, where it starts, the haze's
+	// greatest opacity and its reach over the sky; the record gives them). The rest describes the sky's clouds and air.
+	inline constexpr std::array<std::string_view, 9> kDescriptionArtVariables{
+		"AuthoredSky", "FogMist", "FogMistNight", "FogMistStart", "FogMistStartNight", "FogMaxOpacity", "FogMaxOpacityNight", "FogReach", "FogReachNight"
+	};
+
 	// What the block's straight blend through a transition (Block::Evaluate) gets wrong: the wind direction turns the short
 	// way round, so 350 to 10 degrees passes north, not south.
 	inline void FinishBlend(const Description& a_from, const Description& a_to, float a_factor, Description& a_result)

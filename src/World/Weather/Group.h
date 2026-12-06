@@ -85,6 +85,17 @@ namespace cs::weather
 			return variables;
 		}
 
+		// The kind the block that has the variable gives it.
+		VariableKind KindOf(std::string_view a_key) const override
+		{
+			for (const auto* part : _parts) {
+				const auto own = part->Variables();
+				if (std::ranges::find(own, a_key, &settings::FieldView::key) != own.end())
+					return part->KindOf(a_key);
+			}
+			return VariableKind::kPhysical;
+		}
+
 		bool IsActive(std::string_view a_weather) const override
 		{
 			return std::ranges::any_of(_parts, [&](const Profiles* a_part) { return a_part->IsActive(a_weather); });

@@ -101,7 +101,8 @@ namespace cs::features
 		settings::LiveSettings<post_processing::kSchema> _live{ { .normalize = [](Settings& a_settings) { post_processing::Normalize(a_settings); } } };
 		const Settings& _settings = _live.Get();
 		// The grading a weather overrides (kWeatherVariables); OnPreImagespace resolves the frame from these values.
-		weather::Block<std::remove_cv_t<decltype(post_processing::kSchema)>> _weather{ "postprocessing", post_processing::kSchema, post_processing::kWeatherVariables };
+		weather::Block<std::remove_cv_t<decltype(post_processing::kSchema)>> _weather{ "postprocessing", post_processing::kSchema, post_processing::kWeatherVariables,
+			{ .rest = weather::VariableKind::kArt } };
 
 		bool _failed = false;
 		bool _resetAdaptation = true;
