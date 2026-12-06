@@ -115,10 +115,10 @@ namespace cs::weather
 			settings::Field{ "LowBase", "Low clouds: base", &Description::lowBase, {}, settings::Range{ 0.3f, 6.0f } }.Help("Kilometres above the ground to the low clouds' base."),
 			settings::Field{ "LowThickness", "Low clouds: thickness", &Description::lowThickness, {}, settings::Range{ 0.3f, 8.0f } }.Help("Kilometres from the low clouds' base to their top."),
 			settings::Field{ "LowDensity", "Low clouds: density", &Description::lowDensity, {}, settings::Range{ 1.0f, 600.0f } }.Help("Extinction per km at full density."),
-			settings::ChoiceField{ "MiddleGenus", "Middle clouds", &Description::middleGenus, kMiddleGenera }.Help("The middle clouds' genus (2 to 6 km). W2 draws altocumulus with its photo layer (4.3 km); altostratus is drawn from W3 on."),
+			settings::ChoiceField{ "MiddleGenus", "Middle clouds", &Description::middleGenus, kMiddleGenera }.Help("The middle clouds' genus (2 to 6 km), drawn as a sheet at 4.3 km: altocumulus in patches, altostratus as a veil."),
 			settings::Field{ "MiddleCoverage", "Middle clouds: coverage", &Description::middleCoverage, {}, settings::Range{ 0.0f, 1.0f } }.Help("The middle clouds' share of the sky."),
 			settings::Field{ "MiddleOpticalDepth", "Middle clouds: optical depth", &Description::middleOpticalDepth, {}, settings::Range{ 0.0f, 30.0f } }.Help("The middle clouds' vertical optical depth in visible light where they are thickest (their texture's white cores; most of the layer is thinner): how much of the sun shows through them and how grey they turn. 0 takes the genus's typical value: altocumulus 2, altostratus 6. The ISCCP sorts middle clouds by it (Rossow and Schiffer 1999): altocumulus below 3.6, altostratus 3.6 to 23; a thin altostratus shows the sun as through ground glass, a thick one hides it. Drawn with Sky & Atmosphere's High clouds by genus (weather framework W3.6)."),
-			settings::ChoiceField{ "HighGenus", "High clouds", &Description::highGenus, kHighGenera }.Help("The high clouds' genus (6 to 12 km). W2 draws cirrus with its photo layer (8.5 km); cirrostratus and cirrocumulus are drawn from W3 on."),
+			settings::ChoiceField{ "HighGenus", "High clouds", &Description::highGenus, kHighGenera }.Help("The high clouds' genus (6 to 12 km), drawn as an ice sheet at 8.5 km: cirrus and cirrocumulus in patches and fibres, cirrostratus as a veil."),
 			settings::Field{ "HighCoverage", "High clouds: coverage", &Description::highCoverage, {}, settings::Range{ 0.0f, 1.0f } }.Help("The high clouds' share of the sky."),
 			settings::Field{ "HighOpticalDepth", "High clouds: optical depth", &Description::highOpticalDepth, {}, settings::Range{ 0.0f, 10.0f } }.Help("The same for the high clouds. 0 takes the genus's typical value: cirrus 0.8, cirrostratus 1.5, cirrocumulus 1. Ice clouds are thin: cirrus from 0.03 (barely visible) to about 3, and a cirrostratus veil shows halos only below about 3 (Sassen and Cho 1992). Drawn with High clouds by genus (W3.6)."),
 			settings::Field{ "HighPristineCrystals", "High clouds: pristine crystals", &Description::highPristineCrystals, {}, settings::Range{ 0.0f, 1.0f } }.Help("The share of the high ice cloud's scattering by pristine crystals (smooth, regular hexagonal columns and plates), which refract the light through two side faces into the 22 degree halo; the rest are distorted or rough and scatter smoothly. A halo shows above about 0.1 (van Diedenhoven 2014), and at least a quarter of cirrus show one (Forster and Mayer 2022). 0 takes the genus's typical value: cirrostratus 0.2, cirrus 0.1, cirrocumulus 0.05; a small value such as 0.01 for rough crystals. Drawn with Ice crystals scatter as ice (W3.6)."),
@@ -206,12 +206,6 @@ namespace cs::weather
 		return a_description.windSpeed * std::pow((std::max)(a_heightKm, 0.01f) / 0.01f, 1.0f / 7.0f);
 	}
 
-	// The volumetric clouds' and photo layers' amounts W2 draws (see above).
-	[[nodiscard]] inline float AltocumulusShare(const Description& a_description)
-	{
-		return a_description.middleGenus == MiddleGenus::kAltocumulus ? a_description.middleCoverage : 0.0f;
-	}
-
 	// The genera's typical vertical optical depth where the layer is thickest, for an optical depth of 0 (the fields' help).
 	[[nodiscard]] constexpr float TypicalOpticalDepth(MiddleGenus a_genus)
 	{
@@ -286,11 +280,6 @@ namespace cs::weather
 			genera.pristine[i] = pristineFrom > 0.0f && pristineTo > 0.0f ? std::lerp(pristineFrom, pristineTo, factor) : (std::max)(pristineFrom, pristineTo);
 		}
 		return genera;
-	}
-
-	[[nodiscard]] inline float CirrusShare(const Description& a_description)
-	{
-		return a_description.highGenus == HighGenus::kCirrus ? a_description.highCoverage : 0.0f;
 	}
 
 	// A genus's name as the packs write it.

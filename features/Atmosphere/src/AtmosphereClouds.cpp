@@ -107,16 +107,12 @@ namespace cs::features
 		inputs.typeProfiles = _settings.cloudTypeProfiles;
 		// The high layers go with the cloud bodies (reviewed with them; the smooth field's default look keeps none).
 		const bool highLayers = _settings.cloudBodies > 0.5f;
-		inputs.midLayer = highLayers ? _inputs.cloudAltocumulus : 0.0f;
+		inputs.sheets = highLayers;
 		inputs.midTexture = static_cast<float>((std::min)(_settings.cloudMidTexture, 3u));
-		inputs.cirrus = highLayers ? _inputs.cloudCirrus : 0.0f;
 		inputs.highShading = _settings.cloudHighShading;
-		inputs.upperGenera = highLayers && _settings.cloudUpperGenera;
-		inputs.sheetLight = highLayers && _settings.cloudSheetLight;
 		inputs.generaShare = _inputs.cloudGeneraShare;
 		inputs.generaDepth = _inputs.cloudGeneraDepth;
 		inputs.generaPristine = _inputs.cloudGeneraPristine;
-		inputs.icePhase = highLayers && _settings.cloudIcePhase;
 		inputs.generaTexture = { _settings.cloudAltostratusTexture, _settings.cloudCirrusTexture, _settings.cloudCirrostratusTexture, _settings.cloudCirrocumulusTexture };
 		inputs.accumulation = std::clamp(_settings.cloudAccumulation, 0.0f, 0.95f);
 		inputs.fullResolution = _settings.cloudResolution != 0;
@@ -153,7 +149,8 @@ namespace cs::features
 		inputs.phase[1] = 0.5938f;
 		inputs.phase[2] = 27.11f;
 		inputs.phase[3] = atmosphere::deck::kDropletPeakFree;
-		inputs.beamShare = _settings.cloudForwardPeak ? atmosphere::deck::kDropletPeakFree : 1.0f;
+		// The forward peak lights as the beam does (W3.6 step 3a): the beam crosses the share outside the peak.
+		inputs.beamShare = atmosphere::deck::kDropletPeakFree;
 		// The clouds' own counter: the froxels' only advances while the volumetric light runs.
 		inputs.frame = _cloudFrame++;
 		const auto consumers = GetConsumerViews(false);

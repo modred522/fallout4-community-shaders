@@ -89,12 +89,10 @@ namespace cs::features
 			// The description's visibility at this time of day, against the climate's clear sky (the haze is one over it).
 			float visibility = 1.0f;
 			// The weather's fog as an exponential height fog (blended through transitions and day and night).
-			float fogSigma = 0.0f;          // per km
-			float fogVeil = 0.0f;           // optical depth of the near veil (FitFog)
-			float cloudCoverage = 0.0f;     // the weather's volumetric cloud coverage
-			float cloudType = 0.5f;         // 0 stratus .. 1 cumulus
-			float cloudAltocumulus = 0.0f;  // the weather class's high layers' shares
-			float cloudCirrus = 0.0f;
+			float fogSigma = 0.0f;       // per km
+			float fogVeil = 0.0f;        // optical depth of the near veil (FitFog)
+			float cloudCoverage = 0.0f;  // the weather's volumetric cloud coverage
+			float cloudType = 0.5f;      // 0 stratus .. 1 cumulus
 			// The middle and high clouds by genus (High clouds by genus, W3.6; cs::weather::UpperGenera): each genus's share and
 			// optical depth where thickest, through the transition.
 			std::array<float, 5> cloudGeneraShare{}, cloudGeneraDepth{}, cloudGeneraPristine{};

@@ -202,13 +202,13 @@ namespace cs::features::atmosphere
 		std::vector<DirectX::ScratchImage> slices(kUpperGeneraSlices);
 		for (std::size_t i = 0; i < slices.size(); ++i) {
 			if (!LoadCloudTexture(kUpperGeneraFiles[i][choice[i]], slices[i])) {
-				L->warn("Sky & Atmosphere: no high cloud texture {} for genus slot {} (Data/Shaders/FO4/Atmosphere/HighClouds); High clouds by genus stays off.", choice[i], i);
+				L->warn("Sky & Atmosphere: no high cloud texture {} for genus slot {} (Data/Shaders/FO4/Atmosphere/HighClouds); only altocumulus is drawn.", choice[i], i);
 				return false;
 			}
 		}
 		// HighLayer takes one level of detail for both arrays.
 		if (slices[0].GetMetadata().width != _highCloudsWidth || !(_upperGenera = MakeCloudArray(device.get(), slices))) {
-			L->warn("Sky & Atmosphere: the high cloud textures by genus are not {} square with mips; High clouds by genus stays off.", _highCloudsWidth);
+			L->warn("Sky & Atmosphere: the high cloud textures by genus are not {} square with mips; only altocumulus is drawn.", _highCloudsWidth);
 			return false;
 		}
 		_upperGeneraFailed = false;
@@ -227,7 +227,7 @@ namespace cs::features::atmosphere
 	bool VolumetricClouds::LoadHighClouds(ID3D11Device* a_device)
 	{
 		// R the cloud amount, G the photograph's own shading (SkinTests/highcloud_photo.py; sources in CREDITS.md there).
-		static constexpr std::array<const wchar_t*, kHighCloudSlices> kFiles{ L"ac_andes.png", L"ac_soft.png", L"ac_sheet.png", L"ac_thin.png", L"ci_fibratus.png" };
+		static constexpr std::array<const wchar_t*, kHighCloudSlices> kFiles{ L"ac_andes.png", L"ac_soft.png", L"ac_sheet.png", L"ac_thin.png" };
 		std::vector<DirectX::ScratchImage> slices;
 		for (const auto* file : kFiles) {
 			DirectX::ScratchImage mips;
@@ -558,13 +558,15 @@ namespace cs::features::atmosphere
 		// Each 2x2 block of the history is refreshed in this order, one texel a frame.
 		constexpr float kOrder[4][2]{ { 0.0f, 0.0f }, { 1.0f, 1.0f }, { 1.0f, 0.0f }, { 0.0f, 1.0f } };
 		const auto& offset = kOrder[_temporalFrame++ % 4];
-		// High clouds by genus (W3.6) needs both arrays; its textures are released while it is off.
-		if (!a_inputs.upperGenera && (_upperGenera || _upperGeneraFailed)) {
+		// The sheets (W3.6): the altocumulus photographs, the other genera's textures beside them (released while the sheets
+		// do not draw). A genus whose texture is missing is not drawn.
+		const bool sheets = a_inputs.sheets && _highClouds;
+		if (!sheets && (_upperGenera || _upperGeneraFailed)) {
 			_upperGenera = nullptr;
 			_upperGeneraFailed = false;
 		}
-		const bool genera = a_inputs.upperGenera && _highClouds && EnsureUpperGenera(a_context, a_inputs.generaTexture);
-		const auto genus = [&](std::size_t a_index) { return genera ? a_inputs.generaShare[a_index] : 0.0f; };
+		const bool generaLoaded = sheets && EnsureUpperGenera(a_context, a_inputs.generaTexture);
+		const auto genus = [&](std::size_t a_index) { return (a_index == 0 ? sheets : generaLoaded) ? a_inputs.generaShare[a_index] : 0.0f; };
 		const auto depth = [&](std::size_t a_index) { return a_inputs.generaDepth[a_index]; };
 		const TraceCB data{
 			.viewport = { static_cast<float>(_width), static_cast<float>(_height), static_cast<float>(_historyWidth), static_cast<float>(_historyHeight) },
@@ -580,15 +582,15 @@ namespace cs::features::atmosphere
 			.shadowMap = {},
 			.shape = { a_inputs.bodies, a_inputs.bodyFill, a_inputs.bodyTop, a_inputs.convection },
 			.types = { a_inputs.fragments, a_inputs.typeProfiles, a_inputs.accumulation, a_inputs.beamShare },
-			.high = { _highClouds ? a_inputs.midLayer : 0.0f, a_inputs.midTexture, _highClouds ? a_inputs.cirrus : 0.0f, a_inputs.highShading },
+			.high = { 0.0f, a_inputs.midTexture, 0.0f, a_inputs.highShading },
 			.detail = { 0.0f, 0.0f, a_inputs.curl, a_inputs.penetration },
 			.shade = { a_inputs.skyOcclusion, a_inputs.groundBounce, 0.0f, a_inputs.powder },
 			.detail2 = { a_inputs.detailFine, a_inputs.lightErosion, a_inputs.debugView, a_inputs.skyDirection },
 			.detail3 = { a_inputs.edgeSharpness, a_inputs.deepTint, 0.0f, a_inputs.lowSunShadows ? 1.0f : 0.0f },
 			.middleGenera = { genus(0), depth(0), genus(1), depth(1) },
 			.highGenera = { genus(2), depth(2), genus(3), depth(3) },
-			.upperGenera = { genus(4), depth(4), genera ? 1.0f : 0.0f, a_inputs.sheetLight && _highClouds ? 1.0f : 0.0f },
-			.iceGenera = { a_inputs.generaPristine[2], a_inputs.generaPristine[3], a_inputs.generaPristine[4], a_inputs.icePhase ? 1.0f : 0.0f }
+			.upperGenera = { genus(4), depth(4), 0.0f, sheets ? 1.0f : 0.0f },
+			.iceGenera = { a_inputs.generaPristine[2], a_inputs.generaPristine[3], a_inputs.generaPristine[4], 0.0f }
 		};
 		_traceCB->Update(data);
 		_lastCB = data;
@@ -634,7 +636,7 @@ namespace cs::features::atmosphere
 			a_context->Dispatch(Groups(_width, 8), Groups(_height, 8), 1);
 			ID3D11UnorderedAccessView* noUAVs[2]{};
 			a_context->CSSetUnorderedAccessViews(0, 2, noUAVs, nullptr);
-			// The sheets in the sky ambient's directions (CloudSheetLight), with the trace's resources: the next frame's ambient.
+			// The sheets in the sky ambient's directions, with the trace's resources: the next frame's ambient.
 			if (data.upperGenera[3] > 0.5f && _sheetSkyCS && _sheetSky) {
 				ID3D11UnorderedAccessView* sheetSky = _sheetSky->uav.get();
 				a_context->CSSetUnorderedAccessViews(kSheetSkySlot, 1, &sheetSky, nullptr);

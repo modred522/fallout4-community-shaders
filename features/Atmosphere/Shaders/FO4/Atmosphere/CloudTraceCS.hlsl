@@ -150,25 +150,23 @@ void SheetPlace(int a_sheet, out float a_altitude, out float a_tile, out float2 
 	a_patchOffset = a_sheet == 0 ? float2(0.37, 0.61) : float2(0.71, 0.13);
 }
 
-// A sheet's genera (share, optical depth where thickest, texture as SheetTexture's slice, form): W2's altocumulus and
-// cirrus photographs at fixed optical depths, or under High clouds by genus (weather framework W3.6) every middle and high
-// genus the description names. The form, as the low layer's (0 stratiform .. 1 cumuliform), is the genus's: altocumulus,
+// A sheet's genera (share, optical depth where thickest, texture as SheetTexture's slice, form): every middle and high
+// genus the description names (weather framework W3.6). The form, as the low layer's (0 stratiform .. 1 cumuliform), is the genus's: altocumulus,
 // cirrocumulus and cirrus come in patches and fibres (1); altostratus and cirrostratus are veils "totally or partly
 // covering the sky" (WMO International Cloud Atlas), their stratiform layers 100 to 1000 km across (0; W3.7 step 6).
 void SheetGenera(int a_sheet, out float4 a_genera[3])
 {
-	const bool genera = CloudUpperGenera.z > 0.5;
 	[branch] if (a_sheet == 0)
 	{
-		a_genera[0] = genera ? float4(CloudMiddleGenera.xy, CloudHigh.y, 1.0) : float4(CloudHigh.x, 2.0, CloudHigh.y, 1.0);
-		a_genera[1] = genera ? float4(CloudMiddleGenera.zw, -1.0, 0.0) : float4(0.0, 0.0, 0.0, 1.0);
+		a_genera[0] = float4(CloudMiddleGenera.xy, CloudHigh.y, 1.0);
+		a_genera[1] = float4(CloudMiddleGenera.zw, -1.0, 0.0);
 		a_genera[2] = float4(0.0, 0.0, 0.0, 1.0);
 	}
 	else
 	{
-		a_genera[0] = genera ? float4(CloudHighGenera.xy, -2.0, 1.0) : float4(CloudHigh.z, 0.8, 4.0, 1.0);
-		a_genera[1] = genera ? float4(CloudHighGenera.zw, -3.0, 0.0) : float4(0.0, 0.0, 0.0, 1.0);
-		a_genera[2] = genera ? float4(CloudUpperGenera.xy, -4.0, 1.0) : float4(0.0, 0.0, 0.0, 1.0);
+		a_genera[0] = float4(CloudHighGenera.xy, -2.0, 1.0);
+		a_genera[1] = float4(CloudHighGenera.zw, -3.0, 0.0);
+		a_genera[2] = float4(CloudUpperGenera.xy, -4.0, 1.0);
 	}
 }
 
@@ -198,11 +196,11 @@ float2 GenusDepth(float4 a_genus, float2 a_fields, float2 a_uv, float a_lod)
 }
 
 // The sheets' optical depth along a light ray from a_point (km: x and y as CloudCamera's, z above sea level) through those
-// above it (CloudSheetLight, CloudUpperGenera.w; weather framework W3.6 step 2): each crossed where the ray reaches its
+// above it (weather framework W3.6 step 2): each crossed where the ray reaches its
 // height, its genera's vertical optical depth over the ray's zenith cosine there, read with a footprint of a_footprint km.
 // On the sphere, as the sky draws the sheets: toward the horizon the slant through a sheet stays finite (about 27 times
 // its vertical optical depth from a cloud top under the high sheet), so a setting sun fades behind it continuously.
-// 0 without CloudSheetLight.
+// 0 while the sheets do not draw (CloudUpperGenera.w).
 float SheetOpticalDepth(float3 a_point, float3 a_lightDir, float a_footprint)
 {
 	[branch] if (CloudUpperGenera.w < 0.5) return 0.0;
@@ -231,7 +229,7 @@ float SheetOpticalDepth(float3 a_point, float3 a_lightDir, float a_footprint)
 			vertical += GenusDepth(genera[k], field, drift / tile, lod).x;
 		depth += vertical / mu;
 	}
-	// The beam that lights the scene crosses CloudTypes.w of it (CloudForwardPeak).
+	// The beam that lights the scene crosses CloudTypes.w of it (the forward peak lights with the beam).
 	return depth * CloudTypes.w;
 }
 
@@ -246,7 +244,7 @@ float SheetOpticalDepth(float3 a_point, float3 a_lightDir, float a_footprint)
 // arriving grows. Returns premultiplied radiance and opacity, with the atmosphere and fog in front as the volumetric
 // clouds take them (a_uv and a_mainView as for AirOver); a_t the distance (km, -1: missed).
 // a_peakFree (the sky ambient's sheets, CS_SheetSky) takes the sheet without its forward peak where the peak lights with
-// the beam (CloudForwardPeak): CloudTypes.w of its optical depth, the phase function outside the peak (delta-M scaling).
+// the beam: CloudTypes.w of its optical depth, the phase function outside the peak (delta-M scaling).
 float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, int a_sheet, float a_pixelAngle, float2 a_uv, bool a_mainView, bool a_peakFree,
 	out float a_t)
 {
@@ -281,7 +279,7 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, int a_sh
 	const float skyScale = f.skyRadianceScale / Clouds::PI;
 	const bool sunLit = sunDir.z > -0.055;
 	const float3 lightDir = sunLit ? sunDir : moonDir;
-	// Under CloudSheetLight the middle sheet's light passes the high sheet (SheetOpticalDepth).
+	// The middle sheet's light passes the high sheet (SheetOpticalDepth).
 	const float3 lightIlluminance = (sunLit ? f.sunIlluminance : f.moonIlluminance * smoothstep(-0.055, -0.12, sunDir.z)) * skyScale *
 	                                exp(-SheetOpticalDepth(float3(CloudCamera.xy + a_dir.xy * t, altitude), lightDir, 0.05));
 	// Self-shadowing: the sheet's thickness toward the light, from here and one blurred sample where a light ray crosses
@@ -315,12 +313,12 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, int a_sh
 	const float side = 0.375 * (1.0 - g) * lightDepth;
 	const float flow = max(2.0 * (1.0 + 2.0 * side) + 3.0 * g * lightCos, 0.0) / (1.0 + 2.0 * side);
 	const float multiple = CloudMarch.w * (1.0 - exp(-lightDepth)) * flow / (4.0 * Clouds::PI) * (1.0 - CloudShade.w * exp(-lightDepth / 3.0));
-	// The high sheet is ice (CloudIcePhase): the ice crystals' phase function, with the halo, per channel.
+	// The high sheet is ice: the ice crystals' phase function, with the halo, per channel.
 	float3 phase = (peakFree ? Clouds::PhaseOutsidePeak(lightCos) : Clouds::Phase(lightCos, 1.0)).xxx;
-	[branch] if (a_sheet == 1 && CloudIceGenera.w > 0.5) phase = Clouds::IcePhase(lightCos, pristine / depth, peakFree);
+	[branch] if (a_sheet == 1) phase = Clouds::IcePhase(lightCos, pristine / depth, peakFree);
 	const float3 scatter = exp(-share * lightDepth) * phase + multiple;
 	const float3 lightTransmittance = Atmosphere::SunTransmittance(AtmosphereTransmittance, LinearSampler, a_p, r, dot(position, lightDir) / r);
-	// The light about the sheet without the sheets (texel 8, texel 0's without CloudSheetLight): it does not take its own.
+	// The light about the sheet without the sheets (texel 8): it does not take its own.
 	const float3 ambient = AtmosphereAmbient.Load(int3(8, 0, 0)).rgb * CloudLighting.x;
 	float3 light = lightIlluminance * lightTransmittance * scatter * Clouds::PI + ambient;
 	// The textures' own light and shade over the lighting (0.5: the cloud's average).
@@ -403,7 +401,7 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 		const float3 lightRgb = (sunLit ? f.sunIlluminance : f.moonIlluminance * smoothstep(-0.055, -0.12, sunDir.z)) * skyScale;
 		const float lightPeak = max(lightRgb.r, max(lightRgb.g, lightRgb.b));
 		const float3 lightColor = lightPeak > 0.0 ? lightRgb / lightPeak : 1.0;
-		// Under CloudSheetLight the light passes the sheets above, once per ray where it enters the layer (W3.6 step 2).
+		// The light passes the sheets above, once per ray where it enters the layer (W3.6 step 2).
 		const float lightIlluminance =
 			lightPeak * exp(-SheetOpticalDepth(float3(CloudCamera.xy + dir.xy * start, max(CloudCamera.z, 0.0) + dir.z * start), lightDir, 0.05));
 		const float lightCos = dot(dir, lightDir);
@@ -821,7 +819,7 @@ float SunOpticalDepth(float3 a_point, float3 a_sunDir)
 		const float3 position = a_point + a_sunDir * (start + span * (i + 0.5) / 12.0);
 		depth += Clouds::Density(position, (position.z - CloudShell.x) / thickness, span / 12.0, true);
 	}
-	// The beam that lights the scene crosses CloudTypes.w of it (CloudForwardPeak).
+	// The beam that lights the scene crosses CloudTypes.w of it (the forward peak lights with the beam).
 	return depth * CloudWeather.z * span / 12.0 * CloudTypes.w;
 }
 
@@ -869,7 +867,7 @@ float3 CubeDirection(uint a_face, float2 a_uv)
 		const float t = -b + sqrt(max(b * b + (radius + shell) * (radius + shell) - radius * radius, 0.0));
 		const float3 offset = dir * t;
 		const float3 world = float3(CloudCamera.xy + offset.xy, max(CloudCamera.z, 0.0) + offset.z);
-		// Under CloudSheetLight the sheets above join the volumetric layer (W3.6 step 2), read at about the cube texel's size.
+		// The sheets above join the volumetric layer (W3.6 step 2), read at about the cube texel's size.
 		occlusion = (1.0 - exp(-SunOpticalDepth(world, normalize(sun)) - SheetOpticalDepth(world, normalize(sun), 0.1))) * CloudCamera.w;
 	}
 	OutShadowCube[a_id] = occlusion;
@@ -912,7 +910,7 @@ float3 CubeDirection(uint a_face, float2 a_uv)
 	// The middle and high sheets in the sky ambient's 64 directions (LutCS.hlsl CS_SkyAmbient, the next frame), drawn from the
 	// camera as the sky draws them, the high one behind the middle one, each read at a stratum's footprint (its textures'
 	// mean over it); texel 64 their opacity along the sun (x) and the moon (y) from the camera, as Cloud Shadows takes them
-	// (SheetOpticalDepth). Under CloudSheetLight (weather framework W3.6 step 2) the ambient then holds the light the sheets
+	// (SheetOpticalDepth). Since weather framework W3.6 step 2 the ambient then holds the light the sheets
 	// scatter down and loses the sky they hide, from the one optical depth field the sky draws.
 	[numthreads(64, 1, 1)] void CS_SheetSky(uint a_index : SV_GroupIndex)
 {

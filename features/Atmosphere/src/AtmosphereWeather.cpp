@@ -281,15 +281,12 @@ namespace cs::features
 					_inputs.fogVeil = 0.0f;
 				}
 			}
-			// The volumetric clouds and photo layers by the description (the inferrer or the record's flags pick a template
-			// for a weather no pack lists): the low slot by its form, the middle slot's altocumulus, the high slot's cirrus.
+			// The volumetric clouds and the sheets by the description (the inferrer or the record's flags pick a template for a
+			// weather no pack lists): the low slot by its form; every middle and high genus (W3.6), each genus's share blending
+			// on its own through the transition.
 			{
 				_inputs.cloudCoverage = description.lowCoverage;
 				_inputs.cloudType = description.lowForm;
-				_inputs.cloudAltocumulus = cs::weather::AltocumulusShare(description);
-				_inputs.cloudCirrus = cs::weather::CirrusShare(description);
-				// High clouds by genus (W3.6): every middle and high genus, each genus's share blending on its own through the
-				// transition.
 				const auto generaOf = [&description](const cs::weather::TraitsPtr& a_traits) {
 					return cs::weather::UpperGeneraOf(a_traits ? cs::weather::DescriptionOf(*a_traits) : description);
 				};

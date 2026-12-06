@@ -336,9 +336,12 @@ namespace
 		const auto late = block.Evaluate(base, "0x31~test.esp", "0x30~test.esp", 0.75f);
 		CHECK(late.lowGenus == cs::weather::LowGenus::kStratus && late.middleGenus == cs::weather::MiddleGenus::kAltostratus);
 		CHECK(late.highCoverage == std::lerp(0.0f, 0.4f, 0.75f));
-		// Altostratus is not the altocumulus photo layer: past half its share is 0 (W3 draws it).
-		CHECK(cs::weather::AltocumulusShare(quarter) == quarter.middleCoverage && cs::weather::AltocumulusShare(late) == 0.0f);
-		CHECK(cs::weather::CirrusShare(late) == late.highCoverage);
+		// Altostratus is not altocumulus: past half the altocumulus share is 0 and altostratus holds the middle coverage.
+		constexpr auto kAc = static_cast<std::size_t>(cs::weather::UpperGenus::kAltocumulus);
+		constexpr auto kAs = static_cast<std::size_t>(cs::weather::UpperGenus::kAltostratus);
+		constexpr auto kCi = static_cast<std::size_t>(cs::weather::UpperGenus::kCirrus);
+		CHECK(cs::weather::UpperGeneraOf(quarter).share[kAc] == quarter.middleCoverage && cs::weather::UpperGeneraOf(late).share[kAc] == 0.0f);
+		CHECK(cs::weather::UpperGeneraOf(late).share[kAs] == late.middleCoverage && cs::weather::UpperGeneraOf(late).share[kCi] == late.highCoverage);
 		// Edits are written with the genus's name.
 		const auto serialized = block.Serialize();
 		CHECK(serialized["0x30~test.esp"]["LowGenus"].value<std::string>() == "stratus");
@@ -739,7 +742,9 @@ namespace
 		for (const auto& expected : kExpected) {
 			const auto name = std::string("@") + expected.name;
 			const auto v = description.Layer(cs::weather::Description{}, catalog.ResolveTemplate(expected.name), name, catalog.Generation());
-			const std::array<float, 8> got{ v.lowCoverage, v.lowForm, cs::weather::AltocumulusShare(v), cs::weather::CirrusShare(v), v.lowBase, v.lowThickness, v.lowDensity, v.authoredSky };
+			const auto genera = cs::weather::UpperGeneraOf(v);
+			const std::array<float, 8> got{ v.lowCoverage, v.lowForm, genera.share[static_cast<std::size_t>(cs::weather::UpperGenus::kAltocumulus)],
+				genera.share[static_cast<std::size_t>(cs::weather::UpperGenus::kCirrus)], v.lowBase, v.lowThickness, v.lowDensity, v.authoredSky };
 			if (got != expected.values)
 				std::cerr << "template " << expected.name << " differs from the class it replaced\n";
 			CHECK(got == expected.values);

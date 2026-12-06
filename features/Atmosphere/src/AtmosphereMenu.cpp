@@ -96,15 +96,10 @@ namespace cs::features
 			field(&Settings::cloudCurl, { .format = "%.2f" });
 			field(&Settings::cloudEdgeSharpness, { .format = "%.2f" });
 			field(&Settings::cloudMidTexture);
-			field(&Settings::cloudUpperGenera);
-			field(&Settings::cloudSheetLight);
-			field(&Settings::cloudIcePhase);
-			if (_live.Get().cloudUpperGenera) {
-				field(&Settings::cloudAltostratusTexture);
-				field(&Settings::cloudCirrusTexture);
-				field(&Settings::cloudCirrostratusTexture);
-				field(&Settings::cloudCirrocumulusTexture);
-			}
+			field(&Settings::cloudAltostratusTexture);
+			field(&Settings::cloudCirrusTexture);
+			field(&Settings::cloudCirrostratusTexture);
+			field(&Settings::cloudCirrocumulusTexture);
 		}
 		if (const ui::Section section{ "atmosphere-cloud-lighting", "Cloud Lighting", closed }; section) {
 			field(&Settings::cloudAmbient, { .format = "%.2f" });
@@ -114,7 +109,6 @@ namespace cs::features
 			field(&Settings::cloudPenetration, { .format = "%.2f" });
 			field(&Settings::cloudPowder, { .format = "%.2f" });
 			field(&Settings::cloudDeepTint, { .format = "%.2f" });
-			field(&Settings::cloudForwardPeak);
 			field(&Settings::cloudLightErosion, { .format = "%.2f" });
 			field(&Settings::cloudHighShading, { .format = "%.2f" });
 		}

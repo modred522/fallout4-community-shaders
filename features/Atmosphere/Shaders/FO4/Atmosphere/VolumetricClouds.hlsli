@@ -38,11 +38,11 @@ cbuffer VolumetricClouds : register(b0)
 	float4 CloudShape;
 	// Cloud types: x the fragments between the bodies (scale of the fair-weather field's coverage there), y the types'
 	// own profiles and shaping (0: the cumulus and stratocumulus profiles alone); the temporal filter: z the history's
-	// share at a traced texel; w the share of the optical depth the beam that lights the scene crosses (CloudForwardPeak:
-	// the phase function's share outside its forward peak, CloudPhase.w; 1: all of it).
+	// share at a traced texel; w the share of the optical depth the beam that lights the scene crosses (the phase
+	// function's share outside its forward peak, CloudPhase.w: the peak lights with the beam).
 	float4 CloudTypes;
-	// The high layers: x the altocumulus patches' share of the sky (0: none), y its photograph (array slice), z the cirrus
-	// patches' share, w how much of the photographs' own shading lies over the lighting.
+	// The sheets' photographs: y the altocumulus photograph (array slice), w how much of the photographs' own shading lies
+	// over the lighting; x and z free (W2's altocumulus and cirrus shares, gone in W3's switch-over).
 	float4 CloudHigh;
 	// The edges' detail and the light's: z the swirl of the detail noise's samples (km), w the light's deep share (Nubis
 	// 2017's attenuation clamp); x and y free (the old diffused light's forward lobe, gone in W3's switch-over).
@@ -57,17 +57,16 @@ cbuffer VolumetricClouds : register(b0)
 	// x the edge sharpness (the ramp from clear to opaque narrowed up to tenfold), y how far the diffused light deep in a
 	// cloud turns to the sky light's colour, w the surfaces' shadows down to the horizon (GroundSunFromModel); z free.
 	float4 CloudDetail3;
-	// The middle and high clouds by genus (High clouds by genus, weather framework W3.6; CloudTraceCS.hlsl HighLayer), each
+	// The middle and high clouds by genus (weather framework W3.6; CloudTraceCS.hlsl HighLayer), each
 	// genus's share of the sky and its optical depth where thickest: x, y altocumulus, z, w altostratus.
 	float4 CloudMiddleGenera;
 	// x, y cirrus, z, w cirrostratus.
 	float4 CloudHighGenera;
-	// x, y cirrocumulus; z 1 draws the sheets by genus (else CloudHigh's altocumulus and cirrus), w 1 lets the sheets pass the
-	// light to what lies below them (CloudSheetLight: the shadows, the volumetric clouds, the middle sheet, the sky's ambient).
+	// x, y cirrocumulus; w 1 while the sheets draw, which then pass the light to what lies below them (the shadows, the
+	// volumetric clouds, the middle sheet, the sky's ambient); z free.
 	float4 CloudUpperGenera;
-	// The high sheet's ice (CloudIcePhase, weather framework W3.6 step 3b): x, y, z the pristine crystals' share of the
-	// scattering for cirrus, cirrostratus and cirrocumulus (the description's HighPristineCrystals); w 1 for the ice phase
-	// function.
+	// The high sheet's ice (weather framework W3.6 step 3b): x, y, z the pristine crystals' share of the scattering for
+	// cirrus, cirrostratus and cirrocumulus (the description's HighPristineCrystals); w free.
 	float4 CloudIceGenera;
 };
 
