@@ -26,6 +26,9 @@ TextureCube<float> OcclusionCube : register(t9);
 // The high layers' photographic textures (VolumetricClouds.cpp LoadHighClouds): R the cloud amount, G the photograph's
 // own shading; slices 0-3 altocumulus, 4 cirrus.
 Texture2DArray<float2> HighCloudTextures : register(t11);
+// The genera without a photograph choice of their own (High clouds by genus; VolumetricClouds.cpp EnsureUpperGenera):
+// altostratus, cirrus, cirrostratus and cirrocumulus, R and G as HighCloudTextures, its size.
+Texture2DArray<float2> UpperGeneraTextures : register(t13);
 // The march's start offsets: a blue-noise tile, 128 x 128 (src/CloudBlueNoise.h, VolumetricClouds.cpp).
 Texture2D<float> CloudBlueNoise : register(t12);
 // The atmosphere's lookups at t92-t97 (FO4/Atmosphere/Fog.hlsli: the transmittance, the sky view, the aerial perspective
@@ -128,20 +131,31 @@ void SetCoverage()
 	Clouds::g_coverage = saturate(lerp(CloudWeather.x, 0.2 + 1.5 * CoverageTexture.Load(int3(0, 0, 0)), CloudLighting.z));
 }
 
+// A texture of the sheets: slice a_slice of HighCloudTextures (the photographs) where it is not negative, else slice
+// -1 - a_slice of UpperGeneraTextures.
+float2 SheetTexture(float a_slice, float2 a_uv, float a_lod)
+{
+	[branch] if (a_slice >= 0.0) return HighCloudTextures.SampleLevel(CloudWrapSampler, float3(a_uv, a_slice), a_lod);
+	return UpperGeneraTextures.SampleLevel(CloudWrapSampler, float3(a_uv, -1.0 - a_slice), a_lod);
+}
+
 // The high cloud layers, as Horizon Zero Dawn draws its alto and cirro clouds (Schneider 2015, slides 72, 85, 86:
 // photographic tiling textures scrolling above the volumetric clouds, sampled at the end of the march and shaded with
-// the same model) with Unity HDRP's Cloud Layer self-shadowing (the map sampled toward the light): a thin sheet a_altitude
-// km above sea level, its texture a_slice tiling every a_tile km (a whole number of tiles per weather map, so it wraps
-// with the wind), in patches where the weather's smooth field (at its own offset) is above 1 - a_share, at most a_tau
-// optical depth through it vertically. Returns premultiplied radiance and opacity, with the atmosphere and fog in front as
-// the volumetric clouds take them (a_uv and a_mainView as for AirOver); a_t the distance (km, -1: missed).
-float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, float a_altitude, float a_slice, float a_tile, float a_share, float2 a_patchOffset, float a_tau, float a_pixelAngle,
+// the same model; Nubis 2017 draws its cirrus the same way) with Unity HDRP's Cloud Layer self-shadowing (the map sampled
+// toward the light): a thin sheet a_altitude km above sea level holding up to three genera, a_genera each (its share of
+// the sky, its optical depth where thickest, its texture as SheetTexture's slice). A genus's texture tiles every a_tile
+// km (a whole number of tiles per weather map, so it wraps with the wind), in patches where the weather's smooth field
+// (at the sheet's own offset) is above 1 - its share, at most its optical depth through it vertically. The genera's
+// optical depths add, as they lie at one height in one light, so through a transition the genus leaving fades as the one
+// arriving grows. Returns premultiplied radiance and opacity, with the atmosphere and fog in front as the volumetric
+// clouds take them (a_uv and a_mainView as for AirOver); a_t the distance (km, -1: missed).
+float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, float a_altitude, float a_tile, float2 a_patchOffset, float3 a_genera[3], float a_pixelAngle,
 	float2 a_uv, bool a_mainView, out float a_t)
 {
 	a_t = -1.0;
 	const float radius = CloudShell.z;
 	const float shell = radius + a_altitude;
-	[branch] if (a_share <= 0.0 || a_origin.z >= shell) return 0.0;
+	[branch] if (a_genera[0].x + a_genera[1].x + a_genera[2].x <= 0.0 || a_origin.z >= shell) return 0.0;
 	const float t = Clouds::Sphere(a_origin, a_dir, shell).y;
 	const float2 ground = Clouds::Sphere(a_origin, a_dir, radius);
 	const float limit = 2.0 * CloudShell.w;
@@ -152,19 +166,11 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, float a_
 	const float mu = max(dot(up, a_dir), 0.02);
 	const float2 drift = CloudCamera.xy + a_dir.xy * t + CloudWind.xy;
 	const float field = CloudWeatherMap.SampleLevel(CloudWrapSampler, drift / CloudWeather.w + a_patchOffset, 0).r;
-	const float cover = smoothstep(0.0, 1.0, (field - (1.0 - a_share)) / 0.45);
-	[branch] if (cover <= 0.0) return 0.0;
 	// The footprint's geometric mean across and along the view (the ray grazes the sheet toward the horizon).
 	uint width, height, slices, mips;
 	HighCloudTextures.GetDimensions(0, width, height, slices, mips);
 	const float texel = a_tile / width;
 	const float lod = max(log2(t * a_pixelAngle / sqrt(mu) / texel), 0.0);
-	const float2 photo = HighCloudTextures.SampleLevel(CloudWrapSampler, float3(drift / a_tile, a_slice), lod);
-	const float amount = photo.x * cover;
-	[branch] if (amount <= 1e-3) return 0.0;
-	// Thin where the photograph is grey-blue (translucent cloud over sky), thick only in its white cores.
-	const float thickness = amount * sqrt(amount);
-	const float opacity = 1.0 - exp(-thickness * a_tau / mu);
 	// The light: the sun until it sets for the cloud tops, then the moon (March).
 	const Atmosphere::Frame f = Atmosphere::MakeFrame(FO4SharedData::AtmosphereData);
 	const float3 sunDir = f.skySun;
@@ -178,15 +184,33 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, float a_
 	const float elevation = max(dot(up, lightDir), 0.05);
 	const float run = min(0.2 * sqrt(1.0 - elevation * elevation) / elevation, 3.0);
 	const float2 toward = normalize(lightDir.xy + float2(1e-5, 0.0)) * run;
-	const float far = HighCloudTextures.SampleLevel(CloudWrapSampler, float3((drift + toward) / a_tile, a_slice), lod + 2.5).x * cover;
-	const float lightDepth = (0.5 * thickness + 0.5 * far * sqrt(far)) * a_tau / elevation;
+	// The genera's optical depths here and toward the light, and their own shading weighted by their optical depth.
+	float depth = 0.0, farDepth = 0.0, shading = 0.0;
+	[unroll] for (int k = 0; k < 3; ++k)
+	{
+		const float3 genus = a_genera[k];
+		const float cover = smoothstep(0.0, 1.0, (field - (1.0 - genus.x)) / 0.45);
+		[branch] if (cover <= 0.0) continue;
+		const float2 photo = SheetTexture(genus.z, drift / a_tile, lod);
+		const float amount = photo.x * cover;
+		[branch] if (amount <= 1e-3) continue;
+		// Thin where the photograph is grey-blue (translucent cloud over sky), thick only in its white cores.
+		const float own = amount * sqrt(amount) * genus.y;
+		const float far = SheetTexture(genus.z, (drift + toward) / a_tile, lod + 2.5).x * cover;
+		depth += own;
+		farDepth += far * sqrt(far) * genus.y;
+		shading += own * photo.y;
+	}
+	[branch] if (depth <= 0.0) return 0.0;
+	const float opacity = 1.0 - exp(-depth / mu);
+	const float lightDepth = (0.5 * depth + 0.5 * farDepth) / elevation;
 	const float diffuse = 1.0 / (1.0 + 0.11 * lightDepth);
 	const float scatter = exp(-lightDepth) * Clouds::Phase(dot(a_dir, lightDir), 1.0) + CloudMarch.w * diffuse / (4.0 * Clouds::PI);
 	const float3 lightTransmittance = Atmosphere::SunTransmittance(AtmosphereTransmittance, LinearSampler, a_p, r, dot(position, lightDir) / r);
 	const float3 ambient = lerp(AtmosphereAmbient.Load(int3(0, 0, 0)).rgb, f.gameAmbient, f.gameAmbientShare) * CloudLighting.x;
 	float3 light = lightIlluminance * lightTransmittance * scatter * Clouds::PI + ambient;
-	// The photograph's own light and shade over the lighting (0.5: the cloud's average).
-	light *= lerp(1.0, photo.y * 2.0, CloudHigh.w);
+	// The textures' own light and shade over the lighting (0.5: the cloud's average).
+	light *= lerp(1.0, shading / depth * 2.0, CloudHigh.w);
 	a_t = t;
 	const float reach = CloudCamera.w * saturate((limit - t) / (0.25 * limit));
 	[branch] if (f.deckModel) return float4(AirOver(light * opacity, opacity, a_dir, a_uv, a_mainView, t), opacity) * reach;
@@ -516,14 +540,26 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 	// The fade reveals the sky behind as the haze in front of a distant cloud; whatever lies beyond the atmosphere (stars,
 	// moon, sun) stays behind the cloud's full opacity.
 	a_opacity = opacity * CloudCamera.w;
-	// The high layers behind the volumetric clouds (a camera below them): altocumulus at 4.3 km tiling every 6.4 km, cirrus
-	// at 8.5 km every 8 km; the reprojection takes their distance where the volumetric clouds leave the sky clear.
-	// (Behind a cloud the march found opaque, where the march stops, the layers do not show: skipped.)
-	[branch] if ((CloudHigh.x > 0.0 || CloudHigh.z > 0.0) && opacity < 0.99)
+	// The high layers behind the volumetric clouds (a camera below them): the middle sheet at 4.3 km tiling every 6.4 km, the
+	// high one at 8.5 km every 8 km; the reprojection takes their distance where the volumetric clouds leave the sky clear.
+	// (Behind a cloud the march found opaque, where the march stops, the layers do not show: skipped.) Their genera (share,
+	// optical depth where thickest, texture): W2's altocumulus and cirrus photographs at fixed optical depths, or under High
+	// clouds by genus (weather framework W3.6) every middle and high genus the description names.
+	float3 middle[3] = { float3(CloudHigh.x, 2.0, CloudHigh.y), float3(0.0, 0.0, 0.0), float3(0.0, 0.0, 0.0) };
+	float3 upper[3] = { float3(CloudHigh.z, 0.8, 4.0), float3(0.0, 0.0, 0.0), float3(0.0, 0.0, 0.0) };
+	[branch] if (CloudUpperGenera.z > 0.5)
+	{
+		middle[0] = float3(CloudMiddleGenera.xy, CloudHigh.y);
+		middle[1] = float3(CloudMiddleGenera.zw, -1.0);
+		upper[0] = float3(CloudHighGenera.xy, -2.0);
+		upper[1] = float3(CloudHighGenera.zw, -3.0);
+		upper[2] = float3(CloudUpperGenera.xy, -4.0);
+	}
+	[branch] if (middle[0].x + middle[1].x + upper[0].x + upper[1].x + upper[2].x > 0.0 && opacity < 0.99)
 	{
 		float tMid, tHigh;
-		const float4 mid = HighLayer(p, origin, dir, 4.3, CloudHigh.y, CloudWeather.w / 5.0, CloudHigh.x, float2(0.37, 0.61), 2.0, a_pixelAngle, a_uv, a_mainView, tMid);
-		const float4 high = HighLayer(p, origin, dir, 8.5, 4.0, CloudWeather.w / 4.0, CloudHigh.z, float2(0.71, 0.13), 0.8, a_pixelAngle, a_uv, a_mainView, tHigh);
+		const float4 mid = HighLayer(p, origin, dir, 4.3, CloudWeather.w / 5.0, float2(0.37, 0.61), middle, a_pixelAngle, a_uv, a_mainView, tMid);
+		const float4 high = HighLayer(p, origin, dir, 8.5, CloudWeather.w / 4.0, float2(0.71, 0.13), upper, a_pixelAngle, a_uv, a_mainView, tHigh);
 		// Behind the volumetric clouds' own transmittance, not their faded opacity: a distant cloud sinks into the haze in
 		// front of it (the sky's colour), it does not turn transparent to the layers behind.
 		const float through = 1.0 - opacity;

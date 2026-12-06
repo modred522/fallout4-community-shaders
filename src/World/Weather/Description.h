@@ -15,7 +15,8 @@
 // what the weather's own record says about the air (Analyzer.h ReadAirParameters), so the packs and your edits still set it.
 //
 // W2's renderers: the volumetric clouds draw the low slot by its form, the photo layers the middle slot's altocumulus and
-// the high slot's cirrus. The other genera are descriptions the cloud stack draws from W3 on. A genus switches halfway
+// the high slot's cirrus. The other genera are descriptions the cloud stack draws from W3 on (W3.6: Sky & Atmosphere's
+// High clouds by genus draws every middle and high genus, each genus's share blending on its own, UpperGenera). A genus switches halfway
 // through a transition while the amounts blend, so W2's templates keep altocumulus and cirrus in their slots, at coverage
 // 0 where a weather has none, and the photo layers fade as they did.
 namespace cs::weather
@@ -81,6 +82,8 @@ namespace cs::weather
 		float middleCoverage = 0.25f;
 		HighGenus highGenus = HighGenus::kCirrus;
 		float highCoverage = 0.4f;
+		float middleOpticalDepth = 0.0f;
+		float highOpticalDepth = 0.0f;
 		float authoredSky = 0.0f;
 		float visibility = 1.0f;
 		float visibilityNight = 1.0f;
@@ -113,8 +116,10 @@ namespace cs::weather
 			settings::Field{ "LowDensity", "Low clouds: density", &Description::lowDensity, {}, settings::Range{ 1.0f, 600.0f } }.Help("Extinction per km at full density."),
 			settings::ChoiceField{ "MiddleGenus", "Middle clouds", &Description::middleGenus, kMiddleGenera }.Help("The middle clouds' genus (2 to 6 km). W2 draws altocumulus with its photo layer (4.3 km); altostratus is drawn from W3 on."),
 			settings::Field{ "MiddleCoverage", "Middle clouds: coverage", &Description::middleCoverage, {}, settings::Range{ 0.0f, 1.0f } }.Help("The middle clouds' share of the sky."),
+			settings::Field{ "MiddleOpticalDepth", "Middle clouds: optical depth", &Description::middleOpticalDepth, {}, settings::Range{ 0.0f, 30.0f } }.Help("The middle clouds' vertical optical depth in visible light where they are thickest (their texture's white cores; most of the layer is thinner): how much of the sun shows through them and how grey they turn. 0 takes the genus's typical value: altocumulus 2, altostratus 6. The ISCCP sorts middle clouds by it (Rossow and Schiffer 1999): altocumulus below 3.6, altostratus 3.6 to 23; a thin altostratus shows the sun as through ground glass, a thick one hides it. Drawn with Sky & Atmosphere's High clouds by genus (weather framework W3.6)."),
 			settings::ChoiceField{ "HighGenus", "High clouds", &Description::highGenus, kHighGenera }.Help("The high clouds' genus (6 to 12 km). W2 draws cirrus with its photo layer (8.5 km); cirrostratus and cirrocumulus are drawn from W3 on."),
 			settings::Field{ "HighCoverage", "High clouds: coverage", &Description::highCoverage, {}, settings::Range{ 0.0f, 1.0f } }.Help("The high clouds' share of the sky."),
+			settings::Field{ "HighOpticalDepth", "High clouds: optical depth", &Description::highOpticalDepth, {}, settings::Range{ 0.0f, 10.0f } }.Help("The same for the high clouds. 0 takes the genus's typical value: cirrus 0.8, cirrostratus 1.5, cirrocumulus 1. Ice clouds are thin: cirrus from 0.03 (barely visible) to about 3, and a cirrostratus veil shows halos only below about 3 (Sassen and Cho 1992). Drawn with High clouds by genus (W3.6)."),
 			settings::Field{ "AuthoredSky", "Authored sky", &Description::authoredSky, {}, settings::Range{ 0.0f, 1.0f } }.Help("1 keeps the weather's own 2D layers and authored sky: the volumetric clouds are suppressed (radiation storms, dust and other tinted skies)."),
 			settings::Field{ "Visibility", "Visibility by day", &Description::visibility, {}, settings::Range{ 0.05f, 2.0f } }.Help("How far you see through the air by day against the climate's clear sky: 1 as far, 0.5 half as far, which is twice the haze (the extinction goes as one over the visibility). The weather's record gives it from its fog distance, within 0.125 to 1.33."),
 			settings::Field{ "VisibilityNight", "Visibility by night", &Description::visibilityNight, {}, settings::Range{ 0.05f, 2.0f } }.Help("The same at night: many weathers bring the fog closer after dark. Between the two the visibility follows the sun, as the game's fog distance does."),
@@ -137,8 +142,9 @@ namespace cs::weather
 			settings::Field{ "AerosolAngstrom", "Aerosol: colour (Angstrom)", &Description::aerosolAngstrom, {}, settings::Range{ -0.5f, 2.5f } }.Help("How the haze's scattering falls with wavelength, as wavelength to the minus this power (Angstrom): 0 grey, as before; small particles (continental, urban, smoke: 1.1-1.4) scatter blue more and redden the low sun, large ones (desert dust, sea salt: 0.1-0.2) stay grey. Weather framework W3.3 (ModelFog).") }
 	};
 
-	inline constexpr std::array<std::string_view, 30> kDescriptionVariables{
-		"LowGenus", "LowCoverage", "LowForm", "LowBase", "LowThickness", "LowDensity", "MiddleGenus", "MiddleCoverage", "HighGenus", "HighCoverage", "AuthoredSky",
+	inline constexpr std::array<std::string_view, 32> kDescriptionVariables{
+		"LowGenus", "LowCoverage", "LowForm", "LowBase", "LowThickness", "LowDensity", "MiddleGenus", "MiddleCoverage", "MiddleOpticalDepth", "HighGenus", "HighCoverage",
+		"HighOpticalDepth", "AuthoredSky",
 		"Visibility", "VisibilityNight", "WindSpeed", "WindDirection", "FogMist", "FogMistNight", "FogMistStart", "FogMistStartNight", "FogMaxOpacity", "FogMaxOpacityNight", "FogReach",
 		"FogReachNight", "HazeTop", "HazeTopNight", "FogLayerExtinction", "FogLayerDepth", "AerosolAlbedo", "AerosolAsymmetry", "AerosolAngstrom"
 	};
@@ -195,6 +201,69 @@ namespace cs::weather
 	[[nodiscard]] inline float AltocumulusShare(const Description& a_description)
 	{
 		return a_description.middleGenus == MiddleGenus::kAltocumulus ? a_description.middleCoverage : 0.0f;
+	}
+
+	// The genera's typical vertical optical depth where the layer is thickest, for an optical depth of 0 (the fields' help).
+	[[nodiscard]] constexpr float TypicalOpticalDepth(MiddleGenus a_genus)
+	{
+		return a_genus == MiddleGenus::kAltostratus ? 6.0f : 2.0f;
+	}
+
+	[[nodiscard]] constexpr float TypicalOpticalDepth(HighGenus a_genus)
+	{
+		return a_genus == HighGenus::kCirrostratus ? 1.5f : a_genus == HighGenus::kCirrocumulus ? 1.0f :
+		                                                                                          0.8f;
+	}
+
+	// The middle and high clouds by genus (weather framework W3.6): each genus's share of the sky and its optical depth where
+	// thickest, in the order of UpperGenus. A slot holds one genus at a time; through a transition (Blend) each genus's share
+	// blends on its own, so the one leaving fades while the one arriving grows, where the slot's genus switches halfway.
+	enum class UpperGenus : std::uint8_t
+	{
+		kAltocumulus,
+		kAltostratus,
+		kCirrus,
+		kCirrostratus,
+		kCirrocumulus,
+		kCount
+	};
+
+	struct UpperGenera
+	{
+		std::array<float, static_cast<std::size_t>(UpperGenus::kCount)> share{};
+		std::array<float, static_cast<std::size_t>(UpperGenus::kCount)> opticalDepth{};  // 0 where the genus is not in its slot
+	};
+
+	[[nodiscard]] inline UpperGenera UpperGeneraOf(const Description& a_description)
+	{
+		UpperGenera genera;
+		const auto put = [&genera](UpperGenus a_genus, float a_share, float a_set, float a_typical) {
+			const auto index = static_cast<std::size_t>(a_genus);
+			genera.share[index] = std::clamp(a_share, 0.0f, 1.0f);
+			genera.opticalDepth[index] = a_set > 0.0f ? a_set : a_typical;
+		};
+		if (a_description.middleGenus != MiddleGenus::kNone)
+			put(a_description.middleGenus == MiddleGenus::kAltostratus ? UpperGenus::kAltostratus : UpperGenus::kAltocumulus, a_description.middleCoverage,
+				a_description.middleOpticalDepth, TypicalOpticalDepth(a_description.middleGenus));
+		if (a_description.highGenus != HighGenus::kNone)
+			put(a_description.highGenus == HighGenus::kCirrostratus ? UpperGenus::kCirrostratus :
+				a_description.highGenus == HighGenus::kCirrocumulus ? UpperGenus::kCirrocumulus :
+																	  UpperGenus::kCirrus,
+				a_description.highCoverage, a_description.highOpticalDepth, TypicalOpticalDepth(a_description.highGenus));
+		return genera;
+	}
+
+	// Through a transition: the shares blend; a genus in both weathers blends its optical depth, one in either keeps its own.
+	[[nodiscard]] inline UpperGenera Blend(const UpperGenera& a_from, const UpperGenera& a_to, float a_factor)
+	{
+		const float factor = std::clamp(a_factor, 0.0f, 1.0f);
+		UpperGenera genera;
+		for (std::size_t i = 0; i < genera.share.size(); ++i) {
+			genera.share[i] = std::lerp(a_from.share[i], a_to.share[i], factor);
+			const float from = a_from.opticalDepth[i], to = a_to.opticalDepth[i];
+			genera.opticalDepth[i] = from > 0.0f && to > 0.0f ? std::lerp(from, to, factor) : (std::max)(from, to);
+		}
+		return genera;
 	}
 
 	[[nodiscard]] inline float CirrusShare(const Description& a_description)

@@ -182,10 +182,17 @@ namespace cs::features::atmosphere
 		// The high cloud layers (photographic textures, Data/Shaders/FO4/Atmosphere/HighClouds).
 		std::uint32_t cloudMidTexture = 1;  // which altocumulus photograph (1, soft rows: the user's pick on 2026-11-30)
 		float cloudHighShading = 0.6f;      // how much of the photographs' own shading lies over the lighting
-		float cloudAccumulation = 0.9f;     // the history's share where a texel is traced again (0.9: about twenty frames)
-		std::uint32_t cloudResolution = 0;  // the clouds' history: 0 half the screen's resolution (traced at a quarter), 1 full (traced at half)
-		float cloudCurl = 0.0f;             // km the detail noise's samples are swirled by (HZD's curl distortion)
-		float cloudPenetration = 0.0f;      // light carried deep into the clouds (Nubis 2017's attenuation clamp; 0.7 there)
+		// The middle and high clouds by genus (weather framework W3.6; FO4/Atmosphere/CloudTraceCS.hlsl HighLayer): every genus the
+		// description names, each with its texture and its optical depth from the description. Off until reviewed.
+		bool cloudUpperGenera = false;
+		std::uint32_t cloudAltostratusTexture = 0;   // 0 a smooth sheet, 1 striated and thin
+		std::uint32_t cloudCirrusTexture = 0;        // 0 the photograph (fibratus), 1 hooked (uncinus)
+		std::uint32_t cloudCirrostratusTexture = 0;  // 0 an even veil (nebulosus), 1 fibrous (fibratus)
+		std::uint32_t cloudCirrocumulusTexture = 0;  // 0 even grains, 1 grains in rows (undulatus)
+		float cloudAccumulation = 0.9f;              // the history's share where a texel is traced again (0.9: about twenty frames)
+		std::uint32_t cloudResolution = 0;           // the clouds' history: 0 half the screen's resolution (traced at a quarter), 1 full (traced at half)
+		float cloudCurl = 0.0f;                      // km the detail noise's samples are swirled by (HZD's curl distortion)
+		float cloudPenetration = 0.0f;               // light carried deep into the clouds (Nubis 2017's attenuation clamp; 0.7 there)
 		// The second lighting review's defaults (2026-12-01, the user's pick): backlit clouds glow at their thin parts and
 		// edges while the thick bodies darken (the forward bias fading over 20 optical depths combines the glow and the
 		// silver lining), the sky light follows the cloud above and the face toward the eye, the ground lights the bases.
@@ -292,6 +299,11 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudTypeProfiles", "Cloud type profiles", &Settings::cloudTypeProfiles, {}, settings::Range{ 0.0f, 1.0f } }.Help("Each cloud type's own vertical profile and shaping (flat-topped stratocumulus, smooth stratus sheets); 0 keeps the cumulus and stratocumulus profiles alone."),
 			settings::Field{ "CloudMidTexture", "Altocumulus photograph", &Settings::cloudMidTexture, {}, settings::Range{ 0u, 3u } }.Help("Which photograph the altocumulus layer takes: 0 Andes, 1 soft rows, 2 sheet, 3 thin."),
 			settings::Field{ "CloudHighShading", "High cloud photo shading", &Settings::cloudHighShading, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the photographs' own light and shade the high layers keep over the game's lighting."),
+			settings::Field{ "CloudUpperGenera", "High clouds by genus", &Settings::cloudUpperGenera }.Help("Draws every middle and high cloud genus the weather's description names, not only altocumulus and cirrus: altostratus (a grey sheet that shows the sun as through ground glass where it is thin), cirrostratus (a whitish veil) and cirrocumulus (a sheet of small grains), each with its own texture, in patches of the sky by its coverage and as thick as the description's optical depth says (0: the genus's typical one). Genera at the same height add their optical depths, so through a transition one fades out while the next grows instead of switching halfway. Altocumulus and cirrus look as before. Weather framework W3.6, off until reviewed."),
+			settings::Field{ "CloudAltostratusTexture", "Altostratus texture", &Settings::cloudAltostratusTexture, {}, settings::Range{ 0u, 1u } }.Help("0 a smooth grey sheet with faint waves, 1 a thinner sheet striated along the wind, blue where it is thinnest. Pictures by Seedream 5.5 looking straight up, made to tile by SkinTests/highcloud_photo.py. With High clouds by genus."),
+			settings::Field{ "CloudCirrusTexture", "Cirrus texture", &Settings::cloudCirrusTexture, {}, settings::Range{ 0u, 1u } }.Help("0 the photograph (fibratus), 1 hooked strands (uncinus; Seedream 5.5, made to tile by SkinTests/highcloud_photo.py). With High clouds by genus."),
+			settings::Field{ "CloudCirrostratusTexture", "Cirrostratus texture", &Settings::cloudCirrostratusTexture, {}, settings::Range{ 0u, 1u } }.Help("0 an even veil (nebulosus), 1 a fibrous veil (fibratus). Pictures by Seedream 5.5 looking straight up, made to tile by SkinTests/highcloud_photo.py. With High clouds by genus."),
+			settings::Field{ "CloudCirrocumulusTexture", "Cirrocumulus texture", &Settings::cloudCirrocumulusTexture, {}, settings::Range{ 0u, 1u } }.Help("0 even small grains, 1 grains in rows (undulatus). Pictures by Seedream 5.5 looking straight up, made to tile by SkinTests/highcloud_photo.py. With High clouds by genus."),
 			settings::Field{ "CloudAccumulation", "Cloud temporal accumulation", &Settings::cloudAccumulation, {}, settings::Range{ 0.0f, 0.95f } }.Help("How much of the previous frames each traced texel keeps: higher averages away more of the march's noise (grain), too high smears moving clouds."),
 			settings::Field{ "CloudCurl", "Cloud edge swirl", &Settings::cloudCurl, {}, settings::Range{ 0.0f, 0.5f } }.Help("Kilometres the edge noise is swirled by (strongest at the base): breaks straight edges and adds turbulence; 0 leaves it off."),
 			settings::Field{ "CloudPenetration", "Cloud light penetration", &Settings::cloudPenetration, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much sunlight reaches deep into the clouds through forward scattering (the light falls off four times slower for this share): lit, luminous clouds and glowing edges against the sun; 0 leaves the plain falloff."),

@@ -75,24 +75,27 @@ namespace cs::features::atmosphere
 	// is documented there.
 	struct alignas(16) CloudTraceConstants
 	{
-		float viewport[4];   // CloudViewport
-		float shell[4];      // CloudShell
-		float weather[4];    // CloudWeather: x coverage, y type, z extinction, w the weather map's tile (32 km, fixed)
-		float wind[4];       // CloudWind
-		float noise[4];      // CloudNoise
-		float march[4];      // CloudMarch
-		float camera[4];     // CloudCamera
-		float phase[4];      // CloudPhase
-		float lighting[4];   // CloudLighting: x ambient, y the sky light's share at the base (0.5, fixed), z layer pull, w noise blur
-		float temporal[4];   // CloudTemporal
-		float shadowMap[4];  // CloudShadowMapView
-		float shape[4];      // CloudShape
-		float types[4];      // CloudTypes
-		float high[4];       // CloudHigh
-		float detail[4];     // CloudDetail
-		float shade[4];      // CloudShade
-		float detail2[4];    // CloudDetail2
-		float detail3[4];    // CloudDetail3
+		float viewport[4];      // CloudViewport
+		float shell[4];         // CloudShell
+		float weather[4];       // CloudWeather: x coverage, y type, z extinction, w the weather map's tile (32 km, fixed)
+		float wind[4];          // CloudWind
+		float noise[4];         // CloudNoise
+		float march[4];         // CloudMarch
+		float camera[4];        // CloudCamera
+		float phase[4];         // CloudPhase
+		float lighting[4];      // CloudLighting: x ambient, y the sky light's share at the base (0.5, fixed), z layer pull, w noise blur
+		float temporal[4];      // CloudTemporal
+		float shadowMap[4];     // CloudShadowMapView
+		float shape[4];         // CloudShape
+		float types[4];         // CloudTypes
+		float high[4];          // CloudHigh
+		float detail[4];        // CloudDetail
+		float shade[4];         // CloudShade
+		float detail2[4];       // CloudDetail2
+		float detail3[4];       // CloudDetail3
+		float middleGenera[4];  // CloudMiddleGenera
+		float highGenera[4];    // CloudHighGenera
+		float upperGenera[4];   // CloudUpperGenera
 	};
-	static_assert(sizeof(CloudTraceConstants) == 288);
+	static_assert(sizeof(CloudTraceConstants) == 336);
 }

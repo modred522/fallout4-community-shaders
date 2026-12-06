@@ -39,6 +39,12 @@ namespace cs::features::atmosphere
 		// The high layers: the altocumulus patches' share of the sky and photograph, the cirrus patches' share, the
 		// photographs' own shading.
 		float midLayer = 0.0f, midTexture = 0.0f, cirrus = 0.0f, highShading = 0.6f;
+		// The middle and high clouds by genus (High clouds by genus, weather framework W3.6): each genus's share and optical
+		// depth where thickest (altocumulus, altostratus, cirrus, cirrostratus, cirrocumulus) and the textures chosen for the
+		// four in UpperGeneraTextures (altostratus, cirrus, cirrostratus, cirrocumulus; kUpperGeneraFiles).
+		bool upperGenera = false;
+		std::array<float, 5> generaShare{}, generaDepth{};
+		std::array<std::uint32_t, 4> generaTexture{};
 		float accumulation = 0.9f;
 		float curl = 0.0f;                                // the swirl of the edges' detail noise (km)
 		float penetration = 0.0f, forwardFade = 16.0f;    // the light's deep share; the depth the forward glow fades over
@@ -130,6 +136,11 @@ namespace cs::features::atmosphere
 		// The ray offsets' blue-noise tile (CloudBlueNoise.h; CloudTraceCS t12, CloudJitter 2).
 		static constexpr UINT kBlueNoiseSlot = 12;
 		static constexpr UINT kHighCloudSlices = 5;
+		// The genera without a photograph choice of their own (High clouds by genus; CloudTraceCS t13), loaded while it is on.
+		static constexpr UINT kUpperGeneraSlot = 13;
+		static constexpr UINT kUpperGeneraSlices = 4;
+		// Loads the chosen textures when they are not the loaded ones; false while they cannot be.
+		bool EnsureUpperGenera(ID3D11DeviceContext* a_context, const std::array<std::uint32_t, kUpperGeneraSlices>& a_choice);
 		static constexpr UINT kShapeSlabs = 8;  // the shape noise builds over this many frames
 
 		using TraceCB = CloudTraceConstants;
@@ -171,6 +182,10 @@ namespace cs::features::atmosphere
 		winrt::com_ptr<ID3D11UnorderedAccessView> _occlusionCubeUAV;
 		bool _occlusionReady = false;
 		TraceCB _lastCB{};
+		UINT _highCloudsWidth = 0;
+		winrt::com_ptr<ID3D11ShaderResourceView> _upperGenera;
+		std::array<std::uint32_t, kUpperGeneraSlices> _upperGeneraChoice{};
+		bool _upperGeneraFailed = false;
 		winrt::com_ptr<ID3D11PixelShader> _compositePS;
 		std::unique_ptr<buffer::ConstantBuffer> _traceCB, _noiseCB;
 		std::unique_ptr<buffer::Texture3D> _shape, _detail;

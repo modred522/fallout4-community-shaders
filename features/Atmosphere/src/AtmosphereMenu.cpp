@@ -116,6 +116,13 @@ namespace cs::features
 			field(&Settings::cloudCurl, { .format = "%.2f" });
 			field(&Settings::cloudEdgeSharpness, { .format = "%.2f" });
 			field(&Settings::cloudMidTexture);
+			field(&Settings::cloudUpperGenera);
+			if (_live.Get().cloudUpperGenera) {
+				field(&Settings::cloudAltostratusTexture);
+				field(&Settings::cloudCirrusTexture);
+				field(&Settings::cloudCirrostratusTexture);
+				field(&Settings::cloudCirrocumulusTexture);
+			}
 		}
 		if (const ui::Section section{ "atmosphere-cloud-lighting", "Cloud Lighting", closed }; section) {
 			field(&Settings::cloudAmbient, { .format = "%.2f" });

@@ -391,6 +391,34 @@ namespace
 		CHECK(block.Evaluate(Description{}, "", "@fair", 1.0f).windSpeed == 0.0f);
 	}
 
+	// The middle and high clouds by genus (W3.6): an optical depth of 0 takes the genus's typical one, and through a transition
+	// each genus's share blends on its own while a genus in both weathers blends its optical depth.
+	void TestUpperGenera()
+	{
+		using cs::weather::Description;
+		using cs::weather::UpperGenus;
+		constexpr auto ac = static_cast<std::size_t>(UpperGenus::kAltocumulus), as = static_cast<std::size_t>(UpperGenus::kAltostratus);
+		constexpr auto ci = static_cast<std::size_t>(UpperGenus::kCirrus), cst = static_cast<std::size_t>(UpperGenus::kCirrostratus);
+		Description fair{};
+		const auto fairGenera = cs::weather::UpperGeneraOf(fair);
+		CHECK(fairGenera.share[ac] == fair.middleCoverage && fairGenera.opticalDepth[ac] == 2.0f && fairGenera.share[ci] == fair.highCoverage && fairGenera.opticalDepth[ci] == 0.8f);
+		CHECK(fairGenera.share[as] == 0.0f && fairGenera.opticalDepth[as] == 0.0f && fairGenera.opticalDepth[cst] == 0.0f);
+		Description veiled{};
+		veiled.middleGenus = cs::weather::MiddleGenus::kAltostratus;
+		veiled.middleCoverage = 0.9f;
+		veiled.highGenus = cs::weather::HighGenus::kCirrostratus;
+		veiled.highCoverage = 0.6f;
+		veiled.highOpticalDepth = 0.5f;
+		const auto veiledGenera = cs::weather::UpperGeneraOf(veiled);
+		CHECK(veiledGenera.share[as] == 0.9f && veiledGenera.opticalDepth[as] == 6.0f && veiledGenera.share[ac] == 0.0f && veiledGenera.opticalDepth[cst] == 0.5f);
+		const auto halfway = cs::weather::Blend(fairGenera, veiledGenera, 0.5f);
+		CHECK(std::abs(halfway.share[ac] - 0.5f * fair.middleCoverage) < 1e-6f && std::abs(halfway.share[as] - 0.45f) < 1e-6f);
+		CHECK(halfway.opticalDepth[ac] == 2.0f && halfway.opticalDepth[as] == 6.0f && halfway.opticalDepth[cst] == 0.5f);
+		Description thick = fair;
+		thick.middleOpticalDepth = 4.0f;
+		CHECK(cs::weather::Blend(fairGenera, cs::weather::UpperGeneraOf(thick), 0.25f).opticalDepth[ac] == 2.5f);
+	}
+
 	// The engine's color times read back from its blends (W2 step 2): every type agrees on the two times, the last weather's
 	// colors constrain them too, colors from elsewhere give no phase, and times with the same colors keep the previous
 	// phase or follow the day's order.

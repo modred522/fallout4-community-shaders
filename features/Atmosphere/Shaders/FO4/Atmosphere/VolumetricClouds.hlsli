@@ -57,8 +57,16 @@ cbuffer VolumetricClouds : register(b0)
 	// 3 the sky light alone, 4 the opacity), w the share of the sky light on a surface facing back along the view over the sphere's mean.
 	float4 CloudDetail2;
 	// x the edge sharpness (the ramp from clear to opaque narrowed up to tenfold), y how far the diffused light deep in a
-	// cloud turns to the sky light's colour, zw reserved.
+	// cloud turns to the sky light's colour, z the multiply scattered light by diffusion theory (CloudDiffusion), w the
+	// surfaces' shadows down to the horizon (GroundSunFromModel).
 	float4 CloudDetail3;
+	// The middle and high clouds by genus (High clouds by genus, weather framework W3.6; CloudTraceCS.hlsl HighLayer), each
+	// genus's share of the sky and its optical depth where thickest: x, y altocumulus, z, w altostratus.
+	float4 CloudMiddleGenera;
+	// x, y cirrus, z, w cirrostratus.
+	float4 CloudHighGenera;
+	// x, y cirrocumulus; z 1 draws the sheets by genus (else CloudHigh's altocumulus and cirrus), w reserved.
+	float4 CloudUpperGenera;
 };
 
 // The noise and weather textures tile: a wrapping sampler.

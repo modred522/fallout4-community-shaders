@@ -110,6 +110,10 @@ namespace cs::features
 		inputs.midTexture = static_cast<float>((std::min)(_settings.cloudMidTexture, 3u));
 		inputs.cirrus = highLayers ? _inputs.cloudCirrus : 0.0f;
 		inputs.highShading = _settings.cloudHighShading;
+		inputs.upperGenera = highLayers && _settings.cloudUpperGenera;
+		inputs.generaShare = _inputs.cloudGeneraShare;
+		inputs.generaDepth = _inputs.cloudGeneraDepth;
+		inputs.generaTexture = { _settings.cloudAltostratusTexture, _settings.cloudCirrusTexture, _settings.cloudCirrostratusTexture, _settings.cloudCirrocumulusTexture };
 		inputs.accumulation = std::clamp(_settings.cloudAccumulation, 0.0f, 0.95f);
 		inputs.fullResolution = _settings.cloudResolution != 0;
 		inputs.capture = _settings.cloudCapture;

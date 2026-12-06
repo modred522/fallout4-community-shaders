@@ -24,8 +24,10 @@
 #   LowDensity      extinction per km at full density
 #   MiddleGenus     none, altocumulus or altostratus (2 to 6 km)
 #   MiddleCoverage  the middle clouds' share
+#   MiddleOpticalDepth  their vertical optical depth where thickest (0: the genus's typical, altocumulus 2, altostratus 6)
 #   HighGenus       none, cirrus, cirrostratus or cirrocumulus (6 to 12 km)
 #   HighCoverage    the high clouds' share
+#   HighOpticalDepth    the same (0: cirrus 0.8, cirrostratus 1.5, cirrocumulus 1)
 #   AuthoredSky     1 keeps the weather's own 2D layers and its authored sky (the volumetric clouds suppressed)
 #   Visibility      how far you see by day against the climate's clear sky (1 as far; the haze is one over it)
 #   VisibilityNight the same at night
