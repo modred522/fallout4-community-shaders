@@ -33,7 +33,10 @@ namespace cs::features::atmosphere
 		// Cloud bodies (C1): blend from the smooth coverage field to the cell map, the coverage inside the bodies and the
 		// tops' scale.
 		float bodies = 0.0f, bodyFill = 0.6f, bodyTop = 1.0f;
-		float convection = 1.0f;    // the time of day's convection (cumulus growth)
+		float convection = 1.0f;  // the time of day's convection (cumulus growth)
+		// The stratocumulus elements (weather framework W4.3): spacing (km, 0: none), rolls (0 round .. 1 four times as long)
+		// and the wind's direction (where it blows to, world x and y).
+		float cellSize = 0.0f, rolls = 0.0f, windDirX = 0.0f, windDirY = 1.0f;
 		float fragments = 1.0f;     // the fragments between the bodies (scale of the fair-weather field's coverage there)
 		float typeProfiles = 1.0f;  // the cloud types' own profiles and shaping
 		// The middle and high cloud sheets (weather framework W3.6) draw with the cloud bodies: the altocumulus photograph,
@@ -134,6 +137,8 @@ namespace cs::features::atmosphere
 		// 64: the third octave's Worley cells (8 per tile) span 8 texels; at 32 their trilinear creases showed as stripes.
 		static constexpr UINT kDetailSize = 64;
 		static constexpr UINT kWeatherSize = 512;
+		// The stratocumulus elements across the weather map's tile (CloudNoiseCS.hlsl kElements): 0.5 km apart at scale 1.
+		static constexpr float kElementsPerTile = 64.0f;
 		// The profile map's slot in every pass that samples the density (VolumetricClouds.hlsli CloudProfileMap).
 		static constexpr UINT kProfileSlot = 10;
 		// The high layers' textures: an array of the altocumulus photographs and the cirrus one (CloudTraceCS t11).

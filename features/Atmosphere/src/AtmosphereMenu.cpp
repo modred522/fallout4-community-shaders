@@ -147,6 +147,11 @@ namespace cs::features
 			dmui::ui::TextDisabled("%s", std::format("Froxels {}x{}x{} ({}-pixel tiles), {:.2f} ms", _froxelDims[0], _froxelDims[1], _froxelDims[2], _froxelTile, _froxelMs).c_str());
 		}
 		// The W0 review's fixes the user adopted (2026-12-02) are part of the model; the one kept for later stays a toggle.
+		// Weather framework W4's review switches (off until the user signs them off).
+		if (const ui::Section section{ "atmosphere-w4", "Weather framework W4 (review)", closed }; section) {
+			field(&Settings::convectionFromSun);
+			field(&Settings::stratocumulusCells);
+		}
 		if (const ui::Section section{ "atmosphere-development", "Development", closed }; section) {
 			field(&Settings::fixCloudCellSize);
 			field(&Settings::cloudDebugView);

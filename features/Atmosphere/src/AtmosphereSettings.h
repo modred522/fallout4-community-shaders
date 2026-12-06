@@ -128,6 +128,9 @@ namespace cs::features::atmosphere
 		// The W0 review's cloud shape kept for later (2026-12-02): from the parked WIP (1981995c), decided with the weather
 		// profiles' largest cloud sizes (W5). The other W0 fixes are part of the model.
 		bool fixCloudCellSize = false;  // a cloud's size averaged over the weather map's cells, not the strongest cell's
+		// Weather framework W4's review switches (SkinTests/refs/w4_design.md), off until the user signs them off.
+		bool convectionFromSun = false;   // W4.2: the cumulus' growth over the day follows the climate's sun
+		bool stratocumulusCells = false;  // W4.3: a deck is made of stratocumulus elements
 		// Quality.
 		std::uint32_t skyViewSteps = 48;
 	};
@@ -206,6 +209,8 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudCapture", "Capture cloud frames", &Settings::cloudCapture, {}, settings::Range{ 0u, 999999u } }.Help("Development aid: each new value copies the next 16 consecutive frames of the clouds' history, its opacity and the trace to Documents/My Games/Fallout4/F4SE/FO4CommunityShaders/captures/clouds/<value> as raw half floats, with a manifest (the motion tests read them); 0 off."),
 			settings::Field{ "CloudReplaceLayers", "Replace the 2D clouds", &Settings::cloudReplaceLayers }.Help("Where the volumetric clouds draw, the weather's 2D cloud layers fade out and the surfaces take the volumetric clouds' shadows (through Cloud Shadows)."),
 			settings::Field{ "FixCloudCellSize", "Fix: cloud sizes blend between cells", &Settings::fixCloudCellSize }.Help("Review toggle (W0, cloud shapes): a cloud's size, which sets how deep its body is and how it is shaped, is averaged over the weather map's overlapping cells, weighted by their strength, instead of taken from the strongest cell alone. Off, the size jumps where two cells' strengths cross, which can step a cloud that spans both into blocks with straight sides (seen with per-weather limits on the largest clouds); with the default coverage only some outlines change. The weather map is rebuilt when this changes."),
+			settings::Field{ "ConvectionFromSun", "Convection follows the sun", &Settings::convectionFromSun }.Help("Weather framework W4.2 (review): the cumulus grow over the day with the ground's heating, the sun's height over the climate's own day (sunrise and sunset in the middle of its windows) an hour and a half late: fair-weather cumulus cover peaks near 14:00 where the sun stands highest at 12:30 (Berg and Kassianov 2008), times the weather's Low clouds: convection. Off: fixed hours whatever the climate (growing from 7:00 to 14:00, flattening from 16:00 to 20:30)."),
+			settings::Field{ "StratocumulusCells", "Stratocumulus elements", &Settings::stratocumulusCells }.Help("Weather framework W4.3 (review): a cloud deck is made of stratocumulus elements (WMO: rounded masses or rolls, the undersurface's relief), each a thicker core hanging lower between thinner seams, which open as the cover breaks; their size and rolls come from the weather's description, and the more stratiform the deck the flatter they lie. Off: the deck's top follows the cumulus cells' field and its base is flat."),
 			settings::Field{ "SkyViewSteps", "Sky-view steps", &Settings::skyViewSteps, {}, settings::Range{ 8u, 64u } }.Help("Ray-march steps of the per-frame sky-view LUT.") }
 	};
 

@@ -97,5 +97,12 @@ namespace
 		// A breaking deck thins: it closes past half its share.
 		const auto broken = deck::LowDeck(0.7f, 0.5f, 120.0f, 1.3f, 3.9f);
 		CHECK(broken.share > 0.0f && broken.share < 0.5f && broken.meanDensity == 0.0f && broken.layer.opticalDepth == 0.0f);
+		// W4.3: made of elements, the overcast deck's column is shorter by the seams' reliefs times their mean share and its
+		// density falls toward the seams'; a stratus sheet's (type below 0.05) is not.
+		const auto elements = deck::LowDeck(0.95f, 0.3f, 220.0f, 1.0f, 3.0f, true);
+		const float seams = deck::ElementStrength(0.3f) * (1.0f - deck::kMeanElements);
+		CHECK(seams > 0.0f && near(elements.top - elements.bottom, (overcast.top - overcast.bottom) - (deck::kElementTopRelief + deck::kElementBaseRelief) * seams, 1e-4f));
+		CHECK(near(elements.meanDensity, 0.25f * (1.0f - seams * (1.0f - deck::kSeamDensity)), 1e-6f));
+		CHECK(deck::LowDeck(1.0f, 0.0f, 300.0f, 0.9f, 3.3f, true).layer.opticalDepth == deck::LowDeck(1.0f, 0.0f, 300.0f, 0.9f, 3.3f).layer.opticalDepth);
 	}
 }

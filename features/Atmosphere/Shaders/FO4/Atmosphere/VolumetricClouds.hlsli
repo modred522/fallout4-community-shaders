@@ -68,13 +68,18 @@ cbuffer VolumetricClouds : register(b0)
 	// The high sheet's ice (weather framework W3.6 step 3b): x, y, z the pristine crystals' share of the scattering for
 	// cirrus, cirrostratus and cirrocumulus (the description's HighPristineCrystals); w free.
 	float4 CloudIceGenera;
+	// The low clouds by their description (weather framework W4, review switches): the stratocumulus elements (W4.3,
+	// Elements): x the element map's tile per km of the world (0: none), y how many times longer than wide they stretch
+	// along the wind (rolls), zw where the wind blows to (a unit vector in world x and y).
+	float4 CloudLowGenera;
 };
 
 // The noise and weather textures tile: a wrapping sampler.
 Texture3D<float4> CloudShapeNoise : register(t0);
 Texture3D<float4> CloudDetailNoise : register(t1);
 Texture2D<float4> CloudWeatherMap : register(t2);
-// The cloud bodies' heights: R base offset, G convective strength (CloudNoiseCS.hlsl CS_CloudWeatherMap).
+// The cloud bodies' heights: R base offset, G convective strength, B the cloud's size; A the stratocumulus elements
+// (CloudNoiseCS.hlsl CS_CloudWeatherMap).
 Texture2D<float4> CloudProfileMap : register(t10);
 SamplerState CloudWrapSampler : register(s0);
 
@@ -218,6 +223,41 @@ namespace Clouds
 		return saturate(a_height / 0.05) * saturate((top - a_height) / max(top - 0.05, 0.05));
 	}
 
+	// The stratocumulus elements at a world position (km; weather framework W4.3): 1 at an element's core, 0 on the seam
+	// between two (the profile map's alpha, CloudNoiseCS.hlsl ElementField), drifting with the clouds and stretched along the
+	// wind into rolls.
+	float Elements(float2 a_xy)
+	{
+		const float2 p = a_xy + CloudWind.xy;
+		const float2 along = CloudLowGenera.zw;
+		const float2 local = float2(dot(p, along) / CloudLowGenera.y, dot(p, float2(-along.y, along.x)));
+		return CloudProfileMap.SampleLevel(CloudWrapSampler, local * CloudLowGenera.x, 0).a;
+	}
+
+	// How far a deck's elements stand out (weather framework W4.3): none for stratus sheets, fully from the stratocumulus
+	// form (WMO: stratus is an even layer, stratocumulus is made of rounded masses or rolls); the thresholds are estimates.
+	// The seams' top lies kElementTopRelief km lower and their base kElementBaseRelief km higher than a core's, and their
+	// density is kSeamDensity of a core's (estimates; CloudDeck.h holds the same for the analytic deck): the elements are
+	// optically thicker cores, darker from below, between thinner and lighter seams that the coverage's erosion opens as
+	// the cover breaks. A relief of a share of the layer (600 m of a 2 km deck) hung each element as a lobe between sharp
+	// creases, mammatus rather than stratocumulus (run 20261206-222146_w43_cells).
+	static const float kElementTopRelief = 0.25, kElementBaseRelief = 0.06, kSeamDensity = 0.25;
+	float ElementStrength(float a_type)
+	{
+		return smoothstep(0.05, 0.4, a_type);
+	}
+
+	// A stratocumulus deck's column over the layer (weather framework W4.3), as DeckGradient's profile (a sharp base and a long
+	// fall to the top) but shaped by the elements' relief (ElementStrength). Replaces the top that followed the cumulus
+	// cells' field, whose clouds are 0.7 to 3.5 km across.
+	float DeckColumn(float a_height, float a_type, float a_elements)
+	{
+		const float top = lerp(0.6, 0.9, saturate(a_type * 2.0));
+		const float seam = ElementStrength(a_type) * (1.0 - a_elements) / max(CloudShell.y - CloudShell.x, 0.1);
+		const float bottom = kElementBaseRelief * seam, columnTop = top - kElementTopRelief * seam;
+		return saturate((a_height - bottom) / 0.05) * saturate((columnTop - a_height) / max(columnTop - bottom - 0.05, 0.05));
+	}
+
 	float BodyThreshold(float a_coverage)
 	{
 		const float k = saturate(1.0 - a_coverage) * 32.0;
@@ -359,7 +399,11 @@ namespace Clouds
 			[branch] if (deck.x > 0.0 && base * scale < 1.0 && legacy > 0.0 && legacy < 1.0)
 			{
 				float thickness;
-				const float sheet = DeckBase(a_position, a_footprint, CloudNoise.x / kBodyShapeScale, DeckGradient(legacy, column.y, deck.y), deck.x, shaping.x, thickness);
+				const float elements = CloudLowGenera.x > 0.0 ? Elements(a_position.xy) : 1.0;
+				const float gradient = CloudLowGenera.x > 0.0 ? DeckColumn(legacy, column.y, elements) : DeckGradient(legacy, column.y, deck.y);
+				const float sheet = DeckBase(a_position, a_footprint, CloudNoise.x / kBodyShapeScale, gradient, deck.x, shaping.x, thickness);
+				// The seams are thinner than the cores (W4.3, ElementStrength).
+				thickness *= lerp(1.0, lerp(kSeamDensity, 1.0, elements), ElementStrength(column.y));
 				// The thickness scales the eroded density (as a small body's), so the thin stretches stay closed.
 				if (sheet * thickness > base * scale) {
 					base = sheet;

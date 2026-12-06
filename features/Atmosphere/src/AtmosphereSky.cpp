@@ -370,7 +370,7 @@ namespace cs::features
 		// none indoors and for the share of the weather that keeps its authored sky.
 		namespace deck = atmosphere::deck;
 		const deck::Deck lowDeck = deck::LowDeck(std::clamp(_inputs.cloudCoverage * _settings.cloudCoverage, 0.0f, 1.0f), _inputs.cloudType, _inputs.cloudDensity,
-			_inputs.cloudBase, _inputs.cloudBase + _inputs.cloudThickness);
+			_inputs.cloudBase, _inputs.cloudBase + _inputs.cloudThickness, _settings.stratocumulusCells);
 		deck::Deck cloudDeck{};
 		if (!_inputs.interior) {
 			cloudDeck = lowDeck;

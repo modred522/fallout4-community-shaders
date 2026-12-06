@@ -294,6 +294,11 @@ namespace cs::features
 				_inputs.cloudBase = description.lowBase;
 				_inputs.cloudThickness = description.lowThickness;
 				_inputs.cloudDensity = description.lowDensity;
+				_inputs.cloudConvection = description.lowConvection;
+				_inputs.cloudCellSize = description.lowCellSize;
+				_inputs.cloudRolls = description.lowRolls;
+				_inputs.precipitation = description.precipitation;
+				_inputs.windDirection = description.windDirection;
 				_inputs.cloudTemplate = currentTraits ? currentTraits->resolved.templateName : std::string{};
 				_inputs.cloudLastTemplate = previousTraits ? previousTraits->resolved.templateName : _inputs.cloudTemplate;
 			}

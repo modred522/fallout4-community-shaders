@@ -590,7 +590,10 @@ namespace cs::features::atmosphere
 			.middleGenera = { genus(0), depth(0), genus(1), depth(1) },
 			.highGenera = { genus(2), depth(2), genus(3), depth(3) },
 			.upperGenera = { genus(4), depth(4), 0.0f, sheets ? 1.0f : 0.0f },
-			.iceGenera = { a_inputs.generaPristine[2], a_inputs.generaPristine[3], a_inputs.generaPristine[4], 0.0f }
+			.iceGenera = { a_inputs.generaPristine[2], a_inputs.generaPristine[3], a_inputs.generaPristine[4], 0.0f },
+			// The element map's tile per km (kElementsPerTile elements per 32 km, CloudNoiseCS.hlsl ElementField).
+			.lowGenera = { a_inputs.cellSize > 0.0f ? 1.0f / (kElementsPerTile * a_inputs.cellSize) : 0.0f, 1.0f + 3.0f * a_inputs.rolls,
+				a_inputs.windDirX, a_inputs.windDirY }
 		};
 		_traceCB->Update(data);
 		_lastCB = data;

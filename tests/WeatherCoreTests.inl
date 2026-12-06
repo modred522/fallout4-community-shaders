@@ -751,6 +751,12 @@ namespace
 			CHECK(v.lowGenus == expected.low && v.middleGenus == cs::weather::MiddleGenus::kAltocumulus && v.highGenus == cs::weather::HighGenus::kCirrus);
 		}
 		CHECK(description.Warnings().empty());
+		// W4.1: only the rain and snow templates precipitate; the new low-cloud fields keep their defaults elsewhere.
+		const auto layered = [&](const char* a_name) {
+			return description.Layer(cs::weather::Description{}, catalog.ResolveTemplate(a_name), std::string("@") + a_name, catalog.Generation());
+		};
+		CHECK(layered("rain").precipitation == 4.0f && layered("snow").precipitation == 1.0f && layered("overcast").precipitation == 0.0f);
+		CHECK(layered("overcast").lowCellSize == 0.5f && layered("overcast").lowRolls == 0.0f && layered("fair").lowConvection == 1.0f);
 
 		const std::pair<const char*, const char*> kSpots[]{
 			{ "0x1d670e~fallout4.esm", "clear" }, { "0x9111~nac.esp", "cloudy" }, { "0x40cd2~nac.esp", "very_cloudy" },

@@ -14,7 +14,8 @@ cbuffer CloudNoise : register(b0)
 
 RWTexture3D<float4> OutNoise3D : register(u0);
 RWTexture2D<float4> OutNoise2D : register(u1);
-// The cloud bodies' heights (CS_CloudWeatherMap): R base offset, G convective strength, B the cloud's size, A reserved.
+// The cloud bodies' heights (CS_CloudWeatherMap): R base offset, G convective strength, B the cloud's size; A the
+// stratocumulus elements (ElementField, weather framework W4.3).
 RWTexture2D<float4> OutProfile2D : register(u2);
 
 float3 Hash33Seed(float3 a_p, float a_seed)
@@ -221,6 +222,60 @@ float BodyField(float2 a_uv, out float a_variation, out float a_size)
 	return field * (0.65 + 0.45 * region);
 }
 
+// Stratocumulus elements (weather framework W4.3): closed cells, kElements across the tile (0.5 km apart over its 32 km,
+// VolumetricClouds.h kElementsPerTile), as iq's Voronoi border distance: 1 at a cell's core, falling to 0 on the border with
+// its neighbour within a fifth of a cell, each cell's own strength 0.7 to 1 (cloud_types_research.md section 2). The plane
+// is warped twice: slowly, which moves whole cells, and at the cells' own scale by a quarter of one, so they are not
+// convex polygons; and a slow field closes part of the seams, so neighbouring elements merge into larger masses (real
+// stratocumulus masses vary in size and merge, run 20261206-222851_w43_cells2 against the Commons photographs). The seam's
+// width, the strengths, the warps and the merging are estimates; the field's mean is CloudDeck.h kMeanElements.
+static const float kElements = 64.0;
+
+float ElementField(float2 a_uv)
+{
+	const float2 warp = float2(PerlinFbmSeed(a_uv, 16.0, 31.0, 2), PerlinFbmSeed(a_uv + 0.41, 16.0, 37.0, 2)) - 0.5;
+	const float2 fine = float2(PerlinFbmSeed(a_uv, kElements, 53.0, 2), PerlinFbmSeed(a_uv + 0.29, kElements, 59.0, 2)) - 0.5;
+	const float2 q = a_uv * kElements + warp * (kElements / 16.0) * 0.67 + fine * 0.5;
+	const float2 cell = floor(q);
+	const float2 local = q - cell;
+	// The nearest feature point, then the distance to the border with every other (iq).
+	float best = 1e9;
+	float2 nearest = 0.0, nearestCell = 0.0;
+	[unroll] for (int y = -1; y <= 1; ++y)
+	{
+		[unroll] for (int x = -1; x <= 1; ++x)
+		{
+			const float2 offset = float2(x, y);
+			const float2 wrapped = Wrap(float3(cell + offset, 0.0), kElements).xy;
+			const float2 r = offset + Hash33Seed(float3(wrapped, 41.0), 3.0).xy - local;
+			const float d = dot(r, r);
+			if (d < best) {
+				best = d;
+				nearest = r;
+				nearestCell = wrapped;
+			}
+		}
+	}
+	float border = 1e9;
+	[unroll] for (int j = -2; j <= 2; ++j)
+	{
+		[unroll] for (int i = -2; i <= 2; ++i)
+		{
+			const float2 offset = float2(i, j);
+			const float2 wrapped = Wrap(float3(cell + offset, 0.0), kElements).xy;
+			const float2 r = offset + Hash33Seed(float3(wrapped, 41.0), 3.0).xy - local;
+			const float2 diff = r - nearest;
+			if (dot(diff, diff) > 1e-10)
+				border = min(border, dot(0.5 * (nearest + r), normalize(diff)));
+		}
+	}
+	const float strength = 0.7 + 0.3 * Hash33Seed(float3(nearestCell, 43.0), 3.0).z;
+	// Where the slow field is low the seams close (about four elements across a patch, a fifth of the sky; at half of it
+	// the elements all but vanished, run 20261206-223251_w43_cells3).
+	const float open = smoothstep(0.25, 0.5, PerlinFbmSeed(a_uv, kElements / 4.0, 61.0, 2));
+	return (1.0 - (1.0 - smoothstep(0.0, 0.2, border)) * open) * strength;
+}
+
 [numthreads(8, 8, 1)] void CS_CloudWeatherMap(uint2 a_id : SV_DispatchThreadID) {
 	const float size = Params.x;
 	if (any(a_id >= (uint2)size))
@@ -237,5 +292,5 @@ float BodyField(float2 a_uv, out float a_variation, out float a_size)
 	const float baseOffset = saturate((PerlinFbmSeed(p.xy, 3.0, 21.0, 2) - 0.25) * 2.0);
 	// Convective strength: where cumulus grow tall, and a few into towers (5 to 8 km fields, higher contrast).
 	const float convection = smoothstep(0.3, 0.75, PerlinFbmSeed(p.xy + 0.17, 4.0, 23.0, 3));
-	OutProfile2D[a_id] = float4(baseOffset, convection, cellSize, 0.0);
+	OutProfile2D[a_id] = float4(baseOffset, convection, cellSize, ElementField(p.xy));
 }
