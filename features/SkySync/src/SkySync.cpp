@@ -274,11 +274,17 @@ namespace cs::features
 				ambient = _ambientAdjust;
 			}
 			if (ambient.absolute) {
-				const auto gamma = [](float a_value) { return std::pow((std::max)(a_value, 0.0f), 1.0f / 2.2f); };
+				// Its share over the weather's colours as the engine computed them this update, in linear light.
+				const float share = std::clamp(ambient.share, 0.0f, 1.0f);
+				const auto mix = [share](float a_weather, float a_given) {
+					const float weather = std::pow((std::max)(a_weather, 0.0f), 2.2f);
+					return std::pow((std::max)(std::lerp(weather, a_given, share), 0.0f), 1.0f / 2.2f);
+				};
 				for (std::size_t axis = 0; axis < 3; ++axis) {
 					for (std::size_t sign = 0; sign < 2; ++sign) {
 						const auto& color = ambient.axes[axis * 2 + sign];
-						a_sky->directionalAmbientColorsA[axis][sign] = RE::NiColor{ gamma(color.r), gamma(color.g), gamma(color.b) };
+						auto& weather = a_sky->directionalAmbientColorsA[axis][sign];
+						weather = RE::NiColor{ mix(weather.r, color.r), mix(weather.g, color.g), mix(weather.b, color.b) };
 					}
 				}
 				if (auto* state = RE::BSShaderManager::State::GetSingleton()) {
@@ -323,8 +329,14 @@ namespace cs::features
 			engine::SunLightRaw raw;
 			const float divisor = engine::TryGetSunLightRaw(raw) ? (std::max)(raw.dimmer * raw.hdrScale, 1e-4f) : 1.0f;
 			const float factor = _shadowFader.intensityFactor * _shadowFader.casterFade / divisor;
-			const auto gamma = [factor](float a_value) { return std::pow((std::max)(a_value * factor, 0.0f), 1.0f / 2.2f); };
-			dirLight = { gamma(adjust.light.r) + flashLight.r, gamma(adjust.light.g) + flashLight.g, gamma(adjust.light.b) + flashLight.b };
+			// Its share over the game's light as it would be drawn (the flash apart), in linear light.
+			const float share = std::clamp(adjust.share, 0.0f, 1.0f);
+			const auto mix = [factor, share](float a_game, float a_given) {
+				const float game = std::pow((std::max)(a_game, 0.0f), 2.2f);
+				return std::pow((std::max)(std::lerp(game, a_given * factor, share), 0.0f), 1.0f / 2.2f);
+			};
+			dirLight = { mix(plain.r - flashLight.r, adjust.light.r) + flashLight.r, mix(plain.g - flashLight.g, adjust.light.g) + flashLight.g,
+				mix(plain.b - flashLight.b, adjust.light.b) + flashLight.b };
 		} else if (adjust.hueShare > 0.0f || adjust.scale != 1.0f) {
 			const RE::NiColor sun = AdjustedLight({ (dirLight.r - flashLight.r) * lightFactor, (dirLight.g - flashLight.g) * lightFactor, (dirLight.b - flashLight.b) * lightFactor }, adjust);
 			dirLight = { sun.r + flashLight.r, sun.g + flashLight.g, sun.b + flashLight.b };

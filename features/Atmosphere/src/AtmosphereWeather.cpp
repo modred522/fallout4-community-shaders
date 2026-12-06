@@ -512,6 +512,12 @@ namespace cs::features
 			_inputs.groundSunScale = std::clamp(std::lerp(todayMean, 1.0f, cloudLitShare) / (std::max)(mean, 1e-3f), 1.0f, limit);
 		}
 		groundSun.scale = _inputs.groundSunScale;
+		// The model's share of the ground's light (W3.7): the weathers that keep their authored sky (keep_layers) keep the
+		// light their author gave the ground under it, as their sky, 2D layers and fog stay authored by the same share; the
+		// ground is lit by the sky as drawn (UE's real-time sky capture, HDRP's ambient probe), and the drawn sky is theirs.
+		// Without volumetric clouds a kept weather already keeps the game's sun (no shadows to take the clouds' share);
+		// through a transition the share blends.
+		const float modelShare = 1.0f - std::clamp(_inputs.keptSkyBlend, 0.0f, 1.0f);
 		_groundSunLight = {};
 		if (modelSun) {
 			const auto transmittance = TransmittanceRgb(_inputs.cameraAltitudeKm, _skySunZ,
@@ -521,6 +527,7 @@ namespace cs::features
 			groundSun = {};
 			groundSun.absolute = true;
 			groundSun.light = RE::NiColor{ _groundSunLight[0], _groundSunLight[1], _groundSunLight[2] };
+			groundSun.share = modelShare;
 		}
 		// GroundMoonFromModel (W3.5 step 2): by night the ground's moonlight is this model's moon at the camera, the sky's own
 		// (BuildParams: the moon above the atmosphere UpdateInputs gives, with its phase) through the atmosphere to
@@ -538,6 +545,7 @@ namespace cs::features
 				_groundMoonLight[k] = _skyMoon * transmittance[k];
 			groundMoon.absolute = true;
 			groundMoon.light = RE::NiColor{ _groundMoonLight[0], _groundMoonLight[1], _groundMoonLight[2] };
+			groundMoon.share = modelShare;
 		}
 		// Full opacity while the ground's direct light is the model's: the sun's by day, the moon's by night (Sky Sync knows
 		// which body lights the ground).
@@ -552,7 +560,8 @@ namespace cs::features
 		// texels carry no brightness scale, the clear ones the drawn sky's). A surface facing n gets the mean plus twice the
 		// moment along n: the first order's irradiance over pi, the game's ambient colour (a uniform sky over an even ground
 		// gives the sky's radiance facing up, the ground's facing down, their mean sideways). Sky Sync sets one colour per
-		// axis outright; the sky's follow of the game's ambient is off under it (BuildParams).
+		// axis outright, by the model's share (the kept weathers keep their own); the sky's follow of the game's ambient is
+		// off under it (BuildParams).
 		SkySync::AmbientAdjust ambient;
 		_modelAmbientActive = _settings.ambientFromModel && !_inputs.interior && _ambientReadValid && skySync->IsEnabled();
 		if (_modelAmbientActive) {
@@ -571,6 +580,7 @@ namespace cs::features
 				}
 			}
 			ambient.absolute = true;
+			ambient.share = modelShare;
 			for (int axis = 0; axis < 6; ++axis)
 				ambient.axes[axis] = RE::NiColor{ _modelAmbient[axis * 3], _modelAmbient[axis * 3 + 1], _modelAmbient[axis * 3 + 2] };
 		}

@@ -78,6 +78,9 @@ namespace cs::features
 			// caster change and fade do.
 			bool absolute = false;
 			RE::NiColor light{ 0.0f, 0.0f, 0.0f };
+			// The share of the light given outright, as linear light; the rest stays the game's (weather framework W3.7:
+			// a weather that keeps its authored sky, keep_layers, keeps the light its author gave the ground under it).
+			float share = 1.0f;
 		};
 		void SetSunlightAdjust(const SunlightAdjust& a_adjust);
 		// By night, the moonlight given outright (Sky & Atmosphere's GroundMoonFromModel, weather framework W3.5): only an
@@ -94,6 +97,8 @@ namespace cs::features
 		{
 			bool absolute = false;
 			std::array<RE::NiColor, 6> axes{};
+			// The share of the ambient given outright, as linear light; the rest stays the weather's (as the sun's).
+			float share = 1.0f;
 		};
 		void SetAmbientAdjust(const AmbientAdjust& a_adjust);
 		// What the adjustment did to the directional light's luminance as light at the last color update (the light over
