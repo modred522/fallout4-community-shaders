@@ -115,6 +115,8 @@ namespace cs::features
 		inputs.sheetLight = highLayers && _settings.cloudSheetLight;
 		inputs.generaShare = _inputs.cloudGeneraShare;
 		inputs.generaDepth = _inputs.cloudGeneraDepth;
+		inputs.generaPristine = _inputs.cloudGeneraPristine;
+		inputs.icePhase = highLayers && _settings.cloudIcePhase;
 		inputs.generaTexture = { _settings.cloudAltostratusTexture, _settings.cloudCirrusTexture, _settings.cloudCirrostratusTexture, _settings.cloudCirrocumulusTexture };
 		inputs.accumulation = std::clamp(_settings.cloudAccumulation, 0.0f, 0.95f);
 		inputs.fullResolution = _settings.cloudResolution != 0;

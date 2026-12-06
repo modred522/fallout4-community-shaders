@@ -84,6 +84,7 @@ namespace cs::weather
 		float highCoverage = 0.4f;
 		float middleOpticalDepth = 0.0f;
 		float highOpticalDepth = 0.0f;
+		float highPristineCrystals = 0.0f;
 		float authoredSky = 0.0f;
 		float visibility = 1.0f;
 		float visibilityNight = 1.0f;
@@ -120,6 +121,7 @@ namespace cs::weather
 			settings::ChoiceField{ "HighGenus", "High clouds", &Description::highGenus, kHighGenera }.Help("The high clouds' genus (6 to 12 km). W2 draws cirrus with its photo layer (8.5 km); cirrostratus and cirrocumulus are drawn from W3 on."),
 			settings::Field{ "HighCoverage", "High clouds: coverage", &Description::highCoverage, {}, settings::Range{ 0.0f, 1.0f } }.Help("The high clouds' share of the sky."),
 			settings::Field{ "HighOpticalDepth", "High clouds: optical depth", &Description::highOpticalDepth, {}, settings::Range{ 0.0f, 10.0f } }.Help("The same for the high clouds. 0 takes the genus's typical value: cirrus 0.8, cirrostratus 1.5, cirrocumulus 1. Ice clouds are thin: cirrus from 0.03 (barely visible) to about 3, and a cirrostratus veil shows halos only below about 3 (Sassen and Cho 1992). Drawn with High clouds by genus (W3.6)."),
+			settings::Field{ "HighPristineCrystals", "High clouds: pristine crystals", &Description::highPristineCrystals, {}, settings::Range{ 0.0f, 1.0f } }.Help("The share of the high ice cloud's scattering by pristine crystals (smooth, regular hexagonal columns and plates), which refract the light through two side faces into the 22 degree halo; the rest are distorted or rough and scatter smoothly. A halo shows above about 0.1 (van Diedenhoven 2014), and at least a quarter of cirrus show one (Forster and Mayer 2022). 0 takes the genus's typical value: cirrostratus 0.2, cirrus 0.1, cirrocumulus 0.05; a small value such as 0.01 for rough crystals. Drawn with Ice crystals scatter as ice (W3.6)."),
 			settings::Field{ "AuthoredSky", "Authored sky", &Description::authoredSky, {}, settings::Range{ 0.0f, 1.0f } }.Help("1 keeps the weather's own 2D layers and authored sky: the volumetric clouds are suppressed (radiation storms, dust and other tinted skies)."),
 			settings::Field{ "Visibility", "Visibility by day", &Description::visibility, {}, settings::Range{ 0.05f, 2.0f } }.Help("How far you see through the air by day against the climate's clear sky: 1 as far, 0.5 half as far, which is twice the haze (the extinction goes as one over the visibility). The weather's record gives it from its fog distance, within 0.125 to 1.33."),
 			settings::Field{ "VisibilityNight", "Visibility by night", &Description::visibilityNight, {}, settings::Range{ 0.05f, 2.0f } }.Help("The same at night: many weathers bring the fog closer after dark. Between the two the visibility follows the sun, as the game's fog distance does."),
@@ -142,9 +144,9 @@ namespace cs::weather
 			settings::Field{ "AerosolAngstrom", "Aerosol: colour (Angstrom)", &Description::aerosolAngstrom, {}, settings::Range{ -0.5f, 2.5f } }.Help("How the haze's scattering falls with wavelength, as wavelength to the minus this power (Angstrom): 0 grey, as before; small particles (continental, urban, smoke: 1.1-1.4) scatter blue more and redden the low sun, large ones (desert dust, sea salt: 0.1-0.2) stay grey. Weather framework W3.3 (ModelFog).") }
 	};
 
-	inline constexpr std::array<std::string_view, 32> kDescriptionVariables{
+	inline constexpr std::array<std::string_view, 33> kDescriptionVariables{
 		"LowGenus", "LowCoverage", "LowForm", "LowBase", "LowThickness", "LowDensity", "MiddleGenus", "MiddleCoverage", "MiddleOpticalDepth", "HighGenus", "HighCoverage",
-		"HighOpticalDepth", "AuthoredSky",
+		"HighOpticalDepth", "HighPristineCrystals", "AuthoredSky",
 		"Visibility", "VisibilityNight", "WindSpeed", "WindDirection", "FogMist", "FogMistNight", "FogMistStart", "FogMistStartNight", "FogMaxOpacity", "FogMaxOpacityNight", "FogReach",
 		"FogReachNight", "HazeTop", "HazeTopNight", "FogLayerExtinction", "FogLayerDepth", "AerosolAlbedo", "AerosolAsymmetry", "AerosolAngstrom"
 	};
@@ -215,6 +217,13 @@ namespace cs::weather
 		                                                                                          0.8f;
 	}
 
+	// The ice genera's typical share of pristine crystals, for a share of 0 (the field's help).
+	[[nodiscard]] constexpr float TypicalPristineCrystals(HighGenus a_genus)
+	{
+		return a_genus == HighGenus::kCirrostratus ? 0.2f : a_genus == HighGenus::kCirrocumulus ? 0.05f :
+		                                                                                          0.1f;
+	}
+
 	// The middle and high clouds by genus (weather framework W3.6): each genus's share of the sky and its optical depth where
 	// thickest, in the order of UpperGenus. A slot holds one genus at a time; through a transition (Blend) each genus's share
 	// blends on its own, so the one leaving fades while the one arriving grows, where the slot's genus switches halfway.
@@ -232,6 +241,7 @@ namespace cs::weather
 	{
 		std::array<float, static_cast<std::size_t>(UpperGenus::kCount)> share{};
 		std::array<float, static_cast<std::size_t>(UpperGenus::kCount)> opticalDepth{};  // 0 where the genus is not in its slot
+		std::array<float, static_cast<std::size_t>(UpperGenus::kCount)> pristine{};      // the ice genera's pristine crystals
 	};
 
 	[[nodiscard]] inline UpperGenera UpperGeneraOf(const Description& a_description)
@@ -245,11 +255,14 @@ namespace cs::weather
 		if (a_description.middleGenus != MiddleGenus::kNone)
 			put(a_description.middleGenus == MiddleGenus::kAltostratus ? UpperGenus::kAltostratus : UpperGenus::kAltocumulus, a_description.middleCoverage,
 				a_description.middleOpticalDepth, TypicalOpticalDepth(a_description.middleGenus));
-		if (a_description.highGenus != HighGenus::kNone)
-			put(a_description.highGenus == HighGenus::kCirrostratus ? UpperGenus::kCirrostratus :
-				a_description.highGenus == HighGenus::kCirrocumulus ? UpperGenus::kCirrocumulus :
-																	  UpperGenus::kCirrus,
-				a_description.highCoverage, a_description.highOpticalDepth, TypicalOpticalDepth(a_description.highGenus));
+		if (a_description.highGenus != HighGenus::kNone) {
+			const auto genus = a_description.highGenus == HighGenus::kCirrostratus ? UpperGenus::kCirrostratus :
+			                   a_description.highGenus == HighGenus::kCirrocumulus ? UpperGenus::kCirrocumulus :
+			                                                                         UpperGenus::kCirrus;
+			put(genus, a_description.highCoverage, a_description.highOpticalDepth, TypicalOpticalDepth(a_description.highGenus));
+			genera.pristine[static_cast<std::size_t>(genus)] = a_description.highPristineCrystals > 0.0f ? (std::min)(a_description.highPristineCrystals, 1.0f) :
+			                                                                                               TypicalPristineCrystals(a_description.highGenus);
+		}
 		return genera;
 	}
 
@@ -262,6 +275,8 @@ namespace cs::weather
 			genera.share[i] = std::lerp(a_from.share[i], a_to.share[i], factor);
 			const float from = a_from.opticalDepth[i], to = a_to.opticalDepth[i];
 			genera.opticalDepth[i] = from > 0.0f && to > 0.0f ? std::lerp(from, to, factor) : (std::max)(from, to);
+			const float pristineFrom = a_from.pristine[i], pristineTo = a_to.pristine[i];
+			genera.pristine[i] = pristineFrom > 0.0f && pristineTo > 0.0f ? std::lerp(pristineFrom, pristineTo, factor) : (std::max)(pristineFrom, pristineTo);
 		}
 		return genera;
 	}

@@ -118,6 +118,7 @@ namespace cs::features
 			field(&Settings::cloudMidTexture);
 			field(&Settings::cloudUpperGenera);
 			field(&Settings::cloudSheetLight);
+			field(&Settings::cloudIcePhase);
 			if (_live.Get().cloudUpperGenera) {
 				field(&Settings::cloudAltostratusTexture);
 				field(&Settings::cloudCirrusTexture);

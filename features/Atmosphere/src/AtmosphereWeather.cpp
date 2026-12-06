@@ -366,6 +366,7 @@ namespace cs::features
 				const auto genera = previousTraits ? cs::weather::Blend(generaOf(previousTraits), generaOf(currentTraits), pct) : generaOf(currentTraits);
 				_inputs.cloudGeneraShare = genera.share;
 				_inputs.cloudGeneraDepth = genera.opticalDepth;
+				_inputs.cloudGeneraPristine = genera.pristine;
 				_inputs.cloudBase = description.lowBase;
 				_inputs.cloudThickness = description.lowThickness;
 				_inputs.cloudDensity = description.lowDensity;

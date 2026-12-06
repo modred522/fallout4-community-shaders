@@ -69,6 +69,10 @@ cbuffer VolumetricClouds : register(b0)
 	// x, y cirrocumulus; z 1 draws the sheets by genus (else CloudHigh's altocumulus and cirrus), w 1 lets the sheets pass the
 	// light to what lies below them (CloudSheetLight: the shadows, the volumetric clouds, the middle sheet, the sky's ambient).
 	float4 CloudUpperGenera;
+	// The high sheet's ice (CloudIcePhase, weather framework W3.6 step 3b): x, y, z the pristine crystals' share of the
+	// scattering for cirrus, cirrostratus and cirrocumulus (the description's HighPristineCrystals); w 1 for the ice phase
+	// function.
+	float4 CloudIceGenera;
 };
 
 // The noise and weather textures tile: a wrapping sampler.
@@ -483,6 +487,33 @@ namespace Clouds
 	float PhaseOutsidePeak(float a_cos)
 	{
 		return Draine(a_cos, CloudPhase.y, CloudPhase.z);
+	}
+
+	// The 22 degree halo (weather framework W3.6 step 3b), per channel: light through two side faces of randomly oriented
+	// hexagonal crystals, 60 degrees apart, leaves at no less than the minimum deviation D = 2 arcsin(n / 2) - 60 degrees
+	// (n 1.308, 1.3105, 1.315: 21.7, 21.9, 22.2 degrees, so the inner edge is red), most of it just past D (the stationary
+	// phase's 1 / sqrt), fading outward over some 6 degrees; the inner edge softened by the sun's disc (0.27 degrees).
+	// Normalized over the sphere: 2 pi sin(D + half the tail) times the profile's integral, sqrt(pi tail).
+	float3 IceHalo(float a_cos)
+	{
+		static const float3 kMinDeviation = float3(0.37838, 0.38188, 0.38781);
+		static const float kTail = 0.1, kSoft = 0.0047;
+		const float3 x = acos(clamp(a_cos, -1.0, 1.0)) - kMinDeviation;
+		const float3 lobe = exp(-max(x, 0.0) / kTail) * rsqrt(max(x, 0.0) + kSoft) * smoothstep(-kSoft, kSoft, x);
+		return lobe / (2.0 * PI * sin(kMinDeviation + 0.5 * kTail) * sqrt(PI * kTail));
+	}
+
+	// Ice crystals' phase function (CloudIcePhase): the droplets' forward diffraction peak (half the extinction for any
+	// particle much larger than the wavelength, the extinction paradox), and outside it the distorted crystals' smooth lobe,
+	// its asymmetry such that the whole is the high sheet's 0.75, mixed with the pristine crystals' halo: a_pristine their
+	// share of the scattering, about a third of their light taking the 60 degree prism paths (an estimate). a_peakFree:
+	// outside the peak alone (CloudForwardPeak's delta-M view).
+	float3 IcePhase(float a_cos, float a_pristine, bool a_peakFree)
+	{
+		const float w = CloudPhase.w, gPeak = CloudPhase.x;
+		const float gRest = saturate((0.75 - (1.0 - w) * gPeak) / w);
+		const float3 rest = lerp(HenyeyGreenstein(gRest, a_cos).xxx, IceHalo(a_cos), saturate(a_pristine) / 3.0);
+		return a_peakFree ? rest : (1.0 - w) * HenyeyGreenstein(gPeak, a_cos) + w * rest;
 	}
 }
 

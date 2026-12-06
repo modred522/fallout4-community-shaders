@@ -587,7 +587,8 @@ namespace cs::features::atmosphere
 			.detail3 = { a_inputs.edgeSharpness, a_inputs.deepTint, a_inputs.diffusion ? 1.0f : 0.0f, a_inputs.lowSunShadows ? 1.0f : 0.0f },
 			.middleGenera = { genus(0), depth(0), genus(1), depth(1) },
 			.highGenera = { genus(2), depth(2), genus(3), depth(3) },
-			.upperGenera = { genus(4), depth(4), genera ? 1.0f : 0.0f, a_inputs.sheetLight && _highClouds ? 1.0f : 0.0f }
+			.upperGenera = { genus(4), depth(4), genera ? 1.0f : 0.0f, a_inputs.sheetLight && _highClouds ? 1.0f : 0.0f },
+			.iceGenera = { a_inputs.generaPristine[2], a_inputs.generaPristine[3], a_inputs.generaPristine[4], a_inputs.icePhase ? 1.0f : 0.0f }
 		};
 		_traceCB->Update(data);
 		_lastCB = data;

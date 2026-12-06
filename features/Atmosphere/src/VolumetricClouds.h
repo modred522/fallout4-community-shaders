@@ -45,6 +45,10 @@ namespace cs::features::atmosphere
 		bool upperGenera = false;
 		bool sheetLight = false;  // the sheets pass the light to what lies below them (CloudSheetLight, W3.6 step 2)
 		std::array<float, 5> generaShare{}, generaDepth{};
+		// The ice genera's pristine crystals (cirrus, cirrostratus, cirrocumulus at their UpperGenus indices) and the ice phase
+		// function for the high sheet (CloudIcePhase, W3.6 step 3b).
+		std::array<float, 5> generaPristine{};
+		bool icePhase = false;
 		std::array<std::uint32_t, 4> generaTexture{};
 		float accumulation = 0.9f;
 		// The share of the clouds' optical depth the beam that lights the scene crosses (CloudForwardPeak; 1: all of it).

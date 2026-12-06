@@ -97,7 +97,7 @@ namespace cs::features
 			float cloudCirrus = 0.0f;
 			// The middle and high clouds by genus (High clouds by genus, W3.6; cs::weather::UpperGenera): each genus's share and
 			// optical depth where thickest, through the transition.
-			std::array<float, 5> cloudGeneraShare{}, cloudGeneraDepth{};
+			std::array<float, 5> cloudGeneraShare{}, cloudGeneraDepth{}, cloudGeneraPristine{};
 			float cloudBase = 1.5f;                        // km, the weather class's cloud layer
 			float cloudThickness = 2.5f;                   // km
 			float cloudDensity = 200.0f;                   // per km

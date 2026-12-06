@@ -417,6 +417,13 @@ namespace
 		Description thick = fair;
 		thick.middleOpticalDepth = 4.0f;
 		CHECK(cs::weather::Blend(fairGenera, cs::weather::UpperGeneraOf(thick), 0.25f).opticalDepth[ac] == 2.5f);
+		// The ice genera's pristine crystals: typical by genus, the description's where set, none for the middle genera.
+		CHECK(fairGenera.pristine[ci] == 0.1f && fairGenera.pristine[ac] == 0.0f && veiledGenera.pristine[cst] == 0.2f && veiledGenera.pristine[ci] == 0.0f);
+		Description halo = veiled;
+		halo.highPristineCrystals = 0.6f;
+		CHECK(cs::weather::UpperGeneraOf(halo).pristine[cst] == 0.6f);
+		CHECK(std::abs(cs::weather::Blend(veiledGenera, cs::weather::UpperGeneraOf(halo), 0.5f).pristine[cst] - 0.4f) < 1e-6f);
+		CHECK(halfway.pristine[ci] == 0.1f && halfway.pristine[cst] == 0.2f);
 	}
 
 	// The engine's color times read back from its blends (W2 step 2): every type agrees on the two times, the last weather's

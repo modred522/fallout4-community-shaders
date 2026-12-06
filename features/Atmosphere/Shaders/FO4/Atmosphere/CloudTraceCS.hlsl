@@ -276,7 +276,8 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, int a_sh
 	const float run = min(0.2 * sqrt(1.0 - elevation * elevation) / elevation, 3.0);
 	const float2 toward = normalize(lightDir.xy + float2(1e-5, 0.0)) * run;
 	// The genera's optical depths here and toward the light, and their own shading weighted by their optical depth.
-	float depth = 0.0, farDepth = 0.0, shading = 0.0;
+	// The high sheet's genera weigh their pristine crystals by their optical depth too (CloudIceGenera, by slot).
+	float depth = 0.0, farDepth = 0.0, shading = 0.0, pristine = 0.0;
 	[unroll] for (int k = 0; k < 3; ++k)
 	{
 		const float2 own = GenusDepth(genera[k], field, drift / tile, lod);
@@ -284,6 +285,7 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, int a_sh
 		depth += own.x;
 		farDepth += GenusDepth(genera[k], field, (drift + toward) / tile, lod + 2.5).x;
 		shading += own.x * own.y;
+		pristine += own.x * CloudIceGenera[k];
 	}
 	[branch] if (depth <= 0.0) return 0.0;
 	const bool peakFree = a_peakFree && CloudTypes.w < 1.0;
@@ -303,7 +305,10 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, int a_sh
 		const float flow = max(2.0 * (1.0 + 2.0 * side) + 3.0 * g * lightCos, 0.0) / (1.0 + 2.0 * side);
 		multiple = (1.0 - exp(-lightDepth)) * flow / (4.0 * Clouds::PI) * (1.0 - CloudShade.w * exp(-lightDepth / 3.0));
 	}
-	const float scatter = exp(-share * lightDepth) * (peakFree ? Clouds::PhaseOutsidePeak(lightCos) : Clouds::Phase(lightCos, 1.0)) + multiple;
+	// The high sheet is ice (CloudIcePhase): the ice crystals' phase function, with the halo, per channel.
+	float3 phase = (peakFree ? Clouds::PhaseOutsidePeak(lightCos) : Clouds::Phase(lightCos, 1.0)).xxx;
+	[branch] if (a_sheet == 1 && CloudIceGenera.w > 0.5) phase = Clouds::IcePhase(lightCos, pristine / depth, peakFree);
+	const float3 scatter = exp(-share * lightDepth) * phase + multiple;
 	const float3 lightTransmittance = Atmosphere::SunTransmittance(AtmosphereTransmittance, LinearSampler, a_p, r, dot(position, lightDir) / r);
 	// The light about the sheet without the sheets (texel 8, texel 0's without CloudSheetLight): it does not take its own.
 	const float3 ambient = lerp(AtmosphereAmbient.Load(int3(8, 0, 0)).rgb, f.gameAmbient, f.gameAmbientShare) * CloudLighting.x;

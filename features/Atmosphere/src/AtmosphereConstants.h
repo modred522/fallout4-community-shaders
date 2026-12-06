@@ -96,6 +96,7 @@ namespace cs::features::atmosphere
 		float middleGenera[4];  // CloudMiddleGenera
 		float highGenera[4];    // CloudHighGenera
 		float upperGenera[4];   // CloudUpperGenera
+		float iceGenera[4];     // CloudIceGenera
 	};
-	static_assert(sizeof(CloudTraceConstants) == 336);
+	static_assert(sizeof(CloudTraceConstants) == 352);
 }

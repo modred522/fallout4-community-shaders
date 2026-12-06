@@ -28,6 +28,8 @@
 #   HighGenus       none, cirrus, cirrostratus or cirrocumulus (6 to 12 km)
 #   HighCoverage    the high clouds' share
 #   HighOpticalDepth    the same (0: cirrus 0.8, cirrostratus 1.5, cirrocumulus 1)
+#   HighPristineCrystals  the high ice cloud's share of pristine crystals, the 22 degree halo's (0: cirrostratus 0.2, cirrus 0.1,
+#                       cirrocumulus 0.05)
 #   AuthoredSky     1 keeps the weather's own 2D layers and its authored sky (the volumetric clouds suppressed)
 #   Visibility      how far you see by day against the climate's clear sky (1 as far; the haze is one over it)
 #   VisibilityNight the same at night
