@@ -57,7 +57,7 @@ namespace cs::features::atmosphere
 		float lightErosion = 0.0f, debugView = 0.0f;      // the cheap samples' share of the mean erosion; the development view
 		float skyDirection = 0.0f, edgeSharpness = 0.0f;  // the view-facing sky light's share; the edge's narrowing
 		float deepTint = 0.0f;                            // the deep diffused light's turn to the sky light's colour
-		bool lowSunShadows = false;                       // the surfaces' shadows down to the horizon (GroundSunFromModel)
+		bool lowSunShadows = false;                       // the surfaces' shadows down to the horizon (while the model lights the ground)
 		bool cloudCellSize = false;                       // W0 review: the weather map averages a cloud's size over its cells
 		std::uint32_t capture = 0;                        // development: a new value captures the next frames (CloudCapture)
 		bool fullResolution = false;                      // the history at the screen's resolution (the trace at half of it), else half and a quarter
@@ -113,7 +113,7 @@ namespace cs::features::atmosphere
 		// the sky; null when nothing was traced this frame.
 		[[nodiscard]] ID3D11ShaderResourceView* CloudHistory() const noexcept { return _traced && _historyValid ? _history[_historyIndex]->srv.get() : nullptr; }
 		// The middle and high sheets in the sky ambient's directions and their opacity along the lights, as the last trace drew
-		// them (CS_SheetSky, CloudSheetLight), for the next frame's ambient (LutCS.hlsl SheetSky); null when it did not.
+		// them (CS_SheetSky, W3.6), for the next frame's ambient (LutCS.hlsl SheetSky); null when it did not.
 		[[nodiscard]] ID3D11ShaderResourceView* SheetSky() const noexcept { return _sheetSkyValid ? _sheetSky->srv.get() : nullptr; }
 		// Also drops the occlusion cube and the off-screen cloud cube, so no old shadows or reflections follow a cut.
 		void Invalidate() noexcept

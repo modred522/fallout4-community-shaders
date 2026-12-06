@@ -8,7 +8,7 @@
 
 namespace cs::features::atmosphere
 {
-	// The aerosol as the weather's description gives it (W3.3 step 5, ModelFog): single-scattering albedo, asymmetry and
+	// The aerosol as the weather's description gives it (W3.3 step 5): single-scattering albedo, asymmetry and
 	// Angstrom exponent, for the sky's Mie scattering (the scattering at 550 nm stays the medium's) and the world's haze.
 	struct Aerosol
 	{

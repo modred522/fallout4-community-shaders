@@ -55,7 +55,7 @@ cbuffer VolumetricClouds : register(b0)
 	// 3 the sky light alone, 4 the opacity), w the share of the sky light on a surface facing back along the view over the sphere's mean.
 	float4 CloudDetail2;
 	// x the edge sharpness (the ramp from clear to opaque narrowed up to tenfold), y how far the diffused light deep in a
-	// cloud turns to the sky light's colour, w the surfaces' shadows down to the horizon (GroundSunFromModel); z free.
+	// cloud turns to the sky light's colour, w the surfaces' shadows down to the horizon (while the model lights the ground, W3.4); z free.
 	float4 CloudDetail3;
 	// The middle and high clouds by genus (weather framework W3.6; CloudTraceCS.hlsl HighLayer), each
 	// genus's share of the sky and its optical depth where thickest: x, y altocumulus, z, w altostratus.
@@ -478,7 +478,7 @@ namespace Clouds
 	}
 
 	// The phase function without its forward peak (Draine's lobe alone), where the peak lights with the beam
-	// (CloudForwardPeak, delta-M scaling).
+	// (delta-M scaling, weather framework W3.6).
 	float PhaseOutsidePeak(float a_cos)
 	{
 		return Draine(a_cos, CloudPhase.y, CloudPhase.z);
@@ -504,11 +504,11 @@ namespace Clouds
 		return lobe / kNorm;
 	}
 
-	// Ice crystals' phase function (CloudIcePhase): the droplets' forward diffraction peak (half the extinction for any
+	// Ice crystals' phase function (weather framework W3.6): the droplets' forward diffraction peak (half the extinction for any
 	// particle much larger than the wavelength, the extinction paradox), and outside it the distorted crystals' smooth lobe,
 	// its asymmetry such that the whole is the high sheet's 0.75, mixed with the pristine crystals' halo: a_pristine their
 	// share of the scattering, about a third of their light taking the 60 degree prism paths (an estimate). a_peakFree:
-	// outside the peak alone (CloudForwardPeak's delta-M view).
+	// outside the peak alone (the delta-M view).
 	float3 IcePhase(float a_cos, float a_pristine, bool a_peakFree)
 	{
 		const float w = CloudPhase.w, gPeak = CloudPhase.x;

@@ -60,7 +60,6 @@ float3 CloudSkyLight(float3 a_dir)
 		const float3 moment = AtmosphereAmbient.Load(int3(1, 0, 0)).rgb * n.x + AtmosphereAmbient.Load(int3(2, 0, 0)).rgb * n.y + AtmosphereAmbient.Load(int3(3, 0, 0)).rgb * n.z;
 		sky = lerp(mean, max(mean + 2.0 * moment, 0.1 * mean), CloudDetail2.w);
 	}
-	const Atmosphere::Frame f = Atmosphere::MakeFrame(FO4SharedData::AtmosphereData);
 	return sky * CloudLighting.x;
 }
 
@@ -106,7 +105,7 @@ float WeatherFogTransmittance(float3 a_dir)
 	return max(exp(-opticalDepth), 1.0 - f.fogMaxOpacity);
 }
 
-// Under the cloud deck model (Frame.deckModel; CloudDeckSky, weather framework W3.2): the air and the weather's fog in front
+// Under the cloud deck model (Frame.deckModel; weather framework W3.2): the air and the weather's fog in front
 // of a cloud a_distance km along a_dir scatter their own light over it, and the cloud keeps its opacity, as Unreal applies
 // its aerial perspective and height fog over its volumetric clouds (VolumetricCloud.usf: luminance times the
 // transmittance plus the in-scatter times the coverage). The haze is the aerial perspective volume's in the main view, as
@@ -410,8 +409,7 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 		// within a cloud).
 		float3 lightTransmittance = 0.0;
 		float lightT = -1e9;
-		// The sky light, drawn toward the game's ambient as the fog's is (FogGameAmbient): the physical night sky alone left
-		// moonlit clouds near black against NAC's nights.
+		// The sky light: the model's own (CloudSkyLight; the pull toward the game's ambient went with W3's switch-over).
 		const float3 ambient = CloudSkyLight(dir);
 		const float extinction = CloudWeather.z;
 		const float msStrength = CloudMarch.w;  // the art scale on the diffused light (CloudMultipleScattering, 1: the theory)
@@ -570,9 +568,9 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 							under += Clouds::Density(down, saturate((down.z - CloudShell.x) / thickness), max(footprint * 2.0, d - last), true) * (d - last);
 							last = d;
 						}
-						// Under a deck the ground lies in its shadow: the deck's diffuse transmission (about a tenth) lights it;
-						// under CloudDeckSky what the cloud deck model passes of this light, the ground and the base reflecting
-						// between them.
+						// Under a deck the ground lies in its shadow: under the cloud deck model (outdoors) what it passes of
+						// this light, the ground and the base reflecting between them; elsewhere the deck's diffuse transmission
+						// (about a tenth).
 						const float groundLit = deckModel ? (sunLit ? f.deckGroundSun : f.deckGroundMoon) : 1.0 - 0.9 * Clouds::DeckShare(Clouds::g_coverage);
 						skyLight += lightIlluminance * lightTransmittance * (CloudShade.y * groundLit * lightDir.z / (4.0 * Clouds::PI)) * Clouds::PI / (1.0 + 0.11 * under * extinction);
 					}
@@ -800,7 +798,7 @@ groupshared float g_coverage[64];
 // layer's base and top without the detail erosion.
 float SunOpticalDepth(float3 a_point, float3 a_sunDir)
 {
-	// Under GroundSunFromModel (CloudDetail3.w; W3.4) the surfaces' sun is the model's down to the horizon, so a sun
+	// Where the ground's sun is the model's (CloudDetail3.w; W3.4) the surfaces' sun is the model's down to the horizon, so a sun
 	// under 1.1 degrees crosses the layer as one at 1.1 degrees (already some 50 thicknesses: a deck stays opaque)
 	// rather than leaving the surfaces unshadowed.
 	[branch] if (CloudDetail3.w > 0.5 && a_sunDir.z >= 0.0 && a_sunDir.z < 0.02)
@@ -854,7 +852,7 @@ float3 CubeDirection(uint a_face, float2 a_uv)
 		return;
 	SetCoverage();
 	float3 dir = normalize(CubeDirection(a_id.z, (a_id.xy + 0.5) / size * 2.0 - 1.0));
-	// Under GroundSunFromModel the band under 0.6 degrees holds the occlusion just above it: a low sun's lookups end there.
+	// Where the ground's sun is the model's the band under 0.6 degrees holds the occlusion just above it: a low sun's lookups end there.
 	[branch] if (CloudDetail3.w > 0.5 && dir.z <= 0.01)
 		dir = normalize(float3(dir.xy, 0.0101 * max(length(dir.xy), 1e-3)));
 	float occlusion = 0.0;

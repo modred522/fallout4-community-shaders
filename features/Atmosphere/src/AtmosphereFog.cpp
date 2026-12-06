@@ -69,7 +69,7 @@ namespace cs::features
 		cs::render::ScopedComputeSharedDataBinding substrate(context);
 		cs::render::annotation::ScopedEvent event("Atmosphere::Aerial");
 		// Bound while it exists: row 16 w (from the frame's start) decides its use, and a null map would read as full shadow.
-		// The ambient's texel 6 lights the air under a cloud deck (CloudDeckSky).
+		// The ambient's texel 6 lights the air under a cloud deck (W3.2).
 		ID3D11ShaderResourceView* srvs[4]{ _transmittance->srv.get(), _multiScattering->srv.get(), _cloudMap ? _cloudMap->srv.get() : nullptr,
 			_ambient ? _ambient->srv.get() : nullptr };
 		context->CSSetShaderResources(0, 4, srvs);

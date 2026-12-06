@@ -17,8 +17,8 @@ Texture2D<float4> TransmittanceLut : register(t0);
 Texture2D<float4> MultiScatteringLut : register(t1);
 Texture2DArray<float4> SkyViewLut : register(t2);
 // The middle and high cloud sheets in the ambient pass's directions as the sky draws them, premultiplied radiance and
-// opacity (CloudTraceCS.hlsl CS_SheetSky, the frame before; CloudSheetLight, weather framework W3.6 step 2); texel 64
-// their opacity along the sun (x) and the moon (y) from the camera. Unbound without CloudSheetLight: zero, no sheets.
+// opacity (CloudTraceCS.hlsl CS_SheetSky, the frame before; weather framework W3.6 step 2); texel 64
+// their opacity along the sun (x) and the moon (y) from the camera. Unbound while the sheets do not draw: zero, no sheets.
 Texture2D<float4> SheetSky : register(t3);
 SamplerState LutSampler : register(s0);
 
@@ -159,9 +159,9 @@ static const uint kMultiScatteringSteps = 20;
 // with the brightness scale) and the ground below, lit by the sun, moon and that sky, in texel 0; its first moment (the
 // mean of the radiance times the direction, per axis) in texels 1-3, the L1 harmonics the clouds take their sky light
 // by direction from (E(n) / pi = M0 + 2 M1.n); in texel 4 the light on a level white surface above the clouds, which a
-// cloud deck passes on (Fog.hlsli DeckLight); in texels 5-7 the light under the cloud deck (CloudDeckSky,
+// cloud deck passes on (Fog.hlsli DeckLight); in texels 5-7 the light under the cloud deck (W3.2,
 // FO4/Atmosphere/Deck.hlsli). The sky holds the middle and high sheets as it draws them, and the beams pass through them
-// (SheetSky, CloudSheetLight); texel 8 is texel 0 without them, the light about the sheets themselves (CloudTraceCS.hlsl
+// (SheetSky, W3.6); texel 8 is texel 0 without them, the light about the sheets themselves (CloudTraceCS.hlsl
 // HighLayer), which do not take their own. One group of 64 stratified directions over the upper hemisphere
 // (Atmosphere::AmbientDirection).
 groupshared float3 AmbientSum[64];
@@ -227,7 +227,7 @@ groupshared float3 MomentZ[64];
 		OutAmbient[uint2(6, 0)] = float4(under.mean, 1.0);
 		OutAmbient[uint2(7, 0)] = float4(under.moment, 1.0);
 		// The clouds' sky light: the clear sky's, its sky part over the deck's share as the deck takes it (DeckSkyTop's
-		// over the clear sky's irradiance; 1 without CloudDeckAirLight).
+		// over the clear sky's irradiance by the deck's share; 1 without a deck).
 		const float3 skyGain = lerp(1.0, skyTop / max(skyIrradiance, 1e-8), saturate(f.deckShare));
 		const float3 clearMean = ClearSum[0] / 64.0 * skyGain;
 		OutAmbient[uint2(8, 0)] = float4(0.5 * (clearMean + p.groundAlbedo * (sunClear + moonClear + clearMean)), 1.0);

@@ -113,7 +113,7 @@ float ValueNoise(float3 a_x)
 	const float sliceStart = SliceDistance(a_id.z), sliceEnd = SliceDistance(a_id.z + 1.0);
 	const float veilDensity = veil.x * (saturate((sliceEnd - veil.y) * veil.z) - saturate((sliceStart - veil.y) * veil.z)) / max(sliceEnd - sliceStart, 1e-6);
 	const float hazeDensity = (f.heightFog.x + veilDensity) * Atmosphere::FogProfile(f, Atmosphere::FogLayer(f, heightKm));
-	// The fog layer's droplets (ModelFog, W3.3 step 4), and how much of them lies above the froxel.
+	// The fog layer's droplets (W3.3 step 4), and how much of them lies above the froxel.
 	float dropletDensity;
 	const Atmosphere::LayerPoint layer = Atmosphere::FogLayerAt(f, hazeDensity, heightKm, dropletDensity);
 	float density = hazeDensity + dropletDensity;

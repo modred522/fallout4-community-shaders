@@ -22,7 +22,7 @@ namespace cs::features::atmosphere::deck
 	inline constexpr float kDropletPeakFree = 0.4982f;
 
 	// A deck's vertical optical depth in visible light, its droplets' asymmetry and the share of the optical depth the
-	// beam that lights the scene crosses (CloudForwardPeak, weather framework W3.6 step 3a: kDropletPeakFree, the forward
+	// beam that lights the scene crosses (weather framework W3.6 step 3a: kDropletPeakFree, the forward
 	// peak lighting as the beam does; 1: the beam is the unscattered light alone).
 	struct Layer
 	{
@@ -50,9 +50,9 @@ namespace cs::features::atmosphere::deck
 		return std::clamp(total, 0.0f, 1.0f);
 	}
 
-	// The beam's light scattered through: the total less the beam. Without CloudForwardPeak the droplets' forward peak,
+	// The beam's light scattered through: the total less the beam. With a beam share of 1 the droplets' forward peak,
 	// which stays a degree or two about the beam, counts here, so a thin deck's aureole spreads into its diffuse light;
-	// with it, it lights with the beam.
+	// with kDropletPeakFree (the renderer's since W3's switch-over) it lights with the beam.
 	[[nodiscard]] inline float DiffuseTransmittance(const Layer& a_layer, float a_mu0)
 	{
 		return (std::max)(Transmittance(a_layer, a_mu0) - DirectTransmittance(a_layer, a_mu0), 0.0f);
@@ -89,7 +89,7 @@ namespace cs::features::atmosphere::deck
 		return x / (1.0f + x);
 	}
 
-	// The sky's level irradiance over a closed deck (CloudDeckAirLight, weather framework W3.7). The clear-sky LUTs give it
+	// The sky's level irradiance over a closed deck (weather framework W3.7). The clear-sky LUTs give it
 	// (a_skyTop) over a ground of albedo a_albedo, the air above reflecting a_airCamera of what the ground sends up; over a
 	// deck the air sees the deck's top instead, which reflects a_beamReflected of the beams (a_beamTop their level
 	// irradiance) and a_skyReflectance of the sky's light, and the air above it reflects a_airTop of that back down. The

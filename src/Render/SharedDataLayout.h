@@ -107,7 +107,7 @@ namespace cs::render
 		std::uint32_t EnabledLODBlending = 0, EnabledLightLimitFix = 0;
 		std::uint32_t EnabledMotionVectorFixes = 0, pad1 = 0;
 		// Unit direction to the drawn sun disc; the light's if unavailable. The cloud shadows' direction (its only readers):
-		// by night the moon's under Sky & Atmosphere's GroundMoonFromModel.
+		// by night the moon's while Sky & Atmosphere's moon lights the ground (W3.5).
 		DirectX::XMFLOAT4 SunDiscDirection{};
 		// BSDFComposite's fog sun glare color; w is its weight, zero when off.
 		DirectX::XMFLOAT4 SunGlareColor{};

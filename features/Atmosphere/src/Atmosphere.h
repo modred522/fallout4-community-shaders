@@ -109,9 +109,9 @@ namespace cs::features
 			float fogInverseHeight = 1.0f;                 // per km
 			float fogMaxOpacity = 1.0f;
 			float fogSkyDistance = 0.0f;    // km
-			float fogLayerSigma = 0.0f;     // the fog layer's droplets, per km (ModelFog)
+			float fogLayerSigma = 0.0f;     // the fog layer's droplets, per km (W3.3)
 			float fogLayerDepth = 0.0f;     // km above the camera
-			atmosphere::Aerosol aerosol{};  // the description's (ModelFog), for the sky's Mie and the world's haze
+			atmosphere::Aerosol aerosol{};  // the description's (W3.3), for the sky's Mie and the world's haze
 			bool aerosolFromDescription = false;
 			DirectX::XMFLOAT3 authoredFog{};
 			bool interior = false;
@@ -240,11 +240,11 @@ namespace cs::features
 		// (WriteLayerShadows) and the clouds in the reflection cube. W2's authority table takes the decision over.
 		std::atomic<float> _cloudLayersReplaced{ 0.0f };
 		[[nodiscard]] float CloudLayersReplaced() const noexcept { return _cloudLayersReplaced.load(std::memory_order_relaxed); }
-		std::array<float, 3> _groundSunLight{};   // GroundSunFromModel's light (linear, as the deferred sun pass takes it)
+		std::array<float, 3> _groundSunLight{};   // the ground's sun from the model (W3.4; linear, as the deferred sun pass takes it)
 		float _skySunZ = 1.0f;                    // the sky's sun's height at the last parameter build, which that light takes
-		std::array<float, 3> _groundMoonLight{};  // GroundMoonFromModel's light (linear, as the deferred sun pass takes it)
+		std::array<float, 3> _groundMoonLight{};  // the ground's moon from the model (W3.5; linear, as the deferred sun pass takes it)
 		float _skyMoon = 0.0f;                    // the sky's moon above the atmosphere at the last parameter build
-		// AmbientFromModel (W3.5 step 1): the ambient texture read back kAmbientLatency frames later without waiting (its
+		// The ground's ambient from the model (W3.5 step 1): the ambient texture read back kAmbientLatency frames later without waiting (its
 		// eight texels' four half floats), and the six axes' colours Sky Sync last got (+x, -x, +y, -y, +z, -z; rgb).
 		static constexpr std::size_t kAmbientLatency = 3;
 		std::array<winrt::com_ptr<ID3D11Texture2D>, kAmbientLatency> _ambientStaging;

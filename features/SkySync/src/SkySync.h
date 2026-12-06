@@ -78,13 +78,13 @@ namespace cs::features
 			float share = 1.0f;
 		};
 		void SetSunlightAdjust(const SunlightAdjust& a_adjust);
-		// By night, the moonlight given outright (Sky & Atmosphere's GroundMoonFromModel, weather framework W3.5), as the
+		// By night, the moonlight given outright (Sky & Atmosphere's ground moon, weather framework W3.5), as the
 		// sun's (the moonlight's fade and horizon dim do not apply). Any thread.
 		void SetMoonlightAdjust(const SunlightAdjust& a_adjust);
 		// Whether a moon lights the ground (the sun below the horizon on the path the sky draws), as of the last color
 		// update. Any thread.
 		[[nodiscard]] bool LightsFromMoon() const noexcept { return _lightsFromMoon.load(std::memory_order_relaxed); }
-		// Another feature's directional ambient given outright (Sky & Atmosphere's AmbientFromModel, weather framework
+		// Another feature's directional ambient given outright (Sky & Atmosphere's ground ambient, weather framework
 		// W3.5): linear, the game's ambient colour a surface facing each axis gets (+x, -x, +y, -y, +z, -z), written over
 		// the weather's at the next color update. Any thread.
 		struct AmbientAdjust

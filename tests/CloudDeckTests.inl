@@ -24,7 +24,7 @@ namespace
 		CHECK(near(deck::Transmittance(twenty, 1.0f), 0.384f, 0.002f) && near(deck::SkyTransmittance(twenty), 0.308f, 0.002f));
 		CHECK(near(deck::Transmittance(deck::Layer{ 53.0f }, 1.0f), 0.180f, 0.002f));
 
-		// The air over the deck (CloudDeckAirLight): no air reflects nothing; Rayleigh's blue reflects most; without air
+		// The air over the deck (W3.7): no air reflects nothing; Rayleigh's blue reflects most; without air
 		// the sky over the deck is the clear sky's, and a top as reflective as the ground (the beam at mu0 = 2/3, where it
 		// passes as the sky's light) gives the clear sky's too; a brighter top, more light.
 		CHECK(deck::AirReflectance(0.0f, 0.0f, 0.8f) == 0.0f);
@@ -60,7 +60,7 @@ namespace
 			last = overhead;
 		}
 		CHECK(deck::Transmittance(deck::Layer{ 1e5f }, 1.0f) < 1e-3f);
-		// The forward peak with the beam (CloudForwardPeak): more beam, less diffuse, the same total, never more than it.
+		// The forward peak with the beam (W3.6): more beam, less diffuse, the same total, never more than it.
 		for (const float tau : { 0.5f, 2.0f, 10.0f }) {
 			for (const float mu : { 1.0f, 0.5f, 0.15f }) {
 				const deck::Layer plain{ tau }, peak{ tau, deck::kDropletG, deck::kDropletPeakFree };

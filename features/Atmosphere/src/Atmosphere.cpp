@@ -178,9 +178,9 @@ namespace cs::features
 				if (!_volumetricClouds || CloudLayersReplaced() <= 0.0f)
 					return;
 				const auto target = cloudShadows->GetOcclusionTarget();
-				// Writing the cube unbinds it from the lights (Cloud Shadows' RebindOcclusion); bound again under GroundSunFromModel
-				// (weather framework W3.4), which needs the shadows. Without it the volumetric clouds have shadowed no surface
-				// since they took the cube over; the review decides whether every weather gets them back.
+				// Writing the cube unbinds it from the lights (Cloud Shadows' RebindOcclusion); bound again while the model's sun
+				// or moon lights the ground (weather framework W3.4, W3.5), which needs the shadows. Otherwise the volumetric
+				// clouds shadow no surface.
 				if (_volumetricClouds->WriteLayerShadows(context, target.uav, target.size) && (_inputs.groundSunFromModel || _inputs.groundMoonFromModel))
 					cloudShadows->RebindOcclusion(context);
 			},
@@ -300,7 +300,7 @@ namespace cs::features
 		// mean without the middle and high sheets (their own light).
 		_ambient = cs::render::CreateComputeTexture(kAmbientTexels, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, "Atmosphere/Ambient");
 		{
-			// AmbientFromModel's copies of it, read back without waiting.
+			// The ground ambient's copies of it (W3.5), read back without waiting.
 			D3D11_TEXTURE2D_DESC staging{};
 			staging.Width = kAmbientTexels;
 			staging.Height = 1;
@@ -451,8 +451,8 @@ namespace cs::features
 			_inputs.moonIlluminance, _inputs.moonVisible ? "visible" : "hidden", _inputs.cameraAltitudeKm, _inputs.visibility, _inputs.weatherHaze,
 			_inputs.sunriseBegin, _inputs.sunriseEnd, _inputs.sunsetBegin, _inputs.sunsetEnd, _inputs.twilightLift * 180.0f / kPi,
 			_inputs.physicalLuminance, _inputs.groundSunFromModel ? "model" : "game", _groundSunLight[0], _groundSunLight[1], _groundSunLight[2]);
-		// AmbientFromModel's check: the model's up and down colours, against the ambient the weather line logs (the engine's
-		// directional ambient facing up, which under the switch is the model's up colour).
+		// The ground ambient's check (W3.5): the model's up and down colours, against the ambient the weather line logs (the
+		// engine's directional ambient facing up, the model's up colour wherever Sky Sync takes it).
 		if (_modelAmbientActive)
 			CS_LOG_EVERY_MS(L, 3000, spdlog::level::info, "Sky & Atmosphere: model ambient up ({:.4f}, {:.4f}, {:.4f}) down ({:.4f}, {:.4f}, {:.4f})",
 				_modelAmbient[12], _modelAmbient[13], _modelAmbient[14], _modelAmbient[15], _modelAmbient[16], _modelAmbient[17]);

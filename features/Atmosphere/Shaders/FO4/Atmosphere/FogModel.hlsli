@@ -8,7 +8,7 @@
 //
 // Density (per km) is sigma0 * (a + (1 - a) * exp(-(h - h0) / H)) (Frame.heightFog: x sigma0, y a, z h0, w 1 / H), with
 // the height h in the frame of the camera's world z (Frame.cameraZ), plus the near veil in front of the camera
-// (Frame.veil), plus the fog layer's droplets (Frame.fogLayer, ModelFog; FogLayerPathDepth).
+// (Frame.veil), plus the fog layer's droplets (Frame.fogLayer; FogLayerPathDepth).
 
 #include "FO4/Atmosphere/Model.hlsli"
 
@@ -61,7 +61,7 @@ namespace Atmosphere
 		return a_dir.z > 0.0 ? min(a_frame.fogSkyDistance, layerTop / a_dir.z) : a_frame.fogSkyDistance;
 	}
 
-	// The fog layer (ModelFog, weather framework W3.3 step 4; FogLayerExtinction and FogLayerDepth in the weather's
+	// The fog layer (weather framework W3.3 step 4; FogLayerExtinction and FogLayerDepth in the weather's
 	// description): water droplets from the ground up to Frame.fogLayer.y km above the camera (it lies on the ground
 	// wherever the camera stands), Frame.fogLayer.x extinction per km, single-scattering albedo 1, asymmetry
 	// Frame.fogLayer.z, grey. The haze (Frame.heightFog) keeps its own profile and top; the two add.
@@ -112,8 +112,8 @@ namespace Atmosphere
 
 	// A beam's light scattered toward a_cos off its direction, per unit of the fog's extinction with a_droplets of it
 	// droplets: the haze scatters its albedo's share by Frame.fogPhase, the droplets all of theirs by their own phase
-	// function (Frame.fogLayer.z). Every light the fog scatters takes it: the sun and the moon (FogLight) and under ModelFog
-	// the local lights (FroxelCS.hlsl), as Unreal's volumetric fog takes one scattering distribution for all its lights.
+	// function (Frame.fogLayer.z). Every light the fog scatters takes it: the sun and the moon (FogLight) and the local
+	// lights (FroxelCS.hlsl), as Unreal's volumetric fog takes one scattering distribution for all its lights.
 	float FogPhase(Frame a_frame, float a_droplets, float a_cos);
 
 	// A conservative layer of optical depth a_tau and asymmetry a_g over a point, for a beam at zenith cosine a_mu0: the
@@ -149,7 +149,7 @@ namespace Atmosphere
 	// (a_sunTransmittance, a_moonTransmittance: the LUT at the point) and the shadows (a_cloudShadow the clouds' on the
 	// sun, a_moonCloudShadow on the moon: the cloud deck's, FO4/Atmosphere/Deck.hlsli DeckShadow, where no shadow map holds
 	// them; a_shadow both lights' local shadow); a_ambient the sky's light about the point (Deck.hlsli SkyLight). The authored share is the caller's.
-	// Under the fog layer's droplets above the point (a_layer; ModelFog, W3.3 step 4) the beams pass within their forward
+	// Under the fog layer's droplets above the point (a_layer; W3.3 step 4) the beams pass within their forward
 	// peak (SlabPassage x) and the rest of what the droplets pass comes down as diffuse light, as under the cloud deck: from
 	// above evenly, from the ground (a_groundAlbedo) its share, the ground and the layer reflecting between them (Deck.hlsli
 	// UnderDeck), weighted by the phase function to first order as the sky light is; the sky's light (a_ambient) passes

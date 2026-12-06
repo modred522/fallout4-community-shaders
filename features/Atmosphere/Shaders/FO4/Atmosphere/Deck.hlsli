@@ -1,7 +1,7 @@
 #ifndef FO4_ATMOSPHERE_DECK_HLSLI
 #define FO4_ATMOSPHERE_DECK_HLSLI
 
-// The cloud deck's light (CloudDeckSky, weather framework W3.2). The CPU's rows (FO4/Atmosphere/Rows.hlsli
+// The cloud deck's light (weather framework W3.2). The CPU's rows (FO4/Atmosphere/Rows.hlsli
 // ATMOSPHERE_ROW_DECK, _DECK_LIGHT, _DECK_VIEW) say how the deck the description's low layer forms passes the sun's, the
 // moon's and the sky's light (delta-Eddington; features/Atmosphere/src/CloudDeck.h has the math and its sources). Here
 // the deck's base shines as the CIE standard overcast sky, the ground and the base reflect the light between them, and
@@ -46,7 +46,7 @@ namespace Atmosphere
 		return x / (1.0 + x);
 	}
 
-	// The sky's level irradiance over a closed deck (CloudDeckAirLight): the clear sky's with the ground's bounce off the
+	// The sky's level irradiance over a closed deck (weather framework W3.7): the clear sky's with the ground's bounce off the
 	// air above replaced by the deck top's (features/Atmosphere/src/CloudDeck.h SkyOverDeck).
 	float3 SkyOverDeck(float3 a_skyTop, float3 a_beamTop, float3 a_beamReflected, float a_skyReflectance, float3 a_albedo, float3 a_airTop, float3 a_airCamera)
 	{
@@ -56,9 +56,9 @@ namespace Atmosphere
 	}
 
 	// The sky's light over the closed deck from the clear sky's (a_skyTop), the beams' (a_sunTop, a_moonTop) and the
-	// ground's albedo: the clear sky's, or under CloudDeckAirLight (weather framework W3.7) with the air over the deck
-	// sending part of what its bright top reflects back down onto it (SkyOverDeck; a conservative deck reflects what it
-	// does not pass). Without it the light under the deck kept the clear day's colour, warmer and dimmer than the
+	// ground's albedo: the clear sky's with the air over the deck sending part of what its bright top reflects back down
+	// onto it (SkyOverDeck, weather framework W3.7; a conservative deck reflects what it does not pass). Without that
+	// coupling the light under the deck kept the clear day's colour, warmer and dimmer than the
 	// volumetric clouds drew the deck, where overcast skies are bluer than clear daylight (Lee and Hernandez-Andres 2005;
 	// W3.7 review item 6). The light under the deck (UnderDeck) and the clouds' sky light (LutCS.hlsl) take the same.
 	float3 DeckSkyTop(Params p, Frame f, float3 a_albedo, float3 a_sunTop, float3 a_moonTop, float3 a_skyTop)

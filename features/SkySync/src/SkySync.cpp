@@ -239,7 +239,7 @@ namespace cs::features
 
 		ApplyMoonlightColors(*a_sky);
 
-		// Another feature's directional ambient (AmbientFromModel), as the engine keeps it (gamma, per axis and sign), and the
+		// Another feature's directional ambient (Sky & Atmosphere's ground ambient, W3.5), as the engine keeps it (gamma, per axis and sign), and the
 		// transform the lights and the shared data read (BSShaderManager::State; channel c is pow(dot((N, 1), M[c]), 2.2)): it is
 		// built from the colours before this hook and the next Sky::UpdateColors rebuilds them, so the colours alone never
 		// reach a surface (12-06). Per channel, half the difference along each axis and the mean of the axes' midpoints:

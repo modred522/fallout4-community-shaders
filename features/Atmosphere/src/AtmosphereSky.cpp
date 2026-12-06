@@ -174,7 +174,7 @@ namespace cs::features
 		// The clear sky's irradiance on a level surface per unit of the light's illuminance above the atmosphere: its single
 		// scattering over three rings of zenith cosine (0.88, 0.57 and 0.23, the cosine-weighted centres of the bands 0.75 to
 		// 1, 0.35 to 0.75 and 0 to 0.35, weighted pi (b^2 - a^2)) at four azimuths from the light. What lights a cloud deck
-		// from above besides the beam (CloudDeckSky; the follow's deck factor in BuildParams).
+		// from above besides the beam (W3.2; the follow's deck factor in BuildParams).
 		float SkyIrradiance(float a_altitudeKm, const DirectX::XMFLOAT3& a_light, const Medium& a_medium)
 		{
 			constexpr float kRings[3][2]{ { 0.881f, 1.3744f }, { 0.574f, 1.3823f }, { 0.233f, 0.3848f } };
@@ -223,7 +223,7 @@ namespace cs::features
 		// one light's illuminance above the atmosphere: the deck's base, the CIE overcast sky, lit by what the deck passes of
 		// the light's beam (a_beamTop, its level irradiance over the deck) and of the clear sky's light (a_skyTop), the ground
 		// (albedo a_albedo) and the base reflecting between them (CloudDeck.h; on the GPU FO4/Atmosphere/Deck.hlsli).
-		// a_air: the air's spherical albedo over the deck's top and over the camera (CloudDeckAirLight; 0 off).
+		// a_air: the air's spherical albedo over the deck's top and over the camera (CloudDeck.h SkyOverDeck, W3.7).
 		float DeckMeanSky(const atmosphere::deck::Deck& a_deck, const atmosphere::deck::Passage& a_pass, float a_beamTop, float a_skyTop, float a_albedo,
 			const std::array<float, 2>& a_air)
 		{
@@ -351,7 +351,7 @@ namespace cs::features
 		const float sun = _inputs.sunIlluminance > 0.0f ? _inputs.sunIlluminance : _settings.sunIlluminance;
 		// The moon above the atmosphere (UpdateInputs: the climate's sun at the full moon's share and its phase's).
 		const float moon = _inputs.moonVisible ? _inputs.moonIlluminance * _settings.moonBrightness : 0.0f;
-		_skyMoon = moon;  // the ground's moon under GroundMoonFromModel is this one (W3.5)
+		_skyMoon = moon;  // the ground's moon from the model is this one (W3.5)
 		const float glow = _settings.nightAirglow;
 		Params p{};
 		p[ATMOSPHERE_ROW_PLANET] = { kBottomRadius, kTopRadius, _inputs.cameraAltitudeKm, kUnitsToKm };
@@ -363,7 +363,7 @@ namespace cs::features
 		p[ATMOSPHERE_ROW_GROUND] = { medium.groundAlbedo, medium.groundAlbedo, medium.groundAlbedo, medium.ozoneHalfWidth };
 		// The sky's sun raised to the climate's twilight (UpdateInputs; never above the horizon while the disc is down).
 		const auto skySun = RaiseElevation(_inputs.sunDir, _inputs.twilightLift);
-		_skySunZ = skySun.z;  // the ground's sun under GroundSunFromModel is this one (W3.4)
+		_skySunZ = skySun.z;  // the ground's sun from the model is this one (W3.4)
 		// The volumetric clouds' deck from the weather's low layer as they draw it (its coverage, type, extinction and layer;
 		// CloudDeck.h LowDeck): its geometry and mean density, which the clouds' light rays go on through past their
 		// samples' reach. Outdoors its light model (weather framework W3.2): how it passes the sky's sun, the moon and the sky;
@@ -561,7 +561,7 @@ namespace cs::features
 		}
 		if (_ambientCS && _ambient) {
 			cs::render::annotation::ScopedEvent event("Atmosphere::Ambient");
-			// The sheets as the clouds drew them the frame before (CloudSheetLight), or none.
+			// The sheets as the clouds drew them the frame before (W3.6), or none.
 			ID3D11ShaderResourceView* sheets = _volumetricClouds ? _volumetricClouds->SheetSky() : nullptr;
 			a_context->CSSetShaderResources(3, 1, &sheets);
 			pass(_ambientCS.get(), { _transmittance->srv.get(), _multiScattering->srv.get(), _skyViewSRV.get() }, 3, _ambient->uav.get(), 1, 1, 1);

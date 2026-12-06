@@ -2,7 +2,7 @@
 // maxDistance * ((k + 1) / 32)^2, each holding the atmosphere's in-scattered radiance (FO4 units, sun and moon, with
 // the sky's brightness scale) and the mean transmittance from the camera. Built every frame after the camera is set
 // (PreDeferredComposite); the substrate supplies the camera (FrameBuffer) and the parameters (FO4SharedData). Under a
-// cloud deck (CloudDeckSky) the air below its base takes the deck's light (FO4/Atmosphere/Deck.hlsli).
+// cloud deck (weather framework W3.2) the air below its base takes the deck's light (FO4/Atmosphere/Deck.hlsli).
 
 #include "FO4/Atmosphere/Clouds.hlsli"
 #include "FO4/Atmosphere/Deck.hlsli"

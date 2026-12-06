@@ -45,7 +45,7 @@
 // and the fog (the weathers that keep their layers; all of it indoors).
 #define ATMOSPHERE_ROW_AUTHORED 15
 // The cloud shadow map (FO4/Atmosphere/Clouds.hlsli): xy origin, z extent (absolute world units), w 1 while valid (not
-// the 2D layers' map where a cloud deck replaces them, CloudDeckSky).
+// the 2D layers' map where a cloud deck replaces them).
 #define ATMOSPHERE_ROW_CLOUD_MAP 16
 // x cloud shadow strength, y the kept weathers' sky-matched fog weight (1 once the sky-fog cube is ready;
 // FO4/Atmosphere/SkyFog.hlsli), w the fog density setting; z free (SkyMatchedHaze, gone in W3's switch-over).
@@ -57,7 +57,7 @@
 #define ATMOSPHERE_ROW_VEIL 19
 // x the visibility of the game's 2D cloud layers (the volumetric clouds and the cloud deck replace them); y the volumetric clouds' deck's
 // mean density relative to their extinction, which their light rays go on through past their samples' reach. Under
-// CloudDeckSky (0 without it): z and w the share of the sun's and the moon's beam that reaches the ground under the deck
+// the cloud deck model (0 where it does not run): z and w the share of the sun's and the moon's beam that reaches the ground under the deck
 // and its gaps, which the ground reflects onto the clouds' bases (CloudTraceCS.hlsl; features/Atmosphere/src/CloudDeck.h).
 #define ATMOSPHERE_ROW_LAYERS 20
 // xyz the drawn sun disc's direction (without the twilight lift), w its angular radius (radians).
@@ -66,14 +66,14 @@
 // the full texture moon's, above the atmosphere (FO4 units), z 1 while the sky draws them (outdoors), w reserved.
 #define ATMOSPHERE_ROW_CELESTIAL 22
 // x free (CloudLitSun's gain on the ground's sunlight, gone in W3's switch-over); y the share of
-// the sky's diffuse light the cloud deck passes (features/Atmosphere/src/CloudDeck.h SkyTransmittance; 1 without the
-// switch); z 1 while the cloud deck model runs (outdoors; weather framework W3.2); w free (ModelFog's, gone in W3's
+// the sky's diffuse light the cloud deck passes (features/Atmosphere/src/CloudDeck.h SkyTransmittance; 1 where the
+// deck model does not run); z 1 while the cloud deck model runs (outdoors; weather framework W3.2); w free (ModelFog's, gone in W3's
 // switch-over). (The sun
 // above the atmosphere is white: ATMOSPHERE_ROW_SUN_LIGHT carries its illuminance in every channel.)
 #define ATMOSPHERE_ROW_LIGHT_SCALES 23
 // The cloud deck (FO4/Atmosphere/Deck.hlsli, features/Atmosphere/src/CloudDeck.h): x the share of the sky its light model
 // covers (weather framework W3.2; 0 indoors and where the weather keeps its authored sky), y the
-// volumetric clouds' deck's base and z its top (km, world z; with or without the switch), w its optical depth (0 off).
+// volumetric clouds' deck's base and z its top (km, world z), w its optical depth (0 without a deck).
 #define ATMOSPHERE_ROW_DECK 24
 // How the deck passes the lights, per unit of their level irradiance above it: x the sun's beam unscattered, y scattered
 // through; z and w the moon's.

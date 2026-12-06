@@ -408,7 +408,7 @@ namespace cs::features
 		skySync->SetSunlightAdjust(groundSun);
 		skySync->SetMoonlightAdjust(groundMoon);
 
-		// AmbientFromModel (W3.5 step 1): the ground's ambient is this model's light about the camera, the ambient texture the
+		// The ground's ambient (W3.5 step 1) is this model's light about the camera, the ambient texture the
 		// fog and the clouds take their sky light from (read back a few frames late; Deck.hlsli SkyLight): the clear sky's
 		// and the ground's mean radiance and first moment, under a cloud deck its share of the light under it (the deck's
 		// texels carry no brightness scale, the clear ones the drawn sky's). A surface facing n gets the mean plus twice the
