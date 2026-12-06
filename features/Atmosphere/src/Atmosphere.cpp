@@ -456,9 +456,9 @@ namespace cs::features
 		if (_modelAmbientActive)
 			CS_LOG_EVERY_MS(L, 3000, spdlog::level::info, "Sky & Atmosphere: model ambient up ({:.4f}, {:.4f}, {:.4f}) down ({:.4f}, {:.4f}, {:.4f})",
 				_modelAmbient[12], _modelAmbient[13], _modelAmbient[14], _modelAmbient[15], _modelAmbient[16], _modelAmbient[17]);
-		CS_LOG_EVERY_MS(L, 3000, spdlog::level::info, "Sky & Atmosphere: weather {:08X}, interior {}, fog sigma {:.3f}/km, veil {:.2f}, max {:.2f}, authored fog ({:.3f}, {:.3f}, {:.3f}), cloud template {} (from {}) coverage {:.2f} type {:.2f} base {:.2f} km thickness {:.2f} km density {:.0f} suppressed {:.2f}, deck {:.2f} tau {:.1f}",
+		CS_LOG_EVERY_MS(L, 3000, spdlog::level::info, "Sky & Atmosphere: weather {:08X}, interior {}, fog sigma {:.3f}/km, veil {:.2f}, max {:.2f}, authored fog ({:.3f}, {:.3f}, {:.3f}), cloud template {} (from {}) coverage {:.2f} type {:.2f} base {:.2f} km thickness {:.2f} km density {:.0f} kept {:.2f}, deck {:.2f} tau {:.1f}",
 			_inputs.weatherID, _inputs.interior, _inputs.fogSigma, _inputs.fogVeil, _inputs.fogMaxOpacity, _inputs.authoredFog.x, _inputs.authoredFog.y, _inputs.authoredFog.z,
-			_inputs.cloudTemplate, _inputs.cloudLastTemplate, _inputs.cloudCoverage, _inputs.cloudType, _inputs.cloudBase, _inputs.cloudThickness, _inputs.cloudDensity, _inputs.cloudSuppress, _inputs.deckShare, _inputs.deckOpticalDepth);
+			_inputs.cloudTemplate, _inputs.cloudLastTemplate, _inputs.cloudCoverage, _inputs.cloudType, _inputs.cloudBase, _inputs.cloudThickness, _inputs.cloudDensity, _inputs.keptSkyBlend, _inputs.deckShare, _inputs.deckOpticalDepth);
 		try {
 			RenderLuts(context, _params);
 		} catch (const std::exception& e) {

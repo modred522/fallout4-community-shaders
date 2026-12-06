@@ -79,11 +79,10 @@ namespace cs::features
 		inputs.coverage = std::clamp(_inputs.cloudCoverage * _settings.cloudCoverage, 0.0f, 1.0f);
 		inputs.type = _inputs.cloudType;
 		inputs.extinction = _inputs.cloudDensity;
-		// Weathers that keep their authored layers (UpdateInputs: kept layers, tinted, fog, rain and snow) fade the clouds
-		// out, and with them what the clouds hide. The fog's distance this frame no longer counts: NAC brings it closer at
-		// night, which faded NAC_HalfClear's night clouds to 41 percent, the stars, the moon and its 2D layers showing
-		// through them (2026-12-03); classify::Foggy reads the record's daytime fog instead.
-		inputs.opacity = 1.0f - _inputs.cloudSuppress;
+		// Weathers that keep their authored layers (keep_layers) fade the clouds out, and with them what the clouds hide.
+		// The fog's distance no longer counts: NAC brings it closer at night, which faded NAC_HalfClear's night clouds to 41
+		// percent, the stars, the moon and its 2D layers showing through them (2026-12-03).
+		inputs.opacity = 1.0f - std::clamp(_inputs.keptSkyBlend, 0.0f, 1.0f);
 		inputs.bottom = _inputs.cloudBase;
 		inputs.top = _inputs.cloudBase + _inputs.cloudThickness;
 		inputs.planetRadius = kBottomRadius;

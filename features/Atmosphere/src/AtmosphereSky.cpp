@@ -483,7 +483,7 @@ namespace cs::features
 		// quarter of their distance, CloudTraceCS.hlsl) or do not draw.
 		p[ATMOSPHERE_ROW_DECK] = { cloudDeck.share, lowDeck.bottom, lowDeck.top, cloudDeck.layer.opticalDepth };
 		p[ATMOSPHERE_ROW_DECK_LIGHT] = { sunPass.direct, sunPass.diffuse, moonPass.direct, moonPass.diffuse };
-		const float cloudOpacity = _settings.volumetricClouds && !_inputs.interior ? 1.0f - std::clamp(_inputs.cloudSuppress, 0.0f, 1.0f) : 0.0f;
+		const float cloudOpacity = _settings.volumetricClouds && !_inputs.interior ? 1.0f - std::clamp(_inputs.keptSkyBlend, 0.0f, 1.0f) : 0.0f;
 		p[ATMOSPHERE_ROW_DECK_VIEW] = { 0.75f * _settings.cloudDistance, _settings.cloudDistance, cloudOpacity, 0.0f };
 		// The fog layer (W3.3 step 4), outdoors: water droplets as the cloud deck's, out along the horizon to where a level
 		// ray leaves a layer that deep on the round planet.

@@ -100,7 +100,6 @@ namespace cs::features
 			float cloudThickness = 2.5f;                   // km
 			float cloudDensity = 200.0f;                   // per km
 			std::string cloudTemplate, cloudLastTemplate;  // the weather's template and its transition's, for the menu and the log
-			float cloudSuppress = 0.0f;                    // 1 for weathers that keep their 2D layers (kept, fog, rain, snow)
 			float cameraZKm = 0.0f;                        // the camera's world z, unclamped (the fog's height reference)
 			std::uint32_t weatherID = 0;                   // for the log
 			float fogVeilStart = 0.0f;                     // km
@@ -118,7 +117,7 @@ namespace cs::features
 			bool interior = false;
 			float weatherHaze = 1.0f;
 			// The authored sky's share the weather keeps: the kept weathers' (the description's AuthoredSky: radiation storms,
-			// dust), blended through the transition; 1 indoors.
+			// dust), blended through the transition; 1 indoors. The volumetric clouds fade out by it.
 			float keptSkyBlend = 0.0f;
 			// The cloud deck (BuildParams; CloudDeck.h): its share of the sky and its optical depth.
 			float deckShare = 0.0f;

@@ -78,7 +78,6 @@ namespace cs::features
 			// Only while the 2D layers stay (CloudReplaceLayers off); otherwise the pull is 0 and the slider does nothing.
 			if (!_live.Get().cloudReplaceLayers)
 				field(&Settings::cloudLayerPull, { .format = "%.2f" });
-			field(&Settings::cloudPrecipitation);
 			dmui::ui::TextDisabled("%s", std::format("Weather template {} (from {}), coverage {:.2f}, type {:.2f}, base {:.2f} km, thickness {:.2f} km", _inputs.cloudTemplate, _inputs.cloudLastTemplate, _inputs.cloudCoverage, _inputs.cloudType, _inputs.cloudBase, _inputs.cloudThickness).c_str());
 			dmui::ui::TextWrapped("Each weather takes the clouds of its template (Data/F4SE/Plugins/FO4CommunityShaders/Weather/*.toml). Edit a weather's clouds, or its template's for every weather that uses it, on the Weather page under Per-Weather Overrides.");
 		}

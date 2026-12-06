@@ -307,16 +307,10 @@ namespace cs::features
 			const auto keptOf = [](const cs::weather::TraitsPtr& a_traits) { return a_traits ? cs::weather::DescriptionOf(*a_traits).authoredSky : 0.0f; };
 			const float keptPrevious = keptOf(previousTraits), keptCurrent = keptOf(currentTraits);
 			const auto kept = [&](const cs::weather::TraitsPtr& a_traits) { return a_traits == currentTraits ? keptCurrent : keptPrevious; };
-			// The kept weathers, and rain and snow unless the clouds draw in them (CloudPrecipitation), keep their 2D layers;
-			// in fog weathers the fog layer hides the clouds itself (W3.3 step 4).
-			const auto cloudSuppress = [&](const cs::weather::TraitsPtr& a_traits) {
-				if (!a_traits)
-					return 0.0f;
-				const bool precipitation = (a_traits->flags & (cs::weather::flags::kRainy | cs::weather::flags::kSnow)) != 0;
-				return (std::max)(kept(a_traits), precipitation && !_settings.cloudPrecipitation ? 1.0f : 0.0f);
-			};
-			_inputs.cloudSuppress = throughTransition(cloudSuppress);
-			// The authored sky's share: a kept weather's, through the transition (the cloud deck draws every other weather's).
+			// The authored sky's share: a kept weather's, through the transition (the cloud deck draws every other weather's);
+			// the kept weathers keep their 2D layers in place of the volumetric clouds. Rain and snow draw their templates'
+			// clouds (CloudPrecipitation's default since W1; its off state, which sent them back to their 2D layers by the
+			// record's flags, went with W3's switch-over). In fog weathers the fog layer hides the clouds itself (W3.3 step 4).
 			_inputs.keptSkyBlend = throughTransition(kept);
 			// Interiors take their cell's fog color whatever the weather outside.
 			if (_inputs.interior)

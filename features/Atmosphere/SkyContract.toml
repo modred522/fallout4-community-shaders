@@ -40,7 +40,6 @@ what = "A weather classified at render time from its record (flags, authored sky
 pattern = '->(tinted|foggy|covered|flags)\b|\b(tintedSkyBlend|skySaturation)\b'
 until = "W3.2 (covered, saturation), W3.3 (the fog rule, precipitation from the description); the tint went in W3.1"
 [rule.legacy]
-"features/Atmosphere/src/AtmosphereWeather.cpp" = 1
 
 [[rule]]
 id = "authored-sky"

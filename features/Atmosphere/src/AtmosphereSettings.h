@@ -69,9 +69,8 @@ namespace cs::features::atmosphere
 		float interiorFogDensity = 1.0f;
 		// Volumetric clouds (P6): a 2.5D layer whose coverage and type follow the weather.
 		bool volumetricClouds = true;
-		float cloudCoverage = 1.0f;      // scale of the weather's coverage
-		bool cloudPrecipitation = true;  // rain and snow weathers take the volumetric clouds too (their classes); off keeps their 2D layers
-		float cloudShapeSize = 9.0f;     // km per shape noise tile
+		float cloudCoverage = 1.0f;   // scale of the weather's coverage
+		float cloudShapeSize = 9.0f;  // km per shape noise tile
 		// The edge noise: a 0.85 km tile eroding 0.55 (2026-12-01, from 0.7 and 0.4): smaller lobes, closer to the 4K
 		// references, and fewer, more broken clouds on fair days, which the user had found too cloudy.
 		float cloudDetailSize = 0.85f;  // km per detail noise tile
@@ -169,7 +168,6 @@ namespace cs::features::atmosphere
 			settings::Field{ "InteriorFogDensity", "Interior fog density", &Settings::interiorFogDensity, {}, settings::Range{ 0.0f, 8.0f } }.Help("Scale of the interior fog's density."),
 			settings::Field{ "VolumetricClouds", "Volumetric clouds", &Settings::volumetricClouds }.Help("Ray-marched 3D clouds over the sky, their coverage, type and height following the weather's class (rain and snow too, see Clouds in rain and snow); radiation storms, dust and other tinted skies keep their 2D clouds."),
 			settings::Field{ "CloudCoverage", "Cloud coverage", &Settings::cloudCoverage, {}, settings::Range{ 0.0f, 2.0f } }.Help("Scale of the weather's cloud coverage."),
-			settings::Field{ "CloudPrecipitation", "Clouds in rain and snow", &Settings::cloudPrecipitation }.Help("Rain and snow weathers draw the volumetric clouds (their classes' decks) in place of their 2D layers; off keeps the 2D layers there. Radiation storms always keep theirs."),
 			settings::Field{ "CloudShapeSize", "Cloud shape size", &Settings::cloudShapeSize, {}, settings::Range{ 1.0f, 40.0f } }.Help("Kilometres per tile of the shape noise."),
 			settings::Field{ "CloudDetailSize", "Cloud detail size", &Settings::cloudDetailSize, {}, settings::Range{ 0.1f, 4.0f } }.Help("Kilometres per tile of the edge noise."),
 			settings::Field{ "CloudDetail", "Cloud edge erosion", &Settings::cloudDetail, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much the edge noise eats into the clouds."),
