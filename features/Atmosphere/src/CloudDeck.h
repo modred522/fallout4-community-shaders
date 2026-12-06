@@ -78,6 +78,31 @@ namespace cs::features::atmosphere::deck
 		return 1.0f / (1.0f - std::clamp(a_albedo, 0.0f, 1.0f) * SkyReflectance(a_layer));
 	}
 
+	// The air over a height sends part of the diffuse light from below back down (its spherical albedo): the same
+	// delta-Eddington as the deck's (SkyReflectance) over the air's scattering optical depth above the height, Rayleigh's
+	// (a_rayleighDepth, isotropic enough at g 0) and the aerosol's (a_mieDepth) by 1 - g. Absorption (ozone, the aerosol's)
+	// is left out. Eddington's thin-layer reflectance is about three quarters of single scattering's (tau for diffuse light),
+	// so this errs low (weather framework W3.7; FO4/Atmosphere/Deck.hlsli AirReflectance).
+	[[nodiscard]] inline float AirReflectance(float a_rayleighDepth, float a_mieDepth, float a_mieG)
+	{
+		const float x = 0.75f * ((std::max)(a_rayleighDepth, 0.0f) + (1.0f - a_mieG) * (std::max)(a_mieDepth, 0.0f));
+		return x / (1.0f + x);
+	}
+
+	// The sky's level irradiance over a closed deck (CloudDeckAirLight, weather framework W3.7). The clear-sky LUTs give it
+	// (a_skyTop) over a ground of albedo a_albedo, the air above reflecting a_airCamera of what the ground sends up; over a
+	// deck the air sees the deck's top instead, which reflects a_beamReflected of the beams (a_beamTop their level
+	// irradiance) and a_skyReflectance of the sky's light, and the air above it reflects a_airTop of that back down. The
+	// surface-atmosphere coupling, the light reflected between them 1 / (1 - S R) (Tanre et al. 1979; the 6S code): the
+	// ground's bounce taken out to first order, the deck top's put in. Without air (a_airTop and a_airCamera 0) the clear
+	// sky's; with a top as reflective as the ground, the clear sky's too.
+	[[nodiscard]] inline float SkyOverDeck(float a_skyTop, float a_beamTop, float a_beamReflected, float a_skyReflectance, float a_albedo, float a_airTop, float a_airCamera)
+	{
+		const float bounce = a_airCamera * std::clamp(a_albedo, 0.0f, 1.0f);
+		const float clear = (std::max)(a_skyTop * (1.0f - bounce) - bounce * a_beamTop, 0.0f);
+		return (clear + a_airTop * a_beamReflected) / (1.0f - std::clamp(a_airTop * a_skyReflectance, 0.0f, 0.99f));
+	}
+
 	// The CIE standard overcast sky (Moon and Spencer 1942; CIE S 011): the base's radiance at zenith cosine a_cos per unit
 	// of the level irradiance it gives, 3 (1 + 2 cos) / (7 pi); the horizon a third of the zenith. Physical units; FO4's
 	// radiance carries pi more.

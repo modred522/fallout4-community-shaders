@@ -221,11 +221,15 @@ groupshared float3 MomentZ[64];
 		const float3 skyIrradiance = 2.0 * Atmosphere::PI * (MomentZ[0] / 64.0 - 0.5 * f.airglow) / max(f.skyRadianceScale, 1e-6) + f.airglow;
 		OutAmbient[uint2(4, 0)] = float4(direct + skyIrradiance, 1.0);
 		// Under the cloud deck, from that light over it.
-		const Atmosphere::DeckUnder under = Atmosphere::UnderDeck(f, p.groundAlbedo, sunTop, moonTop, skyIrradiance);
+		const float3 skyTop = Atmosphere::DeckSkyTop(p, f, p.groundAlbedo, sunTop, moonTop, skyIrradiance);
+		const Atmosphere::DeckUnder under = Atmosphere::UnderDeck(f, p.groundAlbedo, sunTop, moonTop, skyTop);
 		OutAmbient[uint2(5, 0)] = float4(under.down, 1.0);
 		OutAmbient[uint2(6, 0)] = float4(under.mean, 1.0);
 		OutAmbient[uint2(7, 0)] = float4(under.moment, 1.0);
-		const float3 clearMean = ClearSum[0] / 64.0;
+		// The clouds' sky light: the clear sky's, its sky part over the deck's share as the deck takes it (DeckSkyTop's
+		// over the clear sky's irradiance; 1 without CloudDeckAirLight).
+		const float3 skyGain = lerp(1.0, skyTop / max(skyIrradiance, 1e-8), saturate(f.deckShare));
+		const float3 clearMean = ClearSum[0] / 64.0 * skyGain;
 		OutAmbient[uint2(8, 0)] = float4(0.5 * (clearMean + p.groundAlbedo * (sunClear + moonClear + clearMean)), 1.0);
 	}
 }

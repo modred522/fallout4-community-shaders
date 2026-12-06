@@ -40,6 +40,7 @@ namespace cs::features
 			field(&Settings::weatherSkyBlend, { .format = "%.2f" });
 			field(&Settings::coveredSkyGrey);
 			field(&Settings::cloudDeckSky);
+			field(&Settings::cloudDeckAirLight);
 			field(&Settings::modelFog);
 			field(&Settings::sunFromClearSky);
 			if (_fixedSun.valid) {

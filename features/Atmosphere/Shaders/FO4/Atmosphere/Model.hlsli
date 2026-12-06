@@ -106,6 +106,7 @@ namespace Atmosphere
 		float deckSkyTransmittance;  // the share of the sky's diffuse light it passes (CloudDeck.h SkyTransmittance; 1 off)
 		bool deckModel;              // the cloud deck model runs (CloudDeckSky, outdoors)
 		bool modelFog;               // the fog's sky light is weighted by its phase function (ModelFog, outdoors)
+		bool deckAirLight;           // the air over the deck sends back part of what its top reflects (CloudDeckAirLight)
 		float2 deckSun;              // the sun's beam it passes, per unit above: x unscattered, y scattered through
 		float2 deckMoon;             // the moon's
 		float deckFadeStart;         // the distances (km) over which the volumetric clouds fade into the sky behind them
@@ -172,6 +173,7 @@ namespace Atmosphere
 		f.deckFadeStart = a[ATMOSPHERE_ROW_DECK_VIEW].x;
 		f.deckFadeEnd = a[ATMOSPHERE_ROW_DECK_VIEW].y;
 		f.deckCloudOpacity = a[ATMOSPHERE_ROW_DECK_VIEW].z;
+		f.deckAirLight = a[ATMOSPHERE_ROW_DECK_VIEW].w > 0.5;
 		f.deckMeanDensity = a[ATMOSPHERE_ROW_LAYERS].y;
 		f.deckGroundSun = a[ATMOSPHERE_ROW_LAYERS].z;
 		f.deckGroundMoon = a[ATMOSPHERE_ROW_LAYERS].w;

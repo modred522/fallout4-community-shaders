@@ -24,6 +24,21 @@ namespace
 		CHECK(near(deck::Transmittance(twenty, 1.0f), 0.384f, 0.002f) && near(deck::SkyTransmittance(twenty), 0.308f, 0.002f));
 		CHECK(near(deck::Transmittance(deck::Layer{ 53.0f }, 1.0f), 0.180f, 0.002f));
 
+		// The air over the deck (CloudDeckAirLight): no air reflects nothing; Rayleigh's blue reflects most; without air
+		// the sky over the deck is the clear sky's, and a top as reflective as the ground (the beam at mu0 = 2/3, where it
+		// passes as the sky's light) gives the clear sky's too; a brighter top, more light.
+		CHECK(deck::AirReflectance(0.0f, 0.0f, 0.8f) == 0.0f);
+		CHECK(deck::AirReflectance(0.21f, 0.0f, 0.8f) > deck::AirReflectance(0.05f, 0.0f, 0.8f));
+		CHECK(near(deck::AirReflectance(0.0f, 0.2f, 0.8f), deck::AirReflectance(0.04f, 0.0f, 0.8f), 1e-6f));
+		CHECK(deck::SkyOverDeck(0.3f, 1.0f, 0.7f, 0.7f, 0.3f, 0.0f, 0.0f) == 0.3f);
+		{
+			const deck::Layer layer{ 20.0f };
+			const float r = deck::SkyReflectance(layer);
+			const float beamUp = 1.0f - deck::Transmittance(layer, 2.0f / 3.0f);
+			CHECK(near(deck::SkyOverDeck(0.3f, 1.0f, beamUp, r, r, 0.1f, 0.1f), 0.3f, 1e-5f));
+			CHECK(deck::SkyOverDeck(0.3f, 1.0f, beamUp, r, 0.3f, 0.1f, 0.1f) > 0.3f);
+		}
+
 		// The sky's diffuse light is the beam's at mu0 = 2/3, where the exponential term vanishes.
 		for (const float tau : { 0.5f, 3.0f, 30.0f, 300.0f }) {
 			const deck::Layer layer{ tau };

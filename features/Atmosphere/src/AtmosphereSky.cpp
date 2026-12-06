@@ -223,14 +223,30 @@ namespace cs::features
 		// one light's illuminance above the atmosphere: the deck's base, the CIE overcast sky, lit by what the deck passes of
 		// the light's beam (a_beamTop, its level irradiance over the deck) and of the clear sky's light (a_skyTop), the ground
 		// (albedo a_albedo) and the base reflecting between them (CloudDeck.h; on the GPU FO4/Atmosphere/Deck.hlsli).
-		float DeckMeanSky(const atmosphere::deck::Deck& a_deck, const atmosphere::deck::Passage& a_pass, float a_beamTop, float a_skyTop, float a_albedo)
+		// a_air: the air's spherical albedo over the deck's top and over the camera (CloudDeckAirLight; 0 off).
+		float DeckMeanSky(const atmosphere::deck::Deck& a_deck, const atmosphere::deck::Passage& a_pass, float a_beamTop, float a_skyTop, float a_albedo,
+			const std::array<float, 2>& a_air)
 		{
 			namespace deck = atmosphere::deck;
 			const float direct = a_beamTop * a_pass.direct;
-			const float diffuse = a_beamTop * a_pass.diffuse + a_skyTop * deck::SkyTransmittance(a_deck.layer);
+			const float skyTop = deck::SkyOverDeck(a_skyTop, a_beamTop, a_beamTop * (1.0f - a_pass.direct - a_pass.diffuse), deck::SkyReflectance(a_deck.layer), a_albedo,
+				a_air[0], a_air[1]);
+			const float diffuse = a_beamTop * a_pass.diffuse + skyTop * deck::SkyTransmittance(a_deck.layer);
 			const float down = (direct + diffuse) * deck::Interreflection(a_deck.layer, a_albedo) - direct;
 			const float up15 = std::sin(15.0f * kPi / 180.0f);
 			return down * (deck::OvercastRadiance(1.0f) + 4.0f * deck::OvercastRadiance(up15)) / 5.0f;
+		}
+
+		// The air's spherical albedo over a_altitudeKm in luminance (CloudDeck.h AirReflectance per channel; on the GPU
+		// FO4/Atmosphere/Deck.hlsli AirReflectance).
+		float AirReflectanceLuminance(const Medium& a_medium, float a_altitudeKm)
+		{
+			const float h = (std::max)(a_altitudeKm, 0.0f);
+			float s[3];
+			for (int c = 0; c < 3; ++c)
+				s[c] = atmosphere::deck::AirReflectance(a_medium.rayleigh[c] * a_medium.rayleighScaleHeight * std::exp(-h / a_medium.rayleighScaleHeight),
+					a_medium.mieScattering[c] * a_medium.mieScaleHeight * std::exp(-h / a_medium.mieScaleHeight), a_medium.mieG);
+			return Luminance(s[0], s[1], s[2]);
 		}
 
 		// A direction raised by a_lift radians of elevation, its azimuth kept.
@@ -379,10 +395,13 @@ namespace cs::features
 			if (cloudDeck.share > 0.0f) {
 				static SkyIrradianceCache sunSky, moonSky;
 				const float altitude = _inputs.cameraAltitudeKm;
+				const std::array<float, 2> air = _settings.cloudDeckAirLight ?
+				                                     std::array<float, 2>{ AirReflectanceLuminance(medium, cloudDeck.top), AirReflectanceLuminance(medium, altitude) } :
+				                                     std::array<float, 2>{ 0.0f, 0.0f };
 				const auto under = [&](const DirectX::XMFLOAT3& a_light, const deck::Passage& a_pass, MeanSkyCache& a_mean, SkyIrradianceCache& a_sky) {
 					const float clear = a_mean.Get(altitude, a_light, medium) * multiple;
 					const float beamTop = TransmittanceLuminance(altitude, a_light.z, medium) * (std::max)(a_light.z, 0.0f);
-					const float covered = DeckMeanSky(cloudDeck, a_pass, beamTop, a_sky.Get(altitude, a_light, medium) * multiple, _settings.groundAlbedo);
+					const float covered = DeckMeanSky(cloudDeck, a_pass, beamTop, a_sky.Get(altitude, a_light, medium) * multiple, _settings.groundAlbedo, air);
 					return std::lerp(clear, covered, cloudDeck.share);
 				};
 				const float glowUnder = std::lerp(1.0f, deck::SkyTransmittance(cloudDeck.layer), cloudDeck.share);
@@ -486,7 +505,7 @@ namespace cs::features
 		p[ATMOSPHERE_ROW_DECK] = { cloudDeck.share, lowDeck.bottom, lowDeck.top, cloudDeck.layer.opticalDepth };
 		p[ATMOSPHERE_ROW_DECK_LIGHT] = { sunPass.direct, sunPass.diffuse, moonPass.direct, moonPass.diffuse };
 		const float cloudOpacity = _settings.volumetricClouds && !_inputs.interior ? 1.0f - std::clamp(_inputs.cloudSuppress, 0.0f, 1.0f) : 0.0f;
-		p[ATMOSPHERE_ROW_DECK_VIEW] = { 0.75f * _settings.cloudDistance, _settings.cloudDistance, cloudOpacity, 0.0f };
+		p[ATMOSPHERE_ROW_DECK_VIEW] = { 0.75f * _settings.cloudDistance, _settings.cloudDistance, cloudOpacity, _settings.cloudDeckAirLight ? 1.0f : 0.0f };
 		// The fog layer (ModelFog, W3.3 step 4): water droplets as the cloud deck's, out along the horizon to where a level
 		// ray leaves a layer that deep on the round planet.
 		p[ATMOSPHERE_ROW_FOG_LAYER] = { modelFog ? _inputs.fogLayerSigma * fogDensity : 0.0f, _inputs.fogLayerDepth, deck::kDropletG,

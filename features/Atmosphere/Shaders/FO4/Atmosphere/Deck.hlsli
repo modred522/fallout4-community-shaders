@@ -35,8 +35,41 @@ namespace Atmosphere
 		float3 moment;  // its first moment's z, the mean of the radiance times the direction's z (x and y are 0)
 	};
 
+	// The air over a_heightKm sends a share of the diffuse light from below back down (its spherical albedo, per channel):
+	// features/Atmosphere/src/CloudDeck.h AirReflectance over the air's scattering optical depth above the height.
+	float3 AirReflectance(Params p, float a_heightKm)
+	{
+		const float h = max(a_heightKm, 0.0);
+		const float3 rayleigh = p.rayleighScattering * p.rayleighScaleHeight * exp(-h / p.rayleighScaleHeight);
+		const float3 mie = p.mieScattering * p.mieScaleHeight * exp(-h / p.mieScaleHeight);
+		const float3 x = 0.75 * (rayleigh + (1.0 - p.mieG) * mie);
+		return x / (1.0 + x);
+	}
+
+	// The sky's level irradiance over a closed deck (CloudDeckAirLight): the clear sky's with the ground's bounce off the
+	// air above replaced by the deck top's (features/Atmosphere/src/CloudDeck.h SkyOverDeck).
+	float3 SkyOverDeck(float3 a_skyTop, float3 a_beamTop, float3 a_beamReflected, float a_skyReflectance, float3 a_albedo, float3 a_airTop, float3 a_airCamera)
+	{
+		const float3 bounce = a_airCamera * saturate(a_albedo);
+		const float3 clear = max(a_skyTop * (1.0 - bounce) - bounce * a_beamTop, 0.0);
+		return (clear + a_airTop * a_beamReflected) / (1.0 - clamp(a_airTop * a_skyReflectance, 0.0, 0.99));
+	}
+
+	// The sky's light over the closed deck from the clear sky's (a_skyTop), the beams' (a_sunTop, a_moonTop) and the
+	// ground's albedo: the clear sky's, or under CloudDeckAirLight (weather framework W3.7) with the air over the deck
+	// sending part of what its bright top reflects back down onto it (SkyOverDeck; a conservative deck reflects what it
+	// does not pass). Without it the light under the deck kept the clear day's colour, warmer and dimmer than the
+	// volumetric clouds drew the deck, where overcast skies are bluer than clear daylight (Lee and Hernandez-Andres 2005;
+	// W3.7 review item 6). The light under the deck (UnderDeck) and the clouds' sky light (LutCS.hlsl) take the same.
+	float3 DeckSkyTop(Params p, Frame f, float3 a_albedo, float3 a_sunTop, float3 a_moonTop, float3 a_skyTop)
+	{
+		[branch] if (!f.deckAirLight) return a_skyTop;
+		const float3 reflected = a_sunTop * (1.0 - f.deckSun.x - f.deckSun.y) + a_moonTop * (1.0 - f.deckMoon.x - f.deckMoon.y);
+		return SkyOverDeck(a_skyTop, a_sunTop + a_moonTop, reflected, 1.0 - f.deckSkyTransmittance, a_albedo, AirReflectance(p, f.deckTop), AirReflectance(p, f.cameraZ));
+	}
+
 	// The light under a closed deck from the light on a level surface over it: a_sunTop and a_moonTop the beams' level
-	// irradiance there, a_skyTop the sky's. The ground's albedo a_albedo.
+	// irradiance there, a_skyTop the sky's (DeckSkyTop). The ground's albedo a_albedo.
 	DeckUnder UnderDeck(Frame f, float3 a_albedo, float3 a_sunTop, float3 a_moonTop, float3 a_skyTop)
 	{
 		const float3 direct = a_sunTop * f.deckSun.x + a_moonTop * f.deckMoon.x;
