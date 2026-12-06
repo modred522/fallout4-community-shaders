@@ -167,10 +167,13 @@ float ValueNoise(float3 a_x)
 						continue;
 					const float3 toLight = normalize(lamp.positionWS.xyz - world);
 					const float3 color = FO4LightLimitFix::GetEffectLightColor(index, lamp, viewPosition, world, uv * Dims.xy * LocalLights.w);
-					local += max(color, 0.0) * Atmosphere::HenyeyGreenstein(LocalLights.z, dot(view, toLight));
+					// Under ModelFog the lamps scatter as the sun does, by the fog's medium (the haze's aerosol, the fog layer's
+					// droplets); without it by Local light anisotropy at the fog's albedo.
+					const float cosine = dot(view, toLight);
+					local += max(color, 0.0) * (f.modelFog ? Atmosphere::FogPhase(f, layer.droplets, cosine) : f.fogAlbedo * Atmosphere::HenyeyGreenstein(LocalLights.z, cosine));
 				}
 			}
-			light += f.fogAlbedo * local * Atmosphere::PI * LocalLights.y;
+			light += local * Atmosphere::PI * LocalLights.y;
 		}
 	}
 	const float4 current = float4(light * density, density);

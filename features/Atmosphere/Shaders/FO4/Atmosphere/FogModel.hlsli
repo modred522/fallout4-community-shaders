@@ -110,6 +110,12 @@ namespace Atmosphere
 		return float2(scattering, (haze * a_frame.fogPhase + a_droplets * a_frame.fogLayer.z) / max(scattering, 1e-6));
 	}
 
+	// A beam's light scattered toward a_cos off its direction, per unit of the fog's extinction with a_droplets of it
+	// droplets: the haze scatters its albedo's share by Frame.fogPhase, the droplets all of theirs by their own phase
+	// function (Frame.fogLayer.z). Every light the fog scatters takes it: the sun and the moon (FogLight) and under ModelFog
+	// the local lights (FroxelCS.hlsl), as Unreal's volumetric fog takes one scattering distribution for all its lights.
+	float FogPhase(Frame a_frame, float a_droplets, float a_cos);
+
 	// A conservative layer of optical depth a_tau and asymmetry a_g over a point, for a beam at zenith cosine a_mu0: the
 	// delta-Eddington solution the cloud deck takes (features/Atmosphere/src/CloudDeck.h; Joseph, Wiscombe and Weinman
 	// 1976). x the beam within the droplets' forward peak, exp(-(1 - g^2) tau / mu0), the light the fog under it scatters
@@ -130,6 +136,12 @@ namespace Atmosphere
 	{
 		const float g2 = a_g * a_g;
 		return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * a_g * a_cos, 1e-4), 1.5));
+	}
+
+	float FogPhase(Frame a_frame, float a_droplets, float a_cos)
+	{
+		const float haze = (1.0 - a_droplets) * a_frame.fogAlbedo;
+		return haze * HenyeyGreenstein(a_frame.fogPhase, a_cos) + a_droplets * HenyeyGreenstein(a_frame.fogLayer.z, a_cos);
 	}
 
 	// The fog's ambient: the sky's (a_skyAmbient, the ambient texture's mean) blended to the game's ambient and, in clear
@@ -159,7 +171,6 @@ namespace Atmosphere
 	float3 FogLight(Frame a_frame, float3 a_view, float3 a_sunTransmittance, float3 a_moonTransmittance, float a_cloudShadow, float a_moonCloudShadow, float a_shadow,
 		float3 a_ambient, LayerPoint a_layer, float3 a_groundAlbedo)
 	{
-		const float haze = (1.0 - a_layer.droplets) * a_frame.fogAlbedo;
 		const float2 scattering = FogScattering(a_frame, a_layer.droplets);
 		const float g = a_frame.fogLayer.z;
 		const float sunCos = dot(a_view, a_frame.skySun), moonCos = dot(a_view, a_frame.moonDirection);
@@ -168,8 +179,7 @@ namespace Atmosphere
 		const float3 moonBeam = a_frame.moonIlluminance * a_moonTransmittance * a_moonCloudShadow;
 		const float3 sunPass = SlabPassage(a_layer.above, g, a_frame.skySun.z);
 		const float3 moonPass = SlabPassage(a_layer.above, g, a_frame.moonDirection.z);
-		const float3 beams = sunBeam * sunPass.x * (haze * HenyeyGreenstein(a_frame.fogPhase, sunCos) + a_layer.droplets * HenyeyGreenstein(g, sunCos)) +
-		                     moonBeam * moonPass.x * (haze * HenyeyGreenstein(a_frame.fogPhase, moonCos) + a_layer.droplets * HenyeyGreenstein(g, moonCos));
+		const float3 beams = sunBeam * sunPass.x * FogPhase(a_frame, a_layer.droplets, sunCos) + moonBeam * moonPass.x * FogPhase(a_frame, a_layer.droplets, moonCos);
 		// The beams' light the droplets scatter through, on a level surface; about the point its mean radiance is half of
 		// (1 + A) of it and its first moment's z a quarter of (1 - A) (FO4 radiance carries pi).
 		const float3 down = sunBeam * saturate(a_frame.skySun.z) * sunPass.y + moonBeam * saturate(a_frame.moonDirection.z) * moonPass.y;
