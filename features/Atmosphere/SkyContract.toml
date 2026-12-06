@@ -101,11 +101,6 @@ pattern = '\b(moonExposure|MoonExposure|NewMoonIntensity|CrescentMoonIntensity|F
 scope = ["features/Atmosphere/src", "features/Atmosphere/Shaders", "features/SkySync/src"]
 until = "W3.5"
 [rule.legacy]
-"features/Atmosphere/src/AtmosphereMenu.cpp" = 1
-"features/Atmosphere/src/AtmosphereSettings.h" = 2
-"features/Atmosphere/src/AtmosphereWeather.cpp" = 1
-"features/SkySync/src/SkySync.cpp" = 6
-"features/SkySync/src/SkySyncSettings.h" = 6
 
 [[rule]]
 id = "two-suns"

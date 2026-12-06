@@ -754,7 +754,7 @@ namespace cs::features
 		a_dirs[idx] = engine::moon::GetDirection(*moon);
 
 		const auto& baseColor = a_type == Caster::kMasser ? engine::moon::kMasserBaseColor : engine::moon::kSecundaBaseColor;
-		const auto color = engine::moon::GetLightColor(a_sky, moon, baseColor, _settings.NewMoonIntensity, _settings.CrescentMoonIntensity, _settings.FullMoonIntensity).GetColor();
+		const auto color = engine::moon::GetLightColor(moon, baseColor).GetColor();
 		_colors[idx] = color;
 
 		const bool isValidSource = _settings.MoonLightSource == sky_sync::MoonSource::kBrightest ||
@@ -939,9 +939,6 @@ namespace cs::features
 
 		if (const ui::Section section{ "sky-sync-moons", "Moons" }; section) {
 			field.Choice(&Settings::MoonLightSource, moonSources);
-			field(&Settings::NewMoonIntensity, { .format = "%.3f", .flags = dmui::ui::SliderFlags::kAlwaysClamp });
-			field(&Settings::CrescentMoonIntensity, { .format = "%.3f", .flags = dmui::ui::SliderFlags::kAlwaysClamp });
-			field(&Settings::FullMoonIntensity, { .format = "%.3f", .flags = dmui::ui::SliderFlags::kAlwaysClamp });
 		}
 
 		if (const ui::Section section{ "sky-sync-shadows", "Shadows and Light" }; section) {

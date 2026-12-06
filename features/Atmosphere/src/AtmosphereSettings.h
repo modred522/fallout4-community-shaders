@@ -23,10 +23,6 @@ namespace cs::features::atmosphere
 		float skyBrightness = 1.0f;
 		// 0 draws the physical sky, 1 the weather's authored sky colors.
 		float authoredBlend = 0.0f;
-		// The ground's moonlight from this model (weather framework W3.5 step 2): by night the sky's own moon at the camera
-		// through the atmosphere, set outright by Sky Sync; the clouds' shadows follow the moon at full opacity. Off until
-		// reviewed.
-		bool groundMoonFromModel = false;
 		float sunGlare = 1.0f;
 		float starBrightness = 1.0f;
 		// The sun and moon the sky draws itself outdoors. The disc's angular diameter (degrees; the real sun
@@ -42,14 +38,6 @@ namespace cs::features::atmosphere
 		float multipleScattering = 1.0f;
 		// Night.
 		float moonBrightness = 1.0f;
-		// The sky's moon above the atmosphere is the climate's sun (the fixed calibration's) at the real full moon's share
-		// and its phase's (W2.5 night; the only moon since W3.1), times this: EV over the real full moon (1/400000 of the sun): 9 puts it at about 1/800 of the sun, between NAC's moon (1/500)
-		// and the real one, which no exposure range spans.
-		float moonExposure = 9.0f;
-		// The moon calibrated to the clear night (weather framework W3.5 step 3): the clear-sky reference's night sunlight
-		// as the full moon where the noon sun stands, Allen's phase law on top; MoonExposure does not apply. Off until
-		// reviewed.
-		bool moonFromClearNight = false;
 		// The moon's disc the sky draws: its mean luminance over a white surface lit by its own light. The game's
 		// moon is drawn about six times wider than the real one, where physically its disc would sit about 1300 times above
 		// that surface, far past the tone curve, so its texture would be lost. Under NAC's moonlight 30 matches the weather's
@@ -158,7 +146,6 @@ namespace cs::features::atmosphere
 		std::tuple{
 			settings::Field{ "SkyBrightness", "Sky brightness", &Settings::skyBrightness, {}, settings::Range{ 0.1f, 4.0f } }.Help("Scale of the physical sky's radiance."),
 			settings::Field{ "AuthoredBlend", "Weather sky colors", &Settings::authoredBlend, {}, settings::Range{ 0.0f, 1.0f } }.Help("0 draws the physical sky; 1 keeps the weather's authored sky colors (NAC, vanilla)."),
-			settings::Field{ "GroundMoonFromModel", "Ground moonlight from the sky model", &Settings::groundMoonFromModel }.Help("By night the moonlight on the ground is this model's moon where you stand: the sky's own moon (the climate's sun at the full moon's share, its phase's and Moon exposure) through the atmosphere to you, so the phase reaches the ground (the weather's night light is the same at every phase) and the haze and a low moon dim and redden it. The clouds' shadows follow the moon at full opacity, from the volumetric clouds' transmittance toward it. The weather's own night light (NAC's) is not used. Needs Sky Sync, Cloud Shadows and the volumetric clouds; the game's light stays without them. Weather framework W3.5, off until reviewed."),
 			settings::Field{ "SunGlare", "Sun glare", &Settings::sunGlare, {}, settings::Range{ 0.0f, 2.0f } }.Help("Scale of the weather's sun glare billboard; the physical sky already holds the aureole."),
 			settings::Field{ "StarBrightness", "Star brightness", &Settings::starBrightness, {}, settings::Range{ 0.0f, 4.0f } }.Help("Scale of the stars after atmospheric extinction."),
 			settings::Field{ "SunDiameter", "Sun diameter", &Settings::sunDiameter, settings::Range{ 0.1f, 5.0f }, settings::Range{ 0.2f, 3.0f } }.Help("Angular diameter of the sun's disc the sky draws (Fix: the sky draws the sun and moon); the real sun is 0.53 degrees."),
@@ -169,8 +156,6 @@ namespace cs::features::atmosphere
 			settings::Field{ "GroundAlbedo", "Ground albedo", &Settings::groundAlbedo, {}, settings::Range{ 0.0f, 1.0f } }.Help("The ground's albedo, one for the whole model: in the sky's multiple scattering, between the ground and a cloud deck's base, and lighting the volumetric clouds' bases from below (the sunlit ground's reflection; weather framework W3.7 merged Cloud ground light into it)."),
 			settings::Field{ "MultipleScattering", "Multiple scattering", &Settings::multipleScattering, {}, settings::Range{ 0.0f, 2.0f } }.Help("Scale of the higher scattering orders."),
 			settings::Field{ "MoonBrightness", "Moon sky brightness", &Settings::moonBrightness, {}, settings::Range{ 0.0f, 10.0f } }.Help("Scale of the moonlit sky against the game's moonlight."),
-			settings::Field{ "MoonExposure", "Moon exposure", &Settings::moonExposure, {}, settings::Range{ 0.0f, 14.0f } }.Help("The moon that lights the sky, the fog and the clouds is the climate's sun at the real full moon's share (1/400000) times its phase's (half moon about a tenth) and this, in EV: no exposure range spans the real moon (18 EV under the sun); 9 puts it at about 1/800 of the sun. The ground keeps the game's moonlight. Not used under Moon from the clear night."),
-			settings::Field{ "MoonFromClearNight", "Moon from the clear night", &Settings::moonFromClearNight }.Help("The moon is calibrated as the sun is: the sun from the climate's clear-sky weather's day sunlight, the moon from the same weather's night sunlight, as the full moon standing where the noon sun stands (a full moon at midnight is about as high as the sun at noon); its phase follows Allen's law (half moon about a tenth, a crescent about a hundredth). The moon then keeps the ratio to the game's lamps, windows and stars their authors gave the night, which no exposure could restore (it acts on the whole frame); Moon exposure is not used. The sky, the fog, the clouds and, with Ground moonlight from the sky model, the ground take this moon. Weather framework W3.5, off until reviewed."),
 			settings::Field{ "MoonDiscBrightness", "Moon disc brightness", &Settings::moonDiscBrightness, settings::Range{ 0.0f, 10000.0f }, settings::Range{ 1.0f, 2000.0f } }.Help("The moon's mean luminance (its phase texture, without the glow the texture paints around it) over a white surface lit by the game's moonlight (Fix: the sky draws the sun and moon). Physically about 1300 at the game's moon size, which would wash its texture out; under NAC's moonlight 30 matches the weather's moon and 50 sits a little brighter with the maria intact."),
 			settings::Field{ "NightAirglow", "Night airglow", &Settings::nightAirglow, {}, settings::Range{ 0.0f, 0.05f } }.Help("Faint sky radiance that keeps moonless nights from going black."),
 			settings::Field{ "SunIlluminance", "Fallback sun illuminance", &Settings::sunIlluminance, {}, settings::Range{ 0.1f, 20.0f } }.Help("Sun illuminance used until the climate's sun has been read (the first frames after a load)."),

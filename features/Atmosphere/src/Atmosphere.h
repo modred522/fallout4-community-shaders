@@ -136,7 +136,7 @@ namespace cs::features
 			// Mean sky luminance: the physical estimate, the one the game's ambient implies, and the smoothed scale.
 			float physicalLuminance = 0.0f;
 			bool groundSunFromModel = false;   // the model's sun lights the ground this frame (W3.4)
-			bool groundMoonFromModel = false;  // GroundMoonFromModel in effect this frame (W3.5)
+			bool groundMoonFromModel = false;  // the model's moon lights the ground this frame (W3.5)
 		};
 
 		Atmosphere() = default;
@@ -157,7 +157,7 @@ namespace cs::features
 			float illuminance = 0.0f;  // the sky's sun above the atmosphere: the climate's clear-sky value
 			float top = 0.0f;          // the same (the weather's grey factor went with the switch-over: the cloud deck takes the light)
 			float noonZ = 0.0f;        // the climate's noon sun height
-			float moonTop = 0.0f;      // the climate's clear night as the full moon above the atmosphere (MoonFromClearNight)
+			float moonTop = 0.0f;      // the climate's clear night as the full moon above the atmosphere (W3.5)
 			float moonEv = 0.0f;       // that moon over the real full moon (the sun's top at its share), in EV
 			const RE::TESWeather* reference = nullptr;
 		};

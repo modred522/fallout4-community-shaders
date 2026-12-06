@@ -41,9 +41,6 @@ namespace cs::features::sky_sync
 		float HorizonFadeHours = 0.7f;
 		float HorizonFadeElevation = 7.0f;
 		float HorizonElevation = -1.0f;
-		float NewMoonIntensity = 0.05f;
-		float CrescentMoonIntensity = 0.25f;
-		float FullMoonIntensity = 1.0f;
 		// Editor IDs; Skyrim's constant-light realms have no FO4 equivalent.
 		settings::StringList DisabledWorldspaces;
 	};
@@ -65,9 +62,6 @@ namespace cs::features::sky_sync
 			settings::Field{ "HorizonFadeHours", "Moonlight Fade Duration", &Settings::HorizonFadeHours, settings::Range{ 0.0f, kMaxHorizonFadeHours } }.Help("How long (in game hours) moonlight takes to fade in once a moon casts shadows."),
 			settings::Field{ "HorizonFadeElevation", "Horizon Fade Elevation", &Settings::HorizonFadeElevation, settings::Range{ 0.0f, kMaxHorizonFadeElevation } }.Help("Height above the horizon at which the sun or moon light starts fading out. Higher = longer fade."),
 			settings::Field{ "HorizonElevation", "Effective Horizon", &Settings::HorizonElevation, settings::Range{ kMinHorizonElevation, 0.0f } }.Help("Elevation treated as the horizon, where light fades to zero and the sun and moons hand over. Lower it to let the light fade out slightly below the visible horizon."),
-			settings::Field{ "NewMoonIntensity", "New Moon Intensity", &Settings::NewMoonIntensity, settings::Range{ 0.0f, 1.0f } },
-			settings::Field{ "CrescentMoonIntensity", "Crescent Intensity", &Settings::CrescentMoonIntensity, settings::Range{ 0.0f, 1.0f } },
-			settings::Field{ "FullMoonIntensity", "Full Moon Intensity", &Settings::FullMoonIntensity, settings::Range{ 0.0f, 1.0f } },
 			settings::StringListField<Settings>{ "DisabledWorldspaces", "Disabled Worldspaces", &Settings::DisabledWorldspaces }.Help("Sky Sync leaves lighting to vanilla in these worldspaces.") }
 	};
 }

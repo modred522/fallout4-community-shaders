@@ -354,19 +354,17 @@ namespace cs::features
 		}
 
 		// The sky's sun and moon above the atmosphere, once per climate from the records (ReadFixedSun); while the climate's
-		// sun cannot be read (a menu, a load) the last ones stay. The moon is the same sun, the weather's grey included, at
-		// the real full moon's share times its phase's and the exposure, so nothing depends on the hour or a load. The game's
-		// own sunlight and moonlight are never read (W3.1).
+		// sun cannot be read (a menu, a load) the last ones stay, so nothing depends on the hour or a load. The game's own
+		// sunlight and moonlight are never read (W3.1).
 		_fixedSun = ReadFixedSun();
 		if (_fixedSun.valid) {
 			_inputs.sunIlluminance = _fixedSun.illuminance;
 			if (const auto* sky = RE::Sky::GetSingleton()) {
 				const float phase = MoonPhaseShare(cs::engine::moon::GetPhase(*sky));
-				// MoonFromClearNight (W3.5 step 3): the climate's clear night as the full moon, with the weather's grey factor as
-				// the sun has it; else the sun at the real full moon's share and the exposure.
-				_inputs.moonIlluminance = _settings.moonFromClearNight && _fixedSun.moonTop > 0.0f ?
-				                              _fixedSun.moonTop * phase :
-				                              _fixedSun.illuminance * kFullMoonShare * phase * std::exp2(_settings.moonExposure);
+				// The moon is calibrated as the sun is (W3.5 step 3; the default since W3's switch-over): the climate's clear night
+				// as the full moon, times its phase's share (Allen's phase law). A climate whose records hold no clear night gets
+				// the real full moon, the sun at its share.
+				_inputs.moonIlluminance = (_fixedSun.moonTop > 0.0f ? _fixedSun.moonTop : _fixedSun.illuminance * kFullMoonShare) * phase;
 			}
 		}
 
@@ -397,12 +395,12 @@ namespace cs::features
 			groundSun.light = RE::NiColor{ _groundSunLight[0], _groundSunLight[1], _groundSunLight[2] };
 			groundSun.share = modelShare;
 		}
-		// GroundMoonFromModel (W3.5 step 2): by night the ground's moonlight is this model's moon at the camera, the sky's own
+		// By night the ground's moonlight is this model's moon at the camera (W3.5 step 2; the default since W3's switch-over),
+		// the sky's own
 		// (BuildParams: the moon above the atmosphere UpdateInputs gives, with its phase) through the atmosphere to
 		// the camera, set outright by Sky Sync as the sun is; the game's night light is the weather's, the same at every
 		// phase. The clouds take their share as the sun's: shadows at full opacity, traced toward the moon (WriteSharedData).
-		const bool modelMoon = _settings.groundMoonFromModel && !_inputs.interior && _fixedSun.valid && skySync->IsEnabled() && shadows->IsEnabled() &&
-		                       CloudLayersReplaced() > 0.0f;
+		const bool modelMoon = !_inputs.interior && _fixedSun.valid && skySync->IsEnabled() && shadows->IsEnabled() && CloudLayersReplaced() > 0.0f;
 		_inputs.groundMoonFromModel = modelMoon;
 		SkySync::SunlightAdjust groundMoon;
 		_groundMoonLight = {};

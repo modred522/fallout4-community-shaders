@@ -506,7 +506,7 @@ namespace cs::features
 
 	void Atmosphere::WriteSharedData(cs::render::SharedFeatureDataCB&, cs::render::FO4SharedDataCB& a_fo4)
 	{
-		// GroundMoonFromModel: by night the clouds' shadows follow the moon that lights the ground. The host's sun disc
+		// By night the clouds' shadows follow the moon that lights the ground (W3.5). The host's sun disc
 		// direction is the cloud shadows' (the shadow cube kernel traces toward it, the surfaces look the cube up along it),
 		// and by night it points below the horizon.
 		if (_inputs.groundMoonFromModel && _inputs.moonVisible && SkySync::GetSingleton()->LightsFromMoon())

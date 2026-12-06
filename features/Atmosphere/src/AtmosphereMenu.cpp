@@ -46,10 +46,8 @@ namespace cs::features
 			} else {
 				dmui::ui::TextDisabled("No clear-sky reference in this climate: the last sun stays.");
 			}
-			field(&Settings::groundMoonFromModel);
-			if (_settings.groundMoonFromModel)
-				dmui::ui::TextDisabled("%s", _inputs.groundMoonFromModel ? std::format("Ground moon from the model: {:.5f} {:.5f} {:.5f}", _groundMoonLight[0], _groundMoonLight[1], _groundMoonLight[2]).c_str() :
-																		   "Ground moon from the model: needs Sky Sync, Cloud Shadows and the volumetric clouds; the game's light stays.");
+			dmui::ui::TextDisabled("%s", _inputs.groundMoonFromModel ? std::format("Ground moon from the model: {:.5f} {:.5f} {:.5f}", _groundMoonLight[0], _groundMoonLight[1], _groundMoonLight[2]).c_str() :
+																	   "Ground moon from the model: needs Sky Sync, Cloud Shadows and the volumetric clouds; the game's light stays.");
 			dmui::ui::TextDisabled("%s", _modelAmbientActive ? std::format("Ambient from the model: up {:.3f} {:.3f} {:.3f}, down {:.3f} {:.3f} {:.3f}", _modelAmbient[12], _modelAmbient[13], _modelAmbient[14], _modelAmbient[15], _modelAmbient[16], _modelAmbient[17]).c_str() :
 															   "Ambient from the model: needs Sky Sync and the sky's light read back; the game's ambient stays.");
 			dmui::ui::TextDisabled("%s", _inputs.groundSunFromModel ? std::format("Ground sun from the model: {:.3f} {:.3f} {:.3f}", _groundSunLight[0], _groundSunLight[1], _groundSunLight[2]).c_str() :
@@ -60,9 +58,7 @@ namespace cs::features
 			field(&Settings::sunDiscBrightness, { .format = "%.0f", .flags = dmui::ui::SliderFlags::kLogarithmic });
 			field(&Settings::sunGlare, { .format = "%.2f" });
 			field(&Settings::moonBrightness, { .format = "%.2f" });
-			field(&Settings::moonExposure, { .format = "%.1f EV" });
-			field(&Settings::moonFromClearNight);
-			if (_settings.moonFromClearNight && _fixedSun.valid && _fixedSun.moonTop > 0.0f)
+			if (_fixedSun.valid && _fixedSun.moonTop > 0.0f)
 				dmui::ui::TextDisabled("%s", std::format("Full moon from the clear night {:.5f}: {:.1f} EV over the real full moon", _fixedSun.moonTop, _fixedSun.moonEv).c_str());
 			field(&Settings::moonDiscBrightness, { .format = "%.1f", .flags = dmui::ui::SliderFlags::kLogarithmic });
 			field(&Settings::starBrightness, { .format = "%.2f" });
