@@ -179,7 +179,7 @@ namespace Atmosphere
 		HeightFog(a_offset, a_authored, a_overSky, a_transmittance, a_inscatter);
 	}
 
-	// Covered weathers outdoors follow the stock fog where a site computes it: its amount (a_stockAmount, negative when
+	// The weathers that keep their layers (keep_layers) follow the stock fog where a site computes it: its amount (a_stockAmount, negative when
 	// the site has none) and its final color (a_stockColor: sun or moon glow and the stock's gray modulation, which keeps
 	// lit surfaces readable) replace the fitted model's authored share; the model keeps the physical share and the local
 	// lights. The fitted curve cannot follow every stock term (the near ramp, height blends, the gray modulation), and NAC's
@@ -199,7 +199,7 @@ namespace Atmosphere
 		a_transmittance = transmittance;
 	}
 
-	// Covered weathers outdoors: the authored fog color becomes the sky along the view (the stock's gray modulation kept
+	// The weathers that keep their layers: the authored fog color becomes the sky along the view (the stock's gray modulation kept
 	// on top), so far surfaces fade into the authored sky behind them. The stock fog color is one color for the whole
 	// view; under NAC's night fog it stood brighter than the sky behind the buildings. a_hasColor: a_color is the surface.
 	void SkyMatch(float3 a_offset, float a_distance, float3 a_color, bool a_hasColor, inout float3 a_authored, inout float3 a_stockColor)

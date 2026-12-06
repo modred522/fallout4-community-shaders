@@ -146,7 +146,7 @@ float ValueNoise(float3 a_x)
 		const float3 physical = Atmosphere::FogLight(f, view, Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, sunDir.z),
 			Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, moonDir.z), clouds, Atmosphere::DeckShadow(f, heightKm, f.deckMoon.x), shadow, ambient, layer,
 			p.groundAlbedo);
-		// Covered weathers' authored share is the consumers' (with the stock fog color at each site); the volume keeps
+		// The kept weathers' authored share is the consumers' (with the stock fog color at each site); the volume keeps
 		// the physical share and the local lights.
 		light = physical * (1.0 - f.authoredShare);
 

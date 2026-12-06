@@ -86,7 +86,7 @@ namespace cs::features
 		_aerialValid.store(true, std::memory_order_release);
 
 		const bool volumetric = _settings.volumetric && _injectCS && _integrateCS && _ambient;
-		// The froxels carry the sun's and moon's scattering for the physical share only; the authored share (covered
+		// The froxels carry the sun's and moon's scattering for the physical share only; the authored share (the kept
 		// weathers) keeps the weather's authored godrays, part of its look like its fog color.
 		const float authoredShare = std::clamp(_params[ATMOSPHERE_ROW_AUTHORED].w, 0.0f, 1.0f);
 		SkySync::GetSingleton()->RequestGodrayScale(volumetric && _froxelValid.load(std::memory_order_acquire) ? std::lerp(_settings.nativeGodrays, 1.0f, authoredShare) : 1.0f);
