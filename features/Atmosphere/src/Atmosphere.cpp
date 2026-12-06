@@ -215,9 +215,6 @@ namespace cs::features
 		auto inject = Compile("Atmosphere/FroxelInject.CS", "CS_FroxelInject", kFroxelPath, froxelDefines);
 		auto integrate = Compile("Atmosphere/FroxelIntegrate.CS", "CS_FroxelIntegrate", kFroxelPath, froxelDefines);
 		auto skyFog = Compile("Atmosphere/SkyFogCube.CS", "CS_SkyFogCube", kSkyFogPath);
-		// CloudLitSun's only: without it the switch does nothing, the other passes run.
-		if (auto cloudMean = Compile("Atmosphere/CloudOcclusionMean.CS", "CS_CloudOcclusionMean", kCloudsPath))
-			_cloudMeanCS = std::move(cloudMean);
 		// At startup a missing pass turns its consumer off; a reload keeps the previous set unless all compile.
 		const bool complete = transmittance && multiScattering && skyView && ambient && aerial && inject && integrate && skyFog;
 		if (!complete && _transmittanceCS)
@@ -338,33 +335,6 @@ namespace cs::features
 			L->warn("Sky & Atmosphere: the fog passes did not compile; the stock fog stays.");
 		_cloudMap = cs::render::CreateComputeTexture(kCloudMapSize, kCloudMapSize, DXGI_FORMAT_R16_FLOAT, "Atmosphere/CloudShadowMap");
 		{
-			// CloudLitSun's means: two floats, and staging copies to read them back without waiting.
-			_cloudMeanCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<atmosphere::CloudMeanConstants>());
-			_cloudMeanCB->SetName("Atmosphere/CloudOcclusionMean.Buffer");
-			D3D11_BUFFER_DESC mean{};
-			mean.ByteWidth = 2 * sizeof(float);
-			mean.Usage = D3D11_USAGE_DEFAULT;
-			mean.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
-			D3D11_UNORDERED_ACCESS_VIEW_DESC meanUAV{};
-			meanUAV.Format = DXGI_FORMAT_R32_FLOAT;
-			meanUAV.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-			meanUAV.Buffer.NumElements = 2;
-			D3D11_BUFFER_DESC staging{};
-			staging.ByteWidth = 2 * sizeof(float);
-			staging.Usage = D3D11_USAGE_STAGING;
-			staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-			bool created = SUCCEEDED(a_device->CreateBuffer(&mean, nullptr, _cloudMeanBuffer.put())) &&
-			               SUCCEEDED(a_device->CreateUnorderedAccessView(_cloudMeanBuffer.get(), &meanUAV, _cloudMeanUAV.put()));
-			for (auto& buffer : _cloudMeanStaging)
-				created = created && SUCCEEDED(a_device->CreateBuffer(&staging, nullptr, buffer.put()));
-			if (created) {
-				cs::render::annotation::SetName(_cloudMeanBuffer.get(), "Atmosphere/CloudOcclusionMean");
-			} else {
-				_cloudMeanUAV = nullptr;
-				L->warn("Sky & Atmosphere: the cloud occlusion mean buffers failed; Sunlight through the clouds does nothing.");
-			}
-		}
-		{
 			const D3D11_TEXTURE2D_DESC skyFog{
 				.Width = kSkyFogSize,
 				.Height = kSkyFogSize,
@@ -476,11 +446,11 @@ namespace cs::features
 		if (_snapFrames > 0)
 			--_snapFrames;
 		CS_LOG_EVERY_MS(L, 3000, spdlog::level::info,
-			"Sky & Atmosphere: hour {:.2f}, sun ({:.3f}, {:.3f}, {:.3f}) illuminance {:.3f}, light z {:.3f}, moon z {:.3f} illuminance {:.4f} ({}), camera {:.3f} km, visibility {:.2f}, haze {:.2f}, climate {:.2f}-{:.2f} / {:.2f}-{:.2f}, lift {:.1f} deg, sky luminance physical {:.4f} ambient {:.4f} scale {:.2f}, ground sun x{:.2f} gain {:.2f} (cloud occlusion {:.2f} contrast {:.2f}, opacity {:.2f})",
+			"Sky & Atmosphere: hour {:.2f}, sun ({:.3f}, {:.3f}, {:.3f}) illuminance {:.3f}, light z {:.3f}, moon z {:.3f} illuminance {:.4f} ({}), camera {:.3f} km, visibility {:.2f}, haze {:.2f}, climate {:.2f}-{:.2f} / {:.2f}-{:.2f}, lift {:.1f} deg, sky luminance physical {:.4f} ambient {:.4f} scale {:.2f}, ground sun {} ({:.3f}, {:.3f}, {:.3f})",
 			_inputs.gameHour, _inputs.sunDir.x, _inputs.sunDir.y, _inputs.sunDir.z, _inputs.sunIlluminance, _inputs.lightZ, _inputs.moonDir.z,
 			_inputs.moonIlluminance, _inputs.moonVisible ? "visible" : "hidden", _inputs.cameraAltitudeKm, _inputs.visibility, _inputs.weatherHaze,
 			_inputs.sunriseBegin, _inputs.sunriseEnd, _inputs.sunsetBegin, _inputs.sunsetEnd, _inputs.twilightLift * 180.0f / kPi,
-			_inputs.physicalLuminance, _inputs.ambientSkyLuminance, _inputs.brightnessScale, _inputs.groundSunScale, _inputs.groundSunGain, _cloudOcclusion, _cloudContrast, _cloudLitOpacity);
+			_inputs.physicalLuminance, _inputs.ambientSkyLuminance, _inputs.brightnessScale, _inputs.groundSunFromModel ? "model" : "game", _groundSunLight[0], _groundSunLight[1], _groundSunLight[2]);
 		// AmbientFromModel's check: the model's up and down colours, against the ambient the weather line logs (the engine's
 		// directional ambient facing up, which under the switch is the model's up colour).
 		if (_modelAmbientActive)
@@ -530,7 +500,6 @@ namespace cs::features
 	void Atmosphere::OnPreComposite()
 	{
 		RenderClouds();
-		UpdateCloudOcclusionMean();
 		RenderFog();
 		UpdateBrightSources();
 	}

@@ -153,16 +153,10 @@ namespace cs::features
 	{
 		SkySync::GetSingleton()->SetSunlightAdjust({});
 		CloudShadows::GetSingleton()->RequestOpacity(0.0f, 0.0f);
-		_cloudOcclusionFresh = true;
 	}
 
 	void Atmosphere::UpdateInputs()
 	{
-		const float delta = [] {
-			const auto* timer = RE::BSTimer::GetSingleton();
-			return timer ? (std::max)(timer->realTimeDelta, 0.0f) : 0.0f;
-		}();
-
 		if (const auto camera = cs::engine::GetCapturedWorldCameraRecord()) {
 			_inputs.cameraZKm = cs::engine::CameraWorldOrigin(*camera).z * kUnitsToKm;
 			_inputs.cameraAltitudeKm = (std::max)(_inputs.cameraZKm, 0.002f);
@@ -369,7 +363,6 @@ namespace cs::features
 		// sun cannot be read (a menu, a load) the last ones stay. The moon is the same sun, the weather's grey included, at
 		// the real full moon's share times its phase's and the exposure, so nothing depends on the hour or a load. The game's
 		// own sunlight and moonlight are never read (W3.1).
-		_inputs.groundSunGain = SkySync::GetSingleton()->AppliedSunlightGain();
 		_fixedSun = ReadFixedSun();
 		if (_fixedSun.valid) {
 			_inputs.sunIlluminance = _fixedSun.illuminance;
@@ -383,67 +376,17 @@ namespace cs::features
 			}
 		}
 
-		// GroundSunFromModel (W3.4 step 1): the ground's sun is this model's sun at the camera, the sky's own (the climate's
-		// calibrated sun with its grey factor while no cloud deck stands for the clouds, at the height BuildParams gave the
-		// sky's: the twilight lift raises both) through the atmosphere to the camera, set outright by Sky Sync. The clouds
-		// take their share as Cloud Shadows' shadows at full opacity: the volumetric layer fills them with its own
+		// The ground's sun is this model's sun at the camera (W3.4; the default since W3's switch-over): the sky's own (the
+		// climate's calibrated sun above the atmosphere, at the height BuildParams gave the sky's: the twilight lift raises
+		// both) through the atmosphere to the camera, set outright by Sky Sync. The clouds take their share as Cloud Shadows' shadows at full opacity: the volumetric layer fills them with its own
 		// transmittance to the sun (UE's cloud shadow on surfaces at strength 1), so a deck lets no direct sun through and
 		// broken clouds cast their shadows. Without Sky Sync, Cloud Shadows or that layer the game's light stays. The fog
-		// takes the same light (Sky Sync reports no gain for it). GroundSunTint and CloudLitSun, its stand-ins, step aside
-		// under it.
+		// takes the same light.
 		auto* shadows = CloudShadows::GetSingleton();
 		auto* skySync = SkySync::GetSingleton();
-		const bool modelSun = _settings.groundSunFromModel && !_inputs.interior && _fixedSun.valid && skySync->IsEnabled() && shadows->IsEnabled() &&
-		                      CloudLayersReplaced() > 0.0f;
+		const bool modelSun = !_inputs.interior && _fixedSun.valid && skySync->IsEnabled() && shadows->IsEnabled() && CloudLayersReplaced() > 0.0f;
 		_inputs.groundSunFromModel = modelSun;
-
-		// GroundSunTint (W2 七.2 item 3b): the ground's sunlight toward the hue of this model's sun at the camera, its color
-		// above the atmosphere through the transmittance to it; Sky Sync keeps the light's luminance.
 		SkySync::SunlightAdjust groundSun;
-		if (!modelSun && _settings.groundSunTint > 0.0f && !_inputs.interior && _inputs.sunDir.z > 0.0f) {
-			// The sun above the atmosphere is white, so its hue at the camera is the transmittance's.
-			const auto [r, g, b] = TransmittanceRgb(_inputs.cameraAltitudeKm, _inputs.sunDir.z,
-				MakeMedium(_settings, _inputs.weatherHaze, _inputs.aerosolFromDescription ? &_inputs.aerosol : nullptr));
-			if (const float y = Luminance(r, g, b); y > 1e-6f) {
-				groundSun.hue = RE::NiColor{ r / y, g / y, b / y };
-				groundSun.hueShare = (std::min)(_settings.groundSunTint, 1.0f);
-			}
-		}
-
-		// CloudLitSun (W2 七.2 item 3c): the ground's sun is the clear sky's through the clouds overhead, its mean the
-		// weather's: today the weather's dimmed sunlight is shadowed again at the weather's opacity. From Cloud Shadows'
-		// occlusion around the camera (its mean and the mean of its square, read back from the GPU): a broken field (all or
-		// nothing) casts its full shadow, an even cover none (an even shadow only dims, which the weather's sunlight already
-		// does), the contrast between; the light rises so its mean under that shadow moves from today's toward the weather's
-		// own by the share, never above the clear sky's sun at this hour, nor dimmed. It fades out toward the horizon, where
-		// the shadow lookups end.
-		float cloudLitShare = 0.0f;
-		const float occlusionRead = _cloudOcclusionRead.load(std::memory_order_relaxed);
-		if (!modelSun && occlusionRead >= 0.0f && _settings.cloudLitSun > 0.0f && !_inputs.interior && shadows->IsEnabled() && skySync->IsEnabled()) {
-			const float squareRead = _cloudOcclusionSquareRead.load(std::memory_order_relaxed);
-			const float blend = _cloudOcclusionFresh || _snapFrames > 0 ? 1.0f : 1.0f - std::exp(-delta / 2.0f);
-			_cloudOcclusion = std::lerp(_cloudOcclusion, occlusionRead, blend);
-			_cloudOcclusionSquare = std::lerp(_cloudOcclusionSquare, squareRead, blend);
-			_cloudOcclusionFresh = false;
-			cloudLitShare = (std::min)(_settings.cloudLitSun, 1.0f) * SmoothStep(0.02f, 0.08f, _inputs.sunDir.z);
-		} else {
-			_cloudOcclusionFresh = true;
-		}
-		_inputs.groundSunScale = 1.0f;
-		_cloudLitOpacity = 0.0f;
-		if (cloudLitShare > 0.0f) {
-			const float occlusion = _cloudOcclusion;
-			const float spread = occlusion * (1.0f - occlusion);  // the variance of an all-or-nothing field of this mean
-			_cloudContrast = spread > 1e-4f ? std::clamp((_cloudOcclusionSquare - occlusion * occlusion) / spread, 0.0f, 1.0f) : 0.0f;
-			_cloudLitOpacity = _cloudContrast;
-			const float weatherOpacity = shadows->GetWeatherOpacity();
-			const float todayMean = 1.0f - occlusion * weatherOpacity;
-			const float mean = 1.0f - occlusion * std::lerp(weatherOpacity, _cloudLitOpacity, cloudLitShare);
-			const float ratio = cs::weather::Current().daylight.LinearRatio();  // this weather's sunlight over the clear sky's
-			const float limit = ratio > 1e-4f ? (std::max)(1.0f / ratio, 1.0f) : 1.0f;
-			_inputs.groundSunScale = std::clamp(std::lerp(todayMean, 1.0f, cloudLitShare) / (std::max)(mean, 1e-3f), 1.0f, limit);
-		}
-		groundSun.scale = _inputs.groundSunScale;
 		// The model's share of the ground's light (W3.7): the weathers that keep their authored sky (keep_layers) keep the
 		// light their author gave the ground under it, as their sky, 2D layers and fog stay authored by the same share; the
 		// ground is lit by the sky as drawn (UE's real-time sky capture, HDRP's ambient probe), and the drawn sky is theirs.
@@ -456,7 +399,6 @@ namespace cs::features
 				MakeMedium(_settings, _inputs.weatherHaze, _inputs.aerosolFromDescription ? &_inputs.aerosol : nullptr));
 			for (int k = 0; k < 3; ++k)
 				_groundSunLight[k] = _inputs.sunIlluminance * transmittance[k];
-			groundSun = {};
 			groundSun.absolute = true;
 			groundSun.light = RE::NiColor{ _groundSunLight[0], _groundSunLight[1], _groundSunLight[2] };
 			groundSun.share = modelShare;
@@ -482,7 +424,7 @@ namespace cs::features
 		// Full opacity while the ground's direct light is the model's: the sun's by day, the moon's by night (Sky Sync knows
 		// which body lights the ground).
 		const bool modelLight = skySync->LightsFromMoon() ? modelMoon : modelSun;
-		shadows->RequestOpacity(modelLight ? 1.0f : _cloudLitOpacity, modelLight ? 1.0f : cloudLitShare);
+		shadows->RequestOpacity(modelLight ? 1.0f : 0.0f, modelLight ? 1.0f : 0.0f);
 		skySync->SetSunlightAdjust(groundSun);
 		skySync->SetMoonlightAdjust(groundMoon);
 

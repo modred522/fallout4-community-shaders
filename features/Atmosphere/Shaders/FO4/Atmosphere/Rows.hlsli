@@ -65,7 +65,7 @@
 // The sun and moon the sky draws itself (FO4/Atmosphere/Sky.hlsli Sun and Moon): x the sun disc's mean luminance and y
 // the full texture moon's, above the atmosphere (FO4 units), z 1 while the sky draws them (outdoors), w reserved.
 #define ATMOSPHERE_ROW_CELESTIAL 22
-// x what Sky & Atmosphere's CloudLitSun did to the ground's sunlight, less 1 (0 off), for the fog it lights; y the share of
+// x free (CloudLitSun's gain on the ground's sunlight, gone in W3's switch-over); y the share of
 // the sky's diffuse light the cloud deck passes (features/Atmosphere/src/CloudDeck.h SkyTransmittance; 1 without the
 // switch); z 1 while the cloud deck model runs (outdoors; weather framework W3.2); w free (ModelFog's, gone in W3's
 // switch-over). (The sun

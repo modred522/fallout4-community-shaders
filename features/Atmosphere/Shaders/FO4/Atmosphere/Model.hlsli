@@ -90,7 +90,6 @@ namespace Atmosphere
 		float3 sunDisc;          // the drawn sun disc's direction (without the twilight lift)
 		float sunRadius;         // its angular radius (radians)
 		float sunLuminance;      // the sun disc's mean luminance above the atmosphere (FO4 units)
-		float groundSunGain;     // the ground's sunlight over this sun's (CloudLitSun; 1 off), which the fog takes
 		float moonLuminance;     // the full texture moon's mean luminance above the atmosphere (FO4 units)
 		bool celestialBodies;    // the sky draws the sun and moon itself (outdoors; Sky.hlsli Sun, Moon)
 		// The cloud deck (W3.2; FO4/Atmosphere/Deck.hlsli).
@@ -146,7 +145,6 @@ namespace Atmosphere
 		f.sunDisc = a[ATMOSPHERE_ROW_SUN_DISC].xyz;
 		f.sunRadius = a[ATMOSPHERE_ROW_SUN_DISC].w;
 		f.sunLuminance = a[ATMOSPHERE_ROW_CELESTIAL].x;
-		f.groundSunGain = 1.0 + a[ATMOSPHERE_ROW_LIGHT_SCALES].x;
 		f.deckSkyTransmittance = a[ATMOSPHERE_ROW_LIGHT_SCALES].y;
 		f.deckModel = a[ATMOSPHERE_ROW_LIGHT_SCALES].z > 0.5;
 		f.moonLuminance = a[ATMOSPHERE_ROW_CELESTIAL].y;

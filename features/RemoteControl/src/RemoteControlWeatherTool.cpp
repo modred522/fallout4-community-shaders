@@ -150,7 +150,7 @@ namespace cs::features::remote_control
 		{
 			Json result{ { "times", Json::array() }, { "ambiguous", a_daylight.phase.ambiguous }, { "sunlight", a_daylight.sunlight },
 				{ "clear", a_daylight.clear ? Json(engine::WeatherKey(a_daylight.clear)) : Json(nullptr) }, { "clearFromPacks", a_daylight.clearFromPacks },
-				{ "clearSunlight", a_daylight.clearSunlight }, { "linearRatio", a_daylight.LinearRatio() },
+				{ "clearSunlight", a_daylight.clearSunlight },
 				{ "sunlightColor", Json::array({ a_daylight.sunlightColor.r, a_daylight.sunlightColor.g, a_daylight.sunlightColor.b }) },
 				{ "clearSunlightColor", Json::array({ a_daylight.clearSunlightColor.r, a_daylight.clearSunlightColor.g, a_daylight.clearSunlightColor.b }) },
 				{ "daySunlight", a_daylight.daySunlight }, { "clearDaySunlight", a_daylight.clearDaySunlight }, { "clearNightSunlight", a_daylight.clearNightSunlight }, { "dayRatio", a_daylight.DayRatio() },

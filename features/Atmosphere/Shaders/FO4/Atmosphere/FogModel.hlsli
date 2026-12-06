@@ -165,8 +165,8 @@ namespace Atmosphere
 		const float2 scattering = FogScattering(a_frame, a_layer.droplets);
 		const float g = a_frame.fogLayer.z;
 		const float sunCos = dot(a_view, a_frame.skySun), moonCos = dot(a_view, a_frame.moonDirection);
-		// The ground's sunlight (CloudLitSun's gain on it included), as the surfaces take it, at normal incidence.
-		const float3 sunBeam = a_frame.sunIlluminance * a_frame.groundSunGain * a_sunTransmittance * a_cloudShadow;
+		// The ground's sunlight, as the surfaces take it, at normal incidence.
+		const float3 sunBeam = a_frame.sunIlluminance * a_sunTransmittance * a_cloudShadow;
 		const float3 moonBeam = a_frame.moonIlluminance * a_moonTransmittance * a_moonCloudShadow;
 		const float3 sunPass = SlabPassage(a_layer.above, g, a_frame.skySun.z);
 		const float3 moonPass = SlabPassage(a_layer.above, g, a_frame.moonDirection.z);

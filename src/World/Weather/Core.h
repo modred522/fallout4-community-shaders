@@ -76,17 +76,9 @@ namespace cs::weather
 			return 0.2126f * linear(a_color.r) + 0.7152f * linear(a_color.g) + 0.0722f * linear(a_color.b);
 		}
 
-		// Two ratios of this weather's sunlight over the clear sky's, both as light, for two uses (0 when either is unknown).
-		// By day, from the records: the fixed calibration's grey factor, a stand-in for its clouds until the cloud decks (W3).
+		// This weather's sunlight over the clear sky's by day, as light, from the records (0 when either is unknown): the
+		// fixed calibration's grey factor, a stand-in for its clouds until the cloud decks (W3).
 		[[nodiscard]] float DayRatio() const noexcept { return clearDaySunlight > 0.0f ? daySunlight / clearDaySunlight : 0.0f; }
-
-		// This frame's, at the same color times, as the ground receives it: the measured calibration's SunFromClearSky and
-		// CloudLitSun's limit.
-		[[nodiscard]] float LinearRatio() const noexcept
-		{
-			const float reference = clearSunlight > 0.0f ? LinearLuminance(clearSunlightColor) : 0.0f;
-			return reference > 0.0f ? LinearLuminance(sunlightColor) / reference : 0.0f;
-		}
 	};
 
 	// This frame's weather.

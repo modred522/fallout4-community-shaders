@@ -57,13 +57,6 @@ namespace cs::features::atmosphere
 	};
 	static_assert(sizeof(CloudLayerShadowConstants) == 48);
 
-	// CloudMean (b1), FO4/Atmosphere/CloudsCS.hlsl CS_CloudOcclusionMean (Sky & Atmosphere's CloudLitSun).
-	struct alignas(16) CloudMeanConstants
-	{
-		float sun[4];  // MeanSun: xyz unit direction to the sun, w the square's side (world units)
-	};
-	static_assert(sizeof(CloudMeanConstants) == 16);
-
 	// CloudNoise (b0), FO4/Atmosphere/CloudNoiseCS.hlsl.
 	struct alignas(16) CloudNoiseConstants
 	{

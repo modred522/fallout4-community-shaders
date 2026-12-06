@@ -46,9 +46,6 @@ namespace cs::features
 			} else {
 				dmui::ui::TextDisabled("No clear-sky reference in this climate: the last sun stays.");
 			}
-			field(&Settings::groundSunTint, { .format = "%.2f" });
-			field(&Settings::cloudLitSun, { .format = "%.2f" });
-			field(&Settings::groundSunFromModel);
 			field(&Settings::ambientFromModel);
 			field(&Settings::groundMoonFromModel);
 			if (_settings.groundMoonFromModel)
@@ -57,11 +54,8 @@ namespace cs::features
 			if (_settings.ambientFromModel)
 				dmui::ui::TextDisabled("%s", _modelAmbientActive ? std::format("Ambient from the model: up {:.3f} {:.3f} {:.3f}, down {:.3f} {:.3f} {:.3f}", _modelAmbient[12], _modelAmbient[13], _modelAmbient[14], _modelAmbient[15], _modelAmbient[16], _modelAmbient[17]).c_str() :
 																   "Ambient from the model: needs Sky Sync and the sky's light read back; the game's ambient stays.");
-			if (_settings.groundSunFromModel)
-				dmui::ui::TextDisabled("%s", _inputs.groundSunFromModel ? std::format("Ground sun from the model: {:.3f} {:.3f} {:.3f}", _groundSunLight[0], _groundSunLight[1], _groundSunLight[2]).c_str() :
-																		  "Ground sun from the model: needs Sky Sync, Cloud Shadows and the volumetric clouds; the game's light stays.");
-			if (_live.Draft().cloudLitSun > 0.0f || _settings.cloudLitSun > 0.0f)
-				dmui::ui::TextDisabled("%s", std::format("Clouds around you: occlusion {:.2f}, contrast {:.2f}; shadow opacity {:.2f}, sunlight x{:.2f}", _cloudOcclusion, _cloudContrast, _cloudLitOpacity, _inputs.groundSunScale).c_str());
+			dmui::ui::TextDisabled("%s", _inputs.groundSunFromModel ? std::format("Ground sun from the model: {:.3f} {:.3f} {:.3f}", _groundSunLight[0], _groundSunLight[1], _groundSunLight[2]).c_str() :
+																	  "Ground sun from the model: needs Sky Sync, Cloud Shadows and the volumetric clouds; the game's light stays.");
 			field(&Settings::authoredBrightness, { .format = "%.2f" });
 		}
 		if (const ui::Section section{ "atmosphere-celestial", "Sun, Moon & Stars" }; section) {

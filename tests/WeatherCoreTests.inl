@@ -227,7 +227,7 @@ namespace
 		CHECK(std::ranges::none_of(atmosphere::kWeatherArtVariables, [](std::string_view a_key) { return std::ranges::find(atmosphere::kWeatherOldPaths, a_key) != atmosphere::kWeatherOldPaths.end(); }));
 		const cs::weather::Block<std::remove_cv_t<decltype(atmosphere::kSchema)>> sky{ "atmosphere", atmosphere::kSchema, atmosphere::kWeatherVariables,
 			{ .art = atmosphere::kWeatherArtVariables, .oldPaths = atmosphere::kWeatherOldPaths } };
-		CHECK(sky.KindOf("SkyBrightness") == VariableKind::kArt && sky.KindOf("GroundSunTint") == VariableKind::kOldPath && sky.KindOf("GroundAlbedo") == VariableKind::kPhysical);
+		CHECK(sky.KindOf("SkyBrightness") == VariableKind::kArt && sky.KindOf("AuthoredBlend") == VariableKind::kOldPath && sky.KindOf("GroundAlbedo") == VariableKind::kPhysical);
 		cs::weather::Block<std::remove_cv_t<decltype(ibl::kWeatherSchema)>> light{ "ibl", ibl::kWeatherSchema, ibl::kWeatherVariables, { .rest = VariableKind::kArt } };
 		cs::weather::Block<std::remove_cv_t<decltype(cs::weather::kDescriptionSchema)>> clouds{ "description", cs::weather::kDescriptionSchema, cs::weather::kDescriptionVariables,
 			{ .art = cs::weather::kDescriptionArtVariables } };

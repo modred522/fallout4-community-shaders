@@ -93,28 +93,6 @@ namespace cs::features
 			a_postprocess.intensity += a_weight * data.intensity;
 		}
 
-		// A sky color's (gamma) luminance as light (pow 2.2, as the deferred sun pass takes the directional light).
-		float LuminanceAsLight(const RE::NiColor& a_color)
-		{
-			const auto linear = [](float a_value) { return std::pow((std::max)(a_value, 0.0f), 2.2f); };
-			return 0.2126f * linear(a_color.r) + 0.7152f * linear(a_color.g) + 0.0722f * linear(a_color.b);
-		}
-
-		// A sky color (gamma, as the engine keeps them) as light (pow 2.2, as the deferred sun pass takes the directional
-		// light), moved toward the adjustment's hue at its own luminance by the hue share (a blend of two colors of one
-		// luminance keeps it), then scaled.
-		RE::NiColor AdjustedLight(const RE::NiColor& a_color, const SkySync::SunlightAdjust& a_adjust)
-		{
-			const auto linear = [](float a_value) { return std::pow((std::max)(a_value, 0.0f), 2.2f); };
-			const auto gamma = [](float a_value) { return std::pow((std::max)(a_value, 0.0f), 1.0f / 2.2f); };
-			const float r = linear(a_color.r), g = linear(a_color.g), b = linear(a_color.b);
-			const float luminance = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-			const float share = std::clamp(a_adjust.hueShare, 0.0f, 1.0f);
-			const float scale = (std::max)(a_adjust.scale, 0.0f);
-			return { gamma((r + (luminance * a_adjust.hue.r - r) * share) * scale), gamma((g + (luminance * a_adjust.hue.g - g) * share) * scale),
-				gamma((b + (luminance * a_adjust.hue.b - b) * share) * scale) };
-		}
-
 		struct Sky_Update
 		{
 			static void thunk(RE::Sky* a_sky, float a_delta)
@@ -256,7 +234,6 @@ namespace cs::features
 	{
 		if (!IsEnabled() || !_active || !a_sky) {
 			_flashWeight = 0.0f;
-			_sunlightGain.store(1.0f, std::memory_order_relaxed);
 			return;
 		}
 
@@ -323,7 +300,6 @@ namespace cs::features
 		const RE::NiColor plain{ (dirLight.r - flashLight.r) * lightFactor + flashLight.r,
 			(dirLight.g - flashLight.g) * lightFactor + flashLight.g,
 			(dirLight.b - flashLight.b) * lightFactor + flashLight.b };
-		float gain = 1.0f;
 		if (adjust.absolute) {
 			// Back through the light's dimmer and the HDR sunlight scale (engine::TryGetSunLightColor) to the gamma color.
 			engine::SunLightRaw raw;
@@ -337,15 +313,9 @@ namespace cs::features
 			};
 			dirLight = { mix(plain.r - flashLight.r, adjust.light.r) + flashLight.r, mix(plain.g - flashLight.g, adjust.light.g) + flashLight.g,
 				mix(plain.b - flashLight.b, adjust.light.b) + flashLight.b };
-		} else if (adjust.hueShare > 0.0f || adjust.scale != 1.0f) {
-			const RE::NiColor sun = AdjustedLight({ (dirLight.r - flashLight.r) * lightFactor, (dirLight.g - flashLight.g) * lightFactor, (dirLight.b - flashLight.b) * lightFactor }, adjust);
-			dirLight = { sun.r + flashLight.r, sun.g + flashLight.g, sun.b + flashLight.b };
-			if (const float before = LuminanceAsLight(plain); before > 1e-8f)
-				gain = LuminanceAsLight(dirLight) / before;
 		} else {
 			dirLight = plain;
 		}
-		_sunlightGain.store(gain, std::memory_order_relaxed);
 		const float totalLight = dirLight.r + dirLight.g + dirLight.b;
 		_flashWeight = totalLight > 0.0f ? (flashLight.r + flashLight.g + flashLight.b) / totalLight : 0.0f;
 	}

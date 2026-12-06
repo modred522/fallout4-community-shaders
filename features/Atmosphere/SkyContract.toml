@@ -104,15 +104,6 @@ what = "Stand-ins for the clouds' transmittance (the weather's grey factor and i
 pattern = '\b(sunFromClearSky|SunFromClearSky|DayRatio|LinearRatio|groundSunGain|cloudLitSun|CloudLitSun)\b'
 until = "W3.4"
 [rule.legacy]
-"features/Atmosphere/Shaders/FO4/Atmosphere/FogModel.hlsli" = 1
-"features/Atmosphere/Shaders/FO4/Atmosphere/Model.hlsli" = 2
-"features/Atmosphere/src/Atmosphere.cpp" = 1
-"features/Atmosphere/src/Atmosphere.h" = 1
-"features/Atmosphere/src/AtmosphereClouds.cpp" = 1
-"features/Atmosphere/src/AtmosphereMenu.cpp" = 3
-"features/Atmosphere/src/AtmosphereSettings.h" = 2
-"features/Atmosphere/src/AtmosphereSky.cpp" = 1
-"features/Atmosphere/src/AtmosphereWeather.cpp" = 4
 
 [[rule]]
 id = "moon-models"

@@ -64,18 +64,13 @@ namespace cs::features
 		// False without the godray hook (Sky Sync not loaded): a requested scale has no effect.
 		[[nodiscard]] bool AppliesGodrayScale() const noexcept { return _godrayHook.load(std::memory_order_acquire); }
 
-		// Another feature's adjustment of the sun's light (Sky & Atmosphere's ground sun settings), applied to the sun's share
-		// of the directional light at the next color update; not the moon's light under the horizon, nor the lightning's.
-		// Any thread.
+		// Another feature's sun light given outright (Sky & Atmosphere's ground sun, weather framework W3.4), applied to the
+		// sun's share of the directional light at the next color update; not the moon's light under the horizon, nor the
+		// lightning's. Any thread.
 		struct SunlightAdjust
 		{
-			RE::NiColor hue{ 1.0f, 1.0f, 1.0f };  // linear, luminance 1
-			float hueShare = 0.0f;                // how far the light's own hue moves to it, its luminance as light kept
-			float scale = 1.0f;                   // on the luminance as light
-			// The sun's light given outright instead (Sky & Atmosphere's GroundSunFromModel, weather framework W3.4): linear,
-			// as the deferred sun pass takes it (pow 2.2 times the light's dimmer and the HDR sunlight scale). The hue share
-			// and the scale do not apply, nor the horizon dim (the light's own transmittance dims it); the shadow fader's
-			// caster change and fade do.
+			// Linear, as the deferred sun pass takes it (pow 2.2 times the light's dimmer and the HDR sunlight scale). The
+			// horizon dim does not apply (the light's own transmittance dims it); the shadow fader's caster change and fade do.
 			bool absolute = false;
 			RE::NiColor light{ 0.0f, 0.0f, 0.0f };
 			// The share of the light given outright, as linear light; the rest stays the game's (weather framework W3.7:
@@ -83,9 +78,8 @@ namespace cs::features
 			float share = 1.0f;
 		};
 		void SetSunlightAdjust(const SunlightAdjust& a_adjust);
-		// By night, the moonlight given outright (Sky & Atmosphere's GroundMoonFromModel, weather framework W3.5): only an
-		// absolute adjustment applies, as the sun's (the hue share and the scale do not, nor the moonlight's fade and
-		// horizon dim). Any thread.
+		// By night, the moonlight given outright (Sky & Atmosphere's GroundMoonFromModel, weather framework W3.5), as the
+		// sun's (the moonlight's fade and horizon dim do not apply). Any thread.
 		void SetMoonlightAdjust(const SunlightAdjust& a_adjust);
 		// Whether a moon lights the ground (the sun below the horizon on the path the sky draws), as of the last color
 		// update. Any thread.
@@ -101,10 +95,6 @@ namespace cs::features
 			float share = 1.0f;
 		};
 		void SetAmbientAdjust(const AmbientAdjust& a_adjust);
-		// What the adjustment did to the directional light's luminance as light at the last color update (the light over
-		// the light without it; 1 when none applied, and when the light was given outright: its giver knows it), so a reader
-		// of the light can take it back out.
-		[[nodiscard]] float AppliedSunlightGain() const noexcept { return _sunlightGain.load(std::memory_order_relaxed); }
 		// The sun's height (its direction's z) at the middle of the climate's day on the path the sky draws (the vanilla arc
 		// or the alternate one): the day's highest sun. Depends only on the climate and the settings.
 		[[nodiscard]] float GetNoonSunHeight(const engine::climate::Timing& a_timing) const;
@@ -122,7 +112,6 @@ namespace cs::features
 		SunlightAdjust _moonlightAdjust;            // SetMoonlightAdjust; read by the color update
 		std::atomic_bool _lightsFromMoon{ false };  // LightsFromMoon; written by the sun's update
 		AmbientAdjust _ambientAdjust;               // SetAmbientAdjust; read by the color update
-		std::atomic<float> _sunlightGain{ 1.0f };   // AppliedSunlightGain; written by the color update
 
 		settings::LiveSettingsAccess* GetLiveSettings() override { return &_live; }
 

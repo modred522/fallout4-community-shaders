@@ -55,8 +55,8 @@ namespace cs::features
 		[[nodiscard]] float GetOpacity() const noexcept { return _opacity.load(std::memory_order_relaxed); }
 		// The weather's opacity this frame, before another feature's request.
 		[[nodiscard]] float GetWeatherOpacity() const noexcept { return _weatherOpacity.load(std::memory_order_relaxed); }
-		// Another feature's opacity (Sky & Atmosphere's CloudLitSun): from the next frame the shadows move from the weather's
-		// opacity toward it by the share; a share of 0 for none. Any thread.
+		// Another feature's opacity (Sky & Atmosphere's ground light from its model, at full opacity): from the next frame the
+		// shadows move from the weather's opacity toward it by the share; a share of 0 for none. Any thread.
 		void RequestOpacity(float a_opacity, float a_share) noexcept
 		{
 			_requestedOpacity.store(a_opacity, std::memory_order_relaxed);

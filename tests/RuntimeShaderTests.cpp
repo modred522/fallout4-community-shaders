@@ -104,7 +104,6 @@ namespace
 			{ "FO4/Atmosphere/LutCS.hlsl", "cs_5_0", {}, {}, "CS_SkyAmbient" },
 			{ "FO4/Atmosphere/AerialCS.hlsl", "cs_5_0", {}, { Toggle("FO4CS_SUBSTRATE") }, "CS_AerialPerspective" },
 			{ "FO4/Atmosphere/CloudsCS.hlsl", "cs_5_0", {}, {}, "CS_CloudShadowFromLayers" },
-			{ "FO4/Atmosphere/CloudsCS.hlsl", "cs_5_0", {}, {}, "CS_CloudOcclusionMean" },
 			{ "FO4/Atmosphere/SkyFogCS.hlsl", "cs_5_0", {}, {}, "CS_SkyFogCube" },
 			{ "FO4/Atmosphere/CloudNoiseCS.hlsl", "cs_5_0", {}, {}, "CS_CloudShapeNoise" },
 			{ "FO4/Atmosphere/CloudNoiseCS.hlsl", "cs_5_0", {}, {}, "CS_CloudDetailNoise" },
