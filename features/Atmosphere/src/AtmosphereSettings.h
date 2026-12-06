@@ -204,7 +204,6 @@ namespace cs::features::atmosphere
 		float cloudForwardFade = 20.0f;       // the optical depth over which the diffused light's forward bias fades (0: it grows instead)
 		float cloudForwardScattering = 0.7f;  // the eccentricity of the light diffused through the clouds (Wrenninge's octaves, UE5)
 		float cloudSkyOcclusion = 1.0f;       // the sky light dimmed by the cloud above a point (Nubis Cubed, HDRP); 0: by height only
-		float cloudGroundBounce = 0.3f;       // the ground's albedo lighting the cloud bases from below (HDRP, UE5, Takram)
 		float cloudMultipleFalloff = 1.3f;    // how fast the diffused light falls off with the optical depth toward the light (1: two-stream diffusion)
 		float cloudPowder = 0.0f;             // the diffused light building up below a lit surface (HZD's powder effect)
 		float cloudDetailFine = 0.35f;        // a finer octave of the edge noise (a third of its tile) mixed in
@@ -254,7 +253,7 @@ namespace cs::features::atmosphere
 			settings::Field{ "Haze", "Haze", &Settings::haze, {}, settings::Range{ 0.1f, 10.0f } }.Help("Aerosol density multiplier: whiter, brighter skies and redder sunsets."),
 			settings::Field{ "WeatherHaze", "Haze from weather", &Settings::weatherHaze }.Help("Scales the aerosol density by one over the weather's visibility, the weather description's (its record's fog distance against the climate's clear sky's), so a clear day keeps the base haze in any game and foggier weathers add to it."),
 			settings::Field{ "Ozone", "Ozone", &Settings::ozone, {}, settings::Range{ 0.0f, 3.0f } }.Help("Ozone absorption scale; it keeps the twilight sky blue."),
-			settings::Field{ "GroundAlbedo", "Ground albedo", &Settings::groundAlbedo, {}, settings::Range{ 0.0f, 1.0f } }.Help("Ground reflectance in the multiple scattering."),
+			settings::Field{ "GroundAlbedo", "Ground albedo", &Settings::groundAlbedo, {}, settings::Range{ 0.0f, 1.0f } }.Help("The ground's albedo, one for the whole model: in the sky's multiple scattering, between the ground and a cloud deck's base, and lighting the volumetric clouds' bases from below (the sunlit ground's reflection; weather framework W3.7 merged Cloud ground light into it)."),
 			settings::Field{ "MultipleScattering", "Multiple scattering", &Settings::multipleScattering, {}, settings::Range{ 0.0f, 2.0f } }.Help("Scale of the higher scattering orders."),
 			settings::Field{ "MoonBrightness", "Moon sky brightness", &Settings::moonBrightness, {}, settings::Range{ 0.0f, 10.0f } }.Help("Scale of the moonlit sky against the game's moonlight."),
 			settings::Field{ "MoonExposure", "Moon exposure", &Settings::moonExposure, {}, settings::Range{ 0.0f, 14.0f } }.Help("The moon that lights the sky, the fog and the clouds is the climate's sun at the real full moon's share (1/400000) times its phase's (half moon about a tenth) and this, in EV: no exposure range spans the real moon (18 EV under the sun); 9 puts it at about 1/800 of the sun. The ground keeps the game's moonlight. Not used under Moon from the clear night."),
@@ -318,7 +317,6 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudCurl", "Cloud edge swirl", &Settings::cloudCurl, {}, settings::Range{ 0.0f, 0.5f } }.Help("Kilometres the edge noise is swirled by (strongest at the base): breaks straight edges and adds turbulence; 0 leaves it off."),
 			settings::Field{ "CloudPenetration", "Cloud light penetration", &Settings::cloudPenetration, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much sunlight reaches deep into the clouds through forward scattering (the light falls off four times slower for this share): lit, luminous clouds and glowing edges against the sun; 0 leaves the plain falloff."),
 			settings::Field{ "CloudSkyOcclusion", "Cloud sky occlusion", &Settings::cloudSkyOcclusion, {}, settings::Range{ 0.0f, 3.0f } }.Help("How much the cloud above a point dims the sky light reaching it: bright tops, darker bases and cores; 0 dims it by height only."),
-			settings::Field{ "CloudGroundBounce", "Cloud ground light", &Settings::cloudGroundBounce, {}, settings::Range{ 0.0f, 0.5f } }.Help("The sunlit ground's reflection lighting the cloud bases from below (its albedo); 0 leaves it out."),
 			settings::Field{ "CloudMultipleFalloff", "Cloud light falloff", &Settings::cloudMultipleFalloff, {}, settings::Range{ 0.5f, 3.0f } }.Help("How fast the light diffused through a cloud falls off with depth: higher keeps the lit side bright and the shadowed side dark; 1 is two-stream diffusion."),
 			settings::Field{ "CloudPowder", "Cloud powder", &Settings::cloudPowder, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much dimmer the diffused light is right at a lit surface than a little inside it (HZD's powdered sugar look): rounded lobes with darker rims and brighter folds; 0 leaves it out."),
 			settings::Field{ "CloudLightErosion", "Cloud light sample erosion", &Settings::cloudLightErosion, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much the light sees the cloud that is drawn: the cheap density samples toward the light and the sky take the edge noise's mean erosion, and the light samples within a lobe's size take the edge noise itself, so the lobes shade one another. Without it the light sees a fatter, smooth cloud whose outer shell shadows the lit faces too, and the clouds turn one even grey; 0 leaves it off."),
@@ -345,7 +343,7 @@ namespace cs::features::atmosphere
 	// user reviewed on 2026-12-03 in SkinTests/refs/weather_overrides_list.md): looks that change with the weather and
 	// blend smoothly through a transition. Not quality or cost, development, interiors, calibration, what would move the sun
 	// or rescale the noise in a transition, nor what the clouds block already sets per weather.
-	inline constexpr std::array<std::string_view, 36> kWeatherVariables{
+	inline constexpr std::array<std::string_view, 35> kWeatherVariables{
 		// Sky, sun and atmosphere.
 		"SkyBrightness", "AuthoredBlend", "WeatherSkyBlend", "AuthoredBrightness", "CloudRelight", "SunGlare", "Haze", "GroundAlbedo",
 		// Who decides the sun (W2's authority switches), so a switch can be on for some weathers or templates only.
@@ -356,7 +354,7 @@ namespace cs::features::atmosphere
 		// The clouds' shape, edges and the altocumulus photograph.
 		"CloudBodyFill", "CloudBodyTop", "CloudFragments", "CloudDetail", "CloudCurl", "CloudEdgeSharpness", "CloudDetailFine", "CloudMidTexture",
 		// The clouds' brightness and colour.
-		"CloudAmbient", "CloudMultipleScattering", "CloudGroundBounce", "CloudDeepTint", "CloudForwardScattering"
+		"CloudAmbient", "CloudMultipleScattering", "CloudDeepTint", "CloudForwardScattering"
 	};
 
 	// The weather variables' kinds (weather framework W3.7, weather::VariableKind; SkinTests/refs/w3_design.md section 十三).

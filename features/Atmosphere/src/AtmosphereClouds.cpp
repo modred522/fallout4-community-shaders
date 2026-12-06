@@ -126,7 +126,7 @@ namespace cs::features
 		inputs.forwardFade = _settings.cloudForwardFade;
 		inputs.forwardScattering = _settings.cloudForwardScattering;
 		inputs.skyOcclusion = _settings.cloudSkyOcclusion;
-		inputs.groundBounce = _settings.cloudGroundBounce;
+		inputs.groundBounce = _settings.groundAlbedo;
 		inputs.multipleFalloff = _settings.cloudMultipleFalloff;
 		inputs.powder = _settings.cloudPowder;
 		inputs.detailFine = _settings.cloudDetailFine;

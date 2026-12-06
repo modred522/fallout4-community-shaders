@@ -130,7 +130,6 @@ namespace cs::features
 			field(&Settings::cloudAmbient, { .format = "%.2f" });
 			field(&Settings::cloudSkyOcclusion, { .format = "%.2f" });
 			field(&Settings::cloudSkyDirection, { .format = "%.2f" });
-			field(&Settings::cloudGroundBounce, { .format = "%.2f" });
 			field(&Settings::cloudMultipleScattering, { .format = "%.2f" });
 			field(&Settings::cloudMultipleFalloff, { .format = "%.2f" });
 			field(&Settings::cloudPenetration, { .format = "%.2f" });
