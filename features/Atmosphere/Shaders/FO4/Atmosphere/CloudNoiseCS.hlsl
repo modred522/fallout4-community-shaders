@@ -1,6 +1,7 @@
 // Volumetric cloud noise and weather textures, built once on the GPU (Schneider 2015, "The Real-Time Volumetric
 // Cloudscapes of Horizon Zero Dawn"): every texture tiles, so the shapes repeat seamlessly over the world.
 //   CS_CloudShapeNoise   128^3 RGBA8: R Perlin-Worley, GBA Worley fBm at rising frequencies (the base shape).
+//   CS_CloudBillowNoise  128^3 R8: HDRP's Perlin-Worley (the cumulus' shape under CloudShapeNoise, W4.A1).
 //   CS_CloudDetailNoise   64^3 RGBA8: RGB Worley fBm at rising frequencies (the edge erosion).
 //   CS_CloudWeatherMap   512^2 RGBA8: R the smooth cloud field (coverage thresholds it), G the cloud type field, B the
 //                        cloud bodies' cell field (raw), A each body's variation.
@@ -17,6 +18,8 @@ RWTexture2D<float4> OutNoise2D : register(u1);
 // The cloud bodies' heights (CS_CloudWeatherMap): R base offset, G convective strength, B the cloud's size; A the
 // stratocumulus elements (ElementField, weather framework W4.3).
 RWTexture2D<float4> OutProfile2D : register(u2);
+// HDRP's Perlin-Worley (CS_CloudBillowNoise).
+RWTexture3D<float> OutBillows3D : register(u3);
 
 float3 Hash33Seed(float3 a_p, float a_seed)
 {
@@ -36,8 +39,8 @@ float3 Wrap(float3 a_x, float a_period)
 	return a_x - floor(a_x / a_period) * a_period;
 }
 
-// Worley distance to the nearest feature point in a grid of a_period cells per unit, wrapping at the period.
-float Worley(float3 a_p, float a_period)
+// The squared distance to the nearest feature point in a grid of a_period cells per unit, wrapping at the period.
+float WorleySquared(float3 a_p, float a_period)
 {
 	const float3 p = a_p * a_period;
 	const float3 cell = floor(p);
@@ -56,7 +59,13 @@ float Worley(float3 a_p, float a_period)
 			}
 		}
 	}
-	return saturate(sqrt(nearest));
+	return nearest;
+}
+
+// Worley distance to the nearest feature point.
+float Worley(float3 a_p, float a_period)
+{
+	return saturate(sqrt(WorleySquared(a_p, a_period)));
 }
 
 float3 Fade(float3 a_t)
@@ -118,6 +127,68 @@ float Remap(float a_value, float a_low, float a_high, float a_newLow, float a_ne
 	const float worley = WorleyFbm(p, 4.0);
 	const float perlinWorley = saturate(Remap(PerlinFbm(p, 4.0), 0.0, 1.0, worley, 1.0));
 	OutNoise3D[a_id] = float4(perlinWorley, WorleyFbm(p, 4.0), WorleyFbm(p, 8.0), WorleyFbm(p, 16.0));
+}
+
+// Gradient noise of about -1 to 1 with unnormalised gradients, wrapping at a_period cells per unit (iq's, quintic fade; HDRP
+// WorleyUtilities.hlsl GradientNoise, whose hash gradients are not normalised either).
+float GradientNoise(float3 a_p, float a_period)
+{
+	const float3 p = a_p * a_period;
+	const float3 cell = floor(p);
+	const float3 local = p - cell;
+	const float3 f = Fade(local);
+	float corners[8];
+	[unroll] for (int i = 0; i < 8; ++i)
+	{
+		const float3 offset = float3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+		corners[i] = dot(Hash33(fmod(cell + offset, a_period)) * 2.0 - 1.0, local - offset);
+	}
+	const float x0 = lerp(corners[0], corners[1], f.x), x1 = lerp(corners[2], corners[3], f.x);
+	const float x2 = lerp(corners[4], corners[5], f.x), x3 = lerp(corners[6], corners[7], f.x);
+	return lerp(lerp(x0, x1, f.y), lerp(x2, x3, f.y), f.z);
+}
+
+// HDRP's Perlin-Worley (W4.A1; Unity HDRP Editor/Lighting/VolumetricClouds/WorleyEvaluator.compute
+// PerlinWorleyNoiseEvaluator, WorleyUtilities.hlsl): the absolute value of a 4-octave Perlin fBm, unnormalised, with a gain
+// of 2^-0.85 (billowy), over a Worley fBm of squared distances (4, 8 and 16 cells, weights 0.625, 0.25, 0.125):
+// remap(perlin, 0, 1, worley, 1), clamped by the UNorm store. No second remap by the Worley fBm (HZD's), which narrowed
+// CS_CloudShapeNoise's composite to 0.77-0.89 (5th to 95th percentile); this one spreads 0.54-0.91, as HDRP's own
+// (SkinTests/shape_noise_a1.py, a line-by-line replica of this function).
+[numthreads(4, 4, 4)] void CS_CloudBillowNoise(uint3 a_dispatch : SV_DispatchThreadID) {
+	const uint3 a_id = a_dispatch + uint3(0, 0, (uint)Params.z);
+	const float size = Params.x;
+	if (any(a_id >= (uint3)size))
+		return;
+	const float3 p = (a_id + 0.5) / size;
+	float perlin = 0.0, amplitude = 1.0, period = 4.0;
+	[unroll] for (int i = 0; i < 4; ++i)
+	{
+		perlin += amplitude * GradientNoise(p, period);
+		period *= 2.0;
+		amplitude *= exp2(-0.85);
+	}
+	perlin = abs(perlin);
+	const float worley = (1.0 - WorleySquared(p, 4.0)) * 0.625 + (1.0 - WorleySquared(p, 8.0)) * 0.25 + (1.0 - WorleySquared(p, 16.0)) * 0.125;
+	OutBillows3D[a_id] = saturate(worley + perlin * (1.0 - worley));
+}
+
+// HDRP's default erosion noise (W4 restart, CloudHdrpReplica; Unity HDRP WorleyEvaluator.compute, shipped as
+// PerlinNoise32RGB.png): an 8-octave Perlin fBm from 4 cells per tile, gain 2^-0.85, unnormalised, as lerp(1, fbm, 0.5) =
+// 0.5 + 0.5 fbm, at the 32^3 texel centres (its octaves past 16 cells alias, as HDRP's). SkinTests check of this function:
+// p5/p50/p95 0.302/0.499/0.701, the shipped texture 0.298/0.498/0.706.
+[numthreads(4, 4, 4)] void CS_CloudErosionNoise(uint3 a_id : SV_DispatchThreadID) {
+	const float size = Params.x;
+	if (any(a_id >= (uint3)size))
+		return;
+	const float3 p = (a_id + 0.5) / size;
+	float fbm = 0.0, amplitude = 1.0, period = 4.0;
+	[unroll] for (int i = 0; i < 8; ++i)
+	{
+		fbm += amplitude * GradientNoise(p, period);
+		period *= 2.0;
+		amplitude *= exp2(-0.85);
+	}
+	OutBillows3D[a_id] = saturate(0.5 + 0.5 * fbm);
 }
 
 	[numthreads(4, 4, 4)] void CS_CloudDetailNoise(uint3 a_id : SV_DispatchThreadID)

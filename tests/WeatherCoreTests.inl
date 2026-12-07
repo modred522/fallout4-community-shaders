@@ -708,9 +708,9 @@ namespace
 		// Every review stop names a weather the packs list.
 		for (const auto& stop : catalog.Review())
 			CHECK(std::ranges::any_of(catalog.Weathers(), [&](const auto& a_weather) { return a_weather.first == stop.weather; }));
-		// 61 climate weathers, and five special ones Fallout4.toml keeps on their pre-W2.5-step-4 templates; 11 templates with fog
-		// (W3.3 step 4).
-		CHECK(catalog.TemplateNames().size() == 11 && catalog.Weathers().size() == 66);
+		// 61 climate weathers, and five special ones Fallout4.toml keeps on their pre-W2.5-step-4 templates; 12 templates with fog
+		// (W3.3 step 4) and thunderstorm (W4.5).
+		CHECK(catalog.TemplateNames().size() == 12 && catalog.Weathers().size() == 66);
 
 		using Block = cs::weather::Block<std::remove_cv_t<decltype(cs::weather::kDescriptionSchema)>>;
 		Block description{ "description", cs::weather::kDescriptionSchema, cs::weather::kDescriptionVariables };
@@ -757,6 +757,8 @@ namespace
 		};
 		CHECK(layered("rain").precipitation == 4.0f && layered("snow").precipitation == 1.0f && layered("overcast").precipitation == 0.0f);
 		CHECK(layered("overcast").lowCellSize == 0.5f && layered("overcast").lowRolls == 0.0f && layered("fair").lowConvection == 1.0f);
+		// W4.5: the thunderstorm template (no weather takes it before W5) is cumulonimbus with deep convection and heavy rain.
+		CHECK(layered("thunderstorm").lowGenus == LowGenus::kCumulonimbus && layered("thunderstorm").lowConvection == 2.0f && layered("thunderstorm").precipitation == 8.0f);
 
 		const std::pair<const char*, const char*> kSpots[]{
 			{ "0x1d670e~fallout4.esm", "clear" }, { "0x9111~nac.esp", "cloudy" }, { "0x40cd2~nac.esp", "very_cloudy" },

@@ -121,6 +121,12 @@ namespace cs::features
 		inputs.skyOcclusion = _settings.cloudSkyOcclusion;
 		inputs.groundBounce = _settings.groundAlbedo;
 		inputs.powder = _settings.cloudPowder;
+		inputs.shapeNoise = _settings.cloudShapeNoise;
+		inputs.coverageFraction = _settings.cloudCoverageFraction;
+		inputs.edgeErosion = _settings.cloudEdgeErosion;
+		inputs.noiseOutline = _settings.cloudNoiseOutline;
+		inputs.densityCurve = _settings.cloudDensityCurve;
+		inputs.hdrpReplica = _settings.cloudHdrpReplica;
 		inputs.detailFine = _settings.cloudDetailFine;
 		inputs.lightErosion = _settings.cloudLightErosion;
 		inputs.skyDirection = _settings.cloudSkyDirection;
@@ -150,6 +156,15 @@ namespace cs::features
 				const float fall = 1.0f - SmoothStep(16.0f, 20.5f, hour);
 				inputs.convection = 0.35f + 0.65f * rise * fall;
 			}
+		}
+		// What the precipitation does to the base (weather framework W4.4, CloudDeck.h PrecipitationBase): the deck's base
+		// ramp (in the layer's height fraction), how far below the base the fragments' band reaches (km) and their coverage.
+		if (_settings.precipitationClouds) {
+			const auto shape = atmosphere::deck::PrecipitationBase(_inputs.precipitation);
+			const float layer = (std::max)(inputs.top - inputs.bottom, 0.1f);
+			inputs.baseRamp = shape.ramp / layer;
+			inputs.fragmentBand = shape.band;
+			inputs.fragmentCoverage = shape.fragments;
 		}
 		// The stratocumulus elements (weather framework W4.3): their spacing, rolls and the wind they line up with.
 		if (_settings.stratocumulusCells) {

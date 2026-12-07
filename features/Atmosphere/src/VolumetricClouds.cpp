@@ -54,7 +54,7 @@ namespace cs::features::atmosphere
 			return (a_size + a_group - 1) / a_group;
 		}
 
-		std::unique_ptr<buffer::Texture3D> CreateNoise(ID3D11Device* a_device, UINT a_size, std::string_view a_name)
+		std::unique_ptr<buffer::Texture3D> CreateNoise(ID3D11Device* a_device, UINT a_size, std::string_view a_name, DXGI_FORMAT a_format = DXGI_FORMAT_R8G8B8A8_UNORM)
 		{
 			UINT mips = 1;
 			for (UINT size = a_size; size > 1; size >>= 1)
@@ -64,7 +64,7 @@ namespace cs::features::atmosphere
 				.Height = a_size,
 				.Depth = a_size,
 				.MipLevels = mips,
-				.Format = DXGI_FORMAT_R8G8B8A8_UNORM,
+				.Format = a_format,
 				.Usage = D3D11_USAGE_DEFAULT,
 				.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET,
 				.CPUAccessFlags = 0,
@@ -80,6 +80,8 @@ namespace cs::features::atmosphere
 	{
 		const cs::util::ShaderDefines substrate{ { "FO4CS_SUBSTRATE", "1" } };
 		auto shape = CompileCompute("Atmosphere/CloudShapeNoise.CS", "CS_CloudShapeNoise", kNoisePath);
+		auto billow = CompileCompute("Atmosphere/CloudBillowNoise.CS", "CS_CloudBillowNoise", kNoisePath);
+		auto erosion = CompileCompute("Atmosphere/CloudErosionNoise.CS", "CS_CloudErosionNoise", kNoisePath);
 		auto detail = CompileCompute("Atmosphere/CloudDetailNoise.CS", "CS_CloudDetailNoise", kNoisePath);
 		auto weather = CompileCompute("Atmosphere/CloudWeatherMap.CS", "CS_CloudWeatherMap", kNoisePath);
 		auto trace = CompileCompute("Atmosphere/CloudTrace.CS", "CS_CloudTrace", kTracePath, substrate);
@@ -91,9 +93,11 @@ namespace cs::features::atmosphere
 		auto occlusionCopy = CompileCompute("Atmosphere/CloudShadowCubeCopy.CS", "CS_CloudShadowCubeCopy", kTracePath, substrate);
 		auto sheetSky = CompileCompute("Atmosphere/SheetSky.CS", "CS_SheetSky", kTracePath, substrate);
 		auto composite = cs::util::CompilePixelShader("Atmosphere/CloudComposite.PS", kCompositePath, substrate);
-		if (!shape || !detail || !weather || !trace || !coverage || !reproject || !shadowCube || !shadowMap || !cloudCube || !occlusionCopy || !sheetSky || !composite)
+		if (!shape || !billow || !erosion || !detail || !weather || !trace || !coverage || !reproject || !shadowCube || !shadowMap || !cloudCube || !occlusionCopy || !sheetSky || !composite)
 			return false;
 		_shapeCS = std::move(shape);
+		_billowCS = std::move(billow);
+		_erosionCS = std::move(erosion);
 		_detailCS = std::move(detail);
 		_weatherCS = std::move(weather);
 		_traceCS = std::move(trace);
@@ -108,13 +112,45 @@ namespace cs::features::atmosphere
 		return true;
 	}
 
+	// CloudHdrpReplica (W4 restart): the density kernels with CLOUD_DENSITY_HDRP, compiled on first use.
+	bool VolumetricClouds::EnsureHdrpShaders()
+	{
+		if (_traceHdrpCS)
+			return true;
+		if (_hdrpFailed)
+			return false;
+		const cs::util::ShaderDefines hdrp{ { "FO4CS_SUBSTRATE", "1" }, { "CLOUD_DENSITY_HDRP", "1" } };
+		auto trace = CompileCompute("Atmosphere/CloudTraceHdrp.CS", "CS_CloudTrace", kTracePath, hdrp);
+		auto shadowCube = CompileCompute("Atmosphere/CloudShadowCubeHdrp.CS", "CS_CloudShadowCube", kTracePath, hdrp);
+		auto shadowMap = CompileCompute("Atmosphere/CloudShadowMapHdrp.CS", "CS_CloudShadowMap", kTracePath, hdrp);
+		auto cloudCube = CompileCompute("Atmosphere/CloudCubeHdrp.CS", "CS_CloudCube", kTracePath, hdrp);
+		if (!trace || !shadowCube || !shadowMap || !cloudCube) {
+			_hdrpFailed = true;
+			L->warn("Sky & Atmosphere: the HDRP replica's cloud kernels did not compile; Cloud density: HDRP replica does nothing.");
+			return false;
+		}
+		_traceHdrpCS = std::move(trace);
+		_shadowCubeHdrpCS = std::move(shadowCube);
+		_shadowMapHdrpCS = std::move(shadowMap);
+		_cloudCubeHdrpCS = std::move(cloudCube);
+		L->info("Sky & Atmosphere: the HDRP replica's cloud kernels compiled");
+		return true;
+	}
+
 	bool VolumetricClouds::ReloadShaders()
 	{
 		if (!CompileShaders())
 			return false;
+		// The HDRP replica's kernels compile again on their next use.
+		_traceHdrpCS = nullptr;
+		_shadowCubeHdrpCS = nullptr;
+		_shadowMapHdrpCS = nullptr;
+		_cloudCubeHdrpCS = nullptr;
+		_hdrpFailed = false;
 		// The noise and every derived texture rebuild with the new shaders.
 		_generated = false;
 		_shapeSlab = 0;
+		_billowSlab = 0;
 		_occlusionReady = false;
 		_cloudCubeFaces = 0;
 		Invalidate();
@@ -282,6 +318,8 @@ namespace cs::features::atmosphere
 		_noiseCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<NoiseCB>());
 		_noiseCB->SetName("Atmosphere/CloudNoise.Buffer");
 		_shape = CreateNoise(a_device, kShapeSize, "Atmosphere/CloudShapeNoise");
+		_billows = CreateNoise(a_device, kShapeSize, "Atmosphere/CloudBillowNoise", DXGI_FORMAT_R8_UNORM);
+		_erosion = CreateNoise(a_device, kErosionSize, "Atmosphere/CloudErosionNoise", DXGI_FORMAT_R8_UNORM);
 		_detail = CreateNoise(a_device, kDetailSize, "Atmosphere/CloudDetailNoise");
 		_weather = cs::render::CreateComputeTexture(kWeatherSize, kWeatherSize, DXGI_FORMAT_R8G8B8A8_UNORM, "Atmosphere/CloudWeatherMap");
 		_profile = cs::render::CreateComputeTexture(kWeatherSize, kWeatherSize, DXGI_FORMAT_R8G8B8A8_UNORM, "Atmosphere/CloudProfileMap");
@@ -395,6 +433,18 @@ namespace cs::features::atmosphere
 			++_shapeSlab;
 			return false;
 		}
+		if (_billowSlab < kShapeSlabs) {
+			// HDRP's Perlin-Worley (W4.A1), in slabs as the shape noise, into its own texture (u3).
+			_noiseCB->Update(NoiseCB{ { static_cast<float>(kShapeSize), 1.0f, static_cast<float>(_billowSlab * (kShapeSize / kShapeSlabs)), 0.0f } });
+			a_context->CSSetConstantBuffers(0, 1, &buffer);
+			ID3D11UnorderedAccessView* uav = _billows->uav.get();
+			a_context->CSSetUnorderedAccessViews(3, 1, &uav, nullptr);
+			a_context->CSSetShader(_billowCS.get(), nullptr, 0);
+			a_context->Dispatch(Groups(kShapeSize, 4), Groups(kShapeSize, 4), Groups(kShapeSize / kShapeSlabs, 4));
+			a_context->CSSetUnorderedAccessViews(3, 1, none, nullptr);
+			++_billowSlab;
+			return false;
+		}
 		if (!_generated) {
 			_noiseCB->Update(NoiseCB{ { static_cast<float>(kDetailSize), 2.0f, 0.0f, 0.0f } });
 			a_context->CSSetConstantBuffers(0, 1, &buffer);
@@ -403,6 +453,14 @@ namespace cs::features::atmosphere
 			a_context->CSSetShader(_detailCS.get(), nullptr, 0);
 			a_context->Dispatch(Groups(kDetailSize, 4), Groups(kDetailSize, 4), Groups(kDetailSize, 4));
 			a_context->CSSetUnorderedAccessViews(0, 1, none, nullptr);
+			// HDRP's Perlin erosion noise (CloudHdrpReplica), into u3 as the billows.
+			_noiseCB->Update(NoiseCB{ { static_cast<float>(kErosionSize), 1.0f, 0.0f, 0.0f } });
+			a_context->CSSetConstantBuffers(0, 1, &buffer);
+			ID3D11UnorderedAccessView* erosion = _erosion->uav.get();
+			a_context->CSSetUnorderedAccessViews(3, 1, &erosion, nullptr);
+			a_context->CSSetShader(_erosionCS.get(), nullptr, 0);
+			a_context->Dispatch(Groups(kErosionSize, 4), Groups(kErosionSize, 4), Groups(kErosionSize, 4));
+			a_context->CSSetUnorderedAccessViews(3, 1, none, nullptr);
 		}
 
 		_noiseCB->Update(NoiseCB{ { static_cast<float>(kWeatherSize), 3.0f, 0.0f, a_cellSize ? 1.0f : 0.0f } });
@@ -422,7 +480,9 @@ namespace cs::features::atmosphere
 			return true;
 		}
 		a_context->GenerateMips(_shape->srv.get());
+		a_context->GenerateMips(_billows->srv.get());
 		a_context->GenerateMips(_detail->srv.get());
+		a_context->GenerateMips(_erosion->srv.get());
 		_generated = true;
 		L->info("Sky & Atmosphere: volumetric cloud noise built ({}^3 shape, {}^3 detail, {}^2 weather map)", kShapeSize, kDetailSize, kWeatherSize);
 		return true;
@@ -547,6 +607,12 @@ namespace cs::features::atmosphere
 		_sheetSkyValid = false;
 		if (!a_context || !_traceCS || !Generate(a_context, a_inputs.cloudCellSize) || !EnsureTargets(a_width, a_height, a_inputs.fullResolution) || !a_views.transmittance || !a_views.ambient)
 			return false;
+		// CloudHdrpReplica: the density kernels' variant; switching it breaks the history.
+		const bool hdrp = a_inputs.hdrpReplica && EnsureHdrpShaders();
+		if (hdrp != _hdrpActive) {
+			_hdrpActive = hdrp;
+			_historyValid = false;
+		}
 		const float layerPull = a_views.layerOcclusion ? a_inputs.layerPull : 0.0f;
 		// A teleport or a cell change breaks the reprojection.
 		const float moved = std::abs(a_inputs.cameraX - _lastCamera[0]) + std::abs(a_inputs.cameraY - _lastCamera[1]) + std::abs(a_inputs.cameraZ - _lastCamera[2]);
@@ -583,17 +649,18 @@ namespace cs::features::atmosphere
 			.shape = { a_inputs.bodies, a_inputs.bodyFill, a_inputs.bodyTop, a_inputs.convection },
 			.types = { a_inputs.fragments, a_inputs.typeProfiles, a_inputs.accumulation, a_inputs.beamShare },
 			.high = { 0.0f, a_inputs.midTexture, 0.0f, a_inputs.highShading },
-			.detail = { 0.0f, 0.0f, a_inputs.curl, a_inputs.penetration },
-			.shade = { a_inputs.skyOcclusion, a_inputs.groundBounce, 0.0f, a_inputs.powder },
+			.detail = { a_inputs.shapeNoise ? 1.0f : 0.0f, a_inputs.coverageFraction ? 1.0f : 0.0f, a_inputs.curl, a_inputs.penetration },
+			.shade = { a_inputs.skyOcclusion, a_inputs.groundBounce, a_inputs.noiseOutline ? 1.0f : 0.0f, a_inputs.powder },
 			.detail2 = { a_inputs.detailFine, a_inputs.lightErosion, a_inputs.debugView, a_inputs.skyDirection },
-			.detail3 = { a_inputs.edgeSharpness, a_inputs.deepTint, 0.0f, a_inputs.lowSunShadows ? 1.0f : 0.0f },
+			.detail3 = { a_inputs.edgeSharpness, a_inputs.deepTint, a_inputs.edgeErosion ? 1.0f : 0.0f, a_inputs.lowSunShadows ? 1.0f : 0.0f },
 			.middleGenera = { genus(0), depth(0), genus(1), depth(1) },
 			.highGenera = { genus(2), depth(2), genus(3), depth(3) },
 			.upperGenera = { genus(4), depth(4), 0.0f, sheets ? 1.0f : 0.0f },
 			.iceGenera = { a_inputs.generaPristine[2], a_inputs.generaPristine[3], a_inputs.generaPristine[4], 0.0f },
 			// The element map's tile per km (kElementsPerTile elements per 32 km, CloudNoiseCS.hlsl ElementField).
 			.lowGenera = { a_inputs.cellSize > 0.0f ? 1.0f / (kElementsPerTile * a_inputs.cellSize) : 0.0f, 1.0f + 3.0f * a_inputs.rolls,
-				a_inputs.windDirX, a_inputs.windDirY }
+				a_inputs.windDirX, a_inputs.windDirY },
+			.precipitation = { a_inputs.baseRamp, a_inputs.fragmentBand, a_inputs.fragmentCoverage, a_inputs.densityCurve ? 1.0f : 0.0f }
 		};
 		_traceCB->Update(data);
 		_lastCB = data;
@@ -623,6 +690,10 @@ namespace cs::features::atmosphere
 			a_context->CSSetShaderResources(0, 4, srvs);
 			ID3D11ShaderResourceView* profile = _profile->srv.get();
 			a_context->CSSetShaderResources(kProfileSlot, 1, &profile);
+			ID3D11ShaderResourceView* billows = _billows->srv.get();
+			a_context->CSSetShaderResources(kBillowSlot, 1, &billows);
+			ID3D11ShaderResourceView* erosion = _erosion->srv.get();
+			a_context->CSSetShaderResources(kErosionSlot, 1, &erosion);
 			ID3D11ShaderResourceView* high = _highClouds.get();
 			a_context->CSSetShaderResources(kHighCloudSlot, 1, &high);
 			ID3D11ShaderResourceView* upper = _upperGenera.get();
@@ -635,7 +706,7 @@ namespace cs::features::atmosphere
 			a_context->CSSetShaderResources(kFroxelSlot, 2, fog);
 			ID3D11UnorderedAccessView* uavs[2]{ _cloud->uav.get(), _depth->uav.get() };
 			a_context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
-			a_context->CSSetShader(_traceCS.get(), nullptr, 0);
+			a_context->CSSetShader((_hdrpActive ? _traceHdrpCS : _traceCS).get(), nullptr, 0);
 			a_context->Dispatch(Groups(_width, 8), Groups(_height, 8), 1);
 			ID3D11UnorderedAccessView* noUAVs[2]{};
 			a_context->CSSetUnorderedAccessViews(0, 2, noUAVs, nullptr);
@@ -681,10 +752,14 @@ namespace cs::features::atmosphere
 			a_context->CSSetShaderResources(0, 4, srvs);
 			ID3D11ShaderResourceView* profile = _profile->srv.get();
 			a_context->CSSetShaderResources(kProfileSlot, 1, &profile);
+			ID3D11ShaderResourceView* billows = _billows->srv.get();
+			a_context->CSSetShaderResources(kBillowSlot, 1, &billows);
+			ID3D11ShaderResourceView* erosion = _erosion->srv.get();
+			a_context->CSSetShaderResources(kErosionSlot, 1, &erosion);
 			BindSheets(a_context, true);
 			ID3D11UnorderedAccessView* uavs[4]{ nullptr, nullptr, nullptr, _occlusionCubeUAV.get() };
 			a_context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
-			a_context->CSSetShader(_shadowCubeCS.get(), nullptr, 0);
+			a_context->CSSetShader((_hdrpActive ? _shadowCubeHdrpCS : _shadowCubeCS).get(), nullptr, 0);
 			a_context->Dispatch(Groups(kOcclusionCubeSize, 8), Groups(kOcclusionCubeSize, 8), 6);
 			ID3D11UnorderedAccessView* noUAVs[4]{};
 			a_context->CSSetUnorderedAccessViews(0, 4, noUAVs, nullptr);
@@ -704,6 +779,10 @@ namespace cs::features::atmosphere
 			a_context->CSSetShaderResources(0, 4, srvs);
 			ID3D11ShaderResourceView* profile = _profile->srv.get();
 			a_context->CSSetShaderResources(kProfileSlot, 1, &profile);
+			ID3D11ShaderResourceView* billows = _billows->srv.get();
+			a_context->CSSetShaderResources(kBillowSlot, 1, &billows);
+			ID3D11ShaderResourceView* erosion = _erosion->srv.get();
+			a_context->CSSetShaderResources(kErosionSlot, 1, &erosion);
 			ID3D11ShaderResourceView* high = _highClouds.get();
 			a_context->CSSetShaderResources(kHighCloudSlot, 1, &high);
 			ID3D11ShaderResourceView* upper = _upperGenera.get();
@@ -714,7 +793,7 @@ namespace cs::features::atmosphere
 			a_context->CSSetShaderResources(kFroxelSlot, 2, fog);
 			ID3D11UnorderedAccessView* uavs[6]{ nullptr, nullptr, nullptr, nullptr, nullptr, _cloudCubeUAV.get() };
 			a_context->CSSetUnorderedAccessViews(0, 6, uavs, nullptr);
-			a_context->CSSetShader(_cloudCubeCS.get(), nullptr, 0);
+			a_context->CSSetShader((_hdrpActive ? _cloudCubeHdrpCS : _cloudCubeCS).get(), nullptr, 0);
 			a_context->Dispatch(Groups(kCloudCubeSize, 8), Groups(kCloudCubeSize, 8), 1);
 			ID3D11UnorderedAccessView* noUAVs[6]{};
 			a_context->CSSetUnorderedAccessViews(0, 6, noUAVs, nullptr);
@@ -778,10 +857,14 @@ namespace cs::features::atmosphere
 		a_context->CSSetShaderResources(0, 4, srvs);
 		ID3D11ShaderResourceView* profile = _profile->srv.get();
 		a_context->CSSetShaderResources(kProfileSlot, 1, &profile);
+		ID3D11ShaderResourceView* billows = _billows->srv.get();
+		a_context->CSSetShaderResources(kBillowSlot, 1, &billows);
+		ID3D11ShaderResourceView* erosion = _erosion->srv.get();
+		a_context->CSSetShaderResources(kErosionSlot, 1, &erosion);
 		BindSheets(a_context, true);
 		ID3D11UnorderedAccessView* uavs[5]{ nullptr, nullptr, nullptr, nullptr, a_view.uav };
 		a_context->CSSetUnorderedAccessViews(0, 5, uavs, nullptr);
-		a_context->CSSetShader(_shadowMapCS.get(), nullptr, 0);
+		a_context->CSSetShader((_hdrpActive ? _shadowMapHdrpCS : _shadowMapCS).get(), nullptr, 0);
 		a_context->Dispatch(Groups(a_view.size, 8), Groups(a_rows, 8), 1);
 		ID3D11UnorderedAccessView* noUAVs[5]{};
 		a_context->CSSetUnorderedAccessViews(0, 5, noUAVs, nullptr);

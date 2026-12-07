@@ -84,6 +84,12 @@ namespace cs::features
 		if (const ui::Section section{ "atmosphere-cloud-shape", "Cloud Shape", closed }; section) {
 			field(&Settings::cloudBodies, { .format = "%.2f" });
 			field(&Settings::cloudBodyFill, { .format = "%.2f" });
+			field(&Settings::cloudShapeNoise);
+			field(&Settings::cloudCoverageFraction);
+			field(&Settings::cloudEdgeErosion);
+			field(&Settings::cloudNoiseOutline);
+			field(&Settings::cloudDensityCurve);
+			field(&Settings::cloudHdrpReplica);
 			field(&Settings::cloudBodyTop, { .format = "%.2f" });
 			field(&Settings::cloudFragments, { .format = "%.2f" });
 			field(&Settings::cloudTypeProfiles, { .format = "%.2f" });
@@ -151,6 +157,7 @@ namespace cs::features
 		if (const ui::Section section{ "atmosphere-w4", "Weather framework W4 (review)", closed }; section) {
 			field(&Settings::convectionFromSun);
 			field(&Settings::stratocumulusCells);
+			field(&Settings::precipitationClouds);
 		}
 		if (const ui::Section section{ "atmosphere-development", "Development", closed }; section) {
 			field(&Settings::fixCloudCellSize);

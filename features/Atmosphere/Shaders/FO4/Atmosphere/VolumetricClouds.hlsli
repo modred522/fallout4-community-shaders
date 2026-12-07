@@ -44,18 +44,22 @@ cbuffer VolumetricClouds : register(b0)
 	// The sheets' photographs: y the altocumulus photograph (array slice), w how much of the photographs' own shading lies
 	// over the lighting; x and z free (W2's altocumulus and cirrus shares, gone in W3's switch-over).
 	float4 CloudHigh;
-	// The edges' detail and the light's: z the swirl of the detail noise's samples (km), w the light's deep share (Nubis
-	// 2017's attenuation clamp); x and y free (the old diffused light's forward lobe, gone in W3's switch-over).
+	// The edges' detail and the light's: x 1 cuts the cumulus from HDRP's Perlin-Worley noise (W4.A1, CloudShapeNoise;
+	// 0 HZD's construction), y 1 takes the low coverage as the cloud fraction from above (W4.A2, CloudCoverageFraction),
+	// z the swirl of the detail noise's samples (km), w the light's deep share (Nubis 2017's
+	// attenuation clamp).
 	float4 CloudDetail;
 	// The clouds' shading: x the sky light's occlusion by the cloud above a point (0: by height only), y the ground's albedo
-	// lighting the bases from below, w the diffused light's build-up below a lit surface (HZD's powder); z free.
+	// lighting the bases from below, z 1 takes the outline from the 3D noise alone (W4 restart R2, CloudNoiseOutline), w
+	// the diffused light's build-up below a lit surface (HZD's powder).
 	float4 CloudShade;
 	// More detail: x the edge noise's finer octave (a third of its tile) mixed into the erosion, y the cheap samples' share
 	// of the edge noise's mean erosion, z the development view (1 the optical depth toward the light, 2 the light alone,
 	// 3 the sky light alone, 4 the opacity), w the share of the sky light on a surface facing back along the view over the sphere's mean.
 	float4 CloudDetail2;
 	// x the edge sharpness (the ramp from clear to opaque narrowed up to tenfold), y how far the diffused light deep in a
-	// cloud turns to the sky light's colour, w the surfaces' shadows down to the horizon (while the model lights the ground, W3.4); z free.
+	// cloud turns to the sky light's colour, z 1 erodes in the noise's units with the density raised to 0.27 (W4.A4,
+	// CloudEdgeErosion), w the surfaces' shadows down to the horizon (while the model lights the ground, W3.4).
 	float4 CloudDetail3;
 	// The middle and high clouds by genus (weather framework W3.6; CloudTraceCS.hlsl HighLayer), each
 	// genus's share of the sky and its optical depth where thickest: x, y altocumulus, z, w altostratus.
@@ -72,6 +76,11 @@ cbuffer VolumetricClouds : register(b0)
 	// Elements): x the element map's tile per km of the world (0: none), y how many times longer than wide they stretch
 	// along the wind (rolls), zw where the wind blows to (a unit vector in world x and y).
 	float4 CloudLowGenera;
+	// What the precipitation does to the base (weather framework W4.4, PrecipitationClouds; CloudDeck.h PrecipitationBase),
+	// x the deck's base ramp in the layer's height fraction (0: a twentieth of the layer), y how far below the base the
+	// ragged fragments' band reaches (km; 0: none), z their coverage; w 1 takes HDRP Cloudy's density curve as the cumulus
+	// profile (W4 restart R3, CloudDensityCurve).
+	float4 CloudPrecipitation;
 };
 
 // The noise and weather textures tile: a wrapping sampler.
@@ -81,6 +90,10 @@ Texture2D<float4> CloudWeatherMap : register(t2);
 // The cloud bodies' heights: R base offset, G convective strength, B the cloud's size; A the stratocumulus elements
 // (CloudNoiseCS.hlsl CS_CloudWeatherMap).
 Texture2D<float4> CloudProfileMap : register(t10);
+// HDRP's Perlin-Worley shape noise (CloudNoiseCS.hlsl CS_CloudBillowNoise; W4.A1, CloudShapeNoise).
+Texture3D<float> CloudBillowNoise : register(t14);
+// HDRP's Perlin erosion noise (CloudNoiseCS.hlsl CS_CloudErosionNoise; W4 restart, CloudHdrpReplica).
+Texture3D<float> CloudErosionNoise : register(t15);
 SamplerState CloudWrapSampler : register(s0);
 
 namespace Clouds
@@ -100,6 +113,12 @@ namespace Clouds
 	// The cloud bodies' layer: from the shell's bottom up to this many km (bases up to 0.5 km up, towers to about 5.5 km
 	// deep), each body within its own base and top (the vertical profile method of Nubis, Schneider 2022).
 	static const float kBodyLayerHeight = 6.0;
+
+	// The bottom of the layer the trace marches (km above sea level): the fragments' band under a precipitating base (W4.4).
+	float LayerBottom()
+	{
+		return CloudShell.x - CloudPrecipitation.y;
+	}
 
 	// The top of the layer the trace marches (km above sea level).
 	float LayerTop()
@@ -128,11 +147,15 @@ namespace Clouds
 
 	// The vertical profile of a cloud type over the layer's height fraction (HZD's density height gradients):
 	// stratus a thin low sheet, stratocumulus a deeper band, cumulus a tall tower with a flat base.
-	float HeightGradient(float a_height, float a_type)
+	// a_hdrpCumulus (W4 restart R3, CloudDensityCurve) takes HDRP Cloudy's density curve for the cumulus: keys (0, 0)
+	// (0.15, 1) (1, 0.1) with flat tangents (Unity's Keyframe(time, value)), a smoothstep per segment, and the LUT's last
+	// texel 0 (VolumetricClouds.cs ApplyCurrentCloudPreset, HDRenderPipeline.VolumetricClouds.cs PrepareCustomLutData).
+	float HeightGradient(float a_height, float a_type, bool a_hdrpCumulus = false)
 	{
 		const float stratus = saturate(Remap(a_height, 0.0, 0.08, 0.0, 1.0)) * saturate(Remap(a_height, 0.15, 0.25, 1.0, 0.0));
 		const float stratocumulus = saturate(Remap(a_height, 0.0, 0.2, 0.0, 1.0)) * saturate(Remap(a_height, 0.4, 0.6, 1.0, 0.0));
-		const float cumulus = saturate(Remap(a_height, 0.0, 0.1, 0.0, 1.0)) * saturate(Remap(a_height, 0.65, 0.95, 1.0, 0.0));
+		const float hdrp = (a_height < 0.15 ? smoothstep(0.0, 0.15, a_height) : 1.0 - 0.9 * smoothstep(0.15, 1.0, a_height)) * saturate((1.0 - a_height) * 63.0);
+		const float cumulus = a_hdrpCumulus ? hdrp : saturate(Remap(a_height, 0.0, 0.1, 0.0, 1.0)) * saturate(Remap(a_height, 0.65, 0.95, 1.0, 0.0));
 		return a_type < 0.5 ? lerp(stratus, stratocumulus, a_type * 2.0) : lerp(stratocumulus, cumulus, a_type * 2.0 - 1.0);
 	}
 
@@ -216,11 +239,19 @@ namespace Clouds
 	// to the top, so the shape noise thins and thickens it), its top over the bodies' cells (a_cells): a stratocumulus
 	// deck's closed cells are thicker, darker cores between thinner, brighter seams; a stratus sheet's top is more even.
 	// A slab of even density (the old layer's stratus profile) drew a full deck one flat grey.
+	// The base's ramp from clear to full deck (layer fraction): a twentieth of the layer, deeper under precipitation (weather
+	// framework W4.4: nimbostratus is diffuse from the rain or snow falling out of it).
+	float BaseRamp()
+	{
+		return max(0.05, CloudPrecipitation.x);
+	}
+
 	float DeckGradient(float a_height, float a_type, float a_cells)
 	{
 		const float cumuliform = saturate(a_type * 2.0);
 		const float top = lerp(0.6, 0.9, cumuliform) * lerp(1.0, saturate(a_cells * 1.25), lerp(0.4, 0.7, cumuliform));
-		return saturate(a_height / 0.05) * saturate((top - a_height) / max(top - 0.05, 0.05));
+		const float ramp = BaseRamp();
+		return saturate(a_height / ramp) * saturate((top - a_height) / max(top - ramp, 0.05));
 	}
 
 	// The stratocumulus elements at a world position (km; weather framework W4.3): 1 at an element's core, 0 on the seam
@@ -255,7 +286,8 @@ namespace Clouds
 		const float top = lerp(0.6, 0.9, saturate(a_type * 2.0));
 		const float seam = ElementStrength(a_type) * (1.0 - a_elements) / max(CloudShell.y - CloudShell.x, 0.1);
 		const float bottom = kElementBaseRelief * seam, columnTop = top - kElementTopRelief * seam;
-		return saturate((a_height - bottom) / 0.05) * saturate((columnTop - a_height) / max(columnTop - bottom - 0.05, 0.05));
+		const float ramp = BaseRamp();
+		return saturate((a_height - bottom) / ramp) * saturate((columnTop - a_height) / max(columnTop - bottom - ramp, 0.05));
 	}
 
 	float BodyThreshold(float a_coverage)
@@ -265,11 +297,68 @@ namespace Clouds
 		return lerp(kBodyQuantiles[i], kBodyQuantiles[i + 1], k - i);
 	}
 
+	// The smooth field's coverage that gives a low cloud fraction (seen from straight above) of i / 32 (W4.A2,
+	// CloudCoverageFraction, with CloudShapeNoise on the smooth field): measured offline on a line-by-line replica of that
+	// path, its erosion included, over the weather map's 32 km tile at the cloudy template's layer (1.4 km base, 2.6 km
+	// deep, form 0.8), a column counting as cloud from an optical depth of 0.3 (SkinTests/coverage_calib_a2.py). Other
+	// layer depths and forms give a somewhat different fraction.
+	static const float kFieldCoverage[33] = { 0.000, 0.097, 0.110, 0.122, 0.133, 0.144, 0.157, 0.168, 0.180, 0.190, 0.201, 0.211, 0.221, 0.232, 0.242, 0.253, 0.264, 0.275, 0.287, 0.299, 0.312, 0.326, 0.340, 0.355, 0.370, 0.387, 0.405, 0.425, 0.448, 0.476, 0.513, 0.568, 1.000 };
+
+	// The same for CloudEdgeErosion's density (W4.A4; coverage_calib_a2.py --edge).
+	static const float kFieldCoverageEdge[33] = { 0.000, 0.278, 0.303, 0.321, 0.336, 0.349, 0.362, 0.373, 0.383, 0.393, 0.403, 0.412, 0.422, 0.430, 0.439, 0.448, 0.456, 0.465, 0.474, 0.484, 0.494, 0.504, 0.514, 0.525, 0.537, 0.550, 0.563, 0.578, 0.598, 0.620, 0.649, 0.691, 1.000 };
+
+	bool CoverageFraction()
+	{
+		return CloudShape.x < 0.5 && CloudDetail.x > 0.5 && CloudDetail.y > 0.5;
+	}
+
+	// CloudEdgeErosion (W4.A4): the edge noise subtracted from the shape's offset form and the density raised to 0.27.
+	bool EdgeErosion()
+	{
+		return CoverageFraction() && CloudDetail3.z > 0.5;
+	}
+
+	// CloudNoiseOutline (W4 restart R2): the outline from the 3D noise alone, the coverage constant (HDRP's simple mode).
+	bool NoiseOutline()
+	{
+		return EdgeErosion() && CloudShade.z > 0.5;
+	}
+
+	// CloudDensityCurve (W4 restart R3): HDRP Cloudy's density curve as the cumulus profile, scaling the coverage.
+	bool DensityCurve()
+	{
+		return NoiseOutline() && CloudPrecipitation.w > 0.5;
+	}
+
+	// The same for CloudDensityCurve (SkinTests/profile_r3.py, variant R3n).
+	static const float kFieldCoverageCurve[33] = { 0.000, 0.306, 0.327, 0.343, 0.355, 0.366, 0.376, 0.386, 0.394, 0.403, 0.411, 0.419, 0.427, 0.435, 0.444, 0.452, 0.460, 0.470, 0.479, 0.489, 0.499, 0.510, 0.521, 0.533, 0.545, 0.558, 0.573, 0.590, 0.609, 0.633, 0.661, 0.704, 1.000 };
+
+	// The same for CloudNoiseOutline's constant coverage and HDRP's shear (coverage_calib_r2.py).
+	static const float kFieldCoverageNoise[33] = { 0.000, 0.310, 0.331, 0.347, 0.360, 0.369, 0.379, 0.388, 0.397, 0.405, 0.413, 0.420, 0.428, 0.436, 0.444, 0.452, 0.461, 0.469, 0.477, 0.487, 0.496, 0.506, 0.516, 0.527, 0.538, 0.550, 0.564, 0.579, 0.597, 0.619, 0.647, 0.686, 1.000 };
+
+	// Row a_i of the coverage table for the switches on.
+	float FieldCoverageRow(int a_i)
+	{
+		const float edge = EdgeErosion() ? kFieldCoverageEdge[a_i] : kFieldCoverage[a_i];
+		const float noise = NoiseOutline() ? kFieldCoverageNoise[a_i] : edge;
+		return DensityCurve() ? kFieldCoverageCurve[a_i] : noise;
+	}
+
+	float FieldCoverage(float a_fraction)
+	{
+		const float k = saturate(a_fraction) * 32.0;
+		const int i = min((int)k, 31);
+		return lerp(FieldCoverageRow(i), FieldCoverageRow(i + 1), k - i);
+	}
+
 	float4 Column(float2 a_xy, out float a_field, out float2 a_deck)
 	{
 		const float4 map = CloudWeatherMap.SampleLevel(CloudWrapSampler, (a_xy + CloudWind.xy) / CloudWeather.w, 0);
 		const float coverage = g_coverage;
-		const float field = saturate(coverage + (map.r - 0.5) * 0.7 * saturate(coverage * 3.0)) * saturate(coverage * 8.0);
+		// CloudCoverageFraction (W4.A2): the field's coverage that gives the weather's cloud fraction.
+		const float fieldCoverage = CoverageFraction() ? FieldCoverage(coverage) : coverage;
+		// CloudNoiseOutline (W4 restart R2): the coverage alone, the outline the 3D noise's (HDRP's simple mode).
+		const float field = NoiseOutline() ? fieldCoverage : saturate(fieldCoverage + (map.r - 0.5) * 0.7 * saturate(fieldCoverage * 3.0)) * saturate(fieldCoverage * 8.0);
 		// Depth into a body: 0 at its outline (the field value that covers the coverage's share of the sky), 1 well
 		// inside, linear in the field (about linear in the distance from the outline) and rising over most of a large
 		// body, so its top domes instead of levelling off into a mesa.
@@ -294,15 +383,28 @@ namespace Clouds
 
 	// The shape noise at a period (km) over a profile, eroded by a coverage (Schneider 2015): thin cover keeps only the
 	// noise's cores.
-	float ShapeBase(float3 a_position, float a_footprint, float a_period, float a_gradient, float a_coverage, float a_shapeFactor)
+	// a_billows (optional, W4.A1) takes HDRP's Perlin-Worley instead (CloudBillowNoise, no second remap). HZD's composite
+	// spans only 0.77-0.89 (5th to 95th percentile, SkinTests/cumulus_slice.py), so a threshold of 1 - coverage fell outside
+	// it and filled a cloud whole: the cells' or the field's outline was the cloud's (refs/w4/cumulus_research.md). HDRP's
+	// spans 0.54-0.91 (SkinTests/shape_noise_a1.py), so the threshold cuts its billows. a_fullDensity (optional, W4.A2) keeps
+	// the density from scaling with the coverage (HZD's): the coverage sets the threshold alone, as in HDRP's presets, and
+	// the low clouds' density is the extinction at full density (the description's LowDensity).
+	float ShapeBase(float3 a_position, float a_footprint, float a_period, float a_gradient, float a_coverage, float a_shapeFactor, bool a_billows = false, bool a_fullDensity = false)
 	{
 		const float mip = max(log2(a_footprint * kShapeSize / a_period), 0.0);
-		const float4 shape = CloudShapeNoise.SampleLevel(CloudWrapSampler, a_position / a_period, mip);
-		const float lowFrequency = shape.g * 0.625 + shape.b * 0.25 + shape.a * 0.125;
+		float raw;
+		[branch] if (a_billows)
+			raw = CloudBillowNoise.SampleLevel(CloudWrapSampler, a_position / a_period, mip);
+		else
+		{
+			const float4 shape = CloudShapeNoise.SampleLevel(CloudWrapSampler, a_position / a_period, mip);
+			const float lowFrequency = shape.g * 0.625 + shape.b * 0.25 + shape.a * 0.125;
+			raw = saturate(Remap(shape.r, -(1.0 - lowFrequency), 1.0, 0.0, 1.0));
+		}
 		// The shape factor fades the noise toward 1 (HDRP): smoother, more even clouds.
-		const float noise = lerp(1.0, saturate(Remap(shape.r, -(1.0 - lowFrequency), 1.0, 0.0, 1.0)), a_shapeFactor);
+		const float noise = lerp(1.0, raw, a_shapeFactor);
 		const float base = noise * a_gradient;
-		return saturate(Remap(base, 1.0 - a_coverage, 1.0, 0.0, 1.0)) * a_coverage;
+		return saturate(Remap(base, 1.0 - a_coverage, 1.0, 0.0, 1.0)) * (a_fullDensity ? 1.0 : a_coverage);
 	}
 
 	// The deck's shape (as ShapeBase) and, in a_thickness, how thick it is here: the shape noise's low frequencies (its
@@ -348,9 +450,19 @@ namespace Clouds
 		[branch] if (CloudShape.x < 0.5)
 		{
 			[branch] if (column.x <= 0.0) return 0.0;
-			const float gradient = HeightGradient(a_height, column.y);
+			// CloudDensityCurve (W4 restart R3): the profile as HDRP applies its density curve, to the coverage in the threshold
+			// (thr = 1 - dens * coverage * (1 - shapeFactor)) and to the window above it ((n - thr) / (1 - thr)), not to the noise.
+			const bool curve = DensityCurve();
+			const float gradient = HeightGradient(a_height, column.y, curve);
 			[branch] if (gradient <= 0.0) return 0.0;
-			base = ShapeBase(a_position, a_footprint, CloudNoise.x, gradient, column.x, 1.0);
+			// CloudShapeNoise (W4.A1): the cumulus cut from HDRP's Perlin-Worley; CloudCoverageFraction (W4.A2): at full density,
+			// unless CloudEdgeErosion (W4.A4) keeps the offset form (the shape times the coverage is the noise minus 1 - coverage,
+			// whose slope is the noise's at every coverage, so the erosion carves as deep).
+			// CloudNoiseOutline (W4 restart R2): the billows sheared upward by x / 3 + y / 7 (HDRP's AnimateShapeNoisePosition), so
+			// the tile's horizontal repeats sample other heights of it.
+			const float3 shapePosition = a_position + float3(0.0, 0.0, NoiseOutline() ? a_position.x / 3.0 + a_position.y / 7.0 : 0.0);
+			base = ShapeBase(shapePosition, a_footprint, CloudNoise.x, curve ? 1.0 : gradient, curve ? column.x * gradient : column.x, 1.0, CloudDetail.x > 0.5, CoverageFraction() && !EdgeErosion());
+			base = curve ? base / gradient : base;
 		}
 		else
 		{
@@ -368,7 +480,8 @@ namespace Clouds
 				[branch] if (h >= 0.0 && h < 1.0)
 				{
 					// The bodies take the shape noise at a finer scale than their own (its billows inside each cloud).
-					base = ShapeBase(a_position, a_footprint, CloudNoise.x / kBodyShapeScale, BodyGradient(h, range.y, column.y), column.x * bodyFade, shaping.x);
+					// CloudShapeNoise (W4.A1): from HDRP's Perlin-Worley.
+					base = ShapeBase(a_position, a_footprint, CloudNoise.x / kBodyShapeScale, BodyGradient(h, range.y, column.y), column.x * bodyFade, shaping.x, CloudDetail.x > 0.5);
 					erosionScale = shaping.y;
 					height = h;
 					// Small clouds are thinner too (a solid little block otherwise).
@@ -401,7 +514,7 @@ namespace Clouds
 				float thickness;
 				const float elements = CloudLowGenera.x > 0.0 ? Elements(a_position.xy) : 1.0;
 				const float gradient = CloudLowGenera.x > 0.0 ? DeckColumn(legacy, column.y, elements) : DeckGradient(legacy, column.y, deck.y);
-				const float sheet = DeckBase(a_position, a_footprint, CloudNoise.x / kBodyShapeScale, gradient, deck.x, shaping.x, thickness);
+				const float sheet = gradient > 0.0 ? DeckBase(a_position, a_footprint, CloudNoise.x / kBodyShapeScale, gradient, deck.x, shaping.x, thickness) : 0.0;
 				// The seams are thinner than the cores (W4.3, ElementStrength).
 				thickness *= lerp(1.0, lerp(kSeamDensity, 1.0, elements), ElementStrength(column.y));
 				// The thickness scales the eroded density (as a small body's), so the thin stretches stay closed.
@@ -415,6 +528,24 @@ namespace Clouds
 					sharpness = 0.0;
 				}
 			}
+			// The ragged fragments under a precipitating deck (pannus, weather framework W4.4): in their band below the base, its
+			// lower 60 percent with a gap above (photographs show distinct pieces apart from the base; the shares are estimates),
+			// from the shape noise at a finer scale (pieces of a few hundred metres; the scale is an estimate), their coverage
+			// varying over the sky with the fair-weather field; ragged all over (the erosion of a cloud's wispy base throughout)
+			// and without the solid bodies' sharp edges.
+			const float band = (a_position.z - LayerBottom()) / max(CloudPrecipitation.y, 1e-3);
+			[branch] if (CloudPrecipitation.y > 0.0 && base * scale < 1.0 && band > 0.0 && band < 1.0)
+			{
+				const float profile = saturate(band / 0.2) * saturate((0.6 - band) / 0.25);
+				const float fragment = ShapeBase(a_position, a_footprint, CloudNoise.x / 9.0, profile, saturate(CloudPrecipitation.z * field / 0.3), 1.0);
+				if (fragment > base * scale) {
+					base = fragment;
+					scale = 1.0;
+					height = 0.0;
+					erosionScale = 1.2;
+					sharpness = 0.0;
+				}
+			}
 		}
 		a_scale = scale;
 		a_erodeHeight = height;
@@ -423,12 +554,87 @@ namespace Clouds
 		return base;
 	}
 
+	// CloudHdrpReplica (W4 restart, review): Unity HDRP's volumetric cloud density for the low clouds, simple mode, Cloudy
+	// preset, Quality, line by line (Packages/com.unity.render-pipelines.high-definition, VolumetricCloudsUtilities.hlsl
+	// EvaluateCloudProperties; VolumetricClouds.cs ApplyCurrentCloudPreset; SkinTests/refs/hdrp_clouds/README.md). No weather
+	// map: the clouds are the shape noise's peaks above a threshold the height's density curve sets. Labelled differences:
+	// the layer is the description's (HDRP Cloudy: 1.2 km base, 2 km deep); the curves interpolate linearly (Unity's keys
+	// have flat tangents, a smoothstep per segment); the mips follow the footprint (HDRP: the light step and the distance);
+	// no altitude distortion or noise wind (the comparisons freeze the clouds). A compile-time variant (CLOUD_DENSITY_HDRP, VolumetricClouds.cpp
+	// EnsureHdrpShaders): a runtime branch at Density's top overflowed FXC's stack.
+	static const float kHdrpShapeTile = 20.0;      // km: 1e5 m / shapeScale 5
+	static const float kHdrpErosionTile = 1.3333;  // km: 1e5 m / erosionScale 75 (Quality)
+	static const float kHdrpMicroTile = 0.3333;    // km: 1e5 m / microErosionScale 300
+	static const float kHdrpErosionSize = 32.0;    // texels (VolumetricClouds.h kErosionSize)
+	static const float kHdrpCoverage = 0.9;        // the simple mode's constant cloud map
+
+	// HDRP's extinction in this renderer's units: its density times 2 x 0.4^2 (densityMultiplier, Cloudy) times 0.04 per
+	// metre, over the weather's low cloud extinction (per km) that the march multiplies by.
+	float HdrpScale()
+	{
+		return 2.0 * 0.4 * 0.4 * 40.0 / max(CloudWeather.z, 1e-3);
+	}
+
+	// HDRP Cloudy's density and erosion curves over the layer's height fraction: density (0,0)(0.15,1)(1,0.1), erosion
+	// (0,1)(0.1,0.9)(1,1).
+	float2 HdrpCurves(float a_height)
+	{
+		const float density = a_height < 0.15 ? a_height / 0.15 : lerp(1.0, 0.1, (a_height - 0.15) / 0.85);
+		const float erosion = a_height < 0.1 ? lerp(1.0, 0.9, a_height / 0.1) : lerp(0.9, 1.0, (a_height - 0.1) / 0.9);
+		return float2(density, erosion);
+	}
+
+	// HDRP's shape before the erosion (times the coverage squared, as HDRP's), 0 outside every cloud; a_erosion returns the
+	// erosion curve's value.
+	float HdrpBase(float3 a_position, float a_footprint, out float a_erosion)
+	{
+		const float h = (a_position.z - CloudShell.x) / max(CloudShell.y - CloudShell.x, 1e-3);
+		a_erosion = 1.0;
+		[branch] if (h <= 0.0 || h >= 1.0) return 0.0;
+		const float2 curves = HdrpCurves(h);
+		a_erosion = curves.y;
+		const float shapeFactor = lerp(0.1, 1.0, 0.875) * curves.y;  // Cloudy, Quality
+		// AnimateShapeNoisePosition: the noise sheared upward by x / 3 + z / 7 (Unity's y is up).
+		const float3 p = a_position + float3(0.0, 0.0, a_position.x / 3.0 + a_position.y / 7.0);
+		const float mip = max(log2(a_footprint * kShapeSize / kHdrpShapeTile), 0.0);
+		const float n = lerp(1.0, CloudBillowNoise.SampleLevel(CloudWrapSampler, p / kHdrpShapeTile, mip), shapeFactor);
+		const float threshold = 1.0 - curves.x * kHdrpCoverage * (1.0 - shapeFactor);
+		return saturate((n - threshold) / (1.0 - threshold)) * kHdrpCoverage * kHdrpCoverage;
+	}
+
+	// HDRP's eroded density (scaled to its extinction); a_bound the uneroded one. The light's and the sky's samples (cheap)
+	// skip the erosion and subtract erosionFactor * 0.1 and microErosionFactor * 0.15 instead, as HDRP's light rays.
+	float HdrpDensity(float3 a_position, float a_footprint, bool a_cheap, out float a_bound)
+	{
+		float erosionCurve;
+		float base = HdrpBase(a_position, a_footprint, erosionCurve);
+		const float scale = HdrpScale();
+		a_bound = base * scale;
+		[branch] if (base <= 0.0) return 0.0;
+		const float erosionFactor = 0.9 * erosionCurve, microFactor = 0.65 * erosionCurve;  // Cloudy, Quality
+		[branch] if (a_cheap) return max(base - erosionFactor * 0.1 - microFactor * 0.15, 0.0) * scale;
+		// The erosion times 0.75 * coverage * 0.75 (the Perlin noise's compensation), remapped as DensityRemap (unclamped);
+		// then the micro erosion times 0.5 * coverage * 0.75.
+		const float erosionMip = max(log2(a_footprint * kHdrpErosionSize / kHdrpErosionTile), 0.0);
+		const float e = (1.0 - CloudErosionNoise.SampleLevel(CloudWrapSampler, a_position / kHdrpErosionTile, erosionMip)) * erosionFactor * 0.75 * kHdrpCoverage * 0.75;
+		base = (base - e) / (1.0 - e);
+		const float microMip = max(log2(a_footprint * kHdrpErosionSize / kHdrpMicroTile), 0.0);
+		const float f = (1.0 - CloudErosionNoise.SampleLevel(CloudWrapSampler, a_position / kHdrpMicroTile, microMip)) * microFactor * 0.5 * kHdrpCoverage * 0.75;
+		base = (base - f) / (1.0 - f);
+		return max(base, 0.0) * scale;
+	}
+
 	// The clouds' outer bound at a world position: the uneroded density, 0 outside every cloud (the long steps over clear
 	// sky test it alone: CloudTraceCS.hlsl March).
 	float Bound(float3 a_position, float a_height, float a_footprint)
 	{
+#if defined(CLOUD_DENSITY_HDRP)
+		float erosion;
+		return HdrpBase(a_position, a_footprint, erosion) * HdrpScale();
+#else
 		float scale, height, erosionScale, sharpness;
 		return BaseDensity(a_position, a_height, a_footprint, scale, height, erosionScale, sharpness) * scale;
+#endif
 	}
 
 	// Density (0..1) at a world position (km) of height fraction a_height (the smooth field's shell); a_footprint (km) is
@@ -437,6 +643,9 @@ namespace Clouds
 	// a_bound returns the uneroded density (Bound).
 	float Density(float3 a_position, float a_height, float a_footprint, bool a_cheap, bool a_fine, out float a_bound)
 	{
+#if defined(CLOUD_DENSITY_HDRP)
+		return HdrpDensity(a_position, a_footprint, a_cheap, a_bound);
+#else
 		float scale, height, erosionScale, sharpness;
 		const float base = BaseDensity(a_position, a_height, a_footprint, scale, height, erosionScale, sharpness);
 		a_bound = base * scale;
@@ -453,6 +662,7 @@ namespace Clouds
 				const float meanModifier = lerp(meanNoise, 1.0 - meanNoise, saturate(height * 8.0));
 				const float meanErosion = CloudNoise.z * erosionScale * (1.0 + 0.8 * (1.0 - saturate(height * 6.0)));
 				const float meanThreshold = meanModifier * meanErosion * CloudDetail2.y;
+				[branch] if (EdgeErosion()) return pow(saturate(base - meanThreshold), 0.27) * scale;
 				return saturate(Remap(base, meanThreshold, EdgeTop(meanThreshold, height, base, sharpness), 0.0, 1.0)) * scale;
 			}
 			return base * scale;
@@ -491,7 +701,11 @@ namespace Clouds
 		const float modifier = lerp(highFrequency, 1.0 - highFrequency, saturate(height * 8.0));
 		const float erosion = CloudNoise.z * erosionScale * (1.0 + 0.8 * (1.0 - saturate(height * 6.0)));
 		const float threshold = modifier * erosion;
+		// CloudEdgeErosion (W4.A4; Nubis Evolved, SIGGRAPH 2022, envelope model): the edge noise subtracted in the noise's
+		// units, the density near its full value just inside the eroded surface (crisp edges, full cores).
+		[branch] if (EdgeErosion()) return pow(saturate(base - threshold), 0.27) * scale;
 		return saturate(Remap(base, threshold, EdgeTop(threshold, height, base, sharpness), 0.0, 1.0)) * scale;
+#endif
 	}
 
 	float Density(float3 a_position, float a_height, float a_footprint, bool a_cheap, bool a_fine = true)
