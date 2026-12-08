@@ -33,13 +33,7 @@ namespace cs::features::atmosphere
 		// Cloud bodies (C1): blend from the smooth coverage field to the cell map, the coverage inside the bodies and the
 		// tops' scale.
 		float bodies = 0.0f, bodyFill = 0.6f, bodyTop = 1.0f;
-		float convection = 1.0f;  // the time of day's convection (cumulus growth)
-		// The stratocumulus elements (weather framework W4.3): spacing (km, 0: none), rolls (0 round .. 1 four times as long)
-		// and the wind's direction (where it blows to, world x and y).
-		float cellSize = 0.0f, rolls = 0.0f, windDirX = 0.0f, windDirY = 1.0f;
-		// What the precipitation does to the base (weather framework W4.4), in the layer's height fractions: the deck's base
-		// ramp (0: a twentieth), the ragged fragments' band under the deck (0: none) and their coverage.
-		float baseRamp = 0.0f, fragmentBand = 0.0f, fragmentCoverage = 0.0f;
+		float convection = 1.0f;    // the time of day's convection (cumulus growth)
 		float fragments = 1.0f;     // the fragments between the bodies (scale of the fair-weather field's coverage there)
 		float typeProfiles = 1.0f;  // the cloud types' own profiles and shaping
 		// The middle and high cloud sheets (weather framework W3.6) draw with the cloud bodies: the altocumulus photograph,
@@ -59,12 +53,6 @@ namespace cs::features::atmosphere
 		float penetration = 0.0f;                         // the light's deep share
 		float skyOcclusion = 0.0f, groundBounce = 0.0f;   // the sky light's occlusion by the cloud above; the ground's albedo
 		float powder = 0.0f;                              // the diffused light's build-up below a lit surface
-		bool shapeNoise = false;                          // W4.A1: the cumulus cut from HDRP's Perlin-Worley noise
-		bool coverageFraction = false;                    // W4.A2: the low coverage as the cloud fraction from above
-		bool edgeErosion = false;                         // W4.A4: erosion in the noise's units, density pow 0.27 (Nubis 2022)
-		bool noiseOutline = false;                        // W4 restart R2: the outline from the 3D noise alone (HDRP)
-		bool densityCurve = false;                        // W4 restart R3: HDRP Cloudy's density curve as the cumulus profile
-		bool hdrpReplica = false;                         // W4 restart R1: HDRP's cloud density as it ships
 		float detailFine = 0.0f;                          // the edge noise's finer octave
 		float lightErosion = 0.0f, debugView = 0.0f;      // the cheap samples' share of the mean erosion; the development view
 		float skyDirection = 0.0f, edgeSharpness = 0.0f;  // the view-facing sky light's share; the edge's narrowing
@@ -146,15 +134,8 @@ namespace cs::features::atmosphere
 		// 64: the third octave's Worley cells (8 per tile) span 8 texels; at 32 their trilinear creases showed as stripes.
 		static constexpr UINT kDetailSize = 64;
 		static constexpr UINT kWeatherSize = 512;
-		// The stratocumulus elements across the weather map's tile (CloudNoiseCS.hlsl kElements): 0.5 km apart at scale 1.
-		static constexpr float kElementsPerTile = 64.0f;
 		// The profile map's slot in every pass that samples the density (VolumetricClouds.hlsli CloudProfileMap).
 		static constexpr UINT kProfileSlot = 10;
-		// HDRP's Perlin-Worley shape noise (W4.A1, CloudShapeNoise; VolumetricClouds.hlsli CloudBillowNoise), beside the profile.
-		static constexpr UINT kBillowSlot = 14;
-		// HDRP's Perlin erosion noise (CloudHdrpReplica; CloudNoiseCS.hlsl CS_CloudErosionNoise), its size and slot.
-		static constexpr UINT kErosionSize = 32;
-		static constexpr UINT kErosionSlot = 15;
 		// The high layers' textures: an array of the altocumulus photographs and the cirrus one (CloudTraceCS t11).
 		static constexpr UINT kHighCloudSlot = 11;
 		// The ray offsets' blue-noise tile (CloudBlueNoise.h; CloudTraceCS t12, CloudJitter 2).
@@ -194,15 +175,9 @@ namespace cs::features::atmosphere
 		UINT _captureCount = 0;
 		bool _capturing = false;
 
-		winrt::com_ptr<ID3D11ComputeShader> _shapeCS, _billowCS, _erosionCS, _detailCS, _weatherCS, _traceCS, _coverageCS, _reprojectCS, _shadowCubeCS, _shadowMapCS;
+		winrt::com_ptr<ID3D11ComputeShader> _shapeCS, _detailCS, _weatherCS, _traceCS, _coverageCS, _reprojectCS, _shadowCubeCS, _shadowMapCS;
 		static constexpr UINT kCloudCubeSize = 64;
 		winrt::com_ptr<ID3D11ComputeShader> _cloudCubeCS;
-		// CloudHdrpReplica (W4 restart): the density kernels compiled with CLOUD_DENSITY_HDRP on first use (the trace takes
-		// most of a minute to compile; nobody else pays for it).
-		bool EnsureHdrpShaders();
-		winrt::com_ptr<ID3D11ComputeShader> _traceHdrpCS, _shadowCubeHdrpCS, _shadowMapHdrpCS, _cloudCubeHdrpCS;
-		bool _hdrpActive = false;  // this frame's density kernels are the replica's
-		bool _hdrpFailed = false;  // they did not compile: the switch does nothing
 		winrt::com_ptr<ID3D11Texture2D> _cloudCube;
 		winrt::com_ptr<ID3D11ShaderResourceView> _cloudCubeSRV;
 		winrt::com_ptr<ID3D11UnorderedAccessView> _cloudCubeUAV;
@@ -227,8 +202,6 @@ namespace cs::features::atmosphere
 		winrt::com_ptr<ID3D11PixelShader> _compositePS;
 		std::unique_ptr<buffer::ConstantBuffer> _traceCB, _noiseCB;
 		std::unique_ptr<buffer::Texture3D> _shape, _detail;
-		std::unique_ptr<buffer::Texture3D> _billows;  // HDRP's Perlin-Worley (W4.A1), R8 at the shape noise's size
-		std::unique_ptr<buffer::Texture3D> _erosion;  // HDRP's Perlin erosion noise (CloudHdrpReplica), R8 32^3
 		// _profile: the cloud bodies' heights (R base offset, G convective strength; B, A reserved for the upper layers).
 		std::unique_ptr<buffer::Texture2D> _weather, _profile, _coverage, _cloud, _depth;
 		winrt::com_ptr<ID3D11ShaderResourceView> _highClouds;
@@ -243,7 +216,7 @@ namespace cs::features::atmosphere
 		winrt::com_ptr<ID3D11BlendState> _blend;
 		render::FullscreenPass _pass;
 		UINT _width = 0, _height = 0;
-		UINT _shapeSlab = 0, _billowSlab = 0;
+		UINT _shapeSlab = 0;
 		bool _generated = false;
 		bool _weatherCellSize = false;  // the weather map was built with FixCloudCellSize
 		bool _traced = false;

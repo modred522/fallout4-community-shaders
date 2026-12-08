@@ -135,55 +135,14 @@ namespace cs::features::atmosphere::deck
 		Layer layer{};
 	};
 
-	// The stratocumulus elements (weather framework W4.3; FO4/Atmosphere/VolumetricClouds.hlsli ElementStrength): their
-	// field's mean (CloudNoiseCS.hlsl ElementField, measured on a replica of it), how far they stand out by type, the seams'
-	// top lower and base higher than a core's (km) and their density relative to a core's (estimates).
-	inline constexpr float kMeanElements = 0.6f;
-	inline constexpr float kElementTopRelief = 0.25f, kElementBaseRelief = 0.06f, kSeamDensity = 0.25f;
-	[[nodiscard]] inline float ElementStrength(float a_type)
-	{
-		const float x = std::clamp((a_type - 0.05f) / 0.35f, 0.0f, 1.0f);
-		return x * x * (3.0f - 2.0f * x);
-	}
-	// What the precipitation (mm an hour) does to a low layer's base (weather framework W4.4): the base's ramp from clear to
-	// full deck (km), how far below the base the ragged fragments' band reaches (km) and their coverage. WMO: nimbostratus is
-	// diffuse from the precipitation falling out of it, and low ragged clouds (pannus) form below it in the air the
-	// precipitation moistens; a WMO example has them at 200 m under a 400 m base, and photographs (Commons 'Pannus cloud',
-	// 'Nimbostratus clouds') show them as distinct pieces with a gap under the base. 0.3 km of ramp and 0.3 coverage at
-	// moderate rain (4 mm an hour), growing as the rate's square root, and the 0.4 km band (about half the templates' bases
-	// of 0.7 to 1 km) are estimates.
-	struct BaseShape
-	{
-		float ramp = 0.0f;
-		float band = 0.0f;
-		float fragments = 0.0f;
-	};
-	[[nodiscard]] inline BaseShape PrecipitationBase(float a_precipitation)
-	{
-		if (a_precipitation <= 0.0f)
-			return {};
-		const float strength = (std::min)(std::sqrt(a_precipitation / 4.0f), 1.5f);
-		return { 0.3f * strength, 0.4f, 0.3f * strength };
-	}
-
-	// With a_elements (StratocumulusCells, W4.3) the deck is made of elements (VolumetricClouds.hlsli DeckColumn): over the
-	// seams' mean share its top comes down and its base up by their reliefs, and its density falls to the seams'.
-	// With a_precipitation (PrecipitationClouds, W4.4; 0 otherwise) the deck's base fades in over the ramp (half of it counted
-	// as cloud); the fragments hang below the base, outside the deck.
-	[[nodiscard]] inline Deck LowDeck(float a_coverage, float a_type, float a_extinction, float a_bottom, float a_top, bool a_elements = false, float a_precipitation = 0.0f)
+	[[nodiscard]] inline Deck LowDeck(float a_coverage, float a_type, float a_extinction, float a_bottom, float a_top)
 	{
 		Deck deck;
 		deck.share = DeckShare(a_coverage);
 		deck.meanDensity = 0.25f * std::clamp(2.0f * deck.share - 1.0f, 0.0f, 1.0f);
-		const auto shape = PrecipitationBase(a_precipitation);
-		const float base = a_bottom;
-		const float thickness = (std::max)(a_top - a_bottom, 0.0f);
-		const float seams = a_elements ? ElementStrength(a_type) * (1.0f - kMeanElements) : 0.0f;
-		deck.meanDensity *= 1.0f - seams * (1.0f - kSeamDensity);
-		const float ramp = 0.5f * (std::max)(shape.ramp - 0.05f * thickness, 0.0f);
-		deck.bottom = base + kElementBaseRelief * seams + ramp;
+		deck.bottom = a_bottom;
 		const float profileTop = 0.6f + 0.3f * std::clamp(a_type * 2.0f, 0.0f, 1.0f);
-		deck.top = (std::max)(base + profileTop * 0.8f * thickness - kElementTopRelief * seams, deck.bottom);
+		deck.top = a_bottom + profileTop * 0.8f * (std::max)(a_top - a_bottom, 0.0f);
 		deck.layer.opticalDepth = (std::max)(a_extinction, 0.0f) * deck.meanDensity * (deck.top - deck.bottom);
 		return deck;
 	}

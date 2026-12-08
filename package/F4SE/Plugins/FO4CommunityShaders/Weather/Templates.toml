@@ -22,10 +22,6 @@
 #   LowBase         cloud base, km
 #   LowThickness    cloud layer thickness, km
 #   LowDensity      extinction per km at full density
-#   LowConvection   how tall the cumulus grow in the afternoon (1 as before; the day's heating scales it, W4.2)
-#   LowCellSize     km between a stratocumulus deck's elements (W4.3; 0.5 an estimate)
-#   LowRolls        0 round stratocumulus elements, 1 rolls along the wind (W4.3)
-#   Precipitation   rain or melted snow, mm an hour (light up to 2.5, moderate to 7.6, heavy above; W4.4)
 #   MiddleGenus     none, altocumulus or altostratus (2 to 6 km)
 #   MiddleCoverage  the middle clouds' share
 #   MiddleOpticalDepth  their vertical optical depth where thickest (0: the genus's typical, altocumulus 2, altostratus 6)
@@ -177,8 +173,6 @@ MiddleGenus = "altocumulus"
 MiddleCoverage = 0.0
 HighGenus = "cirrus"
 HighCoverage = 0.0
-# Moderate rain (AMS: 2.6 to 7.6 mm an hour), a value within the class.
-Precipitation = 4.0
 
 # Snow: a low, pale deck.
 [templates.snow.description]
@@ -192,26 +186,6 @@ MiddleGenus = "altocumulus"
 MiddleCoverage = 0.0
 HighGenus = "cirrus"
 HighCoverage = 0.0
-# Moderate snow, melted (an estimate: snowfall a few cm an hour is about 1 mm of water).
-Precipitation = 1.0
-
-# Thunderstorms (weather framework W4.D, refs/w4_plan_v2.md): deep convection (LowConvection above 1) and heavy rain. The
-# renderer draws no cumulonimbus yet (its first try was rejected; it comes after the cumulus bodies' rework). Typical
-# values, estimates; no weather takes this template before W5.
-[templates.thunderstorm.description]
-LowGenus = "cumulonimbus"
-LowCoverage = 0.55
-LowForm = 0.95
-LowBase = 1.2
-LowThickness = 2.8
-LowDensity = 220.0
-LowConvection = 2.0
-MiddleGenus = "altocumulus"
-MiddleCoverage = 0.0
-HighGenus = "cirrus"
-HighCoverage = 0.0
-# Heavy rain (AMS: above 7.6 mm an hour).
-Precipitation = 8.0
 
 # Radiation storms, dust and other tinted skies keep their own 2D layers and authored sky; the deck below only shows
 # through a transition.

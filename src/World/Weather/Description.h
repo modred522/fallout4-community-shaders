@@ -81,10 +81,6 @@ namespace cs::weather
 		float lowBase = 1.5f;
 		float lowThickness = 2.2f;
 		float lowDensity = 200.0f;
-		float lowConvection = 1.0f;
-		float lowCellSize = 0.5f;
-		float lowRolls = 0.0f;
-		float precipitation = 0.0f;
 		MiddleGenus middleGenus = MiddleGenus::kAltocumulus;
 		float middleCoverage = 0.05f;
 		HighGenus highGenus = HighGenus::kCirrus;
@@ -116,16 +112,12 @@ namespace cs::weather
 
 	inline constexpr settings::Schema kDescriptionSchema{
 		std::tuple{
-			settings::ChoiceField{ "LowGenus", "Low clouds", &Description::lowGenus, kLowGenera }.Help("The low clouds' genus (bases below about 2 km). It names the cloud; the fields below give its look, each genus's typical values in its template (weather framework W4: no renderer of its own per genus)."),
+			settings::ChoiceField{ "LowGenus", "Low clouds", &Description::lowGenus, kLowGenera }.Help("The low clouds' genus (bases below about 2 km). W2's volumetric clouds draw them by their form; the genus picks the renderer from W3 on."),
 			settings::Field{ "LowCoverage", "Low clouds: coverage", &Description::lowCoverage, {}, settings::Range{ 0.0f, 1.0f } }.Help("The share of the sky the low clouds cover, before the global coverage scale."),
 			settings::Field{ "LowForm", "Low clouds: form", &Description::lowForm, {}, settings::Range{ 0.0f, 1.0f } }.Help("0 stratiform sheets, 0.5 stratocumulus, 1 cumuliform heaps; the weather map varies it by about 0.3 around this."),
 			settings::Field{ "LowBase", "Low clouds: base", &Description::lowBase, {}, settings::Range{ 0.3f, 6.0f } }.Help("Kilometres above the ground to the low clouds' base."),
 			settings::Field{ "LowThickness", "Low clouds: thickness", &Description::lowThickness, {}, settings::Range{ 0.3f, 8.0f } }.Help("Kilometres from the low clouds' base to their top."),
 			settings::Field{ "LowDensity", "Low clouds: density", &Description::lowDensity, {}, settings::Range{ 1.0f, 600.0f } }.Help("Extinction per km at full density."),
-			settings::Field{ "LowConvection", "Low clouds: convection", &Description::lowConvection, {}, settings::Range{ 0.0f, 2.0f } }.Help("How tall the cumulus grow in the afternoon, the weather's instability: 1 the clouds as they were (low humilis to towering congestus, by the weather map's convective field), toward 0 low and flat. The day's heating scales it (Sky & Atmosphere's Convection follows the sun). Weather framework W4.2."),
-			settings::Field{ "LowCellSize", "Low clouds: element size", &Description::lowCellSize, {}, settings::Range{ 0.1f, 3.0f } }.Help("Kilometres between the elements a stratocumulus deck is made of (the rounded masses or rolls, WMO: most of them wider than 5 degrees in the sky): each a thicker core that hangs lower, between thinner seams that open as the cover breaks. 0.5 is an estimate. The more stratiform the deck (Low clouds: form), the flatter they lie. Weather framework W4.3."),
-			settings::Field{ "LowRolls", "Low clouds: rolls", &Description::lowRolls, {}, settings::Range{ 0.0f, 1.0f } }.Help("How far the stratocumulus elements line up along the wind into rolls (undulatus, cloud streets): 0 round elements, 1 four times as long as wide (an estimate at the low end of the 2 to 15 cited for cloud streets, Etling and Brown 1993). Weather framework W4.3."),
-			settings::Field{ "Precipitation", "Precipitation", &Description::precipitation, {}, settings::Range{ 0.0f, 30.0f } }.Help("Rain, or snow melted, in mm an hour: light up to 2.5, moderate to 7.6, heavy above (AMS Glossary). The precipitation blurs a deck's base and hangs ragged fragments under it (W4.4). The game's records hold no rate: the rain and snow templates give it. Weather framework W4.1."),
 			settings::ChoiceField{ "MiddleGenus", "Middle clouds", &Description::middleGenus, kMiddleGenera }.Help("The middle clouds' genus (2 to 6 km), drawn as a sheet at 4.3 km: altocumulus in patches, altostratus as a veil."),
 			settings::Field{ "MiddleCoverage", "Middle clouds: coverage", &Description::middleCoverage, {}, settings::Range{ 0.0f, 1.0f } }.Help("The middle clouds' share of the sky."),
 			settings::Field{ "MiddleOpticalDepth", "Middle clouds: optical depth", &Description::middleOpticalDepth, {}, settings::Range{ 0.0f, 30.0f } }.Help("The middle clouds' vertical optical depth in visible light where they are thickest (their texture's white cores; most of the layer is thinner): how much of the sun shows through them and how grey they turn. 0 takes the genus's typical value: altocumulus 2, altostratus 6. The ISCCP sorts middle clouds by it (Rossow and Schiffer 1999): altocumulus below 3.6, altostratus 3.6 to 23; a thin altostratus shows the sun as through ground glass, a thick one hides it. Weather framework W3.6."),
@@ -155,8 +147,8 @@ namespace cs::weather
 			settings::Field{ "AerosolAngstrom", "Aerosol: colour (Angstrom)", &Description::aerosolAngstrom, {}, settings::Range{ -0.5f, 2.5f } }.Help("How the haze's scattering falls with wavelength, as wavelength to the minus this power (Angstrom): 0 grey, as before; small particles (continental, urban, smoke: 1.1-1.4) scatter blue more and redden the low sun, large ones (desert dust, sea salt: 0.1-0.2) stay grey. Weather framework W3.3.") }
 	};
 
-	inline constexpr std::array<std::string_view, 37> kDescriptionVariables{
-		"LowGenus", "LowCoverage", "LowForm", "LowBase", "LowThickness", "LowDensity", "LowConvection", "LowCellSize", "LowRolls", "Precipitation", "MiddleGenus", "MiddleCoverage", "MiddleOpticalDepth", "HighGenus", "HighCoverage",
+	inline constexpr std::array<std::string_view, 33> kDescriptionVariables{
+		"LowGenus", "LowCoverage", "LowForm", "LowBase", "LowThickness", "LowDensity", "MiddleGenus", "MiddleCoverage", "MiddleOpticalDepth", "HighGenus", "HighCoverage",
 		"HighOpticalDepth", "HighPristineCrystals", "AuthoredSky",
 		"Visibility", "VisibilityNight", "WindSpeed", "WindDirection", "FogMist", "FogMistNight", "FogMistStart", "FogMistStartNight", "FogMaxOpacity", "FogMaxOpacityNight", "FogReach",
 		"FogReachNight", "HazeTop", "HazeTopNight", "FogLayerExtinction", "FogLayerDepth", "AerosolAlbedo", "AerosolAsymmetry", "AerosolAngstrom"

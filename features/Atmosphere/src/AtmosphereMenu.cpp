@@ -84,12 +84,6 @@ namespace cs::features
 		if (const ui::Section section{ "atmosphere-cloud-shape", "Cloud Shape", closed }; section) {
 			field(&Settings::cloudBodies, { .format = "%.2f" });
 			field(&Settings::cloudBodyFill, { .format = "%.2f" });
-			field(&Settings::cloudShapeNoise);
-			field(&Settings::cloudCoverageFraction);
-			field(&Settings::cloudEdgeErosion);
-			field(&Settings::cloudNoiseOutline);
-			field(&Settings::cloudDensityCurve);
-			field(&Settings::cloudHdrpReplica);
 			field(&Settings::cloudBodyTop, { .format = "%.2f" });
 			field(&Settings::cloudFragments, { .format = "%.2f" });
 			field(&Settings::cloudTypeProfiles, { .format = "%.2f" });
@@ -153,12 +147,6 @@ namespace cs::features
 			dmui::ui::TextDisabled("%s", std::format("Froxels {}x{}x{} ({}-pixel tiles), {:.2f} ms", _froxelDims[0], _froxelDims[1], _froxelDims[2], _froxelTile, _froxelMs).c_str());
 		}
 		// The W0 review's fixes the user adopted (2026-12-02) are part of the model; the one kept for later stays a toggle.
-		// Weather framework W4's review switches (off until the user signs them off).
-		if (const ui::Section section{ "atmosphere-w4", "Weather framework W4 (review)", closed }; section) {
-			field(&Settings::convectionFromSun);
-			field(&Settings::stratocumulusCells);
-			field(&Settings::precipitationClouds);
-		}
 		if (const ui::Section section{ "atmosphere-development", "Development", closed }; section) {
 			field(&Settings::fixCloudCellSize);
 			field(&Settings::cloudDebugView);

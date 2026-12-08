@@ -337,7 +337,7 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 {
 	const Atmosphere::Params p = Atmosphere::MakeParams(FO4SharedData::AtmosphereData);
 	const float radius = CloudShell.z;
-	const float bottom = radius + Clouds::LayerBottom(), top = radius + Clouds::LayerTop();
+	const float bottom = radius + CloudShell.x, top = radius + Clouds::LayerTop();
 	// The camera sits on top of the planet; noise positions use its absolute world position.
 	const float3 origin = float3(0.0, 0.0, radius + max(CloudCamera.z, 0.0));
 
@@ -509,9 +509,7 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 				float multiple;
 				{
 					float beyond = 0.0, last = 0.0;
-					// [loop], not [unroll] (here and in the sky's and the ground's samples below): unrolled, the march inlined the density
-					// some twelve times a step and FXC's stack overflowed on any branch added to it (W4 restart).
-					[loop] for (int k = 0; k < 3; ++k)
+					[unroll] for (int k = 0; k < 3; ++k)
 					{
 						const float d = 0.1 * exp2(k * 1.5);
 						const float3 on = world - lightDir * d;
@@ -545,7 +543,7 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 					[branch] if (CloudShade.x > 0.0)
 					{
 						float above = 0.0, below = 0.0, last = 0.0;
-						[loop] for (int k = 0; k < 4; ++k)
+						[unroll] for (int k = 0; k < 4; ++k)
 						{
 							const float d = 0.1 * exp2(k * 1.1);
 							const float3 up = world + float3(0.0, 0.0, d);
@@ -563,7 +561,7 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 					[branch] if (CloudShade.y > 0.0 && lightDir.z > 0.0)
 					{
 						float under = 0.0, last = 0.0;
-						[loop] for (int k = 0; k < 3; ++k)
+						[unroll] for (int k = 0; k < 3; ++k)
 						{
 							const float d = 0.1 * exp2(k * 1.2);
 							const float3 down = world - float3(0.0, 0.0, d);
@@ -808,7 +806,7 @@ float SunOpticalDepth(float3 a_point, float3 a_sunDir)
 	[branch] if (a_sunDir.z < 0.02) return 0.0;
 	// The whole crossing of the layer by the sun's ray through the point (a point inside the layer counts the part below
 	// it too: Cloud Shadows' shell point stands for the ground point under it).
-	const float start = (Clouds::LayerBottom() - a_point.z) / a_sunDir.z;
+	const float start = (CloudShell.x - a_point.z) / a_sunDir.z;
 	const float end = (Clouds::LayerTop() - a_point.z) / a_sunDir.z;
 	const float span = end - start;
 	[branch] if (span <= 0.0) return 0.0;

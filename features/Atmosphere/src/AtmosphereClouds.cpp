@@ -121,12 +121,6 @@ namespace cs::features
 		inputs.skyOcclusion = _settings.cloudSkyOcclusion;
 		inputs.groundBounce = _settings.groundAlbedo;
 		inputs.powder = _settings.cloudPowder;
-		inputs.shapeNoise = _settings.cloudShapeNoise;
-		inputs.coverageFraction = _settings.cloudCoverageFraction;
-		inputs.edgeErosion = _settings.cloudEdgeErosion;
-		inputs.noiseOutline = _settings.cloudNoiseOutline;
-		inputs.densityCurve = _settings.cloudDensityCurve;
-		inputs.hdrpReplica = _settings.cloudHdrpReplica;
 		inputs.detailFine = _settings.cloudDetailFine;
 		inputs.lightErosion = _settings.cloudLightErosion;
 		inputs.skyDirection = _settings.cloudSkyDirection;
@@ -138,41 +132,12 @@ namespace cs::features
 		inputs.lightStep = std::clamp(_settings.cloudLightStep, 0.01f, 0.2f);
 		inputs.debugView = static_cast<float>((std::min)(_settings.cloudDebugView, 4u));
 		{
+			// Fair-weather convection over the day: cumulus grow from late morning, peak in the afternoon and flatten
+			// toward evening (0.35 at night, about 0.5 at 9:00, 1 from 14:00 to 16:00, about 0.55 at 18:45).
 			const float hour = _inputs.gameHour;
-			if (_settings.convectionFromSun) {
-				// The ground's heating (weather framework W4.2): the sun's height over the climate's day, its sunrise and sunset
-				// in the middle of the windows (where the sky's sun crosses the horizon, UpdateInputs), an hour and a half late:
-				// fair-weather cumulus cover peaks near 14:00 CST where the sun stands highest near 12:30 (Berg and Kassianov
-				// 2008, ARM SGP). 0.35 at night, the old curve's (an estimate); times the weather's convection.
-				constexpr float kLag = 1.5f;
-				const float sunrise = 0.5f * (_inputs.sunriseBegin + _inputs.sunriseEnd);
-				const float sunset = 0.5f * (_inputs.sunsetBegin + _inputs.sunsetEnd);
-				const float day = std::clamp((hour - kLag - sunrise) / (std::max)(sunset - sunrise, 1.0f), 0.0f, 1.0f);
-				inputs.convection = (0.35f + 0.65f * std::sin(kPi * day)) * _inputs.cloudConvection;
-			} else {
-				// Fair-weather convection over the day: cumulus grow from late morning, peak in the afternoon and flatten
-				// toward evening (0.35 at night, about 0.5 at 9:00, 1 from 14:00 to 16:00, about 0.55 at 18:45).
-				const float rise = SmoothStep(7.0f, 14.0f, hour);
-				const float fall = 1.0f - SmoothStep(16.0f, 20.5f, hour);
-				inputs.convection = 0.35f + 0.65f * rise * fall;
-			}
-		}
-		// What the precipitation does to the base (weather framework W4.4, CloudDeck.h PrecipitationBase): the deck's base
-		// ramp (in the layer's height fraction), how far below the base the fragments' band reaches (km) and their coverage.
-		if (_settings.precipitationClouds) {
-			const auto shape = atmosphere::deck::PrecipitationBase(_inputs.precipitation);
-			const float layer = (std::max)(inputs.top - inputs.bottom, 0.1f);
-			inputs.baseRamp = shape.ramp / layer;
-			inputs.fragmentBand = shape.band;
-			inputs.fragmentCoverage = shape.fragments;
-		}
-		// The stratocumulus elements (weather framework W4.3): their spacing, rolls and the wind they line up with.
-		if (_settings.stratocumulusCells) {
-			inputs.cellSize = std::clamp(_inputs.cloudCellSize, 0.1f, 3.0f);
-			inputs.rolls = std::clamp(_inputs.cloudRolls, 0.0f, 1.0f);
-			const float angle = _inputs.windDirection * (kPi / 180.0f);
-			inputs.windDirX = std::sin(angle);
-			inputs.windDirY = std::cos(angle);
+			const float rise = SmoothStep(7.0f, 14.0f, hour);
+			const float fall = 1.0f - SmoothStep(16.0f, 20.5f, hour);
+			inputs.convection = 0.35f + 0.65f * rise * fall;
 		}
 		// The 2D layers' coverage only while they stay: replaced, Cloud Shadows' cube holds the volumetric layer's own
 		// occlusion, and following it fed the coverage back on itself.
