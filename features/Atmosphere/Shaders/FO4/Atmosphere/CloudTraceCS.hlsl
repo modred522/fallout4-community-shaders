@@ -1,9 +1,6 @@
 // Volumetric cloud trace (FO4/Atmosphere/VolumetricClouds.hlsli): one ray per trace texel through the cloud shell,
-// written as premultiplied radiance (FO4 units) and transmittance, with the transmittance-weighted cloud depth. Under the
-// cloud deck model the air and the weather's fog in front of the clouds scatter their own light over them (AirOver);
-// without it the atmosphere's transmittance and the fog fade the clouds toward the sky behind them (which already carries
-// both), so distant clouds sink into the horizon haze. CS_CloudCoverage reduces the game's 2D cloud layers (Cloud
-// Shadows' occlusion cube) to the share of sky they cover, which steers the volumetric coverage.
+// written as premultiplied radiance (FO4 units) and transmittance, with the transmittance-weighted cloud depth. The air
+// and the weather's fog in front of the clouds scatter their own light over them (AirOver).
 
 #include "FO4/Atmosphere/Fog.hlsli"
 #include "FO4/Atmosphere/FogModel.hlsli"
@@ -12,8 +9,6 @@
 #include "FO4/FO4ShaderData.hlsli"
 #include "FO4/LinearSampler.hlsli"
 
-Texture2D<float> CoverageTexture : register(t3);
-TextureCube<float> CloudOcclusion : register(t4);
 // The reprojection's inputs: this frame's trace and the previous history.
 Texture2D<float4> TraceTexture : register(t5);
 // The depths carry the cloud depth (km) and the clouds' own opacity before the fade into the sky (the sky shader dims
@@ -36,7 +31,6 @@ Texture2D<float> CloudBlueNoise : register(t12);
 // bind them.
 RWTexture2D<float4> OutCloud : register(u0);
 RWTexture2D<float2> OutDepth : register(u1);
-RWTexture2D<float> OutCoverage : register(u2);
 // The cloud shadows: Cloud Shadows' lookup cube (surfaces) and the world-anchored map (the fog and the haze).
 RWTexture2DArray<float> OutShadowCube : register(u3);
 RWTexture2D<float> OutShadowMap : register(u4);
@@ -80,37 +74,11 @@ float3 ViewRay(float2 a_uv)
 	return normalize(FrameBuffer::ViewToWorld(viewPoint.xyz / viewPoint.w, false));
 }
 
-// Transmittance of the atmosphere between the camera and a point a_distance km along a_dir (Bruneton's ratio).
-float ViewTransmittance(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, float a_distance)
-{
-	const float r0 = length(a_origin);
-	const float mu0 = dot(a_origin, a_dir) / r0;
-	const float3 end = a_origin + a_dir * a_distance;
-	const float r1 = length(end);
-	const float mu1 = dot(end, a_dir) / r1;
-	const float3 t0 = Atmosphere::Transmittance(AtmosphereTransmittance, LinearSampler, a_p, r0, mu0);
-	const float3 t1 = Atmosphere::Transmittance(AtmosphereTransmittance, LinearSampler, a_p, r1, mu1);
-	return saturate(dot(t0 / max(t1, 1e-6), float3(0.2126, 0.7152, 0.0722)));
-}
-
-// The weather's fog in front of the sky (FO4/Atmosphere/Fog.hlsli SkyFog without the veil): a ground layer out to the
-// fog distance along the horizon and up to the layer's top above it. Unlike SkyFog it keeps the layer's density at the
-// camera along the whole path (no FogPathDepth rise), so it is the denser of the two toward the zenith.
-float WeatherFogTransmittance(float3 a_dir)
-{
-	const Atmosphere::Frame f = Atmosphere::MakeFrame(FO4SharedData::AtmosphereData);
-	[branch] if (f.fogSkyDistance <= 0.0) return 1.0;
-	const float opticalDepth = f.heightFog.x * Atmosphere::SkyFogDistance(f, a_dir) * Atmosphere::FogProfile(f, Atmosphere::FogLayer(f, f.cameraZ)) +
-	                           f.fogLayer.x * Atmosphere::FogLayerSkyDistance(f, a_dir);
-	return max(exp(-opticalDepth), 1.0 - f.fogMaxOpacity);
-}
-
-// Under the cloud deck model (Frame.deckModel; weather framework W3.2): the air and the weather's fog in front
-// of a cloud a_distance km along a_dir scatter their own light over it, and the cloud keeps its opacity, as Unreal applies
-// its aerial perspective and height fog over its volumetric clouds (VolumetricCloud.usf: luminance times the
-// transmittance plus the in-scatter times the coverage). The haze is the aerial perspective volume's in the main view, as
-// surfaces take it (none in other views, as for surfaces: Fog.hlsli Apply); the fog is the weather's over the sky, out to
-// the cloud (Fog.hlsli SkyFogTo). a_radiance is premultiplied by a_opacity.
+// The air and the weather's fog in front of a cloud a_distance km along a_dir scatter their own light over it, and the
+// cloud keeps its opacity, as Unreal applies its aerial perspective and height fog over its volumetric clouds
+// (VolumetricCloud.usf: luminance times the transmittance plus the in-scatter times the coverage). The haze is the aerial
+// perspective volume's in the main view, as surfaces take it (none in other views, as for surfaces: Fog.hlsli Apply); the
+// fog is the weather's over the sky, out to the cloud (Fog.hlsli SkyFogTo). a_radiance is premultiplied by a_opacity.
 float3 AirOver(float3 a_radiance, float a_opacity, float3 a_dir, float2 a_uv, bool a_mainView, float a_distance)
 {
 	float3 radiance = a_radiance;
@@ -125,11 +93,10 @@ float3 AirOver(float3 a_radiance, float a_opacity, float3 a_dir, float2 a_uv, bo
 	return radiance * transmittance + inscatter * a_opacity;
 }
 
-// The weather's coverage, drawn toward the share of sky the game's own cloud layers cover; every pass that samples
-// the density sets it first.
+// The weather's coverage from the description; every pass that samples the density sets it first.
 void SetCoverage()
 {
-	Clouds::g_coverage = saturate(lerp(CloudWeather.x, 0.2 + 1.5 * CoverageTexture.Load(int3(0, 0, 0)), CloudLighting.z));
+	Clouds::g_coverage = saturate(CloudWeather.x);
 }
 
 // A texture of the sheets: slice a_slice of HighCloudTextures (the photographs) where it is not negative, else slice
@@ -353,9 +320,7 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, int a_sh
 	light *= lerp(1.0, shading / depth * 2.0, CloudHigh.w);
 	a_t = t;
 	const float reach = CloudCamera.w * saturate((limit - t) / (0.25 * limit));
-	[branch] if (f.deckModel) return float4(AirOver(light * opacity, opacity, a_dir, a_uv, a_mainView, t), opacity) * reach;
-	const float fade = reach * ViewTransmittance(a_p, a_origin, a_dir, t) * lerp(WeatherFogTransmittance(a_dir), 1.0, f.authoredShare);
-	return float4(light * opacity * fade, opacity * fade);
+	return float4(AirOver(light * opacity, opacity, a_dir, a_uv, a_mainView, t), opacity) * reach;
 }
 
 // One ray through the cloud shell: premultiplied radiance and transmittance (faded into the sky behind), the
@@ -447,7 +412,6 @@ void March(float3 dir, float a_jitter, float a_lightJitter, float a_steps, float
 		// cells' relief): the light's optical depth past the samples' reach. The deck only closes past half its share (the
 		// coverage's remap of a profile and noise of about half): broken skies (very cloudy) have gaps the light comes through.
 		// One definition with the cloud deck's light model (features/Atmosphere/src/CloudDeck.h LowDeck).
-		const bool deckModel = f.deckShare > 0.0;
 		const float deckDensity = f.deckMeanDensity;
 		const float deckTop = f.deckTop;
 		const float lightReach = CloudMarch.z * exp2(a_lightSamples - 1.0);
@@ -546,13 +510,13 @@ void March(float3 dir, float a_jitter, float a_lightJitter, float a_steps, float
 				// The sky light, dimmed by the field (SkyOcclusion) and by height (the
 				// bases see less of the sky). The ground's reflection of the sun lights the cloud from below (HDRP, UE5,
 				// Takram), dimmed likewise: its albedo times the sun's irradiance on the ground, scattered evenly. Under a deck
-				// the ground lies in its shadow: under the cloud deck model (outdoors) what it passes of this light, the ground
-				// and the base reflecting between them; elsewhere the deck's diffuse transmission (about a tenth).
+				// the ground lies in its shadow: AtmosphereSky.cpp writes the single deck-transmitted ground share into
+				// f.deckGroundSun / f.deckGroundMoon (1 without a deck).
 				const float ao = SkyOcclusion(field);
 				float3 skyLight = ambient * ao * lerp(CloudLighting.y, 1.0, saturate(height));
 				[branch] if (CloudShade.y > 0.0 && lightDir.z > 0.0)
 				{
-					const float groundLit = deckModel ? (sunLit ? f.deckGroundSun : f.deckGroundMoon) : 1.0 - 0.9 * Clouds::DeckShare(Clouds::g_coverage);
+					const float groundLit = sunLit ? f.deckGroundSun : f.deckGroundMoon;
 					skyLight += lightIlluminance * lightTransmittance * (CloudShade.y * groundLit * lightDir.z / (4.0 * Clouds::PI)) * Clouds::PI * ao;
 				}
 				// FO4 radiance carries pi: a light of illuminance E scatters pi * E * phase.
@@ -581,8 +545,12 @@ void March(float3 dir, float a_jitter, float a_lightJitter, float a_steps, float
 				radiance += transmittance * scattered;
 				depthSum += t * transmittance * (1.0 - step);
 				transmittance *= step;
-				if (transmittance < 0.01)
+				// Zero transmittance on early-out (Unity HDRP hdrp_common.hlsl): breaking with non-zero residual transmittance
+				// left opacity < 1 and leaked bright sun disc and night stars straight through opaque clouds.
+				if (transmittance < 0.003) {
+					transmittance = 0.0;
 					break;
+				}
 			}
 			else
 			{
@@ -598,20 +566,14 @@ void March(float3 dir, float a_jitter, float a_lightJitter, float a_steps, float
 	float reach = CloudCamera.w;
 	[branch] if (opacity > 1e-4)
 		reach *= saturate((CloudShell.w - depth) / (0.25 * CloudShell.w));
-	[branch] if (opacity > 1e-4 && Atmosphere::MakeFrame(FO4SharedData::AtmosphereData).deckModel)
+	[branch] if (opacity > 1e-4)
 	{
-		// Under the cloud deck model the air and the weather's fog in front scatter their own light over the cloud, which
-		// keeps its opacity (AirOver).
+		// The air and the weather's fog in front scatter their own light over the cloud, which keeps its opacity (AirOver).
 		a_cloud = float4(AirOver(radiance, opacity, dir, a_uv, a_mainView, depth) * reach, 1.0 - opacity * reach);
 	}
 	else
 	{
-		// Otherwise they fade it into the sky behind, which already carries the atmosphere and the weather's fog. Weathers
-		// that keep their authored sky leave the sky unfogged (FO4/Atmosphere/Fog.hlsli SkyFog): so do the clouds.
-		float fade = reach;
-		[branch] if (opacity > 1e-4)
-			fade *= ViewTransmittance(p, origin, dir, depth) * lerp(WeatherFogTransmittance(dir), 1.0, Atmosphere::MakeFrame(FO4SharedData::AtmosphereData).authoredShare);
-		a_cloud = float4(radiance * fade, 1.0 - opacity * fade);
+		a_cloud = float4(0.0, 0.0, 0.0, 1.0);
 	}
 	a_depth = depth;
 	// The fade reveals the sky behind as the haze in front of a distant cloud; whatever lies beyond the atmosphere (stars,
@@ -672,27 +634,6 @@ void March(float3 dir, float a_jitter, float a_lightJitter, float a_steps, float
 	// clouds' transmittance (cloud.a). The mask holds only the share the composite leaves, so the two together dim it by
 	// the clouds' full opacity once.
 	OutDepth[a_id] = float2(depth, 1.0 - saturate((1.0 - opacity) / max(cloud.a, 1e-4)));
-}
-
-// The share of the upper sky the game's 2D cloud layers cover (one group, 64 directions).
-groupshared float g_coverage[64];
-
-[numthreads(64, 1, 1)] void CS_CloudCoverage(uint a_index : SV_GroupIndex) {
-	// Fibonacci directions over the sky above 10 degrees.
-	const float golden = 2.39996323;
-	const float z = lerp(0.17, 1.0, (a_index + 0.5) / 64.0);
-	const float ring = sqrt(1.0 - z * z);
-	const float3 dir = float3(cos(golden * a_index) * ring, sin(golden * a_index) * ring, z);
-	g_coverage[a_index] = CloudOcclusion.SampleLevel(LinearSampler, dir, 0);
-	GroupMemoryBarrierWithGroupSync();
-	[unroll] for (uint stride = 32; stride > 0; stride >>= 1)
-	{
-		if (a_index < stride)
-			g_coverage[a_index] += g_coverage[a_index + stride];
-		GroupMemoryBarrierWithGroupSync();
-	}
-	if (a_index == 0)
-		OutCoverage[uint2(0, 0)] = g_coverage[0] / 64.0;
 }
 
 	// The history at twice the trace's resolution: each frame refreshes one texel of every 2x2 block from the trace, the

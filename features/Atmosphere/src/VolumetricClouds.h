@@ -26,9 +26,8 @@ namespace cs::features::atmosphere
 		float windX = 0.0f, windY = 0.0f;
 		float shapePeriod = 9.0f, detailPeriod = 0.8f, detailErosion = 0.35f;
 		float steps = 64.0f, lightSamples = 6.0f, lightStep = 0.05f, multipleScattering = 1.0f;
-		// The sky light's scale, its share at the layer's base relative to the top (no setting sets it), and the pull of
-		// the coverage toward the 2D layers'.
-		float ambient = 1.0f, baseLight = 0.5f, layerPull = 0.5f;
+		// The sky light's scale and its share at the layer's base relative to the top (no setting sets it).
+		float ambient = 1.0f, baseLight = 0.5f;
 		float noiseBlur = 1.0f;  // scale of the noise filter's footprint (1: one history pixel)
 		// Cloud bodies (C1): blend from the smooth coverage field to the cell map, the coverage inside the bodies and the
 		// tops' scale.
@@ -77,7 +76,6 @@ namespace cs::features::atmosphere
 		ID3D11ShaderResourceView* aerial = nullptr;
 		ID3D11ShaderResourceView* froxel = nullptr;
 		ID3D11ShaderResourceView* skyFog = nullptr;
-		ID3D11ShaderResourceView* layerOcclusion = nullptr;  // Cloud Shadows' cube of the game's 2D layers
 	};
 
 	// Volumetric clouds (P6, FO4/Atmosphere/VolumetricClouds.hlsli): tiling noise and a weather map generated on the
@@ -176,7 +174,7 @@ namespace cs::features::atmosphere
 		UINT _captureCount = 0;
 		bool _capturing = false;
 
-		winrt::com_ptr<ID3D11ComputeShader> _shapeCS, _detailCS, _weatherCS, _traceCS, _coverageCS, _reprojectCS, _shadowCubeCS, _shadowMapCS;
+		winrt::com_ptr<ID3D11ComputeShader> _shapeCS, _detailCS, _weatherCS, _traceCS, _reprojectCS, _shadowCubeCS, _shadowMapCS;
 		static constexpr UINT kCloudCubeSize = 64;
 		winrt::com_ptr<ID3D11ComputeShader> _cloudCubeCS;
 		winrt::com_ptr<ID3D11Texture2D> _cloudCube;
@@ -204,7 +202,7 @@ namespace cs::features::atmosphere
 		std::unique_ptr<buffer::ConstantBuffer> _traceCB, _noiseCB;
 		std::unique_ptr<buffer::Texture3D> _shape, _detail;
 		// _profile: the cloud bodies' heights (R base offset, G convective strength; B, A reserved for the upper layers).
-		std::unique_ptr<buffer::Texture2D> _weather, _profile, _coverage, _cloud, _depth;
+		std::unique_ptr<buffer::Texture2D> _weather, _profile, _cloud, _depth;
 		winrt::com_ptr<ID3D11ShaderResourceView> _highClouds;
 		winrt::com_ptr<ID3D11ShaderResourceView> _blueNoise;
 		std::unique_ptr<buffer::Texture2D> _history[2], _historyDepth[2];

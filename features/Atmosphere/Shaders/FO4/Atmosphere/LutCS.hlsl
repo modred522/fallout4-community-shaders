@@ -162,8 +162,9 @@ static const uint kMultiScatteringSteps = 20;
 // cloud deck passes on (Fog.hlsli DeckLight); in texels 5-7 the light under the cloud deck (W3.2,
 // FO4/Atmosphere/Deck.hlsli). The sky holds the middle and high sheets as it draws them, and the beams pass through them
 // (SheetSky, W3.6); texel 8 is texel 0 without them, the light about the sheets themselves (CloudTraceCS.hlsl
-// HighLayer), which do not take their own. One group of 64 stratified directions over the upper hemisphere
-// (Atmosphere::AmbientDirection).
+// HighLayer), which do not take their own; texels 9-10 are the ground-free upper-hemisphere sky mean and Z moment
+// (M0_sky, M1z_sky; M1xy_sky are texels 1-2) for consumers that integrate ground bounce separately. One group of 64
+// stratified directions over the upper hemisphere (Atmosphere::AmbientDirection).
 groupshared float3 AmbientSum[64];
 groupshared float3 ClearSum[64];
 groupshared float3 MomentX[64];
@@ -231,5 +232,10 @@ groupshared float3 MomentZ[64];
 		const float3 skyGain = lerp(1.0, skyTop / max(skyIrradiance, 1e-8), saturate(f.deckShare));
 		const float3 clearMean = ClearSum[0] / 64.0 * skyGain;
 		OutAmbient[uint2(8, 0)] = float4(0.5 * (clearMean + p.groundAlbedo * (sunClear + moonClear + clearMean)), 1.0);
+		// Ground-free upper-hemisphere sky ambient (M0 and M1.z; M1.xy are texels 1-2 because an even ground has zero
+		// horizontal moment): volumetric clouds add ground bounce separately, so reading texels 9, 1, 2, 10 avoids
+		// double-counting the ground.
+		OutAmbient[uint2(9, 0)] = float4(0.5 * skyMean, 1.0);
+		OutAmbient[uint2(10, 0)] = float4(0.5 * MomentZ[0] / 64.0, 1.0);
 	}
 }

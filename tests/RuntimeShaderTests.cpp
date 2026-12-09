@@ -109,7 +109,6 @@ namespace
 			{ "FO4/Atmosphere/CloudNoiseCS.hlsl", "cs_5_0", {}, {}, "CS_CloudDetailNoise" },
 			{ "FO4/Atmosphere/CloudNoiseCS.hlsl", "cs_5_0", {}, {}, "CS_CloudWeatherMap" },
 			{ "FO4/Atmosphere/CloudTraceCS.hlsl", "cs_5_0", {}, { Toggle("FO4CS_SUBSTRATE") }, "CS_CloudTrace" },
-			{ "FO4/Atmosphere/CloudTraceCS.hlsl", "cs_5_0", {}, { Toggle("FO4CS_SUBSTRATE") }, "CS_CloudCoverage" },
 			{ "FO4/Atmosphere/CloudTraceCS.hlsl", "cs_5_0", {}, { Toggle("FO4CS_SUBSTRATE") }, "CS_CloudReproject" },
 			{ "FO4/Atmosphere/CloudTraceCS.hlsl", "cs_5_0", {}, { Toggle("FO4CS_SUBSTRATE") }, "CS_CloudShadowCube" },
 			{ "FO4/Atmosphere/CloudTraceCS.hlsl", "cs_5_0", {}, { Toggle("FO4CS_SUBSTRATE") }, "CS_CloudShadowMap" },

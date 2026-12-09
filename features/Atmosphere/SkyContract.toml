@@ -52,7 +52,6 @@ pattern = '\b(weatherSkyBlend|WeatherSkyBlend|authoredBlend|AuthoredBlend|covere
 until = "done (W3.2 and the switch-over): what is left is keep_layers'"
 why = "keep: the one authored share of the sky and the fog, which only the weathers that keep their layers set (keep_layers, the one explicit authored look) and interiors: its row, its computation, and every consumer weighting by it (the dome, the 2D layers, the fog, the froxels' physical share, the clouds' fog, the native godrays); the game's own star and sun-glare textures under the model's transmittance. Checked use by use after W3's switch-over"
 [rule.keep]
-"features/Atmosphere/Shaders/FO4/Atmosphere/CloudTraceCS.hlsl" = 2
 "features/Atmosphere/Shaders/FO4/Atmosphere/Fog.hlsli" = 54
 "features/Atmosphere/Shaders/FO4/Atmosphere/FroxelCS.hlsl" = 1
 "features/Atmosphere/Shaders/FO4/Atmosphere/Model.hlsli" = 2

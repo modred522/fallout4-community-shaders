@@ -297,7 +297,7 @@ namespace cs::features
 
 		// Texel 0 the mean radiance over the sphere, 1-3 its first moment per axis (L1 harmonics: the clouds' sky light by direction),
 		// 4 the light on a level white surface above the clouds (an overcast deck's colour), 5-7 the light under the deck, 8 the
-		// mean without the middle and high sheets (their own light).
+		// mean without the middle and high sheets (their own light), 9-10 the ground-free upper-hemisphere sky mean and Z moment.
 		_ambient = cs::render::CreateComputeTexture(kAmbientTexels, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, "Atmosphere/Ambient");
 		{
 			// The ground ambient's copies of it (W3.5), read back without waiting.

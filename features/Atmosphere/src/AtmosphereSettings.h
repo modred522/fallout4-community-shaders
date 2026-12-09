@@ -82,7 +82,6 @@ namespace cs::features::atmosphere
 		// Art scale of the light scattered many times inside the clouds over the light model's (1). A weather variable.
 		float cloudMultipleScattering = 1.0f;
 		float cloudNoiseBlur = 1.0f;     // scale of the noise filter's footprint (1: one pixel)
-		float cloudLayerPull = 0.25f;    // pull of the game's 2D layer coverage
 		float cloudDistance = 60.0f;     // km
 		bool cloudReplaceLayers = true;  // the volumetric clouds replace the weather's 2D layers and their shadows
 		bool cloudFreeze = false;        // development: the clouds hold still (the same clouds in every capture)
@@ -177,7 +176,6 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudAmbient", "Cloud sky light", &Settings::cloudAmbient, {}, settings::Range{ 0.0f, 4.0f } }.Help("Scale of the sky's light on the clouds."),
 			settings::Field{ "CloudMultipleScattering", "Cloud multiple scattering (art)", &Settings::cloudMultipleScattering, {}, settings::Range{ 0.0f, 2.0f } }.Help("Art scale of the light scattered many times inside the clouds (1: the light model's own, Cloud multiple scattering strength): brighter, softer clouds above 1. A weather variable, so a weather or template can set its own."),
 			settings::Field{ "CloudNoiseBlur", "Cloud noise blur", &Settings::cloudNoiseBlur, {}, settings::Range{ 0.25f, 16.0f } }.Help("Width the cloud noise is filtered over, in pixels: higher is softer and steadier, lower is sharper and noisier."),
-			settings::Field{ "CloudLayerPull", "Follow the game's clouds", &Settings::cloudLayerPull, {}, settings::Range{ 0.0f, 1.0f } }.Help("How far the coverage follows the share of sky the weather's own 2D cloud layers cover (needs Cloud Shadows; only while the 2D layers stay)."),
 			settings::Field{ "CloudDistance", "Cloud distance", &Settings::cloudDistance, {}, settings::Range{ 10.0f, 200.0f } }.Help("Kilometres to the farthest traced cloud; they fade out before it."),
 			settings::Field{ "CloudBodies", "Cloud bodies", &Settings::cloudBodies, {}, settings::Range{ 0.0f, 1.0f } }.Help("Distinct clouds of varied size in groups, with clear sky between, flat bases and domed tops (1); 0 keeps the smooth coverage field."),
 			settings::Field{ "CloudBodyFill", "Cloud body fill", &Settings::cloudBodyFill, {}, settings::Range{ 0.2f, 0.8f } }.Help("How solid the clouds are inside: lower leaves more of the shape noise's billows and gaps, higher rounder, smoother clouds."),

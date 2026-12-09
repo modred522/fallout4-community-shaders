@@ -463,8 +463,7 @@ namespace cs::features
 		const auto groundLight = [&](const deck::Passage& a_pass) {
 			return std::lerp(1.0f, (a_pass.direct + a_pass.diffuse) * deck::Interreflection(cloudDeck.layer, _settings.groundAlbedo), cloudDeck.share);
 		};
-		p[ATMOSPHERE_ROW_LAYERS] = { (1.0f - replaced) * (1.0f - cloudDeck.share), lowDeck.meanDensity, cloudDeck.share > 0.0f ? groundLight(sunPass) : 0.0f,
-			cloudDeck.share > 0.0f ? groundLight(moonPass) : 0.0f };
+		p[ATMOSPHERE_ROW_LAYERS] = { (1.0f - replaced) * (1.0f - cloudDeck.share), lowDeck.meanDensity, groundLight(sunPass), groundLight(moonPass) };
 		p[ATMOSPHERE_ROW_VEIL] = { _inputs.fogVeil * fogDensity, _inputs.fogVeilStart, 1.0f / (std::max)(_inputs.fogVeilWidth, 1e-4f),
 			_inputs.interior ? 0.0f : authored };
 		const atmosphere::celestial::Inputs celestial{ .sunDisc = _inputs.sunDir,

@@ -25,7 +25,7 @@ cbuffer VolumetricClouds : register(b0)
 	float4 CloudCamera;
 	// Jendersie and d'Eon phase: x HG g, y Draine g, z Draine alpha, w Draine weight.
 	float4 CloudPhase;
-	// x ambient scale, y light at the base relative to the top, z pull of the game's 2D layer coverage, w scale of the
+	// x ambient scale, y light at the base relative to the top, z unused, w scale of the
 	// noise filter's footprint (1: one history pixel).
 	float4 CloudLighting;
 	// xy this frame's traced texel within each 2x2 block of the history, z 1 while the history is valid, w the shadow
@@ -102,7 +102,7 @@ namespace Clouds
 	{
 		return CloudShape.x > 0.5 ? max(CloudShell.y, CloudShell.x + kBodyLayerHeight) : CloudShell.y;
 	}
-	// This frame's coverage (the weather's, steered by the game's 2D layers); the trace sets it once per thread.
+	// This frame's coverage (from the weather description); the trace sets it once per thread.
 	static float g_coverage = 0.0;
 
 	float Remap(float a_value, float a_low, float a_high, float a_newLow, float a_newHigh)

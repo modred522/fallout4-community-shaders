@@ -76,7 +76,7 @@ namespace cs::features::atmosphere
 		float march[4];         // CloudMarch
 		float camera[4];        // CloudCamera
 		float phase[4];         // CloudPhase
-		float lighting[4];      // CloudLighting: x ambient, y the sky light's share at the base (0.5, fixed), z layer pull, w noise blur
+		float lighting[4];      // CloudLighting: x ambient, y the sky light's share at the base (0.5, fixed), z unused, w noise blur
 		float temporal[4];      // CloudTemporal
 		float shadowMap[4];     // CloudShadowMapView
 		float shape[4];         // CloudShape

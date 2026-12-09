@@ -4,7 +4,6 @@
 #include "AtmosphereInternal.h"
 
 #include "CloudDeck.h"
-#include "CloudShadows.h"
 #include "Render/Annotation.h"
 #include "Render/Engine.h"
 #include "Render/FrameBuffer.h"
@@ -141,9 +140,6 @@ namespace cs::features
 			const float fall = 1.0f - SmoothStep(16.0f, 20.5f, hour);
 			inputs.convection = 0.35f + 0.65f * rise * fall;
 		}
-		// The 2D layers' coverage only while they stay: replaced, Cloud Shadows' cube holds the volumetric layer's own
-		// occlusion, and following it fed the coverage back on itself.
-		inputs.layerPull = _settings.cloudReplaceLayers ? 0.0f : _settings.cloudLayerPull;
 		// Jendersie and d'Eon 2023 for 20 um droplets; the diffraction lobe's g (0.995) is held to 0.9: its spike lies
 		// inside the sun's disc, which a point light would turn into fireflies.
 		inputs.phase[0] = 0.9f;
@@ -160,8 +156,7 @@ namespace cs::features
 			.skyView = consumers.sky[1],
 			.aerial = consumers.sky[2],
 			.froxel = consumers.froxel[0],
-			.skyFog = consumers.froxel[1],
-			.layerOcclusion = CloudShadows::GetSingleton()->GetOcclusionSRV() };
+			.skyFog = consumers.froxel[1] };
 		const bool traced = _volumetricClouds->Trace(context, inputs, views, desc.Width, desc.Height);
 		// The moon's mask writes depth just short of 1 over its disc; while it cannot be on screen, the depth as drawn tells
 		// the composite the surfaces alone (the copy costs 0.07 ms at 4K).
