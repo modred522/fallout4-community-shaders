@@ -130,7 +130,13 @@ namespace cs::features
 		inputs.cloudCellSize = _settings.fixCloudCellSize;
 		inputs.lightSamples = static_cast<float>(std::clamp(_settings.cloudLightSamples, 3u, 12u));
 		inputs.lightStep = std::clamp(_settings.cloudLightStep, 0.01f, 0.2f);
-		inputs.debugView = static_cast<float>((std::min)(_settings.cloudDebugView, 4u));
+		inputs.debugView = static_cast<float>((std::min)(_settings.cloudDebugView, 6u));
+		inputs.lightModel = static_cast<float>((std::min)(_settings.cloudLightModel, 1u));
+		inputs.msStrength = (std::max)(_settings.cloudMsStrength, 0.0f);
+		inputs.msSoftShadow = std::clamp(_settings.cloudMsSoftShadow, 0.0f, 1.0f);
+		inputs.msBackShare = std::clamp(_settings.cloudMsBackShare, 0.0f, 1.0f);
+		inputs.profileFull = std::clamp(_settings.cloudProfileFull, 0.05f, 1.0f);
+		inputs.ambientAO = std::clamp(_settings.cloudAmbientAO, 0.0f, 1.0f);
 		{
 			// Fair-weather convection over the day: cumulus grow from late morning, peak in the afternoon and flatten
 			// toward evening (0.35 at night, about 0.5 at 9:00, 1 from 14:00 to 16:00, about 0.55 at 18:45).

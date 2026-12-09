@@ -57,10 +57,12 @@ namespace cs::features::atmosphere
 		float lightErosion = 0.0f, debugView = 0.0f;      // the cheap samples' share of the mean erosion; the development view
 		float skyDirection = 0.0f, edgeSharpness = 0.0f;  // the view-facing sky light's share; the edge's narrowing
 		float deepTint = 0.0f;                            // the deep diffused light's turn to the sky light's colour
-		bool lowSunShadows = false;                       // the surfaces' shadows down to the horizon (while the model lights the ground)
-		bool cloudCellSize = false;                       // W0 review: the weather map averages a cloud's size over its cells
-		std::uint32_t capture = 0;                        // development: a new value captures the next frames (CloudCapture)
-		bool fullResolution = false;                      // the history at the screen's resolution (the trace at half of it), else half and a quarter
+		// Lighting prototype (2026-12-09): the model (0 current, 1 Nubis 2022 style) and its estimates.
+		float lightModel = 0.0f, msStrength = 3.0f, msSoftShadow = 0.25f, msBackShare = 0.9f, profileFull = 0.15f, ambientAO = 0.5f;
+		bool lowSunShadows = false;   // the surfaces' shadows down to the horizon (while the model lights the ground)
+		bool cloudCellSize = false;   // W0 review: the weather map averages a cloud's size over its cells
+		std::uint32_t capture = 0;    // development: a new value captures the next frames (CloudCapture)
+		bool fullResolution = false;  // the history at the screen's resolution (the trace at half of it), else half and a quarter
 		float phase[4]{};
 		std::uint32_t frame = 0;
 	};

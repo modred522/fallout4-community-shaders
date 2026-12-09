@@ -109,6 +109,12 @@ namespace cs::features
 			field(&Settings::cloudDeepTint, { .format = "%.2f" });
 			field(&Settings::cloudLightErosion, { .format = "%.2f" });
 			field(&Settings::cloudHighShading, { .format = "%.2f" });
+			field(&Settings::cloudLightModel);
+			field(&Settings::cloudMsStrength, { .format = "%.2f" });
+			field(&Settings::cloudMsSoftShadow, { .format = "%.2f" });
+			field(&Settings::cloudMsBackShare, { .format = "%.2f" });
+			field(&Settings::cloudProfileFull, { .format = "%.2f" });
+			field(&Settings::cloudAmbientAO, { .format = "%.2f" });
 		}
 		if (const ui::Section section{ "atmosphere-cloud-quality", "Cloud Quality", closed }; section) {
 			field(&Settings::cloudSteps);

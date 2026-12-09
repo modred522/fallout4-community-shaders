@@ -405,6 +405,12 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 			lightPeak * exp(-SheetOpticalDepth(float3(CloudCamera.xy + dir.xy * start, max(CloudCamera.z, 0.0) + dir.z * start), lightDir, 0.05));
 		const float lightCos = dot(dir, lightDir);
 		const float lightPhase = Clouds::Phase(lightCos, 1.0);
+		// Lighting prototype (CloudLightModel 1, 2026-12-09; refs/cloud_lighting_plan_2026-12-09.md): Nubis 2022's light model,
+		// direct = transmittance * primary phase + multiple scattering * secondary phase, the multiple scattering and the sky
+		// light's occlusion both driven by one low-frequency field (here the uneroded density). The secondary phase's lobes
+		// (HG -0.3 and 0.5) are the reference project's (unsourced); every value is an estimate for looking, not fitted.
+		const bool modelB = CloudHigh.x > 0.5;
+		const float msPhase = lerp(Clouds::HenyeyGreenstein(0.5, lightCos), Clouds::HenyeyGreenstein(-0.3, lightCos), CloudDetail.y);
 		// The light's transmittance through the atmosphere, refreshed every 5 km along the ray (it barely changes
 		// within a cloud).
 		float3 lightTransmittance = 0.0;
@@ -475,7 +481,10 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 				[loop] for (float j = 0.0; j < lightSamples; j += 1.0)
 				{
 					const float distance = CloudMarch.z * exp2(j * stride);
-					const float3 samplePosition = world + lightDir * distance;
+					// Model 1: the density at a jittered point within the segment (the frames' offsets average out in the
+					// history), not at its far end, which steps the optical depth with the position.
+					const float along = modelB ? previous + (distance - previous) * frac(jitter + j * 0.618034 + i * 0.381966) : distance;
+					const float3 samplePosition = world + lightDir * along;
 					const float sampleHeight = (samplePosition.z - CloudShell.x) / thickness;
 					const float segment = distance - previous;
 					const bool cheap = CloudDetail2.y > 0.0 && transmittance > 0.3 ? segment > CloudNoise.y * 0.15 : j > 0.0;
@@ -507,6 +516,18 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 				// takes) and a lit face as a white Lambertian surface. A slab thin enough to scatter little holds little of it: times
 				// 1 - exp(-(optical depth toward the light and beyond)). The build-up just under a lit surface (CloudShade.w) stays.
 				float multiple;
+				// Model 1: the field, 0 at a cloud's outline, 1 deep inside.
+				const float field = saturate(bound / max(CloudDetail3.z, 1e-3));
+				[branch] if (modelB)
+				{
+					// Its shadow: a broken cloud loses the diffused light out of its sides, so it falls off as a soft Beer's law; a closed
+					// deck is a slab the light diffuses down through (the two-stream transmittance 1 / (1 + 3/4 (1 - g) tau), the cloud
+					// deck's own model, CloudDeck.h), blended by the share of the sky the deck covers (round 4, 2026-12-09: with Beer's
+					// law alone an overcast deck went dark and flat).
+					const float slab = 1.0 / (1.0 + 0.75 * (1.0 - 0.85) * lightDepth);
+					multiple = CloudDetail.x * field * lerp(exp(-CloudHigh.z * lightDepth), slab, saturate(f.deckShare)) * msPhase;
+				}
+				else
 				{
 					float beyond = 0.0, last = 0.0;
 					[unroll] for (int k = 0; k < 3; ++k)
@@ -531,14 +552,26 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 				// Nubis 2017's attenuation clamp: a share of the light falls off four times slower, the forward-scattered light that
 				// reaches deep into a cloud and through its thin edges (plain Beer's law leaves a backlit edge, crossed by a few
 				// hundred metres of thin cloud, black).
-				const float beer = max(exp(-lightDepth), CloudDetail.w * exp(-0.25 * lightDepth));
+				const float beer = modelB ? exp(-lightDepth) : max(exp(-lightDepth), CloudDetail.w * exp(-0.25 * lightDepth));
 				const float scatter = beer * lightPhase + multiple;
 				// The sky light: by height alone, or (Nubis Cubed, HDRP) dimmed by the cloud above the point, diffused through it
 				// as the sun's light is (1 / (1 + 0.75 (1 - g) tau)): bright tops, darker bases and cores, from cheap samples of
 				// the density up to 1.5 km above. Past 70 percent opacity the rest of the ray keeps the last value, as the light
 				// samples halve there: it changes little along the ray, and its seven density samples were about a tenth of the march.
 				float3 skyLight = cachedSky;
-				[branch] if (transmittance > 0.3 || !skyCached)
+				[branch] if (modelB)
+				{
+					// Model 1: the sky light dimmed by the field (Nubis 2022: sqrt(1 - field)) and by height (the bases see
+					// less of the sky); the ground's light on the bases likewise, no density samples above or below.
+					const float ao = lerp(1.0, sqrt(1.0 - field), CloudShade.z);
+					skyLight = ambient * ao * lerp(CloudLighting.y, 1.0, saturate(height));
+					[branch] if (CloudShade.y > 0.0 && lightDir.z > 0.0)
+					{
+						const float groundLit = deckModel ? (sunLit ? f.deckGroundSun : f.deckGroundMoon) : 1.0 - 0.9 * Clouds::DeckShare(Clouds::g_coverage);
+						skyLight += lightIlluminance * lightTransmittance * (CloudShade.y * groundLit * lightDir.z / (4.0 * Clouds::PI)) * Clouds::PI * ao;
+					}
+				}
+				else if (transmittance > 0.3 || !skyCached)
 				{
 					[branch] if (CloudShade.x > 0.0)
 					{
@@ -591,9 +624,11 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 					// Development views: 1 the optical depth toward the light (red within 2, green within 10, blue within 50),
 					// 2 the light alone, 3 the sky light alone, 4 the opacity alone (an even grey: the outline's sharpness).
 					light = CloudDetail2.z < 1.5 ? lightIlluminance * float3(exp(-lightDepth / 2.0), exp(-lightDepth / 10.0), exp(-lightDepth / 50.0)) * 0.3 :
-					        CloudDetail2.z < 2.5 ? lightIlluminance * lightTransmittance * scatter * Clouds::PI :
+					        CloudDetail2.z < 2.5 ? lightIlluminance * (lightTransmittance * beer * lightPhase + deepTint * multiple) * Clouds::PI :
 					        CloudDetail2.z < 3.5 ? skyLight :
-					                               lightIlluminance * 0.08;
+					        CloudDetail2.z < 4.5 ? lightIlluminance * 0.08 :
+					        CloudDetail2.z < 5.5 ? lightIlluminance * lightTransmittance * beer * lightPhase * Clouds::PI :
+					                               lightIlluminance * deepTint * multiple * Clouds::PI;
 				}
 				const float sigma = density * extinction;
 				const float step = exp(-sigma * dt);
