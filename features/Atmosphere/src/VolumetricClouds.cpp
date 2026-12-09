@@ -578,7 +578,7 @@ namespace cs::features::atmosphere
 			.shadowMap = {},
 			.shape = { a_inputs.bodies, a_inputs.bodyFill, a_inputs.bodyTop, a_inputs.convection },
 			.types = { a_inputs.fragments, a_inputs.typeProfiles, a_inputs.accumulation, a_inputs.beamShare },
-			.high = { 0.0f, a_inputs.midTexture, a_inputs.msSoftShadow, a_inputs.highShading },
+			.high = { a_inputs.octaveLighting ? 1.0f : 0.0f, a_inputs.midTexture, a_inputs.msSoftShadow, a_inputs.highShading },
 			.detail = { a_inputs.msStrength, a_inputs.msBackShare, a_inputs.curl, 0.0f },
 			.shade = { 0.0f, a_inputs.groundBounce, a_inputs.ambientAO, 0.0f },
 			.detail2 = { a_inputs.detailFine, a_inputs.lightErosion, a_inputs.debugView, a_inputs.skyDirection },

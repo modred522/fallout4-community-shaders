@@ -57,6 +57,7 @@ namespace cs::features::atmosphere
 		// The light model (2026-12-09, Nubis 2022 style): the multiple scattering's strength, soft shadow and backward
 		// share, the field's full density and the sky light's occlusion by it (estimates).
 		float msStrength = 3.0f, msSoftShadow = 0.25f, msBackShare = 0.9f, profileFull = 0.15f, ambientAO = 0.5f;
+		bool octaveLighting = false;  // Step 1 review toggle: 4-octave MS + 6 km light reach + ground-free sky + column ground bounce
 		bool lowSunShadows = false;   // the surfaces' shadows down to the horizon (while the model lights the ground)
 		bool cloudCellSize = false;   // W0 review: the weather map averages a cloud's size over its cells
 		std::uint32_t capture = 0;    // development: a new value captures the next frames (CloudCapture)

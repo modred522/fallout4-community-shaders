@@ -42,7 +42,8 @@ cbuffer VolumetricClouds : register(b0)
 	// function's share outside its forward peak, CloudPhase.w: the peak lights with the beam).
 	float4 CloudTypes;
 	// The sheets' photographs: y the altocumulus photograph (array slice), w how much of the photographs' own shading lies
-	// over the lighting; z the multiple scattering's soft shadow (the optical depth's scale); x unused.
+	// over the lighting; z the multiple scattering's soft shadow (the optical depth's scale); x 1 for the Step 1
+	// multi-scattering octave lighting model (CloudOctaveLighting, off by default).
 	float4 CloudHigh;
 	// The edges' detail and the light's: x the multiple scattering's strength, y its phase's backward share, z the swirl of
 	// the detail noise's samples (km); w unused.
@@ -391,12 +392,13 @@ namespace Clouds
 	// Density (0..1) at a world position (km) of height fraction a_height (the smooth field's shell); a_footprint (km) is
 	// the width the sample stands for, which picks each noise's mip (a texel per footprint); a_cheap skips the detail
 	// erosion, a_fine its finer octave (the light's samples and the view's past 70 percent opacity, where it barely shows).
-	// a_bound returns the uneroded density (Bound).
-	float Density(float3 a_position, float a_height, float a_footprint, bool a_cheap, bool a_fine, out float a_bound)
+	// a_bound returns the uneroded density (Bound); a_localHeight returns the cloud's own vertical fraction (0 base .. 1 top).
+	float Density(float3 a_position, float a_height, float a_footprint, bool a_cheap, bool a_fine, out float a_bound, out float a_localHeight)
 	{
 		float scale, height, erosionScale, sharpness;
 		const float base = BaseDensity(a_position, a_height, a_footprint, scale, height, erosionScale, sharpness);
 		a_bound = base * scale;
+		a_localHeight = height;
 		[branch] if (base <= 0.0) return base * scale;
 		[branch] if (a_cheap)
 		{
@@ -451,10 +453,16 @@ namespace Clouds
 		return saturate(Remap(base, threshold, EdgeTop(threshold, height, base, sharpness), 0.0, 1.0)) * scale;
 	}
 
+	float Density(float3 a_position, float a_height, float a_footprint, bool a_cheap, bool a_fine, out float a_bound)
+	{
+		float localHeight;
+		return Density(a_position, a_height, a_footprint, a_cheap, a_fine, a_bound, localHeight);
+	}
+
 	float Density(float3 a_position, float a_height, float a_footprint, bool a_cheap, bool a_fine = true)
 	{
-		float bound;
-		return Density(a_position, a_height, a_footprint, a_cheap, a_fine, bound);
+		float bound, localHeight;
+		return Density(a_position, a_height, a_footprint, a_cheap, a_fine, bound, localHeight);
 	}
 
 	float HenyeyGreenstein(float a_g, float a_cos)

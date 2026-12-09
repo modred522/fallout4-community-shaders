@@ -57,6 +57,22 @@ float3 CloudSkyLight(float3 a_dir)
 	return sky * CloudLighting.x;
 }
 
+// Ground-free upper-hemisphere sky light on a cloud seen along a_dir (FO4 units, with CloudAmbient): reads
+// LutCS.hlsl texels 9 (M0_sky) and 1, 2, 10 (M1_sky) so ground bounce is never double-counted with the cloud's own
+// ground-hemisphere integral.
+float3 CloudUpperSkyLight(float3 a_dir)
+{
+	const float3 mean = AtmosphereAmbient.Load(int3(9, 0, 0)).rgb;
+	float3 sky = mean;
+	[branch] if (CloudDetail2.w > 0.0)
+	{
+		const float3 n = -a_dir;
+		const float3 moment = AtmosphereAmbient.Load(int3(1, 0, 0)).rgb * n.x + AtmosphereAmbient.Load(int3(2, 0, 0)).rgb * n.y + AtmosphereAmbient.Load(int3(10, 0, 0)).rgb * n.z;
+		sky = lerp(mean, max(mean + 2.0 * moment, 0.1 * mean), CloudDetail2.w);
+	}
+	return sky * CloudLighting.x;
+}
+
 // a_color's luminance in a_hue's colour (a hue of zero keeps the colour).
 float3 CloudRetint(float3 a_color, float3 a_hue)
 {
@@ -217,6 +233,26 @@ float MultipleScattering(float a_field, float a_lightDepth, float a_g, float a_c
 	return CloudDetail.x * CloudMarch.w * a_field * lerp(exp(-CloudHigh.z * a_lightDepth), slab, saturate(a_closed)) * phase;
 }
 
+// Multi-scattering octaves (Step 1 toggle, CloudHigh.x > 0.5; Wrenninge et al. 2013, Hillaire 2016 s5.7-5.8 eq. 18-20,
+// UE 5.6 VolumetricCloud.usf): 3 higher-order octaves above single scattering (octave 0), with forward-biased phase
+// relaxing toward isotropic 1/(4*PI). Octave 1 uses Hillaire 2016 s5.7 dual-lobe phase (0.65 HG(0.55) + 0.35 HG(-0.25),
+// ~5.8:1 forward-biased) so sunlit front-facing billows keep crisp cauliflower relief while backlit rims keep strong
+// forward glow; kM = 2.6, kA = 0.55, kB = 0.48 keep shallow octaves dominant over deep cores (3.6x front ridge/crevice
+// contrast vs Round 1's 2.2x) while matching mc_cumulus.py conservative MC scale. Under a closed horizontal deck
+// (a_closed -> 1, no lateral escape), multiple scattering converges to CloudDeck.h's delta-Eddington slab transmittance
+// (1 / PI) / (1 + 0.75 (1 - g) tau).
+float MultipleScatteringOctaves(float a_lightDepth, float a_g, float a_closed, float a_lightCos)
+{
+	static const float kM = 2.6, kA = 0.55, kB = 0.48;
+	const float b1 = kB, b2 = kB * kB, b3 = b2 * kB;
+	const float p1 = lerp(Clouds::HenyeyGreenstein(0.55 * (a_g / 0.85), a_lightCos), Clouds::HenyeyGreenstein(-0.25, a_lightCos), 0.35);
+	const float p2 = Clouds::HenyeyGreenstein(0.25 * (a_g / 0.85), a_lightCos);
+	const float iso = 1.0 / (4.0 * Clouds::PI);
+	const float broken = kM * (exp(-b1 * a_lightDepth) * p1 + kA * exp(-b2 * a_lightDepth) * p2 + kA * kA * exp(-b3 * a_lightDepth) * iso);
+	const float slab = (1.0 / Clouds::PI) / (1.0 + 0.75 * (1.0 - a_g) * a_lightDepth);
+	return CloudMarch.w * lerp(broken, slab, saturate(a_closed));
+}
+
 // The sky light's occlusion by the field (Nubis 2022: sqrt(1 - field), CloudShade.z of it).
 float SkyOcclusion(float a_field)
 {
@@ -305,7 +341,9 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, int a_sh
 	// particles' asymmetry: droplets 0.85 in the middle sheet, ice 0.75 in the high one (the MODIS Collection 6 ice model,
 	// severely roughened aggregated columns (Yang et al. 2013): g about 0.75 in the mid-visible (ACPD 15, 29455, 2015)).
 	const float inside = 1.0 - exp(-share * depth);
-	const float multiple = MultipleScattering(inside, lightDepth, a_sheet == 0 ? 0.85 : 0.75, veil / depth, lightCos);
+	const float sheetG = a_sheet == 0 ? 0.85 : 0.75;
+	const float multiple = CloudHigh.x > 0.5 ? inside * MultipleScatteringOctaves(lightDepth, sheetG, veil / depth, lightCos) :
+	                                           MultipleScattering(inside, lightDepth, sheetG, veil / depth, lightCos);
 	// The high sheet is ice: the ice crystals' phase function, with the halo, per channel.
 	float3 phase = (peakFree ? Clouds::PhaseOutsidePeak(lightCos) : Clouds::Phase(lightCos, 1.0)).xxx;
 	[branch] if (a_sheet == 1) phase = Clouds::IcePhase(lightCos, pristine / depth, peakFree);
@@ -404,17 +442,24 @@ void March(float3 dir, float a_jitter, float a_lightJitter, float a_steps, float
 		// within a cloud).
 		float3 lightTransmittance = 0.0;
 		float lightT = -1e9;
-		// The sky light: the model's own (CloudSkyLight; the pull toward the game's ambient went with W3's switch-over).
-		const float3 ambient = CloudSkyLight(dir);
+		// The sky light: under CloudOctaveLighting (CloudHigh.x > 0.5), ground-free upper-hemisphere ambient (texels 9, 1, 2, 10)
+		// because ground bounce is integrated once below; otherwise the legacy full-sphere ambient (texels 0-3).
+		const bool octaveLighting = CloudHigh.x > 0.5;
+		const float3 ambient = octaveLighting ? CloudUpperSkyLight(dir) : CloudSkyLight(dir);
+		const float3 upperSkyMean = octaveLighting ? (2.0 * AtmosphereAmbient.Load(int3(9, 0, 0)).rgb) : 0.0;
 		const float extinction = CloudWeather.z;
 		const float thickness = CloudShell.y - CloudShell.x;
+		const float layerTop = top - radius;
 		// A closed deck's mean density and its top (km above sea level; Clouds::DeckGradient's top, a fifth below it for the
 		// cells' relief): the light's optical depth past the samples' reach. The deck only closes past half its share (the
 		// coverage's remap of a profile and noise of about half): broken skies (very cloudy) have gaps the light comes through.
 		// One definition with the cloud deck's light model (features/Atmosphere/src/CloudDeck.h LowDeck).
 		const float deckDensity = f.deckMeanDensity;
 		const float deckTop = f.deckTop;
-		const float lightReach = CloudMarch.z * exp2(a_lightSamples - 1.0);
+		// Under octaveLighting, extend shadow reach to 3.2 km (2x legacy 1.6 km: spans cumulus bodies and nearby towers
+		// without 3.7 km single-tap segments that stamped hard sunset cutouts from mip-0 weather-map outlines).
+		const float lightReach = octaveLighting ? max(CloudMarch.z * 64.0, 2.4) : CloudMarch.z * exp2(a_lightSamples - 1.0);
+		const float lightGrowth = octaveLighting ? pow(lightReach / max(CloudMarch.z, 1e-4), 1.0 / max(a_lightSamples - 1.0, 1.0)) : 2.0;
 		float t = start + dt * jitter;
 		float empty = 0.0;
 		[loop] for (float i = 0.0; i < iterations && t < end; i += 1.0)
@@ -449,12 +494,12 @@ void March(float3 dir, float a_jitter, float a_lightJitter, float a_steps, float
 				}
 				continue;
 			}
-			float bound;
-			const float density = Clouds::Density(world, height, footprint, false, transmittance > 0.3, bound);
+			float bound, localHeight;
+			const float density = Clouds::Density(world, height, footprint, false, transmittance > 0.3, bound, localHeight);
 			[branch] if (density > 0.0)
 			{
 				empty = 0.0;
-				// Optical depth toward the light (the moon once the sun is down): samples at doubling distances. With the light
+				// Optical depth toward the light (the moon once the sun is down): samples at geometric distances. With the light
 				// erosion on (CloudDetail2.y), the samples take the edge erosion while a segment is shorter than about a sixth of
 				// the detail noise's tile, the size of the lobes it carves, so the lobes shade one another (a lit and a shadowed
 				// side to each; with the first sample alone the light saw only the smooth body and every lobe took the same
@@ -468,7 +513,8 @@ void March(float3 dir, float a_jitter, float a_lightJitter, float a_steps, float
 				float lightDepth = 0.0, previous = 0.0;
 				[loop] for (float j = 0.0; j < lightSamples; j += 1.0)
 				{
-					const float distance = CloudMarch.z * exp2(j * stride);
+					const float distance = octaveLighting ? CloudMarch.z * pow(lightGrowth, j * stride) : CloudMarch.z * exp2(j * stride);
+					const float segment = distance - previous;
 					// The near segments take the density at a jittered point within them (the frames' offsets average out in
 					// the history), not at their far end, which steps the optical depth with the position. The offset is its
 					// own random number: drawn from the march's jitter, it was tied to where the view sample lies in its step,
@@ -478,16 +524,17 @@ void March(float3 dir, float a_jitter, float a_lightJitter, float a_steps, float
 					// density filtered over their own length (the cheap reads below), already about their mean: they take
 					// their midpoint, as all of Unreal's light samples do (VolumetricCloud.usf, ShadowJitterNorm 0.5), where a
 					// random point only added grain.
-					const float within = (distance - previous) > CloudNoise.y * 0.15 ? 0.5 : frac(a_lightJitter + j * 0.618034 + i * 0.381966);
-					const float along = previous + (distance - previous) * within;
+					const float within = segment > CloudNoise.y * 0.15 ? 0.5 : frac(a_lightJitter + j * 0.618034 + i * 0.381966);
+					const float along = previous + segment * within;
 					const float3 samplePosition = world + lightDir * along;
+					// UE 5.6 VolumetricCloud.usf L1132: exit once the shadow ray leaves the cloud layer.
+					[branch] if (octaveLighting && ((lightDir.z >= 0.0 && samplePosition.z > layerTop) || (lightDir.z <= 0.0 && samplePosition.z < CloudShell.x))) break;
 					const float sampleHeight = (samplePosition.z - CloudShell.x) / thickness;
-					const float segment = distance - previous;
 					const bool cheap = CloudDetail2.y > 0.0 && transmittance > 0.3 ? segment > CloudNoise.y * 0.15 : j > 0.0;
 					lightDepth += Clouds::Density(samplePosition, saturate(sampleHeight), max(footprint * 2.0, segment), cheap, false) * extinction * segment;
 					previous = distance;
 				}
-				// Past the samples' reach (1.6 km by default) a deck goes on: a low sun's ray through it still has most of the deck
+				// Past the samples' reach a deck goes on: a low sun's ray through it still has most of the deck
 				// ahead, which the samples miss, so a full overcast at sunset was lit from the side through its thin base and glowed
 				// red throughout. The rest of the ray's path below the deck's top, at the deck's mean density.
 				[branch] if (deckDensity > 0.0)
@@ -500,24 +547,66 @@ void March(float3 dir, float a_jitter, float a_lightJitter, float a_steps, float
 					lightTransmittance = Atmosphere::SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, dot(position, lightDir) / r) * lightColor;
 					lightT = t;
 				}
-				// The clouds' light model (MultipleScattering): the field is the uneroded density over CloudDetail3.z; a deck
-				// closes over the share of the sky it covers.
-				const float field = saturate(bound / max(CloudDetail3.z, 1e-3));
-				const float multiple = MultipleScattering(field, lightDepth, 0.85, f.deckShare, lightCos);
 				// Single scattering with plain Beer's law: the multiple scattering carries the light deep into a cloud and
 				// through its thin edges (which Nubis 2017's attenuation clamp had done).
 				const float beer = exp(-lightDepth);
-				// The sky light, dimmed by the field (SkyOcclusion) and by height (the
-				// bases see less of the sky). The ground's reflection of the sun lights the cloud from below (HDRP, UE5,
-				// Takram), dimmed likewise: its albedo times the sun's irradiance on the ground, scattered evenly. Under a deck
-				// the ground lies in its shadow: AtmosphereSky.cpp writes the single deck-transmitted ground share into
-				// f.deckGroundSun / f.deckGroundMoon (1 without a deck).
-				const float ao = SkyOcclusion(field);
-				float3 skyLight = ambient * ao * lerp(CloudLighting.y, 1.0, saturate(height));
-				[branch] if (CloudShade.y > 0.0 && lightDir.z > 0.0)
+				float multiple;
+				float3 skyLight;
+				[branch] if (octaveLighting)
 				{
-					const float groundLit = sunLit ? f.deckGroundSun : f.deckGroundMoon;
-					skyLight += lightIlluminance * lightTransmittance * (CloudShade.y * groundLit * lightDir.z / (4.0 * Clouds::PI)) * Clouds::PI * ao;
+					multiple = MultipleScatteringOctaves(lightDepth, 0.85, f.deckShare, lightCos);
+					// Ground-free upper-hemisphere sky light over the cloud's own vertical fraction (localHeight, fixing the
+					// / 6.0 km crush bug), smoothly occluded inside dense cores by sqrt(1 - bound) (Nubis 2022, without B4d's
+					// bound / 0.15 saturation cliff that caused sunset purple blotches).
+					const float ao = lerp(1.0, sqrt(1.0 - saturate(bound)), CloudShade.z);
+					skyLight = ambient * ao * lerp(CloudLighting.y, 1.0, saturate(localHeight));
+					// Sole ground-bounce path (UE 5.6 VolumetricCloud.usf L973-1041): 3 x^2-spaced cheap samples straight down
+					// to the shell bottom (capped at 3 km, gated to transmittance > 0.1), attenuated by the CloudDeck.h diffuse
+					// slab transmittance 1 / (1 + 0.75 (1 - 0.85) groundDepth).
+					[branch] if (CloudShade.y > 0.0 && transmittance > 0.1)
+					{
+						const float groundSpan = min(max(world.z - CloudShell.x, 0.0), 3.0);
+						float groundDepth = 0.0;
+						[branch] if (groundSpan > 0.01)
+						{
+							float prevG = 0.0;
+							[loop] for (float g = 1.0; g <= 3.0; g += 1.0)
+							{
+								const float curG = (g / 3.0) * (g / 3.0);
+								const float segG = (curG - prevG) * groundSpan;
+								const float sampleZ = world.z - (prevG * groundSpan + 0.5 * segG);
+								prevG = curG;
+								const float3 gPos = float3(world.xy, sampleZ);
+								const float gHeight = saturate((sampleZ - CloudShell.x) / thickness);
+								groundDepth += Clouds::Density(gPos, gHeight, max(footprint * 2.0, segG), true, false) * extinction * segG;
+							}
+						}
+						const float groundTrans = 1.0 / (1.0 + 0.75 * (1.0 - 0.85) * groundDepth);
+						const float groundLit = sunLit ? f.deckGroundSun : f.deckGroundMoon;
+						const float3 groundDirect = lightIlluminance * lightTransmittance * (groundLit * saturate(lightDir.z));
+						const float3 groundSky = upperSkyMean * lerp(1.0, f.deckSkyTransmittance, f.deckShare);
+						// Lower hemisphere solid angle (2*PI) * isotropic phase (1/(4*PI)) = 0.5 (FO4 radiance units).
+						skyLight += 0.5 * CloudShade.y * (groundDirect + groundSky) * groundTrans;
+					}
+				}
+				else
+				{
+					// The legacy B4d light model (MultipleScattering): the field is the uneroded density over CloudDetail3.z;
+					// a deck closes over the share of the sky it covers.
+					const float field = saturate(bound / max(CloudDetail3.z, 1e-3));
+					multiple = MultipleScattering(field, lightDepth, 0.85, f.deckShare, lightCos);
+					// The sky light, dimmed by the field (SkyOcclusion) and by height (the
+					// bases see less of the sky). The ground's reflection of the sun lights the cloud from below (HDRP, UE5,
+					// Takram), dimmed likewise: its albedo times the sun's irradiance on the ground, scattered evenly. Under a deck
+					// the ground lies in its shadow: AtmosphereSky.cpp writes the single deck-transmitted ground share into
+					// f.deckGroundSun / f.deckGroundMoon (1 without a deck).
+					const float ao = SkyOcclusion(field);
+					skyLight = ambient * ao * lerp(CloudLighting.y, 1.0, saturate(height));
+					[branch] if (CloudShade.y > 0.0 && lightDir.z > 0.0)
+					{
+						const float groundLit = sunLit ? f.deckGroundSun : f.deckGroundMoon;
+						skyLight += lightIlluminance * lightTransmittance * (CloudShade.y * groundLit * lightDir.z / (4.0 * Clouds::PI)) * Clouds::PI * ao;
+					}
 				}
 				// FO4 radiance carries pi: a light of illuminance E scatters pi * E * phase.
 				// The diffused light deep in a cloud has scattered many times and mixes the light about it: it turns from the sun's

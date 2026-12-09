@@ -126,6 +126,10 @@ namespace cs::features::atmosphere
 		float cloudMsBackShare = 0.9f;    // the multiple scattering's phase: the backward lobe's share (HG -0.3 against HG 0.5)
 		float cloudProfileFull = 0.15f;   // the uneroded density at which the field counts as deep inside
 		float cloudAmbientAO = 0.5f;      // how much the field dims the sky light (1: Nubis 2022's sqrt(1 - field))
+		// Step 1 physically grounded cloud lighting toggle (off by default): 4-octave forward-biased multi-scattering
+		// (Wrenninge 2013 / Hillaire 2016 / UE 5.6, closed-deck limit from CloudDeck.h), 3.2 km light reach, ground-free
+		// upper sky ambient over per-cloud height, and UE 5.6-style downward column ground contribution.
+		bool cloudOctaveLighting = false;
 		// The W0 review's cloud shape kept for later (2026-12-02): from the parked WIP (1981995c), decided with the weather
 		// profiles' largest cloud sizes (W5). The other W0 fixes are part of the model.
 		bool fixCloudCellSize = false;  // a cloud's size averaged over the weather map's cells, not the strongest cell's
@@ -202,6 +206,7 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudMsBackShare", "Cloud multiple scattering backward share", &Settings::cloudMsBackShare, {}, settings::Range{ 0.0f, 1.0f } }.Help("The multiple scattering's phase function, the backward lobe's share (HG -0.3; the rest HG 0.5). Higher: brighter faces with the sun behind you."),
 			settings::Field{ "CloudProfileFull", "Cloud deep inside at", &Settings::cloudProfileFull, {}, settings::Range{ 0.05f, 1.0f } }.Help("The volumetric clouds: the uneroded density at which a point counts as deep inside a cloud (the field saturates): lower, more of a cloud's body takes the multiple scattering and dims the sky light."),
 			settings::Field{ "CloudAmbientAO", "Cloud sky light occlusion", &Settings::cloudAmbientAO, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much the field dims the sky light inside a cloud (1: sqrt(1 - field), Nubis 2022): darker cores and bases; 0 dims it by height only."),
+			settings::Field{ "CloudOctaveLighting", "Multi-scattering octave lighting (Step 1)", &Settings::cloudOctaveLighting }.Help("Review toggle: replaces B4d's 90%-backward single MS term with 4 forward-biased multi-scattering octaves (Wrenninge 2013 / Hillaire 2016 / UE 5.6, closed-deck limit matching CloudDeck.h), 3.2 km light reach, ground-free upper-hemisphere sky ambient over each cloud's own height, and downward-marched ground bounce as the sole ground light source."),
 			settings::Field{ "CloudDetailFine", "Cloud fine detail", &Settings::cloudDetailFine, {}, settings::Range{ 0.0f, 1.0f } }.Help("A finer octave of the edge noise (a third of its tile) mixed into the erosion: texture within the lobes; it fades out with distance. 0 leaves it out."),
 			settings::Field{ "CloudResolution", "Cloud resolution", &Settings::cloudResolution, {}, settings::Range{ 0u, 1u } }.Help("0: the clouds accumulate at half the screen's resolution (traced at a quarter); 1: at the full resolution (traced at half), sharper and about four times the trace's cost."),
 			settings::Field{ "CloudFreeze", "Freeze the clouds", &Settings::cloudFreeze }.Help("Development aid: the clouds stop drifting with the wind and stay the same between captures."),

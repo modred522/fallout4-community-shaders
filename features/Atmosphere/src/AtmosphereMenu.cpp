@@ -108,6 +108,7 @@ namespace cs::features
 			field(&Settings::cloudMsBackShare, { .format = "%.2f" });
 			field(&Settings::cloudProfileFull, { .format = "%.2f" });
 			field(&Settings::cloudAmbientAO, { .format = "%.2f" });
+			field(&Settings::cloudOctaveLighting);
 		}
 		if (const ui::Section section{ "atmosphere-cloud-quality", "Cloud Quality", closed }; section) {
 			field(&Settings::cloudSteps);

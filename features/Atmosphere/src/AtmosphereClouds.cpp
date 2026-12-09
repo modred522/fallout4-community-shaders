@@ -132,6 +132,7 @@ namespace cs::features
 		inputs.msBackShare = std::clamp(_settings.cloudMsBackShare, 0.0f, 1.0f);
 		inputs.profileFull = std::clamp(_settings.cloudProfileFull, 0.05f, 1.0f);
 		inputs.ambientAO = std::clamp(_settings.cloudAmbientAO, 0.0f, 1.0f);
+		inputs.octaveLighting = _settings.cloudOctaveLighting;
 		{
 			// Fair-weather convection over the day: cumulus grow from late morning, peak in the afternoon and flatten
 			// toward evening (0.35 at night, about 0.5 at 9:00, 1 from 14:00 to 16:00, about 0.55 at 18:45).
