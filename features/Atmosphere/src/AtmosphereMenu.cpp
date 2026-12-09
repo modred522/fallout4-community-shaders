@@ -101,15 +101,12 @@ namespace cs::features
 		}
 		if (const ui::Section section{ "atmosphere-cloud-lighting", "Cloud Lighting", closed }; section) {
 			field(&Settings::cloudAmbient, { .format = "%.2f" });
-			field(&Settings::cloudSkyOcclusion, { .format = "%.2f" });
 			field(&Settings::cloudSkyDirection, { .format = "%.2f" });
 			field(&Settings::cloudMultipleScattering, { .format = "%.2f" });
-			field(&Settings::cloudPenetration, { .format = "%.2f" });
 			field(&Settings::cloudPowder, { .format = "%.2f" });
 			field(&Settings::cloudDeepTint, { .format = "%.2f" });
 			field(&Settings::cloudLightErosion, { .format = "%.2f" });
 			field(&Settings::cloudHighShading, { .format = "%.2f" });
-			field(&Settings::cloudLightModel);
 			field(&Settings::cloudMsStrength, { .format = "%.2f" });
 			field(&Settings::cloudMsSoftShadow, { .format = "%.2f" });
 			field(&Settings::cloudMsBackShare, { .format = "%.2f" });

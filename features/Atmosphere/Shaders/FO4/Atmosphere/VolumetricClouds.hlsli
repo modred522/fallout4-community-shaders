@@ -4,8 +4,8 @@
 // Volumetric clouds: a 2.5D layer in the manner of Horizon Zero Dawn and Nubis (Schneider 2015, 2017, 2022). A tiling
 // world-anchored weather map gives each column a cloud field and a cloud type; the weather's coverage thresholds the
 // field, a vertical profile per type shapes the column, and 3D noise erodes it. Lighting follows Hillaire 2016
-// (energy-conserving integration) with the Jendersie and d'Eon 2023 droplet phase function and a two-stream diffusion
-// term for the multiply scattered light. Distances are km.
+// (energy-conserving integration) with the Jendersie and d'Eon 2023 droplet phase function; the multiply scattered light
+// and the sky light's occlusion follow Nubis 2022 (one low-frequency field, the uneroded density). Distances are km.
 
 cbuffer VolumetricClouds : register(b0)
 {
@@ -19,7 +19,7 @@ cbuffer VolumetricClouds : register(b0)
 	float4 CloudWind;
 	// x shape noise period (km), y detail noise period (km), z detail erosion, w frame index.
 	float4 CloudNoise;
-	// x primary steps, y light samples, z first light step (km), w multiple scattering strength.
+	// x primary steps, y light samples, z first light step (km), w the multiple scattering's art scale.
 	float4 CloudMarch;
 	// xyz camera position (km, absolute world), w opacity (weathers that keep their authored sky fade the clouds out).
 	float4 CloudCamera;
@@ -42,23 +42,21 @@ cbuffer VolumetricClouds : register(b0)
 	// function's share outside its forward peak, CloudPhase.w: the peak lights with the beam).
 	float4 CloudTypes;
 	// The sheets' photographs: y the altocumulus photograph (array slice), w how much of the photographs' own shading lies
-	// over the lighting; lighting prototype (2026-12-09): x the light model (1: Nubis 2022 style), z its multiple scattering's
-	// soft shadow (the optical depth's scale).
+	// over the lighting; z the multiple scattering's soft shadow (the optical depth's scale); x unused.
 	float4 CloudHigh;
-	// The edges' detail and the light's: z the swirl of the detail noise's samples (km), w the light's deep share (Nubis
-	// 2017's attenuation clamp); lighting prototype: x the multiple scattering's strength, y its phase's backward share.
+	// The edges' detail and the light's: x the multiple scattering's strength, y its phase's backward share, z the swirl of
+	// the detail noise's samples (km); w unused.
 	float4 CloudDetail;
-	// The clouds' shading: x the sky light's occlusion by the cloud above a point (0: by height only), y the ground's albedo
-	// lighting the bases from below, w the diffused light's build-up below a lit surface (HZD's powder); z the lighting
-	// prototype's sky light occlusion by the field.
+	// The clouds' shading: y the ground's albedo lighting the bases from below, z the sky light's occlusion by the field,
+	// w the high sheets' diffused light's build-up below a lit surface (HZD's powder); x unused.
 	float4 CloudShade;
 	// More detail: x the edge noise's finer octave (a third of its tile) mixed into the erosion, y the cheap samples' share
 	// of the edge noise's mean erosion, z the development view (1 the optical depth toward the light, 2 the light alone,
 	// 3 the sky light alone, 4 the opacity), w the share of the sky light on a surface facing back along the view over the sphere's mean.
 	float4 CloudDetail2;
 	// x the edge sharpness (the ramp from clear to opaque narrowed up to tenfold), y how far the diffused light deep in a
-	// cloud turns to the sky light's colour, w the surfaces' shadows down to the horizon (while the model lights the ground, W3.4); z the
-	// lighting prototype's uneroded density at which the field saturates.
+	// cloud turns to the sky light's colour, z the uneroded density at which the field saturates (deep inside), w the
+	// surfaces' shadows down to the horizon (while the model lights the ground, W3.4).
 	float4 CloudDetail3;
 	// The middle and high clouds by genus (weather framework W3.6; CloudTraceCS.hlsl HighLayer), each
 	// genus's share of the sky and its optical depth where thickest: x, y altocumulus, z, w altostratus.

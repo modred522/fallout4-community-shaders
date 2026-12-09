@@ -117,8 +117,6 @@ namespace cs::features
 		inputs.fullResolution = _settings.cloudResolution != 0;
 		inputs.capture = _settings.cloudCapture;
 		inputs.curl = _settings.cloudCurl;
-		inputs.penetration = _settings.cloudPenetration;
-		inputs.skyOcclusion = _settings.cloudSkyOcclusion;
 		inputs.groundBounce = _settings.groundAlbedo;
 		inputs.powder = _settings.cloudPowder;
 		inputs.detailFine = _settings.cloudDetailFine;
@@ -131,7 +129,6 @@ namespace cs::features
 		inputs.lightSamples = static_cast<float>(std::clamp(_settings.cloudLightSamples, 3u, 12u));
 		inputs.lightStep = std::clamp(_settings.cloudLightStep, 0.01f, 0.2f);
 		inputs.debugView = static_cast<float>((std::min)(_settings.cloudDebugView, 6u));
-		inputs.lightModel = static_cast<float>((std::min)(_settings.cloudLightModel, 1u));
 		inputs.msStrength = (std::max)(_settings.cloudMsStrength, 0.0f);
 		inputs.msSoftShadow = std::clamp(_settings.cloudMsSoftShadow, 0.0f, 1.0f);
 		inputs.msBackShare = std::clamp(_settings.cloudMsBackShare, 0.0f, 1.0f);

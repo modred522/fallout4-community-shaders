@@ -304,7 +304,7 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, int a_sh
 	const float opacity = 1.0 - exp(-share * depth / mu);
 	const float lightDepth = (0.5 * depth + 0.5 * farDepth) / elevation;
 	const float lightCos = dot(a_dir, lightDir);
-	// The volumetric clouds' diffusion formula (March; W3.6 step 4), the slab seen at its middle, half its optical depth
+	// Diffusion theory (W3.6 step 4; the volumetric clouds' model until 2026-12-09), the slab seen at its middle, half its optical depth
 	// along the light on either side, with its particles' asymmetry (droplets 0.85 in the middle sheet, ice 0.75 in the high
 	// one: the MODIS Collection 6 ice model, severely roughened aggregated columns (Yang et al. 2013): g about 0.75 in the mid-visible (ACPD 15, 29455, 2015)): a thin veil holds little diffused light, a thick altostratus's base shines as the deck's. The build-up just under
 	// the lit face (CloudShade.w) as the volumetric clouds take it; CloudMarch.w the art scale (CloudMultipleScattering).
@@ -405,11 +405,11 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 			lightPeak * exp(-SheetOpticalDepth(float3(CloudCamera.xy + dir.xy * start, max(CloudCamera.z, 0.0) + dir.z * start), lightDir, 0.05));
 		const float lightCos = dot(dir, lightDir);
 		const float lightPhase = Clouds::Phase(lightCos, 1.0);
-		// Lighting prototype (CloudLightModel 1, 2026-12-09; refs/cloud_lighting_plan_2026-12-09.md): Nubis 2022's light model,
+		// The light model (2026-12-09, after Nubis Evolved 2022 and Nubis Cubed 2023; refs/cloud_lighting_plan_2026-12-09.md):
 		// direct = transmittance * primary phase + multiple scattering * secondary phase, the multiple scattering and the sky
 		// light's occlusion both driven by one low-frequency field (here the uneroded density). The secondary phase's lobes
-		// (HG -0.3 and 0.5) are the reference project's (unsourced); every value is an estimate for looking, not fitted.
-		const bool modelB = CloudHigh.x > 0.5;
+		// (HG -0.3 and 0.5) are the reference project's (unsourced); their weights and every strength are estimates chosen
+		// by eye in the quick iterations (B4d, 2026-12-09), not fitted.
 		const float msPhase = lerp(Clouds::HenyeyGreenstein(0.5, lightCos), Clouds::HenyeyGreenstein(-0.3, lightCos), CloudDetail.y);
 		// The light's transmittance through the atmosphere, refreshed every 5 km along the ray (it barely changes
 		// within a cloud).
@@ -418,7 +418,9 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 		// The sky light: the model's own (CloudSkyLight; the pull toward the game's ambient went with W3's switch-over).
 		const float3 ambient = CloudSkyLight(dir);
 		const float extinction = CloudWeather.z;
-		const float msStrength = CloudMarch.w;  // the art scale on the diffused light (CloudMultipleScattering, 1: the theory)
+		// The multiple scattering's strength (CloudMsStrength) times its art scale (CloudMultipleScattering, a weather
+		// variable; 1: the model's).
+		const float msStrength = CloudDetail.x * CloudMarch.w;
 		const float thickness = CloudShell.y - CloudShell.x;
 		// A closed deck's mean density and its top (km above sea level; Clouds::DeckGradient's top, a fifth below it for the
 		// cells' relief): the light's optical depth past the samples' reach. The deck only closes past half its share (the
@@ -430,8 +432,6 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 		const float lightReach = CloudMarch.z * exp2(a_lightSamples - 1.0);
 		float t = start + dt * jitter;
 		float empty = 0.0;
-		float3 cachedSky = 0.0;
-		bool skyCached = false;
 		[loop] for (float i = 0.0; i < iterations && t < end; i += 1.0)
 		{
 			const bool longStep = perspective && empty >= 4.0;
@@ -481,9 +481,9 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 				[loop] for (float j = 0.0; j < lightSamples; j += 1.0)
 				{
 					const float distance = CloudMarch.z * exp2(j * stride);
-					// Model 1: the density at a jittered point within the segment (the frames' offsets average out in the
-					// history), not at its far end, which steps the optical depth with the position.
-					const float along = modelB ? previous + (distance - previous) * frac(jitter + j * 0.618034 + i * 0.381966) : distance;
+						// The density at a jittered point within the segment (the frames' offsets average out in the history),
+						// not at its far end, which steps the optical depth with the position.
+						const float along = previous + (distance - previous) * frac(jitter + j * 0.618034 + i * 0.381966);
 					const float3 samplePosition = world + lightDir * along;
 					const float sampleHeight = (samplePosition.z - CloudShell.x) / thickness;
 					const float segment = distance - previous;
@@ -504,111 +504,30 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 					lightTransmittance = Atmosphere::SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, dot(position, lightDir) / r) * lightColor;
 					lightT = t;
 				}
-				// Single scattering through the cloud toward the light, plus the multiply scattered light from diffusion theory
-				// (W3.3 step 4b; octave sums (Wrenninge) lose most of this energy in thick clouds, which then render as storm
-				// grey), the cloud deck's two-stream solution
-				// (features/Atmosphere/src/CloudDeck.h) taken along the light through the point. With a = 3/4 (1 - g) times the
-				// optical depth toward the light and b the same beyond the point, a conservative slab's fluence is 2 F (1 + 2b) /
-				// (1 + a + b) (4 F just under a thick slab's lit face, 2 T F at its base, T = 1 / (1 + a + b)) and its net flux T F
-				// flows on along the light. The diffused light scattered toward the eye is the fluence over 4 pi plus 3 g times the
-				// net flux along the view over 4 pi (the first order, as the fog's sky light: Deck.hlsli SkyLight), so a base seen
-				// from below shines 2.5 times the mean (the Eddington solution's zenith radiance, the CIE overcast zenith the deck
-				// takes) and a lit face as a white Lambertian surface. A slab thin enough to scatter little holds little of it: times
-				// 1 - exp(-(optical depth toward the light and beyond)). The build-up just under a lit surface (CloudShade.w) stays.
-				float multiple;
-				// Model 1: the field, 0 at a cloud's outline, 1 deep inside.
+				// Multiple scattering (Nubis 2022): its strength times the field (0 at a cloud's outline, 1 deep inside: the
+				// uneroded density over CloudDetail3.z) times its shadow times the secondary phase. The shadow: a broken cloud
+				// loses the diffused light out of its sides, so it falls off as a soft Beer's law (the optical depth toward the
+				// light times CloudHigh.z); a closed deck is a slab the light diffuses down through (the two-stream transmittance
+				// 1 / (1 + 3/4 (1 - g) tau), the cloud deck's own model, features/Atmosphere/src/CloudDeck.h), blended by the
+				// share of the sky the deck covers (with Beer's law alone an overcast deck went dark and flat: round 4,
+				// 2026-12-09).
 				const float field = saturate(bound / max(CloudDetail3.z, 1e-3));
-				[branch] if (modelB)
+				const float slab = 1.0 / (1.0 + 0.75 * (1.0 - 0.85) * lightDepth);
+				const float multiple = msStrength * field * lerp(exp(-CloudHigh.z * lightDepth), slab, saturate(f.deckShare)) * msPhase;
+				// Single scattering with plain Beer's law: the multiple scattering carries the light deep into a cloud and
+				// through its thin edges (which Nubis 2017's attenuation clamp had done).
+				const float beer = exp(-lightDepth);
+				// The sky light, dimmed by the field (Nubis 2022: sqrt(1 - field), CloudShade.z of it) and by height (the
+				// bases see less of the sky). The ground's reflection of the sun lights the cloud from below (HDRP, UE5,
+				// Takram), dimmed likewise: its albedo times the sun's irradiance on the ground, scattered evenly. Under a deck
+				// the ground lies in its shadow: under the cloud deck model (outdoors) what it passes of this light, the ground
+				// and the base reflecting between them; elsewhere the deck's diffuse transmission (about a tenth).
+				const float ao = lerp(1.0, sqrt(1.0 - field), CloudShade.z);
+				float3 skyLight = ambient * ao * lerp(CloudLighting.y, 1.0, saturate(height));
+				[branch] if (CloudShade.y > 0.0 && lightDir.z > 0.0)
 				{
-					// Its shadow: a broken cloud loses the diffused light out of its sides, so it falls off as a soft Beer's law; a closed
-					// deck is a slab the light diffuses down through (the two-stream transmittance 1 / (1 + 3/4 (1 - g) tau), the cloud
-					// deck's own model, CloudDeck.h), blended by the share of the sky the deck covers (round 4, 2026-12-09: with Beer's
-					// law alone an overcast deck went dark and flat).
-					const float slab = 1.0 / (1.0 + 0.75 * (1.0 - 0.85) * lightDepth);
-					multiple = CloudDetail.x * field * lerp(exp(-CloudHigh.z * lightDepth), slab, saturate(f.deckShare)) * msPhase;
-				}
-				else
-				{
-					float beyond = 0.0, last = 0.0;
-					[unroll] for (int k = 0; k < 3; ++k)
-					{
-						const float d = 0.1 * exp2(k * 1.5);
-						const float3 on = world - lightDir * d;
-						beyond += Clouds::Density(on, saturate((on.z - CloudShell.x) / thickness), max(footprint * 2.0, d - last), true) * (d - last);
-						last = d;
-					}
-					beyond *= extinction;
-					// A deck goes on past the samples, down to its base at its mean density (as the light ray goes on up to its top).
-					[branch] if (deckDensity > 0.0)
-					{
-						const float rest = (world.z - f.deckBottom) / max(lightDir.z, 0.02) - last;
-						beyond += deckDensity * extinction * clamp(rest, 0.0, 40.0);
-					}
-					const float dropletG = 0.85;
-					const float toward = 0.75 * (1.0 - dropletG) * lightDepth, past = 0.75 * (1.0 - dropletG) * beyond;
-					const float flow = max(2.0 * (1.0 + 2.0 * past) + 3.0 * dropletG * lightCos, 0.0) / (1.0 + toward + past);
-					multiple = msStrength * (1.0 - exp(-(lightDepth + beyond))) * flow / (4.0 * Clouds::PI) * (1.0 - CloudShade.w * exp(-lightDepth / 1.5));
-				}
-				// Nubis 2017's attenuation clamp: a share of the light falls off four times slower, the forward-scattered light that
-				// reaches deep into a cloud and through its thin edges (plain Beer's law leaves a backlit edge, crossed by a few
-				// hundred metres of thin cloud, black).
-				const float beer = modelB ? exp(-lightDepth) : max(exp(-lightDepth), CloudDetail.w * exp(-0.25 * lightDepth));
-				const float scatter = beer * lightPhase + multiple;
-				// The sky light: by height alone, or (Nubis Cubed, HDRP) dimmed by the cloud above the point, diffused through it
-				// as the sun's light is (1 / (1 + 0.75 (1 - g) tau)): bright tops, darker bases and cores, from cheap samples of
-				// the density up to 1.5 km above. Past 70 percent opacity the rest of the ray keeps the last value, as the light
-				// samples halve there: it changes little along the ray, and its seven density samples were about a tenth of the march.
-				float3 skyLight = cachedSky;
-				[branch] if (modelB)
-				{
-					// Model 1: the sky light dimmed by the field (Nubis 2022: sqrt(1 - field)) and by height (the bases see
-					// less of the sky); the ground's light on the bases likewise, no density samples above or below.
-					const float ao = lerp(1.0, sqrt(1.0 - field), CloudShade.z);
-					skyLight = ambient * ao * lerp(CloudLighting.y, 1.0, saturate(height));
-					[branch] if (CloudShade.y > 0.0 && lightDir.z > 0.0)
-					{
-						const float groundLit = deckModel ? (sunLit ? f.deckGroundSun : f.deckGroundMoon) : 1.0 - 0.9 * Clouds::DeckShare(Clouds::g_coverage);
-						skyLight += lightIlluminance * lightTransmittance * (CloudShade.y * groundLit * lightDir.z / (4.0 * Clouds::PI)) * Clouds::PI * ao;
-					}
-				}
-				else if (transmittance > 0.3 || !skyCached)
-				{
-					[branch] if (CloudShade.x > 0.0)
-					{
-						float above = 0.0, below = 0.0, last = 0.0;
-						[unroll] for (int k = 0; k < 4; ++k)
-						{
-							const float d = 0.1 * exp2(k * 1.1);
-							const float3 up = world + float3(0.0, 0.0, d);
-							above += Clouds::Density(up, saturate((up.z - CloudShell.x) / thickness), max(footprint * 2.0, d - last), true) * (d - last);
-							last = d;
-						}
-						skyLight = ambient / (1.0 + 0.11 * CloudShade.x * above * extinction);
-					}
-					else
-					{
-						skyLight = ambient * lerp(CloudLighting.y, 1.0, saturate(height));
-					}
-					// The ground's reflection of the sun lighting the cloud from below (HDRP, UE5, Takram): its albedo times the sun's
-					// irradiance on the ground, scattered evenly, dimmed by the cloud below the point.
-					[branch] if (CloudShade.y > 0.0 && lightDir.z > 0.0)
-					{
-						float under = 0.0, last = 0.0;
-						[unroll] for (int k = 0; k < 3; ++k)
-						{
-							const float d = 0.1 * exp2(k * 1.2);
-							const float3 down = world - float3(0.0, 0.0, d);
-							under += Clouds::Density(down, saturate((down.z - CloudShell.x) / thickness), max(footprint * 2.0, d - last), true) * (d - last);
-							last = d;
-						}
-						// Under a deck the ground lies in its shadow: under the cloud deck model (outdoors) what it passes of
-						// this light, the ground and the base reflecting between them; elsewhere the deck's diffuse transmission
-						// (about a tenth).
-						const float groundLit = deckModel ? (sunLit ? f.deckGroundSun : f.deckGroundMoon) : 1.0 - 0.9 * Clouds::DeckShare(Clouds::g_coverage);
-						skyLight += lightIlluminance * lightTransmittance * (CloudShade.y * groundLit * lightDir.z / (4.0 * Clouds::PI)) * Clouds::PI / (1.0 + 0.11 * under * extinction);
-					}
-					cachedSky = skyLight;
-					skyCached = true;
+					const float groundLit = deckModel ? (sunLit ? f.deckGroundSun : f.deckGroundMoon) : 1.0 - 0.9 * Clouds::DeckShare(Clouds::g_coverage);
+					skyLight += lightIlluminance * lightTransmittance * (CloudShade.y * groundLit * lightDir.z / (4.0 * Clouds::PI)) * Clouds::PI * ao;
 				}
 				// FO4 radiance carries pi: a light of illuminance E scatters pi * E * phase.
 				// The diffused light deep in a cloud has scattered many times and mixes the light about it: it turns from the sun's

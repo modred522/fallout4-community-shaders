@@ -50,15 +50,15 @@ namespace cs::features::atmosphere
 		// The share of the clouds' optical depth the beam that lights the scene crosses (W3.6 step 3a; 1: all of it).
 		float beamShare = 1.0f;
 		float curl = 0.0f;                                // the swirl of the edges' detail noise (km)
-		float penetration = 0.0f;                         // the light's deep share
-		float skyOcclusion = 0.0f, groundBounce = 0.0f;   // the sky light's occlusion by the cloud above; the ground's albedo
-		float powder = 0.0f;                              // the diffused light's build-up below a lit surface
+		float groundBounce = 0.0f;                        // the ground's albedo
+		float powder = 0.0f;                              // the high sheets' diffused light's build-up below a lit surface
 		float detailFine = 0.0f;                          // the edge noise's finer octave
 		float lightErosion = 0.0f, debugView = 0.0f;      // the cheap samples' share of the mean erosion; the development view
 		float skyDirection = 0.0f, edgeSharpness = 0.0f;  // the view-facing sky light's share; the edge's narrowing
 		float deepTint = 0.0f;                            // the deep diffused light's turn to the sky light's colour
-		// Lighting prototype (2026-12-09): the model (0 current, 1 Nubis 2022 style) and its estimates.
-		float lightModel = 0.0f, msStrength = 3.0f, msSoftShadow = 0.25f, msBackShare = 0.9f, profileFull = 0.15f, ambientAO = 0.5f;
+		// The light model (2026-12-09, Nubis 2022 style): the multiple scattering's strength, soft shadow and backward
+		// share, the field's full density and the sky light's occlusion by it (estimates).
+		float msStrength = 3.0f, msSoftShadow = 0.25f, msBackShare = 0.9f, profileFull = 0.15f, ambientAO = 0.5f;
 		bool lowSunShadows = false;   // the surfaces' shadows down to the horizon (while the model lights the ground)
 		bool cloudCellSize = false;   // W0 review: the weather map averages a cloud's size over its cells
 		std::uint32_t capture = 0;    // development: a new value captures the next frames (CloudCapture)
