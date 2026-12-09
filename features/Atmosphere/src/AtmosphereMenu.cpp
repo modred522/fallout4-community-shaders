@@ -103,7 +103,6 @@ namespace cs::features
 			field(&Settings::cloudAmbient, { .format = "%.2f" });
 			field(&Settings::cloudSkyDirection, { .format = "%.2f" });
 			field(&Settings::cloudMultipleScattering, { .format = "%.2f" });
-			field(&Settings::cloudPowder, { .format = "%.2f" });
 			field(&Settings::cloudDeepTint, { .format = "%.2f" });
 			field(&Settings::cloudLightErosion, { .format = "%.2f" });
 			field(&Settings::cloudHighShading, { .format = "%.2f" });

@@ -51,7 +51,6 @@ namespace cs::features::atmosphere
 		float beamShare = 1.0f;
 		float curl = 0.0f;                                // the swirl of the edges' detail noise (km)
 		float groundBounce = 0.0f;                        // the ground's albedo
-		float powder = 0.0f;                              // the high sheets' diffused light's build-up below a lit surface
 		float detailFine = 0.0f;                          // the edge noise's finer octave
 		float lightErosion = 0.0f, debugView = 0.0f;      // the cheap samples' share of the mean erosion; the development view
 		float skyDirection = 0.0f, edgeSharpness = 0.0f;  // the view-facing sky light's share; the edge's narrowing

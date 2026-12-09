@@ -584,7 +584,7 @@ namespace cs::features::atmosphere
 			.types = { a_inputs.fragments, a_inputs.typeProfiles, a_inputs.accumulation, a_inputs.beamShare },
 			.high = { 0.0f, a_inputs.midTexture, a_inputs.msSoftShadow, a_inputs.highShading },
 			.detail = { a_inputs.msStrength, a_inputs.msBackShare, a_inputs.curl, 0.0f },
-			.shade = { 0.0f, a_inputs.groundBounce, a_inputs.ambientAO, a_inputs.powder },
+			.shade = { 0.0f, a_inputs.groundBounce, a_inputs.ambientAO, 0.0f },
 			.detail2 = { a_inputs.detailFine, a_inputs.lightErosion, a_inputs.debugView, a_inputs.skyDirection },
 			.detail3 = { a_inputs.edgeSharpness, a_inputs.deepTint, a_inputs.profileFull, a_inputs.lowSunShadows ? 1.0f : 0.0f },
 			.middleGenera = { genus(0), depth(0), genus(1), depth(1) },

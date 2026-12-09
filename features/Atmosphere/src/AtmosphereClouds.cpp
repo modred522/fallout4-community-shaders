@@ -118,7 +118,6 @@ namespace cs::features
 		inputs.capture = _settings.cloudCapture;
 		inputs.curl = _settings.cloudCurl;
 		inputs.groundBounce = _settings.groundAlbedo;
-		inputs.powder = _settings.cloudPowder;
 		inputs.detailFine = _settings.cloudDetailFine;
 		inputs.lightErosion = _settings.cloudLightErosion;
 		inputs.skyDirection = _settings.cloudSkyDirection;

@@ -232,6 +232,30 @@ float SheetOpticalDepth(float3 a_point, float3 a_lightDir, float a_footprint)
 	return depth * CloudTypes.w;
 }
 
+// The clouds' light model (2026-12-09, after Nubis Evolved 2022 and Nubis Cubed 2023; refs/cloud_lighting_plan_2026-12-09.md),
+// for the volumetric clouds (March) and the sheets (HighLayer) alike: direct = transmittance * primary phase + multiple
+// scattering * secondary phase, the multiple scattering and the sky light's occlusion both driven by one low-frequency
+// field (0 at a cloud's outline, 1 deep inside). The multiple scattering: its strength (CloudDetail.x, CloudMsStrength)
+// times its art scale (CloudMarch.w, CloudMultipleScattering, a weather variable; 1: the model's) times the field times
+// its shadow times the secondary phase. The shadow, from a_lightDepth, the optical depth toward the light: a broken cloud
+// loses the diffused light out of its sides, so it falls off as a soft Beer's law (times CloudHigh.z); a closed one is a
+// slab the light diffuses down through (the two-stream transmittance 1 / (1 + 3/4 (1 - g) tau), the cloud deck's own
+// model, features/Atmosphere/src/CloudDeck.h), blended by a_closed (with Beer's law alone an overcast deck went dark and
+// flat: round 4, 2026-12-09). The secondary phase's lobes (HG -0.3 and 0.5) are the reference project's (unsourced);
+// their weights (CloudDetail.y) and every strength are estimates chosen by eye in the quick iterations (B4d), not fitted.
+float MultipleScattering(float a_field, float a_lightDepth, float a_g, float a_closed, float a_lightCos)
+{
+	const float slab = 1.0 / (1.0 + 0.75 * (1.0 - a_g) * a_lightDepth);
+	const float phase = lerp(Clouds::HenyeyGreenstein(0.5, a_lightCos), Clouds::HenyeyGreenstein(-0.3, a_lightCos), CloudDetail.y);
+	return CloudDetail.x * CloudMarch.w * a_field * lerp(exp(-CloudHigh.z * a_lightDepth), slab, saturate(a_closed)) * phase;
+}
+
+// The sky light's occlusion by the field (Nubis 2022: sqrt(1 - field), CloudShade.z of it).
+float SkyOcclusion(float a_field)
+{
+	return lerp(1.0, sqrt(1.0 - a_field), CloudShade.z);
+}
+
 // The high cloud layers, as Horizon Zero Dawn draws its alto and cirro clouds (Schneider 2015, slides 72, 85, 86:
 // photographic tiling textures scrolling above the volumetric clouds, sampled at the end of the march and shaded with
 // the same model; Nubis 2017 draws its cirrus the same way) with Unity HDRP's Cloud Layer self-shadowing (the map sampled
@@ -288,7 +312,8 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, int a_sh
 	const float2 toward = normalize(lightDir.xy + float2(1e-5, 0.0)) * run;
 	// The genera's optical depths here and toward the light, and their own shading weighted by their optical depth.
 	// The high sheet's genera weigh their pristine crystals by their optical depth too (CloudIceGenera, by slot).
-	float depth = 0.0, farDepth = 0.0, shading = 0.0, pristine = 0.0;
+	// The share of it in veils (stratiform genera, SheetGenera's form 0), likewise.
+	float depth = 0.0, farDepth = 0.0, shading = 0.0, pristine = 0.0, veil = 0.0;
 	[unroll] for (int k = 0; k < 3; ++k)
 	{
 		const float2 own = GenusDepth(genera[k], field, drift / tile, lod);
@@ -297,6 +322,7 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, int a_sh
 		farDepth += GenusDepth(genera[k], field, (drift + toward) / tile, lod + 2.5).x;
 		shading += own.x * own.y;
 		pristine += own.x * CloudIceGenera[k];
+		veil += own.x * (1.0 - genera[k].w);
 	}
 	[branch] if (depth <= 0.0) return 0.0;
 	const bool peakFree = a_peakFree && CloudTypes.w < 1.0;
@@ -304,21 +330,24 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, int a_sh
 	const float opacity = 1.0 - exp(-share * depth / mu);
 	const float lightDepth = (0.5 * depth + 0.5 * farDepth) / elevation;
 	const float lightCos = dot(a_dir, lightDir);
-	// Diffusion theory (W3.6 step 4; the volumetric clouds' model until 2026-12-09), the slab seen at its middle, half its optical depth
-	// along the light on either side, with its particles' asymmetry (droplets 0.85 in the middle sheet, ice 0.75 in the high
-	// one: the MODIS Collection 6 ice model, severely roughened aggregated columns (Yang et al. 2013): g about 0.75 in the mid-visible (ACPD 15, 29455, 2015)): a thin veil holds little diffused light, a thick altostratus's base shines as the deck's. The build-up just under
-	// the lit face (CloudShade.w) as the volumetric clouds take it; CloudMarch.w the art scale (CloudMultipleScattering).
-	const float g = a_sheet == 0 ? 0.85 : 0.75;
-	const float side = 0.375 * (1.0 - g) * lightDepth;
-	const float flow = max(2.0 * (1.0 + 2.0 * side) + 3.0 * g * lightCos, 0.0) / (1.0 + 2.0 * side);
-	const float multiple = CloudMarch.w * (1.0 - exp(-lightDepth)) * flow / (4.0 * Clouds::PI) * (1.0 - CloudShade.w * exp(-lightDepth / 3.0));
+	// The clouds' light model (MultipleScattering), the sheet seen at its middle. Its field (inside), how much cloud lies about the
+	// point to send the diffused light back: 1 - exp(-optical depth) of the slab, the share of the light it scatters at all
+	// (the multiply scattered light grows with the optical depth while that is small), so a thin veil holds little diffused
+	// light and a thick altostratus is deep inside (an estimate: the volumetric clouds' field is their uneroded density,
+	// which a sheet has not). Closed where its genera are veils, broken where they come in patches and fibres; the
+	// particles' asymmetry: droplets 0.85 in the middle sheet, ice 0.75 in the high one (the MODIS Collection 6 ice model,
+	// severely roughened aggregated columns (Yang et al. 2013): g about 0.75 in the mid-visible (ACPD 15, 29455, 2015)).
+	const float inside = 1.0 - exp(-share * depth);
+	const float multiple = MultipleScattering(inside, lightDepth, a_sheet == 0 ? 0.85 : 0.75, veil / depth, lightCos);
 	// The high sheet is ice: the ice crystals' phase function, with the halo, per channel.
 	float3 phase = (peakFree ? Clouds::PhaseOutsidePeak(lightCos) : Clouds::Phase(lightCos, 1.0)).xxx;
 	[branch] if (a_sheet == 1) phase = Clouds::IcePhase(lightCos, pristine / depth, peakFree);
 	const float3 scatter = exp(-share * lightDepth) * phase + multiple;
 	const float3 lightTransmittance = Atmosphere::SunTransmittance(AtmosphereTransmittance, LinearSampler, a_p, r, dot(position, lightDir) / r);
-	// The light about the sheet without the sheets (texel 8): it does not take its own.
-	const float3 ambient = AtmosphereAmbient.Load(int3(8, 0, 0)).rgb * CloudLighting.x;
+	// The light about the sheet without the sheets (texel 8): it does not take its own. Dimmed by the field
+	// (SkyOcclusion); the volumetric clouds' height term stands for the cloud above a point within their thick layer, which
+	// within a sheet is the slab the field already takes.
+	const float3 ambient = AtmosphereAmbient.Load(int3(8, 0, 0)).rgb * CloudLighting.x * SkyOcclusion(inside);
 	float3 light = lightIlluminance * lightTransmittance * scatter * Clouds::PI + ambient;
 	// The textures' own light and shade over the lighting (0.5: the cloud's average).
 	light *= lerp(1.0, shading / depth * 2.0, CloudHigh.w);
@@ -405,12 +434,6 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 			lightPeak * exp(-SheetOpticalDepth(float3(CloudCamera.xy + dir.xy * start, max(CloudCamera.z, 0.0) + dir.z * start), lightDir, 0.05));
 		const float lightCos = dot(dir, lightDir);
 		const float lightPhase = Clouds::Phase(lightCos, 1.0);
-		// The light model (2026-12-09, after Nubis Evolved 2022 and Nubis Cubed 2023; refs/cloud_lighting_plan_2026-12-09.md):
-		// direct = transmittance * primary phase + multiple scattering * secondary phase, the multiple scattering and the sky
-		// light's occlusion both driven by one low-frequency field (here the uneroded density). The secondary phase's lobes
-		// (HG -0.3 and 0.5) are the reference project's (unsourced); their weights and every strength are estimates chosen
-		// by eye in the quick iterations (B4d, 2026-12-09), not fitted.
-		const float msPhase = lerp(Clouds::HenyeyGreenstein(0.5, lightCos), Clouds::HenyeyGreenstein(-0.3, lightCos), CloudDetail.y);
 		// The light's transmittance through the atmosphere, refreshed every 5 km along the ray (it barely changes
 		// within a cloud).
 		float3 lightTransmittance = 0.0;
@@ -418,9 +441,6 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 		// The sky light: the model's own (CloudSkyLight; the pull toward the game's ambient went with W3's switch-over).
 		const float3 ambient = CloudSkyLight(dir);
 		const float extinction = CloudWeather.z;
-		// The multiple scattering's strength (CloudMsStrength) times its art scale (CloudMultipleScattering, a weather
-		// variable; 1: the model's).
-		const float msStrength = CloudDetail.x * CloudMarch.w;
 		const float thickness = CloudShell.y - CloudShell.x;
 		// A closed deck's mean density and its top (km above sea level; Clouds::DeckGradient's top, a fifth below it for the
 		// cells' relief): the light's optical depth past the samples' reach. The deck only closes past half its share (the
@@ -504,25 +524,19 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 					lightTransmittance = Atmosphere::SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, dot(position, lightDir) / r) * lightColor;
 					lightT = t;
 				}
-				// Multiple scattering (Nubis 2022): its strength times the field (0 at a cloud's outline, 1 deep inside: the
-				// uneroded density over CloudDetail3.z) times its shadow times the secondary phase. The shadow: a broken cloud
-				// loses the diffused light out of its sides, so it falls off as a soft Beer's law (the optical depth toward the
-				// light times CloudHigh.z); a closed deck is a slab the light diffuses down through (the two-stream transmittance
-				// 1 / (1 + 3/4 (1 - g) tau), the cloud deck's own model, features/Atmosphere/src/CloudDeck.h), blended by the
-				// share of the sky the deck covers (with Beer's law alone an overcast deck went dark and flat: round 4,
-				// 2026-12-09).
+				// The clouds' light model (MultipleScattering): the field is the uneroded density over CloudDetail3.z; a deck
+				// closes over the share of the sky it covers.
 				const float field = saturate(bound / max(CloudDetail3.z, 1e-3));
-				const float slab = 1.0 / (1.0 + 0.75 * (1.0 - 0.85) * lightDepth);
-				const float multiple = msStrength * field * lerp(exp(-CloudHigh.z * lightDepth), slab, saturate(f.deckShare)) * msPhase;
+				const float multiple = MultipleScattering(field, lightDepth, 0.85, f.deckShare, lightCos);
 				// Single scattering with plain Beer's law: the multiple scattering carries the light deep into a cloud and
 				// through its thin edges (which Nubis 2017's attenuation clamp had done).
 				const float beer = exp(-lightDepth);
-				// The sky light, dimmed by the field (Nubis 2022: sqrt(1 - field), CloudShade.z of it) and by height (the
+				// The sky light, dimmed by the field (SkyOcclusion) and by height (the
 				// bases see less of the sky). The ground's reflection of the sun lights the cloud from below (HDRP, UE5,
 				// Takram), dimmed likewise: its albedo times the sun's irradiance on the ground, scattered evenly. Under a deck
 				// the ground lies in its shadow: under the cloud deck model (outdoors) what it passes of this light, the ground
 				// and the base reflecting between them; elsewhere the deck's diffuse transmission (about a tenth).
-				const float ao = lerp(1.0, sqrt(1.0 - field), CloudShade.z);
+				const float ao = SkyOcclusion(field);
 				float3 skyLight = ambient * ao * lerp(CloudLighting.y, 1.0, saturate(height));
 				[branch] if (CloudShade.y > 0.0 && lightDir.z > 0.0)
 				{

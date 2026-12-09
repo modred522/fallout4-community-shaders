@@ -47,8 +47,8 @@ cbuffer VolumetricClouds : register(b0)
 	// The edges' detail and the light's: x the multiple scattering's strength, y its phase's backward share, z the swirl of
 	// the detail noise's samples (km); w unused.
 	float4 CloudDetail;
-	// The clouds' shading: y the ground's albedo lighting the bases from below, z the sky light's occlusion by the field,
-	// w the high sheets' diffused light's build-up below a lit surface (HZD's powder); x unused.
+	// The clouds' shading: y the ground's albedo lighting the bases from below, z the sky light's occlusion by the field;
+	// x and w unused.
 	float4 CloudShade;
 	// More detail: x the edge noise's finer octave (a third of its tile) mixed into the erosion, y the cheap samples' share
 	// of the edge noise's mean erosion, z the development view (1 the optical depth toward the light, 2 the light alone,
