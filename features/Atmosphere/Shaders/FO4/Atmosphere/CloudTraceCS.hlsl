@@ -359,9 +359,10 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, int a_sh
 }
 
 // One ray through the cloud shell: premultiplied radiance and transmittance (faded into the sky behind), the
-// transmittance-weighted cloud depth (km) and the clouds' own opacity before the fade. a_jitter offsets the first step;
-// a_steps and a_lightSamples set the cost; a_uv is the ray's screen position where a_mainView (AirOver).
-void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, float a_pixelAngle, float2 a_uv, bool a_mainView, out float4 a_cloud, out float a_depth,
+// transmittance-weighted cloud depth (km) and the clouds' own opacity before the fade. a_jitter offsets the first step,
+// a_lightJitter the near light samples within their segments (each its own random number); a_steps and a_lightSamples
+// set the cost; a_uv is the ray's screen position where a_mainView (AirOver).
+void March(float3 dir, float a_jitter, float a_lightJitter, float a_steps, float a_lightSamples, float a_pixelAngle, float2 a_uv, bool a_mainView, out float4 a_cloud, out float a_depth,
 	out float a_opacity)
 {
 	const Atmosphere::Params p = Atmosphere::MakeParams(FO4SharedData::AtmosphereData);
@@ -457,13 +458,16 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 			const bool longStep = perspective && empty >= 4.0;
 			[branch] if (perspective)
 				dt = clamp(t * growth, 0.05, 0.8) * (longStep ? 2.0 : 1.0);
-			// Each step samples at its own jittered point (the growing steps let a start offset drift into bands across
-			// thin parts); the frames' different offsets average out in the history.
-			const float sampleT = perspective ? t + (frac(jitter + i * 0.618034) - 0.5) * dt : t;
-			const float3 position = origin + dir * sampleT;
+			// The steps sample on their lattice, as Unreal's march does (VolumetricCloud.usf: one blue-noise start per pixel,
+			// then whole steps): the start's offset alone spreads each step's samples evenly over the step across the frames,
+			// the steps growing by a constant factor so it keeps its share of every step. An offset within each step,
+			// frac(jitter + i * 0.618), came from the same jitter: the samples' spread then depended on the step's number, the
+			// light at a cloud's surface on which step the surface fell in, and the history kept bands one step apart across
+			// the lit faces (2026-12-09, refs/phases/cloud_stripes; with the lattice 48 steps look as 96 do).
+			const float3 position = origin + dir * t;
 			const float r = length(position);
 			const float height = (r - bottom) / (top - bottom);
-			const float3 world = float3(CloudCamera.xy + dir.xy * sampleT, r - radius);
+			const float3 world = float3(CloudCamera.xy + dir.xy * t, r - radius);
 			// The noise filtered over the pixel's footprint at this distance (a distance-only mip, log2(1 + 0.3 t), blurred
 			// clouds a few kilometres away two mips too far).
 			const float footprint = t * a_pixelAngle * CloudLighting.w;
@@ -501,9 +505,17 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 				[loop] for (float j = 0.0; j < lightSamples; j += 1.0)
 				{
 					const float distance = CloudMarch.z * exp2(j * stride);
-						// The density at a jittered point within the segment (the frames' offsets average out in the history),
-						// not at its far end, which steps the optical depth with the position.
-						const float along = previous + (distance - previous) * frac(jitter + j * 0.618034 + i * 0.381966);
+					// The near segments take the density at a jittered point within them (the frames' offsets average out in
+					// the history), not at their far end, which steps the optical depth with the position. The offset is its
+					// own random number: drawn from the march's jitter, it was tied to where the view sample lies in its step,
+					// so a point of a cloud got the same light samples in every frame and their error, large for segments of
+					// optical depth ten, stayed in the history in bands at equal distance from the camera (horizontal stripes
+					// across the lit faces looking up; 2026-12-09, refs/phases/cloud_stripes). The long segments read the
+					// density filtered over their own length (the cheap reads below), already about their mean: they take
+					// their midpoint, as all of Unreal's light samples do (VolumetricCloud.usf, ShadowJitterNorm 0.5), where a
+					// random point only added grain.
+					const float within = (distance - previous) > CloudNoise.y * 0.15 ? 0.5 : frac(a_lightJitter + j * 0.618034 + i * 0.381966);
+					const float along = previous + (distance - previous) * within;
 					const float3 samplePosition = world + lightDir * along;
 					const float sampleHeight = (samplePosition.z - CloudShell.x) / thickness;
 					const float segment = distance - previous;
@@ -648,7 +660,13 @@ void March(float3 dir, float a_jitter, float a_steps, float a_lightSamples, floa
 	// blue-noise dithered sequence (Heitz et al. 2019), Takram's clouds from spatiotemporal blue noise.
 	const uint frame = (uint)CloudNoise.w;
 	const float jitter = frac(CloudBlueNoise.Load(int3(a_id & 127u, 0)) + (float)(frame >> 2) * 0.6180340 + (float)(frame & 3u) * 0.25);
-	March(dir, jitter, CloudMarch.x, CloudMarch.y, pixelAngle, uv, true, cloud, depth, opacity);
+	// The light samples' own dimension: the same tile half its period away, nearly uncorrelated with the
+	// march's value at the same pixel yet blue across the pixels, stepped once a refresh cycle by the plastic constant's
+	// reciprocal (the R2 sequence's first coordinate, Roberts 2018) so the pair (march, light) spreads over the cycles
+	// instead of moving together. Each sampled dimension needs its own random number; shared, the error turns into
+	// structure instead of noise (Pharr, Jakob and Humphreys, Physically Based Rendering, 4th ed., ch. 8).
+	const float lightJitter = frac(CloudBlueNoise.Load(int3((a_id + 64u) & 127u, 0)) + (float)(frame >> 2) * 0.7548777 + (float)(frame & 3u) * 0.25);
+	March(dir, jitter, lightJitter, CloudMarch.x, CloudMarch.y, pixelAngle, uv, true, cloud, depth, opacity);
 	OutCloud[a_id] = cloud;
 	// The sky dims what lies beyond the atmosphere by 1 - mask (Sky.hlsli CloudVisibility) and the composite again by the
 	// clouds' transmittance (cloud.a). The mask holds only the share the composite leaves, so the two together dim it by
@@ -869,7 +887,7 @@ float3 CubeDirection(uint a_face, float2 a_uv)
 	float4 cloud = float4(0.0, 0.0, 0.0, 1.0);
 	float depth, opacity;
 	[branch] if (dir.z > -0.05)
-		March(dir, 0.5, 32.0, 3.0, 2.0 / size, 0.0, false, cloud, depth, opacity);
+		March(dir, 0.5, 0.5, 32.0, 3.0, 2.0 / size, 0.0, false, cloud, depth, opacity);
 	OutCloudCube[uint3(a_id, face)] = float4(cloud.rgb, 1.0 - cloud.a);
 }
 
