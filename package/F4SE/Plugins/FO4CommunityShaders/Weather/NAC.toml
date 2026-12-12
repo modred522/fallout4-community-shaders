@@ -2,14 +2,15 @@
 # authored skies (SkinTests runs/20261201-170952_weathers_map). The pack applies only with NAC.esp loaded, after the base
 # game's packs, so a game without NAC keeps the base game's templates.
 #
-# Candidate v2 — Note on shared Fallout4.esm keys (audit M7): NAC.toml explicitly re-declares shared description/override
-# fields where NAC's weather intent matches or refines vanilla so cross-pack inheritance is explicit and readable.
+# Batch 1 (signed 6dd3c166) + Batch 2 Candidate v2 (all 22 remaining non-radiation NAC daily & winter snow weathers).
+# Unified style: New England late-autumn naturalistic cinema (OPAC aerosols, WMO/ISCCP cloud/fog metrics, UDS 3D shape,
+# Warren 1982 snow-bounce albedo, restrained ACEScct grading with ExposureCompensation untouched).
 
 [pack]
 requires = "NAC.esp"
 
 # ---------------------------------------------------------------------------
-# Shared Fallout4.esm records overridden by NAC
+# Shared Fallout4.esm records overridden by NAC (Batch 1, signed 6dd3c166)
 # ---------------------------------------------------------------------------
 [weathers."0x1D670E~Fallout4.esm"] # NAC_ClearSky / CommonwealthClearestSkies
 inherit = "clear"
@@ -100,24 +101,274 @@ inherit = "keep_layers"
 inherit = "keep_layers"
 
 # ---------------------------------------------------------------------------
-# NAC's own weathers (first-batch flagship representatives + clean template inheritance)
+# Group A: NAC Mist & Light Fog Sub-Variants (Batch 2)
 # ---------------------------------------------------------------------------
-[weathers."0x00B720~NAC.esp"] # NAC_DarkSky
-inherit = "dark_overcast"
-[weathers."0x01B9FD~NAC.esp"] # NAC_SpringLitetFog
+[weathers."0x01B9FD~NAC.esp"] # NAC_SpringLitetFog: crisp blue spring morning with tangible near-ground valley mist
 inherit = "fair"
-[weathers."0x040CD2~NAC.esp"] # NAC_CloudyMist: hazy blue sky with cloud masses
+
+[weathers."0x01B9FD~NAC.esp".description]
+LowCoverage = 0.16
+LowBase = 1.6
+LowThickness = 1.6
+MiddleCoverage = 0.08
+HighCoverage = 0.25
+FogLayerExtinction = 0.28
+FogLayerDepth = 0.12
+FogMist = 0.42
+FogMistNight = 0.50
+FogMistStart = 12.0
+FogMistStartNight = 12.0
+HazeTop = 0.45
+AerosolAlbedo = 0.96
+AerosolAsymmetry = 0.74
+AerosolAngstrom = 0.72
+
+[weathers."0x01B9FD~NAC.esp".atmosphere]
+Haze = 0.96
+FogDensity = 1.06
+VolumetricNoise = 0.42
+CloudErosion = 1.28
+CloudWisps = 0.26
+CloudEvolution = 0.75
+
+[weathers."0x01B9FD~NAC.esp".postprocessing]
+Temperature = 65.5
+Contrast = 1.01
+Saturation = 1.01
+Vibrance = 1.03
+BloomIntensity = 0.0055
+GlareStrength = 0.24
+
+[weathers."0x040CD3~NAC.esp"] # NAC_MistyLight: gentle pale daytime mist with soft cirrostratus veil
+inherit = "fair"
+
+[weathers."0x040CD3~NAC.esp".description]
+LowCoverage = 0.20
+LowBase = 1.45
+LowThickness = 1.6
+LowDensity = 180.0
+MiddleCoverage = 0.12
+HighGenus = "cirrostratus"
+HighCoverage = 0.30
+HighOpticalDepth = 0.75
+FogLayerExtinction = 0.30
+FogLayerDepth = 0.15
+FogMist = 0.20
+FogMistNight = 0.30
+HazeTop = 0.45
+AerosolAlbedo = 0.96
+AerosolAsymmetry = 0.77
+AerosolAngstrom = 0.50
+
+[weathers."0x040CD3~NAC.esp".atmosphere]
+Haze = 1.05
+FogDensity = 1.00
+VolumetricNoise = 0.34
+CloudErosion = 1.20
+CloudWisps = 0.24
+CloudCirrostratusTexture = 0
+CloudEvolution = 0.65
+
+[weathers."0x040CD3~NAC.esp".postprocessing]
+Temperature = 65.0
+Contrast = 0.99
+Saturation = 0.97
+Vibrance = 1.01
+BloomIntensity = 0.0068
+GlareStrength = 0.25
+
+[weathers."0x03746A~NAC.esp"] # NAC_SunnyFog: luminous sunlit radiation valley fog with readable distant skyline
+inherit = "fair"
+
+[weathers."0x03746A~NAC.esp".description]
+LowCoverage = 0.10
+LowBase = 1.6
+LowThickness = 1.4
+MiddleCoverage = 0.0
+HighGenus = "cirrostratus"
+HighCoverage = 0.22
+HighOpticalDepth = 0.70
+FogLayerExtinction = 0.46
+FogLayerDepth = 0.13
+FogMist = 0.36
+FogMistNight = 0.44
+FogMistStart = 14.0
+FogMistStartNight = 14.0
+HazeTop = 0.38
+HazeTopNight = 0.42
+AerosolAlbedo = 0.98
+AerosolAsymmetry = 0.82
+AerosolAngstrom = 0.28
+
+[weathers."0x03746A~NAC.esp".atmosphere]
+Haze = 1.02
+FogDensity = 1.00
+VolumetricNoise = 0.40
+CloudErosion = 1.24
+CloudWisps = 0.24
+CloudAmbient = 0.96
+CloudEvolution = 0.60
+
+[weathers."0x03746A~NAC.esp".postprocessing]
+Temperature = 65.4
+Contrast = 0.98
+Saturation = 0.96
+Vibrance = 1.01
+HighlightsGain = [1.008, 1.006, 1.002]
+BloomIntensity = 0.0088
+GlareStrength = 0.28
+
+[weathers."0x0098B8~NAC.esp"] # NAC_FoggyLight: soft translucent cool-silver fog under broken stratus
+inherit = "fair"
+
+[weathers."0x0098B8~NAC.esp".description]
+LowCoverage = 0.42
+LowBase = 1.2
+LowThickness = 1.6
+LowDensity = 155.0
+MiddleGenus = "altostratus"
+MiddleCoverage = 0.35
+MiddleOpticalDepth = 2.4
+HighCoverage = 0.15
+FogLayerExtinction = 1.35
+FogLayerDepth = 0.24
+FogMist = 0.36
+FogMistNight = 0.46
+HazeTop = 0.42
+AerosolAlbedo = 0.98
+AerosolAsymmetry = 0.84
+AerosolAngstrom = 0.20
+
+[weathers."0x0098B8~NAC.esp".atmosphere]
+Haze = 1.16
+FogDensity = 1.10
+VolumetricNoise = 0.45
+CloudErosion = 1.02
+CloudWisps = 0.18
+CloudAltostratusTexture = 1
+CloudAmbient = 0.94
+CloudMultipleScattering = 1.12
+CloudEvolution = 0.55
+
+[weathers."0x0098B8~NAC.esp".postprocessing]
+Temperature = 64.6
+Contrast = 0.97
+Saturation = 0.94
+Vibrance = 1.00
+BloomIntensity = 0.0095
+GlareStrength = 0.24
+
+[weathers."0x040CD2~NAC.esp"] # NAC_CloudyMist: hazy blue-slate sky with heavy cloud masses & damp valley mist
 inherit = "very_cloudy"
-[weathers."0x040CD3~NAC.esp"] # NAC_MistyLight
-inherit = "fair"
-[weathers."0x03746A~NAC.esp"] # NAC_SunnyFog
-inherit = "fair"
-[weathers."0x0098B8~NAC.esp"] # NAC_FoggyLight
-inherit = "fair"
-[weathers."0x040CB0~NAC.esp"] # NAC_HalfClear
+
+[weathers."0x040CD2~NAC.esp".description]
+LowCoverage = 0.72
+LowBase = 1.15
+LowThickness = 2.3
+LowDensity = 185.0
+MiddleCoverage = 0.45
+FogLayerExtinction = 0.48
+FogLayerDepth = 0.22
+FogMist = 0.28
+FogMistNight = 0.38
+AerosolAlbedo = 0.96
+AerosolAsymmetry = 0.82
+AerosolAngstrom = 0.35
+
+[weathers."0x040CD2~NAC.esp".atmosphere]
+Haze = 1.16
+FogDensity = 1.06
+VolumetricNoise = 0.42
+CloudErosion = 1.12
+CloudWisps = 0.22
+CloudFloorVariation = 1.20
+CloudAmbient = 0.84
+CloudDeepTint = 0.10
+
+[weathers."0x040CD2~NAC.esp".postprocessing]
+Temperature = 64.2
+Contrast = 1.01
+Saturation = 0.95
+Vibrance = 1.02
+BloomIntensity = 0.0075
+GlareStrength = 0.16
+
+[weathers."0x02B597~NAC.esp"] # NAC_MistyOvercast: damp misty overcast hills bridging Overcast and Fog
+inherit = "overcast"
+
+[weathers."0x02B597~NAC.esp".description]
+LowCoverage = 0.98
+LowBase = 0.90
+LowThickness = 2.0
+LowDensity = 200.0
+MiddleGenus = "altostratus"
+MiddleCoverage = 0.45
+MiddleOpticalDepth = 5.0
+FogLayerExtinction = 0.92
+FogLayerDepth = 0.30
+FogMist = 0.40
+FogMistNight = 0.50
+AerosolAlbedo = 0.97
+AerosolAsymmetry = 0.84
+AerosolAngstrom = 0.22
+
+[weathers."0x02B597~NAC.esp".atmosphere]
+Haze = 1.18
+FogDensity = 1.12
+VolumetricNoise = 0.48
+CloudErosion = 0.88
+CloudWisps = 0.14
+CloudFloorVariation = 0.90
+CloudAmbient = 0.88
+CloudMultipleScattering = 1.08
+CloudDeepTint = 0.10
+
+[weathers."0x02B597~NAC.esp".postprocessing]
+Temperature = 64.2
+Contrast = 0.99
+Saturation = 0.93
+Vibrance = 1.00
+BloomIntensity = 0.0085
+GlareStrength = 0.14
+
+# ---------------------------------------------------------------------------
+# Group B: NAC Pleasant, Cloudy & Overcast Continuum (Batch 1 + Batch 2)
+# ---------------------------------------------------------------------------
+[weathers."0x040CB0~NAC.esp"] # NAC_HalfClear: crisp partly-cloudy cobalt sky between Clear and Cloudy
 inherit = "cloudy"
 
-[weathers."0x009111~NAC.esp"] # NAC_Cloudy (flagship NAC cumulus cloudy)
+[weathers."0x040CB0~NAC.esp".description]
+LowCoverage = 0.31
+LowBase = 1.45
+LowThickness = 2.2
+LowDensity = 200.0
+MiddleCoverage = 0.18
+HighCoverage = 0.35
+AerosolAlbedo = 0.93
+AerosolAsymmetry = 0.73
+AerosolAngstrom = 0.95
+
+[weathers."0x040CB0~NAC.esp".atmosphere]
+Haze = 0.90
+FogDensity = 0.90
+CloudErosion = 1.32
+CloudWisps = 0.28
+CloudFloorVariation = 0.72
+CloudMacroVariation = 0.24
+CloudEvolution = 1.00
+CloudAmbient = 0.86
+CloudAmbientAO = 0.50
+
+[weathers."0x040CB0~NAC.esp".postprocessing]
+Temperature = 65.2
+Contrast = 1.03
+Saturation = 1.01
+Vibrance = 1.04
+ShadowsGain = [0.991, 0.997, 1.009]
+BloomIntensity = 0.005
+GlareStrength = 0.25
+
+[weathers."0x009111~NAC.esp"] # NAC_Cloudy (Batch 1 flagship cumulus cloudy)
 inherit = "cloudy"
 
 [weathers."0x009111~NAC.esp".description]
@@ -128,7 +379,7 @@ LowDensity = 220.0
 MiddleCoverage = 0.35
 HighCoverage = 0.35
 
-[weathers."0x00B721~NAC.esp"] # NAC_VeryCloudy (flagship rolling stratocumulus)
+[weathers."0x00B721~NAC.esp"] # NAC_VeryCloudy (Batch 1 flagship rolling stratocumulus)
 inherit = "very_cloudy"
 
 [weathers."0x00B721~NAC.esp".description]
@@ -138,16 +389,79 @@ LowThickness = 2.4
 LowDensity = 175.0
 MiddleCoverage = 0.40
 
-[weathers."0x040CAE~NAC.esp"] # NAC_HalfOvercast
+[weathers."0x040CAE~NAC.esp"] # NAC_HalfOvercast: dense mostly-overcast stratocumulus between VeryCloudy and Overcast
 inherit = "very_cloudy"
-[weathers."0x011A0E~NAC.esp"] # NAC_SunnyClearOvercast
-inherit = "bright_overcast"
-[weathers."0x0081CD~NAC.esp"] # NAC_SunnyOvercast
-inherit = "bright_overcast"
-[weathers."0x00DD24~NAC.esp"] # NAC_SunnyDarkOvercast
-inherit = "dark_overcast"
 
-[weathers."0x011A10~NAC.esp"] # NAC_BrightOvercast (flagship silver-lined luminous overcast)
+[weathers."0x040CAE~NAC.esp".description]
+LowCoverage = 0.86
+LowBase = 1.15
+LowThickness = 2.2
+LowDensity = 195.0
+MiddleGenus = "altostratus"
+MiddleCoverage = 0.45
+MiddleOpticalDepth = 3.8
+HighCoverage = 0.10
+
+[weathers."0x040CAE~NAC.esp".atmosphere]
+Haze = 1.06
+FogDensity = 1.02
+CloudErosion = 1.08
+CloudWisps = 0.20
+CloudFloorVariation = 1.10
+CloudMacroVariation = 0.22
+CloudEvolution = 1.15
+CloudAmbient = 0.83
+CloudAmbientAO = 0.58
+CloudDeepTint = 0.10
+
+[weathers."0x040CAE~NAC.esp".postprocessing]
+Temperature = 64.2
+Contrast = 1.03
+Saturation = 0.95
+Vibrance = 1.02
+BloomIntensity = 0.0055
+GlareStrength = 0.14
+
+[weathers."0x011A0E~NAC.esp"] # NAC_SunnyClearOvercast: airy luminous broken stratocumulus/altocumulus with sunlit gaps
+inherit = "bright_overcast"
+
+[weathers."0x011A0E~NAC.esp".description]
+LowCoverage = 0.70
+LowBase = 1.55
+LowThickness = 1.5
+LowDensity = 115.0
+MiddleGenus = "altocumulus"
+MiddleCoverage = 0.35
+MiddleOpticalDepth = 1.8
+HighGenus = "cirrostratus"
+HighCoverage = 0.35
+HighOpticalDepth = 0.9
+
+[weathers."0x011A0E~NAC.esp".atmosphere]
+Haze = 1.06
+FogDensity = 0.98
+VolumetricNoise = 0.30
+CloudErosion = 1.24
+CloudWisps = 0.24
+CloudFloorVariation = 0.75
+CloudMacroVariation = 0.28
+CloudMidTexture = 2
+CloudCirrostratusTexture = 0
+CloudAmbient = 1.00
+CloudMultipleScattering = 1.22
+CloudAmbientAO = 0.38
+CloudDeepTint = 0.06
+
+[weathers."0x011A0E~NAC.esp".postprocessing]
+Temperature = 65.4
+Contrast = 1.03
+Saturation = 0.99
+Vibrance = 1.04
+HighlightsGain = [1.012, 1.010, 1.010]
+BloomIntensity = 0.0075
+GlareStrength = 0.28
+
+[weathers."0x011A10~NAC.esp"] # NAC_BrightOvercast (Batch 1 flagship silver-lined luminous overcast)
 inherit = "bright_overcast"
 
 [weathers."0x011A10~NAC.esp".description]
@@ -159,7 +473,112 @@ MiddleGenus = "altostratus"
 MiddleCoverage = 0.28
 MiddleOpticalDepth = 2.0
 
-[weathers."0x00B71F~NAC.esp"] # NAC_DarkOvercast (flagship brooding pre-storm overcast)
+[weathers."0x0081CD~NAC.esp"] # NAC_SunnyOvercast: brisk wind-swept luminous overcast with sun-pierced seams
+inherit = "bright_overcast"
+
+[weathers."0x0081CD~NAC.esp".description]
+LowCoverage = 0.84
+LowBase = 1.35
+LowThickness = 1.8
+LowDensity = 135.0
+MiddleGenus = "altostratus"
+MiddleCoverage = 0.38
+MiddleOpticalDepth = 2.6
+
+[weathers."0x0081CD~NAC.esp".atmosphere]
+Haze = 1.12
+FogDensity = 1.02
+VolumetricNoise = 0.35
+CloudErosion = 1.14
+CloudWisps = 0.22
+CloudFloorVariation = 0.95
+CloudMacroVariation = 0.25
+CloudEvolution = 1.35
+CloudAmbient = 0.98
+CloudMultipleScattering = 1.20
+CloudAmbientAO = 0.40
+CloudDeepTint = 0.08
+
+[weathers."0x0081CD~NAC.esp".postprocessing]
+Temperature = 65.0
+Contrast = 1.03
+Saturation = 0.97
+Vibrance = 1.03
+HighlightsGain = [1.010, 1.010, 1.012]
+BloomIntensity = 0.0075
+GlareStrength = 0.26
+
+[weathers."0x01C198~NAC.esp"] # NAC_LowSkyOvercast: low-hanging gloomy stratus lid hugging the hills
+inherit = "overcast"
+
+[weathers."0x01C198~NAC.esp".description]
+LowCoverage = 0.99
+LowBase = 0.72
+LowThickness = 1.8
+LowDensity = 250.0
+MiddleGenus = "altostratus"
+MiddleCoverage = 0.30
+MiddleOpticalDepth = 5.5
+FogLayerExtinction = 0.16
+FogLayerDepth = 0.45
+AerosolAlbedo = 0.93
+AerosolAsymmetry = 0.80
+AerosolAngstrom = 0.38
+
+[weathers."0x01C198~NAC.esp".atmosphere]
+Haze = 1.18
+FogDensity = 1.08
+CloudErosion = 0.92
+CloudWisps = 0.16
+CloudFloorVariation = 1.40
+CloudMacroVariation = 0.14
+CloudEvolution = 1.30
+CloudAmbient = 0.80
+CloudAmbientAO = 0.62
+CloudDeepTint = 0.14
+
+[weathers."0x01C198~NAC.esp".postprocessing]
+Temperature = 63.8
+Contrast = 1.03
+Saturation = 0.93
+Vibrance = 1.01
+BloomIntensity = 0.006
+GlareStrength = 0.08
+
+[weathers."0x00B720~NAC.esp"] # NAC_DarkSky: heavy still dark-slate high overcast deck
+inherit = "dark_overcast"
+
+[weathers."0x00B720~NAC.esp".description]
+LowCoverage = 0.98
+LowBase = 1.10
+LowThickness = 2.4
+LowDensity = 310.0
+MiddleGenus = "altostratus"
+MiddleCoverage = 0.50
+MiddleOpticalDepth = 6.5
+
+[weathers."0x00B720~NAC.esp".atmosphere]
+Haze = 1.18
+FogDensity = 1.05
+CloudErosion = 0.98
+CloudWisps = 0.18
+CloudFloorVariation = 1.25
+CloudMacroVariation = 0.18
+CloudEvolution = 1.10
+CloudAmbient = 0.70
+CloudAmbientAO = 0.70
+CloudDeepTint = 0.18
+
+[weathers."0x00B720~NAC.esp".postprocessing]
+Temperature = 63.0
+Contrast = 1.05
+Saturation = 0.92
+Vibrance = 1.01
+ShadowsGain = [0.992, 0.998, 1.008]
+BloomIntensity = 0.0055
+GlareStrength = 0.06
+
+[weathers."0x00B71F~NAC.esp"] # NAC_DarkOvercast (Batch 1 flagship brooding pre-storm overcast)
 inherit = "dark_overcast"
 
 [weathers."0x00B71F~NAC.esp".description]
@@ -167,18 +586,176 @@ LowBase = 0.85
 LowThickness = 2.5
 LowDensity = 350.0
 
-[weathers."0x01C198~NAC.esp"] # NAC_LowSkyOvercast
-inherit = "overcast"
-[weathers."0x02B597~NAC.esp"] # NAC_MistyOvercast
-inherit = "overcast"
-[weathers."0x0392DA~NAC.esp"] # NAC_VeryDarkOvercast
-inherit = "rain"
-[weathers."0x014F4E~NAC.esp"] # NAC_HeavyRain
-inherit = "rain"
-[weathers."0x040CB4~NAC.esp"] # NAC_DarkRain
+[weathers."0x00DD24~NAC.esp"] # NAC_SunnyDarkOvercast: high-contrast sunbreaks piercing dark storm clouds
+inherit = "dark_overcast"
+
+[weathers."0x00DD24~NAC.esp".description]
+LowCoverage = 0.86
+LowBase = 1.05
+LowThickness = 2.5
+LowDensity = 320.0
+MiddleCoverage = 0.25
+MiddleOpticalDepth = 2.5
+
+[weathers."0x00DD24~NAC.esp".atmosphere]
+Haze = 1.18
+FogDensity = 1.04
+VolumetricNoise = 0.38
+CloudErosion = 1.16
+CloudWisps = 0.22
+CloudFloorVariation = 1.55
+CloudMacroVariation = 0.26
+CloudEvolution = 1.35
+CloudAmbient = 0.74
+CloudMultipleScattering = 1.16
+CloudAmbientAO = 0.72
+CloudDeepTint = 0.14
+
+[weathers."0x00DD24~NAC.esp".postprocessing]
+Temperature = 64.2
+Contrast = 1.07
+Saturation = 0.96
+Vibrance = 1.04
+HighlightsGain = [1.012, 1.008, 1.002]
+BloomIntensity = 0.0075
+GlareStrength = 0.22
+
+[weathers."0x0392DA~NAC.esp"] # NAC_VeryDarkOvercast: heavy humid pre-squall overcast without blowing sky highlights
+inherit = "dark_overcast"
+
+[weathers."0x0392DA~NAC.esp".description]
+LowCoverage = 1.0
+LowBase = 0.75
+LowThickness = 2.4
+LowDensity = 330.0
+FogLayerExtinction = 0.36
+FogLayerDepth = 0.55
+
+[weathers."0x0392DA~NAC.esp".atmosphere]
+Haze = 1.26
+FogDensity = 1.10
+CloudErosion = 0.96
+CloudWisps = 0.18
+CloudFloorVariation = 1.75
+CloudMacroVariation = 0.14
+CloudEvolution = 1.90
+CloudAmbient = 0.72
+CloudAmbientAO = 0.68
+CloudDeepTint = 0.15
+
+[weathers."0x0392DA~NAC.esp".postprocessing]
+Temperature = 63.4
+Contrast = 1.04
+Saturation = 0.91
+Vibrance = 1.00
+ShadowsGain = [0.994, 0.998, 1.006]
+HighlightsGain = [0.960, 0.962, 0.970]
+BloomIntensity = 0.0065
+GlareStrength = 0.04
+
+# ---------------------------------------------------------------------------
+# Group C: NAC Rain & Storm Sub-Variants (Batch 1 + Batch 2)
+# ---------------------------------------------------------------------------
+[weathers."0x040CB8~NAC.esp"] # NAC_VeryCloudyRain: passing rain shower with bright sky breaks
 inherit = "rain"
 
-[weathers."0x008976~NAC.esp"] # NAC_ThunderRain (flagship turbulent thunderstorm rain)
+[weathers."0x040CB8~NAC.esp".description]
+LowCoverage = 0.84
+LowBase = 0.95
+LowThickness = 2.4
+LowDensity = 240.0
+MiddleCoverage = 0.35
+MiddleOpticalDepth = 2.8
+FogLayerExtinction = 0.22
+FogLayerDepth = 0.42
+
+[weathers."0x040CB8~NAC.esp".atmosphere]
+Haze = 1.12
+FogDensity = 1.04
+VolumetricNoise = 0.35
+CloudErosion = 1.15
+CloudWisps = 0.22
+CloudFloorVariation = 1.45
+CloudMacroVariation = 0.26
+CloudEvolution = 1.40
+CloudAmbient = 0.80
+CloudMultipleScattering = 1.10
+CloudAmbientAO = 0.62
+CloudDeepTint = 0.12
+
+[weathers."0x040CB8~NAC.esp".postprocessing]
+Temperature = 64.0
+Contrast = 1.05
+Saturation = 0.95
+Vibrance = 1.03
+BloomIntensity = 0.007
+GlareStrength = 0.12
+
+[weathers."0x014F4E~NAC.esp"] # NAC_HeavyRain: dense driving downpour with thick rain veil
+inherit = "rain"
+
+[weathers."0x014F4E~NAC.esp".description]
+LowBase = 0.68
+LowThickness = 2.8
+LowDensity = 410.0
+FogLayerExtinction = 0.58
+FogLayerDepth = 0.58
+FogMist = 0.35
+FogMistNight = 0.42
+
+[weathers."0x014F4E~NAC.esp".atmosphere]
+Haze = 1.28
+FogDensity = 1.14
+VolumetricNoise = 0.45
+CloudErosion = 0.86
+CloudWisps = 0.16
+CloudFloorVariation = 1.65
+CloudEvolution = 1.85
+CloudAmbient = 0.66
+CloudAmbientAO = 0.72
+CloudDeepTint = 0.16
+
+[weathers."0x014F4E~NAC.esp".postprocessing]
+Temperature = 63.0
+Contrast = 1.04
+Saturation = 0.90
+Vibrance = 1.00
+ShadowsGain = [0.991, 0.997, 1.009]
+BloomIntensity = 0.0075
+GlareStrength = 0.04
+
+[weathers."0x040CB4~NAC.esp"] # NAC_DarkRain: brooding dark storm rain with ragged turbulent cloud ceiling
+inherit = "rain"
+
+[weathers."0x040CB4~NAC.esp".description]
+LowBase = 0.65
+LowThickness = 2.9
+LowDensity = 440.0
+FogLayerExtinction = 0.40
+FogLayerDepth = 0.55
+
+[weathers."0x040CB4~NAC.esp".atmosphere]
+Haze = 1.26
+FogDensity = 1.10
+VolumetricNoise = 0.42
+CloudErosion = 1.00
+CloudWisps = 0.20
+CloudFloorVariation = 1.85
+CloudEvolution = 1.80
+CloudAmbient = 0.60
+CloudAmbientAO = 0.78
+CloudDeepTint = 0.18
+
+[weathers."0x040CB4~NAC.esp".postprocessing]
+Temperature = 62.8
+Contrast = 1.07
+Saturation = 0.90
+Vibrance = 1.00
+ShadowsGain = [0.990, 0.997, 1.009]
+BloomIntensity = 0.007
+GlareStrength = 0.04
+
+[weathers."0x008976~NAC.esp"] # NAC_ThunderRain (Batch 1 flagship turbulent thunderstorm rain)
 inherit = "rain"
 
 [weathers."0x008976~NAC.esp".description]
@@ -207,18 +784,214 @@ ShadowsGain = [0.990, 0.997, 1.010]
 BloomIntensity = 0.008
 GlareStrength = 0.04
 
-[weathers."0x040CB5~NAC.esp"] # NAC_Thunderstorm
+[weathers."0x040CB5~NAC.esp"] # NAC_Thunderstorm: apex tempest, lowest base & wildest convective roll
 inherit = "rain"
-[weathers."0x040CB8~NAC.esp"] # NAC_VeryCloudyRain
-inherit = "rain"
-[weathers."0x040CB3~NAC.esp"] # NAC_Snow
+
+[weathers."0x040CB5~NAC.esp".description]
+LowBase = 0.60
+LowThickness = 3.2
+LowDensity = 520.0
+FogLayerExtinction = 0.62
+FogLayerDepth = 0.60
+FogMist = 0.35
+FogMistNight = 0.45
+
+[weathers."0x040CB5~NAC.esp".atmosphere]
+Haze = 1.35
+FogDensity = 1.16
+VolumetricNoise = 0.48
+CloudErosion = 1.08
+CloudWisps = 0.24
+CloudFloorVariation = 2.15
+CloudEvolution = 2.50
+CloudAmbient = 0.56
+CloudAmbientAO = 0.80
+CloudDeepTint = 0.20
+
+[weathers."0x040CB5~NAC.esp".postprocessing]
+Temperature = 62.5
+Contrast = 1.08
+Saturation = 0.89
+Vibrance = 1.00
+ShadowsGain = [0.990, 0.997, 1.010]
+BloomIntensity = 0.0085
+GlareStrength = 0.04
+
+# ---------------------------------------------------------------------------
+# Group D: NAC Winter Snow Pool (NAC_wflSnow — Batch 2 v2)
+# GroundAlbedo 0.65-0.75 (Warren 1982 snow-covered woodland bounce) + shallower vertical fog depth + crisp cool-white
+# winter balance (Temperature 62.5-63.0) for luminous pale winter atmosphere matching snow_fog.jpg & snow_storm.jpg.
+# ---------------------------------------------------------------------------
+[weathers."0x040CB3~NAC.esp"] # NAC_Snow: crisp steady winter snowfall
 inherit = "snow"
-[weathers."0x040CB2~NAC.esp"] # NAC_SnowStorm
+
+[weathers."0x040CB3~NAC.esp".description]
+LowBase = 0.85
+LowThickness = 1.9
+LowDensity = 175.0
+FogLayerExtinction = 0.30
+FogLayerDepth = 0.36
+FogMist = 0.22
+FogMistNight = 0.30
+AerosolAlbedo = 0.98
+AerosolAsymmetry = 0.82
+AerosolAngstrom = 0.20
+
+[weathers."0x040CB3~NAC.esp".atmosphere]
+GroundAlbedo = 0.65
+Haze = 1.10
+FogDensity = 1.02
+VolumetricNoise = 0.36
+CloudErosion = 0.94
+CloudWisps = 0.16
+CloudFloorVariation = 0.90
+CloudEvolution = 1.00
+CloudAmbient = 1.02
+CloudMultipleScattering = 1.22
+CloudAmbientAO = 0.44
+CloudDeepTint = 0.08
+
+[weathers."0x040CB3~NAC.esp".postprocessing]
+Temperature = 63.0
+Contrast = 1.01
+Saturation = 0.93
+Vibrance = 1.01
+ShadowsGain = [0.992, 0.998, 1.008]
+MidtonesGain = [1.010, 1.014, 1.018]
+HighlightsGain = [1.010, 1.014, 1.020]
+BloomIntensity = 0.0085
+GlareStrength = 0.16
+
+[weathers."0x0449AA~NAC.esp"] # NAC_SnowMist: soft enveloping pale winter snow mist
 inherit = "snow"
-[weathers."0x040CB1~NAC.esp"] # NAC_SnowFog
+
+[weathers."0x0449AA~NAC.esp".description]
+LowBase = 0.90
+LowThickness = 1.8
+LowDensity = 160.0
+FogLayerExtinction = 0.85
+FogLayerDepth = 0.26
+FogMist = 0.36
+FogMistNight = 0.44
+AerosolAlbedo = 0.99
+AerosolAsymmetry = 0.84
+AerosolAngstrom = 0.16
+
+[weathers."0x0449AA~NAC.esp".atmosphere]
+GroundAlbedo = 0.68
+Haze = 1.16
+FogDensity = 1.08
+VolumetricNoise = 0.44
+CloudErosion = 0.86
+CloudWisps = 0.14
+CloudFloorVariation = 0.70
+CloudEvolution = 0.75
+CloudAmbient = 1.06
+CloudMultipleScattering = 1.26
+CloudAmbientAO = 0.40
+CloudDeepTint = 0.08
+
+[weathers."0x0449AA~NAC.esp".postprocessing]
+Temperature = 62.8
+Contrast = 0.98
+Saturation = 0.91
+Vibrance = 0.99
+ShadowsGain = [0.993, 0.998, 1.008]
+MidtonesGain = [1.014, 1.018, 1.024]
+HighlightsGain = [1.012, 1.018, 1.024]
+BloomIntensity = 0.010
+GlareStrength = 0.18
+
+[weathers."0x040CB1~NAC.esp"] # NAC_SnowFog: luminous silver-white freezing winter fog
 inherit = "snow"
-[weathers."0x0449AA~NAC.esp"] # NAC_SnowMist
+
+[weathers."0x040CB1~NAC.esp".description]
+LowCoverage = 0.92
+LowBase = 0.85
+LowThickness = 1.6
+LowDensity = 115.0
+FogLayerExtinction = 2.0
+FogLayerDepth = 0.25
+FogMist = 0.45
+FogMistNight = 0.54
+FogMaxOpacity = 1.0
+FogMaxOpacityNight = 1.0
+AerosolAlbedo = 0.99
+AerosolAsymmetry = 0.86
+AerosolAngstrom = 0.12
+
+[weathers."0x040CB1~NAC.esp".atmosphere]
+GroundAlbedo = 0.72
+Haze = 1.20
+FogDensity = 1.14
+VolumetricNoise = 0.50
+CloudErosion = 0.78
+CloudWisps = 0.10
+CloudFloorVariation = 0.45
+CloudEvolution = 0.50
+CloudAmbient = 1.12
+CloudMultipleScattering = 1.32
+CloudAmbientAO = 0.36
+CloudDeepTint = 0.06
+
+[weathers."0x040CB1~NAC.esp".postprocessing]
+Temperature = 62.8
+Contrast = 0.96
+Saturation = 0.90
+Vibrance = 0.98
+ShadowsGain = [0.994, 0.999, 1.007]
+MidtonesGain = [1.020, 1.026, 1.032]
+HighlightsGain = [1.015, 1.022, 1.030]
+BloomIntensity = 0.012
+GlareStrength = 0.22
+
+[weathers."0x040CB2~NAC.esp"] # NAC_SnowStorm: northeastern blizzard with playable mid-range visibility
 inherit = "snow"
+
+[weathers."0x040CB2~NAC.esp".description]
+LowBase = 0.65
+LowThickness = 2.4
+LowDensity = 240.0
+Visibility = 0.38
+VisibilityNight = 0.32
+FogLayerExtinction = 1.45
+FogLayerDepth = 0.28
+FogMist = 0.36
+FogMistNight = 0.44
+FogMaxOpacity = 1.0
+FogMaxOpacityNight = 1.0
+AerosolAlbedo = 0.99
+AerosolAsymmetry = 0.85
+AerosolAngstrom = 0.12
+
+[weathers."0x040CB2~NAC.esp".atmosphere]
+GroundAlbedo = 0.75
+Haze = 1.18
+FogDensity = 1.06
+VolumetricNoise = 0.52
+CloudErosion = 0.98
+CloudWisps = 0.20
+CloudFloorVariation = 1.50
+CloudEvolution = 2.10
+CloudAmbient = 1.08
+CloudMultipleScattering = 1.30
+CloudAmbientAO = 0.46
+CloudDeepTint = 0.08
+
+[weathers."0x040CB2~NAC.esp".postprocessing]
+Temperature = 62.5
+Contrast = 0.98
+Saturation = 0.88
+Vibrance = 0.97
+ShadowsGain = [0.993, 0.998, 1.008]
+MidtonesGain = [1.025, 1.030, 1.036]
+HighlightsGain = [1.015, 1.022, 1.030]
+BloomIntensity = 0.011
+GlareStrength = 0.14
+
+# ---------------------------------------------------------------------------
+# NAC Radiation & Special Authored Skies (keep_layers)
+# ---------------------------------------------------------------------------
 [weathers."0x03746E~NAC.esp"] # NAC_RadAcidRain
 inherit = "keep_layers"
 [weathers."0x03FD6C~NAC.esp"] # NAC_RadRedStorm
