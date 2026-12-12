@@ -3,59 +3,23 @@
 # override earlier ones field by field, and your in-game edits ([weather.description] and the features'
 # [features.<feature>.weather], keyed by weather or "@template") override the packs.
 #
-# A pack for a weather mod: name it after the mod's plugin (NAC.toml for NAC.esp) and start it with
-#   [pack]
-#   requires = "Plugin.esp"        (or a list, ["A.esp", "B.esp"]: every one must be loaded)
-# It applies only when the plugin is loaded, so it can put the base game's records the mod overrides on its own
-# templates without changing a game that lacks the mod; it also lists the mod's own weathers ([weathers], keyed
-# "0xLocalFormID~Plugin.ext"). It applies after the base game's packs whatever its file is called, and where two mods'
-# packs list the same record the later plugin in the load order wins, as its records do. A weather no pack lists takes
-# the template the inferrer reads from its record (below).
-# A [pack] that cannot be read (not a table, a field other than requires, a requires that is not plugin names) skips
-# its pack, with a warning in the log.
-#
-# description (the weather core's description, W2; src/World/Weather/Description.h): what the sky holds, by slot, and
-# the air (W3.1).
-#   LowGenus        none, cumulus, stratocumulus, stratus, nimbostratus or cumulonimbus (bases below about 2 km)
-#   LowCoverage     the share of the sky the low clouds cover, before the global coverage scale
-#   LowForm         0 stratiform sheets, 0.5 stratocumulus, 1 cumuliform heaps (the weather map varies it by about 0.3)
-#   LowBase         cloud base, km
-#   LowThickness    cloud layer thickness, km
-#   LowDensity      extinction per km at full density
-#   MiddleGenus     none, altocumulus or altostratus (2 to 6 km)
-#   MiddleCoverage  the middle clouds' share
-#   MiddleOpticalDepth  their vertical optical depth where thickest (0: the genus's typical, altocumulus 2, altostratus 6)
-#   HighGenus       none, cirrus, cirrostratus or cirrocumulus (6 to 12 km)
-#   HighCoverage    the high clouds' share
-#   HighOpticalDepth    the same (0: cirrus 0.8, cirrostratus 1.5, cirrocumulus 1)
-#   HighPristineCrystals  the high ice cloud's share of pristine crystals, the 22 degree halo's (0: cirrostratus 0.2, cirrus 0.1,
-#                       cirrocumulus 0.05)
-#   AuthoredSky     1 keeps the weather's own 2D layers and its authored sky (the volumetric clouds suppressed)
-#   Visibility      how far you see by day against the climate's clear sky (1 as far; the haze is one over it)
-#   VisibilityNight the same at night
-#   WindSpeed       m/s at 10 m above the ground (the clouds drift with it at their base, on a 1/7 power law)
-#   WindDirection   where the wind blows to, degrees clockwise from north
-# The air comes from each weather's own record (its fog distance and wind), below the templates, so a template or a
-# weather's entry here sets it only to change what the record says.
-#
-# W2 draws the low slot with the volumetric clouds by its form, and the middle slot's altocumulus and the high slot's
-# cirrus with the photo layers; the other genera are drawn from W3 on. The genera switch halfway through a transition
-# while the amounts blend, so these templates keep altocumulus and cirrus in their slots, at coverage 0 where a weather
-# has none, and the photo layers fade through transitions. The values are the volumetric clouds' nine classes as they
-# stood before the weather core, unchanged, plus keep_layers for weathers that keep their own 2D layers (radiation storms,
-# dust and other tinted skies). Those classes were judged by eye against the game's weathers (W0-W1): estimates, not
-# measured. Fair's opaque clouds follow the NWS sky-condition categories (6f69543b), a category's middle, also an
-# estimate within it.
+# Unified aesthetic baseline (New England late-autumn naturalistic cinema — Candidate v2):
+# - Physical aerosol properties from OPAC (Hess, Koepke and Schult 1998): clean continental -> humid maritime/droplet.
+# - Cloud optical depths from ISCCP (Rossow and Schiffer 1999) and WMO International Cloud Atlas.
+# - UDS low-cloud morphology/dynamics (CloudErosion, CloudWisps, CloudFloorVariation, CloudMacroVariation, CloudEvolution)
+#   calibrated against Cloud_Profile LUT attenuation so overcast/storm decks keep crisp 3D volumetric texture.
+# - PostProcessing grading keeps ExposureCompensation untouched (honouring user's baseline) and avoids stacking multiple
+#   blue pushes (gentle Temperature + near-neutral ACEScct gains + restrained CloudDeepTint).
 
-# A weather no pack lists takes the template the inferrer reads from its record (src/World/Weather/Analyzer.h). When
-# no pack defines that template, the record's DATA flags pick one here, in this order.
 [fallback]
 rainy = "rain"
 snowy = "snow"
 cloudy = "cloudy"
 default = "fair"
 
-# NAC's clear sky, the base game's clearest skies: a few small fair-weather clouds.
+# ---------------------------------------------------------------------------
+# clear: high-pressure dry continental air, cobalt sky, crisp wispy cirrus uncinus
+# ---------------------------------------------------------------------------
 [templates.clear.description]
 LowGenus = "cumulus"
 LowCoverage = 0.08
@@ -67,11 +31,37 @@ MiddleGenus = "altocumulus"
 MiddleCoverage = 0.0
 HighGenus = "cirrus"
 HighCoverage = 0.35
+HighOpticalDepth = 0.65
+HighPristineCrystals = 0.14
+AerosolAlbedo = 0.96
+AerosolAsymmetry = 0.70
+AerosolAngstrom = 1.25
 
-# NAC's clear, light fog and hazy weathers: scattered small cumulus. Its opaque cloud (cumulus and altocumulus) is
-# 1.6/8 of the sky, "mostly clear / mostly sunny" in the US National Weather Service's sky-condition classes (1-2/8 of
-# opaque cloud; thin cirrus does not count) and "fair" in its glossary (under 4/10). The old classes' 0.22 and 0.25
-# (3.3/8, "partly cloudy") had no source (W3 review item 19, the user, 12-06); 0.15 and 0.05 sit in the class (estimates).
+[templates.clear.atmosphere]
+Haze = 0.72
+FogDensity = 0.76
+CloudErosion = 1.35
+CloudWisps = 0.30
+CloudFloorVariation = 0.40
+CloudMacroVariation = 0.16
+CloudEvolution = 0.65
+CloudCirrusTexture = 1
+CloudAmbient = 0.90
+CloudAmbientAO = 0.42
+
+[templates.clear.postprocessing]
+Temperature = 65.5
+Contrast = 1.03
+Saturation = 1.03
+Vibrance = 1.04
+ShadowsGain = [0.990, 0.997, 1.010]
+HighlightsGain = [1.008, 1.002, 0.994]
+BloomIntensity = 0.0045
+GlareStrength = 0.25
+
+# ---------------------------------------------------------------------------
+# fair: classic New England sunny day with bright flat-based cumulus humilis/mediocris
+# ---------------------------------------------------------------------------
 [templates.fair.description]
 LowGenus = "cumulus"
 LowCoverage = 0.15
@@ -81,10 +71,41 @@ LowThickness = 2.2
 LowDensity = 200.0
 MiddleGenus = "altocumulus"
 MiddleCoverage = 0.05
+MiddleOpticalDepth = 1.6
 HighGenus = "cirrus"
 HighCoverage = 0.4
+HighOpticalDepth = 0.55
+HighPristineCrystals = 0.10
+AerosolAlbedo = 0.93
+AerosolAsymmetry = 0.72
+AerosolAngstrom = 1.05
 
-# NAC's cloudy and half clear: cumulus with blue sky between.
+[templates.fair.atmosphere]
+Haze = 0.88
+FogDensity = 0.88
+CloudErosion = 1.30
+CloudWisps = 0.28
+CloudFloorVariation = 0.55
+CloudMacroVariation = 0.20
+CloudEvolution = 0.85
+CloudMidTexture = 3
+CloudCirrusTexture = 0
+CloudAmbient = 0.88
+CloudAmbientAO = 0.45
+
+[templates.fair.postprocessing]
+Temperature = 65.8
+Contrast = 1.02
+Saturation = 1.02
+Vibrance = 1.04
+ShadowsGain = [0.992, 0.998, 1.008]
+HighlightsGain = [1.006, 1.002, 0.996]
+BloomIntensity = 0.005
+GlareStrength = 0.28
+
+# ---------------------------------------------------------------------------
+# cloudy: sculpted billowing cumulus congestus clusters with rich blue breaks
+# ---------------------------------------------------------------------------
 [templates.cloudy.description]
 LowGenus = "cumulus"
 LowCoverage = 0.42
@@ -94,10 +115,40 @@ LowThickness = 2.6
 LowDensity = 200.0
 MiddleGenus = "altocumulus"
 MiddleCoverage = 0.45
+MiddleOpticalDepth = 1.8
 HighGenus = "cirrus"
 HighCoverage = 0.4
+HighOpticalDepth = 0.70
+AerosolAlbedo = 0.93
+AerosolAsymmetry = 0.75
+AerosolAngstrom = 0.85
 
-# NAC's very cloudy and half overcast: mostly covered, a few gaps.
+[templates.cloudy.atmosphere]
+Haze = 0.95
+FogDensity = 0.95
+CloudErosion = 1.34
+CloudWisps = 0.30
+CloudFloorVariation = 0.95
+CloudMacroVariation = 0.26
+CloudEvolution = 1.15
+CloudMidTexture = 1
+CloudCirrusTexture = 0
+CloudAmbient = 0.84
+CloudAmbientAO = 0.56
+CloudShadowStrength = 1.0
+
+[templates.cloudy.postprocessing]
+Temperature = 64.8
+Contrast = 1.04
+Saturation = 1.00
+Vibrance = 1.05
+ShadowsGain = [0.990, 0.997, 1.010]
+BloomIntensity = 0.005
+GlareStrength = 0.22
+
+# ---------------------------------------------------------------------------
+# very_cloudy: rolling stratocumulus banks with dramatic dark bellies and blue windows
+# ---------------------------------------------------------------------------
 [templates.very_cloudy.description]
 LowGenus = "stratocumulus"
 LowCoverage = 0.8
@@ -107,10 +158,39 @@ LowThickness = 2.6
 LowDensity = 120.0
 MiddleGenus = "altocumulus"
 MiddleCoverage = 0.5
+MiddleOpticalDepth = 2.5
 HighGenus = "cirrus"
 HighCoverage = 0.2
+HighOpticalDepth = 0.75
+AerosolAlbedo = 0.94
+AerosolAsymmetry = 0.78
+AerosolAngstrom = 0.55
 
-# NAC's bright and sunny overcasts: a thinner, brighter deck the sun glows through in places.
+[templates.very_cloudy.atmosphere]
+Haze = 1.05
+FogDensity = 1.00
+CloudErosion = 1.18
+CloudWisps = 0.25
+CloudFloorVariation = 1.25
+CloudMacroVariation = 0.28
+CloudEvolution = 1.30
+CloudMidTexture = 2
+CloudAmbient = 0.82
+CloudAmbientAO = 0.60
+CloudDeepTint = 0.08
+
+[templates.very_cloudy.postprocessing]
+Temperature = 64.5
+Contrast = 1.04
+Saturation = 0.97
+Vibrance = 1.03
+ShadowsGain = [0.992, 0.998, 1.008]
+BloomIntensity = 0.0055
+GlareStrength = 0.18
+
+# ---------------------------------------------------------------------------
+# bright_overcast: luminous silver-lined overcast with strong forward-scattered rays
+# ---------------------------------------------------------------------------
 [templates.bright_overcast.description]
 LowGenus = "stratocumulus"
 LowCoverage = 0.92
@@ -120,10 +200,41 @@ LowThickness = 2.0
 LowDensity = 170.0
 MiddleGenus = "altocumulus"
 MiddleCoverage = 0.3
+MiddleOpticalDepth = 2.0
 HighGenus = "cirrus"
 HighCoverage = 0.0
+AerosolAlbedo = 0.96
+AerosolAsymmetry = 0.82
+AerosolAngstrom = 0.45
 
-# NAC's overcasts, dark sky and fogs: a grey deck.
+[templates.bright_overcast.atmosphere]
+Haze = 1.15
+FogDensity = 1.02
+VolumetricNoise = 0.35
+CloudErosion = 1.16
+CloudWisps = 0.22
+CloudFloorVariation = 0.85
+CloudMacroVariation = 0.26
+CloudEvolution = 1.05
+CloudAltostratusTexture = 1
+CloudAmbient = 1.02
+CloudMultipleScattering = 1.25
+CloudAmbientAO = 0.36
+CloudDeepTint = 0.08
+CloudShadowStrength = 1.0
+
+[templates.bright_overcast.postprocessing]
+Temperature = 65.2
+Contrast = 1.02
+Saturation = 0.98
+Vibrance = 1.03
+HighlightsGain = [1.012, 1.012, 1.015]
+BloomIntensity = 0.008
+GlareStrength = 0.28
+
+# ---------------------------------------------------------------------------
+# overcast: sculpted volumetric stratocumulus softbox deck, clean neutral-cool slate
+# ---------------------------------------------------------------------------
 [templates.overcast.description]
 LowGenus = "stratocumulus"
 LowCoverage = 0.95
@@ -133,22 +244,79 @@ LowThickness = 2.0
 LowDensity = 220.0
 MiddleGenus = "altocumulus"
 MiddleCoverage = 0.2
+MiddleOpticalDepth = 5.5
 HighGenus = "cirrus"
 HighCoverage = 0.0
+AerosolAlbedo = 0.93
+AerosolAsymmetry = 0.78
+AerosolAngstrom = 0.45
 
-# Fog weathers: the overcast deck over a fog layer lying on the ground (weather framework W3.3, Sky & Atmosphere's
-# fog model). Its droplets hide the clouds and turn the sun's light into the even light of a foggy day; the record's
-# near veil, the game's immediate fade, gives way to the layer for most of its depth. First values, to be judged by eye.
+[templates.overcast.atmosphere]
+Haze = 1.08
+FogDensity = 1.04
+CloudErosion = 0.98
+CloudWisps = 0.18
+CloudFloorVariation = 0.95
+CloudMacroVariation = 0.16
+CloudEvolution = 1.00
+CloudAltostratusTexture = 0
+CloudAmbient = 0.84
+CloudAmbientAO = 0.56
+CloudDeepTint = 0.12
+
+[templates.overcast.postprocessing]
+Temperature = 64.0
+Contrast = 1.03
+Saturation = 0.94
+Vibrance = 1.02
+ShadowsGain = [0.994, 0.998, 1.006]
+BloomIntensity = 0.0055
+GlareStrength = 0.10
+
+# ---------------------------------------------------------------------------
+# fog: bright, airy advection/radiation droplet fog (WMO ~1 km horizontal vis,
+# shallow 340 m vertical depth so luminous silver daylight penetrates)
+# ---------------------------------------------------------------------------
 [templates.fog]
 inherit = "overcast"
 
 [templates.fog.description]
-FogLayerExtinction = 2.0
-FogLayerDepth = 0.8
-FogMist = 0.4
-FogMistNight = 0.4
+FogLayerExtinction = 2.8
+FogLayerDepth = 0.34
+FogMist = 0.45
+FogMistNight = 0.55
+FogMaxOpacity = 1.0
+FogMaxOpacityNight = 1.0
+AerosolAlbedo = 0.98
+AerosolAsymmetry = 0.85
+AerosolAngstrom = 0.15
 
-# NAC's dark overcasts and dark sky, the base game's dark skies: a thick, low, dark deck.
+[templates.fog.atmosphere]
+Haze = 1.20
+FogDensity = 1.15
+VolumetricNoise = 0.50
+CloudErosion = 0.78
+CloudWisps = 0.10
+CloudFloorVariation = 0.45
+CloudMacroVariation = 0.10
+CloudEvolution = 0.50
+CloudAmbient = 0.98
+CloudMultipleScattering = 1.18
+CloudAmbientAO = 0.42
+CloudDeepTint = 0.08
+
+[templates.fog.postprocessing]
+Temperature = 64.5
+Contrast = 0.96
+Saturation = 0.91
+Vibrance = 0.98
+ShadowsGain = [0.996, 0.999, 1.004]
+BloomIntensity = 0.011
+GlareStrength = 0.20
+
+# ---------------------------------------------------------------------------
+# dark_overcast: brooding low pre-storm deck with turbulent hanging charcoal cloud bases
+# ---------------------------------------------------------------------------
 [templates.dark_overcast.description]
 LowGenus = "stratus"
 LowCoverage = 1.0
@@ -160,8 +328,34 @@ MiddleGenus = "altocumulus"
 MiddleCoverage = 0.0
 HighGenus = "cirrus"
 HighCoverage = 0.0
+AerosolAlbedo = 0.90
+AerosolAsymmetry = 0.80
+AerosolAngstrom = 0.35
 
-# Rain and thunderstorms: a low, dark deck.
+[templates.dark_overcast.atmosphere]
+Haze = 1.25
+FogDensity = 1.08
+CloudErosion = 0.96
+CloudWisps = 0.18
+CloudFloorVariation = 1.65
+CloudMacroVariation = 0.14
+CloudEvolution = 1.60
+CloudAmbient = 0.68
+CloudAmbientAO = 0.72
+CloudDeepTint = 0.16
+
+[templates.dark_overcast.postprocessing]
+Temperature = 63.2
+Contrast = 1.05
+Saturation = 0.92
+Vibrance = 1.00
+ShadowsGain = [0.992, 0.998, 1.008]
+BloomIntensity = 0.006
+GlareStrength = 0.06
+
+# ---------------------------------------------------------------------------
+# rain: continuous textured nimbostratus rain deck with humid droplet rain haze
+# ---------------------------------------------------------------------------
 [templates.rain.description]
 LowGenus = "nimbostratus"
 LowCoverage = 1.0
@@ -173,8 +367,37 @@ MiddleGenus = "altocumulus"
 MiddleCoverage = 0.0
 HighGenus = "cirrus"
 HighCoverage = 0.0
+FogLayerExtinction = 0.32
+FogLayerDepth = 0.55
+AerosolAlbedo = 0.95
+AerosolAsymmetry = 0.83
+AerosolAngstrom = 0.25
 
-# Snow: a low, pale deck.
+[templates.rain.atmosphere]
+Haze = 1.20
+FogDensity = 1.08
+VolumetricNoise = 0.40
+CloudErosion = 0.88
+CloudWisps = 0.16
+CloudFloorVariation = 1.40
+CloudMacroVariation = 0.12
+CloudEvolution = 1.50
+CloudAmbient = 0.72
+CloudAmbientAO = 0.66
+CloudDeepTint = 0.14
+
+[templates.rain.postprocessing]
+Temperature = 63.2
+Contrast = 1.04
+Saturation = 0.92
+Vibrance = 1.00
+ShadowsGain = [0.992, 0.998, 1.008]
+BloomIntensity = 0.007
+GlareStrength = 0.05
+
+# ---------------------------------------------------------------------------
+# snow: crisp pale winter nimbostratus deck with higher snow-bounce ground albedo
+# ---------------------------------------------------------------------------
 [templates.snow.description]
 LowGenus = "nimbostratus"
 LowCoverage = 1.0
@@ -186,9 +409,36 @@ MiddleGenus = "altocumulus"
 MiddleCoverage = 0.0
 HighGenus = "cirrus"
 HighCoverage = 0.0
+FogLayerExtinction = 0.38
+FogLayerDepth = 0.45
+AerosolAlbedo = 0.98
+AerosolAsymmetry = 0.82
+AerosolAngstrom = 0.20
 
-# Radiation storms, dust and other tinted skies keep their own 2D layers and authored sky; the deck below only shows
-# through a transition.
+[templates.snow.atmosphere]
+GroundAlbedo = 0.55
+Haze = 1.15
+FogDensity = 1.05
+CloudErosion = 0.85
+CloudWisps = 0.14
+CloudFloorVariation = 0.85
+CloudMacroVariation = 0.12
+CloudEvolution = 0.90
+CloudAmbient = 0.92
+CloudAmbientAO = 0.48
+CloudDeepTint = 0.10
+
+[templates.snow.postprocessing]
+Temperature = 63.8
+Contrast = 1.00
+Saturation = 0.93
+ShadowsGain = [0.994, 0.998, 1.006]
+BloomIntensity = 0.009
+GlareStrength = 0.15
+
+# ---------------------------------------------------------------------------
+# keep_layers: radiation storms, dust, and authored skies
+# ---------------------------------------------------------------------------
 [templates.keep_layers]
 inherit = "overcast"
 

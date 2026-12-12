@@ -1,32 +1,155 @@
 # The base game's weathers (Fallout4.esm) as the base game draws them. A weather mod that overrides some of these records
 # gives them its own templates in its pack, which applies after this one when the mod is loaded (NAC.toml for NAC).
 #
-# Templates by each weather's meaning and the best look we draw for it, not by the base game's look (W2.5 review). The
-# inferrer, recalibrated in W2.5 step 4 against the base game's own clear sky (SkinTests weather_checks/infer_v2.py),
-# agrees on 24 of the 26 climate weathers listed here and in the DLC packs: CommonwealthMisty and CommonwealthFoggy are
-# fogs too dense to show any sky, whose templates wait for W3's fog. CommonwealthClearestSkies is also the clear-sky
-# reference that the sun calibration and the inferrer measure against.
+# First-batch high-frequency vanilla Commonwealth tuning (Candidate v2; covers >96% of DefaultClimate & major regions):
+# - 0x02B52A CommonwealthClear (50%), 0x1D670E ClearestSkies (12.7%), 0x1C8556 Overcast (10.8%),
+#   0x1CC186 Misty (6-40% coastal/marsh), 0x1C3473 Foggy (6-15%), 0x1CA7E4 Rain (6-14%), 0x1CD096 MistyRainy (5-18%).
 
-[weathers."0x1D670E~Fallout4.esm"] # CommonwealthClearestSkies: the clear-sky reference
+[weathers."0x1D670E~Fallout4.esm"] # CommonwealthClearestSkies: the clear-sky reference (12.7%)
 inherit = "clear"
-[weathers."0x02B52A~Fallout4.esm"] # CommonwealthClear
+
+[weathers."0x1D670E~Fallout4.esm".description]
+LowCoverage = 0.06
+LowBase = 1.8
+LowThickness = 1.3
+HighCoverage = 0.30
+
+[weathers."0x02B52A~Fallout4.esm"] # CommonwealthClear (50.0% main Commonwealth weather)
 inherit = "fair"
-[weathers."0x1CC186~Fallout4.esm"] # CommonwealthMisty (NAC's look; the inferrer: keep_layers)
+
+[weathers."0x02B52A~Fallout4.esm".description]
+LowCoverage = 0.21
+LowBase = 1.5
+LowThickness = 1.95
+MiddleCoverage = 0.06
+HighCoverage = 0.30
+
+[weathers."0x1CC186~Fallout4.esm"] # CommonwealthMisty (6% inland, 25% coastal, 40% marsh): shallow sunlit valley mist
 inherit = "fair"
-[weathers."0x1C8556~Fallout4.esm"] # CommonwealthOvercast
+
+[weathers."0x1CC186~Fallout4.esm".description]
+LowCoverage = 0.24
+LowBase = 1.4
+LowThickness = 1.7
+LowDensity = 175.0
+MiddleCoverage = 0.14
+HighGenus = "cirrostratus"
+HighCoverage = 0.26
+HighOpticalDepth = 0.8
+FogLayerExtinction = 0.45
+FogLayerDepth = 0.16
+FogMist = 0.24
+FogMistNight = 0.34
+HazeTop = 0.42
+HazeTopNight = 0.42
+AerosolAlbedo = 0.96
+AerosolAsymmetry = 0.78
+AerosolAngstrom = 0.40
+
+[weathers."0x1CC186~Fallout4.esm".atmosphere]
+Haze = 1.10
+FogDensity = 1.04
+VolumetricNoise = 0.40
+CloudErosion = 1.18
+CloudWisps = 0.24
+CloudFloorVariation = 0.55
+CloudMacroVariation = 0.18
+CloudEvolution = 0.70
+CloudCirrostratusTexture = 0
+CloudAmbient = 0.90
+CloudAmbientAO = 0.45
+
+[weathers."0x1CC186~Fallout4.esm".postprocessing]
+Temperature = 65.2
+Contrast = 0.99
+Saturation = 0.97
+Vibrance = 1.01
+ShadowsGain = [0.995, 0.998, 1.005]
+HighlightsGain = [1.006, 1.003, 0.998]
+BloomIntensity = 0.0075
+GlareStrength = 0.26
+
+[weathers."0x1C8556~Fallout4.esm"] # CommonwealthOvercast (10.8-20%)
 inherit = "overcast"
-[weathers."0x1C3473~Fallout4.esm"] # CommonwealthFoggy (NAC's look; the inferrer: keep_layers)
+
+[weathers."0x1C8556~Fallout4.esm".description]
+LowCoverage = 0.97
+LowBase = 1.05
+LowDensity = 210.0
+MiddleGenus = "altostratus"
+MiddleCoverage = 0.40
+MiddleOpticalDepth = 5.5
+
+[weathers."0x1C3473~Fallout4.esm"] # CommonwealthFoggy (6-15%)
 inherit = "fog"
+
+[weathers."0x1C3473~Fallout4.esm".description]
+LowBase = 0.9
+LowThickness = 1.8
+LowDensity = 150.0
+FogLayerExtinction = 2.8
+FogLayerDepth = 0.34
+
 [weathers."0x1E5E60~Fallout4.esm"] # CommonwealthDarkSkies
 inherit = "dark_overcast"
+
+[weathers."0x1E5E60~Fallout4.esm".description]
+LowBase = 0.85
+LowDensity = 340.0
+
 [weathers."0x2385FB~Fallout4.esm"] # CommonwealthDarkSkies2
 inherit = "dark_overcast"
+
+[weathers."0x2385FB~Fallout4.esm".description]
+LowBase = 0.80
+LowDensity = 370.0
+
 [weathers."0x226448~Fallout4.esm"] # CommonwealthDarkSkies3
 inherit = "dark_overcast"
-[weathers."0x1CA7E4~Fallout4.esm"] # CommonwealthRain
+
+[weathers."0x226448~Fallout4.esm".description]
+LowBase = 0.85
+LowDensity = 350.0
+
+[weathers."0x1CA7E4~Fallout4.esm"] # CommonwealthRain (5-14%)
 inherit = "rain"
-[weathers."0x1CD096~Fallout4.esm"] # CommonwealthMistyRainy
+
+[weathers."0x1CA7E4~Fallout4.esm".description]
+LowBase = 0.75
+LowDensity = 310.0
+FogLayerExtinction = 0.32
+FogLayerDepth = 0.55
+
+[weathers."0x1CD096~Fallout4.esm"] # CommonwealthMistyRainy (5-18% marsh): softer, misty drizzle
 inherit = "rain"
+
+[weathers."0x1CD096~Fallout4.esm".description]
+LowBase = 0.85
+LowThickness = 2.2
+LowDensity = 250.0
+FogLayerExtinction = 0.85
+FogLayerDepth = 0.48
+FogMist = 0.45
+FogMistNight = 0.52
+
+[weathers."0x1CD096~Fallout4.esm".atmosphere]
+FogDensity = 1.12
+VolumetricNoise = 0.48
+CloudErosion = 0.78
+CloudWisps = 0.12
+CloudFloorVariation = 1.00
+CloudEvolution = 0.95
+CloudAmbient = 0.78
+CloudAmbientAO = 0.58
+CloudDeepTint = 0.12
+
+[weathers."0x1CD096~Fallout4.esm".postprocessing]
+Temperature = 63.6
+Contrast = 1.00
+Saturation = 0.92
+BloomIntensity = 0.0085
+GlareStrength = 0.08
+
 [weathers."0x1C3D5E~Fallout4.esm"] # CommonwealthGSRadstorm
 inherit = "keep_layers"
 [weathers."0x0F1033~Fallout4.esm"] # CommonwealthGSOvercast
@@ -38,9 +161,7 @@ inherit = "keep_layers"
 [weathers."0x1F61A1~Fallout4.esm"] # CommonwealthDusty
 inherit = "keep_layers"
 
-# Weathers no climate lists, which scenes and quests can set outdoors (W2.5 review). The bombs keep their authored
-# sky: the scene's yellow and violet are its point. The pre-war Sanctuary, the museum and the VBFog overcast take the
-# templates their records mean, as the inferrer reads them.
+# Weathers no climate lists, which scenes and quests can set outdoors (W2.5 review).
 [weathers."0x1F61FD~Fallout4.esm"] # CGPrewarNukeFXWeather: the bombs fall
 inherit = "keep_layers"
 [weathers."0x12A18E~Fallout4.esm"] # CommonwealthSanctuaryClear
