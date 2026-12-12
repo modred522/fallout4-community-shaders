@@ -257,6 +257,9 @@ namespace cs::features
 		void ReadBackAmbient(ID3D11DeviceContext* a_context);
 		bool _cloudMapVolumetric = false;
 		float _cloudWindX = 0.0f, _cloudWindY = 0.0f;
+		// UDS 3D volumetric cloud seamless phase state (normalized [0, 1) tile coordinates for horizontal drift,
+		// FormationVolume Z-evolution, and 3DCells vertical convection roll).
+		float _udsPosX = 0.0f, _udsPosY = 0.0f, _udsEvolutionZ = 0.0f, _udsVerticalUV = 0.0f;
 		// The sun's and moon's light that reaches the camera, for Post Processing's glare: the
 		// sources from the frame's parameters, the game's 2D layers' share at the post-deferred prepass (before the
 		// volumetric clouds take Cloud Shadows' cube over), the rest once the clouds and the fog are rendered.

@@ -70,26 +70,22 @@ namespace cs::features::atmosphere
 	{
 		float viewport[4];      // CloudViewport
 		float shell[4];         // CloudShell
-		float weather[4];       // CloudWeather: x coverage, y type, z extinction, w the weather map's tile (32 km, fixed)
-		float wind[4];          // CloudWind
-		float noise[4];         // CloudNoise
+		float weather[4];       // CloudWeather: x coverage, y type, z extinction, w weather map tile (32 km)
+		float wind[4];          // CloudWind: xy sheet drift (km), zw UDS horizontal tile offset [0, 1)
+		float uds[4];           // CloudUds: x calibrated FinalDensity (0 if textures missing), y optical scale, z Z-evolution, w vertical roll
 		float march[4];         // CloudMarch
 		float camera[4];        // CloudCamera
 		float phase[4];         // CloudPhase
-		float lighting[4];      // CloudLighting: x ambient, y the sky light's share at the base (0.5, fixed), z unused, w noise blur
+		float lighting[4];      // CloudLighting: x ambient, y base sky share (0.5), z sky direction, w noise blur
+		float shade[4];         // CloudShade: x ground albedo, y ambient AO, z deep tint, w light erosion
 		float temporal[4];      // CloudTemporal
 		float shadowMap[4];     // CloudShadowMapView
-		float shape[4];         // CloudShape
-		float types[4];         // CloudTypes
-		float high[4];          // CloudHigh
-		float detail[4];        // CloudDetail
-		float shade[4];         // CloudShade
-		float detail2[4];       // CloudDetail2
-		float detail3[4];       // CloudDetail3
+		float options[4];       // CloudOptions: x frame index, y temporal accumulation, z beam share, w low-sun shadows
+		float sheets[4];        // CloudSheets: x altocumulus slice, y photo shading, z sheets active, w debug view
 		float middleGenera[4];  // CloudMiddleGenera
 		float highGenera[4];    // CloudHighGenera
 		float upperGenera[4];   // CloudUpperGenera
 		float iceGenera[4];     // CloudIceGenera
 	};
-	static_assert(sizeof(CloudTraceConstants) == 352);
+	static_assert(sizeof(CloudTraceConstants) == 288);
 }

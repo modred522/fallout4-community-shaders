@@ -78,18 +78,7 @@ namespace cs::features
 			dmui::ui::TextDisabled("%s", std::format("Weather template {} (from {}), coverage {:.2f}, type {:.2f}, base {:.2f} km, thickness {:.2f} km", _inputs.cloudTemplate, _inputs.cloudLastTemplate, _inputs.cloudCoverage, _inputs.cloudType, _inputs.cloudBase, _inputs.cloudThickness).c_str());
 			dmui::ui::TextWrapped("Each weather takes the clouds of its template (Data/F4SE/Plugins/FO4CommunityShaders/Weather/*.toml). Edit a weather's clouds, or its template's for every weather that uses it, on the Weather page under Per-Weather Overrides.");
 		}
-		if (const ui::Section section{ "atmosphere-cloud-shape", "Cloud Shape", closed }; section) {
-			field(&Settings::cloudBodies, { .format = "%.2f" });
-			field(&Settings::cloudBodyFill, { .format = "%.2f" });
-			field(&Settings::cloudBodyTop, { .format = "%.2f" });
-			field(&Settings::cloudFragments, { .format = "%.2f" });
-			field(&Settings::cloudTypeProfiles, { .format = "%.2f" });
-			field(&Settings::cloudShapeSize, { .format = "%.1f" });
-			field(&Settings::cloudDetailSize, { .format = "%.2f" });
-			field(&Settings::cloudDetail, { .format = "%.2f" });
-			field(&Settings::cloudDetailFine, { .format = "%.2f" });
-			field(&Settings::cloudCurl, { .format = "%.2f" });
-			field(&Settings::cloudEdgeSharpness, { .format = "%.2f" });
+		if (const ui::Section section{ "atmosphere-cloud-shape", "High Cloud Textures", closed }; section) {
 			field(&Settings::cloudMidTexture);
 			field(&Settings::cloudAltostratusTexture);
 			field(&Settings::cloudCirrusTexture);
@@ -103,12 +92,7 @@ namespace cs::features
 			field(&Settings::cloudDeepTint, { .format = "%.2f" });
 			field(&Settings::cloudLightErosion, { .format = "%.2f" });
 			field(&Settings::cloudHighShading, { .format = "%.2f" });
-			field(&Settings::cloudMsStrength, { .format = "%.2f" });
-			field(&Settings::cloudMsSoftShadow, { .format = "%.2f" });
-			field(&Settings::cloudMsBackShare, { .format = "%.2f" });
-			field(&Settings::cloudProfileFull, { .format = "%.2f" });
 			field(&Settings::cloudAmbientAO, { .format = "%.2f" });
-			field(&Settings::cloudOctaveLighting);
 		}
 		if (const ui::Section section{ "atmosphere-cloud-quality", "Cloud Quality", closed }; section) {
 			field(&Settings::cloudSteps);
@@ -146,9 +130,7 @@ namespace cs::features
 			field(&Settings::volumetricBudget, { .format = "%.2f ms" });
 			dmui::ui::TextDisabled("%s", std::format("Froxels {}x{}x{} ({}-pixel tiles), {:.2f} ms", _froxelDims[0], _froxelDims[1], _froxelDims[2], _froxelTile, _froxelMs).c_str());
 		}
-		// The W0 review's fixes the user adopted (2026-12-02) are part of the model; the one kept for later stays a toggle.
 		if (const ui::Section section{ "atmosphere-development", "Development", closed }; section) {
-			field(&Settings::fixCloudCellSize);
 			field(&Settings::cloudDebugView);
 		}
 		if (const ui::Section section{ "atmosphere-performance", "Performance" }; section) {

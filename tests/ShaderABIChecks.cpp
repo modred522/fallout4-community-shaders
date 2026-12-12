@@ -703,15 +703,14 @@ namespace
 			!error.empty())
 			return error;
 		const ABIField noise[]{ ABI_AS(CloudNoiseConstants, params, "Params") };
-		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/CloudNoiseCS.hlsl", a_root, "cs_5_0", "CS_CloudShapeNoise", {}, "CloudNoise", 0, sizeof(CloudNoiseConstants), noise);
+		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/CloudNoiseCS.hlsl", a_root, "cs_5_0", "CS_CloudWeatherMap", {}, "CloudNoise", 0, sizeof(CloudNoiseConstants), noise);
 			!error.empty())
 			return error;
 		using Trace = CloudTraceConstants;
 		const ABIField trace[]{ ABI_AS(Trace, viewport, "CloudViewport"), ABI_AS(Trace, shell, "CloudShell"), ABI_AS(Trace, weather, "CloudWeather"),
-			ABI_AS(Trace, wind, "CloudWind"), ABI_AS(Trace, noise, "CloudNoise"), ABI_AS(Trace, march, "CloudMarch"), ABI_AS(Trace, camera, "CloudCamera"),
-			ABI_AS(Trace, phase, "CloudPhase"), ABI_AS(Trace, lighting, "CloudLighting"), ABI_AS(Trace, temporal, "CloudTemporal"),
-			ABI_AS(Trace, shadowMap, "CloudShadowMapView"), ABI_AS(Trace, shape, "CloudShape"), ABI_AS(Trace, types, "CloudTypes"), ABI_AS(Trace, high, "CloudHigh"),
-			ABI_AS(Trace, detail, "CloudDetail"), ABI_AS(Trace, shade, "CloudShade"), ABI_AS(Trace, detail2, "CloudDetail2"), ABI_AS(Trace, detail3, "CloudDetail3"),
+			ABI_AS(Trace, wind, "CloudWind"), ABI_AS(Trace, uds, "CloudUds"), ABI_AS(Trace, march, "CloudMarch"), ABI_AS(Trace, camera, "CloudCamera"),
+			ABI_AS(Trace, phase, "CloudPhase"), ABI_AS(Trace, lighting, "CloudLighting"), ABI_AS(Trace, shade, "CloudShade"), ABI_AS(Trace, temporal, "CloudTemporal"),
+			ABI_AS(Trace, shadowMap, "CloudShadowMapView"), ABI_AS(Trace, options, "CloudOptions"), ABI_AS(Trace, sheets, "CloudSheets"),
 			ABI_AS(Trace, middleGenera, "CloudMiddleGenera"), ABI_AS(Trace, highGenera, "CloudHighGenera"), ABI_AS(Trace, upperGenera, "CloudUpperGenera"), ABI_AS(Trace, iceGenera, "CloudIceGenera") };
 		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/CloudTraceCS.hlsl", a_root, "cs_5_0", "CS_CloudTrace", { { "FO4CS_SUBSTRATE", "" } }, "VolumetricClouds", 0, sizeof(Trace), trace);
 			!error.empty())

@@ -25,6 +25,31 @@ namespace cs::features
 	{
 		namespace at = atmosphere;
 
+		float Wrap01(float a_value) noexcept
+		{
+			const float wrapped = std::fmod(a_value, 1.0f);
+			return wrapped < 0.0f ? wrapped + 1.0f : wrapped;
+		}
+
+		// Maps Description coverage (0..1) to UDS FinalDensity (0..2.05) via measured oblique sky-dome visible-cloud
+		// fraction (elevation 8..45 deg, tau > 0.22) on UDS FormationVolume + Cloud_Profile + 3DCells_128.
+		float UdsDensityFromCoverage(float a_coverage) noexcept
+		{
+			const float c = std::clamp(a_coverage, 0.0f, 1.0f);
+			if (c <= 1e-4f)
+				return 0.0f;
+			static constexpr std::array<std::pair<float, float>, 12> kKnots{ { { 0.00f, 0.000f }, { 0.02f, 0.720f }, { 0.06f, 0.850f },
+				{ 0.10f, 0.950f }, { 0.16f, 1.050f }, { 0.24f, 1.150f }, { 0.37f, 1.250f }, { 0.48f, 1.350f }, { 0.68f, 1.500f },
+				{ 0.84f, 1.650f }, { 0.93f, 1.800f }, { 1.00f, 2.050f } } };
+			for (std::size_t i = 1; i < kKnots.size(); ++i) {
+				if (c <= kKnots[i].first) {
+					const float t = (c - kKnots[i - 1].first) / (std::max)(kKnots[i].first - kKnots[i - 1].first, 1e-5f);
+					return std::lerp(kKnots[i - 1].second, kKnots[i].second, t);
+				}
+			}
+			return kKnots.back().second;
+		}
+
 		// Whether the moon's billboard can reach the main view this frame: its direction inside the view, with three disc
 		// radii of margin for the quad's glow (at least 0.03 radians; the game's disc is about 0.028). Its mask is what
 		// the clouds' depth copy is for.
@@ -59,16 +84,34 @@ namespace cs::features
 		const float delta = timer ? (std::max)(timer->realTimeDelta, 0.0f) : 0.0f;
 		// The description's wind at the clouds' base, blended through the transition. The map shifts against the wind, so
 		// the clouds drift with it; wrapped to the map's tile.
+		// UDS optical similarity scale (Ultra_Dynamic_Sky.uasset: Bottom Altitude 0.6 km, Clouds Scale 12 km, 3D Noise Z 0.696 km)
+		// keeps angular cloud size, 3D billow scale, and drift angular speed invariant under Description.lowBase.
+		const float udsScale = std::clamp(_inputs.cloudBase / 0.6f, 0.5f, 6.0f);
 		{
 			const auto description = cs::weather::CurrentDescription();
 			const float speed = cs::weather::WindAt(description, description.lowBase) * 0.001f;  // km/s
 			const float angle = description.windDirection * (kPi / 180.0f);
 			_cloudWindX = std::fmod(_cloudWindX - std::sin(angle) * speed * delta, 32.0f);
 			_cloudWindY = std::fmod(_cloudWindY - std::cos(angle) * speed * delta, 32.0f);
+			// UDS 3D cloud dynamics (Increment Cloud Movement Cache + Cloud Texture Velocity): horizontal drift in
+			// normalized tile units, FormationVolume Z-evolution at ratio (0.7/100)/0.02 = 0.35 of horizontal tile drift,
+			// and 3DCells vertical convection roll at 0.25 of horizontal displacement (minimum gentle drift 6 m/s matching
+			// UDS UDW Wind Multiplier floor 0.05).
+			const float udsSpeed = (std::max)(speed, 0.006f);
+			const float dDist = udsSpeed * delta;
+			const float dUV = dDist / (12.0f * udsScale);
+			_udsPosX = Wrap01(_udsPosX - std::sin(angle) * dUV);
+			_udsPosY = Wrap01(_udsPosY - std::cos(angle) * dUV);
+			_udsEvolutionZ = Wrap01(_udsEvolutionZ + 0.35f * dUV);
+			_udsVerticalUV = Wrap01(_udsVerticalUV - (0.25f * dDist) / (0.696f * udsScale));
 			// Frozen for comparisons: the same clouds in every capture.
 			if (_settings.cloudFreeze) {
 				_cloudWindX = 0.0f;
 				_cloudWindY = 0.0f;
+				_udsPosX = 0.0f;
+				_udsPosY = 0.0f;
+				_udsEvolutionZ = 0.0f;
+				_udsVerticalUV = 0.0f;
 			}
 		}
 		D3D11_TEXTURE2D_DESC desc{};
@@ -91,21 +134,11 @@ namespace cs::features
 		inputs.cameraZ = origin.z * kUnitsToKm;
 		inputs.windX = _cloudWindX;
 		inputs.windY = _cloudWindY;
-		inputs.shapePeriod = _settings.cloudShapeSize;
-		inputs.detailPeriod = _settings.cloudDetailSize;
-		inputs.detailErosion = _settings.cloudDetail;
 		inputs.steps = static_cast<float>(_settings.cloudSteps);
 		inputs.ambient = _settings.cloudAmbient;
 		inputs.multipleScattering = _settings.cloudMultipleScattering;
 		inputs.noiseBlur = _settings.cloudNoiseBlur;
-		inputs.bodies = _settings.cloudBodies;
-		inputs.bodyFill = _settings.cloudBodyFill;
-		inputs.bodyTop = _settings.cloudBodyTop;
-		inputs.fragments = _settings.cloudFragments;
-		inputs.typeProfiles = _settings.cloudTypeProfiles;
-		// The high layers go with the cloud bodies (reviewed with them; the smooth field's default look keeps none).
-		const bool highLayers = _settings.cloudBodies > 0.5f;
-		inputs.sheets = highLayers;
+		inputs.sheets = true;
 		inputs.midTexture = static_cast<float>((std::min)(_settings.cloudMidTexture, 3u));
 		inputs.highShading = _settings.cloudHighShading;
 		inputs.generaShare = _inputs.cloudGeneraShare;
@@ -115,32 +148,21 @@ namespace cs::features
 		inputs.accumulation = std::clamp(_settings.cloudAccumulation, 0.0f, 0.95f);
 		inputs.fullResolution = _settings.cloudResolution != 0;
 		inputs.capture = _settings.cloudCapture;
-		inputs.curl = _settings.cloudCurl;
 		inputs.groundBounce = _settings.groundAlbedo;
-		inputs.detailFine = _settings.cloudDetailFine;
 		inputs.lightErosion = _settings.cloudLightErosion;
 		inputs.skyDirection = _settings.cloudSkyDirection;
-		inputs.edgeSharpness = _settings.cloudEdgeSharpness;
 		inputs.deepTint = _settings.cloudDeepTint;
 		inputs.lowSunShadows = _inputs.groundSunFromModel || _inputs.groundMoonFromModel;
-		inputs.cloudCellSize = _settings.fixCloudCellSize;
 		inputs.lightSamples = static_cast<float>(std::clamp(_settings.cloudLightSamples, 3u, 12u));
 		inputs.lightStep = std::clamp(_settings.cloudLightStep, 0.01f, 0.2f);
 		inputs.debugView = static_cast<float>((std::min)(_settings.cloudDebugView, 6u));
-		inputs.msStrength = (std::max)(_settings.cloudMsStrength, 0.0f);
-		inputs.msSoftShadow = std::clamp(_settings.cloudMsSoftShadow, 0.0f, 1.0f);
-		inputs.msBackShare = std::clamp(_settings.cloudMsBackShare, 0.0f, 1.0f);
-		inputs.profileFull = std::clamp(_settings.cloudProfileFull, 0.05f, 1.0f);
 		inputs.ambientAO = std::clamp(_settings.cloudAmbientAO, 0.0f, 1.0f);
-		inputs.octaveLighting = _settings.cloudOctaveLighting;
-		{
-			// Fair-weather convection over the day: cumulus grow from late morning, peak in the afternoon and flatten
-			// toward evening (0.35 at night, about 0.5 at 9:00, 1 from 14:00 to 16:00, about 0.55 at 18:45).
-			const float hour = _inputs.gameHour;
-			const float rise = SmoothStep(7.0f, 14.0f, hour);
-			const float fall = 1.0f - SmoothStep(16.0f, 20.5f, hour);
-			inputs.convection = 0.35f + 0.65f * rise * fall;
-		}
+		inputs.udsScale = udsScale;
+		inputs.udsDensity = UdsDensityFromCoverage(inputs.coverage);
+		inputs.udsPosX = _udsPosX;
+		inputs.udsPosY = _udsPosY;
+		inputs.udsEvolutionZ = _udsEvolutionZ;
+		inputs.udsVerticalUV = _udsVerticalUV;
 		// Jendersie and d'Eon 2023 for 20 um droplets; the diffraction lobe's g (0.995) is held to 0.9: its spike lies
 		// inside the sun's disc, which a point light would turn into fireflies.
 		inputs.phase[0] = 0.9f;

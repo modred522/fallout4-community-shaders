@@ -24,22 +24,14 @@ namespace cs::features::atmosphere
 		float bottom = 1.5f, top = 4.0f, planetRadius = 6360.0f, maxDistance = 60.0f;
 		float cameraX = 0.0f, cameraY = 0.0f, cameraZ = 0.0f;
 		float windX = 0.0f, windY = 0.0f;
-		float shapePeriod = 9.0f, detailPeriod = 0.8f, detailErosion = 0.35f;
-		float steps = 64.0f, lightSamples = 6.0f, lightStep = 0.05f, multipleScattering = 1.0f;
+		float steps = 48.0f, lightSamples = 6.0f, lightStep = 0.05f, multipleScattering = 1.0f;
 		// The sky light's scale and its share at the layer's base relative to the top (no setting sets it).
 		float ambient = 1.0f, baseLight = 0.5f;
 		float noiseBlur = 1.0f;  // scale of the noise filter's footprint (1: one history pixel)
-		// Cloud bodies (C1): blend from the smooth coverage field to the cell map, the coverage inside the bodies and the
-		// tops' scale.
-		float bodies = 0.0f, bodyFill = 0.6f, bodyTop = 1.0f;
-		float convection = 1.0f;    // the time of day's convection (cumulus growth)
-		float fragments = 1.0f;     // the fragments between the bodies (scale of the fair-weather field's coverage there)
-		float typeProfiles = 1.0f;  // the cloud types' own profiles and shaping
-		// The middle and high cloud sheets (weather framework W3.6) draw with the cloud bodies: the altocumulus photograph,
-		// the photographs' own shading; each genus's share and optical depth where thickest (altocumulus, altostratus, cirrus,
-		// cirrostratus, cirrocumulus) and the textures chosen for the four in UpperGeneraTextures (altostratus, cirrus,
-		// cirrostratus, cirrocumulus; kUpperGeneraFiles).
-		bool sheets = false;
+		// The middle and high cloud sheets (weather framework W3.6): the altocumulus photograph, the photographs' own
+		// shading; each genus's share and optical depth where thickest (altocumulus, altostratus, cirrus, cirrostratus,
+		// cirrocumulus) and the textures chosen for the four in UpperGeneraTextures (kUpperGeneraFiles).
+		bool sheets = true;
 		float midTexture = 0.0f, highShading = 0.6f;
 		std::array<float, 5> generaShare{}, generaDepth{};
 		// The ice genera's pristine crystals (cirrus, cirrostratus, cirrocumulus at their UpperGenus indices).
@@ -48,18 +40,15 @@ namespace cs::features::atmosphere
 		float accumulation = 0.9f;
 		// The share of the clouds' optical depth the beam that lights the scene crosses (W3.6 step 3a; 1: all of it).
 		float beamShare = 1.0f;
-		float curl = 0.0f;                                // the swirl of the edges' detail noise (km)
-		float groundBounce = 0.0f;                        // the ground's albedo
-		float detailFine = 0.0f;                          // the edge noise's finer octave
-		float lightErosion = 0.0f, debugView = 0.0f;      // the cheap samples' share of the mean erosion; the development view
-		float skyDirection = 0.0f, edgeSharpness = 0.0f;  // the view-facing sky light's share; the edge's narrowing
-		float deepTint = 0.0f;                            // the deep diffused light's turn to the sky light's colour
-		// The light model (2026-12-09, Nubis 2022 style): the multiple scattering's strength, soft shadow and backward
-		// share, the field's full density and the sky light's occlusion by it (estimates).
-		float msStrength = 3.0f, msSoftShadow = 0.25f, msBackShare = 0.9f, profileFull = 0.15f, ambientAO = 0.5f;
-		bool octaveLighting = false;  // Step 1 review toggle: 4-octave MS + 6 km light reach + ground-free sky + column ground bounce
+		float groundBounce = 0.0f;                    // the ground's albedo
+		float lightErosion = 1.0f, debugView = 0.0f;  // 3D erosion on near light segments; development view
+		float skyDirection = 1.0f;                    // the view-facing sky light's share
+		float deepTint = 0.0f;                        // the deep diffused light's turn to the sky light's colour
+		float ambientAO = 0.5f;                       // sky light occlusion (Nubis 2022 sqrt(1 - field))
+		float udsScale = 1.0f;                        // UDS optical similarity scale (cloudBase / 0.6 km)
+		float udsDensity = 0.0f;                      // UDS FinalDensity (0..2.05) mapped from Description coverage
+		float udsPosX = 0.0f, udsPosY = 0.0f, udsEvolutionZ = 0.0f, udsVerticalUV = 0.0f;
 		bool lowSunShadows = false;   // the surfaces' shadows down to the horizon (while the model lights the ground)
-		bool cloudCellSize = false;   // W0 review: the weather map averages a cloud's size over its cells
 		std::uint32_t capture = 0;    // development: a new value captures the next frames (CloudCapture)
 		bool fullResolution = false;  // the history at the screen's resolution (the trace at half of it), else half and a quarter
 		float phase[4]{};
@@ -130,31 +119,35 @@ namespace cs::features::atmosphere
 	private:
 		bool CompileShaders();
 
-		static constexpr UINT kShapeSize = 128;
-		// 64: the third octave's Worley cells (8 per tile) span 8 texels; at 32 their trilinear creases showed as stripes.
-		static constexpr UINT kDetailSize = 64;
 		static constexpr UINT kWeatherSize = 512;
-		// The profile map's slot in every pass that samples the density (VolumetricClouds.hlsli CloudProfileMap).
-		static constexpr UINT kProfileSlot = 10;
-		// The high layers' textures: an array of the altocumulus photographs and the cirrus one (CloudTraceCS t11).
+		// The high layers' textures: an array of the altocumulus photographs (CloudTraceCS t11).
 		static constexpr UINT kHighCloudSlot = 11;
-		// The ray offsets' blue-noise tile (CloudBlueNoise.h; CloudTraceCS t12, CloudJitter 2).
+		// The ray offsets' blue-noise tile (CloudBlueNoise.h; CloudTraceCS t12).
 		static constexpr UINT kBlueNoiseSlot = 12;
 		static constexpr UINT kHighCloudSlices = 4;
 		// The genera without a photograph choice of their own (W3.6; CloudTraceCS t13), loaded while the sheets draw.
 		static constexpr UINT kUpperGeneraSlot = 13;
 		static constexpr UINT kUpperGeneraSlices = 4;
+		// UDS volumetric cloud textures (Data/Shaders/FO4/Atmosphere/UDSClouds, VolumetricClouds.hlsli t18-t21):
+		// FormationVolume (256x256x128 RG8), 3DCells_128 (128^3 RGBA8), 3D_Cells_32 (32^3 R8), Cloud_Profile (64x256 RGBA8).
+		static constexpr UINT kUdsFormationSlot = 18;
+		static constexpr UINT kUdsCells128Slot = 19;
+		static constexpr UINT kUdsCells32Slot = 20;
+		static constexpr UINT kUdsProfileSlot = 21;
 		// Loads the chosen textures when they are not the loaded ones; false while they cannot be.
 		bool EnsureUpperGenera(ID3D11DeviceContext* a_context, const std::array<std::uint32_t, kUpperGeneraSlices>& a_choice);
 		// The sheets' textures for a pass that reads them (bound: true; false unbinds).
 		void BindSheets(ID3D11DeviceContext* a_context, bool a_bind);
-		static constexpr UINT kShapeSlabs = 8;  // the shape noise builds over this many frames
+		// Loads the UDS 3D volume and 2D profile textures once on first trace (falls back safely if files are absent).
+		bool LoadUdsClouds(ID3D11DeviceContext* a_context);
+		// Binds or unbinds the UDS textures (t18-t21) for every pass that samples Clouds::Density.
+		void BindUdsTextures(ID3D11DeviceContext* a_context, bool a_bind);
 
 		using TraceCB = CloudTraceConstants;
 		using NoiseCB = CloudNoiseConstants;
 
-		// Builds the noise over the first frames; afterwards rebuilds only the weather map when a_cellSize changes.
-		bool Generate(ID3D11DeviceContext* a_context, bool a_cellSize);
+		// Builds the middle/high sheet weather map once on the GPU.
+		bool Generate(ID3D11DeviceContext* a_context);
 		bool EnsureTargets(UINT a_width, UINT a_height, bool a_fullResolution);
 
 		// Development (CloudCapture): the history, its depth and opacity and the trace of kCaptureFrames consecutive frames
@@ -175,7 +168,7 @@ namespace cs::features::atmosphere
 		UINT _captureCount = 0;
 		bool _capturing = false;
 
-		winrt::com_ptr<ID3D11ComputeShader> _shapeCS, _detailCS, _weatherCS, _traceCS, _reprojectCS, _shadowCubeCS, _shadowMapCS;
+		winrt::com_ptr<ID3D11ComputeShader> _weatherCS, _traceCS, _reprojectCS, _shadowCubeCS, _shadowMapCS;
 		static constexpr UINT kCloudCubeSize = 64;
 		winrt::com_ptr<ID3D11ComputeShader> _cloudCubeCS;
 		winrt::com_ptr<ID3D11Texture2D> _cloudCube;
@@ -201,9 +194,10 @@ namespace cs::features::atmosphere
 		bool _sheetSkyValid = false;
 		winrt::com_ptr<ID3D11PixelShader> _compositePS;
 		std::unique_ptr<buffer::ConstantBuffer> _traceCB, _noiseCB;
-		std::unique_ptr<buffer::Texture3D> _shape, _detail;
-		// _profile: the cloud bodies' heights (R base offset, G convective strength; B, A reserved for the upper layers).
-		std::unique_ptr<buffer::Texture2D> _weather, _profile, _cloud, _depth;
+		std::unique_ptr<buffer::Texture2D> _weather, _cloud, _depth;
+		winrt::com_ptr<ID3D11ShaderResourceView> _udsFormationSRV, _udsCells128SRV, _udsCells32SRV, _udsProfileSRV;
+		bool _udsLoaded = false;
+		bool _udsLoadAttempted = false;
 		winrt::com_ptr<ID3D11ShaderResourceView> _highClouds;
 		winrt::com_ptr<ID3D11ShaderResourceView> _blueNoise;
 		std::unique_ptr<buffer::Texture2D> _history[2], _historyDepth[2];
@@ -216,9 +210,7 @@ namespace cs::features::atmosphere
 		winrt::com_ptr<ID3D11BlendState> _blend;
 		render::FullscreenPass _pass;
 		UINT _width = 0, _height = 0;
-		UINT _shapeSlab = 0;
 		bool _generated = false;
-		bool _weatherCellSize = false;  // the weather map was built with FixCloudCellSize
 		bool _traced = false;
 		// SnapshotDepth's copy (the engine's format) and whether it holds this frame's depth.
 		winrt::com_ptr<ID3D11Texture2D> _surfaceDepth;

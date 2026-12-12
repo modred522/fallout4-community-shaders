@@ -67,14 +67,9 @@ namespace cs::features::atmosphere
 		bool cloudShadows = true;
 		float cloudShadowStrength = 1.0f;
 		float interiorFogDensity = 1.0f;
-		// Volumetric clouds (P6): a 2.5D layer whose coverage and type follow the weather.
+		// Volumetric clouds: single-layer 3D UDS low clouds beneath photographic middle/high sheets, driven by the weather description.
 		bool volumetricClouds = true;
-		float cloudCoverage = 1.0f;   // scale of the weather's coverage
-		float cloudShapeSize = 9.0f;  // km per shape noise tile
-		// The edge noise: a 0.85 km tile eroding 0.55 (2026-12-01, from 0.7 and 0.4): smaller lobes, closer to the 4K
-		// references, and fewer, more broken clouds on fair days, which the user had found too cloudy.
-		float cloudDetailSize = 0.85f;  // km per detail noise tile
-		float cloudDetail = 0.55f;      // edge erosion
+		float cloudCoverage = 1.0f;  // scale of the weather's coverage
 		// Primary ray-march steps: 48 (2026-12-01, from 64), about 0.3 ms less at 4K with no visible change at 1:1.
 		std::uint32_t cloudSteps = 48;
 		// Scale of the sky light on the clouds: 0.8 (2026-12-01, from 1) with the sky light's occlusion and the ground light.
@@ -86,14 +81,6 @@ namespace cs::features::atmosphere
 		bool cloudReplaceLayers = true;  // the volumetric clouds replace the weather's 2D layers and their shadows
 		bool cloudFreeze = false;        // development: the clouds hold still (the same clouds in every capture)
 		std::uint32_t cloudCapture = 0;  // development: each new value writes the next 16 frames of the clouds' history to disk
-		// Cloud bodies (C1-C2b, T1): distinct clouds from a cell map with clear sky between, flat bases and domed tops,
-		// against the smooth coverage field whose noise peaks scatter crumbs over the whole sky. On by default since
-		// 2026-12-01 (the user's pick of the second lighting review, which was shot with them).
-		float cloudBodies = 1.0f;
-		float cloudBodyFill = 0.6f;      // the coverage inside a body (fair weather; cloudier skies fill more)
-		float cloudBodyTop = 1.0f;       // scale of the cloud tops
-		float cloudFragments = 1.0f;     // the fragments between the bodies (1: the fair-weather smooth field)
-		float cloudTypeProfiles = 1.0f;  // the cloud types' own profiles and shaping (0: the cumulus and stratocumulus ones alone)
 		// The high cloud layers (photographic textures, Data/Shaders/FO4/Atmosphere/HighClouds).
 		std::uint32_t cloudMidTexture = 1;  // which altocumulus photograph (1, soft rows: the user's pick on 2026-11-30)
 		float cloudHighShading = 0.6f;      // how much of the photographs' own shading lies over the lighting
@@ -106,33 +93,16 @@ namespace cs::features::atmosphere
 		std::uint32_t cloudCirrocumulusTexture = 0;  // 0 even grains, 1 grains in rows (undulatus)
 		float cloudAccumulation = 0.9f;              // the history's share where a texel is traced again (0.9: about twenty frames)
 		std::uint32_t cloudResolution = 0;           // the clouds' history: 0 half the screen's resolution (traced at a quarter), 1 full (traced at half)
-		float cloudCurl = 0.0f;                      // km the detail noise's samples are swirled by (HZD's curl distortion)
-		float cloudDetailFine = 0.35f;               // a finer octave of the edge noise (a third of its tile) mixed in
-		float cloudLightErosion = 1.0f;              // the light sees the drawn cloud: mean erosion on its cheap samples, the edge noise on its near ones
-		std::uint32_t cloudLightSamples = 6;         // samples toward the light per step, at doubling distances
+		float cloudLightErosion = 1.0f;              // > 0: near light samples read 3DCells_128 erosion so cloud billows shade one another
+		std::uint32_t cloudLightSamples = 6;         // samples toward the light per step, at geometric distances
 		float cloudLightStep = 0.05f;                // km to the first of them
 		float cloudSkyDirection = 1.0f;              // the sky light on a surface facing back along the view (L1 harmonics) over the sphere's mean
-		float cloudEdgeSharpness = 1.0f;             // how much narrower the edge's ramp is inside the solid bodies (1: the user's pick, 2026-12-01)
 		// How far the diffused light deep in a cloud turns to the sky light's colour: an art parameter (physically 0; W3.3 step 6).
 		// 0 since W3's switch-over (review item 9, 2026-12-06): the cloud deck's own light makes decks grey; 0.5 had been set
 		// to make them as grey as NAC's (2026-12-01).
 		float cloudDeepTint = 0.0f;
 		std::uint32_t cloudDebugView = 0;  // development views: 1 the optical depth toward the light, 2 the light alone, 3 the sky light alone, 4 the opacity, 5 single scattering, 6 multiple scattering
-		// The light model (2026-12-09; refs/cloud_lighting_plan_2026-12-09.md), after Nubis 2022: one low-frequency field (the
-		// uneroded density) drives the multiple scattering and the sky light's occlusion. The values are the quick iterations'
-		// pick (B4d, rounds 1-5), estimates chosen by eye, not fitted yet.
-		float cloudMsStrength = 3.0f;     // the multiple scattering's strength
-		float cloudMsSoftShadow = 0.25f;  // the multiple scattering's shadow: the optical depth toward the light times this
-		float cloudMsBackShare = 0.9f;    // the multiple scattering's phase: the backward lobe's share (HG -0.3 against HG 0.5)
-		float cloudProfileFull = 0.15f;   // the uneroded density at which the field counts as deep inside
-		float cloudAmbientAO = 0.5f;      // how much the field dims the sky light (1: Nubis 2022's sqrt(1 - field))
-		// Step 1 physically grounded cloud lighting toggle (off by default): 4-octave forward-biased multi-scattering
-		// (Wrenninge 2013 / Hillaire 2016 / UE 5.6, closed-deck limit from CloudDeck.h), 3.2 km light reach, ground-free
-		// upper sky ambient over per-cloud height, and UE 5.6-style downward column ground contribution.
-		bool cloudOctaveLighting = false;
-		// The W0 review's cloud shape kept for later (2026-12-02): from the parked WIP (1981995c), decided with the weather
-		// profiles' largest cloud sizes (W5). The other W0 fixes are part of the model.
-		bool fixCloudCellSize = false;  // a cloud's size averaged over the weather map's cells, not the strongest cell's
+		float cloudAmbientAO = 0.5f;       // how much 3D-eroded cloud solidity dims the sky light (1: Nubis 2022's sqrt(1 - field))
 		// Quality.
 		std::uint32_t skyViewSteps = 48;
 	};
@@ -171,21 +141,13 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudShadowStrength", "Cloud shadow strength", &Settings::cloudShadowStrength, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the clouds' opacity shadows the air."),
 			settings::Field{ "VolumetricInteriors", "Interior fog", &Settings::volumetricInteriors }.Help("Interiors get the volumetric fog from their lighting's fog, lit by local lights."),
 			settings::Field{ "InteriorFogDensity", "Interior fog density", &Settings::interiorFogDensity, {}, settings::Range{ 0.0f, 8.0f } }.Help("Scale of the interior fog's density."),
-			settings::Field{ "VolumetricClouds", "Volumetric clouds", &Settings::volumetricClouds }.Help("Ray-marched 3D clouds over the sky, their coverage, type and height following the weather's class (rain and snow too); radiation storms, dust and other tinted skies keep their 2D clouds."),
+			settings::Field{ "VolumetricClouds", "Volumetric clouds", &Settings::volumetricClouds }.Help("Ray-marched 3D volumetric low clouds beneath photographic middle and high cloud sheets, their coverage, height and wind following the weather description; radiation storms, dust and other tinted skies keep their 2D clouds."),
 			settings::Field{ "CloudCoverage", "Cloud coverage", &Settings::cloudCoverage, {}, settings::Range{ 0.0f, 2.0f } }.Help("Scale of the weather's cloud coverage."),
-			settings::Field{ "CloudShapeSize", "Cloud shape size", &Settings::cloudShapeSize, {}, settings::Range{ 1.0f, 40.0f } }.Help("Kilometres per tile of the shape noise."),
-			settings::Field{ "CloudDetailSize", "Cloud detail size", &Settings::cloudDetailSize, {}, settings::Range{ 0.1f, 4.0f } }.Help("Kilometres per tile of the edge noise."),
-			settings::Field{ "CloudDetail", "Cloud edge erosion", &Settings::cloudDetail, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much the edge noise eats into the clouds."),
-			settings::Field{ "CloudSteps", "Cloud ray-march steps", &Settings::cloudSteps, {}, settings::Range{ 16u, 256u } }.Help("Primary steps through the cloud layer along the horizon; steep rays, which cross it in a few kilometres, take down to half."),
-			settings::Field{ "CloudAmbient", "Cloud sky light", &Settings::cloudAmbient, {}, settings::Range{ 0.0f, 4.0f } }.Help("Scale of the sky's light on the clouds."),
-			settings::Field{ "CloudMultipleScattering", "Cloud multiple scattering (art)", &Settings::cloudMultipleScattering, {}, settings::Range{ 0.0f, 2.0f } }.Help("Art scale of the light scattered many times inside the clouds (1: the light model's own, Cloud multiple scattering strength): brighter, softer clouds above 1. A weather variable, so a weather or template can set its own."),
-			settings::Field{ "CloudNoiseBlur", "Cloud noise blur", &Settings::cloudNoiseBlur, {}, settings::Range{ 0.25f, 16.0f } }.Help("Width the cloud noise is filtered over, in pixels: higher is softer and steadier, lower is sharper and noisier."),
+			settings::Field{ "CloudSteps", "Cloud ray-march steps", &Settings::cloudSteps, {}, settings::Range{ 16u, 256u } }.Help("Controls perspective step growth through the volumetric cloud layer."),
+			settings::Field{ "CloudAmbient", "Cloud sky light", &Settings::cloudAmbient, {}, settings::Range{ 0.0f, 4.0f } }.Help("Scale of the upper-hemisphere sky light on the clouds."),
+			settings::Field{ "CloudMultipleScattering", "Cloud multiple scattering (art)", &Settings::cloudMultipleScattering, {}, settings::Range{ 0.0f, 2.0f } }.Help("Art scale of the light scattered many times inside the clouds (1: the physical 4-octave model): brighter, softer clouds above 1. A weather variable, so a weather or template can set its own."),
+			settings::Field{ "CloudNoiseBlur", "Cloud noise blur", &Settings::cloudNoiseBlur, {}, settings::Range{ 0.25f, 16.0f } }.Help("Width the cloud volumes are filtered over, in pixels: higher is softer and steadier, lower is sharper and noisier."),
 			settings::Field{ "CloudDistance", "Cloud distance", &Settings::cloudDistance, {}, settings::Range{ 10.0f, 200.0f } }.Help("Kilometres to the farthest traced cloud; they fade out before it."),
-			settings::Field{ "CloudBodies", "Cloud bodies", &Settings::cloudBodies, {}, settings::Range{ 0.0f, 1.0f } }.Help("Distinct clouds of varied size in groups, with clear sky between, flat bases and domed tops (1); 0 keeps the smooth coverage field."),
-			settings::Field{ "CloudBodyFill", "Cloud body fill", &Settings::cloudBodyFill, {}, settings::Range{ 0.2f, 0.8f } }.Help("How solid the clouds are inside: lower leaves more of the shape noise's billows and gaps, higher rounder, smoother clouds."),
-			settings::Field{ "CloudBodyTop", "Cloud body height", &Settings::cloudBodyTop, {}, settings::Range{ 0.3f, 1.5f } }.Help("Scale of the cloud tops."),
-			settings::Field{ "CloudFragments", "Cloud fragments", &Settings::cloudFragments, {}, settings::Range{ 0.0f, 2.0f } }.Help("The small broken clouds between the cloud bodies (cumulus humilis and fractus), from the shape noise at low coverage; 0 leaves clear sky between the bodies."),
-			settings::Field{ "CloudTypeProfiles", "Cloud type profiles", &Settings::cloudTypeProfiles, {}, settings::Range{ 0.0f, 1.0f } }.Help("Each cloud type's own vertical profile and shaping (flat-topped stratocumulus, smooth stratus sheets); 0 keeps the cumulus and stratocumulus profiles alone."),
 			settings::Field{ "CloudMidTexture", "Altocumulus photograph", &Settings::cloudMidTexture, {}, settings::Range{ 0u, 3u } }.Help("Which photograph the altocumulus layer takes: 0 Andes, 1 soft rows, 2 sheet, 3 thin."),
 			settings::Field{ "CloudHighShading", "High cloud photo shading", &Settings::cloudHighShading, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the photographs' own light and shade the high layers keep over the game's lighting."),
 			settings::Field{ "CloudAltostratusTexture", "Altostratus texture", &Settings::cloudAltostratusTexture, {}, settings::Range{ 0u, 1u } }.Help("0 a smooth grey sheet with faint waves, 1 a thinner sheet striated along the wind, blue where it is thinnest. Pictures by Seedream 5.5 looking straight up, made to tile by SkinTests/highcloud_photo.py."),
@@ -193,26 +155,17 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudCirrostratusTexture", "Cirrostratus texture", &Settings::cloudCirrostratusTexture, {}, settings::Range{ 0u, 1u } }.Help("0 an even veil (nebulosus), 1 a fibrous veil (fibratus). Pictures by Seedream 5.5 looking straight up, made to tile by SkinTests/highcloud_photo.py."),
 			settings::Field{ "CloudCirrocumulusTexture", "Cirrocumulus texture", &Settings::cloudCirrocumulusTexture, {}, settings::Range{ 0u, 1u } }.Help("0 even small grains, 1 grains in rows (undulatus). Pictures by Seedream 5.5 looking straight up, made to tile by SkinTests/highcloud_photo.py."),
 			settings::Field{ "CloudAccumulation", "Cloud temporal accumulation", &Settings::cloudAccumulation, {}, settings::Range{ 0.0f, 0.95f } }.Help("How much of the previous frames each traced texel keeps: higher averages away more of the march's noise (grain), too high smears moving clouds."),
-			settings::Field{ "CloudCurl", "Cloud edge swirl", &Settings::cloudCurl, {}, settings::Range{ 0.0f, 0.5f } }.Help("Kilometres the edge noise is swirled by (strongest at the base): breaks straight edges and adds turbulence; 0 leaves it off."),
-			settings::Field{ "CloudLightErosion", "Cloud light sample erosion", &Settings::cloudLightErosion, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much the light sees the cloud that is drawn: the cheap density samples toward the light take the edge noise's mean erosion, and the light samples within a lobe's size take the edge noise itself, so the lobes shade one another. Without it the light sees a fatter, smooth cloud whose outer shell shadows the lit faces too, and the clouds turn one even grey; 0 leaves it off."),
-			settings::Field{ "CloudLightSamples", "Cloud light samples", &Settings::cloudLightSamples, {}, settings::Range{ 3u, 12u } }.Help("Density samples toward the light at each step, at doubling distances: more reach farther or, with a shorter first step, resolve smaller lobes."),
-			settings::Field{ "CloudLightStep", "Cloud light first step", &Settings::cloudLightStep, {}, settings::Range{ 0.01f, 0.2f } }.Help("Kilometres to the first density sample toward the light; the others double it."),
-			settings::Field{ "CloudSkyDirection", "Cloud sky light direction", &Settings::cloudSkyDirection, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much the sky light follows the part of the sky a cloud's visible face looks at (it faces back toward you on average): clouds toward a low sun take the bluer sky behind you in their shadows, clouds with the sun behind you the bright sky around it; 0 takes the whole sky's mean."),
+			settings::Field{ "CloudLightErosion", "Cloud light sample erosion", &Settings::cloudLightErosion, {}, settings::Range{ 0.0f, 1.0f } }.Help("When above 0, near shadow samples within a billow's scale sample the 3D cell erosion so lobes shade one another while distant samples use mean erosion; 0 uses mean erosion past the first sample."),
+			settings::Field{ "CloudLightSamples", "Cloud light samples", &Settings::cloudLightSamples, {}, settings::Range{ 3u, 12u } }.Help("Density samples toward the light at each step, at geometric distances across the shadow reach."),
+			settings::Field{ "CloudLightStep", "Cloud light first step", &Settings::cloudLightStep, {}, settings::Range{ 0.01f, 0.2f } }.Help("Kilometres to the first density sample toward the light; subsequent steps grow geometrically out to 3.2 km."),
+			settings::Field{ "CloudSkyDirection", "Cloud sky light direction", &Settings::cloudSkyDirection, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much the sky light follows the part of the sky a cloud's visible face looks at (it faces back toward you on average): clouds toward a low sun take the bluer sky behind you in their shadows, clouds with the sun behind you the bright sky around it; 0 takes the upper hemisphere's mean."),
 			settings::Field{ "CloudDeepTint", "Cloud deep light colour", &Settings::cloudDeepTint, {}, settings::Range{ 0.0f, 1.0f } }.Help("How far the light diffused deep inside a cloud takes the colour of the sky light around it instead of the sun's: thick decks and the bases of large clouds go the grey of an overcast instead of the sun's warmth. 0 keeps the sun's colour throughout. An art parameter, not physics (weather framework W3.3 step 6): light scattered many times keeps the colour of the light that went in, the sun's and the sky's by their strength (the sky's comes in apart, as the clouds' sky light, and at noon the sun's diffused light outshines it tenfold), so physically this is 0 (the default since W3's switch-over; 0.5 had been set to make decks as grey as NAC's). A weather variable, so a weather or template can set its own."),
-			settings::Field{ "CloudEdgeSharpness", "Cloud edge sharpness", &Settings::cloudEdgeSharpness, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much narrower the clouds' edges are, from clear to opaque (up to a tenth of the noise's ramp): crisper outlines and lobes; less toward the base, whose wisps stay soft. 0 leaves the noise's ramp."),
 			settings::Field{ "CloudDebugView", "Cloud debug view", &Settings::cloudDebugView, {}, settings::Range{ 0u, 6u } }.Help("Development aid: 1 the optical depth toward the light (red within 2, green within 10, blue within 50), 2 the light alone (direct: single plus multiple scattering), 3 the sky light alone (indirect), 4 the opacity alone (an even grey cloud: the outline's sharpness), 5 the single scattering alone, 6 the multiple scattering alone; 0 off."),
-			settings::Field{ "CloudMsStrength", "Cloud multiple scattering strength", &Settings::cloudMsStrength, {}, settings::Range{ 0.0f, 4.0f } }.Help("The clouds' light scattered many times (Nubis 2022 style; the volumetric clouds and the middle and high sheets alike): this strength times how deep inside a cloud a point lies (a sheet: by its optical depth), times its own soft shadow and phase function. The light toward the sun is sampled at each segment's jittered middle and its single scattering takes plain Beer's law; under a closed deck, and in the veils of altostratus and cirrostratus, the shadow turns to a slab's two-stream transmittance. An estimate chosen by eye (2026-12-09), not fitted."),
-			settings::Field{ "CloudMsSoftShadow", "Cloud multiple scattering shadow", &Settings::cloudMsSoftShadow, {}, settings::Range{ 0.0f, 1.0f } }.Help("The multiple scattering's shadow takes the optical depth toward the light times this (smaller: the light reaches deeper)."),
-			settings::Field{ "CloudMsBackShare", "Cloud multiple scattering backward share", &Settings::cloudMsBackShare, {}, settings::Range{ 0.0f, 1.0f } }.Help("The multiple scattering's phase function, the backward lobe's share (HG -0.3; the rest HG 0.5). Higher: brighter faces with the sun behind you."),
-			settings::Field{ "CloudProfileFull", "Cloud deep inside at", &Settings::cloudProfileFull, {}, settings::Range{ 0.05f, 1.0f } }.Help("The volumetric clouds: the uneroded density at which a point counts as deep inside a cloud (the field saturates): lower, more of a cloud's body takes the multiple scattering and dims the sky light."),
-			settings::Field{ "CloudAmbientAO", "Cloud sky light occlusion", &Settings::cloudAmbientAO, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much the field dims the sky light inside a cloud (1: sqrt(1 - field), Nubis 2022): darker cores and bases; 0 dims it by height only."),
-			settings::Field{ "CloudOctaveLighting", "Multi-scattering octave lighting (Step 1)", &Settings::cloudOctaveLighting }.Help("Review toggle: replaces B4d's 90%-backward single MS term with 4 forward-biased multi-scattering octaves (Wrenninge 2013 / Hillaire 2016 / UE 5.6, closed-deck limit matching CloudDeck.h), 3.2 km light reach, ground-free upper-hemisphere sky ambient over each cloud's own height, and downward-marched ground bounce as the sole ground light source."),
-			settings::Field{ "CloudDetailFine", "Cloud fine detail", &Settings::cloudDetailFine, {}, settings::Range{ 0.0f, 1.0f } }.Help("A finer octave of the edge noise (a third of its tile) mixed into the erosion: texture within the lobes; it fades out with distance. 0 leaves it out."),
+			settings::Field{ "CloudAmbientAO", "Cloud sky light occlusion", &Settings::cloudAmbientAO, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much 3D-eroded cloud solidity dims the sky light inside a cloud (1: sqrt(1 - solidity), Nubis 2022): darker cores and underside crevices; 0 dims it by height only."),
 			settings::Field{ "CloudResolution", "Cloud resolution", &Settings::cloudResolution, {}, settings::Range{ 0u, 1u } }.Help("0: the clouds accumulate at half the screen's resolution (traced at a quarter); 1: at the full resolution (traced at half), sharper and about four times the trace's cost."),
 			settings::Field{ "CloudFreeze", "Freeze the clouds", &Settings::cloudFreeze }.Help("Development aid: the clouds stop drifting with the wind and stay the same between captures."),
 			settings::Field{ "CloudCapture", "Capture cloud frames", &Settings::cloudCapture, {}, settings::Range{ 0u, 999999u } }.Help("Development aid: each new value copies the next 16 consecutive frames of the clouds' history, its opacity and the trace to Documents/My Games/Fallout4/F4SE/FO4CommunityShaders/captures/clouds/<value> as raw half floats, with a manifest (the motion tests read them); 0 off."),
 			settings::Field{ "CloudReplaceLayers", "Replace the 2D clouds", &Settings::cloudReplaceLayers }.Help("Where the volumetric clouds draw, the weather's 2D cloud layers fade out and the surfaces take the volumetric clouds' shadows (through Cloud Shadows)."),
-			settings::Field{ "FixCloudCellSize", "Fix: cloud sizes blend between cells", &Settings::fixCloudCellSize }.Help("Review toggle (W0, cloud shapes): a cloud's size, which sets how deep its body is and how it is shaped, is averaged over the weather map's overlapping cells, weighted by their strength, instead of taken from the strongest cell alone. Off, the size jumps where two cells' strengths cross, which can step a cloud that spans both into blocks with straight sides (seen with per-weather limits on the largest clouds); with the default coverage only some outlines change. The weather map is rebuilt when this changes."),
 			settings::Field{ "SkyViewSteps", "Sky-view steps", &Settings::skyViewSteps, {}, settings::Range{ 8u, 64u } }.Help("Ray-march steps of the per-frame sky-view LUT.") }
 	};
 
@@ -220,16 +173,14 @@ namespace cs::features::atmosphere
 	// user reviewed on 2026-12-03 in SkinTests/refs/weather_overrides_list.md): looks that change with the weather and
 	// blend smoothly through a transition. Not quality or cost, development, interiors, calibration, what would move the sun
 	// or rescale the noise in a transition, nor what the clouds block already sets per weather.
-	inline constexpr std::array<std::string_view, 20> kWeatherVariables{
+	inline constexpr std::array<std::string_view, 13> kWeatherVariables{
 		// Sky, sun and atmosphere.
 		"SkyBrightness", "SunGlare", "Haze", "GroundAlbedo",
 		// Fog and volumetric light.
 		"FogDensity",
 		"VolumetricNoise", "NativeGodrays", "LocalLightScattering", "CloudShadowStrength",
-		// The clouds' shape, edges and the altocumulus photograph.
-		"CloudBodyFill", "CloudBodyTop", "CloudFragments", "CloudDetail", "CloudCurl", "CloudEdgeSharpness", "CloudDetailFine", "CloudMidTexture",
-		// The clouds' brightness and colour.
-		"CloudAmbient", "CloudMultipleScattering", "CloudDeepTint"
+		// The altocumulus photograph and the clouds' brightness and colour.
+		"CloudMidTexture", "CloudAmbient", "CloudMultipleScattering", "CloudDeepTint"
 	};
 
 	// The weather variables' kinds (weather framework W3.7, weather::VariableKind; SkinTests/refs/w3_design.md section 十三).
