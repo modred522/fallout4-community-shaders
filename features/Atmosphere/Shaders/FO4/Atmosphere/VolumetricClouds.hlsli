@@ -21,8 +21,13 @@ cbuffer VolumetricClouds : register(b0)
 	// xy sheet weather map offset (km, wind), zw UDS horizontal tile offset (normalized [0, 1)).
 	float4 CloudWind;
 	// UDS 3D volumetric cloud state: x calibrated FinalDensity (0..2.05; 0 when .uvol textures are absent),
-	// y optical similarity scale (cloudBase / 0.6 km), z FormationVolume Z-evolution [0, 1), w 3DCells vertical roll [0, 1).
+	// y fixed reference scale (1.4 / 0.6 km so LowBase transitions never zoom the horizontal map), z FormationVolume
+	// Z-evolution [0, 1), w 3DCells vertical roll [0, 1).
 	float4 CloudUds;
+	// UDS 3D morphology overrides (all linearly blendable across weather transitions with zero UV zoom):
+	// x 3DCells_128 erosion intensity (default 1.2), y 3D_Cells_32 HF wisps amount (default 0.24),
+	// z Floor Variation multiplier (default 1.0), w Macro Variation gain (default 0.16).
+	float4 CloudUdsShape;
 	// x primary steps, y light samples, z first light step (km), w the multiple scattering's art scale.
 	float4 CloudMarch;
 	// xyz camera position (km, absolute world), w opacity (weathers that keep their authored sky fade the clouds out).
@@ -110,18 +115,18 @@ namespace Clouds
 		const float alt = saturate(a_height);
 		const float formMip = max(log2(max(a_footprint, 1e-4) * 256.0 / cloudsScale), 0.0);
 		const float2 form = UdsFormationVolume.SampleLevel(CloudWrapSampler, float3(uv, CloudUds.z), formMip);
-		// UDS Current Volumetric Cloud Macro Variation: 0.16 ramped in over coverage 0..0.3, out over 1.75..1.95;
-		// UE MaterialExpressionSine has Period = 1.0 (sin(x * 2 * PI)) over Macro Scale 1.3 * 1.35.
-		const float macroGain = 0.16 * saturate(baseDensity / 0.3) * (1.0 - saturate((baseDensity - 1.75) / 0.2));
+		// UDS Current Volumetric Cloud Macro Variation: CloudUdsShape.w (default 0.16) ramped in over coverage 0..0.3,
+		// out over 1.75..1.95; UE MaterialExpressionSine has Period = 1.0 (sin(x * 2 * PI)) over Macro Scale 1.3 * 1.35.
+		const float macroGain = CloudUdsShape.w * saturate(baseDensity / 0.3) * (1.0 - saturate((baseDensity - 1.75) / 0.2));
 		const float2 mSin = sin(frac(uv / (1.3 * 1.35)) * (2.0 * PI));
 		const float finalDensity = clamp(baseDensity + mSin.x * mSin.y * macroGain, -0.2, 3.0);
 		const float oneMinus = 1.0 - finalDensity / 6.5;
 		const float threshold = oneMinus * oneMinus * oneMinus - 0.25;
 		[branch] if (form.x <= threshold) return 0.0;
 		const float formCarved = saturate(form.x - threshold) / max(1.0 - threshold, 1e-4);
-		// UDS Floor Variation (Base 0.1 -> Overcast 0.8, height multiplier 0.8; no sun-angle flattening so geometry is physical):
-		// lerp(alt, 1.0, -(pow(3DForm.b, 2) * fv)) = alt - (1 - alt) * form.y^2 * fv.
-		const float fv = lerp(0.1, 0.8, saturate(finalDensity - 1.5)) * 0.8;
+		// UDS Floor Variation (Base 0.1 -> Overcast 0.8, height multiplier 0.8, scaled by CloudUdsShape.z; no sun-angle
+		// flattening so geometry is physical): alt - (1 - alt) * form.y^2 * fv.
+		const float fv = lerp(0.1, 0.8, saturate(finalDensity - 1.5)) * 0.8 * CloudUdsShape.z;
 		const float floorVarLevel = saturate(alt - (1.0 - alt) * (form.y * form.y * fv));
 		a_floorVarLevel = floorVarLevel;
 		const float3 profile = UdsCloudProfile.SampleLevel(LinearSampler, float2(saturate(finalDensity / 3.0), 1.0 - floorVarLevel), 0).rgb;
@@ -142,14 +147,14 @@ namespace Clouds
 		const float2 baseUV = a_world.xy / cloudsScale + CloudWind.zw;
 		const float baseMip = max(log2(max(a_footprint * 2.0, 1e-4) * 256.0 / cloudsScale), 0.0);
 		const float2 form0 = UdsFormationVolume.SampleLevel(CloudWrapSampler, float3(baseUV, CloudUds.z), baseMip);
-		const float macroGain = 0.16 * saturate(baseDensity / 0.3) * (1.0 - saturate((baseDensity - 1.75) / 0.2));
+		const float macroGain = CloudUdsShape.w * saturate(baseDensity / 0.3) * (1.0 - saturate((baseDensity - 1.75) / 0.2));
 		const float2 mSin0 = sin(frac(baseUV / (1.3 * 1.35)) * (2.0 * PI));
 		const float fd0 = clamp(baseDensity + mSin0.x * mSin0.y * macroGain, -0.2, 3.0);
 		const float om0 = 1.0 - fd0 / 6.5;
 		const float th0 = om0 * om0 * om0 - 0.25;
 		const float fc0 = saturate(form0.x - th0) / max(1.0 - th0, 1e-4);
-		const float fv0 = lerp(0.1, 0.8, saturate(fd0 - 1.5)) * 0.8;
-		const float extScaleBase = (10000.0 / (a_thickness / 0.7)) * saturate(CloudWeather.z / 200.0);
+		const float fv0 = lerp(0.1, 0.8, saturate(fd0 - 1.5)) * 0.8 * CloudUdsShape.z;
+		const float extScaleBase = (10000.0 / (a_thickness / 0.7)) * clamp(CloudWeather.z / 200.0, 0.0, 3.0);
 		float depth = 0.0;
 		float prevG = 0.0;
 		[unroll] for (int g = 1; g <= 3; ++g)
@@ -162,7 +167,7 @@ namespace Clouds
 			const float fvl = saturate(h - (1.0 - h) * (form0.y * form0.y * fv0));
 			const float3 prof = UdsCloudProfile.SampleLevel(LinearSampler, float2(saturate(fd0 / 3.0), 1.0 - fvl), 0).rgb;
 			const float cons = saturate(fc0 - (1.0 - prof.r));
-			const float cheapShape = max(cons - 0.1474 * (1.2 * prof.b), 0.0);
+			const float cheapShape = max(cons - 0.1474 * (CloudUdsShape.x * prof.b), 0.0);
 			depth += cheapShape * extScaleBase * (prof.g * prof.g * prof.g) * segG;
 		}
 		return depth;
@@ -181,12 +186,13 @@ namespace Clouds
 		const float thickness = max(CloudShell.y - CloudShell.x, 0.3);
 		const float g3 = profile.g * profile.g * profile.g;
 		// UDS Extinction Scale 10.0 / m (= 10000 / km) divided by thickness / 0.7 km conserves vertical optical depth tau,
-		// scaled by Description.lowDensity relative to cumulus reference 200 / km, and normalized by CloudWeather.z.
-		const float extNorm = (10000.0 / (thickness / 0.7)) * g3 * saturate(CloudWeather.z / 200.0) / max(CloudWeather.z, 1.0);
+		// scaled by Description.lowDensity relative to cumulus reference 200 / km (up to 3x = 600 / km for dense overcast/rain),
+		// and normalized by CloudWeather.z.
+		const float extNorm = (10000.0 / (thickness / 0.7)) * g3 * clamp(CloudWeather.z / 200.0, 0.0, 3.0) / max(CloudWeather.z, 1.0);
 		[branch] if (a_cheap)
 		{
 			// Mean 3D erosion over 3DCells_128: measured mean(r^3) = 0.1474 (build_uds_assets_and_calib.py).
-			const float cheapShape = max(cons - 0.1474 * (1.2 * profile.b), 0.0);
+			const float cheapShape = max(cons - 0.1474 * (CloudUdsShape.x * profile.b), 0.0);
 			return cheapShape * extNorm;
 		}
 		// UDS Volumetric_Clouds_Extinction: 3D Noise Scale High = (1200000/9 * 0.9) * (1, 1, 0.58) cm = (1.2, 1.2, 0.696) km * scale.
@@ -195,11 +201,11 @@ namespace Clouds
 		const float3 uvw3D = float3(a_position.xy / noiseScale.xy + CloudWind.zw * 10.0, (a_position.z - CloudShell.x) / noiseScale.z + CloudUds.w);
 		const float cellMip = max(log2(max(a_footprint, 1e-4) * 128.0 / noiseScale.x), 0.0);
 		const float3 mainRGB = UdsCells128.SampleLevel(CloudWrapSampler, uvw3D, cellMip).rgb;
-		const float r3 = mainRGB.r * mainRGB.r * mainRGB.r;  // 3D Erosion Power = 3.0
-		float shape = cons - r3 * (1.2 * profile.b);         // 3D Erosion Intensity = 1.2, Minimum Erosion = 0.0
+		const float r3 = mainRGB.r * mainRGB.r * mainRGB.r;       // 3D Erosion Power = 3.0
+		float shape = cons - r3 * (CloudUdsShape.x * profile.b);  // 3D Erosion Intensity (default 1.2)
 		// Verbatim UDS Custom HLSL "Sample HF Noise" on 3D_Cells_32 (primary visible rays only: a_fine).
-		// Skip whenever 3DCells_128 already eroded shape below -0.15 (HF can add at most +0.12, so result cannot turn positive).
-		[branch] if (a_fine && shape > -0.15)
+		// Skip whenever wisps == 0 or 3DCells_128 already eroded shape below -0.6 * wisps (HF cannot lift shape above 0).
+		[branch] if (a_fine && CloudUdsShape.y > 1e-4 && shape > -0.6 * CloudUdsShape.y)
 		{
 			const float distKm = length(a_position - float3(CloudCamera.xy, max(CloudCamera.z, 0.0)));
 			float octaves = min((1.3 * scale / max(distKm, 0.05)) / max(g_vFovRad, 0.2), 2.0);
@@ -216,7 +222,7 @@ namespace Clouds
 					hfUVW *= 2.0;
 					octaves -= 1.0;
 				}
-				shape += (hfResult - 0.55) * (0.24 * mainRGB.b);  // High Frequency Noise Amount = 0.24
+				shape += (hfResult - 0.55) * (CloudUdsShape.y * mainRGB.b);  // High Frequency Noise Amount (default 0.24)
 			}
 		}
 		// Unscaled camera-near fade (50..550 m) prevents stepping when flying into a cloud without softening overhead bases.

@@ -633,6 +633,7 @@ namespace cs::features::atmosphere
 			.weather = { a_inputs.coverage, a_inputs.type, a_inputs.extinction, 32.0f },
 			.wind = { a_inputs.windX, a_inputs.windY, a_inputs.udsPosX, a_inputs.udsPosY },
 			.uds = { udsLoaded ? a_inputs.udsDensity : 0.0f, a_inputs.udsScale, a_inputs.udsEvolutionZ, a_inputs.udsVerticalUV },
+			.udsShape = { a_inputs.udsErosion, a_inputs.udsWisps, a_inputs.udsFloorVariation, a_inputs.udsMacroVariation },
 			.march = { a_inputs.steps, a_inputs.lightSamples, a_inputs.lightStep, a_inputs.multipleScattering },
 			.camera = { a_inputs.cameraX, a_inputs.cameraY, a_inputs.cameraZ, a_inputs.opacity },
 			.phase = { a_inputs.phase[0], a_inputs.phase[1], a_inputs.phase[2], a_inputs.phase[3] },

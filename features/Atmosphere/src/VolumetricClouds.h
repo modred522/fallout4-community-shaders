@@ -45,8 +45,12 @@ namespace cs::features::atmosphere
 		float skyDirection = 1.0f;                    // the view-facing sky light's share
 		float deepTint = 0.0f;                        // the deep diffused light's turn to the sky light's colour
 		float ambientAO = 0.5f;                       // sky light occlusion (Nubis 2022 sqrt(1 - field))
-		float udsScale = 1.0f;                        // UDS optical similarity scale (cloudBase / 0.6 km)
+		float udsScale = 1.0f;                        // UDS horizontal reference scale (fixed at 1.4 / 0.6 km)
 		float udsDensity = 0.0f;                      // UDS FinalDensity (0..2.05) mapped from Description coverage
+		float udsErosion = 1.2f;                      // UDS 3DCells_128 erosion intensity (default 1.2)
+		float udsWisps = 0.24f;                       // UDS 3D_Cells_32 HF wisps amount (default 0.24)
+		float udsFloorVariation = 1.0f;               // multiplier on UDS Floor Variation (default 1.0)
+		float udsMacroVariation = 0.16f;              // UDS Macro Variation gain (default 0.16)
 		float udsPosX = 0.0f, udsPosY = 0.0f, udsEvolutionZ = 0.0f, udsVerticalUV = 0.0f;
 		bool lowSunShadows = false;   // the surfaces' shadows down to the horizon (while the model lights the ground)
 		std::uint32_t capture = 0;    // development: a new value captures the next frames (CloudCapture)

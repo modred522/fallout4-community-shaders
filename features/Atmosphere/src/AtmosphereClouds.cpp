@@ -84,9 +84,11 @@ namespace cs::features
 		const float delta = timer ? (std::max)(timer->realTimeDelta, 0.0f) : 0.0f;
 		// The description's wind at the clouds' base, blended through the transition. The map shifts against the wind, so
 		// the clouds drift with it; wrapped to the map's tile.
-		// UDS optical similarity scale (Ultra_Dynamic_Sky.uasset: Bottom Altitude 0.6 km, Clouds Scale 12 km, 3D Noise Z 0.696 km)
-		// keeps angular cloud size, 3D billow scale, and drift angular speed invariant under Description.lowBase.
-		const float udsScale = std::clamp(_inputs.cloudBase / 0.6f, 0.5f, 6.0f);
+		// Fixed UDS horizontal reference scale (1.4 km standard cumulus base / UDS 0.6 km native base) keeps cloud
+		// horizontal map coordinates stationary across weather transitions when LowBase changes (no sky "zooming"),
+		// while LowBase and LowThickness still independently move cloud altitude and thickness.
+		constexpr float kUdsReferenceScale = 1.4f / 0.6f;
+		const float evolution = std::clamp(_settings.cloudEvolution, 0.0f, 3.0f);
 		{
 			const auto description = cs::weather::CurrentDescription();
 			const float speed = cs::weather::WindAt(description, description.lowBase) * 0.001f;  // km/s
@@ -96,14 +98,14 @@ namespace cs::features
 			// UDS 3D cloud dynamics (Increment Cloud Movement Cache + Cloud Texture Velocity): horizontal drift in
 			// normalized tile units, FormationVolume Z-evolution at ratio (0.7/100)/0.02 = 0.35 of horizontal tile drift,
 			// and 3DCells vertical convection roll at 0.25 of horizontal displacement (minimum gentle drift 6 m/s matching
-			// UDS UDW Wind Multiplier floor 0.05).
+			// UDS UDW Wind Multiplier floor 0.05), scaled by CloudEvolution.
 			const float udsSpeed = (std::max)(speed, 0.006f);
 			const float dDist = udsSpeed * delta;
-			const float dUV = dDist / (12.0f * udsScale);
+			const float dUV = dDist / (12.0f * kUdsReferenceScale);
 			_udsPosX = Wrap01(_udsPosX - std::sin(angle) * dUV);
 			_udsPosY = Wrap01(_udsPosY - std::cos(angle) * dUV);
-			_udsEvolutionZ = Wrap01(_udsEvolutionZ + 0.35f * dUV);
-			_udsVerticalUV = Wrap01(_udsVerticalUV - (0.25f * dDist) / (0.696f * udsScale));
+			_udsEvolutionZ = Wrap01(_udsEvolutionZ + 0.35f * dUV * evolution);
+			_udsVerticalUV = Wrap01(_udsVerticalUV - (0.25f * dDist * evolution) / (0.696f * kUdsReferenceScale));
 			// Frozen for comparisons: the same clouds in every capture.
 			if (_settings.cloudFreeze) {
 				_cloudWindX = 0.0f;
@@ -157,8 +159,12 @@ namespace cs::features
 		inputs.lightStep = std::clamp(_settings.cloudLightStep, 0.01f, 0.2f);
 		inputs.debugView = static_cast<float>((std::min)(_settings.cloudDebugView, 6u));
 		inputs.ambientAO = std::clamp(_settings.cloudAmbientAO, 0.0f, 1.0f);
-		inputs.udsScale = udsScale;
+		inputs.udsScale = kUdsReferenceScale;
 		inputs.udsDensity = UdsDensityFromCoverage(inputs.coverage);
+		inputs.udsErosion = std::clamp(_settings.cloudErosion, 0.1f, 2.0f);
+		inputs.udsWisps = std::clamp(_settings.cloudWisps, 0.0f, 0.6f);
+		inputs.udsFloorVariation = std::clamp(_settings.cloudFloorVariation, 0.0f, 2.5f);
+		inputs.udsMacroVariation = std::clamp(_settings.cloudMacroVariation, 0.0f, 0.5f);
 		inputs.udsPosX = _udsPosX;
 		inputs.udsPosY = _udsPosY;
 		inputs.udsEvolutionZ = _udsEvolutionZ;

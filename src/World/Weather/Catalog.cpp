@@ -111,7 +111,11 @@ namespace cs::weather
 				target = a_entry.blocks[name].as_table();
 			}
 			for (const auto& [field, value] : *block) {
-				if (value.is_table() || value.is_array()) {
+				// Allow scalar values and flat scalar arrays (e.g. Float3 RGB gains like ShadowsGain = [1.0, 1.0, 1.0]);
+				// nested tables and nested arrays are rejected.
+				const auto* arr = value.as_array();
+				const bool flatArray = arr && std::ranges::none_of(*arr, [](const toml::node& a_item) { return a_item.is_table() || a_item.is_array(); });
+				if (value.is_table() || (arr && !flatArray)) {
 					_warnings.push_back(std::format("{}: {}.{}.{}: skipped, expected a value", a_pack, a_where, name, field.str()));
 					continue;
 				}

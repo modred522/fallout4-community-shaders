@@ -81,6 +81,13 @@ namespace cs::features::atmosphere
 		bool cloudReplaceLayers = true;  // the volumetric clouds replace the weather's 2D layers and their shadows
 		bool cloudFreeze = false;        // development: the clouds hold still (the same clouds in every capture)
 		std::uint32_t cloudCapture = 0;  // development: each new value writes the next 16 frames of the clouds' history to disk
+		// UDS 3D volumetric low-cloud morphology and dynamics (Ultra_Dynamic_Sky.uasset defaults; all linearly blendable across
+		// weather transitions with zero horizontal UV zoom).
+		float cloudErosion = 1.2f;          // UDS 3D Erosion Intensity (3DCells_128 r^3 erosion multiplier)
+		float cloudWisps = 0.24f;           // UDS High Frequency Noise Amount (3D_Cells_32 2-octave billow wisps)
+		float cloudFloorVariation = 1.0f;   // multiplier on UDS Floor Variation (0.1..0.8 * 0.8)
+		float cloudMacroVariation = 0.16f;  // UDS Macro Variation gain (large-scale coverage wave)
+		float cloudEvolution = 1.0f;        // multiplier on UDS FormationVolume Z-evolution and 3DCells vertical convection roll
 		// The high cloud layers (photographic textures, Data/Shaders/FO4/Atmosphere/HighClouds).
 		std::uint32_t cloudMidTexture = 1;  // which altocumulus photograph (1, soft rows: the user's pick on 2026-11-30)
 		float cloudHighShading = 0.6f;      // how much of the photographs' own shading lies over the lighting
@@ -148,6 +155,11 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudMultipleScattering", "Cloud multiple scattering (art)", &Settings::cloudMultipleScattering, {}, settings::Range{ 0.0f, 2.0f } }.Help("Art scale of the light scattered many times inside the clouds (1: the physical 4-octave model): brighter, softer clouds above 1. A weather variable, so a weather or template can set its own."),
 			settings::Field{ "CloudNoiseBlur", "Cloud noise blur", &Settings::cloudNoiseBlur, {}, settings::Range{ 0.25f, 16.0f } }.Help("Width the cloud volumes are filtered over, in pixels: higher is softer and steadier, lower is sharper and noisier."),
 			settings::Field{ "CloudDistance", "Cloud distance", &Settings::cloudDistance, {}, settings::Range{ 10.0f, 200.0f } }.Help("Kilometres to the farthest traced cloud; they fade out before it."),
+			settings::Field{ "CloudErosion", "Cloud 3D erosion", &Settings::cloudErosion, {}, settings::Range{ 0.1f, 2.0f } }.Help("Strength of the 3DCells_128 billow erosion (UDS 3D Erosion Intensity, default 1.2): lower keeps denser, smoother stratiform sheets; higher carves broken, billowing cumulus."),
+			settings::Field{ "CloudWisps", "Cloud fine wisps", &Settings::cloudWisps, {}, settings::Range{ 0.0f, 0.6f } }.Help("Strength of the distance-adaptive 3D_Cells_32 high-frequency wisps (UDS High Frequency Noise Amount, default 0.24): lower for smooth overcast/stratus, higher for fluffy convective edges."),
+			settings::Field{ "CloudFloorVariation", "Cloud base unevenness", &Settings::cloudFloorVariation, {}, settings::Range{ 0.0f, 2.5f } }.Help("Multiplier on UDS Floor Variation (default 1.0): 0 gives flat condensation bases, higher creates uneven, hanging storm/scud cloud bases."),
+			settings::Field{ "CloudMacroVariation", "Cloud macro variation", &Settings::cloudMacroVariation, {}, settings::Range{ 0.0f, 0.5f } }.Help("Large-scale coverage wave amplitude (UDS Macro Variation, default 0.16): higher creates alternating thick cloud banks and clearer sky breaks."),
+			settings::Field{ "CloudEvolution", "Cloud 3D evolution speed", &Settings::cloudEvolution, {}, settings::Range{ 0.0f, 3.0f } }.Help("Multiplier on UDS 3D shape evolution (FormationVolume Z-drift) and vertical billow convection roll (default 1.0): lower for calm clear skies, higher for churning storms."),
 			settings::Field{ "CloudMidTexture", "Altocumulus photograph", &Settings::cloudMidTexture, {}, settings::Range{ 0u, 3u } }.Help("Which photograph the altocumulus layer takes: 0 Andes, 1 soft rows, 2 sheet, 3 thin."),
 			settings::Field{ "CloudHighShading", "High cloud photo shading", &Settings::cloudHighShading, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the photographs' own light and shade the high layers keep over the game's lighting."),
 			settings::Field{ "CloudAltostratusTexture", "Altostratus texture", &Settings::cloudAltostratusTexture, {}, settings::Range{ 0u, 1u } }.Help("0 a smooth grey sheet with faint waves, 1 a thinner sheet striated along the wind, blue where it is thinnest. Pictures by Seedream 5.5 looking straight up, made to tile by SkinTests/highcloud_photo.py."),
@@ -173,25 +185,29 @@ namespace cs::features::atmosphere
 	// user reviewed on 2026-12-03 in SkinTests/refs/weather_overrides_list.md): looks that change with the weather and
 	// blend smoothly through a transition. Not quality or cost, development, interiors, calibration, what would move the sun
 	// or rescale the noise in a transition, nor what the clouds block already sets per weather.
-	inline constexpr std::array<std::string_view, 13> kWeatherVariables{
+	inline constexpr std::array<std::string_view, 24> kWeatherVariables{
 		// Sky, sun and atmosphere.
 		"SkyBrightness", "SunGlare", "Haze", "GroundAlbedo",
 		// Fog and volumetric light.
 		"FogDensity",
 		"VolumetricNoise", "NativeGodrays", "LocalLightScattering", "CloudShadowStrength",
-		// The altocumulus photograph and the clouds' brightness and colour.
-		"CloudMidTexture", "CloudAmbient", "CloudMultipleScattering", "CloudDeepTint"
+		// UDS low-cloud 3D morphology and dynamics (linearly blendable across transitions, zero UV zoom).
+		"CloudErosion", "CloudWisps", "CloudFloorVariation", "CloudMacroVariation", "CloudEvolution",
+		// Middle and high cloud genus texture choices.
+		"CloudMidTexture", "CloudAltostratusTexture", "CloudCirrusTexture", "CloudCirrostratusTexture", "CloudCirrocumulusTexture",
+		// Cloud brightness, occlusion and colour.
+		"CloudAmbient", "CloudAmbientAO", "CloudMultipleScattering", "CloudDeepTint", "CloudHighShading"
 	};
 
 	// The weather variables' kinds (weather framework W3.7, weather::VariableKind; SkinTests/refs/w3_design.md section 十三).
 	// Art: named scales and looks, each acting in one place (UE's SkyAtmosphere Art Direction): the sky's radiance (its
 	// SkyLuminanceFactor), the sun's glare billboard, the haze and fog amounts over the description's visibility (its
 	// AerialPespectiveViewDistanceScale), the sky's light on the clouds and their multiple scattering, their deep light's
-	// colour, the clouds' shadows in the air, the game's godrays, the fog's noise and the lamps' scattering in it (a
-	// light's VolumetricScatteringIntensity). The rest are the physical model's own parameters: the ground's albedo and
-	// the volumetric clouds' shape and phase. (The old paths the W3 model chain replaced went with W3's switch-over.)
-	inline constexpr std::array<std::string_view, 11> kWeatherArtVariables{
-		"SkyBrightness", "SunGlare", "Haze", "FogDensity", "CloudAmbient", "CloudMultipleScattering", "CloudDeepTint", "CloudShadowStrength",
+	// colour, the high cloud photos' own shading, the clouds' shadows in the air, the game's godrays, the fog's noise and
+	// the lamps' scattering in it (a light's VolumetricScatteringIntensity). The rest are the physical model's own
+	// parameters: ground albedo, UDS 3D cloud morphology/dynamics, cloud interior AO, and the upper cloud textures.
+	inline constexpr std::array<std::string_view, 12> kWeatherArtVariables{
+		"SkyBrightness", "SunGlare", "Haze", "FogDensity", "CloudAmbient", "CloudMultipleScattering", "CloudDeepTint", "CloudHighShading", "CloudShadowStrength",
 		"NativeGodrays", "VolumetricNoise", "LocalLightScattering"
 	};
 }

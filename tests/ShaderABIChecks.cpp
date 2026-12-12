@@ -708,7 +708,7 @@ namespace
 			return error;
 		using Trace = CloudTraceConstants;
 		const ABIField trace[]{ ABI_AS(Trace, viewport, "CloudViewport"), ABI_AS(Trace, shell, "CloudShell"), ABI_AS(Trace, weather, "CloudWeather"),
-			ABI_AS(Trace, wind, "CloudWind"), ABI_AS(Trace, uds, "CloudUds"), ABI_AS(Trace, march, "CloudMarch"), ABI_AS(Trace, camera, "CloudCamera"),
+			ABI_AS(Trace, wind, "CloudWind"), ABI_AS(Trace, uds, "CloudUds"), ABI_AS(Trace, udsShape, "CloudUdsShape"), ABI_AS(Trace, march, "CloudMarch"), ABI_AS(Trace, camera, "CloudCamera"),
 			ABI_AS(Trace, phase, "CloudPhase"), ABI_AS(Trace, lighting, "CloudLighting"), ABI_AS(Trace, shade, "CloudShade"), ABI_AS(Trace, temporal, "CloudTemporal"),
 			ABI_AS(Trace, shadowMap, "CloudShadowMapView"), ABI_AS(Trace, options, "CloudOptions"), ABI_AS(Trace, sheets, "CloudSheets"),
 			ABI_AS(Trace, middleGenera, "CloudMiddleGenera"), ABI_AS(Trace, highGenera, "CloudHighGenera"), ABI_AS(Trace, upperGenera, "CloudUpperGenera"), ABI_AS(Trace, iceGenera, "CloudIceGenera") };

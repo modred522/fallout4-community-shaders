@@ -404,6 +404,9 @@ namespace cs::features
 		const bool interior = moment.interior;
 		const auto evaluated = cs::weather::Evaluate(_weather, _settings);
 		_frame = pp::Resolve(evaluated, { .interior = interior, .day = interior ? 1.0f : DayWeight(moment, evaluated.dayFromClimate) });
+		// Preserve per-weather BloomIntensity overrides over built-in Look presets (Normalize already sets _settings.bloomIntensity
+		// to the look's bloom when no weather overrides it).
+		_frame.values.bloomIntensity = evaluated.bloomIntensity;
 		const auto& values = _frame.values;
 		// The first frame after a load meters afresh, and so does auto exposure switched back on; loading screens and the
 		// main menu are not metered (only a pending reset, so the first frame ever has a level).

@@ -447,10 +447,11 @@ namespace cs::features::post_processing
 			settings::Field{ "GameFade", "Imagespace fade", &Settings::gameFade, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's fades to a color apply.") }
 	};
 
-	// The settings a weather may override (the "postprocessing" block): each weather's own grading, as ENB's weather
-	// settings give it. Not the metering, the night and interior settings, the local exposure, the lens nor the LUT file.
-	inline constexpr std::array<std::string_view, 9> kWeatherVariables{
-		"ExposureCompensation", "Temperature", "Tint", "Saturation", "Vibrance", "Contrast", "CreativeLutStrength", "GameCinematic", "GameTint"
+	// The settings a weather may override (the "postprocessing" block): each weather's own grading, three-way tonal
+	// gains, bloom and veiling glare strength. Not metering, night/interior offsets, local exposure, nor the LUT file.
+	inline constexpr std::array<std::string_view, 14> kWeatherVariables{
+		"ExposureCompensation", "Temperature", "Tint", "Saturation", "Vibrance", "Contrast", "ShadowsGain", "MidtonesGain", "HighlightsGain", "BloomIntensity", "GlareStrength",
+		"CreativeLutStrength", "GameCinematic", "GameTint"
 	};
 
 	// The settings on switching from a look to Custom: the look folded in (FoldLook), within the settings' ranges, so
