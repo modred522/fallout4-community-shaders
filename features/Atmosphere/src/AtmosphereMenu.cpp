@@ -55,7 +55,6 @@ namespace cs::features
 		if (const ui::Section section{ "atmosphere-celestial", "Sun, Moon & Stars" }; section) {
 			field(&Settings::sunDiameter, { .format = "%.2f deg" });
 			field(&Settings::sunDiscBrightness, { .format = "%.0f", .flags = dmui::ui::SliderFlags::kLogarithmic });
-			field(&Settings::sunGlare, { .format = "%.2f" });
 			field(&Settings::moonBrightness, { .format = "%.2f" });
 			if (_fixedSun.valid && _fixedSun.moonTop > 0.0f)
 				dmui::ui::TextDisabled("%s", std::format("Full moon from the clear night {:.5f}: {:.1f} EV over the real full moon", _fixedSun.moonTop, _fixedSun.moonEv).c_str());

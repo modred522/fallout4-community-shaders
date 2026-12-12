@@ -94,9 +94,14 @@ namespace
 			return a_key != "ImageBasedLighting";
 		};
 		for (const auto& [key, schema] : features) {
+			const bool hasWeather =
+				std::string_view(key) == "ImageBasedLighting" ||
+				std::string_view(key) == "CloudShadows" ||
+				std::string_view(key) == "Atmosphere" ||
+				std::string_view(key) == "PostProcessing";
 			AddFeatureSections(
 				registry, key, schema,
-				std::string_view(key) == "ImageBasedLighting",
+				hasWeather,
 				enabledDefault(key));
 		}
 		return registry;
@@ -536,6 +541,7 @@ int main()
 		TestWeatherTransition();
 		TestWeatherClassify();
 		TestShippedWeatherPacks();
+		TestWeatherPackValidationAndArrays();
 		TestPostProcessing();
 		TestLightAuthoring();
 	} catch (const std::exception& error) {

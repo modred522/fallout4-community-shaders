@@ -92,9 +92,10 @@ namespace Atmosphere
 	}
 
 	// Height fog between the camera and a camera-relative offset (world units): transmittance and in-scattered
-	// radiance (FO4 units), the FogModel.hlsli profile integrated in closed form, the near veil included. a_overSky: the
-	// fog in front of the sky itself (SkyFog).
-	void HeightFog(float3 a_offset, float3 a_authored, bool a_overSky, out float a_transmittance, out float3 a_inscatter)
+	// radiance (FO4 units), the FogModel.hlsli profile integrated in closed form. a_overSky: the fog in front of the
+	// sky itself (excludes the near surface veil). a_clampOpacity: applies FogMaxOpacity to the haze+veil share while
+	// leaving the physical water-droplet fog layer (FogLayer) unclamped.
+	void HeightFog(float3 a_offset, float3 a_authored, bool a_overSky, bool a_clampOpacity, out float a_transmittance, out float3 a_inscatter)
 	{
 		const Frame f = CurrentFrame();
 		const float length = sqrt(dot(a_offset, a_offset)) * f.unitsToKm;
@@ -104,8 +105,12 @@ namespace Atmosphere
 		const float layerLength = a_overSky ? min(length, FogLayerSkyDistance(f, view)) : length;
 		const float hazeDepth = FogPathDepth(f, hazeLength, view.z * hazeLength);
 		const float layerDepth = FogLayerPathDepth(f, layerLength, view.z * layerLength);
-		const float opticalDepth = hazeDepth + layerDepth + FogVeilDepth(f, length);
-		a_transmittance = max(exp(-opticalDepth), 1.0 - f.fogMaxOpacity);
+		// The near veil covers surfaces only and stays off the sky (removing it before clamping avoids dividing a
+		// clamped transmittance by exp(-veil), which previously erased sky fog whenever FogMist was large).
+		const float veilDepth = a_overSky ? 0.0 : FogVeilDepth(f, length);
+		const float hazeTransmittance = exp(-(hazeDepth + veilDepth));
+		const float layerTransmittance = exp(-layerDepth);
+		a_transmittance = (a_clampOpacity ? max(hazeTransmittance, 1.0 - f.fogMaxOpacity) : hazeTransmittance) * layerTransmittance;
 		// The droplets' share along the path, lit as at the camera, under all of the layer.
 		LayerPoint layer;
 		layer.droplets = layerDepth / max(hazeDepth + layerDepth, 1e-6);
@@ -153,30 +158,42 @@ namespace Atmosphere
 		{
 			const Frame f = CurrentFrame();
 			const float distance = sqrt(dot(a_offset, a_offset)) * f.unitsToKm;
+			const float3 view = distance > 0.0 ? a_offset * (f.unitsToKm / distance) : float3(0.0, 0.0, 1.0);
 			const float range = f.volumetricRange;
-			const float4 volume = SampleSliced(AtmosphereFroxel, a_uv, min(distance, range), range);
+			const float volumeDistance = min(distance, range);
+			const float4 volume = SampleSliced(AtmosphereFroxel, a_uv, volumeDistance, range);
+			// Over the sky, strip the near surface veil from the unclamped froxel volume before combining and clamping.
+			float volTransmittance = volume.a;
+			float3 volInscatter = volume.rgb;
+			if (a_overSky) {
+				const float veilTransmittance = exp(-FogVeilDepth(f, volumeDistance));
+				volTransmittance = saturate(volume.a / max(veilTransmittance, 1e-4));
+				volInscatter *= (1.0 - volTransmittance) / max(1.0 - volume.a, 1e-4);
+			}
 			float beyond = 1.0;
 			float3 beyondLight = 0.0;
 			if (distance > range) {
 				float total, start;
 				float3 totalLight, startLight;
-				HeightFog(a_offset, a_authored, a_overSky, total, totalLight);
-				HeightFog(a_offset * (range / distance), a_authored, a_overSky, start, startLight);
+				HeightFog(a_offset, a_authored, a_overSky, false, total, totalLight);
+				HeightFog(a_offset * (range / distance), a_authored, a_overSky, false, start, startLight);
 				beyond = saturate(total / max(start, 1e-4));
 				beyondLight = (1.0 - beyond) * totalLight / max(1.0 - total, 1e-4);
 			}
-			a_transmittance = beyond * volume.a;
+			a_transmittance = beyond * volTransmittance;
 			// The volume carries the physical share and the local lights; the authored share fills its extinction.
-			a_inscatter = beyondLight * volume.a + volume.rgb + f.authoredShare * a_authored * (1.0 - volume.a);
-			// The weather's maximum opacity holds for the whole path (HeightFog caps the analytic stretch on its own).
-			const float floorTransmittance = 1.0 - f.fogMaxOpacity;
+			a_inscatter = beyondLight * volTransmittance + volInscatter + f.authoredShare * a_authored * (1.0 - volTransmittance);
+			// FogMaxOpacity caps the haze+veil share; the physical water-droplet fog layer (FogLayer) attenuates past it.
+			const float layerLength = a_overSky ? min(distance, FogLayerSkyDistance(f, view)) : distance;
+			const float layerTransmittance = exp(-FogLayerPathDepth(f, layerLength, view.z * layerLength));
+			const float floorTransmittance = (1.0 - f.fogMaxOpacity) * layerTransmittance;
 			if (a_transmittance < floorTransmittance) {
 				a_inscatter *= (1.0 - floorTransmittance) / max(1.0 - a_transmittance, 1e-4);
 				a_transmittance = floorTransmittance;
 			}
 			return;
 		}
-		HeightFog(a_offset, a_authored, a_overSky, a_transmittance, a_inscatter);
+		HeightFog(a_offset, a_authored, a_overSky, true, a_transmittance, a_inscatter);
 	}
 
 	// The weathers that keep their layers (keep_layers) follow the stock fog where a site computes it: its amount (a_stockAmount, negative when
@@ -307,10 +324,8 @@ namespace Atmosphere
 		[branch] if (f.fogSkyDistance <= 0.0 || share >= 1.0) return;
 		const float distance = min(a_distanceKm, max(SkyFogDistance(f, a_dir), FogLayerSkyDistance(f, a_dir)));
 		Fog(a_dir * (distance / f.unitsToKm), a_uv, a_mainView, f.authoredFog, true, a_transmittance, a_inscatter);
-		const float veilTransmittance = exp(-FogVeilDepth(f, distance));
-		const float transmittance = saturate(a_transmittance / max(veilTransmittance, 1e-4));
-		a_inscatter *= (1.0 - transmittance) / max(1.0 - a_transmittance, 1e-4) * (1.0 - share);
-		a_transmittance = lerp(transmittance, 1.0, share);
+		a_inscatter *= (1.0 - share);
+		a_transmittance = lerp(a_transmittance, 1.0, share);
 	}
 
 	void SkyFog(float3 a_dir, float2 a_uv, out float a_transmittance, out float3 a_inscatter)

@@ -101,6 +101,21 @@ namespace cs::weather
 			return warnings;
 		}
 
+		// Eagerly parses every template and weather level in a_catalog for this block and returns all pack warnings.
+		std::vector<std::string> ValidatePacks(const Catalog& a_catalog) const
+		{
+			const std::scoped_lock lock(_mutex);
+			const auto generation = a_catalog.Generation();
+			if (generation != _patchGeneration) {
+				_packPatches.clear();
+				_packWarnings.clear();
+				_patchGeneration = generation;
+			}
+			for (const auto& level : a_catalog.AllLevels())
+				static_cast<void>(PackPatch(level, generation));
+			return _packWarnings;
+		}
+
 		// The weather's (or "@template"'s) values through its levels, then your edits of a_identity. a_skip leaves out your
 		// edits of that identity, for the editor's base values.
 		Settings Layer(const Settings& a_base, const Resolved& a_resolved, std::string_view a_identity, std::size_t a_generation, std::string_view a_skip = {}) const
@@ -358,10 +373,58 @@ namespace cs::weather
 						_packWarnings.push_back(std::format("{}.{}.{}: skipped, {}", a_level.identity, _name, field, error));
 						continue;
 					}
+					CheckPackRange(a_level.identity, field, node);
 					patch.keys.emplace(field);
 				}
 			}
 			return _packPatches.emplace(a_level.identity, std::move(patch)).first->second;
+		}
+
+		// Emits a clear pack warning whenever a pack value was clamped to its field's accepted safety range (e.g. writing
+		// Temperature = 6500 instead of 65, or a negative RGB gain that would produce LUT NaNs).
+		void CheckPackRange(std::string_view a_identity, std::string_view a_field, const toml::node& a_node) const
+		{
+			std::apply([&](const auto&... fields) {
+				const auto check = [&](const auto& field) {
+					if (field.key != a_field)
+						return;
+					using FieldType = std::remove_cvref_t<decltype(field)>;
+					if constexpr (requires { field.accepted.min; field.accepted.max; }) {
+						if constexpr (requires { typename FieldType::ValueType; } && !std::is_arithmetic_v<typename FieldType::ValueType> && !std::is_enum_v<typename FieldType::ValueType>) {
+							// FloatArrayField: check each element against accepted range.
+							if (const auto* arr = a_node.as_array()) {
+								for (std::size_t i = 0; i < arr->size(); ++i) {
+									float raw = 0.0f;
+									if (feature_config::ReadFloat((*arr)[i], raw) == feature_config::ScalarReadStatus::kValid &&
+										(raw < field.accepted.min || raw > field.accepted.max)) {
+										_packWarnings.push_back(std::format("{}.{}.{}[{}]: {} clamped to [{}, {}]",
+											a_identity, _name, a_field, i, raw, field.accepted.min, field.accepted.max));
+									}
+								}
+							}
+						} else if constexpr (std::floating_point<typename FieldType::ValueType>) {
+							float raw = 0.0f;
+							if (feature_config::ReadFloat(a_node, raw) == feature_config::ScalarReadStatus::kValid &&
+								(raw < static_cast<float>(field.accepted.min) || raw > static_cast<float>(field.accepted.max))) {
+								_packWarnings.push_back(std::format("{}.{}.{}: {} clamped to [{}, {}]",
+									a_identity, _name, a_field, raw, field.accepted.min, field.accepted.max));
+							}
+						} else if constexpr (std::integral<typename FieldType::ValueType> && !std::same_as<typename FieldType::ValueType, bool>) {
+							if (const auto* iv = a_node.as_integer()) {
+								const auto raw = iv->get();
+								const auto lo = static_cast<std::int64_t>(field.accepted.min);
+								const auto hi = static_cast<std::int64_t>(field.accepted.max);
+								if (raw < lo || raw > hi) {
+									_packWarnings.push_back(std::format("{}.{}.{}: {} clamped to [{}, {}]",
+										a_identity, _name, a_field, raw, lo, hi));
+								}
+							}
+						}
+					}
+				};
+				(check(fields), ...);
+			},
+				_schema.fields);
 		}
 
 		// The record level, each level's pack values, your edits of each template level, then your edits of the identity

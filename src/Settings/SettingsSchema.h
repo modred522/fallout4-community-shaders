@@ -187,11 +187,17 @@ namespace cs::settings
 		std::string_view key;
 		std::string_view description;
 		ValueType Settings::* member;
+		Range<float> accepted;
 		ApplyTiming timing;
 
 		constexpr FloatArrayField(std::string_view a_key, std::string_view a_description, ValueType Settings::* a_member,
 			ApplyTiming a_timing = ApplyTiming::kImmediate) :
-			key(a_key), description(a_description), member(a_member), timing(a_timing)
+			FloatArrayField(a_key, a_description, a_member, {}, a_timing)
+		{}
+
+		constexpr FloatArrayField(std::string_view a_key, std::string_view a_description, ValueType Settings::* a_member,
+			Range<float> a_accepted, ApplyTiming a_timing = ApplyTiming::kImmediate) :
+			key(a_key), description(a_description), member(a_member), accepted(a_accepted), timing(a_timing)
 		{}
 
 		bool Read(const toml::table& a_table, Settings& a_value, std::string& a_error) const
@@ -208,6 +214,7 @@ namespace cs::settings
 			for (std::size_t i = 0; i < candidate.size(); ++i) {
 				if (!AcceptSetting(feature_config::ReadFloat((*values)[i], candidate[i]), key, "number", a_error))
 					return false;
+				candidate[i] = std::clamp(candidate[i], accepted.min, accepted.max);
 			}
 			a_value.*member = candidate;
 			return true;
@@ -436,7 +443,7 @@ namespace cs::settings
 						return FieldValue(field, value);
 					}
 				};
-				if constexpr (requires { field.accepted.min; }) {
+				if constexpr (requires { field.accepted.min; field.edit.min; }) {
 					view.minimum = EncodeValue(field.accepted.min);
 					view.maximum = EncodeValue(field.accepted.max);
 					view.editMinimum = EncodeValue(field.edit.min);

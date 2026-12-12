@@ -663,8 +663,9 @@ namespace cs::weather_page
 				skipped += std::format("{}{} (needs {})", skipped.empty() ? "" : ", ", pack.name, pack.missing);
 			dmui::ui::TextDisabled("%s", std::format("Not used: {}", skipped).c_str());
 		}
-		if (!catalog->Warnings().empty())
-			dmui::ui::TextColored(dmui::ui::GetThemeColor(&DMUI_ThemeColors::statusWarning), "%zu pack warning(s): see the log", catalog->Warnings().size());
+		const auto packWarnings = weather::PackWarnings();
+		if (!packWarnings.empty())
+			dmui::ui::TextColored(dmui::ui::GetThemeColor(&DMUI_ThemeColors::statusWarning), "%zu pack warning(s): see the log", packWarnings.size());
 
 		using dmui::ui::TableFlags;
 		if (!dmui::ui::BeginTable("weather-core-reading", 2, TableFlags::kResizable | TableFlags::kBorders))

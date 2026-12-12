@@ -88,14 +88,26 @@ namespace
 		CHECK(near(static_cast<float>(irradiance), 1.0f, 1e-3f));
 		CHECK(near(deck::OvercastRadiance(1.0f) / deck::OvercastRadiance(0.0f), 3.0f, 1e-5f));
 
-		// The volumetric clouds' deck share and the overcast template's deck (stratocumulus 0.95, type 0.3, 220 per km,
-		// 1 to 3 km): closed, a quarter of the density, its top at 0.78 * 0.8 of the layer.
+		// The UDS single-layer volumetric clouds' deck share and optical depth (measured on UDS .uvol assets):
+		// overcast (0.95, erosion 1.2, 220 per km, 1 to 3 km) conserves vertical tau independent of LowThickness,
+		// scales with CloudErosion, and keeps meanDensity * extinction * (top - bottom) == opticalDepth.
 		CHECK(deck::DeckShare(0.6f) == 0.0f && deck::DeckShare(0.9f) == 1.0f && near(deck::DeckShare(0.75f), 0.5f, 1e-6f));
-		const auto overcast = deck::LowDeck(0.95f, 0.3f, 220.0f, 1.0f, 3.0f);
-		CHECK(overcast.share == 1.0f && overcast.meanDensity == 0.25f && near(overcast.top, 1.0f + 0.78f * 0.8f * 2.0f, 1e-5f));
-		CHECK(near(overcast.layer.opticalDepth, 68.64f, 0.01f));
-		// A breaking deck thins: it closes past half its share.
-		const auto broken = deck::LowDeck(0.7f, 0.5f, 120.0f, 1.3f, 3.9f);
-		CHECK(broken.share > 0.0f && broken.share < 0.5f && broken.meanDensity == 0.0f && broken.layer.opticalDepth == 0.0f);
+		const auto overcast = deck::LowDeck(0.95f, 1.2f, 220.0f, 1.0f, 3.0f);
+		CHECK(overcast.share == 1.0f && near(overcast.top, 1.0f + 0.46f * 2.0f, 1e-5f));
+		CHECK(near(overcast.layer.opticalDepth, 17.91f * 1.1f, 0.01f));
+		CHECK(near(overcast.meanDensity * 220.0f * (overcast.top - overcast.bottom), overcast.layer.opticalDepth, 1e-4f));
+		// Thickness conservation: changing LowThickness preserves vertical tau while adjusting meanDensity.
+		const auto thick = deck::LowDeck(0.95f, 1.2f, 220.0f, 1.0f, 7.0f);
+		CHECK(near(thick.layer.opticalDepth, overcast.layer.opticalDepth, 1e-5f) && thick.meanDensity < overcast.meanDensity);
+		// Erosion response: smoother stratus (lower CloudErosion) thickens vertical tau, cumulus erosion thins it.
+		const auto smooth = deck::LowDeck(0.95f, 0.4f, 220.0f, 1.0f, 3.0f);
+		const auto billow = deck::LowDeck(0.95f, 1.8f, 220.0f, 1.0f, 3.0f);
+		CHECK(smooth.layer.opticalDepth > overcast.layer.opticalDepth && billow.layer.opticalDepth < overcast.layer.opticalDepth);
+		// Partial deck (0.6 < coverage <= 0.75): no zero-tau dead zone while share > 0.
+		const auto broken = deck::LowDeck(0.7f, 1.2f, 120.0f, 1.3f, 3.9f);
+		CHECK(broken.share > 0.0f && broken.share < 0.5f && broken.layer.opticalDepth > 0.0f && broken.meanDensity > 0.0f);
+		// Below deck threshold: share, density and tau are all 0.
+		const auto clear = deck::LowDeck(0.5f, 1.2f, 200.0f, 1.4f, 4.0f);
+		CHECK(clear.share == 0.0f && clear.meanDensity == 0.0f && clear.layer.opticalDepth == 0.0f);
 	}
 }

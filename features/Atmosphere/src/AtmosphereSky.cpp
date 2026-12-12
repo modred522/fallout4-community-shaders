@@ -364,12 +364,12 @@ namespace cs::features
 		// The sky's sun raised to the climate's twilight (UpdateInputs; never above the horizon while the disc is down).
 		const auto skySun = RaiseElevation(_inputs.sunDir, _inputs.twilightLift);
 		_skySunZ = skySun.z;  // the ground's sun from the model is this one (W3.4)
-		// The volumetric clouds' deck from the weather's low layer as they draw it (its coverage, type, extinction and layer;
-		// CloudDeck.h LowDeck): its geometry and mean density, which the clouds' light rays go on through past their
-		// samples' reach. Outdoors its light model (weather framework W3.2): how it passes the sky's sun, the moon and the sky;
-		// none indoors and for the share of the weather that keeps its authored sky.
+		// The volumetric clouds' deck from the weather's low layer as UDS draws it (its coverage, CloudErosion,
+		// LowDensity and layer; CloudDeck.h LowDeck): its geometry and mean density, which the clouds' light rays go on
+		// through past their samples' reach. Outdoors its light model (weather framework W3.2): how it passes the sky's
+		// sun, the moon and the sky; none indoors and for the share of the weather that keeps its authored sky.
 		namespace deck = atmosphere::deck;
-		const deck::Deck lowDeck = deck::LowDeck(std::clamp(_inputs.cloudCoverage * _settings.cloudCoverage, 0.0f, 1.0f), _inputs.cloudType, _inputs.cloudDensity,
+		const deck::Deck lowDeck = deck::LowDeck(std::clamp(_inputs.cloudCoverage * _settings.cloudCoverage, 0.0f, 1.0f), _settings.cloudErosion, _inputs.cloudDensity,
 			_inputs.cloudBase, _inputs.cloudBase + _inputs.cloudThickness);
 		deck::Deck cloudDeck{};
 		if (!_inputs.interior) {
@@ -420,7 +420,7 @@ namespace cs::features
 		// The authored sky's and fog's share: what the weather keeps (keep_layers, the one explicit authored look; all of it
 		// indoors).
 		const float authored = _inputs.keptSkyBlend;
-		p[ATMOSPHERE_ROW_SKY_LOOK] = { 0.0f, 0.0f, _settings.sunGlare, _settings.starBrightness };
+		p[ATMOSPHERE_ROW_SKY_LOOK] = { 0.0f, 0.0f, 0.0f, _settings.starBrightness };
 		p[ATMOSPHERE_ROW_AIRGLOW] = { glow * 0.5f, glow * 0.65f, glow, _inputs.cameraZKm };
 		const float fogDensity = _settings.fog ? _settings.fogDensity : 0.0f;
 		p[ATMOSPHERE_ROW_HEIGHT_FOG] = { _inputs.fogSigma * fogDensity, _inputs.fogFloor, _inputs.fogBase, _inputs.fogInverseHeight };

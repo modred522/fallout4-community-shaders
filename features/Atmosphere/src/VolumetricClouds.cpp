@@ -237,29 +237,27 @@ namespace cs::features::atmosphere
 		// The genera in UpperGeneraTextures by their choices (W3.6): R the cloud amount, G its own shading. The
 		// cirrus photograph and pictures by Seedream 5.5 looking straight up (SkinTests/refs/proto/highclouds/seedream, made to tile
 		// by SkinTests/highcloud_photo.py; CREDITS.md in the folder).
-		constexpr std::array<std::array<const wchar_t*, 3>, 4> kUpperGeneraFiles{ { { L"as_smooth.png", L"as_striated.png", nullptr },
-			{ L"ci_fibratus.png", L"ci_uncinus.png", nullptr }, { L"cs_nebulosus.png", L"cs_fibratus.png", nullptr },
-			{ L"cc_grains.png", L"cc_undulatus.png", nullptr } } };
+		// All 8 upper-genus cloud texture variants (4 genera x 2 variants), preloaded once into an 8-slice Texture2DArray
+		// so per-weather texture transitions never hit disk or stall the render thread.
+		constexpr std::array<const wchar_t*, 8> kUpperGeneraFiles{
+			L"as_smooth.png", L"as_striated.png",
+			L"ci_fibratus.png", L"ci_uncinus.png",
+			L"cs_nebulosus.png", L"cs_fibratus.png",
+			L"cc_grains.png", L"cc_undulatus.png"
+		};
 	}
 
-	bool VolumetricClouds::EnsureUpperGenera(ID3D11DeviceContext* a_context, const std::array<std::uint32_t, kUpperGeneraSlices>& a_choice)
+	bool VolumetricClouds::EnsureUpperGenera(ID3D11DeviceContext* a_context)
 	{
-		std::array<std::uint32_t, kUpperGeneraSlices> choice{};
-		for (std::size_t i = 0; i < choice.size(); ++i) {
-			const auto& files = kUpperGeneraFiles[i];
-			choice[i] = (std::min)(a_choice[i], static_cast<std::uint32_t>(files[2] ? 2 : 1));
-		}
-		if ((_upperGenera || _upperGeneraFailed) && choice == _upperGeneraChoice)
+		if (_upperGenera || _upperGeneraFailed)
 			return _upperGenera != nullptr;
-		_upperGenera = nullptr;
-		_upperGeneraChoice = choice;
 		_upperGeneraFailed = true;
 		winrt::com_ptr<ID3D11Device> device;
 		a_context->GetDevice(device.put());
 		std::vector<DirectX::ScratchImage> slices(kUpperGeneraSlices);
 		for (std::size_t i = 0; i < slices.size(); ++i) {
-			if (!LoadCloudTexture(kUpperGeneraFiles[i][choice[i]], slices[i])) {
-				L->warn("Sky & Atmosphere: no high cloud texture {} for genus slot {} (Data/Shaders/FO4/Atmosphere/HighClouds); only altocumulus is drawn.", choice[i], i);
+			if (!LoadCloudTexture(kUpperGeneraFiles[i], slices[i])) {
+				L->warn("Sky & Atmosphere: missing high cloud genus texture slice {} (Data/Shaders/FO4/Atmosphere/HighClouds); only altocumulus is drawn.", i);
 				return false;
 			}
 		}
@@ -269,7 +267,7 @@ namespace cs::features::atmosphere
 			return false;
 		}
 		_upperGeneraFailed = false;
-		L->info("Sky & Atmosphere: high cloud textures by genus {} {} {} {}", choice[0], choice[1], choice[2], choice[3]);
+		L->info("Sky & Atmosphere: preloaded {} high cloud genus textures ({}x{})", kUpperGeneraSlices, _highCloudsWidth, _highCloudsWidth);
 		return true;
 	}
 
@@ -596,7 +594,7 @@ namespace cs::features::atmosphere
 		_traced = false;
 		_historyValid = false;
 		L->info("Sky & Atmosphere: volumetric clouds traced at {}x{}, accumulated at {}x{} for {}x{}", width, height, historyWidth, historyHeight, a_width, a_height);
-		return _cloud && _depth && _history[0] && _history[1];
+		return _cloud && _depth && _history[0] && _history[1] && _historyDepth[0] && _historyDepth[1];
 	}
 
 	bool VolumetricClouds::Trace(ID3D11DeviceContext* a_context, const CloudFrameInputs& a_inputs, const CloudAtmosphereViews& a_views, UINT a_width, UINT a_height)
@@ -623,9 +621,14 @@ namespace cs::features::atmosphere
 			_upperGenera = nullptr;
 			_upperGeneraFailed = false;
 		}
-		const bool generaLoaded = sheets && EnsureUpperGenera(a_context, a_inputs.generaTexture);
+		const bool generaLoaded = sheets && EnsureUpperGenera(a_context);
 		const auto genus = [&](std::size_t a_index) { return (a_index == 0 ? sheets : generaLoaded) ? a_inputs.generaShare[a_index] : 0.0f; };
 		const auto depth = [&](std::size_t a_index) { return a_inputs.generaDepth[a_index]; };
+		const std::uint32_t upperMask =
+			((a_inputs.generaTexture[0] != 0 ? 1u : 0u) << 0) |
+			((a_inputs.generaTexture[1] != 0 ? 1u : 0u) << 1) |
+			((a_inputs.generaTexture[2] != 0 ? 1u : 0u) << 2) |
+			((a_inputs.generaTexture[3] != 0 ? 1u : 0u) << 3);
 		const bool udsLoaded = LoadUdsClouds(a_context);
 		const TraceCB data{
 			.viewport = { static_cast<float>(_width), static_cast<float>(_height), static_cast<float>(_historyWidth), static_cast<float>(_historyHeight) },
@@ -645,7 +648,7 @@ namespace cs::features::atmosphere
 			.sheets = { a_inputs.midTexture, a_inputs.highShading, sheets ? 1.0f : 0.0f, a_inputs.debugView },
 			.middleGenera = { genus(0), depth(0), genus(1), depth(1) },
 			.highGenera = { genus(2), depth(2), genus(3), depth(3) },
-			.upperGenera = { genus(4), depth(4), 0.0f, 0.0f },
+			.upperGenera = { genus(4), depth(4), static_cast<float>(upperMask), 0.0f },
 			.iceGenera = { a_inputs.generaPristine[2], a_inputs.generaPristine[3], a_inputs.generaPristine[4], 0.0f }
 		};
 		_traceCB->Update(data);

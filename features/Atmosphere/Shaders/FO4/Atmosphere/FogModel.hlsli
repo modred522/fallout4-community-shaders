@@ -175,7 +175,7 @@ namespace Atmosphere
 		// The beams' light the droplets scatter through, on a level surface; about the point its mean radiance is half of
 		// (1 + A) of it and its first moment's z a quarter of (1 - A) (FO4 radiance carries pi).
 		const float3 down = sunBeam * saturate(a_frame.skySun.z) * sunPass.y + moonBeam * saturate(a_frame.moonDirection.z) * moonPass.y;
-		const float3 scattered = down * (0.5 * (1.0 + a_groundAlbedo) + 0.75 * scattering.y * (1.0 - a_groundAlbedo) * a_view.z);
+		const float3 scattered = down * max(0.5 * (1.0 + a_groundAlbedo) + 0.75 * scattering.y * (1.0 - a_groundAlbedo) * a_view.z, 0.0);
 		const float3 bounce = 1.0 / max(1.0 - a_groundAlbedo * (1.0 - sunPass.z), 1e-3);
 		return beams * a_shadow * PI + scattering.x * (a_ambient * sunPass.z + scattered) * bounce;
 	}

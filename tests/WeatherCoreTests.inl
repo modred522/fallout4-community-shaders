@@ -751,6 +751,18 @@ namespace
 			CHECK(v.lowGenus == expected.low && v.middleGenus == cs::weather::MiddleGenus::kAltocumulus && v.highGenus == cs::weather::HighGenus::kCirrus);
 		}
 		CHECK(description.Warnings().empty());
+		// Validate all 5 registered blocks (block names, variable names, types, ranges) eagerly against the shipped packs.
+		constexpr std::array<std::string_view, 5> kShippedBlocks{ "description", "atmosphere", "postprocessing", "ibl", "cloudshadows" };
+		CHECK(catalog.ValidateBlockNames(kShippedBlocks).empty());
+		CHECK(description.ValidatePacks(catalog).empty());
+		cs::weather::Block atmosphere{ "atmosphere", cs::features::atmosphere::kSchema, cs::features::atmosphere::kWeatherVariables };
+		cs::weather::Block postProcessing{ "postprocessing", cs::features::post_processing::kSchema, cs::features::post_processing::kWeatherVariables };
+		cs::weather::Block ibl{ "ibl", cs::features::image_based_lighting::kSchema, cs::features::image_based_lighting::kWeatherVariables };
+		cs::weather::Block cloudShadows{ "cloudshadows", cs::features::cloud_shadows::kSchema, cs::features::cloud_shadows::kWeatherVariables };
+		CHECK(atmosphere.ValidatePacks(catalog).empty());
+		CHECK(postProcessing.ValidatePacks(catalog).empty());
+		CHECK(ibl.ValidatePacks(catalog).empty());
+		CHECK(cloudShadows.ValidatePacks(catalog).empty());
 
 		const std::pair<const char*, const char*> kSpots[]{
 			{ "0x1d670e~fallout4.esm", "clear" }, { "0x9111~nac.esp", "cloudy" }, { "0x40cd2~nac.esp", "very_cloudy" },
@@ -778,5 +790,79 @@ namespace
 		CHECK(nac.Packs().size() == 6 && nac.Packs().back() == "NAC.toml" && nac.Skipped().empty());
 		const auto overcast = nac.Resolve("0x1c8556~fallout4.esm", 0);
 		CHECK(overcast.templateName == "overcast" && overcast.templateOrigin == "NAC.toml");
+	}
+
+	// Eager pack validation (C1), flat scalar arrays & Float3 interpolation, safety range guards & clamping warnings (C6),
+	// and dead-variable removal verification (M2).
+	void TestWeatherPackValidationAndArrays()
+	{
+		namespace atmo = cs::features::atmosphere;
+		namespace pp = cs::features::post_processing;
+		// Verify Atmosphere removed dead SunGlare (23 variables) and PostProcessing exposes 14 variables.
+		CHECK(atmo::kWeatherVariables.size() == 23);
+		CHECK(std::ranges::find(atmo::kWeatherVariables, "SunGlare") == atmo::kWeatherVariables.end());
+		CHECK(pp::kWeatherVariables.size() == 14);
+
+		const std::vector<cs::weather::PackSource> packs{ {
+			"Test.toml",
+			R"(
+[templates.good.postprocessing]
+ShadowsGain = [0.8, 1.0, 1.2]
+MidtonesGain = [1, 2, 1]
+Temperature = 70.0
+BloomIntensity = 0.08
+
+[templates.target.postprocessing]
+ShadowsGain = [1.2, 1.0, 0.8]
+
+[templates.bad.Atmosphere]
+Haze = 1.5
+
+[templates.bad.ImageBasedLighting]
+SkyIBLScale = 1.0
+
+[templates.bad.postprocessing]
+Temperature = 6500.0
+ShadowsGain = [-0.5, 1.0, 10.0]
+HighlightsGain = [1.0, 1.0]
+UnknownField = 1.0
+NestedArray = [[1.0]]
+)"
+		} };
+		cs::weather::Catalog catalog;
+		catalog.Load(packs);
+		// Catalog rejects nested arrays while accepting flat scalar arrays.
+		CHECK(std::ranges::any_of(catalog.Warnings(), [](const std::string& w) { return w.find("NestedArray") != std::string::npos; }));
+
+		// ValidateBlockNames catches wrong casing ("Atmosphere") and unknown names ("ImageBasedLighting").
+		constexpr std::array<std::string_view, 5> kKnown{ "description", "atmosphere", "postprocessing", "ibl", "cloudshadows" };
+		const auto nameWarnings = catalog.ValidateBlockNames(kKnown);
+		CHECK(nameWarnings.size() == 2);
+		CHECK(std::ranges::any_of(nameWarnings, [](const std::string& w) { return w.find("use 'atmosphere'") != std::string::npos; }));
+		CHECK(std::ranges::any_of(nameWarnings, [](const std::string& w) { return w.find("ImageBasedLighting") != std::string::npos && w.find("unknown block") != std::string::npos; }));
+
+		// Eager Block::ValidatePacks catches unknown variable, bad Float3 length, and out-of-range clamping.
+		cs::weather::Block ppBlock{ "postprocessing", pp::kSchema, pp::kWeatherVariables };
+		const auto ppWarnings = ppBlock.ValidatePacks(catalog);
+		CHECK(std::ranges::any_of(ppWarnings, [](const std::string& w) { return w.find("UnknownField") != std::string::npos; }));
+		CHECK(std::ranges::any_of(ppWarnings, [](const std::string& w) { return w.find("HighlightsGain") != std::string::npos; }));
+		CHECK(std::ranges::any_of(ppWarnings, [](const std::string& w) { return w.find("Temperature") != std::string::npos && w.find("clamped") != std::string::npos; }));
+		CHECK(std::ranges::any_of(ppWarnings, [](const std::string& w) { return w.find("ShadowsGain[0]") != std::string::npos && w.find("clamped") != std::string::npos; }));
+		CHECK(std::ranges::any_of(ppWarnings, [](const std::string& w) { return w.find("ShadowsGain[2]") != std::string::npos && w.find("clamped") != std::string::npos; }));
+
+		// Clamped bad values stay within safe LUT bounds (no NaN / FP16 overflow).
+		const auto badResolved = catalog.ResolveTemplate("bad");
+		const auto clamped = ppBlock.Layer(pp::Settings{}, badResolved, "@bad", catalog.Generation());
+		CHECK(clamped.temperature == 200.0f);
+		CHECK(clamped.shadowsGain[0] == 0.05f && clamped.shadowsGain[1] == 1.0f && clamped.shadowsGain[2] == 4.0f);
+
+		// Valid Float3 arrays (both float and integer elements) parse and interpolate smoothly component-wise.
+		const auto goodResolved = catalog.ResolveTemplate("good");
+		const auto targetResolved = catalog.ResolveTemplate("target");
+		const auto goodVals = ppBlock.Layer(pp::Settings{}, goodResolved, "@good", catalog.Generation());
+		CHECK(goodVals.shadowsGain[0] == 0.8f && goodVals.shadowsGain[1] == 1.0f && goodVals.shadowsGain[2] == 1.2f);
+		CHECK(goodVals.midtonesGain[0] == 1.0f && goodVals.midtonesGain[1] == 2.0f && goodVals.midtonesGain[2] == 1.0f);
+		const auto mid = ppBlock.Evaluate(pp::Settings{}, &goodResolved, "@good", &targetResolved, "@target", 0.5f, catalog.Generation());
+		CHECK(std::abs(mid.shadowsGain[0] - 1.0f) < 1e-5f && std::abs(mid.shadowsGain[1] - 1.0f) < 1e-5f && std::abs(mid.shadowsGain[2] - 1.0f) < 1e-5f);
 	}
 }

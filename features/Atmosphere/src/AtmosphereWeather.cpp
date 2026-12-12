@@ -133,8 +133,9 @@ namespace cs::features
 			return reading;
 		reading.reference = daylight.clear;
 		reading.noonZ = SkySync::GetSingleton()->GetNoonSunHeight(engine::climate::GetTiming(*sky->currentClimate));
-		// The reference's own haze is the clear sky's: its visibility is 1 against itself.
-		const float transmittance = TransmittanceLuminance(0.0f, (std::max)(reading.noonZ, 0.08f), MakeMedium(_settings, 1.0f));
+		// The reference's own haze is the clear sky's: its visibility is 1 against itself, using the base live settings
+		// (not per-weather _frameSettings overrides, so raising atmosphere.Haze on a hazy weather never boosts TOA sun).
+		const float transmittance = TransmittanceLuminance(0.0f, (std::max)(reading.noonZ, 0.08f), MakeMedium(_live.Get(), 1.0f));
 		reading.top = daylight.clearDaySunlight / (std::max)(transmittance, 0.05f);
 		// The full moon at midnight stands about where the sun stands at noon: the same transmittance.
 		reading.moonTop = (std::max)(daylight.clearNightSunlight, 0.0f) / (std::max)(transmittance, 0.05f);
@@ -146,7 +147,10 @@ namespace cs::features
 
 	void Atmosphere::ReleaseGroundSun() noexcept
 	{
-		SkySync::GetSingleton()->SetSunlightAdjust({});
+		auto* sync = SkySync::GetSingleton();
+		sync->SetSunlightAdjust({});
+		sync->SetMoonlightAdjust({});
+		sync->SetAmbientAdjust({});
 		CloudShadows::GetSingleton()->RequestOpacity(0.0f, 0.0f);
 	}
 

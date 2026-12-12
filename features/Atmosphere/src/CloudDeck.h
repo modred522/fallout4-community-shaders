@@ -9,6 +9,7 @@
 // the volumetric clouds' deck share is a slab. Pure math, shared by the renderer and the unit tests.
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace cs::features::atmosphere::deck
@@ -120,12 +121,18 @@ namespace cs::features::atmosphere::deck
 		return x * x * (3.0f - 2.0f * x);
 	}
 
-	// The deck the volumetric clouds draw for a low layer (coverage, type 0 stratiform to 1 cumuliform, extinction per
-	// km, bottom and top in km): its share of the sky, its mean density relative to the extinction (it closes past half
-	// its share) and its top, the clouds' DeckGradient's with room for the cells' relief. The clouds' light rays go on
-	// through it past their samples' reach, and its optical depth follows from them. The quarter mean density past half
-	// the share, the profile's top (0.6 + 0.3 by type) and the fifth below it are estimates matched to the volumetric
-	// clouds' profile, not measured.
+	// The deck the single-layer UDS volumetric clouds draw for a low layer (coverage, CloudErosion, LowDensity per km,
+	// bottom and top in km): its share of the sky, effective optical top (90th percentile of UDS vertical extinction),
+	// vertical optical depth tau, and mean normalized density for shadow rays past the 3.2 km sample reach.
+	//
+	// Measured directly on the deployed UDS assets (uds_formation_256x256x128_rg8.uvol + uds_cloud_profile_64x256_rgba8.uvol,
+	// 8 Z-slices x 64x64 columns x 64 height steps, mean 3D erosion 0.1474 * erosion * profile.b, thickness-conserving
+	// 10000 / (thickness / 0.7) * g^3 at LowDensity = 200 / km matching VolumetricClouds.hlsli):
+	//   - tau is strictly invariant to LowThickness (matching VolumetricClouds.hlsli) and scales linearly with
+	//     clamp(LowDensity / 200, 0, 3);
+	//   - erosion response tau(c, e) = tau(c, 1.2) * exp(-k(c) * (e - 1.2)) matches exact .uvol integration within 3.7%
+	//     across CloudErosion in [0.2, 2.0] and within 1.1% for overcast/rain (coverage >= 0.90);
+	//   - meanDensity * extinction * (top - bottom) == opticalDepth so shadow rays past lightReach match the UDS column.
 	struct Deck
 	{
 		float share = 0.0f;
@@ -135,15 +142,55 @@ namespace cs::features::atmosphere::deck
 		Layer layer{};
 	};
 
-	[[nodiscard]] inline Deck LowDeck(float a_coverage, float a_type, float a_extinction, float a_bottom, float a_top)
+	[[nodiscard]] inline Deck LowDeck(float a_coverage, float a_erosion, float a_extinction, float a_bottom, float a_top)
 	{
 		Deck deck;
-		deck.share = DeckShare(a_coverage);
-		deck.meanDensity = 0.25f * std::clamp(2.0f * deck.share - 1.0f, 0.0f, 1.0f);
+		const float cov = std::clamp(a_coverage, 0.0f, 1.0f);
+		deck.share = DeckShare(cov);
 		deck.bottom = a_bottom;
-		const float profileTop = 0.6f + 0.3f * std::clamp(a_type * 2.0f, 0.0f, 1.0f);
-		deck.top = a_bottom + profileTop * 0.8f * (std::max)(a_top - a_bottom, 0.0f);
-		deck.layer.opticalDepth = (std::max)(a_extinction, 0.0f) * deck.meanDensity * (deck.top - deck.bottom);
+		const float thickness = (std::max)(a_top - a_bottom, 0.0f);
+		if (deck.share <= 0.0f || !(a_extinction > 0.0f) || !(thickness > 0.0f)) {
+			deck.top = a_bottom;
+			return deck;
+		}
+		struct Knot
+		{
+			float cov;
+			float tau200;  // mean vertical tau at LowDensity = 200 / km, CloudErosion = 1.2
+			float kErode;  // exponential erosion slope around CloudErosion = 1.2
+			float h90;     // 90th-percentile extinction height fraction of thickness
+		};
+		static constexpr std::array<Knot, 7> kUdsKnots{ {
+			{ 0.60f, 3.22f, 0.788f, 0.30f },
+			{ 0.70f, 4.63f, 0.768f, 0.34f },
+			{ 0.80f, 6.93f, 0.732f, 0.38f },
+			{ 0.90f, 11.74f, 0.658f, 0.43f },
+			{ 0.95f, 17.91f, 0.574f, 0.46f },
+			{ 0.98f, 25.65f, 0.484f, 0.49f },
+			{ 1.00f, 32.30f, 0.418f, 0.51f },
+		} };
+		Knot sample = kUdsKnots.back();
+		if (cov <= kUdsKnots.front().cov) {
+			sample = kUdsKnots.front();
+		} else {
+			for (std::size_t i = 1; i < kUdsKnots.size(); ++i) {
+				if (cov <= kUdsKnots[i].cov) {
+					const float t = (cov - kUdsKnots[i - 1].cov) / (kUdsKnots[i].cov - kUdsKnots[i - 1].cov);
+					sample = {
+						cov,
+						std::lerp(kUdsKnots[i - 1].tau200, kUdsKnots[i].tau200, t),
+						std::lerp(kUdsKnots[i - 1].kErode, kUdsKnots[i].kErode, t),
+						std::lerp(kUdsKnots[i - 1].h90, kUdsKnots[i].h90, t),
+					};
+					break;
+				}
+			}
+		}
+		const float erosion = std::clamp(a_erosion, 0.05f, 3.0f);
+		const float densityScale = std::clamp(a_extinction / 200.0f, 0.0f, 3.0f);
+		deck.layer.opticalDepth = sample.tau200 * std::exp(-sample.kErode * (erosion - 1.2f)) * densityScale;
+		deck.top = a_bottom + sample.h90 * thickness;
+		deck.meanDensity = deck.layer.opticalDepth / ((std::max)(deck.top - deck.bottom, 0.1f) * (std::max)(a_extinction, 1.0f));
 		return deck;
 	}
 

@@ -115,18 +115,29 @@ void SheetPlace(int a_sheet, out float a_altitude, out float a_tile, out float2 
 // covering the sky" (WMO International Cloud Atlas), their stratiform layers 100 to 1000 km across (0; W3.7 step 6).
 void SheetGenera(int a_sheet, out float4 a_genera[3])
 {
+	const uint mask = uint(CloudUpperGenera.z + 0.5);
 	[branch] if (a_sheet == 0)
 	{
 		a_genera[0] = float4(CloudMiddleGenera.xy, CloudSheets.x, 1.0);
-		a_genera[1] = float4(CloudMiddleGenera.zw, -1.0, 0.0);
+		a_genera[1] = float4(CloudMiddleGenera.zw, -(1.0 + float(mask & 1u)), 0.0);
 		a_genera[2] = float4(0.0, 0.0, 0.0, 1.0);
 	}
 	else
 	{
-		a_genera[0] = float4(CloudHighGenera.xy, -2.0, 1.0);
-		a_genera[1] = float4(CloudHighGenera.zw, -3.0, 0.0);
-		a_genera[2] = float4(CloudUpperGenera.xy, -4.0, 1.0);
+		a_genera[0] = float4(CloudHighGenera.xy, -(3.0 + float((mask >> 1) & 1u)), 1.0);
+		a_genera[1] = float4(CloudHighGenera.zw, -(5.0 + float((mask >> 2) & 1u)), 0.0);
+		a_genera[2] = float4(CloudUpperGenera.xy, -(7.0 + float((mask >> 3) & 1u)), 1.0);
 	}
+}
+
+// Minimum camera-space sunDir.z where a cloud top at altitude a_topKm, up to a_reachKm toward the sun, still receives
+// non-zero SunTransmittance (Lut.hlsli soft planet shadow ends at horizonMu - 0.02). Switching to moonlight below this
+// threshold guarantees sun radiance has already smoothly reached zero everywhere in the layer (zero single-frame pop).
+float CloudSunEnd(float a_radius, float a_topKm, float a_reachKm)
+{
+	const float rTop = a_radius + max(a_topKm, 0.1);
+	const float horizonMu = -sqrt(max(1.0 - (a_radius * a_radius) / (rTop * rTop), 0.0));
+	return horizonMu - 0.02 - a_reachKm / max(a_radius, 1.0);
 }
 
 // The weather's smooth field under a sheet at a_drift (km) for its genera's forms: x the patches' (the weather map's
@@ -256,15 +267,17 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, int a_sh
 	HighCloudTextures.GetDimensions(0, width, height, slices, mips);
 	const float texel = tile / width;
 	const float lod = max(log2(t * a_pixelAngle / sqrt(mu) / texel), 0.0);
-	// The light: the sun until it sets for the cloud tops, then the moon (March).
+	// The light: the sun until SunTransmittance reaches zero across the entire sheet (spherical horizon + soft shadow
+	// + horizon reach), then the moon fading in smoothly from zero.
 	const Atmosphere::Frame f = Atmosphere::MakeFrame(FO4SharedData::AtmosphereData);
 	const float3 sunDir = f.skySun;
 	const float3 moonDir = f.moonDirection;
 	const float skyScale = f.skyRadianceScale / Clouds::PI;
-	const bool sunLit = sunDir.z > -0.055;
+	const float sunEnd = CloudSunEnd(radius, altitude, limit);
+	const bool sunLit = sunDir.z > sunEnd;
 	const float3 lightDir = sunLit ? sunDir : moonDir;
 	// The middle sheet's light passes the high sheet (SheetOpticalDepth).
-	const float3 lightIlluminance = (sunLit ? f.sunIlluminance : f.moonIlluminance * smoothstep(-0.055, -0.12, sunDir.z)) * skyScale *
+	const float3 lightIlluminance = (sunLit ? f.sunIlluminance : f.moonIlluminance * smoothstep(sunEnd, sunEnd - 0.065, sunDir.z)) * skyScale *
 	                                exp(-SheetOpticalDepth(float3(CloudCamera.xy + a_dir.xy * t, altitude), lightDir, 0.05));
 	// Self-shadowing: the sheet's thickness toward the light, from here and one blurred sample where a light ray crosses
 	// the middle of a 0.4 km slab (HDRP marches the map; one sample along the light drew no streaks in the prototype).
@@ -368,16 +381,16 @@ void March(float3 dir, float a_jitter, float a_lightJitter, float a_steps, float
 		// brightness times that match, up to 16 at night); the clouds' sun and moon light take the same scale, so they
 		// keep their physical ratio to the sky around them instead of sinking below a lifted night sky.
 		const float skyScale = f.skyRadianceScale / Clouds::PI;
-		// One light: the sun until it sets for the cloud tops (SunTransmittance's soft planet shadow ends near 3 degrees
-		// below the horizon at 4 km), then the moon, fading in so the switch does not pop; the other is negligible by day.
-		// Its phase is fixed along the ray.
-		const bool sunLit = sunDir.z > -0.055;
+		// One light: the sun until SunTransmittance reaches zero across the cloud tops up to CloudShell.w, then the moon
+		// fading in smoothly so twilight switches never pop even for tall cumulonimbus tops.
+		const float sunEnd = CloudSunEnd(radius, CloudShell.y, CloudShell.w);
+		const bool sunLit = sunDir.z > sunEnd;
 		const float3 lightDir = sunLit ? sunDir : moonDir;
 		// The light as a brightness and a colour (white: the sun above the atmosphere has no colour of its own): the colour rides on the
 		// atmosphere's transmittance below, so the march's light terms stay one channel wide (a float3 illuminance held
 		// through the loop cost about 8 percent of the trace), and the deep light's retint toward the ambient starts from
 		// the coloured light. White gives the one-channel code exactly.
-		const float3 lightRgb = (sunLit ? f.sunIlluminance : f.moonIlluminance * smoothstep(-0.055, -0.12, sunDir.z)) * skyScale;
+		const float3 lightRgb = (sunLit ? f.sunIlluminance : f.moonIlluminance * smoothstep(sunEnd, sunEnd - 0.065, sunDir.z)) * skyScale;
 		const float lightPeak = max(lightRgb.r, max(lightRgb.g, lightRgb.b));
 		const float3 lightColor = lightPeak > 0.0 ? lightRgb / lightPeak : 1.0;
 		// The light passes the sheets above, once per ray where it enters the layer (W3.6 step 2).

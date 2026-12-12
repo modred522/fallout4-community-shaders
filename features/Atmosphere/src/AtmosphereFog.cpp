@@ -197,15 +197,16 @@ namespace cs::features
 		const auto* timer = RE::BSTimer::GetSingleton();
 		const float delta = timer ? (std::max)(timer->realTimeDelta, 0.0f) : 0.0f;
 		// The ground's wind drifts the fog's noise: the description's (10 m), blended through the transition; still air
-		// indoors.
-		{
+		// indoors. Wrap at 10000 noise cells so long sessions never lose float32 precision.
+		if (!_inputs.interior) {
 			const auto description = cs::weather::CurrentDescription();
 			const float speed = description.windSpeed * 0.001f;  // km/s
 			const float angle = description.windDirection * (kPi / 180.0f);
 			const float frequency = 1000.0f / (std::max)(_settings.volumetricNoiseSize, 1.0f);
-			_windOffset.x -= std::sin(angle) * speed * delta * frequency;
-			_windOffset.y -= std::cos(angle) * speed * delta * frequency;
-			_windOffset.z -= 0.0005f * delta * frequency;
+			constexpr float kNoiseWrap = 10000.0f;
+			_windOffset.x = std::fmod(_windOffset.x - std::sin(angle) * speed * delta * frequency, kNoiseWrap);
+			_windOffset.y = std::fmod(_windOffset.y - std::cos(angle) * speed * delta * frequency, kNoiseWrap);
+			_windOffset.z = std::fmod(_windOffset.z - 0.0005f * delta * frequency, kNoiseWrap);
 		}
 		++_froxelFrame;
 		auto* shadowMap = VolumetricShadows::GetSingleton()->GetShadowMapSRV();

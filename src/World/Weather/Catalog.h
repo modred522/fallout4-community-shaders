@@ -103,6 +103,10 @@ namespace cs::weather
 		[[nodiscard]] std::vector<std::string> TemplateNames() const;
 		// The weather keys the packs list, with their template.
 		[[nodiscard]] std::vector<std::pair<std::string, std::string>> Weathers() const;
+		// Every template ("@name") and weather entry level defined across the loaded packs, for eager block validation.
+		[[nodiscard]] std::vector<Level> AllLevels() const;
+		// Checks every level's block table names against the registered block names (catching typos and wrong casing).
+		[[nodiscard]] std::vector<std::string> ValidateBlockNames(std::span<const std::string_view> a_knownBlocks) const;
 		// The packs in use, in the order they applied.
 		[[nodiscard]] std::span<const std::string> Packs() const { return _packs; }
 		// The packs [pack] requires kept out, with the plugins missing.

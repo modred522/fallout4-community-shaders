@@ -71,8 +71,8 @@ namespace cs::features::atmosphere
 		float viewport[4];      // CloudViewport
 		float shell[4];         // CloudShell
 		float weather[4];       // CloudWeather: x coverage, y type, z extinction, w weather map tile (32 km)
-		float wind[4];          // CloudWind: xy sheet drift (km), zw UDS horizontal tile offset [0, 1)
-		float uds[4];           // CloudUds: x calibrated FinalDensity (0 if textures missing), y reference scale, z Z-evolution, w vertical roll
+		float wind[4];          // CloudWind: xy sheet drift (km, mod 256), zw UDS horizontal tile offset [0, 351)
+		float uds[4];           // CloudUds: x calibrated FinalDensity (0 if textures missing), y fixed reference scale (1.4/0.6), z Z-evolution, w vertical roll
 		float udsShape[4];      // CloudUdsShape: x 3D erosion, y HF wisps, z floor variation scale, w macro variation
 		float march[4];         // CloudMarch
 		float camera[4];        // CloudCamera
@@ -85,7 +85,7 @@ namespace cs::features::atmosphere
 		float sheets[4];        // CloudSheets: x altocumulus slice, y photo shading, z sheets active, w debug view
 		float middleGenera[4];  // CloudMiddleGenera
 		float highGenera[4];    // CloudHighGenera
-		float upperGenera[4];   // CloudUpperGenera
+		float upperGenera[4];   // CloudUpperGenera: xy cirrocumulus share/depth, z 4-bit variant bitmask into preloaded 8-slice UpperGeneraTextures
 		float iceGenera[4];     // CloudIceGenera
 	};
 	static_assert(sizeof(CloudTraceConstants) == 304);

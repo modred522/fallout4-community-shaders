@@ -41,10 +41,18 @@ namespace cs::weather
 			return logger;
 		}
 
+		struct PackValidator
+		{
+			std::string name;
+			std::function<std::vector<std::string>(const Catalog&)> validate;
+		};
+
 		struct State
 		{
 			std::mutex mutex;
 			std::shared_ptr<const Catalog> catalog = std::make_shared<Catalog>();
+			std::vector<PackValidator> validators;
+			std::vector<std::string> packWarnings;
 			std::unordered_map<std::uint32_t, TraitsPtr> traits;
 			TransitionTracker<const RE::TESWeather*> tracker;
 			std::uint32_t frame = UINT32_MAX;
@@ -526,7 +534,27 @@ namespace cs::weather
 			};
 		}
 		catalog->Load(packs, place);
-		for (const auto& warning : catalog->Warnings())
+		// Ensure the weather core's own description block is attached before validating pack blocks.
+		static_cast<void>(GetDescriptionBlock());
+		std::vector<PackValidator> validators;
+		{
+			const std::scoped_lock lock(GetState().mutex);
+			validators = GetState().validators;
+		}
+		std::vector<std::string> allWarnings(catalog->Warnings().begin(), catalog->Warnings().end());
+		if (!validators.empty()) {
+			std::vector<std::string_view> knownBlocks;
+			knownBlocks.reserve(validators.size());
+			for (const auto& entry : validators)
+				knownBlocks.push_back(entry.name);
+			auto blockNameWarnings = catalog->ValidateBlockNames(knownBlocks);
+			allWarnings.insert(allWarnings.end(), std::make_move_iterator(blockNameWarnings.begin()), std::make_move_iterator(blockNameWarnings.end()));
+			for (const auto& entry : validators) {
+				auto blockWarnings = entry.validate(*catalog);
+				allWarnings.insert(allWarnings.end(), std::make_move_iterator(blockWarnings.begin()), std::make_move_iterator(blockWarnings.end()));
+			}
+		}
+		for (const auto& warning : allWarnings)
 			Logger()->warn("Weather pack {}", warning);
 		for (const auto& skipped : catalog->Skipped())
 			Logger()->info("Weather: pack {} not used, {} not loaded", skipped.name, skipped.missing);
@@ -537,6 +565,7 @@ namespace cs::weather
 		auto& state = GetState();
 		const std::scoped_lock lock(state.mutex);
 		state.catalog = std::move(catalog);
+		state.packWarnings = std::move(allWarnings);
 		state.traits.clear();
 	}
 
@@ -545,6 +574,28 @@ namespace cs::weather
 		auto& state = GetState();
 		const std::scoped_lock lock(state.mutex);
 		return state.catalog;
+	}
+
+	std::vector<std::string> PackWarnings()
+	{
+		auto& state = GetState();
+		const std::scoped_lock lock(state.mutex);
+		return state.packWarnings;
+	}
+
+	void RegisterPackValidator(std::string_view a_blockName, std::function<std::vector<std::string>(const Catalog&)> a_validator)
+	{
+		if (a_blockName.empty() || !a_validator)
+			return;
+		auto& state = GetState();
+		const std::scoped_lock lock(state.mutex);
+		for (auto& existing : state.validators) {
+			if (existing.name == a_blockName) {
+				existing.validate = std::move(a_validator);
+				return;
+			}
+		}
+		state.validators.push_back({ std::string(a_blockName), std::move(a_validator) });
 	}
 
 	std::optional<std::pair<Resolved, std::size_t>> ResolveIdentity(std::string_view a_identity)

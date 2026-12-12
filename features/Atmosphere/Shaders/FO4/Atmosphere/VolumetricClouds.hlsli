@@ -101,8 +101,8 @@ namespace Clouds
 	// Ultra Dynamic Sky (UE 5.6) single-layer 3D volumetric clouds:
 	// Verbatim port of Volumetric_Clouds_Conservative_Density and Volumetric_Clouds_Extinction (FormationVolume 256x256x128
 	// with continuous Z-evolution, Macro Variation, Floor Variation via 3DForm B, Cloud_Profile 64x256 LUT, 3DCells_128
-	// primary erosion, distance-adaptive 3D_Cells_32 HF octave loop), scaled by UDS optical similarity
-	// (CloudUds.y = cloudBase / 0.6 km) to honor Description height/thickness while conserving vertical optical depth tau.
+	// primary erosion, distance-adaptive 3D_Cells_32 HF octave loop), scaled by fixed UDS horizontal reference scale
+	// (CloudUds.y = 1.4 / 0.6) so weather transitions never zoom horizontal UVs while conserving vertical optical depth tau.
 	float UdsConservativeDensity(float3 a_position, float a_height, float a_footprint, out float a_floorVarLevel, out float3 a_profile)
 	{
 		a_floorVarLevel = saturate(a_height);

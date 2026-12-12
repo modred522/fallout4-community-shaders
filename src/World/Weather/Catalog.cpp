@@ -379,4 +379,42 @@ namespace cs::weather
 			result.emplace_back(key, entry.inherit);
 		return result;
 	}
+
+	std::vector<Level> Catalog::AllLevels() const
+	{
+		std::vector<Level> levels;
+		levels.reserve(_templates.size() + _weathers.size());
+		for (const auto& [name, entry] : _templates)
+			levels.push_back(MakeLevel("@" + name, entry));
+		for (const auto& [key, entry] : _weathers)
+			levels.push_back(MakeLevel(key, entry));
+		return levels;
+	}
+
+	std::vector<std::string> Catalog::ValidateBlockNames(std::span<const std::string_view> a_knownBlocks) const
+	{
+		std::vector<std::string> warnings;
+		std::string expected;
+		for (const auto name : a_knownBlocks)
+			expected += (expected.empty() ? "" : ", ") + std::string(name);
+		const auto check = [&](std::string_view a_identity, const Entry& a_entry) {
+			for (const auto& [key, node] : a_entry.blocks) {
+				(void)node;
+				const auto name = key.str();
+				if (std::ranges::find(a_knownBlocks, name) != a_knownBlocks.end())
+					continue;
+				const auto lower = Lower(name);
+				if (std::ranges::find(a_knownBlocks, lower) != a_knownBlocks.end()) {
+					warnings.push_back(std::format("{}.{}: skipped, block names are lowercase (use '{}')", a_identity, name, lower));
+				} else {
+					warnings.push_back(std::format("{}.{}: skipped, unknown block (expected one of: {})", a_identity, name, expected));
+				}
+			}
+		};
+		for (const auto& [name, entry] : _templates)
+			check("@" + name, entry);
+		for (const auto& [key, entry] : _weathers)
+			check(key, entry);
+		return warnings;
+	}
 }

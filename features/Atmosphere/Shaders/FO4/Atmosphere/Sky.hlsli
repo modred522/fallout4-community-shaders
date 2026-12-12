@@ -51,9 +51,9 @@ namespace Atmosphere
 
 	float3 SunGlare(float3 a_dir, float2 a_uv, float3 a_authored)
 	{
-		// The sun the sky draws itself has no painted glow.
+		// The sun the sky draws itself outdoors has no painted glow; glare is applied by PostProcessing GlareStrength.
 		[branch] if (CurrentFrame().celestialBodies) return 0.0;
-		return CelestialBody(a_dir, a_uv, a_authored) * CurrentFrame().sunGlare;
+		return CelestialBody(a_dir, a_uv, a_authored);
 	}
 
 	// The sun and moon the sky draws itself outdoors (ATMOSPHERE_ROW_CELESTIAL z) on their billboards, which blend

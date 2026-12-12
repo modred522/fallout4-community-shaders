@@ -131,15 +131,16 @@ namespace cs::features::atmosphere
 		static constexpr UINT kHighCloudSlices = 4;
 		// The genera without a photograph choice of their own (W3.6; CloudTraceCS t13), loaded while the sheets draw.
 		static constexpr UINT kUpperGeneraSlot = 13;
-		static constexpr UINT kUpperGeneraSlices = 4;
+		static constexpr UINT kUpperGeneraSlots = 4;
+		static constexpr UINT kUpperGeneraSlices = 8;  // 4 genera x 2 variants preloaded once (zero transition stalls)
 		// UDS volumetric cloud textures (Data/Shaders/FO4/Atmosphere/UDSClouds, VolumetricClouds.hlsli t18-t21):
 		// FormationVolume (256x256x128 RG8), 3DCells_128 (128^3 RGBA8), 3D_Cells_32 (32^3 R8), Cloud_Profile (64x256 RGBA8).
 		static constexpr UINT kUdsFormationSlot = 18;
 		static constexpr UINT kUdsCells128Slot = 19;
 		static constexpr UINT kUdsCells32Slot = 20;
 		static constexpr UINT kUdsProfileSlot = 21;
-		// Loads the chosen textures when they are not the loaded ones; false while they cannot be.
-		bool EnsureUpperGenera(ID3D11DeviceContext* a_context, const std::array<std::uint32_t, kUpperGeneraSlices>& a_choice);
+		// Preloads all 8 upper-genus texture variants once into a single Texture2DArray; false if assets are missing.
+		bool EnsureUpperGenera(ID3D11DeviceContext* a_context);
 		// The sheets' textures for a pass that reads them (bound: true; false unbinds).
 		void BindSheets(ID3D11DeviceContext* a_context, bool a_bind);
 		// Loads the UDS 3D volume and 2D profile textures once on first trace (falls back safely if files are absent).
@@ -188,7 +189,6 @@ namespace cs::features::atmosphere
 		TraceCB _lastCB{};
 		UINT _highCloudsWidth = 0;
 		winrt::com_ptr<ID3D11ShaderResourceView> _upperGenera;
-		std::array<std::uint32_t, kUpperGeneraSlices> _upperGeneraChoice{};
 		bool _upperGeneraFailed = false;
 		// The sheets in the sky ambient's 64 directions, texel 64 their opacity along the lights (CS_SheetSky; CloudTraceCS u6).
 		static constexpr UINT kSheetSkyTexels = 65;

@@ -65,7 +65,6 @@ namespace Atmosphere
 		float produced;  // kProducedMarker on frames the feature produced
 		float3 moonIlluminance;
 		float skyRadianceScale;  // pi, times the sky brightness setting and the match to the game's ambient
-		float sunGlare;
 		float starScale;
 		float3 airglow;    // night airglow radiance
 		float cameraZ;     // the camera's world z (km, unclamped): the fog's height reference
@@ -84,14 +83,14 @@ namespace Atmosphere
 		float cloudShadowStrength;
 		float skyMatchedFog;  // the kept weathers' sky-matched fog weight (FO4/Atmosphere/SkyFog.hlsli)
 		float fogDensitySetting;
-		float4 veil;             // the near veil: x optical depth, y start (km), z 1 / width (per km)
-		float stockFogShare;     // the stock fog's share outdoors (the kept weathers)
-		float layerVisibility;   // the game's 2D cloud layers (the volumetric clouds replace them)
-		float3 sunDisc;          // the drawn sun disc's direction (without the twilight lift)
-		float sunRadius;         // its angular radius (radians)
-		float sunLuminance;      // the sun disc's mean luminance above the atmosphere (FO4 units)
-		float moonLuminance;     // the full texture moon's mean luminance above the atmosphere (FO4 units)
-		bool celestialBodies;    // the sky draws the sun and moon itself (outdoors; Sky.hlsli Sun, Moon)
+		float4 veil;            // the near veil: x optical depth, y start (km), z 1 / width (per km)
+		float stockFogShare;    // the stock fog's share outdoors (the kept weathers)
+		float layerVisibility;  // the game's 2D cloud layers (the volumetric clouds replace them)
+		float3 sunDisc;         // the drawn sun disc's direction (without the twilight lift)
+		float sunRadius;        // its angular radius (radians)
+		float sunLuminance;     // the sun disc's mean luminance above the atmosphere (FO4 units)
+		float moonLuminance;    // the full texture moon's mean luminance above the atmosphere (FO4 units)
+		bool celestialBodies;   // the sky draws the sun and moon itself (outdoors; Sky.hlsli Sun, Moon)
 		// The cloud deck (W3.2; FO4/Atmosphere/Deck.hlsli).
 		float deckShare;             // the share of the sky it covers; 0 off
 		float deckBottom;            // its base, km (world z)
@@ -120,7 +119,6 @@ namespace Atmosphere
 		f.produced = a[ATMOSPHERE_ROW_MOON].w;
 		f.moonIlluminance = a[ATMOSPHERE_ROW_MOON_LIGHT].rgb;
 		f.skyRadianceScale = a[ATMOSPHERE_ROW_MOON_LIGHT].w;
-		f.sunGlare = a[ATMOSPHERE_ROW_SKY_LOOK].z;
 		f.starScale = a[ATMOSPHERE_ROW_SKY_LOOK].w;
 		f.airglow = a[ATMOSPHERE_ROW_AIRGLOW].rgb;
 		f.cameraZ = a[ATMOSPHERE_ROW_AIRGLOW].w;

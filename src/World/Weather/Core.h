@@ -142,6 +142,11 @@ namespace cs::weather
 	// skipped; at game data load and on request.
 	void LoadPacks();
 	std::shared_ptr<const Catalog> GetCatalog();
+	// All warnings from the last LoadPacks(): catalog parse/pack warnings, unknown/miscased block names, and every
+	// attached block's field/type/range warnings.
+	[[nodiscard]] std::vector<std::string> PackWarnings();
+	// Registers a weather block's validator so LoadPacks() validates block names and eagerly parses every pack level.
+	void RegisterPackValidator(std::string_view a_blockName, std::function<std::vector<std::string>(const Catalog&)> a_validator);
 	// A weather key or "@template" resolved through the packs, with the catalog's generation; nullopt for a weather key
 	// no loaded plugin defines.
 	std::optional<std::pair<Resolved, std::size_t>> ResolveIdentity(std::string_view a_identity);
@@ -164,11 +169,13 @@ namespace cs::weather
 			moment.pct, generation);
 	}
 
-	// Wires a block's editor base values to the core: the feature's base settings, then the packs.
+	// Wires a block's editor base values to the core: the feature's base settings, then the packs, and registers its
+	// eager pack validator for LoadPacks().
 	template <class Schema>
 	void Attach(Block<Schema>& a_block, std::function<typename Schema::SettingsType()> a_base)
 	{
 		a_block.SetContext({ .base = std::move(a_base), .resolve = [](std::string_view a_identity) { return ResolveIdentity(a_identity); } });
+		RegisterPackValidator(a_block.Name(), [&a_block](const Catalog& a_catalog) { return a_block.ValidatePacks(a_catalog); });
 	}
 
 	// The weather description (plan 四.3, W2; Description.h): the packs' description tables under your edits, which

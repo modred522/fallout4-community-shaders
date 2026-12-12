@@ -25,10 +25,10 @@ namespace cs::features
 	{
 		namespace at = atmosphere;
 
-		float Wrap01(float a_value) noexcept
+		float WrapPeriod(float a_value, float a_period) noexcept
 		{
-			const float wrapped = std::fmod(a_value, 1.0f);
-			return wrapped < 0.0f ? wrapped + 1.0f : wrapped;
+			const float wrapped = std::fmod(a_value, a_period);
+			return wrapped < 0.0f ? wrapped + a_period : wrapped;
 		}
 
 		// Maps Description coverage (0..1) to UDS FinalDensity (0..2.05) via measured oblique sky-dome visible-cloud
@@ -93,19 +93,22 @@ namespace cs::features
 			const auto description = cs::weather::CurrentDescription();
 			const float speed = cs::weather::WindAt(description, description.lowBase) * 0.001f;  // km/s
 			const float angle = description.windDirection * (kPi / 180.0f);
-			_cloudWindX = std::fmod(_cloudWindX - std::sin(angle) * speed * delta, 32.0f);
-			_cloudWindY = std::fmod(_cloudWindY - std::cos(angle) * speed * delta, 32.0f);
+			// Wrap sheet drift to 256 km (8 * 32 km = full period of SheetFields, 32 km weather map, 8 km high & 6.4 km middle tiles).
+			_cloudWindX = WrapPeriod(_cloudWindX - std::sin(angle) * speed * delta, 256.0f);
+			_cloudWindY = WrapPeriod(_cloudWindY - std::cos(angle) * speed * delta, 256.0f);
 			// UDS 3D cloud dynamics (Increment Cloud Movement Cache + Cloud Texture Velocity): horizontal drift in
 			// normalized tile units, FormationVolume Z-evolution at ratio (0.7/100)/0.02 = 0.35 of horizontal tile drift,
 			// and 3DCells vertical convection roll at 0.25 of horizontal displacement (minimum gentle drift 6 m/s matching
 			// UDS UDW Wind Multiplier floor 0.05), scaled by CloudEvolution.
+			// Wrap horizontal UV to 351.0 = exact common period of FormationVolume (1.0), 3DCells_128 (0.1), and
+			// Macro Variation (1.3 * 1.35 = 1.755 = 351/200) so long sessions never pop macro coverage waves.
 			const float udsSpeed = (std::max)(speed, 0.006f);
 			const float dDist = udsSpeed * delta;
 			const float dUV = dDist / (12.0f * kUdsReferenceScale);
-			_udsPosX = Wrap01(_udsPosX - std::sin(angle) * dUV);
-			_udsPosY = Wrap01(_udsPosY - std::cos(angle) * dUV);
-			_udsEvolutionZ = Wrap01(_udsEvolutionZ + 0.35f * dUV * evolution);
-			_udsVerticalUV = Wrap01(_udsVerticalUV - (0.25f * dDist * evolution) / (0.696f * kUdsReferenceScale));
+			_udsPosX = WrapPeriod(_udsPosX - std::sin(angle) * dUV, 351.0f);
+			_udsPosY = WrapPeriod(_udsPosY - std::cos(angle) * dUV, 351.0f);
+			_udsEvolutionZ = WrapPeriod(_udsEvolutionZ + 0.35f * dUV * evolution, 1.0f);
+			_udsVerticalUV = WrapPeriod(_udsVerticalUV - (0.25f * dDist * evolution) / (0.696f * kUdsReferenceScale), 1.0f);
 			// Frozen for comparisons: the same clouds in every capture.
 			if (_settings.cloudFreeze) {
 				_cloudWindX = 0.0f;

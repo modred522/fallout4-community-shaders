@@ -390,7 +390,7 @@ namespace cs::features::post_processing
 		std::tuple{
 			settings::ChoiceField{ "Look", "Look", &Settings::look, kLookChoices }.Help("Calibrated tone mapper, base exposure and bloom; Custom unlocks them.").ReadsIndices(kIndexedLooks),
 			settings::Field{ "AutoExposure", "Auto exposure", &Settings::autoExposure }.Help("Meters the scene with a luminance histogram and adapts exposure over time."),
-			settings::Field{ "ExposureCompensation", "Exposure compensation", &Settings::exposureCompensation, {}, settings::Range{ -6.0f, 6.0f } }.Help("Stops added to the metered exposure, on top of the look's base."),
+			settings::Field{ "ExposureCompensation", "Exposure compensation", &Settings::exposureCompensation, settings::Range{ -8.0f, 8.0f }, settings::Range{ -6.0f, 6.0f } }.Help("Stops added to the metered exposure, on top of the look's base."),
 			settings::Field{ "AdaptationMin", "Darkest adapted luminance", &Settings::adaptationMin, {}, settings::Range{ -16.0f, 8.0f } }.Help("log2 of the darkest scene luminance auto exposure brightens fully."),
 			settings::Field{ "AdaptationMax", "Brightest adapted luminance", &Settings::adaptationMax, {}, settings::Range{ -16.0f, 8.0f } }.Help("log2 of the brightest scene luminance auto exposure darkens fully."),
 			settings::Field{ "AdaptSpeed", "Adaptation speed", &Settings::adaptSpeed, {}, settings::Range{ 0.1f, 5.0f } }.Help("How fast exposure follows the scene."),
@@ -407,7 +407,7 @@ namespace cs::features::post_processing
 			settings::Field{ "PurkinjeStart", "Purkinje fade-in level", &Settings::purkinjeStart, {}, settings::Range{ -16.0f, 8.0f } }.Help("log2 of the adapted luminance below which the shift starts."),
 			settings::Field{ "PurkinjeFull", "Purkinje full level", &Settings::purkinjeFull, {}, settings::Range{ -16.0f, 8.0f } }.Help("log2 of the adapted luminance at which the shift is full."),
 			settings::Field{ "NightTint", "Night tint", &Settings::nightTint, {}, settings::Range{ 0.0f, 1.0f } }.Help("Moonlight color on darker tones at night; lamps keep theirs."),
-			settings::Float3Field<Settings>{ "NightTintColor", "Night tint color.", &Settings::nightTintColor },
+			settings::Float3Field<Settings>{ "NightTintColor", "Night tint color.", &Settings::nightTintColor, settings::Range{ 0.0f, 4.0f } },
 			settings::Field{ "LocalExposure", "Local exposure", &Settings::localExposure }.Help("Compresses bright and lifts dark regions toward middle grey while keeping detail contrast."),
 			settings::Field{ "LocalStrength", "Local exposure strength", &Settings::localStrength, {}, settings::Range{ 0.0f, 1.0f } }.Help("Blend of the local adjustment."),
 			settings::Field{ "LocalHighlightContrast", "Highlight contrast", &Settings::localHighlightContrast, {}, settings::Range{ 0.0f, 1.0f } }.Help("Base contrast kept above middle grey; lower compresses bright regions more."),
@@ -423,28 +423,28 @@ namespace cs::features::post_processing
 			settings::Field{ "Bloom", "Bloom", &Settings::bloom }.Help("Call of Duty style mip chain bloom; replaces the vanilla bloom."),
 			settings::Field{ "BloomThreshold", "Bloom threshold", &Settings::bloomThreshold, {}, settings::Range{ -16.0f, 8.0f } }.Help("log2 of the scene luminance below which nothing blooms."),
 			settings::Field{ "BloomRadius", "Bloom radius", &Settings::bloomRadius, {}, settings::Range{ 1.0f, 10.0f } }.Help("Upsampling tent radius in texels."),
-			settings::Field{ "BloomIntensity", "Bloom intensity", &Settings::bloomIntensity, {}, settings::Range{ 0.0f, 0.2f } }.Help("Share of the bloom mixed into the scene."),
-			settings::Field{ "Glare", "Glare", &Settings::glare }.Help("The camera's glare around the sun and moon that Sky & Atmosphere draws outdoors; without it the weather's billboards keep their painted glow."),
-			settings::Field{ "GlareStrength", "Glare strength", &Settings::glareStrength, {}, settings::Range{ 0.0f, 1.0f } }.Help("Share of the eye's veiling glare (Stiles and Holladay); lower is a cleaner lens."),
-			settings::Field{ "GlareReach", "Glare reach", &Settings::glareReach, {}, settings::Range{ 2.0f, 60.0f } }.Help("Degrees from the source past which the glare fades out."),
+			settings::Field{ "BloomIntensity", "Bloom intensity", &Settings::bloomIntensity, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 0.2f } }.Help("Share of the bloom mixed into the scene."),
+			settings::Field{ "Glare", "Glare", &Settings::glare }.Help("The camera's glare around the sun and moon that Sky & Atmosphere draws outdoors."),
+			settings::Field{ "GlareStrength", "Glare strength", &Settings::glareStrength, settings::Range{ 0.0f, 4.0f }, settings::Range{ 0.0f, 1.0f } }.Help("Share of the eye's veiling glare (Stiles and Holladay); lower is a cleaner lens."),
+			settings::Field{ "GlareReach", "Glare reach", &Settings::glareReach, settings::Range{ 1.0f, 90.0f }, settings::Range{ 2.0f, 60.0f } }.Help("Degrees from the source past which the glare fades out."),
 			settings::ChoiceField{ "Tonemapper", "Tone mapper", &Settings::tonemapper, kTonemapperChoices }.Help("Curve that maps scene light to the display.").ReadsIndices(kIndexedTonemappers),
 			settings::ColorField<Settings>{ "CurveParameters", "Custom curve parameters 0-3.", &Settings::curveParameters },
 			settings::ColorField<Settings>{ "CurveParameters2", "Custom curve parameters 4-7.", &Settings::curveParameters2 },
-			settings::Field{ "GradingExposure", "Grading exposure", &Settings::gradingExposure, {}, settings::Range{ -4.0f, 4.0f } }.Help("Stops applied before the tone mapper."),
-			settings::Field{ "Temperature", "White balance temperature", &Settings::temperature, {}, settings::Range{ 20.0f, 150.0f } }.Help("Source white in hundreds of kelvin; 65 is neutral."),
-			settings::Field{ "Tint", "White balance tint", &Settings::tint, {}, settings::Range{ -1.0f, 1.0f } }.Help("Green to magenta shift of the source white."),
-			settings::Field{ "Saturation", "Saturation", &Settings::saturation, {}, settings::Range{ 0.0f, 2.0f } }.Help("Oklch chroma scale."),
-			settings::Field{ "Vibrance", "Vibrance", &Settings::vibrance, {}, settings::Range{ 0.0f, 2.0f } }.Help("Chroma scale weighted toward muted colors."),
-			settings::Field{ "Contrast", "Contrast", &Settings::contrast, {}, settings::Range{ 0.0f, 2.0f } }.Help("Contrast around middle grey before the tone mapper."),
-			settings::Float3Field<Settings>{ "ShadowsGain", "Shadows gain per channel.", &Settings::shadowsGain },
-			settings::Float3Field<Settings>{ "MidtonesGain", "Midtones gain per channel.", &Settings::midtonesGain },
-			settings::Float3Field<Settings>{ "HighlightsGain", "Highlights gain per channel.", &Settings::highlightsGain },
+			settings::Field{ "GradingExposure", "Grading exposure", &Settings::gradingExposure, settings::Range{ -8.0f, 8.0f }, settings::Range{ -4.0f, 4.0f } }.Help("Stops applied before the tone mapper."),
+			settings::Field{ "Temperature", "White balance temperature", &Settings::temperature, settings::Range{ 15.0f, 200.0f }, settings::Range{ 20.0f, 150.0f } }.Help("Source white in hundreds of kelvin; 65 is neutral."),
+			settings::Field{ "Tint", "White balance tint", &Settings::tint, settings::Range{ -2.0f, 2.0f }, settings::Range{ -1.0f, 1.0f } }.Help("Green to magenta shift of the source white."),
+			settings::Field{ "Saturation", "Saturation", &Settings::saturation, settings::Range{ 0.0f, 4.0f }, settings::Range{ 0.0f, 2.0f } }.Help("Oklch chroma scale."),
+			settings::Field{ "Vibrance", "Vibrance", &Settings::vibrance, settings::Range{ 0.0f, 4.0f }, settings::Range{ 0.0f, 2.0f } }.Help("Chroma scale weighted toward muted colors."),
+			settings::Field{ "Contrast", "Contrast", &Settings::contrast, settings::Range{ 0.0f, 4.0f }, settings::Range{ 0.0f, 2.0f } }.Help("Contrast around middle grey before the tone mapper."),
+			settings::Float3Field<Settings>{ "ShadowsGain", "Shadows gain per channel (ACEScct log space; 1 is neutral).", &Settings::shadowsGain, settings::Range{ 0.05f, 4.0f } },
+			settings::Float3Field<Settings>{ "MidtonesGain", "Midtones gain per channel (ACEScct log space; 1 is neutral).", &Settings::midtonesGain, settings::Range{ 0.05f, 4.0f } },
+			settings::Float3Field<Settings>{ "HighlightsGain", "Highlights gain per channel (ACEScct log space; 1 is neutral).", &Settings::highlightsGain, settings::Range{ 0.05f, 4.0f } },
 			settings::Field{ "CreativeLut", "Creative LUT file", &Settings::creativeLut }.Help("File name in Data/F4SE/Plugins/FO4CommunityShaders/PostProcessing/LUTs; empty for none."),
-			settings::Field{ "CreativeLutStrength", "Creative LUT strength", &Settings::creativeLutStrength, {}, settings::Range{ 0.0f, 1.0f } }.Help("Blend between the graded image and the creative LUT."),
-			settings::Field{ "CreativeLutNight", "Creative LUT at night", &Settings::creativeLutNight, {}, settings::Range{ 0.0f, 1.0f } }.Help("Share of the creative LUT strength left at night."),
-			settings::Field{ "GameCinematic", "Imagespace saturation, brightness and contrast", &Settings::gameCinematic, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's imagespace grading and its modifiers (VATS, low health) applies."),
-			settings::Field{ "GameTint", "Imagespace tint", &Settings::gameTint, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's imagespace tint applies."),
-			settings::Field{ "GameFade", "Imagespace fade", &Settings::gameFade, {}, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's fades to a color apply.") }
+			settings::Field{ "CreativeLutStrength", "Creative LUT strength", &Settings::creativeLutStrength, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("Blend between the graded image and the creative LUT."),
+			settings::Field{ "CreativeLutNight", "Creative LUT at night", &Settings::creativeLutNight, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("Share of the creative LUT strength left at night."),
+			settings::Field{ "GameCinematic", "Imagespace saturation, brightness and contrast", &Settings::gameCinematic, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's imagespace grading and its modifiers (VATS, low health) applies."),
+			settings::Field{ "GameTint", "Imagespace tint", &Settings::gameTint, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's imagespace tint applies."),
+			settings::Field{ "GameFade", "Imagespace fade", &Settings::gameFade, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's fades to a color apply.") }
 	};
 
 	// The settings a weather may override (the "postprocessing" block): each weather's own grading, three-way tonal
@@ -460,7 +460,7 @@ namespace cs::features::post_processing
 	{
 		Settings result = FoldLook(a_settings);
 		for (const auto member : { &Settings::exposureCompensation, &Settings::contrast, &Settings::saturation }) {
-			const auto& range = kSchema.Find(member).accepted;
+			const auto& range = kSchema.Find(member).edit;
 			result.*member = std::clamp(result.*member, range.min, range.max);
 		}
 		return result;

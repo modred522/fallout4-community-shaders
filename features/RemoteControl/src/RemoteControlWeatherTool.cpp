@@ -120,7 +120,7 @@ namespace cs::features::remote_control
 			for (const auto& pack : a_catalog.Skipped())
 				skipped.push_back({ { "name", pack.name }, { "missing", pack.missing } });
 			auto warnings = Json::array();
-			for (const auto& warning : a_catalog.Warnings())
+			for (const auto& warning : weather::PackWarnings())
 				warnings.push_back(warning);
 			return {
 				{ "packs", std::move(packs) },
