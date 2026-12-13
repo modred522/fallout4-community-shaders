@@ -595,14 +595,6 @@ float3 atmosphere(float3 eyeToPosition, out float alpha)
 	float3 fog = lerp(nearColor, farColor, blend);
 	alpha = density * alpha;
 	alpha = alpha * scale;
-#	ifdef FO4_ATMOSPHERE_FOG
-	[branch] if (Atmosphere::FogActive())
-	{
-		const float4 layer = Atmosphere::LayerView(eyeToPosition, fog, FO4_FOG_VANILLA_COLOR(fog), alpha);
-		alpha = layer.a;
-		return layer.rgb;
-	}
-#	endif
 	return FO4_FOG_VANILLA_COLOR(fog);
 }
 
@@ -681,6 +673,14 @@ float4 main(PS_INPUT input) : SV_Target0
 	float fogAlpha;
 	float3 fog = atmosphere(input.eyeToPosition, fogAlpha);
 	fog = lerp(fog, WATER_PER_GEOMETRY(3).xyz, sunGlare);
+#		ifdef FO4_ATMOSPHERE_FOG
+	[branch] if (Atmosphere::FogActive())
+	{
+		const float4 layer = Atmosphere::LayerView(input.eyeToPosition, fog, fog, fogAlpha);
+		fog = layer.rgb;
+		fogAlpha = layer.a;
+	}
+#		endif
 	return float4(lerp(color, fog, fogAlpha), 0.0);
 }
 
@@ -1008,6 +1008,14 @@ float4 main(PS_INPUT input) : SV_Target0
 	float3 viewDirection = normalize(-input.eyeToPosition);
 	float sunGlare = WATER_POW(max(dot(-viewDirection, WATER_PER_GEOMETRY(2).xyz), 0.0), WATER_PER_GEOMETRY(3).w) * WATER_PER_GEOMETRY(2).w;
 	fog = lerp(fog, WATER_PER_GEOMETRY(3).xyz, sunGlare);
+#		ifdef FO4_ATMOSPHERE_FOG
+	[branch] if (Atmosphere::FogActive())
+	{
+		const float4 layer = Atmosphere::LayerView(input.eyeToPosition, fog, fog, fogAlpha);
+		fog = layer.rgb;
+		fogAlpha = layer.a;
+	}
+#		endif
 #		ifndef INTERIOR
 	float3 lightColor = WATER_PER_GEOMETRY(2).w * WATER_PER_GEOMETRY(3).xyz;
 #			ifdef FO4_WATER_SUN_SHADOW
