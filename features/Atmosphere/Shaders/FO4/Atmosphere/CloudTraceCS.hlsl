@@ -203,23 +203,41 @@ float SheetOpticalDepth(float3 a_point, float3 a_lightDir, float a_footprint)
 	return depth * CloudOptions.z;
 }
 
-// Multi-scattering octaves (Wrenninge et al. 2013, Hillaire 2016 s5.7-5.8 eq. 18-20, UE 5.6 VolumetricCloud.usf),
-// shared by the volumetric low clouds (March) and the photographic sheets (HighLayer): 3 higher-order octaves above
-// single scattering (octave 0), with forward-biased phase relaxing toward isotropic 1/(4*PI). Octave 1 uses Hillaire
-// 2016 s5.7 dual-lobe phase (0.65 HG(0.55) + 0.35 HG(-0.25)) so sunlit front-facing billows keep crisp cauliflower
-// relief while backlit rims keep strong forward glow; kM = 2.6, kA = 0.55, kB = 0.48 match mc_cumulus.py conservative
-// water-cloud MC scale. Under a closed horizontal deck (a_closed -> 1, no lateral escape), multiple scattering converges
-// to CloudDeck.h's delta-Eddington slab transmittance (1 / PI) / (1 + 0.75 (1 - g) tau).
+// Multi-scattering octaves (Wrenninge et al. 2013, van de Hulst 1974 transport extinction 1 - g = 0.15, Hillaire 2016
+// s5.7 dual-lobe phase, UE 5.6 VolumetricCloud MultiScatteringOcclusion in [0.25, 0.50]), shared by the volumetric low
+// clouds (March) and the photographic sheets (HighLayer): kB = 0.35 puts b2 = 0.1225 near 1 - g so backlit rims at
+// tau = 3..30 retain real forward-peaked multi-scattered sunlight; forward asymmetries follow exact droplet convolution
+// powers g^2 (0.7225) and g^4 (0.522), with dual-lobe back-scatter weights (0.48 / 0.30, kM = 2.45, kA = 0.55) matched
+// jointly to backlit slab MC and 3D cumulus sphere MC. Under a closed horizontal deck (a_closed -> 1, no lateral escape),
+// multiple scattering converges to CloudDeck.h's delta-Eddington slab transmittance (1 / PI) / (1 + 0.75 (1 - g) tau).
 float MultipleScatteringOctaves(float a_lightDepth, float a_g, float a_closed, float a_lightCos)
 {
-	static const float kM = 2.6, kA = 0.55, kB = 0.48;
+	static const float kM = 2.45, kA = 0.55, kB = 0.35;
 	const float b1 = kB, b2 = kB * kB, b3 = b2 * kB;
-	const float p1 = lerp(Clouds::HenyeyGreenstein(0.55 * (a_g / 0.85), a_lightCos), Clouds::HenyeyGreenstein(-0.25, a_lightCos), 0.35);
-	const float p2 = Clouds::HenyeyGreenstein(0.25 * (a_g / 0.85), a_lightCos);
-	const float iso = 1.0 / (4.0 * Clouds::PI);
-	const float broken = kM * (exp(-b1 * a_lightDepth) * p1 + kA * exp(-b2 * a_lightDepth) * p2 + kA * kA * exp(-b3 * a_lightDepth) * iso);
+	const float g1 = a_g * a_g;
+	const float g2 = g1 * g1;
+	const float g3 = 0.15 * (a_g / 0.85);
+	const float p1 = lerp(Clouds::HenyeyGreenstein(g1, a_lightCos), Clouds::HenyeyGreenstein(-0.25, a_lightCos), 0.48);
+	const float p2 = lerp(Clouds::HenyeyGreenstein(g2, a_lightCos), Clouds::HenyeyGreenstein(-0.15, a_lightCos), 0.30);
+	const float p3 = Clouds::HenyeyGreenstein(g3, a_lightCos);
+	const float broken = kM * (exp(-b1 * a_lightDepth) * p1 + kA * exp(-b2 * a_lightDepth) * p2 + kA * kA * exp(-b3 * a_lightDepth) * p3);
 	const float slab = (1.0 / Clouds::PI) / (1.0 + 0.75 * (1.0 - a_g) * a_lightDepth);
 	return CloudMarch.w * lerp(broken, slab, saturate(a_closed));
+}
+
+// Delta-M forward diffraction multiple scattering (Wiscombe 1977; van de Hulst 1980 HG convolution semigroup):
+// water droplets and ice crystals scatter f = 1 - w_D (0.5018 for 20 um droplets, Jendersie & d'Eon 2023) of their
+// extinction into the narrow forward diffraction cone. The collimated flux remaining in that forward cone after
+// optical depth tau is exp(-w_D * tau) - exp(-tau) (unscattered + diffracted beam minus unscattered beam), which
+// vanishes as tau -> 0 and peaks at tau = 1.4..8 along backlit cloud edges. Each forward diffraction convolves the
+// HG peak g_0 -> g_0^(1 + f * tau), floored at 0.85 so it stays orthogonal to the wide-angle octaves above.
+float DeltaMForwardScatter(float a_lightDepth, float a_lightCos)
+{
+	const float wD = CloudPhase.w;
+	const float fDiff = 1.0 - wD;
+	const float beam = max(exp(-wD * a_lightDepth) - exp(-a_lightDepth), 0.0);
+	const float gDiff = max(pow(max(CloudPhase.x, 1e-4), 1.0 + min(fDiff * a_lightDepth, 30.0)), 0.85);
+	return fDiff * beam * Clouds::HenyeyGreenstein(gDiff, a_lightCos);
 }
 
 // The sky light's occlusion by cloud solidity (Nubis 2022: sqrt(1 - field), scaled by CloudShade.y).
@@ -314,7 +332,8 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, int a_sh
 	// The high sheet is ice: the ice crystals' phase function, with the halo, per channel.
 	float3 phase = (peakFree ? Clouds::PhaseOutsidePeak(lightCos) : Clouds::Phase(lightCos, 1.0)).xxx;
 	[branch] if (a_sheet == 1) phase = Clouds::IcePhase(lightCos, pristine / depth, peakFree);
-	const float3 scatter = exp(-share * lightDepth) * phase + multiple;
+	const float forwardDiff = peakFree ? 0.0 : DeltaMForwardScatter(lightDepth, lightCos);
+	const float3 scatter = exp(-share * lightDepth) * phase + forwardDiff + multiple;
 	const float3 lightTransmittance = Atmosphere::SunTransmittance(AtmosphereTransmittance, LinearSampler, a_p, r, dot(position, lightDir) / r);
 	// The light about the sheet without the sheets (texel 8): it does not take its own. Dimmed by the field
 	// (SkyOcclusion); the volumetric clouds' height term stands for the cloud above a point within their thick layer, which
@@ -398,10 +417,11 @@ void March(float3 dir, float a_jitter, float a_lightJitter, float a_steps, float
 			lightPeak * exp(-SheetOpticalDepth(float3(CloudCamera.xy + dir.xy * start, max(CloudCamera.z, 0.0) + dir.z * start), lightDir, 0.05));
 		const float lightCos = dot(dir, lightDir);
 		const float lightPhase = Clouds::Phase(lightCos, 1.0);
-		// The light's transmittance through the atmosphere, refreshed every 5 km along the ray (it barely changes
-		// within a cloud).
+		// The light's transmittance through the atmosphere, refreshed every 1.5 km along the ray or 250 m in altitude
+		// so low-sun vertical colour gradients from cloud base to cloud top stay accurate.
 		float3 lightTransmittance = 0.0;
 		float lightT = -1e9;
+		float lightR = -1e9;
 		// Ground-free upper-hemisphere sky ambient (texels 9, 1, 2, 10); ground bounce is integrated once below.
 		const float3 ambient = CloudUpperSkyLight(dir);
 		const float3 upperSkyMean = 2.0 * AtmosphereAmbient.Load(int3(9, 0, 0)).rgb;
@@ -472,19 +492,22 @@ void March(float3 dir, float a_jitter, float a_lightJitter, float a_steps, float
 					lightDepth += Clouds::Density(samplePosition, saturate(sampleHeight), max(footprint * 2.0, segment), cheap, false) * extinction * segment;
 					previous = distance;
 				}
-				// Past the samples' reach a deck goes on: the rest of the ray's path below the deck's top, at its mean density.
-				[branch] if (deckDensity > 0.0)
+				// Past the samples' reach a deck goes on: spherical exit distance to the deck top, weighted by f.deckShare so
+				// broken low-sun clouds (coverage 0.6..0.9) stay backlit while closed decks (deckShare = 1) never leak light.
+				[branch] if (deckDensity > 0.0 && f.deckShare > 0.0)
 				{
-					const float rest = (deckTop - world.z) / max(lightDir.z, 0.02) - lightReach;
-					lightDepth += deckDensity * extinction * clamp(rest, 0.0, 40.0);
+					const float deckExit = r < radius + deckTop ? max(Clouds::Sphere(position, lightDir, radius + deckTop).y, 0.0) : 0.0;
+					lightDepth += deckDensity * f.deckShare * extinction * clamp(deckExit - lightReach, 0.0, 40.0);
 				}
-				[branch] if (t - lightT > 5.0)
+				[branch] if (t - lightT > 1.5 || abs(r - lightR) > 0.25)
 				{
 					lightTransmittance = Atmosphere::SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, dot(position, lightDir) / r) * lightColor;
 					lightT = t;
+					lightR = r;
 				}
-				// Single scattering with plain Beer's law + 4-octave multiple scattering.
+				// Single scattering with plain Beer's law + Delta-M forward diffraction + 4-octave transport multiple scattering.
 				const float beer = exp(-lightDepth);
+				const float forwardDiff = DeltaMForwardScatter(lightDepth, lightCos);
 				const float multiple = MultipleScatteringOctaves(lightDepth, 0.85, f.deckShare, lightCos);
 				// Ground-free upper-hemisphere sky light over the cloud's own vertical fraction (localHeight), smoothly
 				// occluded inside dense billow cores by sqrt(1 - bound) (Nubis 2022).
@@ -506,20 +529,21 @@ void March(float3 dir, float a_jitter, float a_lightJitter, float a_steps, float
 					// Lower hemisphere solid angle (2*PI) * isotropic phase (1/(4*PI)) = 0.5 (FO4 radiance units).
 					skyLight += 0.5 * CloudShade.x * (groundDirect + groundSky) * groundTrans;
 				}
-				// FO4 radiance carries pi: a light of illuminance E scatters pi * E * phase.
+				// FO4 radiance carries pi: a light of illuminance E scatters pi * E * phase. Forward-diffracted sunlight
+				// stays in the direct solar beam's atmospheric colour (lightTransmittance), not the deep ambient retint.
 				const float deepShare = CloudShade.z * (1.0 - exp(-lightDepth / 12.0));
 				const float3 deepTint = lerp(lightTransmittance, CloudRetint(lightTransmittance, ambient), deepShare);
-				float3 light = lightIlluminance * (lightTransmittance * beer * lightPhase + deepTint * multiple) * Clouds::PI + skyLight;
+				float3 light = lightIlluminance * (lightTransmittance * (beer * lightPhase + forwardDiff) + deepTint * multiple) * Clouds::PI + skyLight;
 				[branch] if (CloudSheets.w > 0.5)
 				{
 					// Development views: 1 optical depth toward the light, 2 direct light, 3 sky light, 4 opacity,
 					// 5 single scattering, 6 multiple scattering.
 					light = CloudSheets.w < 1.5 ? lightIlluminance * float3(exp(-lightDepth / 2.0), exp(-lightDepth / 10.0), exp(-lightDepth / 50.0)) * 0.3 :
-					        CloudSheets.w < 2.5 ? lightIlluminance * (lightTransmittance * beer * lightPhase + deepTint * multiple) * Clouds::PI :
+					        CloudSheets.w < 2.5 ? lightIlluminance * (lightTransmittance * (beer * lightPhase + forwardDiff) + deepTint * multiple) * Clouds::PI :
 					        CloudSheets.w < 3.5 ? skyLight :
 					        CloudSheets.w < 4.5 ? lightIlluminance * 0.08 :
 					        CloudSheets.w < 5.5 ? lightIlluminance * lightTransmittance * beer * lightPhase * Clouds::PI :
-					                              lightIlluminance * deepTint * multiple * Clouds::PI;
+					                              lightIlluminance * (lightTransmittance * forwardDiff + deepTint * multiple) * Clouds::PI;
 				}
 				const float sigma = density * extinction;
 				const float step = exp(-sigma * dt);

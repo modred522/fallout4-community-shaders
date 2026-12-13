@@ -172,9 +172,10 @@ namespace cs::features
 		inputs.udsPosY = _udsPosY;
 		inputs.udsEvolutionZ = _udsEvolutionZ;
 		inputs.udsVerticalUV = _udsVerticalUV;
-		// Jendersie and d'Eon 2023 for 20 um droplets; the diffraction lobe's g (0.995) is held to 0.9: its spike lies
-		// inside the sun's disc, which a point light would turn into fireflies.
-		inputs.phase[0] = 0.9f;
+		// Jendersie and d'Eon 2023 for 20 um droplets (native diffraction g = 0.9946), softened for the 0.53 deg solar
+		// disc and quarter-res cloud trace stability to g = 0.975 (1.1 deg HWHM, ~8.5 trace texels at 4K: zero fireflies
+		// while preserving the physical forward diffraction peak within 0.5-3 deg of the sun).
+		inputs.phase[0] = 0.975f;
 		inputs.phase[1] = 0.5938f;
 		inputs.phase[2] = 27.11f;
 		inputs.phase[3] = atmosphere::deck::kDropletPeakFree;
