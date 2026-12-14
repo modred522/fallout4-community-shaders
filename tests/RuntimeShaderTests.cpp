@@ -168,7 +168,10 @@ namespace
 			{ "FO4/OccluderBatchCompareCS.hlsl" },
 
 			{ "FO4/CloudShadows/DebugOverlay.hlsl", "ps_5_0", { { "CLOUD_SHADOWS", "1" } }, { { { {}, { { "CLOUD_SKY_OVERLAY", "1" } }, { { "CLOUD_LAYERS", "1" } } } } } },
-			{ "FO4/WaterEffects/Debug.hlsl", "ps_5_0", {}, { Toggle("WATER_SUBMERSION_DEBUG", "1") } }
+			{ "FO4/WaterEffects/Debug.hlsl", "ps_5_0", {}, { Toggle("WATER_SUBMERSION_DEBUG", "1") } },
+			{ "FO4/WetnessEffects/RainStreaks.hlsl", "cs_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_BACKLIGHT_CS", "1" } }, {}, "CS_SceneBacklight" },
+			{ "FO4/WetnessEffects/RainStreaks.hlsl", "vs_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_STREAK_VS", "1" } }, {}, "VS_RainStreak" },
+			{ "FO4/WetnessEffects/RainStreaks.hlsl", "ps_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_STREAK_PS", "1" } }, {}, "PS_RainStreak" }
 		};
 		return shaders;
 	}

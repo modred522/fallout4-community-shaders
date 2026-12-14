@@ -8,6 +8,9 @@
 #	if defined(ENVCUBE_RAIN) || defined(ENVCUBE_SNOW)
 #		define WEATHER
 #	endif
+#	if defined(ENVCUBE_RAIN) && defined(FO4CS_SUBSTRATE)
+#		include "FO4/FO4ShaderData.hlsli"
+#	endif
 
 Texture2D<float4> TexBaseSampler : register(t0);
 SamplerState SampBaseSampler : register(s0);
@@ -266,6 +269,11 @@ PSOutput main(PSInput input)
 #		endif
 #	else
 #		if defined(WEATHER)
+#			if defined(ENVCUBE_RAIN) && defined(FO4CS_SUBSTRATE)
+	// WetnessEffects GPU-instanced rain replaces stock rain sheets cleanly (snow is untouched).
+	if ((FO4SharedData::EnabledWetnessEffects & 1u) != 0u)
+		discard;
+#			endif
 	float2 weatherPixel = input.WeatherCoord.xy + 1.0;
 	weatherPixel *= OcclusionMapSize.x;
 	weatherPixel *= 0.5;

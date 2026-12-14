@@ -7,6 +7,7 @@
 #include "../features/VanillaPBR/src/BlurMatchConstants.h"
 #include "../features/VanillaPBR/src/ShaderDefines.h"
 #include "../features/VolumetricShadows/src/ShaderDefines.h"
+#include "../features/WetnessEffects/src/WetnessEffectsConstants.h"
 #include "Render/DirectionalShadowLightData.h"
 #include "Render/ForwardDraw.h"
 #include "Render/SharedDataLayout.h"
@@ -320,7 +321,7 @@ namespace
 			ABI(FO4SharedDataCB, EnabledScreenSpaceShadows), ABI(FO4SharedDataCB, EnabledVolumetricShadows),
 			ABI(FO4SharedDataCB, DirectionalAmbient), ABI(FO4SharedDataCB, EnabledLODBlending),
 			ABI(FO4SharedDataCB, EnabledLightLimitFix), ABI(FO4SharedDataCB, EnabledMotionVectorFixes),
-			ABI(FO4SharedDataCB, pad1), ABI(FO4SharedDataCB, SunDiscDirection),
+			ABI(FO4SharedDataCB, EnabledWetnessEffects), ABI(FO4SharedDataCB, SunDiscDirection),
 			ABI(FO4SharedDataCB, SunGlareColor)
 		};
 		const ConstantBufferABI buffers[]{
@@ -794,6 +795,40 @@ namespace
 		return CheckPassBuffer(std::filesystem::path(FO4CS_TEST_SHADER_DIR) / "TonemapProbe.hlsl", a_root, "ps_5_0", "main", {}, "PostProcessTonemap", 8, sizeof(Tonemap),
 			tonemap);
 	}
+
+	std::string VerifyWetnessEffectsABI(const std::filesystem::path& a_root)
+	{
+		using namespace cs::features::wetness;
+		const ABIField rain[]{
+			ABI_AS(RainStreaksConstants, shell0Phase, "Shell0Phase"),
+			ABI_AS(RainStreaksConstants, shell1Phase, "Shell1Phase"),
+			ABI_AS(RainStreaksConstants, shell2Phase, "Shell2Phase"),
+			ABI_AS(RainStreaksConstants, shellHeights, "ShellHeights"),
+			ABI_AS(RainStreaksConstants, shellCounts, "ShellCounts"),
+			ABI_AS(RainStreaksConstants, shellBiases, "ShellBiases"),
+			ABI_AS(RainStreaksConstants, rainVel, "RainVel"),
+			ABI_AS(RainStreaksConstants, camVel, "CamVel"),
+			ABI_AS(RainStreaksConstants, streakParams, "StreakParams"),
+			ABI_AS(RainStreaksConstants, opticalParams, "OpticalParams"),
+			ABI_AS(RainStreaksConstants, viewport, "Viewport"),
+			ABI_AS(RainStreaksConstants, camPosM, "CamPosM"),
+			ABI_AS(RainStreaksConstants, occRow0, "OccRow0"),
+			ABI_AS(RainStreaksConstants, occRow1, "OccRow1"),
+			ABI_AS(RainStreaksConstants, occRow2, "OccRow2"),
+			ABI_AS(RainStreaksConstants, blurAndAtmo, "BlurAndAtmo")
+		};
+		const auto path = a_root / "FO4/WetnessEffects/RainStreaks.hlsl";
+		if (auto error = CheckPassBuffer(path, a_root, "cs_5_0", "CS_SceneBacklight",
+				{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_BACKLIGHT_CS", "1" } }, "RainStreaksCB", 0, sizeof(RainStreaksConstants), rain);
+			!error.empty())
+			return error;
+		if (auto error = CheckPassBuffer(path, a_root, "vs_5_0", "VS_RainStreak",
+				{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_STREAK_VS", "1" } }, "RainStreaksCB", 0, sizeof(RainStreaksConstants), rain);
+			!error.empty())
+			return error;
+		return CheckPassBuffer(path, a_root, "ps_5_0", "PS_RainStreak",
+			{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_STREAK_PS", "1" } }, "RainStreaksCB", 0, sizeof(RainStreaksConstants), rain);
+	}
 #undef ABI
 #undef ABI_AS
 }
@@ -822,5 +857,7 @@ std::string VerifyShaderABI(const std::filesystem::path& a_root)
 		return "Sky & Atmosphere ABI: " + error;
 	if (auto error = VerifyPostProcessingABI(a_root); !error.empty())
 		return "Post Processing ABI: " + error;
+	if (auto error = VerifyWetnessEffectsABI(a_root); !error.empty())
+		return "Rain & Wetness ABI: " + error;
 	return {};
 }

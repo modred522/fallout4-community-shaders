@@ -58,6 +58,17 @@ namespace cs::features
 		settings::LiveSettingsAccess* GetLiveSettings() override { return &_live; }
 		weather::Profiles* GetWeatherProfiles() override { return &_weather; }
 
+		// The sky consumers' textures (FO4/Atmosphere/Fog.hlsli and Sky.hlsli) at their slots, for the frame's draws or, at
+		// a cube capture, the reflection cube's.
+		struct ConsumerViews
+		{
+			std::array<ID3D11ShaderResourceView*, 4> sky{};     // cs::render::kAtmosphereSkySlot
+			std::array<ID3D11ShaderResourceView*, 2> froxel{};  // kAtmosphereFroxelSlot
+			std::array<ID3D11ShaderResourceView*, 2> clouds{};  // kAtmosphereCloudSlot
+			std::array<ID3D11ShaderResourceView*, 2> shafts{};  // kAtmosphereShaftsSlot
+		};
+		[[nodiscard]] ConsumerViews GetConsumerViews(bool a_cubeCapture) const;
+
 	private:
 		using F4 = DirectX::XMFLOAT4;
 		using Params = std::array<F4, ATMOSPHERE_ROW_COUNT>;
@@ -163,16 +174,6 @@ namespace cs::features
 		[[nodiscard]] FixedSunReading ReadFixedSun() const;
 		Params BuildParams();
 		void RenderLuts(ID3D11DeviceContext* a_context, const Params& a_params);
-		// The sky consumers' textures (FO4/Atmosphere/Fog.hlsli and Sky.hlsli) at their slots, for the frame's draws or, at
-		// a cube capture, the reflection cube's.
-		struct ConsumerViews
-		{
-			std::array<ID3D11ShaderResourceView*, 4> sky{};     // cs::render::kAtmosphereSkySlot
-			std::array<ID3D11ShaderResourceView*, 2> froxel{};  // kAtmosphereFroxelSlot
-			std::array<ID3D11ShaderResourceView*, 2> clouds{};  // kAtmosphereCloudSlot
-			std::array<ID3D11ShaderResourceView*, 2> shafts{};  // kAtmosphereShaftsSlot
-		};
-		[[nodiscard]] ConsumerViews GetConsumerViews(bool a_cubeCapture) const;
 		void BindConsumers(ID3D11DeviceContext* a_context);
 		// PreDeferredComposite, once the frame's camera is set: the volumetric clouds, the fog, then the bright sources.
 		void OnPreComposite();

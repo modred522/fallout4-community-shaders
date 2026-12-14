@@ -26,6 +26,8 @@
 #include "TerrainVariationSettings.h"
 #include "VanillaPBRSettings.h"
 #include "WaterTiles.h"
+#include "WetnessEffectsConstants.h"
+#include "WetnessEffectsSettings.h"
 #include "WhiteBalance.h"
 #include "World/Weather/Analyzer.h"
 #include "World/Weather/Block.h"
@@ -67,6 +69,7 @@ namespace
 			std::pair{ "ImageBasedLighting", MakeSchemaView(image_based_lighting::kSchema) },
 			std::pair{ "WaterEffects", SchemaView{} },
 			std::pair{ "UnifiedWater", SchemaView{} },
+			std::pair{ "WetnessEffects", MakeSchemaView(wetness::kSchema) },
 			std::pair{ "ScreenSpaceShadows", MakeSchemaView(sss_settings::kSchema) },
 			std::pair{ "TerrainShadows", SchemaView{} },
 			std::pair{ "SkySync", MakeSchemaView(sky_sync::kSchema) },
@@ -101,6 +104,7 @@ namespace
 				std::string_view(key) == "ImageBasedLighting" ||
 				std::string_view(key) == "CloudShadows" ||
 				std::string_view(key) == "Atmosphere" ||
+				std::string_view(key) == "WetnessEffects" ||
 				std::string_view(key) == "PostProcessing";
 			AddFeatureSections(
 				registry, key, schema,
@@ -930,6 +934,36 @@ size = nan
 		CHECK(icMinZ > 0.3f);
 		CHECK(segs.front().intensity0 < 0.01f);  // soft start tip fade on IC crawler
 	}
+
+	void TestWetnessEffects()
+	{
+		using namespace cs::features::wetness;
+		// Stage B1 RainStreaks signed off default-on (2026-12-14 w6_b1_rain_streaks).
+		const Settings defaults{};
+		CHECK(defaults.rainStreaks);
+		CHECK(defaults.rainDensity == 1.0f);
+		CHECK(defaults.rainOpacity == 1.0f);
+		CHECK(defaults.rainBacklight == 1.0f);
+		CHECK(defaults.rainGlimmer == 1.0f);
+
+		// Instance count must be zero when dry or density=0, ramp monotonically with intensity, and cap cleanly.
+		CHECK(ComputeRainInstanceCount(0.0f, 1.0f) == 0u);
+		CHECK(ComputeRainInstanceCount(0.001f, 1.0f) == 0u);
+		CHECK(ComputeRainInstanceCount(0.8f, 0.0f) == 0u);
+		const auto drizzle = ComputeRainInstanceCount(0.15f, 1.0f);
+		const auto heavy = ComputeRainInstanceCount(1.0f, 1.0f);
+		CHECK(drizzle >= 8000u && drizzle < heavy);
+		CHECK(heavy == 42000u);
+		CHECK(ComputeRainInstanceCount(1.0f, 3.0f) == kMaxRainInstances);
+
+		// Double-precision toroidal phase wrap stays strictly in [0, 1) across large negative/positive world coords.
+		for (double x : { -123456.789, -18.0, -0.0001, 0.0, 9.0, 18.0, 987654.321 }) {
+			const float p = WrapPhase01(x, 18.0);
+			CHECK(p >= 0.0f && p < 1.0f);
+		}
+		CHECK(std::abs(WrapPhase01(18.0 + 4.5, 18.0) - 0.25f) < 1e-6f);
+		CHECK(std::abs(WrapPhase01(-4.5, 18.0) - 0.75f) < 1e-6f);
+	}
 }
 
 #include "CloudDeckTests.inl"
@@ -970,6 +1004,7 @@ int main()
 		TestUnifiedWaterTiles();
 		TestWeatherSimulation();
 		TestLightningGeometry();
+		TestWetnessEffects();
 	} catch (const std::exception& error) {
 		std::cerr << "Unexpected exception: " << error.what() << '\n';
 		++cs::tests::failures;
