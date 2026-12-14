@@ -91,10 +91,22 @@ namespace cs::features
 		// while LowBase and LowThickness still independently move cloud altitude and thickness.
 		constexpr float kUdsReferenceScale = 1.4f / 0.6f;
 		const float evolution = std::clamp(_settings.cloudEvolution, 0.0f, 3.0f);
+		const auto dynamic = cs::weather::CurrentDynamicState();
 		{
 			const auto description = cs::weather::CurrentDescription();
-			const float speed = cs::weather::WindAt(description, description.lowBase) * 0.001f;  // km/s
-			const float angle = description.windDirection * (kPi / 180.0f);
+			float speed10m = description.windSpeed;
+			float windDeg = description.windDirection;
+			float effectiveEvolution = evolution;
+			if (_settings.windGusts) {
+				const float strength = std::clamp(_settings.windGustStrength, 0.0f, 3.0f);
+				speed10m = (std::max)(std::lerp(description.windSpeed, dynamic.effectiveWindSpeed, strength), 0.0f);
+				const float turn = std::fmod(dynamic.effectiveWindDirection - description.windDirection + 540.0f, 360.0f) - 180.0f;
+				windDeg = description.windDirection + turn * (std::min)(strength, 1.0f);
+				// Estimate: +35% convective roll surge at peak storm gusts (Wieringa 1973 gust factor modulation).
+				effectiveEvolution = evolution * (1.0f + 0.35f * dynamic.gustFactor * (std::min)(strength, 2.0f));
+			}
+			const float speed = speed10m * std::pow((std::max)(description.lowBase, 0.01f) / 0.01f, 1.0f / 7.0f) * 0.001f;  // km/s
+			const float angle = windDeg * (kPi / 180.0f);
 			// Wrap sheet drift to 256 km (8 * 32 km = full period of SheetFields, 32 km weather map, 8 km high & 6.4 km middle tiles).
 			_cloudWindX = WrapPeriod(_cloudWindX - std::sin(angle) * speed * delta, 256.0f);
 			_cloudWindY = WrapPeriod(_cloudWindY - std::cos(angle) * speed * delta, 256.0f);
@@ -109,8 +121,8 @@ namespace cs::features
 			const float dUV = dDist / (12.0f * kUdsReferenceScale);
 			_udsPosX = WrapPeriod(_udsPosX - std::sin(angle) * dUV, 351.0f);
 			_udsPosY = WrapPeriod(_udsPosY - std::cos(angle) * dUV, 351.0f);
-			_udsEvolutionZ = WrapPeriod(_udsEvolutionZ + 0.35f * dUV * evolution, 1.0f);
-			_udsVerticalUV = WrapPeriod(_udsVerticalUV - (0.25f * dDist * evolution) / (0.696f * kUdsReferenceScale), 1.0f);
+			_udsEvolutionZ = WrapPeriod(_udsEvolutionZ + 0.35f * dUV * effectiveEvolution, 1.0f);
+			_udsVerticalUV = WrapPeriod(_udsVerticalUV - (0.25f * dDist * effectiveEvolution) / (0.696f * kUdsReferenceScale), 1.0f);
 			// Frozen for comparisons: the same clouds in every capture.
 			if (_settings.cloudFreeze) {
 				_cloudWindX = 0.0f;
@@ -187,6 +199,9 @@ namespace cs::features
 		inputs.beamShare = atmosphere::deck::kDropletPeakFree;
 		// The clouds' own counter: the froxels' only advances while the volumetric light runs.
 		inputs.frame = _cloudFrame++;
+		inputs.lightningEnabled = _settings.cloudLightning;
+		inputs.lightningActive = _settings.cloudLightning && dynamic.lightningActive && dynamic.lightningPulse > 0.0f;
+		inputs.lightningStrikeId = dynamic.lightningStrikeId;
 		return inputs;
 	}
 

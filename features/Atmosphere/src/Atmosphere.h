@@ -312,6 +312,7 @@ namespace cs::features
 		// does not jump when the host cube drops out (a teleport, a cell change) or comes back.
 		std::atomic<float> _skyFogWeight{ 0.0f };
 		std::uint32_t _skyFogMissing = 0;
+		bool _skyFogHadLightning = false;
 		static constexpr std::uint32_t kSkyFogGraceFrames = 90;
 		atmosphere::FrameScheduler::Task _skyFogTask{ .name = "SkyFogCube", .policy = atmosphere::FrameScheduler::Policy::kInterval, .interval = 2 };
 

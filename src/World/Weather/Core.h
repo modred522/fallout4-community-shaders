@@ -5,6 +5,7 @@
 #include "World/Weather/Catalog.h"
 #include "World/Weather/DayPhase.h"
 #include "World/Weather/Description.h"
+#include "World/Weather/Simulation.h"
 
 #include <algorithm>
 #include <cmath>
@@ -98,6 +99,11 @@ namespace cs::weather
 		// not apply there.
 		bool interior = true;
 		float flash = 0.0f;
+		std::uint64_t flashTime = 0;
+		float windTurbulence = 0.0f;
+		float windDirRangeDeg = 0.0f;
+		float rainIntensity = 0.0f;
+		float engineWetness = 0.0f;
 		// The saturation of the upper sky color the engine interpolated (classify::Saturation).
 		float skySaturation = 0.0f;
 		// Current() fills it from the engine's color update; ReadEngine leaves it empty.
@@ -191,4 +197,13 @@ namespace cs::weather
 	Description CurrentDescription();
 	// A weather's own description: its levels and your edits, without the transition.
 	Description DescriptionOf(const Traits& a_traits);
+
+	// Dynamic weather state (W6.1: thunderstorm lightning, boundary-layer wind gusts, rain wetness/puddles), advanced
+	// once per graphics frame inside the weather core.
+	DynamicState CurrentDynamicState();
+	void TriggerTestLightning(float a_azimuthDeg, float a_distanceKm, float a_heightFrac = 0.45f, float a_holdPulse = 0.0f, float a_radiusKm = 0.0f,
+		bool a_relativeToCamera = true);
+	void ClearTestLightning();
+	void SetWetnessOverride(float a_wetness, float a_puddleWetness, float a_rainRippleRate);
+	void ClearWetnessOverride();
 }

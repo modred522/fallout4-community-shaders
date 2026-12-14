@@ -189,6 +189,11 @@ namespace cs::features
 			return;
 		}
 		_skyFogMissing = 0;
+		const bool lightningFlash = _settings.cloudLightning && cs::weather::CurrentDynamicState().lightningActive &&
+		                            cs::weather::CurrentDynamicState().lightningPulse > 0.0f;
+		if (lightningFlash || _skyFogHadLightning)
+			at::FrameScheduler::Invalidate(_skyFogTask);
+		_skyFogHadLightning = lightningFlash;
 		if (_skyFogValid.load(std::memory_order_acquire) && !_scheduler.Due(_skyFogTask))
 			return;
 		// The sun disc and the moon would dominate a blurred texel; the fog's own term scatters them.
@@ -273,8 +278,17 @@ namespace cs::features
 		// indoors. Wrap at 10000 noise cells so long sessions never lose float32 precision.
 		if (!_inputs.interior) {
 			const auto description = cs::weather::CurrentDescription();
-			const float speed = description.windSpeed * 0.001f;  // km/s
-			const float angle = description.windDirection * (kPi / 180.0f);
+			float speed10m = description.windSpeed;
+			float windDeg = description.windDirection;
+			if (_settings.windGusts) {
+				const auto dynamic = cs::weather::CurrentDynamicState();
+				const float strength = std::clamp(_settings.windGustStrength, 0.0f, 3.0f);
+				speed10m = (std::max)(std::lerp(description.windSpeed, dynamic.effectiveWindSpeed, strength), 0.0f);
+				const float turn = std::fmod(dynamic.effectiveWindDirection - description.windDirection + 540.0f, 360.0f) - 180.0f;
+				windDeg = description.windDirection + turn * (std::min)(strength, 1.0f);
+			}
+			const float speed = speed10m * 0.001f;  // km/s
+			const float angle = windDeg * (kPi / 180.0f);
 			const float frequency = 1000.0f / (std::max)(_settings.volumetricNoiseSize, 1.0f);
 			constexpr float kNoiseWrap = 10000.0f;
 			_windOffset.x = std::fmod(_windOffset.x - std::sin(angle) * speed * delta * frequency, kNoiseWrap);

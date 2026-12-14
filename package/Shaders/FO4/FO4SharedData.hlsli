@@ -54,6 +54,15 @@ namespace FO4SharedData
 		// Sky & Atmosphere's parameter rows (ATMOSPHERE_ROW_COUNT, FO4/Atmosphere/Rows.hlsli); read them by name through
 		// Atmosphere::CurrentFrame() and Atmosphere::Current() (FO4/Atmosphere/Fog.hlsli), never by index.
 		float4 AtmosphereData[28];
+		// Dynamic weather state (W6.1; layout in SharedDataLayout.h):
+		// WeatherLightningPos: xyz camera-relative bolt center (km), w finite emitter radius (km; 0 when off/inactive).
+		// WeatherLightningLight: rgb FO4-unit plasma illuminance at emitter core, w instantaneous flash pulse (0..1).
+		// WeatherWindState: xy effective 10 m wind velocity (m/s, east/north), z gust factor (0..1), w rain intensity (0..1).
+		// WeatherWetnessState: x surface wetness (0..1), y puddle wetness (0..1), z rain ripple rate (0..1), w reserved (0).
+		float4 WeatherLightningPos;
+		float4 WeatherLightningLight;
+		float4 WeatherWindState;
+		float4 WeatherWetnessState;
 	};
 #if defined(FO4CS_SUBSTRATE) && (defined(TERRAIN_SHADOWS_FULLSCREEN_DEBUG) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG) || defined(SKYLIGHTING_FULLSCREEN_DEBUG))
 	Texture2D<float4> DebugTexture : register(t61);

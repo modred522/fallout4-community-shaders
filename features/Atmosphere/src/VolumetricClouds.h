@@ -55,6 +55,9 @@ namespace cs::features::atmosphere
 		bool lowSunShadows = false;   // the surfaces' shadows down to the horizon (while the model lights the ground)
 		std::uint32_t capture = 0;    // development: a new value captures the next frames (CloudCapture)
 		bool fullResolution = false;  // the history at the screen's resolution (the trace at half of it), else half and a quarter
+		bool lightningEnabled = false;
+		bool lightningActive = false;
+		std::uint32_t lightningStrikeId = 0;
 		float phase[4]{};
 		std::uint32_t frame = 0;
 	};
@@ -119,6 +122,10 @@ namespace cs::features::atmosphere
 			_occlusionReady = false;
 			_cloudCubeFaces = 0;
 			_sheetSkyValid = false;
+			_lightningHistoryValid = false;
+			_lastLightningStrikeId = 0;
+			_lightningActiveThisFrame = false;
+			_cloudCubeHadLightning = false;
 		}
 		// Recompiles every shader from disk and rebuilds the noise; false (the previous shaders stay) on a compile failure.
 		bool ReloadShaders();
@@ -157,6 +164,8 @@ namespace cs::features::atmosphere
 		// Builds the middle/high sheet weather map once on the GPU.
 		bool Generate(ID3D11DeviceContext* a_context);
 		bool EnsureTargets(UINT a_width, UINT a_height, bool a_fullResolution);
+		// Lazily allocates R16F lightning glow trace & history targets only when CloudLightning is enabled.
+		bool EnsureLightningTargets();
 
 		// Development (CloudCapture): the history, its depth and opacity and the trace of kCaptureFrames consecutive frames
 		// copied to staging textures after the reprojection, written a frame after the last copy (raw half floats and a
@@ -208,6 +217,11 @@ namespace cs::features::atmosphere
 		winrt::com_ptr<ID3D11ShaderResourceView> _highClouds;
 		winrt::com_ptr<ID3D11ShaderResourceView> _blueNoise;
 		std::unique_ptr<buffer::Texture2D> _history[2], _historyDepth[2];
+		std::unique_ptr<buffer::Texture2D> _lightningTrace, _lightningHistory[2];
+		bool _lightningHistoryValid = false;
+		std::uint32_t _lastLightningStrikeId = 0;
+		bool _lightningActiveThisFrame = false;
+		bool _cloudCubeHadLightning = false;
 		UINT _historyIndex = 0;
 		UINT _historyWidth = 0, _historyHeight = 0;
 		bool _historyValid = false;

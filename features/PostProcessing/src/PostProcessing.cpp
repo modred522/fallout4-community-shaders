@@ -498,7 +498,7 @@ namespace cs::features
 		const auto& values = _frame.values;
 		// FO4: the adaptation in stops, faster toward a brighter level than toward a darker one, held while the weather's
 		// lightning flashes.
-		const float flash = cs::weather::Current().flash;
+		const float flash = (std::max)(cs::weather::Current().flash, cs::weather::CurrentDynamicState().lightningPulse);
 		const bool held = flash > 0.0f;
 		if (held && !_adaptationHeld)
 			L->info("Post Processing: lightning flash {:.2f}, adaptation held", flash);

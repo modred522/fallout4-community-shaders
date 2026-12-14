@@ -594,8 +594,32 @@ namespace cs::features::atmosphere
 		_historyHeight = historyHeight;
 		_traced = false;
 		_historyValid = false;
+		_lightningTrace.reset();
+		_lightningHistory[0].reset();
+		_lightningHistory[1].reset();
+		_lightningHistoryValid = false;
 		L->info("Sky & Atmosphere: volumetric clouds traced at {}x{}, accumulated at {}x{} for {}x{}", width, height, historyWidth, historyHeight, a_width, a_height);
 		return _cloud && _depth && _history[0] && _history[1] && _historyDepth[0] && _historyDepth[1];
+	}
+
+	bool VolumetricClouds::EnsureLightningTargets()
+	{
+		if (!_width || !_height || !_historyWidth || !_historyHeight)
+			return false;
+		if (_lightningTrace && _lightningHistory[0] && _lightningHistory[1])
+			return true;
+		_lightningTrace = cs::render::CreateComputeTexture(_width, _height, DXGI_FORMAT_R16_FLOAT, "Atmosphere/CloudLightningTrace");
+		for (int i = 0; i < 2; ++i)
+			_lightningHistory[i] = cs::render::CreateComputeTexture(_historyWidth, _historyHeight, DXGI_FORMAT_R16_FLOAT, std::format("Atmosphere/CloudLightningHistory{}", i));
+		_lightningHistoryValid = false;
+		if (_lightningTrace && _lightningHistory[0] && _lightningHistory[1]) {
+			L->info("Sky & Atmosphere: cloud lightning glow targets allocated ({}x{} trace, {}x{} history, R16F)", _width, _height, _historyWidth, _historyHeight);
+			return true;
+		}
+		_lightningTrace.reset();
+		_lightningHistory[0].reset();
+		_lightningHistory[1].reset();
+		return false;
 	}
 
 	bool VolumetricClouds::Trace(ID3D11DeviceContext* a_context, const CloudFrameInputs& a_inputs, const CloudAtmosphereViews& a_views, UINT a_width, UINT a_height)
@@ -631,6 +655,15 @@ namespace cs::features::atmosphere
 			((a_inputs.generaTexture[2] != 0 ? 1u : 0u) << 2) |
 			((a_inputs.generaTexture[3] != 0 ? 1u : 0u) << 3);
 		const bool udsLoaded = LoadUdsClouds(a_context);
+		const bool lightningActive = a_inputs.lightningEnabled && a_inputs.lightningActive && EnsureLightningTargets();
+		_lightningActiveThisFrame = lightningActive;
+		if (!lightningActive) {
+			_lightningHistoryValid = false;
+		} else if (a_inputs.lightningStrikeId != _lastLightningStrikeId) {
+			// New strike position: bypass temporal lightning history on frame 1 so the flash reaches 100% brightness immediately.
+			_lightningHistoryValid = false;
+			_lastLightningStrikeId = a_inputs.lightningStrikeId;
+		}
 		const TraceCB data{
 			.viewport = { static_cast<float>(_width), static_cast<float>(_height), static_cast<float>(_historyWidth), static_cast<float>(_historyHeight) },
 			.shell = { a_inputs.bottom, a_inputs.top, a_inputs.planetRadius, a_inputs.maxDistance },
@@ -643,7 +676,7 @@ namespace cs::features::atmosphere
 			.phase = { a_inputs.phase[0], a_inputs.phase[1], a_inputs.phase[2], a_inputs.phase[3] },
 			.lighting = { a_inputs.ambient, a_inputs.baseLight, a_inputs.skyDirection, a_inputs.noiseBlur },
 			.shade = { a_inputs.groundBounce, a_inputs.ambientAO, a_inputs.deepTint, a_inputs.lightErosion },
-			.temporal = { offset[0], offset[1], _historyValid ? 1.0f : 0.0f, 0.0f },
+			.temporal = { offset[0], offset[1], _historyValid ? 1.0f : 0.0f, (lightningActive && _lightningHistoryValid) ? 1.0f : 0.0f },
 			.shadowMap = {},
 			.options = { static_cast<float>(a_inputs.frame % 1024), a_inputs.accumulation, a_inputs.beamShare, a_inputs.lowSunShadows ? 1.0f : 0.0f },
 			.sheets = { a_inputs.midTexture, a_inputs.highShading, sheets ? 1.0f : 0.0f, a_inputs.debugView },
@@ -679,12 +712,12 @@ namespace cs::features::atmosphere
 			a_context->CSSetShaderResources(kFroxelSlot, 2, fog);
 			ID3D11ShaderResourceView* shafts[2]{ a_views.farFog, a_views.skyShadow };
 			a_context->CSSetShaderResources(kShaftsSlot, 2, shafts);
-			ID3D11UnorderedAccessView* uavs[2]{ _cloud->uav.get(), _depth->uav.get() };
-			a_context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+			ID3D11UnorderedAccessView* uavs[5]{ _cloud->uav.get(), _depth->uav.get(), nullptr, nullptr, lightningActive ? _lightningTrace->uav.get() : nullptr };
+			a_context->CSSetUnorderedAccessViews(0, 5, uavs, nullptr);
 			a_context->CSSetShader(_traceCS.get(), nullptr, 0);
 			a_context->Dispatch(Groups(_width, 8), Groups(_height, 8), 1);
-			ID3D11UnorderedAccessView* noUAVs[2]{};
-			a_context->CSSetUnorderedAccessViews(0, 2, noUAVs, nullptr);
+			ID3D11UnorderedAccessView* noUAVs[5]{};
+			a_context->CSSetUnorderedAccessViews(0, 5, noUAVs, nullptr);
 			// The sheets in the sky ambient's directions, with the trace's resources: the next frame's ambient.
 			if (data.sheets[2] > 0.5f && _sheetSkyCS && _sheetSky) {
 				ID3D11UnorderedAccessView* sheetSky = _sheetSky->uav.get();
@@ -710,14 +743,24 @@ namespace cs::features::atmosphere
 			const UINT previous = _historyIndex, current = _historyIndex ^ 1u;
 			ID3D11ShaderResourceView* srvs[4]{ _cloud->srv.get(), _depth->srv.get(), _history[previous]->srv.get(), _historyDepth[previous]->srv.get() };
 			a_context->CSSetShaderResources(5, 4, srvs);
-			ID3D11UnorderedAccessView* uavs[2]{ _history[current]->uav.get(), _historyDepth[current]->uav.get() };
-			a_context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+			if (lightningActive) {
+				ID3D11ShaderResourceView* lightningSrvs[2]{ _lightningTrace->srv.get(), _lightningHistory[previous]->srv.get() };
+				a_context->CSSetShaderResources(14, 2, lightningSrvs);
+			}
+			ID3D11UnorderedAccessView* uavs[5]{ _history[current]->uav.get(), _historyDepth[current]->uav.get(), nullptr, nullptr,
+				lightningActive ? _lightningHistory[current]->uav.get() : nullptr };
+			a_context->CSSetUnorderedAccessViews(0, 5, uavs, nullptr);
 			a_context->CSSetShader(_reprojectCS.get(), nullptr, 0);
 			a_context->Dispatch(Groups(_historyWidth, 8), Groups(_historyHeight, 8), 1);
-			ID3D11UnorderedAccessView* noUAVs[2]{};
-			a_context->CSSetUnorderedAccessViews(0, 2, noUAVs, nullptr);
+			ID3D11UnorderedAccessView* noUAVs[5]{};
+			a_context->CSSetUnorderedAccessViews(0, 5, noUAVs, nullptr);
 			ID3D11ShaderResourceView* noSRVs[4]{};
 			a_context->CSSetShaderResources(5, 4, noSRVs);
+			if (lightningActive) {
+				ID3D11ShaderResourceView* noLightning[2]{};
+				a_context->CSSetShaderResources(14, 2, noLightning);
+				_lightningHistoryValid = true;
+			}
 			_historyIndex = current;
 			_historyValid = true;
 		}
@@ -746,7 +789,8 @@ namespace cs::features::atmosphere
 			// immediately on the first frame after startup or Invalidate() so reflections never miss clouds for 6 frames,
 			// then refresh one rolling face per frame thereafter.
 			cs::render::annotation::ScopedEvent event("Atmosphere::CloudCube");
-			const bool fillAll = _cloudCubeFaces < 6;
+			const bool fillAll = _cloudCubeFaces < 6 || lightningActive || _cloudCubeHadLightning;
+			_cloudCubeHadLightning = lightningActive;
 			const UINT firstFace = fillAll ? 0u : (_temporalFrame % 6u);
 			const UINT faceCount = fillAll ? 6u : 1u;
 			ID3D11ShaderResourceView* weather = _weather->srv.get();
@@ -939,8 +983,9 @@ namespace cs::features::atmosphere
 		cs::render::BindSharedData(a_context, cs::engine::ShaderStage::kPixel);
 		// Without this frame's copy the surfaces' depth is the depth as drawn: the moon's disc stays uncovered.
 		ID3D11ShaderResourceView* surfaces = _surfaceDepthFresh && _surfaceDepthSRV ? _surfaceDepthSRV.get() : depth;
-		ID3D11ShaderResourceView* srvs[3]{ _history[_historyIndex]->srv.get(), depth, surfaces };
-		a_context->PSSetShaderResources(0, 3, srvs);
+		ID3D11ShaderResourceView* lightning = _lightningActiveThisFrame && _lightningHistory[_historyIndex] ? _lightningHistory[_historyIndex]->srv.get() : nullptr;
+		ID3D11ShaderResourceView* srvs[4]{ _history[_historyIndex]->srv.get(), depth, surfaces, lightning };
+		a_context->PSSetShaderResources(0, 4, srvs);
 		ID3D11SamplerState* sampler = cs::render::GetLinearClampSampler();
 		a_context->PSSetSamplers(0, 1, &sampler);
 		pass.Draw(_compositePS.get());

@@ -216,9 +216,32 @@ namespace cs::features::remote_control
 				{ "overrideLut", manager->overrideLUTData ? ImageSpaceLutJson(*manager->overrideLUTData) : Json(nullptr) } };
 		}
 
+		Json DynamicJson(const weather::DynamicState& a_dyn)
+		{
+			return {
+				{ "lightning", { { "active", a_dyn.lightningActive },
+								   { "override", a_dyn.lightningOverride },
+								   { "strikeId", a_dyn.lightningStrikeId },
+								   { "relKm", Json::array({ a_dyn.lightningRelKm[0], a_dyn.lightningRelKm[1], a_dyn.lightningRelKm[2] }) },
+								   { "radiusKm", a_dyn.lightningRadiusKm },
+								   { "color", Json::array({ a_dyn.lightningColor[0], a_dyn.lightningColor[1], a_dyn.lightningColor[2] }) },
+								   { "pulse", a_dyn.lightningPulse } } },
+				{ "wind", { { "effectiveSpeed", a_dyn.effectiveWindSpeed },
+							  { "effectiveDirection", a_dyn.effectiveWindDirection },
+							  { "velX", a_dyn.windVelX },
+							  { "velY", a_dyn.windVelY },
+							  { "gustFactor", a_dyn.gustFactor } } },
+				{ "rainIntensity", a_dyn.rainIntensity },
+				{ "wetness", a_dyn.wetness },
+				{ "puddleWetness", a_dyn.puddleWetness },
+				{ "rainRippleRate", a_dyn.rainRippleRate }
+			};
+		}
+
 		Json StateJson()
 		{
 			const auto moment = weather::Current();
+			const auto dynamic = weather::CurrentDynamicState();
 			const auto* locked = engine::GetLockedWeather();
 			Json result{
 				{ "current", WeatherJson(moment.current) },
@@ -234,6 +257,8 @@ namespace cs::features::remote_control
 				{ "fullSky", moment.fullSky },
 				{ "interior", moment.interior },
 				{ "skySaturation", moment.skySaturation },
+				{ "flash", moment.flash },
+				{ "dynamic", DynamicJson(dynamic) },
 				{ "daylight", DaylightJson(moment.daylight) },
 				{ "sunLight", nullptr },
 				{ "climate", nullptr },
@@ -571,6 +596,46 @@ namespace cs::features::remote_control
 			});
 		}
 
+		Json Lightning(const Json& a_args)
+		{
+			const bool clear = OptionalBool(a_args, "clear").value_or(false);
+			if (clear) {
+				return OnFrame([]() -> Json {
+					weather::ClearTestLightning();
+					return { { "cleared", true }, { "dynamic", DynamicJson(weather::CurrentDynamicState()) } };
+				});
+			}
+			const float azimuth = a_args.value("azimuth", 0.0f);
+			const float distance = a_args.value("distance", 3.5f);
+			const float height = a_args.value("height", 0.45f);
+			const float hold = a_args.value("hold", 0.0f);
+			const float radius = a_args.value("radius", 0.0f);
+			const bool relative = OptionalBool(a_args, "relative").value_or(true);
+			return OnFrame([azimuth, distance, height, hold, radius, relative]() -> Json {
+				weather::TriggerTestLightning(azimuth, distance, height, hold, radius, relative);
+				return { { "triggered", true }, { "azimuth", azimuth }, { "distance", distance }, { "height", height }, { "hold", hold },
+					{ "radius", radius }, { "relative", relative }, { "dynamic", DynamicJson(weather::CurrentDynamicState()) } };
+			});
+		}
+
+		Json Wetness(const Json& a_args)
+		{
+			const bool clear = OptionalBool(a_args, "clear").value_or(false);
+			if (clear) {
+				return OnFrame([]() -> Json {
+					weather::ClearWetnessOverride();
+					return { { "cleared", true }, { "dynamic", DynamicJson(weather::CurrentDynamicState()) } };
+				});
+			}
+			const float wetness = a_args.value("wetness", 1.0f);
+			const float puddleWetness = a_args.value("puddleWetness", wetness * 0.8f);
+			const float rainRippleRate = a_args.value("rainRippleRate", wetness);
+			return OnFrame([wetness, puddleWetness, rainRippleRate]() -> Json {
+				weather::SetWetnessOverride(wetness, puddleWetness, rainRippleRate);
+				return { { "override", true }, { "dynamic", DynamicJson(weather::CurrentDynamicState()) } };
+			});
+		}
+
 		Json Handle(const Json& a_args)
 		{
 			const auto action = a_args.value("action", std::string{ "state" });
@@ -596,13 +661,17 @@ namespace cs::features::remote_control
 				return OverrideSet(a_args);
 			if (action == "clear")
 				return OverrideClear(a_args);
-			return Error("unknown action (state|list|set|unlock|reset|time|review|reload|get|override|clear)", { { "action", action } });
+			if (action == "lightning")
+				return Lightning(a_args);
+			if (action == "wetness")
+				return Wetness(a_args);
+			return Error("unknown action (state|list|set|unlock|reset|time|review|reload|get|override|clear|lightning|wetness)", { { "action", action } });
 		}
 	}
 
 	const Tool kWeatherTool{
 		"communityshaders.weather",
-		R"({"description":"The weather and the time of day for reviews and surveys, through the weather core (data packs in Data/F4SE/Plugins/FO4CommunityShaders/Weather). Action-dispatched; every action runs at the frame boundary, and a change reaches the renderers on the following frames, so poll state to see it. state (default): {current, previous (the weather a transition comes from, held to its end), engineLast (the engine's lastWeather key), pct, transitioning, skyHour, gameHour, timePaused, timeScale, locked (key or null), fullSky, interior (the weather's layers do not apply), skySaturation, daylight:{times:[{time,index,weight}] (the engine's two weather color times; empty when not read), ambiguous, sunlight (luminance of the engine's sunlight color), clear (the clear-sky reference key), clearFromPacks, clearSunlight (its sunlight at the same times), linearRatio (this frame's sunlight over the clear sky's, as light: pow 2.2), sunlightColor and clearSunlightColor (gamma, as the engine blends them), daySunlight and clearDaySunlight (the day time's sunlight as light times its imagespace's HDR sunlight scale, from the records), dayRatio (their ratio), clearNightSunlight (the clear-sky reference's night time sunlight the same way: the moon's calibration), sunlightBlend:{colors,weights} (the engine's last sunlight blend)}, sunLight:{diffuse (gamma, after Sky Sync), dimmer, hdrScale} or null, climate:{sunriseBegin,sunriseEnd,sunsetBegin,sunsetEnd} in hours or null, catalog:{packs (the packs in use, in the order they apply),skipped ([{name,missing}]: the packs whose [pack] requires names a plugin not loaded),templates,weathers,review,generation,warnings}, imageSpace:{base, overrideBase, underwaterBase (the imagespace bases: the weather's by the time of day, or the cell's; null when unset), current (after the modifiers: VATS, damage, drugs), each {cinematic:{saturation,brightness,contrast}, tint:{amount,color}, hdr:{...}}; fade [amount,r,g,b], blurRadius, doubleVision, radialBlur, highestTint, highestFade, lut and overrideLut (the LUT slots in use, [{file, weight, texture}]; overrideLut null when unset)} or null}; a weather is {key,description,editorId,formId,flags,covered,tinted,foggy,template,templateOrigin (a pack, "inferred" or "flags"),inferred (the inferrer's template from the record),inferredReason,levels} or null. list: every loaded weather {key,description,formId,flags,template,inferred,listed (a pack lists it)}, the template names and the review stops; optional filter matches the description (the key, and the editor ID where one is known). set: params weather (a key such as 0x1c8556~fallout4.esm, a form ID as the console takes it such as 001C8556, or an editor ID where one is known, as the description shows), instant (default true: no transition), lock (default true: held against the climate and scripts, after the transition when there is one; false also releases a lock) -> {applied, instant, locked}. unlock: releases the lock; the weather stays until the climate moves it. reset: releases the lock and returns to the climate's weather. time: params hour (0-24, sets the game hour) and/or pause (true stops game time, false lets it run) -> {gameHour, timePaused}. review: no params lists the stops (Review.toml); index (0-based) or label shows one as the Weather page's review sequence does (its weather at once and locked, time paused, its hour) -> {stop, applied}. reload: reads the packs again -> {catalog}. Your per-weather overrides, by block (the Weather page's: \"description\", the weather core's, and each feature's with weather variables, by its short name such as Atmosphere), for weather (a key, a form ID, an editor ID, \"current\", or \"@template\" for a template): get (weather defaults to current; block optional, all without) -> {identity, blocks:[{block, override (your table with __enabled, or null), active, values:{Variable:{value, source: override|pack|record (the weather's own record, the description's record level)|settings|default, layer, pack}}}]}. override: params block, values (an object of variables and values; merged into your override, the others kept), enabled (default true), save (default false: live only, until cleared or the game restarts; the Weather page's next save of that block writes it too; true writes it as the page does) -> the block as get shows it, with identity. clear: params block (optional: every block), variables (optional: only these, the override goes when none is left), save (default false) -> {identity, cleared:[{block, removed}]}.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["state","list","set","unlock","reset","time","review","reload","get","override","clear"]},"weather":{"type":"string"},"instant":{"type":"boolean"},"lock":{"type":"boolean"},"hour":{"type":"number","minimum":0,"maximum":24},"pause":{"type":"boolean"},"index":{"type":"integer","minimum":0},"label":{"type":"string"},"filter":{"type":"string"},"block":{"type":"string"},"values":{"type":"object"},"enabled":{"type":"boolean"},"save":{"type":"boolean"},"variables":{"type":"array","items":{"type":"string"}}}}})",
+		R"({"description":"The weather and the time of day for reviews and surveys, through the weather core (data packs in Data/F4SE/Plugins/FO4CommunityShaders/Weather). Action-dispatched; every action runs at the frame boundary, and a change reaches the renderers on the following frames, so poll state to see it. state (default): includes current, previous, pct, skyHour, gameHour, flash, dynamic (lightning, wind gusts, rainIntensity, wetness, puddleWetness, rainRippleRate), daylight, sunLight, climate, catalog, imageSpace. list, set, unlock, reset, time, review, reload, get, override, clear: per-weather controls and overrides. lightning: trigger or clear a deterministic thunderstorm strike (params clear, azimuth deg, distance km, height 0-1, hold pulse >0 for steady captures, radius km, relative bool). wetness: override or clear dynamic rain wetness state (params clear, wetness, puddleWetness, rainRippleRate).","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["state","list","set","unlock","reset","time","review","reload","get","override","clear","lightning","wetness"]},"weather":{"type":"string"},"instant":{"type":"boolean"},"lock":{"type":"boolean"},"hour":{"type":"number","minimum":0,"maximum":24},"pause":{"type":"boolean"},"index":{"type":"integer","minimum":0},"label":{"type":"string"},"filter":{"type":"string"},"block":{"type":"string"},"values":{"type":"object"},"enabled":{"type":"boolean"},"save":{"type":"boolean"},"variables":{"type":"array","items":{"type":"string"}},"clear":{"type":"boolean"},"azimuth":{"type":"number"},"distance":{"type":"number"},"height":{"type":"number"},"hold":{"type":"number"},"radius":{"type":"number"},"relative":{"type":"boolean"},"wetness":{"type":"number"},"puddleWetness":{"type":"number"},"rainRippleRate":{"type":"number"}}}})",
 		&Handle
 	};
 }

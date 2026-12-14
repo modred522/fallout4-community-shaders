@@ -562,6 +562,25 @@ namespace cs::features
 			return;
 		static_assert(sizeof(Params) == sizeof(a_fo4.AtmosphereData), "FO4SharedDataCB::AtmosphereData holds ATMOSPHERE_ROW_COUNT rows");
 		std::memcpy(a_fo4.AtmosphereData, _params.data(), sizeof(a_fo4.AtmosphereData));
+		if (!_inputs.interior && _settings.cloudLightning) {
+			const float physicalShare = 1.0f - std::clamp(_inputs.keptSkyBlend, 0.0f, 1.0f);
+			const auto dynamic = cs::weather::CurrentDynamicState();
+			if (physicalShare > 0.0f && dynamic.lightningActive && dynamic.lightningPulse > 0.0f && dynamic.lightningRadiusKm > 0.0f) {
+				// Anchored solely to the climate's white TOA sun calibration (FO4 light units * km^2, i.e., luminous
+				// intensity I so E(d) = I / (d^2 + R^2) conserves optical energy independently of core radius R).
+				// Turman 1978 (JGR 83:5019) & Guo & Krider 1982 (JGR 87:8913): strong thunderstorm discharges reach
+				// peak optical power ~3e9 W -> luminous intensity I ~ 2.4e10 cd ~ 0.24 * E_sun * km^2 (at 100k lux);
+				// paired with branched core radius R ~ 0.83 km so core peak E(0) ~ 0.35 E_sun stays clip-free while
+				// illuminating surrounding 2-3 km thunderhead billows cleanly.
+				constexpr float kLightningSunIntensityKm2 = 0.24f;
+				const float sunRef = _inputs.sunIlluminance > 0.0f ? _inputs.sunIlluminance : _settings.sunIlluminance;
+				const float intensityKm2 = sunRef * kLightningSunIntensityKm2 * std::clamp(_settings.lightningIntensity, 0.0f, 4.0f) *
+				                           dynamic.lightningPulse * physicalShare;
+				a_fo4.WeatherLightningPos = { dynamic.lightningRelKm[0], dynamic.lightningRelKm[1], dynamic.lightningRelKm[2], dynamic.lightningRadiusKm };
+				a_fo4.WeatherLightningLight = { dynamic.lightningColor[0] * intensityKm2, dynamic.lightningColor[1] * intensityKm2,
+					dynamic.lightningColor[2] * intensityKm2, dynamic.lightningPulse * physicalShare };
+			}
+		}
 	}
 
 	void Atmosphere::CollectTelemetry(cs::telemetry::Sink& a_sink) const

@@ -34,6 +34,7 @@
 #include "World/Weather/Description.h"
 #include "World/Weather/FogFit.h"
 #include "World/Weather/Group.h"
+#include "World/Weather/Simulation.h"
 #include "World/Weather/Transition.h"
 
 #include "Check.h"
@@ -586,6 +587,205 @@ size = nan
 			}
 		}
 	}
+
+	void TestWeatherSimulation()
+	{
+		using namespace cs::weather;
+
+		// 1. Frame-rate invariant multi-stroke lightning pulse energy integration (30 Hz vs 60 Hz vs 144 Hz) and
+		//    optically broadened peak visibility (peak frame must reach >= 0.70 so real dynamic strikes match calibration).
+		{
+			const lightning::PulseParameters params{};
+			const double total = lightning::Duration(params);
+			auto integrateAt = [&](double a_dt, float& a_peak) {
+				double energy = 0.0;
+				a_peak = 0.0f;
+				for (double t = 0.0; t < total + 0.1; t += a_dt) {
+					const float v = lightning::Average(t, t + a_dt, params);
+					a_peak = (std::max)(a_peak, v);
+					energy += static_cast<double>(v) * a_dt;
+				}
+				return energy;
+			};
+			float peak30 = 0.0f, peak60 = 0.0f, peak144 = 0.0f;
+			const double e30 = integrateAt(1.0 / 30.0, peak30);
+			const double e60 = integrateAt(1.0 / 60.0, peak60);
+			const double e144 = integrateAt(1.0 / 144.0, peak144);
+			CHECK(total > 0.35 && total < 0.60);
+			CHECK(e60 > 0.08);
+			CHECK(peak30 >= 0.70f && peak60 >= 0.74f && peak144 >= 0.88f);
+			CHECK(std::abs(e30 - e60) < 1e-4);
+			CHECK(std::abs(e144 - e60) < 1e-4);
+			CHECK(lightning::Average(total + 0.01, total + 0.05, params) == 0.0f);
+
+			// Pre-flash lead stroke variant keeps stroke #1 brighter than stroke #0 and preserves total energy.
+			lightning::PulseParameters pre = params;
+			pre.leadScale = 0.50;
+			float prePeak30 = 0.0f, prePeak60 = 0.0f;
+			const double pe30 = integrateAt(1.0 / 30.0, prePeak30);
+			const double pe60 = integrateAt(1.0 / 60.0, prePeak60);
+			CHECK(std::abs(pe30 - pe60) < 1e-4);
+			CHECK(lightning::Average(pre.interval, pre.interval + 1.0 / 60.0, pre) > lightning::Average(0.0, 1.0 / 60.0, pre));
+		}
+
+		// 2. Engine strike sync, altitude placement inside cloud shell, clean termination & interior clearing.
+		{
+			Simulation sim;
+			SimulationInput in{};
+			in.realDeltaSec = 1.0f / 60.0f;
+			in.cloudBaseKm = 1.2f;
+			in.cloudThicknessKm = 3.0f;
+			in.cameraZKm = 0.1f;
+			in.cameraForwardXY[0] = 0.0f;
+			in.cameraForwardXY[1] = 1.0f;
+			in.hasCameraForward = true;
+			CHECK(!sim.Step(in).lightningActive);
+
+			in.engineFlash = 0.9f;
+			in.engineFlashTime = 123456ull;
+			const auto onset = sim.Step(in);
+			CHECK(onset.lightningActive);
+			CHECK(onset.lightningStrikeId == 1u);
+			CHECK(onset.lightningPulse > 0.0f);
+			CHECK(onset.lightningRadiusKm >= 0.65f && onset.lightningRadiusKm <= 1.05f);
+			// Bolt absolute altitude must sit inside [cloudBase, cloudBase + cloudThickness].
+			const float absAlt = onset.lightningRelKm[2] + in.cameraZKm;
+			CHECK(absAlt >= in.cloudBaseKm && absAlt <= in.cloudBaseKm + in.cloudThicknessKm);
+			// Physical ~25,000 K plasma spectrum (never authored record color).
+			CHECK(onset.lightningColor[2] > onset.lightningColor[0]);
+
+			in.engineFlash = 0.0f;
+			for (int i = 0; i < 90; ++i)
+				sim.Step(in);
+			CHECK(!sim.Current().lightningActive);
+			CHECK(sim.Current().lightningPulse == 0.0f);
+
+			// Interior immediately clears active lightning.
+			in.engineFlash = 1.0f;
+			in.engineFlashTime = 999999ull;
+			CHECK(sim.Step(in).lightningActive);
+			in.interior = true;
+			CHECK(!sim.Step(in).lightningActive);
+			CHECK(sim.Current().lightningPulse == 0.0f);
+		}
+
+		// 3. Deterministic TriggerLightning holds steady pulse and locks world azimuth even if camera turns.
+		{
+			Simulation sim;
+			SimulationInput in{};
+			in.realDeltaSec = 1.0f / 60.0f;
+			in.cloudBaseKm = 1.0f;
+			in.cloudThicknessKm = 4.0f;
+			in.cameraForwardXY[0] = 0.0f;
+			in.cameraForwardXY[1] = 1.0f;
+			in.hasCameraForward = true;
+			sim.TriggerLightning(0.0f, 4.0f, 0.5f, 1.0f, 0.9f, true);
+			const auto held1 = sim.Step(in);
+			CHECK(held1.lightningActive && held1.lightningOverride);
+			CHECK(std::abs(held1.lightningPulse - 1.0f) < 1e-5f);
+			CHECK(std::abs(held1.lightningRelKm[0]) < 1e-4f);
+			CHECK(std::abs(held1.lightningRelKm[1] - 4.0f) < 1e-4f);
+			CHECK(std::abs(held1.lightningRelKm[2] - 3.0f) < 1e-4f);
+			CHECK(std::abs(held1.lightningRadiusKm - 0.9f) < 1e-4f);
+
+			// Rotate camera east: bolt stays locked at north (0, 4, 3).
+			in.cameraForwardXY[0] = 1.0f;
+			in.cameraForwardXY[1] = 0.0f;
+			const auto held2 = sim.Step(in);
+			CHECK(std::abs(held2.lightningRelKm[1] - 4.0f) < 1e-4f);
+
+			sim.ClearLightningOverride();
+			CHECK(!sim.Step(in).lightningActive);
+		}
+
+		// 4. Mean-preserving boundary-layer wind gusts (never reverses; stronger gusts in storms).
+		{
+			Simulation calmSim, stormSim;
+			SimulationInput calmIn{};
+			calmIn.realDeltaSec = 0.1f;
+			calmIn.meanWindSpeed = 10.0f;
+			calmIn.meanWindDirection = 45.0f;
+			calmIn.windTurbulence = 0.05f;
+			calmIn.windDirRangeDeg = 10.0f;
+
+			SimulationInput stormIn = calmIn;
+			stormIn.windTurbulence = 0.9f;
+			stormIn.rainIntensity = 1.0f;
+			stormIn.windDirRangeDeg = 40.0f;
+
+			double calmSum = 0.0, stormSum = 0.0;
+			float calmMax = 0.0f, stormMax = 0.0f;
+			constexpr int kSamples = 4000;  // 400 seconds (~13+ longest periods)
+			for (int i = 0; i < kSamples; ++i) {
+				const auto c = calmSim.Step(calmIn);
+				const auto s = stormSim.Step(stormIn);
+				CHECK(c.effectiveWindSpeed >= 0.0f && s.effectiveWindSpeed >= 0.0f);
+				CHECK(c.effectiveWindDirection >= 0.0f && c.effectiveWindDirection < 360.0f);
+				CHECK(s.effectiveWindDirection >= 0.0f && s.effectiveWindDirection < 360.0f);
+				calmSum += c.effectiveWindSpeed;
+				stormSum += s.effectiveWindSpeed;
+				calmMax = (std::max)(calmMax, c.effectiveWindSpeed);
+				stormMax = (std::max)(stormMax, s.effectiveWindSpeed);
+			}
+			CHECK(std::abs(calmSum / kSamples - 10.0) < 0.25);
+			CHECK(std::abs(stormSum / kSamples - 10.0) < 0.50);
+			CHECK(stormMax > calmMax + 2.0f);
+		}
+
+		// 5. Rain wetness & puddle accumulation ODE (puddle lag, sun+wind drying, game-hour jump; zero snow).
+		{
+			Simulation sim;
+			SimulationInput in{};
+			in.realDeltaSec = 0.5f;
+			in.gameHour = 12.0f;
+			in.hasGameHour = true;
+			in.rainIntensity = 1.0f;
+			in.cloudCoverage = 0.95f;
+			in.sunElevationSin = 0.8f;
+			in.meanWindSpeed = 12.0f;
+
+			// After 10 s of rain: surface starts wetting, puddles still lag far behind.
+			for (int i = 0; i < 20; ++i)
+				sim.Step(in);
+			const auto early = sim.Current();
+			CHECK(early.wetness > 0.15f && early.wetness < 0.5f);
+			CHECK(early.puddleWetness < early.wetness * 0.2f);
+			CHECK(early.rainRippleRate > 0.95f);
+
+			// After 240 s of heavy rain: both surface and puddles are well soaked.
+			for (int i = 0; i < 480; ++i)
+				sim.Step(in);
+			const auto soaked = sim.Current();
+			CHECK(soaked.wetness > 0.95f);
+			CHECK(soaked.puddleWetness > 0.80f);
+
+			// Stop rain under sunny wind vs shady calm: sun+wind dries faster, puddles dry slower than film, ripples stop quickly.
+			Simulation sunSim = sim, shadeSim = sim;
+			SimulationInput sunIn = in;
+			sunIn.rainIntensity = 0.0f;
+			sunIn.cloudCoverage = 0.05f;
+			sunIn.sunElevationSin = 0.9f;
+			sunIn.meanWindSpeed = 12.0f;
+
+			SimulationInput shadeIn = sunIn;
+			shadeIn.sunElevationSin = -0.3f;
+			shadeIn.meanWindSpeed = 0.0f;
+
+			for (int i = 0; i < 120; ++i) {  // 60 seconds
+				sunSim.Step(sunIn);
+				shadeSim.Step(shadeIn);
+			}
+			CHECK(sunSim.Current().rainRippleRate < 0.01f);
+			CHECK(sunSim.Current().wetness < shadeSim.Current().wetness - 0.15f);
+			CHECK(sunSim.Current().puddleWetness > sunSim.Current().wetness);
+
+			// Waiting 6 game hours in dry weather analytically dries both film and puddles near zero.
+			sunIn.gameHour = 18.0f;
+			const auto afterWait = sunSim.Step(sunIn);
+			CHECK(afterWait.wetness < 0.02f);
+			CHECK(afterWait.puddleWetness < 0.10f);
+		}
+	}
 }
 
 #include "CloudDeckTests.inl"
@@ -624,6 +824,7 @@ int main()
 		TestPostProcessing();
 		TestLightAuthoring();
 		TestUnifiedWaterTiles();
+		TestWeatherSimulation();
 	} catch (const std::exception& error) {
 		std::cerr << "Unexpected exception: " << error.what() << '\n';
 		++cs::tests::failures;

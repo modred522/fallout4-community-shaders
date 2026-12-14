@@ -197,21 +197,53 @@ float ValueNoise(float3 a_x)
 }
 
 	// Front to back along each column: in-scattered radiance (FO4 units) and transmittance up to each slice's end.
+	// Analytic lightning single-scattering is added here (non-temporal!) using the already-smoothed slice extinction
+	// Scattering.a so flashes hit full brightness on frame 1 and leave zero post-flash temporal ghosting (W6.1).
 	[numthreads(8, 8, 1)] void CS_FroxelIntegrate(uint2 a_id : SV_DispatchThreadID)
 {
 	if (any(a_id >= Dims.xy))
 		return;
+	const float4 lightningPos = FO4SharedData::WeatherLightningPos;
+	const float4 lightningLight = FO4SharedData::WeatherLightningLight;
+	const bool hasLightning = lightningLight.w > 0.0 && lightningPos.w > 0.0;
+	const float boltRadius2 = lightningPos.w * lightningPos.w;
+	Atmosphere::Frame f = (Atmosphere::Frame)0;
+	float3 view = float3(0.0, 1.0, 0.0);
+	[branch] if (hasLightning)
+	{
+		f = Atmosphere::MakeFrame(FO4SharedData::AtmosphereData);
+		view = ViewRay((a_id + 0.5) / float2(Dims.xy));
+	}
 	float3 luminance = 0.0;
 	float transmittance = 1.0;
 	float previous = 0.0;
 	for (uint k = 0; k < Dims.z; ++k) {
 		const float next = SliceDistance(k + 1.0);
 		const float dt = next - previous;
+		const float dMid = 0.5 * (previous + next);
 		previous = next;
 		const float4 scattering = Scattering.Load(int4(a_id, k, 0));
+		float3 scatRgb = scattering.rgb;
+		[branch] if (hasLightning && scattering.a > 1e-5)
+		{
+			const float3 pRel = view * dMid;
+			const float3 toBolt = lightningPos.xyz - pRel;
+			const float dist2 = dot(toBolt, toBolt);
+			const float boltCos = dot(view, toBolt * rsqrt(max(dist2, 1e-6)));
+			const float boltAlt = max(f.cameraZ, 0.0) + lightningPos.z;
+			// Photons from an in-cloud discharge exit the cloud base diffusely (multiple-scattered through tau >> 1)
+			// across a broad canopy rather than as a collimated forward spotlight cone (avoids a circular fog orb).
+			const float inCloud = smoothstep(f.deckBottom - 0.1, f.deckBottom + 0.2, boltAlt);
+			const float deckAtt = lerp(1.0, lerp(1.0, f.deckSkyTransmittance, Atmosphere::DeckShareAt(f)), inCloud);
+			const float airRadius = lerp(lightningPos.w, max(lightningPos.w, 2.5), inCloud);
+			const float att = deckAtt / (dist2 + airRadius * airRadius);
+			const float droplets = (pRel.z < f.fogLayer.y && f.fogLayer.x > 0.0) ? saturate(f.fogLayer.x / scattering.a) : 0.0;
+			const float phase = lerp(Atmosphere::FogPhase(f, droplets, boltCos), 0.25 / Atmosphere::PI, inCloud);
+			scatRgb += lightningLight.rgb * att * phase * Atmosphere::PI * scattering.a;
+		}
 		const float extinction = max(scattering.a, 1e-6);
 		const float step = exp(-extinction * dt);
-		luminance += transmittance * (scattering.rgb - scattering.rgb * step) / extinction;
+		luminance += transmittance * (scatRgb - scatRgb * step) / extinction;
 		transmittance *= step;
 		OutIntegrated[uint3(a_id, k)] = float4(luminance, transmittance);
 	}

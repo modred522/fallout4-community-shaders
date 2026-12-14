@@ -26,6 +26,9 @@ Texture2DArray<float2> HighCloudTextures : register(t11);
 Texture2DArray<float2> UpperGeneraTextures : register(t13);
 // The march's start offsets: a blue-noise tile, 128 x 128 (src/CloudBlueNoise.h, VolumetricClouds.cpp).
 Texture2D<float> CloudBlueNoise : register(t12);
+// Unit-intensity spatial cloud lightning glow (W6.1, lazily bound only during an active strike with CloudLightning on).
+Texture2D<float> TraceLightning : register(t14);
+Texture2D<float> HistoryLightning : register(t15);
 // The atmosphere's lookups at t92-t97 (FO4/Atmosphere/Fog.hlsli: the transmittance, the sky view, the aerial perspective
 // volume, the ambient, the froxel volume and the sky-fog cube), bound for the trace and the cube as the fog consumers
 // bind them.
@@ -35,6 +38,8 @@ RWTexture2D<float2> OutDepth : register(u1);
 // (UE 5.6 VolumetricCloud.usf) for 3D volumetric crepuscular rays across fog, aerial perspective and sky.
 RWTexture2D<float4> OutBeerShadowMap : register(u2);
 RWTexture2DArray<float> OutShadowCube : register(u3);
+// Unit-intensity spatial lightning glow output (1/4-res trace in CS_CloudTrace, 1/2-res history in CS_CloudReproject).
+RWTexture2D<float> OutLightning : register(u4);
 
 cbuffer BeerShadow : register(b1)
 {
@@ -87,18 +92,27 @@ float3 ViewRay(float2 a_uv)
 // (VolumetricCloud.usf: luminance times the transmittance plus the in-scatter times the coverage). The haze is the aerial
 // perspective volume's in the main view, as surfaces take it (none in other views, as for surfaces: Fog.hlsli Apply); the
 // fog is the weather's over the sky, out to the cloud (Fog.hlsli SkyFogTo). a_radiance is premultiplied by a_opacity.
-float3 AirOver(float3 a_radiance, float a_opacity, float3 a_dir, float2 a_uv, bool a_mainView, float a_distance)
+float3 AirOver(float3 a_radiance, float a_opacity, float3 a_dir, float2 a_uv, bool a_mainView, float a_distance, out float a_airTransmittance)
 {
 	float3 radiance = a_radiance;
+	float airTrans = 1.0;
 	[branch] if (a_mainView && Atmosphere::FogActive())
 	{
 		const float4 aerial = Atmosphere::Aerial(a_uv, a_distance);
 		radiance = radiance * aerial.a + aerial.rgb * a_opacity;
+		airTrans *= aerial.a;
 	}
 	float transmittance;
 	float3 inscatter;
 	Atmosphere::SkyFogTo(a_dir, a_uv, a_mainView, a_distance, transmittance, inscatter);
+	a_airTransmittance = airTrans * transmittance;
 	return radiance * transmittance + inscatter * a_opacity;
+}
+
+float3 AirOver(float3 a_radiance, float a_opacity, float3 a_dir, float2 a_uv, bool a_mainView, float a_distance)
+{
+	float unusedTrans;
+	return AirOver(a_radiance, a_opacity, a_dir, a_uv, a_mainView, a_distance, unusedTrans);
 }
 
 // A texture of the sheets: slice a_slice of HighCloudTextures (the photographs) where it is not negative, else slice
@@ -361,7 +375,7 @@ float4 HighLayer(Atmosphere::Params a_p, float3 a_origin, float3 a_dir, int a_sh
 // a_lightJitter the near light samples within their segments (each its own random number); a_steps and a_lightSamples
 // set the cost; a_uv is the ray's screen position where a_mainView (AirOver).
 void March(float3 dir, float a_jitter, float a_lightJitter, float a_steps, float a_lightSamples, float a_pixelAngle, float2 a_uv, bool a_mainView, out float4 a_cloud, out float a_depth,
-	out float a_opacity)
+	out float a_opacity, out float a_lightning)
 {
 	const Atmosphere::Params p = Atmosphere::MakeParams(FO4SharedData::AtmosphereData);
 	const float radius = CloudShell.z;
@@ -391,6 +405,11 @@ void March(float3 dir, float a_jitter, float a_lightJitter, float a_steps, float
 	float3 radiance = 0.0;
 	float transmittance = 1.0;
 	float depthSum = 0.0;
+	float lightningGlow = 0.0;
+	const float4 lightningPos = FO4SharedData::WeatherLightningPos;
+	const bool hasLightning = lightningPos.w > 0.0;
+	const float3 boltWorld = float3(CloudCamera.xy + lightningPos.xy, max(CloudCamera.z, 0.0) + lightningPos.z);
+	const float boltRadius2 = lightningPos.w * lightningPos.w;
 	[branch] if (end > start && start >= 0.0 && CloudCamera.w > 0.0)
 	{
 		// Perspective steps grow with distance (about a constant angle per pixel; Takram), 50 m to 0.8 km. Over clear
@@ -558,6 +577,45 @@ void March(float3 dir, float a_jitter, float a_lightJitter, float a_steps, float
 				const float step = exp(-sigma * dt);
 				const float3 scattered = light * (1.0 - step);  // energy-conserving: (S - S * T_step) / sigma with S = sigma * light
 				radiance += transmittance * scattered;
+				// Unit-intensity in-cloud lightning glow (W6.1): inverse-square finite spherical emitter 1 / (d^2 + R^2)
+				// + 4 geometric optical-depth taps toward the bolt (first 2 with full 3DCells_128 billow erosion so
+				// foreground cloud towers cast sharp dark silhouettes against glowing interior crevices)
+				// + 3D lateral-escape transport diffusion exp(-(1-g)*tau) / (1 + 0.75*(1-g)*tau) (Thomason & Krider 1982;
+				// van de Hulst 1974: 1 - g = 0.15) + forward-peaked single scattering.
+				[branch] if (hasLightning)
+				{
+					const float3 toBolt = boltWorld - world;
+					const float dist2 = dot(toBolt, toBolt);
+					const float dist = sqrt(max(dist2, 1e-6));
+					[branch] if (dist < 14.0)
+					{
+						const float3 boltDir = toBolt / dist;
+						const float span = min(dist, 4.0);
+						float tauBolt = 0.0;
+						float prevB = 0.0;
+						[unroll] for (int lb = 1; lb <= 4; ++lb)
+						{
+							const float fracB = (float)lb * 0.25;
+							const float curB = span * fracB * fracB;
+							const float seg = curB - prevB;
+							const float3 bp = world + boltDir * (prevB + 0.5 * seg);
+							prevB = curB;
+							const float bh = (bp.z - CloudShell.x) / thickness;
+							if (bh > 0.0 && bh < 1.0)
+								tauBolt += Clouds::Density(bp, bh, max(footprint * 2.0, seg), lb > 2, false) * extinction * seg;
+						}
+						const float att = 1.0 / (dist2 + boltRadius2);
+						const float boltBeer = exp(-tauBolt);
+						const float boltDirect = boltBeer * Clouds::HenyeyGreenstein(0.7, dot(dir, boltDir)) * Clouds::PI;
+						// Conservative 3D point-source diffusion escape through water droplets (omega_0 ~ 1, zero
+						// visible absorption; 3D lateral escape scales as (1 + 0.75*(1-g)*tau)^-1.5 vs ^-1 for 1D slab,
+						// preserving dark thick foreground cloud silhouettes while letting thin interior crevices glow).
+						const float transportTau = (1.0 - 0.85) * tauBolt;
+						const float slab3d = pow(1.0 / (1.0 + 0.75 * transportTau), 1.5);
+						const float boltDiffuse = 0.5 * max(slab3d - boltBeer, 0.0);
+						lightningGlow += transmittance * (1.0 - step) * att * (boltDirect + boltDiffuse) * skyScale;
+					}
+				}
 				depthSum += t * transmittance * (1.0 - step);
 				transmittance *= step;
 				// Zero transmittance on early-out (Unity HDRP hdrp_common.hlsl): breaking with non-zero residual transmittance
@@ -581,15 +639,17 @@ void March(float3 dir, float a_jitter, float a_lightJitter, float a_steps, float
 	float reach = CloudCamera.w;
 	[branch] if (opacity > 1e-4)
 		reach *= saturate((CloudShell.w - depth) / (0.25 * CloudShell.w));
+	float airTransmittance = 1.0;
 	[branch] if (opacity > 1e-4)
 	{
 		// The air and the weather's fog in front scatter their own light over the cloud, which keeps its opacity (AirOver).
-		a_cloud = float4(AirOver(radiance, opacity, dir, a_uv, a_mainView, depth) * reach, 1.0 - opacity * reach);
+		a_cloud = float4(AirOver(radiance, opacity, dir, a_uv, a_mainView, depth, airTransmittance) * reach, 1.0 - opacity * reach);
 	}
 	else
 	{
 		a_cloud = float4(0.0, 0.0, 0.0, 1.0);
 	}
+	a_lightning = hasLightning && opacity > 1e-4 ? lightningGlow * airTransmittance * reach : 0.0;
 	a_depth = depth;
 	// The fade reveals the sky behind as the haze in front of a distant cloud; whatever lies beyond the atmosphere (stars,
 	// moon, sun) stays behind the cloud's full opacity.
@@ -623,7 +683,7 @@ void March(float3 dir, float a_jitter, float a_lightJitter, float a_steps, float
 	// This frame's texel of the block (the history fills the other three by reprojection).
 	const float2 uv = (a_id * 2.0 + CloudTemporal.xy + 0.5) / CloudViewport.zw;
 	float4 cloud;
-	float depth, opacity;
+	float depth, opacity, lightning;
 	const float3 dir = ViewRay(uv);
 	// The history pixel's angular width.
 	const float pixelAngle = length(ViewRay(uv + float2(1.0 / CloudViewport.z, 0.0)) - dir);
@@ -642,12 +702,14 @@ void March(float3 dir, float a_jitter, float a_lightJitter, float a_steps, float
 	// instead of moving together. Each sampled dimension needs its own random number; shared, the error turns into
 	// structure instead of noise (Pharr, Jakob and Humphreys, Physically Based Rendering, 4th ed., ch. 8).
 	const float lightJitter = frac(CloudBlueNoise.Load(int3((a_id + 64u) & 127u, 0)) + (float)(frame >> 2) * 0.7548777 + (float)(frame & 3u) * 0.25);
-	March(dir, jitter, lightJitter, CloudMarch.x, CloudMarch.y, pixelAngle, uv, true, cloud, depth, opacity);
+	March(dir, jitter, lightJitter, CloudMarch.x, CloudMarch.y, pixelAngle, uv, true, cloud, depth, opacity, lightning);
 	OutCloud[a_id] = cloud;
 	// The sky dims what lies beyond the atmosphere by 1 - mask (Sky.hlsli CloudVisibility) and the composite again by the
 	// clouds' transmittance (cloud.a). The mask holds only the share the composite leaves, so the two together dim it by
 	// the clouds' full opacity once.
 	OutDepth[a_id] = float2(depth, 1.0 - saturate((1.0 - opacity) / max(cloud.a, 1e-4)));
+	[branch] if (FO4SharedData::WeatherLightningPos.w > 0.0)
+		OutLightning[a_id] = lightning;
 }
 
 	// The history at twice the trace's resolution: each frame refreshes one texel of every 2x2 block from the trace, the
@@ -667,6 +729,14 @@ void March(float3 dir, float a_jitter, float a_lightJitter, float a_steps, float
 	const float depth = currentDepth.x;
 	float4 result = traced ? exact : current;
 	float2 resultDepth = traced ? exactDepth : currentDepth;
+	const bool hasLightning = FO4SharedData::WeatherLightningPos.w > 0.0;
+	float resultLightning = 0.0;
+	[branch] if (hasLightning)
+	{
+		const float exactL = TraceLightning.Load(int3(min(block, (uint2)CloudViewport.xy - 1), 0));
+		const float currentL = TraceLightning.SampleLevel(LinearSampler, uv, 0);
+		resultLightning = traced ? exactL : currentL;
+	}
 	[branch] if (CloudTemporal.z > 0.5)
 	{
 		const float unitsToKm = Atmosphere::MakeFrame(FO4SharedData::AtmosphereData).unitsToKm;
@@ -728,11 +798,31 @@ void March(float3 dir, float a_jitter, float a_lightJitter, float a_steps, float
 				float2 historyDepth = HistoryDepth.SampleLevel(LinearSampler, previousUV, 0);
 				historyDepth.y = clamp(historyDepth.y, lowOpacity, highOpacity);
 				resultDepth = lerp(historyDepth, resultDepth, weight);
+				// Refine the unit-intensity spatial lightning glow across the 2x2 block only on frames 2+ of the same
+				// strike (CloudTemporal.w > 0.5); frame 1 uses this frame's trace directly for zero onset lag.
+				[branch] if (hasLightning && CloudTemporal.w > 0.5)
+				{
+					float lowL = 1e9, highL = -1e9;
+					[unroll] for (int ly = -1; ly <= 1; ++ly)
+					{
+						[unroll] for (int lx = -1; lx <= 1; ++lx)
+						{
+							const int2 tap = clamp(int2(block) + int2(lx, ly), 0, int2(CloudViewport.xy) - 1);
+							const float sampleL = TraceLightning.Load(int3(tap, 0));
+							lowL = min(lowL, sampleL);
+							highL = max(highL, sampleL);
+						}
+					}
+					const float historyL = clamp(HistoryLightning.SampleLevel(LinearSampler, previousUV, 0), lowL, highL);
+					resultLightning = lerp(historyL, resultLightning, traced ? 0.5 : 0.15);
+				}
 			}
 		}
 	}
 	OutCloud[a_id] = result;
 	OutDepth[a_id] = resultDepth;
+	[branch] if (hasLightning)
+		OutLightning[a_id] = resultLightning;
 }
 
 // Optical depth of the cloud layer along the sun's ray through a world point (km), sampled at 12 points between the
@@ -898,9 +988,13 @@ float3 CubeDirection(uint a_face, float2 a_uv)
 	const uint face = (uint)CloudShadowMapView.w;
 	const float3 dir = normalize(CubeDirection(face, (a_id + 0.5) / size * 2.0 - 1.0));
 	float4 cloud = float4(0.0, 0.0, 0.0, 1.0);
-	float depth, opacity;
+	float depth, opacity, lightning = 0.0;
 	[branch] if (dir.z > -0.05)
-		March(dir, 0.5, 0.5, 32.0, 3.0, 2.0 / size, 0.0, false, cloud, depth, opacity);
+	{
+		March(dir, 0.5, 0.5, 32.0, 3.0, 2.0 / size, 0.0, false, cloud, depth, opacity, lightning);
+		[branch] if (FO4SharedData::WeatherLightningLight.w > 0.0)
+			cloud.rgb += lightning * FO4SharedData::WeatherLightningLight.rgb;
+	}
 	OutCloudCube[uint3(a_id, face)] = float4(cloud.rgb, 1.0 - cloud.a);
 }
 

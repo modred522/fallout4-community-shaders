@@ -18,6 +18,7 @@
 #include "Utils/SphericalHarmonics.h"
 #include "World/Sky.h"
 #include "World/Water.h"
+#include "World/Weather/Core.h"
 
 #include <DirectXMath.h>
 #include <algorithm>
@@ -193,6 +194,9 @@ namespace cs::render
 				.SunGlareColor = state.fo4.SunGlareColor
 			};
 			std::ranges::copy(state.fo4.DirectionalAmbient, a_data.fo4.DirectionalAmbient);
+			const auto weatherDynamic = cs::weather::CurrentDynamicState();
+			a_data.fo4.WeatherWindState = { weatherDynamic.windVelX, weatherDynamic.windVelY, weatherDynamic.gustFactor, weatherDynamic.rainIntensity };
+			a_data.fo4.WeatherWetnessState = { weatherDynamic.wetness, weatherDynamic.puddleWetness, weatherDynamic.rainRippleRate, 0.0f };
 			FeatureManager::Get().WriteSharedDataAll(a_data.feature, a_data.fo4);
 		}
 

@@ -40,8 +40,8 @@ cbuffer VolumetricClouds : register(b0)
 	// x ground albedo lighting the cloud bases from below, y sky light occlusion (sqrt(1 - field)),
 	// z how far deep diffused light turns to the sky light's colour (art, default 0), w light sample 3D erosion (> 0 on).
 	float4 CloudShade;
-	// xy this frame's traced texel within each 2x2 block of the history, z 1 while the history is valid, w the shadow
-	// map's first row.
+	// xy this frame's traced texel within each 2x2 block of the history, z 1 while the cloud history is valid,
+	// w 1 while the current lightning strike's spatial glow history is valid (0 on frame 1 of each new strike).
 	float4 CloudTemporal;
 	// The world shadow map: xy origin (km, absolute world), z extent (km); w the cloud cube's face this frame.
 	float4 CloudShadowMapView;

@@ -60,6 +60,17 @@ namespace Atmosphere
 		return (a_texture.SampleLevel(a_sampler, t.xz, 0) * w.x + a_texture.SampleLevel(a_sampler, t.yz, 0) * w.y) * w.z +
 		       (a_texture.SampleLevel(a_sampler, t.xw, 0) * w.x + a_texture.SampleLevel(a_sampler, t.yw, 0) * w.y) * w.w;
 	}
+
+	float SampleCloudHistory(Texture2D<float> a_texture, SamplerState a_sampler, float3 a_dir)
+	{
+		const float2 uv = CloudHistoryUV(a_dir);
+		uint width, height;
+		a_texture.GetDimensions(width, height);
+		float4 t, w;
+		CloudBSplineTaps(uv, float2(width, height), t, w);
+		return (a_texture.SampleLevel(a_sampler, t.xz, 0) * w.x + a_texture.SampleLevel(a_sampler, t.yz, 0) * w.y) * w.z +
+		       (a_texture.SampleLevel(a_sampler, t.xw, 0) * w.x + a_texture.SampleLevel(a_sampler, t.yw, 0) * w.y) * w.w;
+	}
 }
 
 #endif

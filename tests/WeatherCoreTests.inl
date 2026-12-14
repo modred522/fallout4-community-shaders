@@ -798,8 +798,8 @@ namespace
 	{
 		namespace atmo = cs::features::atmosphere;
 		namespace pp = cs::features::post_processing;
-		// Verify Atmosphere removed dead SunGlare (23 variables) and PostProcessing exposes 14 variables.
-		CHECK(atmo::kWeatherVariables.size() == 23);
+		// Verify Atmosphere removed dead SunGlare (25 variables with W6.1 storm dynamics) and PostProcessing exposes 14 variables.
+		CHECK(atmo::kWeatherVariables.size() == 25);
 		CHECK(std::ranges::find(atmo::kWeatherVariables, "SunGlare") == atmo::kWeatherVariables.end());
 		CHECK(pp::kWeatherVariables.size() == 14);
 

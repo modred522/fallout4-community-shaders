@@ -144,9 +144,22 @@ namespace cs::render
 		DirectX::XMFLOAT4 SkinParams10{};
 		// Atmosphere feature parameters; rows in features/Atmosphere/Shaders/FO4/Atmosphere/Rows.hlsli.
 		DirectX::XMFLOAT4 AtmosphereData[28]{};
+		// Dynamic weather state (W6.1: thunderstorm lightning, boundary-layer wind gusts, rain wetness/puddles).
+		// WeatherLightningPos: xyz camera-relative bolt center (km), w finite emitter radius (km; 0 when off/inactive).
+		// WeatherLightningLight: rgb FO4-unit plasma illuminance at emitter core, w instantaneous flash pulse (0..1).
+		// WeatherWindState: xy effective 10 m wind velocity (m/s, east/north), z gust factor (0..1), w rain intensity (0..1).
+		// WeatherWetnessState: x surface wetness (0..1), y puddle wetness (0..1), z rain ripple rate (0..1), w reserved (0).
+		DirectX::XMFLOAT4 WeatherLightningPos{};
+		DirectX::XMFLOAT4 WeatherLightningLight{};
+		DirectX::XMFLOAT4 WeatherWindState{};
+		DirectX::XMFLOAT4 WeatherWetnessState{};
 	};
-	static_assert(sizeof(FO4SharedDataCB) == 832);
+	static_assert(sizeof(FO4SharedDataCB) == 896);
 	static_assert(offsetof(FO4SharedDataCB, AtmosphereData) == 384);
+	static_assert(offsetof(FO4SharedDataCB, WeatherLightningPos) == 832);
+	static_assert(offsetof(FO4SharedDataCB, WeatherLightningLight) == 848);
+	static_assert(offsetof(FO4SharedDataCB, WeatherWindState) == 864);
+	static_assert(offsetof(FO4SharedDataCB, WeatherWetnessState) == 880);
 	static_assert(offsetof(FO4SharedDataCB, DebugOwner) == 0);
 	static_assert(offsetof(FO4SharedDataCB, DebugMode) == 4);
 	static_assert(offsetof(FO4SharedDataCB, EnabledSSR) == 8);

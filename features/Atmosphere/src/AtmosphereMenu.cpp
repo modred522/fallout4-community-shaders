@@ -98,6 +98,12 @@ namespace cs::features
 			field(&Settings::cloudHighShading, { .format = "%.2f" });
 			field(&Settings::cloudAmbientAO, { .format = "%.2f" });
 		}
+		if (const ui::Section section{ "atmosphere-storm-dynamics", "Storm & Wind Dynamics", closed }; section) {
+			field(&Settings::cloudLightning);
+			field(&Settings::lightningIntensity, { .format = "%.2f" });
+			field(&Settings::windGusts);
+			field(&Settings::windGustStrength, { .format = "%.2f" });
+		}
 		if (const ui::Section section{ "atmosphere-cloud-quality", "Cloud Quality", closed }; section) {
 			field(&Settings::cloudSteps);
 			field(&Settings::cloudResolution);

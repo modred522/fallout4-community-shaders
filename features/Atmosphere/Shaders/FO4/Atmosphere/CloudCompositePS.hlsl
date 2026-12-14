@@ -7,8 +7,9 @@
 #include "FO4/FO4ShaderData.hlsli"
 
 Texture2D<float4> CloudTexture : register(t0);
-Texture2D<float> SceneDepth : register(t1);    // as drawn, the sky's draws included
-Texture2D<float> SurfaceDepth : register(t2);  // before the sky draws (VolumetricClouds::SnapshotDepth)
+Texture2D<float> SceneDepth : register(t1);        // as drawn, the sky's draws included
+Texture2D<float> SurfaceDepth : register(t2);      // before the sky draws (VolumetricClouds::SnapshotDepth)
+Texture2D<float> LightningTexture : register(t3);  // unit-intensity spatial cloud lightning glow mask (W6.1)
 SamplerState LinearSampler : register(s0);
 
 float4 main(float4 a_position : SV_Position) : SV_Target
@@ -32,5 +33,12 @@ float4 main(float4 a_position : SV_Position) : SV_Target
 	// The pixel's view direction through this frame's (jittered) projection, as the sky draws it.
 	const float4 viewPoint = mul(FrameBuffer::CameraProjInverse, float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.5, 1.0));
 	const float3 dir = normalize(FrameBuffer::ViewToWorld(viewPoint.xyz / viewPoint.w, false));
-	return Atmosphere::SampleCloudHistory(CloudTexture, LinearSampler, dir);
+	float4 cloud = Atmosphere::SampleCloudHistory(CloudTexture, LinearSampler, dir);
+	// Separate zero-lag lightning glow mask modulated by this frame's multi-stroke plasma illuminance (W6.1).
+	[branch] if (FO4SharedData::WeatherLightningLight.w > 0.0)
+	{
+		const float lightningGlow = max(Atmosphere::SampleCloudHistory(LightningTexture, LinearSampler, dir), 0.0);
+		cloud.rgb += lightningGlow * FO4SharedData::WeatherLightningLight.rgb;
+	}
+	return cloud;
 }

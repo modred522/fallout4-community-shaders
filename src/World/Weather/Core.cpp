@@ -2,6 +2,8 @@
 
 #include "Log.h"
 #include "Render/Engine.h"
+#include "Render/FrameBuffer.h"
+#include "Render/FrameState.h"
 #include "World/EditorIDs.h"
 #include "World/GameTime.h"
 #include "World/Sky.h"
@@ -11,6 +13,8 @@
 #include "World/Weather/Transition.h"
 #include "World/WeatherControl.h"
 
+#include "RE/B/BSTimer.h"
+#include "RE/P/Precipitation.h"
 #include "RE/S/Sky.h"
 #include "RE/T/TESClimate.h"
 #include "RE/T/TESDataHandler.h"
@@ -380,6 +384,66 @@ namespace cs::weather
 			static DescriptionFrame frame;
 			return frame;
 		}
+
+		// Per-frame dynamic weather simulation state (W6.1: thunderstorm lightning, wind gusts, rain wetness/puddles).
+		struct DynamicFrame
+		{
+			std::mutex mutex;
+			std::uint32_t frame = UINT32_MAX;
+			Simulation simulation;
+			DynamicState value{};
+		};
+
+		DynamicFrame& GetDynamicFrame()
+		{
+			static DynamicFrame frame;
+			return frame;
+		}
+
+		bool IsRainWeather(const RE::TESWeather* a_weather) noexcept
+		{
+			if (!a_weather)
+				return false;
+			const auto f = Flags(*a_weather);
+			// Rain only (kRainy = 0x4); snow (kSnow = 0x8) is intentionally excluded.
+			return (f & flags::kRainy) != 0 && (f & flags::kSnow) == 0;
+		}
+
+		float ReadRainIntensity(const RE::Sky& a_sky, float a_pct, bool a_interior) noexcept
+		{
+			if (a_interior)
+				return 0.0f;
+			float weight = 0.0f;
+			if (IsRainWeather(a_sky.currentWeather)) {
+				const float begin = static_cast<float>(static_cast<std::uint8_t>(
+										a_sky.currentWeather->weatherData[static_cast<int>(RE::TESWeather::WeatherData::kBeginPrecip)])) /
+				                    255.0f;
+				if (!a_sky.lastWeather || a_pct >= 1.0f)
+					weight += 1.0f;
+				else if (begin < 1.0f)
+					weight += std::clamp((a_pct - begin) / (1.0f - begin), 0.0f, 1.0f);
+			}
+			if (a_sky.lastWeather && a_pct < 1.0f && IsRainWeather(a_sky.lastWeather)) {
+				const float end = static_cast<float>(static_cast<std::uint8_t>(
+									  a_sky.lastWeather->weatherData[static_cast<int>(RE::TESWeather::WeatherData::kEndPrecip)])) /
+				                  255.0f;
+				if (end > 0.0f)
+					weight += std::clamp(1.0f - a_pct / end, 0.0f, 1.0f);
+			}
+			weight = std::clamp(weight, 0.0f, 1.0f);
+			if (a_sky.precip && a_sky.precip->precipParticleGeometry)
+				weight *= std::clamp(a_sky.precip->precipFadeScale, 0.0f, 1.0f);
+			return weight;
+		}
+
+		float ReadWeatherByteBlended(const RE::Sky& a_sky, RE::TESWeather::WeatherData a_field, float a_pct) noexcept
+		{
+			const auto read = [a_field](const RE::TESWeather* a_weather) noexcept {
+				return a_weather ? static_cast<float>(static_cast<std::uint8_t>(a_weather->weatherData[static_cast<int>(a_field)])) / 255.0f : 0.0f;
+			};
+			const float current = read(a_sky.currentWeather);
+			return a_sky.lastWeather ? std::lerp(read(a_sky.lastWeather), current, a_pct) : current;
+		}
 	}
 
 	DescriptionBlock& GetDescriptionBlock()
@@ -429,6 +493,100 @@ namespace cs::weather
 		return GetDescriptionBlock().Layer(Description{}, a_traits.resolved, a_traits.key, a_traits.generation);
 	}
 
+	DynamicState CurrentDynamicState()
+	{
+		const auto* graphics = engine::GetGraphicsState();
+		const auto frame = graphics ? graphics->frameCount : UINT32_MAX;
+		{
+			auto& dyn = GetDynamicFrame();
+			const std::scoped_lock lock(dyn.mutex);
+			if (frame != UINT32_MAX && frame == dyn.frame)
+				return dyn.value;
+		}
+		// Read moment and description outside dyn.mutex to avoid lock-ordering cycles.
+		const auto moment = Current();
+		const auto description = CurrentDescription();
+		const auto* timer = RE::BSTimer::GetSingleton();
+		const auto frameState = cs::render::GetFrameState();
+		const auto camera = engine::GetCapturedWorldCameraRecord();
+
+		SimulationInput input{};
+		input.realDeltaSec = timer && !frameState.paused ? (std::max)(timer->realTimeDelta, 0.0f) : 0.0f;
+		input.gameHour = moment.hour;
+		input.hasGameHour = moment.current != nullptr;
+		input.interior = moment.interior;
+		input.reset = frameState.HasReset(cs::render::kWorldAnchoredResets);
+		input.engineFlash = moment.flash;
+		input.engineFlashTime = moment.flashTime;
+		input.engineWetness = moment.engineWetness;
+		input.rainIntensity = moment.rainIntensity;
+		input.meanWindSpeed = description.windSpeed;
+		input.meanWindDirection = description.windDirection;
+		input.windTurbulence = moment.windTurbulence;
+		input.windDirRangeDeg = moment.windDirRangeDeg;
+		input.cloudBaseKm = description.lowBase;
+		input.cloudThicknessKm = description.lowThickness;
+		input.cloudCoverage = description.lowCoverage;
+		if (camera) {
+			constexpr float kUnitsToKm = 1.0f / 70000.0f;
+			const auto origin = engine::CameraWorldOrigin(*camera);
+			input.cameraZKm = origin.z * kUnitsToKm;
+			const auto basis = engine::GetCameraWorldBasis(*camera);
+			const float lenXY = std::sqrt(basis.forward.x * basis.forward.x + basis.forward.y * basis.forward.y);
+			if (lenXY > 1e-4f) {
+				input.cameraForwardXY[0] = basis.forward.x / lenXY;
+				input.cameraForwardXY[1] = basis.forward.y / lenXY;
+				input.hasCameraForward = true;
+			}
+		}
+		float sunX = 0.0f, sunY = 0.0f, sunZ = 0.0f;
+		if (engine::TryGetSunDiscDirectionWS(sunX, sunY, sunZ))
+			input.sunElevationSin = sunZ;
+		else if (engine::TryGetSunDirectionWS(sunX, sunY, sunZ))
+			input.sunElevationSin = -sunZ;
+
+		auto& dyn = GetDynamicFrame();
+		const std::scoped_lock lock(dyn.mutex);
+		if (frame != UINT32_MAX && frame == dyn.frame)
+			return dyn.value;
+		dyn.value = dyn.simulation.Step(input);
+		dyn.frame = frame;
+		return dyn.value;
+	}
+
+	void TriggerTestLightning(float a_azimuthDeg, float a_distanceKm, float a_heightFrac, float a_holdPulse, float a_radiusKm, bool a_relativeToCamera)
+	{
+		auto& dyn = GetDynamicFrame();
+		const std::scoped_lock lock(dyn.mutex);
+		dyn.simulation.TriggerLightning(a_azimuthDeg, a_distanceKm, a_heightFrac, a_holdPulse, a_radiusKm, a_relativeToCamera);
+		dyn.frame = UINT32_MAX;
+	}
+
+	void ClearTestLightning()
+	{
+		auto& dyn = GetDynamicFrame();
+		const std::scoped_lock lock(dyn.mutex);
+		dyn.simulation.ClearLightningOverride();
+		dyn.value = dyn.simulation.Current();
+		dyn.frame = UINT32_MAX;
+	}
+
+	void SetWetnessOverride(float a_wetness, float a_puddleWetness, float a_rainRippleRate)
+	{
+		auto& dyn = GetDynamicFrame();
+		const std::scoped_lock lock(dyn.mutex);
+		dyn.simulation.SetWetnessOverride(a_wetness, a_puddleWetness, a_rainRippleRate);
+		dyn.frame = UINT32_MAX;
+	}
+
+	void ClearWetnessOverride()
+	{
+		auto& dyn = GetDynamicFrame();
+		const std::scoped_lock lock(dyn.mutex);
+		dyn.simulation.ClearWetnessOverride();
+		dyn.frame = UINT32_MAX;
+	}
+
 	Moment ReadEngine(const RE::Sky& a_sky)
 	{
 		Moment moment;
@@ -447,6 +605,12 @@ namespace cs::weather
 		moment.fullSky = a_sky.mode.get() == RE::Sky::Mode::kFull;
 		moment.interior = engine::IsInterior();
 		moment.flash = a_sky.flash;
+		moment.flashTime = a_sky.flashTime;
+		const float recordTurb = ReadWeatherByteBlended(a_sky, RE::TESWeather::WeatherData::kWindTurbulence, moment.pct);
+		moment.windTurbulence = std::clamp(a_sky.windTurbulence > 0.0f ? a_sky.windTurbulence : recordTurb, 0.0f, 1.0f);
+		moment.windDirRangeDeg = ReadWeatherByteBlended(a_sky, RE::TESWeather::WeatherData::kWindDirRange, moment.pct) * 180.0f;
+		moment.rainIntensity = ReadRainIntensity(a_sky, moment.pct, moment.interior);
+		moment.engineWetness = std::clamp(a_sky.precip ? a_sky.precip->wetness : a_sky.lastExtWetness, 0.0f, 1.0f);
 		const auto& upper = a_sky.skyColor[RE::TESWeather::kSkyUpper];
 		moment.skySaturation = classify::Saturation(upper.r, upper.g, upper.b);
 		return moment;
