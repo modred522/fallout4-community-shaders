@@ -100,6 +100,7 @@ namespace cs::features
 		}
 		if (const ui::Section section{ "atmosphere-storm-dynamics", "Storm & Wind Dynamics", closed }; section) {
 			field(&Settings::cloudLightning);
+			field(&Settings::cloudLightningBolts);
 			field(&Settings::lightningIntensity, { .format = "%.2f" });
 			field(&Settings::windGusts);
 			field(&Settings::windGustStrength, { .format = "%.2f" });

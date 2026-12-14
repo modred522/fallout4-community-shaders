@@ -18,6 +18,18 @@ namespace cs::weather
 {
 	namespace lightning
 	{
+		// Visible plasma discharge channel topology sharing the exact same strike position and multi-stroke pulse as
+		// the volumetric cloud illumination (Rakov & Uman 2003 ch. 4 & 9):
+		//   kSheet         : pure intracloud flash hidden inside the cloud deck (~30% of natural strikes)
+		//   kCloudToGround : branching vertical channel emerging from cloud base to ground/horizon (~45% of strikes)
+		//   kCloudCrawler  : horizontal/diagonal spider discharge weaving along cloud underside (~25% of strikes)
+		enum class BoltKind : std::uint8_t
+		{
+			kSheet = 0,
+			kCloudToGround = 1,
+			kCloudCrawler = 2
+		};
+
 		// Multi-stroke in-cloud optical envelope parameters:
 		// - Rakov & Uman 2003, ch. 4 & 4.8: typical thunderstorm flashes contain 2-4 strokes spaced 90-160 ms apart
 		//   with 40-200 ms continuing-current glow, giving total visible flash durations of ~0.35-0.60 s.
@@ -27,10 +39,10 @@ namespace cs::weather
 		struct PulseParameters
 		{
 			std::uint32_t count = 3;
-			double duration = 0.165;   // seconds per optically broadened stroke + continuing-current tail (estimate)
-			double interval = 0.135;   // seconds between stroke onsets (slight overlap preserves soft in-cloud afterglow)
-			double decay = 0.72;       // geometric amplitude decay across subsequent strokes
-			double leadScale = 1.0;    // optional pre-flash lead stroke amplitude (< 1 makes stroke #1 the brightest peak)
+			double duration = 0.165;  // seconds per optically broadened stroke + continuing-current tail (estimate)
+			double interval = 0.135;  // seconds between stroke onsets (slight overlap preserves soft in-cloud afterglow)
+			double decay = 0.72;      // geometric amplitude decay across subsequent strokes
+			double leadScale = 1.0;   // optional pre-flash lead stroke amplitude (< 1 makes stroke #1 the brightest peak)
 		};
 
 		[[nodiscard]] inline double Duration(const PulseParameters& a_parameters) noexcept
@@ -80,6 +92,114 @@ namespace cs::weather
 			}
 			return static_cast<float>(energy / (a_end - a_begin));
 		}
+
+		// Frame-averaged optical envelope for the bare plasma return-stroke bolt channel (Rakov & Uman 2003 ch. 4):
+		// without 2-4 km of in-cloud Mie multiple scattering, the bare plasma column snaps brighter and cools ~1.4x
+		// faster than the optically broadened cloud scatter (`Average`), giving crisp electric flicker between strokes
+		// instead of sluggish lingering glow.
+		[[nodiscard]] inline double BoltStrokeIntegral(double a_time, double a_duration) noexcept
+		{
+			if (!(a_duration > 0.0))
+				return 0.0;
+			const double t = std::clamp(a_time, 0.0, a_duration);
+			const double rise = a_duration * 0.04;
+			if (t <= rise)
+				return t * t / (2.0 * rise);
+			const double fall = a_duration - rise;
+			const double u = (t - rise) / fall;
+			constexpr double kDecayRate = 3.5;
+			const double tail = std::exp(-kDecayRate);
+			return rise * 0.5 + fall * (-std::expm1(-kDecayRate * u) / kDecayRate - tail * u) / (1.0 - tail);
+		}
+
+		[[nodiscard]] inline float BoltAverage(double a_begin, double a_end, const PulseParameters& a_parameters) noexcept
+		{
+			if (a_end <= a_begin || a_parameters.count == 0)
+				return 0.0f;
+			const bool hasPreFlash = a_parameters.leadScale < 0.999 && a_parameters.count >= 2u;
+			const double boltDur = a_parameters.duration * 0.70;
+			double energy = 0.0;
+			for (std::uint32_t i = 0; i < a_parameters.count; ++i) {
+				const double start = static_cast<double>(i) * a_parameters.interval;
+				if (start >= a_end)
+					break;
+				if (start + boltDur <= a_begin)
+					continue;
+				const double amp = (hasPreFlash && i == 0u) ?
+				                       a_parameters.leadScale :
+				                       std::pow(a_parameters.decay, static_cast<double>(hasPreFlash ? i - 1u : i));
+				energy += amp * (BoltStrokeIntegral(a_end - start, boltDur) - BoltStrokeIntegral(a_begin - start, boltDur));
+			}
+			return static_cast<float>(energy / (a_end - a_begin));
+		}
+
+		// Frame-averaged optical envelope for side branches (Rakov & Uman 2003 ch. 4.3-4.6): dead-end stepped-leader
+		// branches carry current primarily during the first return stroke and cool ~1.9x faster than the hot main
+		// trunk; subsequent dart-leader strokes travel along the main trunk and only faintly re-glow branches (~10%).
+		[[nodiscard]] inline float BranchAverage(double a_begin, double a_end, const PulseParameters& a_parameters) noexcept
+		{
+			if (a_end <= a_begin || a_parameters.count == 0)
+				return 0.0f;
+			const bool hasPreFlash = a_parameters.leadScale < 0.999 && a_parameters.count >= 2u;
+			const std::uint32_t primaryIdx = hasPreFlash ? 1u : 0u;
+			const double fastDuration = a_parameters.duration * 0.52;
+			double energy = 0.0;
+			for (std::uint32_t i = 0; i < a_parameters.count; ++i) {
+				const double start = static_cast<double>(i) * a_parameters.interval;
+				if (start >= a_end)
+					break;
+				const double dur = (i <= primaryIdx) ? fastDuration : fastDuration * 0.72;
+				if (start + dur <= a_begin)
+					continue;
+				double amp = 0.10 * std::pow(a_parameters.decay, static_cast<double>(hasPreFlash ? i - 1u : i));
+				if (i == primaryIdx)
+					amp = 1.0;
+				else if (hasPreFlash && i == 0u)
+					amp = a_parameters.leadScale * 0.85;
+				energy += amp * (BoltStrokeIntegral(a_end - start, dur) - BoltStrokeIntegral(a_begin - start, dur));
+			}
+			return static_cast<float>(energy / (a_end - a_begin));
+		}
+
+		// Propagation duration of the initial stepped leader / cloud-underside spider crawler before full return-stroke
+		// attachment (Rakov & Uman 2003 ch. 4.4 & ch. 9; Mazur 1989):
+		//   - kSheet         : 0 s (pure in-cloud scatter, no visible bolt)
+		//   - kCloudToGround : 60-85 ms (estimate closer to real 20-50 ms stepped-leader transit: snappy 4-5 frames at
+		//                      60 fps so propagation feels brisk and electric rather than slow-motion theatrical)
+		//   - kCloudCrawler  : 150-205 ms (snappy horizontal spider propagation across cloud underside; Mazur 1989)
+		[[nodiscard]] inline double LeaderDuration(BoltKind a_kind, std::uint32_t a_seed) noexcept
+		{
+			const double u = static_cast<double>((a_seed * 2654435761u) >> 8) * (1.0 / 16777216.0);
+			if (a_kind == BoltKind::kCloudToGround)
+				return 0.060 + 0.025 * u;
+			if (a_kind == BoltKind::kCloudCrawler)
+				return 0.150 + 0.055 * u;
+			return 0.0;
+		}
+
+		// Monotonic stepped-leader progression [0..1] with brisk acceleration and subtle stepping surges.
+		[[nodiscard]] inline float LeaderProgress(double a_elapsedSec, double a_leaderDuration) noexcept
+		{
+			if (!(a_leaderDuration > 0.0))
+				return 1.0f;
+			const double u = std::clamp(a_elapsedSec / a_leaderDuration, 0.0, 1.0);
+			const double eased = 0.76 * u + 0.24 * u * u;
+			const double stepped = std::clamp(eased + 0.018 * std::sin(u * 26.0) * (1.0 - u), 0.0, 1.0);
+			return static_cast<float>(stepped);
+		}
+
+		// Subsequent dart-leader downward zip [0..1] along the main trunk on strokes #1, #2, ... (over ~22 ms; estimate).
+		[[nodiscard]] inline float DartProgress(double a_postAttachSec, const PulseParameters& a_parameters) noexcept
+		{
+			if (a_postAttachSec < 0.0 || a_parameters.count <= 1u || !(a_parameters.interval > 0.0))
+				return 1.0f;
+			const std::uint32_t strokeIdx = static_cast<std::uint32_t>(a_postAttachSec / a_parameters.interval);
+			if (strokeIdx == 0u || strokeIdx >= a_parameters.count)
+				return 1.0f;
+			constexpr double kDartZipSec = 0.022;  // estimate: brisk downward dart re-ignition zip (~1-2 frames at 60 fps)
+			const double localT = a_postAttachSec - static_cast<double>(strokeIdx) * a_parameters.interval;
+			return static_cast<float>(std::clamp(localT / kDartZipSec, 0.0, 1.0));
+		}
 	}
 
 	// Physical ~25,000 K lightning plasma spectrum (N II / O II emission lines, Orville 1968 J. Atmos. Sci.; Uman 2001
@@ -94,10 +214,20 @@ namespace cs::weather
 		bool lightningActive = false;
 		bool lightningOverride = false;
 		std::uint32_t lightningStrikeId = 0;
+		std::uint32_t lightningSeed = 0;
+		lightning::BoltKind lightningBoltKind = lightning::BoltKind::kSheet;
 		float lightningRelKm[3]{};
 		float lightningRadiusKm = 0.0f;
+		float lightningCloudBaseKm = 1.5f;
+		float lightningGroundZRelKm = -0.25f;
 		float lightningColor[3]{ kLightningPlasmaRgb[0], kLightningPlasmaRgb[1], kLightningPlasmaRgb[2] };
-		float lightningPulse = 0.0f;
+		float lightningPulse = 0.0f;           // in-cloud & fog scattering pulse (published to FO4SharedDataCB)
+		float lightningBoltPulse = 0.0f;       // 3D plasma trunk brightness (includes probing stepped-leader phase)
+		float lightningBranchPulse = 0.0f;     // 3D side-branch brightness (grows with leader, cools 1.6x faster post-attach)
+		float lightningLeaderProgress = 1.0f;  // 0..1 stepped-leader / spider-crawler growth front along the tree
+		float lightningReturnWave = 1.0f;      // 0 during CG leader descent, sweeps 0->1 upward on return-stroke impact
+		float lightningDartProgress = 1.0f;    // 0..1 rapid downward zip on subsequent dart-leader strokes
+		float lightningElapsedSec = 0.0f;      // seconds since strike onset (drives live plasma motion & shimmer)
 
 		// Atmospheric boundary-layer wind at 10 m above ground (m/s, degrees clockwise from north).
 		float effectiveWindSpeed = 0.0f;
@@ -313,17 +443,89 @@ namespace cs::weather
 			if (_state.lightningActive) {
 				if (_lightningOverrideActive && _overrideHoldPulse > 0.0f) {
 					_state.lightningPulse = _overrideHoldPulse;
+					_state.lightningBoltPulse = _overrideHoldPulse;
+					_state.lightningBranchPulse = _overrideHoldPulse;
+					_state.lightningLeaderProgress = 1.0f;
+					_state.lightningReturnWave = _state.lightningBoltKind == lightning::BoltKind::kCloudCrawler ? 0.80f : 1.0f;
+					_state.lightningDartProgress = 1.0f;
+					_state.lightningElapsedSec = 0.16f;
 				} else {
-					const double totalDuration = lightning::Duration(_pulseParams);
 					const double prevT = _strikeElapsed;
 					// Ensure frame 1 evaluates a finite non-zero window even if dt == 0 (e.g. paused time or first frame).
 					const double step = dt > 1e-5f ? static_cast<double>(dt) : (1.0 / 60.0);
 					const double nextT = prevT + step;
 					_strikeElapsed = nextT;
-					if (prevT >= totalDuration) {
-						ClearActiveStrike();
+					const double midT = 0.5 * (prevT + nextT);
+					const double L = _leaderDuration;
+					const double postDur = lightning::Duration(_pulseParams);
+
+					if (_state.lightningBoltKind == lightning::BoltKind::kCloudToGround) {
+						const double totalDuration = L + postDur;
+						if (prevT >= totalDuration) {
+							ClearActiveStrike();
+						} else {
+							const float leaderProg = lightning::LeaderProgress(nextT, L);
+							_state.lightningLeaderProgress = leaderProg;
+							_state.lightningElapsedSec = static_cast<float>(nextT);
+							if (nextT <= L) {
+								// Phase 1: Probing stepped leader descends & branches downward; storm cloud builds soft pre-glow.
+								const float frac = static_cast<float>(std::clamp(midT / (std::max)(L, 1e-4), 0.0, 1.0));
+								_state.lightningPulse = 0.14f + 0.20f * frac;
+								_state.lightningBoltPulse = 0.44f + 0.18f * frac;
+								_state.lightningBranchPulse = 0.48f + 0.20f * frac;
+								_state.lightningReturnWave = 0.0f;
+								_state.lightningDartProgress = 1.0f;
+							} else {
+								// Phase 2 & 3: Ground attachment return-stroke explosion + snappy multi-stroke dart re-ignition.
+								const double p0 = (std::max)(prevT - L, 0.0);
+								const double p1 = nextT - L;
+								const float postCloud = lightning::Average(p0, p1, _pulseParams);
+								const float postBolt = lightning::BoltAverage(p0, p1, _pulseParams);
+								const float postBranch = lightning::BranchAverage(p0, p1, _pulseParams);
+								// Blend seamlessly across the frame straddling t = L.
+								const double preShare = std::clamp((L - prevT) / (std::max)(step, 1e-6), 0.0, 1.0);
+								_state.lightningPulse = static_cast<float>(preShare * 0.34 + (1.0 - preShare) * static_cast<double>(postCloud));
+								_state.lightningBoltPulse = static_cast<float>(preShare * 0.62 + (1.0 - preShare) * static_cast<double>(postBolt));
+								_state.lightningBranchPulse = static_cast<float>(preShare * 0.68 + (1.0 - preShare) * static_cast<double>(postBranch));
+								// Brisk upward return-stroke ionization wave sweeps ground->cloud over ~25 ms (estimate).
+								_state.lightningReturnWave = static_cast<float>(std::clamp(p1 / 0.025, 0.0, 1.0));
+								_state.lightningDartProgress = lightning::DartProgress(p1, _pulseParams);
+							}
+						}
+					} else if (_state.lightningBoltKind == lightning::BoltKind::kCloudCrawler) {
+						const double totalDuration = (std::max)(L + 0.18, postDur + 0.06);
+						if (prevT >= totalDuration) {
+							ClearActiveStrike();
+						} else {
+							const float crawlProg = lightning::LeaderProgress(nextT, L);
+							_state.lightningLeaderProgress = crawlProg;
+							_state.lightningElapsedSec = static_cast<float>(nextT);
+							const float baseCloud = lightning::Average(prevT, nextT, _pulseParams);
+							const float baseBolt = lightning::BoltAverage(prevT, nextT, _pulseParams);
+							// Spider crawler glows brightly as it zips across the cloud underside, then decays cleanly.
+							const float crawlRamp = static_cast<float>(std::clamp(midT / 0.035, 0.0, 1.0));
+							const float crawlTail = nextT <= L ? 1.0f : static_cast<float>(std::exp(-(nextT - L) / 0.070));
+							const float crawlerEnv = crawlRamp * (std::max)(crawlTail * 0.88f, baseBolt);
+							_state.lightningPulse = (std::max)(baseCloud, crawlRamp * crawlTail * 0.52f);
+							_state.lightningBoltPulse = crawlerEnv;
+							_state.lightningBranchPulse = crawlerEnv * (nextT <= L ? 0.95f : static_cast<float>(std::exp(-(nextT - L) / 0.050)));
+							_state.lightningReturnWave = 0.35f + 0.45f * crawlProg;
+							_state.lightningDartProgress = 1.0f;
+						}
 					} else {
-						_state.lightningPulse = lightning::Average(prevT, nextT, _pulseParams);
+						// Pure in-cloud sheet flash (identical to W6.1 optically broadened multi-stroke envelope).
+						if (prevT >= postDur) {
+							ClearActiveStrike();
+						} else {
+							const float p = lightning::Average(prevT, nextT, _pulseParams);
+							_state.lightningPulse = p;
+							_state.lightningBoltPulse = p;
+							_state.lightningBranchPulse = 0.0f;
+							_state.lightningLeaderProgress = 1.0f;
+							_state.lightningReturnWave = 1.0f;
+							_state.lightningDartProgress = 1.0f;
+							_state.lightningElapsedSec = static_cast<float>(nextT);
+						}
 					}
 				}
 			}
@@ -339,8 +541,9 @@ namespace cs::weather
 		// a_heightFrac: normalized height inside the low cloud layer [0..1].
 		// a_holdPulse: > 0 holds steady peak pulse for 1:1 captures; <= 0 plays a real-time multi-stroke envelope.
 		// a_radiusKm: finite emitter core radius (km); <= 0 picks cloud-thickness default.
+		// a_boltKind: 0 sheet only, 1 cloud-to-ground, 2 cloud-base crawler; a_seed: 0 picks deterministic strike hash.
 		void TriggerLightning(float a_azimuthDeg, float a_distanceKm, float a_heightFrac = 0.45f, float a_holdPulse = 0.0f, float a_radiusKm = 0.0f,
-			bool a_relativeToCamera = true) noexcept
+			bool a_relativeToCamera = true, lightning::BoltKind a_boltKind = lightning::BoltKind::kCloudToGround, std::uint32_t a_seed = 0) noexcept
 		{
 			_pendingTrigger = true;
 			_triggerAzimuthDeg = a_azimuthDeg;
@@ -349,6 +552,8 @@ namespace cs::weather
 			_triggerHoldPulse = std::clamp(a_holdPulse, 0.0f, 4.0f);
 			_triggerRadiusKm = a_radiusKm;
 			_triggerRelativeToCamera = a_relativeToCamera;
+			_triggerBoltKind = a_boltKind;
+			_triggerSeed = a_seed;
 		}
 
 		void ClearLightningOverride() noexcept
@@ -405,12 +610,20 @@ namespace cs::weather
 		{
 			_state.lightningActive = false;
 			_state.lightningOverride = false;
+			_state.lightningBoltKind = lightning::BoltKind::kSheet;
 			_state.lightningPulse = 0.0f;
+			_state.lightningBoltPulse = 0.0f;
+			_state.lightningBranchPulse = 0.0f;
+			_state.lightningLeaderProgress = 1.0f;
+			_state.lightningReturnWave = 1.0f;
+			_state.lightningDartProgress = 1.0f;
+			_state.lightningElapsedSec = 0.0f;
 			_state.lightningRadiusKm = 0.0f;
 			_state.lightningRelKm[0] = 0.0f;
 			_state.lightningRelKm[1] = 0.0f;
 			_state.lightningRelKm[2] = 0.0f;
 			_strikeElapsed = 0.0;
+			_leaderDuration = 0.0;
 			_lightningOverrideActive = false;
 			_overrideHoldPulse = 0.0f;
 		}
@@ -452,19 +665,37 @@ namespace cs::weather
 			// 1982; Rakov & Uman 2003 ch. 9: horizontal discharge spans 1-3 km; estimate: 0.65-1.05 km core radius
 			// illuminates a wide 3D swath of surrounding thunderhead billows without clipping the center).
 			const float radiusKm = std::clamp(0.32f * cloudThick, 0.65f, 1.05f);
+			// Natural discharge mix (estimate guided by Rakov & Uman 2003 ch. 9 & storm visibility): 45% cloud-to-ground
+			// CG bolt emerging below cloud base, 25% horizontal cloud-underside IC crawler, 30% pure in-cloud sheet.
+			const float kindRoll = Rand01(rng);
+			const auto boltKind = kindRoll < 0.45f ? lightning::BoltKind::kCloudToGround :
+			                      kindRoll < 0.70f ? lightning::BoltKind::kCloudCrawler :
+			                                         lightning::BoltKind::kSheet;
+			const std::uint32_t boltSeed = SplitMix32(rng) | 1u;
 
 			_state.lightningActive = true;
 			_state.lightningOverride = false;
 			_state.lightningStrikeId = id;
+			_state.lightningSeed = boltSeed;
+			_state.lightningBoltKind = boltKind;
 			_state.lightningRelKm[0] = std::sin(azimuthRad) * distKm;
 			_state.lightningRelKm[1] = std::cos(azimuthRad) * distKm;
 			_state.lightningRelKm[2] = relZKm;
 			_state.lightningRadiusKm = radiusKm;
+			_state.lightningCloudBaseKm = cloudBase;
+			_state.lightningGroundZRelKm = -(std::max)(a_input.cameraZKm, 0.0f) - 0.15f;
 			_state.lightningColor[0] = kLightningPlasmaRgb[0];
 			_state.lightningColor[1] = kLightningPlasmaRgb[1];
 			_state.lightningColor[2] = kLightningPlasmaRgb[2];
 			_state.lightningPulse = 0.0f;
+			_state.lightningBoltPulse = 0.0f;
+			_state.lightningBranchPulse = 0.0f;
+			_state.lightningLeaderProgress = 0.0f;
+			_state.lightningReturnWave = 0.0f;
+			_state.lightningDartProgress = 1.0f;
+			_state.lightningElapsedSec = 0.0f;
 			_strikeElapsed = 0.0;
+			_leaderDuration = lightning::LeaderDuration(boltKind, boltSeed);
 			_lightningOverrideActive = false;
 			_overrideHoldPulse = 0.0f;
 		}
@@ -479,20 +710,33 @@ namespace cs::weather
 			const float altKm = std::clamp(cloudBase + _triggerHeightFrac * cloudThick, 0.5f, 9.0f);
 			const float relZKm = altKm - (std::max)(a_input.cameraZKm, 0.0f);
 			const float radiusKm = _triggerRadiusKm > 0.0f ? std::clamp(_triggerRadiusKm, 0.15f, 4.0f) : std::clamp(0.32f * cloudThick, 0.65f, 1.05f);
+			std::uint32_t rng = _triggerSeed != 0u ? _triggerSeed : (id * 0x9E3779B9u ^ 0xA5A51234u);
+			const std::uint32_t boltSeed = _triggerSeed != 0u ? _triggerSeed : (SplitMix32(rng) | 1u);
 
 			_pulseParams = {};
 			_state.lightningActive = true;
 			_state.lightningOverride = true;
 			_state.lightningStrikeId = id;
+			_state.lightningSeed = boltSeed;
+			_state.lightningBoltKind = _triggerBoltKind;
 			_state.lightningRelKm[0] = std::sin(azimuthRad) * _triggerDistanceKm;
 			_state.lightningRelKm[1] = std::cos(azimuthRad) * _triggerDistanceKm;
 			_state.lightningRelKm[2] = relZKm;
 			_state.lightningRadiusKm = radiusKm;
+			_state.lightningCloudBaseKm = cloudBase;
+			_state.lightningGroundZRelKm = -(std::max)(a_input.cameraZKm, 0.0f) - 0.15f;
 			_state.lightningColor[0] = kLightningPlasmaRgb[0];
 			_state.lightningColor[1] = kLightningPlasmaRgb[1];
 			_state.lightningColor[2] = kLightningPlasmaRgb[2];
 			_state.lightningPulse = _triggerHoldPulse > 0.0f ? _triggerHoldPulse : 0.0f;
+			_state.lightningBoltPulse = _triggerHoldPulse > 0.0f ? _triggerHoldPulse : 0.0f;
+			_state.lightningBranchPulse = _triggerHoldPulse > 0.0f ? _triggerHoldPulse : 0.0f;
+			_state.lightningLeaderProgress = _triggerHoldPulse > 0.0f ? 1.0f : 0.0f;
+			_state.lightningReturnWave = _triggerHoldPulse > 0.0f ? 1.0f : 0.0f;
+			_state.lightningDartProgress = 1.0f;
+			_state.lightningElapsedSec = _triggerHoldPulse > 0.0f ? 0.16f : 0.0f;
 			_strikeElapsed = 0.0;
+			_leaderDuration = lightning::LeaderDuration(_triggerBoltKind, boltSeed);
 			_lightningOverrideActive = true;
 			_overrideHoldPulse = _triggerHoldPulse;
 		}
@@ -508,6 +752,7 @@ namespace cs::weather
 		std::uint64_t _lastEngineFlashTime = 0;
 		lightning::PulseParameters _pulseParams{};
 		double _strikeElapsed = 0.0;
+		double _leaderDuration = 0.0;
 
 		bool _pendingTrigger = false;
 		bool _lightningOverrideActive = false;
@@ -517,6 +762,8 @@ namespace cs::weather
 		float _triggerHoldPulse = 0.0f;
 		float _triggerRadiusKm = 0.0f;
 		bool _triggerRelativeToCamera = true;
+		lightning::BoltKind _triggerBoltKind = lightning::BoltKind::kCloudToGround;
+		std::uint32_t _triggerSeed = 0;
 		float _overrideHoldPulse = 0.0f;
 
 		bool _wetnessOverrideActive = false;

@@ -100,4 +100,14 @@ namespace cs::features::atmosphere
 		float light[4];   // BsmLight: xyz unit sun direction (toward sun), w far-plane depth (km)
 	};
 	static_assert(sizeof(BeerShadowConstants) == 64);
+
+	// LightningBoltCB (b0), FO4/Atmosphere/LightningBolt.hlsl.
+	struct alignas(16) LightningBoltConstants
+	{
+		float light[4];     // BoltLight: rgb base plasma radiance (FO4 units), w trunkPulse
+		float anim[4];      // BoltAnim: x branchPulse, y leaderProgress, z cloudBaseRelKm, w isCrawler
+		float viewport[4];  // BoltViewport: xy viewport size (px), zw 1 / viewport size
+		float motion[4];    // BoltMotion: x elapsedSec, y returnWave [0..1], z dartProgress [0..1], w seedNorm [0..1]
+	};
+	static_assert(sizeof(LightningBoltConstants) == 64);
 }

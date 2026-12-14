@@ -216,16 +216,32 @@ namespace cs::features::remote_control
 				{ "overrideLut", manager->overrideLUTData ? ImageSpaceLutJson(*manager->overrideLUTData) : Json(nullptr) } };
 		}
 
+		const char* BoltKindName(weather::lightning::BoltKind a_kind) noexcept
+		{
+			switch (a_kind) {
+			case weather::lightning::BoltKind::kCloudToGround:
+				return "cg";
+			case weather::lightning::BoltKind::kCloudCrawler:
+				return "ic";
+			default:
+				return "sheet";
+			}
+		}
+
 		Json DynamicJson(const weather::DynamicState& a_dyn)
 		{
 			return {
 				{ "lightning", { { "active", a_dyn.lightningActive },
 								   { "override", a_dyn.lightningOverride },
 								   { "strikeId", a_dyn.lightningStrikeId },
+								   { "seed", a_dyn.lightningSeed },
+								   { "boltKind", BoltKindName(a_dyn.lightningBoltKind) },
 								   { "relKm", Json::array({ a_dyn.lightningRelKm[0], a_dyn.lightningRelKm[1], a_dyn.lightningRelKm[2] }) },
 								   { "radiusKm", a_dyn.lightningRadiusKm },
 								   { "color", Json::array({ a_dyn.lightningColor[0], a_dyn.lightningColor[1], a_dyn.lightningColor[2] }) },
-								   { "pulse", a_dyn.lightningPulse } } },
+								   { "pulse", a_dyn.lightningPulse },
+								   { "branchPulse", a_dyn.lightningBranchPulse },
+								   { "leaderProgress", a_dyn.lightningLeaderProgress } } },
 				{ "wind", { { "effectiveSpeed", a_dyn.effectiveWindSpeed },
 							  { "effectiveDirection", a_dyn.effectiveWindDirection },
 							  { "velX", a_dyn.windVelX },
@@ -611,10 +627,16 @@ namespace cs::features::remote_control
 			const float hold = a_args.value("hold", 0.0f);
 			const float radius = a_args.value("radius", 0.0f);
 			const bool relative = OptionalBool(a_args, "relative").value_or(true);
-			return OnFrame([azimuth, distance, height, hold, radius, relative]() -> Json {
-				weather::TriggerTestLightning(azimuth, distance, height, hold, radius, relative);
+			const auto boltName = a_args.value("bolt", std::string{ "cg" });
+			const auto boltKind = boltName == "sheet" || boltName == "none" ? weather::lightning::BoltKind::kSheet :
+			                      boltName == "ic" || boltName == "crawler" ? weather::lightning::BoltKind::kCloudCrawler :
+			                                                                  weather::lightning::BoltKind::kCloudToGround;
+			const std::uint32_t seed = a_args.value("seed", 0u);
+			return OnFrame([azimuth, distance, height, hold, radius, relative, boltKind, seed]() -> Json {
+				weather::TriggerTestLightning(azimuth, distance, height, hold, radius, relative, boltKind, seed);
 				return { { "triggered", true }, { "azimuth", azimuth }, { "distance", distance }, { "height", height }, { "hold", hold },
-					{ "radius", radius }, { "relative", relative }, { "dynamic", DynamicJson(weather::CurrentDynamicState()) } };
+					{ "radius", radius }, { "relative", relative }, { "bolt", BoltKindName(boltKind) }, { "seed", seed },
+					{ "dynamic", DynamicJson(weather::CurrentDynamicState()) } };
 			});
 		}
 
@@ -671,7 +693,7 @@ namespace cs::features::remote_control
 
 	const Tool kWeatherTool{
 		"communityshaders.weather",
-		R"({"description":"The weather and the time of day for reviews and surveys, through the weather core (data packs in Data/F4SE/Plugins/FO4CommunityShaders/Weather). Action-dispatched; every action runs at the frame boundary, and a change reaches the renderers on the following frames, so poll state to see it. state (default): includes current, previous, pct, skyHour, gameHour, flash, dynamic (lightning, wind gusts, rainIntensity, wetness, puddleWetness, rainRippleRate), daylight, sunLight, climate, catalog, imageSpace. list, set, unlock, reset, time, review, reload, get, override, clear: per-weather controls and overrides. lightning: trigger or clear a deterministic thunderstorm strike (params clear, azimuth deg, distance km, height 0-1, hold pulse >0 for steady captures, radius km, relative bool). wetness: override or clear dynamic rain wetness state (params clear, wetness, puddleWetness, rainRippleRate).","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["state","list","set","unlock","reset","time","review","reload","get","override","clear","lightning","wetness"]},"weather":{"type":"string"},"instant":{"type":"boolean"},"lock":{"type":"boolean"},"hour":{"type":"number","minimum":0,"maximum":24},"pause":{"type":"boolean"},"index":{"type":"integer","minimum":0},"label":{"type":"string"},"filter":{"type":"string"},"block":{"type":"string"},"values":{"type":"object"},"enabled":{"type":"boolean"},"save":{"type":"boolean"},"variables":{"type":"array","items":{"type":"string"}},"clear":{"type":"boolean"},"azimuth":{"type":"number"},"distance":{"type":"number"},"height":{"type":"number"},"hold":{"type":"number"},"radius":{"type":"number"},"relative":{"type":"boolean"},"wetness":{"type":"number"},"puddleWetness":{"type":"number"},"rainRippleRate":{"type":"number"}}}})",
+		R"({"description":"The weather and the time of day for reviews and surveys, through the weather core (data packs in Data/F4SE/Plugins/FO4CommunityShaders/Weather). Action-dispatched; every action runs at the frame boundary, and a change reaches the renderers on the following frames, so poll state to see it. state (default): includes current, previous, pct, skyHour, gameHour, flash, dynamic (lightning, wind gusts, rainIntensity, wetness, puddleWetness, rainRippleRate), daylight, sunLight, climate, catalog, imageSpace. list, set, unlock, reset, time, review, reload, get, override, clear: per-weather controls and overrides. lightning: trigger or clear a deterministic thunderstorm strike (params clear, azimuth deg, distance km, height 0-1, hold pulse >0 for steady captures, radius km, relative bool, bolt cg|ic|sheet, seed uint). wetness: override or clear dynamic rain wetness state (params clear, wetness, puddleWetness, rainRippleRate).","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["state","list","set","unlock","reset","time","review","reload","get","override","clear","lightning","wetness"]},"weather":{"type":"string"},"instant":{"type":"boolean"},"lock":{"type":"boolean"},"hour":{"type":"number","minimum":0,"maximum":24},"pause":{"type":"boolean"},"index":{"type":"integer","minimum":0},"label":{"type":"string"},"filter":{"type":"string"},"block":{"type":"string"},"values":{"type":"object"},"enabled":{"type":"boolean"},"save":{"type":"boolean"},"variables":{"type":"array","items":{"type":"string"}},"clear":{"type":"boolean"},"azimuth":{"type":"number"},"distance":{"type":"number"},"height":{"type":"number"},"hold":{"type":"number"},"radius":{"type":"number"},"relative":{"type":"boolean"},"bolt":{"type":"string","enum":["cg","ic","sheet"]},"seed":{"type":"integer","minimum":0},"wetness":{"type":"number"},"puddleWetness":{"type":"number"},"rainRippleRate":{"type":"number"}}}})",
 		&Handle
 	};
 }

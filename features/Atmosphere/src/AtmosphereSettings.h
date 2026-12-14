@@ -109,8 +109,10 @@ namespace cs::features::atmosphere
 		float cloudDeepTint = 0.0f;
 		std::uint32_t cloudDebugView = 0;  // development views: 1 the optical depth toward the light, 2 the light alone, 3 the sky light alone, 4 the opacity, 5 single scattering, 6 multiple scattering
 		float cloudAmbientAO = 0.5f;       // how much 3D-eroded cloud solidity dims the sky light (1: Nubis 2022's sqrt(1 - field))
-		// Storm & wind dynamics (W6.1: CloudLightning signed off default-on 2026-12-14 w6_1_thunderstorm_video_v2; WindGusts stays default-off).
+		// Storm & wind dynamics (W6.1 CloudLightning signed off default-on 2026-12-14 w6_1_thunderstorm_video_v2;
+		// Stage A CloudLightningBolts signed off default-on 2026-12-14 w6_a_lightning_bolts_v4; WindGusts stays default-off).
 		bool cloudLightning = true;       // 3D thunderstorm lightning illuminating volumetric clouds, cloud cube / water reflections and near-field froxels
+		bool cloudLightningBolts = true;  // 3D procedural branching CG / cloud-underside IC lightning bolts synced to the unified strike state
 		float lightningIntensity = 1.0f;  // art multiplier on the physical ~25,000 K lightning plasma illuminance (weather variable)
 		bool windGusts = false;           // atmospheric boundary-layer gusts (Wieringa 1973 / WMO) modulating cloud & fog drift
 		float windGustStrength = 1.0f;    // art multiplier on wind gust amplitude and storm convection surge (weather variable)
@@ -182,6 +184,7 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudCapture", "Capture cloud frames", &Settings::cloudCapture, {}, settings::Range{ 0u, 999999u } }.Help("Development aid: each new value copies the next 16 consecutive frames of the clouds' history, its opacity and the trace to Documents/My Games/Fallout4/F4SE/FO4CommunityShaders/captures/clouds/<value> as raw half floats, with a manifest (the motion tests read them); 0 off."),
 			settings::Field{ "CloudReplaceLayers", "Replace the 2D clouds", &Settings::cloudReplaceLayers }.Help("Where the volumetric clouds draw, the weather's 2D cloud layers fade out and the surfaces take the volumetric clouds' shadows (through Cloud Shadows)."),
 			settings::Field{ "CloudLightning", "Thunderstorm cloud lightning", &Settings::cloudLightning }.Help("Synced 1:1 with the game's lightning strikes: optically broadened multi-stroke ~25,000 K plasma discharges inside the thunderclouds illuminate the volumetric clouds (zero-lag separate glow channel), cloud cube / water reflections and near-field froxels."),
+			settings::Field{ "CloudLightningBolts", "Procedural 3D lightning bolts", &Settings::cloudLightningBolts }.Help("Draws 3D fractal branching cloud-to-ground (CG) and horizontal cloud-underside (IC) lightning channels anchored to the same strike state, with terrain/cloud depth occlusion, stepped-leader onset, fast-cooling branches and atmospheric APSF halo (needs Thunderstorm cloud lightning)."),
 			settings::Field{ "LightningIntensity", "Lightning intensity", &Settings::lightningIntensity, settings::Range{ 0.0f, 4.0f }, settings::Range{ 0.0f, 4.0f } }.Help("Art multiplier on the lightning plasma luminous intensity across volumetric clouds and near-field fog (default 1.0; base 0.24 E_sun km^2 is an estimate within Turman 1978 / Guo & Krider 1982 strong-stroke measurements). A weather variable."),
 			settings::Field{ "WindGusts", "Wind gusts", &Settings::windGusts }.Help("Mean-preserving atmospheric boundary-layer gusts (Wieringa 1973 / WMO open-terrain turbulence) modulating volumetric cloud advection, storm convection roll and near-field fog drift."),
 			settings::Field{ "WindGustStrength", "Wind gust strength", &Settings::windGustStrength, settings::Range{ 0.0f, 3.0f }, settings::Range{ 0.0f, 3.0f } }.Help("Art multiplier on boundary-layer wind gust amplitude and convective cloud roll surge (default 1.0). A weather variable."),

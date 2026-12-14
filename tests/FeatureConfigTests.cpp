@@ -8,6 +8,7 @@
 #include "ImageBasedLightingSettings.h"
 #include "LODBlendingSettings.h"
 #include "LightLimitFixSettings.h"
+#include "LightningGeometry.h"
 #include "PerformanceOverlaySettings.h"
 #include "PostProcessingSettings.h"
 #include "Render/TemporalRenderSettings.h"
@@ -786,6 +787,149 @@ size = nan
 			CHECK(afterWait.puddleWetness < 0.10f);
 		}
 	}
+
+	void TestLightningGeometry()
+	{
+		using namespace cs::features::atmosphere;
+		using namespace cs::weather::lightning;
+
+		// 1. Multi-phase stepped-leader / spider-crawler progression, dart zip and faster bare-bolt / branch cooling.
+		const double cgDur = LeaderDuration(BoltKind::kCloudToGround, 1337u);
+		const double icDur = LeaderDuration(BoltKind::kCloudCrawler, 2026u);
+		CHECK(LeaderDuration(BoltKind::kSheet, 1u) == 0.0);
+		CHECK(cgDur >= 0.060 && cgDur <= 0.085);
+		CHECK(icDur >= 0.150 && icDur <= 0.205);
+		CHECK(LeaderProgress(0.0, cgDur) == 0.0f);
+		CHECK(LeaderProgress(cgDur * 0.5, cgDur) > 0.35f && LeaderProgress(cgDur * 0.5, cgDur) < 0.65f);
+		CHECK(LeaderProgress(cgDur + 0.01, cgDur) == 1.0f);
+		// Monotonic stepped-leader progression (never moves backward).
+		float prevP = 0.0f;
+		for (int i = 1; i <= 50; ++i) {
+			const float curP = LeaderProgress(cgDur * (static_cast<double>(i) / 50.0), cgDur);
+			CHECK(curP >= prevP - 1e-6f);
+			prevP = curP;
+		}
+
+		const PulseParameters p{ .count = 3, .duration = 0.165, .interval = 0.135, .decay = 0.72, .leadScale = 1.0 };
+		CHECK(DartProgress(0.010, p) == 1.0f);
+		CHECK(DartProgress(0.145, p) > 0.35f && DartProgress(0.145, p) < 0.60f);
+		CHECK(DartProgress(0.170, p) == 1.0f);
+
+		const float stroke0Trunk = BoltAverage(0.010, 0.030, p);
+		const float stroke0Branch = BranchAverage(0.010, 0.030, p);
+		const float stroke1Trunk = BoltAverage(0.140, 0.165, p);
+		const float stroke1Branch = BranchAverage(0.140, 0.165, p);
+		CHECK(stroke0Trunk > 0.55f);
+		CHECK(stroke0Branch > 0.45f);
+		CHECK(stroke1Trunk > 0.35f);
+		CHECK(stroke1Branch < stroke1Trunk * 0.25f);
+
+		// End-to-end CG simulation phase check: Phase 1 stepped leader (returnWave == 0, 0 < leaderProgress < 1)
+		// transitions into Phase 2 return stroke (returnWave -> 1, peak cloud + bolt flash) and cleans up cleanly.
+		{
+			cs::weather::Simulation sim;
+			cs::weather::SimulationInput in{};
+			in.realDeltaSec = 1.0f / 60.0f;
+			in.cloudBaseKm = 1.4f;
+			in.cloudThicknessKm = 2.5f;
+			sim.TriggerLightning(0.0f, 4.0f, 0.25f, 0.0f, 0.0f, true, BoltKind::kCloudToGround, 1337u);
+			const auto f1 = sim.Step(in);
+			CHECK(f1.lightningActive && f1.lightningBoltPulse > 0.35f && f1.lightningReturnWave == 0.0f);
+			CHECK(f1.lightningLeaderProgress > 0.10f && f1.lightningLeaderProgress < 0.45f);
+			bool sawMidLeader = false, sawReturnPeak = false;
+			for (int k = 0; k < 50; ++k) {
+				const auto st = sim.Step(in);
+				if (st.lightningLeaderProgress > 0.35f && st.lightningLeaderProgress < 0.95f && st.lightningReturnWave == 0.0f)
+					sawMidLeader = true;
+				if (st.lightningReturnWave > 0.8f && st.lightningPulse > 0.70f)
+					sawReturnPeak = true;
+			}
+			CHECK(sawMidLeader && sawReturnPeak);
+		}
+
+		// 2. Sheet strikes emit zero bolt geometry.
+		std::vector<LightningBoltSegment> segs;
+		LightningBoltSpec spec{};
+		spec.kind = BoltKind::kSheet;
+		spec.seed = 42u;
+		GenerateLightningBolt(spec, segs);
+		CHECK(segs.empty());
+
+		// 3. CG forked bolt: finite coords, unit tangents, watertight shared miter tangents along trunk,
+		//    Kirchhoff downward taper (cloud exit thicker than ground contact), multiple generations, and determinism.
+		spec.kind = BoltKind::kCloudToGround;
+		spec.seed = 1337u;
+		spec.anchorRelKm[0] = 1.2f;
+		spec.anchorRelKm[1] = 3.8f;
+		spec.anchorRelKm[2] = 1.85f;
+		spec.cloudBaseRelKm = 1.35f;
+		spec.groundZRelKm = -0.15f;
+		GenerateLightningBolt(spec, segs);
+		CHECK(segs.size() > 160u && segs.size() <= kMaxLightningBoltSegments);
+
+		std::vector<LightningBoltSegment> segs2;
+		GenerateLightningBolt(spec, segs2);
+		CHECK(segs.size() == segs2.size());
+		CHECK(segs[0].p0[2] == segs2[0].p0[2] && segs[64].p1[0] == segs2[64].p1[0]);
+		// Continuous Kirchhoff hierarchy: main trunk tapers organically from cloud exit down toward ground and stays
+		// clearly wider than tapering gen-1 primary branches (avg > 2.2x) without an abrupt cliff at branch roots.
+		float avgTrunkW = 0.0f, avgBranchW = 0.0f;
+		std::size_t nTrunkW = 0, nBranchW = 0;
+		for (const auto& s : segs) {
+			if (s.meta[0] < 0.5f && s.meta[3] > 0.5f && nTrunkW < 128u) {
+				avgTrunkW += s.width0;
+				++nTrunkW;
+			} else if (s.meta[0] >= 0.5f && s.meta[0] < 1.5f) {
+				avgBranchW += s.width0;
+				++nBranchW;
+			}
+		}
+		CHECK(nTrunkW == 128u && nBranchW > 0u);
+		CHECK((avgTrunkW / static_cast<float>(nTrunkW)) > 2.2f * (avgBranchW / static_cast<float>(nBranchW)));
+		CHECK(segs[0].width0 > segs[127].width1 * 1.15f);
+
+		std::size_t gen0 = 0, gen1 = 0, gen2 = 0;
+		float minZ = 1e9f, maxZ = -1e9f;
+		for (const auto& s : segs) {
+			for (int k = 0; k < 3; ++k) {
+				CHECK(std::isfinite(s.p0[k]) && std::isfinite(s.p1[k]));
+				CHECK(std::isfinite(s.t0[k]) && std::isfinite(s.t1[k]));
+			}
+			const float l0 = std::sqrt(s.t0[0] * s.t0[0] + s.t0[1] * s.t0[1] + s.t0[2] * s.t0[2]);
+			const float l1 = std::sqrt(s.t1[0] * s.t1[0] + s.t1[1] * s.t1[1] + s.t1[2] * s.t1[2]);
+			CHECK(std::abs(l0 - 1.0f) < 1e-3f && std::abs(l1 - 1.0f) < 1e-3f);
+			CHECK(s.width0 > 0.0f && s.width1 > 0.0f && s.width0 < 0.02f);
+			minZ = (std::min)(minZ, (std::min)(s.p0[2], s.p1[2]));
+			maxZ = (std::max)(maxZ, (std::max)(s.p0[2], s.p1[2]));
+			if (s.meta[0] < 0.5f)
+				++gen0;
+			else if (s.meta[0] < 1.5f)
+				++gen1;
+			else
+				++gen2;
+		}
+		CHECK(gen0 >= 128u && gen1 >= 64u && gen2 >= 32u);
+		CHECK(maxZ >= spec.cloudBaseRelKm + 0.10f);
+		CHECK(minZ <= spec.groundZRelKm + 0.05f);
+		// Trunk segments 0..127 must share watertight endpoints and miter tangents.
+		for (std::size_t i = 0; i + 1 < 128u; ++i) {
+			for (int k = 0; k < 3; ++k) {
+				CHECK(std::abs(segs[i].p1[k] - segs[i + 1].p0[k]) < 1e-5f);
+				CHECK(std::abs(segs[i].t1[k] - segs[i + 1].t0[k]) < 1e-5f);
+			}
+		}
+
+		// 4. Horizontal IC cloud-underside spider crawler spans wide horizontally near cloud base without plunging to ground.
+		spec.kind = BoltKind::kCloudCrawler;
+		spec.seed = 2026u;
+		GenerateLightningBolt(spec, segs);
+		CHECK(segs.size() > 160u && segs.size() <= kMaxLightningBoltSegments);
+		float icMinZ = 1e9f;
+		for (const auto& s : segs)
+			icMinZ = (std::min)(icMinZ, (std::min)(s.p0[2], s.p1[2]));
+		CHECK(icMinZ > 0.3f);
+		CHECK(segs.front().intensity0 < 0.01f);  // soft start tip fade on IC crawler
+	}
 }
 
 #include "CloudDeckTests.inl"
@@ -825,6 +969,7 @@ int main()
 		TestLightAuthoring();
 		TestUnifiedWaterTiles();
 		TestWeatherSimulation();
+		TestLightningGeometry();
 	} catch (const std::exception& error) {
 		std::cerr << "Unexpected exception: " << error.what() << '\n';
 		++cs::tests::failures;

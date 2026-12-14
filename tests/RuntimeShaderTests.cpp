@@ -115,6 +115,8 @@ namespace
 			{ "FO4/Atmosphere/CloudTraceCS.hlsl", "cs_5_0", {}, { Toggle("FO4CS_SUBSTRATE") }, "CS_CloudShadowCubeCopy" },
 			{ "FO4/Atmosphere/CloudTraceCS.hlsl", "cs_5_0", {}, { Toggle("FO4CS_SUBSTRATE") }, "CS_SheetSky" },
 			{ "FO4/Atmosphere/CloudCompositePS.hlsl", "ps_5_0", { { "FO4CS_SUBSTRATE", "1" } } },
+			{ "FO4/Atmosphere/LightningBolt.hlsl", "vs_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "LIGHTNING_BOLT_VS", "1" } }, {}, "VS_LightningBolt" },
+			{ "FO4/Atmosphere/LightningBolt.hlsl", "ps_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "LIGHTNING_BOLT_PS", "1" } }, {}, "PS_LightningBolt" },
 			{ "FO4/Atmosphere/CelestialCS.hlsl", "cs_5_0", { { "FO4CS_SUBSTRATE", "1" } }, {}, "CS_CelestialLayers" },
 			{ "FO4/Atmosphere/CelestialCS.hlsl", "cs_5_0", { { "FO4CS_SUBSTRATE", "1" } }, {}, "CS_CelestialSources" },
 			{ "FO4/Atmosphere/FroxelCS.hlsl", "cs_5_0", {}, { Toggle("FO4CS_SUBSTRATE"), Toggle("VOLUMETRIC_SHADOWS") }, "CS_FroxelInject" },

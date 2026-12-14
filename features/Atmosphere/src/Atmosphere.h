@@ -7,6 +7,7 @@
 #include "Feature.h"
 #include "FeatureCategories.h"
 #include "FrameScheduler.h"
+#include "LightningBolt.h"
 #include "ShaderDefines.h"
 #include "Utils/CSBuffer.h"
 #include "VolumetricClouds.h"
@@ -260,6 +261,7 @@ namespace cs::features
 		[[nodiscard]] std::optional<atmosphere::CloudFrameInputs> PrepareCloudInputs(UINT& a_width, UINT& a_height);
 		void RenderClouds(const atmosphere::CloudFrameInputs* a_prepared = nullptr, UINT a_width = 0, UINT a_height = 0);
 		std::unique_ptr<atmosphere::VolumetricClouds> _volumetricClouds;
+		std::unique_ptr<atmosphere::LightningBoltRenderer> _lightningBolt;
 		// How much the volumetric clouds replace the game's 2D cloud layers (0 none .. 1 all), decided once a frame by the
 		// trace (CloudReplaceLayers, the clouds' opacity) and read through CloudLayersReplaced by everything that follows
 		// it: the sky shader's layer visibility (ATMOSPHERE_ROW_LAYERS, a frame later), the surfaces' shadows

@@ -729,8 +729,18 @@ namespace
 			return error;
 		const ABIField celestial[]{ ABI_AS(CelestialSourceConstants, source, "Source"), ABI_AS(CelestialSourceConstants, sourceLight, "SourceLight"),
 			ABI_AS(CelestialSourceConstants, options, "Options") };
-		return CheckPassBuffer(a_root / "FO4/Atmosphere/CelestialCS.hlsl", a_root, "cs_5_0", "CS_CelestialSources", { { "FO4CS_SUBSTRATE", "" } }, "CelestialSources", 0,
-			sizeof(CelestialSourceConstants), celestial);
+		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/CelestialCS.hlsl", a_root, "cs_5_0", "CS_CelestialSources", { { "FO4CS_SUBSTRATE", "" } },
+				"CelestialSources", 0, sizeof(CelestialSourceConstants), celestial);
+			!error.empty())
+			return error;
+		const ABIField bolt[]{ ABI_AS(LightningBoltConstants, light, "BoltLight"), ABI_AS(LightningBoltConstants, anim, "BoltAnim"),
+			ABI_AS(LightningBoltConstants, viewport, "BoltViewport"), ABI_AS(LightningBoltConstants, motion, "BoltMotion") };
+		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/LightningBolt.hlsl", a_root, "vs_5_0", "VS_LightningBolt",
+				{ { "FO4CS_SUBSTRATE", "1" }, { "LIGHTNING_BOLT_VS", "1" } }, "LightningBoltCB", 0, sizeof(LightningBoltConstants), bolt);
+			!error.empty())
+			return error;
+		return CheckPassBuffer(a_root / "FO4/Atmosphere/LightningBolt.hlsl", a_root, "ps_5_0", "PS_LightningBolt",
+			{ { "FO4CS_SUBSTRATE", "1" }, { "LIGHTNING_BOLT_PS", "1" } }, "LightningBoltCB", 0, sizeof(LightningBoltConstants), bolt);
 	}
 
 	// Post Processing's passes and its ISHDR tonemap (features/PostProcessing/src/PostProcessingConstants.h).

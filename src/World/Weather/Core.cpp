@@ -554,11 +554,12 @@ namespace cs::weather
 		return dyn.value;
 	}
 
-	void TriggerTestLightning(float a_azimuthDeg, float a_distanceKm, float a_heightFrac, float a_holdPulse, float a_radiusKm, bool a_relativeToCamera)
+	void TriggerTestLightning(float a_azimuthDeg, float a_distanceKm, float a_heightFrac, float a_holdPulse, float a_radiusKm, bool a_relativeToCamera,
+		lightning::BoltKind a_boltKind, std::uint32_t a_seed)
 	{
 		auto& dyn = GetDynamicFrame();
 		const std::scoped_lock lock(dyn.mutex);
-		dyn.simulation.TriggerLightning(a_azimuthDeg, a_distanceKm, a_heightFrac, a_holdPulse, a_radiusKm, a_relativeToCamera);
+		dyn.simulation.TriggerLightning(a_azimuthDeg, a_distanceKm, a_heightFrac, a_holdPulse, a_radiusKm, a_relativeToCamera, a_boltKind, a_seed);
 		dyn.frame = UINT32_MAX;
 	}
 

@@ -159,8 +159,54 @@ namespace cs::features
 			auto* context = cs::engine::GetImmediateContext();
 			if (!context)
 				return;
-			if (_volumetricClouds && _volumetricClouds->Traced())
+			if (_volumetricClouds && _volumetricClouds->Traced()) {
 				_volumetricClouds->Composite(context);
+				if (_lightningBolt && !_inputs.interior && _settings.cloudLightning && _settings.cloudLightningBolts) {
+					const float physicalShare = 1.0f - std::clamp(_inputs.keptSkyBlend, 0.0f, 1.0f);
+					const auto dynamic = cs::weather::CurrentDynamicState();
+					if (physicalShare > 0.0f && dynamic.lightningActive && dynamic.lightningBoltPulse > 0.0f &&
+						dynamic.lightningBoltKind != cs::weather::lightning::BoltKind::kSheet) {
+						// Anchored strictly to climate white TOA sun calibration (FO4 light units; estimate ~26x TOA sun,
+						// calibrated so the razor I7 plasma core stays blazing white without detonating downstream bloom
+						// while unified atmospheric corona/APSF softly illuminates trunk and all branches together).
+						constexpr float kBoltCoreSunScale = 26.0f;
+						const float sunRef = _inputs.sunIlluminance > 0.0f ? _inputs.sunIlluminance : _settings.sunIlluminance;
+						const float coreScale = sunRef * kBoltCoreSunScale * std::clamp(_settings.lightningIntensity, 0.0f, 4.0f) * physicalShare;
+						const float cloudBaseRelKm = (std::max)(dynamic.lightningCloudBaseKm - (std::max)(_inputs.cameraZKm, 0.0f), 0.35f);
+						const atmosphere::LightningBoltInputs boltInputs{
+							.strikeId = dynamic.lightningStrikeId,
+							.seed = dynamic.lightningSeed,
+							.kind = dynamic.lightningBoltKind,
+							.anchorRelKm = { dynamic.lightningRelKm[0], dynamic.lightningRelKm[1], dynamic.lightningRelKm[2] },
+							.cloudBaseRelKm = cloudBaseRelKm,
+							.groundZRelKm = dynamic.lightningGroundZRelKm,
+							.baseLightRgb = { dynamic.lightningColor[0] * coreScale, dynamic.lightningColor[1] * coreScale,
+								dynamic.lightningColor[2] * coreScale },
+							.trunkPulse = dynamic.lightningBoltPulse,
+							.branchPulse = dynamic.lightningBranchPulse,
+							.leaderProgress = dynamic.lightningLeaderProgress,
+							.returnWave = dynamic.lightningReturnWave,
+							.dartProgress = dynamic.lightningDartProgress,
+							.elapsedSec = dynamic.lightningElapsedSec
+						};
+						const auto consumer = GetConsumerViews(false);
+						const atmosphere::LightningBoltViews boltViews{
+							.sceneDepth = cs::engine::GetDepthStencilDepthSRV(RE::BSGraphics::DepthStencilTargetID::kMain),
+							.cloudHistory = _volumetricClouds->CloudHistory(),
+							.cloudMask = _volumetricClouds->CloudMask(),
+							.transmittance = consumer.sky[0],
+							.skyView = consumer.sky[1],
+							.aerial = consumer.sky[2],
+							.ambient = consumer.sky[3],
+							.froxel = consumer.froxel[0],
+							.skyFog = consumer.froxel[1],
+							.farFog = consumer.shafts[0],
+							.skyShadow = consumer.shafts[1]
+						};
+						_lightningBolt->Render(context, boltInputs, boltViews);
+					}
+				}
+			}
 			if (_cloudProvider && _cloudProvider->RendersSky())
 				_cloudProvider->RenderSky(context);
 		});
@@ -244,6 +290,10 @@ namespace cs::features
 		}
 		if (_volumetricClouds && !_volumetricClouds->ReloadShaders()) {
 			a_error = "a volumetric cloud shader did not compile (see the log); the previous shaders stay";
+			return false;
+		}
+		if (_lightningBolt && !_lightningBolt->ReloadShaders()) {
+			a_error = "a lightning bolt shader did not compile (see the log); the previous shaders stay";
 			return false;
 		}
 		if (_brightSources && !_brightSources->ReloadShaders()) {
@@ -370,6 +420,8 @@ namespace cs::features
 		}
 		if (auto clouds = std::make_unique<atmosphere::VolumetricClouds>(); clouds->Create(a_device))
 			_volumetricClouds = std::move(clouds);
+		if (auto bolt = std::make_unique<atmosphere::LightningBoltRenderer>(); bolt->Create(a_device))
+			_lightningBolt = std::move(bolt);
 		if (auto sources = std::make_unique<atmosphere::celestial::BrightSources>(); sources->Create(a_device))
 			_brightSources = std::move(sources);
 		if (auto provider = std::make_unique<LayerCloudProvider>(); provider->Create())
@@ -419,6 +471,8 @@ namespace cs::features
 		at::FrameScheduler::Invalidate(_skyFogTask);
 		if (_volumetricClouds)
 			_volumetricClouds->Invalidate();
+		if (_lightningBolt)
+			_lightningBolt->Invalidate();
 		if (_brightSources)
 			_brightSources->Reset();
 	}
