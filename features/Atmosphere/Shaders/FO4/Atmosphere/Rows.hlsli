@@ -48,7 +48,8 @@
 // the 2D layers' map where a cloud deck replaces them).
 #define ATMOSPHERE_ROW_CLOUD_MAP 16
 // x cloud shadow strength, y the kept weathers' sky-matched fog weight (1 once the sky-fog cube is ready;
-// FO4/Atmosphere/SkyFog.hlsli), w the fog density setting; z free (SkyMatchedHaze, gone in W3's switch-over).
+// FO4/Atmosphere/SkyFog.hlsli), z 1 while the cloud-shadowed far fog and sky shaft volumes exist
+// (outdoor volumetric clouds), w the fog density setting.
 #define ATMOSPHERE_ROW_SHARES 17
 // Free (FogGameAmbient's game ambient, gone in W3's switch-over).
 #define ATMOSPHERE_ROW_GAME_AMBIENT 18
@@ -79,7 +80,7 @@
 // through; z and w the moon's.
 #define ATMOSPHERE_ROW_DECK_LIGHT 25
 // x and y the distances (km) over which the volumetric clouds fade into the sky behind them, where the dome takes the
-// deck over; z the volumetric clouds' opacity (0 where they do not draw); w free.
+// deck over; z the volumetric clouds' opacity (0 where they do not draw); w low-layer cloud coverage [0, 1].
 #define ATMOSPHERE_ROW_DECK_VIEW 26
 // The fog layer (weather framework W3.3 step 4; FO4/Atmosphere/FogModel.hlsli): x its droplets' extinction per
 // km (0 without one), y its depth above the camera (km), z the droplets' asymmetry, w its reach along the horizon (km).

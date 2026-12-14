@@ -70,6 +70,8 @@ namespace cs::features::atmosphere
 		ID3D11ShaderResourceView* aerial = nullptr;
 		ID3D11ShaderResourceView* froxel = nullptr;
 		ID3D11ShaderResourceView* skyFog = nullptr;
+		ID3D11ShaderResourceView* farFog = nullptr;
+		ID3D11ShaderResourceView* skyShadow = nullptr;
 	};
 
 	// Volumetric clouds (P6, FO4/Atmosphere/VolumetricClouds.hlsli): tiling noise and a weather map generated on the
@@ -92,8 +94,9 @@ namespace cs::features::atmosphere
 		// Over the sky pixels of the main target, after the sky draws.
 		void Composite(ID3D11DeviceContext* a_context);
 		[[nodiscard]] bool Traced() const noexcept { return _traced; }
-		// The world shadow map's rows (the fog's and the haze's cloud shadows), after this frame's trace.
-		void RenderShadowSlice(ID3D11DeviceContext* a_context, const CloudMapView& a_view, UINT a_firstRow, UINT a_rows);
+		// Renders the light-space 3-channel Beer Shadow Map (UE 5.6 VolumetricCloud.usf) directly from a_inputs
+		// before RenderFog so AirOver, Sky, Aerial and FarFog all see this frame's exact cloud silhouettes.
+		bool RenderBeerShadowMap(ID3D11DeviceContext* a_context, const CloudFrameInputs& a_inputs, ID3D11Buffer* a_bsmCB, ID3D11UnorderedAccessView* a_uav, UINT a_size);
 		// Fills Cloud Shadows' occlusion cube (its GetOcclusionTarget: mip 0, a_size per face) from the volumetric layer, so
 		// the surfaces take its shadows; uses the last trace's parameters. False before the first trace.
 		bool WriteLayerShadows(ID3D11DeviceContext* a_context, ID3D11UnorderedAccessView* a_target, UINT a_size);
@@ -173,7 +176,7 @@ namespace cs::features::atmosphere
 		UINT _captureCount = 0;
 		bool _capturing = false;
 
-		winrt::com_ptr<ID3D11ComputeShader> _weatherCS, _traceCS, _reprojectCS, _shadowCubeCS, _shadowMapCS;
+		winrt::com_ptr<ID3D11ComputeShader> _weatherCS, _traceCS, _reprojectCS, _shadowCubeCS, _beerShadowMapCS;
 		static constexpr UINT kCloudCubeSize = 64;
 		winrt::com_ptr<ID3D11ComputeShader> _cloudCubeCS;
 		winrt::com_ptr<ID3D11Texture2D> _cloudCube;

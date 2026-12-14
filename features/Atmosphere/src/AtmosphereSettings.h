@@ -62,7 +62,7 @@ namespace cs::features::atmosphere
 		bool volumetricLocalLights = true;
 		float localLightScattering = 1.0f;
 		bool volumetricInteriors = true;
-		// Cloud shadows in the fog and the aerial perspective (crepuscular rays), from the active cloud provider.
+		// Cloud shadows in the fog and the aerial perspective (crepuscular rays), from the volumetric Beer Shadow Map or 2D cloud provider.
 		bool cloudShadows = true;
 		float cloudShadowStrength = 1.0f;
 		float interiorFogDensity = 1.0f;
@@ -142,7 +142,7 @@ namespace cs::features::atmosphere
 			settings::Field{ "NativeGodrays", "Native godrays", &Settings::nativeGodrays, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("Scale of the game's NVIDIA godrays while the volumetric light runs (needs Sky Sync); 0 avoids doubled shafts. The weathers that keep their authored sky (radiation storms, dust) keep their authored godrays."),
 			settings::Field{ "VolumetricLocalLights", "Local lights in fog", &Settings::volumetricLocalLights }.Help("Lamps, fires and spotlights scatter in the volumetric fog, shadowed by their local shadow maps (needs Light Limit Fix)."),
 			settings::Field{ "LocalLightScattering", "Local light scattering", &Settings::localLightScattering, settings::Range{ 0.0f, 16.0f }, settings::Range{ 0.0f, 8.0f } }.Help("Scale of the local lights' scattering in the fog."),
-			settings::Field{ "CloudShadows", "Cloud shadows in the air", &Settings::cloudShadows }.Help("The clouds shadow the volumetric fog and the distant haze: crepuscular rays through cloud gaps (the volumetric clouds' own shadows; the 2D layers' need Cloud Shadows)."),
+			settings::Field{ "CloudShadows", "Cloud shadows in the air", &Settings::cloudShadows }.Help("The clouds shadow the volumetric fog, distant haze and sky (3D crepuscular rays via light-space Beer Shadow Map under volumetric clouds, or 2D layer shadows when volumetric clouds are off)."),
 			settings::Field{ "CloudShadowStrength", "Cloud shadow strength", &Settings::cloudShadowStrength, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("How much of the clouds' opacity shadows the air."),
 			settings::Field{ "VolumetricInteriors", "Interior fog", &Settings::volumetricInteriors }.Help("Interiors get the volumetric fog from their lighting's fog, lit by local lights."),
 			settings::Field{ "InteriorFogDensity", "Interior fog density", &Settings::interiorFogDensity, {}, settings::Range{ 0.0f, 8.0f } }.Help("Scale of the interior fog's density."),

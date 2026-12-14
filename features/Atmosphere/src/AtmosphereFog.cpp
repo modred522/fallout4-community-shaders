@@ -6,6 +6,7 @@
 #include "LightLimitFix.h"
 #include "Log.h"
 #include "Render/Annotation.h"
+#include "Render/ComputePasses.h"
 #include "Render/Engine.h"
 #include "Render/FrameBuffer.h"
 #include "Render/FrameProfiler.h"
@@ -52,38 +53,110 @@ namespace cs::features
 		}
 	}
 
+	bool Atmosphere::EnsureShaftResources(ID3D11Device* a_device)
+	{
+		if (_beerShadowMap && _aerialShaftsUAV && _farFogUAV && _skyShadow)
+			return true;
+		if (!a_device)
+			return false;
+		_beerShadowMap = cs::render::CreateComputeTexture(kBsmSize, kBsmSize, DXGI_FORMAT_R16G16B16A16_FLOAT, "Atmosphere/BeerShadowMap");
+		_skyShadow = cs::render::CreateComputeTexture(kShaftsWidth, kShaftsHeight, DXGI_FORMAT_R16G16B16A16_FLOAT, "Atmosphere/SkyShadowDeficit");
+		const D3D11_TEXTURE3D_DESC volDesc{
+			.Width = kShaftsWidth,
+			.Height = kShaftsHeight,
+			.Depth = kShaftsDepth,
+			.MipLevels = 1,
+			.Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+			.Usage = D3D11_USAGE_DEFAULT,
+			.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
+			.CPUAccessFlags = 0,
+			.MiscFlags = 0
+		};
+		if (!_beerShadowMap || !_skyShadow ||
+			FAILED(a_device->CreateTexture3D(&volDesc, nullptr, _aerialShafts.put())) ||
+			FAILED(a_device->CreateShaderResourceView(_aerialShafts.get(), nullptr, _aerialShaftsSRV.put())) ||
+			FAILED(a_device->CreateUnorderedAccessView(_aerialShafts.get(), nullptr, _aerialShaftsUAV.put())) ||
+			FAILED(a_device->CreateTexture3D(&volDesc, nullptr, _farFog.put())) ||
+			FAILED(a_device->CreateShaderResourceView(_farFog.get(), nullptr, _farFogSRV.put())) ||
+			FAILED(a_device->CreateUnorderedAccessView(_farFog.get(), nullptr, _farFogUAV.put()))) {
+			_beerShadowMap.reset();
+			_skyShadow.reset();
+			_aerialShafts = nullptr;
+			_aerialShaftsSRV = nullptr;
+			_aerialShaftsUAV = nullptr;
+			_farFog = nullptr;
+			_farFogSRV = nullptr;
+			_farFogUAV = nullptr;
+			return false;
+		}
+		cs::render::annotation::SetName(_aerialShafts.get(), "Atmosphere/AerialShafts");
+		cs::render::annotation::SetName(_farFog.get(), "Atmosphere/FarFog");
+		L->info("Sky & Atmosphere: crepuscular ray volumes allocated (BSM {}^2, frustum {}x{}x{})", kBsmSize, kShaftsWidth, kShaftsHeight, kShaftsDepth);
+		return true;
+	}
+
 	void Atmosphere::RenderFog()
 	{
 		if (!_produced.load(std::memory_order_acquire) || !_settings.fog || !_aerialCS || !_aerialUAV) {
 			// Without the volume this frame: the native godrays back at full scale, and no stale history on resume.
 			SkySync::GetSingleton()->RequestGodrayScale(1.0f);
 			_historyValid = false;
+			_farShaftsValid.store(false, std::memory_order_release);
 			return;
 		}
 		auto* context = cs::engine::GetImmediateContext();
 		if (!context)
 			return;
-		UpdateCloudMap(context);
+		auto* device = cs::engine::GetDevice();
+		const bool useShafts = !_inputs.interior && _settings.volumetricClouds && _aerialShaftsCS && _beerShadowCB && device && EnsureShaftResources(device);
+		if (!useShafts)
+			UpdateCloudMap(context);
 		UpdateSkyFog(context);
-		cs::engine::ComputeOMScope scope(context, 4, 1, 1, 0);
-		cs::render::ScopedComputeSharedDataBinding substrate(context);
-		cs::render::annotation::ScopedEvent event("Atmosphere::Aerial");
-		// Bound while it exists: row 16 w (from the frame's start) decides its use, and a null map would read as full shadow.
-		// The ambient's texel 6 lights the air under a cloud deck (W3.2).
-		ID3D11ShaderResourceView* srvs[4]{ _transmittance->srv.get(), _multiScattering->srv.get(), _cloudMap ? _cloudMap->srv.get() : nullptr,
-			_ambient ? _ambient->srv.get() : nullptr };
-		context->CSSetShaderResources(0, 4, srvs);
-		ID3D11SamplerState* sampler = cs::render::GetLinearClampSampler();
-		context->CSSetSamplers(0, 1, &sampler);
-		ID3D11UnorderedAccessView* uav = _aerialUAV.get();
-		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-		context->CSSetShader(_aerialCS.get(), nullptr, 0);
-		context->Dispatch(Groups(kAerialSize, 8), Groups(kAerialSize, 8), 1);
-		uav = nullptr;
-		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-		ID3D11ShaderResourceView* noSRVs[4]{};
-		context->CSSetShaderResources(0, 4, noSRVs);
-		_aerialValid.store(true, std::memory_order_release);
+		if (useShafts) {
+			cs::engine::ComputeOMScope scope(context, 5, 1, 3, 2);
+			cs::render::ScopedComputeSharedDataBinding substrate(context);
+			cs::render::annotation::ScopedEvent event("Atmosphere::AerialShafts");
+			ID3D11Buffer* bsmCB = _beerShadowCB->CB();
+			context->CSSetConstantBuffers(1, 1, &bsmCB);
+			ID3D11ShaderResourceView* srvs[5]{ _transmittance->srv.get(), _multiScattering->srv.get(), nullptr, _ambient ? _ambient->srv.get() : nullptr,
+				_bsmValid && _beerShadowMap ? _beerShadowMap->srv.get() : nullptr };
+			context->CSSetShaderResources(0, 5, srvs);
+			ID3D11SamplerState* sampler = cs::render::GetLinearClampSampler();
+			context->CSSetSamplers(0, 1, &sampler);
+			ID3D11UnorderedAccessView* uavs[3]{ _aerialShaftsUAV.get(), _farFogUAV.get(), _skyShadow->uav.get() };
+			context->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
+			context->CSSetShader(_aerialShaftsCS.get(), nullptr, 0);
+			context->Dispatch(Groups(kShaftsWidth, 8), Groups(kShaftsHeight, 8), 1);
+			ID3D11UnorderedAccessView* noUAVs[3]{};
+			context->CSSetUnorderedAccessViews(0, 3, noUAVs, nullptr);
+			ID3D11ShaderResourceView* noSRVs[5]{};
+			context->CSSetShaderResources(0, 5, noSRVs);
+			ID3D11Buffer* noCB = nullptr;
+			context->CSSetConstantBuffers(1, 1, &noCB);
+			_aerialValid.store(true, std::memory_order_release);
+			_farShaftsValid.store(true, std::memory_order_release);
+		} else {
+			cs::engine::ComputeOMScope scope(context, 4, 1, 1, 0);
+			cs::render::ScopedComputeSharedDataBinding substrate(context);
+			cs::render::annotation::ScopedEvent event("Atmosphere::Aerial");
+			// Bound while it exists: row 16 w (from the frame's start) decides its use, and a null map would read as full shadow.
+			// The ambient's texel 6 lights the air under a cloud deck (W3.2).
+			ID3D11ShaderResourceView* srvs[4]{ _transmittance->srv.get(), _multiScattering->srv.get(), _cloudMap ? _cloudMap->srv.get() : nullptr,
+				_ambient ? _ambient->srv.get() : nullptr };
+			context->CSSetShaderResources(0, 4, srvs);
+			ID3D11SamplerState* sampler = cs::render::GetLinearClampSampler();
+			context->CSSetSamplers(0, 1, &sampler);
+			ID3D11UnorderedAccessView* uav = _aerialUAV.get();
+			context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+			context->CSSetShader(_aerialCS.get(), nullptr, 0);
+			context->Dispatch(Groups(kAerialSize, 8), Groups(kAerialSize, 8), 1);
+			uav = nullptr;
+			context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+			ID3D11ShaderResourceView* noSRVs[4]{};
+			context->CSSetShaderResources(0, 4, noSRVs);
+			_aerialValid.store(true, std::memory_order_release);
+			_farShaftsValid.store(false, std::memory_order_release);
+		}
 
 		const bool volumetric = _settings.volumetric && _injectCS && _integrateCS && _ambient;
 		// The froxels carry the sun's and moon's scattering for the physical share only; the authored share (the kept
@@ -231,17 +304,18 @@ namespace cs::features
 		// The scope clears the low slots; the cascades (t18, t98), clusters (t34-t37, t102-t103) and b3 are unbound below.
 		cs::engine::ComputeOMScope scope(a_context, 4, 1, 2, 4);
 		cs::render::ScopedComputeSharedDataBinding substrate(a_context);
-		ID3D11Buffer* buffer = _froxelCB->CB();
-		a_context->CSSetConstantBuffers(0, 1, &buffer);
+		ID3D11Buffer* cbs[2]{ _froxelCB->CB(), _bsmValid && _beerShadowCB ? _beerShadowCB->CB() : nullptr };
+		a_context->CSSetConstantBuffers(0, 2, cbs);
 		ID3D11SamplerState* sampler = cs::render::GetLinearClampSampler();
 		a_context->CSSetSamplers(0, 1, &sampler);
 		a_context->CSSetSamplers(cs::render::kLinearClampSamplerSlot.first, 1, &sampler);
 		{
 			cs::render::annotation::ScopedEvent event("Atmosphere::FroxelInject");
-			ID3D11ShaderResourceView* srvs[6]{ _transmittance->srv.get(), _ambient->srv.get(), _scatteringSRV[_scatteringIndex].get(), nullptr,
+			ID3D11ShaderResourceView* srvs[7]{ _transmittance->srv.get(), _ambient->srv.get(), _scatteringSRV[_scatteringIndex].get(), nullptr,
 				_cloudMap ? _cloudMap->srv.get() : nullptr,
-				_skyFogWeight.load(std::memory_order_relaxed) > 0.0f ? _skyFogSRV.get() : nullptr };
-			a_context->CSSetShaderResources(0, 6, srvs);
+				_skyFogWeight.load(std::memory_order_relaxed) > 0.0f ? _skyFogSRV.get() : nullptr,
+				_bsmValid && _beerShadowMap ? _beerShadowMap->srv.get() : nullptr };
+			a_context->CSSetShaderResources(0, 7, srvs);
 			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsMapSlot.first, 1, &shadowMap);
 			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsLightsSlot.first, 1, &shadowLights);
 			if (localLights) {
@@ -255,8 +329,8 @@ namespace cs::features
 			a_context->Dispatch(Groups(_froxelDims[0], 8), Groups(_froxelDims[1], 8), _froxelDims[2]);
 			uav = nullptr;
 			a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-			ID3D11ShaderResourceView* none[6]{};
-			a_context->CSSetShaderResources(0, 6, none);
+			ID3D11ShaderResourceView* none[7]{};
+			a_context->CSSetShaderResources(0, 7, none);
 			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsMapSlot.first, 1, none);
 			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsLightsSlot.first, 1, none);
 			if (localLights) {

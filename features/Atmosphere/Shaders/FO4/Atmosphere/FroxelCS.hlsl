@@ -29,6 +29,14 @@ cbuffer Froxel : register(b0)
 	float4 LocalLights;
 };
 
+cbuffer BeerShadow : register(b1)
+{
+	float4 BsmAnchor;
+	float4 BsmRight;
+	float4 BsmUp;
+	float4 BsmLight;
+};
+
 Texture2D<float4> TransmittanceLut : register(t0);
 Texture2D<float4> AmbientTexture : register(t1);
 Texture3D<float4> History : register(t2);
@@ -36,6 +44,7 @@ Texture3D<float4> History : register(t2);
 Texture3D<float4> Scattering : register(t3);
 Texture2D<float> CloudShadowMap : register(t4);
 TextureCube<float4> SkyFogCube : register(t5);
+Texture2D<float4> BeerShadowMap : register(t6);
 SamplerState LutSampler : register(s0);
 RWTexture3D<float4> OutScattering : register(u0);
 RWTexture3D<float4> OutIntegrated : register(u1);
@@ -138,14 +147,21 @@ float ValueNoise(float3 a_x)
 			float detailed;
 			shadow = ShadowSampling::GetLightingShadow(offsetKm / unitsToKm, detailed);
 		}
-		// The sun through the clouds' shadow map, past it (or without it) through the cloud deck's mean, as the air's
-		// (AerialCS.hlsl); the moon through the deck (the map holds the sun's shadows only).
-		const float clouds = Atmosphere::CloudShadow(CloudShadowMap, LutSampler, f.cloudMap, f.cloudShadowStrength, offsetKm / unitsToKm,
-			FrameBuffer::CameraPosAdjust.xy, sunDir, Atmosphere::DeckShadow(f, heightKm, f.deckSun.x));
+		// The sun through the clouds' shadow map (light-space Beer Shadow Map under volumetric clouds, else the 2D
+		// cloud-layer fallback map), past it through the cloud deck's mean; the moon through the deck.
+		const float deckShare = Atmosphere::DeckShareAt(f);
+		const float deckSun = Atmosphere::DeckShadow(f, heightKm, f.deckSun.x);
+		const float atmShadowStrength = Atmosphere::AtmosphereCloudShadowStrength(f.cloudShadowStrength, deckShare);
+		float cloudTau = 0.0;
+		const float clouds = BsmUp.w > 0.5 ? Atmosphere::BeerCloudShadow(BeerShadowMap, LutSampler, BsmAnchor, BsmRight, BsmUp, BsmLight,
+												 atmShadowStrength, offsetKm, deckSun, cloudTau) :
+		                                     Atmosphere::CloudShadow(CloudShadowMap, LutSampler, f.cloudMap, f.cloudShadowStrength, offsetKm / unitsToKm,
+												 FrameBuffer::CameraPosAdjust.xy, sunDir, deckSun);
+		const float cloudDiffuse = BsmUp.w > 0.5 ? Atmosphere::CloudDiffuseTransmission(cloudTau, f.cloudShadowStrength, deckShare) : 0.0;
 		const float3 ambient = Atmosphere::SkyLight(f, AmbientTexture, heightKm, view, Atmosphere::FogScattering(f, layer.droplets).y);
 		const float3 physical = Atmosphere::FogLight(f, view, Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, sunDir.z),
 			Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, moonDir.z), clouds, Atmosphere::DeckShadow(f, heightKm, f.deckMoon.x), shadow, ambient, layer,
-			p.groundAlbedo);
+			p.groundAlbedo, cloudDiffuse);
 		// The kept weathers' authored share is the consumers' (with the stock fog color at each site); the volume keeps
 		// the physical share and the local lights.
 		light = physical * (1.0 - f.authoredShare);

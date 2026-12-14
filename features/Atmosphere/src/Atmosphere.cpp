@@ -212,11 +212,12 @@ namespace cs::features
 		auto skyView = Compile("Atmosphere/SkyView.CS", "CS_SkyView");
 		auto ambient = Compile("Atmosphere/SkyAmbient.CS", "CS_SkyAmbient");
 		auto aerial = Compile("Atmosphere/AerialPerspective.CS", "CS_AerialPerspective", kAerialPath, { { "FO4CS_SUBSTRATE", "1" } });
+		auto aerialShafts = Compile("Atmosphere/AerialPerspectiveShafts.CS", "CS_AerialPerspectiveShafts", kAerialPath, { { "FO4CS_SUBSTRATE", "1" } });
 		auto inject = Compile("Atmosphere/FroxelInject.CS", "CS_FroxelInject", kFroxelPath, froxelDefines);
 		auto integrate = Compile("Atmosphere/FroxelIntegrate.CS", "CS_FroxelIntegrate", kFroxelPath, froxelDefines);
 		auto skyFog = Compile("Atmosphere/SkyFogCube.CS", "CS_SkyFogCube", kSkyFogPath);
 		// At startup a missing pass turns its consumer off; a reload keeps the previous set unless all compile.
-		const bool complete = transmittance && multiScattering && skyView && ambient && aerial && inject && integrate && skyFog;
+		const bool complete = transmittance && multiScattering && skyView && ambient && aerial && aerialShafts && inject && integrate && skyFog;
 		if (!complete && _transmittanceCS)
 			return false;
 		_transmittanceCS = std::move(transmittance);
@@ -224,6 +225,7 @@ namespace cs::features
 		_skyViewCS = std::move(skyView);
 		_ambientCS = std::move(ambient);
 		_aerialCS = std::move(aerial);
+		_aerialShaftsCS = std::move(aerialShafts);
 		_injectCS = std::move(inject);
 		_integrateCS = std::move(integrate);
 		_skyFogCS = std::move(skyFog);
@@ -374,6 +376,9 @@ namespace cs::features
 			_cloudProvider = std::move(provider);
 		_froxelCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<FroxelCB>());
 		_froxelCB->SetName("Atmosphere/Froxel.Buffer");
+		_beerShadowCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<BeerShadowCB>());
+		_beerShadowCB->SetName("Atmosphere/BeerShadow.Buffer");
+		_beerShadowCB->Update(BeerShadowCB{});
 		if (!_injectCS || !_integrateCS)
 			L->warn("Sky & Atmosphere: the volumetric light did not compile; the analytic fog stays.");
 		return _transmittanceCS && _multiScatteringCS && _skyViewCS;
@@ -384,6 +389,8 @@ namespace cs::features
 		at::FrameScheduler::Invalidate(_mediumTask);
 		at::FrameScheduler::Invalidate(_skyViewTask);
 		_produced.store(false, std::memory_order_release);
+		_bsmValid = false;
+		_farShaftsValid.store(false, std::memory_order_release);
 		cs::engine::SuppressSunLensFlare(false);
 		ReleaseGroundSun();
 	}
@@ -394,6 +401,8 @@ namespace cs::features
 	{
 		_produced.store(false, std::memory_order_release);
 		_froxelValid.store(false, std::memory_order_release);
+		_bsmValid = false;
+		_farShaftsValid.store(false, std::memory_order_release);
 		SkySync::GetSingleton()->RequestGodrayScale(1.0f);
 		cs::engine::SuppressSunLensFlare(false);
 		ReleaseGroundSun();
@@ -402,6 +411,8 @@ namespace cs::features
 	void Atmosphere::ResetHistory() noexcept
 	{
 		_historyValid = false;
+		_bsmValid = false;
+		_farShaftsValid.store(false, std::memory_order_release);
 		_snapFrames = 3;
 		_skyFogValid.store(false, std::memory_order_release);
 		if (_volumetricClouds)
@@ -474,9 +485,10 @@ namespace cs::features
 		const bool ready = _produced.load(std::memory_order_acquire) && _transmittance && _skyViewSRV;
 		const bool ambient = ready && _ambientValid && _ambient;
 		const bool fog = ambient && _aerialValid.load(std::memory_order_acquire);
+		const bool shafts = fog && _farShaftsValid.load(std::memory_order_acquire) && _aerialShaftsSRV && _farFogSRV && _skyShadow;
 		ConsumerViews views;
 		// The ambient also without the fog: the sky takes an overcast deck's colour from it (Fog.hlsli DeckLight).
-		views.sky = { ready ? _transmittance->srv.get() : nullptr, ready ? _skyViewSRV.get() : nullptr, fog ? _aerialSRV.get() : nullptr,
+		views.sky = { ready ? _transmittance->srv.get() : nullptr, ready ? _skyViewSRV.get() : nullptr, shafts ? _aerialShaftsSRV.get() : (fog ? _aerialSRV.get() : nullptr),
 			ambient ? _ambient->srv.get() : nullptr };
 		views.froxel = { fog && _froxelValid.load(std::memory_order_acquire) ? _integratedSRV.get() : nullptr,
 			fog && _skyFogWeight.load(std::memory_order_relaxed) > 0.0f ? _skyFogSRV.get() : nullptr };
@@ -484,6 +496,7 @@ namespace cs::features
 		// composite), and their opacity over the main view for the stars, moon and sun behind them.
 		const bool clouds = ready && _volumetricClouds && CloudLayersReplaced() > 0.0f;
 		views.clouds = { clouds && a_cubeCapture ? _volumetricClouds->CloudCube() : nullptr, clouds && !a_cubeCapture ? _volumetricClouds->CloudMask() : nullptr };
+		views.shafts = { shafts && !a_cubeCapture ? _farFogSRV.get() : nullptr, shafts && !a_cubeCapture ? _skyShadow->srv.get() : nullptr };
 		return views;
 	}
 
@@ -495,10 +508,23 @@ namespace cs::features
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereSkySlot.first, 4, views.sky.data());
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereFroxelSlot.first, 2, views.froxel.data());
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereCloudSlot.first, 2, views.clouds.data());
+		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereShaftsSlot.first, 2, views.shafts.data());
 	}
 
 	void Atmosphere::OnPreComposite()
 	{
+		if (!_inputs.interior && _settings.volumetricClouds) {
+			UINT width = 0, height = 0;
+			const auto cloudInputs = PrepareCloudInputs(width, height);
+			if (auto* context = cs::engine::GetImmediateContext())
+				UpdateBeerShadowMap(context, cloudInputs ? &*cloudInputs : nullptr);
+			RenderFog();
+			RenderClouds(cloudInputs ? &*cloudInputs : nullptr, width, height);
+			UpdateBrightSources();
+			return;
+		}
+		_bsmValid = false;
+		_farShaftsValid.store(false, std::memory_order_release);
 		RenderClouds();
 		RenderFog();
 		UpdateBrightSources();

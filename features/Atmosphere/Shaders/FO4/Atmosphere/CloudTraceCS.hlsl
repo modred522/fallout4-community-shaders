@@ -31,9 +31,18 @@ Texture2D<float> CloudBlueNoise : register(t12);
 // bind them.
 RWTexture2D<float4> OutCloud : register(u0);
 RWTexture2D<float2> OutDepth : register(u1);
-// The cloud shadows: Cloud Shadows' lookup cube (surfaces) and the world-anchored map (the fog and the haze).
+// The cloud shadows: Cloud Shadows' lookup cube (surfaces) and the light-space 3-channel Beer Shadow Map
+// (UE 5.6 VolumetricCloud.usf) for 3D volumetric crepuscular rays across fog, aerial perspective and sky.
+RWTexture2D<float4> OutBeerShadowMap : register(u2);
 RWTexture2DArray<float> OutShadowCube : register(u3);
-RWTexture2D<float> OutShadowMap : register(u4);
+
+cbuffer BeerShadow : register(b1)
+{
+	float4 BsmAnchor;  // xyz camera-relative snapped anchor (km), w near-plane distance toward sun (km)
+	float4 BsmRight;   // xyz unit horizontal light-right basis, w orthographic extent (km)
+	float4 BsmUp;      // xyz unit light-up basis, w texel resolution
+	float4 BsmLight;   // xyz unit sun direction (toward sun), w far-plane depth (km)
+};
 // The clouds for the sky's reflection cube (premultiplied radiance, transmittance), one face a frame.
 RWTexture2DArray<float4> OutCloudCube : register(u5);
 // The sheets in the sky ambient's directions (CS_SheetSky; LutCS.hlsl SheetSky).
@@ -802,19 +811,80 @@ float3 CubeDirection(uint a_face, float2 a_uv)
 	OutShadowCube[a_id] = occlusion;
 }
 
-	// The world-anchored cloud shadow map (FO4/Atmosphere/Clouds.hlsli): the sun's transmittance through the layer from
-	// each ground point (on the camera's plane). x origin, y origin (km), z extent (km), w first row; CloudTemporal.w size.
-	[numthreads(8, 8, 1)] void CS_CloudShadowMap(uint2 a_id : SV_DispatchThreadID)
+	// Light-space orthographic 3-channel Beer Shadow Map (UE 5.6 VolumetricCloud.usf L2067-2219): each texel traces
+	// along -sunDir from the light-space near plane through the spherical 3D volumetric cloud shell (matching
+	// CS_CloudTrace exactly), writing (frontDepthKm, meanExtinction, maxOpticalDepth, 0). Thin high/middle cirrus sheets
+	// are intentionally excluded (as in UE 5.6 VolumetricCloud.usf) because translucent upper sheets forward-scatter light
+	// rather than casting opaque crepuscular shadow curtains at low solar elevations. On a miss frontDepthKm = tMax so
+	// hardware bilinear filtering along cloud edges produces a smooth penumbra without front-depth bias.
+	[numthreads(8, 8, 1)] void CS_BeerShadowMap(uint2 a_id : SV_DispatchThreadID)
 {
 	uint size, height;
-	OutShadowMap.GetDimensions(size, height);
-	const uint row = a_id.y + (uint)CloudTemporal.w;
-	if (a_id.x >= size || row >= size)
+	OutBeerShadowMap.GetDimensions(size, height);
+	if (any(a_id >= uint2(size, height)))
 		return;
-	const float2 ground = CloudShadowMapView.xy + ((float2(a_id.x, row) + 0.5) / size - 0.5) * CloudShadowMapView.z;
-	const float3 world = float3(ground, max(CloudCamera.z, 0.0));
-	const float3 sun = Atmosphere::MakeFrame(FO4SharedData::AtmosphereData).skySun;
-	OutShadowMap[uint2(a_id.x, row)] = exp(-(SunOpticalDepth(world, sun) + SheetOpticalDepth(world, sun, CloudShadowMapView.z / size)) * CloudCamera.w);
+	const float3 L = BsmLight.xyz;
+	const float3 rayDir = -L;
+	const float extentKm = BsmRight.w;
+	const float u = ((a_id.x + 0.5) / size - 0.5) * extentKm;
+	const float v = ((a_id.y + 0.5) / height - 0.5) * extentKm;
+	const float3 rayOriginRel = BsmAnchor.xyz + BsmRight.xyz * u + BsmUp.xyz * v + L * BsmAnchor.w;
+	const float radius = CloudShell.z;
+	const float camAlt = max(CloudCamera.z, 0.0);
+	const float3 planetOrigin = rayOriginRel + float3(0.0, 0.0, radius + camAlt);
+	const float rTop = radius + Clouds::LayerTop();
+	const float rBot = radius + CloudShell.x;
+	const float2 tTop = Clouds::Sphere(planetOrigin, rayDir, rTop);
+	[branch] if (tTop.y <= 0.0 || CloudCamera.w <= 0.0)
+	{
+		OutBeerShadowMap[a_id] = float4(BsmLight.w, 0.0, 0.0, 0.0);
+		return;
+	}
+	float tMin = max(tTop.x, 0.0);
+	float tMax = tTop.y;
+	const float2 tBot = Clouds::Sphere(planetOrigin, rayDir, rBot);
+	if (tBot.x > 0.0) {
+		tMax = min(tMax, tBot.x);
+	} else if (tBot.y > 0.0) {
+		// Ray started inside or below the cloud bottom shell; no cloud sits above it along this ray.
+		OutBeerShadowMap[a_id] = float4(0.0, 0.0, 0.0, 0.0);
+		return;
+	}
+	[branch] if (tMax <= tMin)
+	{
+		OutBeerShadowMap[a_id] = float4(tMax, 0.0, 0.0, 0.0);
+		return;
+	}
+	tMax = min(tMax, tMin + 60.0);
+	const float span = tMax - tMin;
+	const float thickness = max(Clouds::LayerTop() - CloudShell.x, 0.3);
+	const float footprint = max(extentKm / max((float)size, 1.0), 0.05);
+	const float kSteps = 32.0;
+	const float dt = span / kSteps;
+	float nearDepth = BsmLight.w;
+	float extAcc = 0.0;
+	float extCount = 0.0;
+	float maxTau = 0.0;
+	[loop] for (float i = 0.0; i < kSteps; i += 1.0)
+	{
+		const float t = tMin + (i + 0.5) * dt;
+		const float3 pPlanet = planetOrigin + rayDir * t;
+		const float altKm = length(pPlanet) - radius;
+		const float hFrac = saturate((altKm - CloudShell.x) / thickness);
+		const float3 world = float3(CloudCamera.xy + pPlanet.xy, altKm);
+		[branch] if (Clouds::Bound(world, hFrac, footprint) <= 0.0) continue;
+		const float density = Clouds::Density(world, hFrac, footprint, false, false);
+		const float sigma = density * CloudWeather.z * CloudOptions.z * CloudCamera.w;
+		if (sigma > 1e-4) {
+			nearDepth = min(nearDepth, t);
+			extAcc += sigma;
+			extCount += 1.0;
+			maxTau += sigma * dt;
+		}
+	}
+	const float frontDepth = extCount > 0.5 ? nearDepth : tMax;
+	const float meanExt = extCount > 0.5 ? extAcc / extCount : 0.0;
+	OutBeerShadowMap[a_id] = float4(frontDepth, meanExt, maxTau, 0.0);
 }
 
 // The clouds over the sky in the reflection cube (the sky shader composites them over its dome while the host renders

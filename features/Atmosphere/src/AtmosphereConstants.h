@@ -89,4 +89,15 @@ namespace cs::features::atmosphere
 		float iceGenera[4];     // CloudIceGenera
 	};
 	static_assert(sizeof(CloudTraceConstants) == 304);
+
+	// BeerShadow (b1), shared by CloudTraceCS.hlsl (CS_BeerShadowMap), AerialCS.hlsl (CS_AerialPerspectiveShafts) and
+	// FroxelCS.hlsl (CS_FroxelInject): light-space orthographic Beer Shadow Map frame (UE 5.6 VolumetricCloudCommon.ush).
+	struct alignas(16) BeerShadowConstants
+	{
+		float anchor[4];  // BsmAnchor: xyz camera-relative snapped anchor (km), w near-plane distance toward sun (km)
+		float right[4];   // BsmRight: xyz unit horizontal light-right basis, w orthographic extent (km)
+		float up[4];      // BsmUp: xyz unit light-up basis, w texel resolution (0 when inactive)
+		float light[4];   // BsmLight: xyz unit sun direction (toward sun), w far-plane depth (km)
+	};
+	static_assert(sizeof(BeerShadowConstants) == 64);
 }

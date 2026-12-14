@@ -19,6 +19,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <winrt/base.h>
 
@@ -168,6 +169,7 @@ namespace cs::features
 			std::array<ID3D11ShaderResourceView*, 4> sky{};     // cs::render::kAtmosphereSkySlot
 			std::array<ID3D11ShaderResourceView*, 2> froxel{};  // kAtmosphereFroxelSlot
 			std::array<ID3D11ShaderResourceView*, 2> clouds{};  // kAtmosphereCloudSlot
+			std::array<ID3D11ShaderResourceView*, 2> shafts{};  // kAtmosphereShaftsSlot
 		};
 		[[nodiscard]] ConsumerViews GetConsumerViews(bool a_cubeCapture) const;
 		void BindConsumers(ID3D11DeviceContext* a_context);
@@ -187,8 +189,26 @@ namespace cs::features
 		const Settings& _settings = _frameSettings;
 
 		bool _failed = false;
-		winrt::com_ptr<ID3D11ComputeShader> _transmittanceCS, _multiScatteringCS, _skyViewCS, _ambientCS, _aerialCS;
+		winrt::com_ptr<ID3D11ComputeShader> _transmittanceCS, _multiScatteringCS, _skyViewCS, _ambientCS, _aerialCS, _aerialShaftsCS;
 		static constexpr UINT kAerialSize = 32;
+		// High-res cloud-shadowed crepuscular ray volumes for outdoor volumetric clouds (lazily allocated on first outdoor volumetric frame).
+		static constexpr UINT kBsmSize = 512;
+		static constexpr float kBsmExtentKm = 64.0f;
+		static constexpr float kBsmNearDistKm = 260.0f;
+		static constexpr float kBsmFarDepthKm = 520.0f;
+		static constexpr UINT kShaftsWidth = 192;
+		static constexpr UINT kShaftsHeight = 108;
+		static constexpr UINT kShaftsDepth = 64;
+		using BeerShadowCB = atmosphere::BeerShadowConstants;
+		bool EnsureShaftResources(ID3D11Device* a_device);
+		void UpdateBeerShadowMap(ID3D11DeviceContext* a_context, const atmosphere::CloudFrameInputs* a_inputs);
+		std::unique_ptr<buffer::ConstantBuffer> _beerShadowCB;
+		std::unique_ptr<buffer::Texture2D> _beerShadowMap, _skyShadow;
+		winrt::com_ptr<ID3D11Texture3D> _aerialShafts, _farFog;
+		winrt::com_ptr<ID3D11ShaderResourceView> _aerialShaftsSRV, _farFogSRV;
+		winrt::com_ptr<ID3D11UnorderedAccessView> _aerialShaftsUAV, _farFogUAV;
+		bool _bsmValid = false;
+		std::atomic_bool _farShaftsValid{ false };
 		// Aerial perspective reach (km): FO4's farthest LOD views stay within it.
 		static constexpr float kAerialDistance = 24.0f;
 		// The ambient texture's texels (LutCS.hlsl CS_SkyAmbient): 0-8 as before, 9-10 the sky's own mean and Z moment without the ground.
@@ -232,7 +252,8 @@ namespace cs::features
 		std::uint32_t _lastFrame = ~0u;
 
 		// Volumetric clouds (P6, VolumetricClouds.h): traced at the deferred composite, composited after the sky.
-		void RenderClouds();
+		[[nodiscard]] std::optional<atmosphere::CloudFrameInputs> PrepareCloudInputs(UINT& a_width, UINT& a_height);
+		void RenderClouds(const atmosphere::CloudFrameInputs* a_prepared = nullptr, UINT a_width = 0, UINT a_height = 0);
 		std::unique_ptr<atmosphere::VolumetricClouds> _volumetricClouds;
 		// How much the volumetric clouds replace the game's 2D cloud layers (0 none .. 1 all), decided once a frame by the
 		// trace (CloudReplaceLayers, the clouds' opacity) and read through CloudLayersReplaced by everything that follows
@@ -255,7 +276,6 @@ namespace cs::features
 		bool _modelAmbientActive = false;
 		std::array<float, 18> _modelAmbient{};
 		void ReadBackAmbient(ID3D11DeviceContext* a_context);
-		bool _cloudMapVolumetric = false;
 		float _cloudWindX = 0.0f, _cloudWindY = 0.0f;
 		// UDS 3D volumetric cloud seamless phase state (normalized [0, 1) tile coordinates for horizontal drift,
 		// FormationVolume Z-evolution, and 3DCells vertical convection roll).

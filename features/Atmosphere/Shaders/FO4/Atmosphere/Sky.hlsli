@@ -36,7 +36,15 @@ namespace Atmosphere
 		float3 dir = a_dir;
 		dir.z = max(dir.z, 0.01);
 		dir = normalize(dir);
-		float3 dome = FogSky(a_dir, a_uv, lerp(SkyRadiance(dir), a_authored, CurrentFrame().authoredShare));
+		float3 clear = ClearSkyRadiance(dir);
+		[branch] if (FarShaftsActive() && MainView(a_dir, a_uv))
+		{
+			const float4 skyMod = AtmosphereSkyShadow.SampleLevel(LinearSampler, a_uv, 0);
+			clear = max(clear * skyMod.a + skyMod.rgb, 0.0);
+		}
+		const Frame f = CurrentFrame();
+		const float3 physical = f.deckShare > 0.0 ? DeckSky(AtmosphereTransmittance, LinearSampler, Current(), f, dir, clear, LoadDeckUnder(AtmosphereAmbient)) : clear;
+		float3 dome = FogSky(a_dir, a_uv, lerp(physical, a_authored, f.authoredShare));
 		const float4 cloud = AtmosphereCloudCube.SampleLevel(LinearSampler, a_dir, 0);
 		return dome * (1.0 - cloud.a) + cloud.rgb;
 	}

@@ -437,10 +437,9 @@ namespace cs::features
 		p[ATMOSPHERE_ROW_VOLUMES] = { aerialRange, _settings.fog && _ambientValid && _aerialValid.load(std::memory_order_acquire) ? 1.0f : 0.0f,
 			_settings.volumetricRange / 1000.0f, froxels ? 1.0f : 0.0f };
 		p[ATMOSPHERE_ROW_AUTHORED] = { _inputs.authoredFog.x, _inputs.authoredFog.y, _inputs.authoredFog.z, authored };
-		// The air and the fog take the clouds' shadows on the sun from the map; where the cloud deck replaces the 2D layers
-		// their map gives way with them, and the deck's mean shadows the sun (Deck.hlsli DeckShadow).
-		const bool clouds = _settings.cloudShadows && !_inputs.interior && _cloudMapReady.load(std::memory_order_acquire) &&
-		                    (_cloudMapVolumetric || cloudDeck.share <= 0.0f);
+		// 2D cloud-layer shadow map (fallback when volumetric clouds are off); volumetric clouds shadow air via the BSM.
+		const bool clouds = _settings.cloudShadows && !_settings.volumetricClouds && !_inputs.interior && _cloudMapReady.load(std::memory_order_acquire) &&
+		                    cloudDeck.share <= 0.0f;
 		p[ATMOSPHERE_ROW_CLOUD_MAP] = { _cloudOriginX, _cloudOriginY, kCloudMapExtent, clouds ? 1.0f : 0.0f };
 		float skyFogWeight = 0.0f;
 		if (!_inputs.interior) {
@@ -452,8 +451,9 @@ namespace cs::features
 				skyFogWeight = target;
 		}
 		_skyFogWeight.store(skyFogWeight, std::memory_order_relaxed);
-		// The kept weathers' fog takes the sky drawn along the view (Fog.hlsli SkyMatch) once the sky-fog cube is ready.
-		p[ATMOSPHERE_ROW_SHARES] = { _settings.cloudShadowStrength, skyFogWeight, 0.0f, _settings.fogDensity };
+		// High-res cloud-shadowed aerial perspective, far fog and sky shadow volumes for outdoor volumetric clouds.
+		const bool farShafts = !_inputs.interior && _settings.volumetricClouds && _farShaftsValid.load(std::memory_order_acquire) && froxels;
+		p[ATMOSPHERE_ROW_SHARES] = { _settings.cloudShadowStrength, skyFogWeight, farShafts ? 1.0f : 0.0f, _settings.fogDensity };
 		p[ATMOSPHERE_ROW_GAME_AMBIENT] = { 0.0f, 0.0f, 0.0f, 0.0f };
 		// The weather's 2D cloud layers give way where the volumetric clouds drew last frame, and to the cloud deck the dome
 		// draws: they stood in for the same clouds.
@@ -483,7 +483,8 @@ namespace cs::features
 		p[ATMOSPHERE_ROW_DECK] = { cloudDeck.share, lowDeck.bottom, lowDeck.top, cloudDeck.layer.opticalDepth };
 		p[ATMOSPHERE_ROW_DECK_LIGHT] = { sunPass.direct, sunPass.diffuse, moonPass.direct, moonPass.diffuse };
 		const float cloudOpacity = _settings.volumetricClouds && !_inputs.interior ? 1.0f - std::clamp(_inputs.keptSkyBlend, 0.0f, 1.0f) : 0.0f;
-		p[ATMOSPHERE_ROW_DECK_VIEW] = { 0.75f * _settings.cloudDistance, _settings.cloudDistance, cloudOpacity, 0.0f };
+		const float lowCoverage = !_inputs.interior ? std::clamp(_inputs.cloudCoverage * _settings.cloudCoverage, 0.0f, 1.0f) : 0.0f;
+		p[ATMOSPHERE_ROW_DECK_VIEW] = { 0.75f * _settings.cloudDistance, _settings.cloudDistance, cloudOpacity, lowCoverage };
 		// The fog layer (W3.3 step 4), outdoors: water droplets as the cloud deck's, out along the horizon to where a level
 		// ray leaves a layer that deep on the round planet.
 		p[ATMOSPHERE_ROW_FOG_LAYER] = { !_inputs.interior ? _inputs.fogLayerSigma * fogDensity : 0.0f, _inputs.fogLayerDepth, deck::kDropletG,
@@ -598,6 +599,7 @@ namespace cs::features
 		context->CSSetShaderResources(cs::render::kAtmosphereSkySlot.first, 4, consumers.sky.data());
 		context->CSSetShaderResources(cs::render::kAtmosphereFroxelSlot.first, 2, consumers.froxel.data());
 		context->CSSetShaderResources(cs::render::kAtmosphereCloudSlot.first, 2, consumers.clouds.data());
+		context->CSSetShaderResources(cs::render::kAtmosphereShaftsSlot.first, 2, consumers.shafts.data());
 		ID3D11SamplerState* sampler = cs::render::GetLinearClampSampler();
 		context->CSSetSamplers(cs::render::kLinearClampSamplerSlot.first, 1, &sampler);
 		_brightSources->Update(context, _celestialSources, views, delta);
@@ -605,6 +607,7 @@ namespace cs::features
 		context->CSSetShaderResources(cs::render::kAtmosphereSkySlot.first, 4, none.sky.data());
 		context->CSSetShaderResources(cs::render::kAtmosphereFroxelSlot.first, 2, none.froxel.data());
 		context->CSSetShaderResources(cs::render::kAtmosphereCloudSlot.first, 2, none.clouds.data());
+		context->CSSetShaderResources(cs::render::kAtmosphereShaftsSlot.first, 2, none.shafts.data());
 		ID3D11SamplerState* noSampler = nullptr;
 		context->CSSetSamplers(cs::render::kLinearClampSamplerSlot.first, 1, &noSampler);
 	}

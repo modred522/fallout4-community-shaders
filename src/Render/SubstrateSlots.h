@@ -139,6 +139,8 @@ namespace cs::render
 	// The volumetric clouds for the reflection cube (the sky shader's dome) and their opacity over the main view (stars,
 	// moon and sun behind them).
 	inline constexpr SlotBlock kAtmosphereCloudSlot{ SlotKind::kTexture, kSlotPixel, true, 99, { "AtmosphereCloudCube", "AtmosphereCloudMask" } };
+	// Cloud-gap crepuscular ray volumes (outdoor volumetric clouds): far height fog beyond Froxel range and sky radiative-transfer correction.
+	inline constexpr SlotBlock kAtmosphereShaftsSlot{ SlotKind::kTexture, kSlotPixel, true, 104, { "AtmosphereFarFog", "AtmosphereSkyShadow" } };
 	inline constexpr SlotBlock kPostProcessConstantsSlot{ SlotKind::kConstantBuffer, kSlotPixel, false, 8, { "PostProcessTonemap" } };
 	inline constexpr SlotBlock kWaterCausticsSamplerSlot{ SlotKind::kSampler, kSlotPixel, false, 14, { "SampColorSampler" } };
 
@@ -174,7 +176,7 @@ namespace cs::render
 		&kSsgiCompositionSlot, &kSsgiSpecularSlot, &kSssConsumerSlot, &kSkinShadingSlot, &kSkinMicroSlot, &kSkinRegionSlot, &kScreenSpaceShadowsMaskSlot,
 		&kTerrainBlendingObjectDepthSlot, &kTerrainBlendingReplaySlot, &kVanillaPbrLiveLODSlot,
 		&kVanillaPbrAuthoredCubeSlot, &kVolumetricShadowsMapSlot, &kVolumetricShadowsLightsSlot,
-		&kWaterCausticsSlot, &kWaterCausticsSamplerSlot, &kPostProcessTonemapSlot, &kPostProcessLocalExposureSlot, &kPostProcessGlareSlot, &kAtmosphereSkySlot, &kAtmosphereFroxelSlot, &kAtmosphereCloudSlot, &kPostProcessConstantsSlot, &kIblSHSlot, &kSsgiConsumerSlot,
+		&kWaterCausticsSlot, &kWaterCausticsSamplerSlot, &kPostProcessTonemapSlot, &kPostProcessLocalExposureSlot, &kPostProcessGlareSlot, &kAtmosphereSkySlot, &kAtmosphereFroxelSlot, &kAtmosphereCloudSlot, &kAtmosphereShaftsSlot, &kPostProcessConstantsSlot, &kIblSHSlot, &kSsgiConsumerSlot,
 		&kSkylightingProbeSlot, &kSkylightingCoverageSlot, &kTerrainShadowsHeightSlot, &kLlfTiledSlot
 	};
 }

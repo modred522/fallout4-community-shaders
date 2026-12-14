@@ -715,6 +715,16 @@ namespace
 		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/CloudTraceCS.hlsl", a_root, "cs_5_0", "CS_CloudTrace", { { "FO4CS_SUBSTRATE", "" } }, "VolumetricClouds", 0, sizeof(Trace), trace);
 			!error.empty())
 			return error;
+		const ABIField bsm[]{ ABI_AS(BeerShadowConstants, anchor, "BsmAnchor"), ABI_AS(BeerShadowConstants, right, "BsmRight"),
+			ABI_AS(BeerShadowConstants, up, "BsmUp"), ABI_AS(BeerShadowConstants, light, "BsmLight") };
+		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/CloudTraceCS.hlsl", a_root, "cs_5_0", "CS_BeerShadowMap", { { "FO4CS_SUBSTRATE", "" } }, "BeerShadow", 1,
+				sizeof(BeerShadowConstants), bsm);
+			!error.empty())
+			return error;
+		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/AerialCS.hlsl", a_root, "cs_5_0", "CS_AerialPerspectiveShafts", { { "FO4CS_SUBSTRATE", "" } }, "BeerShadow", 1,
+				sizeof(BeerShadowConstants), bsm);
+			!error.empty())
+			return error;
 		const ABIField celestial[]{ ABI_AS(CelestialSourceConstants, source, "Source"), ABI_AS(CelestialSourceConstants, sourceLight, "SourceLight"),
 			ABI_AS(CelestialSourceConstants, options, "Options") };
 		return CheckPassBuffer(a_root / "FO4/Atmosphere/CelestialCS.hlsl", a_root, "cs_5_0", "CS_CelestialSources", { { "FO4CS_SUBSTRATE", "" } }, "CelestialSources", 0,

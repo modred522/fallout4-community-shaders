@@ -82,6 +82,7 @@ namespace Atmosphere
 		float4 cloudMap;      // the cloud shadow map: xy origin, z extent (absolute world units), w 1 while valid
 		float cloudShadowStrength;
 		float skyMatchedFog;  // the kept weathers' sky-matched fog weight (FO4/Atmosphere/SkyFog.hlsli)
+		bool farShaftsValid;  // the cloud-shadowed far fog and sky shaft volumes exist (outdoor volumetric clouds)
 		float fogDensitySetting;
 		float4 veil;            // the near veil: x optical depth, y start (km), z 1 / width (per km)
 		float stockFogShare;    // the stock fog's share outdoors (the kept weathers)
@@ -103,6 +104,7 @@ namespace Atmosphere
 		float deckFadeStart;         // the distances (km) over which the volumetric clouds fade into the sky behind them
 		float deckFadeEnd;
 		float deckCloudOpacity;  // the volumetric clouds' opacity (0 where they do not draw)
+		float cloudCoverage;     // low-layer cloud coverage [0, 1] (ATMOSPHERE_ROW_DECK_VIEW w)
 		float deckMeanDensity;   // relative to the volumetric clouds' extinction
 		float deckGroundSun;     // the share of the sun's beam that reaches the ground under the deck and its gaps
 		float deckGroundMoon;    // the moon's
@@ -136,6 +138,7 @@ namespace Atmosphere
 		f.cloudMap = a[ATMOSPHERE_ROW_CLOUD_MAP];
 		f.cloudShadowStrength = a[ATMOSPHERE_ROW_SHARES].x;
 		f.skyMatchedFog = a[ATMOSPHERE_ROW_SHARES].y;
+		f.farShaftsValid = a[ATMOSPHERE_ROW_SHARES].z > 0.5;
 		f.fogDensitySetting = a[ATMOSPHERE_ROW_SHARES].w;
 		f.veil = a[ATMOSPHERE_ROW_VEIL];
 		f.stockFogShare = a[ATMOSPHERE_ROW_VEIL].w;
@@ -156,6 +159,7 @@ namespace Atmosphere
 		f.deckFadeStart = a[ATMOSPHERE_ROW_DECK_VIEW].x;
 		f.deckFadeEnd = a[ATMOSPHERE_ROW_DECK_VIEW].y;
 		f.deckCloudOpacity = a[ATMOSPHERE_ROW_DECK_VIEW].z;
+		f.cloudCoverage = a[ATMOSPHERE_ROW_DECK_VIEW].w;
 		f.deckMeanDensity = a[ATMOSPHERE_ROW_LAYERS].y;
 		f.deckGroundSun = a[ATMOSPHERE_ROW_LAYERS].z;
 		f.deckGroundMoon = a[ATMOSPHERE_ROW_LAYERS].w;

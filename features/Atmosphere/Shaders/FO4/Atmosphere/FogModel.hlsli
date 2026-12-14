@@ -133,6 +133,31 @@ namespace Atmosphere
 		return float3(direct, max(total - direct, 0.0), sky);
 	}
 
+	// Effective cloud shadow strength on atmospheric air (vs opaque ground): in a broken cloud field (deckShare -> 0),
+	// finite-width shadow columns receive 3D lateral multi-scattered sunlight from surrounding sunlit air (anisotropic
+	// circumsolar aureole omitted by 1D independent-column ray-marching; cf. UE 5.6 SkyAtmosphere.usf
+	// CloudShadowOnAtmosphereStrength and RDR2 SIGGRAPH 2019). Estimate kBrokenAtmShadow = 0.82 (calibrated against
+	// golden_lining_sunrise.jpg to lift overly dark circumsolar shadow pockets while preserving crisp ray contrast),
+	// smoothly ramping to 1.0 as the deck closes (deckShare -> 1) so heavy broken decks cast dramatic overhead shafts
+	// and closed overcast retains full occlusion.
+	float AtmosphereCloudShadowStrength(float a_strength, float a_deckShare)
+	{
+		return saturate(a_strength) * lerp(0.82, 1.0, saturate(a_deckShare));
+	}
+
+	// Conservative multi-scattered diffuse sunlight passing forward through a broken water cloud of delta-M peak-free
+	// optical depth a_peakFreeTau (Eddington two-stream slab passage, Joseph, Wiscombe & Weinman 1976; Bohren 1987:
+	// 1 / (1 + 0.75 * (1 - g_c) * tau) - exp(-tau') with g_c = 0.85 and peak-free share w_D = 0.4982 from CloudDeck.h,
+	// giving 0.75 * 0.15 / 0.4982 = 0.2258). Scaled by a_strength * (1 - a_deckShare) so it vanishes smoothly into
+	// DeckUnder's diffuse skylight under a closed overcast deck without double-counting, and vanishes at tau = 0.
+	float CloudDiffuseTransmission(float a_peakFreeTau, float a_strength, float a_deckShare)
+	{
+		if (a_peakFreeTau <= 1e-4)
+			return 0.0;
+		const float slab = 1.0 / (1.0 + 0.2258 * a_peakFreeTau);
+		return max(slab - exp(-a_peakFreeTau), 0.0) * saturate(a_strength) * (1.0 - saturate(a_deckShare));
+	}
+
 	float HenyeyGreenstein(float a_g, float a_cos)
 	{
 		const float g2 = a_g * a_g;
@@ -161,17 +186,24 @@ namespace Atmosphere
 	// its ambient (FogAmbient). With the match the sunward fog outshone the sunlit ground (W0.3 item 4, w03e_fog: the
 	// valley washed out at 16:30, the forest glowing red at 19:15), as Unreal's volumetric fog follows its lights too.
 	float3 FogLight(Frame a_frame, float3 a_view, float3 a_sunTransmittance, float3 a_moonTransmittance, float a_cloudShadow, float a_moonCloudShadow, float a_shadow,
-		float3 a_ambient, LayerPoint a_layer, float3 a_groundAlbedo)
+		float3 a_ambient, LayerPoint a_layer, float3 a_groundAlbedo, float a_cloudDiffuse = 0.0)
 	{
 		const float2 scattering = FogScattering(a_frame, a_layer.droplets);
 		const float g = a_frame.fogLayer.z;
 		const float sunCos = dot(a_view, a_frame.skySun), moonCos = dot(a_view, a_frame.moonDirection);
 		// The ground's sunlight, as the surfaces take it, at normal incidence.
-		const float3 sunBeam = a_frame.sunIlluminance * a_sunTransmittance * a_cloudShadow;
+		const float3 sunUnshadowed = a_frame.sunIlluminance * a_sunTransmittance;
+		const float3 sunBeam = sunUnshadowed * a_cloudShadow;
 		const float3 moonBeam = a_frame.moonIlluminance * a_moonTransmittance * a_moonCloudShadow;
 		const float3 sunPass = SlabPassage(a_layer.above, g, a_frame.skySun.z);
 		const float3 moonPass = SlabPassage(a_layer.above, g, a_frame.moonDirection.z);
-		const float3 beams = sunBeam * sunPass.x * FogPhase(a_frame, a_layer.droplets, sunCos) + moonBeam * moonPass.x * FogPhase(a_frame, a_layer.droplets, moonCos);
+		// Conservative multi-scattered sunlight exiting a backlit broken cloud (CloudDiffuseTransmission) broadens its
+		// angular lobe by the van de Hulst (1980) HG convolution semigroup: aerosol g * cloud multi-scatter g^4 (0.85^4 = 0.522).
+		const float3 cloudGlow = a_cloudDiffuse > 0.0 ?
+		                             sunUnshadowed * a_cloudDiffuse * sunPass.x * scattering.x * HenyeyGreenstein(scattering.y * 0.522, sunCos) :
+		                             0.0;
+		const float3 beams = sunBeam * sunPass.x * FogPhase(a_frame, a_layer.droplets, sunCos) + cloudGlow +
+		                     moonBeam * moonPass.x * FogPhase(a_frame, a_layer.droplets, moonCos);
 		// The beams' light the droplets scatter through, on a level surface; about the point its mean radiance is half of
 		// (1 + A) of it and its first moment's z a quarter of (1 - A) (FO4 radiance carries pi).
 		const float3 down = sunBeam * saturate(a_frame.skySun.z) * sunPass.y + moonBeam * saturate(a_frame.moonDirection.z) * moonPass.y;

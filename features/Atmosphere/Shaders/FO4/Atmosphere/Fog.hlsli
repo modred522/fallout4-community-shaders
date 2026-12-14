@@ -20,6 +20,8 @@ Texture3D<float4> AtmosphereAerial : register(t94);
 Texture2D<float4> AtmosphereAmbient : register(t95);
 Texture3D<float4> AtmosphereFroxel : register(t96);
 TextureCube<float4> AtmosphereSkyFog : register(t97);
+Texture3D<float4> AtmosphereFarFog : register(t104);
+Texture2D<float4> AtmosphereSkyShadow : register(t105);
 
 namespace Atmosphere
 {
@@ -48,6 +50,11 @@ namespace Atmosphere
 	bool FroxelActive()
 	{
 		return FogActive() && CurrentFrame().froxelValid;
+	}
+
+	bool FarShaftsActive()
+	{
+		return FroxelActive() && CurrentFrame().farShaftsValid;
 	}
 
 	// The screen volumes follow the main camera; other views (the sky reflection cube, water reflections) read the
@@ -172,17 +179,38 @@ namespace Atmosphere
 			}
 			float beyond = 1.0;
 			float3 beyondLight = 0.0;
-			if (distance > range) {
+			const float kept = f.authoredShare;
+			const bool farShafts = f.farShaftsValid && distance > range;
+			const float analyticStart = farShafts ? f.aerialDistance : range;
+			float shaftsTransmittance = 1.0;
+			if (farShafts) {
+				const float farDist = min(distance, f.aerialDistance);
+				const float4 farVol = SampleSliced(AtmosphereFarFog, a_uv, farDist, f.aerialDistance);
+				beyond = farVol.a;
+				beyondLight = farVol.rgb * (1.0 - kept);
+				if (!a_overSky) {
+					const float veilTail = max(FogVeilDepth(f, farDist) - FogVeilDepth(f, range), 0.0);
+					if (veilTail > 1e-5) {
+						const float tailT = exp(-veilTail);
+						beyondLight *= tailT;
+						beyond *= tailT;
+					}
+				}
+				shaftsTransmittance = beyond;
+			}
+			if (distance > analyticStart) {
 				float total, start;
 				float3 totalLight, startLight;
 				HeightFog(a_offset, a_authored, a_overSky, false, total, totalLight);
-				HeightFog(a_offset * (range / distance), a_authored, a_overSky, false, start, startLight);
-				beyond = saturate(total / max(start, 1e-4));
-				beyondLight = (1.0 - beyond) * totalLight / max(1.0 - total, 1e-4);
+				HeightFog(a_offset * (analyticStart / distance), a_authored, a_overSky, false, start, startLight);
+				const float tail = saturate(total / max(start, 1e-4));
+				const float3 tailLight = (1.0 - tail) * totalLight / max(1.0 - total, 1e-4);
+				beyondLight += tailLight * beyond;
+				beyond *= tail;
 			}
 			a_transmittance = beyond * volTransmittance;
 			// The volume carries the physical share and the local lights; the authored share fills its extinction.
-			a_inscatter = beyondLight * volTransmittance + volInscatter + f.authoredShare * a_authored * (1.0 - volTransmittance);
+			a_inscatter = beyondLight * volTransmittance + volInscatter + kept * a_authored * (1.0 - volTransmittance * shaftsTransmittance);
 			// FogMaxOpacity caps the haze+veil share; the physical water-droplet fog layer (FogLayer) attenuates past it.
 			const float layerLength = a_overSky ? min(distance, FogLayerSkyDistance(f, view)) : distance;
 			const float layerTransmittance = exp(-FogLayerPathDepth(f, layerLength, view.z * layerLength));

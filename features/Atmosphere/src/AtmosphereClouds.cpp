@@ -67,18 +67,20 @@ namespace cs::features
 		}
 	}
 
-	// The volumetric clouds' frame: the weather's coverage and type, the layer from the settings, the wind's drift.
-	void Atmosphere::RenderClouds()
+	// Builds this frame's volumetric cloud inputs once (advancing wind and UDS phase state), shared by BeerShadowMap and Trace.
+	std::optional<atmosphere::CloudFrameInputs> Atmosphere::PrepareCloudInputs(UINT& a_width, UINT& a_height)
 	{
+		a_width = 0;
+		a_height = 0;
 		if (!_volumetricClouds)
-			return;
+			return std::nullopt;
 		auto* context = cs::engine::GetImmediateContext();
 		auto* texture = cs::engine::GetRenderTargetTexture(RE::BSGraphics::RenderTargetID::kMain);
 		const auto camera = cs::engine::GetCapturedWorldCameraRecord();
 		if (!_settings.volumetricClouds || !_produced.load(std::memory_order_acquire) || _inputs.interior || !_transmittance || !_ambient || !context || !texture || !camera) {
 			_volumetricClouds->Invalidate();
 			_cloudLayersReplaced.store(0.0f, std::memory_order_relaxed);
-			return;
+			return std::nullopt;
 		}
 		const auto* timer = RE::BSTimer::GetSingleton();
 		const float delta = timer ? (std::max)(timer->realTimeDelta, 0.0f) : 0.0f;
@@ -121,6 +123,8 @@ namespace cs::features
 		}
 		D3D11_TEXTURE2D_DESC desc{};
 		texture->GetDesc(&desc);
+		a_width = desc.Width;
+		a_height = desc.Height;
 		const auto origin = cs::engine::CameraWorldOrigin(*camera);
 		atmosphere::CloudFrameInputs inputs;
 		inputs.coverage = std::clamp(_inputs.cloudCoverage * _settings.cloudCoverage, 0.0f, 1.0f);
@@ -183,32 +187,88 @@ namespace cs::features
 		inputs.beamShare = atmosphere::deck::kDropletPeakFree;
 		// The clouds' own counter: the froxels' only advances while the volumetric light runs.
 		inputs.frame = _cloudFrame++;
+		return inputs;
+	}
+
+	// The volumetric clouds' frame: the weather's coverage and type, the layer from the settings, the wind's drift.
+	void Atmosphere::RenderClouds(const atmosphere::CloudFrameInputs* a_prepared, UINT a_width, UINT a_height)
+	{
+		if (!_volumetricClouds)
+			return;
+		auto* context = cs::engine::GetImmediateContext();
+		if (!context)
+			return;
+		std::optional<atmosphere::CloudFrameInputs> owned;
+		const atmosphere::CloudFrameInputs* inputs = a_prepared;
+		UINT width = a_width, height = a_height;
+		if (!inputs) {
+			owned = PrepareCloudInputs(width, height);
+			if (!owned)
+				return;
+			inputs = &*owned;
+		}
 		const auto consumers = GetConsumerViews(false);
 		const atmosphere::CloudAtmosphereViews views{ .transmittance = _transmittance->srv.get(),
 			.ambient = _ambient->srv.get(),
 			.skyView = consumers.sky[1],
 			.aerial = consumers.sky[2],
 			.froxel = consumers.froxel[0],
-			.skyFog = consumers.froxel[1] };
-		const bool traced = _volumetricClouds->Trace(context, inputs, views, desc.Width, desc.Height);
+			.skyFog = consumers.froxel[1],
+			.farFog = consumers.shafts[0],
+			.skyShadow = consumers.shafts[1] };
+		const bool traced = _volumetricClouds->Trace(context, *inputs, views, width, height);
 		// The moon's mask writes depth just short of 1 over its disc; while it cannot be on screen, the depth as drawn tells
 		// the composite the surfaces alone (the copy costs 0.07 ms at 4K).
 		if (traced && _inputs.moonVisible && MoonInView(_inputs.moonDir, _inputs.moonRadius))
 			_volumetricClouds->SnapshotDepth(context);
-		_cloudLayersReplaced.store(traced && _settings.cloudReplaceLayers ? inputs.opacity : 0.0f, std::memory_order_relaxed);
+		_cloudLayersReplaced.store(traced && _settings.cloudReplaceLayers ? inputs->opacity : 0.0f, std::memory_order_relaxed);
 	}
 
-	// The map follows the camera on a grid of 1/16 of its extent; a move redraws it whole, otherwise the provider
-	// refreshes one slice a frame (the clouds drift and the sun moves slowly).
+	// Builds the light-space orthographic 3-channel Beer Shadow Map (UE 5.6 VolumetricCloud.usf) snapped to integer
+	// light-space texels so walking does not shimmer shaft edges.
+	void Atmosphere::UpdateBeerShadowMap(ID3D11DeviceContext* a_context, const atmosphere::CloudFrameInputs* a_inputs)
+	{
+		_bsmValid = false;
+		if (!_beerShadowCB)
+			return;
+		const auto& sunRow = _params[ATMOSPHERE_ROW_SKY_SUN];
+		const float sunLen = std::sqrt(sunRow.x * sunRow.x + sunRow.y * sunRow.y + sunRow.z * sunRow.z);
+		const bool canCast = _settings.cloudShadows && !_inputs.interior && _volumetricClouds && a_inputs && a_inputs->opacity > 0.0f &&
+		                     sunLen > 0.5f && (sunRow.z / sunLen) > 0.005f;
+		auto* device = cs::engine::GetDevice();
+		if (!canCast || !device || !EnsureShaftResources(device)) {
+			_beerShadowCB->Update(BeerShadowCB{});
+			return;
+		}
+		const DirectX::XMFLOAT3 L{ sunRow.x / sunLen, sunRow.y / sunLen, sunRow.z / sunLen };
+		const DirectX::XMFLOAT3 refUp = std::abs(L.z) < 0.99f ? DirectX::XMFLOAT3{ 0.0f, 0.0f, 1.0f } : DirectX::XMFLOAT3{ 0.0f, 1.0f, 0.0f };
+		// Right = normalize(cross(refUp, L)), Up = cross(L, Right).
+		DirectX::XMFLOAT3 R{ refUp.y * L.z - refUp.z * L.y, refUp.z * L.x - refUp.x * L.z, refUp.x * L.y - refUp.y * L.x };
+		const float rLen = std::sqrt(R.x * R.x + R.y * R.y + R.z * R.z);
+		R = { R.x / rLen, R.y / rLen, R.z / rLen };
+		const DirectX::XMFLOAT3 U{ L.y * R.z - L.z * R.y, L.z * R.x - L.x * R.z, L.x * R.y - L.y * R.x };
+		const DirectX::XMFLOAT3 camKm{ a_inputs->cameraX, a_inputs->cameraY, (std::max)(a_inputs->cameraZ, 0.0f) };
+		const float texel = kBsmExtentKm / static_cast<float>(kBsmSize);
+		const float camR = Dot(camKm, R), camU = Dot(camKm, U);
+		const float dR = std::round(camR / texel) * texel - camR;
+		const float dU = std::round(camU / texel) * texel - camU;
+		const BeerShadowCB cb{
+			.anchor = { R.x * dR + U.x * dU, R.y * dR + U.y * dU, R.z * dR + U.z * dU, kBsmNearDistKm },
+			.right = { R.x, R.y, R.z, kBsmExtentKm },
+			.up = { U.x, U.y, U.z, static_cast<float>(kBsmSize) },
+			.light = { L.x, L.y, L.z, kBsmFarDepthKm }
+		};
+		_beerShadowCB->Update(cb);
+		_bsmValid = _volumetricClouds->RenderBeerShadowMap(a_context, *a_inputs, _beerShadowCB->CB(), _beerShadowMap->uav.get(), kBsmSize);
+		if (!_bsmValid)
+			_beerShadowCB->Update(BeerShadowCB{});
+	}
+
+	// World-anchored 2D cloud-layer shadow map fallback (used only when volumetric clouds are off; volumetric clouds cast
+	// directly through the light-space Beer Shadow Map in UpdateBeerShadowMap).
 	void Atmosphere::UpdateCloudMap(ID3D11DeviceContext* a_context)
 	{
-		// The volumetric clouds write the map when they traced this frame; the 2D layers' provider otherwise.
-		const bool volumetric = _volumetricClouds && _volumetricClouds->Traced();
-		if (volumetric != _cloudMapVolumetric) {
-			_cloudMapVolumetric = volumetric;
-			_cloudMapValid = false;
-		}
-		if (!_settings.cloudShadows || _inputs.interior || !_cloudMap || (!volumetric && (!_cloudProvider || !_cloudProvider->Available()))) {
+		if (!_settings.cloudShadows || _inputs.interior || !_cloudMap || !_cloudProvider || !_cloudProvider->Available()) {
 			_cloudMapReady.store(false, std::memory_order_release);
 			_cloudMapValid = false;
 			return;
@@ -221,7 +281,7 @@ namespace cs::features
 		const float originX = std::round(origin.x / snap) * snap;
 		const float originY = std::round(origin.y / snap) * snap;
 		const bool moved = !_cloudMapValid || originX != _cloudOriginX || originY != _cloudOriginY;
-		_cloudTask.slices = volumetric ? 4u : (std::max)(_cloudProvider->ShadowSlices(), 1u);
+		_cloudTask.slices = (std::max)(_cloudProvider->ShadowSlices(), 1u);
 		if (moved)
 			at::FrameScheduler::Invalidate(_cloudTask);
 		if (!_scheduler.Due(_cloudTask))
@@ -231,19 +291,12 @@ namespace cs::features
 		cs::render::annotation::ScopedEvent event("Atmosphere::CloudShadowMap");
 		const UINT rowsPerSlice = Groups(kCloudMapSize, _cloudTask.slices);
 		if (moved) {
-			if (volumetric)
-				_volumetricClouds->RenderShadowSlice(a_context, view, 0, kCloudMapSize);
-			else
-				_cloudProvider->RenderShadowSlice(a_context, view, 0, kCloudMapSize);
+			_cloudProvider->RenderShadowSlice(a_context, view, 0, kCloudMapSize);
 		} else {
 			const UINT slice = _scheduler.Slice(_cloudTask);
 			const UINT first = slice * rowsPerSlice;
-			if (first < kCloudMapSize) {
-				if (volumetric)
-					_volumetricClouds->RenderShadowSlice(a_context, view, first, (std::min)(rowsPerSlice, kCloudMapSize - first));
-				else
-					_cloudProvider->RenderShadowSlice(a_context, view, first, (std::min)(rowsPerSlice, kCloudMapSize - first));
-			}
+			if (first < kCloudMapSize)
+				_cloudProvider->RenderShadowSlice(a_context, view, first, (std::min)(rowsPerSlice, kCloudMapSize - first));
 		}
 		_cloudOriginX = originX;
 		_cloudOriginY = originY;
