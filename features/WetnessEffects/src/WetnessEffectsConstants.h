@@ -45,6 +45,64 @@ namespace cs::features::wetness
 
 	inline constexpr std::uint32_t kMaxRainInstances = 72000u;
 
+	// GPU constant buffer matching FO4/WetnessEffects/RainSplashes.hlsl (224 bytes, 16-byte aligned).
+	struct alignas(16) RainSplashesConstants
+	{
+		float viewport[4]{};            // xy main viewport (px), zw 1 / main viewport (px)
+		float gridDims[4]{};            // xy coarse spawn grid (320x180), zw 1 / gridDims
+		std::int32_t camCellBase[4]{};  // xyz floor(camWorldM), w maxInstances
+		float camCellFrac[4]{};         // xyz frac(camWorldM) [0..1), w unitsToM (1/70)
+		float camPosMod100[4]{};        // xyz camWorldM mod 100 m (for 3D glimmer/gust & scale mask), w hasRainOcclusion (0/1)
+		float rainVel[4]{};             // xyz raindrop world velocity (m/s), w rainIntensity [0..1]
+		float splashParams[4]{};        // x spawnProb [0..1], y opacityScale, z splashScale, w gustBreakup [0..1]
+		float opticalParams[4]{};       // x backlightScale, y glimmerScale, z simTimeSec, w hasLocalLights (0/1)
+		float atmoFlags[4]{};           // x hasAtmosphere (0/1), y hasAtmosphereFog (0/1), z hasGBufferNormal (0/1), w hasSceneStencil (0/1)
+		float occRow0[4]{};             // RE::Precipitation::GetOcclusionMatrix() row 0
+		float occRow1[4]{};             // row 1
+		float occRow2[4]{};             // row 2
+		float splashRanges[4]{};        // x nearMaxM, y midMaxM, z farMaxM, w smallMaxM
+		float splashTuning[4]{};        // x densityScale, y hasGBufferAmbient (0/1), z unused, w unused
+	};
+	static_assert(sizeof(RainSplashesConstants) == 224);
+	static_assert(offsetof(RainSplashesConstants, viewport) == 0);
+	static_assert(offsetof(RainSplashesConstants, gridDims) == 16);
+	static_assert(offsetof(RainSplashesConstants, camCellBase) == 32);
+	static_assert(offsetof(RainSplashesConstants, camCellFrac) == 48);
+	static_assert(offsetof(RainSplashesConstants, camPosMod100) == 64);
+	static_assert(offsetof(RainSplashesConstants, rainVel) == 80);
+	static_assert(offsetof(RainSplashesConstants, splashParams) == 96);
+	static_assert(offsetof(RainSplashesConstants, opticalParams) == 112);
+	static_assert(offsetof(RainSplashesConstants, atmoFlags) == 128);
+	static_assert(offsetof(RainSplashesConstants, occRow0) == 144);
+	static_assert(offsetof(RainSplashesConstants, occRow1) == 160);
+	static_assert(offsetof(RainSplashesConstants, occRow2) == 176);
+	static_assert(offsetof(RainSplashesConstants, splashRanges) == 192);
+	static_assert(offsetof(RainSplashesConstants, splashTuning) == 208);
+
+	// GPU SplashInstance layout (48 bytes = 3 x float4) matching RainSplashes.hlsl.
+	struct SplashInstanceGPU
+	{
+		float posAndAge[4]{};
+		float normalAndSize[4]{};
+		float meta[4]{};
+	};
+	static_assert(sizeof(SplashInstanceGPU) == 48);
+
+	inline constexpr std::uint32_t kSplashGridW = 320u;
+	inline constexpr std::uint32_t kSplashGridH = 180u;
+	inline constexpr std::uint32_t kMaxSplashInstances = 32768u;
+
+	// Computes smooth per-cell splash spawn probability [0..1] from weather rain intensity and user density.
+	[[nodiscard]] inline float ComputeSplashSpawnProbability(float a_rainIntensity, float a_densityScale) noexcept
+	{
+		if (a_rainIntensity <= 0.002f || a_densityScale <= 0.0f)
+			return 0.0f;
+		const float clampedRain = a_rainIntensity > 1.0f ? 1.0f : a_rainIntensity;
+		const float shaped = 0.06f + 0.94f * clampedRain;
+		const float p = 0.56f * shaped * a_densityScale;
+		return p > 1.0f ? 1.0f : p;
+	}
+
 	// Computes smooth active rain instance count and double-precision wrapped toroidal shell phase [0..1)
 	// (pure C++23 helper for deterministic offline unit testing).
 	[[nodiscard]] inline std::uint32_t ComputeRainInstanceCount(float a_rainIntensity, float a_densityScale) noexcept

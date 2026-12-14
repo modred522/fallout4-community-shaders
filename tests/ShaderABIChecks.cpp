@@ -826,8 +826,42 @@ namespace
 				{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_STREAK_VS", "1" } }, "RainStreaksCB", 0, sizeof(RainStreaksConstants), rain);
 			!error.empty())
 			return error;
-		return CheckPassBuffer(path, a_root, "ps_5_0", "PS_RainStreak",
-			{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_STREAK_PS", "1" } }, "RainStreaksCB", 0, sizeof(RainStreaksConstants), rain);
+		if (auto error = CheckPassBuffer(path, a_root, "ps_5_0", "PS_RainStreak",
+				{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_STREAK_PS", "1" } }, "RainStreaksCB", 0, sizeof(RainStreaksConstants), rain);
+			!error.empty())
+			return error;
+
+		const ABIField splash[]{
+			ABI_AS(RainSplashesConstants, viewport, "Viewport"),
+			ABI_AS(RainSplashesConstants, gridDims, "GridDims"),
+			ABI_AS(RainSplashesConstants, camCellBase, "CamCellBase"),
+			ABI_AS(RainSplashesConstants, camCellFrac, "CamCellFrac"),
+			ABI_AS(RainSplashesConstants, camPosMod100, "CamPosMod100"),
+			ABI_AS(RainSplashesConstants, rainVel, "RainVel"),
+			ABI_AS(RainSplashesConstants, splashParams, "SplashParams"),
+			ABI_AS(RainSplashesConstants, opticalParams, "OpticalParams"),
+			ABI_AS(RainSplashesConstants, atmoFlags, "AtmoFlags"),
+			ABI_AS(RainSplashesConstants, occRow0, "OccRow0"),
+			ABI_AS(RainSplashesConstants, occRow1, "OccRow1"),
+			ABI_AS(RainSplashesConstants, occRow2, "OccRow2"),
+			ABI_AS(RainSplashesConstants, splashRanges, "SplashRanges"),
+			ABI_AS(RainSplashesConstants, splashTuning, "SplashTuning")
+		};
+		const auto splashPath = a_root / "FO4/WetnessEffects/RainSplashes.hlsl";
+		if (auto error = CheckPassBuffer(splashPath, a_root, "cs_5_0", "CS_BuildSplashes",
+				{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_SPLASH_BUILD_CS", "1" } }, "RainSplashesCB", 0, sizeof(RainSplashesConstants), splash);
+			!error.empty())
+			return error;
+		if (auto error = CheckPassBuffer(splashPath, a_root, "cs_5_0", "CS_FinalizeSplashArgs",
+				{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_SPLASH_ARGS_CS", "1" } }, "RainSplashesCB", 0, sizeof(RainSplashesConstants), splash);
+			!error.empty())
+			return error;
+		if (auto error = CheckPassBuffer(splashPath, a_root, "vs_5_0", "VS_RainSplash",
+				{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_SPLASH_VS", "1" } }, "RainSplashesCB", 0, sizeof(RainSplashesConstants), splash);
+			!error.empty())
+			return error;
+		return CheckPassBuffer(splashPath, a_root, "ps_5_0", "PS_RainSplash",
+			{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_SPLASH_PS", "1" } }, "RainSplashesCB", 0, sizeof(RainSplashesConstants), splash);
 	}
 #undef ABI
 #undef ABI_AS

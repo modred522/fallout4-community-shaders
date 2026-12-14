@@ -33,7 +33,7 @@ namespace cs::features
 		std::string GetCategory() const override { return FeatureCategories::kWater; }
 		std::string GetFeatureSummary() const override
 		{
-			return "GPU-instanced physically lit 3D rain streaks (Easy Rain focus/bokeh, 3D glimmer, refractive backlighting, kRainOcclusion roof culling) with future ground splashes, rain curtains and surface wetness.";
+			return "GPU-instanced physically lit 3D rain streaks and world-locked ground/roof/water impact splashes (Easy Rain optics, 3D glimmer, refractive backlighting, kRainOcclusion roof culling, character stencil exclusion) with future rain curtains and surface wetness.";
 		}
 
 		bool Configure(const toml::table& a_config, std::string& a_error) override;
@@ -50,7 +50,12 @@ namespace cs::features
 
 		bool CompileShaders();
 		bool EnsureLazyAssets(ID3D11Device* a_device, ID3D11DeviceContext* a_context);
+		bool EnsureLazySplashAssets(ID3D11Device* a_device, ID3D11DeviceContext* a_context);
+		bool EnsureSplashBuffers(ID3D11Device* a_device);
 		bool EnsureBacklightTarget(ID3D11Device* a_device, UINT a_mainWidth, UINT a_mainHeight);
+		bool EnsurePrepassStencilTarget(ID3D11Device* a_device, UINT a_depthWidth, UINT a_depthHeight);
+		ID3D11ShaderResourceView* ResolveMainStencilSRV(ID3D11Device* a_device);
+		void OnPostDeferredPrePass();
 		void OnPostPrecipitationOcclusion();
 		void OnPreImagespace();
 
@@ -63,18 +68,39 @@ namespace cs::features
 		winrt::com_ptr<ID3D11ComputeShader> _backlightBlurCS;
 		winrt::com_ptr<ID3D11VertexShader> _rainVS;
 		winrt::com_ptr<ID3D11PixelShader> _rainPS;
+		winrt::com_ptr<ID3D11ComputeShader> _splashBuildCS;
+		winrt::com_ptr<ID3D11ComputeShader> _splashArgsCS;
+		winrt::com_ptr<ID3D11ComputeShader> _stencilCopyCS;
+		winrt::com_ptr<ID3D11VertexShader> _splashVS;
+		winrt::com_ptr<ID3D11PixelShader> _splashPS;
 		winrt::com_ptr<ID3D11BlendState> _translucentBlend;
 		winrt::com_ptr<ID3D11RasterizerState> _rasterizer;
 		winrt::com_ptr<ID3D11DepthStencilState> _depthDisabled;
 		winrt::com_ptr<ID3D11SamplerState> _linearWrapSampler;
 		std::unique_ptr<buffer::ConstantBuffer> _cb;
+		std::unique_ptr<buffer::ConstantBuffer> _splashCB;
 
-		// Lazily loaded Easy Rain .uvol assets (0 VRAM while RainStreaks is off or dry).
+		// Lazily loaded Easy Rain .uvol assets (0 VRAM while RainStreaks/RainSplashes are off or dry).
 		winrt::com_ptr<ID3D11ShaderResourceView> _focusSRV;
 		winrt::com_ptr<ID3D11ShaderResourceView> _outfocusSRV;
 		winrt::com_ptr<ID3D11ShaderResourceView> _glimmerSRV;
 		bool _assetsAttempted = false;
 		std::atomic_bool _assetsReady{ false };
+
+		// Lazily loaded Easy Rain Stage B2 splash assets & indirect GPU buffers (0 VRAM while RainSplashes is off or dry).
+		winrt::com_ptr<ID3D11ShaderResourceView> _splashDropletsSRV;
+		winrt::com_ptr<ID3D11ShaderResourceView> _splashScaleSRV;
+		winrt::com_ptr<ID3D11ShaderResourceView> _splashDotSRV;
+		winrt::com_ptr<ID3D11Buffer> _splashInstancesBuf;
+		winrt::com_ptr<ID3D11ShaderResourceView> _splashInstancesSRV;
+		winrt::com_ptr<ID3D11UnorderedAccessView> _splashInstancesUAV;
+		winrt::com_ptr<ID3D11Buffer> _splashCountBuf;
+		winrt::com_ptr<ID3D11ShaderResourceView> _splashCountSRV;
+		winrt::com_ptr<ID3D11Buffer> _splashIndirectBuf;
+		winrt::com_ptr<ID3D11UnorderedAccessView> _splashIndirectUAV;
+		bool _splashAssetsAttempted = false;
+		std::atomic_bool _splashAssetsReady{ false };
+		bool _splashBuffersReady = false;
 
 		// Lazily allocated 1/4-res pre-blurred SceneColor for Easy Rain refractive backlighting.
 		winrt::com_ptr<ID3D11Texture2D> _backlightTex;
@@ -82,6 +108,19 @@ namespace cs::features
 		winrt::com_ptr<ID3D11UnorderedAccessView> _backlightUAV;
 		UINT _backlightW = 0;
 		UINT _backlightH = 0;
+
+		// Cached fallback stencil SRV if the engine did not populate kMain::srViewStencil directly.
+		ID3D11Texture2D* _cachedMainDepthTex = nullptr;
+		winrt::com_ptr<ID3D11ShaderResourceView> _fallbackMainStencilSRV;
+		bool _loggedMainStencil = false;
+
+		// Lazily allocated 1/2-res R8_UINT snapshot of post-DeferredPrePass kMain stencil (before DeferredLights clears it).
+		winrt::com_ptr<ID3D11Texture2D> _prepassStencilTex;
+		winrt::com_ptr<ID3D11ShaderResourceView> _prepassStencilSRV;
+		winrt::com_ptr<ID3D11UnorderedAccessView> _prepassStencilUAV;
+		UINT _prepassStencilW = 0;
+		UINT _prepassStencilH = 0;
+		std::uint32_t _prepassStencilFrame = ~0u;
 
 		// Render-thread continuous toroidal integration state (double precision avoids float jitter far from origin).
 		double _fallTravelM[3]{ 0.0, 0.0, 0.0 };

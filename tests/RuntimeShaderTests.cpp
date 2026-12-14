@@ -171,7 +171,12 @@ namespace
 			{ "FO4/WaterEffects/Debug.hlsl", "ps_5_0", {}, { Toggle("WATER_SUBMERSION_DEBUG", "1") } },
 			{ "FO4/WetnessEffects/RainStreaks.hlsl", "cs_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_BACKLIGHT_CS", "1" } }, {}, "CS_SceneBacklight" },
 			{ "FO4/WetnessEffects/RainStreaks.hlsl", "vs_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_STREAK_VS", "1" } }, {}, "VS_RainStreak" },
-			{ "FO4/WetnessEffects/RainStreaks.hlsl", "ps_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_STREAK_PS", "1" } }, {}, "PS_RainStreak" }
+			{ "FO4/WetnessEffects/RainStreaks.hlsl", "ps_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_STREAK_PS", "1" } }, {}, "PS_RainStreak" },
+			{ "FO4/WetnessEffects/RainSplashes.hlsl", "cs_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_SPLASH_BUILD_CS", "1" } }, {}, "CS_BuildSplashes" },
+			{ "FO4/WetnessEffects/RainSplashes.hlsl", "cs_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_SPLASH_ARGS_CS", "1" } }, {}, "CS_FinalizeSplashArgs" },
+			{ "FO4/WetnessEffects/RainSplashes.hlsl", "cs_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_SPLASH_STENCIL_CS", "1" } }, {}, "CS_CopyPrepassStencil" },
+			{ "FO4/WetnessEffects/RainSplashes.hlsl", "vs_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_SPLASH_VS", "1" } }, {}, "VS_RainSplash" },
+			{ "FO4/WetnessEffects/RainSplashes.hlsl", "ps_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_SPLASH_PS", "1" } }, {}, "PS_RainSplash" }
 		};
 		return shaders;
 	}

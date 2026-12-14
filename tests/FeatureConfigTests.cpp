@@ -938,13 +938,27 @@ size = nan
 	void TestWetnessEffects()
 	{
 		using namespace cs::features::wetness;
-		// Stage B1 RainStreaks signed off default-on (2026-12-14 w6_b1_rain_streaks).
+		// Stage B1 RainStreaks signed off default-on; Stage B2 RainSplashes stays OFF until sign-off.
 		const Settings defaults{};
 		CHECK(defaults.rainStreaks);
+		CHECK(defaults.rainSplashes);
 		CHECK(defaults.rainDensity == 1.0f);
 		CHECK(defaults.rainOpacity == 1.0f);
 		CHECK(defaults.rainBacklight == 1.0f);
 		CHECK(defaults.rainGlimmer == 1.0f);
+		CHECK(defaults.splashDensity == 1.0f);
+		CHECK(defaults.splashOpacity == 1.0f);
+		CHECK(defaults.splashScale == 1.0f);
+
+		// Splash spawn probability must be zero when dry or density=0, ramp monotonically, and clamp at 1.
+		CHECK(ComputeSplashSpawnProbability(0.0f, 1.0f) == 0.0f);
+		CHECK(ComputeSplashSpawnProbability(0.001f, 1.0f) == 0.0f);
+		CHECK(ComputeSplashSpawnProbability(0.8f, 0.0f) == 0.0f);
+		const float spDrizzle = ComputeSplashSpawnProbability(0.15f, 1.0f);
+		const float spHeavy = ComputeSplashSpawnProbability(1.0f, 1.0f);
+		CHECK(spDrizzle > 0.1f && spDrizzle < spHeavy);
+		CHECK(spHeavy > 0.5f && spHeavy <= 1.0f);
+		CHECK(ComputeSplashSpawnProbability(1.0f, 3.0f) == 1.0f);
 
 		// Instance count must be zero when dry or density=0, ramp monotonically with intensity, and cap cleanly.
 		CHECK(ComputeRainInstanceCount(0.0f, 1.0f) == 0u);
