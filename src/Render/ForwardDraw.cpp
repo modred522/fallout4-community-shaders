@@ -3,6 +3,7 @@
 #include "Feature.h"
 #include "PCH.h"
 #include "Render/Engine.h"
+#include "Render/RenderHooks.h"
 #include "Render/RuntimeCallback.h"
 #include "Render/ShaderInjection.h"
 #include "Render/ShaderObservers.h"
@@ -64,7 +65,7 @@ namespace cs::render::forward_draw
 				default:
 					break;
 				}
-				if (engine::GetSkyReflectionCubeCapture())
+				if (engine::GetSkyReflectionCubeCapture() || engine::IsInWaterUpdate())
 					flags |= kInReflection;
 			});
 			t_skyFlags = flags;

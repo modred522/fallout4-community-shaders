@@ -1,14 +1,161 @@
 # Far Harbor's weathers (DLCCoast.esm).
+# Cool North Atlantic / Maine island maritime atmosphere (OPAC clean maritime aerosol, Hess, Koepke & Schult 1998:
+# large sea-salt/water droplets -> near-neutral Angstrom 0.12-0.20, high single-scattering albedo 0.98-0.99, g 0.77-0.82).
+# Note: FarHarborClimate's vanilla clear reference (DLC03_ClearWeather) has sigma0 = 3.832/km (~10x Commonwealth), so
+# Visibility / FogReach / HazeTop are set explicitly so coastal mist hugs the pines and shoreline without erasing the sky
+# dome or collapsing DLC03_RainWeather into an opaque 20.8/km wall.
 
 [pack]
 requires = "DLCCoast.esm"
 
+# ---------------------------------------------------------------------------
+# DLC03_ClearWeather: cool Maine island maritime break with crisp sea-air cumulus over coastal mist
+# ---------------------------------------------------------------------------
 [weathers."0x009962~DLCCoast.esm"] # DLC03_ClearWeather
 inherit = "fair"
+
+[weathers."0x009962~DLCCoast.esm".description]
+LowCoverage = 0.26
+LowBase = 1.35
+LowThickness = 1.8
+LowDensity = 175.0
+MiddleCoverage = 0.15
+MiddleOpticalDepth = 1.4
+HighCoverage = 0.30
+HighOpticalDepth = 0.55
+Visibility = 3.2
+VisibilityNight = 2.8
+FogMist = 0.22
+FogMistNight = 0.28
+FogMaxOpacity = 0.88
+FogMaxOpacityNight = 0.90
+FogReach = 1.8
+FogReachNight = 1.6
+HazeTop = 0.20
+HazeTopNight = 0.20
+AerosolAlbedo = 0.99
+AerosolAsymmetry = 0.77
+AerosolAngstrom = 0.18
+
+[weathers."0x009962~DLCCoast.esm".atmosphere]
+Haze = 0.92
+FogDensity = 0.90
+CloudErosion = 1.28
+CloudWisps = 0.28
+CloudFloorVariation = 0.65
+CloudMacroVariation = 0.22
+CloudEvolution = 1.15
+CloudAmbient = 0.90
+CloudAmbientAO = 0.46
+
+[weathers."0x009962~DLCCoast.esm".postprocessing]
+Temperature = 64.4
+Contrast = 1.02
+Saturation = 0.99
+Vibrance = 1.03
+ShadowsGain = [0.992, 0.998, 1.008]
+HighlightsGain = [1.004, 1.002, 1.000]
+BloomIntensity = 0.0055
+GlareStrength = 0.24
+
+# ---------------------------------------------------------------------------
+# DLC03_ClearWeatherFast: brisk coastal clearing between fog/rain fronts
+# ---------------------------------------------------------------------------
 [weathers."0x045F6F~DLCCoast.esm"] # DLC03_ClearWeatherFast
 inherit = "fair"
+
+[weathers."0x045F6F~DLCCoast.esm".description]
+LowCoverage = 0.22
+LowBase = 1.40
+LowThickness = 1.7
+LowDensity = 170.0
+MiddleCoverage = 0.12
+HighCoverage = 0.35
+HighOpticalDepth = 0.55
+Visibility = 3.5
+VisibilityNight = 3.0
+FogMist = 0.20
+FogMistNight = 0.26
+FogMaxOpacity = 0.86
+FogMaxOpacityNight = 0.88
+FogReach = 1.6
+FogReachNight = 1.5
+HazeTop = 0.20
+HazeTopNight = 0.20
+AerosolAlbedo = 0.99
+AerosolAsymmetry = 0.77
+AerosolAngstrom = 0.20
+
+[weathers."0x045F6F~DLCCoast.esm".atmosphere]
+Haze = 0.90
+FogDensity = 0.88
+CloudErosion = 1.32
+CloudWisps = 0.30
+CloudFloorVariation = 0.60
+CloudMacroVariation = 0.22
+CloudEvolution = 1.35
+CloudAmbient = 0.90
+CloudAmbientAO = 0.44
+
+[weathers."0x045F6F~DLCCoast.esm".postprocessing]
+Temperature = 64.6
+Contrast = 1.02
+Saturation = 0.99
+Vibrance = 1.03
+ShadowsGain = [0.992, 0.998, 1.008]
+HighlightsGain = [1.004, 1.002, 1.000]
+BloomIntensity = 0.0055
+GlareStrength = 0.24
+
+# ---------------------------------------------------------------------------
+# DLC03_RainWeather: heavy North Atlantic coastal rain squall & sea-mist deck
+# ---------------------------------------------------------------------------
 [weathers."0x0074FA~DLCCoast.esm"] # DLC03_RainWeather
 inherit = "rain"
+
+[weathers."0x0074FA~DLCCoast.esm".description]
+LowCoverage = 0.96
+LowBase = 0.85
+LowThickness = 2.6
+LowDensity = 230.0
+Visibility = 1.4
+VisibilityNight = 1.2
+FogMist = 0.22
+FogMistNight = 0.30
+FogMaxOpacity = 0.90
+FogMaxOpacityNight = 0.92
+FogReach = 1.4
+FogReachNight = 1.2
+HazeTop = 0.24
+HazeTopNight = 0.24
+FogLayerExtinction = 0.35
+FogLayerDepth = 0.30
+AerosolAlbedo = 0.98
+AerosolAsymmetry = 0.82
+AerosolAngstrom = 0.12
+
+[weathers."0x0074FA~DLCCoast.esm".atmosphere]
+Haze = 1.10
+FogDensity = 0.92
+VolumetricNoise = 0.45
+CloudErosion = 0.88
+CloudWisps = 0.16
+CloudFloorVariation = 1.35
+CloudMacroVariation = 0.16
+CloudEvolution = 1.55
+CloudAmbient = 0.82
+CloudAmbientAO = 0.58
+CloudDeepTint = 0.12
+
+[weathers."0x0074FA~DLCCoast.esm".postprocessing]
+Temperature = 63.6
+Contrast = 1.03
+Saturation = 0.92
+Vibrance = 1.00
+ShadowsGain = [0.992, 0.998, 1.008]
+BloomIntensity = 0.0075
+GlareStrength = 0.06
+
 [weathers."0x0074F5~DLCCoast.esm"] # DLC03_RadMistWeather
 inherit = "keep_layers"
 [weathers."0x05D0C4~DLCCoast.esm"] # dlc03_radmistweatherFast

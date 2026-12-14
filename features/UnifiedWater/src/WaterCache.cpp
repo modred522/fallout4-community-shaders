@@ -102,6 +102,7 @@ namespace cs::features::unified_water
 			if (file)
 				add(file->GetFilename());
 		add(Plugin::VERSION.string());
+		add("WTC2");
 		std::error_code ec;
 		std::filesystem::create_directories(Path(), ec);
 		const auto path = Path() / "UWLoadOrder.hash";
@@ -140,11 +141,13 @@ namespace cs::features::unified_water
 	{
 		auto cache = std::make_shared<RuntimeCache>();
 		cache->bounds = a_header.bounds;
+		cache->originX = a_header.originX;
+		cache->originY = a_header.originY;
 		cache->instructions.resize(4);
 		for (std::uint32_t lodIndex = 0; lodIndex < 4; ++lodIndex) {
 			const auto level = 1 << (lodIndex + 2);
-			const auto width = GetLODCoord(level, a_header.bounds.maxX) - GetLODCoord(level, a_header.bounds.minX) + 1;
-			const auto height = GetLODCoord(level, a_header.bounds.maxY) - GetLODCoord(level, a_header.bounds.minY) + 1;
+			const auto width = GetLODCoord(level, a_header.bounds.maxX, a_header.originX) - GetLODCoord(level, a_header.bounds.minX, a_header.originX) + 1;
+			const auto height = GetLODCoord(level, a_header.bounds.maxY, a_header.originY) - GetLODCoord(level, a_header.bounds.minY, a_header.originY) + 1;
 			if (width <= 0 || height <= 0)
 				continue;
 			cache->instructions[lodIndex].resize(static_cast<std::size_t>(width) * height);
@@ -166,11 +169,11 @@ namespace cs::features::unified_water
 				continue;
 			instruction.form.ptr = form;
 			const auto level = static_cast<std::int32_t>(instruction.lodLevel);
-			const auto minX = GetLODCoord(level, a_header.bounds.minX);
-			const auto minY = GetLODCoord(level, a_header.bounds.minY);
-			const auto width = GetLODCoord(level, a_header.bounds.maxX) - minX + 1;
-			const auto x = GetLODCoord(level, instruction.x) - minX;
-			const auto y = GetLODCoord(level, instruction.y) - minY;
+			const auto minX = GetLODCoord(level, a_header.bounds.minX, a_header.originX);
+			const auto minY = GetLODCoord(level, a_header.bounds.minY, a_header.originY);
+			const auto width = GetLODCoord(level, a_header.bounds.maxX, a_header.originX) - minX + 1;
+			const auto x = GetLODCoord(level, instruction.x, a_header.originX) - minX;
+			const auto y = GetLODCoord(level, instruction.y, a_header.originY) - minY;
 			auto& chunks = cache->instructions[std::countr_zero(instruction.lodLevel) - 2];
 			const auto index = y * width + x;
 			if (x >= 0 && x < width && y >= 0 && index >= 0 && static_cast<std::size_t>(index) < chunks.size())
@@ -184,11 +187,11 @@ namespace cs::features::unified_water
 		if (!std::has_single_bit(a_level) || a_level < 4 || a_level > 32)
 			return nullptr;
 		const auto level = static_cast<std::int32_t>(a_level);
-		const auto minX = GetLODCoord(level, bounds.minX);
-		const auto minY = GetLODCoord(level, bounds.minY);
-		const auto width = GetLODCoord(level, bounds.maxX) - minX + 1;
-		const auto x = GetLODCoord(level, a_x) - minX;
-		const auto y = GetLODCoord(level, a_y) - minY;
+		const auto minX = GetLODCoord(level, bounds.minX, originX);
+		const auto minY = GetLODCoord(level, bounds.minY, originY);
+		const auto width = GetLODCoord(level, bounds.maxX, originX) - minX + 1;
+		const auto x = GetLODCoord(level, a_x, originX) - minX;
+		const auto y = GetLODCoord(level, a_y, originY) - minY;
 		const auto index = y * width + x;
 		const auto& chunks = instructions[std::countr_zero(a_level) - 2];
 		if (x < 0 || x >= width || y < 0 || index < 0 || static_cast<std::size_t>(index) >= chunks.size())
@@ -247,7 +250,9 @@ namespace cs::features::unified_water
 			header.height = header.bounds.maxY - header.bounds.minY + 1;
 			if (header.width <= 0 || header.height <= 0 || header.width > 512 || header.height > 512)
 				continue;
+			const bool hasOrigin = engine::water::ReadTerrainLODOrigin(world, header.originX, header.originY);
 			snapshot.cells.resize(static_cast<std::size_t>(header.width) * header.height);
+			std::size_t waterCells = 0;
 			for (auto y = header.bounds.minY; y <= header.bounds.maxY; ++y) {
 				for (auto x = header.bounds.minX; x <= header.bounds.maxX; ++x) {
 					std::uint32_t formID = 0;
@@ -270,9 +275,13 @@ namespace cs::features::unified_water
 					if (form) {
 						_forms.try_emplace(formID, form);
 						snapshot.cells[(y - header.bounds.minY) * header.width + x - header.bounds.minX] = { water, formID, static_cast<std::uint8_t>(form->flags) };
+						++waterCells;
 					}
 				}
 			}
+			L->info("Water snapshot '{}': bounds=[{}..{}, {}..{}], origin=({}, {}) ({}), waterCells={}",
+				snapshot.name, header.bounds.minX, header.bounds.maxX, header.bounds.minY, header.bounds.maxY,
+				header.originX, header.originY, hasOrigin ? "LOD" : "default", waterCells);
 			_snapshots.push_back(std::move(snapshot));
 		}
 	}
@@ -332,7 +341,8 @@ namespace cs::features::unified_water
 						const auto& snapshot = _snapshots[index];
 						std::vector<Instruction> instructions;
 						for (const auto level : { 4, 8, 16, 32 })
-							GenerateInstructions(level, snapshot.header.bounds, snapshot.cells, instructions);
+							GenerateInstructions(level, snapshot.header.bounds, snapshot.cells, instructions,
+								snapshot.header.originX, snapshot.header.originY);
 						auto header = snapshot.header;
 						header.dataCount = static_cast<std::int32_t>(instructions.size());
 						if (WriteCache(snapshot.name, header, instructions)) {

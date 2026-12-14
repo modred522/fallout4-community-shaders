@@ -1,13 +1,128 @@
 # Nuka-World's weathers (DLCNukaWorld.esm).
+# Arid late-summer western Massachusetts valley (OPAC dry continental & mineral-transported dust:
+# higher cloud bases 1.85-1.90 km, lower Angstrom & iron-oxide albedo in dusty haze, warm convective rain).
 
 [pack]
 requires = "DLCNukaWorld.esm"
 
+# ---------------------------------------------------------------------------
+# DLC04NukaWorldClear: sun-baked arid inland clear sky with high sparse fair clouds
+# ---------------------------------------------------------------------------
 [weathers."0x007E3B~DLCNukaWorld.esm"] # DLC04NukaWorldClear
 inherit = "clear"
-[weathers."0x0367CA~DLCNukaWorld.esm"] # DLC04NukaWorldClearDusty: its dust is the fog's and the imagespace's
+
+[weathers."0x007E3B~DLCNukaWorld.esm".description]
+LowCoverage = 0.10
+LowBase = 1.85
+LowThickness = 1.4
+LowDensity = 160.0
+MiddleCoverage = 0.0
+HighCoverage = 0.32
+HighOpticalDepth = 0.50
+AerosolAlbedo = 0.95
+AerosolAsymmetry = 0.71
+AerosolAngstrom = 1.10
+
+[weathers."0x007E3B~DLCNukaWorld.esm".atmosphere]
+Haze = 0.84
+FogDensity = 0.80
+CloudErosion = 1.42
+CloudWisps = 0.32
+CloudFloorVariation = 0.35
+CloudMacroVariation = 0.16
+CloudEvolution = 0.75
+CloudAmbient = 0.90
+CloudAmbientAO = 0.42
+
+[weathers."0x007E3B~DLCNukaWorld.esm".postprocessing]
+Temperature = 66.2
+Contrast = 1.04
+Saturation = 1.03
+Vibrance = 1.05
+ShadowsGain = [0.992, 0.997, 1.006]
+HighlightsGain = [1.012, 1.004, 0.990]
+BloomIntensity = 0.005
+GlareStrength = 0.28
+
+# ---------------------------------------------------------------------------
+# DLC04NukaWorldClearDusty: warm mineral-dust arid haze (OPAC mineral transported:
+# Angstrom ~0.35, albedo ~0.88 iron-oxide absorption, elevated dry haze)
+# ---------------------------------------------------------------------------
+[weathers."0x0367CA~DLCNukaWorld.esm"] # DLC04NukaWorldClearDusty
 inherit = "clear"
+
+[weathers."0x0367CA~DLCNukaWorld.esm".description]
+LowCoverage = 0.16
+LowBase = 1.90
+LowThickness = 1.3
+LowDensity = 140.0
+MiddleCoverage = 0.08
+MiddleOpticalDepth = 1.1
+HighCoverage = 0.25
+HighOpticalDepth = 0.45
+AerosolAlbedo = 0.88
+AerosolAsymmetry = 0.74
+AerosolAngstrom = 0.35
+
+[weathers."0x0367CA~DLCNukaWorld.esm".atmosphere]
+Haze = 1.38
+FogDensity = 1.08
+CloudErosion = 1.36
+CloudWisps = 0.26
+CloudFloorVariation = 0.40
+CloudMacroVariation = 0.18
+CloudEvolution = 0.90
+CloudAmbient = 0.90
+CloudAmbientAO = 0.44
+
+[weathers."0x0367CA~DLCNukaWorld.esm".postprocessing]
+Temperature = 67.0
+Contrast = 1.03
+Saturation = 1.01
+Vibrance = 1.04
+ShadowsGain = [0.996, 0.996, 1.002]
+HighlightsGain = [1.015, 1.005, 0.985]
+BloomIntensity = 0.0065
+GlareStrength = 0.30
+
+# ---------------------------------------------------------------------------
+# DLC04NukaWorldRain: warm-season convective inland rain shower & towering deck
+# ---------------------------------------------------------------------------
 [weathers."0x030ACD~DLCNukaWorld.esm"] # DLC04NukaWorldRain
 inherit = "rain"
+
+[weathers."0x030ACD~DLCNukaWorld.esm".description]
+LowCoverage = 0.92
+LowBase = 1.10
+LowThickness = 3.2
+LowDensity = 240.0
+FogLayerExtinction = 0.30
+FogLayerDepth = 0.45
+AerosolAlbedo = 0.92
+AerosolAsymmetry = 0.81
+AerosolAngstrom = 0.40
+
+[weathers."0x030ACD~DLCNukaWorld.esm".atmosphere]
+Haze = 1.18
+FogDensity = 1.04
+VolumetricNoise = 0.38
+CloudErosion = 1.05
+CloudWisps = 0.18
+CloudFloorVariation = 1.45
+CloudMacroVariation = 0.18
+CloudEvolution = 1.50
+CloudAmbient = 0.74
+CloudAmbientAO = 0.64
+CloudDeepTint = 0.10
+
+[weathers."0x030ACD~DLCNukaWorld.esm".postprocessing]
+Temperature = 64.4
+Contrast = 1.04
+Saturation = 0.94
+Vibrance = 1.02
+ShadowsGain = [0.994, 0.998, 1.006]
+BloomIntensity = 0.0065
+GlareStrength = 0.07
+
 [weathers."0x030ACE~DLCNukaWorld.esm"] # DLC04NukaWorldDust
 inherit = "keep_layers"

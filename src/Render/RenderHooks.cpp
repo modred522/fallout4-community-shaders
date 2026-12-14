@@ -150,6 +150,7 @@ namespace cs::engine
 		bool g_waterUpdateInstalled = false;
 		bool g_resetStateInstalled = false;
 		bool g_insideDeferredLightsImpl = false;
+		bool g_inWaterUpdate = false;
 
 		// Registration closes when the first render hook runs.
 		const DWORD g_registrationThreadId = ::GetCurrentThreadId();
@@ -505,7 +506,10 @@ namespace cs::engine
 			{
 				MarkRegistrationClosed();
 				Dispatch(g_preWaterUpdate, "Pre water update");
-				original.load(std::memory_order_acquire)(a_cullingProcess);
+				{
+					const ScopedRenderPhase inWater(g_inWaterUpdate);
+					original.load(std::memory_order_acquire)(a_cullingProcess);
+				}
 				Dispatch(g_postWaterUpdate, "Post water update");
 			}
 
@@ -1094,6 +1098,11 @@ namespace cs::engine
 	CS_DEFINE_RENDER_HOOK(RegisterPreSecondDeferredComposite, g_preSecondDeferredComposite)
 	CS_DEFINE_RENDER_HOOK(RegisterPreWaterUpdate, g_preWaterUpdate)
 	CS_DEFINE_RENDER_HOOK(RegisterPostWaterUpdate, g_postWaterUpdate)
+
+	bool IsInWaterUpdate() noexcept
+	{
+		return g_inWaterUpdate;
+	}
 	CS_DEFINE_RENDER_HOOK(RegisterPreCommandBufferReplay, g_preCommandBufferReplay)
 	CS_DEFINE_RENDER_HOOK(RegisterPostCommandBufferReplay, g_postCommandBufferReplay)
 	CS_DEFINE_RENDER_HOOK(RegisterPreShadowLightRender, g_preShadowLightRender[static_cast<std::size_t>(a_kind)], ShadowLightKind a_kind, )

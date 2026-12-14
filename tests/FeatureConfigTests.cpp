@@ -24,6 +24,7 @@
 #include "SubsurfaceScatteringSettings.h"
 #include "TerrainVariationSettings.h"
 #include "VanillaPBRSettings.h"
+#include "WaterTiles.h"
 #include "WhiteBalance.h"
 #include "World/Weather/Analyzer.h"
 #include "World/Weather/Block.h"
@@ -507,6 +508,84 @@ size = nan
 			CHECK(definitions.size() == 2);
 		}
 	}
+
+	// Non-zero terrain LOD origins (e.g. DLC03FarHarbor at (-73, -59), SanctuaryHillsWorld at (-96, -96) with
+	// bounds starting at (-28, -13)) must align chunk buckets to the engine's BGSTerrainManager grid without
+	// crossing chunk boundaries or dropping edge cells.
+	void TestUnifiedWaterTiles()
+	{
+		namespace uw = cs::features::unified_water;
+
+		// Far Harbor origin (-73, -59): LOD32 chunk origins are -73, -41, -9, 23, 55.
+		CHECK(uw::GetLODCoord(32, -73, -73) == 0);
+		CHECK(uw::GetLODCoord(32, -42, -73) == 0);
+		CHECK(uw::GetLODCoord(32, -41, -73) == 1);
+		CHECK(uw::GetLODCoord(32, -9, -73) == 2);
+		CHECK(uw::GetLODCoord(32, 69, -73) == 4);
+		CHECK(uw::GetLODCoord(4, -74, -73) == -1);
+		CHECK(uw::GetLODCoord(4, -77, -73) == -1);
+		CHECK(uw::GetLODCoord(4, -78, -73) == -2);
+
+		// Old "WTCH" headers must fail validation; new "WTC2" headers with valid origins pass.
+		uw::CacheHeader header{};
+		header.bounds = { -73, -59, 69, 78 };
+		header.width = 143;
+		header.height = 138;
+		header.originX = -73;
+		header.originY = -59;
+		header.dataCount = 0;
+		CHECK(uw::IsValidCacheHeader(header, sizeof(header)));
+		auto legacyHeader = header;
+		legacyHeader.label = 0x48435457;
+		CHECK(!uw::IsValidCacheHeader(legacyHeader, sizeof(legacyHeader)));
+
+		// Far Harbor-like offset grid: verify every generated instruction stays inside its origin-aligned chunk
+		// and covers every water cell exactly once per LOD level.
+		{
+			const uw::Bounds bounds{ -73, -59, -30, -20 };
+			const int width = bounds.maxX - bounds.minX + 1;
+			const int height = bounds.maxY - bounds.minY + 1;
+			std::vector<uw::CellData> cells(static_cast<std::size_t>(width) * height, uw::CellData{ 450.0f, 0x18u, 0 });
+			for (const int level : { 4, 8, 16, 32 }) {
+				std::vector<uw::Instruction> instructions;
+				uw::GenerateInstructions(level, bounds, cells, instructions, -73, -59);
+				std::size_t covered = 0;
+				for (const auto& inst : instructions) {
+					const int chunkX = -73 + uw::GetLODCoord(level, inst.x, -73) * level;
+					const int chunkY = -59 + uw::GetLODCoord(level, inst.y, -59) * level;
+					CHECK(inst.x >= chunkX && inst.x + static_cast<int>(inst.size) <= chunkX + level);
+					CHECK(inst.y >= chunkY && inst.y + static_cast<int>(inst.size) <= chunkY + level);
+					CHECK(inst.x >= bounds.minX && inst.x + static_cast<int>(inst.size) - 1 <= bounds.maxX);
+					CHECK(inst.y >= bounds.minY && inst.y + static_cast<int>(inst.size) - 1 <= bounds.maxY);
+					covered += static_cast<std::size_t>(inst.size) * inst.size;
+				}
+				CHECK(covered == cells.size());
+			}
+		}
+
+		// SanctuaryHillsWorld-like grid where bounds.minX (-28) does not align with origin (-96) so baseX < 0.
+		{
+			const uw::Bounds bounds{ -28, -13, 7, 34 };
+			const int width = bounds.maxX - bounds.minX + 1;
+			const int height = bounds.maxY - bounds.minY + 1;
+			std::vector<uw::CellData> cells(static_cast<std::size_t>(width) * height, uw::CellData{ 450.0f, 0x19892Au, 0 });
+			for (const int level : { 4, 8, 16, 32 }) {
+				std::vector<uw::Instruction> instructions;
+				uw::GenerateInstructions(level, bounds, cells, instructions, -96, -96);
+				std::size_t covered = 0;
+				for (const auto& inst : instructions) {
+					const int chunkX = -96 + uw::GetLODCoord(level, inst.x, -96) * level;
+					const int chunkY = -96 + uw::GetLODCoord(level, inst.y, -96) * level;
+					CHECK(inst.x >= chunkX && inst.x + static_cast<int>(inst.size) <= chunkX + level);
+					CHECK(inst.y >= chunkY && inst.y + static_cast<int>(inst.size) <= chunkY + level);
+					CHECK(inst.x >= bounds.minX && inst.x + static_cast<int>(inst.size) - 1 <= bounds.maxX);
+					CHECK(inst.y >= bounds.minY && inst.y + static_cast<int>(inst.size) - 1 <= bounds.maxY);
+					covered += static_cast<std::size_t>(inst.size) * inst.size;
+				}
+				CHECK(covered == cells.size());
+			}
+		}
+	}
 }
 
 #include "CloudDeckTests.inl"
@@ -544,6 +623,7 @@ int main()
 		TestWeatherPackValidationAndArrays();
 		TestPostProcessing();
 		TestLightAuthoring();
+		TestUnifiedWaterTiles();
 	} catch (const std::exception& error) {
 		std::cerr << "Unexpected exception: " << error.what() << '\n';
 		++cs::tests::failures;

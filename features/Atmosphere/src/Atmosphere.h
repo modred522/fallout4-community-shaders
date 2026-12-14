@@ -249,6 +249,11 @@ namespace cs::features
 		std::uint32_t _cloudFrame = 0;  // the clouds' march offsets (CloudFrameInputs::frame)
 		std::uint32_t _snapFrames = 0;  // frames the smoothed values still snap after ResetHistory
 		float _lastGameHour = -1.0f;
+		DirectX::XMFLOAT3 _lastSunDir{};
+		DirectX::XMFLOAT3 _lastMoonDir{};
+		bool _lastSunValid = false;
+		bool _lastMoonVisible = false;
+		std::uint32_t _lastWeatherID = 0;
 		std::uint32_t _lastFrame = ~0u;
 
 		// Volumetric clouds (P6, VolumetricClouds.h): traced at the deferred composite, composited after the sky.

@@ -5,6 +5,8 @@
 #include "RE/B/BSGeometry.h"
 #include "RE/B/BSGeometrySegmentData.h"
 #include "RE/B/BSPrecomputedVisibility.h"
+#include "RE/B/BSResource.h"
+#include "RE/B/BSResource_Stream.h"
 #include "RE/B/BSSpinLock.h"
 #include "RE/B/BSWaterShaderMaterial.h"
 #include "RE/B/BSWaterShaderProperty.h"
@@ -18,6 +20,7 @@
 #include <array>
 #include <atomic>
 #include <cfloat>
+#include <format>
 #include <limits>
 #include <mutex>
 #include <string_view>
@@ -294,6 +297,38 @@ namespace cs::engine::water
 		}
 	}
 
+	bool ReadTerrainLODOrigin(const RE::TESWorldSpace* a_world, std::int32_t& a_originX, std::int32_t& a_originY)
+	{
+		a_originX = 0;
+		a_originY = 0;
+		if (!a_world)
+			return false;
+		if (a_world->terrainManager) {
+			a_originX = a_world->terrainManager->minCellX;
+			a_originY = a_world->terrainManager->minCellY;
+			return true;
+		}
+		if (!a_world->editorID.c_str() || !*a_world->editorID.c_str())
+			return false;
+		// FO4: BGSTerrainManager aligns LOD chunks to LODSettings\<World>.LOD (minCellX, minCellY),
+		// which need not be divisible by 4..32 (e.g. DLC03FarHarbor starts at (-73, -59)).
+		const auto path = std::format("LODSettings\\{}.LOD", a_world->editorID.c_str());
+		RE::BSTSmartPointer<RE::BSResource::Stream> stream;
+		if (RE::BSResource::GetOrCreateStream(path.c_str(), stream, false) != RE::BSResource::ErrorCode::kNone || !stream)
+			return false;
+		if (stream->DoOpen() != RE::BSResource::ErrorCode::kNone)
+			return false;
+		std::int16_t origin[2]{};
+		std::uint64_t read = 0;
+		const auto err = stream->DoRead(origin, sizeof(origin), read);
+		stream->DoClose();
+		if (err != RE::BSResource::ErrorCode::kNone || read != sizeof(origin))
+			return false;
+		a_originX = origin[0];
+		a_originY = origin[1];
+		return true;
+	}
+
 	namespace
 	{
 		constexpr std::uint32_t kGroup = 0x50555247u;
@@ -395,15 +430,14 @@ namespace cs::engine::water
 			if (a_form)
 				RE::TESForm::AddCompileIndex(a_form, file);
 		}
-		// Continue from that file to the original record, which has the LAND
+		// Continue from that file to the original record for LAND; ocean cells (e.g. DLC03FarHarbor) may omit LAND
+		// and rely on world->defaultLandHeight.
 		for (; index >= 0; --index) {
 			file = (*files)[index]->GetThreadSafeFile(16 * 1024);
 			if (file && Seek(file, a_world, a_x, a_y) && RE::TESObjectCELL::FindLandDataInFile(file))
 				break;
 		}
-		if (index < 0)
-			return false;
-		if (SeekChunk(file, 0x54474856u)) {
+		if (index >= 0 && SeekChunk(file, 0x54474856u)) {
 			struct VHGT
 			{
 				float offset;

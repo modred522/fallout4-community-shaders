@@ -415,6 +415,8 @@ namespace cs::features
 		_farShaftsValid.store(false, std::memory_order_release);
 		_snapFrames = 3;
 		_skyFogValid.store(false, std::memory_order_release);
+		at::FrameScheduler::Invalidate(_mediumTask);
+		at::FrameScheduler::Invalidate(_skyFogTask);
 		if (_volumetricClouds)
 			_volumetricClouds->Invalidate();
 		if (_brightSources)
@@ -444,13 +446,31 @@ namespace cs::features
 		if (cs::render::GetFrameState().HasReset(cs::render::kWorldAnchoredResets))
 			ResetHistory();
 		UpdateInputs();
-		// Waiting, sleeping or setting the hour jumps the sky: a cut like a teleport.
+		// Waiting, sleeping, setting the hour or instant weather cuts jump the sky: FO4 updates sky->currentGameHour on
+		// the cut frame and updates the sun/moon node transforms one tick later, so detect discontinuities in hour,
+		// light direction (> 2 deg/frame) and instant weather switches to avoid multi-frame stale cloud lighting.
+		bool skyCut = false;
 		if (_lastGameHour >= 0.0f) {
 			const float jump = std::abs(_inputs.gameHour - _lastGameHour);
 			if ((std::min)(jump, 24.0f - jump) > 0.25f)
-				ResetHistory();
+				skyCut = true;
 		}
+		constexpr float kDirectionCutCos = 0.9994f;  // cos(2 deg); normal sky drift is < 0.01 deg/frame
+		if (_lastSunValid && (_inputs.sunDir.x * _lastSunDir.x + _inputs.sunDir.y * _lastSunDir.y + _inputs.sunDir.z * _lastSunDir.z) < kDirectionCutCos)
+			skyCut = true;
+		if (_inputs.moonVisible && _lastMoonVisible &&
+			(_inputs.moonDir.x * _lastMoonDir.x + _inputs.moonDir.y * _lastMoonDir.y + _inputs.moonDir.z * _lastMoonDir.z) < kDirectionCutCos)
+			skyCut = true;
+		if (_lastWeatherID != 0 && _inputs.weatherID != 0 && _inputs.weatherID != _lastWeatherID && cs::weather::Current().pct >= 0.999f)
+			skyCut = true;
+		if (skyCut)
+			ResetHistory();
 		_lastGameHour = _inputs.gameHour;
+		_lastSunDir = _inputs.sunDir;
+		_lastSunValid = true;
+		_lastMoonDir = _inputs.moonDir;
+		_lastMoonVisible = _inputs.moonVisible;
+		_lastWeatherID = _inputs.weatherID;
 		_params = BuildParams();
 		// The sky's own sun takes the camera's glare instead of the weather's painted lens flare.
 		cs::engine::SuppressSunLensFlare(_params[ATMOSPHERE_ROW_CELESTIAL].z > 0.5f);
@@ -504,7 +524,8 @@ namespace cs::features
 	{
 		if (!a_context)
 			return;
-		auto views = GetConsumerViews(cs::engine::GetSkyReflectionCubeCapture().has_value());
+		const bool offscreenReflection = cs::engine::GetSkyReflectionCubeCapture().has_value() || cs::engine::IsInWaterUpdate();
+		auto views = GetConsumerViews(offscreenReflection);
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereSkySlot.first, 4, views.sky.data());
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereFroxelSlot.first, 2, views.froxel.data());
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereCloudSlot.first, 2, views.clouds.data());

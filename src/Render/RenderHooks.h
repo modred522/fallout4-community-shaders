@@ -71,6 +71,8 @@ namespace cs::engine
 
 	// After the update-water callback returns.
 	CS_DECLARE_RENDER_HOOK(RegisterPostWaterUpdate);
+	// True while the engine's native UpdateWater pass (planar water reflections & displacement) is executing.
+	[[nodiscard]] bool IsInWaterUpdate() noexcept;
 
 	// Around each ProcessCommandBuffer replay (one technique bucket).
 	CS_DECLARE_RENDER_HOOK(RegisterPreCommandBufferReplay);

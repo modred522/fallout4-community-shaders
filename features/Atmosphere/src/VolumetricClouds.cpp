@@ -742,12 +742,13 @@ namespace cs::features::atmosphere
 			_occlusionReady = true;
 		}
 		{
-			// The off-screen views' clouds, one face a frame.
+			// The off-screen views' clouds (SkyReflectionCube and planar WaterUpdate reflections): fill all 6 faces
+			// immediately on the first frame after startup or Invalidate() so reflections never miss clouds for 6 frames,
+			// then refresh one rolling face per frame thereafter.
 			cs::render::annotation::ScopedEvent event("Atmosphere::CloudCube");
-			const UINT face = _temporalFrame % 6;
-			TraceCB cube = data;
-			cube.shadowMap[3] = static_cast<float>(face);
-			_traceCB->Update(cube);
+			const bool fillAll = _cloudCubeFaces < 6;
+			const UINT firstFace = fillAll ? 0u : (_temporalFrame % 6u);
+			const UINT faceCount = fillAll ? 6u : 1u;
 			ID3D11ShaderResourceView* weather = _weather->srv.get();
 			a_context->CSSetShaderResources(0, 1, &weather);
 			ID3D11ShaderResourceView* high = _highClouds.get();
@@ -762,7 +763,12 @@ namespace cs::features::atmosphere
 			ID3D11UnorderedAccessView* uavs[6]{ nullptr, nullptr, nullptr, nullptr, nullptr, _cloudCubeUAV.get() };
 			a_context->CSSetUnorderedAccessViews(0, 6, uavs, nullptr);
 			a_context->CSSetShader(_cloudCubeCS.get(), nullptr, 0);
-			a_context->Dispatch(Groups(kCloudCubeSize, 8), Groups(kCloudCubeSize, 8), 1);
+			TraceCB cube = data;
+			for (UINT i = 0; i < faceCount; ++i) {
+				cube.shadowMap[3] = static_cast<float>((firstFace + i) % 6u);
+				_traceCB->Update(cube);
+				a_context->Dispatch(Groups(kCloudCubeSize, 8), Groups(kCloudCubeSize, 8), 1);
+			}
 			ID3D11UnorderedAccessView* noUAVs[6]{};
 			a_context->CSSetUnorderedAccessViews(0, 6, noUAVs, nullptr);
 			ID3D11ShaderResourceView* noSRVs[4]{};
@@ -774,7 +780,7 @@ namespace cs::features::atmosphere
 			a_context->CSSetShaderResources(kUpperGeneraSlot, 1, noSRVs);
 			BindUdsTextures(a_context, false);
 			_traceCB->Update(data);
-			_cloudCubeFaces = (std::min)(_cloudCubeFaces + 1, 6u);
+			_cloudCubeFaces = 6;
 		}
 		ID3D11SamplerState* noSampler = nullptr;
 		a_context->CSSetSamplers(cs::render::kLinearClampSamplerSlot.first, 1, &noSampler);
