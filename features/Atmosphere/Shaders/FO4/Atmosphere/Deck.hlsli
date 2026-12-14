@@ -22,10 +22,17 @@ namespace Atmosphere
 		return 3.0 * (1.0 + 2.0 * saturate(a_cos)) / (7.0 * PI);
 	}
 
+	// The deck's share of the sky above a_heightKm: full below its base, thinning continuously across [deckBottom, deckTop]
+	// to zero above its top (no hard binary cliff when volumetric rays enter carved cloud-base relief).
+	float DeckShareAtHeight(Frame f, float a_heightKm)
+	{
+		return f.deckShare * saturate((f.deckTop - max(a_heightKm, 0.0)) / max(f.deckTop - f.deckBottom, 1e-3));
+	}
+
 	// The deck's share of the sky over the camera: it thins out as the camera climbs from its base through its top.
 	float DeckShareAt(Frame f)
 	{
-		return f.deckShare * saturate((f.deckTop - max(f.cameraZ, 0.0)) / max(f.deckTop - f.deckBottom, 1e-3));
+		return DeckShareAtHeight(f, f.cameraZ);
 	}
 
 	struct DeckUnder
@@ -100,8 +107,8 @@ namespace Atmosphere
 	float3 SkyMean(Frame f, Texture2D<float4> a_ambient, float a_heightKm)
 	{
 		const float3 clear = a_ambient.Load(int3(0, 0, 0)).rgb;
-		const float share = DeckShareAt(f);
-		[branch] if (share <= 0.0 || a_heightKm >= f.deckBottom) return clear;
+		const float share = DeckShareAtHeight(f, a_heightKm);
+		[branch] if (share <= 0.0) return clear;
 		return lerp(clear, a_ambient.Load(int3(6, 0, 0)).rgb * f.skyRadianceScale, share);
 	}
 
@@ -118,18 +125,18 @@ namespace Atmosphere
 		// Kept above a tenth of the mean where the first-order field overshoots below zero, as the clouds' sky light
 		// (CloudTraceCS.hlsl CloudSkyLight): a guard, the tenth an estimate.
 		const float3 clear = max(mean + 3.0 * a_g * moment, 0.1 * mean);
-		const float share = DeckShareAt(f);
-		[branch] if (share <= 0.0 || a_heightKm >= f.deckBottom) return clear;
+		const float share = DeckShareAtHeight(f, a_heightKm);
+		[branch] if (share <= 0.0) return clear;
 		const float3 deckMean = a_ambient.Load(int3(6, 0, 0)).rgb;
 		const float3 deck = max(deckMean + 3.0 * a_g * a_ambient.Load(int3(7, 0, 0)).rgb * a_view.z, 0.1 * deckMean) * f.skyRadianceScale;
 		return lerp(clear, deck, share);
 	}
 
 	// Where the deck stops the clear sky's light: the sun's or moon's beam (a_direct, its unscattered share under the
-	// deck) for a point below the deck's base, by the deck's share; 1 above it and without a deck.
+	// deck) below the deck's top, thinning continuously across [deckBottom, deckTop] to 1 above it.
 	float DeckShadow(Frame f, float a_heightKm, float a_direct)
 	{
-		return a_heightKm < f.deckBottom ? 1.0 - DeckShareAt(f) * (1.0 - a_direct) : 1.0;
+		return 1.0 - DeckShareAtHeight(f, a_heightKm) * (1.0 - a_direct);
 	}
 
 	// The distance (km) along a_dir (world) up to the deck's base; -1 without a deck, at and under the horizon, and with the

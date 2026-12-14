@@ -79,8 +79,9 @@ RWTexture2D<float4> OutSkyShadow : register(u2);
 		float3 multiple = (Atmosphere::MultiScattering(MultiScatteringLut, LutSampler, p, radius, sunMu) * sunE +
 							  Atmosphere::MultiScattering(MultiScatteringLut, LutSampler, p, radius, moonMu) * moonE) *
 		                  p.multiScattering;
-		if (height < f.deckBottom)
-			multiple = lerp(multiple, deckMean, deckShare);
+		const float localDeckShare = Atmosphere::DeckShareAtHeight(f, height);
+		if (localDeckShare > 0.0)
+			multiple = lerp(multiple, deckMean, localDeckShare);
 		const float3 scattered = m.rayleigh * (sunRayleigh * sunLight + moonRayleigh * moonLight) +
 		                         m.mie * (sunMie * sunLight + moonMie * moonLight) + m.scattering * multiple;
 		luminance += throughput * (scattered - scattered * stepTransmittance) / extinction;
@@ -141,6 +142,9 @@ RWTexture2D<float4> OutSkyShadow : register(u2);
 	// overcast skies) while letting far fog traverse the true 1:1 3D cloud shadow volume instead of saturating within 1 km.
 	const float hazeScale = f.fogSkyDistance > 0.0 ? clamp(maxDistance / max(f.fogSkyDistance, 0.5), 1.0, 12.0) : 1.0;
 	const float groundMaxT = view.z < -1e-4 ? max(f.cameraZ, 0.05) / (-view.z) : maxDistance;
+	// Just as downward rays clamp world-compressed haze above the ground, upward rays must not stretch haze
+	// past the 1:1 cloud layer base (otherwise air physically under an overcast deck samples above the cloud tops).
+	const float cloudMaxT = view.z > 1e-4 ? max(f.deckBottom - 0.02 - f.cameraZ, 0.0) / view.z : maxDistance;
 
 	float3 throughput = 1.0;
 	float3 luminance = 0.0;
@@ -185,8 +189,9 @@ RWTexture2D<float4> OutSkyShadow : register(u2);
 											 Atmosphere::MultiScattering(MultiScatteringLut, LutSampler, p, radius, moonMu) * moonE) *
 			                             p.multiScattering;
 			float3 multiple = clearMultiple;
-			if (atmHeight < f.deckBottom)
-				multiple = lerp(multiple, deckMean, deckShare);
+			const float localDeckShare = Atmosphere::DeckShareAtHeight(f, atmHeight);
+			if (localDeckShare > 0.0)
+				multiple = lerp(multiple, deckMean, localDeckShare);
 			const float3 singleSun = (mBase.rayleigh * sunRayleigh + (mBase.mie + subMieS) * sunMie) * sunUnshadowed;
 			const float3 singleMoon = (mBase.rayleigh * moonRayleigh + (mBase.mie + subMieS) * moonMie) * moonLight;
 			const float3 scattered = singleSun * clouds + singleMoon + totalScattering * multiple;
@@ -207,21 +212,33 @@ RWTexture2D<float4> OutSkyShadow : register(u2);
 				const uint fogSubs = t0 < f.fogSkyDistance ? 2u : 1u;
 				const float subDt = dtFog / fogSubs;
 				for (uint fs = 0; fs < fogSubs; ++fs) {
-					const float dMid = fogT0 + (fs + 0.5) * subDt;
+					const float subT0 = fogT0 + fs * subDt;
+					const float subT1 = subT0 + subDt;
+					const float dMid = 0.5 * (subT0 + subT1);
 					const float fogHeight = f.cameraZ + view.z * dMid;
 					const float hazeDensity = f.heightFog.x * Atmosphere::FogProfile(f, Atmosphere::FogLayer(f, fogHeight));
-					float dropletDensity;
-					const Atmosphere::LayerPoint layer = Atmosphere::FogLayerAt(f, hazeDensity, fogHeight, dropletDensity);
+					// Exact fraction of [subT0, subT1] lying under the droplet fog layer top (eliminates concentric slice rings
+					// when unjittered substeps straddle fogLayer.y at steep upward viewing angles).
+					const float layerTopH = f.cameraZ + f.fogLayer.y;
+					const float h0 = f.cameraZ + view.z * subT0;
+					const float h1 = f.cameraZ + view.z * subT1;
+					const float dropletFrac = view.z > 1e-5  ? saturate((layerTopH - h0) / max(h1 - h0, 1e-6)) :
+					                          view.z < -1e-5 ? saturate((layerTopH - h1) / max(h0 - h1, 1e-6)) :
+					                                           (h0 < layerTopH ? 1.0 : 0.0);
+					const float dropletDensity = f.fogLayer.x * dropletFrac;
+					Atmosphere::LayerPoint layer;
+					layer.droplets = dropletDensity / max(dropletDensity + hazeDensity, 1e-6);
+					layer.above = f.fogLayer.x * max(layerTopH - min(fogHeight, layerTopH), 0.0);
 					const float fogDensity = hazeDensity + dropletDensity;
 					if (fogDensity > 0.0) {
 						// Uncompressed water-droplet fog layer (layer.droplets -> 1) samples at 1:1 world distance dMid;
-						// world-compressed heightFog haze maps onto the 1:1 cloud shadow field via hazeScale (clamped above ground).
-						const float sHaze = min(fogStart + hazeScale * (dMid - fogStart), min(maxDistance, groundMaxT));
+						// world-compressed heightFog haze maps onto the 1:1 cloud shadow field via hazeScale, clamped above ground
+						// and below the 1:1 cloud base so upward rays never punch through overcast cloud tops into unshadowed sky.
+						const float sHaze = min(fogStart + hazeScale * (dMid - fogStart), min(maxDistance, min(groundMaxT, max(dMid, cloudMaxT))));
 						const float sCloud = lerp(sHaze, dMid, layer.droplets);
-						const float cloudAlt = f.cameraZ + view.z * sCloud;
 						float fogCloudTau = 0.0;
 						const float fogClouds = Atmosphere::BeerCloudShadow(BeerShadowMap, LutSampler, BsmAnchor, BsmRight, BsmUp, BsmLight,
-							atmShadowStrength, view * sCloud, Atmosphere::DeckShadow(f, cloudAlt, f.deckSun.x), fogCloudTau);
+							atmShadowStrength, view * sCloud, Atmosphere::DeckShadow(f, fogHeight, f.deckSun.x), fogCloudTau);
 						const float fogCloudDiffuse = Atmosphere::CloudDiffuseTransmission(fogCloudTau, f.cloudShadowStrength, deckShare);
 						const float3 ambient = Atmosphere::SkyLight(f, AmbientTexture, fogHeight, view, Atmosphere::FogScattering(f, layer.droplets).y);
 						const float3 physical = Atmosphere::FogLight(f, view, sunTrans, moonTrans, fogClouds,
