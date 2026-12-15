@@ -178,7 +178,9 @@ namespace
 			{ "FO4/WetnessEffects/RainSplashes.hlsl", "vs_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_SPLASH_VS", "1" } }, {}, "VS_RainSplash" },
 			{ "FO4/WetnessEffects/RainSplashes.hlsl", "ps_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_SPLASH_PS", "1" } }, {}, "PS_RainSplash" },
 			{ "FO4/WetnessEffects/RainCurtains.hlsl", "vs_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_CURTAIN_VS", "1" } }, {}, "VS_RainCurtain" },
-			{ "FO4/WetnessEffects/RainCurtains.hlsl", "ps_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_CURTAIN_PS", "1" } }, {}, "PS_RainCurtain" }
+			{ "FO4/WetnessEffects/RainCurtains.hlsl", "ps_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_CURTAIN_PS", "1" } }, {}, "PS_RainCurtain" },
+			{ "FO4/WetnessEffects/SurfaceWetness.hlsl", "vs_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "SURFACE_WETNESS_VS", "1" } }, {}, "VS_SurfaceWetness" },
+			{ "FO4/WetnessEffects/SurfaceWetness.hlsl", "ps_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "SURFACE_WETNESS_PS", "1" } }, {}, "PS_SurfaceWetness" }
 		};
 		return shaders;
 	}

@@ -938,11 +938,12 @@ size = nan
 	void TestWetnessEffects()
 	{
 		using namespace cs::features::wetness;
-		// Stage B1 RainStreaks, Stage B2 RainSplashes & Stage B3 RainCurtains signed off default-on.
+		// Stage B1 RainStreaks, B2 RainSplashes, B3 RainCurtains & C1 SurfaceWetness signed off default-on.
 		const Settings defaults{};
 		CHECK(defaults.rainStreaks);
 		CHECK(defaults.rainSplashes);
 		CHECK(defaults.rainCurtains);
+		CHECK(defaults.surfaceWetness);
 		CHECK(defaults.rainDensity == 1.0f);
 		CHECK(defaults.rainOpacity == 1.0f);
 		CHECK(defaults.rainBacklight == 1.0f);
@@ -954,6 +955,20 @@ size = nan
 		CHECK(defaults.curtainOpacity == 1.0f);
 		CHECK(defaults.curtainSpeed == 1.0f);
 		CHECK(defaults.curtainScale == 1.0f);
+		CHECK(defaults.wetnessStrength == 1.0f);
+		CHECK(defaults.wetnessDarkening == 1.0f);
+		CHECK(defaults.wetnessGlossiness == 1.0f);
+		CHECK(defaults.wetnessPorosity == 1.0f);
+
+		// Stage C1 effective surface wetness must stay 0 when dry or strength=0, rise monotonically, and clamp at 1.
+		CHECK(ComputeEffectiveSurfaceWetness(0.0f, 1.0f) == 0.0f);
+		CHECK(ComputeEffectiveSurfaceWetness(0.001f, 1.0f) == 0.0f);
+		CHECK(ComputeEffectiveSurfaceWetness(0.8f, 0.0f) == 0.0f);
+		const float wetDamp = ComputeEffectiveSurfaceWetness(0.35f, 1.0f);
+		const float wetSoaked = ComputeEffectiveSurfaceWetness(1.0f, 1.0f);
+		CHECK(wetDamp > 0.30f && wetDamp < wetSoaked);
+		CHECK(wetSoaked == 1.0f);
+		CHECK(ComputeEffectiveSurfaceWetness(0.8f, 2.0f) == 1.0f);
 
 		// Curtain sheet count must be zero when dry or density=0, ramp monotonically with intensity, and cap cleanly.
 		CHECK(ComputeCurtainInstanceCount(0.0f, 1.0f) == 0u);

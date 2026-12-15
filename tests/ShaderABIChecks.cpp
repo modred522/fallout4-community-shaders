@@ -886,8 +886,26 @@ namespace
 				{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_CURTAIN_VS", "1" } }, "RainCurtainsCB", 0, sizeof(RainCurtainsConstants), curtain);
 			!error.empty())
 			return error;
-		return CheckPassBuffer(curtainPath, a_root, "ps_5_0", "PS_RainCurtain",
-			{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_CURTAIN_PS", "1" } }, "RainCurtainsCB", 0, sizeof(RainCurtainsConstants), curtain);
+		if (auto error = CheckPassBuffer(curtainPath, a_root, "ps_5_0", "PS_RainCurtain",
+				{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_CURTAIN_PS", "1" } }, "RainCurtainsCB", 0, sizeof(RainCurtainsConstants), curtain);
+			!error.empty())
+			return error;
+
+		const ABIField surfaceWet[]{
+			ABI_AS(SurfaceWetnessConstants, viewport, "Viewport"),
+			ABI_AS(SurfaceWetnessConstants, wetnessState, "WetnessState"),
+			ABI_AS(SurfaceWetnessConstants, wetnessTuning, "WetnessTuning"),
+			ABI_AS(SurfaceWetnessConstants, windAndFlags, "WindAndFlags"),
+			ABI_AS(SurfaceWetnessConstants, camPosMod, "CamPosMod"),
+			ABI_AS(SurfaceWetnessConstants, occCamDeltaUnits, "OccCamDeltaUnits"),
+			ABI_AS(SurfaceWetnessConstants, occRow0, "OccRow0"),
+			ABI_AS(SurfaceWetnessConstants, occRow1, "OccRow1"),
+			ABI_AS(SurfaceWetnessConstants, occRow2, "OccRow2"),
+			ABI_AS(SurfaceWetnessConstants, reserved, "Reserved")
+		};
+		const auto surfaceWetPath = a_root / "FO4/WetnessEffects/SurfaceWetness.hlsl";
+		return CheckPassBuffer(surfaceWetPath, a_root, "ps_5_0", "PS_SurfaceWetness",
+			{ { "FO4CS_SUBSTRATE", "1" }, { "SURFACE_WETNESS_PS", "1" } }, "SurfaceWetnessCB", 0, sizeof(SurfaceWetnessConstants), surfaceWet);
 	}
 #undef ABI
 #undef ABI_AS

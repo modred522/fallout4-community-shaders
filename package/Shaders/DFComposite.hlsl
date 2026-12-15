@@ -160,21 +160,58 @@ namespace VanillaPBR
 		return true;
 	}
 
+	// Stage C1/C2 deferred water-film & puddle live sky/world reflection: samples GGX-prefiltered EnvReflectionsTexture
+	// directly at physical roughness mip normalized by upper-hemisphere + horizon reference irradiance (matching
+	// LiveAmbient's upward-facing diffuse scale instead of dark nadir-diluted 6-face mean; zero authored probe tint).
+	bool TryWaterFilmLiveEnvironment(SamplerState probeSampler, float3 direction, float roughness, out float3 color)
+	{
+		color = 0.0;
+		if (FO4SharedData::EnabledDynamicCubemaps == 0)
+			return false;
+		uint liveWidth, liveHeight, liveLevels;
+		DynamicCubemaps::EnvReflectionsTexture.GetDimensions(0, liveWidth, liveHeight, liveLevels);
+		if (liveWidth == 0 || liveLevels == 0)
+			return false;
+		const float lastMip = float(liveLevels - 1);
+		const float lumUp = Color::RGBToLuminance(
+			DynamicCubemaps::EnvReflectionsTexture.SampleLevel(probeSampler, float3(0.0, 0.0, 1.0), lastMip));
+		const float lumHoriz = 0.25 * (Color::RGBToLuminance(DynamicCubemaps::EnvReflectionsTexture.SampleLevel(probeSampler, float3(1.0, 0.0, 0.0), lastMip)) +
+										  Color::RGBToLuminance(DynamicCubemaps::EnvReflectionsTexture.SampleLevel(probeSampler, float3(-1.0, 0.0, 0.0), lastMip)) +
+										  Color::RGBToLuminance(DynamicCubemaps::EnvReflectionsTexture.SampleLevel(probeSampler, float3(0.0, 1.0, 0.0), lastMip)) +
+										  Color::RGBToLuminance(DynamicCubemaps::EnvReflectionsTexture.SampleLevel(probeSampler, float3(0.0, -1.0, 0.0), lastMip)));
+		const float refLuminance = (lumUp + lumHoriz) * 0.5;
+		if (!(refLuminance > 1e-4))
+			return false;
+		const float waterMip = clamp(roughness * lastMip, 0.0, lastMip);
+		// FO4: native sites pass the antipodal ray; the live cube stores true reflection rays.
+		const float3 live = DynamicCubemaps::EnvReflectionsTexture.SampleLevel(probeSampler, -direction, waterMip);
+		color = min(live / refLuminance, 2.5);
+		return true;
+	}
+
 	float3 EnvironmentSample(float2 pixelPosition, float materialClass, TextureCubeArray<float4> probe,
 		SamplerState probeSampler, float3 direction, float lod, float slice, float rain, float3 viewPosition,
 		float3 normalView, float gloss)
 	{
 		float3 live = 0.0;
 		bool useLive = false;
-		[branch] if (UseLiveEnvironment(pixelPosition, materialClass, slice >= 0.0))
+		const bool isWaterFilm = (FO4SharedData::EnabledWetnessEffects & 8u) != 0u && slice > 250.0;
+		[branch] if (isWaterFilm)
+		{
+			const float waterRoughness = Roughness(gloss, false, 0.0, materialClass);
+			useLive = TryWaterFilmLiveEnvironment(probeSampler, direction, waterRoughness, live);
+		}
+		else if (UseLiveEnvironment(pixelPosition, materialClass, slice >= 0.0))
+		{
 			useLive = TryLiveEnvironment(probe, probeSampler, direction, lod, slice, live);
+		}
 		LiveEnvironmentUsed = useLive;
 		[branch] if (useLive)
 			PrepareLiveReflection(pixelPosition, viewPosition, normalView, gloss, materialClass);
 		float3 result = live;
 		// FO4: live samples skip rain greying; the live cube shows the weather.
 		[branch] if (!useLive)
-			result = AuthoredEnvironment(probe, probeSampler, direction, lod, slice, rain);
+			result = AuthoredEnvironment(probe, probeSampler, direction, lod, isWaterFilm ? 0.0 : slice, rain);
 #	ifdef VANILLA_PBR_FULLSCREEN_DEBUG
 		const uint mode = FO4SharedData::DebugMode;
 		EnvironmentDebug = mode == 1 ? live :

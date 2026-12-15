@@ -33,7 +33,7 @@ namespace cs::features
 		std::string GetCategory() const override { return FeatureCategories::kWater; }
 		std::string GetFeatureSummary() const override
 		{
-			return "GPU-instanced physically lit 3D rain streaks, world-locked ground/roof/water impact splashes, and distant wind-driven volumetric rain curtains (Easy Rain optics, 3D volume mist/glimmer, refractive backlighting, kRainOcclusion roof culling, character stencil exclusion) with future surface wetness.";
+			return "GPU-instanced physically lit 3D rain streaks, world-locked ground/roof/water impact splashes, distant wind-driven volumetric rain curtains, and physically based deferred surface wetness with soft kRainOcclusion roof shelter transitions.";
 		}
 
 		bool Configure(const toml::table& a_config, std::string& a_error) override;
@@ -55,6 +55,11 @@ namespace cs::features
 		bool EnsureSplashBuffers(ID3D11Device* a_device);
 		bool EnsureBacklightTarget(ID3D11Device* a_device, UINT a_mainWidth, UINT a_mainHeight);
 		bool EnsurePrepassStencilTarget(ID3D11Device* a_device, UINT a_depthWidth, UINT a_depthHeight);
+		bool EnsureWetnessGBufferCopies(
+			ID3D11Device* a_device,
+			ID3D11Texture2D* a_albedoTex, ID3D11ShaderResourceView* a_albedoSrcSRV,
+			ID3D11Texture2D* a_ambientTex, ID3D11ShaderResourceView* a_ambientSrcSRV,
+			ID3D11Texture2D* a_envTex, ID3D11ShaderResourceView* a_envSrcSRV);
 		ID3D11ShaderResourceView* ResolveMainStencilSRV(ID3D11Device* a_device);
 		void OnPostDeferredPrePass();
 		void OnPostPrecipitationOcclusion();
@@ -76,13 +81,17 @@ namespace cs::features
 		winrt::com_ptr<ID3D11PixelShader> _splashPS;
 		winrt::com_ptr<ID3D11VertexShader> _curtainVS;
 		winrt::com_ptr<ID3D11PixelShader> _curtainPS;
+		winrt::com_ptr<ID3D11VertexShader> _surfaceWetVS;
+		winrt::com_ptr<ID3D11PixelShader> _surfaceWetPS;
 		winrt::com_ptr<ID3D11BlendState> _translucentBlend;
+		winrt::com_ptr<ID3D11BlendState> _opaqueBlend;
 		winrt::com_ptr<ID3D11RasterizerState> _rasterizer;
 		winrt::com_ptr<ID3D11DepthStencilState> _depthDisabled;
 		winrt::com_ptr<ID3D11SamplerState> _linearWrapSampler;
 		std::unique_ptr<buffer::ConstantBuffer> _cb;
 		std::unique_ptr<buffer::ConstantBuffer> _splashCB;
 		std::unique_ptr<buffer::ConstantBuffer> _curtainCB;
+		std::unique_ptr<buffer::ConstantBuffer> _surfaceWetCB;
 
 		// Lazily loaded Easy Rain .uvol assets (0 VRAM while RainStreaks/RainSplashes are off or dry).
 		winrt::com_ptr<ID3D11ShaderResourceView> _focusSRV;
@@ -132,6 +141,19 @@ namespace cs::features
 		UINT _prepassStencilH = 0;
 		std::uint32_t _prepassStencilFrame = ~0u;
 
+		// Lazily allocated Stage C1 GBuffer SRV snapshot copies (0 VRAM when SurfaceWetness is off or dry).
+		winrt::com_ptr<ID3D11Texture2D> _wetAlbedoCopy;
+		winrt::com_ptr<ID3D11ShaderResourceView> _wetAlbedoSRV;
+		winrt::com_ptr<ID3D11Texture2D> _wetAmbientCopy;
+		winrt::com_ptr<ID3D11ShaderResourceView> _wetAmbientSRV;
+		winrt::com_ptr<ID3D11Texture2D> _wetEnvCopy;
+		winrt::com_ptr<ID3D11ShaderResourceView> _wetEnvSRV;
+		UINT _wetCopyW = 0;
+		UINT _wetCopyH = 0;
+		DXGI_FORMAT _wetAlbedoFmt = DXGI_FORMAT_UNKNOWN;
+		DXGI_FORMAT _wetAmbientFmt = DXGI_FORMAT_UNKNOWN;
+		DXGI_FORMAT _wetEnvFmt = DXGI_FORMAT_UNKNOWN;
+
 		// Render-thread continuous toroidal integration state (double precision avoids float jitter far from origin).
 		double _fallTravelM[3]{ 0.0, 0.0, 0.0 };
 		double _curtainTravelM[3]{ 0.0, 0.0, 0.0 };
@@ -145,7 +167,9 @@ namespace cs::features
 
 		// Stock kRainOcclusion matrix captured right after the engine's PrecipitationOcclusion pass.
 		DirectX::XMFLOAT4X4 _occlusionMatrix{};
+		DirectX::XMFLOAT3 _occlusionCamOrigin{};
 		bool _hasOcclusionMatrix = false;
+		bool _hasOcclusionCamOrigin = false;
 
 		std::atomic_bool _hooksReady{ false };
 		std::atomic_bool _shadersReady{ false };

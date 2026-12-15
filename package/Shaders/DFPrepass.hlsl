@@ -1330,13 +1330,19 @@ struct PS_OUTPUT
 			axisZ = dot(WetnessControl_Spec3_row0.xyz, cutNts);
 		}
 #	endif
+#	if defined(FO4CS_SUBSTRATE) && !SKIN_TINT && !FACE && !EYE && !HAIR && !PIPBOY_SCREEN
+		// Suppress unoccluded stock wetness on world geometry when Stage C1 deferred SurfaceWetness is active (single model).
+		const float worldWetnessX = ((FO4SharedData::EnabledWetnessEffects & 8u) != 0u) ? 0.0 : WorldWetnessAndRainTransition.x;
+#	else
+	const float worldWetnessX = WorldWetnessAndRainTransition.x;
+#	endif
 #	if LANDSCAPE
 		float4 landFlags = max(WetnessControl_Spec, 0.0) * input.layerWeights.x + max(WetnessControl_Spec1, 0.0) * input.layerWeights.y;
 		landFlags += max(WetnessControl_Spec2, 0.0) * input.layerWeights.z;
 		landFlags += max(WetnessControl_Spec3, 0.0) * input.layerWeights.w;
-		float fadeScale = WorldWetnessAndRainTransition.x * landFlags.w;
+		float fadeScale = worldWetnessX * landFlags.w;
 #	elif !(EYE && COMBINED)
-	float fadeScale = WetnessControl_Spec.w * WorldWetnessAndRainTransition.x;
+	float fadeScale = WetnessControl_Spec.w * worldWetnessX;
 #	endif
 
 #	if !HAIR || BLEND
@@ -1347,30 +1353,30 @@ struct PS_OUTPUT
 		float2 target = SpecularParam2_row0.xy;
 		bool2 svScrolls = (target >= 0.0);
 		float2 delta = target - anchor;
-		float2 svRaw = WorldWetnessAndRainTransition.xx * delta + anchor;
+		float2 svRaw = worldWetnessX.xx * delta + anchor;
 		float2 sval = svScrolls ? (svRaw * anchor) : anchor;
 #		endif
 
 #		if LANDSCAPE
 		float landZ = saturate(landFlags.z);
-		float matZxFade = landZ * WorldWetnessAndRainTransition.x;
+		float matZxFade = landZ * worldWetnessX;
 		float2 landAux = float2(landFlags.y, landFlags.x);
 		bool2 landAuxPinned = (landAux == -1.0);
-		float2 landAuxGate = landAuxPinned ? 0.0 : WorldWetnessAndRainTransition.xx;
+		float2 landAuxGate = landAuxPinned ? 0.0 : worldWetnessX.xx;
 		float matZxComp = mad(
-			-WorldWetnessAndRainTransition.x,
+			-worldWetnessX,
 			landZ,
 			1.0);
 		float lerpedMatX = landMaterial.x * matZxComp + matZxFade;
 		float2 landSval = lerp(sval, landAux, landAuxGate);
 #		elif EYE && COMBINED
 		float eyeZ = saturate(eyeParams.w);
-		float matZxFade = eyeZ * WorldWetnessAndRainTransition.x;
+		float matZxFade = eyeZ * worldWetnessX;
 		float2 eyeAux = float2(eyeParams.z, eyeParams.y);
 		bool2 eyeAuxPinned = (eyeAux == -1.0);
-		float2 eyeAuxGate = eyeAuxPinned ? 0.0 : WorldWetnessAndRainTransition.xx;
+		float2 eyeAuxGate = eyeAuxPinned ? 0.0 : worldWetnessX.xx;
 		float matZxComp = mad(
-			-WorldWetnessAndRainTransition.x,
+			-worldWetnessX,
 			eyeZ,
 			1.0);
 #			if DISMEMBERMENT_MEATCUFF
@@ -1381,10 +1387,10 @@ struct PS_OUTPUT
 		float4 eyeScroll = g_bEyeInstances[input.instanceIndex].scroll;
 		float2 eyeSval = lerp(eyeScroll.xy, eyeAux, eyeAuxGate);
 #		else
-		float matZxFade = WorldWetnessAndRainTransition.x * WetnessControl_Spec.z;
+		float matZxFade = worldWetnessX * WetnessControl_Spec.z;
 		float matZxComp = mad(
 			-WetnessControl_Spec.z,
-			WorldWetnessAndRainTransition.x,
+			worldWetnessX,
 			1.0);
 #			if DISMEMBERMENT_MEATCUFF
 		float lerpedMatX = materialX * matZxComp + matZxFade;
@@ -1461,7 +1467,7 @@ struct PS_OUTPUT
 		output.material.z = sqrt(
 			g_bEyeInstances[input.instanceIndex].smoothness * 0.02);
 #	else
-	float matGate = (cb2_material_id_and_smoothness.w < 0.0) ? 0.0 : WorldWetnessAndRainTransition.x;
+	float matGate = (cb2_material_id_and_smoothness.w < 0.0) ? 0.0 : worldWetnessX;
 	bool matUseSpan = cb2_material_id_and_smoothness.y;
 	float matSpan = cb2_material_id_and_smoothness.w - cb2_material_id_and_smoothness.z;
 	float matVal = matUseSpan ? (matGate * matSpan + cb2_material_id_and_smoothness.z) : (matGate * cb2_material_id_and_smoothness.w);
@@ -1469,10 +1475,10 @@ struct PS_OUTPUT
 #	endif
 
 #	if LANDSCAPE
-		output.material.x = (WorldWetnessAndRainTransition.x != 0.0) ? WetnessControl_Reflect.x : 0.0;
+		output.material.x = (worldWetnessX != 0.0) ? WetnessControl_Reflect.x : 0.0;
 #	else
 	bool bitB = WetnessControl_Spec.x;
-	bool bitA = WetnessControl_Spec.y && WorldWetnessAndRainTransition.x;
+	bool bitA = WetnessControl_Spec.y && worldWetnessX;
 	output.material.x = (bitB || bitA) ? 1.0 : 0.0;
 #	endif
 
@@ -1593,7 +1599,7 @@ struct PS_OUTPUT
 	float eyeFadeFlag = g_bEyeInstances[input.instanceIndex].fadeFlag;
 	bool eyeFadeApplies = (eyeFadeFlag != -1.0);
 	float alphaFade = saturate(
-		1.0 - WorldWetnessAndRainTransition.x * eyeFadeFlag);
+		1.0 - worldWetnessX * eyeFadeFlag);
 #	elif !PIPBOY_SCREEN || !ADDITIONAL_ALPHA_MASK
 	bool bypassFade = (WetnessControl_Spec.w == -1.0);
 	float alphaFade = bypassFade ? 1.0 : (1.0 - fadeScale);

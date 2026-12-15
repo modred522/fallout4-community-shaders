@@ -39,6 +39,17 @@ namespace cs::features::wetness
 		float curtainOpacity = 1.0f;  // art multiplier on distant rain curtain visibility (weather variable)
 		float curtainSpeed = 1.0f;    // multiplier on rain curtain falling & wind-sweeping drift speed
 		float curtainScale = 1.0f;    // multiplier on 3D rain curtain volume pattern scale
+
+		// Stage C1: Physically based deferred surface wetness layer (Lagarde 2012/2013 linear-roughness porosity darkening +
+		// dielectric water-film smoothing + Fresnel n=1.333 GGX live sky/environment reflection + 5-tap IGN-rotated soft
+		// kRainOcclusion roof shelter transition, driven by W6.2 WeatherWetnessState ODE; characters/skin/eyes/1st-person
+		// excluded for dedicated tuning; suppresses stock DFPrepass unoccluded wetness when enabled).
+		// Signed off default-on 2026-12-15 (w6_c1_surface_wetness).
+		bool surfaceWetness = true;
+		float wetnessStrength = 1.0f;    // overall multiplier on surface wetness optical intensity (weather variable)
+		float wetnessDarkening = 1.0f;   // multiplier on porous surface albedo darkening (asphalt/stone/wood/dirt)
+		float wetnessGlossiness = 1.0f;  // multiplier on wet water-film smoothness & grazing Fresnel sheen
+		float wetnessPorosity = 1.0f;    // controls how strongly dry roughness gates porous darkening (stone vs metal)
 	};
 
 	inline constexpr settings::Schema kSchema{
@@ -60,14 +71,19 @@ namespace cs::features::wetness
 			settings::Field{ "CurtainOpacity", "Curtain visibility", &Settings::curtainOpacity, settings::Range{ 0.0f, 2.5f }, settings::Range{ 0.1f, 2.0f } }.Help("Overall optical visibility of distant wind-swept rain curtains (weather variable)."),
 			settings::Field{ "CurtainSpeed", "Curtain speed", &Settings::curtainSpeed, settings::Range{ 0.2f, 3.0f }, settings::Range{ 0.3f, 2.0f } }.Help("Multiplier on rain curtain falling and wind-driven drift speed."),
 			settings::Field{ "CurtainScale", "Curtain pattern scale", &Settings::curtainScale, settings::Range{ 0.4f, 2.5f }, settings::Range{ 0.5f, 2.0f } }.Help("Multiplier on the 3D volumetric rain shaft and mist streak spatial frequency."),
+			settings::Field{ "SurfaceWetness", "Physical Surface Wetness", &Settings::surfaceWetness }.Help("Replaces stock unoccluded rain gloss on terrain, roads, buildings and props with a physically based deferred wetness layer (porosity darkening, water-film Fresnel sheen, 5-tap IGN-rotated soft kRainOcclusion roof shelter boundary, driven by W6.2 wetting/drying ODE; characters kept separate)."),
+			settings::Field{ "WetnessStrength", "Wetness strength", &Settings::wetnessStrength, settings::Range{ 0.0f, 2.0f }, settings::Range{ 0.0f, 1.5f } }.Help("Overall multiplier on outdoor surface wetness optical intensity (scales continuously with W6.2 wetting/drying simulation; weather variable)."),
+			settings::Field{ "WetnessDarkening", "Porous darkening", &Settings::wetnessDarkening, settings::Range{ 0.0f, 2.0f }, settings::Range{ 0.2f, 1.5f } }.Help("Strength of water-in-pore albedo darkening on rough absorbent materials such as asphalt, dirt, wood and masonry (Lagarde 2012; metals stay unaffected)."),
+			settings::Field{ "WetnessGlossiness", "Water-film sheen", &Settings::wetnessGlossiness, settings::Range{ 0.0f, 2.0f }, settings::Range{ 0.2f, 1.5f } }.Help("Strength of thin water-film microsurface smoothing and grazing-angle Schlick Fresnel (n=1.333) sky/lamp reflection."),
+			settings::Field{ "WetnessPorosity", "Porosity sensitivity", &Settings::wetnessPorosity, settings::Range{ 0.0f, 2.0f }, settings::Range{ 0.3f, 1.5f } }.Help("Controls how strongly dry surface roughness gates porous darkening between rough masonry/soil and smooth painted or metallic surfaces."),
 		}
 	};
 
-	inline constexpr std::array<std::string_view, 7> kWeatherVariables{
-		"RainDensity", "RainOpacity", "RainGustBreakup", "SplashDensity", "SplashOpacity", "CurtainDensity", "CurtainOpacity"
+	inline constexpr std::array<std::string_view, 8> kWeatherVariables{
+		"RainDensity", "RainOpacity", "RainGustBreakup", "SplashDensity", "SplashOpacity", "CurtainDensity", "CurtainOpacity", "WetnessStrength"
 	};
 
-	inline constexpr std::array<std::string_view, 7> kWeatherArtVariables{
-		"RainDensity", "RainOpacity", "RainGustBreakup", "SplashDensity", "SplashOpacity", "CurtainDensity", "CurtainOpacity"
+	inline constexpr std::array<std::string_view, 8> kWeatherArtVariables{
+		"RainDensity", "RainOpacity", "RainGustBreakup", "SplashDensity", "SplashOpacity", "CurtainDensity", "CurtainOpacity", "WetnessStrength"
 	};
 }

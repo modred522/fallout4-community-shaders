@@ -128,6 +128,41 @@ namespace cs::features::wetness
 
 	inline constexpr std::uint32_t kMaxCurtainInstances = 480u;
 
+	// GPU constant buffer matching FO4/WetnessEffects/SurfaceWetness.hlsl (160 bytes, 16-byte aligned).
+	struct alignas(16) SurfaceWetnessConstants
+	{
+		float viewport[4]{};          // xy GBuffer dims (px), zw 1 / GBuffer dims (px)
+		float wetnessState[4]{};      // x surfaceWetness [0..1], y puddleWetness [0..1], z rainIntensity [0..1], w strengthScale
+		float wetnessTuning[4]{};     // x darkeningScale, y glossinessScale, z porosityScale, w unitsToM (1/70)
+		float windAndFlags[4]{};      // xy unit horizontal wind direction, z hasRainOcclusion (0/1), w hasLiveCubemap (0/1)
+		float camPosMod[4]{};         // xyz camera world pos mod 1000 m (for seamless world-locked breakup noise), w hasMainStencil (0/1)
+		float occCamDeltaUnits[4]{};  // xyz (curCamOrigin - occCamOrigin) in world units, w occTexelSize (1/512)
+		float occRow0[4]{};           // RE::Precipitation::GetOcclusionMatrix() row 0
+		float occRow1[4]{};           // row 1
+		float occRow2[4]{};           // row 2
+		float reserved[4]{};          // reserved for Stage C2 (puddles & ripples)
+	};
+	static_assert(sizeof(SurfaceWetnessConstants) == 160);
+	static_assert(offsetof(SurfaceWetnessConstants, viewport) == 0);
+	static_assert(offsetof(SurfaceWetnessConstants, wetnessState) == 16);
+	static_assert(offsetof(SurfaceWetnessConstants, wetnessTuning) == 32);
+	static_assert(offsetof(SurfaceWetnessConstants, windAndFlags) == 48);
+	static_assert(offsetof(SurfaceWetnessConstants, camPosMod) == 64);
+	static_assert(offsetof(SurfaceWetnessConstants, occCamDeltaUnits) == 80);
+	static_assert(offsetof(SurfaceWetnessConstants, occRow0) == 96);
+	static_assert(offsetof(SurfaceWetnessConstants, occRow1) == 112);
+	static_assert(offsetof(SurfaceWetnessConstants, occRow2) == 128);
+	static_assert(offsetof(SurfaceWetnessConstants, reserved) == 144);
+
+	// Computes effective surface wetness [0..1] from W6.2 ODE state and user strength multiplier (0 when dry or disabled).
+	[[nodiscard]] inline float ComputeEffectiveSurfaceWetness(float a_simWetness, float a_strengthScale) noexcept
+	{
+		if (a_simWetness <= 0.002f || a_strengthScale <= 0.0f)
+			return 0.0f;
+		const float scaled = a_simWetness * a_strengthScale;
+		return scaled > 1.0f ? 1.0f : scaled;
+	}
+
 	// Computes smooth active rain curtain sheet count across 2 world-locked toroidal shells (Far + Mid).
 	[[nodiscard]] inline std::uint32_t ComputeCurtainInstanceCount(float a_rainIntensity, float a_densityScale) noexcept
 	{
