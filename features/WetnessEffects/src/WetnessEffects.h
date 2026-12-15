@@ -33,7 +33,7 @@ namespace cs::features
 		std::string GetCategory() const override { return FeatureCategories::kWater; }
 		std::string GetFeatureSummary() const override
 		{
-			return "GPU-instanced physically lit 3D rain streaks and world-locked ground/roof/water impact splashes (Easy Rain optics, 3D glimmer, refractive backlighting, kRainOcclusion roof culling, character stencil exclusion) with future rain curtains and surface wetness.";
+			return "GPU-instanced physically lit 3D rain streaks, world-locked ground/roof/water impact splashes, and distant wind-driven volumetric rain curtains (Easy Rain optics, 3D volume mist/glimmer, refractive backlighting, kRainOcclusion roof culling, character stencil exclusion) with future surface wetness.";
 		}
 
 		bool Configure(const toml::table& a_config, std::string& a_error) override;
@@ -51,6 +51,7 @@ namespace cs::features
 		bool CompileShaders();
 		bool EnsureLazyAssets(ID3D11Device* a_device, ID3D11DeviceContext* a_context);
 		bool EnsureLazySplashAssets(ID3D11Device* a_device, ID3D11DeviceContext* a_context);
+		bool EnsureLazyCurtainAssets(ID3D11Device* a_device, ID3D11DeviceContext* a_context);
 		bool EnsureSplashBuffers(ID3D11Device* a_device);
 		bool EnsureBacklightTarget(ID3D11Device* a_device, UINT a_mainWidth, UINT a_mainHeight);
 		bool EnsurePrepassStencilTarget(ID3D11Device* a_device, UINT a_depthWidth, UINT a_depthHeight);
@@ -73,12 +74,15 @@ namespace cs::features
 		winrt::com_ptr<ID3D11ComputeShader> _stencilCopyCS;
 		winrt::com_ptr<ID3D11VertexShader> _splashVS;
 		winrt::com_ptr<ID3D11PixelShader> _splashPS;
+		winrt::com_ptr<ID3D11VertexShader> _curtainVS;
+		winrt::com_ptr<ID3D11PixelShader> _curtainPS;
 		winrt::com_ptr<ID3D11BlendState> _translucentBlend;
 		winrt::com_ptr<ID3D11RasterizerState> _rasterizer;
 		winrt::com_ptr<ID3D11DepthStencilState> _depthDisabled;
 		winrt::com_ptr<ID3D11SamplerState> _linearWrapSampler;
 		std::unique_ptr<buffer::ConstantBuffer> _cb;
 		std::unique_ptr<buffer::ConstantBuffer> _splashCB;
+		std::unique_ptr<buffer::ConstantBuffer> _curtainCB;
 
 		// Lazily loaded Easy Rain .uvol assets (0 VRAM while RainStreaks/RainSplashes are off or dry).
 		winrt::com_ptr<ID3D11ShaderResourceView> _focusSRV;
@@ -102,6 +106,12 @@ namespace cs::features
 		std::atomic_bool _splashAssetsReady{ false };
 		bool _splashBuffersReady = false;
 
+		// Lazily loaded Easy Rain Stage B3 rain curtain assets (0 VRAM while RainCurtains is off or dry).
+		winrt::com_ptr<ID3D11ShaderResourceView> _curtainNoiseSRV;
+		winrt::com_ptr<ID3D11ShaderResourceView> _curtainMaskSRV;
+		bool _curtainAssetsAttempted = false;
+		std::atomic_bool _curtainAssetsReady{ false };
+
 		// Lazily allocated 1/4-res pre-blurred SceneColor for Easy Rain refractive backlighting.
 		winrt::com_ptr<ID3D11Texture2D> _backlightTex;
 		winrt::com_ptr<ID3D11ShaderResourceView> _backlightSRV;
@@ -124,6 +134,9 @@ namespace cs::features
 
 		// Render-thread continuous toroidal integration state (double precision avoids float jitter far from origin).
 		double _fallTravelM[3]{ 0.0, 0.0, 0.0 };
+		double _curtainTravelM[3]{ 0.0, 0.0, 0.0 };
+		double _curtainNoiseWindM[2]{ 0.0, 0.0 };
+		double _curtainNoiseFallM = 0.0;
 		double _simTimeSec = 0.0;
 		DirectX::XMFLOAT3 _prevCamWorldM{ 0.0f, 0.0f, 0.0f };
 		DirectX::XMFLOAT3 _smoothedCamVelM{ 0.0f, 0.0f, 0.0f };
@@ -137,5 +150,6 @@ namespace cs::features
 		std::atomic_bool _hooksReady{ false };
 		std::atomic_bool _shadersReady{ false };
 		std::uint32_t _lastActiveInstances = 0;
+		std::uint32_t _lastActiveCurtains = 0;
 	};
 }

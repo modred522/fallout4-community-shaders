@@ -938,10 +938,11 @@ size = nan
 	void TestWetnessEffects()
 	{
 		using namespace cs::features::wetness;
-		// Stage B1 RainStreaks signed off default-on; Stage B2 RainSplashes stays OFF until sign-off.
+		// Stage B1 RainStreaks, Stage B2 RainSplashes & Stage B3 RainCurtains signed off default-on.
 		const Settings defaults{};
 		CHECK(defaults.rainStreaks);
 		CHECK(defaults.rainSplashes);
+		CHECK(defaults.rainCurtains);
 		CHECK(defaults.rainDensity == 1.0f);
 		CHECK(defaults.rainOpacity == 1.0f);
 		CHECK(defaults.rainBacklight == 1.0f);
@@ -949,6 +950,20 @@ size = nan
 		CHECK(defaults.splashDensity == 1.0f);
 		CHECK(defaults.splashOpacity == 1.0f);
 		CHECK(defaults.splashScale == 1.0f);
+		CHECK(defaults.curtainDensity == 1.0f);
+		CHECK(defaults.curtainOpacity == 1.0f);
+		CHECK(defaults.curtainSpeed == 1.0f);
+		CHECK(defaults.curtainScale == 1.0f);
+
+		// Curtain sheet count must be zero when dry or density=0, ramp monotonically with intensity, and cap cleanly.
+		CHECK(ComputeCurtainInstanceCount(0.0f, 1.0f) == 0u);
+		CHECK(ComputeCurtainInstanceCount(0.001f, 1.0f) == 0u);
+		CHECK(ComputeCurtainInstanceCount(0.8f, 0.0f) == 0u);
+		const auto curDrizzle = ComputeCurtainInstanceCount(0.15f, 1.0f);
+		const auto curHeavy = ComputeCurtainInstanceCount(1.0f, 1.0f);
+		CHECK(curDrizzle >= 50u && curDrizzle < curHeavy);
+		CHECK(curHeavy == 180u);
+		CHECK(ComputeCurtainInstanceCount(1.0f, 3.0f) == kMaxCurtainInstances);
 
 		// Splash spawn probability must be zero when dry or density=0, ramp monotonically, and clamp at 1.
 		CHECK(ComputeSplashSpawnProbability(0.0f, 1.0f) == 0.0f);

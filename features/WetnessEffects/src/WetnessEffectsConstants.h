@@ -92,6 +92,56 @@ namespace cs::features::wetness
 	inline constexpr std::uint32_t kSplashGridH = 180u;
 	inline constexpr std::uint32_t kMaxSplashInstances = 32768u;
 
+	// GPU constant buffer matching FO4/WetnessEffects/RainCurtains.hlsl (224 bytes, 16-byte aligned).
+	struct alignas(16) RainCurtainsConstants
+	{
+		float farShellPhase[4]{};  // xyz wrapped toroidal phase [0..1) far shell, w far boxXY (m)
+		float midShellPhase[4]{};  // xyz wrapped toroidal phase [0..1) mid shell, w mid boxXY (m)
+		float shellDims[4]{};      // x far boxZ (m), y mid boxZ (m), z far heightOffset (m), w mid heightOffset (m)
+		float shellCounts[4]{};    // x farCount, y totalCount, z camFwdXY.x, w camFwdXY.y
+		float shellBiases[4]{};    // x farFwdBias (m), y midFwdBias (m), z unitsToM (1/70), w rainIntensity [0..1]
+		float windAndSlant[4]{};   // xy clamped wind slant slope (windXY / fallSpeed), z windSpeedMps, w gustBreakup [0..1]
+		float noiseScroll[4]{};    // xy integrated 3D noise wind drift (m), z integrated fall scroll (m), w simTimeSec
+		float curtainParams[4]{};  // x opacityScale, y scaleMult, z densityScale, w speedScale
+		float viewport[4]{};       // xy main viewport (px), zw 1 / main viewport (px)
+		float camPosM[4]{};        // xyz camera world pos mod 10000 m (for 3D volume noise), w hasRainOcclusion (0/1)
+		float occRow0[4]{};        // RE::Precipitation::GetOcclusionMatrix() row 0
+		float occRow1[4]{};        // row 1
+		float occRow2[4]{};        // row 2
+		float atmoFlags[4]{};      // x hasAtmosphere (0/1), y hasAtmosphereFog (0/1), z unused, w unused
+	};
+	static_assert(sizeof(RainCurtainsConstants) == 224);
+	static_assert(offsetof(RainCurtainsConstants, farShellPhase) == 0);
+	static_assert(offsetof(RainCurtainsConstants, midShellPhase) == 16);
+	static_assert(offsetof(RainCurtainsConstants, shellDims) == 32);
+	static_assert(offsetof(RainCurtainsConstants, shellCounts) == 48);
+	static_assert(offsetof(RainCurtainsConstants, shellBiases) == 64);
+	static_assert(offsetof(RainCurtainsConstants, windAndSlant) == 80);
+	static_assert(offsetof(RainCurtainsConstants, noiseScroll) == 96);
+	static_assert(offsetof(RainCurtainsConstants, curtainParams) == 112);
+	static_assert(offsetof(RainCurtainsConstants, viewport) == 128);
+	static_assert(offsetof(RainCurtainsConstants, camPosM) == 144);
+	static_assert(offsetof(RainCurtainsConstants, occRow0) == 160);
+	static_assert(offsetof(RainCurtainsConstants, occRow1) == 176);
+	static_assert(offsetof(RainCurtainsConstants, occRow2) == 192);
+	static_assert(offsetof(RainCurtainsConstants, atmoFlags) == 208);
+
+	inline constexpr std::uint32_t kMaxCurtainInstances = 480u;
+
+	// Computes smooth active rain curtain sheet count across 2 world-locked toroidal shells (Far + Mid).
+	[[nodiscard]] inline std::uint32_t ComputeCurtainInstanceCount(float a_rainIntensity, float a_densityScale) noexcept
+	{
+		if (a_rainIntensity <= 0.002f || a_densityScale <= 0.0f)
+			return 0u;
+		const float clampedRain = a_rainIntensity > 1.0f ? 1.0f : a_rainIntensity;
+		const float shaped = 0.25f + 0.75f * clampedRain;
+		const float raw = 180.0f * shaped * a_densityScale;
+		if (raw <= 0.0f)
+			return 0u;
+		const auto count = static_cast<std::uint32_t>(raw);
+		return count > kMaxCurtainInstances ? kMaxCurtainInstances : count;
+	}
+
 	// Computes smooth per-cell splash spawn probability [0..1] from weather rain intensity and user density.
 	[[nodiscard]] inline float ComputeSplashSpawnProbability(float a_rainIntensity, float a_densityScale) noexcept
 	{

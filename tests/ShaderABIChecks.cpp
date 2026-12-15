@@ -860,8 +860,34 @@ namespace
 				{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_SPLASH_VS", "1" } }, "RainSplashesCB", 0, sizeof(RainSplashesConstants), splash);
 			!error.empty())
 			return error;
-		return CheckPassBuffer(splashPath, a_root, "ps_5_0", "PS_RainSplash",
-			{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_SPLASH_PS", "1" } }, "RainSplashesCB", 0, sizeof(RainSplashesConstants), splash);
+		if (auto error = CheckPassBuffer(splashPath, a_root, "ps_5_0", "PS_RainSplash",
+				{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_SPLASH_PS", "1" } }, "RainSplashesCB", 0, sizeof(RainSplashesConstants), splash);
+			!error.empty())
+			return error;
+
+		const ABIField curtain[]{
+			ABI_AS(RainCurtainsConstants, farShellPhase, "FarShellPhase"),
+			ABI_AS(RainCurtainsConstants, midShellPhase, "MidShellPhase"),
+			ABI_AS(RainCurtainsConstants, shellDims, "ShellDims"),
+			ABI_AS(RainCurtainsConstants, shellCounts, "ShellCounts"),
+			ABI_AS(RainCurtainsConstants, shellBiases, "ShellBiases"),
+			ABI_AS(RainCurtainsConstants, windAndSlant, "WindAndSlant"),
+			ABI_AS(RainCurtainsConstants, noiseScroll, "NoiseScroll"),
+			ABI_AS(RainCurtainsConstants, curtainParams, "CurtainParams"),
+			ABI_AS(RainCurtainsConstants, viewport, "Viewport"),
+			ABI_AS(RainCurtainsConstants, camPosM, "CamPosM"),
+			ABI_AS(RainCurtainsConstants, occRow0, "OccRow0"),
+			ABI_AS(RainCurtainsConstants, occRow1, "OccRow1"),
+			ABI_AS(RainCurtainsConstants, occRow2, "OccRow2"),
+			ABI_AS(RainCurtainsConstants, atmoFlags, "AtmoFlags")
+		};
+		const auto curtainPath = a_root / "FO4/WetnessEffects/RainCurtains.hlsl";
+		if (auto error = CheckPassBuffer(curtainPath, a_root, "vs_5_0", "VS_RainCurtain",
+				{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_CURTAIN_VS", "1" } }, "RainCurtainsCB", 0, sizeof(RainCurtainsConstants), curtain);
+			!error.empty())
+			return error;
+		return CheckPassBuffer(curtainPath, a_root, "ps_5_0", "PS_RainCurtain",
+			{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_CURTAIN_PS", "1" } }, "RainCurtainsCB", 0, sizeof(RainCurtainsConstants), curtain);
 	}
 #undef ABI
 #undef ABI_AS

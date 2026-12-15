@@ -29,6 +29,16 @@ namespace cs::features::wetness
 		float splashDensity = 1.0f;  // art multiplier on active world-locked impact splash rate (weather variable)
 		float splashOpacity = 1.0f;  // art multiplier on splash optical visibility (weather variable)
 		float splashScale = 1.0f;    // multiplier on crown & micro-droplet splash physical size
+
+		// Stage B3: Distant wind-driven volumetric rain curtains (Easy Rain 5.6 M_niagara_curtains + MF_WF_RainCurtains +
+		// MF_WF_MistLayers: 3-layer 128^3 3D volume noise + T_softCloud_01_Mask across 2 world-locked toroidal shells,
+		// unified Atmosphere/Lightning lighting + Aerial/SkyFogTo haze integration + kRainOcclusion shelter culling).
+		// Signed off default-on 2026-12-15 (w6_b3_rain_curtains).
+		bool rainCurtains = true;
+		float curtainDensity = 1.0f;  // art multiplier on distant rain curtain sheet count (weather variable)
+		float curtainOpacity = 1.0f;  // art multiplier on distant rain curtain visibility (weather variable)
+		float curtainSpeed = 1.0f;    // multiplier on rain curtain falling & wind-sweeping drift speed
+		float curtainScale = 1.0f;    // multiplier on 3D rain curtain volume pattern scale
 	};
 
 	inline constexpr settings::Schema kSchema{
@@ -45,14 +55,19 @@ namespace cs::features::wetness
 			settings::Field{ "SplashDensity", "Splash density", &Settings::splashDensity, settings::Range{ 0.0f, 3.0f }, settings::Range{ 0.1f, 2.0f } }.Help("Multiplier on world-locked impact splash spawn rate across exposed ground, roofs and water (scales continuously with rain intensity; weather variable)."),
 			settings::Field{ "SplashOpacity", "Splash visibility", &Settings::splashOpacity, settings::Range{ 0.0f, 2.5f }, settings::Range{ 0.1f, 2.0f } }.Help("Overall optical visibility of impact splash crowns and bouncing micro-droplets (weather variable)."),
 			settings::Field{ "SplashScale", "Splash size", &Settings::splashScale, settings::Range{ 0.4f, 2.5f }, settings::Range{ 0.5f, 2.0f } }.Help("Multiplier on physical splash crown height and bouncing micro-droplet size."),
+			settings::Field{ "RainCurtains", "Distant Rain Curtains", &Settings::rainCurtains }.Help("Adds wind-driven mid and distant volumetric rain curtains (Easy Rain 3-layer 128^3 3D mist noise + soft cloud mask) lit physically by Atmosphere, sun/moon scattering, W6.1 storm lightning and Aerial/SkyFogTo haze."),
+			settings::Field{ "CurtainDensity", "Curtain density", &Settings::curtainDensity, settings::Range{ 0.0f, 3.0f }, settings::Range{ 0.1f, 2.0f } }.Help("Multiplier on active mid and distant rain curtain sheets (scales continuously with rain intensity; weather variable)."),
+			settings::Field{ "CurtainOpacity", "Curtain visibility", &Settings::curtainOpacity, settings::Range{ 0.0f, 2.5f }, settings::Range{ 0.1f, 2.0f } }.Help("Overall optical visibility of distant wind-swept rain curtains (weather variable)."),
+			settings::Field{ "CurtainSpeed", "Curtain speed", &Settings::curtainSpeed, settings::Range{ 0.2f, 3.0f }, settings::Range{ 0.3f, 2.0f } }.Help("Multiplier on rain curtain falling and wind-driven drift speed."),
+			settings::Field{ "CurtainScale", "Curtain pattern scale", &Settings::curtainScale, settings::Range{ 0.4f, 2.5f }, settings::Range{ 0.5f, 2.0f } }.Help("Multiplier on the 3D volumetric rain shaft and mist streak spatial frequency."),
 		}
 	};
 
-	inline constexpr std::array<std::string_view, 5> kWeatherVariables{
-		"RainDensity", "RainOpacity", "RainGustBreakup", "SplashDensity", "SplashOpacity"
+	inline constexpr std::array<std::string_view, 7> kWeatherVariables{
+		"RainDensity", "RainOpacity", "RainGustBreakup", "SplashDensity", "SplashOpacity", "CurtainDensity", "CurtainOpacity"
 	};
 
-	inline constexpr std::array<std::string_view, 5> kWeatherArtVariables{
-		"RainDensity", "RainOpacity", "RainGustBreakup", "SplashDensity", "SplashOpacity"
+	inline constexpr std::array<std::string_view, 7> kWeatherArtVariables{
+		"RainDensity", "RainOpacity", "RainGustBreakup", "SplashDensity", "SplashOpacity", "CurtainDensity", "CurtainOpacity"
 	};
 }

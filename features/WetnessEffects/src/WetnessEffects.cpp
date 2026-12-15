@@ -42,6 +42,7 @@ namespace cs::features
 
 		constexpr auto kRainShaderPath = L"Data\\Shaders\\FO4\\WetnessEffects\\RainStreaks.hlsl";
 		constexpr auto kSplashShaderPath = L"Data\\Shaders\\FO4\\WetnessEffects\\RainSplashes.hlsl";
+		constexpr auto kCurtainShaderPath = L"Data\\Shaders\\FO4\\WetnessEffects\\RainCurtains.hlsl";
 		constexpr auto kAssetRoot = L"Data\\Shaders\\FO4\\WetnessEffects\\Assets\\";
 
 		// 3 nested forward-biased toroidal shell physical extents (metres; calibrated to cover 1.1..45 m continuously
@@ -55,6 +56,15 @@ namespace cs::features
 		constexpr double kFarBoxXY = 54.0;
 		constexpr double kFarBoxZ = 24.0;
 		constexpr double kFarFwdBias = 19.0;
+		// 2 nested forward-biased toroidal shells for distant wind-driven rain curtains (Stage B3: 14..275 m).
+		constexpr double kCurtainFarBoxXY = 420.0;
+		constexpr double kCurtainFarBoxZ = 110.0;
+		constexpr double kCurtainFarFwdBias = 140.0;
+		constexpr float kCurtainFarHeightOffset = 22.0f;
+		constexpr double kCurtainMidBoxXY = 140.0;
+		constexpr double kCurtainMidBoxZ = 52.0;
+		constexpr double kCurtainMidFwdBias = 46.0;
+		constexpr float kCurtainMidHeightOffset = 8.0f;
 		// Real terminal fall speed for 2-4 mm raindrops (~8.5-10.5 m/s; Gunn & Kinzer 1949) + filmic shutter (~1/40 s).
 		constexpr float kBaseFallSpeedMps = 9.6f;
 		constexpr float kShutterSec = 0.026f;
@@ -233,6 +243,17 @@ namespace cs::features
 		cs::util::detail::SetShaderName(spVs.get(), "WetnessEffects/RainSplashes.VS");
 		cs::util::detail::SetShaderName(spPs.get(), "WetnessEffects/RainSplashes.PS");
 
+		const cs::util::ShaderDefines curVsDef{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_CURTAIN_VS", "1" } };
+		const cs::util::ShaderDefines curPsDef{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_CURTAIN_PS", "1" } };
+		auto curVs = cs::util::CompileShaderAs<ID3D11VertexShader>(kCurtainShaderPath, curVsDef, "VS_RainCurtain");
+		auto curPs = cs::util::CompileShaderAs<ID3D11PixelShader>(kCurtainShaderPath, curPsDef, "PS_RainCurtain");
+		if (!curVs || !curPs) {
+			L->error("Rain & Wetness: RainCurtains shader failed to compile");
+			return false;
+		}
+		cs::util::detail::SetShaderName(curVs.get(), "WetnessEffects/RainCurtains.VS");
+		cs::util::detail::SetShaderName(curPs.get(), "WetnessEffects/RainCurtains.PS");
+
 		_backlightBlurCS = std::move(cs);
 		_rainVS = std::move(vs);
 		_rainPS = std::move(ps);
@@ -241,6 +262,8 @@ namespace cs::features
 		_stencilCopyCS = std::move(spStencil);
 		_splashVS = std::move(spVs);
 		_splashPS = std::move(spPs);
+		_curtainVS = std::move(curVs);
+		_curtainPS = std::move(curPs);
 		_shadersReady.store(true, std::memory_order_release);
 		return true;
 	}
@@ -300,6 +323,8 @@ namespace cs::features
 		_cb->SetName("WetnessEffects/RainStreaks.CB");
 		_splashCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<wetness::RainSplashesConstants>());
 		_splashCB->SetName("WetnessEffects/RainSplashes.CB");
+		_curtainCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<wetness::RainCurtainsConstants>());
+		_curtainCB->SetName("WetnessEffects/RainCurtains.CB");
 	}
 
 	bool WetnessEffects::ReloadShaders(std::string& a_error)
@@ -350,6 +375,25 @@ namespace cs::features
 			L->warn("Rain & Wetness: missing Easy Rain B2 splash .uvol textures under Data\\Shaders\\FO4\\WetnessEffects\\Assets\\ (skipping splashes safely)");
 		} else {
 			L->info("Rain & Wetness: loaded Easy Rain B2 splash assets (splash_droplets, splash_scale, splash_dot)");
+		}
+		return ok;
+	}
+
+	bool WetnessEffects::EnsureLazyCurtainAssets(ID3D11Device* a_device, ID3D11DeviceContext* a_context)
+	{
+		if (_curtainAssetsReady.load(std::memory_order_acquire))
+			return true;
+		if (_curtainAssetsAttempted)
+			return false;
+		_curtainAssetsAttempted = true;
+		_curtainNoiseSRV = LoadUvolTexture(a_device, a_context, L"curtain_noise_128.uvol", true, "WetnessEffects/CurtainNoise128");
+		_curtainMaskSRV = LoadUvolTexture(a_device, a_context, L"curtain_mask.uvol", true, "WetnessEffects/CurtainMask");
+		const bool ok = _curtainNoiseSRV && _curtainMaskSRV;
+		_curtainAssetsReady.store(ok, std::memory_order_release);
+		if (!ok) {
+			L->warn("Rain & Wetness: missing Easy Rain B3 curtain .uvol textures under Data\\Shaders\\FO4\\WetnessEffects\\Assets\\ (skipping curtains safely)");
+		} else {
+			L->info("Rain & Wetness: loaded Easy Rain B3 curtain assets (curtain_noise_128, curtain_mask)");
 		}
 		return ok;
 	}
@@ -555,7 +599,8 @@ namespace cs::features
 		                   _shadersReady.load(std::memory_order_acquire);
 		const bool suppressStockRain = ready && s.rainStreaks && (!_assetsAttempted || _assetsReady.load(std::memory_order_acquire));
 		const bool splashesActive = ready && s.rainSplashes && (!_splashAssetsAttempted || _splashAssetsReady.load(std::memory_order_acquire));
-		a_fo4.EnabledWetnessEffects = (suppressStockRain ? 1u : 0u) | (splashesActive ? 2u : 0u);
+		const bool curtainsActive = ready && s.rainCurtains && (!_curtainAssetsAttempted || _curtainAssetsReady.load(std::memory_order_acquire));
+		a_fo4.EnabledWetnessEffects = (suppressStockRain ? 1u : 0u) | (splashesActive ? 2u : 0u) | (curtainsActive ? 4u : 0u);
 	}
 
 	void WetnessEffects::OnPostDeferredPrePass()
@@ -618,14 +663,15 @@ namespace cs::features
 	void WetnessEffects::OnPreImagespace()
 	{
 		_lastActiveInstances = 0;
-		if (!IsActive() || !IsEnabled() || !_shadersReady.load(std::memory_order_acquire) || !_contextState || !_cb || !_splashCB)
+		_lastActiveCurtains = 0;
+		if (!IsActive() || !IsEnabled() || !_shadersReady.load(std::memory_order_acquire) || !_contextState || !_cb || !_splashCB || !_curtainCB)
 			return;
 		if (cs::engine::GetSkyReflectionCubeCapture().has_value() || cs::engine::IsInWaterUpdate())
 			return;
 
 		// Apply per-weather overrides through the single weather core (zero direct TESWeather reads).
 		const Settings frameSettings = cs::weather::Evaluate(_weather, _live.Get());
-		if (!frameSettings.rainStreaks && !frameSettings.rainSplashes)
+		if (!frameSettings.rainStreaks && !frameSettings.rainSplashes && !frameSettings.rainCurtains)
 			return;
 
 		// Skip indoors or when dry (0 ms GPU, 0 VRAM allocation while dry).
@@ -638,7 +684,10 @@ namespace cs::features
 		const float splashProb = frameSettings.rainSplashes && frameSettings.splashOpacity > 0.0f ?
 		                             wetness::ComputeSplashSpawnProbability(dynamic.rainIntensity, frameSettings.splashDensity) :
 		                             0.0f;
-		if (totalCount == 0u && splashProb <= 0.0f)
+		const std::uint32_t curtainCount = frameSettings.rainCurtains && frameSettings.curtainOpacity > 0.0f ?
+		                                       wetness::ComputeCurtainInstanceCount(dynamic.rainIntensity, frameSettings.curtainDensity) :
+		                                       0u;
+		if (totalCount == 0u && splashProb <= 0.0f && curtainCount == 0u)
 			return;
 
 		auto* context = cs::engine::GetImmediateContext();
@@ -647,7 +696,8 @@ namespace cs::features
 
 		const bool drawStreaks = totalCount > 0u && EnsureLazyAssets(_device.get(), context);
 		const bool drawSplashes = splashProb > 0.0f && EnsureLazySplashAssets(_device.get(), context) && EnsureSplashBuffers(_device.get());
-		if (!drawStreaks && !drawSplashes)
+		const bool drawCurtains = curtainCount > 0u && EnsureLazyCurtainAssets(_device.get(), context);
+		if (!drawStreaks && !drawSplashes && !drawCurtains)
 			return;
 
 		const auto camera = cs::engine::GetCapturedWorldCameraRecord();
@@ -665,7 +715,8 @@ namespace cs::features
 		mainTex->GetDesc(&mainDesc);
 		if (mainDesc.Width == 0u || mainDesc.Height == 0u)
 			return;
-		if (!EnsureBacklightTarget(_device.get(), mainDesc.Width, mainDesc.Height))
+		const bool needBacklight = drawStreaks || drawSplashes;
+		if (needBacklight && !EnsureBacklightTarget(_device.get(), mainDesc.Width, mainDesc.Height))
 			return;
 
 		// FO4 unit conversion (~1 unit = 1/70 m = 0.0142857 m; matches Atmosphere unitsToKm * 1000).
@@ -697,6 +748,10 @@ namespace cs::features
 		const float rainVelX = dynamic.windVelX * windScale;
 		const float rainVelY = dynamic.windVelY * windScale;
 		const float rainVelZ = -kBaseFallSpeedMps * (0.90f + 0.20f * dynamic.rainIntensity);
+		const float curtainSpeed = frameSettings.curtainSpeed;
+		const float curtainWindX = dynamic.windVelX * 0.65f * curtainSpeed;
+		const float curtainWindY = dynamic.windVelY * 0.65f * curtainSpeed;
+		const float curtainFallMps = 7.5f * (0.85f + 0.25f * dynamic.rainIntensity) * curtainSpeed;
 		if (frameNum != _lastFrame) {
 			_lastFrame = frameNum;
 			if (dt > 1e-6f) {
@@ -704,6 +759,12 @@ namespace cs::features
 				_fallTravelM[0] += static_cast<double>(rainVelX) * static_cast<double>(dt);
 				_fallTravelM[1] += static_cast<double>(rainVelY) * static_cast<double>(dt);
 				_fallTravelM[2] += static_cast<double>(rainVelZ) * static_cast<double>(dt);
+				_curtainTravelM[0] += static_cast<double>(curtainWindX) * 0.70 * static_cast<double>(dt);
+				_curtainTravelM[1] += static_cast<double>(curtainWindY) * 0.70 * static_cast<double>(dt);
+				_curtainTravelM[2] += -1.8 * static_cast<double>(curtainSpeed) * static_cast<double>(dt);
+				_curtainNoiseWindM[0] += static_cast<double>(curtainWindX) * static_cast<double>(dt);
+				_curtainNoiseWindM[1] += static_cast<double>(curtainWindY) * static_cast<double>(dt);
+				_curtainNoiseFallM += static_cast<double>(curtainFallMps) * static_cast<double>(dt);
 				if (_hasPrevCam) {
 					const float vx = (camWorldM.x - _prevCamWorldM.x) / dt;
 					const float vy = (camWorldM.y - _prevCamWorldM.y) / dt;
@@ -741,6 +802,7 @@ namespace cs::features
 		const std::uint32_t nearEnd = (totalCount * 34u) / 100u;
 		const std::uint32_t midEnd = (totalCount * 72u) / 100u;
 		_lastActiveInstances = drawStreaks ? totalCount : 0u;
+		_lastActiveCurtains = drawCurtains ? curtainCount : 0u;
 
 		auto* rainOccSRV = cs::engine::GetDepthStencilDepthSRV(RE::BSGraphics::DepthStencilTargetID::kRainOcclusion);
 		const bool hasRainOcc = _hasOcclusionMatrix && rainOccSRV != nullptr;
@@ -759,37 +821,40 @@ namespace cs::features
 		auto* llf = LightLimitFix::GetSingleton();
 		const bool hasLocalLights = llf && llf->IsActive() && llf->GetClusterViews(clusterViews, localShadowViews, strictLights);
 
-		// Wrap world camera pos mod 100 m for 3D noise precision.
-		const auto wrap100 = [](double v) {
-			double r = std::fmod(v, 100.0);
+		// Wrap world camera pos mod 100 m (for B1/B2 3D glimmer) and mod 10000 m (for B3 rain curtains, <1 mm ULP).
+		const auto wrapMod = [](double v, double period) {
+			double r = std::fmod(v, period);
 			if (r < 0.0)
-				r += 100.0;
+				r += period;
 			return static_cast<float>(r);
 		};
+		const auto wrap100 = [&](double v) { return wrapMod(v, 100.0); };
 
-		wetness::RainStreaksConstants cbData{
-			.shell0Phase = {
-				wetness::WrapPhase01(rel0X, kNearBoxXY),
-				wetness::WrapPhase01(rel0Y, kNearBoxXY),
-				wetness::WrapPhase01(relZ, kNearBoxZ),
-				static_cast<float>(kNearBoxXY) },
-			.shell1Phase = { wetness::WrapPhase01(rel1X, kMidBoxXY), wetness::WrapPhase01(rel1Y, kMidBoxXY), wetness::WrapPhase01(relZ, kMidBoxZ), static_cast<float>(kMidBoxXY) },
-			.shell2Phase = { wetness::WrapPhase01(rel2X, kFarBoxXY), wetness::WrapPhase01(rel2Y, kFarBoxXY), wetness::WrapPhase01(relZ, kFarBoxZ), static_cast<float>(kFarBoxXY) },
-			.shellHeights = { static_cast<float>(kNearBoxZ), static_cast<float>(kMidBoxZ), static_cast<float>(kFarBoxZ), static_cast<float>(totalCount) },
-			.shellCounts = { static_cast<float>(nearEnd), static_cast<float>(midEnd), fwdX, fwdY },
-			.shellBiases = { static_cast<float>(kNearFwdBias), static_cast<float>(kMidFwdBias), static_cast<float>(kFarFwdBias), kUnitsToM },
-			.rainVel = { rainVelX, rainVelY, rainVelZ, kShutterSec },
-			.camVel = { _smoothedCamVelM.x, _smoothedCamVelM.y, _smoothedCamVelM.z, dynamic.rainIntensity },
-			.streakParams = { frameSettings.rainDropSize, frameSettings.rainOpacity, frameSettings.rainFocusDistance, frameSettings.rainGustBreakup },
-			.opticalParams = { frameSettings.rainBacklight, frameSettings.rainGlimmer, static_cast<float>(std::fmod(_simTimeSec, 10000.0)), hasLocalLights ? 1.0f : 0.0f },
-			.viewport = { static_cast<float>(mainDesc.Width), static_cast<float>(mainDesc.Height), 1.0f / static_cast<float>(mainDesc.Width), 1.0f / static_cast<float>(mainDesc.Height) },
-			.camPosM = { wrap100(camWorldM.x), wrap100(camWorldM.y), wrap100(camWorldM.z), hasRainOcc ? 1.0f : 0.0f },
-			.occRow0 = { _occlusionMatrix._11, _occlusionMatrix._12, _occlusionMatrix._13, _occlusionMatrix._14 },
-			.occRow1 = { _occlusionMatrix._21, _occlusionMatrix._22, _occlusionMatrix._23, _occlusionMatrix._24 },
-			.occRow2 = { _occlusionMatrix._31, _occlusionMatrix._32, _occlusionMatrix._33, _occlusionMatrix._34 },
-			.blurAndAtmo = { static_cast<float>(_backlightW), static_cast<float>(_backlightH), hasAtmoSky ? 1.0f : 0.0f, hasAtmoFog ? 1.0f : 0.0f }
-		};
-		_cb->Update(cbData);
+		if (needBacklight) {
+			wetness::RainStreaksConstants cbData{
+				.shell0Phase = {
+					wetness::WrapPhase01(rel0X, kNearBoxXY),
+					wetness::WrapPhase01(rel0Y, kNearBoxXY),
+					wetness::WrapPhase01(relZ, kNearBoxZ),
+					static_cast<float>(kNearBoxXY) },
+				.shell1Phase = { wetness::WrapPhase01(rel1X, kMidBoxXY), wetness::WrapPhase01(rel1Y, kMidBoxXY), wetness::WrapPhase01(relZ, kMidBoxZ), static_cast<float>(kMidBoxXY) },
+				.shell2Phase = { wetness::WrapPhase01(rel2X, kFarBoxXY), wetness::WrapPhase01(rel2Y, kFarBoxXY), wetness::WrapPhase01(relZ, kFarBoxZ), static_cast<float>(kFarBoxXY) },
+				.shellHeights = { static_cast<float>(kNearBoxZ), static_cast<float>(kMidBoxZ), static_cast<float>(kFarBoxZ), static_cast<float>(totalCount) },
+				.shellCounts = { static_cast<float>(nearEnd), static_cast<float>(midEnd), fwdX, fwdY },
+				.shellBiases = { static_cast<float>(kNearFwdBias), static_cast<float>(kMidFwdBias), static_cast<float>(kFarFwdBias), kUnitsToM },
+				.rainVel = { rainVelX, rainVelY, rainVelZ, kShutterSec },
+				.camVel = { _smoothedCamVelM.x, _smoothedCamVelM.y, _smoothedCamVelM.z, dynamic.rainIntensity },
+				.streakParams = { frameSettings.rainDropSize, frameSettings.rainOpacity, frameSettings.rainFocusDistance, frameSettings.rainGustBreakup },
+				.opticalParams = { frameSettings.rainBacklight, frameSettings.rainGlimmer, static_cast<float>(std::fmod(_simTimeSec, 10000.0)), hasLocalLights ? 1.0f : 0.0f },
+				.viewport = { static_cast<float>(mainDesc.Width), static_cast<float>(mainDesc.Height), 1.0f / static_cast<float>(mainDesc.Width), 1.0f / static_cast<float>(mainDesc.Height) },
+				.camPosM = { wrap100(camWorldM.x), wrap100(camWorldM.y), wrap100(camWorldM.z), hasRainOcc ? 1.0f : 0.0f },
+				.occRow0 = { _occlusionMatrix._11, _occlusionMatrix._12, _occlusionMatrix._13, _occlusionMatrix._14 },
+				.occRow1 = { _occlusionMatrix._21, _occlusionMatrix._22, _occlusionMatrix._23, _occlusionMatrix._24 },
+				.occRow2 = { _occlusionMatrix._31, _occlusionMatrix._32, _occlusionMatrix._33, _occlusionMatrix._34 },
+				.blurAndAtmo = { static_cast<float>(_backlightW), static_cast<float>(_backlightH), hasAtmoSky ? 1.0f : 0.0f, hasAtmoFog ? 1.0f : 0.0f }
+			};
+			_cb->Update(cbData);
+		}
 
 		const cs::render::ScopedContextState scope(context, _contextState.get());
 		if (!scope.IsActive())
@@ -801,7 +866,7 @@ namespace cs::features
 		context->PSSetShaderResources(0, 7, nullPsSrvs);
 
 		// Pass 1: 1/4-res pre-blurred SceneColor for Easy Rain refractive backlighting (shared by streaks & splashes).
-		{
+		if (needBacklight) {
 			cs::render::annotation::ScopedEvent event("WetnessEffects::SceneBacklight");
 			ID3D11Buffer* cb = _cb->CB();
 			context->CSSetConstantBuffers(0, 1, &cb);
@@ -818,7 +883,99 @@ namespace cs::features
 			context->CSSetShaderResources(0, 1, &nullSrv);
 		}
 
-		// Pass 2 (Stage B2): World-locked Easy Rain ground, roof & water impact splashes (drawn BEFORE rain streaks so
+		// Pass 2 (Stage B3): Distant wind-driven volumetric rain curtains (14..275 m, drawn BEFORE splashes & near
+		// rain streaks so foreground precipitation naturally passes in front of distant rain walls).
+		if (drawCurtains) {
+			cs::render::annotation::ScopedEvent event("WetnessEffects::RainCurtains");
+			const std::uint32_t farCurtainCount = (curtainCount * 54u) / 100u;
+			const double cFarRelX = camWorldMD[0] + static_cast<double>(fwdX) * kCurtainFarFwdBias - _curtainTravelM[0];
+			const double cFarRelY = camWorldMD[1] + static_cast<double>(fwdY) * kCurtainFarFwdBias - _curtainTravelM[1];
+			const double cMidRelX = camWorldMD[0] + static_cast<double>(fwdX) * kCurtainMidFwdBias - _curtainTravelM[0];
+			const double cMidRelY = camWorldMD[1] + static_cast<double>(fwdY) * kCurtainMidFwdBias - _curtainTravelM[1];
+			const double cRelZ = camWorldMD[2] - _curtainTravelM[2];
+
+			// Physical wind slant slope dx/dz = windXY / fallSpeed, clamped to 0.50 (~26.5 deg max storm tilt).
+			const float fallMag = (std::max)(-rainVelZ, 4.0f);
+			float slantX = rainVelX / fallMag;
+			float slantY = rainVelY / fallMag;
+			const float slantLen = std::sqrt(slantX * slantX + slantY * slantY);
+			if (slantLen > 0.50f) {
+				const float scale = 0.50f / slantLen;
+				slantX *= scale;
+				slantY *= scale;
+			}
+
+			const wetness::RainCurtainsConstants curData{
+				.farShellPhase = {
+					wetness::WrapPhase01(cFarRelX, kCurtainFarBoxXY),
+					wetness::WrapPhase01(cFarRelY, kCurtainFarBoxXY),
+					wetness::WrapPhase01(cRelZ, kCurtainFarBoxZ),
+					static_cast<float>(kCurtainFarBoxXY) },
+				.midShellPhase = { wetness::WrapPhase01(cMidRelX, kCurtainMidBoxXY), wetness::WrapPhase01(cMidRelY, kCurtainMidBoxXY), wetness::WrapPhase01(cRelZ, kCurtainMidBoxZ), static_cast<float>(kCurtainMidBoxXY) },
+				.shellDims = { static_cast<float>(kCurtainFarBoxZ), static_cast<float>(kCurtainMidBoxZ), kCurtainFarHeightOffset, kCurtainMidHeightOffset },
+				.shellCounts = { static_cast<float>(farCurtainCount), static_cast<float>(curtainCount), fwdX, fwdY },
+				.shellBiases = { static_cast<float>(kCurtainFarFwdBias), static_cast<float>(kCurtainMidFwdBias), kUnitsToM, dynamic.rainIntensity },
+				.windAndSlant = { slantX, slantY, dynamic.effectiveWindSpeed, frameSettings.rainGustBreakup },
+				.noiseScroll = { wrapMod(_curtainNoiseWindM[0], 10000.0), wrapMod(_curtainNoiseWindM[1], 10000.0), wrapMod(_curtainNoiseFallM, 10000.0), static_cast<float>(std::fmod(_simTimeSec, 10000.0)) },
+				.curtainParams = { frameSettings.curtainOpacity, frameSettings.curtainScale, frameSettings.curtainDensity, curtainSpeed },
+				.viewport = { static_cast<float>(mainDesc.Width), static_cast<float>(mainDesc.Height), 1.0f / static_cast<float>(mainDesc.Width), 1.0f / static_cast<float>(mainDesc.Height) },
+				.camPosM = { wrapMod(camWorldMD[0], 10000.0), wrapMod(camWorldMD[1], 10000.0), wrapMod(camWorldMD[2], 10000.0), hasRainOcc ? 1.0f : 0.0f },
+				.occRow0 = { _occlusionMatrix._11, _occlusionMatrix._12, _occlusionMatrix._13, _occlusionMatrix._14 },
+				.occRow1 = { _occlusionMatrix._21, _occlusionMatrix._22, _occlusionMatrix._23, _occlusionMatrix._24 },
+				.occRow2 = { _occlusionMatrix._31, _occlusionMatrix._32, _occlusionMatrix._33, _occlusionMatrix._34 },
+				.atmoFlags = { hasAtmoSky ? 1.0f : 0.0f, hasAtmoFog ? 1.0f : 0.0f, 0.0f, 0.0f }
+			};
+			_curtainCB->Update(curData);
+
+			const D3D11_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(mainDesc.Width), static_cast<float>(mainDesc.Height), 0.0f, 1.0f };
+			context->RSSetViewports(1, &vp);
+			context->RSSetState(_rasterizer.get());
+			context->OMSetRenderTargets(1, &mainRTV, nullptr);
+			context->OMSetDepthStencilState(_depthDisabled.get(), 0);
+			constexpr float kBlendFactor[4]{ 0.0f, 0.0f, 0.0f, 0.0f };
+			context->OMSetBlendState(_translucentBlend.get(), kBlendFactor, 0xFFFFFFFFu);
+			context->IASetInputLayout(nullptr);
+			context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+
+			cs::render::BindSharedData(context, cs::engine::ShaderStage::kVertex);
+			cs::render::BindSharedData(context, cs::engine::ShaderStage::kPixel);
+
+			ID3D11Buffer* curCb = _curtainCB->CB();
+			context->VSSetConstantBuffers(0, 1, &curCb);
+			context->PSSetConstantBuffers(0, 1, &curCb);
+
+			ID3D11SamplerState* pointClamp = cs::render::GetPointClampSampler();
+			ID3D11SamplerState* linearClamp = cs::render::GetLinearClampSampler();
+			ID3D11SamplerState* linearWrap = _linearWrapSampler.get();
+
+			ID3D11ShaderResourceView* curPsSrvs[4]{
+				sceneDepth,
+				_curtainNoiseSRV.get(),
+				_curtainMaskSRV.get(),
+				rainOccSRV
+			};
+			context->PSSetShaderResources(0, 4, curPsSrvs);
+			ID3D11SamplerState* curPsSamps[2]{ linearWrap, pointClamp };
+			context->PSSetSamplers(0, 2, curPsSamps);
+			context->PSSetSamplers(cs::render::kLinearClampSamplerSlot.first, 1, &linearClamp);
+
+			// Physical Atmosphere lighting & Aerial/SkyFogTo haze are evaluated per-vertex in VS_RainCurtain.
+			context->VSSetSamplers(cs::render::kLinearClampSamplerSlot.first, 1, &linearClamp);
+			if (hasAtmoSky) {
+				context->VSSetShaderResources(cs::render::kAtmosphereSkySlot.first, 4, atmoViews.sky.data());
+				context->VSSetShaderResources(cs::render::kAtmosphereFroxelSlot.first, 2, atmoViews.froxel.data());
+				context->VSSetShaderResources(cs::render::kAtmosphereShaftsSlot.first, 2, atmoViews.shafts.data());
+			}
+
+			context->VSSetShader(_curtainVS.get(), nullptr, 0);
+			context->PSSetShader(_curtainPS.get(), nullptr, 0);
+			context->Draw(curtainCount * 6u, 0u);
+
+			context->OMSetRenderTargets(0, nullptr, nullptr);
+			context->PSSetShaderResources(0, 4, nullPsSrvs);
+		}
+
+		// Pass 3 (Stage B2): World-locked Easy Rain ground, roof & water impact splashes (drawn BEFORE rain streaks so
 		// foreground falling drops naturally pass in front of surface splashes).
 		if (drawSplashes) {
 			cs::render::annotation::ScopedEvent event("WetnessEffects::RainSplashes");
@@ -947,7 +1104,7 @@ namespace cs::features
 			context->PSSetShaderResources(0, 7, nullPsSrvs);
 		}
 
-		// Pass 3 (Stage B1): GPU-instanced 3-shell 3D rain streaks into kMain.
+		// Pass 4 (Stage B1): GPU-instanced 3-shell 3D rain streaks into kMain.
 		if (drawStreaks) {
 			cs::render::annotation::ScopedEvent event("WetnessEffects::RainStreaks");
 			const D3D11_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(mainDesc.Width), static_cast<float>(mainDesc.Height), 0.0f, 1.0f };
@@ -1034,8 +1191,19 @@ namespace cs::features
 			field(&Settings::splashScale, { .format = "%.2f" });
 			dmui::ui::TextDisabled("Shares Refractive Backlighting, Water Glimmer and Wind Gust Sheets from Rain Streaks.");
 		}
-		if (const ui::Section section{ "wetness-upcoming", "Curtains & Surface Wetness", closed }; section) {
-			dmui::ui::TextWrapped("Stage B3 (wind-driven rain curtains) and Stage C (object wetness & puddle ripples) will appear here.");
+		if (const ui::Section section{ "wetness-rain-curtains", "Rain Curtains (Stage B3)" }; section) {
+			field(&Settings::rainCurtains);
+			if (_curtainAssetsAttempted && !_curtainAssetsReady.load(std::memory_order_acquire))
+				dmui::ui::TextDisabled("Curtain assets missing under Data\\Shaders\\FO4\\WetnessEffects\\Assets\\.");
+			field(&Settings::curtainDensity, { .format = "%.2f" });
+			field(&Settings::curtainOpacity, { .format = "%.2f" });
+			field(&Settings::curtainSpeed, { .format = "%.2f" });
+			field(&Settings::curtainScale, { .format = "%.2f" });
+			const auto dyn = cs::weather::CurrentDynamicState();
+			dmui::ui::TextDisabled("%s", std::format("Active curtain sheets {}, wind {:.1f} m/s", _lastActiveCurtains, dyn.effectiveWindSpeed).c_str());
+		}
+		if (const ui::Section section{ "wetness-upcoming", "Surface Wetness (Stage C)", closed }; section) {
+			dmui::ui::TextWrapped("Stage C (object surface wetness, puddles, rain & wind ripples, triplanar drips) will appear here.");
 		}
 		if (const ui::Section section{ "wetness-performance", "Performance", closed }; section) {
 			cs::render::profiling::KeepActive();
