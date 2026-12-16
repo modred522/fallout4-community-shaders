@@ -6,6 +6,10 @@
 #	include "FO4/HDRDisplay.hlsli"
 #endif
 
+#if defined(PSHADER) && defined(POSTPROCESS) && defined(LUT) && !defined(LINEARIZE)
+#	include "FO4/PostProcessing/TonemapCB.hlsli"
+#endif
+
 #ifdef PSHADER
 #	ifdef LUT
 // Row 0 is never read but keeps LUTWeights at its stock row.
@@ -69,6 +73,16 @@ float4 main(PS_INPUT input) : SV_Target0
 #	endif
 	float3 encoded = pow(image.rgb, GammaExponent);
 #	ifdef LUT
+#		if defined(POSTPROCESS) && !defined(LINEARIZE)
+	// When CS Post Processing grades the frame in ISHDR, vanilla/mod 16^3 LUTs baked for the stock filmic curve
+	// double-grade the output and raise blacks; PPCreative.z (GameLUT) controls how much of them applies.
+	if (PPBloom.w == 1234.5 && PPGame.w == 1234.5) {
+		if (PPCreative.z <= 0.0)
+			return float4(encoded, image.a);
+		if (PPCreative.z < 1.0)
+			return float4(lerp(encoded, SampleLUTs(encoded), PPCreative.z), image.a);
+	}
+#		endif
 	return float4(SampleLUTs(encoded), image.a);
 #	else
 	return float4(encoded, image.a);

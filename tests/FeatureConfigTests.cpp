@@ -370,6 +370,8 @@ namespace
 		{
 			const pp::Settings defaults{};
 			CHECK(defaults.look == 0 && defaults.purkinjeStrength == 0.0f && defaults.purkinjeStart == -7.5f && defaults.purkinjeFull == -11.0f);
+			// PostProcessing Batch 2 (postfx_b2 sign-off): GameLUT defaults to 0.0 to prevent double-grading.
+			CHECK(defaults.gameLut == 0.0f);
 			const auto clearNoon = pp::Resolve(defaults, { .interior = false, .day = 1.0f, .sceneIrradiance = 0.323f });
 			const auto rainNoon = pp::Resolve(defaults, { .interior = false, .day = 1.0f, .sceneIrradiance = 0.296f });
 			const auto darkStorm = pp::Resolve(defaults, { .interior = false, .day = 1.0f, .sceneIrradiance = 0.12f });

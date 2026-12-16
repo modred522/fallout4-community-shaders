@@ -249,10 +249,13 @@ namespace cs::features::post_processing
 		// Share of the strength left at night (by game hour); strong LUTs crush moonlit scenes.
 		float creativeLutNight = 0.5f;
 		// FO4: imagespace saturation, brightness and contrast carry imagespace modifiers (VATS, low health), so
-		// they apply in full, where upstream ignores them.
+		// they apply in full (post-tonemap display-linear space, matching vanilla ISHDR; postfx_b2 sign-off 2026-12-16).
 		float gameCinematic = 1.0f;
 		float gameTint = 1.0f;
 		float gameFade = 1.0f;
+		// Share of vanilla/mod 16^3 imagespace LUTs in ISGamma.hlsl applied after CS tone mapping (postfx_b2 sign-off
+		// 2026-12-16: default 0.0 eliminates double S-curve grading on vanilla weathers and modded interiors).
+		float gameLut = 0.0f;
 	};
 
 	// Runs on every settings path: a look overrides the curve and bloom (every look fixes both, and Custom starts from
@@ -457,7 +460,8 @@ namespace cs::features::post_processing
 			settings::Field{ "CreativeLutNight", "Creative LUT at night", &Settings::creativeLutNight, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("Share of the creative LUT strength left at night."),
 			settings::Field{ "GameCinematic", "Imagespace saturation, brightness and contrast", &Settings::gameCinematic, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's imagespace grading and its modifiers (VATS, low health) applies."),
 			settings::Field{ "GameTint", "Imagespace tint", &Settings::gameTint, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's imagespace tint applies."),
-			settings::Field{ "GameFade", "Imagespace fade", &Settings::gameFade, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's fades to a color apply.") }
+			settings::Field{ "GameFade", "Imagespace fade", &Settings::gameFade, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's fades to a color apply."),
+			settings::Field{ "GameLUT", "Imagespace LUT", &Settings::gameLut, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's 16^3 imagespace LUTs (ISGamma) applies after CS tone mapping; 0 prevents double-grading on vanilla weathers and modded interiors.") }
 	};
 
 	// The settings a weather may override (the "postprocessing" block): each weather's own grading, three-way tonal

@@ -6,46 +6,8 @@
 // imagespace cinematic, tint and fade apply around the LUT as in upstream's ApplyGameCinematic and ApplyGameTintFade.
 
 #include "FO4/LinearSampler.hlsli"
+#include "FO4/PostProcessing/TonemapCB.hlsli"
 #include "PostProcessing/common.hlsli"
-
-// b8 is per draw; ISHDR shares it with no forward or overlay draw.
-cbuffer PostProcessTonemap : register(b8)
-{
-	// x exposure scale (metering target times compensation), yz adapted luminance limits, w 1 = auto exposure.
-	float4 PPExposure;
-	// x intensity, y tent radius in output texels, z 1 = bloom, w produced marker.
-	float4 PPBloom;
-	// x imagespace cinematic, y tint, z fade blends; w produced marker.
-	float4 PPGame;
-	// x creative LUT strength (0 without one), y its size, z 1 = normalize grading LUT black point.
-	float4 PPCreative;
-	// x night vision's strength, y fade-in and z full levels (log2 adapted luminance), w night tint weight.
-	float4 PPNight;
-	// Night tint color with luminance 1; w 1 = Cao 2008 LMSR Purkinje model (0 = legacy Scotopic).
-	float4 PPNightTint;
-	// Local exposure: x strength (0 off), y highlight and z shadow contrast, w detail strength.
-	float4 PPLocal0;
-	// x broad base blend, y middle grey bias, z highlight and w shadow threshold.
-	float4 PPLocal1;
-	// x knee width, y halo limit (stops; 8 or more is off), z and w the log luminance range.
-	float4 PPLocal2;
-	// xy analysed size.
-	float4 PPLocal3;
-	// Scene grade (SceneGrade): x exposure scale, y luminance contrast around the exposed middle grey, z saturation, w 1 =
-	// on (neutral is skipped).
-	float4 PPGrade;
-	// The white balance: rows of a BT.709 3x3 matrix.
-	float4 PPWhiteBalance[3];
-	// rgb tint color (luminance 1), a its strength.
-	float4 PPGradeTint;
-	// The camera's glare (Glare): x strength (0 off), y one over the reach squared (per square degree), w the number of
-	// sources.
-	float4 PPGlare;
-	// xy the view's half extents at unit depth (one over the projection's x and y scales).
-	float4 PPGlareView;
-	// Per source: xyz its unit direction in view space (x right, y up, z forward), w its disc's angular radius (radians).
-	float4 PPGlareSource[2];
-};
 
 StructuredBuffer<float> PostProcessAdaptation : register(t85);
 Texture2D<float4> PostProcessBloom : register(t86);
@@ -287,11 +249,7 @@ namespace PostProcess
 	float4 Grade(float3 a_exposed, float a_adaptedLuminance, float4 a_cinematic, float4 a_tint, float4 a_fade)
 	{
 		const float3 luma = float3(0.2125, 0.7154, 0.0721);
-		float blend = PPGame.x;
-		float3 color = Night(a_exposed) * lerp(1.0, a_cinematic.w, blend);
-		color = Saturation(color, lerp(1.0, a_cinematic.x, blend));
-		color = LinearContrast(color, lerp(1.0, a_cinematic.z, blend).xxx, 0.18.xxx);
-		color = ApplyLUT(max(color, 0.0));
+		float3 color = ApplyLUT(max(Night(a_exposed), 0.0));
 
 		// ENB and ReShade LUTs grade the display-encoded image; ISGamma encodes with gamma 2.2 next.
 		[branch] if (PPCreative.x > 0.0)
@@ -302,8 +260,13 @@ namespace PostProcess
 			color = pow(saturate(lerp(encoded, graded, PPCreative.x)), 2.2);
 		}
 
-		float luminance = dot(color, luma);
+		// Vanilla ISHDR.hlsl post-tonemap display-linear order and linear contrast around adaptedLuminance:
+		// saturation -> tint -> brightness & contrast -> fade.
+		const float blend = PPGame.x;
+		const float luminance = dot(color, luma);
+		color = lerp(luminance.xxx, color, lerp(1.0, a_cinematic.x, blend));
 		color = lerp(color, luminance * a_tint.rgb, a_tint.w * PPGame.y);
+		color = max(lerp(a_adaptedLuminance.xxx, lerp(1.0, a_cinematic.w, blend) * color, lerp(1.0, a_cinematic.z, blend)), 0.0);
 		color = lerp(color, a_fade.rgb, a_fade.w * PPGame.z);
 
 		float saturatedW = luminance * (1.0 - a_cinematic.x);
