@@ -901,7 +901,9 @@ namespace
 			ABI_AS(SurfaceWetnessConstants, occRow0, "OccRow0"),
 			ABI_AS(SurfaceWetnessConstants, occRow1, "OccRow1"),
 			ABI_AS(SurfaceWetnessConstants, occRow2, "OccRow2"),
-			ABI_AS(SurfaceWetnessConstants, reserved, "Reserved")
+			ABI_AS(SurfaceWetnessConstants, puddleParams, "PuddleParams"),
+			ABI_AS(SurfaceWetnessConstants, puddleTiming, "PuddleTiming"),
+			ABI_AS(SurfaceWetnessConstants, puddleWindScroll, "PuddleWindScroll")
 		};
 		const auto surfaceWetPath = a_root / "FO4/WetnessEffects/SurfaceWetness.hlsl";
 		return CheckPassBuffer(surfaceWetPath, a_root, "ps_5_0", "PS_SurfaceWetness",

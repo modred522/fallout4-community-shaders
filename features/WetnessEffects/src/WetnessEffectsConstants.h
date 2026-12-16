@@ -128,21 +128,23 @@ namespace cs::features::wetness
 
 	inline constexpr std::uint32_t kMaxCurtainInstances = 480u;
 
-	// GPU constant buffer matching FO4/WetnessEffects/SurfaceWetness.hlsl (160 bytes, 16-byte aligned).
+	// GPU constant buffer matching FO4/WetnessEffects/SurfaceWetness.hlsl (192 bytes, 16-byte aligned; Stage C1 + C2).
 	struct alignas(16) SurfaceWetnessConstants
 	{
 		float viewport[4]{};          // xy GBuffer dims (px), zw 1 / GBuffer dims (px)
 		float wetnessState[4]{};      // x surfaceWetness [0..1], y puddleWetness [0..1], z rainIntensity [0..1], w strengthScale
 		float wetnessTuning[4]{};     // x darkeningScale, y glossinessScale, z porosityScale, w unitsToM (1/70)
 		float windAndFlags[4]{};      // xy unit horizontal wind direction, z hasRainOcclusion (0/1), w hasLiveCubemap (0/1)
-		float camPosMod[4]{};         // xyz camera world pos mod 1000 m (for seamless world-locked breakup noise), w hasMainStencil (0/1)
-		float occCamDeltaUnits[4]{};  // xyz (curCamOrigin - occCamOrigin) in world units, w occTexelSize (1/512)
-		float occRow0[4]{};           // RE::Precipitation::GetOcclusionMatrix() row 0
+		float camPosMod[4]{};         // xyz camera world pos mod 5120 m (seamless wrap), w hasMainStencil (0/1)
+		float occCamDeltaUnits[4]{};  // xyz (curPosAdjust - shelterAnchorPosAdjust) in world units, w uvPerUnit (0.5 * |OccRow0.xyz|)
+		float occRow0[4]{};           // Active shelter ortho ViewProj row 0 (Skylighting zenith or fallback/stock occlusion)
 		float occRow1[4]{};           // row 1
 		float occRow2[4]{};           // row 2
-		float reserved[4]{};          // reserved for Stage C2 (puddles & ripples)
+		float puddleParams[4]{};      // x puddleCoverageScale, y puddleScale, z rainRippleIntensity, w windRippleIntensity
+		float puddleTiming[4]{};      // x simTimeSec (mod 10000), y rainRippleRate [0..1], z windSpeedMps, w puddlesEnabled (0/1)
+		float puddleWindScroll[4]{};  // xy windScrollA (UV), zw windScrollB (UV) double-precision integrated along wind
 	};
-	static_assert(sizeof(SurfaceWetnessConstants) == 160);
+	static_assert(sizeof(SurfaceWetnessConstants) == 192);
 	static_assert(offsetof(SurfaceWetnessConstants, viewport) == 0);
 	static_assert(offsetof(SurfaceWetnessConstants, wetnessState) == 16);
 	static_assert(offsetof(SurfaceWetnessConstants, wetnessTuning) == 32);
@@ -152,7 +154,9 @@ namespace cs::features::wetness
 	static_assert(offsetof(SurfaceWetnessConstants, occRow0) == 96);
 	static_assert(offsetof(SurfaceWetnessConstants, occRow1) == 112);
 	static_assert(offsetof(SurfaceWetnessConstants, occRow2) == 128);
-	static_assert(offsetof(SurfaceWetnessConstants, reserved) == 144);
+	static_assert(offsetof(SurfaceWetnessConstants, puddleParams) == 144);
+	static_assert(offsetof(SurfaceWetnessConstants, puddleTiming) == 160);
+	static_assert(offsetof(SurfaceWetnessConstants, puddleWindScroll) == 176);
 
 	// Computes effective surface wetness [0..1] from W6.2 ODE state and user strength multiplier (0 when dry or disabled).
 	[[nodiscard]] inline float ComputeEffectiveSurfaceWetness(float a_simWetness, float a_strengthScale) noexcept
@@ -160,6 +164,15 @@ namespace cs::features::wetness
 		if (a_simWetness <= 0.002f || a_strengthScale <= 0.0f)
 			return 0.0f;
 		const float scaled = a_simWetness * a_strengthScale;
+		return scaled > 1.0f ? 1.0f : scaled;
+	}
+
+	// Computes effective Stage C2 standing puddle wetness [0..1] from W6.2 puddle ODE and coverage multiplier.
+	[[nodiscard]] inline float ComputeEffectivePuddleWetness(float a_puddleWetness, float a_coverageScale) noexcept
+	{
+		if (a_puddleWetness <= 0.002f || a_coverageScale <= 0.0f)
+			return 0.0f;
+		const float scaled = a_puddleWetness * a_coverageScale;
 		return scaled > 1.0f ? 1.0f : scaled;
 	}
 

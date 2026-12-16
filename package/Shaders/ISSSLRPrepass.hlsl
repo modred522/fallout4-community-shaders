@@ -4,6 +4,9 @@
 #include "FO4/SphereMapNormal.hlsli"
 
 #ifdef PSHADER
+#	ifdef DYNAMIC_CUBEMAPS
+#		include "FO4/FO4SharedData.hlsli"
+#	endif
 cbuffer PerFrame : register(b12)
 {
 	row_major float4x4 WorldToView;
@@ -40,9 +43,41 @@ struct PS_OUTPUT
 PS_OUTPUT main(PS_INPUT input)
 {
 	PS_OUTPUT psout;
+#	ifdef DYNAMIC_CUBEMAPS
+	// Point-exact texel load prevents half-res bilinear filtering from smearing sentinel GBufferEnvironment.y
+	// across puddle shorelines (which previously dropped SSR around puddle rims and smaller pools).
+	uint envW, envH;
+	SSRMaskR_CubeMapG_EnvMapScaleBTex.GetDimensions(envW, envH);
+	const int3 envPx = int3(clamp(int2(input.TexCoord * float2(envW, envH)), int2(0, 0), int2(max(int(envW) - 1, 0), max(int(envH) - 1, 0))), 0);
+	float4 envMat = SSRMaskR_CubeMapG_EnvMapScaleBTex.Load(envPx);
+	// Stage C2 puddles share the unified water sentinel GBufferEnvironment.y = 254/255 and modulate SSR
+	// smoothly via .x = waterSsrMask; route pixels with .x > 0.04 into DynamicCubemaps's full-HDR binary-search
+	// raytracer (packing softened rippled puddle world normal into RayStart [0.16..0.94]).
+	const bool isPuddle = (FO4SharedData::EnabledDynamicCubemaps != 0u) &&
+	                      (FO4SharedData::EnabledSSR != 0u) &&
+	                      ((FO4SharedData::EnabledWetnessEffects & 16u) != 0u) &&
+	                      (envMat.y > 253.5 / 255.0) &&
+	                      (envMat.x > 0.04);
+	[branch] if (isPuddle)
+	{
+		float puddleRawDepth = DepthTex.Load(envPx).x;
+		clip(puddleRawDepth - 0.0101);
+		float projDepth = puddleRawDepth * 1.01 - 0.01;
+		float2 encN = FO4GBuffer::UnpackSphereMapXY(NormalTex.Load(envPx).xy);
+		float encF = dot(encN, encN);
+		float3 nView = normalize(float3(encN * sqrt(max(1.0 - encF * 0.25, 0.0)), -(1.0 - encF * 0.5)));
+		float3 nWorld = normalize(mul((float3x3)ViewToWorld, nView));
+		// Dampen high-frequency ripple tilt slightly for coarse 64-step SSR march so house/tree silhouettes stay cohesive.
+		psout.RayStart = saturate(clamp(nWorld.xy * 0.55, -0.85, 0.85) * 0.45 + 0.55);
+		psout.Depth = float4(-projDepth, 0.0, 0.0, 0.0);
+		return psout;
+	}
+	float ssrMask = envMat.x;
+#	else
 	float ssrMask = SSRMaskR_CubeMapG_EnvMapScaleBTex.Sample(
 														 SSRMaskR_CubeMapG_EnvMapScaleBSampler, input.TexCoord)
 	                    .x;
+#	endif
 	clip(ssrMask * SSLRParams1.z - 0.01);
 
 	float depth = DepthTex.SampleLevel(DepthSampler, input.TexCoord, 0).x;

@@ -474,7 +474,12 @@ namespace cs::features
 		const auto start = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 
 		frameCount++;
-		_zenithFrame = frameCount % kZenithInterval == 0;
+		const bool zenithValid = _counters.zenithValid.load(std::memory_order_relaxed);
+		const float zx = _grid.block.ZenithOffset[0];
+		const float zy = _grid.block.ZenithOffset[1];
+		const float zz = _grid.block.ZenithOffset[2];
+		const bool zenithDrifted = (zx * zx + zy * zy + zz * zz) > (1024.0f * 1024.0f);
+		_zenithFrame = !zenithValid || zenithDrifted || (frameCount % kZenithInterval == 0);
 
 		DirectX::XMFLOAT3 PrecipitationShaderDirectionF{ 0.0f, 0.0f, -1.0f };
 		if (!_zenithFrame) {
@@ -852,6 +857,18 @@ namespace cs::features
 		_grid.frame = graphics->frameCount;
 		a_feature.skylightingSettings = _grid.block;
 		a_fo4.EnabledSkylighting = 1u;
+	}
+
+	std::optional<Skylighting::ZenithOcclusionData> Skylighting::GetZenithOcclusion() const noexcept
+	{
+		if (!IsHealthy() || !IsEnabled() || !_zenithMap.Ready() || _zenithPending ||
+			!_counters.zenithValid.load(std::memory_order_relaxed))
+			return std::nullopt;
+		return ZenithOcclusionData{
+			.depthSRV = _zenithMap.Target().depthSRV,
+			.viewProj = ZenithTransform,
+			.anchorPosAdjust = _zenithAnchor
+		};
 	}
 
 	void Skylighting::ApplyQueuedReset()

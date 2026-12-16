@@ -789,6 +789,23 @@ size = nan
 			const auto afterWait = sunSim.Step(sunIn);
 			CHECK(afterWait.wetness < 0.02f);
 			CHECK(afterWait.puddleWetness < 0.10f);
+
+			// Penman finite-time evaporation: even in calm sunless zero-wind night, puddles dry completely within ~16 min
+			// (no 34+ min asymptotic zombie tail), and fine 40 fps steps match coarse 0.5 s steps (semigroup exactness).
+			Simulation fineSim = sim, coarseSim = sim;
+			SimulationInput fineIn = shadeIn, coarseIn = shadeIn;
+			fineIn.realDeltaSec = 0.025f;
+			coarseIn.realDeltaSec = 0.5f;
+			for (int s = 0; s < 240; ++s) {
+				for (int k = 0; k < 20; ++k)
+					fineSim.Step(fineIn);
+				coarseSim.Step(coarseIn);
+			}
+			CHECK(std::abs(fineSim.Current().wetness - coarseSim.Current().wetness) < 1e-4f);
+			CHECK(std::abs(fineSim.Current().puddleWetness - coarseSim.Current().puddleWetness) < 1e-4f);
+			for (int s = 0; s < 2000; ++s)
+				coarseSim.Step(coarseIn);
+			CHECK(coarseSim.Current().wetness == 0.0f && coarseSim.Current().puddleWetness == 0.0f);
 		}
 	}
 
@@ -938,12 +955,13 @@ size = nan
 	void TestWetnessEffects()
 	{
 		using namespace cs::features::wetness;
-		// Stage B1 RainStreaks, B2 RainSplashes, B3 RainCurtains & C1 SurfaceWetness signed off default-on.
+		// Stage B1 RainStreaks, B2 RainSplashes, B3 RainCurtains, C1 SurfaceWetness & C2 Puddles signed off default-on.
 		const Settings defaults{};
 		CHECK(defaults.rainStreaks);
 		CHECK(defaults.rainSplashes);
 		CHECK(defaults.rainCurtains);
 		CHECK(defaults.surfaceWetness);
+		CHECK(defaults.puddles);
 		CHECK(defaults.rainDensity == 1.0f);
 		CHECK(defaults.rainOpacity == 1.0f);
 		CHECK(defaults.rainBacklight == 1.0f);
@@ -959,8 +977,12 @@ size = nan
 		CHECK(defaults.wetnessDarkening == 1.0f);
 		CHECK(defaults.wetnessGlossiness == 1.0f);
 		CHECK(defaults.wetnessPorosity == 1.0f);
+		CHECK(defaults.puddleCoverage == 1.0f);
+		CHECK(defaults.puddleScale == 1.0f);
+		CHECK(defaults.puddleRainRipples == 1.0f);
+		CHECK(defaults.puddleWindRipples == 1.0f);
 
-		// Stage C1 effective surface wetness must stay 0 when dry or strength=0, rise monotonically, and clamp at 1.
+		// Stage C1 effective surface wetness & Stage C2 puddle wetness stay 0 when dry/disabled, rise monotonically, clamp at 1.
 		CHECK(ComputeEffectiveSurfaceWetness(0.0f, 1.0f) == 0.0f);
 		CHECK(ComputeEffectiveSurfaceWetness(0.001f, 1.0f) == 0.0f);
 		CHECK(ComputeEffectiveSurfaceWetness(0.8f, 0.0f) == 0.0f);
@@ -969,6 +991,15 @@ size = nan
 		CHECK(wetDamp > 0.30f && wetDamp < wetSoaked);
 		CHECK(wetSoaked == 1.0f);
 		CHECK(ComputeEffectiveSurfaceWetness(0.8f, 2.0f) == 1.0f);
+
+		CHECK(ComputeEffectivePuddleWetness(0.0f, 1.0f) == 0.0f);
+		CHECK(ComputeEffectivePuddleWetness(0.001f, 1.0f) == 0.0f);
+		CHECK(ComputeEffectivePuddleWetness(0.8f, 0.0f) == 0.0f);
+		const float pudMid = ComputeEffectivePuddleWetness(0.45f, 1.0f);
+		const float pudFull = ComputeEffectivePuddleWetness(1.0f, 1.0f);
+		CHECK(pudMid > 0.40f && pudMid < pudFull);
+		CHECK(pudFull == 1.0f);
+		CHECK(ComputeEffectivePuddleWetness(0.7f, 2.0f) == 1.0f);
 
 		// Curtain sheet count must be zero when dry or density=0, ramp monotonically with intensity, and cap cleanly.
 		CHECK(ComputeCurtainInstanceCount(0.0f, 1.0f) == 0u);

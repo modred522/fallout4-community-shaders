@@ -59,6 +59,16 @@ namespace cs::features
 		// Packs b6; repeated packs within a frame must not advance the grid again.
 		void WriteSharedData(render::SharedFeatureDataCB& a_feature, render::FO4SharedDataCB& a_fo4) override;
 
+		// Read-only view of the active 512x512 top-down zenith occlusion depth map (4096-unit box, PosAdjust-anchored,
+		// updated across all exterior weathers including post-rain clear). Render-thread only.
+		struct ZenithOcclusionData
+		{
+			ID3D11ShaderResourceView* depthSRV = nullptr;
+			DirectX::XMFLOAT4X4 viewProj{};
+			DirectX::XMFLOAT3 anchorPosAdjust{};
+		};
+		[[nodiscard]] std::optional<ZenithOcclusionData> GetZenithOcclusion() const noexcept;
+
 	private:
 		bool ValidateInjectionPrerequisites(std::string& a_error) override;
 		Skylighting() = default;

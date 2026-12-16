@@ -378,12 +378,25 @@ namespace cs::weather
 						_state.rainRippleRate += (rain - _state.rainRippleRate) * alpha;
 					}
 
-					// Penman-scaled drying rate: base shade/night rate 1/240 s^-1 (estimate: ~4 min film dry in shade),
-					// solar boost +1/120 s^-1 in direct clear sun (~80 s dry in sun), wind aerodynamic boost up to 2x.
+					// Penman-scaled drying rate (Penman 1948 radiative + aerodynamic evaporation):
+					// base shade/night rate 1/210 s^-1, direct clear sun boost +1/105 s^-1, wind boost up to 2x.
+					// Analytical solution to du/dt = -rate * (floor + (1 - floor) * u) gives exact frame-rate-independent
+					// finite-time drying (sunny film ~2 min / puddles ~4 min; calm night film ~7 min / puddles ~13 min)
+					// instead of a 30+ minute asymptotic exponential tail, exact across both 60 fps and Sleep/Wait jumps.
+					const auto penmanDecay = [](float a_cur, float a_target, float a_rate, float a_dt, float a_floor) noexcept {
+						const float u = a_cur - a_target;
+						if (u <= 0.0f || a_rate <= 0.0f || a_dt <= 0.0f)
+							return a_cur;
+						const float oneMinusF = 1.0f - a_floor;
+						const float k = a_floor / oneMinusF;
+						const float nextU = (u + k) * std::exp(-oneMinusF * a_rate * a_dt) - k;
+						return a_target + (std::max)(nextU, 0.0f);
+					};
+
 					const float sunFactor = std::clamp(a_input.sunElevationSin * 2.0f, 0.0f, 1.0f) *
 					                        (1.0f - 0.7f * std::clamp(a_input.cloudCoverage, 0.0f, 1.0f));
 					const float windBoost = 1.0f + 0.05f * (std::min)(_state.effectiveWindSpeed, 20.0f);
-					const float dryRate = ((1.0f / 240.0f) + (1.0f / 120.0f) * sunFactor) * windBoost;
+					const float dryRate = ((1.0f / 210.0f) + (1.0f / 105.0f) * sunFactor) * windBoost;
 
 					if (wetDt > 0.0f) {
 						if (rain > 0.01f) {
@@ -394,20 +407,21 @@ namespace cs::weather
 								_state.wetness = targetWet - (targetWet - _state.wetness) * std::exp(-wetRate * wetDt);
 							} else {
 								const float slowDry = dryRate * (1.0f - rain);
-								_state.wetness = targetWet + (_state.wetness - targetWet) * std::exp(-slowDry * wetDt);
+								_state.wetness = penmanDecay(_state.wetness, targetWet, slowDry, wetDt, 0.15f);
 							}
 						} else {
-							_state.wetness *= std::exp(-dryRate * wetDt);
+							_state.wetness = penmanDecay(_state.wetness, 0.0f, dryRate, wetDt, 0.15f);
 						}
 
-						// Puddles fill only once surface film exceeds 0.35 and rain is falling, and drain/dry 2.5x slower.
+						// Puddles fill only once surface film exceeds 0.35 and rain is falling, and evaporate ~2.4x slower
+						// with a stronger constant-flux Penman floor (0.25) so open standing pools dry out cleanly in finite time.
 						const float targetPuddle = (rain > 0.05f && _state.wetness > 0.35f) ? std::clamp((rain - 0.10f) / 0.75f, 0.0f, 1.0f) : 0.0f;
 						if (_state.puddleWetness < targetPuddle) {
-							const float fillRate = (1.0f / 110.0f) * rain;
+							const float fillRate = (1.0f / 95.0f) * rain;
 							_state.puddleWetness = targetPuddle - (targetPuddle - _state.puddleWetness) * std::exp(-fillRate * wetDt);
 						} else {
-							const float drainRate = 0.40f * dryRate;
-							_state.puddleWetness = targetPuddle + (_state.puddleWetness - targetPuddle) * std::exp(-drainRate * wetDt);
+							const float drainRate = 0.42f * dryRate;
+							_state.puddleWetness = penmanDecay(_state.puddleWetness, targetPuddle, drainRate, wetDt, 0.25f);
 						}
 
 						if (_state.wetness < 1e-4f)

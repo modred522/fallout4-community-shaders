@@ -180,7 +180,8 @@ namespace
 			{ "FO4/WetnessEffects/RainCurtains.hlsl", "vs_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_CURTAIN_VS", "1" } }, {}, "VS_RainCurtain" },
 			{ "FO4/WetnessEffects/RainCurtains.hlsl", "ps_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_CURTAIN_PS", "1" } }, {}, "PS_RainCurtain" },
 			{ "FO4/WetnessEffects/SurfaceWetness.hlsl", "vs_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "SURFACE_WETNESS_VS", "1" } }, {}, "VS_SurfaceWetness" },
-			{ "FO4/WetnessEffects/SurfaceWetness.hlsl", "ps_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "SURFACE_WETNESS_PS", "1" } }, {}, "PS_SurfaceWetness" }
+			{ "FO4/WetnessEffects/SurfaceWetness.hlsl", "ps_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "SURFACE_WETNESS_PS", "1" } }, {}, "PS_SurfaceWetness" },
+			{ "FO4/WetnessEffects/SurfaceWetness.hlsl", "ps_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "SURFACE_WETNESS_PUDDLES_PS", "1" } }, {}, "PS_SurfaceWetnessPuddles" }
 		};
 		return shaders;
 	}

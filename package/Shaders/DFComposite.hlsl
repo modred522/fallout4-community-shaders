@@ -60,6 +60,7 @@ namespace VanillaPBR
 #	endif
 
 	static bool LiveEnvironmentUsed = false;
+	static bool WaterSurfaceUsed = false;
 	static float3 LiveAmbient = 0.0;
 	static float LiveNdotV = 1.0;
 	static float LiveRoughness = 1.0;
@@ -84,14 +85,30 @@ namespace VanillaPBR
 	{
 		// Native AO and SSGI visibility occlude the reflection once, as specular.
 		float ao = screenSpaceOccluded ? nativeAO : nativeAO * LiveScreenVisibility;
+		// Unified Stage C1/C2 water surfaces already sampled literal linear HDR SceneColor radiance (Water.hlsl L516).
+		[branch] if (WaterSurfaceUsed) return SpecularAOLagarde(LiveNdotV, ao, LiveRoughness).xxx;
 		// Never brighter than native, should the shared ambient miss a producer.
 		return min(LiveAmbient, nativeLight) * SpecularAOLagarde(LiveNdotV, ao, LiveRoughness);
 	}
 
-	// FO4: screen-space reflections keep the native weighting.
-	float3 LiveReflection(float3 environment, float3 screenReflection, float screenWeight, float3 nativeLight,
-		float nativeAO)
+	// FO4: single unified physical HDR water reflection model for both rain-soaked film (waterSsrMask = 0) and
+	// seamlessly pooled standing water (waterSsrMask -> 1), sampling literal linear HDR SceneColor radiance from
+	// DynamicCubemaps::EnvReflectionsTexture (at GGX roughness mip) and premultiplied binary-search kSSR (SrcOver).
+	float3 LiveReflection(float3 environment, float4 rawLitScene, float sslrWeightScale, float sslrAlphaScale,
+		float3 nativeLight, float nativeAO, float waterSsrMask)
 	{
+		[branch] if (WaterSurfaceUsed)
+		{
+			const float ao = nativeAO * LiveScreenVisibility;
+			const float specAO = SpecularAOLagarde(LiveNdotV, ao, LiveRoughness);
+			const float ssrScale = saturate(waterSsrMask);
+			const float ssrAlpha = saturate(rawLitScene.w) * ssrScale;
+			// Local screen-space raytraced reflections already encode real geometry occlusion; apply specular AO
+			// only to the far-field cubemap fallback so reflections near curbs, props & lanterns stay crisp.
+			return environment * specAO * (1.0 - ssrAlpha) + max(0.0, rawLitScene.xyz) * ssrScale;
+		}
+		const float screenWeight = min(rawLitScene.w * sslrAlphaScale, 1.0);
+		const float3 screenReflection = rawLitScene.xyz * sslrWeightScale;
 		return lerp(environment * LiveReflectionWeight(nativeLight, nativeAO),
 			screenReflection * nativeLight * nativeAO, screenWeight);
 	}
@@ -160,10 +177,12 @@ namespace VanillaPBR
 		return true;
 	}
 
-	// Stage C1/C2 deferred water-film & puddle live sky/world reflection: samples GGX-prefiltered EnvReflectionsTexture
-	// directly at physical roughness mip normalized by upper-hemisphere + horizon reference irradiance (matching
-	// LiveAmbient's upward-facing diffuse scale instead of dark nadir-diluted 6-face mean; zero authored probe tint).
-	bool TryWaterFilmLiveEnvironment(SamplerState probeSampler, float3 direction, float roughness, out float3 color)
+	// Single unified Stage C1/C2 deferred water-surface live sky/world reflection: blends GGX-prefiltered
+	// DynamicCubemaps::EnvTexture (world bounce) and EnvReflectionsTexture (world + sky) by Skylighting specular
+	// visibility (matching Water.hlsl L510-523 1:1) in literal linear HDR SceneColor units at true water roughness mip
+	// (reaches exact mip 0 mirror clarity on standing puddles where gloss -> 0.98, and soft blurred mips on damp ground).
+	bool TryWaterSurfaceLiveEnvironment(SamplerState probeSampler, float3 direction, float3 viewPosition,
+		float3 normalView, float gloss, out float3 color)
 	{
 		color = 0.0;
 		if (FO4SharedData::EnabledDynamicCubemaps == 0)
@@ -172,20 +191,29 @@ namespace VanillaPBR
 		DynamicCubemaps::EnvReflectionsTexture.GetDimensions(0, liveWidth, liveHeight, liveLevels);
 		if (liveWidth == 0 || liveLevels == 0)
 			return false;
+		const float waterRoughness = pow(saturate(1.0 - gloss), 1.5);
 		const float lastMip = float(liveLevels - 1);
-		const float lumUp = Color::RGBToLuminance(
-			DynamicCubemaps::EnvReflectionsTexture.SampleLevel(probeSampler, float3(0.0, 0.0, 1.0), lastMip));
-		const float lumHoriz = 0.25 * (Color::RGBToLuminance(DynamicCubemaps::EnvReflectionsTexture.SampleLevel(probeSampler, float3(1.0, 0.0, 0.0), lastMip)) +
-										  Color::RGBToLuminance(DynamicCubemaps::EnvReflectionsTexture.SampleLevel(probeSampler, float3(-1.0, 0.0, 0.0), lastMip)) +
-										  Color::RGBToLuminance(DynamicCubemaps::EnvReflectionsTexture.SampleLevel(probeSampler, float3(0.0, 1.0, 0.0), lastMip)) +
-										  Color::RGBToLuminance(DynamicCubemaps::EnvReflectionsTexture.SampleLevel(probeSampler, float3(0.0, -1.0, 0.0), lastMip)));
-		const float refLuminance = (lumUp + lumHoriz) * 0.5;
-		if (!(refLuminance > 1e-4))
-			return false;
-		const float waterMip = clamp(roughness * lastMip, 0.0, lastMip);
+		const float waterMip = clamp(waterRoughness * lastMip, 0.0, lastMip);
 		// FO4: native sites pass the antipodal ray; the live cube stores true reflection rays.
-		const float3 live = DynamicCubemaps::EnvReflectionsTexture.SampleLevel(probeSampler, -direction, waterMip);
-		color = min(live / refLuminance, 2.5);
+		// Clamp rippled water reflection rays gently above the horizon so tilted capillary waves never sample the
+		// dark underground hemisphere (prevents razor-thin black ripple outlines at shallow grazing angles).
+		float3 sampleDir = normalize(-direction);
+		sampleDir = normalize(float3(sampleDir.xy, max(sampleDir.z, 0.03)));
+		const float3 fullSample = max(0.0, DynamicCubemaps::EnvReflectionsTexture.SampleLevel(probeSampler, sampleDir, waterMip).xyz);
+		uint envWidth, envHeight, envLevels;
+		DynamicCubemaps::EnvTexture.GetDimensions(0, envWidth, envHeight, envLevels);
+		if (envWidth == 0 || envLevels == 0) {
+			color = fullSample;
+			return true;
+		}
+		const float envMip = clamp(waterRoughness * float(envLevels - 1), 0.0, float(envLevels - 1));
+		const float3 envSample = max(0.0, DynamicCubemaps::EnvTexture.SampleLevel(probeSampler, sampleDir, envMip).xyz);
+		if (SharedData::InInterior) {
+			color = envSample;
+			return true;
+		}
+		const float skyVis = saturate(FO4_SPECULAR_LOBE(FO4_SKYLIGHTING_SPECULAR_ROUGHNESS(viewPosition, normalView, max(waterRoughness, 0.04))));
+		color = lerp(envSample, fullSample, skyVis);
 		return true;
 	}
 
@@ -195,23 +223,41 @@ namespace VanillaPBR
 	{
 		float3 live = 0.0;
 		bool useLive = false;
-		const bool isWaterFilm = (FO4SharedData::EnabledWetnessEffects & 8u) != 0u && slice > 250.0;
-		[branch] if (isWaterFilm)
+		// SurfaceWetness writes a single unified sentinel GBufferEnvironment.y = 254/255 -> slice 253 for all
+		// wet surfaces & standing puddles (zero two-model split, zero shoreline sentinel discontinuity).
+		const bool isWaterSurface = (FO4SharedData::EnabledWetnessEffects & 8u) != 0u && slice > 252.5;
+		[branch] if (isWaterSurface)
 		{
-			const float waterRoughness = Roughness(gloss, false, 0.0, materialClass);
-			useLive = TryWaterFilmLiveEnvironment(probeSampler, direction, waterRoughness, live);
+			useLive = TryWaterSurfaceLiveEnvironment(probeSampler, direction, viewPosition, normalView, gloss, live);
 		}
 		else if (UseLiveEnvironment(pixelPosition, materialClass, slice >= 0.0))
 		{
 			useLive = TryLiveEnvironment(probe, probeSampler, direction, lod, slice, live);
 		}
 		LiveEnvironmentUsed = useLive;
+		WaterSurfaceUsed = isWaterSurface && useLive;
 		[branch] if (useLive)
+		{
 			PrepareLiveReflection(pixelPosition, viewPosition, normalView, gloss, materialClass);
+			// Single-model unified energy ceiling across all water roughnesses (zero gloss-dependent knee cliff):
+			// keeps literal HDR sky radiance proportional to DALC ground ambient when overcast sky luminance far
+			// exceeds ground irradiance, preserving 1:1 identity below knee and dark-scene fidelity.
+			[branch] if (WaterSurfaceUsed)
+			{
+				const float ambLum = max(Color::RGBToLuminance(LiveAmbient), 0.02);
+				const float knee = ambLum * 2.0;
+				const float headroom = ambLum * 2.6;
+				const float envLum = Color::RGBToLuminance(live);
+				const float excess = max(envLum - knee, 0.0);
+				// Exact 1:1 identity below knee (min(envLum, knee) == envLum); smooth C1 rolloff above knee.
+				const float clampedLum = min(envLum, knee) + headroom * (excess / (excess + headroom));
+				live *= (envLum > 1e-4) ? (clampedLum / envLum) : 1.0;
+			}
+		}
 		float3 result = live;
 		// FO4: live samples skip rain greying; the live cube shows the weather.
 		[branch] if (!useLive)
-			result = AuthoredEnvironment(probe, probeSampler, direction, lod, isWaterFilm ? 0.0 : slice, rain);
+			result = AuthoredEnvironment(probe, probeSampler, direction, lod, isWaterSurface ? 0.0 : slice, rain);
 #	ifdef VANILLA_PBR_FULLSCREEN_DEBUG
 		const uint mode = FO4SharedData::DebugMode;
 		EnvironmentDebug = mode == 1 ? live :
@@ -452,7 +498,12 @@ PS_OUTPUT main(PS_INPUT input)
 	float rough01 = saturate(shadingData.x - 0.3);
 	float roughFactor = min(1.0 / rsqrt(rough01), 1.0);
 	float glossFactor = yTripled * roughFactor;
+#	if defined(VANILLA_PBR) && defined(DYNAMIC_CUBEMAPS)
+	// Point-exact texel load prevents bilinear interpolation of integer cubemap slice IDs across material borders.
+	float4 matRaw = g_tGbufferMaterial.Load(int3(input.position.xy, 0));
+#	else
 	float4 matRaw = g_tGbufferMaterial.SampleLevel(g_sGbufferMaterial, uv, 0);
+#	endif
 	float matSliceFloat = matRaw.y;
 	float matGlossOrSpec = matRaw.z;
 	float glossSquaredScaled = matGlossOrSpec * matGlossOrSpec * 50.0;
@@ -591,7 +642,7 @@ PS_OUTPUT main(PS_INPUT input)
 #	if defined(VANILLA_PBR) && defined(DYNAMIC_CUBEMAPS)
 	[branch] if (VanillaPBR::LiveEnvironmentUsed)
 	{
-		float3 reflection = VanillaPBR::LiveReflection(iblColor, litRaw.xyz * SSLRParams0.x, litAlpha, ambientPairSum, aoFactor);
+		float3 reflection = VanillaPBR::LiveReflection(iblColor, litRaw, SSLRParams0.x, SSLRParams1.z, ambientPairSum, aoFactor, matRaw.x);
 		output.color.xyz = ambientAccum * aoFactor + glossFactor * glossSquaredScaled * reflection;
 	}
 #	endif
@@ -825,8 +876,13 @@ PS_OUTPUT main(PS_INPUT input)
 #	else
 	float3 blurSourceCenter;
 #	endif
+#	if defined(VANILLA_PBR) && defined(DYNAMIC_CUBEMAPS)
+	// Point-exact texel load prevents bilinear interpolation of integer cubemap slice IDs across material borders.
+	float4 material = g_tGbufferMaterial.Load(int3(input.position.xy, 0));
+#	else
 	float4 material =
 		g_tGbufferMaterial.SampleLevel(g_sGbufferMaterial, uv, 0);
+#	endif
 	bool hasIbl = material.y > (0.5 / 255.0);
 	float3 iblColor = float3(0.0, 0.0, 0.0);
 	if (hasIbl) {
@@ -989,7 +1045,7 @@ PS_OUTPUT main(PS_INPUT input)
 #	if defined(VANILLA_PBR) && defined(DYNAMIC_CUBEMAPS)
 		[branch] if (VanillaPBR::LiveEnvironmentUsed)
 		{
-			float3 reflection = VanillaPBR::LiveReflection(iblColor, litScene.xyz * SSLRParams0.x, litAlpha, ambientPair, ao);
+			float3 reflection = VanillaPBR::LiveReflection(iblColor, litScene, SSLRParams0.x, SSLRParams1.z, ambientPair, ao, material.x);
 			aoColor = ambientAccum * ao + glossFactor * glossSquaredScaled * reflection;
 		}
 #	endif
@@ -1605,7 +1661,11 @@ float4 main(float4 svpos : SV_POSITION) : SV_Target
 	}
 #	endif
 
+#	if defined(VANILLA_PBR) && defined(DYNAMIC_CUBEMAPS)
+	float2 prm = TexParam.Load(int3(svpos.xy, 0)).yz;
+#	else
 	float2 prm = TexParam.SampleLevel(SampParam, uv, 0).yz;
+#	endif
 
 	float3 cube = 0.0;
 	if (prm.x > 0.5 / 255.0) {
@@ -2723,7 +2783,11 @@ float4 main(PSInput input) : SV_Target0
 #	endif
 
 #	if COMPOSITE_MATERIAL_EXCLUSION
+#		if defined(VANILLA_PBR) && defined(DYNAMIC_CUBEMAPS)
+	float2 material = materialTexture.Load(int3(input.position.xy, 0)).yz;
+#		else
 	float2 material = materialTexture.SampleLevel(materialSampler, uv, 0.0).yz;
+#		endif
 	float3 probeColor = 0.0;
 	if (material.x > (0.5 / 255.0)) {
 		float2 encodedNormal =
@@ -2824,7 +2888,11 @@ float4 main(PSInput input) : SV_Target0
 		1.0,
 		1.0 / rsqrt(saturate(typeData.x - 0.3)));
 	gloss *= roughFactor;
+#		if defined(VANILLA_PBR) && defined(DYNAMIC_CUBEMAPS)
+	material = materialTexture.Load(int3(input.position.xy, 0)).yz;
+#		else
 	material = materialTexture.SampleLevel(materialSampler, uv, 0.0).yz;
+#		endif
 	float specularScale = material.y * material.y * 50.0;
 	if (material.x > (0.5 / 255.0)) {
 		float2 encodedNormal =

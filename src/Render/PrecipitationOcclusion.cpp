@@ -334,16 +334,20 @@ namespace cs::engine
 
 	std::vector<HookInstall> InstallOcclusionCaptureHooks()
 	{
-		std::vector<HookInstall> installs;
-		installs.push_back(InstallCallSiteHook(kProjectionSetViewFrustum, &stl::write_thunk_call<SetViewFrustum_Hook>));
-		installs.push_back(InstallCallSiteHook(kImplAccumulateScene, &stl::write_thunk_call<ImplAccumulateScene_Hook>));
-		installs.back().required = false;
-		installs.push_back(InstallCallSiteHook(kImplRenderScene, &stl::write_thunk_call<ImplRenderScene_Hook>));
-		installs.back().required = false;
-		installs.push_back(InstallOccluderPassHook());
-		installs.push_back(InstallOccluderDepthBiasHook());
-		installs.push_back(InstallOccluderGatherHook());
-		return installs;
+		static bool g_installed = false;
+		static std::vector<HookInstall> g_cached;
+		if (g_installed)
+			return g_cached;
+		g_installed = true;
+		g_cached.push_back(InstallCallSiteHook(kProjectionSetViewFrustum, &stl::write_thunk_call<SetViewFrustum_Hook>));
+		g_cached.push_back(InstallCallSiteHook(kImplAccumulateScene, &stl::write_thunk_call<ImplAccumulateScene_Hook>));
+		g_cached.back().required = false;
+		g_cached.push_back(InstallCallSiteHook(kImplRenderScene, &stl::write_thunk_call<ImplRenderScene_Hook>));
+		g_cached.back().required = false;
+		g_cached.push_back(InstallOccluderPassHook());
+		g_cached.push_back(InstallOccluderDepthBiasHook());
+		g_cached.push_back(InstallOccluderGatherHook());
+		return g_cached;
 	}
 
 	std::string DescribeStockOcclusionTargets()

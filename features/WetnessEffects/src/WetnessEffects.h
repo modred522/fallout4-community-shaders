@@ -2,6 +2,7 @@
 
 #include "Feature.h"
 #include "FeatureCategories.h"
+#include "Render/PrecipitationOcclusion.h"
 #include "Utils/CSBuffer.h"
 #include "WetnessEffectsConstants.h"
 #include "WetnessEffectsSettings.h"
@@ -52,6 +53,7 @@ namespace cs::features
 		bool EnsureLazyAssets(ID3D11Device* a_device, ID3D11DeviceContext* a_context);
 		bool EnsureLazySplashAssets(ID3D11Device* a_device, ID3D11DeviceContext* a_context);
 		bool EnsureLazyCurtainAssets(ID3D11Device* a_device, ID3D11DeviceContext* a_context);
+		bool EnsureLazyPuddleAssets(ID3D11Device* a_device, ID3D11DeviceContext* a_context);
 		bool EnsureSplashBuffers(ID3D11Device* a_device);
 		bool EnsureBacklightTarget(ID3D11Device* a_device, UINT a_mainWidth, UINT a_mainHeight);
 		bool EnsurePrepassStencilTarget(ID3D11Device* a_device, UINT a_depthWidth, UINT a_depthHeight);
@@ -59,7 +61,8 @@ namespace cs::features
 			ID3D11Device* a_device,
 			ID3D11Texture2D* a_albedoTex, ID3D11ShaderResourceView* a_albedoSrcSRV,
 			ID3D11Texture2D* a_ambientTex, ID3D11ShaderResourceView* a_ambientSrcSRV,
-			ID3D11Texture2D* a_envTex, ID3D11ShaderResourceView* a_envSrcSRV);
+			ID3D11Texture2D* a_envTex, ID3D11ShaderResourceView* a_envSrcSRV,
+			ID3D11Texture2D* a_normalTex, ID3D11ShaderResourceView* a_normalSrcSRV);
 		ID3D11ShaderResourceView* ResolveMainStencilSRV(ID3D11Device* a_device);
 		void OnPostDeferredPrePass();
 		void OnPostPrecipitationOcclusion();
@@ -83,11 +86,13 @@ namespace cs::features
 		winrt::com_ptr<ID3D11PixelShader> _curtainPS;
 		winrt::com_ptr<ID3D11VertexShader> _surfaceWetVS;
 		winrt::com_ptr<ID3D11PixelShader> _surfaceWetPS;
+		winrt::com_ptr<ID3D11PixelShader> _surfaceWetPuddlesPS;
 		winrt::com_ptr<ID3D11BlendState> _translucentBlend;
 		winrt::com_ptr<ID3D11BlendState> _opaqueBlend;
 		winrt::com_ptr<ID3D11RasterizerState> _rasterizer;
 		winrt::com_ptr<ID3D11DepthStencilState> _depthDisabled;
 		winrt::com_ptr<ID3D11SamplerState> _linearWrapSampler;
+		winrt::com_ptr<ID3D11SamplerState> _occCmpSampler;
 		std::unique_ptr<buffer::ConstantBuffer> _cb;
 		std::unique_ptr<buffer::ConstantBuffer> _splashCB;
 		std::unique_ptr<buffer::ConstantBuffer> _curtainCB;
@@ -121,6 +126,13 @@ namespace cs::features
 		bool _curtainAssetsAttempted = false;
 		std::atomic_bool _curtainAssetsReady{ false };
 
+		// Lazily loaded Easy Rain Stage C2 puddle & ripple assets (0 VRAM while Puddles is off or dry).
+		winrt::com_ptr<ID3D11ShaderResourceView> _puddleMaskSRV;
+		winrt::com_ptr<ID3D11ShaderResourceView> _puddleRainRippleSRV;
+		winrt::com_ptr<ID3D11ShaderResourceView> _puddleWindSRV;
+		bool _puddleAssetsAttempted = false;
+		std::atomic_bool _puddleAssetsReady{ false };
+
 		// Lazily allocated 1/4-res pre-blurred SceneColor for Easy Rain refractive backlighting.
 		winrt::com_ptr<ID3D11Texture2D> _backlightTex;
 		winrt::com_ptr<ID3D11ShaderResourceView> _backlightSRV;
@@ -141,35 +153,52 @@ namespace cs::features
 		UINT _prepassStencilH = 0;
 		std::uint32_t _prepassStencilFrame = ~0u;
 
-		// Lazily allocated Stage C1 GBuffer SRV snapshot copies (0 VRAM when SurfaceWetness is off or dry).
+		// Lazily allocated Stage C1/C2 GBuffer SRV snapshot copies (0 VRAM when SurfaceWetness & Puddles are off or dry).
 		winrt::com_ptr<ID3D11Texture2D> _wetAlbedoCopy;
 		winrt::com_ptr<ID3D11ShaderResourceView> _wetAlbedoSRV;
 		winrt::com_ptr<ID3D11Texture2D> _wetAmbientCopy;
 		winrt::com_ptr<ID3D11ShaderResourceView> _wetAmbientSRV;
 		winrt::com_ptr<ID3D11Texture2D> _wetEnvCopy;
 		winrt::com_ptr<ID3D11ShaderResourceView> _wetEnvSRV;
+		winrt::com_ptr<ID3D11Texture2D> _wetNormalCopy;
+		winrt::com_ptr<ID3D11ShaderResourceView> _wetNormalSRV;
 		UINT _wetCopyW = 0;
 		UINT _wetCopyH = 0;
 		DXGI_FORMAT _wetAlbedoFmt = DXGI_FORMAT_UNKNOWN;
 		DXGI_FORMAT _wetAmbientFmt = DXGI_FORMAT_UNKNOWN;
 		DXGI_FORMAT _wetEnvFmt = DXGI_FORMAT_UNKNOWN;
+		DXGI_FORMAT _wetNormalFmt = DXGI_FORMAT_UNKNOWN;
 
-		// Render-thread continuous toroidal integration state (double precision avoids float jitter far from origin).
+		// Render-thread continuous toroidal & ripple integration state (double precision avoids float jitter).
 		double _fallTravelM[3]{ 0.0, 0.0, 0.0 };
 		double _curtainTravelM[3]{ 0.0, 0.0, 0.0 };
 		double _curtainNoiseWindM[2]{ 0.0, 0.0 };
 		double _curtainNoiseFallM = 0.0;
+		double _puddleWindScrollA[2]{ 0.0, 0.0 };
+		double _puddleWindScrollB[2]{ 0.0, 0.0 };
 		double _simTimeSec = 0.0;
+		double _wetnessTimeSec = 0.0;
 		DirectX::XMFLOAT3 _prevCamWorldM{ 0.0f, 0.0f, 0.0f };
 		DirectX::XMFLOAT3 _smoothedCamVelM{ 0.0f, 0.0f, 0.0f };
 		bool _hasPrevCam = false;
 		std::uint32_t _lastFrame = ~0u;
+		std::uint32_t _lastWetnessFrame = ~0u;
 
-		// Stock kRainOcclusion matrix captured right after the engine's PrecipitationOcclusion pass.
+		// Stock kRainOcclusion matrix captured right after the engine's PrecipitationOcclusion pass (for active-rain streaks/splashes/curtains).
 		DirectX::XMFLOAT4X4 _occlusionMatrix{};
-		DirectX::XMFLOAT3 _occlusionCamOrigin{};
+		DirectX::XMFLOAT3 _occlusionPosAdjust{};
 		bool _hasOcclusionMatrix = false;
-		bool _hasOcclusionCamOrigin = false;
+		bool _hasOcclusionPosAdjust = false;
+		bool _stockOccPending = false;
+
+		// Fallback 512x512 top-down zenith occlusion map (0 VRAM while Skylighting is enabled; guarantees roof/eave shelter
+		// in all exterior weathers including post-rain clear even if the user disables Skylighting).
+		cs::engine::OcclusionDepthMap _fallbackZenithMap;
+		DirectX::XMFLOAT4X4 _fallbackZenithMatrix{};
+		DirectX::XMFLOAT3 _fallbackZenithAnchor{};
+		std::uint32_t _fallbackZenithFrameCounter = 0;
+		bool _fallbackZenithPending = false;
+		bool _fallbackZenithValid = false;
 
 		std::atomic_bool _hooksReady{ false };
 		std::atomic_bool _shadersReady{ false };

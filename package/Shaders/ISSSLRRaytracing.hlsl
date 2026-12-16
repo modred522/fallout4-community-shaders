@@ -86,12 +86,14 @@ namespace WaterReflections
 	float4 GetReflectionColor(
 		float3 projReflectionDirection,
 		float3 projPosition,
-		float3 reflectionDirection)
+		float3 reflectionDirection,
+		bool isPuddle)
 	{
 		float3 prevRaySample;
 		float3 raySample = projPosition;
+		const int startStep = isPuddle ? 2 : 0;
 
-		for (int i = 0; i < iterations; i++) {
+		for (int i = startStep; i < iterations; i++) {
 			prevRaySample = raySample;
 			raySample = projPosition + (float(i) / float(iterations)) * projReflectionDirection;
 
@@ -104,7 +106,12 @@ namespace WaterReflections
 			if (iterationDepth > maxValidDepth && iterationDepth <= skyDepth)
 				continue;
 
-			if (saturate((raySample.z - iterationDepth) / rayThickness) > 0.0) {
+			// Perspective depth differential dz = (1 - z) * (dd / d): scaling puddle hit thickness by (1 - z) * 0.14
+			// keeps physical hit thickness proportional to distance (~0.4 m at 3 m curbs/tires, ~2 m at 15 m houses/trees)
+			// instead of collapsing to 5 cm at near ranges.
+			const float thickness = isPuddle ? max(0.0012, (1.0 - raySample.z) * 0.14) : rayThickness;
+
+			if (saturate((raySample.z - iterationDepth) / thickness) > 0.0) {
 				float3 binaryMinRaySample = prevRaySample;
 				float3 binaryMaxRaySample = raySample;
 				float3 binaryRaySample = raySample;
@@ -125,7 +132,8 @@ namespace WaterReflections
 					}
 
 					// Compute expected depth vs actual depth
-					depthThicknessFactor = 1.0 - saturate(abs(binaryRaySample.z - iterationDepth) / rayThickness);
+					const float binThickness = isPuddle ? max(0.0012, (1.0 - binaryRaySample.z) * 0.14) : rayThickness;
+					depthThicknessFactor = 1.0 - saturate(abs(binaryRaySample.z - iterationDepth) / binThickness);
 
 					if (iterationDepth < binaryRaySample.z)
 						binaryMaxRaySample = binaryRaySample;
@@ -133,21 +141,27 @@ namespace WaterReflections
 						binaryMinRaySample = binaryRaySample;
 				}
 
-				// Fade based on ray length
-				float ssrMarchingRadiusFadeFactor = 1.0 - saturate(length(binaryRaySample - projPosition) / rayLength);
+				// Fade based on ray length (puddles preserve distant house/tree/lantern reflections cleanly before tapering).
+				const float rayTravel = length(binaryRaySample - projPosition);
+				float ssrMarchingRadiusFadeFactor = isPuddle ?
+				                                        (1.0 - smoothstep(0.55, 1.0, rayTravel / rayLength)) :
+				                                        (1.0 - saturate(rayTravel / rayLength));
 
 				float2 uvResultScreenCenterOffset = binaryRaySample.xy - 0.5;
 
 				float2 centerDistance = abs(uvResultScreenCenterOffset.xy * 2.0);
 
-				// Fade out around screen edges
+				// Fade out around screen edges (puddles keep upper-frame rooftops, tree canopies & overhead lanterns vivid).
 				float centerDistanceFadeFactorX = smoothstep(0.0, 0.1, saturate(1.0 - centerDistance.x));
-				float centerDistanceFadeFactorY = smoothstep(0.0, 0.5, saturate(1.0 - centerDistance.y));
+				float centerDistanceFadeFactorY = smoothstep(0.0, isPuddle ? 0.14 : 0.5, saturate(1.0 - centerDistance.y));
 
 				float fadeFactor = depthThicknessFactor * ssrMarchingRadiusFadeFactor * centerDistanceFadeFactorX * centerDistanceFadeFactorY;
 
 				if (fadeFactor > 0.0) {
 					if (iterationDepth > skyDepth) {
+						// Stage C2 puddles fall back cleanly to DFComposite's full-res rippled DynamicCubemaps sky/clouds.
+						if (isPuddle)
+							return 0.0;
 						if (SharedData::InInterior || SharedData::HideSky)
 							return 0.0;
 						// FO4: without a host engine cube a sky hit is a miss.
@@ -161,10 +175,17 @@ namespace WaterReflections
 
 					// FO4: the SSLR proxy pass holds scene color at unit UVs.
 					float3 color = SceneColor.SampleLevel(SceneColorSampler, binaryRaySample.xy, 0).xyz;
+					// Stage C2 puddles store premultiplied HDR (color * fade, fade) so kSSRBlurred1 stays halo-free on puddle shorelines.
+					if (isPuddle)
+						return float4(max(0.0, color) * fadeFactor, fadeFactor);
 					// FO4: no alpha-only target feeds upstream's reprojected alpha.
 					return float4(color, fadeFactor);
 				}
 
+				// For puddles, grazing past the back of a thin foreground occluder (grass blade/curb edge) should continue
+				// marching to catch the real buildings/trees behind it instead of terminating the whole ray.
+				if (isPuddle)
+					continue;
 				return 0.0;
 			}
 		}
@@ -172,11 +193,18 @@ namespace WaterReflections
 		return 0.0;
 	}
 
-	// FO4: the water ray pass marks the pixel and supplies its surface depth.
+	// FO4: the water ray pass marks the pixel and supplies its surface depth (with RayStart=0);
+	// Stage C2 puddles also supply -projDepth with their rippled world normal packed into RayStart [0.16..0.94].
 	float4 Trace(float2 uv, float depth)
 	{
-		// FO4: upstream's DefaultNormal, world up in view space.
-		float3 viewNormal = FrameBuffer::WorldToView(float3(0.0, 0.0, 1.0), false);
+		float2 rayMarker = SSRRay.SampleLevel(SSRRaySampler, uv, 0).xy;
+		const bool isPuddle = ((FO4SharedData::EnabledWetnessEffects & 16u) != 0u) && (rayMarker.x > 0.05);
+		float3 worldNormal = float3(0.0, 0.0, 1.0);
+		if (isPuddle) {
+			float2 nXY = clamp((rayMarker - 0.55) / 0.45, -0.85, 0.85);
+			worldNormal = normalize(float3(nXY.x, nXY.y, sqrt(saturate(1.0 - dot(nXY, nXY)))));
+		}
+		float3 viewNormal = normalize(FrameBuffer::WorldToView(worldNormal, false));
 
 		[branch] if (depth > maxValidDepth)
 		{
@@ -191,6 +219,9 @@ namespace WaterReflections
 		float3 viewDirection = normalize(viewPosition);
 
 		float3 reflectionDirection = reflect(viewDirection, viewNormal);
+		if (isPuddle && reflectionDirection.z <= 0.01) {
+			return 0.0;
+		}
 		float viewAttenuation = saturate(dot(viewDirection, reflectionDirection));
 		[branch] if (viewAttenuation < 0)
 		{
@@ -208,7 +239,7 @@ namespace WaterReflections
 
 		float3 projPosition = float3(uv, depth);
 
-		return GetReflectionColor(projReflectionDirection, projPosition, reflectionDirection);
+		return GetReflectionColor(projReflectionDirection, projPosition, reflectionDirection, isPuddle);
 	}
 }
 #	endif

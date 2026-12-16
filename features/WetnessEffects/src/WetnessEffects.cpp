@@ -20,6 +20,7 @@
 #include "Render/SharedDataLayout.h"
 #include "Render/SkyReflectionCube.h"
 #include "Render/SubstrateSlots.h"
+#include "Skylighting.h"
 #include "Utils/CSUtil.h"
 #include "Utils/ShaderCompile.h"
 #include "VanillaPBR.h"
@@ -34,6 +35,7 @@
 #include <cstring>
 #include <format>
 #include <fstream>
+#include <utility>
 #include <vector>
 
 namespace cs::features
@@ -196,6 +198,9 @@ namespace cs::features
 
 	void WetnessEffects::Load()
 	{
+		// Idempotent: guarantees CaptureOcclusion hooks are present for fallback zenith shelter if Skylighting is unloaded.
+		(void)cs::engine::InstallOcclusionCaptureHooks();
+
 		// Priority Default runs strictly after FrameBuffer::CaptureWorldCamera (-200) and SharedData::UpdateSharedData
 		// (Early/-100), while kMain depth & 0x80 actor stencil are still intact before DeferredLights clears stencil.
 		const bool postPrepass = cs::engine::RegisterPostDeferredPrePass(
@@ -261,14 +266,17 @@ namespace cs::features
 
 		const cs::util::ShaderDefines wetVsDef{ { "FO4CS_SUBSTRATE", "1" }, { "SURFACE_WETNESS_VS", "1" } };
 		const cs::util::ShaderDefines wetPsDef{ { "FO4CS_SUBSTRATE", "1" }, { "SURFACE_WETNESS_PS", "1" } };
+		const cs::util::ShaderDefines wetPuddlePsDef{ { "FO4CS_SUBSTRATE", "1" }, { "SURFACE_WETNESS_PUDDLES_PS", "1" } };
 		auto wetVs = cs::util::CompileShaderAs<ID3D11VertexShader>(kSurfaceWetShaderPath, wetVsDef, "VS_SurfaceWetness");
 		auto wetPs = cs::util::CompileShaderAs<ID3D11PixelShader>(kSurfaceWetShaderPath, wetPsDef, "PS_SurfaceWetness");
-		if (!wetVs || !wetPs) {
+		auto wetPuddlePs = cs::util::CompileShaderAs<ID3D11PixelShader>(kSurfaceWetShaderPath, wetPuddlePsDef, "PS_SurfaceWetnessPuddles");
+		if (!wetVs || !wetPs || !wetPuddlePs) {
 			L->error("Rain & Wetness: SurfaceWetness shader failed to compile");
 			return false;
 		}
 		cs::util::detail::SetShaderName(wetVs.get(), "WetnessEffects/SurfaceWetness.VS");
 		cs::util::detail::SetShaderName(wetPs.get(), "WetnessEffects/SurfaceWetness.PS");
+		cs::util::detail::SetShaderName(wetPuddlePs.get(), "WetnessEffects/SurfaceWetnessPuddles.PS");
 
 		_backlightBlurCS = std::move(cs);
 		_rainVS = std::move(vs);
@@ -282,6 +290,7 @@ namespace cs::features
 		_curtainPS = std::move(curPs);
 		_surfaceWetVS = std::move(wetVs);
 		_surfaceWetPS = std::move(wetPs);
+		_surfaceWetPuddlesPS = std::move(wetPuddlePs);
 		_shadersReady.store(true, std::memory_order_release);
 		return true;
 	}
@@ -342,6 +351,17 @@ namespace cs::features
 		samp.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
 		samp.MaxLOD = D3D11_FLOAT32_MAX;
 		if (FAILED(a_device->CreateSamplerState(&samp, _linearWrapSampler.put())))
+			return;
+
+		// Hardware bilinear depth-comparison PCF sampler for smooth, stairstep-free roof/eave drip-line transitions.
+		D3D11_SAMPLER_DESC cmpSamp{};
+		cmpSamp.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
+		cmpSamp.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+		cmpSamp.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+		cmpSamp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+		cmpSamp.ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL;
+		cmpSamp.MaxLOD = D3D11_FLOAT32_MAX;
+		if (FAILED(a_device->CreateSamplerState(&cmpSamp, _occCmpSampler.put())))
 			return;
 
 		_cb = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<wetness::RainStreaksConstants>());
@@ -421,6 +441,27 @@ namespace cs::features
 			L->warn("Rain & Wetness: missing Easy Rain B3 curtain .uvol textures under Data\\Shaders\\FO4\\WetnessEffects\\Assets\\ (skipping curtains safely)");
 		} else {
 			L->info("Rain & Wetness: loaded Easy Rain B3 curtain assets (curtain_noise_128, curtain_mask)");
+		}
+		return ok;
+	}
+
+	bool WetnessEffects::EnsureLazyPuddleAssets(ID3D11Device* a_device, ID3D11DeviceContext* a_context)
+	{
+		if (_puddleAssetsReady.load(std::memory_order_acquire))
+			return true;
+		if (_puddleAssetsAttempted)
+			return false;
+		_puddleAssetsAttempted = true;
+		_puddleMaskSRV = LoadUvolTexture(a_device, a_context, L"puddle_mask.uvol", true, "WetnessEffects/PuddleMask");
+		// No mip autogen on puddle_rain_ripple.uvol so per-drop phase IDs in alpha (Temporal_Mask) stay crisp.
+		_puddleRainRippleSRV = LoadUvolTexture(a_device, a_context, L"puddle_rain_ripple.uvol", false, "WetnessEffects/PuddleRainRipple");
+		_puddleWindSRV = LoadUvolTexture(a_device, a_context, L"puddle_wind.uvol", true, "WetnessEffects/PuddleWind");
+		const bool ok = _puddleMaskSRV && _puddleRainRippleSRV && _puddleWindSRV;
+		_puddleAssetsReady.store(ok, std::memory_order_release);
+		if (!ok) {
+			L->warn("Rain & Wetness: missing Easy Rain C2 puddle .uvol textures under Data\\Shaders\\FO4\\WetnessEffects\\Assets\\ (skipping puddles safely)");
+		} else {
+			L->info("Rain & Wetness: loaded Easy Rain C2 puddle assets (puddle_mask, puddle_rain_ripple, puddle_wind)");
 		}
 		return ok;
 	}
@@ -577,33 +618,32 @@ namespace cs::features
 		ID3D11Device* a_device,
 		ID3D11Texture2D* a_albedoTex, ID3D11ShaderResourceView* a_albedoSrcSRV,
 		ID3D11Texture2D* a_ambientTex, ID3D11ShaderResourceView* a_ambientSrcSRV,
-		ID3D11Texture2D* a_envTex, ID3D11ShaderResourceView* a_envSrcSRV)
+		ID3D11Texture2D* a_envTex, ID3D11ShaderResourceView* a_envSrcSRV,
+		ID3D11Texture2D* a_normalTex, ID3D11ShaderResourceView* a_normalSrcSRV)
 	{
 		if (!a_device || !a_albedoTex || !a_albedoSrcSRV || !a_ambientTex || !a_ambientSrcSRV || !a_envTex || !a_envSrcSRV)
 			return false;
 
-		D3D11_TEXTURE2D_DESC albDesc{}, ambDesc{}, envDesc{};
+		D3D11_TEXTURE2D_DESC albDesc{}, ambDesc{}, envDesc{}, nrmDesc{};
 		a_albedoTex->GetDesc(&albDesc);
 		a_ambientTex->GetDesc(&ambDesc);
 		a_envTex->GetDesc(&envDesc);
+		const bool wantNormal = a_normalTex && a_normalSrcSRV;
+		if (wantNormal)
+			a_normalTex->GetDesc(&nrmDesc);
 		if (albDesc.Width == 0u || albDesc.Height == 0u ||
 			ambDesc.Width != albDesc.Width || ambDesc.Height != albDesc.Height ||
-			envDesc.Width != albDesc.Width || envDesc.Height != albDesc.Height) {
+			envDesc.Width != albDesc.Width || envDesc.Height != albDesc.Height ||
+			(wantNormal && (nrmDesc.Width != albDesc.Width || nrmDesc.Height != albDesc.Height))) {
 			return false;
 		}
 
-		if (_wetAlbedoCopy && _wetAlbedoSRV && _wetAmbientCopy && _wetAmbientSRV && _wetEnvCopy && _wetEnvSRV &&
-			_wetCopyW == albDesc.Width && _wetCopyH == albDesc.Height &&
-			_wetAlbedoFmt == albDesc.Format && _wetAmbientFmt == ambDesc.Format && _wetEnvFmt == envDesc.Format) {
+		const bool baseReady = _wetAlbedoCopy && _wetAlbedoSRV && _wetAmbientCopy && _wetAmbientSRV && _wetEnvCopy && _wetEnvSRV &&
+		                       _wetCopyW == albDesc.Width && _wetCopyH == albDesc.Height &&
+		                       _wetAlbedoFmt == albDesc.Format && _wetAmbientFmt == ambDesc.Format && _wetEnvFmt == envDesc.Format;
+		const bool normalReady = !wantNormal || (_wetNormalCopy && _wetNormalSRV && _wetNormalFmt == nrmDesc.Format);
+		if (baseReady && normalReady)
 			return true;
-		}
-
-		_wetAlbedoCopy = nullptr;
-		_wetAlbedoSRV = nullptr;
-		_wetAmbientCopy = nullptr;
-		_wetAmbientSRV = nullptr;
-		_wetEnvCopy = nullptr;
-		_wetEnvSRV = nullptr;
 
 		// Match exact source Texture2D format (for CopyResource) and exact source SRV format (preserves sRGB/TYPELESS).
 		const auto makeCopy = [&](const D3D11_TEXTURE2D_DESC& srcTexDesc, ID3D11ShaderResourceView* srcSRV,
@@ -625,25 +665,55 @@ namespace cs::features
 			return true;
 		};
 
-		if (!makeCopy(albDesc, a_albedoSrcSRV, _wetAlbedoCopy, _wetAlbedoSRV, "WetnessEffects/GBufferAlbedoCopy") ||
-			!makeCopy(ambDesc, a_ambientSrcSRV, _wetAmbientCopy, _wetAmbientSRV, "WetnessEffects/GBufferAmbientCopy") ||
-			!makeCopy(envDesc, a_envSrcSRV, _wetEnvCopy, _wetEnvSRV, "WetnessEffects/GBufferEnvCopy")) {
+		if (!baseReady) {
 			_wetAlbedoCopy = nullptr;
 			_wetAlbedoSRV = nullptr;
 			_wetAmbientCopy = nullptr;
 			_wetAmbientSRV = nullptr;
 			_wetEnvCopy = nullptr;
 			_wetEnvSRV = nullptr;
-			return false;
+			_wetNormalCopy = nullptr;
+			_wetNormalSRV = nullptr;
+			_wetNormalFmt = DXGI_FORMAT_UNKNOWN;
+
+			if (!makeCopy(albDesc, a_albedoSrcSRV, _wetAlbedoCopy, _wetAlbedoSRV, "WetnessEffects/GBufferAlbedoCopy") ||
+				!makeCopy(ambDesc, a_ambientSrcSRV, _wetAmbientCopy, _wetAmbientSRV, "WetnessEffects/GBufferAmbientCopy") ||
+				!makeCopy(envDesc, a_envSrcSRV, _wetEnvCopy, _wetEnvSRV, "WetnessEffects/GBufferEnvCopy")) {
+				_wetAlbedoCopy = nullptr;
+				_wetAlbedoSRV = nullptr;
+				_wetAmbientCopy = nullptr;
+				_wetAmbientSRV = nullptr;
+				_wetEnvCopy = nullptr;
+				_wetEnvSRV = nullptr;
+				return false;
+			}
+			_wetCopyW = albDesc.Width;
+			_wetCopyH = albDesc.Height;
+			_wetAlbedoFmt = albDesc.Format;
+			_wetAmbientFmt = ambDesc.Format;
+			_wetEnvFmt = envDesc.Format;
+			L->info("Rain & Wetness: allocated Stage C1 GBuffer copies {}x{} (albedoFmt={}, ambientFmt={}, envFmt={})",
+				_wetCopyW, _wetCopyH, static_cast<int>(_wetAlbedoFmt), static_cast<int>(_wetAmbientFmt), static_cast<int>(_wetEnvFmt));
 		}
 
-		_wetCopyW = albDesc.Width;
-		_wetCopyH = albDesc.Height;
-		_wetAlbedoFmt = albDesc.Format;
-		_wetAmbientFmt = ambDesc.Format;
-		_wetEnvFmt = envDesc.Format;
-		L->info("Rain & Wetness: allocated Stage C1 GBuffer copies {}x{} (albedoFmt={}, ambientFmt={}, envFmt={})",
-			_wetCopyW, _wetCopyH, static_cast<int>(_wetAlbedoFmt), static_cast<int>(_wetAmbientFmt), static_cast<int>(_wetEnvFmt));
+		if (!wantNormal && (_wetNormalCopy || _wetNormalSRV)) {
+			// Release Stage C2 normal snapshot whenever puddles are disabled to keep VRAM minimal in dense cells.
+			_wetNormalCopy = nullptr;
+			_wetNormalSRV = nullptr;
+			_wetNormalFmt = DXGI_FORMAT_UNKNOWN;
+		}
+		if (wantNormal && (!_wetNormalCopy || !_wetNormalSRV || _wetNormalFmt != nrmDesc.Format)) {
+			_wetNormalCopy = nullptr;
+			_wetNormalSRV = nullptr;
+			if (!makeCopy(nrmDesc, a_normalSrcSRV, _wetNormalCopy, _wetNormalSRV, "WetnessEffects/GBufferNormalCopy")) {
+				_wetNormalCopy = nullptr;
+				_wetNormalSRV = nullptr;
+				return false;
+			}
+			_wetNormalFmt = nrmDesc.Format;
+			L->info("Rain & Wetness: allocated Stage C2 GBuffer normal copy {}x{} (normalFmt={})",
+				_wetCopyW, _wetCopyH, static_cast<int>(_wetNormalFmt));
+		}
 		return true;
 	}
 
@@ -701,9 +771,10 @@ namespace cs::features
 		const bool suppressStockRain = ready && s.rainStreaks && (!_assetsAttempted || _assetsReady.load(std::memory_order_acquire));
 		const bool splashesActive = ready && s.rainSplashes && (!_splashAssetsAttempted || _splashAssetsReady.load(std::memory_order_acquire));
 		const bool curtainsActive = ready && s.rainCurtains && (!_curtainAssetsAttempted || _curtainAssetsReady.load(std::memory_order_acquire));
-		const bool surfaceWetnessActive = ready && s.surfaceWetness;
+		const bool puddlesActive = ready && s.puddles && (!_puddleAssetsAttempted || _puddleAssetsReady.load(std::memory_order_acquire));
+		const bool surfaceWetnessActive = ready && (s.surfaceWetness || puddlesActive);
 		a_fo4.EnabledWetnessEffects = (suppressStockRain ? 1u : 0u) | (splashesActive ? 2u : 0u) |
-		                              (curtainsActive ? 4u : 0u) | (surfaceWetnessActive ? 8u : 0u);
+		                              (curtainsActive ? 4u : 0u) | (surfaceWetnessActive ? 8u : 0u) | (puddlesActive ? 16u : 0u);
 	}
 
 	void WetnessEffects::OnPostDeferredPrePass()
@@ -722,7 +793,11 @@ namespace cs::features
 		const float effectiveWet = frameSettings.surfaceWetness ?
 		                               wetness::ComputeEffectiveSurfaceWetness(dynamic.wetness, frameSettings.wetnessStrength) :
 		                               0.0f;
-		const bool doSurfaceWetness = _surfaceWetVS && _surfaceWetPS && _surfaceWetCB && _opaqueBlend && effectiveWet > 0.0f;
+		const float effectivePuddle = frameSettings.puddles ?
+		                                  wetness::ComputeEffectivePuddleWetness(dynamic.puddleWetness, frameSettings.puddleCoverage) :
+		                                  0.0f;
+		const bool doSurfaceWetness = _surfaceWetVS && _surfaceWetPS && _surfaceWetCB && _opaqueBlend &&
+		                              (effectiveWet > 0.0f || effectivePuddle > 0.0f);
 		if (!doStencilCopy && !doSurfaceWetness)
 			return;
 
@@ -764,11 +839,17 @@ namespace cs::features
 			}
 		}
 
-		// Pass B (Stage C1): physically based deferred surface wetness modifying GBuffer Albedo, Ambient & Environment.
+		// Pass B (Stage C1 + Stage C2): physically based deferred surface wetness & standing horizontal puddles/ripples.
 		if (doSurfaceWetness) {
+			const bool drawPuddles = effectivePuddle > 0.0f && EnsureLazyPuddleAssets(_device.get(), context);
+			if (effectiveWet <= 0.0f && !drawPuddles)
+				return;
+
 			const auto camera = cs::engine::GetCapturedWorldCameraRecord();
 			auto* sceneDepth = cs::engine::GetSceneDepthSRV();
+			auto* normalTex = cs::engine::GetRenderTargetTexture(RE::BSGraphics::RenderTargetID::kGBufferNormal);
 			auto* gbufferNormalSRV = cs::engine::GetRenderTargetSRV(RE::BSGraphics::RenderTargetID::kGBufferNormal);
+			auto* normalRTV = cs::engine::GetRenderTargetRTV(RE::BSGraphics::RenderTargetID::kGBufferNormal);
 			auto* albedoTex = cs::engine::GetRenderTargetTexture(RE::BSGraphics::RenderTargetID::kGBufferAlbedoSpecular);
 			auto* albedoSRV = cs::engine::GetRenderTargetSRV(RE::BSGraphics::RenderTargetID::kGBufferAlbedoSpecular);
 			auto* albedoRTV = cs::engine::GetRenderTargetRTV(RE::BSGraphics::RenderTargetID::kGBufferAlbedoSpecular);
@@ -779,52 +860,114 @@ namespace cs::features
 			auto* envSRV = cs::engine::GetRenderTargetSRV(RE::BSGraphics::RenderTargetID::kGBufferEnvironment);
 			auto* envRTV = cs::engine::GetRenderTargetRTV(RE::BSGraphics::RenderTargetID::kGBufferEnvironment);
 
+			const bool needNormalCopy = drawPuddles && normalTex && normalRTV;
 			if (camera && sceneDepth && gbufferNormalSRV && albedoTex && albedoSRV && albedoRTV &&
 				ambientTex && ambientSRV && ambientRTV && envTex && envSRV && envRTV &&
-				EnsureWetnessGBufferCopies(_device.get(), albedoTex, albedoSRV, ambientTex, ambientSRV, envTex, envSRV)) {
+				EnsureWetnessGBufferCopies(_device.get(), albedoTex, albedoSRV, ambientTex, ambientSRV, envTex, envSRV,
+					needNormalCopy ? normalTex : nullptr, needNormalCopy ? gbufferNormalSRV : nullptr)) {
 				cs::render::annotation::ScopedEvent event("WetnessEffects::SurfaceWetness");
 
 				const auto frameState = cs::render::GetFrameState();
-				if (frameState.HasReset(cs::render::kWorldAnchoredResets))
-					_hasOcclusionCamOrigin = false;
-
-				constexpr float kUnitsToM = 1.0f / 70.0f;
-				const auto camOrigin = cs::engine::CameraWorldOrigin(*camera);
-				auto wrap1024 = [](double v) {
-					double r = std::fmod(v, 1024.0);
-					if (r < 0.0)
-						r += 1024.0;
-					return static_cast<float>(r);
-				};
-
-				auto* rainOccSRV = cs::engine::GetDepthStencilDepthSRV(RE::BSGraphics::DepthStencilTargetID::kRainOcclusion);
-				auto* rainOccTex = cs::engine::GetDepthStencilTexture(RE::BSGraphics::DepthStencilTargetID::kRainOcclusion);
-				float occTexelSize = 1.0f / 512.0f;
-				if (rainOccTex) {
-					D3D11_TEXTURE2D_DESC occDesc{};
-					rainOccTex->GetDesc(&occDesc);
-					if (occDesc.Width > 0u)
-						occTexelSize = 1.0f / static_cast<float>(occDesc.Width);
+				if (frameState.HasReset(cs::render::kWorldAnchoredResets)) {
+					_hasOcclusionPosAdjust = false;
+					_stockOccPending = false;
+					_fallbackZenithValid = false;
+					_fallbackZenithPending = false;
 				}
-
-				DirectX::XMFLOAT3 occDeltaUnits{ 0.0f, 0.0f, 0.0f };
-				bool hasRainOcc = _hasOcclusionMatrix && rainOccSRV != nullptr;
-				if (hasRainOcc && _hasOcclusionCamOrigin) {
-					occDeltaUnits.x = camOrigin.x - _occlusionCamOrigin.x;
-					occDeltaUnits.y = camOrigin.y - _occlusionCamOrigin.y;
-					occDeltaUnits.z = camOrigin.z - _occlusionCamOrigin.z;
-					const float deltaLen = std::sqrt(occDeltaUnits.x * occDeltaUnits.x +
-													 occDeltaUnits.y * occDeltaUnits.y +
-													 occDeltaUnits.z * occDeltaUnits.z);
-					if (deltaLen > 2000.0f) {
-						hasRainOcc = false;
-						occDeltaUnits = {};
-					}
+				if (std::exchange(_stockOccPending, false)) {
+					_occlusionPosAdjust = { camera->PosAdjust.x, camera->PosAdjust.y, camera->PosAdjust.z };
+					_hasOcclusionPosAdjust = true;
+				}
+				if (std::exchange(_fallbackZenithPending, false)) {
+					_fallbackZenithAnchor = { camera->PosAdjust.x, camera->PosAdjust.y, camera->PosAdjust.z };
+					_fallbackZenithValid = true;
 				}
 
 				const float windLen = std::sqrt(dynamic.windVelX * dynamic.windVelX + dynamic.windVelY * dynamic.windVelY);
 				const float windDirX = windLen > 1e-3f ? (dynamic.windVelX / windLen) : 1.0f;
 				const float windDirY = windLen > 1e-3f ? (dynamic.windVelY / windLen) : 0.0f;
+
+				// Integrate puddle rain/wind ripple time & wind UV scroll continuously even in post-rain clear weather.
+				const std::uint32_t frameNum = cs::engine::GetFrameCount();
+				if (frameNum != _lastWetnessFrame) {
+					_lastWetnessFrame = frameNum;
+					const auto* timer = RE::BSTimer::GetSingleton();
+					const float dt = timer && !frameState.paused ? std::clamp(timer->realTimeDelta, 0.0f, 0.1f) : 0.0f;
+					if (dt > 1e-6f) {
+						_wetnessTimeSec += static_cast<double>(dt);
+						// Easy Rain MF_EasyRain_ripplesWind: two cross-angled scrolling layers aligned to physical wind.
+						const double speedNorm = std::clamp(static_cast<double>(windLen) / 8.0, 0.15, 2.5);
+						const double vx = static_cast<double>(windDirX) * speedNorm;
+						const double vy = static_cast<double>(windDirY) * speedNorm;
+						const double px = -vy;
+						const double py = vx;
+						_puddleWindScrollA[0] -= vx * 0.20 * static_cast<double>(dt);
+						_puddleWindScrollA[1] -= vy * 0.20 * static_cast<double>(dt);
+						_puddleWindScrollB[0] -= (vx * 0.16 + px * 0.14) * static_cast<double>(dt);
+						_puddleWindScrollB[1] -= (vy * 0.16 + py * 0.14) * static_cast<double>(dt);
+					}
+				}
+
+				constexpr float kUnitsToM = 1.0f / 70.0f;
+				const auto camOrigin = cs::engine::CameraWorldOrigin(*camera);
+				auto wrapMod = [](double v, double period) {
+					double r = std::fmod(v, period);
+					if (r < 0.0)
+						r += period;
+					return static_cast<float>(r);
+				};
+
+				// Prefer Skylighting's all-weather top-down ZenithOcclusion map (512x512 @ 4096 units = 11.4 cm/texel,
+				// PosAdjust-anchored, zero extra draw pass, stays live in post-rain clear weather). Fall back to our own
+				// lazy zenith capture when Skylighting is disabled, and to stock kRainOcclusion only during active rain.
+				ID3D11ShaderResourceView* shelterSRV = nullptr;
+				DirectX::XMFLOAT4X4 shelterMatrix{};
+				DirectX::XMFLOAT3 shelterAnchor{ camera->PosAdjust.x, camera->PosAdjust.y, camera->PosAdjust.z };
+				bool hasRainOcc = false;
+
+				if (auto* skylighting = Skylighting::GetSingleton()) {
+					if (const auto zenith = skylighting->GetZenithOcclusion()) {
+						shelterSRV = zenith->depthSRV;
+						shelterMatrix = zenith->viewProj;
+						shelterAnchor = zenith->anchorPosAdjust;
+						hasRainOcc = shelterSRV != nullptr;
+					}
+				}
+				if (!hasRainOcc && _fallbackZenithValid && _fallbackZenithMap.Ready()) {
+					shelterSRV = _fallbackZenithMap.Target().depthSRV;
+					shelterMatrix = _fallbackZenithMatrix;
+					shelterAnchor = _fallbackZenithAnchor;
+					hasRainOcc = shelterSRV != nullptr;
+				}
+				if (!hasRainOcc && dynamic.rainIntensity > 0.001f) {
+					auto* stockOccSRV = cs::engine::GetDepthStencilDepthSRV(RE::BSGraphics::DepthStencilTargetID::kRainOcclusion);
+					if (_hasOcclusionMatrix && _hasOcclusionPosAdjust && stockOccSRV != nullptr) {
+						shelterSRV = stockOccSRV;
+						shelterMatrix = _occlusionMatrix;
+						shelterAnchor = _occlusionPosAdjust;
+						hasRainOcc = true;
+					}
+				}
+
+				DirectX::XMFLOAT3 occDeltaUnits{ 0.0f, 0.0f, 0.0f };
+				float occUvPerUnit = 1.0f / 4096.0f;
+				if (hasRainOcc) {
+					occDeltaUnits.x = camera->PosAdjust.x - shelterAnchor.x;
+					occDeltaUnits.y = camera->PosAdjust.y - shelterAnchor.y;
+					occDeltaUnits.z = camera->PosAdjust.z - shelterAnchor.z;
+					const float deltaLen = std::sqrt(occDeltaUnits.x * occDeltaUnits.x +
+													 occDeltaUnits.y * occDeltaUnits.y +
+													 occDeltaUnits.z * occDeltaUnits.z);
+					const float row0Len = std::sqrt(shelterMatrix._11 * shelterMatrix._11 +
+													shelterMatrix._12 * shelterMatrix._12 +
+													shelterMatrix._13 * shelterMatrix._13);
+					if (deltaLen > 2400.0f || row0Len <= 1e-7f) {
+						hasRainOcc = false;
+						occDeltaUnits = {};
+					} else {
+						occUvPerUnit = 0.5f * row0Len;
+					}
+				}
 
 				auto* dc = DynamicCubemaps::GetSingleton();
 				auto* vpbr = VanillaPBR::GetSingleton();
@@ -834,31 +977,39 @@ namespace cs::features
 				const wetness::SurfaceWetnessConstants wetData{
 					.viewport = { static_cast<float>(_wetCopyW), static_cast<float>(_wetCopyH),
 						1.0f / static_cast<float>(_wetCopyW), 1.0f / static_cast<float>(_wetCopyH) },
-					.wetnessState = { dynamic.wetness, dynamic.puddleWetness, dynamic.rainIntensity, frameSettings.wetnessStrength },
+					.wetnessState = { frameSettings.surfaceWetness ? dynamic.wetness : 0.0f, dynamic.puddleWetness,
+						dynamic.rainIntensity, frameSettings.wetnessStrength },
 					.wetnessTuning = { frameSettings.wetnessDarkening, frameSettings.wetnessGlossiness, frameSettings.wetnessPorosity, kUnitsToM },
 					.windAndFlags = { windDirX, windDirY, hasRainOcc ? 1.0f : 0.0f, hasLiveCubemap ? 1.0f : 0.0f },
-					.camPosMod = { wrap1024(static_cast<double>(camOrigin.x) * static_cast<double>(kUnitsToM)),
-						wrap1024(static_cast<double>(camOrigin.y) * static_cast<double>(kUnitsToM)),
-						wrap1024(static_cast<double>(camOrigin.z) * static_cast<double>(kUnitsToM)),
+					.camPosMod = { wrapMod(static_cast<double>(camOrigin.x) * static_cast<double>(kUnitsToM), 5120.0),
+						wrapMod(static_cast<double>(camOrigin.y) * static_cast<double>(kUnitsToM), 5120.0),
+						wrapMod(static_cast<double>(camOrigin.z) * static_cast<double>(kUnitsToM), 5120.0),
 						stencilSRV ? 1.0f : 0.0f },
-					.occCamDeltaUnits = { occDeltaUnits.x, occDeltaUnits.y, occDeltaUnits.z, occTexelSize },
-					.occRow0 = { _occlusionMatrix._11, _occlusionMatrix._12, _occlusionMatrix._13, _occlusionMatrix._14 },
-					.occRow1 = { _occlusionMatrix._21, _occlusionMatrix._22, _occlusionMatrix._23, _occlusionMatrix._24 },
-					.occRow2 = { _occlusionMatrix._31, _occlusionMatrix._32, _occlusionMatrix._33, _occlusionMatrix._34 },
-					.reserved = { 0.0f, 0.0f, 0.0f, 0.0f }
+					.occCamDeltaUnits = { occDeltaUnits.x, occDeltaUnits.y, occDeltaUnits.z, occUvPerUnit },
+					.occRow0 = { shelterMatrix._11, shelterMatrix._12, shelterMatrix._13, shelterMatrix._14 },
+					.occRow1 = { shelterMatrix._21, shelterMatrix._22, shelterMatrix._23, shelterMatrix._24 },
+					.occRow2 = { shelterMatrix._31, shelterMatrix._32, shelterMatrix._33, shelterMatrix._34 },
+					.puddleParams = { frameSettings.puddleCoverage, frameSettings.puddleScale,
+						frameSettings.puddleRainRipples, frameSettings.puddleWindRipples },
+					.puddleTiming = { static_cast<float>(std::fmod(_wetnessTimeSec, 10000.0)), dynamic.rainRippleRate,
+						dynamic.effectiveWindSpeed, needNormalCopy ? 1.0f : 0.0f },
+					.puddleWindScroll = { wrapMod(_puddleWindScrollA[0], 1.0), wrapMod(_puddleWindScrollA[1], 1.0),
+						wrapMod(_puddleWindScrollB[0], 1.0), wrapMod(_puddleWindScrollB[1], 1.0) }
 				};
 				_surfaceWetCB->Update(wetData);
 
-				// Snapshot the 3 modified GBuffer targets so PS_SurfaceWetness can read and rewrite them in one pass.
+				// Snapshot modified GBuffer targets (3 for C1 film only; 4 including kGBufferNormal when C2 puddles active).
 				context->CopyResource(_wetAlbedoCopy.get(), albedoTex);
 				context->CopyResource(_wetAmbientCopy.get(), ambientTex);
 				context->CopyResource(_wetEnvCopy.get(), envTex);
+				if (needNormalCopy)
+					context->CopyResource(_wetNormalCopy.get(), normalTex);
 
 				const D3D11_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(_wetCopyW), static_cast<float>(_wetCopyH), 0.0f, 1.0f };
 				context->RSSetViewports(1, &vp);
 				context->RSSetState(_rasterizer.get());
-				ID3D11RenderTargetView* rtvs[3]{ albedoRTV, ambientRTV, envRTV };
-				context->OMSetRenderTargets(3, rtvs, nullptr);
+				ID3D11RenderTargetView* rtvs[4]{ albedoRTV, ambientRTV, envRTV, normalRTV };
+				context->OMSetRenderTargets(needNormalCopy ? 4u : 3u, rtvs, nullptr);
 				context->OMSetDepthStencilState(_depthDisabled.get(), 0);
 				constexpr float kBlendFactor[4]{ 0.0f, 0.0f, 0.0f, 0.0f };
 				context->OMSetBlendState(_opaqueBlend.get(), kBlendFactor, 0xFFFFFFFFu);
@@ -871,27 +1022,30 @@ namespace cs::features
 				context->VSSetConstantBuffers(0, 1, &cb);
 				context->PSSetConstantBuffers(0, 1, &cb);
 
-				ID3D11SamplerState* pointClamp = cs::render::GetPointClampSampler();
-				context->PSSetSamplers(0, 1, &pointClamp);
-				ID3D11ShaderResourceView* psSrvs[7]{
+				ID3D11SamplerState* psSamps[3]{ cs::render::GetPointClampSampler(), _linearWrapSampler.get(), _occCmpSampler.get() };
+				context->PSSetSamplers(0, 3, psSamps);
+				ID3D11ShaderResourceView* psSrvs[10]{
 					sceneDepth,
 					_wetAlbedoSRV.get(),
-					gbufferNormalSRV,
+					needNormalCopy ? _wetNormalSRV.get() : gbufferNormalSRV,
 					_wetAmbientSRV.get(),
 					_wetEnvSRV.get(),
-					rainOccSRV,
-					stencilSRV
+					hasRainOcc ? shelterSRV : nullptr,
+					stencilSRV,
+					needNormalCopy ? _puddleMaskSRV.get() : nullptr,
+					needNormalCopy ? _puddleRainRippleSRV.get() : nullptr,
+					needNormalCopy ? _puddleWindSRV.get() : nullptr
 				};
-				context->PSSetShaderResources(0, 7, psSrvs);
+				context->PSSetShaderResources(0, 10, psSrvs);
 
 				context->VSSetShader(_surfaceWetVS.get(), nullptr, 0);
-				context->PSSetShader(_surfaceWetPS.get(), nullptr, 0);
+				context->PSSetShader((needNormalCopy && _surfaceWetPuddlesPS) ? _surfaceWetPuddlesPS.get() : _surfaceWetPS.get(), nullptr, 0);
 				context->Draw(3u, 0u);
 
-				ID3D11RenderTargetView* nullRtvs[3]{};
-				context->OMSetRenderTargets(3, nullRtvs, nullptr);
-				ID3D11ShaderResourceView* nullPsSrvs[7]{};
-				context->PSSetShaderResources(0, 7, nullPsSrvs);
+				ID3D11RenderTargetView* nullRtvs[4]{};
+				context->OMSetRenderTargets(4, nullRtvs, nullptr);
+				ID3D11ShaderResourceView* nullPsSrvs[10]{};
+				context->PSSetShaderResources(0, 10, nullPsSrvs);
 			}
 		}
 	}
@@ -900,12 +1054,76 @@ namespace cs::features
 	{
 		if (!IsEnabled())
 			return;
+		const auto dynamic = cs::weather::CurrentDynamicState();
 		if (auto* mat = RE::Precipitation::GetOcclusionMatrix()) {
 			std::memcpy(&_occlusionMatrix, mat, sizeof(_occlusionMatrix));
 			_hasOcclusionMatrix = true;
+			if (dynamic.rainIntensity > 0.001f)
+				_stockOccPending = true;
+		}
+
+		// When Skylighting is enabled it already maintains a 512x512 all-weather top-down ZenithOcclusion map.
+		// Only capture our own lazy fallback zenith map if Skylighting is unavailable/disabled while surfaces are wet.
+		auto* skylighting = Skylighting::GetSingleton();
+		if (skylighting && skylighting->IsHealthy() && skylighting->IsEnabled())
+			return;
+		if (!_device || cs::weather::Current().interior)
+			return;
+		const Settings frameSettings = cs::weather::Evaluate(_weather, _live.Get());
+		const float effectiveWet = frameSettings.surfaceWetness ?
+		                               wetness::ComputeEffectiveSurfaceWetness(dynamic.wetness, frameSettings.wetnessStrength) :
+		                               0.0f;
+		const float effectivePuddle = frameSettings.puddles ?
+		                                  wetness::ComputeEffectivePuddleWetness(dynamic.puddleWetness, frameSettings.puddleCoverage) :
+		                                  0.0f;
+		if (effectiveWet <= 0.0f && effectivePuddle <= 0.0f)
+			return;
+
+		bool needCapture = !_fallbackZenithValid || (++_fallbackZenithFrameCounter % 7u == 0u);
+		if (!needCapture) {
 			if (const auto cam = cs::engine::GetCapturedWorldCameraRecord()) {
-				_occlusionCamOrigin = cs::engine::CameraWorldOrigin(*cam);
-				_hasOcclusionCamOrigin = true;
+				const float dx = cam->PosAdjust.x - _fallbackZenithAnchor.x;
+				const float dy = cam->PosAdjust.y - _fallbackZenithAnchor.y;
+				const float dz = cam->PosAdjust.z - _fallbackZenithAnchor.z;
+				if ((dx * dx + dy * dy + dz * dz) > (1024.0f * 1024.0f))
+					needCapture = true;
+			}
+		}
+		if (!needCapture)
+			return;
+
+		if (!_fallbackZenithMap.Ready()) {
+			try {
+				_fallbackZenithMap.Create(_device.get(), "WetnessEffects/FallbackZenithOcclusion");
+			} catch (...) {
+				return;
+			}
+		}
+
+		const cs::engine::OcclusionCaptureRequest request{
+			.boxSize = 4096.0f,
+			.travelDirection = { 0.0f, 0.0f, -1.0f },
+			.quadrant = std::nullopt,
+			.occluders = {
+				.minOccluderRadius = 32.0f,
+				.belowGridMargin = 512.0f,
+				.probeGridBottomZ = -3.402823466e+38f },
+			.batching = { false, 0u },
+			.target = _fallbackZenithMap.Target()
+		};
+		cs::engine::OcclusionCaptureResult result;
+		if (cs::engine::CaptureOcclusion(request, result) == cs::engine::OcclusionCaptureStatus::kCaptured) {
+			const auto& rows = result.matrix.m;
+			bool finite = true;
+			for (const auto& row : rows) {
+				for (float v : row) {
+					if (!std::isfinite(v))
+						finite = false;
+				}
+			}
+			if (finite) {
+				_fallbackZenithMatrix = result.matrix;
+				_fallbackZenithPending = true;
 			}
 		}
 	}
@@ -1461,8 +1679,14 @@ namespace cs::features
 			const auto dyn = cs::weather::CurrentDynamicState();
 			dmui::ui::TextDisabled("%s", std::format("Surface wetness {:.2f}, puddles {:.2f}, ripple rate {:.2f}", dyn.wetness, dyn.puddleWetness, dyn.rainRippleRate).c_str());
 		}
-		if (const ui::Section section{ "wetness-upcoming", "Puddles & Ripples (Stage C2)", closed }; section) {
-			dmui::ui::TextWrapped("Stage C2 (standing horizontal puddles, mirror reflections, Easy Rain raindrop & wind ripples) will appear here.");
+		if (const ui::Section section{ "wetness-puddles-c2", "Puddles & Ripples (Stage C2)" }; section) {
+			field(&Settings::puddles);
+			if (_puddleAssetsAttempted && !_puddleAssetsReady.load(std::memory_order_acquire))
+				dmui::ui::TextDisabled("Puddle assets missing under Data\\Shaders\\FO4\\WetnessEffects\\Assets\\.");
+			field(&Settings::puddleCoverage, { .format = "%.2f" });
+			field(&Settings::puddleScale, { .format = "%.2f" });
+			field(&Settings::puddleRainRipples, { .format = "%.2f" });
+			field(&Settings::puddleWindRipples, { .format = "%.2f" });
 		}
 		if (const ui::Section section{ "wetness-performance", "Performance", closed }; section) {
 			cs::render::profiling::KeepActive();
