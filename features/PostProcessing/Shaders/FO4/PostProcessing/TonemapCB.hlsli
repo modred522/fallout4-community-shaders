@@ -24,13 +24,6 @@ cbuffer PostProcessTonemap : register(b8)
 	float4 PPLocal2;
 	// xy analysed size.
 	float4 PPLocal3;
-	// Scene grade (SceneGrade): x exposure scale, y luminance contrast around the exposed middle grey, z saturation, w 1 =
-	// on (neutral is skipped).
-	float4 PPGrade;
-	// The white balance: rows of a BT.709 3x3 matrix.
-	float4 PPWhiteBalance[3];
-	// rgb tint color (luminance 1), a its strength.
-	float4 PPGradeTint;
 	// The camera's glare (Glare): x strength (0 off), y one over the reach squared (per square degree), w the number of
 	// sources.
 	float4 PPGlare;

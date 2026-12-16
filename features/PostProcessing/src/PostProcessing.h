@@ -54,8 +54,8 @@ namespace cs::features
 
 	private:
 		using F4 = std::array<float, 4>;
-		// Upstream allocates 9; its mip weights leave the last at 0, so the chain stops one short and that mip went unused.
-		static constexpr std::uint32_t kBloomMips = 8;
+		// Jimenez 2014 fused half-res bloom pyramid (postfx_b3 sign-off): mip 0 = half-res through mip 6 = 1/128.
+		static constexpr std::uint32_t kBloomMips = 7;
 		static constexpr std::uint32_t kLutSize = 64;
 		// Upstream LocalExposure: the broad blur runs on mip 5 of the log luminance; the grid has 64-pixel tiles and
 		// 32 luminance bins.
@@ -111,7 +111,7 @@ namespace cs::features
 		std::uint32_t _lutFailedTonemapper = ~0u;  // the curve whose LUT generator did not compile
 
 		winrt::com_ptr<ID3D11ComputeShader> _histogramCS, _averageCS;
-		winrt::com_ptr<ID3D11ComputeShader> _thresholdCS, _downsampleFirstCS, _downsampleCS, _upsampleCS;
+		winrt::com_ptr<ID3D11ComputeShader> _bloomPrefilterCS, _bloomDownsampleCS, _bloomUpsampleCS;
 		winrt::com_ptr<ID3D11ComputeShader> _lutCS;
 		winrt::com_ptr<ID3D11ComputeShader> _localSetupCS, _localDownsampleCS, _localBlurHCS, _localBlurVCS, _localGridCS;
 		std::uint32_t _lutTonemapper = ~0u;

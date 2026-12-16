@@ -115,23 +115,20 @@ namespace cs::features::post_processing
 	// there.
 	struct alignas(16) TonemapConstants
 	{
-		Float4 exposure;         // PPExposure
-		Float4 bloom;            // PPBloom
-		Float4 game;             // PPGame
-		Float4 creative;         // PPCreative
-		Float4 night;            // PPNight
-		Float4 nightTint;        // PPNightTint
-		Float4 local0;           // PPLocal0
-		Float4 local1;           // PPLocal1
-		Float4 local2;           // PPLocal2
-		Float4 local3;           // PPLocal3
-		Float4 grade;            // PPGrade
-		Float4 whiteBalance[3];  // PPWhiteBalance
-		Float4 gradeTint;        // PPGradeTint
-		Float4 glare;            // PPGlare
-		Float4 glareView;        // PPGlareView
-		Float4 glareSource[2];   // PPGlareSource
+		Float4 exposure;        // PPExposure
+		Float4 bloom;           // PPBloom
+		Float4 game;            // PPGame
+		Float4 creative;        // PPCreative
+		Float4 night;           // PPNight
+		Float4 nightTint;       // PPNightTint
+		Float4 local0;          // PPLocal0
+		Float4 local1;          // PPLocal1
+		Float4 local2;          // PPLocal2
+		Float4 local3;          // PPLocal3
+		Float4 glare;           // PPGlare
+		Float4 glareView;       // PPGlareView
+		Float4 glareSource[2];  // PPGlareSource
 		bool operator==(const TonemapConstants&) const = default;
 	};
-	static_assert(sizeof(TonemapConstants) == 304);
+	static_assert(sizeof(TonemapConstants) == 224);
 }

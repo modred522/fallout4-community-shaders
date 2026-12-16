@@ -36,8 +36,9 @@ Texture2D<float4> TexColor : register(t0);
 // The main depth, whose far plane is the sky (bound while SkyWeight < 1; it may be at the render resolution).
 Texture2D<float> TexDepth : register(t1);
 
-const static float MinLogLum = -13;
-const static float LogLumRange = 31;
+// Cover moonless/rainy W3 ground radiance (~0.00003 = -15 EV) without piling up in bin 1 (postfx_b3 sign-off).
+const static float MinLogLum = -16.0;
+const static float LogLumRange = 34.0;
 const static float RcpLogLumRange = rcp(LogLumRange);
 const static uint HistogramBins = 256;
 const static uint FirstLuminanceBin = 1;
@@ -57,17 +58,6 @@ float2 hash2D(float2 p)
 	return frac((p3.xx + p3.yz) * p3.zy);
 }
 
-// Precompute box bounds to avoid per-pixel calculations
-float4 ComputeBoxBounds(float2 dims)
-{
-	float4 box = float4(.5 - AdaptArea * .5, .5 + AdaptArea * .5);
-	return float4(
-		dims.x * box.r,
-		dims.y * box.g,
-		dims.x * box.b,
-		dims.y * box.a);
-}
-
 [numthreads(32, 32, 1)] void CS_Histogram(uint2 tid : SV_DispatchThreadID, uint gidx : SV_GroupIndex) {
 	uint2 dims;
 	TexColor.GetDimensions(dims.x, dims.y);
@@ -85,19 +75,17 @@ float4 ComputeBoxBounds(float2 dims)
 	uint2 jitter = uint2(hash2D(tid) * SampleStride);
 	uint2 pxCoord = min(baseCoord + jitter, dims - 1);
 
-	// Precompute box bounds
-	float4 boxBounds = ComputeBoxBounds(dims);
+	if (validSample) {
+		// UE5-style smooth center-weighted metering (FWHM = AdaptArea, 1.0 at center, 0.5 at AdaptArea edge,
+		// smooth peripheral taper toward corners so panning lamps/horizons never cause hard box-edge jumps).
+		const float2 uv = (float2(pxCoord) + 0.5) / float2(dims);
+		const float2 halfArea = max(AdaptArea * 0.5, 0.05);
+		const float2 delta = (uv - 0.5) / halfArea;
+		const float areaWeight = exp(-0.69314718 * dot(delta, delta));
 
-	// Optimized box check using precomputed bounds
-	bool inBox = validSample &&
-	             (float(pxCoord.x) > boxBounds.x) && (float(pxCoord.x) < boxBounds.z) &&
-	             (float(pxCoord.y) > boxBounds.y) && (float(pxCoord.y) < boxBounds.w);
-
-	if (inBox) {
 		float3 color = TexColor[pxCoord].rgb;
 		float luma = PreExposure::Decode(Color::RGBToLuminance(color));
 
-		// Optimized bin calculation - avoid unnecessary saturate
 		if (luma > 1e-10) {
 			float histogramPos = saturate((log2(luma) - MinLogLum) * RcpLogLumRange);
 			float fBin = FirstLuminanceBin + histogramPos * (LastLuminanceBin - FirstLuminanceBin);
@@ -106,7 +94,7 @@ float4 ComputeBoxBounds(float2 dims)
 			float weight1 = frac(fBin);
 			float weight0 = 1.0 - weight1;
 
-			float sampleWeight = SampleWeight;
+			float sampleWeight = SampleWeight * areaWeight;
 			[branch] if (SkyWeight < 1.0)
 			{
 				uint2 depthDims;
@@ -135,7 +123,7 @@ float4 ComputeBoxBounds(float2 dims)
 			totalWeight += (float)RWBufferHistogram[i];
 		}
 
-		float avgLum = max(1e-5, RWBufferAdaptation[0]);
+		float avgLum = max(1e-6, RWBufferAdaptation[0]);
 		if (totalWeight > 0.0) {
 			float lowCut = totalWeight * LowPercent;
 			float highCut = totalWeight * HighPercent;
@@ -169,8 +157,8 @@ float4 ComputeBoxBounds(float2 dims)
 			RWBufferHistogram[clearBin] = 0;
 		}
 
-		const float previous = max(1e-5, RWBufferAdaptation[0]);
+		const float previous = max(1e-6, RWBufferAdaptation[0]);
 		// FO4: in stops, each direction at its own rate (upstream lerps the luminance at one rate).
-		RWBufferAdaptation[0] = exp2(lerp(log2(previous), log2(max(avgLum, 1e-5)), avgLum > previous ? AdaptLerp : AdaptLerpDarker));
+		RWBufferAdaptation[0] = exp2(lerp(log2(previous), log2(max(avgLum, 1e-6)), avgLum > previous ? AdaptLerp : AdaptLerpDarker));
 	}
 }

@@ -351,7 +351,6 @@ namespace
 			CHECK(custom.values.tonemapper == frame.values.tonemapper && custom.values.bloomIntensity == frame.values.bloomIntensity);
 			CHECK(custom.values.meteringLow == frame.values.meteringLow && custom.values.meteringHigh == frame.values.meteringHigh);
 			CHECK(pp::CurveParameters(custom.values, custom.values.tonemapper) == pp::CurveParameters(frame.values, frame.values.tonemapper));
-			CHECK(frame.grade.Neutral() && custom.grade.Neutral());
 		}
 		// Custom's parameters: all zero is the curve's defaults; set ones apply to their curve only.
 		pp::Settings custom{};
@@ -372,6 +371,21 @@ namespace
 			CHECK(defaults.look == 0 && defaults.purkinjeStrength == 0.0f && defaults.purkinjeStart == -7.5f && defaults.purkinjeFull == -11.0f);
 			// PostProcessing Batch 2 (postfx_b2 sign-off): GameLUT defaults to 0.0 to prevent double-grading.
 			CHECK(defaults.gameLut == 0.0f);
+			// PostProcessing Batch 3 (postfx_b3 sign-off): LocalStrength defaults to 0.5 and WeatherGradingNight
+			// defaults to 0.0; ApplyWeatherGradingNight attenuates outdoor weather grading at night while leaving day
+			// and interiors unchanged.
+			CHECK(defaults.localStrength == 0.5f && defaults.weatherGradingNight == 0.0f);
+			{
+				pp::Settings weather = defaults;
+				weather.temperature = 63.0f;
+				weather.saturation = 0.90f;
+				const auto atDay = pp::ApplyWeatherGradingNight(defaults, weather, 1.0f, false);
+				const auto atNight = pp::ApplyWeatherGradingNight(defaults, weather, 0.0f, false);
+				const auto indoors = pp::ApplyWeatherGradingNight(defaults, weather, 0.0f, true);
+				CHECK(atDay.temperature == 63.0f && atDay.saturation == 0.90f);
+				CHECK(atNight.temperature == defaults.temperature && atNight.saturation == defaults.saturation);
+				CHECK(indoors.temperature == 63.0f && indoors.saturation == 0.90f);
+			}
 			const auto clearNoon = pp::Resolve(defaults, { .interior = false, .day = 1.0f, .sceneIrradiance = 0.323f });
 			const auto rainNoon = pp::Resolve(defaults, { .interior = false, .day = 1.0f, .sceneIrradiance = 0.296f });
 			const auto darkStorm = pp::Resolve(defaults, { .interior = false, .day = 1.0f, .sceneIrradiance = 0.12f });

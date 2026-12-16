@@ -191,10 +191,10 @@ namespace cs::features::post_processing
 		settings::Float3 nightTintColor{ 0.47f, 0.71f, 1.0f };
 		// Local exposure (upstream LocalExposure): an edge-aware base luminance (bilateral grid blended with a broad
 		// blur) is pulled toward middle grey, compressing highlights and lifting shadows while detail keeps its
-		// contrast. Upstream values, except the knee and halo limit (FO4 additions from the audit, see
-		// docs/deviations/PostProcessing.md).
+		// contrast. Upstream values, except the knee, halo limit and 0.5 default strength (postfx_b3 sign-off 2026-12-16:
+		// preserves night lamp punch and interior contrast while keeping shaded readability).
 		bool localExposure = true;
-		float localStrength = 1.0f;
+		float localStrength = 0.5f;
 		float localHighlightContrast = 0.75f;
 		float localShadowContrast = 0.8f;
 		float localDetail = 1.0f;
@@ -256,6 +256,9 @@ namespace cs::features::post_processing
 		// Share of vanilla/mod 16^3 imagespace LUTs in ISGamma.hlsl applied after CS tone mapping (postfx_b2 sign-off
 		// 2026-12-16: default 0.0 eliminates double S-curve grading on vanilla weathers and modded interiors).
 		float gameLut = 0.0f;
+		// Share of per-weather grading overrides (Temperature/Tint/Saturation/Vibrance/Contrast/Gains) kept at night
+		// (postfx_b3 sign-off 2026-12-16: default 0.0 keeps daytime overcast/rain desaturation and cooling off at night).
+		float weatherGradingNight = 0.0f;
 	};
 
 	// Runs on every settings path: a look overrides the curve and bloom (every look fixes both, and Custom starts from
@@ -337,22 +340,28 @@ namespace cs::features::post_processing
 		float sceneIrradiance = 0.0f;
 	};
 
-	// The per-pixel scene grade (Tonemap.hlsli SceneGrade) on the exposed scene, before the night tint, the LUT and the
-	// HDR split, so it changes the image without regenerating the LUT. Neutral, and so skipped, until the weather
-	// drives it (W2).
-	struct SceneGrade
+	// Attenuate per-weather grading overrides at night (Batch 3, matching CreativeLutNight's pattern): at day = 1 or
+	// weatherGradingNight = 1 returns a_weather unchanged; at night blends grading fields back toward a_base.
+	inline Settings ApplyWeatherGradingNight(const Settings& a_base, const Settings& a_weather, float a_day, bool a_interior)
 	{
-		float exposure = 0.0f;      // stops
-		float temperature = 65.0f;  // the source white in hundreds of kelvin; 65 is neutral
-		float tint = 0.0f;          // the source white's green to magenta shift
-		float contrast = 1.0f;      // luminance contrast around middle grey
-		float saturation = 1.0f;
-		settings::Float3 tintColor{ 1.0f, 1.0f, 1.0f };
-		float tintStrength = 0.0f;
-
-		bool operator==(const SceneGrade&) const = default;
-		[[nodiscard]] bool Neutral() const { return *this == SceneGrade{}; }
-	};
+		if (a_interior)
+			return a_weather;
+		const float share = std::lerp(std::clamp(a_weather.weatherGradingNight, 0.0f, 1.0f), 1.0f, std::clamp(a_day, 0.0f, 1.0f));
+		if (share >= 1.0f - 1e-5f)
+			return a_weather;
+		Settings result = a_weather;
+		result.temperature = std::lerp(a_base.temperature, a_weather.temperature, share);
+		result.tint = std::lerp(a_base.tint, a_weather.tint, share);
+		result.saturation = std::lerp(a_base.saturation, a_weather.saturation, share);
+		result.vibrance = std::lerp(a_base.vibrance, a_weather.vibrance, share);
+		result.contrast = std::lerp(a_base.contrast, a_weather.contrast, share);
+		for (std::size_t i = 0; i < 3; ++i) {
+			result.shadowsGain[i] = std::lerp(a_base.shadowsGain[i], a_weather.shadowsGain[i], share);
+			result.midtonesGain[i] = std::lerp(a_base.midtonesGain[i], a_weather.midtonesGain[i], share);
+			result.highlightsGain[i] = std::lerp(a_base.highlightsGain[i], a_weather.highlightsGain[i], share);
+		}
+		return result;
+	}
 
 	// The frame's effective parameters, resolved once at its start; every pass and the tonemap read these.
 	struct Frame
@@ -371,7 +380,6 @@ namespace cs::features::post_processing
 		float purkinjeStrength = 0.0f;
 		float purkinjeStart = 0.0f;
 		float purkinjeFull = 0.0f;
-		SceneGrade grade;
 	};
 
 	// Settings and frame in, the frame's parameters out (pure).
@@ -461,7 +469,8 @@ namespace cs::features::post_processing
 			settings::Field{ "GameCinematic", "Imagespace saturation, brightness and contrast", &Settings::gameCinematic, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's imagespace grading and its modifiers (VATS, low health) applies."),
 			settings::Field{ "GameTint", "Imagespace tint", &Settings::gameTint, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's imagespace tint applies."),
 			settings::Field{ "GameFade", "Imagespace fade", &Settings::gameFade, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's fades to a color apply."),
-			settings::Field{ "GameLUT", "Imagespace LUT", &Settings::gameLut, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's 16^3 imagespace LUTs (ISGamma) applies after CS tone mapping; 0 prevents double-grading on vanilla weathers and modded interiors.") }
+			settings::Field{ "GameLUT", "Imagespace LUT", &Settings::gameLut, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's 16^3 imagespace LUTs (ISGamma) applies after CS tone mapping; 0 prevents double-grading on vanilla weathers and modded interiors."),
+			settings::Field{ "WeatherGradingNight", "Weather grading at night", &Settings::weatherGradingNight, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("Share of per-weather grading overrides (temperature, saturation, contrast, gains) kept at night; 0 prevents daytime overcast/rain desaturation and cooling from applying at night.") }
 	};
 
 	// The settings a weather may override (the "postprocessing" block): each weather's own grading, three-way tonal

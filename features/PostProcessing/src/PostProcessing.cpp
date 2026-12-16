@@ -51,8 +51,8 @@ namespace cs::features
 		namespace pp = post_processing;
 
 		constexpr auto kHistogramPath = L"Data\\Shaders\\FO4\\PostProcessing\\HistogramCS.hlsl";
+		constexpr auto kBloomPath = L"Data\\Shaders\\FO4\\PostProcessing\\BloomCS.hlsl";
 		constexpr auto kLutFolder = L"Data\\F4SE\\Plugins\\FO4CommunityShaders\\PostProcessing\\LUTs";
-		constexpr auto kBloomPath = L"Data\\Shaders\\PostProcessing\\CODBloom\\bloom.cs.hlsl";
 		constexpr auto kGradingPath = L"Data\\Shaders\\PostProcessing\\ColorGrading\\colorgrading.hlsl";
 		constexpr auto kLocalExposurePath = L"Data\\Shaders\\PostProcessing\\LocalExposure\\localexposure.cs.hlsl";
 		// ColorSpace.h indices: sRGB scene input and SDR output, upstream's ACEScg working space.
@@ -102,22 +102,6 @@ namespace cs::features
 			while (index < spaces.size() && a_name != spaces[index])
 				++index;
 			return index;
-		}
-
-		// The scene grade's constants (Tonemap.hlsli SceneGrade); a neutral grade leaves the stage off.
-		void StoreGrade(const pp::SceneGrade& a_grade, pp::TonemapConstants& a_data)
-		{
-			if (a_grade.Neutral()) {
-				a_data.grade = { 1.0f, 1.0f, 1.0f, 0.0f };
-				StoreMatrix(DirectX::SimpleMath::Matrix::Identity, a_data.whiteBalance);
-				a_data.gradeTint = { 1.0f, 1.0f, 1.0f, 0.0f };
-				return;
-			}
-			const auto& tint = a_grade.tintColor;
-			const float luminance = (std::max)(0.2126f * tint[0] + 0.7152f * tint[1] + 0.0722f * tint[2], 1e-3f);
-			a_data.grade = { std::exp2(a_grade.exposure), a_grade.contrast, a_grade.saturation, 1.0f };
-			StoreMatrix(pp::WhiteBalanceBT709(a_grade.temperature, a_grade.tint), a_data.whiteBalance);
-			a_data.gradeTint = { tint[0] / luminance, tint[1] / luminance, tint[2] / luminance, a_grade.tintStrength };
 		}
 
 		UINT Groups(UINT a_size, UINT a_group)
@@ -326,17 +310,16 @@ namespace cs::features
 	{
 		_histogramCS = Compile("PostProcessing/Histogram.CS", kHistogramPath, "CS_Histogram");
 		_averageCS = Compile("PostProcessing/HistogramAverage.CS", kHistogramPath, "CS_Average");
-		_thresholdCS = Compile("PostProcessing/BloomThreshold.CS", kBloomPath, "CS_Threshold");
-		_downsampleFirstCS = Compile("PostProcessing/BloomDownsampleFirst.CS", kBloomPath, "CS_Downsample", { { "FIRST_MIP", "" } });
-		_downsampleCS = Compile("PostProcessing/BloomDownsample.CS", kBloomPath, "CS_Downsample");
-		_upsampleCS = Compile("PostProcessing/BloomUpsample.CS", kBloomPath, "CS_Upsample");
+		_bloomPrefilterCS = Compile("PostProcessing/BloomPrefilter.CS", kBloomPath, "CS_Prefilter");
+		_bloomDownsampleCS = Compile("PostProcessing/BloomDownsample.CS", kBloomPath, "CS_Downsample");
+		_bloomUpsampleCS = Compile("PostProcessing/BloomUpsample.CS", kBloomPath, "CS_Upsample");
 		// Local exposure is optional: without its shaders the rest still runs.
 		_localSetupCS = Compile("PostProcessing/LocalExposureSetup.CS", kLocalExposurePath, "CSSetupLogLuminance");
 		_localDownsampleCS = Compile("PostProcessing/LocalExposureDownsample.CS", kLocalExposurePath, "CSDownsampleLogLuminance");
 		_localBlurHCS = Compile("PostProcessing/LocalExposureBlurH.CS", kLocalExposurePath, "CSBlurHorizontal");
 		_localBlurVCS = Compile("PostProcessing/LocalExposureBlurV.CS", kLocalExposurePath, "CSBlurVertical");
 		_localGridCS = Compile("PostProcessing/LocalExposureGrid.CS", kLocalExposurePath, "CSBuildLuminanceGrid");
-		return _histogramCS && _averageCS && _thresholdCS && _downsampleFirstCS && _downsampleCS && _upsampleCS && EnsureLutShader(_settings.tonemapper);
+		return _histogramCS && _averageCS && _bloomPrefilterCS && _bloomDownsampleCS && _bloomUpsampleCS && EnsureLutShader(_settings.tonemapper);
 	}
 
 	// One LUT generator per tone mapper (TONEMAP_FUNC); a switch compiles the new one once.
@@ -364,7 +347,9 @@ namespace cs::features
 
 	bool PostProcessing::EnsureResources(const D3D11_TEXTURE2D_DESC& a_scene)
 	{
-		if (_bloom && _bloom->desc.Width == a_scene.Width && _bloom->desc.Height == a_scene.Height)
+		const UINT halfW = (std::max)(a_scene.Width / 2u, 1u);
+		const UINT halfH = (std::max)(a_scene.Height / 2u, 1u);
+		if (_bloom && _bloom->desc.Width == halfW && _bloom->desc.Height == halfH)
 			return true;
 		_bloom.reset();
 		_bloomMipSRVs = {};
@@ -372,9 +357,9 @@ namespace cs::features
 		auto* device = cs::engine::GetDevice();
 		if (!device || a_scene.Width < 2 || a_scene.Height < 2)
 			return false;
-		// Upstream's chain matches the scene target; R16G16B16A16 keeps its typed UAV loads in the upsample.
+		// Half-res Jimenez 2014 bloom pyramid; R16G16B16A16 keeps typed UAV loads in the upsample.
 		constexpr auto kFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
-		auto bloom = cs::render::CreateComputeTexture(a_scene.Width, a_scene.Height, kFormat, "PostProcessing/Bloom", kBloomMips);
+		auto bloom = cs::render::CreateComputeTexture(halfW, halfH, kFormat, "PostProcessing/Bloom", kBloomMips);
 		for (UINT mip = 0; mip < kBloomMips; ++mip) {
 			const D3D11_SHADER_RESOURCE_VIEW_DESC srv{ .Format = kFormat, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = { .MostDetailedMip = mip, .MipLevels = 1 } };
 			const D3D11_UNORDERED_ACCESS_VIEW_DESC uav{ .Format = kFormat, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D, .Texture2D = { .MipSlice = mip } };
@@ -383,7 +368,7 @@ namespace cs::features
 				return false;
 		}
 		_bloom = std::move(bloom);
-		L->info("Post Processing: bloom chain {}x{} with {} mips", a_scene.Width, a_scene.Height, kBloomMips);
+		L->info("Post Processing: fused half-res bloom chain {}x{} with {} mips", halfW, halfH, kBloomMips);
 		return true;
 	}
 
@@ -403,9 +388,10 @@ namespace cs::features
 		// climate. Outdoors the weather's overrides of the grading come first, blended through its transition.
 		const auto moment = cs::weather::Current();
 		const bool interior = moment.interior;
-		const auto evaluated = cs::weather::Evaluate(_weather, _settings);
+		const float day = interior ? 1.0f : DayWeight(moment, _settings.dayFromClimate);
+		const auto evaluated = pp::ApplyWeatherGradingNight(_settings, cs::weather::Evaluate(_weather, _settings), day, interior);
 		const float sceneIrradiance = interior ? 0.0f : Atmosphere::GetSingleton()->GetPhysicalGroundIrradiance();
-		_frame = pp::Resolve(evaluated, { .interior = interior, .day = interior ? 1.0f : DayWeight(moment, evaluated.dayFromClimate), .sceneIrradiance = sceneIrradiance });
+		_frame = pp::Resolve(evaluated, { .interior = interior, .day = day, .sceneIrradiance = sceneIrradiance });
 		// Preserve per-weather BloomIntensity overrides over built-in Look presets (Normalize already sets _settings.bloomIntensity
 		// to the look's bloom when no weather overrides it).
 		_frame.values.bloomIntensity = evaluated.bloomIntensity;
@@ -417,7 +403,9 @@ namespace cs::features
 			_resetAdaptation = true;
 		_autoExposureWasOn = values.autoExposure;
 		try {
-			if (!EnsureResources(desc) || !EnsureLutShader(values.tonemapper))
+			if (!EnsureLutShader(values.tonemapper))
+				return;
+			if (values.bloom && !EnsureResources(desc))
 				return;
 			cs::engine::ComputeOMScope scope(context);
 			if (_resetAdaptation) {
@@ -458,7 +446,6 @@ namespace cs::features
 			.local2 = { values.localKnee, (std::max)(values.localHaloLimit, 0.25f), kLocalLogMin, kLocalLogMax },
 			.local3 = { static_cast<float>(desc.Width), static_cast<float>(desc.Height), 0.0f, 0.0f }
 		};
-		StoreGrade(_frame.grade, _tonemapData);
 		StoreGlare(_tonemapData);
 		_producedFrame.store(cs::engine::GetFrameCount(), std::memory_order_release);
 	}
@@ -550,7 +537,8 @@ namespace cs::features
 		a_context->CSSetUnorderedAccessViews(0, 2, noUAVs, nullptr);
 	}
 
-	// Upstream CODBloom (compute form): threshold into mip 0, downsample the chain, then upsample-accumulate to mip 1.
+	// Jimenez 2014 fused half-res COD bloom (FO4/PostProcessing/BloomCS.hlsl): fuses threshold + 13-tap Karis
+	// downsample directly into half-res mip 0, then downsamples through mip 6 and tent-upsamples back to mip 0.
 	void PostProcessing::Bloom(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_scene)
 	{
 		BloomCB data{ .threshold = std::exp2(_frame.values.bloomThreshold), .upsampleRadius = _frame.values.bloomRadius, .upsampleMult = 1.0f, .currentMipMult = 1.0f };
@@ -562,31 +550,29 @@ namespace cs::features
 		const UINT width = _bloom->desc.Width, height = _bloom->desc.Height;
 
 		auto pass = [&](ID3D11ComputeShader* a_shader, ID3D11ShaderResourceView* a_color, ID3D11ShaderResourceView* a_bloomIn, UINT a_target) {
-			// The target UAV goes first so the previous target is free to bind as this pass's input.
 			ID3D11UnorderedAccessView* uav = _bloomMipUAVs[a_target].get();
 			a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 			ID3D11ShaderResourceView* srvs[2]{ a_color, a_bloomIn };
 			a_context->CSSetShaderResources(0, 2, srvs);
 			a_context->CSSetShader(a_shader, nullptr, 0);
-			a_context->Dispatch(Groups((std::max)(width >> a_target, 1u), 32), Groups((std::max)(height >> a_target, 1u), 32), 1);
+			a_context->Dispatch(Groups((std::max)(width >> a_target, 1u), 8), Groups((std::max)(height >> a_target, 1u), 8), 1);
 			ID3D11ShaderResourceView* none[2]{};
 			a_context->CSSetShaderResources(0, 2, none);
 		};
 
 		{
-			cs::render::annotation::ScopedEvent event("PostProcessing::BloomThreshold");
-			pass(_thresholdCS.get(), a_scene, nullptr, 0);
+			cs::render::annotation::ScopedEvent event("PostProcessing::BloomPrefilter");
+			pass(_bloomPrefilterCS.get(), a_scene, nullptr, 0);
 		}
 		{
 			cs::render::annotation::ScopedEvent event("PostProcessing::BloomDownsample");
 			for (UINT mip = 0; mip + 1 < kBloomMips; ++mip)
-				pass(mip == 0 ? _downsampleFirstCS.get() : _downsampleCS.get(), nullptr, _bloomMipSRVs[mip].get(), mip + 1);
+				pass(_bloomDownsampleCS.get(), nullptr, _bloomMipSRVs[mip].get(), mip + 1);
 		}
 		{
 			cs::render::annotation::ScopedEvent event("PostProcessing::BloomUpsample");
-			// Upstream's mip weights are all 1 up to the unused last mip.
-			for (UINT mip = kBloomMips - 2; mip >= 1; --mip)
-				pass(_upsampleCS.get(), nullptr, _bloomMipSRVs[mip + 1].get(), mip);
+			for (int mip = static_cast<int>(kBloomMips) - 2; mip >= 0; --mip)
+				pass(_bloomUpsampleCS.get(), nullptr, _bloomMipSRVs[static_cast<UINT>(mip) + 1].get(), static_cast<UINT>(mip));
 		}
 
 		ID3D11UnorderedAccessView* noUAV = nullptr;
@@ -764,7 +750,7 @@ namespace cs::features
 		cs::engine::BindInjectionConstantBuffers(a_context, cs::render::kPostProcessConstantsSlot.first, 1, &buffer);
 		ID3D11ShaderResourceView* views[4]{
 			produced ? _adaptation->SRV() : nullptr,
-			produced && _frame.values.bloom && _bloom ? _bloomMipSRVs[1].get() : nullptr,
+			produced && _frame.values.bloom && _bloom ? _bloomMipSRVs[0].get() : nullptr,
 			produced ? _lut->srv.get() : nullptr,
 			produced ? _creativeLut.get() : nullptr
 		};
@@ -924,6 +910,7 @@ namespace cs::features
 			field(&Settings::shadowsGain, { .label = "Shadows" });
 			field(&Settings::midtonesGain, { .label = "Midtones" });
 			field(&Settings::highlightsGain, { .label = "Highlights" });
+			field(&Settings::weatherGradingNight, { .format = "%.2f" });
 		}
 		if (const ui::Section section{ "post-processing-creative-lut", "Creative LUT" }; section) {
 			field(&Settings::creativeLut);
