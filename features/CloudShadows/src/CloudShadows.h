@@ -53,8 +53,6 @@ namespace cs::features
 		// The shadow opacity the sun lighting uses this frame (the weather's override outdoors, then another feature's
 		// request), so other consumers shadow alike.
 		[[nodiscard]] float GetOpacity() const noexcept { return _opacity.load(std::memory_order_relaxed); }
-		// The weather's opacity this frame, before another feature's request.
-		[[nodiscard]] float GetWeatherOpacity() const noexcept { return _weatherOpacity.load(std::memory_order_relaxed); }
 		// Another feature's opacity (Sky & Atmosphere's ground light from its model, at full opacity): from the next frame the
 		// shadows move from the weather's opacity toward it by the share; a share of 0 for none. Any thread.
 		void RequestOpacity(float a_opacity, float a_share) noexcept
@@ -128,7 +126,6 @@ namespace cs::features
 		weather::Block<std::remove_cv_t<decltype(cloud_shadows::kSchema)>> _weather{ "cloudshadows", cloud_shadows::kSchema, cloud_shadows::kWeatherVariables,
 			{ .rest = weather::VariableKind::kArt } };
 		std::atomic<float> _opacity{ Settings{}.Opacity };
-		std::atomic<float> _weatherOpacity{ Settings{}.Opacity };
 		std::atomic<float> _requestedOpacity{ 1.0f };  // RequestOpacity
 		std::atomic<float> _requestedShare{ 0.0f };
 

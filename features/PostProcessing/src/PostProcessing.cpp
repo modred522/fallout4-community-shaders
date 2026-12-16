@@ -711,7 +711,7 @@ namespace cs::features
 		StoreMatrix(AdaptedMatrix(kWorkingSpace, xyz), data.workingToXYZ);
 		StoreMatrix(AdaptedMatrix(xyz, kWorkingSpace), data.xyzToWorking);
 		data.workingWhitePoint = { 0.3127f, 0.3290f, 0.0f, 0.0f };
-		// The LUT holds grading and tone mapping only; ISHDR applies the game's cinematic, tint and fade around it.
+		// The LUT holds grading and tone mapping only; ISHDR applies the game's cinematic, tint and fade after it.
 		data.cinematic = { 1.0f, 1.0f, 1.0f, 1.0f };
 		data.logType = kLogType;
 		data.enableTonemap = 1;

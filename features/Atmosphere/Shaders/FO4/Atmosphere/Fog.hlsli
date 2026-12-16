@@ -76,15 +76,6 @@ namespace Atmosphere
 		return (sun + moon) * f.skyRadianceScale + f.airglow;
 	}
 
-	// The dome along a world direction: the clear sky, under a cloud deck its base where the volumetric clouds no longer
-	// draw it (FO4/Atmosphere/Deck.hlsli DeckSky).
-	float3 SkyRadiance(float3 a_dir)
-	{
-		const float3 clear = ClearSkyRadiance(a_dir);
-		[branch] if (CurrentFrame().deckShare <= 0.0) return clear;
-		return DeckSky(AtmosphereTransmittance, LinearSampler, Current(), CurrentFrame(), a_dir, clear, LoadDeckUnder(AtmosphereAmbient));
-	}
-
 	float Luminance(float3 a_color)
 	{
 		return dot(a_color, float3(0.2126, 0.7152, 0.0722));
@@ -279,26 +270,10 @@ namespace Atmosphere
 		return (a_color * aerial.a + aerial.rgb) * transmittance + inscatter;
 	}
 
-	float3 Apply(float3 a_color, float3 a_offset, float2 a_uv, float3 a_authored)
-	{
-		return Apply(a_color, a_offset, a_uv, a_authored, a_authored, -1.0);
-	}
-
-	// Without a stock fog color at hand: the weather's.
-	float3 Apply(float3 a_color, float3 a_offset, float2 a_uv)
-	{
-		return Apply(a_color, a_offset, a_uv, CurrentFrame().authoredFog);
-	}
-
 	// Deferred composite sites: a view-space position.
 	float3 ApplyView(float3 a_color, float3 a_viewPosition, float3 a_authored, float3 a_stockColor, float a_stockAmount)
 	{
 		return Apply(a_color, FrameBuffer::ViewToWorld(a_viewPosition), FrameBuffer::ViewToUV(a_viewPosition), a_authored, a_stockColor, a_stockAmount);
-	}
-
-	float3 ApplyView(float3 a_color, float3 a_viewPosition, float3 a_authored)
-	{
-		return ApplyView(a_color, a_viewPosition, a_authored, a_authored, -1.0);
 	}
 
 	// Hardware-blended fog (lerp(destination, color, amount)): the same result with the mean transmittance.
@@ -318,19 +293,9 @@ namespace Atmosphere
 		return float4((aerial.rgb * transmittance + inscatter) / max(amount, 1e-4), amount);
 	}
 
-	float4 Layer(float3 a_offset, float2 a_uv, float3 a_authored)
-	{
-		return Layer(a_offset, a_uv, a_authored, a_authored, -1.0);
-	}
-
 	float4 LayerView(float3 a_viewPosition, float3 a_authored, float3 a_stockColor, float a_stockAmount)
 	{
 		return Layer(FrameBuffer::ViewToWorld(a_viewPosition), FrameBuffer::ViewToUV(a_viewPosition), a_authored, a_stockColor, a_stockAmount);
-	}
-
-	float4 LayerView(float3 a_viewPosition, float3 a_authored)
-	{
-		return LayerView(a_viewPosition, a_authored, a_authored, -1.0);
 	}
 
 	// The weather's fog in front of the sky (the sky-view LUT already holds the atmosphere's own haze); in the main view

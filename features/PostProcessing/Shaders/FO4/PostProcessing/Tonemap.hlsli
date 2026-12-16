@@ -3,7 +3,7 @@
 
 // FO4: ISHDR's tonemap consumes Post Processing in place of upstream's Composite and ColorGrading passes. The scene is
 // exposed by the metered adaptation, bloom is added, and the grading LUT maps it to the display; the game's
-// imagespace cinematic, tint and fade apply around the LUT as in upstream's ApplyGameCinematic and ApplyGameTintFade.
+// imagespace cinematic, tint and fade apply after the LUT in display-linear space (matching vanilla ISHDR order).
 
 #include "FO4/LinearSampler.hlsli"
 #include "FO4/PostProcessing/TonemapCB.hlsli"

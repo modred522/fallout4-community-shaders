@@ -131,7 +131,10 @@ namespace cs::features
 			field(&Settings::localLightScattering, { .format = "%.2f" });
 			field(&Settings::cloudShadows);
 			field(&Settings::cloudShadowStrength, { .format = "%.2f" });
-			dmui::ui::TextDisabled("%s", std::format("Cloud provider: {}", _cloudProvider ? _cloudProvider->Name() : std::string_view{ "none" }).c_str());
+			const std::string_view providerName = (_settings.volumetricClouds && _volumetricClouds && _volumetricClouds->Traced()) ?
+			                                          std::string_view{ "Volumetric clouds (Beer Shadow Map)" } :
+			                                          (_cloudProvider ? _cloudProvider->Name() : std::string_view{ "none" });
+			dmui::ui::TextDisabled("%s", std::format("Cloud shadow source: {}", providerName).c_str());
 		}
 		if (const ui::Section section{ "atmosphere-volumetric-quality", "Volumetric Light Quality", closed }; section) {
 			field(&Settings::volumetricQuality);

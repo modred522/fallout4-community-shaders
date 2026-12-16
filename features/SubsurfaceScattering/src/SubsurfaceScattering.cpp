@@ -336,7 +336,6 @@ namespace cs::features
 		const auto extent = cs::render::GetRenderResolution().render;
 		const auto full = cs::render::PixelRect::Full(extent);
 		const auto camera = cs::engine::GetCapturedWorldCameraRecord(cs::engine::GetFrameCount());
-		_lastSkinCenter = _skinBounds[0].center;
 		if (!camera || !extent.IsValid() || count > kMaxSkinBounds)
 			return full;
 		// Separable taps reach 3 mm per unit of blur radius past the skin.

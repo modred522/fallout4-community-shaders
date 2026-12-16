@@ -398,7 +398,7 @@ namespace
 			ABI(Constants, MeanFreePathBase), ABI(Constants, MeanFreePathHuman), ABI(Constants, DispatchOrigin)
 		};
 		std::string error;
-		auto blob = cs::shader_test::CompileToBlob(a_root / "SubsurfaceScattering/SeparableSSSCS.hlsl",
+		auto blob = cs::shader_test::CompileToBlob(a_root / "FO4/SubsurfaceScattering/SeparableSSSCS.hlsl",
 			{ { "BURLEY", "1" } }, "cs_5_0", &error, a_root);
 		if (!blob)
 			return error;

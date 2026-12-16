@@ -89,8 +89,7 @@ Texture2D<uint2> RawMainStencil : register(t0);
 RWTexture2D<uint> PrepassStencilOut : register(u0);
 
 // 1/2-res 2x2 bitwise-OR snapshot of post-DeferredPrePass kMain stencil (captured before DeferredLights clears it).
-[numthreads(8, 8, 1)] void CS_CopyPrepassStencil(uint3 a_id : SV_DispatchThreadID)
-{
+[numthreads(8, 8, 1)] void CS_CopyPrepassStencil(uint3 a_id : SV_DispatchThreadID) {
 	uint dstW = 0u, dstH = 0u;
 	PrepassStencilOut.GetDimensions(dstW, dstH);
 	if (a_id.x >= dstW || a_id.y >= dstH)
@@ -208,7 +207,7 @@ bool ReconstructSurface(float2 a_uv, out float3 o_relM, out float3 o_worldNormal
 
 	// Pick the better upward-facing normal (protects flat water surfaces while keeping walls strictly rejected).
 	o_worldNormal = (depthNormalWS.z > 0.90 && gbNormalWS.z < 0.90) ? depthNormalWS :
-	                (AtmoFlags.z > 0.5 ? gbNormalWS : depthNormalWS);
+	                                                                  (AtmoFlags.z > 0.5 ? gbNormalWS : depthNormalWS);
 	return true;
 }
 
@@ -322,8 +321,7 @@ void TryEmitBand(int2 a_tile, float3 a_tileRelM, float3 a_tileNormal, float a_ti
 	}
 }
 
-[numthreads(8, 8, 1)] void CS_BuildSplashes(uint3 a_id : SV_DispatchThreadID)
-{
+[numthreads(8, 8, 1)] void CS_BuildSplashes(uint3 a_id : SV_DispatchThreadID) {
 	if (a_id.x >= (uint)GridDims.x || a_id.y >= (uint)GridDims.y)
 		return;
 
@@ -357,8 +355,7 @@ void TryEmitBand(int2 a_tile, float3 a_tileRelM, float3 a_tileNormal, float a_ti
 ByteAddressBuffer RawCountIn : register(t0);
 RWByteAddressBuffer DrawArgsOut : register(u0);
 
-[numthreads(1, 1, 1)] void CS_FinalizeSplashArgs(uint3 a_id : SV_DispatchThreadID)
-{
+[numthreads(1, 1, 1)] void CS_FinalizeSplashArgs(uint3 a_id : SV_DispatchThreadID) {
 	const uint rawCount = RawCountIn.Load(0);
 	const uint clampedCount = min(rawCount, (uint)CamCellBase.w);
 	// D3D11_DRAW_INSTANCED_INDIRECT_ARGS: VertexCountPerInstance=6, InstanceCount, StartVertex=0, StartInstance=0
@@ -369,11 +366,11 @@ RWByteAddressBuffer DrawArgsOut : register(u0);
 #if defined(RAIN_SPLASH_VS) || defined(RAIN_SPLASH_PS)
 struct VSOutput
 {
-	float4 Position : SV_Position;
-	float2 UV : TEXCOORD0;
-	float3 RelM : TEXCOORD1;
-	float4 Params : TEXCOORD2;           // x distM, y alphaWeight * aaScale, z age01, w type (0=Large, 1=Small)
-	float4 VariantAndOffset : TEXCOORD3; // x variantRand, y seedHash, zw BacklightOffset
+	float4 Position: SV_Position;
+	float2 UV: TEXCOORD0;
+	float3 RelM: TEXCOORD1;
+	float4 Params: TEXCOORD2;            // x distM, y alphaWeight * aaScale, z age01, w type (0=Large, 1=Small)
+	float4 VariantAndOffset: TEXCOORD3;  // x variantRand, y seedHash, zw BacklightOffset
 };
 #endif
 
@@ -521,7 +518,6 @@ Texture2D<float> SplashDotTex : register(t2);
 Texture3D<float> GlimmerVolumeTex : register(t3);
 Texture2D<float4> BacklightSceneTex : register(t4);
 Texture2D<uint> PrepassStencil : register(t5);
-Texture2D<float4> GBufferAmbient : register(t6);
 SamplerState LinearWrapSamp : register(s0);
 
 // UE 5.6 Contrast_Preserve_Color (same as RainStreaks.hlsl).

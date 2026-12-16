@@ -23,11 +23,6 @@ namespace Atmosphere
 		return lerp(1.0, transmittance, a_strength);
 	}
 
-	float CloudShadow(Texture2D<float> a_map, SamplerState a_sampler, float4 a_cloudMap, float a_strength, float3 a_relative, float2 a_cameraXY, float3 a_sunDir)
-	{
-		return CloudShadow(a_map, a_sampler, a_cloudMap, a_strength, a_relative, a_cameraXY, a_sunDir, 1.0);
-	}
-
 	// Light-space orthographic 3-channel Beer Shadow Map (UE 5.6 VolumetricCloudCommon.ush GetCloudVolumetricShadow):
 	//   bsm.x = frontDepthKm along -sunDir from light-space near plane
 	//   bsm.y = mean extinction (per km) inside the 3D volumetric cloud layer

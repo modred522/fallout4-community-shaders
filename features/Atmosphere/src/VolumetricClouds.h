@@ -1,7 +1,6 @@
 #pragma once
 
 #include "AtmosphereConstants.h"
-#include "CloudProvider.h"
 #include "Render/FullscreenPass.h"
 #include "Utils/CSBuffer.h"
 
@@ -31,7 +30,6 @@ namespace cs::features::atmosphere
 		// The middle and high cloud sheets (weather framework W3.6): the altocumulus photograph, the photographs' own
 		// shading; each genus's share and optical depth where thickest (altocumulus, altostratus, cirrus, cirrostratus,
 		// cirrocumulus) and the textures chosen for the four in UpperGeneraTextures (kUpperGeneraFiles).
-		bool sheets = true;
 		float midTexture = 0.0f, highShading = 0.6f;
 		std::array<float, 5> generaShare{}, generaDepth{};
 		// The ice genera's pristine crystals (cirrus, cirrostratus, cirrocumulus at their UpperGenus indices).

@@ -44,32 +44,28 @@ namespace cs::features::post_processing
 	}
 
 	// Upstream ColorGrading's tone mappers: the TONEMAP_FUNC each LUT is generated with, the color space index
-	// (ColorSpace.h) it takes and returns in SDR and with HDR Display, upstream's default parameters and the ones its
-	// sliders edit.
+	// (ColorSpace.h) it takes and returns in SDR, upstream's default parameters and the ones its sliders edit.
 	struct Tonemapper
 	{
 		std::string_view name;
 		std::string_view function;
 		int input;
 		int output;
-		bool supportsHDR;
-		int inputHDR;
-		int outputHDR;
 		std::array<float, 8> defaults;
 		std::span<const CurveParameter> parameters{};
 	};
 
 	inline constexpr std::array kTonemappers{
-		Tonemapper{ "GT7", "GT7ToneMapping", 2, 2, true, 2, 2, { 1.f, 0.f, 1000.f, 0.f, 0.f, 0.f, 0.f, 0.f } },
-		Tonemapper{ "AgX Minimal", "AgxMinimal", 0, 0, false, 0, 0, { 1.f, 1.f, 1.f, 0.f, 1.f, 0.f, 0.f, 0.f }, curve_parameters::kAgX },
-		Tonemapper{ "ACES", "ACESTonemap", 0, 0, true, 2, 2, { 1.f, 0.0001f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f }, curve_parameters::kACES },
-		Tonemapper{ "Frostbite", "FrostbiteTonemap", 0, 0, true, 2, 2, { 1.f, 0.25f, 0.3f, 0.6f, 0.f, 0.f, 0.f, 0.f }, curve_parameters::kFrostbite },
-		Tonemapper{ "Neutwo", "NeutwoTonemap", 0, 0, true, 2, 2, { 1.f, 100.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f }, curve_parameters::kNeutwo },
-		Tonemapper{ "PsychoV", "PsychoVTonemap", 0, 0, true, 0, 0, { 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f }, curve_parameters::kPsychoV },
-		Tonemapper{ "Hermite Spline", "HermiteSplineTonemap", 0, 0, true, 2, 2, { 1.f, 100.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f }, curve_parameters::kHermiteSpline },
-		Tonemapper{ "Uchimura", "UchimuraFilmic", 0, 0, true, 0, 0, { 1.f, 1.f, 1.f, .22f, 0.4f, 1.33f, 0.f, 0.f }, curve_parameters::kUchimura },
-		Tonemapper{ "Lottes", "LottesFilmic", 0, 0, true, 0, 0, { 1.f, 1.6f, 0.977f, 8.f, 0.18f, 0.267f, 0.f, 0.f }, curve_parameters::kLottes },
-		Tonemapper{ "Reinhard Extended", "ReinhardExt", 0, 0, false, 0, 0, { 1.f, 2.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f }, curve_parameters::kReinhardExtended },
+		Tonemapper{ "GT7", "GT7ToneMapping", 2, 2, { 1.f, 0.f, 1000.f, 0.f, 0.f, 0.f, 0.f, 0.f } },
+		Tonemapper{ "AgX Minimal", "AgxMinimal", 0, 0, { 1.f, 1.f, 1.f, 0.f, 1.f, 0.f, 0.f, 0.f }, curve_parameters::kAgX },
+		Tonemapper{ "ACES", "ACESTonemap", 0, 0, { 1.f, 0.0001f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f }, curve_parameters::kACES },
+		Tonemapper{ "Frostbite", "FrostbiteTonemap", 0, 0, { 1.f, 0.25f, 0.3f, 0.6f, 0.f, 0.f, 0.f, 0.f }, curve_parameters::kFrostbite },
+		Tonemapper{ "Neutwo", "NeutwoTonemap", 0, 0, { 1.f, 100.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f }, curve_parameters::kNeutwo },
+		Tonemapper{ "PsychoV", "PsychoVTonemap", 0, 0, { 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f }, curve_parameters::kPsychoV },
+		Tonemapper{ "Hermite Spline", "HermiteSplineTonemap", 0, 0, { 1.f, 100.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f }, curve_parameters::kHermiteSpline },
+		Tonemapper{ "Uchimura", "UchimuraFilmic", 0, 0, { 1.f, 1.f, 1.f, .22f, 0.4f, 1.33f, 0.f, 0.f }, curve_parameters::kUchimura },
+		Tonemapper{ "Lottes", "LottesFilmic", 0, 0, { 1.f, 1.6f, 0.977f, 8.f, 0.18f, 0.267f, 0.f, 0.f }, curve_parameters::kLottes },
+		Tonemapper{ "Reinhard Extended", "ReinhardExt", 0, 0, { 1.f, 2.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f }, curve_parameters::kReinhardExtended },
 	};
 
 	// A look fixes the tone mapper and bloom mix and sets a base exposure (the user's compensation adds to it); it may
@@ -145,8 +141,9 @@ namespace cs::features::post_processing
 	inline constexpr std::array<std::string_view, 10> kIndexedTonemappers{ "GT7", "AgX Minimal", "ACES", "Frostbite", "Neutwo", "PsychoV",
 		"Hermite Spline", "Uchimura", "Lottes", "Reinhard Extended" };
 
-	// Upstream HistogramAutoExposure, CODBloom and ColorGrading values unless noted. FO4 scene radiance has no
-	// physical unit, so luminance limits are log2 of the FO4 scene value instead of upstream's EV100.
+	// Upstream HistogramAutoExposure, LocalExposure and ColorGrading values unless noted (bloom uses FO4's fused
+	// half-res BloomCS.hlsl). FO4 scene radiance has no physical unit, so luminance limits are log2 of the FO4 scene
+	// value instead of upstream's EV100.
 	struct Settings
 	{
 		// Index into kLooks, or kCustomLook (saved by name).
@@ -154,9 +151,8 @@ namespace cs::features::post_processing
 		// Auto exposure: the trimmed log average of the focus area (the metering cuts below), adapted over time.
 		bool autoExposure = true;
 		// Stops on top of the look's base exposure (Custom: the whole compensation).
-		// +0.5 EV (2026-12-01, the user's pick with the clouds' second lighting review: the sky and the lit clouds nearer
-		// the references' brightness).
-		float exposureCompensation = 0.5f;
+		// 0.0 EV (signed-off PostFX/W6 overhaul baseline, 2026-12-16: ACES base -0.5 EV with physical exposure floor).
+		float exposureCompensation = 0.0f;
 		// Vanilla clamps its exposure to luminances between 0.018 and 0.36 (-5.8 to -1.5); nights may go darker. -10 since
 		// W3's switch-over (review items 15 and 18, 2026-12-06): the model's dawns and nights lie below -7, which held them flat.
 		float adaptationMin = -10.0f;

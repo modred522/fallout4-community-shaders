@@ -9,7 +9,6 @@
 #include "FO4/Atmosphere/Deck.hlsli"
 #include "FO4/Atmosphere/FogModel.hlsli"
 #include "FO4/Atmosphere/Lut.hlsli"
-#include "FO4/Atmosphere/SkyFog.hlsli"
 #include "FO4/FO4ShaderData.hlsli"
 #include "FO4/ShadowSamplingConsumer.hlsli"
 // Local lights from Light Limit Fix's clusters, with its local shadows.
@@ -43,7 +42,6 @@ Texture3D<float4> History : register(t2);
 // The integrate pass reads this frame's scattering through an SRV (no typed RGBA16F UAV loads in cs_5_0).
 Texture3D<float4> Scattering : register(t3);
 Texture2D<float> CloudShadowMap : register(t4);
-TextureCube<float4> SkyFogCube : register(t5);
 Texture2D<float4> BeerShadowMap : register(t6);
 SamplerState LutSampler : register(s0);
 RWTexture3D<float4> OutScattering : register(u0);
@@ -206,7 +204,6 @@ float ValueNoise(float3 a_x)
 	const float4 lightningPos = FO4SharedData::WeatherLightningPos;
 	const float4 lightningLight = FO4SharedData::WeatherLightningLight;
 	const bool hasLightning = lightningLight.w > 0.0 && lightningPos.w > 0.0;
-	const float boltRadius2 = lightningPos.w * lightningPos.w;
 	Atmosphere::Frame f = (Atmosphere::Frame)0;
 	float3 view = float3(0.0, 1.0, 0.0);
 	[branch] if (hasLightning)

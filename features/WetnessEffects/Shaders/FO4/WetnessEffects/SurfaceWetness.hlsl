@@ -58,7 +58,6 @@ Texture2D<float4> GBufferAmbientIn : register(t3);
 Texture2D<float4> GBufferEnvIn : register(t4);
 Texture2D<float> RainOcclusionDepth : register(t5);
 Texture2D<uint2> RawMainStencil : register(t6);
-SamplerState PointClampSamp : register(s0);
 SamplerComparisonState OccCmpSamp : register(s2);
 
 #	ifdef SURFACE_WETNESS_PUDDLES_PS

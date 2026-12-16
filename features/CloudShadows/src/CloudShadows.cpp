@@ -127,7 +127,6 @@ namespace cs::features
 			L->warn("Cloud Shadows: weather {}", warning);
 		cs::weather::Attach(_weather, std::function<Settings()>([this] { return _live.Get(); }));
 		_opacity.store(_settings.Opacity, std::memory_order_relaxed);
-		_weatherOpacity.store(_settings.Opacity, std::memory_order_relaxed);
 		return true;
 	}
 
@@ -665,7 +664,6 @@ namespace cs::features
 		const float weatherOpacity = cs::weather::Evaluate(_weather, _settings).Opacity;
 		const float share = std::clamp(_requestedShare.load(std::memory_order_relaxed), 0.0f, 1.0f);
 		const float opacity = share > 0.0f ? std::lerp(weatherOpacity, std::clamp(_requestedOpacity.load(std::memory_order_relaxed), 0.0f, 1.0f), share) : weatherOpacity;
-		_weatherOpacity.store(weatherOpacity, std::memory_order_relaxed);
 		_opacity.store(opacity, std::memory_order_relaxed);
 		a_feature.cloudShadowsSettings = { .Opacity = opacity };
 	}

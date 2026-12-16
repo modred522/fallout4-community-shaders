@@ -118,7 +118,6 @@ namespace cs::features
 		std::array<SkinBound, kMaxSkinBounds> _skinBounds{};
 		std::atomic_uint32_t _skinBoundCount{ 0 };
 		cs::render::PixelRect _skinRect, _lastSkinRect;
-		DirectX::XMFLOAT3 _lastSkinCenter{};
 		std::array<float, 12> _kernelKey{};
 		bool _kernelsBuilt = false;
 		std::unique_ptr<cs::buffer::ConstantBuffer> _constants, _consumer;

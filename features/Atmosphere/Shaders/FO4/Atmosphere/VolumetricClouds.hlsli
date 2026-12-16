@@ -246,12 +246,6 @@ namespace Clouds
 		return UdsConservativeDensity(a_position, a_height, a_footprint, floorVarLevel, profile);
 	}
 
-	float Density(float3 a_position, float a_height, float a_footprint, bool a_cheap, bool a_fine, out float a_bound)
-	{
-		float localHeight;
-		return Density(a_position, a_height, a_footprint, a_cheap, a_fine, a_bound, localHeight);
-	}
-
 	float Density(float3 a_position, float a_height, float a_footprint, bool a_cheap, bool a_fine = true)
 	{
 		float bound, localHeight;

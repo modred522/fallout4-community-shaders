@@ -319,6 +319,7 @@ namespace cs::features
 			// Interiors take their cell's fog color whatever the weather outside.
 			if (_inputs.interior)
 				_inputs.keptSkyBlend = 1.0f;
+			_needsSkyFog.store(!_inputs.interior && _inputs.keptSkyBlend > 1e-4f, std::memory_order_relaxed);
 			_inputs.gameHour = sky->currentGameHour;
 			// The climate's sunrise and sunset windows (10-minute units) are where the game lights dawn and dusk; they
 			// map onto civil twilight and sunrise, -6 to +6 degrees, and the sky's sun is raised to that, never lowered.
@@ -362,26 +363,23 @@ namespace cs::features
 				_inputs.moonIlluminance = (_fixedSun.moonTop > 0.0f ? _fixedSun.moonTop : _fixedSun.illuminance * kFullMoonShare) * phase;
 			}
 		}
+	}
 
-		// The ground's sun is this model's sun at the camera (W3.4; the default since W3's switch-over): the sky's own (the
-		// climate's calibrated sun above the atmosphere, at the height BuildParams gave the sky's: the twilight lift raises
-		// both) through the atmosphere to the camera, set outright by Sky Sync. The clouds take their share as Cloud Shadows' shadows at full opacity: the volumetric layer fills them with its own
-		// transmittance to the sun (UE's cloud shadow on surfaces at strength 1), so a deck lets no direct sun through and
-		// broken clouds cast their shadows. Without Sky Sync, Cloud Shadows or that layer the game's light stays. The fog
-		// takes the same light.
+	void Atmosphere::UpdateGroundLight()
+	{
+		// The ground's sun and moon are this model's at the camera (W3.4 / W3.5), computed right after BuildParams so
+		// _skySunZ, _skyMoon and _inputs.deckShare are current-frame with zero lag. The clouds take their share as Cloud
+		// Shadows' shadows at full opacity. Without Sky Sync, Cloud Shadows or volumetric layers the game's light stays.
 		auto* shadows = CloudShadows::GetSingleton();
 		auto* skySync = SkySync::GetSingleton();
-		const bool modelSun = !_inputs.interior && _fixedSun.valid && skySync->IsEnabled() && shadows->IsEnabled() && CloudLayersReplaced() > 0.0f;
-		_inputs.groundSunFromModel = modelSun;
+		const bool modelDirect = !_inputs.interior && _fixedSun.valid && skySync->IsEnabled() && shadows->IsEnabled() && CloudLayersReplaced() > 0.0f;
+		_inputs.groundSunFromModel = modelDirect;
+		_inputs.groundMoonFromModel = modelDirect;
 		SkySync::SunlightAdjust groundSun;
-		// The model's share of the ground's light (W3.7): the weathers that keep their authored sky (keep_layers) keep the
-		// light their author gave the ground under it, as their sky, 2D layers and fog stay authored by the same share; the
-		// ground is lit by the sky as drawn (UE's real-time sky capture, HDRP's ambient probe), and the drawn sky is theirs.
-		// Without volumetric clouds a kept weather already keeps the game's sun (no shadows to take the clouds' share);
-		// through a transition the share blends.
+		// The model's share of the ground's light (W3.7): keep_layers weathers keep their authored light.
 		const float modelShare = 1.0f - std::clamp(_inputs.keptSkyBlend, 0.0f, 1.0f);
 		_groundSunLight = {};
-		if (modelSun) {
+		if (modelDirect) {
 			const auto transmittance = TransmittanceRgb(_inputs.cameraAltitudeKm, _skySunZ,
 				MakeMedium(_settings, _inputs.weatherHaze, _inputs.aerosolFromDescription ? &_inputs.aerosol : nullptr));
 			for (int k = 0; k < 3; ++k)
@@ -390,16 +388,9 @@ namespace cs::features
 			groundSun.light = RE::NiColor{ _groundSunLight[0], _groundSunLight[1], _groundSunLight[2] };
 			groundSun.share = modelShare;
 		}
-		// By night the ground's moonlight is this model's moon at the camera (W3.5 step 2; the default since W3's switch-over),
-		// the sky's own
-		// (BuildParams: the moon above the atmosphere UpdateInputs gives, with its phase) through the atmosphere to
-		// the camera, set outright by Sky Sync as the sun is; the game's night light is the weather's, the same at every
-		// phase. The clouds take their share as the sun's: shadows at full opacity, traced toward the moon (WriteSharedData).
-		const bool modelMoon = !_inputs.interior && _fixedSun.valid && skySync->IsEnabled() && shadows->IsEnabled() && CloudLayersReplaced() > 0.0f;
-		_inputs.groundMoonFromModel = modelMoon;
 		SkySync::SunlightAdjust groundMoon;
 		_groundMoonLight = {};
-		if (modelMoon) {
+		if (modelDirect) {
 			const auto transmittance = TransmittanceRgb(_inputs.cameraAltitudeKm, _inputs.moonDir.z,
 				MakeMedium(_settings, _inputs.weatherHaze, _inputs.aerosolFromDescription ? &_inputs.aerosol : nullptr));
 			for (int k = 0; k < 3; ++k)
@@ -408,10 +399,7 @@ namespace cs::features
 			groundMoon.light = RE::NiColor{ _groundMoonLight[0], _groundMoonLight[1], _groundMoonLight[2] };
 			groundMoon.share = modelShare;
 		}
-		// Full opacity while the ground's direct light is the model's: the sun's by day, the moon's by night (Sky Sync knows
-		// which body lights the ground).
-		const bool modelLight = skySync->LightsFromMoon() ? modelMoon : modelSun;
-		shadows->RequestOpacity(modelLight ? 1.0f : 0.0f, modelLight ? 1.0f : 0.0f);
+		shadows->RequestOpacity(modelDirect ? 1.0f : 0.0f, modelDirect ? 1.0f : 0.0f);
 		skySync->SetSunlightAdjust(groundSun);
 		skySync->SetMoonlightAdjust(groundMoon);
 

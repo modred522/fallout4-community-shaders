@@ -28,7 +28,6 @@
 #include "WaterTiles.h"
 #include "WetnessEffectsConstants.h"
 #include "WetnessEffectsSettings.h"
-#include "WhiteBalance.h"
 #include "World/Weather/Analyzer.h"
 #include "World/Weather/Block.h"
 #include "World/Weather/Catalog.h"
@@ -97,7 +96,7 @@ namespace
 				if (a_key == optOut)
 					return std::nullopt;
 			}
-			return a_key != "ImageBasedLighting";
+			return true;
 		};
 		for (const auto& [key, schema] : features) {
 			const bool hasWeather =
@@ -196,11 +195,11 @@ namespace
 		};
 		CHECK(reset.find("# enabled = true\n") != std::string::npos);
 		CHECK(writeActivation("ScreenSpaceShadows", "enabled", false));
-		CHECK(writeActivation("ImageBasedLighting", "enabled", true));
+		CHECK(writeActivation("ImageBasedLighting", "enabled", false));
 		auto activation = LoadFile(a_path).table;
 		CHECK(activation["features"]["ScreenSpaceShadows"]["load"].value<bool>() == true);
 		CHECK(activation["features"]["ScreenSpaceShadows"]["enabled"].value<bool>() == false);
-		CHECK(activation["features"]["ImageBasedLighting"]["enabled"].value<bool>() == true);
+		CHECK(activation["features"]["ImageBasedLighting"]["enabled"].value<bool>() == false);
 		CHECK(writeActivation("ScreenSpaceShadows", "load", false));
 		activation = LoadFile(a_path).table;
 		CHECK(!activation["features"]["ScreenSpaceShadows"].as_table()->contains("load"));
@@ -368,7 +367,7 @@ namespace
 		// nights darker than AdaptationMinNight.
 		{
 			const pp::Settings defaults{};
-			CHECK(defaults.look == 0 && defaults.purkinjeStrength == 0.0f && defaults.purkinjeStart == -7.5f && defaults.purkinjeFull == -11.0f);
+			CHECK(defaults.look == 0 && defaults.exposureCompensation == 0.0f && defaults.purkinjeStrength == 0.0f && defaults.purkinjeStart == -7.5f && defaults.purkinjeFull == -11.0f);
 			// PostProcessing Batch 2 (postfx_b2 sign-off): GameLUT defaults to 0.0 to prevent double-grading.
 			CHECK(defaults.gameLut == 0.0f);
 			// PostProcessing Batch 3 (postfx_b3 sign-off): LocalStrength defaults to 0.5 and WeatherGradingNight
@@ -397,13 +396,6 @@ namespace
 			CHECK(nightClear.darkestEV == defaults.adaptationMinNight);
 			CHECK(inside.darkestEV == defaults.adaptationMinInterior);
 		}
-
-		// White balance: 6500 K without tint is D65 within upstream's tolerance; warmer sources are not; a positive tint
-		// moves the source toward green (higher y).
-		CHECK(pp::NearD65(pp::WhiteBalanceSource(6500.0f, 0.0f)));
-		CHECK(!pp::NearD65(pp::WhiteBalanceSource(3200.0f, 0.0f)) && !pp::NearD65(pp::WhiteBalanceSource(6500.0f, 0.5f)));
-		CHECK(pp::WhiteBalanceSource(6500.0f, 0.5f)[1] > pp::WhiteBalanceSource(6500.0f, 0.0f)[1]);
-		CHECK(pp::WhiteBalanceSource(3200.0f, 0.0f)[0] > pp::WhiteBalanceSource(6500.0f, 0.0f)[0]);
 	}
 
 	void TestInvalidDocument(const Registry& a_registry, const std::filesystem::path& a_path)

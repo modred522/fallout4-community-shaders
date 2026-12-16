@@ -98,7 +98,6 @@ namespace Atmosphere
 		float deckTop;               // its top, km
 		float deckOpticalDepth;      // vertical, droplets (CloudDeck.h)
 		float deckSkyTransmittance;  // the share of the sky's diffuse light it passes (CloudDeck.h SkyTransmittance; 1 off)
-		bool deckModel;              // the cloud deck model runs (outdoors)
 		float2 deckSun;              // the sun's beam it passes, per unit above: x unscattered, y scattered through
 		float2 deckMoon;             // the moon's
 		float deckFadeStart;         // the distances (km) over which the volumetric clouds fade into the sky behind them
@@ -147,7 +146,6 @@ namespace Atmosphere
 		f.sunRadius = a[ATMOSPHERE_ROW_SUN_DISC].w;
 		f.sunLuminance = a[ATMOSPHERE_ROW_CELESTIAL].x;
 		f.deckSkyTransmittance = a[ATMOSPHERE_ROW_LIGHT_SCALES].y;
-		f.deckModel = a[ATMOSPHERE_ROW_LIGHT_SCALES].z > 0.5;
 		f.moonLuminance = a[ATMOSPHERE_ROW_CELESTIAL].y;
 		f.celestialBodies = a[ATMOSPHERE_ROW_CELESTIAL].z > 0.5;
 		f.deckShare = a[ATMOSPHERE_ROW_DECK].x;

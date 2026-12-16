@@ -165,6 +165,7 @@ namespace cs::features
 		bool CompilePasses();
 		void OnFrame();
 		void UpdateInputs();
+		void UpdateGroundLight();
 		// The climate's sun above the atmosphere (W2.5 step 2; AtmosphereWeather.cpp), the sky's sun and its moon. valid is
 		// false when the climate or the clear-sky reference is unknown.
 		struct FixedSunReading
@@ -276,9 +277,9 @@ namespace cs::features
 		std::atomic<float> _cloudLayersReplaced{ 0.0f };
 		[[nodiscard]] float CloudLayersReplaced() const noexcept { return _cloudLayersReplaced.load(std::memory_order_relaxed); }
 		std::array<float, 3> _groundSunLight{};   // the ground's sun from the model (W3.4; linear, as the deferred sun pass takes it)
-		float _skySunZ = 1.0f;                    // the sky's sun's height at the last parameter build, which that light takes
+		float _skySunZ = 1.0f;                    // the sky's sun's height from BuildParams, which UpdateGroundLight takes
 		std::array<float, 3> _groundMoonLight{};  // the ground's moon from the model (W3.5; linear, as the deferred sun pass takes it)
-		float _skyMoon = 0.0f;                    // the sky's moon above the atmosphere at the last parameter build
+		float _skyMoon = 0.0f;                    // the sky's moon above the atmosphere from BuildParams
 		// The ground's ambient from the model (W3.5 step 1): the ambient texture read back kAmbientLatency frames later without waiting (its
 		// eight texels' four half floats), and the six axes' colours Sky Sync last got (+x, -x, +y, -y, +z, -z; rgb).
 		static constexpr std::size_t kAmbientLatency = 3;
@@ -311,6 +312,7 @@ namespace cs::features
 		using SkyFogCB = atmosphere::SkyFogConstants;
 		void UpdateSkyFog(ID3D11DeviceContext* a_context);
 		bool _skyCubeConsumer = false;
+		std::atomic_bool _needsSkyFog{ false };
 		winrt::com_ptr<ID3D11ComputeShader> _skyFogCS;
 		std::unique_ptr<buffer::ConstantBuffer> _skyFogCB;
 		winrt::com_ptr<ID3D11Texture2D> _skyFog;

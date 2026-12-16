@@ -1,7 +1,5 @@
 #pragma once
 
-#include "WhiteBalance.h"
-
 #include <array>
 #include <format>
 #include <mutex>
@@ -130,15 +128,5 @@ namespace cs::features::post_processing
 			return getRGBMatrix(in_space, out_space);
 		const auto adaptation = BradfordAdaptation(src, dst);
 		return getRGBMatrix("XYZ", out_space) * adaptation * getRGBMatrix(in_space, "XYZ");
-	}
-
-	// The white balance as a BT.709 linear matrix: a_temperature (hundreds of kelvin) and a_tint name the source white
-	// (WhiteBalanceSource), which it maps to D65; identity near D65 (NearD65).
-	inline DirectX::SimpleMath::Matrix WhiteBalanceBT709(float a_temperature, float a_tint)
-	{
-		const auto source = WhiteBalanceSource(a_temperature * 100.0f, a_tint);
-		if (NearD65(source))
-			return DirectX::SimpleMath::Matrix::Identity;
-		return getRGBMatrix("XYZ", "BT709") * BradfordAdaptation({ source[0], source[1] }, getWhitePoint("BT709")) * getRGBMatrix("BT709", "XYZ");
 	}
 }

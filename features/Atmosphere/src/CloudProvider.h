@@ -33,8 +33,5 @@ namespace cs::features::atmosphere
 		virtual std::uint32_t ShadowSlices() const { return 4; }
 		// Writes rows [a_firstRow, a_firstRow + a_rows) of the map. The compute state is the caller's to restore.
 		virtual void RenderShadowSlice(ID3D11DeviceContext* a_context, const CloudMapView& a_view, UINT a_firstRow, UINT a_rows) = 0;
-		virtual bool RendersSky() const { return false; }
-		// After the sky draws, before water and transparency (PostForwardSky).
-		virtual void RenderSky(ID3D11DeviceContext*) {}
 	};
 }

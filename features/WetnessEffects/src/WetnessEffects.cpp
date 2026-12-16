@@ -769,12 +769,10 @@ namespace cs::features
 		const bool ready = IsActive() && IsEnabled() && _hooksReady.load(std::memory_order_acquire) &&
 		                   _shadersReady.load(std::memory_order_acquire);
 		const bool suppressStockRain = ready && s.rainStreaks && (!_assetsAttempted || _assetsReady.load(std::memory_order_acquire));
-		const bool splashesActive = ready && s.rainSplashes && (!_splashAssetsAttempted || _splashAssetsReady.load(std::memory_order_acquire));
-		const bool curtainsActive = ready && s.rainCurtains && (!_curtainAssetsAttempted || _curtainAssetsReady.load(std::memory_order_acquire));
 		const bool puddlesActive = ready && s.puddles && (!_puddleAssetsAttempted || _puddleAssetsReady.load(std::memory_order_acquire));
 		const bool surfaceWetnessActive = ready && (s.surfaceWetness || puddlesActive);
-		a_fo4.EnabledWetnessEffects = (suppressStockRain ? 1u : 0u) | (splashesActive ? 2u : 0u) |
-		                              (curtainsActive ? 4u : 0u) | (surfaceWetnessActive ? 8u : 0u) | (puddlesActive ? 16u : 0u);
+		// Bits read by shaders: 1u Effect.hlsl stock rain suppression, 8u DFComposite/DFPrepass wetness, 16u ISSSLR puddles.
+		a_fo4.EnabledWetnessEffects = (suppressStockRain ? 1u : 0u) | (surfaceWetnessActive ? 8u : 0u) | (puddlesActive ? 16u : 0u);
 	}
 
 	void WetnessEffects::OnPostDeferredPrePass()
@@ -1016,13 +1014,11 @@ namespace cs::features
 				context->IASetInputLayout(nullptr);
 				context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
-				cs::render::BindSharedData(context, cs::engine::ShaderStage::kVertex);
 				cs::render::BindSharedData(context, cs::engine::ShaderStage::kPixel);
 				ID3D11Buffer* cb = _surfaceWetCB->CB();
-				context->VSSetConstantBuffers(0, 1, &cb);
 				context->PSSetConstantBuffers(0, 1, &cb);
 
-				ID3D11SamplerState* psSamps[3]{ cs::render::GetPointClampSampler(), _linearWrapSampler.get(), _occCmpSampler.get() };
+				ID3D11SamplerState* psSamps[3]{ nullptr, _linearWrapSampler.get(), _occCmpSampler.get() };
 				context->PSSetSamplers(0, 3, psSamps);
 				ID3D11ShaderResourceView* psSrvs[10]{
 					sceneDepth,
@@ -1539,16 +1535,15 @@ namespace cs::features
 			ID3D11ShaderResourceView* instSrv = _splashInstancesSRV.get();
 			context->VSSetShaderResources(0, 1, &instSrv);
 
-			ID3D11ShaderResourceView* spPsSrvs[7]{
+			ID3D11ShaderResourceView* spPsSrvs[6]{
 				sceneDepth,
 				_splashDropletsSRV.get(),
 				_splashDotSRV.get(),
 				_glimmerSRV.get(),
 				_backlightSRV.get(),
-				prepassStencil,
-				gbufferAmbient
+				prepassStencil
 			};
-			context->PSSetShaderResources(0, 7, spPsSrvs);
+			context->PSSetShaderResources(0, 6, spPsSrvs);
 			context->PSSetSamplers(0, 1, &linearWrap);
 			context->PSSetSamplers(cs::render::kLinearClampSamplerSlot.first, 1, &linearClamp);
 
@@ -1569,7 +1564,7 @@ namespace cs::features
 
 			context->OMSetRenderTargets(0, nullptr, nullptr);
 			context->VSSetShaderResources(0, 1, &nullOneSrv);
-			context->PSSetShaderResources(0, 7, nullPsSrvs);
+			context->PSSetShaderResources(0, 6, nullPsSrvs);
 		}
 
 		// Pass 4 (Stage B1): GPU-instanced 3-shell 3D rain streaks into kMain.
@@ -1636,7 +1631,7 @@ namespace cs::features
 		const auto field = edit.Bind(_live);
 		constexpr ui::Collapsible closed{};
 
-		if (const ui::Section section{ "wetness-rain-streaks", "Rain Streaks (Stage B1)" }; section) {
+		if (const ui::Section section{ "wetness-rain-streaks", "Rain Streaks" }; section) {
 			field(&Settings::rainStreaks);
 			if (_assetsAttempted && !_assetsReady.load(std::memory_order_acquire))
 				dmui::ui::TextDisabled("Assets missing under Data\\Shaders\\FO4\\WetnessEffects\\Assets\\; stock rain remains active.");
@@ -1650,7 +1645,7 @@ namespace cs::features
 			const auto dyn = cs::weather::CurrentDynamicState();
 			dmui::ui::TextDisabled("%s", std::format("Rain intensity {:.2f}, active streaks {}, wind {:.1f} m/s", dyn.rainIntensity, _lastActiveInstances, dyn.effectiveWindSpeed).c_str());
 		}
-		if (const ui::Section section{ "wetness-rain-splashes", "Rain Splashes (Stage B2)" }; section) {
+		if (const ui::Section section{ "wetness-rain-splashes", "Rain Splashes" }; section) {
 			field(&Settings::rainSplashes);
 			if (_splashAssetsAttempted && !_splashAssetsReady.load(std::memory_order_acquire))
 				dmui::ui::TextDisabled("Splash assets missing under Data\\Shaders\\FO4\\WetnessEffects\\Assets\\.");
@@ -1659,7 +1654,7 @@ namespace cs::features
 			field(&Settings::splashScale, { .format = "%.2f" });
 			dmui::ui::TextDisabled("Shares Refractive Backlighting, Water Glimmer and Wind Gust Sheets from Rain Streaks.");
 		}
-		if (const ui::Section section{ "wetness-rain-curtains", "Rain Curtains (Stage B3)" }; section) {
+		if (const ui::Section section{ "wetness-rain-curtains", "Rain Curtains" }; section) {
 			field(&Settings::rainCurtains);
 			if (_curtainAssetsAttempted && !_curtainAssetsReady.load(std::memory_order_acquire))
 				dmui::ui::TextDisabled("Curtain assets missing under Data\\Shaders\\FO4\\WetnessEffects\\Assets\\.");
@@ -1670,7 +1665,7 @@ namespace cs::features
 			const auto dyn = cs::weather::CurrentDynamicState();
 			dmui::ui::TextDisabled("%s", std::format("Active curtain sheets {}, wind {:.1f} m/s", _lastActiveCurtains, dyn.effectiveWindSpeed).c_str());
 		}
-		if (const ui::Section section{ "wetness-surface-c1", "Surface Wetness (Stage C1)" }; section) {
+		if (const ui::Section section{ "wetness-surface-c1", "Surface Wetness" }; section) {
 			field(&Settings::surfaceWetness);
 			field(&Settings::wetnessStrength, { .format = "%.2f" });
 			field(&Settings::wetnessDarkening, { .format = "%.2f" });
@@ -1679,7 +1674,7 @@ namespace cs::features
 			const auto dyn = cs::weather::CurrentDynamicState();
 			dmui::ui::TextDisabled("%s", std::format("Surface wetness {:.2f}, puddles {:.2f}, ripple rate {:.2f}", dyn.wetness, dyn.puddleWetness, dyn.rainRippleRate).c_str());
 		}
-		if (const ui::Section section{ "wetness-puddles-c2", "Puddles & Ripples (Stage C2)" }; section) {
+		if (const ui::Section section{ "wetness-puddles-c2", "Puddles & Ripples" }; section) {
 			field(&Settings::puddles);
 			if (_puddleAssetsAttempted && !_puddleAssetsReady.load(std::memory_order_acquire))
 				dmui::ui::TextDisabled("Puddle assets missing under Data\\Shaders\\FO4\\WetnessEffects\\Assets\\.");

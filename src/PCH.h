@@ -112,13 +112,6 @@ namespace stl
 			*func = nullptr;
 	}
 
-	template <class T>
-	void detour_thunk_ignore_func(REL::VariantID a_relId)
-	{
-		auto target = reinterpret_cast<PVOID>(a_relId.address());
-		std::ignore = cs::hooks::Attach(&target, reinterpret_cast<PVOID>(&T::thunk), typeid(T).name());
-	}
-
 	template <std::size_t idx, class T>
 	void detour_vfunc(void* target)
 	{

@@ -62,7 +62,7 @@ namespace cs::features::post_processing
 	};
 	static_assert(sizeof(LocalExposureConstants) == 80);
 
-	// BloomCB (b1), PostProcessing/CODBloom/bloom.cs.hlsl.
+	// BloomCB (b1), FO4/PostProcessing/BloomCS.hlsl.
 	struct alignas(16) BloomConstants
 	{
 		float threshold;       // Threshold

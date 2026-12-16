@@ -52,5 +52,4 @@ namespace cs::render
 	bool RegisterReplacementCreateDeviceAndSwapChain(ReplacementCreateDeviceCallback a_callback);
 
 	bool InstallSwapChainHook();
-	[[nodiscard]] SwapChainHookState GetSwapChainHookState() noexcept;
 }

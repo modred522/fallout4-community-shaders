@@ -1,8 +1,11 @@
 # Sky & Atmosphere
 
 FO4-original replacement for upstream's Physical Sky, Exponential Height Fog and Atmosphere and Fog: one pipeline for
-the sky, aerial perspective, height fog, froxel volumetric lighting and (later) volumetric clouds, scheduled for a
-DX11 frame budget. Built on Hillaire 2020 for the atmosphere; upstream's code is a reference, not a source.
+the sky, aerial perspective, height fog, froxel volumetric lighting, single-layer UDS volumetric clouds + photographic
+upper genera, 3D BSM crepuscular rays, and W6.1/Stage A dynamic thunderstorm lightning, scheduled for a DX11 frame
+budget. Built on Hillaire 2020 for the atmosphere; upstream's code is a reference, not a source. Note: older historical
+rows below (P1–P6) preserve original bring-up rationale; W3/UDS/BSM/W6.1/Stage A rows at the bottom are authoritative
+for the current physical sky architecture (`0 legacy` under `scripts/sky-contract.py`).
 
 ## Phases
 

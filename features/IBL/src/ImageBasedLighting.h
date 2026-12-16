@@ -44,7 +44,6 @@ namespace cs::features
 		void DrawSettings() override;
 		void OnEnabledChanged(bool a_enabled) noexcept override;
 
-		bool DefaultEnabled() const override { return false; }
 		weather::Profiles* GetWeatherProfiles() override { return &_weather; }
 		bool ProducesTelemetry() const override { return true; }
 		void CollectTelemetry(telemetry::Sink& a_sink) const override;

@@ -639,13 +639,9 @@ namespace cs::features::atmosphere
 		// Each 2x2 block of the history is refreshed in this order, one texel a frame.
 		constexpr float kOrder[4][2]{ { 0.0f, 0.0f }, { 1.0f, 1.0f }, { 1.0f, 0.0f }, { 0.0f, 1.0f } };
 		const auto& offset = kOrder[_temporalFrame++ % 4];
-		// The sheets (W3.6): the altocumulus photographs, the other genera's textures beside them (released while the sheets
-		// do not draw). A genus whose texture is missing is not drawn.
-		const bool sheets = a_inputs.sheets && _highClouds;
-		if (!sheets && (_upperGenera || _upperGeneraFailed)) {
-			_upperGenera = nullptr;
-			_upperGeneraFailed = false;
-		}
+		// The sheets (W3.6): the altocumulus photographs and the other genera's textures beside them. A genus whose texture
+		// is missing is not drawn.
+		const bool sheets = _highClouds != nullptr;
 		const bool generaLoaded = sheets && EnsureUpperGenera(a_context);
 		const auto genus = [&](std::size_t a_index) { return (a_index == 0 ? sheets : generaLoaded) ? a_inputs.generaShare[a_index] : 0.0f; };
 		const auto depth = [&](std::size_t a_index) { return a_inputs.generaDepth[a_index]; };
@@ -819,7 +815,6 @@ namespace cs::features::atmosphere
 			a_context->CSSetShaderResources(0, 1, noSRVs);
 			a_context->CSSetShaderResources(kSkySlot, 4, noSRVs);
 			a_context->CSSetShaderResources(kFroxelSlot, 2, noSRVs);
-			a_context->CSSetShaderResources(kShaftsSlot, 2, noSRVs);
 			a_context->CSSetShaderResources(kHighCloudSlot, 1, noSRVs);
 			a_context->CSSetShaderResources(kUpperGeneraSlot, 1, noSRVs);
 			BindUdsTextures(a_context, false);
@@ -861,7 +856,7 @@ namespace cs::features::atmosphere
 	{
 		if (!a_context || !_beerShadowMapCS || !a_bsmCB || !a_uav || !a_size || !Generate(a_context))
 			return false;
-		const bool sheets = a_inputs.sheets && _highClouds;
+		const bool sheets = _highClouds != nullptr;
 		const bool generaLoaded = sheets && EnsureUpperGenera(a_context);
 		const auto genus = [&](std::size_t a_index) { return (a_index == 0 ? sheets : generaLoaded) ? a_inputs.generaShare[a_index] : 0.0f; };
 		const auto depth = [&](std::size_t a_index) { return a_inputs.generaDepth[a_index]; };

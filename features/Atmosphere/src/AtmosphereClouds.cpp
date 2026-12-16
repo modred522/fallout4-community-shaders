@@ -105,7 +105,9 @@ namespace cs::features
 				// Estimate: +35% convective roll surge at peak storm gusts (Wieringa 1973 gust factor modulation).
 				effectiveEvolution = evolution * (1.0f + 0.35f * dynamic.gustFactor * (std::min)(strength, 2.0f));
 			}
-			const float speed = speed10m * std::pow((std::max)(description.lowBase, 0.01f) / 0.01f, 1.0f / 7.0f) * 0.001f;  // km/s
+			auto windDesc = description;
+			windDesc.windSpeed = speed10m;
+			const float speed = cs::weather::WindAt(windDesc, description.lowBase) * 0.001f;  // km/s
 			const float angle = windDeg * (kPi / 180.0f);
 			// Wrap sheet drift to 256 km (8 * 32 km = full period of SheetFields, 32 km weather map, 8 km high & 6.4 km middle tiles).
 			_cloudWindX = WrapPeriod(_cloudWindX - std::sin(angle) * speed * delta, 256.0f);
@@ -159,7 +161,6 @@ namespace cs::features
 		inputs.ambient = _settings.cloudAmbient;
 		inputs.multipleScattering = _settings.cloudMultipleScattering;
 		inputs.noiseBlur = _settings.cloudNoiseBlur;
-		inputs.sheets = true;
 		inputs.midTexture = static_cast<float>((std::min)(_settings.cloudMidTexture, 3u));
 		inputs.highShading = _settings.cloudHighShading;
 		inputs.generaShare = _inputs.cloudGeneraShare;

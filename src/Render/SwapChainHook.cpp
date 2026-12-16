@@ -273,9 +273,4 @@ namespace cs::render
 		L->info("SwapChainHook IAT hook installed (next={:#x})", previous);
 		return true;
 	}
-
-	SwapChainHookState GetSwapChainHookState() noexcept
-	{
-		return installState.load(std::memory_order_acquire);
-	}
 }

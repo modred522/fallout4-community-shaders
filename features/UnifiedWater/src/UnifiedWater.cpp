@@ -115,10 +115,9 @@ namespace cs::features
 				a_parent->AttachChild(child.get(), true);
 	}
 
-	void UnifiedWater::AttachVanilla(Chunk* a_chunk, bool a_alreadyAttached)
+	void UnifiedWater::AttachVanilla(Chunk* a_chunk)
 	{
-		if (!a_alreadyAttached)
-			Attach::func(a_chunk);
+		Attach::func(a_chunk);
 		RegisterChunkWater(a_chunk);
 		_vanillaFallbacks.fetch_add(1);
 	}

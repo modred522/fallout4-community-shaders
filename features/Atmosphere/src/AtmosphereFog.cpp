@@ -180,7 +180,7 @@ namespace cs::features
 	// frame (0.01 ms) and its mips by the hardware.
 	void Atmosphere::UpdateSkyFog(ID3D11DeviceContext* a_context)
 	{
-		const bool wanted = _skyCubeConsumer && !_inputs.interior && _skyFogUAV;
+		const bool wanted = _skyCubeConsumer && _needsSkyFog.load(std::memory_order_relaxed) && _skyFogUAV;
 		ID3D11ShaderResourceView* source = wanted ? cs::engine::GetSkyReflectionCubeSRV() : nullptr;
 		if (!source) {
 			// A short dropout keeps the last cube; indoors, or a long one, lets the fog fade back to its own colors.
@@ -327,7 +327,7 @@ namespace cs::features
 			cs::render::annotation::ScopedEvent event("Atmosphere::FroxelInject");
 			ID3D11ShaderResourceView* srvs[7]{ _transmittance->srv.get(), _ambient->srv.get(), _scatteringSRV[_scatteringIndex].get(), nullptr,
 				_cloudMap ? _cloudMap->srv.get() : nullptr,
-				_skyFogWeight.load(std::memory_order_relaxed) > 0.0f ? _skyFogSRV.get() : nullptr,
+				nullptr,
 				_bsmValid && _beerShadowMap ? _beerShadowMap->srv.get() : nullptr };
 			a_context->CSSetShaderResources(0, 7, srvs);
 			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsMapSlot.first, 1, &shadowMap);

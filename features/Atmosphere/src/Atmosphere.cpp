@@ -141,7 +141,8 @@ namespace cs::features
 			return;
 		}
 		// The sky as drawn, for the kept weathers' fog color (Fog.hlsli SkyMatch).
-		_skyCubeConsumer = cs::engine::RegisterSkyReflectionCubeConsumer(*this, "Atmosphere", [this] { return IsEnabled(); });
+		_skyCubeConsumer = cs::engine::RegisterSkyReflectionCubeConsumer(*this, "Atmosphere",
+			[this] { return IsEnabled() && _needsSkyFog.load(std::memory_order_relaxed); });
 		if (!_skyCubeConsumer)
 			L->warn("Sky & Atmosphere: no sky reflection cube; the fog keeps its own colors.");
 		// Before the sky reflection cube (default priority) draws the sky at the same hook.
@@ -152,7 +153,7 @@ namespace cs::features
 		// Interiors run no water update; the prepass hook (before the shared data upload) covers them, once a frame.
 		if (!cs::engine::RegisterPreDeferredPrePass(*this, [this] { OnFrame(); }, cs::engine::HookPriority::Early))
 			L->warn("Sky & Atmosphere: no prepass hook; interiors keep the stock fog.");
-		// Cloud providers that draw their own clouds composite them over the sky here (none does yet).
+		// Composite volumetric clouds and procedural 3D lightning bolts over the sky after the sky draws.
 		cs::engine::RegisterPostForwardSky(*this, [this] {
 			if (!CanRun() || !_produced.load(std::memory_order_acquire))
 				return;
@@ -207,8 +208,6 @@ namespace cs::features
 					}
 				}
 			}
-			if (_cloudProvider && _cloudProvider->RendersSky())
-				_cloudProvider->RenderSky(context);
 		});
 		// Cloud Shadows fills its occlusion cube from the 2D layers with the sky (and clears the rest at the prepass); where
 		// the volumetric clouds replace the layers, they write it before the lights, so every receiver takes their shadows.
@@ -529,6 +528,7 @@ namespace cs::features
 		_lastMoonVisible = _inputs.moonVisible;
 		_lastWeatherID = _inputs.weatherID;
 		_params = BuildParams();
+		UpdateGroundLight();
 		// The sky's own sun takes the camera's glare instead of the weather's painted lens flare.
 		cs::engine::SuppressSunLensFlare(_params[ATMOSPHERE_ROW_CELESTIAL].z > 0.5f);
 		if (_snapFrames > 0)

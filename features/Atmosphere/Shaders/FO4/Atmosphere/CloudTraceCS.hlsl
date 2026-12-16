@@ -19,7 +19,7 @@ Texture2D<float2> HistoryDepth : register(t8);
 // The volumetric layer's occlusion in Cloud Shadows' lookup (64^2, every fourth frame), upsampled into its cube.
 TextureCube<float> OcclusionCube : register(t9);
 // The high layers' photographic textures (VolumetricClouds.cpp LoadHighClouds): R the cloud amount, G the photograph's
-// own shading; slices 0-3 altocumulus, 4 cirrus.
+// own shading; slices 0-3 altocumulus.
 Texture2DArray<float2> HighCloudTextures : register(t11);
 // The genera without a photograph choice of their own (W3.6; VolumetricClouds.cpp EnsureUpperGenera):
 // altostratus, cirrus, cirrostratus and cirrocumulus, R and G as HighCloudTextures, its size.
