@@ -4,7 +4,7 @@
 #include "FO4/SphereMapNormal.hlsli"
 
 #ifdef PSHADER
-#	ifdef DYNAMIC_CUBEMAPS
+#	if defined(DYNAMIC_CUBEMAPS) || defined(SCREEN_SPACE_REFLECTIONS)
 #		include "FO4/FO4SharedData.hlsli"
 #	endif
 cbuffer PerFrame : register(b12)
@@ -43,6 +43,15 @@ struct PS_OUTPUT
 PS_OUTPUT main(PS_INPUT input)
 {
 	PS_OUTPUT psout;
+#	ifdef SCREEN_SPACE_REFLECTIONS
+	// Deferred SSR runs in ScreenSpaceReflections::TraceCS at PreDeferredComposite; discard all pixels instead of
+	// writing zeros because BSWATER_SSLR_RAY runs before ISSSLRPrepass (stock clips non-SSR pixels so water markers
+	// survive in SSRRay/SSRDepth, while non-water pixels stay at the engine's cleared 0).
+	[branch] if ((FO4SharedData::EnabledScreenSpaceReflections & 1u) != 0u)
+	{
+		discard;
+	}
+#	endif
 #	ifdef DYNAMIC_CUBEMAPS
 	// Point-exact texel load prevents half-res bilinear filtering from smearing sentinel GBufferEnvironment.y
 	// across puddle shorelines (which previously dropped SSR around puddle rims and smaller pools).

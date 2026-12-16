@@ -1,0 +1,899 @@
+#include "ScreenSpaceReflections.h"
+
+#include "Log.h"
+#include "LogThrottle.h"
+#include "Menu/Section.h"
+#include "Menu/SettingsEdit.h"
+#include "Render/Annotation.h"
+#include "Render/CanonicalDepth.h"
+#include "Render/ComputePasses.h"
+#include "Render/FeatureShaderBindings.h"
+#include "Render/FrameState.h"
+#include "Render/RenderExtents.h"
+#include "Render/RenderHooks.h"
+#include "Render/RendererContext.h"
+#include "Render/ShaderInjection.h"
+#include "Render/SharedData.h"
+#include "Render/SharedDataLayout.h"
+#include "Render/SubstrateSlots.h"
+#include "Telemetry/Telemetry.h"
+#include "Utils/CSUtil.h"
+
+#include <DearModdingUI/Client.h>
+#include <DirectXTex.h>
+#include <algorithm>
+#include <array>
+#include <format>
+#include <stdexcept>
+
+namespace cs::features
+{
+	namespace
+	{
+		auto* L = cs::log::Get("cs.feature.screenspacereflections");
+
+		using RT = RE::BSGraphics::RenderTargetID;
+		using cs::render::ComputePasses;
+		using cs::render::CreateComputeTexture;
+
+		constexpr const wchar_t* kHiZBuildPath = L"Data\\Shaders\\FO4\\ScreenSpaceReflections\\HiZBuildCS.hlsl";
+		constexpr const wchar_t* kColorPyramidPath = L"Data\\Shaders\\FO4\\ScreenSpaceReflections\\SceneColorPyramidCS.hlsl";
+		constexpr const wchar_t* kTracePath = L"Data\\Shaders\\FO4\\ScreenSpaceReflections\\TraceCS.hlsl";
+		constexpr const wchar_t* kTemporalPath = L"Data\\Shaders\\FO4\\ScreenSpaceReflections\\TemporalResolveCS.hlsl";
+		constexpr const wchar_t* kSpatialPath = L"Data\\Shaders\\FO4\\ScreenSpaceReflections\\SpatialDenoiseCS.hlsl";
+		constexpr const wchar_t* kWaterTracePath = L"Data\\Shaders\\FO4\\ScreenSpaceReflections\\WaterTraceCS.hlsl";
+		constexpr const wchar_t* kDebugPath = L"Data\\Shaders\\FO4\\ScreenSpaceReflections\\DebugCS.hlsl";
+		constexpr const wchar_t* kSTBNNoisePath = L"Data\\Shaders\\ScreenSpaceGI\\fast_2uges.dds";
+
+		// Creation Engine scale: 70 game units == 1.0 meter.
+		constexpr float kUnitsToMeters = 1.0f / 70.0f;
+
+		UINT AlignUp(UINT a_value, UINT a_align) noexcept
+		{
+			return (a_value + a_align - 1u) & ~(a_align - 1u);
+		}
+
+		winrt::com_ptr<ID3D11ComputeShader> CompileEntry(
+			std::string_view a_name,
+			const wchar_t* a_path,
+			const char* a_entry,
+			std::string* a_error)
+		{
+			auto shader = cs::util::CompileShaderAs<ID3D11ComputeShader>(a_path, {}, a_entry);
+			if (shader) {
+				cs::render::annotation::SetName(shader.get(), a_name);
+			} else if (a_error && a_error->empty()) {
+				*a_error = std::format("failed to compile {} ({})", a_name, a_entry);
+			}
+			return shader;
+		}
+
+		void TransposeMatrix(DirectX::XMFLOAT4X4& a_dest, const DirectX::XMFLOAT4X4& a_src) noexcept
+		{
+			DirectX::XMStoreFloat4x4(&a_dest, DirectX::XMMatrixTranspose(DirectX::XMLoadFloat4x4(&a_src)));
+		}
+
+		void CreateMipChain(
+			ID3D11Device* a_device,
+			UINT a_width,
+			UINT a_height,
+			DXGI_FORMAT a_format,
+			UINT a_mipCount,
+			std::string_view a_name,
+			std::unique_ptr<cs::buffer::Texture2D>& a_texOut,
+			std::array<winrt::com_ptr<ID3D11UnorderedAccessView>, ssr::kHiZMipCount>& a_uavsOut)
+		{
+			a_uavsOut = {};
+			a_texOut = CreateComputeTexture(a_width, a_height, a_format, a_name, a_mipCount);
+			for (UINT mip = 0; mip < a_mipCount; ++mip) {
+				D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+				uavDesc.Format = a_format;
+				uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+				uavDesc.Texture2D.MipSlice = mip;
+				DX::ThrowIfFailed(a_device->CreateUnorderedAccessView(
+					a_texOut->resource.get(), &uavDesc, a_uavsOut[mip].put()));
+				cs::render::annotation::SetName(
+					a_uavsOut[mip].get(), std::format("{}[{}].UAV", a_name, mip));
+			}
+		}
+
+		struct AutoRegister
+		{
+			AutoRegister() { cs::FeatureManager::Get().Register(ScreenSpaceReflections::GetSingleton()); }
+		} autoRegister;
+	}
+
+	ScreenSpaceReflections* ScreenSpaceReflections::GetSingleton()
+	{
+		static ScreenSpaceReflections instance;
+		return &instance;
+	}
+
+	bool ScreenSpaceReflections::Configure(const toml::table& a_config, std::string& a_error)
+	{
+		return _live.Configure(a_config, a_error);
+	}
+
+	void ScreenSpaceReflections::OnEnabledChanged(bool) noexcept
+	{
+		InvalidateHistory();
+	}
+
+	void ScreenSpaceReflections::InvalidateHistory() noexcept
+	{
+		_prevSceneValid = false;
+		_historyValid = false;
+		_resetCount.fetch_add(1, std::memory_order_relaxed);
+	}
+
+	void ScreenSpaceReflections::Load()
+	{
+		if (!cs::engine::RegisterFeatureShaderBindings(*this)) {
+			FailLoad("Failed to register ScreenSpaceReflections shader bindings.");
+			return;
+		}
+
+		if (!cs::engine::RegisterPreDeferredComposite(
+				*this, [this] { OnPreDeferredComposite(); }, cs::engine::HookPriority::Default) ||
+			!cs::engine::RegisterPostForwardSky(
+				*this, [this] { OnPostForwardSky(); }, cs::engine::HookPriority::Late) ||
+			!cs::engine::RegisterPreImagespace(
+				*this, [this] { OnPreImagespace(); }, cs::engine::HookPriority::Default)) {
+			FailLoad("Failed to register ScreenSpaceReflections render hooks.");
+			return;
+		}
+
+		_registrationsReady.store(true, std::memory_order_release);
+		L->info("Registered ScreenSpaceReflections hooks (t{} deferred, t{} water).",
+			cs::render::kScreenSpaceReflectionsDeferredSlot.first,
+			cs::render::kScreenSpaceReflectionsWaterSlot.first);
+	}
+
+	bool ScreenSpaceReflections::CompileShaders(Shaders& a_out, std::string* a_error) const
+	{
+		Shaders compiled;
+		compiled.hizBuild03 = CompileEntry("SSR/HiZBuild03.CS", kHiZBuildPath, "CS_HiZBuild03", a_error);
+		compiled.hizBuild46 = CompileEntry("SSR/HiZBuild46.CS", kHiZBuildPath, "CS_HiZBuild46", a_error);
+		compiled.colorMip03 = CompileEntry("SSR/ColorMip03.CS", kColorPyramidPath, "CS_ColorMip03", a_error);
+		compiled.colorMip45 = CompileEntry("SSR/ColorMip45.CS", kColorPyramidPath, "CS_ColorMip45", a_error);
+		compiled.traceDeferred = CompileEntry("SSR/TraceDeferred.CS", kTracePath, "main", a_error);
+		compiled.temporalResolve = CompileEntry("SSR/TemporalResolve.CS", kTemporalPath, "main", a_error);
+		compiled.spatialDenoise = CompileEntry("SSR/SpatialDenoise.CS", kSpatialPath, "main", a_error);
+		compiled.waterTrace = CompileEntry("SSR/WaterTrace.CS", kWaterTracePath, "CS_WaterTrace", a_error);
+		compiled.waterDenoise = CompileEntry("SSR/WaterDenoise.CS", kWaterTracePath, "CS_WaterDenoise", a_error);
+		compiled.debugView = CompileEntry("SSR/DebugView.CS", kDebugPath, "main", a_error);
+
+		const bool ok = compiled.hizBuild03 && compiled.hizBuild46 &&
+		                compiled.colorMip03 && compiled.colorMip45 &&
+		                compiled.traceDeferred && compiled.temporalResolve &&
+		                compiled.spatialDenoise && compiled.waterTrace &&
+		                compiled.waterDenoise && compiled.debugView;
+		if (ok) {
+			a_out = std::move(compiled);
+		}
+		return ok;
+	}
+
+	bool ScreenSpaceReflections::ReloadShaders(std::string& a_error)
+	{
+		Shaders reloaded;
+		if (!CompileShaders(reloaded, &a_error)) {
+			if (a_error.empty())
+				a_error = "One or more ScreenSpaceReflections compute shaders failed to compile.";
+			return false;
+		}
+		_shaders = std::move(reloaded);
+		_shadersReady.store(true, std::memory_order_release);
+		InvalidateHistory();
+		L->info("Reloaded ScreenSpaceReflections compute shaders.");
+		return true;
+	}
+
+	void ScreenSpaceReflections::OnD3D11Ready(IDXGIAdapter*, ID3D11Device* a_device)
+	{
+		if (!_registrationsReady.load(std::memory_order_acquire) || !a_device)
+			return;
+		try {
+			_constants = std::make_unique<cs::buffer::ConstantBuffer>(
+				cs::buffer::ConstantBufferDesc<ssr::Constants>());
+			_constants->SetName("SSR/Constants.Buffer");
+
+			DirectX::ScratchImage image;
+			DX::ThrowIfFailed(DirectX::LoadFromDDSFile(
+				kSTBNNoisePath, DirectX::DDS_FLAGS_NONE, nullptr, image));
+			DX::ThrowIfFailed(DirectX::CreateShaderResourceView(
+				a_device, image.GetImages(), image.GetImageCount(), image.GetMetadata(), _noise.put()));
+			cs::render::annotation::SetName(_noise.get(), "SSR/STBNNoise.SRV");
+
+			std::string error;
+			const bool shadersOk = CompileShaders(_shaders, &error);
+			_shadersReady.store(shadersOk, std::memory_order_release);
+			if (!shadersOk) {
+				_failed.store(true, std::memory_order_release);
+				L->error("ScreenSpaceReflections shader compilation failed: {}", error);
+				return;
+			}
+			(void)EnsureResources();
+		} catch (const std::exception& e) {
+			_failed.store(true, std::memory_order_release);
+			L->error("ScreenSpaceReflections initialization failed: {}", e.what());
+		}
+	}
+
+	bool ScreenSpaceReflections::EnsureResources()
+	{
+		auto* state = cs::engine::GetGraphicsState();
+		auto* device = cs::engine::GetDevice();
+		auto* context = cs::engine::GetImmediateContext();
+		if (!state || !device || !context || !state->screenWidth || !state->screenHeight)
+			return false;
+
+		const UINT outputW = state->screenWidth;
+		const UINT outputH = state->screenHeight;
+		const bool halfRes = (_settings.Resolution == 0u);
+
+		if (_resourcesReady.load(std::memory_order_acquire) &&
+			outputW == _outputWidth && outputH == _outputHeight &&
+			halfRes == _allocHalfRes) {
+			return true;
+		}
+
+		try {
+			_resourcesReady.store(false, std::memory_order_release);
+
+			const bool outputChanged = (outputW != _outputWidth || outputH != _outputHeight || !_hizDepth.texture);
+			if (outputChanged) {
+				const UINT hizW = AlignUp(outputW, ssr::kHiZAlignment);
+				const UINT hizH = AlignUp(outputH, ssr::kHiZAlignment);
+				// Color pyramid has 6 mips (0..5) -> align to 32 (2^5) for exact power-of-two downsampling.
+				const UINT colorW = AlignUp(outputW, 32u);
+				const UINT colorH = AlignUp(outputH, 32u);
+
+				CreateMipChain(device, hizW, hizH, DXGI_FORMAT_R32_FLOAT, ssr::kHiZMipCount,
+					"SSR/HiZDepth", _hizDepth.texture, _hizDepth.uavs);
+				_hizDepth.mipCount = ssr::kHiZMipCount;
+				_hizMip3Staging = CreateComputeTexture(hizW >> 3u, hizH >> 3u, DXGI_FORMAT_R32_FLOAT, "SSR/HiZMip3Staging");
+
+				CreateMipChain(device, colorW, colorH, DXGI_FORMAT_R11G11B10_FLOAT, ssr::kColorMipCount,
+					"SSR/PrevSceneColor", _prevSceneColor.texture, _prevSceneColor.uavs);
+				_prevSceneColor.mipCount = ssr::kColorMipCount;
+				_prevColorMip3Staging = CreateComputeTexture(colorW >> 3u, colorH >> 3u, DXGI_FORMAT_R11G11B10_FLOAT, "SSR/PrevColorMip3Staging");
+				_prevLinearDepth = CreateComputeTexture(colorW, colorH, DXGI_FORMAT_R16_FLOAT, "SSR/PrevLinearDepth");
+
+				_outputWidth = outputW;
+				_outputHeight = outputH;
+				_hizAllocWidth = hizW;
+				_hizAllocHeight = hizH;
+				_colorAllocWidth = colorW;
+				_colorAllocHeight = colorH;
+			}
+
+			const UINT traceW = halfRes ? ((outputW + 1u) >> 1u) : outputW;
+			const UINT traceH = halfRes ? ((outputH + 1u) >> 1u) : outputH;
+
+			_traceRaw = CreateComputeTexture(traceW, traceH, DXGI_FORMAT_R16G16B16A16_FLOAT, "SSR/TraceRaw");
+			_hitData = CreateComputeTexture(traceW, traceH, DXGI_FORMAT_R16G16_FLOAT, "SSR/HitData");
+			for (UINT i = 0; i < 2; ++i) {
+				_temporalHistory[i] = CreateComputeTexture(
+					traceW, traceH, DXGI_FORMAT_R16G16B16A16_FLOAT, std::format("SSR/TemporalHistory[{}]", i));
+				_temporalMeta[i] = CreateComputeTexture(
+					traceW, traceH, DXGI_FORMAT_R16G16_FLOAT, std::format("SSR/TemporalMeta[{}]", i));
+			}
+			_spatialTemp = CreateComputeTexture(traceW, traceH, DXGI_FORMAT_R16G16B16A16_FLOAT, "SSR/SpatialTemp");
+			_deferredOut = CreateComputeTexture(traceW, traceH, DXGI_FORMAT_R16G16B16A16_FLOAT, "SSR/DeferredOut");
+			_waterRaw = CreateComputeTexture(traceW, traceH, DXGI_FORMAT_R16G16B16A16_FLOAT, "SSR/WaterRaw");
+			_waterOut = CreateComputeTexture(traceW, traceH, DXGI_FORMAT_R16G16B16A16_FLOAT, "SSR/WaterOut");
+			_debugOut = CreateComputeTexture(traceW, traceH, DXGI_FORMAT_R16G16B16A16_FLOAT, "SSR/DebugOut");
+
+			const float clearZero[4]{ 0.0f, 0.0f, 0.0f, 0.0f };
+			for (auto* tex : { _traceRaw.get(), _hitData.get(), _temporalHistory[0].get(), _temporalHistory[1].get(),
+					 _temporalMeta[0].get(), _temporalMeta[1].get(), _spatialTemp.get(),
+					 _deferredOut.get(), _waterRaw.get(), _waterOut.get(), _debugOut.get() }) {
+				if (tex && tex->uav)
+					context->ClearUnorderedAccessViewFloat(tex->uav.get(), clearZero);
+			}
+
+			_traceAllocWidth = traceW;
+			_traceAllocHeight = traceH;
+			_allocHalfRes = halfRes;
+			_historyIndex = 0;
+			_lastDeferredSRV = _deferredOut->srv.get();
+			_lastWaterSRV = _waterOut->srv.get();
+			InvalidateHistory();
+
+			_resourcesReady.store(true, std::memory_order_release);
+			_failed.store(false, std::memory_order_release);
+			L->info("Resources ready (output={}x{}, trace={}x{}, hiz={}x{}, halfRes={}).",
+				_outputWidth, _outputHeight, _traceAllocWidth, _traceAllocHeight,
+				_hizAllocWidth, _hizAllocHeight, _allocHalfRes);
+			return true;
+		} catch (const std::exception& e) {
+			_failed.store(true, std::memory_order_release);
+			_resourcesReady.store(false, std::memory_order_release);
+			L->error("ScreenSpaceReflections resource allocation failed: {}", e.what());
+			return false;
+		}
+	}
+
+	void ScreenSpaceReflections::WriteSharedData(render::SharedFeatureDataCB&, render::FO4SharedDataCB& a_fo4)
+	{
+		if (!IsEnabled() || !IsInjectionOperational() ||
+			!_shadersReady.load(std::memory_order_acquire) ||
+			!_resourcesReady.load(std::memory_order_acquire)) {
+			a_fo4.EnabledScreenSpaceReflections = 0u;
+			return;
+		}
+
+		std::uint32_t flags = ssr::kSharedDeferredBit;
+		if (_settings.WaterSSR)
+			flags |= ssr::kSharedWaterBit;
+		if (_settings.ExtendToSmoothSurfaces)
+			flags |= ssr::kSharedExtendSmoothBit;
+		if (_allocHalfRes)
+			flags |= ssr::kSharedHalfResBit;
+		if (_settings.DebugView != 0u)
+			flags |= ssr::kSharedDebugOutputBit;
+		a_fo4.EnabledScreenSpaceReflections = flags;
+	}
+
+	void ScreenSpaceReflections::FillBaseConstants(
+		ssr::Constants& a_out,
+		const cs::engine::WorldCameraRecord& a_camera,
+		UINT a_renderW,
+		UINT a_renderH,
+		UINT a_traceW,
+		UINT a_traceH,
+		std::uint32_t a_frameCount) const noexcept
+	{
+		a_out = {};
+		a_out.RenderDim[0] = static_cast<float>(a_renderW);
+		a_out.RenderDim[1] = static_cast<float>(a_renderH);
+		a_out.RenderDim[2] = 1.0f / static_cast<float>(a_renderW);
+		a_out.RenderDim[3] = 1.0f / static_cast<float>(a_renderH);
+
+		a_out.TraceDim[0] = static_cast<float>(a_traceW);
+		a_out.TraceDim[1] = static_cast<float>(a_traceH);
+		a_out.TraceDim[2] = 1.0f / static_cast<float>(a_traceW);
+		a_out.TraceDim[3] = 1.0f / static_cast<float>(a_traceH);
+
+		a_out.HiZInfo[0] = static_cast<float>(_hizAllocWidth);
+		a_out.HiZInfo[1] = static_cast<float>(_hizAllocHeight);
+		a_out.HiZInfo[2] = static_cast<float>(ssr::kHiZMipCount - 1u);
+		a_out.HiZInfo[3] = _allocHalfRes ? 2.0f : 1.0f;
+
+		a_out.PrevColorInfo[0] = static_cast<float>(_colorAllocWidth);
+		a_out.PrevColorInfo[1] = static_cast<float>(_colorAllocHeight);
+		a_out.PrevColorInfo[2] = static_cast<float>(_prevRenderWidth ? _prevRenderWidth : a_renderW);
+		a_out.PrevColorInfo[3] = static_cast<float>(_prevRenderHeight ? _prevRenderHeight : a_renderH);
+
+		a_out.RayParams[0] = static_cast<float>(_settings.MaxSteps);
+		a_out.RayParams[1] = _settings.MaxRoughness;
+		a_out.RayParams[2] = _settings.RoughnessBias;
+		a_out.RayParams[3] = _settings.ThicknessBase;
+
+		a_out.FilterParams[0] = _settings.ThicknessSlope;
+		a_out.FilterParams[1] = _settings.EdgeFadeX;
+		a_out.FilterParams[2] = _settings.EdgeFadeY;
+		a_out.FilterParams[3] = _settings.TemporalStability;
+
+		std::uint32_t ctrl = 0u;
+		if (_prevSceneValid)
+			ctrl |= ssr::kCtrlPrevSceneValid;
+		if (_historyValid)
+			ctrl |= ssr::kCtrlHistoryValid;
+		if (_settings.ExtendToSmoothSurfaces)
+			ctrl |= ssr::kCtrlExtendSmooth;
+		if (_settings.SpatialDenoise)
+			ctrl |= ssr::kCtrlSpatialDenoise;
+		if (_allocHalfRes)
+			ctrl |= ssr::kCtrlHalfRes;
+		if (_settings.WaterSSR)
+			ctrl |= ssr::kCtrlWaterSSR;
+
+		a_out.Control[0] = a_frameCount;
+		a_out.Control[1] = ctrl;
+		a_out.Control[2] = _settings.DebugView;
+		a_out.Control[3] = 0u;
+
+		a_out.PrevView = _prevView;
+		a_out.PrevViewProj = _prevViewProj;
+
+		a_out.CameraDelta[0] = a_camera.PosAdjust.x - _prevPosAdjust.x;
+		a_out.CameraDelta[1] = a_camera.PosAdjust.y - _prevPosAdjust.y;
+		a_out.CameraDelta[2] = a_camera.PosAdjust.z - _prevPosAdjust.z;
+		a_out.CameraDelta[3] = kUnitsToMeters;
+	}
+
+	void ScreenSpaceReflections::BindDeferredOutput(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_srv)
+	{
+		if (!a_context)
+			return;
+		_lastDeferredSRV = a_srv;
+		cs::engine::BindFrameShaderResources(
+			a_context,
+			cs::engine::ShaderStage::kPixel,
+			cs::render::kScreenSpaceReflectionsDeferredSlot.first,
+			1,
+			&a_srv);
+	}
+
+	void ScreenSpaceReflections::BindWaterOutput(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_srv)
+	{
+		if (!a_context)
+			return;
+		_lastWaterSRV = a_srv;
+		cs::engine::BindFrameShaderResources(
+			a_context,
+			cs::engine::ShaderStage::kPixel,
+			cs::render::kScreenSpaceReflectionsWaterSlot.first,
+			1,
+			&a_srv);
+	}
+
+	void ScreenSpaceReflections::Prepass()
+	{
+		auto* context = cs::engine::GetImmediateContext();
+		if (!context)
+			return;
+		if (!IsEnabled() || !IsInjectionOperational() || !_resourcesReady.load(std::memory_order_acquire)) {
+			BindDeferredOutput(context, nullptr);
+			BindWaterOutput(context, nullptr);
+			return;
+		}
+		BindDeferredOutput(context, _lastDeferredSRV);
+		BindWaterOutput(context, _lastWaterSRV);
+	}
+
+	void ScreenSpaceReflections::OnPreDeferredComposite()
+	{
+		_deferredProduced.store(false, std::memory_order_relaxed);
+		auto* context = cs::engine::GetImmediateContext();
+		auto* state = cs::engine::GetGraphicsState();
+		if (!_registrationsReady.load(std::memory_order_acquire) || !context || !state)
+			return;
+
+		if (cs::render::GetFrameState().HasReset())
+			InvalidateHistory();
+
+		if (!IsEnabled() || !IsInjectionOperational() || !_shadersReady.load(std::memory_order_acquire) || !_noise || !_constants) {
+			BindDeferredOutput(context, nullptr);
+			return;
+		}
+		if (!EnsureResources()) {
+			BindDeferredOutput(context, nullptr);
+			return;
+		}
+
+		// Guard against duplicate execution within the same frame.
+		if (_deferredFrame == state->frameCount) {
+			BindDeferredOutput(context, _lastDeferredSRV);
+			return;
+		}
+
+		const auto resolution = cs::render::GetRenderResolution();
+		const UINT renderW = resolution.render.width;
+		const UINT renderH = resolution.render.height;
+		if (!renderW || !renderH) {
+			BindDeferredOutput(context, _deferredOut->srv.get());
+			return;
+		}
+
+		const UINT traceW = _allocHalfRes ? ((renderW + 1u) >> 1u) : renderW;
+		const UINT traceH = _allocHalfRes ? ((renderH + 1u) >> 1u) : renderH;
+		if (!traceW || !traceH)
+			return;
+
+		if (_lastRenderWidth && (_lastRenderWidth != renderW || _lastRenderHeight != renderH))
+			InvalidateHistory();
+		_lastRenderWidth = renderW;
+		_lastRenderHeight = renderH;
+
+		const auto camera = cs::engine::GetCapturedWorldCameraRecord(cs::engine::GetFrameCount());
+		auto* canonicalDepth = cs::render::GetCanonicalSceneDepthSRV();
+		auto* rawDepth = cs::engine::GetSceneDepthSRV();
+		auto* normals = cs::engine::GetRenderTargetSRV(RT::kGBufferNormal);
+		auto* ambient = cs::engine::GetRenderTargetSRV(RT::kGBufferAmbient);
+		auto* environment = cs::engine::GetRenderTargetSRV(RT::kGBufferEnvironment);
+		auto* motion = cs::engine::GetRenderTargetSRV(RT::kGBufferMotionVectors);
+
+		if (!camera || !canonicalDepth || !rawDepth || !normals || !ambient || !environment || !motion ||
+			!cs::render::IsSharedDataReady()) {
+			const float clearZero[4]{ 0.0f, 0.0f, 0.0f, 0.0f };
+			context->ClearUnorderedAccessViewFloat(_deferredOut->uav.get(), clearZero);
+			BindDeferredOutput(context, _deferredOut->srv.get());
+			InvalidateHistory();
+			return;
+		}
+
+		try {
+			cs::engine::ComputeOMScope scope(context, 10, 6, 1, 1);
+			cs::render::ScopedComputeSharedDataBinding substrate(context);
+
+			ID3D11SamplerState* linearClamp = cs::render::GetLinearClampSampler();
+			context->CSSetSamplers(0, 1, &linearClamp);
+			auto* cb = _constants->CB();
+			context->CSSetConstantBuffers(0, 1, &cb);
+
+			ComputePasses pass(context);
+			ssr::Constants data{};
+			FillBaseConstants(data, *camera, renderW, renderH, traceW, traceH, state->frameCount);
+
+			// Pass 1: Conservative Min-Depth Hi-Z Pyramid (mip 0..6 in 2 TGSM dispatches).
+			data.PassDims[0] = _hizAllocWidth;
+			data.PassDims[1] = _hizAllocHeight;
+			_constants->Update(data);
+			pass.Run(
+				_shaders.hizBuild03.get(),
+				{ canonicalDepth },
+				{ _hizDepth.uavs[0].get(), _hizDepth.uavs[1].get(), _hizDepth.uavs[2].get(),
+					_hizDepth.uavs[3].get(), _hizMip3Staging->uav.get() },
+				_hizAllocWidth, _hizAllocHeight, 8, "SSR::HiZBuild03");
+
+			data.PassDims[0] = _hizAllocWidth >> 3u;
+			data.PassDims[1] = _hizAllocHeight >> 3u;
+			_constants->Update(data);
+			pass.Run(
+				_shaders.hizBuild46.get(),
+				{ _hizMip3Staging->srv.get() },
+				{ _hizDepth.uavs[4].get(), _hizDepth.uavs[5].get(), _hizDepth.uavs[6].get() },
+				_hizAllocWidth >> 3u, _hizAllocHeight >> 3u, 8, "SSR::HiZBuild46");
+			_hizBuiltFrame = state->frameCount;
+
+			// Pass 2: Deferred & Wetness/Puddle Stochastic GGX VNDF Hi-Z Trace.
+			pass.Run(
+				_shaders.traceDeferred.get(),
+				{ _hizDepth.texture->srv.get(), normals, ambient, environment,
+					_prevSceneColor.texture->srv.get(), _prevLinearDepth->srv.get(),
+					motion, _noise.get(), rawDepth },
+				{ _traceRaw->uav.get(), _hitData->uav.get() },
+				traceW, traceH, 8, "SSR::DeferredTrace");
+
+			// Pass 3: Dual-Path Temporal Reprojection & YCoCg Variance Clipping.
+			const UINT nextHist = 1u - _historyIndex;
+			pass.Run(
+				_shaders.temporalResolve.get(),
+				{ _traceRaw->srv.get(), _hitData->srv.get(),
+					_temporalHistory[_historyIndex]->srv.get(), _temporalMeta[_historyIndex]->srv.get(),
+					motion, _hizDepth.texture->srv.get(), _prevLinearDepth->srv.get() },
+				{ _temporalHistory[nextHist]->uav.get(), _temporalMeta[nextHist]->uav.get() },
+				traceW, traceH, 8, "SSR::TemporalResolve");
+			_historyIndex = nextHist;
+			_historyValid = true;
+
+			// Pass 4: Roughness-Adaptive 2-Pass A-Trous Bilateral Spatial Denoise.
+			ID3D11ShaderResourceView* finalSRV = _temporalHistory[_historyIndex]->srv.get();
+			if (_settings.SpatialDenoise) {
+				data.Control[3] = 1u;
+				_constants->Update(data);
+				pass.Run(
+					_shaders.spatialDenoise.get(),
+					{ _temporalHistory[_historyIndex]->srv.get(), _hitData->srv.get(),
+						normals, _hizDepth.texture->srv.get() },
+					{ _spatialTemp->uav.get() },
+					traceW, traceH, 8, "SSR::SpatialDenoise1");
+
+				data.Control[3] = 2u;
+				_constants->Update(data);
+				pass.Run(
+					_shaders.spatialDenoise.get(),
+					{ _spatialTemp->srv.get(), _hitData->srv.get(),
+						normals, _hizDepth.texture->srv.get() },
+					{ _deferredOut->uav.get() },
+					traceW, traceH, 8, "SSR::SpatialDenoise2");
+				finalSRV = _deferredOut->srv.get();
+			}
+
+			ID3D11ShaderResourceView* boundSRV = finalSRV;
+			if (_settings.DebugView != 0u) {
+				pass.Run(
+					_shaders.debugView.get(),
+					{ finalSRV, _traceRaw->srv.get(), _hitData->srv.get(),
+						_temporalMeta[_historyIndex]->srv.get(), _hizDepth.texture->srv.get(),
+						environment, ambient },
+					{ _debugOut->uav.get() },
+					traceW, traceH, 8, "SSR::DebugView");
+				boundSRV = _debugOut->srv.get();
+			}
+
+			_deferredFrame = state->frameCount;
+			_deferredProduced.store(true, std::memory_order_relaxed);
+			BindDeferredOutput(context, boundSRV);
+		} catch (const std::exception& e) {
+			InvalidateHistory();
+			CS_LOG_EVERY_MS(L, 2000, spdlog::level::err, "SSR deferred pass failed: {}", e.what());
+		}
+	}
+
+	void ScreenSpaceReflections::OnPostForwardSky()
+	{
+		_waterProduced.store(false, std::memory_order_relaxed);
+		auto* context = cs::engine::GetImmediateContext();
+		auto* state = cs::engine::GetGraphicsState();
+		if (!_registrationsReady.load(std::memory_order_acquire) || !context || !state)
+			return;
+
+		if (!IsEnabled() || !IsInjectionOperational() || !_settings.WaterSSR ||
+			!_shadersReady.load(std::memory_order_acquire) || !_resourcesReady.load(std::memory_order_acquire) ||
+			_hizBuiltFrame != state->frameCount) {
+			BindWaterOutput(context, nullptr);
+			return;
+		}
+
+		if (_waterFrame == state->frameCount) {
+			BindWaterOutput(context, _lastWaterSRV);
+			return;
+		}
+
+		const auto resolution = cs::render::GetRenderResolution();
+		const UINT renderW = resolution.render.width;
+		const UINT renderH = resolution.render.height;
+		const UINT traceW = _allocHalfRes ? ((renderW + 1u) >> 1u) : renderW;
+		const UINT traceH = _allocHalfRes ? ((renderH + 1u) >> 1u) : renderH;
+		if (!renderW || !renderH || !traceW || !traceH)
+			return;
+
+		const auto camera = cs::engine::GetCapturedWorldCameraRecord(cs::engine::GetFrameCount());
+		// Read BSWATER_SSLR_RAY targets (kSSRPrepass = packed damped normal XY, kSSRDepth = -ndcDepth) directly
+		// instead of kSSR so forward water SSR stays 100% immune when standalone Upscaling.dll overrides ISSSLRRaytracing.
+		auto* waterNormal = cs::engine::GetRenderTargetSRV(RT::kSSRPrepass);
+		auto* waterDepth = cs::engine::GetRenderTargetSRV(RT::kSSRDepth);
+		auto* mainColor = cs::engine::GetRenderTargetSRV(RT::kMain);
+		if (!camera || !waterNormal || !waterDepth || !mainColor || !cs::render::IsSharedDataReady()) {
+			const float clearZero[4]{ 0.0f, 0.0f, 0.0f, 0.0f };
+			context->ClearUnorderedAccessViewFloat(_waterOut->uav.get(), clearZero);
+			BindWaterOutput(context, _waterOut->srv.get());
+			return;
+		}
+
+		try {
+			cs::engine::ComputeOMScope scope(context, 5, 1, 1, 1);
+			cs::render::ScopedComputeSharedDataBinding substrate(context);
+
+			ID3D11SamplerState* linearClamp = cs::render::GetLinearClampSampler();
+			context->CSSetSamplers(0, 1, &linearClamp);
+			auto* cb = _constants->CB();
+			context->CSSetConstantBuffers(0, 1, &cb);
+
+			ssr::Constants data{};
+			FillBaseConstants(data, *camera, renderW, renderH, traceW, traceH, state->frameCount);
+			_constants->Update(data);
+
+			ComputePasses pass(context);
+			pass.Run(
+				_shaders.waterTrace.get(),
+				{ waterNormal, waterDepth, _hizDepth.texture->srv.get(), mainColor, _noise.get() },
+				{ _waterRaw->uav.get() },
+				traceW, traceH, 8, "SSR::WaterTrace");
+
+			ID3D11ShaderResourceView* waterSRV = _waterRaw->srv.get();
+			if (_settings.SpatialDenoise) {
+				pass.Run(
+					_shaders.waterDenoise.get(),
+					{ nullptr, waterDepth, nullptr, _waterRaw->srv.get() },
+					{ _waterOut->uav.get() },
+					traceW, traceH, 8, "SSR::WaterDenoise");
+				waterSRV = _waterOut->srv.get();
+			}
+
+			_waterFrame = state->frameCount;
+			_waterProduced.store(true, std::memory_order_relaxed);
+			BindWaterOutput(context, waterSRV);
+		} catch (const std::exception& e) {
+			CS_LOG_EVERY_MS(L, 2000, spdlog::level::err, "SSR water pass failed: {}", e.what());
+		}
+	}
+
+	void ScreenSpaceReflections::OnPreImagespace()
+	{
+		auto* context = cs::engine::GetImmediateContext();
+		auto* state = cs::engine::GetGraphicsState();
+		if (!_registrationsReady.load(std::memory_order_acquire) || !context || !state)
+			return;
+
+		if (!IsEnabled() || !IsInjectionOperational() ||
+			!_shadersReady.load(std::memory_order_acquire) || !_resourcesReady.load(std::memory_order_acquire) ||
+			_deferredFrame != state->frameCount) {
+			return;
+		}
+		// Keep the last real HDR scene pyramid frozen while DebugView overwrites kMain in DFComposite;
+		// otherwise DebugView 1/2 (mostly black reflection buffers) feeds back into PrevSceneColor in 2 frames.
+		if (_settings.DebugView != 0u && _prevSceneValid) {
+			return;
+		}
+
+		const auto resolution = cs::render::GetRenderResolution();
+		const UINT renderW = resolution.render.width;
+		const UINT renderH = resolution.render.height;
+		const auto camera = cs::engine::GetCapturedWorldCameraRecord(cs::engine::GetFrameCount());
+		auto* mainColor = cs::engine::GetRenderTargetSRV(RT::kMain);
+		auto* canonicalDepth = cs::render::GetCanonicalSceneDepthSRV();
+		if (!renderW || !renderH || !camera || !mainColor || !canonicalDepth || !cs::render::IsSharedDataReady())
+			return;
+
+		try {
+			cs::engine::ComputeOMScope scope(context, 2, 6, 1, 0);
+			cs::render::ScopedComputeSharedDataBinding substrate(context);
+
+			auto* cb = _constants->CB();
+			context->CSSetConstantBuffers(0, 1, &cb);
+
+			const UINT traceW = _allocHalfRes ? ((renderW + 1u) >> 1u) : renderW;
+			const UINT traceH = _allocHalfRes ? ((renderH + 1u) >> 1u) : renderH;
+			ssr::Constants data{};
+			FillBaseConstants(data, *camera, renderW, renderH, traceW, traceH, state->frameCount);
+			data.PassDims[0] = _colorAllocWidth;
+			data.PassDims[1] = _colorAllocHeight;
+			_constants->Update(data);
+
+			ComputePasses pass(context);
+			pass.Run(
+				_shaders.colorMip03.get(),
+				{ mainColor, canonicalDepth },
+				{ _prevSceneColor.uavs[0].get(), _prevSceneColor.uavs[1].get(),
+					_prevSceneColor.uavs[2].get(), _prevSceneColor.uavs[3].get(),
+					_prevColorMip3Staging->uav.get(), _prevLinearDepth->uav.get() },
+				_colorAllocWidth, _colorAllocHeight, 8, "SSR::ColorPyramid03");
+
+			data.PassDims[0] = _colorAllocWidth >> 3u;
+			data.PassDims[1] = _colorAllocHeight >> 3u;
+			_constants->Update(data);
+			pass.Run(
+				_shaders.colorMip45.get(),
+				{ _prevColorMip3Staging->srv.get() },
+				{ _prevSceneColor.uavs[4].get(), _prevSceneColor.uavs[5].get() },
+				_colorAllocWidth >> 3u, _colorAllocHeight >> 3u, 8, "SSR::ColorPyramid45");
+
+			// Snapshot Frame N matrices & active viewport for Frame N+1 disocclusion and virtual-hit reprojection.
+			TransposeMatrix(_prevView, camera->View);
+			TransposeMatrix(_prevViewProj, camera->ViewProjection);
+			_prevPosAdjust = camera->PosAdjust;
+			_prevRenderWidth = renderW;
+			_prevRenderHeight = renderH;
+			_prevSceneValid = true;
+		} catch (const std::exception& e) {
+			_prevSceneValid = false;
+			CS_LOG_EVERY_MS(L, 2000, spdlog::level::err, "SSR scene color snapshot failed: {}", e.what());
+		}
+	}
+
+	std::span<const FeatureDebugView> ScreenSpaceReflections::GetDebugViews() const noexcept
+	{
+		static constexpr std::array views{
+			FeatureDebugView{
+				.id = "deferred_ssr",
+				.label = "Deferred SSR preview",
+				.kind = FeatureDebugViewKind::kTexturePreview,
+				.textureProvider = [](const Feature& a_feature) {
+					return static_cast<const ScreenSpaceReflections&>(a_feature)
+			            .GetPreviewTexture(PreviewMode::kDeferred);
+				} },
+			FeatureDebugView{
+				.id = "water_ssr",
+				.label = "Water SSR preview",
+				.kind = FeatureDebugViewKind::kTexturePreview,
+				.textureProvider = [](const Feature& a_feature) {
+					return static_cast<const ScreenSpaceReflections&>(a_feature)
+			            .GetPreviewTexture(PreviewMode::kWater);
+				} },
+			FeatureDebugView{
+				.id = "hiz_depth",
+				.label = "Conservative Hi-Z preview",
+				.kind = FeatureDebugViewKind::kTexturePreview,
+				.textureProvider = [](const Feature& a_feature) {
+					return static_cast<const ScreenSpaceReflections&>(a_feature)
+			            .GetPreviewTexture(PreviewMode::kHiZ);
+				} }
+		};
+		return views;
+	}
+
+	void ScreenSpaceReflections::SetDebugView(std::string_view a_view) noexcept
+	{
+		PreviewMode mode = PreviewMode::kOff;
+		if (a_view == "deferred_ssr")
+			mode = PreviewMode::kDeferred;
+		else if (a_view == "water_ssr")
+			mode = PreviewMode::kWater;
+		else if (a_view == "hiz_depth")
+			mode = PreviewMode::kHiZ;
+		_previewMode.store(mode, std::memory_order_release);
+	}
+
+	FeatureDebugTexture ScreenSpaceReflections::GetPreviewTexture(PreviewMode a_mode) const
+	{
+		FeatureDebugTexture result{ .unavailableText = "SSR buffer not allocated." };
+		if (_previewMode.load(std::memory_order_acquire) != a_mode || !_resourcesReady.load(std::memory_order_acquire))
+			return result;
+
+		switch (a_mode) {
+		case PreviewMode::kDeferred:
+			if (_lastDeferredSRV) {
+				result.texture = _lastDeferredSRV;
+				result.width = _traceAllocWidth;
+				result.height = _traceAllocHeight;
+			}
+			break;
+		case PreviewMode::kWater:
+			if (_lastWaterSRV) {
+				result.texture = _lastWaterSRV;
+				result.width = _traceAllocWidth;
+				result.height = _traceAllocHeight;
+			}
+			break;
+		case PreviewMode::kHiZ:
+			if (_hizDepth.texture && _hizDepth.texture->srv) {
+				result.texture = _hizDepth.texture->srv.get();
+				result.width = _hizAllocWidth;
+				result.height = _hizAllocHeight;
+			}
+			break;
+		default:
+			break;
+		}
+		return result;
+	}
+
+	void ScreenSpaceReflections::CollectTelemetry(cs::telemetry::Sink& a_sink) const
+	{
+		a_sink
+			.Field("shaders_ready", _shadersReady.load(std::memory_order_acquire))
+			.Field("resources_ready", _resourcesReady.load(std::memory_order_acquire))
+			.Field("failed", _failed.load(std::memory_order_acquire))
+			.Field("deferred_produced", _deferredProduced.load(std::memory_order_relaxed))
+			.Field("water_produced", _waterProduced.load(std::memory_order_relaxed))
+			.Field("half_res", _allocHalfRes)
+			.Field("prev_scene_valid", _prevSceneValid)
+			.Field("history_valid", _historyValid)
+			.Field("reset_count", static_cast<std::int64_t>(_resetCount.load(std::memory_order_relaxed)))
+			.Dimensions("trace", _traceAllocWidth, _traceAllocHeight)
+			.Dimensions("hiz", _hizAllocWidth, _hizAllocHeight);
+	}
+
+	void ScreenSpaceReflections::DrawSettings()
+	{
+		settings::SettingsEdit edit{ *this };
+		const auto field = edit.Bind(_live);
+
+		if (const ui::Section section{ "ssr-quality", "Quality & Scope" }; section) {
+			dmui::ui::BeginDisabled(!IsSwitchedOn());
+			static const std::array resolutions{
+				dmui::ChoiceOption<std::uint32_t>{ 0u, "Half (Bilateral Upsample)", "half" },
+				dmui::ChoiceOption<std::uint32_t>{ 1u, "Full", "full" }
+			};
+			field.Choice(&Settings::Resolution, resolutions,
+				{ .label = "Trace resolution", .help = "Half resolution with depth-bilateral upsampling is recommended at 4K." });
+			field(&Settings::MaxSteps, { .label = "Max Hi-Z steps" });
+			field(&Settings::WaterSSR, { .label = "Forward water SSR" });
+			field(&Settings::ExtendToSmoothSurfaces, { .label = "Extend to unmarked smooth surfaces (Phase 2B)" });
+			dmui::ui::EndDisabled();
+		}
+
+		if (const ui::Section section{ "ssr-raymarch", "Raymarch & Material" }; section) {
+			dmui::ui::BeginDisabled(!IsSwitchedOn());
+			field(&Settings::MaxRoughness, { .label = "Max roughness", .format = "%.2f" });
+			field(&Settings::RoughnessBias, { .label = "GGX tail bias", .format = "%.2f" });
+			field(&Settings::ThicknessBase, { .label = "Base thickness (m)", .format = "%.2f m" });
+			field(&Settings::ThicknessSlope, { .label = "Distance thickness slope", .format = "%.2f" });
+			field(&Settings::EdgeFadeX, { .label = "Horizontal edge fade", .format = "%.2f" });
+			field(&Settings::EdgeFadeY, { .label = "Vertical edge fade", .format = "%.2f" });
+			dmui::ui::EndDisabled();
+		}
+
+		if (const ui::Section section{ "ssr-denoise", "Denoising & Diagnostics" }; section) {
+			dmui::ui::BeginDisabled(!IsSwitchedOn());
+			field(&Settings::TemporalStability, { .label = "Temporal stability", .format = "%.2f" });
+			field(&Settings::SpatialDenoise, { .label = "Roughness-adaptive A-Trous denoise" });
+			static const std::array debugViews{
+				dmui::ChoiceOption<std::uint32_t>{ 0u, "Off", "off" },
+				dmui::ChoiceOption<std::uint32_t>{ 1u, "Final Reflection", "final" },
+				dmui::ChoiceOption<std::uint32_t>{ 2u, "Raw 1-spp Trace", "raw" },
+				dmui::ChoiceOption<std::uint32_t>{ 3u, "Hit Confidence", "confidence" },
+				dmui::ChoiceOption<std::uint32_t>{ 4u, "Conservative Hi-Z Mip 3", "hiz" },
+				dmui::ChoiceOption<std::uint32_t>{ 5u, "Temporal Accumulation", "temporal" },
+				dmui::ChoiceOption<std::uint32_t>{ 6u, "Roughness & Mask", "roughness" }
+			};
+			field.Choice(&Settings::DebugView, debugViews, { .label = "Diagnostic view" });
+			dmui::ui::EndDisabled();
+		}
+	}
+}

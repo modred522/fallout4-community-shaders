@@ -38,7 +38,7 @@ namespace FO4SharedData
 		uint VanillaPBREnableEyeSpecialHandling;
 		uint VanillaPBRSplitMode;
 		uint VanillaPBRLiveEnvironment;
-		uint pad2;
+		uint EnabledScreenSpaceReflections;
 		// Skin feature (class 5); layout in SharedDataLayout.h.
 		float4 SkinParams0;
 		float4 SkinParams1;

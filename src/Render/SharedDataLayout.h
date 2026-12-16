@@ -118,7 +118,9 @@ namespace cs::render
 		float VanillaPBRSplitPosition = 0.5f;
 		std::uint32_t VanillaPBREnableEyeSpecialHandling = 0;
 		std::uint32_t VanillaPBRSplitMode = 0, VanillaPBRLiveEnvironment = 0;
-		std::uint32_t pad2 = 0;
+		// ScreenSpaceReflections feature bitmask: bit 0 deferred SSR, bit 1 water SSR, bit 2 extend to unmarked smooth
+		// surfaces, bit 3 deferred half-resolution buffer, bit 4 fullscreen debug view in t46.
+		std::uint32_t EnabledScreenSpaceReflections = 0;
 		// Skin feature (class 5 pixels), written by SubsurfaceScattering ("Skin").
 		// SkinParams0: enabled, specular model (0 native, 1 GGX dual lobe, 2 native dual lobe), rim lobe scale, single albedo.
 		// SkinParams1: GGX F0, sharp lobe roughness scale, broad lobe roughness scale, broad lobe share.
@@ -191,7 +193,7 @@ namespace cs::render
 	static_assert(offsetof(FO4SharedDataCB, VanillaPBREnableEyeSpecialHandling) == 192);
 	static_assert(offsetof(FO4SharedDataCB, VanillaPBRSplitMode) == 196);
 	static_assert(offsetof(FO4SharedDataCB, VanillaPBRLiveEnvironment) == 200);
-	static_assert(offsetof(FO4SharedDataCB, pad2) == 204);
+	static_assert(offsetof(FO4SharedDataCB, EnabledScreenSpaceReflections) == 204);
 	static_assert(offsetof(FO4SharedDataCB, SkinParams0) == 208);
 	static_assert(offsetof(FO4SharedDataCB, SkinParams1) == 224);
 	static_assert(offsetof(FO4SharedDataCB, SkinParams2) == 240);

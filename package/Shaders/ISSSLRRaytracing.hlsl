@@ -3,7 +3,7 @@
 #include "FO4/ImageSpaceVS.hlsli"
 
 #ifdef PSHADER
-#	ifdef DYNAMIC_CUBEMAPS
+#	if defined(DYNAMIC_CUBEMAPS) || defined(SCREEN_SPACE_REFLECTIONS)
 #		include "FO4/FO4ShaderData.hlsli"
 #	endif
 
@@ -246,6 +246,20 @@ namespace WaterReflections
 
 float4 main(PS_INPUT input) : SV_Target0
 {
+#	ifdef SCREEN_SPACE_REFLECTIONS
+	// Deferred SSR runs in ScreenSpaceReflections::TraceCS (PreDeferredComposite) and forward water SSR reads
+	// BSWATER_SSLR_RAY targets (kSSRPrepass + kSSRDepth) directly at PostForwardSky; early out cleanly here.
+	const uint ssrFlags = FO4SharedData::EnabledScreenSpaceReflections;
+	[branch] if ((ssrFlags & 3u) == 3u)
+	{
+		return 0.0;
+	}
+	[branch] if ((ssrFlags & 1u) != 0u)
+	{
+		if (SSRDepth.SampleLevel(SSRDepthSampler, input.TexCoord, 0).x >= 0.0)
+			return 0.0;
+	}
+#	endif
 #	ifdef DYNAMIC_CUBEMAPS
 	// FO4 stock enables SSR without DC, so read DC's live setting instead of upstream's compile-time ENABLESSR.
 	if (FO4SharedData::EnabledDynamicCubemaps != 0 && FO4SharedData::EnabledSSR == 0)

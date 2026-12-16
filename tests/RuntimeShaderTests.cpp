@@ -135,6 +135,17 @@ namespace
 			// The shader's sample count is a scaled runtime value; compile its bounds.
 			{ "ScreenSpaceShadows/RaymarchCS.hlsl", "cs_5_0", { { "TERRAIN_BLENDING", "" } }, { { { { "SAMPLE_COUNT", "8" } }, { { "SAMPLE_COUNT", "480" } } } } },
 
+			{ "FO4/ScreenSpaceReflections/HiZBuildCS.hlsl", "cs_5_0", {}, {}, "CS_HiZBuild03" },
+			{ "FO4/ScreenSpaceReflections/HiZBuildCS.hlsl", "cs_5_0", {}, {}, "CS_HiZBuild46" },
+			{ "FO4/ScreenSpaceReflections/SceneColorPyramidCS.hlsl", "cs_5_0", {}, {}, "CS_ColorMip03" },
+			{ "FO4/ScreenSpaceReflections/SceneColorPyramidCS.hlsl", "cs_5_0", {}, {}, "CS_ColorMip45" },
+			{ "FO4/ScreenSpaceReflections/TraceCS.hlsl" },
+			{ "FO4/ScreenSpaceReflections/TemporalResolveCS.hlsl" },
+			{ "FO4/ScreenSpaceReflections/SpatialDenoiseCS.hlsl" },
+			{ "FO4/ScreenSpaceReflections/WaterTraceCS.hlsl", "cs_5_0", {}, {}, "CS_WaterTrace" },
+			{ "FO4/ScreenSpaceReflections/WaterTraceCS.hlsl", "cs_5_0", {}, {}, "CS_WaterDenoise" },
+			{ "FO4/ScreenSpaceReflections/DebugCS.hlsl" },
+
 			{ "Skylighting/UpdateProbesCS.hlsl", "cs_5_0", { { "SKYLIGHTING_SUN_CASCADES", cs::engine::kSunCascadesDefine } } },
 			{ "FO4/Skylighting/DebugCS.hlsl", "cs_5_0", {}, { Toggle("SKYLIGHTING_UP_VISIBILITY", "1") } },
 

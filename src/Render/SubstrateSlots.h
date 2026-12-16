@@ -113,6 +113,10 @@ namespace cs::render
 	inline constexpr SlotBlock kSkinRegionSlot{ SlotKind::kTexture, kSlotPixel, true, 73, { "SkinRegionA", "SkinRegionB" } };
 	inline constexpr SlotBlock kScreenSpaceShadowsMaskSlot{ SlotKind::kTexture, kSlotPixel, true, 45,
 		{ "ScreenSpaceShadowsTexture" } };
+	inline constexpr SlotBlock kScreenSpaceReflectionsDeferredSlot{ SlotKind::kTexture, kSlotPixel, true, 46,
+		{ "SSRDeferredTexture" } };
+	inline constexpr SlotBlock kScreenSpaceReflectionsWaterSlot{ SlotKind::kTexture, kSlotPixel, true, 47,
+		{ "SSRWaterTexture" } };
 	inline constexpr SlotBlock kTerrainBlendingObjectDepthSlot{ SlotKind::kTexture, kSlotPixel, true, 55,
 		{ "TerrainBlendingMaskTexture" } };
 	inline constexpr SlotBlock kTerrainBlendingReplaySlot{ SlotKind::kConstantBuffer, kSlotPixel, false, 8,
@@ -174,6 +178,7 @@ namespace cs::render
 		&kCloudOverlayConstantsSlot, &kDynamicCubemapsSlot, &kDynamicCubemapsCompositionSlot,
 		&kParallaxShadowSlot, &kLlfStrictSlot, &kLlfRasterSlot, &kLlfForwardSlot, &kLlfLocalShadowSlot,
 		&kSsgiCompositionSlot, &kSsgiSpecularSlot, &kSssConsumerSlot, &kSkinShadingSlot, &kSkinMicroSlot, &kSkinRegionSlot, &kScreenSpaceShadowsMaskSlot,
+		&kScreenSpaceReflectionsDeferredSlot, &kScreenSpaceReflectionsWaterSlot,
 		&kTerrainBlendingObjectDepthSlot, &kTerrainBlendingReplaySlot, &kVanillaPbrLiveLODSlot,
 		&kVanillaPbrAuthoredCubeSlot, &kVolumetricShadowsMapSlot, &kVolumetricShadowsLightsSlot,
 		&kWaterCausticsSlot, &kWaterCausticsSamplerSlot, &kPostProcessTonemapSlot, &kPostProcessLocalExposureSlot, &kPostProcessGlareSlot, &kAtmosphereSkySlot, &kAtmosphereFroxelSlot, &kAtmosphereCloudSlot, &kAtmosphereShaftsSlot, &kPostProcessConstantsSlot, &kIblSHSlot, &kSsgiConsumerSlot,

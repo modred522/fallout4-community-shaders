@@ -14,6 +14,7 @@
 #include "Render/TemporalRenderSettings.h"
 #include "RenderDocSettings.h"
 #include "ScreenSpaceGISettings.h"
+#include "ScreenSpaceReflectionsSettings.h"
 #include "ScreenSpaceShadowsSettings.h"
 #include "ScreenshotSettings.h"
 #include "Settings/FeatureConfig.h"
@@ -69,6 +70,7 @@ namespace
 			std::pair{ "WaterEffects", SchemaView{} },
 			std::pair{ "UnifiedWater", SchemaView{} },
 			std::pair{ "WetnessEffects", MakeSchemaView(wetness::kSchema) },
+			std::pair{ "ScreenSpaceReflections", MakeSchemaView(ssr_settings::kSchema) },
 			std::pair{ "ScreenSpaceShadows", MakeSchemaView(sss_settings::kSchema) },
 			std::pair{ "TerrainShadows", SchemaView{} },
 			std::pair{ "SkySync", MakeSchemaView(sky_sync::kSchema) },

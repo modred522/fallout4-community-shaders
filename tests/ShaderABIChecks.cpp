@@ -13,6 +13,7 @@
 #include "Render/SharedDataLayout.h"
 #include "Render/SubstrateSlots.h"
 #include "ScreenSpaceGIConstants.h"
+#include "ScreenSpaceReflectionsConstants.h"
 #include "ShaderTestCache.h"
 #include "SubsurfaceScatteringConstants.h"
 #include "Utils/ShaderSamplerBindings.h"
@@ -308,7 +309,7 @@ namespace
 			ABI(FO4SharedDataCB, VanillaPBRBaseF0Multiplier), ABI(FO4SharedDataCB, VanillaPBRMinF0),
 			ABI(FO4SharedDataCB, VanillaPBRSplitScreen), ABI(FO4SharedDataCB, VanillaPBRSplitPosition),
 			ABI(FO4SharedDataCB, VanillaPBREnableEyeSpecialHandling), ABI(FO4SharedDataCB, VanillaPBRSplitMode),
-			ABI(FO4SharedDataCB, VanillaPBRLiveEnvironment), ABI(FO4SharedDataCB, pad2),
+			ABI(FO4SharedDataCB, VanillaPBRLiveEnvironment), ABI(FO4SharedDataCB, EnabledScreenSpaceReflections),
 			ABI(FO4SharedDataCB, SkinParams0), ABI(FO4SharedDataCB, SkinParams1),
 			ABI(FO4SharedDataCB, SkinParams2), ABI(FO4SharedDataCB, SkinParams3),
 			ABI(FO4SharedDataCB, SkinParams4), ABI(FO4SharedDataCB, SkinParams5), ABI(FO4SharedDataCB, SkinParams6), ABI(FO4SharedDataCB, SkinParams7), ABI(FO4SharedDataCB, SkinParams8), ABI(FO4SharedDataCB, SkinParams9), ABI(FO4SharedDataCB, SkinParams10),
@@ -908,6 +909,51 @@ namespace
 		return CheckPassBuffer(surfaceWetPath, a_root, "ps_5_0", "PS_SurfaceWetness",
 			{ { "FO4CS_SUBSTRATE", "1" }, { "SURFACE_WETNESS_PS", "1" } }, "SurfaceWetnessCB", 0, sizeof(SurfaceWetnessConstants), surfaceWet);
 	}
+
+	std::string VerifyScreenSpaceReflectionsABI(const std::filesystem::path& a_root)
+	{
+		using namespace cs::features::ssr;
+		const ABIField fields[]{
+			ABI(Constants, RenderDim),
+			ABI(Constants, TraceDim),
+			ABI(Constants, HiZInfo),
+			ABI(Constants, PrevColorInfo),
+			ABI(Constants, RayParams),
+			ABI(Constants, FilterParams),
+			ABI(Constants, Control),
+			ABI(Constants, PrevView),
+			ABI(Constants, PrevViewProj),
+			ABI(Constants, CameraDelta),
+			ABI(Constants, PassDims)
+		};
+		if (auto error = CheckPassBuffer(a_root / "FO4/ScreenSpaceReflections/TraceCS.hlsl", a_root, "cs_5_0", "main",
+				{ { "FO4CS_SUBSTRATE", "1" } }, "SSRConstants", 0, sizeof(Constants), fields);
+			!error.empty())
+			return "TraceCS: " + error;
+		if (auto error = CheckPassBuffer(a_root / "FO4/ScreenSpaceReflections/WaterTraceCS.hlsl", a_root, "cs_5_0", "CS_WaterTrace",
+				{ { "FO4CS_SUBSTRATE", "1" } }, "SSRConstants", 0, sizeof(Constants), fields);
+			!error.empty())
+			return "WaterTraceCS: " + error;
+
+		std::string error;
+		const auto composite = Reflect(a_root, "DFComposite.hlsl",
+			{ { "FO4CS_SUBSTRATE", "1" }, { "BSDFCOMPOSITE_PS_AMBIENT_IBL_CB47_FAMILY", "1" }, { "SCREEN_SPACE_REFLECTIONS", "1" } },
+			"ps_5_0", error);
+		if (!composite)
+			return error;
+		if (BindPoint(composite.Get(), "ScreenSpaceReflections::SSRDeferredTexture") != cs::render::kScreenSpaceReflectionsDeferredSlot)
+			return "DFComposite: SSRDeferredTexture ABI slot mismatch";
+
+		const auto water = Reflect(a_root, "Water.hlsl",
+			{ { "FO4CS_SUBSTRATE", "1" }, { "BSWATER_PIXEL_SHADER", "1" }, { "PSHADER", "1" }, { "WATER", "1" },
+				{ "REFLECTIONS", "1" }, { "SSLR", "1" }, { "SCREEN_SPACE_REFLECTIONS", "1" } },
+			"ps_5_0", error);
+		if (!water)
+			return error;
+		if (BindPoint(water.Get(), "ScreenSpaceReflections::SSRWaterTexture") != cs::render::kScreenSpaceReflectionsWaterSlot)
+			return "Water: SSRWaterTexture ABI slot mismatch";
+		return {};
+	}
 #undef ABI
 #undef ABI_AS
 }
@@ -918,6 +964,8 @@ std::string VerifyShaderABI(const std::filesystem::path& a_root)
 		return "substrate ABI: " + error;
 	if (auto error = VerifySSGIABI(a_root); !error.empty())
 		return "SSGI ABI: " + error;
+	if (auto error = VerifyScreenSpaceReflectionsABI(a_root); !error.empty())
+		return "Screen Space Reflections ABI: " + error;
 	if (auto error = VerifySubsurfaceScatteringABI(a_root); !error.empty())
 		return "Subsurface Scattering ABI: " + error;
 	if (auto error = VerifyLightLimitFixABI(a_root); !error.empty())

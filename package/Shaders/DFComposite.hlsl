@@ -37,6 +37,9 @@ float SkinSpecularOcclusion(float2 pixel, float3 normalView, float3 positionView
 #ifdef DYNAMIC_CUBEMAPS
 #	include "FO4/DynamicCubemaps/Composite.hlsli"
 #endif
+#ifdef SCREEN_SPACE_REFLECTIONS
+#	include "FO4/ScreenSpaceReflectionsConsumer.hlsli"
+#endif
 
 float3 AuthoredEnvironment(TextureCubeArray<float4> probe, SamplerState probeSampler, float3 direction, float lod,
 	float slice, float rain)
@@ -61,6 +64,8 @@ namespace VanillaPBR
 
 	static bool LiveEnvironmentUsed = false;
 	static bool WaterSurfaceUsed = false;
+	static float2 LivePixelPosition = 0.0;
+	static float3 LiveEnvironmentScale = 1.0;
 	static float3 LiveAmbient = 0.0;
 	static float LiveNdotV = 1.0;
 	static float LiveRoughness = 1.0;
@@ -70,6 +75,7 @@ namespace VanillaPBR
 	void PrepareLiveReflection(float2 pixelPosition, float3 viewPosition, float3 normalView, float gloss,
 		float materialClass)
 	{
+		LivePixelPosition = pixelPosition;
 		FO4_AMBIENT_SKYLIGHTING_SET(pixelPosition, viewPosition, normalView);
 		float3 normalWS = normalize(FrameBuffer::ViewToWorld(normalView, false));
 		LiveAmbient = FO4Ambient::Diffuse(FO4SharedData::GetAmbientLinear(normalWS), normalView);
@@ -97,6 +103,25 @@ namespace VanillaPBR
 	float3 LiveReflection(float3 environment, float4 rawLitScene, float sslrWeightScale, float sslrAlphaScale,
 		float3 nativeLight, float nativeAO, float waterSsrMask)
 	{
+#	ifdef SCREEN_SPACE_REFLECTIONS
+		[branch] if (ScreenSpaceReflections::IsDeferredActive())
+		{
+			const float4 ssr = ScreenSpaceReflections::SampleDeferred(LivePixelPosition);
+			const float ao = nativeAO * LiveScreenVisibility;
+			const float specAO = SpecularAOLagarde(LiveNdotV, ao, LiveRoughness);
+			[branch] if (WaterSurfaceUsed)
+			{
+				const float ssrScale = saturate(waterSsrMask);
+				const float ssrAlpha = saturate(ssr.w) * ssrScale;
+				return environment * specAO * (1.0 - ssrAlpha) + max(0.0, ssr.rgb) * ssrScale;
+			}
+			// Energy-continuous non-water SSR: matches TryLiveEnvironment's exact (probeLum/liveLum)*hue*min(LiveAmbient, nativeLight)
+			// unit without double-multiplying direct sun or over-darkening occluded local hits with specAO.
+			const float ssrConf = saturate(ssr.w);
+			const float3 ssrMatched = max(0.0, ssr.rgb) * LiveEnvironmentScale * min(LiveAmbient, nativeLight);
+			return environment * LiveReflectionWeight(nativeLight, nativeAO) * (1.0 - ssrConf) + ssrMatched;
+		}
+#	endif
 		[branch] if (WaterSurfaceUsed)
 		{
 			const float ao = nativeAO * LiveScreenVisibility;
@@ -112,6 +137,63 @@ namespace VanillaPBR
 		return lerp(environment * LiveReflectionWeight(nativeLight, nativeAO),
 			screenReflection * nativeLight * nativeAO, screenWeight);
 	}
+
+#	ifdef SCREEN_SPACE_REFLECTIONS
+	float3 LiveReflectionWithSSR(float3 environment, float3 nativeLight, float nativeAO, bool screenSpaceOccluded = false)
+	{
+		const float3 fallback = environment * LiveReflectionWeight(nativeLight, nativeAO, screenSpaceOccluded);
+		[branch] if (!ScreenSpaceReflections::IsDeferredActive()) return fallback;
+		const float4 ssr = ScreenSpaceReflections::SampleDeferred(LivePixelPosition);
+		const float ssrConf = saturate(ssr.w);
+		[branch] if (WaterSurfaceUsed) return fallback * (1.0 - ssrConf) + max(0.0, ssr.rgb);
+		const float3 ssrMatched = max(0.0, ssr.rgb) * LiveEnvironmentScale * min(LiveAmbient, nativeLight);
+		return fallback * (1.0 - ssrConf) + ssrMatched;
+	}
+
+	// Phase 2B opt-in: physical reflections for smooth surfaces lacking an authored .bgsm envmap.
+	float3 ExtendedSmoothReflection(float2 pixelPosition, float3 viewPosition, float3 normalView,
+		float gloss, float specIntensity, float materialClass, float nativeAO, SamplerState probeSampler)
+	{
+		if (!ScreenSpaceReflections::IsDeferredActive() || !ScreenSpaceReflections::IsExtendSmoothActive())
+			return 0.0;
+		if (!IsEligible(materialClass) || IsEye(materialClass))
+			return 0.0;
+		const float roughness = Roughness(gloss, false, 0.0, materialClass);
+		if (roughness >= 0.60)
+			return 0.0;
+		const float roughFade = 1.0 - smoothstep(0.42, 0.60, roughness);
+		const float3 V = normalize(-viewPosition);
+		const float NdotV = saturate(dot(normalView, V));
+		const float f0 = F0(specIntensity);
+		const float envBRDF = ScreenSpaceReflections::EvalEnvBRDF(roughness, NdotV, f0);
+		if (envBRDF * roughFade <= 1e-4)
+			return 0.0;
+
+		const float4 ssr = ScreenSpaceReflections::SampleDeferred(pixelPosition);
+		const float ssrConf = saturate(ssr.w);
+		float3 fallback = 0.0;
+		[branch] if (ssrConf < 0.999 && FO4SharedData::EnabledDynamicCubemaps != 0u)
+		{
+			const float3 reflWS = normalize(FrameBuffer::ViewToWorld(reflect(-V, normalView), false));
+			uint w, h, levels;
+			if (SharedData::InInterior) {
+				DynamicCubemaps::EnvTexture.GetDimensions(0, w, h, levels);
+				if (w > 0u && levels > 0u)
+					fallback = max(0.0, DynamicCubemaps::EnvTexture.SampleLevel(probeSampler, reflWS, roughness * float(levels - 1u)).xyz);
+			} else {
+				DynamicCubemaps::EnvReflectionsTexture.GetDimensions(0, w, h, levels);
+				if (w > 0u && levels > 0u)
+					fallback = max(0.0, DynamicCubemaps::EnvReflectionsTexture.SampleLevel(probeSampler, reflWS, roughness * float(levels - 1u)).xyz);
+			}
+		}
+		float vis = 1.0;
+#		ifdef SSGI
+		vis = ScreenSpaceGI::Visibility(pixelPosition);
+#		endif
+		const float specAO = SpecularAOLagarde(NdotV, nativeAO * vis, roughness);
+		return envBRDF * roughFade * (fallback * specAO * (1.0 - ssrConf) + max(0.0, ssr.rgb));
+	}
+#	endif
 
 	// FO4: live LOD per authored slot (row) and mip, matched to its baked blur.
 	Texture2D<float> LiveLODTexture : register(t42);
@@ -173,7 +255,8 @@ namespace VanillaPBR
 		float probeLuminance = Color::RGBToLuminance(probeAverage);
 		float3 hue = AuthoredHue(probeAverage);
 		// Native weighting multiplies by local light; keep only the live pattern.
-		color = live / liveLuminance * probeLuminance * hue;
+		LiveEnvironmentScale = (probeLuminance / liveLuminance) * hue;
+		color = live * LiveEnvironmentScale;
 		return true;
 	}
 
@@ -493,6 +576,13 @@ PS_OUTPUT main(PS_INPUT input)
 		return output;
 	}
 #	endif
+#	ifdef SCREEN_SPACE_REFLECTIONS
+	float4 ssrDebugColor;
+	if (ScreenSpaceReflections::TryGetDebugColor(input.position.xy, ssrDebugColor)) {
+		output.color = ssrDebugColor;
+		return output;
+	}
+#	endif
 	float3 blurSourceCenter = g_tBlurSource.SampleLevel(g_sBlurSource, uv, 0).xyz;
 	float yTripled = shadingData.y * 3.0;
 	float rough01 = saturate(shadingData.x - 0.3);
@@ -555,6 +645,13 @@ PS_OUTPUT main(PS_INPUT input)
 	float3 iblLitBlend = lerp(iblColor,
 		litRaw.xyz * SSLRParams0.x,
 		litAlpha);
+#	ifdef SCREEN_SPACE_REFLECTIONS
+	[branch] if (ScreenSpaceReflections::IsDeferredActive())
+	{
+		float4 ssrFallback = ScreenSpaceReflections::SampleDeferred(input.position.xy);
+		iblLitBlend = iblColor * (1.0 - saturate(ssrFallback.w)) + max(0.0, ssrFallback.rgb) * SSLRParams0.x;
+	}
+#	endif
 	bool isSkin = (abs(shadingData.z * 255.0 - 5.0) < 0.25);
 	float3 ambientAccum;
 #	if AMBIENT_SUBSURFACE_BLUR
@@ -645,6 +742,24 @@ PS_OUTPUT main(PS_INPUT input)
 		float3 reflection = VanillaPBR::LiveReflection(iblColor, litRaw, SSLRParams0.x, SSLRParams1.z, ambientPairSum, aoFactor, matRaw.x);
 		output.color.xyz = ambientAccum * aoFactor + glossFactor * glossSquaredScaled * reflection;
 	}
+#		ifdef SCREEN_SPACE_REFLECTIONS
+	else if (!hasIBL && !isNearPath && ScreenSpaceReflections::IsExtendSmoothActive())
+	{
+		float2 encExt = FO4GBuffer::UnpackSphereMapXY(g_tGbufferNormal.SampleLevel(g_sGbufferNormal, uv, 0).xy);
+		float encExtDot = dot(encExt, encExt);
+		float3 normalExt = float3(encExt * sqrt(max(1.0 - encExtDot * 0.25, 0.0)), -(1.0 - encExtDot * 0.5));
+#			if defined(OG)
+		float2 snExt = float2(uv.x, 1.0 - uv.y);
+#			else
+		float2 snExt = float2(uv.x * VPOSOffset_row0.z, 1.0 - uv.y * VPOSOffset_row0.w);
+#			endif
+		float4 clipExt = float4(snExt * 2.0 - 1.0, pos.z, 1.0);
+		float4 viewExtH = float4(dot(reprojRow0, clipExt), dot(reprojRow1, clipExt), dot(reprojRow2, clipExt), dot(reprojRow3, clipExt));
+		float3 viewExt = viewExtH.xyz / viewExtH.w;
+		output.color.xyz += VanillaPBR::ExtendedSmoothReflection(
+			input.position.xy, viewExt, normalExt, shadingData.x, shadingData.y, shadingData.z, aoFactor, g_sIBLProbeCube);
+	}
+#		endif
 #	endif
 	output.color.w = 1.0;
 	return output;
@@ -869,6 +984,13 @@ PS_OUTPUT main(PS_INPUT input)
 		return output;
 	}
 #	endif
+#	ifdef SCREEN_SPACE_REFLECTIONS
+	float4 ssrDebugColor;
+	if (ScreenSpaceReflections::TryGetDebugColor(input.position.xy, ssrDebugColor)) {
+		output.color = ssrDebugColor;
+		return output;
+	}
+#	endif
 
 #	if FO4_SKIN_BLUR
 	float3 blurSourceCenter =
@@ -1026,6 +1148,13 @@ PS_OUTPUT main(PS_INPUT input)
 		float litAlpha = min(litScene.w * SSLRParams1.z, 1.0);
 		float3 iblLitBlend = lerp(
 			iblColor, litScene.xyz * SSLRParams0.x, litAlpha);
+#	ifdef SCREEN_SPACE_REFLECTIONS
+		[branch] if (ScreenSpaceReflections::IsDeferredActive())
+		{
+			float4 ssrFallback = ScreenSpaceReflections::SampleDeferred(input.position.xy);
+			iblLitBlend = iblColor * (1.0 - saturate(ssrFallback.w)) + max(0.0, ssrFallback.rgb) * SSLRParams0.x;
+		}
+#	endif
 #	if defined(OG)
 		// OG keeps the leading factors in one register, preserving operand order.
 		float3 modulated =
@@ -1048,6 +1177,16 @@ PS_OUTPUT main(PS_INPUT input)
 			float3 reflection = VanillaPBR::LiveReflection(iblColor, litScene, SSLRParams0.x, SSLRParams1.z, ambientPair, ao, material.x);
 			aoColor = ambientAccum * ao + glossFactor * glossSquaredScaled * reflection;
 		}
+#		ifdef SCREEN_SPACE_REFLECTIONS
+		else if (!hasIbl && !isNearPath && ScreenSpaceReflections::IsExtendSmoothActive())
+		{
+			float2 encExt = FO4GBuffer::UnpackSphereMapXY(g_tGbufferNormal.SampleLevel(g_sGbufferNormal, uv, 0).xy);
+			float encExtDot = dot(encExt, encExt);
+			float3 normalExt = float3(encExt * sqrt(max(1.0 - encExtDot * 0.25, 0.0)), -(1.0 - encExtDot * 0.5));
+			aoColor += VanillaPBR::ExtendedSmoothReflection(
+				input.position.xy, positionView, normalExt, shadingData.x, shadingData.y, shadingData.z, ao, g_sIblProbeCube);
+		}
+#		endif
 #	endif
 
 		float fogPlaneDistance =
@@ -1304,8 +1443,13 @@ float3 composeAmbient(float2 coordinate, float3 directLighting, float glossFacto
 #		else
 		float liveMask = outputMask;
 #		endif
+#		ifdef SCREEN_SPACE_REFLECTIONS
+		color = centerColor * liveMask +
+		        glossFactor * gloss * VanillaPBR::LiveReflectionWithSSR(environment, directLighting, liveMask);
+#		else
 		color = centerColor * liveMask +
 		        environment * glossFactor * gloss * VanillaPBR::LiveReflectionWeight(directLighting, liveMask);
+#		endif
 	}
 #	endif
 	return color;
@@ -1372,6 +1516,12 @@ float4 main(float4 position : SV_POSITION) : SV_Target0
 	float4 skylightingDebugColor;
 	if (Skylighting::TryGetDebugColor(position.xy, skylightingDebugColor)) {
 		return skylightingDebugColor;
+	}
+#	endif
+#	ifdef SCREEN_SPACE_REFLECTIONS
+	float4 ssrDebugColor;
+	if (ScreenSpaceReflections::TryGetDebugColor(position.xy, ssrDebugColor)) {
+		return ssrDebugColor;
 	}
 #	endif
 
@@ -1660,6 +1810,12 @@ float4 main(float4 svpos : SV_POSITION) : SV_Target
 		return skylightingDebugColor;
 	}
 #	endif
+#	ifdef SCREEN_SPACE_REFLECTIONS
+	float4 ssrDebugColor;
+	if (ScreenSpaceReflections::TryGetDebugColor(svpos.xy, ssrDebugColor)) {
+		return ssrDebugColor;
+	}
+#	endif
 
 #	if defined(VANILLA_PBR) && defined(DYNAMIC_CUBEMAPS)
 	float2 prm = TexParam.Load(int3(svpos.xy, 0)).yz;
@@ -1730,10 +1886,21 @@ float4 main(float4 svpos : SV_POSITION) : SV_Target
 		col = col * mask;
 #	endif
 #	if defined(VANILLA_PBR) && defined(DYNAMIC_CUBEMAPS)
-#		if OUTPUTMASK
-		col += liveReflection * VanillaPBR::LiveReflectionWeight(b3, mask);
+#		ifdef SCREEN_SPACE_REFLECTIONS
+		[branch] if (VanillaPBR::LiveEnvironmentUsed)
+		{
+#			if OUTPUTMASK
+			col += k * g2 * VanillaPBR::LiveReflectionWithSSR(cube, b3, mask);
+#			else
+			col += k * g2 * VanillaPBR::LiveReflectionWithSSR(cube, b3, 1.0);
+#			endif
+		}
 #		else
+#			if OUTPUTMASK
+		col += liveReflection * VanillaPBR::LiveReflectionWeight(b3, mask);
+#			else
 		col += liveReflection * VanillaPBR::LiveReflectionWeight(b3, 1.0);
+#			endif
 #		endif
 #	endif
 
@@ -2758,6 +2925,12 @@ float4 main(PSInput input) : SV_Target0
 		return skylightingDebugColor;
 	}
 #	endif
+#	ifdef SCREEN_SPACE_REFLECTIONS
+	float4 ssrDebugColor;
+	if (ScreenSpaceReflections::TryGetDebugColor(input.position.xy, ssrDebugColor)) {
+		return ssrDebugColor;
+	}
+#	endif
 
 #	if COMPOSITE_MATERIAL_EXCLUSION || COMPOSITE_FOG_STACK || defined(SSGI)
 #		if defined(OG)
@@ -2937,13 +3110,23 @@ float4 main(PSInput input) : SV_Target0
 		float3 reflectionColor = probeColor;
 #	ifdef SSGI
 		// FO4: compose native cube irradiance before material/probe weighting.
-		reflectionColor = ScreenSpaceGI::ComposeSpecular(
+		float3 ssgiSpecularColor = ScreenSpaceGI::ComposeSpecular(
 			input.position.xy,
 			float3x3(ViewToWorld[0].xyz, ViewToWorld[1].xyz, ViewToWorld[2].xyz),
 			normalize(-worldPosition),
 			reflectionColor,
 			typeData.x,
 			ambientTexture.Sample(ambientSampler, uv).w);
+#		ifdef SCREEN_SPACE_REFLECTIONS
+		[branch] if (ScreenSpaceReflections::IsDeferredActive())
+		{
+			// Attenuate SSGI specular GI by (1 - ssrConf) so SSR and SSGI specular never double-stack.
+			float ssrCubeConf = saturate(ScreenSpaceReflections::SampleDeferred(input.position.xy).w);
+			reflectionColor = lerp(ssgiSpecularColor, reflectionColor, ssrCubeConf);
+		}
+		else
+#		endif
+			reflectionColor = ssgiSpecularColor;
 #	endif
 #	if defined(VANILLA_PBR) && defined(DYNAMIC_CUBEMAPS)
 		// FO4: the live reflection joins after native AO, with its own weight.
@@ -2969,11 +3152,22 @@ float4 main(PSInput input) : SV_Target0
 #		else
 		const float liveAO = 1.0;
 #		endif
-#		ifdef SSGI
+#		ifdef SCREEN_SPACE_REFLECTIONS
+		[branch] if (VanillaPBR::LiveEnvironmentUsed)
+		{
+#			ifdef SSGI
+			color += gloss * specularScale * VanillaPBR::LiveReflectionWithSSR(reflectionColor, diffuse, liveAO, true);
+#			else
+			color += gloss * specularScale * VanillaPBR::LiveReflectionWithSSR(reflectionColor, diffuse, liveAO, false);
+#			endif
+		}
+#		else
+#			ifdef SSGI
 		// ComposeSpecular already applied SSGI's specular occlusion.
 		color += liveReflection * VanillaPBR::LiveReflectionWeight(diffuse, liveAO, true);
-#		else
+#			else
 		color += liveReflection * VanillaPBR::LiveReflectionWeight(diffuse, liveAO);
+#			endif
 #		endif
 #	endif
 

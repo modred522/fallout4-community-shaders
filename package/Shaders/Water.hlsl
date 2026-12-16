@@ -237,6 +237,9 @@ TextureCube<float3> CubeMapTex : register(t32);
 #	if defined(SKYLIGHTING) && defined(DYNAMIC_CUBEMAPS)
 #		include "Skylighting/Skylighting.hlsli"
 #	endif
+#	ifdef SCREEN_SPACE_REFLECTIONS
+#		include "FO4/ScreenSpaceReflectionsConsumer.hlsli"
+#	endif
 
 // pow(0, 0) is NaN at zero power; potentially include in Shader Fixes feature.
 #	if defined(WATER_EFFECTS) || defined(UNIFIED_WATER)
@@ -530,6 +533,18 @@ float3 surfaceColor(
 	}
 #		endif
 #		if defined(REFLECTIONS) && defined(SSLR)
+#			ifdef SCREEN_SPACE_REFLECTIONS
+	[branch] if (ScreenSpaceReflections::IsWaterActive())
+	{
+#				if defined(LOD)
+		return color;
+#				else
+		float4 ssrWater = ScreenSpaceReflections::SampleWater(screenUv, sampler10);
+		float ssrWeight = saturate(ssrWater.a * distanceFactor);
+		return color * (1.0 - ssrWeight) + max(0.0, ssrWater.rgb) * distanceFactor;
+#				endif
+	}
+#			endif
 #			if defined(OG)
 	// OG 1.10.163 samples the reflection with the unclamped screen UV.
 	float2 clamped = screenUv;
@@ -847,6 +862,34 @@ PS_OUTPUT_SSLR main(PS_INPUT input)
 	clip(covered ? -1.0 : 1.0);
 #		endif
 
+#		ifdef SCREEN_SPACE_REFLECTIONS
+	[branch] if (ScreenSpaceReflections::IsWaterActive())
+	{
+		PS_OUTPUT_SSLR marked;
+		marked.ray = 0.0;
+		marked.depth = 0.0;
+#			if !defined(BSWATER_RAY_LOD)
+		float3 ssrNormal = float3(0.0, 0.0, 1.0);
+#				if defined(BSWATER_RAY_UNDERWATER)
+		float ssrFade = saturate((input.eyeVector.w - 8192.0) / (perMaterial[10].x - 8192.0));
+		ssrNormal = normalize(lerp(float3(0.0, 0.0, 1.0), normalize(surfaceNormal(input, ssrFade)), 0.35 * normalStrength(0.0)));
+#				else
+		float3 ssrBlended = surfaceNormal(input, fade);
+#					ifdef WADING
+		ssrNormal = displacedNormal(input.displacement.xy, normalize(ssrBlended));
+#					else
+		ssrNormal = normalize(ssrBlended);
+#					endif
+		// Low-frequency damped wave normal bends reflections naturally without breaking up silhouettes.
+		ssrNormal = normalize(lerp(float3(0.0, 0.0, 1.0), ssrNormal, 0.35 * normalStrength(0.0)));
+#				endif
+		float4 surfaceClip = toClip(input.eyeToPosition);
+		marked.ray = float3(saturate(ssrNormal.xy * 0.5 + 0.5), 0.0);
+		marked.depth = -surfaceClip.z / surfaceClip.w;
+#			endif
+		return marked;
+	}
+#		endif
 #		ifdef DYNAMIC_CUBEMAPS
 	// FO4: marks water for upstream's flat-normal march with negated NDC depth.
 	[branch] if (FO4SharedData::EnabledDynamicCubemaps != 0)

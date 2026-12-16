@@ -368,8 +368,8 @@ namespace cs::render
 		GuardedThunkBody("Upscaling SSLR reset", [&] {
 			using RE::BSGraphics::RenderTargetID;
 			GetSingleton()->dynamicResolution.ReleaseAcquiredRenderTarget(RenderTargetID::kSSRBlurred0);
-			// Water samples the ray result and blur in the engine's region layout.
-			GetSingleton()->dynamicResolution.EndProxyPass({ RenderTargetID::kSSR, RenderTargetID::kSSRBlurred1 });
+			// Water and ScreenSpaceReflections sample the SSLR targets in the engine's region layout.
+			GetSingleton()->dynamicResolution.EndProxyPass({ RenderTargetID::kSSRPrepass, RenderTargetID::kSSRDepth, RenderTargetID::kSSR, RenderTargetID::kSSRBlurred1 });
 		});
 		func(a_this, a_logicalID);
 	}
