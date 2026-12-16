@@ -491,6 +491,24 @@ namespace cs::features
 			std::sqrt(2.0f * kBottomRadius * _inputs.fogLayerDepth) };
 		_inputs.deckShare = cloudDeck.share;
 		_inputs.deckOpticalDepth = cloudDeck.layer.opticalDepth;
+		// Physical outdoor diffuse ambient irradiance for Post Processing's exposure floor (Batch 1, Layer 3 -> Layer 4):
+		// max of the upward-facing sky hemisphere (+Z, open shade) and sideways spherical mean (0.5*(+Z + -Z), vertical
+		// surfaces / overhangs receiving sunlit ground bounce). Uses only the model's already-solved 6-axis ambient
+		// cube (LutCS.hlsl CS_SkyAmbient), with zero direct-beam magic constant; 0 indoors, on kept authored skies or
+		// before ambient readback.
+		float groundIrradiance = 0.0f;
+		if (!_inputs.interior && _modelAmbientActive) {
+			const float modelShare = 1.0f - std::clamp(_inputs.keptSkyBlend, 0.0f, 1.0f);
+			if (modelShare > 0.0f) {
+				const float skyUp = Luminance(_modelAmbient[12], _modelAmbient[13], _modelAmbient[14]);
+				const float skyDown = Luminance(_modelAmbient[15], _modelAmbient[16], _modelAmbient[17]);
+				const float sideways = 0.5f * (skyUp + skyDown);
+				const float candidate = (std::max)(skyUp, sideways) * modelShare;
+				if (std::isfinite(candidate) && candidate > 0.0f)
+					groundIrradiance = candidate;
+			}
+		}
+		_physicalGroundIrradiance.store(groundIrradiance, std::memory_order_relaxed);
 		return p;
 	}
 

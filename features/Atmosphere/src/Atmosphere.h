@@ -68,6 +68,12 @@ namespace cs::features
 			std::array<ID3D11ShaderResourceView*, 2> shafts{};  // kAtmosphereShaftsSlot
 		};
 		[[nodiscard]] ConsumerViews GetConsumerViews(bool a_cubeCapture) const;
+		// Physical outdoor horizontal ground irradiance from this model (sky hemisphere plus attenuated direct sun/moon,
+		// luminance in FO4 light units), 0 indoors or while inactive; read-only input for Post Processing's exposure floor.
+		[[nodiscard]] float GetPhysicalGroundIrradiance() const noexcept
+		{
+			return _produced.load(std::memory_order_acquire) ? _physicalGroundIrradiance.load(std::memory_order_relaxed) : 0.0f;
+		}
 
 	private:
 		using F4 = DirectX::XMFLOAT4;
@@ -352,6 +358,7 @@ namespace cs::features
 		// The sky-view LUT's moon slice has been drawn since it was created (it is then skipped while the moon is dark).
 		bool _skyViewMoonFilled = false;
 		std::atomic_bool _produced{ false };
+		std::atomic<float> _physicalGroundIrradiance{ 0.0f };
 		std::uint64_t _frames = 0;
 	};
 }

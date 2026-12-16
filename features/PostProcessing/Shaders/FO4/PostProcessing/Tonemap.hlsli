@@ -17,11 +17,11 @@ cbuffer PostProcessTonemap : register(b8)
 	float4 PPBloom;
 	// x imagespace cinematic, y tint, z fade blends; w produced marker.
 	float4 PPGame;
-	// x creative LUT strength (0 without one), y its size.
+	// x creative LUT strength (0 without one), y its size, z 1 = normalize grading LUT black point.
 	float4 PPCreative;
 	// x night vision's strength, y fade-in and z full levels (log2 adapted luminance), w night tint weight.
 	float4 PPNight;
-	// Night tint color with luminance 1; w free (the night vision switch, gone in W3's switch-over).
+	// Night tint color with luminance 1; w 1 = Cao 2008 LMSR Purkinje model (0 = legacy Scotopic).
 	float4 PPNightTint;
 	// Local exposure: x strength (0 off), y highlight and z shadow contrast, w detail strength.
 	float4 PPLocal0;
@@ -193,42 +193,65 @@ namespace PostProcess
 		return SceneGrade(scene * exposure * local + (bloom + Glare(a_uv)) * exposure);
 	}
 
-	// Night vision (PurkinjeStrength, PPNight.x; weather framework W3.7): Jensen et al. 2000 (Night Rendering,
-	// UUCS-00-016 section 3.1). By a_night, the rods' share (1 - s there), the chromaticity moves toward a desaturated
-	// blue, (x, y) = (0.29, 0.28): the mean they measured over the dark parts of ten realist night paintings (standard
-	// deviation 0.03), not the bluest, (0.25, 0.25), they chose to allow for the printing process (a screen has none;
-	// at (0.25, 0.25) a white turned 2.8 times as blue as red, at the mean 1.4). The
-	// luminance to the scotopic one scaled so a white field keeps its own: V from Larson, Rushmeier and Piatko 1997 eq. 13,
-	// Y (1.33 (1 + (Y + Z) / X) - 1.68) (fitted to the Macbeth chart), and Y / V of the D65 white, 0.3886 (Jensen et al.'s
-	// 0.4468 is the same ratio for their white). Reds darken, blues brighten, colour fades.
-	float3 Scotopic(float3 a_color, float a_night)
+	// Upstream Purkinje effect (Cao et al. 2008, NIH PMC2630540; extern/community-shaders-shared Composite/composite.ps.hlsl):
+	// physiological rod-cone interaction in LMSR space that shifts low-light tones cool/blue without collapsing hue diversity.
+	float3 PurkinjeShiftCao(float3 a_color, float a_night)
 	{
-		const float3x3 toXYZ = float3x3(0.4124, 0.3576, 0.1805, 0.2126, 0.7152, 0.0722, 0.0193, 0.1192, 0.9505);
-		const float3x3 toRGB = float3x3(3.2406, -1.5372, -0.4986, -0.9689, 1.8758, 0.0415, 0.0557, -0.2040, 1.0570);
-		const float3 xyz = mul(toXYZ, max(a_color, 0.0));
-		const float sum = xyz.x + xyz.y + xyz.z;
-		[branch] if (sum <= 1e-8) return a_color;
-		const float scotopic = max(xyz.y * (1.33 * (1.0 + (xyz.y + xyz.z) / max(xyz.x, 1e-8)) - 1.68), 0.0);
-		const float2 chroma = lerp(xyz.xy / sum, float2(0.29, 0.28), a_night);
-		const float luminance = lerp(xyz.y, 0.3886 * scotopic, a_night);
-		return max(mul(toRGB, float3(chroma.x, chroma.y, 1.0 - chroma.x - chroma.y) * (luminance / chroma.y)), 0.0);
+		if (a_night < 1e-5)
+			return a_color;
+
+		static const float4x3 kRGB2LMSR = float4x3(
+											  0.31670331, 0.70299344, 0.08120592,
+											  0.10129085, 0.72118661, 0.12041039,
+											  0.01451538, 0.05643031, 0.53416779,
+											  0.01724063, 0.60147464, 0.40056206) *
+		                                  24.303;
+		static const float3x3 kLMS2RGB = float3x3(
+											 4.57829597, -4.48749114, 0.31554848,
+											 -0.63342362, 2.03236026, -0.36183302,
+											 -0.05749394, -0.09275939, 1.90172089) /
+		                                 24.303;
+		static const float3 kM = float3(0.63721, 0.39242, 1.6064);
+		static const float kK = 45.0;
+		static const float kS = 10.0;
+		static const float k3 = 0.6;
+		static const float k5 = 0.2;
+		static const float k6 = 0.29;
+		static const float kRw = 0.139;
+		static const float kP = 0.6189;
+		static const float kLogExposure = 380.0;
+		static const float kKS = kK / kS;
+
+		float4 lmsr = mul(kRGB2LMSR, max(a_color, 0.0) * kLogExposure);
+		float3 wTerms = float3(k5, k5, k6) * lmsr.w;
+		float3 g = rsqrt(1.0 + (0.33 / kM) * (lmsr.xyz + wTerms));
+		float gx = g.x / kM.x;
+		float gy = g.y / kM.y;
+		float gz = g.z / kM.z;
+		float k5w = k5 * lmsr.w;
+		float rcGR = kKS * ((1.0 + kRw * k3) * gy - (k3 + kRw) * gx) * k5w;
+		float rcBY = kKS * (k6 * gz - k3 * (kP * k5 * gx + (1.0 - kP) * k5 * gy)) * lmsr.w;
+		float rcLM = kK * (kP * gx + (1.0 - kP) * gy) * k5w;
+		float halfGR = 0.5 * rcGR;
+		float3 lmsGain = float3(-halfGR + 0.5 * rcLM, halfGR + 0.5 * rcLM, rcBY + rcLM) * a_night;
+		return max(mul(kLMS2RGB, lmsr.rgb + lmsGain) / kLogExposure, 0.0);
 	}
 
-	// Night vision (Scotopic), then the night tint on the darker tones (bright lamps keep their color): the adapted level
-	// gates the night vision as the rods saturate in daylight, and each pixel's own level (its exposed luminance back at the adapted scale) keeps bright lamps in colour, as Jensen
-	// et al.'s rod saturation follows each pixel's luminance (cubic smoothstep, as theirs, between the full and start
-	// levels).
+	// Night vision (Cao et al. 2008 LMSR rod-cone shift), then the night tint on the darker tones (bright lamps keep
+	// their color): the clamped adapted level gates the night vision as the rods saturate in daylight, and each pixel's
+	// own level keeps bright lamps in colour.
 	float3 Night(float3 a_exposed)
 	{
 		float3 color = a_exposed;
 		[branch] if (PPNight.x > 0.0)
 		{
-			float level = log2(max(PostProcessAdaptation[0], 1e-6));
+			const float adapted = clamp(PostProcessAdaptation[0], PPExposure.y, PPExposure.z);
+			float level = log2(max(adapted, 1e-6));
 			float mix = PPNight.x * (1.0 - saturate((level - PPNight.z) / (PPNight.y - PPNight.z)));
 			const float pixel = level + log2(max(Color::RGBToLuminance(color), 1e-8) / max(PPExposure.x, 1e-6));
 			mix *= 1.0 - smoothstep(PPNight.z, PPNight.y, pixel);
 			if (mix > 1e-3)
-				color = Scotopic(color, mix);
+				color = PurkinjeShiftCao(color, mix);
 		}
 		[branch] if (PPNight.w > 0.0)
 		{
@@ -253,7 +276,11 @@ namespace PostProcess
 	{
 		float3 coord = LinearToLog(a_color + LogToLinear(0.0));
 		coord = coord * ((LutSize - 1.0) / LutSize) + (0.5 / LutSize);
-		return PostProcessLUT.SampleLevel(LinearSampler, coord, 0).rgb;
+		float3 graded = PostProcessLUT.SampleLevel(LinearSampler, coord, 0).rgb;
+		// Exact linear black-point normalization (matches ACES ODT YToLinCV: (Y - Y_min) / (Y_max - Y_min));
+		// identity for curves whose zero input already maps to 0 (GT7, AgX, Reinhard).
+		float3 black = PostProcessLUT.Load(int4(0, 0, 0, 0)).rgb;
+		return saturate((graded - black) / max(1.0 - black, 1e-4));
 	}
 
 	// a_cinematic is ISHDR's (saturation, unused, contrast, brightness); the alpha follows the vanilla expression.

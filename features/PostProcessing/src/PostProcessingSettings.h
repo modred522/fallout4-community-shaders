@@ -122,6 +122,9 @@ namespace cs::features::post_processing
 	// darker).
 	inline constexpr float kAdaptBrighterScale = 1.8f;
 	inline constexpr float kAdaptDarkerScale = 0.6f;
+	// FO4: minimum diffuse albedo anchor for PhysicalExposureFloor (estimate: dark grass/soil floor just below 18%
+	// middle grey, preventing downward sky-free framing from lifting dark ground by +1..1.5 EV).
+	inline constexpr float kPhysicalFloorAlbedo = 0.14f;
 
 	// Looks and curves are saved by name, so adding one moves no saved choice. Configs written before (W0.2) saved the
 	// index, which reads in the order of that time.
@@ -176,12 +179,13 @@ namespace cs::features::post_processing
 		// Day and night from the climate's sunrise and sunset windows as the game lights them, in place of ENB's fixed hours
 		// (W2 step 5; on since the W2 review. NAC's climate gives the same hours).
 		bool dayFromClimate = true;
-		// Night vision (Jensen et al. 2000, weather framework W3.7; the default since W3's switch-over, review item 29):
-		// toward a desaturated blue and the scotopic luminance as the rods take over. It fades in below the start level
-		// (log2 of the adapted luminance) and is full at the full level; each pixel's own level keeps bright lamps in colour.
-		float purkinjeStrength = 1.0f;
-		float purkinjeStart = -4.0f;
-		float purkinjeFull = -7.0f;
+		// Night vision (Cao et al. 2008 LMSR rod-cone shift, upstream Skyrim CS composite.ps.hlsl; postfx_b1 sign-off
+		// 2026-12-16): off by default (0.0) so nights keep natural colour; when enabled, shifts dark low-light tones cool
+		// without collapsing hue diversity while bright lamps keep their colour. Thresholds calibrated against W3 scene
+		// radiance so dusk, interiors and overcast daytime never mis-trigger.
+		float purkinjeStrength = 0.0f;
+		float purkinjeStart = -7.5f;
+		float purkinjeFull = -11.0f;
 		// Night tint: ENB-style moonlight color on the darker tones at night; bright lamps keep their color.
 		float nightTint = 0.0f;
 		settings::Float3 nightTintColor{ 0.47f, 0.71f, 1.0f };
@@ -326,6 +330,8 @@ namespace cs::features::post_processing
 	{
 		bool interior = false;
 		float day = 1.0f;  // 1 by day, 0 by night; interiors count as day
+		// Physical outdoor ground irradiance (FO4 luminance units) from Sky & Atmosphere; 0 indoors or when unavailable.
+		float sceneIrradiance = 0.0f;
 	};
 
 	// The per-pixel scene grade (Tonemap.hlsli SceneGrade) on the exposed scene, before the night tint, the LUT and the
@@ -374,6 +380,13 @@ namespace cs::features::post_processing
 		const float day = a_inputs.interior ? 1.0f : a_inputs.day;
 		frame.compensationEV = v.exposureCompensation + (a_inputs.interior ? v.interiorExposureOffset : (1.0f - day) * v.nightExposureOffset);
 		frame.darkestEV = a_inputs.interior ? v.adaptationMinInterior : std::lerp(v.adaptationMinNight, v.adaptationMin, day);
+		// Physical outdoor exposure floor (postfx_b1 sign-off 2026-12-16): anchor outdoor darkestEV to Sky & Atmosphere's
+		// 6-axis diffuse ambient irradiance * kPhysicalFloorAlbedo so sky-free dark ground framing does not over-expose
+		// while dark storms, dawn/dusk and nights relax smoothly (0 indoors or on kept authored skies).
+		if (!a_inputs.interior && a_inputs.sceneIrradiance > 0.0f) {
+			const float physicalFloorEV = std::log2((std::max)(a_inputs.sceneIrradiance * kPhysicalFloorAlbedo, 1e-6f));
+			frame.darkestEV = (std::max)(frame.darkestEV, physicalFloorEV);
+		}
 		frame.brightestEV = (std::max)(frame.darkestEV, v.adaptationMax);
 		frame.creativeLutStrength = v.creativeLutStrength * std::lerp(v.creativeLutNight, 1.0f, day);
 		frame.nightTint = v.nightTint * (1.0f - day);
@@ -403,7 +416,7 @@ namespace cs::features::post_processing
 			settings::Field{ "AdaptationMinNight", "Darkest adapted luminance at night", &Settings::adaptationMinNight, {}, settings::Range{ -16.0f, 8.0f } }.Help("Lower lets nights brighten further."),
 			settings::Field{ "AdaptationMinInterior", "Darkest adapted luminance in interiors", &Settings::adaptationMinInterior, {}, settings::Range{ -16.0f, 8.0f } }.Help("Lower lets dark interiors brighten further."),
 			settings::Field{ "DayFromClimate", "Day and night from the climate", &Settings::dayFromClimate }.Help("Night turns to day over the first half of the climate's sunrise window (until the sun reaches the horizon) and back over the second half of its sunset window, as the game lights them; off keeps ENB's fixed hours (night until 5, day from 7 to 19, night from 21). NAC's climate (sunrise 5 to 9, sunset 17 to 21) gives the same hours; other climates (the DLC worlds, weather mods) differ."),
-			settings::Field{ "PurkinjeStrength", "Night vision", &Settings::purkinjeStrength, {}, settings::Range{ 0.0f, 1.0f } }.Help("Night vision as the rods take over (Jensen et al. 2000, Night Rendering): toward a desaturated blue (the mean of the dark parts of realist night paintings) and the scotopic luminance, so reds darken, blues brighten and colour fades; bright lamps keep theirs. It follows the adapted luminance of Auto exposure; 0 turns it off."),
+			settings::Field{ "PurkinjeStrength", "Night vision", &Settings::purkinjeStrength, {}, settings::Range{ 0.0f, 1.0f } }.Help("Night vision as the rods take over (Cao et al. 2008 LMSR rod-cone model): shifts low-light tones cool without collapsing hue diversity; bright lamps keep their colour. Follows Auto exposure's adapted luminance; 0 turns it off."),
 			settings::Field{ "PurkinjeStart", "Purkinje fade-in level", &Settings::purkinjeStart, {}, settings::Range{ -16.0f, 8.0f } }.Help("log2 of the adapted luminance below which the shift starts."),
 			settings::Field{ "PurkinjeFull", "Purkinje full level", &Settings::purkinjeFull, {}, settings::Range{ -16.0f, 8.0f } }.Help("log2 of the adapted luminance at which the shift is full."),
 			settings::Field{ "NightTint", "Night tint", &Settings::nightTint, {}, settings::Range{ 0.0f, 1.0f } }.Help("Moonlight color on darker tones at night; lamps keep theirs."),

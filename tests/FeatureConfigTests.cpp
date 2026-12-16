@@ -364,6 +364,24 @@ namespace
 		const auto interior = pp::Resolve(pp::Settings{}, { .interior = true, .day = 0.0f });
 		CHECK(interior.compensationEV == pp::Exposure(pp::Settings{}) + pp::Settings{}.interiorExposureOffset && interior.nightTint == 0.0f);
 
+		// PostProcessing Batch 1 (postfx_b1 sign-off): Purkinje defaults off with W3-calibrated thresholds; physical
+		// outdoor exposure floor anchors outdoor darkestEV to 6-axis diffuse irradiance without altering interiors or
+		// nights darker than AdaptationMinNight.
+		{
+			const pp::Settings defaults{};
+			CHECK(defaults.look == 0 && defaults.purkinjeStrength == 0.0f && defaults.purkinjeStart == -7.5f && defaults.purkinjeFull == -11.0f);
+			const auto clearNoon = pp::Resolve(defaults, { .interior = false, .day = 1.0f, .sceneIrradiance = 0.323f });
+			const auto rainNoon = pp::Resolve(defaults, { .interior = false, .day = 1.0f, .sceneIrradiance = 0.296f });
+			const auto darkStorm = pp::Resolve(defaults, { .interior = false, .day = 1.0f, .sceneIrradiance = 0.12f });
+			const auto nightClear = pp::Resolve(defaults, { .interior = false, .day = 0.0f, .sceneIrradiance = 0.0015f });
+			const auto inside = pp::Resolve(defaults, { .interior = true, .day = 1.0f, .sceneIrradiance = 0.323f });
+			CHECK(clearNoon.darkestEV > -4.6f && clearNoon.darkestEV < -4.3f);
+			CHECK(rainNoon.darkestEV > -4.7f && rainNoon.darkestEV < -4.4f);
+			CHECK(darkStorm.darkestEV > -6.0f && darkStorm.darkestEV < -5.7f);
+			CHECK(nightClear.darkestEV == defaults.adaptationMinNight);
+			CHECK(inside.darkestEV == defaults.adaptationMinInterior);
+		}
+
 		// White balance: 6500 K without tint is D65 within upstream's tolerance; warmer sources are not; a positive tint
 		// moves the source toward green (higher y).
 		CHECK(pp::NearD65(pp::WhiteBalanceSource(6500.0f, 0.0f)));

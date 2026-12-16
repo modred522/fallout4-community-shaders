@@ -1,5 +1,6 @@
 #include "PostProcessing.h"
 
+#include "Atmosphere.h"
 #include "ColorSpace.h"
 #include "Log.h"
 #include "LogThrottle.h"
@@ -403,7 +404,8 @@ namespace cs::features
 		const auto moment = cs::weather::Current();
 		const bool interior = moment.interior;
 		const auto evaluated = cs::weather::Evaluate(_weather, _settings);
-		_frame = pp::Resolve(evaluated, { .interior = interior, .day = interior ? 1.0f : DayWeight(moment, evaluated.dayFromClimate) });
+		const float sceneIrradiance = interior ? 0.0f : Atmosphere::GetSingleton()->GetPhysicalGroundIrradiance();
+		_frame = pp::Resolve(evaluated, { .interior = interior, .day = interior ? 1.0f : DayWeight(moment, evaluated.dayFromClimate), .sceneIrradiance = sceneIrradiance });
 		// Preserve per-weather BloomIntensity overrides over built-in Look presets (Normalize already sets _settings.bloomIntensity
 		// to the look's bloom when no weather overrides it).
 		_frame.values.bloomIntensity = evaluated.bloomIntensity;

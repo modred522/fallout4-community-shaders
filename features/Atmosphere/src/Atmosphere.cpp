@@ -441,6 +441,7 @@ namespace cs::features
 		at::FrameScheduler::Invalidate(_mediumTask);
 		at::FrameScheduler::Invalidate(_skyViewTask);
 		_produced.store(false, std::memory_order_release);
+		_physicalGroundIrradiance.store(0.0f, std::memory_order_relaxed);
 		_bsmValid = false;
 		_farShaftsValid.store(false, std::memory_order_release);
 		cs::engine::SuppressSunLensFlare(false);
@@ -452,6 +453,7 @@ namespace cs::features
 	void Atmosphere::OnRuntimeQuarantined(std::string_view, std::string_view) noexcept
 	{
 		_produced.store(false, std::memory_order_release);
+		_physicalGroundIrradiance.store(0.0f, std::memory_order_relaxed);
 		_froxelValid.store(false, std::memory_order_release);
 		_bsmValid = false;
 		_farShaftsValid.store(false, std::memory_order_release);
@@ -488,6 +490,7 @@ namespace cs::features
 		_frameSettings = cs::weather::Evaluate(_weather, _live.Get());
 		if (!CanRun() || (_inputs.interior && !(_settings.volumetricInteriors && _settings.fog)) || (!_inputs.interior && cs::engine::IsSkyHidden())) {
 			_produced.store(false, std::memory_order_release);
+			_physicalGroundIrradiance.store(0.0f, std::memory_order_relaxed);
 			SkySync::GetSingleton()->RequestGodrayScale(1.0f);
 			cs::engine::SuppressSunLensFlare(false);
 			ReleaseGroundSun();
