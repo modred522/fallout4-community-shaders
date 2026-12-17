@@ -17,12 +17,60 @@ Based on [Skyrim Community Shaders](https://github.com/community-shaders/skyrim-
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-00599C?style=for-the-badge&logo=cplusplus&logoColor=white)](xmake.lua)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D6?style=for-the-badge&logo=windows&logoColor=white)](#-building-from-source)
 
-<sub>[Install](#installation) · [Features](#features) · [Activation](#feature-activation) · [Shaders](#shader-compilation) · [In-game Menu](#in-game-menu) · [Building](#building-from-source) · [Compatibility](#compatibility-notes) · [License](#license)</sub>
+<sub>[Overhaul Diff](#-differences-from-upstream-main--与上游主分支差异) · [Missing Assets](#-missing-third-party-assets--未入库版权资产说明) · [Install](#installation) · [Features](#features) · [Activation](#feature-activation) · [Shaders](#shader-compilation) · [In-game Menu](#in-game-menu) · [Building](#building-from-source) · [Compatibility](#compatibility-notes) · [License](#license)</sub>
 
 </div>
 
 > [!WARNING]
-> **Beta.** Features are still being developed and tested.
+> **Overhaul Fork (`overhaul` branch) / 魔改开发分支**
+> 本分支基于 [northaxosky/fallout4-community-shaders](https://github.com/northaxosky/fallout4-community-shaders) 二次开发，已同步上游 `main` 至 `cc31b08b`（含全部子模块 `extern/*`）。所有功能仍在持续迭代与测试中。
+
+> [!IMPORTANT]
+> ### ⚠️ Missing Third-Party Assets / 未入库版权资产说明（请自行获取）
+>
+> 出于版权与许可合规要求，本 Git 仓库**仅包含纯源码、着色器源码与配置文件**，**不包含**以下运行期二进制/贴图资产。若需启用对应特性，请用户自行通过合法渠道获取或制作并放置到游戏 `Data\` 对应目录下（**请勿将这些受版权/非兼容许可限制的资产提交入库**）：
+>
+> | 目标路径（相对 `Data\`） | 包含文件 | 用途与来源说明 |
+> |---|---|---|
+> | `Shaders\FO4\Atmosphere\UDSClouds\` | `uds_cells_128_rgba8.uvol`<br>`uds_cells_32_r8.uvol`<br>`uds_cloud_profile_64x256_rgba8.uvol`<br>`uds_formation_256x256x128_rg8.uvol` | **体积云体素资产**（Atmosphere 体积云所需）。需从您合法购买/拥有的 Unreal Engine **Ultra Dynamic Sky (UDS)** 插件体积云纹理自行转换提取。 |
+> | `Shaders\FO4\Atmosphere\HighClouds\` | `ac_andes.png`, `ac_sheet.png`, `ac_soft.png`, `ac_thin.png`,<br>`as_smooth.png`, `as_striated.png`, `cc_grains.png`, `cc_undulatus.png`,<br>`ci_fibratus.png`, `ci_uncinus.png`, `cs_fibratus.png`, `cs_nebulosus.png` | **高层云平铺贴图**（Atmosphere 高层云所需，R 通道云量、G 通道明暗）。因涉及 CC BY-SA / 第三方衍生贴图许可限制未入库，请自行准备对应平铺云贴图。 |
+> | `Shaders\FO4\WetnessEffects\Assets\` | `curtain_mask.uvol`, `curtain_noise_128.uvol`, `glimmer_32.uvol`,<br>`puddle_mask.uvol`, `puddle_rain_ripple.uvol`, `puddle_wind.uvol`,<br>`rain_focus.uvol`, `rain_outfocus.uvol`, `splash_dot.uvol`,<br>`splash_droplets.uvol`, `splash_scale.uvol` | **物理降雨与水洼/涟漪资产**（WetnessEffects / 降雨特效所需）。需从您合法购买/拥有的 Unreal Engine **Easy Rain** 降雨资产包自行转换提取。 |
+>
+> *English note*: Due to copyright and licensing restrictions, third-party binary/texture assets extracted from commercial Unreal Engine plugins (`Ultra Dynamic Sky`, `Easy Rain`) and non-CC0 `HighClouds` textures are **excluded** from this repository. Please obtain/convert them legally on your own and place them under the `Data\Shaders\...` directories listed above. Without these optional asset packs, the plugin still compiles and runs normally, and all other features work unaffected.
+
+---
+
+## 🔀 Differences from Upstream `main` / 与上游主分支差异
+
+本分支相比上游 `northaxosky/fallout4-community-shaders`（`main @ cc31b08b`）的主要差异如下（`extern/*` 全部子模块与上游保持一致）：
+
+### 1. 五大自研 / 深度重做渲染特性
+- **Atmosphere（物理大气、体积云与动态雷暴）**：全新物理天空与大气散射、单层 UDS 体积云与高层云、3D 体积丁达尔光束、物理雾、动态体积云内闪电与 3D 分支闪电；并完整吸收替代了上游原有的独立 `CloudShadows`。
+- **PostProcessing（后处理与自动曝光）**：自研自动曝光（平滑低 EV 测光与 6 轴室外曝光底限）、局部曝光（Local Exposure）、半分辨率融合 Bloom、色调映射（ACES / GT7 等）、`ISGamma` 16³ LUT 解耦（`GameLUT=0`）与夜间天气调色拆分。
+- **ScreenSpaceReflections（多通道屏幕空间反射）**：全新重写 SSR 管线，包含 Hi-Z 追踪、场景颜色金字塔、时间解析（Temporal Resolve）、双遍空间降噪、水面与延迟表面分离追踪、光滑表面扩展与调试视图。
+- **WetnessEffects（物理降雨与延迟湿润表面）**：物理降雨（雨丝/溅射/雨幕）、屋檐遮蔽、延迟湿润干湿自然过渡、积水/水洼、雨滴涟漪与风纹，并与 `Atmosphere`、`DynamicCubemaps`、`SSR` 联动。
+- **SubsurfaceScattering / Skin（皮肤渲染重做）**：在上游 SSS 基础上大幅扩展预积分明暗交界、Burley 散射、微观法线与高光抗锯齿、绒毛光泽（Sheen）、耳朵透射、面部区域粗糙度分区及双叶高光。
+
+### 2. 四层物理天气核心（Weather Core）
+- 新增 `src/World/Weather/*` 与 6 份天气包配置（原版、`DLCCoast`、`DLCNukaWorld`、`NAC`、`Review`、`Templates`），采用“游戏记录 → 物理天气描述 → 物理渲染 → 艺术覆盖层”的单向数据流架构，移除了上游旧的 `WeatherVariableRegistry`。
+- `SkySync`、`IBL`、`DynamicCubemaps`、`Skylighting`、`TerrainShadows`、`ScreenSpaceShadows`、`UnifiedWater` 均已与物理天空反射、天顶遮蔽及天气描述联动。
+- 与第三方天气 Mod（如 NAC X）严格解耦：清理第三方 2D 闪电与冲突后处理通过独立伴生 ESP 完成，不混入 CS 本体。
+
+### 3. Feature 整理与菜单大幅精简（29 → 16 主功能页）
+- **移除 2 个上游特性**：`CloudShadows`（已并入 `Atmosphere`）与 `CSEditor`（由自研天气覆盖编辑器与审片面板替代）。
+- **菜单归并**：精简 DearModdingUI 转发页并移除旧版 `Home`/`Presets`/`Advanced`/`DebugView`/`Wumbo` 多余分页；从属特性合并托管在对应主功能页下（例如 `HairSpecular` 归入 `Skin & Hair`，`GrassCollision` 归入 `Terrain & LOD`，`ShaderFixes` 作为底层基础设施静默运行不占菜单页）。
+
+### 4. 核心管线、槽位重映射与策略差异
+- **着色器槽位重映射**：为避免与 `Skin`（`t70-t74`）冲突，将上游 `GBufferViews`（`t69-t72`）与 `HairSpecular`（`t73`）重映射至 `t78-t82`。
+- **跳过上游个别不兼容改动**：保留 `DynamicCubemaps` 的 `t39-t41` 与高光可见性接口供 `SSR` 与 `WetnessEffects` 读取；跳过上游 `HDRDisplay` 太阳高亮增益以避免干扰物理天空与后处理曝光。
+- **实验特性默认关闭**：同步自上游的 `HairSpecular` 与 `GrassCollision` 默认保持关闭，可在菜单或 TOML 中按需开启。
+
+### 5. Fallout 4 OG（1.10.163）适配加固与诊断增强
+- 修复 `F4SEPlugin_Query` 版本号编码及编辑器/非 `1.10.163` 版本拒载保护；
+- 扩展冲突扫描器以识别仅导出 `F4SEPlugin_Query` 的老 OG 冲突插件（含独立版 `Fallout4Upscaler`）；
+- 为原生 Windows 环境补齐旧版 `d3dcompiler_47.dll`（`< 10.x`，如 OG 目录残留 `6.3.9600.16384`）路径告警；
+- 增强启动期运行时信息、CallSite 锚点解析与字节补丁失败诊断日志；
+- `StockShaderIdentityOG` 与 `FeatureShaderCompileOG` 离线门禁均已通过验证。
 
 ---
 
@@ -55,24 +103,31 @@ Report problems through [Issues](https://github.com/northaxosky/fallout4-communi
 
 | Feature | Purpose |
 |---|---|
+| **Atmosphere** | Physical sky and atmospheric scattering, volumetric clouds (replacing standalone Cloud Shadows), high clouds, volumetric light shafts, physical fog, precipitation, and dynamic 3D lightning. *(UDS cloud & high-cloud textures excluded; see above.)* |
+| **Post Processing** | Physically calibrated auto exposure, local exposure, fused half-res bloom, tonemapping (ACES / GT7), `ISGamma` LUT decoupling, and day/night weather grading. |
+| **Screen Space Reflections** | Multi-pass Hi-Z SSR with color pyramid, temporal resolve, two-pass spatial denoising, separate water and deferred passes, and smooth-surface extension. |
+| **Wetness Effects** | Physical dry/wet surface transitions, puddles, rain ripples, wind ripples, rain streaks/splashes/curtains, and roof occlusion. *(Rain/puddle `.uvol` assets excluded; see above.)* |
+| **Skin / Subsurface Scattering** | Pre-integrated terminator, Burley scattering, micro-normal relief, specular antialiasing, sheen, ear transmission, regional facial roughness, and dual-lobe specular. |
+| **Hair Specular** | Anisotropic tangent-shifted hair specular and self-shadowing (hosted under **Skin & Hair**, opt-in). |
+| **Vanilla PBR** | Physically based specular/GGX and warm-metal live reflections for vanilla materials. |
 | **Screen Space Shadows** | Contact shadows and finer shadow detail. |
 | **Terrain Shadows** | Long-range shadows from terrain. |
-| **Sky Sync** | Sun, moon and godray lighting follow the bodies in the sky, with an optional alternate sun path. |
-| **Cloud Shadows** | Shadows from clouds that move across the landscape and water. |
+| **Sky Sync** | Sun, moon and godray lighting follow the bodies in the sky, synced with the physical Weather Core. |
 | **Volumetric Shadows** | Blurred sun shadow maps that soften the sun's soft, rim, and back lighting and shadow the sun on water and effects. |
 | **Terrain Variation** | Stochastic terrain texture sampling to reduce tiling, including LOD terrain and landscape-textured meshes. |
 | **Terrain Blending** | Terrain blends into objects that sink into it, removing the hard seam. |
+| **Grass Collision** | Dynamic grass displacement around actors (hosted under **Terrain & LOD**, opt-in). |
 | **Extended Materials** | Parallax on objects and terrain, with sun parallax shadows; object parallax needs a height map in the specular texture's alpha. |
 | **LOD Blending** | LOD terrain and object brightness and gamma matching, optional terrain vertex-color removal. |
 | **Screen Space GI** | Ambient occlusion and indirect lighting. |
-| **Subsurface Scattering** | Separable or Burley scattering for skin, replacing the vanilla skin blur. |
-| **Skylighting** | Scales ambient light and reflections by how much sky a surface can see. |
+| **Skylighting** | Scales ambient light and reflections by how much sky a surface can see, powered by a GPU Occluder Scene. |
 | **Light Limit Fix** | Smoke, fire, glow, rain and water receive every nearby light, with portal-strict lights bound to rooms and a clustered light count debug view; physically based inverse-square falloff for lights authored in [light TOML files](features/LightLimitFix/README.md), with converting unauthored lights opt-in. |
 | **Dynamic Cubemaps** | Reflections that respond to the surrounding scene. |
 | **Image Based Lighting** | Ambient light and fog tint from environment and sky cubemaps; requires Dynamic Cubemaps. |
-| **Water Effects** | Water parallax and sunlight caustics on submerged surfaces. |
+| **Water Effects** | Water parallax, normal mip bias anti-aliasing, and sunlight caustics on submerged surfaces. |
 | **Unified Water** | Distant water matches near water; placed water keeps vanilla distance rendering. |
 | **Motion Vector Fixes** | Motion-data corrections for temporal rendering. |
+| **Shader Fixes** | Core stock-shader bug fixes (always active as infrastructure, no separate menu page). |
 | **Upscaling** | TAA, FSR 3/4, and DLSS. |
 | **Frame Generation** | FSR 3/4, DLSS, and supported Multi Frame Generation modes. |
 | **HDR Display** | HDR10 output with configurable paper white and peak brightness; needs borderless windowed mode and Windows HDR on at launch. |
@@ -125,6 +180,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, building, testing, and deploym
 - Conflicting mods turn off the CS features they overlap; Home > Compatibility lists them.
 - Native HDR mods (RenoDX, Special K HDR) are unsupported with Upscaling or Frame Generation and untested otherwise.
 - Linux/Proton needs a Windows 10 `d3dcompiler_47.dll` in the prefix's `system32` or next to `Fallout4.exe`; Proton's built-in compiler cannot build the shaders.
+- **Fallout 4 OG (1.10.163) on Windows**: remove any legacy `d3dcompiler_47.dll` (e.g. `6.3.9600.16384`) left in the game root directory next to `Fallout4.exe` so Windows 10/11 loads its modern system compiler; otherwise feature shaders will fail to compile.
 - Upscaling requires a DX12-capable GPU. DLSS requires compatible NVIDIA RTX hardware.
 - FSR 4 requires compatible AMD Radeon hardware.
 - Upscaling (except TAA) and frame generation require borderless windowed mode.
