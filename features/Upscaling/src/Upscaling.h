@@ -7,19 +7,27 @@
 
 #include <d3d11.h>
 
+#include <array>
 #include <optional>
+#include <string_view>
 
 #include <winrt/base.h>
+
+namespace cs::render
+{
+	class DebugSnapshotChannel;
+}
 
 namespace cs::features
 {
 	class Upscaling : public Feature
 	{
 	public:
-		using UpscaleMethod = render::temporal::UpscaleMethod;
 		using Settings = render::temporal::UpscalingSettings;
 
 		static Upscaling* GetSingleton();
+		// The snapshot refresh row both temporal features draw.
+		static void DrawDebugSnapshotRefresh(render::DebugSnapshotChannel& a_snapshot);
 
 		std::string_view GetName() const override { return "Upscaling"; }
 		std::string_view GetDisplayName() const override { return "Upscaling & Frame Generation"; }
@@ -46,7 +54,7 @@ namespace cs::features
 
 	private:
 		// Swaps whole, so the derived enabled flag travels with the method.
-		settings::LiveSettings<render::temporal::kSchema> _live{ { .normalize = [](Settings& a_settings) { a_settings.enabled = a_settings.upscaleMethod != static_cast<std::uint32_t>(UpscaleMethod::kNone); },
+		settings::LiveSettings<render::temporal::kSchema> _live{ { .normalize = [](Settings& a_settings) { a_settings.enabled = a_settings.upscaleMethod != static_cast<std::uint32_t>(render::temporal::SuperResolutionMethod::kNone); },
 			.finalize = [this](const Settings&) { SubmitConfiguration(); } } };
 
 	public:
@@ -61,6 +69,13 @@ namespace cs::features
 		void SubmitConfiguration();
 		engine::OwnedShaderDefineProvider _mipBiasDefines{ upscaling::kMipBiasShaderDefines, *this };
 		engine::OwnedShaderDefineProvider _imageSpaceUvDefines{ upscaling::kImageSpaceUvShaderDefines, *this };
+		engine::OwnedShaderDefineProvider _temporalAADefines{ upscaling::kTemporalAAShaderDefines, *this };
+		// Own contributors, so stock targets cannot fail Upscaling.
+		const std::array<engine::ShaderContribution, 3> _shaderContributions{ {
+			{ "UpscalingMipBias", &_mipBiasDefines },
+			{ "UpscalingImageSpaceUv", &_imageSpaceUvDefines },
+			{ "UpscalingTemporalAA", &_temporalAADefines },
+		} };
 		winrt::com_ptr<ID3D11PixelShader> _zPrepassAlphaPS;
 	};
 }

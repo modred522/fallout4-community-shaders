@@ -53,7 +53,7 @@ namespace cs::engine
 			       a_bytes[3] == 0xFF && a_bytes[4] == 0x50 && a_bytes[5] == a_vtableOffset;
 		}
 
-		constexpr std::size_t kIndirectCallLength = 7;
+		constexpr std::size_t kTailJumpLength = 7;
 
 		// A 3-byte opcode then disp32, the vtable offset.
 		struct Disp32Indirect
@@ -61,8 +61,6 @@ namespace cs::engine
 			std::array<std::uint8_t, 3> opcode;
 			std::string_view mnemonic;
 		};
-		// call qword ptr [r10+disp32]: 41 FF 92 <disp32>.
-		constexpr Disp32Indirect kR10IndirectCall{ { 0x41, 0xFF, 0x92 }, "call [r10" };
 		// jmp qword ptr [rax+disp32]: 48 FF A0 <disp32>.
 		constexpr Disp32Indirect kRaxTailJump{ { 0x48, 0xFF, 0xA0 }, "jmp [rax" };
 
@@ -123,7 +121,7 @@ namespace cs::engine
 			const SiteAnchor<Target>& a_anchor,
 			const Disp32Indirect& a_form) noexcept
 		{
-			const auto read = ReadSite<kIndirectCallLength>(a_anchor);
+			const auto read = ReadSite<kTailJumpLength>(a_anchor);
 			if (!read)
 				return std::unexpected(read.error());
 			const auto& [site, bytes] = *read;
@@ -171,13 +169,10 @@ namespace cs::engine
 	std::expected<std::vector<std::uintptr_t>, std::string> ResolveSharedCallSites(
 		std::span<const CallSiteAnchor> a_anchors)
 	{
-		std::vector<std::uintptr_t> sites;
-		for (const auto& anchor : a_anchors) {
-			auto site = ResolveCallSite(anchor);
-			if (!site)
-				return std::unexpected(std::move(site.error()));
-			sites.push_back(*site);
-		}
+		auto resolved = ResolveAll(a_anchors);
+		if (!resolved)
+			return resolved;
+		const auto& sites = *resolved;
 		const auto target = &REL::ASM::CALL5::TARGET;
 		for (std::size_t i = 1; i < sites.size(); ++i) {
 			if (target(sites[i]) != target(sites[0])) {
@@ -186,7 +181,7 @@ namespace cs::engine
 					a_anchors[i].name, sites[i], target(sites[i]), a_anchors[0].name, target(sites[0])));
 			}
 		}
-		return sites;
+		return resolved;
 	}
 
 	std::expected<std::uintptr_t, std::string> ResolveCallSite(
@@ -203,12 +198,6 @@ namespace cs::engine
 				bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]));
 		}
 		return site;
-	}
-
-	std::expected<std::uintptr_t, std::string> ResolveCallSite(
-		const ContextIndirectCallSiteAnchor& a_anchor) noexcept
-	{
-		return ResolveDisp32Site(a_anchor, kR10IndirectCall);
 	}
 
 	std::expected<std::uintptr_t, std::string> ResolveCallSite(
@@ -278,10 +267,16 @@ namespace cs::engine
 		return RedirectCall<6>(a_site, a_thunk);
 	}
 
-	std::expected<void, std::string> RedirectContextIndirectCall(
-		std::uintptr_t a_site,
-		std::uintptr_t a_thunk) noexcept
+	std::expected<void, std::string> RedirectContextCalls(
+		std::span<const ContextCallRedirect> a_redirects)
 	{
-		return RedirectCall<kIndirectCallLength>(a_site, a_thunk);
+		const auto sites = ResolveAll(a_redirects, &ContextCallRedirect::anchor);
+		if (!sites)
+			return std::unexpected(sites.error());
+		for (std::size_t i = 0; i < sites->size(); ++i) {
+			if (auto redirected = RedirectContextCall((*sites)[i], a_redirects[i].thunk); !redirected)
+				return redirected;
+		}
+		return {};
 	}
 }

@@ -49,8 +49,6 @@ namespace cs::host
 		void ResetOverlay() noexcept;
 		void SelectPage(HostPageKind a_kind) noexcept;
 
-		// True while the host shell is open; its backdrop blurs the back buffer.
-		[[nodiscard]] static bool IsShellOpen() noexcept;
 		// True while the user has toggled the Performance Overlay HUD visible.
 		[[nodiscard]] bool IsOverlayVisible() const noexcept { return _overlayVisible.load(std::memory_order_relaxed); }
 

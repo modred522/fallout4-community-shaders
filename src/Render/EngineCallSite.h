@@ -5,9 +5,11 @@
 #include <cstdint>
 #include <cstring>
 #include <expected>
+#include <functional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace cs::engine
@@ -34,13 +36,6 @@ namespace cs::engine
 	};
 	using ContextCallSiteAnchor = SiteAnchor<ContextVtableCall>;
 
-	// The call itself, call [r10+disp32], with the vtable pointer already loaded.
-	struct ContextIndirectCall
-	{
-		std::uint16_t offset = 0;
-	};
-	using ContextIndirectCallSiteAnchor = SiteAnchor<ContextIndirectCall>;
-
 	// A tail call, jmp [rax+disp32], with the context vtable already loaded.
 	struct ContextTailJump
 	{
@@ -64,8 +59,6 @@ namespace cs::engine
 	[[nodiscard]] std::expected<std::uintptr_t, std::string> ResolveCallSite(
 		const ContextCallSiteAnchor& a_anchor) noexcept;
 	[[nodiscard]] std::expected<std::uintptr_t, std::string> ResolveCallSite(
-		const ContextIndirectCallSiteAnchor& a_anchor) noexcept;
-	[[nodiscard]] std::expected<std::uintptr_t, std::string> ResolveCallSite(
 		const ContextTailJumpSiteAnchor& a_anchor) noexcept;
 
 	// Resolve all sites first so the group installs whole or not at all.
@@ -78,6 +71,37 @@ namespace cs::engine
 			return std::unexpected(std::move(sites.error()));
 		for (const auto site : *sites)
 			stl::write_thunk_call<Hook>(site);
+		return {};
+	}
+
+	// Resolves every projected anchor, or returns the first error.
+	template <class Items, class Projection = std::identity>
+	[[nodiscard]] std::expected<std::vector<std::uintptr_t>, std::string> ResolveAll(
+		const Items& a_items,
+		Projection a_projection = {})
+	{
+		std::vector<std::uintptr_t> sites;
+		sites.reserve(a_items.size());
+		for (const auto& item : a_items) {
+			auto site = ResolveCallSite(std::invoke(a_projection, item));
+			if (!site)
+				return std::unexpected(std::move(site.error()));
+			sites.push_back(*site);
+		}
+		return sites;
+	}
+
+	// One site per hook; all resolve before any is patched.
+	template <class... Hooks>
+	[[nodiscard]] std::expected<void, std::string> InstallCallSiteHooks(
+		const std::array<CallSiteAnchor, sizeof...(Hooks)>& a_anchors)
+	{
+		const auto sites = ResolveAll(a_anchors);
+		if (!sites)
+			return std::unexpected(sites.error());
+		[&]<std::size_t... I>(std::index_sequence<I...>) {
+			(stl::write_thunk_call<Hooks>((*sites)[I]), ...);
+		}(std::index_sequence_for<Hooks...>{});
 		return {};
 	}
 
@@ -110,8 +134,14 @@ namespace cs::engine
 	[[nodiscard]] std::expected<void, std::string> RedirectContextCall(
 		std::uintptr_t a_site,
 		std::uintptr_t a_thunk) noexcept;
-	// Same for a site resolved from a ContextIndirectCallSiteAnchor.
-	[[nodiscard]] std::expected<void, std::string> RedirectContextIndirectCall(
-		std::uintptr_t a_site,
-		std::uintptr_t a_thunk) noexcept;
+	// A context call and the same-signature function that replaces it.
+	struct ContextCallRedirect
+	{
+		ContextCallSiteAnchor anchor;
+		std::uintptr_t thunk = 0;
+	};
+
+	// Resolves every site before redirecting any.
+	[[nodiscard]] std::expected<void, std::string> RedirectContextCalls(
+		std::span<const ContextCallRedirect> a_redirects);
 }
