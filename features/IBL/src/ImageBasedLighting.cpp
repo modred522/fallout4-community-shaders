@@ -96,7 +96,7 @@ namespace cs::features
 		if (!_registrationsReady.load(std::memory_order_acquire) || !a_device)
 			return;
 		const D3D11_TEXTURE2D_DESC texDesc{
-			.Width = 3,
+			.Width = 4,
 			.Height = 1,
 			.MipLevels = 1,
 			.ArraySize = 1,
@@ -131,7 +131,7 @@ namespace cs::features
 
 		_projectCompute = util::RequireComputeShader("IBL/DiffuseIBL.CS", L"Data\\Shaders\\IBL\\DiffuseIBLCS.hlsl");
 		_resourcesReady.store(true, std::memory_order_release);
-		L->info("SH textures ready: 2x 3x1 R16G16B16A16_FLOAT at t{}-t{}.", cs::render::kIblSHSlot.first, cs::render::kIblSHSlot.first + cs::render::kIblSHSlot.count - 1);
+		L->info("SH textures ready: 2x 4x1 R16G16B16A16_FLOAT at t{}-t{}.", cs::render::kIblSHSlot.first, cs::render::kIblSHSlot.first + cs::render::kIblSHSlot.count - 1);
 	}
 
 	std::string_view ImageBasedLighting::GetRegistrationFailureMessage() const

@@ -29,7 +29,7 @@ namespace cs::features
 		// One feature for every skin function: screen-space scattering, the pre-integrated terminator,
 		// skin specular and the native lobe fixes.
 		std::string_view GetName() const override { return "Skin"; }
-		std::string_view GetDisplayName() const override { return "Skin"; }
+		std::string_view GetDisplayName() const override { return "Skin & Hair"; }
 		std::string GetCategory() const override { return FeatureCategories::kMaterials; }
 		std::string GetFeatureSummary() const override { return "Skin shading: subsurface scattering, pre-integrated terminator, skin specular."; }
 		void WriteSharedData(render::SharedFeatureDataCB&, render::FO4SharedDataCB&) override;

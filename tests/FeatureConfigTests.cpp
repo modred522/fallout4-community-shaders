@@ -4,6 +4,7 @@
 #include "ExtendedMaterialsSettings.h"
 #include "FrameGenerationSettings.h"
 #include "HDRDisplaySettings.h"
+#include "HairSpecularSettings.h"
 #include "ImageBasedLightingSettings.h"
 #include "LODBlendingSettings.h"
 #include "LightLimitFixSettings.h"
@@ -62,6 +63,7 @@ namespace
 		const std::array features{
 			std::pair{ "ScreenSpaceGI", MakeSchemaView(ssgi_settings::kSchema) },
 			std::pair{ "Skin", MakeSchemaView(subsurface_scattering::kSchema) },
+			std::pair{ "HairSpecular", MakeSchemaView(hair_specular::kSchema) },
 			std::pair{ "Skylighting", MakeSchemaView(skylighting::kSchema) },
 			std::pair{ "LightLimitFix", MakeSchemaView(light_limit_fix::kSchema) },
 			std::pair{ "VanillaPBR", MakeSchemaView(vanilla_pbr::kSchema) },
@@ -79,6 +81,7 @@ namespace
 			std::pair{ "LODBlending", MakeSchemaView(lod_blending::kSchema) },
 			std::pair{ "TerrainVariation", MakeSchemaView(terrain_variation::kSchema) },
 			std::pair{ "TerrainBlending", SchemaView{} },
+			std::pair{ "GrassCollision", SchemaView{} },
 			std::pair{ "ExtendedMaterials", MakeSchemaView(extended_materials::kSchema) },
 			std::pair{ "MotionVectorFixes", SchemaView{} },
 			std::pair{ "ShaderFixes", SchemaView{} },
