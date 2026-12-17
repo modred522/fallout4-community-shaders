@@ -48,15 +48,6 @@ namespace cs::features::atmosphere
 	};
 	static_assert(sizeof(CelestialSourceConstants) == 80);
 
-	// CloudMap (b0), FO4/Atmosphere/CloudsCS.hlsl: the 2D layers' shadow map.
-	struct alignas(16) CloudLayerShadowConstants
-	{
-		float map[4];    // Map
-		float slice[4];  // Slice
-		float sun[4];    // Sun
-	};
-	static_assert(sizeof(CloudLayerShadowConstants) == 48);
-
 	// CloudNoise (b0), FO4/Atmosphere/CloudNoiseCS.hlsl.
 	struct alignas(16) CloudNoiseConstants
 	{

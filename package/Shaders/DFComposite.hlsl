@@ -3,13 +3,13 @@
 #ifdef TERRAIN_SHADOWS
 #	include "FO4/TerrainShadowsConsumer.hlsli"
 #endif
-#ifdef WATER_EFFECTS
+#ifdef WATER_EFFECTS_FULLSCREEN_DEBUG
 #	include "FO4/WaterEffectsConsumer.hlsli"
 #endif
 #include "Common/DeferredContracts.hlsli"
 #include "FO4/SkylightingConsumer.hlsli"
 #include "FO4/SphereMapNormal.hlsli"
-#if defined(VANILLA_PBR) || defined(VANILLA_PBR_FULLSCREEN_DEBUG)
+#if defined(VANILLA_PBR) || defined(VANILLA_PBR_FULLSCREEN_DEBUG) || defined(DYNAMIC_CUBEMAPS)
 #	include "FO4/VanillaPBR.hlsli"
 #endif
 // FO4: IBL tints native fog colors before the final blend.
@@ -49,7 +49,7 @@ float3 AuthoredEnvironment(TextureCubeArray<float4> probe, SamplerState probeSam
 	return lerp(color, luminance.xxx, rain * 0.9);
 }
 
-#if defined(VANILLA_PBR) && defined(DYNAMIC_CUBEMAPS)
+#if defined(DYNAMIC_CUBEMAPS)
 #	include "FO4/AmbientConsumer.hlsli"
 #	ifdef SSGI
 #		include "FO4/ScreenSpaceGIConsumer.hlsli"
@@ -57,7 +57,7 @@ float3 AuthoredEnvironment(TextureCubeArray<float4> probe, SamplerState probeSam
 
 namespace VanillaPBR
 {
-#	ifdef VANILLA_PBR_FULLSCREEN_DEBUG
+#	if defined(VANILLA_PBR) && defined(VANILLA_PBR_FULLSCREEN_DEBUG)
 	static float3 EnvironmentDebug = 0.0;
 	static float3 LiveLODDebug = 0.0;
 #	endif
@@ -71,6 +71,21 @@ namespace VanillaPBR
 	static float LiveRoughness = 1.0;
 	static float LiveScreenVisibility = 1.0;
 
+	// Safe roughness/F0 fallbacks when DynamicCubemaps + WetnessEffects/SSR run without VanillaPBR loaded.
+	float SafeRoughness(float gloss, float materialClass)
+	{
+		if (FO4SharedData::VanillaPBREnable != 0u)
+			return Roughness(gloss, false, 0.0, materialClass);
+		return clamp(pow(2.0 / (Exponent(gloss, false, 0.0) + 2.0), 0.25), 0.04, 1.0);
+	}
+
+	float SafeF0(float intensity)
+	{
+		if (FO4SharedData::VanillaPBREnable != 0u)
+			return F0(intensity);
+		return saturate(max(0.04, intensity * 0.2));
+	}
+
 	// FO4: the lighting producers' ambient addend, without sun or local lights.
 	void PrepareLiveReflection(float2 pixelPosition, float3 viewPosition, float3 normalView, float gloss,
 		float materialClass)
@@ -80,7 +95,7 @@ namespace VanillaPBR
 		float3 normalWS = normalize(FrameBuffer::ViewToWorld(normalView, false));
 		LiveAmbient = FO4Ambient::Diffuse(FO4SharedData::GetAmbientLinear(normalWS), normalView);
 		LiveNdotV = saturate(dot(normalView, normalize(-viewPosition)));
-		LiveRoughness = Roughness(gloss, false, 0.0, materialClass);
+		LiveRoughness = SafeRoughness(gloss, materialClass);
 #	ifdef SSGI
 		LiveScreenVisibility = ScreenSpaceGI::Visibility(pixelPosition);
 #	endif
@@ -158,13 +173,13 @@ namespace VanillaPBR
 			return 0.0;
 		if (!IsEligible(materialClass) || IsEye(materialClass))
 			return 0.0;
-		const float roughness = Roughness(gloss, false, 0.0, materialClass);
+		const float roughness = SafeRoughness(gloss, materialClass);
 		if (roughness >= 0.60)
 			return 0.0;
 		const float roughFade = 1.0 - smoothstep(0.42, 0.60, roughness);
 		const float3 V = normalize(-viewPosition);
 		const float NdotV = saturate(dot(normalView, V));
-		const float f0 = F0(specIntensity);
+		const float f0 = SafeF0(specIntensity);
 		const float envBRDF = ScreenSpaceReflections::EvalEnvBRDF(roughness, NdotV, f0);
 		if (envBRDF * roughFade <= 1e-4)
 			return 0.0;
@@ -195,6 +210,7 @@ namespace VanillaPBR
 	}
 #	endif
 
+#	ifdef VANILLA_PBR
 	// FO4: live LOD per authored slot (row) and mip, matched to its baked blur.
 	Texture2D<float> LiveLODTexture : register(t42);
 
@@ -209,9 +225,9 @@ namespace VanillaPBR
 		float matched = lerp(LiveLODTexture.Load(int3(texel, 0)), LiveLODTexture.Load(int3(next, texel.y, 0)), frac(mip));
 		float lastMip = float(liveLevels - 1);
 		float chosen = clamp(max(resolutionLOD, matched), 0.0, lastMip);
-#	ifdef VANILLA_PBR_FULLSCREEN_DEBUG
+#		ifdef VANILLA_PBR_FULLSCREEN_DEBUG
 		LiveLODDebug = float3(chosen, resolutionLOD, resolutionLOD) / max(lastMip, 1.0);
-#	endif
+#		endif
 		return chosen;
 	}
 
@@ -259,6 +275,7 @@ namespace VanillaPBR
 		color = live * LiveEnvironmentScale;
 		return true;
 	}
+#	endif
 
 	// Single unified Stage C1/C2 deferred water-surface live sky/world reflection: blends GGX-prefiltered
 	// DynamicCubemaps::EnvTexture (world bounce) and EnvReflectionsTexture (world + sky) by Skylighting specular
@@ -313,10 +330,12 @@ namespace VanillaPBR
 		{
 			useLive = TryWaterSurfaceLiveEnvironment(probeSampler, direction, viewPosition, normalView, gloss, live);
 		}
+#	ifdef VANILLA_PBR
 		else if (UseLiveEnvironment(pixelPosition, materialClass, slice >= 0.0))
 		{
 			useLive = TryLiveEnvironment(probe, probeSampler, direction, lod, slice, live);
 		}
+#	endif
 		LiveEnvironmentUsed = useLive;
 		WaterSurfaceUsed = isWaterSurface && useLive;
 		[branch] if (useLive)
@@ -341,7 +360,7 @@ namespace VanillaPBR
 		// FO4: live samples skip rain greying; the live cube shows the weather.
 		[branch] if (!useLive)
 			result = AuthoredEnvironment(probe, probeSampler, direction, lod, isWaterSurface ? 0.0 : slice, rain);
-#	ifdef VANILLA_PBR_FULLSCREEN_DEBUG
+#	if defined(VANILLA_PBR) && defined(VANILLA_PBR_FULLSCREEN_DEBUG)
 		const uint mode = FO4SharedData::DebugMode;
 		EnvironmentDebug = mode == 1 ? live :
 		                   mode == 2 ? AuthoredEnvironment(probe, probeSampler, direction, lod, slice, rain) :
@@ -392,7 +411,7 @@ cbuffer PerFrame_CB12 : register(b12)
 	float4 HairSpecularScaleAndPower;
 	float4 HairSpecularShift;
 	float4 WorldWetnessAndRainTransition;
-#	if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS)
+#	if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG)
 	row_major float4x4 PreviousWorldToClip;
 	float4 PosAdjust;
 #	endif
@@ -532,7 +551,7 @@ PS_OUTPUT main(PS_INPUT input)
 		reprojRow2 = ClipToView_row2;
 		reprojRow3 = ClipToView_row3;
 	}
-#	if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS)
+#	if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG)
 #		if defined(OG)
 	// OG has no cb2[0].zw screen-UV rescale.
 	float2 terrainScreen = float2(uv.x, 1.0 - uv.y);
@@ -556,7 +575,7 @@ PS_OUTPUT main(PS_INPUT input)
 		return output;
 	}
 #	endif
-#	ifdef WATER_EFFECTS
+#	ifdef WATER_EFFECTS_FULLSCREEN_DEBUG
 	float4 waterDebugColor;
 	if (WaterEffects::TryGetDebugColorFromViewPosition(
 			positionView,
@@ -588,7 +607,7 @@ PS_OUTPUT main(PS_INPUT input)
 	float rough01 = saturate(shadingData.x - 0.3);
 	float roughFactor = min(1.0 / rsqrt(rough01), 1.0);
 	float glossFactor = yTripled * roughFactor;
-#	if defined(VANILLA_PBR) && defined(DYNAMIC_CUBEMAPS)
+#	if defined(DYNAMIC_CUBEMAPS)
 	// Point-exact texel load prevents bilinear interpolation of integer cubemap slice IDs across material borders.
 	float4 matRaw = g_tGbufferMaterial.Load(int3(input.position.xy, 0));
 #	else
@@ -736,7 +755,7 @@ PS_OUTPUT main(PS_INPUT input)
 	const float aoFactor = 1.0;
 #	endif
 	output.color.xyz = modulated * aoFactor;
-#	if defined(VANILLA_PBR) && defined(DYNAMIC_CUBEMAPS)
+#	if defined(DYNAMIC_CUBEMAPS)
 	[branch] if (VanillaPBR::LiveEnvironmentUsed)
 	{
 		float3 reflection = VanillaPBR::LiveReflection(iblColor, litRaw, SSLRParams0.x, SSLRParams1.z, ambientPairSum, aoFactor, matRaw.x);
@@ -964,7 +983,7 @@ PS_OUTPUT main(PS_INPUT input)
 		return output;
 	}
 #	endif
-#	ifdef WATER_EFFECTS
+#	ifdef WATER_EFFECTS_FULLSCREEN_DEBUG
 	float4 waterDebugColor;
 	if (WaterEffects::TryGetDebugColorFromViewPosition(
 			positionView,
@@ -998,7 +1017,7 @@ PS_OUTPUT main(PS_INPUT input)
 #	else
 	float3 blurSourceCenter;
 #	endif
-#	if defined(VANILLA_PBR) && defined(DYNAMIC_CUBEMAPS)
+#	if defined(DYNAMIC_CUBEMAPS)
 	// Point-exact texel load prevents bilinear interpolation of integer cubemap slice IDs across material borders.
 	float4 material = g_tGbufferMaterial.Load(int3(input.position.xy, 0));
 #	else
@@ -1171,7 +1190,7 @@ PS_OUTPUT main(PS_INPUT input)
 		const float ao = 1.0;
 #	endif
 		float3 aoColor = modulated * ao;
-#	if defined(VANILLA_PBR) && defined(DYNAMIC_CUBEMAPS)
+#	if defined(DYNAMIC_CUBEMAPS)
 		[branch] if (VanillaPBR::LiveEnvironmentUsed)
 		{
 			float3 reflection = VanillaPBR::LiveReflection(iblColor, litScene, SSLRParams0.x, SSLRParams1.z, ambientPair, ao, material.x);
@@ -1433,7 +1452,7 @@ float3 composeAmbient(float2 coordinate, float3 directLighting, float glossFacto
 	color *= outputMask;
 #		endif
 #	endif
-#	if defined(VANILLA_PBR) && defined(DYNAMIC_CUBEMAPS)
+#	if defined(DYNAMIC_CUBEMAPS)
 	[branch] if (VanillaPBR::LiveEnvironmentUsed)
 	{
 #		if !OUTPUTMASK
@@ -1490,7 +1509,7 @@ float4 main(float4 position : SV_POSITION) : SV_Target0
 		row3 = ClipToView[3];
 	}
 
-#	if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS)
+#	if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG)
 	float3 terrainViewPosition =
 		reconstructViewPosition(coordinate, linearizedDepth, row0, row1, row2, row3);
 #		ifdef TERRAIN_SHADOWS
@@ -1499,7 +1518,7 @@ float4 main(float4 position : SV_POSITION) : SV_Target0
 		return terrainDebugColor;
 	}
 #		endif
-#		ifdef WATER_EFFECTS
+#		ifdef WATER_EFFECTS_FULLSCREEN_DEBUG
 	float4 waterDebugColor;
 	if (WaterEffects::TryGetDebugColorFromViewPosition(
 			terrainViewPosition,
@@ -1792,7 +1811,7 @@ float4 main(float4 svpos : SV_POSITION) : SV_Target
 		return terrainDebugColor;
 	}
 #	endif
-#	ifdef WATER_EFFECTS
+#	ifdef WATER_EFFECTS_FULLSCREEN_DEBUG
 	float4 waterDebugColor;
 	if (WaterEffects::TryGetDebugColorFromViewPosition(
 			pos.xyz,
@@ -1817,7 +1836,7 @@ float4 main(float4 svpos : SV_POSITION) : SV_Target
 	}
 #	endif
 
-#	if defined(VANILLA_PBR) && defined(DYNAMIC_CUBEMAPS)
+#	if defined(DYNAMIC_CUBEMAPS)
 	float2 prm = TexParam.Load(int3(svpos.xy, 0)).yz;
 #	else
 	float2 prm = TexParam.SampleLevel(SampParam, uv, 0).yz;
@@ -1872,7 +1891,7 @@ float4 main(float4 svpos : SV_POSITION) : SV_Target
 		float s = min(1.0 / rsqrt(saturate(surf.x - 0.3)), 1.0);
 		k = k * s;
 		float g2 = (prm.y * prm.y) * 50.0;
-#	if defined(VANILLA_PBR) && defined(DYNAMIC_CUBEMAPS)
+#	if defined(DYNAMIC_CUBEMAPS)
 		// FO4: the live reflection joins after the mask, with its own weight.
 		float3 liveReflection = VanillaPBR::LiveEnvironmentUsed ? cube * k * g2 : 0.0;
 		[branch] if (!VanillaPBR::LiveEnvironmentUsed)
@@ -1885,7 +1904,7 @@ float4 main(float4 svpos : SV_POSITION) : SV_Target
 #		endif
 		col = col * mask;
 #	endif
-#	if defined(VANILLA_PBR) && defined(DYNAMIC_CUBEMAPS)
+#	if defined(DYNAMIC_CUBEMAPS)
 #		ifdef SCREEN_SPACE_REFLECTIONS
 		[branch] if (VanillaPBR::LiveEnvironmentUsed)
 		{
@@ -1952,11 +1971,11 @@ float4 main(float4 svpos : SV_POSITION) : SV_Target
 
 #ifdef BSDFCOMPOSITE_PS_2D_ACCUMULATOR
 
-#	if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS) || defined(SSGI)
+#	if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG) || defined(SSGI)
 cbuffer PerFrame_CB12 : register(b12)
 {
 	DEFERRED_PERFRAME_CB12_SHARED_BLOCK;
-#		if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS)
+#		if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG)
 	float4 HairSpecularScaleAndPower;
 	float4 HairSpecularShift;
 	float4 WorldWetnessAndRainTransition;
@@ -2307,7 +2326,7 @@ PS_OUTPUT main(PS_INPUT input)
 		reprojRow3 = ClipToView_row3;
 	}
 
-#	if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS)
+#	if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG)
 #		if defined(OG)
 	// OG has no cb2[0].zw screen-UV rescale.
 	float4 terrainPosition =
@@ -2333,7 +2352,7 @@ PS_OUTPUT main(PS_INPUT input)
 		return output;
 	}
 #		endif
-#		ifdef WATER_EFFECTS
+#		ifdef WATER_EFFECTS_FULLSCREEN_DEBUG
 	float4 waterDebugColor;
 	if (WaterEffects::TryGetDebugColorFromViewPosition(
 			terrainViewPosition,
@@ -2601,11 +2620,11 @@ PS_OUTPUT main(PS_INPUT input)
 
 #ifdef BSDFCOMPOSITE_PS_NO_SRV_POSITION_TEXCOORD
 
-#	if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS)
+#	if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG)
 cbuffer PerFrame_CB12 : register(b12)
 {
 	DEFERRED_PERFRAME_CB12_SHARED_BLOCK;
-#		if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS)
+#		if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG)
 	float4 HairSpecularScaleAndPower;
 	float4 HairSpecularShift;
 	float4 WorldWetnessAndRainTransition;
@@ -2673,11 +2692,11 @@ PS_OUTPUT main(PS_INPUT input)
 
 #ifdef BSDFCOMPOSITE_PS_NO_SRV_POSITION
 
-#	if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS)
+#	if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG)
 cbuffer PerFrame_CB12 : register(b12)
 {
 	DEFERRED_PERFRAME_CB12_SHARED_BLOCK;
-#		if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS)
+#		if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG)
 	float4 HairSpecularScaleAndPower;
 	float4 HairSpecularShift;
 	float4 WorldWetnessAndRainTransition;
@@ -2880,7 +2899,7 @@ float4 main(PSInput input) : SV_Target0
 		row3 = ClipToView[3];
 	}
 
-#	if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS)
+#	if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG)
 #		if defined(OG)
 	// OG has no cb2[0].zw screen-UV rescale.
 	float2 terrainProjectedXY = float2(uv.x, 1.0 - uv.y) * 2.0 - 1.0;
@@ -2906,7 +2925,7 @@ float4 main(PSInput input) : SV_Target0
 		return terrainDebugColor;
 	}
 #		endif
-#		ifdef WATER_EFFECTS
+#		ifdef WATER_EFFECTS_FULLSCREEN_DEBUG
 	float4 waterDebugColor;
 	if (WaterEffects::TryGetDebugColorFromViewPosition(
 			terrainViewPosition,
@@ -2956,7 +2975,7 @@ float4 main(PSInput input) : SV_Target0
 #	endif
 
 #	if COMPOSITE_MATERIAL_EXCLUSION
-#		if defined(VANILLA_PBR) && defined(DYNAMIC_CUBEMAPS)
+#		if defined(DYNAMIC_CUBEMAPS)
 	float2 material = materialTexture.Load(int3(input.position.xy, 0)).yz;
 #		else
 	float2 material = materialTexture.SampleLevel(materialSampler, uv, 0.0).yz;
@@ -3061,7 +3080,7 @@ float4 main(PSInput input) : SV_Target0
 		1.0,
 		1.0 / rsqrt(saturate(typeData.x - 0.3)));
 	gloss *= roughFactor;
-#		if defined(VANILLA_PBR) && defined(DYNAMIC_CUBEMAPS)
+#		if defined(DYNAMIC_CUBEMAPS)
 	material = materialTexture.Load(int3(input.position.xy, 0)).yz;
 #		else
 	material = materialTexture.SampleLevel(materialSampler, uv, 0.0).yz;
@@ -3128,7 +3147,7 @@ float4 main(PSInput input) : SV_Target0
 #		endif
 			reflectionColor = ssgiSpecularColor;
 #	endif
-#	if defined(VANILLA_PBR) && defined(DYNAMIC_CUBEMAPS)
+#	if defined(DYNAMIC_CUBEMAPS)
 		// FO4: the live reflection joins after native AO, with its own weight.
 		float3 liveReflection = VanillaPBR::LiveEnvironmentUsed ? reflectionColor * gloss * specularScale : 0.0;
 		[branch] if (!VanillaPBR::LiveEnvironmentUsed)
@@ -3146,7 +3165,7 @@ float4 main(PSInput input) : SV_Target0
 #		endif
 		color *= modulation;
 #	endif
-#	if defined(VANILLA_PBR) && defined(DYNAMIC_CUBEMAPS)
+#	if defined(DYNAMIC_CUBEMAPS)
 #		if COMPOSITE_MODULATION
 		const float liveAO = modulation;
 #		else
@@ -3245,11 +3264,11 @@ float4 main(PSInput input) : SV_Target0
 
 #ifdef BSDFCOMPOSITE_PS_NO_T0_ACCUMULATOR
 
-#	if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS)
+#	if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG)
 cbuffer PerFrame_CB12 : register(b12)
 {
 	DEFERRED_PERFRAME_CB12_SHARED_BLOCK;
-#		if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS)
+#		if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG)
 	float4 HairSpecularScaleAndPower;
 	float4 HairSpecularShift;
 	float4 WorldWetnessAndRainTransition;
@@ -3703,7 +3722,7 @@ float4 main(float4 position : SV_POSITION) : SV_Target0
 		row3 = ClipToView[3];
 	}
 
-#	if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS)
+#	if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG)
 #		if defined(OG)
 	// OG has no cb2[0].zw screen-UV rescale.
 	float2 terrainProjectedUv = float2(uv.x, 1.0 - uv.y);
@@ -3726,7 +3745,7 @@ float4 main(float4 position : SV_POSITION) : SV_Target0
 		return terrainDebugColor;
 	}
 #		endif
-#		ifdef WATER_EFFECTS
+#		ifdef WATER_EFFECTS_FULLSCREEN_DEBUG
 	float4 waterDebugColor;
 	if (WaterEffects::TryGetDebugColorFromViewPosition(
 			terrainReconstructed.xyz,

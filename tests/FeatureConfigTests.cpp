@@ -1,6 +1,5 @@
 #include "AtmosphereSettings.h"
 #include "Authoring/LightAuthoring.h"
-#include "CloudShadowsSettings.h"
 #include "DynamicCubemapsSettings.h"
 #include "ExtendedMaterialsSettings.h"
 #include "FrameGenerationSettings.h"
@@ -75,7 +74,6 @@ namespace
 			std::pair{ "TerrainShadows", SchemaView{} },
 			std::pair{ "SkySync", MakeSchemaView(sky_sync::kSchema) },
 			std::pair{ "VolumetricShadows", SchemaView{} },
-			std::pair{ "CloudShadows", MakeSchemaView(cloud_shadows::kSchema) },
 			std::pair{ "Atmosphere", MakeSchemaView(atmosphere::kSchema) },
 			std::pair{ "LODBlending", MakeSchemaView(lod_blending::kSchema) },
 			std::pair{ "TerrainVariation", MakeSchemaView(terrain_variation::kSchema) },
@@ -94,16 +92,17 @@ namespace
 		CHECK(features.size() == kAllFeatureKeys.size());
 		// Mirrors Feature::SupportsEnableToggle and DefaultEnabled.
 		const auto enabledDefault = [](std::string_view a_key) -> std::optional<bool> {
-			for (const auto optOut : { "LightLimitFix", "Upscaling", "FrameGeneration", "HDRDisplay", "PerformanceOverlay", "RenderDoc", "Screenshot" }) {
+			for (const auto optOut : { "LightLimitFix", "MotionVectorFixes", "Upscaling", "FrameGeneration", "HDRDisplay", "PerformanceOverlay", "RenderDoc", "Screenshot" }) {
 				if (a_key == optOut)
 					return std::nullopt;
 			}
+			if (a_key == "ExtendedMaterials" || a_key == "TerrainBlending")
+				return false;
 			return true;
 		};
 		for (const auto& [key, schema] : features) {
 			const bool hasWeather =
 				std::string_view(key) == "ImageBasedLighting" ||
-				std::string_view(key) == "CloudShadows" ||
 				std::string_view(key) == "Atmosphere" ||
 				std::string_view(key) == "WetnessEffects" ||
 				std::string_view(key) == "PostProcessing";

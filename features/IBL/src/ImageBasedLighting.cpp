@@ -72,11 +72,9 @@ namespace cs::features
 	void ImageBasedLighting::Load()
 	{
 		PublishSettings();
-		// FO4: Effect and DistantTree are not DC targets; require DC at load.
-		if (!DynamicCubemaps::GetSingleton()->IsLoaded()) {
-			FailLoad("Image Based Lighting requires Dynamic Cubemaps to be loaded.");
-			return;
-		}
+		// DALC modes >= 2 only need the sky reflection cube; warn rather than failing when Dynamic Cubemaps is not loaded.
+		if (!DynamicCubemaps::GetSingleton()->IsLoaded())
+			L->info("Image Based Lighting loaded without Dynamic Cubemaps: sky IBL remains active; Ratio modes (DALCMode < 2) need Dynamic Cubemaps.");
 		if (!engine::RegisterFeatureShaderBindings(*this, [this](engine::ShaderReplacementRegistration& registration) {
 				registration.bind = [this](ID3D11DeviceContext* a_context) { BindConsumer(a_context); };
 			})) {
@@ -296,10 +294,16 @@ namespace cs::features
 		if (const ui::Section section{ "ibl-general", "General" }; section)
 			field(&ibl::Settings::DisableInLoadingScreen);
 		if (const ui::Section section{ "ibl-sources", "Sources" }; section) {
-			field(&ibl::Settings::EnvIBLScale, { .format = "%.2f" });
+			const bool usesEnvSH = _settings.DALCMode < 2;
+			{
+				const dmui::DisabledScope disabled{ !usesEnvSH };
+				field(&ibl::Settings::EnvIBLScale, { .format = "%.2f" });
+				field(&ibl::Settings::EnvIBLSaturation, { .format = "%.2f" });
+			}
 			field(&ibl::Settings::SkyIBLScale, { .format = "%.2f" });
-			field(&ibl::Settings::EnvIBLSaturation, { .format = "%.2f" });
 			field(&ibl::Settings::SkyIBLSaturation, { .format = "%.2f" });
+			if (!usesEnvSH)
+				dmui::ui::TextDisabled("Environment IBL scale & saturation only apply in Luminance/Color Ratio modes.");
 		}
 		if (const ui::Section section{ "ibl-ambient", "Ambient Matching" }; section) {
 			field(&ibl::Settings::DALCAmount, { .format = "%.2f" });

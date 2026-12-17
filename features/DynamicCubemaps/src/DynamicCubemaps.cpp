@@ -1,4 +1,5 @@
 #include "DynamicCubemaps.h"
+#include "ScreenSpaceReflections.h"
 
 #include <DDSTextureLoader.h>
 #include <DearModdingUI/Client.h>
@@ -222,7 +223,6 @@ namespace cs::features
 
 	void DynamicCubemaps::PublishSettings() noexcept
 	{
-		_enabledSSR.store(_settings.enabledSSR, std::memory_order_release);
 		_engineCubeLod.store(_settings.engineCubeLod, std::memory_order_release);
 	}
 
@@ -235,17 +235,19 @@ namespace cs::features
 			})) {
 			FailLoad(
 				"DynamicCubemaps could not register its water, composite, "
-				"deferred lighting, or SSLR shader contributions");
+				"or SSLR shader contributions");
 			return;
 		}
 
 		// FO4 vanilla never renders the reflections cube; the host does.
 		cs::engine::SetSkyReflectionCubeSize(static_cast<std::uint32_t>(_settings.engineCubeSize));
-		// Upstream's SSR targets are R16G16B16A16_FLOAT; FO4's are 8-bit sRGB.
-		using RE::BSGraphics::RenderTargetID;
-		for (const auto target : { RenderTargetID::kSSR, RenderTargetID::kSSRBlurred0, RenderTargetID::kSSRBlurred1 }) {
-			if (!cs::engine::RequestRenderTargetFormat(target, DXGI_FORMAT_R16G16B16A16_FLOAT))
-				L->warn("SSR target {} stays 8-bit; reflections clip at 1.0.", static_cast<int>(target));
+		// Upgrade legacy SSLR targets to FP16 only when the standalone ScreenSpaceReflections feature is not loaded.
+		if (!ScreenSpaceReflections::GetSingleton()->GetState().desiredActive) {
+			using RE::BSGraphics::RenderTargetID;
+			for (const auto target : { RenderTargetID::kSSR, RenderTargetID::kSSRBlurred0, RenderTargetID::kSSRBlurred1 }) {
+				if (!cs::engine::RequestRenderTargetFormat(target, DXGI_FORMAT_R16G16B16A16_FLOAT))
+					L->warn("SSR target {} stays 8-bit; reflections clip at 1.0.", static_cast<int>(target));
+			}
 		}
 		if (!cs::engine::RegisterSkyReflectionCubeConsumer(*this, "DynamicCubemaps", [this] { return IsEnabled() &&
 			                                                                                         _resourcesReady.load(std::memory_order_acquire) &&
@@ -1253,8 +1255,7 @@ namespace cs::features
 	{
 		if (_injectionsOperational.load(std::memory_order_acquire)) {
 			a_fo4.EnabledDynamicCubemaps = 1u;
-			a_fo4.EnabledSSR =
-				_enabledSSR.load(std::memory_order_acquire) ? 1u : 0u;
+			a_fo4.EnabledSSR = 1u;
 		}
 	}
 
@@ -1262,8 +1263,6 @@ namespace cs::features
 	{
 		settings::SettingsEdit edit{ *this };
 		const auto field = edit.Bind(_live);
-		if (const ui::Section section{ "dynamic-cubemaps-ssr", "Screen Space Reflections" }; section)
-			field(&Settings::enabledSSR, { .label = "Enable Screen Space Reflections" });
 		if (const ui::Section section{ "dynamic-cubemaps-engine-cube", "Engine Reflection Cube" }; section) {
 			field(&Settings::engineCubeLod, { .label = "Engine Cube LOD" });
 			using dynamic_cubemaps::EngineCubeSize;

@@ -103,7 +103,6 @@ namespace
 			{ "FO4/Atmosphere/LutCS.hlsl", "cs_5_0", {}, {}, "CS_SkyAmbient" },
 			{ "FO4/Atmosphere/AerialCS.hlsl", "cs_5_0", {}, { Toggle("FO4CS_SUBSTRATE") }, "CS_AerialPerspective" },
 			{ "FO4/Atmosphere/AerialCS.hlsl", "cs_5_0", {}, { Toggle("FO4CS_SUBSTRATE") }, "CS_AerialPerspectiveShafts" },
-			{ "FO4/Atmosphere/CloudsCS.hlsl", "cs_5_0", {}, {}, "CS_CloudShadowFromLayers" },
 			{ "FO4/Atmosphere/SkyFogCS.hlsl", "cs_5_0", {}, {}, "CS_SkyFogCube" },
 			{ "FO4/Atmosphere/CloudNoiseCS.hlsl", "cs_5_0", {}, {}, "CS_CloudWeatherMap" },
 			{ "FO4/Atmosphere/CloudTraceCS.hlsl", "cs_5_0", {}, { Toggle("FO4CS_SUBSTRATE") }, "CS_CloudTrace" },
@@ -111,7 +110,6 @@ namespace
 			{ "FO4/Atmosphere/CloudTraceCS.hlsl", "cs_5_0", {}, { Toggle("FO4CS_SUBSTRATE") }, "CS_CloudShadowCube" },
 			{ "FO4/Atmosphere/CloudTraceCS.hlsl", "cs_5_0", {}, { Toggle("FO4CS_SUBSTRATE") }, "CS_BeerShadowMap" },
 			{ "FO4/Atmosphere/CloudTraceCS.hlsl", "cs_5_0", {}, { Toggle("FO4CS_SUBSTRATE") }, "CS_CloudCube" },
-			{ "FO4/Atmosphere/CloudTraceCS.hlsl", "cs_5_0", {}, { Toggle("FO4CS_SUBSTRATE") }, "CS_CloudShadowCubeCopy" },
 			{ "FO4/Atmosphere/CloudTraceCS.hlsl", "cs_5_0", {}, { Toggle("FO4CS_SUBSTRATE") }, "CS_SheetSky" },
 			{ "FO4/Atmosphere/CloudCompositePS.hlsl", "ps_5_0", { { "FO4CS_SUBSTRATE", "1" } } },
 			{ "FO4/Atmosphere/LightningBolt.hlsl", "vs_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "LIGHTNING_BOLT_VS", "1" } }, {}, "VS_LightningBolt" },
@@ -177,7 +175,6 @@ namespace
 			{ "FO4/OccluderBatchVS.hlsl", "vs_5_0", {}, { Toggle("MERGE_INSTANCED") } },
 			{ "FO4/OccluderBatchCompareCS.hlsl" },
 
-			{ "FO4/CloudShadows/DebugOverlay.hlsl", "ps_5_0", { { "CLOUD_SHADOWS", "1" } }, { { { {}, { { "CLOUD_SKY_OVERLAY", "1" } }, { { "CLOUD_LAYERS", "1" } } } } } },
 			{ "FO4/WaterEffects/Debug.hlsl", "ps_5_0", {}, { Toggle("WATER_SUBMERSION_DEBUG", "1") } },
 			{ "FO4/WetnessEffects/RainStreaks.hlsl", "cs_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_BACKLIGHT_CS", "1" } }, {}, "CS_SceneBacklight" },
 			{ "FO4/WetnessEffects/RainStreaks.hlsl", "vs_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_STREAK_VS", "1" } }, {}, "VS_RainStreak" },

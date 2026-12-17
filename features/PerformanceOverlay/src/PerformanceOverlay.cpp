@@ -99,7 +99,7 @@ namespace cs::features
 		engine::InstallShaderSubclassHooks();
 		if (!engine::EnsureDrawProfilingInstalled())
 			FailLoad("Cannot install shader draw timing boundary");
-		render::profiling::SetEnabled(settings.ShowInOverlay);
+		render::profiling::SetEnabled(false);
 		QueryPerformanceFrequency(&_frequency);
 		QueryPerformanceCounter(&_lastFrame);
 		if (!render::RegisterPreSwap(*this, [this] { QueryPerformanceCounter(&_presentStart); }) ||
@@ -277,8 +277,9 @@ namespace cs::features
 		_vramUsed = a_used;
 		_vramBudget = a_budget;
 		// A cost run needs frame time only, so draw profiling stays off for it.
-		const bool drawTimings = settings.ShowInOverlay || _comparison.WantsDrawTimings();
-		const bool consuming = drawTimings || _comparison.Testing();
+		const bool overlayVisible = host::HostClient::Get().IsOverlayVisible() && IsOverlayActive();
+		const bool drawTimings = (overlayVisible && settings.ShowInOverlay) || _comparison.WantsDrawTimings();
+		const bool consuming = overlayVisible || drawTimings || _comparison.Testing();
 		render::profiling::SetEnabled(drawTimings);
 		if (drawTimings)
 			render::profiling::KeepActive();

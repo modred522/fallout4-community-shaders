@@ -37,7 +37,8 @@ namespace cs::features
 		static SkySync* GetSingleton();
 
 		std::string_view GetName() const override { return "SkySync"; }
-		std::string_view GetDisplayName() const override { return "Sky Sync"; }
+		std::string_view GetDisplayName() const override { return "Sun & Moon Sync"; }
+		std::string_view GetHostFeature() const override { return "Atmosphere"; }
 		std::string GetCategory() const override { return FeatureCategories::kLighting; }
 		std::string GetFeatureSummary() const override
 		{

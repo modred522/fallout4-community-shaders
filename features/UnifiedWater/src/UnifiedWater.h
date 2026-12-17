@@ -19,7 +19,8 @@ namespace cs::features
 	public:
 		static UnifiedWater* GetSingleton();
 		std::string_view GetName() const override { return "UnifiedWater"; }
-		std::string_view GetDisplayName() const override { return "Unified Water"; }
+		std::string_view GetDisplayName() const override { return "Unified Distant Water"; }
+		std::string_view GetHostFeature() const override { return "WaterEffects"; }
 		std::string GetCategory() const override { return FeatureCategories::kWater; }
 		std::string GetFeatureSummary() const override
 		{

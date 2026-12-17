@@ -17,7 +17,9 @@ namespace cs::features
 		static ExtendedMaterials* GetSingleton();
 
 		std::string_view GetName() const override { return "ExtendedMaterials"; }
-		std::string_view GetDisplayName() const override { return "Extended Materials"; }
+		std::string_view GetDisplayName() const override { return "Parallax & Height Blending"; }
+		std::string_view GetHostFeature() const override { return "VanillaPBR"; }
+		bool DefaultEnabled() const override { return false; }
 		std::string GetCategory() const override { return FeatureCategories::kMaterials; }
 		std::string GetFeatureSummary() const override { return "Parallax occlusion mapping for objects and terrain."; }
 

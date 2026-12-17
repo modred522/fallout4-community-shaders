@@ -1,7 +1,6 @@
 #include "ShaderABIChecks.h"
 
 #include "../features/Atmosphere/src/AtmosphereConstants.h"
-#include "../features/CloudShadows/src/ShaderDefines.h"
 #include "../features/LightLimitFix/src/LightData.h"
 #include "../features/PostProcessing/src/PostProcessingConstants.h"
 #include "../features/VanillaPBR/src/BlurMatchConstants.h"
@@ -615,14 +614,7 @@ namespace
 	std::string VerifyCloudShadowsABI(const std::filesystem::path& a_root)
 	{
 		std::string error;
-		// The host binds the face depth, the cube output and the layer output.
-		const auto sky = Reflect(a_root, "Sky.hlsl", { { "BSSKY_PIXEL_SHADER", "1" }, { "PSHADER", "1" }, { "TEX", "1" }, { "CLOUDS", "1" }, { "CLOUD_SHADOWS", "1" } }, "ps_5_0", error);
-		if (!sky)
-			return error;
-		D3D11_SHADER_DESC desc{};
-		sky->GetDesc(&desc);
-		if (BindPoint(sky.Get(), "TexDepthSampler") != cs::render::kSkyDepthSlot || desc.OutputParameters != 4)
-			return "Sky: ABI depth slot or output count mismatch";
+		// Volumetric clouds in Atmosphere populate t25 directly for DFLight and Water consumers.
 		const auto consumer = Reflect(a_root, ProbeShader(), { { "FO4CS_SUBSTRATE", "1" }, { "CLOUD_SHADOWS", "1" } }, "ps_5_0", error);
 		if (!consumer)
 			return error;
@@ -701,10 +693,6 @@ namespace
 			return error;
 		const ABIField skyFog[]{ ABI_AS(SkyFogConstants, params, "Params") };
 		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/SkyFogCS.hlsl", a_root, "cs_5_0", "CS_SkyFogCube", {}, "SkyFogCube", 0, sizeof(SkyFogConstants), skyFog); !error.empty())
-			return error;
-		const ABIField layers[]{ ABI_AS(CloudLayerShadowConstants, map, "Map"), ABI_AS(CloudLayerShadowConstants, slice, "Slice"), ABI_AS(CloudLayerShadowConstants, sun, "Sun") };
-		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/CloudsCS.hlsl", a_root, "cs_5_0", "CS_CloudShadowFromLayers", {}, "CloudMap", 0, sizeof(CloudLayerShadowConstants), layers);
-			!error.empty())
 			return error;
 		const ABIField noise[]{ ABI_AS(CloudNoiseConstants, params, "Params") };
 		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/CloudNoiseCS.hlsl", a_root, "cs_5_0", "CS_CloudWeatherMap", {}, "CloudNoise", 0, sizeof(CloudNoiseConstants), noise);

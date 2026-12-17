@@ -7,14 +7,6 @@
 
 namespace cs::features::sky_sync
 {
-	enum class MoonSource : std::uint8_t
-	{
-		kBrightest,
-		kMasser,
-		kSecunda,
-		kCount
-	};
-
 	enum class SunPathMode : std::uint8_t
 	{
 		kSouthern,
@@ -31,7 +23,6 @@ namespace cs::features::sky_sync
 	struct Settings
 	{
 		bool UseAlternateSunPath = false;
-		MoonSource MoonLightSource = MoonSource::kBrightest;
 		SunPathMode SunPath = SunPathMode::kSouthern;
 		float CustomAngle = -35.0f;
 		float MinShadowElevation = 7.0f;
@@ -48,9 +39,6 @@ namespace cs::features::sky_sync
 	inline constexpr settings::Schema kSchema{
 		std::tuple{
 			settings::Field{ "UseAlternateSunPath", "Use alternate sun path", &Settings::UseAlternateSunPath }.Help("Calculate sun position based on time of day and season instead of vanilla movement."),
-			settings::Field{ "MoonLightSource", "Moon light source", &Settings::MoonLightSource,
-				settings::Range{ MoonSource::kBrightest, MoonSource::kSecunda } }
-				.Help("Select which moon casts shadows during the night."),
 			settings::Field{ "SunPath", "Sun path", &Settings::SunPath,
 				settings::Range{ SunPathMode::kSouthern, SunPathMode::kCustom } }
 				.Help("Choose the trajectory the sun takes across the sky."),

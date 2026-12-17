@@ -127,6 +127,8 @@ namespace cs::features
 			field(&Settings::BaseF0Multiplier);
 			field(&Settings::MinF0, { .help = "Minimum dielectric F0." });
 			field(&Settings::LiveEnvironment, { .help = "Envmapped materials reflect the live Dynamic Cubemaps world through vanilla's envmap formula instead of their authored cubemap." });
+		}
+		if (const ui::Section section{ "vanilla-pbr-comparison", "Split-Screen Comparison", ui::Collapsible{} }; section) {
 			constexpr std::array splitModes{
 				dmui::ChoiceOption<SplitMode>{ SplitMode::kDirect, "Direct", "direct" },
 				dmui::ChoiceOption<SplitMode>{ SplitMode::kReflections, "Reflections", "reflections" },

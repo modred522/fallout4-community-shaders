@@ -563,7 +563,11 @@ namespace cs
 				feature->_enabled.store(enabled, std::memory_order_release);
 
 				const auto* deactivation = compat::Find(*feature);
-				const bool desiredActive = activation.valid && activation.load && !deactivation;
+				const bool explicitLoad = featureTable->get("load") != nullptr;
+				const bool wantsLoad = feature->IsCoreInfrastructure() ?
+				                           (!explicitLoad || (activation.valid && activation.load)) :
+				                           (activation.valid && activation.load);
+				const bool desiredActive = wantsLoad && !deactivation;
 				feature->SetState({ .desiredActive = desiredActive,
 					.runtimeState = desiredActive ? FeatureRuntimeState::kPending : FeatureRuntimeState::kInactive,
 					.detail = deactivation ? std::string(deactivation->rule.reason) : std::string{} });

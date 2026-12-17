@@ -14,6 +14,10 @@ namespace cs::features
 		std::string_view GetName() const override { return "MotionVectorFixes"; }
 		std::string_view GetDisplayName() const override { return "Motion Vector Fixes"; }
 		std::string GetCategory() const override { return FeatureCategories::kDisplay; }
+		bool IsCoreInfrastructure() const override { return true; }
+		bool IsInMenu() const override { return false; }
+		bool IsInFeatureList() const override { return false; }
+		bool SupportsEnableToggle() const override { return false; }
 		// The CPU corrections keep running while shader ownership is off.
 		bool FollowsShaderOwnership() const override { return false; }
 

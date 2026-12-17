@@ -202,9 +202,9 @@ namespace cs::features
 		       _injectionsOperational.load(std::memory_order_acquire);
 	}
 
-	void TerrainBlending::WriteSharedData(render::SharedFeatureDataCB& a_feature, render::FO4SharedDataCB&)
+	void TerrainBlending::WriteSharedData(render::SharedFeatureDataCB&, render::FO4SharedDataCB&)
 	{
-		a_feature.terrainBlendingSettings.Enabled = IsOperational() ? 1u : 0u;
+		// terrainBlendingSettings stays in SharedFeatureDataCB for b6 ABI alignment; replay state is bound via b8.
 	}
 
 	bool TerrainBlending::HoldsTechnique(std::uint32_t a_technique) const noexcept

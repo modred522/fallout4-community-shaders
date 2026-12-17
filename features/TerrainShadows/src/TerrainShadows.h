@@ -35,6 +35,7 @@ namespace cs::features
 
 		std::string_view GetName() const override { return "TerrainShadows"; }
 		std::string_view GetDisplayName() const override { return "Terrain Shadows"; }
+		std::string_view GetHostFeature() const override { return "TerrainVariation"; }
 		std::string GetConfigKey() const override { return "TerrainShadows"; }
 		std::string GetCategory() const override { return FeatureCategories::kLandscapeAndTextures; }
 		std::string GetFeatureSummary() const override
@@ -150,8 +151,6 @@ namespace cs::features
 		std::atomic_uint64_t _fullRefreshes{ 0 };
 		std::atomic_uint64_t _prepassRuns{ 0 };
 		std::atomic_size_t _discoveredMaps{ 0 };
-
-		std::atomic_uint64_t _debugDepthMissing{ 0 };
 
 		std::atomic_uint64_t _shadowStatSamples{ 0 };
 		std::atomic<double> _shadowStatBelow99Pct{ 0.0 };

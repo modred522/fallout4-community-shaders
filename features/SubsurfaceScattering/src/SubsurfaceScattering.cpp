@@ -204,7 +204,6 @@ namespace cs::features
 			resources.normal = CreateComputeTexture(target.Width, target.Height, DXGI_FORMAT_R16G16_FLOAT, "SubsurfaceScattering/Normal");
 			resources.albedo = CreateComputeTexture(target.Width, target.Height, DXGI_FORMAT_R16G16B16A16_FLOAT, "SubsurfaceScattering/Albedo");
 			resources.diffuseNoAlbedo = CreateComputeTexture(target.Width, target.Height, target.Format, "SubsurfaceScattering/DiffuseNoAlbedo");
-			resources.horizontal = CreateComputeTexture(target.Width, target.Height, target.Format, "SubsurfaceScattering/BlurHorizontalTemp");
 			_textures = std::move(resources);
 			_resourcesReady = true;
 			return true;
@@ -428,7 +427,9 @@ namespace cs::features
 			const bool transmit = TransmissionOn() && _thicknessWrittenFrame == cs::engine::GetFrameCount() && _thickness && _transmissionCS && _transmissionCB;
 			TransmissionCB transmissionData{};
 			// Smooth what is left of the shadow map's texels (the diagnostics view stays raw).
-			if (_thicknessWrittenFrame == cs::engine::GetFrameCount() && _thickness && _thicknessTemp && _blurHCS && _blurVCS && _transmissionCB && _fullscreenView.load() != 5u) {
+			if (_thicknessWrittenFrame == cs::engine::GetFrameCount() && _thickness && _blurHCS && _blurVCS && _transmissionCB && _fullscreenView.load() != 5u) {
+				if (!_thicknessTemp || _thicknessTemp->desc.Width != _thickness->desc.Width || _thicknessTemp->desc.Height != _thickness->desc.Height)
+					_thicknessTemp = CreateComputeTexture(_thickness->desc.Width, _thickness->desc.Height, DXGI_FORMAT_R16G16B16A16_FLOAT, "SubsurfaceScattering/TransmittanceBlur");
 				transmissionData.Params = { 0.0f, 0.0f, 2.0f / 14.28f, 0.0f };
 				transmissionData.Origin[0] = _skinRect.x0;
 				transmissionData.Origin[1] = _skinRect.y0;
@@ -450,6 +451,8 @@ namespace cs::features
 				_transmissionRuns.fetch_add(1, std::memory_order_relaxed);
 			}
 			if (separable) {
+				if (!t.horizontal)
+					t.horizontal = CreateComputeTexture(t.width, t.height, t.format, "SubsurfaceScattering/BlurHorizontalTemp");
 				scatter(_horizontal.get(), t.diffuseNoAlbedo->srv.get(), t.horizontal->uav.get(), "SubsurfaceScattering::HorizontalBlur");
 				scatter(_vertical.get(), t.horizontal->srv.get(), colorUAV, "SubsurfaceScattering::VerticalBlur");
 			} else {
@@ -633,29 +636,14 @@ namespace cs::features
 	}
 
 	// After the prepass and canonical depth: focus maps rendered from here on can be measured.
+	// Thickness targets allocate and clear lazily inside MeasureFocusMap so frames with no focus shadows pay zero VRAM/GPU cost.
 	void SubsurfaceScattering::OnPostDeferredPrePass()
 	{
 		LogTransmission();
 		if (!TransmissionOn() || !_thicknessCS)
 			return;
-		auto* normal = cs::engine::GetRenderTargetTexture(RE::BSGraphics::RenderTargetID::kGBufferNormal);
-		auto* context = cs::engine::GetImmediateContext();
-		if (!normal || !context)
-			return;
-		D3D11_TEXTURE2D_DESC desc{};
-		normal->GetDesc(&desc);
-		try {
-			if (!_thickness || _thickness->desc.Width != desc.Width || _thickness->desc.Height != desc.Height)
-				_thickness = CreateComputeTexture(desc.Width, desc.Height, DXGI_FORMAT_R16G16B16A16_FLOAT, "SubsurfaceScattering/Transmittance");
-			if (!_thicknessTemp || _thicknessTemp->desc.Width != desc.Width || _thicknessTemp->desc.Height != desc.Height)
-				_thicknessTemp = CreateComputeTexture(desc.Width, desc.Height, DXGI_FORMAT_R16G16B16A16_FLOAT, "SubsurfaceScattering/TransmittanceBlur");
-		} catch (const std::exception& e) {
-			CS_LOG_EVERY_MS(L, 5000, spdlog::level::err, "Skin transmission: thickness texture failed: {}", e.what());
-			return;
-		}
-		constexpr float kUncovered[4]{};
-		context->ClearUnorderedAccessViewFloat(_thickness->uav.get(), kUncovered);
 		_thicknessFrame = cs::engine::GetFrameCount();
+		_thicknessClearedFrame = UINT32_MAX;
 	}
 
 	ID3D11ShaderResourceView* SubsurfaceScattering::FocusShadowView(ID3D11Texture2D* a_texture)
@@ -713,10 +701,17 @@ namespace cs::features
 			return;
 		_focusRenders.fetch_add(1, std::memory_order_relaxed);
 		const auto frame = cs::engine::GetFrameCount();
-		if (_thicknessFrame != frame || !_thickness) {
+		if (_thicknessFrame != frame) {
 			_focusEarly.fetch_add(1, std::memory_order_relaxed);
 			return;
 		}
+		auto* normalTex = cs::engine::GetRenderTargetTexture(RE::BSGraphics::RenderTargetID::kGBufferNormal);
+		if (!normalTex) {
+			_focusRejected.fetch_add(1, std::memory_order_relaxed);
+			return;
+		}
+		D3D11_TEXTURE2D_DESC normalDesc{};
+		normalTex->GetDesc(&normalDesc);
 		const RE::BSShadowLight& light = a_light;
 		auto* context = cs::engine::GetImmediateContext();
 		const auto camera = cs::engine::GetCapturedWorldCameraRecord(frame);
@@ -798,8 +793,7 @@ namespace cs::features
 		data.ShadowSize[0] = shadowDesc.Width;
 		data.ShadowSize[1] = shadowDesc.Height;
 		// Only the casters' screen rect: each focus map follows one actor.
-		D3D11_TEXTURE2D_DESC thicknessDesc = _thickness->desc;
-		const cs::render::Extent extent{ thicknessDesc.Width, thicknessDesc.Height };
+		const cs::render::Extent extent{ normalDesc.Width, normalDesc.Height };
 		cs::render::PixelRect rect;
 		bool full = light.shadowCasters.empty();
 		for (const auto& caster : light.shadowCasters) {
@@ -823,6 +817,18 @@ namespace cs::features
 		}
 		if (rect.IsEmpty())
 			return;
+		try {
+			if (!_thickness || _thickness->desc.Width != normalDesc.Width || _thickness->desc.Height != normalDesc.Height)
+				_thickness = CreateComputeTexture(normalDesc.Width, normalDesc.Height, DXGI_FORMAT_R16G16B16A16_FLOAT, "SubsurfaceScattering/Transmittance");
+		} catch (const std::exception& e) {
+			CS_LOG_EVERY_MS(L, 5000, spdlog::level::err, "Skin transmission: thickness texture failed: {}", e.what());
+			return;
+		}
+		if (_thicknessClearedFrame != frame) {
+			constexpr float kUncovered[4]{};
+			context->ClearUnorderedAccessViewFloat(_thickness->uav.get(), kUncovered);
+			_thicknessClearedFrame = frame;
+		}
 		data.Origin[0] = rect.x0;
 		data.Origin[1] = rect.y0;
 		_thicknessCB->Update(data);
@@ -1104,47 +1110,56 @@ namespace cs::features
 		};
 		if (_unsupported)
 			dmui::ui::Text("%s", "Unavailable: this GPU lacks typed UAV loads for the main color format.");
+		constexpr ui::Collapsible closed{};
 		if (const ui::Section section{ "skin-shading", "Skin Shading" }; section) {
 			field(&Settings::skinShading, { .label = "Skin Shading", .help = "Skin terms in the light passes. Off keeps native lighting; scattering below still applies." });
 			if (_live.Draft().skinShading) {
 				field(&Settings::preintegratedStrength, { .label = "Terminator Scattering", .help = "Pre-integrated diffuse: light bleeds across the shadow terminator, wider on curved areas. 0 is native.", .format = "%.2f" });
+				field(&Settings::microStrength, { .label = "Micro Relief", .help = "Tiled pores and fine furrows on the face; distant detail turns into broader highlights instead of shimmer. 0 is off.", .format = "%.2f" });
+				field(&Settings::sheenStrength, { .label = "Peach Fuzz", .help = "A soft sheen of fine facial hair, brightest at grazing angles and in rim light. 0 is off.", .format = "%.2f" });
+				field(&Settings::transmissionStrength, { .label = "Transmission", .help = "Sunlight through ears, nostrils and fingers, measured in the focus shadow maps of nearby characters. 0 is off.", .format = "%.2f" });
+				field(&Settings::regionStrength, { .label = "Regional Roughness", .help = "Per-region roughness on vanilla-UV heads from the game's face tint region masks: an oilier T-zone, moist lips, rougher cheeks and ears. 0 is off.", .format = "%.2f" });
+			}
+		}
+		if (_live.Draft().skinShading) {
+			if (const ui::Section section{ "skin-shading-advanced", "Shading Fine-Tuning", closed }; section) {
 				field(&Settings::curvatureScale, { .label = "Curvature Scale", .help = "Scales the measured curvature that widens the terminator.", .format = "%.2f" });
 				field(&Settings::preintegratedScatter, { .label = "Terminator Radius", .help = "Scales the skin diffusion radius used for the terminator lookup.", .format = "%.2f" });
-				field(&Settings::microStrength, { .label = "Micro Relief", .help = "Tiled pores and fine furrows on the face; distant detail turns into broader highlights instead of shimmer. 0 is off.", .format = "%.2f" });
 				field(&Settings::microTiling, { .label = "Micro Relief Tiling", .help = "Repeats over the face texture; higher makes pores smaller.", .format = "%.1f" });
 				field(&Settings::microBodyTiling, { .label = "Micro Relief Tiling (Hands, Body)", .help = "Repeats over hand and body textures.", .format = "%.1f" });
 				field(&Settings::specularAntialiasing, { .label = "Specular Antialiasing", .help = "Widens skin highlights where the normal varies inside a pixel, so distant or moving faces do not sparkle. 0 is off.", .format = "%.2f" });
-				field(&Settings::sheenStrength, { .label = "Peach Fuzz", .help = "A soft sheen of fine facial hair, brightest at grazing angles and in rim light. 0 is off.", .format = "%.2f" });
 				field(&Settings::sheenRoughness, { .label = "Peach Fuzz Roughness", .format = "%.2f" });
 				field(&Settings::sheenColor, { .label = "Peach Fuzz Colour" });
 				field(&Settings::specularOcclusion, { .label = "Specular Occlusion", .help = "Screen-space visibility darkens skin highlights in eye sockets and folds. 0 is off.", .format = "%.2f" });
-				field(&Settings::transmissionStrength, { .label = "Transmission", .help = "Sunlight through ears, nostrils and fingers, measured in the focus shadow maps of nearby characters. 0 is off.", .format = "%.2f" });
-				field(&Settings::transmissionThickness, { .label = "Transmission Thickness", .help = "Multiplies the measured path through the skin; higher is redder and dimmer.", .format = "%.2f" });
-				field(&Settings::transmissionColor, { .label = "Transmission Colour", .help = "How far light travels through the skin in red, green and blue; greener and bluer reads more orange." });
-				field(&Settings::transmissionDistance, { .label = "Transmission Distance (mm)", .help = "Scattering distance for the transmission colour; larger lets light through thicker parts.", .format = "%.1f" });
-				field(&Settings::transmissionInset, { .label = "Transmission Inset (mm)", .help = "Moves the receiver inside the skin so it does not occlude itself.", .format = "%.2f" });
-				field(&Settings::transmissionSpread, { .label = "Transmission Spread (mm)", .help = "Lateral spread of transmitted light; larger is softer.", .format = "%.1f" });
-				field(&Settings::regionStrength, { .label = "Regional Roughness", .help = "Per-region roughness on vanilla-UV heads from the game's face tint region masks: an oilier T-zone, moist lips, rougher cheeks and ears. 0 is off.", .format = "%.2f" });
-				if (_live.Draft().regionStrength > 0.0f) {
-					field(&Settings::regionForehead, { .label = "  Forehead", .format = "%.2f" });
-					field(&Settings::regionNose, { .label = "  Nose", .format = "%.2f" });
-					field(&Settings::regionCheeks, { .label = "  Cheeks", .format = "%.2f" });
-					field(&Settings::regionEyelids, { .label = "  Eyelids", .format = "%.2f" });
-					field(&Settings::regionAroundMouth, { .label = "  Around The Mouth", .format = "%.2f" });
-					field(&Settings::regionLips, { .label = "  Lips", .format = "%.2f" });
-					field(&Settings::regionEars, { .label = "  Ears", .format = "%.2f" });
-					field(&Settings::regionNeck, { .label = "  Neck", .format = "%.2f" });
-					field(&Settings::regionLipSpecular, { .label = "  Lip Specular", .format = "%.2f" });
-				}
 				field(&Settings::specularScale, { .label = "Specular Scale", .help = "Scales native skin highlights; 1 is native.", .format = "%.2f" });
 				field(&Settings::grazingFresnel, { .label = "Grazing Fresnel", .help = "Skin reflects more at grazing angles, as real skin does. 0 is native.", .format = "%.2f" });
 				field(&Settings::grazingSoftness, { .label = "Grazing Softness", .help = "Highlights roughen at grazing angles so the rim stays a soft sheen. 0 is native.", .format = "%.2f" });
 				field(&Settings::rimLight, { .label = "Native Rim Lobe", .help = "Fallout 4's fixed rim term on skin; 1 is native.", .format = "%.2f" });
 				field(&Settings::singleAlbedo, { .label = "Single Albedo On Wrap And Backlight", .help = "Native wrap and backlight lobes multiply albedo twice." });
 			}
-		}
-		if (_live.Draft().skinShading) {
-			if (const ui::Section section{ "skin-specular", "Skin Specular" }; section) {
+			if (_live.Draft().transmissionStrength > 0.0f) {
+				if (const ui::Section section{ "skin-transmission", "Transmission Details", closed }; section) {
+					field(&Settings::transmissionThickness, { .label = "Transmission Thickness", .help = "Multiplies the measured path through the skin; higher is redder and dimmer.", .format = "%.2f" });
+					field(&Settings::transmissionColor, { .label = "Transmission Colour", .help = "How far light travels through the skin in red, green and blue; greener and bluer reads more orange." });
+					field(&Settings::transmissionDistance, { .label = "Transmission Distance (mm)", .help = "Scattering distance for the transmission colour; larger lets light through thicker parts.", .format = "%.1f" });
+					field(&Settings::transmissionInset, { .label = "Transmission Inset (mm)", .help = "Moves the receiver inside the skin so it does not occlude itself.", .format = "%.2f" });
+					field(&Settings::transmissionSpread, { .label = "Transmission Spread (mm)", .help = "Lateral spread of transmitted light; larger is softer.", .format = "%.1f" });
+				}
+			}
+			if (_live.Draft().regionStrength > 0.0f) {
+				if (const ui::Section section{ "skin-regions", "Regional Roughness Masks", closed }; section) {
+					field(&Settings::regionForehead, { .label = "Forehead", .format = "%.2f" });
+					field(&Settings::regionNose, { .label = "Nose", .format = "%.2f" });
+					field(&Settings::regionCheeks, { .label = "Cheeks", .format = "%.2f" });
+					field(&Settings::regionEyelids, { .label = "Eyelids", .format = "%.2f" });
+					field(&Settings::regionAroundMouth, { .label = "Around The Mouth", .format = "%.2f" });
+					field(&Settings::regionLips, { .label = "Lips", .format = "%.2f" });
+					field(&Settings::regionEars, { .label = "Ears", .format = "%.2f" });
+					field(&Settings::regionNeck, { .label = "Neck", .format = "%.2f" });
+					field(&Settings::regionLipSpecular, { .label = "Lip Specular", .format = "%.2f" });
+				}
+			}
+			if (const ui::Section section{ "skin-specular", "Skin Specular", closed }; section) {
 				static const std::array models{
 					dmui::ChoiceOption<int>{ 0, "Native (Blinn-Phong)", "native" },
 					dmui::ChoiceOption<int>{ 1, "GGX Dual Lobe", "ggx" },
@@ -1167,7 +1182,7 @@ namespace cs::features
 				}
 			}
 		}
-		if (const ui::Section section{ "sss-method", "Scattering Method" }; section) {
+		if (const ui::Section section{ "sss-method", "Scattering Method & Profiles", closed }; section) {
 			static const std::array modes{
 				dmui::ChoiceOption<int>{ sss::kSeparable, "Separable SSS", "separable" },
 				dmui::ChoiceOption<int>{ sss::kBurley, "Burley", "burley" }
@@ -1180,30 +1195,23 @@ namespace cs::features
 					dmui::ChoiceOption<int>{ sss::kPreAndPostScatter, "Pre and Post", "pre-post" }
 				};
 				field.Choice(&Settings::scatterMode, scatter, { .label = "Albedo Handling" });
+				field(&Settings::baseProfileBlurRadius, { .label = "Base Blur Radius (mm)", .format = "%.2f" });
+				field(&Settings::baseProfileThickness, { .label = "Base Thickness", .format = "%.2f" });
+				field(&Settings::baseProfileStrength, { .label = "Base Strength" });
+				field(&Settings::baseProfileFalloff, { .label = "Base Falloff" });
+				field(&Settings::humanProfileBlurRadius, { .label = "Human Blur Radius (mm)", .format = "%.2f" });
+				field(&Settings::humanProfileThickness, { .label = "Human Thickness", .format = "%.2f" });
+				field(&Settings::humanProfileStrength, { .label = "Human Strength" });
+				field(&Settings::humanProfileFalloff, { .label = "Human Falloff" });
 			} else {
 				field(&Settings::burleySamples, { .label = "Burley Samples" });
-			}
-		}
-		if (_live.Draft().ssMode == sss::kSeparable) {
-			if (const ui::Section section{ "sss-base-profile", "Base Profile" }; section) {
-				field(&Settings::baseProfileBlurRadius, { .label = "Blur Radius (mm)", .format = "%.2f" });
-				field(&Settings::baseProfileThickness, { .label = "Thickness", .format = "%.2f" });
-				field(&Settings::baseProfileStrength, { .label = "Strength" });
-				field(&Settings::baseProfileFalloff, { .label = "Falloff" });
-			}
-			if (const ui::Section section{ "sss-human-profile", "Human Profile" }; section) {
-				field(&Settings::humanProfileBlurRadius, { .label = "Blur Radius (mm)", .format = "%.2f" });
-				field(&Settings::humanProfileThickness, { .label = "Thickness", .format = "%.2f" });
-				field(&Settings::humanProfileStrength, { .label = "Strength" });
-				field(&Settings::humanProfileFalloff, { .label = "Falloff" });
-			}
-		} else {
-			if (const ui::Section section{ "sss-base-profile", "Base Profile" }; section)
+				dmui::ui::TextDisabled("Base Profile");
 				meanFreePath(&Settings::meanFreePathBase);
-			if (const ui::Section section{ "sss-human-profile", "Human Profile" }; section)
+				dmui::ui::TextDisabled("Human Profile");
 				meanFreePath(&Settings::meanFreePathHuman);
+			}
 		}
-		if (const ui::Section section{ "sss-character-light", "Character Light" }; section) {
+		if (const ui::Section section{ "sss-character-light", "Character Light", closed }; section) {
 			field(&Settings::enableCharacterLighting, { .label = "Enable Character Lighting" });
 			if (_live.Draft().enableCharacterLighting)
 				field(&Settings::characterLightingStrength, { .label = "Strength", .format = "%.2f" });

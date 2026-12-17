@@ -168,30 +168,7 @@ struct PS_OUTPUT
 {
 	float4 color: SV_Target0;
 	float4 motion: SV_Target1;
-#	if defined(CLOUD_SHADOWS) && defined(CLOUDS)
-	// FO4: RT0 color, RT1 motion; upstream sits after its normal target.
-	float4 cloudShadows: SV_Target2;
-	float4 cloudLayer: SV_Target3;
-#	endif
 };
-
-#	if defined(CLOUD_SHADOWS) && defined(CLOUDS)
-Texture2D<float> TexDepthSampler : register(t17);
-
-void WriteCloudShadows(inout PS_OUTPUT output, float4 position)
-{
-	// A broadcast alpha would square coverage under SRC_ALPHA blending.
-	// FO4: no alphaTransmittance, the cloud alpha is the coverage.
-	output.cloudShadows = float4(1.0, 1.0, 1.0, output.color.w);
-	// Debug view: the blend factor colors this broadcast alpha.
-	output.cloudLayer = output.color.w;
-
-	// Keep sun behind scene depth to prevent halo leaks through geometry.
-	float depth = TexDepthSampler.Load(int3(position.xy, 0));
-	if (depth < position.z)
-		output.color.w = 0.0;
-}
-#	endif
 
 float4 motionVector(float4 currentPosition, float4 previousPosition)
 {
@@ -393,9 +370,6 @@ PS_OUTPUT main(PS_INPUT_CLOUDS input)
 #					endif
 	output.color.xyz = color;
 	output.motion = motionVector(input.currentPosition, input.previousPosition);
-#					if defined(CLOUD_SHADOWS) && defined(CLOUDS)
-	WriteCloudShadows(output, input.screenPosition);
-#					endif
 	return output;
 }
 #				endif
@@ -435,9 +409,6 @@ PS_OUTPUT main(PS_INPUT_CLOUDS_LERP input)
 #				endif
 	output.color.xyz = color;
 	output.motion = motionVector(input.currentPosition, input.previousPosition);
-#				if defined(CLOUD_SHADOWS) && defined(CLOUDS)
-	WriteCloudShadows(output, input.screenPosition);
-#				endif
 	return output;
 }
 #			endif
@@ -474,9 +445,6 @@ PS_OUTPUT main(PS_INPUT_CLOUDS_FADE input)
 #				endif
 	output.color.xyz = color;
 	output.motion = motionVector(input.currentPosition, input.previousPosition);
-#				if defined(CLOUD_SHADOWS) && defined(CLOUDS)
-	WriteCloudShadows(output, input.screenPosition);
-#				endif
 	return output;
 }
 #			endif

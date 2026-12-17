@@ -8,7 +8,7 @@ namespace cs::features::subsurface_scattering_shader
 	// The fullscreen debug views (curvature, terminator) are drawn by the sun pass.
 	inline const engine::ShaderDefineDeclaration kShaderDefines{
 		"SUBSURFACE_SCATTERING", { engine::ShaderInjectionTarget::kDeferredPrepass, engine::ShaderInjectionTarget::kBsdfLight, engine::ShaderInjectionTarget::kDfTiledLighting, engine::ShaderInjectionTarget::kBsdfComposite },
-		"SUBSURFACE_SCATTERING_FULLSCREEN_DEBUG", engine::ShaderInjectionTarget::kCount, 0, { engine::ShaderInjectionTarget::kBsdfLight }
+		"SUBSURFACE_SCATTERING_FULLSCREEN_DEBUG", engine::ShaderInjectionTarget::kCount, 0, { engine::ShaderInjectionTarget::kBsdfLight, engine::ShaderInjectionTarget::kDeferredPrepass }
 	};
 
 	inline const engine::RegisterShaderContribution kRegisterShaderContribution{ "Skin", kShaderDefines };

@@ -239,17 +239,15 @@ namespace
 		namespace ibl = cs::features::image_based_lighting;
 		namespace atmosphere = cs::features::atmosphere;
 		namespace post = cs::features::post_processing;
-		namespace shadows = cs::features::cloud_shadows;
 		using Light = cs::weather::Block<std::remove_cv_t<decltype(ibl::kWeatherSchema)>>;
 		using Clouds = cs::weather::Block<std::remove_cv_t<decltype(cs::weather::kDescriptionSchema)>>;
 		// Variables() drops a name its schema lacks, so each list must resolve in full.
 		const cs::weather::Block<std::remove_cv_t<decltype(atmosphere::kSchema)>> sky{ "atmosphere", atmosphere::kSchema, atmosphere::kWeatherVariables };
 		const cs::weather::Block<std::remove_cv_t<decltype(post::kSchema)>> grading{ "postprocessing", post::kSchema, post::kWeatherVariables };
-		const cs::weather::Block<std::remove_cv_t<decltype(shadows::kSchema)>> shadow{ "cloudshadows", shadows::kSchema, shadows::kWeatherVariables };
 		const Light lightVariables{ "ibl", ibl::kWeatherSchema, ibl::kWeatherVariables };
 		const Clouds descriptionVariables{ "description", cs::weather::kDescriptionSchema, cs::weather::kDescriptionVariables };
 		CHECK(sky.Variables().size() == atmosphere::kWeatherVariables.size() && grading.Variables().size() == post::kWeatherVariables.size());
-		CHECK(shadow.Variables().size() == shadows::kWeatherVariables.size() && lightVariables.Variables().size() == ibl::kWeatherVariables.size());
+		CHECK(lightVariables.Variables().size() == ibl::kWeatherVariables.size());
 		CHECK(descriptionVariables.Variables().size() == cs::weather::kDescriptionVariables.size());
 
 		Light light{ "ibl", ibl::kWeatherSchema, ibl::kWeatherVariables };
@@ -751,18 +749,16 @@ namespace
 			CHECK(v.lowGenus == expected.low && v.middleGenus == cs::weather::MiddleGenus::kAltocumulus && v.highGenus == cs::weather::HighGenus::kCirrus);
 		}
 		CHECK(description.Warnings().empty());
-		// Validate all 5 registered blocks (block names, variable names, types, ranges) eagerly against the shipped packs.
-		constexpr std::array<std::string_view, 5> kShippedBlocks{ "description", "atmosphere", "postprocessing", "ibl", "cloudshadows" };
+		// Validate all 4 registered blocks (block names, variable names, types, ranges) eagerly against the shipped packs.
+		constexpr std::array<std::string_view, 4> kShippedBlocks{ "description", "atmosphere", "postprocessing", "ibl" };
 		CHECK(catalog.ValidateBlockNames(kShippedBlocks).empty());
 		CHECK(description.ValidatePacks(catalog).empty());
 		cs::weather::Block atmosphere{ "atmosphere", cs::features::atmosphere::kSchema, cs::features::atmosphere::kWeatherVariables };
 		cs::weather::Block postProcessing{ "postprocessing", cs::features::post_processing::kSchema, cs::features::post_processing::kWeatherVariables };
 		cs::weather::Block ibl{ "ibl", cs::features::image_based_lighting::kSchema, cs::features::image_based_lighting::kWeatherVariables };
-		cs::weather::Block cloudShadows{ "cloudshadows", cs::features::cloud_shadows::kSchema, cs::features::cloud_shadows::kWeatherVariables };
 		CHECK(atmosphere.ValidatePacks(catalog).empty());
 		CHECK(postProcessing.ValidatePacks(catalog).empty());
 		CHECK(ibl.ValidatePacks(catalog).empty());
-		CHECK(cloudShadows.ValidatePacks(catalog).empty());
 
 		const std::pair<const char*, const char*> kSpots[]{
 			{ "0x1d670e~fallout4.esm", "clear" }, { "0x9111~nac.esp", "cloudy" }, { "0x40cd2~nac.esp", "very_cloudy" },
@@ -835,7 +831,7 @@ NestedArray = [[1.0]]
 		CHECK(std::ranges::any_of(catalog.Warnings(), [](const std::string& w) { return w.find("NestedArray") != std::string::npos; }));
 
 		// ValidateBlockNames catches wrong casing ("Atmosphere") and unknown names ("ImageBasedLighting").
-		constexpr std::array<std::string_view, 5> kKnown{ "description", "atmosphere", "postprocessing", "ibl", "cloudshadows" };
+		constexpr std::array<std::string_view, 4> kKnown{ "description", "atmosphere", "postprocessing", "ibl" };
 		const auto nameWarnings = catalog.ValidateBlockNames(kKnown);
 		CHECK(nameWarnings.size() == 2);
 		CHECK(std::ranges::any_of(nameWarnings, [](const std::string& w) { return w.find("use 'atmosphere'") != std::string::npos; }));

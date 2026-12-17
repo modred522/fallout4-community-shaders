@@ -51,6 +51,8 @@ namespace cs::host
 
 		// True while the host shell is open; its backdrop blurs the back buffer.
 		[[nodiscard]] static bool IsShellOpen() noexcept;
+		// True while the user has toggled the Performance Overlay HUD visible.
+		[[nodiscard]] bool IsOverlayVisible() const noexcept { return _overlayVisible.load(std::memory_order_relaxed); }
 
 	private:
 		HostClient();
@@ -123,6 +125,7 @@ namespace cs::host
 		void DrawPage(Page& a_page);
 		void DrawProfilingPage(Feature* a_overlay);
 		void DrawFeaturePage(Feature& a_feature);
+		void DrawFeatureBody(Feature& a_feature, bool a_hostedChild);
 		void DrawOverlayPage();
 		void DrawShaderCompileOverlayPage();
 		void DrawSplitDividerOverlayPage();

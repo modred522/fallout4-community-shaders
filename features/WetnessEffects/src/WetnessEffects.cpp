@@ -23,7 +23,6 @@
 #include "Skylighting.h"
 #include "Utils/CSUtil.h"
 #include "Utils/ShaderCompile.h"
-#include "VanillaPBR.h"
 #include "World/Weather/Core.h"
 #include "World/Weather/Simulation.h"
 
@@ -968,9 +967,7 @@ namespace cs::features
 				}
 
 				auto* dc = DynamicCubemaps::GetSingleton();
-				auto* vpbr = VanillaPBR::GetSingleton();
-				const bool hasLiveCubemap = dc && dc->IsActive() && dc->IsEnabled() && dc->GetReflectionsSRV() != nullptr &&
-				                            vpbr && vpbr->IsActive() && vpbr->IsEnabled();
+				const bool hasLiveCubemap = dc && dc->IsActive() && dc->IsEnabled() && dc->GetReflectionsSRV() != nullptr;
 
 				const wetness::SurfaceWetnessConstants wetData{
 					.viewport = { static_cast<float>(_wetCopyW), static_cast<float>(_wetCopyH),

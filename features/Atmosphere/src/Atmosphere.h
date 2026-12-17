@@ -3,7 +3,6 @@
 #include "AtmosphereConstants.h"
 #include "AtmosphereSettings.h"
 #include "Celestial.h"
-#include "CloudProvider.h"
 #include "Feature.h"
 #include "FeatureCategories.h"
 #include "FrameScheduler.h"
@@ -54,7 +53,7 @@ namespace cs::features
 		void DrawDebug() override;
 		bool ProducesTelemetry() const override { return true; }
 		void CollectTelemetry(cs::telemetry::Sink& a_sink) const override;
-		void WriteSharedData(cs::render::SharedFeatureDataCB&, cs::render::FO4SharedDataCB& a_fo4) override;
+		void WriteSharedData(cs::render::SharedFeatureDataCB& a_feature, cs::render::FO4SharedDataCB& a_fo4) override;
 		settings::LiveSettingsAccess* GetLiveSettings() override { return &_live; }
 		weather::Profiles* GetWeatherProfiles() override { return &_weather; }
 
@@ -158,6 +157,10 @@ namespace cs::features
 		Atmosphere() = default;
 
 		std::string_view GetRegistrationFailureMessage() const override { return "Sky & Atmosphere could not register its sky shader define."; }
+		bool PrepareInjectionVariants(std::string& a_error) override;
+		void BindCloudShadows(ID3D11DeviceContext* a_context) const noexcept;
+
+		cs::engine::OwnedShaderDefineProvider _cloudShadowsDefines{ atmosphere_shader::kCloudShadowsDefines, *this };
 
 		bool CanRun() const noexcept { return _registrationsReady && IsEnabled() && !_failed; }
 		bool CreateResources(ID3D11Device* a_device);
@@ -327,20 +330,9 @@ namespace cs::features
 		static constexpr std::uint32_t kSkyFogGraceFrames = 90;
 		atmosphere::FrameScheduler::Task _skyFogTask{ .name = "SkyFogCube", .policy = atmosphere::FrameScheduler::Policy::kInterval, .interval = 2 };
 
-		// Cloud shadow map (P5): written in slices by the active provider, read by the froxels and the aerial perspective.
-		static constexpr UINT kCloudMapSize = 256;
-		static constexpr float kCloudMapExtent = 32.0f * 70000.0f;  // 32 km across
-		void UpdateCloudMap(ID3D11DeviceContext* a_context);
-		// Gives back what the ground's light from the model (its sun and moon) asked of Sky Sync and Cloud Shadows, while this
-		// feature does not run.
+		// Gives back what the ground's light from the model (its sun and moon) asked of Sky Sync while this feature does not run.
 		void ReleaseGroundSun() noexcept;
 		FixedSunReading _fixedSun;  // the climate's sun, the last one read (UpdateInputs; a menu or a load keeps it)
-		std::unique_ptr<atmosphere::CloudProvider> _cloudProvider;
-		std::unique_ptr<buffer::Texture2D> _cloudMap;
-		float _cloudOriginX = 0.0f, _cloudOriginY = 0.0f;
-		bool _cloudMapValid = false;
-		std::atomic_bool _cloudMapReady{ false };
-		atmosphere::FrameScheduler::Task _cloudTask{ .name = "CloudShadowMap", .policy = atmosphere::FrameScheduler::Policy::kSliced, .slices = 4 };
 		std::unique_ptr<buffer::ConstantBuffer> _lutCB;
 		std::unique_ptr<buffer::Texture2D> _transmittance, _multiScattering;
 		winrt::com_ptr<ID3D11Texture2D> _skyView;

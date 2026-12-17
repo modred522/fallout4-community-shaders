@@ -163,6 +163,7 @@ namespace cs::features
 		std::atomic_bool _deferredProduced{ false };
 		std::atomic_bool _waterProduced{ false };
 		std::atomic_uint32_t _resetCount{ 0 };
+		std::atomic_uint32_t _debugView{ 0 };
 		std::atomic<PreviewMode> _previewMode{ PreviewMode::kOff };
 	};
 }

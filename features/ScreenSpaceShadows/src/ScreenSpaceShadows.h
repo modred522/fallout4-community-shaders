@@ -63,13 +63,6 @@ namespace cs::features
 		bool TryGetMaskExtents(
 			render::Extent& a_required,
 			render::Extent& a_allocation) const;
-		bool EnsureWhiteFallback(
-			ID3D11Device* a_device,
-			render::Extent a_required,
-			render::Extent a_allocation);
-		bool CreateWhiteFallback(
-			ID3D11Device* a_device,
-			render::Extent a_allocation);
 		void CreateMaskTexture(std::uint32_t a_width, std::uint32_t a_height);
 		std::uint32_t GetScaledSampleCount() const;
 		ID3D11ComputeShader* GetComputeRaymarch();
@@ -78,7 +71,6 @@ namespace cs::features
 		settings::LiveSettings<sss_settings::kSchema> _live;
 		const Settings& _settings = _live.Get();
 		std::atomic_bool _resourcesReady{ false };
-		std::atomic_bool _whiteFallbackReady{ false };
 		std::atomic_uint32_t _dispatchedLastFrame{ 0 };
 		std::atomic_bool _maskBound{ false };
 		std::atomic_bool _debugPreviewEnabled{ false };
@@ -90,25 +82,15 @@ namespace cs::features
 		std::atomic<float> _clipW{ 0.0f };
 		std::atomic_uint32_t _requiredMaskWidthTelemetry{ 0 };
 		std::atomic_uint32_t _requiredMaskHeightTelemetry{ 0 };
-		std::atomic_uint32_t _whiteFallbackWidthTelemetry{ 0 };
-		std::atomic_uint32_t _whiteFallbackHeightTelemetry{ 0 };
-		std::atomic_uint64_t _whiteFallbackAllocationAttempts{ 0 };
-		std::atomic_uint64_t _whiteFallbackAllocationFailures{ 0 };
-		std::atomic_bool _whiteFallbackFailureLatchedTelemetry{ false };
 		bool _resourceInitFailed = false;
 		bool _realMaskReadyForDraw = false;
 		ID3D11Device* _deviceIdentity = nullptr;
-		std::uint64_t _deviceGeneration = 0;
 		render::Extent _requiredMaskExtent;
-		sss_resources::ExtentState _whiteFallbackExtent;
-		sss_resources::FallbackAllocationBackoff
-			_whiteFallbackBackoff;
 
 		std::unique_ptr<cs::buffer::ConstantBuffer> _raymarchCB;
 		std::unique_ptr<cs::buffer::Texture2D> _maskTexture;
 		winrt::com_ptr<ID3D11SamplerState> _pointBorderSampler;
 		winrt::com_ptr<ID3D11ComputeShader> _raymarchCS;
-		winrt::com_ptr<ID3D11ShaderResourceView> _whiteFallbackSRV;
 		std::uint32_t _allocWidth = 0;
 		std::uint32_t _allocHeight = 0;
 		std::uint32_t _lastCompiledSampleCount = 0;

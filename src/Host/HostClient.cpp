@@ -79,7 +79,8 @@ namespace cs::host
 			if (!a_feature.SupportsEnableToggle())
 				return;
 			bool enabled = a_feature.IsSwitchedOn();
-			if (ui::EditSetting({ "enabled", { .label = "Enabled" } }, enabled, a_feature.DefaultEnabled()).changed) {
+			const auto id = std::format("enabled-{}", a_feature.GetName());
+			if (ui::EditSetting({ id, { .label = "Enabled" } }, enabled, a_feature.DefaultEnabled()).changed) {
 				render::PostToFrame([&a_feature, enabled] {
 					std::string error;
 					if (!FeatureManager::Get().CommitLiveSettings(
@@ -200,12 +201,30 @@ namespace cs::host
 
 	bool HostClient::RegisterPages()
 	{
+		const auto& registered = FeatureManager::Get().GetRegisteredFeatures();
+		const auto findHost = [&](std::string_view a_name) -> const Feature* {
+			for (const auto* candidate : registered) {
+				if (candidate && candidate->GetName() == a_name && candidate->IsInMenu())
+					return candidate;
+			}
+			return nullptr;
+		};
+
 		std::vector<FeaturePageInput> inputs;
 		std::vector<Feature*> features;
-		for (auto* feature : FeatureManager::Get().GetRegisteredFeatures()) {
+		for (auto* feature : registered) {
 			if (!feature || !feature->IsInMenu())
 				continue;
-			inputs.push_back(DescribeFeature(*feature));
+			auto input = DescribeFeature(*feature);
+			if (const auto hostName = feature->GetHostFeature(); !hostName.empty()) {
+				if (const auto* host = findHost(hostName); host && (host->IsActive() || !feature->IsActive()))
+					input.inFeatureList = false;
+			}
+			if (feature->IsDeveloperTool() && !feature->IsActive() &&
+				feature->GetState().runtimeState != FeatureRuntimeState::kFailed) {
+				input.inFeatureList = false;
+			}
+			inputs.push_back(std::move(input));
 			features.push_back(feature);
 		}
 
@@ -334,27 +353,29 @@ namespace cs::host
 				} }, [performance] { return performance->IsHealthy() && performance->IsOverlayActive(); });
 
 		auto* renderDoc = features::RenderDoc::GetSingleton();
-		// Multi-frame capture wins conflicting defaults by registering first.
-		succeeded &= RegisterHotkey(_hotkeys[kMultiCapture], "dearmodding.cs.renderdoc.multi-capture", "Capture Configured Frames (alternate)", renderDoc->SuggestedMultiCaptureHotkey().c_str(), [this, renderDoc](bool pressed) {
-				if (pressed &&
-					_registrationComplete.load(std::memory_order_acquire) &&
-					renderDoc->IsHealthy() &&
-					renderDoc->CaptureHotkeysEnabled())
-					renderDoc->TriggerMultiFrameCapture(); }, [renderDoc] { return renderDoc->IsHealthy() && renderDoc->CaptureHotkeysEnabled(); });
+		if (renderDoc->IsActive()) {
+			// Multi-frame capture wins conflicting defaults by registering first.
+			succeeded &= RegisterHotkey(_hotkeys[kMultiCapture], "dearmodding.cs.renderdoc.multi-capture", "Capture Configured Frames (alternate)", renderDoc->SuggestedMultiCaptureHotkey().c_str(), [this, renderDoc](bool pressed) {
+					if (pressed &&
+						_registrationComplete.load(std::memory_order_acquire) &&
+						renderDoc->IsHealthy() &&
+						renderDoc->CaptureHotkeysEnabled())
+						renderDoc->TriggerMultiFrameCapture(); }, [renderDoc] { return renderDoc->IsHealthy() && renderDoc->CaptureHotkeysEnabled(); });
 
-		succeeded &= RegisterHotkey(_hotkeys[kCapture], "dearmodding.cs.renderdoc.capture", "Capture Configured Frames", renderDoc->SuggestedCaptureHotkey().c_str(), [this, renderDoc](bool pressed) {
-				if (pressed &&
-					_registrationComplete.load(std::memory_order_acquire) &&
-					renderDoc->IsHealthy() &&
-					renderDoc->CaptureHotkeysEnabled())
-					renderDoc->TriggerCapture(); }, [renderDoc] { return renderDoc->IsHealthy() && renderDoc->CaptureHotkeysEnabled(); });
+			succeeded &= RegisterHotkey(_hotkeys[kCapture], "dearmodding.cs.renderdoc.capture", "Capture Configured Frames", renderDoc->SuggestedCaptureHotkey().c_str(), [this, renderDoc](bool pressed) {
+					if (pressed &&
+						_registrationComplete.load(std::memory_order_acquire) &&
+						renderDoc->IsHealthy() &&
+						renderDoc->CaptureHotkeysEnabled())
+						renderDoc->TriggerCapture(); }, [renderDoc] { return renderDoc->IsHealthy() && renderDoc->CaptureHotkeysEnabled(); });
 
-		if (renderDoc->SuggestedCaptureHotkey() ==
-			renderDoc->SuggestedMultiCaptureHotkey()) {
-			L->warn(
-				"RenderDoc capture hotkeys both suggest '{}'; multi-frame capture "
-				"takes precedence unless the host override changes either binding",
-				renderDoc->SuggestedMultiCaptureHotkey());
+			if (renderDoc->SuggestedCaptureHotkey() ==
+				renderDoc->SuggestedMultiCaptureHotkey()) {
+				L->warn(
+					"RenderDoc capture hotkeys both suggest '{}'; multi-frame capture "
+					"takes precedence unless the host override changes either binding",
+					renderDoc->SuggestedMultiCaptureHotkey());
+			}
 		}
 
 		succeeded &= RegisterHotkey(_hotkeys[kDump], "dearmodding.cs.logging.dump", "Dump Community Shaders Log", log::GetDumpHotkey().c_str(), [this](bool pressed) {
@@ -454,6 +475,23 @@ namespace cs::host
 	}
 
 	void HostClient::DrawFeaturePage(Feature& a_feature)
+	{
+		DrawFeatureBody(a_feature, false);
+		const auto hostName = a_feature.GetName();
+		for (auto* child : FeatureManager::Get().GetRegisteredFeatures()) {
+			if (!child || !child->IsInMenu() || child->GetHostFeature() != hostName)
+				continue;
+			const auto sectionId = std::format("hosted-feature-{}", child->GetName());
+			const std::string title{ child->GetDisplayName() };
+			if (const ui::Section section{ sectionId.c_str(), title.c_str(), ui::Collapsible{} }; section) {
+				if (const auto summary = child->GetFeatureSummary(); !summary.empty())
+					dmui::ui::TextDisabled("%s", summary.c_str());
+				DrawFeatureBody(*child, true);
+			}
+		}
+	}
+
+	void HostClient::DrawFeatureBody(Feature& a_feature, bool a_hostedChild)
 	{
 		const auto reportCallbackFailure = [&](const char* a_phase,
 											   const char* a_summary,
@@ -606,7 +644,25 @@ namespace cs::host
 					return false;
 				}
 			} else if (a_feature.IsInstalled()) {
-				if (loadAtBoot) {
+				if (a_hostedChild) {
+					bool requested = loadAtBoot;
+					const auto checkLabel = std::format("Load on startup##hosted-load-{}", a_feature.GetName());
+					if (dmui::ui::Checkbox(checkLabel.c_str(), &requested)) {
+						const auto result = feature_config::UpdateFeatureLoad(a_feature.GetConfigKey(), requested);
+						if (!result)
+							L->warn("Failed to save boot state for {}: {}", a_feature.GetName(), result.error);
+					}
+					if (requested) {
+						dmui::ui::SameLine();
+						if (!dmui::DrawStyledText(
+								_client,
+								"Restart required.",
+								{ .tone = dmui::TextTone::kStatusRestartNeeded })) {
+							LogFailure("draw hosted child restart availability");
+							return false;
+						}
+					}
+				} else if (loadAtBoot) {
 					if (!dmui::DrawStyledText(
 							_client,
 							"This feature will be available after restart.",
@@ -664,8 +720,9 @@ namespace cs::host
 			return;
 		const auto comparing = isComparing();
 		const dmui::DisabledScope disabled{ comparing || !resetState.modified };
+		const auto resetId = std::format("feature-reset-{}", a_feature.GetName());
 		const auto restore = ui::DrawActionField(
-			{ "feature-reset", { .label = "Restore defaults", .help = "Resets every setting on this page to its default." } },
+			{ resetId, { .label = "Restore defaults", .help = a_hostedChild ? "Resets every setting in this section to its default." : "Resets every setting on this page to its default." } },
 			[](const char* a_label) {
 				const bool pressed = dmui::ui::Button(std::format("Restore{}", a_label).c_str());
 				return ui::EditResult{ pressed, pressed };
@@ -807,18 +864,25 @@ namespace cs::host
 		for (const auto& page : _pages) {
 			if (page->handle != a_activity.previousPage || !page->feature)
 				continue;
-			auto& feature = *page->feature;
 			auto& manager = FeatureManager::Get();
 			constexpr std::string_view phase = "DearModdingUI::SaveSettings";
-			// Inactive features draw editable settings, so they must also flush.
-			if (!manager.PrepareMenuCallback(feature, phase))
-				return;
-			try {
-				manager.CommitEdits(feature, true);
-			} catch (const std::exception& error) {
-				manager.QuarantineRuntimeCallback(feature, phase, error.what());
-			} catch (...) {
-				manager.QuarantineRuntimeCallback(feature, phase, "non-standard exception");
+			const auto flushFeature = [&](Feature& a_target) {
+				// Inactive features draw editable settings, so they must also flush.
+				if (!manager.PrepareMenuCallback(a_target, phase))
+					return;
+				try {
+					manager.CommitEdits(a_target, true);
+				} catch (const std::exception& error) {
+					manager.QuarantineRuntimeCallback(a_target, phase, error.what());
+				} catch (...) {
+					manager.QuarantineRuntimeCallback(a_target, phase, "non-standard exception");
+				}
+			};
+			flushFeature(*page->feature);
+			const auto hostName = page->feature->GetName();
+			for (auto* child : manager.GetRegisteredFeatures()) {
+				if (child && child->GetHostFeature() == hostName)
+					flushFeature(*child);
 			}
 			return;
 		}

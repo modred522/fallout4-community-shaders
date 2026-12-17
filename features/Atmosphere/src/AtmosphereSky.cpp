@@ -437,10 +437,8 @@ namespace cs::features
 		p[ATMOSPHERE_ROW_VOLUMES] = { aerialRange, _settings.fog && _ambientValid && _aerialValid.load(std::memory_order_acquire) ? 1.0f : 0.0f,
 			_settings.volumetricRange / 1000.0f, froxels ? 1.0f : 0.0f };
 		p[ATMOSPHERE_ROW_AUTHORED] = { _inputs.authoredFog.x, _inputs.authoredFog.y, _inputs.authoredFog.z, authored };
-		// 2D cloud-layer shadow map (fallback when volumetric clouds are off); volumetric clouds shadow air via the BSM.
-		const bool clouds = _settings.cloudShadows && !_settings.volumetricClouds && !_inputs.interior && _cloudMapReady.load(std::memory_order_acquire) &&
-		                    cloudDeck.share <= 0.0f;
-		p[ATMOSPHERE_ROW_CLOUD_MAP] = { _cloudOriginX, _cloudOriginY, kCloudMapExtent, clouds ? 1.0f : 0.0f };
+		// Volumetric clouds shadow air via the light-space Beer Shadow Map and surfaces via the volumetric occlusion cube.
+		p[ATMOSPHERE_ROW_CLOUD_MAP] = { 0.0f, 0.0f, 0.0f, 0.0f };
 		float skyFogWeight = 0.0f;
 		if (!_inputs.interior) {
 			const auto* timer = RE::BSTimer::GetSingleton();

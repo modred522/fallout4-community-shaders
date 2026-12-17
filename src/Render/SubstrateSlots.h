@@ -85,8 +85,6 @@ namespace cs::render
 
 	// Pixel, by owner.
 	inline constexpr SlotBlock kCloudShadowsSlot{ SlotKind::kTexture, kSlotPixel, true, 25, { "CloudShadowsTexture" } };
-	inline constexpr SlotBlock kCloudLayerCubeSlot{ SlotKind::kTexture, kSlotPixel, false, 26, { "CloudLayerTexture" } };
-	inline constexpr SlotBlock kCloudOverlayConstantsSlot{ SlotKind::kConstantBuffer, kSlotPixel, false, 8, { "Overlay" } };
 	// Reflections, environment, then the cube water and SSLR name themselves.
 	inline constexpr SlotBlock kDynamicCubemapsSlot{ SlotKind::kTexture, kSlotPixel, true, 30,
 		{ "EnvReflectionsTexture", "EnvTexture", "" } };
@@ -167,15 +165,14 @@ namespace cs::render
 	inline constexpr SlotBlock kSkinTransmissionConstantsSlot{ SlotKind::kConstantBuffer, kSlotCompute, 0 };
 
 	// Render targets, by owner.
-	inline constexpr SlotBlock kCloudCaptureTargetSlot{ SlotKind::kRenderTarget, kSlotPixel, 2, 2 };
 	inline constexpr SlotBlock kParallaxShadowTargetSlot{ SlotKind::kRenderTarget, kSlotPixel, 6 };
 	inline constexpr SlotBlock kSssProfileTargetSlot{ SlotKind::kRenderTarget, kSlotPixel, 7 };
 
 	// Every named run; ValidateSubstrateSlots checks reflected names against it.
 	inline constexpr std::array kSlotTable{
 		&kSubstrateBuffers, &kCanonicalDepthSlot, &kFullscreenDebugTextureSlot, &kForwardDrawSlot,
-		&kLinearClampSamplerSlot, &kSkyDepthSlot, &kCloudShadowsSlot, &kCloudLayerCubeSlot,
-		&kCloudOverlayConstantsSlot, &kDynamicCubemapsSlot, &kDynamicCubemapsCompositionSlot,
+		&kLinearClampSamplerSlot, &kSkyDepthSlot, &kCloudShadowsSlot,
+		&kDynamicCubemapsSlot, &kDynamicCubemapsCompositionSlot,
 		&kParallaxShadowSlot, &kLlfStrictSlot, &kLlfRasterSlot, &kLlfForwardSlot, &kLlfLocalShadowSlot,
 		&kSsgiCompositionSlot, &kSsgiSpecularSlot, &kSssConsumerSlot, &kSkinShadingSlot, &kSkinMicroSlot, &kSkinRegionSlot, &kScreenSpaceShadowsMaskSlot,
 		&kScreenSpaceReflectionsDeferredSlot, &kScreenSpaceReflectionsWaterSlot,

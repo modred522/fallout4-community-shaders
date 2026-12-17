@@ -148,7 +148,7 @@
 #	endif
 
 // FO4: the engine never draws instanced terrain, so it stays stock.
-#	if defined(TERRAIN_VARIATION) && ((LANDSCAPE && LAND_LOD_BLEND && !INSTANCED) || (defined(LOD_BLENDING) && LOD_LANDSCAPE && !BONE_TINTING))
+#	if defined(TERRAIN_VARIATION) && ((LANDSCAPE && LAND_LOD_BLEND && !INSTANCED) || (LOD_LANDSCAPE && !BONE_TINTING))
 #		define TERRAIN_VARIATION_LOD
 #	endif
 
@@ -846,19 +846,20 @@ struct PS_OUTPUT
 			float weights[6];
 			weights[0] = weights[1] = weights[2] = weights[3] = weights[4] = weights[5] = 0.0;
 
-			const bool doTerrainPom = ExtendedMaterials::TerrainHasAnyDisplacement() &&
-		                              ExtendedMaterials::TerrainMaxWeightedHeightScale(landInput, displacementParams) > 0.01;
+			const float terrainMaxHeightScale = ExtendedMaterials::TerrainMaxWeightedHeightScale(landInput, displacementParams);
+			const bool hasTerrainHeight = terrainMaxHeightScale > 0.01;
+			const bool doTerrainPom = ExtendedMaterials::TerrainHasAnyDisplacement() && hasTerrainHeight;
 			[branch] if (doTerrainPom)
 			{
 				uv = ExtendedMaterials::GetParallaxCoords(landInput, viewPosition.z, uv, mipLevels, terrainMaxTexDim, viewDirection, tbnTr, screenNoise, displacementParams, sharedOffset, surfaceHeight, weights);
 			}
-			else if (SharedData::extendedMaterialSettings.EnableHeightBlending)
+			else if (SharedData::extendedMaterialSettings.EnableHeightBlending && hasTerrainHeight)
 			{
 				float unusedHeight;
 				unusedHeight = ExtendedMaterials::GetTerrainHeight(screenNoise, landInput, uv, mipLevels, displacementParams, 1.0, landInput.LandBlendWeights1, landInput.LandBlendWeights2.xy, sharedOffset, weights);
 			}
 
-			if (SharedData::extendedMaterialSettings.EnableHeightBlending) {
+			if (SharedData::extendedMaterialSettings.EnableHeightBlending && hasTerrainHeight) {
 				input.layerWeights = float4(weights[0], weights[1], weights[2], weights[3]);
 				landInput.LandBlendWeights1 = input.layerWeights;
 			}
@@ -867,7 +868,7 @@ struct PS_OUTPUT
 			const bool hasTerrainParallaxShadow =
 				viewPosition.z < ExtendedMaterials::ParallaxCheapDistance &&
 				ExtendedMaterials::TerrainHasAnyDisplacement() &&
-				ExtendedMaterials::TerrainMaxWeightedHeightScale(landInput, displacementParams) > 0.01;
+				hasTerrainHeight;
 			// FO4: no G-buffer normal yet, so the geometric normal gates the sun angle.
 			const bool sunFacing = dot(tbnTr[2], SharedData::DirLightDirection.xyz) > 0.0;
 			[branch] if ((doTerrainPom || hasTerrainParallaxShadow) && sunFacing && SharedData::extendedMaterialSettings.EnableShadows && terrainDirectionalShadowQuality > 0.0)
@@ -986,9 +987,8 @@ struct PS_OUTPUT
 #	else
 	float4 albedoSample = 1.0;
 #	endif
-#	if defined(LOD_BLENDING)
-#		if LOD_LANDSCAPE && !BONE_TINTING
-#			if defined(TERRAIN_VARIATION)
+#	if LOD_LANDSCAPE && !BONE_TINTING
+#		if defined(TERRAIN_VARIATION)
 		// FO4: prepass albedo is raw, so the DiffuseToWorking result is unused.
 		[branch] if (FO4SharedData::EnabledTerrainVariation != 0 && SharedData::terrainVariationSettings.enableLODTerrainTilingFix)
 		{
@@ -996,15 +996,16 @@ struct PS_OUTPUT
 			StochasticSampleLOD(screenNoise, g_tAlbedo, g_sAlbedo, uv, sampledLodColor);
 			albedoSample.xyz = sampledLodColor.rgb;
 		}
-#			endif
+#		endif
+#		if defined(LOD_BLENDING)
 		// FO4: maps Skyrim's LODLANDSCAPE onto the prepass LOD terrain variant.
 		if (FO4SharedData::EnabledLODBlending != 0)
 			albedoSample.xyz = pow(abs(albedoSample.xyz), SharedData::lodBlendingSettings.LODTerrainGamma) * SharedData::lodBlendingSettings.LODTerrainBrightness;
-#		elif !LANDSCAPE && !GRASS
-		// FO4: object LOD has no technique define; the host bakes the BTO flag into PrepassFeatureLane, which stock never reads.
-		if (PrepassFeatureLane.x != 0.0 && FO4SharedData::EnabledLODBlending != 0)
-			albedoSample.xyz = pow(abs(albedoSample.xyz), SharedData::lodBlendingSettings.LODObjectGamma) * SharedData::lodBlendingSettings.LODObjectBrightness;
 #		endif
+#	elif defined(LOD_BLENDING) && !LANDSCAPE && !GRASS
+	// FO4: object LOD has no technique define; the host bakes the BTO flag into PrepassFeatureLane, which stock never reads.
+	if (PrepassFeatureLane.x != 0.0 && FO4SharedData::EnabledLODBlending != 0)
+		albedoSample.xyz = pow(abs(albedoSample.xyz), SharedData::lodBlendingSettings.LODObjectGamma) * SharedData::lodBlendingSettings.LODObjectBrightness;
 #	endif
 #	if LOD_LANDSCAPE && !BONE_TINTING
 		albedoSample.xyz *= lodColorNoise;
@@ -1780,7 +1781,7 @@ struct PS_OUTPUT
 #		endif
 		}
 #	endif
-#	if defined(SUBSURFACE_SCATTERING) && FACE && !BLEND
+#	if defined(SUBSURFACE_SCATTERING) && defined(SUBSURFACE_SCATTERING_FULLSCREEN_DEBUG) && FACE && !BLEND
 		if (SkinRegions::DebugAlbedo.w > 0.0)
 			output.albedo.xyz = SkinRegions::DebugAlbedo.xyz;
 #	endif

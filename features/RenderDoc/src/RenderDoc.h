@@ -58,6 +58,7 @@ namespace cs::features
 		std::string_view GetDisplayName() const override { return "RenderDoc"; }
 		std::string GetFeatureSummary() const override { return "In-game RenderDoc capture support; adds CPU cost while loaded."; }
 		bool SupportsEnableToggle() const override { return false; }
+		bool IsDeveloperTool() const override { return true; }
 		std::string GetCategory() const override { return FeatureCategories::kUtility; }
 
 		bool Configure(const toml::table& a_config, std::string& a_error) override;

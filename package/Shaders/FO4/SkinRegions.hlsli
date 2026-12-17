@@ -13,8 +13,10 @@ namespace SkinRegions
 	Texture2D<float4> SkinRegionA : register(t73);
 	Texture2D<float4> SkinRegionB : register(t74);
 
+#ifdef SUBSURFACE_SCATTERING_FULLSCREEN_DEBUG
 	// Fullscreen views 6 (regions) and 7 (gloss) recolour the albedo of region-masked draws.
 	static float4 DebugAlbedo = 0.0;
+#endif
 
 	float Strength() { return FO4SharedData::SkinParams7.x; }
 
@@ -37,6 +39,7 @@ namespace SkinRegions
 		a_gloss = saturate((log2(max(2.0 / m2 - 2.0, 2.0)) - 1.0) / 10.0);
 		a_specular *= lerp(1.0, specMult, strength);
 
+#ifdef SUBSURFACE_SCATTERING_FULLSCREEN_DEBUG
 		if (FO4SharedData::DebugOwner == FullscreenDebugOwner::Skin && (FO4SharedData::DebugMode == 6 || FO4SharedData::DebugMode == 7)) {
 			if (FO4SharedData::DebugMode == 6) {
 				float3 color = float3(0.35, 0.35, 0.35) * rest;
@@ -47,6 +50,7 @@ namespace SkinRegions
 				DebugAlbedo = float4(a_gloss.xxx, 1.0);
 			}
 		}
+#endif
 	}
 }
 #endif

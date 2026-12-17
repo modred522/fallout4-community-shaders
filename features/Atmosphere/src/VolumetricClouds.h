@@ -98,9 +98,9 @@ namespace cs::features::atmosphere
 		// Renders the light-space 3-channel Beer Shadow Map (UE 5.6 VolumetricCloud.usf) directly from a_inputs
 		// before RenderFog so AirOver, Sky, Aerial and FarFog all see this frame's exact cloud silhouettes.
 		bool RenderBeerShadowMap(ID3D11DeviceContext* a_context, const CloudFrameInputs& a_inputs, ID3D11Buffer* a_bsmCB, ID3D11UnorderedAccessView* a_uav, UINT a_size);
-		// Fills Cloud Shadows' occlusion cube (its GetOcclusionTarget: mip 0, a_size per face) from the volumetric layer, so
-		// the surfaces take its shadows; uses the last trace's parameters. False before the first trace.
-		bool WriteLayerShadows(ID3D11DeviceContext* a_context, ID3D11UnorderedAccessView* a_target, UINT a_size);
+		// Camera-centered 64x64x6 R16_FLOAT occlusion cube directly bound to t25 (CloudShadowsTexture) for deferred
+		// surfaces and water without a per-frame 2D capture or copy pass.
+		[[nodiscard]] ID3D11ShaderResourceView* OcclusionCubeSRV() const noexcept { return _occlusionReady ? _occlusionCubeSRV.get() : nullptr; }
 		// The clouds for off-screen views (premultiplied radiance, transmittance); null until every face is built.
 		[[nodiscard]] ID3D11ShaderResourceView* CloudCube() const noexcept { return _cloudCubeFaces >= 6 ? _cloudCubeSRV.get() : nullptr; }
 		// This frame's history of the cloud depth (x, km) and the clouds' own opacity (y, before the fade into the sky)
@@ -191,7 +191,6 @@ namespace cs::features::atmosphere
 		winrt::com_ptr<ID3D11UnorderedAccessView> _cloudCubeUAV;
 		UINT _cloudCubeFaces = 0;
 		static constexpr UINT kOcclusionCubeSize = 64;
-		winrt::com_ptr<ID3D11ComputeShader> _occlusionCopyCS;
 		winrt::com_ptr<ID3D11Texture2D> _occlusionCube;
 		winrt::com_ptr<ID3D11ShaderResourceView> _occlusionCubeSRV;
 		winrt::com_ptr<ID3D11UnorderedAccessView> _occlusionCubeUAV;

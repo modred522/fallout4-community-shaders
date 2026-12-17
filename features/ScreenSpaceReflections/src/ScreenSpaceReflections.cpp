@@ -281,14 +281,15 @@ namespace cs::features
 			}
 			_spatialTemp = CreateComputeTexture(traceW, traceH, DXGI_FORMAT_R16G16B16A16_FLOAT, "SSR/SpatialTemp");
 			_deferredOut = CreateComputeTexture(traceW, traceH, DXGI_FORMAT_R16G16B16A16_FLOAT, "SSR/DeferredOut");
-			_waterRaw = CreateComputeTexture(traceW, traceH, DXGI_FORMAT_R16G16B16A16_FLOAT, "SSR/WaterRaw");
-			_waterOut = CreateComputeTexture(traceW, traceH, DXGI_FORMAT_R16G16B16A16_FLOAT, "SSR/WaterOut");
-			_debugOut = CreateComputeTexture(traceW, traceH, DXGI_FORMAT_R16G16B16A16_FLOAT, "SSR/DebugOut");
+			// Water and debug outputs allocate lazily on first use so disabled modes pay zero VRAM.
+			_waterRaw.reset();
+			_waterOut.reset();
+			_debugOut.reset();
 
 			const float clearZero[4]{ 0.0f, 0.0f, 0.0f, 0.0f };
 			for (auto* tex : { _traceRaw.get(), _hitData.get(), _temporalHistory[0].get(), _temporalHistory[1].get(),
 					 _temporalMeta[0].get(), _temporalMeta[1].get(), _spatialTemp.get(),
-					 _deferredOut.get(), _waterRaw.get(), _waterOut.get(), _debugOut.get() }) {
+					 _deferredOut.get() }) {
 				if (tex && tex->uav)
 					context->ClearUnorderedAccessViewFloat(tex->uav.get(), clearZero);
 			}
@@ -298,7 +299,7 @@ namespace cs::features
 			_allocHalfRes = halfRes;
 			_historyIndex = 0;
 			_lastDeferredSRV = _deferredOut->srv.get();
-			_lastWaterSRV = _waterOut->srv.get();
+			_lastWaterSRV = nullptr;
 			InvalidateHistory();
 
 			_resourcesReady.store(true, std::memory_order_release);
@@ -331,7 +332,7 @@ namespace cs::features
 			flags |= ssr::kSharedExtendSmoothBit;
 		if (_allocHalfRes)
 			flags |= ssr::kSharedHalfResBit;
-		if (_settings.DebugView != 0u)
+		if (_debugView.load(std::memory_order_acquire) != 0u)
 			flags |= ssr::kSharedDebugOutputBit;
 		a_fo4.EnabledScreenSpaceReflections = flags;
 	}
@@ -392,7 +393,7 @@ namespace cs::features
 
 		a_out.Control[0] = a_frameCount;
 		a_out.Control[1] = ctrl;
-		a_out.Control[2] = _settings.DebugView;
+		a_out.Control[2] = _debugView.load(std::memory_order_acquire);
 		a_out.Control[3] = 0u;
 
 		a_out.PrevView = _prevView;
@@ -584,7 +585,9 @@ namespace cs::features
 			}
 
 			ID3D11ShaderResourceView* boundSRV = finalSRV;
-			if (_settings.DebugView != 0u) {
+			if (_debugView.load(std::memory_order_acquire) != 0u) {
+				if (!_debugOut)
+					_debugOut = CreateComputeTexture(_traceAllocWidth, _traceAllocHeight, DXGI_FORMAT_R16G16B16A16_FLOAT, "SSR/DebugOut");
 				pass.Run(
 					_shaders.debugView.get(),
 					{ finalSRV, _traceRaw->srv.get(), _hitData->srv.get(),
@@ -639,13 +642,16 @@ namespace cs::features
 		auto* waterDepth = cs::engine::GetRenderTargetSRV(RT::kSSRDepth);
 		auto* mainColor = cs::engine::GetRenderTargetSRV(RT::kMain);
 		if (!camera || !waterNormal || !waterDepth || !mainColor || !cs::render::IsSharedDataReady()) {
-			const float clearZero[4]{ 0.0f, 0.0f, 0.0f, 0.0f };
-			context->ClearUnorderedAccessViewFloat(_waterOut->uav.get(), clearZero);
-			BindWaterOutput(context, _waterOut->srv.get());
+			BindWaterOutput(context, nullptr);
 			return;
 		}
 
 		try {
+			if (!_waterRaw)
+				_waterRaw = CreateComputeTexture(_traceAllocWidth, _traceAllocHeight, DXGI_FORMAT_R16G16B16A16_FLOAT, "SSR/WaterRaw");
+			if (_settings.SpatialDenoise && !_waterOut)
+				_waterOut = CreateComputeTexture(_traceAllocWidth, _traceAllocHeight, DXGI_FORMAT_R16G16B16A16_FLOAT, "SSR/WaterOut");
+
 			cs::engine::ComputeOMScope scope(context, 5, 1, 1, 1);
 			cs::render::ScopedComputeSharedDataBinding substrate(context);
 
@@ -697,7 +703,7 @@ namespace cs::features
 		}
 		// Keep the last real HDR scene pyramid frozen while DebugView overwrites kMain in DFComposite;
 		// otherwise DebugView 1/2 (mostly black reflection buffers) feeds back into PrevSceneColor in 2 frames.
-		if (_settings.DebugView != 0u && _prevSceneValid) {
+		if (_debugView.load(std::memory_order_acquire) != 0u && _prevSceneValid) {
 			return;
 		}
 
@@ -759,6 +765,12 @@ namespace cs::features
 	std::span<const FeatureDebugView> ScreenSpaceReflections::GetDebugViews() const noexcept
 	{
 		static constexpr std::array views{
+			FeatureDebugView{ .id = "ssr_final", .label = "Final reflection (fullscreen)", .kind = FeatureDebugViewKind::kFullscreen },
+			FeatureDebugView{ .id = "ssr_raw", .label = "Raw 1-spp trace (fullscreen)", .kind = FeatureDebugViewKind::kFullscreen },
+			FeatureDebugView{ .id = "ssr_confidence", .label = "Hit confidence (fullscreen)", .kind = FeatureDebugViewKind::kFullscreen },
+			FeatureDebugView{ .id = "ssr_hiz", .label = "Conservative Hi-Z Mip 3 (fullscreen)", .kind = FeatureDebugViewKind::kFullscreen },
+			FeatureDebugView{ .id = "ssr_temporal", .label = "Temporal accumulation (fullscreen)", .kind = FeatureDebugViewKind::kFullscreen },
+			FeatureDebugView{ .id = "ssr_roughness", .label = "Roughness & mask (fullscreen)", .kind = FeatureDebugViewKind::kFullscreen },
 			FeatureDebugView{
 				.id = "deferred_ssr",
 				.label = "Deferred SSR preview",
@@ -767,36 +779,42 @@ namespace cs::features
 					return static_cast<const ScreenSpaceReflections&>(a_feature)
 			            .GetPreviewTexture(PreviewMode::kDeferred);
 				} },
-			FeatureDebugView{
-				.id = "water_ssr",
-				.label = "Water SSR preview",
-				.kind = FeatureDebugViewKind::kTexturePreview,
-				.textureProvider = [](const Feature& a_feature) {
-					return static_cast<const ScreenSpaceReflections&>(a_feature)
-			            .GetPreviewTexture(PreviewMode::kWater);
-				} },
-			FeatureDebugView{
-				.id = "hiz_depth",
-				.label = "Conservative Hi-Z preview",
-				.kind = FeatureDebugViewKind::kTexturePreview,
-				.textureProvider = [](const Feature& a_feature) {
-					return static_cast<const ScreenSpaceReflections&>(a_feature)
-			            .GetPreviewTexture(PreviewMode::kHiZ);
-				} }
+			FeatureDebugView{ .id = "water_ssr", .label = "Water SSR preview", .kind = FeatureDebugViewKind::kTexturePreview, .textureProvider = [](const Feature& a_feature) {
+								 return static_cast<const ScreenSpaceReflections&>(a_feature)
+			                         .GetPreviewTexture(PreviewMode::kWater);
+							 } },
+			FeatureDebugView{ .id = "hiz_depth", .label = "Conservative Hi-Z preview", .kind = FeatureDebugViewKind::kTexturePreview, .textureProvider = [](const Feature& a_feature) {
+								 return static_cast<const ScreenSpaceReflections&>(a_feature)
+			                         .GetPreviewTexture(PreviewMode::kHiZ);
+							 } }
 		};
 		return views;
 	}
 
 	void ScreenSpaceReflections::SetDebugView(std::string_view a_view) noexcept
 	{
-		PreviewMode mode = PreviewMode::kOff;
-		if (a_view == "deferred_ssr")
-			mode = PreviewMode::kDeferred;
+		PreviewMode preview = PreviewMode::kOff;
+		std::uint32_t fullscreen = 0u;
+		if (a_view == "ssr_final")
+			fullscreen = 1u;
+		else if (a_view == "ssr_raw")
+			fullscreen = 2u;
+		else if (a_view == "ssr_confidence")
+			fullscreen = 3u;
+		else if (a_view == "ssr_hiz")
+			fullscreen = 4u;
+		else if (a_view == "ssr_temporal")
+			fullscreen = 5u;
+		else if (a_view == "ssr_roughness")
+			fullscreen = 6u;
+		else if (a_view == "deferred_ssr")
+			preview = PreviewMode::kDeferred;
 		else if (a_view == "water_ssr")
-			mode = PreviewMode::kWater;
+			preview = PreviewMode::kWater;
 		else if (a_view == "hiz_depth")
-			mode = PreviewMode::kHiZ;
-		_previewMode.store(mode, std::memory_order_release);
+			preview = PreviewMode::kHiZ;
+		_debugView.store(fullscreen, std::memory_order_release);
+		_previewMode.store(preview, std::memory_order_release);
 	}
 
 	FeatureDebugTexture ScreenSpaceReflections::GetPreviewTexture(PreviewMode a_mode) const
@@ -864,7 +882,7 @@ namespace cs::features
 				{ .label = "Trace resolution", .help = "Half resolution with depth-bilateral upsampling is recommended at 4K." });
 			field(&Settings::MaxSteps, { .label = "Max Hi-Z steps" });
 			field(&Settings::WaterSSR, { .label = "Forward water SSR" });
-			field(&Settings::ExtendToSmoothSurfaces, { .label = "Extend to unmarked smooth surfaces (Phase 2B)" });
+			field(&Settings::ExtendToSmoothSurfaces, { .label = "Extend to unmarked smooth surfaces" });
 			dmui::ui::EndDisabled();
 		}
 
@@ -879,20 +897,10 @@ namespace cs::features
 			dmui::ui::EndDisabled();
 		}
 
-		if (const ui::Section section{ "ssr-denoise", "Denoising & Diagnostics" }; section) {
+		if (const ui::Section section{ "ssr-denoise", "Denoising" }; section) {
 			dmui::ui::BeginDisabled(!IsSwitchedOn());
 			field(&Settings::TemporalStability, { .label = "Temporal stability", .format = "%.2f" });
 			field(&Settings::SpatialDenoise, { .label = "Roughness-adaptive A-Trous denoise" });
-			static const std::array debugViews{
-				dmui::ChoiceOption<std::uint32_t>{ 0u, "Off", "off" },
-				dmui::ChoiceOption<std::uint32_t>{ 1u, "Final Reflection", "final" },
-				dmui::ChoiceOption<std::uint32_t>{ 2u, "Raw 1-spp Trace", "raw" },
-				dmui::ChoiceOption<std::uint32_t>{ 3u, "Hit Confidence", "confidence" },
-				dmui::ChoiceOption<std::uint32_t>{ 4u, "Conservative Hi-Z Mip 3", "hiz" },
-				dmui::ChoiceOption<std::uint32_t>{ 5u, "Temporal Accumulation", "temporal" },
-				dmui::ChoiceOption<std::uint32_t>{ 6u, "Roughness & Mask", "roughness" }
-			};
-			field.Choice(&Settings::DebugView, debugViews, { .label = "Diagnostic view" });
 			dmui::ui::EndDisabled();
 		}
 	}

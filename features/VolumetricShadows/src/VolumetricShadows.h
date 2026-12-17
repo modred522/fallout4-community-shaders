@@ -36,6 +36,7 @@ namespace cs::features
 
 		std::string_view GetName() const override { return "VolumetricShadows"; }
 		std::string_view GetDisplayName() const override { return "Volumetric Shadows"; }
+		std::string_view GetHostFeature() const override { return "Atmosphere"; }
 		std::string GetCategory() const override { return FeatureCategories::kLighting; }
 		std::string GetFeatureSummary() const override
 		{

@@ -105,7 +105,7 @@ namespace cs::features
 		void Complete(CaptureCompletion a_completion);
 		void DrainCompletions();
 
-		settings::LiveSettings<screenshot_settings::kSchema> _live;
+		settings::LiveSettings<screenshot_settings::kSchema> _live{ { .shared = false } };
 		const Settings& _settings = _live.Get();
 		// Render thread only.
 		bool _queuedThisFrame = false;

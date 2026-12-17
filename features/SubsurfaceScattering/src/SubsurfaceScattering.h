@@ -179,7 +179,7 @@ namespace cs::features
 		Texture _thickness;
 		winrt::com_ptr<ID3D11Texture2D> _focusTexture;
 		winrt::com_ptr<ID3D11ShaderResourceView> _focusSRV;
-		std::uint32_t _thicknessFrame = UINT32_MAX, _thicknessWrittenFrame = UINT32_MAX;
+		std::uint32_t _thicknessFrame = UINT32_MAX, _thicknessClearedFrame = UINT32_MAX, _thicknessWrittenFrame = UINT32_MAX;
 		std::atomic_uint32_t _focusRenders{ 0 }, _focusUsed{ 0 }, _focusEarly{ 0 }, _focusRejected{ 0 }, _transmissionRuns{ 0 };
 		std::uint64_t _transmissionLogTick = 0;
 		// Face tint region masks packed into two RGBA targets (RegionPackCS.hlsl); built once on first use.

@@ -6,7 +6,7 @@
 
 namespace cs::feature_config
 {
-	inline constexpr std::array<std::string_view, 30> kAllFeatureKeys{
+	inline constexpr std::array<std::string_view, 29> kAllFeatureKeys{
 		"ScreenSpaceGI",
 		"Skin",
 		"Skylighting",
@@ -22,7 +22,6 @@ namespace cs::feature_config
 		"TerrainShadows",
 		"SkySync",
 		"VolumetricShadows",
-		"CloudShadows",
 		"Atmosphere",
 		"LODBlending",
 		"TerrainVariation",

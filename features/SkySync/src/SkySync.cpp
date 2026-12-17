@@ -757,12 +757,6 @@ namespace cs::features
 		const auto color = engine::moon::GetLightColor(moon, baseColor).GetColor();
 		_colors[idx] = color;
 
-		const bool isValidSource = _settings.MoonLightSource == sky_sync::MoonSource::kBrightest ||
-		                           (_settings.MoonLightSource == sky_sync::MoonSource::kMasser && a_type == Caster::kMasser) ||
-		                           (_settings.MoonLightSource == sky_sync::MoonSource::kSecunda && a_type == Caster::kSecunda);
-		if (!isValidSource)
-			return;
-
 		// A moon sinking toward the horizon loses out to one that is still up
 		a_intensities[idx] = color.w * GetHorizonDim(GetHeightAboveHorizon(a_dirs[idx]));
 	}
@@ -919,11 +913,6 @@ namespace cs::features
 			dmui::ChoiceOption<sky_sync::SunPathMode>{ sky_sync::SunPathMode::kVanilla, "Vanilla", "vanilla" },
 			dmui::ChoiceOption<sky_sync::SunPathMode>{ sky_sync::SunPathMode::kCustom, "Custom", "custom" }
 		};
-		static const std::array moonSources{
-			dmui::ChoiceOption<sky_sync::MoonSource>{ sky_sync::MoonSource::kBrightest, "Brightest", "brightest" },
-			dmui::ChoiceOption<sky_sync::MoonSource>{ sky_sync::MoonSource::kMasser, "Masser", "masser" },
-			dmui::ChoiceOption<sky_sync::MoonSource>{ sky_sync::MoonSource::kSecunda, "Secunda", "secunda" }
-		};
 
 		settings::SettingsEdit edit{ *this };
 		const auto field = edit.Bind(_live);
@@ -935,10 +924,6 @@ namespace cs::features
 				if (_live.Draft().SunPath == sky_sync::SunPathMode::kCustom)
 					field(&Settings::CustomAngle, { .format = "%.0f", .flags = dmui::ui::SliderFlags::kAlwaysClamp });
 			}
-		}
-
-		if (const ui::Section section{ "sky-sync-moons", "Moons" }; section) {
-			field.Choice(&Settings::MoonLightSource, moonSources);
 		}
 
 		if (const ui::Section section{ "sky-sync-shadows", "Shadows and Light" }; section) {

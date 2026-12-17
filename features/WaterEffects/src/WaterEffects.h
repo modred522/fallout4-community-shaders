@@ -39,7 +39,7 @@ namespace cs::features
 		static WaterEffects* GetSingleton();
 
 		std::string_view GetName() const override { return "WaterEffects"; }
-		std::string_view GetDisplayName() const override { return "Water Effects"; }
+		std::string_view GetDisplayName() const override { return "Water"; }
 		std::string GetConfigKey() const override { return "WaterEffects"; }
 		std::string GetCategory() const override { return FeatureCategories::kWater; }
 		std::string GetFeatureSummary() const override

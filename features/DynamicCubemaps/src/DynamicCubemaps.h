@@ -48,7 +48,8 @@ namespace cs::features
 
 		std::string_view GetName() const override { return "DynamicCubemaps"; }
 		std::string_view GetDisplayName() const override { return "Dynamic Cubemaps"; }
-		std::string GetCategory() const override { return FeatureCategories::kMaterials; }
+		std::string_view GetHostFeature() const override { return "ImageBasedLighting"; }
+		std::string GetCategory() const override { return FeatureCategories::kLighting; }
 		std::string GetFeatureSummary() const override
 		{
 			return "Real-time environment mapping and reflections.";
@@ -189,7 +190,6 @@ namespace cs::features
 		ID3D11ShaderResourceView* PublishedSRV(bool a_reflections, bool a_sharp = false) const noexcept;
 
 		std::atomic_bool _resourcesReady{ false };
-		std::atomic_bool _enabledSSR{ true };
 		std::atomic_bool _engineCubeLod{ true };
 		std::atomic_bool _queuedReset{ false };
 		std::atomic_bool _activeReflections{ false };

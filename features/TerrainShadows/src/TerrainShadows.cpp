@@ -1064,10 +1064,6 @@ namespace cs::features
 				DebugVisualizationName(
 					_debugVisualization.load(std::memory_order_relaxed)))
 			.Field(
-				"debug_depth_missing",
-				static_cast<std::int64_t>(
-					_debugDepthMissing.load(std::memory_order_relaxed)))
-			.Field(
 				"shadow_samples",
 				static_cast<std::int64_t>(
 					_shadowStatSamples.load(std::memory_order_relaxed)))

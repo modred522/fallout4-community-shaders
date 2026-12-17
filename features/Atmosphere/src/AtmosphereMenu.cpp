@@ -3,8 +3,6 @@
 #include "Atmosphere.h"
 #include "AtmosphereInternal.h"
 
-#include "CloudShadows.h"
-#include "LightLimitFix.h"
 #include "Menu/Section.h"
 #include "Menu/SettingsEdit.h"
 #include "Render/FrameProfiler.h"
@@ -46,11 +44,11 @@ namespace cs::features
 				dmui::ui::TextDisabled("No climate's sun read yet (no clear-sky reference): the fallback sun lights the sky.");
 			}
 			dmui::ui::TextDisabled("%s", _inputs.groundMoonFromModel ? std::format("Ground moon from the model: {:.5f} {:.5f} {:.5f}", _groundMoonLight[0], _groundMoonLight[1], _groundMoonLight[2]).c_str() :
-																	   "Ground moon from the model: needs Sky Sync, Cloud Shadows and the volumetric clouds; the game's light stays.");
+																	   "Ground moon from the model: needs Sky Sync and the volumetric clouds; the game's light stays.");
 			dmui::ui::TextDisabled("%s", _modelAmbientActive ? std::format("Ambient from the model: up {:.3f} {:.3f} {:.3f}, down {:.3f} {:.3f} {:.3f}", _modelAmbient[12], _modelAmbient[13], _modelAmbient[14], _modelAmbient[15], _modelAmbient[16], _modelAmbient[17]).c_str() :
 															   "Ambient from the model: needs Sky Sync and the sky's light read back; the game's ambient stays.");
 			dmui::ui::TextDisabled("%s", _inputs.groundSunFromModel ? std::format("Ground sun from the model: {:.3f} {:.3f} {:.3f}", _groundSunLight[0], _groundSunLight[1], _groundSunLight[2]).c_str() :
-																	  "Ground sun from the model: needs Sky Sync, Cloud Shadows and the volumetric clouds; the game's light stays.");
+																	  "Ground sun from the model: needs Sky Sync and the volumetric clouds; the game's light stays.");
 		}
 		if (const ui::Section section{ "atmosphere-celestial", "Sun, Moon & Stars" }; section) {
 			field(&Settings::sunDiameter, { .format = "%.2f deg" });
@@ -132,8 +130,8 @@ namespace cs::features
 			field(&Settings::cloudShadows);
 			field(&Settings::cloudShadowStrength, { .format = "%.2f" });
 			const std::string_view providerName = (_settings.volumetricClouds && _volumetricClouds && _volumetricClouds->Traced()) ?
-			                                          std::string_view{ "Volumetric clouds (Beer Shadow Map)" } :
-			                                          (_cloudProvider ? _cloudProvider->Name() : std::string_view{ "none" });
+			                                          std::string_view{ "Volumetric clouds (Beer Shadow Map + Occlusion Cube)" } :
+			                                          std::string_view{ "inactive (volumetric clouds off)" };
 			dmui::ui::TextDisabled("%s", std::format("Cloud shadow source: {}", providerName).c_str());
 		}
 		if (const ui::Section section{ "atmosphere-volumetric-quality", "Volumetric Light Quality", closed }; section) {

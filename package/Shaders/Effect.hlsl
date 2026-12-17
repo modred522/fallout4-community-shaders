@@ -903,13 +903,7 @@ PSOutput main(PSInput input)
 #		endif
 #		if defined(LIGHTING) && defined(LIGHT_LIMIT_FIX) && defined(LLFDEBUG) && !defined(MEMBRANE)
 	if (SharedData::lightLimitFixSettings.EnableLightsVisualisation) {
-		if (SharedData::lightLimitFixSettings.LightsVisualisationMode == 0) {
-			output.Color.xyz = Color::TurboColormap(0.0);
-		} else if (SharedData::lightLimitFixSettings.LightsVisualisationMode == 1) {
-			output.Color.xyz = Color::TurboColormap(0.0);
-		} else {
-			output.Color.xyz = Color::TurboColormap((float)lightCount / MAX_CLUSTER_LIGHTS);
-		}
+		output.Color.xyz = Color::TurboColormap((float)lightCount / MAX_CLUSTER_LIGHTS);
 	}
 #		endif
 #	endif

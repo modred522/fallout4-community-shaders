@@ -306,8 +306,9 @@ namespace cs
 				std::string(view.label),
 				std::string(view.id) });
 		}
+		const auto choiceId = std::format("feature-debug-view-{}", a_feature.GetName());
 		const auto selection = dmui::DrawChoice<std::string>(
-			"feature-debug-view",
+			choiceId.c_str(),
 			std::string(selectedId),
 			std::span<const dmui::ChoiceOption<std::string>>{ options },
 			"Unavailable",
@@ -547,7 +548,10 @@ namespace cs
 			return;
 		(void)CheckHostResult(a_client, ui::DrawTable(a_client, "home-feature-status", [&] {
 			for (const auto* feature : FeatureManager::Get().GetRegisteredFeatures()) {
-				if (!feature || !feature->IsInMenu())
+				if (!feature || !feature->IsInMenu() || feature->IsCoreInfrastructure())
+					continue;
+				if (feature->IsDeveloperTool() && !feature->IsActive() &&
+					feature->GetState().runtimeState != FeatureRuntimeState::kFailed)
 					continue;
 				const auto& state = feature->GetState();
 				const char* status = "Not loaded";
@@ -685,51 +689,75 @@ namespace cs
 				return;
 		}
 
+		const auto drawStartupRows = [&](const char* a_tableId, bool a_developerTools) -> bool {
+			const auto& registered = FeatureManager::Get().GetRegisteredFeatures();
+			const auto hostDisplayName = [&](std::string_view a_host) -> std::string_view {
+				for (const auto* candidate : registered) {
+					if (candidate && candidate->GetName() == a_host)
+						return candidate->GetDisplayName();
+				}
+				return a_host;
+			};
+			auto features = registered;
+			std::ranges::sort(
+				features,
+				{},
+				[](const Feature* a_feature) {
+					return a_feature->GetDisplayName();
+				});
+			return CheckHostResult(a_client, ui::DrawTable(a_client, a_tableId, [&] {
+				for (auto* feature : features) {
+					if (!feature || !feature->IsInMenu() || feature->IsCoreInfrastructure())
+						continue;
+					if (feature->IsDeveloperTool() != a_developerTools)
+						continue;
+					const auto featureConfig =
+						feature_config::GetFeature(feature->GetConfigKey());
+					bool loadAtBoot = featureConfig &&
+					                  featureConfig->get("load") &&
+					                  featureConfig->get("load")->value_or(false);
+					const auto id =
+						std::format("load-on-startup-{}", feature->GetName());
+					const auto host = feature->GetHostFeature();
+					const auto label = host.empty() ?
+					                       std::string(feature->GetDisplayName()) :
+					                       std::format("{} ({})", feature->GetDisplayName(), hostDisplayName(host));
+					if (!ui::DrawRow(a_client, id.c_str(), label.c_str(), "", [&](auto&) {
+							if (dmui::ui::Checkbox("##load", &loadAtBoot)) {
+								const auto result = feature_config::UpdateFeatureLoad(
+									feature->GetConfigKey(), loadAtBoot);
+								if (!result) {
+									L->warn(
+										"Failed to save boot state for {}: {}",
+										feature->GetName(),
+										result.error);
+								}
+							}
+							if (_startupLoads.RequiresRestart(feature->GetConfigKey(), loadAtBoot)) {
+								dmui::ui::SameLine();
+								if (!DrawRestartRequired(a_client, "draw startup restart status"))
+									return false;
+							}
+							return true;
+						}))
+						return false;
+				}
+				return true;
+			}),
+				"draw startup loading table");
+		};
+
 		if (const ui::Section section{ "section-load-on-startup", "Load on startup" }; section) {
 			dmui::ui::TextWrapped(
 				"Changes require a restart.");
-			if (!CheckHostResult(a_client, ui::DrawTable(a_client, "advanced-startup-loading", [&] {
-					auto features = FeatureManager::Get().GetRegisteredFeatures();
-					std::ranges::sort(
-						features,
-						{},
-						[](const Feature* a_feature) {
-							return a_feature->GetDisplayName();
-						});
-					for (auto* feature : features) {
-						if (!feature || !feature->IsInMenu())
-							continue;
-						const auto featureConfig =
-							feature_config::GetFeature(feature->GetConfigKey());
-						bool loadAtBoot = featureConfig &&
-					                      featureConfig->get("load") &&
-					                      featureConfig->get("load")->value_or(false);
-						const auto id =
-							std::format("load-on-startup-{}", feature->GetName());
-						const auto label = std::string(feature->GetDisplayName());
-						if (!ui::DrawRow(a_client, id.c_str(), label.c_str(), "", [&](auto&) {
-								if (dmui::ui::Checkbox("##load", &loadAtBoot)) {
-									const auto result = feature_config::UpdateFeatureLoad(
-										feature->GetConfigKey(), loadAtBoot);
-									if (!result) {
-										L->warn(
-											"Failed to save boot state for {}: {}",
-											feature->GetName(),
-											result.error);
-									}
-								}
-								if (_startupLoads.RequiresRestart(feature->GetConfigKey(), loadAtBoot)) {
-									dmui::ui::SameLine();
-									if (!DrawRestartRequired(a_client, "draw startup restart status"))
-										return false;
-								}
-								return true;
-							}))
-							return false;
-					}
-					return true;
-				}),
-					"draw startup loading table"))
+			if (!drawStartupRows("advanced-startup-loading", false))
+				return;
+		}
+
+		if (const ui::Section section{ "section-developer-tools", "Developer Tools", ui::Collapsible{} }; section) {
+			dmui::ui::TextWrapped(
+				"Capture and automation tools for shader development; changes require a restart.");
+			if (!drawStartupRows("advanced-developer-tools", true))
 				return;
 		}
 

@@ -2,7 +2,6 @@
 #include "AtmosphereInternal.h"
 
 #include "Celestial.h"
-#include "CloudShadows.h"
 #include "LightLimitFix.h"
 #include "Log.h"
 #include "LogThrottle.h"
@@ -50,7 +49,6 @@ namespace cs::features
 		constexpr auto kLutPath = L"Data\\Shaders\\FO4\\Atmosphere\\LutCS.hlsl";
 		constexpr auto kAerialPath = L"Data\\Shaders\\FO4\\Atmosphere\\AerialCS.hlsl";
 		constexpr auto kFroxelPath = L"Data\\Shaders\\FO4\\Atmosphere\\FroxelCS.hlsl";
-		constexpr auto kCloudsPath = L"Data\\Shaders\\FO4\\Atmosphere\\CloudsCS.hlsl";
 		constexpr auto kSkyFogPath = L"Data\\Shaders\\FO4\\Atmosphere\\SkyFogCS.hlsl";
 
 		winrt::com_ptr<ID3D11ComputeShader> Compile(std::string_view a_name, const char* a_entry, const wchar_t* a_path = kLutPath, const cs::util::ShaderDefines& a_defines = {})
@@ -62,51 +60,6 @@ namespace cs::features
 				L->error("Sky & Atmosphere: {} did not compile", a_name);
 			return shader;
 		}
-	}
-
-	namespace
-	{
-		// The first cloud provider: the game's 2D cloud layers, projected from Cloud Shadows' occlusion cube.
-		class LayerCloudProvider final : public atmosphere::CloudProvider
-		{
-		public:
-			bool Create()
-			{
-				_shader = Compile("Atmosphere/CloudShadowFromLayers.CS", "CS_CloudShadowFromLayers", kCloudsPath);
-				_cb = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<CB>());
-				_cb->SetName("Atmosphere/CloudMap.Buffer");
-				return _shader != nullptr;
-			}
-			std::string_view Name() const override { return "Game cloud layers"; }
-			bool Available() const override { return _shader && CloudShadows::GetSingleton()->GetOcclusionSRV(); }
-			void RenderShadowSlice(ID3D11DeviceContext* a_context, const atmosphere::CloudMapView& a_view, UINT a_firstRow, UINT a_rows) override
-			{
-				const CB data{ .map = { a_view.originX, a_view.originY, a_view.extent, static_cast<float>(a_view.size) },
-					.slice = { a_view.cameraX, a_view.cameraY, static_cast<float>(a_firstRow), static_cast<float>(a_rows) },
-					// Cloud Shadows' opacity, so the air is shadowed as the ground is.
-					.sun = { a_view.sunX, a_view.sunY, a_view.sunZ, CloudShadows::GetSingleton()->GetOpacity() } };
-				_cb->Update(data);
-				ID3D11Buffer* buffer = _cb->CB();
-				a_context->CSSetConstantBuffers(0, 1, &buffer);
-				ID3D11ShaderResourceView* cube = CloudShadows::GetSingleton()->GetOcclusionSRV();
-				a_context->CSSetShaderResources(0, 1, &cube);
-				ID3D11SamplerState* sampler = cs::render::GetLinearClampSampler();
-				a_context->CSSetSamplers(0, 1, &sampler);
-				ID3D11UnorderedAccessView* uav = a_view.uav;
-				a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-				a_context->CSSetShader(_shader.get(), nullptr, 0);
-				a_context->Dispatch(Groups(a_view.size, 8), Groups(a_rows, 8), 1);
-				uav = nullptr;
-				a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-				cube = nullptr;
-				a_context->CSSetShaderResources(0, 1, &cube);
-			}
-
-		private:
-			using CB = atmosphere::CloudLayerShadowConstants;
-			winrt::com_ptr<ID3D11ComputeShader> _shader;
-			std::unique_ptr<buffer::ConstantBuffer> _cb;
-		};
 	}
 
 	Atmosphere* Atmosphere::GetSingleton()
@@ -138,6 +91,13 @@ namespace cs::features
 				}
 			})) {
 			FailLoad(std::string(GetRegistrationFailureMessage()));
+			return;
+		}
+		if (!cs::engine::RegisterFeatureShaderBindings("AtmosphereCloudShadows", _cloudShadowsDefines,
+				[this](cs::engine::ShaderReplacementRegistration& a_registration) {
+					a_registration.bind = [this](ID3D11DeviceContext* a_context) { BindCloudShadows(a_context); };
+				})) {
+			FailLoad("Sky & Atmosphere could not register its volumetric cloud shadow shader define.");
 			return;
 		}
 		// The sky as drawn, for the kept weathers' fog color (Fog.hlsli SkyMatch).
@@ -209,30 +169,24 @@ namespace cs::features
 				}
 			}
 		});
-		// Cloud Shadows fills its occlusion cube from the 2D layers with the sky (and clears the rest at the prepass); where
-		// the volumetric clouds replace the layers, they write it before the lights, so every receiver takes their shadows.
-		// The bright sources take the 2D layers' share from the cube first, while it still holds the layers as drawn.
-		cs::engine::RegisterPostDeferredPrePass(
-			*this, [this] {
-				auto* context = cs::engine::GetImmediateContext();
-				if (!CanRun() || _inputs.interior || !context)
-					return;
-				const auto* cloudShadows = CloudShadows::GetSingleton();
-				if (_brightSources && _produced.load(std::memory_order_acquire))
-					_brightSources->SampleLayers(context, _celestialSources, cloudShadows->GetOcclusionSRV());
-				if (!_volumetricClouds || CloudLayersReplaced() <= 0.0f)
-					return;
-				const auto target = cloudShadows->GetOcclusionTarget();
-				// Writing the cube unbinds it from the lights (Cloud Shadows' RebindOcclusion); bound again while the model's sun
-				// or moon lights the ground (weather framework W3.4, W3.5), which needs the shadows. Otherwise the volumetric
-				// clouds shadow no surface.
-				if (_volumetricClouds->WriteLayerShadows(context, target.uav, target.size) && (_inputs.groundSunFromModel || _inputs.groundMoonFromModel))
-					cloudShadows->RebindOcclusion(context);
-			},
-			cs::engine::HookPriority::Late);
 		if (!cs::engine::RegisterPreDeferredComposite(*this, [this] { OnPreComposite(); }))
 			L->warn("Sky & Atmosphere: no deferred-composite hook; the stock fog stays.");
 		_registrationsReady.store(true, std::memory_order_release);
+	}
+
+	bool Atmosphere::PrepareInjectionVariants(std::string& a_error)
+	{
+		return cs::engine::ValidateShaderInjectionRoutes("AtmosphereCloudShadows", a_error);
+	}
+
+	void Atmosphere::BindCloudShadows(ID3D11DeviceContext* a_context) const noexcept
+	{
+		if (!a_context)
+			return;
+		const bool active = CanRun() && !_inputs.interior && _settings.volumetricClouds && _settings.cloudShadows &&
+		                    _settings.cloudReplaceLayers && (_inputs.groundSunFromModel || _inputs.groundMoonFromModel);
+		ID3D11ShaderResourceView* srv = active && _volumetricClouds ? _volumetricClouds->OcclusionCubeSRV() : nullptr;
+		cs::engine::BindInjectionShaderResources(a_context, cs::render::kCloudShadowsSlot.first, 1, &srv);
 	}
 
 	void Atmosphere::OnD3D11Ready(IDXGIAdapter*, ID3D11Device* a_device)
@@ -301,7 +255,6 @@ namespace cs::features
 		}
 		at::FrameScheduler::Invalidate(_mediumTask);
 		at::FrameScheduler::Invalidate(_skyViewTask);
-		at::FrameScheduler::Invalidate(_cloudTask);
 		L->info("Sky & Atmosphere: shaders reloaded");
 		return true;
 	}
@@ -384,7 +337,6 @@ namespace cs::features
 		cs::render::annotation::SetName(_aerial.get(), "Atmosphere/AerialPerspective");
 		if (!_ambientCS || !_aerialCS)
 			L->warn("Sky & Atmosphere: the fog passes did not compile; the stock fog stays.");
-		_cloudMap = cs::render::CreateComputeTexture(kCloudMapSize, kCloudMapSize, DXGI_FORMAT_R16_FLOAT, "Atmosphere/CloudShadowMap");
 		{
 			const D3D11_TEXTURE2D_DESC skyFog{
 				.Width = kSkyFogSize,
@@ -423,8 +375,6 @@ namespace cs::features
 			_lightningBolt = std::move(bolt);
 		if (auto sources = std::make_unique<atmosphere::celestial::BrightSources>(); sources->Create(a_device))
 			_brightSources = std::move(sources);
-		if (auto provider = std::make_unique<LayerCloudProvider>(); provider->Create())
-			_cloudProvider = std::move(provider);
 		_froxelCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<FroxelCB>());
 		_froxelCB->SetName("Atmosphere/Froxel.Buffer");
 		_beerShadowCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<BeerShadowCB>());
@@ -608,14 +558,21 @@ namespace cs::features
 		UpdateBrightSources();
 	}
 
-	void Atmosphere::WriteSharedData(cs::render::SharedFeatureDataCB&, cs::render::FO4SharedDataCB& a_fo4)
+	void Atmosphere::WriteSharedData(cs::render::SharedFeatureDataCB& a_feature, cs::render::FO4SharedDataCB& a_fo4)
 	{
 		// By night the clouds' shadows follow the moon that lights the ground (W3.5). The host's sun disc
 		// direction is the cloud shadows' (the shadow cube kernel traces toward it, the surfaces look the cube up along it),
 		// and by night it points below the horizon.
 		if (_inputs.groundMoonFromModel && _inputs.moonVisible && SkySync::GetSingleton()->LightsFromMoon())
 			a_fo4.SunDiscDirection = { _inputs.moonDir.x, _inputs.moonDir.y, _inputs.moonDir.z, 0.0f };
-		if (!_produced.load(std::memory_order_acquire))
+		const bool produced = _produced.load(std::memory_order_acquire);
+		const float replaced = CloudLayersReplaced();
+		const bool surfaceCloudShadows = produced && CanRun() && !_inputs.interior && _settings.volumetricClouds &&
+		                                 _settings.cloudShadows && _settings.cloudReplaceLayers && replaced > 0.0f &&
+		                                 (_inputs.groundSunFromModel || _inputs.groundMoonFromModel) &&
+		                                 _volumetricClouds && _volumetricClouds->OcclusionCubeSRV() != nullptr;
+		a_feature.cloudShadowsSettings = { .Opacity = surfaceCloudShadows ? std::clamp(_settings.cloudShadowStrength * replaced, 0.0f, 1.0f) : 0.0f };
+		if (!produced)
 			return;
 		static_assert(sizeof(Params) == sizeof(a_fo4.AtmosphereData), "FO4SharedDataCB::AtmosphereData holds ATMOSPHERE_ROW_COUNT rows");
 		std::memcpy(a_fo4.AtmosphereData, _params.data(), sizeof(a_fo4.AtmosphereData));

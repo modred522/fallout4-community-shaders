@@ -125,6 +125,8 @@ namespace cs
 		// Takes part in presets, A/B comparison and Remote Control.
 		bool SharesLiveSettings() const
 		{
+			if (IsDeveloperTool() || IsCoreInfrastructure())
+				return false;
 			auto* live = GetLiveSettings();
 			return live ? live->shared : SupportsEnableToggle();
 		}
@@ -196,6 +198,15 @@ namespace cs
 
 		// False hides the feature's own page; its settings live on another page.
 		virtual bool IsInFeatureList() const { return true; }
+
+		// Non-empty embeds this feature as a collapsible subsection inside the named host feature's page.
+		virtual std::string_view GetHostFeature() const { return {}; }
+
+		// Developer tools stay under Advanced > Developer Tools and stay out of presets and the unloaded sidebar.
+		virtual bool IsDeveloperTool() const { return false; }
+
+		// Core infrastructure auto-loads unless blocked by compatibility rules or explicitly set load = false in TOML.
+		virtual bool IsCoreInfrastructure() const { return false; }
 
 		// Show load failures instead of silently skipping.
 		virtual void DrawFailLoadMessage() {}

@@ -30,7 +30,7 @@ namespace cs::features
 		static ImageBasedLighting* GetSingleton();
 
 		std::string_view GetName() const override { return "ImageBasedLighting"; }
-		std::string_view GetDisplayName() const override { return "Image Based Lighting"; }
+		std::string_view GetDisplayName() const override { return "Environment & IBL"; }
 		std::string GetCategory() const override { return FeatureCategories::kLighting; }
 		std::string GetFeatureSummary() const override
 		{

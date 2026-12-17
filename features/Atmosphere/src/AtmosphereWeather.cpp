@@ -3,7 +3,6 @@
 #include "Atmosphere.h"
 #include "AtmosphereInternal.h"
 
-#include "CloudShadows.h"
 #include "Log.h"
 #include "Render/Engine.h"
 #include "Render/FrameBuffer.h"
@@ -151,7 +150,6 @@ namespace cs::features
 		sync->SetSunlightAdjust({});
 		sync->SetMoonlightAdjust({});
 		sync->SetAmbientAdjust({});
-		CloudShadows::GetSingleton()->RequestOpacity(0.0f, 0.0f);
 	}
 
 	void Atmosphere::UpdateInputs()
@@ -368,11 +366,10 @@ namespace cs::features
 	void Atmosphere::UpdateGroundLight()
 	{
 		// The ground's sun and moon are this model's at the camera (W3.4 / W3.5), computed right after BuildParams so
-		// _skySunZ, _skyMoon and _inputs.deckShare are current-frame with zero lag. The clouds take their share as Cloud
-		// Shadows' shadows at full opacity. Without Sky Sync, Cloud Shadows or volumetric layers the game's light stays.
-		auto* shadows = CloudShadows::GetSingleton();
+		// _skySunZ, _skyMoon and _inputs.deckShare are current-frame with zero lag. VolumetricClouds binds its occlusion
+		// cube directly to t25 at full opacity. Without Sky Sync or volumetric layers the game's light stays.
 		auto* skySync = SkySync::GetSingleton();
-		const bool modelDirect = !_inputs.interior && _fixedSun.valid && skySync->IsEnabled() && shadows->IsEnabled() && CloudLayersReplaced() > 0.0f;
+		const bool modelDirect = !_inputs.interior && _fixedSun.valid && skySync->IsEnabled() && CloudLayersReplaced() > 0.0f;
 		_inputs.groundSunFromModel = modelDirect;
 		_inputs.groundMoonFromModel = modelDirect;
 		SkySync::SunlightAdjust groundSun;
@@ -399,7 +396,6 @@ namespace cs::features
 			groundMoon.light = RE::NiColor{ _groundMoonLight[0], _groundMoonLight[1], _groundMoonLight[2] };
 			groundMoon.share = modelShare;
 		}
-		shadows->RequestOpacity(modelDirect ? 1.0f : 0.0f, modelDirect ? 1.0f : 0.0f);
 		skySync->SetSunlightAdjust(groundSun);
 		skySync->SetMoonlightAdjust(groundMoon);
 

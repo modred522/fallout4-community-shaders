@@ -14,7 +14,7 @@ namespace cs::features
 	public:
 		static VanillaPBR* GetSingleton();
 		std::string_view GetName() const override { return "VanillaPBR"; }
-		std::string_view GetDisplayName() const override { return "Vanilla PBR"; }
+		std::string_view GetDisplayName() const override { return "Materials & PBR"; }
 		std::string GetCategory() const override { return FeatureCategories::kMaterials; }
 		std::string GetFeatureSummary() const override { return "GGX direct specular and live environment reflections for vanilla materials."; }
 		bool Configure(const toml::table&, std::string&) override;

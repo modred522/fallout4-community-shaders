@@ -2,6 +2,7 @@
 
 #include "Atmosphere.h"
 #include "ColorSpace.h"
+#include "HDRDisplay.h"
 #include "Log.h"
 #include "LogThrottle.h"
 #include "Menu/Section.h"
@@ -402,8 +403,9 @@ namespace cs::features
 		if (frameState.HasReset(static_cast<cs::render::ResetMask>(cs::render::ResetReason::kLoad)) || (values.autoExposure && !_autoExposureWasOn))
 			_resetAdaptation = true;
 		_autoExposureWasOn = values.autoExposure;
+		const bool hdrActive = HDRDisplay::GetSingleton()->IsHdrActive();
 		try {
-			if (!EnsureLutShader(values.tonemapper))
+			if (!hdrActive && !EnsureLutShader(values.tonemapper))
 				return;
 			if (values.bloom && !EnsureResources(desc))
 				return;
@@ -412,7 +414,8 @@ namespace cs::features
 				const UINT zero[4]{};
 				context->ClearUnorderedAccessViewUint(_histogram->UAV(), zero);
 			}
-			UpdateLut(context);
+			if (!hdrActive)
+				UpdateLut(context);
 			if (values.autoExposure && (!frameState.mainOrLoading || _resetAdaptation))
 				Meter(context, scene, desc.Width, desc.Height);
 			_localProduced = false;
@@ -427,7 +430,7 @@ namespace cs::features
 			CS_LOG_EVERY_MS(L, 5000, spdlog::level::err, "Post Processing: frame skipped: {}", e.what());
 			return;
 		}
-		if (!_lutValid)
+		if (!hdrActive && !_lutValid)
 			return;
 		EnsureCreativeLut();
 		const float compensation = std::exp2(_frame.compensationEV);
@@ -751,7 +754,7 @@ namespace cs::features
 		ID3D11ShaderResourceView* views[4]{
 			produced ? _adaptation->SRV() : nullptr,
 			produced && _frame.values.bloom && _bloom ? _bloomMipSRVs[0].get() : nullptr,
-			produced ? _lut->srv.get() : nullptr,
+			produced && _lutValid ? _lut->srv.get() : nullptr,
 			produced ? _creativeLut.get() : nullptr
 		};
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kPostProcessTonemapSlot.first, 4, views);
@@ -815,6 +818,10 @@ namespace cs::features
 			dmui::ui::TextDisabled("%s", std::format("The {} curve did not compile; the vanilla tonemap is in use. Choose another curve.",
 											 pp::kTonemappers[_lutFailedTonemapper].name)
 											 .c_str());
+		const bool hdrActive = HDRDisplay::GetSingleton()->IsHdrActive();
+		constexpr ui::Collapsible closed{};
+		if (hdrActive)
+			dmui::ui::TextDisabled("HDR Display is active: exposure, local exposure, bloom and glare apply; SDR tone mapping, grading and creative LUT are bypassed.");
 		const bool custom = _settings.look >= pp::kLooks.size();
 		if (const ui::Section section{ "post-processing-look", "Look" }; section) {
 			static const auto looks = [] {
@@ -841,6 +848,8 @@ namespace cs::features
 			field(&Settings::adaptationMin, { .format = "%.1f" });
 			field(&Settings::adaptationMax, { .format = "%.1f" });
 			field(&Settings::adaptSpeed, { .format = "%.2f" });
+		}
+		if (const ui::Section section{ "post-processing-exposure-metering", "Exposure Metering (Advanced)", closed }; section) {
 			field(&Settings::adaptAreaWidth, { .format = "%.2f" });
 			field(&Settings::adaptAreaHeight, { .format = "%.2f" });
 			if (custom || pp::kLooks[_settings.look].meteringLow < 0.0f) {
@@ -848,7 +857,7 @@ namespace cs::features
 				field(&Settings::meteringHigh, { .format = "%.2f" });
 			}
 		}
-		if (const ui::Section section{ "post-processing-periods", "Night and Interiors" }; section) {
+		if (const ui::Section section{ "post-processing-periods", "Night and Interiors", closed }; section) {
 			field(&Settings::nightExposureOffset, { .format = "%.2f EV" });
 			field(&Settings::adaptationMinNight, { .format = "%.1f" });
 			field(&Settings::interiorExposureOffset, { .format = "%.2f EV" });
@@ -860,8 +869,9 @@ namespace cs::features
 			field(&Settings::purkinjeStart, { .format = "%.1f" });
 			field(&Settings::purkinjeFull, { .format = "%.1f" });
 		}
-		if (const ui::Section section{ "post-processing-local-exposure", "Local Exposure" }; section) {
+		if (const ui::Section section{ "post-processing-local-exposure", "Local Exposure", closed }; section) {
 			field(&Settings::localExposure);
+			const dmui::DisabledScope localDisabled{ !_live.Draft().localExposure };
 			field(&Settings::localStrength, { .format = "%.2f" });
 			field(&Settings::localHighlightContrast, { .format = "%.2f" });
 			field(&Settings::localShadowContrast, { .format = "%.2f" });
@@ -876,6 +886,7 @@ namespace cs::features
 		}
 		if (const ui::Section section{ "post-processing-bloom", "Bloom" }; section) {
 			field(&Settings::bloom);
+			const dmui::DisabledScope bloomDisabled{ !_live.Draft().bloom };
 			field(&Settings::bloomThreshold, { .format = "%.1f" });
 			field(&Settings::bloomRadius, { .format = "%.1f" });
 			if (custom)
@@ -883,10 +894,12 @@ namespace cs::features
 		}
 		if (const ui::Section section{ "post-processing-glare", "Glare" }; section) {
 			field(&Settings::glare);
+			const dmui::DisabledScope glareDisabled{ !_live.Draft().glare };
 			field(&Settings::glareStrength, { .format = "%.3f" });
 			field(&Settings::glareReach, { .format = "%.0f deg" });
 		}
-		if (const ui::Section section{ "post-processing-grading", "Tone Mapping and Grading" }; section) {
+		if (const ui::Section section{ "post-processing-grading", "Tone Mapping and Grading", closed }; section) {
+			const dmui::DisabledScope hdrDisabled{ hdrActive };
 			static const auto choices = [] {
 				std::array<dmui::ChoiceOption<std::uint32_t>, pp::kTonemappers.size()> options;
 				for (std::uint32_t i = 0; i < options.size(); ++i)
@@ -912,7 +925,8 @@ namespace cs::features
 			field(&Settings::highlightsGain, { .label = "Highlights" });
 			field(&Settings::weatherGradingNight, { .format = "%.2f" });
 		}
-		if (const ui::Section section{ "post-processing-creative-lut", "Creative LUT" }; section) {
+		if (const ui::Section section{ "post-processing-creative-lut", "Creative LUT", closed }; section) {
+			const dmui::DisabledScope hdrDisabled{ hdrActive };
 			field(&Settings::creativeLut);
 			field(&Settings::creativeLutStrength, { .format = "%.2f" });
 			field(&Settings::creativeLutNight, { .format = "%.2f" });
@@ -932,7 +946,8 @@ namespace cs::features
 			if (!_creativeLutStatus.empty())
 				dmui::ui::TextDisabled("%s", _creativeLutStatus.c_str());
 		}
-		if (const ui::Section section{ "post-processing-game", "Game Imagespace" }; section) {
+		if (const ui::Section section{ "post-processing-game", "Game Imagespace", closed }; section) {
+			const dmui::DisabledScope hdrDisabled{ hdrActive };
 			field(&Settings::gameCinematic, { .format = "%.2f" });
 			field(&Settings::gameTint, { .format = "%.2f" });
 			field(&Settings::gameFade, { .format = "%.2f" });

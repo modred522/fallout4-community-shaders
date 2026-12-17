@@ -174,182 +174,34 @@ namespace cs::features
 		return true;
 	}
 
-	bool ScreenSpaceShadows::CreateWhiteFallback(
-		ID3D11Device* a_device,
-		render::Extent a_allocation)
-	{
-		if (!a_device || a_allocation.width == 0 || a_allocation.height == 0 || a_allocation.width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || a_allocation.height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || a_allocation.width > std::numeric_limits<std::size_t>::max() / a_allocation.height) {
-			if (L->should_log(spdlog::level::err)) {
-				CS_LOG_EVERY_MS(
-					L,
-					5000,
-					spdlog::level::err,
-					"Rejected invalid full-extent white SSS fallback allocation ({}x{}).",
-					a_allocation.width,
-					a_allocation.height);
-			}
-			return false;
-		}
-
-		const auto pixelCount =
-			static_cast<std::size_t>(a_allocation.width) * a_allocation.height;
-		std::vector<std::uint8_t> white;
-		try {
-			white.assign(
-				pixelCount * 2,
-				sss_resources::kWhiteR8Unorm);
-		} catch (...) {
-			if (L->should_log(spdlog::level::err)) {
-				CS_LOG_EVERY_MS(
-					L,
-					5000,
-					spdlog::level::err,
-					"Failed to allocate CPU initialization bytes for the full-extent white SSS fallback ({}x{}).",
-					a_allocation.width,
-					a_allocation.height);
-			}
-			return false;
-		}
-
-		D3D11_TEXTURE2D_DESC textureDesc{};
-		textureDesc.Width = a_allocation.width;
-		textureDesc.Height = a_allocation.height;
-		textureDesc.MipLevels = 1;
-		textureDesc.ArraySize = 1;
-		textureDesc.Format = DXGI_FORMAT_R8G8_UNORM;
-		textureDesc.SampleDesc.Count = 1;
-		textureDesc.Usage = D3D11_USAGE_IMMUTABLE;
-		textureDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-		D3D11_SUBRESOURCE_DATA initialData{};
-		initialData.pSysMem = white.data();
-		initialData.SysMemPitch = a_allocation.width * 2;
-		initialData.SysMemSlicePitch =
-			static_cast<UINT>(pixelCount * 2);
-
-		winrt::com_ptr<ID3D11Texture2D> texture;
-		if (FAILED(a_device->CreateTexture2D(
-				&textureDesc,
-				&initialData,
-				texture.put()))) {
-			if (L->should_log(spdlog::level::err)) {
-				CS_LOG_EVERY_MS(
-					L,
-					5000,
-					spdlog::level::err,
-					"Failed to create the full-extent white SSS fallback texture ({}x{}).",
-					a_allocation.width,
-					a_allocation.height);
-			}
-			return false;
-		}
-		winrt::com_ptr<ID3D11ShaderResourceView> srv;
-		if (FAILED(a_device->CreateShaderResourceView(
-				texture.get(),
-				nullptr,
-				srv.put()))) {
-			if (L->should_log(spdlog::level::err)) {
-				CS_LOG_EVERY_MS(
-					L,
-					5000,
-					spdlog::level::err,
-					"Failed to create the full-extent white SSS fallback SRV ({}x{}).",
-					a_allocation.width,
-					a_allocation.height);
-			}
-			return false;
-		}
-		cs::render::annotation::SetName(
-			texture.get(), "ScreenSpaceShadows/WhiteFallback.Texture");
-		cs::render::annotation::SetName(
-			srv.get(), "ScreenSpaceShadows/WhiteFallback.SRV");
-		_whiteFallbackSRV = std::move(srv);
-		(void)_whiteFallbackExtent.CompleteAllocation(
-			a_allocation,
-			true);
-		return true;
-	}
-
-	bool ScreenSpaceShadows::EnsureWhiteFallback(
-		ID3D11Device* a_device,
-		render::Extent a_required,
-		render::Extent a_allocation)
-	{
-		const sss_resources::FallbackAllocationKey key{
-			a_allocation,
-			_deviceGeneration
-		};
-		const bool needsAllocation =
-			!_whiteFallbackSRV || _whiteFallbackExtent.allocated != a_allocation;
-		if (!needsAllocation) {
-			if (_whiteFallbackBackoff.HasFailure() && !_whiteFallbackBackoff.IsLatchedFor(key)) {
-				_whiteFallbackBackoff.RecordSuccess();
-			}
-		} else if (_whiteFallbackBackoff.ShouldAttempt(key)) {
-			_whiteFallbackAllocationAttempts.fetch_add(
-				1,
-				std::memory_order_relaxed);
-			if (CreateWhiteFallback(a_device, a_allocation)) {
-				_whiteFallbackBackoff.RecordSuccess();
-			} else {
-				_whiteFallbackBackoff.RecordFailure(key);
-				_whiteFallbackAllocationFailures.fetch_add(
-					1,
-					std::memory_order_relaxed);
-			}
-		}
-		const bool ready =
-			_whiteFallbackSRV && _whiteFallbackExtent.IsCompatible(a_required);
-		_whiteFallbackFailureLatchedTelemetry.store(
-			needsAllocation && _whiteFallbackBackoff.IsLatchedFor(key),
-			std::memory_order_relaxed);
-		_whiteFallbackWidthTelemetry.store(
-			_whiteFallbackExtent.allocated.width,
-			std::memory_order_relaxed);
-		_whiteFallbackHeightTelemetry.store(
-			_whiteFallbackExtent.allocated.height,
-			std::memory_order_relaxed);
-		_whiteFallbackReady.store(ready, std::memory_order_release);
-		return ready;
-	}
-
 	void ScreenSpaceShadows::OnD3D11Ready(IDXGIAdapter*, ID3D11Device* a_device)
 	{
 		if (!_registrationsReady.load(std::memory_order_acquire) || !a_device)
 			return;
 		if (_deviceIdentity != a_device) {
 			_deviceIdentity = a_device;
-			++_deviceGeneration;
 			_resourcesReady.store(false, std::memory_order_release);
-			_whiteFallbackReady.store(false, std::memory_order_release);
 			_resourceInitFailed = false;
 			_realMaskReadyForDraw = false;
 			_raymarchCB.reset();
 			_maskTexture.reset();
 			_pointBorderSampler = nullptr;
 			_raymarchCS = nullptr;
-			_whiteFallbackSRV = nullptr;
 			_allocWidth = 0;
 			_allocHeight = 0;
 			_lastCompiledSampleCount = 0;
-			_whiteFallbackExtent = {};
-			_whiteFallbackBackoff.RecordSuccess();
 		}
 		render::Extent required;
 		render::Extent allocation;
-		if (TryGetMaskExtents(required, allocation)) {
-			(void)EnsureWhiteFallback(
-				a_device,
-				required,
-				allocation);
-		}
-		PublishRequiredMaskExtent(required);
+		if (TryGetMaskExtents(required, allocation))
+			PublishRequiredMaskExtent(required);
 		(void)EnsureResources();
 	}
 
 	void ScreenSpaceShadows::WriteSharedData(render::SharedFeatureDataCB&, render::FO4SharedDataCB& a_fo4)
 	{
-		// Refreshed after the prepass bind; a stock slot would read stale shadows.
-		a_fo4.EnabledScreenSpaceShadows = _maskBound.load(std::memory_order_relaxed) ? 1u : 0u;
+		// Refreshed before DeferredLights; gating on IsEnabled && IsFullSky avoids 1-frame stale shadows on interior cuts.
+		a_fo4.EnabledScreenSpaceShadows = (IsEnabled() && cs::engine::IsFullSky() && _maskBound.load(std::memory_order_relaxed)) ? 1u : 0u;
 	}
 
 	bool ScreenSpaceShadows::EnsureResources()
@@ -452,37 +304,29 @@ namespace cs::features
 	void ScreenSpaceShadows::OnPreDeferredLights()
 	{
 		_realMaskReadyForDraw = false;
-		if (!_registrationsReady.load(std::memory_order_acquire)) {
-			return;
-		}
-
 		_dispatchedLastFrame.store(0, std::memory_order_relaxed);
+		if (!_registrationsReady.load(std::memory_order_acquire) || !IsEnabled() || !cs::engine::IsFullSky())
+			return;
+
 		render::Extent required;
 		render::Extent allocation;
 		auto* device = cs::util::GetD3DDevice();
-		const bool extentsValid =
-			device && TryGetMaskExtents(required, allocation);
+		if (!device || !TryGetMaskExtents(required, allocation))
+			return;
 		PublishRequiredMaskExtent(required);
-		if (extentsValid) {
-			(void)EnsureWhiteFallback(
-				device,
-				required,
-				allocation);
-		}
-		if (!extentsValid)
+		if (!EnsureResources())
 			return;
-		if (!EnsureResources()) {
+
+		auto* shader = GetComputeRaymarch();
+		if (!shader)
 			return;
-		}
 
 		auto* rendererData = RE::BSGraphics::GetRendererData();
-		if (!rendererData) {
+		if (!rendererData)
 			return;
-		}
 		auto* context = reinterpret_cast<ID3D11DeviceContext*>(rendererData->context);
-		if (!context) {
+		if (!context)
 			return;
-		}
 
 		const float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 		if (allocation.width != _allocWidth || allocation.height != _allocHeight) {
@@ -513,14 +357,10 @@ namespace cs::features
 		if (!_realMaskReadyForDraw)
 			return;
 
-		auto* shader = (IsEnabled() && cs::engine::IsFullSky()) ?
-		                   GetComputeRaymarch() :
-		                   nullptr;
-
 		float sx = 0.0f;
 		float sy = 0.0f;
 		float sz = 0.0f;
-		if (shader && cs::engine::TryGetSunDirectionWS(sx, sy, sz)) {
+		if (cs::engine::TryGetSunDirectionWS(sx, sy, sz)) {
 			// FO4: canonical depth puts first-person casters in the world projection.
 			auto* depthSRV = cs::render::GetCanonicalSceneDepthSRV();
 			if (depthSRV && _raymarchCB && _pointBorderSampler) {
@@ -617,51 +457,24 @@ namespace cs::features
 	void ScreenSpaceShadows::BindShadowMask(
 		ID3D11DeviceContext* a_context)
 	{
-		auto* fallback = _whiteFallbackExtent.IsCompatible(_requiredMaskExtent) ? _whiteFallbackSRV.get() : nullptr;
 		auto* selected = _realMaskReadyForDraw && _maskTexture && _maskTexture->srv &&
 		                         sss_resources::Covers({ _allocWidth, _allocHeight }, _requiredMaskExtent) ?
 		                     _maskTexture->srv.get() :
-		                     fallback;
+		                     nullptr;
 		if (!selected) {
 			_maskBound.store(false, std::memory_order_relaxed);
 			return;
 		}
-		const auto bind = [&](ID3D11ShaderResourceView* a_view) {
-			cs::engine::BindFrameShaderResources(a_context, cs::engine::ShaderStage::kPixel, cs::render::kScreenSpaceShadowsMaskSlot.first, 1, &a_view);
-			winrt::com_ptr<ID3D11ShaderResourceView> actual;
-			a_context->PSGetShaderResources(cs::render::kScreenSpaceShadowsMaskSlot.first, 1, actual.put());
-			return actual.get() == a_view;
-		};
-		_maskBound.store(
-			bind(selected) || (selected != fallback && fallback && bind(fallback)),
-			std::memory_order_relaxed);
+		cs::engine::BindFrameShaderResources(a_context, cs::engine::ShaderStage::kPixel, cs::render::kScreenSpaceShadowsMaskSlot.first, 1, &selected);
+		winrt::com_ptr<ID3D11ShaderResourceView> actual;
+		a_context->PSGetShaderResources(cs::render::kScreenSpaceShadowsMaskSlot.first, 1, actual.put());
+		_maskBound.store(actual.get() == selected, std::memory_order_relaxed);
 	}
 
 	void ScreenSpaceShadows::CollectTelemetry(cs::telemetry::Sink& a_sink) const
 	{
 		a_sink
 			.Field("resources_ready", _resourcesReady.load(std::memory_order_acquire))
-			.Field("white_fallback_ready", _whiteFallbackReady.load(std::memory_order_acquire))
-			.Field(
-				"white_fallback_allocation_attempts",
-				static_cast<std::int64_t>(
-					_whiteFallbackAllocationAttempts.load(
-						std::memory_order_relaxed)))
-			.Field(
-				"white_fallback_allocation_failures",
-				static_cast<std::int64_t>(
-					_whiteFallbackAllocationFailures.load(
-						std::memory_order_relaxed)))
-			.Field(
-				"white_fallback_failure_latched",
-				_whiteFallbackFailureLatchedTelemetry.load(
-					std::memory_order_relaxed))
-			.Field(
-				"white_fallback_stock_latched",
-				_whiteFallbackFailureLatchedTelemetry.load(
-					std::memory_order_relaxed) &&
-					!_whiteFallbackReady.load(
-						std::memory_order_acquire))
 			.Field("mask_bound", _maskBound.load(std::memory_order_relaxed))
 			.Field("dispatches", static_cast<std::int64_t>(_dispatchedLastFrame.load(std::memory_order_relaxed)))
 			.Dimensions("mask", _allocWidth, _allocHeight)
@@ -669,10 +482,6 @@ namespace cs::features
 				"required_extent",
 				_requiredMaskWidthTelemetry.load(std::memory_order_relaxed),
 				_requiredMaskHeightTelemetry.load(std::memory_order_relaxed))
-			.Dimensions(
-				"white_fallback",
-				_whiteFallbackWidthTelemetry.load(std::memory_order_relaxed),
-				_whiteFallbackHeightTelemetry.load(std::memory_order_relaxed))
 			.Field("sun_x", static_cast<double>(_sunX.load(std::memory_order_relaxed)))
 			.Field("sun_y", static_cast<double>(_sunY.load(std::memory_order_relaxed)))
 			.Field("sun_z", static_cast<double>(_sunZ.load(std::memory_order_relaxed)))

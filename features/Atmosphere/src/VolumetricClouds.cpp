@@ -150,10 +150,9 @@ namespace cs::features::atmosphere
 		auto shadowCube = CompileCompute("Atmosphere/CloudShadowCube.CS", "CS_CloudShadowCube", kTracePath, substrate);
 		auto beerShadowMap = CompileCompute("Atmosphere/BeerShadowMap.CS", "CS_BeerShadowMap", kTracePath, substrate);
 		auto cloudCube = CompileCompute("Atmosphere/CloudCube.CS", "CS_CloudCube", kTracePath, substrate);
-		auto occlusionCopy = CompileCompute("Atmosphere/CloudShadowCubeCopy.CS", "CS_CloudShadowCubeCopy", kTracePath, substrate);
 		auto sheetSky = CompileCompute("Atmosphere/SheetSky.CS", "CS_SheetSky", kTracePath, substrate);
 		auto composite = cs::util::CompilePixelShader("Atmosphere/CloudComposite.PS", kCompositePath, substrate);
-		if (!weather || !trace || !reproject || !shadowCube || !beerShadowMap || !cloudCube || !occlusionCopy || !sheetSky || !composite)
+		if (!weather || !trace || !reproject || !shadowCube || !beerShadowMap || !cloudCube || !sheetSky || !composite)
 			return false;
 		_weatherCS = std::move(weather);
 		_traceCS = std::move(trace);
@@ -161,7 +160,6 @@ namespace cs::features::atmosphere
 		_shadowCubeCS = std::move(shadowCube);
 		_beerShadowMapCS = std::move(beerShadowMap);
 		_cloudCubeCS = std::move(cloudCube);
-		_occlusionCopyCS = std::move(occlusionCopy);
 		_sheetSkyCS = std::move(sheetSky);
 		_compositePS = std::move(composite);
 		return true;
@@ -826,29 +824,6 @@ namespace cs::features::atmosphere
 		buffer = nullptr;
 		a_context->CSSetConstantBuffers(0, 1, &buffer);
 		_traced = true;
-		return true;
-	}
-
-	bool VolumetricClouds::WriteLayerShadows(ID3D11DeviceContext* a_context, ID3D11UnorderedAccessView* a_target, UINT a_size)
-	{
-		if (!a_context || !a_target || !a_size || !_generated || !_occlusionReady)
-			return false;
-		cs::engine::ComputeOMScope scope(a_context, 10, 1, 4, 0);
-		cs::render::annotation::ScopedEvent event("Atmosphere::CloudLayerShadows");
-		ID3D11SamplerState* clamp = cs::render::GetLinearClampSampler();
-		a_context->CSSetSamplers(cs::render::kLinearClampSamplerSlot.first, 1, &clamp);
-		ID3D11ShaderResourceView* occlusion = _occlusionCubeSRV.get();
-		a_context->CSSetShaderResources(9, 1, &occlusion);
-		ID3D11UnorderedAccessView* uavs[4]{ nullptr, nullptr, nullptr, a_target };
-		a_context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
-		a_context->CSSetShader(_occlusionCopyCS.get(), nullptr, 0);
-		a_context->Dispatch(Groups(a_size, 8), Groups(a_size, 8), 6);
-		ID3D11UnorderedAccessView* noUAVs[4]{};
-		a_context->CSSetUnorderedAccessViews(0, 4, noUAVs, nullptr);
-		occlusion = nullptr;
-		a_context->CSSetShaderResources(9, 1, &occlusion);
-		ID3D11SamplerState* noSampler = nullptr;
-		a_context->CSSetSamplers(cs::render::kLinearClampSamplerSlot.first, 1, &noSampler);
 		return true;
 	}
 

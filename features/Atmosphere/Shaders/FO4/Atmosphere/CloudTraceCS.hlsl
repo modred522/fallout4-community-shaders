@@ -1019,14 +1019,3 @@ float3 CubeDirection(uint a_face, float2 a_uv)
 		OutSheetSky[uint2(64, 0)] = float4(1.0 - exp(-SheetOpticalDepth(here, f.skySun, 1.0)), 1.0 - exp(-SheetOpticalDepth(here, f.moonDirection, 1.0)), 0.0, 0.0);
 	}
 }
-
-// Cloud Shadows' cube (any size) from the small occlusion cube, every frame: Cloud Shadows rewrites its cube from the
-// 2D layers' draws each frame.
-[numthreads(8, 8, 1)] void CS_CloudShadowCubeCopy(uint3 a_id : SV_DispatchThreadID) {
-	uint size, height, faces;
-	OutShadowCube.GetDimensions(size, height, faces);
-	if (any(a_id.xy >= size) || a_id.z >= 6)
-		return;
-	const float3 dir = normalize(CubeDirection(a_id.z, (a_id.xy + 0.5) / size * 2.0 - 1.0));
-	OutShadowCube[a_id] = OcclusionCube.SampleLevel(LinearSampler, dir, 0);
-}

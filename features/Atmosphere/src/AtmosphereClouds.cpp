@@ -279,45 +279,4 @@ namespace cs::features
 		if (!_bsmValid)
 			_beerShadowCB->Update(BeerShadowCB{});
 	}
-
-	// World-anchored 2D cloud-layer shadow map fallback (used only when volumetric clouds are off; volumetric clouds cast
-	// directly through the light-space Beer Shadow Map in UpdateBeerShadowMap).
-	void Atmosphere::UpdateCloudMap(ID3D11DeviceContext* a_context)
-	{
-		if (!_settings.cloudShadows || _inputs.interior || !_cloudMap || !_cloudProvider || !_cloudProvider->Available()) {
-			_cloudMapReady.store(false, std::memory_order_release);
-			_cloudMapValid = false;
-			return;
-		}
-		const auto camera = cs::engine::GetCapturedWorldCameraRecord();
-		if (!camera)
-			return;
-		const auto origin = cs::engine::CameraWorldOrigin(*camera);
-		const float snap = kCloudMapExtent / 16.0f;
-		const float originX = std::round(origin.x / snap) * snap;
-		const float originY = std::round(origin.y / snap) * snap;
-		const bool moved = !_cloudMapValid || originX != _cloudOriginX || originY != _cloudOriginY;
-		_cloudTask.slices = (std::max)(_cloudProvider->ShadowSlices(), 1u);
-		if (moved)
-			at::FrameScheduler::Invalidate(_cloudTask);
-		if (!_scheduler.Due(_cloudTask))
-			return;
-		const atmosphere::CloudMapView view{ .uav = _cloudMap->uav.get(), .size = kCloudMapSize, .originX = originX, .originY = originY, .extent = kCloudMapExtent, .cameraX = origin.x, .cameraY = origin.y, .sunX = _params[ATMOSPHERE_ROW_SKY_SUN].x, .sunY = _params[ATMOSPHERE_ROW_SKY_SUN].y, .sunZ = _params[ATMOSPHERE_ROW_SKY_SUN].z };
-		cs::engine::ComputeOMScope scope(a_context, 1, 1, 1, 1);
-		cs::render::annotation::ScopedEvent event("Atmosphere::CloudShadowMap");
-		const UINT rowsPerSlice = Groups(kCloudMapSize, _cloudTask.slices);
-		if (moved) {
-			_cloudProvider->RenderShadowSlice(a_context, view, 0, kCloudMapSize);
-		} else {
-			const UINT slice = _scheduler.Slice(_cloudTask);
-			const UINT first = slice * rowsPerSlice;
-			if (first < kCloudMapSize)
-				_cloudProvider->RenderShadowSlice(a_context, view, first, (std::min)(rowsPerSlice, kCloudMapSize - first));
-		}
-		_cloudOriginX = originX;
-		_cloudOriginY = originY;
-		_cloudMapValid = true;
-		_cloudMapReady.store(true, std::memory_order_release);
-	}
-
 }
