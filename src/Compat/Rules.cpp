@@ -60,6 +60,9 @@ namespace cs::compat
 			// doodlum's Upscaling and jarari's Upscaling Custom share this plugin name.
 			Rule{ "Upscaling", { Source::kF4SEPlugin, "Upscaling" }, kDeviceCreation,
 				"Turned off HDR Display, Upscaling, Frame Generation and RenderDoc to avoid conflicting with the standalone Upscaling mod. Remove that mod to use them." },
+			// Standalone OG 1.10.163 Fallout4Upscaler (PureDark / doodlum) uses this plugin name and DLL stem.
+			Rule{ "Fallout 4 Upscaler (OG)", { Source::kF4SEPlugin, "Fallout4Upscaler" }, kDeviceCreation,
+				"Turned off HDR Display, Upscaling, Frame Generation and RenderDoc to avoid conflicting with the standalone Fallout4Upscaler mod. Remove that mod to use them." },
 			Rule{ "Frame Generation", { Source::kF4SEPlugin, "AAAFrameGeneration" }, kDeviceCreation,
 				"Turned off HDR Display, Upscaling, Frame Generation and RenderDoc to avoid conflicting with the standalone Frame Generation mod. Remove that mod to use them." },
 			// It patches stock shader bytecode, so no CS shader replacement can coexist.

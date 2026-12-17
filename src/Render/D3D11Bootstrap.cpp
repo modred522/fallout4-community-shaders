@@ -80,13 +80,22 @@ namespace cs::d3d11
 					identity.mechanism),
 				identity.moduleLength,
 				identity.modulePath.string());
-			// Wine's builtin compiler cannot parse the feature HLSL.
+			// Old d3dcompiler_47 (< 10.x, e.g. Wine builtin or OG 1.10.163 bundled 6.3.9600.16384) cannot parse modern feature HLSL.
 			auto* ntdll = GetModuleHandleW(L"ntdll.dll");
-			if (ntdll && GetProcAddress(ntdll, "wine_get_version") && identity.fileVersion.major < 10) {
-				CacheL->warn(
-					"Wine/Proton detected with an old or builtin d3dcompiler_47 ({}); feature shaders will fail to compile. "
-					"Place a Windows 10 d3dcompiler_47.dll in the prefix's system32 or next to Fallout4.exe.",
-					shader_cache::DescribeCompilerIdentity(identity));
+			const bool isWine = ntdll && GetProcAddress(ntdll, "wine_get_version");
+			if (identity.established && identity.fileVersion.major < 10) {
+				if (isWine) {
+					CacheL->warn(
+						"Wine/Proton detected with an old or builtin d3dcompiler_47 ({}); feature shaders will fail to compile. "
+						"Place a Windows 10 d3dcompiler_47.dll in the prefix's system32 or next to Fallout4.exe.",
+						shader_cache::DescribeCompilerIdentity(identity));
+				} else {
+					CacheL->warn(
+						"Old d3dcompiler_47 ({}) loaded from '{}'; modern feature shaders may fail to compile. "
+						"Remove any legacy d3dcompiler_47.dll next to Fallout4.exe so Windows uses its built-in compiler.",
+						shader_cache::DescribeCompilerIdentity(identity),
+						identity.modulePath.string());
+				}
 			}
 
 			if (identity.established) {

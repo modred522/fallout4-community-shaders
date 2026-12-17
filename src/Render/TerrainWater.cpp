@@ -139,9 +139,20 @@ namespace cs::engine::water
 	bool InstallWaterMaterialIdentity()
 	{
 		static REL::Relocation<std::uintptr_t> addWater{ RE::ID::TESWaterSystem::AddWater };
-		const auto site = addWater.address() + (REX::FModule::IsRuntimeOG() ? 0x377 : 0x433);
-		if (*reinterpret_cast<const std::uint8_t*>(site) != 0xE8)
+		const auto offset = REX::FModule::IsRuntimeOG() ? std::ptrdiff_t{ 0x377 } : std::ptrdiff_t{ 0x433 };
+		const auto site = addWater.address() + offset;
+		auto* log = cs::log::Get("cs.render.terrainwater");
+		if (!IsExecutableSite(site, 5)) {
+			log->error("InstallWaterMaterialIdentity: site {:#x} (AddWater+{:#x}) is outside executable code", site, offset);
 			return false;
+		}
+		const auto* bytes = reinterpret_cast<const std::uint8_t*>(site);
+		if (bytes[0] != 0xE8) {
+			log->error("InstallWaterMaterialIdentity: expected rel32 call (0xE8) at {:#x} (AddWater+{:#x}), got {:02X} {:02X} {:02X} {:02X} {:02X}",
+				site, offset, bytes[0], bytes[1], bytes[2], bytes[3], bytes[4]);
+			return false;
+		}
+		log->debug("InstallWaterMaterialIdentity: hooked AddWater+{:#x} at {:#x}", offset, site);
 		stl::write_thunk_call<AddWaterUpdateMaterial>(site);
 		// FO4: ComputeCRC32 is vtable slot 3, Skyrim slot 4.
 		stl::write_vfunc<3, WaterMaterialCRC>(RE::VTABLE::BSWaterShaderMaterial[0]);
@@ -196,24 +207,27 @@ namespace cs::engine::water
 	bool DisableVanillaWaterLOD()
 	{
 		// Attach owns terrain water registration.
-		static REL::Relocation<std::uintptr_t> attach{ RE::ID::BGSTerrainChunk::Attach };
-		static REL::Relocation<std::uintptr_t> registration{ RE::ID::BGSBtrDB::WaterRegistration };
-		const std::array addresses{ attach.address() + 0x103, registration.address() + (REX::FModule::IsRuntimeOG() ? 0x67 : 0x10B) };
-		const std::array<std::array<std::uint8_t, 6>, 2> expected = REX::FModule::IsRuntimeOG() ?
-		                                                                std::array{ std::array<std::uint8_t, 6>{ 0x0F, 0x83, 0xC0, 0, 0, 0 }, std::array<std::uint8_t, 6>{ 0x0F, 0x83, 0x91, 0, 0, 0 } } :
-		                                                                std::array{ std::array<std::uint8_t, 6>{ 0x0F, 0x83, 0xBC, 0, 0, 0 }, std::array<std::uint8_t, 6>{ 0x0F, 0x86, 0xA6, 0, 0, 0 } };
-		for (std::size_t i = 0; i < addresses.size(); ++i)
-			if (std::memcmp(reinterpret_cast<const void*>(addresses[i]), expected[i].data(), 6) != 0)
-				return false;
-		for (std::size_t i = 0; i < addresses.size(); ++i) {
-			constexpr std::uint8_t patch[]{ 0x90, 0xE9 };
-			if (!WriteVerifiedPatch(addresses[i], patch)) {
-				for (std::size_t j = 0; j <= i; ++j)
-					(void)WriteVerifiedPatch(addresses[j], std::span(expected[j]).first(sizeof(patch)));
-				return false;
-			}
-		}
-		return true;
+		static constexpr std::array<std::uint8_t, 6> kAttachExpectedOG{ 0x0F, 0x83, 0xC0, 0, 0, 0 };
+		static constexpr std::array<std::uint8_t, 6> kAttachExpectedNew{ 0x0F, 0x83, 0xBC, 0, 0, 0 };
+		static constexpr std::array<std::uint8_t, 6> kRegExpectedOG{ 0x0F, 0x83, 0x91, 0, 0, 0 };
+		static constexpr std::array<std::uint8_t, 6> kRegExpectedNew{ 0x0F, 0x86, 0xA6, 0, 0, 0 };
+		const std::array anchors{
+			PatchSiteAnchor{
+				"BGSTerrainChunk::Attach water LOD",
+				RE::ID::BGSTerrainChunk::Attach,
+				{ 0x103, 0x103, 0x103 },
+				{ { kAttachExpectedOG, kAttachExpectedNew, kAttachExpectedNew } } },
+			PatchSiteAnchor{
+				"BGSBtrDB::WaterRegistration water LOD",
+				RE::ID::BGSBtrDB::WaterRegistration,
+				{ 0x67, 0x10B, 0x10B },
+				{ { kRegExpectedOG, kRegExpectedNew, kRegExpectedNew } } }
+		};
+		static constexpr std::array<std::uint8_t, 2> kPatch{ 0x90, 0xE9 };
+		const auto patched = WritePatchGroup(anchors, kPatch);
+		if (!patched)
+			cs::log::Get("cs.render.terrainwater")->error("DisableVanillaWaterLOD: {}", patched.error());
+		return patched.has_value();
 	}
 
 	void Prepare(TerrainChunk* a_chunk)

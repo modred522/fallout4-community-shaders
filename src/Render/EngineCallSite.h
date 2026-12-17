@@ -50,6 +50,9 @@ namespace cs::engine
 	};
 	using PatchSiteAnchor = SiteAnchor<ExpectedBytes>;
 
+	// Returns whether [a_site, a_site + a_size) lies inside the game's executable .text section.
+	[[nodiscard]] bool IsExecutableSite(std::uintptr_t a_site, std::size_t a_size) noexcept;
+
 	// Returns the site once it calls the anchor's target or a foreign hook.
 	[[nodiscard]] std::expected<std::uintptr_t, std::string> ResolveCallSite(
 		const CallSiteAnchor& a_anchor) noexcept;

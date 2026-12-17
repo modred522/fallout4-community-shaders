@@ -29,11 +29,15 @@ namespace
 	auto* L = cs::log::Get("cs");
 }
 
-extern "C" DLLEXPORT bool F4SEAPI F4SEPlugin_Query(const F4SE::QueryInterface*, F4SE::PluginInfo* a_info)
+extern "C" DLLEXPORT bool F4SEAPI F4SEPlugin_Query(const F4SE::QueryInterface* a_f4se, F4SE::PluginInfo* a_info)
 {
+	if (!a_info)
+		return false;
 	a_info->infoVersion = F4SE::PluginInfo::kVersion;
 	a_info->name = Plugin::NAME.data();
-	a_info->version = Plugin::VERSION[0];
+	a_info->version = Plugin::VERSION.pack();
+	if (a_f4se && (a_f4se->IsEditor() || a_f4se->RuntimeVersion() != F4SE::RUNTIME_1_10_163))
+		return false;
 	return true;
 }
 
@@ -108,6 +112,18 @@ extern "C" DLLEXPORT bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadInterface* a_f
 	L->info("FO4CommunityShaders v{}.{}.{} loaded (build {}, commit {})",
 		Plugin::VERSION[0], Plugin::VERSION[1], Plugin::VERSION[2],
 		CS_BUILD_DESCRIBE, CS_BUILD_GIT_SHA);
+	const char* const runtimeTag =
+		REX::FModule::IsRuntimeOG() ? "OG" :
+		REX::FModule::IsRuntimeNG() ? "NG" :
+									  "AE";
+	L->info("Runtime: Fallout 4 {} v{} (F4SE v{}), shader runtime={}, log level={}, telemetry={} ({}s)",
+		runtimeTag,
+		F4SE::GetRuntimeVersion().string("."),
+		F4SE::GetF4SEVersion().string("."),
+		runtimeTag,
+		cs::log::LevelToString(cs::log::GlobalLevel()),
+		cs::telemetry::pump::Enabled() ? "on" : "off",
+		cs::telemetry::pump::IntervalSeconds());
 
 	cs::engine::InstallShaderSubclassHooks();
 	cs::engine::InstallShaderCompileLoadGate();

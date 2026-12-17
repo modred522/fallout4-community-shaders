@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstring>
 #include <format>
+#include <iterator>
 #include <utility>
 #include <vector>
 
@@ -135,6 +136,22 @@ namespace cs::engine
 			}
 			return site;
 		}
+		std::string FormatBytes(std::span<const std::uint8_t> a_bytes)
+		{
+			std::string out;
+			out.reserve(a_bytes.size() * 3);
+			for (std::size_t i = 0; i < a_bytes.size(); ++i) {
+				if (i > 0)
+					out.push_back(' ');
+				std::format_to(std::back_inserter(out), "{:02X}", a_bytes[i]);
+			}
+			return out;
+		}
+	}
+
+	bool IsExecutableSite(std::uintptr_t a_site, std::size_t a_size) noexcept
+	{
+		return InsideText(a_site, a_size);
 	}
 
 	std::expected<std::uintptr_t, std::string> ResolveCallSite(
@@ -148,6 +165,7 @@ namespace cs::engine
 		const auto classification = ClassifyCallSite(bytes, site, expected);
 		switch (classification.kind) {
 		case CallSiteKind::kExpected:
+			cs::log::Get("cs.render.enginecallsite")->debug("{}: resolved {} call at {:#x} -> {:#x}", a_anchor.name, RuntimeLabel(), site, expected);
 			return site;
 		case CallSiteKind::kNotACall:
 			return std::unexpected(std::format(
@@ -157,8 +175,10 @@ namespace cs::engine
 		case CallSiteKind::kWrongTarget:
 			// A thunk call keeps the old target as its original, so it chains.
 			if (!InsideText(classification.target, 1) &&
-				cs::util::WarnIfForeignHook(a_anchor.name, classification.target))
+				cs::util::WarnIfForeignHook(a_anchor.name, classification.target)) {
+				cs::log::Get("cs.render.enginecallsite")->debug("{}: chained {} foreign call at {:#x} -> {:#x}", a_anchor.name, RuntimeLabel(), site, classification.target);
 				return site;
+			}
 			return std::unexpected(std::format(
 				"{}: {} call at {:#x} targets {:#x}, expected {:#x}",
 				a_anchor.name, RuntimeLabel(), site, classification.target, expected));
@@ -197,13 +217,17 @@ namespace cs::engine
 				a_anchor.name, RuntimeLabel(), a_anchor.target.offset, site,
 				bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]));
 		}
+		cs::log::Get("cs.render.enginecallsite")->debug("{}: resolved {} context call [rax+{:#x}] at {:#x}", a_anchor.name, RuntimeLabel(), a_anchor.target.offset, site);
 		return site;
 	}
 
 	std::expected<std::uintptr_t, std::string> ResolveCallSite(
 		const ContextTailJumpSiteAnchor& a_anchor) noexcept
 	{
-		return ResolveDisp32Site(a_anchor, kRaxTailJump);
+		const auto resolved = ResolveDisp32Site(a_anchor, kRaxTailJump);
+		if (resolved)
+			cs::log::Get("cs.render.enginecallsite")->debug("{}: resolved {} tail jmp [rax+{:#x}] at {:#x}", a_anchor.name, RuntimeLabel(), a_anchor.target.offset, *resolved);
+		return resolved;
 	}
 
 	std::expected<void, std::string> WriteVerifiedPatch(
@@ -243,10 +267,15 @@ namespace cs::engine
 		for (const auto& anchor : a_sites) {
 			const auto site = RuntimeSite(anchor.function, anchor.offset);
 			const auto expected = anchor.target.runtime[runtime];
-			if (!InsideText(site, expected.size()) ||
-				std::memcmp(reinterpret_cast<const void*>(site), expected.data(), expected.size()) != 0) {
+			if (!InsideText(site, expected.size())) {
 				return std::unexpected(std::format(
-					"{}: {} does not hold the expected bytes at {:#x}", anchor.name, RuntimeLabel(), site));
+					"{}: patch site {:#x} is outside the {} executable code", anchor.name, site, RuntimeLabel()));
+			}
+			const std::span<const std::uint8_t> actual(reinterpret_cast<const std::uint8_t*>(site), expected.size());
+			if (std::memcmp(actual.data(), expected.data(), expected.size()) != 0) {
+				return std::unexpected(std::format(
+					"{}: {} bytes mismatch at {:#x} (actual [{}], expected [{}])",
+					anchor.name, RuntimeLabel(), site, FormatBytes(actual), FormatBytes(expected)));
 			}
 			sites.push_back(site);
 		}
@@ -256,6 +285,7 @@ namespace cs::engine
 					(void)WriteVerifiedPatch(sites[j], a_sites[j].target.runtime[runtime].first(a_patch.size()));
 				return written;
 			}
+			cs::log::Get("cs.render.enginecallsite")->debug("{}: patched {} at {:#x} with [{}]", a_sites[i].name, RuntimeLabel(), sites[i], FormatBytes(a_patch));
 		}
 		return {};
 	}
