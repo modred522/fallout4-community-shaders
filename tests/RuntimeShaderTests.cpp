@@ -171,8 +171,10 @@ namespace
 
 			{ "FO4/FullscreenVS.hlsl", "vs_5_0" },
 			{ "ZPrePass.hlsl", "vs_5_0", { { "OFFSET_DEPTH", "" } } },
-			{ "FO4/OccluderBatchVS.hlsl", "vs_5_0", {}, { Toggle("MERGE_INSTANCED") } },
+			{ "FO4/OccluderBatchVS.hlsl", "vs_5_0", {}, { Toggle("MERGE_INSTANCED"), Toggle("ALPHA_TEST") } },
+			{ "FO4/OccluderBatchAlphaPS.hlsl", "ps_5_0" },
 			{ "FO4/OccluderBatchCompareCS.hlsl" },
+			{ "FO4/OccluderCullCS.hlsl" },
 
 			{ "FO4/WaterEffects/Debug.hlsl", "ps_5_0", {}, { Toggle("WATER_SUBMERSION_DEBUG", "1") } },
 			{ "FO4/WetnessEffects/RainStreaks.hlsl", "cs_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_BACKLIGHT_CS", "1" } }, {}, "CS_SceneBacklight" },

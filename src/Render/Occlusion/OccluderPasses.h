@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Render/PrecipitationOcclusion.h"
+#include "Render/Occlusion/PrecipitationOcclusion.h"
 
 namespace RE
 {
@@ -15,6 +15,9 @@ namespace cs::engine
 
 	// Replaces BSLightingShaderProperty's occlusion-pass builder during a capture.
 	[[nodiscard]] HookInstall InstallOccluderPassHook();
+
+	// Applies the occluder rules to the other property types a capture registers.
+	[[nodiscard]] HookInstall InstallOccluderRegisterHook();
 
 	// Drops the stock raster depth bias from engine-delegated capture draws.
 	[[nodiscard]] HookInstall InstallOccluderDepthBiasHook();

@@ -54,8 +54,7 @@ namespace cs::features::light_limit_fix
 				return;
 			}
 
-			// CommonLibF4 9c3e9bf7 names BSLight::affectWater (offset 0x176) as field176.
-			if (!a_light->field176)
+			if (!a_light->affectWater)
 				light.lightFlags |= kNoWater;
 			if (a_shadowList) {
 				light.lightFlags |= kShadowCaster;

@@ -35,6 +35,7 @@ namespace cs::features
 
 	private:
 		bool ValidateInjectionPrerequisites(std::string&) override;
+		void BindDirectInputs(ID3D11DeviceContext* a_context) const;
 		settings::LiveSettings<vanilla_pbr::kSchema> _live;
 		const vanilla_pbr::Settings& _settings = _live.Get();
 		std::atomic_uint32_t _debugMode{ 0 };
@@ -43,7 +44,9 @@ namespace cs::features
 		std::atomic_bool _blurMatchCreated{ false };
 		// Set off the render thread; Prepass releases the adopted cubes.
 		std::atomic_bool _releaseBlurMatch{ false };
-		// Render thread: composite draws capture the authored cubes only while live.
+		// Render thread: composite draws capture the authored cubes while enabled.
 		bool _blurMatchActive = false;
+		// Render thread: this frame's table, or null before it is ready.
+		ID3D11ShaderResourceView* _table = nullptr;
 	};
 }

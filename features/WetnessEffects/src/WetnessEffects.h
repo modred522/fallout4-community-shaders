@@ -2,7 +2,7 @@
 
 #include "Feature.h"
 #include "FeatureCategories.h"
-#include "Render/PrecipitationOcclusion.h"
+#include "Render/Occlusion/PrecipitationOcclusion.h"
 #include "Utils/CSBuffer.h"
 #include "WetnessEffectsConstants.h"
 #include "WetnessEffectsSettings.h"

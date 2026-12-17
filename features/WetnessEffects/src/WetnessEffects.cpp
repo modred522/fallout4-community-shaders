@@ -13,7 +13,7 @@
 #include "Render/FrameBuffer.h"
 #include "Render/FrameProfiler.h"
 #include "Render/FrameState.h"
-#include "Render/PrecipitationOcclusion.h"
+#include "Render/Occlusion/PrecipitationOcclusion.h"
 #include "Render/RenderHooks.h"
 #include "Render/ScopedContextState.h"
 #include "Render/SharedData.h"
