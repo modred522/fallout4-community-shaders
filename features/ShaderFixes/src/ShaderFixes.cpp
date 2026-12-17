@@ -22,8 +22,11 @@ namespace cs::features
 
 	void ShaderFixes::Load()
 	{
-		if (!cs::engine::RegisterFeatureShaderBindings(*this))
+		if (!cs::engine::RegisterFeatureShaderBindings(*this)) {
 			FailLoad("Shader Fixes shader contribution registration failed.");
+			return;
+		}
+		_registrationsReady.store(true, std::memory_order_release);
 	}
 
 	void ShaderFixes::WriteSharedData(render::SharedFeatureDataCB&, render::FO4SharedDataCB& a_fo4)

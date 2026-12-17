@@ -1,9 +1,10 @@
 #include "HairSpecular.h"
 #include "Render/SharedDataLayout.h"
 
+#include <d3d11.h>
+
 #include <DearModdingUI/Client.h>
 #include <DirectXTex.h>
-#include <d3d11.h>
 
 #include <exception>
 
