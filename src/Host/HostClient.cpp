@@ -174,7 +174,7 @@ namespace cs::host
 					"registered callbacks remain disabled");
 				return;
 			}
-			if (!RegisterActionsAndObservers() || !RegisterHotkeys()) {
+			if (!RegisterActionsAndObservers()) {
 				(void)_client.SetStatus(
 					DMUI_STATUS_SEVERITY_ERROR,
 					"Community Shaders menu unavailable. Restart and check FO4CommunityShaders.log.");
@@ -183,6 +183,7 @@ namespace cs::host
 					"Community Shaders callbacks remain disabled");
 				return;
 			}
+			RegisterHotkeys();
 			_registrationComplete.store(true, std::memory_order_release);
 			PublishInitialStatus();
 			L->info(
@@ -317,7 +318,7 @@ namespace cs::host
 		return succeeded;
 	}
 
-	bool HostClient::RegisterHotkey(
+	void HostClient::RegisterHotkey(
 		HotkeyChannel& a_channel,
 		const char* a_id,
 		const char* a_displayName,
@@ -328,20 +329,24 @@ namespace cs::host
 	{
 		a_channel.enabled = std::move(a_enabled);
 		a_channel.handle = _client.AddHotkeyAction(
-			a_id, a_displayName, a_suggestedChord, std::move(a_callback), a_contextPolicy);
+			a_id, a_displayName, a_suggestedChord, a_callback, a_contextPolicy);
+		// The host owns the chord grammar; keep the action listed for user binding.
+		if (!a_channel.handle && _client.LastResult() == DMUI_RESULT_UNKNOWN_CHORD) {
+			L->warn("DearModdingUI rejected {} hotkey '{}'; registering it unbound", a_channel.name, a_suggestedChord);
+			a_channel.handle = _client.AddHotkeyAction(
+				a_id, a_displayName, "none", std::move(a_callback), a_contextPolicy);
+		}
 		if (!a_channel.handle) {
 			LogFailure(std::format("register {} hotkey", a_channel.name));
-			return false;
+			return;
 		}
 		SetHotkeyEnabled(a_channel);
-		return !a_channel.enableFailure;
 	}
 
-	bool HostClient::RegisterHotkeys()
+	void HostClient::RegisterHotkeys()
 	{
-		bool succeeded = true;
 		auto* performance = features::PerformanceOverlay::GetSingleton();
-		succeeded &= RegisterHotkey(_hotkeys[kOverlay], "dearmodding.cs.performance-overlay.toggle", "Toggle Performance Overlay", performance->SuggestedToggleHotkey().c_str(), [this](bool pressed) {
+		RegisterHotkey(_hotkeys[kOverlay], "dearmodding.cs.performance-overlay.toggle", "Toggle Performance Overlay", performance->SuggestedToggleHotkey().c_str(), [this](bool pressed) {
 				auto* feature = features::PerformanceOverlay::GetSingleton();
 				if (pressed &&
 					_registrationComplete.load(std::memory_order_acquire) &&
@@ -355,14 +360,14 @@ namespace cs::host
 		auto* renderDoc = features::RenderDoc::GetSingleton();
 		if (renderDoc->IsActive()) {
 			// Multi-frame capture wins conflicting defaults by registering first.
-			succeeded &= RegisterHotkey(_hotkeys[kMultiCapture], "dearmodding.cs.renderdoc.multi-capture", "Capture Configured Frames (alternate)", renderDoc->SuggestedMultiCaptureHotkey().c_str(), [this, renderDoc](bool pressed) {
+			RegisterHotkey(_hotkeys[kMultiCapture], "dearmodding.cs.renderdoc.multi-capture", "Capture Configured Frames (alternate)", renderDoc->SuggestedMultiCaptureHotkey().c_str(), [this, renderDoc](bool pressed) {
 					if (pressed &&
 						_registrationComplete.load(std::memory_order_acquire) &&
 						renderDoc->IsHealthy() &&
 						renderDoc->CaptureHotkeysEnabled())
 						renderDoc->TriggerMultiFrameCapture(); }, [renderDoc] { return renderDoc->IsHealthy() && renderDoc->CaptureHotkeysEnabled(); });
 
-			succeeded &= RegisterHotkey(_hotkeys[kCapture], "dearmodding.cs.renderdoc.capture", "Capture Configured Frames", renderDoc->SuggestedCaptureHotkey().c_str(), [this, renderDoc](bool pressed) {
+			RegisterHotkey(_hotkeys[kCapture], "dearmodding.cs.renderdoc.capture", "Capture Configured Frames", renderDoc->SuggestedCaptureHotkey().c_str(), [this, renderDoc](bool pressed) {
 					if (pressed &&
 						_registrationComplete.load(std::memory_order_acquire) &&
 						renderDoc->IsHealthy() &&
@@ -378,11 +383,10 @@ namespace cs::host
 			}
 		}
 
-		succeeded &= RegisterHotkey(_hotkeys[kDump], "dearmodding.cs.logging.dump", "Dump Community Shaders Log", log::GetDumpHotkey().c_str(), [this](bool pressed) {
+		RegisterHotkey(_hotkeys[kDump], "dearmodding.cs.logging.dump", "Dump Community Shaders Log", log::GetDumpHotkey().c_str(), [this](bool pressed) {
 				if (pressed &&
 					_registrationComplete.load(std::memory_order_acquire))
 					telemetry::pump::RequestDump(); }, [] { return true; }, DMUI_HOTKEY_CONTEXT_ALWAYS);
-		return succeeded;
 	}
 
 	void HostClient::PublishInitialStatus() noexcept
@@ -843,6 +847,10 @@ namespace cs::host
 
 	void HostClient::PostStartupNotices() noexcept
 	{
+		if (const auto reset = feature_config::ResetValueCount())
+			PostNotification(DMUI_STATUS_SEVERITY_WARNING,
+				std::format("{} setting{} reset to defaults; see the log.", reset, reset == 1 ? " was" : "s were"),
+				kStartupNoticeMilliseconds);
 		auto& features = FeatureManager::Get();
 		for (auto* feature : features.GetAll()) {
 			features.RunRuntimeCallback(*feature, "DearModdingUI::StartupNotice", [&] {

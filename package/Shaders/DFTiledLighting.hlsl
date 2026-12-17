@@ -18,6 +18,7 @@
 #	if defined(SUBSURFACE_SCATTERING)
 #		include "FO4/Skin.hlsli"
 #	endif
+#	include "FO4/ShaderFixes.hlsli"
 #	include "FO4/SphereMapNormal.hlsli"
 #	ifdef LIGHT_LIMIT_FIX
 #		include "FO4/LightLimitFixConsumer.hlsli"
@@ -92,7 +93,7 @@ float3 EvaluateAmbientGradient(float3 direction)
 	encoded.x = dot(TiledParams[4], directionH);
 	encoded.y = dot(TiledParams[5], directionH);
 	encoded.z = dot(TiledParams[6], directionH);
-	return exp2(log2(encoded) * 2.2);
+	return exp2(log2(ShaderFixes::LogInput(encoded)) * 2.2);
 }
 #	endif
 
@@ -142,7 +143,8 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 	viewData.yzw = -positionView * viewData.x;
 	float positionViewInverseLength = viewData.x;
 	float3 viewDirection = viewData.yzw;
-	float4 material = GBufferMaterial.Load(uint3(pixel, 0));
+	float4 materialStored = GBufferMaterial.Load(uint3(pixel, 0));
+	float4 material = ShaderFixes::VanillaMaterial(materialStored);
 
 	bool materialOne = abs(material.w * 255.0 - 1.0) < 0.25;
 	float materialSpecular = materialOne ? 0.0 : material.y;
@@ -213,7 +215,8 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 			rsqrt(dot(-positionView, -positionView));
 		float3 viewDirection =
 			-positionView * positionViewInverseLength;
-		float4 material = GBufferMaterial.Load(uint3(pixel, 0));
+		float4 materialStored = GBufferMaterial.Load(uint3(pixel, 0));
+		float4 material = ShaderFixes::VanillaMaterial(materialStored);
 #	endif
 
 		float roughness = 1.0 - material.x;
@@ -225,7 +228,7 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 		float specularExponent = exp2(material.x * 10.0 + 1.0);
 		lightCount = min(lightCount, 127u);
 
-		float materialNormalDotView = dot(material.xyz, viewDirection);
+		float materialNormalDotView = dot(ShaderFixes::HairDirection(materialStored), viewDirection);
 		float materialViewSine =
 			sqrt(1.0 - min(materialNormalDotView * materialNormalDotView, 1.0));
 		float normalDotView = dot(normalView, viewDirection);
@@ -284,7 +287,7 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 
 				if (materialOne) {
 					float materialNormalDotLight =
-						dot(material.xyz, lightDirection);
+						dot(ShaderFixes::HairDirection(materialStored), lightDirection);
 					float materialLightSine =
 						sqrt(1.0 - min(
 									   materialNormalDotLight * materialNormalDotLight,
@@ -364,8 +367,8 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 							visibilityB * max(tangentDot, 0.0) *
 								tangentRatio +
 							visibilityA;
-						diffuseFactors =
-							normalDotLightPositive * visibility;
+						diffuseFactors = ShaderFixes::LitOnly(
+							normalDotLight, normalDotLightPositive * visibility);
 					}
 					else
 					{

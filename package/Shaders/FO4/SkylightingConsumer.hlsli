@@ -50,15 +50,24 @@ namespace Skylighting
 	// FO4: shadow visibility of the last SampleShadowVisibility; lobes share it.
 	static float ShadowVisibility = 1.0;
 
+	// FO4: one receiver per invocation; later calls reuse its sample.
+	static bool ProbesSampled = false;
+	static sh2 ProbesSH = 0;
+
 	sh2 SampleProbes(float3 positionMS, float3 normalWS)
 	{
+		[branch] if (!ProbesSampled)
+		{
 #	ifdef SKYLIGHTING_SHADOW_VIS
-		// Upstream samples shadow visibility separately, height clamped.
-		float unusedVisibility;
-		return Sample(positionMS, normalWS, unusedVisibility, false);
+			// FO4: SampleShadowVisibility runs first and fills this cache when unclamped.
+			float unusedVisibility;
+			ProbesSH = Sample(positionMS, normalWS, unusedVisibility, false);
 #	else
-		return Sample(positionMS, normalWS);
+			ProbesSH = Sample(positionMS, normalWS);
 #	endif
+			ProbesSampled = true;
+		}
+		return ProbesSH;
 	}
 
 	// Upstream's composite takes the faded cosine lobe, without vertex AO.
@@ -86,14 +95,6 @@ namespace Skylighting
 		[branch] if (FO4SharedData::EnabledSkylighting == 0) return 1.0;
 		int3 texel = int3(int2(pixelPosition), 0);
 		return GetAmbientScale(viewPosition, normalView, AlbedoTexture.Load(texel).xyz, 1.0 - VertexAOTexture.Load(texel).w);
-	}
-
-	float3 GetViewPosition(float2 pixelPosition)
-	{
-		float2 uv = FrameBuffer::GetDynamicResolutionUnadjustedScreenPosition(pixelPosition * SharedData::BufferDim.zw);
-		float4 view = mul(FrameBuffer::CameraProjInverse,
-			float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), SharedData::GetDepth(uv), 1.0));
-		return view.xyz / view.w;
 	}
 
 	// FO4: composite reflections share upstream's lobe; positions are view space.
@@ -140,7 +141,14 @@ namespace Skylighting
 		float3 positionMS = FrameBuffer::ViewToWorld(viewPosition);
 		float3 normalWS = normalize(FrameBuffer::ViewToWorld(normalView, false));
 		// Height clamped so visibility stays valid above the volume, unlike the diffuse fade.
-		Sample(ClampToArrayHeight(positionMS), normalWS, ShadowVisibility);
+		const float3 positionVisibility = ClampToArrayHeight(positionMS);
+		const sh2 sh = Sample(positionVisibility, normalWS, ShadowVisibility);
+		// One probe pass serves both lookups when the height clamp leaves the position unchanged.
+		[branch] if (positionVisibility.z == positionMS.z)
+		{
+			ProbesSH = sh;
+			ProbesSampled = true;
+		}
 	}
 
 #	endif

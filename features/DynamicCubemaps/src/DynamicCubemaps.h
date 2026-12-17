@@ -84,9 +84,6 @@ namespace cs::features
 		bool ValidateInjectionPrerequisites(std::string& a_error) override;
 		static constexpr std::uint32_t kCubemapSize = 256;
 		static constexpr std::uint32_t kMipLevels = 9;
-		static constexpr std::uint32_t kBc6hMipLevels = kMipLevels;
-		// Mips down to one block (4x4 texels) encode into the quarter-size scratch.
-		static constexpr std::uint32_t kBc6hScratchMipLevels = 7;
 		static constexpr std::uint32_t kPreviewWidth = 512;
 		static constexpr std::uint32_t kPreviewHeight = 256;
 		// Water's CubeMapTex and the SSLR water march's SkyReflectionTex.
@@ -105,12 +102,6 @@ namespace cs::features
 			CubeTexture color;
 			CubeTexture raw;
 			CubeTexture position;
-		};
-
-		struct CompressedCube
-		{
-			winrt::com_ptr<ID3D11Texture2D> texture;
-			winrt::com_ptr<ID3D11ShaderResourceView> srv;
 		};
 
 		struct alignas(16) UpdateCubemapCB
@@ -143,22 +134,14 @@ namespace cs::features
 			float pad[3]{};
 		};
 
-		struct alignas(16) BC6HEncodeCB
-		{
-			std::uint32_t textureSizeInBlocksX = 0;
-			std::uint32_t textureSizeInBlocksY = 0;
-			std::uint32_t mipLevel = 0;
-			std::uint32_t pad = 0;
-		};
-
 		enum class NextTask : std::uint32_t
 		{
 			kCaptureInferAndIrradianceA,
 			kIrradianceBA,
-			kIrradianceBBAndBC6H,
+			kIrradianceBBAndPublish,
 			kCaptureInferAndIrradianceA2,
 			kIrradianceBA2,
-			kIrradianceBBAndBC6H2
+			kIrradianceBBAndPublish2
 		};
 
 		DynamicCubemaps() = default;
@@ -176,7 +159,7 @@ namespace cs::features
 			std::uint32_t a_startLevel,
 			std::uint32_t a_endLevel,
 			bool a_doSetup);
-		void CompressToBC6H(bool a_reflections);
+		void Publish(bool a_reflections);
 		void RenderCubemapPreview();
 		FeatureDebugTexture GetCubemapDebugTexture() const;
 		bool CreateResources(ID3D11Device* a_device);
@@ -202,7 +185,6 @@ namespace cs::features
 		std::atomic_uint32_t _captureSourceHeight{ 0 };
 		std::atomic_uint32_t _captureSourceFormat{ 0 };
 		std::atomic_uint64_t _dispatchCount{ 0 };
-		std::atomic_uint64_t _compressionDispatchCount{ 0 };
 		std::atomic_uint64_t _previewDispatchCount{ 0 };
 		std::atomic_uint64_t _repeatCallbacks{ 0 };
 		std::atomic<DebugVisualization> _debugVisualization{
@@ -225,15 +207,6 @@ namespace cs::features
 		winrt::com_ptr<ID3D11ShaderResourceView> _preparedPositionArraySRV;
 		winrt::com_ptr<ID3D11ShaderResourceView> _preparedColorArraySRV;
 		winrt::com_ptr<ID3D11ShaderResourceView> _preparedUVArraySRV;
-		CompressedCube _environmentBC6H;
-		CompressedCube _reflectionsBC6H;
-		winrt::com_ptr<ID3D11ShaderResourceView> _filteredArraySRV;
-		winrt::com_ptr<ID3D11Texture2D> _bc6hScratchTexture;
-		winrt::com_ptr<ID3D11Texture2D> _bc6hTailScratchTexture;
-		std::array<
-			winrt::com_ptr<ID3D11UnorderedAccessView>,
-			kBc6hMipLevels>
-			_bc6hScratchUAVs;
 		winrt::com_ptr<ID3D11Buffer> _lightingStateBuffer;
 		winrt::com_ptr<ID3D11UnorderedAccessView> _lightingStateUAV;
 		cs::render::RgbaPreview _preview;
@@ -244,7 +217,6 @@ namespace cs::features
 		winrt::com_ptr<ID3D11Buffer> _updateBuffer;
 		winrt::com_ptr<ID3D11Buffer> _prepareBuffer;
 		winrt::com_ptr<ID3D11Buffer> _filterBuffer;
-		winrt::com_ptr<ID3D11Buffer> _bc6hBuffer;
 		winrt::com_ptr<ID3D11ComputeShader> _detectLightingCS;
 		winrt::com_ptr<ID3D11ComputeShader> _prepareCS;
 		winrt::com_ptr<ID3D11ComputeShader> _prepareReflectionsCS;
@@ -255,7 +227,6 @@ namespace cs::features
 		winrt::com_ptr<ID3D11ComputeShader> _inferReflectionsCS;
 		winrt::com_ptr<ID3D11ComputeShader> _inferFakeReflectionsCS;
 		winrt::com_ptr<ID3D11ComputeShader> _irradianceCS;
-		winrt::com_ptr<ID3D11ComputeShader> _bc6hEncodeCS;
 		winrt::com_ptr<ID3D11ComputeShader> _previewCS;
 
 		std::atomic<NextTask> _nextTask{

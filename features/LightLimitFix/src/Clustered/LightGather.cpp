@@ -11,6 +11,7 @@ namespace cs::features::light_limit_fix
 	{
 		constexpr auto kInitialised = static_cast<std::uint32_t>(LightFlags::kInitialised);
 		constexpr auto kShadowCaster = static_cast<std::uint32_t>(LightFlags::kShadowCaster);
+		constexpr auto kNoWater = static_cast<std::uint32_t>(LightFlags::kNoWater);
 	}
 
 	LightGather::LightGather()
@@ -53,6 +54,9 @@ namespace cs::features::light_limit_fix
 				return;
 			}
 
+			// CommonLibF4 9c3e9bf7 names BSLight::affectWater (offset 0x176) as field176.
+			if (!a_light->field176)
+				light.lightFlags |= kNoWater;
 			if (a_shadowList) {
 				light.lightFlags |= kShadowCaster;
 				if (a_localShadow && a_light->IsShadowLight())

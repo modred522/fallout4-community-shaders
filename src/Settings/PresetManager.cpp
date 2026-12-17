@@ -265,11 +265,12 @@ namespace cs
 		struct StageEntry
 		{
 			Feature* feature;
-			const toml::table* subtable;
+			toml::table subtable;
 			std::string key;
 		};
 		std::vector<StageEntry> staged;
 		staged.reserve(participants.size());
+		std::vector<std::string> skipped;
 
 		for (const auto& [key, node] : *featuresTbl) {
 			const auto* sub = node.as_table();
@@ -285,9 +286,14 @@ namespace cs
 					a_meta.name, key.str());
 				continue;
 			}
-			if (std::ranges::find(staged, match->feature, &StageEntry::feature) == staged.end())
-				staged.push_back({ match->feature, sub, match->key });
+			if (std::ranges::find(staged, match->feature, &StageEntry::feature) == staged.end()) {
+				auto subtable = *sub;
+				FeatureManager::SanitizeOverrides(*match->feature, subtable, skipped);
+				staged.push_back({ match->feature, std::move(subtable), match->key });
+			}
 		}
+		for (const auto& warning : skipped)
+			L->warn("preset '{}': {}", a_meta.name, warning);
 		if (staged.empty()) {
 			a_err = "preset has no matching healthy active participants";
 			return false;
@@ -297,7 +303,7 @@ namespace cs
 		for (const auto& entry : staged) {
 			try {
 				auto value = featureManager.PrepareLiveSettingsFromOverrides(
-					*entry.feature, entry.subtable, nullptr, settings::Persist::kNow, "PresetManager::Finalize", a_err);
+					*entry.feature, &entry.subtable, nullptr, settings::Persist::kNow, "PresetManager::Finalize", a_err);
 				if (!value) {
 					a_err = "feature '" + entry.key + "' failed to stage: " + a_err;
 					return false;
@@ -347,7 +353,10 @@ namespace cs
 
 		L->info("Applied preset: {} ({}, {} feature(s))", a_meta.name,
 			a_meta.builtin ? "builtin" : "user", staged.size());
-		Menu::ShowToast("Applied preset '" + a_meta.name + "'", 2.5, DMUI_STATUS_SEVERITY_INFO, a_meta.name);
+		auto toast = "Applied preset '" + a_meta.name + "'";
+		if (!skipped.empty())
+			toast += std::format("; {} value{} skipped", skipped.size(), skipped.size() == 1 ? "" : "s");
+		Menu::ShowToast(std::move(toast), 2.5, skipped.empty() ? DMUI_STATUS_SEVERITY_INFO : DMUI_STATUS_SEVERITY_WARNING, a_meta.name);
 		return true;
 	}
 
@@ -477,16 +486,7 @@ namespace cs
 		activeName.clear();
 		autoLoadOnBoot = defaults.autoLoadOnBoot;
 
-		const auto table = cs::feature_config::GetRoot();
-		const auto* presetTbl = table["preset"].as_table();
-		if (!presetTbl)
-			return;
-
-		settings::core::Preset preset;
-		if (std::string error; !settings::ParseTable(settings::core::kPreset, *presetTbl, preset, error)) {
-			L->warn("preset.{}; using preset defaults", error);
-			return;
-		}
+		const auto preset = settings::ParseCoreSection(settings::core::kPreset, cs::feature_config::GetRoot(), "preset");
 		activeIdentity = cs::util::ToLowerAscii(preset.active);
 		autoLoadOnBoot = preset.autoLoadOnBoot;
 	}

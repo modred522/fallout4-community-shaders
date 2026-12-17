@@ -25,6 +25,7 @@
 #include "SubsurfaceScatteringSettings.h"
 #include "TerrainVariationSettings.h"
 #include "VanillaPBRSettings.h"
+#include "WaterEffectsSettings.h"
 #include "WaterTiles.h"
 #include "WetnessEffectsConstants.h"
 #include "WetnessEffectsSettings.h"
@@ -66,7 +67,7 @@ namespace
 			std::pair{ "VanillaPBR", MakeSchemaView(vanilla_pbr::kSchema) },
 			std::pair{ "DynamicCubemaps", MakeSchemaView(dynamic_cubemaps::kSchema) },
 			std::pair{ "ImageBasedLighting", MakeSchemaView(image_based_lighting::kSchema) },
-			std::pair{ "WaterEffects", SchemaView{} },
+			std::pair{ "WaterEffects", MakeSchemaView(water_effects::kSchema) },
 			std::pair{ "UnifiedWater", SchemaView{} },
 			std::pair{ "WetnessEffects", MakeSchemaView(wetness::kSchema) },
 			std::pair{ "ScreenSpaceReflections", MakeSchemaView(ssr_settings::kSchema) },
@@ -80,6 +81,7 @@ namespace
 			std::pair{ "TerrainBlending", SchemaView{} },
 			std::pair{ "ExtendedMaterials", MakeSchemaView(extended_materials::kSchema) },
 			std::pair{ "MotionVectorFixes", SchemaView{} },
+			std::pair{ "ShaderFixes", SchemaView{} },
 			std::pair{ "Upscaling", MakeSchemaView(cs::render::temporal::kSchema) },
 			std::pair{ "FrameGeneration", MakeSchemaView(frame_generation::kSchema) },
 			std::pair{ "HDRDisplay", MakeSchemaView(hdr_display::kSchema) },
@@ -92,7 +94,7 @@ namespace
 		CHECK(features.size() == kAllFeatureKeys.size());
 		// Mirrors Feature::SupportsEnableToggle and DefaultEnabled.
 		const auto enabledDefault = [](std::string_view a_key) -> std::optional<bool> {
-			for (const auto optOut : { "LightLimitFix", "MotionVectorFixes", "Upscaling", "FrameGeneration", "HDRDisplay", "PerformanceOverlay", "RenderDoc", "Screenshot" }) {
+			for (const auto optOut : { "LightLimitFix", "MotionVectorFixes", "ShaderFixes", "Upscaling", "FrameGeneration", "HDRDisplay", "PerformanceOverlay", "RenderDoc", "Screenshot" }) {
 				if (a_key == optOut)
 					return std::nullopt;
 			}
@@ -100,15 +102,23 @@ namespace
 				return false;
 			return true;
 		};
+		const cs::weather::Block iblWeather{ "ibl", image_based_lighting::kWeatherSchema, image_based_lighting::kWeatherVariables };
+		const cs::weather::Block atmosphereWeather{ "atmosphere", atmosphere::kSchema, atmosphere::kWeatherVariables };
+		const cs::weather::Block wetnessWeather{ "wetness", wetness::kSchema, wetness::kWeatherVariables };
+		const cs::weather::Block postProcessingWeather{ "postprocessing", post_processing::kSchema, post_processing::kWeatherVariables };
 		for (const auto& [key, schema] : features) {
-			const bool hasWeather =
-				std::string_view(key) == "ImageBasedLighting" ||
-				std::string_view(key) == "Atmosphere" ||
-				std::string_view(key) == "WetnessEffects" ||
-				std::string_view(key) == "PostProcessing";
+			SchemaView weatherEntry;
+			if (std::string_view(key) == "ImageBasedLighting")
+				weatherEntry = iblWeather.Entry();
+			else if (std::string_view(key) == "Atmosphere")
+				weatherEntry = atmosphereWeather.Entry();
+			else if (std::string_view(key) == "WetnessEffects")
+				weatherEntry = wetnessWeather.Entry();
+			else if (std::string_view(key) == "PostProcessing")
+				weatherEntry = postProcessingWeather.Entry();
 			AddFeatureSections(
 				registry, key, schema,
-				hasWeather,
+				std::move(weatherEntry),
 				enabledDefault(key));
 		}
 		return registry;
@@ -183,7 +193,7 @@ namespace
 		CHECK(!root["unknown"]);
 		CHECK(!root["features"]["RetiredFeature"]);
 		const auto activeFeature = GetFeature("ScreenSpaceShadows");
-		CHECK(activeFeature && ParseActivation(*activeFeature).load);
+		CHECK(activeFeature && ParseActivation(*activeFeature));
 
 		CHECK(UpdateOwnedSettings(path, {}));
 		const auto reset = ReadFile(a_path);
@@ -220,6 +230,7 @@ namespace
 		// A value where an owned table belongs must still render a parseable document.
 		const auto blocked = RenderDocument(a_registry, toml::parse("[features.ScreenSpaceShadows]\nsettings = false\n"));
 		CHECK(RenderDocument(a_registry, toml::parse(blocked)) == blocked);
+		CHECK(RenderDocument(a_registry, toml::parse("[features.DynamicCubemaps.settings]\nengine_cube_size = '4096'\n")) == fresh);
 
 		// Wider-range saves load clamped; bad values are rejected untouched.
 		namespace sss = cs::features::sss_settings;
@@ -240,8 +251,10 @@ namespace
 	{
 		namespace ibl = cs::features::image_based_lighting;
 		using Profiles = cs::weather::Block<std::remove_cv_t<decltype(ibl::kWeatherSchema)>>;
-		WriteFile(a_path, "[features.ImageBasedLighting.weather]\n\"0x1~Fallout4.esm\" = { __enabled = true, SkyIBLScale = 2.0 }\n");
-		CHECK(InitializeAt(a_path, a_registry).error.empty());
+		// A bad value, key or entry drops alone instead of failing the feature.
+		WriteFile(a_path, "[features.ImageBasedLighting.weather]\n\"0x1~Fallout4.esm\" = { __enabled = true, SkyIBLScale = 2.0, EnvIBLScale = 'high', SkyIBLScal = 2.0 }\n\"0x2~Fallout4.esm\" = 1\n");
+		const auto loaded = InitializeAt(a_path, a_registry);
+		CHECK(loaded.error.empty() && loaded.warnings.size() == 3);
 		std::string error;
 		Profiles edited{ "ibl", ibl::kWeatherSchema, ibl::kWeatherVariables };
 		CHECK(edited.Configure(LoadFile(a_path).table["features"]["ImageBasedLighting"]["weather"].node(), error));
@@ -405,7 +418,7 @@ namespace
 		WriteFile(a_path, invalid);
 		const auto loaded = InitializeAt(a_path, a_registry);
 		CHECK(loaded.status == FileLoadStatus::kParseError);
-		CHECK(!ParseActivation(*loaded.root["features"]["ScreenSpaceShadows"].as_table()).load);
+		CHECK(!ParseActivation(*loaded.root["features"]["ScreenSpaceShadows"].as_table()));
 		constexpr std::array path{ std::string_view("logging") };
 		CHECK(!UpdateOwnedSettings(path, toml::parse("level = 'debug'")));
 		CHECK(ReadFile(a_path) == invalid);
@@ -499,7 +512,7 @@ namespace
 		}
 	}
 
-	void TestLightAuthoring()
+	void TestLightAuthoring(const std::filesystem::path& a_directory)
 	{
 		using namespace cs::features::light_limit_fix;
 		std::vector<LightDefinition> definitions;
@@ -540,6 +553,17 @@ size = nan
 			CHECK(!ParseLightDefinitions(toml::parse(invalid), definitions, error));
 			CHECK(definitions.size() == 2);
 		}
+
+		// A bad document is rejected alone; the rest still load.
+		std::filesystem::create_directories(a_directory);
+		WriteFile(a_directory / "a.toml", "[[lights]]\nplugin = \"Test.esm\"\nform_id = 0x800\n");
+		WriteFile(a_directory / "b.toml", "[[lights]]\nplugin = \"Test.esm\"\nform_id = 0x801\nradius = 300\n");
+		WriteFile(a_directory / "c.toml", "[[lights]\n");
+		WriteFile(a_directory / "d.toml", "[[references]]\nplugin = \"Test.esm\"\nform_id = 0x802\n");
+		LightDocuments documents;
+		CHECK(LoadLightDefinitions(a_directory, documents, error));
+		CHECK(documents.definitions.size() == 2);
+		CHECK(documents.rejected.size() == 2);
 	}
 
 	// Non-zero terrain LOD origins (e.g. DLC03FarHarbor at (-73, -59), SanctuaryHillsWorld at (-96, -96) with
@@ -1102,7 +1126,7 @@ int main()
 		TestShippedWeatherPacks();
 		TestWeatherPackValidationAndArrays();
 		TestPostProcessing();
-		TestLightAuthoring();
+		TestLightAuthoring(directory / "Lights");
 		TestUnifiedWaterTiles();
 		TestWeatherSimulation();
 		TestLightningGeometry();

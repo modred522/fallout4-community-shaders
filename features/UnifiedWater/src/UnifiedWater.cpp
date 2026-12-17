@@ -449,7 +449,7 @@ namespace cs::features
 	{
 		if (dmui::ui::Button("Regenerate Caches on Next Launch"))
 			_cache.ScheduleRegeneration();
-		dmui::ui::Text("%s", "Activation and shader ownership changes require a restart.");
+		dmui::ui::Text("%s", "Activation changes require a restart.");
 	}
 
 	bool UnifiedWater::IsOverlayActive() const

@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <expected>
 #include <functional>
 #include <optional>
 #include <string>
@@ -38,7 +39,7 @@ namespace cs::settings
 		std::optional<Value> editMinimum;
 		std::optional<Value> editMaximum;
 		ApplyTiming timing = ApplyTiming::kImmediate;
-		std::function<std::optional<Value>(const toml::node&)> read;
+		std::function<std::expected<Value, std::string>(const toml::node&)> read;
 		// A choice field's options, as its string values name them; empty for other fields.
 		std::vector<std::string> choices;
 	};
@@ -52,6 +53,8 @@ namespace cs::settings
 		bool openMap = false;
 		// Shared by fields without their own description.
 		std::string description;
+		// Open map whose values are tables of these fields; empty for none.
+		SchemaView entry;
 	};
 
 	using Registry = std::vector<Section>;

@@ -233,7 +233,7 @@ namespace cs::features
 	void SkySync::OnSkyUpdateColors(RE::Sky* a_sky)
 	{
 		if (!IsEnabled() || !_active || !a_sky) {
-			_flashWeight = 0.0f;
+			_directionalFlashActive = false;
 			return;
 		}
 
@@ -316,8 +316,7 @@ namespace cs::features
 		} else {
 			dirLight = plain;
 		}
-		const float totalLight = dirLight.r + dirLight.g + dirLight.b;
-		_flashWeight = totalLight > 0.0f ? (flashLight.r + flashLight.g + flashLight.b) / totalLight : 0.0f;
+		_directionalFlashActive = flashLight.r > 0.0f || flashLight.g > 0.0f || flashLight.b > 0.0f;
 	}
 
 	bool SkySync::CanRebuildNightColors(const RE::Sky& a_sky) const
@@ -359,13 +358,13 @@ namespace cs::features
 	void SkySync::OnGodraySettings(RE::Sky* a_sky, RE::NVGodrays::MediumSettings& a_medium, RE::NVGodrays::PostprocessSettings& a_postprocess)
 	{
 		// Sky & Atmosphere's froxel volume draws the shafts itself.
-		if (!IsEnabled() || !_active || !a_sky) {
+		if (!IsEnabled() || !_active || !a_sky || !_settings.DimVolumetricLighting) {
 			a_postprocess.intensity *= _godrayScale.load(std::memory_order_relaxed);
 			return;
 		}
 
 		// FO4: godray medium and intensity stand in for volumetric lighting.
-		if (_settings.DimVolumetricLighting && CanRebuildNightColors(*a_sky)) {
+		if (CanRebuildNightColors(*a_sky)) {
 			const float currentWeight = a_sky->currentWeatherPct;
 			const float lastWeight = 1.0f - currentWeight;
 			a_medium = {};
@@ -376,7 +375,7 @@ namespace cs::features
 			AccumulateGodrays(a_sky->lastWeather ? a_sky->lastWeather->godRays[night] : nullptr, lastWeight, a_medium, a_postprocess);
 		}
 
-		a_postprocess.intensity *= (_settings.DimVolumetricLighting ? _shadowFader.intensityFactor * _currentDim : _shadowFader.intensityFactor) * _shadowFader.casterFade;
+		a_postprocess.intensity *= GetLightFactor(true);
 		a_postprocess.intensity *= _godrayScale.load(std::memory_order_relaxed);
 	}
 
@@ -481,7 +480,7 @@ namespace cs::features
 		_lastGameHour = hour;
 
 		const bool transitionCompleted = std::exchange(_immediateTransitionReady, false);
-		const FadeContext context{ _sunBelowHorizon, _flashWeight, _settings.MinShadowElevation };
+		const FadeContext context{ _sunBelowHorizon, _directionalFlashActive, _settings.MinShadowElevation };
 		const bool wasTransitioning = _shadowFader.transitioning;
 		const Caster previousTarget = _shadowFader.target;
 		_shadowFader.Update(*a_sky, context, directions, intensities, _settings.ShadowTransitionDuration, fadeAdvance, transitionCompleted || resetTransition);
@@ -807,7 +806,8 @@ namespace cs::features
 			source = target;
 			target = best;
 			startDir = currentDir;
-			startIntensityFactor = intensityFactor;
+			// The zenith casts no light, so there is nothing to fade out while leaving it
+			startIntensityFactor = source == Caster::kZenith ? 0.0f : intensityFactor;
 			startCasterFade = casterFade;
 			fadeTimer = 0.0f;
 			transitioning = true;
@@ -861,13 +861,11 @@ namespace cs::features
 
 	void SkySync::ShadowFader::SetLighting(const RE::Sky& a_sky, const FadeContext& a_context, RE::NiPoint3 a_dir)
 	{
-		// Steer to the strike while the flash outshines the caster
-		if (a_context.flashWeight > 0.0f) {
-			a_dir = a_dir + (kZenithDirection - a_dir) * a_context.flashWeight;
-			if (a_dir.Unitize() <= FLT_EPSILON)
-				a_dir = kZenithDirection;
-		}
-		ClampDirection(a_dir, a_context.minShadowElevation);
+		// Lightning strikes from overhead: hold the light there for the whole visible flash, not just while it outshines the caster
+		if (a_context.directionalFlashActive)
+			a_dir = kZenithDirection;
+		else
+			ClampDirection(a_dir, a_context.minShadowElevation);
 		engine::SetSunLightDirection(a_sky, a_dir);
 	}
 

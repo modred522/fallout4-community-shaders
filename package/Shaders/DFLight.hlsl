@@ -12,6 +12,7 @@
 #	include "FO4/ExtendedMaterialsConsumer.hlsli"
 #endif
 #include "FO4/AmbientConsumer.hlsli"
+#include "FO4/ShaderFixes.hlsli"
 #include "FO4/SoftSunShadow.hlsli"
 #include "FO4/SphereMapNormal.hlsli"
 
@@ -460,7 +461,7 @@ float3 EvaluateAmbientGradient(float3 direction)
 	encoded.x = dot(DirectionalAmbient_row0, directionH);
 	encoded.y = dot(DirectionalAmbient_row1, directionH);
 	encoded.z = dot(DirectionalAmbient_row2, directionH);
-	return exp2(log2(encoded) * 2.2);
+	return exp2(log2(ShaderFixes::LogInput(encoded)) * 2.2);
 }
 #		endif
 
@@ -542,7 +543,8 @@ PS_OUTPUT main(PS_INPUT input)
 	posViewH.w = dot(reprojRow3, pos4);
 	float3 posView = posViewH.xyz / posViewH.www;
 
-	float4 matSample = g_tGbufferMaterial.Sample(g_sGbufferMaterial, uv);
+	float4 matStored = g_tGbufferMaterial.Sample(g_sGbufferMaterial, uv);
+	float4 matSample = ShaderFixes::VanillaMaterial(matStored);
 	float4 albedoSample = g_tGbufferAlbedo.Sample(g_sGbufferAlbedo, uv);
 	float2 normalEnc = g_tGbufferNormal.Sample(g_sGbufferNormal, uv).xy;
 
@@ -613,8 +615,8 @@ PS_OUTPUT main(PS_INPUT input)
 	float brdfModulator = 0.0;
 	float brdfShadowMix = 0.0;
 	if (isMaterial1) {
-		float skinNdotL = dot(matSample.xyz, LightVector.xyz);
-		float skinNdotV = dot(matSample.xyz, viewDirNeg);
+		float skinNdotL = dot(ShaderFixes::HairDirection(matStored), LightVector.xyz);
+		float skinNdotV = dot(ShaderFixes::HairDirection(matStored), viewDirNeg);
 		float sinScaleL = sqrt(1.0 - min(skinNdotL * skinNdotL, 1.0));
 		float sinScaleV = sqrt(1.0 - min(skinNdotV * skinNdotV, 1.0));
 
@@ -666,7 +668,7 @@ PS_OUTPUT main(PS_INPUT input)
 		float tangentSin = sqrt(saturate((1.0 - NdotV_raw * NdotV_raw) * (1.0 - NdotL_raw * NdotL_raw)));
 		float visibilityGeom = tangentVL * visB;
 		visibilityGeom = visibilityGeom * (tangentSin / tangentDenom) + visA;
-		brdfShadowMix = NdotL_pos * visibilityGeom;
+		brdfShadowMix = ShaderFixes::LitOnly(NdotL_raw, NdotL_pos * visibilityGeom);
 
 		// clang-format off
 #		if defined(SUBSURFACE_SCATTERING)
@@ -914,7 +916,8 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float3 lightDir = toLight * rsqrt(toLightLenSq);
 
-	float4 matSample = g_tGbufferMaterial.Sample(g_sGbufferMaterial, uv);
+	float4 matStored = g_tGbufferMaterial.Sample(g_sGbufferMaterial, uv);
+	float4 matSample = ShaderFixes::VanillaMaterial(matStored);
 	float2 normalEnc = g_tGbufferNormal.Sample(g_sGbufferNormal, uv).xy;
 
 	float3 normalView = DecodeOctahedralNormal(normalEnc);
@@ -934,8 +937,8 @@ PS_OUTPUT main(PS_INPUT input)
 	float brdfShadowMix = 0.0;
 	if (isMaterial1) {
 		float albedoW = g_tGbufferAlbedo.Sample(g_sGbufferAlbedo, uv).w;
-		float skinNdotL = dot(matSample.xyz, lightDir);
-		float skinNdotV = dot(matSample.xyz, viewDirNeg);
+		float skinNdotL = dot(ShaderFixes::HairDirection(matStored), lightDir);
+		float skinNdotV = dot(ShaderFixes::HairDirection(matStored), viewDirNeg);
 		float sinScaleL = sqrt(1.0 - min(skinNdotL * skinNdotL, 1.0));
 		float sinScaleV = sqrt(1.0 - min(skinNdotV * skinNdotV, 1.0));
 
@@ -976,7 +979,7 @@ PS_OUTPUT main(PS_INPUT input)
 		float tangentSin = sqrt(saturate((1.0 - NdotV_raw * NdotV_raw) * (1.0 - NdotL_raw * NdotL_raw)));
 		float visibilityGeom = tangentVL * visB;
 		visibilityGeom = visibilityGeom * (tangentSin / tangentDenom) + visA;
-		brdfShadowMix = NdotL_sat * visibilityGeom;
+		brdfShadowMix = ShaderFixes::LitOnly(NdotL_raw, NdotL_sat * visibilityGeom);
 
 		// clang-format off
 #		if defined(SUBSURFACE_SCATTERING)
@@ -1326,7 +1329,8 @@ PS_OUTPUT main(PS_INPUT input)
 
 #		ifndef ATTENUATION_ONLY
 
-	float4 matSample = g_tGbufferMaterial.Sample(g_sGbufferMaterial, uv);
+	float4 matStored = g_tGbufferMaterial.Sample(g_sGbufferMaterial, uv);
+	float4 matSample = ShaderFixes::VanillaMaterial(matStored);
 #			if defined(OG)
 	// OG reads albedo alpha before the normal because sampling is outside the material branch.
 	float albedoTopW = g_tGbufferAlbedo.Sample(g_sGbufferAlbedo, uv).w;
@@ -1623,8 +1627,8 @@ attenuation = attenuation * shadowFactor;
 			float posViewLenInv = rsqrt(dot(-posView, -posView));
 			float3 viewDirNeg = -posView * posViewLenInv.xxx;
 #			endif
-			float skinNdotL = dot(matSample.xyz, lightDir);
-			float skinNdotV = dot(matSample.xyz, viewDirNeg);
+			float skinNdotL = dot(ShaderFixes::HairDirection(matStored), lightDir);
+			float skinNdotV = dot(ShaderFixes::HairDirection(matStored), viewDirNeg);
 			float sinScaleL = sqrt(1.0 - min(skinNdotL * skinNdotL, 1.0));
 			float sinScaleV = sqrt(1.0 - min(skinNdotV * skinNdotV, 1.0));
 #			ifdef FO4_DEFERRED_BRANCH_LOCAL_NDOTL
@@ -1703,7 +1707,7 @@ attenuation = attenuation * shadowFactor;
 #					endif
 	float visibilityGeom = visB * tangentVL;
 	visibilityGeom = visibilityGeom * tangentRatio + visA;
-	brdfShadowMix = NdotL_sat * visibilityGeom;
+	brdfShadowMix = ShaderFixes::LitOnly(NdotL_raw, NdotL_sat * visibilityGeom);
 #				else
 	float NdotV_raw = dot(viewDirNeg, normalView);
 	float3 tangentV = viewDirNeg - normalView * NdotV_raw;
@@ -1720,7 +1724,7 @@ attenuation = attenuation * shadowFactor;
 	float tangentSin = sqrt(saturate((1.0 - NdotV_raw * NdotV_raw) * (1.0 - NdotL_raw * NdotL_raw)));
 	float visibilityGeom = tangentVL * visB;
 	visibilityGeom = visibilityGeom * (tangentSin / tangentDenom) + visA;
-	brdfShadowMix = NdotL_sat * visibilityGeom;
+	brdfShadowMix = ShaderFixes::LitOnly(NdotL_raw, NdotL_sat * visibilityGeom);
 #				endif
 #			endif
 
@@ -2242,7 +2246,7 @@ float2 goboUV = float2(omniUV.x,
 		encoded.x = dot(DirectionalAmbient_row0, directionH);
 		encoded.y = dot(DirectionalAmbient_row1, directionH);
 		encoded.z = dot(DirectionalAmbient_row2, directionH);
-		return exp2(log2(encoded) * 2.2);
+		return exp2(log2(ShaderFixes::LogInput(encoded)) * 2.2);
 	}
 #	endif
 
@@ -2428,7 +2432,8 @@ float2 goboUV = float2(omniUV.x,
 		posViewH.w = dot(reprojRow3, pos4);
 		float3 posView = posViewH.xyz / posViewH.www;
 
-		float4 matSample = g_tGbufferMaterial.Sample(g_sGbufferMaterial, uv);
+		float4 matStored = g_tGbufferMaterial.Sample(g_sGbufferMaterial, uv);
+		float4 matSample = ShaderFixes::VanillaMaterial(matStored);
 		float4 albedoSample = g_tGbufferAlbedo.Sample(g_sGbufferAlbedo, uv);
 		float2 normalEnc = g_tGbufferNormal.Sample(g_sGbufferNormal, uv).xy;
 
@@ -2439,6 +2444,8 @@ float2 goboUV = float2(omniUV.x,
 		float posViewLen = rsqrt(posViewLenSq);
 		float3 viewDirNeg = -posView * posViewLen;
 
+		FO4_SOFT_SHADOW_BEGIN(softShadow, posView, normalView, albedoSample, matSample);
+
 #	ifdef AMBIENT
 		FO4_AMBIENT_SKYLIGHTING_SET(input.position.xy, posView, normalView);
 		float3 ambientDiffuse = FO4Ambient::Diffuse(EvaluateAmbientGradient(normalView), normalView);
@@ -2448,7 +2455,6 @@ float2 goboUV = float2(omniUV.x,
 		bool isMaterial1 = (abs(matSample.w * 255.0 - 1.0) < 0.25);
 #	endif
 
-		FO4_SOFT_SHADOW_BEGIN(softShadow, posView, normalView, albedoSample, matSample);
 #	if defined(SUBSURFACE_SCATTERING)
 		albedoSample.xyz = Skin::LobeAlbedo(matSample.w, albedoSample.xyz);
 #	endif
@@ -2462,6 +2468,7 @@ float2 goboUV = float2(omniUV.x,
 		float fadeFactor = 1.0 - dist4 * dist4;
 		shadow = fadeFactor * (shadow - 1.0) + 1.0;
 
+		FO4_SOFT_SHADOW_MAP_CAP(softShadow, shadow);
 #	if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
 		shadow *= FO4DirectionalScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz));
 		float transmissionContactShadow = FO4BackTransmissionScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz));
@@ -2501,8 +2508,8 @@ float2 goboUV = float2(omniUV.x,
 		float brdfModulator = 0.0;
 		float brdfShadowMix = 0.0;
 		if (isMaterial1) {
-			float skinNdotL = dot(matSample.xyz, LightVector.xyz);
-			float skinNdotV = dot(matSample.xyz, viewDirNeg);
+			float skinNdotL = dot(ShaderFixes::HairDirection(matStored), LightVector.xyz);
+			float skinNdotV = dot(ShaderFixes::HairDirection(matStored), viewDirNeg);
 			float sinScaleL = sqrt(1.0 - min(skinNdotL * skinNdotL, 1.0));
 			float sinScaleV = sqrt(1.0 - min(skinNdotV * skinNdotV, 1.0));
 
@@ -2570,7 +2577,7 @@ float2 goboUV = float2(omniUV.x,
 			float tangentVL = max(tangentVLDot, 0.0);
 			float visibilityGeom = visB * tangentVL;
 			visibilityGeom = visibilityGeom * tangentRatio + visA;
-			brdfShadowMix = NdotL_pos * visibilityGeom;
+			brdfShadowMix = ShaderFixes::LitOnly(NdotL_raw, NdotL_pos * visibilityGeom);
 
 			// clang-format off
 #	if defined(SUBSURFACE_SCATTERING)
@@ -2941,7 +2948,7 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 		encoded.x = dot(DirectionalAmbient_row0, directionH);
 		encoded.y = dot(DirectionalAmbient_row1, directionH);
 		encoded.z = dot(DirectionalAmbient_row2, directionH);
-		return exp2(log2(encoded) * 2.2);
+		return exp2(log2(ShaderFixes::LogInput(encoded)) * 2.2);
 	}
 #	endif
 
@@ -3147,7 +3154,8 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 		posViewH.w = dot(reprojRow3, pos4);
 		float3 posView = posViewH.xyz / posViewH.www;
 
-		float4 matSample = g_tGbufferMaterial.Sample(g_sGbufferMaterial, uv);
+		float4 matStored = g_tGbufferMaterial.Sample(g_sGbufferMaterial, uv);
+		float4 matSample = ShaderFixes::VanillaMaterial(matStored);
 		float4 albedoSample = g_tGbufferAlbedo.Sample(g_sGbufferAlbedo, uv);
 		float2 normalEnc = g_tGbufferNormal.Sample(g_sGbufferNormal, uv).xy;
 
@@ -3160,13 +3168,14 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 		float posViewLen = rsqrt(posViewLenSq);
 		float3 viewDirNeg = -posView * posViewLen;
 
+		FO4_SOFT_SHADOW_BEGIN(softShadow, posView, normalView, albedoSample, matSample);
+
 #	ifdef AMBIENT
 		FO4_AMBIENT_SKYLIGHTING_SET(input.position.xy, posView, normalView);
 		float3 ambientDiffuse = FO4Ambient::Diffuse(EvaluateAmbientGradient(normalView), normalView);
 		float3 ambientSpecular = 0.0;
 #	endif
 
-		FO4_SOFT_SHADOW_BEGIN(softShadow, posView, normalView, albedoSample, matSample);
 #	if defined(SUBSURFACE_SCATTERING)
 		albedoSample.xyz = Skin::LobeAlbedo(matSample.w, albedoSample.xyz);
 #	endif
@@ -3305,6 +3314,7 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 	float3 albedoPremult = albedoSample.w * albedoSample.xyz;
 #	endif
 
+			FO4_SOFT_SHADOW_MAP_CAP(softShadow, shadow);
 #	if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
 			shadow *= FO4DirectionalScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz));
 			float transmissionContactShadow = FO4BackTransmissionScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz));
@@ -3343,8 +3353,8 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 			float brdfModulator = 0.0;
 			float brdfShadowMix = 0.0;
 			if (isMaterial1) {
-				float skinNdotL = dot(matSample.xyz, LightVector.xyz);
-				float skinNdotV = dot(matSample.xyz, viewDirNeg);
+				float skinNdotL = dot(ShaderFixes::HairDirection(matStored), LightVector.xyz);
+				float skinNdotV = dot(ShaderFixes::HairDirection(matStored), viewDirNeg);
 				float sinScaleL = sqrt(1.0 - min(skinNdotL * skinNdotL, 1.0));
 				float sinScaleV = sqrt(1.0 - min(skinNdotV * skinNdotV, 1.0));
 
@@ -3456,7 +3466,7 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 		float visibilityGeom = tangentVL * visB;
 		visibilityGeom = visibilityGeom * (tangentSin / tangentDenom) + visA;
 #		endif
-		brdfShadowMix = NdotL_pos * visibilityGeom;
+		brdfShadowMix = ShaderFixes::LitOnly(NdotL_raw, NdotL_pos * visibilityGeom);
 #	endif
 
 				// clang-format off
@@ -3923,7 +3933,7 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 			encoded.x = dot(DirectionalAmbient_row0, directionH);
 			encoded.y = dot(DirectionalAmbient_row1, directionH);
 			encoded.z = dot(DirectionalAmbient_row2, directionH);
-			return exp2(log2(encoded) * 2.2);
+			return exp2(log2(ShaderFixes::LogInput(encoded)) * 2.2);
 		}
 #	endif
 
@@ -4319,7 +4329,8 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 			posViewH.w = dot(reprojRow3, pos4);
 			float3 posView = posViewH.xyz / posViewH.www;
 
-			float4 matSample = g_tGbufferMaterial.Sample(g_sGbufferMaterial, uv);
+			float4 matStored = g_tGbufferMaterial.Sample(g_sGbufferMaterial, uv);
+			float4 matSample = ShaderFixes::VanillaMaterial(matStored);
 			float4 albedoSample = g_tGbufferAlbedo.Sample(g_sGbufferAlbedo, uv);
 			float2 normalEnc = g_tGbufferNormal.Sample(g_sGbufferNormal, uv).xy;
 
@@ -4332,13 +4343,14 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 			float posViewLen = rsqrt(posViewLenSq);
 			float3 viewDirNeg = -posView * posViewLen;
 
+			FO4_SOFT_SHADOW_BEGIN(softShadow, posView, normalView, albedoSample, matSample);
+
 #	ifdef AMBIENT
 			FO4_AMBIENT_SKYLIGHTING_SET(input.position.xy, posView, normalView);
 			float3 ambientDiffuse = FO4Ambient::Diffuse(EvaluateAmbientGradient(normalView), normalView);
 			float3 ambientSpecular = 0.0;
 #	endif
 
-			FO4_SOFT_SHADOW_BEGIN(softShadow, posView, normalView, albedoSample, matSample);
 #	if defined(SUBSURFACE_SCATTERING)
 			albedoSample.xyz = Skin::LobeAlbedo(matSample.w, albedoSample.xyz);
 #	endif
@@ -4352,6 +4364,7 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 
 			float shadow = ComputeDirectionalShadow(posView, linearizedDepth);
 
+			FO4_SOFT_SHADOW_MAP_CAP(softShadow, shadow);
 #	if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
 			shadow *= FO4DirectionalScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz));
 			float transmissionContactShadow = FO4BackTransmissionScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz));
@@ -4395,8 +4408,8 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 			float brdfModulator = 0.0;
 			float brdfShadowMix = 0.0;
 			if (isMaterial1) {
-				float skinNdotL = dot(matSample.xyz, LightVector.xyz);
-				float skinNdotV = dot(matSample.xyz, viewDirNeg);
+				float skinNdotL = dot(ShaderFixes::HairDirection(matStored), LightVector.xyz);
+				float skinNdotV = dot(ShaderFixes::HairDirection(matStored), viewDirNeg);
 				float sinScaleL = sqrt(1.0 - min(skinNdotL * skinNdotL, 1.0));
 				float sinScaleV = sqrt(1.0 - min(skinNdotV * skinNdotV, 1.0));
 
@@ -4514,7 +4527,7 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 		float visibilityGeom = tangentVL * visB;
 		visibilityGeom = visibilityGeom * (tangentSin / tangentDenom) + visA;
 #		endif
-		brdfShadowMix = NdotL_pos * visibilityGeom;
+		brdfShadowMix = ShaderFixes::LitOnly(NdotL_raw, NdotL_pos * visibilityGeom);
 #	endif
 
 				// clang-format off
@@ -4941,7 +4954,8 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 			}
 
 			float3 lightDir = toLight * rsqrt(toLightLenSq);
-			float4 matSample = g_tGbufferMaterial.Sample(g_sGbufferMaterial, uv);
+			float4 matStored = g_tGbufferMaterial.Sample(g_sGbufferMaterial, uv);
+			float4 matSample = ShaderFixes::VanillaMaterial(matStored);
 #	if defined(OG)
 			// OG reads albedo alpha before the normal because sampling is outside the material branch.
 			float albedoTopW = g_tGbufferAlbedo.Sample(g_sGbufferAlbedo, uv).w;
@@ -4981,8 +4995,8 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 				float posViewLenInv = rsqrt(dot(-posView, -posView));
 				float3 viewDirNeg = -posView * posViewLenInv.xxx;
 #	endif
-				float skinNdotL = dot(matSample.xyz, lightDir);
-				float skinNdotV = dot(matSample.xyz, viewDirNeg);
+				float skinNdotL = dot(ShaderFixes::HairDirection(matStored), lightDir);
+				float skinNdotV = dot(ShaderFixes::HairDirection(matStored), viewDirNeg);
 				float sinScaleL = sqrt(1.0 - min(skinNdotL * skinNdotL, 1.0));
 				float sinScaleV = sqrt(1.0 - min(skinNdotV * skinNdotV, 1.0));
 #	ifndef SPECULAR
@@ -5046,7 +5060,7 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 		float tangentVL = max(tangentVLRaw, 0.0);
 		float visibilityGeom = visB * tangentVL;
 		visibilityGeom = visibilityGeom * tangentRatio + visA;
-		brdfShadowMix = NdotL_sat * visibilityGeom;
+		brdfShadowMix = ShaderFixes::LitOnly(NdotL_raw, NdotL_sat * visibilityGeom);
 #	endif
 #	ifdef SPECULAR
 				// clang-format off
@@ -5353,7 +5367,7 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 			float3 posView = posViewH.xyz / posViewH.www;
 
 			float materialCode = g_tGbufferMaterial.Sample(g_sGbufferMaterial, uv4.xy).w;
-			float2 normalEnc = FO4GBuffer::UnpackSphereMapXY(g_tGbufferNormal.Sample(g_sGbufferNormal, uv4.xy).xy);
+			float2 normalEnc = g_tGbufferNormal.Sample(g_sGbufferNormal, uv4.xy).xy * 4.0 - 2.0;
 
 			float encodedZ = 1.0 - dot(normalEnc, normalEnc) * 0.5;
 			bool isMaterial1 = abs(materialCode * 255.0 - 1.0) < 0.25;
@@ -5739,7 +5753,7 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 			ambientDiffuse.x = dot(DirectionalAmbient_row0, float4(normal, 1.0));
 			ambientDiffuse.y = dot(DirectionalAmbient_row1, float4(normal, 1.0));
 			ambientDiffuse.z = dot(DirectionalAmbient_row2, float4(normal, 1.0));
-			ambientDiffuse = FO4Ambient::Diffuse(pow(ambientDiffuse, 2.2), normal);
+			ambientDiffuse = FO4Ambient::Diffuse(pow(ShaderFixes::LogInput(ambientDiffuse), 2.2), normal);
 
 			bool isMaterial1 = abs(material.z * 255.0 - 1.0) < 0.25;
 #	endif
@@ -5828,10 +5842,10 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 		ambientReflected.x = dot(DirectionalAmbient_row0, float4(reflected, 1.0));
 		ambientReflected.y = dot(DirectionalAmbient_row1, float4(reflected, 1.0));
 		ambientReflected.z = dot(DirectionalAmbient_row2, float4(reflected, 1.0));
-		ambientSpecular = FO4Ambient::Specular((fresnel * pow(ambientReflected, 2.2)) * material.y);
+		ambientSpecular = FO4Ambient::Specular((fresnel * pow(ShaderFixes::LogInput(ambientReflected), 2.2)) * material.y);
 #		if defined(SUBSURFACE_SCATTERING)
 		[branch] if (Skin::UseGGX(material.z))
-			ambientSpecular = FO4Ambient::Specular(pow(ambientReflected, 2.2) * Skin::AmbientSpecular(NdotV, material.x, material.y));
+			ambientSpecular = FO4Ambient::Specular(pow(ShaderFixes::LogInput(ambientReflected), 2.2) * Skin::AmbientSpecular(NdotV, material.x, material.y));
 #		endif
 	}
 
@@ -6010,7 +6024,7 @@ static const float FO4_SPECULAR_SCALE = 3.1415927;
 			encoded.x = dot(DirectionalAmbient_row0, directionH);
 			encoded.y = dot(DirectionalAmbient_row1, directionH);
 			encoded.z = dot(DirectionalAmbient_row2, directionH);
-			return exp2(log2(encoded) * 2.2);
+			return exp2(log2(ShaderFixes::LogInput(encoded)) * 2.2);
 		}
 #	endif
 
@@ -6093,7 +6107,8 @@ static const float FO4_SPECULAR_SCALE = 3.1415927;
 	float3 lightDir = LightVector.xyz;
 #	endif
 
-			float4 matSample = g_tGbufferMaterial.Sample(g_sGbufferMaterial, uv);
+			float4 matStored = g_tGbufferMaterial.Sample(g_sGbufferMaterial, uv);
+			float4 matSample = ShaderFixes::VanillaMaterial(matStored);
 #	ifdef DIRECTIONAL
 			float4 albedoSample = g_tGbufferAlbedo.Sample(g_sGbufferAlbedo, uv);
 #	elif defined(OG)
@@ -6113,13 +6128,14 @@ static const float FO4_SPECULAR_SCALE = 3.1415927;
 			float3 viewDirNeg = -posView * posViewLen;
 #	endif
 
+			FO4_SOFT_SHADOW_BEGIN(softShadow, posView, normalView, albedoSample, matSample);
+
 #	ifdef AMBIENT
 			FO4_AMBIENT_SKYLIGHTING_SET(input.position.xy, posView, normalView);
 			float3 ambientDiffuse = FO4Ambient::Diffuse(EvaluateAmbientGradient(normalView), normalView);
 			float3 ambientSpecular = 0.0;
 #	endif
 
-			FO4_SOFT_SHADOW_BEGIN(softShadow, posView, normalView, albedoSample, matSample);
 #	if defined(SUBSURFACE_SCATTERING) && defined(DIRECTIONAL)
 			albedoSample.xyz = Skin::LobeAlbedo(matSample.w, albedoSample.xyz);
 #	endif
@@ -6192,8 +6208,8 @@ static const float FO4_SPECULAR_SCALE = 3.1415927;
 #	else
 		float albedoAlpha = albedoSample.w;
 #	endif
-				float skinNdotL = dot(matSample.xyz, lightDir);
-				float skinNdotV = dot(matSample.xyz, viewDirNeg);
+				float skinNdotL = dot(ShaderFixes::HairDirection(matStored), lightDir);
+				float skinNdotV = dot(ShaderFixes::HairDirection(matStored), viewDirNeg);
 				float sinScaleL = sqrt(1.0 - min(skinNdotL * skinNdotL, 1.0));
 				float sinScaleV = sqrt(1.0 - min(skinNdotV * skinNdotV, 1.0));
 #	ifndef SPECULAR
@@ -6345,7 +6361,7 @@ static const float FO4_SPECULAR_SCALE = 3.1415927;
 #		else
 		visibilityGeom = visibilityGeom * tangentRatio + visA;
 #		endif
-		brdfShadowMix = NdotL_pos * visibilityGeom;
+		brdfShadowMix = ShaderFixes::LitOnly(NdotL_raw, NdotL_pos * visibilityGeom);
 #	endif
 
 #	ifdef SPECULAR
@@ -6667,7 +6683,7 @@ static const float FO4_SPECULAR_SCALE = 3.1415927;
 				dot(DirectionalAmbient_row0, directionH),
 				dot(DirectionalAmbient_row1, directionH),
 				dot(DirectionalAmbient_row2, directionH));
-			return exp2(log2(encoded) * 2.2);
+			return exp2(log2(ShaderFixes::LogInput(encoded)) * 2.2);
 		}
 
 		PS_OUTPUT main(PS_INPUT input)
@@ -6864,7 +6880,7 @@ static const float FO4_SPECULAR_SCALE = 3.1415927;
 				dot(DirectionalAmbient_row0, normalH),
 				dot(DirectionalAmbient_row1, normalH),
 				dot(DirectionalAmbient_row2, normalH));
-			float3 ambientLinear = exp2(log2(ambientEncoded) * 2.2);
+			float3 ambientLinear = exp2(log2(ShaderFixes::LogInput(ambientEncoded)) * 2.2);
 
 			float lobeA = saturate(dot(float3(-1.5, 1.0, 0.0) - eyeDirection, normalView));
 			float lobeB = saturate(dot(float3(1.0, 1.0, 0.0) - eyeDirection, normalView));
@@ -6873,7 +6889,7 @@ static const float FO4_SPECULAR_SCALE = 3.1415927;
 				lobeB, CharacterLightParams.x,
 				lobeA * CharacterLightParams.x);
 			lightAmount = mad(lobeC, CharacterLightParams.y, lightAmount);
-			float3 color = lightAmount * normalize(ambientLinear);
+			float3 color = lightAmount * ShaderFixes::NormalizeOrZero(ambientLinear);
 			float scale = g_tCharacterLightScale.Load(int3(0, 0, 0)).x * 96.0 + 1.5;
 
 			PS_OUTPUT output;
@@ -6994,7 +7010,7 @@ static const float FO4_SPECULAR_SCALE = 3.1415927;
 				dot(DirectionalAmbient_row0, normalH),
 				dot(DirectionalAmbient_row1, normalH),
 				dot(DirectionalAmbient_row2, normalH));
-			float3 ambientLinear = exp2(log2(ambientEncoded) * 2.2);
+			float3 ambientLinear = exp2(log2(ShaderFixes::LogInput(ambientEncoded)) * 2.2);
 
 			float lobeA = saturate(dot(float3(-1.5, 1.0, 0.0) - eyeDirection, normalView));
 			float lobeB = saturate(dot(float3(1.0, 1.0, 0.0) - eyeDirection, normalView));
@@ -7003,7 +7019,7 @@ static const float FO4_SPECULAR_SCALE = 3.1415927;
 				lobeB, CharacterLightParams.x,
 				lobeA * CharacterLightParams.x);
 			lightAmount = mad(lobeC, CharacterLightParams.y, lightAmount);
-			float3 color = lightAmount * normalize(ambientLinear);
+			float3 color = lightAmount * ShaderFixes::NormalizeOrZero(ambientLinear);
 			float scale = g_tCharacterLightScale.Load(int3(0, 0, 0)).x * 96.0 + 1.5;
 
 			PS_OUTPUT output;

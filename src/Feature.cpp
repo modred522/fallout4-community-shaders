@@ -10,6 +10,7 @@
 #include "Settings/FeatureConfig.h"
 #include "Settings/FeatureKeys.h"
 #include "Settings/PresetManager.h"
+#include "Settings/SettingsRegistry.h"
 
 #include <toml++/toml.hpp>
 
@@ -282,6 +283,14 @@ namespace cs
 		return value;
 	}
 
+	void FeatureManager::SanitizeOverrides(const Feature& a_feature, toml::table& a_overrides, std::vector<std::string>& a_warnings)
+	{
+		auto schema = a_feature.GetSettingsSchema();
+		if (a_feature.SupportsEnableToggle())
+			schema.push_back(settings::EnabledField(a_feature.DefaultEnabled()));
+		feature_config::Sanitize(schema, a_overrides, "features." + a_feature.GetConfigKey(), a_warnings);
+	}
+
 	std::optional<settings::PreparedLiveSettings> FeatureManager::PrepareLiveSettingsFromOverrides(
 		Feature& a_feature,
 		const toml::table* a_overrides,
@@ -436,10 +445,7 @@ namespace cs
 				live->ReloadNext(stored ? &*stored : nullptr);
 			}
 		}
-		if (const auto ownership = feature_config::ParseShaderOwnership(reloaded.root); ownership.valid)
-			ApplyShaderOwnership(ownership.config);
-		else
-			L->warn("Invalid [shader_ownership] configuration left unchanged: {}", ownership.error);
+		ApplyShaderOwnership(feature_config::ParseShaderOwnership(reloaded.root).config);
 		return true;
 	}
 
@@ -544,10 +550,6 @@ namespace cs
 				live->log = feature->Log();
 			}
 			const auto* featureTable = features->get(key)->as_table();
-			const auto activation = feature_config::ParseActivation(*featureTable);
-			if (!activation.valid) {
-				L->warn("Feature {} configuration load key must be a boolean; treating as false", key);
-			}
 
 			std::string error;
 			try {
@@ -556,17 +558,13 @@ namespace cs
 					continue;
 				}
 
-				bool enabled = feature->DefaultEnabled();
-				if (feature_config::ReadBool(*featureTable, "enabled", enabled) == feature_config::ScalarReadStatus::kWrongType) {
-					L->warn("Feature {} configuration enabled key must be a boolean; using the default", key);
-				}
-				feature->_enabled.store(enabled, std::memory_order_release);
+				feature->_enabled.store((*featureTable)["enabled"].value_or(feature->DefaultEnabled()), std::memory_order_release);
 
 				const auto* deactivation = compat::Find(*feature);
 				const bool explicitLoad = featureTable->get("load") != nullptr;
 				const bool wantsLoad = feature->IsCoreInfrastructure() ?
-				                           (!explicitLoad || (activation.valid && activation.load)) :
-				                           (activation.valid && activation.load);
+				                           (!explicitLoad || feature_config::ParseActivation(*featureTable)) :
+				                           feature_config::ParseActivation(*featureTable);
 				const bool desiredActive = wantsLoad && !deactivation;
 				feature->SetState({ .desiredActive = desiredActive,
 					.runtimeState = desiredActive ? FeatureRuntimeState::kPending : FeatureRuntimeState::kInactive,

@@ -11,10 +11,10 @@ namespace cs::features::atmosphere_shader
 			engine::ShaderInjectionTarget::kDistantTree, engine::ShaderInjectionTarget::kBsWater }
 	};
 
-	// Volumetric cloud shadows on deferred surfaces and water (t25 CloudShadowsTexture, directly bound from VolumetricClouds).
+	// Volumetric cloud shadows on deferred surfaces, water, and lit effects (t25 CloudShadowsTexture, directly bound from VolumetricClouds).
 	inline const engine::ShaderDefineDeclaration kCloudShadowsDefines{
 		"CLOUD_SHADOWS",
-		{ engine::ShaderInjectionTarget::kBsdfLight, engine::ShaderInjectionTarget::kBsWater }
+		{ engine::ShaderInjectionTarget::kBsdfLight, engine::ShaderInjectionTarget::kBsWater, engine::ShaderInjectionTarget::kEffect }
 	};
 
 	inline const engine::RegisterShaderContribution kRegisterShaderContribution{ "Atmosphere", kShaderDefines };

@@ -155,8 +155,17 @@ namespace cs::render
 		DirectX::XMFLOAT4 WeatherLightningLight{};
 		DirectX::XMFLOAT4 WeatherWindState{};
 		DirectX::XMFLOAT4 WeatherWetnessState{};
+		// Appended beyond 896 B to preserve overhaul's custom b7 slots (Wetness, SunDiscDirection, SSR, Skin, Atmosphere).
+		float WaterNormalMipBias = 0.0f;
+		std::uint32_t ShaderFixesFlags = 0;
+		std::uint32_t EnabledGrassCollision = 0;
+		std::uint32_t _pad3 = 0;
 	};
-	static_assert(sizeof(FO4SharedDataCB) == 896);
+	static_assert(sizeof(FO4SharedDataCB) == 912);
+	static_assert(offsetof(FO4SharedDataCB, WaterNormalMipBias) == 896);
+	static_assert(offsetof(FO4SharedDataCB, ShaderFixesFlags) == 900);
+	static_assert(offsetof(FO4SharedDataCB, EnabledGrassCollision) == 904);
+	static_assert(offsetof(FO4SharedDataCB, _pad3) == 908);
 	static_assert(offsetof(FO4SharedDataCB, AtmosphereData) == 384);
 	static_assert(offsetof(FO4SharedDataCB, WeatherLightningPos) == 832);
 	static_assert(offsetof(FO4SharedDataCB, WeatherLightningLight) == 848);

@@ -11,7 +11,6 @@ namespace Permutation
 		// moons' billboards.
 		static const uint InReflection = (1 << 1);
 		static const uint IsSun = (1 << 4);
-		static const uint SuppressExternalEmittance = (1 << 5);
 		static const uint IsMoon = (1 << 11);
 	}
 

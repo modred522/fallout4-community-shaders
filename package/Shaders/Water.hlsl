@@ -194,6 +194,7 @@ VS_OUTPUT main(VS_INPUT input)
 
 #ifdef BSWATER_PIXEL_SHADER
 #	include "FO4/FO4ShaderData.hlsli"
+#	include "FO4/ShaderFixes.hlsli"
 #	include "FO4/FogConsumer.hlsli"
 #	include "FO4/WorldShadowConsumer.hlsli"
 #	ifdef VOLUMETRIC_SHADOWS
@@ -241,11 +242,13 @@ TextureCube<float3> CubeMapTex : register(t32);
 #		include "FO4/ScreenSpaceReflectionsConsumer.hlsli"
 #	endif
 
-// pow(0, 0) is NaN at zero power; potentially include in Shader Fixes feature.
-#	if defined(WATER_EFFECTS) || defined(UNIFIED_WATER)
-#		define WATER_POW(x, power) ((power) > 0.0 ? pow(x, power) : 1.0)
+// FO4: live water-only bias tames ripple normal aliasing under TAA.
+#	if defined(WATER_EFFECTS)
+#		define SAMPLE_WATER_NORMAL(tex, samp, uv) tex.SampleBias(samp, uv, SharedData::MipBias + FO4SharedData::WaterNormalMipBias)
+#	elif defined(FO4CS_SUBSTRATE)
+#		define SAMPLE_WATER_NORMAL(tex, samp, uv) tex.SampleBias(samp, uv, SharedData::MipBias)
 #	else
-#		define WATER_POW(x, power) pow(x, power)
+#		define SAMPLE_WATER_NORMAL(tex, samp, uv) tex.Sample(samp, uv)
 #	endif
 
 cbuffer PerGeometry : register(b0)
@@ -391,10 +394,10 @@ float WaterDistanceBlendFactor(float distanceFactor)
 
 float3 blendedNormal(float2 uv0, float2 uv1, float2 uv2, float fade)
 {
-	float3 detail0 = unpackNormal(SAMPLE_MATERIAL(texture4, sampler4, uv0).xy);
+	float3 detail0 = unpackNormal(SAMPLE_WATER_NORMAL(texture4, sampler4, uv0).xy);
 	float3 normal = lerp(float3(0.0, 0.0, 1.0), detail0, perMaterial[9].x);
-	float3 detail1 = unpackNormal(SAMPLE_MATERIAL(texture5, sampler5, uv1).xy);
-	float3 detail2 = unpackNormal(SAMPLE_MATERIAL(texture6, sampler6, uv2).xy);
+	float3 detail1 = unpackNormal(SAMPLE_WATER_NORMAL(texture5, sampler5, uv1).xy);
+	float3 detail2 = unpackNormal(SAMPLE_WATER_NORMAL(texture6, sampler6, uv2).xy);
 	detail1 = detail1 * perMaterial[9].y;
 	detail2 = detail2 * perMaterial[9].z;
 	normal = detail1 * fade + normal;
@@ -447,7 +450,7 @@ float3 refractedScene(float2 screenPosition, float3 normal, out float3 unclipped
 	float3 refracted = texture1.Load(int3(texel, 0)).xyz;
 	float stencil = texture11.Load(int3(texel, 0)).w * 255.0;
 	float3 accepted = (abs(stencil - 2.0) < 0.25 || abs(stencil - 3.0) < 0.25) ? refracted : direct;
-#		ifdef FO4CS_SUBSTRATE
+#		ifdef SHADER_FIXES
 	// Stock shore blend skips the mask and pulls in first-person pixels.
 	unclipped = accepted;
 #		else
@@ -601,7 +604,7 @@ float3 atmosphere(float3 eyeToPosition, out float alpha)
 	float blend = lerp(heightRange.x, heightRange.y, fade);
 	float density = (0.75 < distance) ? min((fade - 0.75) * 4.0 * (1.0 - FogColor1.w) + FogColor1.w, 1.0) : FogColor1.w;
 	float scale = (distance < 0.015) ? fade * 66.666672 : 1.0;
-	density = min(WATER_POW(fade, FogColor0.w), density);
+	density = min(ShaderFixes::Pow(fade, FogColor0.w), density);
 
 	alpha = 1.0 - blend;
 	alpha = blend * FogColor2.w + alpha;
@@ -659,7 +662,7 @@ float4 main(PS_INPUT input) : SV_Target0
 
 float4 main(PS_INPUT input) : SV_Target0
 {
-	float3 normal = unpackNormal(SAMPLE_MATERIAL(texture4, sampler4, input.normalUv01.xy).xy);
+	float3 normal = unpackNormal(SAMPLE_WATER_NORMAL(texture4, sampler4, input.normalUv01.xy).xy);
 	normal = lerp(float3(0.0, 0.0, 1.0), lerp(float3(0.0, 0.0, 1.0), normal, perMaterial[9].x), perMaterial[11].y);
 	normal = normalize(normal);
 
@@ -670,14 +673,14 @@ float4 main(PS_INPUT input) : SV_Target0
 
 	float3 viewDirection = normalize(-input.eyeToPosition);
 	float3 reflected = reflect(-viewDirection, viewNormal);
-	float sunGlare = WATER_POW(max(dot(-viewDirection, WATER_PER_GEOMETRY(2).xyz), 0.0), WATER_PER_GEOMETRY(3).w) * WATER_PER_GEOMETRY(2).w;
+	float sunGlare = ShaderFixes::Pow(max(dot(-viewDirection, WATER_PER_GEOMETRY(2).xyz), 0.0), WATER_PER_GEOMETRY(3).w) * WATER_PER_GEOMETRY(2).w;
 
 	float3 lightColor = WATER_PER_GEOMETRY(2).w * WATER_PER_GEOMETRY(3).xyz;
 #		ifdef FO4_WATER_SUN_SHADOW
 	lightColor *= FO4_WATER_SUN_SHADOW(FrameBuffer::ViewToWorld(input.eyeToPosition), input.screenPosition.xy);
 #		endif
-	float3 specular = WATER_POW(saturate(dot(reflected, WATER_PER_GEOMETRY(2).xyz)), perMaterial[8].x) * lightColor;
-	float3 ambient = WATER_POW(saturate(dot(normal, float3(-0.099, -0.099, 0.990))), perMaterial[0].w) * lightColor;
+	float3 specular = ShaderFixes::Pow(saturate(dot(reflected, WATER_PER_GEOMETRY(2).xyz)), perMaterial[8].x) * lightColor;
+	float3 ambient = ShaderFixes::Pow(saturate(dot(normal, float3(-0.099, -0.099, 0.990))), perMaterial[0].w) * lightColor;
 	ambient = ambient * perMaterial[10].z;
 	float3 lighting = specular * perMaterial[1].w + ambient;
 
@@ -728,7 +731,7 @@ float4 main(PS_INPUT input) : SV_Target0
 		float3 halfVector = normalize(normalize(delta) - eyeDirection);
 		float falloff = saturate(length(delta) / perTechnique[i + 6].w);
 		float attenuation = 1.0 - falloff * falloff;
-		specular = (perTechnique[i + 14].xyz * WATER_POW(saturate(dot(halfVector, normal)), perMaterial[13].w)) * attenuation + specular;
+		specular = (perTechnique[i + 14].xyz * ShaderFixes::Pow(saturate(dot(halfVector, normal)), perMaterial[13].w)) * attenuation + specular;
 	}
 
 	return float4(specular * fresnel, 1.0);
@@ -907,7 +910,7 @@ PS_OUTPUT_SSLR main(PS_INPUT input)
 	float3 start = startClip.xyz / startClip.w;
 	float3 startScreen = start * float3(0.5, -0.5, 1.0) + float3(0.5, 0.5, 0.0);
 
-	float3 normal = unpackNormal(SAMPLE_MATERIAL(texture4, sampler4, input.normalUv01.xy).xy);
+	float3 normal = unpackNormal(SAMPLE_WATER_NORMAL(texture4, sampler4, input.normalUv01.xy).xy);
 	normal = lerp(float3(0.0, 0.0, 1.0), lerp(float3(0.0, 0.0, 1.0), normal, perMaterial[9].x), 0.5 * perMaterial[11].y);
 	normal = normalize(normal);
 #		elif defined(BSWATER_RAY_UNDERWATER)
@@ -1049,7 +1052,7 @@ float4 main(PS_INPUT input) : SV_Target0
 	float fogAlpha;
 	float3 fog = atmosphere(input.eyeToPosition, fogAlpha);
 	float3 viewDirection = normalize(-input.eyeToPosition);
-	float sunGlare = WATER_POW(max(dot(-viewDirection, WATER_PER_GEOMETRY(2).xyz), 0.0), WATER_PER_GEOMETRY(3).w) * WATER_PER_GEOMETRY(2).w;
+	float sunGlare = ShaderFixes::Pow(max(dot(-viewDirection, WATER_PER_GEOMETRY(2).xyz), 0.0), WATER_PER_GEOMETRY(3).w) * WATER_PER_GEOMETRY(2).w;
 	fog = lerp(fog, WATER_PER_GEOMETRY(3).xyz, sunGlare);
 #		ifdef FO4_ATMOSPHERE_FOG
 	[branch] if (Atmosphere::FogActive())
@@ -1064,7 +1067,7 @@ float4 main(PS_INPUT input) : SV_Target0
 #			ifdef FO4_WATER_SUN_SHADOW
 	lightColor *= FO4_WATER_SUN_SHADOW(FrameBuffer::ViewToWorld(input.eyeToPosition), input.screenPosition.xy);
 #			endif
-	float3 ambient = WATER_POW(saturate(dot(normal, float3(-0.099, -0.099, 0.990))), perMaterial[0].w) * lightColor;
+	float3 ambient = ShaderFixes::Pow(saturate(dot(normal, float3(-0.099, -0.099, 0.990))), perMaterial[0].w) * lightColor;
 	ambient = ambient * perMaterial[10].z;
 
 	float3 viewNormal;
@@ -1072,7 +1075,7 @@ float4 main(PS_INPUT input) : SV_Target0
 	viewNormal.y = dot(WorldToView[1], float4(normal, 1.0));
 	viewNormal.z = dot(WorldToView[2], float4(normal, 1.0));
 	float3 reflected = reflect(-viewDirection, viewNormal);
-	float3 specular = WATER_POW(saturate(dot(reflected, WATER_PER_GEOMETRY(2).xyz)), perMaterial[8].x) * lightColor;
+	float3 specular = ShaderFixes::Pow(saturate(dot(reflected, WATER_PER_GEOMETRY(2).xyz)), perMaterial[8].x) * lightColor;
 	float3 lighting = specular * perMaterial[1].w + ambient;
 #		endif
 

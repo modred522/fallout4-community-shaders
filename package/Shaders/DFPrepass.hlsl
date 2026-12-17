@@ -135,6 +135,7 @@
 #	endif
 
 #	include "FO4/FO4ShaderData.hlsli"
+#	include "FO4/ShaderFixes.hlsli"
 #	if defined(SUBSURFACE_SCATTERING) && (FACE || SKIN_TINT) && !BLEND
 #		include "FO4/SkinMicro.hlsli"
 #	endif
@@ -1497,9 +1498,8 @@ struct PS_OUTPUT
 	                                    2.0 -
 	                                1.0;
 		float3 hairVector = normalize(hairMaterialVector);
-		output.auxA.x = dot(tNorm, hairVector);
-		output.auxA.y = dot(bNorm, hairVector);
-		output.auxA.z = dot(nGeom, hairVector);
+		float3 hairDirection = float3(dot(tNorm, hairVector), dot(bNorm, hairVector), dot(nGeom, hairVector));
+		output.auxA.xyz = ShaderFixes::EncodeHairDirection(hairDirection);
 #	endif
 
 #	if PIPBOY_SCREEN && ADDITIONAL_ALPHA_MASK

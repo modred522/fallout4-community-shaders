@@ -451,13 +451,10 @@ namespace cs::weather
 		// With a_warnings (loading a file) an unknown variable is dropped with a warning; without (an edit) it is an error.
 		bool ParseOverride(const toml::table& a_values, Override& a_value, std::string& a_error, std::vector<std::string>* a_warnings = nullptr) const
 		{
-			if (const auto* enabled = a_values.get(kEnabledKey)) {
-				if (!enabled->is_boolean()) {
-					a_error = std::string(kEnabledKey) + ": expected boolean";
-					return false;
-				}
-				a_value.enabled = enabled->value<bool>().value();
-			}
+			EntryFlags flags;
+			if (!settings::ParseTable(kEntryFlags, a_values, flags, a_error))
+				return false;
+			a_value.enabled = flags.enabled;
 			auto settingsTable = a_values;
 			settingsTable.erase(kEnabledKey);
 			std::vector<std::string> unknown;

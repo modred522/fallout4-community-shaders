@@ -66,7 +66,7 @@ namespace VanillaPBR
 	static bool WaterSurfaceUsed = false;
 	static float2 LivePixelPosition = 0.0;
 	static float3 LiveEnvironmentScale = 1.0;
-	static float3 LiveAmbient = 0.0;
+	static float LiveAmbient = 0.0;
 	static float LiveNdotV = 1.0;
 	static float LiveRoughness = 1.0;
 	static float LiveScreenVisibility = 1.0;
@@ -93,7 +93,8 @@ namespace VanillaPBR
 		LivePixelPosition = pixelPosition;
 		FO4_AMBIENT_SKYLIGHTING_SET(pixelPosition, viewPosition, normalView);
 		float3 normalWS = normalize(FrameBuffer::ViewToWorld(normalView, false));
-		LiveAmbient = FO4Ambient::Diffuse(FO4SharedData::GetAmbientLinear(normalWS), normalView);
+		// Brightness only: the live sample already carries the light's color.
+		LiveAmbient = Color::RGBToLuminance(FO4Ambient::Diffuse(FO4SharedData::GetAmbientLinear(normalWS), normalView));
 		LiveNdotV = saturate(dot(normalView, normalize(-viewPosition)));
 		LiveRoughness = SafeRoughness(gloss, materialClass);
 #	ifdef SSGI
@@ -102,14 +103,14 @@ namespace VanillaPBR
 	}
 
 	// Replaces nativeLight * nativeAO: sunlight reflects as the direct highlight.
-	float3 LiveReflectionWeight(float3 nativeLight, float nativeAO, bool screenSpaceOccluded = false)
+	float LiveReflectionWeight(float3 nativeLight, float nativeAO, bool screenSpaceOccluded = false)
 	{
 		// Native AO and SSGI visibility occlude the reflection once, as specular.
 		float ao = screenSpaceOccluded ? nativeAO : nativeAO * LiveScreenVisibility;
 		// Unified Stage C1/C2 water surfaces already sampled literal linear HDR SceneColor radiance (Water.hlsl L516).
-		[branch] if (WaterSurfaceUsed) return SpecularAOLagarde(LiveNdotV, ao, LiveRoughness).xxx;
+		[branch] if (WaterSurfaceUsed) return SpecularAOLagarde(LiveNdotV, ao, LiveRoughness);
 		// Never brighter than native, should the shared ambient miss a producer.
-		return min(LiveAmbient, nativeLight) * SpecularAOLagarde(LiveNdotV, ao, LiveRoughness);
+		return min(LiveAmbient, Color::RGBToLuminance(nativeLight)) * SpecularAOLagarde(LiveNdotV, ao, LiveRoughness);
 	}
 
 	// FO4: single unified physical HDR water reflection model for both rain-soaked film (waterSsrMask = 0) and
@@ -133,7 +134,7 @@ namespace VanillaPBR
 			// Energy-continuous non-water SSR: matches TryLiveEnvironment's exact (probeLum/liveLum)*hue*min(LiveAmbient, nativeLight)
 			// unit without double-multiplying direct sun or over-darkening occluded local hits with specAO.
 			const float ssrConf = saturate(ssr.w);
-			const float3 ssrMatched = max(0.0, ssr.rgb) * LiveEnvironmentScale * min(LiveAmbient, nativeLight);
+			const float3 ssrMatched = max(0.0, ssr.rgb) * LiveEnvironmentScale * min(LiveAmbient, Color::RGBToLuminance(nativeLight));
 			return environment * LiveReflectionWeight(nativeLight, nativeAO) * (1.0 - ssrConf) + ssrMatched;
 		}
 #	endif
@@ -161,7 +162,7 @@ namespace VanillaPBR
 		const float4 ssr = ScreenSpaceReflections::SampleDeferred(LivePixelPosition);
 		const float ssrConf = saturate(ssr.w);
 		[branch] if (WaterSurfaceUsed) return fallback * (1.0 - ssrConf) + max(0.0, ssr.rgb);
-		const float3 ssrMatched = max(0.0, ssr.rgb) * LiveEnvironmentScale * min(LiveAmbient, nativeLight);
+		const float3 ssrMatched = max(0.0, ssr.rgb) * LiveEnvironmentScale * min(LiveAmbient, Color::RGBToLuminance(nativeLight));
 		return fallback * (1.0 - ssrConf) + ssrMatched;
 	}
 
@@ -365,7 +366,7 @@ namespace VanillaPBR
 		EnvironmentDebug = mode == 1 ? live :
 		                   mode == 2 ? AuthoredEnvironment(probe, probeSampler, direction, lod, slice, rain) :
 		                   mode == 4 ? (useLive ? LiveLODDebug : 0.0) :
-		                   mode == 5 ? (useLive ? LiveAmbient : 0.0) :
+		                   mode == 5 ? (useLive ? LiveAmbient.xxx : 0.0) :
 		                   mode == 6 ? (useLive ? SpecularAOLagarde(LiveNdotV, LiveScreenVisibility, LiveRoughness).xxx : 0.0) :
 		                               result;
 #	endif
@@ -1986,6 +1987,7 @@ cbuffer PerFrame_CB12 : register(b12)
 #	endif
 
 #	ifdef SSGI
+#		include "FO4/ForwardPosition.hlsli"
 #		include "FO4/ScreenSpaceGIConsumer.hlsli"
 #	endif
 
@@ -2141,6 +2143,7 @@ float4 main(float4 position : SV_POSITION) : SV_Target0
 #	ifdef SSGI
 	color = ScreenSpaceGI::ComposeDiffuse(
 				position.xy,
+				FO4Forward::SceneViewPosition(position.xy),
 				float3x3(ViewToWorld_row0.xyz, ViewToWorld_row1.xyz, ViewToWorld_row2.xyz),
 				ssgiAlbedo,
 				color,
@@ -2413,8 +2416,17 @@ PS_OUTPUT main(PS_INPUT input)
 		ambientWeighted = mad(litColor, 3.0, materialSecondary);
 	}
 #		ifdef SSGI
+#			if defined(OG)
+	float2 ssgiNDC = float2(uv.x, 1.0 - uv.y) * 2.0 - 1.0;
+#			else
+	float2 ssgiNDC = float2(uv.x * VPOSOffset_row0.z, 1.0 - uv.y * VPOSOffset_row0.w) * 2.0 - 1.0;
+#			endif
+	float4 ssgiPosition = float4(ssgiNDC, linearizedDepth, 1.0);
+	float4 ssgiViewH = float4(dot(reprojRow0, ssgiPosition), dot(reprojRow1, ssgiPosition),
+		dot(reprojRow2, ssgiPosition), dot(reprojRow3, ssgiPosition));
 	ambientWeighted = ScreenSpaceGI::ComposeDiffuse(
 						  input.position.xy,
+						  ssgiViewH.xyz / ssgiViewH.www,
 						  float3x3(ViewToWorld_row0.xyz, ViewToWorld_row1.xyz, ViewToWorld_row2.xyz),
 						  baseColor,
 						  mad(litColor, 3.0, ssgiEmissive),
@@ -2494,6 +2506,7 @@ PS_OUTPUT main(PS_INPUT input)
 #		ifdef SSGI
 		ambientWeighted = ScreenSpaceGI::ComposeDiffuse(
 							  input.position.xy,
+							  posView,
 							  float3x3(ViewToWorld_row0.xyz, ViewToWorld_row1.xyz, ViewToWorld_row2.xyz),
 							  baseColor,
 							  mad(litColor, 3.0, ssgiEmissive),
@@ -2569,6 +2582,7 @@ PS_OUTPUT main(PS_INPUT input)
 #		if defined(SSGI) && COMPOSITE_SCENE_BLEND
 		ambientWeighted = ScreenSpaceGI::ComposeDiffuse(
 			input.position.xy,
+			posView,
 			float3x3(ViewToWorld_row0.xyz, ViewToWorld_row1.xyz, ViewToWorld_row2.xyz),
 			baseColor,
 			ambientWeighted,
@@ -3061,6 +3075,7 @@ float4 main(PSInput input) : SV_Target0
 		// Specular stays outside SSGI, as upstream.
 		color = ScreenSpaceGI::ComposeDiffuse(
 					input.position.xy,
+					worldPosition,
 					float3x3(ViewToWorld[0].xyz, ViewToWorld[1].xyz, ViewToWorld[2].xyz),
 					base.xyz,
 					mad(diffuse, base.xyz, ssgiEmissive),
