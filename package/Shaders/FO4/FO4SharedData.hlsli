@@ -67,7 +67,7 @@ namespace FO4SharedData
 		float WaterNormalMipBias;
 		uint ShaderFixesFlags;
 		uint EnabledGrassCollision;
-		uint _pad3;
+		uint WaterEffectsFlags;
 	};
 #if defined(FO4CS_SUBSTRATE) && (defined(TERRAIN_SHADOWS_FULLSCREEN_DEBUG) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG) || defined(SKYLIGHTING_FULLSCREEN_DEBUG))
 	Texture2D<float4> DebugTexture : register(t61);

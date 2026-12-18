@@ -159,13 +159,13 @@ namespace cs::render
 		float WaterNormalMipBias = 0.0f;
 		std::uint32_t ShaderFixesFlags = 0;
 		std::uint32_t EnabledGrassCollision = 0;
-		std::uint32_t _pad3 = 0;
+		std::uint32_t WaterEffectsFlags = 0;
 	};
 	static_assert(sizeof(FO4SharedDataCB) == 912);
 	static_assert(offsetof(FO4SharedDataCB, WaterNormalMipBias) == 896);
 	static_assert(offsetof(FO4SharedDataCB, ShaderFixesFlags) == 900);
 	static_assert(offsetof(FO4SharedDataCB, EnabledGrassCollision) == 904);
-	static_assert(offsetof(FO4SharedDataCB, _pad3) == 908);
+	static_assert(offsetof(FO4SharedDataCB, WaterEffectsFlags) == 908);
 	static_assert(offsetof(FO4SharedDataCB, AtmosphereData) == 384);
 	static_assert(offsetof(FO4SharedDataCB, WeatherLightningPos) == 832);
 	static_assert(offsetof(FO4SharedDataCB, WeatherLightningLight) == 848);

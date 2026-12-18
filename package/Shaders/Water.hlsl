@@ -241,6 +241,9 @@ TextureCube<float3> CubeMapTex : register(t32);
 #	ifdef SCREEN_SPACE_REFLECTIONS
 #		include "FO4/ScreenSpaceReflectionsConsumer.hlsli"
 #	endif
+#	if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
+#		include "FO4/WaterEffects/PhysicalWater.hlsli"
+#	endif
 
 // FO4: live water-only bias tames ripple normal aliasing under TAA.
 #	if defined(WATER_EFFECTS)
@@ -374,6 +377,104 @@ float3 sceneDepthPosition(float2 screenUv)
 	projected.w = dot(row3, clipPosition);
 	return projected.xyz / projected.w;
 }
+
+#	if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE) && defined(BSWATER_SURFACE) && defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH) && !defined(UNDERWATER) && !defined(BSWATER_SSLR_RAY)
+float3 sceneDepthPositionLod0(float2 screenUv)
+{
+	float rawDepth = texture7.SampleLevel(sampler7, screenUv, 0.0).x;
+	float4 row0;
+	float4 row1;
+	float4 row2;
+	float4 row3;
+	float clipDepth;
+	if (0.01 >= rawDepth) {
+		clipDepth = rawDepth * 100.0;
+		row0 = FirstPersonClipToView[0];
+		row1 = FirstPersonClipToView[1];
+		row2 = FirstPersonClipToView[2];
+		row3 = FirstPersonClipToView[3];
+	} else {
+		clipDepth = rawDepth * 1.01 - 0.01;
+		row0 = ClipToView[0];
+		row1 = ClipToView[1];
+		row2 = ClipToView[2];
+		row3 = ClipToView[3];
+	}
+
+	float2 clipUv = float2(screenUv.x * perGeometry[0].z, 1.0 - screenUv.y * perGeometry[0].w);
+	float4 clipPosition = float4(clipUv * 2.0 - 1.0, clipDepth, 1.0);
+	float4 projected;
+	projected.x = dot(row0, clipPosition);
+	projected.y = dot(row1, clipPosition);
+	projected.z = dot(row2, clipPosition);
+	projected.w = dot(row3, clipPosition);
+	return projected.xyz / projected.w;
+}
+
+// UE 5.6 SingleLayerWater 2x2 depth- and stencil-gated bilinear refraction:
+// fades offset smoothly to zero in shallow water and rejects foreground silhouettes (piers, rocks, weapons).
+float3 physicalRefractedScene(
+	float2 screenUv,
+	float3 normal,
+	float waterDist,
+	float unrefractedSceneDist,
+	float maxDepthUnits,
+	out float outViewDist)
+{
+	float unrefractedPath = max(unrefractedSceneDist - waterDist, 0.0);
+	float depthFade = saturate(unrefractedPath / max(min(maxDepthUnits * 0.35, 96.0), 16.0));
+
+	float3 viewNormal;
+	viewNormal.x = dot(WorldToView[0].xyz, normal);
+	viewNormal.y = dot(WorldToView[1].xyz, normal);
+	viewNormal.z = dot(WorldToView[2].xyz, normal);
+
+	float2 texSize;
+	texture11.GetDimensions(texSize.x, texSize.y);
+	texSize = max(texSize, float2(1.0, 1.0));
+	float2 invTexSize = rcp(texSize);
+#		if defined(OG)
+	float2 maxUv = 1.0 - 0.5 * invTexSize;
+#		else
+	float2 maxUv = perGeometry[1].xy;
+#		endif
+
+	// Smoothly fade refraction offset near viewport edges so clamped UVs never stretch border pixels.
+	float2 borderDist = min(screenUv, maxUv - screenUv);
+	float edgeFade = saturate(min(borderDist.x, borderDist.y) * 20.0);
+	float2 refractOffset = float2(-viewNormal.x, viewNormal.y) * (0.042 * depthFade * edgeFade / max(waterDist * 0.0018, 0.65));
+	float2 rawRefractUv = screenUv + refractOffset;
+	bool inBounds = all(rawRefractUv >= 0.5 * invTexSize) && all(rawRefractUv <= maxUv);
+	float2 refractUv = clamp(rawRefractUv, 0.5 * invTexSize, maxUv);
+
+	float2 fTexel = refractUv * texSize - 0.5;
+	int2 basePx = int2(floor(fTexel));
+	int2 maxPx = max(int2(maxUv * texSize) - 1, int2(0, 0));
+
+	bool allUnderwater = inBounds;
+	[unroll] for (int dy = 0; dy <= 1; ++dy)
+	{
+		[unroll] for (int dx = 0; dx <= 1; ++dx)
+		{
+			int2 tapPx = clamp(basePx + int2(dx, dy), int2(0, 0), maxPx);
+			float2 tapUv = (float2(tapPx) + 0.5) * invTexSize;
+			float tapDist = length(sceneDepthPositionLod0(tapUv));
+			float stencil = texture11.Load(int3(tapPx, 0)).w * 255.0;
+			bool valid = (tapDist > waterDist + 0.5) && (abs(stencil - 2.0) < 0.25 || abs(stencil - 3.0) < 0.25);
+			allUnderwater = allUnderwater && valid;
+		}
+	}
+
+	if (allUnderwater) {
+		float refractedDist = length(sceneDepthPositionLod0(refractUv));
+		outViewDist = max(refractedDist - waterDist, 0.0);
+		return texture1.SampleLevel(sampler1, refractUv, 0.0).rgb;
+	}
+
+	outViewDist = unrefractedPath;
+	return texture1.SampleLevel(sampler1, screenUv, 0.0).rgb;
+}
+#	endif
 
 float3 unpackNormal(float2 texel)
 {
@@ -639,6 +740,10 @@ float4 main(PS_INPUT input) : SV_Target0
 #		else
 float4 main(PS_INPUT input) : SV_Target0
 {
+#			if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
+	// W1: Physical water computes Beer-Lambert volume scattering in BSWATER_SURFACE from clean scene color.
+	[branch] if (PhysicalWater::IsEnabled()) return float4(0.0, 0.0, 0.0, 0.0);
+#			endif
 	float3 viewDirection = normalize(input.eyeVector.xyz);
 
 	float2 screenUv = input.screenPosition.xy * perGeometry[0].xy;
@@ -665,6 +770,11 @@ float4 main(PS_INPUT input) : SV_Target0
 	float3 normal = unpackNormal(SAMPLE_WATER_NORMAL(texture4, sampler4, input.normalUv01.xy).xy);
 	normal = lerp(float3(0.0, 0.0, 1.0), lerp(float3(0.0, 0.0, 1.0), normal, perMaterial[9].x), perMaterial[11].y);
 	normal = normalize(normal);
+#		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
+	float3 lodNormalDdx = ddx(normal);
+	float3 lodNormalDdy = ddy(normal);
+	float lodNormalVariance = dot(lodNormalDdx, lodNormalDdx) + dot(lodNormalDdy, lodNormalDdy);
+#		endif
 
 	float3 viewNormal;
 	viewNormal.x = dot(WorldToView[0], float4(normal, 1.0));
@@ -677,7 +787,10 @@ float4 main(PS_INPUT input) : SV_Target0
 
 	float3 lightColor = WATER_PER_GEOMETRY(2).w * WATER_PER_GEOMETRY(3).xyz;
 #		ifdef FO4_WATER_SUN_SHADOW
-	lightColor *= FO4_WATER_SUN_SHADOW(FrameBuffer::ViewToWorld(input.eyeToPosition), input.screenPosition.xy);
+	float waterSunShadow = FO4_WATER_SUN_SHADOW(FrameBuffer::ViewToWorld(input.eyeToPosition), input.screenPosition.xy);
+	lightColor *= waterSunShadow;
+#		else
+	float waterSunShadow = 1.0;
 #		endif
 	float3 specular = ShaderFixes::Pow(saturate(dot(reflected, WATER_PER_GEOMETRY(2).xyz)), perMaterial[8].x) * lightColor;
 	float3 ambient = ShaderFixes::Pow(saturate(dot(normal, float3(-0.099, -0.099, 0.990))), perMaterial[0].w) * lightColor;
@@ -687,7 +800,34 @@ float4 main(PS_INPUT input) : SV_Target0
 	float3 eyeDirection = normalize(input.eyeVector.xyz);
 	float3 reflectionDirection = reflect(eyeDirection, normal);
 	float slope = reflectionDirection.z;
-	float3 color = lerp(perMaterial[2].xyz, surfaceColor(slope, input.screenPosition.xy * perGeometry[0].xy, eyeDirection, normal, reflectionDirection, length(input.eyeVector.xyz), 0.0, skylightingSpecularVisibility(input.eyeVector.xyz, normal, eyeDirection)), perMaterial[2].w) + lighting;
+	float skylightingSpec = skylightingSpecularVisibility(input.eyeVector.xyz, normal, eyeDirection);
+	float3 envReflection = surfaceColor(slope, input.screenPosition.xy * perGeometry[0].xy, eyeDirection, normal, reflectionDirection, length(input.eyeVector.xyz), 0.0, skylightingSpec);
+	float3 color = lerp(perMaterial[2].xyz, envReflection, perMaterial[2].w) + lighting;
+#		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
+	[branch] if (PhysicalWater::IsEnabled())
+	{
+		float3 V = -eyeDirection;
+		float NdotV = saturate(dot(normal, V));
+		float roughness = PhysicalWater::ComputeFilteredRoughness(lodNormalVariance, false);
+		float envFresnel = PhysicalWater::EvalEnvFresnel(roughness, NdotV);
+
+		float3 fallbackLightDirVS = WATER_PER_GEOMETRY(2).xyz;
+		float3 fallbackLightDirWS = normalize(float3(
+			dot(ViewToWorld[0].xyz, fallbackLightDirVS),
+			dot(ViewToWorld[1].xyz, fallbackLightDirVS),
+			dot(ViewToWorld[2].xyz, fallbackLightDirVS)));
+		float3 fallbackLightColor = WATER_PER_GEOMETRY(2).w * WATER_PER_GEOMETRY(3).xyz;
+
+		PhysicalWater::OpticalParams opt = PhysicalWater::DeriveOpticalParams(
+			perMaterial[0].xyz, perMaterial[1].xyz, perMaterial[6].w, perMaterial[10].w);
+		PhysicalWater::WaterLighting wl = PhysicalWater::GatherLighting(
+			input.eyeVector.xyz, normal, fallbackLightDirWS, fallbackLightColor, waterSunShadow, skylightingSpec, false);
+
+		float3 deepBody = PhysicalWater::EvaluateVolumeAndRefraction(opt, wl, 0.0, eyeDirection, normal, 1e4, 1e4, true);
+		float3 directSpec = PhysicalWater::EvaluateDirectSpecular(wl, normal, V, roughness);
+		color = deepBody * (1.0 - envFresnel) + envReflection * envFresnel + directSpec;
+	}
+#		endif
 	float fogAlpha;
 	float3 fog = atmosphere(input.eyeToPosition, fogAlpha);
 	fog = lerp(fog, WATER_PER_GEOMETRY(3).xyz, sunGlare);
@@ -1026,11 +1166,106 @@ float4 main(PS_INPUT input) : SV_Target0
 	float3 normal = normalize(blended);
 #		endif
 	normal = normalize(lerp(float3(0.0, 0.0, 1.0), normal, strength));
+#		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
+	float3 surfNormalDdx = ddx(normal);
+	float3 surfNormalDdy = ddy(normal);
+	float surfNormalVariance = dot(surfNormalDdx, surfNormalDdx) + dot(surfNormalDdy, surfNormalDdy);
+#		endif
 
 	float grazing = 1.0 - saturate(dot(-eyeDirection, normal));
 	float fresnel = fresnelTerm(grazing);
 	float3 reflectionDirection = reflect(eyeDirection, normal);
 	float slope = reflectionDirection.z;
+#		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
+	float cameraDistance = length(input.eyeVector.xyz);
+	float skylightingSpec = skylightingSpecularVisibility(input.eyeVector.xyz, normal, eyeDirection);
+	float3 water = surfaceColor(
+		slope,
+		screenUv,
+		eyeDirection,
+		normal,
+		reflectionDirection,
+		cameraDistance,
+		WaterDistanceBlendFactor(fade),
+		skylightingSpec);
+	[branch] if (PhysicalWater::IsEnabled())
+	{
+		float3 V = -eyeDirection;
+		float NdotV = saturate(dot(normal, V));
+#			ifdef INTERIOR
+		bool isInterior = true;
+#			else
+		bool isInterior = false;
+#			endif
+		float roughness = PhysicalWater::ComputeFilteredRoughness(surfNormalVariance, isInterior);
+		float envFresnel = PhysicalWater::EvalEnvFresnel(roughness, NdotV);
+
+		float viewDistUnits = 0.0;
+		float vertDepthUnits = 0.0;
+		float3 sceneBehind = 0.0;
+#			if defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH)
+		sceneBehind = physicalRefractedScene(screenUv, normal, cameraDistance, rayLength, perMaterial[10].w, viewDistUnits);
+		float planeCos = max(abs(dot(-eyeDirection, perTechnique[4].xyz)), 0.05);
+		vertDepthUnits = viewDistUnits * planeCos;
+#			else
+		float3 unusedUnclipped;
+		sceneBehind = refractedScene(input.screenPosition.xy, normal, unusedUnclipped);
+		viewDistUnits = (1.0 - depthAlpha) * perMaterial[10].w;
+		vertDepthUnits = (1.0 - shoreAlpha) * perMaterial[10].w;
+#			endif
+		float viewDistM = max(viewDistUnits * PhysicalWater::kUnitsToMeters, 0.0);
+		float vertDepthM = max(vertDepthUnits * PhysicalWater::kUnitsToMeters, 0.0);
+
+		float surfaceShadow = 1.0;
+		float3 fallbackLightDirWS = float3(0.0, 0.0, 1.0);
+		float3 fallbackLightColor = 0.0;
+#			ifndef INTERIOR
+		fallbackLightColor = WATER_PER_GEOMETRY(2).w * WATER_PER_GEOMETRY(3).xyz;
+		float3 fallbackLightDirVS = WATER_PER_GEOMETRY(2).xyz;
+		fallbackLightDirWS = normalize(float3(
+			dot(ViewToWorld[0].xyz, fallbackLightDirVS),
+			dot(ViewToWorld[1].xyz, fallbackLightDirVS),
+			dot(ViewToWorld[2].xyz, fallbackLightDirVS)));
+#				ifdef FO4_WATER_SUN_SHADOW
+		surfaceShadow = FO4_WATER_SUN_SHADOW(FrameBuffer::ViewToWorld(input.eyeToPosition), input.screenPosition.xy);
+#				endif
+#			endif
+
+		PhysicalWater::OpticalParams opt = PhysicalWater::DeriveOpticalParams(
+			perMaterial[0].xyz, perMaterial[1].xyz, perMaterial[6].w, perMaterial[10].w);
+		PhysicalWater::WaterLighting wl = PhysicalWater::GatherLighting(
+			input.eyeVector.xyz, normal, fallbackLightDirWS, fallbackLightColor, surfaceShadow, skylightingSpec, isInterior);
+
+		float3 waterBody = PhysicalWater::EvaluateVolumeAndRefraction(
+			opt, wl, sceneBehind, eyeDirection, normal, viewDistM, vertDepthM, false);
+
+		// Soft shoreline contact transition over the final ~6 cm depth (estimate) eliminates hard geometry cuts.
+		float shoreContact = saturate(vertDepthM / 0.06);
+		float surfaceFresnel = envFresnel * shoreContact;
+
+		float3 directSpec = PhysicalWater::EvaluateDirectSpecular(wl, normal, V, roughness) * shoreContact;
+		float3 physColor = waterBody * (1.0 - surfaceFresnel) + water * surfaceFresnel + directSpec;
+#			ifdef LIGHT_LIMIT_FIX
+		[branch] if (FO4LightLimitFix::UseClusteredLights())
+			physColor += surfaceFresnel * FO4LightLimitFix::GetWaterSpecularLighting(input.eyeToPosition, FrameBuffer::ViewToWorld(input.eyeToPosition), normal, perMaterial[13].w, input.screenPosition.xy);
+#			endif
+
+		float physFogAlpha;
+		float3 physFog = atmosphere(input.eyeToPosition, physFogAlpha);
+		float3 physViewDir = normalize(-input.eyeToPosition);
+		float physSunGlare = ShaderFixes::Pow(max(dot(-physViewDir, WATER_PER_GEOMETRY(2).xyz), 0.0), WATER_PER_GEOMETRY(3).w) * WATER_PER_GEOMETRY(2).w;
+		physFog = lerp(physFog, WATER_PER_GEOMETRY(3).xyz, physSunGlare);
+#			ifdef FO4_ATMOSPHERE_FOG
+		[branch] if (Atmosphere::FogActive())
+		{
+			const float4 layer = Atmosphere::LayerView(input.eyeToPosition, physFog, physFog, physFogAlpha);
+			physFog = layer.rgb;
+			physFogAlpha = layer.a;
+		}
+#			endif
+		return float4(lerp(physColor, physFog, physFogAlpha), 0.0);
+	}
+#		else
 	float3 water = surfaceColor(
 		slope,
 		screenUv,
@@ -1040,6 +1275,7 @@ float4 main(PS_INPUT input) : SV_Target0
 		length(input.eyeVector.xyz),
 		WaterDistanceBlendFactor(fade),
 		skylightingSpecularVisibility(input.eyeVector.xyz, normal, eyeDirection));
+#		endif
 	float3 tinted = lerp(perMaterial[2].xyz, water, perMaterial[2].w);
 
 	float3 unclipped;
@@ -1062,6 +1298,7 @@ float4 main(PS_INPUT input) : SV_Target0
 		fogAlpha = layer.a;
 	}
 #		endif
+
 #		ifndef INTERIOR
 	float3 lightColor = WATER_PER_GEOMETRY(2).w * WATER_PER_GEOMETRY(3).xyz;
 #			ifdef FO4_WATER_SUN_SHADOW

@@ -104,6 +104,7 @@ namespace cs::features
 		settings::SettingsEdit edit{ *this };
 		const auto field = edit.Bind(_live);
 		field(&Settings::normalMipBias, { .format = "%.1f" });
+		field(&Settings::physicalWater);
 	}
 
 	void WaterEffects::Load()
@@ -344,6 +345,11 @@ namespace cs::features
 	{
 		a_fo4.EnabledWaterEffects = _injectionsOperational.load(std::memory_order_acquire) ? 1u : 0u;
 		a_fo4.WaterNormalMipBias = a_fo4.EnabledWaterEffects ? _settings.normalMipBias : 0.0f;
+		std::uint32_t flags = 0u;
+		if (a_fo4.EnabledWaterEffects && _settings.physicalWater) {
+			flags |= we::kFlagPhysicalWater;
+		}
+		a_fo4.WaterEffectsFlags = flags;
 	}
 
 	FullscreenDebugData WaterEffects::GetFullscreenDebugData() const noexcept
