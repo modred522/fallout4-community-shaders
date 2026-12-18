@@ -183,6 +183,11 @@ namespace
 			{ "FO4/OccluderCullCS.hlsl" },
 
 			{ "FO4/WaterEffects/Debug.hlsl", "ps_5_0", {}, { Toggle("WATER_SUBMERSION_DEBUG", "1") } },
+			{ "FO4/WaterEffects/WaterWaveCS.hlsl", "cs_5_0", {}, {}, "CS_InitSpectrum" },
+			{ "FO4/WaterEffects/WaterWaveCS.hlsl", "cs_5_0", {}, {}, "CS_UpdateSpectrum" },
+			{ "FO4/WaterEffects/WaterWaveCS.hlsl", "cs_5_0", {}, {}, "CS_IFFT_Horizontal" },
+			{ "FO4/WaterEffects/WaterWaveCS.hlsl", "cs_5_0", {}, {}, "CS_IFFT_Vertical" },
+			{ "FO4/WaterEffects/WaterWaveCS.hlsl", "cs_5_0", {}, {}, "CS_Assemble" },
 			{ "FO4/WetnessEffects/RainStreaks.hlsl", "cs_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_BACKLIGHT_CS", "1" } }, {}, "CS_SceneBacklight" },
 			{ "FO4/WetnessEffects/RainStreaks.hlsl", "vs_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_STREAK_VS", "1" } }, {}, "VS_RainStreak" },
 			{ "FO4/WetnessEffects/RainStreaks.hlsl", "ps_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_STREAK_PS", "1" } }, {}, "PS_RainStreak" },

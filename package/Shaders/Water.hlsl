@@ -243,6 +243,7 @@ TextureCube<float3> CubeMapTex : register(t32);
 #	endif
 #	if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
 #		include "FO4/WaterEffects/PhysicalWater.hlsli"
+#		include "FO4/WaterEffects/WaterWaves.hlsli"
 #	endif
 
 // FO4: live water-only bias tames ripple normal aliasing under TAA.
@@ -771,6 +772,14 @@ float4 main(PS_INPUT input) : SV_Target0
 	normal = lerp(float3(0.0, 0.0, 1.0), lerp(float3(0.0, 0.0, 1.0), normal, perMaterial[9].x), perMaterial[11].y);
 	normal = normalize(normal);
 #		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
+	float2 lodDdxRel = ddx(input.eyeVector.xy);
+	float2 lodDdyRel = ddy(input.eyeVector.xy);
+	[branch] if (WaterWaves::IsEnabled())
+	{
+		normal = WaterWaves::ComputeNormal(
+			sampler4, input.eyeVector.xy, PosAdjust.xy, lodDdxRel, lodDdyRel,
+			length(input.eyeVector.xyz) * WaterWaves::kUnitsToMeters, perMaterial[10].w, 0.0, false, true, false);
+	}
 	float3 lodNormalDdx = ddx(normal);
 	float3 lodNormalDdy = ddy(normal);
 	float lodNormalVariance = dot(lodNormalDdx, lodNormalDdx) + dot(lodNormalDdy, lodNormalDdy);
@@ -799,6 +808,13 @@ float4 main(PS_INPUT input) : SV_Target0
 
 	float3 eyeDirection = normalize(input.eyeVector.xyz);
 	float3 reflectionDirection = reflect(eyeDirection, normal);
+#		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
+	// Multi-bounce wave reflection guard (UE 5.6 Water / RDR2): grazing wave backs whose reflected ray dips below
+	// the horizon bounce off the adjacent wave into the lower sky rather than sampling the brown ground cubemap.
+	if (PhysicalWater::IsEnabled()) {
+		reflectionDirection = normalize(float3(reflectionDirection.xy, max(abs(reflectionDirection.z), 0.02)));
+	}
+#		endif
 	float slope = reflectionDirection.z;
 	float skylightingSpec = skylightingSpecularVisibility(input.eyeVector.xyz, normal, eyeDirection);
 	float3 envReflection = surfaceColor(slope, input.screenPosition.xy * perGeometry[0].xy, eyeDirection, normal, reflectionDirection, length(input.eyeVector.xyz), 0.0, skylightingSpec);
@@ -1017,14 +1033,34 @@ PS_OUTPUT_SSLR main(PS_INPUT input)
 		float ssrFade = saturate((input.eyeVector.w - 8192.0) / (perMaterial[10].x - 8192.0));
 		ssrNormal = normalize(lerp(float3(0.0, 0.0, 1.0), normalize(surfaceNormal(input, ssrFade)), 0.35 * normalStrength(0.0)));
 #				else
-		float3 ssrBlended = surfaceNormal(input, fade);
-#					ifdef WADING
-		ssrNormal = displacedNormal(input.displacement.xy, normalize(ssrBlended));
-#					else
-		ssrNormal = normalize(ssrBlended);
+#					if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
+		[branch] if (WaterWaves::IsEnabled())
+		{
+#						ifdef INTERIOR
+			bool ssrInterior = true;
+#						else
+			bool ssrInterior = false;
+#						endif
+			ssrNormal = WaterWaves::ComputeNormal(
+				sampler4, input.eyeVector.xy, PosAdjust.xy, 0.0, 0.0,
+				length(input.eyeVector.xyz) * WaterWaves::kUnitsToMeters, perMaterial[10].w, 0.0, ssrInterior, false, true);
+#						ifdef WADING
+			ssrNormal = displacedNormal(input.displacement.xy, ssrNormal);
+#						endif
+			ssrNormal = normalize(lerp(float3(0.0, 0.0, 1.0), ssrNormal, 0.45));
+		}
+		else
 #					endif
-		// Low-frequency damped wave normal bends reflections naturally without breaking up silhouettes.
-		ssrNormal = normalize(lerp(float3(0.0, 0.0, 1.0), ssrNormal, 0.35 * normalStrength(0.0)));
+		{
+			float3 ssrBlended = surfaceNormal(input, fade);
+#					ifdef WADING
+			ssrNormal = displacedNormal(input.displacement.xy, normalize(ssrBlended));
+#					else
+			ssrNormal = normalize(ssrBlended);
+#					endif
+			// Low-frequency damped wave normal bends reflections naturally without breaking up silhouettes.
+			ssrNormal = normalize(lerp(float3(0.0, 0.0, 1.0), ssrNormal, 0.35 * normalStrength(0.0)));
+		}
 #				endif
 		float4 surfaceClip = toClip(input.eyeToPosition);
 		marked.ray = float3(saturate(ssrNormal.xy * 0.5 + 0.5), 0.0);
@@ -1159,22 +1195,59 @@ float4 main(PS_INPUT input) : SV_Target0
 	float tint = lerp(perMaterial[12].z, perMaterial[12].w, opacity);
 	float shoreBlend = smoothstep(perMaterial[11].x, 1.0, shoreAlpha);
 	float strength = normalStrength(shoreAlpha);
-	float3 blended = surfaceNormal(input, fade);
-#		ifdef WADING
-	float3 normal = displacedNormal(input.displacement.xy, normalize(blended));
-#		else
-	float3 normal = normalize(blended);
-#		endif
-	normal = normalize(lerp(float3(0.0, 0.0, 1.0), normal, strength));
 #		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
+	float2 surfDdxRel = ddx(input.eyeVector.xy);
+	float2 surfDdyRel = ddy(input.eyeVector.xy);
+	float3 normal;
+	[branch] if (WaterWaves::IsEnabled())
+	{
+#			ifdef INTERIOR
+		bool waveInterior = true;
+#			else
+		bool waveInterior = false;
+#			endif
+		normal = WaterWaves::ComputeNormal(
+			sampler4, input.eyeVector.xy, PosAdjust.xy, surfDdxRel, surfDdyRel,
+			length(input.eyeVector.xyz) * WaterWaves::kUnitsToMeters, perMaterial[10].w, shoreAlpha, waveInterior, false, false);
+#			ifdef WADING
+		normal = displacedNormal(input.displacement.xy, normal);
+#			endif
+		float shoreEdgeDamp = 1.0 - smoothstep(0.94, 1.0, shoreAlpha);
+		normal = normalize(lerp(float3(0.0, 0.0, 1.0), normal, shoreEdgeDamp));
+	}
+	else
+	{
+		float3 blended = surfaceNormal(input, fade);
+#			ifdef WADING
+		normal = displacedNormal(input.displacement.xy, normalize(blended));
+#			else
+		normal = normalize(blended);
+#			endif
+		normal = normalize(lerp(float3(0.0, 0.0, 1.0), normal, strength));
+	}
 	float3 surfNormalDdx = ddx(normal);
 	float3 surfNormalDdy = ddy(normal);
 	float surfNormalVariance = dot(surfNormalDdx, surfNormalDdx) + dot(surfNormalDdy, surfNormalDdy);
+#		else
+	float3 blended = surfaceNormal(input, fade);
+#			ifdef WADING
+	float3 normal = displacedNormal(input.displacement.xy, normalize(blended));
+#			else
+	float3 normal = normalize(blended);
+#			endif
+	normal = normalize(lerp(float3(0.0, 0.0, 1.0), normal, strength));
 #		endif
 
 	float grazing = 1.0 - saturate(dot(-eyeDirection, normal));
 	float fresnel = fresnelTerm(grazing);
 	float3 reflectionDirection = reflect(eyeDirection, normal);
+#		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE) && !defined(INTERIOR)
+	// Multi-bounce wave reflection guard (UE 5.6 Water / RDR2): prevents grazing wave backs from sampling the
+	// brown ground hemisphere of the environment cubemap.
+	if (PhysicalWater::IsEnabled()) {
+		reflectionDirection = normalize(float3(reflectionDirection.xy, max(abs(reflectionDirection.z), 0.02)));
+	}
+#		endif
 	float slope = reflectionDirection.z;
 #		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
 	float cameraDistance = length(input.eyeVector.xyz);

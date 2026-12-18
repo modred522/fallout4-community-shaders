@@ -132,6 +132,8 @@ namespace cs::render
 	inline constexpr SlotBlock kVolumetricShadowsLightsSlot{ SlotKind::kTexture, kSlotPixel, true, 98,
 		{ "DirectionalShadowLights" } };
 	inline constexpr SlotBlock kWaterCausticsSlot{ SlotKind::kTexture, kSlotPixel, true, 65, { "WaterCaustics" } };
+	inline constexpr SlotBlock kWaterWaveSlot{ SlotKind::kTexture, kSlotPixel, true, 67,
+		{ "WaterWaveDisplacement", "WaterWaveDerivatives" } };
 	// Post Processing: ISHDR's tonemap reads the adaptation, bloom, grading and creative LUTs; b8 is per draw.
 	inline constexpr SlotBlock kPostProcessTonemapSlot{ SlotKind::kTexture, kSlotPixel, true, 85,
 		{ "PostProcessAdaptation", "PostProcessBloom", "PostProcessLUT", "PostProcessCreativeLUT" } };
@@ -196,7 +198,7 @@ namespace cs::render
 		&kScreenSpaceReflectionsDeferredSlot, &kScreenSpaceReflectionsWaterSlot,
 		&kTerrainBlendingObjectDepthSlot, &kTerrainBlendingReplaySlot, &kVanillaPbrEnvmapTableSlot,
 		&kVanillaPbrAuthoredCubeSlot, &kVolumetricShadowsMapSlot, &kVolumetricShadowsLightsSlot,
-		&kWaterCausticsSlot, &kWaterCausticsSamplerSlot, &kPostProcessTonemapSlot, &kPostProcessLocalExposureSlot, &kPostProcessGlareSlot, &kAtmosphereSkySlot, &kAtmosphereFroxelSlot, &kAtmosphereCloudSlot, &kAtmosphereShaftsSlot, &kPostProcessConstantsSlot,
+		&kWaterCausticsSlot, &kWaterWaveSlot, &kWaterCausticsSamplerSlot, &kPostProcessTonemapSlot, &kPostProcessLocalExposureSlot, &kPostProcessGlareSlot, &kAtmosphereSkySlot, &kAtmosphereFroxelSlot, &kAtmosphereCloudSlot, &kAtmosphereShaftsSlot, &kPostProcessConstantsSlot,
 		&kGBufferViewSlot, &kIblSHSlot, &kSsgiConsumerSlot,
 		&kSkylightingProbeSlot, &kSkylightingShadowVisibilitySlot, &kSkylightingCoverageSlot, &kTerrainShadowsHeightSlot, &kVanillaPbrEnvironmentSlot,
 		&kLlfTiledSlot, &kGrassCollisionFieldSlot, &kGrassCollisionConstantsSlot

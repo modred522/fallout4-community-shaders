@@ -14,11 +14,14 @@
 
 #include <winrt/base.h>
 
+struct ID3D11Buffer;
+struct ID3D11ComputeShader;
 struct ID3D11Device;
 struct ID3D11DeviceContext;
 struct ID3D11SamplerState;
 struct ID3D11ShaderResourceView;
 struct ID3D11Texture2D;
+struct ID3D11UnorderedAccessView;
 struct ID3D11VertexShader;
 struct ID3D11PixelShader;
 struct ID3D11RasterizerState;
@@ -53,6 +56,7 @@ namespace cs::features
 		void DrawSettings() override;
 		void Prepass() override;
 		void OnD3D11Ready(IDXGIAdapter* a_adapter, ID3D11Device* a_device) override;
+		bool ReloadShaders(std::string& a_error) override;
 
 		bool ProducesTelemetry() const override { return true; }
 		void CollectTelemetry(cs::telemetry::Sink& a_sink) const override;
@@ -77,6 +81,17 @@ namespace cs::features
 		void BuildDebugResources(ID3D11Device* a_device);
 		void RenderDebug(ID3D11DeviceContext* a_context);
 
+		struct WaveTextureArray
+		{
+			winrt::com_ptr<ID3D11Texture2D> texture;
+			winrt::com_ptr<ID3D11ShaderResourceView> srv;
+			winrt::com_ptr<ID3D11UnorderedAccessView> uav;
+		};
+
+		bool EnsureWaveResources(ID3D11Device* a_device);
+		bool CompileWaveShaders();
+		void UpdateWaves(ID3D11DeviceContext* a_context);
+
 		bool CanBind() const noexcept;
 
 		std::atomic<DebugVisualization> _debugVisualization{
@@ -95,6 +110,30 @@ namespace cs::features
 		cs::render::FullscreenPass _debugPass;
 		std::array<winrt::com_ptr<ID3D11PixelShader>, 2> _debugPS;
 		bool _debugFrameReady = false;
+
+		// Stage W2.1: Lazy-allocated 3-cascade 128x128 GPU FFT ocean wave simulation.
+		std::atomic_bool _waveResourcesReady{ false };
+		std::atomic_bool _waveShadersDirty{ true };
+		bool _waveInitFailed = false;
+		bool _waveSpectrumDirty = true;
+		float _lastWaveWindSpeed = -1.0f;
+		float _lastWaveWindDirX = 0.0f;
+		float _lastWaveWindDirY = 0.0f;
+		std::uint32_t _lastWaveFrame = 0u;
+		double _waveTimeSec = 0.0;
+		winrt::com_ptr<ID3D11Buffer> _waveCB;
+		WaveTextureArray _waveH0;
+		WaveTextureArray _waveSpecA;
+		WaveTextureArray _waveSpecB;
+		WaveTextureArray _wavePingA;
+		WaveTextureArray _wavePingB;
+		WaveTextureArray _waveDisplacement;
+		WaveTextureArray _waveDerivatives;
+		winrt::com_ptr<ID3D11ComputeShader> _waveInitCS;
+		winrt::com_ptr<ID3D11ComputeShader> _waveUpdateCS;
+		winrt::com_ptr<ID3D11ComputeShader> _waveIfftHCS;
+		winrt::com_ptr<ID3D11ComputeShader> _waveIfftVCS;
+		winrt::com_ptr<ID3D11ComputeShader> _waveAssembleCS;
 
 		settings::LiveSettings<water_effects::kSchema> _live;
 		const Settings& _settings = _live.Get();

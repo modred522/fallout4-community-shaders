@@ -6,12 +6,16 @@
 #include <DirectXTex.h>
 #include <d3d11.h>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstring>
 #include <exception>
 #include <format>
 #include <string>
 #include <string_view>
 
+#include <RE/B/BSTimer.h>
 #include <toml++/toml.hpp>
 
 #include "Log.h"
@@ -31,6 +35,7 @@
 #include "Utils/CSBuffer.h"
 #include "Utils/CSUtil.h"
 #include "World/Water.h"
+#include "World/Weather/Core.h"
 
 namespace cs::features
 {
@@ -42,6 +47,26 @@ namespace cs::features
 
 		constexpr const wchar_t* kCausticsPath =
 			L"Data\\Shaders\\WaterEffects\\watercaustics.dds";
+		constexpr const wchar_t* kWaveCsPath =
+			L"Data\\Shaders\\FO4\\WaterEffects\\WaterWaveCS.hlsl";
+		constexpr UINT kWaveResolution = 128u;
+		constexpr UINT kWaveCascades = 3u;
+
+		struct alignas(16) WaterWaveCBData
+		{
+			float windAndTime[4];
+			float domainLengthsAndChop[4];
+			float cascadeKMinAndDepth[4];
+			float cascadeKMaxAndSwell[4];
+		};
+
+		ID3D11Device* GetDevice() noexcept
+		{
+			auto* rendererData = RE::BSGraphics::GetRendererData();
+			return rendererData ?
+			           reinterpret_cast<ID3D11Device*>(rendererData->device) :
+			           nullptr;
+		}
 
 		constexpr std::array<FeatureDebugView, 2> kDebugViews{ { { "water_caustics",
 																	 "Caustics multiplier on submerged surfaces",
@@ -105,6 +130,7 @@ namespace cs::features
 		const auto field = edit.Bind(_live);
 		field(&Settings::normalMipBias, { .format = "%.1f" });
 		field(&Settings::physicalWater);
+		field(&Settings::dynamicWaves);
 	}
 
 	void WaterEffects::Load()
@@ -324,11 +350,274 @@ namespace cs::features
 		return _injectionsOperational.load(std::memory_order_acquire) && IsEnabled() && _resourcesReady.load(std::memory_order_acquire) && _causticsSrv && _causticsSampler;
 	}
 
+	bool WaterEffects::ReloadShaders(std::string& a_error)
+	{
+		_waveShadersDirty.store(true, std::memory_order_release);
+		_waveInitFailed = false;
+		if (!_settings.dynamicWaves)
+			return true;
+		if (!CompileWaveShaders()) {
+			a_error = "WaterWaveCS.hlsl compile failed";
+			return false;
+		}
+		return true;
+	}
+
+	bool WaterEffects::CompileWaveShaders()
+	{
+		auto initCS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kWaveCsPath, {}, "CS_InitSpectrum");
+		auto updateCS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kWaveCsPath, {}, "CS_UpdateSpectrum");
+		auto ifftHCS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kWaveCsPath, {}, "CS_IFFT_Horizontal");
+		auto ifftVCS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kWaveCsPath, {}, "CS_IFFT_Vertical");
+		auto assembleCS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kWaveCsPath, {}, "CS_Assemble");
+		if (!initCS || !updateCS || !ifftHCS || !ifftVCS || !assembleCS)
+			return false;
+
+		cs::render::annotation::SetName(initCS.get(), "WaterEffects/WaveInit.CS");
+		cs::render::annotation::SetName(updateCS.get(), "WaterEffects/WaveUpdate.CS");
+		cs::render::annotation::SetName(ifftHCS.get(), "WaterEffects/WaveIfftH.CS");
+		cs::render::annotation::SetName(ifftVCS.get(), "WaterEffects/WaveIfftV.CS");
+		cs::render::annotation::SetName(assembleCS.get(), "WaterEffects/WaveAssemble.CS");
+
+		_waveInitCS = std::move(initCS);
+		_waveUpdateCS = std::move(updateCS);
+		_waveIfftHCS = std::move(ifftHCS);
+		_waveIfftVCS = std::move(ifftVCS);
+		_waveAssembleCS = std::move(assembleCS);
+		_waveShadersDirty.store(false, std::memory_order_release);
+		_waveSpectrumDirty = true;
+		return true;
+	}
+
+	bool WaterEffects::EnsureWaveResources(ID3D11Device* a_device)
+	{
+		if (!a_device || _waveInitFailed)
+			return false;
+
+		if (_waveShadersDirty.load(std::memory_order_acquire)) {
+			if (!CompileWaveShaders()) {
+				L->error("WaterEffects: failed to compile WaterWaveCS.hlsl; dynamic waves disabled.");
+				_waveInitFailed = true;
+				_waveResourcesReady.store(false, std::memory_order_release);
+				return false;
+			}
+		}
+
+		if (_waveResourcesReady.load(std::memory_order_acquire))
+			return true;
+
+		auto makeArray = [a_device](WaveTextureArray& a_out, bool a_generateMips, const char* a_name) -> bool {
+			D3D11_TEXTURE2D_DESC desc{};
+			desc.Width = kWaveResolution;
+			desc.Height = kWaveResolution;
+			desc.MipLevels = a_generateMips ? 0u : 1u;
+			desc.ArraySize = kWaveCascades;
+			desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+			desc.SampleDesc.Count = 1u;
+			desc.Usage = D3D11_USAGE_DEFAULT;
+			desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS |
+			                 (a_generateMips ? D3D11_BIND_RENDER_TARGET : 0u);
+			desc.MiscFlags = a_generateMips ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0u;
+
+			if (FAILED(a_device->CreateTexture2D(&desc, nullptr, a_out.texture.put())))
+				return false;
+
+			D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+			srvDesc.Format = desc.Format;
+			srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+			srvDesc.Texture2DArray.MostDetailedMip = 0u;
+			srvDesc.Texture2DArray.MipLevels = a_generateMips ? static_cast<UINT>(-1) : 1u;
+			srvDesc.Texture2DArray.FirstArraySlice = 0u;
+			srvDesc.Texture2DArray.ArraySize = kWaveCascades;
+			if (FAILED(a_device->CreateShaderResourceView(a_out.texture.get(), &srvDesc, a_out.srv.put())))
+				return false;
+
+			D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+			uavDesc.Format = desc.Format;
+			uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY;
+			uavDesc.Texture2DArray.MipSlice = 0u;
+			uavDesc.Texture2DArray.FirstArraySlice = 0u;
+			uavDesc.Texture2DArray.ArraySize = kWaveCascades;
+			if (FAILED(a_device->CreateUnorderedAccessView(a_out.texture.get(), &uavDesc, a_out.uav.put())))
+				return false;
+
+			cs::render::annotation::SetName(a_out.texture.get(), a_name);
+			return true;
+		};
+
+		D3D11_BUFFER_DESC cbDesc{};
+		cbDesc.ByteWidth = sizeof(WaterWaveCBData);
+		cbDesc.Usage = D3D11_USAGE_DYNAMIC;
+		cbDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+		cbDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+
+		const bool ok = SUCCEEDED(a_device->CreateBuffer(&cbDesc, nullptr, _waveCB.put())) &&
+		                makeArray(_waveH0, false, "WaterEffects/WaveH0") &&
+		                makeArray(_waveSpecA, false, "WaterEffects/WaveSpecA") &&
+		                makeArray(_waveSpecB, false, "WaterEffects/WaveSpecB") &&
+		                makeArray(_wavePingA, false, "WaterEffects/WavePingA") &&
+		                makeArray(_wavePingB, false, "WaterEffects/WavePingB") &&
+		                makeArray(_waveDisplacement, true, "WaterEffects/WaveDisplacement") &&
+		                makeArray(_waveDerivatives, true, "WaterEffects/WaveDerivatives");
+		if (!ok) {
+			L->error("WaterEffects: failed to allocate GPU FFT wave textures.");
+			_waveInitFailed = true;
+			_waveResourcesReady.store(false, std::memory_order_release);
+			return false;
+		}
+		cs::render::annotation::SetName(_waveCB.get(), "WaterEffects/WaveCB");
+		_waveSpectrumDirty = true;
+		_waveResourcesReady.store(true, std::memory_order_release);
+		L->info("WaterEffects: 3-cascade 128x128 GPU FFT wave resources ready.");
+		return true;
+	}
+
+	void WaterEffects::UpdateWaves(ID3D11DeviceContext* a_context)
+	{
+		if (!a_context || !EnsureWaveResources(GetDevice()))
+			return;
+
+		const std::uint32_t frameNum = cs::engine::GetFrameCount();
+		if (frameNum != _lastWaveFrame) {
+			_lastWaveFrame = frameNum;
+			const auto* timer = RE::BSTimer::GetSingleton();
+			const float dt = timer ? std::clamp(timer->delta, 0.0f, 0.1f) : 0.0f;
+			_waveTimeSec += static_cast<double>(dt);
+		}
+
+		const auto dyn = cs::weather::CurrentDynamicState();
+		const float rawWind = std::hypot(dyn.windVelX, dyn.windVelY);
+		// Open coastal waters keep a Beaufort 3 gentle coastal breeze floor (4.8 m/s, ~9 kt; NOAA Boston Harbor
+		// buoy 44013 annual mean ~5.5 m/s) so clear-day oceans retain sculptural Atlantic swell & chop.
+		const float windSpeed = std::clamp(rawWind, 4.8f, 22.0f);
+		const float windDirX = rawWind > 1e-3f ? (dyn.windVelX / rawWind) : 0.8660254f;
+		const float windDirY = rawWind > 1e-3f ? (dyn.windVelY / rawWind) : 0.5f;
+
+		const float windDot = windDirX * _lastWaveWindDirX + windDirY * _lastWaveWindDirY;
+		if (_waveSpectrumDirty || std::abs(windSpeed - _lastWaveWindSpeed) > 0.35f || windDot < 0.9985f) {
+			_waveSpectrumDirty = true;
+			_lastWaveWindSpeed = windSpeed;
+			_lastWaveWindDirX = windDirX;
+			_lastWaveWindDirY = windDirY;
+		}
+
+		const float chop = std::lerp(0.85f, 1.35f, std::clamp((windSpeed - 3.0f) / 14.0f, 0.0f, 1.0f));
+		WaterWaveCBData cbData{};
+		cbData.windAndTime[0] = windSpeed;
+		cbData.windAndTime[1] = windDirX;
+		cbData.windAndTime[2] = windDirY;
+		cbData.windAndTime[3] = static_cast<float>(std::fmod(_waveTimeSec, 10000.0));
+		// Mutually coprime domain lengths (meters) guarantee > 46 km non-repetition across open ocean.
+		cbData.domainLengthsAndChop[0] = 173.0f;
+		cbData.domainLengthsAndChop[1] = 37.0f;
+		cbData.domainLengthsAndChop[2] = 7.3f;
+		cbData.domainLengthsAndChop[3] = chop;
+		cbData.cascadeKMinAndDepth[0] = 0.0001f;
+		cbData.cascadeKMinAndDepth[1] = 0.24f;
+		cbData.cascadeKMinAndDepth[2] = 1.30f;
+		cbData.cascadeKMinAndDepth[3] = 30.0f;
+		cbData.cascadeKMaxAndSwell[0] = 0.28f;
+		cbData.cascadeKMaxAndSwell[1] = 1.45f;
+		cbData.cascadeKMaxAndSwell[2] = 28.0f;
+		cbData.cascadeKMaxAndSwell[3] = 0.25f;
+
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		if (FAILED(a_context->Map(_waveCB.get(), 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped)))
+			return;
+		std::memcpy(mapped.pData, &cbData, sizeof(cbData));
+		a_context->Unmap(_waveCB.get(), 0u);
+
+		cs::render::annotation::ScopedEvent annotation("WaterEffects::FFT_Waves");
+
+		ID3D11Buffer* cb = _waveCB.get();
+		ID3D11ShaderResourceView* nullSrvs[2]{ nullptr, nullptr };
+		ID3D11UnorderedAccessView* nullUavs[2]{ nullptr, nullptr };
+
+		// Unbind wave SRVs from pixel stage before writing their UAVs.
+		cs::engine::BindFrameShaderResources(a_context, cs::engine::ShaderStage::kPixel, cs::render::kWaterWaveSlot.first, 2, nullSrvs);
+		a_context->CSSetConstantBuffers(0u, 1u, &cb);
+
+		if (_waveSpectrumDirty) {
+			ID3D11UnorderedAccessView* initUav[1]{ _waveH0.uav.get() };
+			a_context->CSSetShader(_waveInitCS.get(), nullptr, 0u);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, initUav, nullptr);
+			a_context->Dispatch(kWaveResolution / 8u, kWaveResolution / 8u, kWaveCascades);
+			a_context->CSSetUnorderedAccessViews(0u, 2u, nullUavs, nullptr);
+			_waveSpectrumDirty = false;
+		}
+
+		// 1. Time-evolve complex Fourier spectra (8 real fields packed into 2 RGBA16F arrays).
+		{
+			ID3D11ShaderResourceView* srvs[2]{ _waveH0.srv.get(), nullptr };
+			ID3D11UnorderedAccessView* uavs[2]{ _waveSpecA.uav.get(), _waveSpecB.uav.get() };
+			a_context->CSSetShader(_waveUpdateCS.get(), nullptr, 0u);
+			a_context->CSSetShaderResources(0u, 2u, srvs);
+			a_context->CSSetUnorderedAccessViews(0u, 2u, uavs, nullptr);
+			a_context->Dispatch(kWaveResolution / 8u, kWaveResolution / 8u, kWaveCascades);
+			a_context->CSSetUnorderedAccessViews(0u, 2u, nullUavs, nullptr);
+			a_context->CSSetShaderResources(0u, 2u, nullSrvs);
+		}
+
+		// 2. Horizontal 128-point radix-2 IFFT in groupshared memory.
+		{
+			ID3D11ShaderResourceView* srvs[2]{ _waveSpecA.srv.get(), _waveSpecB.srv.get() };
+			ID3D11UnorderedAccessView* uavs[2]{ _wavePingA.uav.get(), _wavePingB.uav.get() };
+			a_context->CSSetShader(_waveIfftHCS.get(), nullptr, 0u);
+			a_context->CSSetShaderResources(0u, 2u, srvs);
+			a_context->CSSetUnorderedAccessViews(0u, 2u, uavs, nullptr);
+			a_context->Dispatch(1u, kWaveResolution, kWaveCascades);
+			a_context->CSSetUnorderedAccessViews(0u, 2u, nullUavs, nullptr);
+			a_context->CSSetShaderResources(0u, 2u, nullSrvs);
+		}
+
+		// 3. Vertical 128-point radix-2 IFFT -> spatial fields in SpecA/SpecB.
+		{
+			ID3D11ShaderResourceView* srvs[2]{ _wavePingA.srv.get(), _wavePingB.srv.get() };
+			ID3D11UnorderedAccessView* uavs[2]{ _waveSpecA.uav.get(), _waveSpecB.uav.get() };
+			a_context->CSSetShader(_waveIfftVCS.get(), nullptr, 0u);
+			a_context->CSSetShaderResources(0u, 2u, srvs);
+			a_context->CSSetUnorderedAccessViews(0u, 2u, uavs, nullptr);
+			a_context->Dispatch(kWaveResolution, 1u, kWaveCascades);
+			a_context->CSSetUnorderedAccessViews(0u, 2u, nullUavs, nullptr);
+			a_context->CSSetShaderResources(0u, 2u, nullSrvs);
+		}
+
+		// 4. Assemble Displacement (Dx, Dy, Dz, J) and Derivatives (slopeX, slopeY, divH, J) + mipmaps.
+		{
+			ID3D11ShaderResourceView* srvs[2]{ _waveSpecA.srv.get(), _waveSpecB.srv.get() };
+			ID3D11UnorderedAccessView* uavs[2]{ _waveDisplacement.uav.get(), _waveDerivatives.uav.get() };
+			a_context->CSSetShader(_waveAssembleCS.get(), nullptr, 0u);
+			a_context->CSSetShaderResources(0u, 2u, srvs);
+			a_context->CSSetUnorderedAccessViews(0u, 2u, uavs, nullptr);
+			a_context->Dispatch(kWaveResolution / 8u, kWaveResolution / 8u, kWaveCascades);
+			a_context->CSSetUnorderedAccessViews(0u, 2u, nullUavs, nullptr);
+			a_context->CSSetShaderResources(0u, 2u, nullSrvs);
+		}
+
+		ID3D11Buffer* nullCb = nullptr;
+		a_context->CSSetConstantBuffers(0u, 1u, &nullCb);
+		a_context->CSSetShader(nullptr, nullptr, 0u);
+
+		// Hardware mipmaps give alias-free linear slope pre-filtering at all distances & grazing angles.
+		a_context->GenerateMips(_waveDisplacement.srv.get());
+		a_context->GenerateMips(_waveDerivatives.srv.get());
+	}
+
 	void WaterEffects::Prepass()
 	{
 		if (auto* context = GetImmediateContext()) {
 			auto* srv = CanBind() ? _causticsSrv.get() : nullptr;
 			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterCausticsSlot.first, 1, &srv);
+
+			if (CanBind() && _settings.dynamicWaves) {
+				UpdateWaves(context);
+			}
+			const bool wavesLive = CanBind() && _settings.dynamicWaves && _waveResourcesReady.load(std::memory_order_acquire);
+			ID3D11ShaderResourceView* waveSrvs[2]{
+				wavesLive ? _waveDisplacement.srv.get() : nullptr,
+				wavesLive ? _waveDerivatives.srv.get() : nullptr
+			};
+			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterWaveSlot.first, 2, waveSrvs);
 		}
 	}
 
@@ -348,6 +637,9 @@ namespace cs::features
 		std::uint32_t flags = 0u;
 		if (a_fo4.EnabledWaterEffects && _settings.physicalWater) {
 			flags |= we::kFlagPhysicalWater;
+		}
+		if (a_fo4.EnabledWaterEffects && _settings.dynamicWaves && _waveResourcesReady.load(std::memory_order_acquire)) {
+			flags |= we::kFlagDynamicWaves;
 		}
 		a_fo4.WaterEffectsFlags = flags;
 	}
