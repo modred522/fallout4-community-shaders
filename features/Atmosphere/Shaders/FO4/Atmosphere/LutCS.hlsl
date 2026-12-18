@@ -170,6 +170,7 @@ groupshared float3 ClearSum[64];
 groupshared float3 MomentX[64];
 groupshared float3 MomentY[64];
 groupshared float3 MomentZ[64];
+groupshared float3 AirglowMomentZ[64];
 
 [numthreads(64, 1, 1)] void CS_SkyAmbient(uint a_index : SV_GroupIndex) {
 	const Atmosphere::Params p = Atmosphere::MakeParams(AtmosphereData);
@@ -180,7 +181,10 @@ groupshared float3 MomentZ[64];
 	const float3 moonDir = f.moonDirection;
 	const float3 sky = Atmosphere::SkyView(SkyViewLut, LutSampler, p, dir, sunDir, 0.0) * f.sunIlluminance +
 	                   Atmosphere::SkyView(SkyViewLut, LutSampler, p, dir, moonDir, 1.0) * f.moonIlluminance;
-	const float3 clear = sky * f.skyRadianceScale + f.airglow;
+	const float3 airglowDir = f.nightVanRhijn > 0.0 ?
+	                              Atmosphere::AirglowRadiance(p, f, dir, Atmosphere::Transmittance(TransmittanceLut, LutSampler, p, r, dir.z)) :
+	                              f.airglow;
+	const float3 clear = sky * f.skyRadianceScale + airglowDir;
 	const float4 sheet = SheetSky.Load(int3(a_index, 0, 0));
 	const float3 radiance = clear * (1.0 - sheet.a) + sheet.rgb;
 	AmbientSum[a_index] = radiance;
@@ -188,6 +192,7 @@ groupshared float3 MomentZ[64];
 	MomentX[a_index] = radiance * dir.x;
 	MomentY[a_index] = radiance * dir.y;
 	MomentZ[a_index] = radiance * dir.z;
+	AirglowMomentZ[a_index] = airglowDir * dir.z;
 	GroupMemoryBarrierWithGroupSync();
 	for (uint stride = 32; stride > 0; stride >>= 1) {
 		if (a_index < stride) {
@@ -196,6 +201,7 @@ groupshared float3 MomentZ[64];
 			MomentX[a_index] += MomentX[a_index + stride];
 			MomentY[a_index] += MomentY[a_index + stride];
 			MomentZ[a_index] += MomentZ[a_index + stride];
+			AirglowMomentZ[a_index] += AirglowMomentZ[a_index + stride];
 		}
 		GroupMemoryBarrierWithGroupSync();
 	}
@@ -219,7 +225,8 @@ groupshared float3 MomentZ[64];
 		// (2 pi times the hemisphere's mean of the radiance times cos), without the brightness scales the drawn sky carries
 		// and the game's ambient sets (they lifted the sky over the weather's dimmed sun, and a rain sky went blue), plus the
 		// airglow, which shines from above them.
-		const float3 skyIrradiance = 2.0 * Atmosphere::PI * (MomentZ[0] / 64.0 - 0.5 * f.airglow) / max(f.skyRadianceScale, 1e-6) + f.airglow;
+		const float3 airglowZ = AirglowMomentZ[0] / 64.0;
+		const float3 skyIrradiance = 2.0 * Atmosphere::PI * (MomentZ[0] / 64.0 - airglowZ) / max(f.skyRadianceScale, 1e-6) + 2.0 * airglowZ;
 		OutAmbient[uint2(4, 0)] = float4(direct + skyIrradiance, 1.0);
 		// Under the cloud deck, from that light over it.
 		const float3 skyTop = Atmosphere::DeckSkyTop(p, f, p.groundAlbedo, sunTop, moonTop, skyIrradiance);

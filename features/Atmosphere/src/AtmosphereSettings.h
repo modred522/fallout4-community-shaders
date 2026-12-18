@@ -41,6 +41,14 @@ namespace cs::features::atmosphere
 		// moon, 50 sits a little brighter with the maria intact and 80 starts to wash them out (2026-12-02, w03b_moon).
 		float moonDiscBrightness = 50.0f;
 		float nightAirglow = 0.002f;
+		// N1.1 experimental physical night sky model (default off until signed off): spherical thin-shell Van Rhijn
+		// airglow gradient (h_a = 90 km; Roach & Gordon 1973; Jensen et al. 2001) + nocturnal boundary-layer upward
+		// skyglow reflected off overcast/rain cloud decks (Kyba et al. 2011; Jechow et al. 2019).
+		bool nightSkyModel = false;
+		// Estimate: upward nocturnal diffuse skyglow flux (FO4 radiance units, 60% of 0.002 clear-sky airglow; Kyba et al.
+		// 2011; Jechow et al. 2019) bounced back by cloud-deck reflectance (1 - T_sky), keeping overcast/rain nights darker
+		// than clear full moon while preventing black crush without affecting clear skies or day.
+		float nightCloudSkyglow = 0.0012f;
 		// Sun illuminance (FO4 light units) until the sun light has been measured once.
 		float sunIlluminance = 3.0f;
 		// Fog: the weather's fog as a physical height fog lit by the sun, moon and sky, with the atmosphere's haze.
@@ -134,6 +142,8 @@ namespace cs::features::atmosphere
 			settings::Field{ "MoonBrightness", "Moon sky brightness", &Settings::moonBrightness, {}, settings::Range{ 0.0f, 10.0f } }.Help("Scale of the moonlit sky (the sky's moon: the climate's clear night as the full moon, times its phase; weather framework W3.5)."),
 			settings::Field{ "MoonDiscBrightness", "Moon disc brightness", &Settings::moonDiscBrightness, settings::Range{ 0.0f, 10000.0f }, settings::Range{ 1.0f, 2000.0f } }.Help("The moon's mean luminance (its phase texture, without the glow the texture paints around it) over a white surface lit by the sky's moon (Fix: the sky draws the sun and moon). Physically about 1300 at the game's moon size, which would wash its texture out; under NAC's moonlight 30 matched the weather's moon and 50 sat a little brighter with the maria intact (measured before W3.5 took the moon from the clear night)."),
 			settings::Field{ "NightAirglow", "Night airglow", &Settings::nightAirglow, {}, settings::Range{ 0.0f, 0.05f } }.Help("Faint sky radiance that keeps moonless nights from going black."),
+			settings::Field{ "NightSkyModel", "Physical night sky model (experimental)", &Settings::nightSkyModel }.Help("Replaces flat night airglow with a spherical 90 km Van Rhijn horizon gradient (Roach & Gordon 1973; Jensen et al. 2001) and cloud-deck nocturnal skyglow reflection (Kyba et al. 2011)."),
+			settings::Field{ "NightCloudSkyglow", "Night cloud-base skyglow", &Settings::nightCloudSkyglow, settings::Range{ 0.0f, 0.05f }, settings::Range{ 0.0f, 0.02f } }.Help("Upward nocturnal diffuse skyglow flux reflected back by overcast/rain cloud decks (active when Physical night sky model is on; estimate)."),
 			settings::Field{ "SunIlluminance", "Fallback sun illuminance", &Settings::sunIlluminance, {}, settings::Range{ 0.1f, 20.0f } }.Help("Sun illuminance used until the climate's sun has been read (the first frames after a load)."),
 			settings::Field{ "Fog", "Physical fog", &Settings::fog }.Help("Replaces the stock distance fog with the atmosphere's haze and a height fog shaped by the weather and lit by the sun, moon and sky."),
 			settings::Field{ "FogDensity", "Fog density", &Settings::fogDensity, settings::Range{ 0.0f, 20.0f }, settings::Range{ 0.0f, 4.0f } }.Help("Scale of the weather's fog density: the haze near the ground, its near veil and the fog layer; the weathers that keep their authored sky (radiation storms, dust) scale the game's own fog by it too."),

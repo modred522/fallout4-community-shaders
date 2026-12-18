@@ -554,8 +554,9 @@ void March(float3 dir, float a_jitter, float a_lightJitter, float a_steps, float
 					const float groundLit = sunLit ? f.deckGroundSun : f.deckGroundMoon;
 					const float3 groundDirect = lightIlluminance * lightTransmittance * (groundLit * saturate(lightDir.z));
 					const float3 groundSky = upperSkyMean * lerp(1.0, f.deckSkyTransmittance, f.deckShare);
-					// Lower hemisphere solid angle (2*PI) * isotropic phase (1/(4*PI)) = 0.5 (FO4 radiance units).
-					skyLight += 0.5 * CloudShade.x * (groundDirect + groundSky) * groundTrans;
+					// Lower hemisphere solid angle (2*PI) * isotropic phase (1/(4*PI)) = 0.5 (FO4 radiance units); upward
+					// nocturnal skyglow (f.nightSkyglow; 0 when NightSkyModel is off) illuminates cloud bases directly.
+					skyLight += 0.5 * (CloudShade.x * (groundDirect + groundSky) + f.nightSkyglow) * groundTrans;
 				}
 				// FO4 radiance carries pi: a light of illuminance E scatters pi * E * phase. Forward-diffracted sunlight
 				// stays in the direct solar beam's atmospheric colour (lightTransmittance), not the deep ambient retint.

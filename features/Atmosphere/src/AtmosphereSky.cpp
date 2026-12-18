@@ -225,13 +225,14 @@ namespace cs::features
 		// (albedo a_albedo) and the base reflecting between them (CloudDeck.h; on the GPU FO4/Atmosphere/Deck.hlsli).
 		// a_air: the air's spherical albedo over the deck's top and over the camera (CloudDeck.h SkyOverDeck, W3.7).
 		float DeckMeanSky(const atmosphere::deck::Deck& a_deck, const atmosphere::deck::Passage& a_pass, float a_beamTop, float a_skyTop, float a_albedo,
-			const std::array<float, 2>& a_air)
+			const std::array<float, 2>& a_air, float a_upwardSkyglow = 0.0f)
 		{
 			namespace deck = atmosphere::deck;
 			const float direct = a_beamTop * a_pass.direct;
 			const float skyTop = deck::SkyOverDeck(a_skyTop, a_beamTop, a_beamTop * (1.0f - a_pass.direct - a_pass.diffuse), deck::SkyReflectance(a_deck.layer), a_albedo,
 				a_air[0], a_air[1]);
-			const float diffuse = a_beamTop * a_pass.diffuse + skyTop * deck::SkyTransmittance(a_deck.layer);
+			const float skyTrans = deck::SkyTransmittance(a_deck.layer);
+			const float diffuse = a_beamTop * a_pass.diffuse + skyTop * skyTrans + a_upwardSkyglow * (1.0f - skyTrans);
 			const float down = (direct + diffuse) * deck::Interreflection(a_deck.layer, a_albedo) - direct;
 			const float up15 = std::sin(15.0f * kPi / 180.0f);
 			return down * (deck::OvercastRadiance(1.0f) + 4.0f * deck::OvercastRadiance(up15)) / 5.0f;
@@ -353,6 +354,12 @@ namespace cs::features
 		const float moon = _inputs.moonVisible ? _inputs.moonIlluminance * _settings.moonBrightness : 0.0f;
 		_skyMoon = moon;  // the ground's moon from the model is this one (W3.5)
 		const float glow = _settings.nightAirglow;
+		const bool nightModel = _settings.nightSkyModel && !_inputs.interior;
+		// Cool nocturnal boundary-layer upward skyglow (Kyba et al. 2011; Jechow et al. 2019; magnitude estimate),
+		// reflected downward by cloud-deck reflectance (1 - T_sky); 0 when nightSkyModel is off.
+		const float skyglowBase = nightModel ? _settings.nightCloudSkyglow : 0.0f;
+		const float skyglowRgb[3]{ skyglowBase * 0.55f, skyglowBase * 0.72f, skyglowBase };
+		const float skyglowLuma = Luminance(skyglowRgb[0], skyglowRgb[1], skyglowRgb[2]);
 		Params p{};
 		p[ATMOSPHERE_ROW_PLANET] = { kBottomRadius, kTopRadius, _inputs.cameraAltitudeKm, kUnitsToKm };
 		const Medium medium = MakeMedium(_settings, _inputs.weatherHaze, _inputs.aerosolFromDescription ? &_inputs.aerosol : nullptr);
@@ -401,9 +408,10 @@ namespace cs::features
 					return std::lerp(clear, covered, cloudDeck.share);
 				};
 				const float glowUnder = std::lerp(1.0f, deck::SkyTransmittance(cloudDeck.layer), cloudDeck.share);
+				const float skyglowBounce = cloudDeck.share * DeckMeanSky(cloudDeck, { 0.0f, 0.0f }, 0.0f, 0.0f, _settings.groundAlbedo, air, skyglowLuma) * kPi * _settings.skyBrightness;
 				physical = (sun * under(skySun, sunPass, sunMean, sunSky) + (moon > 0.0f ? moon * under(_inputs.moonDir, moonPass, moonMean, moonSky) : 0.0f)) *
 				               kPi * _settings.skyBrightness +
-				           Luminance(glow * 0.5f, glow * 0.65f, glow) * glowUnder;
+				           Luminance(glow * 0.5f, glow * 0.65f, glow) * glowUnder + skyglowBounce;
 			}
 			_inputs.physicalLuminance = physical;
 		}
@@ -412,7 +420,7 @@ namespace cs::features
 		// White: the sun above the atmosphere has no colour of its own, the sky's come from the transmittance (W2.5).
 		p[ATMOSPHERE_ROW_SUN_LIGHT] = { sunLight, sunLight, sunLight, _settings.multipleScattering };
 		const bool deckModel = !_inputs.interior;  // the cloud deck model runs outdoors (W3.2)
-		p[ATMOSPHERE_ROW_LIGHT_SCALES] = { 0.0f, deck::SkyTransmittance(cloudDeck.layer), deckModel ? 1.0f : 0.0f, 0.0f };
+		p[ATMOSPHERE_ROW_LIGHT_SCALES] = { 0.0f, deck::SkyTransmittance(cloudDeck.layer), deckModel ? 1.0f : 0.0f, nightModel ? 1.0f : 0.0f };
 		p[ATMOSPHERE_ROW_MOON] = { _inputs.moonDir.x, _inputs.moonDir.y, _inputs.moonDir.z, kProducedMarker };
 		// FO4's lights carry no 1/pi (DFLight: diffuse = color * NdotL), so radiance is pi times the physical value.
 		const float moonLight = _inputs.interior ? 0.0f : moon;
@@ -420,7 +428,7 @@ namespace cs::features
 		// The authored sky's and fog's share: what the weather keeps (keep_layers, the one explicit authored look; all of it
 		// indoors).
 		const float authored = _inputs.keptSkyBlend;
-		p[ATMOSPHERE_ROW_SKY_LOOK] = { 0.0f, 0.0f, 0.0f, _settings.starBrightness };
+		p[ATMOSPHERE_ROW_SKY_LOOK] = { skyglowRgb[0], skyglowRgb[1], skyglowRgb[2], _settings.starBrightness };
 		p[ATMOSPHERE_ROW_AIRGLOW] = { glow * 0.5f, glow * 0.65f, glow, _inputs.cameraZKm };
 		const float fogDensity = _settings.fog ? _settings.fogDensity : 0.0f;
 		p[ATMOSPHERE_ROW_HEIGHT_FOG] = { _inputs.fogSigma * fogDensity, _inputs.fogFloor, _inputs.fogBase, _inputs.fogInverseHeight };

@@ -29,7 +29,7 @@
 // rgb moon illuminance, w the sky radiance scale (pi, times the sky brightness setting and the match to the game's
 // ambient).
 #define ATMOSPHERE_ROW_MOON_LIGHT 9
-// w star scale; x, y and z reserved.
+// rgb upward nocturnal boundary-layer skyglow flux reflected by cloud decks (FO4 illuminance units; 0 while NightSkyModel is off), w star scale.
 #define ATMOSPHERE_ROW_SKY_LOOK 10
 // rgb night airglow radiance, w the camera's world z (km, unclamped): the fog's height reference.
 #define ATMOSPHERE_ROW_AIRGLOW 11
@@ -68,8 +68,8 @@
 #define ATMOSPHERE_ROW_CELESTIAL 22
 // x free (CloudLitSun's gain on the ground's sunlight, gone in W3's switch-over); y the share of
 // the sky's diffuse light the cloud deck passes (features/Atmosphere/src/CloudDeck.h SkyTransmittance; 1 where the
-// deck model does not run); z 1 while the cloud deck model runs (outdoors; weather framework W3.2); w free (ModelFog's, gone in W3's
-// switch-over). (The sun
+// deck model does not run); z 1 while the cloud deck model runs (outdoors; weather framework W3.2); w 1 while the
+// spherical Van Rhijn night airglow model runs (outdoors; N1.1, 0 by default). (The sun
 // above the atmosphere is white: ATMOSPHERE_ROW_SUN_LIGHT carries its illuminance in every channel.)
 #define ATMOSPHERE_ROW_LIGHT_SCALES 23
 // The cloud deck (FO4/Atmosphere/Deck.hlsli, features/Atmosphere/src/CloudDeck.h): x the share of the sky its light model

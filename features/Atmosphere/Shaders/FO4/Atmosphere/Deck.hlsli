@@ -80,7 +80,9 @@ namespace Atmosphere
 	{
 		const float3 direct = a_sunTop * f.deckSun.x + a_moonTop * f.deckMoon.x;
 		const float sky = f.deckSkyTransmittance;
-		const float3 diffuse = a_sunTop * f.deckSun.y + a_moonTop * f.deckMoon.y + a_skyTop * sky;
+		// Nocturnal boundary-layer upward skyglow reflected off cloud-deck diffuse reflectance (1 - sky; Kyba et al. 2011;
+		// Jechow et al. 2019). Negligible vs daylight and zero when NightSkyModel is off (f.nightSkyglow == 0).
+		const float3 diffuse = a_sunTop * f.deckSun.y + a_moonTop * f.deckMoon.y + a_skyTop * sky + f.nightSkyglow * (1.0 - sky);
 		// The ground and the base: 1 + A R + (A R)^2 + ..., the base reflecting what the deck does not pass of the sky's.
 		const float3 ground = (direct + diffuse) / max(1.0 - a_albedo * (1.0 - sky), 1e-3);
 		DeckUnder under;
