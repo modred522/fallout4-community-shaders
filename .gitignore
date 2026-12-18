@@ -26,6 +26,7 @@ __pycache__/
 extern/FidelityFX-SDK/
 features/Upscaling/Shaders/Upscaling/Streamline/
 features/Upscaling/Shaders/Upscaling/FidelityFX/
+features/WaterEffects/Shaders/FO4/WaterEffects/Assets/
 
 compile_commands.json
 

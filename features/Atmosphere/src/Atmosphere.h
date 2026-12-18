@@ -66,7 +66,7 @@ namespace cs::features
 			std::array<ID3D11ShaderResourceView*, 2> clouds{};  // kAtmosphereCloudSlot
 			std::array<ID3D11ShaderResourceView*, 2> shafts{};  // kAtmosphereShaftsSlot
 		};
-		[[nodiscard]] ConsumerViews GetConsumerViews(bool a_cubeCapture) const;
+		[[nodiscard]] ConsumerViews GetConsumerViews(bool a_cubeCapture, bool a_waterReflection = false) const;
 		// Physical outdoor horizontal ground irradiance from this model (sky hemisphere plus attenuated direct sun/moon,
 		// luminance in FO4 light units), 0 indoors or while inactive; read-only input for Post Processing's exposure floor.
 		[[nodiscard]] float GetPhysicalGroundIrradiance() const noexcept
@@ -184,7 +184,7 @@ namespace cs::features
 		[[nodiscard]] FixedSunReading ReadFixedSun() const;
 		Params BuildParams();
 		void RenderLuts(ID3D11DeviceContext* a_context, const Params& a_params);
-		void BindConsumers(ID3D11DeviceContext* a_context);
+		void BindConsumers(ID3D11DeviceContext* a_context, bool a_waterReflection = false);
 		// PreDeferredComposite, once the frame's camera is set: the volumetric clouds, the fog, then the bright sources.
 		void OnPreComposite();
 		// The aerial perspective volume, the fog's cloud map and sky cube, and the froxel volume.

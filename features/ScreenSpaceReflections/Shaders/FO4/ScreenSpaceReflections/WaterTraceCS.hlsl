@@ -45,9 +45,7 @@ float2 LoadWaterNormalXY(float2 screenUV)
 	return WaterNormalTex.Load(int3(px, 0)).xy;
 }
 
-[numthreads(8, 8, 1)]
-void CS_WaterTrace(uint2 dtid : SV_DispatchThreadID)
-{
+[numthreads(8, 8, 1)] void CS_WaterTrace(uint2 dtid : SV_DispatchThreadID) {
 	uint2 traceDim = uint2(TraceDim.xy);
 	if (any(dtid >= traceDim))
 		return;
@@ -83,6 +81,19 @@ void CS_WaterTrace(uint2 dtid : SV_DispatchThreadID)
 	}
 
 	float3 rayDirVS = normalize(reflect(-viewDirVS, normalVS));
+	bool physWater = (FO4SharedData::WaterEffectsFlags & 1u) != 0u;
+	float aboveHorizonFade = 1.0;
+	if (physWater) {
+		// Physically an above-water specular reflection ray pointing below the horizon hits opposing waves
+		// (trough self-occlusion), never the submerged seabed stored in opaque HiZDepth.
+		float3 rayDirWS = normalize(FrameBuffer::ViewToWorld(rayDirVS, false));
+		aboveHorizonFade = smoothstep(-0.005, 0.06, rayDirWS.z);
+		if (aboveHorizonFade <= 1e-4) {
+			OutWater[dtid] = 0.0;
+			return;
+		}
+	}
+
 	float2 noise = SSR::SampleSTBN(STBNNoise, dtid, Control.x);
 	float startJitter = frac(noise.x + noise.y * 1.61803398875);
 
@@ -90,6 +101,18 @@ void CS_WaterTrace(uint2 dtid : SV_DispatchThreadID)
 	if (!hit.found) {
 		OutWater[dtid] = 0.0;
 		return;
+	}
+
+	float conf = hit.confidence * aboveHorizonFade;
+	if (physWater) {
+		// Reject submerged seabed / below-waterline bank hits in opaque HiZDepth (WaterTrace runs before BSWATER_SURFACE).
+		float3 hitVS = SSR::ReconstructViewPos(hit.hitUV, hit.hitDepth);
+		float hitDeltaZ = FrameBuffer::ViewToWorld(hitVS - originVS, false).z;
+		conf *= smoothstep(-3.0, 12.0, hitDeltaZ);
+		if (conf <= 1e-4) {
+			OutWater[dtid] = 0.0;
+			return;
+		}
 	}
 
 	// Sample current-frame linear HDR kMain (includes sky, volumetric clouds & 3D lightning, zero lag).
@@ -100,11 +123,10 @@ void CS_WaterTrace(uint2 dtid : SV_DispatchThreadID)
 	float3 radiance = SSR::SanitizeHDR(CurrMainColor.SampleLevel(LinearClamp, mainUV, 0.0).rgb);
 
 	// Premultiplied HDR output (rgb * conf, conf).
-	OutWater[dtid] = float4(radiance * hit.confidence, hit.confidence);
+	OutWater[dtid] = float4(radiance * conf, conf);
 }
 
-[numthreads(8, 8, 1)]
-void CS_WaterDenoise(uint2 dtid : SV_DispatchThreadID)
+	[numthreads(8, 8, 1)] void CS_WaterDenoise(uint2 dtid : SV_DispatchThreadID)
 {
 	// t1 = WaterDepthTex (kSSRDepth), t3 = WaterRaw (CurrMainColor register reused cleanly).
 	uint2 traceDim = uint2(TraceDim.xy);

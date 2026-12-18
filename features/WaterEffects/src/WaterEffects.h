@@ -100,6 +100,7 @@ namespace cs::features
 		};
 
 		bool EnsureWaveResources(ID3D11Device* a_device);
+		bool EnsureSurfaceAssetResources(ID3D11Device* a_device);
 		bool CompileWaveShaders();
 		void UpdateWaves(ID3D11DeviceContext* a_context);
 
@@ -145,6 +146,14 @@ namespace cs::features
 		winrt::com_ptr<ID3D11ComputeShader> _waveIfftHCS;
 		winrt::com_ptr<ID3D11ComputeShader> _waveIfftVCS;
 		winrt::com_ptr<ID3D11ComputeShader> _waveAssembleCS;
+
+		// Stage W2.5: Lazy-loaded local EasyWaterscape DDS surface assets (Data\Shaders\FO4\WaterEffects\Assets\).
+		std::atomic_bool _surfaceAssetsReady{ false };
+		bool _surfaceAssetsAttempted = false;
+		winrt::com_ptr<ID3D11ShaderResourceView> _detailNormalsSrv;
+		winrt::com_ptr<ID3D11ShaderResourceView> _voronoiLutSrv;
+		winrt::com_ptr<ID3D11ShaderResourceView> _seaCurrentNoiseSrv;
+		winrt::com_ptr<ID3D11ShaderResourceView> _windNoiseSrv;
 
 		// Stage W2.4: Per-vertex-variant hardware tessellation HS/DS cache (render-thread owned).
 		std::atomic_bool _tessShadersDirty{ false };

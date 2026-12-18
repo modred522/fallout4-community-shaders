@@ -52,7 +52,15 @@ namespace cs::features
 			L"Data\\Shaders\\FO4\\WaterEffects\\WaterWaveCS.hlsl";
 		constexpr const wchar_t* kWaterShaderPath =
 			L"Data\\Shaders\\Water.hlsl";
-		constexpr UINT kWaveResolution = 128u;
+		constexpr const wchar_t* kAssetDetailNormalsPath =
+			L"Data\\Shaders\\FO4\\WaterEffects\\Assets\\WaterDetailNormals.dds";
+		constexpr const wchar_t* kAssetVoronoiLutPath =
+			L"Data\\Shaders\\FO4\\WaterEffects\\Assets\\WaterVoronoiLut.dds";
+		constexpr const wchar_t* kAssetSeaCurrentPath =
+			L"Data\\Shaders\\FO4\\WaterEffects\\Assets\\WaterSeaCurrentNoise.dds";
+		constexpr const wchar_t* kAssetWindNoisePath =
+			L"Data\\Shaders\\FO4\\WaterEffects\\Assets\\WaterWindNoise.dds";
+		constexpr UINT kWaveResolution = 256u;
 		constexpr UINT kWaveCascades = 3u;
 
 		struct alignas(16) WaterWaveCBData
@@ -60,7 +68,7 @@ namespace cs::features
 			float windAndTime[4];
 			float domainLengthsAndChop[4];
 			float cascadeKMinAndDepth[4];
-			float cascadeKMaxAndSwell[4];
+			float cascadeKMaxAndNormalStrength[4];
 		};
 
 		ID3D11Device* GetDevice() noexcept
@@ -476,7 +484,45 @@ namespace cs::features
 		cs::render::annotation::SetName(_waveCB.get(), "WaterEffects/WaveCB");
 		_waveSpectrumDirty = true;
 		_waveResourcesReady.store(true, std::memory_order_release);
-		L->info("WaterEffects: 3-cascade 128x128 GPU FFT wave resources ready.");
+		L->info("WaterEffects: 3-cascade {}x{} GPU FFT wave resources ready.", kWaveResolution, kWaveResolution);
+		EnsureSurfaceAssetResources(a_device);
+		return true;
+	}
+
+	bool WaterEffects::EnsureSurfaceAssetResources(ID3D11Device* a_device)
+	{
+		if (_surfaceAssetsReady.load(std::memory_order_acquire))
+			return true;
+		if (!a_device || _surfaceAssetsAttempted)
+			return false;
+		_surfaceAssetsAttempted = true;
+
+		auto loadDds = [a_device](const wchar_t* a_path, const char* a_label,
+						   winrt::com_ptr<ID3D11ShaderResourceView>& a_outSrv) -> bool {
+			DirectX::ScratchImage img;
+			DirectX::TexMetadata meta{};
+			if (FAILED(DirectX::LoadFromDDSFile(a_path, DirectX::DDS_FLAGS_NONE, &meta, img)))
+				return false;
+			if (FAILED(DirectX::CreateShaderResourceView(a_device, img.GetImages(), img.GetImageCount(), meta, a_outSrv.put())))
+				return false;
+			cs::render::annotation::SetName(a_outSrv.get(), a_label);
+			return true;
+		};
+
+		const bool ok = loadDds(kAssetDetailNormalsPath, "WaterEffects/DetailNormals.SRV", _detailNormalsSrv) &&
+		                loadDds(kAssetVoronoiLutPath, "WaterEffects/VoronoiLut.SRV", _voronoiLutSrv) &&
+		                loadDds(kAssetSeaCurrentPath, "WaterEffects/SeaCurrentNoise.SRV", _seaCurrentNoiseSrv) &&
+		                loadDds(kAssetWindNoisePath, "WaterEffects/WindNoise.SRV", _windNoiseSrv);
+		if (!ok) {
+			_detailNormalsSrv = nullptr;
+			_voronoiLutSrv = nullptr;
+			_seaCurrentNoiseSrv = nullptr;
+			_windNoiseSrv = nullptr;
+			L->warn("WaterEffects: optional EasyWaterscape surface assets missing under Data\\Shaders\\FO4\\WaterEffects\\Assets; running pure FFT fallback.");
+			return false;
+		}
+		_surfaceAssetsReady.store(true, std::memory_order_release);
+		L->info("WaterEffects: loaded EasyWaterscape W2.5 surface assets (DetailNormals, VoronoiLut, SeaCurrentNoise, WindNoise).");
 		return true;
 	}
 
@@ -495,9 +541,10 @@ namespace cs::features
 
 		const auto dyn = cs::weather::CurrentDynamicState();
 		const float rawWind = std::hypot(dyn.windVelX, dyn.windVelY);
-		// Open coastal waters keep a Beaufort 3 gentle coastal breeze floor (4.8 m/s, ~9 kt; NOAA Boston Harbor
-		// buoy 44013 annual mean ~5.5 m/s) so clear-day oceans retain sculptural Atlantic swell & chop.
-		const float windSpeed = std::clamp(rawWind, 4.8f, 22.0f);
+		// WeatherCore attenuates 10 m land wind by 1/7 power law (~2.05x below cloud base: clear ~2-3 m/s,
+		// storm ~7.5-9.5 m/s). Map to open-ocean marine wind speed (Beaufort 4-5 clear rolling swells 7.5 m/s ->
+		// Beaufort 7-8 Atlantic storm seas 15-18.5 m/s) matching EasyWaterscape GentleSea -> StormySea wave heights.
+		const float windSpeed = std::clamp(7.5f + std::max(rawWind - 3.0f, 0.0f) * 1.45f, 7.5f, 18.5f);
 		const float windDirX = rawWind > 1e-3f ? (dyn.windVelX / rawWind) : 0.8660254f;
 		const float windDirY = rawWind > 1e-3f ? (dyn.windVelY / rawWind) : 0.5f;
 
@@ -509,25 +556,33 @@ namespace cs::features
 			_lastWaveWindDirY = windDirY;
 		}
 
-		const float chop = std::lerp(0.85f, 1.35f, std::clamp((windSpeed - 3.0f) / 14.0f, 0.0f, 1.0f));
+		// Metric-converted EasyWaterscape preset curve (Presets/GentleSea..LargeSwells..StormySea):
+		//   Choppiness*0.05 = 2.00 (clear sculptural swells) -> 2.18 (storm sharp cycloidal crests, J_min > 0),
+		//   NormalStrength  = 0.90 -> 0.98 (crisp sculpted wave slopes matching UE 5.7 LargeSwells=1.0 & StormySea=0.75).
+		const float windT = std::clamp((windSpeed - 7.5f) / 8.5f, 0.0f, 1.0f);
+		const float chop = std::lerp(2.00f, 2.18f, windT);
+		const float normalStrength = std::lerp(0.90f, 0.98f, windT);
 		WaterWaveCBData cbData{};
 		cbData.windAndTime[0] = windSpeed;
 		cbData.windAndTime[1] = windDirX;
 		cbData.windAndTime[2] = windDirY;
 		cbData.windAndTime[3] = static_cast<float>(std::fmod(_waveTimeSec, 10000.0));
-		// Mutually coprime domain lengths (meters) guarantee > 46 km non-repetition across open ocean.
-		cbData.domainLengthsAndChop[0] = 173.0f;
-		cbData.domainLengthsAndChop[1] = 37.0f;
-		cbData.domainLengthsAndChop[2] = 7.3f;
+		// Mutually coprime domain lengths (meters):
+		//   C0 = 67 m primary swell backbone (matches EasyWaterscape StormySea 60 m / LargeSwells 80 m PatchSize)
+		//   C1 = 19 m secondary mid-waves (matches Showcase/RoughSea 15-20 m TilingScale)
+		//   C2 = 4.7 m close-range directional wind chop (1.84 cm texels)
+		cbData.domainLengthsAndChop[0] = 67.0f;
+		cbData.domainLengthsAndChop[1] = 19.0f;
+		cbData.domainLengthsAndChop[2] = 4.7f;
 		cbData.domainLengthsAndChop[3] = chop;
 		cbData.cascadeKMinAndDepth[0] = 0.0001f;
-		cbData.cascadeKMinAndDepth[1] = 0.24f;
-		cbData.cascadeKMinAndDepth[2] = 1.30f;
-		cbData.cascadeKMinAndDepth[3] = 30.0f;
-		cbData.cascadeKMaxAndSwell[0] = 0.28f;
-		cbData.cascadeKMaxAndSwell[1] = 1.45f;
-		cbData.cascadeKMaxAndSwell[2] = 14.0f;
-		cbData.cascadeKMaxAndSwell[3] = 0.25f;
+		cbData.cascadeKMinAndDepth[1] = 0.38f;
+		cbData.cascadeKMinAndDepth[2] = 2.00f;
+		cbData.cascadeKMinAndDepth[3] = 28.0f;
+		cbData.cascadeKMaxAndNormalStrength[0] = 0.44f;
+		cbData.cascadeKMaxAndNormalStrength[1] = 2.35f;
+		cbData.cascadeKMaxAndNormalStrength[2] = 42.0f;
+		cbData.cascadeKMaxAndNormalStrength[3] = normalStrength;
 
 		D3D11_MAPPED_SUBRESOURCE mapped{};
 		if (FAILED(a_context->Map(_waveCB.get(), 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped)))
@@ -627,6 +682,15 @@ namespace cs::features
 				wavesLive ? _waveDerivatives.srv.get() : nullptr
 			};
 			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterWaveSlot.first, 2, waveSrvs);
+
+			const bool assetsLive = wavesLive && _surfaceAssetsReady.load(std::memory_order_acquire);
+			ID3D11ShaderResourceView* assetSrvs[4]{
+				assetsLive ? _detailNormalsSrv.get() : nullptr,
+				assetsLive ? _voronoiLutSrv.get() : nullptr,
+				assetsLive ? _seaCurrentNoiseSrv.get() : nullptr,
+				assetsLive ? _windNoiseSrv.get() : nullptr
+			};
+			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterSurfaceAssetsSlot.first, 4, assetSrvs);
 		}
 	}
 
@@ -745,9 +809,11 @@ namespace cs::features
 
 		ID3D11ShaderResourceView* depthSrv = cs::render::GetCanonicalSceneDepthSRV();
 		ID3D11ShaderResourceView* dispSrv = _waveDisplacement.srv.get();
+		ID3D11ShaderResourceView* voronoiSrv = _surfaceAssetsReady.load(std::memory_order_acquire) ? _voronoiLutSrv.get() : nullptr;
 		ID3D11SamplerState* wrapSampler = _causticsSampler.get();
 		a_context->DSSetShaderResources(cs::render::kCanonicalDepthSlot, 1u, &depthSrv);
 		a_context->DSSetShaderResources(cs::render::kWaterWaveSlot.first, 1u, &dispSrv);
+		a_context->DSSetShaderResources(cs::render::kWaterSurfaceAssetsSlot.first + 1u, 1u, &voronoiSrv);
 		a_context->DSSetSamplers(0u, 1u, &wrapSampler);
 	}
 
@@ -767,6 +833,9 @@ namespace cs::features
 		}
 		if (a_fo4.EnabledWaterEffects && _settings.oceanDisplacement && _waveResourcesReady.load(std::memory_order_acquire)) {
 			flags |= we::kFlagOceanDisplacement;
+		}
+		if (a_fo4.EnabledWaterEffects && _surfaceAssetsReady.load(std::memory_order_acquire)) {
+			flags |= we::kFlagSurfaceAssetsReady;
 		}
 		a_fo4.WaterEffectsFlags = flags;
 	}

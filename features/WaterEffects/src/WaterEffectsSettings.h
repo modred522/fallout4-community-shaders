@@ -10,6 +10,7 @@ namespace cs::features::water_effects
 	inline constexpr std::uint32_t kFlagDynamicWaves = 1u << 1;
 	inline constexpr std::uint32_t kFlagWaterFlow = 1u << 2;
 	inline constexpr std::uint32_t kFlagOceanDisplacement = 1u << 3;
+	inline constexpr std::uint32_t kFlagSurfaceAssetsReady = 1u << 4;
 
 	struct Settings
 	{

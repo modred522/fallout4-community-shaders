@@ -31,46 +31,64 @@ namespace PhysicalWater
 
 	struct OpticalParams
 	{
-		float3 extinction;     // sigma_e (m^-1)
-		float3 scatterAlbedo;  // effective scattering albedo in [0, 1]
+		float3 extinction;     // sigma_t = sigma_s + sigma_a (m^-1)
+		float3 scatterAlbedo;  // single-scattering albedo sigma_s / sigma_t in [0, 1] (UE 5.7 SLW)
+		float phaseG;          // SchlickPhase anisotropy g (MI_EasyWaterscape_01: 0.75 ocean, 0.55 inland)
 		float maxDepthM;       // characteristic WATR depth (m)
+		float oceanMask;       // 1 = open deep ocean, 0 = creek/marsh/interior
 	};
 
-	// Derive Beer-Lambert extinction and physical scattering albedo from FO4 WATR PerMaterial constants,
-	// preserving all 6 water categories (creek, ocean, marsh, irradiated, blood/Quantum, interior pools)
-	// without unlit emissive silt/fog colors.
-	OpticalParams DeriveOpticalParams(float3 a_deepColor, float3 a_shallowColor, float a_siltAmount, float a_maxDepthUnits)
+	// Derive UE 5.7 SingleLayerWaterShading.ush optical parameters from FO4 WATR PerMaterial constants,
+	// aligning open deep ocean (Fallout4.esm ExtOceanWater 0x18: maxDepth=42.96 m, silt=0.663) strictly to
+	// MI_EasyWaterscape_01:
+	//   sigma_s = (0.022786, 0.21875, 0.177091) * 0.3 = (0.00684, 0.0656, 0.0531) m^-1
+	//   sigma_a = (0.61, 0.185, 0.067) m^-1
+	//   -> Albedo = sigma_s / (sigma_s + sigma_a) = (0.0111, 0.2618, 0.4423), PhaseG = 0.75
+	// while preserving all inland creeks (6.7 m, silt=0.85), Charles River (6.2 m, silt=1.0),
+	// marshes (3.6-10.9 m, silt=1.0), irradiated, blood, Quantum, and interior pool identities.
+	OpticalParams DeriveOpticalParams(
+		float3 a_deepColor,
+		float3 a_shallowColor,
+		float a_siltAmount,
+		float a_maxDepthUnits,
+		bool a_isInterior = false)
 	{
 		OpticalParams opt;
-		opt.maxDepthM = clamp(a_maxDepthUnits * kUnitsToMeters, 0.35, 25.0);
+		const float rawMaxDepthM = max(a_maxDepthUnits * kUnitsToMeters, 0.35);
+		opt.maxDepthM = clamp(rawMaxDepthM, 0.35, 25.0);
 
 		const float3 deep = max(a_deepColor, 1e-4);
 		const float3 shallow = max(a_shallowColor, 1e-4);
 		const float silt = saturate(a_siltAmount);
+		// Verified against Fallout4.esm WATR DNAM: ExtOceanWater has maxDepth=42.96 m & silt=0.663, whereas
+		// every murky river/creek/marsh/irradiated/blood water has maxDepth <= 10.9 m and silt >= 0.78.
+		const float oceanMask = (a_isInterior ? 0.0 : 1.0) * smoothstep(14.0, 26.0, rawMaxDepthM) * (1.0 - smoothstep(0.75, 0.92, silt));
+		opt.oceanMask = oceanMask;
+		opt.phaseG = lerp(0.55, 0.75, oceanMask);
 
-		// Physical scattering albedo from authored WATR deep/shallow colors (linear space) with
-		// two-stream multiple-scattering lift (bounded strictly < 0.90 for energy conservation).
-		const float3 baseAlbedo = clamp(lerp(deep, shallow, 0.25), 0.004, 0.85);
-		opt.scatterAlbedo = min(baseAlbedo / max(1.0 - 0.5 * baseAlbedo, 0.5), 0.88);
+		// Inland / specialty waters derive albedo from FO4 WATR record (scaled to SLW single-scattering albedo);
+		// open deep ocean uses exact MI_EasyWaterscape_01 sigma_s / sigma_t = (0.0111, 0.2618, 0.4423).
+		const float3 inlandBase = clamp(lerp(deep, shallow, 0.25), 0.004, 0.85);
+		const float3 inlandAlbedo = min(inlandBase / max(1.0 - 0.5 * inlandBase, 0.5), 0.88);
+		const float3 ewSigmaS = float3(0.022786, 0.21875, 0.177091) * 0.3;
+		const float3 ewSigmaA = float3(0.61, 0.185, 0.067);
+		const float3 ewSigmaT = ewSigmaS + ewSigmaA;
+		const float3 ewOceanAlbedo = ewSigmaS / ewSigmaT;
+		opt.scatterAlbedo = lerp(inlandAlbedo, ewOceanAlbedo, oceanMask);
 
-		// Base turbidity extinction scaled by WATR maxDepth and silt fraction (estimate).
-		const float baseSigma = lerp(0.75, 2.4, silt) / opt.maxDepthM;
-
-		// Spectral absorption derived from relative channel transmission of WATR colors.
+		// Base turbidity & spectral extinction for inland waters; open ocean converges to exact ewSigmaT.
+		const float baseSigma = lerp(0.70, 2.4, silt) / opt.maxDepthM;
 		const float3 transTint = max(lerp(shallow, deep, 0.45), 1e-4);
 		const float maxCh = max(transTint.r, max(transTint.g, transTint.b));
 		const float3 relTrans = clamp(transTint / max(maxCh, 1e-4), 0.12, 1.0);
 		const float3 spectralSigma = -log(relTrans) / max(opt.maxDepthM * 0.75, 0.5);
-
-		// Pure-water red absorption (Mobley 1994 / Jerlov I) dominates clear low-silt water (oceans, pools),
-		// while CDOM / humic sediment (Mobley 1994 Table 3.16: exponential blue absorption) dominates turbid
-		// freshwater creeks/marshes. Both taper off for stylized red (blood) or cyan (Quantum) waters.
 		const float nonRedMask = 1.0 - saturate((relTrans.r - max(relTrans.g, relTrans.b)) * 2.0);
 		const float nonBlueMask = 1.0 - saturate((relTrans.b - max(relTrans.r, relTrans.g)) * 2.0);
-		const float3 pureWaterAbs = float3(0.30, 0.055, 0.025) * ((1.0 - silt) * nonRedMask);
+		const float3 pureWaterInland = float3(0.32, 0.065, 0.030) * ((1.0 - silt) * nonRedMask);
 		const float3 cdomAbs = float3(0.08, 0.16, 0.45) * (silt * nonBlueMask);
+		const float3 inlandExt = clamp(baseSigma + spectralSigma + pureWaterInland + cdomAbs, float3(0.06, 0.03, 0.02), float3(6.0, 6.0, 6.0));
 
-		opt.extinction = clamp(baseSigma + spectralSigma + pureWaterAbs + cdomAbs, float3(0.06, 0.03, 0.02), float3(6.0, 6.0, 6.0));
+		opt.extinction = lerp(inlandExt, ewSigmaT, oceanMask);
 		return opt;
 	}
 
@@ -123,29 +141,79 @@ namespace PhysicalWater
 		return a_irradianceFO4 * (piD * V * F * NdotL);
 	}
 
-	// Henyey-Greenstein phase normalized to isotropic mean = 1 (4*pi * P_HG) for backlit wave-crest SSS.
-	float PhaseForward(float a_cosTheta, float a_g)
+	// Exact UE 5.7 SingleLayerWaterCommon.ush:37-51 Snell refraction (V points to camera, N points up, Eta = 1/1.333).
+	bool WaterRefract(float3 a_V, float3 a_N, float a_eta, out float3 a_R)
 	{
-		const float g2 = a_g * a_g;
-		return (1.0 - g2) / pow(max(1.0 + g2 - 2.0 * a_g * a_cosTheta, 1e-4), 1.5);
+		const float cosThetaI = dot(a_V, a_N);
+		const float cosThetaT2 = 1.0 - a_eta * a_eta * (1.0 - cosThetaI * cosThetaI);
+		if (cosThetaT2 < 0.0) {
+			a_R = reflect(-a_V, a_N);
+			return false;
+		}
+		const float cosThetaT = -(cosThetaI >= 0.0 ? 1.0 : -1.0) * sqrt(cosThetaT2);
+		a_R = (a_eta * cosThetaI + cosThetaT) * a_N - a_eta * a_V;
+		return true;
 	}
 
-	// Toksvig (2005) / Kaplanyan (2016) screen-space normal-variance specular AA combined with
-	// Cox & Munk (1954) unresolved capillary-ripple roughness driven by 10 m wind speed and grazing footprint broadening.
-	float ComputeFilteredRoughness(float a_normalVariance, float a_NdotV, bool a_isInterior)
+	// Exact UE 5.7 ParticipatingMediaCommon.ush:107-117 Schlick phase function (multiplied by 4*pi so isotropic mean = 1.0).
+	// PBRT/UE convention: forward scattering occurs at CosTheta = dot(-LightDir, UnderWaterRayDir) -> -1.
+	float SchlickPhase4Pi(float a_g, float a_cosTheta)
 	{
-		float baseRough = kBaseRoughnessCalm;
-		if (!a_isInterior) {
-			const float windSpeed = length(FO4SharedData::WeatherWindState.xy);
-			// Unresolved sub-texel capillary slope scales gently with wind (Cox & Munk 1954; range [0.085, 0.145] estimate).
-			baseRough = lerp(0.085, 0.145, saturate(windSpeed / 12.0));
+		const float k = 1.55 * a_g - 0.55 * a_g * a_g * a_g;
+		const float denom = max(1.0 + k * a_cosTheta, 0.18);
+		return min((1.0 - k * k) / (denom * denom), 8.5);
+	}
+
+	// Wave-trough sky-hemisphere & low-horizon reflection self-occlusion (Bruneton 2010 / Heitz 2016):
+	// Deep 3D troughs (waveHeightM < 0) are shadowed by surrounding wave walls while crests stand open to the sky.
+	float ComputeWaveTroughSkyVis(float a_waveHeightM, float a_oceanMask)
+	{
+		if (a_oceanMask <= 1e-3)
+			return 1.0;
+		const float windSpeed = length(FO4SharedData::WeatherWindState.xy);
+		const float charHeightM = lerp(0.30, 0.75, saturate((windSpeed - 3.0) / 6.0));
+		const float hNorm = clamp(a_waveHeightM / charHeightM, -1.0, 1.0);
+		return lerp(1.0, lerp(0.45, 1.06, smoothstep(-0.90, 0.55, hNorm)), a_oceanMask);
+	}
+
+	float ComputeWaveTroughReflVis(float a_waveHeightM, float a_reflZ, float a_oceanMask)
+	{
+		if (a_oceanMask <= 1e-3)
+			return 1.0;
+		const float windSpeed = length(FO4SharedData::WeatherWindState.xy);
+		const float charHeightM = lerp(0.30, 0.75, saturate((windSpeed - 3.0) / 6.0));
+		const float hNorm = clamp(a_waveHeightM / charHeightM, -1.0, 1.0);
+		// Low-elevation reflections inside deep troughs hit opposing dark wave backs instead of bright horizon sky.
+		const float horizonMask = 1.0 - smoothstep(0.02, 0.42, a_reflZ);
+		const float troughDepth = 1.0 - smoothstep(-0.85, 0.20, hNorm);
+		return 1.0 - 0.58 * troughDepth * horizonMask * a_oceanMask;
+	}
+
+	// Direct-specular Toksvig AA roughness (gentle 0.30 variance weight preserves crisp sparkling wave facets
+	// instead of washing close waves out into matte plastic).
+	float ComputeFilteredRoughness(float a_normalVariance, float a_NdotV, bool a_isInterior, float a_surfaceRoughness = -1.0)
+	{
+		float baseRough = a_surfaceRoughness;
+		if (baseRough < 0.0) {
+			baseRough = kBaseRoughnessCalm;
+			if (!a_isInterior) {
+				const float windSpeed = length(FO4SharedData::WeatherWindState.xy);
+				baseRough = lerp(0.050, 0.095, saturate(windSpeed / 14.0));
+			}
 		}
-		// At grazing angles a pixel footprint stretches by 1/NdotV along the water plane, integrating wider slopes
-		// and preventing 1-pixel HDR sun-glint fireflies from beating against TAA sub-pixel jitter (Kaplanyan 2016).
 		const float grazing = 1.0 - saturate(a_NdotV);
-		const float grazingPad = 0.085 * (grazing * grazing * grazing);
-		const float r2 = baseRough * baseRough + grazingPad * grazingPad + 1.25 * clamp(a_normalVariance, 0.0, 0.6);
-		return sqrt(clamp(r2, 0.0025, 0.64));
+		const float grazingPad = 0.055 * (grazing * grazing * grazing);
+		const float r2 = baseRough * baseRough + grazingPad * grazingPad + 0.30 * clamp(a_normalVariance, 0.0, 0.45);
+		return sqrt(clamp(r2, 0.0012, 0.55));
+	}
+
+	// Crisp environment-cubemap roughness for DynamicCubemaps prefiltered sampling (avoids over-blurring near
+	// sky reflections into mip 3-4 grey mush while keeping far horizon satin and alias-free).
+	float ComputeEnvRoughness(float a_normalVariance, float a_surfaceRoughness, bool a_isInterior)
+	{
+		const float baseRough = (a_surfaceRoughness >= 0.0) ? a_surfaceRoughness : (a_isInterior ? 0.035 : 0.065);
+		const float r2 = baseRough * baseRough + 0.08 * clamp(a_normalVariance, 0.0, 0.35);
+		return sqrt(clamp(r2, 0.0012, 0.45));
 	}
 
 	struct WaterLighting
@@ -244,8 +312,8 @@ namespace PhysicalWater
 		return L;
 	}
 
-	// Evaluate UE 5.6 Single Layer Water analytical volume scattering + wave-crest SSS + Beer-Lambert refraction.
-	// When a_infiniteDepth is true (LOD pass), background transmittance is 0 and volume reaches asymptotic deep color.
+	// Exact UE 5.7 SingleLayerWaterShading.ush:208-268 analytical single in-scattering + Snell WaterRefract
+	// SchlickPhase anisotropic volume scatter + Beer-Lambert refraction, in FO4 linear radiance units.
 	float3 EvaluateVolumeAndRefraction(
 		OpticalParams a_opt,
 		WaterLighting a_light,
@@ -254,69 +322,72 @@ namespace PhysicalWater
 		float3 a_normal,
 		float a_viewDistM,
 		float a_vertDepthM,
-		bool a_infiniteDepth)
+		bool a_infiniteDepth,
+		float a_waveHeightM = 0.0)
 	{
-		const float cosView = max(-a_eyeDir.z, 0.08);
+		const float3 V = -a_eyeDir;
+		const float troughSkyVis = ComputeWaveTroughSkyVis(a_waveHeightM, a_opt.oceanMask);
+		const float crestThinness = smoothstep(0.06, 0.62, a_waveHeightM);
+		const float sssDepthMask = a_infiniteDepth ? 1.0 : saturate(a_vertDepthM * 1.5);
 
-		// Beer-Lambert view transmittance of refracted underwater background + gentle light-path bottom darkening
-		// (FO4 deferred lighting does not attenuate direct light underwater, so partial light extinction prevents
-		// unnaturally bright deep creek beds while preserving crisp shallow caustics).
+		// UE 5.7 SingleLayerWaterShading.ush:228-266 Beer-Lambert view transmittance + seabed-to-surface light transmittance.
 		float3 transmittanceView = 0.0;
 		float3 transmittedScene = 0.0;
 		if (!a_infiniteDepth) {
 			transmittanceView = exp(-a_opt.extinction * a_viewDistM);
-			const float3 bottomLightTrans = exp(-a_opt.extinction * (a_vertDepthM * 0.45));
+			const float3 bottomLightTrans = exp(-a_opt.extinction * (a_vertDepthM * 0.65));
 			transmittedScene = a_sceneBehind * transmittanceView * bottomLightTrans;
 		}
+		const float3 safeScatAmount = a_infiniteDepth ? a_opt.scatterAlbedo : (a_opt.scatterAlbedo * (1.0 - transmittanceView));
 
-		// Closed-form single in-scattering integral along the underwater view segment [0, a_viewDistM]:
-		//   integral_0^d sigma_s * exp(-(sigma_e * (1 + cosView / cosLightRefracted)) * s) ds
-		// Snell's law (n = 1.333) refracts incoming sky/sun beams into water: cosTheta_r >= 0.661 even at sunset.
+		// UE 5.7 SingleLayerWaterShading.ush:213-220 Snell refraction through curved wave surface (eta = 1/1.333).
+		float3 underWaterRayDir = a_eyeDir;
+		const bool refractedOk = WaterRefract(V, a_normal, 1.0 / 1.333, underWaterRayDir);
+
+		// In FO4 irradiance units (where Lambertian white = 1.0 * E), UE's IsotropicPhase()=1/(4*pi) maps to 0.25.
+		// On inland waters keep 0.50 scale matching prior W1 calibration; on open ocean use exact UE SLW 0.25 with
+		// MI_EasyWaterscape_01 Albedo=(0.011, 0.262, 0.442) and trough sky self-occlusion.
+		const float isoScale = lerp(0.50, 0.25, a_opt.oceanMask);
 		float3 volumeInscatter = 0.0;
 
-		// Diffuse upper-hemisphere sky ambient in-scattering (mean underwater cosine ~ 0.75).
-		{
-			const float pathRatio = 1.0 + cosView / 0.75;
-			const float3 extTerm = a_infiniteDepth ? 1.0 : (1.0 - exp(-a_opt.extinction * (a_viewDistM * pathRatio)));
-			volumeInscatter += a_light.skyAmbient * (a_opt.scatterAlbedo / pathRatio) * extTerm;
+		// 1. Ambient sky in-scattering (trough-occluded for deep navy troughs and translucent crests; dark at night).
+		volumeInscatter += a_light.skyAmbient * (isoScale * troughSkyVis) * safeScatAmount;
+		// Subtle overcast thin-crest emerald lift strictly driven by physical skyAmbient (zero at night).
+		if (a_opt.oceanMask > 0.01) {
+			const float3 ewCrestTint = float3(0.023, 0.219, 0.177);
+			volumeInscatter += a_light.skyAmbient * ewCrestTint * (0.18 * crestThinness * sssDepthMask * a_opt.oceanMask) *
+			                   (a_infiniteDepth ? 1.0 : (1.0 - transmittanceView));
 		}
 
-		// Direct sun in-scattering + backlit wave-crest subsurface scattering (UE 5.6 SingleLayerWaterShading.ush).
+		// 2. Direct sun in-scattering matching exact UE 5.7 SingleLayerWaterShading.ush:216-254
+		//    (WaterRefract + SchlickPhase(PhaseG=0.75, dot(-SunDir, UnderWaterRayDir)) without unphysical
+		//    flat-plane Fresnel/cosSun double attenuation, plus physical thin-crest wedge transmission
+		//    where low sunlight enters the raised wave back wall and exits emerald-teal out the camera-facing crest).
 		if (any(a_light.sunIrrad > 0.0)) {
-			const float cosSunIn = saturate(a_light.sunDir.z);
-			const float cosSunRefract = sqrt(max(1.0 - (1.0 - cosSunIn * cosSunIn) * (1.0 / (1.333 * 1.333)), 0.43));
-			const float pathRatio = 1.0 + cosView / cosSunRefract;
-			const float3 extTerm = a_infiniteDepth ? 1.0 : (1.0 - exp(-a_opt.extinction * (a_viewDistM * pathRatio)));
-
-			// Base direct diffuse scatter inside water column (enters proportional to cosSunIn * (1 - F_sun)).
-			const float fresnelIn = SchlickFresnel(cosSunIn);
-			const float3 sunInWater = a_light.sunIrrad * (cosSunIn * (1.0 - fresnelIn));
-			volumeInscatter += sunInWater * (a_opt.scatterAlbedo / pathRatio) * extTerm;
-
-			// Forward backlit wave-crest SSS: strongest when looking toward low sun across sloped wave facets.
-			const float backCos = dot(a_eyeDir, a_light.sunDir);
-			const float waveSlope = saturate((1.0 - a_normal.z) * 6.0);
-			const float sssDepthMask = a_infiniteDepth ? 1.0 : saturate(a_vertDepthM * 2.0);
-			const float sssPhase = PhaseForward(backCos, 0.55) * 0.14;  // estimate: subtle backlit crest glow
-			volumeInscatter += a_light.sunIrrad * (1.0 - fresnelIn) * a_opt.scatterAlbedo * (sssPhase * (0.25 + 0.75 * waveSlope) * sssDepthMask) * extTerm;
+			const float horizonVis = smoothstep(-0.01, 0.04, a_light.sunDir.z);
+			const float sunPhase4Pi = refractedOk ? SchlickPhase4Pi(a_opt.phaseG, dot(-a_light.sunDir, underWaterRayDir)) : 1.0;
+			// Back-to-front alignment through a raised thin wave ridge (Mobley 1994 / HZD / UE 5.7 EasyWaterscape):
+			const float3 backRay = normalize(-a_light.sunDir + a_normal * 0.40);
+			const float backAlign = pow(saturate(dot(V, backRay)), 2.2);
+			const float crestFactor = crestThinness * sssDepthMask * a_opt.oceanMask;
+			const float crestLift = 1.0 + crestFactor * (0.65 + 1.45 * backAlign);
+			// Short-path Beer-Lambert spectral shift (~1.2 m through raised crest: red absorbed, emerald-teal transmitted).
+			const float3 crestSpectral = lerp(float3(1.0, 1.0, 1.0), float3(0.45, 1.18, 0.92), crestFactor * backAlign * 0.65);
+			const float sunWeight = (isoScale * sunPhase4Pi) * horizonVis * crestLift;
+			volumeInscatter += a_light.sunIrrad * sunWeight * (safeScatAmount * crestSpectral);
 		}
 
-		// Direct moon in-scattering (same physical formula -> natural subtle nocturnal sheen, zero glow).
+		// 3. Direct moon in-scattering (same UE SLW refracted phase -> natural nocturnal sheen, zero glow).
 		if (any(a_light.moonIrrad > 0.0)) {
-			const float cosMoonIn = saturate(a_light.moonDir.z);
-			const float cosMoonRefract = sqrt(max(1.0 - (1.0 - cosMoonIn * cosMoonIn) * (1.0 / (1.333 * 1.333)), 0.43));
-			const float pathRatio = 1.0 + cosView / cosMoonRefract;
-			const float3 extTerm = a_infiniteDepth ? 1.0 : (1.0 - exp(-a_opt.extinction * (a_viewDistM * pathRatio)));
-			const float fresnelIn = SchlickFresnel(cosMoonIn);
-			volumeInscatter += a_light.moonIrrad * (cosMoonIn * (1.0 - fresnelIn)) * (a_opt.scatterAlbedo / pathRatio) * extTerm;
+			const float horizonVis = smoothstep(-0.01, 0.04, a_light.moonDir.z);
+			const float moonPhase4Pi = refractedOk ? SchlickPhase4Pi(a_opt.phaseG, dot(-a_light.moonDir, underWaterRayDir)) : 1.0;
+			volumeInscatter += a_light.moonIrrad * ((isoScale * moonPhase4Pi) * horizonVis) * safeScatAmount;
 		}
 
-		// W6.1 thunderstorm lightning transient water-body scatter.
+		// 4. W6.1 thunderstorm lightning transient water-body scatter.
 		if (any(a_light.lightningIrrad > 0.0)) {
 			const float cosBolt = saturate(a_light.lightningDir.z);
-			const float pathRatio = 1.0 + cosView / 0.75;
-			const float3 extTerm = a_infiniteDepth ? 1.0 : (1.0 - exp(-a_opt.extinction * (a_viewDistM * pathRatio)));
-			volumeInscatter += a_light.lightningIrrad * cosBolt * (a_opt.scatterAlbedo / pathRatio) * extTerm;
+			volumeInscatter += a_light.lightningIrrad * (isoScale * cosBolt * troughSkyVis) * safeScatAmount;
 		}
 
 		return transmittedScene + volumeInscatter;

@@ -253,6 +253,28 @@ TextureCube<float3> CubeMapTex : register(t32);
 #	if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
 #		include "FO4/WaterEffects/PhysicalWater.hlsli"
 #		include "FO4/WaterEffects/WaterWaves.hlsli"
+#		if defined(FO4_ATMOSPHERE_FOG)
+// Bound by Atmosphere for kBsWater (kAtmosphereCloudSlot t99); holds premultiplied 3D volumetric clouds & lightning
+// with zero LOD buildings/trees/terrain cutouts.
+TextureCube<float4> AtmosphereCloudCube : register(t99);
+
+// Pure physical sky + overcast deck + analytic sky fog + volumetric cloud cube along world reflectionDirection
+// (single physical model shared with Atmosphere::Dome in Sky.hlsli).
+float3 evaluatePureAtmosphereSky(float3 reflectionDirection, out float authoredShare)
+{
+	float3 skyDir = normalize(float3(reflectionDirection.xy, max(reflectionDirection.z, 0.01)));
+	const Atmosphere::Frame atmoF = Atmosphere::CurrentFrame();
+	authoredShare = atmoF.authoredShare;
+	float3 atmoClear = Atmosphere::ClearSkyRadiance(skyDir);
+	float3 atmoPhysical = atmoF.deckShare > 0.0 ? Atmosphere::DeckSky(AtmosphereTransmittance, LinearSampler, Atmosphere::Current(), atmoF, skyDir, atmoClear, Atmosphere::LoadDeckUnder(AtmosphereAmbient)) : atmoClear;
+	float atmoFogT;
+	float3 atmoFogInscatter;
+	Atmosphere::SkyFogTo(skyDir, 0.0, false, 1e9, atmoFogT, atmoFogInscatter);
+	float3 pureSky = atmoPhysical * atmoFogT + atmoFogInscatter;
+	const float4 atmoCloud = AtmosphereCloudCube.SampleLevel(LinearSampler, skyDir, 0);
+	return pureSky * (1.0 - atmoCloud.a) + atmoCloud.rgb;
+}
+#		endif
 #	endif
 
 // FO4: live water-only bias tames ripple normal aliasing under TAA.
@@ -669,10 +691,25 @@ float3 surfaceColor(
 	float3 reflectionDirection,
 	float cameraDistance,
 	float distanceFactor,
-	float skylightingSpecular)
+	float skylightingSpecular
+#	if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
+	,
+	float envRoughness = 0.0
+#	endif
+)
 {
 	float3 color = lerp(perMaterial[3].xyz, perMaterial[4].xyz, saturate(slope + 0.75));
 	color = lerp(color, perMaterial[5].xyz, saturate(slope * 1.9 + 0.35));
+#	if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE) && defined(FO4_ATMOSPHERE_FOG)
+	bool hasPureAtmosphereSky = false;
+	float pureSkyAuthoredShare = 1.0;
+	float3 pureAtmosphereSky = 0.0;
+	if (PhysicalWater::IsEnabled() && !SharedData::InInterior && !SharedData::HideSky && Atmosphere::Active()) {
+		pureAtmosphereSky = evaluatePureAtmosphereSky(reflectionDirection, pureSkyAuthoredShare);
+		hasPureAtmosphereSky = (pureSkyAuthoredShare < 0.99);
+		color = lerp(pureAtmosphereSky, color, pureSkyAuthoredShare);
+	}
+#	endif
 #	if defined(REFLECTIONS) || defined(DYNAMIC_CUBEMAPS)
 #		ifdef DYNAMIC_CUBEMAPS
 	[branch] if (DynamicCubemaps::IsUsable())
@@ -681,8 +718,11 @@ float3 surfaceColor(
 		// FO4: without a fresh engine cube the sky gradient stays the far reflection.
 		uint engineWidth, engineHeight;
 		CubeMapTex.GetDimensions(engineWidth, engineHeight);
-		if (engineWidth != 0)
+		bool hasCleanEngineCube = (engineWidth != 0);
+		if (hasCleanEngineCube)
 			color = CubeMapTex.SampleLevel(sampler3, reflectionDirection, 0).xyz;
+#			else
+		bool hasCleanEngineCube = false;
 #			endif
 
 		// FO4: eyeVector.w is per-vertex; callers pass the pixel's distance.
@@ -695,21 +735,62 @@ float3 surfaceColor(
 		reflectionAmount = 0.0;
 #			endif
 
+		float envMip = 0.0;
+#			if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
+		// Both CubeMapTex (t32, engine_cube_lod=true 1024x1024) and DynamicCubemaps::EnvReflectionsTexture mips 0-2
+		// render unfiltered FO4 LOD buildings, islands, and dark LOD trees along the horizon band, stamping sharp
+		// black/orange cutouts onto undulating ocean waves.
+		// On outdoor physical water, sample the pure physical Atmosphere sky + deck + AtmosphereCloudCube directly
+		// for crisp near swells (zero LOD/terrain cutouts) and blend smoothly into high-mip (>= 4.5) prefiltered
+		// DynamicCubemaps for rough wind-gusts, distant satin horizon, and kept-layer authored weathers.
+		bool usePureSkyReflection = false;
+		float pureSkyRoughBlend = 0.0;
+		if (PhysicalWater::IsEnabled()) {
+			uint dcW = 0u, dcH = 0u, dcLevels = 1u;
+			DynamicCubemaps::EnvReflectionsTexture.GetDimensions(0u, dcW, dcH, dcLevels);
+			float lastMip = max(float(dcLevels) - 1.0, 0.0);
+			envMip = clamp(envRoughness * lastMip, 0.0, max(lastMip - 1.0, 0.0));
+			if (!SharedData::InInterior && !SharedData::HideSky) {
+				envMip = clamp(max(envMip, 4.5), 0.0, max(lastMip - 1.0, 0.0));
+#				if defined(FO4_ATMOSPHERE_FOG)
+				if (hasPureAtmosphereSky) {
+					usePureSkyReflection = true;
+					pureSkyRoughBlend = max(smoothstep(0.08, 0.36, envRoughness), pureSkyAuthoredShare);
+				}
+#				endif
+			}
+			reflectionAmount = 0.0;
+		}
+#			endif
+
 		float3 dynamicCubemap;
 		if (SharedData::InInterior) {
-			dynamicCubemap = DynamicCubemaps::EnvTexture.SampleLevel(sampler3, reflectionDirection, 0).xyz;
+			dynamicCubemap = DynamicCubemaps::EnvTexture.SampleLevel(sampler3, reflectionDirection, envMip).xyz;
 		} else {
 			float3 specularIrradiance = 0.0;
 			if (skylightingSpecular < 1.0)
-				specularIrradiance = DynamicCubemaps::EnvTexture.SampleLevel(sampler3, reflectionDirection, 0).xyz;
+				specularIrradiance = DynamicCubemaps::EnvTexture.SampleLevel(sampler3, reflectionDirection, envMip).xyz;
 
 			float3 specularIrradianceReflections = 0.0;
 			if (skylightingSpecular > 0.0) {
-				specularIrradianceReflections = DynamicCubemaps::EnvReflectionsTexture.SampleLevel(sampler3, reflectionDirection, 0).xyz;
-				// FO4: only the unfloored sky-visible lobe fades to the engine cube.
-				float minVisibility = SharedData::skylightingSettings.MinSpecularVisibility;
-				float skyVisibility = minVisibility < 1.0 ? saturate((skylightingSpecular - minVisibility) / (1.0 - minVisibility)) : 1.0;
-				specularIrradianceReflections = lerp(specularIrradianceReflections, color, reflectionAmount * skyVisibility);
+				specularIrradianceReflections = DynamicCubemaps::EnvReflectionsTexture.SampleLevel(sampler3, reflectionDirection, envMip).xyz;
+#			if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
+#				if defined(FO4_ATMOSPHERE_FOG)
+				if (usePureSkyReflection) {
+					// Pure physical Atmosphere sky + 3D clouds for glossy swells -> soft high-mip EnvReflections for rough gusts/horizon.
+					specularIrradianceReflections = lerp(pureAtmosphereSky, specularIrradianceReflections, pureSkyRoughBlend);
+				} else
+#				endif
+					if (PhysicalWater::IsEnabled()) {
+					// Fallback when Atmosphere is inactive or authoredShare == 1: stay strictly on smooth high-mip EnvReflections.
+				} else
+#			endif
+				{
+					// FO4: only the unfloored sky-visible lobe fades to the engine cube.
+					float minVisibility = SharedData::skylightingSettings.MinSpecularVisibility;
+					float skyVisibility = minVisibility < 1.0 ? saturate((skylightingSpecular - minVisibility) / (1.0 - minVisibility)) : 1.0;
+					specularIrradianceReflections = lerp(specularIrradianceReflections, color, reflectionAmount * skyVisibility);
+				}
 			}
 
 			dynamicCubemap = ColorManagement::SceneColor::LerpInLinear(specularIrradiance, specularIrradianceReflections, skylightingSpecular);
@@ -729,8 +810,16 @@ float3 surfaceColor(
 		return color;
 #				else
 		float4 ssrWater = ScreenSpaceReflections::SampleWater(screenUv, sampler10);
-		float ssrWeight = saturate(ssrWater.a * distanceFactor);
-		return color * (1.0 - ssrWeight) + max(0.0, ssrWater.rgb) * distanceFactor;
+		float ssrFactor = distanceFactor;
+#					if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
+		if (PhysicalWater::IsEnabled()) {
+			// Fade deterministic mirror water SSR cleanly into prefiltered sky/env reflection
+			// across rough wind-gusts and distant satin water (matches UE5 GetRoughnessFade).
+			ssrFactor *= (1.0 - smoothstep(0.06, 0.24, envRoughness));
+		}
+#					endif
+		float ssrWeight = saturate(ssrWater.a * ssrFactor);
+		return color * (1.0 - ssrWeight) + max(0.0, ssrWater.rgb) * ssrFactor;
 #				endif
 	}
 #			endif
@@ -858,11 +947,13 @@ float4 main(PS_INPUT input) : SV_Target0
 #		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
 	float2 lodDdxRel = ddx(input.eyeVector.xy);
 	float2 lodDdyRel = ddy(input.eyeVector.xy);
+	float lodSurfaceRoughness = -1.0;
 	[branch] if (WaterWaves::IsEnabled())
 	{
-		normal = WaterWaves::ComputeNormal(
+		WaterWaves::ComputeSurface(
 			sampler4, input.eyeVector.xy, PosAdjust.xy, lodDdxRel, lodDdyRel,
-			length(input.eyeVector.xyz) * WaterWaves::kUnitsToMeters, perMaterial[10].w, 0.0, -1.0, 0.0, 0.0, false, true, false);
+			length(input.eyeVector.xyz) * WaterWaves::kUnitsToMeters, perMaterial[10].w, 0.0, -1.0, 0.0, 0.0, false, true, false,
+			normal, lodSurfaceRoughness);
 	}
 	float3 lodNormalDdx = ddx(normal);
 	float3 lodNormalDdy = ddy(normal);
@@ -891,24 +982,38 @@ float4 main(PS_INPUT input) : SV_Target0
 	float3 lighting = specular * perMaterial[1].w + ambient;
 
 	float3 eyeDirection = normalize(input.eyeVector.xyz);
+#		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
+	if (PhysicalWater::IsEnabled()) {
+		float3 lodV = -eyeDirection;
+		float lodNdotV = dot(normal, lodV);
+		if (lodNdotV < 0.04) {
+			normal = normalize(normal + lodV * (0.04 - lodNdotV));
+		}
+	}
+#		endif
 	float3 reflectionDirection = reflect(eyeDirection, normal);
 #		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
-	// Multi-bounce wave reflection guard (UE 5.6 Water / RDR2): grazing wave backs whose reflected ray dips below
-	// the horizon bounce off the adjacent wave into the lower sky rather than sampling the brown ground cubemap.
-	if (PhysicalWater::IsEnabled()) {
-		reflectionDirection = normalize(float3(reflectionDirection.xy, max(abs(reflectionDirection.z), 0.02)));
+	// W2.5: Monotonic above-horizon reflection lift (replaces old abs(R.z) V-fold that drew dark horizon rings).
+	if (PhysicalWater::IsEnabled() && reflectionDirection.z < 0.025) {
+		reflectionDirection = normalize(float3(reflectionDirection.xy, 0.025 + 0.10 * saturate(-reflectionDirection.z)));
 	}
+	float lodRoughness = PhysicalWater::ComputeFilteredRoughness(lodNormalVariance, saturate(dot(normal, -eyeDirection)), false, lodSurfaceRoughness);
+	float lodEnvRoughness = PhysicalWater::ComputeEnvRoughness(lodNormalVariance, lodSurfaceRoughness, false);
 #		endif
 	float slope = reflectionDirection.z;
 	float skylightingSpec = skylightingSpecularVisibility(input.eyeVector.xyz, normal, eyeDirection);
+#		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
+	float3 envReflection = surfaceColor(slope, input.screenPosition.xy * perGeometry[0].xy, eyeDirection, normal, reflectionDirection, length(input.eyeVector.xyz), 0.0, skylightingSpec, lodEnvRoughness);
+#		else
 	float3 envReflection = surfaceColor(slope, input.screenPosition.xy * perGeometry[0].xy, eyeDirection, normal, reflectionDirection, length(input.eyeVector.xyz), 0.0, skylightingSpec);
+#		endif
 	float3 color = lerp(perMaterial[2].xyz, envReflection, perMaterial[2].w) + lighting;
 #		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
 	[branch] if (PhysicalWater::IsEnabled())
 	{
 		float3 V = -eyeDirection;
 		float NdotV = saturate(dot(normal, V));
-		float roughness = PhysicalWater::ComputeFilteredRoughness(lodNormalVariance, NdotV, false);
+		float roughness = lodRoughness;
 		float envFresnel = PhysicalWater::EvalEnvFresnel(roughness, NdotV);
 
 		float3 fallbackLightDirVS = WATER_PER_GEOMETRY(2).xyz;
@@ -919,7 +1024,7 @@ float4 main(PS_INPUT input) : SV_Target0
 		float3 fallbackLightColor = WATER_PER_GEOMETRY(2).w * WATER_PER_GEOMETRY(3).xyz;
 
 		PhysicalWater::OpticalParams opt = PhysicalWater::DeriveOpticalParams(
-			perMaterial[0].xyz, perMaterial[1].xyz, perMaterial[6].w, perMaterial[10].w);
+			perMaterial[0].xyz, perMaterial[1].xyz, perMaterial[6].w, perMaterial[10].w, false);
 		PhysicalWater::WaterLighting wl = PhysicalWater::GatherLighting(
 			input.eyeVector.xyz, normal, fallbackLightDirWS, fallbackLightColor, waterSunShadow, skylightingSpec, false);
 
@@ -1067,6 +1172,16 @@ PS_OUTPUT_SSLR main(PS_INPUT input)
 #		ifdef BSWATER_RAY_SURFACE
 	float3 eyeDirection = normalize(input.eyeVector.xyz);
 	float fade = saturate((input.eyeVector.w - 8192.0) / (perMaterial[10].x - 8192.0));
+#			if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
+#				if !defined(OG)
+	float2 ssrWavePosRel = input.worldPosition.xy;
+#				else
+	float2 ssrWavePosRel = input.eyeVector.xy;
+#				endif
+	// Evaluate screen-space Lagrangian derivatives before clip() so quad helper lanes stay valid.
+	float2 ssrDdxRel = ddx(ssrWavePosRel);
+	float2 ssrDdyRel = ddy(ssrWavePosRel);
+#			endif
 #		endif
 
 #		ifdef SPECULAR
@@ -1125,13 +1240,40 @@ PS_OUTPUT_SSLR main(PS_INPUT input)
 #						else
 			bool ssrInterior = false;
 #						endif
-			ssrNormal = WaterWaves::ComputeNormal(
-				sampler4, input.eyeVector.xy, PosAdjust.xy, 0.0, 0.0,
-				length(input.eyeVector.xyz) * WaterWaves::kUnitsToMeters, perMaterial[10].w, 0.0, -1.0, 0.0, 0.0, ssrInterior, false, true);
+			float ssrDistM = length(input.eyeVector.xyz) * WaterWaves::kUnitsToMeters;
+			if (PhysicalWater::IsEnabled()) {
+				// Align SSR trace normal 1:1 with BSWATER_SURFACE shading normal (matches UE 5.7 SingleLayerWaterComposite)
+				// so 3D wave slopes never trace flattened horizontal rays into distant trees/shores.
+				float3 ssrBehind = -eyeDirection * length(sceneDepthPosition(screenUv));
+				float ssrPlaneDist = dot(ssrBehind, perTechnique[4].xyz);
+				float ssrSubmersion = 1.0 - perTechnique[4].w / ssrPlaneDist;
+				float ssrVertDepthM = max(ssrSubmersion * abs(ssrPlaneDist) * WaterWaves::kUnitsToMeters, 0.0);
+				float ssrShore = saturate(1.0 - ssrSubmersion * abs(ssrPlaneDist) / perMaterial[10].w);
+				ssrNormal = WaterWaves::ComputeNormal(
+					sampler4, ssrWavePosRel, PosAdjust.xy, ssrDdxRel, ssrDdyRel,
+					ssrDistM, perMaterial[10].w, ssrShore, ssrVertDepthM, 0.0, 0.0, ssrInterior, false, false);
 #						ifdef WADING
-			ssrNormal = displacedNormal(input.displacement.xy, ssrNormal);
+				ssrNormal = displacedNormal(input.displacement.xy, ssrNormal);
 #						endif
-			ssrNormal = normalize(lerp(float3(0.0, 0.0, 1.0), ssrNormal, 0.45));
+				float ssrShoreDamp = saturate(ssrVertDepthM / 0.08);
+				ssrNormal = normalize(lerp(float3(0.0, 0.0, 1.0), ssrNormal, ssrShoreDamp));
+				float ssrNdotV = dot(ssrNormal, -eyeDirection);
+				if (ssrNdotV < 0.04) {
+					ssrNormal = normalize(ssrNormal + (-eyeDirection) * (0.04 - ssrNdotV));
+				}
+			} else {
+				ssrNormal = WaterWaves::ComputeNormal(
+					sampler4, ssrWavePosRel, PosAdjust.xy, 0.0, 0.0,
+					ssrDistM, perMaterial[10].w, 0.0, -1.0, 0.0, 0.0, ssrInterior, false, true);
+#						ifdef WADING
+				ssrNormal = displacedNormal(input.displacement.xy, ssrNormal);
+#						endif
+				ssrNormal = normalize(lerp(float3(0.0, 0.0, 1.0), ssrNormal, 0.36));
+				float ssrNdotV = dot(ssrNormal, -eyeDirection);
+				if (ssrNdotV < 0.06) {
+					ssrNormal = normalize(ssrNormal + (-eyeDirection) * (0.06 - ssrNdotV));
+				}
+			}
 		}
 		else
 #					endif
@@ -1282,7 +1424,16 @@ float4 main(PS_INPUT input) : SV_Target0
 #		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
 	float2 surfDdxRel = ddx(input.eyeVector.xy);
 	float2 surfDdyRel = ddy(input.eyeVector.xy);
+#			if !defined(OG)
+	// Undisplaced Lagrangian grid coordinate preserved by DS_Main in WPosition (matches EasyWaterscape WPT_ExcludeAllShaderOffsets).
+	float2 surfWavePosRel = input.worldPosition.xy;
+#			else
+	float2 surfWavePosRel = input.eyeVector.xy;
+#			endif
+	float2 surfWaveDdxRel = ddx(surfWavePosRel);
+	float2 surfWaveDdyRel = ddy(surfWavePosRel);
 	float3 normal;
+	float surfBaseRoughness = -1.0;
 	[branch] if (WaterWaves::IsEnabled() || WaterWaves::IsFlowEnabled())
 	{
 #			ifdef INTERIOR
@@ -1303,9 +1454,10 @@ float4 main(PS_INPUT input) : SV_Target0
 #			else
 		float localVertDepthM = max((1.0 - shoreAlpha) * perMaterial[10].w * WaterWaves::kUnitsToMeters, 0.0);
 #			endif
-		normal = WaterWaves::ComputeNormal(
-			sampler4, input.eyeVector.xy, PosAdjust.xy, surfDdxRel, surfDdyRel,
-			surfDistM, perMaterial[10].w, shoreAlpha, localVertDepthM, obsGradWorld, obsProx, waveInterior, false, false);
+		WaterWaves::ComputeSurface(
+			sampler4, surfWavePosRel, PosAdjust.xy, surfWaveDdxRel, surfWaveDdyRel,
+			surfDistM, perMaterial[10].w, shoreAlpha, localVertDepthM, obsGradWorld, obsProx, waveInterior, false, false,
+			normal, surfBaseRoughness);
 #			ifdef WADING
 		normal = displacedNormal(input.displacement.xy, normal);
 #			endif
@@ -1335,20 +1487,37 @@ float4 main(PS_INPUT input) : SV_Target0
 	normal = normalize(lerp(float3(0.0, 0.0, 1.0), normal, strength));
 #		endif
 
+#		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE) && !defined(INTERIOR)
+	// W2.5: Grazing front-facing normal guard (UE5 / Filament) keeps steep wave backs strictly front-facing
+	// before computing reflection & Fresnel so dot(N, V) never collapses to 0.
+	if (PhysicalWater::IsEnabled()) {
+		float3 surfV = -eyeDirection;
+		float rawNdotV = dot(normal, surfV);
+		if (rawNdotV < 0.04) {
+			normal = normalize(normal + surfV * (0.04 - rawNdotV));
+		}
+	}
+#		endif
 	float grazing = 1.0 - saturate(dot(-eyeDirection, normal));
 	float fresnel = fresnelTerm(grazing);
 	float3 reflectionDirection = reflect(eyeDirection, normal);
 #		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE) && !defined(INTERIOR)
-	// Multi-bounce wave reflection guard (UE 5.6 Water / RDR2): prevents grazing wave backs from sampling the
-	// brown ground hemisphere of the environment cubemap.
-	if (PhysicalWater::IsEnabled()) {
-		reflectionDirection = normalize(float3(reflectionDirection.xy, max(abs(reflectionDirection.z), 0.02)));
+	// W2.5: Monotonic above-horizon reflection lift (eliminates the old abs(R.z) V-fold dark contour rings).
+	if (PhysicalWater::IsEnabled() && reflectionDirection.z < 0.025) {
+		reflectionDirection = normalize(float3(reflectionDirection.xy, 0.025 + 0.10 * saturate(-reflectionDirection.z)));
 	}
 #		endif
 	float slope = reflectionDirection.z;
 #		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
 	float cameraDistance = length(input.eyeVector.xyz);
 	float skylightingSpec = skylightingSpecularVisibility(input.eyeVector.xyz, normal, eyeDirection);
+#			ifdef INTERIOR
+	bool surfIsInterior = true;
+#			else
+	bool surfIsInterior = false;
+#			endif
+	float surfRoughness = PhysicalWater::ComputeFilteredRoughness(surfNormalVariance, saturate(dot(normal, -eyeDirection)), surfIsInterior, surfBaseRoughness);
+	float surfEnvRoughness = PhysicalWater::ComputeEnvRoughness(surfNormalVariance, surfBaseRoughness, surfIsInterior);
 	float3 water = surfaceColor(
 		slope,
 		screenUv,
@@ -1357,17 +1526,14 @@ float4 main(PS_INPUT input) : SV_Target0
 		reflectionDirection,
 		cameraDistance,
 		WaterDistanceBlendFactor(fade),
-		skylightingSpec);
+		skylightingSpec,
+		surfEnvRoughness);
 	[branch] if (PhysicalWater::IsEnabled())
 	{
 		float3 V = -eyeDirection;
 		float NdotV = saturate(dot(normal, V));
-#			ifdef INTERIOR
-		bool isInterior = true;
-#			else
-		bool isInterior = false;
-#			endif
-		float roughness = PhysicalWater::ComputeFilteredRoughness(surfNormalVariance, NdotV, isInterior);
+		bool isInterior = surfIsInterior;
+		float roughness = surfRoughness;
 		float envFresnel = PhysicalWater::EvalEnvFresnel(roughness, NdotV);
 
 		float viewDistUnits = 0.0;
@@ -1402,19 +1568,23 @@ float4 main(PS_INPUT input) : SV_Target0
 #			endif
 
 		PhysicalWater::OpticalParams opt = PhysicalWater::DeriveOpticalParams(
-			perMaterial[0].xyz, perMaterial[1].xyz, perMaterial[6].w, perMaterial[10].w);
+			perMaterial[0].xyz, perMaterial[1].xyz, perMaterial[6].w, perMaterial[10].w, isInterior);
 		PhysicalWater::WaterLighting wl = PhysicalWater::GatherLighting(
 			input.eyeVector.xyz, normal, fallbackLightDirWS, fallbackLightColor, surfaceShadow, skylightingSpec, isInterior);
 
+		float waveHeightM = WaterWaves::SampleWaveHeightM(
+			sampler4, surfWavePosRel, PosAdjust.xy, cameraDistance * PhysicalWater::kUnitsToMeters, perMaterial[10].w, vertDepthM, isInterior);
 		float3 waterBody = PhysicalWater::EvaluateVolumeAndRefraction(
-			opt, wl, sceneBehind, eyeDirection, normal, viewDistM, vertDepthM, false);
+			opt, wl, sceneBehind, eyeDirection, normal, viewDistM, vertDepthM, false, waveHeightM);
 
 		// Soft shoreline contact transition over the final ~6 cm depth (estimate) eliminates hard geometry cuts.
 		float shoreContact = saturate(vertDepthM / 0.06);
 		float surfaceFresnel = envFresnel * shoreContact;
+		// Wave-trough horizon reflection self-occlusion: deep troughs see dark opposing wave backs rather than bright sky.
+		float troughReflVis = PhysicalWater::ComputeWaveTroughReflVis(waveHeightM, reflectionDirection.z, opt.oceanMask);
 
 		float3 directSpec = PhysicalWater::EvaluateDirectSpecular(wl, normal, V, roughness) * shoreContact;
-		float3 physColor = waterBody * (1.0 - surfaceFresnel) + water * surfaceFresnel + directSpec;
+		float3 physColor = waterBody * (1.0 - surfaceFresnel) + (water * troughReflVis) * surfaceFresnel + directSpec;
 #			ifdef LIGHT_LIMIT_FIX
 		[branch] if (FO4LightLimitFix::UseClusteredLights())
 			physColor += surfaceFresnel * FO4LightLimitFix::GetWaterSpecularLighting(input.eyeToPosition, FrameBuffer::ViewToWorld(input.eyeToPosition), normal, perMaterial[13].w, input.screenPosition.xy);

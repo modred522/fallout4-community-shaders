@@ -44,11 +44,11 @@ namespace WaterTessellation
 		if (distM >= 195.0 || edgeLen < 1e-2)
 			return 1.0;
 
-		// Target triangle edge grows linearly with camera distance (~1.0 m near camera,
-		// ~4.5 m at 140 m) and decays cleanly to 1.0 before the far LOD transition.
-		const float targetEdgeUnits = max(65.0, dist * 0.032);
-		const float rawFactor = clamp(edgeLen / targetEdgeUnits, 1.0, 32.0);
-		const float lodFade = 1.0 - smoothstep(115.0, 185.0, distM);
+		// Target triangle edge grows linearly with camera distance (~0.45 m near camera -> full 64x on 58 m
+		// water cells across 0-60 m for crisp 3D crests; decays cleanly to 1.0 before the far LOD transition).
+		const float targetEdgeUnits = max(32.0, dist * 0.015);
+		const float rawFactor = clamp(edgeLen / targetEdgeUnits, 1.0, 64.0);
+		const float lodFade = 1.0 - smoothstep(120.0, 195.0, distM);
 		return lerp(1.0, rawFactor, lodFade);
 	}
 
@@ -172,7 +172,7 @@ HS_CONSTANT_DATA_OUTPUT HS_PatchConstants(
 	[outputtopology("triangle_cw")]
 	[outputcontrolpoints(3)]
 	[patchconstantfunc("HS_PatchConstants")]
-	[maxtessfactor(32.0)] VS_OUTPUT
+	[maxtessfactor(64.0)] VS_OUTPUT
 	HS_Main(
 		InputPatch<VS_OUTPUT, 3> patch,
 		uint i : SV_OutputControlPointID,
@@ -221,7 +221,7 @@ SamplerState WaterTessWrapSampler : register(s0);
 
 	const float3 baseWorld = dsout.TexCoord0.xyz;
 	const float distM = length(baseWorld) * WaterTessellation::kUnitsToMeters;
-	const float distFade = 1.0 - smoothstep(105.0, 175.0, distM);
+	const float distFade = 1.0 - smoothstep(115.0, 190.0, distM);
 
 	float3 displacedWorld = baseWorld;
 	if (WaterTessellation::IsEnabled() && distFade > 1e-4) {
@@ -234,28 +234,27 @@ SamplerState WaterTessWrapSampler : register(s0);
 			const float2 worldM = (baseWorld.xy + PosAdjust.xy) * WaterTessellation::kUnitsToMeters;
 			const float swellEnv = WaterWaves::SwellGroupEnvelope(worldM, SharedData::Timer);
 
-			const float2 uv0 = WaterWaves::WorldWaveUv(baseWorld.xy, PosAdjust.xy, WaterWaves::kInvDomainUnits.x);
 			const float2 uv1 = WaterWaves::WorldWaveUv(baseWorld.xy, PosAdjust.xy, WaterWaves::kInvDomainUnits.y);
 
 			// Distance-matched mip level avoids vertex-level spatial aliasing on far triangles.
-			const float mip0 = clamp(log2(max(distM * 0.03, 1.0)), 0.0, 4.0);
-			const float mip1 = clamp(log2(max(distM * 0.08, 1.0)), 0.0, 5.0);
+			const float mip0 = clamp(log2(max(distM * 0.022, 1.0)), 0.0, 4.0);
+			const float mip1 = clamp(log2(max(distM * 0.055, 1.0)), 0.0, 5.0);
 
-			const float3 d0 = WaterWaves::WaterWaveDisplacement.SampleLevel(
-																   WaterTessWrapSampler, float3(uv0, 0.0), mip0)
-			                      .xyz *
+			// Synchronized EasyWaterscape Voronoi Cell Bombing on Cascade 0 matches PS normals 1:1.
+			const float3 d0 = WaterWaves::SampleCellBombedDisplacementC0(
+								  WaterTessWrapSampler, baseWorld.xy, PosAdjust.xy, distM, mip0) *
 			                  swellEnv;
-			const float c1Weight = 0.72 * (1.0 - smoothstep(45.0, 120.0, distM));
+			const float c1Weight = 0.95 * (1.0 - smoothstep(65.0, 155.0, distM));
 			const float3 d1 = WaterWaves::WaterWaveDisplacement.SampleLevel(
 																   WaterTessWrapSampler, float3(uv1, 1.0), mip1)
 			                      .xyz *
 			                  c1Weight;
 
 			float3 dispM = d0 + d1;
-			// Horizontal Gerstner chop tapers quadratically near shores so vertical walls/beaches stay cleanly sealed.
-			dispM.xy *= (totalW * depthWeight * 0.85);
-			// Vertical wave amplitude capped conservatively below McCowan breaking limit (0.40 * depth).
-			const float maxSafeZ = min(1.6, localDepthM * 0.40);
+			// Horizontal Gerstner chop pinches crests sharply inward (1:1 synced with WaterWaveCS Jacobian) and tapers near shores.
+			dispM.xy *= (totalW * depthWeight);
+			// Vertical wave amplitude capped below McCowan breaking limit (0.55 * depth, up to 3.0 m storm swells).
+			const float maxSafeZ = min(3.0, localDepthM * 0.55);
 			dispM.z = clamp(dispM.z * totalW, -maxSafeZ, maxSafeZ);
 
 			displacedWorld = baseWorld + dispM * WaterTessellation::kMetersToUnits;
@@ -265,7 +264,10 @@ SamplerState WaterTessWrapSampler : register(s0);
 	// Recompute all world-position-dependent interpolants identically across STENCIL/SSLR/SURFACE/UNDERWATER.
 	dsout.TexCoord0 = float4(displacedWorld, length(displacedWorld));
 #	if !defined(OG)
-	dsout.WPosition = float4(displacedWorld, 1.0);
+	// Preserve exact undisplaced Lagrangian grid position in WPosition so Pixel Shader samples
+	// FFT slopes and wave heights at the exact pre-displacement UV (matches EasyWaterscape
+	// WPT_ExcludeAllShaderOffsets; eliminates 1-2 m Gerstner crest/normal smear).
+	dsout.WPosition = float4(baseWorld, 1.0);
 #	endif
 	dsout.HPosition = mul(WorldToClip, float4(displacedWorld, 1.0));
 #	ifdef HAS_SURFACE

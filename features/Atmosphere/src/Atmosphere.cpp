@@ -85,7 +85,8 @@ namespace cs::features
 				using Target = cs::engine::ShaderInjectionTarget;
 				const auto target = a_registration.targetId;
 				if (target == Target::kBsSky || target == Target::kBsdfComposite || target == Target::kEffect || target == Target::kDistantTree || target == Target::kBsWater) {
-					a_registration.bind = [this](ID3D11DeviceContext* a_context) { BindConsumers(a_context); };
+					const bool isWater = (target == Target::kBsWater);
+					a_registration.bind = [this, isWater](ID3D11DeviceContext* a_context) { BindConsumers(a_context, isWater); };
 					// The sky keeps its ATMOSPHERE branch while the feature is off; the marker then holds it on the stock colors.
 					a_registration.bindWhileDisabled = true;
 				}
@@ -507,7 +508,7 @@ namespace cs::features
 		_produced.store(_mediumValid, std::memory_order_release);
 	}
 
-	Atmosphere::ConsumerViews Atmosphere::GetConsumerViews(bool a_cubeCapture) const
+	Atmosphere::ConsumerViews Atmosphere::GetConsumerViews(bool a_cubeCapture, bool a_waterReflection) const
 	{
 		const bool ready = _produced.load(std::memory_order_acquire) && _transmittance && _skyViewSRV;
 		const bool ambient = ready && _ambientValid && _ambient;
@@ -519,20 +520,20 @@ namespace cs::features
 			ambient ? _ambient->srv.get() : nullptr };
 		views.froxel = { fog && _froxelValid.load(std::memory_order_acquire) ? _integratedSRV.get() : nullptr,
 			fog && _skyFogWeight.load(std::memory_order_relaxed) > 0.0f ? _skyFogSRV.get() : nullptr };
-		// The clouds for the reflection cube, only while the host renders it (the main view takes PostForwardSky's
-		// composite), and their opacity over the main view for the stars, moon and sun behind them.
+		// The clouds for the reflection cube and water sky reflections (kBsSky main view takes PostForwardSky's
+		// composite so CloudCube stays unbound there), plus their opacity over the main view for celestial bodies.
 		const bool clouds = ready && _volumetricClouds && CloudLayersReplaced() > 0.0f;
-		views.clouds = { clouds && a_cubeCapture ? _volumetricClouds->CloudCube() : nullptr, clouds && !a_cubeCapture ? _volumetricClouds->CloudMask() : nullptr };
+		views.clouds = { clouds && (a_cubeCapture || a_waterReflection) ? _volumetricClouds->CloudCube() : nullptr, clouds && !a_cubeCapture ? _volumetricClouds->CloudMask() : nullptr };
 		views.shafts = { shafts && !a_cubeCapture ? _farFogSRV.get() : nullptr, shafts && !a_cubeCapture ? _skyShadow->srv.get() : nullptr };
 		return views;
 	}
 
-	void Atmosphere::BindConsumers(ID3D11DeviceContext* a_context)
+	void Atmosphere::BindConsumers(ID3D11DeviceContext* a_context, bool a_waterReflection)
 	{
 		if (!a_context)
 			return;
 		const bool offscreenReflection = cs::engine::GetSkyReflectionCubeCapture().has_value() || cs::engine::IsInWaterUpdate();
-		auto views = GetConsumerViews(offscreenReflection);
+		auto views = GetConsumerViews(offscreenReflection, a_waterReflection);
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereSkySlot.first, 4, views.sky.data());
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereFroxelSlot.first, 2, views.froxel.data());
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kAtmosphereCloudSlot.first, 2, views.clouds.data());
