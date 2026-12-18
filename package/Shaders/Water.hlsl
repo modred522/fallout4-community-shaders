@@ -253,6 +253,7 @@ TextureCube<float3> CubeMapTex : register(t32);
 #	if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
 #		include "FO4/WaterEffects/PhysicalWater.hlsli"
 #		include "FO4/WaterEffects/WaterWaves.hlsli"
+#		include "FO4/WaterEffects/WaterFoam.hlsli"
 #		if defined(FO4_ATMOSPHERE_FOG)
 // Bound by Atmosphere for kBsWater (kAtmosphereCloudSlot t99); holds premultiplied 3D volumetric clouds & lightning
 // with zero LOD buildings/trees/terrain cutouts.
@@ -1030,7 +1031,18 @@ float4 main(PS_INPUT input) : SV_Target0
 
 		float3 deepBody = PhysicalWater::EvaluateVolumeAndRefraction(opt, wl, 0.0, eyeDirection, normal, 1e4, 1e4, true);
 		float3 directSpec = PhysicalWater::EvaluateDirectSpecular(wl, normal, V, roughness);
-		color = deepBody * (1.0 - envFresnel) + envReflection * envFresnel + directSpec;
+		[branch] if (WaterFoam::IsEnabled())
+		{
+			WaterFoam::FoamEval lodFoam = WaterFoam::Evaluate(
+				sampler4, input.eyeVector.xy, PosAdjust.xy, lodDdxRel, lodDdyRel,
+				normal, length(input.eyeVector.xyz) * WaterWaves::kUnitsToMeters,
+				perMaterial[10].w, perMaterial[6].w, 1e4, 0.0, 0.0, false, true);
+			color = WaterFoam::CompositeFoam(lodFoam, wl, deepBody, envReflection, directSpec, envFresnel, 1.0, 1.0, V, 1.0);
+		}
+		else
+		{
+			color = deepBody * (1.0 - envFresnel) + envReflection * envFresnel + directSpec;
+		}
 	}
 #		endif
 	float fogAlpha;
@@ -1434,6 +1446,8 @@ float4 main(PS_INPUT input) : SV_Target0
 	float2 surfWaveDdyRel = ddy(surfWavePosRel);
 	float3 normal;
 	float surfBaseRoughness = -1.0;
+	float2 obsGradWorld = 0.0;
+	float obsProx = 0.0;
 	[branch] if (WaterWaves::IsEnabled() || WaterWaves::IsFlowEnabled())
 	{
 #			ifdef INTERIOR
@@ -1443,11 +1457,9 @@ float4 main(PS_INPUT input) : SV_Target0
 #			endif
 		float surfDistUnits = length(input.eyeVector.xyz);
 		float surfDistM = surfDistUnits * WaterWaves::kUnitsToMeters;
-		float2 obsGradWorld = 0.0;
-		float obsProx = 0.0;
 #			if defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH)
 		float localVertDepthM = max(submersion * abs(planeDistance) * WaterWaves::kUnitsToMeters, 0.0);
-		if (WaterWaves::IsFlowEnabled() && !waveInterior && surfDistM < 85.0) {
+		if ((WaterWaves::IsFlowEnabled() || WaterFoam::IsEnabled()) && !waveInterior && surfDistM < 85.0) {
 			float obsPlaneCos = max(abs(dot(-eyeDirection, perTechnique[4].xyz)), 0.05);
 			computeDepthGradientObstacle(screenUv, surfDistUnits, obsPlaneCos, surfDdxRel, surfDdyRel, obsGradWorld, obsProx);
 		}
@@ -1584,7 +1596,21 @@ float4 main(PS_INPUT input) : SV_Target0
 		float troughReflVis = PhysicalWater::ComputeWaveTroughReflVis(waveHeightM, reflectionDirection.z, opt.oceanMask);
 
 		float3 directSpec = PhysicalWater::EvaluateDirectSpecular(wl, normal, V, roughness) * shoreContact;
-		float3 physColor = waterBody * (1.0 - surfaceFresnel) + (water * troughReflVis) * surfaceFresnel + directSpec;
+		float3 physColor;
+		[branch] if (WaterFoam::IsEnabled())
+		{
+			WaterFoam::FoamEval surfFoam = WaterFoam::Evaluate(
+				sampler4, surfWavePosRel, PosAdjust.xy, surfWaveDdxRel, surfWaveDdyRel,
+				normal, cameraDistance * PhysicalWater::kUnitsToMeters,
+				perMaterial[10].w, perMaterial[6].w, vertDepthM, obsGradWorld, obsProx, isInterior, false);
+			float troughSkyVis = PhysicalWater::ComputeWaveTroughSkyVis(waveHeightM, opt.oceanMask);
+			physColor = WaterFoam::CompositeFoam(
+				surfFoam, wl, waterBody, water, directSpec, surfaceFresnel, troughReflVis, troughSkyVis, V, shoreContact);
+		}
+		else
+		{
+			physColor = waterBody * (1.0 - surfaceFresnel) + (water * troughReflVis) * surfaceFresnel + directSpec;
+		}
 #			ifdef LIGHT_LIMIT_FIX
 		[branch] if (FO4LightLimitFix::UseClusteredLights())
 			physColor += surfaceFresnel * FO4LightLimitFix::GetWaterSpecularLighting(input.eyeToPosition, FrameBuffer::ViewToWorld(input.eyeToPosition), normal, perMaterial[13].w, input.screenPosition.xy);

@@ -24,6 +24,8 @@ cbuffer WaterWaveCB : register(b0)
 	float4 CascadeKMinAndDepth;
 	// xyz: high wavenumber cutoffs kMax (rad/m) per cascade; w: normal strength (EasyWaterscape 0.75..1.0)
 	float4 CascadeKMaxAndNormalStrength;
+	// x: deltaTimeSec, y: stormT [0..1], z: surface foam decay per 60Hz frame, w: underwater bubble decay per 60Hz frame
+	float4 FoamParams;
 };
 
 // Pass bindings:
@@ -32,12 +34,14 @@ cbuffer WaterWaveCB : register(b0)
 // CS_IFFT_Horizontal: t0 = InSpecA, t1 = InSpecB, u0 = OutPingA, u1 = OutPingB
 // CS_IFFT_Vertical:   t0 = InPingA, t1 = InPingB, u0 = OutSpatialA, u1 = OutSpatialB
 // CS_Assemble:        t0 = InSpatialA, t1 = InSpatialB, u0 = OutDisplacement, u1 = OutDerivatives
+// CS_UpdateFoam:      t0 = InDisplacement (Dx, Dy, Dz, J), t1 = PrevFoam (R16G16F), u2 = OutFoam (R16G16F)
 
 Texture2DArray<float4> InTex0 : register(t0);
 Texture2DArray<float4> InTex1 : register(t1);
 
 RWTexture2DArray<float4> OutTex0 : register(u0);
 RWTexture2DArray<float4> OutTex1 : register(u1);
+RWTexture2DArray<float2> OutFoam : register(u2);
 
 float2 ComplexMul(float2 a, float2 b)
 {
@@ -403,4 +407,71 @@ void Run256PointIfft(uint tid, out float4 outA, out float4 outB)
 
 	OutTex0[id] = float4(Dx * chop, Dy * chop, Z, jacobian);
 	OutTex1[id] = float4(slopeX, slopeY, chop * (Dxx + Dyy), jacobian);
+}
+
+	// Dispatch(32, 32, 3): Stage W3.1 persistent 3-cascade whitecap & subsurface-bubble foam simulation.
+	// Based on EasyWaterscape M_FFTOcean_Foam (time-step independent exponential decay pow(FoamDecay, dt / 0.01667))
+	// calibrated against our exact v9 3-cascade Jacobian quantile distribution (C0/C1/C2 clear -> storm).
+	//   .r = crisp surface whitecap foam (faster decay, sharp crest line + trailing lace ribbon)
+	//   .g = aerated underwater bubble trail (slower decay + gentle spatial dispersion behind passing swells)
+	[numthreads(8, 8, 1)] void CS_UpdateFoam(uint3 id : SV_DispatchThreadID)
+{
+	if (id.x >= kWaveN || id.y >= kWaveN || id.z >= 3u)
+		return;
+
+	const uint mask = kWaveN - 1u;
+	const uint xL = (id.x + mask) & mask;
+	const uint xR = (id.x + 1u) & mask;
+	const uint yD = (id.y + mask) & mask;
+	const uint yU = (id.y + 1u) & mask;
+
+	const float2 prevC = InTex1[id].xy;
+	const float2 prevN = 0.25 * (InTex1[uint3(xL, id.y, id.z)].xy + InTex1[uint3(xR, id.y, id.z)].xy +
+									InTex1[uint3(id.x, yD, id.z)].xy + InTex1[uint3(id.x, yU, id.z)].xy);
+
+	const float dt = max(FoamParams.x, 0.0);
+	const float stormT = saturate(FoamParams.y);
+	// Preserve foam intact when paused / dt == 0; otherwise apply EasyWaterscape frame-rate-independent decay.
+	// Keep underwater bubble decay closely coupled to crest whitecaps so calm swells never leave detached cyan blobs.
+	const float dtFrames = dt / 0.01667;
+	const float crestDecay = (dt > 1e-5) ? pow(clamp(FoamParams.z, 0.85, 0.995), dtFrames) : 1.0;
+	const float bubbleDecayBase = lerp(0.958, 0.978, stormT);
+	const float bubbleDecay = (dt > 1e-5) ? pow(bubbleDecayBase, dtFrames) : 1.0;
+
+	// Light 5-tap smoothing keeps wakes crisp & ribbon-like without turning into blurry circular spots.
+	const float prevCrest = lerp(prevC.x, prevN.x, (dt > 1e-5) ? saturate(dt * 6.0) * 0.12 : 0.0);
+	const float prevBubble = lerp(prevC.y, prevN.y, (dt > 1e-5) ? saturate(dt * 6.0) * 0.18 : 0.0);
+
+	const float4 disp = InTex0[id];
+	const float waveZ = disp.z;
+	const float jacobian = disp.w;
+
+	// Per-cascade thresholds calibrated to exact v9 FFT Jacobian quantiles:
+	//   Clear 7.5 m/s: C0 q1%=0.690, C1 q1%=0.715 -> crisp 1-2% whitecap tips only (matches UE5.7 04_foam)
+	//   Storm 16.5 m/s: C0 q10%=0.727, C1 q10%=0.769 -> rich rolling whitecap ridges (matches UE5.7 StormySea)
+	float jThresh;
+	float jSpan;
+	float crestZMask;
+	if (id.z == 0u) {
+		jThresh = lerp(0.698, 0.758, stormT);
+		jSpan = lerp(0.11, 0.22, stormT);
+		crestZMask = smoothstep(0.08, 0.30, waveZ);
+	} else if (id.z == 1u) {
+		jThresh = lerp(0.706, 0.768, stormT);
+		jSpan = lerp(0.10, 0.16, stormT);
+		crestZMask = smoothstep(0.03, 0.15, waveZ);
+	} else {
+		jThresh = lerp(0.750, 0.810, stormT);
+		jSpan = 0.13;
+		crestZMask = smoothstep(0.015, 0.04, waveZ);
+	}
+
+	const float rawBreak = saturate((jThresh - jacobian) / max(jSpan, 1e-3)) * crestZMask;
+	const float spawnCrest = pow(rawBreak, lerp(1.25, 0.82, stormT));
+	// Bubbles stay tight around actual breaking crests instead of bloating across unbroken wave troughs.
+	const float spawnBubble = saturate(pow(rawBreak, lerp(1.15, 0.92, stormT)));
+
+	const float nextCrest = max(spawnCrest, prevCrest * crestDecay);
+	const float nextBubble = max(spawnBubble, prevBubble * bubbleDecay);
+	OutFoam[id] = float2(nextCrest, nextBubble);
 }

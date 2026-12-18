@@ -101,6 +101,7 @@ namespace cs::features
 
 		bool EnsureWaveResources(ID3D11Device* a_device);
 		bool EnsureSurfaceAssetResources(ID3D11Device* a_device);
+		bool EnsureFoamTileResource(ID3D11Device* a_device);
 		bool CompileWaveShaders();
 		void UpdateWaves(ID3D11DeviceContext* a_context);
 
@@ -133,6 +134,7 @@ namespace cs::features
 		float _lastWaveWindDirY = 0.0f;
 		std::uint32_t _lastWaveFrame = 0u;
 		double _waveTimeSec = 0.0;
+		float _lastWaveDt = 0.0f;
 		winrt::com_ptr<ID3D11Buffer> _waveCB;
 		WaveTextureArray _waveH0;
 		WaveTextureArray _waveSpecA;
@@ -141,11 +143,15 @@ namespace cs::features
 		WaveTextureArray _wavePingB;
 		WaveTextureArray _waveDisplacement;
 		WaveTextureArray _waveDerivatives;
+		std::array<WaveTextureArray, 2> _waveFoam;
+		std::uint32_t _waveFoamIndex = 0u;
+		bool _waveFoamNeedsClear = true;
 		winrt::com_ptr<ID3D11ComputeShader> _waveInitCS;
 		winrt::com_ptr<ID3D11ComputeShader> _waveUpdateCS;
 		winrt::com_ptr<ID3D11ComputeShader> _waveIfftHCS;
 		winrt::com_ptr<ID3D11ComputeShader> _waveIfftVCS;
 		winrt::com_ptr<ID3D11ComputeShader> _waveAssembleCS;
+		winrt::com_ptr<ID3D11ComputeShader> _waveFoamCS;
 
 		// Stage W2.5: Lazy-loaded local EasyWaterscape DDS surface assets (Data\Shaders\FO4\WaterEffects\Assets\).
 		std::atomic_bool _surfaceAssetsReady{ false };
@@ -154,6 +160,11 @@ namespace cs::features
 		winrt::com_ptr<ID3D11ShaderResourceView> _voronoiLutSrv;
 		winrt::com_ptr<ID3D11ShaderResourceView> _seaCurrentNoiseSrv;
 		winrt::com_ptr<ID3D11ShaderResourceView> _windNoiseSrv;
+
+		// Stage W3.1: Lazy-loaded EasyWaterscape foam lace texture (WaterFoamTile.dds).
+		std::atomic_bool _foamTileReady{ false };
+		bool _foamTileAttempted = false;
+		winrt::com_ptr<ID3D11ShaderResourceView> _foamTileSrv;
 
 		// Stage W2.4: Per-vertex-variant hardware tessellation HS/DS cache (render-thread owned).
 		std::atomic_bool _tessShadersDirty{ false };

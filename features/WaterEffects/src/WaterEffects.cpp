@@ -60,6 +60,8 @@ namespace cs::features
 			L"Data\\Shaders\\FO4\\WaterEffects\\Assets\\WaterSeaCurrentNoise.dds";
 		constexpr const wchar_t* kAssetWindNoisePath =
 			L"Data\\Shaders\\FO4\\WaterEffects\\Assets\\WaterWindNoise.dds";
+		constexpr const wchar_t* kAssetFoamTilePath =
+			L"Data\\Shaders\\FO4\\WaterEffects\\Assets\\WaterFoamTile.dds";
 		constexpr UINT kWaveResolution = 256u;
 		constexpr UINT kWaveCascades = 3u;
 
@@ -69,6 +71,7 @@ namespace cs::features
 			float domainLengthsAndChop[4];
 			float cascadeKMinAndDepth[4];
 			float cascadeKMaxAndNormalStrength[4];
+			float foamParams[4];
 		};
 
 		ID3D11Device* GetDevice() noexcept
@@ -144,6 +147,7 @@ namespace cs::features
 		field(&Settings::dynamicWaves);
 		field(&Settings::waterFlow);
 		field(&Settings::oceanDisplacement);
+		field(&Settings::waterFoam);
 	}
 
 	void WaterEffects::Load()
@@ -370,7 +374,7 @@ namespace cs::features
 		_waveShadersDirty.store(true, std::memory_order_release);
 		_tessShadersDirty.store(true, std::memory_order_release);
 		_waveInitFailed = false;
-		if (!_settings.dynamicWaves && !_settings.waterFlow && !_settings.oceanDisplacement)
+		if (!_settings.dynamicWaves && !_settings.waterFlow && !_settings.oceanDisplacement && !_settings.waterFoam)
 			return true;
 		if (!CompileWaveShaders()) {
 			a_error = "WaterWaveCS.hlsl compile failed";
@@ -386,7 +390,8 @@ namespace cs::features
 		auto ifftHCS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kWaveCsPath, {}, "CS_IFFT_Horizontal");
 		auto ifftVCS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kWaveCsPath, {}, "CS_IFFT_Vertical");
 		auto assembleCS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kWaveCsPath, {}, "CS_Assemble");
-		if (!initCS || !updateCS || !ifftHCS || !ifftVCS || !assembleCS)
+		auto foamCS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kWaveCsPath, {}, "CS_UpdateFoam");
+		if (!initCS || !updateCS || !ifftHCS || !ifftVCS || !assembleCS || !foamCS)
 			return false;
 
 		cs::render::annotation::SetName(initCS.get(), "WaterEffects/WaveInit.CS");
@@ -394,14 +399,17 @@ namespace cs::features
 		cs::render::annotation::SetName(ifftHCS.get(), "WaterEffects/WaveIfftH.CS");
 		cs::render::annotation::SetName(ifftVCS.get(), "WaterEffects/WaveIfftV.CS");
 		cs::render::annotation::SetName(assembleCS.get(), "WaterEffects/WaveAssemble.CS");
+		cs::render::annotation::SetName(foamCS.get(), "WaterEffects/WaveFoam.CS");
 
 		_waveInitCS = std::move(initCS);
 		_waveUpdateCS = std::move(updateCS);
 		_waveIfftHCS = std::move(ifftHCS);
 		_waveIfftVCS = std::move(ifftVCS);
 		_waveAssembleCS = std::move(assembleCS);
+		_waveFoamCS = std::move(foamCS);
 		_waveShadersDirty.store(false, std::memory_order_release);
 		_waveSpectrumDirty = true;
+		_waveFoamNeedsClear = true;
 		return true;
 	}
 
@@ -422,13 +430,13 @@ namespace cs::features
 		if (_waveResourcesReady.load(std::memory_order_acquire))
 			return true;
 
-		auto makeArray = [a_device](WaveTextureArray& a_out, bool a_generateMips, const char* a_name) -> bool {
+		auto makeArray = [a_device](WaveTextureArray& a_out, DXGI_FORMAT a_format, bool a_generateMips, const char* a_name) -> bool {
 			D3D11_TEXTURE2D_DESC desc{};
 			desc.Width = kWaveResolution;
 			desc.Height = kWaveResolution;
 			desc.MipLevels = a_generateMips ? 0u : 1u;
 			desc.ArraySize = kWaveCascades;
-			desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+			desc.Format = a_format;
 			desc.SampleDesc.Count = 1u;
 			desc.Usage = D3D11_USAGE_DEFAULT;
 			desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS |
@@ -468,13 +476,15 @@ namespace cs::features
 		cbDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
 
 		const bool ok = SUCCEEDED(a_device->CreateBuffer(&cbDesc, nullptr, _waveCB.put())) &&
-		                makeArray(_waveH0, false, "WaterEffects/WaveH0") &&
-		                makeArray(_waveSpecA, false, "WaterEffects/WaveSpecA") &&
-		                makeArray(_waveSpecB, false, "WaterEffects/WaveSpecB") &&
-		                makeArray(_wavePingA, false, "WaterEffects/WavePingA") &&
-		                makeArray(_wavePingB, false, "WaterEffects/WavePingB") &&
-		                makeArray(_waveDisplacement, true, "WaterEffects/WaveDisplacement") &&
-		                makeArray(_waveDerivatives, true, "WaterEffects/WaveDerivatives");
+		                makeArray(_waveH0, DXGI_FORMAT_R16G16B16A16_FLOAT, false, "WaterEffects/WaveH0") &&
+		                makeArray(_waveSpecA, DXGI_FORMAT_R16G16B16A16_FLOAT, false, "WaterEffects/WaveSpecA") &&
+		                makeArray(_waveSpecB, DXGI_FORMAT_R16G16B16A16_FLOAT, false, "WaterEffects/WaveSpecB") &&
+		                makeArray(_wavePingA, DXGI_FORMAT_R16G16B16A16_FLOAT, false, "WaterEffects/WavePingA") &&
+		                makeArray(_wavePingB, DXGI_FORMAT_R16G16B16A16_FLOAT, false, "WaterEffects/WavePingB") &&
+		                makeArray(_waveDisplacement, DXGI_FORMAT_R16G16B16A16_FLOAT, true, "WaterEffects/WaveDisplacement") &&
+		                makeArray(_waveDerivatives, DXGI_FORMAT_R16G16B16A16_FLOAT, true, "WaterEffects/WaveDerivatives") &&
+		                makeArray(_waveFoam[0], DXGI_FORMAT_R16G16_FLOAT, true, "WaterEffects/WaveFoamA") &&
+		                makeArray(_waveFoam[1], DXGI_FORMAT_R16G16_FLOAT, true, "WaterEffects/WaveFoamB");
 		if (!ok) {
 			L->error("WaterEffects: failed to allocate GPU FFT wave textures.");
 			_waveInitFailed = true;
@@ -483,9 +493,12 @@ namespace cs::features
 		}
 		cs::render::annotation::SetName(_waveCB.get(), "WaterEffects/WaveCB");
 		_waveSpectrumDirty = true;
+		_waveFoamNeedsClear = true;
+		_waveFoamIndex = 0u;
 		_waveResourcesReady.store(true, std::memory_order_release);
-		L->info("WaterEffects: 3-cascade {}x{} GPU FFT wave resources ready.", kWaveResolution, kWaveResolution);
+		L->info("WaterEffects: 3-cascade {}x{} GPU FFT wave & foam resources ready.", kWaveResolution, kWaveResolution);
 		EnsureSurfaceAssetResources(a_device);
+		EnsureFoamTileResource(a_device);
 		return true;
 	}
 
@@ -526,6 +539,28 @@ namespace cs::features
 		return true;
 	}
 
+	bool WaterEffects::EnsureFoamTileResource(ID3D11Device* a_device)
+	{
+		if (_foamTileReady.load(std::memory_order_acquire))
+			return true;
+		if (!a_device || _foamTileAttempted)
+			return false;
+		_foamTileAttempted = true;
+
+		DirectX::ScratchImage img;
+		DirectX::TexMetadata meta{};
+		if (FAILED(DirectX::LoadFromDDSFile(kAssetFoamTilePath, DirectX::DDS_FLAGS_NONE, &meta, img)) ||
+			FAILED(DirectX::CreateShaderResourceView(a_device, img.GetImages(), img.GetImageCount(), meta, _foamTileSrv.put()))) {
+			_foamTileSrv = nullptr;
+			L->warn("WaterEffects: optional EasyWaterscape foam tile missing under Data\\Shaders\\FO4\\WaterEffects\\Assets\\WaterFoamTile.dds; using procedural fallback.");
+			return false;
+		}
+		cs::render::annotation::SetName(_foamTileSrv.get(), "WaterEffects/FoamTile.SRV");
+		_foamTileReady.store(true, std::memory_order_release);
+		L->info("WaterEffects: loaded EasyWaterscape W3.1 foam tile (WaterFoamTile.dds).");
+		return true;
+	}
+
 	void WaterEffects::UpdateWaves(ID3D11DeviceContext* a_context)
 	{
 		if (!a_context || !EnsureWaveResources(GetDevice()))
@@ -536,7 +571,10 @@ namespace cs::features
 			_lastWaveFrame = frameNum;
 			const auto* timer = RE::BSTimer::GetSingleton();
 			const float dt = timer ? std::clamp(timer->delta, 0.0f, 0.1f) : 0.0f;
+			_lastWaveDt = dt;
 			_waveTimeSec += static_cast<double>(dt);
+		} else {
+			_lastWaveDt = 0.0f;
 		}
 
 		const auto dyn = cs::weather::CurrentDynamicState();
@@ -583,6 +621,11 @@ namespace cs::features
 		cbData.cascadeKMaxAndNormalStrength[1] = 2.35f;
 		cbData.cascadeKMaxAndNormalStrength[2] = 42.0f;
 		cbData.cascadeKMaxAndNormalStrength[3] = normalStrength;
+		// EasyWaterscape Presets (GentleSea=0.95 -> LargeSwells/StormySea=0.97): persistent whitecap + slower underwater bubble decay.
+		cbData.foamParams[0] = _lastWaveDt;
+		cbData.foamParams[1] = windT;
+		cbData.foamParams[2] = std::lerp(0.952f, 0.976f, windT);
+		cbData.foamParams[3] = std::lerp(0.974f, 0.988f, windT);
 
 		D3D11_MAPPED_SUBRESOURCE mapped{};
 		if (FAILED(a_context->Map(_waveCB.get(), 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped)))
@@ -596,8 +639,9 @@ namespace cs::features
 		ID3D11ShaderResourceView* nullSrvs[2]{ nullptr, nullptr };
 		ID3D11UnorderedAccessView* nullUavs[2]{ nullptr, nullptr };
 
-		// Unbind wave SRVs from pixel stage before writing their UAVs.
+		// Unbind wave & foam SRVs from pixel stage before writing their UAVs.
 		cs::engine::BindFrameShaderResources(a_context, cs::engine::ShaderStage::kPixel, cs::render::kWaterWaveSlot.first, 2, nullSrvs);
+		cs::engine::BindFrameShaderResources(a_context, cs::engine::ShaderStage::kPixel, cs::render::kWaterFoamSlot.first, 1, nullSrvs);
 		a_context->CSSetConstantBuffers(0u, 1u, &cb);
 
 		if (_waveSpectrumDirty) {
@@ -657,13 +701,40 @@ namespace cs::features
 			a_context->CSSetShaderResources(0u, 2u, nullSrvs);
 		}
 
+		// 5. Stage W3.1: Persistent 3-cascade whitecap & bubble foam accumulation (Ping-Pong FoamA <-> FoamB).
+		if (_settings.waterFoam && _waveFoamCS) {
+			if (_waveFoamNeedsClear) {
+				const float zero[4]{ 0.0f, 0.0f, 0.0f, 0.0f };
+				a_context->ClearUnorderedAccessViewFloat(_waveFoam[0].uav.get(), zero);
+				a_context->ClearUnorderedAccessViewFloat(_waveFoam[1].uav.get(), zero);
+				_waveFoamNeedsClear = false;
+			}
+			const std::uint32_t prevIdx = _waveFoamIndex;
+			const std::uint32_t curIdx = 1u - prevIdx;
+			ID3D11ShaderResourceView* srvs[2]{ _waveDisplacement.srv.get(), _waveFoam[prevIdx].srv.get() };
+			ID3D11UnorderedAccessView* foamUav[1]{ _waveFoam[curIdx].uav.get() };
+			ID3D11UnorderedAccessView* nullFoamUav[1]{ nullptr };
+			a_context->CSSetShader(_waveFoamCS.get(), nullptr, 0u);
+			a_context->CSSetShaderResources(0u, 2u, srvs);
+			a_context->CSSetUnorderedAccessViews(2u, 1u, foamUav, nullptr);
+			a_context->Dispatch(kWaveResolution / 8u, kWaveResolution / 8u, kWaveCascades);
+			a_context->CSSetUnorderedAccessViews(2u, 1u, nullFoamUav, nullptr);
+			a_context->CSSetShaderResources(0u, 2u, nullSrvs);
+			_waveFoamIndex = curIdx;
+		} else {
+			_waveFoamNeedsClear = true;
+		}
+
 		ID3D11Buffer* nullCb = nullptr;
 		a_context->CSSetConstantBuffers(0u, 1u, &nullCb);
 		a_context->CSSetShader(nullptr, nullptr, 0u);
 
-		// Hardware mipmaps give alias-free linear slope pre-filtering at all distances & grazing angles.
+		// Hardware mipmaps give alias-free linear slope & foam pre-filtering at all distances & grazing angles.
 		a_context->GenerateMips(_waveDisplacement.srv.get());
 		a_context->GenerateMips(_waveDerivatives.srv.get());
+		if (_settings.waterFoam && _waveFoam[_waveFoamIndex].srv) {
+			a_context->GenerateMips(_waveFoam[_waveFoamIndex].srv.get());
+		}
 	}
 
 	void WaterEffects::Prepass()
@@ -672,7 +743,7 @@ namespace cs::features
 			auto* srv = CanBind() ? _causticsSrv.get() : nullptr;
 			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterCausticsSlot.first, 1, &srv);
 
-			const bool needWaves = CanBind() && (_settings.dynamicWaves || _settings.waterFlow || _settings.oceanDisplacement);
+			const bool needWaves = CanBind() && (_settings.dynamicWaves || _settings.waterFlow || _settings.oceanDisplacement || _settings.waterFoam);
 			if (needWaves) {
 				UpdateWaves(context);
 			}
@@ -691,6 +762,13 @@ namespace cs::features
 				assetsLive ? _windNoiseSrv.get() : nullptr
 			};
 			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterSurfaceAssetsSlot.first, 4, assetSrvs);
+
+			const bool foamLive = wavesLive && _settings.waterFoam && _waveFoam[_waveFoamIndex].srv;
+			ID3D11ShaderResourceView* foamSrvs[2]{
+				foamLive ? _waveFoam[_waveFoamIndex].srv.get() : nullptr,
+				(foamLive && _foamTileReady.load(std::memory_order_acquire)) ? _foamTileSrv.get() : nullptr
+			};
+			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterFoamSlot.first, 2, foamSrvs);
 		}
 	}
 
@@ -836,6 +914,12 @@ namespace cs::features
 		}
 		if (a_fo4.EnabledWaterEffects && _surfaceAssetsReady.load(std::memory_order_acquire)) {
 			flags |= we::kFlagSurfaceAssetsReady;
+		}
+		if (a_fo4.EnabledWaterEffects && _settings.waterFoam && _waveResourcesReady.load(std::memory_order_acquire)) {
+			flags |= we::kFlagWaterFoam;
+		}
+		if (a_fo4.EnabledWaterEffects && _foamTileReady.load(std::memory_order_acquire)) {
+			flags |= we::kFlagFoamTileReady;
 		}
 		a_fo4.WaterEffectsFlags = flags;
 	}

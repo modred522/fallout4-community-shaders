@@ -11,6 +11,8 @@ namespace cs::features::water_effects
 	inline constexpr std::uint32_t kFlagWaterFlow = 1u << 2;
 	inline constexpr std::uint32_t kFlagOceanDisplacement = 1u << 3;
 	inline constexpr std::uint32_t kFlagSurfaceAssetsReady = 1u << 4;
+	inline constexpr std::uint32_t kFlagWaterFoam = 1u << 5;
+	inline constexpr std::uint32_t kFlagFoamTileReady = 1u << 6;
 
 	struct Settings
 	{
@@ -19,6 +21,7 @@ namespace cs::features::water_effects
 		bool dynamicWaves = false;
 		bool waterFlow = false;
 		bool oceanDisplacement = false;
+		bool waterFoam = false;
 	};
 
 	inline constexpr settings::Schema kSchema{
@@ -27,6 +30,7 @@ namespace cs::features::water_effects
 			settings::Field{ "PhysicalWater", "Physical Water Optics (W1)", &Settings::physicalWater }.Help("Replaces unlit vanilla water silt and fog tint with UE 5.6 Single Layer Water Beer-Lambert optics, depth-gated refraction, F0=0.02 Fresnel, and GGX sun/moon specular."),
 			settings::Field{ "DynamicWaves", "Dynamic FFT Waves & Rain Ripples (W2)", &Settings::dynamicWaves }.Help("Replaces tiled static water normal maps with 3-cascade coprime GPU FFT JONSWAP/TMA ocean waves driven by wind speed and water depth, plus world-space raindrop ripples."),
 			settings::Field{ "WaterFlow", "Dual-Phase FlowMap & Obstacle Deflection (W2.2)", &Settings::waterFlow }.Help("Adds variance-preserving dual-phase river flow advection with real-time depth-gradient potential-flow deflection around bridge piers, rocks, and shorelines."),
-			settings::Field{ "OceanDisplacement", "3D Ocean Tessellation & WPO (W2.4)", &Settings::oceanDisplacement }.Help("Enables D3D11 hardware tessellation (distance-adaptive LOD Hull/Domain shaders) with full-pass synchronized 3D FFT ocean wave displacement and shoreline depth damping.") }
+			settings::Field{ "OceanDisplacement", "3D Ocean Tessellation & WPO (W2.4)", &Settings::oceanDisplacement }.Help("Enables D3D11 hardware tessellation (distance-adaptive LOD Hull/Domain shaders) with full-pass synchronized 3D FFT ocean wave displacement and shoreline depth damping."),
+			settings::Field{ "WaterFoam", "Persistent Crest & Contact Foam (W3.1)", &Settings::waterFoam }.Help("Adds persistent GPU-simulated whitecap foam driven by FFT wave-crest Jacobian compression, dual-layer subsurface bubble and lace detail shading, and shoreline/obstacle contact foam.") }
 	};
 }
