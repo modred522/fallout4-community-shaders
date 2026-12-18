@@ -33,7 +33,15 @@ namespace PostProcess
 	{
 		if (PPExposure.w < 0.5)
 			return PPExposure.x;
-		return PPExposure.x / clamp(PostProcessAdaptation[0], PPExposure.y, PPExposure.z);
+		const float adapted = clamp(PostProcessAdaptation[0], PPExposure.y, PPExposure.z);
+		float scale = PPExposure.x / adapted;
+		// Luminance-driven night exposure compensation curve (UE 5.6 EyeAdaptation / Frostbite PBR; inactive when
+		// PPNightTint.w == 0): ramps nightExposureOffset from -5.0 EV (day / lit streets) to -9.5 EV (dark wilderness).
+		if (PPNightTint.w != 0.0) {
+			const float darkWeight = 1.0 - smoothstep(-9.5, -5.0, log2(max(adapted, 1e-6)));
+			scale *= exp2(PPNightTint.w * darkWeight);
+		}
+		return scale;
 	}
 
 	// Upstream Composite's SampleBloom: a 3x3 tent over the bloom chain's first mip.

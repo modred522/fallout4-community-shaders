@@ -450,7 +450,7 @@ namespace cs::features
 			.game = { values.gameCinematic, values.gameTint, values.gameFade, kProducedMarker },
 			.creative = { _creativeLut ? _frame.creativeLutStrength : 0.0f, _creativeLutSize, values.gameLut, (!hdrActive && values.outputDither) ? (1.0f / 255.0f) : 0.0f },
 			.night = { _frame.purkinjeStrength, _frame.purkinjeStart, _frame.purkinjeFull, _frame.nightTint },
-			.nightTint = { tint[0], tint[1], tint[2], 0.0f },
+			.nightTint = { tint[0], tint[1], tint[2], _frame.nightExposureCurveEV },
 			.local0 = { _localProduced ? values.localStrength : 0.0f, values.localHighlightContrast, values.localShadowContrast, values.localDetail },
 			.local1 = { values.localBaseBlend, values.localMiddleGreyBias, values.localHighlightThreshold, values.localShadowThreshold },
 			.local2 = { values.localKnee, (std::max)(values.localHaloLimit, 0.25f), kLocalLogMin, kLocalLogMax },
@@ -883,6 +883,7 @@ namespace cs::features
 			field(&Settings::interiorExposureOffset, { .format = "%.2f EV" });
 			field(&Settings::adaptationMinInterior, { .format = "%.1f" });
 			field(&Settings::dayFromClimate);
+			field(&Settings::luminanceExposureCurve);
 			field(&Settings::nightTint, { .format = "%.2f" });
 			field(&Settings::nightTintColor, { .label = "Night tint color" });
 			field(&Settings::purkinjeStrength, { .format = "%.2f" });

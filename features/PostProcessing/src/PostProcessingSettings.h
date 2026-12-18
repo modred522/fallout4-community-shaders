@@ -258,6 +258,10 @@ namespace cs::features::post_processing
 		// 1-LSB triangular-PDF (TPDF) dithering before 8-bit SDR quantization in ISGamma.hlsl (UE 5.6
 		// PostProcessTonemap.usf; Jimenez 2014 IGN; Gjol 2016) to eliminate dark-sky/moon-halo banding; off in HDR.
 		bool outputDither = false;
+		// Luminance-driven night exposure compensation curve (UE 5.6 EyeAdaptation / Frostbite PBR; default off):
+		// drives nightExposureOffset from GPU adapted luminance (-5.0 to -9.5 EV) instead of game clock so well-lit
+		// night streets and campfires are not dimmed by -1.5 EV while dark wilderness retains natural night darkness.
+		bool luminanceExposureCurve = false;
 	};
 
 	// Runs on every settings path: a look overrides the curve and bloom (every look fixes both, and Custom starts from
@@ -379,6 +383,8 @@ namespace cs::features::post_processing
 		float purkinjeStrength = 0.0f;
 		float purkinjeStart = 0.0f;
 		float purkinjeFull = 0.0f;
+		// Luminance-driven night exposure offset (stops) applied in Tonemap.hlsli when luminanceExposureCurve is enabled.
+		float nightExposureCurveEV = 0.0f;
 	};
 
 	// Settings and frame in, the frame's parameters out (pure).
@@ -388,7 +394,9 @@ namespace cs::features::post_processing
 		frame.values = FoldLook(a_settings);
 		const auto& v = frame.values;
 		const float day = a_inputs.interior ? 1.0f : a_inputs.day;
-		frame.compensationEV = v.exposureCompensation + (a_inputs.interior ? v.interiorExposureOffset : (1.0f - day) * v.nightExposureOffset);
+		const bool useLumCurve = v.luminanceExposureCurve && !a_inputs.interior && v.autoExposure;
+		frame.nightExposureCurveEV = useLumCurve ? v.nightExposureOffset : 0.0f;
+		frame.compensationEV = v.exposureCompensation + (a_inputs.interior ? v.interiorExposureOffset : (useLumCurve ? 0.0f : (1.0f - day) * v.nightExposureOffset));
 		frame.darkestEV = a_inputs.interior ? v.adaptationMinInterior : std::lerp(v.adaptationMinNight, v.adaptationMin, day);
 		// Physical outdoor exposure floor (postfx_b1 sign-off 2026-12-16): anchor outdoor darkestEV to Sky & Atmosphere's
 		// 6-axis diffuse ambient irradiance * kPhysicalFloorAlbedo so sky-free dark ground framing does not over-expose
@@ -470,7 +478,8 @@ namespace cs::features::post_processing
 			settings::Field{ "GameFade", "Imagespace fade", &Settings::gameFade, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's fades to a color apply."),
 			settings::Field{ "GameLUT", "Imagespace LUT", &Settings::gameLut, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's 16^3 imagespace LUTs (ISGamma) applies after CS tone mapping; 0 prevents double-grading on vanilla weathers and modded interiors."),
 			settings::Field{ "WeatherGradingNight", "Weather grading at night", &Settings::weatherGradingNight, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("Share of per-weather grading overrides (temperature, saturation, contrast, gains) kept at night; 0 prevents daytime overcast/rain desaturation and cooling from applying at night."),
-			settings::Field{ "OutputDither", "8-bit SDR output dither", &Settings::outputDither }.Help("Applies 1-LSB triangular-PDF (TPDF) dithering before 8-bit SDR quantization (UE 5.6 PostProcessTonemap) to eliminate night sky and moon-halo banding; inactive in HDR.") }
+			settings::Field{ "OutputDither", "8-bit SDR output dither", &Settings::outputDither }.Help("Applies 1-LSB triangular-PDF (TPDF) dithering before 8-bit SDR quantization (UE 5.6 PostProcessTonemap) to eliminate night sky and moon-halo banding; inactive in HDR."),
+			settings::Field{ "LuminanceExposureCurve", "Luminance-driven night exposure", &Settings::luminanceExposureCurve }.Help("Drives Night exposure offset from adapted scene luminance (-5.0 to -9.5 EV; UE 5.6 / Frostbite style) instead of game hour, so well-lit night streets keep natural exposure while dark wilderness stays dark.") }
 	};
 
 	// The settings a weather may override (the "postprocessing" block): each weather's own grading, three-way tonal

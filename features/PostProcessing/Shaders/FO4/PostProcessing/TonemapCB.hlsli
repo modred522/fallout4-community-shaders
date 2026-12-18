@@ -14,7 +14,7 @@ cbuffer PostProcessTonemap : register(b8)
 	float4 PPCreative;
 	// x night vision's strength, y fade-in and z full levels (log2 adapted luminance), w night tint weight.
 	float4 PPNight;
-	// Night tint color with luminance 1.
+	// xyz night tint color with luminance 1, w luminance-driven night exposure offset in EV (0 when clock-based).
 	float4 PPNightTint;
 	// Local exposure: x strength (0 off), y highlight and z shadow contrast, w detail strength.
 	float4 PPLocal0;
