@@ -131,8 +131,8 @@ namespace PhysicalWater
 	}
 
 	// Toksvig (2005) / Kaplanyan (2016) screen-space normal-variance specular AA combined with
-	// Cox & Munk (1954) unresolved capillary-ripple roughness driven by 10 m wind speed.
-	float ComputeFilteredRoughness(float a_normalVariance, bool a_isInterior)
+	// Cox & Munk (1954) unresolved capillary-ripple roughness driven by 10 m wind speed and grazing footprint broadening.
+	float ComputeFilteredRoughness(float a_normalVariance, float a_NdotV, bool a_isInterior)
 	{
 		float baseRough = kBaseRoughnessCalm;
 		if (!a_isInterior) {
@@ -140,7 +140,11 @@ namespace PhysicalWater
 			// Unresolved sub-texel capillary slope scales gently with wind (Cox & Munk 1954; range [0.085, 0.145] estimate).
 			baseRough = lerp(0.085, 0.145, saturate(windSpeed / 12.0));
 		}
-		const float r2 = baseRough * baseRough + 0.5 * clamp(a_normalVariance, 0.0, 0.6);
+		// At grazing angles a pixel footprint stretches by 1/NdotV along the water plane, integrating wider slopes
+		// and preventing 1-pixel HDR sun-glint fireflies from beating against TAA sub-pixel jitter (Kaplanyan 2016).
+		const float grazing = 1.0 - saturate(a_NdotV);
+		const float grazingPad = 0.085 * (grazing * grazing * grazing);
+		const float r2 = baseRough * baseRough + grazingPad * grazingPad + 1.25 * clamp(a_normalVariance, 0.0, 0.6);
 		return sqrt(clamp(r2, 0.0025, 0.64));
 	}
 

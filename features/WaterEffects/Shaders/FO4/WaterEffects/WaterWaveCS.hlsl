@@ -175,9 +175,11 @@ float2 ComputeH0At(int2 m, uint slice, uint3 hashId)
 
 	// Exact Parseval amplitude: E[|h(k,t)|^2] = S(omega) * D(theta) * (dOmega/dk / k) * dk^2.
 	const float spectrum2D = S * D * (dOmegaDk / max(k, 1e-5)) * (dk * dk);
-	// Capillary high-frequency damping prevents sub-grid Nyquist ringing.
-	const float nyquistDamp = exp(-k * k * 0.0004);
-	const float amp = sqrt(max(0.5 * spectrum2D * band * nyquistDamp, 0.0));
+	// Tessendorf (2001) small-wave suppression exp(-k^2 * l^2) with l = 0.14 m (l^2 = 0.0196):
+	// prevents unresolvable sub-0.45 m high-k waves (whose slope scales as k^2 and frequency > 2 Hz)
+	// from generating grazing sunset TAA / temporal specular flicker while preserving 0.5-173 m swells.
+	const float smallWaveDamp = exp(-k * k * 0.0196);
+	const float amp = sqrt(max(0.5 * spectrum2D * band * smallWaveDamp, 0.0));
 
 	const float2 xi = BoxMullerGaussian(hashId, 17u);
 	return xi * amp;

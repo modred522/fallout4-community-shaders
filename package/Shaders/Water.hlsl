@@ -778,7 +778,7 @@ float4 main(PS_INPUT input) : SV_Target0
 	{
 		normal = WaterWaves::ComputeNormal(
 			sampler4, input.eyeVector.xy, PosAdjust.xy, lodDdxRel, lodDdyRel,
-			length(input.eyeVector.xyz) * WaterWaves::kUnitsToMeters, perMaterial[10].w, 0.0, false, true, false);
+			length(input.eyeVector.xyz) * WaterWaves::kUnitsToMeters, perMaterial[10].w, 0.0, -1.0, false, true, false);
 	}
 	float3 lodNormalDdx = ddx(normal);
 	float3 lodNormalDdy = ddy(normal);
@@ -824,7 +824,7 @@ float4 main(PS_INPUT input) : SV_Target0
 	{
 		float3 V = -eyeDirection;
 		float NdotV = saturate(dot(normal, V));
-		float roughness = PhysicalWater::ComputeFilteredRoughness(lodNormalVariance, false);
+		float roughness = PhysicalWater::ComputeFilteredRoughness(lodNormalVariance, NdotV, false);
 		float envFresnel = PhysicalWater::EvalEnvFresnel(roughness, NdotV);
 
 		float3 fallbackLightDirVS = WATER_PER_GEOMETRY(2).xyz;
@@ -1043,7 +1043,7 @@ PS_OUTPUT_SSLR main(PS_INPUT input)
 #						endif
 			ssrNormal = WaterWaves::ComputeNormal(
 				sampler4, input.eyeVector.xy, PosAdjust.xy, 0.0, 0.0,
-				length(input.eyeVector.xyz) * WaterWaves::kUnitsToMeters, perMaterial[10].w, 0.0, ssrInterior, false, true);
+				length(input.eyeVector.xyz) * WaterWaves::kUnitsToMeters, perMaterial[10].w, 0.0, -1.0, ssrInterior, false, true);
 #						ifdef WADING
 			ssrNormal = displacedNormal(input.displacement.xy, ssrNormal);
 #						endif
@@ -1206,13 +1206,18 @@ float4 main(PS_INPUT input) : SV_Target0
 #			else
 		bool waveInterior = false;
 #			endif
+#			if defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH)
+		float localVertDepthM = max(submersion * abs(planeDistance) * WaterWaves::kUnitsToMeters, 0.0);
+#			else
+		float localVertDepthM = max((1.0 - shoreAlpha) * perMaterial[10].w * WaterWaves::kUnitsToMeters, 0.0);
+#			endif
 		normal = WaterWaves::ComputeNormal(
 			sampler4, input.eyeVector.xy, PosAdjust.xy, surfDdxRel, surfDdyRel,
-			length(input.eyeVector.xyz) * WaterWaves::kUnitsToMeters, perMaterial[10].w, shoreAlpha, waveInterior, false, false);
+			length(input.eyeVector.xyz) * WaterWaves::kUnitsToMeters, perMaterial[10].w, shoreAlpha, localVertDepthM, waveInterior, false, false);
 #			ifdef WADING
 		normal = displacedNormal(input.displacement.xy, normal);
 #			endif
-		float shoreEdgeDamp = 1.0 - smoothstep(0.94, 1.0, shoreAlpha);
+		float shoreEdgeDamp = saturate(localVertDepthM / 0.08);
 		normal = normalize(lerp(float3(0.0, 0.0, 1.0), normal, shoreEdgeDamp));
 	}
 	else
@@ -1270,7 +1275,7 @@ float4 main(PS_INPUT input) : SV_Target0
 #			else
 		bool isInterior = false;
 #			endif
-		float roughness = PhysicalWater::ComputeFilteredRoughness(surfNormalVariance, isInterior);
+		float roughness = PhysicalWater::ComputeFilteredRoughness(surfNormalVariance, NdotV, isInterior);
 		float envFresnel = PhysicalWater::EvalEnvFresnel(roughness, NdotV);
 
 		float viewDistUnits = 0.0;

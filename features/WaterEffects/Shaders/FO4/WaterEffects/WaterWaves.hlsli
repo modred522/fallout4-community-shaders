@@ -110,8 +110,8 @@ namespace WaterWaves
 	}
 
 	// Sample 3-cascade FFT slopes adapted by water body maxDepth (creek vs river vs open ocean),
-	// viewing distance (band-limiting eliminates far-horizon aliasing & tiling), and shoreline damping.
-	// Uses explicit SampleGrad so hardware anisotropic mip filtering works cleanly inside dynamic branches.
+	// physical local water depth (McCowan 1894 breaking limit calms shallow tidal puddles),
+	// viewing distance, and TAA mip bias (SampleGrad scales derivatives by WaterNormalMipBias).
 	float2 SampleWaveSlope(
 		SamplerState a_wrapSampler,
 		float2 a_relWorldUnits,
@@ -121,6 +121,7 @@ namespace WaterWaves
 		float a_distM,
 		float a_maxDepthUnits,
 		float a_shoreAlpha,
+		float a_vertDepthM,
 		bool a_isInterior,
 		bool a_isLod,
 		bool a_explicitLod0)
@@ -137,15 +138,21 @@ namespace WaterWaves
 		float w1 = a_isInterior ? 0.0 : lerp(0.22, 1.0, smoothstep(1.8, 4.8, maxDepthM));
 		float w2 = a_isInterior ? 0.20 : 1.0;
 
-		// Near-shore damping calms ocean swell/mid-waves into gentle ripples right at beaches & piers.
-		// a_shoreAlpha is 1.0 at dry shore and 0.0 in deep water.
-		const float deepMask = 1.0 - smoothstep(0.55, 0.96, a_shoreAlpha);
-		w0 *= deepMask;
-		w1 *= lerp(0.30, 1.0, deepMask);
+		// Physical shallow-water wave-height damping (McCowan 1894: wave height <= 0.78 * water depth).
+		// Prevents ankle-deep coastal tidal puddles from churning with open-ocean chop or TAA shimmering.
+		if (a_vertDepthM >= 0.0) {
+			w0 *= smoothstep(0.60, 3.00, a_vertDepthM);
+			w1 *= smoothstep(0.18, 1.50, a_vertDepthM);
+			w2 *= lerp(0.15, 1.0, smoothstep(0.03, 0.50, a_vertDepthM));
+		} else {
+			const float deepMask = 1.0 - smoothstep(0.55, 0.96, a_shoreAlpha);
+			w0 *= deepMask;
+			w1 *= lerp(0.30, 1.0, deepMask);
+		}
 
 		// Distance band-limiting smoothly fades high-frequency cascades before they alias at grazing range.
-		const float distFade2 = a_isLod ? 0.0 : (1.0 - smoothstep(38.0, 150.0, a_distM));
-		const float distFade1 = 1.0 - smoothstep(190.0, 720.0, a_distM);
+		const float distFade2 = a_isLod ? 0.0 : (1.0 - smoothstep(32.0, 130.0, a_distM));
+		const float distFade1 = 1.0 - smoothstep(180.0, 680.0, a_distM);
 		w2 *= distFade2;
 		w1 *= distFade1;
 
@@ -153,26 +160,32 @@ namespace WaterWaves
 		const float env = a_isInterior ? 1.0 : SwellGroupEnvelope(worldM, SharedData::Timer);
 		w0 *= env;
 
+		// Respect FO4's WaterNormalMipBias + upscaler MipBias via SampleGrad derivative scaling
+		// so grazing sub-pixel FFT ripples pre-filter smoothly without TAA firefly shimmer.
+		const float mipScale = exp2(max(SharedData::MipBias + FO4SharedData::WaterNormalMipBias, 0.0));
+		const float2 ddxGrad = a_ddxRelUnits * mipScale;
+		const float2 ddyGrad = a_ddyRelUnits * mipScale;
+
 		float2 totalSlope = 0.0;
 		if (w0 > 1e-4) {
 			const float2 uv0 = WorldWaveUv(a_relWorldUnits, a_posAdjustUnits, kInvDomainUnits.x);
 			const float2 s0 = a_explicitLod0 ?
 			                      WaterWaveDerivatives.SampleLevel(a_wrapSampler, float3(uv0, 0.0), 0.0).xy :
-			                      WaterWaveDerivatives.SampleGrad(a_wrapSampler, float3(uv0, 0.0), a_ddxRelUnits * kInvDomainUnits.x, a_ddyRelUnits * kInvDomainUnits.x).xy;
+			                      WaterWaveDerivatives.SampleGrad(a_wrapSampler, float3(uv0, 0.0), ddxGrad * kInvDomainUnits.x, ddyGrad * kInvDomainUnits.x).xy;
 			totalSlope += s0 * w0;
 		}
 		if (w1 > 1e-4) {
 			const float2 uv1 = WorldWaveUv(a_relWorldUnits, a_posAdjustUnits, kInvDomainUnits.y);
 			const float2 s1 = a_explicitLod0 ?
 			                      WaterWaveDerivatives.SampleLevel(a_wrapSampler, float3(uv1, 1.0), 0.0).xy :
-			                      WaterWaveDerivatives.SampleGrad(a_wrapSampler, float3(uv1, 1.0), a_ddxRelUnits * kInvDomainUnits.y, a_ddyRelUnits * kInvDomainUnits.y).xy;
+			                      WaterWaveDerivatives.SampleGrad(a_wrapSampler, float3(uv1, 1.0), ddxGrad * kInvDomainUnits.y, ddyGrad * kInvDomainUnits.y).xy;
 			totalSlope += s1 * w1;
 		}
 		if (w2 > 1e-4) {
 			const float2 uv2 = WorldWaveUv(a_relWorldUnits, a_posAdjustUnits, kInvDomainUnits.z);
 			const float2 s2 = a_explicitLod0 ?
 			                      WaterWaveDerivatives.SampleLevel(a_wrapSampler, float3(uv2, 2.0), 0.0).xy :
-			                      WaterWaveDerivatives.SampleGrad(a_wrapSampler, float3(uv2, 2.0), a_ddxRelUnits * kInvDomainUnits.z, a_ddyRelUnits * kInvDomainUnits.z).xy;
+			                      WaterWaveDerivatives.SampleGrad(a_wrapSampler, float3(uv2, 2.0), ddxGrad * kInvDomainUnits.z, ddyGrad * kInvDomainUnits.z).xy;
 			totalSlope += s2 * w2;
 		}
 
@@ -193,13 +206,14 @@ namespace WaterWaves
 		float a_distM,
 		float a_maxDepthUnits,
 		float a_shoreAlpha,
+		float a_vertDepthM,
 		bool a_isInterior,
 		bool a_isLod,
 		bool a_explicitLod0)
 	{
 		const float2 slope = SampleWaveSlope(
 			a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, a_ddxRelUnits, a_ddyRelUnits, a_distM,
-			a_maxDepthUnits, a_shoreAlpha, a_isInterior, a_isLod, a_explicitLod0);
+			a_maxDepthUnits, a_shoreAlpha, a_vertDepthM, a_isInterior, a_isLod, a_explicitLod0);
 		return normalize(float3(-slope.x, -slope.y, 1.0));
 	}
 }

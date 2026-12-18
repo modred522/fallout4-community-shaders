@@ -518,7 +518,7 @@ namespace cs::features
 		cbData.cascadeKMinAndDepth[3] = 30.0f;
 		cbData.cascadeKMaxAndSwell[0] = 0.28f;
 		cbData.cascadeKMaxAndSwell[1] = 1.45f;
-		cbData.cascadeKMaxAndSwell[2] = 28.0f;
+		cbData.cascadeKMaxAndSwell[2] = 14.0f;
 		cbData.cascadeKMaxAndSwell[3] = 0.25f;
 
 		D3D11_MAPPED_SUBRESOURCE mapped{};
