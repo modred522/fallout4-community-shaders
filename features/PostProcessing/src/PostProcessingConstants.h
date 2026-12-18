@@ -62,6 +62,15 @@ namespace cs::features::post_processing
 	};
 	static_assert(sizeof(LocalExposureConstants) == 80);
 
+	// ExposureFusionCB (b1), FO4/PostProcessing/ExposureFusionCS.hlsl (UE 5.6 Laplacian pyramid local exposure).
+	struct alignas(16) ExposureFusionConstants
+	{
+		Float4 exposure;       // Exposure
+		Float4 fusionParams;   // FusionParams
+		Float4 sourceUvScale;  // SourceUvScale
+	};
+	static_assert(sizeof(ExposureFusionConstants) == 48);
+
 	// BloomCB (b1), FO4/PostProcessing/BloomCS.hlsl.
 	struct alignas(16) BloomConstants
 	{

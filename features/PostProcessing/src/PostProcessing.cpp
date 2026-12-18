@@ -57,6 +57,7 @@ namespace cs::features
 		constexpr auto kLutFolder = L"Data\\F4SE\\Plugins\\FO4CommunityShaders\\PostProcessing\\LUTs";
 		constexpr auto kGradingPath = L"Data\\Shaders\\PostProcessing\\ColorGrading\\colorgrading.hlsl";
 		constexpr auto kLocalExposurePath = L"Data\\Shaders\\PostProcessing\\LocalExposure\\localexposure.cs.hlsl";
+		constexpr auto kExposureFusionPath = L"Data\\Shaders\\FO4\\PostProcessing\\ExposureFusionCS.hlsl";
 		// ColorSpace.h indices: sRGB scene input and SDR output, upstream's ACEScg working space.
 		constexpr int kInputSpace = 0;
 		constexpr int kWorkingSpace = 5;
@@ -273,6 +274,8 @@ namespace cs::features
 			_tonemapCB.Create("PostProcessing/Tonemap.Buffer");
 			_localCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<LocalExposureCB>());
 			_localCB->SetName("PostProcessing/LocalExposure.Buffer");
+			_fusionCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<ExposureFusionCB>());
+			_fusionCB->SetName("PostProcessing/ExposureFusion.Buffer");
 			// Upstream's broad blur reads past the edges mirrored.
 			const D3D11_SAMPLER_DESC mirror{ .Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_MIRROR, .AddressV = D3D11_TEXTURE_ADDRESS_MIRROR, .AddressW = D3D11_TEXTURE_ADDRESS_MIRROR, .MaxAnisotropy = 1, .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX };
 			if (FAILED(a_device->CreateSamplerState(&mirror, _mirrorSampler.put())))
@@ -321,6 +324,11 @@ namespace cs::features
 		_localBlurHCS = Compile("PostProcessing/LocalExposureBlurH.CS", kLocalExposurePath, "CSBlurHorizontal");
 		_localBlurVCS = Compile("PostProcessing/LocalExposureBlurV.CS", kLocalExposurePath, "CSBlurVertical");
 		_localGridCS = Compile("PostProcessing/LocalExposureGrid.CS", kLocalExposurePath, "CSBuildLuminanceGrid");
+		// Exposure Fusion is optional (default off): failure falls back cleanly to the bilateral grid.
+		_fusionSetupCS = Compile("PostProcessing/ExposureFusionSetup.CS", kExposureFusionPath, "CS_FusionSetup");
+		_fusionDownsampleCS = Compile("PostProcessing/ExposureFusionDownsample.CS", kExposureFusionPath, "CS_FusionDownsample");
+		_fusionBlendCoarseCS = Compile("PostProcessing/ExposureFusionBlendCoarse.CS", kExposureFusionPath, "CS_FusionBlendCoarse");
+		_fusionBlendLaplacianCS = Compile("PostProcessing/ExposureFusionBlendLaplacian.CS", kExposureFusionPath, "CS_FusionBlendLaplacian");
 		return _histogramCS && _averageCS && _bloomPrefilterCS && _bloomDownsampleCS && _bloomUpsampleCS && EnsureLutShader(_settings.tonemapper);
 	}
 
@@ -426,10 +434,18 @@ namespace cs::features
 			if (values.autoExposure && (!frameState.mainOrLoading || _resetAdaptation))
 				Meter(context, scene, activeW, activeH);
 			_localProduced = false;
-			if (values.localExposure && _localSetupCS && _localDownsampleCS && _localBlurHCS && _localBlurVCS && _localGridCS &&
-				EnsureLocalResources(activeDesc)) {
-				LocalExposure(context, scene, activeW, activeH);
-				_localProduced = true;
+			_localFusionActive = false;
+			if (values.localExposure) {
+				if (values.localExposureFusion && _fusionSetupCS && _fusionDownsampleCS && _fusionBlendCoarseCS && _fusionBlendLaplacianCS &&
+					EnsureFusionResources(activeW, activeH)) {
+					ExposureFusion(context, scene, activeW, activeH, desc.Width, desc.Height);
+					_localProduced = true;
+					_localFusionActive = true;
+				} else if (_localSetupCS && _localDownsampleCS && _localBlurHCS && _localBlurVCS && _localGridCS &&
+						   EnsureLocalResources(activeDesc)) {
+					LocalExposure(context, scene, activeW, activeH);
+					_localProduced = true;
+				}
 			}
 			if (values.bloom)
 				Bloom(context, scene, activeW, activeH, desc.Width, desc.Height);
@@ -454,7 +470,7 @@ namespace cs::features
 			.local0 = { _localProduced ? values.localStrength : 0.0f, values.localHighlightContrast, values.localShadowContrast, values.localDetail },
 			.local1 = { values.localBaseBlend, values.localMiddleGreyBias, values.localHighlightThreshold, values.localShadowThreshold },
 			.local2 = { values.localKnee, (std::max)(values.localHaloLimit, 0.25f), kLocalLogMin, kLocalLogMax },
-			.local3 = { static_cast<float>(activeW), static_cast<float>(activeH), 0.0f, 0.0f }
+			.local3 = { static_cast<float>(activeW), static_cast<float>(activeH), _localFusionActive ? 1.0f : 0.0f, 0.0f }
 		};
 		StoreGlare(_tonemapData);
 		_producedFrame.store(cs::engine::GetFrameCount(), std::memory_order_release);
@@ -702,6 +718,142 @@ namespace cs::features
 		a_context->CSSetSamplers(0, 2, noSamplers);
 	}
 
+	bool PostProcessing::EnsureFusionResources(UINT a_activeWidth, UINT a_activeHeight)
+	{
+		const UINT halfW = (std::max)(1u, a_activeWidth >> 1);
+		const UINT halfH = (std::max)(1u, a_activeHeight >> 1);
+		if (_fusionBlend && _fusionBlend->desc.Width == halfW && _fusionBlend->desc.Height == halfH)
+			return true;
+		_fusionExposures.reset();
+		_fusionWeights.reset();
+		_fusionBlend.reset();
+		_fusionExpSRVs = {};
+		_fusionWgtSRVs = {};
+		_fusionBlendSRVs = {};
+		_fusionExpUAVs = {};
+		_fusionWgtUAVs = {};
+		_fusionBlendUAVs = {};
+		auto* device = cs::engine::GetDevice();
+		if (!device || (halfW >> (kFusionMips - 1)) == 0 || (halfH >> (kFusionMips - 1)) == 0)
+			return false;
+		auto makePyramid = [&](std::unique_ptr<buffer::Texture2D>& a_tex,
+							   std::array<winrt::com_ptr<ID3D11ShaderResourceView>, kFusionMips>& a_srvs,
+							   std::array<winrt::com_ptr<ID3D11UnorderedAccessView>, kFusionMips>& a_uavs,
+							   DXGI_FORMAT a_format, const char* a_name) -> bool {
+			auto tex = cs::render::CreateComputeTexture(halfW, halfH, a_format, a_name, kFusionMips);
+			if (!tex)
+				return false;
+			for (UINT mip = 0; mip < kFusionMips; ++mip) {
+				const D3D11_SHADER_RESOURCE_VIEW_DESC srv{ .Format = a_format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = { .MostDetailedMip = mip, .MipLevels = 1 } };
+				const D3D11_UNORDERED_ACCESS_VIEW_DESC uav{ .Format = a_format, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D, .Texture2D = { .MipSlice = mip } };
+				if (FAILED(device->CreateShaderResourceView(tex->resource.get(), &srv, a_srvs[mip].put())) ||
+					FAILED(device->CreateUnorderedAccessView(tex->resource.get(), &uav, a_uavs[mip].put())))
+					return false;
+			}
+			a_tex = std::move(tex);
+			return true;
+		};
+		if (!makePyramid(_fusionExposures, _fusionExpSRVs, _fusionExpUAVs, DXGI_FORMAT_R16G16B16A16_FLOAT, "PostProcessing/FusionExposures") ||
+			!makePyramid(_fusionWeights, _fusionWgtSRVs, _fusionWgtUAVs, DXGI_FORMAT_R16G16B16A16_FLOAT, "PostProcessing/FusionWeights") ||
+			!makePyramid(_fusionBlend, _fusionBlendSRVs, _fusionBlendUAVs, DXGI_FORMAT_R16_FLOAT, "PostProcessing/FusionBlend")) {
+			_fusionExposures.reset();
+			_fusionWeights.reset();
+			_fusionBlend.reset();
+			return false;
+		}
+		L->info("Post Processing: Exposure Fusion Laplacian pyramid {}x{} ({} mips)", halfW, halfH, kFusionMips);
+		return true;
+	}
+
+	// UE 5.6 Exposure Fusion Laplacian pyramid (Mertens et al. 2007; PostProcessLocalExposure.usf).
+	void PostProcessing::ExposureFusion(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_scene, UINT a_activeWidth, UINT a_activeHeight, UINT a_sourceWidth, UINT a_sourceHeight)
+	{
+		cs::render::annotation::ScopedEvent event("PostProcessing::ExposureFusion");
+		const auto& values = _frame.values;
+		const float compensation = std::exp2(_frame.compensationEV);
+		const float darkest = std::exp2(_frame.darkestEV);
+		const float brightest = std::exp2(_frame.brightestEV);
+		// Map the existing contrast sliders monotonically (1.0 = identity, lower = stronger highlight compression / shadow lift).
+		const float hiScale = std::exp2(-3.0f * (1.0f - std::clamp(values.localHighlightContrast, 0.0f, 1.0f)));
+		const float loScale = std::exp2(4.0f * (1.0f - std::clamp(values.localShadowContrast, 0.0f, 1.0f)));
+		const float targetLinear = kExposureTarget * std::exp2(values.localMiddleGreyBias);
+		const float targetTonemapped = std::sqrt((std::max)(targetLinear, 0.0f) / (1.0f + (std::max)(targetLinear, 0.0f)));
+		const float invSrcW = 1.0f / static_cast<float>((std::max)(a_sourceWidth, 1u));
+		const float invSrcH = 1.0f / static_cast<float>((std::max)(a_sourceHeight, 1u));
+		const ExposureFusionCB data{
+			.exposure = { values.autoExposure ? kExposureTarget * compensation : compensation, darkest, brightest, values.autoExposure ? 1.0f : 0.0f },
+			.fusionParams = { hiScale, loScale, targetTonemapped, _frame.nightExposureCurveEV },
+			.sourceUvScale = {
+				static_cast<float>(a_activeWidth) * invSrcW,
+				static_cast<float>(a_activeHeight) * invSrcH,
+				(std::max)(static_cast<float>(a_activeWidth) - 0.5f, 0.0f) * invSrcW,
+				(std::max)(static_cast<float>(a_activeHeight) - 0.5f, 0.0f) * invSrcH }
+		};
+		_fusionCB->Update(data);
+		ID3D11Buffer* buffer = _fusionCB->CB();
+		a_context->CSSetConstantBuffers(1, 1, &buffer);
+		ID3D11SamplerState* sampler = cs::render::GetLinearClampSampler();
+		a_context->CSSetSamplers(0, 1, &sampler);
+
+		const UINT baseW = _fusionBlend->desc.Width;
+		const UINT baseH = _fusionBlend->desc.Height;
+		const auto mipW = [baseW](UINT a_mip) { return (std::max)(1u, baseW >> a_mip); };
+		const auto mipH = [baseH](UINT a_mip) { return (std::max)(1u, baseH >> a_mip); };
+		ID3D11ShaderResourceView* noSRVs[6]{};
+		ID3D11UnorderedAccessView* noUAVs[3]{};
+
+		// 1. Half-res setup -> exposures mip 0 (u0) & weights mip 0 (u1).
+		{
+			ID3D11ShaderResourceView* srvs[2]{ a_scene, _adaptation->SRV() };
+			ID3D11UnorderedAccessView* uavs[2]{ _fusionExpUAVs[0].get(), _fusionWgtUAVs[0].get() };
+			a_context->CSSetShaderResources(0, 2, srvs);
+			a_context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+			a_context->CSSetShader(_fusionSetupCS.get(), nullptr, 0);
+			a_context->Dispatch(Groups(baseW, 8), Groups(baseH, 8), 1);
+			a_context->CSSetShaderResources(0, 2, noSRVs);
+			a_context->CSSetUnorderedAccessViews(0, 2, noUAVs, nullptr);
+		}
+		// 2. Simultaneous 2x Gaussian downsample of exposures & weights (mip 1..kFusionMips-1).
+		a_context->CSSetShader(_fusionDownsampleCS.get(), nullptr, 0);
+		for (UINT mip = 1; mip < kFusionMips; ++mip) {
+			ID3D11ShaderResourceView* srvs[2]{ _fusionExpSRVs[mip - 1].get(), _fusionWgtSRVs[mip - 1].get() };
+			ID3D11UnorderedAccessView* uavs[2]{ _fusionExpUAVs[mip].get(), _fusionWgtUAVs[mip].get() };
+			a_context->CSSetShaderResources(2, 2, srvs);
+			a_context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+			a_context->Dispatch(Groups(mipW(mip), 8), Groups(mipH(mip), 8), 1);
+			a_context->CSSetShaderResources(2, 2, noSRVs);
+			a_context->CSSetUnorderedAccessViews(0, 2, noUAVs, nullptr);
+		}
+		// 3. Coarsest mip blend -> fusionBlend mip (kFusionMips - 1) (u2).
+		{
+			constexpr UINT coarse = kFusionMips - 1;
+			ID3D11ShaderResourceView* srvs[2]{ _fusionExpSRVs[coarse].get(), _fusionWgtSRVs[coarse].get() };
+			ID3D11UnorderedAccessView* uav = _fusionBlendUAVs[coarse].get();
+			a_context->CSSetShaderResources(2, 2, srvs);
+			a_context->CSSetUnorderedAccessViews(2, 1, &uav, nullptr);
+			a_context->CSSetShader(_fusionBlendCoarseCS.get(), nullptr, 0);
+			a_context->Dispatch(Groups(mipW(coarse), 8), Groups(mipH(coarse), 8), 1);
+			a_context->CSSetShaderResources(2, 2, noSRVs);
+			a_context->CSSetUnorderedAccessViews(2, 1, noUAVs, nullptr);
+		}
+		// 4. Laplacian reconstruction from coarsest-1 up to mip 0 -> fusionBlend mip 0 (u2).
+		a_context->CSSetShader(_fusionBlendLaplacianCS.get(), nullptr, 0);
+		for (int mip = static_cast<int>(kFusionMips) - 2; mip >= 0; --mip) {
+			const auto fine = static_cast<UINT>(mip);
+			const auto coarse = fine + 1u;
+			ID3D11ShaderResourceView* srvs[4]{ _fusionExpSRVs[fine].get(), _fusionWgtSRVs[fine].get(), _fusionExpSRVs[coarse].get(), _fusionBlendSRVs[coarse].get() };
+			ID3D11UnorderedAccessView* uav = _fusionBlendUAVs[fine].get();
+			a_context->CSSetShaderResources(2, 4, srvs);
+			a_context->CSSetUnorderedAccessViews(2, 1, &uav, nullptr);
+			a_context->Dispatch(Groups(mipW(fine), 8), Groups(mipH(fine), 8), 1);
+			a_context->CSSetShaderResources(2, 4, noSRVs);
+			a_context->CSSetUnorderedAccessViews(2, 1, noUAVs, nullptr);
+		}
+
+		sampler = nullptr;
+		a_context->CSSetSamplers(0, 1, &sampler);
+	}
+
 	PostProcessing::ColorCB PostProcessing::BuildColorConstants() const
 	{
 		const auto& tonemapper = pp::kTonemappers[_lutTonemapper];
@@ -780,8 +932,8 @@ namespace cs::features
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kPostProcessTonemapSlot.first, 4, views);
 		const bool local = produced && _localProduced;
 		ID3D11ShaderResourceView* localViews[2]{
-			local ? _localGridSRV.get() : nullptr,
-			local ? _localBlurred->srv.get() : nullptr
+			local && !_localFusionActive ? _localGridSRV.get() : nullptr,
+			local ? (_localFusionActive ? _fusionBlendSRVs[0].get() : _localBlurred->srv.get()) : nullptr
 		};
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kPostProcessLocalExposureSlot.first, 2, localViews);
 		// The tonemap's glare reads it only while its row is set, which it is on the frames that publish it.
@@ -893,6 +1045,7 @@ namespace cs::features
 		if (const ui::Section section{ "post-processing-local-exposure", "Local Exposure", closed }; section) {
 			field(&Settings::localExposure);
 			const dmui::DisabledScope localDisabled{ !_live.Draft().localExposure };
+			field(&Settings::localExposureFusion);
 			field(&Settings::localStrength, { .format = "%.2f" });
 			field(&Settings::localHighlightContrast, { .format = "%.2f" });
 			field(&Settings::localShadowContrast, { .format = "%.2f" });

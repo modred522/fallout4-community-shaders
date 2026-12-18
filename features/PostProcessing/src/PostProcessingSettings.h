@@ -190,6 +190,9 @@ namespace cs::features::post_processing
 		// contrast. Upstream values, except the knee, halo limit and 0.5 default strength (postfx_b3 sign-off 2026-12-16:
 		// preserves night lamp punch and interior contrast while keeping shaded readability).
 		bool localExposure = true;
+		// UE 5.6 Laplacian-pyramid Exposure Fusion (Mertens et al. 2007; PostProcessLocalExposure.usf; default off):
+		// replaces the 64-pixel bilateral grid with halo-free multi-scale fusion at half resolution.
+		bool localExposureFusion = false;
 		float localStrength = 0.5f;
 		float localHighlightContrast = 0.75f;
 		float localShadowContrast = 0.8f;
@@ -440,6 +443,7 @@ namespace cs::features::post_processing
 			settings::Field{ "NightTint", "Night tint", &Settings::nightTint, {}, settings::Range{ 0.0f, 1.0f } }.Help("Moonlight color on darker tones at night; lamps keep theirs."),
 			settings::Float3Field<Settings>{ "NightTintColor", "Night tint color.", &Settings::nightTintColor, settings::Range{ 0.0f, 4.0f } },
 			settings::Field{ "LocalExposure", "Local exposure", &Settings::localExposure }.Help("Compresses bright and lifts dark regions toward middle grey while keeping detail contrast."),
+			settings::Field{ "LocalExposureFusion", "Exposure Fusion (Laplacian pyramid)", &Settings::localExposureFusion }.Help("Uses UE 5.6 multi-scale Exposure Fusion (Mertens et al. 2007) instead of the 64-pixel bilateral grid for halo-free night lamp highlight recovery and shadow readability."),
 			settings::Field{ "LocalStrength", "Local exposure strength", &Settings::localStrength, {}, settings::Range{ 0.0f, 1.0f } }.Help("Blend of the local adjustment."),
 			settings::Field{ "LocalHighlightContrast", "Highlight contrast", &Settings::localHighlightContrast, {}, settings::Range{ 0.0f, 1.0f } }.Help("Base contrast kept above middle grey; lower compresses bright regions more."),
 			settings::Field{ "LocalShadowContrast", "Shadow contrast", &Settings::localShadowContrast, {}, settings::Range{ 0.0f, 1.0f } }.Help("Base contrast kept below middle grey; lower lifts dark regions more."),

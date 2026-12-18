@@ -773,6 +773,12 @@ namespace
 		if (auto error = CheckPassBuffer(a_root / "FO4/PostProcessing/BloomCS.hlsl", a_root, "cs_5_0", "CS_Prefilter", {}, "BloomCB", 1, sizeof(BloomConstants), bloom);
 			!error.empty())
 			return error;
+		const ABIField fusion[]{ ABI_AS(ExposureFusionConstants, exposure, "Exposure"),
+			ABI_AS(ExposureFusionConstants, fusionParams, "FusionParams"),
+			ABI_AS(ExposureFusionConstants, sourceUvScale, "SourceUvScale") };
+		if (auto error = CheckPassBuffer(a_root / "FO4/PostProcessing/ExposureFusionCS.hlsl", a_root, "cs_5_0", "CS_FusionSetup", {}, "ExposureFusionCB", 1, sizeof(ExposureFusionConstants), fusion);
+			!error.empty())
+			return error;
 		using Color = ColorConstants;
 		const ABIField color[]{ ABI(Color, asccdl), ABI(Color, liftgammagain), ABI(Color, inOutGamma), ABI(Color, oklchSaturation), ABI(Color, oklchColorMixer),
 			ABI(Color, contrast), ABI(Color, pivot), ABI(Color, exposureTemperatureTint), ABI(Color, shadows), ABI(Color, midtones), ABI(Color, highlights),

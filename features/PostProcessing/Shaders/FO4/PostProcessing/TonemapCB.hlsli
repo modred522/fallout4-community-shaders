@@ -22,7 +22,7 @@ cbuffer PostProcessTonemap : register(b8)
 	float4 PPLocal1;
 	// x knee width, y halo limit (stops; 8 or more is off), z and w the log luminance range.
 	float4 PPLocal2;
-	// xy analysed size.
+	// xy analysed size, z 1 = Exposure Fusion Laplacian pyramid in PostProcessLocalBlurred (0 = bilateral grid).
 	float4 PPLocal3;
 	// The camera's glare (Glare): x strength (0 off), y one over the reach squared (per square degree), w the number of
 	// sources.

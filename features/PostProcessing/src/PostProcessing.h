@@ -57,6 +57,8 @@ namespace cs::features
 		// Jimenez 2014 fused half-res bloom pyramid (postfx_b3 sign-off): mip 0 = half-res through mip 6 = 1/128.
 		static constexpr std::uint32_t kBloomMips = 7;
 		static constexpr std::uint32_t kLutSize = 64;
+		// UE 5.6 Exposure Fusion Laplacian pyramid: mip 0 = half-res through mip 5 = 1/64.
+		static constexpr std::uint32_t kFusionMips = 6;
 		// Upstream LocalExposure: the broad blur runs on mip 5 of the log luminance; the grid has 64-pixel tiles and
 		// 32 luminance bins.
 		static constexpr std::uint32_t kLocalBlurMip = 5;
@@ -69,6 +71,8 @@ namespace cs::features
 		using AutoExposureCB = post_processing::AutoExposureConstants;
 
 		using LocalExposureCB = post_processing::LocalExposureConstants;
+
+		using ExposureFusionCB = post_processing::ExposureFusionConstants;
 
 		using BloomCB = post_processing::BloomConstants;
 
@@ -90,6 +94,8 @@ namespace cs::features
 		void Bloom(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_scene, UINT a_activeWidth, UINT a_activeHeight, UINT a_sourceWidth, UINT a_sourceHeight);
 		bool EnsureLocalResources(const D3D11_TEXTURE2D_DESC& a_scene);
 		void LocalExposure(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_scene, UINT a_width, UINT a_height);
+		bool EnsureFusionResources(UINT a_activeWidth, UINT a_activeHeight);
+		void ExposureFusion(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_scene, UINT a_activeWidth, UINT a_activeHeight, UINT a_sourceWidth, UINT a_sourceHeight);
 		void UpdateLut(ID3D11DeviceContext* a_context);
 		// Loads the creative LUT file when the setting names a new one; a failure leaves none and a status.
 		void EnsureCreativeLut();
@@ -114,9 +120,10 @@ namespace cs::features
 		winrt::com_ptr<ID3D11ComputeShader> _bloomPrefilterCS, _bloomDownsampleCS, _bloomUpsampleCS;
 		winrt::com_ptr<ID3D11ComputeShader> _lutCS;
 		winrt::com_ptr<ID3D11ComputeShader> _localSetupCS, _localDownsampleCS, _localBlurHCS, _localBlurVCS, _localGridCS;
+		winrt::com_ptr<ID3D11ComputeShader> _fusionSetupCS, _fusionDownsampleCS, _fusionBlendCoarseCS, _fusionBlendLaplacianCS;
 		std::uint32_t _lutTonemapper = ~0u;
 
-		std::unique_ptr<buffer::ConstantBuffer> _autoExposureCB, _bloomCB, _colorCB, _localCB;
+		std::unique_ptr<buffer::ConstantBuffer> _autoExposureCB, _bloomCB, _colorCB, _localCB, _fusionCB;
 		winrt::com_ptr<ID3D11SamplerState> _mirrorSampler;
 		buffer::CachedConstantBuffer<TonemapCB> _tonemapCB;
 		std::unique_ptr<buffer::StructuredBuffer> _histogram, _adaptation;
@@ -132,7 +139,12 @@ namespace cs::features
 		winrt::com_ptr<ID3D11ShaderResourceView> _localGridSRV;
 		winrt::com_ptr<ID3D11UnorderedAccessView> _localGridUAV;
 		std::unique_ptr<buffer::Texture2D> _localBlurTemp, _localBlurred;
+		// UE 5.6 Exposure Fusion Laplacian pyramid (allocated lazily when LocalExposureFusion is enabled).
+		std::unique_ptr<buffer::Texture2D> _fusionExposures, _fusionWeights, _fusionBlend;
+		std::array<winrt::com_ptr<ID3D11ShaderResourceView>, kFusionMips> _fusionExpSRVs, _fusionWgtSRVs, _fusionBlendSRVs;
+		std::array<winrt::com_ptr<ID3D11UnorderedAccessView>, kFusionMips> _fusionExpUAVs, _fusionWgtUAVs, _fusionBlendUAVs;
 		bool _localProduced = false;
+		bool _localFusionActive = false;
 		std::unique_ptr<buffer::Texture3D> _lut;
 		bool _lutValid = false;
 		std::array<std::byte, sizeof(ColorCB)> _lutKey{};
