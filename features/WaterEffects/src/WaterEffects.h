@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 
 #include <winrt/base.h>
 
@@ -18,6 +19,8 @@ struct ID3D11Buffer;
 struct ID3D11ComputeShader;
 struct ID3D11Device;
 struct ID3D11DeviceContext;
+struct ID3D11DomainShader;
+struct ID3D11HullShader;
 struct ID3D11SamplerState;
 struct ID3D11ShaderResourceView;
 struct ID3D11Texture2D;
@@ -78,8 +81,16 @@ namespace cs::features
 		std::string GetValidationDetail() const;
 
 		void BindCaustics(ID3D11DeviceContext* a_context);
+		void BindWaterTessellation(ID3D11DeviceContext* a_context);
 		void BuildDebugResources(ID3D11Device* a_device);
 		void RenderDebug(ID3D11DeviceContext* a_context);
+
+		struct TessellationShaders
+		{
+			winrt::com_ptr<ID3D11HullShader> hull;
+			winrt::com_ptr<ID3D11DomainShader> domain;
+			bool failed = false;
+		};
 
 		struct WaveTextureArray
 		{
@@ -134,6 +145,10 @@ namespace cs::features
 		winrt::com_ptr<ID3D11ComputeShader> _waveIfftHCS;
 		winrt::com_ptr<ID3D11ComputeShader> _waveIfftVCS;
 		winrt::com_ptr<ID3D11ComputeShader> _waveAssembleCS;
+
+		// Stage W2.4: Per-vertex-variant hardware tessellation HS/DS cache (render-thread owned).
+		std::atomic_bool _tessShadersDirty{ false };
+		std::unordered_map<std::uint32_t, TessellationShaders> _tessellationCache;
 
 		settings::LiveSettings<water_effects::kSchema> _live;
 		const Settings& _settings = _live.Get();

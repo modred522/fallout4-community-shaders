@@ -127,6 +127,8 @@ namespace cs::engine
 
 		// Last binding SetShaders resolved on this thread; null when unknown.
 		thread_local const ResolvedBinding* t_bound = nullptr;
+		thread_local const NativeVariant* t_activeVertexVariant = nullptr;
+		thread_local std::uint32_t t_activeVertexId = 0;
 		thread_local const ScopedShaderDefine* t_scopedDefine = nullptr;
 
 		// The engine draw flush whose injection dispatch is running.
@@ -229,6 +231,17 @@ namespace cs::engine
 		RecordShaderInjectionD3DBinds();
 	}
 
+	bool BindInjectionTessellation(
+		ID3D11DeviceContext* a_context,
+		ID3D11HullShader* a_hull,
+		ID3D11DomainShader* a_domain,
+		D3D11_PRIMITIVE_TOPOLOGY a_topology) noexcept
+	{
+		if (!t_bindings || !a_context || !a_hull || !a_domain)
+			return false;
+		return t_bindings->BindTessellation(a_context, a_hull, a_domain, a_topology);
+	}
+
 	void InvalidateShaderInjectionBindings() noexcept
 	{
 		InvalidateFrameBindings();
@@ -296,6 +309,20 @@ namespace cs::engine
 			if (_blend)
 				_blend->Release();
 			++calls;
+		}
+		if (_tessellationCaptured) {
+			// Unbind DS SRVs before restoring pipeline stages so depth/wave UAVs never hit SRV hazards.
+			ID3D11ShaderResourceView* nullSrv = nullptr;
+			_context->DSSetShaderResources(17, 1, &nullSrv);
+			_context->DSSetShaderResources(67, 1, &nullSrv);
+			_context->HSSetShader(_hull, nullptr, 0);
+			_context->DSSetShader(_domain, nullptr, 0);
+			_context->IASetPrimitiveTopology(_topology);
+			if (_hull)
+				_hull->Release();
+			if (_domain)
+				_domain->Release();
+			calls += 5;
 		}
 		calls += RestoreRuns(_context, _stage, std::span(_buffers).first(_bufferCount));
 		calls += RestoreRuns(_context, _stage, std::span(_resources).first(_resourceCount));
@@ -373,6 +400,35 @@ namespace cs::engine
 		SetStageBindings(a_context, _stage, a_slot, 1, &a_sampler);
 		binding->current = a_sampler;
 		RecordShaderInjectionD3DBinds();
+	}
+
+	bool ScopedShaderInjectionBindings::BindTessellation(
+		ID3D11DeviceContext* a_context,
+		ID3D11HullShader* a_hull,
+		ID3D11DomainShader* a_domain,
+		D3D11_PRIMITIVE_TOPOLOGY a_topology) noexcept
+	{
+		if (!a_context || !a_hull || !a_domain)
+			return false;
+		if (!_tessellationCaptured) {
+			D3D11_PRIMITIVE_TOPOLOGY currentTopology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+			a_context->IAGetPrimitiveTopology(&currentTopology);
+			// Only tessellate standard triangle lists; never reinterpret strips or patches.
+			if (currentTopology != D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST)
+				return false;
+			_context = a_context;
+			a_context->HSGetShader(&_hull, nullptr, nullptr);
+			a_context->DSGetShader(&_domain, nullptr, nullptr);
+			_topology = currentTopology;
+			_tessellationCaptured = true;
+			if (_stage == ShaderStage::kPixel)
+				Tally(t_drawMetrics.captures);
+		}
+		a_context->HSSetShader(a_hull, nullptr, 0);
+		a_context->DSSetShader(a_domain, nullptr, 0);
+		a_context->IASetPrimitiveTopology(a_topology);
+		RecordShaderInjectionD3DBinds(3);
+		return true;
 	}
 
 	ShaderInjectionDrawMetrics injection::CompletedDrawMetrics() noexcept
@@ -455,6 +511,7 @@ namespace cs::engine
 			bool resolved = false;
 			const PublishedTarget* published = nullptr;
 			// Set only when the engine will run the replacement pixel shader.
+			std::shared_ptr<NativeVariant> vertexVariant;
 			std::shared_ptr<NativeVariant> pixelVariant;
 			std::array<PendingCompile, 2> pending;
 
@@ -479,6 +536,7 @@ namespace cs::engine
 			a_entry.replaced = a_entry.native;
 			a_entry.matches = 0;
 			a_entry.published = nullptr;
+			a_entry.vertexVariant.reset();
 			a_entry.pixelVariant.reset();
 			a_entry.pending = {};
 			const auto& family = *a_entry.family;
@@ -497,18 +555,18 @@ namespace cs::engine
 						a_entry.pending[pendingCount++] = std::move(a_outcome.pending);
 				};
 
+				AcquireOutcome vertex;
 				AcquireOutcome pixel;
 				if (native.vertex && native.vertex->id == a_entry.vertexId) {
 					++a_entry.matches;
-					AcquireOutcome outcome;
 					if (auto* replacement =
 							AcquireNativeReplacementWrapper<RE::BSGraphics::VertexShader, ID3D11VertexShader>(
 								*a_plan, *target,
 								MakeVariantKey(a_entry, { family, ShaderStage::kVertex, a_entry.vertexId }),
-								native.vertex, &outcome)) {
+								native.vertex, &vertex)) {
 						a_entry.replaced.vertex = replacement;
 					}
-					notePending(outcome);
+					notePending(vertex);
 				}
 				if (native.pixel && native.pixel->id == a_entry.pixelId) {
 					++a_entry.matches;
@@ -525,6 +583,8 @@ namespace cs::engine
 				// Host-added interpolators cannot pair a replacement with a native stage.
 				if (requiresGraphicsPair && (a_entry.replaced.vertex == native.vertex || a_entry.replaced.pixel == native.pixel))
 					a_entry.replaced = native;
+				if (a_entry.replaced.vertex != native.vertex)
+					a_entry.vertexVariant = std::move(vertex.variant);
 				if (a_entry.replaced.pixel != native.pixel)
 					a_entry.pixelVariant = std::move(pixel.variant);
 			} catch (const std::exception& e) {
@@ -689,6 +749,8 @@ namespace cs::engine
 		if (const auto* bound = FindBoundPixelBinding()) {
 			const auto* variant = bound->pixelVariant.get();
 			const util::ScopedValue scope{ t_activeVariant, variant };
+			const util::ScopedValue vertexScope{ t_activeVertexVariant, bound->vertexVariant.get() };
+			const util::ScopedValue vertexIdScope{ t_activeVertexId, bound->vertexId };
 			DispatchTarget(*bound->published, a_context, variant->samplers.load(std::memory_order_relaxed));
 		}
 	}
@@ -714,6 +776,18 @@ namespace cs::engine
 	{
 		const auto* variant = t_activeVariant;
 		return variant && variant->target == a_target ? &variant->effectiveDefines : nullptr;
+	}
+
+	const ShaderInjectionDefines* GetActiveShaderInjectionVertexDefines(
+		ShaderInjectionTarget a_target,
+		std::uint32_t* a_outVertexId) noexcept
+	{
+		const auto* variant = t_activeVertexVariant;
+		if (!variant || variant->target != a_target)
+			return nullptr;
+		if (a_outVertexId)
+			*a_outVertexId = t_activeVertexId;
+		return &variant->effectiveDefines;
 	}
 
 }

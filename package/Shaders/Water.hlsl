@@ -28,7 +28,7 @@ cbuffer PerFrame : register(b12)
 #	define WATER_PARALLAX
 #endif
 
-#ifdef BSWATER_VERTEX_SHADER
+#if defined(BSWATER_VERTEX_SHADER) || defined(BSWATER_HULL_SHADER) || defined(BSWATER_DOMAIN_SHADER)
 
 #	if defined(NORMAL_TEXCOORD) || defined(WADING)
 #		define HAS_TEXCOORD
@@ -49,16 +49,18 @@ cbuffer PerFrame : register(b12)
 #		define HAS_OBJECT_POSITION
 #	endif
 
+#	ifdef BSWATER_VERTEX_SHADER
 struct VS_INPUT
 {
 	float4 Position: POSITION0;
-#	ifdef HAS_TEXCOORD
+#		ifdef HAS_TEXCOORD
 	float2 TexCoord: TEXCOORD0;
-#	endif
-#	ifdef VC
+#		endif
+#		ifdef VC
 	float4 Color: COLOR0;
-#	endif
+#		endif
 };
+#	endif
 
 struct VS_OUTPUT
 {
@@ -92,24 +94,30 @@ struct VS_OUTPUT
 #	endif
 };
 
-#	ifdef CLIP_VOLUME
+#	if defined(BSWATER_HULL_SHADER) || defined(BSWATER_DOMAIN_SHADER)
+#		include "FO4/WaterEffects/WaterTessellation.hlsli"
+#	endif
+
+#	ifdef BSWATER_VERTEX_SHADER
+
+#		ifdef CLIP_VOLUME
 cbuffer PerTechnique : register(b0)
 {
 	float4 ClipVolume_row0;  // Clip-volume center.
 	float4 ClipVolume_row1;  // Clip-volume radius.
 };
-#	endif
+#		endif
 
 cbuffer PerMaterial : register(b1)
 {
 	float4 NormalsScroll0_row0;  // Scroll offsets for normal layers 0 and 1.
-#	if defined(LOD)
+#		if defined(LOD)
 	float4 NormalsScroll0_row1;
-#	elif defined(STENCIL) || defined(FOG) || defined(STENCIL_DISPLACEMENT)
+#		elif defined(STENCIL) || defined(FOG) || defined(STENCIL_DISPLACEMENT)
 	float4 NormalsScroll2;
-#	else
+#		else
 	float4 NormalsScroll1;
-#	endif
+#		endif
 	float3 NormalsScale;
 };
 
@@ -117,11 +125,11 @@ cbuffer PerGeometry : register(b2)
 {
 	row_major float3x4 World;
 	row_major float4x4 WorldViewProj;
-#	if defined(STENCIL) || defined(FOG) || defined(STENCIL_DISPLACEMENT)
+#		if defined(STENCIL) || defined(FOG) || defined(STENCIL_DISPLACEMENT)
 	float WorldViewProj_row4;
-#	else
+#		else
 	float ObjectUV;
-#	endif
+#		endif
 };
 
 VS_OUTPUT main(VS_INPUT input)
@@ -134,22 +142,22 @@ VS_OUTPUT main(VS_INPUT input)
 
 	float3 worldPosition = mul(World, inputPosition);
 	vsout.TexCoord0 = float4(worldPosition, length(worldPosition));
-#	if !defined(OG)
+#		if !defined(OG)
 	vsout.WPosition.xyz = worldPosition;
-#	endif
-#	ifdef HAS_OBJECT_POSITION
+#		endif
+#		ifdef HAS_OBJECT_POSITION
 	vsout.TexCoord4 = inputPosition;
-#	endif
+#		endif
 
-#	ifdef HAS_SURFACE
-#		ifdef NORMAL_TEXCOORD
+#		ifdef HAS_SURFACE
+#			ifdef NORMAL_TEXCOORD
 	float3 vertexScale = NormalsScale * 0.001;
 	float4 vertexUv01 = input.TexCoord.xyxy / vertexScale.xxyy;
 	float2 vertexUv2 = input.TexCoord / vertexScale.z;
-#		else
+#			else
 	float4 vertexUv01 = 0;
 	float2 vertexUv2 = 0;
-#		endif
+#			endif
 	float2 worldUv = worldPosition.xy + PosAdjust.xy;
 	float4 worldUv01 = worldUv.xyxy / NormalsScale.xxyy;
 	float2 worldUv2 = worldUv / NormalsScale.z;
@@ -157,39 +165,40 @@ VS_OUTPUT main(VS_INPUT input)
 	float4 normalUv12 = ObjectUV ? float4(vertexUv01.zw, vertexUv2) : float4(worldUv01.zw, worldUv2);
 	vsout.TexCoord1.xy = normalUv0 + NormalsScroll0_row0.xy;
 	vsout.TexCoord1.zw = normalUv12.xy + NormalsScroll0_row0.zw;
-#		ifndef LOD
+#			ifndef LOD
 	vsout.TexCoord2.xy = normalUv12.zw + NormalsScroll1.xy;
 	vsout.TexCoord2.z = hposition.w;
 	vsout.TexCoord2.w = 0;
+#			endif
 #		endif
-#	endif
 
-#	ifdef HAS_VERTEX_DEPTH
-#		ifdef WADING
+#		ifdef HAS_VERTEX_DEPTH
+#			ifdef WADING
 	vsout.TexCoord3.xy = input.TexCoord;
-#		else
+#			else
 	vsout.TexCoord3.xy = 0;
-#		endif
-#		ifdef VERTEX_ALPHA_DEPTH
+#			endif
+#			ifdef VERTEX_ALPHA_DEPTH
 	vsout.TexCoord3.z = input.Color.w;
-#		else
+#			else
 	vsout.TexCoord3.z = 0;
+#			endif
 #		endif
-#	endif
 
-#	ifdef HAS_SURFACE
+#		ifdef HAS_SURFACE
 	vsout.TexCoord5 = mul(float3x4(WorldToView[0], WorldToView[1], WorldToView[2]), float4(worldPosition, 1.0));
-#	endif
-#	ifdef WATER_PARALLAX
+#		endif
+#		ifdef WATER_PARALLAX
 	vsout.NormalsScale = NormalsScale;
-#	endif
+#		endif
 
-#	ifdef CLIP_VOLUME
+#		ifdef CLIP_VOLUME
 	vsout.ClipDistance = length((worldPosition - ClipVolume_row0.xyz) / ClipVolume_row1.xyz) - 1.0;
-#	endif
+#		endif
 
 	return vsout;
 }
+#	endif
 #endif
 
 #ifdef BSWATER_PIXEL_SHADER
@@ -632,9 +641,21 @@ float skylightingSpecularVisibility(float3 positionMS, float3 normal, float3 eye
 	[branch] if (FO4SharedData::EnabledSkylighting == 0) return 1.0;
 	// FO4: callers pass eyeVector.xyz, the camera-relative position OG lacks.
 	// FO4: bias up; probes at the water plane read as occluded.
-	sh2 skylightingSH = Skylighting::Sample(positionMS, float3(0.0, 0.0, 1.0));
+	float3 probePos = positionMS;
+#		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
+	// W2.4: SkylightingZenithDepth captures the undisplaced mean water plane as a flat surface.
+	// Clamp displaced wave troughs back to the cell's mean water plane when querying macro sky
+	// visibility so open-ocean troughs never trip receiverCovered while bridges/overpasses still occlude.
+	if ((FO4SharedData::WaterEffectsFlags & (1u << 3)) != 0u) {
+		float meanWaterZ = SharedData::GetWaterData(positionMS).w;
+		if (meanWaterZ > -1e6) {
+			probePos.z = max(probePos.z, meanWaterZ);
+		}
+	}
+#		endif
+	sh2 skylightingSH = Skylighting::Sample(probePos, float3(0.0, 0.0, 1.0));
 	sh2 specularLobe = SphericalHarmonics::FauxSpecularLobe(normal, -eyeDirection, 0.0);
-	return Skylighting::EvaluateSpecular(skylightingSH, specularLobe, Skylighting::GetFadeOutFactor(positionMS));
+	return Skylighting::EvaluateSpecular(skylightingSH, specularLobe, Skylighting::GetFadeOutFactor(probePos));
 #	else
 	return 1.0;
 #	endif

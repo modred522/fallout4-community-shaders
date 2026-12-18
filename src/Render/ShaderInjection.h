@@ -91,6 +91,12 @@ namespace cs::engine
 	void CaptureShaderInjectionRenderTargets(ID3D11DeviceContext*) noexcept;
 	// Overrides a frame-bound PS slot for one draw; the draw scope restores it.
 	void OverrideInjectionFrameShaderResource(ID3D11DeviceContext*, UINT, ID3D11ShaderResourceView*) noexcept;
+	// Attaches HS/DS tessellation and patch topology for one draw; the draw scope restores prior state and unbinds DS SRVs.
+	bool BindInjectionTessellation(
+		ID3D11DeviceContext* a_context,
+		ID3D11HullShader* a_hull,
+		ID3D11DomainShader* a_domain,
+		D3D11_PRIMITIVE_TOPOLOGY a_topology) noexcept;
 	// Plugin GPU work or engine resets may change bindings the caches trust.
 	void InvalidateShaderInjectionBindings() noexcept;
 	// For shaders set outside a technique bind; nothing resolved to dispatch.
@@ -126,6 +132,11 @@ namespace cs::engine
 		// a_frameOwned captures a per-frame host slot above the engine range.
 		void Capture(ID3D11DeviceContext* a_context, ShaderResourceType a_type, std::uint32_t a_slot, bool a_frameOwned = false) noexcept;
 		void BindSampler(ID3D11DeviceContext* a_context, std::uint32_t a_slot, ID3D11SamplerState* a_sampler) noexcept;
+		bool BindTessellation(
+			ID3D11DeviceContext* a_context,
+			ID3D11HullShader* a_hull,
+			ID3D11DomainShader* a_domain,
+			D3D11_PRIMITIVE_TOPOLOGY a_topology) noexcept;
 
 	private:
 		struct Resource
@@ -160,6 +171,10 @@ namespace cs::engine
 		ID3D11RenderTargetView* _targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
 		ID3D11DepthStencilView* _depth = nullptr;
 		bool _targetsCaptured = false;
+		ID3D11HullShader* _hull = nullptr;
+		ID3D11DomainShader* _domain = nullptr;
+		D3D11_PRIMITIVE_TOPOLOGY _topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+		bool _tessellationCaptured = false;
 	};
 	using ScopedPixelShaderInjectionBindings = ScopedShaderInjectionBindings;
 
@@ -322,6 +337,9 @@ namespace cs::engine
 
 	const ShaderInjectionDefines* GetActiveShaderInjectionVariantDefines(
 		ShaderInjectionTarget a_target) noexcept;
+	const ShaderInjectionDefines* GetActiveShaderInjectionVertexDefines(
+		ShaderInjectionTarget a_target,
+		std::uint32_t* a_outVertexId = nullptr) noexcept;
 	bool ActiveShaderInjectionVariantHasDefine(
 		ShaderInjectionTarget a_target,
 		std::string_view a_define) noexcept;

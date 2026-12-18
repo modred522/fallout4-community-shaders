@@ -34,6 +34,7 @@
 #include "Telemetry/Telemetry.h"
 #include "Utils/CSBuffer.h"
 #include "Utils/CSUtil.h"
+#include "Utils/ShaderCompile.h"
 #include "World/Water.h"
 #include "World/Weather/Core.h"
 
@@ -49,6 +50,8 @@ namespace cs::features
 			L"Data\\Shaders\\WaterEffects\\watercaustics.dds";
 		constexpr const wchar_t* kWaveCsPath =
 			L"Data\\Shaders\\FO4\\WaterEffects\\WaterWaveCS.hlsl";
+		constexpr const wchar_t* kWaterShaderPath =
+			L"Data\\Shaders\\Water.hlsl";
 		constexpr UINT kWaveResolution = 128u;
 		constexpr UINT kWaveCascades = 3u;
 
@@ -132,6 +135,7 @@ namespace cs::features
 		field(&Settings::physicalWater);
 		field(&Settings::dynamicWaves);
 		field(&Settings::waterFlow);
+		field(&Settings::oceanDisplacement);
 	}
 
 	void WaterEffects::Load()
@@ -140,6 +144,8 @@ namespace cs::features
 		if (!cs::engine::RegisterFeatureShaderBindings(*this, [this](cs::engine::ShaderReplacementRegistration& registration) {
 				if (registration.targetId == cs::engine::ShaderInjectionTarget::kBsdfLight) {
 					registration.bind = [this](ID3D11DeviceContext* a_context) { BindCaustics(a_context); };
+				} else if (registration.targetId == cs::engine::ShaderInjectionTarget::kBsWater) {
+					registration.bind = [this](ID3D11DeviceContext* a_context) { BindWaterTessellation(a_context); };
 				}
 			})) {
 			FailLoad("Water caustics shader contribution registration failed.");
@@ -354,8 +360,9 @@ namespace cs::features
 	bool WaterEffects::ReloadShaders(std::string& a_error)
 	{
 		_waveShadersDirty.store(true, std::memory_order_release);
+		_tessShadersDirty.store(true, std::memory_order_release);
 		_waveInitFailed = false;
-		if (!_settings.dynamicWaves)
+		if (!_settings.dynamicWaves && !_settings.waterFlow && !_settings.oceanDisplacement)
 			return true;
 		if (!CompileWaveShaders()) {
 			a_error = "WaterWaveCS.hlsl compile failed";
@@ -610,10 +617,11 @@ namespace cs::features
 			auto* srv = CanBind() ? _causticsSrv.get() : nullptr;
 			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterCausticsSlot.first, 1, &srv);
 
-			if (CanBind() && (_settings.dynamicWaves || _settings.waterFlow)) {
+			const bool needWaves = CanBind() && (_settings.dynamicWaves || _settings.waterFlow || _settings.oceanDisplacement);
+			if (needWaves) {
 				UpdateWaves(context);
 			}
-			const bool wavesLive = CanBind() && (_settings.dynamicWaves || _settings.waterFlow) && _waveResourcesReady.load(std::memory_order_acquire);
+			const bool wavesLive = needWaves && _waveResourcesReady.load(std::memory_order_acquire);
 			ID3D11ShaderResourceView* waveSrvs[2]{
 				wavesLive ? _waveDisplacement.srv.get() : nullptr,
 				wavesLive ? _waveDerivatives.srv.get() : nullptr
@@ -631,6 +639,118 @@ namespace cs::features
 		_binds.fetch_add(1, std::memory_order_relaxed);
 	}
 
+	void WaterEffects::BindWaterTessellation(ID3D11DeviceContext* a_context)
+	{
+		if (!a_context || !CanBind() || !_settings.oceanDisplacement ||
+			!_waveResourcesReady.load(std::memory_order_acquire) || !_waveDisplacement.srv) {
+			return;
+		}
+
+		if (_tessShadersDirty.exchange(false, std::memory_order_acq_rel)) {
+			_tessellationCache.clear();
+		}
+
+		std::uint32_t vertexId = 0;
+		const auto* vertexDefines = cs::engine::GetActiveShaderInjectionVertexDefines(
+			cs::engine::ShaderInjectionTarget::kBsWater, &vertexId);
+		if (!vertexDefines)
+			return;
+
+		// Skip far LOD meshes, fog overlay, interior pools, and vertex-alpha shallow puddles.
+		if (vertexDefines->contains("LOD") || vertexDefines->contains("FOG") ||
+			vertexDefines->contains("INTERIOR") || vertexDefines->contains("VERTEX_ALPHA_DEPTH")) {
+			return;
+		}
+
+		auto& entry = _tessellationCache[vertexId];
+		if (!entry.hull && !entry.failed) {
+			auto* device = GetDevice();
+			if (!device)
+				return;
+
+			auto buildStageDefines = [&](const char* a_stageMacro, const char* a_bsWaterMacro) {
+				cs::util::ShaderDefines defs;
+				defs.reserve(vertexDefines->size() + 2);
+				for (const auto& [name, value] : *vertexDefines) {
+					if (name == "VSHADER" || name == "BSWATER_VERTEX_SHADER")
+						continue;
+					defs.emplace_back(name.c_str(), value.c_str());
+				}
+				defs.emplace_back(a_stageMacro, "1");
+				defs.emplace_back(a_bsWaterMacro, "1");
+				return defs;
+			};
+
+			std::string hsError;
+			std::string dsError;
+			const auto hsDefs = buildStageDefines("HSHADER", "BSWATER_HULL_SHADER");
+			const auto dsDefs = buildStageDefines("DSHADER", "BSWATER_DOMAIN_SHADER");
+			const auto hsBlob = cs::util::CompileShaderToBlob(kWaterShaderPath, hsDefs, "hs_5_0", "HS_Main", &hsError);
+			const auto dsBlob = cs::util::CompileShaderToBlob(kWaterShaderPath, dsDefs, "ds_5_0", "DS_Main", &dsError);
+			if (!hsBlob || !dsBlob) {
+				L->warn(
+					"WaterEffects: HS/DS tessellation compile failed for Water VS 0x{:08X}: HS='{}' DS='{}'",
+					vertexId, hsError, dsError);
+				entry.failed = true;
+				return;
+			}
+
+			cs::engine::ScopedNativeShaderObservationBypass bypassObservation;
+			const HRESULT hsHr = device->CreateHullShader(
+				hsBlob->GetBufferPointer(), hsBlob->GetBufferSize(), nullptr, entry.hull.put());
+			const HRESULT dsHr = device->CreateDomainShader(
+				dsBlob->GetBufferPointer(), dsBlob->GetBufferSize(), nullptr, entry.domain.put());
+			if (FAILED(hsHr) || FAILED(dsHr) || !entry.hull || !entry.domain) {
+				L->warn(
+					"WaterEffects: CreateHullShader/CreateDomainShader failed for Water VS 0x{:08X} (hr={:#x}/{:#x})",
+					vertexId, static_cast<unsigned>(hsHr), static_cast<unsigned>(dsHr));
+				entry.hull = nullptr;
+				entry.domain = nullptr;
+				entry.failed = true;
+				return;
+			}
+
+			cs::render::annotation::SetName(entry.hull.get(), std::format("WaterEffects/Tess_{:08X}.HS", vertexId));
+			cs::render::annotation::SetName(entry.domain.get(), std::format("WaterEffects/Tess_{:08X}.DS", vertexId));
+			L->info("WaterEffects: compiled hardware tessellation HS/DS for Water VS 0x{:08X}.", vertexId);
+		}
+
+		if (entry.failed || !entry.hull || !entry.domain)
+			return;
+
+		if (!cs::engine::BindInjectionTessellation(
+				a_context,
+				entry.hull.get(),
+				entry.domain.get(),
+				D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST)) {
+			return;
+		}
+
+		// Forward engine PerFrame (b12) from VS and CS substrate CBs (b4..b7) from PS to HS & DS.
+		ID3D11Buffer* vsPerFrame = nullptr;
+		a_context->VSGetConstantBuffers(12u, 1u, &vsPerFrame);
+		a_context->HSSetConstantBuffers(12u, 1u, &vsPerFrame);
+		a_context->DSSetConstantBuffers(12u, 1u, &vsPerFrame);
+		if (vsPerFrame)
+			vsPerFrame->Release();
+
+		ID3D11Buffer* sharedCbs[4]{};
+		a_context->PSGetConstantBuffers(4u, 4u, sharedCbs);
+		a_context->HSSetConstantBuffers(4u, 4u, sharedCbs);
+		a_context->DSSetConstantBuffers(4u, 4u, sharedCbs);
+		for (auto* cb : sharedCbs) {
+			if (cb)
+				cb->Release();
+		}
+
+		ID3D11ShaderResourceView* depthSrv = cs::render::GetCanonicalSceneDepthSRV();
+		ID3D11ShaderResourceView* dispSrv = _waveDisplacement.srv.get();
+		ID3D11SamplerState* wrapSampler = _causticsSampler.get();
+		a_context->DSSetShaderResources(cs::render::kCanonicalDepthSlot, 1u, &depthSrv);
+		a_context->DSSetShaderResources(cs::render::kWaterWaveSlot.first, 1u, &dispSrv);
+		a_context->DSSetSamplers(0u, 1u, &wrapSampler);
+	}
+
 	void WaterEffects::WriteSharedData(render::SharedFeatureDataCB&, render::FO4SharedDataCB& a_fo4)
 	{
 		a_fo4.EnabledWaterEffects = _injectionsOperational.load(std::memory_order_acquire) ? 1u : 0u;
@@ -644,6 +764,9 @@ namespace cs::features
 		}
 		if (a_fo4.EnabledWaterEffects && _settings.waterFlow && _waveResourcesReady.load(std::memory_order_acquire)) {
 			flags |= we::kFlagWaterFlow;
+		}
+		if (a_fo4.EnabledWaterEffects && _settings.oceanDisplacement && _waveResourcesReady.load(std::memory_order_acquire)) {
+			flags |= we::kFlagOceanDisplacement;
 		}
 		a_fo4.WaterEffectsFlags = flags;
 	}
