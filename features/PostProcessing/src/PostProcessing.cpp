@@ -13,6 +13,7 @@
 #include "Render/FeatureShaderBindings.h"
 #include "Render/FrameBuffer.h"
 #include "Render/FrameState.h"
+#include "Render/RenderExtents.h"
 #include "Render/RenderHooks.h"
 #include "Render/RendererContext.h"
 #include "Render/ShaderInjection.h"
@@ -384,6 +385,12 @@ namespace cs::features
 			return;
 		D3D11_TEXTURE2D_DESC desc{};
 		texture->GetDesc(&desc);
+		const auto render = cs::render::GetRenderResolution().render;
+		const UINT activeW = render.width > 0u ? (std::min)(render.width, desc.Width) : desc.Width;
+		const UINT activeH = render.height > 0u ? (std::min)(render.height, desc.Height) : desc.Height;
+		D3D11_TEXTURE2D_DESC activeDesc = desc;
+		activeDesc.Width = activeW;
+		activeDesc.Height = activeH;
 		// The frame's parameters, resolved once: the passes below and BindTonemap read them. Day and night by game hour (or
 		// the climate's windows); interiors count as day. The weather core's frame gives the interior flag, the hour and the
 		// climate. Outdoors the weather's overrides of the grading come first, blended through its transition.
@@ -407,7 +414,7 @@ namespace cs::features
 		try {
 			if (!hdrActive && !EnsureLutShader(values.tonemapper))
 				return;
-			if (values.bloom && !EnsureResources(desc))
+			if (values.bloom && !EnsureResources(activeDesc))
 				return;
 			cs::engine::ComputeOMScope scope(context);
 			if (_resetAdaptation) {
@@ -417,15 +424,15 @@ namespace cs::features
 			if (!hdrActive)
 				UpdateLut(context);
 			if (values.autoExposure && (!frameState.mainOrLoading || _resetAdaptation))
-				Meter(context, scene, desc.Width, desc.Height);
+				Meter(context, scene, activeW, activeH);
 			_localProduced = false;
 			if (values.localExposure && _localSetupCS && _localDownsampleCS && _localBlurHCS && _localBlurVCS && _localGridCS &&
-				EnsureLocalResources(desc)) {
-				LocalExposure(context, scene, desc.Width, desc.Height);
+				EnsureLocalResources(activeDesc)) {
+				LocalExposure(context, scene, activeW, activeH);
 				_localProduced = true;
 			}
 			if (values.bloom)
-				Bloom(context, scene);
+				Bloom(context, scene, activeW, activeH, desc.Width, desc.Height);
 		} catch (const std::exception& e) {
 			CS_LOG_EVERY_MS(L, 5000, spdlog::level::err, "Post Processing: frame skipped: {}", e.what());
 			return;
@@ -447,7 +454,7 @@ namespace cs::features
 			.local0 = { _localProduced ? values.localStrength : 0.0f, values.localHighlightContrast, values.localShadowContrast, values.localDetail },
 			.local1 = { values.localBaseBlend, values.localMiddleGreyBias, values.localHighlightThreshold, values.localShadowThreshold },
 			.local2 = { values.localKnee, (std::max)(values.localHaloLimit, 0.25f), kLocalLogMin, kLocalLogMax },
-			.local3 = { static_cast<float>(desc.Width), static_cast<float>(desc.Height), 0.0f, 0.0f }
+			.local3 = { static_cast<float>(activeW), static_cast<float>(activeH), 0.0f, 0.0f }
 		};
 		StoreGlare(_tonemapData);
 		_producedFrame.store(cs::engine::GetFrameCount(), std::memory_order_release);
@@ -513,7 +520,8 @@ namespace cs::features
 			.lowPercent = values.meteringLow,
 			.highPercent = values.meteringHigh,
 			.skyWeight = depth ? pp::kMeterSkyWeight : 1.0f,
-			.adaptLerpDarker = lerpAt(values.adaptSpeed * pp::kAdaptDarkerScale)
+			.adaptLerpDarker = lerpAt(values.adaptSpeed * pp::kAdaptDarkerScale),
+			.reserved = { static_cast<float>(a_width), static_cast<float>(a_height) }
 		};
 		_resetAdaptation = false;
 		_autoExposureCB->Update(data);
@@ -542,9 +550,21 @@ namespace cs::features
 
 	// Jimenez 2014 fused half-res COD bloom (FO4/PostProcessing/BloomCS.hlsl): fuses threshold + 13-tap Karis
 	// downsample directly into half-res mip 0, then downsamples through mip 6 and tent-upsamples back to mip 0.
-	void PostProcessing::Bloom(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_scene)
+	void PostProcessing::Bloom(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_scene, UINT a_activeWidth, UINT a_activeHeight, UINT a_sourceWidth, UINT a_sourceHeight)
 	{
-		BloomCB data{ .threshold = std::exp2(_frame.values.bloomThreshold), .upsampleRadius = _frame.values.bloomRadius, .upsampleMult = 1.0f, .currentMipMult = 1.0f };
+		const float invSrcW = 1.0f / static_cast<float>((std::max)(a_sourceWidth, 1u));
+		const float invSrcH = 1.0f / static_cast<float>((std::max)(a_sourceHeight, 1u));
+		const float scaleX = static_cast<float>(a_activeWidth) * invSrcW;
+		const float scaleY = static_cast<float>(a_activeHeight) * invSrcH;
+		const float maxU = (std::max)(static_cast<float>(a_activeWidth) - 0.5f, 0.0f) * invSrcW;
+		const float maxV = (std::max)(static_cast<float>(a_activeHeight) - 0.5f, 0.0f) * invSrcH;
+		BloomCB data{
+			.threshold = std::exp2(_frame.values.bloomThreshold),
+			.upsampleRadius = _frame.values.bloomRadius,
+			.upsampleMult = 1.0f,
+			.currentMipMult = 1.0f,
+			.sourceUvScale = { scaleX, scaleY, maxU, maxV }
+		};
 		_bloomCB->Update(data);
 		ID3D11Buffer* buffer = _bloomCB->CB();
 		a_context->CSSetConstantBuffers(1, 1, &buffer);

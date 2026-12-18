@@ -5,6 +5,7 @@
 #include "FO4/Atmosphere/CloudHistory.hlsli"
 #include "FO4/Atmosphere/Model.hlsli"
 #include "FO4/FO4ShaderData.hlsli"
+#include "FO4/ForwardPosition.hlsli"
 
 Texture2D<float4> CloudTexture : register(t0);
 Texture2D<float> SceneDepth : register(t1);        // as drawn, the sky's draws included
@@ -27,9 +28,8 @@ float4 main(float4 a_position : SV_Position) : SV_Target
 		[branch] if (SurfaceDepth.Load(pixel) < 1.0)
 			discard;
 	}
-	uint width, height;
-	SceneDepth.GetDimensions(width, height);
-	const float2 uv = a_position.xy / float2(width, height);
+	// Active render-region UV (unadjusted for Dynamic Resolution, matching Sky.hlsl / FO4Forward).
+	const float2 uv = FO4Forward::ScreenUV(float3(a_position.xy, 0.0));
 	// The pixel's view direction through this frame's (jittered) projection, as the sky draws it.
 	const float4 viewPoint = mul(FrameBuffer::CameraProjInverse, float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.5, 1.0));
 	const float3 dir = normalize(FrameBuffer::ViewToWorld(viewPoint.xyz / viewPoint.w, false));

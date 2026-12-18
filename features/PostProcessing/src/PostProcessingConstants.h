@@ -33,7 +33,7 @@ namespace cs::features::post_processing
 		// (adaptLerp is toward a brighter one).
 		float skyWeight;        // SkyWeight
 		float adaptLerpDarker;  // AdaptLerpDarker
-		float reserved[2];      // Reserved
+		float reserved[2];      // Reserved (xy active render width/height in TexColor; 0 = full texture)
 	};
 	static_assert(sizeof(AutoExposureConstants) == 64);
 
@@ -65,12 +65,13 @@ namespace cs::features::post_processing
 	// BloomCB (b1), FO4/PostProcessing/BloomCS.hlsl.
 	struct alignas(16) BloomConstants
 	{
-		float threshold;       // Threshold
-		float upsampleRadius;  // UpsampleRadius
-		float upsampleMult;    // UpsampleMult
-		float currentMipMult;  // CurrentMipMult
+		float threshold;         // Threshold
+		float upsampleRadius;    // UpsampleRadius
+		float upsampleMult;      // UpsampleMult
+		float currentMipMult;    // CurrentMipMult
+		float sourceUvScale[4];  // SourceUvScale (xy active/alloc UV scale, zw clamped max UV)
 	};
-	static_assert(sizeof(BloomConstants) == 16);
+	static_assert(sizeof(BloomConstants) == 32);
 
 	// ColorCB (b1 of the LUT generator), PostProcessing/ColorGrading/Apply.hlsli, same names.
 	struct alignas(16) ColorConstants

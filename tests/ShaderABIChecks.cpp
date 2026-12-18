@@ -768,7 +768,8 @@ namespace
 			!error.empty())
 			return error;
 		const ABIField bloom[]{ ABI_AS(BloomConstants, threshold, "Threshold"), ABI_AS(BloomConstants, upsampleRadius, "UpsampleRadius"),
-			ABI_AS(BloomConstants, upsampleMult, "UpsampleMult"), ABI_AS(BloomConstants, currentMipMult, "CurrentMipMult") };
+			ABI_AS(BloomConstants, upsampleMult, "UpsampleMult"), ABI_AS(BloomConstants, currentMipMult, "CurrentMipMult"),
+			ABI_AS(BloomConstants, sourceUvScale, "SourceUvScale") };
 		if (auto error = CheckPassBuffer(a_root / "FO4/PostProcessing/BloomCS.hlsl", a_root, "cs_5_0", "CS_Prefilter", {}, "BloomCB", 1, sizeof(BloomConstants), bloom);
 			!error.empty())
 			return error;

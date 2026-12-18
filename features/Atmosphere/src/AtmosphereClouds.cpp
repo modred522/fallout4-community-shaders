@@ -7,6 +7,7 @@
 #include "Render/Annotation.h"
 #include "Render/Engine.h"
 #include "Render/FrameBuffer.h"
+#include "Render/RenderExtents.h"
 #include "Render/RendererContext.h"
 #include "Render/SharedData.h"
 #include "Render/SubstrateSlots.h"
@@ -137,8 +138,9 @@ namespace cs::features
 		}
 		D3D11_TEXTURE2D_DESC desc{};
 		texture->GetDesc(&desc);
-		a_width = desc.Width;
-		a_height = desc.Height;
+		const auto render = cs::render::GetRenderResolution().render;
+		a_width = render.width > 0u ? (std::min)(render.width, desc.Width) : desc.Width;
+		a_height = render.height > 0u ? (std::min)(render.height, desc.Height) : desc.Height;
 		const auto origin = cs::engine::CameraWorldOrigin(*camera);
 		atmosphere::CloudFrameInputs inputs;
 		inputs.coverage = std::clamp(_inputs.cloudCoverage * _settings.cloudCoverage, 0.0f, 1.0f);

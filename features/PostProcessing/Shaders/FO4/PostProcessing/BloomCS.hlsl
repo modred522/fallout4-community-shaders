@@ -16,6 +16,7 @@ cbuffer BloomCB : register(b1)
 	float UpsampleRadius : packoffset(c0.y);
 	float UpsampleMult : packoffset(c0.z);
 	float CurrentMipMult : packoffset(c0.w);
+	float4 SourceUvScale : packoffset(c1);
 };
 
 SamplerState SampColor : register(s0);
@@ -46,7 +47,9 @@ float4 UpsampleTent(Texture2D a_tex, float2 a_uv, float2 a_radius)
 	if (any(tid >= dims))
 		return;
 
-	const float2 outPx = rcp(dims);
+	const float2 uvScale = SourceUvScale.x > 0.0 && SourceUvScale.y > 0.0 ? SourceUvScale.xy : float2(1.0, 1.0);
+	const float2 uvMax = SourceUvScale.z > 0.0 && SourceUvScale.w > 0.0 ? SourceUvScale.zw : uvScale;
+	const float2 outPx = rcp(dims) * uvScale;
 	const float2 uv = (tid + 0.5) * outPx;
 	const float threshold = PreExposure::Encode(Threshold);
 
@@ -54,10 +57,10 @@ float4 UpsampleTent(Texture2D a_tex, float2 a_uv, float2 a_radius)
 	float4 fetches3x3[9];
 	[unroll] for (int x = 0; x < 2; ++x)
 		[unroll] for (int y = 0; y < 2; ++y)
-			fetches2x2[x * 2 + y] = float4(PrefilterSample(TexColor.SampleLevel(SampColor, uv + (float2(x, y) - 0.5) * outPx, 0).rgb, threshold), 1.0);
+			fetches2x2[x * 2 + y] = float4(PrefilterSample(TexColor.SampleLevel(SampColor, clamp(uv + (float2(x, y) - 0.5) * outPx, 0.0, uvMax), 0).rgb, threshold), 1.0);
 	[unroll] for (int x = -1; x <= 1; ++x)
 		[unroll] for (int y = -1; y <= 1; ++y)
-			fetches3x3[(x + 1) * 3 + (y + 1)] = float4(PrefilterSample(TexColor.SampleLevel(SampColor, uv + float2(x, y) * outPx, 0).rgb, threshold), 1.0);
+			fetches3x3[(x + 1) * 3 + (y + 1)] = float4(PrefilterSample(TexColor.SampleLevel(SampColor, clamp(uv + float2(x, y) * outPx, 0.0, uvMax), 0).rgb, threshold), 1.0);
 
 	float4 col = 0.5 * KarisAverage(fetches2x2[0], fetches2x2[1], fetches2x2[2], fetches2x2[3]);
 	[unroll] for (int qx = 0; qx < 2; ++qx)
@@ -67,7 +70,8 @@ float4 UpsampleTent(Texture2D a_tex, float2 a_uv, float2 a_radius)
 	RWTexBloomOut[tid] = float4(col.rgb, 1.0);
 }
 
-[numthreads(8, 8, 1)] void CS_Downsample(uint2 tid : SV_DispatchThreadID) {
+	[numthreads(8, 8, 1)] void CS_Downsample(uint2 tid : SV_DispatchThreadID)
+{
 	uint2 dims;
 	RWTexBloomOut.GetDimensions(dims.x, dims.y);
 	if (any(tid >= dims))

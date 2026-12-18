@@ -68,7 +68,8 @@ float2 DiscPoint(uint a_index)
 		if (all(uv >= 0.0) && all(uv <= 1.0)) {
 			uint width, height;
 			SceneDepth.GetDimensions(width, height);
-			const int2 texel = min(int2(uv * float2(width, height)), int2(width, height) - 1);
+			const float2 renderSize = max(float2(width, height) * FrameBuffer::DynamicResolutionParams1.xy, float2(1.0, 1.0));
+			const int2 texel = clamp(int2(uv * renderSize), int2(0, 0), min(int2(renderSize) - 1, int2(width, height) - 1));
 			// Only the sky lies at the far plane.
 			if (SceneDepth.Load(int3(texel, 0)) >= 1.0) {
 				visible = 1.0;

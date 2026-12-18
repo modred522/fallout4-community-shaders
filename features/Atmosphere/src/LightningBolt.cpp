@@ -3,11 +3,13 @@
 #include "Log.h"
 #include "Render/Annotation.h"
 #include "Render/Engine.h"
+#include "Render/RenderExtents.h"
 #include "Render/SharedData.h"
 #include "Render/SubstrateSlots.h"
 #include "Utils/CSUtil.h"
 #include "Utils/ShaderCompile.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace cs::features::atmosphere
@@ -156,14 +158,19 @@ namespace cs::features::atmosphere
 		texture->GetDesc(&desc);
 		if (desc.Width == 0 || desc.Height == 0)
 			return;
+		const auto render = cs::render::GetRenderResolution().render;
+		const UINT vpW = render.width > 0u ? (std::min)(render.width, desc.Width) : desc.Width;
+		const UINT vpH = render.height > 0u ? (std::min)(render.height, desc.Height) : desc.Height;
+		if (vpW == 0 || vpH == 0)
+			return;
 
 		const float seedNorm = static_cast<float>((a_inputs.seed * 2654435761u) >> 8) * (1.0f / 16777216.0f);
 		const LightningBoltConstants cbData{
 			.light = { a_inputs.baseLightRgb[0], a_inputs.baseLightRgb[1], a_inputs.baseLightRgb[2], a_inputs.trunkPulse },
 			.anim = { a_inputs.branchPulse, a_inputs.leaderProgress, a_inputs.cloudBaseRelKm,
 				a_inputs.kind == cs::weather::lightning::BoltKind::kCloudCrawler ? 1.0f : 0.0f },
-			.viewport = { static_cast<float>(desc.Width), static_cast<float>(desc.Height),
-				1.0f / static_cast<float>(desc.Width), 1.0f / static_cast<float>(desc.Height) },
+			.viewport = { static_cast<float>(vpW), static_cast<float>(vpH),
+				1.0f / static_cast<float>(vpW), 1.0f / static_cast<float>(vpH) },
 			.motion = { a_inputs.elapsedSec, a_inputs.returnWave, a_inputs.dartProgress, seedNorm }
 		};
 		_cb->Update(cbData);
@@ -173,7 +180,7 @@ namespace cs::features::atmosphere
 		if (!scope.IsActive())
 			return;
 
-		const D3D11_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(desc.Width), static_cast<float>(desc.Height), 0.0f, 1.0f };
+		const D3D11_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(vpW), static_cast<float>(vpH), 0.0f, 1.0f };
 		a_context->RSSetViewports(1, &vp);
 		a_context->RSSetState(_rasterizer.get());
 		a_context->OMSetRenderTargets(1, &target, nullptr);

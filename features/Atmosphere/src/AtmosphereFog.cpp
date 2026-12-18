@@ -10,6 +10,7 @@
 #include "Render/Engine.h"
 #include "Render/FrameBuffer.h"
 #include "Render/FrameProfiler.h"
+#include "Render/RenderExtents.h"
 #include "Render/RendererContext.h"
 #include "Render/SharedData.h"
 #include "Render/SkyReflectionCube.h"
@@ -170,7 +171,10 @@ namespace cs::features
 			return;
 		D3D11_TEXTURE2D_DESC desc{};
 		texture->GetDesc(&desc);
-		RenderFroxels(context, desc.Width, desc.Height);
+		const auto render = cs::render::GetRenderResolution().render;
+		const UINT activeW = render.width > 0u ? (std::min)(render.width, desc.Width) : desc.Width;
+		const UINT activeH = render.height > 0u ? (std::min)(render.height, desc.Height) : desc.Height;
+		RenderFroxels(context, activeW, activeH);
 	}
 
 	// The sky reflection cube renders at the water update (this frame's faces); its blurred copy is rebuilt every other

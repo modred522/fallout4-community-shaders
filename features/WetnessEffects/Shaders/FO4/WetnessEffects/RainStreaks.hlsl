@@ -47,19 +47,20 @@ Texture2D<float4> SceneColorIn : register(t0);
 RWTexture2D<float4> BacklightOut : register(u0);
 
 // 1/4-res wide tent downsample of kMain for flicker-free Easy Rain refractive backlighting.
-[numthreads(8, 8, 1)] void CS_SceneBacklight(uint3 a_id : SV_DispatchThreadID)
-{
+[numthreads(8, 8, 1)] void CS_SceneBacklight(uint3 a_id : SV_DispatchThreadID) {
 	const uint2 dims = (uint2)BlurAndAtmo.xy;
 	if (a_id.x >= dims.x || a_id.y >= dims.y)
 		return;
 	const float2 invDims = 1.0 / max(BlurAndAtmo.xy, 1.0);
-	const float2 uv = (float2(a_id.xy) + 0.5) * invDims;
-	const float2 stepUv = invDims * 1.35;
-	float3 c = SceneColorIn.SampleLevel(LinearSampler, uv, 0).rgb * 0.28;
-	c += SceneColorIn.SampleLevel(LinearSampler, uv + float2(stepUv.x, stepUv.y), 0).rgb * 0.18;
-	c += SceneColorIn.SampleLevel(LinearSampler, uv + float2(-stepUv.x, stepUv.y), 0).rgb * 0.18;
-	c += SceneColorIn.SampleLevel(LinearSampler, uv + float2(stepUv.x, -stepUv.y), 0).rgb * 0.18;
-	c += SceneColorIn.SampleLevel(LinearSampler, uv + float2(-stepUv.x, -stepUv.y), 0).rgb * 0.18;
+	const float2 drScale = FrameBuffer::DynamicResolutionParams1.xy;
+	const float2 drMax = max(drScale - 0.5 * SharedData::BufferDim.zw, 0.0);
+	const float2 uv = ((float2(a_id.xy) + 0.5) * invDims) * drScale;
+	const float2 stepUv = invDims * 1.35 * drScale;
+	float3 c = SceneColorIn.SampleLevel(LinearSampler, clamp(uv, 0.0, drMax), 0).rgb * 0.28;
+	c += SceneColorIn.SampleLevel(LinearSampler, clamp(uv + float2(stepUv.x, stepUv.y), 0.0, drMax), 0).rgb * 0.18;
+	c += SceneColorIn.SampleLevel(LinearSampler, clamp(uv + float2(-stepUv.x, stepUv.y), 0.0, drMax), 0).rgb * 0.18;
+	c += SceneColorIn.SampleLevel(LinearSampler, clamp(uv + float2(stepUv.x, -stepUv.y), 0.0, drMax), 0).rgb * 0.18;
+	c += SceneColorIn.SampleLevel(LinearSampler, clamp(uv + float2(-stepUv.x, -stepUv.y), 0.0, drMax), 0).rgb * 0.18;
 	c = max(c, 0.0);
 	// Gently compress extreme solar-disc HDR spikes while preserving normal sky & lamp luminance (~97% at luma=1.5).
 	const float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
@@ -71,11 +72,11 @@ RWTexture2D<float4> BacklightOut : register(u0);
 #if defined(RAIN_STREAK_VS) || defined(RAIN_STREAK_PS)
 struct VSOutput
 {
-	float4 Position : SV_Position;
-	float2 UV : TEXCOORD0;
-	float3 RelM : TEXCOORD1;           // camera-relative world position (m)
-	float4 Params : TEXCOORD2;         // x dropDistM, y shellWeight * aaScale, z dofBlend [0..1], w glimmerSeed
-	float2 BacklightOffset : TEXCOORD3;  // per-drop random 2D disk screen-UV offset (N_EasyRain_Niagara:backlighting)
+	float4 Position: SV_Position;
+	float2 UV: TEXCOORD0;
+	float3 RelM: TEXCOORD1;             // camera-relative world position (m)
+	float4 Params: TEXCOORD2;           // x dropDistM, y shellWeight * aaScale, z dofBlend [0..1], w glimmerSeed
+	float2 BacklightOffset: TEXCOORD3;  // per-drop random 2D disk screen-UV offset (N_EasyRain_Niagara:backlighting)
 };
 #endif
 

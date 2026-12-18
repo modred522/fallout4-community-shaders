@@ -7,6 +7,7 @@
 #include "Render/Annotation.h"
 #include "Render/ComputePasses.h"
 #include "Render/Engine.h"
+#include "Render/RenderExtents.h"
 #include "Render/RendererContext.h"
 #include "Render/SharedData.h"
 #include "Render/SubstrateSlots.h"
@@ -943,8 +944,11 @@ namespace cs::features::atmosphere
 			return;
 		D3D11_TEXTURE2D_DESC desc{};
 		texture->GetDesc(&desc);
+		const auto render = cs::render::GetRenderResolution().render;
+		const UINT vpW = render.width > 0u ? (std::min)(render.width, desc.Width) : desc.Width;
+		const UINT vpH = render.height > 0u ? (std::min)(render.height, desc.Height) : desc.Height;
 		cs::render::annotation::ScopedEvent event("Atmosphere::CloudComposite");
-		const cs::render::FullscreenPass::Scope pass(_pass, a_context, target, desc.Width, desc.Height);
+		const cs::render::FullscreenPass::Scope pass(_pass, a_context, target, vpW, vpH);
 		if (!pass.IsActive())
 			return;
 		constexpr float kBlendFactor[4]{ 0.0f, 0.0f, 0.0f, 0.0f };

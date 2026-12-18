@@ -14,6 +14,7 @@
 #include "Render/FrameProfiler.h"
 #include "Render/FrameState.h"
 #include "Render/Occlusion/PrecipitationOcclusion.h"
+#include "Render/RenderExtents.h"
 #include "Render/RenderHooks.h"
 #include "Render/ScopedContextState.h"
 #include "Render/SharedData.h"
@@ -810,6 +811,7 @@ namespace cs::features
 		context->OMSetRenderTargets(0, nullptr, nullptr);
 
 		auto* stencilSRV = ResolveMainStencilSRV(_device.get());
+		const auto renderExtent = cs::render::GetRenderResolution().render;
 
 		// Pass A (Stage B2 support): snapshot kMain hardware 0x80 actor stencil at 1/2-res before DeferredLights clears it.
 		if (doStencilCopy) {
@@ -819,13 +821,17 @@ namespace cs::features
 				depthTex->GetDesc(&depthDesc);
 				if (depthDesc.Width > 0u && depthDesc.Height > 0u &&
 					EnsurePrepassStencilTarget(_device.get(), depthDesc.Width, depthDesc.Height)) {
+					const UINT activeDepthW = renderExtent.width > 0u ? (std::min)(renderExtent.width, depthDesc.Width) : depthDesc.Width;
+					const UINT activeDepthH = renderExtent.height > 0u ? (std::min)(renderExtent.height, depthDesc.Height) : depthDesc.Height;
+					const UINT activeStencilW = (std::min)((activeDepthW + 1u) / 2u, _prepassStencilW);
+					const UINT activeStencilH = (std::min)((activeDepthH + 1u) / 2u, _prepassStencilH);
 					cs::render::annotation::ScopedEvent event("WetnessEffects::PrepassStencilCopy");
 					ID3D11ShaderResourceView* srvs[1]{ stencilSRV };
 					context->CSSetShaderResources(0, 1, srvs);
 					ID3D11UnorderedAccessView* uav = _prepassStencilUAV.get();
 					context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 					context->CSSetShader(_stencilCopyCS.get(), nullptr, 0);
-					context->Dispatch(Groups(_prepassStencilW, 8u), Groups(_prepassStencilH, 8u), 1u);
+					context->Dispatch(Groups(activeStencilW, 8u), Groups(activeStencilH, 8u), 1u);
 
 					uav = nullptr;
 					context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
@@ -969,9 +975,11 @@ namespace cs::features
 				auto* dc = DynamicCubemaps::GetSingleton();
 				const bool hasLiveCubemap = dc && dc->IsActive() && dc->IsEnabled() && dc->GetReflectionsSRV() != nullptr;
 
+				const UINT wetVpW = renderExtent.width > 0u ? (std::min)(renderExtent.width, _wetCopyW) : _wetCopyW;
+				const UINT wetVpH = renderExtent.height > 0u ? (std::min)(renderExtent.height, _wetCopyH) : _wetCopyH;
 				const wetness::SurfaceWetnessConstants wetData{
-					.viewport = { static_cast<float>(_wetCopyW), static_cast<float>(_wetCopyH),
-						1.0f / static_cast<float>(_wetCopyW), 1.0f / static_cast<float>(_wetCopyH) },
+					.viewport = { static_cast<float>(wetVpW), static_cast<float>(wetVpH),
+						1.0f / static_cast<float>(wetVpW), 1.0f / static_cast<float>(wetVpH) },
 					.wetnessState = { frameSettings.surfaceWetness ? dynamic.wetness : 0.0f, dynamic.puddleWetness,
 						dynamic.rainIntensity, frameSettings.wetnessStrength },
 					.wetnessTuning = { frameSettings.wetnessDarkening, frameSettings.wetnessGlossiness, frameSettings.wetnessPorosity, kUnitsToM },
@@ -1000,7 +1008,7 @@ namespace cs::features
 				if (needNormalCopy)
 					context->CopyResource(_wetNormalCopy.get(), normalTex);
 
-				const D3D11_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(_wetCopyW), static_cast<float>(_wetCopyH), 0.0f, 1.0f };
+				const D3D11_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(wetVpW), static_cast<float>(wetVpH), 0.0f, 1.0f };
 				context->RSSetViewports(1, &vp);
 				context->RSSetState(_rasterizer.get());
 				ID3D11RenderTargetView* rtvs[4]{ albedoRTV, ambientRTV, envRTV, normalRTV };
@@ -1176,8 +1184,13 @@ namespace cs::features
 		mainTex->GetDesc(&mainDesc);
 		if (mainDesc.Width == 0u || mainDesc.Height == 0u)
 			return;
+		const auto render = cs::render::GetRenderResolution().render;
+		const UINT activeW = render.width > 0u ? (std::min)(render.width, mainDesc.Width) : mainDesc.Width;
+		const UINT activeH = render.height > 0u ? (std::min)(render.height, mainDesc.Height) : mainDesc.Height;
+		if (activeW == 0u || activeH == 0u)
+			return;
 		const bool needBacklight = drawStreaks || drawSplashes;
-		if (needBacklight && !EnsureBacklightTarget(_device.get(), mainDesc.Width, mainDesc.Height))
+		if (needBacklight && !EnsureBacklightTarget(_device.get(), activeW, activeH))
 			return;
 
 		// FO4 unit conversion (~1 unit = 1/70 m = 0.0142857 m; matches Atmosphere unitsToKm * 1000).
@@ -1307,7 +1320,7 @@ namespace cs::features
 				.camVel = { _smoothedCamVelM.x, _smoothedCamVelM.y, _smoothedCamVelM.z, dynamic.rainIntensity },
 				.streakParams = { frameSettings.rainDropSize, frameSettings.rainOpacity, frameSettings.rainFocusDistance, frameSettings.rainGustBreakup },
 				.opticalParams = { frameSettings.rainBacklight, frameSettings.rainGlimmer, static_cast<float>(std::fmod(_simTimeSec, 10000.0)), hasLocalLights ? 1.0f : 0.0f },
-				.viewport = { static_cast<float>(mainDesc.Width), static_cast<float>(mainDesc.Height), 1.0f / static_cast<float>(mainDesc.Width), 1.0f / static_cast<float>(mainDesc.Height) },
+				.viewport = { static_cast<float>(activeW), static_cast<float>(activeH), 1.0f / static_cast<float>(activeW), 1.0f / static_cast<float>(activeH) },
 				.camPosM = { wrap100(camWorldM.x), wrap100(camWorldM.y), wrap100(camWorldM.z), hasRainOcc ? 1.0f : 0.0f },
 				.occRow0 = { _occlusionMatrix._11, _occlusionMatrix._12, _occlusionMatrix._13, _occlusionMatrix._14 },
 				.occRow1 = { _occlusionMatrix._21, _occlusionMatrix._22, _occlusionMatrix._23, _occlusionMatrix._24 },
@@ -1329,6 +1342,7 @@ namespace cs::features
 		// Pass 1: 1/4-res pre-blurred SceneColor for Easy Rain refractive backlighting (shared by streaks & splashes).
 		if (needBacklight) {
 			cs::render::annotation::ScopedEvent event("WetnessEffects::SceneBacklight");
+			cs::render::BindSharedData(context, cs::engine::ShaderStage::kCompute);
 			ID3D11Buffer* cb = _cb->CB();
 			context->CSSetConstantBuffers(0, 1, &cb);
 			context->CSSetShaderResources(0, 1, &mainSRV);
@@ -1379,7 +1393,7 @@ namespace cs::features
 				.windAndSlant = { slantX, slantY, dynamic.effectiveWindSpeed, frameSettings.rainGustBreakup },
 				.noiseScroll = { wrapMod(_curtainNoiseWindM[0], 10000.0), wrapMod(_curtainNoiseWindM[1], 10000.0), wrapMod(_curtainNoiseFallM, 10000.0), static_cast<float>(std::fmod(_simTimeSec, 10000.0)) },
 				.curtainParams = { frameSettings.curtainOpacity, frameSettings.curtainScale, frameSettings.curtainDensity, curtainSpeed },
-				.viewport = { static_cast<float>(mainDesc.Width), static_cast<float>(mainDesc.Height), 1.0f / static_cast<float>(mainDesc.Width), 1.0f / static_cast<float>(mainDesc.Height) },
+				.viewport = { static_cast<float>(activeW), static_cast<float>(activeH), 1.0f / static_cast<float>(activeW), 1.0f / static_cast<float>(activeH) },
 				.camPosM = { wrapMod(camWorldMD[0], 10000.0), wrapMod(camWorldMD[1], 10000.0), wrapMod(camWorldMD[2], 10000.0), hasRainOcc ? 1.0f : 0.0f },
 				.occRow0 = { _occlusionMatrix._11, _occlusionMatrix._12, _occlusionMatrix._13, _occlusionMatrix._14 },
 				.occRow1 = { _occlusionMatrix._21, _occlusionMatrix._22, _occlusionMatrix._23, _occlusionMatrix._24 },
@@ -1388,7 +1402,7 @@ namespace cs::features
 			};
 			_curtainCB->Update(curData);
 
-			const D3D11_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(mainDesc.Width), static_cast<float>(mainDesc.Height), 0.0f, 1.0f };
+			const D3D11_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(activeW), static_cast<float>(activeH), 0.0f, 1.0f };
 			context->RSSetViewports(1, &vp);
 			context->RSSetState(_rasterizer.get());
 			context->OMSetRenderTargets(1, &mainRTV, nullptr);
@@ -1447,8 +1461,8 @@ namespace cs::features
 			const double camFloorY = std::floor(camWorldMD[1]);
 			const double camFloorZ = std::floor(camWorldMD[2]);
 			const wetness::RainSplashesConstants spData{
-				.viewport = { static_cast<float>(mainDesc.Width), static_cast<float>(mainDesc.Height),
-					1.0f / static_cast<float>(mainDesc.Width), 1.0f / static_cast<float>(mainDesc.Height) },
+				.viewport = { static_cast<float>(activeW), static_cast<float>(activeH),
+					1.0f / static_cast<float>(activeW), 1.0f / static_cast<float>(activeH) },
 				.gridDims = { static_cast<float>(wetness::kSplashGridW), static_cast<float>(wetness::kSplashGridH),
 					1.0f / static_cast<float>(wetness::kSplashGridW), 1.0f / static_cast<float>(wetness::kSplashGridH) },
 				.camCellBase = { static_cast<std::int32_t>(camFloorX), static_cast<std::int32_t>(camFloorY),
@@ -1514,7 +1528,7 @@ namespace cs::features
 			context->CSSetShaderResources(0, 1, &nullOneSrv);
 
 			// 2c. DrawInstancedIndirect: render Splashes_Large + Splashes_Small into kMain.
-			const D3D11_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(mainDesc.Width), static_cast<float>(mainDesc.Height), 0.0f, 1.0f };
+			const D3D11_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(activeW), static_cast<float>(activeH), 0.0f, 1.0f };
 			context->RSSetViewports(1, &vp);
 			context->RSSetState(_rasterizer.get());
 			context->OMSetRenderTargets(1, &mainRTV, nullptr);
@@ -1567,7 +1581,7 @@ namespace cs::features
 		// Pass 4 (Stage B1): GPU-instanced 3-shell 3D rain streaks into kMain.
 		if (drawStreaks) {
 			cs::render::annotation::ScopedEvent event("WetnessEffects::RainStreaks");
-			const D3D11_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(mainDesc.Width), static_cast<float>(mainDesc.Height), 0.0f, 1.0f };
+			const D3D11_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(activeW), static_cast<float>(activeH), 0.0f, 1.0f };
 			context->RSSetViewports(1, &vp);
 			context->RSSetState(_rasterizer.get());
 			context->OMSetRenderTargets(1, &mainRTV, nullptr);

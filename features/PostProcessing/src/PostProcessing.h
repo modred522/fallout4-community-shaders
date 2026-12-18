@@ -87,7 +87,7 @@ namespace cs::features
 		bool EnsureResources(const D3D11_TEXTURE2D_DESC& a_scene);
 		void OnPreImagespace();
 		void Meter(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_scene, UINT a_width, UINT a_height);
-		void Bloom(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_scene);
+		void Bloom(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_scene, UINT a_activeWidth, UINT a_activeHeight, UINT a_sourceWidth, UINT a_sourceHeight);
 		bool EnsureLocalResources(const D3D11_TEXTURE2D_DESC& a_scene);
 		void LocalExposure(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_scene, UINT a_width, UINT a_height);
 		void UpdateLut(ID3D11DeviceContext* a_context);

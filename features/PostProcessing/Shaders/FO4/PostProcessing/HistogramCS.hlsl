@@ -59,8 +59,9 @@ float2 hash2D(float2 p)
 }
 
 [numthreads(32, 32, 1)] void CS_Histogram(uint2 tid : SV_DispatchThreadID, uint gidx : SV_GroupIndex) {
-	uint2 dims;
-	TexColor.GetDimensions(dims.x, dims.y);
+	uint2 texDims;
+	TexColor.GetDimensions(texDims.x, texDims.y);
+	const uint2 dims = Reserved.x > 0.5 && Reserved.y > 0.5 ? min(uint2(Reserved + 0.5), texDims) : texDims;
 
 	// Initialize shared memory - only need to do this once per group
 	if (gidx < 256) {
@@ -99,7 +100,8 @@ float2 hash2D(float2 p)
 			{
 				uint2 depthDims;
 				TexDepth.GetDimensions(depthDims.x, depthDims.y);
-				if (TexDepth[min(pxCoord * depthDims / dims, depthDims - 1)] >= 1.0)
+				const uint2 depthCoord = (depthDims.x == texDims.x && depthDims.y == texDims.y) ? pxCoord : min(pxCoord * depthDims / dims, depthDims - 1);
+				if (TexDepth[depthCoord] >= 1.0)
 					sampleWeight *= SkyWeight;
 			}
 			InterlockedAdd(histogramShared[bin0], (uint)(weight0 * sampleWeight + 0.5));
