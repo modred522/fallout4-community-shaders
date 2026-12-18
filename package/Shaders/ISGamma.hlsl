@@ -6,7 +6,7 @@
 #	include "FO4/HDRDisplay.hlsli"
 #endif
 
-#if defined(PSHADER) && defined(POSTPROCESS) && defined(LUT) && !defined(LINEARIZE)
+#if defined(PSHADER) && defined(POSTPROCESS) && !defined(LINEARIZE)
 #	include "FO4/PostProcessing/TonemapCB.hlsli"
 #endif
 
@@ -55,6 +55,22 @@ float3 SampleLUTs(float3 encoded)
 }
 #	endif
 
+#	if defined(POSTPROCESS) && !defined(LINEARIZE)
+// 1-LSB triangular-PDF (TPDF) dither before 8-bit SDR quantization (UE 5.6 PostProcessTonemap.usf L562-595;
+// Jimenez 2014 Interleaved Gradient Noise; Gjol 2016). Keeps true black (0.0) untouched and is 0 when OutputDither is off.
+float3 ApplyOutputDither(float3 a_encoded, float2 a_pixelPos)
+{
+	if (PPBloom.w == 1234.5 && PPGame.w == 1234.5 && PPCreative.w > 0.0) {
+		const float u01 = frac(52.9829189 * frac(dot(a_pixelPos, float2(0.06711056, 0.00583715))));
+		const float u = u01 * 2.0 - 1.0;
+		const float s = u >= 0.0 ? 1.0 : -1.0;
+		const float tpdf = s - s * sqrt(saturate(1.0 - abs(u)));
+		return saturate(a_encoded + tpdf * PPCreative.w * saturate(a_encoded * 255.0));
+	}
+	return a_encoded;
+}
+#	endif
+
 float4 main(PS_INPUT input) : SV_Target0
 {
 	float4 image = Image.Sample(ImageSampler, input.TexCoord);
@@ -77,15 +93,21 @@ float4 main(PS_INPUT input) : SV_Target0
 	// When CS Post Processing grades the frame in ISHDR, vanilla/mod 16^3 LUTs baked for the stock filmic curve
 	// double-grade the output and raise blacks; PPCreative.z (GameLUT) controls how much of them applies.
 	if (PPBloom.w == 1234.5 && PPGame.w == 1234.5) {
-		if (PPCreative.z <= 0.0)
-			return float4(encoded, image.a);
-		if (PPCreative.z < 1.0)
-			return float4(lerp(encoded, SampleLUTs(encoded), PPCreative.z), image.a);
+		float3 result = encoded;
+		if (PPCreative.z >= 1.0)
+			result = SampleLUTs(encoded);
+		else if (PPCreative.z > 0.0)
+			result = lerp(encoded, SampleLUTs(encoded), PPCreative.z);
+		return float4(ApplyOutputDither(result, input.Position.xy), image.a);
 	}
 #		endif
 	return float4(SampleLUTs(encoded), image.a);
 #	else
+#		if defined(POSTPROCESS) && !defined(LINEARIZE)
+	return float4(ApplyOutputDither(encoded, input.Position.xy), image.a);
+#		else
 	return float4(encoded, image.a);
+#		endif
 #	endif
 }
 #endif

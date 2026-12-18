@@ -448,7 +448,7 @@ namespace cs::features
 			.exposure = { values.autoExposure ? kExposureTarget * compensation : compensation, darkest, brightest, values.autoExposure ? 1.0f : 0.0f },
 			.bloom = { values.bloomIntensity, values.bloomRadius, values.bloom ? 1.0f : 0.0f, kProducedMarker },
 			.game = { values.gameCinematic, values.gameTint, values.gameFade, kProducedMarker },
-			.creative = { _creativeLut ? _frame.creativeLutStrength : 0.0f, _creativeLutSize, values.gameLut, 0.0f },
+			.creative = { _creativeLut ? _frame.creativeLutStrength : 0.0f, _creativeLutSize, values.gameLut, (!hdrActive && values.outputDither) ? (1.0f / 255.0f) : 0.0f },
 			.night = { _frame.purkinjeStrength, _frame.purkinjeStart, _frame.purkinjeFull, _frame.nightTint },
 			.nightTint = { tint[0], tint[1], tint[2], 0.0f },
 			.local0 = { _localProduced ? values.localStrength : 0.0f, values.localHighlightContrast, values.localShadowContrast, values.localDetail },
@@ -944,6 +944,7 @@ namespace cs::features
 			field(&Settings::midtonesGain, { .label = "Midtones" });
 			field(&Settings::highlightsGain, { .label = "Highlights" });
 			field(&Settings::weatherGradingNight, { .format = "%.2f" });
+			field(&Settings::outputDither);
 		}
 		if (const ui::Section section{ "post-processing-creative-lut", "Creative LUT", closed }; section) {
 			const dmui::DisabledScope hdrDisabled{ hdrActive };

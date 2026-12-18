@@ -10,7 +10,7 @@ cbuffer PostProcessTonemap : register(b8)
 	float4 PPBloom;
 	// x imagespace cinematic, y tint, z fade blends; w produced marker.
 	float4 PPGame;
-	// x creative LUT strength (0 without one), y its size, z game 16^3 LUT blend (ISGamma).
+	// x creative LUT strength (0 without one), y its size, z game 16^3 LUT blend (ISGamma), w SDR 8-bit TPDF dither amplitude (1/255 or 0).
 	float4 PPCreative;
 	// x night vision's strength, y fade-in and z full levels (log2 adapted luminance), w night tint weight.
 	float4 PPNight;
