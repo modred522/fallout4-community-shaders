@@ -12,6 +12,7 @@
 namespace WaterWaves
 {
 	static const uint kFlagDynamicWaves = 1u << 1;
+	static const uint kFlagWaterFlow = 1u << 2;
 	static const float kUnitsToMeters = 0.0142857;
 	// Must match WaterEffects.cpp kWaveDomainLengths (mutually coprime meters: 173 / 37 / 7.3).
 	static const float3 kDomainLengthsM = float3(173.0, 37.0, 7.3);
@@ -25,10 +26,119 @@ namespace WaterWaves
 		return (FO4SharedData::WaterEffectsFlags & kFlagDynamicWaves) != 0u;
 	}
 
+	bool IsFlowEnabled()
+	{
+		return (FO4SharedData::WaterEffectsFlags & kFlagWaterFlow) != 0u;
+	}
+
 	// Precision-safe periodic world UV in [0, 1)+small offset so distant world coordinates stay jitter-free.
 	float2 WorldWaveUv(float2 a_relWorldUnits, float2 a_posAdjustUnits, float a_invDomainUnits)
 	{
 		return frac(a_posAdjustUnits * a_invDomainUnits) + a_relWorldUnits * a_invDomainUnits;
+	}
+
+	// Smooth world-space value noise in [0, 1] for spatially coherent dual-phase flow jitter
+	// (avoids per-pixel grain while breaking uniform global cycle pulsing; Vlachos SIGGRAPH 2010).
+	float SmoothFlowNoise(float2 a_worldM)
+	{
+		const float2 p = a_worldM * 0.14;
+		const float2 i = floor(p);
+		const float2 f = frac(p);
+		const float2 u = f * f * (3.0 - 2.0 * f);
+		const float a = frac(sin(dot(i + float2(0.0, 0.0), float2(127.1, 311.7))) * 43758.5453);
+		const float b = frac(sin(dot(i + float2(1.0, 0.0), float2(127.1, 311.7))) * 43758.5453);
+		const float c = frac(sin(dot(i + float2(0.0, 1.0), float2(127.1, 311.7))) * 43758.5453);
+		const float d = frac(sin(dot(i + float2(1.0, 1.0), float2(127.1, 311.7))) * 43758.5453);
+		return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+	}
+
+	// Compute world-space river/coastal flow velocity (m/s) with real-time depth-gradient potential-flow
+	// deflection around bridge piers, rocks, sunken vehicles, and curved shorelines (W2.2).
+	// a_obsGradWorld: outward world-space depth gradient (points from obstacle/bank into deeper water).
+	// a_obsProx: [0..1] obstacle/bank proximity weight (1 right beside obstacle, 0 in open deep water).
+	float2 ComputeFlowVelocity(
+		float2 a_worldM,
+		float a_maxDepthM,
+		float2 a_obsGradWorld,
+		float a_obsProx,
+		bool a_isInterior,
+		out float a_wakeBoost)
+	{
+		a_wakeBoost = 0.0;
+		if (a_isInterior)
+			return 0.0;
+
+		// Base current direction follows physical 10 m wind direction when present, with a gentle
+		// default SE/SW downstream channel direction in calm air.
+		const float2 windXY = FO4SharedData::WeatherWindState.xy;
+		const float windLen = length(windXY);
+		const float2 baseDir = (windLen > 0.25) ? (windXY / windLen) : float2(0.78, -0.62);
+
+		// Creeks/rivers carry brisk visible current (~0.75 m/s); open ocean keeps a subtle coastal drift (~0.20 m/s)
+		// so dispersive multi-directional ocean swells stay dominant.
+		const float riverMask = 1.0 - smoothstep(4.2, 6.2, a_maxDepthM);
+		const float baseSpeed = lerp(0.20, 0.78, riverMask);
+		float2 vel = baseDir * baseSpeed;
+
+		// 2D potential-flow deflection around emergent/shallow obstacles using real-time depth gradient.
+		const float gradLen = length(a_obsGradWorld);
+		const float deflectW = saturate(a_obsProx) * saturate(gradLen * 1.35);
+		if (deflectW > 1e-3 && gradLen > 1e-4) {
+			const float2 obsN = a_obsGradWorld / gradLen;
+			const float vn = dot(vel, obsN);
+			// Cancel normal velocity penetrating the pier/rock so streamlines curve smoothly around both sides.
+			vel -= obsN * (vn * 0.92 * deflectW);
+
+			// Bernoulli flank acceleration (potential flow speeds up around cylinder sides) + subtle wake curl.
+			const float align = dot(baseDir, obsN);
+			const float flank = (1.0 - abs(align)) * deflectW;
+			vel *= (1.0 + 0.42 * flank);
+
+			// Symmetry-breaking tangent nudge on direct head-on stagnation face + gentle lee wake eddy.
+			const float2 obsT = float2(-obsN.y, obsN.x);
+			const float sideSign = (sin(a_worldM.x * 0.55 + a_worldM.y * 0.55) >= 0.0) ? 1.0 : -1.0;
+			const float headOn = saturate(-align - 0.55) * deflectW;
+			const float leeWake = saturate(align - 0.25) * deflectW;
+			vel += obsT * (baseSpeed * (0.35 * headOn * sideSign + 0.28 * leeWake * sin(SharedData::Timer * 1.4 + a_worldM.x * 0.9)));
+
+			// Ripple disturbance energy around piers/boulders (feeds stronger local chop on flanks/bow).
+			a_wakeBoost = deflectW * (0.30 + 0.45 * saturate(-align + 0.35));
+		}
+
+		return vel;
+	}
+
+	// Sample one FFT cascade with Vlachos (2010) dual-phase flow advection + Heitz & Neyret (2018)
+	// variance-preserving blending (eliminates the 0.5-phase contrast breathing pulse).
+	float2 SampleFlowAdvectedCascade(
+		SamplerState a_wrapSampler,
+		float2 a_relWorldUnits,
+		float2 a_posAdjustUnits,
+		float2 a_ddxGradUnits,
+		float2 a_ddyGradUnits,
+		float a_invDomainUnits,
+		float a_slice,
+		float2 a_flowVelMps,
+		float a_phase0,
+		float a_phase1,
+		float a_blend,
+		float a_varNorm,
+		float a_cycleSec,
+		bool a_explicitLod0)
+	{
+		const float invDomainM = a_invDomainUnits / kUnitsToMeters;
+		const float2 baseUv = WorldWaveUv(a_relWorldUnits, a_posAdjustUnits, a_invDomainUnits);
+		const float2 uv0 = baseUv - a_flowVelMps * ((a_phase0 - 0.5) * a_cycleSec * invDomainM);
+		const float2 uv1 = baseUv - a_flowVelMps * ((a_phase1 - 0.5) * a_cycleSec * invDomainM);
+
+		const float2 s0 = a_explicitLod0 ?
+		                      WaterWaveDerivatives.SampleLevel(a_wrapSampler, float3(uv0, a_slice), 0.0).xy :
+		                      WaterWaveDerivatives.SampleGrad(a_wrapSampler, float3(uv0, a_slice), a_ddxGradUnits * a_invDomainUnits, a_ddyGradUnits * a_invDomainUnits).xy;
+		const float2 s1 = a_explicitLod0 ?
+		                      WaterWaveDerivatives.SampleLevel(a_wrapSampler, float3(uv1, a_slice), 0.0).xy :
+		                      WaterWaveDerivatives.SampleGrad(a_wrapSampler, float3(uv1, a_slice), a_ddxGradUnits * a_invDomainUnits, a_ddyGradUnits * a_invDomainUnits).xy;
+
+		return lerp(s0, s1, a_blend) * a_varNorm;
 	}
 
 	// Ultra-low-frequency swell-group envelope (~430 m + ~690 m rotated 37 deg) breaks any residual
@@ -111,6 +221,7 @@ namespace WaterWaves
 
 	// Sample 3-cascade FFT slopes adapted by water body maxDepth (creek vs river vs open ocean),
 	// physical local water depth (McCowan 1894 breaking limit calms shallow tidal puddles),
+	// optional W2.2 dual-phase FlowMap advection + depth-gradient obstacle deflection,
 	// viewing distance, and TAA mip bias (SampleGrad scales derivatives by WaterNormalMipBias).
 	float2 SampleWaveSlope(
 		SamplerState a_wrapSampler,
@@ -122,6 +233,8 @@ namespace WaterWaves
 		float a_maxDepthUnits,
 		float a_shoreAlpha,
 		float a_vertDepthM,
+		float2 a_obsGradWorld,
+		float a_obsProx,
 		bool a_isInterior,
 		bool a_isLod,
 		bool a_explicitLod0)
@@ -166,6 +279,25 @@ namespace WaterWaves
 		const float2 ddxGrad = a_ddxRelUnits * mipScale;
 		const float2 ddyGrad = a_ddyRelUnits * mipScale;
 
+		const bool useFlow = IsFlowEnabled() && !a_isInterior && !a_isLod && (a_distM < 130.0);
+		float2 flowVel = 0.0;
+		float flowPhase0 = 0.0;
+		float flowPhase1 = 0.5;
+		float flowBlend = 0.0;
+		float flowVarNorm = 1.0;
+		const float kFlowCycle = 3.2;
+		if (useFlow) {
+			float wakeBoost = 0.0;
+			flowVel = ComputeFlowVelocity(worldM, maxDepthM, a_obsGradWorld, a_obsProx, a_isInterior, wakeBoost);
+			// Boost fine ripple detail subtly around pier/rock bow wakes where flow deflects.
+			w2 *= (1.0 + wakeBoost * (1.0 - smoothstep(20.0, 75.0, a_distM)));
+			const float pNoise = SmoothFlowNoise(worldM);
+			flowPhase0 = frac(SharedData::Timer / kFlowCycle + pNoise);
+			flowPhase1 = frac(flowPhase0 + 0.5);
+			flowBlend = abs(2.0 * flowPhase0 - 1.0);
+			flowVarNorm = rsqrt(max(flowBlend * flowBlend + (1.0 - flowBlend) * (1.0 - flowBlend), 0.25));
+		}
+
 		float2 totalSlope = 0.0;
 		if (w0 > 1e-4) {
 			const float2 uv0 = WorldWaveUv(a_relWorldUnits, a_posAdjustUnits, kInvDomainUnits.x);
@@ -175,17 +307,31 @@ namespace WaterWaves
 			totalSlope += s0 * w0;
 		}
 		if (w1 > 1e-4) {
-			const float2 uv1 = WorldWaveUv(a_relWorldUnits, a_posAdjustUnits, kInvDomainUnits.y);
-			const float2 s1 = a_explicitLod0 ?
-			                      WaterWaveDerivatives.SampleLevel(a_wrapSampler, float3(uv1, 1.0), 0.0).xy :
-			                      WaterWaveDerivatives.SampleGrad(a_wrapSampler, float3(uv1, 1.0), ddxGrad * kInvDomainUnits.y, ddyGrad * kInvDomainUnits.y).xy;
+			float2 s1;
+			if (useFlow) {
+				s1 = SampleFlowAdvectedCascade(
+					a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, ddxGrad, ddyGrad, kInvDomainUnits.y, 1.0,
+					flowVel * 0.45, flowPhase0, flowPhase1, flowBlend, flowVarNorm, kFlowCycle, a_explicitLod0);
+			} else {
+				const float2 uv1 = WorldWaveUv(a_relWorldUnits, a_posAdjustUnits, kInvDomainUnits.y);
+				s1 = a_explicitLod0 ?
+				         WaterWaveDerivatives.SampleLevel(a_wrapSampler, float3(uv1, 1.0), 0.0).xy :
+				         WaterWaveDerivatives.SampleGrad(a_wrapSampler, float3(uv1, 1.0), ddxGrad * kInvDomainUnits.y, ddyGrad * kInvDomainUnits.y).xy;
+			}
 			totalSlope += s1 * w1;
 		}
 		if (w2 > 1e-4) {
-			const float2 uv2 = WorldWaveUv(a_relWorldUnits, a_posAdjustUnits, kInvDomainUnits.z);
-			const float2 s2 = a_explicitLod0 ?
-			                      WaterWaveDerivatives.SampleLevel(a_wrapSampler, float3(uv2, 2.0), 0.0).xy :
-			                      WaterWaveDerivatives.SampleGrad(a_wrapSampler, float3(uv2, 2.0), ddxGrad * kInvDomainUnits.z, ddyGrad * kInvDomainUnits.z).xy;
+			float2 s2;
+			if (useFlow) {
+				s2 = SampleFlowAdvectedCascade(
+					a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, ddxGrad, ddyGrad, kInvDomainUnits.z, 2.0,
+					flowVel, flowPhase0, flowPhase1, flowBlend, flowVarNorm, kFlowCycle, a_explicitLod0);
+			} else {
+				const float2 uv2 = WorldWaveUv(a_relWorldUnits, a_posAdjustUnits, kInvDomainUnits.z);
+				s2 = a_explicitLod0 ?
+				         WaterWaveDerivatives.SampleLevel(a_wrapSampler, float3(uv2, 2.0), 0.0).xy :
+				         WaterWaveDerivatives.SampleGrad(a_wrapSampler, float3(uv2, 2.0), ddxGrad * kInvDomainUnits.z, ddyGrad * kInvDomainUnits.z).xy;
+			}
 			totalSlope += s2 * w2;
 		}
 
@@ -207,13 +353,15 @@ namespace WaterWaves
 		float a_maxDepthUnits,
 		float a_shoreAlpha,
 		float a_vertDepthM,
+		float2 a_obsGradWorld,
+		float a_obsProx,
 		bool a_isInterior,
 		bool a_isLod,
 		bool a_explicitLod0)
 	{
 		const float2 slope = SampleWaveSlope(
 			a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, a_ddxRelUnits, a_ddyRelUnits, a_distM,
-			a_maxDepthUnits, a_shoreAlpha, a_vertDepthM, a_isInterior, a_isLod, a_explicitLod0);
+			a_maxDepthUnits, a_shoreAlpha, a_vertDepthM, a_obsGradWorld, a_obsProx, a_isInterior, a_isLod, a_explicitLod0);
 		return normalize(float3(-slope.x, -slope.y, 1.0));
 	}
 }

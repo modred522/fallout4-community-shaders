@@ -475,6 +475,69 @@ float3 physicalRefractedScene(
 	outViewDist = unrefractedPath;
 	return texture1.SampleLevel(sampler1, screenUv, 0.0).rgb;
 }
+
+// W2.2: Real-time world-space water-depth gradient (grad D) from 4-tap screen depth stencil.
+// Emergent piers, rocks, boats, and banks read negative signed depth (-0.40 m clamp), creating a smooth
+// outward gradient normal for potential-flow obstacle deflection without editing any .nif mesh.
+void computeDepthGradientObstacle(
+	float2 screenUv,
+	float waterDist,
+	float planeCos,
+	float2 ddxRelUnits,
+	float2 ddyRelUnits,
+	out float2 outGradWorld,
+	out float outObsProx)
+{
+	outGradWorld = 0.0;
+	outObsProx = 0.0;
+
+	float2 texSize;
+	texture11.GetDimensions(texSize.x, texSize.y);
+	texSize = max(texSize, float2(1.0, 1.0));
+	float2 invTexSize = rcp(texSize);
+#		if defined(OG)
+	float2 maxUv = 1.0 - 0.5 * invTexSize;
+#		else
+	float2 maxUv = perGeometry[1].xy;
+#		endif
+
+	// Choose ~0.45 m physical probe radius in screen pixels (clamped to 2..10 px).
+	float worldPerPxM = max(max(length(ddxRelUnits), length(ddyRelUnits)) * WaterWaves::kUnitsToMeters, 0.01);
+	float stepPx = clamp(0.45 / worldPerPxM, 2.0, 10.0);
+	float2 du = float2(stepPx * invTexSize.x, 0.0);
+	float2 dv = float2(0.0, stepPx * invTexSize.y);
+
+	float2 uvL = clamp(screenUv - du, 0.5 * invTexSize, maxUv);
+	float2 uvR = clamp(screenUv + du, 0.5 * invTexSize, maxUv);
+	float2 uvU = clamp(screenUv - dv, 0.5 * invTexSize, maxUv);
+	float2 uvD = clamp(screenUv + dv, 0.5 * invTexSize, maxUv);
+
+	float dL = clamp((length(sceneDepthPositionLod0(uvL)) - waterDist) * planeCos * WaterWaves::kUnitsToMeters, -0.40, 4.0);
+	float dR = clamp((length(sceneDepthPositionLod0(uvR)) - waterDist) * planeCos * WaterWaves::kUnitsToMeters, -0.40, 4.0);
+	float dU = clamp((length(sceneDepthPositionLod0(uvU)) - waterDist) * planeCos * WaterWaves::kUnitsToMeters, -0.40, 4.0);
+	float dD = clamp((length(sceneDepthPositionLod0(uvD)) - waterDist) * planeCos * WaterWaves::kUnitsToMeters, -0.40, 4.0);
+
+	float minD = min(min(dL, dR), min(dU, dD));
+	outObsProx = 1.0 - smoothstep(0.05, 1.45, minD);
+	if (outObsProx <= 1e-3)
+		return;
+
+	// Transform screen-space gradient dD/ds to world horizontal gradient grad_xy(D) via inverse-transpose Jacobian.
+	float2 dD_ds = float2(dR - dL, dD - dU) / (2.0 * stepPx);
+	float2 dxM = ddxRelUnits * WaterWaves::kUnitsToMeters;
+	float2 dyM = ddyRelUnits * WaterWaves::kUnitsToMeters;
+	float det = dxM.x * dyM.y - dxM.y * dyM.x;
+	if (abs(det) > 1e-6) {
+		outGradWorld = float2(
+						   dyM.y * dD_ds.x - dxM.y * dD_ds.y,
+						   -dyM.x * dD_ds.x + dxM.x * dD_ds.y) /
+		               det;
+		// Clamp extreme vertical cliff spikes to keep streamline deflection smooth.
+		float gLen = length(outGradWorld);
+		if (gLen > 4.0)
+			outGradWorld *= (4.0 / gLen);
+	}
+}
 #	endif
 
 float3 unpackNormal(float2 texel)
@@ -778,7 +841,7 @@ float4 main(PS_INPUT input) : SV_Target0
 	{
 		normal = WaterWaves::ComputeNormal(
 			sampler4, input.eyeVector.xy, PosAdjust.xy, lodDdxRel, lodDdyRel,
-			length(input.eyeVector.xyz) * WaterWaves::kUnitsToMeters, perMaterial[10].w, 0.0, -1.0, false, true, false);
+			length(input.eyeVector.xyz) * WaterWaves::kUnitsToMeters, perMaterial[10].w, 0.0, -1.0, 0.0, 0.0, false, true, false);
 	}
 	float3 lodNormalDdx = ddx(normal);
 	float3 lodNormalDdy = ddy(normal);
@@ -1034,7 +1097,7 @@ PS_OUTPUT_SSLR main(PS_INPUT input)
 		ssrNormal = normalize(lerp(float3(0.0, 0.0, 1.0), normalize(surfaceNormal(input, ssrFade)), 0.35 * normalStrength(0.0)));
 #				else
 #					if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
-		[branch] if (WaterWaves::IsEnabled())
+		[branch] if (WaterWaves::IsEnabled() || WaterWaves::IsFlowEnabled())
 		{
 #						ifdef INTERIOR
 			bool ssrInterior = true;
@@ -1043,7 +1106,7 @@ PS_OUTPUT_SSLR main(PS_INPUT input)
 #						endif
 			ssrNormal = WaterWaves::ComputeNormal(
 				sampler4, input.eyeVector.xy, PosAdjust.xy, 0.0, 0.0,
-				length(input.eyeVector.xyz) * WaterWaves::kUnitsToMeters, perMaterial[10].w, 0.0, -1.0, ssrInterior, false, true);
+				length(input.eyeVector.xyz) * WaterWaves::kUnitsToMeters, perMaterial[10].w, 0.0, -1.0, 0.0, 0.0, ssrInterior, false, true);
 #						ifdef WADING
 			ssrNormal = displacedNormal(input.displacement.xy, ssrNormal);
 #						endif
@@ -1199,21 +1262,29 @@ float4 main(PS_INPUT input) : SV_Target0
 	float2 surfDdxRel = ddx(input.eyeVector.xy);
 	float2 surfDdyRel = ddy(input.eyeVector.xy);
 	float3 normal;
-	[branch] if (WaterWaves::IsEnabled())
+	[branch] if (WaterWaves::IsEnabled() || WaterWaves::IsFlowEnabled())
 	{
 #			ifdef INTERIOR
 		bool waveInterior = true;
 #			else
 		bool waveInterior = false;
 #			endif
+		float surfDistUnits = length(input.eyeVector.xyz);
+		float surfDistM = surfDistUnits * WaterWaves::kUnitsToMeters;
+		float2 obsGradWorld = 0.0;
+		float obsProx = 0.0;
 #			if defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH)
 		float localVertDepthM = max(submersion * abs(planeDistance) * WaterWaves::kUnitsToMeters, 0.0);
+		if (WaterWaves::IsFlowEnabled() && !waveInterior && surfDistM < 85.0) {
+			float obsPlaneCos = max(abs(dot(-eyeDirection, perTechnique[4].xyz)), 0.05);
+			computeDepthGradientObstacle(screenUv, surfDistUnits, obsPlaneCos, surfDdxRel, surfDdyRel, obsGradWorld, obsProx);
+		}
 #			else
 		float localVertDepthM = max((1.0 - shoreAlpha) * perMaterial[10].w * WaterWaves::kUnitsToMeters, 0.0);
 #			endif
 		normal = WaterWaves::ComputeNormal(
 			sampler4, input.eyeVector.xy, PosAdjust.xy, surfDdxRel, surfDdyRel,
-			length(input.eyeVector.xyz) * WaterWaves::kUnitsToMeters, perMaterial[10].w, shoreAlpha, localVertDepthM, waveInterior, false, false);
+			surfDistM, perMaterial[10].w, shoreAlpha, localVertDepthM, obsGradWorld, obsProx, waveInterior, false, false);
 #			ifdef WADING
 		normal = displacedNormal(input.displacement.xy, normal);
 #			endif

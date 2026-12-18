@@ -131,6 +131,7 @@ namespace cs::features
 		field(&Settings::normalMipBias, { .format = "%.1f" });
 		field(&Settings::physicalWater);
 		field(&Settings::dynamicWaves);
+		field(&Settings::waterFlow);
 	}
 
 	void WaterEffects::Load()
@@ -609,10 +610,10 @@ namespace cs::features
 			auto* srv = CanBind() ? _causticsSrv.get() : nullptr;
 			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterCausticsSlot.first, 1, &srv);
 
-			if (CanBind() && _settings.dynamicWaves) {
+			if (CanBind() && (_settings.dynamicWaves || _settings.waterFlow)) {
 				UpdateWaves(context);
 			}
-			const bool wavesLive = CanBind() && _settings.dynamicWaves && _waveResourcesReady.load(std::memory_order_acquire);
+			const bool wavesLive = CanBind() && (_settings.dynamicWaves || _settings.waterFlow) && _waveResourcesReady.load(std::memory_order_acquire);
 			ID3D11ShaderResourceView* waveSrvs[2]{
 				wavesLive ? _waveDisplacement.srv.get() : nullptr,
 				wavesLive ? _waveDerivatives.srv.get() : nullptr
@@ -640,6 +641,9 @@ namespace cs::features
 		}
 		if (a_fo4.EnabledWaterEffects && _settings.dynamicWaves && _waveResourcesReady.load(std::memory_order_acquire)) {
 			flags |= we::kFlagDynamicWaves;
+		}
+		if (a_fo4.EnabledWaterEffects && _settings.waterFlow && _waveResourcesReady.load(std::memory_order_acquire)) {
+			flags |= we::kFlagWaterFlow;
 		}
 		a_fo4.WaterEffectsFlags = flags;
 	}
