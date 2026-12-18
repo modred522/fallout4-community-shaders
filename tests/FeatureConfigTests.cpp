@@ -357,12 +357,13 @@ namespace
 			settings.nightExposureOffset = 0.75f;
 			pp::Normalize(settings);
 			const auto frame = pp::Resolve(settings, dusk);
-			CHECK(frame.compensationEV == pp::Exposure(settings) + 0.7f * settings.nightExposureOffset);
+			// Outdoor auto exposure routes nightExposureOffset to the luminance-driven curve (night_overhaul sign-off).
+			CHECK(frame.compensationEV == pp::Exposure(settings) && frame.nightExposureCurveEV == settings.nightExposureOffset);
 			CHECK(frame.values.contrast == settings.contrast * pp::kLooks[look].contrast);
 			CHECK(frame.values.meteringLow == pp::Metering(settings)[0] && frame.values.meteringHigh == pp::Metering(settings)[1]);
 			const auto custom = pp::Resolve(pp::EnterCustom(settings), dusk);
 			CHECK(custom.values.look == pp::kCustomLook);
-			CHECK(custom.compensationEV == frame.compensationEV && custom.darkestEV == frame.darkestEV);
+			CHECK(custom.compensationEV == frame.compensationEV && custom.nightExposureCurveEV == frame.nightExposureCurveEV && custom.darkestEV == frame.darkestEV);
 			CHECK(custom.values.contrast == frame.values.contrast && custom.values.saturation == frame.values.saturation);
 			CHECK(custom.values.tonemapper == frame.values.tonemapper && custom.values.bloomIntensity == frame.values.bloomIntensity);
 			CHECK(custom.values.meteringLow == frame.values.meteringLow && custom.values.meteringHigh == frame.values.meteringHigh);
@@ -377,20 +378,16 @@ namespace
 		CHECK(pp::CurveParameters(custom, 9)[1] == 6.0f && pp::CurveParameters(custom, 2) == pp::kTonemappers[2].defaults);
 		// Interiors count as day: no night offset, the interior one instead.
 		const auto interior = pp::Resolve(pp::Settings{}, { .interior = true, .day = 0.0f });
-		CHECK(interior.compensationEV == pp::Exposure(pp::Settings{}) + pp::Settings{}.interiorExposureOffset && interior.nightTint == 0.0f);
+		CHECK(interior.compensationEV == pp::Exposure(pp::Settings{}) + pp::Settings{}.interiorExposureOffset && interior.nightExposureCurveEV == 0.0f && interior.nightTint == 0.0f);
 
-		// PostProcessing Batch 1 (postfx_b1 sign-off): Purkinje defaults off with W3-calibrated thresholds; physical
-		// outdoor exposure floor anchors outdoor darkestEV to 6-axis diffuse irradiance without altering interiors or
-		// nights darker than AdaptationMinNight.
+		// PostProcessing defaults (postfx_b1..b3 + night_overhaul sign-off 2026-12-18): Purkinje 0.35 with W3 thresholds,
+		// Exposure Fusion default on (0.65 / 0.60 / 0.70), GameLUT 0.0, WeatherGradingNight 0.0, and physical outdoor
+		// exposure floor anchoring outdoor darkestEV to 6-axis diffuse irradiance.
 		{
 			const pp::Settings defaults{};
-			CHECK(defaults.look == 0 && defaults.exposureCompensation == 0.0f && defaults.purkinjeStrength == 0.0f && defaults.purkinjeStart == -7.5f && defaults.purkinjeFull == -11.0f);
-			// PostProcessing Batch 2 (postfx_b2 sign-off): GameLUT defaults to 0.0 to prevent double-grading.
-			CHECK(defaults.gameLut == 0.0f);
-			// PostProcessing Batch 3 (postfx_b3 sign-off): LocalStrength defaults to 0.5 and WeatherGradingNight
-			// defaults to 0.0; ApplyWeatherGradingNight attenuates outdoor weather grading at night while leaving day
-			// and interiors unchanged.
-			CHECK(defaults.localStrength == 0.5f && defaults.weatherGradingNight == 0.0f);
+			CHECK(defaults.look == 0 && defaults.exposureCompensation == 0.0f && defaults.purkinjeStrength == 0.35f && defaults.purkinjeStart == -7.5f && defaults.purkinjeFull == -11.0f);
+			CHECK(defaults.gameLut == 0.0f && defaults.weatherGradingNight == 0.0f);
+			CHECK(defaults.localExposureFusion && defaults.localStrength == 0.65f && defaults.localHighlightContrast == 0.60f && defaults.localShadowContrast == 0.70f);
 			{
 				pp::Settings weather = defaults;
 				weather.temperature = 63.0f;

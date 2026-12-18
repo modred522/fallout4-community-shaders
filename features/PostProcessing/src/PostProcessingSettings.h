@@ -175,27 +175,23 @@ namespace cs::features::post_processing
 		// Day and night from the climate's sunrise and sunset windows as the game lights them, in place of ENB's fixed hours
 		// (W2 step 5; on since the W2 review. NAC's climate gives the same hours).
 		bool dayFromClimate = true;
-		// Night vision (Cao et al. 2008 LMSR rod-cone shift, upstream Skyrim CS composite.ps.hlsl; postfx_b1 sign-off
-		// 2026-12-16): off by default (0.0) so nights keep natural colour; when enabled, shifts dark low-light tones cool
-		// without collapsing hue diversity while bright lamps keep their colour. Thresholds calibrated against W3 scene
-		// radiance so dusk, interiors and overcast daytime never mis-trigger.
-		float purkinjeStrength = 0.0f;
+		// Night vision (Cao et al. 2008 LMSR rod-cone shift, upstream Skyrim CS composite.ps.hlsl; night_overhaul sign-off
+		// 2026-12-18): 0.35 shifts moonlit clouds and dark night tones cool without collapsing hue diversity while bright
+		// warm lamps keep 97%+ of their colour. Thresholds calibrated against W3 scene radiance so dusk and day never trigger.
+		float purkinjeStrength = 0.35f;
 		float purkinjeStart = -7.5f;
 		float purkinjeFull = -11.0f;
 		// Night tint: ENB-style moonlight color on the darker tones at night; bright lamps keep their color.
 		float nightTint = 0.0f;
 		settings::Float3 nightTintColor{ 0.47f, 0.71f, 1.0f };
-		// Local exposure (upstream LocalExposure): an edge-aware base luminance (bilateral grid blended with a broad
-		// blur) is pulled toward middle grey, compressing highlights and lifting shadows while detail keeps its
-		// contrast. Upstream values, except the knee, halo limit and 0.5 default strength (postfx_b3 sign-off 2026-12-16:
-		// preserves night lamp punch and interior contrast while keeping shaded readability).
+		// Local exposure: UE 5.6 Laplacian-pyramid Exposure Fusion (Mertens et al. 2007; PostProcessLocalExposure.usf;
+		// night_overhaul sign-off 2026-12-18: default on with 0.65 / 0.60 / 0.70 for halo-free highlight recovery and
+		// night shadow readability at 0.074 ms 4K cost; toggle off to use the legacy 64-pixel bilateral grid).
 		bool localExposure = true;
-		// UE 5.6 Laplacian-pyramid Exposure Fusion (Mertens et al. 2007; PostProcessLocalExposure.usf; default off):
-		// replaces the 64-pixel bilateral grid with halo-free multi-scale fusion at half resolution.
-		bool localExposureFusion = false;
-		float localStrength = 0.5f;
-		float localHighlightContrast = 0.75f;
-		float localShadowContrast = 0.8f;
+		bool localExposureFusion = true;
+		float localStrength = 0.65f;
+		float localHighlightContrast = 0.60f;
+		float localShadowContrast = 0.70f;
 		float localDetail = 1.0f;
 		float localBaseBlend = 0.6f;
 		// Broad blur kernel, percent of the blurred image width.
@@ -258,13 +254,6 @@ namespace cs::features::post_processing
 		// Share of per-weather grading overrides (Temperature/Tint/Saturation/Vibrance/Contrast/Gains) kept at night
 		// (postfx_b3 sign-off 2026-12-16: default 0.0 keeps daytime overcast/rain desaturation and cooling off at night).
 		float weatherGradingNight = 0.0f;
-		// 1-LSB triangular-PDF (TPDF) dithering before 8-bit SDR quantization in ISGamma.hlsl (UE 5.6
-		// PostProcessTonemap.usf; Jimenez 2014 IGN; Gjol 2016) to eliminate dark-sky/moon-halo banding; off in HDR.
-		bool outputDither = false;
-		// Luminance-driven night exposure compensation curve (UE 5.6 EyeAdaptation / Frostbite PBR; default off):
-		// drives nightExposureOffset from GPU adapted luminance (-5.0 to -9.5 EV) instead of game clock so well-lit
-		// night streets and campfires are not dimmed by -1.5 EV while dark wilderness retains natural night darkness.
-		bool luminanceExposureCurve = false;
 	};
 
 	// Runs on every settings path: a look overrides the curve and bloom (every look fixes both, and Custom starts from
@@ -397,7 +386,10 @@ namespace cs::features::post_processing
 		frame.values = FoldLook(a_settings);
 		const auto& v = frame.values;
 		const float day = a_inputs.interior ? 1.0f : a_inputs.day;
-		const bool useLumCurve = v.luminanceExposureCurve && !a_inputs.interior && v.autoExposure;
+		// Luminance-driven night exposure compensation curve (UE 5.6 EyeAdaptation / Frostbite PBR; night_overhaul
+		// sign-off 2026-12-18): outdoors with auto exposure, nightExposureOffset ramps smoothly from GPU adapted
+		// luminance (-5.0 to -9.5 EV) in Tonemap.hlsli instead of dimming lit night streets by game clock.
+		const bool useLumCurve = !a_inputs.interior && v.autoExposure;
 		frame.nightExposureCurveEV = useLumCurve ? v.nightExposureOffset : 0.0f;
 		frame.compensationEV = v.exposureCompensation + (a_inputs.interior ? v.interiorExposureOffset : (useLumCurve ? 0.0f : (1.0f - day) * v.nightExposureOffset));
 		frame.darkestEV = a_inputs.interior ? v.adaptationMinInterior : std::lerp(v.adaptationMinNight, v.adaptationMin, day);
@@ -432,7 +424,7 @@ namespace cs::features::post_processing
 			settings::Field{ "AdaptAreaHeight", "Metering area height", &Settings::adaptAreaHeight, {}, settings::Range{ 0.05f, 1.0f } }.Help("Height of the centered metering area, as a fraction of the screen."),
 			settings::Field{ "MeteringLow", "Metering low cut", &Settings::meteringLow, {}, settings::Range{ 0.0f, 0.9f } }.Help("Share of the darkest histogram weight ignored by the metering."),
 			settings::Field{ "MeteringHigh", "Metering high cut", &Settings::meteringHigh, {}, settings::Range{ 0.1f, 1.0f } }.Help("Histogram weight kept up to; above it the brightest pixels are ignored."),
-			settings::Field{ "NightExposureOffset", "Night exposure offset", &Settings::nightExposureOffset, {}, settings::Range{ -4.0f, 4.0f } }.Help("Stops added at night (game hour), blended over dawn and dusk."),
+			settings::Field{ "NightExposureOffset", "Night exposure offset", &Settings::nightExposureOffset, {}, settings::Range{ -4.0f, 4.0f } }.Help("Stops added in dark outdoor scenes, ramped smoothly from adapted luminance (-5.0 to -9.5 EV) under auto exposure (clock-based only when auto exposure is off)."),
 			settings::Field{ "InteriorExposureOffset", "Interior exposure offset", &Settings::interiorExposureOffset, {}, settings::Range{ -4.0f, 4.0f } }.Help("Stops added in interiors."),
 			settings::Field{ "AdaptationMinNight", "Darkest adapted luminance at night", &Settings::adaptationMinNight, {}, settings::Range{ -16.0f, 8.0f } }.Help("Lower lets nights brighten further."),
 			settings::Field{ "AdaptationMinInterior", "Darkest adapted luminance in interiors", &Settings::adaptationMinInterior, {}, settings::Range{ -16.0f, 8.0f } }.Help("Lower lets dark interiors brighten further."),
@@ -481,9 +473,7 @@ namespace cs::features::post_processing
 			settings::Field{ "GameTint", "Imagespace tint", &Settings::gameTint, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's imagespace tint applies."),
 			settings::Field{ "GameFade", "Imagespace fade", &Settings::gameFade, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's fades to a color apply."),
 			settings::Field{ "GameLUT", "Imagespace LUT", &Settings::gameLut, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's 16^3 imagespace LUTs (ISGamma) applies after CS tone mapping; 0 prevents double-grading on vanilla weathers and modded interiors."),
-			settings::Field{ "WeatherGradingNight", "Weather grading at night", &Settings::weatherGradingNight, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("Share of per-weather grading overrides (temperature, saturation, contrast, gains) kept at night; 0 prevents daytime overcast/rain desaturation and cooling from applying at night."),
-			settings::Field{ "OutputDither", "8-bit SDR output dither", &Settings::outputDither }.Help("Applies 1-LSB triangular-PDF (TPDF) dithering before 8-bit SDR quantization (UE 5.6 PostProcessTonemap) to eliminate night sky and moon-halo banding; inactive in HDR."),
-			settings::Field{ "LuminanceExposureCurve", "Luminance-driven night exposure", &Settings::luminanceExposureCurve }.Help("Drives Night exposure offset from adapted scene luminance (-5.0 to -9.5 EV; UE 5.6 / Frostbite style) instead of game hour, so well-lit night streets keep natural exposure while dark wilderness stays dark.") }
+			settings::Field{ "WeatherGradingNight", "Weather grading at night", &Settings::weatherGradingNight, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("Share of per-weather grading overrides (temperature, saturation, contrast, gains) kept at night; 0 prevents daytime overcast/rain desaturation and cooling from applying at night.") }
 	};
 
 	// The settings a weather may override (the "postprocessing" block): each weather's own grading, three-way tonal

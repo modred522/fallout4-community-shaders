@@ -73,9 +73,7 @@ namespace Atmosphere
 		const Frame f = CurrentFrame();
 		const float3 sun = SkyView(AtmosphereSkyView, LinearSampler, p, a_dir, f.skySun, 0.0) * f.sunIlluminance;
 		const float3 moon = SkyView(AtmosphereSkyView, LinearSampler, p, a_dir, f.moonDirection, 1.0) * f.moonIlluminance;
-		const float3 airglow = f.nightVanRhijn > 0.0 ?
-		                           AirglowRadiance(p, f, a_dir, Transmittance(AtmosphereTransmittance, LinearSampler, p, CameraRadius(p), a_dir.z)) :
-		                           f.airglow;
+		const float3 airglow = AirglowRadiance(p, f, a_dir, Transmittance(AtmosphereTransmittance, LinearSampler, p, CameraRadius(p), a_dir.z));
 		return (sun + moon) * f.skyRadianceScale + airglow;
 	}
 

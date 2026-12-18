@@ -66,9 +66,8 @@ namespace Atmosphere
 		float3 moonIlluminance;
 		float skyRadianceScale;  // pi, times the sky brightness setting and the match to the game's ambient
 		float starScale;
-		float3 nightSkyglow;  // upward nocturnal skyglow flux reflected by cloud decks (FO4 illuminance units; 0 off)
-		float nightVanRhijn;  // 1 when spherical 90 km Van Rhijn airglow profile is active, 0 for flat airglow
-		float3 airglow;       // night airglow radiance (zenith value when nightVanRhijn > 0)
+		float3 nightSkyglow;  // upward nocturnal skyglow flux reflected by cloud decks (FO4 radiance units; 0 indoors)
+		float3 airglow;       // night airglow hemisphere-mean radiance (FO4 units)
 		float cameraZ;        // the camera's world z (km, unclamped): the fog's height reference
 		float4 heightFog;     // x sigma0 (per km), y share a that does not fall off, z base h0 (km), w 1/H (per km)
 		float fogAlbedo;
@@ -124,7 +123,6 @@ namespace Atmosphere
 		f.skyRadianceScale = a[ATMOSPHERE_ROW_MOON_LIGHT].w;
 		f.starScale = a[ATMOSPHERE_ROW_SKY_LOOK].w;
 		f.nightSkyglow = a[ATMOSPHERE_ROW_SKY_LOOK].rgb;
-		f.nightVanRhijn = a[ATMOSPHERE_ROW_LIGHT_SCALES].w;
 		f.airglow = a[ATMOSPHERE_ROW_AIRGLOW].rgb;
 		f.cameraZ = a[ATMOSPHERE_ROW_AIRGLOW].w;
 		f.heightFog = a[ATMOSPHERE_ROW_HEIGHT_FOG];
@@ -297,16 +295,14 @@ namespace Atmosphere
 		return p.bottomRadius + max(p.cameraAltitude, 0.001);
 	}
 
-	// Upper-atmosphere night airglow & integrated starlight background (Roach & Gordon 1973; Jensen et al. 2001 s4.3):
-	// thin emitting shell at h_a = 90 km gives Van Rhijn slant factor V(mu) = 1 / sqrt(1 - (R / (R + 90))^2 * (1 - mu^2)).
-	// Attenuated by luminance transmittance so horizon haze softly rolls off the peak (~2x zenith at 15-25 deg) without
-	// red-shifting the cool Rayleigh-scattered nocturnal background (Krisciunas & Schaefer 1991). Normalized by the clear-sky
-	// upper-hemisphere solid-angle mean (1.461) so total clear-night sky energy stays conserved while zenith deepens (~0.63x)
-	// and the low-elevation airglow band rises (~1.30x). Identity when nightVanRhijn == 0.
+	// Upper-atmosphere night airglow & integrated starlight background (Roach & Gordon 1973; Jensen et al. 2001 s4.3;
+	// night_overhaul sign-off 2026-12-18): thin emitting shell at h_a = 90 km gives Van Rhijn slant factor
+	// V(mu) = 1 / sqrt(1 - (R / (R + 90))^2 * (1 - mu^2)). Attenuated by luminance transmittance so horizon haze softly
+	// rolls off the peak (~2x zenith at 15-25 deg) without red-shifting the cool Rayleigh-scattered nocturnal background
+	// (Krisciunas & Schaefer 1991). Normalized by the clear-sky upper-hemisphere solid-angle mean (1.461) so total
+	// clear-night sky energy stays conserved while zenith deepens (~0.63x) and the low-elevation airglow band rises (~1.30x).
 	float3 AirglowRadiance(Params p, Frame f, float3 a_dir, float3 a_transmittance)
 	{
-		if (f.nightVanRhijn <= 0.0)
-			return f.airglow;
 		const float mu = max(a_dir.z, 0.0);
 		const float rShell = p.bottomRadius / (p.bottomRadius + 90.0);
 		const float vanRhijn = min(rsqrt(max(1.0 - (rShell * rShell) * (1.0 - mu * mu), 0.02)), 2.5);

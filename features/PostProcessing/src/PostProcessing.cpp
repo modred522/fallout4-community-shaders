@@ -464,7 +464,7 @@ namespace cs::features
 			.exposure = { values.autoExposure ? kExposureTarget * compensation : compensation, darkest, brightest, values.autoExposure ? 1.0f : 0.0f },
 			.bloom = { values.bloomIntensity, values.bloomRadius, values.bloom ? 1.0f : 0.0f, kProducedMarker },
 			.game = { values.gameCinematic, values.gameTint, values.gameFade, kProducedMarker },
-			.creative = { _creativeLut ? _frame.creativeLutStrength : 0.0f, _creativeLutSize, values.gameLut, (!hdrActive && values.outputDither) ? (1.0f / 255.0f) : 0.0f },
+			.creative = { _creativeLut ? _frame.creativeLutStrength : 0.0f, _creativeLutSize, values.gameLut, !hdrActive ? (1.0f / 255.0f) : 0.0f },
 			.night = { _frame.purkinjeStrength, _frame.purkinjeStart, _frame.purkinjeFull, _frame.nightTint },
 			.nightTint = { tint[0], tint[1], tint[2], _frame.nightExposureCurveEV },
 			.local0 = { _localProduced ? values.localStrength : 0.0f, values.localHighlightContrast, values.localShadowContrast, values.localDetail },
@@ -1035,7 +1035,6 @@ namespace cs::features
 			field(&Settings::interiorExposureOffset, { .format = "%.2f EV" });
 			field(&Settings::adaptationMinInterior, { .format = "%.1f" });
 			field(&Settings::dayFromClimate);
-			field(&Settings::luminanceExposureCurve);
 			field(&Settings::nightTint, { .format = "%.2f" });
 			field(&Settings::nightTintColor, { .label = "Night tint color" });
 			field(&Settings::purkinjeStrength, { .format = "%.2f" });
@@ -1049,14 +1048,16 @@ namespace cs::features
 			field(&Settings::localStrength, { .format = "%.2f" });
 			field(&Settings::localHighlightContrast, { .format = "%.2f" });
 			field(&Settings::localShadowContrast, { .format = "%.2f" });
-			field(&Settings::localDetail, { .format = "%.2f" });
-			field(&Settings::localBaseBlend, { .format = "%.2f" });
-			field(&Settings::localBlurSize, { .format = "%.0f%%" });
 			field(&Settings::localMiddleGreyBias, { .format = "%.2f EV" });
-			field(&Settings::localHighlightThreshold, { .format = "%.2f EV" });
-			field(&Settings::localShadowThreshold, { .format = "%.2f EV" });
-			field(&Settings::localKnee, { .format = "%.2f EV" });
-			field(&Settings::localHaloLimit, { .format = "%.2f EV" });
+			if (!_live.Draft().localExposureFusion) {
+				field(&Settings::localDetail, { .format = "%.2f" });
+				field(&Settings::localBaseBlend, { .format = "%.2f" });
+				field(&Settings::localBlurSize, { .format = "%.0f%%" });
+				field(&Settings::localHighlightThreshold, { .format = "%.2f EV" });
+				field(&Settings::localShadowThreshold, { .format = "%.2f EV" });
+				field(&Settings::localKnee, { .format = "%.2f EV" });
+				field(&Settings::localHaloLimit, { .format = "%.2f EV" });
+			}
 		}
 		if (const ui::Section section{ "post-processing-bloom", "Bloom" }; section) {
 			field(&Settings::bloom);
@@ -1098,7 +1099,6 @@ namespace cs::features
 			field(&Settings::midtonesGain, { .label = "Midtones" });
 			field(&Settings::highlightsGain, { .label = "Highlights" });
 			field(&Settings::weatherGradingNight, { .format = "%.2f" });
-			field(&Settings::outputDither);
 		}
 		if (const ui::Section section{ "post-processing-creative-lut", "Creative LUT", closed }; section) {
 			const dmui::DisabledScope hdrDisabled{ hdrActive };

@@ -181,9 +181,7 @@ groupshared float3 AirglowMomentZ[64];
 	const float3 moonDir = f.moonDirection;
 	const float3 sky = Atmosphere::SkyView(SkyViewLut, LutSampler, p, dir, sunDir, 0.0) * f.sunIlluminance +
 	                   Atmosphere::SkyView(SkyViewLut, LutSampler, p, dir, moonDir, 1.0) * f.moonIlluminance;
-	const float3 airglowDir = f.nightVanRhijn > 0.0 ?
-	                              Atmosphere::AirglowRadiance(p, f, dir, Atmosphere::Transmittance(TransmittanceLut, LutSampler, p, r, dir.z)) :
-	                              f.airglow;
+	const float3 airglowDir = Atmosphere::AirglowRadiance(p, f, dir, Atmosphere::Transmittance(TransmittanceLut, LutSampler, p, r, dir.z));
 	const float3 clear = sky * f.skyRadianceScale + airglowDir;
 	const float4 sheet = SheetSky.Load(int3(a_index, 0, 0));
 	const float3 radiance = clear * (1.0 - sheet.a) + sheet.rgb;

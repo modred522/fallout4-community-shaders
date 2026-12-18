@@ -354,10 +354,9 @@ namespace cs::features
 		const float moon = _inputs.moonVisible ? _inputs.moonIlluminance * _settings.moonBrightness : 0.0f;
 		_skyMoon = moon;  // the ground's moon from the model is this one (W3.5)
 		const float glow = _settings.nightAirglow;
-		const bool nightModel = _settings.nightSkyModel && !_inputs.interior;
-		// Cool nocturnal boundary-layer upward skyglow (Kyba et al. 2011; Jechow et al. 2019; magnitude estimate),
-		// reflected downward by cloud-deck reflectance (1 - T_sky); 0 when nightSkyModel is off.
-		const float skyglowBase = nightModel ? _settings.nightCloudSkyglow : 0.0f;
+		// Cool nocturnal boundary-layer upward skyglow (Kyba et al. 2011; Jechow et al. 2019; 0.0012 estimate,
+		// night_overhaul sign-off 2026-12-18), reflected downward by cloud-deck reflectance (1 - T_sky); 0 indoors.
+		const float skyglowBase = !_inputs.interior ? _settings.nightCloudSkyglow : 0.0f;
 		const float skyglowRgb[3]{ skyglowBase * 0.55f, skyglowBase * 0.72f, skyglowBase };
 		const float skyglowLuma = Luminance(skyglowRgb[0], skyglowRgb[1], skyglowRgb[2]);
 		Params p{};
@@ -420,7 +419,7 @@ namespace cs::features
 		// White: the sun above the atmosphere has no colour of its own, the sky's come from the transmittance (W2.5).
 		p[ATMOSPHERE_ROW_SUN_LIGHT] = { sunLight, sunLight, sunLight, _settings.multipleScattering };
 		const bool deckModel = !_inputs.interior;  // the cloud deck model runs outdoors (W3.2)
-		p[ATMOSPHERE_ROW_LIGHT_SCALES] = { 0.0f, deck::SkyTransmittance(cloudDeck.layer), deckModel ? 1.0f : 0.0f, nightModel ? 1.0f : 0.0f };
+		p[ATMOSPHERE_ROW_LIGHT_SCALES] = { 0.0f, deck::SkyTransmittance(cloudDeck.layer), deckModel ? 1.0f : 0.0f, 0.0f };
 		p[ATMOSPHERE_ROW_MOON] = { _inputs.moonDir.x, _inputs.moonDir.y, _inputs.moonDir.z, kProducedMarker };
 		// FO4's lights carry no 1/pi (DFLight: diffuse = color * NdotL), so radiance is pi times the physical value.
 		const float moonLight = _inputs.interior ? 0.0f : moon;

@@ -59,9 +59,7 @@ namespace cs::features
 			field(&Settings::moonDiscBrightness, { .format = "%.1f", .flags = dmui::ui::SliderFlags::kLogarithmic });
 			field(&Settings::starBrightness, { .format = "%.2f" });
 			field(&Settings::nightAirglow, { .format = "%.4f" });
-			field(&Settings::nightSkyModel);
-			if (_settings.nightSkyModel)
-				field(&Settings::nightCloudSkyglow, { .format = "%.4f" });
+			field(&Settings::nightCloudSkyglow, { .format = "%.4f" });
 			field(&Settings::sunIlluminance, { .format = "%.2f" });
 		}
 		if (const ui::Section section{ "atmosphere-medium", "Atmosphere" }; section) {

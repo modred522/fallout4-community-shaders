@@ -53,9 +53,9 @@ RWTexture2D<float4> OutSkyShadow : register(u2);
 	// Under a cloud deck: the mean radiance about the air below its base, in place of the clear sky's multiple scattering.
 	const float deckShare = Atmosphere::DeckShareAt(f);
 	const float3 deckMean = deckShare > 0.0 ? Atmosphere::LoadDeckUnder(AmbientTexture).mean : 0.0;
-	// Clear-sky nocturnal airglow + ground reflection isotropic background (physical radiance units, matching clearMultiple);
-	// active only under NightSkyModel so moonless/crescent distant hills and skylines retain natural aerial perspective.
-	const float3 airglowMultiple = f.nightVanRhijn > 0.0 ? 0.5 * (1.0 + p.groundAlbedo) * f.airglow / max(scale, 1e-6) : 0.0;
+	// Clear-sky nocturnal airglow + ground reflection isotropic background (physical radiance units, matching clearMultiple;
+	// night_overhaul sign-off 2026-12-18) so moonless/crescent distant hills and skylines retain natural aerial perspective.
+	const float3 airglowMultiple = 0.5 * (1.0 + p.groundAlbedo) * f.airglow / max(scale, 1e-6);
 	const float moonRayleigh = Atmosphere::RayleighPhase(moonCos), moonMie = Atmosphere::CornetteShanksPhase(p.mieG, moonCos);
 
 	float3 throughput = 1.0;
@@ -124,7 +124,7 @@ RWTexture2D<float4> OutSkyShadow : register(u2);
 	const float moonRayleigh = Atmosphere::RayleighPhase(moonCos), moonMie = Atmosphere::CornetteShanksPhase(p.mieG, moonCos);
 	const float deckShare = Atmosphere::DeckShareAt(f);
 	const float3 deckMean = deckShare > 0.0 ? Atmosphere::LoadDeckUnder(AmbientTexture).mean : 0.0;
-	const float3 airglowMultiple = f.nightVanRhijn > 0.0 ? 0.5 * (1.0 + p.groundAlbedo) * f.airglow / max(scale, 1e-6) : 0.0;
+	const float3 airglowMultiple = 0.5 * (1.0 + p.groundAlbedo) * f.airglow / max(scale, 1e-6);
 	const float atmShadowStrength = Atmosphere::AtmosphereCloudShadowStrength(f.cloudShadowStrength, deckShare);
 	// Humid Planetary Boundary Layer (PBL) aerosol below cloud base (OPAC Hess, Koepke & Schult 1998: humid maritime
 	// and continental boundary-layer extinction 0.04-0.08/km at RH 80-90% vs Bruneton dry clear-sky 0.004/km; Stull
