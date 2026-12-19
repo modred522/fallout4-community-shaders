@@ -6,9 +6,11 @@
 #ifndef WATER_EFFECTS_FULLSCREEN_DEBUG
 // FO4: directional lighting leaves s14 free for the upstream sampler.
 SamplerState SampColorSampler : register(s14);
-#	include "WaterEffects/WaterCaustics.hlsli"
 #	ifdef FO4CS_SUBSTRATE
+Texture2D<float4> WaterCaustics : register(t65);
 #		include "FO4/WaterEffects/PhysicalCaustics.hlsli"
+#	else
+#		include "WaterEffects/WaterCaustics.hlsli"
 #	endif
 #endif
 
@@ -30,12 +32,10 @@ namespace WaterEffects
 		float3 position = FrameBuffer::ViewToWorld(viewPosition);
 		float4 waterData = SharedData::GetWaterData(position);
 #	ifdef FO4CS_SUBSTRATE
-		[branch] if (PhysicalCaustics::IsEnabled())
-		{
-			return PhysicalCaustics::Compute(waterData, position, pixelPos);
-		}
-#	endif
+		return PhysicalCaustics::Compute(waterData, position, pixelPos);
+#	else
 		return ComputeCaustics(waterData, position, pixelPos);
+#	endif
 	}
 #else
 	// FO4: composite s14 belongs to scene colour; sample the isolated debug result.

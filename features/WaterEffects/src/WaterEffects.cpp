@@ -239,13 +239,11 @@ namespace cs::features
 		settings::SettingsEdit edit{ *this };
 		const auto field = edit.Bind(_live);
 		field(&Settings::normalMipBias, { .format = "%.1f" });
-		field(&Settings::physicalWater);
 		field(&Settings::dynamicWaves);
 		field(&Settings::waterFlow);
 		field(&Settings::oceanDisplacement);
 		field(&Settings::waterFoam);
 		field(&Settings::shorelineWaves);
-		field(&Settings::physicalCaustics);
 	}
 
 	void WaterEffects::Load()
@@ -435,7 +433,7 @@ namespace cs::features
 		const float clear[4]{ 0, 0, 0, 1 };
 		a_context->ClearRenderTargetView(target, clear);
 		cs::render::BindSharedData(a_context, cs::engine::ShaderStage::kPixel);
-		auto* texture = _causticsSrv.get();
+		auto* texture = (_causticsEWReady.load(std::memory_order_acquire) && _causticsEWSrv) ? _causticsEWSrv.get() : _causticsSrv.get();
 		auto* sampler = _causticsSampler.get();
 		a_context->PSSetShaderResources(cs::render::kWaterCausticsSlot.first, 1, &texture);
 		a_context->PSSetSamplers(cs::render::kWaterCausticsSamplerSlot.first, 1, &sampler);
@@ -1435,18 +1433,18 @@ namespace cs::features
 	void WaterEffects::Prepass()
 	{
 		if (auto* context = GetImmediateContext()) {
-			const bool needWaves = CanBind() && (_settings.dynamicWaves || _settings.waterFlow || _settings.oceanDisplacement || _settings.waterFoam || _settings.shorelineWaves);
-			const bool needHydro = needWaves || (CanBind() && (_settings.physicalWater || _settings.physicalCaustics));
+			const bool active = CanBind();
+			const bool needWaves = active && (_settings.dynamicWaves || _settings.waterFlow || _settings.oceanDisplacement || _settings.waterFoam || _settings.shorelineWaves);
 			if (needWaves) {
 				UpdateWaves(context);
-			} else if (CanBind() && _settings.physicalCaustics) {
+			} else if (active) {
 				EnsureW3AssetResources(GetDevice());
 			}
-			if (needHydro) {
+			if (active) {
 				UpdateHydroMap(context);
 			}
-			const bool useEwCaustics = CanBind() && _settings.physicalCaustics && _causticsEWReady.load(std::memory_order_acquire) && _causticsEWSrv;
-			auto* causticsSrv = CanBind() ? (useEwCaustics ? _causticsEWSrv.get() : _causticsSrv.get()) : nullptr;
+			const bool useEwCaustics = active && _causticsEWReady.load(std::memory_order_acquire) && _causticsEWSrv;
+			auto* causticsSrv = active ? (useEwCaustics ? _causticsEWSrv.get() : _causticsSrv.get()) : nullptr;
 			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterCausticsSlot.first, 1, &causticsSrv);
 
 			const bool wavesLive = needWaves && _waveResourcesReady.load(std::memory_order_acquire);
@@ -1474,7 +1472,7 @@ namespace cs::features
 			};
 			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterFoamSlot.first, 3, foamSrvs);
 
-			const bool hydroLive = needHydro && _hydroReady.load(std::memory_order_acquire) && _hydroMap.srv && _hydroFlow[_hydroFlowIndex].srv;
+			const bool hydroLive = active && _hydroReady.load(std::memory_order_acquire) && _hydroMap.srv && _hydroFlow[_hydroFlowIndex].srv;
 			ID3D11ShaderResourceView* hydroSrvs[2]{
 				hydroLive ? _hydroMap.srv.get() : nullptr,
 				hydroLive ? _hydroFlow[_hydroFlowIndex].srv.get() : nullptr
@@ -1889,8 +1887,8 @@ namespace cs::features
 		a_fo4.EnabledWaterEffects = _injectionsOperational.load(std::memory_order_acquire) ? 1u : 0u;
 		a_fo4.WaterNormalMipBias = a_fo4.EnabledWaterEffects ? _settings.normalMipBias : 0.0f;
 		std::uint32_t flags = 0u;
-		if (a_fo4.EnabledWaterEffects && _settings.physicalWater) {
-			flags |= we::kFlagPhysicalWater;
+		if (a_fo4.EnabledWaterEffects) {
+			flags |= we::kFlagPhysicalWater | we::kFlagPhysicalCaustics;
 		}
 		if (a_fo4.EnabledWaterEffects && _settings.dynamicWaves && _waveResourcesReady.load(std::memory_order_acquire)) {
 			flags |= we::kFlagDynamicWaves;
@@ -1915,9 +1913,6 @@ namespace cs::features
 		}
 		if (a_fo4.EnabledWaterEffects && _cnoidalLutReady.load(std::memory_order_acquire)) {
 			flags |= we::kFlagCnoidalLutReady;
-		}
-		if (a_fo4.EnabledWaterEffects && _settings.physicalCaustics) {
-			flags |= we::kFlagPhysicalCaustics;
 		}
 		if (a_fo4.EnabledWaterEffects && _causticsEWReady.load(std::memory_order_acquire)) {
 			flags |= we::kFlagCausticsEWReady;

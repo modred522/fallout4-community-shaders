@@ -60,7 +60,7 @@ namespace cs::features
 		std::string GetCategory() const override { return FeatureCategories::kWater; }
 		std::string GetFeatureSummary() const override
 		{
-			return "Projects animated water caustics onto submerged surfaces lit by the sun and adds parallax depth to water normals.";
+			return "Replaces vanilla water with physically based Single Layer Water optics, 512x512 GPU FFT ocean waves, automatic river flow, 3D hardware tessellation, whitecap/shoreline surf, and wave-coupled chromatic caustics.";
 		}
 
 		bool Configure(const toml::table& a_config, std::string& a_error) override;

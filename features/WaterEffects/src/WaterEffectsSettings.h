@@ -22,24 +22,22 @@ namespace cs::features::water_effects
 	struct Settings
 	{
 		float normalMipBias = 1.0f;
-		bool physicalWater = false;
-		bool dynamicWaves = false;
-		bool waterFlow = false;
-		bool oceanDisplacement = false;
-		bool waterFoam = false;
-		bool shorelineWaves = false;
-		bool physicalCaustics = false;
+		// W4 sign-off (2026-12-20): PhysicalWater & PhysicalCaustics are now the canonical WaterEffects path;
+		// all 5 modular simulation/geometry stages default on while remaining individually toggleable for tuning.
+		bool dynamicWaves = true;
+		bool waterFlow = true;
+		bool oceanDisplacement = true;
+		bool waterFoam = true;
+		bool shorelineWaves = true;
 	};
 
 	inline constexpr settings::Schema kSchema{
 		std::tuple{
-			settings::Field{ "normalMipBias", "Water Normal Mip Bias", &Settings::normalMipBias, settings::Range{ 0.0f, 4.0f } }.Help("Samples water ripple normals from lower mips to reduce shimmer."),
-			settings::Field{ "PhysicalWater", "Physical Water Optics (W1)", &Settings::physicalWater }.Help("Replaces unlit vanilla water silt and fog tint with UE 5.6 Single Layer Water Beer-Lambert optics, depth-gated refraction, F0=0.02 Fresnel, and GGX sun/moon specular."),
-			settings::Field{ "DynamicWaves", "Dynamic FFT Waves & Rain Ripples (W2)", &Settings::dynamicWaves }.Help("Replaces tiled static water normal maps with 512x512 full-spectrum GPU FFT JONSWAP/TMA ocean waves driven by wind speed and physical wind fetch, plus world-space raindrop ripples."),
-			settings::Field{ "WaterFlow", "Dual-Phase FlowMap & Obstacle Deflection (W2.2)", &Settings::waterFlow }.Help("Adds automatic world-space river FlowMap (downstream channel flow with riverbank alignment) and real-time depth-gradient potential-flow deflection around bridge piers, rocks, and shorelines."),
-			settings::Field{ "OceanDisplacement", "3D Ocean Tessellation & WPO (W2.4)", &Settings::oceanDisplacement }.Help("Enables D3D11 hardware tessellation (distance-adaptive LOD Hull/Domain shaders) with full-pass synchronized 3D FFT ocean wave displacement and shoreline depth damping."),
-			settings::Field{ "WaterFoam", "Persistent Crest & Contact Foam (W3.1)", &Settings::waterFoam }.Help("Adds persistent GPU-simulated whitecap foam driven by FFT wave-crest Jacobian compression, dual-layer subsurface bubble and lace detail shading, and shoreline/obstacle contact foam."),
-			settings::Field{ "ShorelineWaves", "Cnoidal Shoreline Breaking Waves (W3.2)", &Settings::shorelineWaves }.Help("Adds EasyWaterscape Cnoidal surf waves along open-ocean shallow beaches (depth-gradient offshore direction, asymmetric 3D crest profile, and rhythmic breaking swash foam)."),
-			settings::Field{ "PhysicalCaustics", "Physical Shallow-Water Caustics (W3.3)", &Settings::physicalCaustics }.Help("Replaces legacy caustics with Snell-refracted Motion_2WayChaos chromatic caustics attenuated exponentially by Beer-Lambert water depth (crisp in shallow clear water, zero deep-ocean over-brightening).") }
+			settings::Field{ "normalMipBias", "Water Normal Mip Bias", &Settings::normalMipBias, settings::Range{ 0.0f, 4.0f } }.Help("Samples fallback water ripple normals from lower mips to reduce shimmer."),
+			settings::Field{ "DynamicWaves", "Dynamic FFT Waves & Rain Ripples", &Settings::dynamicWaves }.Help("Replaces tiled static water normal maps with 512x512 full-spectrum GPU FFT JONSWAP/TMA ocean waves driven by wind speed and physical wind fetch, plus world-space raindrop ripples."),
+			settings::Field{ "WaterFlow", "Automatic River Flow & Obstacle Deflection", &Settings::waterFlow }.Help("Adds automatic world-space river FlowMap (downstream channel flow with riverbank alignment) and real-time depth-gradient potential-flow deflection around bridge piers, rocks, and shorelines."),
+			settings::Field{ "OceanDisplacement", "3D Ocean Tessellation & Displacement", &Settings::oceanDisplacement }.Help("Enables D3D11 hardware tessellation (2x2 binary sub-patch LOD Hull/Domain shaders) with full-pass synchronized 3D FFT ocean wave displacement, self-depth Z-occlusion, and shoreline depth damping."),
+			settings::Field{ "WaterFoam", "Ocean Whitecaps & Contact Foam", &Settings::waterFoam }.Help("Adds persistent GPU-simulated whitecap foam driven by FFT wave-crest Jacobian compression, Lagrangian lace filaments, subsurface bubble mist, and shoreline/obstacle contact foam."),
+			settings::Field{ "ShorelineWaves", "3D Cnoidal Shoreline Breaking Waves", &Settings::shorelineWaves }.Help("Adds non-repetitive 3D Cnoidal surf waves along open-ocean shallow beaches driven by WaterHydroMap while suppressing vanilla 2D shoreline wave meshes.") }
 	};
 }

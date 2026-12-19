@@ -1515,54 +1515,39 @@ PS_OUTPUT_SSLR main(PS_INPUT input)
 			bool ssrInterior = false;
 #						endif
 			float ssrDistM = length(input.eyeVector.xyz) * WaterWaves::kUnitsToMeters;
-			if (PhysicalWater::IsEnabled()) {
-				// Align SSR trace normal to the spatially pre-filtered wave normal (matching half-res non-temporal
-				// WaterTraceCS): uses true 3D displaced surface-to-seabed depth and 2.5x MIP-prefiltered gradients
-				// (keeping real shallow-water ripples & rain rings instead of flattening shallow surf into a dead
-				// (0,0,1) mirror that amplifies behind-occluder silhouette stretching, while avoiding sub-pixel glitter).
-				float ssrRayLength = length(sceneDepthPosition(screenUv));
-				float ssrSurfDist = length(input.eyeVector.xyz);
-				float ssrPlaneCos = max(abs(dot(-eyeDirection, perTechnique[4].xyz)), 0.05);
-				float ssrRawDepth = texture7.SampleLevel(sampler7, screenUv, 0.0).x;
-				float ssrVertDepthM = (ssrRawDepth >= 0.9999) ?
-				                          16.0 :
-				                          max((ssrRayLength - ssrSurfDist) * ssrPlaneCos * WaterWaves::kUnitsToMeters, 0.0);
-				float ssrShore = saturate(1.0 - ssrVertDepthM / max(perMaterial[10].w * WaterWaves::kUnitsToMeters, 0.35));
-				float4 ssrHydro = WaterWaves::SampleHydroMap(LinearSampler, ssrWavePosRel, PosAdjust.xy);
-				float ssrOceanMask = WaterWaves::ComputeOceanMaskFromMaterial(
-					perMaterial[10].w * WaterWaves::kUnitsToMeters, perMaterial[6].w, ssrInterior, ssrHydro.a);
-				ssrNormal = WaterWaves::ComputeNormal(
-					sampler4, LinearSampler, ssrWavePosRel, PosAdjust.xy, ssrDdxRel * 2.5, ssrDdyRel * 2.5,
-					ssrDistM, perMaterial[10].w, ssrShore, ssrVertDepthM, 0.0, 0.0, ssrInterior, false, false, perMaterial[6].w, true);
-				[branch] if (WaterShoreline::IsEnabled() && !ssrInterior && ssrOceanMask > 0.05 && ssrHydro.r < 66.5)
-				{
-					WaterShoreline::SurfEval ssrCnoidal = WaterShoreline::EvaluateSurface(
-						sampler4, ssrHydro, ssrWavePosRel, PosAdjust.xy, ssrDistM, ssrOceanMask, ssrVertDepthM, ssrInterior, false);
-					if (any(ssrCnoidal.slopeXY != 0.0)) {
-						ssrNormal = normalize(float3(ssrNormal.xy - (ssrCnoidal.slopeXY * 0.45) * ssrNormal.z, ssrNormal.z));
-					}
+			// Align SSR trace normal to the spatially pre-filtered wave normal (matching half-res non-temporal
+			// WaterTraceCS): uses true 3D displaced surface-to-seabed depth and 2.5x MIP-prefiltered gradients
+			// (keeping real shallow-water ripples instead of flattening shallow surf into a dead (0,0,1) mirror).
+			float ssrRayLength = length(sceneDepthPosition(screenUv));
+			float ssrSurfDist = length(input.eyeVector.xyz);
+			float ssrPlaneCos = max(abs(dot(-eyeDirection, perTechnique[4].xyz)), 0.05);
+			float ssrRawDepth = texture7.SampleLevel(sampler7, screenUv, 0.0).x;
+			float ssrVertDepthM = (ssrRawDepth >= 0.9999) ?
+			                          16.0 :
+			                          max((ssrRayLength - ssrSurfDist) * ssrPlaneCos * WaterWaves::kUnitsToMeters, 0.0);
+			float ssrShore = saturate(1.0 - ssrVertDepthM / max(perMaterial[10].w * WaterWaves::kUnitsToMeters, 0.35));
+			float4 ssrHydro = WaterWaves::SampleHydroMap(LinearSampler, ssrWavePosRel, PosAdjust.xy);
+			float ssrOceanMask = WaterWaves::ComputeOceanMaskFromMaterial(
+				perMaterial[10].w * WaterWaves::kUnitsToMeters, perMaterial[6].w, ssrInterior, ssrHydro.a);
+			ssrNormal = WaterWaves::ComputeNormal(
+				sampler4, LinearSampler, ssrWavePosRel, PosAdjust.xy, ssrDdxRel * 2.5, ssrDdyRel * 2.5,
+				ssrDistM, perMaterial[10].w, ssrShore, ssrVertDepthM, 0.0, 0.0, ssrInterior, false, false, perMaterial[6].w, true);
+			[branch] if (WaterShoreline::IsEnabled() && !ssrInterior && ssrOceanMask > 0.05 && ssrHydro.r < 66.5)
+			{
+				WaterShoreline::SurfEval ssrCnoidal = WaterShoreline::EvaluateSurface(
+					sampler4, ssrHydro, ssrWavePosRel, PosAdjust.xy, ssrDistM, ssrOceanMask, ssrVertDepthM, ssrInterior, false);
+				if (any(ssrCnoidal.slopeXY != 0.0)) {
+					ssrNormal = normalize(float3(ssrNormal.xy - (ssrCnoidal.slopeXY * 0.45) * ssrNormal.z, ssrNormal.z));
 				}
+			}
 #						ifdef WADING
-				ssrNormal = displacedNormal(input.displacement.xy, ssrNormal);
+			ssrNormal = displacedNormal(input.displacement.xy, ssrNormal);
 #						endif
-				float ssrShoreDamp = smoothstep(0.03, 0.22, ssrVertDepthM);
-				ssrNormal = normalize(lerp(float3(0.0, 0.0, 1.0), ssrNormal, 0.48 * ssrShoreDamp));
-				float ssrNdotV = dot(ssrNormal, -eyeDirection);
-				if (ssrNdotV < 0.08) {
-					ssrNormal = normalize(ssrNormal + (-eyeDirection) * (0.08 - ssrNdotV));
-				}
-			} else {
-				ssrNormal = WaterWaves::ComputeNormal(
-					sampler4, LinearSampler, ssrWavePosRel, PosAdjust.xy, 0.0, 0.0,
-					ssrDistM, perMaterial[10].w, 0.0, -1.0, 0.0, 0.0, ssrInterior, false, true, perMaterial[6].w);
-#						ifdef WADING
-				ssrNormal = displacedNormal(input.displacement.xy, ssrNormal);
-#						endif
-				ssrNormal = normalize(lerp(float3(0.0, 0.0, 1.0), ssrNormal, 0.36));
-				float ssrNdotV = dot(ssrNormal, -eyeDirection);
-				if (ssrNdotV < 0.06) {
-					ssrNormal = normalize(ssrNormal + (-eyeDirection) * (0.06 - ssrNdotV));
-				}
+			float ssrShoreDamp = smoothstep(0.03, 0.22, ssrVertDepthM);
+			ssrNormal = normalize(lerp(float3(0.0, 0.0, 1.0), ssrNormal, 0.48 * ssrShoreDamp));
+			float ssrNdotV = dot(ssrNormal, -eyeDirection);
+			if (ssrNdotV < 0.08) {
+				ssrNormal = normalize(ssrNormal + (-eyeDirection) * (0.08 - ssrNdotV));
 			}
 		}
 		else
