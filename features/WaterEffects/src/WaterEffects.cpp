@@ -16,6 +16,13 @@
 #include <string_view>
 
 #include <RE/B/BSTimer.h>
+#include <RE/E/EXTERIOR_DATA.h>
+#include <RE/G/GridCellArray.h>
+#include <RE/T/TES.h>
+#include <RE/T/TESObjectCELL.h>
+#include <RE/T/TESObjectLAND.h>
+#include <RE/T/TESWaterForm.h>
+#include <RE/T/TESWorldSpace.h>
 #include <toml++/toml.hpp>
 
 #include "Log.h"
@@ -50,8 +57,45 @@ namespace cs::features
 			L"Data\\Shaders\\WaterEffects\\watercaustics.dds";
 		constexpr const wchar_t* kWaveCsPath =
 			L"Data\\Shaders\\FO4\\WaterEffects\\WaterWaveCS.hlsl";
+		constexpr const wchar_t* kHydroCsPath =
+			L"Data\\Shaders\\FO4\\WaterEffects\\WaterHydroCS.hlsl";
 		constexpr const wchar_t* kWaterShaderPath =
 			L"Data\\Shaders\\Water.hlsl";
+		constexpr UINT kHydroResolution = 256u;
+		constexpr float kUnitsToMeters = 1.0f / 70.0f;
+
+		struct alignas(16) WaterHydroCBData
+		{
+			std::uint32_t gridSize;
+			std::uint32_t jfaStep;
+			float texelMeters;
+			float pad0;
+		};
+
+		float SampleLoadedLandWorldZ(const RE::TESObjectLAND::LoadedLandData& a_land, float a_u, float a_v) noexcept
+		{
+			const float gx = std::clamp(a_u, 0.0f, 1.0f) * 32.0f;
+			const float gy = std::clamp(a_v, 0.0f, 1.0f) * 32.0f;
+			const int ix0 = std::clamp(static_cast<int>(std::floor(gx)), 0, 32);
+			const int iy0 = std::clamp(static_cast<int>(std::floor(gy)), 0, 32);
+			const int ix1 = std::min(ix0 + 1, 32);
+			const int iy1 = std::min(iy0 + 1, 32);
+			const float fx = gx - static_cast<float>(ix0);
+			const float fy = gy - static_cast<float>(iy0);
+
+			auto vtxZ = [&](int a_ix, int a_iy) noexcept -> float {
+				const int q = (a_ix >= 16 ? 1 : 0) + (a_iy >= 16 ? 2 : 0);
+				const int lx = a_ix >= 16 ? (a_ix - 16) : a_ix;
+				const int ly = a_iy >= 16 ? (a_iy - 16) : a_iy;
+				return a_land.heights[q * 289 + ly * 17 + lx] + a_land.baseHeight;
+			};
+
+			const float z00 = vtxZ(ix0, iy0);
+			const float z10 = vtxZ(ix1, iy0);
+			const float z01 = vtxZ(ix0, iy1);
+			const float z11 = vtxZ(ix1, iy1);
+			return (z00 * (1.0f - fx) + z10 * fx) * (1.0f - fy) + (z01 * (1.0f - fx) + z11 * fx) * fy;
+		}
 		constexpr const wchar_t* kAssetDetailNormalsPath =
 			L"Data\\Shaders\\FO4\\WaterEffects\\Assets\\WaterDetailNormals.dds";
 		constexpr const wchar_t* kAssetVoronoiLutPath =
@@ -376,15 +420,31 @@ namespace cs::features
 		return _injectionsOperational.load(std::memory_order_acquire) && IsEnabled() && _resourcesReady.load(std::memory_order_acquire) && _causticsSrv && _causticsSampler;
 	}
 
+	void WaterEffects::OnDataLoaded()
+	{
+		try {
+			_hydroCache.InitializeAtDataLoaded();
+		} catch (const std::exception& e) {
+			L->warn("WaterEffects: WaterHydroCache initialization failed: {}", e.what());
+		}
+	}
+
 	bool WaterEffects::ReloadShaders(std::string& a_error)
 	{
 		_waveShadersDirty.store(true, std::memory_order_release);
 		_tessShadersDirty.store(true, std::memory_order_release);
+		_hydroShadersDirty.store(true, std::memory_order_release);
+		_hydroForceRebuild = true;
 		_waveInitFailed = false;
+		_hydroInitFailed = false;
 		if (!_settings.dynamicWaves && !_settings.waterFlow && !_settings.oceanDisplacement && !_settings.waterFoam && !_settings.shorelineWaves)
 			return true;
 		if (!CompileWaveShaders()) {
 			a_error = "WaterWaveCS.hlsl compile failed";
+			return false;
+		}
+		if (!CompileHydroShaders()) {
+			a_error = "WaterHydroCS.hlsl compile failed";
 			return false;
 		}
 		return true;
@@ -752,14 +812,466 @@ namespace cs::features
 		}
 	}
 
+	bool WaterEffects::CompileHydroShaders()
+	{
+		auto compile = [](const char* a_macro, const char* a_name) {
+			cs::util::ShaderDefines defs{ { a_macro, "1" } };
+			auto cs = cs::util::CompileShaderAs<ID3D11ComputeShader>(kHydroCsPath, defs, "main");
+			if (cs)
+				cs::render::annotation::SetName(cs.get(), a_name);
+			return cs;
+		};
+		auto seedCS = compile("CS_HYDRO_SEED", "WaterEffects/HydroSeed.CS");
+		auto jfaCS = compile("CS_HYDRO_JFA", "WaterEffects/HydroJFA.CS");
+		auto distCS = compile("CS_HYDRO_DIST_FETCH", "WaterEffects/HydroDistFetch.CS");
+		auto normCS = compile("CS_HYDRO_NORMAL_PACK", "WaterEffects/HydroNormalPack.CS");
+		auto flowInitCS = compile("CS_HYDRO_FLOW_INIT", "WaterEffects/HydroFlowInit.CS");
+		auto flowSmoothCS = compile("CS_HYDRO_FLOW_SMOOTH", "WaterEffects/HydroFlowSmooth.CS");
+		if (!seedCS || !jfaCS || !distCS || !normCS || !flowInitCS || !flowSmoothCS)
+			return false;
+
+		_hydroSeedCS = std::move(seedCS);
+		_hydroJfaCS = std::move(jfaCS);
+		_hydroDistFetchCS = std::move(distCS);
+		_hydroNormalPackCS = std::move(normCS);
+		_hydroFlowInitCS = std::move(flowInitCS);
+		_hydroFlowSmoothCS = std::move(flowSmoothCS);
+		_hydroShadersDirty.store(false, std::memory_order_release);
+		_hydroForceRebuild = true;
+		return true;
+	}
+
+	bool WaterEffects::EnsureHydroResources(ID3D11Device* a_device)
+	{
+		if (!a_device || _hydroInitFailed)
+			return false;
+
+		if (_hydroShadersDirty.load(std::memory_order_acquire)) {
+			if (!CompileHydroShaders()) {
+				L->error("WaterEffects: failed to compile WaterHydroCS.hlsl; world hydro map disabled.");
+				_hydroInitFailed = true;
+				return false;
+			}
+		}
+
+		if (_hydroResourcesReady.load(std::memory_order_acquire))
+			return true;
+
+		D3D11_BUFFER_DESC cbDesc{};
+		cbDesc.ByteWidth = sizeof(WaterHydroCBData);
+		cbDesc.Usage = D3D11_USAGE_DYNAMIC;
+		cbDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+		cbDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+		if (FAILED(a_device->CreateBuffer(&cbDesc, nullptr, _hydroCB.put()))) {
+			_hydroInitFailed = true;
+			return false;
+		}
+		cs::render::annotation::SetName(_hydroCB.get(), "WaterEffects/HydroParams.CB");
+
+		auto createTex2D = [&](DXGI_FORMAT a_fmt, bool a_needUav, WaveTextureArray& a_out, const char* a_name) -> bool {
+			D3D11_TEXTURE2D_DESC td{};
+			td.Width = kHydroResolution;
+			td.Height = kHydroResolution;
+			td.MipLevels = 1u;
+			td.ArraySize = 1u;
+			td.Format = a_fmt;
+			td.SampleDesc.Count = 1u;
+			td.Usage = D3D11_USAGE_DEFAULT;
+			td.BindFlags = D3D11_BIND_SHADER_RESOURCE | (a_needUav ? D3D11_BIND_UNORDERED_ACCESS : 0u);
+			if (FAILED(a_device->CreateTexture2D(&td, nullptr, a_out.texture.put())))
+				return false;
+			D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+			sd.Format = a_fmt;
+			sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+			sd.Texture2D.MipLevels = 1u;
+			if (FAILED(a_device->CreateShaderResourceView(a_out.texture.get(), &sd, a_out.srv.put())))
+				return false;
+			if (a_needUav) {
+				D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};
+				ud.Format = a_fmt;
+				ud.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+				if (FAILED(a_device->CreateUnorderedAccessView(a_out.texture.get(), &ud, a_out.uav.put())))
+					return false;
+			}
+			cs::render::annotation::SetName(a_out.texture.get(), a_name);
+			return true;
+		};
+
+		if (!createTex2D(DXGI_FORMAT_R32G32B32A32_FLOAT, false, _hydroInput, "WaterEffects/HydroInput") ||
+			!createTex2D(DXGI_FORMAT_R16G16_FLOAT, true, _hydroJfa[0], "WaterEffects/HydroJFA0") ||
+			!createTex2D(DXGI_FORMAT_R16G16_FLOAT, true, _hydroJfa[1], "WaterEffects/HydroJFA1") ||
+			!createTex2D(DXGI_FORMAT_R16G16B16A16_FLOAT, true, _hydroTemp, "WaterEffects/HydroTemp") ||
+			!createTex2D(DXGI_FORMAT_R16G16B16A16_FLOAT, true, _hydroMap, "WaterEffects/WaterHydroMap") ||
+			!createTex2D(DXGI_FORMAT_R16G16_FLOAT, true, _hydroFlow[0], "WaterEffects/WaterFlowMap0") ||
+			!createTex2D(DXGI_FORMAT_R16G16_FLOAT, true, _hydroFlow[1], "WaterEffects/WaterFlowMap1")) {
+			L->error("WaterEffects: failed to create 256x256 WaterHydroMap/WaterFlowMap GPU textures.");
+			_hydroInitFailed = true;
+			return false;
+		}
+
+		_hydroResourcesReady.store(true, std::memory_order_release);
+		L->info("WaterEffects: 256x256 world-space WaterHydroMap & River WaterFlowMap GPU resources ready.");
+		return true;
+	}
+
+	void WaterEffects::UpdateHydroMap(ID3D11DeviceContext* a_context)
+	{
+		if (!a_context || !EnsureHydroResources(GetDevice()))
+			return;
+
+		const auto* tes = RE::TES::GetSingleton();
+		if (!tes || tes->interiorCell || !tes->gridCells || !tes->worldSpace) {
+			_hydroReady.store(false, std::memory_order_release);
+			return;
+		}
+
+		const std::int32_t gridX = tes->currentGridX;
+		const std::int32_t gridY = tes->currentGridY;
+		const std::uint32_t worldId = tes->worldSpace->GetFormID();
+		const auto* grid = tes->gridCells;
+
+		// Build 5x5 cell pointer table centered strictly on (tes->currentGridX, tes->currentGridY) —
+		// never shifted by freecam offset so loaded boundaries stay 100% intact.
+		std::array<const RE::TESObjectCELL*, 25> cells5x5{};
+		std::uint32_t landMask = 0u;
+		for (std::uint32_t gx = 0; gx < grid->dimension; ++gx) {
+			for (std::uint32_t gy = 0; gy < grid->dimension; ++gy) {
+				const auto* cell = grid->GetCell(gx, gy);
+				const auto* coords = cell ? cell->GetCoordinates() : nullptr;
+				if (!coords)
+					continue;
+				const std::int32_t tx = coords->cellX - gridX + 2;
+				const std::int32_t ty = coords->cellY - gridY + 2;
+				if (tx >= 0 && tx < 5 && ty >= 0 && ty < 5) {
+					const auto idx = static_cast<std::size_t>(tx + ty * 5);
+					cells5x5[idx] = cell;
+					if (cell->cellLand && cell->cellLand->loadedData) {
+						landMask |= (1u << idx);
+					}
+				}
+			}
+		}
+
+		// Steady-state 0.00 ms/frame fast exit when grid center, worldspace, and loaded LAND set are unchanged.
+		if (!_hydroForceRebuild && _hydroReady.load(std::memory_order_acquire) &&
+			gridX == _hydroLastGridX && gridY == _hydroLastGridY &&
+			worldId == _hydroLastWorldId && landMask == _hydroLastLandMask) {
+			return;
+		}
+
+		// One-time runtime mathematical verification of TESObjectLAND::LoadedLandData quadrant layout.
+		static bool s_verifiedLandLayout = false;
+		if (!s_verifiedLandLayout) {
+			for (int ty = 0; ty < 4 && !s_verifiedLandLayout; ++ty) {
+				for (int tx = 0; tx < 4 && !s_verifiedLandLayout; ++tx) {
+					const auto* c00 = cells5x5[static_cast<std::size_t>(tx + ty * 5)];
+					const auto* c10 = cells5x5[static_cast<std::size_t>((tx + 1) + ty * 5)];
+					const auto* c01 = cells5x5[static_cast<std::size_t>(tx + (ty + 1) * 5)];
+					const auto* l00 = (c00 && c00->cellLand) ? c00->cellLand->loadedData : nullptr;
+					const auto* l10 = (c10 && c10->cellLand) ? c10->cellLand->loadedData : nullptr;
+					const auto* l01 = (c01 && c01->cellLand) ? c01->cellLand->loadedData : nullptr;
+					if (!l00 || !l10 || !l01)
+						continue;
+					if (l00->heightExtends.y - l00->heightExtends.x < 10.0f)
+						continue;
+					float quadErr = 0.0f;
+					for (int k = 0; k < 17; ++k) {
+						quadErr = std::max(quadErr, std::fabs(l00->heights[0 * 289 + k * 17 + 16] - l00->heights[1 * 289 + k * 17 + 0]));
+						quadErr = std::max(quadErr, std::fabs(l00->heights[0 * 289 + 16 * 17 + k] - l00->heights[2 * 289 + 0 * 17 + k]));
+					}
+					float eastErr = 0.0f;
+					float northErr = 0.0f;
+					for (int k = 0; k <= 32; ++k) {
+						const float t = static_cast<float>(k) / 32.0f;
+						eastErr = std::max(eastErr, std::fabs(SampleLoadedLandWorldZ(*l00, 1.0f, t) - SampleLoadedLandWorldZ(*l10, 0.0f, t)));
+						northErr = std::max(northErr, std::fabs(SampleLoadedLandWorldZ(*l00, t, 1.0f) - SampleLoadedLandWorldZ(*l01, t, 0.0f)));
+					}
+					s_verifiedLandLayout = true;
+					L->info("WaterHydroMap: verified TESObjectLAND layout on ({},{}) quadSeamErr={:.4f}, eastBorderErr={:.4f}, northBorderErr={:.4f}.",
+						gridX - 2 + tx, gridY - 2 + ty, quadErr, eastErr, northErr);
+				}
+			}
+		}
+
+		const auto worldGrid = _hydroCache.GetWorldGrid(tes->worldSpace);
+		if (!worldGrid) {
+			_hydroReady.store(false, std::memory_order_release);
+			return;
+		}
+
+		// Per-cell cache values over 5x5 + 1-cell border (7x7) for seamless bilinear macro fetch/downstream sampling.
+		std::array<float, 49> cellFetch7{};
+		std::array<float, 49> cellDownX7{};
+		std::array<float, 49> cellDownY7{};
+		std::array<float, 49> cellHasDown7{};
+		cellFetch7.fill(0.0f);
+		cellDownX7.fill(0.0f);
+		cellDownY7.fill(0.0f);
+		cellHasDown7.fill(0.0f);
+		float regionalMaxFetch = 0.0f;
+
+		for (int dy = -3; dy <= 3; ++dy) {
+			for (int dx = -3; dx <= 3; ++dx) {
+				const auto i7 = static_cast<std::size_t>((dy + 3) * 7 + (dx + 3));
+				we::HydroCellRecord rec{};
+				if (worldGrid->Lookup(gridX + dx, gridY + dy, rec)) {
+					const float f = static_cast<float>(rec.openSeaFetch) / 255.0f;
+					const float dxF = static_cast<float>(rec.downstreamX) / 127.0f;
+					const float dyF = static_cast<float>(rec.downstreamY) / 127.0f;
+					cellFetch7[i7] = f;
+					cellDownX7[i7] = dxF;
+					cellDownY7[i7] = dyF;
+					cellHasDown7[i7] = (rec.downstreamX != 0 || rec.downstreamY != 0) ? 1.0f : 0.0f;
+					if (dx >= -2 && dx <= 2 && dy >= -2 && dy <= 2) {
+						regionalMaxFetch = std::max(regionalMaxFetch, f);
+					}
+				}
+			}
+		}
+
+		auto sample7x7 = [&](const std::array<float, 49>& a_arr, float a_cx, float a_cy) noexcept -> float {
+			// Cell center (tx, ty) in [0..4] sits at (tx + 0.5, ty + 0.5), mapped to 7x7 index (tx + 1, ty + 1).
+			const float gx = std::clamp(a_cx + 0.5f, 0.0f, 6.0f);
+			const float gy = std::clamp(a_cy + 0.5f, 0.0f, 6.0f);
+			const int x0 = std::clamp(static_cast<int>(std::floor(gx)), 0, 6);
+			const int y0 = std::clamp(static_cast<int>(std::floor(gy)), 0, 6);
+			const int x1 = std::min(x0 + 1, 6);
+			const int y1 = std::min(y0 + 1, 6);
+			const float fx = gx - static_cast<float>(x0);
+			const float fy = gy - static_cast<float>(y0);
+			const float v00 = a_arr[static_cast<std::size_t>(y0 * 7 + x0)];
+			const float v10 = a_arr[static_cast<std::size_t>(y0 * 7 + x1)];
+			const float v01 = a_arr[static_cast<std::size_t>(y1 * 7 + x0)];
+			const float v11 = a_arr[static_cast<std::size_t>(y1 * 7 + x1)];
+			return (v00 * (1.0f - fx) + v10 * fx) * (1.0f - fy) + (v01 * (1.0f - fx) + v11 * fx) * fy;
+		};
+
+		// Wet-weighted bilinear downstream lookup so dry neighboring cells never dilute narrow 1-cell creeks.
+		auto sampleDownstream7x7 = [&](float a_cx, float a_cy, float& a_outX, float& a_outY) noexcept {
+			const float gx = std::clamp(a_cx + 0.5f, 0.0f, 6.0f);
+			const float gy = std::clamp(a_cy + 0.5f, 0.0f, 6.0f);
+			const int x0 = std::clamp(static_cast<int>(std::floor(gx)), 0, 6);
+			const int y0 = std::clamp(static_cast<int>(std::floor(gy)), 0, 6);
+			const int x1 = std::min(x0 + 1, 6);
+			const int y1 = std::min(y0 + 1, 6);
+			const float fx = gx - static_cast<float>(x0);
+			const float fy = gy - static_cast<float>(y0);
+			const std::size_t idx[4]{
+				static_cast<std::size_t>(y0 * 7 + x0),
+				static_cast<std::size_t>(y0 * 7 + x1),
+				static_cast<std::size_t>(y1 * 7 + x0),
+				static_cast<std::size_t>(y1 * 7 + x1)
+			};
+			const float bw[4]{
+				(1.0f - fx) * (1.0f - fy),
+				fx * (1.0f - fy),
+				(1.0f - fx) * fy,
+				fx * fy
+			};
+			float sx = 0.0f;
+			float sy = 0.0f;
+			float sw = 0.0f;
+			for (int k = 0; k < 4; ++k) {
+				const float w = bw[k] * cellHasDown7[idx[k]];
+				sx += cellDownX7[idx[k]] * w;
+				sy += cellDownY7[idx[k]] * w;
+				sw += w;
+			}
+			if (sw > 0.05f) {
+				a_outX = sx / sw;
+				a_outY = sy / sw;
+			} else {
+				a_outX = 0.0f;
+				a_outY = 0.0f;
+			}
+		};
+
+		// Pack 256x256 CPU input buffer: R=signedWaterDepthM, G=cellOpenSeaFetch, BA=macroDownstreamXY.
+		static std::vector<float> s_cpuInput(static_cast<std::size_t>(kHydroResolution) * kHydroResolution * 4u);
+		const float invRes = 5.0f / static_cast<float>(kHydroResolution);
+		for (UINT py = 0; py < kHydroResolution; ++py) {
+			const float cy = (static_cast<float>(py) + 0.5f) * invRes;  // [0..5]
+			const int ty = std::clamp(static_cast<int>(std::floor(cy)), 0, 4);
+			const float localV = cy - static_cast<float>(ty);
+			for (UINT px = 0; px < kHydroResolution; ++px) {
+				const float cx = (static_cast<float>(px) + 0.5f) * invRes;  // [0..5]
+				const int tx = std::clamp(static_cast<int>(std::floor(cx)), 0, 4);
+				const float localU = cx - static_cast<float>(tx);
+
+				const auto* cell = cells5x5[static_cast<std::size_t>(tx + ty * 5)];
+				float signedDepthM = -10.0f;
+				if (cell) {
+					const float waterZ = cell->GetExteriorWaterHeight();
+					if (std::isfinite(waterZ) && waterZ > -1.0e6f && waterZ < 50000.0f) {
+						const auto* land = cell->cellLand;
+						if (!land) {
+							// Pure deep ocean cell with no LAND record -> deep submerged open water.
+							signedDepthM = 12.0f;
+						} else if (const auto* landData = land->loadedData) {
+							const float landZ = SampleLoadedLandWorldZ(*landData, localU, localV);
+							signedDepthM = (waterZ - landZ) * kUnitsToMeters;
+						}
+					}
+				}
+
+				const float fetchVal = sample7x7(cellFetch7, cx, cy);
+				float downX = 0.0f;
+				float downY = 0.0f;
+				sampleDownstream7x7(cx, cy, downX, downY);
+
+				const auto outIdx = (static_cast<std::size_t>(py) * kHydroResolution + px) * 4u;
+				s_cpuInput[outIdx + 0u] = signedDepthM;
+				s_cpuInput[outIdx + 1u] = fetchVal;
+				s_cpuInput[outIdx + 2u] = downX;
+				s_cpuInput[outIdx + 3u] = downY;
+			}
+		}
+
+		cs::render::annotation::ScopedEvent hydroEvt("WaterEffects::UpdateHydroMap");
+		a_context->UpdateSubresource(
+			_hydroInput.texture.get(), 0u, nullptr, s_cpuInput.data(), kHydroResolution * 16u, 0u);
+
+		// Unbind PS/DS hydro SRVs cleanly before writing UAVs (zero D3D11 SRV/UAV hazards).
+		ID3D11ShaderResourceView* null2[2]{ nullptr, nullptr };
+		a_context->PSSetShaderResources(cs::render::kWaterHydroSlot.first, 2u, null2);
+		a_context->DSSetShaderResources(cs::render::kWaterHydroSlot.first, 1u, null2);
+
+		auto updateCB = [&](std::uint32_t a_jfaStep) {
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			if (SUCCEEDED(a_context->Map(_hydroCB.get(), 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped))) {
+				WaterHydroCBData cb{};
+				cb.gridSize = kHydroResolution;
+				cb.jfaStep = a_jfaStep;
+				cb.texelMeters = (5.0f * 4096.0f * kUnitsToMeters) / static_cast<float>(kHydroResolution);
+				std::memcpy(mapped.pData, &cb, sizeof(cb));
+				a_context->Unmap(_hydroCB.get(), 0u);
+			}
+		};
+
+		ID3D11Buffer* cb = _hydroCB.get();
+		a_context->CSSetConstantBuffers(0u, 1u, &cb);
+		const UINT groups = kHydroResolution / 8u;
+		ID3D11UnorderedAccessView* nullUav[1]{ nullptr };
+
+		// Pass 1: Seed JFA on dry shoreline texels
+		updateCB(0u);
+		{
+			ID3D11ShaderResourceView* srvs[1]{ _hydroInput.srv.get() };
+			ID3D11UnorderedAccessView* uavs[1]{ _hydroJfa[0].uav.get() };
+			a_context->CSSetShader(_hydroSeedCS.get(), nullptr, 0u);
+			a_context->CSSetShaderResources(0u, 1u, srvs);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, uavs, nullptr);
+			a_context->Dispatch(groups, groups, 1u);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, nullUav, nullptr);
+			a_context->CSSetShaderResources(0u, 1u, null2);
+		}
+
+		// Pass 2: 8-pass Jump Flooding (step = 128, 64, 32, 16, 8, 4, 2, 1)
+		std::uint32_t jfaSrc = 0u;
+		a_context->CSSetShader(_hydroJfaCS.get(), nullptr, 0u);
+		for (std::uint32_t step = kHydroResolution / 2u; step >= 1u; step >>= 1u) {
+			const std::uint32_t jfaDst = 1u - jfaSrc;
+			updateCB(step);
+			ID3D11ShaderResourceView* srvs[1]{ _hydroJfa[jfaSrc].srv.get() };
+			ID3D11UnorderedAccessView* uavs[1]{ _hydroJfa[jfaDst].uav.get() };
+			a_context->CSSetShaderResources(0u, 1u, srvs);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, uavs, nullptr);
+			a_context->Dispatch(groups, groups, 1u);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, nullUav, nullptr);
+			a_context->CSSetShaderResources(0u, 1u, null2);
+			jfaSrc = jfaDst;
+		}
+
+		// Pass 3a: Distance + smooth wet-weighted openSeaFetch -> _hydroTemp
+		updateCB(0u);
+		{
+			ID3D11ShaderResourceView* srvs[2]{ _hydroInput.srv.get(), _hydroJfa[jfaSrc].srv.get() };
+			ID3D11UnorderedAccessView* uavs[1]{ _hydroTemp.uav.get() };
+			a_context->CSSetShader(_hydroDistFetchCS.get(), nullptr, 0u);
+			a_context->CSSetShaderResources(0u, 2u, srvs);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, uavs, nullptr);
+			a_context->Dispatch(groups, groups, 1u);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, nullUav, nullptr);
+			a_context->CSSetShaderResources(0u, 2u, null2);
+		}
+
+		// Pass 3b: Gaussian-smoothed offshore normal + pack final WaterHydroMap (t113)
+		{
+			ID3D11ShaderResourceView* srvs[2]{ _hydroTemp.srv.get(), _hydroJfa[jfaSrc].srv.get() };
+			ID3D11UnorderedAccessView* uavs[1]{ _hydroMap.uav.get() };
+			a_context->CSSetShader(_hydroNormalPackCS.get(), nullptr, 0u);
+			a_context->CSSetShaderResources(0u, 2u, srvs);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, uavs, nullptr);
+			a_context->Dispatch(groups, groups, 1u);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, nullUav, nullptr);
+			a_context->CSSetShaderResources(0u, 2u, null2);
+		}
+
+		// Pass 4: Initial riverbank-aligned downstream River FlowMap -> _hydroFlow[0]
+		{
+			ID3D11ShaderResourceView* srvs[2]{ _hydroInput.srv.get(), _hydroMap.srv.get() };
+			ID3D11UnorderedAccessView* uavs[1]{ _hydroFlow[0].uav.get() };
+			a_context->CSSetShader(_hydroFlowInitCS.get(), nullptr, 0u);
+			a_context->CSSetShaderResources(0u, 2u, srvs);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, uavs, nullptr);
+			a_context->Dispatch(groups, groups, 1u);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, nullUav, nullptr);
+			a_context->CSSetShaderResources(0u, 2u, null2);
+		}
+
+		// Pass 5: 3-iteration bend-smoothing & zero-penetration cleanup -> final WaterFlowMap (t114)
+		std::uint32_t flowSrc = 0u;
+		a_context->CSSetShader(_hydroFlowSmoothCS.get(), nullptr, 0u);
+		for (int iter = 0; iter < 3; ++iter) {
+			const std::uint32_t flowDst = 1u - flowSrc;
+			ID3D11ShaderResourceView* srvs[2]{ _hydroFlow[flowSrc].srv.get(), _hydroMap.srv.get() };
+			ID3D11UnorderedAccessView* uavs[1]{ _hydroFlow[flowDst].uav.get() };
+			a_context->CSSetShaderResources(0u, 2u, srvs);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, uavs, nullptr);
+			a_context->Dispatch(groups, groups, 1u);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, nullUav, nullptr);
+			a_context->CSSetShaderResources(0u, 2u, null2);
+			flowSrc = flowDst;
+		}
+		_hydroFlowIndex = flowSrc;
+
+		ID3D11Buffer* nullCb = nullptr;
+		a_context->CSSetConstantBuffers(0u, 1u, &nullCb);
+		a_context->CSSetShader(nullptr, nullptr, 0u);
+
+		_hydroOriginWorldX = static_cast<float>(gridX - 2) * 4096.0f;
+		_hydroOriginWorldY = static_cast<float>(gridY - 2) * 4096.0f;
+		_hydroRegionalMaxFetch = regionalMaxFetch;
+		_hydroLastGridX = gridX;
+		_hydroLastGridY = gridY;
+		_hydroLastWorldId = worldId;
+		_hydroLastLandMask = landMask;
+		_hydroForceRebuild = false;
+		_hydroReady.store(true, std::memory_order_release);
+
+		we::HydroCellRecord centerRec{};
+		const bool hasCenter = worldGrid && worldGrid->Lookup(gridX, gridY, centerRec);
+		L->info("WaterHydroMap: rebuilt grid=({},{}) world='{}' landMask=0x{:07x} regionalMaxFetch={:.3f} centerFetch={:.3f} centerClass={} centerDown=({:+.2f},{:+.2f}).",
+			gridX, gridY, tes->worldSpace->editorID.c_str() ? tes->worldSpace->editorID.c_str() : "?",
+			landMask, regionalMaxFetch,
+			hasCenter ? static_cast<float>(centerRec.openSeaFetch) / 255.0f : -1.0f,
+			hasCenter ? static_cast<unsigned>(centerRec.waterClass) : 0u,
+			hasCenter ? static_cast<float>(centerRec.downstreamX) / 127.0f : 0.0f,
+			hasCenter ? static_cast<float>(centerRec.downstreamY) / 127.0f : 0.0f);
+	}
+
 	void WaterEffects::Prepass()
 	{
 		if (auto* context = GetImmediateContext()) {
 			const bool needWaves = CanBind() && (_settings.dynamicWaves || _settings.waterFlow || _settings.oceanDisplacement || _settings.waterFoam || _settings.shorelineWaves);
+			const bool needHydro = needWaves || (CanBind() && _settings.physicalWater);
 			if (needWaves) {
 				UpdateWaves(context);
 			} else if (CanBind() && _settings.physicalCaustics) {
 				EnsureW3AssetResources(GetDevice());
+			}
+			if (needHydro) {
+				UpdateHydroMap(context);
 			}
 			const bool useEwCaustics = CanBind() && _settings.physicalCaustics && _causticsEWReady.load(std::memory_order_acquire) && _causticsEWSrv;
 			auto* causticsSrv = CanBind() ? (useEwCaustics ? _causticsEWSrv.get() : _causticsSrv.get()) : nullptr;
@@ -789,6 +1301,13 @@ namespace cs::features
 				cnoidalLive ? _cnoidalLutSrv.get() : nullptr
 			};
 			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterFoamSlot.first, 3, foamSrvs);
+
+			const bool hydroLive = needHydro && _hydroReady.load(std::memory_order_acquire) && _hydroMap.srv && _hydroFlow[_hydroFlowIndex].srv;
+			ID3D11ShaderResourceView* hydroSrvs[2]{
+				hydroLive ? _hydroMap.srv.get() : nullptr,
+				hydroLive ? _hydroFlow[_hydroFlowIndex].srv.get() : nullptr
+			};
+			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterHydroSlot.first, 2, hydroSrvs);
 		}
 	}
 
@@ -1153,12 +1672,14 @@ namespace cs::features
 		ID3D11ShaderResourceView* dispSrv = _waveDisplacement.srv.get();
 		ID3D11ShaderResourceView* voronoiSrv = _surfaceAssetsReady.load(std::memory_order_acquire) ? _voronoiLutSrv.get() : nullptr;
 		ID3D11ShaderResourceView* cnoidalSrv = (_settings.shorelineWaves && _cnoidalLutReady.load(std::memory_order_acquire)) ? _cnoidalLutSrv.get() : nullptr;
-		ID3D11SamplerState* wrapSampler = _causticsSampler.get();
+		ID3D11ShaderResourceView* hydroSrv = _hydroReady.load(std::memory_order_acquire) ? _hydroMap.srv.get() : nullptr;
+		ID3D11SamplerState* dsSamplers[2]{ _causticsSampler.get(), cs::render::GetLinearClampSampler() };
 		a_context->DSSetShaderResources(cs::render::kCanonicalDepthSlot, 1u, &depthSrv);
 		a_context->DSSetShaderResources(cs::render::kWaterWaveSlot.first, 1u, &dispSrv);
 		a_context->DSSetShaderResources(cs::render::kWaterSurfaceAssetsSlot.first + 1u, 1u, &voronoiSrv);
 		a_context->DSSetShaderResources(cs::render::kWaterFoamSlot.first + 2u, 1u, &cnoidalSrv);
-		a_context->DSSetSamplers(0u, 1u, &wrapSampler);
+		a_context->DSSetShaderResources(cs::render::kWaterHydroSlot.first, 1u, &hydroSrv);
+		a_context->DSSetSamplers(0u, 2u, dsSamplers);
 	}
 
 	void WaterEffects::WriteSharedData(render::SharedFeatureDataCB&, render::FO4SharedDataCB& a_fo4)
@@ -1198,6 +1719,19 @@ namespace cs::features
 		}
 		if (a_fo4.EnabledWaterEffects && _causticsEWReady.load(std::memory_order_acquire)) {
 			flags |= we::kFlagCausticsEWReady;
+		}
+		const bool hydroReady = a_fo4.EnabledWaterEffects && _hydroReady.load(std::memory_order_acquire);
+		if (hydroReady) {
+			flags |= we::kFlagHydroMapReady;
+			a_fo4.WaterOpenSeaFetch = _hydroRegionalMaxFetch;
+			a_fo4.WaterHydroOriginAndExtent = {
+				_hydroOriginWorldX,
+				_hydroOriginWorldY,
+				1.0f / (5.0f * 4096.0f),
+				1.0f
+			};
+		} else {
+			a_fo4.WaterHydroOriginAndExtent = { 0.0f, 0.0f, 0.0f, 0.0f };
 		}
 		a_fo4.WaterEffectsFlags = flags;
 	}

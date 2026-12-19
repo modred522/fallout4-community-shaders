@@ -54,6 +54,8 @@ namespace cs::engine::water
 	public:
 		bool Read(RE::TESWorldSpace* a_world, std::int32_t a_x, std::int32_t a_y,
 			RE::TESFormID& a_form, float& a_water, float& a_land);
+		bool ReadWaterHydro(RE::TESWorldSpace* a_world, std::int32_t a_x, std::int32_t a_y,
+			RE::TESFormID& a_form, float& a_water, float& a_minLand, float& a_meanLand, float& a_wetFraction);
 
 	private:
 		using WorldCells = std::unordered_map<std::uint64_t, std::uint32_t>;

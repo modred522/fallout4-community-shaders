@@ -348,6 +348,7 @@ namespace cs::engine
 			_context->DSSetShaderResources(67, 1, &nullSrv);
 			_context->DSSetShaderResources(107, 1, &nullSrv);
 			_context->DSSetShaderResources(112, 1, &nullSrv);
+			_context->DSSetShaderResources(113, 1, &nullSrv);
 			if (_vertexCaptured) {
 				_context->VSSetShader(_vertex, nullptr, 0);
 				if (_vertex)

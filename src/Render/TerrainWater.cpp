@@ -479,4 +479,80 @@ namespace cs::engine::water
 			a_land = a_world->defaultLandHeight;
 		return true;
 	}
+
+	bool CellReader::ReadWaterHydro(RE::TESWorldSpace* a_world, std::int32_t a_x, std::int32_t a_y,
+		RE::TESFormID& a_form, float& a_water, float& a_minLand, float& a_meanLand, float& a_wetFraction)
+	{
+		static std::mutex cursorMutex;
+		const std::scoped_lock lock(cursorMutex);
+		a_form = 0;
+		a_water = FLT_MAX;
+		a_minLand = FLT_MAX;
+		a_meanLand = FLT_MAX;
+		a_wetFraction = 0.0f;
+		const auto files = a_world->sourceFiles.array;
+		if (!files || files->empty())
+			return false;
+		std::int32_t index = static_cast<std::int32_t>(files->size()) - 1;
+		RE::TESFile* file = nullptr;
+		for (; index >= 0; --index) {
+			file = (*files)[index]->GetThreadSafeFile(16 * 1024);
+			if (file && Seek(file, a_world, a_x, a_y))
+				break;
+		}
+		if (index < 0)
+			return false;
+		constexpr auto xclw = 0x574C4358u;
+		constexpr auto xcwt = 0x54574358u;
+		if (SeekChunk(file, xclw) && !ReadChunk(file, &a_water, 4))
+			return false;
+		if (SeekChunk(file, xcwt)) {
+			if (!ReadChunk(file, &a_form, 4))
+				return false;
+			if (a_form)
+				RE::TESForm::AddCompileIndex(a_form, file);
+		}
+		if (a_water == FLT_MAX)
+			a_water = a_world->defaultWaterHeight;
+
+		for (; index >= 0; --index) {
+			file = (*files)[index]->GetThreadSafeFile(16 * 1024);
+			if (file && Seek(file, a_world, a_x, a_y) && RE::TESObjectCELL::FindLandDataInFile(file))
+				break;
+		}
+		if (index >= 0 && SeekChunk(file, 0x54474856u)) {
+			struct VHGT
+			{
+				float offset;
+				std::int8_t deltas[1089];
+				std::byte padding[3];
+			} data{};
+			static_assert(sizeof(data) == 1096);
+			if (!ReadChunk(file, &data, sizeof(data)))
+				return false;
+			float offset = data.offset;
+			double sumLand = 0.0;
+			std::uint32_t wetCount = 0u;
+			for (std::size_t y = 0; y < 33; ++y) {
+				float rowOffset = 0.0f;
+				offset += static_cast<float>(data.deltas[y * 33]);
+				for (std::size_t x = 0; x < 33; ++x) {
+					if (x != 0)
+						rowOffset += static_cast<float>(data.deltas[y * 33 + x]);
+					const float z = (rowOffset + offset) * 8.0f;
+					a_minLand = std::min(a_minLand, z);
+					sumLand += static_cast<double>(z);
+					if (a_water < 50000.0f && a_water > -50000.0f && z < a_water)
+						++wetCount;
+				}
+			}
+			a_meanLand = static_cast<float>(sumLand / 1089.0);
+			a_wetFraction = static_cast<float>(wetCount) / 1089.0f;
+		} else {
+			a_minLand = a_world->defaultLandHeight;
+			a_meanLand = a_world->defaultLandHeight;
+			a_wetFraction = (a_water < 50000.0f && a_water > -50000.0f && a_minLand < a_water) ? 1.0f : 0.0f;
+		}
+		return true;
+	}
 }

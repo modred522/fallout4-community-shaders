@@ -72,6 +72,7 @@ namespace FO4SharedData
 		float WaterCameraSubmersionM;
 		float WaterOpenSeaFetch;
 		uint WaterReserved1;
+		float4 WaterHydroOriginAndExtent;
 	};
 #if defined(FO4CS_SUBSTRATE) && (defined(TERRAIN_SHADOWS_FULLSCREEN_DEBUG) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG) || defined(SKYLIGHTING_FULLSCREEN_DEBUG))
 	Texture2D<float4> DebugTexture : register(t61);

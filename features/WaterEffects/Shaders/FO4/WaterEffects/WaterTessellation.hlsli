@@ -265,6 +265,7 @@ HS_CONSTANT_DATA_OUTPUT HS_PatchConstants(
 
 #ifdef BSWATER_DOMAIN_SHADER
 SamplerState WaterTessWrapSampler : register(s0);
+SamplerState WaterTessClampSampler : register(s1);
 
 #	define BARY_LERP(field) (bary.x * patch[0].field + bary.y * patch[1].field + bary.z * patch[2].field)
 
@@ -304,7 +305,9 @@ SamplerState WaterTessWrapSampler : register(s0);
 	const float3 baseWorld = dsout.TexCoord0.xyz;
 	const float distM = length(baseWorld) * WaterTessellation::kUnitsToMeters;
 	const float distFade = 1.0 - smoothstep(115.0, 190.0, distM);
-	const float openFetch = saturate(FO4SharedData::WaterOpenSeaFetch);
+	// Stage W3B: pixel-exact 256x256 world-space open-sea fetch (decouples ocean vs Charles River / inland creeks).
+	const float4 hydro = WaterWaves::SampleHydroMap(WaterTessClampSampler, baseWorld.xy, PosAdjust.xy);
+	const float openFetch = saturate(hydro.a);
 
 	float3 displacedWorld = baseWorld;
 	if (WaterTessellation::IsEnabled() && distFade > 1e-4 && openFetch > 1e-3 && WaterWaves::IsCellOcean(baseWorld.xy, PosAdjust.xy)) {

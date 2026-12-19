@@ -138,7 +138,10 @@ namespace cs::render
 				(data.WaterSystemHeight > -1.0e6f && std::isfinite(data.WaterSystemHeight)) ?
 					(data.WaterSystemHeight * 0.0142857f) :
 					-100.0f;
-			a_fo4.WaterOpenSeaFetch = waterOpenSeaFetch;
+			// W3B: Preserve WaterEffects' world-space physical regional fetch when WaterHydroMap is active.
+			if (a_fo4.WaterHydroOriginAndExtent.w < 0.5f) {
+				a_fo4.WaterOpenSeaFetch = waterOpenSeaFetch;
+			}
 
 			float sunX = 0.0f;
 			float sunY = 0.0f;

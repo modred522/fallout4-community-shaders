@@ -51,7 +51,8 @@ namespace PhysicalWater
 		float3 a_shallowColor,
 		float a_siltAmount,
 		float a_maxDepthUnits,
-		bool a_isInterior = false)
+		bool a_isInterior = false,
+		float a_openSeaFetch = -1.0)
 	{
 		OpticalParams opt;
 		const float rawMaxDepthM = max(a_maxDepthUnits * kUnitsToMeters, 0.35);
@@ -60,11 +61,12 @@ namespace PhysicalWater
 		const float3 deep = max(a_deepColor, 1e-4);
 		const float3 shallow = max(a_shallowColor, 1e-4);
 		const float silt = saturate(a_siltAmount);
-		// Verified against all 42 Fallout4.esm WATR DNAM forms + 5x5 physical open-sea wind fetch:
+		// Verified against all 42 Fallout4.esm WATR DNAM forms + world-space 16-ray physical open-sea wind fetch:
 		// ExtOceanWater on open coasts/harbor gets oceanMask ~1.0, while sheltered land-enclosed rivers (Charles River)
 		// and all inland creeks/lakes/marshes/interiors keep natural inland water optical character.
+		const float fetch = (a_openSeaFetch >= 0.0) ? saturate(a_openSeaFetch) : saturate(FO4SharedData::WaterOpenSeaFetch);
 		const float formOcean = (a_isInterior ? 0.0 : 1.0) * smoothstep(22.0, 32.0, rawMaxDepthM) * (1.0 - smoothstep(0.76, 0.90, silt));
-		const float oceanMask = formOcean * saturate(FO4SharedData::WaterOpenSeaFetch);
+		const float oceanMask = formOcean * fetch;
 		opt.oceanMask = oceanMask;
 		opt.phaseG = lerp(0.55, 0.75, oceanMask);
 

@@ -119,7 +119,8 @@ namespace WaterFoam
 		bool a_isInterior,
 		bool a_isLod,
 		float a_cnoidalBreakingFoam = 0.0,
-		float a_cnoidalSwashBubble = 0.0)
+		float a_cnoidalSwashBubble = 0.0,
+		float a_openSeaFetch = -1.0)
 	{
 		FoamEval outFoam;
 		outFoam.surfaceMask = 0.0;
@@ -149,7 +150,7 @@ namespace WaterFoam
 		// inland rivers, creeks, lakes, and marshes stay free of open-sea whitecaps.
 		float oceanCrestRaw = 0.0;
 		float oceanBubbleRaw = 0.0;
-		const float oceanOpenMask = WaterWaves::ComputeOceanMaskFromMaterial(rawMaxDepthM, a_siltAmount, a_isInterior);
+		const float oceanOpenMask = WaterWaves::ComputeOceanMaskFromMaterial(rawMaxDepthM, a_siltAmount, a_isInterior, a_openSeaFetch);
 		const float oceanDepthGate = a_isLod ? 1.0 : smoothstep(1.40, 3.60, a_vertDepthM);
 		if (IsEnabled() && oceanOpenMask > 0.01 && oceanDepthGate > 0.01) {
 			const float mipScale = exp2(max(SharedData::MipBias, 0.0));

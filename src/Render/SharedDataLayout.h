@@ -167,8 +167,10 @@ namespace cs::render
 		float WaterCameraSubmersionM = -100.0f;
 		float WaterOpenSeaFetch = 1.0f;
 		std::uint32_t WaterReserved1 = 0;
+		// W3B: World-space 5x5 hydrology grid anchor: xy = SW world origin (FO4 units), z = invExtent (1/(5*4096)), w = ready (0/1).
+		DirectX::XMFLOAT4 WaterHydroOriginAndExtent{};
 	};
-	static_assert(sizeof(FO4SharedDataCB) == 928);
+	static_assert(sizeof(FO4SharedDataCB) == 944);
 	static_assert(offsetof(FO4SharedDataCB, WaterNormalMipBias) == 896);
 	static_assert(offsetof(FO4SharedDataCB, ShaderFixesFlags) == 900);
 	static_assert(offsetof(FO4SharedDataCB, EnabledGrassCollision) == 904);
@@ -177,6 +179,7 @@ namespace cs::render
 	static_assert(offsetof(FO4SharedDataCB, WaterCameraSubmersionM) == 916);
 	static_assert(offsetof(FO4SharedDataCB, WaterOpenSeaFetch) == 920);
 	static_assert(offsetof(FO4SharedDataCB, WaterReserved1) == 924);
+	static_assert(offsetof(FO4SharedDataCB, WaterHydroOriginAndExtent) == 928);
 	static_assert(offsetof(FO4SharedDataCB, AtmosphereData) == 384);
 	static_assert(offsetof(FO4SharedDataCB, WeatherLightningPos) == 832);
 	static_assert(offsetof(FO4SharedDataCB, WeatherLightningLight) == 848);

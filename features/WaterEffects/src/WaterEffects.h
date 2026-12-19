@@ -5,6 +5,7 @@
 #include "Render/FullscreenPass.h"
 #include "ShaderDefines.h"
 #include "WaterEffectsSettings.h"
+#include "WaterHydroCache.h"
 
 #include <array>
 #include <atomic>
@@ -58,6 +59,7 @@ namespace cs::features
 
 		bool Configure(const toml::table& a_config, std::string& a_error) override;
 		void Load() override;
+		void OnDataLoaded() override;
 		void DrawSettings() override;
 		void Prepass() override;
 		void OnD3D11Ready(IDXGIAdapter* a_adapter, ID3D11Device* a_device) override;
@@ -108,8 +110,11 @@ namespace cs::features
 		bool EnsureWaveResources(ID3D11Device* a_device);
 		bool EnsureSurfaceAssetResources(ID3D11Device* a_device);
 		bool EnsureW3AssetResources(ID3D11Device* a_device);
+		bool EnsureHydroResources(ID3D11Device* a_device);
 		bool CompileWaveShaders();
+		bool CompileHydroShaders();
 		void UpdateWaves(ID3D11DeviceContext* a_context);
+		void UpdateHydroMap(ID3D11DeviceContext* a_context);
 
 		bool CanBind() const noexcept;
 
@@ -187,6 +192,35 @@ namespace cs::features
 		std::uint32_t _waterDepthCopiedFrame = UINT32_MAX;
 		std::unordered_map<ID3D11DepthStencilState*, winrt::com_ptr<ID3D11DepthStencilState>> _waterDepthDssCache;
 		std::unordered_map<ID3D11RasterizerState*, winrt::com_ptr<ID3D11RasterizerState>> _waterNoCullRsCache;
+
+		// Stage W3B: World-space physical wind-fetch cache + 256x256 GPU WaterHydroMap (t113) & River WaterFlowMap (t114).
+		// Updates ONLY on cell crossing or LAND stream-in (0.00 ms/frame steady state).
+		water_effects::WaterHydroCache _hydroCache;
+		std::atomic_bool _hydroResourcesReady{ false };
+		std::atomic_bool _hydroShadersDirty{ true };
+		std::atomic_bool _hydroReady{ false };
+		bool _hydroInitFailed = false;
+		bool _hydroForceRebuild = true;
+		std::int32_t _hydroLastGridX = INT32_MIN;
+		std::int32_t _hydroLastGridY = INT32_MIN;
+		std::uint32_t _hydroLastWorldId = 0u;
+		std::uint32_t _hydroLastLandMask = 0u;
+		float _hydroOriginWorldX = 0.0f;
+		float _hydroOriginWorldY = 0.0f;
+		float _hydroRegionalMaxFetch = 0.0f;
+		winrt::com_ptr<ID3D11Buffer> _hydroCB;
+		WaveTextureArray _hydroInput;
+		std::array<WaveTextureArray, 2> _hydroJfa;
+		WaveTextureArray _hydroTemp;
+		WaveTextureArray _hydroMap;
+		std::array<WaveTextureArray, 2> _hydroFlow;
+		std::uint32_t _hydroFlowIndex = 0u;
+		winrt::com_ptr<ID3D11ComputeShader> _hydroSeedCS;
+		winrt::com_ptr<ID3D11ComputeShader> _hydroJfaCS;
+		winrt::com_ptr<ID3D11ComputeShader> _hydroDistFetchCS;
+		winrt::com_ptr<ID3D11ComputeShader> _hydroNormalPackCS;
+		winrt::com_ptr<ID3D11ComputeShader> _hydroFlowInitCS;
+		winrt::com_ptr<ID3D11ComputeShader> _hydroFlowSmoothCS;
 
 		settings::LiveSettings<water_effects::kSchema> _live;
 		const Settings& _settings = _live.Get();
