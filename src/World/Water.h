@@ -19,5 +19,7 @@ namespace cs::engine
 	void FillWaterData(
 		std::array<DirectX::XMFLOAT4, 25>& a_data,
 		float& a_systemHeight,
+		std::uint32_t& a_oceanMask,
+		float& a_openSeaFetch,
 		const DirectX::XMFLOAT3& a_cameraOrigin);
 }

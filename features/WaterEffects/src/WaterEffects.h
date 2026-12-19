@@ -17,6 +17,8 @@
 
 struct ID3D11Buffer;
 struct ID3D11ComputeShader;
+struct ID3D11DepthStencilState;
+struct ID3D11DepthStencilView;
 struct ID3D11Device;
 struct ID3D11DeviceContext;
 struct ID3D11DomainShader;
@@ -81,13 +83,17 @@ namespace cs::features
 		std::string GetValidationDetail() const;
 
 		void BindCaustics(ID3D11DeviceContext* a_context);
+		void BindWaterSelfDepth(ID3D11DeviceContext* a_context);
+		void BindWaterNoCull(ID3D11DeviceContext* a_context);
 		void BindWaterTessellation(ID3D11DeviceContext* a_context);
 		void BuildDebugResources(ID3D11Device* a_device);
 		void RenderDebug(ID3D11DeviceContext* a_context);
 
 		struct TessellationShaders
 		{
-			winrt::com_ptr<ID3D11HullShader> hull;
+			winrt::com_ptr<ID3D11VertexShader> subPatchVertex;
+			winrt::com_ptr<ID3D11HullShader> hullFirst;
+			winrt::com_ptr<ID3D11HullShader> hullRest;
 			winrt::com_ptr<ID3D11DomainShader> domain;
 			bool failed = false;
 		};
@@ -101,7 +107,7 @@ namespace cs::features
 
 		bool EnsureWaveResources(ID3D11Device* a_device);
 		bool EnsureSurfaceAssetResources(ID3D11Device* a_device);
-		bool EnsureFoamTileResource(ID3D11Device* a_device);
+		bool EnsureW3AssetResources(ID3D11Device* a_device);
 		bool CompileWaveShaders();
 		void UpdateWaves(ID3D11DeviceContext* a_context);
 
@@ -124,7 +130,8 @@ namespace cs::features
 		std::array<winrt::com_ptr<ID3D11PixelShader>, 2> _debugPS;
 		bool _debugFrameReady = false;
 
-		// Stage W2.1: Lazy-allocated 3-cascade 128x128 GPU FFT ocean wave simulation.
+		// Stage W3A: Lazy-allocated 2-slice 512x512 GPU FFT ocean wave simulation
+		// (Slice 0 = 64 m continuous full-spectrum coupled ocean, Slice 1 = 11.3 m capillary / river cascade).
 		std::atomic_bool _waveResourcesReady{ false };
 		std::atomic_bool _waveShadersDirty{ true };
 		bool _waveInitFailed = false;
@@ -137,10 +144,8 @@ namespace cs::features
 		float _lastWaveDt = 0.0f;
 		winrt::com_ptr<ID3D11Buffer> _waveCB;
 		WaveTextureArray _waveH0;
-		WaveTextureArray _waveSpecA;
-		WaveTextureArray _waveSpecB;
-		WaveTextureArray _wavePingA;
-		WaveTextureArray _wavePingB;
+		WaveTextureArray _waveSpec;
+		WaveTextureArray _wavePing;
 		WaveTextureArray _waveDisplacement;
 		WaveTextureArray _waveDerivatives;
 		std::array<WaveTextureArray, 2> _waveFoam;
@@ -161,14 +166,27 @@ namespace cs::features
 		winrt::com_ptr<ID3D11ShaderResourceView> _seaCurrentNoiseSrv;
 		winrt::com_ptr<ID3D11ShaderResourceView> _windNoiseSrv;
 
-		// Stage W3.1: Lazy-loaded EasyWaterscape foam lace texture (WaterFoamTile.dds).
+		// Stage W3.1-W3.3: Lazy-loaded EasyWaterscape W3 assets (WaterFoamTile, WaterCnoidalLut, WaterCausticsEW).
 		std::atomic_bool _foamTileReady{ false };
-		bool _foamTileAttempted = false;
+		std::atomic_bool _cnoidalLutReady{ false };
+		std::atomic_bool _causticsEWReady{ false };
+		bool _w3AssetsAttempted = false;
 		winrt::com_ptr<ID3D11ShaderResourceView> _foamTileSrv;
+		winrt::com_ptr<ID3D11ShaderResourceView> _cnoidalLutSrv;
+		winrt::com_ptr<ID3D11ShaderResourceView> _causticsEWSrv;
 
-		// Stage W2.4: Per-vertex-variant hardware tessellation HS/DS cache (render-thread owned).
+		// Stage W2.4 + W3A: Per-vertex-variant hardware tessellation HS/DS cache + private writable
+		// water self-depth buffer (prevents 3D wave crests from being overdrawn when FO4 binds read-only DSV).
 		std::atomic_bool _tessShadersDirty{ false };
 		std::unordered_map<std::uint32_t, TessellationShaders> _tessellationCache;
+		winrt::com_ptr<ID3D11Texture2D> _waterDepthTex;
+		winrt::com_ptr<ID3D11DepthStencilView> _waterDepthDsv;
+		std::uint32_t _waterDepthWidth = 0u;
+		std::uint32_t _waterDepthHeight = 0u;
+		std::uint32_t _waterDepthFormat = 0u;
+		std::uint32_t _waterDepthCopiedFrame = UINT32_MAX;
+		std::unordered_map<ID3D11DepthStencilState*, winrt::com_ptr<ID3D11DepthStencilState>> _waterDepthDssCache;
+		std::unordered_map<ID3D11RasterizerState*, winrt::com_ptr<ID3D11RasterizerState>> _waterNoCullRsCache;
 
 		settings::LiveSettings<water_effects::kSchema> _live;
 		const Settings& _settings = _live.Get();

@@ -2,23 +2,24 @@
 #ifndef FO4_WATER_EFFECTS_WATER_TESSELLATION_HLSLI
 #define FO4_WATER_EFFECTS_WATER_TESSELLATION_HLSLI
 
-// Stage W2.4: D3D11 Hardware Tessellation (Distance-Adaptive LOD Hull/Domain Shaders)
-// + Full-Pass Synchronized 3D FFT Ocean Wave Displacement (WPO).
+// Stage W2.4 + W3A: D3D11 Hardware Tessellation with 4x4 Barycentric Sub-Patch Instancing
+// + Full-Pass Synchronized 512x512 Full-Spectrum 3D FFT Ocean Wave Displacement (WPO).
 //
 // Design invariants:
-// 1. Shares the exact VS_OUTPUT struct and permutation defines of Water.hlsl so
-//    STENCIL / STENCIL_DISPLACEMENT / BSWATER_SURFACE / UNDERWATER / SPECULAR
-//    stay 100% register-aligned and geometrically identical across passes.
-// 2. Hull edge tessellation factors depend symmetrically on (pA, pB) world midpoint
-//    distance and edge length -> adjacent 58 m water cells share bit-identical
-//    edge subdivision with fractional_odd partitioning (zero T-junction cracks).
-// 3. Domain Shader samples WaterWaveDisplacement (t67, Cascade 0 173 m swell +
-//    Cascade 1 37 m chop) at exact absolute world XY and damps displacement
-//    smoothly to zero in shallow water / shorelines using CanonicalSceneDepth
-//    (t17, McCowan 1894 breaking limit) with foreground-occluder protection so
-//    creeks, beaches, piers, and ships never clip or sag.
+// 1. Each 58.5 m stock water-cell triangle is partitioned by SV_InstanceID (16 instances:
+//    10 upright + 6 inverted positive-winding sub-triangles) into 14.625 m sub-patches,
+//    allowing D3D11's maxtessfactor(64) to reach 0.228 m near-camera vertex spacing (4x finer
+//    per axis / 16x denser geometry than single-patch tessellation, matching UE 5.7 EasyWaterscape).
+// 2. Hull edge tessellation factors depend strictly symmetrically on (pA, pB) world midpoint
+//    distance and edge length -> adjacent sub-patches and adjacent 58.5 m cells share bit-identical
+//    edge subdivision with fractional_odd partitioning (zero cracks, zero T-junctions).
+// 3. Domain Shader samples 512x512 full-spectrum WaterWaveDisplacement Slice 0 (t67, L = 64.0 m,
+//    0.125 m/texel, ~25,000 coupled wave modes) at exact undisplaced Lagrangian world XY and
+//    damps cleanly in shallow water / shorelines using CanonicalSceneDepth (t17, McCowan 1894
+//    breaking limit) with foreground-occluder protection.
 
 #include "FO4/FO4ShaderData.hlsli"
+#include "FO4/WaterEffects/WaterShoreline.hlsli"
 #include "FO4/WaterEffects/WaterWaves.hlsli"
 
 namespace WaterTessellation
@@ -27,16 +28,44 @@ namespace WaterTessellation
 	static const float kUnitsToMeters = 0.0142857;
 	static const float kMetersToUnits = 70.0;
 
+	// Exact uniform 4x4 barycentric partition of a triangle into 16 equal-area (+1/16) positive-winding
+	// sub-triangles (10 upright + 6 inverted). Every outer edge splits into 4 exact quarter segments.
+	static const float3 kSubPatchBary[16][3] = {
+		// Row 0 (1 upright)
+		{ float3(1.00, 0.00, 0.00), float3(0.75, 0.25, 0.00), float3(0.75, 0.00, 0.25) },
+		// Row 1 (2 upright + 1 inverted)
+		{ float3(0.75, 0.25, 0.00), float3(0.50, 0.50, 0.00), float3(0.50, 0.25, 0.25) },
+		{ float3(0.75, 0.00, 0.25), float3(0.50, 0.25, 0.25), float3(0.50, 0.00, 0.50) },
+		{ float3(0.75, 0.25, 0.00), float3(0.50, 0.25, 0.25), float3(0.75, 0.00, 0.25) },
+		// Row 2 (3 upright + 2 inverted)
+		{ float3(0.50, 0.50, 0.00), float3(0.25, 0.75, 0.00), float3(0.25, 0.50, 0.25) },
+		{ float3(0.50, 0.25, 0.25), float3(0.25, 0.50, 0.25), float3(0.25, 0.25, 0.50) },
+		{ float3(0.50, 0.00, 0.50), float3(0.25, 0.25, 0.50), float3(0.25, 0.00, 0.75) },
+		{ float3(0.50, 0.50, 0.00), float3(0.25, 0.50, 0.25), float3(0.50, 0.25, 0.25) },
+		{ float3(0.50, 0.25, 0.25), float3(0.25, 0.25, 0.50), float3(0.50, 0.00, 0.50) },
+		// Row 3 (4 upright + 3 inverted)
+		{ float3(0.25, 0.75, 0.00), float3(0.00, 1.00, 0.00), float3(0.00, 0.75, 0.25) },
+		{ float3(0.25, 0.50, 0.25), float3(0.00, 0.75, 0.25), float3(0.00, 0.50, 0.50) },
+		{ float3(0.25, 0.25, 0.50), float3(0.00, 0.50, 0.50), float3(0.00, 0.25, 0.75) },
+		{ float3(0.25, 0.00, 0.75), float3(0.00, 0.25, 0.75), float3(0.00, 0.00, 1.00) },
+		{ float3(0.25, 0.75, 0.00), float3(0.00, 0.75, 0.25), float3(0.25, 0.50, 0.25) },
+		{ float3(0.25, 0.50, 0.25), float3(0.00, 0.50, 0.50), float3(0.25, 0.25, 0.50) },
+		{ float3(0.25, 0.25, 0.50), float3(0.00, 0.25, 0.75), float3(0.25, 0.00, 0.75) }
+	};
+
 	bool IsEnabled()
 	{
 		return SharedData::InInterior == 0 &&
 		       (FO4SharedData::WaterEffectsFlags & kFlagOceanDisplacement) != 0u;
 	}
 
-	// Symmetric edge tessellation factor: identical for (a, b) and (b, a) so shared
-	// boundaries between adjacent 58 m water cells remain strictly watertight.
+	// Symmetric edge tessellation factor: identical for (a, b) and (b, a) so shared boundaries
+	// between sub-patches and adjacent 58.5 m water cells remain strictly watertight.
 	float ComputeEdgeFactor(float3 a_p0, float3 a_p1)
 	{
+		if (FO4SharedData::WaterOpenSeaFetch <= 1e-3)
+			return 1.0;
+
 		const float3 mid = 0.5 * (a_p0 + a_p1);
 		const float edgeLen = length(a_p1 - a_p0);
 		const float dist = max(length(mid), kMetersToUnits);
@@ -44,27 +73,25 @@ namespace WaterTessellation
 		if (distM >= 195.0 || edgeLen < 1e-2)
 			return 1.0;
 
-		// Target triangle edge grows linearly with camera distance (~0.45 m near camera -> full 64x on 58 m
-		// water cells across 0-60 m for crisp 3D crests; decays cleanly to 1.0 before the far LOD transition).
-		const float targetEdgeUnits = max(32.0, dist * 0.015);
+		// Stage W3A: target edge = 16.0 units (0.228 m) near camera -> full 64x on 14.625 m sub-patches
+		// within 0-21 m for sharp 3D trochoidal wave ridges, ramping linearly with distance to 1.0 at 195 m.
+		const float targetEdgeUnits = max(16.0, dist * 0.011);
 		const float rawFactor = clamp(edgeLen / targetEdgeUnits, 1.0, 64.0);
 		const float lodFade = 1.0 - smoothstep(120.0, 195.0, distM);
 		return lerp(1.0, rawFactor, lodFade);
 	}
 
-	// Conservative clip-space frustum test with generous wave-amplitude margin (120 units ~ 1.7 m).
+	// Conservative clip-space frustum test with generous wave-amplitude margin (160 units ~ 2.3 m).
 	bool IsPatchFrustumCulled(float3 a_p0, float3 a_p1, float3 a_p2)
 	{
 		const float4 c0 = mul(WorldToClip, float4(a_p0, 1.0));
 		const float4 c1 = mul(WorldToClip, float4(a_p1, 1.0));
 		const float4 c2 = mul(WorldToClip, float4(a_p2, 1.0));
 
-		const float pad = 120.0;
-		// Entire patch behind camera near plane.
+		const float pad = 160.0;
 		if (c0.w < -pad && c1.w < -pad && c2.w < -pad)
 			return true;
 
-		// Only test lateral/vertical planes when all vertices have positive w.
 		if (c0.w > 1.0 && c1.w > 1.0 && c2.w > 1.0) {
 			if (c0.x < -c0.w - pad && c1.x < -c1.w - pad && c2.x < -c2.w - pad)
 				return true;
@@ -102,8 +129,6 @@ namespace WaterTessellation
 		const float2 depthUv = uv * FrameBuffer::DynamicResolutionParams1.xy;
 		const int2 px = clamp(int2(depthUv * float2(depthDim)), int2(0, 0), int2(depthDim) - 1);
 		const float clipDepth = SharedData::DepthTexture.Load(int3(px, 0)).x;
-		// SharedData::DepthTexture (CanonicalSceneDepth) is already canonical projection depth [0, 1].
-		// Ignore invalid near/zero depth and far sky/void (>= 0.9999).
 		if (clipDepth <= 1e-5 || clipDepth >= 0.9999)
 			return localDepthM;
 
@@ -117,9 +142,6 @@ namespace WaterTessellation
 			float4(bedView.xyz, 1.0));
 		const float bedBelowWaterM = (a_baseWorld.z - bedWorld.z) * kUnitsToMeters;
 
-		// bedBelowWaterM >= 0: true seabed below water surface.
-		// bedBelowWaterM in (-1.5, 0): gentle beach/bank emerging right at shoreline -> damp to 0.
-		// bedBelowWaterM <= -1.5: tall foreground obstacle (pier/hull/rock) -> keep open-water depth.
 		if (bedBelowWaterM > -1.5) {
 			localDepthM = max(0.0, bedBelowWaterM);
 		}
@@ -134,14 +156,37 @@ struct HS_CONSTANT_DATA_OUTPUT
 };
 
 #ifdef BSWATER_HULL_SHADER
+#	ifdef BSWATER_SUBPATCH_INSTANCING
+#		ifndef SUBPATCH_ID_OFFSET
+#			define SUBPATCH_ID_OFFSET 0u
+#		endif
+typedef VS_HS_OUTPUT HS_INPUT;
+#	else
+typedef VS_OUTPUT HS_INPUT;
+#	endif
+
 HS_CONSTANT_DATA_OUTPUT HS_PatchConstants(
-	InputPatch<VS_OUTPUT, 3> patch,
+	InputPatch<HS_INPUT, 3> patch,
 	uint patchId : SV_PrimitiveID)
 {
 	HS_CONSTANT_DATA_OUTPUT output;
-	const float3 p0 = patch[0].TexCoord0.xyz;
-	const float3 p1 = patch[1].TexCoord0.xyz;
-	const float3 p2 = patch[2].TexCoord0.xyz;
+	const float3 rawP0 = patch[0].TexCoord0.xyz;
+	const float3 rawP1 = patch[1].TexCoord0.xyz;
+	const float3 rawP2 = patch[2].TexCoord0.xyz;
+
+#	ifdef BSWATER_SUBPATCH_INSTANCING
+	const uint subId = min(patch[0].SubPatchId + uint(SUBPATCH_ID_OFFSET), 15u);
+	const float3 b0 = WaterTessellation::kSubPatchBary[subId][0];
+	const float3 b1 = WaterTessellation::kSubPatchBary[subId][1];
+	const float3 b2 = WaterTessellation::kSubPatchBary[subId][2];
+	const float3 p0 = b0.x * rawP0 + b0.y * rawP1 + b0.z * rawP2;
+	const float3 p1 = b1.x * rawP0 + b1.y * rawP1 + b1.z * rawP2;
+	const float3 p2 = b2.x * rawP0 + b2.y * rawP1 + b2.z * rawP2;
+#	else
+	const float3 p0 = rawP0;
+	const float3 p1 = rawP1;
+	const float3 p2 = rawP2;
+#	endif
 
 	if (!WaterTessellation::IsEnabled()) {
 		output.Edges[0] = 1.0;
@@ -167,6 +212,8 @@ HS_CONSTANT_DATA_OUTPUT HS_PatchConstants(
 	return output;
 }
 
+#	define HS_BARY_LERP(field) (b.x * patch[0].field + b.y * patch[1].field + b.z * patch[2].field)
+
 [domain("tri")]
 	[partitioning("fractional_odd")]
 	[outputtopology("triangle_cw")]
@@ -174,11 +221,46 @@ HS_CONSTANT_DATA_OUTPUT HS_PatchConstants(
 	[patchconstantfunc("HS_PatchConstants")]
 	[maxtessfactor(64.0)] VS_OUTPUT
 	HS_Main(
-		InputPatch<VS_OUTPUT, 3> patch,
+		InputPatch<HS_INPUT, 3> patch,
 		uint i : SV_OutputControlPointID,
 		uint patchId : SV_PrimitiveID) {
+#	ifdef BSWATER_SUBPATCH_INSTANCING
+		const uint subId = min(patch[0].SubPatchId + uint(SUBPATCH_ID_OFFSET), 15u);
+		const float3 b = WaterTessellation::kSubPatchBary[subId][i];
+		VS_OUTPUT hsout;
+		hsout.HPosition = HS_BARY_LERP(HPosition);
+		hsout.TexCoord0 = HS_BARY_LERP(TexCoord0);
+#		if !defined(OG)
+		hsout.WPosition = HS_BARY_LERP(WPosition);
+#		endif
+#		ifdef HAS_OBJECT_POSITION
+		hsout.TexCoord4 = HS_BARY_LERP(TexCoord4);
+#		endif
+#		ifdef HAS_SURFACE
+		hsout.TexCoord1 = HS_BARY_LERP(TexCoord1);
+#			ifndef LOD
+		hsout.TexCoord2 = HS_BARY_LERP(TexCoord2);
+#			endif
+#		endif
+#		ifdef HAS_VERTEX_DEPTH
+		hsout.TexCoord3 = HS_BARY_LERP(TexCoord3);
+#		endif
+#		ifdef HAS_SURFACE
+		hsout.TexCoord5 = HS_BARY_LERP(TexCoord5);
+#		endif
+#		ifdef WATER_PARALLAX
+		hsout.NormalsScale = HS_BARY_LERP(NormalsScale);
+#		endif
+#		ifdef CLIP_VOLUME
+		hsout.ClipDistance = HS_BARY_LERP(ClipDistance);
+#		endif
+		return hsout;
+#	else
 		return patch[i];
+#	endif
 	}
+
+#	undef HS_BARY_LERP
 #endif
 
 #ifdef BSWATER_DOMAIN_SHADER
@@ -222,43 +304,41 @@ SamplerState WaterTessWrapSampler : register(s0);
 	const float3 baseWorld = dsout.TexCoord0.xyz;
 	const float distM = length(baseWorld) * WaterTessellation::kUnitsToMeters;
 	const float distFade = 1.0 - smoothstep(115.0, 190.0, distM);
+	const float openFetch = saturate(FO4SharedData::WaterOpenSeaFetch);
 
 	float3 displacedWorld = baseWorld;
-	if (WaterTessellation::IsEnabled() && distFade > 1e-4) {
+	if (WaterTessellation::IsEnabled() && distFade > 1e-4 && openFetch > 1e-3 && WaterWaves::IsCellOcean(baseWorld.xy, PosAdjust.xy)) {
 		const float localDepthM = WaterTessellation::EstimateLocalWaterDepthM(baseWorld);
-		// McCowan (1894) physical shallow-water wave damping:
-		// 0 at shoreline (< 0.35 m), gentle micro-swell in 0.8 m creeks, full 3D swells in > 3.0 m harbor/ocean.
-		const float depthWeight = smoothstep(0.35, 3.0, localDepthM);
-		const float totalW = depthWeight * distFade;
-		if (totalW > 1e-4) {
+		// Stage W3A: Single full-spectrum 512x512 Slice 0 (64.0 m, 0.125 m/texel) holds both primary swells
+		// and coupled 1-10 m coastal waves -> smoothly taper from 0.55..3.20 m depth with McCowan vertical cap.
+		const float depthW0 = smoothstep(0.55, 3.20, localDepthM) * openFetch;
+		const float totalW0 = depthW0 * distFade;
+		float3 dispM = 0.0;
+		if (totalW0 > 1e-4) {
 			const float2 worldM = (baseWorld.xy + PosAdjust.xy) * WaterTessellation::kUnitsToMeters;
 			const float swellEnv = WaterWaves::SwellGroupEnvelope(worldM, SharedData::Timer);
 
-			const float2 uv1 = WaterWaves::WorldWaveUv(baseWorld.xy, PosAdjust.xy, WaterWaves::kInvDomainUnits.y);
-
 			// Distance-matched mip level avoids vertex-level spatial aliasing on far triangles.
-			const float mip0 = clamp(log2(max(distM * 0.022, 1.0)), 0.0, 4.0);
-			const float mip1 = clamp(log2(max(distM * 0.055, 1.0)), 0.0, 5.0);
+			const float mip0 = clamp(log2(max(distM * 0.018, 1.0)), 0.0, 4.0);
 
-			// Synchronized EasyWaterscape Voronoi Cell Bombing on Cascade 0 matches PS normals 1:1.
-			const float3 d0 = WaterWaves::SampleCellBombedDisplacementC0(
-								  WaterTessWrapSampler, baseWorld.xy, PosAdjust.xy, distM, mip0) *
-			                  swellEnv;
-			const float c1Weight = 0.95 * (1.0 - smoothstep(65.0, 155.0, distM));
-			const float3 d1 = WaterWaves::WaterWaveDisplacement.SampleLevel(
-																   WaterTessWrapSampler, float3(uv1, 1.0), mip1)
-			                      .xyz *
-			                  c1Weight;
-
-			float3 dispM = d0 + d1;
-			// Horizontal Gerstner chop pinches crests sharply inward (1:1 synced with WaterWaveCS Jacobian) and tapers near shores.
-			dispM.xy *= (totalW * depthWeight);
-			// Vertical wave amplitude capped below McCowan breaking limit (0.55 * depth, up to 3.0 m storm swells).
-			const float maxSafeZ = min(3.0, localDepthM * 0.55);
-			dispM.z = clamp(dispM.z * totalW, -maxSafeZ, maxSafeZ);
-
-			displacedWorld = baseWorld + dispM * WaterTessellation::kMetersToUnits;
+			// Synchronized EasyWaterscape Voronoi Cell Bombing on Slice 0 matches PS normals 1:1.
+			// Modulate vertical wave-set height by full SwellGroupEnvelope (0.78..1.22), while capping horizontal
+			// chop envelope at <= 1.0 so wave-set peaks never push Jacobian below 0 (eliminating crest backface holes).
+			const float3 rawDisp = WaterWaves::SampleCellBombedDisplacementC0(
+				WaterTessWrapSampler, baseWorld.xy, PosAdjust.xy, distM, mip0);
+			dispM.xy = rawDisp.xy * (min(swellEnv, 1.0) * totalW0 * smoothstep(0.95, 3.60, localDepthM));
+			dispM.z = rawDisp.z * (swellEnv * totalW0);
 		}
+		// Stage W3.2: Synchronized 3D Cnoidal surf elevation along open-ocean shallow beaches (0.32..4.2 m).
+		if (WaterShoreline::IsEnabled() && localDepthM < 4.2) {
+			dispM.z += WaterShoreline::ComputeDisplacementZ(
+						   WaterTessWrapSampler, baseWorld.xy, PosAdjust.xy, localDepthM, distM) *
+			           openFetch;
+		}
+		// Vertical wave amplitude capped below McCowan breaking limit (0.55 * depth, up to 3.2 m storm swells).
+		const float maxSafeZ = min(3.2, localDepthM * 0.55);
+		dispM.z = clamp(dispM.z, -maxSafeZ, maxSafeZ);
+		displacedWorld = baseWorld + dispM * WaterTessellation::kMetersToUnits;
 	}
 
 	// Recompute all world-position-dependent interpolants identically across STENCIL/SSLR/SURFACE/UNDERWATER.

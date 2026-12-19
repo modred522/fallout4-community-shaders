@@ -231,11 +231,14 @@ namespace cs::features
 		}
 
 		if (getApi(eRENDERDOC_API_Version_1_7_0, reinterpret_cast<void**>(&_api)) != 1 || !_api) {
-			a_error = std::format("RenderDoc runtime load failed for '{}': RENDERDOC_GetAPI rejected API version 1.7.0", pathUtf8);
-			_api = nullptr;
-			FreeLibrary(_module);
-			_module = nullptr;
-			return false;
+			if (getApi(eRENDERDOC_API_Version_1_6_0, reinterpret_cast<void**>(&_api)) != 1 || !_api) {
+				a_error = std::format("RenderDoc runtime load failed for '{}': RENDERDOC_GetAPI rejected API versions 1.7.0 and 1.6.0", pathUtf8);
+				_api = nullptr;
+				FreeLibrary(_module);
+				_module = nullptr;
+				return false;
+			}
+			L->info("RenderDoc runtime '{}' provides API 1.6.0 (RenderDoc < 1.40); continuing with compatible 1.6.0 ABI.", pathUtf8);
 		}
 
 		_api->MaskOverlayBits(eRENDERDOC_Overlay_None, eRENDERDOC_Overlay_None);

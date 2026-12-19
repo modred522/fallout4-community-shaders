@@ -59,6 +59,9 @@ struct VS_INPUT
 #		ifdef VC
 	float4 Color: COLOR0;
 #		endif
+#		ifdef BSWATER_SUBPATCH_INSTANCING
+	uint InstanceId: SV_InstanceID;
+#		endif
 };
 #	endif
 
@@ -93,6 +96,41 @@ struct VS_OUTPUT
 	float ClipDistance: SV_ClipDistance0;
 #	endif
 };
+
+#	ifdef BSWATER_SUBPATCH_INSTANCING
+// Stage W3A: carries hardware SV_InstanceID from sub-patch VS to Hull Shader only;
+// HS_Main outputs standard VS_OUTPUT so DS -> PS stays 100% register-aligned with stock Water.hlsl.
+struct VS_HS_OUTPUT
+{
+	float4 HPosition: SV_POSITION;
+	float4 TexCoord0: TEXCOORD0;
+#		if !defined(OG)
+	float4 WPosition: POSITION0;
+#		endif
+#		ifdef HAS_OBJECT_POSITION
+	float4 TexCoord4: TEXCOORD4;
+#		endif
+#		ifdef HAS_SURFACE
+	float4 TexCoord1: TEXCOORD1;
+#			ifndef LOD
+	float4 TexCoord2: TEXCOORD2;
+#			endif
+#		endif
+#		ifdef HAS_VERTEX_DEPTH
+	float3 TexCoord3: TEXCOORD3;
+#		endif
+#		ifdef HAS_SURFACE
+	float3 TexCoord5: TEXCOORD5;
+#		endif
+#		ifdef WATER_PARALLAX
+	float3 NormalsScale: TEXCOORD8;
+#		endif
+#		ifdef CLIP_VOLUME
+	float ClipDistance: SV_ClipDistance0;
+#		endif
+	nointerpolation uint SubPatchId: TEXCOORD9;
+};
+#	endif
 
 #	if defined(BSWATER_HULL_SHADER) || defined(BSWATER_DOMAIN_SHADER)
 #		include "FO4/WaterEffects/WaterTessellation.hlsli"
@@ -132,9 +170,15 @@ cbuffer PerGeometry : register(b2)
 #		endif
 };
 
+#		ifdef BSWATER_SUBPATCH_INSTANCING
+VS_HS_OUTPUT main(VS_INPUT input)
+{
+	VS_HS_OUTPUT vsout;
+#		else
 VS_OUTPUT main(VS_INPUT input)
 {
 	VS_OUTPUT vsout;
+#		endif
 
 	float4 inputPosition = float4(input.Position.xyz, 1.0);
 	float4 hposition = mul(WorldViewProj, inputPosition);
@@ -143,7 +187,11 @@ VS_OUTPUT main(VS_INPUT input)
 	float3 worldPosition = mul(World, inputPosition);
 	vsout.TexCoord0 = float4(worldPosition, length(worldPosition));
 #		if !defined(OG)
+#			ifdef BSWATER_SUBPATCH_INSTANCING
+	vsout.WPosition = float4(worldPosition, 1.0);
+#			else
 	vsout.WPosition.xyz = worldPosition;
+#			endif
 #		endif
 #		ifdef HAS_OBJECT_POSITION
 	vsout.TexCoord4 = inputPosition;
@@ -194,6 +242,9 @@ VS_OUTPUT main(VS_INPUT input)
 
 #		ifdef CLIP_VOLUME
 	vsout.ClipDistance = length((worldPosition - ClipVolume_row0.xyz) / ClipVolume_row1.xyz) - 1.0;
+#		endif
+#		ifdef BSWATER_SUBPATCH_INSTANCING
+	vsout.SubPatchId = input.InstanceId;
 #		endif
 
 	return vsout;
@@ -254,6 +305,7 @@ TextureCube<float3> CubeMapTex : register(t32);
 #		include "FO4/WaterEffects/PhysicalWater.hlsli"
 #		include "FO4/WaterEffects/WaterWaves.hlsli"
 #		include "FO4/WaterEffects/WaterFoam.hlsli"
+#		include "FO4/WaterEffects/WaterShoreline.hlsli"
 #		if defined(FO4_ATMOSPHERE_FOG)
 // Bound by Atmosphere for kBsWater (kAtmosphereCloudSlot t99); holds premultiplied 3D volumetric clouds & lightning
 // with zero LOD buildings/trees/terrain cutouts.
@@ -954,7 +1006,7 @@ float4 main(PS_INPUT input) : SV_Target0
 		WaterWaves::ComputeSurface(
 			sampler4, input.eyeVector.xy, PosAdjust.xy, lodDdxRel, lodDdyRel,
 			length(input.eyeVector.xyz) * WaterWaves::kUnitsToMeters, perMaterial[10].w, 0.0, -1.0, 0.0, 0.0, false, true, false,
-			normal, lodSurfaceRoughness);
+			normal, lodSurfaceRoughness, perMaterial[6].w);
 	}
 	float3 lodNormalDdx = ddx(normal);
 	float3 lodNormalDdy = ddy(normal);
@@ -1115,17 +1167,132 @@ float3 displacedNormal(float2 uv, float3 surface)
 float4 main(PS_INPUT input) : SV_Target0
 {
 	float fade = saturate((input.eyeVector.w - 8192.0) / (perMaterial[10].x - 8192.0));
-	float3 blended = surfaceNormal(input, fade);
-#		ifdef WADING
-	float3 normal = displacedNormal(input.displacement.xy, normalize(blended));
+	float3 eyeDirection = normalize(input.eyeVector.xyz);
+#		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
+	float2 uwWavePosRel =
+#			if !defined(OG)
+		input.worldPosition.xy;
+#			else
+		input.eyeVector.xy;
+#			endif
+	float2 uwDdxRel = ddx(uwWavePosRel);
+	float2 uwDdyRel = ddy(uwWavePosRel);
+	float3 normal;
+	float uwSurfRough = -1.0;
+	[branch] if (WaterWaves::IsEnabled() || WaterWaves::IsFlowEnabled())
+	{
+#			ifdef INTERIOR
+		bool uwInterior = true;
+#			else
+		bool uwInterior = false;
+#			endif
+		float uwDistM = length(input.eyeVector.xyz) * WaterWaves::kUnitsToMeters;
+		WaterWaves::ComputeSurface(
+			sampler4, uwWavePosRel, PosAdjust.xy, uwDdxRel, uwDdyRel,
+			uwDistM, perMaterial[10].w, 0.0, 8.0, 0.0, 0.0, uwInterior, false, false,
+			normal, uwSurfRough, perMaterial[6].w);
+#			ifdef WADING
+		normal = displacedNormal(input.displacement.xy, normal);
+#			endif
+	}
+	else
+	{
+		float3 blended = surfaceNormal(input, fade);
+#			ifdef WADING
+		normal = displacedNormal(input.displacement.xy, normalize(blended));
+#			else
+		normal = normalize(blended);
+#			endif
+		normal = normalize(lerp(float3(0.0, 0.0, 1.0), normal, normalStrength(1.0)));
+	}
+
+	[branch] if (PhysicalWater::IsEnabled())
+	{
+#			ifdef INTERIOR
+		bool uwIsInterior = true;
+#			else
+		bool uwIsInterior = false;
+#			endif
+		float3 V = -eyeDirection;
+		// Downward-facing water surface normal when looking up from beneath the surface.
+		float3 Ndown = -normal;
+		if (dot(Ndown, V) < 0.02) {
+			Ndown = normalize(Ndown + V * (0.02 - dot(Ndown, V)));
+		}
+
+		float3 unclippedUw;
+		float3 tirReflScene = refractedScene(input.screenPosition.xy, normal, unclippedUw);
+		float uwDistM = length(input.eyeVector.xyz) * PhysicalWater::kUnitsToMeters;
+		float skylightingSpec = skylightingSpecularVisibility(input.eyeVector.xyz, normal, eyeDirection);
+
+		float3 fallbackLightDirWS = float3(0.0, 0.0, 1.0);
+		float3 fallbackLightColor = 0.0;
+#			ifndef INTERIOR
+		fallbackLightColor = WATER_PER_GEOMETRY(2).w * WATER_PER_GEOMETRY(3).xyz;
+		float3 fallbackLightDirVS = WATER_PER_GEOMETRY(2).xyz;
+		fallbackLightDirWS = normalize(float3(
+			dot(ViewToWorld[0].xyz, fallbackLightDirVS),
+			dot(ViewToWorld[1].xyz, fallbackLightDirVS),
+			dot(ViewToWorld[2].xyz, fallbackLightDirVS)));
+#			endif
+		PhysicalWater::OpticalParams opt = PhysicalWater::DeriveOpticalParams(
+			perMaterial[0].xyz, perMaterial[1].xyz, perMaterial[6].w, perMaterial[10].w, uwIsInterior);
+		PhysicalWater::WaterLighting wl = PhysicalWater::GatherLighting(
+			input.eyeVector.xyz, float3(0.0, 0.0, 1.0), fallbackLightDirWS, fallbackLightColor, 1.0, skylightingSpec, uwIsInterior);
+
+		// W3.4 Snell's Window (48.6 deg critical angle, eta = n_water / n_air = 1.333):
+		//   Inside critical cone: refracted rays exit into the real physical Atmosphere sky + sun + clouds.
+		//   Outside critical cone: 100% Total Internal Reflection (TIR) mirroring the submerged seabed & deep volume.
+		float3 toSkyDir;
+		bool insideSnellWindow = PhysicalWater::WaterRefract(V, Ndown, 1.333, toSkyDir);
+		float uwFresnel = 1.0;
+		float3 refractedSky = 0.0;
+		if (insideSnellWindow) {
+			float cosI = saturate(dot(V, Ndown));
+			float cosT = saturate(dot(toSkyDir, normal));
+			uwFresnel = PhysicalWater::SchlickFresnel(min(cosI, cosT));
+#			if defined(FO4_ATMOSPHERE_FOG)
+			if (!uwIsInterior && !SharedData::HideSky && Atmosphere::Active()) {
+				float authoredShare;
+				refractedSky = evaluatePureAtmosphereSky(toSkyDir, authoredShare);
+				// Transmitted solar disc glint rippling through the Snell's Window ceiling.
+				float sunDot = saturate(dot(toSkyDir, wl.sunDir));
+				float sunDisc = smoothstep(0.9965, 0.9997, sunDot);
+				refractedSky += wl.sunIrrad * (sunDisc * 2.2);
+			} else
+#			endif
+			{
+				refractedSky = surfaceColor(
+					toSkyDir.z, input.screenPosition.xy * perGeometry[0].xy, eyeDirection, normal, toSkyDir,
+					length(input.eyeVector.xyz), WaterDistanceBlendFactor(fade), skylightingSpec, 0.04);
+			}
+		}
+
+		// Deep underwater volume in-scattering along viewing ray (sun-aligned turquoise lift vs away deep blue, dark at night).
+		float sunAlign = pow(saturate(dot(eyeDirection, wl.sunDir) * 0.5 + 0.5), 5.0);
+		float3 uwVolumeLight = wl.sunIrrad * (0.20 + 0.55 * sunAlign) + wl.moonIrrad * 0.25 + wl.skyAmbient * 0.45 + wl.lightningIrrad * 0.45;
+		float3 uwVolumeScatter = uwVolumeLight * opt.scatterAlbedo * lerp(0.85, 1.35, sunAlign);
+		float3 tirColor = lerp(tirReflScene, uwVolumeScatter, 0.45);
+
+		float3 ceilingCol = lerp(refractedSky, tirColor, uwFresnel);
+		// Apply Beer-Lambert underwater attenuation between the camera and the wave ceiling above.
+		float3 uwExt = opt.extinction * lerp(0.55, 0.38, opt.oceanMask);
+		float3 uwTrans = exp(-uwExt * uwDistM);
+		float3 finalUw = ceilingCol * uwTrans + uwVolumeScatter * (1.0 - uwTrans);
+		return float4(finalUw, 0.0);
+	}
 #		else
+	float3 blended = surfaceNormal(input, fade);
+#			ifdef WADING
+	float3 normal = displacedNormal(input.displacement.xy, normalize(blended));
+#			else
 	float3 normal = normalize(blended);
-#		endif
+#			endif
 	normal = normalize(lerp(float3(0.0, 0.0, 1.0), normal, normalStrength(1.0)));
+#		endif
 
 	float3 unclipped;
 	float3 refraction = refractedScene(input.screenPosition.xy, normal, unclipped);
-	float3 eyeDirection = normalize(input.eyeVector.xyz);
 	float3 reflectionDirection = reflect(eyeDirection, normal);
 	float slope = reflectionDirection.z;
 	float grazing = 1.0 - saturate(dot(-eyeDirection, -normal));
@@ -1255,15 +1422,19 @@ PS_OUTPUT_SSLR main(PS_INPUT input)
 			float ssrDistM = length(input.eyeVector.xyz) * WaterWaves::kUnitsToMeters;
 			if (PhysicalWater::IsEnabled()) {
 				// Align SSR trace normal 1:1 with BSWATER_SURFACE shading normal (matches UE 5.7 SingleLayerWaterComposite)
-				// so 3D wave slopes never trace flattened horizontal rays into distant trees/shores.
-				float3 ssrBehind = -eyeDirection * length(sceneDepthPosition(screenUv));
-				float ssrPlaneDist = dot(ssrBehind, perTechnique[4].xyz);
-				float ssrSubmersion = 1.0 - perTechnique[4].w / ssrPlaneDist;
-				float ssrVertDepthM = max(ssrSubmersion * abs(ssrPlaneDist) * WaterWaves::kUnitsToMeters, 0.0);
-				float ssrShore = saturate(1.0 - ssrSubmersion * abs(ssrPlaneDist) / perMaterial[10].w);
+				// using true 3D displaced surface-to-seabed depth (never Bethesda's flat mean-plane submersion, which
+				// collapses to 0 whenever a 3D wave crest rises in front of a distant island, ship, or sky horizon).
+				float ssrRayLength = length(sceneDepthPosition(screenUv));
+				float ssrSurfDist = length(input.eyeVector.xyz);
+				float ssrPlaneCos = max(abs(dot(-eyeDirection, perTechnique[4].xyz)), 0.05);
+				float ssrRawDepth = texture7.SampleLevel(sampler7, screenUv, 0.0).x;
+				float ssrVertDepthM = (ssrRawDepth >= 0.9999) ?
+				                          16.0 :
+				                          max((ssrRayLength - ssrSurfDist) * ssrPlaneCos * WaterWaves::kUnitsToMeters, 0.0);
+				float ssrShore = saturate(1.0 - ssrVertDepthM / max(perMaterial[10].w * WaterWaves::kUnitsToMeters, 0.35));
 				ssrNormal = WaterWaves::ComputeNormal(
 					sampler4, ssrWavePosRel, PosAdjust.xy, ssrDdxRel, ssrDdyRel,
-					ssrDistM, perMaterial[10].w, ssrShore, ssrVertDepthM, 0.0, 0.0, ssrInterior, false, false);
+					ssrDistM, perMaterial[10].w, ssrShore, ssrVertDepthM, 0.0, 0.0, ssrInterior, false, false, perMaterial[6].w);
 #						ifdef WADING
 				ssrNormal = displacedNormal(input.displacement.xy, ssrNormal);
 #						endif
@@ -1276,7 +1447,7 @@ PS_OUTPUT_SSLR main(PS_INPUT input)
 			} else {
 				ssrNormal = WaterWaves::ComputeNormal(
 					sampler4, ssrWavePosRel, PosAdjust.xy, 0.0, 0.0,
-					ssrDistM, perMaterial[10].w, 0.0, -1.0, 0.0, 0.0, ssrInterior, false, true);
+					ssrDistM, perMaterial[10].w, 0.0, -1.0, 0.0, 0.0, ssrInterior, false, true, perMaterial[6].w);
 #						ifdef WADING
 				ssrNormal = displacedNormal(input.displacement.xy, ssrNormal);
 #						endif
@@ -1448,6 +1619,10 @@ float4 main(PS_INPUT input) : SV_Target0
 	float surfBaseRoughness = -1.0;
 	float2 obsGradWorld = 0.0;
 	float obsProx = 0.0;
+	WaterShoreline::SurfEval surfCnoidal;
+	surfCnoidal.slopeXY = 0.0;
+	surfCnoidal.breakingFoam = 0.0;
+	surfCnoidal.swashBubble = 0.0;
 	[branch] if (WaterWaves::IsEnabled() || WaterWaves::IsFlowEnabled())
 	{
 #			ifdef INTERIOR
@@ -1458,10 +1633,15 @@ float4 main(PS_INPUT input) : SV_Target0
 		float surfDistUnits = length(input.eyeVector.xyz);
 		float surfDistM = surfDistUnits * WaterWaves::kUnitsToMeters;
 #			if defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH)
-		float localVertDepthM = max(submersion * abs(planeDistance) * WaterWaves::kUnitsToMeters, 0.0);
-		if ((WaterWaves::IsFlowEnabled() || WaterFoam::IsEnabled()) && !waveInterior && surfDistM < 85.0) {
-			float obsPlaneCos = max(abs(dot(-eyeDirection, perTechnique[4].xyz)), 0.05);
-			computeDepthGradientObstacle(screenUv, surfDistUnits, obsPlaneCos, surfDdxRel, surfDdyRel, obsGradWorld, obsProx);
+		// Compute true vertical depth below the actual 3D displaced water surface (unified with physicalRefractedScene);
+		// stock flat-plane submersion collapses to 0 whenever a 3D wave crest rises in front of distant shores or sky.
+		float surfPlaneCos = max(abs(dot(-eyeDirection, perTechnique[4].xyz)), 0.05);
+		float rawSceneDepth = texture7.SampleLevel(sampler7, screenUv, 0.0).x;
+		float localVertDepthM = (rawSceneDepth >= 0.9999) ?
+		                            16.0 :
+		                            max((rayLength - surfDistUnits) * surfPlaneCos * WaterWaves::kUnitsToMeters, 0.0);
+		if ((WaterWaves::IsFlowEnabled() || WaterFoam::IsEnabled() || WaterShoreline::IsEnabled()) && !waveInterior && surfDistM < 145.0) {
+			computeDepthGradientObstacle(screenUv, surfDistUnits, surfPlaneCos, surfDdxRel, surfDdyRel, obsGradWorld, obsProx);
 		}
 #			else
 		float localVertDepthM = max((1.0 - shoreAlpha) * perMaterial[10].w * WaterWaves::kUnitsToMeters, 0.0);
@@ -1469,7 +1649,18 @@ float4 main(PS_INPUT input) : SV_Target0
 		WaterWaves::ComputeSurface(
 			sampler4, surfWavePosRel, PosAdjust.xy, surfWaveDdxRel, surfWaveDdyRel,
 			surfDistM, perMaterial[10].w, shoreAlpha, localVertDepthM, obsGradWorld, obsProx, waveInterior, false, false,
-			normal, surfBaseRoughness);
+			normal, surfBaseRoughness, perMaterial[6].w);
+		// Stage W3.2: Asymmetric Cnoidal shoreline surf waves (open-ocean shallow coasts only).
+		[branch] if (WaterShoreline::IsEnabled() && !waveInterior)
+		{
+			float surfOceanMask = WaterWaves::ComputeOceanMaskFromMaterial(
+				perMaterial[10].w * WaterWaves::kUnitsToMeters, perMaterial[6].w, waveInterior);
+			surfCnoidal = WaterShoreline::EvaluateSurface(
+				sampler4, surfWavePosRel, PosAdjust.xy, surfDistM, surfOceanMask, localVertDepthM, obsGradWorld, waveInterior);
+			if (any(surfCnoidal.slopeXY != 0.0)) {
+				normal = normalize(float3(normal.xy - surfCnoidal.slopeXY * normal.z, normal.z));
+			}
+		}
 #			ifdef WADING
 		normal = displacedNormal(input.displacement.xy, normal);
 #			endif
@@ -1585,7 +1776,7 @@ float4 main(PS_INPUT input) : SV_Target0
 			input.eyeVector.xyz, normal, fallbackLightDirWS, fallbackLightColor, surfaceShadow, skylightingSpec, isInterior);
 
 		float waveHeightM = WaterWaves::SampleWaveHeightM(
-			sampler4, surfWavePosRel, PosAdjust.xy, cameraDistance * PhysicalWater::kUnitsToMeters, perMaterial[10].w, vertDepthM, isInterior);
+			sampler4, surfWavePosRel, PosAdjust.xy, cameraDistance * PhysicalWater::kUnitsToMeters, perMaterial[10].w, vertDepthM, isInterior, perMaterial[6].w);
 		float3 waterBody = PhysicalWater::EvaluateVolumeAndRefraction(
 			opt, wl, sceneBehind, eyeDirection, normal, viewDistM, vertDepthM, false, waveHeightM);
 
@@ -1597,12 +1788,13 @@ float4 main(PS_INPUT input) : SV_Target0
 
 		float3 directSpec = PhysicalWater::EvaluateDirectSpecular(wl, normal, V, roughness) * shoreContact;
 		float3 physColor;
-		[branch] if (WaterFoam::IsEnabled())
+		[branch] if (WaterFoam::IsEnabled() || surfCnoidal.breakingFoam > 1e-3 || surfCnoidal.swashBubble > 1e-3)
 		{
 			WaterFoam::FoamEval surfFoam = WaterFoam::Evaluate(
 				sampler4, surfWavePosRel, PosAdjust.xy, surfWaveDdxRel, surfWaveDdyRel,
 				normal, cameraDistance * PhysicalWater::kUnitsToMeters,
-				perMaterial[10].w, perMaterial[6].w, vertDepthM, obsGradWorld, obsProx, isInterior, false);
+				perMaterial[10].w, perMaterial[6].w, vertDepthM, obsGradWorld, obsProx, isInterior, false,
+				surfCnoidal.breakingFoam, surfCnoidal.swashBubble);
 			float troughSkyVis = PhysicalWater::ComputeWaveTroughSkyVis(waveHeightM, opt.oceanMask);
 			physColor = WaterFoam::CompositeFoam(
 				surfFoam, wl, waterBody, water, directSpec, surfaceFresnel, troughReflVis, troughSkyVis, V, shoreContact);

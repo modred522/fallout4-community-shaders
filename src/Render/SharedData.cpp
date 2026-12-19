@@ -129,8 +129,16 @@ namespace cs::render
 			data.CameraData = engine::GetCameraDepthParameters(a_camera);
 			data.MipBias = GetSubstrateState().mipBias;
 			// FO4: heights and tile selection share b4's position-adjust anchor.
-			engine::FillWaterData(data.WaterData, data.WaterSystemHeight,
+			std::uint32_t waterOceanMask = 0u;
+			float waterOpenSeaFetch = 0.0f;
+			engine::FillWaterData(data.WaterData, data.WaterSystemHeight, waterOceanMask, waterOpenSeaFetch,
 				{ a_camera.PosAdjust.x, a_camera.PosAdjust.y, a_camera.PosAdjust.z });
+			a_fo4.WaterCellOceanMask = waterOceanMask;
+			a_fo4.WaterCameraSubmersionM =
+				(data.WaterSystemHeight > -1.0e6f && std::isfinite(data.WaterSystemHeight)) ?
+					(data.WaterSystemHeight * 0.0142857f) :
+					-100.0f;
+			a_fo4.WaterOpenSeaFetch = waterOpenSeaFetch;
 
 			float sunX = 0.0f;
 			float sunY = 0.0f;
@@ -191,7 +199,10 @@ namespace cs::render
 				.DeltaTime = state.fo4.DeltaTime,
 				.DebugParams = state.fo4.DebugParams,
 				.SunDiscDirection = state.fo4.SunDiscDirection,
-				.SunGlareColor = state.fo4.SunGlareColor
+				.SunGlareColor = state.fo4.SunGlareColor,
+				.WaterCellOceanMask = state.fo4.WaterCellOceanMask,
+				.WaterCameraSubmersionM = state.fo4.WaterCameraSubmersionM,
+				.WaterOpenSeaFetch = state.fo4.WaterOpenSeaFetch
 			};
 			std::ranges::copy(state.fo4.DirectionalAmbient, a_data.fo4.DirectionalAmbient);
 			const auto weatherDynamic = cs::weather::CurrentDynamicState();

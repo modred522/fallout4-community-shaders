@@ -21,9 +21,9 @@ namespace WaterWaves
 	static const uint kFlagWaterFlow = 1u << 2;
 	static const uint kFlagSurfaceAssetsReady = 1u << 4;
 	static const float kUnitsToMeters = 0.0142857;
-	// Must match WaterEffects.cpp cbData.domainLengthsAndChop (67.0, 19.0, 4.7 m).
-	static const float3 kDomainLengthsM = float3(67.0, 19.0, 4.7);
-	static const float3 kInvDomainUnits = kUnitsToMeters / kDomainLengthsM;
+	// Must match WaterEffects.cpp cbData.domainLengthsAndChop (Slice 0 = 64.0 m full-spectrum ocean, Slice 1 = 11.3 m glitter/river).
+	static const float2 kDomainLengthsM = float2(64.0, 11.3);
+	static const float2 kInvDomainUnits = kUnitsToMeters / kDomainLengthsM;
 
 	Texture2DArray<float4> WaterWaveDisplacement : register(t67);
 	Texture2DArray<float4> WaterWaveDerivatives : register(t68);
@@ -51,6 +51,30 @@ namespace WaterWaves
 	bool HasSurfaceAssets()
 	{
 		return (FO4SharedData::WaterEffectsFlags & kFlagSurfaceAssetsReady) != 0u;
+	}
+
+	// Open-ocean mask combining WATR DNAM physics (ExtOceanWater 42.96 m / silt 0.663) with real-time 5x5
+	// terrain open-sea fetch exposure (FO4SharedData::WaterOpenSeaFetch: 0 on land-enclosed rivers like the
+	// urban Charles River even when they inherit ExtOceanWater, 0.92-1.00 on open coasts and Boston Harbor).
+	float ComputeOceanMaskFromMaterial(float a_rawMaxDepthM, float a_siltAmount, bool a_isInterior)
+	{
+		if (a_isInterior)
+			return 0.0;
+		const float formMask = smoothstep(22.0, 32.0, a_rawMaxDepthM) * (1.0 - smoothstep(0.76, 0.90, saturate(a_siltAmount)));
+		return formMask * saturate(FO4SharedData::WaterOpenSeaFetch);
+	}
+
+	// 5x5 cell ocean check bit-identical to SharedData::GetWaterData for DS/HS/DFLight passes without PerMaterial b1.
+	bool IsCellOcean(float2 a_relWorldXY, float2 a_posAdjustXY)
+	{
+		if (SharedData::InInterior)
+			return false;
+		const float2 absPos = a_relWorldXY + a_posAdjustXY;
+		const int2 cellInt = int2(floor(absPos / 4096.0) - floor(a_posAdjustXY / 4096.0)) + 2;
+		if (cellInt.x < 0 || cellInt.x >= 5 || cellInt.y < 0 || cellInt.y >= 5)
+			return false;
+		const uint tile = uint(cellInt.x + cellInt.y * 5);
+		return (FO4SharedData::WaterCellOceanMask & (1u << tile)) != 0u;
 	}
 
 	// Precision-safe periodic world UV in [0, 1)+small offset so distant world coordinates stay jitter-free.
@@ -295,8 +319,9 @@ namespace WaterWaves
 	}
 
 	// 3-layer world-space raindrop ripples driven by W6.2 rainRippleRate / rainIntensity.
-	// Physically disrupted by open-ocean wind waves so stormy seas don't look like giant oil bubbles.
-	float2 EvaluateRainRipples(float2 a_worldM, float a_distM, float a_maxDepthM, bool a_isInterior)
+	// Physically disrupted by open-ocean wind waves so stormy seas don't look like giant oil bubbles,
+	// while rivers, creeks, sheltered ponds, and marshes receive crisp concentric raindrop rings.
+	float2 EvaluateRainRipples(float2 a_worldM, float a_distM, float a_oceanMask, bool a_isInterior)
 	{
 		if (a_isInterior || a_distM > 36.0)
 			return 0.0;
@@ -306,10 +331,8 @@ namespace WaterWaves
 			return 0.0;
 
 		const float distFade = 1.0 - smoothstep(8.0, 32.0, a_distM);
-		const float openOceanMask = smoothstep(2.8, 5.2, a_maxDepthM);
-		// Raindrop rings appear only on calm creeks, sheltered ponds, and shallow shores — completely suppressed on
-		// open ocean swells where wind waves disrupt capillary rings (prevents circular pitting on ocean waves).
-		const float chopDisruption = 1.0 - openOceanMask;
+		// Raindrop rings appear on calm rivers, creeks, ponds, and sheltered shores; suppressed on open-ocean wind swells.
+		const float chopDisruption = 1.0 - saturate(a_oceanMask);
 		if (chopDisruption <= 1e-3)
 			return 0.0;
 		const float t = SharedData::Timer;
@@ -320,11 +343,14 @@ namespace WaterWaves
 		if (a_distM < 18.0) {
 			slope += 0.65 * RainRippleLayer(a_worldM + float2(-6.7, 2.9), 3.35, t * 1.28, 0.71);
 		}
-		return slope * (0.18 * saturate(rainRate) * distFade * chopDisruption);
+		return slope * (0.20 * saturate(rainRate) * distFade * chopDisruption);
 	}
 
-	// Sample 3-cascade FFT slopes (with Cell Bombing on Cascade 0, FlowMap advection on Cascades 1-2,
-	// physical depth damping, and raindrop ripples).
+	// Sample waves cleanly separated by water-body physics (Stage W3A 2-slice 512x512 FFT):
+	//   - Open ocean (oceanMask=1): Slice 0 (64.0 m, 0.125 m/texel, ~25,000 coupled Fourier modes) synchronized
+	//     1:1 with DS 4x4 sub-patch 3D WPO + subtle Slice 1 (11.3 m) micro-glitter overlay.
+	//   - Inland rivers, creeks, lakes, marshes (oceanMask=0): zero ocean Slice 0 swells; gentle dual-phase
+	//     FlowMap-advected Slice 1 (11.3 m, 2.2 cm/texel) ripples + obstacle wakes + concentric raindrop rings.
 	float2 SampleWaveSlope(
 		SamplerState a_wrapSampler,
 		float2 a_relWorldUnits,
@@ -339,48 +365,49 @@ namespace WaterWaves
 		float a_obsProx,
 		bool a_isInterior,
 		bool a_isLod,
-		bool a_explicitLod0)
+		bool a_explicitLod0,
+		float a_siltAmount = 0.66)
 	{
 		const float rawMaxDepthM = a_maxDepthUnits * kUnitsToMeters;
 		const float maxDepthM = clamp(rawMaxDepthM, 0.35, 25.0);
 		const float2 worldM = (a_relWorldUnits + a_posAdjustUnits) * kUnitsToMeters;
+		const float oceanMask = ComputeOceanMaskFromMaterial(rawMaxDepthM, a_siltAmount, a_isInterior);
+		const float windSpeed = length(FO4SharedData::WeatherWindState.xy);
+		const float windT = saturate(windSpeed / 14.0);
 
-		float w0 = a_isInterior ? 0.0 : smoothstep(3.2, 6.2, maxDepthM);
-		float w1 = a_isInterior ? 0.0 : lerp(0.20, 1.0, smoothstep(1.8, 4.8, maxDepthM));
-		float w2 = a_isInterior ? 0.18 : 1.0;
+		// Strict open-ocean gating: rivers, creeks, lakes, marshes, and interior pools NEVER run 64 m ocean swells.
+		float w0 = oceanMask;
+		const float distFade1Ocean = a_isLod ? 0.0 : (1.0 - smoothstep(22.0, 85.0, a_distM));
+		const float distFade1Inland = a_isLod ? 0.0 : (1.0 - smoothstep(35.0, 130.0, a_distM));
+		const float w1Ocean = lerp(0.16, 0.26, windT) * distFade1Ocean;
+		const float w1Inland = (a_isInterior ? 0.14 : lerp(0.36, 0.58, smoothstep(0.4, 4.5, maxDepthM))) * distFade1Inland;
+		float w1 = lerp(w1Inland, w1Ocean, oceanMask);
 
-		// Physical shallow-water wave-height damping (McCowan 1894: wave height <= 0.78 * water depth).
+		// Physical shallow-water dissipation matching DS_Main 1:1 (TMA bottom friction + McCowan breaking limit):
+		//   - Full-spectrum 512^2 Slice 0 tapers across 0.55..3.20 m coastal depth
+		//   - High-frequency Slice 1 glitter / flow ripples persist down to shoreline (~3 cm)
 		if (a_vertDepthM >= 0.0) {
-			w0 *= smoothstep(0.60, 3.00, a_vertDepthM);
-			w1 *= smoothstep(0.18, 1.50, a_vertDepthM);
-			w2 *= lerp(0.15, 1.0, smoothstep(0.03, 0.50, a_vertDepthM));
+			w0 *= smoothstep(0.55, 3.20, a_vertDepthM);
+			w1 *= lerp(0.15, 1.0, smoothstep(0.03, 0.50, a_vertDepthM));
 		} else {
 			const float deepMask = 1.0 - smoothstep(0.55, 0.96, a_shoreAlpha);
 			w0 *= deepMask;
-			w1 *= lerp(0.30, 1.0, deepMask);
 		}
 
-		// Smooth distance band-limiting before cascades sub-pixel alias at grazing horizon.
-		const float distFade2 = a_isLod ? 0.0 : (1.0 - smoothstep(35.0, 130.0, a_distM));
-		const float distFade1 = 1.0 - smoothstep(160.0, 620.0, a_distM);
-		w2 *= distFade2;
-		w1 *= distFade1;
-
-		const float env = a_isInterior ? 1.0 : SwellGroupEnvelope(worldM, SharedData::Timer);
+		const float env = (oceanMask > 0.01) ? SwellGroupEnvelope(worldM, SharedData::Timer) : 1.0;
 		w0 *= env;
 
-		// Use native upscaler MipBias only (never blur 256x256 FFT by legacy static-texture WaterNormalMipBias).
+		// Use native upscaler MipBias only (never blur 512x512 FFT by legacy static-texture WaterNormalMipBias).
 		const float mipScale = exp2(max(SharedData::MipBias, 0.0));
 		const float2 ddxGrad = a_ddxRelUnits * mipScale;
 		const float2 ddyGrad = a_ddyRelUnits * mipScale;
 
-		// Restrict dual-phase FlowMap advection strictly to rivers/creeks (rawMaxDepthM <= 14 m) and emergent
-		// obstacle deflection zones; open ocean (ExtOceanWater = 42.96 m) stays 100% single-phase synchronized
-		// with DS 3D geometry displacement (eliminates double-exposure crest smear on open-sea C1 swells).
-		const float riverFlowMask = 1.0 - smoothstep(7.5, 14.0, rawMaxDepthM);
+		// Restrict dual-phase FlowMap advection strictly to non-ocean rivers/creeks, shallow estuaries (vertDepth < 4.0 m),
+		// and emergent obstacle deflection zones; open deep ocean Slice 0 stays 100% single-phase synchronized with DS 3D swells.
+		const float shallowRiverEstuary = (a_vertDepthM >= 0.0) ? (1.0 - smoothstep(2.2, 4.2, a_vertDepthM)) : 0.0;
+		const float riverFlowMask = max(1.0 - oceanMask, shallowRiverEstuary * 0.65);
 		const bool useFlow = IsFlowEnabled() && !a_isInterior && !a_isLod && (a_distM < 130.0) &&
 		                     (riverFlowMask > 0.01 || a_obsProx > 0.01);
-		const bool useFlowC1 = useFlow && (riverFlowMask > 0.01);
 		float2 flowVel = 0.0;
 		float flowPhase0 = 0.0;
 		float flowPhase1 = 0.5;
@@ -390,7 +417,7 @@ namespace WaterWaves
 		if (useFlow) {
 			float wakeBoost = 0.0;
 			flowVel = ComputeFlowVelocity(worldM, maxDepthM, a_obsGradWorld, a_obsProx, a_isInterior, wakeBoost);
-			w2 *= (1.0 + wakeBoost * (1.0 - smoothstep(20.0, 75.0, a_distM)));
+			w1 *= (1.0 + wakeBoost * (1.0 - smoothstep(20.0, 75.0, a_distM)));
 			const float pNoise = SmoothFlowNoise(worldM);
 			flowPhase0 = frac(SharedData::Timer / kFlowCycle + pNoise);
 			flowPhase1 = frac(flowPhase0 + 0.5);
@@ -406,10 +433,10 @@ namespace WaterWaves
 		}
 		if (w1 > 1e-4) {
 			float2 s1;
-			if (useFlowC1) {
+			if (useFlow) {
 				s1 = SampleFlowAdvectedCascade(
 					a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, ddxGrad, ddyGrad, kInvDomainUnits.y, 1.0,
-					flowVel * 0.45, flowPhase0, flowPhase1, flowBlend, flowVarNorm, kFlowCycle, a_explicitLod0);
+					flowVel, flowPhase0, flowPhase1, flowBlend, flowVarNorm, kFlowCycle, a_explicitLod0);
 			} else {
 				const float2 uv1 = WorldWaveUv(a_relWorldUnits, a_posAdjustUnits, kInvDomainUnits.y);
 				s1 = a_explicitLod0 ?
@@ -418,29 +445,17 @@ namespace WaterWaves
 			}
 			totalSlope += s1 * w1;
 		}
-		if (w2 > 1e-4) {
-			float2 s2;
-			if (useFlow) {
-				s2 = SampleFlowAdvectedCascade(
-					a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, ddxGrad, ddyGrad, kInvDomainUnits.z, 2.0,
-					flowVel, flowPhase0, flowPhase1, flowBlend, flowVarNorm, kFlowCycle, a_explicitLod0);
-			} else {
-				const float2 uv2 = WorldWaveUv(a_relWorldUnits, a_posAdjustUnits, kInvDomainUnits.z);
-				s2 = a_explicitLod0 ?
-				         WaterWaveDerivatives.SampleLevel(a_wrapSampler, float3(uv2, 2.0), 0.0).xy :
-				         WaterWaveDerivatives.SampleGrad(a_wrapSampler, float3(uv2, 2.0), ddxGrad * kInvDomainUnits.z, ddyGrad * kInvDomainUnits.z).xy;
-			}
-			totalSlope += s2 * w2;
-		}
 
 		if (!a_isLod) {
-			totalSlope += EvaluateRainRipples(worldM, a_distM, maxDepthM, a_isInterior);
+			// Also allow raindrop rings on sheltered shallow river/creek waters where ocean swells are damped out.
+			const float effectiveOcean = oceanMask * ((a_vertDepthM >= 0.0) ? smoothstep(1.8, 4.5, a_vertDepthM) : 1.0);
+			totalSlope += EvaluateRainRipples(worldM, a_distM, effectiveOcean, a_isInterior);
 		}
 
 		return totalSlope;
 	}
 
-	// Sample physical 3D wave elevation (meters above mean sea level) for wave-crest SSS modulation.
+	// Sample physical 3D ocean wave elevation (meters above mean sea level) for wave-crest SSS modulation.
 	float SampleWaveHeightM(
 		SamplerState a_wrapSampler,
 		float2 a_relWorldUnits,
@@ -448,34 +463,30 @@ namespace WaterWaves
 		float a_distM,
 		float a_maxDepthUnits,
 		float a_vertDepthM,
-		bool a_isInterior)
+		bool a_isInterior,
+		float a_siltAmount = 0.66)
 	{
 		if (a_isInterior || !IsEnabled())
 			return 0.0;
 
-		const float maxDepthM = clamp(a_maxDepthUnits * kUnitsToMeters, 0.35, 25.0);
-		float depthW = smoothstep(2.5, 5.5, maxDepthM);
-		if (a_vertDepthM >= 0.0) {
-			depthW *= smoothstep(0.45, 2.6, a_vertDepthM);
-		}
-		if (depthW <= 1e-3)
+		const float rawMaxDepthM = a_maxDepthUnits * kUnitsToMeters;
+		const float oceanMask = ComputeOceanMaskFromMaterial(rawMaxDepthM, a_siltAmount, a_isInterior);
+		if (oceanMask <= 1e-3)
+			return 0.0;
+
+		const float d0W = (a_vertDepthM >= 0.0) ? smoothstep(0.55, 3.20, a_vertDepthM) : 1.0;
+		if (d0W <= 1e-3)
 			return 0.0;
 
 		const float2 worldM = (a_relWorldUnits + a_posAdjustUnits) * kUnitsToMeters;
 		const float env = SwellGroupEnvelope(worldM, SharedData::Timer);
-		// Sample mip 0 at exact undisplaced Lagrangian XY matching DS_Main displacement weights (c1Weight = 0.95).
-		const float h0 = SampleCellBombedDisplacementC0(a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, a_distM, 0.0).z * env;
-		const float2 uv1 = WorldWaveUv(a_relWorldUnits, a_posAdjustUnits, kInvDomainUnits.y);
-		const float h1 = WaterWaveDisplacement.SampleLevel(a_wrapSampler, float3(uv1, 1.0), 0.0).z * (0.95 * (1.0 - smoothstep(65.0, 155.0, a_distM)));
-		return (h0 + h1) * depthW;
+		// Sample 512x512 Slice 0 mip 0 at exact undisplaced Lagrangian XY matching DS_Main 1:1.
+		return SampleCellBombedDisplacementC0(a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, a_distM, 0.0).z * (env * d0W * oceanMask);
 	}
 
 	// Evaluate full W2.5 surface normal AND EasyWaterscape spatially-varying surface roughness:
-	//   - FFT Jacobian-blended anti-flip base normal
-	//   - Sea Currents / calm slick ribbons (T_SeaCurrent_Noises_01 -> calms normal + lowers roughness to 0.05)
-	//   - Far Swell overlay (T_SwellWaves_N_02, Motion_2WayChaos + wind rotation + RNM)
-	//   - Wind Gusts ("cat's paws") roughness modulation + anisotropic capillary wind ripples (T_SwellWaves_N_03)
-	//   - Distance-driven roughness ramp (DistantWaterRoughness -> satin horizon without plastic mirror glare)
+	//   - Open ocean: FFT Jacobian-blended swells + Sea Currents + Far Swells + Wind Gust ripples
+	//   - Inland rivers/creeks/lakes: clean flow-advected micro-ripples (T_SwellWaves_N_03) + glossy liquid sheen
 	void ComputeSurface(
 		SamplerState a_wrapSampler,
 		float2 a_relWorldUnits,
@@ -492,21 +503,26 @@ namespace WaterWaves
 		bool a_isLod,
 		bool a_explicitLod0,
 		out float3 a_outNormal,
-		out float a_outSurfaceRoughness)
+		out float a_outSurfaceRoughness,
+		float a_siltAmount = 0.66)
 	{
 		const float2 slope = SampleWaveSlope(
 			a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, a_ddxRelUnits, a_ddyRelUnits, a_distM,
-			a_maxDepthUnits, a_shoreAlpha, a_vertDepthM, a_obsGradWorld, a_obsProx, a_isInterior, a_isLod, a_explicitLod0);
+			a_maxDepthUnits, a_shoreAlpha, a_vertDepthM, a_obsGradWorld, a_obsProx, a_isInterior, a_isLod, a_explicitLod0, a_siltAmount);
 
 		float3 N = normalize(float3(-slope.x, -slope.y, 1.0));
 
+		const float rawMaxDepthM = a_maxDepthUnits * kUnitsToMeters;
+		const float oceanMask = ComputeOceanMaskFromMaterial(rawMaxDepthM, a_siltAmount, a_isInterior);
 		const float windSpeed = length(FO4SharedData::WeatherWindState.xy);
 		const float windT = saturate(windSpeed / 14.0);
-		// Base near-water roughness aligned to crisp liquid water (EasyWaterscape MI_EasyWaterscape_01 / Showcase):
-		// keeps near waves glossy & sparkling (0.042..0.078) while distant water ramps cleanly to satin (0.24..0.30).
-		float baseRough = a_isInterior ? 0.035 : lerp(0.042, 0.078, windT);
+		// Inland rivers/creeks keep a slightly smoother mirror sheen (0.030..0.056) for crisp bank/tree reflections;
+		// open ocean uses EasyWaterscape silky glossy near-surface (0.032..0.058) ramping to satin horizon (0.24..0.30).
+		const float inlandRough = lerp(0.030, 0.056, windT);
+		const float oceanRough = lerp(0.032, 0.058, windT);
+		float baseRough = a_isInterior ? 0.032 : lerp(inlandRough, oceanRough, oceanMask);
 		const float distRoughBlend = a_isInterior ? 0.0 : smoothstep(110.0, 560.0, a_distM);
-		const float distantRough = lerp(0.24, 0.30, windT);
+		const float distantRough = lerp(0.18, lerp(0.24, 0.30, windT), oceanMask);
 
 		if (a_isInterior || !HasSurfaceAssets() || a_explicitLod0) {
 			a_outNormal = N;
@@ -514,8 +530,7 @@ namespace WaterWaves
 			return;
 		}
 
-		const float maxDepthM = clamp(a_maxDepthUnits * kUnitsToMeters, 0.35, 25.0);
-		const float openWaterMask = smoothstep(2.8, 5.8, maxDepthM);
+		const float openWaterMask = oceanMask;
 		const float shallowFade = (a_vertDepthM >= 0.0) ? smoothstep(0.08, 0.65, a_vertDepthM) : (1.0 - smoothstep(0.55, 0.95, a_shoreAlpha));
 		const float2 worldM = (a_relWorldUnits + a_posAdjustUnits) * kUnitsToMeters;
 		const float2 windXY = FO4SharedData::WeatherWindState.xy;
@@ -524,6 +539,19 @@ namespace WaterWaves
 		// Wind-aligned UV coordinates (in meters): u = cross-wind, v = along-wind.
 		const float2 worldWindM = float2(dot(worldM, windPerp), dot(worldM, windDir));
 		const float t = SharedData::Timer;
+
+		// --- Non-Ocean River / Creek / Lake Fine Flow Ripples (T_SwellWaves_N_03, slice 1) ---
+		// Replaces inappropriate ocean FFT swells on rivers/creeks with fine, organic current-aligned ripples.
+		if (!a_isLod && openWaterMask < 0.99 && a_distM < 120.0) {
+			const float riverShare = (1.0 - openWaterMask) * (1.0 - smoothstep(45.0, 115.0, a_distM)) * shallowFade;
+			if (riverShare > 0.01) {
+				const float2 streamUv = worldWindM / 3.6;
+				const float2 streamRG = Sample2WayChaosNormalRG(a_wrapSampler, streamUv, 1.0, t, lerp(0.22, 0.42, windT));
+				const float streamStr = lerp(0.14, 0.24, windT) * riverShare;
+				const float3 streamN = DecodeAndRotateDetailNormal(streamRG, streamStr, windDir);
+				N = BlendRNM(N, streamN);
+			}
+		}
 
 		// --- Layer 3: Macro Sea Currents / Calm Slick Ribbons (M_EasyWaterscape_Master_01 t21..t33) ---
 		// Anisotropically stretched ridged noise creates large-scale glossy current bands across open water.
@@ -608,14 +636,15 @@ namespace WaterWaves
 		float a_obsProx,
 		bool a_isInterior,
 		bool a_isLod,
-		bool a_explicitLod0)
+		bool a_explicitLod0,
+		float a_siltAmount = 0.66)
 	{
 		float3 N;
 		float unusedRough;
 		ComputeSurface(
 			a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, a_ddxRelUnits, a_ddyRelUnits, a_distM,
 			a_maxDepthUnits, a_shoreAlpha, a_vertDepthM, a_obsGradWorld, a_obsProx, a_isInterior, a_isLod, a_explicitLod0,
-			N, unusedRough);
+			N, unusedRough, a_siltAmount);
 		return N;
 	}
 }

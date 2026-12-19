@@ -30,6 +30,8 @@ struct ID3D11SamplerState;
 struct ID3D11Buffer;
 struct ID3D11RenderTargetView;
 struct ID3D11DepthStencilView;
+struct ID3D11DepthStencilState;
+struct ID3D11RasterizerState;
 struct ID3D11BlendState;
 namespace RE
 {
@@ -62,7 +64,9 @@ namespace cs::engine
 		kShaderResource,
 		kUnorderedAccess,
 		kBlendState,
-		kRenderTarget
+		kRenderTarget,
+		kDepthStencilState,
+		kRasterizerState
 	};
 
 	struct ShaderInjectionDrawMetrics
@@ -89,14 +93,30 @@ namespace cs::engine
 	void CaptureShaderInjectionBlendState(ID3D11DeviceContext*) noexcept;
 	// The active draw scope restores the render targets and depth view.
 	void CaptureShaderInjectionRenderTargets(ID3D11DeviceContext*) noexcept;
+	// The active draw scope restores the depth-stencil state and stencil ref.
+	void CaptureShaderInjectionDepthStencilState(ID3D11DeviceContext*) noexcept;
+	// The active draw scope restores the rasterizer state.
+	void CaptureShaderInjectionRasterizerState(ID3D11DeviceContext*) noexcept;
 	// Overrides a frame-bound PS slot for one draw; the draw scope restores it.
 	void OverrideInjectionFrameShaderResource(ID3D11DeviceContext*, UINT, ID3D11ShaderResourceView*) noexcept;
-	// Attaches HS/DS tessellation and patch topology for one draw; the draw scope restores prior state and unbinds DS SRVs.
+	struct InjectionTessellationInstancing
+	{
+		ID3D11DeviceContext* context = nullptr;
+		ID3D11HullShader* restHull = nullptr;
+		UINT instanceCount = 1u;
+	};
+
+	// Attaches HS/DS tessellation (with optional VS override and sub-patch instancing) for one draw;
+	// the draw scope restores prior state and unbinds DS SRVs.
 	bool BindInjectionTessellation(
 		ID3D11DeviceContext* a_context,
 		ID3D11HullShader* a_hull,
 		ID3D11DomainShader* a_domain,
-		D3D11_PRIMITIVE_TOPOLOGY a_topology) noexcept;
+		D3D11_PRIMITIVE_TOPOLOGY a_topology,
+		ID3D11VertexShader* a_vertexOverride = nullptr,
+		ID3D11HullShader* a_restHull = nullptr,
+		UINT a_instanceCount = 1u) noexcept;
+	[[nodiscard]] InjectionTessellationInstancing GetActiveInjectionTessellationInstancing() noexcept;
 	// Plugin GPU work or engine resets may change bindings the caches trust.
 	void InvalidateShaderInjectionBindings() noexcept;
 	// For shaders set outside a technique bind; nothing resolved to dispatch.
@@ -136,7 +156,14 @@ namespace cs::engine
 			ID3D11DeviceContext* a_context,
 			ID3D11HullShader* a_hull,
 			ID3D11DomainShader* a_domain,
-			D3D11_PRIMITIVE_TOPOLOGY a_topology) noexcept;
+			D3D11_PRIMITIVE_TOPOLOGY a_topology,
+			ID3D11VertexShader* a_vertexOverride = nullptr,
+			ID3D11HullShader* a_restHull = nullptr,
+			UINT a_instanceCount = 1u) noexcept;
+		[[nodiscard]] InjectionTessellationInstancing GetTessellationInstancing() const noexcept
+		{
+			return { _context, _tessRestHull, _tessInstanceCount };
+		}
 
 	private:
 		struct Resource
@@ -171,8 +198,17 @@ namespace cs::engine
 		ID3D11RenderTargetView* _targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
 		ID3D11DepthStencilView* _depth = nullptr;
 		bool _targetsCaptured = false;
+		ID3D11DepthStencilState* _depthStencil = nullptr;
+		UINT _stencilRef = 0u;
+		bool _depthStencilCaptured = false;
+		ID3D11RasterizerState* _rasterizer = nullptr;
+		bool _rasterizerCaptured = false;
+		ID3D11VertexShader* _vertex = nullptr;
+		bool _vertexCaptured = false;
 		ID3D11HullShader* _hull = nullptr;
 		ID3D11DomainShader* _domain = nullptr;
+		ID3D11HullShader* _tessRestHull = nullptr;
+		UINT _tessInstanceCount = 1u;
 		D3D11_PRIMITIVE_TOPOLOGY _topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
 		bool _tessellationCaptured = false;
 	};

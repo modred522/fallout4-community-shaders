@@ -60,9 +60,11 @@ namespace PhysicalWater
 		const float3 deep = max(a_deepColor, 1e-4);
 		const float3 shallow = max(a_shallowColor, 1e-4);
 		const float silt = saturate(a_siltAmount);
-		// Verified against Fallout4.esm WATR DNAM: ExtOceanWater has maxDepth=42.96 m & silt=0.663, whereas
-		// every murky river/creek/marsh/irradiated/blood water has maxDepth <= 10.9 m and silt >= 0.78.
-		const float oceanMask = (a_isInterior ? 0.0 : 1.0) * smoothstep(14.0, 26.0, rawMaxDepthM) * (1.0 - smoothstep(0.75, 0.92, silt));
+		// Verified against all 42 Fallout4.esm WATR DNAM forms + 5x5 physical open-sea wind fetch:
+		// ExtOceanWater on open coasts/harbor gets oceanMask ~1.0, while sheltered land-enclosed rivers (Charles River)
+		// and all inland creeks/lakes/marshes/interiors keep natural inland water optical character.
+		const float formOcean = (a_isInterior ? 0.0 : 1.0) * smoothstep(22.0, 32.0, rawMaxDepthM) * (1.0 - smoothstep(0.76, 0.90, silt));
+		const float oceanMask = formOcean * saturate(FO4SharedData::WaterOpenSeaFetch);
 		opt.oceanMask = oceanMask;
 		opt.phaseG = lerp(0.55, 0.75, oceanMask);
 

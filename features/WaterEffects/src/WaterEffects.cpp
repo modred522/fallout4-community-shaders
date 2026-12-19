@@ -62,8 +62,13 @@ namespace cs::features
 			L"Data\\Shaders\\FO4\\WaterEffects\\Assets\\WaterWindNoise.dds";
 		constexpr const wchar_t* kAssetFoamTilePath =
 			L"Data\\Shaders\\FO4\\WaterEffects\\Assets\\WaterFoamTile.dds";
-		constexpr UINT kWaveResolution = 256u;
-		constexpr UINT kWaveCascades = 3u;
+		constexpr const wchar_t* kAssetCnoidalLutPath =
+			L"Data\\Shaders\\FO4\\WaterEffects\\Assets\\WaterCnoidalLut.dds";
+		constexpr const wchar_t* kAssetCausticsEWPath =
+			L"Data\\Shaders\\FO4\\WaterEffects\\Assets\\WaterCausticsEW.dds";
+		constexpr UINT kWaveResolution = 512u;
+		constexpr UINT kWaveCascades = 2u;
+		constexpr UINT kSubPatchInstances = 16u;  // 4x4 barycentric sub-patch subdivision (58.5 m -> 14.6 m / 64 = 0.228 m)
 
 		struct alignas(16) WaterWaveCBData
 		{
@@ -148,6 +153,8 @@ namespace cs::features
 		field(&Settings::waterFlow);
 		field(&Settings::oceanDisplacement);
 		field(&Settings::waterFoam);
+		field(&Settings::shorelineWaves);
+		field(&Settings::physicalCaustics);
 	}
 
 	void WaterEffects::Load()
@@ -374,7 +381,7 @@ namespace cs::features
 		_waveShadersDirty.store(true, std::memory_order_release);
 		_tessShadersDirty.store(true, std::memory_order_release);
 		_waveInitFailed = false;
-		if (!_settings.dynamicWaves && !_settings.waterFlow && !_settings.oceanDisplacement && !_settings.waterFoam)
+		if (!_settings.dynamicWaves && !_settings.waterFlow && !_settings.oceanDisplacement && !_settings.waterFoam && !_settings.shorelineWaves)
 			return true;
 		if (!CompileWaveShaders()) {
 			a_error = "WaterWaveCS.hlsl compile failed";
@@ -477,10 +484,8 @@ namespace cs::features
 
 		const bool ok = SUCCEEDED(a_device->CreateBuffer(&cbDesc, nullptr, _waveCB.put())) &&
 		                makeArray(_waveH0, DXGI_FORMAT_R16G16B16A16_FLOAT, false, "WaterEffects/WaveH0") &&
-		                makeArray(_waveSpecA, DXGI_FORMAT_R16G16B16A16_FLOAT, false, "WaterEffects/WaveSpecA") &&
-		                makeArray(_waveSpecB, DXGI_FORMAT_R16G16B16A16_FLOAT, false, "WaterEffects/WaveSpecB") &&
-		                makeArray(_wavePingA, DXGI_FORMAT_R16G16B16A16_FLOAT, false, "WaterEffects/WavePingA") &&
-		                makeArray(_wavePingB, DXGI_FORMAT_R16G16B16A16_FLOAT, false, "WaterEffects/WavePingB") &&
+		                makeArray(_waveSpec, DXGI_FORMAT_R16G16B16A16_FLOAT, false, "WaterEffects/WaveSpec") &&
+		                makeArray(_wavePing, DXGI_FORMAT_R16G16B16A16_FLOAT, false, "WaterEffects/WavePing") &&
 		                makeArray(_waveDisplacement, DXGI_FORMAT_R16G16B16A16_FLOAT, true, "WaterEffects/WaveDisplacement") &&
 		                makeArray(_waveDerivatives, DXGI_FORMAT_R16G16B16A16_FLOAT, true, "WaterEffects/WaveDerivatives") &&
 		                makeArray(_waveFoam[0], DXGI_FORMAT_R16G16_FLOAT, true, "WaterEffects/WaveFoamA") &&
@@ -496,9 +501,9 @@ namespace cs::features
 		_waveFoamNeedsClear = true;
 		_waveFoamIndex = 0u;
 		_waveResourcesReady.store(true, std::memory_order_release);
-		L->info("WaterEffects: 3-cascade {}x{} GPU FFT wave & foam resources ready.", kWaveResolution, kWaveResolution);
+		L->info("WaterEffects: {}-slice {}x{} full-spectrum GPU FFT wave & foam resources ready.", kWaveCascades, kWaveResolution, kWaveResolution);
 		EnsureSurfaceAssetResources(a_device);
-		EnsureFoamTileResource(a_device);
+		EnsureW3AssetResources(a_device);
 		return true;
 	}
 
@@ -539,26 +544,39 @@ namespace cs::features
 		return true;
 	}
 
-	bool WaterEffects::EnsureFoamTileResource(ID3D11Device* a_device)
+	bool WaterEffects::EnsureW3AssetResources(ID3D11Device* a_device)
 	{
-		if (_foamTileReady.load(std::memory_order_acquire))
-			return true;
-		if (!a_device || _foamTileAttempted)
-			return false;
-		_foamTileAttempted = true;
+		if (!a_device || _w3AssetsAttempted)
+			return _foamTileReady.load(std::memory_order_acquire) ||
+			       _cnoidalLutReady.load(std::memory_order_acquire) ||
+			       _causticsEWReady.load(std::memory_order_acquire);
+		_w3AssetsAttempted = true;
 
-		DirectX::ScratchImage img;
-		DirectX::TexMetadata meta{};
-		if (FAILED(DirectX::LoadFromDDSFile(kAssetFoamTilePath, DirectX::DDS_FLAGS_NONE, &meta, img)) ||
-			FAILED(DirectX::CreateShaderResourceView(a_device, img.GetImages(), img.GetImageCount(), meta, _foamTileSrv.put()))) {
-			_foamTileSrv = nullptr;
-			L->warn("WaterEffects: optional EasyWaterscape foam tile missing under Data\\Shaders\\FO4\\WaterEffects\\Assets\\WaterFoamTile.dds; using procedural fallback.");
-			return false;
-		}
-		cs::render::annotation::SetName(_foamTileSrv.get(), "WaterEffects/FoamTile.SRV");
-		_foamTileReady.store(true, std::memory_order_release);
-		L->info("WaterEffects: loaded EasyWaterscape W3.1 foam tile (WaterFoamTile.dds).");
-		return true;
+		auto loadDds = [a_device](const wchar_t* a_path, const char* a_label,
+						   winrt::com_ptr<ID3D11ShaderResourceView>& a_outSrv,
+						   std::atomic_bool& a_flag) {
+			DirectX::ScratchImage img;
+			DirectX::TexMetadata meta{};
+			if (FAILED(DirectX::LoadFromDDSFile(a_path, DirectX::DDS_FLAGS_NONE, &meta, img)) ||
+				FAILED(DirectX::CreateShaderResourceView(a_device, img.GetImages(), img.GetImageCount(), meta, a_outSrv.put()))) {
+				a_outSrv = nullptr;
+				a_flag.store(false, std::memory_order_release);
+				return;
+			}
+			cs::render::annotation::SetName(a_outSrv.get(), a_label);
+			a_flag.store(true, std::memory_order_release);
+		};
+
+		loadDds(kAssetFoamTilePath, "WaterEffects/FoamTile.SRV", _foamTileSrv, _foamTileReady);
+		loadDds(kAssetCnoidalLutPath, "WaterEffects/CnoidalLut.SRV", _cnoidalLutSrv, _cnoidalLutReady);
+		loadDds(kAssetCausticsEWPath, "WaterEffects/CausticsEW.SRV", _causticsEWSrv, _causticsEWReady);
+		L->info("WaterEffects: W3 EasyWaterscape assets loaded (FoamTile={}, CnoidalLut={}, CausticsEW={}).",
+			_foamTileReady.load(std::memory_order_acquire),
+			_cnoidalLutReady.load(std::memory_order_acquire),
+			_causticsEWReady.load(std::memory_order_acquire));
+		return _foamTileReady.load(std::memory_order_acquire) ||
+		       _cnoidalLutReady.load(std::memory_order_acquire) ||
+		       _causticsEWReady.load(std::memory_order_acquire);
 	}
 
 	void WaterEffects::UpdateWaves(ID3D11DeviceContext* a_context)
@@ -594,37 +612,34 @@ namespace cs::features
 			_lastWaveWindDirY = windDirY;
 		}
 
-		// Metric-converted EasyWaterscape preset curve (Presets/GentleSea..LargeSwells..StormySea):
-		//   Choppiness*0.05 = 2.00 (clear sculptural swells) -> 2.18 (storm sharp cycloidal crests, J_min > 0),
-		//   NormalStrength  = 0.90 -> 0.98 (crisp sculpted wave slopes matching UE 5.7 LargeSwells=1.0 & StormySea=0.75).
+		// Stage W3A: Calibrated to UE 5.7 EasyWaterscape 512x512 single-patch LargeSwells / StormySea via Python spectral audit:
+		//   Slice 0 = 64.0 m full-spectrum coupled ocean (0.125 m/texel, k = 0.0001..14.5 rad/m -> ~25,000 coupled Fourier modes)
+		//   Slice 1 = 11.3 m coprime micro-glitter & inland river FlowMap cascade (0.022 m/texel, k = 2.6..85.0 rad/m)
+		//   Choppiness = 1.15 (clear, Jmin > 0 -> 0.000% foldback) -> 1.24 (storm sharp crests, <0.006% foldback)
 		const float windT = std::clamp((windSpeed - 7.5f) / 8.5f, 0.0f, 1.0f);
-		const float chop = std::lerp(2.00f, 2.18f, windT);
-		const float normalStrength = std::lerp(0.90f, 0.98f, windT);
+		const float chop = std::lerp(1.15f, 1.24f, windT);
+		const float normalStrength = std::lerp(0.95f, 1.05f, windT);
 		WaterWaveCBData cbData{};
 		cbData.windAndTime[0] = windSpeed;
 		cbData.windAndTime[1] = windDirX;
 		cbData.windAndTime[2] = windDirY;
 		cbData.windAndTime[3] = static_cast<float>(std::fmod(_waveTimeSec, 10000.0));
-		// Mutually coprime domain lengths (meters):
-		//   C0 = 67 m primary swell backbone (matches EasyWaterscape StormySea 60 m / LargeSwells 80 m PatchSize)
-		//   C1 = 19 m secondary mid-waves (matches Showcase/RoughSea 15-20 m TilingScale)
-		//   C2 = 4.7 m close-range directional wind chop (1.84 cm texels)
-		cbData.domainLengthsAndChop[0] = 67.0f;
-		cbData.domainLengthsAndChop[1] = 19.0f;
-		cbData.domainLengthsAndChop[2] = 4.7f;
+		cbData.domainLengthsAndChop[0] = 64.0f;
+		cbData.domainLengthsAndChop[1] = 11.3f;
+		cbData.domainLengthsAndChop[2] = 0.0f;
 		cbData.domainLengthsAndChop[3] = chop;
 		cbData.cascadeKMinAndDepth[0] = 0.0001f;
-		cbData.cascadeKMinAndDepth[1] = 0.38f;
-		cbData.cascadeKMinAndDepth[2] = 2.00f;
+		cbData.cascadeKMinAndDepth[1] = 2.60f;
+		cbData.cascadeKMinAndDepth[2] = 0.0f;
 		cbData.cascadeKMinAndDepth[3] = 28.0f;
-		cbData.cascadeKMaxAndNormalStrength[0] = 0.44f;
-		cbData.cascadeKMaxAndNormalStrength[1] = 2.35f;
-		cbData.cascadeKMaxAndNormalStrength[2] = 42.0f;
+		cbData.cascadeKMaxAndNormalStrength[0] = 14.5f;
+		cbData.cascadeKMaxAndNormalStrength[1] = 85.0f;
+		cbData.cascadeKMaxAndNormalStrength[2] = 0.0f;
 		cbData.cascadeKMaxAndNormalStrength[3] = normalStrength;
 		// EasyWaterscape Presets (GentleSea=0.95 -> LargeSwells/StormySea=0.97): persistent whitecap + slower underwater bubble decay.
 		cbData.foamParams[0] = _lastWaveDt;
 		cbData.foamParams[1] = windT;
-		cbData.foamParams[2] = std::lerp(0.952f, 0.976f, windT);
+		cbData.foamParams[2] = std::lerp(0.956f, 0.976f, windT);
 		cbData.foamParams[3] = std::lerp(0.974f, 0.988f, windT);
 
 		D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -633,7 +648,7 @@ namespace cs::features
 		std::memcpy(mapped.pData, &cbData, sizeof(cbData));
 		a_context->Unmap(_waveCB.get(), 0u);
 
-		cs::render::annotation::ScopedEvent annotation("WaterEffects::FFT_Waves");
+		cs::render::annotation::ScopedEvent annotation("WaterEffects::FFT_Waves_512");
 
 		ID3D11Buffer* cb = _waveCB.get();
 		ID3D11ShaderResourceView* nullSrvs[2]{ nullptr, nullptr };
@@ -649,56 +664,56 @@ namespace cs::features
 			a_context->CSSetShader(_waveInitCS.get(), nullptr, 0u);
 			a_context->CSSetUnorderedAccessViews(0u, 1u, initUav, nullptr);
 			a_context->Dispatch(kWaveResolution / 8u, kWaveResolution / 8u, kWaveCascades);
-			a_context->CSSetUnorderedAccessViews(0u, 2u, nullUavs, nullptr);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, nullUavs, nullptr);
 			_waveSpectrumDirty = false;
 		}
 
-		// 1. Time-evolve complex Fourier spectra (8 real fields packed into 2 RGBA16F arrays).
+		// 1. Time-evolve complex Fourier spectra (3 real displacement fields Z, Dx, Dy packed into 1 RGBA16F array).
 		{
-			ID3D11ShaderResourceView* srvs[2]{ _waveH0.srv.get(), nullptr };
-			ID3D11UnorderedAccessView* uavs[2]{ _waveSpecA.uav.get(), _waveSpecB.uav.get() };
+			ID3D11ShaderResourceView* srvs[1]{ _waveH0.srv.get() };
+			ID3D11UnorderedAccessView* uavs[1]{ _waveSpec.uav.get() };
 			a_context->CSSetShader(_waveUpdateCS.get(), nullptr, 0u);
-			a_context->CSSetShaderResources(0u, 2u, srvs);
-			a_context->CSSetUnorderedAccessViews(0u, 2u, uavs, nullptr);
+			a_context->CSSetShaderResources(0u, 1u, srvs);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, uavs, nullptr);
 			a_context->Dispatch(kWaveResolution / 8u, kWaveResolution / 8u, kWaveCascades);
-			a_context->CSSetUnorderedAccessViews(0u, 2u, nullUavs, nullptr);
-			a_context->CSSetShaderResources(0u, 2u, nullSrvs);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, nullUavs, nullptr);
+			a_context->CSSetShaderResources(0u, 1u, nullSrvs);
 		}
 
-		// 2. Horizontal 128-point radix-2 IFFT in groupshared memory.
+		// 2. Horizontal 512-point radix-2 IFFT in 16 KB groupshared memory (fp32).
 		{
-			ID3D11ShaderResourceView* srvs[2]{ _waveSpecA.srv.get(), _waveSpecB.srv.get() };
-			ID3D11UnorderedAccessView* uavs[2]{ _wavePingA.uav.get(), _wavePingB.uav.get() };
+			ID3D11ShaderResourceView* srvs[1]{ _waveSpec.srv.get() };
+			ID3D11UnorderedAccessView* uavs[1]{ _wavePing.uav.get() };
 			a_context->CSSetShader(_waveIfftHCS.get(), nullptr, 0u);
-			a_context->CSSetShaderResources(0u, 2u, srvs);
-			a_context->CSSetUnorderedAccessViews(0u, 2u, uavs, nullptr);
+			a_context->CSSetShaderResources(0u, 1u, srvs);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, uavs, nullptr);
 			a_context->Dispatch(1u, kWaveResolution, kWaveCascades);
-			a_context->CSSetUnorderedAccessViews(0u, 2u, nullUavs, nullptr);
-			a_context->CSSetShaderResources(0u, 2u, nullSrvs);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, nullUavs, nullptr);
+			a_context->CSSetShaderResources(0u, 1u, nullSrvs);
 		}
 
-		// 3. Vertical 128-point radix-2 IFFT -> spatial fields in SpecA/SpecB.
+		// 3. Vertical 512-point radix-2 IFFT -> spatial (Z, Dx, Dy) fields in _waveSpec.
 		{
-			ID3D11ShaderResourceView* srvs[2]{ _wavePingA.srv.get(), _wavePingB.srv.get() };
-			ID3D11UnorderedAccessView* uavs[2]{ _waveSpecA.uav.get(), _waveSpecB.uav.get() };
+			ID3D11ShaderResourceView* srvs[1]{ _wavePing.srv.get() };
+			ID3D11UnorderedAccessView* uavs[1]{ _waveSpec.uav.get() };
 			a_context->CSSetShader(_waveIfftVCS.get(), nullptr, 0u);
-			a_context->CSSetShaderResources(0u, 2u, srvs);
-			a_context->CSSetUnorderedAccessViews(0u, 2u, uavs, nullptr);
+			a_context->CSSetShaderResources(0u, 1u, srvs);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, uavs, nullptr);
 			a_context->Dispatch(kWaveResolution, 1u, kWaveCascades);
-			a_context->CSSetUnorderedAccessViews(0u, 2u, nullUavs, nullptr);
-			a_context->CSSetShaderResources(0u, 2u, nullSrvs);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, nullUavs, nullptr);
+			a_context->CSSetShaderResources(0u, 1u, nullSrvs);
 		}
 
-		// 4. Assemble Displacement (Dx, Dy, Dz, J) and Derivatives (slopeX, slopeY, divH, J) + mipmaps.
+		// 4. Assemble coupled Displacement (Dx, Dy, Z, J) and M_FFTOcean_Normal 4-tap finite-difference Derivatives + mipmaps.
 		{
-			ID3D11ShaderResourceView* srvs[2]{ _waveSpecA.srv.get(), _waveSpecB.srv.get() };
+			ID3D11ShaderResourceView* srvs[1]{ _waveSpec.srv.get() };
 			ID3D11UnorderedAccessView* uavs[2]{ _waveDisplacement.uav.get(), _waveDerivatives.uav.get() };
 			a_context->CSSetShader(_waveAssembleCS.get(), nullptr, 0u);
-			a_context->CSSetShaderResources(0u, 2u, srvs);
+			a_context->CSSetShaderResources(0u, 1u, srvs);
 			a_context->CSSetUnorderedAccessViews(0u, 2u, uavs, nullptr);
 			a_context->Dispatch(kWaveResolution / 8u, kWaveResolution / 8u, kWaveCascades);
 			a_context->CSSetUnorderedAccessViews(0u, 2u, nullUavs, nullptr);
-			a_context->CSSetShaderResources(0u, 2u, nullSrvs);
+			a_context->CSSetShaderResources(0u, 1u, nullSrvs);
 		}
 
 		// 5. Stage W3.1: Persistent 3-cascade whitecap & bubble foam accumulation (Ping-Pong FoamA <-> FoamB).
@@ -740,13 +755,16 @@ namespace cs::features
 	void WaterEffects::Prepass()
 	{
 		if (auto* context = GetImmediateContext()) {
-			auto* srv = CanBind() ? _causticsSrv.get() : nullptr;
-			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterCausticsSlot.first, 1, &srv);
-
-			const bool needWaves = CanBind() && (_settings.dynamicWaves || _settings.waterFlow || _settings.oceanDisplacement || _settings.waterFoam);
+			const bool needWaves = CanBind() && (_settings.dynamicWaves || _settings.waterFlow || _settings.oceanDisplacement || _settings.waterFoam || _settings.shorelineWaves);
 			if (needWaves) {
 				UpdateWaves(context);
+			} else if (CanBind() && _settings.physicalCaustics) {
+				EnsureW3AssetResources(GetDevice());
 			}
+			const bool useEwCaustics = CanBind() && _settings.physicalCaustics && _causticsEWReady.load(std::memory_order_acquire) && _causticsEWSrv;
+			auto* causticsSrv = CanBind() ? (useEwCaustics ? _causticsEWSrv.get() : _causticsSrv.get()) : nullptr;
+			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterCausticsSlot.first, 1, &causticsSrv);
+
 			const bool wavesLive = needWaves && _waveResourcesReady.load(std::memory_order_acquire);
 			ID3D11ShaderResourceView* waveSrvs[2]{
 				wavesLive ? _waveDisplacement.srv.get() : nullptr,
@@ -764,11 +782,13 @@ namespace cs::features
 			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterSurfaceAssetsSlot.first, 4, assetSrvs);
 
 			const bool foamLive = wavesLive && _settings.waterFoam && _waveFoam[_waveFoamIndex].srv;
-			ID3D11ShaderResourceView* foamSrvs[2]{
+			const bool cnoidalLive = wavesLive && _settings.shorelineWaves && _cnoidalLutReady.load(std::memory_order_acquire) && _cnoidalLutSrv;
+			ID3D11ShaderResourceView* foamSrvs[3]{
 				foamLive ? _waveFoam[_waveFoamIndex].srv.get() : nullptr,
-				(foamLive && _foamTileReady.load(std::memory_order_acquire)) ? _foamTileSrv.get() : nullptr
+				(foamLive && _foamTileReady.load(std::memory_order_acquire)) ? _foamTileSrv.get() : nullptr,
+				cnoidalLive ? _cnoidalLutSrv.get() : nullptr
 			};
-			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterFoamSlot.first, 2, foamSrvs);
+			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterFoamSlot.first, 3, foamSrvs);
 		}
 	}
 
@@ -779,6 +799,201 @@ namespace cs::features
 		ID3D11SamplerState* sampler = _causticsSampler.get();
 		cs::engine::BindInjectionSamplers(a_context, cs::render::kWaterCausticsSamplerSlot.first, 1, &sampler);
 		_binds.fetch_add(1, std::memory_order_relaxed);
+	}
+
+	void WaterEffects::BindWaterSelfDepth(ID3D11DeviceContext* a_context)
+	{
+		auto* device = GetDevice();
+		if (!a_context || !device)
+			return;
+
+		ID3D11RenderTargetView* rts[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+		ID3D11DepthStencilView* engineDsv = nullptr;
+		a_context->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rts, &engineDsv);
+		auto releaseRts = [&] {
+			for (auto* rt : rts)
+				if (rt)
+					rt->Release();
+			if (engineDsv)
+				engineDsv->Release();
+		};
+		auto* mainDepthTex = cs::engine::GetDepthStencilTexture(RE::BSGraphics::DepthStencilTargetID::kMain);
+		if (!engineDsv || !mainDepthTex) {
+			static bool s_loggedNoDsv = false;
+			if (!s_loggedNoDsv) {
+				s_loggedNoDsv = true;
+				L->info("WaterEffects/SelfDepth: skipped (engineDsv={}, mainDepthTex={}).",
+					static_cast<const void*>(engineDsv), static_cast<const void*>(mainDepthTex));
+			}
+			releaseRts();
+			return;
+		}
+
+		winrt::com_ptr<ID3D11Resource> depthRes;
+		engineDsv->GetResource(depthRes.put());
+		const auto engineDepthTex = depthRes.try_as<ID3D11Texture2D>();
+		if (!engineDepthTex) {
+			releaseRts();
+			return;
+		}
+
+		D3D11_TEXTURE2D_DESC depthDesc{};
+		engineDepthTex->GetDesc(&depthDesc);
+		D3D11_DEPTH_STENCIL_VIEW_DESC dsvDesc{};
+		engineDsv->GetDesc(&dsvDesc);
+
+		// Match the primary world scene depth texture directly (works identically under native & DLSS/FSR
+		// dynamic resolution while rejecting cubemap/reflection depth targets).
+		if (engineDepthTex.get() != mainDepthTex || depthDesc.ArraySize != 1u || depthDesc.SampleDesc.Count != 1u) {
+			static bool s_loggedOtherDsv = false;
+			if (!s_loggedOtherDsv) {
+				s_loggedOtherDsv = true;
+				L->info("WaterEffects/SelfDepth: skipping non-main DSV {}x{} (array={}, samples={}, fmt={}).",
+					depthDesc.Width, depthDesc.Height, depthDesc.ArraySize, depthDesc.SampleDesc.Count,
+					static_cast<unsigned>(depthDesc.Format));
+			}
+			releaseRts();
+			return;
+		}
+
+		if (!_waterDepthDsv || _waterDepthWidth != depthDesc.Width || _waterDepthHeight != depthDesc.Height ||
+			_waterDepthFormat != static_cast<std::uint32_t>(depthDesc.Format)) {
+			_waterDepthDsv = nullptr;
+			_waterDepthTex = nullptr;
+			D3D11_TEXTURE2D_DESC copyDesc{};
+			copyDesc.Width = depthDesc.Width;
+			copyDesc.Height = depthDesc.Height;
+			copyDesc.MipLevels = 1u;
+			copyDesc.ArraySize = 1u;
+			copyDesc.Format = depthDesc.Format;
+			copyDesc.SampleDesc = depthDesc.SampleDesc;
+			copyDesc.Usage = D3D11_USAGE_DEFAULT;
+			copyDesc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+			if (FAILED(device->CreateTexture2D(&copyDesc, nullptr, _waterDepthTex.put()))) {
+				releaseRts();
+				return;
+			}
+			D3D11_DEPTH_STENCIL_VIEW_DESC writableDsv{};
+			writableDsv.Format = dsvDesc.Format;
+			writableDsv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+			writableDsv.Flags = 0u;
+			writableDsv.Texture2D.MipSlice = 0u;
+			if (FAILED(device->CreateDepthStencilView(_waterDepthTex.get(), &writableDsv, _waterDepthDsv.put()))) {
+				_waterDepthTex = nullptr;
+				releaseRts();
+				return;
+			}
+			_waterDepthWidth = depthDesc.Width;
+			_waterDepthHeight = depthDesc.Height;
+			_waterDepthFormat = static_cast<std::uint32_t>(depthDesc.Format);
+			_waterDepthCopiedFrame = UINT32_MAX;
+			cs::render::annotation::SetName(_waterDepthTex.get(), "WaterEffects/SelfDepth.Texture");
+			cs::render::annotation::SetName(_waterDepthDsv.get(), "WaterEffects/SelfDepth.DSV");
+			L->info("WaterEffects: created {}x{} private water self-depth Z-buffer (texFmt={}, dsvFmt={}).",
+				depthDesc.Width, depthDesc.Height, static_cast<unsigned>(depthDesc.Format), static_cast<unsigned>(dsvDesc.Format));
+		}
+
+		ID3D11DepthStencilState* engineDss = nullptr;
+		UINT stencilRef = 0u;
+		a_context->OMGetDepthStencilState(&engineDss, &stencilRef);
+
+		ID3D11DepthStencilState* writeDss = engineDss;
+		if (engineDss) {
+			auto& cached = _waterDepthDssCache[engineDss];
+			if (!cached) {
+				D3D11_DEPTH_STENCIL_DESC dssDesc{};
+				engineDss->GetDesc(&dssDesc);
+				static bool s_loggedDss = false;
+				if (!s_loggedDss) {
+					s_loggedDss = true;
+					L->info("WaterEffects/SelfDepth: engineDsvFlags={:#x}, DepthEnable={}, DepthWriteMask={}, DepthFunc={}, StencilEnable={}, StencilRef={}, FF(func={},pass={}), BF(func={},pass={}).",
+						dsvDesc.Flags, static_cast<unsigned>(dssDesc.DepthEnable), static_cast<unsigned>(dssDesc.DepthWriteMask),
+						static_cast<unsigned>(dssDesc.DepthFunc), static_cast<unsigned>(dssDesc.StencilEnable), stencilRef,
+						static_cast<unsigned>(dssDesc.FrontFace.StencilFunc), static_cast<unsigned>(dssDesc.FrontFace.StencilPassOp),
+						static_cast<unsigned>(dssDesc.BackFace.StencilFunc), static_cast<unsigned>(dssDesc.BackFace.StencilPassOp));
+				}
+				dssDesc.DepthEnable = TRUE;
+				dssDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+				dssDesc.DepthFunc = D3D11_COMPARISON_LESS;
+				// Bethesda's stock BSWater SURFACE DSS uses StencilFunc=NOT_EQUAL(ref=1, rMask=1) +
+				// StencilPassOp=REPLACE(wMask=0xFF) as a first-draw-wins lock for flat read-only-depth water.
+				// Under 3D wave displacement, whichever triangle rasterizes first (even a farther back-slope
+				// or farther background sub-patch) writes stencil=1 and kills closer wave crests before the
+				// hardware Z-test can overwrite them. Keep engine stencil reads (preserving prepass masks
+				// such as RenderBatches(4)[3] bit 0) while disabling water self-writes so the writable
+				// private Z-buffer strictly resolves overlapping 3D waves and coplanar cells by nearest Z.
+				dssDesc.StencilWriteMask = 0u;
+				dssDesc.FrontFace.StencilFailOp = D3D11_STENCIL_OP_KEEP;
+				dssDesc.FrontFace.StencilDepthFailOp = D3D11_STENCIL_OP_KEEP;
+				dssDesc.FrontFace.StencilPassOp = D3D11_STENCIL_OP_KEEP;
+				dssDesc.BackFace.StencilFailOp = D3D11_STENCIL_OP_KEEP;
+				dssDesc.BackFace.StencilDepthFailOp = D3D11_STENCIL_OP_KEEP;
+				dssDesc.BackFace.StencilPassOp = D3D11_STENCIL_OP_KEEP;
+				if (SUCCEEDED(device->CreateDepthStencilState(&dssDesc, cached.put()))) {
+					cs::render::annotation::SetName(cached.get(), "WaterEffects/SelfDepth.DSS");
+				}
+			}
+			if (cached)
+				writeDss = cached.get();
+		}
+
+		cs::engine::CaptureShaderInjectionRenderTargets(a_context);
+		cs::engine::CaptureShaderInjectionDepthStencilState(a_context);
+
+		const std::uint32_t frameNum = cs::engine::GetFrameCount();
+		if (_waterDepthCopiedFrame != frameNum) {
+			// Detach engineDsv cleanly before CopyResource so there is zero D3D11 OM/Copy hazard.
+			a_context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rts, nullptr);
+			a_context->CopyResource(_waterDepthTex.get(), engineDepthTex.get());
+			_waterDepthCopiedFrame = frameNum;
+		}
+		a_context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rts, _waterDepthDsv.get());
+		a_context->OMSetDepthStencilState(writeDss, stencilRef);
+
+		if (engineDss)
+			engineDss->Release();
+		releaseRts();
+	}
+
+	void WaterEffects::BindWaterNoCull(ID3D11DeviceContext* a_context)
+	{
+		auto* device = GetDevice();
+		if (!a_context || !device)
+			return;
+
+		// Match UE 5.7 EasyWaterscape M_EasyWaterscape_Master_01 ("TwoSided": true) so steep 3D wave
+		// crest-straddling triangles viewed at grazing angles are never back-face culled into silhouette holes;
+		// paired with BindWaterSelfDepth's writable Z-buffer so front slopes strictly occlude back slopes.
+		ID3D11RasterizerState* engineRs = nullptr;
+		a_context->RSGetState(&engineRs);
+		auto& cached = _waterNoCullRsCache[engineRs];
+		if (!cached) {
+			D3D11_RASTERIZER_DESC rsDesc{};
+			if (engineRs) {
+				engineRs->GetDesc(&rsDesc);
+			} else {
+				rsDesc.FillMode = D3D11_FILL_SOLID;
+				rsDesc.CullMode = D3D11_CULL_BACK;
+				rsDesc.DepthClipEnable = TRUE;
+			}
+			static bool s_loggedRs = false;
+			if (!s_loggedRs) {
+				s_loggedRs = true;
+				L->info("WaterEffects/Tess: engine RS CullMode={}, FillMode={}, FrontCCW={} -> binding D3D11_CULL_NONE (UE5.7 TwoSided).",
+					static_cast<unsigned>(rsDesc.CullMode), static_cast<unsigned>(rsDesc.FillMode),
+					static_cast<unsigned>(rsDesc.FrontCounterClockwise));
+			}
+			rsDesc.CullMode = D3D11_CULL_NONE;
+			if (SUCCEEDED(device->CreateRasterizerState(&rsDesc, cached.put()))) {
+				cs::render::annotation::SetName(cached.get(), "WaterEffects/TwoSided.RS");
+			}
+		}
+		if (cached) {
+			cs::engine::CaptureShaderInjectionRasterizerState(a_context);
+			a_context->RSSetState(cached.get());
+		}
+		if (engineRs)
+			engineRs->Release();
 	}
 
 	void WaterEffects::BindWaterTessellation(ID3D11DeviceContext* a_context)
@@ -798,6 +1013,21 @@ namespace cs::features
 		if (!vertexDefines)
 			return;
 
+		// Stage W3A: Enable pixel-exact 3D wave self-occlusion on above-water SURFACE & LOD draws
+		// via private writable Z-buffer copy, leaving FO4's read-only scene depth (texture7) untouched.
+		const bool isSurfaceOrLodPass =
+			!vertexDefines->contains("STENCIL") &&
+			!vertexDefines->contains("STENCIL_DISPLACEMENT") &&
+			!vertexDefines->contains("FOG") &&
+			!vertexDefines->contains("SPECULAR") &&
+			!vertexDefines->contains("UNDERWATER") &&
+			!vertexDefines->contains("INTERIOR") &&
+			!vertexDefines->contains("VERTEX_ALPHA_DEPTH") &&
+			!(vertexDefines->contains("SSLR") && !vertexDefines->contains("REFLECTIONS"));
+		if (isSurfaceOrLodPass) {
+			BindWaterSelfDepth(a_context);
+		}
+
 		// Skip far LOD meshes, fog overlay, interior pools, and vertex-alpha shallow puddles.
 		if (vertexDefines->contains("LOD") || vertexDefines->contains("FOG") ||
 			vertexDefines->contains("INTERIOR") || vertexDefines->contains("VERTEX_ALPHA_DEPTH")) {
@@ -805,14 +1035,24 @@ namespace cs::features
 		}
 
 		auto& entry = _tessellationCache[vertexId];
-		if (!entry.hull && !entry.failed) {
+		if (!entry.hullFirst && !entry.failed) {
 			auto* device = GetDevice();
 			if (!device)
 				return;
 
-			auto buildStageDefines = [&](const char* a_stageMacro, const char* a_bsWaterMacro) {
+			auto buildVertexDefines = [&]() {
 				cs::util::ShaderDefines defs;
-				defs.reserve(vertexDefines->size() + 2);
+				defs.reserve(vertexDefines->size() + 1);
+				for (const auto& [name, value] : *vertexDefines) {
+					defs.emplace_back(name.c_str(), value.c_str());
+				}
+				defs.emplace_back("BSWATER_SUBPATCH_INSTANCING", "1");
+				return defs;
+			};
+
+			auto buildStageDefines = [&](const char* a_stageMacro, const char* a_bsWaterMacro, bool a_subPatch, const char* a_idOffset) {
+				cs::util::ShaderDefines defs;
+				defs.reserve(vertexDefines->size() + 4);
 				for (const auto& [name, value] : *vertexDefines) {
 					if (name == "VSHADER" || name == "BSWATER_VERTEX_SHADER")
 						continue;
@@ -820,53 +1060,77 @@ namespace cs::features
 				}
 				defs.emplace_back(a_stageMacro, "1");
 				defs.emplace_back(a_bsWaterMacro, "1");
+				if (a_subPatch) {
+					defs.emplace_back("BSWATER_SUBPATCH_INSTANCING", "1");
+					defs.emplace_back("SUBPATCH_ID_OFFSET", a_idOffset);
+				}
 				return defs;
 			};
 
-			std::string hsError;
+			std::string vsError;
+			std::string hs0Error;
+			std::string hs1Error;
 			std::string dsError;
-			const auto hsDefs = buildStageDefines("HSHADER", "BSWATER_HULL_SHADER");
-			const auto dsDefs = buildStageDefines("DSHADER", "BSWATER_DOMAIN_SHADER");
-			const auto hsBlob = cs::util::CompileShaderToBlob(kWaterShaderPath, hsDefs, "hs_5_0", "HS_Main", &hsError);
+			const auto vsDefs = buildVertexDefines();
+			const auto hs0Defs = buildStageDefines("HSHADER", "BSWATER_HULL_SHADER", true, "0");
+			const auto hs1Defs = buildStageDefines("HSHADER", "BSWATER_HULL_SHADER", true, "1");
+			const auto dsDefs = buildStageDefines("DSHADER", "BSWATER_DOMAIN_SHADER", false, "0");
+			const auto vsBlob = cs::util::CompileShaderToBlob(kWaterShaderPath, vsDefs, "vs_5_0", "main", &vsError);
+			const auto hs0Blob = cs::util::CompileShaderToBlob(kWaterShaderPath, hs0Defs, "hs_5_0", "HS_Main", &hs0Error);
+			const auto hs1Blob = cs::util::CompileShaderToBlob(kWaterShaderPath, hs1Defs, "hs_5_0", "HS_Main", &hs1Error);
 			const auto dsBlob = cs::util::CompileShaderToBlob(kWaterShaderPath, dsDefs, "ds_5_0", "DS_Main", &dsError);
-			if (!hsBlob || !dsBlob) {
+			if (!vsBlob || !hs0Blob || !hs1Blob || !dsBlob) {
 				L->warn(
-					"WaterEffects: HS/DS tessellation compile failed for Water VS 0x{:08X}: HS='{}' DS='{}'",
-					vertexId, hsError, dsError);
+					"WaterEffects: 4x4 sub-patch tessellation compile failed for Water VS 0x{:08X}: VS='{}' HS0='{}' HS1='{}' DS='{}'",
+					vertexId, vsError, hs0Error, hs1Error, dsError);
 				entry.failed = true;
 				return;
 			}
 
 			cs::engine::ScopedNativeShaderObservationBypass bypassObservation;
-			const HRESULT hsHr = device->CreateHullShader(
-				hsBlob->GetBufferPointer(), hsBlob->GetBufferSize(), nullptr, entry.hull.put());
+			const HRESULT vsHr = device->CreateVertexShader(
+				vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, entry.subPatchVertex.put());
+			const HRESULT hs0Hr = device->CreateHullShader(
+				hs0Blob->GetBufferPointer(), hs0Blob->GetBufferSize(), nullptr, entry.hullFirst.put());
+			const HRESULT hs1Hr = device->CreateHullShader(
+				hs1Blob->GetBufferPointer(), hs1Blob->GetBufferSize(), nullptr, entry.hullRest.put());
 			const HRESULT dsHr = device->CreateDomainShader(
 				dsBlob->GetBufferPointer(), dsBlob->GetBufferSize(), nullptr, entry.domain.put());
-			if (FAILED(hsHr) || FAILED(dsHr) || !entry.hull || !entry.domain) {
+			if (FAILED(vsHr) || FAILED(hs0Hr) || FAILED(hs1Hr) || FAILED(dsHr) ||
+				!entry.subPatchVertex || !entry.hullFirst || !entry.hullRest || !entry.domain) {
 				L->warn(
-					"WaterEffects: CreateHullShader/CreateDomainShader failed for Water VS 0x{:08X} (hr={:#x}/{:#x})",
-					vertexId, static_cast<unsigned>(hsHr), static_cast<unsigned>(dsHr));
-				entry.hull = nullptr;
+					"WaterEffects: CreateVertex/Hull/DomainShader failed for Water VS 0x{:08X} (hr={:#x}/{:#x}/{:#x}/{:#x})",
+					vertexId, static_cast<unsigned>(vsHr), static_cast<unsigned>(hs0Hr),
+					static_cast<unsigned>(hs1Hr), static_cast<unsigned>(dsHr));
+				entry.subPatchVertex = nullptr;
+				entry.hullFirst = nullptr;
+				entry.hullRest = nullptr;
 				entry.domain = nullptr;
 				entry.failed = true;
 				return;
 			}
 
-			cs::render::annotation::SetName(entry.hull.get(), std::format("WaterEffects/Tess_{:08X}.HS", vertexId));
+			cs::render::annotation::SetName(entry.subPatchVertex.get(), std::format("WaterEffects/TessSub_{:08X}.VS", vertexId));
+			cs::render::annotation::SetName(entry.hullFirst.get(), std::format("WaterEffects/TessSub0_{:08X}.HS", vertexId));
+			cs::render::annotation::SetName(entry.hullRest.get(), std::format("WaterEffects/TessSub1_{:08X}.HS", vertexId));
 			cs::render::annotation::SetName(entry.domain.get(), std::format("WaterEffects/Tess_{:08X}.DS", vertexId));
-			L->info("WaterEffects: compiled hardware tessellation HS/DS for Water VS 0x{:08X}.", vertexId);
+			L->info("WaterEffects: compiled 4x4 sub-patch hardware tessellation VS/HS/DS for Water VS 0x{:08X}.", vertexId);
 		}
 
-		if (entry.failed || !entry.hull || !entry.domain)
+		if (entry.failed || !entry.subPatchVertex || !entry.hullFirst || !entry.hullRest || !entry.domain)
 			return;
 
 		if (!cs::engine::BindInjectionTessellation(
 				a_context,
-				entry.hull.get(),
+				entry.hullFirst.get(),
 				entry.domain.get(),
-				D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST)) {
+				D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST,
+				entry.subPatchVertex.get(),
+				entry.hullRest.get(),
+				kSubPatchInstances)) {
 			return;
 		}
+		BindWaterNoCull(a_context);
 
 		// Forward engine PerFrame (b12) from VS and CS substrate CBs (b4..b7) from PS to HS & DS.
 		ID3D11Buffer* vsPerFrame = nullptr;
@@ -888,10 +1152,12 @@ namespace cs::features
 		ID3D11ShaderResourceView* depthSrv = cs::render::GetCanonicalSceneDepthSRV();
 		ID3D11ShaderResourceView* dispSrv = _waveDisplacement.srv.get();
 		ID3D11ShaderResourceView* voronoiSrv = _surfaceAssetsReady.load(std::memory_order_acquire) ? _voronoiLutSrv.get() : nullptr;
+		ID3D11ShaderResourceView* cnoidalSrv = (_settings.shorelineWaves && _cnoidalLutReady.load(std::memory_order_acquire)) ? _cnoidalLutSrv.get() : nullptr;
 		ID3D11SamplerState* wrapSampler = _causticsSampler.get();
 		a_context->DSSetShaderResources(cs::render::kCanonicalDepthSlot, 1u, &depthSrv);
 		a_context->DSSetShaderResources(cs::render::kWaterWaveSlot.first, 1u, &dispSrv);
 		a_context->DSSetShaderResources(cs::render::kWaterSurfaceAssetsSlot.first + 1u, 1u, &voronoiSrv);
+		a_context->DSSetShaderResources(cs::render::kWaterFoamSlot.first + 2u, 1u, &cnoidalSrv);
 		a_context->DSSetSamplers(0u, 1u, &wrapSampler);
 	}
 
@@ -920,6 +1186,18 @@ namespace cs::features
 		}
 		if (a_fo4.EnabledWaterEffects && _foamTileReady.load(std::memory_order_acquire)) {
 			flags |= we::kFlagFoamTileReady;
+		}
+		if (a_fo4.EnabledWaterEffects && _settings.shorelineWaves && _waveResourcesReady.load(std::memory_order_acquire)) {
+			flags |= we::kFlagShorelineWaves;
+		}
+		if (a_fo4.EnabledWaterEffects && _cnoidalLutReady.load(std::memory_order_acquire)) {
+			flags |= we::kFlagCnoidalLutReady;
+		}
+		if (a_fo4.EnabledWaterEffects && _settings.physicalCaustics) {
+			flags |= we::kFlagPhysicalCaustics;
+		}
+		if (a_fo4.EnabledWaterEffects && _causticsEWReady.load(std::memory_order_acquire)) {
+			flags |= we::kFlagCausticsEWReady;
 		}
 		a_fo4.WaterEffectsFlags = flags;
 	}

@@ -317,6 +317,8 @@ namespace
 			ABI(FO4SharedDataCB, WeatherWindState), ABI(FO4SharedDataCB, WeatherWetnessState),
 			ABI(FO4SharedDataCB, WaterNormalMipBias), ABI(FO4SharedDataCB, ShaderFixesFlags),
 			ABI(FO4SharedDataCB, EnabledGrassCollision), ABI(FO4SharedDataCB, WaterEffectsFlags),
+			ABI(FO4SharedDataCB, WaterCellOceanMask), ABI(FO4SharedDataCB, WaterCameraSubmersionM),
+			ABI(FO4SharedDataCB, WaterOpenSeaFetch), ABI(FO4SharedDataCB, WaterReserved1),
 			ABI(FO4SharedDataCB, EnabledDynamicCubemaps), ABI(FO4SharedDataCB, EnabledWaterEffects),
 			ABI(FO4SharedDataCB, EnabledTerrainVariation), ABI(FO4SharedDataCB, EnabledSkylighting),
 			ABI(FO4SharedDataCB, EnabledScreenSpaceGI), ABI(FO4SharedDataCB, EnabledUnifiedWater),

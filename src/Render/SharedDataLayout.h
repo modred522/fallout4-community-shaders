@@ -160,12 +160,23 @@ namespace cs::render
 		std::uint32_t ShaderFixesFlags = 0;
 		std::uint32_t EnabledGrassCollision = 0;
 		std::uint32_t WaterEffectsFlags = 0;
+		// W3.2-W3.4: 25-bit ocean mask for the 5x5 SharedData::WaterData grid (1 = open ocean WATR), signed
+		// camera submersion depth below the active water plane (meters; > 0 underwater, < 0 above water),
+		// and physical 5x5 terrain open-sea fetch exposure [0..1] (0 = land-enclosed river like Charles River, 1 = open sea).
+		std::uint32_t WaterCellOceanMask = 0;
+		float WaterCameraSubmersionM = -100.0f;
+		float WaterOpenSeaFetch = 1.0f;
+		std::uint32_t WaterReserved1 = 0;
 	};
-	static_assert(sizeof(FO4SharedDataCB) == 912);
+	static_assert(sizeof(FO4SharedDataCB) == 928);
 	static_assert(offsetof(FO4SharedDataCB, WaterNormalMipBias) == 896);
 	static_assert(offsetof(FO4SharedDataCB, ShaderFixesFlags) == 900);
 	static_assert(offsetof(FO4SharedDataCB, EnabledGrassCollision) == 904);
 	static_assert(offsetof(FO4SharedDataCB, WaterEffectsFlags) == 908);
+	static_assert(offsetof(FO4SharedDataCB, WaterCellOceanMask) == 912);
+	static_assert(offsetof(FO4SharedDataCB, WaterCameraSubmersionM) == 916);
+	static_assert(offsetof(FO4SharedDataCB, WaterOpenSeaFetch) == 920);
+	static_assert(offsetof(FO4SharedDataCB, WaterReserved1) == 924);
 	static_assert(offsetof(FO4SharedDataCB, AtmosphereData) == 384);
 	static_assert(offsetof(FO4SharedDataCB, WeatherLightningPos) == 832);
 	static_assert(offsetof(FO4SharedDataCB, WeatherLightningLight) == 848);

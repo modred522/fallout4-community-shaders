@@ -7,6 +7,9 @@
 // FO4: directional lighting leaves s14 free for the upstream sampler.
 SamplerState SampColorSampler : register(s14);
 #	include "WaterEffects/WaterCaustics.hlsli"
+#	ifdef FO4CS_SUBSTRATE
+#		include "FO4/WaterEffects/PhysicalCaustics.hlsli"
+#	endif
 #endif
 
 namespace WaterEffects
@@ -25,7 +28,14 @@ namespace WaterEffects
 			return 1.0.xxx;
 		// FO4: b4 supplies camera-relative coordinates, not the native draw anchor.
 		float3 position = FrameBuffer::ViewToWorld(viewPosition);
-		return ComputeCaustics(SharedData::GetWaterData(position), position, pixelPos);
+		float4 waterData = SharedData::GetWaterData(position);
+#	ifdef FO4CS_SUBSTRATE
+		[branch] if (PhysicalCaustics::IsEnabled())
+		{
+			return PhysicalCaustics::Compute(waterData, position, pixelPos);
+		}
+#	endif
+		return ComputeCaustics(waterData, position, pixelPos);
 	}
 #else
 	// FO4: composite s14 belongs to scene colour; sample the isolated debug result.

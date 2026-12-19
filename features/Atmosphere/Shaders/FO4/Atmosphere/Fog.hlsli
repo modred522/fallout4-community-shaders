@@ -253,11 +253,87 @@ namespace Atmosphere
 		a_authored = lerp(a_authored, sky, share);
 	}
 
+	// Stage W3.4: Physical underwater volume scattering & waterline meniscus (PPM_EasyWaterscapeUnderwater),
+	// sharing the single Atmosphere physical sun/moon/sky lighting model so underwater scenes never stack air fog
+	// on top of water fog and remain naturally dark at night (strictly active when PhysicalWater is enabled).
+	bool TryApplyPhysicalUnderwater(float3 a_color, float3 a_offset, out float3 a_outUnderwater, out float a_underwaterMask)
+	{
+		a_outUnderwater = a_color;
+		a_underwaterMask = 0.0;
+		if ((FO4SharedData::WaterEffectsFlags & 1u) == 0u || SharedData::InInterior || FO4SharedData::WaterCameraSubmersionM <= -0.30)
+			return false;
+
+		const float4 wData = SharedData::GetWaterData(a_offset);
+		if (wData.w <= -1.0e6)
+			return false;
+
+		const float kUnitsToM = 0.0142857;
+		const float camSubM = FO4SharedData::WaterCameraSubmersionM;
+		const float pixSubM = (wData.w - a_offset.z) * kUnitsToM;
+		// Smooth waterline meniscus (~25 cm transition band matching PPM_EasyWaterscapeUnderwater) avoids hard horizon cuts.
+		const float camMask = smoothstep(-0.22, 0.12, camSubM);
+		const float pixMask = smoothstep(-0.14, 0.14, pixSubM);
+		a_underwaterMask = camMask * pixMask;
+		if (a_underwaterMask <= 1e-4)
+			return false;
+
+		const float distM = sqrt(dot(a_offset, a_offset)) * kUnitsToM;
+		const float3 viewDir = distM > 1e-4 ? (a_offset * (kUnitsToM / distM)) : float3(0.0, 0.0, -1.0);
+
+		// Determine open-ocean vs inland river/creek clarity from the 5x5 WaterCellOceanMask bitfield.
+		const float2 absPos = a_offset.xy + FrameBuffer::CameraPosAdjust.xy;
+		const int2 cellInt = int2(floor(absPos / 4096.0) - floor(FrameBuffer::CameraPosAdjust.xy / 4096.0)) + 2;
+		bool isOcean = false;
+		if (cellInt.x >= 0 && cellInt.x < 5 && cellInt.y >= 0 && cellInt.y < 5) {
+			isOcean = (FO4SharedData::WaterCellOceanMask & (1u << uint(cellInt.x + cellInt.y * 5))) != 0u;
+		}
+
+		// Gather physical sun/moon/sky irradiance directly from the active Atmosphere frame (zero self-illumination).
+		const Params p = Current();
+		const Frame f = CurrentFrame();
+		const float r = CameraRadius(p);
+		const float3 sunDir = normalize(f.skySun + float3(0.0, 0.0, 1e-5));
+		const float3 moonDir = normalize(f.moonDirection + float3(0.0, 0.0, 1e-5));
+		const float sunDeck = DeckShadow(f, f.cameraZ, f.deckSun.x);
+		const float moonDeck = DeckShadow(f, f.cameraZ, f.deckMoon.x);
+		const float3 sunIrrad = (sunDir.z > -0.02) ? (f.sunIlluminance * SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, sunDir.z) * sunDeck) : 0.0;
+		const float3 moonIrrad = (moonDir.z > 0.0) ? (f.moonIlluminance * SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, moonDir.z) * moonDeck) : 0.0;
+		const float3 clearSkyIrrad = 12.5663706 * AtmosphereAmbient.Load(int3(10, 0, 0)).rgb / max(f.skyRadianceScale, 3.14159265);
+		const float3 deckSkyIrrad = AtmosphereAmbient.Load(int3(5, 0, 0)).rgb;
+		const float3 skyIrrad = lerp(clearSkyIrrad, deckSkyIrrad, DeckShareAt(f)) + f.airglow;
+
+		// PPM_EasyWaterscapeUnderwater: sun-facing turquoise forward-scatter glow vs away deep blue + depth darkening.
+		const float sunAlign = pow(saturate(dot(viewDir, sunDir) * 0.5 + 0.5), 6.0);
+		const float depthDarken = exp(-max(camSubM, 0.0) * 0.055);
+		const float3 oceanAwayAlbedo = float3(0.014, 0.115, 0.195);
+		const float3 oceanSunAlbedo = float3(0.085, 0.320, 0.365);
+		const float3 inlandTint = clamp(wData.rgb, 0.03, 0.55);
+		const float3 inlandAwayAlbedo = inlandTint * float3(0.35, 0.55, 0.48);
+		const float3 inlandSunAlbedo = inlandTint * float3(0.75, 1.05, 0.85);
+		const float3 scatterAlbedo = isOcean ? lerp(oceanAwayAlbedo, oceanSunAlbedo, sunAlign) : lerp(inlandAwayAlbedo, inlandSunAlbedo, sunAlign);
+
+		const float3 uwLight = (sunIrrad * (0.22 + 0.78 * sunAlign) + moonIrrad * 0.28 + skyIrrad * 0.52) * depthDarken;
+		const float3 uwInscatter = uwLight * scatterAlbedo;
+
+		// Physical Beer-Lambert spectral extinction (red absorbs fastest, blue/green penetrate deeper in clear ocean).
+		const float3 extCoeff = isOcean ? float3(0.28, 0.105, 0.072) : float3(0.48, 0.28, 0.24);
+		const float3 trans = exp(-extCoeff * distM);
+		a_outUnderwater = a_color * trans + uwInscatter * (1.0 - trans);
+		return true;
+	}
+
 	// Fogged color of a surface: the haze, then the fog in front of it. a_authored is the stock fog color at the site
 	// (sunlit, without the gray modulation); a_stockColor and a_stockAmount are the stock fog's final color and amount
 	// there (StockShare).
 	float3 Apply(float3 a_color, float3 a_offset, float2 a_uv, float3 a_authored, float3 a_stockColor, float a_stockAmount)
 	{
+		float3 uwColor;
+		float uwMask;
+		[branch] if (TryApplyPhysicalUnderwater(a_color, a_offset, uwColor, uwMask))
+		{
+			if (uwMask >= 0.999)
+				return uwColor;
+		}
 		const float unitsToKm = CurrentFrame().unitsToKm;
 		const float distance = sqrt(dot(a_offset, a_offset));
 		const bool mainView = distance > 0.0 && MainView(a_offset / distance, a_uv);
@@ -268,7 +344,8 @@ namespace Atmosphere
 		float3 inscatter;
 		Fog(a_offset, a_uv, mainView, authored, false, transmittance, inscatter);
 		StockShare(authored, stockColor, a_stockAmount, transmittance, inscatter);
-		return (a_color * aerial.a + aerial.rgb) * transmittance + inscatter;
+		const float3 airResult = (a_color * aerial.a + aerial.rgb) * transmittance + inscatter;
+		return lerp(airResult, uwColor, uwMask);
 	}
 
 	// Deferred composite sites: a view-space position.

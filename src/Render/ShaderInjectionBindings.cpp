@@ -222,6 +222,16 @@ namespace cs::engine
 		CaptureBindings(a_context, ShaderResourceType::kRenderTarget, 0, 1);
 	}
 
+	void CaptureShaderInjectionDepthStencilState(ID3D11DeviceContext* a_context) noexcept
+	{
+		CaptureBindings(a_context, ShaderResourceType::kDepthStencilState, 0, 1);
+	}
+
+	void CaptureShaderInjectionRasterizerState(ID3D11DeviceContext* a_context) noexcept
+	{
+		CaptureBindings(a_context, ShaderResourceType::kRasterizerState, 0, 1);
+	}
+
 	void OverrideInjectionFrameShaderResource(ID3D11DeviceContext* a_context, UINT a_slot, ID3D11ShaderResourceView* a_value) noexcept
 	{
 		if (!t_bindings)
@@ -235,11 +245,20 @@ namespace cs::engine
 		ID3D11DeviceContext* a_context,
 		ID3D11HullShader* a_hull,
 		ID3D11DomainShader* a_domain,
-		D3D11_PRIMITIVE_TOPOLOGY a_topology) noexcept
+		D3D11_PRIMITIVE_TOPOLOGY a_topology,
+		ID3D11VertexShader* a_vertexOverride,
+		ID3D11HullShader* a_restHull,
+		UINT a_instanceCount) noexcept
 	{
 		if (!t_bindings || !a_context || !a_hull || !a_domain)
 			return false;
-		return t_bindings->BindTessellation(a_context, a_hull, a_domain, a_topology);
+		return t_bindings->BindTessellation(
+			a_context, a_hull, a_domain, a_topology, a_vertexOverride, a_restHull, a_instanceCount);
+	}
+
+	InjectionTessellationInstancing GetActiveInjectionTessellationInstancing() noexcept
+	{
+		return t_bindings ? t_bindings->GetTessellationInstancing() : InjectionTessellationInstancing{};
 	}
 
 	void InvalidateShaderInjectionBindings() noexcept
@@ -304,6 +323,18 @@ namespace cs::engine
 				_depth->Release();
 			++calls;
 		}
+		if (_rasterizerCaptured) {
+			_context->RSSetState(_rasterizer);
+			if (_rasterizer)
+				_rasterizer->Release();
+			++calls;
+		}
+		if (_depthStencilCaptured) {
+			_context->OMSetDepthStencilState(_depthStencil, _stencilRef);
+			if (_depthStencil)
+				_depthStencil->Release();
+			++calls;
+		}
 		if (_blendCaptured) {
 			_context->OMSetBlendState(_blend, _blendFactor, _sampleMask);
 			if (_blend)
@@ -315,6 +346,14 @@ namespace cs::engine
 			ID3D11ShaderResourceView* nullSrv = nullptr;
 			_context->DSSetShaderResources(17, 1, &nullSrv);
 			_context->DSSetShaderResources(67, 1, &nullSrv);
+			_context->DSSetShaderResources(107, 1, &nullSrv);
+			_context->DSSetShaderResources(112, 1, &nullSrv);
+			if (_vertexCaptured) {
+				_context->VSSetShader(_vertex, nullptr, 0);
+				if (_vertex)
+					_vertex->Release();
+				++calls;
+			}
 			_context->HSSetShader(_hull, nullptr, 0);
 			_context->DSSetShader(_domain, nullptr, 0);
 			_context->IASetPrimitiveTopology(_topology);
@@ -322,7 +361,7 @@ namespace cs::engine
 				_hull->Release();
 			if (_domain)
 				_domain->Release();
-			calls += 5;
+			calls += 7;
 		}
 		calls += RestoreRuns(_context, _stage, std::span(_buffers).first(_bufferCount));
 		calls += RestoreRuns(_context, _stage, std::span(_resources).first(_resourceCount));
@@ -347,6 +386,18 @@ namespace cs::engine
 			if (a_type == ShaderResourceType::kRenderTarget && !_targetsCaptured) {
 				_context->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, _targets, &_depth);
 				_targetsCaptured = true;
+				if (_stage == ShaderStage::kPixel)
+					Tally(t_drawMetrics.captures);
+			}
+			if (a_type == ShaderResourceType::kDepthStencilState && !_depthStencilCaptured) {
+				_context->OMGetDepthStencilState(&_depthStencil, &_stencilRef);
+				_depthStencilCaptured = true;
+				if (_stage == ShaderStage::kPixel)
+					Tally(t_drawMetrics.captures);
+			}
+			if (a_type == ShaderResourceType::kRasterizerState && !_rasterizerCaptured) {
+				_context->RSGetState(&_rasterizer);
+				_rasterizerCaptured = true;
 				if (_stage == ShaderStage::kPixel)
 					Tally(t_drawMetrics.captures);
 			}
@@ -406,7 +457,10 @@ namespace cs::engine
 		ID3D11DeviceContext* a_context,
 		ID3D11HullShader* a_hull,
 		ID3D11DomainShader* a_domain,
-		D3D11_PRIMITIVE_TOPOLOGY a_topology) noexcept
+		D3D11_PRIMITIVE_TOPOLOGY a_topology,
+		ID3D11VertexShader* a_vertexOverride,
+		ID3D11HullShader* a_restHull,
+		UINT a_instanceCount) noexcept
 	{
 		if (!a_context || !a_hull || !a_domain)
 			return false;
@@ -424,6 +478,16 @@ namespace cs::engine
 			if (_stage == ShaderStage::kPixel)
 				Tally(t_drawMetrics.captures);
 		}
+		if (a_vertexOverride) {
+			if (!_vertexCaptured) {
+				a_context->VSGetShader(&_vertex, nullptr, nullptr);
+				_vertexCaptured = true;
+			}
+			a_context->VSSetShader(a_vertexOverride, nullptr, 0);
+			RecordShaderInjectionD3DBinds(1);
+		}
+		_tessRestHull = a_restHull;
+		_tessInstanceCount = a_instanceCount > 0u ? a_instanceCount : 1u;
 		a_context->HSSetShader(a_hull, nullptr, 0);
 		a_context->DSSetShader(a_domain, nullptr, 0);
 		a_context->IASetPrimitiveTopology(a_topology);

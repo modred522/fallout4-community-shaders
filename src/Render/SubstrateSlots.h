@@ -137,9 +137,9 @@ namespace cs::render
 	// W2.5: Local EasyWaterscape surface-detail assets (normal array, Voronoi CellBomb LUT, sea currents, wind noise).
 	inline constexpr SlotBlock kWaterSurfaceAssetsSlot{ SlotKind::kTexture, kSlotPixel, true, 106,
 		{ "WaterDetailNormals", "WaterVoronoiLut", "WaterSeaCurrentNoise", "WaterWindNoise" } };
-	// W3.1: Persistent 3-cascade FFT crest foam state + EasyWaterscape foam lace texture.
+	// W3.1 + W3.2: Persistent 3-cascade FFT crest foam state, EasyWaterscape foam lace texture, and Cnoidal surf LUT.
 	inline constexpr SlotBlock kWaterFoamSlot{ SlotKind::kTexture, kSlotPixel, true, 110,
-		{ "WaterFoamState", "WaterFoamTile" } };
+		{ "WaterFoamState", "WaterFoamTile", "WaterCnoidalLut" } };
 	// Post Processing: ISHDR's tonemap reads the adaptation, bloom, grading and creative LUTs; b8 is per draw.
 	inline constexpr SlotBlock kPostProcessTonemapSlot{ SlotKind::kTexture, kSlotPixel, true, 85,
 		{ "PostProcessAdaptation", "PostProcessBloom", "PostProcessLUT", "PostProcessCreativeLUT" } };

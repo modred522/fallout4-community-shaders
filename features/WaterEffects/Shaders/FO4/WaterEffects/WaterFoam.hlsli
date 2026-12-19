@@ -18,7 +18,7 @@ namespace WaterFoam
 	static const uint kFlagWaterFoam = 1u << 5;
 	static const uint kFlagFoamTileReady = 1u << 6;
 
-	// t110: 3-cascade 256x256 R16G16F persistent foam state (.r = surface whitecap, .g = slow underwater bubble trail)
+	// t110: 2-slice 512x512 R16G16F persistent foam state (.r = surface whitecap, .g = slow underwater bubble trail)
 	// t111: 1024x1024 R8_UNORM EasyWaterscape T_FoamTile_01 lace mask (guarded by HasFoamTile())
 	Texture2DArray<float2> WaterFoamState : register(t110);
 	Texture2D<float> WaterFoamTile : register(t111);
@@ -80,12 +80,12 @@ namespace WaterFoam
 	{
 		float2 warp = 0.0;
 		if (WaterWaves::HasSurfaceAssets()) {
-			warp = (WaterWaves::WaterWindNoise.Sample(a_wrapSampler, a_worldM / 18.0 - a_windDir * (a_timeSec * 0.025)).rg * 2.0 - 1.0) * 0.14;
+			warp = (WaterWaves::WaterWindNoise.Sample(a_wrapSampler, a_worldM / 18.0 - a_windDir * (a_timeSec * 0.012)).rg * 2.0 - 1.0) * 0.14;
 		}
-		// Primary 4.6 m lace web + rotated 1.55 m fine bubble lattice.
-		const float2 uv0 = a_worldWindM / 4.6 + float2(0.0, -a_timeSec * 0.035) + warp;
+		// Primary 4.6 m lace web + rotated 1.55 m fine bubble lattice with gentle organic drift (~0.08 m/s).
+		const float2 uv0 = a_worldWindM / 4.6 + float2(0.0, -a_timeSec * 0.018) + warp;
 		const float2 rotM = float2(a_worldWindM.x * 0.7986 - a_worldWindM.y * 0.6018, a_worldWindM.x * 0.6018 + a_worldWindM.y * 0.7986);
-		const float2 uv1 = rotM / 1.55 + float2(0.37, 0.61) - float2(0.0, a_timeSec * 0.022) + warp * 0.6;
+		const float2 uv1 = rotM / 1.55 + float2(0.37, 0.61) - float2(0.0, a_timeSec * 0.011) + warp * 0.6;
 		a_outLaceUv = uv0;
 
 		if (HasFoamTile()) {
@@ -117,7 +117,9 @@ namespace WaterFoam
 		float2 a_obsGradWorld,
 		float a_obsProx,
 		bool a_isInterior,
-		bool a_isLod)
+		bool a_isLod,
+		float a_cnoidalBreakingFoam = 0.0,
+		float a_cnoidalSwashBubble = 0.0)
 	{
 		FoamEval outFoam;
 		outFoam.surfaceMask = 0.0;
@@ -126,7 +128,7 @@ namespace WaterFoam
 		outFoam.foamNormal = a_waterNormal;
 		outFoam.foamRoughness = 0.26;
 
-		if (a_isInterior || !IsEnabled())
+		if (a_isInterior || (!IsEnabled() && a_cnoidalBreakingFoam <= 1e-3 && a_cnoidalSwashBubble <= 1e-3))
 			return outFoam;
 
 		const float rawMaxDepthM = a_maxDepthUnits * WaterWaves::kUnitsToMeters;
@@ -143,20 +145,20 @@ namespace WaterFoam
 		const float t = SharedData::Timer;
 
 		// --- Source 1: Persistent GPU FFT ocean wave-crest whitecaps & bubble trails ---
+		// Strictly gated to true open ocean (ExtOceanWater) and deep water (TMA shallow dissipation > 1.8 m);
+		// inland rivers, creeks, lakes, and marshes stay free of open-sea whitecaps.
 		float oceanCrestRaw = 0.0;
 		float oceanBubbleRaw = 0.0;
-		const float oceanOpenMask = smoothstep(2.8, 6.0, maxDepthM);
-		const float oceanDepthGate = a_isLod ? 1.0 : smoothstep(0.35, 1.90, a_vertDepthM);
-		if (oceanOpenMask > 0.01 && oceanDepthGate > 0.01) {
+		const float oceanOpenMask = WaterWaves::ComputeOceanMaskFromMaterial(rawMaxDepthM, a_siltAmount, a_isInterior);
+		const float oceanDepthGate = a_isLod ? 1.0 : smoothstep(1.40, 3.60, a_vertDepthM);
+		if (IsEnabled() && oceanOpenMask > 0.01 && oceanDepthGate > 0.01) {
 			const float mipScale = exp2(max(SharedData::MipBias, 0.0));
 			const float2 ddxGrad = a_ddxRelUnits * mipScale;
 			const float2 ddyGrad = a_ddyRelUnits * mipScale;
 
 			const float2 f0 = SampleCellBombedFoamC0(a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, ddxGrad, ddyGrad, a_distM);
 			float2 f1 = 0.0;
-			float2 f2 = 0.0;
-			const float c1Fade = a_isLod ? 0.0 : (1.0 - smoothstep(75.0, 220.0, a_distM));
-			const float c2Fade = a_isLod ? 0.0 : (1.0 - smoothstep(22.0, 85.0, a_distM));
+			const float c1Fade = a_isLod ? 0.0 : (1.0 - smoothstep(25.0, 95.0, a_distM));
 			if (c1Fade > 0.01) {
 				const float2 uv1 = WaterWaves::WorldWaveUv(a_relWorldUnits, a_posAdjustUnits, WaterWaves::kInvDomainUnits.y);
 				f1 = WaterFoamState.SampleGrad(
@@ -164,19 +166,12 @@ namespace WaterFoam
 				         .xy *
 				     c1Fade;
 			}
-			if (c2Fade > 0.01) {
-				const float2 uv2 = WaterWaves::WorldWaveUv(a_relWorldUnits, a_posAdjustUnits, WaterWaves::kInvDomainUnits.z);
-				f2 = WaterFoamState.SampleGrad(
-									   a_wrapSampler, float3(uv2, 2.0), ddxGrad * WaterWaves::kInvDomainUnits.z, ddyGrad * WaterWaves::kInvDomainUnits.z)
-				         .xy *
-				     c2Fade;
-			}
 
-			// Combine persistent cascades with wind-modulated open-sea foam intensity (clear subtle -> storm rich).
-			const float seaIntensity = lerp(0.72, 1.48, stormT);
+			// Combine 512x512 Slice 0 full-spectrum crests & Slice 1 micro-breakup with wind-modulated intensity.
+			const float seaIntensity = lerp(0.75, 1.48, stormT);
 			const float env = WaterWaves::SwellGroupEnvelope(worldM, t);
-			const float crestCombined = saturate(f0.x * (1.05 * env) + f1.x * 0.82 + f2.x * lerp(0.18, 0.45, stormT));
-			const float bubbleCombined = saturate(f0.y * (0.85 * env) + f1.y * 0.58 + f2.y * 0.22);
+			const float crestCombined = saturate(f0.x * (1.12 * env) + f1.x * lerp(0.18, 0.38, stormT));
+			const float bubbleCombined = saturate(f0.y * (0.90 * env) + f1.y * 0.25);
 
 			const float gate = oceanOpenMask * oceanDepthGate * seaIntensity;
 			oceanCrestRaw = saturate(crestCombined * gate);
@@ -186,36 +181,46 @@ namespace WaterFoam
 		// --- Source 2 & 3: Shoreline shallow-water contact foam & emergent obstacle wake foam ---
 		float contactCrestRaw = 0.0;
 		float contactBubbleRaw = 0.0;
-		if (!a_isLod && a_distM < 220.0) {
+		if (IsEnabled() && !a_isLod && a_distM < 220.0) {
 			const float contactDistFade = 1.0 - smoothstep(120.0, 215.0, a_distM);
-			// Keep shoreline foam subtle on stagnant murky marshes (high silt + shallow maxDepth) and crisp on beaches/rivers.
-			const float cleanWaterFactor = lerp(1.0, 0.40, saturate((a_siltAmount - 0.80) / 0.20) * (1.0 - oceanOpenMask));
+			// Keep shoreline foam subtle on inland creeks/rivers/marshes (which lack ocean surf) and crisp on open beaches.
+			const float cleanWaterFactor = lerp(1.0, 0.35, saturate((a_siltAmount - 0.80) / 0.20) * (1.0 - oceanOpenMask));
 			const float shoreWaterGate = smoothstep(0.45, 2.20, maxDepthM) * cleanWaterFactor;
 
-			// Organic undulating wave-wash pulse along shoreline (0.04..1.45 m depth on storm coasts, 0.35..0.55 m in rivers).
+			// Gentle lapping contact foam along the waterline (~8..11 s period, synchronized to coastal swell scale
+			// so it never pulses frantically against the W3.2 Cnoidal breaking surf):
+			//   - Open ocean beaches: 0.36..0.72 m subtle wet-edge residual foam (Cnoidal surf drives outer breakers)
+			//   - Inland rivers/creeks: very narrow 0.09..0.15 m whisper-thin stone edge (never floods shallow creek beds)
 			float washNoise = 0.5;
 			float washBreakup = 0.5;
 			if (WaterWaves::HasSurfaceAssets()) {
-				washNoise = WaterWaves::WaterWindNoise.Sample(a_wrapSampler, worldM / 11.0 - windDir * (t * 0.04)).a;
-				washBreakup = WaterWaves::WaterWindNoise.Sample(a_wrapSampler, worldM / 5.5 + windDir * (t * 0.02)).b;
+				washNoise = WaterWaves::WaterWindNoise.Sample(a_wrapSampler, worldM / 12.0 - windDir * (t * 0.012)).a;
+				washBreakup = WaterWaves::WaterWindNoise.Sample(a_wrapSampler, worldM / 5.8 + windDir * (t * 0.008)).b;
 			}
-			const float washWave = 0.55 + 0.45 * sin(t * lerp(1.25, 2.15, stormT) + washNoise * 6.2831853);
-			const float shoreWidthM = lerp(0.38, lerp(0.75, 1.35, stormT), oceanOpenMask) * washWave * lerp(0.65, 1.25, washBreakup);
+			const float washWave = 0.68 + 0.32 * sin(t * lerp(0.58, 0.88, stormT) + washNoise * 6.2831853);
+			const float inlandShoreW = lerp(0.09, 0.15, stormT);
+			const float oceanShoreW = lerp(0.36, 0.72, stormT);
+			const float shoreWidthM = lerp(inlandShoreW, oceanShoreW, oceanOpenMask) * washWave * lerp(0.65, 1.25, washBreakup);
 			const float edgeFeather = smoothstep(0.0, 0.045, a_vertDepthM);
-			const float shoreBand = (1.0 - smoothstep(0.05, max(shoreWidthM, 0.14), a_vertDepthM)) * edgeFeather * lerp(0.45, 1.0, washBreakup);
-			const float shoreBubbleBand = (1.0 - smoothstep(0.08, max(shoreWidthM * 1.45, 0.24), a_vertDepthM)) * edgeFeather;
+			const float shoreBand = (1.0 - smoothstep(0.04, max(shoreWidthM, 0.08), a_vertDepthM)) * edgeFeather * lerp(0.45, 1.0, washBreakup);
+			const float shoreBubbleBand = (1.0 - smoothstep(0.06, max(shoreWidthM * 1.45, 0.14), a_vertDepthM)) * edgeFeather;
 
-			// Emergent rocks, bridge piers, and ship hulls detected via real-time depth-gradient proximity.
-			const float obsGradStrength = saturate(length(a_obsGradWorld) * 1.65);
-			const float obsRing = saturate(a_obsProx) * obsGradStrength * edgeFeather * lerp(0.80, 1.35, stormT);
+			// Emergent rocks, bridge piers, and ship hulls: gate strictly to true shallow waterline contact
+			// (vertDepthM < 0.70 m) so tall foreground bridge pilings & branches above water NEVER draw white silhouettes.
+			const float contactShallowGate = 1.0 - smoothstep(0.18, 0.72, a_vertDepthM);
+			const float obsGradStrength = saturate(length(a_obsGradWorld) * 1.55);
+			const float obsRing = saturate(a_obsProx) * obsGradStrength * edgeFeather * contactShallowGate * lerp(0.70, 1.20, stormT);
 
-			const float contactScale = contactDistFade * shoreWaterGate;
-			contactCrestRaw = saturate((shoreBand * lerp(0.65, 1.05, stormT) + obsRing * 1.10) * contactScale);
-			contactBubbleRaw = saturate((shoreBubbleBand * lerp(0.35, 0.65, stormT) + obsRing * 0.55) * contactScale);
+			const float inlandAtten = lerp(0.24, 1.0, oceanOpenMask);
+			const float contactScale = contactDistFade * shoreWaterGate * inlandAtten;
+			contactCrestRaw = saturate((shoreBand * lerp(0.65, 1.05, stormT) + obsRing * 0.95) * contactScale);
+			contactBubbleRaw = saturate((shoreBubbleBand * lerp(0.35, 0.65, stormT) + obsRing * 0.50) * contactScale);
 		}
 
-		const float rawSurface = saturate(max(oceanCrestRaw, contactCrestRaw) + 0.25 * min(oceanCrestRaw, contactCrestRaw));
-		const float rawBubble = saturate(max(oceanBubbleRaw, contactBubbleRaw));
+		// Combine persistent ocean whitecaps, shoreline/obstacle contact foam, and W3.2 Cnoidal breaking surf foam.
+		const float surfCombined = max(contactCrestRaw, saturate(a_cnoidalBreakingFoam));
+		const float rawSurface = saturate(max(oceanCrestRaw, surfCombined) + 0.25 * min(oceanCrestRaw, surfCombined));
+		const float rawBubble = saturate(max(oceanBubbleRaw, max(contactBubbleRaw, saturate(a_cnoidalSwashBubble))));
 		if (rawSurface <= 1e-3 && rawBubble <= 1e-3)
 			return outFoam;
 

@@ -311,6 +311,38 @@ namespace cs::engine
 				{
 					const DrawRouteScope scope(Route);
 					func(a_this, a_args...);
+					if constexpr (Route == DrawRoute::kTriShape || Route == DrawRoute::kTriShapeIndexed || Route == DrawRoute::kTriShapeLargeIndices) {
+						if (const auto inst = GetActiveInjectionTessellationInstancing();
+							inst.instanceCount > 1u && inst.restHull && inst.context) {
+							const auto argsTuple = std::forward_as_tuple(a_args...);
+							const auto* shape = std::get<0>(argsTuple);
+							RE::BSGraphics::IndexBuffer* ib = shape ? shape->indexBuffer : nullptr;
+							if constexpr (Route == DrawRoute::kTriShapeIndexed) {
+								if (auto* overrideIb = std::get<3>(argsTuple))
+									ib = overrideIb;
+							}
+							UINT startIndex = static_cast<UINT>(std::get<1>(argsTuple));
+							const auto numTriangles = static_cast<UINT>(std::get<2>(argsTuple));
+							ID3D11Buffer* boundIb = nullptr;
+							DXGI_FORMAT ibFormat = DXGI_FORMAT_UNKNOWN;
+							UINT boundIbOffset = 0u;
+							inst.context->IAGetIndexBuffer(&boundIb, &ibFormat, &boundIbOffset);
+							if (boundIb)
+								boundIb->Release();
+							if (ib && ib->dataOffset > boundIbOffset) {
+								const UINT indexSize = (ibFormat == DXGI_FORMAT_R32_UINT) ? 4u : 2u;
+								startIndex += (ib->dataOffset - boundIbOffset) / indexSize;
+							}
+							static bool s_loggedTriShapeInst = false;
+							if (!s_loggedTriShapeInst) {
+								s_loggedTriShapeInst = true;
+								L->info("WaterEffects/Tess: immediate sub-patch instancing active (route={}, instances={}, tris={}, startIdx={}, ibDataOff={}, boundIbOff={}).",
+									static_cast<unsigned>(Route), inst.instanceCount, numTriangles, startIndex, ib ? ib->dataOffset : 0u, boundIbOffset);
+							}
+							inst.context->HSSetShader(inst.restHull, nullptr, 0);
+							inst.context->DrawIndexedInstanced(numTriangles * 3u, inst.instanceCount - 1u, startIndex, 0, 0u);
+						}
+					}
 				}
 				if constexpr (Route == DrawRoute::kCommandBuffer)
 					Dispatch(g_postCommandBufferReplay, "Command buffer replay post");
@@ -326,6 +358,20 @@ namespace cs::engine
 			const DrawRouteScope scope(DrawRoute::kCommandBufferRecord);
 			if (g_deferredDrawAnchorInstalled)
 				DispatchInjectionsForBoundPixelShader(a_context);
+			if constexpr (std::is_same_v<decltype(Draw), decltype(&ID3D11DeviceContext::DrawIndexed)>) {
+				if (const auto inst = GetActiveInjectionTessellationInstancing(); inst.instanceCount > 1u) {
+					const auto argsTuple = std::forward_as_tuple(a_args...);
+					static bool s_loggedCmdBufInst = false;
+					if (!s_loggedCmdBufInst) {
+						s_loggedCmdBufInst = true;
+						L->info("WaterEffects/Tess: command-buffer sub-patch instancing active (instances={}, idxCount={}, startIdx={}, baseVtx={}).",
+							inst.instanceCount, std::get<0>(argsTuple), std::get<1>(argsTuple), std::get<2>(argsTuple));
+					}
+					a_context->DrawIndexedInstanced(
+						std::get<0>(argsTuple), inst.instanceCount, std::get<1>(argsTuple), std::get<2>(argsTuple), 0u);
+					return;
+				}
+			}
 			(a_context->*Draw)(a_args...);
 		}
 
