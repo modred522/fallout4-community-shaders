@@ -90,7 +90,12 @@ namespace PhysicalWater
 		const float nonBlueMask = 1.0 - saturate((relTrans.b - max(relTrans.r, relTrans.g)) * 2.0);
 		const float3 pureWaterInland = float3(0.32, 0.065, 0.030) * ((1.0 - silt) * nonRedMask);
 		const float3 cdomAbs = float3(0.08, 0.16, 0.45) * (silt * nonBlueMask);
-		const float3 inlandExt = clamp(baseSigma + spectralSigma + pureWaterInland + cdomAbs, float3(0.06, 0.03, 0.02), float3(6.0, 6.0, 6.0));
+		// Stage W4A: Subtle storm-runoff suspended-sediment turbidity increase on outdoor rivers/creeks during active rain
+		// (0% change on clear/overcast/foggy days, open ocean, or interior pools).
+		const float stormRunoff = a_isInterior ? 0.0 : saturate((FO4SharedData::WaterWeatherState.z - 1.08) / 0.52);
+		const float3 inlandExt = clamp(
+			(baseSigma + spectralSigma + pureWaterInland + cdomAbs) * (1.0 + 0.22 * stormRunoff),
+			float3(0.06, 0.03, 0.02), float3(6.0, 6.0, 6.0));
 
 		opt.extinction = lerp(inlandExt, ewSigmaT, oceanMask);
 		return opt;
@@ -174,8 +179,8 @@ namespace PhysicalWater
 	{
 		if (a_oceanMask <= 1e-3)
 			return 1.0;
-		const float windSpeed = length(FO4SharedData::WeatherWindState.xy);
-		const float charHeightM = lerp(0.30, 0.75, saturate((windSpeed - 3.0) / 6.0));
+		const float seaState = saturate(FO4SharedData::WaterWeatherState.x);
+		const float charHeightM = lerp(0.14, 0.85, seaState);
 		const float hNorm = clamp(a_waveHeightM / charHeightM, -1.0, 1.0);
 		return lerp(1.0, lerp(0.45, 1.06, smoothstep(-0.90, 0.55, hNorm)), a_oceanMask);
 	}
@@ -184,8 +189,8 @@ namespace PhysicalWater
 	{
 		if (a_oceanMask <= 1e-3)
 			return 1.0;
-		const float windSpeed = length(FO4SharedData::WeatherWindState.xy);
-		const float charHeightM = lerp(0.30, 0.75, saturate((windSpeed - 3.0) / 6.0));
+		const float seaState = saturate(FO4SharedData::WaterWeatherState.x);
+		const float charHeightM = lerp(0.14, 0.85, seaState);
 		const float hNorm = clamp(a_waveHeightM / charHeightM, -1.0, 1.0);
 		// Low-elevation reflections inside deep troughs hit opposing dark wave backs instead of bright horizon sky.
 		const float horizonMask = 1.0 - smoothstep(0.02, 0.42, a_reflZ);
@@ -201,8 +206,8 @@ namespace PhysicalWater
 		if (baseRough < 0.0) {
 			baseRough = kBaseRoughnessCalm;
 			if (!a_isInterior) {
-				const float windSpeed = length(FO4SharedData::WeatherWindState.xy);
-				baseRough = lerp(0.050, 0.095, saturate(windSpeed / 14.0));
+				const float weatherRough = max(saturate(FO4SharedData::WaterWeatherState.x), saturate(FO4SharedData::WaterWeatherState.y));
+				baseRough = lerp(0.022, 0.085, weatherRough) + 0.025 * saturate(FO4SharedData::WaterWeatherState.w);
 			}
 		}
 		const float grazing = 1.0 - saturate(a_NdotV);

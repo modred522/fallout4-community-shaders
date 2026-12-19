@@ -37,6 +37,7 @@
 #include "Render/EffectRenderPasses.h"
 #include "Render/Engine.h"
 #include "Render/FeatureShaderBindings.h"
+#include "Render/FrameState.h"
 #include "Render/FullscreenPass.h"
 #include "Render/RenderExtents.h"
 #include "Render/RenderHooks.h"
@@ -116,6 +117,17 @@ namespace cs::features
 					return true;
 			}
 			return false;
+		}
+
+		// Smooth 4-knot piecewise linear interpolation on Beaufort sea-state knots (0.00, 0.35, 0.66, 1.00).
+		float InterpSeaState4(float a_sea, float a_v0, float a_v1, float a_v2, float a_v3) noexcept
+		{
+			const float s = std::clamp(a_sea, 0.0f, 1.0f);
+			if (s <= 0.35f)
+				return std::lerp(a_v0, a_v1, s / 0.35f);
+			if (s <= 0.66f)
+				return std::lerp(a_v1, a_v2, (s - 0.35f) / 0.31f);
+			return std::lerp(a_v2, a_v3, (s - 0.66f) / 0.34f);
 		}
 
 		bool IsVanillaShoreWaveNodeName(std::string_view a_name) noexcept
@@ -718,10 +730,89 @@ namespace cs::features
 		       _causticsEWReady.load(std::memory_order_acquire);
 	}
 
+	void WaterEffects::UpdateWeatherState()
+	{
+		const std::uint32_t frameNum = cs::engine::GetFrameCount();
+		if (_weatherStateInitialized && frameNum == _lastWeatherStateFrame)
+			return;
+		_lastWeatherStateFrame = frameNum;
+
+		const auto frameState = cs::render::GetFrameState();
+		const auto moment = cs::weather::Current();
+		const auto desc = cs::weather::CurrentDescription();
+		const auto dyn = cs::weather::CurrentDynamicState();
+
+		float targetOceanSea = 0.0f;
+		float targetRiverChop = 0.0f;
+		float targetRiverFlow = 1.0f;
+		float targetRainImpact = 0.0f;
+
+		if (!moment.interior) {
+			// Stage W4A: Pure WeatherCore Layer 2 physical telemetry (zero weather IDs, zero NAC constants, zero raw TESWeather reads):
+			//   - 10 m mean wind (desc.windSpeed, 1.96..9.78 m/s across FO4/DLC/mod climates)
+			//   - Stable boundary-layer radiation/advection fog drag suppression (Large & Pond 1981; Stull Ch. 12)
+			//   - Baroclinic frontal cloud cover (desc.lowCoverage) & turbulent rad/dust fronts (desc.authoredSky)
+			//   - Convective precipitation squalls & watershed runoff saturation (dyn.rainIntensity, dyn.puddleWetness)
+			//   - Live boundary-layer wind gusts (dyn.gustFactor, Wieringa 1973 / WMO)
+			const float rainActive = std::clamp(std::max(dyn.rainIntensity, dyn.rainRippleRate), 0.0f, 1.0f);
+			const float meanWind = std::max(desc.windSpeed, 0.0f);
+			const float windNorm = std::clamp((meanWind - 2.5f) / 7.0f, 0.0f, 1.0f);
+			const float dryFogCalm = std::clamp((desc.fogLayerExtinction * (1.0f - rainActive)) / 1.6f, 0.0f, 1.0f);
+			const float wetMistDamp = std::clamp((desc.fogLayerExtinction * rainActive) / 1.4f, 0.0f, 1.0f);
+			const float authoredStorm = std::clamp(desc.authoredSky, 0.0f, 1.0f);
+			const float overcastFront =
+				std::clamp((desc.lowCoverage - 0.30f) / 0.65f, 0.0f, 1.0f) *
+				(1.0f - dryFogCalm) * (1.0f - rainActive) * (1.0f - authoredStorm);
+			const float radStormTurb = authoredStorm * std::clamp((meanWind - 4.5f) / 3.5f, 0.0f, 1.0f);
+			const float rainSquall = rainActive * (0.40f + 0.36f * windNorm) * (1.0f - 0.35f * wetMistDamp);
+			const float gust = std::clamp(dyn.gustFactor, 0.0f, 1.0f);
+			const float puddleRunoff = std::clamp(dyn.puddleWetness, 0.0f, 1.0f);
+
+			const float oceanBase = (0.27f + 0.19f * windNorm) * (1.0f - 0.82f * dryFogCalm);
+			targetOceanSea = std::clamp(oceanBase + 0.26f * overcastFront + rainSquall + 0.30f * radStormTurb, 0.04f, 1.0f);
+			targetRiverChop = std::clamp(
+				(0.16f + 0.24f * windNorm + 0.30f * overcastFront + 0.44f * rainActive * (1.0f - 0.25f * wetMistDamp) +
+					0.28f * radStormTurb + 0.16f * gust) *
+					(1.0f - 0.86f * dryFogCalm),
+				0.02f, 1.0f);
+			targetRiverFlow = std::clamp(
+				0.98f - 0.18f * dryFogCalm + 0.12f * overcastFront + 0.34f * rainActive + 0.22f * puddleRunoff + 0.10f * radStormTurb,
+				0.78f, 1.65f);
+			targetRainImpact = rainActive;
+		}
+
+		const auto* timer = RE::BSTimer::GetSingleton();
+		const float dt = (timer && !frameState.paused && !frameState.worldFrozen) ? std::clamp(timer->delta, 0.0f, 0.25f) : 0.0f;
+		const bool snap = !_weatherStateInitialized || frameState.HasReset(cs::render::kWorldAnchoredResets) || dt <= 0.0f;
+		if (snap) {
+			_oceanSeaState = targetOceanSea;
+			_riverWindChop = targetRiverChop;
+			_riverFlowScale = targetRiverFlow;
+			_rainImpact = targetRainImpact;
+			_weatherStateInitialized = true;
+			if (frameState.HasReset(cs::render::kWorldAnchoredResets)) {
+				_waveFoamNeedsClear = true;
+			}
+		} else {
+			auto damp = [dt](float a_cur, float a_target, float a_tauSec) noexcept {
+				const float alpha = 1.0f - std::exp(-dt / a_tauSec);
+				return a_cur + (a_target - a_cur) * alpha;
+			};
+			// Physical inertia time constants: ocean swell field (~2.5 s), inland wind gusts (~1.0 s),
+			// watershed river discharge (~3.0 s), active raindrop impact agitation (~0.35 s).
+			_oceanSeaState = damp(_oceanSeaState, targetOceanSea, 2.5f);
+			_riverWindChop = damp(_riverWindChop, targetRiverChop, 1.0f);
+			_riverFlowScale = damp(_riverFlowScale, targetRiverFlow, 3.0f);
+			_rainImpact = damp(_rainImpact, targetRainImpact, 0.35f);
+		}
+	}
+
 	void WaterEffects::UpdateWaves(ID3D11DeviceContext* a_context)
 	{
 		if (!a_context || !EnsureWaveResources(GetDevice()))
 			return;
+
+		UpdateWeatherState();
 
 		const std::uint32_t frameNum = cs::engine::GetFrameCount();
 		if (frameNum != _lastWaveFrame) {
@@ -736,28 +827,29 @@ namespace cs::features
 
 		const auto dyn = cs::weather::CurrentDynamicState();
 		const float rawWind = std::hypot(dyn.windVelX, dyn.windVelY);
-		// WeatherCore attenuates 10 m land wind by 1/7 power law (~2.05x below cloud base: clear ~2-3 m/s,
-		// storm ~7.5-9.5 m/s). Map to open-ocean marine wind speed (Beaufort 4-5 clear rolling swells 7.5 m/s ->
-		// Beaufort 7-8 Atlantic storm seas 15-18.5 m/s) matching EasyWaterscape GentleSea -> StormySea wave heights.
-		const float windSpeed = std::clamp(7.5f + std::max(rawWind - 3.0f, 0.0f) * 1.45f, 7.5f, 18.5f);
+		// Stage W4A: Single unified Beaufort marine sea-state mapping (Python 512x512 spectral audit):
+		//   sea=0.05 (Fog/CalmLake)   -> U_fft=4.25 m/s, Hs=0.35 m, 0.00% whitecaps, 0.000% foldback
+		//   sea=0.35 (Clear/LargeSw)  -> U_fft=8.15 m/s, Hs=1.31 m, 5.93% whitecaps, 0.000% foldback
+		//   sea=0.66 (Overcast/Rough) -> U_fft=12.18 m/s, Hs=2.00 m, 12.6% whitecaps, 0.001% foldback
+		//   sea=0.98 (StormySea)      -> U_fft=16.34 m/s, Hs=2.69 m, 17.6% whitecaps, 0.076% foldback
+		const float sea = std::clamp(_oceanSeaState, 0.0f, 1.0f);
+		const float windSpeed = 3.6f + 13.0f * sea;
 		const float windDirX = rawWind > 1e-3f ? (dyn.windVelX / rawWind) : 0.8660254f;
 		const float windDirY = rawWind > 1e-3f ? (dyn.windVelY / rawWind) : 0.5f;
 
 		const float windDot = windDirX * _lastWaveWindDirX + windDirY * _lastWaveWindDirY;
-		if (_waveSpectrumDirty || std::abs(windSpeed - _lastWaveWindSpeed) > 0.35f || windDot < 0.9985f) {
+		if (_waveSpectrumDirty || std::abs(windSpeed - _lastWaveWindSpeed) > 0.25f || windDot < 0.9985f) {
 			_waveSpectrumDirty = true;
 			_lastWaveWindSpeed = windSpeed;
 			_lastWaveWindDirX = windDirX;
 			_lastWaveWindDirY = windDirY;
 		}
 
-		// Stage W3A: Calibrated to UE 5.7 EasyWaterscape 512x512 single-patch LargeSwells / StormySea via Python spectral audit:
+		// Stage W3A + W4A: Calibrated to UE 5.7 EasyWaterscape 512x512 single-patch CalmLake -> LargeSwells -> StormySea:
 		//   Slice 0 = 64.0 m full-spectrum coupled ocean (0.125 m/texel, k = 0.0001..14.5 rad/m -> ~25,000 coupled Fourier modes)
 		//   Slice 1 = 11.3 m coprime micro-glitter & inland river FlowMap cascade (0.022 m/texel, k = 2.6..85.0 rad/m)
-		//   Choppiness = 1.15 (clear, Jmin > 0 -> 0.000% foldback) -> 1.24 (storm sharp crests, <0.006% foldback)
-		const float windT = std::clamp((windSpeed - 7.5f) / 8.5f, 0.0f, 1.0f);
-		const float chop = std::lerp(1.15f, 1.24f, windT);
-		const float normalStrength = std::lerp(0.95f, 1.05f, windT);
+		const float chop = InterpSeaState4(sea, 0.80f, 1.15f, 1.21f, 1.26f);
+		const float normalStrength = std::lerp(0.76f, 1.08f, sea);
 		WaterWaveCBData cbData{};
 		cbData.windAndTime[0] = windSpeed;
 		cbData.windAndTime[1] = windDirX;
@@ -765,7 +857,7 @@ namespace cs::features
 		cbData.windAndTime[3] = static_cast<float>(std::fmod(_waveTimeSec, 10000.0));
 		cbData.domainLengthsAndChop[0] = 64.0f;
 		cbData.domainLengthsAndChop[1] = 11.3f;
-		cbData.domainLengthsAndChop[2] = 0.0f;
+		cbData.domainLengthsAndChop[2] = sea;
 		cbData.domainLengthsAndChop[3] = chop;
 		cbData.cascadeKMinAndDepth[0] = 0.0001f;
 		cbData.cascadeKMinAndDepth[1] = 2.60f;
@@ -775,11 +867,11 @@ namespace cs::features
 		cbData.cascadeKMaxAndNormalStrength[1] = 85.0f;
 		cbData.cascadeKMaxAndNormalStrength[2] = 0.0f;
 		cbData.cascadeKMaxAndNormalStrength[3] = normalStrength;
-		// EasyWaterscape Presets (GentleSea=0.95 -> LargeSwells/StormySea=0.97): persistent whitecap + slower underwater bubble decay.
+		// EasyWaterscape Presets (CalmLake -> GentleSea 0.95 -> StormySea 0.97): persistent whitecap decay.
 		cbData.foamParams[0] = _lastWaveDt;
-		cbData.foamParams[1] = windT;
-		cbData.foamParams[2] = std::lerp(0.956f, 0.976f, windT);
-		cbData.foamParams[3] = std::lerp(0.974f, 0.988f, windT);
+		cbData.foamParams[1] = sea;
+		cbData.foamParams[2] = std::lerp(0.938f, 0.976f, sea);
+		cbData.foamParams[3] = std::lerp(0.960f, 0.988f, sea);
 
 		D3D11_MAPPED_SUBRESOURCE mapped{};
 		if (FAILED(a_context->Map(_waveCB.get(), 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped)))
@@ -1829,6 +1921,8 @@ namespace cs::features
 		} else {
 			a_fo4.WaterHydroOriginAndExtent = { 0.0f, 0.0f, 0.0f, 0.0f };
 		}
+		UpdateWeatherState();
+		a_fo4.WaterWeatherState = { _oceanSeaState, _riverWindChop, _riverFlowScale, _rainImpact };
 		a_fo4.WaterEffectsFlags = flags;
 	}
 
@@ -1886,6 +1980,10 @@ namespace cs::features
 				"debug_depth_missing",
 				static_cast<std::int64_t>(
 					_debugDepthMissing.load(std::memory_order_relaxed)))
+			.Field("ocean_sea_state", static_cast<double>(_oceanSeaState))
+			.Field("river_wind_chop", static_cast<double>(_riverWindChop))
+			.Field("river_flow_scale", static_cast<double>(_riverFlowScale))
+			.Field("rain_impact", static_cast<double>(_rainImpact))
 			.Field(
 				"validation_detail",
 				detail.empty() ? "operational" : detail);

@@ -261,7 +261,10 @@ namespace WaterWaves
 		if (a_isInterior)
 			return 0.0;
 
-		float2 vel = SampleRiverFlowMap(a_clampSampler, a_relWorldUnits, a_posAdjustUnits);
+		// Stage W4A: Scale downstream river velocity by unified watershed discharge & storm-runoff factor
+		// (0.80x calm fog -> 1.00x fair clear -> 1.10x windy overcast -> 1.45-1.60x active rainstorm runoff).
+		const float flowScale = (FO4SharedData::WaterWeatherState.z > 0.01) ? clamp(FO4SharedData::WaterWeatherState.z, 0.65, 1.80) : 1.0;
+		float2 vel = SampleRiverFlowMap(a_clampSampler, a_relWorldUnits, a_posAdjustUnits) * flowScale;
 		const float baseSpeed = length(vel);
 		if (baseSpeed <= 0.015)
 			return 0.0;
@@ -373,12 +376,15 @@ namespace WaterWaves
 		return frac((p3.xxy + p3.yzz) * p3.zyx);
 	}
 
-	// Single layer of expanding concentric raindrop rings (Sebastien Lagarde 2013 "Water Drop 2a").
-	float2 RainRippleLayer(float2 a_worldM, float a_cellScale, float a_timeSec, float a_phaseOffset)
+	// Single layer of expanding concentric raindrop rings (Sebastien Lagarde 2013 "Water Drop 2a"),
+	// with distance-adaptive ring width so mid-range rivers (12-38 m) stay crisp and alias-free.
+	float2 RainRippleLayer(float2 a_worldM, float a_cellScale, float a_timeSec, float a_phaseOffset, float a_distT)
 	{
 		const float2 uv = a_worldM * a_cellScale;
 		const float2 cell = floor(uv);
 		const float2 local = frac(uv);
+		const float bandK = lerp(240.0, 95.0, a_distT);
+		const float sinFreq = lerp(58.0, 36.0, a_distT);
 
 		float2 slope = 0.0;
 		[unroll] for (int dy = -1; dy <= 1; ++dy)
@@ -396,10 +402,10 @@ namespace WaterWaves
 				if (dist < maxRadius && dist > 1e-4) {
 					const float waveFront = t * maxRadius;
 					const float ringDist = dist - waveFront;
-					const float band = exp(-ringDist * ringDist * 340.0);
+					const float band = exp(-ringDist * ringDist * bandK);
 					const float life = (1.0 - t) * (1.0 - t) * smoothstep(0.0, 0.07, t);
 					const float radialFade = 1.0 - smoothstep(maxRadius * 0.62, maxRadius, dist);
-					const float dRing = -sin(ringDist * 72.0) * band * life * radialFade;
+					const float dRing = -sin(ringDist * sinFreq) * band * life * radialFade;
 					slope += (delta / dist) * dRing;
 				}
 			}
@@ -407,32 +413,35 @@ namespace WaterWaves
 		return slope;
 	}
 
-	// 3-layer world-space raindrop ripples driven by W6.2 rainRippleRate / rainIntensity.
+	// Multi-scale world-space raindrop ripples driven by W4A/W6.2 rainImpact / rainRippleRate.
 	// Physically disrupted by open-ocean wind waves so stormy seas don't look like giant oil bubbles,
-	// while rivers, creeks, sheltered ponds, and marshes receive crisp concentric raindrop rings.
+	// while rivers, creeks, sheltered ponds, and marshes receive crisp concentric raindrop rings across 0-42 m.
 	float2 EvaluateRainRipples(float2 a_worldM, float a_distM, float a_oceanMask, bool a_isInterior)
 	{
-		if (a_isInterior || a_distM > 36.0)
+		if (a_isInterior || a_distM > 45.0)
 			return 0.0;
 
-		const float rainRate = max(FO4SharedData::WeatherWetnessState.z, FO4SharedData::WeatherWindState.w);
+		const float rainRate = max(saturate(FO4SharedData::WaterWeatherState.w), max(FO4SharedData::WeatherWetnessState.z, FO4SharedData::WeatherWindState.w));
 		if (rainRate <= 0.01)
 			return 0.0;
 
-		const float distFade = 1.0 - smoothstep(8.0, 32.0, a_distM);
+		const float distFade = 1.0 - smoothstep(14.0, 44.0, a_distM);
 		// Raindrop rings appear on calm rivers, creeks, ponds, and sheltered shores; suppressed on open-ocean wind swells.
 		const float chopDisruption = 1.0 - saturate(a_oceanMask);
 		if (chopDisruption <= 1e-3)
 			return 0.0;
 		const float t = SharedData::Timer;
+		const float distT = smoothstep(8.0, 34.0, a_distM);
 
 		float2 slope = 0.0;
-		slope += RainRippleLayer(a_worldM, 1.45, t * 0.96, 0.00);
-		slope += RainRippleLayer(a_worldM + float2(4.1, 7.3), 2.25, t * 1.12, 0.37);
-		if (a_distM < 18.0) {
-			slope += 0.65 * RainRippleLayer(a_worldM + float2(-6.7, 2.9), 3.35, t * 1.28, 0.71);
+		// Broad mid-range splash rings stay distinct across wide river basins (Charles River 12-38 m).
+		slope += 0.90 * RainRippleLayer(a_worldM + float2(-2.3, 5.1), 0.92, t * 0.84, 0.19, distT);
+		slope += RainRippleLayer(a_worldM, 1.55, t * 0.98, 0.00, distT);
+		if (a_distM < 26.0) {
+			const float fineFade = 1.0 - smoothstep(14.0, 26.0, a_distM);
+			slope += (0.85 * fineFade) * RainRippleLayer(a_worldM + float2(4.1, 7.3), 2.45, t * 1.14, 0.37, distT * 0.5);
 		}
-		return slope * (0.20 * saturate(rainRate) * distFade * chopDisruption);
+		return slope * (0.42 * saturate(rainRate) * distFade * chopDisruption);
 	}
 
 	// Sample waves cleanly separated by water-body physics (Stage W3A 2-slice 512x512 FFT + Stage W3B Hydro/FlowMap):
@@ -468,8 +477,8 @@ namespace WaterWaves
 		const float4 hydro = a_isInterior ? float4(50.0, 0.0, 1.0, 0.0) : SampleHydroMap(a_clampSampler, a_relWorldUnits, a_posAdjustUnits);
 		a_outOpenSeaFetch = hydro.a;
 		const float oceanMask = ComputeOceanMaskFromMaterial(rawMaxDepthM, a_siltAmount, a_isInterior, hydro.a);
-		const float windSpeed = length(FO4SharedData::WeatherWindState.xy);
-		const float windT = saturate(windSpeed / 14.0);
+		const float seaState = saturate(FO4SharedData::WaterWeatherState.x);
+		const float riverChop = saturate(FO4SharedData::WaterWeatherState.y);
 
 		// Evaluate automatic world-space river flow velocity + real-time pier deflection on inland rivers/creeks.
 		a_outFlowVel = 0.0;
@@ -490,8 +499,8 @@ namespace WaterWaves
 		float w0 = oceanMask * coastCalm;
 		const float distFade1Ocean = a_isLod ? 0.0 : (1.0 - smoothstep(22.0, 85.0, a_distM));
 		const float distFade1Inland = a_isLod ? 0.0 : (1.0 - smoothstep(35.0, 130.0, a_distM));
-		const float w1Ocean = lerp(0.16, 0.26, windT) * distFade1Ocean * lerp(0.78, 1.0, coastCalm);
-		const float w1InlandBase = (a_isInterior ? 0.14 : lerp(0.34, 0.54, smoothstep(0.4, 4.5, maxDepthM))) * distFade1Inland;
+		const float w1Ocean = lerp(0.08, 0.28, seaState) * distFade1Ocean * lerp(0.78, 1.0, coastCalm);
+		const float w1InlandBase = (a_isInterior ? 0.12 : (lerp(0.24, 0.56, smoothstep(0.4, 4.5, maxDepthM)) * lerp(0.58, 1.25, riverChop))) * distFade1Inland;
 		// On flowing rivers with EasyWaterscape detail normals available, attenuate wind-marching FFT Slice 1 so
 		// cross-wind or upstream wind never overrides the downstream WaterFlowMap current.
 		const float w1Inland = HasSurfaceAssets() ? (w1InlandBase * lerp(1.0, 0.14, flowDominance)) : w1InlandBase;
@@ -629,14 +638,21 @@ namespace WaterWaves
 		const float rawMaxDepthM = a_maxDepthUnits * kUnitsToMeters;
 		const float oceanMask = ComputeOceanMaskFromMaterial(rawMaxDepthM, a_siltAmount, a_isInterior, openSeaFetch);
 		const float windSpeed = length(FO4SharedData::WeatherWindState.xy);
-		const float windT = saturate(windSpeed / 14.0);
-		// Inland rivers/creeks keep a slightly smoother mirror sheen (0.030..0.056) for crisp bank/tree reflections;
-		// open ocean uses EasyWaterscape silky glossy near-surface (0.032..0.058) ramping to satin horizon (0.24..0.30).
-		const float inlandRough = lerp(0.030, 0.056, windT);
-		const float oceanRough = lerp(0.032, 0.058, windT);
+		const float seaState = saturate(FO4SharedData::WaterWeatherState.x);
+		const float riverChop = saturate(FO4SharedData::WaterWeatherState.y);
+		const float rainImp = saturate(FO4SharedData::WaterWeatherState.w);
+		// Stage W4A: Unified weather-driven roughness across ocean & inland rivers/creeks (Bliven & Giovanangeli 1993
+		// raindrop micro-roughness + Beaufort capillary broadening), keeping liquid rivers crisp enough to display
+		// raindrop impact rings and wind ripples under diffuse overcast/rain skies instead of blurring reflections.
+		//   - Fog/Calm: glassy mirror river (0.017) & silky calm sea (0.022)
+		//   - Clear/Fair: crisp sunlit river (0.025) & classic glossy ocean (0.036)
+		//   - Overcast/Windy: wind-scuffed river (0.037) & rough sea (0.056)
+		//   - Rain/Thunderstorm: wet rain-pattered river (0.052..0.058) & stormy spray sea (0.088..0.094)
+		const float inlandRough = lerp(0.016, 0.045, riverChop) + 0.014 * rainImp;
+		const float oceanRough = lerp(0.020, 0.072, seaState) + 0.022 * rainImp;
 		float baseRough = a_isInterior ? 0.032 : lerp(inlandRough, oceanRough, oceanMask);
 		const float distRoughBlend = a_isInterior ? 0.0 : smoothstep(110.0, 560.0, a_distM);
-		const float distantRough = lerp(0.18, lerp(0.24, 0.30, windT), oceanMask);
+		const float distantRough = lerp(lerp(0.14, 0.24, riverChop), lerp(0.18, 0.34, seaState), oceanMask) + 0.018 * rainImp;
 
 		if (a_isInterior || !HasSurfaceAssets() || a_explicitLod0) {
 			a_outNormal = N;
@@ -657,15 +673,15 @@ namespace WaterWaves
 		const float flowSpeed = length(flowVel);
 		const float flowDominance = saturate(flowSpeed / 0.22) * (1.0 - openWaterMask);
 
-		// --- Non-Ocean River / Creek Current Ripples (Stage W3B WaterFlowMap + SceneDepth Pier Deflection) ---
+		// --- Non-Ocean River / Creek Current Ripples (Stage W3B WaterFlowMap + Stage W4A Weather Coupling) ---
 		// Uses 3-octave world-aligned Vlachos dual-phase advection driven strictly by automatic downstream
-		// river velocity (WaterFlowMap t114) so Charles River & Sanctuary Creek flow seamlessly along curved
-		// riverbanks and split around bridge piers regardless of wind direction.
+		// river velocity (WaterFlowMap t114 * riverFlowScale) with amplitude responding to calm fog vs windy storm.
 		if (!a_isLod && openWaterMask < 0.99 && a_distM < 130.0) {
 			const float riverShare = (1.0 - openWaterMask) * (1.0 - smoothstep(55.0, 128.0, a_distM)) * shallowFade;
 			if (riverShare > 0.01) {
 				if (flowSpeed > 0.025) {
 					const float flowVis = saturate(flowSpeed / 0.35);
+					const float rivWeatherAmp = lerp(0.60, 1.32, riverChop) * lerp(1.0, 1.15, rainImp);
 					const float pNoise = WaterWindNoise.Sample(a_wrapSampler, worldM / 18.0).a;
 
 					// Octave A: Medium river current boils (T_SwellWaves_N_02, 8.5 m scale, 4.6 s cycle).
@@ -676,7 +692,7 @@ namespace WaterWaves
 					const float3 boilN = SampleFlowAdvectedDetailNormal(
 						a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, 0.0, 8.5,
 						float2(1.0, 0.0), float2(0.0, 1.0), flowVel, pA0, pA1, bA, vA, 4.6,
-						(0.14 + 0.12 * flowVis) * riverShare);
+						(0.14 + 0.12 * flowVis) * rivWeatherAmp * riverShare);
 					N = BlendRNM(N, boilN);
 
 					// Octave B: Primary directional river ripples (T_SwellWaves_N_03, 3.4 m scale, +37 deg, 3.2 s cycle).
@@ -687,7 +703,7 @@ namespace WaterWaves
 					const float3 streamN = SampleFlowAdvectedDetailNormal(
 						a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, 1.0, 3.4,
 						float2(0.7986, 0.6018), float2(-0.6018, 0.7986), flowVel, pB0, pB1, bB, vB, 3.2,
-						(0.18 + 0.18 * flowVis) * (1.0 + 0.65 * wakeBoost) * riverShare);
+						(0.18 + 0.18 * flowVis) * (1.0 + 0.65 * wakeBoost) * rivWeatherAmp * riverShare);
 					N = BlendRNM(N, streamN);
 
 					// Octave C: Fine close-up creek & bridge-pier wake ripples (T_SwellWaves_N_03, 1.75 m, -28 deg, 2.3 s).
@@ -700,14 +716,14 @@ namespace WaterWaves
 						const float3 fineN = SampleFlowAdvectedDetailNormal(
 							a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, 1.0, 1.75,
 							float2(0.8829, -0.4695), float2(0.4695, 0.8829), flowVel, pC0, pC1, bC, vC, 2.3,
-							(0.12 + 0.14 * flowVis) * (1.0 + 0.90 * wakeBoost) * nearShare);
+							(0.12 + 0.14 * flowVis) * (1.0 + 0.90 * wakeBoost) * rivWeatherAmp * nearShare);
 						N = BlendRNM(N, fineN);
 					}
 				} else {
-					// Stagnant pond/lake (flowSpeed ~ 0): gentle wind-driven capillary ripples.
+					// Stagnant pond/lake (flowSpeed ~ 0): mirror-calm in fog, lively wind-driven capillary ripples in storms.
 					const float2 pondUv = worldWindM / 3.8;
-					const float2 pondRG = Sample2WayChaosNormalRG(a_wrapSampler, pondUv, 1.0, t, lerp(0.14, 0.30, windT));
-					const float pondStr = lerp(0.10, 0.20, windT) * riverShare;
+					const float2 pondRG = Sample2WayChaosNormalRG(a_wrapSampler, pondUv, 1.0, t, lerp(0.08, 0.34, riverChop));
+					const float pondStr = lerp(0.04, 0.26, riverChop) * riverShare;
 					const float3 pondN = DecodeAndRotateDetailNormal(pondRG, pondStr, windDir);
 					N = BlendRNM(N, pondN);
 				}
@@ -715,7 +731,7 @@ namespace WaterWaves
 		}
 
 		// --- Layer 3: Macro Sea Currents / Calm Slick Ribbons (M_EasyWaterscape_Master_01 t21..t33) ---
-		// Anisotropically stretched ridged noise creates large-scale glossy current bands across open water.
+		// Broad glassy current bands flourish in calm/foggy weather and break up under turbulent storm seas.
 		float seaCurrentsMask = 0.0;
 		if (openWaterMask > 0.01) {
 			const float curNearFade = smoothstep(8.0, 45.0, a_distM);
@@ -728,9 +744,10 @@ namespace WaterWaves
 			const float4 curSample = WaterSeaCurrentNoise.Sample(a_wrapSampler, curUv);
 			const float ridge = lerp(curSample.b, (1.0 - abs(curSample.b - 0.76)) * 2.0, 1.35);
 			const float curField = ridge + (curSample.a * 2.0 - 1.0) * 0.35;
-			seaCurrentsMask = (1.0 - smoothstep(0.32, 1.15, curField)) * (curNearFade * curFarFade * openWaterMask * 0.65);
+			const float slickShare = lerp(0.85, 0.28, seaState);
+			seaCurrentsMask = (1.0 - smoothstep(0.32, 1.15, curField)) * (curNearFade * curFarFade * openWaterMask * slickShare);
 			// Gently flatten macro wave normal inside calm sea-current slicks (Master t60).
-			N = normalize(lerp(N, float3(0.0, 0.0, 1.0), seaCurrentsMask * 0.32));
+			N = normalize(lerp(N, float3(0.0, 0.0, 1.0), seaCurrentsMask * lerp(0.42, 0.22, seaState)));
 		}
 
 		// --- Layer 1: Far Swell Normal Overlay (M_EasyWaterscape_Master_01 AddSwellWaves t51..t59) ---
@@ -739,45 +756,46 @@ namespace WaterWaves
 		if (openWaterMask > 0.01 && a_distM > 35.0) {
 			const float swellFade = smoothstep(35.0, 145.0, a_distM) * (1.0 - smoothstep(700.0, 1500.0, a_distM));
 			const float2 swellUv = worldWindM / 220.0;
-			const float2 swellRG = Sample2WayChaosNormalRG(a_wrapSampler, swellUv, 0.0, t, 0.06);
-			const float swellStr = lerp(0.14, 0.24, windT) * swellFade * openWaterMask * (1.0 - seaCurrentsMask * 0.55);
+			const float2 swellRG = Sample2WayChaosNormalRG(a_wrapSampler, swellUv, 0.0, t, lerp(0.035, 0.075, seaState));
+			const float swellStr = lerp(0.06, 0.26, seaState) * swellFade * openWaterMask * (1.0 - seaCurrentsMask * 0.55);
 			const float3 swellN = DecodeAndRotateDetailNormal(swellRG, swellStr, windDir);
 			N = BlendRNM(N, swellN);
 		}
 
 		// --- Layer 2: Wind Gusts ("Cat's Paws") + Anisotropic Wind-Ripple Normals (Master t15..t20, t61..t71) ---
-		// Distorted drifting cloud patches simultaneously raise roughness (+0.07..0.18) AND add crisp anisotropic
-		// capillary ripples (T_SwellWaves_N_03, slice 1) — the signature photorealistic texture of EasyWaterscape.
+		// Quiet in calm fog, vivid drifting wind-scuffed patches across BOTH ocean and wide river basins in windy/stormy weather.
 		float gustRoughLift = 0.0;
-		if (!a_isLod && a_distM < 360.0) {
+		const float gustEnv = lerp(riverChop, seaState, openWaterMask);
+		if (!a_isLod && a_distM < 360.0 && gustEnv > 0.03) {
 			const float gustDistFade = 1.0 - smoothstep(140.0, 350.0, a_distM);
 			const float2 gustBaseUv = worldM / 28.0;
 			const float2 gustDist = (WaterWindNoise.Sample(a_wrapSampler, gustBaseUv * 0.45 - windDir * (t * 0.035)).rg * 2.0 - 1.0) * 0.18;
-			const float2 gustUv = (gustBaseUv + gustDist) * 0.32 - windDir * (t * 0.022);
+			const float2 gustUv = (gustBaseUv + gustDist) * 0.32 - windDir * (t * lerp(0.014, 0.030, gustEnv));
 			const float c0 = WaterWindNoise.Sample(a_wrapSampler, gustUv).b;
 			const float c1 = WaterWindNoise.Sample(a_wrapSampler, gustUv * 1.85 + float2(0.37, 0.61)).b - 0.10;
-			const float gustMask = smoothstep(0.14, 0.88, saturate(c0 - c1 * 0.55)) * gustDistFade * shallowFade;
+			const float gustMask = smoothstep(lerp(0.28, 0.12, gustEnv), 0.88, saturate(c0 - c1 * 0.55)) * gustDistFade * shallowFade;
 
-			// Roughness contrast between matte wind-gust patches and silky water between gusts.
-			gustRoughLift = gustMask * lerp(0.065, 0.145, windT);
+			// Roughness contrast between wind-scuffed matte gust patches and silky water between gusts.
+			gustRoughLift = gustMask * lerp(0.012, 0.165, gustEnv);
 
-			// Subtle anisotropic wind-ripple normal localized to wind-gust patches (attenuated on flowing rivers so
-			// cross-wind gusts never visually override the downstream current).
-			const float rippleFade = (1.0 - smoothstep(22.0, 75.0, a_distM)) * gustMask * lerp(1.0, 0.25, flowDominance);
+			// Anisotropic wind-ripple capillary chop inside wind-gust patches (allows visible wind gusts across
+			// wide Charles River basins during overcast/storms while preserving downstream WaterFlowMap dominance).
+			const float riverWindShare = lerp(0.16, 0.52, riverChop);
+			const float rippleFade = (1.0 - smoothstep(22.0, 82.0, a_distM)) * gustMask * lerp(1.0, riverWindShare, flowDominance);
 			if (rippleFade > 0.01) {
 				const float2 ripDist = (WaterWindNoise.Sample(a_wrapSampler, worldM / 22.0 - windDir * (t * 0.06)).rg * 2.0 - 1.0) * 0.06;
 				const float2 ripUv = worldWindM / 2.8 + ripDist;
-				const float2 ripRG = Sample2WayChaosNormalRG(a_wrapSampler, ripUv, 1.0, t, lerp(0.30, 0.55, windT));
-				const float ripStr = lerp(0.22, 0.40, windT) * rippleFade;
+				const float2 ripRG = Sample2WayChaosNormalRG(a_wrapSampler, ripUv, 1.0, t, lerp(0.22, 0.60, gustEnv));
+				const float ripStr = lerp(0.10, 0.44, gustEnv) * rippleFade;
 				const float3 ripN = DecodeAndRotateDetailNormal(ripRG, ripStr, windDir);
 				N = BlendRNM(N, ripN);
 			}
 		}
 
 		// --- Layer 4: Spatially-Varying Surface Roughness (Master t34..t36) ---
-		// Sea current slicks lower roughness to 0.05; distant water ramps smoothly to satin (0.24..0.34);
-		// wind gusts add localized matte patches on top.
-		const float nearRough = lerp(baseRough, 0.048, seaCurrentsMask);
+		// Sea current slicks lower roughness to glassy calm; distant water ramps smoothly to satin;
+		// wind gusts add localized matte cat's-paw patches on top.
+		const float nearRough = lerp(baseRough, lerp(0.022, 0.052, seaState), seaCurrentsMask);
 		a_outSurfaceRoughness = saturate(lerp(nearRough, distantRough, distRoughBlend) + gustRoughLift);
 		a_outNormal = N;
 	}

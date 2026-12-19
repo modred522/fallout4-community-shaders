@@ -169,8 +169,15 @@ namespace cs::render
 		std::uint32_t WaterReserved1 = 0;
 		// W3B: World-space 5x5 hydrology grid anchor: xy = SW world origin (FO4 units), z = invExtent (1/(5*4096)), w = ready (0/1).
 		DirectX::XMFLOAT4 WaterHydroOriginAndExtent{};
+		// W4A: Unified temporally-damped physical water weather state derived solely from WeatherCore
+		// (CurrentDescription + CurrentDynamicState):
+		//   x = oceanSeaState [0..1] (Beaufort 1 CalmLake/Fog -> 4-5 LargeSwells/Clear -> 6 RoughSea/Overcast -> 7-8 StormySea/Rain)
+		//   y = riverWindChop [0..1] (inland wind-stress capillary chop & gust roughness factor)
+		//   z = riverFlowScale [0.78..1.65] (watershed discharge & storm-runoff velocity multiplier on WaterFlowMap)
+		//   w = rainImpact [0..1] (active raindrop crater agitation & spray micro-roughness)
+		DirectX::XMFLOAT4 WaterWeatherState{ 0.32f, 0.25f, 1.0f, 0.0f };
 	};
-	static_assert(sizeof(FO4SharedDataCB) == 944);
+	static_assert(sizeof(FO4SharedDataCB) == 960);
 	static_assert(offsetof(FO4SharedDataCB, WaterNormalMipBias) == 896);
 	static_assert(offsetof(FO4SharedDataCB, ShaderFixesFlags) == 900);
 	static_assert(offsetof(FO4SharedDataCB, EnabledGrassCollision) == 904);
@@ -180,6 +187,7 @@ namespace cs::render
 	static_assert(offsetof(FO4SharedDataCB, WaterOpenSeaFetch) == 920);
 	static_assert(offsetof(FO4SharedDataCB, WaterReserved1) == 924);
 	static_assert(offsetof(FO4SharedDataCB, WaterHydroOriginAndExtent) == 928);
+	static_assert(offsetof(FO4SharedDataCB, WaterWeatherState) == 944);
 	static_assert(offsetof(FO4SharedDataCB, AtmosphereData) == 384);
 	static_assert(offsetof(FO4SharedDataCB, WeatherLightningPos) == 832);
 	static_assert(offsetof(FO4SharedDataCB, WeatherLightningLight) == 848);

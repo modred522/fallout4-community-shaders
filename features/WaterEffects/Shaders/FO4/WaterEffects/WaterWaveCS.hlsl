@@ -28,8 +28,8 @@ cbuffer WaterWaveCB : register(b0)
 	float4 WindAndTime;
 	// x: Slice 0 full-spectrum ocean domain (64.0 m, 0.125 m/texel)
 	// y: Slice 1 micro-glitter & inland river FlowMap domain (11.3 m, 0.022 m/texel)
-	// z: unused (0)
-	// w: choppiness lambda (1.68 clear sculpted swells -> 1.96 stormy cycloidal crests)
+	// z: unified W4A oceanSeaState [0..1] (Beaufort 1 CalmLake/Fog -> 4-5 LargeSwells/Clear -> 6 RoughSea -> 8 StormySea)
+	// w: choppiness lambda (0.80 calm fog -> 1.15 clear -> 1.21 overcast -> 1.26 storm)
 	float4 DomainLengthsAndChop;
 	// xy: low wavenumber cutoffs kMin (rad/m) per slice; w: water depth h (m) for TMA dispersion
 	float4 CascadeKMinAndDepth;
@@ -137,14 +137,24 @@ float JonswapTmaSpectrum(float omega, float windSpeed, float fetchM, float gamma
 	return jonswap * phi;
 }
 
+// Smooth 4-knot Beaufort interpolation matching WaterEffects.cpp InterpSeaState4 (knots: 0.00, 0.35, 0.66, 1.00).
+float InterpSeaState4(float sea, float v0, float v1, float v2, float v3)
+{
+	const float s = saturate(sea);
+	if (s <= 0.35)
+		return lerp(v0, v1, s / 0.35);
+	if (s <= 0.66)
+		return lerp(v1, v2, (s - 0.35) / 0.31);
+	return lerp(v2, v3, (s - 0.66) / 0.34);
+}
+
 // Directional spreading calibrated to EasyWaterscape M_FFTOcean_JONSWAP:
 //   lerp(1.0, pow(max(dot(kNorm, wDir), 0.0), spreadExp), directionality)
 // Strong primary swell coherence produces long sculpted ocean wave trains with coupled secondary ridges.
-float DirectionalSpread(float2 kDir, float2 windDir, float windSpeed, uint slice)
+float DirectionalSpread(float2 kDir, float2 windDir, float seaState, uint slice)
 {
-	const float stormT = saturate((windSpeed - 7.5) / 8.5);
-	const float spreadExp = (slice == 0u) ? lerp(3.4, 2.7, stormT) : 2.6;
-	const float directionality = (slice == 0u) ? lerp(0.96, 0.98, stormT) : 0.88;
+	const float spreadExp = (slice == 0u) ? InterpSeaState4(seaState, 6.5, 3.4, 2.8, 2.5) : 2.6;
+	const float directionality = (slice == 0u) ? InterpSeaState4(seaState, 0.92, 0.96, 0.94, 0.98) : 0.88;
 
 	const float kDotW = dot(kDir, windDir);
 	const float mainLobe = pow(max(kDotW, 0.0), spreadExp);
@@ -186,22 +196,22 @@ float2 ComputeH0At(int2 m, uint slice)
 	const float windSpeed = WindAndTime.x;
 	const float2 windDir = normalize(WindAndTime.yz + float2(1e-5, 0.0));
 	const float depth = CascadeKMinAndDepth.w;
-	const float stormT = saturate((windSpeed - 7.5) / 8.5);
+	const float seaState = saturate(DomainLengthsAndChop.z);
 
-	// Slice 0 (64.0 m, 0.125 m/texel, k = 0.0001..14.5 rad/m): full-spectrum coupled open-ocean JONSWAP
-	// calibrated via Python 512x512 audit to UE 5.7 EasyWaterscape LargeSwells (Hs ~1.30 m, slopeC ~0.40)
-	// and StormySea (Hs ~2.27 m, slopeC ~0.51, %J<0 = 0.10..0.54%).
+	// Stage W4A: Slice 0 (64.0 m, 0.125 m/texel, k = 0.0001..14.5 rad/m) continuous Beaufort JONSWAP calibrated
+	// via Python 512x512 audit to UE 5.7 EasyWaterscape CalmLake/Fog (Hs ~0.35 m) -> LargeSwells/Clear (Hs ~1.31 m)
+	// -> RoughSea/Overcast (Hs ~2.00 m) -> StormySea/Thunderstorm (Hs ~2.69 m, foldback < 0.08%).
 	// Slice 1 (11.3 m, 0.022 m/texel, k = 2.6..85.0 rad/m): fine glitter & inland river FlowMap ripples.
-	const float fetchM = (slice == 0u) ? lerp(18000.0, 32000.0, stormT) : 4000.0;
-	const float gamma = (slice == 0u) ? lerp(2.2, 1.1, pow(stormT, 1.15)) : 2.8;
-	const float cascadeBoost = (slice == 0u) ? lerp(1.36, 1.15, stormT) : lerp(0.85, 1.05, stormT);
-	const float dampLen = (slice == 0u) ? 0.17 : 0.018;
+	const float fetchM = (slice == 0u) ? InterpSeaState4(seaState, 3200.0, 17500.0, 24000.0, 32000.0) : lerp(1800.0, 5000.0, seaState);
+	const float gamma = (slice == 0u) ? InterpSeaState4(seaState, 3.3, 2.2, 1.55, 1.08) : 2.8;
+	const float cascadeBoost = (slice == 0u) ? InterpSeaState4(seaState, 1.18, 1.32, 1.18, 1.12) : lerp(0.68, 1.12, seaState);
+	const float dampLen = (slice == 0u) ? InterpSeaState4(seaState, 0.23, 0.17, 0.145, 0.13) : 0.018;
 
 	float dOmegaDk;
 	const float omega = DispersionOmega(k, depth, dOmegaDk);
 
 	const float S = JonswapTmaSpectrum(omega, windSpeed, fetchM, gamma, depth);
-	const float D = DirectionalSpread(kVec / k, windDir, windSpeed, slice);
+	const float D = DirectionalSpread(kVec / k, windDir, seaState, slice);
 
 	const float spectrum2D = S * D * (dOmegaDk / max(k, 1e-5)) * (dk * dk) * (cascadeBoost * cascadeBoost);
 	// Slice 0 dampLen = 0.14 m suppresses sub-50 cm micro-pitting so 512^2 sculpted swells stay silky smooth
@@ -430,13 +440,13 @@ float4 Run512PointIfft(uint tid)
 	const float2 dU2 = InTex0[uint3(id.x, yU2, 0u)].xy;
 
 	const float dt = max(FoamParams.x, 0.0);
-	const float stormT = saturate(FoamParams.y);
+	const float seaState = saturate(FoamParams.y);
 	const float dtFrames = dt / 0.01667;
 
 	// UE 5.7 M_FFTOcean_Foam uses an independent foam choppiness multiplier (FoamChoppinessLimiter:
-	// LargeSwells = 35 -> StormySea = 15) so breaking crests trigger rich Jacobian whitecaps & trailing
-	// back-wave lace while the visible 3D displaced mesh remains strictly foldback-free (chop = 1.15..1.24).
-	const float foamChopBoost = lerp(1.68, 1.96, stormT);
+	// CalmLake off -> LargeSwells = 35 -> StormySea = 15) so breaking crests trigger rich Jacobian whitecaps & trailing
+	// back-wave lace while the visible 3D displaced mesh remains strictly foldback-free (chop = 0.80..1.26).
+	const float foamChopBoost = InterpSeaState4(seaState, 1.10, 1.66, 1.84, 1.98);
 	const float invSpan = (float(kWaveN) / (4.0 * CascadeDomainLength(0u))) * foamChopBoost;
 	const float dDx_dx = (dR2.x - dL2.x) * invSpan;
 	const float dDy_dx = (dR2.y - dL2.y) * invSpan;
@@ -447,22 +457,22 @@ float4 Run512PointIfft(uint tid)
 
 	// Exact UE 5.7 M_FFTOcean_Foam persistence: zero spatial blur keeps back-wave lace streaks razor-sharp.
 	const float2 prevC = InTex1[id].xy;
-	const float openDecayBase = lerp(0.962, 0.972, stormT);
+	const float openDecayBase = clamp(FoamParams.z, 0.92, 0.985);
 	const float openDecay = (dt > 1e-5) ? pow(openDecayBase, dtFrames) : 1.0;
-	const float coastDecay = (dt > 1e-5) ? pow(0.978, dtFrames) : 1.0;
+	const float coastDecay = (dt > 1e-5) ? pow(clamp(FoamParams.w, 0.95, 0.99), dtFrames) : 1.0;
 
-	// Numerically calibrated via 512x512 JONSWAP audit to UE 5.7 LargeSwells (~5% crisp crest ribbons,
-	// ~15% wispy trails) -> StormySea (~20-24% sweeping whitecap ribbons, ~42% lacy back-wave webs).
-	const float jThreshOpen = lerp(0.39, 0.44, stormT);
-	const float jSpanOpen = lerp(0.60, 0.64, stormT);
-	const float crestZOpen = smoothstep(lerp(0.08, 0.04, stormT), lerp(0.30, 0.26, stormT), waveZ);
+	// Numerically calibrated via 512x512 JONSWAP audit to UE 5.7 CalmLake/Fog (0.00%) -> LargeSwells/Clear (~5.9% crisp
+	// crest ribbons) -> RoughSea/Overcast (~12.6%) -> StormySea/Thunderstorm (~17.6% sweeping whitecap ribbons).
+	const float jThreshOpen = InterpSeaState4(seaState, 0.20, 0.37, 0.42, 0.46);
+	const float jSpanOpen = lerp(0.58, 0.64, seaState);
+	const float crestZOpen = smoothstep(lerp(0.18, 0.04, seaState), lerp(0.40, 0.26, seaState), waveZ);
 	const float rawOpen = saturate((jThreshOpen - jFoam) / max(jSpanOpen, 1e-3)) * crestZOpen;
-	const float spawnOpen = pow(rawOpen, lerp(1.05, 0.92, stormT));
+	const float spawnOpen = pow(rawOpen, lerp(1.12, 0.90, seaState));
 
 	// Coastal surf-zone FFT foam (UE 5.7 RT_FFTOcean_FoamA_Coast: lower threshold & longer persistence for rocky coves).
-	const float jThreshCoast = lerp(0.50, 0.58, stormT);
+	const float jThreshCoast = InterpSeaState4(seaState, 0.30, 0.50, 0.54, 0.58);
 	const float jSpanCoast = 0.62;
-	const float crestZCoast = smoothstep(-0.02, 0.16, waveZ);
+	const float crestZCoast = smoothstep(lerp(0.06, -0.02, seaState), lerp(0.22, 0.16, seaState), waveZ);
 	const float rawCoast = saturate((jThreshCoast - jFoam) / max(jSpanCoast, 1e-3)) * crestZCoast;
 	const float spawnCoast = pow(rawCoast, 0.95);
 

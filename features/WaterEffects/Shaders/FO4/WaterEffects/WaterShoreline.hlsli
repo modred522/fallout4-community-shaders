@@ -105,9 +105,10 @@ namespace WaterShoreline
 		const float2 windXY = FO4SharedData::WeatherWindState.xy;
 		const float rawWind = length(windXY);
 		const float2 windDir = (rawWind > 0.25) ? (windXY / rawWind) : float2(0.8660254, 0.5);
-		st.stormT = saturate((rawWind - 3.0) / 6.0);
-		// Surf zone width scaled to FO4 Boston Harbor / Castle coastal bays (34..46 m -> 4..5 visible wave trains).
-		st.coastDistM = lerp(34.0, 46.0, st.stormT);
+		// Stage W4A: Single unified Beaufort marine sea-state index shared 1:1 with WaterWaveCS, WaterWaves & WaterFoam.
+		st.stormT = saturate(FO4SharedData::WaterWeatherState.x);
+		// Surf zone width scales smoothly across Fog/Calm (24 m) -> Clear (33 m) -> Overcast (40 m) -> Storm (48 m).
+		st.coastDistM = lerp(24.0, 48.0, st.stormT);
 
 		if (a_hydro.r >= st.coastDistM * 1.38)
 			return st;
@@ -149,9 +150,9 @@ namespace WaterShoreline
 		//    shoreward swell harmonic (breaks rigid monochromatic metronome timing while keeping 100% shoreward
 		//    propagation with zero 90-degree cross-hatching).
 		const float wkbGrad = pow(cnoidalGrad, 1.28);
-		const float waveCount1 = lerp(4.2, 5.4, st.stormT);
-		// Aligns with BP_EasyWaterscape CoastwaveSpeed = 0.20 Hz (fluid ~4.8..6.2 s surf cadence, never sluggish).
-		const float waveSpeed1 = lerp(0.16, 0.21, st.stormT);
+		const float waveCount1 = lerp(3.4, 5.6, st.stormT);
+		// Aligns with BP_EasyWaterscape CoastwaveSpeed: lazy ~9 s calm fog lapping -> ~6.3 s clear -> ~4.5 s storm surf.
+		const float waveSpeed1 = lerp(0.11, 0.22, st.stormT);
 		const float phaseNoiseA = SampleCoastCloudNoise(
 			a_wrapSampler, a_worldM / 36.0 - st.shorewardDir * (t * 0.016) + st.tangentDir * (t * 0.009) + float2(0.19, 0.73));
 		const float phaseNoiseB = SampleCoastCloudNoise(
@@ -215,7 +216,7 @@ namespace WaterShoreline
 		const float prof2 = WaterCnoidalLut.SampleLevel(a_wrapSampler, float3(st.uPhase2, saturate(st.lutV + 0.25), 0.0), 0.0);
 		const float heightSigned = ((prof1 * 2.0 - 1.0) * 0.78 + (prof2 * 2.0 - 1.0) * 0.28) * st.shoreBandMask;
 		const float depthSafeZ = smoothstep(0.28, 1.05, a_localDepthM);
-		const float ampZ = lerp(0.26, 0.56, st.stormT) * (0.42 + 0.90 * st.shoalCurve) * common * depthSafeZ;
+		const float ampZ = lerp(0.10, 0.60, st.stormT) * (0.42 + 0.90 * st.shoalCurve) * common * depthSafeZ;
 		float dispZ = heightSigned * ampZ;
 
 		// 2. Beach swash runup surge (MF_EasyWater_Coastline:101-103, UprushPhaseFrac = 0.32):
@@ -226,7 +227,7 @@ namespace WaterShoreline
 		const float runupPulse2 = min(smoothstep(0.0, 0.32, runupPhase2), 1.0 - smoothstep(0.32, 1.0, runupPhase2));
 		const float runupPulse = runupPulse1 * 0.74 + runupPulse2 * 0.32;
 		const float runupBand = smoothstep(0.18, 0.48, a_localDepthM) * (1.0 - smoothstep(0.85, 1.75, a_localDepthM)) * st.shoreProx;
-		dispZ += runupPulse * runupBand * lerp(0.05, 0.12, st.stormT) * common;
+		dispZ += runupPulse * runupBand * lerp(0.02, 0.13, st.stormT) * common;
 
 		// Cap vertical surf displacement strictly below McCowan breaking depth to avoid beach terrain poke-through.
 		const float maxSafeZ = a_localDepthM * 0.40;
@@ -239,7 +240,7 @@ namespace WaterShoreline
 		const float horizSigned = ((horiz1 * 2.0 - 1.0) * 0.78 + (horiz2 * 2.0 - 1.0) * 0.28) * st.shoreBandMask;
 		const float sharpenMask = smoothstep(st.coastDistM * 0.85, 2.5, st.shoreDistM);
 		const float depthSafeXY = smoothstep(0.42, 1.35, a_localDepthM);
-		const float ampXY = min(lerp(0.30, 0.68, st.stormT) * sharpenMask * common * depthSafeXY, 0.72);
+		const float ampXY = min(lerp(0.10, 0.72, st.stormT) * sharpenMask * common * depthSafeXY, 0.76);
 		const float2 dispXY = st.shorewardDir * (horizSigned * ampXY);
 
 		return float3(dispXY, dispZ);
@@ -289,7 +290,7 @@ namespace WaterShoreline
 
 		const float slopeRaw = slope1 * 0.78 + slope2 * 0.24;
 		const float depthSlopeFade = smoothstep(0.05, 0.42, a_vertDepthM);
-		const float slopeAmp = lerp(0.52, 0.88, st.stormT) * (0.45 + 0.80 * st.shoalCurve) * common * depthSlopeFade;
+		const float slopeAmp = lerp(0.24, 0.92, st.stormT) * (0.45 + 0.80 * st.shoalCurve) * common * depthSlopeFade;
 		res.slopeXY = st.offshoreN * clamp(slopeRaw * slopeAmp, -0.68, 0.68);
 
 		// 2. Non-repeating UE 5.7 MF_EasyWater_Coastline breaking crest + trailing swash foam:
@@ -329,10 +330,10 @@ namespace WaterShoreline
 		const float swashDepthGate = smoothstep(0.04, 0.18, a_vertDepthM);
 		// CoastwaveFoamThreshold: outer shoaling rollers stay glassy emerald-blue while breaking white foam forms
 		// strictly in the inner plunge/swash belt (< 18 m) where offshore FFT whitecaps have already subsided to 0.
-		const float foamProx = pow(st.shoreProx, lerp(1.80, 1.42, st.stormT));
+		const float foamProx = pow(st.shoreProx, lerp(2.05, 1.38, st.stormT));
 		const float trailCore = foamProx * smoothstep(1.0 - foamProx, 1.0, wakeFoam * perlinDetail * 1.30) * waveFace;
 		const float plungeLip = smoothstep(0.60, 0.90, profComb) * pow(st.shoreProx, 1.95) * smoothstep(0.20, 0.76, perlinDetail);
-		res.breakingFoam = saturate(max(trailCore, plungeLip * 0.88) * swashDepthGate * common * lerp(0.92, 1.28, st.stormT));
+		res.breakingFoam = saturate(max(trailCore, plungeLip * 0.88) * swashDepthGate * common * lerp(0.42, 1.32, smoothstep(0.05, 0.95, st.stormT)));
 
 		// Coastal surf foam inside the active Cnoidal beach zone comes strictly from shore-aligned Cnoidal
 		// breakingFoam + lacy swash (zero cross-directional wind FFT f0.y overlay).

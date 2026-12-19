@@ -119,6 +119,7 @@ namespace cs::features
 		bool EnsureHydroResources(ID3D11Device* a_device);
 		bool CompileWaveShaders();
 		bool CompileHydroShaders();
+		void UpdateWeatherState();
 		void UpdateWaves(ID3D11DeviceContext* a_context);
 		void UpdateHydroMap(ID3D11DeviceContext* a_context);
 
@@ -158,6 +159,13 @@ namespace cs::features
 		std::uint32_t _lastWaveFrame = 0u;
 		double _waveTimeSec = 0.0;
 		float _lastWaveDt = 0.0f;
+		// Stage W4A: Unified temporally-damped physical water weather state (single model shared by C++ & all water shaders).
+		bool _weatherStateInitialized = false;
+		std::uint32_t _lastWeatherStateFrame = UINT32_MAX;
+		float _oceanSeaState = 0.32f;
+		float _riverWindChop = 0.25f;
+		float _riverFlowScale = 1.0f;
+		float _rainImpact = 0.0f;
 		winrt::com_ptr<ID3D11Buffer> _waveCB;
 		WaveTextureArray _waveH0;
 		WaveTextureArray _waveSpec;

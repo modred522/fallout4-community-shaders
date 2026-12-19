@@ -142,7 +142,9 @@ namespace WaterFoam
 		const float2 windXY = FO4SharedData::WeatherWindState.xy;
 		const float rawWind = length(windXY);
 		const float2 windDir = (rawWind > 0.25) ? (windXY / rawWind) : float2(0.8660254, 0.5);
-		const float stormT = saturate((rawWind - 3.0) / 6.0);
+		const float seaState = saturate(FO4SharedData::WaterWeatherState.x);
+		const float riverFlowScale = (FO4SharedData::WaterWeatherState.z > 0.01) ? clamp(FO4SharedData::WaterWeatherState.z, 0.65, 1.80) : 1.0;
+		const float riverFlowEnergy = saturate((riverFlowScale - 0.78) / 0.82);
 		const float t = SharedData::Timer;
 
 		const float oceanOpenMask = WaterWaves::ComputeOceanMaskFromMaterial(rawMaxDepthM, a_siltAmount, a_isInterior, a_openSeaFetch);
@@ -165,14 +167,14 @@ namespace WaterFoam
 			const float2 f0 = SampleCellBombedFoamC0(
 				a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, ddxGrad, ddyGrad, a_distM, lagrangianUv);
 
-			// Open-ocean whitecap ribbons (LargeSwells restrained clear -> StormySea sweeping ribbons; zero Slice 1 dot noise).
+			// Open-ocean whitecap ribbons (CalmLake/Fog off -> LargeSwells restrained clear -> StormySea sweeping ribbons).
 			const float env = WaterWaves::SwellGroupEnvelope(worldM, t);
-			const float openIntensity = lerp(0.95, 1.25, stormT);
+			const float openIntensity = lerp(0.12, 1.32, smoothstep(0.14, 0.94, seaState));
 			openSeaFoamRaw = saturate(f0.x * env * openIntensity * oceanOpenMask * oceanDepthGate * openSeaShoreFade);
 
 			// Coastal FFT cove/headland surf lace (ref_18_coast_foam_range.png: RT_FFTOcean_FoamA_Coast * CoastlineFoamMask).
 			if (!a_isLod && a_coastFftMask > 0.01) {
-				coastFftFoamRaw = saturate(f0.y * a_coastFftMask * lerp(0.95, 1.45, stormT));
+				coastFftFoamRaw = saturate(f0.y * a_coastFftMask * lerp(0.30, 1.48, seaState));
 			}
 		}
 
@@ -189,18 +191,19 @@ namespace WaterFoam
 			if (WaterWaves::HasSurfaceAssets()) {
 				washNoise = WaterWaves::WaterWindNoise.Sample(a_wrapSampler, worldM / 10.5 - windDir * (t * 0.014)).a;
 			}
-			const float washWave = 0.65 + 0.35 * sin(t * lerp(0.60, 0.90, stormT) + washNoise * 6.2831853);
-			// Narrow 0.07..0.22 m wet waterline rim (no wide white puddle carpets).
-			const float rimWidthM = lerp(0.07, lerp(0.14, 0.24, stormT), oceanOpenMask) * washWave;
+			const float contactEnergy = lerp(riverFlowEnergy, seaState, oceanOpenMask);
+			const float washWave = 0.65 + 0.35 * sin(t * lerp(0.50, 0.95, contactEnergy) + washNoise * 6.2831853);
+			// Narrow 0.06..0.25 m wet waterline rim (no wide white puddle carpets).
+			const float rimWidthM = lerp(lerp(0.05, 0.11, riverFlowEnergy), lerp(0.08, 0.25, seaState), oceanOpenMask) * washWave;
 			const float edgeFeather = smoothstep(0.02, 0.09, a_vertDepthM);
-			const float shoreRim = (1.0 - smoothstep(0.06, max(rimWidthM, 0.10), a_vertDepthM)) * edgeFeather;
+			const float shoreRim = (1.0 - smoothstep(0.05, max(rimWidthM, 0.09), a_vertDepthM)) * edgeFeather;
 
-			// Emergent rocks, bridge piers, and ship hulls (strictly gated to steep shallow waterline contact).
+			// Emergent rocks, bridge piers, and ship hulls (scales with river storm discharge or ocean sea state).
 			const float contactShallowGate = 1.0 - smoothstep(0.16, 0.65, a_vertDepthM);
 			const float obsGradStrength = saturate(length(a_obsGradWorld) * 1.45);
-			const float obsRing = saturate(a_obsProx) * obsGradStrength * edgeFeather * contactShallowGate * lerp(0.55, 0.95, stormT);
+			const float obsRing = saturate(a_obsProx) * obsGradStrength * edgeFeather * contactShallowGate * lerp(0.38, 1.15, contactEnergy);
 
-			const float inlandAtten = lerp(0.22, 0.65, oceanOpenMask);
+			const float inlandAtten = lerp(lerp(0.18, 0.42, riverFlowEnergy), lerp(0.35, 0.72, seaState), oceanOpenMask);
 			contactFoamRaw = saturate((shoreRim * 0.48 + obsRing * 0.85) * contactDistFade * shoreWaterGate * inlandAtten);
 		}
 

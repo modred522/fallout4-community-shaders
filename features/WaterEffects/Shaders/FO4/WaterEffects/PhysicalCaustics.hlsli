@@ -97,7 +97,8 @@ namespace PhysicalCaustics
 				const float2 clampedHuv = clamp(huv, 0.004, 0.996);
 				shoreDistM = WaterHydroMap.SampleLevel(SampColorSampler, clampedHuv, 0.0).r;
 				if ((FO4SharedData::WaterEffectsFlags & kFlagWaterFlow) != 0u && openFetch < 0.75) {
-					riverFlowVel = WaterFlowMap.SampleLevel(SampColorSampler, clampedHuv, 0.0) * (1.0 - openFetch);
+					const float flowScale = (FO4SharedData::WaterWeatherState.z > 0.01) ? clamp(FO4SharedData::WaterWeatherState.z, 0.65, 1.80) : 1.0;
+					riverFlowVel = WaterFlowMap.SampleLevel(SampColorSampler, clampedHuv, 0.0) * ((1.0 - openFetch) * flowScale);
 				}
 			}
 		}
@@ -110,7 +111,8 @@ namespace PhysicalCaustics
 		const float distM = length(a_worldPosition) * kUnitsToMeters;
 		const float viewDistFade = 1.0 - smoothstep(35.0, 75.0, distM);
 
-		const float strength = shallowRamp * sunElevMask * depthExtinction * viewDistFade;
+		const float rainScatter = SharedData::InInterior ? 1.0 : (1.0 - 0.45 * saturate(FO4SharedData::WaterWeatherState.w));
+		const float strength = shallowRamp * sunElevMask * depthExtinction * viewDistFade * rainScatter;
 		if (strength <= 1e-3)
 			return 1.0.xxx;
 
