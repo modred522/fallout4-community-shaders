@@ -1162,6 +1162,99 @@ float3 displacedNormal(float2 uv, float3 surface)
 }
 #		endif
 
+#		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE) && !defined(BSWATER_SSLR_RAY)
+// Stage W3D (W3.4): Unified two-sided physical underwater ceiling / wave-underside shader.
+// Shared identically between BSWATER_SURFACE UNDERWATER and half-submerged wave-crest undersides
+// rasterized during !UNDERWATER (eliminates above-water mirror/cubemap/foam backface artifacts when
+// 3D FFT ocean crests sweep above the camera while the engine's flat-plane underwater flag is still off).
+float3 evaluatePhysicalUnderwaterSurface(
+	float3 eyeVector,
+	float3 eyeDirection,
+	float3 normal,
+	float2 screenPosXY,
+	float fade,
+	float openSeaFetch,
+	bool isInterior)
+{
+	float3 V = -eyeDirection;
+	// Downward-facing water surface normal when looking up from beneath the surface.
+	float3 Ndown = -normal;
+	if (dot(Ndown, V) < 0.02) {
+		Ndown = normalize(Ndown + V * (0.02 - dot(Ndown, V)));
+	}
+
+	float uwDistM = length(eyeVector) * PhysicalWater::kUnitsToMeters;
+	float skylightingSpec = skylightingSpecularVisibility(eyeVector, normal, eyeDirection);
+
+	float3 fallbackLightDirWS = float3(0.0, 0.0, 1.0);
+	float3 fallbackLightColor = 0.0;
+#			ifndef INTERIOR
+	fallbackLightColor = WATER_PER_GEOMETRY(2).w * WATER_PER_GEOMETRY(3).xyz;
+	float3 fallbackLightDirVS = WATER_PER_GEOMETRY(2).xyz;
+	fallbackLightDirWS = normalize(float3(
+		dot(ViewToWorld[0].xyz, fallbackLightDirVS),
+		dot(ViewToWorld[1].xyz, fallbackLightDirVS),
+		dot(ViewToWorld[2].xyz, fallbackLightDirVS)));
+#			endif
+	PhysicalWater::OpticalParams opt = PhysicalWater::DeriveOpticalParams(
+		perMaterial[0].xyz, perMaterial[1].xyz, perMaterial[6].w, perMaterial[10].w, isInterior, openSeaFetch);
+	PhysicalWater::WaterLighting wl = PhysicalWater::GatherLighting(
+		eyeVector, float3(0.0, 0.0, 1.0), fallbackLightDirWS, fallbackLightColor, 1.0, skylightingSpec, isInterior);
+
+	// Match Fog.hlsli's exact live 3D camera submersion (WaterCameraSubmersionM + camWaveM - 0.04)
+	// so Water.hlsl UNDERWATER and Atmosphere::TryApplyPhysicalUnderwater converge bit-identically.
+	const float camFetch = WaterUnderwater::SampleOpenSeaFetch(LinearSampler, float2(0.0, 0.0), PosAdjust.xy);
+	const float camWaveM = isInterior ? 0.0 : WaterUnderwater::SampleLiveWaveHeightM(LinearSampler, float2(0.0, 0.0), PosAdjust.xy, camFetch);
+	const float camSubM = max(FO4SharedData::WaterCameraSubmersionM + camWaveM - 0.04, 0.0);
+
+	float3 uwVolumeScatter;
+	float3 uwExt;
+	WaterUnderwater::EvaluateOpticalModel(
+		eyeDirection, wl.sunDir, wl.sunIrrad, wl.moonIrrad, wl.skyAmbient, wl.lightningIrrad,
+		camSubM, max(opt.oceanMask, camFetch), perMaterial[0].xyz,
+		uwVolumeScatter, uwExt);
+
+	// Snell's Window (48.6 deg critical angle, eta = n_water / n_air = 1.333):
+	//   Inside critical cone: refracted rays exit into physical Atmosphere sky + clouds + rippling solar glint.
+	//   Outside critical cone: 100% Total Internal Reflection reflecting the submerged underwater light field.
+	float3 toSkyDir;
+	bool insideSnellWindow = PhysicalWater::WaterRefract(V, Ndown, 1.333, toSkyDir);
+	float uwFresnel = 1.0;
+	float3 refractedSky = 0.0;
+	if (insideSnellWindow) {
+		float cosI = saturate(dot(V, Ndown));
+		float cosT = saturate(dot(toSkyDir, normal));
+		uwFresnel = PhysicalWater::SchlickFresnel(min(cosI, cosT));
+		uwFresnel = lerp(uwFresnel, 1.0, 1.0 - smoothstep(0.02, 0.20, cosT));
+#			if defined(FO4_ATMOSPHERE_FOG)
+		if (!isInterior && !SharedData::HideSky && Atmosphere::Active()) {
+			float authoredShare;
+			refractedSky = evaluatePureAtmosphereSky(toSkyDir, authoredShare);
+			float sunDot = saturate(dot(toSkyDir, wl.sunDir));
+			float sunDisc = smoothstep(0.9955, 0.9997, sunDot);
+			float sunHalo = pow(sunDot, 24.0) * 0.35;
+			refractedSky += wl.sunIrrad * (sunDisc * 2.4 + sunHalo);
+		} else
+#			endif
+		{
+			refractedSky = surfaceColor(
+				toSkyDir.z, screenPosXY * perGeometry[0].xy, eyeDirection, normal, toSkyDir,
+				length(eyeVector), WaterDistanceBlendFactor(fade), skylightingSpec, 0.04);
+		}
+	}
+
+	// Silky 3D wave-underside Total Internal Reflection shaded by underwater sun/sky volume (UE 5.7 L_Example_Underwater_BETA).
+	float3 tirReflDir = reflect(eyeDirection, Ndown);
+	float tirSunLobe = pow(saturate(dot(normalize(float3(tirReflDir.xy, -abs(tirReflDir.z))), wl.sunDir) * 0.5 + 0.5), 3.0);
+	float tirSlopeShade = 0.72 + 0.48 * saturate(dot(Ndown, normalize(float3(wl.sunDir.xy, -0.55))) * 0.5 + 0.5);
+	float3 tirColor = uwVolumeScatter * (tirSlopeShade * lerp(0.86, 1.24, tirSunLobe));
+
+	float3 ceilingCol = lerp(refractedSky, tirColor, uwFresnel);
+	float3 uwTrans = exp(-uwExt * uwDistM);
+	return ceilingCol * uwTrans + uwVolumeScatter * (1.0 - uwTrans);
+}
+#		endif
+
 #	endif
 
 #	if defined(BSWATER_SURFACE) && defined(UNDERWATER) && !defined(BSWATER_SSLR_RAY)
@@ -1171,6 +1264,8 @@ float4 main(PS_INPUT input) : SV_Target0
 	float fade = saturate((input.eyeVector.w - 8192.0) / (perMaterial[10].x - 8192.0));
 	float3 eyeDirection = normalize(input.eyeVector.xyz);
 #		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
+	// Winding-independent camera-facing geometric normal (geoN.z > 0 = air-side top of wave, < 0 = water-side underside).
+	float3 uwGeoN = cross(ddy(input.eyeVector.xyz), ddx(input.eyeVector.xyz));
 	float2 uwWavePosRel =
 #			if !defined(OG)
 		input.worldPosition.xy;
@@ -1194,6 +1289,16 @@ float4 main(PS_INPUT input) : SV_Target0
 			sampler4, LinearSampler, uwWavePosRel, PosAdjust.xy, uwDdxRel, uwDdyRel,
 			uwDistM, perMaterial[10].w, 0.0, 8.0, 0.0, 0.0, uwInterior, false, false,
 			normal, uwSurfRough, perMaterial[6].w);
+		[branch] if (WaterShoreline::IsEnabled() && !uwInterior)
+		{
+			float uwOceanMask = WaterWaves::ComputeOceanMaskFromMaterial(
+				perMaterial[10].w * WaterWaves::kUnitsToMeters, perMaterial[6].w, uwInterior, uwHydro.a);
+			WaterShoreline::SurfEval uwCnoidal = WaterShoreline::EvaluateSurface(
+				sampler4, uwHydro, uwWavePosRel, PosAdjust.xy, uwDistM, uwOceanMask, 4.0, uwInterior);
+			if (any(uwCnoidal.slopeXY != 0.0)) {
+				normal = normalize(float3(normal.xy - uwCnoidal.slopeXY * normal.z, normal.z));
+			}
+		}
 #			ifdef WADING
 		normal = displacedNormal(input.displacement.xy, normal);
 #			endif
@@ -1216,72 +1321,51 @@ float4 main(PS_INPUT input) : SV_Target0
 #			else
 		bool uwIsInterior = false;
 #			endif
-		float3 V = -eyeDirection;
-		// Downward-facing water surface normal when looking up from beneath the surface.
-		float3 Ndown = -normal;
-		if (dot(Ndown, V) < 0.02) {
-			Ndown = normalize(Ndown + V * (0.02 - dot(Ndown, V)));
-		}
-
-		float3 unclippedUw;
-		float3 tirReflScene = refractedScene(input.screenPosition.xy, normal, unclippedUw);
-		float uwDistM = length(input.eyeVector.xyz) * PhysicalWater::kUnitsToMeters;
-		float skylightingSpec = skylightingSpecularVisibility(input.eyeVector.xyz, normal, eyeDirection);
-
-		float3 fallbackLightDirWS = float3(0.0, 0.0, 1.0);
-		float3 fallbackLightColor = 0.0;
-#			ifndef INTERIOR
-		fallbackLightColor = WATER_PER_GEOMETRY(2).w * WATER_PER_GEOMETRY(3).xyz;
-		float3 fallbackLightDirVS = WATER_PER_GEOMETRY(2).xyz;
-		fallbackLightDirWS = normalize(float3(
-			dot(ViewToWorld[0].xyz, fallbackLightDirVS),
-			dot(ViewToWorld[1].xyz, fallbackLightDirVS),
-			dot(ViewToWorld[2].xyz, fallbackLightDirVS)));
-#			endif
-		PhysicalWater::OpticalParams opt = PhysicalWater::DeriveOpticalParams(
-			perMaterial[0].xyz, perMaterial[1].xyz, perMaterial[6].w, perMaterial[10].w, uwIsInterior, uwHydro.a);
-		PhysicalWater::WaterLighting wl = PhysicalWater::GatherLighting(
-			input.eyeVector.xyz, float3(0.0, 0.0, 1.0), fallbackLightDirWS, fallbackLightColor, 1.0, skylightingSpec, uwIsInterior);
-
-		// W3.4 Snell's Window (48.6 deg critical angle, eta = n_water / n_air = 1.333):
-		//   Inside critical cone: refracted rays exit into the real physical Atmosphere sky + sun + clouds.
-		//   Outside critical cone: 100% Total Internal Reflection (TIR) mirroring the submerged seabed & deep volume.
-		float3 toSkyDir;
-		bool insideSnellWindow = PhysicalWater::WaterRefract(V, Ndown, 1.333, toSkyDir);
-		float uwFresnel = 1.0;
-		float3 refractedSky = 0.0;
-		if (insideSnellWindow) {
-			float cosI = saturate(dot(V, Ndown));
-			float cosT = saturate(dot(toSkyDir, normal));
-			uwFresnel = PhysicalWater::SchlickFresnel(min(cosI, cosT));
-#			if defined(FO4_ATMOSPHERE_FOG)
-			if (!uwIsInterior && !SharedData::HideSky && Atmosphere::Active()) {
-				float authoredShare;
-				refractedSky = evaluatePureAtmosphereSky(toSkyDir, authoredShare);
-				// Transmitted solar disc glint rippling through the Snell's Window ceiling.
-				float sunDot = saturate(dot(toSkyDir, wl.sunDir));
-				float sunDisc = smoothstep(0.9965, 0.9997, sunDot);
-				refractedSky += wl.sunIrrad * (sunDisc * 2.2);
-			} else
-#			endif
-			{
-				refractedSky = surfaceColor(
-					toSkyDir.z, input.screenPosition.xy * perGeometry[0].xy, eyeDirection, normal, toSkyDir,
-					length(input.eyeVector.xyz), WaterDistanceBlendFactor(fade), skylightingSpec, 0.04);
+		// Half-submerged 3D trough crossing: if FO4 bound UNDERWATER based on flat sea level while a 3D ocean
+		// trough dropped below the camera so we are looking down at the air-side top of the wave (uwGeoN.z > 0),
+		// shade the air-facing surface cleanly instead of clamping an underwater underside normal.
+		const float uwCamFetch = WaterUnderwater::SampleOpenSeaFetch(LinearSampler, float2(0.0, 0.0), PosAdjust.xy);
+		const float uwCamWaveM = uwIsInterior ? 0.0 : WaterUnderwater::SampleLiveWaveHeightM(LinearSampler, float2(0.0, 0.0), PosAdjust.xy, uwCamFetch);
+		if (!uwIsInterior && uwGeoN.z > 1e-4 && (FO4SharedData::WaterCameraSubmersionM + uwCamWaveM) < 0.04) {
+			float3 topV = -eyeDirection;
+			float3 topN = normal;
+			float topNdotV = dot(topN, topV);
+			if (topNdotV < 0.04) {
+				topN = normalize(topN + topV * (0.04 - topNdotV));
+				topNdotV = 0.04;
 			}
+			float3 topReflDir = reflect(eyeDirection, topN);
+			if (topReflDir.z < 0.025) {
+				topReflDir = normalize(float3(topReflDir.xy, 0.025 + 0.10 * saturate(-topReflDir.z)));
+			}
+			float topSkylight = skylightingSpecularVisibility(input.eyeVector.xyz, topN, eyeDirection);
+			float3 topFallbackDir = float3(0.0, 0.0, 1.0);
+			float3 topFallbackCol = 0.0;
+#			ifndef INTERIOR
+			topFallbackCol = WATER_PER_GEOMETRY(2).w * WATER_PER_GEOMETRY(3).xyz;
+			float3 topFallbackVS = WATER_PER_GEOMETRY(2).xyz;
+			topFallbackDir = normalize(float3(
+				dot(ViewToWorld[0].xyz, topFallbackVS),
+				dot(ViewToWorld[1].xyz, topFallbackVS),
+				dot(ViewToWorld[2].xyz, topFallbackVS)));
+#			endif
+			PhysicalWater::OpticalParams topOpt = PhysicalWater::DeriveOpticalParams(
+				perMaterial[0].xyz, perMaterial[1].xyz, perMaterial[6].w, perMaterial[10].w, false, uwHydro.a);
+			PhysicalWater::WaterLighting topWl = PhysicalWater::GatherLighting(
+				input.eyeVector.xyz, topN, topFallbackDir, topFallbackCol, 1.0, topSkylight, false);
+			float topRough = PhysicalWater::ComputeFilteredRoughness(0.0, saturate(topNdotV), false, uwSurfRough);
+			float topFresnel = PhysicalWater::EvalEnvFresnel(topRough, saturate(topNdotV));
+			float3 topSkyRefl = surfaceColor(
+				topReflDir.z, input.screenPosition.xy * perGeometry[0].xy, eyeDirection, topN, topReflDir,
+				length(input.eyeVector.xyz), WaterDistanceBlendFactor(fade), topSkylight, max(topRough, 0.06));
+			float3 topBody = PhysicalWater::EvaluateVolumeAndRefraction(
+				topOpt, topWl, 0.0.xxx, eyeDirection, topN, 25.0, 12.0, false, 0.0);
+			float3 topSpec = PhysicalWater::EvaluateDirectSpecular(topWl, topN, topV, topRough);
+			return float4(topBody * (1.0 - topFresnel) + topSkyRefl * topFresnel + topSpec, 0.0);
 		}
 
-		// Deep underwater volume in-scattering along viewing ray (sun-aligned turquoise lift vs away deep blue, dark at night).
-		float sunAlign = pow(saturate(dot(eyeDirection, wl.sunDir) * 0.5 + 0.5), 5.0);
-		float3 uwVolumeLight = wl.sunIrrad * (0.20 + 0.55 * sunAlign) + wl.moonIrrad * 0.25 + wl.skyAmbient * 0.45 + wl.lightningIrrad * 0.45;
-		float3 uwVolumeScatter = uwVolumeLight * opt.scatterAlbedo * lerp(0.85, 1.35, sunAlign);
-		float3 tirColor = lerp(tirReflScene, uwVolumeScatter, 0.45);
-
-		float3 ceilingCol = lerp(refractedSky, tirColor, uwFresnel);
-		// Apply Beer-Lambert underwater attenuation between the camera and the wave ceiling above.
-		float3 uwExt = opt.extinction * lerp(0.55, 0.38, opt.oceanMask);
-		float3 uwTrans = exp(-uwExt * uwDistM);
-		float3 finalUw = ceilingCol * uwTrans + uwVolumeScatter * (1.0 - uwTrans);
+		float3 finalUw = evaluatePhysicalUnderwaterSurface(
+			input.eyeVector.xyz, eyeDirection, normal, input.screenPosition.xy, fade, uwHydro.a, uwIsInterior);
 		return float4(finalUw, 0.0);
 	}
 #		else
@@ -1696,6 +1780,8 @@ float4 main(PS_INPUT input) : SV_Target0
 	float3 surfNormalDdx = ddx(normal);
 	float3 surfNormalDdy = ddy(normal);
 	float surfNormalVariance = dot(surfNormalDdx, surfNormalDdx) + dot(surfNormalDdy, surfNormalDdy);
+	// Winding-independent camera-facing geometric normal (geoN.z < 0 = water-side underside of a 3D wave crest).
+	float3 surfGeoN = cross(ddy(input.eyeVector.xyz), ddx(input.eyeVector.xyz));
 #		else
 	float3 blended = surfaceNormal(input, fade);
 #			ifdef WADING
@@ -1707,6 +1793,20 @@ float4 main(PS_INPUT input) : SV_Target0
 #		endif
 
 #		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE) && !defined(INTERIOR)
+	// Stage W3D (W3.4): Half-submerged 3D wave crest crossing (UE 5.7 TwoSidedSign):
+	// When a 3D FFT ocean wave rises over the camera while FO4's flat-plane check still binds !UNDERWATER,
+	// we are looking up at the water-side underside (surfGeoN.z < 0). Route directly to the unified physical
+	// underwater ceiling shader instead of rendering a broken mirror/cubemap/foam backface.
+	[branch] if (PhysicalWater::IsEnabled() && surfGeoN.z < -1e-4 && FO4SharedData::WaterCameraSubmersionM > -1.80)
+	{
+		const float surfCamFetch = WaterUnderwater::SampleOpenSeaFetch(LinearSampler, float2(0.0, 0.0), PosAdjust.xy);
+		const float surfCamWaveM = WaterUnderwater::SampleLiveWaveHeightM(LinearSampler, float2(0.0, 0.0), PosAdjust.xy, surfCamFetch);
+		if ((FO4SharedData::WaterCameraSubmersionM + surfCamWaveM) > -0.45) {
+			float3 crestUnderside = evaluatePhysicalUnderwaterSurface(
+				input.eyeVector.xyz, eyeDirection, normal, input.screenPosition.xy, fade, surfHydro.a, false);
+			return float4(crestUnderside, 0.0);
+		}
+	}
 	// W2.5: Grazing front-facing normal guard (UE5 / Filament) keeps steep wave backs strictly front-facing
 	// before computing reflection & Fresnel so dot(N, V) never collapses to 0.
 	if (PhysicalWater::IsEnabled()) {
@@ -1848,7 +1948,7 @@ float4 main(PS_INPUT input) : SV_Target0
 #			ifdef FO4_ATMOSPHERE_FOG
 		[branch] if (Atmosphere::FogActive())
 		{
-			const float4 layer = Atmosphere::LayerView(input.eyeToPosition, physFog, physFog, physFogAlpha);
+			const float4 layer = Atmosphere::LayerView(input.eyeToPosition, physFog, physFog, physFogAlpha, false);
 			physFog = layer.rgb;
 			physFogAlpha = layer.a;
 		}

@@ -1213,7 +1213,7 @@ namespace cs::features
 		// Unbind PS/DS hydro SRVs cleanly before writing UAVs (zero D3D11 SRV/UAV hazards).
 		ID3D11ShaderResourceView* null2[2]{ nullptr, nullptr };
 		a_context->PSSetShaderResources(cs::render::kWaterHydroSlot.first, 2u, null2);
-		a_context->DSSetShaderResources(cs::render::kWaterHydroSlot.first, 1u, null2);
+		a_context->DSSetShaderResources(cs::render::kWaterHydroSlot.first, 2u, null2);
 
 		auto updateCB = [&](std::uint32_t a_jfaStep) {
 			D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -1343,7 +1343,7 @@ namespace cs::features
 	{
 		if (auto* context = GetImmediateContext()) {
 			const bool needWaves = CanBind() && (_settings.dynamicWaves || _settings.waterFlow || _settings.oceanDisplacement || _settings.waterFoam || _settings.shorelineWaves);
-			const bool needHydro = needWaves || (CanBind() && _settings.physicalWater);
+			const bool needHydro = needWaves || (CanBind() && (_settings.physicalWater || _settings.physicalCaustics));
 			if (needWaves) {
 				UpdateWaves(context);
 			} else if (CanBind() && _settings.physicalCaustics) {
@@ -1631,7 +1631,6 @@ namespace cs::features
 			!vertexDefines->contains("STENCIL_DISPLACEMENT") &&
 			!vertexDefines->contains("FOG") &&
 			!vertexDefines->contains("SPECULAR") &&
-			!vertexDefines->contains("UNDERWATER") &&
 			!vertexDefines->contains("INTERIOR") &&
 			!vertexDefines->contains("VERTEX_ALPHA_DEPTH");
 		if (isSelfDepthPass) {
@@ -1764,14 +1763,18 @@ namespace cs::features
 		ID3D11ShaderResourceView* voronoiSrv = _surfaceAssetsReady.load(std::memory_order_acquire) ? _voronoiLutSrv.get() : nullptr;
 		ID3D11ShaderResourceView* windNoiseSrv = _surfaceAssetsReady.load(std::memory_order_acquire) ? _windNoiseSrv.get() : nullptr;
 		ID3D11ShaderResourceView* cnoidalSrv = (_settings.shorelineWaves && _cnoidalLutReady.load(std::memory_order_acquire)) ? _cnoidalLutSrv.get() : nullptr;
-		ID3D11ShaderResourceView* hydroSrv = _hydroReady.load(std::memory_order_acquire) ? _hydroMap.srv.get() : nullptr;
+		const bool hydroLive = _hydroReady.load(std::memory_order_acquire) && _hydroMap.srv && _hydroInput.srv;
+		ID3D11ShaderResourceView* hydroSrvs[2]{
+			hydroLive ? _hydroMap.srv.get() : nullptr,
+			hydroLive ? _hydroInput.srv.get() : nullptr
+		};
 		ID3D11SamplerState* dsSamplers[2]{ _causticsSampler.get(), cs::render::GetLinearClampSampler() };
 		a_context->DSSetShaderResources(cs::render::kCanonicalDepthSlot, 1u, &depthSrv);
 		a_context->DSSetShaderResources(cs::render::kWaterWaveSlot.first, 1u, &dispSrv);
 		a_context->DSSetShaderResources(cs::render::kWaterSurfaceAssetsSlot.first + 1u, 1u, &voronoiSrv);
 		a_context->DSSetShaderResources(cs::render::kWaterSurfaceAssetsSlot.first + 3u, 1u, &windNoiseSrv);
 		a_context->DSSetShaderResources(cs::render::kWaterFoamSlot.first + 2u, 1u, &cnoidalSrv);
-		a_context->DSSetShaderResources(cs::render::kWaterHydroSlot.first, 1u, &hydroSrv);
+		a_context->DSSetShaderResources(cs::render::kWaterHydroSlot.first, 2u, hydroSrvs);
 		a_context->DSSetSamplers(0u, 2u, dsSamplers);
 	}
 

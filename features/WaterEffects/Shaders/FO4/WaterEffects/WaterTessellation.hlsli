@@ -140,6 +140,12 @@ namespace WaterTessellation
 		const float3 bedWorld = mul(
 			float3x4(ViewToWorld[0], ViewToWorld[1], ViewToWorld[2]),
 			float4(bedView.xyz, 1.0));
+		// Guard against distant horizon hills / shoreline terrain projecting behind a near-camera water vertex:
+		// only accept screen-space depth when the sampled scene hit is genuinely near the water surface.
+		const float baseDist = length(a_baseWorld);
+		const float bedDist = length(bedWorld);
+		if (bedDist < baseDist - 12.0 || (bedDist - baseDist) > 350.0)
+			return localDepthM;
 		const float bedBelowWaterM = (a_baseWorld.z - bedWorld.z) * kUnitsToMeters;
 
 		if (bedBelowWaterM > -1.5) {
@@ -311,7 +317,23 @@ SamplerState WaterTessClampSampler : register(s1);
 
 	float3 displacedWorld = baseWorld;
 	if (WaterTessellation::IsEnabled() && distFade > 1e-4 && openFetch > 1e-3 && WaterWaves::IsCellOcean(baseWorld.xy, PosAdjust.xy)) {
-		const float localDepthM = WaterTessellation::EstimateLocalWaterDepthM(baseWorld);
+		// Stage W3D: Prefer 100% view-independent, occlusion-free world-space TESObjectLAND water depth from
+		// _hydroInput bound at t114 (WaterFlowMap.r = signedDepthM in DS) over screen-space CanonicalSceneDepth
+		// so horizon shorelines, piers, ships, and low camera angles never punch vertical displacement cliffs.
+		float localDepthM = 8.0;
+		bool hasWorldLandDepth = false;
+		if (WaterWaves::HasHydroMap()) {
+			const float2 absPos = baseWorld.xy + PosAdjust.xy;
+			const float2 huv = (absPos - FO4SharedData::WaterHydroOriginAndExtent.xy) *
+			                   FO4SharedData::WaterHydroOriginAndExtent.z;
+			if (all(huv >= 0.0) && all(huv <= 1.0)) {
+				localDepthM = max(WaterFlowMap.SampleLevel(WaterTessClampSampler, clamp(huv, 0.004, 0.996), 0.0).r, 0.0);
+				hasWorldLandDepth = true;
+			}
+		}
+		if (!hasWorldLandDepth) {
+			localDepthM = WaterTessellation::EstimateLocalWaterDepthM(baseWorld);
+		}
 		// Stage W3C CoastlineCalm handoff (M_EasyWaterscape_Master_01:203-204): offshore 512x512 swells stay 100% full
 		// > 28 m from shore and smoothly calm into the surf zone as 3D Cnoidal breaking rollers take over.
 		const float coastCalm = (WaterShoreline::IsEnabled() && WaterWaves::HasHydroMap()) ?

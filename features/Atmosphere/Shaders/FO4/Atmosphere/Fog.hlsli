@@ -13,6 +13,9 @@
 #include "FO4/Atmosphere/SkyFog.hlsli"
 #include "FO4/ForwardPosition.hlsli"
 #include "FO4/LinearSampler.hlsli"
+#if defined(PSHADER) && defined(FO4CS_SUBSTRATE)
+#	include "FO4/WaterEffects/WaterSharedResources.hlsli"
+#endif
 
 Texture2D<float4> AtmosphereTransmittance : register(t92);
 Texture2DArray<float4> AtmosphereSkyView : register(t93);
@@ -253,42 +256,70 @@ namespace Atmosphere
 		a_authored = lerp(a_authored, sky, share);
 	}
 
-	// Stage W3.4: Physical underwater volume scattering & waterline meniscus (PPM_EasyWaterscapeUnderwater),
-	// sharing the single Atmosphere physical sun/moon/sky lighting model so underwater scenes never stack air fog
-	// on top of water fog and remain naturally dark at night (strictly active when PhysicalWater is enabled).
+	// Stage W3.4: Physical underwater volume scattering & 3D-wave-synced waterline meniscus
+	// (aligned to UE 5.7 PPM_EasyWaterscapeUnderwater & L_Example_Underwater_BETA):
+	//   - Tracks live 3D FFT ocean wave elevation (WaterWaveDisplacement t67) at camera & pixel XY
+	//   - Uses UE 5.7's exact aboveWaterGate * max(pixMeniscusMask, camFullyUnderMask) so distant geometry
+	//     seen from fully underwater stays seamlessly enveloped in underwater scattering (no horizon cutoff)
+	//   - Shares the SINGLE WaterUnderwater::EvaluateOpticalModel with BSWATER_SURFACE UNDERWATER (Water.hlsl)
+	//     and Atmosphere's physical sun/moon/sky irradiance (pitch dark at night, zero air-fog stacking).
 	bool TryApplyPhysicalUnderwater(float3 a_color, float3 a_offset, out float3 a_outUnderwater, out float a_underwaterMask)
 	{
 		a_outUnderwater = a_color;
 		a_underwaterMask = 0.0;
-		if ((FO4SharedData::WaterEffectsFlags & 1u) == 0u || SharedData::InInterior || FO4SharedData::WaterCameraSubmersionM <= -0.30)
+		// Allow generous 3D wave headroom (up to 1.8 m swells) above flat mean sea level before early-outing.
+		if ((FO4SharedData::WaterEffectsFlags & 1u) == 0u || SharedData::InInterior || FO4SharedData::WaterCameraSubmersionM <= -1.80)
 			return false;
 
-		const float4 wData = SharedData::GetWaterData(a_offset);
-		if (wData.w <= -1.0e6)
-			return false;
+		// SharedData::GetWaterData(a_offset) only spans the loaded 5x5 cell grid (~+-146 m); distant LOD terrain
+		// beyond the 5x5 grid returns -FLT_MAX and MUST inherit the camera cell's worldspace water plane so
+		// underwater distant horizons stay seamlessly enveloped in underwater scattering (zero un-fogged LOD band).
+		float4 wData = SharedData::GetWaterData(a_offset);
+		if (wData.w <= -1.0e6) {
+			wData = SharedData::GetWaterData(float3(0.0, 0.0, 0.0));
+			if (wData.w <= -1.0e6)
+				return false;
+		}
 
 		const float kUnitsToM = 0.0142857;
-		const float camSubM = FO4SharedData::WaterCameraSubmersionM;
-		const float pixSubM = (wData.w - a_offset.z) * kUnitsToM;
-		// Smooth waterline meniscus (~25 cm transition band matching PPM_EasyWaterscapeUnderwater) avoids hard horizon cuts.
-		const float camMask = smoothstep(-0.22, 0.12, camSubM);
-		const float pixMask = smoothstep(-0.14, 0.14, pixSubM);
-		a_underwaterMask = camMask * pixMask;
+#if defined(PSHADER) && defined(FO4CS_SUBSTRATE)
+		const float camFetch = WaterUnderwater::SampleOpenSeaFetch(LinearSampler, float2(0.0, 0.0), FrameBuffer::CameraPosAdjust.xy);
+		float openFetch = WaterUnderwater::SampleOpenSeaFetch(LinearSampler, a_offset.xy, FrameBuffer::CameraPosAdjust.xy);
+		const float camWaveM = WaterUnderwater::SampleLiveWaveHeightM(LinearSampler, float2(0.0, 0.0), FrameBuffer::CameraPosAdjust.xy, camFetch);
+		const float pixWaveM = WaterUnderwater::SampleLiveWaveHeightM(LinearSampler, a_offset.xy, FrameBuffer::CameraPosAdjust.xy, openFetch);
+#else
+		const float2 absPos = a_offset.xy + FrameBuffer::CameraPosAdjust.xy;
+		const int2 cellInt = int2(floor(absPos / 4096.0) - floor(FrameBuffer::CameraPosAdjust.xy / 4096.0)) + 2;
+		const float camFetch = saturate(FO4SharedData::WaterOpenSeaFetch);
+		float openFetch = camFetch;
+		if (cellInt.x >= 0 && cellInt.x < 5 && cellInt.y >= 0 && cellInt.y < 5) {
+			openFetch = ((FO4SharedData::WaterCellOceanMask & (1u << uint(cellInt.x + cellInt.y * 5))) != 0u) ? 1.0 : 0.0;
+		}
+		const float camWaveM = 0.0;
+		const float pixWaveM = 0.0;
+#endif
+		// Live 3D camera & pixel submersion relative to the actual undulating ocean surface (WaterlineSurfaceBias = 4 cm).
+		const float camSubM = FO4SharedData::WaterCameraSubmersionM + camWaveM - 0.04;
+		if (camSubM <= -0.35)
+			return false;
+		const float pixSubM = (wData.w - a_offset.z) * kUnitsToM + pixWaveM - 0.04;
+
+		// Exact PPM_EasyWaterscapeUnderwater:25-27 smooth waterline meniscus:
+		//   - Half-submerged (camSubM in [-0.24, +0.16] m): pixMeniscusMask smoothly follows the 3D wave contour (~24 cm band)
+		//     while preventing double-fogging when the camera is clearly above water (> 24 cm).
+		//   - Fully underwater (camSubM > +0.16 m): camFullyUnderMask -> 1.0 keeps distant horizons seamlessly fogged.
+		const float aboveWaterGate = smoothstep(-0.24, 0.02, camSubM);
+		const float camFullyUnderMask = smoothstep(0.04, 0.18, camSubM);
+		const float pixMeniscusMask = smoothstep(-0.12, 0.12, pixSubM);
+		a_underwaterMask = aboveWaterGate * max(pixMeniscusMask, camFullyUnderMask);
 		if (a_underwaterMask <= 1e-4)
 			return false;
+		openFetch = max(openFetch, camFetch * camFullyUnderMask);
 
 		const float distM = sqrt(dot(a_offset, a_offset)) * kUnitsToM;
 		const float3 viewDir = distM > 1e-4 ? (a_offset * (kUnitsToM / distM)) : float3(0.0, 0.0, -1.0);
 
-		// Determine open-ocean vs inland river/creek clarity from the 5x5 WaterCellOceanMask bitfield.
-		const float2 absPos = a_offset.xy + FrameBuffer::CameraPosAdjust.xy;
-		const int2 cellInt = int2(floor(absPos / 4096.0) - floor(FrameBuffer::CameraPosAdjust.xy / 4096.0)) + 2;
-		bool isOcean = false;
-		if (cellInt.x >= 0 && cellInt.x < 5 && cellInt.y >= 0 && cellInt.y < 5) {
-			isOcean = (FO4SharedData::WaterCellOceanMask & (1u << uint(cellInt.x + cellInt.y * 5))) != 0u;
-		}
-
-		// Gather physical sun/moon/sky irradiance directly from the active Atmosphere frame (zero self-illumination).
+		// Gather physical sun/moon/sky/lightning irradiance directly from the active Atmosphere frame (zero self-illumination).
 		const Params p = Current();
 		const Frame f = CurrentFrame();
 		const float r = CameraRadius(p);
@@ -301,24 +332,42 @@ namespace Atmosphere
 		const float3 clearSkyIrrad = 12.5663706 * AtmosphereAmbient.Load(int3(10, 0, 0)).rgb / max(f.skyRadianceScale, 3.14159265);
 		const float3 deckSkyIrrad = AtmosphereAmbient.Load(int3(5, 0, 0)).rgb;
 		const float3 skyIrrad = lerp(clearSkyIrrad, deckSkyIrrad, DeckShareAt(f)) + f.airglow;
+		float3 lightningIrrad = 0.0;
+		const float4 lPos = FO4SharedData::WeatherLightningPos;
+		const float4 lCol = FO4SharedData::WeatherLightningLight;
+		[branch] if (lCol.w > 0.0 && lPos.w > 0.0)
+		{
+			const float3 toBoltKm = lPos.xyz - a_offset * f.unitsToKm;
+			const float d2 = dot(toBoltKm, toBoltKm);
+			const float airRadius = max(lPos.w, 1.5);
+			lightningIrrad = lCol.rgb * (lCol.w / (d2 + airRadius * airRadius));
+		}
 
-		// PPM_EasyWaterscapeUnderwater: sun-facing turquoise forward-scatter glow vs away deep blue + depth darkening.
-		const float sunAlign = pow(saturate(dot(viewDir, sunDir) * 0.5 + 0.5), 6.0);
-		const float depthDarken = exp(-max(camSubM, 0.0) * 0.055);
-		const float3 oceanAwayAlbedo = float3(0.014, 0.115, 0.195);
-		const float3 oceanSunAlbedo = float3(0.085, 0.320, 0.365);
+		float3 uwInscatter;
+		float3 extCoeff;
+#if defined(PSHADER) && defined(FO4CS_SUBSTRATE)
+		WaterUnderwater::EvaluateOpticalModel(
+			viewDir, sunDir, sunIrrad, moonIrrad, skyIrrad, lightningIrrad,
+			max(camSubM, 0.0), openFetch, wData.rgb, uwInscatter, extCoeff);
+#else
+		const float sunAlign = pow(saturate(dot(viewDir, sunDir) * 0.5 + 0.5), 4.5);
+		const float depthDarken = exp(-max(camSubM, 0.0) * 0.052);
+		const float3 oceanScatter = lerp(float3(0.016, 0.195, 0.255), float3(0.062, 0.425, 0.450), sunAlign);
 		const float3 inlandTint = clamp(wData.rgb, 0.03, 0.55);
-		const float3 inlandAwayAlbedo = inlandTint * float3(0.35, 0.55, 0.48);
-		const float3 inlandSunAlbedo = inlandTint * float3(0.75, 1.05, 0.85);
-		const float3 scatterAlbedo = isOcean ? lerp(oceanAwayAlbedo, oceanSunAlbedo, sunAlign) : lerp(inlandAwayAlbedo, inlandSunAlbedo, sunAlign);
+		const float3 inlandScatter = lerp(inlandTint * float3(0.35, 0.55, 0.48), inlandTint * float3(0.75, 1.05, 0.85), sunAlign);
+		const float3 uwLight = (sunIrrad * (0.30 + 0.90 * sunAlign) + moonIrrad * 0.20 + skyIrrad * 0.48 + lightningIrrad * 0.45) * depthDarken;
+		uwInscatter = uwLight * lerp(inlandScatter, oceanScatter, openFetch);
+		extCoeff = lerp(float3(0.48, 0.28, 0.24), float3(0.26, 0.092, 0.065), openFetch);
+#endif
 
-		const float3 uwLight = (sunIrrad * (0.22 + 0.78 * sunAlign) + moonIrrad * 0.28 + skyIrrad * 0.52) * depthDarken;
-		const float3 uwInscatter = uwLight * scatterAlbedo;
+		// Subtle optical meniscus sheen along the narrow ~6 cm half-submerged lens crossing band.
+		const float halfSubWeight = aboveWaterGate * (1.0 - camFullyUnderMask);
+		const float meniscusBand = exp(-pow(pixSubM / 0.055, 2.0)) * halfSubWeight;
 
-		// Physical Beer-Lambert spectral extinction (red absorbs fastest, blue/green penetrate deeper in clear ocean).
-		const float3 extCoeff = isOcean ? float3(0.28, 0.105, 0.072) : float3(0.48, 0.28, 0.24);
+		// Physical Beer-Lambert spectral extinction (red absorbs fastest, turquoise/blue penetrate deeper in clear ocean).
 		const float3 trans = exp(-extCoeff * distM);
 		a_outUnderwater = a_color * trans + uwInscatter * (1.0 - trans);
+		a_outUnderwater = lerp(a_outUnderwater, uwInscatter * 1.15, meniscusBand * 0.28);
 		return true;
 	}
 
@@ -355,8 +404,26 @@ namespace Atmosphere
 	}
 
 	// Hardware-blended fog (lerp(destination, color, amount)): the same result with the mean transmittance.
-	float4 Layer(float3 a_offset, float2 a_uv, float3 a_authored, float3 a_stockColor, float a_stockAmount)
+	// a_allowUnderwater = false is used by above-water air-side Water.hlsl !UNDERWATER surfaces so dry-air wave
+	// tops never receive underwater fog while submerged DFComposite geometry gets smooth 3D-wave meniscus blending.
+	float4 Layer(float3 a_offset, float2 a_uv, float3 a_authored, float3 a_stockColor, float a_stockAmount, bool a_allowUnderwater = true)
 	{
+		float4 uwFog = 0.0;
+		float uwMask = 0.0;
+		[branch] if (a_allowUnderwater)
+		{
+			float3 uwLayer;
+			if (TryApplyPhysicalUnderwater(0.0.xxx, a_offset, uwLayer, uwMask)) {
+				float3 uwWhite;
+				float unusedMask;
+				TryApplyPhysicalUnderwater(1.0.xxx, a_offset, uwWhite, unusedMask);
+				const float meanTrans = saturate(dot(uwWhite - uwLayer, float3(1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0)));
+				const float uwAmount = saturate(1.0 - meanTrans);
+				uwFog = float4(uwLayer / max(uwAmount, 1e-4), uwAmount);
+				if (uwMask >= 0.999)
+					return uwFog;
+			}
+		}
 		const float unitsToKm = CurrentFrame().unitsToKm;
 		const float distance = sqrt(dot(a_offset, a_offset));
 		const bool mainView = distance > 0.0 && MainView(a_offset / distance, a_uv);
@@ -368,12 +435,17 @@ namespace Atmosphere
 		Fog(a_offset, a_uv, mainView, authored, false, transmittance, inscatter);
 		StockShare(authored, stockColor, a_stockAmount, transmittance, inscatter);
 		const float amount = 1.0 - aerial.a * transmittance;
-		return float4((aerial.rgb * transmittance + inscatter) / max(amount, 1e-4), amount);
+		const float4 airFog = float4((aerial.rgb * transmittance + inscatter) / max(amount, 1e-4), amount);
+		if (uwMask <= 0.0)
+			return airFog;
+		const float blendedAmount = lerp(airFog.a, uwFog.a, uwMask);
+		const float3 blendedPremul = lerp(airFog.rgb * airFog.a, uwFog.rgb * uwFog.a, uwMask);
+		return float4(blendedPremul / max(blendedAmount, 1e-4), blendedAmount);
 	}
 
-	float4 LayerView(float3 a_viewPosition, float3 a_authored, float3 a_stockColor, float a_stockAmount)
+	float4 LayerView(float3 a_viewPosition, float3 a_authored, float3 a_stockColor, float a_stockAmount, bool a_allowUnderwater = true)
 	{
-		return Layer(FrameBuffer::ViewToWorld(a_viewPosition), FrameBuffer::ViewToUV(a_viewPosition), a_authored, a_stockColor, a_stockAmount);
+		return Layer(FrameBuffer::ViewToWorld(a_viewPosition), FrameBuffer::ViewToUV(a_viewPosition), a_authored, a_stockColor, a_stockAmount, a_allowUnderwater);
 	}
 
 	// The weather's fog in front of the sky (the sky-view LUT already holds the atmosphere's own haze); in the main view

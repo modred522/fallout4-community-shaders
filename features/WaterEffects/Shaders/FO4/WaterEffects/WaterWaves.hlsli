@@ -16,6 +16,7 @@
 //   - Variance-preserving dual-phase Vlachos (2010) river flow advection + full-field raindrop ripples (Lagarde 2013)
 
 #include "FO4/FO4ShaderData.hlsli"
+#include "FO4/WaterEffects/WaterSharedResources.hlsli"
 
 namespace WaterWaves
 {
@@ -28,9 +29,6 @@ namespace WaterWaves
 	static const float2 kDomainLengthsM = float2(64.0, 11.3);
 	static const float2 kInvDomainUnits = kUnitsToMeters / kDomainLengthsM;
 
-	Texture2DArray<float4> WaterWaveDisplacement : register(t67);
-	Texture2DArray<float4> WaterWaveDerivatives : register(t68);
-
 	// Optional local EasyWaterscape DDS assets (guarded by HasSurfaceAssets()):
 	//   t106: Texture2DArray R8G8_UNORM (0=T_SwellWaves_N_02, 1=T_SwellWaves_N_03, 2=T_FoamTile_01_N_02)
 	//   t107: Texture2D RGBA8_UNORM unfiltered (T_Voronoi_Perturbed_1k_RGBA8_nonVT: RG=offset, B=scale, A=blend)
@@ -40,12 +38,6 @@ namespace WaterWaves
 	Texture2D<float4> WaterVoronoiLut : register(t107);
 	Texture2D<float4> WaterSeaCurrentNoise : register(t108);
 	Texture2D<float4> WaterWindNoise : register(t109);
-
-	// Stage W3B: World-space 256x256 hydrology & riverbank-aligned river FlowMap (5x5 loaded exterior cells):
-	//   t113 WaterHydroMap: R = shoreDistM, GB = offshoreNormalXY, A = pixel-exact openSeaFetch [0, 1]
-	//   t114 WaterFlowMap : RG = automatic downstream river velocity (m/s)
-	Texture2D<float4> WaterHydroMap : register(t113);
-	Texture2D<float2> WaterFlowMap : register(t114);
 
 	bool IsEnabled()
 	{
