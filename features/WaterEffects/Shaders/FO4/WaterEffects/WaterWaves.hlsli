@@ -68,6 +68,20 @@ namespace WaterWaves
 		       FO4SharedData::WaterHydroOriginAndExtent.w > 0.5;
 	}
 
+	bool IsShorelineActive()
+	{
+		return ((FO4SharedData::WaterEffectsFlags & ((1u << 7) | (1u << 8))) == ((1u << 7) | (1u << 8))) && HasHydroMap();
+	}
+
+	// Unified UE 5.7 CoastlineCalm handoff (M_EasyWaterscape_Master_01:111-112, 159, 203-204):
+	// offshore wind-driven 512x512 FFT swells remain 100% full > 46 m from shore and smoothly calm down to a
+	// subtle 8% living ocean undulation inside 14 m as shore-normal 3D Cnoidal breaking rollers take over
+	// (matching UE 5.7 CoastMaker's organic coastal turbulence while preventing 90-degree crossed ridges).
+	float ComputeCoastlineCalm(float a_rawShoreDistM)
+	{
+		return lerp(0.08, 1.0, smoothstep(14.0, 46.0, a_rawShoreDistM));
+	}
+
 	// Sample 256x256 world-space WaterHydroMap (R=shoreDistM, GB=offshoreNormalXY, A=openSeaFetch).
 	// Falls back cleanly to regional scalar WaterOpenSeaFetch outside the 5x5 loaded grid (e.g., distant LOD water).
 	float4 SampleHydroMap(SamplerState a_clampSampler, float2 a_relWorldUnits, float2 a_posAdjustUnits)
@@ -478,10 +492,13 @@ namespace WaterWaves
 		const float flowDominance = useFlow ? (saturate(flowSpeed / 0.22) * (1.0 - oceanMask)) : 0.0;
 
 		// Strict open-ocean gating: rivers, creeks, lakes, marshes, and interior pools NEVER run 64 m ocean swells.
-		float w0 = oceanMask;
+		// Unified Stage W3C CoastlineCalm handoff (shared 1:1 with DS_Main & WaterFoam): calms offshore wind-driven
+		// FFT swells smoothly to 0 across 18..52 m as shore-normal Cnoidal rollers take over (zero crossed swells).
+		const float coastCalm = (IsShorelineActive() && oceanMask > 0.01) ? ComputeCoastlineCalm(hydro.r) : 1.0;
+		float w0 = oceanMask * coastCalm;
 		const float distFade1Ocean = a_isLod ? 0.0 : (1.0 - smoothstep(22.0, 85.0, a_distM));
 		const float distFade1Inland = a_isLod ? 0.0 : (1.0 - smoothstep(35.0, 130.0, a_distM));
-		const float w1Ocean = lerp(0.16, 0.26, windT) * distFade1Ocean;
+		const float w1Ocean = lerp(0.16, 0.26, windT) * distFade1Ocean * lerp(0.78, 1.0, coastCalm);
 		const float w1InlandBase = (a_isInterior ? 0.14 : lerp(0.34, 0.54, smoothstep(0.4, 4.5, maxDepthM))) * distFade1Inland;
 		// On flowing rivers with EasyWaterscape detail normals available, attenuate wind-marching FFT Slice 1 so
 		// cross-wind or upstream wind never overrides the downstream WaterFlowMap current.
@@ -561,7 +578,8 @@ namespace WaterWaves
 		float a_vertDepthM,
 		bool a_isInterior,
 		float a_siltAmount = 0.66,
-		float a_openSeaFetch = -1.0)
+		float a_openSeaFetch = -1.0,
+		float a_rawShoreDistM = 60.0)
 	{
 		if (a_isInterior || !IsEnabled())
 			return 0.0;
@@ -571,7 +589,8 @@ namespace WaterWaves
 		if (oceanMask <= 1e-3)
 			return 0.0;
 
-		const float d0W = (a_vertDepthM >= 0.0) ? smoothstep(0.55, 3.20, a_vertDepthM) : 1.0;
+		const float coastCalm = IsShorelineActive() ? ComputeCoastlineCalm(a_rawShoreDistM) : 1.0;
+		const float d0W = ((a_vertDepthM >= 0.0) ? smoothstep(0.55, 3.20, a_vertDepthM) : 1.0) * coastCalm;
 		if (d0W <= 1e-3)
 			return 0.0;
 

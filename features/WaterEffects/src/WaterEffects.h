@@ -34,6 +34,12 @@ struct ID3D11RasterizerState;
 struct ID3DDeviceContextState;
 struct IDXGIAdapter;
 
+namespace RE
+{
+	class BSEffectShaderProperty;
+	class BSGeometry;
+}
+
 namespace cs::features
 {
 	class WaterEffects : public ShaderFeature<water_effects::kShaderDefines>
@@ -85,7 +91,7 @@ namespace cs::features
 		std::string GetValidationDetail() const;
 
 		void BindCaustics(ID3D11DeviceContext* a_context);
-		void BindWaterSelfDepth(ID3D11DeviceContext* a_context);
+		void BindWaterSelfDepth(ID3D11DeviceContext* a_context, bool a_isSslrRayPass);
 		void BindWaterNoCull(ID3D11DeviceContext* a_context);
 		void BindWaterTessellation(ID3D11DeviceContext* a_context);
 		void BuildDebugResources(ID3D11Device* a_device);
@@ -117,6 +123,9 @@ namespace cs::features
 		void UpdateHydroMap(ID3D11DeviceContext* a_context);
 
 		bool CanBind() const noexcept;
+		bool ShouldSuppressVanillaShoreWave(
+			const RE::BSEffectShaderProperty* a_property,
+			const RE::BSGeometry* a_geometry) const noexcept;
 
 		std::atomic<DebugVisualization> _debugVisualization{
 			DebugVisualization::kOff
@@ -127,6 +136,8 @@ namespace cs::features
 		std::atomic_uint64_t _binds{ 0 };
 		std::atomic_uint64_t _debugFrames{ 0 };
 		std::atomic_uint64_t _debugDepthMissing{ 0 };
+		mutable std::atomic_bool _loggedVanillaShoreSuppress{ false };
+		mutable std::atomic_uint64_t _vanillaShoreSuppressed{ 0 };
 
 		winrt::com_ptr<ID3D11Texture2D> _causticsTexture;
 		winrt::com_ptr<ID3D11ShaderResourceView> _causticsSrv;
@@ -180,16 +191,22 @@ namespace cs::features
 		winrt::com_ptr<ID3D11ShaderResourceView> _cnoidalLutSrv;
 		winrt::com_ptr<ID3D11ShaderResourceView> _causticsEWSrv;
 
-		// Stage W2.4 + W3A: Per-vertex-variant hardware tessellation HS/DS cache + private writable
-		// water self-depth buffer (prevents 3D wave crests from being overdrawn when FO4 binds read-only DSV).
+		struct WaterDepthSlot
+		{
+			winrt::com_ptr<ID3D11Texture2D> texture;
+			winrt::com_ptr<ID3D11DepthStencilView> dsv;
+			std::uint32_t width = 0u;
+			std::uint32_t height = 0u;
+			std::uint32_t format = 0u;
+			std::uint32_t copiedFrame = UINT32_MAX;
+		};
+
+		// Stage W2.4 + W3A + W3C: Per-vertex-variant hardware tessellation HS/DS cache + private writable
+		// water self-depth buffers ([0] = main SURFACE/LOD, [1] = half-res BSWATER_SSLR_RAY) preventing
+		// overlapping 3D wave fronts/backs from fighting when FO4 binds a read-only DSV.
 		std::atomic_bool _tessShadersDirty{ false };
 		std::unordered_map<std::uint32_t, TessellationShaders> _tessellationCache;
-		winrt::com_ptr<ID3D11Texture2D> _waterDepthTex;
-		winrt::com_ptr<ID3D11DepthStencilView> _waterDepthDsv;
-		std::uint32_t _waterDepthWidth = 0u;
-		std::uint32_t _waterDepthHeight = 0u;
-		std::uint32_t _waterDepthFormat = 0u;
-		std::uint32_t _waterDepthCopiedFrame = UINT32_MAX;
+		std::array<WaterDepthSlot, 2> _waterDepthSlots;
 		std::unordered_map<ID3D11DepthStencilState*, winrt::com_ptr<ID3D11DepthStencilState>> _waterDepthDssCache;
 		std::unordered_map<ID3D11RasterizerState*, winrt::com_ptr<ID3D11RasterizerState>> _waterNoCullRsCache;
 

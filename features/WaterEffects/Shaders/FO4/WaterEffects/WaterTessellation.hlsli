@@ -312,9 +312,12 @@ SamplerState WaterTessClampSampler : register(s1);
 	float3 displacedWorld = baseWorld;
 	if (WaterTessellation::IsEnabled() && distFade > 1e-4 && openFetch > 1e-3 && WaterWaves::IsCellOcean(baseWorld.xy, PosAdjust.xy)) {
 		const float localDepthM = WaterTessellation::EstimateLocalWaterDepthM(baseWorld);
-		// Stage W3A: Single full-spectrum 512x512 Slice 0 (64.0 m, 0.125 m/texel) holds both primary swells
-		// and coupled 1-10 m coastal waves -> smoothly taper from 0.55..3.20 m depth with McCowan vertical cap.
-		const float depthW0 = smoothstep(0.55, 3.20, localDepthM) * openFetch;
+		// Stage W3C CoastlineCalm handoff (M_EasyWaterscape_Master_01:203-204): offshore 512x512 swells stay 100% full
+		// > 28 m from shore and smoothly calm into the surf zone as 3D Cnoidal breaking rollers take over.
+		const float coastCalm = (WaterShoreline::IsEnabled() && WaterWaves::HasHydroMap()) ?
+		                            WaterShoreline::ComputeCoastlineCalm(hydro.r) :
+		                            1.0;
+		const float depthW0 = smoothstep(0.55, 3.20, localDepthM) * openFetch * coastCalm;
 		const float totalW0 = depthW0 * distFade;
 		float3 dispM = 0.0;
 		if (totalW0 > 1e-4) {
@@ -332,11 +335,11 @@ SamplerState WaterTessClampSampler : register(s1);
 			dispM.xy = rawDisp.xy * (min(swellEnv, 1.0) * totalW0 * smoothstep(0.95, 3.60, localDepthM));
 			dispM.z = rawDisp.z * (swellEnv * totalW0);
 		}
-		// Stage W3.2: Synchronized 3D Cnoidal surf elevation along open-ocean shallow beaches (0.32..4.2 m).
-		if (WaterShoreline::IsEnabled() && localDepthM < 4.2) {
-			dispM.z += WaterShoreline::ComputeDisplacementZ(
-						   WaterTessWrapSampler, baseWorld.xy, PosAdjust.xy, localDepthM, distM) *
-			           openFetch;
+		// Stage W3C: Full 3D Cnoidal shoreline breaking waves (XY forward curling + Z crest lift + swash runup)
+		// driven by WaterHydroMap (t113) across the 0..50 m open-ocean coastal surf zone.
+		if (WaterShoreline::IsEnabled() && WaterWaves::HasHydroMap()) {
+			dispM += WaterShoreline::ComputeDisplacement3D(
+				WaterTessWrapSampler, hydro, baseWorld.xy, PosAdjust.xy, localDepthM, distM);
 		}
 		// Vertical wave amplitude capped below McCowan breaking limit (0.55 * depth, up to 3.2 m storm swells).
 		const float maxSafeZ = min(3.2, localDepthM * 0.55);

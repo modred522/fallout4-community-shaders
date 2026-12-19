@@ -15,6 +15,9 @@
 #include <string>
 #include <string_view>
 
+#include <RE/B/BSEffectShaderProperty.h>
+#include <RE/B/BSFadeNode.h>
+#include <RE/B/BSGeometry.h>
 #include <RE/B/BSTimer.h>
 #include <RE/E/EXTERIOR_DATA.h>
 #include <RE/G/GridCellArray.h>
@@ -31,6 +34,7 @@
 #include "Menu/SettingsEdit.h"
 #include "Render/Annotation.h"
 #include "Render/CanonicalDepth.h"
+#include "Render/EffectRenderPasses.h"
 #include "Render/Engine.h"
 #include "Render/FeatureShaderBindings.h"
 #include "Render/FullscreenPass.h"
@@ -96,6 +100,36 @@ namespace cs::features
 			const float z11 = vtxZ(ix1, iy1);
 			return (z00 * (1.0f - fx) + z10 * fx) * (1.0f - fy) + (z01 * (1.0f - fx) + z11 * fx) * fy;
 		}
+		bool ContainsAsciiCaseInsensitive(std::string_view a_haystack, std::string_view a_needle) noexcept
+		{
+			if (a_needle.empty() || a_haystack.size() < a_needle.size())
+				return false;
+			auto toLower = [](char a_c) noexcept -> char {
+				return (a_c >= 'A' && a_c <= 'Z') ? static_cast<char>(a_c + ('a' - 'A')) : a_c;
+			};
+			const std::size_t limit = a_haystack.size() - a_needle.size();
+			for (std::size_t i = 0; i <= limit; ++i) {
+				std::size_t j = 0;
+				while (j < a_needle.size() && toLower(a_haystack[i + j]) == toLower(a_needle[j]))
+					++j;
+				if (j == a_needle.size())
+					return true;
+			}
+			return false;
+		}
+
+		bool IsVanillaShoreWaveNodeName(std::string_view a_name) noexcept
+		{
+			if (a_name.empty())
+				return false;
+			// Base game (Fallout4.esm: 413 placements: WaterFXCoastWaveStr01, WaterFXCoastWaveCurve01, WaterFXFoamCircle01, WaterFXFoamStr01)
+			// and Far Harbor (DLCCoast.esm: 755 placements: DLC03WaterFoam01/01B/02/03).
+			// Strictly excludes waterfalls (FXWaterfall*), fountains (InsTerraceWater01), and cliff impact sprays (DLC03WaterSplash*).
+			return ContainsAsciiCaseInsensitive(a_name, "WaterFXCoastWave") ||
+			       ContainsAsciiCaseInsensitive(a_name, "WaterFXFoam") ||
+			       ContainsAsciiCaseInsensitive(a_name, "DLC03WaterFoam");
+		}
+
 		constexpr const wchar_t* kAssetDetailNormalsPath =
 			L"Data\\Shaders\\FO4\\WaterEffects\\Assets\\WaterDetailNormals.dds";
 		constexpr const wchar_t* kAssetVoronoiLutPath =
@@ -228,6 +262,17 @@ namespace cs::features
 			return;
 		}
 		_renderCallbacksReady.store(true, std::memory_order_release);
+
+		if (cs::engine::RegisterEffectRenderPassFilter(
+				*this,
+				[](const cs::engine::EffectRenderPassesCall& a_call) -> bool {
+					return WaterEffects::GetSingleton()->ShouldSuppressVanillaShoreWave(a_call.property, a_call.geometry);
+				},
+				cs::engine::HookPriority::Default)) {
+			L->info("WaterEffects: registered vanilla shoreline wave/foam suppression filter (active when ShorelineWaves or WaterFoam is enabled).");
+		} else {
+			L->warn("WaterEffects: failed to register vanilla shoreline wave/foam suppression filter.");
+		}
 
 		L->info(
 			"Water caustics installed: hooks=deferred_lights+deferred_composite, "
@@ -418,6 +463,40 @@ namespace cs::features
 	bool WaterEffects::CanBind() const noexcept
 	{
 		return _injectionsOperational.load(std::memory_order_acquire) && IsEnabled() && _resourcesReady.load(std::memory_order_acquire) && _causticsSrv && _causticsSampler;
+	}
+
+	bool WaterEffects::ShouldSuppressVanillaShoreWave(
+		const RE::BSEffectShaderProperty* a_property,
+		const RE::BSGeometry* a_geometry) const noexcept
+	{
+		if (!CanBind() || (!_settings.shorelineWaves && !_settings.waterFoam))
+			return false;
+
+		auto matchNode = [this](const RE::NiAVObject* a_obj) noexcept -> bool {
+			if (!a_obj)
+				return false;
+			const char* rawName = a_obj->name.c_str();
+			if (!rawName || !*rawName)
+				return false;
+			if (!IsVanillaShoreWaveNodeName(rawName))
+				return false;
+			_vanillaShoreSuppressed.fetch_add(1u, std::memory_order_relaxed);
+			if (!_loggedVanillaShoreSuppress.exchange(true, std::memory_order_relaxed)) {
+				L->info("WaterEffects: suppressed vanilla shoreline wave/foam effect '{}' (unified into physical WaterEffects pipeline).", rawName);
+			}
+			return true;
+		};
+
+		if (a_property && matchNode(a_property->fadeNode))
+			return true;
+
+		const RE::NiAVObject* cur = a_geometry;
+		for (int depth = 0; cur && depth < 6; ++depth) {
+			if (matchNode(cur))
+				return true;
+			cur = cur->parent;
+		}
+		return false;
 	}
 
 	void WaterEffects::OnDataLoaded()
@@ -1320,10 +1399,10 @@ namespace cs::features
 		_binds.fetch_add(1, std::memory_order_relaxed);
 	}
 
-	void WaterEffects::BindWaterSelfDepth(ID3D11DeviceContext* a_context)
+	void WaterEffects::BindWaterSelfDepth(ID3D11DeviceContext* a_context, bool a_isSslrRayPass)
 	{
 		auto* device = GetDevice();
-		if (!a_context || !device)
+		if (!a_context || !device || cs::engine::IsInWaterUpdate())
 			return;
 
 		ID3D11RenderTargetView* rts[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
@@ -1358,27 +1437,36 @@ namespace cs::features
 
 		D3D11_TEXTURE2D_DESC depthDesc{};
 		engineDepthTex->GetDesc(&depthDesc);
+		D3D11_TEXTURE2D_DESC mainDesc{};
+		mainDepthTex->GetDesc(&mainDesc);
 		D3D11_DEPTH_STENCIL_VIEW_DESC dsvDesc{};
 		engineDsv->GetDesc(&dsvDesc);
 
-		// Match the primary world scene depth texture directly (works identically under native & DLSS/FSR
-		// dynamic resolution while rejecting cubemap/reflection depth targets).
-		if (engineDepthTex.get() != mainDepthTex || depthDesc.ArraySize != 1u || depthDesc.SampleDesc.Count != 1u) {
+		// Main SURFACE/LOD strictly binds kMain; BSWATER_SSLR_RAY binds either kMain or its exact half-res
+		// depth target (rejecting cubemap/planar-reflection depth targets).
+		const bool isHalfOfMain =
+			depthDesc.Width == ((mainDesc.Width + 1u) >> 1u) &&
+			depthDesc.Height == ((mainDesc.Height + 1u) >> 1u);
+		const bool depthTargetAllowed =
+			depthDesc.ArraySize == 1u && depthDesc.SampleDesc.Count == 1u &&
+			(a_isSslrRayPass ? (engineDepthTex.get() == mainDepthTex || isHalfOfMain) : (engineDepthTex.get() == mainDepthTex));
+		if (!depthTargetAllowed) {
 			static bool s_loggedOtherDsv = false;
 			if (!s_loggedOtherDsv) {
 				s_loggedOtherDsv = true;
-				L->info("WaterEffects/SelfDepth: skipping non-main DSV {}x{} (array={}, samples={}, fmt={}).",
-					depthDesc.Width, depthDesc.Height, depthDesc.ArraySize, depthDesc.SampleDesc.Count,
-					static_cast<unsigned>(depthDesc.Format));
+				L->info("WaterEffects/SelfDepth: skipping non-main DSV {}x{} (sslr={}, array={}, samples={}, fmt={}).",
+					depthDesc.Width, depthDesc.Height, a_isSslrRayPass ? 1 : 0, depthDesc.ArraySize,
+					depthDesc.SampleDesc.Count, static_cast<unsigned>(depthDesc.Format));
 			}
 			releaseRts();
 			return;
 		}
 
-		if (!_waterDepthDsv || _waterDepthWidth != depthDesc.Width || _waterDepthHeight != depthDesc.Height ||
-			_waterDepthFormat != static_cast<std::uint32_t>(depthDesc.Format)) {
-			_waterDepthDsv = nullptr;
-			_waterDepthTex = nullptr;
+		auto& slot = _waterDepthSlots[a_isSslrRayPass ? 1u : 0u];
+		if (!slot.dsv || slot.width != depthDesc.Width || slot.height != depthDesc.Height ||
+			slot.format != static_cast<std::uint32_t>(depthDesc.Format)) {
+			slot.dsv = nullptr;
+			slot.texture = nullptr;
 			D3D11_TEXTURE2D_DESC copyDesc{};
 			copyDesc.Width = depthDesc.Width;
 			copyDesc.Height = depthDesc.Height;
@@ -1388,7 +1476,7 @@ namespace cs::features
 			copyDesc.SampleDesc = depthDesc.SampleDesc;
 			copyDesc.Usage = D3D11_USAGE_DEFAULT;
 			copyDesc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
-			if (FAILED(device->CreateTexture2D(&copyDesc, nullptr, _waterDepthTex.put()))) {
+			if (FAILED(device->CreateTexture2D(&copyDesc, nullptr, slot.texture.put()))) {
 				releaseRts();
 				return;
 			}
@@ -1397,19 +1485,20 @@ namespace cs::features
 			writableDsv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
 			writableDsv.Flags = 0u;
 			writableDsv.Texture2D.MipSlice = 0u;
-			if (FAILED(device->CreateDepthStencilView(_waterDepthTex.get(), &writableDsv, _waterDepthDsv.put()))) {
-				_waterDepthTex = nullptr;
+			if (FAILED(device->CreateDepthStencilView(slot.texture.get(), &writableDsv, slot.dsv.put()))) {
+				slot.texture = nullptr;
 				releaseRts();
 				return;
 			}
-			_waterDepthWidth = depthDesc.Width;
-			_waterDepthHeight = depthDesc.Height;
-			_waterDepthFormat = static_cast<std::uint32_t>(depthDesc.Format);
-			_waterDepthCopiedFrame = UINT32_MAX;
-			cs::render::annotation::SetName(_waterDepthTex.get(), "WaterEffects/SelfDepth.Texture");
-			cs::render::annotation::SetName(_waterDepthDsv.get(), "WaterEffects/SelfDepth.DSV");
-			L->info("WaterEffects: created {}x{} private water self-depth Z-buffer (texFmt={}, dsvFmt={}).",
-				depthDesc.Width, depthDesc.Height, static_cast<unsigned>(depthDesc.Format), static_cast<unsigned>(dsvDesc.Format));
+			slot.width = depthDesc.Width;
+			slot.height = depthDesc.Height;
+			slot.format = static_cast<std::uint32_t>(depthDesc.Format);
+			slot.copiedFrame = UINT32_MAX;
+			cs::render::annotation::SetName(slot.texture.get(), a_isSslrRayPass ? "WaterEffects/SelfDepthSSLR.Texture" : "WaterEffects/SelfDepth.Texture");
+			cs::render::annotation::SetName(slot.dsv.get(), a_isSslrRayPass ? "WaterEffects/SelfDepthSSLR.DSV" : "WaterEffects/SelfDepth.DSV");
+			L->info("WaterEffects: created {}x{} private water self-depth Z-buffer (pass={}, texFmt={}, dsvFmt={}).",
+				depthDesc.Width, depthDesc.Height, a_isSslrRayPass ? "SSLR" : "Main",
+				static_cast<unsigned>(depthDesc.Format), static_cast<unsigned>(dsvDesc.Format));
 		}
 
 		ID3D11DepthStencilState* engineDss = nullptr;
@@ -1460,13 +1549,13 @@ namespace cs::features
 		cs::engine::CaptureShaderInjectionDepthStencilState(a_context);
 
 		const std::uint32_t frameNum = cs::engine::GetFrameCount();
-		if (_waterDepthCopiedFrame != frameNum) {
+		if (slot.copiedFrame != frameNum) {
 			// Detach engineDsv cleanly before CopyResource so there is zero D3D11 OM/Copy hazard.
 			a_context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rts, nullptr);
-			a_context->CopyResource(_waterDepthTex.get(), engineDepthTex.get());
-			_waterDepthCopiedFrame = frameNum;
+			a_context->CopyResource(slot.texture.get(), engineDepthTex.get());
+			slot.copiedFrame = frameNum;
 		}
-		a_context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rts, _waterDepthDsv.get());
+		a_context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rts, slot.dsv.get());
 		a_context->OMSetDepthStencilState(writeDss, stencilRef);
 
 		if (engineDss)
@@ -1532,19 +1621,21 @@ namespace cs::features
 		if (!vertexDefines)
 			return;
 
-		// Stage W3A: Enable pixel-exact 3D wave self-occlusion on above-water SURFACE & LOD draws
-		// via private writable Z-buffer copy, leaving FO4's read-only scene depth (texture7) untouched.
-		const bool isSurfaceOrLodPass =
+		// Stage W3A + W3C: Enable pixel-exact 3D wave self-occlusion on BOTH above-water SURFACE/LOD draws
+		// AND BSWATER_SSLR_RAY (half-res SSR prepass) via private writable Z-buffer copies, preventing
+		// back-slopes of 3D coastal waves from overwriting front-slopes in kSSRPrepass/kSSRDepth.
+		const bool isSslrRayPass =
+			vertexDefines->contains("SSLR") && !vertexDefines->contains("REFLECTIONS");
+		const bool isSelfDepthPass =
 			!vertexDefines->contains("STENCIL") &&
 			!vertexDefines->contains("STENCIL_DISPLACEMENT") &&
 			!vertexDefines->contains("FOG") &&
 			!vertexDefines->contains("SPECULAR") &&
 			!vertexDefines->contains("UNDERWATER") &&
 			!vertexDefines->contains("INTERIOR") &&
-			!vertexDefines->contains("VERTEX_ALPHA_DEPTH") &&
-			!(vertexDefines->contains("SSLR") && !vertexDefines->contains("REFLECTIONS"));
-		if (isSurfaceOrLodPass) {
-			BindWaterSelfDepth(a_context);
+			!vertexDefines->contains("VERTEX_ALPHA_DEPTH");
+		if (isSelfDepthPass) {
+			BindWaterSelfDepth(a_context, isSslrRayPass);
 		}
 
 		// Skip far LOD meshes, fog overlay, interior pools, and vertex-alpha shallow puddles.
@@ -1671,12 +1762,14 @@ namespace cs::features
 		ID3D11ShaderResourceView* depthSrv = cs::render::GetCanonicalSceneDepthSRV();
 		ID3D11ShaderResourceView* dispSrv = _waveDisplacement.srv.get();
 		ID3D11ShaderResourceView* voronoiSrv = _surfaceAssetsReady.load(std::memory_order_acquire) ? _voronoiLutSrv.get() : nullptr;
+		ID3D11ShaderResourceView* windNoiseSrv = _surfaceAssetsReady.load(std::memory_order_acquire) ? _windNoiseSrv.get() : nullptr;
 		ID3D11ShaderResourceView* cnoidalSrv = (_settings.shorelineWaves && _cnoidalLutReady.load(std::memory_order_acquire)) ? _cnoidalLutSrv.get() : nullptr;
 		ID3D11ShaderResourceView* hydroSrv = _hydroReady.load(std::memory_order_acquire) ? _hydroMap.srv.get() : nullptr;
 		ID3D11SamplerState* dsSamplers[2]{ _causticsSampler.get(), cs::render::GetLinearClampSampler() };
 		a_context->DSSetShaderResources(cs::render::kCanonicalDepthSlot, 1u, &depthSrv);
 		a_context->DSSetShaderResources(cs::render::kWaterWaveSlot.first, 1u, &dispSrv);
 		a_context->DSSetShaderResources(cs::render::kWaterSurfaceAssetsSlot.first + 1u, 1u, &voronoiSrv);
+		a_context->DSSetShaderResources(cs::render::kWaterSurfaceAssetsSlot.first + 3u, 1u, &windNoiseSrv);
 		a_context->DSSetShaderResources(cs::render::kWaterFoamSlot.first + 2u, 1u, &cnoidalSrv);
 		a_context->DSSetShaderResources(cs::render::kWaterHydroSlot.first, 1u, &hydroSrv);
 		a_context->DSSetSamplers(0u, 2u, dsSamplers);

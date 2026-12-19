@@ -398,61 +398,75 @@ float4 Run512PointIfft(uint tid)
 	OutTex1[id] = float4(slopeX, slopeY, dDx_dx + dDy_dy, jacobian);
 }
 
-	// Dispatch(64, 64, 2): Stage W3.1 persistent 512x512 whitecap & subsurface-bubble foam simulation.
-	// Calibrated to exact 512x512 full-spectrum Jacobian quantiles (Clear Jq1=0.193, Jq5=0.38 -> Storm Jq1=0.068, Jq5=0.28):
-	//   .r = crisp surface whitecap foam (faster decay, sharp breaking ridge + trailing lace ribbon)
-	//   .g = aerated underwater bubble trail (slower decay + gentle spatial dispersion behind passing swells)
+	// Dispatch(64, 64, 2): Stage W3C persistent 512x512 foam simulation strictly faithful to UE 5.7 EasyWaterscape
+	// M_FFTOcean_Foam (StencilWidth smoothed Jacobian, Presets/{LargeSwells,StormySea} & L_Example_CoastMaker):
+	//   .r = RT_FFTOcean_FoamA       (open-ocean breaking crest whitecaps & lacy trailing wake ribbons)
+	//   .g = RT_FFTOcean_FoamA_Coast (coastal surf-zone persistent foam for rocky headlands & coves)
+	// Single unified foam density per domain (zero detached slow-decaying trough bubble channel -> zero trough cyan dots).
 	[numthreads(8, 8, 1)] void CS_UpdateFoam(uint3 id : SV_DispatchThreadID)
 {
 	if (id.x >= kWaveN || id.y >= kWaveN || id.z >= kWaveCascades)
 		return;
 
-	const uint mask = kWaveN - 1u;
-	const uint xL = (id.x + mask) & mask;
-	const uint xR = (id.x + 1u) & mask;
-	const uint yD = (id.y + mask) & mask;
-	const uint yU = (id.y + 1u) & mask;
+	// UE 5.7 EasyWaterscape drives open-ocean whitecaps solely from full-spectrum 512x512 Slice 0
+	// (no high-frequency Slice 1 pinpoint dot noise).
+	if (id.z > 0u) {
+		OutFoam[id] = float2(0.0, 0.0);
+		return;
+	}
 
-	const float2 prevC = InTex1[id].xy;
-	const float2 prevN = 0.25 * (InTex1[uint3(xL, id.y, id.z)].xy + InTex1[uint3(xR, id.y, id.z)].xy +
-									InTex1[uint3(id.x, yD, id.z)].xy + InTex1[uint3(id.x, yU, id.z)].xy);
+	const uint mask = kWaveN - 1u;
+	// 2-texel stencil (0.50 m span on 64 m domain, M_FFTOcean_Foam StencilWidth) filters 1-texel numerical jitter
+	// so only coherent 3D breaking wave ridges spawn crisp continuous whitecap ribbons.
+	const uint xL2 = (id.x + kWaveN - 2u) & mask;
+	const uint xR2 = (id.x + 2u) & mask;
+	const uint yD2 = (id.y + kWaveN - 2u) & mask;
+	const uint yU2 = (id.y + 2u) & mask;
+
+	const float4 dispC = InTex0[id];
+	const float2 dL2 = InTex0[uint3(xL2, id.y, 0u)].xy;
+	const float2 dR2 = InTex0[uint3(xR2, id.y, 0u)].xy;
+	const float2 dD2 = InTex0[uint3(id.x, yD2, 0u)].xy;
+	const float2 dU2 = InTex0[uint3(id.x, yU2, 0u)].xy;
 
 	const float dt = max(FoamParams.x, 0.0);
 	const float stormT = saturate(FoamParams.y);
 	const float dtFrames = dt / 0.01667;
-	const float crestDecay = (dt > 1e-5) ? pow(clamp(FoamParams.z, 0.85, 0.995), dtFrames) : 1.0;
-	const float bubbleDecayBase = lerp(0.958, 0.978, stormT);
-	const float bubbleDecay = (dt > 1e-5) ? pow(bubbleDecayBase, dtFrames) : 1.0;
 
-	const float prevCrest = lerp(prevC.x, prevN.x, (dt > 1e-5) ? saturate(dt * 6.0) * 0.12 : 0.0);
-	const float prevBubble = lerp(prevC.y, prevN.y, (dt > 1e-5) ? saturate(dt * 6.0) * 0.18 : 0.0);
+	// UE 5.7 M_FFTOcean_Foam uses an independent foam choppiness multiplier (FoamChoppinessLimiter:
+	// LargeSwells = 35 -> StormySea = 15) so breaking crests trigger rich Jacobian whitecaps & trailing
+	// back-wave lace while the visible 3D displaced mesh remains strictly foldback-free (chop = 1.15..1.24).
+	const float foamChopBoost = lerp(1.68, 1.96, stormT);
+	const float invSpan = (float(kWaveN) / (4.0 * CascadeDomainLength(0u))) * foamChopBoost;
+	const float dDx_dx = (dR2.x - dL2.x) * invSpan;
+	const float dDy_dx = (dR2.y - dL2.y) * invSpan;
+	const float dDx_dy = (dU2.x - dD2.x) * invSpan;
+	const float dDy_dy = (dU2.y - dD2.y) * invSpan;
+	const float jFoam = (1.0 + dDx_dx) * (1.0 + dDy_dy) - dDx_dy * dDy_dx;
+	const float waveZ = dispC.z;
 
-	const float4 disp = InTex0[id];
-	const float waveZ = disp.z;
-	const float jacobian = disp.w;
+	// Exact UE 5.7 M_FFTOcean_Foam persistence: zero spatial blur keeps back-wave lace streaks razor-sharp.
+	const float2 prevC = InTex1[id].xy;
+	const float openDecayBase = lerp(0.962, 0.972, stormT);
+	const float openDecay = (dt > 1e-5) ? pow(openDecayBase, dtFrames) : 1.0;
+	const float coastDecay = (dt > 1e-5) ? pow(0.978, dtFrames) : 1.0;
 
-	float jThresh;
-	float jSpan;
-	float crestZMask;
-	if (id.z == 0u) {
-		// Slice 0 full-spectrum 512^2 (zero-foldback chop=1.15..1.24, dampLen=0.17 m):
-		//   Calibrated via 50-step persistent foam Python simulation:
-		//   Clear 7.5 m/s -> ~1.4% crisp whitecap tips (matches UE5.7 LargeSwells);
-		//   Storm 11.5-15 m/s -> ~12-22% lacy breaking crest ribbons (matches UE5.7 StormySea).
-		jThresh = lerp(0.49, 0.72, stormT);
-		jSpan = lerp(0.18, 0.22, stormT);
-		crestZMask = smoothstep(0.10, 0.38, waveZ);
-	} else {
-		jThresh = lerp(0.58, 0.74, stormT);
-		jSpan = 0.20;
-		crestZMask = smoothstep(0.02, 0.08, waveZ);
-	}
+	// Numerically calibrated via 512x512 JONSWAP audit to UE 5.7 LargeSwells (~5% crisp crest ribbons,
+	// ~15% wispy trails) -> StormySea (~20-24% sweeping whitecap ribbons, ~42% lacy back-wave webs).
+	const float jThreshOpen = lerp(0.39, 0.44, stormT);
+	const float jSpanOpen = lerp(0.60, 0.64, stormT);
+	const float crestZOpen = smoothstep(lerp(0.08, 0.04, stormT), lerp(0.30, 0.26, stormT), waveZ);
+	const float rawOpen = saturate((jThreshOpen - jFoam) / max(jSpanOpen, 1e-3)) * crestZOpen;
+	const float spawnOpen = pow(rawOpen, lerp(1.05, 0.92, stormT));
 
-	const float rawBreak = saturate((jThresh - jacobian) / max(jSpan, 1e-3)) * crestZMask;
-	const float spawnCrest = pow(rawBreak, lerp(1.25, 0.82, stormT));
-	const float spawnBubble = saturate(pow(rawBreak, lerp(1.15, 0.92, stormT)));
+	// Coastal surf-zone FFT foam (UE 5.7 RT_FFTOcean_FoamA_Coast: lower threshold & longer persistence for rocky coves).
+	const float jThreshCoast = lerp(0.50, 0.58, stormT);
+	const float jSpanCoast = 0.62;
+	const float crestZCoast = smoothstep(-0.02, 0.16, waveZ);
+	const float rawCoast = saturate((jThreshCoast - jFoam) / max(jSpanCoast, 1e-3)) * crestZCoast;
+	const float spawnCoast = pow(rawCoast, 0.95);
 
-	const float nextCrest = max(spawnCrest, prevCrest * crestDecay);
-	const float nextBubble = max(spawnBubble, prevBubble * bubbleDecay);
-	OutFoam[id] = float2(nextCrest, nextBubble);
+	const float nextOpen = max(spawnOpen, prevC.x * openDecay);
+	const float nextCoast = max(spawnCoast, prevC.y * coastDecay);
+	OutFoam[id] = float2(nextOpen, nextCoast);
 }

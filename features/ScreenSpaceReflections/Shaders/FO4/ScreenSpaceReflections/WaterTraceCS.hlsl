@@ -87,14 +87,16 @@ float2 LoadWaterNormalXY(float2 screenUV)
 		// Physically an above-water specular reflection ray pointing below the horizon hits opposing waves
 		// (trough self-occlusion), never the submerged seabed stored in opaque HiZDepth.
 		float3 rayDirWS = normalize(FrameBuffer::ViewToWorld(rayDirVS, false));
-		aboveHorizonFade = smoothstep(-0.005, 0.06, rayDirWS.z);
+		aboveHorizonFade = smoothstep(-0.03, 0.14, rayDirWS.z);
 		if (aboveHorizonFade <= 1e-4) {
 			OutWater[dtid] = 0.0;
 			return;
 		}
 	}
 
-	float2 noise = SSR::SampleSTBN(STBNNoise, dtid, Control.x);
+	// CS_WaterTrace runs without temporal accumulation: use temporally static spatial blue noise (frame = 0)
+	// so grazing shoreline reflection rays never randomly blink hit/miss from frame to frame.
+	float2 noise = SSR::SampleSTBN(STBNNoise, dtid, 0u);
 	float startJitter = frac(noise.x + noise.y * 1.61803398875);
 
 	SSR::RayHit hit = SSR::TraceHiZRay(HiZDepth, originVS, normalVS, rayDirVS, 0.02, startJitter, true);
@@ -105,10 +107,11 @@ float2 LoadWaterNormalXY(float2 screenUV)
 
 	float conf = hit.confidence * aboveHorizonFade;
 	if (physWater) {
-		// Reject submerged seabed / below-waterline bank hits in opaque HiZDepth (WaterTrace runs before BSWATER_SURFACE).
+		// Reject submerged seabed / below-waterline bank hits in opaque HiZDepth with a wide smooth ramp
+		// so rising/falling 3D shoreline waves never toggle bank/rock reflections on/off.
 		float3 hitVS = SSR::ReconstructViewPos(hit.hitUV, hit.hitDepth);
 		float hitDeltaZ = FrameBuffer::ViewToWorld(hitVS - originVS, false).z;
-		conf *= smoothstep(-3.0, 12.0, hitDeltaZ);
+		conf *= smoothstep(-6.0, 20.0, hitDeltaZ);
 		if (conf <= 1e-4) {
 			OutWater[dtid] = 0.0;
 			return;
@@ -141,9 +144,9 @@ float2 LoadWaterNormalXY(float2 screenUV)
 	}
 
 	float centerDepthM = SSR::LinearDepthMeters(saturate(-centerNegDepth));
-	// Light center-weighted kernel (0.125 / 0.75 / 0.125): water trace is deterministic (zero GGX lobe noise),
-	// so keep reflections crisp at Half-Res while still suppressing grazing-wave subpixel shimmer.
-	static const float kKernel1D[3] = { 0.125, 0.75, 0.125 };
+	// Depth-aware bilateral Gaussian kernel (0.22 / 0.56 / 0.22): smoothly resolves static spatial blue-noise
+	// dither and grazing shoreline wave shimmer while strictly rejecting non-water pixels and depth jumps.
+	static const float kKernel1D[3] = { 0.22, 0.56, 0.22 };
 
 	float3 sumColor = 0.0;
 	float sumAlpha = 0.0;

@@ -239,7 +239,13 @@ namespace SSR
 			float dSceneM = LinearDepthMeters(cellMinZ);
 			float deltaM = dRayM - dSceneM;
 			// Perspective-proportional thickness (meters): prevents near-field holes & far-field stretching.
+			// Deterministic specular water rays (isWater) use a tighter shell (~0.08 + 0.018*d) and softer falloff
+			// than stochastic rough deferred SSR so grazing rays passing behind thin foreground foliage/fences
+			// step cleanly through via passThruRun instead of false-hitting and smearing silhouettes vertically.
 			float thicknessM = RayParams.w + FilterParams.x * dSceneM;
+			if (isWater) {
+				thicknessM = min(thicknessM, 0.08 + 0.018 * dSceneM);
+			}
 
 			if (deltaM >= -0.02 && deltaM <= thicknessM) {
 				float2 hitUV = saturate(hitPos.xy * RenderDim.zw);
@@ -249,7 +255,8 @@ namespace SSR
 				float edgeY = smoothstep(0.0, max(FilterParams.z, 1e-3), edgeDist.y);
 				float travelFrac = saturate(tCross / max(tMax, 1e-5));
 				float travelFade = 1.0 - smoothstep(0.75, 1.0, travelFrac);
-				float thicknessConfidence = 1.0 - smoothstep(thicknessM * 0.65, thicknessM, max(deltaM, 0.0));
+				float thickStart = isWater ? (thicknessM * 0.40) : (thicknessM * 0.65);
+				float thicknessConfidence = 1.0 - smoothstep(thickStart, thicknessM, max(deltaM, 0.0));
 				float conf = angleWeight * roughnessFade * edgeX * edgeY * travelFade * thicknessConfidence;
 
 				if (conf > 1e-4) {
