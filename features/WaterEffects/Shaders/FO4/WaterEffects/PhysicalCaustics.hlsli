@@ -32,21 +32,25 @@ namespace PhysicalCaustics
 		return (FO4SharedData::WaterEffectsFlags & kFlagPhysicalCaustics) != 0u;
 	}
 
-	float SampleLayer(float2 a_uv, float a_mipBias)
+	float SampleLayer(float2 a_uv, float a_mip)
 	{
-		return WaterCaustics.SampleBias(SampColorSampler, a_uv, SharedData::MipBias + a_mipBias).r;
+		return WaterCaustics.SampleLevel(SampColorSampler, a_uv, a_mip).r;
 	}
 
 	// EasyWaterscape Motion_2WayChaos (decompiled Motion_2WayChaos.txt:14-18 & MI_EasyWaterscape_01) with
-	// wave-aligned RGB refractive dispersion, independent quad-continuous wrapping on both layers, and river drift.
-	float3 Sample2WayChaosDispersed(float2 a_uvA, float2 a_uvB, float2 a_dispOffset, float a_mipBias)
+	// wave-aligned RGB refractive dispersion, explicit analytic MIP (zero pre-branch quad overhead), and river drift.
+	float3 Sample2WayChaosDispersed(float2 a_uvA, float2 a_uvB, float2 a_dispOffset, float a_mip, bool a_disperse)
 	{
-		const float gA = SampleLayer(a_uvA, a_mipBias);
-		const float gB = SampleLayer(a_uvB, a_mipBias);
-		const float rA = SampleLayer(a_uvA - a_dispOffset * 0.85, a_mipBias);
-		const float rB = SampleLayer(a_uvB - a_dispOffset * 0.85, a_mipBias);
-		const float bA = SampleLayer(a_uvA + a_dispOffset, a_mipBias);
-		const float bB = SampleLayer(a_uvB + a_dispOffset, a_mipBias);
+		const float gA = SampleLayer(a_uvA, a_mip);
+		const float gB = SampleLayer(a_uvB, a_mip);
+		if (!a_disperse) {
+			const float mono = min((gA + gB) * 0.55 + (gA * gB) * 0.90, 1.5);
+			return mono.xxx;
+		}
+		const float rA = SampleLayer(a_uvA - a_dispOffset * 0.85, a_mip);
+		const float rB = SampleLayer(a_uvB - a_dispOffset * 0.85, a_mip);
+		const float bA = SampleLayer(a_uvA + a_dispOffset, a_mip);
+		const float bB = SampleLayer(a_uvB + a_dispOffset, a_mip);
 
 		// Additive dual-layer filament superposition + constructive wave-crossing focusing nodes.
 		const float3 cA = float3(rA, gA, bA);
@@ -59,34 +63,30 @@ namespace PhysicalCaustics
 	{
 		const float submersionUnits = a_waterData.w - a_worldPosition.z;
 		const float submersionM = submersionUnits * kUnitsToMeters;
+		// Stage W4B: Fast early-out before any matrix/texture/quad work. Above water, seabed deeper than 6.2 m
+		// has < 3% Beer-Lambert transmittance through ocean (and < 1% through rivers); underwater camera keeps 12.5 m.
+		const float maxDepthM = (FO4SharedData::WaterCameraSubmersionM > 0.0) ? 12.5 : 6.2;
+		if (submersionM <= 0.01 || submersionM > maxDepthM)
+			return 1.0.xxx;
 
-		// Prepare quad-continuous world UVs before branching so implicit derivatives stay seam-free at waterlines.
+		const float distSqUnits = dot(a_worldPosition, a_worldPosition);
+		if (distSqUnits > (58.0 * 70.0) * (58.0 * 70.0))
+			return 1.0.xxx;
+
 		const float3 lightDir = normalize(SharedData::DirLightDirection.xyz + float3(0.0, 0.0, 1e-4));
 		const float lightUp = saturate(lightDir.z);
+		// Grazing sun elevation transmission (low sun reflects off water via Fresnel, leaving faint underwater caustics).
+		const float sunElevMask = SharedData::InInterior ? 0.75 : smoothstep(0.04, 0.25, lightUp);
+		if (sunElevMask <= 1e-3)
+			return 1.0.xxx;
+
 		// Snell refraction into water (eta = 1/1.333): light bends steeper toward vertical inside water.
 		const float2 refrXY = lightDir.xy * (1.0 / 1.333);
 		const float refrZ = sqrt(max(1.0 - dot(refrXY, refrXY), 0.12));
-		const float2 surfaceHitXY = a_worldPosition.xy + (refrXY / refrZ) * max(submersionUnits, 0.0);
+		const float2 surfaceHitXY = a_worldPosition.xy + (refrXY / refrZ) * submersionUnits;
 
-		const float2 worldM = (surfaceHitXY + FrameBuffer::CameraPosAdjust.xy) * kUnitsToMeters;
-		const float2 quadPixel = Math::QuadPixel(a_pixelPos);
-		// Aligned to UE 5.7 M_EasyWaterscape_Master_01 (CausticsTiling = 0.002/cm -> ~5.2 m tile, ~0.48 m honeycomb cells).
-		const float2 baseUvA = worldM * 0.19;
-		const float2 baseUvB = (worldM * 0.19 + float2(0.4181, 0.3548)) * 0.78;
-		// Wrap both layers independently after scaling so Layer B has zero tile-boundary seams.
-		const float2 wrappedUvA = baseUvA - Math::QuadReadTopLeft(floor(baseUvA), quadPixel);
-		const float2 wrappedUvB = baseUvB - Math::QuadReadTopLeft(floor(baseUvB), quadPixel);
-
-		if (submersionM <= 0.01 || submersionM > 14.0)
-			return 1.0.xxx;
-
-		// Waterline entry ramp: light focuses into crisp caustic webs within ~14 cm of the surface.
-		const float shallowRamp = smoothstep(0.02, 0.14, submersionM);
-		// Grazing sun elevation transmission (low sun reflects off water via Fresnel, leaving faint underwater caustics).
-		const float sunElevMask = SharedData::InInterior ? 0.75 : smoothstep(0.04, 0.25, lightUp);
-
-		// Pixel-exact open-sea fetch & downstream river velocity from world-space WaterHydroMap/WaterFlowMap (t113/t114).
-		const float openFetch = WaterUnderwater::SampleOpenSeaFetch(SampColorSampler, surfaceHitXY, FrameBuffer::CameraPosAdjust.xy);
+		// Single WaterHydroMap fetch for both shoreDistM (.r) and openFetch (.a) + optional WaterFlowMap on rivers.
+		float openFetch = SharedData::InInterior ? 0.0 : saturate(FO4SharedData::WaterOpenSeaFetch);
 		float shoreDistM = 50.0;
 		float2 riverFlowVel = 0.0;
 		if (!SharedData::InInterior && WaterUnderwater::HasHydroMap()) {
@@ -95,7 +95,9 @@ namespace PhysicalCaustics
 			                   FO4SharedData::WaterHydroOriginAndExtent.z;
 			if (all(huv >= 0.0) && all(huv <= 1.0)) {
 				const float2 clampedHuv = clamp(huv, 0.004, 0.996);
-				shoreDistM = WaterHydroMap.SampleLevel(SampColorSampler, clampedHuv, 0.0).r;
+				const float4 hydro = WaterHydroMap.SampleLevel(SampColorSampler, clampedHuv, 0.0);
+				shoreDistM = hydro.r;
+				openFetch = saturate(hydro.a);
 				if ((FO4SharedData::WaterEffectsFlags & kFlagWaterFlow) != 0u && openFetch < 0.75) {
 					const float flowScale = (FO4SharedData::WaterWeatherState.z > 0.01) ? clamp(FO4SharedData::WaterWeatherState.z, 0.65, 1.80) : 1.0;
 					riverFlowVel = WaterFlowMap.SampleLevel(SampColorSampler, clampedHuv, 0.0) * ((1.0 - openFetch) * flowScale);
@@ -103,18 +105,22 @@ namespace PhysicalCaustics
 			}
 		}
 
-		// Exponential Beer-Lambert extinction + progressive water-clarity attenuation:
-		//   Clear ocean beaches: k = 0.20 m^-1 (vivid webs across 0.15-5.5 m clear seabed, invisible > 12 m deep ocean)
-		//   Inland rivers/creeks: k = 0.42 m^-1 (crisp on shallow pebbles 0.10-2.5 m, smooth fade in deeper murky channels)
+		// Waterline entry ramp + exponential Beer-Lambert extinction + progressive distance fade.
+		const float shallowRamp = smoothstep(0.02, 0.14, submersionM);
 		const float extRate = SharedData::InInterior ? 0.36 : lerp(0.42, 0.20, openFetch);
 		const float depthExtinction = exp(-submersionM * extRate);
-		const float distM = length(a_worldPosition) * kUnitsToMeters;
-		const float viewDistFade = 1.0 - smoothstep(35.0, 75.0, distM);
+		const float distM = sqrt(distSqUnits) * kUnitsToMeters;
+		const float viewDistFade = 1.0 - smoothstep(30.0, 58.0, distM);
 
 		const float rainScatter = SharedData::InInterior ? 1.0 : (1.0 - 0.45 * saturate(FO4SharedData::WaterWeatherState.w));
 		const float strength = shallowRamp * sunElevMask * depthExtinction * viewDistFade * rainScatter;
 		if (strength <= 1e-3)
 			return 1.0.xxx;
+
+		// Aligned to UE 5.7 M_EasyWaterscape_Master_01 (CausticsTiling = 0.002/cm -> ~5.2 m tile, ~0.48 m honeycomb cells).
+		const float2 worldM = (surfaceHitXY + FrameBuffer::CameraPosAdjust.xy) * kUnitsToMeters;
+		const float2 wrappedUvA = frac(worldM * 0.19);
+		const float2 wrappedUvB = frac((worldM * 0.19 + float2(0.4181, 0.3548)) * 0.78);
 
 		const float2 windXY = FO4SharedData::WeatherWindState.xy;
 		const float windLen = length(windXY);
@@ -173,7 +179,9 @@ namespace PhysicalCaustics
 		const float2 uvA = wrappedUvA + refractUvShift - driftA;
 		const float2 uvB = wrappedUvB + refractUvShift * 0.78 - driftB;
 
-		const float3 rawCaustics = Sample2WayChaosDispersed(uvA, uvB, dispOffset, depthBlurMip);
+		const float analyticMip = clamp(log2(max(distM * 0.10, 1.0)) + depthBlurMip + max(SharedData::MipBias, 0.0), 0.0, 4.5);
+		const bool useDisperse = (distM < 28.0) && (submersionM < 3.6);
+		const float3 rawCaustics = Sample2WayChaosDispersed(uvA, uvB, dispOffset, analyticMip, useDisperse);
 		const float3 shaped = pow(max(rawCaustics, 0.0), 1.12) * lensFocus;
 
 		// Energy-conserving convex-lens modulation (verified on T_Caustics_01: mean = 1.03x, p10 = 0.46x, p99 = 3.80x,

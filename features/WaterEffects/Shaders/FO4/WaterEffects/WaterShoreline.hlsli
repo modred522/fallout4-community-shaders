@@ -147,35 +147,26 @@ namespace WaterShoreline
 
 		// 2. WKB shallow-water phase compression (c = sqrt(g*h) -> wavelengths visibly compress & decelerate as
 		//    waves shoal onto the beach) + non-periodic spatiotemporal phase wander & incommensurate secondary
-		//    shoreward swell harmonic (breaks rigid monochromatic metronome timing while keeping 100% shoreward
-		//    propagation with zero 90-degree cross-hatching).
+		//    shoreward swell harmonic (reuses the two drifting cloud octaves distCloudA/B to save 3 texture taps/px).
 		const float wkbGrad = pow(cnoidalGrad, 1.28);
 		const float waveCount1 = lerp(3.4, 5.6, st.stormT);
 		// Aligns with BP_EasyWaterscape CoastwaveSpeed: lazy ~9 s calm fog lapping -> ~6.3 s clear -> ~4.5 s storm surf.
 		const float waveSpeed1 = lerp(0.11, 0.22, st.stormT);
-		const float phaseNoiseA = SampleCoastCloudNoise(
-			a_wrapSampler, a_worldM / 36.0 - st.shorewardDir * (t * 0.016) + st.tangentDir * (t * 0.009) + float2(0.19, 0.73));
-		const float phaseNoiseB = SampleCoastCloudNoise(
-			a_wrapSampler, a_worldM / 64.0 - st.shorewardDir * (t * 0.009) - st.tangentDir * (t * 0.007) + float2(0.53, 0.29));
-		const float phaseWander = ((phaseNoiseA - 0.5) * 0.44 + (phaseNoiseB - 0.5) * 0.28);
+		const float phaseWander = ((distCloudA - 0.5) * 0.44 + (distCloudB - 0.5) * 0.28);
 		st.uPhase = frac(wkbGrad * waveCount1 - t * waveSpeed1 + phaseWander);
 
 		// Secondary detuned shoreward swell (incommensurate 0.69x wavenumber / 0.73x frequency): interferes
 		// constructively into surging sets and destructively into gentler/asymmetric crests, never repeating.
 		const float waveCount2 = waveCount1 * 0.69;
 		const float waveSpeed2 = waveSpeed1 * 0.73;
-		const float phaseWander2 = (phaseNoiseB - 0.5) * 0.42 - (phaseNoiseA - 0.5) * 0.18;
+		const float phaseWander2 = (distCloudB - 0.5) * 0.42 - (distCloudA - 0.5) * 0.18;
 		st.uPhase2 = frac(wkbGrad * waveCount2 - t * waveSpeed2 + phaseWander2 + 0.37);
 
 		// 3. Dispersive group-velocity WaveGroupEnvelope (MF_EasyWater_Coastline:85-87, T_smoothCloudsNoise_02_D):
-		//    packets advance shoreward at c_g ~ 0.5 * c_phase while shifting laterally along the beach so individual
-		//    crests grow as they enter an active surf packet, break in localized organic arcs, and subside into calm
-		//    lulls — never uniform full-beach stripes marching in lockstep.
-		const float setPacket = SampleCoastCloudNoise(
-			a_wrapSampler, a_worldM / 42.0 - st.shorewardDir * (t * 0.016) + st.tangentDir * (t * 0.008) + float2(0.71, 0.13));
+		//    combines large-scale drifting wave packet (distCloudB) with local breaking pockets (setPocket).
 		const float setPocket = SampleCoastCloudNoise(
 			a_wrapSampler, a_worldM / 22.0 - st.shorewardDir * (t * 0.014) - st.tangentDir * (t * 0.015) + float2(0.23, 0.89));
-		const float groupField = saturate(setPacket * 0.62 + setPocket * 0.54 - 0.10);
+		const float groupField = saturate(distCloudB * 0.58 + setPocket * 0.56 - 0.08);
 		st.groupEnv = lerp(0.18, 1.28, smoothstep(0.14, 0.86, groupField));
 
 		// Windward exposure (MF_EasyWater_Coastline:90-91): onshore wind drives stronger breakers, sheltered coves stay gentler.
@@ -255,14 +246,15 @@ namespace WaterShoreline
 		float a_distM,
 		float a_oceanMask,
 		float a_vertDepthM,
-		bool a_isInterior)
+		bool a_isInterior,
+		bool a_needFoam = true)
 	{
 		SurfEval res;
 		res.slopeXY = 0.0;
 		res.breakingFoam = 0.0;
 		res.coastFftMask = 0.0;
 
-		if (a_isInterior || a_oceanMask <= 0.01 || a_distM > 195.0 || a_vertDepthM <= 0.02)
+		if (a_isInterior || a_oceanMask <= 0.01 || a_hydro.r >= 66.5 || a_distM > 195.0 || a_vertDepthM <= 0.02)
 			return res;
 
 		const float2 worldM = (a_relWorldUnits + a_posAdjustUnits) * WaterWaves::kUnitsToMeters;
@@ -292,13 +284,13 @@ namespace WaterShoreline
 		const float depthSlopeFade = smoothstep(0.05, 0.42, a_vertDepthM);
 		const float slopeAmp = lerp(0.24, 0.92, st.stormT) * (0.45 + 0.80 * st.shoalCurve) * common * depthSlopeFade;
 		res.slopeXY = st.offshoreN * clamp(slopeRaw * slopeAmp, -0.68, 0.68);
+		if (!a_needFoam)
+			return res;
 
 		// 2. Non-repeating UE 5.7 MF_EasyWater_Coastline breaking crest + trailing swash foam:
-		//    replaces the wrapping frac(uPhase + 1.7) UV offset (which snapped once per wave cycle) with continuous
-		//    dual-scale shoreward + longshore Perlin/cloud advection so foam stretches, shears, and dissolves fluidly
-		//    with zero wrap jumps and unique breaking pockets on every wave.
-		const float prof1 = WaterCnoidalLut.SampleLevel(a_wrapSampler, float3(st.uPhase, st.lutV, 0.0), 0.0);
-		const float prof2 = WaterCnoidalLut.SampleLevel(a_wrapSampler, float3(st.uPhase2, lutV2, 0.0), 0.0);
+		//    reuses midpoint of +/-0.045 Cnoidal LUT taps (saving 2 LUT fetches/px) and continuous dual-scale advection.
+		const float prof1 = 0.5 * (pPlus1 + pMinus1);
+		const float prof2 = 0.5 * (pPlus2 + pMinus2);
 		const float profComb = saturate(prof1 * 0.80 + prof2 * 0.26);
 		const float heightSigned = (profComb * 2.0 - 1.0) * st.shoreBandMask;
 
@@ -317,8 +309,11 @@ namespace WaterShoreline
 
 		float perlinDetail = 0.58;
 		if (WaterWaves::HasSurfaceAssets()) {
-			const float2 swirlUv = worldM / 26.0 - st.shorewardDir * (t * 0.045) + st.tangentDir * (t * 0.020);
-			const float2 swirl = (WaterWaves::WaterWindNoise.Sample(a_wrapSampler, swirlUv).rg * 2.0 - 1.0) * 0.14;
+			float2 swirl = 0.0;
+			if (a_distM < 32.0) {
+				const float2 swirlUv = worldM / 26.0 - st.shorewardDir * (t * 0.045) + st.tangentDir * (t * 0.020);
+				swirl = (WaterWaves::WaterWindNoise.Sample(a_wrapSampler, swirlUv).rg * 2.0 - 1.0) * 0.14;
+			}
 			const float2 fineUv = worldM / 6.5 - st.shorewardDir * (t * 0.14) + st.tangentDir * (t * 0.035) + swirl;
 			const float2 midUv = worldM / 15.5 - st.shorewardDir * (t * 0.075) - st.tangentDir * (t * 0.040) - swirl * 0.5;
 			const float pFine = WaterWaves::WaterWindNoise.Sample(a_wrapSampler, fineUv).a;

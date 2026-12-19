@@ -181,9 +181,10 @@ namespace WaterFoam
 		// --- Source 3: Restrained waterline lapping & emergent rock/pier contact foam ---
 		// Suppressed inside shallow stagnant hollows (eliminates "snow in puddles"), letting dynamic 3D Cnoidal surf
 		// and coastal FFT lace carry coastal beaches while retaining subtle waterline contact on steep rocks & piers.
+		// Gate strictly on a_vertDepthM < 0.72 (both shoreRim <= 0.25 m and contactShallowGate <= 0.65 m are zero above).
 		float contactFoamRaw = 0.0;
-		if (IsEnabled() && !a_isLod && a_distM < 180.0) {
-			const float contactDistFade = 1.0 - smoothstep(95.0, 175.0, a_distM);
+		if (IsEnabled() && !a_isLod && a_vertDepthM < 0.72 && a_distM < 120.0) {
+			const float contactDistFade = 1.0 - smoothstep(65.0, 118.0, a_distM);
 			const float cleanWaterFactor = lerp(1.0, 0.30, saturate((a_siltAmount - 0.80) / 0.20) * (1.0 - oceanOpenMask));
 			const float shoreWaterGate = smoothstep(0.55, 2.20, maxDepthM) * cleanWaterFactor;
 
@@ -211,21 +212,16 @@ namespace WaterFoam
 		const float coastBreakRaw = saturate(max(a_cnoidalBreakingFoam, coastFftFoamRaw) + 0.25 * min(a_cnoidalBreakingFoam, coastFftFoamRaw));
 		const float surfCombined = max(coastBreakRaw, contactFoamRaw);
 		const float fMask = saturate(openSeaFoamRaw + surfCombined);
-		if (fMask <= 1e-3)
+		// Skip foam lace & relief normal sampling in the sub-threshold decay tail (nearSurfaceMask = 0 for fMask <= 0.03,
+		// bubbleMask = 0 for fMask <= 0.05, farSurfaceMask < 0.005).
+		if (fMask <= 0.025)
 			return outFoam;
 
 		// Fine open-sea Lagrangian lace (34x on 64 m = 1.88 m/tile, matching StormySea spider-web trails)
-		// and fine coastal surf lace (32x = 2.00 m/tile, matching CoastMaker intricate bubbly surf webs).
+		// smoothly interpolated to coastal surf lace (32x = 2.00 m/tile) in a single texture evaluation.
 		const float coastWeight = saturate(coastBreakRaw / max(fMask, 1e-3));
-		float2 openLaceUv;
-		const float openLace = SampleLagrangianFoamLace(a_wrapSampler, lagrangianUv, 34.0, a_distM, openLaceUv);
-		float2 coastLaceUv = openLaceUv;
-		float lace = openLace;
-		if (coastWeight > 0.02) {
-			const float coastLace = SampleLagrangianFoamLace(a_wrapSampler, lagrangianUv, 32.0, a_distM, coastLaceUv);
-			lace = lerp(openLace, coastLace, coastWeight);
-		}
-		const float2 activeLaceUv = (coastWeight > 0.5) ? coastLaceUv : openLaceUv;
+		float2 activeLaceUv;
+		const float lace = SampleLagrangianFoamLace(a_wrapSampler, lagrangianUv, lerp(34.0, 32.0, coastWeight), a_distM, activeLaceUv);
 
 		// --- Exact MF_EasyWaterscape_Foam Pore-Preserving Lace + Tied Subsurface Bubble Veil ---
 		// Calibrated directly to WaterFoamTile.dds pixel distribution (mean=0.328, p10=0.031, p25=0.125, p50=0.282, p75=0.522):

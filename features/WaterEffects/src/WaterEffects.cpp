@@ -43,6 +43,7 @@
 #include "Render/RenderHooks.h"
 #include "Render/ShaderInjection.h"
 #include "Render/SharedData.h"
+#include "Render/SkyReflectionCube.h"
 #include "Telemetry/Telemetry.h"
 #include "Utils/CSBuffer.h"
 #include "Utils/CSUtil.h"
@@ -158,7 +159,7 @@ namespace cs::features
 			L"Data\\Shaders\\FO4\\WaterEffects\\Assets\\WaterCausticsEW.dds";
 		constexpr UINT kWaveResolution = 512u;
 		constexpr UINT kWaveCascades = 2u;
-		constexpr UINT kSubPatchInstances = 16u;  // 4x4 barycentric sub-patch subdivision (58.5 m -> 14.6 m / 64 = 0.228 m)
+		constexpr UINT kSubPatchInstances = 4u;  // 2x2 exact binary barycentric sub-patch subdivision (58.5 m -> 29.25 m / 64 = 0.457 m)
 
 		struct alignas(16) WaterWaveCBData
 		{
@@ -1699,7 +1700,15 @@ namespace cs::features
 	void WaterEffects::BindWaterTessellation(ID3D11DeviceContext* a_context)
 	{
 		if (!a_context || !CanBind() || !_settings.oceanDisplacement ||
-			!_waveResourcesReady.load(std::memory_order_acquire) || !_waveDisplacement.srv) {
+			!_waveResourcesReady.load(std::memory_order_acquire) || !_waveDisplacement.srv ||
+			cs::engine::IsInWaterUpdate() || cs::engine::GetSkyReflectionCubeCapture()) {
+			return;
+		}
+
+		// Stage W4B: Zero-cost inland fast path — when the 5x5-cell (~292 m) WaterHydroMap around the camera
+		// contains no open-ocean water (rivers, creeks, marshes, Glowing Sea), skip both private depth-buffer
+		// CopyResource calls and hardware tessellation completely (DS produces zero displacement when fetch == 0).
+		if (_hydroReady.load(std::memory_order_acquire) && _hydroRegionalMaxFetch <= 1e-3f) {
 			return;
 		}
 
@@ -1753,7 +1762,7 @@ namespace cs::features
 
 			auto buildStageDefines = [&](const char* a_stageMacro, const char* a_bsWaterMacro, bool a_subPatch, const char* a_idOffset) {
 				cs::util::ShaderDefines defs;
-				defs.reserve(vertexDefines->size() + 4);
+				defs.reserve(vertexDefines->size() + 5);
 				for (const auto& [name, value] : *vertexDefines) {
 					if (name == "VSHADER" || name == "BSWATER_VERTEX_SHADER")
 						continue;
@@ -1764,6 +1773,9 @@ namespace cs::features
 				if (a_subPatch) {
 					defs.emplace_back("BSWATER_SUBPATCH_INSTANCING", "1");
 					defs.emplace_back("SUBPATCH_ID_OFFSET", a_idOffset);
+					if (isSslrRayPass) {
+						defs.emplace_back("BSWATER_TESS_HALF_RES", "1");
+					}
 				}
 				return defs;
 			};
@@ -1861,6 +1873,8 @@ namespace cs::features
 			hydroLive ? _hydroInput.srv.get() : nullptr
 		};
 		ID3D11SamplerState* dsSamplers[2]{ _causticsSampler.get(), cs::render::GetLinearClampSampler() };
+		a_context->HSSetShaderResources(cs::render::kWaterHydroSlot.first, 1u, &hydroSrvs[0]);
+		a_context->HSSetSamplers(1u, 1u, &dsSamplers[1]);
 		a_context->DSSetShaderResources(cs::render::kCanonicalDepthSlot, 1u, &depthSrv);
 		a_context->DSSetShaderResources(cs::render::kWaterWaveSlot.first, 1u, &dispSrv);
 		a_context->DSSetShaderResources(cs::render::kWaterSurfaceAssetsSlot.first + 1u, 1u, &voronoiSrv);

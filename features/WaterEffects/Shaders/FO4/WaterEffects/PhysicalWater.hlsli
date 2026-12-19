@@ -31,11 +31,12 @@ namespace PhysicalWater
 
 	struct OpticalParams
 	{
-		float3 extinction;     // sigma_t = sigma_s + sigma_a (m^-1)
-		float3 scatterAlbedo;  // single-scattering albedo sigma_s / sigma_t in [0, 1] (UE 5.7 SLW)
-		float phaseG;          // SchlickPhase anisotropy g (MI_EasyWaterscape_01: 0.75 ocean, 0.55 inland)
-		float maxDepthM;       // characteristic WATR depth (m)
-		float oceanMask;       // 1 = open deep ocean, 0 = creek/marsh/interior
+		float3 extinction;        // sigma_t = sigma_s + sigma_a (m^-1)
+		float3 scatterAlbedo;     // single-scattering albedo sigma_s / sigma_t in [0, 1] (UE 5.7 SLW)
+		float3 emissiveRadiance;  // volumetric radioluminescence for Cherenkov / Quantum fluids (0 on all normal waters)
+		float phaseG;             // SchlickPhase anisotropy g (MI_EasyWaterscape_01: 0.75 ocean, 0.55 inland)
+		float maxDepthM;          // characteristic WATR depth (m)
+		float oceanMask;          // 1 = open deep ocean, 0 = creek/marsh/interior
 	};
 
 	// Derive UE 5.7 SingleLayerWaterShading.ush optical parameters from FO4 WATR PerMaterial constants,
@@ -52,7 +53,8 @@ namespace PhysicalWater
 		float a_siltAmount,
 		float a_maxDepthUnits,
 		bool a_isInterior = false,
-		float a_openSeaFetch = -1.0)
+		float a_openSeaFetch = -1.0,
+		float3 a_unlitDeepColor = float3(0.0, 0.0, 0.0))
 	{
 		OpticalParams opt;
 		const float rawMaxDepthM = max(a_maxDepthUnits * kUnitsToMeters, 0.35);
@@ -98,6 +100,18 @@ namespace PhysicalWater
 			float3(0.06, 0.03, 0.02), float3(6.0, 6.0, 6.0));
 
 		opt.extinction = lerp(inlandExt, ewSigmaT, oceanMask);
+
+		// Volumetric radioluminescence for Cherenkov / Strontium-90 fluids (Nuka-Cola Quantum river,
+		// Mass Fusion reactor cooling pool) identified directly from Bethesda's authored unlit deep body
+		// color perMaterial[7] (extreme cool-cyan ratio min(G,B)/R >= 3.5..9.3 vs <= 1.5 on all normal
+		// ocean/river/marsh/sewer waters); strictly 0 on every non-radioluminescent water body.
+		const float c7MinGB = min(a_unlitDeepColor.g, a_unlitDeepColor.b);
+		const float c7MaxGB = max(a_unlitDeepColor.g, a_unlitDeepColor.b);
+		const float c7Ratio = c7MinGB / max(a_unlitDeepColor.r, 1e-4);
+		const float cherenkovMask = (1.0 - oceanMask) *
+		                            smoothstep(2.6, 4.5, c7Ratio) *
+		                            smoothstep(0.015, 0.045, c7MaxGB);
+		opt.emissiveRadiance = a_unlitDeepColor * (cherenkovMask * 1.15);
 		return opt;
 	}
 
@@ -397,6 +411,11 @@ namespace PhysicalWater
 		if (any(a_light.lightningIrrad > 0.0)) {
 			const float cosBolt = saturate(a_light.lightningDir.z);
 			volumeInscatter += a_light.lightningIrrad * (isoScale * cosBolt * troughSkyVis) * safeScatAmount;
+		}
+
+		// 5. Volumetric radioluminescent emission (Cherenkov / Nuka-Cola Quantum; 0 on all normal water).
+		if (any(a_opt.emissiveRadiance > 0.0)) {
+			volumeInscatter += a_opt.emissiveRadiance * (a_infiniteDepth ? 1.0 : (1.0 - transmittanceView));
 		}
 
 		return transmittedScene + volumeInscatter;

@@ -386,20 +386,28 @@ namespace WaterWaves
 		const float bandK = lerp(240.0, 95.0, a_distT);
 		const float sinFreq = lerp(58.0, 36.0, a_distT);
 
+		// Mathematical exact 2x2 nearest-quadrant optimization: since center in [0.15, 0.85] and maxRadius = 0.46,
+		// the far cell edge is always >= 0.65 > 0.46 away, so 4 quadrant cells are 100% bit-identical to 3x3 (2.25x faster).
+		const int ox = (local.x < 0.5) ? -1 : 0;
+		const int oy = (local.y < 0.5) ? -1 : 0;
+		const float maxRadius = 0.46;
+		const float maxRadius2 = maxRadius * maxRadius;
+
 		float2 slope = 0.0;
-		[unroll] for (int dy = -1; dy <= 1; ++dy)
+		[unroll] for (int iy = 0; iy <= 1; ++iy)
 		{
-			[unroll] for (int dx = -1; dx <= 1; ++dx)
+			[unroll] for (int ix = 0; ix <= 1; ++ix)
 			{
+				const int dx = ox + ix;
+				const int dy = oy + iy;
 				const float2 neighbor = cell + float2(dx, dy);
 				const float3 rnd = Hash23(neighbor + a_phaseOffset * 17.3);
 				const float2 center = float2(dx, dy) + 0.15 + 0.70 * rnd.xy;
 				const float2 delta = local - center;
-				const float dist = length(delta);
-
-				const float t = frac(a_timeSec * 0.95 + rnd.z + a_phaseOffset);
-				const float maxRadius = 0.46;
-				if (dist < maxRadius && dist > 1e-4) {
+				const float dist2 = dot(delta, delta);
+				if (dist2 < maxRadius2 && dist2 > 1e-8) {
+					const float dist = sqrt(dist2);
+					const float t = frac(a_timeSec * 0.95 + rnd.z + a_phaseOffset);
 					const float waveFront = t * maxRadius;
 					const float ringDist = dist - waveFront;
 					const float band = exp(-ringDist * ringDist * bandK);
@@ -428,7 +436,7 @@ namespace WaterWaves
 		const float distFade = 1.0 - smoothstep(14.0, 44.0, a_distM);
 		// Raindrop rings appear on calm rivers, creeks, ponds, and sheltered shores; suppressed on open-ocean wind swells.
 		const float chopDisruption = 1.0 - saturate(a_oceanMask);
-		if (chopDisruption <= 1e-3)
+		if (chopDisruption <= 0.08)
 			return 0.0;
 		const float t = SharedData::Timer;
 		const float distT = smoothstep(8.0, 34.0, a_distM);
@@ -437,8 +445,8 @@ namespace WaterWaves
 		// Broad mid-range splash rings stay distinct across wide river basins (Charles River 12-38 m).
 		slope += 0.90 * RainRippleLayer(a_worldM + float2(-2.3, 5.1), 0.92, t * 0.84, 0.19, distT);
 		slope += RainRippleLayer(a_worldM, 1.55, t * 0.98, 0.00, distT);
-		if (a_distM < 26.0) {
-			const float fineFade = 1.0 - smoothstep(14.0, 26.0, a_distM);
+		if (a_distM < 18.0) {
+			const float fineFade = 1.0 - smoothstep(10.0, 18.0, a_distM);
 			slope += (0.85 * fineFade) * RainRippleLayer(a_worldM + float2(4.1, 7.3), 2.45, t * 1.14, 0.37, distT * 0.5);
 		}
 		return slope * (0.42 * saturate(rainRate) * distFade * chopDisruption);
@@ -469,7 +477,8 @@ namespace WaterWaves
 		float a_siltAmount,
 		out float a_outOpenSeaFetch,
 		out float2 a_outFlowVel,
-		out float a_outWakeBoost)
+		out float a_outWakeBoost,
+		bool a_allowRainRipples = true)
 	{
 		const float rawMaxDepthM = a_maxDepthUnits * kUnitsToMeters;
 		const float maxDepthM = clamp(rawMaxDepthM, 0.35, 25.0);
@@ -560,7 +569,7 @@ namespace WaterWaves
 			totalSlope += s1 * w1;
 		}
 
-		if (!a_isLod) {
+		if (!a_isLod && a_allowRainRipples) {
 			// Also allow raindrop rings on sheltered shallow river/creek waters where ocean swells are damped out.
 			const float effectiveOcean = oceanMask * ((a_vertDepthM >= 0.0) ? smoothstep(1.8, 4.5, a_vertDepthM) : 1.0);
 			totalSlope += EvaluateRainRipples(worldM, a_distM, effectiveOcean, a_isInterior);
@@ -623,7 +632,8 @@ namespace WaterWaves
 		bool a_explicitLod0,
 		out float3 a_outNormal,
 		out float a_outSurfaceRoughness,
-		float a_siltAmount = 0.66)
+		float a_siltAmount = 0.66,
+		bool a_sslrFast = false)
 	{
 		float openSeaFetch = 0.0;
 		float2 flowVel = 0.0;
@@ -631,7 +641,7 @@ namespace WaterWaves
 		const float2 slope = SampleWaveSlope(
 			a_wrapSampler, a_clampSampler, a_relWorldUnits, a_posAdjustUnits, a_ddxRelUnits, a_ddyRelUnits, a_distM,
 			a_maxDepthUnits, a_shoreAlpha, a_vertDepthM, a_obsGradWorld, a_obsProx, a_isInterior, a_isLod, a_explicitLod0,
-			a_siltAmount, openSeaFetch, flowVel, wakeBoost);
+			a_siltAmount, openSeaFetch, flowVel, wakeBoost, !a_sslrFast);
 
 		float3 N = normalize(float3(-slope.x, -slope.y, 1.0));
 
@@ -707,7 +717,7 @@ namespace WaterWaves
 					N = BlendRNM(N, streamN);
 
 					// Octave C: Fine close-up creek & bridge-pier wake ripples (T_SwellWaves_N_03, 1.75 m, -28 deg, 2.3 s).
-					const float nearShare = riverShare * (1.0 - smoothstep(18.0, 58.0, a_distM));
+					const float nearShare = a_sslrFast ? 0.0 : (riverShare * (1.0 - smoothstep(18.0, 58.0, a_distM)));
 					if (nearShare > 0.01) {
 						const float pC0 = frac(t / 2.3 + pNoise * 1.73 + 0.61);
 						const float pC1 = frac(pC0 + 0.5);
@@ -728,6 +738,12 @@ namespace WaterWaves
 					N = BlendRNM(N, pondN);
 				}
 			}
+		}
+
+		if (a_sslrFast) {
+			a_outNormal = N;
+			a_outSurfaceRoughness = lerp(baseRough, distantRough, distRoughBlend);
+			return;
 		}
 
 		// --- Layer 3: Macro Sea Currents / Calm Slick Ribbons (M_EasyWaterscape_Master_01 t21..t33) ---
@@ -817,14 +833,15 @@ namespace WaterWaves
 		bool a_isInterior,
 		bool a_isLod,
 		bool a_explicitLod0,
-		float a_siltAmount = 0.66)
+		float a_siltAmount = 0.66,
+		bool a_sslrFast = false)
 	{
 		float3 N;
 		float unusedRough;
 		ComputeSurface(
 			a_wrapSampler, a_clampSampler, a_relWorldUnits, a_posAdjustUnits, a_ddxRelUnits, a_ddyRelUnits, a_distM,
 			a_maxDepthUnits, a_shoreAlpha, a_vertDepthM, a_obsGradWorld, a_obsProx, a_isInterior, a_isLod, a_explicitLod0,
-			N, unusedRough, a_siltAmount);
+			N, unusedRough, a_siltAmount, a_sslrFast);
 		return N;
 	}
 }
