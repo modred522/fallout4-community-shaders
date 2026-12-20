@@ -123,6 +123,7 @@ namespace cs::features
 	{
 		_prevSceneValid = false;
 		_historyValid = false;
+		_waterHistoryValid = false;
 		_resetCount.fetch_add(1, std::memory_order_relaxed);
 	}
 
@@ -283,7 +284,9 @@ namespace cs::features
 			_deferredOut = CreateComputeTexture(traceW, traceH, DXGI_FORMAT_R16G16B16A16_FLOAT, "SSR/DeferredOut");
 			// Water and debug outputs allocate lazily on first use so disabled modes pay zero VRAM.
 			_waterRaw.reset();
-			_waterOut.reset();
+			_waterHistory[0].reset();
+			_waterHistory[1].reset();
+			_waterHistoryIndex = 0;
 			_debugOut.reset();
 
 			const float clearZero[4]{ 0.0f, 0.0f, 0.0f, 0.0f };
@@ -612,12 +615,15 @@ namespace cs::features
 		_waterProduced.store(false, std::memory_order_relaxed);
 		auto* context = cs::engine::GetImmediateContext();
 		auto* state = cs::engine::GetGraphicsState();
-		if (!_registrationsReady.load(std::memory_order_acquire) || !context || !state)
+		if (!_registrationsReady.load(std::memory_order_acquire) || !context || !state) {
+			_waterHistoryValid = false;
 			return;
+		}
 
 		if (!IsEnabled() || !IsInjectionOperational() || !_settings.WaterSSR ||
 			!_shadersReady.load(std::memory_order_acquire) || !_resourcesReady.load(std::memory_order_acquire) ||
 			_hizBuiltFrame != state->frameCount) {
+			_waterHistoryValid = false;
 			BindWaterOutput(context, nullptr);
 			return;
 		}
@@ -632,8 +638,11 @@ namespace cs::features
 		const UINT renderH = resolution.render.height;
 		const UINT traceW = _allocHalfRes ? ((renderW + 1u) >> 1u) : renderW;
 		const UINT traceH = _allocHalfRes ? ((renderH + 1u) >> 1u) : renderH;
-		if (!renderW || !renderH || !traceW || !traceH)
+		if (!renderW || !renderH || !traceW || !traceH) {
+			_waterHistoryValid = false;
+			BindWaterOutput(context, nullptr);
 			return;
+		}
 
 		const auto camera = cs::engine::GetCapturedWorldCameraRecord(cs::engine::GetFrameCount());
 		// Read BSWATER_SSLR_RAY targets (kSSRPrepass = packed damped normal XY, kSSRDepth = -ndcDepth) directly
@@ -642,6 +651,7 @@ namespace cs::features
 		auto* waterDepth = cs::engine::GetRenderTargetSRV(RT::kSSRDepth);
 		auto* mainColor = cs::engine::GetRenderTargetSRV(RT::kMain);
 		if (!camera || !waterNormal || !waterDepth || !mainColor || !cs::render::IsSharedDataReady()) {
+			_waterHistoryValid = false;
 			BindWaterOutput(context, nullptr);
 			return;
 		}
@@ -649,10 +659,18 @@ namespace cs::features
 		try {
 			if (!_waterRaw)
 				_waterRaw = CreateComputeTexture(_traceAllocWidth, _traceAllocHeight, DXGI_FORMAT_R16G16B16A16_FLOAT, "SSR/WaterRaw");
-			if (_settings.SpatialDenoise && !_waterOut)
-				_waterOut = CreateComputeTexture(_traceAllocWidth, _traceAllocHeight, DXGI_FORMAT_R16G16B16A16_FLOAT, "SSR/WaterOut");
+			if (_settings.SpatialDenoise && (!_waterHistory[0] || !_waterHistory[1])) {
+				const float clearZero[4]{ 0.0f, 0.0f, 0.0f, 0.0f };
+				for (UINT i = 0; i < 2; ++i) {
+					_waterHistory[i] = CreateComputeTexture(
+						_traceAllocWidth, _traceAllocHeight, DXGI_FORMAT_R16G16B16A16_FLOAT, std::format("SSR/WaterOut[{}]", i));
+					context->ClearUnorderedAccessViewFloat(_waterHistory[i]->uav.get(), clearZero);
+				}
+				_waterHistoryIndex = 0;
+				_waterHistoryValid = false;
+			}
 
-			cs::engine::ComputeOMScope scope(context, 5, 1, 1, 1);
+			cs::engine::ComputeOMScope scope(context, 6, 1, 1, 1);
 			cs::render::ScopedComputeSharedDataBinding substrate(context);
 
 			ID3D11SamplerState* linearClamp = cs::render::GetLinearClampSampler();
@@ -662,6 +680,11 @@ namespace cs::features
 
 			ssr::Constants data{};
 			FillBaseConstants(data, *camera, renderW, renderH, traceW, traceH, state->frameCount);
+			const bool contiguousWaterFrame = (_waterFrame + 1u == state->frameCount);
+			const bool waterTemporalReady =
+				_waterHistoryValid && contiguousWaterFrame && _prevSceneValid &&
+				!cs::render::GetFrameState().HasReset() && (_settings.TemporalStability > 0.001f);
+			data.Control[3] = waterTemporalReady ? 1u : 0u;
 			_constants->Update(data);
 
 			ComputePasses pass(context);
@@ -673,18 +696,27 @@ namespace cs::features
 
 			ID3D11ShaderResourceView* waterSRV = _waterRaw->srv.get();
 			if (_settings.SpatialDenoise) {
+				const UINT nextWaterHist = 1u - _waterHistoryIndex;
+				if (_lastWaterSRV == _waterHistory[nextWaterHist]->srv.get()) {
+					BindWaterOutput(context, nullptr);
+				}
 				pass.Run(
 					_shaders.waterDenoise.get(),
-					{ nullptr, waterDepth, nullptr, _waterRaw->srv.get() },
-					{ _waterOut->uav.get() },
+					{ nullptr, waterDepth, nullptr, _waterRaw->srv.get(), nullptr, _waterHistory[_waterHistoryIndex]->srv.get() },
+					{ _waterHistory[nextWaterHist]->uav.get() },
 					traceW, traceH, 8, "SSR::WaterDenoise");
-				waterSRV = _waterOut->srv.get();
+				_waterHistoryIndex = nextWaterHist;
+				_waterHistoryValid = true;
+				waterSRV = _waterHistory[_waterHistoryIndex]->srv.get();
+			} else {
+				_waterHistoryValid = false;
 			}
 
 			_waterFrame = state->frameCount;
 			_waterProduced.store(true, std::memory_order_relaxed);
 			BindWaterOutput(context, waterSRV);
 		} catch (const std::exception& e) {
+			_waterHistoryValid = false;
 			CS_LOG_EVERY_MS(L, 2000, spdlog::level::err, "SSR water pass failed: {}", e.what());
 		}
 	}

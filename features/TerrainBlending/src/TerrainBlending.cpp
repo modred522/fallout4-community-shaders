@@ -153,7 +153,7 @@ namespace cs::features
 		if (!cs::engine::RegisterFeatureShaderBindings(*this, [this](cs::engine::ShaderReplacementRegistration& registration) {
 				if (registration.targetId == cs::engine::ShaderInjectionTarget::kDeferredPrepass) {
 					registration.bind = [this](ID3D11DeviceContext* a_context) { BindReplayDraw(a_context); };
-					// A disable between hold and replay must still bind the held draws.
+					// Keep binding while disabled: held draws during a toggle and non-replay draws clearing shared b8.
 					registration.bindWhileDisabled = true;
 				}
 			})) {
@@ -319,9 +319,16 @@ namespace cs::features
 
 	void TerrainBlending::BindReplayDraw(ID3D11DeviceContext* a_context) noexcept
 	{
-		const auto pass = g_replay.replaying;
-		if (pass == kStock)
+		if (!a_context)
 			return;
+		const auto pass = g_replay.replaying;
+		if (pass == kStock) {
+			// b8 is shared with ForwardDraw (PerShader) and PostProcessing (Tonemap) through the persistent pixel
+			// slot cache; unbind it once per prepass so non-replay DFPrepass landscape draws read TerrainBlendingPass == 0.
+			ID3D11Buffer* noBuffer = nullptr;
+			cs::engine::BindInjectionConstantBuffers(a_context, cs::render::kTerrainBlendingReplaySlot, 1, &noBuffer);
+			return;
+		}
 		auto* depth = g_replay.depthSRV.get();
 		auto* constants = g_replay.passBuffer[pass].get();
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kTerrainBlendingObjectDepthSlot, 1, &depth);

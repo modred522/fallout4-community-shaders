@@ -125,7 +125,7 @@ namespace cs::features
 		Texture _spatialTemp;
 		Texture _deferredOut;
 		Texture _waterRaw;
-		Texture _waterOut;
+		std::array<Texture, 2> _waterHistory;
 		Texture _debugOut;
 
 		ID3D11ShaderResourceView* _lastDeferredSRV = nullptr;
@@ -149,8 +149,10 @@ namespace cs::features
 		bool _allocHalfRes = true;
 
 		UINT _historyIndex = 0;
+		UINT _waterHistoryIndex = 0;
 		bool _prevSceneValid = false;
 		bool _historyValid = false;
+		bool _waterHistoryValid = false;
 		UINT _lastRenderWidth = 0;
 		UINT _lastRenderHeight = 0;
 		std::uint32_t _hizBuiltFrame = UINT32_MAX;

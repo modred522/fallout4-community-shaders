@@ -167,11 +167,16 @@ namespace SSR
 		float2 stepSign = float2(rayDelta.x >= 0.0 ? 1.0 : 0.0, rayDelta.y >= 0.0 ? 1.0 : 0.0);
 		float2 boundaryPush = float2(rayDelta.x >= 0.0 ? 1e-3 : -1e-3, rayDelta.y >= 0.0 ? 1e-3 : -1e-3);
 
-		uint maxSteps = (uint)RayParams.x;
+		// Deterministic single-ray water SSR traverses up to ~1200 px at 4K across shallow banks/foliage;
+		// give isWater 2x step budget (min 96) and resolution-proportional pass-through scaling while keeping
+		// non-water deferred SSR untouched (P1-8).
+		uint maxSteps = isWater ? max((uint)RayParams.x * 2u, 96u) : (uint)RayParams.x;
+		float resScale = isWater ? max(RenderDim.y / 1080.0, 1.0) : 1.0;
 		int maxMip = (int)HiZInfo.z;
 		int mip = 0;
 		uint clearStreak = 0u;
 		uint passThruRun = 0u;
+		float tPrev = t;
 
 		[loop] for (uint iter = 0u; iter < maxSteps; ++iter)
 		{
@@ -199,6 +204,7 @@ namespace SSR
 			if (zRayMax < cellMinZ) {
 				float2 nextXY = rayOrigin.xy + rayDelta.xy * tNext;
 				uint2 nextCell = uint2(max(nextXY, 0.0)) >> (uint)mip;
+				tPrev = t;
 				t = tNext;
 				passThruRun = 0u;
 				clearStreak++;
@@ -225,6 +231,7 @@ namespace SSR
 			// Exact mip 0 pixel intersection test.
 			if (cellMinZ >= kSkyDepth) {
 				// Sky pixel: do not stop; skip ahead so distant skyline/objects or cubemap fallback stay seamless.
+				tPrev = t;
 				t = tNext;
 				mip = min(mip + 1, maxMip);
 				continue;
@@ -239,12 +246,40 @@ namespace SSR
 			float dSceneM = LinearDepthMeters(cellMinZ);
 			float deltaM = dRayM - dSceneM;
 			// Perspective-proportional thickness (meters): prevents near-field holes & far-field stretching.
-			// Deterministic specular water rays (isWater) use a tighter shell (~0.08 + 0.018*d) and softer falloff
-			// than stochastic rough deferred SSR so grazing rays passing behind thin foreground foliage/fences
-			// step cleanly through via passThruRun instead of false-hitting and smearing silhouettes vertically.
+			// Water rays use a tighter empirical shell (estimate: 0.14 + 0.038 * d) so thin foreground
+			// occluders pass cleanly through via passThruRun while rippled reflections keep stable hit tolerance.
 			float thicknessM = RayParams.w + FilterParams.x * dSceneM;
 			if (isWater) {
-				thicknessM = min(thicknessM, 0.08 + 0.018 * dSceneM);
+				thicknessM = min(thicknessM, 0.14 + 0.038 * dSceneM);
+			}
+
+			// Water-only binary refinement after coarse pass-through jumps so entry crossings land on the front face
+			// (gated on isWater so deferred SSR behavior remains unchanged, P1-8).
+			if (isWater && passThruRun > 0u && deltaM > thicknessM * 0.35 && deltaM <= thicknessM * 2.0 && tPrev < tCross) {
+				float lo = tPrev;
+				float hi = tCross;
+				uint2 maxRenderPx = max(uint2(RenderDim.xy), uint2(1u, 1u)) - 1u;
+				[unroll] for (uint b = 0u; b < 3u; ++b)
+				{
+					float mid = 0.5 * (lo + hi);
+					float3 mPos = rayOrigin + rayDelta * mid;
+					uint2 mPx = clamp(uint2(max(mPos.xy, 0.0)), uint2(0u, 0u), maxRenderPx);
+					float mSceneZ = hizDepth.Load(int3(mPx, 0));
+					if (mSceneZ < kSkyDepth && mPos.z >= mSceneZ) {
+						float mDeltaM = LinearDepthMeters(mPos.z) - LinearDepthMeters(mSceneZ);
+						if (mDeltaM >= -0.02 && mDeltaM <= thicknessM) {
+							hi = mid;
+							tCross = mid;
+							hitPos = mPos;
+							cellMinZ = mSceneZ;
+							dRayM = LinearDepthMeters(mPos.z);
+							dSceneM = LinearDepthMeters(mSceneZ);
+							deltaM = mDeltaM;
+							continue;
+						}
+					}
+					lo = mid;
+				}
 			}
 
 			if (deltaM >= -0.02 && deltaM <= thicknessM) {
@@ -255,7 +290,7 @@ namespace SSR
 				float edgeY = smoothstep(0.0, max(FilterParams.z, 1e-3), edgeDist.y);
 				float travelFrac = saturate(tCross / max(tMax, 1e-5));
 				float travelFade = 1.0 - smoothstep(0.75, 1.0, travelFrac);
-				float thickStart = isWater ? (thicknessM * 0.40) : (thicknessM * 0.65);
+				float thickStart = thicknessM * 0.65;
 				float thicknessConfidence = 1.0 - smoothstep(thickStart, thicknessM, max(deltaM, 0.0));
 				float conf = angleWeight * roughnessFade * edgeX * edgeY * travelFade * thicknessConfidence;
 
@@ -272,10 +307,13 @@ namespace SSR
 			}
 
 			// Thin foreground pass-through: deltaM > thicknessM means the ray passed behind a foreground occluder
-			// (railing/dock/post/weapon). Ramp stride smoothly (2 -> 4 -> 8 -> 12 px) across consecutive occluded
-			// pixels so wide overhangs cross in a handful of iterations without skipping behind-occluder surfaces.
+			// (railing/dock/post/beach rock). Scale stride proportionally to render height (resScale) so 4K crosses
+			// foreground banks in the same step budget as 1080p without exhausting maxSteps mid-reflection.
+			tPrev = t;
 			if (deltaM > thicknessM) {
-				float stridePx = min(2.0 * exp2((float)min(passThruRun, 3u)), 12.0);
+				float stridePx = isWater ?
+				                     min(2.0 * resScale * exp2((float)min(passThruRun, 2u)), 12.0 * resScale) :
+				                     min(2.0 * exp2((float)min(passThruRun, 3u)), 12.0);
 				passThruRun++;
 				t = min(max(tNext, t + tPixel * stridePx), tMax);
 			} else {
