@@ -21,7 +21,9 @@ namespace cs::render
 		kSlotVertex = 1 << 0,
 		kSlotPixel = 1 << 1,
 		kSlotCompute = 1 << 2,
-		kSlotAnyStage = kSlotVertex | kSlotPixel | kSlotCompute
+		kSlotHull = 1 << 3,
+		kSlotDomain = 1 << 4,
+		kSlotAnyStage = kSlotVertex | kSlotPixel | kSlotCompute | kSlotHull | kSlotDomain
 	};
 
 	// Consecutive slots of one owner; exclusive runs reject unlisted names.
@@ -132,17 +134,18 @@ namespace cs::render
 	inline constexpr SlotBlock kVolumetricShadowsLightsSlot{ SlotKind::kTexture, kSlotPixel, true, 98,
 		{ "DirectionalShadowLights" } };
 	inline constexpr SlotBlock kWaterCausticsSlot{ SlotKind::kTexture, kSlotPixel, true, 65, { "WaterCaustics" } };
-	inline constexpr SlotBlock kWaterWaveSlot{ SlotKind::kTexture, kSlotPixel, true, 67,
+	inline constexpr SlotBlock kWaterWaveSlot{ SlotKind::kTexture, kSlotPixel | kSlotDomain, true, 67,
 		{ "WaterWaveDisplacement", "WaterWaveDerivatives" } };
 	// W2.5: Local EasyWaterscape surface-detail assets (normal array, Voronoi CellBomb LUT, sea currents, wind noise).
-	inline constexpr SlotBlock kWaterSurfaceAssetsSlot{ SlotKind::kTexture, kSlotPixel, true, 106,
+	inline constexpr SlotBlock kWaterSurfaceAssetsSlot{ SlotKind::kTexture, kSlotPixel | kSlotDomain, true, 106,
 		{ "WaterDetailNormals", "WaterVoronoiLut", "WaterSeaCurrentNoise", "WaterWindNoise" } };
-	// W3.1 + W3.2: Persistent 3-cascade FFT crest foam state, EasyWaterscape foam lace texture, and Cnoidal surf LUT.
-	inline constexpr SlotBlock kWaterFoamSlot{ SlotKind::kTexture, kSlotPixel, true, 110,
+	// W3.1 + W3.2: Persistent FFT crest foam state, EasyWaterscape foam lace texture, and Cnoidal surf LUT.
+	inline constexpr SlotBlock kWaterFoamSlot{ SlotKind::kTexture, kSlotPixel | kSlotDomain, true, 110,
 		{ "WaterFoamState", "WaterFoamTile", "WaterCnoidalLut" } };
-	// W3B: World-space 2D hydrology (R=shoreDistM, GB=offshoreNormalXY, A=openSeaFetch) & downstream river FlowMap (RG=velMps).
-	inline constexpr SlotBlock kWaterHydroSlot{ SlotKind::kTexture, kSlotPixel, true, 113,
-		{ "WaterHydroMap", "WaterFlowMap" } };
+	// W3B+: World-space 2D hydrology (t113 WaterHydroMap), downstream river FlowMap (t114 WaterFlowMap),
+	// and view-independent TESObjectLAND signed water depth input (t115 WaterHydroInput, shared 1:1 by DS and PS).
+	inline constexpr SlotBlock kWaterHydroSlot{ SlotKind::kTexture, kSlotPixel | kSlotHull | kSlotDomain, true, 113,
+		{ "WaterHydroMap", "WaterFlowMap", "WaterHydroInput" } };
 	// Post Processing: ISHDR's tonemap reads the adaptation, bloom, grading and creative LUTs; b8 is per draw.
 	inline constexpr SlotBlock kPostProcessTonemapSlot{ SlotKind::kTexture, kSlotPixel, true, 85,
 		{ "PostProcessAdaptation", "PostProcessBloom", "PostProcessLUT", "PostProcessCreativeLUT" } };

@@ -8,29 +8,56 @@
 // register collisions and bit-identical underwater horizon convergence (Iron Rule #4: one model).
 
 #include "FO4/FO4ShaderData.hlsli"
+#include "FO4/WaterEffects/WaterFlags.hlsli"
 
-// Canonical names matching src/Render/SubstrateSlots.h (kWaterWaveSlot t67-t68, kWaterHydroSlot t113-t114).
-// Note: In BSWATER_DOMAIN_SHADER, WaterEffects::BindWaterTessellation binds _hydroInput (R=signedDepthM,
-// G=cellOpenSeaFetch) to t114 so DS_Main reads view-independent TESObjectLAND water depth via WaterFlowMap.r.
+// Canonical names matching src/Render/SubstrateSlots.h (kWaterWaveSlot t67-t68, kWaterHydroSlot t113-t115).
+//   t113: WaterHydroMap   (R=shoreDistM, GB=offshoreNormalXY, A=openSeaFetch)
+//   t114: WaterFlowMap    (RG=downstream river velocity m/s)
+//   t115: WaterHydroInput (R=signed TESObjectLAND water depth m, G=cellOpenSeaFetch, BA=macroDownstreamXY)
 Texture2DArray<float4> WaterWaveDisplacement : register(t67);
 Texture2DArray<float4> WaterWaveDerivatives : register(t68);
 Texture2D<float4> WaterHydroMap : register(t113);
 Texture2D<float2> WaterFlowMap : register(t114);
+Texture2D<float4> WaterHydroInput : register(t115);
 
 namespace WaterUnderwater
 {
-	static const uint kFlagPhysicalWater = 1u << 0;
-	static const uint kFlagDynamicWaves = 1u << 1;
-	static const uint kFlagOceanDisplacement = 1u << 3;
-	static const uint kFlagShorelineReady = (1u << 7) | (1u << 8);
-	static const uint kFlagHydroMapReady = 1u << 11;
-	static const float kUnitsToMeters = 0.0142857;
-	static const float kInvOceanDomainUnits = kUnitsToMeters / 64.0;
+	static const float kUnitsToMeters = WaterFlags::kUnitsToMeters;
+	static const float kInvOceanDomainUnits = WaterFlags::kInvDomainUnits.x;
 
 	bool HasHydroMap()
 	{
-		return (FO4SharedData::WaterEffectsFlags & kFlagHydroMapReady) != 0u &&
-		       FO4SharedData::WaterHydroOriginAndExtent.w > 0.5;
+		return WaterFlags::HasHydroMap();
+	}
+
+	// Sample view-independent world-space TESObjectLAND water depth (meters, >= 0) from WaterHydroInput (t115.r).
+	// Shared 1:1 across DS displacement, PS wave slopes/heights, shoreline waves, and open-ocean foam depth gates.
+	bool TrySampleWorldLandDepthM(SamplerState a_clampSampler, float2 a_relWorldUnits, float2 a_posAdjustUnits, out float a_outDepthM)
+	{
+		a_outDepthM = 8.0;
+		if (!HasHydroMap())
+			return false;
+		const float2 absPos = a_relWorldUnits + a_posAdjustUnits;
+		const float2 huv = (absPos - FO4SharedData::WaterHydroOriginAndExtent.xy) *
+		                   FO4SharedData::WaterHydroOriginAndExtent.z;
+		if (any(huv < 0.0) || any(huv > 1.0))
+			return false;
+		a_outDepthM = max(WaterHydroInput.SampleLevel(a_clampSampler, clamp(huv, 0.004, 0.996), 0.0).r, 0.0);
+		return true;
+	}
+
+	// Single shared ocean-form material mask aligned with cs::engine::IsOpenOceanWaterForm
+	// (maxDepth > 1800 units = 25.71 m, silt < 0.80; empirical estimate matching Fallout4.esm WATR).
+	// When WaterHydroMap is active inside the loaded 5x5 grid, a_openSeaFetch is already strictly
+	// gated by C++ IsOpenOceanWaterForm + 16-ray fetch; this mask provides identical classification
+	// for distant LOD meshes and optical material transitions.
+	float ComputeOceanMask(float a_rawMaxDepthM, float a_siltAmount, bool a_isInterior, float a_openSeaFetch = -1.0)
+	{
+		if (a_isInterior)
+			return 0.0;
+		const float fetch = (a_openSeaFetch >= 0.0) ? saturate(a_openSeaFetch) : saturate(FO4SharedData::WaterOpenSeaFetch);
+		const float formMask = (a_rawMaxDepthM > (1800.0 * kUnitsToMeters) && saturate(a_siltAmount) < 0.80) ? 1.0 : 0.0;
+		return formMask * fetch;
 	}
 
 	// Pixel-exact world-space open-sea fetch from WaterHydroMap (t113.a), falling back to 5x5 cell mask.
@@ -59,29 +86,24 @@ namespace WaterUnderwater
 	// so half-submerged waterline meniscus (PPM_EasyWaterscapeUnderwater:22-27) tracks real 3D undulating waves.
 	float SampleLiveWaveHeightM(SamplerState a_clampSampler, float2 a_relWorldXY, float2 a_posAdjustXY, float a_openFetch)
 	{
-		const uint reqFlags = kFlagDynamicWaves | kFlagOceanDisplacement;
-		if (SharedData::InInterior || a_openFetch <= 0.05 || (FO4SharedData::WaterEffectsFlags & reqFlags) != reqFlags)
+		const uint reqFlags = WaterFlags::kFlagDynamicWaves | WaterFlags::kFlagOceanDisplacement;
+		if (SharedData::InInterior || a_openFetch <= 0.05 || !WaterFlags::HasAllFlags(reqFlags))
 			return 0.0;
 
 		float coastCalm = 1.0;
-		if ((FO4SharedData::WaterEffectsFlags & kFlagShorelineReady) == kFlagShorelineReady && HasHydroMap()) {
+		if (WaterFlags::IsShorelineReady()) {
 			const float2 absPos = a_relWorldXY + a_posAdjustXY;
 			const float2 huv = (absPos - FO4SharedData::WaterHydroOriginAndExtent.xy) *
 			                   FO4SharedData::WaterHydroOriginAndExtent.z;
 			if (all(huv >= 0.0) && all(huv <= 1.0)) {
 				const float shoreDistM = WaterHydroMap.SampleLevel(a_clampSampler, clamp(huv, 0.004, 0.996), 0.0).r;
-				coastCalm = lerp(0.08, 1.0, smoothstep(14.0, 46.0, shoreDistM));
+				coastCalm = WaterFlags::ComputeCoastlineCalm(shoreDistM);
 			}
 		}
 
-		// Wrap-safe periodic UV in [0, 1) at mip 0 with exact DS_Main SwellGroupEnvelope (0.78..1.22).
+		// Wrap-safe periodic UV in [0, 1) at mip 0 with shared SwellGroupEnvelope (0.78..1.22).
 		const float2 worldM = (a_relWorldXY + a_posAdjustXY) * kUnitsToMeters;
-		const float t = SharedData::Timer;
-		const float2 p0 = worldM * (6.2831853 / 431.0) + float2(t * 0.045, t * 0.025);
-		const float2 p1 = float2(worldM.x * 0.7986 - worldM.y * 0.6018, worldM.x * 0.6018 + worldM.y * 0.7986) *
-		                      (6.2831853 / 691.0) -
-		                  float2(t * 0.032, -t * 0.018);
-		const float swellEnv = 1.0 + 0.11 * (sin(p0.x) * cos(p0.y) + sin(p1.x) * cos(p1.y));
+		const float swellEnv = WaterFlags::SwellGroupEnvelope(worldM, SharedData::Timer);
 		const float2 waveUv = frac(frac(a_posAdjustXY * kInvOceanDomainUnits) + a_relWorldXY * kInvOceanDomainUnits);
 		const float rawZ = WaterWaveDisplacement.SampleLevel(a_clampSampler, float3(waveUv, 0.0), 0.0).z;
 		return rawZ * (a_openFetch * coastCalm * swellEnv);

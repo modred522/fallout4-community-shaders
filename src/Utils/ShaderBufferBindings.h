@@ -40,6 +40,10 @@ namespace cs::util
 				return render::kSlotPixel;
 			case D3D11_SHVER_COMPUTE_SHADER:
 				return render::kSlotCompute;
+			case D3D11_SHVER_HULL_SHADER:
+				return render::kSlotHull;
+			case D3D11_SHVER_DOMAIN_SHADER:
+				return render::kSlotDomain;
 			default:
 				return 0;
 			}

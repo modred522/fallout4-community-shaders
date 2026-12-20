@@ -20,14 +20,10 @@
 
 namespace WaterWaves
 {
-	static const uint kFlagDynamicWaves = 1u << 1;
-	static const uint kFlagWaterFlow = 1u << 2;
-	static const uint kFlagSurfaceAssetsReady = 1u << 4;
-	static const uint kFlagHydroMapReady = 1u << 11;
-	static const float kUnitsToMeters = 0.0142857;
+	static const float kUnitsToMeters = WaterFlags::kUnitsToMeters;
 	// Must match WaterEffects.cpp cbData.domainLengthsAndChop (Slice 0 = 64.0 m full-spectrum ocean, Slice 1 = 11.3 m glitter/river).
-	static const float2 kDomainLengthsM = float2(64.0, 11.3);
-	static const float2 kInvDomainUnits = kUnitsToMeters / kDomainLengthsM;
+	static const float2 kDomainLengthsM = WaterFlags::kDomainLengthsM;
+	static const float2 kInvDomainUnits = WaterFlags::kInvDomainUnits;
 
 	// Optional local EasyWaterscape DDS assets (guarded by HasSurfaceAssets()):
 	//   t106: Texture2DArray R8G8_UNORM (0=T_SwellWaves_N_02, 1=T_SwellWaves_N_03, 2=T_FoamTile_01_N_02)
@@ -41,37 +37,49 @@ namespace WaterWaves
 
 	bool IsEnabled()
 	{
-		return (FO4SharedData::WaterEffectsFlags & kFlagDynamicWaves) != 0u;
+		return WaterFlags::HasFlag(WaterFlags::kFlagDynamicWaves);
 	}
 
 	bool IsFlowEnabled()
 	{
-		return (FO4SharedData::WaterEffectsFlags & kFlagWaterFlow) != 0u;
+		return WaterFlags::HasFlag(WaterFlags::kFlagWaterFlow);
 	}
 
 	bool HasSurfaceAssets()
 	{
-		return (FO4SharedData::WaterEffectsFlags & kFlagSurfaceAssetsReady) != 0u;
+		return WaterFlags::HasFlag(WaterFlags::kFlagSurfaceAssetsReady);
 	}
 
 	bool HasHydroMap()
 	{
-		return (FO4SharedData::WaterEffectsFlags & kFlagHydroMapReady) != 0u &&
-		       FO4SharedData::WaterHydroOriginAndExtent.w > 0.5;
+		return WaterFlags::HasHydroMap();
 	}
 
 	bool IsShorelineActive()
 	{
-		return ((FO4SharedData::WaterEffectsFlags & ((1u << 7) | (1u << 8))) == ((1u << 7) | (1u << 8))) && HasHydroMap();
+		return WaterFlags::IsShorelineReady();
 	}
 
-	// Unified UE 5.7 CoastlineCalm handoff (M_EasyWaterscape_Master_01:111-112, 159, 203-204):
-	// offshore wind-driven 512x512 FFT swells remain 100% full > 46 m from shore and smoothly calm down to a
-	// subtle 8% living ocean undulation inside 14 m as shore-normal 3D Cnoidal breaking rollers take over
-	// (matching UE 5.7 CoastMaker's organic coastal turbulence while preventing 90-degree crossed ridges).
+	// Unified CoastlineCalm handoff (14..46 m offshore): delegates to single definition in WaterFlags.
 	float ComputeCoastlineCalm(float a_rawShoreDistM)
 	{
-		return lerp(0.08, 1.0, smoothstep(14.0, 46.0, a_rawShoreDistM));
+		return WaterFlags::ComputeCoastlineCalm(a_rawShoreDistM);
+	}
+
+	// Unified wave-depth attenuation shared 1:1 across DS displacement, PS slopes/heights, and ocean whitecap foam.
+	float ComputeOceanSwellDepthWeight(float a_waveDepthM, float a_shoreAlpha = 0.0)
+	{
+		return (a_waveDepthM >= 0.0) ? smoothstep(0.55, 3.20, a_waveDepthM) : (1.0 - smoothstep(0.55, 0.96, a_shoreAlpha));
+	}
+
+	float ComputeOceanChopDepthWeight(float a_waveDepthM)
+	{
+		return (a_waveDepthM >= 0.0) ? smoothstep(0.95, 3.60, a_waveDepthM) : 1.0;
+	}
+
+	float ComputeCapillaryDepthWeight(float a_waveDepthM)
+	{
+		return (a_waveDepthM >= 0.0) ? lerp(0.15, 1.0, smoothstep(0.03, 0.50, a_waveDepthM)) : 1.0;
 	}
 
 	// Sample 256x256 world-space WaterHydroMap (R=shoreDistM, GB=offshoreNormalXY, A=openSeaFetch).
@@ -102,20 +110,14 @@ namespace WaterWaves
 		return WaterFlowMap.SampleLevel(a_clampSampler, uv, 0.0);
 	}
 
-	// Open-ocean mask combining WATR DNAM physics (ExtOceanWater 42.96 m / silt 0.663) with pixel-exact
-	// 16-ray physical wind fetch (WaterHydroMap.a: 0 on land-enclosed rivers like the Charles River even when
-	// they inherit ExtOceanWater, 0.92-1.00 on open coasts and Boston Harbor).
+	// Open-ocean mask delegating to single shared ocean-form predicate in WaterUnderwater::ComputeOceanMask.
 	float ComputeOceanMaskFromMaterial(
 		float a_rawMaxDepthM,
 		float a_siltAmount,
 		bool a_isInterior,
 		float a_openSeaFetch = -1.0)
 	{
-		if (a_isInterior)
-			return 0.0;
-		const float fetch = (a_openSeaFetch >= 0.0) ? saturate(a_openSeaFetch) : saturate(FO4SharedData::WaterOpenSeaFetch);
-		const float formMask = smoothstep(22.0, 32.0, a_rawMaxDepthM) * (1.0 - smoothstep(0.76, 0.90, saturate(a_siltAmount)));
-		return formMask * fetch;
+		return WaterUnderwater::ComputeOceanMask(a_rawMaxDepthM, a_siltAmount, a_isInterior, a_openSeaFetch);
 	}
 
 	// 5x5 cell ocean check bit-identical to SharedData::GetWaterData for DS/HS/DFLight passes without PerMaterial b1.
@@ -176,7 +178,47 @@ namespace WaterWaves
 
 	// EasyWaterscape MF_TextureCellBombing: breaks macro ocean tiling across distance using perturbed
 	// Voronoi cells (WaterVoronoiLut: RG=offset, B=scale, A=smooth cell-border blend mask).
-	// Shared between Domain Shader (WPO displacement) and Pixel Shader (FFT slope) for 1:1 geometry/normal sync.
+	// Shared single helper across DS displacement, PS slope, and PS foam with exact modulo-1 periodic
+	// cycle compensation frac(tileIndex * scale) so crossing 64 m PosAdjust grid lines produces zero pop.
+	struct CellBombingC0
+	{
+		float2 baseUv;
+		float2 tileIndex;  // integer 64 m cycle index floor(posAdjust * kInvDomainUnits.x)
+		float2 bombUv;
+		float scaleVar;
+		float blendWeight;
+		bool active;
+	};
+
+	CellBombingC0 ComputeCellBombingC0(
+		SamplerState a_wrapSampler,
+		float2 a_relWorldUnits,
+		float2 a_posAdjustUnits,
+		float a_distM)
+	{
+		CellBombingC0 cb;
+		const float2 scaledOrigin = a_posAdjustUnits * kInvDomainUnits.x;
+		cb.tileIndex = floor(scaledOrigin);
+		cb.baseUv = frac(scaledOrigin) + a_relWorldUnits * kInvDomainUnits.x;
+		cb.bombUv = cb.baseUv;
+		cb.scaleVar = 1.0;
+		cb.blendWeight = 0.0;
+		cb.active = false;
+		if (!HasSurfaceAssets() || a_distM < 45.0)
+			return cb;
+
+		// TileBreakStartOffset -> +TileBreakBlendRange (EasyWaterscape StormySea metric ~45..135 m).
+		const float distBlend = smoothstep(45.0, 135.0, a_distM);
+		// Voronoi cell grid covers ~16x macro patch (~1.1 km macro Voronoi tiling).
+		const float2 vorUv = cb.baseUv * 0.065 + frac(cb.tileIndex * 0.065);
+		const float4 vor = WaterVoronoiLut.SampleLevel(a_wrapSampler, vorUv, 0.0);
+		cb.scaleVar = lerp(1.32, 0.72, vor.b);
+		cb.bombUv = cb.baseUv * cb.scaleVar + frac(cb.tileIndex * cb.scaleVar) + vor.rg * 0.85;
+		cb.blendWeight = distBlend * vor.a;
+		cb.active = true;
+		return cb;
+	}
+
 	float3 SampleCellBombedDisplacementC0(
 		SamplerState a_wrapSampler,
 		float2 a_relWorldUnits,
@@ -184,20 +226,13 @@ namespace WaterWaves
 		float a_distM,
 		float a_mip)
 	{
-		const float2 baseUv = WorldWaveUv(a_relWorldUnits, a_posAdjustUnits, kInvDomainUnits.x);
-		const float3 dBase = WaterWaveDisplacement.SampleLevel(a_wrapSampler, float3(baseUv, 0.0), a_mip).xyz;
-		if (!HasSurfaceAssets() || a_distM < 45.0)
+		const CellBombingC0 cb = ComputeCellBombingC0(a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, a_distM);
+		const float3 dBase = WaterWaveDisplacement.SampleLevel(a_wrapSampler, float3(cb.baseUv, 0.0), a_mip).xyz;
+		if (!cb.active)
 			return dBase;
 
-		// TileBreakStartOffset -> +TileBreakBlendRange (EasyWaterscape StormySea metric ~45..135 m).
-		const float distBlend = smoothstep(45.0, 135.0, a_distM);
-		// Voronoi cell grid covers ~16x macro patch (~1.1 km macro Voronoi tiling).
-		const float2 vorUv = baseUv * 0.065;
-		const float4 vor = WaterVoronoiLut.SampleLevel(a_wrapSampler, vorUv, 0.0);
-		const float scaleVar = lerp(1.32, 0.72, vor.b);
-		const float2 bombUv = baseUv * scaleVar + vor.rg * 0.85;
-		const float3 dBomb = WaterWaveDisplacement.SampleLevel(a_wrapSampler, float3(bombUv, 0.0), a_mip).xyz;
-		return lerp(dBase, lerp(dBase, dBomb, vor.a), distBlend);
+		const float3 dBomb = WaterWaveDisplacement.SampleLevel(a_wrapSampler, float3(cb.bombUv, 0.0), a_mip).xyz;
+		return lerp(dBase, dBomb, cb.blendWeight);
 	}
 
 	float2 SampleCellBombedSlopeC0(
@@ -209,25 +244,22 @@ namespace WaterWaves
 		float a_distM,
 		bool a_explicitLod0)
 	{
-		const float2 baseUv = WorldWaveUv(a_relWorldUnits, a_posAdjustUnits, kInvDomainUnits.x);
+		const CellBombingC0 cb = ComputeCellBombingC0(a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, a_distM);
 		const float2 ddxUv = a_ddxGrad * kInvDomainUnits.x;
 		const float2 ddyUv = a_ddyGrad * kInvDomainUnits.x;
 		const float2 sBase = a_explicitLod0 ?
-		                         WaterWaveDerivatives.SampleLevel(a_wrapSampler, float3(baseUv, 0.0), 0.0).xy :
-		                         WaterWaveDerivatives.SampleGrad(a_wrapSampler, float3(baseUv, 0.0), ddxUv, ddyUv).xy;
-		if (!HasSurfaceAssets() || a_distM < 45.0)
+		                         WaterWaveDerivatives.SampleLevel(a_wrapSampler, float3(cb.baseUv, 0.0), 0.0).xy :
+		                         WaterWaveDerivatives.SampleGrad(a_wrapSampler, float3(cb.baseUv, 0.0), ddxUv, ddyUv).xy;
+		if (!cb.active)
 			return sBase;
 
-		const float distBlend = smoothstep(45.0, 135.0, a_distM);
-		const float2 vorUv = baseUv * 0.065;
-		const float4 vor = WaterVoronoiLut.SampleLevel(a_wrapSampler, vorUv, 0.0);
-		const float scaleVar = lerp(1.32, 0.72, vor.b);
-		const float2 bombUv = baseUv * scaleVar + vor.rg * 0.85;
-		// Pass shared analytic ddx/ddy derivatives (MF_TextureCellBombing) to eliminate Voronoi cell-edge mip seams.
-		const float2 sBomb = a_explicitLod0 ?
-		                         WaterWaveDerivatives.SampleLevel(a_wrapSampler, float3(bombUv, 0.0), 0.0).xy :
-		                         WaterWaveDerivatives.SampleGrad(a_wrapSampler, float3(bombUv, 0.0), ddxUv, ddyUv).xy;
-		return lerp(sBase, lerp(sBase, sBomb, vor.a), distBlend);
+		// Pass analytic scaled derivatives to prevent Voronoi cell-edge mip seams, and multiply slope by scaleVar
+		// per chain rule d/dx h(s*x) = s * h'(s*x) so bombed normals match displaced geometry slopes 1:1.
+		const float2 sBomb = (a_explicitLod0 ?
+									 WaterWaveDerivatives.SampleLevel(a_wrapSampler, float3(cb.bombUv, 0.0), 0.0).xy :
+									 WaterWaveDerivatives.SampleGrad(a_wrapSampler, float3(cb.bombUv, 0.0), ddxUv * cb.scaleVar, ddyUv * cb.scaleVar).xy) *
+		                     cb.scaleVar;
+		return lerp(sBase, sBomb, cb.blendWeight);
 	}
 
 	// Smooth world-space value noise in [0, 1] for spatially coherent dual-phase flow jitter (Vlachos 2010).
@@ -358,15 +390,10 @@ namespace WaterWaves
 		return lerp(s0, s1, a_blend) * a_varNorm;
 	}
 
-	// Ultra-low-frequency swell-group envelope (~430 m + ~690 m rotated 37 deg) adds organic wave-set modulation.
+	// Delegates to single shared swell-group envelope in WaterFlags.
 	float SwellGroupEnvelope(float2 a_worldM, float a_timeSec)
 	{
-		const float2 p0 = a_worldM * (6.2831853 / 431.0) + float2(a_timeSec * 0.045, a_timeSec * 0.025);
-		const float2 p1 = float2(a_worldM.x * 0.7986 - a_worldM.y * 0.6018, a_worldM.x * 0.6018 + a_worldM.y * 0.7986) *
-		                      (6.2831853 / 691.0) -
-		                  float2(a_timeSec * 0.032, -a_timeSec * 0.018);
-		const float env = 0.5 * (sin(p0.x) * cos(p0.y) + sin(p1.x) * cos(p1.y));
-		return 1.0 + 0.22 * env;
+		return WaterFlags::SwellGroupEnvelope(a_worldM, a_timeSec);
 	}
 
 	float3 Hash23(float2 p)
@@ -502,8 +529,8 @@ namespace WaterWaves
 		const float flowDominance = useFlow ? (saturate(flowSpeed / 0.22) * (1.0 - oceanMask)) : 0.0;
 
 		// Strict open-ocean gating: rivers, creeks, lakes, marshes, and interior pools NEVER run 64 m ocean swells.
-		// Unified Stage W3C CoastlineCalm handoff (shared 1:1 with DS_Main & WaterFoam): calms offshore wind-driven
-		// FFT swells smoothly to 0 across 18..52 m as shore-normal Cnoidal rollers take over (zero crossed swells).
+		// Unified CoastlineCalm handoff (shared 1:1 with DS_Main & WaterFoam): calms offshore wind-driven
+		// FFT swells smoothly from 100% -> 8% across 14..46 m as shore-normal Cnoidal rollers take over.
 		const float coastCalm = (IsShorelineActive() && oceanMask > 0.01) ? ComputeCoastlineCalm(hydro.r) : 1.0;
 		float w0 = oceanMask * coastCalm;
 		const float distFade1Ocean = a_isLod ? 0.0 : (1.0 - smoothstep(22.0, 85.0, a_distM));
@@ -515,16 +542,9 @@ namespace WaterWaves
 		const float w1Inland = HasSurfaceAssets() ? (w1InlandBase * lerp(1.0, 0.14, flowDominance)) : w1InlandBase;
 		float w1 = lerp(w1Inland, w1Ocean, oceanMask);
 
-		// Physical shallow-water dissipation matching DS_Main 1:1 (TMA bottom friction + McCowan breaking limit):
-		//   - Full-spectrum 512^2 Slice 0 tapers across 0.55..3.20 m coastal depth
-		//   - High-frequency Slice 1 glitter / flow ripples persist down to shoreline (~3 cm)
-		if (a_vertDepthM >= 0.0) {
-			w0 *= smoothstep(0.55, 3.20, a_vertDepthM);
-			w1 *= lerp(0.15, 1.0, smoothstep(0.03, 0.50, a_vertDepthM));
-		} else {
-			const float deepMask = 1.0 - smoothstep(0.55, 0.96, a_shoreAlpha);
-			w0 *= deepMask;
-		}
+		// Unified shallow-water wave dissipation matching DS_Main 1:1 via shared wave-depth helpers.
+		w0 *= ComputeOceanSwellDepthWeight(a_vertDepthM, a_shoreAlpha);
+		w1 *= ComputeCapillaryDepthWeight(a_vertDepthM);
 
 		const float env = (oceanMask > 0.01) ? SwellGroupEnvelope(worldM, SharedData::Timer) : 1.0;
 		w0 *= env;
@@ -600,7 +620,7 @@ namespace WaterWaves
 			return 0.0;
 
 		const float coastCalm = IsShorelineActive() ? ComputeCoastlineCalm(a_rawShoreDistM) : 1.0;
-		const float d0W = ((a_vertDepthM >= 0.0) ? smoothstep(0.55, 3.20, a_vertDepthM) : 1.0) * coastCalm;
+		const float d0W = ComputeOceanSwellDepthWeight(a_vertDepthM) * coastCalm;
 		if (d0W <= 1e-3)
 			return 0.0;
 

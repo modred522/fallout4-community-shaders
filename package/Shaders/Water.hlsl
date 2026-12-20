@@ -27,6 +27,9 @@ cbuffer PerFrame : register(b12)
 #if defined(WATER_EFFECTS) && !defined(VC) && !defined(LOD) && !defined(STENCIL) && !defined(STENCIL_DISPLACEMENT) && !defined(FOG)
 #	define WATER_PARALLAX
 #endif
+#if defined(OG) && defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE) && !defined(LOD) && !defined(STENCIL) && !defined(STENCIL_DISPLACEMENT) && !defined(FOG) && !defined(SPECULAR)
+#	define WATER_OG_LAGRANGIAN_POS
+#endif
 
 #if defined(BSWATER_VERTEX_SHADER) || defined(BSWATER_HULL_SHADER) || defined(BSWATER_DOMAIN_SHADER)
 
@@ -92,6 +95,10 @@ struct VS_OUTPUT
 	// FO4: PS has no NormalsScale; forwarded as upstream's TEXCOORD8.
 	float3 NormalsScale: TEXCOORD8;
 #	endif
+#	ifdef WATER_OG_LAGRANGIAN_POS
+	// OG lacks WPosition; carry undisplaced Lagrangian world position from VS/DS to PS (P2-7).
+	float3 BaseWorldPosition: TEXCOORD7;
+#	endif
 #	ifdef CLIP_VOLUME
 	float ClipDistance: SV_ClipDistance0;
 #	endif
@@ -124,6 +131,9 @@ struct VS_HS_OUTPUT
 #		endif
 #		ifdef WATER_PARALLAX
 	float3 NormalsScale: TEXCOORD8;
+#		endif
+#		ifdef WATER_OG_LAGRANGIAN_POS
+	float3 BaseWorldPosition: TEXCOORD7;
 #		endif
 #		ifdef CLIP_VOLUME
 	float ClipDistance: SV_ClipDistance0;
@@ -238,6 +248,9 @@ VS_OUTPUT main(VS_INPUT input)
 #		endif
 #		ifdef WATER_PARALLAX
 	vsout.NormalsScale = NormalsScale;
+#		endif
+#		ifdef WATER_OG_LAGRANGIAN_POS
+	vsout.BaseWorldPosition = worldPosition;
 #		endif
 
 #		ifdef CLIP_VOLUME
@@ -425,6 +438,9 @@ struct PS_INPUT
 #		ifdef WATER_PARALLAX
 	float3 normalsScale: TEXCOORD8;
 #		endif
+#		ifdef WATER_OG_LAGRANGIAN_POS
+	float3 baseWorldPosition: TEXCOORD7;
+#		endif
 #	endif
 };
 
@@ -497,8 +513,10 @@ float3 sceneDepthPositionLod0(float2 screenUv)
 	return projected.xyz / projected.w;
 }
 
-// UE 5.6 SingleLayerWater 2x2 depth- and stencil-gated bilinear refraction:
-// fades offset smoothly to zero in shallow water and rejects foreground silhouettes (piers, rocks, weapons).
+// UE 5.7 SingleLayerWater + DistortionCommon (REFRACTION_USE_PIXEL_NORMAL_OFFSET) 2x2 depth- and stencil-gated refraction:
+// subtracts the undisplaced water plane normal so calm water has zero UV shift (eliminating shifted shoreline and
+// foreground-silhouette bands), scales by projection matrix ViewToClip[0][0]/[1][1] for FOV/zoom invariance,
+// fades smoothly by real Beer-Lambert seabed transmittance (no hard distance seam), and rejects foreground silhouettes.
 float3 physicalRefractedScene(
 	float2 screenUv,
 	float3 normal,
@@ -506,21 +524,28 @@ float3 physicalRefractedScene(
 	float waterRawDepth,
 	float unrefractedSceneDist,
 	float maxDepthUnits,
+	float3 extinctionCoeff,
 	out float outViewDist)
 {
 	float unrefractedPath = max(unrefractedSceneDist - waterDist, 0.0);
 	float depthFade = saturate(unrefractedPath / max(min(maxDepthUnits * 0.35, 96.0), 16.0));
-	// Fast path: zero refraction offset at shallow waterline or deep opaque water (> 22 m path where
-	// Beer-Lambert seabed transmittance < 2%), skipping 5 depth unprojections + 4 stencil loads per pixel.
-	if (depthFade <= 0.005 || unrefractedPath > 1540.0) {
+	float minExt = min(extinctionCoeff.r, min(extinctionCoeff.g, extinctionCoeff.b));
+	float maxSeabedTrans = exp(-minExt * (unrefractedPath * PhysicalWater::kUnitsToMeters));
+	// Smoothly fade refraction offset to zero as true seabed transmittance drops from 4% -> 0.5% (no hard jump).
+	float transFade = smoothstep(0.005, 0.04, maxSeabedTrans);
+	if (depthFade <= 0.005 || transFade <= 1e-4) {
 		outViewDist = unrefractedPath;
 		return texture1.SampleLevel(sampler1, screenUv, 0.0).rgb;
 	}
 
-	float3 viewNormal;
-	viewNormal.x = dot(WorldToView[0].xyz, normal);
-	viewNormal.y = dot(WorldToView[1].xyz, normal);
-	viewNormal.z = dot(WorldToView[2].xyz, normal);
+	float3 planeNormal = (dot(perTechnique[4].xyz, perTechnique[4].xyz) > 1e-4) ? normalize(perTechnique[4].xyz) : float3(0.0, 0.0, 1.0);
+	float2 viewNormalXY = float2(dot(WorldToView[0].xyz, normal), dot(WorldToView[1].xyz, normal));
+	float2 viewPlaneNormalXY = float2(dot(WorldToView[0].xyz, planeNormal), dot(WorldToView[1].xyz, planeNormal));
+	float2 deltaViewNormal = viewNormalXY - viewPlaneNormalXY;
+	if (dot(deltaViewNormal, deltaViewNormal) <= 1e-6) {
+		outViewDist = unrefractedPath;
+		return texture1.SampleLevel(sampler1, screenUv, 0.0).rgb;
+	}
 
 	float2 texSize;
 	texture11.GetDimensions(texSize.x, texSize.y);
@@ -535,7 +560,15 @@ float3 physicalRefractedScene(
 	// Smoothly fade refraction offset near viewport edges so clamped UVs never stretch border pixels.
 	float2 borderDist = min(screenUv, maxUv - screenUv);
 	float edgeFade = saturate(min(borderDist.x, borderDist.y) * 20.0);
-	float2 refractOffset = float2(-viewNormal.x, viewNormal.y) * (0.042 * depthFade * edgeFade / max(waterDist * 0.0018, 0.65));
+	// Snell's law (1 - 1/1.333 = 0.25) projected via 0.5 * |P00, P11| for exact FOV / zoom & aspect invariance,
+	// scaled by maxUv for dynamic resolution / DLSS invariance.
+	float pathOverDist = min(unrefractedPath / max(waterDist, 70.0), 0.25);
+	float2 projScale = 0.5 * abs(float2(ViewToClip[0].x, ViewToClip[1].y));
+	float2 viewportOffset = float2(-deltaViewNormal.x, deltaViewNormal.y) * projScale * (0.25 * pathOverDist * edgeFade * transFade);
+	float offsetLen = length(viewportOffset);
+	if (offsetLen > 0.018)
+		viewportOffset *= (0.018 / offsetLen);
+	float2 refractOffset = viewportOffset * maxUv;
 	float2 rawRefractUv = screenUv + refractOffset;
 	bool inBounds = all(rawRefractUv >= 0.5 * invTexSize) && all(rawRefractUv <= maxUv);
 	float2 refractUv = clamp(rawRefractUv, 0.5 * invTexSize, maxUv);
@@ -719,7 +752,7 @@ float3 refractedScene(float2 screenPosition, float3 normal, out float3 unclipped
 
 #	endif
 
-float skylightingSpecularVisibility(float3 positionMS, float3 normal, float3 eyeDirection)
+float skylightingSpecularVisibility(float3 positionMS, float3 normal, float3 eyeDirection, float roughness = 0.0)
 {
 #	if defined(SKYLIGHTING) && defined(DYNAMIC_CUBEMAPS)
 	[branch] if (FO4SharedData::EnabledSkylighting == 0) return 1.0;
@@ -730,15 +763,25 @@ float skylightingSpecularVisibility(float3 positionMS, float3 normal, float3 eye
 	// W2.4: SkylightingZenithDepth captures the undisplaced mean water plane as a flat surface.
 	// Clamp displaced wave troughs back to the cell's mean water plane when querying macro sky
 	// visibility so open-ocean troughs never trip receiverCovered while bridges/overpasses still occlude.
-	if ((FO4SharedData::WaterEffectsFlags & (1u << 3)) != 0u) {
+	if (WaterFlags::HasFlag(WaterFlags::kFlagOceanDisplacement)) {
 		float meanWaterZ = SharedData::GetWaterData(positionMS).w;
 		if (meanWaterZ > -1e6) {
 			probePos.z = max(probePos.z, meanWaterZ);
 		}
 	}
+	if (PhysicalWater::IsEnabled()) {
+		// SH2 Skylighting probes (~0.56 m cells) encode low-frequency macro sky occlusion, not capillary ripples.
+		// Scoped strictly to PhysicalWater (leaving stock CS water untouched): damp wave slope (0.35, estimate)
+		// and floor lobe roughness to SH2 bandwidth (0.25, estimate) to eliminate ripple-driven probe oscillation.
+		float3 macroNormal = normalize(lerp(float3(0.0, 0.0, 1.0), normal, 0.35));
+		float macroRoughness = max(roughness, 0.25);
+		sh2 skylightingSH = Skylighting::Sample(probePos, float3(0.0, 0.0, 1.0));
+		sh2 specularLobe = SphericalHarmonics::FauxSpecularLobe(macroNormal, -eyeDirection, macroRoughness);
+		return Skylighting::EvaluateSpecular(skylightingSH, specularLobe, Skylighting::GetFadeOutFactor(probePos));
+	}
 #		endif
 	sh2 skylightingSH = Skylighting::Sample(probePos, float3(0.0, 0.0, 1.0));
-	sh2 specularLobe = SphericalHarmonics::FauxSpecularLobe(normal, -eyeDirection, 0.0);
+	sh2 specularLobe = SphericalHarmonics::FauxSpecularLobe(normal, -eyeDirection, roughness);
 	return Skylighting::EvaluateSpecular(skylightingSH, specularLobe, Skylighting::GetFadeOutFactor(probePos));
 #	else
 	return 1.0;
@@ -1064,10 +1107,11 @@ float4 main(PS_INPUT input) : SV_Target0
 	float lodEnvRoughness = PhysicalWater::ComputeEnvRoughness(lodNormalVariance, lodSurfaceRoughness, false);
 #		endif
 	float slope = reflectionDirection.z;
-	float skylightingSpec = skylightingSpecularVisibility(input.eyeVector.xyz, normal, eyeDirection);
 #		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
+	float skylightingSpec = skylightingSpecularVisibility(input.eyeVector.xyz, normal, eyeDirection, lodEnvRoughness);
 	float3 envReflection = surfaceColor(slope, input.screenPosition.xy * perGeometry[0].xy, eyeDirection, normal, reflectionDirection, length(input.eyeVector.xyz), 0.0, skylightingSpec, lodEnvRoughness);
 #		else
+	float skylightingSpec = skylightingSpecularVisibility(input.eyeVector.xyz, normal, eyeDirection);
 	float3 envReflection = surfaceColor(slope, input.screenPosition.xy * perGeometry[0].xy, eyeDirection, normal, reflectionDirection, length(input.eyeVector.xyz), 0.0, skylightingSpec);
 #		endif
 	float3 color = lerp(perMaterial[2].xyz, envReflection, perMaterial[2].w) + lighting;
@@ -1098,7 +1142,7 @@ float4 main(PS_INPUT input) : SV_Target0
 			WaterFoam::FoamEval lodFoam = WaterFoam::Evaluate(
 				sampler4, input.eyeVector.xy, PosAdjust.xy, lodDdxRel, lodDdyRel,
 				normal, length(input.eyeVector.xyz) * WaterWaves::kUnitsToMeters,
-				perMaterial[10].w, perMaterial[6].w, 1e4, 0.0, 0.0, false, true, 0.0, 0.0, lodHydro.a, lodHydro.r);
+				perMaterial[10].w, perMaterial[6].w, 1e4, 1e4, 0.0, 0.0, false, true, 0.0, lodHydro.a, lodHydro.r);
 			color = WaterFoam::CompositeFoam(lodFoam, wl, deepBody, envReflection, directSpec, envFresnel, 1.0, 1.0, V, 1.0);
 		}
 		else
@@ -1277,6 +1321,8 @@ float4 main(PS_INPUT input) : SV_Target0
 	float2 uwWavePosRel =
 #			if !defined(OG)
 		input.worldPosition.xy;
+#			elif defined(WATER_OG_LAGRANGIAN_POS)
+		input.baseWorldPosition.xy;
 #			else
 		input.eyeVector.xy;
 #			endif
@@ -1293,16 +1339,23 @@ float4 main(PS_INPUT input) : SV_Target0
 		bool uwInterior = false;
 #			endif
 		float uwDistM = length(input.eyeVector.xyz) * WaterWaves::kUnitsToMeters;
+		float uwWaveDepthM = 8.0;
+		if (!uwInterior) {
+			float landDepthM;
+			if (WaterUnderwater::TrySampleWorldLandDepthM(LinearSampler, uwWavePosRel, PosAdjust.xy, landDepthM)) {
+				uwWaveDepthM = landDepthM;
+			}
+		}
 		WaterWaves::ComputeSurface(
 			sampler4, LinearSampler, uwWavePosRel, PosAdjust.xy, uwDdxRel, uwDdyRel,
-			uwDistM, perMaterial[10].w, 0.0, 8.0, 0.0, 0.0, uwInterior, false, false,
+			uwDistM, perMaterial[10].w, 0.0, uwWaveDepthM, 0.0, 0.0, uwInterior, false, false,
 			normal, uwSurfRough, perMaterial[6].w);
 		[branch] if (WaterShoreline::IsEnabled() && !uwInterior && uwHydro.r < 66.5)
 		{
 			float uwOceanMask = WaterWaves::ComputeOceanMaskFromMaterial(
 				perMaterial[10].w * WaterWaves::kUnitsToMeters, perMaterial[6].w, uwInterior, uwHydro.a);
 			WaterShoreline::SurfEval uwCnoidal = WaterShoreline::EvaluateSurface(
-				sampler4, uwHydro, uwWavePosRel, PosAdjust.xy, uwDistM, uwOceanMask, 4.0, uwInterior, false);
+				sampler4, uwHydro, uwWavePosRel, PosAdjust.xy, uwDistM, uwOceanMask, uwWaveDepthM, uwWaveDepthM, uwInterior, false);
 			if (any(uwCnoidal.slopeXY != 0.0)) {
 				normal = normalize(float3(normal.xy - uwCnoidal.slopeXY * normal.z, normal.z));
 			}
@@ -1449,6 +1502,8 @@ PS_OUTPUT_SSLR main(PS_INPUT input)
 #			if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
 #				if !defined(OG)
 	float2 ssrWavePosRel = input.worldPosition.xy;
+#				elif defined(WATER_OG_LAGRANGIAN_POS)
+	float2 ssrWavePosRel = input.baseWorldPosition.xy;
 #				else
 	float2 ssrWavePosRel = input.eyeVector.xy;
 #				endif
@@ -1525,17 +1580,25 @@ PS_OUTPUT_SSLR main(PS_INPUT input)
 			float ssrVertDepthM = (ssrRawDepth >= 0.9999) ?
 			                          16.0 :
 			                          max((ssrRayLength - ssrSurfDist) * ssrPlaneCos * WaterWaves::kUnitsToMeters, 0.0);
-			float ssrShore = saturate(1.0 - ssrVertDepthM / max(perMaterial[10].w * WaterWaves::kUnitsToMeters, 0.35));
+			// Unified world LAND depth for wave/shoreline attenuation matching DS & main SURFACE pass 1:1 (P1-3).
+			float ssrWaveDepthM = ssrVertDepthM;
+			if (!ssrInterior) {
+				float ssrLandDepthM;
+				if (WaterUnderwater::TrySampleWorldLandDepthM(LinearSampler, ssrWavePosRel, PosAdjust.xy, ssrLandDepthM)) {
+					ssrWaveDepthM = ssrLandDepthM;
+				}
+			}
+			float ssrShore = saturate(1.0 - ssrWaveDepthM / max(perMaterial[10].w * WaterWaves::kUnitsToMeters, 0.35));
 			float4 ssrHydro = WaterWaves::SampleHydroMap(LinearSampler, ssrWavePosRel, PosAdjust.xy);
 			float ssrOceanMask = WaterWaves::ComputeOceanMaskFromMaterial(
 				perMaterial[10].w * WaterWaves::kUnitsToMeters, perMaterial[6].w, ssrInterior, ssrHydro.a);
 			ssrNormal = WaterWaves::ComputeNormal(
 				sampler4, LinearSampler, ssrWavePosRel, PosAdjust.xy, ssrDdxRel * 2.5, ssrDdyRel * 2.5,
-				ssrDistM, perMaterial[10].w, ssrShore, ssrVertDepthM, 0.0, 0.0, ssrInterior, false, false, perMaterial[6].w, true);
+				ssrDistM, perMaterial[10].w, ssrShore, ssrWaveDepthM, 0.0, 0.0, ssrInterior, false, false, perMaterial[6].w, true);
 			[branch] if (WaterShoreline::IsEnabled() && !ssrInterior && ssrOceanMask > 0.05 && ssrHydro.r < 66.5)
 			{
 				WaterShoreline::SurfEval ssrCnoidal = WaterShoreline::EvaluateSurface(
-					sampler4, ssrHydro, ssrWavePosRel, PosAdjust.xy, ssrDistM, ssrOceanMask, ssrVertDepthM, ssrInterior, false);
+					sampler4, ssrHydro, ssrWavePosRel, PosAdjust.xy, ssrDistM, ssrOceanMask, ssrWaveDepthM, ssrVertDepthM, ssrInterior, false);
 				if (any(ssrCnoidal.slopeXY != 0.0)) {
 					ssrNormal = normalize(float3(ssrNormal.xy - (ssrCnoidal.slopeXY * 0.45) * ssrNormal.z, ssrNormal.z));
 				}
@@ -1702,6 +1765,8 @@ float4 main(PS_INPUT input) : SV_Target0
 #			if !defined(OG)
 	// Undisplaced Lagrangian grid coordinate preserved by DS_Main in WPosition (matches EasyWaterscape WPT_ExcludeAllShaderOffsets).
 	float2 surfWavePosRel = input.worldPosition.xy;
+#			elif defined(WATER_OG_LAGRANGIAN_POS)
+	float2 surfWavePosRel = input.baseWorldPosition.xy;
 #			else
 	float2 surfWavePosRel = input.eyeVector.xy;
 #			endif
@@ -1712,10 +1777,10 @@ float4 main(PS_INPUT input) : SV_Target0
 	float2 obsGradWorld = 0.0;
 	float obsProx = 0.0;
 	float4 surfHydro = WaterWaves::SampleHydroMap(LinearSampler, surfWavePosRel, PosAdjust.xy);
+	float surfWaveDepthM = -1.0;
 	WaterShoreline::SurfEval surfCnoidal;
 	surfCnoidal.slopeXY = 0.0;
 	surfCnoidal.breakingFoam = 0.0;
-	surfCnoidal.coastFftMask = 0.0;
 	[branch] if (WaterWaves::IsEnabled() || WaterWaves::IsFlowEnabled())
 	{
 #			ifdef INTERIOR
@@ -1726,15 +1791,14 @@ float4 main(PS_INPUT input) : SV_Target0
 		float surfDistUnits = length(input.eyeVector.xyz);
 		float surfDistM = surfDistUnits * WaterWaves::kUnitsToMeters;
 #			if defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH)
-		// Compute true vertical depth below the actual 3D displaced water surface (unified with physicalRefractedScene);
-		// stock flat-plane submersion collapses to 0 whenever a 3D wave crest rises in front of distant shores or sky.
+		// Screen-space optical vertical depth below the actual 3D displaced surface (for contact fade & obstacle probe).
 		float surfPlaneCos = max(abs(dot(-eyeDirection, perTechnique[4].xyz)), 0.05);
 		float rawSceneDepth = texture7.SampleLevel(sampler7, screenUv, 0.0).x;
 		float localVertDepthM = (rawSceneDepth >= 0.9999) ?
 		                            16.0 :
 		                            max((rayLength - surfDistUnits) * surfPlaneCos * WaterWaves::kUnitsToMeters, 0.0);
 		// Obstacle depth-gradient probe is only consumed by river flow deflection (inland) and shallow contact foam
-		// (vertDepthM < 0.65 m). Skip 4 full-res depth unprojections on deep open ocean and far mid-field pixels.
+		// (contactDepthM < 0.65 m). Skip 4 full-res depth unprojections on deep open ocean and far mid-field pixels.
 		const bool needObsProbe = !waveInterior && surfDistM < 85.0 &&
 		                          ((surfHydro.a <= 0.90 && WaterWaves::IsFlowEnabled()) ||
 									  (localVertDepthM < 0.85 && WaterFoam::IsEnabled()));
@@ -1744,17 +1808,26 @@ float4 main(PS_INPUT input) : SV_Target0
 #			else
 		float localVertDepthM = max((1.0 - shoreAlpha) * perMaterial[10].w * WaterWaves::kUnitsToMeters, 0.0);
 #			endif
+		// Unified world-space TESObjectLAND water depth (t115.r) matching DS_Main 1:1 (P1-3);
+		// falls back cleanly to screen-space localVertDepthM indoors or outside the loaded 5x5 hydro grid.
+		surfWaveDepthM = localVertDepthM;
+		if (!waveInterior) {
+			float worldLandDepthM;
+			if (WaterUnderwater::TrySampleWorldLandDepthM(LinearSampler, surfWavePosRel, PosAdjust.xy, worldLandDepthM)) {
+				surfWaveDepthM = worldLandDepthM;
+			}
+		}
 		WaterWaves::ComputeSurface(
 			sampler4, LinearSampler, surfWavePosRel, PosAdjust.xy, surfWaveDdxRel, surfWaveDdyRel,
-			surfDistM, perMaterial[10].w, shoreAlpha, localVertDepthM, obsGradWorld, obsProx, waveInterior, false, false,
+			surfDistM, perMaterial[10].w, shoreAlpha, surfWaveDepthM, obsGradWorld, obsProx, waveInterior, false, false,
 			normal, surfBaseRoughness, perMaterial[6].w);
-		// Stage W3C: World-space WaterHydroMap-driven asymmetric 3D Cnoidal shoreline breaking waves.
+		// Stage W3C: World-space WaterHydroMap-driven asymmetric 3D Cnoidal shoreline breaking waves (1:1 DS/PS model).
 		[branch] if (WaterShoreline::IsEnabled() && !waveInterior)
 		{
 			float surfOceanMask = WaterWaves::ComputeOceanMaskFromMaterial(
 				perMaterial[10].w * WaterWaves::kUnitsToMeters, perMaterial[6].w, waveInterior, surfHydro.a);
 			surfCnoidal = WaterShoreline::EvaluateSurface(
-				sampler4, surfHydro, surfWavePosRel, PosAdjust.xy, surfDistM, surfOceanMask, localVertDepthM, waveInterior);
+				sampler4, surfHydro, surfWavePosRel, PosAdjust.xy, surfDistM, surfOceanMask, surfWaveDepthM, localVertDepthM, waveInterior);
 			if (any(surfCnoidal.slopeXY != 0.0)) {
 				normal = normalize(float3(normal.xy - surfCnoidal.slopeXY * normal.z, normal.z));
 			}
@@ -1827,7 +1900,6 @@ float4 main(PS_INPUT input) : SV_Target0
 	float slope = reflectionDirection.z;
 #		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
 	float cameraDistance = length(input.eyeVector.xyz);
-	float skylightingSpec = skylightingSpecularVisibility(input.eyeVector.xyz, normal, eyeDirection);
 #			ifdef INTERIOR
 	bool surfIsInterior = true;
 #			else
@@ -1835,6 +1907,7 @@ float4 main(PS_INPUT input) : SV_Target0
 #			endif
 	float surfRoughness = PhysicalWater::ComputeFilteredRoughness(surfNormalVariance, saturate(dot(normal, -eyeDirection)), surfIsInterior, surfBaseRoughness);
 	float surfEnvRoughness = PhysicalWater::ComputeEnvRoughness(surfNormalVariance, surfBaseRoughness, surfIsInterior);
+	float skylightingSpec = skylightingSpecularVisibility(input.eyeVector.xyz, normal, eyeDirection, surfEnvRoughness);
 	float3 water = surfaceColor(
 		slope,
 		screenUv,
@@ -1853,13 +1926,16 @@ float4 main(PS_INPUT input) : SV_Target0
 		float roughness = surfRoughness;
 		float envFresnel = PhysicalWater::EvalEnvFresnel(roughness, NdotV);
 
+		PhysicalWater::OpticalParams opt = PhysicalWater::DeriveOpticalParams(
+			perMaterial[0].xyz, perMaterial[1].xyz, perMaterial[6].w, perMaterial[10].w, isInterior, surfHydro.a, perMaterial[7].xyz);
+
 		float viewDistUnits = 0.0;
 		float vertDepthUnits = 0.0;
 		float unrefractedVertDepthUnits = 0.0;
 		float3 sceneBehind = 0.0;
 		float3 directScene = 0.0;
 #			if defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH)
-		sceneBehind = physicalRefractedScene(screenUv, normal, cameraDistance, input.screenPosition.z, rayLength, perMaterial[10].w, viewDistUnits);
+		sceneBehind = physicalRefractedScene(screenUv, normal, cameraDistance, input.screenPosition.z, rayLength, perMaterial[10].w, opt.extinction, viewDistUnits);
 		float planeCos = max(abs(dot(-eyeDirection, perTechnique[4].xyz)), 0.05);
 		vertDepthUnits = viewDistUnits * planeCos;
 		// True unrefracted shoreline vertical depth at screenUv (immune to refraction-tap depth jumps near banks).
@@ -1874,6 +1950,7 @@ float4 main(PS_INPUT input) : SV_Target0
 		float viewDistM = max(viewDistUnits * PhysicalWater::kUnitsToMeters, 0.0);
 		float vertDepthM = max(vertDepthUnits * PhysicalWater::kUnitsToMeters, 0.0);
 		float contactDepthM = min(vertDepthM, max(unrefractedVertDepthUnits * PhysicalWater::kUnitsToMeters, 0.0));
+		float waveDepthForShadeM = (surfWaveDepthM >= 0.0) ? surfWaveDepthM : vertDepthM;
 
 		float surfaceShadow = 1.0;
 		float3 fallbackLightDirWS = float3(0.0, 0.0, 1.0);
@@ -1890,13 +1967,11 @@ float4 main(PS_INPUT input) : SV_Target0
 #				endif
 #			endif
 
-		PhysicalWater::OpticalParams opt = PhysicalWater::DeriveOpticalParams(
-			perMaterial[0].xyz, perMaterial[1].xyz, perMaterial[6].w, perMaterial[10].w, isInterior, surfHydro.a, perMaterial[7].xyz);
 		PhysicalWater::WaterLighting wl = PhysicalWater::GatherLighting(
 			input.eyeVector.xyz, normal, fallbackLightDirWS, fallbackLightColor, surfaceShadow, skylightingSpec, isInterior);
 
 		float waveHeightM = WaterWaves::SampleWaveHeightM(
-			sampler4, surfWavePosRel, PosAdjust.xy, cameraDistance * PhysicalWater::kUnitsToMeters, perMaterial[10].w, vertDepthM, isInterior, perMaterial[6].w, surfHydro.a, surfHydro.r);
+			sampler4, surfWavePosRel, PosAdjust.xy, cameraDistance * PhysicalWater::kUnitsToMeters, perMaterial[10].w, waveDepthForShadeM, isInterior, perMaterial[6].w, surfHydro.a, surfHydro.r);
 		float3 waterBody = PhysicalWater::EvaluateVolumeAndRefraction(
 			opt, wl, sceneBehind, eyeDirection, normal, viewDistM, vertDepthM, false, waveHeightM);
 
@@ -1910,13 +1985,13 @@ float4 main(PS_INPUT input) : SV_Target0
 
 		float3 directSpec = PhysicalWater::EvaluateDirectSpecular(wl, normal, V, roughness) * shoreContact;
 		float3 physColor;
-		[branch] if (WaterFoam::IsEnabled() || surfCnoidal.breakingFoam > 1e-3 || surfCnoidal.coastFftMask > 1e-3)
+		[branch] if (WaterFoam::IsEnabled() || surfCnoidal.breakingFoam > 1e-3)
 		{
 			WaterFoam::FoamEval surfFoam = WaterFoam::Evaluate(
 				sampler4, surfWavePosRel, PosAdjust.xy, surfWaveDdxRel, surfWaveDdyRel,
 				normal, cameraDistance * PhysicalWater::kUnitsToMeters,
-				perMaterial[10].w, perMaterial[6].w, vertDepthM, obsGradWorld, obsProx, isInterior, false,
-				surfCnoidal.breakingFoam, surfCnoidal.coastFftMask, surfHydro.a, surfHydro.r);
+				perMaterial[10].w, perMaterial[6].w, waveDepthForShadeM, contactDepthM, obsGradWorld, obsProx, isInterior, false,
+				surfCnoidal.breakingFoam, surfHydro.a, surfHydro.r);
 			float troughSkyVis = PhysicalWater::ComputeWaveTroughSkyVis(waveHeightM, opt.oceanMask);
 			physColor = WaterFoam::CompositeFoam(
 				surfFoam, wl, waterBody, water, directSpec, surfaceFresnel, troughReflVis, troughSkyVis, V, shoreContact);

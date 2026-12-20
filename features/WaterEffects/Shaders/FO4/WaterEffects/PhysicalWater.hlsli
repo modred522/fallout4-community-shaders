@@ -9,15 +9,15 @@
 // physical Atmosphere sun/moon + upper-hemisphere sky ambient (and interior linear ambient indoors).
 
 #include "FO4/FO4ShaderData.hlsli"
+#include "FO4/WaterEffects/WaterSharedResources.hlsli"
 
 namespace PhysicalWater
 {
-	static const uint kFlagPhysicalWater = 1u << 0;
 	static const float kPi = 3.14159265;
 	// Liquid water IOR n = 1.333 -> F0 = ((n - 1) / (n + 1))^2 = 0.020408 (Mobley 1994).
 	static const float kWaterF0 = 0.0204;
-	// FO4 world units to meters (1 m = 70 FO4 units; matches Atmosphere's unitsToKm * 1000).
-	static const float kUnitsToMeters = 0.0142857;
+	// FO4 world units to meters (1 m = 70 FO4 units; matches WaterFlags::kUnitsToMeters).
+	static const float kUnitsToMeters = WaterFlags::kUnitsToMeters;
 	// Calm indoor/sheltered liquid water capillary base roughness (Cox & Munk 1954 zero-wind residual;
 	// outdoors broadened physically by 10 m wind speed via FO4SharedData::WeatherWindState + Toksvig AA).
 	static const float kBaseRoughnessCalm = 0.06;
@@ -26,7 +26,7 @@ namespace PhysicalWater
 
 	bool IsEnabled()
 	{
-		return (FO4SharedData::WaterEffectsFlags & kFlagPhysicalWater) != 0u;
+		return WaterFlags::IsPhysicalWaterEnabled();
 	}
 
 	struct OpticalParams
@@ -63,12 +63,8 @@ namespace PhysicalWater
 		const float3 deep = max(a_deepColor, 1e-4);
 		const float3 shallow = max(a_shallowColor, 1e-4);
 		const float silt = saturate(a_siltAmount);
-		// Verified against all 42 Fallout4.esm WATR DNAM forms + world-space 16-ray physical open-sea wind fetch:
-		// ExtOceanWater on open coasts/harbor gets oceanMask ~1.0, while sheltered land-enclosed rivers (Charles River)
-		// and all inland creeks/lakes/marshes/interiors keep natural inland water optical character.
-		const float fetch = (a_openSeaFetch >= 0.0) ? saturate(a_openSeaFetch) : saturate(FO4SharedData::WaterOpenSeaFetch);
-		const float formOcean = (a_isInterior ? 0.0 : 1.0) * smoothstep(22.0, 32.0, rawMaxDepthM) * (1.0 - smoothstep(0.76, 0.90, silt));
-		const float oceanMask = formOcean * fetch;
+		// Unified ocean classification delegating to WaterUnderwater::ComputeOceanMask (aligned with C++ IsOpenOceanWaterForm).
+		const float oceanMask = WaterUnderwater::ComputeOceanMask(rawMaxDepthM, silt, a_isInterior, a_openSeaFetch);
 		opt.oceanMask = oceanMask;
 		opt.phaseG = lerp(0.55, 0.75, oceanMask);
 

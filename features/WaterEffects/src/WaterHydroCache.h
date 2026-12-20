@@ -60,7 +60,9 @@ namespace cs::features::water_effects
 		using WorldMap = std::unordered_map<std::string, std::shared_ptr<const HydroWorldGrid>>;
 
 		static std::filesystem::path CacheDirectory();
-		static bool LoadOrderChanged();
+		static std::uint64_t ComputeLoadOrderHash();
+		static bool LoadOrderMatches(std::uint64_t a_hash);
+		static void WriteLoadOrderHash(std::uint64_t a_hash);
 		static bool ReadWorldFile(const std::string& a_editorId, HydroWorldGrid& a_out);
 		static bool WriteWorldFile(const std::string& a_editorId, const HydroWorldGrid& a_grid);
 		static std::shared_ptr<HydroWorldGrid> BuildWorldGrid(RE::TESWorldSpace* a_world, const std::string& a_editorId);

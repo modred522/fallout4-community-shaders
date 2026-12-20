@@ -18,22 +18,19 @@
 
 namespace WaterFoam
 {
-	static const uint kFlagWaterFoam = 1u << 5;
-	static const uint kFlagFoamTileReady = 1u << 6;
-
-	// t110: 512x512 R16G16F persistent foam state (Slice 0: .r = RT_FFTOcean_FoamA, .g = RT_FFTOcean_FoamA_Coast)
+	// t110: 512x512 R16G16F persistent foam state (Slice 0: .r = RT_FFTOcean_FoamA open-ocean crest ribbons)
 	// t111: 1024x1024 R8_UNORM EasyWaterscape T_FoamTile_01 high-contrast foam lace texture (guarded by HasFoamTile())
 	Texture2DArray<float2> WaterFoamState : register(t110);
 	Texture2D<float> WaterFoamTile : register(t111);
 
 	bool IsEnabled()
 	{
-		return (FO4SharedData::WaterEffectsFlags & kFlagWaterFoam) != 0u;
+		return WaterFlags::HasFlag(WaterFlags::kFlagWaterFoam);
 	}
 
 	bool HasFoamTile()
 	{
-		return (FO4SharedData::WaterEffectsFlags & kFlagFoamTileReady) != 0u;
+		return WaterFlags::HasFlag(WaterFlags::kFlagFoamTileReady);
 	}
 
 	struct FoamEval
@@ -45,66 +42,71 @@ namespace WaterFoam
 		float foamRoughness;  // GlobalFoamRoughness = 0.25 (BP_EasyWaterscape)
 	};
 
-	// Sample Slice 0 persistent foam with the exact same Voronoi Cell Bombing UV as WaterWaves::SampleCellBombedSlopeC0
-	// so macro ocean whitecap ribbons stay 1:1 locked to 3D wave crests and show zero tiling in aerial views.
-	float2 SampleCellBombedFoamC0(
+	// Sample Slice 0 persistent foam with the exact same periodic Voronoi Cell Bombing helper as
+	// WaterWaves::SampleCellBombedSlopeC0 so whitecap ribbons stay 1:1 locked to 3D crests with zero 64 m pop.
+	float SampleCellBombedFoamC0(
 		SamplerState a_wrapSampler,
 		float2 a_relWorldUnits,
 		float2 a_posAdjustUnits,
 		float2 a_ddxGrad,
 		float2 a_ddyGrad,
 		float a_distM,
-		out float2 a_outLagrangianUv)
+		out float2 a_outLagrangianUv,
+		out float2 a_outTileIndex)
 	{
-		const float2 baseUv = WaterWaves::WorldWaveUv(a_relWorldUnits, a_posAdjustUnits, WaterWaves::kInvDomainUnits.x);
-		a_outLagrangianUv = baseUv;
+		const WaterWaves::CellBombingC0 cb = WaterWaves::ComputeCellBombingC0(
+			a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, a_distM);
+		a_outLagrangianUv = cb.baseUv;
+		a_outTileIndex = cb.tileIndex;
 		const float2 ddxUv = a_ddxGrad * WaterWaves::kInvDomainUnits.x;
 		const float2 ddyUv = a_ddyGrad * WaterWaves::kInvDomainUnits.x;
-		const float2 fBase = WaterFoamState.SampleGrad(a_wrapSampler, float3(baseUv, 0.0), ddxUv, ddyUv).xy;
-		if (!WaterWaves::HasSurfaceAssets() || a_distM < 45.0)
+		const float fBase = WaterFoamState.SampleGrad(a_wrapSampler, float3(cb.baseUv, 0.0), ddxUv, ddyUv).x;
+		if (!cb.active)
 			return fBase;
 
-		const float distBlend = smoothstep(45.0, 135.0, a_distM);
-		const float2 vorUv = baseUv * 0.065;
-		const float4 vor = WaterWaves::WaterVoronoiLut.SampleLevel(a_wrapSampler, vorUv, 0.0);
-		const float scaleVar = lerp(1.32, 0.72, vor.b);
-		const float2 bombUv = baseUv * scaleVar + vor.rg * 0.85;
-		const float2 fBomb = WaterFoamState.SampleGrad(a_wrapSampler, float3(bombUv, 0.0), ddxUv, ddyUv).xy;
-		return lerp(fBase, lerp(fBase, fBomb, vor.a), distBlend);
+		const float fBomb = WaterFoamState.SampleGrad(a_wrapSampler, float3(cb.bombUv, 0.0), ddxUv * cb.scaleVar, ddyUv * cb.scaleVar).x;
+		return lerp(fBase, fBomb, cb.blendWeight);
 	}
 
-	// Sample T_FoamTile_01 locked strictly to undisplaced Lagrangian FFT UV (MF_EasyWaterscape_Foam:37):
-	// Gerstner horizontal compression naturally bunches lace tighter on wave crests and stretches it into delicate
-	// spider-web filaments across troughs, matching UE 5.7 06_stormysea_crest_closeup.png without artificial UV sliding.
+	// Sample T_FoamTile_01 locked strictly to undisplaced Lagrangian FFT UV (MF_EasyWaterscape_Foam:37),
+	// preserving exact modulo-1 continuity across 64 m PosAdjust grid lines for both primary and rotated fine octaves.
+	// Returns 0.0 (no foam) when optional WaterFoamTile asset is absent (no silent fallback to noise or flat constants).
 	float SampleLagrangianFoamLace(
 		SamplerState a_wrapSampler,
 		float2 a_lagrangianUv,
+		float2 a_lagrangianTileIdx,
 		float a_tiling,
 		float a_distM,
 		out float2 a_outLaceUv)
 	{
-		const float2 uv0 = a_lagrangianUv * a_tiling;
+		const float2 uv0 = a_lagrangianUv * a_tiling + frac(a_lagrangianTileIdx * a_tiling);
 		a_outLaceUv = uv0;
 
-		if (HasFoamTile()) {
-			const float l0 = WaterFoamTile.Sample(a_wrapSampler, uv0).r;
-			if (a_distM < 28.0) {
-				// Subtle rotated fine micro-bubble web close to camera eliminates visible repeat without softening filaments.
-				const float2 uvFine = float2(uv0.x * 0.7986 - uv0.y * 0.6018, uv0.x * 0.6018 + uv0.y * 0.7986) * 1.95 + float2(0.37, 0.61);
-				const float l1 = WaterFoamTile.Sample(a_wrapSampler, uvFine).r;
-				const float nearW = 1.0 - smoothstep(10.0, 28.0, a_distM);
-				return saturate(lerp(l0, max(l0 * 0.85, l0 * 0.55 + l1 * 0.55), nearW));
-			}
-			return l0;
+		if (!HasFoamTile())
+			return 0.0;
+
+		const float l0 = WaterFoamTile.Sample(a_wrapSampler, uv0).r;
+		if (a_distM < 28.0) {
+			// Subtle rotated fine micro-bubble web close to camera eliminates visible repeat without softening filaments.
+			const float fineScale = a_tiling * 1.95;
+			const float2 rotBase = float2(
+									   a_lagrangianUv.x * 0.7986 - a_lagrangianUv.y * 0.6018,
+									   a_lagrangianUv.x * 0.6018 + a_lagrangianUv.y * 0.7986) *
+			                       fineScale;
+			const float2 rotTile = float2(
+									   a_lagrangianTileIdx.x * 0.7986 - a_lagrangianTileIdx.y * 0.6018,
+									   a_lagrangianTileIdx.x * 0.6018 + a_lagrangianTileIdx.y * 0.7986) *
+			                       fineScale;
+			const float2 uvFine = rotBase + frac(rotTile) + float2(0.37, 0.61);
+			const float l1 = WaterFoamTile.Sample(a_wrapSampler, uvFine).r;
+			const float nearW = 1.0 - smoothstep(10.0, 28.0, a_distM);
+			return saturate(lerp(l0, max(l0 * 0.85, l0 * 0.55 + l1 * 0.55), nearW));
 		}
-		if (WaterWaves::HasSurfaceAssets()) {
-			return saturate(WaterWaves::WaterWindNoise.Sample(a_wrapSampler, uv0 * 0.5).b);
-		}
-		return 0.65;
+		return l0;
 	}
 
-	// Evaluate unified EasyWaterscape foam coverage (open-ocean crest ribbons + coastal FFT cove surf +
-	// 3D Cnoidal breakers + restrained emergent pier/boulder contact) and sculpt with fine T_FoamTile_01 lace.
+	// Evaluate unified EasyWaterscape foam coverage (open-ocean crest ribbons + 3D Cnoidal breakers +
+	// restrained emergent pier/boulder contact) and sculpt with fine T_FoamTile_01 lace.
 	FoamEval Evaluate(
 		SamplerState a_wrapSampler,
 		float2 a_relWorldUnits,
@@ -115,13 +117,13 @@ namespace WaterFoam
 		float a_distM,
 		float a_maxDepthUnits,
 		float a_siltAmount,
-		float a_vertDepthM,
+		float a_waveDepthM,
+		float a_contactDepthM,
 		float2 a_obsGradWorld,
 		float a_obsProx,
 		bool a_isInterior,
 		bool a_isLod,
 		float a_cnoidalBreakingFoam = 0.0,
-		float a_coastFftMask = 0.0,
 		float a_openSeaFetch = -1.0,
 		float a_rawShoreDistM = 60.0)
 	{
@@ -132,7 +134,7 @@ namespace WaterFoam
 		outFoam.foamNormal = a_waterNormal;
 		outFoam.foamRoughness = 0.25;
 
-		if (a_isInterior || (!IsEnabled() && a_cnoidalBreakingFoam <= 1e-3 && a_coastFftMask <= 1e-3))
+		if (a_isInterior || !HasFoamTile() || (!IsEnabled() && a_cnoidalBreakingFoam <= 1e-3))
 			return outFoam;
 
 		const float rawMaxDepthM = a_maxDepthUnits * WaterWaves::kUnitsToMeters;
@@ -148,7 +150,8 @@ namespace WaterFoam
 		const float t = SharedData::Timer;
 
 		const float oceanOpenMask = WaterWaves::ComputeOceanMaskFromMaterial(rawMaxDepthM, a_siltAmount, a_isInterior, a_openSeaFetch);
-		const float oceanDepthGate = a_isLod ? 1.0 : smoothstep(1.30, 3.40, a_vertDepthM);
+		// Unified wave-depth gate matching DS/PS (P1-3): driven by world LAND depth.
+		const float oceanDepthGate = a_isLod ? 1.0 : WaterWaves::ComputeOceanSwellDepthWeight(a_waveDepthM);
 		// UE 5.7 M_EasyWaterscape_Master_01:117-118 + MF_EasyWaterscape_Foam:45 (IN_DistanceFromShoreMask):
 		// fade wind-directional open-ocean FFT whitecaps cleanly to 0 across 18..46 m offshore before shore-aligned
 		// Cnoidal breaking surf takes over, preventing 90-degree crossed whitecap ribbons on beaches.
@@ -156,34 +159,28 @@ namespace WaterFoam
 		                                   smoothstep(18.0, 46.0, a_rawShoreDistM) :
 		                                   1.0;
 
-		// --- Source 1 & 2: UE 5.7 RT_FFTOcean_FoamA (open-ocean crest ribbons) & RT_FFTOcean_FoamA_Coast (cove surf) ---
-		float2 lagrangianUv = WaterWaves::WorldWaveUv(a_relWorldUnits, a_posAdjustUnits, WaterWaves::kInvDomainUnits.x);
+		// --- Source 1: UE 5.7 RT_FFTOcean_FoamA (open-ocean crest ribbons) ---
+		const float2 scaledOrigin = a_posAdjustUnits * WaterWaves::kInvDomainUnits.x;
+		float2 lagrangianTileIdx = floor(scaledOrigin);
+		float2 lagrangianUv = frac(scaledOrigin) + a_relWorldUnits * WaterWaves::kInvDomainUnits.x;
 		float openSeaFoamRaw = 0.0;
-		float coastFftFoamRaw = 0.0;
-		if (IsEnabled() && oceanOpenMask > 0.01 && ((oceanDepthGate * openSeaShoreFade) > 0.01 || a_coastFftMask > 0.01)) {
+		if (IsEnabled() && oceanOpenMask > 0.01 && (oceanDepthGate * openSeaShoreFade) > 0.01) {
 			const float mipScale = exp2(max(SharedData::MipBias, 0.0));
 			const float2 ddxGrad = a_ddxRelUnits * mipScale;
 			const float2 ddyGrad = a_ddyRelUnits * mipScale;
-			const float2 f0 = SampleCellBombedFoamC0(
-				a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, ddxGrad, ddyGrad, a_distM, lagrangianUv);
+			const float f0 = SampleCellBombedFoamC0(
+				a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, ddxGrad, ddyGrad, a_distM, lagrangianUv, lagrangianTileIdx);
 
 			// Open-ocean whitecap ribbons (CalmLake/Fog off -> LargeSwells restrained clear -> StormySea sweeping ribbons).
 			const float env = WaterWaves::SwellGroupEnvelope(worldM, t);
 			const float openIntensity = lerp(0.12, 1.32, smoothstep(0.14, 0.94, seaState));
-			openSeaFoamRaw = saturate(f0.x * env * openIntensity * oceanOpenMask * oceanDepthGate * openSeaShoreFade);
-
-			// Coastal FFT cove/headland surf lace (ref_18_coast_foam_range.png: RT_FFTOcean_FoamA_Coast * CoastlineFoamMask).
-			if (!a_isLod && a_coastFftMask > 0.01) {
-				coastFftFoamRaw = saturate(f0.y * a_coastFftMask * lerp(0.30, 1.48, seaState));
-			}
+			openSeaFoamRaw = saturate(f0 * env * openIntensity * oceanOpenMask * oceanDepthGate * openSeaShoreFade);
 		}
 
-		// --- Source 3: Restrained waterline lapping & emergent rock/pier contact foam ---
-		// Suppressed inside shallow stagnant hollows (eliminates "snow in puddles"), letting dynamic 3D Cnoidal surf
-		// and coastal FFT lace carry coastal beaches while retaining subtle waterline contact on steep rocks & piers.
-		// Gate strictly on a_vertDepthM < 0.72 (both shoreRim <= 0.25 m and contactShallowGate <= 0.65 m are zero above).
+		// --- Source 2: Restrained waterline lapping & emergent rock/pier contact foam ---
+		// Uses screen-space optical contact depth so emergent rocks, piers, and ship hulls (absent from LAND) spawn contact rims.
 		float contactFoamRaw = 0.0;
-		if (IsEnabled() && !a_isLod && a_vertDepthM < 0.72 && a_distM < 120.0) {
+		if (IsEnabled() && !a_isLod && a_contactDepthM < 0.72 && a_distM < 120.0) {
 			const float contactDistFade = 1.0 - smoothstep(65.0, 118.0, a_distM);
 			const float cleanWaterFactor = lerp(1.0, 0.30, saturate((a_siltAmount - 0.80) / 0.20) * (1.0 - oceanOpenMask));
 			const float shoreWaterGate = smoothstep(0.55, 2.20, maxDepthM) * cleanWaterFactor;
@@ -196,11 +193,11 @@ namespace WaterFoam
 			const float washWave = 0.65 + 0.35 * sin(t * lerp(0.50, 0.95, contactEnergy) + washNoise * 6.2831853);
 			// Narrow 0.06..0.25 m wet waterline rim (no wide white puddle carpets).
 			const float rimWidthM = lerp(lerp(0.05, 0.11, riverFlowEnergy), lerp(0.08, 0.25, seaState), oceanOpenMask) * washWave;
-			const float edgeFeather = smoothstep(0.02, 0.09, a_vertDepthM);
-			const float shoreRim = (1.0 - smoothstep(0.05, max(rimWidthM, 0.09), a_vertDepthM)) * edgeFeather;
+			const float edgeFeather = smoothstep(0.02, 0.09, a_contactDepthM);
+			const float shoreRim = (1.0 - smoothstep(0.05, max(rimWidthM, 0.09), a_contactDepthM)) * edgeFeather;
 
 			// Emergent rocks, bridge piers, and ship hulls (scales with river storm discharge or ocean sea state).
-			const float contactShallowGate = 1.0 - smoothstep(0.16, 0.65, a_vertDepthM);
+			const float contactShallowGate = 1.0 - smoothstep(0.16, 0.65, a_contactDepthM);
 			const float obsGradStrength = saturate(length(a_obsGradWorld) * 1.45);
 			const float obsRing = saturate(a_obsProx) * obsGradStrength * edgeFeather * contactShallowGate * lerp(0.38, 1.15, contactEnergy);
 
@@ -208,20 +205,18 @@ namespace WaterFoam
 			contactFoamRaw = saturate((shoreRim * 0.48 + obsRing * 0.85) * contactDistFade * shoreWaterGate * inlandAtten);
 		}
 
-		// --- Unified EasyWaterscape Foam Mask (MF_EasyWaterscape_Foam.txt:58: saturate(t3 + t6 + t9)) ---
-		const float coastBreakRaw = saturate(max(a_cnoidalBreakingFoam, coastFftFoamRaw) + 0.25 * min(a_cnoidalBreakingFoam, coastFftFoamRaw));
-		const float surfCombined = max(coastBreakRaw, contactFoamRaw);
+		// --- Unified EasyWaterscape Foam Mask ---
+		const float surfCombined = max(a_cnoidalBreakingFoam, contactFoamRaw);
 		const float fMask = saturate(openSeaFoamRaw + surfCombined);
-		// Skip foam lace & relief normal sampling in the sub-threshold decay tail (nearSurfaceMask = 0 for fMask <= 0.03,
-		// bubbleMask = 0 for fMask <= 0.05, farSurfaceMask < 0.005).
+		// Skip foam lace & relief normal sampling in the sub-threshold decay tail.
 		if (fMask <= 0.025)
 			return outFoam;
 
-		// Fine open-sea Lagrangian lace (34x on 64 m = 1.88 m/tile, matching StormySea spider-web trails)
-		// smoothly interpolated to coastal surf lace (32x = 2.00 m/tile) in a single texture evaluation.
-		const float coastWeight = saturate(coastBreakRaw / max(fMask, 1e-3));
+		// Fine open-sea Lagrangian lace (34x on 64 m = 1.88 m/tile) smoothly interpolated to coastal surf lace (32x = 2.00 m/tile).
+		const float coastWeight = saturate(a_cnoidalBreakingFoam / max(fMask, 1e-3));
 		float2 activeLaceUv;
-		const float lace = SampleLagrangianFoamLace(a_wrapSampler, lagrangianUv, lerp(34.0, 32.0, coastWeight), a_distM, activeLaceUv);
+		const float lace = SampleLagrangianFoamLace(
+			a_wrapSampler, lagrangianUv, lagrangianTileIdx, lerp(34.0, 32.0, coastWeight), a_distM, activeLaceUv);
 
 		// --- Exact MF_EasyWaterscape_Foam Pore-Preserving Lace + Tied Subsurface Bubble Veil ---
 		// Calibrated directly to WaterFoamTile.dds pixel distribution (mean=0.328, p10=0.031, p25=0.125, p50=0.282, p75=0.522):

@@ -267,8 +267,11 @@ namespace Atmosphere
 	{
 		a_outUnderwater = a_color;
 		a_underwaterMask = 0.0;
+#if !defined(PSHADER) || !defined(FO4CS_SUBSTRATE)
+		return false;
+#else
 		// Allow generous 3D wave headroom (up to 1.8 m swells) above flat mean sea level before early-outing.
-		if ((FO4SharedData::WaterEffectsFlags & 1u) == 0u || SharedData::InInterior || FO4SharedData::WaterCameraSubmersionM <= -1.80)
+		if (!WaterFlags::IsPhysicalWaterEnabled() || SharedData::InInterior || FO4SharedData::WaterCameraSubmersionM <= -1.80)
 			return false;
 
 		// SharedData::GetWaterData(a_offset) only spans the loaded 5x5 cell grid (~+-146 m); distant LOD terrain
@@ -281,23 +284,12 @@ namespace Atmosphere
 				return false;
 		}
 
-		const float kUnitsToM = 0.0142857;
-#if defined(PSHADER) && defined(FO4CS_SUBSTRATE)
+		const float kUnitsToM = WaterFlags::kUnitsToMeters;
 		const float camFetch = WaterUnderwater::SampleOpenSeaFetch(LinearSampler, float2(0.0, 0.0), FrameBuffer::CameraPosAdjust.xy);
 		float openFetch = WaterUnderwater::SampleOpenSeaFetch(LinearSampler, a_offset.xy, FrameBuffer::CameraPosAdjust.xy);
 		const float camWaveM = WaterUnderwater::SampleLiveWaveHeightM(LinearSampler, float2(0.0, 0.0), FrameBuffer::CameraPosAdjust.xy, camFetch);
 		const float pixWaveM = WaterUnderwater::SampleLiveWaveHeightM(LinearSampler, a_offset.xy, FrameBuffer::CameraPosAdjust.xy, openFetch);
-#else
-		const float2 absPos = a_offset.xy + FrameBuffer::CameraPosAdjust.xy;
-		const int2 cellInt = int2(floor(absPos / 4096.0) - floor(FrameBuffer::CameraPosAdjust.xy / 4096.0)) + 2;
-		const float camFetch = saturate(FO4SharedData::WaterOpenSeaFetch);
-		float openFetch = camFetch;
-		if (cellInt.x >= 0 && cellInt.x < 5 && cellInt.y >= 0 && cellInt.y < 5) {
-			openFetch = ((FO4SharedData::WaterCellOceanMask & (1u << uint(cellInt.x + cellInt.y * 5))) != 0u) ? 1.0 : 0.0;
-		}
-		const float camWaveM = 0.0;
-		const float pixWaveM = 0.0;
-#endif
+
 		// Live 3D camera & pixel submersion relative to the actual undulating ocean surface (WaterlineSurfaceBias = 4 cm).
 		const float camSubM = FO4SharedData::WaterCameraSubmersionM + camWaveM - 0.04;
 		if (camSubM <= -0.35)
@@ -345,20 +337,9 @@ namespace Atmosphere
 
 		float3 uwInscatter;
 		float3 extCoeff;
-#if defined(PSHADER) && defined(FO4CS_SUBSTRATE)
 		WaterUnderwater::EvaluateOpticalModel(
 			viewDir, sunDir, sunIrrad, moonIrrad, skyIrrad, lightningIrrad,
 			max(camSubM, 0.0), openFetch, wData.rgb, uwInscatter, extCoeff);
-#else
-		const float sunAlign = pow(saturate(dot(viewDir, sunDir) * 0.5 + 0.5), 4.5);
-		const float depthDarken = exp(-max(camSubM, 0.0) * 0.052);
-		const float3 oceanScatter = lerp(float3(0.016, 0.195, 0.255), float3(0.062, 0.425, 0.450), sunAlign);
-		const float3 inlandTint = clamp(wData.rgb, 0.03, 0.55);
-		const float3 inlandScatter = lerp(inlandTint * float3(0.35, 0.55, 0.48), inlandTint * float3(0.75, 1.05, 0.85), sunAlign);
-		const float3 uwLight = (sunIrrad * (0.30 + 0.90 * sunAlign) + moonIrrad * 0.20 + skyIrrad * 0.48 + lightningIrrad * 0.45) * depthDarken;
-		uwInscatter = uwLight * lerp(inlandScatter, oceanScatter, openFetch);
-		extCoeff = lerp(float3(0.48, 0.28, 0.24), float3(0.26, 0.092, 0.065), openFetch);
-#endif
 
 		// Subtle optical meniscus sheen along the narrow ~6 cm half-submerged lens crossing band.
 		const float halfSubWeight = aboveWaterGate * (1.0 - camFullyUnderMask);
@@ -369,6 +350,7 @@ namespace Atmosphere
 		a_outUnderwater = a_color * trans + uwInscatter * (1.0 - trans);
 		a_outUnderwater = lerp(a_outUnderwater, uwInscatter * 1.15, meniscusBand * 0.28);
 		return true;
+#endif
 	}
 
 	// Fogged color of a surface: the haze, then the fog in front of it. a_authored is the stock fog color at the site

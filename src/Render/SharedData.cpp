@@ -130,18 +130,17 @@ namespace cs::render
 			data.MipBias = GetSubstrateState().mipBias;
 			// FO4: heights and tile selection share b4's position-adjust anchor.
 			std::uint32_t waterOceanMask = 0u;
-			float waterOpenSeaFetch = 0.0f;
-			engine::FillWaterData(data.WaterData, data.WaterSystemHeight, waterOceanMask, waterOpenSeaFetch,
+			engine::FillWaterData(data.WaterData, data.WaterSystemHeight, waterOceanMask,
 				{ a_camera.PosAdjust.x, a_camera.PosAdjust.y, a_camera.PosAdjust.z });
-			a_fo4.WaterCellOceanMask = waterOceanMask;
+			// Preserve WaterEffects' hydro-derived 5x5 cell ocean mask when WaterHydroMap is active.
+			if (a_fo4.WaterHydroOriginAndExtent.w < 0.5f) {
+				a_fo4.WaterCellOceanMask = waterOceanMask;
+				a_fo4.WaterOpenSeaFetch = 0.0f;
+			}
 			a_fo4.WaterCameraSubmersionM =
 				(data.WaterSystemHeight > -1.0e6f && std::isfinite(data.WaterSystemHeight)) ?
-					(data.WaterSystemHeight * 0.0142857f) :
+					(data.WaterSystemHeight * (1.0f / 70.0f)) :
 					-100.0f;
-			// W3B: Preserve WaterEffects' world-space physical regional fetch when WaterHydroMap is active.
-			if (a_fo4.WaterHydroOriginAndExtent.w < 0.5f) {
-				a_fo4.WaterOpenSeaFetch = waterOpenSeaFetch;
-			}
 
 			float sunX = 0.0f;
 			float sunY = 0.0f;

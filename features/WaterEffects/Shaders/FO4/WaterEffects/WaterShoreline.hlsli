@@ -18,16 +18,12 @@
 
 namespace WaterShoreline
 {
-	static const uint kFlagShorelineWaves = 1u << 7;
-	static const uint kFlagCnoidalLutReady = 1u << 8;
-
 	// t112: 512x64x2 R16_UNORM (slice 0 = T_CnoidalWaveProfile, slice 1 = T_CnoidalHorizontal).
 	Texture2DArray<float> WaterCnoidalLut : register(t112);
 
 	bool IsEnabled()
 	{
-		return (FO4SharedData::WaterEffectsFlags & (kFlagShorelineWaves | kFlagCnoidalLutReady)) ==
-		       (kFlagShorelineWaves | kFlagCnoidalLutReady);
+		return WaterFlags::HasAllFlags(WaterFlags::kFlagShorelineReady);
 	}
 
 	struct CoastState
@@ -42,7 +38,8 @@ namespace WaterShoreline
 		float lutV;           // 0 sharp Cnoidal breaking crest at beach -> 1 smooth offshore sine swell
 		float uPhase;         // [0, 1) primary advancing shoreward wave phase
 		float uPhase2;        // [0, 1) incommensurate secondary shoreward harmonic phase (breaks metronomic repetition)
-		float groupEnv;       // dispersive group-velocity wave-set & calm-lull envelope [0.16, 1.28]
+		float du1DsOffshore;  // analytic metric phase rate d(uPhase)/d(s_offshore) in cycles/m (< 0)
+		float groupEnv;       // dispersive group-velocity wave-set & calm-lull envelope [0.18, 1.28]
 		float exposure;       // windward/leeward coastal wave exposure
 		float stormT;
 		float2 offshoreN;     // unit world vector pointing offshore (away from beach)
@@ -52,15 +49,39 @@ namespace WaterShoreline
 
 	struct SurfEval
 	{
-		float2 slopeXY;      // asymmetric shoreward-steepening Cnoidal wave slope contribution
+		float2 slopeXY;      // metric dZ/d(x,y) asymmetric Cnoidal wave slope matching DS displacement 1:1
 		float breakingFoam;  // breaking crest & swash trailing foam mask [0, 1]
-		float coastFftMask;  // UE 5.7 CoastlineFoamMask (0 on active Cnoidal beaches -> zero wind-crossed foam)
 	};
 
-	// Unified CoastlineCalm factor (delegates to single physical model in WaterWaves::ComputeCoastlineCalm).
+	// Unified CoastlineCalm factor (delegates to single definition in WaterFlags).
 	float ComputeCoastlineCalm(float a_rawShoreDistM)
 	{
-		return WaterWaves::ComputeCoastlineCalm(a_rawShoreDistM);
+		return WaterFlags::ComputeCoastlineCalm(a_rawShoreDistM);
+	}
+
+	// Shared DS/PS shoreline displacement & slope amplitude contract (single height model, P1-7):
+	// both DS 3D vertex displacement and PS metric finite-difference normal share identical depth gate,
+	// distance fade, shoaling amplitude, and McCowan depth safety scaling.
+	void ComputeCnoidalAmplitudes(
+		CoastState a_st,
+		float a_waveDepthM,
+		float a_distM,
+		out float a_outAmpZ,
+		out float a_outAmpXY,
+		out float a_outMaxSafeZ,
+		out float a_outCommon)
+	{
+		const float distFade = 1.0 - smoothstep(105.0, 165.0, a_distM);
+		a_outCommon = a_st.groupEnv * a_st.exposure * distFade;
+		const float depthSafeZ = smoothstep(0.18, 0.90, a_waveDepthM);
+		const float rawAmpZ = lerp(0.14, 0.62, a_st.stormT) * (0.42 + 0.90 * a_st.shoalCurve) * a_outCommon * depthSafeZ;
+		a_outMaxSafeZ = max(a_waveDepthM, 0.0) * 0.40;
+		const float clampScale = (rawAmpZ > 1e-4) ? min(1.0, a_outMaxSafeZ / rawAmpZ) : 0.0;
+		a_outAmpZ = rawAmpZ * clampScale;
+
+		const float sharpenMask = 1.0 - smoothstep(2.5, a_st.coastDistM * 0.85, a_st.shoreDistM);
+		const float depthSafeXY = smoothstep(0.35, 1.25, a_waveDepthM);
+		a_outAmpXY = min(lerp(0.10, 0.72, a_st.stormT) * sharpenMask * a_outCommon * depthSafeXY, 0.76);
 	}
 
 	// Sample smooth multi-octave cloud noise identically in DS and PS (SampleLevel 0 -> 100% DS/PS geometry sync).
@@ -91,6 +112,7 @@ namespace WaterShoreline
 		st.lutV = 1.0;
 		st.uPhase = 0.0;
 		st.uPhase2 = 0.0;
+		st.du1DsOffshore = 0.0;
 		st.groupEnv = 1.0;
 		st.exposure = 1.0;
 		st.stormT = 0.0;
@@ -142,7 +164,7 @@ namespace WaterShoreline
 		st.shoreProx = 1.0 - smoothstep(0.0, st.coastDistM, st.shoreDistM);
 		// Non-linear shoaling curve (MF_EasyWater_Coastline CoastlineShoalingCurve): waves stay modest offshore,
 		// then steepen & peak as they enter the inner 18 m breaking zone.
-		st.shoalCurve = pow(st.shoreProx, 2.2);
+		st.shoalCurve = pow(max(st.shoreProx, 0.0), 2.2);
 		st.shoreBandMask = smoothstep(0.0, 1.8, st.rawShoreDistM) * (1.0 - smoothstep(st.coastDistM * 0.48, st.coastDistM, st.shoreDistM));
 
 		// 2. WKB shallow-water phase compression (c = sqrt(g*h) -> wavelengths visibly compress & decelerate as
@@ -154,6 +176,9 @@ namespace WaterShoreline
 		const float waveSpeed1 = lerp(0.11, 0.22, st.stormT);
 		const float phaseWander = ((distCloudA - 0.5) * 0.44 + (distCloudB - 0.5) * 0.28);
 		st.uPhase = frac(wkbGrad * waveCount1 - t * waveSpeed1 + phaseWander);
+		// Analytic metric phase gradient d(uPhase)/d(s_offshore) in cycles/m for 1:1 DS height <-> PS metric slope.
+		st.du1DsOffshore = -1.28 * pow(max(cnoidalGrad, 1e-4), 0.28) * waveCount1 /
+		                   max(st.coastDistM * max(distortFactor, 0.70), 1.0);
 
 		// Secondary detuned shoreward swell (incommensurate 0.69x wavenumber / 0.73x frequency): interferes
 		// constructively into surging sets and destructively into gentler/asymmetric crests, never repeating.
@@ -197,21 +222,19 @@ namespace WaterShoreline
 		if (!st.active)
 			return 0.0;
 
-		const float distFade = 1.0 - smoothstep(105.0, 165.0, a_distM);
-		const float common = st.groupEnv * st.exposure * distFade;
+		float ampZ, ampXY, maxSafeZ, common;
+		ComputeCnoidalAmplitudes(st, a_localDepthM, a_distM, ampZ, ampXY, maxSafeZ, common);
 		if (common * st.shoreBandMask <= 1e-3)
 			return 0.0;
 
-		// 1. Vertical dual-harmonic Cnoidal crest lift (T_CnoidalWaveProfile, slice 0) with safe shallow-beach taper.
+		// 1. Vertical dual-harmonic Cnoidal crest lift (T_CnoidalWaveProfile, slice 0) using shared amplitude contract.
 		const float prof1 = WaterCnoidalLut.SampleLevel(a_wrapSampler, float3(st.uPhase, st.lutV, 0.0), 0.0);
 		const float prof2 = WaterCnoidalLut.SampleLevel(a_wrapSampler, float3(st.uPhase2, saturate(st.lutV + 0.25), 0.0), 0.0);
 		const float heightSigned = ((prof1 * 2.0 - 1.0) * 0.78 + (prof2 * 2.0 - 1.0) * 0.28) * st.shoreBandMask;
-		const float depthSafeZ = smoothstep(0.28, 1.05, a_localDepthM);
-		const float ampZ = lerp(0.10, 0.60, st.stormT) * (0.42 + 0.90 * st.shoalCurve) * common * depthSafeZ;
 		float dispZ = heightSigned * ampZ;
 
 		// 2. Beach swash runup surge (MF_EasyWater_Coastline:101-103, UprushPhaseFrac = 0.32):
-		//    gentle uprush/backwash pulse modulated by dual-harmonic phase & wave-set envelope in 0.22..1.5 m shallows.
+		//    gentle uprush/backwash pulse modulated by dual-harmonic phase & wave-set envelope in 0.18..1.75 m shallows.
 		const float runupPhase1 = 1.0 - frac(st.uPhase - 0.20);
 		const float runupPulse1 = min(smoothstep(0.0, 0.32, runupPhase1), 1.0 - smoothstep(0.32, 1.0, runupPhase1));
 		const float runupPhase2 = 1.0 - frac(st.uPhase2 - 0.20);
@@ -221,7 +244,6 @@ namespace WaterShoreline
 		dispZ += runupPulse * runupBand * lerp(0.02, 0.13, st.stormT) * common;
 
 		// Cap vertical surf displacement strictly below McCowan breaking depth to avoid beach terrain poke-through.
-		const float maxSafeZ = a_localDepthM * 0.40;
 		dispZ = clamp(dispZ, -maxSafeZ * 0.45, maxSafeZ);
 
 		// 3. 3D Horizontal shoreward wave curling (T_CnoidalHorizontal, slice 1, MF_EasyWater_Coastline:93-96):
@@ -229,15 +251,13 @@ namespace WaterShoreline
 		const float horiz1 = WaterCnoidalLut.SampleLevel(a_wrapSampler, float3(st.uPhase, st.lutV, 1.0), 0.0);
 		const float horiz2 = WaterCnoidalLut.SampleLevel(a_wrapSampler, float3(st.uPhase2, saturate(st.lutV + 0.25), 1.0), 0.0);
 		const float horizSigned = ((horiz1 * 2.0 - 1.0) * 0.78 + (horiz2 * 2.0 - 1.0) * 0.28) * st.shoreBandMask;
-		const float sharpenMask = smoothstep(st.coastDistM * 0.85, 2.5, st.shoreDistM);
-		const float depthSafeXY = smoothstep(0.42, 1.35, a_localDepthM);
-		const float ampXY = min(lerp(0.10, 0.72, st.stormT) * sharpenMask * common * depthSafeXY, 0.76);
 		const float2 dispXY = st.shorewardDir * (horizSigned * ampXY);
 
 		return float3(dispXY, dispZ);
 	}
 
-	// Pixel Shader synchronized dual-harmonic asymmetric Cnoidal wave slope + non-repeating lacy breaking surf foam.
+	// Pixel Shader synchronized dual-harmonic asymmetric Cnoidal metric slope + non-repeating lacy breaking surf foam.
+	// Uses the exact same world LAND depth (a_waveDepthM), depth gate, distance fade, and height amplitudes as DS_Main.
 	SurfEval EvaluateSurface(
 		SamplerState a_wrapSampler,
 		float4 a_hydro,
@@ -245,16 +265,16 @@ namespace WaterShoreline
 		float2 a_posAdjustUnits,
 		float a_distM,
 		float a_oceanMask,
-		float a_vertDepthM,
+		float a_waveDepthM,
+		float a_contactDepthM,
 		bool a_isInterior,
 		bool a_needFoam = true)
 	{
 		SurfEval res;
 		res.slopeXY = 0.0;
 		res.breakingFoam = 0.0;
-		res.coastFftMask = 0.0;
 
-		if (a_isInterior || a_oceanMask <= 0.01 || a_hydro.r >= 66.5 || a_distM > 195.0 || a_vertDepthM <= 0.02)
+		if (a_isInterior || a_oceanMask <= 0.01 || a_hydro.r >= 66.5 || a_distM > 195.0 || max(a_waveDepthM, a_contactDepthM) <= 0.02)
 			return res;
 
 		const float2 worldM = (a_relWorldUnits + a_posAdjustUnits) * WaterWaves::kUnitsToMeters;
@@ -262,44 +282,53 @@ namespace WaterShoreline
 		if (!st.active)
 			return res;
 
-		const float distFade = 1.0 - smoothstep(115.0, 185.0, a_distM);
-		const float gate = a_oceanMask * distFade;
-		const float common = st.groupEnv * st.exposure * gate;
 		const float t = SharedData::Timer;
 
-		// 1. Asymmetric shoreward-steepening dual-harmonic Cnoidal wave normal (matches DS_Main 1:1):
-		//    since cnoidalGrad increases shoreward, (pMinus - pPlus) tilts the steep breaking face toward the beach.
-		const float pPlus1 = WaterCnoidalLut.SampleLevel(a_wrapSampler, float3(frac(st.uPhase + 0.045), st.lutV, 0.0), 0.0);
-		const float pMinus1 = WaterCnoidalLut.SampleLevel(a_wrapSampler, float3(frac(st.uPhase - 0.045), st.lutV, 0.0), 0.0);
-		const float hPlus1 = WaterCnoidalLut.SampleLevel(a_wrapSampler, float3(frac(st.uPhase + 0.045), st.lutV, 1.0), 0.0);
-		const float hMinus1 = WaterCnoidalLut.SampleLevel(a_wrapSampler, float3(frac(st.uPhase - 0.045), st.lutV, 1.0), 0.0);
-		const float slope1 = ((pMinus1 - pPlus1) * st.shoreBandMask) / max(1.0 + (hPlus1 - hMinus1) * st.shoreBandMask * 1.25, 0.25);
+		// 1. Metric finite-difference derivative of the shared DS Cnoidal displacement function (P1-7):
+		//    dZ/ds_offshore = (dZ/du * du/ds_offshore) / max(1 - dHoriz/du * du/ds_offshore, 0.28).
+		const float du = 0.045;
+		const float invTwoDu = 1.0 / (2.0 * du);
+		const float pPlus1 = WaterCnoidalLut.SampleLevel(a_wrapSampler, float3(frac(st.uPhase + du), st.lutV, 0.0), 0.0);
+		const float pMinus1 = WaterCnoidalLut.SampleLevel(a_wrapSampler, float3(frac(st.uPhase - du), st.lutV, 0.0), 0.0);
+		const float hPlus1 = WaterCnoidalLut.SampleLevel(a_wrapSampler, float3(frac(st.uPhase + du), st.lutV, 1.0), 0.0);
+		const float hMinus1 = WaterCnoidalLut.SampleLevel(a_wrapSampler, float3(frac(st.uPhase - du), st.lutV, 1.0), 0.0);
 
 		const float lutV2 = saturate(st.lutV + 0.25);
-		const float pPlus2 = WaterCnoidalLut.SampleLevel(a_wrapSampler, float3(frac(st.uPhase2 + 0.045), lutV2, 0.0), 0.0);
-		const float pMinus2 = WaterCnoidalLut.SampleLevel(a_wrapSampler, float3(frac(st.uPhase2 - 0.045), lutV2, 0.0), 0.0);
-		const float slope2 = (pMinus2 - pPlus2) * st.shoreBandMask;
+		const float pPlus2 = WaterCnoidalLut.SampleLevel(a_wrapSampler, float3(frac(st.uPhase2 + du), lutV2, 0.0), 0.0);
+		const float pMinus2 = WaterCnoidalLut.SampleLevel(a_wrapSampler, float3(frac(st.uPhase2 - du), lutV2, 0.0), 0.0);
 
-		const float slopeRaw = slope1 * 0.78 + slope2 * 0.24;
-		const float depthSlopeFade = smoothstep(0.05, 0.42, a_vertDepthM);
-		const float slopeAmp = lerp(0.24, 0.92, st.stormT) * (0.45 + 0.80 * st.shoalCurve) * common * depthSlopeFade;
-		res.slopeXY = st.offshoreN * clamp(slopeRaw * slopeAmp, -0.68, 0.68);
+		float ampZ, ampXY, maxSafeZ, dispCommon;
+		ComputeCnoidalAmplitudes(st, a_waveDepthM, a_distM, ampZ, ampXY, maxSafeZ, dispCommon);
+		if (ampZ > 1e-4 && st.shoreBandMask > 1e-4) {
+			const float dzDu1 = ((pPlus1 - pMinus1) * 2.0 * invTwoDu) * 0.78 * st.shoreBandMask * ampZ;
+			const float dHorizDu1 = ((hPlus1 - hMinus1) * 2.0 * invTwoDu) * 0.78 * st.shoreBandMask * ampXY;
+			const float dzDs1 = dzDu1 * st.du1DsOffshore;
+			const float dxDs1 = max(1.0 - dHorizDu1 * st.du1DsOffshore, 0.28);
+
+			const float dzDu2 = ((pPlus2 - pMinus2) * 2.0 * invTwoDu) * 0.28 * st.shoreBandMask * ampZ;
+			const float dzDs2 = dzDu2 * (st.du1DsOffshore * 0.69);
+
+			const float metricSlopeOffshore = (dzDs1 / dxDs1 + dzDs2) * a_oceanMask;
+			res.slopeXY = st.offshoreN * clamp(metricSlopeOffshore, -0.68, 0.68);
+		}
 		if (!a_needFoam)
 			return res;
 
 		// 2. Non-repeating UE 5.7 MF_EasyWater_Coastline breaking crest + trailing swash foam:
 		//    reuses midpoint of +/-0.045 Cnoidal LUT taps (saving 2 LUT fetches/px) and continuous dual-scale advection.
+		const float foamDistFade = 1.0 - smoothstep(115.0, 185.0, a_distM);
+		const float foamCommon = st.groupEnv * st.exposure * a_oceanMask * foamDistFade;
 		const float prof1 = 0.5 * (pPlus1 + pMinus1);
 		const float prof2 = 0.5 * (pPlus2 + pMinus2);
 		const float profComb = saturate(prof1 * 0.80 + prof2 * 0.26);
 		const float heightSigned = (profComb * 2.0 - 1.0) * st.shoreBandMask;
 
 		const float wakePhase1 = frac(st.uPhase + 0.85);
-		const float leadingFeather1 = smoothstep(0.992, 0.88, wakePhase1);
+		const float leadingFeather1 = 1.0 - smoothstep(0.88, 0.992, wakePhase1);
 		const float wakeFoam1 = leadingFeather1 * (1.0 - smoothstep(0.0, 0.72, 1.0 - wakePhase1));
 
 		const float wakePhase2 = frac(st.uPhase2 + 0.85);
-		const float leadingFeather2 = smoothstep(0.992, 0.88, wakePhase2);
+		const float leadingFeather2 = 1.0 - smoothstep(0.88, 0.992, wakePhase2);
 		const float wakeFoam2 = leadingFeather2 * (1.0 - smoothstep(0.0, 0.68, 1.0 - wakePhase2));
 
 		// Blend primary & secondary breaking trails so constructive sets produce rich swash trails while
@@ -321,18 +350,15 @@ namespace WaterShoreline
 			perlinDetail = smoothstep(0.14, 1.26, pFine * 0.64 + pMid * 0.56);
 		}
 
-		// Suppress breaking surf inside flat < 8 cm stagnant beach puddles (eliminates "snow in puddles").
-		const float swashDepthGate = smoothstep(0.04, 0.18, a_vertDepthM);
+		// Suppress breaking surf inside flat < 8 cm stagnant beach puddles using optical contact depth.
+		const float swashDepthGate = smoothstep(0.04, 0.18, a_contactDepthM);
 		// CoastwaveFoamThreshold: outer shoaling rollers stay glassy emerald-blue while breaking white foam forms
 		// strictly in the inner plunge/swash belt (< 18 m) where offshore FFT whitecaps have already subsided to 0.
 		const float foamProx = pow(st.shoreProx, lerp(2.05, 1.38, st.stormT));
 		const float trailCore = foamProx * smoothstep(1.0 - foamProx, 1.0, wakeFoam * perlinDetail * 1.30) * waveFace;
 		const float plungeLip = smoothstep(0.60, 0.90, profComb) * pow(st.shoreProx, 1.95) * smoothstep(0.20, 0.76, perlinDetail);
-		res.breakingFoam = saturate(max(trailCore, plungeLip * 0.88) * swashDepthGate * common * lerp(0.42, 1.32, smoothstep(0.05, 0.95, st.stormT)));
+		res.breakingFoam = saturate(max(trailCore, plungeLip * 0.88) * swashDepthGate * foamCommon * lerp(0.42, 1.32, smoothstep(0.05, 0.95, st.stormT)));
 
-		// Coastal surf foam inside the active Cnoidal beach zone comes strictly from shore-aligned Cnoidal
-		// breakingFoam + lacy swash (zero cross-directional wind FFT f0.y overlay).
-		res.coastFftMask = 0.0;
 		return res;
 	}
 }

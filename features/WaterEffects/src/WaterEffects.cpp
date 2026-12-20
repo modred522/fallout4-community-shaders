@@ -59,8 +59,6 @@ namespace cs::features
 	{
 		auto* L = cs::log::Get("cs.feature.watereffects");
 
-		constexpr const wchar_t* kCausticsPath =
-			L"Data\\Shaders\\WaterEffects\\watercaustics.dds";
 		constexpr const wchar_t* kWaveCsPath =
 			L"Data\\Shaders\\FO4\\WaterEffects\\WaterWaveCS.hlsl";
 		constexpr const wchar_t* kHydroCsPath =
@@ -69,14 +67,8 @@ namespace cs::features
 			L"Data\\Shaders\\Water.hlsl";
 		constexpr UINT kHydroResolution = 256u;
 		constexpr float kUnitsToMeters = 1.0f / 70.0f;
-
-		struct alignas(16) WaterHydroCBData
-		{
-			std::uint32_t gridSize;
-			std::uint32_t jfaStep;
-			float texelMeters;
-			float pad0;
-		};
+		// Must match WaterWaveCS.hlsl kWavePeriodSec (Tessendorf 2001 exact frequency quantization period).
+		constexpr double kWavePeriodSec = 2000.0;
 
 		float SampleLoadedLandWorldZ(const RE::TESObjectLAND::LoadedLandData& a_land, float a_u, float a_v) noexcept
 		{
@@ -160,15 +152,6 @@ namespace cs::features
 		constexpr UINT kWaveResolution = 512u;
 		constexpr UINT kWaveCascades = 2u;
 		constexpr UINT kSubPatchInstances = 4u;  // 2x2 exact binary barycentric sub-patch subdivision (58.5 m -> 29.25 m / 64 = 0.457 m)
-
-		struct alignas(16) WaterWaveCBData
-		{
-			float windAndTime[4];
-			float domainLengthsAndChop[4];
-			float cascadeKMinAndDepth[4];
-			float cascadeKMaxAndNormalStrength[4];
-			float foamParams[4];
-		};
 
 		ID3D11Device* GetDevice() noexcept
 		{
@@ -280,7 +263,7 @@ namespace cs::features
 					return WaterEffects::GetSingleton()->ShouldSuppressVanillaShoreWave(a_call.property, a_call.geometry);
 				},
 				cs::engine::HookPriority::Default)) {
-			L->info("WaterEffects: registered vanilla shoreline wave/foam suppression filter (active when ShorelineWaves or WaterFoam is enabled).");
+			L->info("WaterEffects: registered vanilla shoreline wave/foam suppression filter (active only when 3D ShorelineWaves, Cnoidal LUT, and open-sea HydroMap are ready).");
 		} else {
 			L->warn("WaterEffects: failed to register vanilla shoreline wave/foam suppression filter.");
 		}
@@ -298,54 +281,13 @@ namespace cs::features
 		std::string& a_error)
 	{
 		a_error.clear();
-		_causticsTexture = nullptr;
 		if (!a_device) {
 			a_error = "no D3D11 device";
 			return false;
 		}
 
-		DirectX::ScratchImage loaded;
-		DirectX::TexMetadata metadata{};
-		const auto loadResult = DirectX::LoadFromDDSFile(
-			kCausticsPath, DirectX::DDS_FLAGS_NONE, &metadata, loaded);
-		if (FAILED(loadResult)) {
-			a_error = std::format(
-				"could not read Data\\Shaders\\WaterEffects\\watercaustics.dds "
-				"(HRESULT 0x{:08X})",
-				static_cast<std::uint32_t>(loadResult));
-			return false;
-		}
-		if (metadata.dimension != DirectX::TEX_DIMENSION_TEXTURE2D || metadata.arraySize != 1) {
-			a_error = "watercaustics.dds is not a single 2D image";
-			return false;
-		}
-
-		const auto viewResult = DirectX::CreateShaderResourceView(
-			a_device,
-			loaded.GetImages(),
-			loaded.GetImageCount(),
-			metadata,
-			_causticsSrv.put());
-		if (FAILED(viewResult)) {
-			a_error = std::format(
-				"could not create the caustics shader resource view "
-				"(HRESULT 0x{:08X})",
-				static_cast<std::uint32_t>(viewResult));
-			return false;
-		}
-		winrt::com_ptr<ID3D11Resource> causticsResource;
-		_causticsSrv->GetResource(causticsResource.put());
-		if (!causticsResource ||
-			FAILED(causticsResource->QueryInterface(
-				IID_PPV_ARGS(_causticsTexture.put())))) {
-			a_error = "caustics shader resource view has no texture";
-			return false;
-		}
-		cs::render::annotation::SetName(
-			_causticsTexture.get(), "WaterEffects/Caustics.Texture");
-		cs::render::annotation::SetName(
-			_causticsSrv.get(), "WaterEffects/Caustics.SRV");
-
+		// Caustics texture comes solely from optional EasyWaterscape WaterCausticsEW.dds (loaded lazily in
+		// EnsureW3AssetResources); when absent, t65 binds nullptr so WaterEffectsConsumer falls back cleanly to 1.0 (P1-12).
 		D3D11_SAMPLER_DESC samplerDesc{};
 		samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
 		samplerDesc.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
@@ -379,15 +321,13 @@ namespace cs::features
 			error = "unknown failure";
 		}
 		if (!built) {
-			_causticsTexture = nullptr;
-			_causticsSrv = nullptr;
 			_causticsSampler = nullptr;
 			SetValidationDetail(error);
-			L->error("Water caustics resources failed: {}", error);
+			L->error("Water caustics sampler failed: {}", error);
 			return;
 		}
 		_resourcesReady.store(true, std::memory_order_release);
-		L->info("Water caustics texture and sampler ready.");
+		L->info("Water caustics sampler ready.");
 		try {
 			BuildDebugResources(a_device);
 			_debugResourcesReady.store(_debugPass.Ready() && _debugPS[0] && _debugPS[1], std::memory_order_release);
@@ -433,7 +373,7 @@ namespace cs::features
 		const float clear[4]{ 0, 0, 0, 1 };
 		a_context->ClearRenderTargetView(target, clear);
 		cs::render::BindSharedData(a_context, cs::engine::ShaderStage::kPixel);
-		auto* texture = (_causticsEWReady.load(std::memory_order_acquire) && _causticsEWSrv) ? _causticsEWSrv.get() : _causticsSrv.get();
+		auto* texture = (_causticsEWReady.load(std::memory_order_acquire) && _causticsEWSrv) ? _causticsEWSrv.get() : nullptr;
 		auto* sampler = _causticsSampler.get();
 		a_context->PSSetShaderResources(cs::render::kWaterCausticsSlot.first, 1, &texture);
 		a_context->PSSetSamplers(cs::render::kWaterCausticsSamplerSlot.first, 1, &sampler);
@@ -473,15 +413,24 @@ namespace cs::features
 
 	bool WaterEffects::CanBind() const noexcept
 	{
-		return _injectionsOperational.load(std::memory_order_acquire) && IsEnabled() && _resourcesReady.load(std::memory_order_acquire) && _causticsSrv && _causticsSampler;
+		return _injectionsOperational.load(std::memory_order_acquire) && IsEnabled() && _resourcesReady.load(std::memory_order_acquire) && _causticsSampler;
 	}
 
 	bool WaterEffects::ShouldSuppressVanillaShoreWave(
 		const RE::BSEffectShaderProperty* a_property,
 		const RE::BSGeometry* a_geometry) const noexcept
 	{
-		if (!CanBind() || (!_settings.shorelineWaves && !_settings.waterFoam))
+		// Only suppress vanilla 2D coastal wave/foam meshes when their 3D physical Cnoidal shoreline replacement
+		// is actually active and ready in an open-sea region (P1-10).
+		if (!CanBind() || !_settings.shorelineWaves ||
+			!_cnoidalLutReady.load(std::memory_order_acquire) ||
+			!_hydroReady.load(std::memory_order_acquire) ||
+			_hydroRegionalMaxFetch <= 0.05f) {
 			return false;
+		}
+
+		// Cache interned BSFixedString pointers per thread to avoid repeating substring scans on every effect draw (P2-14).
+		thread_local std::unordered_map<const char*, bool> s_matchCache;
 
 		auto matchNode = [this](const RE::NiAVObject* a_obj) noexcept -> bool {
 			if (!a_obj)
@@ -489,7 +438,16 @@ namespace cs::features
 			const char* rawName = a_obj->name.c_str();
 			if (!rawName || !*rawName)
 				return false;
-			if (!IsVanillaShoreWaveNodeName(rawName))
+			bool matched = false;
+			if (const auto it = s_matchCache.find(rawName); it != s_matchCache.end()) {
+				matched = it->second;
+			} else {
+				if (s_matchCache.size() > 4096u)
+					s_matchCache.clear();
+				matched = IsVanillaShoreWaveNodeName(rawName);
+				s_matchCache.emplace(rawName, matched);
+			}
+			if (!matched)
 				return false;
 			_vanillaShoreSuppressed.fetch_add(1u, std::memory_order_relaxed);
 			if (!_loggedVanillaShoreSuppress.exchange(true, std::memory_order_relaxed)) {
@@ -627,7 +585,7 @@ namespace cs::features
 		};
 
 		D3D11_BUFFER_DESC cbDesc{};
-		cbDesc.ByteWidth = sizeof(WaterWaveCBData);
+		cbDesc.ByteWidth = sizeof(we::WaterWaveCBData);
 		cbDesc.Usage = D3D11_USAGE_DYNAMIC;
 		cbDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 		cbDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -724,6 +682,9 @@ namespace cs::features
 			_foamTileReady.load(std::memory_order_acquire),
 			_cnoidalLutReady.load(std::memory_order_acquire),
 			_causticsEWReady.load(std::memory_order_acquire));
+		if (!_causticsEWReady.load(std::memory_order_acquire)) {
+			L->warn("WaterEffects: optional EasyWaterscape caustics asset missing (Data\\Shaders\\FO4\\WaterEffects\\Assets\\WaterCausticsEW.dds); caustics disabled cleanly until supplied (see README.md).");
+		}
 		return _foamTileReady.load(std::memory_order_acquire) ||
 		       _cnoidalLutReady.load(std::memory_order_acquire) ||
 		       _causticsEWReady.load(std::memory_order_acquire);
@@ -747,42 +708,39 @@ namespace cs::features
 		float targetRainImpact = 0.0f;
 
 		if (!moment.interior) {
-			// Stage W4A: Pure WeatherCore Layer 2 physical telemetry (zero weather IDs, zero NAC constants, zero raw TESWeather reads):
-			//   - 10 m mean wind (desc.windSpeed, 1.96..9.78 m/s across FO4/DLC/mod climates)
-			//   - Stable boundary-layer radiation/advection fog drag suppression (Large & Pond 1981; Stull Ch. 12)
-			//   - Baroclinic frontal cloud cover (desc.lowCoverage) & turbulent rad/dust fronts (desc.authoredSky)
-			//   - Convective precipitation squalls & watershed runoff saturation (dyn.rainIntensity, dyn.puddleWetness)
-			//   - Live boundary-layer wind gusts (dyn.gustFactor, Wieringa 1973 / WMO)
+			// Stage W4A: WeatherCore Layer 2 physical telemetry -> empirical marine sea-state & inland chop indices
+			// (estimates bridging WeatherCore's global land windSpeed [1.96..9.78 m/s] to open-ocean swell regimes;
+			// desc.authoredSky is strictly excluded as a non-physical rendering flag; full WaterCore marine-wind
+			// decoupling is deferred to the WaterCore phase).
 			const float rainActive = std::clamp(std::max(dyn.rainIntensity, dyn.rainRippleRate), 0.0f, 1.0f);
 			const float meanWind = std::max(desc.windSpeed, 0.0f);
 			const float windNorm = std::clamp((meanWind - 2.5f) / 7.0f, 0.0f, 1.0f);
 			const float dryFogCalm = std::clamp((desc.fogLayerExtinction * (1.0f - rainActive)) / 1.6f, 0.0f, 1.0f);
 			const float wetMistDamp = std::clamp((desc.fogLayerExtinction * rainActive) / 1.4f, 0.0f, 1.0f);
-			const float authoredStorm = std::clamp(desc.authoredSky, 0.0f, 1.0f);
 			const float overcastFront =
 				std::clamp((desc.lowCoverage - 0.30f) / 0.65f, 0.0f, 1.0f) *
-				(1.0f - dryFogCalm) * (1.0f - rainActive) * (1.0f - authoredStorm);
-			const float radStormTurb = authoredStorm * std::clamp((meanWind - 4.5f) / 3.5f, 0.0f, 1.0f);
+				(1.0f - dryFogCalm) * (1.0f - rainActive);
 			const float rainSquall = rainActive * (0.40f + 0.36f * windNorm) * (1.0f - 0.35f * wetMistDamp);
 			const float gust = std::clamp(dyn.gustFactor, 0.0f, 1.0f);
 			const float puddleRunoff = std::clamp(dyn.puddleWetness, 0.0f, 1.0f);
 
 			const float oceanBase = (0.27f + 0.19f * windNorm) * (1.0f - 0.82f * dryFogCalm);
-			targetOceanSea = std::clamp(oceanBase + 0.26f * overcastFront + rainSquall + 0.30f * radStormTurb, 0.04f, 1.0f);
+			targetOceanSea = std::clamp(oceanBase + 0.26f * overcastFront + rainSquall, 0.04f, 1.0f);
 			targetRiverChop = std::clamp(
 				(0.16f + 0.24f * windNorm + 0.30f * overcastFront + 0.44f * rainActive * (1.0f - 0.25f * wetMistDamp) +
-					0.28f * radStormTurb + 0.16f * gust) *
+					0.16f * gust) *
 					(1.0f - 0.86f * dryFogCalm),
 				0.02f, 1.0f);
 			targetRiverFlow = std::clamp(
-				0.98f - 0.18f * dryFogCalm + 0.12f * overcastFront + 0.34f * rainActive + 0.22f * puddleRunoff + 0.10f * radStormTurb,
+				0.98f - 0.18f * dryFogCalm + 0.12f * overcastFront + 0.34f * rainActive + 0.22f * puddleRunoff,
 				0.78f, 1.65f);
 			targetRainImpact = rainActive;
 		}
 
 		const auto* timer = RE::BSTimer::GetSingleton();
 		const float dt = (timer && !frameState.paused && !frameState.worldFrozen) ? std::clamp(timer->delta, 0.0f, 0.25f) : 0.0f;
-		const bool snap = !_weatherStateInitialized || frameState.HasReset(cs::render::kWorldAnchoredResets) || dt <= 0.0f;
+		// Snap only on first frame or world-anchored resets (never snap during pause / dt == 0, P2-5).
+		const bool snap = !_weatherStateInitialized || frameState.HasReset(cs::render::kWorldAnchoredResets);
 		if (snap) {
 			_oceanSeaState = targetOceanSea;
 			_riverWindChop = targetRiverChop;
@@ -792,13 +750,12 @@ namespace cs::features
 			if (frameState.HasReset(cs::render::kWorldAnchoredResets)) {
 				_waveFoamNeedsClear = true;
 			}
-		} else {
+		} else if (dt > 0.0f) {
 			auto damp = [dt](float a_cur, float a_target, float a_tauSec) noexcept {
 				const float alpha = 1.0f - std::exp(-dt / a_tauSec);
 				return a_cur + (a_target - a_cur) * alpha;
 			};
-			// Physical inertia time constants: ocean swell field (~2.5 s), inland wind gusts (~1.0 s),
-			// watershed river discharge (~3.0 s), active raindrop impact agitation (~0.35 s).
+			// Temporal smoothing time constants (estimates chosen for smooth interactive weather transitions).
 			_oceanSeaState = damp(_oceanSeaState, targetOceanSea, 2.5f);
 			_riverWindChop = damp(_riverWindChop, targetRiverChop, 1.0f);
 			_riverFlowScale = damp(_riverFlowScale, targetRiverFlow, 3.0f);
@@ -816,8 +773,10 @@ namespace cs::features
 		const std::uint32_t frameNum = cs::engine::GetFrameCount();
 		if (frameNum != _lastWaveFrame) {
 			_lastWaveFrame = frameNum;
+			const auto frameState = cs::render::GetFrameState();
 			const auto* timer = RE::BSTimer::GetSingleton();
-			const float dt = timer ? std::clamp(timer->delta, 0.0f, 0.1f) : 0.0f;
+			// Share identical pause / world-freeze clock gating with UpdateWeatherState (P2-5).
+			const float dt = (timer && !frameState.paused && !frameState.worldFrozen) ? std::clamp(timer->delta, 0.0f, 0.1f) : 0.0f;
 			_lastWaveDt = dt;
 			_waveTimeSec += static_cast<double>(dt);
 		} else {
@@ -826,11 +785,7 @@ namespace cs::features
 
 		const auto dyn = cs::weather::CurrentDynamicState();
 		const float rawWind = std::hypot(dyn.windVelX, dyn.windVelY);
-		// Stage W4A: Single unified Beaufort marine sea-state mapping (Python 512x512 spectral audit):
-		//   sea=0.05 (Fog/CalmLake)   -> U_fft=4.25 m/s, Hs=0.35 m, 0.00% whitecaps, 0.000% foldback
-		//   sea=0.35 (Clear/LargeSw)  -> U_fft=8.15 m/s, Hs=1.31 m, 5.93% whitecaps, 0.000% foldback
-		//   sea=0.66 (Overcast/Rough) -> U_fft=12.18 m/s, Hs=2.00 m, 12.6% whitecaps, 0.001% foldback
-		//   sea=0.98 (StormySea)      -> U_fft=16.34 m/s, Hs=2.69 m, 17.6% whitecaps, 0.076% foldback
+		// Empirical sea-state -> effective marine wind speed (estimate matching signed-off W4A CalmLake -> StormySea swells).
 		const float sea = std::clamp(_oceanSeaState, 0.0f, 1.0f);
 		const float windSpeed = 3.6f + 13.0f * sea;
 		const float windDirX = rawWind > 1e-3f ? (dyn.windVelX / rawWind) : 0.8660254f;
@@ -844,16 +799,14 @@ namespace cs::features
 			_lastWaveWindDirY = windDirY;
 		}
 
-		// Stage W3A + W4A: Calibrated to UE 5.7 EasyWaterscape 512x512 single-patch CalmLake -> LargeSwells -> StormySea:
-		//   Slice 0 = 64.0 m full-spectrum coupled ocean (0.125 m/texel, k = 0.0001..14.5 rad/m -> ~25,000 coupled Fourier modes)
-		//   Slice 1 = 11.3 m coprime micro-glitter & inland river FlowMap cascade (0.022 m/texel, k = 2.6..85.0 rad/m)
+		// Stage W3A + W4A: 2-slice 512x512 FFT (Slice 0 = 64.0 m ocean, Slice 1 = 11.3 m glitter/river).
 		const float chop = InterpSeaState4(sea, 0.80f, 1.15f, 1.21f, 1.26f);
 		const float normalStrength = std::lerp(0.76f, 1.08f, sea);
-		WaterWaveCBData cbData{};
+		we::WaterWaveCBData cbData{};
 		cbData.windAndTime[0] = windSpeed;
 		cbData.windAndTime[1] = windDirX;
 		cbData.windAndTime[2] = windDirY;
-		cbData.windAndTime[3] = static_cast<float>(std::fmod(_waveTimeSec, 10000.0));
+		cbData.windAndTime[3] = static_cast<float>(std::fmod(_waveTimeSec, kWavePeriodSec));
 		cbData.domainLengthsAndChop[0] = 64.0f;
 		cbData.domainLengthsAndChop[1] = 11.3f;
 		cbData.domainLengthsAndChop[2] = sea;
@@ -866,11 +819,11 @@ namespace cs::features
 		cbData.cascadeKMaxAndNormalStrength[1] = 85.0f;
 		cbData.cascadeKMaxAndNormalStrength[2] = 0.0f;
 		cbData.cascadeKMaxAndNormalStrength[3] = normalStrength;
-		// EasyWaterscape Presets (CalmLake -> GentleSea 0.95 -> StormySea 0.97): persistent whitecap decay.
+		// EasyWaterscape Presets (CalmLake -> GentleSea 0.95 -> StormySea 0.97): persistent open-ocean whitecap decay.
 		cbData.foamParams[0] = _lastWaveDt;
 		cbData.foamParams[1] = sea;
 		cbData.foamParams[2] = std::lerp(0.938f, 0.976f, sea);
-		cbData.foamParams[3] = std::lerp(0.960f, 0.988f, sea);
+		cbData.foamParams[3] = 0.0f;
 
 		D3D11_MAPPED_SUBRESOURCE mapped{};
 		if (FAILED(a_context->Map(_waveCB.get(), 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped)))
@@ -1028,7 +981,7 @@ namespace cs::features
 			return true;
 
 		D3D11_BUFFER_DESC cbDesc{};
-		cbDesc.ByteWidth = sizeof(WaterHydroCBData);
+		cbDesc.ByteWidth = sizeof(we::WaterHydroCBData);
 		cbDesc.Usage = D3D11_USAGE_DYNAMIC;
 		cbDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 		cbDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -1123,44 +1076,11 @@ namespace cs::features
 		}
 
 		// Steady-state 0.00 ms/frame fast exit when grid center, worldspace, and loaded LAND set are unchanged.
+		// Runs on the main render thread inside Prepass() synchronously with FO4's loaded TES gridCells.
 		if (!_hydroForceRebuild && _hydroReady.load(std::memory_order_acquire) &&
 			gridX == _hydroLastGridX && gridY == _hydroLastGridY &&
 			worldId == _hydroLastWorldId && landMask == _hydroLastLandMask) {
 			return;
-		}
-
-		// One-time runtime mathematical verification of TESObjectLAND::LoadedLandData quadrant layout.
-		static bool s_verifiedLandLayout = false;
-		if (!s_verifiedLandLayout) {
-			for (int ty = 0; ty < 4 && !s_verifiedLandLayout; ++ty) {
-				for (int tx = 0; tx < 4 && !s_verifiedLandLayout; ++tx) {
-					const auto* c00 = cells5x5[static_cast<std::size_t>(tx + ty * 5)];
-					const auto* c10 = cells5x5[static_cast<std::size_t>((tx + 1) + ty * 5)];
-					const auto* c01 = cells5x5[static_cast<std::size_t>(tx + (ty + 1) * 5)];
-					const auto* l00 = (c00 && c00->cellLand) ? c00->cellLand->loadedData : nullptr;
-					const auto* l10 = (c10 && c10->cellLand) ? c10->cellLand->loadedData : nullptr;
-					const auto* l01 = (c01 && c01->cellLand) ? c01->cellLand->loadedData : nullptr;
-					if (!l00 || !l10 || !l01)
-						continue;
-					if (l00->heightExtends.y - l00->heightExtends.x < 10.0f)
-						continue;
-					float quadErr = 0.0f;
-					for (int k = 0; k < 17; ++k) {
-						quadErr = std::max(quadErr, std::fabs(l00->heights[0 * 289 + k * 17 + 16] - l00->heights[1 * 289 + k * 17 + 0]));
-						quadErr = std::max(quadErr, std::fabs(l00->heights[0 * 289 + 16 * 17 + k] - l00->heights[2 * 289 + 0 * 17 + k]));
-					}
-					float eastErr = 0.0f;
-					float northErr = 0.0f;
-					for (int k = 0; k <= 32; ++k) {
-						const float t = static_cast<float>(k) / 32.0f;
-						eastErr = std::max(eastErr, std::fabs(SampleLoadedLandWorldZ(*l00, 1.0f, t) - SampleLoadedLandWorldZ(*l10, 0.0f, t)));
-						northErr = std::max(northErr, std::fabs(SampleLoadedLandWorldZ(*l00, t, 1.0f) - SampleLoadedLandWorldZ(*l01, t, 0.0f)));
-					}
-					s_verifiedLandLayout = true;
-					L->info("WaterHydroMap: verified TESObjectLAND layout on ({},{}) quadSeamErr={:.4f}, eastBorderErr={:.4f}, northBorderErr={:.4f}.",
-						gridX - 2 + tx, gridY - 2 + ty, quadErr, eastErr, northErr);
-				}
-			}
 		}
 
 		const auto worldGrid = _hydroCache.GetWorldGrid(tes->worldSpace);
@@ -1256,7 +1176,29 @@ namespace cs::features
 			}
 		};
 
+		// Hoist per-cell water height & LAND pointers out of the 65,536-texel loop (25 queries instead of 65,536, P2-14).
+		std::array<float, 25> cellWaterZ{};
+		std::array<bool, 25> cellHasValidWater{};
+		std::array<bool, 25> cellHasNoLand{};
+		std::array<const RE::TESObjectLAND::LoadedLandData*, 25> cellLandData{};
+		for (std::size_t idx = 0; idx < 25; ++idx) {
+			const auto* cell = cells5x5[idx];
+			if (!cell)
+				continue;
+			const float wz = cell->GetExteriorWaterHeight();
+			if (std::isfinite(wz) && wz > -1.0e6f && wz < 50000.0f) {
+				cellWaterZ[idx] = wz;
+				cellHasValidWater[idx] = true;
+				if (!cell->cellLand) {
+					cellHasNoLand[idx] = true;
+				} else {
+					cellLandData[idx] = cell->cellLand->loadedData;
+				}
+			}
+		}
+
 		// Pack 256x256 CPU input buffer: R=signedWaterDepthM, G=cellOpenSeaFetch, BA=macroDownstreamXY.
+		// Sentinel depths (-10 m dry/missing cell, +12 m deep ocean cell without LAND record) are conservative estimates.
 		static std::vector<float> s_cpuInput(static_cast<std::size_t>(kHydroResolution) * kHydroResolution * 4u);
 		const float invRes = 5.0f / static_cast<float>(kHydroResolution);
 		for (UINT py = 0; py < kHydroResolution; ++py) {
@@ -1268,19 +1210,14 @@ namespace cs::features
 				const int tx = std::clamp(static_cast<int>(std::floor(cx)), 0, 4);
 				const float localU = cx - static_cast<float>(tx);
 
-				const auto* cell = cells5x5[static_cast<std::size_t>(tx + ty * 5)];
+				const auto cellIdx = static_cast<std::size_t>(tx + ty * 5);
 				float signedDepthM = -10.0f;
-				if (cell) {
-					const float waterZ = cell->GetExteriorWaterHeight();
-					if (std::isfinite(waterZ) && waterZ > -1.0e6f && waterZ < 50000.0f) {
-						const auto* land = cell->cellLand;
-						if (!land) {
-							// Pure deep ocean cell with no LAND record -> deep submerged open water.
-							signedDepthM = 12.0f;
-						} else if (const auto* landData = land->loadedData) {
-							const float landZ = SampleLoadedLandWorldZ(*landData, localU, localV);
-							signedDepthM = (waterZ - landZ) * kUnitsToMeters;
-						}
+				if (cellHasValidWater[cellIdx]) {
+					if (cellHasNoLand[cellIdx]) {
+						signedDepthM = 12.0f;
+					} else if (const auto* landData = cellLandData[cellIdx]) {
+						const float landZ = SampleLoadedLandWorldZ(*landData, localU, localV);
+						signedDepthM = (cellWaterZ[cellIdx] - landZ) * kUnitsToMeters;
 					}
 				}
 
@@ -1301,15 +1238,17 @@ namespace cs::features
 		a_context->UpdateSubresource(
 			_hydroInput.texture.get(), 0u, nullptr, s_cpuInput.data(), kHydroResolution * 16u, 0u);
 
-		// Unbind PS/DS hydro SRVs cleanly before writing UAVs (zero D3D11 SRV/UAV hazards).
+		// Unbind PS/HS/DS hydro SRVs across all 3 slots (t113..t115) cleanly before writing UAVs (P2-2).
+		ID3D11ShaderResourceView* null3[3]{ nullptr, nullptr, nullptr };
 		ID3D11ShaderResourceView* null2[2]{ nullptr, nullptr };
-		a_context->PSSetShaderResources(cs::render::kWaterHydroSlot.first, 2u, null2);
-		a_context->DSSetShaderResources(cs::render::kWaterHydroSlot.first, 2u, null2);
+		a_context->PSSetShaderResources(cs::render::kWaterHydroSlot.first, cs::render::kWaterHydroSlot.count, null3);
+		a_context->HSSetShaderResources(cs::render::kWaterHydroSlot.first, cs::render::kWaterHydroSlot.count, null3);
+		a_context->DSSetShaderResources(cs::render::kWaterHydroSlot.first, cs::render::kWaterHydroSlot.count, null3);
 
 		auto updateCB = [&](std::uint32_t a_jfaStep) {
 			D3D11_MAPPED_SUBRESOURCE mapped{};
 			if (SUCCEEDED(a_context->Map(_hydroCB.get(), 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped))) {
-				WaterHydroCBData cb{};
+				we::WaterHydroCBData cb{};
 				cb.gridSize = kHydroResolution;
 				cb.jfaStep = a_jfaStep;
 				cb.texelMeters = (5.0f * 4096.0f * kUnitsToMeters) / static_cast<float>(kHydroResolution);
@@ -1444,7 +1383,7 @@ namespace cs::features
 				UpdateHydroMap(context);
 			}
 			const bool useEwCaustics = active && _causticsEWReady.load(std::memory_order_acquire) && _causticsEWSrv;
-			auto* causticsSrv = active ? (useEwCaustics ? _causticsEWSrv.get() : _causticsSrv.get()) : nullptr;
+			auto* causticsSrv = useEwCaustics ? _causticsEWSrv.get() : nullptr;
 			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterCausticsSlot.first, 1, &causticsSrv);
 
 			const bool wavesLive = needWaves && _waveResourcesReady.load(std::memory_order_acquire);
@@ -1472,12 +1411,14 @@ namespace cs::features
 			};
 			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterFoamSlot.first, 3, foamSrvs);
 
-			const bool hydroLive = active && _hydroReady.load(std::memory_order_acquire) && _hydroMap.srv && _hydroFlow[_hydroFlowIndex].srv;
-			ID3D11ShaderResourceView* hydroSrvs[2]{
+			const bool hydroLive = active && _hydroReady.load(std::memory_order_acquire) &&
+			                       _hydroMap.srv && _hydroFlow[_hydroFlowIndex].srv && _hydroInput.srv;
+			ID3D11ShaderResourceView* hydroSrvs[3]{
 				hydroLive ? _hydroMap.srv.get() : nullptr,
-				hydroLive ? _hydroFlow[_hydroFlowIndex].srv.get() : nullptr
+				hydroLive ? _hydroFlow[_hydroFlowIndex].srv.get() : nullptr,
+				hydroLive ? _hydroInput.srv.get() : nullptr
 			};
-			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterHydroSlot.first, 2, hydroSrvs);
+			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterHydroSlot.first, cs::render::kWaterHydroSlot.count, hydroSrvs);
 		}
 	}
 
@@ -1732,13 +1673,16 @@ namespace cs::features
 			!vertexDefines->contains("SPECULAR") &&
 			!vertexDefines->contains("INTERIOR") &&
 			!vertexDefines->contains("VERTEX_ALPHA_DEPTH");
-		if (isSelfDepthPass) {
-			BindWaterSelfDepth(a_context, isSslrRayPass);
-		}
-
 		// Skip far LOD meshes, fog overlay, interior pools, and vertex-alpha shallow puddles.
-		if (vertexDefines->contains("LOD") || vertexDefines->contains("FOG") ||
-			vertexDefines->contains("INTERIOR") || vertexDefines->contains("VERTEX_ALPHA_DEPTH")) {
+		if (vertexDefines->contains("FOG") || vertexDefines->contains("INTERIOR") || vertexDefines->contains("VERTEX_ALPHA_DEPTH")) {
+			return;
+		}
+		if (vertexDefines->contains("LOD")) {
+			// LOD water intentionally shares the private writable Z-buffer with nearby tessellated water
+			// (explicit isolated branch so compile/bind failures below never leak self-depth state, P2-1).
+			if (isSelfDepthPass) {
+				BindWaterSelfDepth(a_context, isSslrRayPass);
+			}
 			return;
 		}
 
@@ -1792,7 +1736,7 @@ namespace cs::features
 			const auto dsBlob = cs::util::CompileShaderToBlob(kWaterShaderPath, dsDefs, "ds_5_0", "DS_Main", &dsError);
 			if (!vsBlob || !hs0Blob || !hs1Blob || !dsBlob) {
 				L->warn(
-					"WaterEffects: 4x4 sub-patch tessellation compile failed for Water VS 0x{:08X}: VS='{}' HS0='{}' HS1='{}' DS='{}'",
+					"WaterEffects: 2x2 sub-patch tessellation compile failed for Water VS 0x{:08X}: VS='{}' HS0='{}' HS1='{}' DS='{}'",
 					vertexId, vsError, hs0Error, hs1Error, dsError);
 				entry.failed = true;
 				return;
@@ -1825,7 +1769,7 @@ namespace cs::features
 			cs::render::annotation::SetName(entry.hullFirst.get(), std::format("WaterEffects/TessSub0_{:08X}.HS", vertexId));
 			cs::render::annotation::SetName(entry.hullRest.get(), std::format("WaterEffects/TessSub1_{:08X}.HS", vertexId));
 			cs::render::annotation::SetName(entry.domain.get(), std::format("WaterEffects/Tess_{:08X}.DS", vertexId));
-			L->info("WaterEffects: compiled 4x4 sub-patch hardware tessellation VS/HS/DS for Water VS 0x{:08X}.", vertexId);
+			L->info("WaterEffects: compiled 2x2 sub-patch hardware tessellation VS/HS/DS for Water VS 0x{:08X}.", vertexId);
 		}
 
 		if (entry.failed || !entry.subPatchVertex || !entry.hullFirst || !entry.hullRest || !entry.domain)
@@ -1840,6 +1784,10 @@ namespace cs::features
 				entry.hullRest.get(),
 				kSubPatchInstances)) {
 			return;
+		}
+		// Bind private writable Z-buffer and TwoSided RS strictly as an atomic group AFTER tessellation succeeds (P2-1).
+		if (isSelfDepthPass) {
+			BindWaterSelfDepth(a_context, isSslrRayPass);
 		}
 		BindWaterNoCull(a_context);
 
@@ -1866,19 +1814,21 @@ namespace cs::features
 		ID3D11ShaderResourceView* windNoiseSrv = _surfaceAssetsReady.load(std::memory_order_acquire) ? _windNoiseSrv.get() : nullptr;
 		ID3D11ShaderResourceView* cnoidalSrv = (_settings.shorelineWaves && _cnoidalLutReady.load(std::memory_order_acquire)) ? _cnoidalLutSrv.get() : nullptr;
 		const bool hydroLive = _hydroReady.load(std::memory_order_acquire) && _hydroMap.srv && _hydroInput.srv;
-		ID3D11ShaderResourceView* hydroSrvs[2]{
+		// Bind WaterHydroMap at t113 and dedicated WaterHydroInput (LAND signed depth) at t115; leave t114 (WaterFlowMap) null in DS (P2-2).
+		ID3D11ShaderResourceView* dsHydroSrvs[3]{
 			hydroLive ? _hydroMap.srv.get() : nullptr,
+			nullptr,
 			hydroLive ? _hydroInput.srv.get() : nullptr
 		};
 		ID3D11SamplerState* dsSamplers[2]{ _causticsSampler.get(), cs::render::GetLinearClampSampler() };
-		a_context->HSSetShaderResources(cs::render::kWaterHydroSlot.first, 1u, &hydroSrvs[0]);
+		a_context->HSSetShaderResources(cs::render::kWaterHydroSlot.first, 1u, &dsHydroSrvs[0]);
 		a_context->HSSetSamplers(1u, 1u, &dsSamplers[1]);
 		a_context->DSSetShaderResources(cs::render::kCanonicalDepthSlot, 1u, &depthSrv);
 		a_context->DSSetShaderResources(cs::render::kWaterWaveSlot.first, 1u, &dispSrv);
 		a_context->DSSetShaderResources(cs::render::kWaterSurfaceAssetsSlot.first + 1u, 1u, &voronoiSrv);
 		a_context->DSSetShaderResources(cs::render::kWaterSurfaceAssetsSlot.first + 3u, 1u, &windNoiseSrv);
 		a_context->DSSetShaderResources(cs::render::kWaterFoamSlot.first + 2u, 1u, &cnoidalSrv);
-		a_context->DSSetShaderResources(cs::render::kWaterHydroSlot.first, 2u, hydroSrvs);
+		a_context->DSSetShaderResources(cs::render::kWaterHydroSlot.first, cs::render::kWaterHydroSlot.count, dsHydroSrvs);
 		a_context->DSSetSamplers(0u, 2u, dsSamplers);
 	}
 
@@ -1887,9 +1837,6 @@ namespace cs::features
 		a_fo4.EnabledWaterEffects = _injectionsOperational.load(std::memory_order_acquire) ? 1u : 0u;
 		a_fo4.WaterNormalMipBias = a_fo4.EnabledWaterEffects ? _settings.normalMipBias : 0.0f;
 		std::uint32_t flags = 0u;
-		if (a_fo4.EnabledWaterEffects) {
-			flags |= we::kFlagPhysicalWater | we::kFlagPhysicalCaustics;
-		}
 		if (a_fo4.EnabledWaterEffects && _settings.dynamicWaves && _waveResourcesReady.load(std::memory_order_acquire)) {
 			flags |= we::kFlagDynamicWaves;
 		}
@@ -1914,9 +1861,6 @@ namespace cs::features
 		if (a_fo4.EnabledWaterEffects && _cnoidalLutReady.load(std::memory_order_acquire)) {
 			flags |= we::kFlagCnoidalLutReady;
 		}
-		if (a_fo4.EnabledWaterEffects && _causticsEWReady.load(std::memory_order_acquire)) {
-			flags |= we::kFlagCausticsEWReady;
-		}
 		const bool hydroReady = a_fo4.EnabledWaterEffects && _hydroReady.load(std::memory_order_acquire);
 		if (hydroReady) {
 			flags |= we::kFlagHydroMapReady;
@@ -1927,6 +1871,28 @@ namespace cs::features
 				1.0f / (5.0f * 4096.0f),
 				1.0f
 			};
+			// Derive the 5x5 camera-centered cell ocean mask strictly from WaterHydroCache (P1-4 single model).
+			if (const auto* tes = RE::TES::GetSingleton(); tes && !tes->interiorCell && tes->worldSpace) {
+				if (const auto worldGrid = _hydroCache.GetWorldGrid(tes->worldSpace)) {
+					std::int32_t camCellX = tes->currentGridX;
+					std::int32_t camCellY = tes->currentGridY;
+					if (const auto cam = cs::engine::GetCapturedWorldCameraRecord(cs::engine::GetFrameCount())) {
+						camCellX = static_cast<std::int32_t>(std::floor(cam->PosAdjust.x / 4096.0f));
+						camCellY = static_cast<std::int32_t>(std::floor(cam->PosAdjust.y / 4096.0f));
+					}
+					std::uint32_t hydroOceanMask = 0u;
+					for (std::int32_t dy = -2; dy <= 2; ++dy) {
+						for (std::int32_t dx = -2; dx <= 2; ++dx) {
+							we::HydroCellRecord rec{};
+							if (worldGrid->Lookup(camCellX + dx, camCellY + dy, rec) && rec.openSeaFetch > 0u) {
+								const auto tile = static_cast<std::uint32_t>((dx + 2) + (dy + 2) * 5);
+								hydroOceanMask |= (1u << tile);
+							}
+						}
+					}
+					a_fo4.WaterCellOceanMask = hydroOceanMask;
+				}
+			}
 		} else {
 			a_fo4.WaterHydroOriginAndExtent = { 0.0f, 0.0f, 0.0f, 0.0f };
 		}

@@ -153,7 +153,10 @@ namespace cs::features
 		std::filesystem::path _resolvedCaptureFolder;
 		std::string _resolvedCaptureFolderUtf8;
 		HMODULE _module = nullptr;
+		// Always negotiated via eRENDERDOC_API_Version_1_6_0 (or 1_7_0 when _apiSupports17 is true);
+		// callers must never touch 1.7-only trailing fields (SetObjectAnnotation / SetCommandAnnotation) unless _apiSupports17.
 		RENDERDOC_API_1_7_0* _api = nullptr;
+		bool _apiSupports17 = false;
 		bool _attemptedLoad = false;
 		std::atomic<std::uint32_t> _captureCount{ 0 };
 		renderdoc::CaptureService _captures;

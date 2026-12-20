@@ -6,6 +6,7 @@
 #include "../features/VanillaPBR/src/BlurMatchConstants.h"
 #include "../features/VanillaPBR/src/ShaderDefines.h"
 #include "../features/VolumetricShadows/src/ShaderDefines.h"
+#include "../features/WaterEffects/src/WaterEffectsConstants.h"
 #include "../features/WetnessEffects/src/WetnessEffectsConstants.h"
 #include "Render/DirectionalShadowLightData.h"
 #include "Render/ForwardDraw.h"
@@ -446,10 +447,10 @@ namespace
 		}
 		return {};
 	}
-	Microsoft::WRL::ComPtr<ID3D11ShaderReflection> Reflect(const std::filesystem::path& a_root, const std::filesystem::path& a_path, const std::vector<std::pair<const char*, const char*>>& a_defines, const char* a_profile, std::string& a_error, Microsoft::WRL::ComPtr<ID3DBlob>* a_blob = nullptr)
+	Microsoft::WRL::ComPtr<ID3D11ShaderReflection> Reflect(const std::filesystem::path& a_root, const std::filesystem::path& a_path, const std::vector<std::pair<const char*, const char*>>& a_defines, const char* a_profile, std::string& a_error, Microsoft::WRL::ComPtr<ID3DBlob>* a_blob = nullptr, const char* a_entry = "main")
 	{
 		Microsoft::WRL::ComPtr<ID3D11ShaderReflection> reflection;
-		if (auto blob = cs::shader_test::CompileToBlob(a_root / a_path, a_defines, a_profile, &a_error, a_root);
+		if (auto blob = cs::shader_test::CompileToBlob(a_root / a_path, a_defines, a_profile, &a_error, a_root, a_entry);
 			blob && SUCCEEDED(D3DReflect(blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(reflection.GetAddressOf())))) {
 			if (a_blob)
 				*a_blob = std::move(blob);
@@ -961,6 +962,88 @@ namespace
 			return "Water: SSRWaterTexture ABI slot mismatch";
 		return {};
 	}
+	std::string VerifyWaterEffectsABI(const std::filesystem::path& a_root)
+	{
+		using namespace cs::features::water_effects;
+		const ABIField waveFields[]{
+			ABI_AS(WaterWaveCBData, windAndTime, "WindAndTime"),
+			ABI_AS(WaterWaveCBData, domainLengthsAndChop, "DomainLengthsAndChop"),
+			ABI_AS(WaterWaveCBData, cascadeKMinAndDepth, "CascadeKMinAndDepth"),
+			ABI_AS(WaterWaveCBData, cascadeKMaxAndNormalStrength, "CascadeKMaxAndNormalStrength"),
+			ABI_AS(WaterWaveCBData, foamParams, "FoamParams")
+		};
+		if (auto error = CheckPassBuffer(a_root / "FO4/WaterEffects/WaterWaveCS.hlsl", a_root, "cs_5_0", "CS_InitSpectrum",
+				{}, "WaterWaveCB", 0, sizeof(WaterWaveCBData), waveFields);
+			!error.empty())
+			return "WaterWaveCS: " + error;
+
+		const ABIField hydroFields[]{
+			ABI_AS(WaterHydroCBData, gridSize, "gGridSize"),
+			ABI_AS(WaterHydroCBData, jfaStep, "gJfaStep"),
+			ABI_AS(WaterHydroCBData, texelMeters, "gTexelMeters"),
+			ABI_AS(WaterHydroCBData, pad0, "gPad0")
+		};
+		if (auto error = CheckPassBuffer(a_root / "FO4/WaterEffects/WaterHydroCS.hlsl", a_root, "cs_5_0", "main",
+				{ { "CS_HYDRO_JFA", "1" } }, "HydroParams", 0, sizeof(WaterHydroCBData), hydroFields);
+			!error.empty())
+			return "WaterHydroCS: " + error;
+
+		std::string error;
+		const auto waterPs = Reflect(a_root, "Water.hlsl",
+			{ { "FO4CS_SUBSTRATE", "1" }, { "BSWATER_PIXEL_SHADER", "1" }, { "PSHADER", "1" },
+				{ "WATER", "1" }, { "WATER_EFFECTS", "1" }, { "DEPTH", "1" } },
+			"ps_5_0", error);
+		if (!waterPs)
+			return error;
+		if (BindPoint(waterPs.Get(), "WaterWaveDisplacement") != cs::render::kWaterWaveSlot.first ||
+			BindPoint(waterPs.Get(), "WaterWaveDerivatives") != cs::render::kWaterWaveSlot.first + 1u ||
+			BindPoint(waterPs.Get(), "WaterDetailNormals") != cs::render::kWaterSurfaceAssetsSlot.first ||
+			BindPoint(waterPs.Get(), "WaterVoronoiLut") != cs::render::kWaterSurfaceAssetsSlot.first + 1u ||
+			BindPoint(waterPs.Get(), "WaterSeaCurrentNoise") != cs::render::kWaterSurfaceAssetsSlot.first + 2u ||
+			BindPoint(waterPs.Get(), "WaterWindNoise") != cs::render::kWaterSurfaceAssetsSlot.first + 3u ||
+			BindPoint(waterPs.Get(), "WaterFoamState") != cs::render::kWaterFoamSlot.first ||
+			BindPoint(waterPs.Get(), "WaterFoamTile") != cs::render::kWaterFoamSlot.first + 1u ||
+			BindPoint(waterPs.Get(), "WaterCnoidalLut") != cs::render::kWaterFoamSlot.first + 2u ||
+			BindPoint(waterPs.Get(), "WaterHydroMap") != cs::render::kWaterHydroSlot.first ||
+			BindPoint(waterPs.Get(), "WaterFlowMap") != cs::render::kWaterHydroSlot.first + 1u ||
+			BindPoint(waterPs.Get(), "WaterHydroInput") != cs::render::kWaterHydroSlot.first + 2u) {
+			return "Water PS: water texture slot ABI mismatch";
+		}
+
+		const auto waterHs = Reflect(a_root, "Water.hlsl",
+			{ { "FO4CS_SUBSTRATE", "1" }, { "HSHADER", "1" }, { "BSWATER_HULL_SHADER", "1" },
+				{ "WATER", "1" }, { "WATER_EFFECTS", "1" }, { "BSWATER_SUBPATCH_INSTANCING", "1" }, { "SUBPATCH_ID_OFFSET", "0" } },
+			"hs_5_0", error, nullptr, "HS_Main");
+		if (!waterHs)
+			return error;
+		if (BindPoint(waterHs.Get(), "WaterHydroMap") != cs::render::kWaterHydroSlot.first)
+			return "Water HS: WaterHydroMap slot ABI mismatch";
+
+		const auto waterDs = Reflect(a_root, "Water.hlsl",
+			{ { "FO4CS_SUBSTRATE", "1" }, { "DSHADER", "1" }, { "BSWATER_DOMAIN_SHADER", "1" },
+				{ "WATER", "1" }, { "WATER_EFFECTS", "1" } },
+			"ds_5_0", error, nullptr, "DS_Main");
+		if (!waterDs)
+			return error;
+		if (BindPoint(waterDs.Get(), "WaterWaveDisplacement") != cs::render::kWaterWaveSlot.first ||
+			BindPoint(waterDs.Get(), "WaterVoronoiLut") != cs::render::kWaterSurfaceAssetsSlot.first + 1u ||
+			BindPoint(waterDs.Get(), "WaterWindNoise") != cs::render::kWaterSurfaceAssetsSlot.first + 3u ||
+			BindPoint(waterDs.Get(), "WaterCnoidalLut") != cs::render::kWaterFoamSlot.first + 2u ||
+			BindPoint(waterDs.Get(), "WaterHydroMap") != cs::render::kWaterHydroSlot.first ||
+			BindPoint(waterDs.Get(), "WaterHydroInput") != cs::render::kWaterHydroSlot.first + 2u) {
+			return "Water DS: water texture slot ABI mismatch";
+		}
+
+		const auto causticsDebug = Reflect(a_root, "FO4/WaterEffects/Debug.hlsl",
+			{ { "FO4CS_SUBSTRATE", "1" }, { "PSHADER", "1" } }, "ps_5_0", error);
+		if (!causticsDebug)
+			return error;
+		if (BindPoint(causticsDebug.Get(), "WaterCaustics") != cs::render::kWaterCausticsSlot.first ||
+			BindPoint(causticsDebug.Get(), "SampColorSampler") != cs::render::kWaterCausticsSamplerSlot.first) {
+			return "WaterEffects/Debug: caustics slot ABI mismatch";
+		}
+		return {};
+	}
 #undef ABI
 #undef ABI_AS
 }
@@ -993,5 +1076,7 @@ std::string VerifyShaderABI(const std::filesystem::path& a_root)
 		return "Post Processing ABI: " + error;
 	if (auto error = VerifyWetnessEffectsABI(a_root); !error.empty())
 		return "Rain & Wetness ABI: " + error;
+	if (auto error = VerifyWaterEffectsABI(a_root); !error.empty())
+		return "Water Effects ABI: " + error;
 	return {};
 }

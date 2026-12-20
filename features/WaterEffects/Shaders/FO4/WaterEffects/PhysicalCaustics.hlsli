@@ -20,16 +20,13 @@
 
 namespace PhysicalCaustics
 {
-	static const uint kFlagDynamicWaves = 1u << 1;
-	static const uint kFlagWaterFlow = 1u << 2;
-	static const uint kFlagPhysicalCaustics = 1u << 9;
-	static const float kUnitsToMeters = 0.0142857;
-	static const float2 kDomainLengthsM = float2(64.0, 11.3);
-	static const float2 kInvDomainUnits = kUnitsToMeters / kDomainLengthsM;
+	static const float kUnitsToMeters = WaterFlags::kUnitsToMeters;
+	static const float2 kDomainLengthsM = WaterFlags::kDomainLengthsM;
+	static const float2 kInvDomainUnits = WaterFlags::kInvDomainUnits;
 
 	bool IsEnabled()
 	{
-		return (FO4SharedData::WaterEffectsFlags & kFlagPhysicalCaustics) != 0u;
+		return WaterFlags::IsPhysicalWaterEnabled();
 	}
 
 	float SampleLayer(float2 a_uv, float a_mip)
@@ -98,7 +95,7 @@ namespace PhysicalCaustics
 				const float4 hydro = WaterHydroMap.SampleLevel(SampColorSampler, clampedHuv, 0.0);
 				shoreDistM = hydro.r;
 				openFetch = saturate(hydro.a);
-				if ((FO4SharedData::WaterEffectsFlags & kFlagWaterFlow) != 0u && openFetch < 0.75) {
+				if (WaterFlags::HasFlag(WaterFlags::kFlagWaterFlow) && openFetch < 0.75) {
 					const float flowScale = (FO4SharedData::WaterWeatherState.z > 0.01) ? clamp(FO4SharedData::WaterWeatherState.z, 0.65, 1.80) : 1.0;
 					riverFlowVel = WaterFlowMap.SampleLevel(SampColorSampler, clampedHuv, 0.0) * ((1.0 - openFetch) * flowScale);
 				}
@@ -140,9 +137,9 @@ namespace PhysicalCaustics
 		// at the exact Snell surface entry point so seabed caustics physically refract & focus under passing 3D crests.
 		float2 liveSlope = 0.0;
 		float lensFocus = 1.0;
-		if (!SharedData::InInterior && (FO4SharedData::WaterEffectsFlags & kFlagDynamicWaves) != 0u) {
-			const float coastCalm = ((FO4SharedData::WaterEffectsFlags & WaterUnderwater::kFlagShorelineReady) == WaterUnderwater::kFlagShorelineReady) ?
-			                            lerp(0.08, 1.0, smoothstep(14.0, 46.0, shoreDistM)) :
+		if (!SharedData::InInterior && WaterFlags::HasFlag(WaterFlags::kFlagDynamicWaves)) {
+			const float coastCalm = WaterFlags::HasAllFlags(WaterFlags::kFlagShorelineReady) ?
+			                            WaterFlags::ComputeCoastlineCalm(shoreDistM) :
 			                            1.0;
 			const float w0 = openFetch * coastCalm * smoothstep(0.30, 2.40, submersionM);
 			const float w1 = lerp(0.55, 0.35, openFetch) * smoothstep(0.06, 0.45, submersionM);

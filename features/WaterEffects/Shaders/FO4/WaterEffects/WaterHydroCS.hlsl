@@ -5,8 +5,8 @@
 //   2. CS_HydroJFA           : 8-pass Euclidean 2D JFA nearest-shoreline solver (Rong & Tan 2006)
 //   3. CS_HydroDistAndFetch  : Computes world shoreDistM + smooth wet-weighted openSeaFetch
 //   4. CS_HydroNormalAndPack : Computes Gaussian-smoothed 2D offshore unit normal & packs WaterHydroMap (t113)
-//   5. CS_HydroFlowInit      : Aligns macro downstream direction with riverbank tangents + Poiseuille/Venturi speed
-//   6. CS_HydroFlowSmooth    : Wet-weighted bend smoothing + zero bank-penetration projection -> WaterFlowMap (t114)
+//   5. CS_HydroFlowInit      : Aligns macro downstream direction with riverbank tangents + monotonic mid-channel speed
+//   6. CS_HydroFlowSmooth    : Wet-weighted bend smoothing (incl. still-water neighbors) + zero bank-penetration -> WaterFlowMap (t114)
 
 cbuffer HydroParams : register(b0)
 {
@@ -243,11 +243,11 @@ RWTexture2D<float2> gFlowOut : register(u0);   // RG=riverVelocityMps
 		}
 	}
 
-	// Physical Poiseuille bank drag + Venturi narrow-channel speed boost (m/s).
-	const float bankDrag = lerp(0.32, 1.0, smoothstep(0.0, 5.5, shoreDistM));
-	const float channelBoost = lerp(1.22, 0.72, smoothstep(5.0, 30.0, shoreDistM));
+	// Monotonic open-channel cross-section velocity profile (estimate: boundary-layer bank drag ramps
+	// smoothly from 0.35x at bank waterline to 1.00x in mid-channel, strictly fastest in center, P1-11).
+	const float channelProfile = lerp(0.35, 1.0, smoothstep(0.0, 14.0, shoreDistM));
 	const float macroStrength = saturate(macroLen * 1.6);
-	const float speedMps = 0.78 * bankDrag * channelBoost * inlandWeight * macroStrength;
+	const float speedMps = 0.72 * channelProfile * inlandWeight * macroStrength;
 
 	gFlowOut[id.xy] = flowDir * speedMps;
 }
@@ -282,9 +282,11 @@ RWTexture2D<float2> gFlowOut : register(u0);
 		[unroll] for (int dx = -2; dx <= 2; ++dx)
 		{
 			const int2 nc = clamp(coord + int2(dx, dy), int2(0, 0), int2(maxC, maxC));
+			const float4 nHydro = gHydroMap.Load(int3(nc, 0));
 			const float2 nv = gFlowIn.Load(int3(nc, 0));
-			const float nSpeed = length(nv);
-			if (nSpeed > 1e-4) {
+			// Include zero-velocity wet neighbors (still ponds / open estuaries) in smoothing weights
+			// while excluding dry land so river velocity decays naturally at river-mouth boundaries (P2-15).
+			if (nHydro.r > 0.0 || dot(nv, nv) > 1e-8) {
 				const float gw = kG[dx + 2] * kG[dy + 2];
 				vSum += nv * gw;
 				wSum += gw;

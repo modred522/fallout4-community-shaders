@@ -333,14 +333,28 @@ namespace cs::engine
 								const UINT indexSize = (ibFormat == DXGI_FORMAT_R32_UINT) ? 4u : 2u;
 								startIndex += (ib->dataOffset - boundIbOffset) / indexSize;
 							}
-							static bool s_loggedTriShapeInst = false;
-							if (!s_loggedTriShapeInst) {
-								s_loggedTriShapeInst = true;
-								L->info("WaterEffects/Tess: immediate sub-patch instancing active (route={}, instances={}, tris={}, startIdx={}, ibDataOff={}, boundIbOff={}).",
-									static_cast<unsigned>(Route), inst.instanceCount, numTriangles, startIndex, ib ? ib->dataOffset : 0u, boundIbOffset);
+							INT baseVertex = 0;
+							if (shape && shape->vertexBuffer) {
+								ID3D11Buffer* boundVb = nullptr;
+								UINT vbStride = 0u;
+								UINT boundVbOffset = 0u;
+								inst.context->IAGetVertexBuffers(0u, 1u, &boundVb, &vbStride, &boundVbOffset);
+								if (boundVb)
+									boundVb->Release();
+								if (vbStride > 0u && shape->vertexBuffer->dataOffset > boundVbOffset) {
+									baseVertex = static_cast<INT>((shape->vertexBuffer->dataOffset - boundVbOffset) / vbStride);
+								}
 							}
-							inst.context->HSSetShader(inst.restHull, nullptr, 0);
-							inst.context->DrawIndexedInstanced(numTriangles * 3u, inst.instanceCount - 1u, startIndex, 0, 0u);
+							if (boundIb && numTriangles > 0u) {
+								static bool s_loggedTriShapeInst = false;
+								if (!s_loggedTriShapeInst) {
+									s_loggedTriShapeInst = true;
+									L->info("WaterEffects/Tess: immediate sub-patch instancing active (route={}, instances={}, tris={}, startIdx={}, baseVtx={}, ibDataOff={}, boundIbOff={}).",
+										static_cast<unsigned>(Route), inst.instanceCount, numTriangles, startIndex, baseVertex, ib ? ib->dataOffset : 0u, boundIbOffset);
+								}
+								inst.context->HSSetShader(inst.restHull, nullptr, 0);
+								inst.context->DrawIndexedInstanced(numTriangles * 3u, inst.instanceCount - 1u, startIndex, baseVertex, 0u);
+							}
 						}
 					}
 				}

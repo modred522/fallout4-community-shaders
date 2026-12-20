@@ -7,6 +7,7 @@
 #include "RE/T/TESWaterForm.h"
 #include "Render/TerrainWater.h"
 #include "Utils/WinApi.h"
+#include "World/Water.h"
 
 #include <algorithm>
 #include <array>
@@ -45,13 +46,6 @@ namespace cs::features::water_effects
 		bool IsValidHeight(float a_z) noexcept
 		{
 			return std::isfinite(a_z) && std::fabs(a_z) < kMaxValidHeight;
-		}
-
-		bool IsOpenOceanWaterForm(const RE::TESWaterForm* a_water) noexcept
-		{
-			// Verified against Fallout4.esm WATR DNAM: ExtOceanWater has maxDepth=3007u (42.96 m) & silt=0.663;
-			// rivers, creeks, lakes, marshes, and interior pools have maxDepth <= 1739u or silt >= 0.80.
-			return a_water && a_water->data.maxDepth > 1800.0f && a_water->data.siltAmount < 0.80f;
 		}
 
 		float Smoothstep(float a_edge0, float a_edge1, float a_x) noexcept
@@ -123,36 +117,62 @@ namespace cs::features::water_effects
 		return std::filesystem::path("Data/F4SE/Plugins/FO4CommunityShaders/WaterEffects");
 	}
 
-	bool WaterHydroCache::LoadOrderChanged()
+	std::uint64_t WaterHydroCache::ComputeLoadOrderHash()
 	{
 		std::uint64_t hash = 14695981039346656037ull;
-		const auto add = [&](std::string_view a_text) {
-			for (const auto c : a_text) {
-				hash ^= static_cast<unsigned char>(c);
+		const auto addBytes = [&](const void* a_data, std::size_t a_len) {
+			const auto* bytes = static_cast<const unsigned char*>(a_data);
+			for (std::size_t i = 0; i < a_len; ++i) {
+				hash ^= bytes[i];
 				hash *= 1099511628211ull;
+			}
+		};
+		const auto add = [&](std::string_view a_text) {
+			addBytes(a_text.data(), a_text.size());
+		};
+		// Hash plugin filename + file size + last_write_time under Data/ so in-place plugin edits invalidate cache (P2-15).
+		const auto addPlugin = [&](const RE::TESFile* a_file) {
+			if (!a_file)
+				return;
+			const auto name = a_file->GetFilename();
+			add(name);
+			std::error_code ec;
+			const auto fullPath = std::filesystem::path("Data") / name;
+			const auto size = std::filesystem::file_size(fullPath, ec);
+			if (!ec) {
+				addBytes(&size, sizeof(size));
+			}
+			const auto mtime = std::filesystem::last_write_time(fullPath, ec);
+			if (!ec) {
+				const auto ticks = mtime.time_since_epoch().count();
+				addBytes(&ticks, sizeof(ticks));
 			}
 		};
 		auto* handler = RE::TESDataHandler::GetSingleton();
 		if (handler) {
 			for (const auto* file : handler->compiledFileCollection.files)
-				if (file)
-					add(file->GetFilename());
+				addPlugin(file);
 			for (const auto* file : handler->compiledFileCollection.smallFiles)
-				if (file)
-					add(file->GetFilename());
+				addPlugin(file);
 		}
 		add(Plugin::VERSION.string());
 		add("WHC1");
+		return hash;
+	}
 
+	bool WaterHydroCache::LoadOrderMatches(std::uint64_t a_hash)
+	{
+		const auto hashPath = CacheDirectory() / "HydroLoadOrder.hash";
+		std::uint64_t prev = 0;
+		return AccessHashFile(hashPath, prev, false) && prev == a_hash;
+	}
+
+	void WaterHydroCache::WriteLoadOrderHash(std::uint64_t a_hash)
+	{
 		std::error_code ec;
 		std::filesystem::create_directories(CacheDirectory(), ec);
 		const auto hashPath = CacheDirectory() / "HydroLoadOrder.hash";
-		std::uint64_t prev = 0;
-		AccessHashFile(hashPath, prev, false);
-		if (prev == hash)
-			return false;
-		(void)AccessHashFile(hashPath, hash, true);
-		return true;
+		(void)AccessHashFile(hashPath, a_hash, true);
 	}
 
 	bool WaterHydroCache::ReadWorldFile(const std::string& a_editorId, HydroWorldGrid& a_out)
@@ -227,7 +247,7 @@ namespace cs::features::water_effects
 
 		const float defaultWaterZ = IsValidHeight(a_world->defaultWaterHeight) ? a_world->defaultWaterHeight : 0.0f;
 		const float defaultLandZ = IsValidHeight(a_world->defaultLandHeight) ? a_world->defaultLandHeight : -1000.0f;
-		const bool defaultWorldOcean = IsOpenOceanWaterForm(a_world->worldWater);
+		const bool defaultWorldOcean = engine::IsOpenOceanWaterForm(a_world->worldWater);
 
 		std::unordered_map<RE::TESFormID, bool> oceanFormCache;
 		auto isOceanFormId = [&](RE::TESFormID a_id) -> bool {
@@ -236,7 +256,7 @@ namespace cs::features::water_effects
 			auto [it, inserted] = oceanFormCache.emplace(a_id, false);
 			if (inserted) {
 				const auto* wf = RE::TESForm::GetFormByID<RE::TESWaterForm>(a_id);
-				it->second = wf ? IsOpenOceanWaterForm(wf) : defaultWorldOcean;
+				it->second = wf ? engine::IsOpenOceanWaterForm(wf) : defaultWorldOcean;
 			}
 			return it->second;
 		};
@@ -272,7 +292,7 @@ namespace cs::features::water_effects
 			return static_cast<std::size_t>(a_ly) * static_cast<std::size_t>(width) + static_cast<std::size_t>(a_lx);
 		};
 
-		// 1. Physical 16-direction open-sea wind fetch (USACE SPM effective fetch sector).
+		// 1. 16-ray open-sea fetch exposure heuristic (top-4 widest rays -> 90 deg sector; empirical estimate).
 		constexpr int kNumRays = 16;
 		constexpr float kMaxRayCells = 48.0f;  // ~2.81 km open water
 		std::array<float, kNumRays> rayDx{};
@@ -571,36 +591,17 @@ namespace cs::features::water_effects
 		L->info("WaterHydroCache: built '{}' [{}..{}, {}..{}] ({}x{}, present={}, wet={}, openSea={}) in {:.1f} ms.",
 			a_editorId, minX, maxX, minY, maxY, width, height, presentCells, wetCells, openSeaCells, ms);
 
-		if (a_editorId == "Commonwealth") {
-			constexpr std::array<std::pair<const char*, std::pair<std::int32_t, std::int32_t>>, 8> kAuditProbes{ {
-				{ "BostonHarbor(11,-13)", { 11, -13 } },
-				{ "HarborEast(12,-13)", { 12, -13 } },
-				{ "Castle(11,-8)", { 11, -8 } },
-				{ "RevereBeach(15,7)", { 15, 7 } },
-				{ "CharlesBasin(-4,-1)", { -4, -1 } },
-				{ "CharlesMid(-3,-2)", { -3, -2 } },
-				{ "CharlesLower(1,0)", { 1, 0 } },
-				{ "Sanctuary(-22,18)", { -22, 18 } },
-			} };
-			for (const auto& [name, coords] : kAuditProbes) {
-				HydroCellRecord r{};
-				if (grid->Lookup(coords.first, coords.second, r)) {
-					L->info("WaterHydroCache audit {}: fetch={:.3f} class={} downstream=({:+.2f},{:+.2f})",
-						name, static_cast<float>(r.openSeaFetch) / 255.0f, static_cast<unsigned>(r.waterClass),
-						static_cast<float>(r.downstreamX) / 127.0f, static_cast<float>(r.downstreamY) / 127.0f);
-				}
-			}
-		}
-
 		return grid;
 	}
 
 	void WaterHydroCache::InitializeAtDataLoaded()
 	{
-		const bool rebuild = LoadOrderChanged();
+		const std::uint64_t currentHash = ComputeLoadOrderHash();
+		const bool rebuild = !LoadOrderMatches(currentHash);
 		auto worlds = std::make_shared<WorldMap>();
 		std::uint32_t loadedCount = 0u;
 		std::uint32_t builtCount = 0u;
+		bool allWritesOk = true;
 
 		for (auto* world : CollectValidWorldSpaces()) {
 			const char* idPtr = world->editorID.c_str();
@@ -616,10 +617,17 @@ namespace cs::features::water_effects
 				}
 			}
 			if (auto built = BuildWorldGrid(world, editorId)) {
-				(void)WriteWorldFile(editorId, *built);
+				if (!WriteWorldFile(editorId, *built)) {
+					allWritesOk = false;
+				}
 				worlds->emplace(editorId, std::move(built));
 				++builtCount;
 			}
+		}
+
+		// Commit the load-order hash ONLY after all worldspaces have finished rebuilding and writing cleanly (P2-15).
+		if (rebuild && allWritesOk) {
+			WriteLoadOrderHash(currentHash);
 		}
 
 		_worlds.store(std::move(worlds), std::memory_order_release);

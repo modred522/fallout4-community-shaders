@@ -2,21 +2,20 @@
 #ifndef FO4_WATER_EFFECTS_WATER_TESSELLATION_HLSLI
 #define FO4_WATER_EFFECTS_WATER_TESSELLATION_HLSLI
 
-// Stage W2.4 + W3A: D3D11 Hardware Tessellation with 4x4 Barycentric Sub-Patch Instancing
+// Stage W2.4 + W3A + W4B: D3D11 Hardware Tessellation with 2x2 Binary Barycentric Sub-Patch Instancing
 // + Full-Pass Synchronized 512x512 Full-Spectrum 3D FFT Ocean Wave Displacement (WPO).
 //
 // Design invariants:
-// 1. Each 58.5 m stock water-cell triangle is partitioned by SV_InstanceID (16 instances:
-//    10 upright + 6 inverted positive-winding sub-triangles) into 14.625 m sub-patches,
-//    allowing D3D11's maxtessfactor(64) to reach 0.228 m near-camera vertex spacing (4x finer
-//    per axis / 16x denser geometry than single-patch tessellation, matching UE 5.7 EasyWaterscape).
-// 2. Hull edge tessellation factors depend strictly symmetrically on (pA, pB) world midpoint
+// 1. Each 58.5 m stock water-cell triangle is partitioned by SV_InstanceID (4 instances:
+//    3 upright + 1 inverted positive-winding sub-triangles) into 29.25 m sub-patches,
+//    reaching 0.457 m near-camera vertex spacing at D3D11 maxtessfactor(64).
+// 2. Hull edge tessellation factors depend strictly symmetrically on (pA, pB) closest-point-on-segment
 //    distance and edge length -> adjacent sub-patches and adjacent 58.5 m cells share bit-identical
 //    edge subdivision with fractional_odd partitioning (zero cracks, zero T-junctions).
 // 3. Domain Shader samples 512x512 full-spectrum WaterWaveDisplacement Slice 0 (t67, L = 64.0 m,
-//    0.125 m/texel, ~25,000 coupled wave modes) at exact undisplaced Lagrangian world XY and
-//    damps cleanly in shallow water / shorelines using CanonicalSceneDepth (t17, McCowan 1894
-//    breaking limit) with foreground-occluder protection.
+//    0.125 m/texel) at exact undisplaced Lagrangian world XY and damps cleanly in shallow water /
+//    shorelines using view-independent TESObjectLAND depth from WaterHydroInput (t115.r, shared 1:1
+//    with PS), falling back to CanonicalSceneDepth (t17) outside the loaded 5x5 grid.
 
 #include "FO4/FO4ShaderData.hlsli"
 #include "FO4/WaterEffects/WaterShoreline.hlsli"
@@ -24,9 +23,8 @@
 
 namespace WaterTessellation
 {
-	static const uint kFlagOceanDisplacement = 1u << 3;
-	static const float kUnitsToMeters = 0.0142857;
-	static const float kMetersToUnits = 70.0;
+	static const float kUnitsToMeters = WaterFlags::kUnitsToMeters;
+	static const float kMetersToUnits = WaterFlags::kMetersToUnits;
 
 	// Exact uniform 2x2 binary barycentric partition (0.0, 0.5, 1.0 — zero IEEE-754 rounding error)
 	// of each 58.5 m triangle into 4 equal-area (+1/4) positive-winding sub-triangles (3 upright + 1 inverted):
@@ -43,8 +41,7 @@ namespace WaterTessellation
 
 	bool IsEnabled()
 	{
-		return SharedData::InInterior == 0 &&
-		       (FO4SharedData::WaterEffectsFlags & kFlagOceanDisplacement) != 0u;
+		return SharedData::InInterior == 0 && WaterFlags::HasFlag(WaterFlags::kFlagOceanDisplacement);
 	}
 
 	// Symmetric edge tessellation factor: identical for (a, b) and (b, a) so shared boundaries
@@ -55,8 +52,15 @@ namespace WaterTessellation
 			return 1.0;
 
 		const float3 mid = 0.5 * (a_p0 + a_p1);
-		const float edgeLen = length(a_p1 - a_p0);
-		const float dist = max(length(mid), kMetersToUnits);
+		const float3 ab = a_p1 - a_p0;
+		const float abLenSq = dot(ab, ab);
+		const float edgeLen = sqrt(abLenSq);
+		// Bit-exact symmetric closest point on edge segment (a_p0, a_p1) to camera origin (0,0,0):
+		// swapping (a_p0, a_p1) flips the sign of both ab and s, so (mid + ab * s) is IEEE-754 identical.
+		// Prevents long ocean edges passing near the camera from under-tessellating due to a distant midpoint.
+		const float s = clamp(-dot(mid, ab) / max(abLenSq, 1e-4), -0.5, 0.5);
+		const float3 closestPt = mid + ab * s;
+		const float dist = max(length(closestPt), kMetersToUnits);
 		const float distM = dist * kUnitsToMeters;
 #ifdef BSWATER_TESS_HALF_RES
 		const float maxDistM = 120.0;
@@ -76,41 +80,45 @@ namespace WaterTessellation
 				return 1.0;
 		}
 
-		// Stage W4B: Sliver-eliminating adaptive spacing — 0.34 m near camera (full 3D crest curvature on
-		// Slice 0 FFT >= 1.5 m swells) ramping to 1.68 m at 60 m so grazing ocean triangles maintain healthy
-		// 2x2 pixel-quad occupancy at 4K instead of collapsing into 1-2 px slivers. Half-res SSR prepass uses
-		// 2x coarser linear density matching its 1920x1080 raster grid.
+		// Adaptive near-camera spacing (0.23 m floor on coastal/T-junction edges; 0.457 m ceiling on 29.25 m
+		// ocean sub-patches at D3D11 maxtessfactor=64) ramping smoothly to 1.0 across 88..152 m so Bethesda's
+		// coastal/ocean cell boundaries remain crack-free without oversubdividing distant water.
 #ifdef BSWATER_TESS_HALF_RES
-		const float targetEdgeUnits = max(36.0, dist * 0.052);
+		const float targetEdgeUnits = max(28.0, dist * 0.044);
 		const float rawFactor = clamp(edgeLen / targetEdgeUnits, 1.0, 48.0);
 		const float lodFade = 1.0 - smoothstep(68.0, 120.0, distM);
 #else
-		const float targetEdgeUnits = max(32.0, dist * 0.028);
+		const float targetEdgeUnits = max(16.0, dist * 0.022);
 		const float rawFactor = clamp(edgeLen / targetEdgeUnits, 1.0, 64.0);
 		const float lodFade = 1.0 - smoothstep(88.0, 152.0, distM);
 #endif
 		return lerp(1.0, rawFactor, lodFade);
 	}
 
-	// Conservative clip-space frustum test with generous wave-amplitude margin (160 units ~ 2.3 m).
+	// Conservative clip-space frustum test accounting for full 3D wave displacement (3.2 m vertical crest
+	// + 2.5 m horizontal chop -> 310 units ~ 4.43 m bounding sphere) scaled by WorldToClip row norms.
 	bool IsPatchFrustumCulled(float3 a_p0, float3 a_p1, float3 a_p2)
 	{
 		const float4 c0 = mul(WorldToClip, float4(a_p0, 1.0));
 		const float4 c1 = mul(WorldToClip, float4(a_p1, 1.0));
 		const float4 c2 = mul(WorldToClip, float4(a_p2, 1.0));
 
-		const float pad = 160.0;
-		if (c0.w < -pad && c1.w < -pad && c2.w < -pad)
+		const float maxDispUnits = 310.0;
+		const float padW = maxDispUnits * max(length(WorldToClip[3].xyz), 1.0);
+		const float padX = maxDispUnits * max(length(WorldToClip[0].xyz), 1.0) + padW;
+		const float padY = maxDispUnits * max(length(WorldToClip[1].xyz), 1.0) + padW;
+
+		if (c0.w < -padW && c1.w < -padW && c2.w < -padW)
 			return true;
 
 		if (c0.w > 1.0 && c1.w > 1.0 && c2.w > 1.0) {
-			if (c0.x < -c0.w - pad && c1.x < -c1.w - pad && c2.x < -c2.w - pad)
+			if (c0.x < -c0.w - padX && c1.x < -c1.w - padX && c2.x < -c2.w - padX)
 				return true;
-			if (c0.x > c0.w + pad && c1.x > c1.w + pad && c2.x > c2.w + pad)
+			if (c0.x > c0.w + padX && c1.x > c1.w + padX && c2.x > c2.w + padX)
 				return true;
-			if (c0.y < -c0.w - pad && c1.y < -c1.w - pad && c2.y < -c2.w - pad)
+			if (c0.y < -c0.w - padY && c1.y < -c1.w - padY && c2.y < -c2.w - padY)
 				return true;
-			if (c0.y > c0.w + pad && c1.y > c1.w + pad && c2.y > c2.w + pad)
+			if (c0.y > c0.w + padY && c1.y > c1.w + padY && c2.y > c2.w + padY)
 				return true;
 		}
 		return false;
@@ -269,6 +277,9 @@ HS_CONSTANT_DATA_OUTPUT HS_PatchConstants(
 #		ifdef WATER_PARALLAX
 		hsout.NormalsScale = HS_BARY_LERP(NormalsScale);
 #		endif
+#		ifdef WATER_OG_LAGRANGIAN_POS
+		hsout.BaseWorldPosition = HS_BARY_LERP(BaseWorldPosition);
+#		endif
 #		ifdef CLIP_VOLUME
 		hsout.ClipDistance = HS_BARY_LERP(ClipDistance);
 #		endif
@@ -316,6 +327,9 @@ SamplerState WaterTessClampSampler : register(s1);
 #	ifdef WATER_PARALLAX
 	dsout.NormalsScale = BARY_LERP(NormalsScale);
 #	endif
+#	ifdef WATER_OG_LAGRANGIAN_POS
+	dsout.BaseWorldPosition = BARY_LERP(BaseWorldPosition);
+#	endif
 #	ifdef CLIP_VOLUME
 	dsout.ClipDistance = BARY_LERP(ClipDistance);
 #	endif
@@ -330,29 +344,18 @@ SamplerState WaterTessClampSampler : register(s1);
 		const float4 hydro = WaterWaves::SampleHydroMap(WaterTessClampSampler, baseWorld.xy, PosAdjust.xy);
 		const float openFetch = saturate(hydro.a);
 		if (openFetch > 1e-3) {
-			// Stage W3D: Prefer 100% view-independent, occlusion-free world-space TESObjectLAND water depth from
-			// _hydroInput bound at t114 (WaterFlowMap.r = signedDepthM in DS) over screen-space CanonicalSceneDepth
-			// so horizon shorelines, piers, ships, and low camera angles never punch vertical displacement cliffs.
+			// View-independent world-space TESObjectLAND water depth from dedicated WaterHydroInput slot (t115.r),
+			// shared 1:1 with Pixel Shader wave/shoreline/foam depth gates (falls back to screen depth outside 5x5 grid).
 			float localDepthM = 8.0;
-			bool hasWorldLandDepth = false;
-			if (WaterWaves::HasHydroMap()) {
-				const float2 absPos = baseWorld.xy + PosAdjust.xy;
-				const float2 huv = (absPos - FO4SharedData::WaterHydroOriginAndExtent.xy) *
-				                   FO4SharedData::WaterHydroOriginAndExtent.z;
-				if (all(huv >= 0.0) && all(huv <= 1.0)) {
-					localDepthM = max(WaterFlowMap.SampleLevel(WaterTessClampSampler, clamp(huv, 0.004, 0.996), 0.0).r, 0.0);
-					hasWorldLandDepth = true;
-				}
-			}
-			if (!hasWorldLandDepth) {
+			if (!WaterUnderwater::TrySampleWorldLandDepthM(WaterTessClampSampler, baseWorld.xy, PosAdjust.xy, localDepthM)) {
 				localDepthM = WaterTessellation::EstimateLocalWaterDepthM(baseWorld);
 			}
-			// Stage W3C CoastlineCalm handoff (M_EasyWaterscape_Master_01:203-204): offshore 512x512 swells stay 100% full
-			// > 28 m from shore and smoothly calm into the surf zone as 3D Cnoidal breaking rollers take over.
+			// Unified CoastlineCalm handoff (14..46 m offshore): offshore 512x512 swells remain 100% full beyond 46 m
+			// and smoothly calm to 8% across 14..46 m as 3D Cnoidal breaking rollers take over.
 			const float coastCalm = (WaterShoreline::IsEnabled() && WaterWaves::HasHydroMap()) ?
 			                            WaterShoreline::ComputeCoastlineCalm(hydro.r) :
 			                            1.0;
-			const float depthW0 = smoothstep(0.55, 3.20, localDepthM) * openFetch * coastCalm;
+			const float depthW0 = WaterWaves::ComputeOceanSwellDepthWeight(localDepthM) * openFetch * coastCalm;
 			const float totalW0 = depthW0 * distFade;
 			float3 dispM = 0.0;
 			if (totalW0 > 1e-4) {
@@ -367,7 +370,7 @@ SamplerState WaterTessClampSampler : register(s1);
 				// chop envelope at <= 1.0 so wave-set peaks never push Jacobian below 0 (eliminating crest backface holes).
 				const float3 rawDisp = WaterWaves::SampleCellBombedDisplacementC0(
 					WaterTessWrapSampler, baseWorld.xy, PosAdjust.xy, distM, mip0);
-				dispM.xy = rawDisp.xy * (min(swellEnv, 1.0) * totalW0 * smoothstep(0.95, 3.60, localDepthM));
+				dispM.xy = rawDisp.xy * (min(swellEnv, 1.0) * totalW0 * WaterWaves::ComputeOceanChopDepthWeight(localDepthM));
 				dispM.z = rawDisp.z * (swellEnv * totalW0);
 			}
 			// Stage W3C: Full 3D Cnoidal shoreline breaking waves (XY forward curling + Z crest lift + swash runup)
@@ -390,6 +393,8 @@ SamplerState WaterTessClampSampler : register(s1);
 	// FFT slopes and wave heights at the exact pre-displacement UV (matches EasyWaterscape
 	// WPT_ExcludeAllShaderOffsets; eliminates 1-2 m Gerstner crest/normal smear).
 	dsout.WPosition = float4(baseWorld, 1.0);
+#	elif defined(WATER_OG_LAGRANGIAN_POS)
+	dsout.BaseWorldPosition = baseWorld;
 #	endif
 	dsout.HPosition = mul(WorldToClip, float4(displacedWorld, 1.0));
 #	ifdef HAS_SURFACE

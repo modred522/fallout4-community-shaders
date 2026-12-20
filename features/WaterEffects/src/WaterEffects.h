@@ -140,8 +140,6 @@ namespace cs::features
 		mutable std::atomic_bool _loggedVanillaShoreSuppress{ false };
 		mutable std::atomic_uint64_t _vanillaShoreSuppressed{ 0 };
 
-		winrt::com_ptr<ID3D11Texture2D> _causticsTexture;
-		winrt::com_ptr<ID3D11ShaderResourceView> _causticsSrv;
 		winrt::com_ptr<ID3D11SamplerState> _causticsSampler;
 		cs::render::FullscreenPass _debugPass;
 		std::array<winrt::com_ptr<ID3D11PixelShader>, 2> _debugPS;

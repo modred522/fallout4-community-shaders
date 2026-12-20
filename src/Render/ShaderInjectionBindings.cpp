@@ -8,6 +8,7 @@
 #include "Render/RuntimeCallback.h"
 #include "Render/ShaderInjectionInternal.h"
 #include "Render/SharedData.h"
+#include "Render/SubstrateSlots.h"
 #include "Telemetry/Telemetry.h"
 #include "Utils/CSUtil.h"
 
@@ -342,13 +343,25 @@ namespace cs::engine
 			++calls;
 		}
 		if (_tessellationCaptured) {
-			// Unbind DS SRVs before restoring pipeline stages so depth/wave UAVs never hit SRV hazards.
-			ID3D11ShaderResourceView* nullSrv = nullptr;
-			_context->DSSetShaderResources(17, 1, &nullSrv);
-			_context->DSSetShaderResources(67, 1, &nullSrv);
-			_context->DSSetShaderResources(107, 1, &nullSrv);
-			_context->DSSetShaderResources(112, 1, &nullSrv);
-			_context->DSSetShaderResources(113, 1, &nullSrv);
+			// Unbind all HS/DS SRVs, CBs, and samplers derived from SubstrateSlots before restoring pipeline stages
+			// so depth/wave/hydro UAV writes and future features never encounter stale HS/DS bindings.
+			ID3D11ShaderResourceView* nullSrvs[4]{};
+			ID3D11Buffer* nullCbs[4]{};
+			ID3D11SamplerState* nullSamplers[2]{};
+			_context->HSSetShaderResources(render::kWaterHydroSlot.first, render::kWaterHydroSlot.count, nullSrvs);
+			_context->HSSetConstantBuffers(render::kFrameDataSlot, render::kSubstrateBufferCount, nullCbs);
+			_context->HSSetConstantBuffers(12u, 1u, nullCbs);
+			_context->HSSetSamplers(0u, 2u, nullSamplers);
+
+			_context->DSSetShaderResources(render::kCanonicalDepthSlot.first, render::kCanonicalDepthSlot.count, nullSrvs);
+			_context->DSSetShaderResources(render::kWaterWaveSlot.first, render::kWaterWaveSlot.count, nullSrvs);
+			_context->DSSetShaderResources(render::kWaterSurfaceAssetsSlot.first, render::kWaterSurfaceAssetsSlot.count, nullSrvs);
+			_context->DSSetShaderResources(render::kWaterFoamSlot.first, render::kWaterFoamSlot.count, nullSrvs);
+			_context->DSSetShaderResources(render::kWaterHydroSlot.first, render::kWaterHydroSlot.count, nullSrvs);
+			_context->DSSetConstantBuffers(render::kFrameDataSlot, render::kSubstrateBufferCount, nullCbs);
+			_context->DSSetConstantBuffers(12u, 1u, nullCbs);
+			_context->DSSetSamplers(0u, 2u, nullSamplers);
+
 			if (_vertexCaptured) {
 				_context->VSSetShader(_vertex, nullptr, 0);
 				if (_vertex)
@@ -362,7 +375,7 @@ namespace cs::engine
 				_hull->Release();
 			if (_domain)
 				_domain->Release();
-			calls += 7;
+			calls += 15;
 		}
 		calls += RestoreRuns(_context, _stage, std::span(_buffers).first(_bufferCount));
 		calls += RestoreRuns(_context, _stage, std::span(_resources).first(_resourceCount));
