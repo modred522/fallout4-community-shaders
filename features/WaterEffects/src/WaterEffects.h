@@ -255,6 +255,7 @@ namespace cs::features
 		winrt::com_ptr<ID3D11ComputeShader> _hydroNormalPackCS;
 		winrt::com_ptr<ID3D11ComputeShader> _hydroFlowInitCS;
 		winrt::com_ptr<ID3D11ComputeShader> _hydroFlowSmoothCS;
+		winrt::com_ptr<ID3D11ComputeShader> _hydroFoamAdvectCS;
 
 		// Stage R1: World-space 512x512 60 Hz GPU 2D interactive wading ripple simulator (t116 WaterInteractionMap).
 		struct TrackedRippleActor

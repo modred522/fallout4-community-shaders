@@ -146,12 +146,13 @@ namespace WaterShoreline
 
 		// 1. Real UE 5.7 T_smoothCloudsNoise_02_D organic coastline distortion (MF_EasyWater_Coastline:64-65,
 		//    BP_EasyWaterscape CoastlineDistortionStrength = -0.5, CoastlineDistortionTiling = 6.0 -> ~33 m scale):
-		//    slowly drifts onshore & alongshore at incommensurate rates so consecutive wave fronts curve into
-		//    unique advancing lobes & lagging bays rather than following one static rigid track.
+		//    ultra-slow spatially-uniform phase evolution keeps consecutive wave fronts curving smoothly around bays
+		//    with ZERO grad(shorewardDir) * t shear and ZERO sideways beach drift.
+		const float2 windPerp = float2(-windDir.y, windDir.x);
 		const float distCloudA = SampleCoastCloudNoise(
-			a_wrapSampler, a_worldM / 34.0 - st.shorewardDir * (t * 0.012) + st.tangentDir * (t * 0.005));
+			a_wrapSampler, a_worldM / 34.0 + float2(t * 0.0018, -t * 0.0011));
 		const float distCloudB = SampleCoastCloudNoise(
-			a_wrapSampler, a_worldM / 58.0 - st.shorewardDir * (t * 0.007) - st.tangentDir * (t * 0.006) + float2(0.37, 0.61));
+			a_wrapSampler, a_worldM / 58.0 + float2(-t * 0.0012, t * 0.0015) + float2(0.37, 0.61));
 		const float distCloud = distCloudA * 0.65 + distCloudB * 0.35;
 		// UE 5.7 lerp(1.0, cloud, -0.5) centered around 1.0 -> organic +-26% wavefront warp.
 		const float distortFactor = lerp(0.76, 1.28, distCloud);
@@ -188,9 +189,18 @@ namespace WaterShoreline
 		st.uPhase2 = frac(wkbGrad * waveCount2 - t * waveSpeed2 + phaseWander2 + 0.37);
 
 		// 3. Dispersive group-velocity WaveGroupEnvelope (MF_EasyWater_Coastline:85-87, T_smoothCloudsNoise_02_D):
-		//    combines large-scale drifting wave packet (distCloudB) with local breaking pockets (setPocket).
-		const float setPocket = SampleCoastCloudNoise(
-			a_wrapSampler, a_worldM / 22.0 - st.shorewardDir * (t * 0.014) - st.tangentDir * (t * 0.015) + float2(0.23, 0.89));
+		//    bounded-cycle shoreward drift along st.shorewardDir advances wave-sets onto the beach with zero shear.
+		static const float kSetCycleSec = 18.0;
+		const float sp0 = frac(t / kSetCycleSec);
+		const float sp1 = frac(sp0 + 0.5);
+		const float sw0 = 0.5 - 0.5 * cos(sp0 * 6.2831853);
+		const float sw1 = 1.0 - sw0;
+		const float setSpeedMps = lerp(0.28, 0.55, st.stormT);
+		const float setPocket0 = SampleCoastCloudNoise(
+			a_wrapSampler, (a_worldM - st.shorewardDir * ((sp0 - 0.5) * kSetCycleSec * setSpeedMps)) / 22.0 + float2(0.23, 0.89));
+		const float setPocket1 = SampleCoastCloudNoise(
+			a_wrapSampler, (a_worldM - st.shorewardDir * ((sp1 - 0.5) * kSetCycleSec * setSpeedMps)) / 22.0 + float2(0.67, 0.31));
+		const float setPocket = setPocket0 * sw0 + setPocket1 * sw1;
 		const float groupField = saturate(distCloudB * 0.58 + setPocket * 0.56 - 0.08);
 		st.groupEnv = lerp(0.18, 1.28, smoothstep(0.14, 0.86, groupField));
 
@@ -338,16 +348,30 @@ namespace WaterShoreline
 
 		float perlinDetail = 0.58;
 		if (WaterWaves::HasSurfaceAssets()) {
-			float2 swirl = 0.0;
-			if (a_distM < 32.0) {
-				const float2 swirlUv = worldM / 26.0 - st.shorewardDir * (t * 0.045) + st.tangentDir * (t * 0.020);
-				swirl = (WaterWaves::WaterWindNoise.Sample(a_wrapSampler, swirlUv).rg * 2.0 - 1.0) * 0.14;
-			}
-			const float2 fineUv = worldM / 6.5 - st.shorewardDir * (t * 0.14) + st.tangentDir * (t * 0.035) + swirl;
-			const float2 midUv = worldM / 15.5 - st.shorewardDir * (t * 0.075) - st.tangentDir * (t * 0.040) - swirl * 0.5;
-			const float pFine = WaterWaves::WaterWindNoise.Sample(a_wrapSampler, fineUv).a;
-			const float pMid = WaterWaves::WaterWindNoise.Sample(a_wrapSampler, midUv).b;
-			perlinDetail = smoothstep(0.14, 1.26, pFine * 0.64 + pMid * 0.56);
+			// 2-Phase raised-cosine bounded-cycle shoreward advection strictly along st.shorewardDir
+			// (aligned to UE 5.7 MF_EasyWater_Coastline:79 CoastwaveFoamAdvection = 0.5):
+			//   - Strictly follows breaking waves ONTO the beach at physical swash speed (0.32..0.68 m/s)
+			//   - Bounded displacement (+/-1.2 m) -> mathematically ZERO grad(shorewardDir)*t shear forever
+			//   - Raised-cosine 2-phase blend -> mathematically ZERO frac() teleport snaps.
+			static const float kSurfCycleSec = 6.0;
+			const float p0 = frac(t / kSurfCycleSec);
+			const float p1 = frac(p0 + 0.5);
+			const float w0 = 0.5 - 0.5 * cos(p0 * 6.2831853);
+			const float w1 = 1.0 - w0;
+			const float surfAdvectMps = lerp(0.32, 0.68, st.stormT);
+			const float2 adv0 = st.shorewardDir * ((p0 - 0.5) * kSurfCycleSec * surfAdvectMps);
+			const float2 adv1 = st.shorewardDir * ((p1 - 0.5) * kSurfCycleSec * surfAdvectMps);
+
+			const float2 fineUv0 = (worldM - adv0) / 6.5;
+			const float2 fineUv1 = (worldM - adv1) / 6.5 + float2(0.37, 0.61);
+			const float2 midUv0 = (worldM - adv0 * 0.65) / 15.5;
+			const float2 midUv1 = (worldM - adv1 * 0.65) / 15.5 + float2(0.61, 0.29);
+
+			const float pFine = WaterWaves::WaterWindNoise.Sample(a_wrapSampler, fineUv0).a * w0 +
+			                    WaterWaves::WaterWindNoise.Sample(a_wrapSampler, fineUv1).a * w1;
+			const float pMid = WaterWaves::WaterWindNoise.Sample(a_wrapSampler, midUv0).b * w0 +
+			                   WaterWaves::WaterWindNoise.Sample(a_wrapSampler, midUv1).b * w1;
+			perlinDetail = smoothstep(0.18, 1.18, pFine * 0.64 + pMid * 0.56);
 		}
 
 		// Suppress breaking surf inside flat < 8 cm stagnant beach puddles using optical contact depth.

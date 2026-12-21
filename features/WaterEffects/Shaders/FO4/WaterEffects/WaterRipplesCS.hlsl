@@ -247,7 +247,7 @@ float SmoothKernel(float a_distSq, float a_radius)
 			{
 				const float dist = length(delta);
 				const float rCollar = r * 0.68;
-				const float wCollar = max(r * 0.40, 0.085);
+				const float wCollar = max(r * 0.36, 0.080);
 				const float ringU = (dist - rCollar) / wCollar;
 				if (abs(ringU) < 1.0) {
 					const float ringEnv = 1.0 - ringU * ringU;
@@ -258,9 +258,9 @@ float SmoothKernel(float a_distSq, float a_radius)
 					                                cos(angle * 3.0 - ControlParams.z * 1.7 + wpM.y * 4.1);
 					const float fineBreakup = 0.5 + 0.5 * sin(wpM.x * 13.5 + wpM.y * 8.2 + ControlParams.z * 2.1) *
 					                                    cos(wpM.y * 12.1 - wpM.x * 7.6 - ControlParams.z * 1.6);
-					const float organic = 0.35 + 0.65 * saturate(angWave * 0.60 + fineBreakup * 0.65);
-					const float collarActivity = lerp(0.48, 1.15, smoothstep(0.08, 1.35, relSpeed));
-					foamNext += kCollar * (0.082 * submersionW * collarActivity * organic);
+					const float organic = 0.34 + 0.66 * saturate(angWave * 0.60 + fineBreakup * 0.65);
+					const float collarActivity = lerp(0.55, 1.15, smoothstep(0.08, 1.35, relSpeed));
+					foamNext += kCollar * (0.114 * submersionW * collarActivity * organic);
 				}
 			}
 

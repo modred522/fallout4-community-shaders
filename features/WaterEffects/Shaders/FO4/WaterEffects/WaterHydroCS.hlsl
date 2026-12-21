@@ -6,7 +6,8 @@
 //   3. CS_HydroDistAndFetch  : Computes world shoreDistM + smooth wet-weighted openSeaFetch
 //   4. CS_HydroNormalAndPack : Computes Gaussian-smoothed 2D offshore unit normal & packs WaterHydroMap (t113)
 //   5. CS_HydroFlowInit      : Aligns macro downstream direction with riverbank tangents + streamwise bed-slope rapids/riffles
-//   6. CS_HydroFlowSmooth    : Wet-weighted bend smoothing + zero bank-penetration -> WaterFlowMap (t114: RG=vel, B=turb, A=riffle)
+//   6. CS_HydroFlowSmooth    : Wet-weighted bend smoothing + zero bank-penetration -> smooth river velocity & turbulence
+//   7. CS_HydroFoamAdvect    : FluidFlux MF_FluxFoam + MF_FluxAdvectFoam semi-Lagrangian downstream foam advection/decay -> WaterFlowMap (t114)
 
 cbuffer HydroParams : register(b0)
 {
@@ -97,16 +98,17 @@ RWTexture2D<float4> gHydroTempOut : register(u0);  // R=shoreDistM, G=signedDept
 		shoreDistM = (seed.x >= 0.0) ? (length(float2(coord) - seed) * gTexelMeters) : kMaxShoreDistM;
 	}
 
-	// Smooth cell-level openSeaFetch across a 5x5 wet-weighted kernel so estuaries transition
-	// smoothly and shoreline texels never dip to 0 from adjacent dry land cells.
+	// Smooth cell-level openSeaFetch across a 5x5 wet-weighted kernel (~+/-9.1 m physical radius matching W4)
+	// so estuaries transition smoothly and shoreline texels never dip to 0 from adjacent dry land cells.
 	static const float kW[5] = { 1.0, 4.0, 6.0, 4.0, 1.0 };
+	const int fetchStride = max(int(round(4.57 / max(gTexelMeters, 0.1))), 1);
 	float fetchSum = 0.0;
 	float wSum = 0.0;
 	[unroll] for (int dy = -2; dy <= 2; ++dy)
 	{
 		[unroll] for (int dx = -2; dx <= 2; ++dx)
 		{
-			const int2 nc = clamp(coord + int2(dx, dy) * 4, int2(0, 0), int2(maxC, maxC));
+			const int2 nc = clamp(coord + int2(dx, dy) * fetchStride, int2(0, 0), int2(maxC, maxC));
 			const float4 nInp = gHydroInput.Load(int3(nc, 0));
 			const float kw = kW[dx + 2] * kW[dy + 2];
 			const float wetW = (nInp.r > -0.25) ? 1.0 : 0.05;
@@ -136,9 +138,11 @@ RWTexture2D<float4> gHydroOut : register(u0);  // R=shoreDistM, GB=offshoreNorma
 	const int maxC = int(gGridSize) - 1;
 	const float4 center = gHydroTemp.Load(int3(coord, 0));
 
-	// 5x5 derivative-of-Gaussian gradient of shoreDistM eliminates 1.83 m LAND vertex stair-stepping.
+	// 5x5 derivative-of-Gaussian gradient of shoreDistM over a resolution-independent +/-4.56 m physical window
+	// (stride = 4 at 512x512, matching W4 256x256 stride = 2) eliminates 1.83 m LAND vertex stair-stepping along rocky coasts.
 	static const float kG[5] = { 1.0, 4.0, 6.0, 4.0, 1.0 };
 	static const float kD[5] = { -2.0, -1.0, 0.0, 1.0, 2.0 };
+	const int normStride = max(int(round(2.28 / max(gTexelMeters, 0.1))), 1);
 	float gx = 0.0;
 	float gy = 0.0;
 	float distSmooth = 0.0;
@@ -148,7 +152,7 @@ RWTexture2D<float4> gHydroOut : register(u0);  // R=shoreDistM, GB=offshoreNorma
 	{
 		[unroll] for (int dx = -2; dx <= 2; ++dx)
 		{
-			const int2 nc = clamp(coord + int2(dx, dy) * 2, int2(0, 0), int2(maxC, maxC));
+			const int2 nc = clamp(coord + int2(dx, dy) * normStride, int2(0, 0), int2(maxC, maxC));
 			const float d = gHydroTemp.Load(int3(nc, 0)).r;
 			gx += d * kD[dx + 2] * kG[dy + 2];
 			gy += d * kG[dx + 2] * kD[dy + 2];
@@ -337,5 +341,123 @@ RWTexture2D<float4> gFlowOut : register(u0);
 	}
 
 	gFlowOut[id.xy] = v;
+}
+#endif
+
+// -----------------------------------------------------------------------------
+// Pass 6: FluidFlux MF_FluxFoam + MF_FluxAdvectFoam steady-state streamline foam advection (0.00 ms steady state)
+// Preserves RG (flowVelMps) and B (riverTurbulence) verbatim while advecting & decaying A (riverFoamField)
+// downstream along real WaterFlowMap streamlines from hydraulic rapids (bed slope, Froude shoals, bend shear).
+// -----------------------------------------------------------------------------
+#ifdef CS_HYDRO_FOAM_ADVECT
+Texture2D<float4> gFlowIn : register(t0);      // RG=flowVelMps, B=riverTurbulence, A=prevFoamField
+Texture2D<float4> gHydroMap : register(t1);    // R=shoreDistM, GB=offshoreN, A=openSeaFetch
+Texture2D<float4> gHydroInput : register(t2);  // R=signedDepthM, G=cellFetch, BA=macroDownstreamXY
+RWTexture2D<float4> gFlowOut : register(u0);
+
+float SampleFoamBilinearWet(float2 a_coordF, int a_maxC)
+{
+	const float2 clamped = clamp(a_coordF, float2(0.0, 0.0), float2(a_maxC, a_maxC));
+	const int2 c00 = int2(floor(clamped));
+	const int2 c10 = min(c00 + int2(1, 0), int2(a_maxC, a_maxC));
+	const int2 c01 = min(c00 + int2(0, 1), int2(a_maxC, a_maxC));
+	const int2 c11 = min(c00 + int2(1, 1), int2(a_maxC, a_maxC));
+	const float2 f = clamped - float2(c00);
+
+	const float w00 = (1.0 - f.x) * (1.0 - f.y) * step(0.03, gHydroInput.Load(int3(c00, 0)).r);
+	const float w10 = f.x * (1.0 - f.y) * step(0.03, gHydroInput.Load(int3(c10, 0)).r);
+	const float w01 = (1.0 - f.x) * f.y * step(0.03, gHydroInput.Load(int3(c01, 0)).r);
+	const float w11 = f.x * f.y * step(0.03, gHydroInput.Load(int3(c11, 0)).r);
+	const float wSum = w00 + w10 + w01 + w11;
+	if (wSum <= 1e-4)
+		return 0.0;
+
+	const float f00 = gFlowIn.Load(int3(c00, 0)).w;
+	const float f10 = gFlowIn.Load(int3(c10, 0)).w;
+	const float f01 = gFlowIn.Load(int3(c01, 0)).w;
+	const float f11 = gFlowIn.Load(int3(c11, 0)).w;
+	return (f00 * w00 + f10 * w10 + f01 * w01 + f11 * w11) / wSum;
+}
+
+[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
+	if (id.x >= gGridSize || id.y >= gGridSize)
+		return;
+
+	const int2 coord = int2(id.xy);
+	const int maxC = int(gGridSize) - 1;
+	const float4 cur = gFlowIn.Load(int3(coord, 0));
+	const float4 hydro = gHydroMap.Load(int3(coord, 0));
+	const float4 inp = gHydroInput.Load(int3(coord, 0));
+
+	const float depthM = max(inp.r, 0.0);
+	const float inlandWeight = 1.0 - smoothstep(0.20, 0.65, hydro.a);
+	if (depthM <= 0.03 || inlandWeight <= 1e-3) {
+		gFlowOut[id.xy] = float4(cur.xyz, 0.0);
+		return;
+	}
+
+	const float2 vel = cur.xy;
+	const float speedMps = length(vel);
+	if (speedMps <= 0.05) {
+		gFlowOut[id.xy] = float4(cur.xyz, cur.w * 0.65);
+		return;
+	}
+
+	// Semi-Lagrangian upstream backtrace along local streamline (dt = 1.05 s/step; 16 steps = ~10-12 m trail).
+	static const float kAdvectDt = 1.05;
+	const float2 prevCoord = float2(coord) - vel * (kAdvectDt / max(gTexelMeters, 0.1));
+	const float foamUp = SampleFoamBilinearWet(prevCoord, maxC);
+
+	// Hydraulic foam generation sources (FluidFlux MF_FluxFoam + Chanson 2009 open-channel aeration):
+	//   1) Streamwise riverbed drop (hydraulic jumps / submerged cobble steps)
+	//   2) Velocity shear & convergence around bends, sandbars, and channel constrictions
+	//   3) High-Froude shallow cobble riffles (Fr = v / sqrt(g * h); 0 in deep calm pools)
+	const float2 fDir = vel / speedMps;
+	const float dW = gHydroInput.Load(int3(clamp(coord + int2(-2, 0), int2(0, 0), int2(maxC, maxC)), 0)).r;
+	const float dE = gHydroInput.Load(int3(clamp(coord + int2(2, 0), int2(0, 0), int2(maxC, maxC)), 0)).r;
+	const float dS = gHydroInput.Load(int3(clamp(coord + int2(0, -2), int2(0, 0), int2(maxC, maxC)), 0)).r;
+	const float dN = gHydroInput.Load(int3(clamp(coord + int2(0, 2), int2(0, 0), int2(maxC, maxC)), 0)).r;
+	const float2 depthGrad = float2(dE - dW, dN - dS) / max(4.0 * gTexelMeters, 1e-3);
+	const float streamSlope = abs(dot(depthGrad, fDir));
+
+	const float2 vW = gFlowIn.Load(int3(clamp(coord + int2(-2, 0), int2(0, 0), int2(maxC, maxC)), 0)).xy;
+	const float2 vE = gFlowIn.Load(int3(clamp(coord + int2(2, 0), int2(0, 0), int2(maxC, maxC)), 0)).xy;
+	const float2 vS = gFlowIn.Load(int3(clamp(coord + int2(0, -2), int2(0, 0), int2(maxC, maxC)), 0)).xy;
+	const float2 vN = gFlowIn.Load(int3(clamp(coord + int2(0, 2), int2(0, 0), int2(maxC, maxC)), 0)).xy;
+	const float invSpan = rcp(max(4.0 * gTexelMeters, 1e-3));
+	const float curl = abs((vE.y - vW.y) - (vN.x - vS.x)) * invSpan;
+	const float conv = max(-((vE.x - vW.x) + (vN.y - vS.y)) * invSpan, 0.0);
+
+	const float froude = speedMps * rsqrt(9.81 * max(depthM, 0.14));
+	const float speedGate = smoothstep(0.28, 0.62, speedMps);
+	const float shallowBar = smoothstep(0.05, 0.12, depthM) * (1.0 - smoothstep(0.22, 0.38, depthM));
+
+	// True local channel half-width via +/-14 m (+/-24 texel) WaterHydroMap probe:
+	// distinguishes a genuinely narrow upland creek (Sanctuary Creek: max shoreDist <= 8 m everywhere)
+	// from the shallow bank/flooded seawall of a 120 m-wide urban river (Charles River: 14 m offshore is 16-20 m wide).
+	const float dR0 = hydro.r;
+	const float dRW = gHydroMap.Load(int3(clamp(coord + int2(-24, 0), int2(0, 0), int2(maxC, maxC)), 0)).r;
+	const float dRE = gHydroMap.Load(int3(clamp(coord + int2(24, 0), int2(0, 0), int2(maxC, maxC)), 0)).r;
+	const float dRS = gHydroMap.Load(int3(clamp(coord + int2(0, -24), int2(0, 0), int2(maxC, maxC)), 0)).r;
+	const float dRN = gHydroMap.Load(int3(clamp(coord + int2(0, 24), int2(0, 0), int2(maxC, maxC)), 0)).r;
+	const float maxChannelHalfWidthM = max(dR0, max(max(dRW, dRE), max(dRS, dRN)));
+	const float narrowChannel = 1.0 - smoothstep(9.0, 15.5, maxChannelHalfWidthM);
+
+	// Localized hydraulic aeration hotspots ONLY (submerged bed drops, sandbar/bend shear & convergence,
+	// and ankle-deep <0.30 m gravel bars) gated by real channel geometry so wide-river seawalls & flooded
+	// walkways never spawn false mountain-brook rapids while narrow upland creeks keep rich streamline trails.
+	const float slopeGen = smoothstep(0.055, 0.20, streamSlope) * speedGate * (1.0 - smoothstep(0.70, 1.40, depthM)) * lerp(0.10, 1.0, narrowChannel);
+	const float shearGen = smoothstep(0.085, 0.28, curl + conv * 1.45) * speedGate * (1.0 - smoothstep(0.65, 1.35, depthM)) * narrowChannel;
+	const float froudeGen = smoothstep(0.32, 0.56, froude) * shallowBar * narrowChannel;
+
+	const float source = saturate(0.78 * slopeGen + 0.68 * shearGen + 0.68 * froudeGen) * inlandWeight;
+
+	// Natural streamline persistence (~6-10 m trails past rapids), cleanly decaying to 0 in deeper calm pools.
+	const float depthDecay = lerp(0.86, 0.68, smoothstep(0.55, 1.30, depthM));
+	const float speedDecay = lerp(0.72, 1.0, smoothstep(0.24, 0.54, speedMps));
+	const float decay = depthDecay * speedDecay;
+	const float foamNext = saturate(foamUp * decay + source * 0.22);
+
+	gFlowOut[id.xy] = float4(cur.xyz, foamNext);
 }
 #endif

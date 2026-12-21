@@ -195,6 +195,7 @@ namespace
 			{ "FO4/WaterEffects/WaterHydroCS.hlsl", "cs_5_0", { { "CS_HYDRO_NORMAL_PACK", "1" } }, {}, "main" },
 			{ "FO4/WaterEffects/WaterHydroCS.hlsl", "cs_5_0", { { "CS_HYDRO_FLOW_INIT", "1" } }, {}, "main" },
 			{ "FO4/WaterEffects/WaterHydroCS.hlsl", "cs_5_0", { { "CS_HYDRO_FLOW_SMOOTH", "1" } }, {}, "main" },
+			{ "FO4/WaterEffects/WaterHydroCS.hlsl", "cs_5_0", { { "CS_HYDRO_FOAM_ADVECT", "1" } }, {}, "main" },
 			{ "FO4/WaterEffects/WaterRipplesCS.hlsl", "cs_5_0", {}, {}, "CS_RippleStep" },
 			{ "FO4/WaterEffects/WaterRipplesCS.hlsl", "cs_5_0", {}, {}, "CS_RippleResolve" },
 			{ "Water.hlsl", "vs_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "WATER", "1" }, { "WATER_EFFECTS", "1" }, { "VSHADER", "1" }, { "BSWATER_VERTEX_SHADER", "1" }, { "BSWATER_SUBPATCH_INSTANCING", "1" } }, { Toggle("STENCIL", "1"), Toggle("OG", "1") }, "main" },

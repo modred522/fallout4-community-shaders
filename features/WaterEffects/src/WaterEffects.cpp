@@ -1013,7 +1013,8 @@ namespace cs::features
 		auto normCS = compile("CS_HYDRO_NORMAL_PACK", "WaterEffects/HydroNormalPack.CS");
 		auto flowInitCS = compile("CS_HYDRO_FLOW_INIT", "WaterEffects/HydroFlowInit.CS");
 		auto flowSmoothCS = compile("CS_HYDRO_FLOW_SMOOTH", "WaterEffects/HydroFlowSmooth.CS");
-		if (!seedCS || !jfaCS || !distCS || !normCS || !flowInitCS || !flowSmoothCS)
+		auto foamAdvectCS = compile("CS_HYDRO_FOAM_ADVECT", "WaterEffects/HydroFoamAdvect.CS");
+		if (!seedCS || !jfaCS || !distCS || !normCS || !flowInitCS || !flowSmoothCS || !foamAdvectCS)
 			return false;
 
 		_hydroSeedCS = std::move(seedCS);
@@ -1022,6 +1023,7 @@ namespace cs::features
 		_hydroNormalPackCS = std::move(normCS);
 		_hydroFlowInitCS = std::move(flowInitCS);
 		_hydroFlowSmoothCS = std::move(flowSmoothCS);
+		_hydroFoamAdvectCS = std::move(foamAdvectCS);
 		_hydroShadersDirty.store(false, std::memory_order_release);
 		_hydroForceRebuild = true;
 		return true;
@@ -1391,7 +1393,7 @@ namespace cs::features
 			a_context->CSSetShaderResources(0u, 2u, null2);
 		}
 
-		// Pass 5: 3-iteration bend-smoothing & zero-penetration cleanup -> final WaterFlowMap (t114)
+		// Pass 5: 3-iteration bend-smoothing & zero-penetration cleanup -> smooth river velocity/turbulence
 		std::uint32_t flowSrc = 0u;
 		a_context->CSSetShader(_hydroFlowSmoothCS.get(), nullptr, 0u);
 		for (int iter = 0; iter < 3; ++iter) {
@@ -1403,6 +1405,20 @@ namespace cs::features
 			a_context->Dispatch(groups, groups, 1u);
 			a_context->CSSetUnorderedAccessViews(0u, 1u, nullUav, nullptr);
 			a_context->CSSetShaderResources(0u, 2u, null2);
+			flowSrc = flowDst;
+		}
+
+		// Pass 6: 16-iteration FluidFlux MF_FluxFoam + MF_FluxAdvectFoam steady-state streamline foam advection -> WaterFlowMap (t114)
+		a_context->CSSetShader(_hydroFoamAdvectCS.get(), nullptr, 0u);
+		for (int iter = 0; iter < 16; ++iter) {
+			const std::uint32_t flowDst = 1u - flowSrc;
+			ID3D11ShaderResourceView* srvs[3]{ _hydroFlow[flowSrc].srv.get(), _hydroMap.srv.get(), _hydroInput.srv.get() };
+			ID3D11UnorderedAccessView* uavs[1]{ _hydroFlow[flowDst].uav.get() };
+			a_context->CSSetShaderResources(0u, 3u, srvs);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, uavs, nullptr);
+			a_context->Dispatch(groups, groups, 1u);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, nullUav, nullptr);
+			a_context->CSSetShaderResources(0u, 3u, null3);
 			flowSrc = flowDst;
 		}
 		_hydroFlowIndex = flowSrc;
