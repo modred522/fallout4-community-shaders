@@ -761,21 +761,19 @@ namespace WaterWaves
 		const float seaState = saturate(FO4SharedData::WaterWeatherState.x);
 		const float riverChop = saturate(FO4SharedData::WaterWeatherState.y);
 		const float rainImp = saturate(FO4SharedData::WaterWeatherState.w);
-		// Stage W4A: Unified weather-driven roughness across ocean & inland rivers/creeks (Bliven & Giovanangeli 1993
-		// raindrop micro-roughness + Beaufort capillary broadening), keeping liquid rivers crisp enough to display
-		// raindrop impact rings and wind ripples under diffuse overcast/rain skies instead of blurring reflections.
-		//   - Fog/Calm: glassy mirror river (0.017) & silky calm sea (0.022)
-		//   - Clear/Fair: crisp sunlit river (0.025) & classic glossy ocean (0.036)
-		//   - Overcast/Windy: wind-scuffed river (0.037) & rough sea (0.056)
-		//   - Rain/Thunderstorm: wet rain-pattered river (0.052..0.058) & stormy spray sea (0.088..0.094)
-		const float inlandRough = lerp(0.016, 0.045, riverChop) + 0.014 * rainImp;
+		// Stage W4A + R4: Unified weather-driven roughness across ocean & inland rivers/creeks.
+		// Clear shallow FluidFlux creeks use crisp glass-like liquid roughness (0.010..0.018 in calm/clear weather)
+		// to eliminate broad waxy/oily specular sheen while ocean roughness stays 100% bit-identical.
+		const bool fluidRiverActive = IsFluidRiverSurfaceActive();
+		const float inlandRough = fluidRiverActive ?
+		                              (lerp(0.010, 0.032, riverChop) + 0.012 * rainImp) :
+		                              (lerp(0.016, 0.045, riverChop) + 0.014 * rainImp);
 		const float oceanRough = lerp(0.020, 0.072, seaState) + 0.022 * rainImp;
 		float baseRough = a_isInterior ? 0.032 : lerp(inlandRough, oceanRough, oceanMask);
 		const float distRoughBlend = a_isInterior ? 0.0 : smoothstep(110.0, 560.0, a_distM);
 		const float distantRough = lerp(lerp(0.14, 0.24, riverChop), lerp(0.18, 0.34, seaState), oceanMask) + 0.018 * rainImp;
 
 		const bool hasSurfaceAssets = HasSurfaceAssets();
-		const bool fluidRiverActive = IsFluidRiverSurfaceActive();
 		if (a_isInterior || (!hasSurfaceAssets && !fluidRiverActive) || a_explicitLod0) {
 			a_outNormal = N;
 			a_outSurfaceRoughness = lerp(baseRough, distantRough, distRoughBlend);
@@ -822,29 +820,36 @@ namespace WaterWaves
 						const float rapidFactor = max(riffleMask, riverTurbulence * 0.75);
 						const float speedDrive = smoothstep(0.12, 0.72, flowSpeed);
 
-						// Layer A: Exact MI_RiverSurfaceOver DetailWaveLength = 8.0 m, DetailWaveHeight = 18 cm (H/L = 0.0225 ->
-						// clean ~6-10 deg taut liquid glass wavelets matching UE 5.7 ff_v1/ff_v2 clarity instead of steep dark foil),
-						// phase-locked 1:1 with WaterFoam (3.2 s cycle).
-						const float calmAmp = lerp(0.14, 0.10, wideShare);
-						const float rapidAmp = lerp(0.30, 0.20, wideShare);
-						const float mainAmp = lerp(calmAmp, rapidAmp, rapidFactor) * lerp(0.72, 1.12, speedDrive) *
-						                      (1.0 + 0.35 * wakeBoost) * rivWeatherAmp * riverShare;
+						// Layer A: Calibrated to UE 5.7 MI_RiverSurfaceOver (DetailWaveLength=800cm, DetailWaveHeight=18cm,
+						// StateVelocityMax=4.0 m/s -> MF_WaveSampleDecode): calm shallow 0.7 m/s creeks keep ultra-taut,
+						// crystal-clear liquid glass tension (~3-6 deg gentle slopes, zero chunky 1m Worley oil-blobs!),
+						// while steep cobble rapids lift cleanly to ~10-13 deg sparkling crests, phase-locked 1:1 with WaterFoam (3.2 s).
+						const float calmAmp = lerp(0.048, 0.034, wideShare);
+						const float rapidAmp = lerp(0.118, 0.074, wideShare);
+						const float mainAmp = lerp(calmAmp, rapidAmp, rapidFactor) * lerp(0.70, 1.15, speedDrive) *
+						                      (1.0 + 0.32 * wakeBoost) * rivWeatherAmp * riverShare;
 						float waveCrestA = 0.0;
 						float2 fluidNormalXY = SampleFluidRiverDetailWave3Phase(
 							a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, ddxGrad, ddyGrad,
 							flowVel, 8.0, 3.2, t, mainAmp, waveCrestA);
 
-						// Layer B: Delicate sunlit micro-ripples & shallow rapids sparkles (3.4 m tile, 2.4 s cycle; skipped in a_sslrFast).
-						// Keeps reflections glossy & clear while catching fine dancing specular glints over shallow cobbles.
+						// Layer B: Fine sunlit streamwise micro-ripples (2.5 m tile, 2.2 s cycle; skipped in a_sslrFast).
+						// Elongated gently along local current (aniso 1.45:1) to break up isotropic Worley roundness and
+						// catch delicate crisp shallow-creek glints while leaving underwater cobbles & planks crystal-clear.
 						float waveCrestB = 0.0;
-						const float nearRiffleFade = a_sslrFast ? 0.0 : (riverShare * (1.0 - smoothstep(18.0, 58.0, a_distM)));
+						const float nearRiffleFade = a_sslrFast ? 0.0 : (riverShare * (1.0 - smoothstep(16.0, 52.0, a_distM)));
 						if (nearRiffleFade > 0.01) {
-							const float riffleEnergy = saturate(riffleMask * 0.85 + riverTurbulence * 0.40 + wakeBoost * 0.70 + (1.0 - wideShare) * 0.14);
-							const float fineAmp = lerp(0.024, 0.125, riffleEnergy) * lerp(0.70, 1.12, speedDrive) * rivWeatherAmp * nearRiffleFade;
-							if (fineAmp > 0.006) {
-								fluidNormalXY += SampleFluidRiverDetailWave3Phase(
+							const float riffleEnergy = saturate(riffleMask * 0.85 + riverTurbulence * 0.40 + wakeBoost * 0.65 + (1.0 - wideShare) * 0.10);
+							const float fineAmp = lerp(0.014, 0.068, riffleEnergy) * lerp(0.68, 1.12, speedDrive) * rivWeatherAmp * nearRiffleFade;
+							if (fineAmp > 0.004) {
+								float2 fineDeriv = SampleFluidRiverDetailWave3Phase(
 									a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, ddxGrad, ddyGrad,
-									flowVel, 3.4, 2.4, t, fineAmp, waveCrestB);
+									flowVel, 2.5, 2.2, t, fineAmp, waveCrestB);
+								const float2 fDir = flowVel / max(flowSpeed, 1e-4);
+								const float fAlong = dot(fineDeriv, fDir);
+								const float2 fCross = fineDeriv - fDir * fAlong;
+								// Streamwise stretching: softer along-stream slope, crisp slender cross-stream flow filaments.
+								fluidNormalXY += fDir * (fAlong * 0.72) + fCross * 1.12;
 							}
 						}
 
@@ -853,7 +858,7 @@ namespace WaterWaves
 						a_outRiverWaveCrest = crestBlend * saturate(speedDrive * lerp(0.35, 1.0, rapidFactor)) * riverShare;
 
 						N = normalize(float3(N.xy + fluidNormalXY * N.z, N.z));
-						fluidRiverRoughBoost = (0.007 * riffleMask + 0.004 * riverTurbulence) * riverShare;
+						fluidRiverRoughBoost = (0.004 * riffleMask + 0.002 * riverTurbulence) * riverShare;
 					} else if (hasSurfaceAssets) {
 						const float pNoise = WaterWindNoise.Sample(a_wrapSampler, worldM / 18.0).a;
 
@@ -971,7 +976,12 @@ namespace WaterWaves
 			const float gustMask = smoothstep(lerp(0.28, 0.12, gustEnv), 0.88, saturate(c0 - c1 * 0.55)) * gustDistFade * shallowFade;
 
 			// Roughness contrast between wind-scuffed matte gust patches and silky water between gusts.
-			gustRoughLift = gustMask * lerp(0.012, 0.165, gustEnv);
+			// On sheltered clear FluidFlux creeks, suppress fair-weather waxy gust haze (re-engaging only on wide basins or windy overcast/storms)
+			// so shallow creek specular stays crystal-sharp; ocean wind-gust patches remain 100% bit-identical.
+			const float creekGustGate = fluidRiverActive ?
+			                                lerp(saturate(smoothstep(7.0, 22.0, shoreDistM) * 0.65 + smoothstep(0.45, 0.88, riverChop)), 1.0, openWaterMask) :
+			                                1.0;
+			gustRoughLift = gustMask * lerp(0.012, 0.165, gustEnv) * creekGustGate;
 
 			// Anisotropic wind-ripple capillary chop inside wind-gust patches:
 			// When FluidRiverSurface is active, suppress bumpy T_SwellWaves_N_03 wind overlay on calm/fair rivers

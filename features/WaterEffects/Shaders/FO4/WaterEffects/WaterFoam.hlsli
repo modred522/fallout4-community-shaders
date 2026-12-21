@@ -68,7 +68,8 @@ namespace WaterFoam
 		float2 a_ddxGradUnits,
 		float2 a_ddyGradUnits,
 		float2 a_flowVelMps,
-		float a_timeSec)
+		float a_timeSec,
+		float2 a_interactSlopeXY = float2(0.0, 0.0))
 	{
 		static const float kFoamTileM = 3.4;
 		static const float kFoamCycleSec = 3.2;
@@ -79,15 +80,23 @@ namespace WaterFoam
 
 		const float2 worldM = (a_relWorldUnits + a_posAdjustUnits) * WaterWaves::kUnitsToMeters;
 
-		// Exact UE 5.7 MF_FluidFoamDistortion.T3D: WorldPos * scale + scalar Time * speed (ZERO flowDir gradient).
+		// Exact UE 5.7 MF_FluidFoamDistortion.T3D + MF_SurfaceFluxInteraction.T3D:
+		//   1) Organic world-space turbulence distortion (+/-0.15 m, scalar Time -> zero bend shear)
+		//   2) Restrained live player/NPC wading wave-gradient push & curl swirl (InteractionNormal.xy):
+		//      visibly bends, parts, and curls existing 2K lacy foam filaments around footsteps without stretching
+		//      the NSH texture into blurry straight streaks.
 		const float2 distortUv = worldM * 0.20 + float2(a_timeSec * 0.032, a_timeSec * 0.022);
-		const float2 distortM = (WaterRiverFoamNSH.SampleLevel(a_wrapSampler, distortUv, 3.0).rg - 0.5) * 0.30;
+		const float2 clampedSlope = clamp(a_interactSlopeXY, -0.45, 0.45);
+		const float2 swirlPerp = float2(-clampedSlope.y, clampedSlope.x);
+		const float2 interactPushM = -clampedSlope * 0.24 + swirlPerp * 0.12;
+		const float2 distortM = (WaterRiverFoamNSH.SampleLevel(a_wrapSampler, distortUv, 3.0).rg - 0.5) * 0.30 + interactPushM;
 
 		const float2 baseUv = frac(a_posAdjustUnits * invTileUnits) + a_relWorldUnits * invTileUnits + distortM * invTileM;
 		// Gentle -0.50 mip sharpening keeps 2K spiderweb filaments crisp at grazing river viewing angles.
 		const float2 ddxUv = a_ddxGradUnits * (invTileUnits * 0.70);
 		const float2 ddyUv = a_ddyGradUnits * (invTileUnits * 0.70);
-		const float2 flowUvVel = a_flowVelMps * invTileM;
+		const float2 effectiveFlowVel = a_flowVelMps + clampedSlope * 0.55;
+		const float2 flowUvVel = effectiveFlowVel * invTileM;
 
 		const float basePhase = a_timeSec / kFoamCycleSec;
 		const float3 phases = frac(basePhase + float3(0.0, 1.0 / 3.0, 2.0 / 3.0));
@@ -196,7 +205,9 @@ namespace WaterFoam
 		float a_rawShoreDistM = 60.0,
 		float a_interactiveWakeFoam = 0.0,
 		float4 a_riverFlowData = float4(0.0, 0.0, 0.0, 0.0),
-		float a_riverWaveCrest = 0.0)
+		float a_riverWaveCrest = 0.0,
+		float2 a_interactSlopeXY = float2(0.0, 0.0),
+		float a_interactHeightM = 0.0)
 	{
 		FoamEval outFoam;
 		outFoam.surfaceMask = 0.0;
@@ -273,13 +284,19 @@ namespace WaterFoam
 			// Synchronized MF_FluidDetailWave WaveDetailFastFoam (a_riverWaveCrest) ties rapids foam directly to real 3D wave crests.
 			const float gravelStream = lerp(1.0, 0.10, smoothstep(0.86, 0.99, saturate(a_siltAmount)));
 			const float crestDrive = saturate(a_riverWaveCrest * 1.45);
-			const float advectedRiverFoam = saturate(
-				(saturate(a_riverFlowData.w) * lerp(0.58, 1.28, crestDrive) + a_riverWaveCrest * 0.24) * gravelStream * weatherScale);
-			const float unifiedFoamField = saturate(max(advectedRiverFoam, a_interactiveWakeFoam * 0.92)) * riverDistFade * riverWeight;
+			// Physical player-foam disturbance (MF_SurfaceFluxInteraction):
+			//   - Trailing stern trough (a_interactHeightM < 0) parts/thins existing river foam behind running legs
+			//   - Bow crest & V-wake ripple ridges (a_interactHeightM > 0, |slopeXY|) agitate & pile up displaced foam
+			const float interactSlopeMag = length(a_interactSlopeXY);
+			const float troughPart = smoothstep(-0.001, -0.012, a_interactHeightM);
+			const float crestPile = smoothstep(0.001, 0.012, a_interactHeightM) * 0.42 + saturate(interactSlopeMag * 0.75) * 0.22;
+			const float baseAdvectedFoam = (saturate(a_riverFlowData.w) * lerp(0.58, 1.28, crestDrive) + a_riverWaveCrest * 0.24) * gravelStream * weatherScale;
+			const float advectedRiverFoam = saturate(baseAdvectedFoam * (1.0 - 0.85 * troughPart) * (1.0 + crestPile));
+			const float unifiedFoamField = saturate(max(advectedRiverFoam, a_interactiveWakeFoam * 0.88)) * riverDistFade * riverWeight;
 
 			if (unifiedFoamField > 0.02) {
 				const float4 nsh = SampleFluidRiverFoamNSH3Phase(
-					a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, ddxGrad, ddyGrad, a_riverFlowData.xy, t);
+					a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, ddxGrad, ddyGrad, a_riverFlowData.xy, t, a_interactSlopeXY);
 
 				// MF_FluidFoamShallow (MI_RiverSurfaceOver: FoamShallowOffset = 0.10, FoamShallowScale = 0.05/cm = 5.0/m):
 				// feathers shore edges organically along NSH height mounds rather than clipping on a geometric contour.
@@ -290,12 +307,12 @@ namespace WaterFoam
 				//   - FoamHardnessIntensity = 0.05, FoamHardnessWidth = 0.35 -> hardThresh = saturate(1.615 * (0.65 - foamEff))
 				//   - hardMask = saturate(nsh.a - hardThresh) with ZERO 1.55x saturation clip so dense rapids preserve all
 				//     grayscale micro-relief & clear dark water pores instead of blowing out into solid white chalk.
-				//   - Subtle aerated softMask (FoamSoftBase = 0.30, FoamSoftMax = 0.80) adds silky depth strictly under the 0.30..0.36 opacity cap.
+				//   - Subtle aerated softMask keeps wake trails crisp & lacy (zero milky airbrushed spray-paint tube).
 				const float hardThresh = saturate(1.615 * (0.65 - foamEff));
 				const float hardMask = saturate(nsh.a - hardThresh);
 				const float flowSpeed = length(a_riverFlowData.xy);
-				const float softWeight = min(0.24 + flowSpeed * 0.32, 0.62);
-				const float softMask = nsh.b * foamEff * softWeight * 0.16;
+				const float softWeight = min(0.24 + flowSpeed * 0.32, 0.56);
+				const float softMask = nsh.b * foamEff * softWeight * 0.11;
 				const float foamMask = max(hardMask, softMask);
 
 				// Exact UE 5.7 MI_RiverSurfaceOver BaseColor & Opacity (FoamColorBase = (0.50, 0.50, 0.50, A=0.30)):

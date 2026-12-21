@@ -1874,6 +1874,8 @@ float4 main(PS_INPUT input) : SV_Target0
 	surfCnoidal.slopeXY = 0.0;
 	surfCnoidal.breakingFoam = 0.0;
 	float surfInteractiveWakeFoam = 0.0;
+	float2 surfInteractiveSlopeXY = 0.0;
+	float surfInteractiveHeightM = 0.0;
 	float4 surfFlowData = 0.0;
 	float surfRiverWaveCrest = 0.0;
 	float surfContactDepthPreM = 1.0;
@@ -1954,6 +1956,8 @@ float4 main(PS_INPUT input) : SV_Target0
 				normal = normalize(float3(normal.xy - surfRipple.slopeXY * normal.z, normal.z));
 			}
 			surfInteractiveWakeFoam = surfRipple.wakeFoam;
+			surfInteractiveSlopeXY = surfRipple.slopeXY;
+			surfInteractiveHeightM = surfRipple.heightM;
 		}
 #			ifdef WADING
 		else
@@ -1975,7 +1979,8 @@ float4 main(PS_INPUT input) : SV_Target0
 				sampler4, surfWavePosRel, PosAdjust.xy, surfWaveDdxRel, surfWaveDdyRel,
 				normal, surfDistM, perMaterial[10].w, perMaterial[6].w,
 				surfWaveDepthM, surfContactDepthPreM, obsGradWorld, obsProx, false, false,
-				0.0, surfHydro.a, surfHydro.r, surfInteractiveWakeFoam, surfFlowData, surfRiverWaveCrest);
+				0.0, surfHydro.a, surfHydro.r, surfInteractiveWakeFoam, surfFlowData, surfRiverWaveCrest,
+				surfInteractiveSlopeXY, surfInteractiveHeightM);
 			surfRiverFoamPreEvaluated = true;
 			if (surfFoamPre.opacityMask > 0.01) {
 				normal = surfFoamPre.foamNormal;
@@ -2007,6 +2012,8 @@ float4 main(PS_INPUT input) : SV_Target0
 				normal = normalize(float3(normal.xy - surfRipple.slopeXY * normal.z, normal.z));
 			}
 			surfInteractiveWakeFoam = surfRipple.wakeFoam;
+			surfInteractiveSlopeXY = surfRipple.slopeXY;
+			surfInteractiveHeightM = surfRipple.heightM;
 		}
 	}
 	float3 surfNormalDdx = ddx(normal);
@@ -2143,6 +2150,16 @@ float4 main(PS_INPUT input) : SV_Target0
 		float shoreContact = smoothstep(0.0, 0.24, contactDepthM);
 		float shoreWaterAlpha = smoothstep(0.0, 0.16, contactDepthM);
 		float surfaceFresnel = envFresnel * shoreContact;
+		// UE 5.7 FluidFlux MI_RiverSurfaceOver WaterSpecular = (0.07, 0.30, 12.0) clear-creek Fresnel balance:
+		// strictly gated to outdoor non-ocean FluidFlux creeks (oceanMask <= 0.01 -> Boston Harbor 100% bit-identical).
+		// Keeps downward/mid-angle views over shallow narrow creeks crystal-clear (preventing grey-white oily sky film
+		// from washing out riverbed cobbles & planks) while preserving full mirror reflections at grazing angles & on wide Charles River.
+		if (!isInterior && opt.oceanMask <= 0.01 && WaterWaves::IsFluidRiverSurfaceActive()) {
+			const float wideRiverShare = smoothstep(7.0, 20.0, surfHydro.r);
+			const float shallowCreekMask = (1.0 - wideRiverShare) * (1.0 - smoothstep(0.45, 2.20, vertDepthM));
+			const float clearCreekAtten = lerp(0.46, 1.0, pow(1.0 - NdotV, 2.2));
+			surfaceFresnel *= lerp(1.0, clearCreekAtten, shallowCreekMask);
+		}
 		// Wave-trough horizon reflection self-occlusion: deep troughs see dark opposing wave backs rather than bright sky.
 		float troughReflVis = PhysicalWater::ComputeWaveTroughReflVis(waveHeightM, reflectionDirection.z, opt.oceanMask);
 
@@ -2158,7 +2175,7 @@ float4 main(PS_INPUT input) : SV_Target0
 					normal, cameraDistance * PhysicalWater::kUnitsToMeters,
 					perMaterial[10].w, perMaterial[6].w, waveDepthForShadeM, contactDepthM, obsGradWorld, obsProx, isInterior, false,
 					surfCnoidal.breakingFoam, surfHydro.a, surfHydro.r, surfInteractiveWakeFoam,
-					surfFlowData, surfRiverWaveCrest);
+					surfFlowData, surfRiverWaveCrest, surfInteractiveSlopeXY, surfInteractiveHeightM);
 			}
 			float troughSkyVis = PhysicalWater::ComputeWaveTroughSkyVis(waveHeightM, opt.oceanMask);
 			physColor = WaterFoam::CompositeFoam(

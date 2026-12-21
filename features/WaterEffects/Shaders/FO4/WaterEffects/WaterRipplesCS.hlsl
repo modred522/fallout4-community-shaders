@@ -205,39 +205,59 @@ float SmoothKernel(float a_distSq, float a_radius)
 				const float speedAmp = smoothstep(0.14, 4.2, relSpeed);
 				const bool isStandingInCurrent = (actorSpeed < 0.15);
 
-				// Forward bow crest (+) and trailing stern trough (-) -> crisp Kelvin V-wake & bow wave.
+				// Forward bow crest (+) and deeper trailing stern trough (-) -> crisp Kelvin V-wake, bow wave,
+				// and physical parting channel that visibly splits & pushes river foam apart when running through rapids.
 				const float2 dBow = delta - dir * (r * 0.52);
-				const float2 dStern = delta + dir * (r * 0.56);
-				const float kBow = SmoothKernel(dot(dBow, dBow), r * 0.82);
-				const float kStern = SmoothKernel(dot(dStern, dStern), r * 0.90);
+				const float2 dStern = delta + dir * (r * 0.58);
+				const float kBow = SmoothKernel(dot(dBow, dBow), r * 0.84);
+				const float kStern = SmoothKernel(dot(dStern, dStern), r * 0.96);
 
-				float dipoleAmp = 0.0085 * submersionW * speedAmp;
+				float dipoleAmp = 0.0092 * submersionW * speedAmp;
 				if (isStandingInCurrent) {
 					// Restrained stationary-obstacle wake with subtle Karman/Strouhal alternating downstream shedding.
 					dipoleAmp *= 0.45;
 					const float vortexSgn = sin(ControlParams.z * 3.8 + stridePhase);
 					const float2 dVortex = delta + dir * (r * 0.95) - right * (r * 0.45 * vortexSgn);
 					hNext -= SmoothKernel(dot(dVortex, dVortex), r * 0.68) * (0.0028 * submersionW * speedAmp);
+				} else if (actorSpeed > 0.45) {
+					// Active wading/running: alternating left/right Karman vortex eddies + deeper stern trough
+					// generate outward radiating slopes (dH/dx, dH/dy) that physically swirl & part river foam behind the legs.
+					const float runDrive = smoothstep(0.45, 2.8, actorSpeed);
+					const float vortexSgn = sin(stridePhase * 1.0 + ControlParams.z * 4.5);
+					const float2 dVortexL = delta + dir * (r * 1.15) + right * (r * 0.62);
+					const float2 dVortexR = delta + dir * (r * 1.15) - right * (r * 0.62);
+					const float kVL = SmoothKernel(dot(dVortexL, dVortexL), r * 0.78);
+					const float kVR = SmoothKernel(dot(dVortexR, dVortexR), r * 0.78);
+					hNext += (kVL * vortexSgn - kVR * vortexSgn) * (0.0052 * submersionW * runDrive);
+					hNext -= kStern * (0.0042 * submersionW * runDrive);
 				}
-				hNext += (kBow - 0.78 * kStern) * dipoleAmp;
+				hNext += (kBow - 0.85 * kStern) * dipoleAmp;
 
 				// Alternating left/right wading footstep impulses when actively walking/jogging in water.
+				float footPulse = 0.0;
+				float footSide = 1.0;
 				if (actorSpeed > 0.25) {
 					const float s = sin(stridePhase);
-					const float footPulse = pow(abs(s), 4.0);
-					const float footSide = (s >= 0.0) ? 1.0 : -1.0;
+					footPulse = pow(abs(s), 3.0);
+					footSide = (s >= 0.0) ? 1.0 : -1.0;
 					const float2 dFoot = delta - right * (r * 0.48 * footSide);
 					const float kFoot = SmoothKernel(dot(dFoot, dFoot), r * 0.62);
-					hNext -= kFoot * (0.0055 * submersionW * smoothstep(0.25, 2.5, actorSpeed) * footPulse);
+					hNext -= kFoot * (0.0062 * submersionW * smoothstep(0.25, 2.5, actorSpeed) * footPulse);
 				}
 
-				// High-energy wading/sprinting (relSpeed > 1.0 m/s) adds trailing V-wake aerated froth behind moving legs.
-				const float wakeEnergy = smoothstep(0.85, 3.8, relSpeed) * 0.048 * submersionW;
+				// High-energy wading/sprinting (relSpeed > 0.75 m/s) churns organic footstep-pulsed frothy wake puffs
+				// (eliminating continuous ruler-straight spray rails while leaving a visibly parted center lane behind legs).
+				const float wakeEnergy = smoothstep(0.75, 3.6, relSpeed) * 0.044 * submersionW;
 				if (wakeEnergy > 1e-4) {
 					const float2 wpM = worldUnits * (1.0 / kMetersToUnits);
-					const float breakup = 0.55 + 0.45 * sin(wpM.x * 7.3 + ControlParams.z * 2.1) * cos(wpM.y * 6.9 - ControlParams.z * 1.7);
-					const float kWakeSpread = SmoothKernel(dot(dStern, dStern), r * 1.35);
-					foamNext += (kBow * 0.45 + kWakeSpread * 0.85) * wakeEnergy * breakup;
+					const float cellA = 0.5 + 0.5 * sin(wpM.x * 11.3 + wpM.y * 5.7 + ControlParams.z * 3.1) *
+					                              cos(wpM.y * 10.7 - wpM.x * 6.1 - ControlParams.z * 2.3);
+					const float cellB = 0.5 + 0.5 * sin(wpM.x * 19.1 - wpM.y * 14.3 - ControlParams.z * 4.2) *
+					                              cos(wpM.y * 17.9 + wpM.x * 12.7 + ControlParams.z * 2.9);
+					const float organicBurst = saturate(cellA * 0.65 + cellB * 0.65);
+					const float2 dFootSplash = delta + dir * (r * 0.65) - right * (r * 0.60 * footSide);
+					const float kFootBurst = SmoothKernel(dot(dFootSplash, dFootSplash), r * 0.92) * (0.25 + 0.95 * footPulse);
+					foamNext += (kBow * 0.36 + kFootBurst * 0.85) * wakeEnergy * (organicBurst * organicBurst);
 				}
 			}
 
