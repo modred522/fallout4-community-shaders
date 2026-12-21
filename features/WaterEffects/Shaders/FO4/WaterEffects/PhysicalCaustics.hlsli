@@ -98,7 +98,7 @@ namespace PhysicalCaustics
 				openFetch = saturate(hydro.a);
 				if (WaterFlags::HasFlag(WaterFlags::kFlagWaterFlow) && openFetch < 0.75) {
 					const float flowScale = (FO4SharedData::WaterWeatherState.z > 0.01) ? clamp(FO4SharedData::WaterWeatherState.z, 0.65, 1.80) : 1.0;
-					riverFlowVel = WaterFlowMap.SampleLevel(SampColorSampler, clampedHuv, 0.0) * ((1.0 - openFetch) * flowScale);
+					riverFlowVel = WaterFlowMap.SampleLevel(SampColorSampler, clampedHuv, 0.0).xy * ((1.0 - openFetch) * flowScale);
 				}
 			}
 		}

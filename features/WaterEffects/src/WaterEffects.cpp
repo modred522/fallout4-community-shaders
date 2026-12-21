@@ -70,7 +70,7 @@ namespace cs::features
 			L"Data\\Shaders\\FO4\\WaterEffects\\WaterRipplesCS.hlsl";
 		constexpr const wchar_t* kWaterShaderPath =
 			L"Data\\Shaders\\Water.hlsl";
-		constexpr UINT kHydroResolution = 256u;
+		constexpr UINT kHydroResolution = 512u;
 		constexpr UINT kRippleResolution = 512u;
 		constexpr float kRippleWorldSizeM = 24.0f;
 		constexpr float kRippleWorldSizeUnits = kRippleWorldSizeM * 70.0f;
@@ -161,6 +161,8 @@ namespace cs::features
 			L"Data\\Shaders\\FO4\\WaterEffects\\Assets\\WaterCnoidalLut.dds";
 		constexpr const wchar_t* kAssetCausticsEWPath =
 			L"Data\\Shaders\\FO4\\WaterEffects\\Assets\\WaterCausticsEW.dds";
+		constexpr const wchar_t* kAssetRiverDetailWavePath =
+			L"Data\\Shaders\\FO4\\WaterEffects\\Assets\\WaterRiverDetailWave.dds";
 		constexpr UINT kWaveResolution = 512u;
 		constexpr UINT kWaveCascades = 2u;
 		constexpr UINT kSubPatchInstances = 4u;  // 2x2 exact binary barycentric sub-patch subdivision (58.5 m -> 29.25 m / 64 = 0.457 m)
@@ -240,6 +242,7 @@ namespace cs::features
 		field(&Settings::waterFoam);
 		field(&Settings::shorelineWaves);
 		field(&Settings::interactiveRipples);
+		field(&Settings::fluidRiverSurface);
 	}
 
 	void WaterEffects::Load()
@@ -637,6 +640,7 @@ namespace cs::features
 		L->info("WaterEffects: {}-slice {}x{} full-spectrum GPU FFT wave & foam resources ready.", kWaveCascades, kWaveResolution, kWaveResolution);
 		EnsureSurfaceAssetResources(a_device);
 		EnsureW3AssetResources(a_device);
+		EnsureRiverAssetResources(a_device);
 		return true;
 	}
 
@@ -713,6 +717,29 @@ namespace cs::features
 		return _foamTileReady.load(std::memory_order_acquire) ||
 		       _cnoidalLutReady.load(std::memory_order_acquire) ||
 		       _causticsEWReady.load(std::memory_order_acquire);
+	}
+
+	bool WaterEffects::EnsureRiverAssetResources(ID3D11Device* a_device)
+	{
+		if (_riverAssetsAttempted)
+			return _riverDetailWaveReady.load(std::memory_order_acquire);
+		if (!a_device)
+			return false;
+		_riverAssetsAttempted = true;
+
+		DirectX::ScratchImage img;
+		DirectX::TexMetadata meta{};
+		if (SUCCEEDED(DirectX::LoadFromDDSFile(kAssetRiverDetailWavePath, DirectX::DDS_FLAGS_NONE, &meta, img)) &&
+			SUCCEEDED(DirectX::CreateShaderResourceView(a_device, img.GetImages(), img.GetImageCount(), meta, _riverDetailWaveSrv.put()))) {
+			cs::render::annotation::SetName(_riverDetailWaveSrv.get(), "WaterEffects/RiverDetailWave.SRV");
+			_riverDetailWaveReady.store(true, std::memory_order_release);
+			L->info("WaterEffects: loaded R2 FluidFlux river surface asset (WaterRiverDetailWave.dds {}x{}, {} mips).",
+				meta.width, meta.height, meta.mipLevels);
+			return true;
+		}
+		_riverDetailWaveSrv = nullptr;
+		L->warn("WaterEffects: optional R2 river asset WaterRiverDetailWave.dds not found under Data\\Shaders\\FO4\\WaterEffects\\Assets; FluidRiverSurface will fall back cleanly.");
+		return false;
 	}
 
 	void WaterEffects::UpdateWeatherState()
@@ -1050,15 +1077,15 @@ namespace cs::features
 			!createTex2D(DXGI_FORMAT_R16G16_FLOAT, true, _hydroJfa[1], "WaterEffects/HydroJFA1") ||
 			!createTex2D(DXGI_FORMAT_R16G16B16A16_FLOAT, true, _hydroTemp, "WaterEffects/HydroTemp") ||
 			!createTex2D(DXGI_FORMAT_R16G16B16A16_FLOAT, true, _hydroMap, "WaterEffects/WaterHydroMap") ||
-			!createTex2D(DXGI_FORMAT_R16G16_FLOAT, true, _hydroFlow[0], "WaterEffects/WaterFlowMap0") ||
-			!createTex2D(DXGI_FORMAT_R16G16_FLOAT, true, _hydroFlow[1], "WaterEffects/WaterFlowMap1")) {
-			L->error("WaterEffects: failed to create 256x256 WaterHydroMap/WaterFlowMap GPU textures.");
+			!createTex2D(DXGI_FORMAT_R16G16B16A16_FLOAT, true, _hydroFlow[0], "WaterEffects/WaterFlowMap0") ||
+			!createTex2D(DXGI_FORMAT_R16G16B16A16_FLOAT, true, _hydroFlow[1], "WaterEffects/WaterFlowMap1")) {
+			L->error("WaterEffects: failed to create {}x{} WaterHydroMap/WaterFlowMap GPU textures.", kHydroResolution, kHydroResolution);
 			_hydroInitFailed = true;
 			return false;
 		}
 
 		_hydroResourcesReady.store(true, std::memory_order_release);
-		L->info("WaterEffects: 256x256 world-space WaterHydroMap & River WaterFlowMap GPU resources ready.");
+		L->info("WaterEffects: {}x{} world-space WaterHydroMap & River WaterFlowMap (RGBA16F) GPU resources ready.", kHydroResolution, kHydroResolution);
 		return true;
 	}
 
@@ -1825,11 +1852,12 @@ namespace cs::features
 	{
 		if (auto* context = GetImmediateContext()) {
 			const bool active = CanBind();
-			const bool needWaves = active && (_settings.dynamicWaves || _settings.waterFlow || _settings.oceanDisplacement || _settings.waterFoam || _settings.shorelineWaves);
+			const bool needWaves = active && (_settings.dynamicWaves || _settings.waterFlow || _settings.oceanDisplacement || _settings.waterFoam || _settings.shorelineWaves || _settings.fluidRiverSurface);
 			if (needWaves) {
 				UpdateWaves(context);
 			} else if (active) {
 				EnsureW3AssetResources(GetDevice());
+				EnsureRiverAssetResources(GetDevice());
 			}
 			if (active) {
 				UpdateHydroMap(context);
@@ -1882,6 +1910,10 @@ namespace cs::features
 			                         _rippleReady.load(std::memory_order_acquire) && _rippleOutput.srv;
 			ID3D11ShaderResourceView* rippleSrv = ripplesLive ? _rippleOutput.srv.get() : nullptr;
 			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterRipplesSlot.first, 1u, &rippleSrv);
+
+			const bool riverDetailLive = active && _riverDetailWaveReady.load(std::memory_order_acquire) && _riverDetailWaveSrv;
+			ID3D11ShaderResourceView* riverAssetSrv = riverDetailLive ? _riverDetailWaveSrv.get() : nullptr;
+			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterRiverAssetsSlot.first, 1u, &riverAssetSrv);
 		}
 	}
 
@@ -2377,6 +2409,12 @@ namespace cs::features
 			};
 		} else {
 			a_fo4.WaterRippleOriginAndInvSize = { 0.0f, 0.0f, 0.0f, 0.0f };
+		}
+		if (a_fo4.EnabledWaterEffects && _settings.fluidRiverSurface) {
+			flags |= we::kFlagFluidRiverSurface;
+		}
+		if (a_fo4.EnabledWaterEffects && _riverDetailWaveReady.load(std::memory_order_acquire)) {
+			flags |= we::kFlagRiverDetailReady;
 		}
 		a_fo4.WaterEffectsFlags = flags;
 	}

@@ -2,18 +2,19 @@
 #ifndef FO4_WATER_EFFECTS_WATER_WAVES_HLSLI
 #define FO4_WATER_EFFECTS_WATER_WAVES_HLSLI
 
-// Stage W2.1 + W2.2 + W2.3 + W2.5 + W3A + W3B:
+// Stage W2.1 + W2.2 + W2.3 + W2.5 + W3A + W3B + R2:
 //   - 512x512 Full-Spectrum GPU FFT Wave Consumer (Slice 0 = 64.0 m ocean, Slice 1 = 11.3 m glitter, t67/t68)
-//   - World-Space 256x256 Hydrology & Automatic River FlowMap (t113 WaterHydroMap, t114 WaterFlowMap):
+//   - World-Space 512x512 Hydrology & Automatic River FlowMap (t113 WaterHydroMap, t114 WaterFlowMap):
 //       * Physical 16-ray USACE wind fetch decouples open ocean vs sheltered rivers (Charles River) at pixel precision
-//       * Automatic geodesic-to-sea & valley-downhill riverbank-aligned river FlowMap + real-time SceneDepth pier deflection
+//       * Automatic geodesic-to-sea & valley-downhill riverbank-aligned river FlowMap + bed-slope turbulence/riffleMask
 //   - EasyWaterscape (UE 5.7) MF_TextureCellBombing distance tile-breaking (t107 WaterVoronoiLut)
 //   - EasyWaterscape 4-layer surface detail & spatially-varying roughness (t106/t108/t109):
 //       1) Far Swell Normal overlay (T_SwellWaves_N_02, Motion_2WayChaos + wind rotation + RNM)
 //       2) Wind Gusts ("cat's paws") roughness modulation + anisotropic wind ripples (T_SwellWaves_N_03)
 //       3) Macro Sea Currents / calm slick ribbons (T_SeaCurrent_Noises_01 ridged mask)
 //       4) Distance-driven roughness ramp (DistantWaterRoughness)
-//   - Variance-preserving dual-phase Vlachos (2010) river flow advection + full-field raindrop ripples (Lagarde 2013)
+//   - FluidFlux (UE 5.7) 3-Phase raised-cosine river surface advection (t117 WaterRiverDetailWave, T_DetailWaveTexture_02)
+//     + variance-preserving dual-phase Vlachos (2010) fallback + full-field raindrop ripples (Lagarde 2013)
 
 #include "FO4/FO4ShaderData.hlsli"
 #include "FO4/WaterEffects/WaterSharedResources.hlsli"
@@ -34,6 +35,11 @@ namespace WaterWaves
 	Texture2D<float4> WaterVoronoiLut : register(t107);
 	Texture2D<float4> WaterSeaCurrentNoise : register(t108);
 	Texture2D<float4> WaterWindNoise : register(t109);
+	// Optional local Stage R2 river surface asset (guarded by IsFluidRiverSurfaceActive()):
+	//   t117: Texture2D RGBA8_UNORM linear (Horoshenkov et al. 2013 open-channel anisotropic river spectrum:
+	//         RG = linear derivative (-dH/du, -dH/dv) centered at 128/255 with kDerivMax = 2.8, U = cross-stream,
+	//         V = streamwise along flowDir; B = wave height; A = FluidFlux WaveDetailFastFoam seed)
+	Texture2D<float4> WaterRiverDetailWave : register(t117);
 
 	bool IsEnabled()
 	{
@@ -48,6 +54,11 @@ namespace WaterWaves
 	bool HasSurfaceAssets()
 	{
 		return WaterFlags::HasFlag(WaterFlags::kFlagSurfaceAssetsReady);
+	}
+
+	bool IsFluidRiverSurfaceActive()
+	{
+		return WaterFlags::HasAllFlags(WaterFlags::kFlagFluidRiverSurface | WaterFlags::kFlagRiverDetailReady);
 	}
 
 	bool HasHydroMap()
@@ -97,8 +108,9 @@ namespace WaterWaves
 		return WaterHydroMap.SampleLevel(a_clampSampler, uv, 0.0);
 	}
 
-	// Sample 256x256 world-space riverbank-aligned downstream river velocity (m/s).
-	float2 SampleRiverFlowMap(SamplerState a_clampSampler, float2 a_relWorldUnits, float2 a_posAdjustUnits)
+	// Sample 512x512 world-space riverbank-aligned river data:
+	//   RG = downstream river velocity (m/s), B = riverTurbulence [0..1], A = riffleMask [0..1].
+	float4 SampleRiverFlowData(SamplerState a_clampSampler, float2 a_relWorldUnits, float2 a_posAdjustUnits)
 	{
 		if (!HasHydroMap())
 			return 0.0;
@@ -108,6 +120,12 @@ namespace WaterWaves
 		if (any(uv < 0.0) || any(uv > 1.0))
 			return 0.0;
 		return WaterFlowMap.SampleLevel(a_clampSampler, uv, 0.0);
+	}
+
+	// Backward-compatible 2D velocity helper (m/s).
+	float2 SampleRiverFlowMap(SamplerState a_clampSampler, float2 a_relWorldUnits, float2 a_posAdjustUnits)
+	{
+		return SampleRiverFlowData(a_clampSampler, a_relWorldUnits, a_posAdjustUnits).xy;
 	}
 
 	// Open-ocean mask delegating to single shared ocean-form predicate in WaterUnderwater::ComputeOceanMask.
@@ -276,9 +294,9 @@ namespace WaterWaves
 		return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
 	}
 
-	// Compute world-space river flow velocity (m/s) strictly from automatic world-space WaterFlowMap (t114)
-	// layered with real-time SceneDepth grad(D) potential-flow deflection around bridge piers, rocks, and wrecks.
-	// Completely decoupled from wind direction (Charles River & Sanctuary Creek flow downstream regardless of wind).
+	// Compute world-space river flow velocity (m/s) + bed-slope turbulence/riffleMask strictly from automatic
+	// world-space WaterFlowMap (t114) layered with real-time SceneDepth grad(D) potential-flow deflection around
+	// bridge piers, rocks, and wrecks. Completely decoupled from wind direction.
 	float2 ComputeFlowVelocity(
 		SamplerState a_clampSampler,
 		float2 a_relWorldUnits,
@@ -287,19 +305,27 @@ namespace WaterWaves
 		float2 a_obsGradWorld,
 		float a_obsProx,
 		bool a_isInterior,
-		out float a_wakeBoost)
+		out float a_wakeBoost,
+		out float a_riverTurbulence,
+		out float a_riffleMask)
 	{
 		a_wakeBoost = 0.0;
+		a_riverTurbulence = 0.0;
+		a_riffleMask = 0.0;
 		if (a_isInterior)
 			return 0.0;
 
 		// Stage W4A: Scale downstream river velocity by unified watershed discharge & storm-runoff factor
 		// (0.80x calm fog -> 1.00x fair clear -> 1.10x windy overcast -> 1.45-1.60x active rainstorm runoff).
 		const float flowScale = (FO4SharedData::WaterWeatherState.z > 0.01) ? clamp(FO4SharedData::WaterWeatherState.z, 0.65, 1.80) : 1.0;
-		float2 vel = SampleRiverFlowMap(a_clampSampler, a_relWorldUnits, a_posAdjustUnits) * flowScale;
+		const float4 flowData = SampleRiverFlowData(a_clampSampler, a_relWorldUnits, a_posAdjustUnits);
+		float2 vel = flowData.xy * flowScale;
 		const float baseSpeed = length(vel);
 		if (baseSpeed <= 0.015)
 			return 0.0;
+
+		a_riverTurbulence = saturate(flowData.z);
+		a_riffleMask = saturate(flowData.w);
 
 		const float2 baseDir = vel / baseSpeed;
 		const float gradLen = length(a_obsGradWorld);
@@ -323,6 +349,103 @@ namespace WaterWaves
 		}
 
 		return vel;
+	}
+
+	// Catlike Coding / Valve 2x2 smooth-cell flow-aligned Directional Flow on the Horoshenkov (2013) open-channel
+	// anisotropic river spectrum (WaterRiverDetailWave t117: RG = linear (-dH/du, -dH/dv) centered at 128/255,
+	// kDerivMax = 2.8; U = cross-stream, V = streamwise along +flowDir).
+	// Key properties:
+	//   - Piecewise-constant flow direction & speed per lattice cell (sampled at cell lattice vertex with
+	//     WaterHydroInput.ba watershed fallback when a cell vertex sits on a dry bank) -> mathematically ZERO
+	//     Moire UV shear and ZERO time-stretching across curved creek bends for all t in [0, +inf).
+	//   - Continuous downstream scrolling along +eV via frac(speed * t / tileM) -> ZERO temporal fade pulsing.
+	//   - Exact variance-preserving 2x2 raised-cosine weights (rsqrt(dot(w4, w4))) -> uniform RMS across cells.
+	//   - Analytic rotated SampleGrad derivatives -> zero mip seams across cell boundaries.
+	float2 SampleDirectionalRiverFlow(
+		SamplerState a_wrapSampler,
+		SamplerState a_clampSampler,
+		float2 a_relWorldUnits,
+		float2 a_posAdjustUnits,
+		float2 a_ddxGradUnits,
+		float2 a_ddyGradUnits,
+		float a_cellSizeM,
+		float a_tileM,
+		float a_speedScale,
+		float a_flowScale,
+		float2 a_pixelFlowDir,
+		float a_timeSec,
+		float a_slopeAmp)
+	{
+		const float2 worldM = (a_relWorldUnits + a_posAdjustUnits) * kUnitsToMeters;
+		const float2 ddxM = a_ddxGradUnits * kUnitsToMeters;
+		const float2 ddyM = a_ddyGradUnits * kUnitsToMeters;
+		const float invCellM = rcp(a_cellSizeM);
+		const float invTileM = rcp(a_tileM);
+
+		const float2 g = worldM * invCellM;
+		const float2 i0 = floor(g);
+		const float2 f = g - i0;
+		const float2 w1 = 0.5 - 0.5 * cos(f * 3.14159265);
+
+		float2 accNormalXY = 0.0;
+		float w2Sum = 0.0;
+
+		[unroll] for (int dy = 0; dy <= 1; ++dy)
+		{
+			[unroll] for (int dx = 0; dx <= 1; ++dx)
+			{
+				const float2 cellIdx = i0 + float2(dx, dy);
+				const float w = ((dx == 1) ? w1.x : (1.0 - w1.x)) * ((dy == 1) ? w1.y : (1.0 - w1.y));
+				const float2 cellOriginM = cellIdx * a_cellSizeM;
+				const float2 cellAbsUnits = cellOriginM * WaterFlags::kMetersToUnits;
+				const float2 huv = (cellAbsUnits - FO4SharedData::WaterHydroOriginAndExtent.xy) *
+				                   FO4SharedData::WaterHydroOriginAndExtent.z;
+
+				float2 cellDir = a_pixelFlowDir;
+				float cellSpeed = 0.65 * a_flowScale;
+				if (HasHydroMap() && all(huv >= 0.0) && all(huv <= 1.0)) {
+					const float2 cVel = WaterFlowMap.SampleLevel(a_clampSampler, huv, 0.0).xy * a_flowScale;
+					const float cSpd = length(cVel);
+					if (cSpd > 0.04) {
+						cellDir = cVel / cSpd;
+						cellSpeed = clamp(cSpd, 0.22, 1.45);
+					} else {
+						const float2 macroD = WaterHydroInput.SampleLevel(a_clampSampler, huv, 0.0).ba;
+						const float mLen = length(macroD);
+						if (mLen > 0.05) {
+							cellDir = macroD / mLen;
+						}
+					}
+				}
+
+				const float2 eV = cellDir;
+				const float2 eU = float2(-eV.y, eV.x);
+				const float2 localM = worldM - cellOriginM;
+				const float uM = dot(localM, eU);
+				const float vM = dot(localM, eV);
+
+				const float2 cellHash = frac(sin(float2(
+												 dot(cellIdx, float2(127.1, 311.7)),
+												 dot(cellIdx, float2(269.5, 183.3)))) *
+											 43758.5453);
+
+				const float scrollCycles = frac((cellSpeed * a_speedScale * invTileM) * a_timeSec + cellHash.y);
+				const float2 uv = float2(uM * invTileM + cellHash.x, vM * invTileM - scrollCycles);
+				const float2 ddxUv = float2(dot(ddxM, eU), dot(ddxM, eV)) * invTileM;
+				const float2 ddyUv = float2(dot(ddyM, eU), dot(ddyM, eV)) * invTileM;
+
+				const float2 rawRG = WaterRiverDetailWave.SampleGrad(a_wrapSampler, uv, ddxUv, ddyUv).rg;
+				// Recover unit-RMS linear derivative (-dH/du, -dH/dv) matching build_river_dds.py DERIV_MAX_SCALE = 2.8.
+				const float2 derivUv = (rawRG - (128.0 / 255.0)) * (2.0 * 2.8);
+				const float2 worldNxy = eU * derivUv.x + eV * derivUv.y;
+
+				accNormalXY += worldNxy * w;
+				w2Sum += w * w;
+			}
+		}
+
+		const float varNorm = rsqrt(max(w2Sum, 0.25));
+		return accNormalXY * (varNorm * a_slopeAmp);
 	}
 
 	// Variance-preserving dual-phase Vlachos (2010) world-aligned flow advection for a detail normal slice.
@@ -503,8 +626,11 @@ namespace WaterWaves
 		bool a_explicitLod0,
 		float a_siltAmount,
 		out float a_outOpenSeaFetch,
+		out float a_outShoreDistM,
 		out float2 a_outFlowVel,
 		out float a_outWakeBoost,
+		out float a_outRiverTurbulence,
+		out float a_outRiffleMask,
 		bool a_allowRainRipples = true)
 	{
 		const float rawMaxDepthM = a_maxDepthUnits * kUnitsToMeters;
@@ -512,17 +638,21 @@ namespace WaterWaves
 		const float2 worldM = (a_relWorldUnits + a_posAdjustUnits) * kUnitsToMeters;
 		const float4 hydro = a_isInterior ? float4(50.0, 0.0, 1.0, 0.0) : SampleHydroMap(a_clampSampler, a_relWorldUnits, a_posAdjustUnits);
 		a_outOpenSeaFetch = hydro.a;
+		a_outShoreDistM = hydro.r;
 		const float oceanMask = ComputeOceanMaskFromMaterial(rawMaxDepthM, a_siltAmount, a_isInterior, hydro.a);
 		const float seaState = saturate(FO4SharedData::WaterWeatherState.x);
 		const float riverChop = saturate(FO4SharedData::WaterWeatherState.y);
 
-		// Evaluate automatic world-space river flow velocity + real-time pier deflection on inland rivers/creeks.
+		// Evaluate automatic world-space river flow velocity + bed-slope turbulence/riffleMask + real-time pier deflection.
 		a_outFlowVel = 0.0;
 		a_outWakeBoost = 0.0;
-		const bool queryFlow = IsFlowEnabled() && !a_isInterior && !a_isLod && (a_distM < 135.0) && (oceanMask < 0.90);
+		a_outRiverTurbulence = 0.0;
+		a_outRiffleMask = 0.0;
+		const bool queryFlow = IsFlowEnabled() && !a_isInterior && !a_isLod && (a_distM < 185.0) && (oceanMask < 0.90);
 		if (queryFlow) {
 			a_outFlowVel = ComputeFlowVelocity(
-				a_clampSampler, a_relWorldUnits, a_posAdjustUnits, worldM, a_obsGradWorld, a_obsProx, a_isInterior, a_outWakeBoost);
+				a_clampSampler, a_relWorldUnits, a_posAdjustUnits, worldM, a_obsGradWorld, a_obsProx, a_isInterior,
+				a_outWakeBoost, a_outRiverTurbulence, a_outRiffleMask);
 		}
 		const float flowSpeed = length(a_outFlowVel);
 		const bool useFlow = queryFlow && (flowSpeed > 0.015);
@@ -537,9 +667,12 @@ namespace WaterWaves
 		const float distFade1Inland = a_isLod ? 0.0 : (1.0 - smoothstep(35.0, 130.0, a_distM));
 		const float w1Ocean = lerp(0.08, 0.28, seaState) * distFade1Ocean * lerp(0.78, 1.0, coastCalm);
 		const float w1InlandBase = (a_isInterior ? 0.12 : (lerp(0.24, 0.56, smoothstep(0.4, 4.5, maxDepthM)) * lerp(0.58, 1.25, riverChop))) * distFade1Inland;
-		// On flowing rivers with EasyWaterscape detail normals available, attenuate wind-marching FFT Slice 1 so
-		// cross-wind or upstream wind never overrides the downstream WaterFlowMap current.
-		const float w1Inland = HasSurfaceAssets() ? (w1InlandBase * lerp(1.0, 0.14, flowDominance)) : w1InlandBase;
+		// On flowing rivers with FluidFlux 3-Phase river surface active, suppress wind-marching 11.3 m ocean FFT
+		// Slice 1 to 3% so cross-wind ocean chop never pollutes glossy liquid river waves (Stage R2).
+		// Keep existing 14% EasyWaterscape attenuation when FluidRiverSurface=false for bit-identical baseline.
+		const bool fluidRiverActive = IsFluidRiverSurfaceActive();
+		const float riverFftAtten = fluidRiverActive ? 0.03 : 0.14;
+		const float w1Inland = (HasSurfaceAssets() || fluidRiverActive) ? (w1InlandBase * lerp(1.0, riverFftAtten, flowDominance)) : w1InlandBase;
 		float w1 = lerp(w1Inland, w1Ocean, oceanMask);
 
 		// Unified shallow-water wave dissipation matching DS_Main 1:1 via shared wave-depth helpers.
@@ -656,12 +789,15 @@ namespace WaterWaves
 		bool a_sslrFast = false)
 	{
 		float openSeaFetch = 0.0;
+		float shoreDistM = 50.0;
 		float2 flowVel = 0.0;
 		float wakeBoost = 0.0;
+		float riverTurbulence = 0.0;
+		float riffleMask = 0.0;
 		const float2 slope = SampleWaveSlope(
 			a_wrapSampler, a_clampSampler, a_relWorldUnits, a_posAdjustUnits, a_ddxRelUnits, a_ddyRelUnits, a_distM,
 			a_maxDepthUnits, a_shoreAlpha, a_vertDepthM, a_obsGradWorld, a_obsProx, a_isInterior, a_isLod, a_explicitLod0,
-			a_siltAmount, openSeaFetch, flowVel, wakeBoost, !a_sslrFast);
+			a_siltAmount, openSeaFetch, shoreDistM, flowVel, wakeBoost, riverTurbulence, riffleMask, !a_sslrFast);
 
 		float3 N = normalize(float3(-slope.x, -slope.y, 1.0));
 
@@ -684,7 +820,9 @@ namespace WaterWaves
 		const float distRoughBlend = a_isInterior ? 0.0 : smoothstep(110.0, 560.0, a_distM);
 		const float distantRough = lerp(lerp(0.14, 0.24, riverChop), lerp(0.18, 0.34, seaState), oceanMask) + 0.018 * rainImp;
 
-		if (a_isInterior || !HasSurfaceAssets() || a_explicitLod0) {
+		const bool hasSurfaceAssets = HasSurfaceAssets();
+		const bool fluidRiverActive = IsFluidRiverSurfaceActive();
+		if (a_isInterior || (!hasSurfaceAssets && !fluidRiverActive) || a_explicitLod0) {
 			a_outNormal = N;
 			a_outSurfaceRoughness = lerp(baseRough, distantRough, distRoughBlend);
 			return;
@@ -702,54 +840,106 @@ namespace WaterWaves
 
 		const float flowSpeed = length(flowVel);
 		const float flowDominance = saturate(flowSpeed / 0.22) * (1.0 - openWaterMask);
+		const float mipScale = exp2(max(SharedData::MipBias, 0.0));
+		const float2 ddxGrad = a_ddxRelUnits * mipScale;
+		const float2 ddyGrad = a_ddyRelUnits * mipScale;
 
-		// --- Non-Ocean River / Creek Current Ripples (Stage W3B WaterFlowMap + Stage W4A Weather Coupling) ---
-		// Uses 3-octave world-aligned Vlachos dual-phase advection driven strictly by automatic downstream
-		// river velocity (WaterFlowMap t114 * riverFlowScale) with amplitude responding to calm fog vs windy storm.
-		if (!a_isLod && openWaterMask < 0.99 && a_distM < 130.0) {
-			const float riverShare = (1.0 - openWaterMask) * (1.0 - smoothstep(55.0, 128.0, a_distM)) * shallowFade;
+		// --- Non-Ocean River / Creek Current Surface (Stage R2 FluidFlux 3-Phase OR Stage W3B Legacy Fallback) ---
+		const float riverMaxDistM = fluidRiverActive ? 185.0 : 130.0;
+		float fluidRiverRoughBoost = 0.0;
+		if (!a_isLod && openWaterMask < 0.99 && a_distM < riverMaxDistM) {
+			const float riverDistFade = fluidRiverActive ?
+			                                (1.0 - smoothstep(82.0, 182.0, a_distM)) :
+			                                (1.0 - smoothstep(55.0, 128.0, a_distM));
+			const float riverShare = (1.0 - openWaterMask) * riverDistFade * shallowFade;
 			if (riverShare > 0.01) {
 				if (flowSpeed > 0.025) {
 					const float flowVis = saturate(flowSpeed / 0.35);
 					const float rivWeatherAmp = lerp(0.60, 1.32, riverChop) * lerp(1.0, 1.15, rainImp);
-					const float pNoise = WaterWindNoise.Sample(a_wrapSampler, worldM / 18.0).a;
 
-					// Octave A: Medium river current boils (T_SwellWaves_N_02, 8.5 m scale, 4.6 s cycle).
-					const float pA0 = frac(t / 4.6 + pNoise);
-					const float pA1 = frac(pA0 + 0.5);
-					const float bA = abs(2.0 * pA0 - 1.0);
-					const float vA = rsqrt(max(bA * bA + (1.0 - bA) * (1.0 - bA), 0.25));
-					const float3 boilN = SampleFlowAdvectedDetailNormal(
-						a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, 0.0, 8.5,
-						float2(1.0, 0.0), float2(0.0, 1.0), flowVel, pA0, pA1, bA, vA, 4.6,
-						(0.14 + 0.12 * flowVis) * rivWeatherAmp * riverShare);
-					N = BlendRNM(N, boilN);
+					if (fluidRiverActive) {
+						// Stage R2.2: Catlike Coding / Valve 2x2 smooth-cell flow-aligned Directional Flow on
+						// Horoshenkov (2013) open-channel anisotropic river spectrum (WaterRiverDetailWave t117).
+						// Calibrated to real calm-river & forest-creek liquid surface tension:
+						//   - Wide calm rivers (Charles River) & deep creek pools: ~2.4..3.5 deg taut mirror sheet
+						//   - Shallow cobble riffles & bridge-pier wakes (Sanctuary Creek): ~4.2..7.0 deg streamwise threads
+						const float flowScale = (FO4SharedData::WaterWeatherState.z > 0.01) ? clamp(FO4SharedData::WaterWeatherState.z, 0.65, 1.80) : 1.0;
+						const float2 pixelFlowDir = flowVel / max(flowSpeed, 1e-4);
+						const float wideShare = smoothstep(7.0, 22.0, shoreDistM);
+						const float rapidFactor = max(riffleMask, riverTurbulence * 0.70);
 
-					// Octave B: Primary directional river ripples (T_SwellWaves_N_03, 3.4 m scale, +37 deg, 3.2 s cycle).
-					const float pB0 = frac(t / 3.2 + pNoise * 1.37 + 0.23);
-					const float pB1 = frac(pB0 + 0.5);
-					const float bB = abs(2.0 * pB0 - 1.0);
-					const float vB = rsqrt(max(bB * bB + (1.0 - bB) * (1.0 - bB), 0.25));
-					const float3 streamN = SampleFlowAdvectedDetailNormal(
-						a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, 1.0, 3.4,
-						float2(0.7986, 0.6018), float2(-0.6018, 0.7986), flowVel, pB0, pB1, bB, vB, 3.2,
-						(0.18 + 0.18 * flowVis) * (1.0 + 0.65 * wakeBoost) * rivWeatherAmp * riverShare);
-					N = BlendRNM(N, streamN);
+						// Organic braided calm-glide vs riffle-lane modulation so narrow creeks show silky mirror
+						// stretches right alongside sparkling current threads (matches real New England brooks).
+						float braidLane = 0.55;
+						if (hasSurfaceAssets) {
+							braidLane = WaterSeaCurrentNoise.Sample(a_wrapSampler, worldM / 22.0).b;
+						}
+						const float glideMod = lerp(0.65, 1.18, braidLane);
 
-					// Octave C: Fine close-up creek & bridge-pier wake ripples (T_SwellWaves_N_03, 1.75 m, -28 deg, 2.3 s).
-					const float nearShare = a_sslrFast ? 0.0 : (riverShare * (1.0 - smoothstep(18.0, 58.0, a_distM)));
-					if (nearShare > 0.01) {
-						const float pC0 = frac(t / 2.3 + pNoise * 1.73 + 0.61);
-						const float pC1 = frac(pC0 + 0.5);
-						const float bC = abs(2.0 * pC0 - 1.0);
-						const float vC = rsqrt(max(bC * bC + (1.0 - bC) * (1.0 - bC), 0.25));
-						const float3 fineN = SampleFlowAdvectedDetailNormal(
-							a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, 1.0, 1.75,
-							float2(0.8829, -0.4695), float2(0.4695, 0.8829), flowVel, pC0, pC1, bC, vC, 2.3,
-							(0.12 + 0.14 * flowVis) * (1.0 + 0.90 * wakeBoost) * rivWeatherAmp * nearShare);
-						N = BlendRNM(N, fineN);
+						// Layer A: Broad silky streamwise liquid glide (11.0 m cell, 9.5 m tile; also drives crisp SSR).
+						const float mainAmp = lerp(0.054, 0.044, wideShare) * lerp(0.75, 1.32, rapidFactor) *
+						                      (1.0 + 0.45 * wakeBoost) * glideMod * rivWeatherAmp * riverShare;
+						float2 fluidNormalXY = SampleDirectionalRiverFlow(
+							a_wrapSampler, a_clampSampler, a_relWorldUnits, a_posAdjustUnits, ddxGrad, ddyGrad,
+							11.0, 9.5, 0.90, flowScale, pixelFlowDir, t, mainAmp);
+
+						// Layer B: Crisp close-up streamwise creek riffles & current sparkles (5.5 m cell, 3.0 m tile;
+						// skipped in a_sslrFast and faded smoothly across 18..68 m). Quiet in calm deep pools so
+						// tree/sky reflections stay mirror-smooth; lively over shallow cobbles & emergent pier wakes.
+						const float nearRiffleFade = a_sslrFast ? 0.0 : (riverShare * (1.0 - smoothstep(18.0, 68.0, a_distM)));
+						if (nearRiffleFade > 0.01) {
+							const float riffleEnergy = saturate(riffleMask * 0.85 + riverTurbulence * 0.35 + wakeBoost * 0.80 + (1.0 - wideShare) * 0.20);
+							const float fineMod = lerp(0.45, 1.28, braidLane);
+							const float fineAmp = lerp(0.014, 0.074, riffleEnergy) * fineMod * rivWeatherAmp * nearRiffleFade;
+							if (fineAmp > 0.004) {
+								fluidNormalXY += SampleDirectionalRiverFlow(
+									a_wrapSampler, a_clampSampler, a_relWorldUnits, a_posAdjustUnits, ddxGrad, ddyGrad,
+									5.5, 3.0, 1.15, flowScale, pixelFlowDir, t, fineAmp);
+							}
+						}
+
+						N = normalize(float3(N.xy + fluidNormalXY * N.z, N.z));
+						fluidRiverRoughBoost = (0.012 * riffleMask + 0.008 * riverTurbulence) * riverShare;
+					} else if (hasSurfaceAssets) {
+						const float pNoise = WaterWindNoise.Sample(a_wrapSampler, worldM / 18.0).a;
+
+						// Octave A: Medium river current boils (T_SwellWaves_N_02, 8.5 m scale, 4.6 s cycle).
+						const float pA0 = frac(t / 4.6 + pNoise);
+						const float pA1 = frac(pA0 + 0.5);
+						const float bA = abs(2.0 * pA0 - 1.0);
+						const float vA = rsqrt(max(bA * bA + (1.0 - bA) * (1.0 - bA), 0.25));
+						const float3 boilN = SampleFlowAdvectedDetailNormal(
+							a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, 0.0, 8.5,
+							float2(1.0, 0.0), float2(0.0, 1.0), flowVel, pA0, pA1, bA, vA, 4.6,
+							(0.14 + 0.12 * flowVis) * rivWeatherAmp * riverShare);
+						N = BlendRNM(N, boilN);
+
+						// Octave B: Primary directional river ripples (T_SwellWaves_N_03, 3.4 m scale, +37 deg, 3.2 s cycle).
+						const float pB0 = frac(t / 3.2 + pNoise * 1.37 + 0.23);
+						const float pB1 = frac(pB0 + 0.5);
+						const float bB = abs(2.0 * pB0 - 1.0);
+						const float vB = rsqrt(max(bB * bB + (1.0 - bB) * (1.0 - bB), 0.25));
+						const float3 streamN = SampleFlowAdvectedDetailNormal(
+							a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, 1.0, 3.4,
+							float2(0.7986, 0.6018), float2(-0.6018, 0.7986), flowVel, pB0, pB1, bB, vB, 3.2,
+							(0.18 + 0.18 * flowVis) * (1.0 + 0.65 * wakeBoost) * rivWeatherAmp * riverShare);
+						N = BlendRNM(N, streamN);
+
+						// Octave C: Fine close-up creek & bridge-pier wake ripples (T_SwellWaves_N_03, 1.75 m, -28 deg, 2.3 s).
+						const float nearShare = a_sslrFast ? 0.0 : (riverShare * (1.0 - smoothstep(18.0, 58.0, a_distM)));
+						if (nearShare > 0.01) {
+							const float pC0 = frac(t / 2.3 + pNoise * 1.73 + 0.61);
+							const float pC1 = frac(pC0 + 0.5);
+							const float bC = abs(2.0 * pC0 - 1.0);
+							const float vC = rsqrt(max(bC * bC + (1.0 - bC) * (1.0 - bC), 0.25));
+							const float3 fineN = SampleFlowAdvectedDetailNormal(
+								a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, 1.0, 1.75,
+								float2(0.8829, -0.4695), float2(0.4695, 0.8829), flowVel, pC0, pC1, bC, vC, 2.3,
+								(0.12 + 0.14 * flowVis) * (1.0 + 0.90 * wakeBoost) * rivWeatherAmp * nearShare);
+							N = BlendRNM(N, fineN);
+						}
 					}
-				} else {
+				} else if (hasSurfaceAssets) {
 					// Stagnant pond/lake (flowSpeed ~ 0): mirror-calm in fog, lively wind-driven capillary ripples in storms.
 					const float2 pondUv = worldWindM / 3.8;
 					const float2 pondRG = Sample2WayChaosNormalRG(a_wrapSampler, pondUv, 1.0, t, lerp(0.08, 0.34, riverChop));
@@ -762,14 +952,15 @@ namespace WaterWaves
 
 		if (a_sslrFast) {
 			a_outNormal = N;
-			a_outSurfaceRoughness = lerp(baseRough, distantRough, distRoughBlend);
+			a_outSurfaceRoughness = saturate(lerp(baseRough, distantRough, distRoughBlend) + fluidRiverRoughBoost);
 			return;
 		}
 
-		// --- Layer 3: Macro Sea Currents / Calm Slick Ribbons (M_EasyWaterscape_Master_01 t21..t33) ---
+		// --- Layer 3: Macro Sea Currents & Stage R2 Wide-River Calm Slick Ribbons ---
 		// Broad glassy current bands flourish in calm/foggy weather and break up under turbulent storm seas.
 		float seaCurrentsMask = 0.0;
-		if (openWaterMask > 0.01) {
+		float riverSlickMask = 0.0;
+		if (hasSurfaceAssets && openWaterMask > 0.01) {
 			const float curNearFade = smoothstep(8.0, 45.0, a_distM);
 			const float curFarFade = 1.0 - smoothstep(650.0, 1400.0, a_distM);
 			const float2 curDistUv = worldM / 420.0;
@@ -784,12 +975,26 @@ namespace WaterWaves
 			seaCurrentsMask = (1.0 - smoothstep(0.32, 1.15, curField)) * (curNearFade * curFarFade * openWaterMask * slickShare);
 			// Gently flatten macro wave normal inside calm sea-current slicks (Master t60).
 			N = normalize(lerp(N, float3(0.0, 0.0, 1.0), seaCurrentsMask * lerp(0.42, 0.22, seaState)));
+		} else if (fluidRiverActive && hasSurfaceAssets && !a_isLod && openWaterMask < 0.99 && shoreDistM > 8.0 && a_distM < 420.0) {
+			// Stage R2: Gentle macro calm-slick ribbons on wide rivers (Charles River, shoreDistM > 8 m)
+			// break up mid-channel tonal uniformity while leaving narrow creeks (Sanctuary) untouched.
+			const float wideMask = (1.0 - openWaterMask) * smoothstep(8.0, 26.0, shoreDistM) *
+			                       (1.0 - smoothstep(140.0, 400.0, a_distM)) * shallowFade * (1.0 - riffleMask * 0.75);
+			if (wideMask > 0.01) {
+				const float2 rDistUv = worldM / 95.0 - windDir * (t * 0.004);
+				const float2 rDist = (WaterSeaCurrentNoise.Sample(a_wrapSampler, rDistUv).rg * 2.0 - 1.0) * 0.035;
+				const float4 rSample = WaterSeaCurrentNoise.Sample(a_wrapSampler, worldM / 115.0 + rDist);
+				const float rRidge = lerp(rSample.b, (1.0 - abs(rSample.b - 0.72)) * 1.85, 1.25);
+				const float rField = rRidge + (rSample.a * 2.0 - 1.0) * 0.30;
+				riverSlickMask = (1.0 - smoothstep(0.35, 1.12, rField)) * wideMask * lerp(0.75, 0.30, riverChop);
+				N = normalize(lerp(N, float3(0.0, 0.0, 1.0), riverSlickMask * lerp(0.46, 0.24, riverChop)));
+			}
 		}
 
 		// --- Layer 1: Far Swell Normal Overlay (M_EasyWaterscape_Master_01 AddSwellWaves t51..t59) ---
 		// Uses T_SwellWaves_N_02 (slice 0) with Motion_2WayChaos + wind-aligned RNM strictly on mid/far ocean
 		// (> 35 m) so close-up 3D swells stay silky-smooth with zero artificial micro-pitting.
-		if (openWaterMask > 0.01 && a_distM > 35.0) {
+		if (hasSurfaceAssets && openWaterMask > 0.01 && a_distM > 35.0) {
 			const float swellFade = smoothstep(35.0, 145.0, a_distM) * (1.0 - smoothstep(700.0, 1500.0, a_distM));
 			const float2 swellUv = worldWindM / 220.0;
 			const float2 swellRG = Sample2WayChaosNormalRG(a_wrapSampler, swellUv, 0.0, t, lerp(0.035, 0.075, seaState));
@@ -802,7 +1007,7 @@ namespace WaterWaves
 		// Quiet in calm fog, vivid drifting wind-scuffed patches across BOTH ocean and wide river basins in windy/stormy weather.
 		float gustRoughLift = 0.0;
 		const float gustEnv = lerp(riverChop, seaState, openWaterMask);
-		if (!a_isLod && a_distM < 360.0 && gustEnv > 0.03) {
+		if (hasSurfaceAssets && !a_isLod && a_distM < 360.0 && gustEnv > 0.03) {
 			const float gustDistFade = 1.0 - smoothstep(140.0, 350.0, a_distM);
 			const float2 gustBaseUv = worldM / 28.0;
 			const float2 gustDist = (WaterWindNoise.Sample(a_wrapSampler, gustBaseUv * 0.45 - windDir * (t * 0.035)).rg * 2.0 - 1.0) * 0.18;
@@ -814,9 +1019,12 @@ namespace WaterWaves
 			// Roughness contrast between wind-scuffed matte gust patches and silky water between gusts.
 			gustRoughLift = gustMask * lerp(0.012, 0.165, gustEnv);
 
-			// Anisotropic wind-ripple capillary chop inside wind-gust patches (allows visible wind gusts across
-			// wide Charles River basins during overcast/storms while preserving downstream WaterFlowMap dominance).
-			const float riverWindShare = lerp(0.16, 0.52, riverChop);
+			// Anisotropic wind-ripple capillary chop inside wind-gust patches:
+			// When FluidRiverSurface is active, suppress bumpy T_SwellWaves_N_03 wind overlay on calm/fair rivers
+			// so liquid FluidFlux river waves stay clean, re-engaging lightly only in strong storm gusts.
+			const float riverWindShare = fluidRiverActive ?
+			                                 lerp(0.0, 0.22, smoothstep(0.45, 0.95, riverChop)) :
+			                                 lerp(0.16, 0.52, riverChop);
 			const float rippleFade = (1.0 - smoothstep(22.0, 82.0, a_distM)) * gustMask * lerp(1.0, riverWindShare, flowDominance);
 			if (rippleFade > 0.01) {
 				const float2 ripDist = (WaterWindNoise.Sample(a_wrapSampler, worldM / 22.0 - windDir * (t * 0.06)).rg * 2.0 - 1.0) * 0.06;
@@ -828,11 +1036,14 @@ namespace WaterWaves
 			}
 		}
 
-		// --- Layer 4: Spatially-Varying Surface Roughness (Master t34..t36) ---
-		// Sea current slicks lower roughness to glassy calm; distant water ramps smoothly to satin;
+		// --- Layer 4: Spatially-Varying Surface Roughness (Master t34..t36 + Stage R2 River Slicks) ---
+		// Sea/river current slicks lower roughness to glassy calm; distant water ramps smoothly to satin;
 		// wind gusts add localized matte cat's-paw patches on top.
-		const float nearRough = lerp(baseRough, lerp(0.022, 0.052, seaState), seaCurrentsMask);
-		a_outSurfaceRoughness = saturate(lerp(nearRough, distantRough, distRoughBlend) + gustRoughLift);
+		float nearRough = lerp(baseRough, lerp(0.022, 0.052, seaState), seaCurrentsMask);
+		if (riverSlickMask > 0.0) {
+			nearRough = lerp(nearRough, lerp(0.012, 0.024, riverChop), riverSlickMask);
+		}
+		a_outSurfaceRoughness = saturate(lerp(nearRough, distantRough, distRoughBlend) + gustRoughLift + fluidRiverRoughBoost);
 		a_outNormal = N;
 	}
 

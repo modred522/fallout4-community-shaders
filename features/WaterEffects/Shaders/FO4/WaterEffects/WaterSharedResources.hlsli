@@ -12,12 +12,12 @@
 
 // Canonical names matching src/Render/SubstrateSlots.h (kWaterWaveSlot t67-t68, kWaterHydroSlot t113-t115).
 //   t113: WaterHydroMap   (R=shoreDistM, GB=offshoreNormalXY, A=openSeaFetch)
-//   t114: WaterFlowMap    (RG=downstream river velocity m/s)
+//   t114: WaterFlowMap    (RG=downstream river velocity m/s, B=riverTurbulence [0..1], A=riffleMask [0..1])
 //   t115: WaterHydroInput (R=signed TESObjectLAND water depth m, G=cellOpenSeaFetch, BA=macroDownstreamXY)
 Texture2DArray<float4> WaterWaveDisplacement : register(t67);
 Texture2DArray<float4> WaterWaveDerivatives : register(t68);
 Texture2D<float4> WaterHydroMap : register(t113);
-Texture2D<float2> WaterFlowMap : register(t114);
+Texture2D<float4> WaterFlowMap : register(t114);
 Texture2D<float4> WaterHydroInput : register(t115);
 
 namespace WaterUnderwater

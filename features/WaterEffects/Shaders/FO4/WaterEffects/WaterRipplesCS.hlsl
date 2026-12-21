@@ -26,7 +26,7 @@ cbuffer RippleParams : register(b0)
 };
 
 Texture2D<float4> gStateIn : register(t0);     // R = H_curr (m), G = H_prev (m), B = wakeFoam [0..1]
-Texture2D<float2> gFlowMap : register(t1);     // WaterFlowMap (RG = river velocity m/s)
+Texture2D<float4> gFlowMap : register(t1);     // WaterFlowMap (RG = river velocity m/s, B = turbulence, A = riffleMask)
 Texture2D<float4> gHydroInput : register(t2);  // WaterHydroInput (R = signed TESObjectLAND water depth m)
 SamplerState gLinearClamp : register(s0);
 
@@ -101,7 +101,7 @@ float SmoothKernel(float a_distSq, float a_radius)
 			// Generous dry-bank apron (-0.25..+0.15 m) keeps ankle-deep wading crisp while softly absorbing shore bounces.
 			wetMask = smoothstep(-0.25, 0.15, landDepthM);
 			if (wetMask > 0.01) {
-				flowMps = gFlowMap.SampleLevel(gLinearClamp, clampedHuv, 0.0) * HydroOriginAndFlow.w;
+				flowMps = gFlowMap.SampleLevel(gLinearClamp, clampedHuv, 0.0).xy * HydroOriginAndFlow.w;
 			}
 		}
 	}

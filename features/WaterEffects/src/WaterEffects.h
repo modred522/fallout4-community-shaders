@@ -116,6 +116,7 @@ namespace cs::features
 		bool EnsureWaveResources(ID3D11Device* a_device);
 		bool EnsureSurfaceAssetResources(ID3D11Device* a_device);
 		bool EnsureW3AssetResources(ID3D11Device* a_device);
+		bool EnsureRiverAssetResources(ID3D11Device* a_device);
 		bool EnsureHydroResources(ID3D11Device* a_device);
 		bool EnsureRippleResources(ID3D11Device* a_device);
 		bool CompileWaveShaders();
@@ -199,6 +200,11 @@ namespace cs::features
 		winrt::com_ptr<ID3D11ShaderResourceView> _foamTileSrv;
 		winrt::com_ptr<ID3D11ShaderResourceView> _cnoidalLutSrv;
 		winrt::com_ptr<ID3D11ShaderResourceView> _causticsEWSrv;
+
+		// Stage R2: Lazy-loaded optional FluidFlux river surface asset (WaterRiverDetailWave.dds at t117).
+		std::atomic_bool _riverDetailWaveReady{ false };
+		bool _riverAssetsAttempted = false;
+		winrt::com_ptr<ID3D11ShaderResourceView> _riverDetailWaveSrv;
 
 		struct WaterDepthSlot
 		{

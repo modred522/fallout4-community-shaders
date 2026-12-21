@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Stage W3B: World-space 2D Hydrology & River FlowMap Compute Pipeline (256x256 over loaded 5x5 cells).
+// Stage W3B + R2: World-space 2D Hydrology & River FlowMap Compute Pipeline (512x512 over loaded 5x5 cells, 0.57 m/texel).
 // Runs ONCE on cell transition / land stream-in (0.00 ms/frame steady state):
 //   1. CS_HydroSeed          : Seeds Jump Flooding Algorithm (JFA) on dry shoreline texels
-//   2. CS_HydroJFA           : 8-pass Euclidean 2D JFA nearest-shoreline solver (Rong & Tan 2006)
+//   2. CS_HydroJFA           : 9-pass Euclidean 2D JFA nearest-shoreline solver (Rong & Tan 2006)
 //   3. CS_HydroDistAndFetch  : Computes world shoreDistM + smooth wet-weighted openSeaFetch
 //   4. CS_HydroNormalAndPack : Computes Gaussian-smoothed 2D offshore unit normal & packs WaterHydroMap (t113)
-//   5. CS_HydroFlowInit      : Aligns macro downstream direction with riverbank tangents + monotonic mid-channel speed
-//   6. CS_HydroFlowSmooth    : Wet-weighted bend smoothing (incl. still-water neighbors) + zero bank-penetration -> WaterFlowMap (t114)
+//   5. CS_HydroFlowInit      : Aligns macro downstream direction with riverbank tangents + streamwise bed-slope rapids/riffles
+//   6. CS_HydroFlowSmooth    : Wet-weighted bend smoothing + zero bank-penetration -> WaterFlowMap (t114: RG=vel, B=turb, A=riffle)
 
 cbuffer HydroParams : register(b0)
 {
-	uint gGridSize;      // 256
-	uint gJfaStep;       // 128, 64, 32, 16, 8, 4, 2, 1
-	float gTexelMeters;  // (5 * 4096 / 70) / 256 = 1.142857 m/texel
+	uint gGridSize;      // 512
+	uint gJfaStep;       // 256, 128, 64, 32, 16, 8, 4, 2, 1
+	float gTexelMeters;  // (5 * 4096 / 70) / 512 = 0.571429 m/texel
 	float gPad0;
 };
 
@@ -106,7 +106,7 @@ RWTexture2D<float4> gHydroTempOut : register(u0);  // R=shoreDistM, G=signedDept
 	{
 		[unroll] for (int dx = -2; dx <= 2; ++dx)
 		{
-			const int2 nc = clamp(coord + int2(dx, dy) * 2, int2(0, 0), int2(maxC, maxC));
+			const int2 nc = clamp(coord + int2(dx, dy) * 4, int2(0, 0), int2(maxC, maxC));
 			const float4 nInp = gHydroInput.Load(int3(nc, 0));
 			const float kw = kW[dx + 2] * kW[dy + 2];
 			const float wetW = (nInp.r > -0.25) ? 1.0 : 0.05;
@@ -148,7 +148,7 @@ RWTexture2D<float4> gHydroOut : register(u0);  // R=shoreDistM, GB=offshoreNorma
 	{
 		[unroll] for (int dx = -2; dx <= 2; ++dx)
 		{
-			const int2 nc = clamp(coord + int2(dx, dy), int2(0, 0), int2(maxC, maxC));
+			const int2 nc = clamp(coord + int2(dx, dy) * 2, int2(0, 0), int2(maxC, maxC));
 			const float d = gHydroTemp.Load(int3(nc, 0)).r;
 			gx += d * kD[dx + 2] * kG[dy + 2];
 			gy += d * kG[dx + 2] * kD[dy + 2];
@@ -177,32 +177,34 @@ RWTexture2D<float4> gHydroOut : register(u0);  // R=shoreDistM, GB=offshoreNorma
 #endif
 
 // -----------------------------------------------------------------------------
-// Pass 4: Construct riverbank-aligned downstream river FlowMap (m/s)
+// Pass 4: Construct riverbank-aligned downstream river FlowMap (RG=m/s, B=turbulence, A=riffleMask)
 // -----------------------------------------------------------------------------
 #ifdef CS_HYDRO_FLOW_INIT
 Texture2D<float4> gHydroInput : register(t0);  // R=signedDepthM, G=cellFetch, BA=macroDownstreamXY
 Texture2D<float4> gHydroMap : register(t1);    // R=shoreDistM, GB=offshoreN, A=openSeaFetch
-RWTexture2D<float2> gFlowOut : register(u0);   // RG=riverVelocityMps
+RWTexture2D<float4> gFlowOut : register(u0);   // RG=riverVelocityMps, B=riverTurbulence, A=riffleMask
 
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
 	if (id.x >= gGridSize || id.y >= gGridSize)
 		return;
 
 	const int2 coord = int2(id.xy);
+	const int maxC = int(gGridSize) - 1;
 	const float4 inp = gHydroInput.Load(int3(coord, 0));
 	const float4 hydro = gHydroMap.Load(int3(coord, 0));
 
 	// Keep a 1-texel wet apron (-0.35 m) so bilinear shoreline filtering never zeroes bank velocity.
 	if (inp.r <= -0.35) {
-		gFlowOut[id.xy] = float2(0.0, 0.0);
+		gFlowOut[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
 		return;
 	}
 
+	const float depthM = max(inp.r, 0.0);
 	const float shoreDistM = hydro.r;
 	const float openSeaFetch = hydro.a;
 	const float inlandWeight = 1.0 - smoothstep(0.20, 0.65, openSeaFetch);
 	if (inlandWeight <= 1e-3) {
-		gFlowOut[id.xy] = float2(0.0, 0.0);
+		gFlowOut[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
 		return;
 	}
 
@@ -210,7 +212,7 @@ RWTexture2D<float2> gFlowOut : register(u0);   // RG=riverVelocityMps
 	const float macroLen = length(macroD);
 	if (macroLen <= 0.05) {
 		// Stagnant zero-gradient pond/puddle: keep essentially calm instead of inventing wind drift.
-		gFlowOut[id.xy] = float2(0.0, 0.0);
+		gFlowOut[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
 		return;
 	}
 	const float2 D = macroD / macroLen;
@@ -243,13 +245,38 @@ RWTexture2D<float2> gFlowOut : register(u0);   // RG=riverVelocityMps
 		}
 	}
 
-	// Monotonic open-channel cross-section velocity profile (estimate: boundary-layer bank drag ramps
-	// smoothly from 0.35x at bank waterline to 1.00x in mid-channel, strictly fastest in center, P1-11).
-	const float channelProfile = lerp(0.35, 1.0, smoothstep(0.0, 14.0, shoreDistM));
-	const float macroStrength = saturate(macroLen * 1.6);
-	const float speedMps = 0.72 * channelProfile * inlandWeight * macroStrength;
+	// Stage R2: Compute physical streamwise riverbed gradient & shallow-shoal Froude riffle/turbulence channels.
+	// Using streamwise gradient abs(dot(grad(depth), flowDir)) isolates true rapids/drops & uneven cobble shoals
+	// while ignoring steep vertical riverbank seawalls on calm wide rivers (Charles River).
+	const float dW = gHydroInput.Load(int3(clamp(coord + int2(-2, 0), int2(0, 0), int2(maxC, maxC)), 0)).r;
+	const float dE = gHydroInput.Load(int3(clamp(coord + int2(2, 0), int2(0, 0), int2(maxC, maxC)), 0)).r;
+	const float dS = gHydroInput.Load(int3(clamp(coord + int2(0, -2), int2(0, 0), int2(maxC, maxC)), 0)).r;
+	const float dN = gHydroInput.Load(int3(clamp(coord + int2(0, 2), int2(0, 0), int2(maxC, maxC)), 0)).r;
+	const float2 depthGrad = float2(dE - dW, dN - dS) / max(4.0 * gTexelMeters, 1e-3);
+	const float streamSlope = abs(dot(depthGrad, flowDir));
+	const float midChannelSlope = length(depthGrad) * smoothstep(2.0, 5.5, shoreDistM);
+	const float effectiveBedSlope = max(streamSlope, midChannelSlope * 0.65);
 
-	gFlowOut[id.xy] = flowDir * speedMps;
+	// Physical open-channel velocity profile:
+	//   - Bank boundary-layer friction affects the immediate 0..2.2 m shoreline (not 14 m, so 6 m creeks keep a fast center thalweg)
+	//   - Narrow shallow creeks (Sanctuary Creek) naturally flow brisker than wide deep sluggish basins (Charles River)
+	//   - Manning slope acceleration boosts velocity over steep rocky drops / shallow rapids.
+	const float bankDrag = lerp(0.45, 1.0, smoothstep(0.0, 2.2, shoreDistM));
+	const float channelEnergy = lerp(1.18, 0.72, smoothstep(4.5, 22.0, shoreDistM));
+	const float macroStrength = saturate(macroLen * 1.6);
+	const float slopeFactor = smoothstep(0.04, 0.22, effectiveBedSlope);
+	const float slopeSpeedBoost = 1.0 + 0.55 * slopeFactor * smoothstep(0.06, 0.30, depthM);
+	const float speedMps = 0.74 * bankDrag * channelEnergy * inlandWeight * macroStrength * slopeSpeedBoost;
+
+	// Shallow cobble riffle / rapid indicator: peaks in 0.08..0.60 m shallow cobble shoals, dropping cleanly
+	// to 0 in > 1.35 m deep creek pools & wide calm river channels for crisp pool-vs-riffle contrast.
+	const float shallowRiffle = smoothstep(0.06, 0.20, depthM) * (1.0 - smoothstep(0.45, 1.35, depthM));
+	const float narrowCreekBoost = 1.0 - smoothstep(4.5, 14.0, shoreDistM);
+	const float flowActive = saturate(speedMps / 0.24);
+	const float riffleMask = saturate((0.65 * slopeFactor + 0.52 * shallowRiffle * lerp(0.45, 1.0, narrowCreekBoost)) * flowActive * inlandWeight);
+	const float riverTurbulence = saturate((0.48 * slopeFactor + 0.34 * shallowRiffle + 0.24 * saturate((speedMps - 0.32) / 0.65)) * inlandWeight * smoothstep(0.04, 0.20, depthM));
+
+	gFlowOut[id.xy] = float4(flowDir * speedMps, riverTurbulence, riffleMask);
 }
 #endif
 
@@ -257,9 +284,9 @@ RWTexture2D<float2> gFlowOut : register(u0);   // RG=riverVelocityMps
 // Pass 5: Wet-weighted bend smoothing + zero bank-penetration cleanup
 // -----------------------------------------------------------------------------
 #ifdef CS_HYDRO_FLOW_SMOOTH
-Texture2D<float2> gFlowIn : register(t0);
+Texture2D<float4> gFlowIn : register(t0);
 Texture2D<float4> gHydroMap : register(t1);
-RWTexture2D<float2> gFlowOut : register(u0);
+RWTexture2D<float4> gFlowOut : register(u0);
 
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
 	if (id.x >= gGridSize || id.y >= gGridSize)
@@ -268,25 +295,25 @@ RWTexture2D<float2> gFlowOut : register(u0);
 	const int2 coord = int2(id.xy);
 	const int maxC = int(gGridSize) - 1;
 	const float4 hydro = gHydroMap.Load(int3(coord, 0));
-	const float2 centerV = gFlowIn.Load(int3(coord, 0));
-	if (hydro.r <= 0.0 && dot(centerV, centerV) <= 1e-6) {
-		gFlowOut[id.xy] = float2(0.0, 0.0);
+	const float4 centerV = gFlowIn.Load(int3(coord, 0));
+	if (hydro.r <= 0.0 && dot(centerV.xy, centerV.xy) <= 1e-6) {
+		gFlowOut[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
 		return;
 	}
 
 	static const float kG[5] = { 1.0, 4.0, 6.0, 4.0, 1.0 };
-	float2 vSum = float2(0.0, 0.0);
+	float4 vSum = float4(0.0, 0.0, 0.0, 0.0);
 	float wSum = 0.0;
 	[unroll] for (int dy = -2; dy <= 2; ++dy)
 	{
 		[unroll] for (int dx = -2; dx <= 2; ++dx)
 		{
-			const int2 nc = clamp(coord + int2(dx, dy), int2(0, 0), int2(maxC, maxC));
+			const int2 nc = clamp(coord + int2(dx, dy) * 2, int2(0, 0), int2(maxC, maxC));
 			const float4 nHydro = gHydroMap.Load(int3(nc, 0));
-			const float2 nv = gFlowIn.Load(int3(nc, 0));
+			const float4 nv = gFlowIn.Load(int3(nc, 0));
 			// Include zero-velocity wet neighbors (still ponds / open estuaries) in smoothing weights
 			// while excluding dry land so river velocity decays naturally at river-mouth boundaries (P2-15).
-			if (nHydro.r > 0.0 || dot(nv, nv) > 1e-8) {
+			if (nHydro.r > 0.0 || dot(nv.xy, nv.xy) > 1e-8) {
 				const float gw = kG[dx + 2] * kG[dy + 2];
 				vSum += nv * gw;
 				wSum += gw;
@@ -294,7 +321,7 @@ RWTexture2D<float2> gFlowOut : register(u0);
 		}
 	}
 
-	float2 v = (wSum > 1e-4) ? (vSum / wSum) : centerV;
+	float4 v = (wSum > 1e-4) ? (vSum / wSum) : centerV;
 
 	// Re-enforce zero bank-penetration after smoothing.
 	if (hydro.r < 6.0) {
@@ -302,9 +329,9 @@ RWTexture2D<float2> gFlowOut : register(u0);
 		const float nLen = length(rawN);
 		if (nLen > 0.1) {
 			const float2 N = rawN / nLen;
-			const float vn = dot(v, N);
+			const float vn = dot(v.xy, N);
 			if (vn < 0.0) {
-				v -= N * (vn * (1.0 - saturate(hydro.r / 6.0)));
+				v.xy -= N * (vn * (1.0 - saturate(hydro.r / 6.0)));
 			}
 		}
 	}
