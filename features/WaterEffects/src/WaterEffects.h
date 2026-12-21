@@ -3,6 +3,7 @@
 #include "Feature.h"
 #include "FeatureCategories.h"
 #include "Render/FullscreenPass.h"
+#include "Render/ScopedContextState.h"
 #include "ShaderDefines.h"
 #include "WaterEffectsSettings.h"
 #include "WaterHydroCache.h"
@@ -10,12 +11,14 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
 
 #include <winrt/base.h>
 
+struct ID3D11BlendState;
 struct ID3D11Buffer;
 struct ID3D11ComputeShader;
 struct ID3D11DepthStencilState;
@@ -119,13 +122,18 @@ namespace cs::features
 		bool EnsureRiverAssetResources(ID3D11Device* a_device);
 		bool EnsureHydroResources(ID3D11Device* a_device);
 		bool EnsureRippleResources(ID3D11Device* a_device);
+		bool EnsureSplashResources(ID3D11Device* a_device);
+		void EnsureSplashAssets(ID3D11Device* a_device);
 		bool CompileWaveShaders();
 		bool CompileHydroShaders();
 		bool CompileRippleShaders();
+		bool CompileSplashShaders();
 		void UpdateWeatherState();
 		void UpdateWaves(ID3D11DeviceContext* a_context);
 		void UpdateHydroMap(ID3D11DeviceContext* a_context);
 		void UpdateRipples(ID3D11DeviceContext* a_context);
+		void PushActorSplashEvent(float a_worldX, float a_worldY, float a_waterZ, float a_velX, float a_velY, float a_intensity, std::uint32_t a_seed);
+		void OnPreImagespace();
 
 		bool CanBind() const noexcept;
 		bool ShouldSuppressVanillaShoreWave(
@@ -244,6 +252,8 @@ namespace cs::features
 		float _hydroOriginWorldX = 0.0f;
 		float _hydroOriginWorldY = 0.0f;
 		float _hydroRegionalMaxFetch = 0.0f;
+		std::array<float, 25> _hydroCellWaterZ{};
+		std::array<bool, 25> _hydroCellValidWater{};
 		winrt::com_ptr<ID3D11Buffer> _hydroCB;
 		WaveTextureArray _hydroInput;
 		std::array<WaveTextureArray, 2> _hydroJfa;
@@ -302,6 +312,49 @@ namespace cs::features
 		WaveTextureArray _rippleOutput;
 		winrt::com_ptr<ID3D11ComputeShader> _rippleStepCS;
 		winrt::com_ptr<ID3D11ComputeShader> _rippleResolveCS;
+
+		// Stage R5B: GPU-instanced 3D Water Splashes (UE 5.7 FluidFlux MF_Splash + NS_SimpleSplash).
+		struct ActorSplashEvent
+		{
+			float worldX = 0.0f;
+			float worldY = 0.0f;
+			float waterZ = 0.0f;
+			float birthTimeSec = -100.0f;
+			float velX = 0.0f;
+			float velY = 0.0f;
+			float intensity = 0.0f;
+			std::uint32_t seed = 0u;
+		};
+
+		winrt::com_ptr<ID3DDeviceContextState> _splashContextState;
+		std::atomic_bool _splashResourcesReady{ false };
+		std::atomic_bool _splashShadersDirty{ true };
+		bool _splashInitFailed = false;
+		bool _splashAssetsAttempted = false;
+		std::uint32_t _splashAssetMask = 0u;
+		std::uint32_t _splashLastFrame = UINT32_MAX;
+		double _splashSimTimeSec = 0.0;
+		std::array<ActorSplashEvent, water_effects::kMaxActorSplashEvents> _splashEvents{};
+		std::uint32_t _splashEventCursor = 0u;
+		winrt::com_ptr<ID3D11Buffer> _splashCB;
+		winrt::com_ptr<ID3D11Buffer> _splashInstancesBuf;
+		winrt::com_ptr<ID3D11ShaderResourceView> _splashInstancesSRV;
+		winrt::com_ptr<ID3D11UnorderedAccessView> _splashInstancesUAV;
+		winrt::com_ptr<ID3D11Buffer> _splashCountBuf;
+		winrt::com_ptr<ID3D11ShaderResourceView> _splashCountSRV;
+		winrt::com_ptr<ID3D11Buffer> _splashIndirectBuf;
+		winrt::com_ptr<ID3D11UnorderedAccessView> _splashIndirectUAV;
+		winrt::com_ptr<ID3D11BlendState> _splashBlendState;
+		winrt::com_ptr<ID3D11DepthStencilState> _splashDepthDisabled;
+		winrt::com_ptr<ID3D11RasterizerState> _splashRasterizer;
+		winrt::com_ptr<ID3D11ShaderResourceView> _splashFoamSrv;
+		winrt::com_ptr<ID3D11ShaderResourceView> _splashFlipbookSrv;
+		winrt::com_ptr<ID3D11ShaderResourceView> _splashDropSrv;
+		winrt::com_ptr<ID3D11ComputeShader> _splashSurfaceCS;
+		winrt::com_ptr<ID3D11ComputeShader> _splashActorCS;
+		winrt::com_ptr<ID3D11ComputeShader> _splashArgsCS;
+		winrt::com_ptr<ID3D11VertexShader> _splashVS;
+		winrt::com_ptr<ID3D11PixelShader> _splashPS;
 
 		settings::LiveSettings<water_effects::kSchema> _live;
 		const Settings& _settings = _live.Get();

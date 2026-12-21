@@ -33,4 +33,22 @@ namespace cs::features::water_effects
 		float emitterPosRadius[kMaxRippleEmitters][4];  // xy = rel world pos (m), z = radius (m), w = submersionWeight [0..1]
 		float emitterVelMisc[kMaxRippleEmitters][4];    // xy = actor velocity (m/s), z = impulse/splash, w = stridePhase (rad)
 	};
+
+	inline constexpr std::uint32_t kMaxWaterSplashInstances = 16384u;
+	inline constexpr std::uint32_t kMaxActorSplashEvents = 48u;
+	inline constexpr std::uint32_t kParticlesPerActorEvent = 12u;
+
+	struct alignas(16) WaterSplashCBData
+	{
+		float viewport[4];
+		float camOriginM[4];
+		float gridAnchor[4];
+		float hydroOriginAndExtent[4];
+		float simAndWeather[4];
+		float flagsAndCounts[4];
+		float assetAndEventMeta[4];
+		float cellWaterZ[7][4];
+		float actorEventPosBirth[kMaxActorSplashEvents][4];
+		float actorEventVelPower[kMaxActorSplashEvents][4];
+	};
 }

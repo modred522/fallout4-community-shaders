@@ -1002,6 +1002,23 @@ namespace
 			!error.empty())
 			return "WaterRipplesCS: " + error;
 
+		const ABIField splashFields[]{
+			ABI_AS(WaterSplashCBData, viewport, "Viewport"),
+			ABI_AS(WaterSplashCBData, camOriginM, "CamOriginM"),
+			ABI_AS(WaterSplashCBData, gridAnchor, "GridAnchor"),
+			ABI_AS(WaterSplashCBData, hydroOriginAndExtent, "HydroOriginAndExtent"),
+			ABI_AS(WaterSplashCBData, simAndWeather, "SimAndWeather"),
+			ABI_AS(WaterSplashCBData, flagsAndCounts, "FlagsAndCounts"),
+			ABI_AS(WaterSplashCBData, assetAndEventMeta, "AssetAndEventMeta"),
+			ABI_AS(WaterSplashCBData, cellWaterZ, "CellWaterZ"),
+			ABI_AS(WaterSplashCBData, actorEventPosBirth, "ActorEventPosBirth"),
+			ABI_AS(WaterSplashCBData, actorEventVelPower, "ActorEventVelPower")
+		};
+		if (auto error = CheckPassBuffer(a_root / "FO4/WaterEffects/WaterSplashes.hlsl", a_root, "cs_5_0", "CS_BuildSurfaceSplashes",
+				{ { "FO4CS_SUBSTRATE", "1" }, { "WATER_SPLASH_SURFACE_CS", "1" } }, "WaterSplashCB", 0, sizeof(WaterSplashCBData), splashFields);
+			!error.empty())
+			return "WaterSplashes: " + error;
+
 		std::string error;
 		const auto waterPs = Reflect(a_root, "Water.hlsl",
 			{ { "FO4CS_SUBSTRATE", "1" }, { "BSWATER_PIXEL_SHADER", "1" }, { "PSHADER", "1" },

@@ -38,6 +38,8 @@ namespace cs::features::water_effects
 		bool interactiveRipples = true;
 		bool fluidRiverSurface = true;
 		bool fluidRiverOpticsFoam = true;
+		// R5B: GPU-instanced 3D water splashes (default off until signed off).
+		bool waterSplashes = false;
 	};
 
 	inline constexpr settings::Schema kSchema{
@@ -50,6 +52,7 @@ namespace cs::features::water_effects
 			settings::Field{ "ShorelineWaves", "3D Cnoidal Shoreline Breaking Waves", &Settings::shorelineWaves }.Help("Adds non-repetitive 3D Cnoidal surf waves along open-ocean shallow beaches driven by WaterHydroMap while suppressing vanilla 2D shoreline wave meshes."),
 			settings::Field{ "InteractiveRipples", "GPU Interactive Wading Ripples", &Settings::interactiveRipples }.Help("Replaces vanilla frustum-culled 8-bit ISWaterDisplacement patches with a world-space 512x512 60 Hz GPU 2D Verlet ripple simulator with downstream river advection, bow waves, Kelvin V-wakes, 360-degree leg-collar foam, player-foam disturbance, and riverbed caustics coupling."),
 			settings::Field{ "FluidRiverSurface", "FluidFlux River Surface Waves", &Settings::fluidRiverSurface }.Help("Replaces legacy inland ocean-swell normal tiling with UE 5.7 FluidFlux 3-phase flow-advected clear creek/river waves (phase-locked 1:1 with river foam), 512x512 bed-slope riffle/pool contrast, clear shallow-creek Fresnel balance, and wide-river calm slicks (zero effect on open ocean)."),
-			settings::Field{ "FluidRiverOpticsFoam", "FluidFlux River Optics & Foam", &Settings::fluidRiverOpticsFoam }.Help("Adds UE 5.7 FluidFlux 3-phase dual-layer NSH advected river foam with real-time player disturbance, realistic New England temperate freshwater CDOM absorption/scattering, and caustic foam shadows on flowing inland rivers (zero effect on ocean, swamps, or special waters).") }
+			settings::Field{ "FluidRiverOpticsFoam", "FluidFlux River Optics & Foam", &Settings::fluidRiverOpticsFoam }.Help("Adds UE 5.7 FluidFlux 3-phase dual-layer NSH advected river foam with real-time player disturbance, realistic New England temperate freshwater CDOM absorption/scattering, and caustic foam shadows on flowing inland rivers (zero effect on ocean, swamps, or special waters)."),
+			settings::Field{ "WaterSplashes", "GPU 3D Water Splashes", &Settings::waterSplashes }.Help("Adds GPU-instanced 3D water spray and ballistic flying droplets driven by river rapid turbulence, shallow coastal breaking surf, and actor wading/running/jump impacts (UE 5.7 FluidFlux MF_Splash + NS_SimpleSplash; optional .dds assets degrade gracefully).") }
 	};
 }
