@@ -27,8 +27,8 @@ namespace cs::features::water_effects
 		auto* L = cs::log::Get("cs.feature.watereffects.hydro");
 
 		constexpr float kMaxValidHeight = 50000.0f;
-		constexpr std::uint32_t kCacheMagic = 0x31434857u;  // "WHC1"
-		constexpr std::uint32_t kCacheVersion = 1u;
+		constexpr std::uint32_t kCacheMagic = 0x32434857u;  // "WHC2"
+		constexpr std::uint32_t kCacheVersion = 2u;
 
 		struct HydroFileHeader
 		{
@@ -156,7 +156,7 @@ namespace cs::features::water_effects
 				addPlugin(file);
 		}
 		add(Plugin::VERSION.string());
-		add("WHC1");
+		add("WHC2");
 		return hash;
 	}
 
@@ -381,10 +381,20 @@ namespace cs::features::water_effects
 			}
 		}
 
-		// 2. Global geodesic Dijkstra distance-to-sea through connected wet cells (solves flat tidal rivers
-		//    like the Charles River so -grad(seaDist) points strictly downstream toward Boston Harbor).
+		// 2. Unified global watershed geodesic potential (Stage R5A):
+		//    Partitions all wet cells into 8-connected hydrological basins and solves each basin from first principles:
+		//      - Ocean-connected basins (harbors, tidal rivers, coastal creeks): seeded at open sea (fetch >= 0.70).
+		//      - Upland stepped rivers (real waterZ drop >= 32 FO4 units = 0.45 m, e.g., inland creeks/DLC rivers):
+		//        seeded at the lowest-elevation outlet terminal of the basin's bottom terrace L.
+		//      - Flat closed lakes/ponds (disconnected from ocean and waterZ drop < 32 units): marked stagnant
+		//        (geoPotential = -1.0f) so tranquil ponds never inherit artificial dry-hillside currents.
+		//    WaterZ-monotone upstream geodesic Dijkstra guarantees flow always moves downhill across weir/waterfall
+		//    drops and follows exact connected wet river channels around bends and islands.
 		constexpr float kInfDist = 1.0e9f;
-		std::vector<float> seaDist(count, kInfDist);
+		constexpr int kNbDx[8]{ -1, 0, 1, -1, 1, -1, 0, 1 };
+		constexpr int kNbDy[8]{ -1, -1, -1, 0, 0, 1, 1, 1 };
+		constexpr float kNbLen[8]{ 1.41421356f, 1.0f, 1.41421356f, 1.0f, 1.0f, 1.41421356f, 1.0f, 1.41421356f };
+
 		struct HeapNode
 		{
 			float d;
@@ -392,177 +402,242 @@ namespace cs::features::water_effects
 			std::int32_t ly;
 			bool operator>(const HeapNode& a_rhs) const noexcept { return d > a_rhs.d; }
 		};
-		std::priority_queue<HeapNode, std::vector<HeapNode>, std::greater<HeapNode>> pq;
-		for (std::int32_t ly = 0; ly < height; ++ly) {
-			for (std::int32_t lx = 0; lx < width; ++lx) {
-				const auto idx = idxOf(lx, ly);
-				if (fetchSmooth[idx] >= 0.70f && raw[idx].wetFrac >= 0.25f) {
-					seaDist[idx] = 0.0f;
-					pq.push({ 0.0f, lx, ly });
+
+		std::vector<float> geoPotential(count, -1.0f);
+		std::vector<std::uint8_t> compVisited(count, 0u);
+		std::vector<std::uint32_t> compStamp(count, 0u);
+		std::vector<float> dist(count, kInfDist);
+		std::vector<float> distL(count, kInfDist);
+		std::vector<std::pair<std::int32_t, std::int32_t>> comp;
+		std::vector<std::pair<std::int32_t, std::int32_t>> bfsQueue;
+		std::uint32_t curStamp = 0u;
+		std::uint32_t flowingBasins = 0u;
+		std::uint32_t stagnantBasins = 0u;
+
+		for (std::int32_t sy = 0; sy < height; ++sy) {
+			for (std::int32_t sx = 0; sx < width; ++sx) {
+				const auto startIdx = idxOf(sx, sy);
+				if (compVisited[startIdx] || !raw[startIdx].present || raw[startIdx].wetFrac <= 0.01f)
+					continue;
+
+				++curStamp;
+				comp.clear();
+				bfsQueue.clear();
+				compVisited[startIdx] = 1u;
+				compStamp[startIdx] = curStamp;
+				bfsQueue.emplace_back(sx, sy);
+
+				std::size_t qHead = 0u;
+				while (qHead < bfsQueue.size()) {
+					const auto [ux, uy] = bfsQueue[qHead++];
+					comp.emplace_back(ux, uy);
+					for (int k = 0; k < 8; ++k) {
+						const std::int32_t nx = ux + kNbDx[k];
+						const std::int32_t ny = uy + kNbDy[k];
+						if (nx < 0 || nx >= width || ny < 0 || ny >= height)
+							continue;
+						const auto nIdx = idxOf(nx, ny);
+						if (compVisited[nIdx] || !raw[nIdx].present || raw[nIdx].wetFrac <= 0.01f)
+							continue;
+						compVisited[nIdx] = 1u;
+						compStamp[nIdx] = curStamp;
+						bfsQueue.emplace_back(nx, ny);
+					}
 				}
-			}
-		}
-		constexpr int kNbDx[8]{ -1, 0, 1, -1, 1, -1, 0, 1 };
-		constexpr int kNbDy[8]{ -1, -1, -1, 0, 0, 1, 1, 1 };
-		constexpr float kNbLen[8]{ 1.41421356f, 1.0f, 1.41421356f, 1.0f, 1.0f, 1.41421356f, 1.0f, 1.41421356f };
-		while (!pq.empty()) {
-			const auto cur = pq.top();
-			pq.pop();
-			const auto cIdx = idxOf(cur.lx, cur.ly);
-			if (cur.d > seaDist[cIdx] + 1e-4f)
-				continue;
-			for (int k = 0; k < 8; ++k) {
-				const std::int32_t nx = cur.lx + kNbDx[k];
-				const std::int32_t ny = cur.ly + kNbDy[k];
-				if (nx < 0 || nx >= width || ny < 0 || ny >= height)
-					continue;
-				const auto nIdx = idxOf(nx, ny);
-				const auto& nc = raw[nIdx];
-				if (!nc.present || nc.wetFrac <= 0.01f)
-					continue;
-				// Prefer channel center (higher wetFrac) slightly so shortest paths trace river thalwegs.
-				const float stepCost = kNbLen[k] * (1.0f + 0.35f * (1.0f - nc.wetFrac));
-				const float nd = cur.d + stepCost;
-				if (nd < seaDist[nIdx]) {
-					seaDist[nIdx] = nd;
-					pq.push({ nd, nx, ny });
+
+				float wzMin = std::numeric_limits<float>::max();
+				float wzMax = std::numeric_limits<float>::lowest();
+				std::vector<std::pair<std::int32_t, std::int32_t>> seaSeeds;
+				for (const auto& [cx, cy] : comp) {
+					const auto cIdx = idxOf(cx, cy);
+					wzMin = std::min(wzMin, raw[cIdx].waterZ);
+					wzMax = std::max(wzMax, raw[cIdx].waterZ);
+					if (fetchSmooth[cIdx] >= 0.70f && raw[cIdx].wetFrac >= 0.25f) {
+						seaSeeds.emplace_back(cx, cy);
+					}
+				}
+
+				const float dZ = wzMax - wzMin;
+				if (seaSeeds.empty() && dZ < 32.0f) {
+					++stagnantBasins;
+					continue;  // Closed flat pond/lake: keep geoPotential = -1.0f (calm still water).
+				}
+
+				++flowingBasins;
+				for (const auto& [cx, cy] : comp) {
+					dist[idxOf(cx, cy)] = kInfDist;
+				}
+
+				std::priority_queue<HeapNode, std::vector<HeapNode>, std::greater<HeapNode>> pq;
+				if (!seaSeeds.empty()) {
+					for (const auto& [cx, cy] : seaSeeds) {
+						dist[idxOf(cx, cy)] = 0.0f;
+						pq.push({ 0.0f, cx, cy });
+					}
+				} else {
+					// Upland stepped river: partition into lowest waterZ terrace L and elevated upper reach H.
+					std::vector<std::pair<std::int32_t, std::int32_t>> lowCells;
+					lowCells.reserve(comp.size());
+					for (const auto& [cx, cy] : comp) {
+						if (raw[idxOf(cx, cy)].waterZ <= wzMin + 24.0f) {
+							lowCells.emplace_back(cx, cy);
+						}
+					}
+
+					if (lowCells.size() <= 4u || lowCells.size() == comp.size()) {
+						for (const auto& [cx, cy] : lowCells) {
+							dist[idxOf(cx, cy)] = 0.0f;
+							pq.push({ 0.0f, cx, cy });
+						}
+					} else {
+						// Find inlet cells of L bordering elevated upper reach H, then trace through L to the
+						// farthest downstream outlet terminal (handles long flat lower reaches cleanly).
+						std::priority_queue<HeapNode, std::vector<HeapNode>, std::greater<HeapNode>> pqIn;
+						for (const auto& [cx, cy] : lowCells) {
+							distL[idxOf(cx, cy)] = kInfDist;
+						}
+						for (const auto& [cx, cy] : lowCells) {
+							bool touchesHigh = false;
+							for (int k = 0; k < 8; ++k) {
+								const std::int32_t nx = cx + kNbDx[k];
+								const std::int32_t ny = cy + kNbDy[k];
+								if (nx < 0 || nx >= width || ny < 0 || ny >= height)
+									continue;
+								const auto nIdx = idxOf(nx, ny);
+								if (compStamp[nIdx] == curStamp && raw[nIdx].waterZ > wzMin + 24.0f) {
+									touchesHigh = true;
+									break;
+								}
+							}
+							if (touchesHigh) {
+								distL[idxOf(cx, cy)] = 0.0f;
+								pqIn.push({ 0.0f, cx, cy });
+							}
+						}
+						if (pqIn.empty()) {
+							const auto [fx, fy] = lowCells.front();
+							distL[idxOf(fx, fy)] = 0.0f;
+							pqIn.push({ 0.0f, fx, fy });
+						}
+						while (!pqIn.empty()) {
+							const auto cur = pqIn.top();
+							pqIn.pop();
+							const auto cIdx = idxOf(cur.lx, cur.ly);
+							if (cur.d > distL[cIdx] + 1e-4f)
+								continue;
+							for (int k = 0; k < 8; ++k) {
+								const std::int32_t nx = cur.lx + kNbDx[k];
+								const std::int32_t ny = cur.ly + kNbDy[k];
+								if (nx < 0 || nx >= width || ny < 0 || ny >= height)
+									continue;
+								const auto nIdx = idxOf(nx, ny);
+								if (compStamp[nIdx] != curStamp || raw[nIdx].waterZ > wzMin + 24.0f)
+									continue;
+								const float nd = cur.d + kNbLen[k];
+								if (nd < distL[nIdx]) {
+									distL[nIdx] = nd;
+									pqIn.push({ nd, nx, ny });
+								}
+							}
+						}
+						float maxDin = 0.0f;
+						for (const auto& [cx, cy] : lowCells) {
+							const float dVal = distL[idxOf(cx, cy)];
+							if (dVal < kInfDist * 0.5f) {
+								maxDin = std::max(maxDin, dVal);
+							}
+						}
+						for (const auto& [cx, cy] : lowCells) {
+							const float dVal = distL[idxOf(cx, cy)];
+							if (dVal < kInfDist * 0.5f && dVal >= maxDin - 1.5f) {
+								dist[idxOf(cx, cy)] = 0.0f;
+								pq.push({ 0.0f, cx, cy });
+							}
+						}
+					}
+				}
+
+				auto runUpstreamDijkstra = [&](bool a_allowDownhillStep) {
+					while (!pq.empty()) {
+						const auto cur = pq.top();
+						pq.pop();
+						const auto cIdx = idxOf(cur.lx, cur.ly);
+						if (cur.d > dist[cIdx] + 1e-4f)
+							continue;
+						const float uWz = raw[cIdx].waterZ;
+						for (int k = 0; k < 8; ++k) {
+							const std::int32_t nx = cur.lx + kNbDx[k];
+							const std::int32_t ny = cur.ly + kNbDy[k];
+							if (nx < 0 || nx >= width || ny < 0 || ny >= height)
+								continue;
+							const auto nIdx = idxOf(nx, ny);
+							if (compStamp[nIdx] != curStamp)
+								continue;
+							const float vWz = raw[nIdx].waterZ;
+							if (!a_allowDownhillStep && vWz < uWz - 16.0f)
+								continue;
+							// Prefer channel center (higher wetFrac) and reward real upstream water-level rises.
+							const float elevBonus = std::max(vWz - uWz, 0.0f) / 400.0f;
+							const float stepCost = kNbLen[k] * (1.0f + 0.35f * (1.0f - raw[nIdx].wetFrac)) + elevBonus;
+							const float nd = cur.d + stepCost;
+							if (nd < dist[nIdx]) {
+								dist[nIdx] = nd;
+								pq.push({ nd, nx, ny });
+							}
+						}
+					}
+				};
+
+				runUpstreamDijkstra(false);
+				for (const auto& [cx, cy] : comp) {
+					const float dVal = dist[idxOf(cx, cy)];
+					if (dVal < kInfDist * 0.5f) {
+						pq.push({ dVal, cx, cy });
+					}
+				}
+				runUpstreamDijkstra(true);
+
+				for (const auto& [cx, cy] : comp) {
+					const auto cIdx = idxOf(cx, cy);
+					if (dist[cIdx] < kInfDist * 0.5f) {
+						geoPotential[cIdx] = dist[cIdx];
+					}
 				}
 			}
 		}
 
-		// 3. Smoothed macro valley elevation field (solves upland creeks/streams disconnected from the sea).
-		std::vector<float> elevA(count, defaultLandZ);
-		std::vector<float> elevB(count, defaultLandZ);
-		for (std::size_t i = 0; i < count; ++i) {
-			if (raw[i].present) {
-				elevA[i] = (raw[i].wetFrac > 0.01f) ? raw[i].waterZ : raw[i].meanLandZ;
-			}
-		}
-		constexpr float kGauss5[5]{ 1.0f / 16.0f, 4.0f / 16.0f, 6.0f / 16.0f, 4.0f / 16.0f, 1.0f / 16.0f };
-		for (int iter = 0; iter < 4; ++iter) {
-			for (std::int32_t ly = 0; ly < height; ++ly) {
-				for (std::int32_t lx = 0; lx < width; ++lx) {
-					float sum = 0.0f;
-					for (int k = -2; k <= 2; ++k) {
-						const auto sx = std::clamp(lx + k, 0, width - 1);
-						sum += elevA[idxOf(sx, ly)] * kGauss5[k + 2];
-					}
-					elevB[idxOf(lx, ly)] = sum;
-				}
-			}
-			for (std::int32_t ly = 0; ly < height; ++ly) {
-				for (std::int32_t lx = 0; lx < width; ++lx) {
-					float sum = 0.0f;
-					for (int k = -2; k <= 2; ++k) {
-						const auto sy = std::clamp(ly + k, 0, height - 1);
-						sum += elevB[idxOf(lx, sy)] * kGauss5[k + 2];
-					}
-					elevA[idxOf(lx, ly)] = sum;
-				}
-			}
-		}
-
-		// 4. Unified downstream unit direction field (geodesic-to-sea + upland valley slope).
+		// 3. Diagnostic macro downstream unit vector (-grad geoPotential) for telemetry logging.
 		std::vector<float> dirX(count, 0.0f);
 		std::vector<float> dirY(count, 0.0f);
 		for (std::int32_t ly = 0; ly < height; ++ly) {
 			for (std::int32_t lx = 0; lx < width; ++lx) {
 				const auto idx = idxOf(lx, ly);
-				const auto& c = raw[idx];
-				if (!c.present)
+				if (geoPotential[idx] <= 0.1f)
 					continue;
-
-				// Valley downhill gradient (-grad elevA)
-				const auto xm = std::max(lx - 1, 0);
-				const auto xp = std::min(lx + 1, width - 1);
-				const auto ym = std::max(ly - 1, 0);
-				const auto yp = std::min(ly + 1, height - 1);
-				float vx = -(elevA[idxOf(xp, ly)] - elevA[idxOf(xm, ly)]);
-				float vy = -(elevA[idxOf(lx, yp)] - elevA[idxOf(lx, ym)]);
-				const float vLen = std::hypot(vx, vy);
-				if (vLen > 1e-4f) {
-					vx /= vLen;
-					vy /= vLen;
-				} else {
-					vx = 0.0f;
-					vy = 0.0f;
-				}
-
-				float fx = vx;
-				float fy = vy;
-				if (seaDist[idx] < kInfDist * 0.5f && seaDist[idx] > 0.25f) {
-					// Weighted neighbor gradient of geodesic seaDist across reached wet neighbors.
-					float gx = 0.0f;
-					float gy = 0.0f;
-					for (int k = 0; k < 8; ++k) {
-						const std::int32_t nx = lx + kNbDx[k];
-						const std::int32_t ny = ly + kNbDy[k];
-						if (nx < 0 || nx >= width || ny < 0 || ny >= height)
-							continue;
-						const float nd = seaDist[idxOf(nx, ny)];
-						if (nd >= kInfDist * 0.5f)
-							continue;
-						const float diff = seaDist[idx] - nd;  // positive toward sea
-						const float invL = 1.0f / kNbLen[k];
-						gx += static_cast<float>(kNbDx[k]) * invL * diff;
-						gy += static_cast<float>(kNbDy[k]) * invL * diff;
-					}
-					const float gLen = std::hypot(gx, gy);
-					if (gLen > 1e-4f) {
-						gx /= gLen;
-						gy /= gLen;
-						const float uplandW = Smoothstep(25.0f, 140.0f, c.waterZ - defaultWaterZ) * 0.35f;
-						fx = gx * (1.0f - uplandW) + vx * uplandW;
-						fy = gy * (1.0f - uplandW) + vy * uplandW;
-					}
-				}
-				const float fLen = std::hypot(fx, fy);
-				if (fLen > 1e-4f) {
-					dirX[idx] = fx / fLen;
-					dirY[idx] = fy / fLen;
-				}
-			}
-		}
-
-		// 2-pass wet-weighted directional smoothing so river bends transition cleanly across cells.
-		std::vector<float> tmpX = dirX;
-		std::vector<float> tmpY = dirY;
-		for (int iter = 0; iter < 2; ++iter) {
-			for (std::int32_t ly = 0; ly < height; ++ly) {
-				for (std::int32_t lx = 0; lx < width; ++lx) {
-					const auto idx = idxOf(lx, ly);
-					if (raw[idx].wetFrac <= 0.01f)
+				float gx = 0.0f;
+				float gy = 0.0f;
+				for (int k = 0; k < 8; ++k) {
+					const std::int32_t nx = lx + kNbDx[k];
+					const std::int32_t ny = ly + kNbDy[k];
+					if (nx < 0 || nx >= width || ny < 0 || ny >= height)
 						continue;
-					float sx = dirX[idx] * 2.0f;
-					float sy = dirY[idx] * 2.0f;
-					for (int dy = -1; dy <= 1; ++dy) {
-						for (int dx = -1; dx <= 1; ++dx) {
-							if (dx == 0 && dy == 0)
-								continue;
-							const std::int32_t nx = lx + dx;
-							const std::int32_t ny = ly + dy;
-							if (nx < 0 || nx >= width || ny < 0 || ny >= height)
-								continue;
-							const auto nIdx = idxOf(nx, ny);
-							if (raw[nIdx].wetFrac > 0.01f) {
-								const float w = 0.4f + 0.6f * raw[nIdx].wetFrac;
-								sx += dirX[nIdx] * w;
-								sy += dirY[nIdx] * w;
-							}
-						}
-					}
-					const float len = std::hypot(sx, sy);
-					if (len > 1e-4f) {
-						tmpX[idx] = sx / len;
-						tmpY[idx] = sy / len;
-					}
+					const float nd = geoPotential[idxOf(nx, ny)];
+					if (nd < 0.0f)
+						continue;
+					const float diff = geoPotential[idx] - nd;  // positive downstream
+					const float invL = 1.0f / kNbLen[k];
+					gx += static_cast<float>(kNbDx[k]) * invL * diff;
+					gy += static_cast<float>(kNbDy[k]) * invL * diff;
+				}
+				const float gLen = std::hypot(gx, gy);
+				if (gLen > 1e-4f) {
+					dirX[idx] = gx / gLen;
+					dirY[idx] = gy / gLen;
 				}
 			}
-			dirX.swap(tmpX);
-			dirY.swap(tmpY);
 		}
 
-		// Pack final compact 4-byte records.
+		// Pack final compact 8-byte records.
 		auto grid = std::make_shared<HydroWorldGrid>();
 		grid->minX = minX;
 		grid->maxX = maxX;
@@ -585,11 +660,12 @@ namespace cs::features::water_effects
 			}
 			rec.downstreamX = static_cast<std::int8_t>(std::clamp(static_cast<int>(std::lround(dirX[i] * 127.0f)), -127, 127));
 			rec.downstreamY = static_cast<std::int8_t>(std::clamp(static_cast<int>(std::lround(dirY[i] * 127.0f)), -127, 127));
+			rec.geoPotential = geoPotential[i];
 		}
 
 		const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-		L->info("WaterHydroCache: built '{}' [{}..{}, {}..{}] ({}x{}, present={}, wet={}, openSea={}) in {:.1f} ms.",
-			a_editorId, minX, maxX, minY, maxY, width, height, presentCells, wetCells, openSeaCells, ms);
+		L->info("WaterHydroCache: built '{}' [{}..{}, {}..{}] ({}x{}, present={}, wet={}, openSea={}, flowingBasins={}, stagnantBasins={}) in {:.1f} ms.",
+			a_editorId, minX, maxX, minY, maxY, width, height, presentCells, wetCells, openSeaCells, flowingBasins, stagnantBasins, ms);
 
 		return grid;
 	}

@@ -16,10 +16,11 @@ namespace cs::features::water_effects
 	{
 		std::uint8_t openSeaFetch = 0u;  // 0..255 -> [0..1] physical 16-ray open-sea wind fetch exposure
 		std::uint8_t waterClass = 0u;    // 0 = dry, 1 = openOcean WATR, 2 = inland river/lake/creek WATR
-		std::int8_t downstreamX = 0;     // -127..127 -> macro world-space downstream unit vector X
-		std::int8_t downstreamY = 0;     // -127..127 -> macro world-space downstream unit vector Y
+		std::int8_t downstreamX = 0;     // -127..127 -> macro world-space downstream unit vector X (diagnostics)
+		std::int8_t downstreamY = 0;     // -127..127 -> macro world-space downstream unit vector Y (diagnostics)
+		float geoPotential = -1.0f;      // >= 0: smooth global upstream geodesic potential (0 at ocean/outlet); < 0: stagnant pond/dry
 	};
-	static_assert(sizeof(HydroCellRecord) == 4);
+	static_assert(sizeof(HydroCellRecord) == 8);
 
 	struct HydroWorldGrid
 	{

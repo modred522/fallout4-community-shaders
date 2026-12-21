@@ -17,9 +17,9 @@ namespace cs::features::water_effects
 	struct alignas(16) WaterHydroCBData
 	{
 		std::uint32_t gridSize;
-		std::uint32_t jfaStep;
-		float texelMeters;
-		float pad0;
+		std::uint32_t jfaStep;  // JFA step in CS_HYDRO_JFA, or Red-Black parity (0/1) in CS_HYDRO_MG_SMOOTH
+		float texelMeters;      // Physical meters per texel at current resolution/multigrid level
+		float pad0;             // Relaxation factor omega in CS_HYDRO_MG_SMOOTH
 	};
 
 	inline constexpr std::uint32_t kMaxRippleEmitters = 32u;

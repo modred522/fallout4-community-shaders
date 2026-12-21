@@ -227,8 +227,10 @@ namespace cs::features
 		std::unordered_map<ID3D11DepthStencilState*, winrt::com_ptr<ID3D11DepthStencilState>> _waterDepthDssCache;
 		std::unordered_map<ID3D11RasterizerState*, winrt::com_ptr<ID3D11RasterizerState>> _waterNoCullRsCache;
 
-		// Stage W3B: World-space physical wind-fetch cache + 256x256 GPU WaterHydroMap (t113) & River WaterFlowMap (t114).
+		// Stage W3B + R2 + R5A: World-space watershed potential cache + 512x512 GPU WaterHydroMap (t113)
+		// & 6-level Geometric Multigrid Screened-Darcy River WaterFlowMap (t114).
 		// Updates ONLY on cell crossing or LAND stream-in (0.00 ms/frame steady state).
+		static constexpr std::uint32_t kHydroMgLevels = 6u;  // 512, 256, 128, 64, 32, 16
 		water_effects::WaterHydroCache _hydroCache;
 		std::atomic_bool _hydroResourcesReady{ false };
 		std::atomic_bool _hydroShadersDirty{ true };
@@ -247,12 +249,20 @@ namespace cs::features
 		std::array<WaveTextureArray, 2> _hydroJfa;
 		WaveTextureArray _hydroTemp;
 		WaveTextureArray _hydroMap;
+		std::array<WaveTextureArray, kHydroMgLevels> _hydroMgCoeff;
+		std::array<WaveTextureArray, kHydroMgLevels> _hydroMgPhi;
+		std::array<WaveTextureArray, kHydroMgLevels> _hydroMgRhs;
 		std::array<WaveTextureArray, 2> _hydroFlow;
 		std::uint32_t _hydroFlowIndex = 0u;
 		winrt::com_ptr<ID3D11ComputeShader> _hydroSeedCS;
 		winrt::com_ptr<ID3D11ComputeShader> _hydroJfaCS;
 		winrt::com_ptr<ID3D11ComputeShader> _hydroDistFetchCS;
 		winrt::com_ptr<ID3D11ComputeShader> _hydroNormalPackCS;
+		winrt::com_ptr<ID3D11ComputeShader> _hydroMgInitCS;
+		winrt::com_ptr<ID3D11ComputeShader> _hydroMgRestrictCoeffCS;
+		winrt::com_ptr<ID3D11ComputeShader> _hydroMgSmoothCS;
+		winrt::com_ptr<ID3D11ComputeShader> _hydroMgResidualRestrictCS;
+		winrt::com_ptr<ID3D11ComputeShader> _hydroMgProlongateCS;
 		winrt::com_ptr<ID3D11ComputeShader> _hydroFlowInitCS;
 		winrt::com_ptr<ID3D11ComputeShader> _hydroFlowSmoothCS;
 		winrt::com_ptr<ID3D11ComputeShader> _hydroFoamAdvectCS;

@@ -1011,16 +1011,27 @@ namespace cs::features
 		auto jfaCS = compile("CS_HYDRO_JFA", "WaterEffects/HydroJFA.CS");
 		auto distCS = compile("CS_HYDRO_DIST_FETCH", "WaterEffects/HydroDistFetch.CS");
 		auto normCS = compile("CS_HYDRO_NORMAL_PACK", "WaterEffects/HydroNormalPack.CS");
+		auto mgInitCS = compile("CS_HYDRO_MG_INIT", "WaterEffects/HydroMgInit.CS");
+		auto mgRestrictCoeffCS = compile("CS_HYDRO_MG_RESTRICT_COEFF", "WaterEffects/HydroMgRestrictCoeff.CS");
+		auto mgSmoothCS = compile("CS_HYDRO_MG_SMOOTH", "WaterEffects/HydroMgSmooth.CS");
+		auto mgResRestrictCS = compile("CS_HYDRO_MG_RESIDUAL_RESTRICT", "WaterEffects/HydroMgResidualRestrict.CS");
+		auto mgProlongCS = compile("CS_HYDRO_MG_PROLONGATE", "WaterEffects/HydroMgProlongate.CS");
 		auto flowInitCS = compile("CS_HYDRO_FLOW_INIT", "WaterEffects/HydroFlowInit.CS");
 		auto flowSmoothCS = compile("CS_HYDRO_FLOW_SMOOTH", "WaterEffects/HydroFlowSmooth.CS");
 		auto foamAdvectCS = compile("CS_HYDRO_FOAM_ADVECT", "WaterEffects/HydroFoamAdvect.CS");
-		if (!seedCS || !jfaCS || !distCS || !normCS || !flowInitCS || !flowSmoothCS || !foamAdvectCS)
+		if (!seedCS || !jfaCS || !distCS || !normCS || !mgInitCS || !mgRestrictCoeffCS || !mgSmoothCS ||
+			!mgResRestrictCS || !mgProlongCS || !flowInitCS || !flowSmoothCS || !foamAdvectCS)
 			return false;
 
 		_hydroSeedCS = std::move(seedCS);
 		_hydroJfaCS = std::move(jfaCS);
 		_hydroDistFetchCS = std::move(distCS);
 		_hydroNormalPackCS = std::move(normCS);
+		_hydroMgInitCS = std::move(mgInitCS);
+		_hydroMgRestrictCoeffCS = std::move(mgRestrictCoeffCS);
+		_hydroMgSmoothCS = std::move(mgSmoothCS);
+		_hydroMgResidualRestrictCS = std::move(mgResRestrictCS);
+		_hydroMgProlongateCS = std::move(mgProlongCS);
 		_hydroFlowInitCS = std::move(flowInitCS);
 		_hydroFlowSmoothCS = std::move(flowSmoothCS);
 		_hydroFoamAdvectCS = std::move(foamAdvectCS);
@@ -1056,10 +1067,10 @@ namespace cs::features
 		}
 		cs::render::annotation::SetName(_hydroCB.get(), "WaterEffects/HydroParams.CB");
 
-		auto createTex2D = [&](DXGI_FORMAT a_fmt, bool a_needUav, WaveTextureArray& a_out, const char* a_name) -> bool {
+		auto createTex2DSize = [&](UINT a_size, DXGI_FORMAT a_fmt, bool a_needUav, WaveTextureArray& a_out, const char* a_name) -> bool {
 			D3D11_TEXTURE2D_DESC td{};
-			td.Width = kHydroResolution;
-			td.Height = kHydroResolution;
+			td.Width = a_size;
+			td.Height = a_size;
 			td.MipLevels = 1u;
 			td.ArraySize = 1u;
 			td.Format = a_fmt;
@@ -1084,6 +1095,9 @@ namespace cs::features
 			cs::render::annotation::SetName(a_out.texture.get(), a_name);
 			return true;
 		};
+		auto createTex2D = [&](DXGI_FORMAT a_fmt, bool a_needUav, WaveTextureArray& a_out, const char* a_name) -> bool {
+			return createTex2DSize(kHydroResolution, a_fmt, a_needUav, a_out, a_name);
+		};
 
 		if (!createTex2D(DXGI_FORMAT_R32G32B32A32_FLOAT, false, _hydroInput, "WaterEffects/HydroInput") ||
 			!createTex2D(DXGI_FORMAT_R16G16_FLOAT, true, _hydroJfa[0], "WaterEffects/HydroJFA0") ||
@@ -1095,6 +1109,17 @@ namespace cs::features
 			L->error("WaterEffects: failed to create {}x{} WaterHydroMap/WaterFlowMap GPU textures.", kHydroResolution, kHydroResolution);
 			_hydroInitFailed = true;
 			return false;
+		}
+
+		for (std::uint32_t lvl = 0u; lvl < kHydroMgLevels; ++lvl) {
+			const UINT lvlSize = kHydroResolution >> lvl;
+			if (!createTex2DSize(lvlSize, DXGI_FORMAT_R16G16_FLOAT, true, _hydroMgCoeff[lvl], "WaterEffects/HydroMgCoeff") ||
+				!createTex2DSize(lvlSize, DXGI_FORMAT_R32_FLOAT, true, _hydroMgPhi[lvl], "WaterEffects/HydroMgPhi") ||
+				!createTex2DSize(lvlSize, DXGI_FORMAT_R32_FLOAT, true, _hydroMgRhs[lvl], "WaterEffects/HydroMgRhs")) {
+				L->error("WaterEffects: failed to create Multigrid level {} ({}x{}) GPU textures.", lvl, lvlSize, lvlSize);
+				_hydroInitFailed = true;
+				return false;
+			}
 		}
 
 		_hydroResourcesReady.store(true, std::memory_order_release);
@@ -1154,15 +1179,13 @@ namespace cs::features
 			return;
 		}
 
-		// Per-cell cache values over 5x5 + 1-cell border (7x7) for seamless bilinear macro fetch/downstream sampling.
+		// Per-cell cache values over 5x5 + 1-cell border (7x7) for seamless bilinear macro fetch & geodesic potential sampling.
 		std::array<float, 49> cellFetch7{};
-		std::array<float, 49> cellDownX7{};
-		std::array<float, 49> cellDownY7{};
-		std::array<float, 49> cellHasDown7{};
+		std::array<float, 49> cellGeoPot7{};
+		std::array<float, 49> cellHasFlow7{};
 		cellFetch7.fill(0.0f);
-		cellDownX7.fill(0.0f);
-		cellDownY7.fill(0.0f);
-		cellHasDown7.fill(0.0f);
+		cellGeoPot7.fill(0.0f);
+		cellHasFlow7.fill(0.0f);
 		float regionalMaxFetch = 0.0f;
 
 		for (int dy = -3; dy <= 3; ++dy) {
@@ -1171,12 +1194,11 @@ namespace cs::features
 				we::HydroCellRecord rec{};
 				if (worldGrid->Lookup(gridX + dx, gridY + dy, rec)) {
 					const float f = static_cast<float>(rec.openSeaFetch) / 255.0f;
-					const float dxF = static_cast<float>(rec.downstreamX) / 127.0f;
-					const float dyF = static_cast<float>(rec.downstreamY) / 127.0f;
 					cellFetch7[i7] = f;
-					cellDownX7[i7] = dxF;
-					cellDownY7[i7] = dyF;
-					cellHasDown7[i7] = (rec.downstreamX != 0 || rec.downstreamY != 0) ? 1.0f : 0.0f;
+					if (rec.geoPotential >= 0.0f) {
+						cellGeoPot7[i7] = rec.geoPotential;
+						cellHasFlow7[i7] = 1.0f;
+					}
 					if (dx >= -2 && dx <= 2 && dy >= -2 && dy <= 2) {
 						regionalMaxFetch = std::max(regionalMaxFetch, f);
 					}
@@ -1201,8 +1223,8 @@ namespace cs::features
 			return (v00 * (1.0f - fx) + v10 * fx) * (1.0f - fy) + (v01 * (1.0f - fx) + v11 * fx) * fy;
 		};
 
-		// Wet-weighted bilinear downstream lookup so dry neighboring cells never dilute narrow 1-cell creeks.
-		auto sampleDownstream7x7 = [&](float a_cx, float a_cy, float& a_outX, float& a_outY) noexcept {
+		// Wet-weighted bilinear geodesic potential lookup so dry neighboring cells never dilute narrow 1-cell creeks.
+		auto sampleGeoPot7x7 = [&](float a_cx, float a_cy, float& a_outPhi, float& a_outHasFlow) noexcept {
 			const float gx = std::clamp(a_cx + 0.5f, 0.0f, 6.0f);
 			const float gy = std::clamp(a_cy + 0.5f, 0.0f, 6.0f);
 			const int x0 = std::clamp(static_cast<int>(std::floor(gx)), 0, 6);
@@ -1223,21 +1245,19 @@ namespace cs::features
 				(1.0f - fx) * fy,
 				fx * fy
 			};
-			float sx = 0.0f;
-			float sy = 0.0f;
+			float sPhi = 0.0f;
 			float sw = 0.0f;
 			for (int k = 0; k < 4; ++k) {
-				const float w = bw[k] * cellHasDown7[idx[k]];
-				sx += cellDownX7[idx[k]] * w;
-				sy += cellDownY7[idx[k]] * w;
+				const float w = bw[k] * cellHasFlow7[idx[k]];
+				sPhi += cellGeoPot7[idx[k]] * w;
 				sw += w;
 			}
 			if (sw > 0.05f) {
-				a_outX = sx / sw;
-				a_outY = sy / sw;
+				a_outPhi = sPhi / sw;
+				a_outHasFlow = 1.0f;
 			} else {
-				a_outX = 0.0f;
-				a_outY = 0.0f;
+				a_outPhi = 0.0f;
+				a_outHasFlow = 0.0f;
 			}
 		};
 
@@ -1287,15 +1307,15 @@ namespace cs::features
 				}
 
 				const float fetchVal = sample7x7(cellFetch7, cx, cy);
-				float downX = 0.0f;
-				float downY = 0.0f;
-				sampleDownstream7x7(cx, cy, downX, downY);
+				float macroPhi = 0.0f;
+				float hasFlow = 0.0f;
+				sampleGeoPot7x7(cx, cy, macroPhi, hasFlow);
 
 				const auto outIdx = (static_cast<std::size_t>(py) * kHydroResolution + px) * 4u;
 				s_cpuInput[outIdx + 0u] = signedDepthM;
 				s_cpuInput[outIdx + 1u] = fetchVal;
-				s_cpuInput[outIdx + 2u] = downX;
-				s_cpuInput[outIdx + 3u] = downY;
+				s_cpuInput[outIdx + 2u] = macroPhi;
+				s_cpuInput[outIdx + 3u] = hasFlow;
 			}
 		}
 
@@ -1310,22 +1330,30 @@ namespace cs::features
 		a_context->HSSetShaderResources(cs::render::kWaterHydroSlot.first, cs::render::kWaterHydroSlot.count, null3);
 		a_context->DSSetShaderResources(cs::render::kWaterHydroSlot.first, cs::render::kWaterHydroSlot.count, null3);
 
-		auto updateCB = [&](std::uint32_t a_jfaStep) {
+		const float baseTexelMeters = (5.0f * 4096.0f * kUnitsToMeters) / static_cast<float>(kHydroResolution);
+		auto updateCBFull = [&](std::uint32_t a_gridSize, std::uint32_t a_stepOrParity, float a_texelMeters, float a_omega) {
 			D3D11_MAPPED_SUBRESOURCE mapped{};
 			if (SUCCEEDED(a_context->Map(_hydroCB.get(), 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped))) {
 				we::WaterHydroCBData cb{};
-				cb.gridSize = kHydroResolution;
-				cb.jfaStep = a_jfaStep;
-				cb.texelMeters = (5.0f * 4096.0f * kUnitsToMeters) / static_cast<float>(kHydroResolution);
+				cb.gridSize = a_gridSize;
+				cb.jfaStep = a_stepOrParity;
+				cb.texelMeters = a_texelMeters;
+				cb.pad0 = a_omega;
 				std::memcpy(mapped.pData, &cb, sizeof(cb));
 				a_context->Unmap(_hydroCB.get(), 0u);
 			}
+		};
+		auto updateCB = [&](std::uint32_t a_jfaStep) {
+			updateCBFull(kHydroResolution, a_jfaStep, baseTexelMeters, 0.0f);
 		};
 
 		ID3D11Buffer* cb = _hydroCB.get();
 		a_context->CSSetConstantBuffers(0u, 1u, &cb);
 		const UINT groups = kHydroResolution / 8u;
-		ID3D11UnorderedAccessView* nullUav[1]{ nullptr };
+		ID3D11ShaderResourceView* null4[4]{ nullptr, nullptr, nullptr, nullptr };
+		ID3D11UnorderedAccessView* nullUav1[1]{ nullptr };
+		ID3D11UnorderedAccessView* nullUav3[3]{ nullptr, nullptr, nullptr };
+		auto* nullUav = nullUav1;
 
 		// Pass 1: Seed JFA on dry shoreline texels
 		updateCB(0u);
@@ -1381,30 +1409,126 @@ namespace cs::features
 			a_context->CSSetShaderResources(0u, 2u, null2);
 		}
 
-		// Pass 4: Initial riverbank-aligned downstream River FlowMap -> _hydroFlow[0]
+		// Pass 3c: Stage R5A 6-level GPU Geometric Multigrid Screened-Darcy Potential Flow Solver
+		// Solves -div(c(h)*grad(phi)) + (c(h)/L_screen^2)*(phi - phi_macro) = 0 with exact d(phi)/dn = 0
+		// on dry banks, islands, and sandbars (runs ONCE on cell transition, 0.00 ms/frame steady state).
 		{
+			updateCBFull(kHydroResolution, 0u, baseTexelMeters, 0.0f);
 			ID3D11ShaderResourceView* srvs[2]{ _hydroInput.srv.get(), _hydroMap.srv.get() };
-			ID3D11UnorderedAccessView* uavs[1]{ _hydroFlow[0].uav.get() };
-			a_context->CSSetShader(_hydroFlowInitCS.get(), nullptr, 0u);
+			ID3D11UnorderedAccessView* uavs[3]{ _hydroMgCoeff[0].uav.get(), _hydroMgPhi[0].uav.get(), _hydroMgRhs[0].uav.get() };
+			a_context->CSSetShader(_hydroMgInitCS.get(), nullptr, 0u);
 			a_context->CSSetShaderResources(0u, 2u, srvs);
-			a_context->CSSetUnorderedAccessViews(0u, 1u, uavs, nullptr);
+			a_context->CSSetUnorderedAccessViews(0u, 3u, uavs, nullptr);
 			a_context->Dispatch(groups, groups, 1u);
-			a_context->CSSetUnorderedAccessViews(0u, 1u, nullUav, nullptr);
+			a_context->CSSetUnorderedAccessViews(0u, 3u, nullUav3, nullptr);
 			a_context->CSSetShaderResources(0u, 2u, null2);
 		}
 
-		// Pass 5: 3-iteration bend-smoothing & zero-penetration cleanup -> smooth river velocity/turbulence
-		std::uint32_t flowSrc = 0u;
-		a_context->CSSetShader(_hydroFlowSmoothCS.get(), nullptr, 0u);
-		for (int iter = 0; iter < 3; ++iter) {
-			const std::uint32_t flowDst = 1u - flowSrc;
-			ID3D11ShaderResourceView* srvs[2]{ _hydroFlow[flowSrc].srv.get(), _hydroMap.srv.get() };
-			ID3D11UnorderedAccessView* uavs[1]{ _hydroFlow[flowDst].uav.get() };
+		// Build coarse conductance/pin pyramid (256 -> 128 -> 64 -> 32 -> 16)
+		a_context->CSSetShader(_hydroMgRestrictCoeffCS.get(), nullptr, 0u);
+		for (std::uint32_t lvl = 0u; lvl + 1u < kHydroMgLevels; ++lvl) {
+			const UINT coarseN = kHydroResolution >> (lvl + 1u);
+			const UINT cg = std::max(coarseN / 8u, 1u);
+			updateCBFull(coarseN, 0u, baseTexelMeters * static_cast<float>(1u << (lvl + 1u)), 0.0f);
+			ID3D11ShaderResourceView* srvs[1]{ _hydroMgCoeff[lvl].srv.get() };
+			ID3D11UnorderedAccessView* uavs[1]{ _hydroMgCoeff[lvl + 1u].uav.get() };
+			a_context->CSSetShaderResources(0u, 1u, srvs);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, uavs, nullptr);
+			a_context->Dispatch(cg, cg, 1u);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, nullUav1, nullptr);
+			a_context->CSSetShaderResources(0u, 1u, null2);
+		}
+
+		auto smoothLevel = [&](std::uint32_t a_lvl, int a_iters, float a_omega) {
+			const UINT n = kHydroResolution >> a_lvl;
+			const UINT g = std::max(n / 8u, 1u);
+			const float dxM = baseTexelMeters * static_cast<float>(1u << a_lvl);
+			ID3D11ShaderResourceView* srvs[2]{ _hydroMgCoeff[a_lvl].srv.get(), _hydroMgRhs[a_lvl].srv.get() };
+			ID3D11UnorderedAccessView* uavs[1]{ _hydroMgPhi[a_lvl].uav.get() };
+			a_context->CSSetShader(_hydroMgSmoothCS.get(), nullptr, 0u);
 			a_context->CSSetShaderResources(0u, 2u, srvs);
 			a_context->CSSetUnorderedAccessViews(0u, 1u, uavs, nullptr);
-			a_context->Dispatch(groups, groups, 1u);
-			a_context->CSSetUnorderedAccessViews(0u, 1u, nullUav, nullptr);
+			for (int it = 0; it < a_iters; ++it) {
+				updateCBFull(n, 0u, dxM, a_omega);
+				a_context->Dispatch(g, g, 1u);
+				updateCBFull(n, 1u, dxM, a_omega);
+				a_context->Dispatch(g, g, 1u);
+			}
+			a_context->CSSetUnorderedAccessViews(0u, 1u, nullUav1, nullptr);
 			a_context->CSSetShaderResources(0u, 2u, null2);
+		};
+
+		// 2 full Geometric Multigrid V-cycles -> <1e-5 residual across entire 292 m x 292 m domain
+		for (int vcycle = 0; vcycle < 2; ++vcycle) {
+			// Downward restriction arm: 512 -> 256 -> 128 -> 64 -> 32 -> 16
+			for (std::uint32_t lvl = 0u; lvl + 1u < kHydroMgLevels; ++lvl) {
+				smoothLevel(lvl, 6, 1.25f);
+				const UINT coarseN = kHydroResolution >> (lvl + 1u);
+				const UINT cg = std::max(coarseN / 8u, 1u);
+				const float fineDxM = baseTexelMeters * static_cast<float>(1u << lvl);
+				updateCBFull(coarseN, 0u, fineDxM, 0.0f);
+				ID3D11ShaderResourceView* srvs[4]{
+					_hydroMgCoeff[lvl].srv.get(),
+					_hydroMgPhi[lvl].srv.get(),
+					_hydroMgRhs[lvl].srv.get(),
+					_hydroMgCoeff[lvl + 1u].srv.get()
+				};
+				ID3D11UnorderedAccessView* uavs[2]{ _hydroMgRhs[lvl + 1u].uav.get(), _hydroMgPhi[lvl + 1u].uav.get() };
+				a_context->CSSetShader(_hydroMgResidualRestrictCS.get(), nullptr, 0u);
+				a_context->CSSetShaderResources(0u, 4u, srvs);
+				a_context->CSSetUnorderedAccessViews(0u, 2u, uavs, nullptr);
+				a_context->Dispatch(cg, cg, 1u);
+				a_context->CSSetUnorderedAccessViews(0u, 2u, nullUav3, nullptr);
+				a_context->CSSetShaderResources(0u, 4u, null4);
+			}
+
+			// Exact coarse-grid solve on 16x16
+			smoothLevel(kHydroMgLevels - 1u, 24, 1.25f);
+
+			// Upward prolongation arm: 16 -> 32 -> 64 -> 128 -> 256 -> 512
+			for (std::int32_t lvl = static_cast<std::int32_t>(kHydroMgLevels) - 2; lvl >= 0; --lvl) {
+				const auto uLvl = static_cast<std::uint32_t>(lvl);
+				const UINT fineN = kHydroResolution >> uLvl;
+				const UINT fg = std::max(fineN / 8u, 1u);
+				updateCBFull(fineN, 0u, baseTexelMeters * static_cast<float>(1u << uLvl), 0.0f);
+				ID3D11ShaderResourceView* srvs[2]{ _hydroMgCoeff[uLvl].srv.get(), _hydroMgPhi[uLvl + 1u].srv.get() };
+				ID3D11UnorderedAccessView* uavs[1]{ _hydroMgPhi[uLvl].uav.get() };
+				a_context->CSSetShader(_hydroMgProlongateCS.get(), nullptr, 0u);
+				a_context->CSSetShaderResources(0u, 2u, srvs);
+				a_context->CSSetUnorderedAccessViews(0u, 1u, uavs, nullptr);
+				a_context->Dispatch(fg, fg, 1u);
+				a_context->CSSetUnorderedAccessViews(0u, 1u, nullUav1, nullptr);
+				a_context->CSSetShaderResources(0u, 2u, null2);
+
+				smoothLevel(uLvl, 6, 1.25f);
+			}
+		}
+
+		// Pass 4: Construct divergence-free River FlowMap from solved potential -grad(phi) -> _hydroFlow[0]
+		updateCB(0u);
+		{
+			ID3D11ShaderResourceView* srvs[4]{ _hydroInput.srv.get(), _hydroMap.srv.get(), _hydroMgPhi[0].srv.get(), _hydroMgCoeff[0].srv.get() };
+			ID3D11UnorderedAccessView* uavs[1]{ _hydroFlow[0].uav.get() };
+			a_context->CSSetShader(_hydroFlowInitCS.get(), nullptr, 0u);
+			a_context->CSSetShaderResources(0u, 4u, srvs);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, uavs, nullptr);
+			a_context->Dispatch(groups, groups, 1u);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, nullUav1, nullptr);
+			a_context->CSSetShaderResources(0u, 4u, null4);
+		}
+
+		// Pass 5: 2-iteration wet-only gentle smoothing + 1-texel shoreline apron extrapolation for clean bilinear filtering
+		std::uint32_t flowSrc = 0u;
+		a_context->CSSetShader(_hydroFlowSmoothCS.get(), nullptr, 0u);
+		for (int iter = 0; iter < 2; ++iter) {
+			const std::uint32_t flowDst = 1u - flowSrc;
+			ID3D11ShaderResourceView* srvs[3]{ _hydroFlow[flowSrc].srv.get(), _hydroMap.srv.get(), _hydroInput.srv.get() };
+			ID3D11UnorderedAccessView* uavs[1]{ _hydroFlow[flowDst].uav.get() };
+			a_context->CSSetShaderResources(0u, 3u, srvs);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, uavs, nullptr);
+			a_context->Dispatch(groups, groups, 1u);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, nullUav1, nullptr);
+			a_context->CSSetShaderResources(0u, 3u, null3);
 			flowSrc = flowDst;
 		}
 

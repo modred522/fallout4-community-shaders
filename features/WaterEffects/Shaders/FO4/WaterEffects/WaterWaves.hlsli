@@ -329,21 +329,23 @@ namespace WaterWaves
 
 		const float2 baseDir = vel / baseSpeed;
 		const float gradLen = length(a_obsGradWorld);
-		const float deflectW = saturate(a_obsProx) * saturate(gradLen * 1.40);
+		// Stage R5A: Restrict real-time SceneDepth deflection strictly to steep emergent obstacles
+		// (bridge piers, boulders, wrecked vehicles where minD < ~0.55 m and |grad(depth)| > 0.65),
+		// never deflecting across gentle shallow gravel riverbeds; strictly time-steady and sign-continuous
+		// so 3-phase flow advection never shears or swirls.
+		const float steepGate = smoothstep(0.65, 1.85, gradLen);
+		const float emergentGate = smoothstep(0.55, 0.88, saturate(a_obsProx));
+		const float deflectW = emergentGate * steepGate;
 		if (deflectW > 1e-3 && gradLen > 1e-4) {
 			const float2 obsN = a_obsGradWorld / gradLen;
 			const float vn = dot(vel, obsN);
-			vel -= obsN * (vn * 0.94 * deflectW);
+			if (vn < 0.0) {
+				vel -= obsN * (vn * 0.85 * deflectW);
+			}
 
 			const float align = dot(baseDir, obsN);
 			const float flank = (1.0 - abs(align)) * deflectW;
-			vel *= (1.0 + 0.45 * flank);
-
-			const float2 obsT = float2(-obsN.y, obsN.x);
-			const float sideSign = (sin(a_worldM.x * 0.55 + a_worldM.y * 0.55) >= 0.0) ? 1.0 : -1.0;
-			const float headOn = saturate(-align - 0.50) * deflectW;
-			const float leeWake = saturate(align - 0.25) * deflectW;
-			vel += obsT * (baseSpeed * (0.40 * headOn * sideSign + 0.30 * leeWake * sin(SharedData::Timer * 1.4 + a_worldM.x * 0.9)));
+			vel *= (1.0 + 0.25 * flank);
 
 			a_wakeBoost = deflectW * saturate(baseSpeed / 0.45) * (0.35 + 0.50 * saturate(-align + 0.35));
 		}
