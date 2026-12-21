@@ -211,13 +211,13 @@ float SmoothKernel(float a_distSq, float a_radius)
 				const float kBow = SmoothKernel(dot(dBow, dBow), r * 0.82);
 				const float kStern = SmoothKernel(dot(dStern, dStern), r * 0.90);
 
-				float dipoleAmp = 0.0155 * submersionW * speedAmp;
+				float dipoleAmp = 0.0085 * submersionW * speedAmp;
 				if (isStandingInCurrent) {
 					// Restrained stationary-obstacle wake with subtle Karman/Strouhal alternating downstream shedding.
-					dipoleAmp *= 0.42;
+					dipoleAmp *= 0.45;
 					const float vortexSgn = sin(ControlParams.z * 3.8 + stridePhase);
 					const float2 dVortex = delta + dir * (r * 0.95) - right * (r * 0.45 * vortexSgn);
-					hNext -= SmoothKernel(dot(dVortex, dVortex), r * 0.68) * (0.0042 * submersionW * speedAmp);
+					hNext -= SmoothKernel(dot(dVortex, dVortex), r * 0.68) * (0.0028 * submersionW * speedAmp);
 				}
 				hNext += (kBow - 0.78 * kStern) * dipoleAmp;
 
@@ -228,16 +228,39 @@ float SmoothKernel(float a_distSq, float a_radius)
 					const float footSide = (s >= 0.0) ? 1.0 : -1.0;
 					const float2 dFoot = delta - right * (r * 0.48 * footSide);
 					const float kFoot = SmoothKernel(dot(dFoot, dFoot), r * 0.62);
-					hNext -= kFoot * (0.0085 * submersionW * smoothstep(0.25, 2.5, actorSpeed) * footPulse);
+					hNext -= kFoot * (0.0055 * submersionW * smoothstep(0.25, 2.5, actorSpeed) * footPulse);
 				}
 
-				// High-energy wading/sprinting (relSpeed > 1.85 m/s) aerates delicate wispy bubbles (never a solid boat stripe).
-				const float foamEnergy = smoothstep(1.85, 5.2, relSpeed) * 0.032 * submersionW;
-				if (foamEnergy > 1e-4) {
+				// High-energy wading/sprinting (relSpeed > 1.0 m/s) adds trailing V-wake aerated froth behind moving legs.
+				const float wakeEnergy = smoothstep(0.85, 3.8, relSpeed) * 0.048 * submersionW;
+				if (wakeEnergy > 1e-4) {
 					const float2 wpM = worldUnits * (1.0 / kMetersToUnits);
 					const float breakup = 0.55 + 0.45 * sin(wpM.x * 7.3 + ControlParams.z * 2.1) * cos(wpM.y * 6.9 - ControlParams.z * 1.7);
 					const float kWakeSpread = SmoothKernel(dot(dStern, dStern), r * 1.35);
-					foamNext += (kBow * 0.45 + kWakeSpread * 0.85) * foamEnergy * breakup;
+					foamNext += (kBow * 0.45 + kWakeSpread * 0.85) * wakeEnergy * breakup;
+				}
+			}
+
+			// True 360-degree world-space waterline foam collar tightly hugging the wading actor's legs on the open
+			// water surface (matching natural shoreline lapping rather than screen-space silhouette masking or a wide
+			// misty halo), organically broken up and advected/diffused downstream by WaterFlowMap.
+			{
+				const float dist = length(delta);
+				const float rCollar = r * 0.68;
+				const float wCollar = max(r * 0.40, 0.085);
+				const float ringU = (dist - rCollar) / wCollar;
+				if (abs(ringU) < 1.0) {
+					const float ringEnv = 1.0 - ringU * ringU;
+					const float kCollar = ringEnv * ringEnv;
+					const float2 wpM = worldUnits * (1.0 / kMetersToUnits);
+					const float angle = atan2(delta.y, delta.x);
+					const float angWave = 0.5 + 0.5 * sin(angle * 5.0 + ControlParams.z * 2.4 + wpM.x * 4.5) *
+					                                cos(angle * 3.0 - ControlParams.z * 1.7 + wpM.y * 4.1);
+					const float fineBreakup = 0.5 + 0.5 * sin(wpM.x * 13.5 + wpM.y * 8.2 + ControlParams.z * 2.1) *
+					                                    cos(wpM.y * 12.1 - wpM.x * 7.6 - ControlParams.z * 1.6);
+					const float organic = 0.35 + 0.65 * saturate(angWave * 0.60 + fineBreakup * 0.65);
+					const float collarActivity = lerp(0.48, 1.15, smoothstep(0.08, 1.35, relSpeed));
+					foamNext += kCollar * (0.082 * submersionW * collarActivity * organic);
 				}
 			}
 
@@ -288,9 +311,11 @@ float SmoothKernel(float a_distSq, float a_radius)
 	const float foamSmooth =
 		(4.0 * sC.b + 2.0 * (sN.b + sS.b + sE.b + sW.b) + (sNW.b + sNE.b + sSW.b + sSE.b)) * (1.0 / 16.0);
 
+	// Clamp to physical Stokes non-breaking gravity-wave steepness (~33 deg, tan = 0.65) so fast sprinting
+	// produces crisp sparkling ripples rather than unreal 68-degree glossy sky-mirror domes.
 	gStateOut[id.xy] = float4(
-		clamp(dHdx, -2.5, 2.5),
-		clamp(dHdy, -2.5, 2.5),
+		clamp(dHdx, -0.65, 0.65),
+		clamp(dHdy, -0.65, 0.65),
 		sC.r,
 		saturate(foamSmooth));
 }

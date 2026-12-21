@@ -163,6 +163,8 @@ namespace cs::features
 			L"Data\\Shaders\\FO4\\WaterEffects\\Assets\\WaterCausticsEW.dds";
 		constexpr const wchar_t* kAssetRiverDetailWavePath =
 			L"Data\\Shaders\\FO4\\WaterEffects\\Assets\\WaterRiverDetailWave.dds";
+		constexpr const wchar_t* kAssetRiverFoamNshPath =
+			L"Data\\Shaders\\FO4\\WaterEffects\\Assets\\WaterRiverFoamNSH.dds";
 		constexpr UINT kWaveResolution = 512u;
 		constexpr UINT kWaveCascades = 2u;
 		constexpr UINT kSubPatchInstances = 4u;  // 2x2 exact binary barycentric sub-patch subdivision (58.5 m -> 29.25 m / 64 = 0.457 m)
@@ -243,6 +245,7 @@ namespace cs::features
 		field(&Settings::shorelineWaves);
 		field(&Settings::interactiveRipples);
 		field(&Settings::fluidRiverSurface);
+		field(&Settings::fluidRiverOpticsFoam);
 	}
 
 	void WaterEffects::Load()
@@ -722,24 +725,32 @@ namespace cs::features
 	bool WaterEffects::EnsureRiverAssetResources(ID3D11Device* a_device)
 	{
 		if (_riverAssetsAttempted)
-			return _riverDetailWaveReady.load(std::memory_order_acquire);
+			return _riverDetailWaveReady.load(std::memory_order_acquire) ||
+			       _riverFoamNshReady.load(std::memory_order_acquire);
 		if (!a_device)
 			return false;
 		_riverAssetsAttempted = true;
 
-		DirectX::ScratchImage img;
-		DirectX::TexMetadata meta{};
-		if (SUCCEEDED(DirectX::LoadFromDDSFile(kAssetRiverDetailWavePath, DirectX::DDS_FLAGS_NONE, &meta, img)) &&
-			SUCCEEDED(DirectX::CreateShaderResourceView(a_device, img.GetImages(), img.GetImageCount(), meta, _riverDetailWaveSrv.put()))) {
-			cs::render::annotation::SetName(_riverDetailWaveSrv.get(), "WaterEffects/RiverDetailWave.SRV");
-			_riverDetailWaveReady.store(true, std::memory_order_release);
-			L->info("WaterEffects: loaded R2 FluidFlux river surface asset (WaterRiverDetailWave.dds {}x{}, {} mips).",
-				meta.width, meta.height, meta.mipLevels);
-			return true;
-		}
-		_riverDetailWaveSrv = nullptr;
-		L->warn("WaterEffects: optional R2 river asset WaterRiverDetailWave.dds not found under Data\\Shaders\\FO4\\WaterEffects\\Assets; FluidRiverSurface will fall back cleanly.");
-		return false;
+		auto loadOptional = [&](const wchar_t* a_path, const char* a_debugName, winrt::com_ptr<ID3D11ShaderResourceView>& a_outSrv, std::atomic_bool& a_outReady, const char* a_label) {
+			DirectX::ScratchImage img;
+			DirectX::TexMetadata meta{};
+			if (SUCCEEDED(DirectX::LoadFromDDSFile(a_path, DirectX::DDS_FLAGS_NONE, &meta, img)) &&
+				SUCCEEDED(DirectX::CreateShaderResourceView(a_device, img.GetImages(), img.GetImageCount(), meta, a_outSrv.put()))) {
+				cs::render::annotation::SetName(a_outSrv.get(), a_debugName);
+				a_outReady.store(true, std::memory_order_release);
+				L->info("WaterEffects: loaded river asset {} ({}x{}, {} mips).",
+					a_label, meta.width, meta.height, meta.mipLevels);
+				return true;
+			}
+			a_outSrv = nullptr;
+			a_outReady.store(false, std::memory_order_release);
+			L->warn("WaterEffects: optional river asset {} not found under Data\\Shaders\\FO4\\WaterEffects\\Assets; river path will fall back cleanly.", a_label);
+			return false;
+		};
+
+		const bool detailOk = loadOptional(kAssetRiverDetailWavePath, "WaterEffects/RiverDetailWave.SRV", _riverDetailWaveSrv, _riverDetailWaveReady, "WaterRiverDetailWave.dds");
+		const bool foamOk = loadOptional(kAssetRiverFoamNshPath, "WaterEffects/RiverFoamNSH.SRV", _riverFoamNshSrv, _riverFoamNshReady, "WaterRiverFoamNSH.dds");
+		return detailOk || foamOk;
 	}
 
 	void WaterEffects::UpdateWeatherState()
@@ -1852,7 +1863,7 @@ namespace cs::features
 	{
 		if (auto* context = GetImmediateContext()) {
 			const bool active = CanBind();
-			const bool needWaves = active && (_settings.dynamicWaves || _settings.waterFlow || _settings.oceanDisplacement || _settings.waterFoam || _settings.shorelineWaves || _settings.fluidRiverSurface);
+			const bool needWaves = active && (_settings.dynamicWaves || _settings.waterFlow || _settings.oceanDisplacement || _settings.waterFoam || _settings.shorelineWaves || _settings.fluidRiverSurface || _settings.fluidRiverOpticsFoam);
 			if (needWaves) {
 				UpdateWaves(context);
 			} else if (active) {
@@ -1912,8 +1923,12 @@ namespace cs::features
 			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterRipplesSlot.first, 1u, &rippleSrv);
 
 			const bool riverDetailLive = active && _riverDetailWaveReady.load(std::memory_order_acquire) && _riverDetailWaveSrv;
-			ID3D11ShaderResourceView* riverAssetSrv = riverDetailLive ? _riverDetailWaveSrv.get() : nullptr;
-			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterRiverAssetsSlot.first, 1u, &riverAssetSrv);
+			const bool riverFoamLive = active && _riverFoamNshReady.load(std::memory_order_acquire) && _riverFoamNshSrv;
+			ID3D11ShaderResourceView* riverAssetSrvs[2]{
+				riverDetailLive ? _riverDetailWaveSrv.get() : nullptr,
+				riverFoamLive ? _riverFoamNshSrv.get() : nullptr
+			};
+			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterRiverAssetsSlot.first, cs::render::kWaterRiverAssetsSlot.count, riverAssetSrvs);
 		}
 	}
 
@@ -2415,6 +2430,12 @@ namespace cs::features
 		}
 		if (a_fo4.EnabledWaterEffects && _riverDetailWaveReady.load(std::memory_order_acquire)) {
 			flags |= we::kFlagRiverDetailReady;
+		}
+		if (a_fo4.EnabledWaterEffects && _settings.fluidRiverOpticsFoam) {
+			flags |= we::kFlagFluidRiverOpticsFoam;
+		}
+		if (a_fo4.EnabledWaterEffects && _riverFoamNshReady.load(std::memory_order_acquire)) {
+			flags |= we::kFlagRiverFoamReady;
 		}
 		a_fo4.WaterEffectsFlags = flags;
 	}

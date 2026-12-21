@@ -21,6 +21,8 @@ namespace WaterFlags
 	static const uint kFlagInteractiveRipples = 1u << 12;
 	static const uint kFlagFluidRiverSurface = 1u << 13;
 	static const uint kFlagRiverDetailReady = 1u << 14;
+	static const uint kFlagFluidRiverOpticsFoam = 1u << 15;
+	static const uint kFlagRiverFoamReady = 1u << 16;
 	static const uint kFlagShorelineReady = kFlagShorelineWaves | kFlagCnoidalLutReady;
 
 	// Canonical FO4 metric conversion (1 m = 70 FO4 world units; matches WaterEffects.cpp & SharedData.cpp).
@@ -54,6 +56,16 @@ namespace WaterFlags
 	bool IsShorelineReady()
 	{
 		return HasAllFlags(kFlagShorelineReady) && HasHydroMap();
+	}
+
+	bool IsFluidRiverOpticsFoamEnabled()
+	{
+		return HasFlag(kFlagFluidRiverOpticsFoam);
+	}
+
+	bool HasRiverFoamAsset()
+	{
+		return HasFlag(kFlagRiverFoamReady);
 	}
 
 	// Unified CoastlineCalm handoff (M_EasyWaterscape_Master_01:111-112, 159, 203-204):

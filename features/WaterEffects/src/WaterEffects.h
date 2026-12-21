@@ -201,10 +201,12 @@ namespace cs::features
 		winrt::com_ptr<ID3D11ShaderResourceView> _cnoidalLutSrv;
 		winrt::com_ptr<ID3D11ShaderResourceView> _causticsEWSrv;
 
-		// Stage R2: Lazy-loaded optional FluidFlux river surface asset (WaterRiverDetailWave.dds at t117).
+		// Stage R2-R3: Lazy-loaded optional river assets (t117 WaterRiverDetailWave.dds, t118 WaterRiverFoamNSH.dds).
 		std::atomic_bool _riverDetailWaveReady{ false };
+		std::atomic_bool _riverFoamNshReady{ false };
 		bool _riverAssetsAttempted = false;
 		winrt::com_ptr<ID3D11ShaderResourceView> _riverDetailWaveSrv;
+		winrt::com_ptr<ID3D11ShaderResourceView> _riverFoamNshSrv;
 
 		struct WaterDepthSlot
 		{

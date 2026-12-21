@@ -54,7 +54,9 @@ namespace PhysicalWater
 		float a_maxDepthUnits,
 		bool a_isInterior = false,
 		float a_openSeaFetch = -1.0,
-		float3 a_unlitDeepColor = float3(0.0, 0.0, 0.0))
+		float3 a_unlitDeepColor = float3(0.0, 0.0, 0.0),
+		float a_riverFlowSpeed = 0.0,
+		float a_shoreDistM = 50.0)
 	{
 		OpticalParams opt;
 		const float rawMaxDepthM = max(a_maxDepthUnits * kUnitsToMeters, 0.35);
@@ -108,6 +110,35 @@ namespace PhysicalWater
 		                            smoothstep(2.6, 4.5, c7Ratio) *
 		                            smoothstep(0.015, 0.045, c7MaxGB);
 		opt.emissiveRadiance = a_unlitDeepColor * (cherenkovMask * 1.15);
+
+		// Stage R3: Realistic New England natural river optics (calibrated to FluidFlux CP_RiverGrey_01/02
+		// & Kirk 2011 temperate freshwater CDOM spectroscopy: humic tannins absorb blue fastest so B > R > G,
+		// keeping shallow cobbles natural warm stone while deep pools grade into serene forest emerald-olive).
+		// Strictly gated to outdoor flowing rivers/creeks (a_riverFlowSpeed > 0.04 m/s), leaving open ocean,
+		// stagnant swamps/marshes, interior pools, blood pools (nonRedMask), and Cherenkov/Quantum fluids untouched.
+		if (WaterFlags::IsFluidRiverOpticsFoamEnabled() && !a_isInterior && oceanMask < 0.99 && a_riverFlowSpeed > 0.04) {
+			const float riverFlowMask = smoothstep(0.04, 0.22, a_riverFlowSpeed);
+			const float riverOpticsBlend = (1.0 - oceanMask) * riverFlowMask * (1.0 - cherenkovMask) * nonRedMask;
+			if (riverOpticsBlend > 1e-3) {
+				const float wideRiver = smoothstep(7.0, 22.0, a_shoreDistM);
+				// Clear New England forest creeks (Sanctuary Creek): crystal-clear 0-0.8 m natural cobbles grading into
+				// serene forest olive-emerald in deeper pools (FluidFlux CP_RiverGrey_01 Abs 215/200/150 + CDOM B > R > G).
+				const float3 creekExt = float3(0.46, 0.38, 0.68);
+				const float3 creekAlbedo = float3(0.058, 0.088, 0.044);
+				// Wide temperate mainstem rivers (Charles River): rich deep olive-slate with clean shore transition
+				// (FluidFlux CP_RiverGrey_02 low-blue scattering 0.38/0.33/0.20, PhaseG = 0.45).
+				const float3 wideExt = float3(0.76, 0.64, 1.05);
+				const float3 wideAlbedo = float3(0.064, 0.082, 0.050);
+
+				const float3 riverExt = lerp(creekExt, wideExt, wideRiver) * (1.0 + 0.22 * stormRunoff);
+				const float3 riverAlbedo = lerp(creekAlbedo, wideAlbedo, wideRiver);
+				const float riverPhaseG = lerp(0.50, 0.45, wideRiver);
+
+				opt.extinction = lerp(opt.extinction, riverExt, riverOpticsBlend);
+				opt.scatterAlbedo = lerp(opt.scatterAlbedo, riverAlbedo, riverOpticsBlend);
+				opt.phaseG = lerp(opt.phaseG, riverPhaseG, riverOpticsBlend);
+			}
+		}
 		return opt;
 	}
 

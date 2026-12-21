@@ -1022,7 +1022,8 @@ namespace
 			BindPoint(waterPs.Get(), "WaterFlowMap") != cs::render::kWaterHydroSlot.first + 1u ||
 			BindPoint(waterPs.Get(), "WaterHydroInput") != cs::render::kWaterHydroSlot.first + 2u ||
 			BindPoint(waterPs.Get(), "WaterInteractionMap") != cs::render::kWaterRipplesSlot.first ||
-			BindPoint(waterPs.Get(), "WaterRiverDetailWave") != cs::render::kWaterRiverAssetsSlot.first) {
+			BindPoint(waterPs.Get(), "WaterRiverDetailWave") != cs::render::kWaterRiverAssetsSlot.first ||
+			BindPoint(waterPs.Get(), "WaterRiverFoamNSH") != cs::render::kWaterRiverAssetsSlot.first + 1u) {
 			return "Water PS: water texture slot ABI mismatch";
 		}
 

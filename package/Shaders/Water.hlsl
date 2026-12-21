@@ -610,6 +610,7 @@ void computeDepthGradientObstacle(
 	float2 screenUv,
 	float waterDist,
 	float planeCos,
+	float localVertDepthM,
 	float2 ddxRelUnits,
 	float2 ddyRelUnits,
 	out float2 outGradWorld,
@@ -639,10 +640,20 @@ void computeDepthGradientObstacle(
 	float2 uvU = clamp(screenUv - dv, 0.5 * invTexSize, maxUv);
 	float2 uvD = clamp(screenUv + dv, 0.5 * invTexSize, maxUv);
 
-	float dL = clamp((length(sceneDepthPositionLod0(uvL)) - waterDist) * planeCos * WaterWaves::kUnitsToMeters, -0.40, 4.0);
-	float dR = clamp((length(sceneDepthPositionLod0(uvR)) - waterDist) * planeCos * WaterWaves::kUnitsToMeters, -0.40, 4.0);
-	float dU = clamp((length(sceneDepthPositionLod0(uvU)) - waterDist) * planeCos * WaterWaves::kUnitsToMeters, -0.40, 4.0);
-	float dD = clamp((length(sceneDepthPositionLod0(uvD)) - waterDist) * planeCos * WaterWaves::kUnitsToMeters, -0.40, 4.0);
+	float rawL = (length(sceneDepthPositionLod0(uvL)) - waterDist) * planeCos * WaterWaves::kUnitsToMeters;
+	float rawR = (length(sceneDepthPositionLod0(uvR)) - waterDist) * planeCos * WaterWaves::kUnitsToMeters;
+	float rawU = (length(sceneDepthPositionLod0(uvU)) - waterDist) * planeCos * WaterWaves::kUnitsToMeters;
+	float rawD = (length(sceneDepthPositionLod0(uvD)) - waterDist) * planeCos * WaterWaves::kUnitsToMeters;
+
+	// Strictly reject ALL foreground above-water occluders (rawDepth < waterDist -> raw < -0.015 m:
+	// dry hands, arms, Pip-Boy, bridge railings, overhanging foliage). A single-layer Z-buffer cannot
+	// distinguish hovering air geometry from emergent rocks; only submerged bathymetry (raw >= -0.015 m)
+	// can physically drive waterline contact collars and flow deflection.
+	float fallbackD = clamp(localVertDepthM, 0.0, 4.0);
+	float dL = (rawL < -0.015) ? fallbackD : clamp(rawL, 0.0, 4.0);
+	float dR = (rawR < -0.015) ? fallbackD : clamp(rawR, 0.0, 4.0);
+	float dU = (rawU < -0.015) ? fallbackD : clamp(rawU, 0.0, 4.0);
+	float dD = (rawD < -0.015) ? fallbackD : clamp(rawD, 0.0, 4.0);
 
 	float minD = min(min(dL, dR), min(dU, dD));
 	outObsProx = 1.0 - smoothstep(0.05, 1.45, minD);
@@ -1838,6 +1849,7 @@ float4 main(PS_INPUT input) : SV_Target0
 	surfCnoidal.slopeXY = 0.0;
 	surfCnoidal.breakingFoam = 0.0;
 	float surfInteractiveWakeFoam = 0.0;
+	float4 surfFlowData = 0.0;
 	[branch] if (WaterWaves::IsEnabled() || WaterWaves::IsFlowEnabled())
 	{
 #			ifdef INTERIOR
@@ -1847,6 +1859,11 @@ float4 main(PS_INPUT input) : SV_Target0
 #			endif
 		float surfDistUnits = length(input.eyeVector.xyz);
 		float surfDistM = surfDistUnits * WaterWaves::kUnitsToMeters;
+		if (!waveInterior && surfHydro.a < 0.90 && WaterWaves::IsFlowEnabled()) {
+			surfFlowData = WaterWaves::SampleRiverFlowData(LinearSampler, surfWavePosRel, PosAdjust.xy);
+			float surfFlowScale = (FO4SharedData::WaterWeatherState.z > 0.01) ? clamp(FO4SharedData::WaterWeatherState.z, 0.65, 1.80) : 1.0;
+			surfFlowData.xy *= surfFlowScale;
+		}
 #			if defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH)
 		// Screen-space optical vertical depth below the actual 3D displaced surface (for contact fade & obstacle probe).
 		float surfPlaneCos = max(abs(dot(-eyeDirection, perTechnique[4].xyz)), 0.05);
@@ -1860,7 +1877,7 @@ float4 main(PS_INPUT input) : SV_Target0
 		                          ((surfHydro.a <= 0.90 && WaterWaves::IsFlowEnabled()) ||
 									  (localVertDepthM < 0.85 && WaterFoam::IsEnabled()));
 		if (needObsProbe) {
-			computeDepthGradientObstacle(screenUv, surfDistUnits, surfPlaneCos, surfDdxRel, surfDdyRel, obsGradWorld, obsProx);
+			computeDepthGradientObstacle(screenUv, surfDistUnits, surfPlaneCos, localVertDepthM, surfDdxRel, surfDdyRel, obsGradWorld, obsProx);
 		}
 #			else
 		float localVertDepthM = max((1.0 - shoreAlpha) * perMaterial[10].w * WaterWaves::kUnitsToMeters, 0.0);
@@ -2010,7 +2027,8 @@ float4 main(PS_INPUT input) : SV_Target0
 		float envFresnel = PhysicalWater::EvalEnvFresnel(roughness, NdotV);
 
 		PhysicalWater::OpticalParams opt = PhysicalWater::DeriveOpticalParams(
-			perMaterial[0].xyz, perMaterial[1].xyz, perMaterial[6].w, perMaterial[10].w, isInterior, surfHydro.a, perMaterial[7].xyz);
+			perMaterial[0].xyz, perMaterial[1].xyz, perMaterial[6].w, perMaterial[10].w, isInterior, surfHydro.a, perMaterial[7].xyz,
+			length(surfFlowData.xy), surfHydro.r);
 
 		float viewDistUnits = 0.0;
 		float vertDepthUnits = 0.0;
@@ -2068,13 +2086,15 @@ float4 main(PS_INPUT input) : SV_Target0
 
 		float3 directSpec = PhysicalWater::EvaluateDirectSpecular(wl, normal, V, roughness) * shoreContact;
 		float3 physColor;
-		[branch] if (WaterFoam::IsEnabled() || surfCnoidal.breakingFoam > 1e-3 || surfInteractiveWakeFoam > 0.025)
+		[branch] if (WaterFoam::IsEnabled() || surfCnoidal.breakingFoam > 1e-3 || surfInteractiveWakeFoam > 0.025 ||
+					 (WaterFlags::IsFluidRiverOpticsFoamEnabled() && !isInterior && surfHydro.a < 0.99))
 		{
 			WaterFoam::FoamEval surfFoam = WaterFoam::Evaluate(
 				sampler4, surfWavePosRel, PosAdjust.xy, surfWaveDdxRel, surfWaveDdyRel,
 				normal, cameraDistance * PhysicalWater::kUnitsToMeters,
 				perMaterial[10].w, perMaterial[6].w, waveDepthForShadeM, contactDepthM, obsGradWorld, obsProx, isInterior, false,
-				surfCnoidal.breakingFoam, surfHydro.a, surfHydro.r, surfInteractiveWakeFoam);
+				surfCnoidal.breakingFoam, surfHydro.a, surfHydro.r, surfInteractiveWakeFoam,
+				surfFlowData);
 			float troughSkyVis = PhysicalWater::ComputeWaveTroughSkyVis(waveHeightM, opt.oceanMask);
 			physColor = WaterFoam::CompositeFoam(
 				surfFoam, wl, waterBody, water, directSpec, surfaceFresnel, troughReflVis, troughSkyVis, V, shoreContact);

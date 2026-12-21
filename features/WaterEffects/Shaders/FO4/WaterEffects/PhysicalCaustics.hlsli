@@ -87,6 +87,8 @@ namespace PhysicalCaustics
 		float openFetch = SharedData::InInterior ? 0.0 : saturate(FO4SharedData::WaterOpenSeaFetch);
 		float shoreDistM = 50.0;
 		float2 riverFlowVel = 0.0;
+		float riverTurb = 0.0;
+		float riverRiffle = 0.0;
 		if (!SharedData::InInterior && WaterUnderwater::HasHydroMap()) {
 			const float2 absPos = surfaceHitXY + FrameBuffer::CameraPosAdjust.xy;
 			const float2 huv = (absPos - FO4SharedData::WaterHydroOriginAndExtent.xy) *
@@ -98,13 +100,18 @@ namespace PhysicalCaustics
 				openFetch = saturate(hydro.a);
 				if (WaterFlags::HasFlag(WaterFlags::kFlagWaterFlow) && openFetch < 0.75) {
 					const float flowScale = (FO4SharedData::WaterWeatherState.z > 0.01) ? clamp(FO4SharedData::WaterWeatherState.z, 0.65, 1.80) : 1.0;
-					riverFlowVel = WaterFlowMap.SampleLevel(SampColorSampler, clampedHuv, 0.0).xy * ((1.0 - openFetch) * flowScale);
+					const float4 flowSample = WaterFlowMap.SampleLevel(SampColorSampler, clampedHuv, 0.0);
+					riverFlowVel = flowSample.xy * ((1.0 - openFetch) * flowScale);
+					riverTurb = saturate(flowSample.z) * (1.0 - openFetch);
+					riverRiffle = saturate(flowSample.w) * (1.0 - openFetch);
 				}
 			}
 		}
 
 		// Waterline entry ramp + exponential Beer-Lambert extinction + progressive distance fade.
-		const float shallowRamp = smoothstep(0.02, 0.14, submersionM);
+		// Stage R3: soften ultra-shallow shoreline entry on flowing rivers to avoid harsh caustic bands on wet banks.
+		const bool riverOpticsOn = WaterFlags::IsFluidRiverOpticsFoamEnabled() && !SharedData::InInterior && (openFetch < 0.75);
+		const float shallowRamp = riverOpticsOn ? smoothstep(0.03, 0.19, submersionM) : smoothstep(0.02, 0.14, submersionM);
 		const float extRate = SharedData::InInterior ? 0.36 : lerp(0.42, 0.20, openFetch);
 		const float depthExtinction = exp(-submersionM * extRate);
 		const float distM = sqrt(distSqUnits) * kUnitsToMeters;
@@ -166,11 +173,19 @@ namespace PhysicalCaustics
 		}
 		// Stage R1 (FluidFlux MF_CausticsInteraction): couple live world-space wading ripple slopes & crests
 		// into riverbed refractive caustics so footsteps and V-wakes dance visibly across submerged rocks.
+		float rippleWakeFoam = 0.0;
 		if (WaterRipples::IsEnabled()) {
 			const WaterRipples::InteractionSample ripple = WaterRipples::SampleInteraction(
 				SampColorSampler, surfaceHitXY, FrameBuffer::CameraPosAdjust.xy, openFetch, SharedData::InInterior != 0u);
 			liveSlope += ripple.slopeXY * 1.15;
 			lensFocus = clamp(lensFocus + ripple.heightM * 8.5, 0.55, 1.85);
+			rippleWakeFoam = ripple.wakeFoam;
+		}
+		// Stage R3 (FluidFlux MF_CausticsFoamShadow): gently dim riverbed caustics underneath aerated rapid whitewater & wading foam.
+		float foamShadow = 1.0;
+		if (riverOpticsOn) {
+			const float riverFoamCover = saturate(smoothstep(0.42, 0.90, riverRiffle) * smoothstep(0.26, 0.76, riverTurb) * 0.78 + rippleWakeFoam * 1.05);
+			foamShadow = saturate(1.0 - riverFoamCover * 0.85 * smoothstep(0.04, 0.30, submersionM));
 		}
 
 		// Snell wave-slope refraction offset in caustic UV space (~0.25 * depth * slope * 0.19 cycles/m) + gentle deep defocus.
@@ -194,7 +209,7 @@ namespace PhysicalCaustics
 		// wave-crest focused peak up to 5.8x -> ~8.2:1 raw contrast matching UE 5.7 MI_EasyWaterscape_01 while staying
 		// strictly shadow-gated via DFLight finalDiffuse and 0.0 at night).
 		const float3 causticsMod = clamp(0.26 + shaped * 4.65, 0.24, 6.20);
-		return lerp(1.0.xxx, causticsMod, strength);
+		return lerp(1.0.xxx, causticsMod, strength * foamShadow);
 	}
 }
 
