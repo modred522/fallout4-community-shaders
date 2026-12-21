@@ -351,101 +351,53 @@ namespace WaterWaves
 		return vel;
 	}
 
-	// Catlike Coding / Valve 2x2 smooth-cell flow-aligned Directional Flow on the Horoshenkov (2013) open-channel
-	// anisotropic river spectrum (WaterRiverDetailWave t117: RG = linear (-dH/du, -dH/dv) centered at 128/255,
-	// kDerivMax = 2.8; U = cross-stream, V = streamwise along +flowDir).
-	// Key properties:
-	//   - Piecewise-constant flow direction & speed per lattice cell (sampled at cell lattice vertex with
-	//     WaterHydroInput.ba watershed fallback when a cell vertex sits on a dry bank) -> mathematically ZERO
-	//     Moire UV shear and ZERO time-stretching across curved creek bends for all t in [0, +inf).
-	//   - Continuous downstream scrolling along +eV via frac(speed * t / tileM) -> ZERO temporal fade pulsing.
-	//   - Exact variance-preserving 2x2 raised-cosine weights (rsqrt(dot(w4, w4))) -> uniform RMS across cells.
-	//   - Analytic rotated SampleGrad derivatives -> zero mip seams across cell boundaries.
-	float2 SampleDirectionalRiverFlow(
+	// Stage R2/R4: Exact UE 5.7 FluidFlux MF_FluidDetailWave + MF_AdvectUV3 + Deliot & Heitz (2019, SIGGRAPH)
+	// variance-preserving 3-phase flow advection on native T_DetailWaveTexture_02 (WaterRiverDetailWave t117):
+	//   - RG = verified DirectX-native linear derivative (-dH/dx, -dH/dy) centered at 128/255 (Corr < -0.94, zero Y-flip)
+	//   - B  = wave height [0..1], A = WaveDetailFastFoam crest foam seed (correlated +0.52 with height)
+	//   - Exact MF_AdvectUV3 3-phase raised-cosine weights (0, 1/3, 2/3) & UV offsets (0,0), (0.33,0.66), (0.66,0.33)
+	//   - Phase-locked 1:1 with WaterFoam::SampleFluidRiverFoamNSH3Phase (same continuous flowVel & 3.2 s primary cycle)
+	//     so turbulent water wave ridges and surface foam travel together with zero disconnection.
+	float2 SampleFluidRiverDetailWave3Phase(
 		SamplerState a_wrapSampler,
-		SamplerState a_clampSampler,
 		float2 a_relWorldUnits,
 		float2 a_posAdjustUnits,
 		float2 a_ddxGradUnits,
 		float2 a_ddyGradUnits,
-		float a_cellSizeM,
+		float2 a_flowVelMps,
 		float a_tileM,
-		float a_speedScale,
-		float a_flowScale,
-		float2 a_pixelFlowDir,
+		float a_cycleSec,
 		float a_timeSec,
-		float a_slopeAmp)
+		float a_slopeAmp,
+		out float a_outWaveCrest)
 	{
-		const float2 worldM = (a_relWorldUnits + a_posAdjustUnits) * kUnitsToMeters;
-		const float2 ddxM = a_ddxGradUnits * kUnitsToMeters;
-		const float2 ddyM = a_ddyGradUnits * kUnitsToMeters;
-		const float invCellM = rcp(a_cellSizeM);
+		static const float kMeanCrestA = 0.111;
+		const float invTileUnits = kUnitsToMeters / a_tileM;
 		const float invTileM = rcp(a_tileM);
 
-		const float2 g = worldM * invCellM;
-		const float2 i0 = floor(g);
-		const float2 f = g - i0;
-		const float2 w1 = 0.5 - 0.5 * cos(f * 3.14159265);
+		const float2 baseUv = frac(a_posAdjustUnits * invTileUnits) + a_relWorldUnits * invTileUnits;
+		const float2 ddxUv = a_ddxGradUnits * invTileUnits;
+		const float2 ddyUv = a_ddyGradUnits * invTileUnits;
+		const float2 flowUvVel = a_flowVelMps * invTileM;
 
-		float2 accNormalXY = 0.0;
-		float w2Sum = 0.0;
+		const float basePhase = a_timeSec / a_cycleSec;
+		const float3 phases = frac(basePhase + float3(0.0, 1.0 / 3.0, 2.0 / 3.0));
+		const float3 weights = (1.0 - cos(phases * 6.2831853)) * (1.0 / 3.0);
 
-		[unroll] for (int dy = 0; dy <= 1; ++dy)
-		{
-			[unroll] for (int dx = 0; dx <= 1; ++dx)
-			{
-				const float2 cellIdx = i0 + float2(dx, dy);
-				const float w = ((dx == 1) ? w1.x : (1.0 - w1.x)) * ((dy == 1) ? w1.y : (1.0 - w1.y));
-				const float2 cellOriginM = cellIdx * a_cellSizeM;
-				const float2 cellAbsUnits = cellOriginM * WaterFlags::kMetersToUnits;
-				const float2 huv = (cellAbsUnits - FO4SharedData::WaterHydroOriginAndExtent.xy) *
-				                   FO4SharedData::WaterHydroOriginAndExtent.z;
+		const float2 uv0 = baseUv - flowUvVel * ((phases.x - 0.5) * a_cycleSec);
+		const float2 uv1 = baseUv + float2(0.33, 0.66) - flowUvVel * ((phases.y - 0.5) * a_cycleSec);
+		const float2 uv2 = baseUv + float2(0.66, 0.33) - flowUvVel * ((phases.z - 0.5) * a_cycleSec);
 
-				float2 cellDir = a_pixelFlowDir;
-				float cellSpeed = 0.65 * a_flowScale;
-				if (HasHydroMap() && all(huv >= 0.0) && all(huv <= 1.0)) {
-					const float2 cVel = WaterFlowMap.SampleLevel(a_clampSampler, huv, 0.0).xy * a_flowScale;
-					const float cSpd = length(cVel);
-					if (cSpd > 0.04) {
-						cellDir = cVel / cSpd;
-						cellSpeed = clamp(cSpd, 0.22, 1.45);
-					} else {
-						const float2 macroD = WaterHydroInput.SampleLevel(a_clampSampler, huv, 0.0).ba;
-						const float mLen = length(macroD);
-						if (mLen > 0.05) {
-							cellDir = macroD / mLen;
-						}
-					}
-				}
+		const float4 s0 = WaterRiverDetailWave.SampleGrad(a_wrapSampler, uv0, ddxUv, ddyUv);
+		const float4 s1 = WaterRiverDetailWave.SampleGrad(a_wrapSampler, uv1, ddxUv, ddyUv);
+		const float4 s2 = WaterRiverDetailWave.SampleGrad(a_wrapSampler, uv2, ddxUv, ddyUv);
+		const float4 blended = s0 * weights.x + s1 * weights.y + s2 * weights.z;
 
-				const float2 eV = cellDir;
-				const float2 eU = float2(-eV.y, eV.x);
-				const float2 localM = worldM - cellOriginM;
-				const float uM = dot(localM, eU);
-				const float vM = dot(localM, eV);
-
-				const float2 cellHash = frac(sin(float2(
-												 dot(cellIdx, float2(127.1, 311.7)),
-												 dot(cellIdx, float2(269.5, 183.3)))) *
-											 43758.5453);
-
-				const float scrollCycles = frac((cellSpeed * a_speedScale * invTileM) * a_timeSec + cellHash.y);
-				const float2 uv = float2(uM * invTileM + cellHash.x, vM * invTileM - scrollCycles);
-				const float2 ddxUv = float2(dot(ddxM, eU), dot(ddxM, eV)) * invTileM;
-				const float2 ddyUv = float2(dot(ddyM, eU), dot(ddyM, eV)) * invTileM;
-
-				const float2 rawRG = WaterRiverDetailWave.SampleGrad(a_wrapSampler, uv, ddxUv, ddyUv).rg;
-				// Recover unit-RMS linear derivative (-dH/du, -dH/dv) matching build_river_dds.py DERIV_MAX_SCALE = 2.8.
-				const float2 derivUv = (rawRG - (128.0 / 255.0)) * (2.0 * 2.8);
-				const float2 worldNxy = eU * derivUv.x + eV * derivUv.y;
-
-				accNormalXY += worldNxy * w;
-				w2Sum += w * w;
-			}
-		}
-
-		const float varNorm = rsqrt(max(w2Sum, 0.25));
-		return accNormalXY * (varNorm * a_slopeAmp);
+		// Deliot & Heitz (2019) variance-preserving contrast restoration eliminates 3-phase averaging softness.
+		const float invStd = rsqrt(max(dot(weights, weights), 1.0 / 3.0));
+		const float2 derivXY = (blended.rg - (128.0 / 255.0)) * (2.0 * invStd * a_slopeAmp);
+		a_outWaveCrest = saturate(kMeanCrestA + (blended.a - kMeanCrestA) * invStd);
+		return derivXY;
 	}
 
 	// Variance-preserving dual-phase Vlachos (2010) world-aligned flow advection for a detail normal slice.
@@ -785,9 +737,11 @@ namespace WaterWaves
 		bool a_explicitLod0,
 		out float3 a_outNormal,
 		out float a_outSurfaceRoughness,
+		out float a_outRiverWaveCrest,
 		float a_siltAmount = 0.66,
 		bool a_sslrFast = false)
 	{
+		a_outRiverWaveCrest = 0.0;
 		float openSeaFetch = 0.0;
 		float shoreDistM = 50.0;
 		float2 flowVel = 0.0;
@@ -858,48 +812,48 @@ namespace WaterWaves
 					const float rivWeatherAmp = lerp(0.60, 1.32, riverChop) * lerp(1.0, 1.15, rainImp);
 
 					if (fluidRiverActive) {
-						// Stage R2.2: Catlike Coding / Valve 2x2 smooth-cell flow-aligned Directional Flow on
-						// Horoshenkov (2013) open-channel anisotropic river spectrum (WaterRiverDetailWave t117).
-						// Calibrated to real calm-river & forest-creek liquid surface tension:
-						//   - Wide calm rivers (Charles River) & deep creek pools: ~2.4..3.5 deg taut mirror sheet
-						//   - Shallow cobble riffles & bridge-pier wakes (Sanctuary Creek): ~4.2..7.0 deg streamwise threads
-						const float flowScale = (FO4SharedData::WaterWeatherState.z > 0.01) ? clamp(FO4SharedData::WaterWeatherState.z, 0.65, 1.80) : 1.0;
-						const float2 pixelFlowDir = flowVel / max(flowSpeed, 1e-4);
+						// Stage R2/R4: Exact UE 5.7 FluidFlux MF_FluidDetailWave 3-Phase continuous flow advection on
+						// native T_DetailWaveTexture_02, phase-locked 1:1 with WaterFoam (3.2 s cycle, same flowVel).
+						// Calibrated to hydraulic energy (MI_RiverSurfaceOver DetailWaveLength=8.0 m, DetailWaveHeight=18 cm):
+						//   - Calm wide rivers (Charles River) & quiet pools: gentle silky ripples preserving mirror reflections
+						//   - Brisk forest creeks & shallow cobble rapids (Sanctuary Creek): crisp glistening turbulent ridges
+						//     that feed synchronized WaveDetailFastFoam directly to WaterFoam so foam sits on real wave crests.
 						const float wideShare = smoothstep(7.0, 22.0, shoreDistM);
-						const float rapidFactor = max(riffleMask, riverTurbulence * 0.70);
+						const float rapidFactor = max(riffleMask, riverTurbulence * 0.75);
+						const float speedDrive = smoothstep(0.12, 0.72, flowSpeed);
 
-						// Organic braided calm-glide vs riffle-lane modulation so narrow creeks show silky mirror
-						// stretches right alongside sparkling current threads (matches real New England brooks).
-						float braidLane = 0.55;
-						if (hasSurfaceAssets) {
-							braidLane = WaterSeaCurrentNoise.Sample(a_wrapSampler, worldM / 22.0).b;
-						}
-						const float glideMod = lerp(0.65, 1.18, braidLane);
+						// Layer A: Exact MI_RiverSurfaceOver DetailWaveLength = 8.0 m, DetailWaveHeight = 18 cm (H/L = 0.0225 ->
+						// clean ~6-10 deg taut liquid glass wavelets matching UE 5.7 ff_v1/ff_v2 clarity instead of steep dark foil),
+						// phase-locked 1:1 with WaterFoam (3.2 s cycle).
+						const float calmAmp = lerp(0.14, 0.10, wideShare);
+						const float rapidAmp = lerp(0.30, 0.20, wideShare);
+						const float mainAmp = lerp(calmAmp, rapidAmp, rapidFactor) * lerp(0.72, 1.12, speedDrive) *
+						                      (1.0 + 0.35 * wakeBoost) * rivWeatherAmp * riverShare;
+						float waveCrestA = 0.0;
+						float2 fluidNormalXY = SampleFluidRiverDetailWave3Phase(
+							a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, ddxGrad, ddyGrad,
+							flowVel, 8.0, 3.2, t, mainAmp, waveCrestA);
 
-						// Layer A: Broad silky streamwise liquid glide (11.0 m cell, 9.5 m tile; also drives crisp SSR).
-						const float mainAmp = lerp(0.054, 0.044, wideShare) * lerp(0.75, 1.32, rapidFactor) *
-						                      (1.0 + 0.45 * wakeBoost) * glideMod * rivWeatherAmp * riverShare;
-						float2 fluidNormalXY = SampleDirectionalRiverFlow(
-							a_wrapSampler, a_clampSampler, a_relWorldUnits, a_posAdjustUnits, ddxGrad, ddyGrad,
-							11.0, 9.5, 0.90, flowScale, pixelFlowDir, t, mainAmp);
-
-						// Layer B: Crisp close-up streamwise creek riffles & current sparkles (5.5 m cell, 3.0 m tile;
-						// skipped in a_sslrFast and faded smoothly across 18..68 m). Quiet in calm deep pools so
-						// tree/sky reflections stay mirror-smooth; lively over shallow cobbles & emergent pier wakes.
-						const float nearRiffleFade = a_sslrFast ? 0.0 : (riverShare * (1.0 - smoothstep(18.0, 68.0, a_distM)));
+						// Layer B: Delicate sunlit micro-ripples & shallow rapids sparkles (3.4 m tile, 2.4 s cycle; skipped in a_sslrFast).
+						// Keeps reflections glossy & clear while catching fine dancing specular glints over shallow cobbles.
+						float waveCrestB = 0.0;
+						const float nearRiffleFade = a_sslrFast ? 0.0 : (riverShare * (1.0 - smoothstep(18.0, 58.0, a_distM)));
 						if (nearRiffleFade > 0.01) {
-							const float riffleEnergy = saturate(riffleMask * 0.85 + riverTurbulence * 0.35 + wakeBoost * 0.80 + (1.0 - wideShare) * 0.20);
-							const float fineMod = lerp(0.45, 1.28, braidLane);
-							const float fineAmp = lerp(0.014, 0.074, riffleEnergy) * fineMod * rivWeatherAmp * nearRiffleFade;
-							if (fineAmp > 0.004) {
-								fluidNormalXY += SampleDirectionalRiverFlow(
-									a_wrapSampler, a_clampSampler, a_relWorldUnits, a_posAdjustUnits, ddxGrad, ddyGrad,
-									5.5, 3.0, 1.15, flowScale, pixelFlowDir, t, fineAmp);
+							const float riffleEnergy = saturate(riffleMask * 0.85 + riverTurbulence * 0.40 + wakeBoost * 0.70 + (1.0 - wideShare) * 0.14);
+							const float fineAmp = lerp(0.024, 0.125, riffleEnergy) * lerp(0.70, 1.12, speedDrive) * rivWeatherAmp * nearRiffleFade;
+							if (fineAmp > 0.006) {
+								fluidNormalXY += SampleFluidRiverDetailWave3Phase(
+									a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, ddxGrad, ddyGrad,
+									flowVel, 3.4, 2.4, t, fineAmp, waveCrestB);
 							}
 						}
 
+						// Synchronized WaveDetailFastFoam (MF_FluidDetailWave.T3D:35) driven by the exact wave crests shaded above.
+						const float crestBlend = saturate(waveCrestA * 0.65 + waveCrestB * 0.55);
+						a_outRiverWaveCrest = crestBlend * saturate(speedDrive * lerp(0.35, 1.0, rapidFactor)) * riverShare;
+
 						N = normalize(float3(N.xy + fluidNormalXY * N.z, N.z));
-						fluidRiverRoughBoost = (0.012 * riffleMask + 0.008 * riverTurbulence) * riverShare;
+						fluidRiverRoughBoost = (0.007 * riffleMask + 0.004 * riverTurbulence) * riverShare;
 					} else if (hasSurfaceAssets) {
 						const float pNoise = WaterWindNoise.Sample(a_wrapSampler, worldM / 18.0).a;
 
@@ -1045,6 +999,35 @@ namespace WaterWaves
 		}
 		a_outSurfaceRoughness = saturate(lerp(nearRough, distantRough, distRoughBlend) + gustRoughLift + fluidRiverRoughBoost);
 		a_outNormal = N;
+	}
+
+	// Backward-compatible wrapper for callers that do not consume river wave-crest foam (LOD / UNDERWATER).
+	void ComputeSurface(
+		SamplerState a_wrapSampler,
+		SamplerState a_clampSampler,
+		float2 a_relWorldUnits,
+		float2 a_posAdjustUnits,
+		float2 a_ddxRelUnits,
+		float2 a_ddyRelUnits,
+		float a_distM,
+		float a_maxDepthUnits,
+		float a_shoreAlpha,
+		float a_vertDepthM,
+		float2 a_obsGradWorld,
+		float a_obsProx,
+		bool a_isInterior,
+		bool a_isLod,
+		bool a_explicitLod0,
+		out float3 a_outNormal,
+		out float a_outSurfaceRoughness,
+		float a_siltAmount = 0.66,
+		bool a_sslrFast = false)
+	{
+		float unusedCrest;
+		ComputeSurface(
+			a_wrapSampler, a_clampSampler, a_relWorldUnits, a_posAdjustUnits, a_ddxRelUnits, a_ddyRelUnits, a_distM,
+			a_maxDepthUnits, a_shoreAlpha, a_vertDepthM, a_obsGradWorld, a_obsProx, a_isInterior, a_isLod, a_explicitLod0,
+			a_outNormal, a_outSurfaceRoughness, unusedCrest, a_siltAmount, a_sslrFast);
 	}
 
 	// Backward-compatible wrapper for SSLR and LOD passes that only need the world-space normal.

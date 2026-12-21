@@ -137,11 +137,11 @@ namespace PhysicalCaustics
 		const float flowBlend = saturate(flowSpeed / 0.18) * (1.0 - openFetch);
 		const float2 flowDir = (flowSpeed > 0.015) ? (riverFlowVel / flowSpeed) : windDir;
 		const float2 advectDir = normalize(lerp(windDir, flowDir, flowBlend) + float2(1e-5, 0.0));
-		const float advectSpeed = lerp(1.0, clamp(flowSpeed * 2.4, 0.70, 2.2), flowBlend);
+		const float advectSpeed = lerp(1.0, clamp(flowSpeed * 1.8, 0.65, 1.8), flowBlend);
 		const float2 perpDir = float2(-advectDir.y, advectDir.x);
 
 		// --- Stage W3.3: Real-Time 512x512 FFT Wave-Gradient Refraction & Crest Lens Focusing ---
-		// Samples WaterWaveDerivatives (t68: .xy = surface slope dH/d(x,y), .zw = horizontal Jacobian dD/d(x,y))
+		// Samples WaterWaveDerivatives (t68: .xy = surface slope dH/d(x,y), .z = horizontal divergence dDx/dx + dDy/dy, .w = Jacobian)
 		// at the exact Snell surface entry point so seabed caustics physically refract & focus under passing 3D crests.
 		float2 liveSlope = 0.0;
 		float lensFocus = 1.0;
@@ -150,21 +150,22 @@ namespace PhysicalCaustics
 			                            WaterFlags::ComputeCoastlineCalm(shoreDistM) :
 			                            1.0;
 			const float w0 = openFetch * coastCalm * smoothstep(0.30, 2.40, submersionM);
-			const float w1 = lerp(0.55, 0.35, openFetch) * smoothstep(0.06, 0.45, submersionM);
+			// Damp high-frequency Slice-1 capillary jitter near calm beaches (MIP 1.5) while keeping gentle creek shimmer.
+			const float w1 = lerp(0.45, 0.28 * lerp(0.30, 1.0, coastCalm), openFetch) * smoothstep(0.08, 0.55, submersionM);
 
 			float divH = 0.0;
 			if (w0 > 0.01) {
 				const float2 uv0 = frac(FrameBuffer::CameraPosAdjust.xy * kInvDomainUnits.x) + surfaceHitXY * kInvDomainUnits.x;
 				const float4 d0 = WaterWaveDerivatives.SampleLevel(SampColorSampler, float3(uv0, 0.0), 1.0);
 				liveSlope += d0.xy * w0;
-				divH += (d0.z + d0.w) * w0;
+				divH += d0.z * w0;
 			}
 			if (w1 > 0.01) {
 				const float2 uv1 = frac(FrameBuffer::CameraPosAdjust.xy * kInvDomainUnits.y) + surfaceHitXY * kInvDomainUnits.y -
 				                   riverFlowVel * (t * (0.35 / kDomainLengthsM.y));
-				const float4 d1 = WaterWaveDerivatives.SampleLevel(SampColorSampler, float3(uv1, 1.0), 0.0);
+				const float4 d1 = WaterWaveDerivatives.SampleLevel(SampColorSampler, float3(uv1, 1.0), 1.5);
 				liveSlope += d1.xy * w1;
-				divH += (d1.z + d1.w) * w1;
+				divH += d1.z * w1;
 			}
 			// Negative horizontal divergence (wave-crest compression) acts as a converging lens brightening caustics;
 			// positive divergence (wave-trough stretching) acts as a diverging lens softening caustics.
@@ -177,7 +178,7 @@ namespace PhysicalCaustics
 		if (WaterRipples::IsEnabled()) {
 			const WaterRipples::InteractionSample ripple = WaterRipples::SampleInteraction(
 				SampColorSampler, surfaceHitXY, FrameBuffer::CameraPosAdjust.xy, openFetch, SharedData::InInterior != 0u);
-			liveSlope += ripple.slopeXY * 1.15;
+			liveSlope += ripple.slopeXY * 2.0;
 			lensFocus = clamp(lensFocus + ripple.heightM * 8.5, 0.55, 1.85);
 			rippleWakeFoam = ripple.wakeFoam;
 		}
@@ -188,15 +189,22 @@ namespace PhysicalCaustics
 			foamShadow = saturate(1.0 - riverFoamCover * 0.85 * smoothstep(0.04, 0.30, submersionM));
 		}
 
-		// Snell wave-slope refraction offset in caustic UV space (~0.25 * depth * slope * 0.19 cycles/m) + gentle deep defocus.
-		const float2 refractUvShift = liveSlope * (clamp(submersionM, 0.15, 3.60) * 0.11);
+		// Exact Snell's law wave-slope refraction in caustic UV space: (1 - 1/1.333) * depth * slope * 0.19 tiles/m = 0.0475 * depth * slope,
+		// smoothly tapering to 0 at submersionM = 0 (zero waterline jump, zero >2x coastal speed exaggeration).
+		const float2 refractUvShift = liveSlope * (clamp(submersionM, 0.0, 2.80) * 0.0475);
 		const float depthBlurMip = saturate((submersionM - 2.20) / 5.30) * 0.90;
 		const float2 dispDir = normalize(liveSlope * 1.4 + advectDir * 0.6 + float2(1e-5, 0.0));
 		const float2 dispOffset = dispDir * (0.0085 * smoothstep(0.15, 2.20, submersionM));
 
-		// Flowing rivers advect predominantly downstream with gentle cross-stream shimmer; open ocean uses 2-way chaos.
-		const float2 driftA = (advectDir * (0.062 * advectSpeed) + perpDir * 0.028) * t;
-		const float2 driftB = (advectDir * (0.038 * advectSpeed) - perpDir * 0.036) * t;
+		// Ocean & coastlines use UE 5.7 EasyWaterscape Motion_2WayChaos opposing counter-drift (+v vs -v, zero mean
+		// conveyor-belt translation -> calm in-place liquid shimmer); flowing inland rivers smoothly blend to gentle
+		// downstream advection along WaterFlowMap.
+		const float2 oceanDriftA = (windDir * 0.018 + perpDir * 0.013) * t;
+		const float2 oceanDriftB = (-windDir * 0.015 - perpDir * 0.014) * t;
+		const float2 riverDriftA = (flowDir * (0.044 * advectSpeed) + perpDir * 0.014) * t;
+		const float2 riverDriftB = (flowDir * (0.022 * advectSpeed) - perpDir * 0.016) * t;
+		const float2 driftA = lerp(oceanDriftA, riverDriftA, flowBlend);
+		const float2 driftB = lerp(oceanDriftB, riverDriftB, flowBlend);
 		const float2 uvA = wrappedUvA + refractUvShift - driftA;
 		const float2 uvB = wrappedUvB + refractUvShift * 0.78 - driftB;
 

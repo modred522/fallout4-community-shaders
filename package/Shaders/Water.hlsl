@@ -517,24 +517,30 @@ float3 sceneDepthPositionLod0(float2 screenUv)
 // UE 5.7 SingleLayerWater + DistortionCommon (REFRACTION_USE_PIXEL_NORMAL_OFFSET) 2x2 depth- and stencil-gated refraction:
 // subtracts the undisplaced water plane normal so calm water has zero UV shift (eliminating shifted shoreline and
 // foreground-silhouette bands), scales by projection matrix ViewToClip[0][0]/[1][1] for FOV/zoom invariance,
-// fades smoothly by real Beer-Lambert seabed transmittance (no hard distance seam), and rejects foreground silhouettes.
+// Physical Snell's-law seabed refraction (UE 5.7 SingleLayerWaterShading.ush:114-138):
+// smoothly fades to zero across shallow waterlines (0.06..0.36 m, eliminating double-exposure pipe/rock ghosting),
+// continuously blends distortion weight across foreground-occluder boundaries (zero hard cutout mask halo),
+// and fades smoothly by real Beer-Lambert seabed transmittance (no hard distance seam).
 float3 physicalRefractedScene(
 	float2 screenUv,
 	float3 normal,
 	float waterDist,
 	float waterRawDepth,
 	float unrefractedSceneDist,
+	float unrefractedVertDepthM,
 	float maxDepthUnits,
 	float3 extinctionCoeff,
 	out float outViewDist)
 {
 	float unrefractedPath = max(unrefractedSceneDist - waterDist, 0.0);
-	float depthFade = saturate(unrefractedPath / max(min(maxDepthUnits * 0.35, 96.0), 16.0));
+	// Exact UE 5.7 SingleLayerWaterShading.ush:114 shallow thickness attenuation (~30 cm):
+	// guarantees zero offset inside the 0..0.16 m shoreWaterAlpha blend zone -> zero double-image ghosting on submerged pipes/rocks.
+	float shallowRefractFade = smoothstep(0.06, 0.36, unrefractedVertDepthM);
 	float minExt = min(extinctionCoeff.r, min(extinctionCoeff.g, extinctionCoeff.b));
 	float maxSeabedTrans = exp(-minExt * (unrefractedPath * PhysicalWater::kUnitsToMeters));
 	// Smoothly fade refraction offset to zero as true seabed transmittance drops from 4% -> 0.5% (no hard jump).
 	float transFade = smoothstep(0.005, 0.04, maxSeabedTrans);
-	if (depthFade <= 0.005 || transFade <= 1e-4) {
+	if (shallowRefractFade <= 0.005 || transFade <= 1e-4) {
 		outViewDist = unrefractedPath;
 		return texture1.SampleLevel(sampler1, screenUv, 0.0).rgb;
 	}
@@ -562,13 +568,13 @@ float3 physicalRefractedScene(
 	float2 borderDist = min(screenUv, maxUv - screenUv);
 	float edgeFade = saturate(min(borderDist.x, borderDist.y) * 20.0);
 	// Snell's law (1 - 1/1.333 = 0.25) projected via 0.5 * |P00, P11| for exact FOV / zoom & aspect invariance,
-	// scaled by maxUv for dynamic resolution / DLSS invariance.
-	float pathOverDist = min(unrefractedPath / max(waterDist, 70.0), 0.25);
+	// scaled by maxUv for dynamic resolution / DLSS invariance and shallowRefractFade for clean waterlines.
+	float pathOverDist = min(unrefractedPath / max(waterDist, 70.0), 0.22);
 	float2 projScale = 0.5 * abs(float2(ViewToClip[0].x, ViewToClip[1].y));
-	float2 viewportOffset = float2(-deltaViewNormal.x, deltaViewNormal.y) * projScale * (0.25 * pathOverDist * edgeFade * transFade);
+	float2 viewportOffset = float2(-deltaViewNormal.x, deltaViewNormal.y) * projScale * (0.25 * pathOverDist * shallowRefractFade * edgeFade * transFade);
 	float offsetLen = length(viewportOffset);
-	if (offsetLen > 0.018)
-		viewportOffset *= (0.018 / offsetLen);
+	if (offsetLen > 0.014)
+		viewportOffset *= (0.014 / offsetLen);
 	float2 refractOffset = viewportOffset * maxUv;
 	float2 rawRefractUv = screenUv + refractOffset;
 	bool inBounds = all(rawRefractUv >= 0.5 * invTexSize) && all(rawRefractUv <= maxUv);
@@ -576,10 +582,12 @@ float3 physicalRefractedScene(
 
 	float2 fTexel = refractUv * texSize - 0.5;
 	int2 basePx = int2(floor(fTexel));
+	float2 fracPx = saturate(fTexel - float2(basePx));
 	int2 maxPx = max(int2(maxUv * texSize) - 1, int2(0, 0));
 
-	// Stage W4B: Monotonic raw depth comparison replaces 4 full 4x4 ClipToView unprojections + 4 sqrt() calls
-	// while preserving identical foreground-silhouette & first-person-weapon rejection (rawDepth <= 0.01 rejected).
+	// UE 5.7 SingleLayerWaterShading.ush:122-144 continuous bilinear refraction-mask weighting +
+	// progressive step-back so emergent pipes/rocks/pillars never get a binary stepped halo mask.
+	float validWeight = 0.0;
 	bool allUnderwater = inBounds && (waterRawDepth > 0.01);
 	[unroll] for (int dy = 0; dy <= 1; ++dy)
 	{
@@ -589,6 +597,8 @@ float3 physicalRefractedScene(
 			float tapRawDepth = texture7.Load(int3(tapPx, 0)).x;
 			float stencil = texture11.Load(int3(tapPx, 0)).w * 255.0;
 			bool valid = (tapRawDepth > waterRawDepth) && (abs(stencil - 2.0) < 0.25 || abs(stencil - 3.0) < 0.25);
+			float bw = ((dx == 1) ? fracPx.x : (1.0 - fracPx.x)) * ((dy == 1) ? fracPx.y : (1.0 - fracPx.y));
+			validWeight += valid ? bw : 0.0;
 			allUnderwater = allUnderwater && valid;
 		}
 	}
@@ -597,6 +607,21 @@ float3 physicalRefractedScene(
 		float refractedDist = length(sceneDepthPositionLod0(refractUv));
 		outViewDist = max(refractedDist - waterDist, 0.0);
 		return texture1.SampleLevel(sampler1, refractUv, 0.0).rgb;
+	}
+
+	// Progressive half-step retreat when full refraction hits an above-water silhouette (eliminates hard binary boundary jump).
+	if (inBounds && waterRawDepth > 0.01) {
+		float2 halfUv = clamp(screenUv + refractOffset * (0.45 * saturate(validWeight + 0.35)), 0.5 * invTexSize, maxUv);
+		int2 hPx = clamp(int2(floor(halfUv * texSize)), int2(0, 0), maxPx);
+		float hRawDepth = texture7.Load(int3(hPx, 0)).x;
+		float hStencil = texture11.Load(int3(hPx, 0)).w * 255.0;
+		if ((hRawDepth > waterRawDepth) && (abs(hStencil - 2.0) < 0.25 || abs(hStencil - 3.0) < 0.25)) {
+			float halfDist = length(sceneDepthPositionLod0(halfUv));
+			outViewDist = max(halfDist - waterDist, 0.0);
+			float3 halfCol = texture1.SampleLevel(sampler1, halfUv, 0.0).rgb;
+			float3 directCol = texture1.SampleLevel(sampler1, screenUv, 0.0).rgb;
+			return lerp(directCol, halfCol, saturate(validWeight * 0.85 + 0.15));
+		}
 	}
 
 	outViewDist = unrefractedPath;
@@ -1850,6 +1875,20 @@ float4 main(PS_INPUT input) : SV_Target0
 	surfCnoidal.breakingFoam = 0.0;
 	float surfInteractiveWakeFoam = 0.0;
 	float4 surfFlowData = 0.0;
+	float surfRiverWaveCrest = 0.0;
+	float surfContactDepthPreM = 1.0;
+	bool surfRiverFoamPreEvaluated = false;
+	WaterFoam::FoamEval surfFoamPre;
+	surfFoamPre.surfaceMask = 0.0;
+	surfFoamPre.bubbleMask = 0.0;
+	surfFoamPre.opacityMask = 0.0;
+	surfFoamPre.laceDetail = 0.75;
+	surfFoamPre.foamNormal = float3(0.0, 0.0, 1.0);
+	surfFoamPre.foamRoughness = 0.25;
+	surfFoamPre.bubbleTint = float3(0.476, 0.884, 1.0);
+	surfFoamPre.surfaceAlbedo = float3(0.91, 0.94, 0.98);
+	surfFoamPre.sunBackScatter = 0.52;
+	surfFoamPre.fresnelPreserve = 0.0;
 	[branch] if (WaterWaves::IsEnabled() || WaterWaves::IsFlowEnabled())
 	{
 #			ifdef INTERIOR
@@ -1894,7 +1933,8 @@ float4 main(PS_INPUT input) : SV_Target0
 		WaterWaves::ComputeSurface(
 			sampler4, LinearSampler, surfWavePosRel, PosAdjust.xy, surfWaveDdxRel, surfWaveDdyRel,
 			surfDistM, perMaterial[10].w, shoreAlpha, surfWaveDepthM, obsGradWorld, obsProx, waveInterior, false, false,
-			normal, surfBaseRoughness, perMaterial[6].w);
+			normal, surfBaseRoughness, surfRiverWaveCrest, perMaterial[6].w);
+		surfContactDepthPreM = localVertDepthM;
 		// Stage W3C: World-space WaterHydroMap-driven asymmetric 3D Cnoidal shoreline breaking waves (1:1 DS/PS model).
 		[branch] if (WaterShoreline::IsEnabled() && !waveInterior)
 		{
@@ -1923,6 +1963,27 @@ float4 main(PS_INPUT input) : SV_Target0
 #			endif
 		float shoreEdgeDamp = saturate(localVertDepthM / 0.05);
 		normal = normalize(lerp(float3(0.0, 0.0, 1.0), normal, shoreEdgeDamp));
+
+		// Stage R4: Exact UE 5.7 M_FluxSurfaceOver execution order for outdoor non-ocean rivers:
+		// evaluate FluidFlux river foam & apply MF_FluidFoamApply (MF_NormalOverlay + FoamRoughness=0.20)
+		// onto the unified water normal & roughness BEFORE surfaceColor (SSR/sky reflections), Fresnel, and specular!
+		// Strictly gated to oceanMask <= 0.01 so open-ocean / Boston Harbor shading stays 100% bit-identical.
+		const float preOceanMask = WaterWaves::ComputeOceanMaskFromMaterial(
+			perMaterial[10].w * WaterWaves::kUnitsToMeters, perMaterial[6].w, waveInterior, surfHydro.a);
+		if (PhysicalWater::IsEnabled() && WaterFoam::IsRiverFoamActive() && !waveInterior && preOceanMask <= 0.01) {
+			surfFoamPre = WaterFoam::Evaluate(
+				sampler4, surfWavePosRel, PosAdjust.xy, surfWaveDdxRel, surfWaveDdyRel,
+				normal, surfDistM, perMaterial[10].w, perMaterial[6].w,
+				surfWaveDepthM, surfContactDepthPreM, obsGradWorld, obsProx, false, false,
+				0.0, surfHydro.a, surfHydro.r, surfInteractiveWakeFoam, surfFlowData, surfRiverWaveCrest);
+			surfRiverFoamPreEvaluated = true;
+			if (surfFoamPre.opacityMask > 0.01) {
+				normal = surfFoamPre.foamNormal;
+				if (surfBaseRoughness >= 0.0) {
+					surfBaseRoughness = lerp(surfBaseRoughness, surfFoamPre.foamRoughness, surfFoamPre.opacityMask);
+				}
+			}
+		}
 	}
 	else
 	{
@@ -2036,11 +2097,12 @@ float4 main(PS_INPUT input) : SV_Target0
 		float3 sceneBehind = 0.0;
 		float3 directScene = 0.0;
 #			if defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH)
-		sceneBehind = physicalRefractedScene(screenUv, normal, cameraDistance, input.screenPosition.z, rayLength, perMaterial[10].w, opt.extinction, viewDistUnits);
 		float planeCos = max(abs(dot(-eyeDirection, perTechnique[4].xyz)), 0.05);
-		vertDepthUnits = viewDistUnits * planeCos;
 		// True unrefracted shoreline vertical depth at screenUv (immune to refraction-tap depth jumps near banks).
 		unrefractedVertDepthUnits = max(rayLength - cameraDistance, 0.0) * planeCos;
+		float unrefractedVertDepthM = unrefractedVertDepthUnits * PhysicalWater::kUnitsToMeters;
+		sceneBehind = physicalRefractedScene(screenUv, normal, cameraDistance, input.screenPosition.z, rayLength, unrefractedVertDepthM, perMaterial[10].w, opt.extinction, viewDistUnits);
+		vertDepthUnits = viewDistUnits * planeCos;
 #			else
 		float3 unusedUnclipped;
 		sceneBehind = refractedScene(input.screenPosition.xy, normal, unusedUnclipped);
@@ -2086,15 +2148,18 @@ float4 main(PS_INPUT input) : SV_Target0
 
 		float3 directSpec = PhysicalWater::EvaluateDirectSpecular(wl, normal, V, roughness) * shoreContact;
 		float3 physColor;
-		[branch] if (WaterFoam::IsEnabled() || surfCnoidal.breakingFoam > 1e-3 || surfInteractiveWakeFoam > 0.025 ||
+		[branch] if (surfRiverFoamPreEvaluated || WaterFoam::IsEnabled() || surfCnoidal.breakingFoam > 1e-3 || surfInteractiveWakeFoam > 0.025 ||
 					 (WaterFlags::IsFluidRiverOpticsFoamEnabled() && !isInterior && surfHydro.a < 0.99))
 		{
-			WaterFoam::FoamEval surfFoam = WaterFoam::Evaluate(
-				sampler4, surfWavePosRel, PosAdjust.xy, surfWaveDdxRel, surfWaveDdyRel,
-				normal, cameraDistance * PhysicalWater::kUnitsToMeters,
-				perMaterial[10].w, perMaterial[6].w, waveDepthForShadeM, contactDepthM, obsGradWorld, obsProx, isInterior, false,
-				surfCnoidal.breakingFoam, surfHydro.a, surfHydro.r, surfInteractiveWakeFoam,
-				surfFlowData);
+			WaterFoam::FoamEval surfFoam = surfFoamPre;
+			if (!surfRiverFoamPreEvaluated) {
+				surfFoam = WaterFoam::Evaluate(
+					sampler4, surfWavePosRel, PosAdjust.xy, surfWaveDdxRel, surfWaveDdyRel,
+					normal, cameraDistance * PhysicalWater::kUnitsToMeters,
+					perMaterial[10].w, perMaterial[6].w, waveDepthForShadeM, contactDepthM, obsGradWorld, obsProx, isInterior, false,
+					surfCnoidal.breakingFoam, surfHydro.a, surfHydro.r, surfInteractiveWakeFoam,
+					surfFlowData, surfRiverWaveCrest);
+			}
 			float troughSkyVis = PhysicalWater::ComputeWaveTroughSkyVis(waveHeightM, opt.oceanMask);
 			physColor = WaterFoam::CompositeFoam(
 				surfFoam, wl, waterBody, water, directSpec, surfaceFresnel, troughReflVis, troughSkyVis, V, shoreContact);

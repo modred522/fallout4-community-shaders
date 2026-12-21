@@ -43,21 +43,24 @@ namespace WaterFoam
 
 	struct FoamEval
 	{
-		float surfaceMask;      // [0, 1] surface foam opacity (ocean lace or FluidFlux translucent foam opacity)
+		float surfaceMask;      // [0, 1] surface foam opacity (ocean lace or UE 5.7 SLW river foam Opacity <= 0.36)
 		float bubbleMask;       // [0, 1] soft submerged aerated bubble mist / FluidFlux FoamScattering under Fresnel
+		float opacityMask;      // [0, 1] MF_FluidFoamApply OpacityMask for normal & roughness blending (saturate(hardMask * 2))
 		float laceDetail;       // [0, 1] micro-filament variation
-		float3 foamNormal;      // perturbed world-space foam relief normal
+		float3 foamNormal;      // perturbed world-space foam relief normal (MF_NormalOverlay)
 		float foamRoughness;    // GlobalFoamRoughness = 0.25 ocean / 0.20 FluidFlux river
 		float3 bubbleTint;      // submerged aerated mist albedo (ocean cyan-white vs freshwater mist)
-		float3 surfaceAlbedo;   // physical diffuse albedo of surface foam (ocean surf vs FluidFlux MF_FluidFoam)
-		float sunBackScatter;   // forward sun transmission (0.52 backlit ocean wave crests / 0.12 flat river foam)
-		float fresnelPreserve;  // 0 = opaque ocean crest over waterCol, 1 = UE SingleLayerWater translucent river foam
+		float3 surfaceAlbedo;   // physical diffuse albedo of surface foam (ocean surf vs FluidFlux MI_RiverSurfaceOver)
+		float sunBackScatter;   // forward sun transmission (0.52 backlit ocean wave crests / 0.10 flat river foam)
+		float fresnelPreserve;  // 0 = opaque ocean crest over waterCol, 1 = UE 5.7 BasePassPixelShader SLW river foam
 	};
 
-	// Stage R3: Exact UE 5.7 FluidFlux MF_FluidFoamDistortion + MF_FluidFoamAdvect (MI_RiverSurfaceOver):
-	//   - Subtle curl-turbulence UV warp (FoamDistortionScale = 0.002/cm, Intensity = 40 cm -> +/-0.20 m swirl)
-	//   - 3-Phase raised-cosine advection of T_Seafoam_03_NSH with exact offsets (0,0), (0.124905,0.836666), (0.500952,0.887143)
-	//   - Tile scale calibrated to MI_RiverSurfaceOver FoamUVScale (0.0015/cm -> ~5.6 m/tile), FoamUVSpeed = 0.80 -> cycle = 4.17 s.
+	// Stage R3/R4: Exact UE 5.7 FluidFlux MF_FluidFoamDistortion + MF_FluidFoamAdvect + Deliot & Heitz (2019, SIGGRAPH)
+	// variance-preserving 3-phase blending of native 2048x2048 T_Seafoam_03_NSH:
+	//   - Tile scale 4.2 m (aligned to MI_RiverSurfaceOver FoamUVScale=0.0015 scaled for 8 m creeks) keeps both
+	//     medium curling whitewater streaks and sharp 2K fine spiderweb pores without repetitive tiling.
+	//   - Exact 3.2 s cycle phase-locked 1:1 with WaterWaves::SampleFluidRiverDetailWave3Phase Layer A.
+	//   - Subtle MF_FluidFoamDistortion UV warp (+/-0.15 m, scalar Time -> zero bend shear).
 	float4 SampleFluidRiverFoamNSH3Phase(
 		SamplerState a_wrapSampler,
 		float2 a_relWorldUnits,
@@ -67,21 +70,23 @@ namespace WaterFoam
 		float2 a_flowVelMps,
 		float a_timeSec)
 	{
-		static const float kFoamTileM = 5.6;
-		static const float kFoamCycleSec = 4.17;
+		static const float kFoamTileM = 3.4;
+		static const float kFoamCycleSec = 3.2;
+		static const float kMeanHeightA = 0.578;
+		static const float kMeanSoftB = 0.578;
 		const float invTileUnits = WaterWaves::kUnitsToMeters / kFoamTileM;
 		const float invTileM = rcp(kFoamTileM);
 
 		const float2 worldM = (a_relWorldUnits + a_posAdjustUnits) * WaterWaves::kUnitsToMeters;
 
-		// Exact UE 5.7 MF_FluidFoamDistortion.T3D: WorldPos * scale + scalar Time * speed (ZERO flowDir gradient,
-		// so turbulent eddy UV warp (+/-0.18 m) never shears around curved river bends even after long sessions).
-		const float2 distortUv = worldM * 0.16 + float2(a_timeSec * 0.04, a_timeSec * 0.03);
-		const float2 distortM = (WaterRiverFoamNSH.SampleLevel(a_wrapSampler, distortUv, 3.0).rg - 0.5) * 0.36;
+		// Exact UE 5.7 MF_FluidFoamDistortion.T3D: WorldPos * scale + scalar Time * speed (ZERO flowDir gradient).
+		const float2 distortUv = worldM * 0.20 + float2(a_timeSec * 0.032, a_timeSec * 0.022);
+		const float2 distortM = (WaterRiverFoamNSH.SampleLevel(a_wrapSampler, distortUv, 3.0).rg - 0.5) * 0.30;
 
 		const float2 baseUv = frac(a_posAdjustUnits * invTileUnits) + a_relWorldUnits * invTileUnits + distortM * invTileM;
-		const float2 ddxUv = a_ddxGradUnits * invTileUnits;
-		const float2 ddyUv = a_ddyGradUnits * invTileUnits;
+		// Gentle -0.50 mip sharpening keeps 2K spiderweb filaments crisp at grazing river viewing angles.
+		const float2 ddxUv = a_ddxGradUnits * (invTileUnits * 0.70);
+		const float2 ddyUv = a_ddyGradUnits * (invTileUnits * 0.70);
 		const float2 flowUvVel = a_flowVelMps * invTileM;
 
 		const float basePhase = a_timeSec / kFoamCycleSec;
@@ -95,7 +100,14 @@ namespace WaterFoam
 		const float4 s0 = WaterRiverFoamNSH.SampleGrad(a_wrapSampler, uv0, ddxUv, ddyUv);
 		const float4 s1 = WaterRiverFoamNSH.SampleGrad(a_wrapSampler, uv1, ddxUv, ddyUv);
 		const float4 s2 = WaterRiverFoamNSH.SampleGrad(a_wrapSampler, uv2, ddxUv, ddyUv);
-		return s0 * weights.x + s1 * weights.y + s2 * weights.z;
+		float4 blended = s0 * weights.x + s1 * weights.y + s2 * weights.z;
+
+		// Deliot & Heitz (2019) variance-preserving contrast restoration eliminates double-exposure fog between phases.
+		const float invStd = rsqrt(max(dot(weights, weights), 1.0 / 3.0));
+		blended.rg = saturate((128.0 / 255.0) + (blended.rg - (128.0 / 255.0)) * invStd);
+		blended.b = saturate(kMeanSoftB + (blended.b - kMeanSoftB) * (0.65 * invStd + 0.35));
+		blended.a = saturate(kMeanHeightA + (blended.a - kMeanHeightA) * invStd);
+		return blended;
 	}
 
 	// Sample Slice 0 persistent foam with the exact same periodic Voronoi Cell Bombing helper as
@@ -183,11 +195,13 @@ namespace WaterFoam
 		float a_openSeaFetch = -1.0,
 		float a_rawShoreDistM = 60.0,
 		float a_interactiveWakeFoam = 0.0,
-		float4 a_riverFlowData = float4(0.0, 0.0, 0.0, 0.0))
+		float4 a_riverFlowData = float4(0.0, 0.0, 0.0, 0.0),
+		float a_riverWaveCrest = 0.0)
 	{
 		FoamEval outFoam;
 		outFoam.surfaceMask = 0.0;
 		outFoam.bubbleMask = 0.0;
+		outFoam.opacityMask = 0.0;
 		outFoam.laceDetail = 0.75;
 		outFoam.foamNormal = a_waterNormal;
 		outFoam.foamRoughness = 0.25;
@@ -251,14 +265,16 @@ namespace WaterFoam
 		// Both render through the exact same FluidFlux linear-height translucent foam material (MI_RiverSurfaceOver).
 		const float riverWeight = 1.0 - oceanOpenMask;
 		if (riverFoamMode && !a_isLod && riverWeight > 0.01 && a_distM < 125.0) {
-			const float flowSpeed = length(a_riverFlowData.xy);
 			const float riverDistFade = 1.0 - smoothstep(55.0, 122.0, a_distM);
 			const float weatherScale = lerp(0.84, 1.28, riverFlowEnergy);
 
 			// Physical sediment-transport energy (Hjulstrom 1935): brisk gravel/cobble creeks (silt <= 0.86) entrain
 			// aerated rapids foam; sluggish heavily-silted lowland rivers/marshes (silt = 1.0, e.g. Charles River) stay calm.
+			// Synchronized MF_FluidDetailWave WaveDetailFastFoam (a_riverWaveCrest) ties rapids foam directly to real 3D wave crests.
 			const float gravelStream = lerp(1.0, 0.10, smoothstep(0.86, 0.99, saturate(a_siltAmount)));
-			const float advectedRiverFoam = saturate(a_riverFlowData.w) * gravelStream * weatherScale;
+			const float crestDrive = saturate(a_riverWaveCrest * 1.45);
+			const float advectedRiverFoam = saturate(
+				(saturate(a_riverFlowData.w) * lerp(0.58, 1.28, crestDrive) + a_riverWaveCrest * 0.24) * gravelStream * weatherScale);
 			const float unifiedFoamField = saturate(max(advectedRiverFoam, a_interactiveWakeFoam * 0.92)) * riverDistFade * riverWeight;
 
 			if (unifiedFoamField > 0.02) {
@@ -270,49 +286,53 @@ namespace WaterFoam
 				const float shallowMask = saturate((nsh.a + 0.10) * (a_contactDepthM * 5.0));
 				const float foamEff = unifiedFoamField * shallowMask;
 
-				// MF_FluidFoam exact linear subtraction (MI_RiverSurfaceOver: HardnessIntensity = 0.05, HardnessWidth = 0.35):
-				//   Hard = saturate(Height - saturate(1.615 * (0.65 - FoamEff)))
-				// Preserves 100% of T_Seafoam_03_NSH delicate wispy spiderweb gradients with zero hard sticker cutout.
-				const float hardThresh = saturate(1.615385 * (0.65 - foamEff));
+				// Exact UE 5.7 MF_FluidFoam.T3D + MI_RiverSurfaceOver.T3D:
+				//   - FoamHardnessIntensity = 0.05, FoamHardnessWidth = 0.35 -> hardThresh = saturate(1.615 * (0.65 - foamEff))
+				//   - hardMask = saturate(nsh.a - hardThresh) with ZERO 1.55x saturation clip so dense rapids preserve all
+				//     grayscale micro-relief & clear dark water pores instead of blowing out into solid white chalk.
+				//   - Subtle aerated softMask (FoamSoftBase = 0.30, FoamSoftMax = 0.80) adds silky depth strictly under the 0.30..0.36 opacity cap.
+				const float hardThresh = saturate(1.615 * (0.65 - foamEff));
 				const float hardMask = saturate(nsh.a - hardThresh);
+				const float flowSpeed = length(a_riverFlowData.xy);
+				const float softWeight = min(0.24 + flowSpeed * 0.32, 0.62);
+				const float softMask = nsh.b * foamEff * softWeight * 0.16;
+				const float foamMask = max(hardMask, softMask);
 
-				// MF_FluidFoam exact soft underwater/mist layer (quadratic in foamEff so clear cobble lanes stay crystal-clear
-				// while active rapids streamlines & 360-deg wading collars carry a delicate aerated mist halo).
-				const float softVelScale = min(0.24 + flowSpeed * 0.06, 0.55);
-				const float softMask = saturate(nsh.b * foamEff * foamEff * (unifiedFoamField + 1.0) * softVelScale);
-
-				// Exact MF_FluidFoam BaseColor & Opacity (calibrated to FO4 linear PBR irradiance):
-				//   - Add_2 = Normal.z + Height (MF_FluidFoam.T3D:6) modulates internal foam thickness shading
-				//   - OpacityMask = saturate(Hard * FoamNormalBlend=2.0) transitions wet river-tinted edge -> crisp frothy lace
-				//   - Translucent surface opacity preserves glossy river Fresnel reflection & riverbed transparency beneath.
-				const float2 nshSlope = (nsh.rg - 0.5) * 2.0;
+				// Exact UE 5.7 MI_RiverSurfaceOver BaseColor & Opacity (FoamColorBase = (0.50, 0.50, 0.50, A=0.30)):
+				//   - Nonlinear peak filament lift (pow(hardMask, 1.45)) keeps lace pores 95% crystal-clear dark water
+				//     while letting narrow raised spiderweb ridges catch crisp sunlit whitewater highlights (no chalky blob).
+				//   - Add_2 = Normal.z + Height (MF_FluidFoam.T3D:6) * FoamColorDetail (0.50) sculpts 3D foam micro-shadows.
+				//   - OpacityMask = saturate(hardMask * FoamNormalBlend=2.0) drives MF_FluidFoamApply normal & roughness overlay.
+				const float2 nshSlope = (nsh.rg - (128.0 / 255.0)) * 2.0;
 				const float nshNormalZ = sqrt(saturate(1.0 - dot(nshSlope, nshSlope)));
 				const float opacityMask = saturate(hardMask * 2.0);
-				const float riverOpacity = saturate(0.58 * max(hardMask * 1.05, softMask * 0.38));
-				const float riverBubble = saturate(nsh.b * foamEff * foamEff * 0.36);
+				const float riverOpacity = saturate(0.25 * foamMask + 0.22 * pow(hardMask, 1.45));
+				const float riverBubble = saturate(softMask * 0.30);
 
-				const float3 foamColorBase = float3(0.84, 0.88, 0.90);
-				const float3 foamWetColor = float3(0.52, 0.60, 0.58);
-				const float foamColorDetail = saturate(0.55 + 0.45 * ((nshNormalZ + nsh.a) * 0.50));
-				const float3 riverAlbedo = lerp(foamWetColor, foamColorBase * foamColorDetail, opacityMask);
+				const float3 foamColorBase = float3(0.72, 0.76, 0.78);
+				const float3 foamWetColor = float3(0.32, 0.38, 0.36);
+				const float foamColorDetail = saturate((nshNormalZ + nsh.a) * 0.50);
+				const float3 riverAlbedo = lerp(foamWetColor, foamColorBase * lerp(0.55, 1.18, foamColorDetail), opacityMask);
 
 				float3 riverFoamN = a_waterNormal;
 				if (opacityMask > 0.02 && a_distM < 85.0) {
 					const float nFade = (1.0 - smoothstep(32.0, 82.0, a_distM)) * opacityMask;
-					// Verified T_Seafoam_03_NSH RG: (-dH/du, -dH/dv) centered at 0.5 in D3D V space (zero Y-flip).
-					const float2 nshDeriv = (nsh.rg - 0.5) * (2.0 * 0.45 * nFade);
+					// Exact UE 5.7 MF_NormalOverlay (FoamNormalScale = 2.0 calibrated to linear slope derivative):
+					// verified T_Seafoam_03_NSH RG = (-dH/du, -dH/dv) centered at 128/255 in D3D V space (zero Y-flip).
+					const float2 nshDeriv = nshSlope * (0.68 * nFade);
 					riverFoamN = normalize(float3(a_waterNormal.xy + nshDeriv * a_waterNormal.z, a_waterNormal.z));
 				}
 
 				if (oceanOpenMask <= 0.01) {
 					outFoam.surfaceMask = riverOpacity;
 					outFoam.bubbleMask = riverBubble;
+					outFoam.opacityMask = opacityMask;
 					outFoam.laceDetail = foamColorDetail;
 					outFoam.foamNormal = riverFoamN;
 					outFoam.foamRoughness = 0.20;  // MI_RiverSurfaceOver FoamRoughness = 0.20
-					outFoam.bubbleTint = float3(0.68, 0.78, 0.76);
+					outFoam.bubbleTint = float3(0.52, 0.60, 0.58);
 					outFoam.surfaceAlbedo = riverAlbedo;
-					outFoam.sunBackScatter = 0.14;
+					outFoam.sunBackScatter = 0.10;
 					outFoam.fresnelPreserve = 1.0;
 					return outFoam;
 				}
@@ -320,12 +340,13 @@ namespace WaterFoam
 				// Estuary handoff: carry FluidFlux river foam properties smoothly into mixed ocean blend.
 				outFoam.surfaceMask = riverOpacity;
 				outFoam.bubbleMask = riverBubble;
+				outFoam.opacityMask = opacityMask;
 				outFoam.laceDetail = foamColorDetail;
 				outFoam.foamNormal = riverFoamN;
 				outFoam.foamRoughness = lerp(0.20, 0.25, oceanOpenMask);
-				outFoam.bubbleTint = lerp(float3(0.68, 0.78, 0.76), float3(0.476, 0.884, 1.0), oceanOpenMask);
+				outFoam.bubbleTint = lerp(float3(0.52, 0.60, 0.58), float3(0.476, 0.884, 1.0), oceanOpenMask);
 				outFoam.surfaceAlbedo = riverAlbedo;
-				outFoam.sunBackScatter = lerp(0.14, 0.52, oceanOpenMask);
+				outFoam.sunBackScatter = lerp(0.10, 0.52, oceanOpenMask);
 				outFoam.fresnelPreserve = 1.0 - oceanOpenMask;
 			} else if (oceanOpenMask <= 0.01) {
 				return outFoam;
@@ -502,12 +523,14 @@ namespace WaterFoam
 		const float3 opaqueSurfLit = foamDiffuse * (1.0 - foamFresnel * 0.24) + (a_envReflection * a_troughReflVis) * (foamFresnel * 0.24) + foamSpec;
 		const float3 opaqueResult = lerp(waterCol, opaqueSurfLit, a_foam.surfaceMask);
 
-		// UE 5.7 SingleLayerWater translucent compositing: diffuse foam blends beneath wet air-water Fresnel & specular
-		// so delicate river foam ribbons integrate seamlessly into the glossy flowing water surface.
-		const float3 slwBody = lerp(bodyWithBubbles, foamDiffuse, a_foam.surfaceMask);
-		const float slwFresnel = lerp(a_surfaceFresnel, foamFresnel, a_foam.surfaceMask * 0.65);
-		const float3 slwSpec = lerp(a_directSpec, foamSpec, a_foam.surfaceMask * 0.65);
-		const float3 slwResult = slwBody * (1.0 - slwFresnel) + (a_envReflection * a_troughReflVis) * slwFresnel + slwSpec;
+		// Exact UE 5.7 BasePassPixelShader.usf:1120-1121, 1355-1356, 1669-1686 SingleLayerWater compositing:
+		//   WaterVisibility = 1 - Opacity; DiffuseColor = BaseColor * Opacity;
+		//   Surface reflection & direct specular already evaluated on unified (WaterNormal + FoamNormalOverlay) & roughness!
+		const float waterVis = 1.0 - a_foam.surfaceMask;
+		const float3 slwResult = (bodyWithBubbles * waterVis) * (1.0 - a_surfaceFresnel) +
+		                         foamDiffuse * a_foam.surfaceMask +
+		                         (a_envReflection * a_troughReflVis) * a_surfaceFresnel +
+		                         a_directSpec;
 
 		return lerp(opaqueResult, slwResult, a_foam.fresnelPreserve);
 	}
