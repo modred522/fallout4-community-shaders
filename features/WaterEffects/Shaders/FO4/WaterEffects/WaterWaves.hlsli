@@ -400,40 +400,6 @@ namespace WaterWaves
 		return derivXY;
 	}
 
-	// Variance-preserving dual-phase Vlachos (2010) world-aligned flow advection for a detail normal slice.
-	// Uses world-aligned rotated basis (eU, eV) rather than spatially varying flowDir UVs so curved bends
-	// and bridge-pier deflections produce zero Moire UV shear at any world coordinate.
-	float3 SampleFlowAdvectedDetailNormal(
-		SamplerState a_wrapSampler,
-		float2 a_relWorldUnits,
-		float2 a_posAdjustUnits,
-		float a_slice,
-		float a_scaleM,
-		float2 a_eU,
-		float2 a_eV,
-		float2 a_flowVelMps,
-		float a_phase0,
-		float a_phase1,
-		float a_blend,
-		float a_varNorm,
-		float a_cycleSec,
-		float a_strength)
-	{
-		const float invScaleUnits = kUnitsToMeters / a_scaleM;
-		const float invScaleM = rcp(a_scaleM);
-		const float2 baseOriginUv = frac(float2(dot(a_posAdjustUnits, a_eU), dot(a_posAdjustUnits, a_eV)) * invScaleUnits);
-		const float2 baseUv = baseOriginUv + float2(dot(a_relWorldUnits, a_eU), dot(a_relWorldUnits, a_eV)) * invScaleUnits;
-		const float2 flowUvVel = float2(dot(a_flowVelMps, a_eU), dot(a_flowVelMps, a_eV)) * invScaleM;
-		const float2 uv0 = baseUv - flowUvVel * ((a_phase0 - 0.5) * a_cycleSec);
-		const float2 uv1 = baseUv - flowUvVel * ((a_phase1 - 0.5) * a_cycleSec);
-		const float2 n0 = WaterDetailNormals.Sample(a_wrapSampler, float3(uv0, a_slice)).xy * 2.0 - 1.0;
-		const float2 n1 = WaterDetailNormals.Sample(a_wrapSampler, float3(uv1, a_slice)).xy * 2.0 - 1.0;
-		const float2 nxy = lerp(n0, n1, a_blend) * (a_varNorm * a_strength);
-		// DirectX normal map (+R along +eU, +G along -eV).
-		const float2 worldXY = a_eU * nxy.x - a_eV * nxy.y;
-		return normalize(float3(worldXY, sqrt(max(1.0 - saturate(dot(worldXY, worldXY)), 0.05))));
-	}
-
 	float2 SampleFlowAdvectedCascade(
 		SamplerState a_wrapSampler,
 		float2 a_relWorldUnits,
@@ -796,7 +762,7 @@ namespace WaterWaves
 		const float2 ddxGrad = a_ddxRelUnits * mipScale;
 		const float2 ddyGrad = a_ddyRelUnits * mipScale;
 
-		// --- Non-Ocean River / Creek Current Surface (Stage R2 FluidFlux 3-Phase OR Stage W3B Legacy Fallback) ---
+		// --- Non-Ocean River / Creek Current Surface (Stage R4 FluidFlux 3-Phase; degrades cleanly to GPU FFT Slice 1 if optional .dds absent) ---
 		const float riverMaxDistM = fluidRiverActive ? 185.0 : 130.0;
 		float fluidRiverRoughBoost = 0.0;
 		if (!a_isLod && openWaterMask < 0.99 && a_distM < riverMaxDistM) {
@@ -806,7 +772,6 @@ namespace WaterWaves
 			const float riverShare = (1.0 - openWaterMask) * riverDistFade * shallowFade;
 			if (riverShare > 0.01) {
 				if (flowSpeed > 0.025) {
-					const float flowVis = saturate(flowSpeed / 0.35);
 					const float rivWeatherAmp = lerp(0.60, 1.32, riverChop) * lerp(1.0, 1.15, rainImp);
 
 					if (fluidRiverActive) {
@@ -859,44 +824,6 @@ namespace WaterWaves
 
 						N = normalize(float3(N.xy + fluidNormalXY * N.z, N.z));
 						fluidRiverRoughBoost = (0.004 * riffleMask + 0.002 * riverTurbulence) * riverShare;
-					} else if (hasSurfaceAssets) {
-						const float pNoise = WaterWindNoise.Sample(a_wrapSampler, worldM / 18.0).a;
-
-						// Octave A: Medium river current boils (T_SwellWaves_N_02, 8.5 m scale, 4.6 s cycle).
-						const float pA0 = frac(t / 4.6 + pNoise);
-						const float pA1 = frac(pA0 + 0.5);
-						const float bA = abs(2.0 * pA0 - 1.0);
-						const float vA = rsqrt(max(bA * bA + (1.0 - bA) * (1.0 - bA), 0.25));
-						const float3 boilN = SampleFlowAdvectedDetailNormal(
-							a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, 0.0, 8.5,
-							float2(1.0, 0.0), float2(0.0, 1.0), flowVel, pA0, pA1, bA, vA, 4.6,
-							(0.14 + 0.12 * flowVis) * rivWeatherAmp * riverShare);
-						N = BlendRNM(N, boilN);
-
-						// Octave B: Primary directional river ripples (T_SwellWaves_N_03, 3.4 m scale, +37 deg, 3.2 s cycle).
-						const float pB0 = frac(t / 3.2 + pNoise * 1.37 + 0.23);
-						const float pB1 = frac(pB0 + 0.5);
-						const float bB = abs(2.0 * pB0 - 1.0);
-						const float vB = rsqrt(max(bB * bB + (1.0 - bB) * (1.0 - bB), 0.25));
-						const float3 streamN = SampleFlowAdvectedDetailNormal(
-							a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, 1.0, 3.4,
-							float2(0.7986, 0.6018), float2(-0.6018, 0.7986), flowVel, pB0, pB1, bB, vB, 3.2,
-							(0.18 + 0.18 * flowVis) * (1.0 + 0.65 * wakeBoost) * rivWeatherAmp * riverShare);
-						N = BlendRNM(N, streamN);
-
-						// Octave C: Fine close-up creek & bridge-pier wake ripples (T_SwellWaves_N_03, 1.75 m, -28 deg, 2.3 s).
-						const float nearShare = a_sslrFast ? 0.0 : (riverShare * (1.0 - smoothstep(18.0, 58.0, a_distM)));
-						if (nearShare > 0.01) {
-							const float pC0 = frac(t / 2.3 + pNoise * 1.73 + 0.61);
-							const float pC1 = frac(pC0 + 0.5);
-							const float bC = abs(2.0 * pC0 - 1.0);
-							const float vC = rsqrt(max(bC * bC + (1.0 - bC) * (1.0 - bC), 0.25));
-							const float3 fineN = SampleFlowAdvectedDetailNormal(
-								a_wrapSampler, a_relWorldUnits, a_posAdjustUnits, 1.0, 1.75,
-								float2(0.8829, -0.4695), float2(0.4695, 0.8829), flowVel, pC0, pC1, bC, vC, 2.3,
-								(0.12 + 0.14 * flowVis) * (1.0 + 0.90 * wakeBoost) * rivWeatherAmp * nearShare);
-							N = BlendRNM(N, fineN);
-						}
 					}
 				} else if (hasSurfaceAssets) {
 					// Stagnant pond/lake (flowSpeed ~ 0): mirror-calm in fog, lively wind-driven capillary ripples in storms.

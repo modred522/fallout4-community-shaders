@@ -33,10 +33,11 @@ namespace cs::features::water_effects
 		bool oceanDisplacement = true;
 		bool waterFoam = true;
 		bool shorelineWaves = true;
-		// Stage R1-R3 (opt-in until user sign-off per Iron Rule #3).
-		bool interactiveRipples = false;
-		bool fluidRiverSurface = false;
-		bool fluidRiverOpticsFoam = false;
+		// R4 sign-off (2026-12-21): world-space 512x512 interactive wading ripples, FluidFlux 3-phase clear river
+		// surface waves, and natural freshwater optics/foam default on (optional third-party .dds assets degrade cleanly).
+		bool interactiveRipples = true;
+		bool fluidRiverSurface = true;
+		bool fluidRiverOpticsFoam = true;
 	};
 
 	inline constexpr settings::Schema kSchema{
@@ -47,8 +48,8 @@ namespace cs::features::water_effects
 			settings::Field{ "OceanDisplacement", "3D Ocean Tessellation & Displacement", &Settings::oceanDisplacement }.Help("Enables D3D11 hardware tessellation (2x2 binary sub-patch LOD Hull/Domain shaders) with full-pass synchronized 3D FFT ocean wave displacement, self-depth Z-occlusion, and shoreline depth damping."),
 			settings::Field{ "WaterFoam", "Ocean Whitecaps & Contact Foam", &Settings::waterFoam }.Help("Adds persistent GPU-simulated whitecap foam driven by FFT wave-crest Jacobian compression, Lagrangian lace filaments, subsurface bubble mist, and shoreline/obstacle contact foam."),
 			settings::Field{ "ShorelineWaves", "3D Cnoidal Shoreline Breaking Waves", &Settings::shorelineWaves }.Help("Adds non-repetitive 3D Cnoidal surf waves along open-ocean shallow beaches driven by WaterHydroMap while suppressing vanilla 2D shoreline wave meshes."),
-			settings::Field{ "InteractiveRipples", "GPU Interactive Wading Ripples", &Settings::interactiveRipples }.Help("Replaces vanilla frustum-culled 8-bit ISWaterDisplacement patches with a world-space 512x512 60 Hz GPU 2D Verlet ripple simulator with downstream river advection, bow waves, Kelvin V-wakes, wake foam, and riverbed caustics coupling."),
-			settings::Field{ "FluidRiverSurface", "Directional Anisotropic River Surface", &Settings::fluidRiverSurface }.Help("Replaces inland ocean-swell Vlachos normal tiling with flow-aligned 2x2 directional river flow, Horoshenkov open-channel anisotropic waves, 512x512 bed-slope riffle/pool contrast, and wide-river current slicks (zero effect on open ocean)."),
-			settings::Field{ "FluidRiverOpticsFoam", "FluidFlux River Foam, Wakes & Natural Optics", &Settings::fluidRiverOpticsFoam }.Help("Adds FluidFlux 3-phase dual-layer NSH advected river foam, upstream rock/pier/wreck wake probes, realistic New England river absorption/scattering, and caustic foam shadows on flowing inland rivers (zero effect on ocean, swamps, or special waters).") }
+			settings::Field{ "InteractiveRipples", "GPU Interactive Wading Ripples", &Settings::interactiveRipples }.Help("Replaces vanilla frustum-culled 8-bit ISWaterDisplacement patches with a world-space 512x512 60 Hz GPU 2D Verlet ripple simulator with downstream river advection, bow waves, Kelvin V-wakes, 360-degree leg-collar foam, player-foam disturbance, and riverbed caustics coupling."),
+			settings::Field{ "FluidRiverSurface", "FluidFlux River Surface Waves", &Settings::fluidRiverSurface }.Help("Replaces legacy inland ocean-swell normal tiling with UE 5.7 FluidFlux 3-phase flow-advected clear creek/river waves (phase-locked 1:1 with river foam), 512x512 bed-slope riffle/pool contrast, clear shallow-creek Fresnel balance, and wide-river calm slicks (zero effect on open ocean)."),
+			settings::Field{ "FluidRiverOpticsFoam", "FluidFlux River Optics & Foam", &Settings::fluidRiverOpticsFoam }.Help("Adds UE 5.7 FluidFlux 3-phase dual-layer NSH advected river foam with real-time player disturbance, realistic New England temperate freshwater CDOM absorption/scattering, and caustic foam shadows on flowing inland rivers (zero effect on ocean, swamps, or special waters).") }
 	};
 }

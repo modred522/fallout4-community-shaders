@@ -1417,12 +1417,6 @@ float4 main(PS_INPUT input) : SV_Target0
 				normal = normalize(float3(normal.xy - uwRipple.slopeXY * normal.z, normal.z));
 			}
 		}
-#			ifdef WADING
-		else
-		{
-			normal = displacedNormal(input.displacement.xy, normal);
-		}
-#			endif
 	}
 	else
 	{
@@ -1688,12 +1682,6 @@ PS_OUTPUT_SSLR main(PS_INPUT input)
 					ssrNormal = normalize(float3(ssrNormal.xy - (ssrRipple.slopeXY * 0.75) * ssrNormal.z, ssrNormal.z));
 				}
 			}
-#						ifdef WADING
-			else
-			{
-				ssrNormal = displacedNormal(input.displacement.xy, ssrNormal);
-			}
-#						endif
 			float ssrShoreDamp = smoothstep(0.03, 0.22, ssrVertDepthM);
 			ssrNormal = normalize(lerp(float3(0.0, 0.0, 1.0), ssrNormal, 0.48 * ssrShoreDamp));
 			float ssrNdotV = dot(ssrNormal, -eyeDirection);
@@ -1959,12 +1947,6 @@ float4 main(PS_INPUT input) : SV_Target0
 			surfInteractiveSlopeXY = surfRipple.slopeXY;
 			surfInteractiveHeightM = surfRipple.heightM;
 		}
-#			ifdef WADING
-		else
-		{
-			normal = displacedNormal(input.displacement.xy, normal);
-		}
-#			endif
 		float shoreEdgeDamp = saturate(localVertDepthM / 0.05);
 		normal = normalize(lerp(float3(0.0, 0.0, 1.0), normal, shoreEdgeDamp));
 
