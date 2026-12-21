@@ -117,11 +117,14 @@ namespace cs::features
 		bool EnsureSurfaceAssetResources(ID3D11Device* a_device);
 		bool EnsureW3AssetResources(ID3D11Device* a_device);
 		bool EnsureHydroResources(ID3D11Device* a_device);
+		bool EnsureRippleResources(ID3D11Device* a_device);
 		bool CompileWaveShaders();
 		bool CompileHydroShaders();
+		bool CompileRippleShaders();
 		void UpdateWeatherState();
 		void UpdateWaves(ID3D11DeviceContext* a_context);
 		void UpdateHydroMap(ID3D11DeviceContext* a_context);
+		void UpdateRipples(ID3D11DeviceContext* a_context);
 
 		bool CanBind() const noexcept;
 		bool ShouldSuppressVanillaShoreWave(
@@ -244,6 +247,42 @@ namespace cs::features
 		winrt::com_ptr<ID3D11ComputeShader> _hydroNormalPackCS;
 		winrt::com_ptr<ID3D11ComputeShader> _hydroFlowInitCS;
 		winrt::com_ptr<ID3D11ComputeShader> _hydroFlowSmoothCS;
+
+		// Stage R1: World-space 512x512 60 Hz GPU 2D interactive wading ripple simulator (t116 WaterInteractionMap).
+		struct TrackedRippleActor
+		{
+			float lastX = 0.0f;
+			float lastY = 0.0f;
+			float lastZ = 0.0f;
+			float velX = 0.0f;
+			float velY = 0.0f;
+			float lastSubmersionM = -1.0f;
+			float stridePhase = 0.0f;
+			std::uint32_t lastFrame = 0u;
+		};
+
+		std::atomic_bool _rippleResourcesReady{ false };
+		std::atomic_bool _rippleShadersDirty{ true };
+		std::atomic_bool _rippleReady{ false };
+		bool _rippleInitFailed = false;
+		bool _rippleInitialized = false;
+		bool _rippleForceClear = true;
+		std::uint32_t _rippleLastFrame = UINT32_MAX;
+		std::uint64_t _rippleLastSpaceId = 0u;
+		std::int64_t _rippleOriginTexX = 0;
+		std::int64_t _rippleOriginTexY = 0;
+		float _rippleOriginWorldX = 0.0f;
+		float _rippleOriginWorldY = 0.0f;
+		float _rippleAccumSec = 0.0f;
+		double _rippleSimTimeSec = 0.0;
+		std::uint32_t _rippleStateIndex = 0u;
+		std::uint32_t _rippleActiveEmitters = 0u;
+		std::unordered_map<std::uint32_t, TrackedRippleActor> _trackedRippleActors;
+		winrt::com_ptr<ID3D11Buffer> _rippleCB;
+		std::array<WaveTextureArray, 2> _rippleState;
+		WaveTextureArray _rippleOutput;
+		winrt::com_ptr<ID3D11ComputeShader> _rippleStepCS;
+		winrt::com_ptr<ID3D11ComputeShader> _rippleResolveCS;
 
 		settings::LiveSettings<water_effects::kSchema> _live;
 		const Settings& _settings = _live.Get();

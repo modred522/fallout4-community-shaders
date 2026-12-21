@@ -15,12 +15,15 @@
 #include <string>
 #include <string_view>
 
+#include <RE/A/Actor.h>
 #include <RE/B/BSEffectShaderProperty.h>
 #include <RE/B/BSFadeNode.h>
 #include <RE/B/BSGeometry.h>
 #include <RE/B/BSTimer.h>
 #include <RE/E/EXTERIOR_DATA.h>
 #include <RE/G/GridCellArray.h>
+#include <RE/P/PlayerCharacter.h>
+#include <RE/P/ProcessLists.h>
 #include <RE/T/TES.h>
 #include <RE/T/TESObjectCELL.h>
 #include <RE/T/TESObjectLAND.h>
@@ -63,9 +66,18 @@ namespace cs::features
 			L"Data\\Shaders\\FO4\\WaterEffects\\WaterWaveCS.hlsl";
 		constexpr const wchar_t* kHydroCsPath =
 			L"Data\\Shaders\\FO4\\WaterEffects\\WaterHydroCS.hlsl";
+		constexpr const wchar_t* kRipplesCsPath =
+			L"Data\\Shaders\\FO4\\WaterEffects\\WaterRipplesCS.hlsl";
 		constexpr const wchar_t* kWaterShaderPath =
 			L"Data\\Shaders\\Water.hlsl";
 		constexpr UINT kHydroResolution = 256u;
+		constexpr UINT kRippleResolution = 512u;
+		constexpr float kRippleWorldSizeM = 24.0f;
+		constexpr float kRippleWorldSizeUnits = kRippleWorldSizeM * 70.0f;
+		constexpr float kRippleTexelMeters = kRippleWorldSizeM / static_cast<float>(kRippleResolution);
+		constexpr float kRippleTexelUnits = kRippleWorldSizeUnits / static_cast<float>(kRippleResolution);
+		constexpr float kRippleSubstepSec = 1.0f / 60.0f;
+		constexpr std::uint32_t kMaxRippleSubsteps = 3u;
 		constexpr float kUnitsToMeters = 1.0f / 70.0f;
 		// Must match WaterWaveCS.hlsl kWavePeriodSec (Tessendorf 2001 exact frequency quantization period).
 		constexpr double kWavePeriodSec = 2000.0;
@@ -227,6 +239,7 @@ namespace cs::features
 		field(&Settings::oceanDisplacement);
 		field(&Settings::waterFoam);
 		field(&Settings::shorelineWaves);
+		field(&Settings::interactiveRipples);
 	}
 
 	void WaterEffects::Load()
@@ -482,18 +495,30 @@ namespace cs::features
 		_waveShadersDirty.store(true, std::memory_order_release);
 		_tessShadersDirty.store(true, std::memory_order_release);
 		_hydroShadersDirty.store(true, std::memory_order_release);
+		_rippleShadersDirty.store(true, std::memory_order_release);
 		_hydroForceRebuild = true;
+		_rippleForceClear = true;
 		_waveInitFailed = false;
 		_hydroInitFailed = false;
-		if (!_settings.dynamicWaves && !_settings.waterFlow && !_settings.oceanDisplacement && !_settings.waterFoam && !_settings.shorelineWaves)
+		_rippleInitFailed = false;
+		if (!_settings.dynamicWaves && !_settings.waterFlow && !_settings.oceanDisplacement &&
+			!_settings.waterFoam && !_settings.shorelineWaves && !_settings.interactiveRipples)
 			return true;
-		if (!CompileWaveShaders()) {
-			a_error = "WaterWaveCS.hlsl compile failed";
-			return false;
+		if (_settings.dynamicWaves || _settings.waterFlow || _settings.oceanDisplacement || _settings.waterFoam || _settings.shorelineWaves) {
+			if (!CompileWaveShaders()) {
+				a_error = "WaterWaveCS.hlsl compile failed";
+				return false;
+			}
+			if (!CompileHydroShaders()) {
+				a_error = "WaterHydroCS.hlsl compile failed";
+				return false;
+			}
 		}
-		if (!CompileHydroShaders()) {
-			a_error = "WaterHydroCS.hlsl compile failed";
-			return false;
+		if (_settings.interactiveRipples) {
+			if (!CompileRippleShaders()) {
+				a_error = "WaterRipplesCS.hlsl compile failed";
+				return false;
+			}
 		}
 		return true;
 	}
@@ -1369,6 +1394,433 @@ namespace cs::features
 			hasCenter ? static_cast<float>(centerRec.downstreamY) / 127.0f : 0.0f);
 	}
 
+	bool WaterEffects::CompileRippleShaders()
+	{
+		auto stepCS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kRipplesCsPath, {}, "CS_RippleStep");
+		auto resolveCS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kRipplesCsPath, {}, "CS_RippleResolve");
+		if (!stepCS || !resolveCS)
+			return false;
+
+		cs::render::annotation::SetName(stepCS.get(), "WaterEffects/RippleStep.CS");
+		cs::render::annotation::SetName(resolveCS.get(), "WaterEffects/RippleResolve.CS");
+
+		_rippleStepCS = std::move(stepCS);
+		_rippleResolveCS = std::move(resolveCS);
+		_rippleShadersDirty.store(false, std::memory_order_release);
+		_rippleForceClear = true;
+		return true;
+	}
+
+	bool WaterEffects::EnsureRippleResources(ID3D11Device* a_device)
+	{
+		if (!a_device || _rippleInitFailed)
+			return false;
+
+		if (_rippleShadersDirty.load(std::memory_order_acquire)) {
+			if (!CompileRippleShaders()) {
+				L->error("WaterEffects: failed to compile WaterRipplesCS.hlsl; interactive ripples disabled.");
+				_rippleInitFailed = true;
+				return false;
+			}
+		}
+
+		if (_rippleResourcesReady.load(std::memory_order_acquire))
+			return true;
+
+		D3D11_BUFFER_DESC cbDesc{};
+		cbDesc.ByteWidth = sizeof(we::WaterRippleCBData);
+		cbDesc.Usage = D3D11_USAGE_DYNAMIC;
+		cbDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+		cbDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+		if (FAILED(a_device->CreateBuffer(&cbDesc, nullptr, _rippleCB.put()))) {
+			_rippleInitFailed = true;
+			return false;
+		}
+		cs::render::annotation::SetName(_rippleCB.get(), "WaterEffects/RippleParams.CB");
+
+		auto createRippleTex = [&](WaveTextureArray& a_out, const char* a_name) -> bool {
+			D3D11_TEXTURE2D_DESC td{};
+			td.Width = kRippleResolution;
+			td.Height = kRippleResolution;
+			td.MipLevels = 1u;
+			td.ArraySize = 1u;
+			td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+			td.SampleDesc.Count = 1u;
+			td.Usage = D3D11_USAGE_DEFAULT;
+			td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+			if (FAILED(a_device->CreateTexture2D(&td, nullptr, a_out.texture.put())))
+				return false;
+			D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+			sd.Format = td.Format;
+			sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+			sd.Texture2D.MipLevels = 1u;
+			if (FAILED(a_device->CreateShaderResourceView(a_out.texture.get(), &sd, a_out.srv.put())))
+				return false;
+			D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};
+			ud.Format = td.Format;
+			ud.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+			if (FAILED(a_device->CreateUnorderedAccessView(a_out.texture.get(), &ud, a_out.uav.put())))
+				return false;
+			cs::render::annotation::SetName(a_out.texture.get(), a_name);
+			return true;
+		};
+
+		if (!createRippleTex(_rippleState[0], "WaterEffects/RippleState0") ||
+			!createRippleTex(_rippleState[1], "WaterEffects/RippleState1") ||
+			!createRippleTex(_rippleOutput, "WaterEffects/WaterInteractionMap")) {
+			L->error("WaterEffects: failed to create 512x512 WaterInteractionMap GPU textures.");
+			_rippleInitFailed = true;
+			return false;
+		}
+
+		_rippleResourcesReady.store(true, std::memory_order_release);
+		_rippleForceClear = true;
+		L->info("WaterEffects: 512x512 world-space GPU interactive wading ripple resources ready (24 m window, 60 Hz fixed step).");
+		return true;
+	}
+
+	void WaterEffects::UpdateRipples(ID3D11DeviceContext* a_context)
+	{
+		if (!a_context || !EnsureRippleResources(GetDevice())) {
+			_rippleReady.store(false, std::memory_order_release);
+			return;
+		}
+
+		const auto* tes = RE::TES::GetSingleton();
+		if (!tes) {
+			_rippleReady.store(false, std::memory_order_release);
+			return;
+		}
+
+		const std::uint32_t frameNum = cs::engine::GetFrameCount();
+		if (frameNum == _rippleLastFrame && _rippleInitialized) {
+			return;
+		}
+		_rippleLastFrame = frameNum;
+
+		const auto frameState = cs::render::GetFrameState();
+		const auto* timer = RE::BSTimer::GetSingleton();
+		const float dt = (timer && !frameState.paused && !frameState.worldFrozen) ? std::clamp(timer->delta, 0.0f, 0.1f) : 0.0f;
+
+		// Anchor the 24 m x 24 m simulation window on the player (immune to camera yaw/pitch/frustum culling
+		// and preserved cleanly when orbiting in 3rd-person or free camera); fall back to camera if player absent.
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		float centerX = 0.0f;
+		float centerY = 0.0f;
+		bool haveCenter = false;
+		if (player && player->Is3DLoaded()) {
+			const auto p = player->GetPosition();
+			centerX = p.x;
+			centerY = p.y;
+			haveCenter = true;
+		} else if (const auto cam = cs::engine::GetCapturedWorldCameraRecord(frameNum)) {
+			centerX = cam->PosAdjust.x;
+			centerY = cam->PosAdjust.y;
+			haveCenter = true;
+		}
+		if (!haveCenter) {
+			_rippleReady.store(false, std::memory_order_release);
+			return;
+		}
+
+		const std::uint64_t spaceId = tes->interiorCell ?
+		                                  (0x100000000ull | static_cast<std::uint64_t>(tes->interiorCell->GetFormID())) :
+		                                  (tes->worldSpace ? static_cast<std::uint64_t>(tes->worldSpace->GetFormID()) : 0ull);
+
+		const std::int64_t newOriginTexX = static_cast<std::int64_t>(std::floor((centerX - 0.5f * kRippleWorldSizeUnits) / kRippleTexelUnits));
+		const std::int64_t newOriginTexY = static_cast<std::int64_t>(std::floor((centerY - 0.5f * kRippleWorldSizeUnits) / kRippleTexelUnits));
+		const std::int64_t rawShiftX = newOriginTexX - _rippleOriginTexX;
+		const std::int64_t rawShiftY = newOriginTexY - _rippleOriginTexY;
+
+		const bool needReset =
+			!_rippleInitialized ||
+			_rippleForceClear ||
+			frameState.HasReset(cs::render::kWorldAnchoredResets) ||
+			spaceId != _rippleLastSpaceId ||
+			std::abs(rawShiftX) >= 128 ||
+			std::abs(rawShiftY) >= 128;
+
+		std::uint32_t substeps = 0u;
+		if (!needReset && dt > 0.0f) {
+			_rippleAccumSec = std::min(_rippleAccumSec + dt, kRippleSubstepSec * static_cast<float>(kMaxRippleSubsteps));
+			while (_rippleAccumSec >= kRippleSubstepSec && substeps < kMaxRippleSubsteps) {
+				_rippleAccumSec -= kRippleSubstepSec;
+				++substeps;
+			}
+		}
+
+		// On alternate high-FPS (>60 fps) or paused frames with 0 substeps and no reset, keep the existing
+		// WaterInteractionMap and integer-texel world origin pinned in place (zero scroll jitter, 0.00 ms GPU cost).
+		if (!needReset && substeps == 0u) {
+			return;
+		}
+
+		const std::int32_t shiftX = needReset ? 0 : static_cast<std::int32_t>(rawShiftX);
+		const std::int32_t shiftY = needReset ? 0 : static_cast<std::int32_t>(rawShiftY);
+		_rippleOriginTexX = newOriginTexX;
+		_rippleOriginTexY = newOriginTexY;
+		_rippleOriginWorldX = static_cast<float>(_rippleOriginTexX) * kRippleTexelUnits;
+		_rippleOriginWorldY = static_cast<float>(_rippleOriginTexY) * kRippleTexelUnits;
+		_rippleLastSpaceId = spaceId;
+
+		// Helper: read water surface Z (FO4 units) at an actor's world XY from interiorCell or loaded exterior gridCells.
+		auto queryWaterHeightAt = [tes](float a_x, float a_y, float& a_outZ) noexcept -> bool {
+			if (tes->interiorCell) {
+				const float wz = tes->interiorCell->GetExteriorWaterHeight();
+				if (std::isfinite(wz) && wz > -1.0e6f && wz < 50000.0f) {
+					a_outZ = wz;
+					return true;
+				}
+				return false;
+			}
+			const auto* grid = tes->gridCells;
+			if (!grid)
+				return false;
+			const auto cx = static_cast<std::int32_t>(std::floor(a_x / 4096.0f));
+			const auto cy = static_cast<std::int32_t>(std::floor(a_y / 4096.0f));
+			for (std::uint32_t gx = 0; gx < grid->dimension; ++gx) {
+				for (std::uint32_t gy = 0; gy < grid->dimension; ++gy) {
+					const auto* cell = grid->GetCell(gx, gy);
+					const auto* coords = cell ? cell->GetCoordinates() : nullptr;
+					if (!coords || coords->cellX != cx || coords->cellY != cy)
+						continue;
+					const float wz = cell->GetExteriorWaterHeight();
+					if (std::isfinite(wz) && wz > -1.0e6f && wz < 50000.0f) {
+						a_outZ = wz;
+						return true;
+					}
+					return false;
+				}
+			}
+			return false;
+		};
+
+		we::WaterRippleCBData cbData{};
+		cbData.simParams[0] = kRippleTexelMeters;
+		cbData.simParams[1] = kRippleSubstepSec;
+		cbData.simParams[2] = 0.65f;   // 9-point isotropic Laplacian wave speed c = 1.24 m/s (CFL limit = 2.50)
+		cbData.simParams[3] = 0.990f;  // FluidFlux M_InteractionSolverRipple WaveDamping
+		cbData.originAndShift[0] = _rippleOriginWorldX;
+		cbData.originAndShift[1] = _rippleOriginWorldY;
+		cbData.originAndShift[2] = static_cast<float>(shiftX);
+		cbData.originAndShift[3] = static_cast<float>(shiftY);
+
+		const bool hasHydro = !tes->interiorCell && _hydroReady.load(std::memory_order_acquire) &&
+		                      _hydroFlow[_hydroFlowIndex].srv && _hydroInput.srv;
+		cbData.hydroOriginAndFlow[0] = _hydroOriginWorldX;
+		cbData.hydroOriginAndFlow[1] = _hydroOriginWorldY;
+		cbData.hydroOriginAndFlow[2] = 1.0f / (5.0f * 4096.0f);
+		cbData.hydroOriginAndFlow[3] = hasHydro ? std::clamp(_riverFlowScale, 0.65f, 1.80f) : 0.0f;
+
+		std::uint32_t emitterCount = 0u;
+		if (needReset) {
+			_trackedRippleActors.clear();
+			_rippleAccumSec = 0.0f;
+		} else {
+			struct ActorCandidate
+			{
+				RE::Actor* actor;
+				float distSq;
+			};
+			std::array<ActorCandidate, 64> candidates{};
+			std::size_t candCount = 0;
+			const float maxRangeUnits = 0.5f * kRippleWorldSizeUnits - 40.0f;
+			const float maxRangeSq = maxRangeUnits * maxRangeUnits;
+
+			auto considerActor = [&](RE::Actor* a_actor) {
+				if (!a_actor || !a_actor->Is3DLoaded() || candCount >= candidates.size())
+					return;
+				const auto p = a_actor->GetPosition();
+				const float dx = p.x - centerX;
+				const float dy = p.y - centerY;
+				const float d2 = dx * dx + dy * dy;
+				if (d2 > maxRangeSq)
+					return;
+				candidates[candCount++] = { a_actor, d2 };
+			};
+
+			if (player) {
+				considerActor(player);
+			}
+			if (const auto* processLists = RE::ProcessLists::GetSingleton()) {
+				for (const auto& handle : processLists->highActorHandles) {
+					const auto actorPtr = handle.get();
+					if (actorPtr && actorPtr.get() != player) {
+						considerActor(actorPtr.get());
+					}
+				}
+			}
+
+			if (candCount > 1) {
+				std::sort(candidates.begin(), candidates.begin() + static_cast<std::ptrdiff_t>(candCount),
+					[](const ActorCandidate& a_a, const ActorCandidate& a_b) { return a_a.distSq < a_b.distSq; });
+			}
+
+			const float velAlpha = (dt > 1e-4f) ? (1.0f - std::exp(-dt / 0.045f)) : 0.0f;
+			for (std::size_t i = 0; i < candCount && emitterCount < we::kMaxRippleEmitters; ++i) {
+				auto* actor = candidates[i].actor;
+				const auto pos = actor->GetPosition();
+				float waterZ = 0.0f;
+				const bool hasWater = queryWaterHeightAt(pos.x, pos.y, waterZ);
+				const float submersionM = hasWater ? ((waterZ - pos.z) * kUnitsToMeters) : -10.0f;
+
+				float bodyScale = 1.0f;
+				if (const auto* root = actor->Get3D(false)) {
+					const float boundM = root->worldBound.fRadius * kUnitsToMeters;
+					if (std::isfinite(boundM) && boundM > 0.30f && boundM < 8.0f) {
+						bodyScale = std::clamp(boundM / 1.05f, 0.55f, 2.6f);
+					}
+				}
+				const float actorHeightM = 1.82f * bodyScale;
+
+				const std::uint32_t formId = actor->GetFormID();
+				auto [it, inserted] = _trackedRippleActors.try_emplace(formId);
+				auto& tr = it->second;
+
+				float splash = 0.0f;
+				if (inserted || (frameNum - tr.lastFrame) > 8u) {
+					tr.lastX = pos.x;
+					tr.lastY = pos.y;
+					tr.lastZ = pos.z;
+					tr.velX = 0.0f;
+					tr.velY = 0.0f;
+					tr.lastSubmersionM = submersionM;
+					tr.stridePhase = static_cast<float>(formId & 0xFFu) * (6.2831853f / 256.0f);
+				} else if (dt > 1e-4f) {
+					const float dpx = pos.x - tr.lastX;
+					const float dpy = pos.y - tr.lastY;
+					const float dpz = pos.z - tr.lastZ;
+					const float moveM = std::hypot(dpx, dpy) * kUnitsToMeters;
+					if (moveM > 4.0f) {
+						tr.velX = 0.0f;
+						tr.velY = 0.0f;
+					} else {
+						const float instVx = (dpx * kUnitsToMeters) / dt;
+						const float instVy = (dpy * kUnitsToMeters) / dt;
+						const float instVz = (dpz * kUnitsToMeters) / dt;
+						tr.velX += (instVx - tr.velX) * velAlpha;
+						tr.velY += (instVy - tr.velY) * velAlpha;
+						const float speedMps = std::hypot(tr.velX, tr.velY);
+						tr.stridePhase = std::fmod(tr.stridePhase + speedMps * dt * 1.45f, 6.2831853f);
+
+						if (tr.lastSubmersionM <= 0.03f && submersionM > 0.05f && submersionM < actorHeightM + 0.25f) {
+							splash = std::clamp(0.32f + std::max(-instVz, 0.0f) * 0.25f + speedMps * 0.08f, 0.30f, 1.0f);
+						} else if (submersionM > 0.10f && submersionM < actorHeightM + 0.25f && instVz < -1.8f) {
+							splash = std::clamp((-instVz - 1.5f) * 0.30f, 0.0f, 1.0f);
+						}
+					}
+					tr.lastX = pos.x;
+					tr.lastY = pos.y;
+					tr.lastZ = pos.z;
+					tr.lastSubmersionM = submersionM;
+				}
+				tr.lastFrame = frameNum;
+
+				if (!hasWater || submersionM <= 0.02f || submersionM >= actorHeightM + 0.25f)
+					continue;
+
+				const float enterW = std::clamp((submersionM - 0.02f) / 0.16f, 0.0f, 1.0f);
+				const float diveW = 1.0f - std::clamp((submersionM - (actorHeightM - 0.10f)) / 0.30f, 0.0f, 1.0f);
+				const float submersionW = enterW * diveW;
+				if (submersionW <= 1e-3f)
+					continue;
+
+				const float radiusM = std::lerp(0.20f, 0.36f, std::clamp(submersionM / 1.25f, 0.0f, 1.0f)) *
+				                      std::clamp(bodyScale, 0.65f, 2.2f);
+				cbData.emitterPosRadius[emitterCount][0] = (pos.x - _rippleOriginWorldX) * kUnitsToMeters;
+				cbData.emitterPosRadius[emitterCount][1] = (pos.y - _rippleOriginWorldY) * kUnitsToMeters;
+				cbData.emitterPosRadius[emitterCount][2] = radiusM;
+				cbData.emitterPosRadius[emitterCount][3] = submersionW;
+				cbData.emitterVelMisc[emitterCount][0] = tr.velX;
+				cbData.emitterVelMisc[emitterCount][1] = tr.velY;
+				cbData.emitterVelMisc[emitterCount][2] = splash;
+				cbData.emitterVelMisc[emitterCount][3] = tr.stridePhase;
+				++emitterCount;
+			}
+
+			// Periodically prune stale actors that left the area.
+			if (_trackedRippleActors.size() > 64u) {
+				std::erase_if(_trackedRippleActors, [frameNum](const auto& a_kv) {
+					return (frameNum - a_kv.second.lastFrame) > 300u;
+				});
+			}
+		}
+
+		_rippleActiveEmitters = emitterCount;
+		cbData.controlParams[0] = static_cast<float>(emitterCount);
+		cbData.controlParams[1] = needReset ? 1.0f : 0.0f;
+		cbData.controlParams[3] = 0.962f;  // 60 Hz wakeFoam decay (~1.2 s wispy trailing bubble mist)
+
+		cs::render::annotation::ScopedEvent annotation("WaterEffects::InteractiveRipples_512");
+
+		// Unbind WaterInteractionMap (t116) from pixel stage cleanly before writing UAVs.
+		ID3D11ShaderResourceView* nullSrv1[1]{ nullptr };
+		ID3D11ShaderResourceView* nullSrv3[3]{ nullptr, nullptr, nullptr };
+		ID3D11UnorderedAccessView* nullUav1[1]{ nullptr };
+		ID3D11SamplerState* nullSamp1[1]{ nullptr };
+		ID3D11Buffer* nullCb1[1]{ nullptr };
+		cs::engine::BindFrameShaderResources(a_context, cs::engine::ShaderStage::kPixel, cs::render::kWaterRipplesSlot.first, 1u, nullSrv1);
+
+		ID3D11Buffer* cb = _rippleCB.get();
+		ID3D11SamplerState* linearClamp = cs::render::GetLinearClampSampler();
+		a_context->CSSetConstantBuffers(0u, 1u, &cb);
+		a_context->CSSetSamplers(0u, 1u, &linearClamp);
+
+		const std::uint32_t dispatchSteps = needReset ? 1u : substeps;
+		for (std::uint32_t s = 0u; s < dispatchSteps; ++s) {
+			if (s > 0u) {
+				cbData.originAndShift[2] = 0.0f;
+				cbData.originAndShift[3] = 0.0f;
+				for (std::uint32_t e = 0u; e < emitterCount; ++e) {
+					cbData.emitterVelMisc[e][2] = 0.0f;  // One-shot splash fires on substep 0 only.
+				}
+			}
+			_rippleSimTimeSec = std::fmod(_rippleSimTimeSec + static_cast<double>(kRippleSubstepSec), 3600.0);
+			cbData.controlParams[2] = static_cast<float>(_rippleSimTimeSec);
+
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			if (FAILED(a_context->Map(_rippleCB.get(), 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped)))
+				break;
+			std::memcpy(mapped.pData, &cbData, sizeof(cbData));
+			a_context->Unmap(_rippleCB.get(), 0u);
+
+			const std::uint32_t nextIdx = 1u - _rippleStateIndex;
+			ID3D11ShaderResourceView* srvs[3]{
+				_rippleState[_rippleStateIndex].srv.get(),
+				hasHydro ? _hydroFlow[_hydroFlowIndex].srv.get() : nullptr,
+				hasHydro ? _hydroInput.srv.get() : nullptr
+			};
+			ID3D11UnorderedAccessView* uavs[1]{ _rippleState[nextIdx].uav.get() };
+			a_context->CSSetShader(_rippleStepCS.get(), nullptr, 0u);
+			a_context->CSSetShaderResources(0u, 3u, srvs);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, uavs, nullptr);
+			a_context->Dispatch(kRippleResolution / 8u, kRippleResolution / 8u, 1u);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, nullUav1, nullptr);
+			a_context->CSSetShaderResources(0u, 3u, nullSrv3);
+			_rippleStateIndex = nextIdx;
+		}
+
+		// Resolve Sobel 3x3 metric slopes + Gaussian-smoothed wakeFoam into WaterInteractionMap (t116).
+		{
+			ID3D11ShaderResourceView* srvs[1]{ _rippleState[_rippleStateIndex].srv.get() };
+			ID3D11UnorderedAccessView* uavs[1]{ _rippleOutput.uav.get() };
+			a_context->CSSetShader(_rippleResolveCS.get(), nullptr, 0u);
+			a_context->CSSetShaderResources(0u, 1u, srvs);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, uavs, nullptr);
+			a_context->Dispatch(kRippleResolution / 8u, kRippleResolution / 8u, 1u);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, nullUav1, nullptr);
+			a_context->CSSetShaderResources(0u, 1u, nullSrv1);
+		}
+
+		a_context->CSSetShader(nullptr, nullptr, 0u);
+		a_context->CSSetSamplers(0u, 1u, nullSamp1);
+		a_context->CSSetConstantBuffers(0u, 1u, nullCb1);
+
+		_rippleInitialized = true;
+		_rippleForceClear = false;
+		_rippleReady.store(true, std::memory_order_release);
+	}
+
 	void WaterEffects::Prepass()
 	{
 		if (auto* context = GetImmediateContext()) {
@@ -1381,6 +1833,12 @@ namespace cs::features
 			}
 			if (active) {
 				UpdateHydroMap(context);
+			}
+			if (active && _settings.interactiveRipples) {
+				UpdateRipples(context);
+			} else {
+				_rippleForceClear = true;
+				_rippleReady.store(false, std::memory_order_release);
 			}
 			const bool useEwCaustics = active && _causticsEWReady.load(std::memory_order_acquire) && _causticsEWSrv;
 			auto* causticsSrv = useEwCaustics ? _causticsEWSrv.get() : nullptr;
@@ -1419,6 +1877,11 @@ namespace cs::features
 				hydroLive ? _hydroInput.srv.get() : nullptr
 			};
 			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterHydroSlot.first, cs::render::kWaterHydroSlot.count, hydroSrvs);
+
+			const bool ripplesLive = active && _settings.interactiveRipples &&
+			                         _rippleReady.load(std::memory_order_acquire) && _rippleOutput.srv;
+			ID3D11ShaderResourceView* rippleSrv = ripplesLive ? _rippleOutput.srv.get() : nullptr;
+			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterRipplesSlot.first, 1u, &rippleSrv);
 		}
 	}
 
@@ -1673,8 +2136,12 @@ namespace cs::features
 			!vertexDefines->contains("SPECULAR") &&
 			!vertexDefines->contains("INTERIOR") &&
 			!vertexDefines->contains("VERTEX_ALPHA_DEPTH");
-		// Skip far LOD meshes, fog overlay, interior pools, and vertex-alpha shallow puddles.
-		if (vertexDefines->contains("FOG") || vertexDefines->contains("INTERIOR") || vertexDefines->contains("VERTEX_ALPHA_DEPTH")) {
+		// Skip far LOD meshes, fog overlay, interior pools, vertex-alpha shallow puddles, and vanilla WADING overlay patches.
+		// Root-cause mixed-estuary fix (Stage R1): TESWaterDisplacement::displacementGeometry (WADING) is a small mismatched
+		// quad coplanar with the cell water mesh; excluding it from tessellation/BindWaterSelfDepth prevents coplanar Z-fighting
+		// when InteractiveRipples=false (preserving kMain Stencil=1 lock) and avoids wasted HS/DS work when InteractiveRipples=true.
+		if (vertexDefines->contains("FOG") || vertexDefines->contains("INTERIOR") ||
+			vertexDefines->contains("VERTEX_ALPHA_DEPTH") || vertexDefines->contains("WADING")) {
 			return;
 		}
 		if (vertexDefines->contains("LOD")) {
@@ -1898,6 +2365,19 @@ namespace cs::features
 		}
 		UpdateWeatherState();
 		a_fo4.WaterWeatherState = { _oceanSeaState, _riverWindChop, _riverFlowScale, _rainImpact };
+		const bool ripplesReady = a_fo4.EnabledWaterEffects && _settings.interactiveRipples &&
+		                          _rippleReady.load(std::memory_order_acquire);
+		if (ripplesReady) {
+			flags |= we::kFlagInteractiveRipples;
+			a_fo4.WaterRippleOriginAndInvSize = {
+				_rippleOriginWorldX,
+				_rippleOriginWorldY,
+				1.0f / kRippleWorldSizeUnits,
+				1.0f
+			};
+		} else {
+			a_fo4.WaterRippleOriginAndInvSize = { 0.0f, 0.0f, 0.0f, 0.0f };
+		}
 		a_fo4.WaterEffectsFlags = flags;
 	}
 
@@ -1959,6 +2439,8 @@ namespace cs::features
 			.Field("river_wind_chop", static_cast<double>(_riverWindChop))
 			.Field("river_flow_scale", static_cast<double>(_riverFlowScale))
 			.Field("rain_impact", static_cast<double>(_rainImpact))
+			.Field("ripples_ready", _rippleReady.load(std::memory_order_relaxed))
+			.Field("ripple_emitters", static_cast<std::int64_t>(_rippleActiveEmitters))
 			.Field(
 				"validation_detail",
 				detail.empty() ? "operational" : detail);

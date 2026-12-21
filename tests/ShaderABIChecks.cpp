@@ -321,6 +321,7 @@ namespace
 			ABI(FO4SharedDataCB, WaterCellOceanMask), ABI(FO4SharedDataCB, WaterCameraSubmersionM),
 			ABI(FO4SharedDataCB, WaterOpenSeaFetch), ABI(FO4SharedDataCB, WaterReserved1),
 			ABI(FO4SharedDataCB, WaterHydroOriginAndExtent), ABI(FO4SharedDataCB, WaterWeatherState),
+			ABI(FO4SharedDataCB, WaterRippleOriginAndInvSize),
 			ABI(FO4SharedDataCB, EnabledDynamicCubemaps), ABI(FO4SharedDataCB, EnabledWaterEffects),
 			ABI(FO4SharedDataCB, EnabledTerrainVariation), ABI(FO4SharedDataCB, EnabledSkylighting),
 			ABI(FO4SharedDataCB, EnabledScreenSpaceGI), ABI(FO4SharedDataCB, EnabledUnifiedWater),
@@ -988,6 +989,19 @@ namespace
 			!error.empty())
 			return "WaterHydroCS: " + error;
 
+		const ABIField rippleFields[]{
+			ABI_AS(WaterRippleCBData, simParams, "SimParams"),
+			ABI_AS(WaterRippleCBData, originAndShift, "OriginAndShift"),
+			ABI_AS(WaterRippleCBData, hydroOriginAndFlow, "HydroOriginAndFlow"),
+			ABI_AS(WaterRippleCBData, controlParams, "ControlParams"),
+			ABI_AS(WaterRippleCBData, emitterPosRadius, "EmitterPosRadius"),
+			ABI_AS(WaterRippleCBData, emitterVelMisc, "EmitterVelMisc")
+		};
+		if (auto error = CheckPassBuffer(a_root / "FO4/WaterEffects/WaterRipplesCS.hlsl", a_root, "cs_5_0", "CS_RippleStep",
+				{}, "RippleParams", 0, sizeof(WaterRippleCBData), rippleFields);
+			!error.empty())
+			return "WaterRipplesCS: " + error;
+
 		std::string error;
 		const auto waterPs = Reflect(a_root, "Water.hlsl",
 			{ { "FO4CS_SUBSTRATE", "1" }, { "BSWATER_PIXEL_SHADER", "1" }, { "PSHADER", "1" },
@@ -1006,7 +1020,8 @@ namespace
 			BindPoint(waterPs.Get(), "WaterCnoidalLut") != cs::render::kWaterFoamSlot.first + 2u ||
 			BindPoint(waterPs.Get(), "WaterHydroMap") != cs::render::kWaterHydroSlot.first ||
 			BindPoint(waterPs.Get(), "WaterFlowMap") != cs::render::kWaterHydroSlot.first + 1u ||
-			BindPoint(waterPs.Get(), "WaterHydroInput") != cs::render::kWaterHydroSlot.first + 2u) {
+			BindPoint(waterPs.Get(), "WaterHydroInput") != cs::render::kWaterHydroSlot.first + 2u ||
+			BindPoint(waterPs.Get(), "WaterInteractionMap") != cs::render::kWaterRipplesSlot.first) {
 			return "Water PS: water texture slot ABI mismatch";
 		}
 

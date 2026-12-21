@@ -176,8 +176,12 @@ namespace cs::render
 		//   z = riverFlowScale [0.78..1.65] (watershed discharge & storm-runoff velocity multiplier on WaterFlowMap)
 		//   w = rainImpact [0..1] (active raindrop crater agitation & spray micro-roughness)
 		DirectX::XMFLOAT4 WaterWeatherState{ 0.32f, 0.25f, 1.0f, 0.0f };
+		// R1: World-space 512x512 interactive wading ripple grid anchor (snapped to integer texels):
+		// xy = SW world origin (FO4 units), z = invWorldSize (1 / (24 * 70)), w = ready (0/1).
+		DirectX::XMFLOAT4 WaterRippleOriginAndInvSize{ 0.0f, 0.0f, 0.0f, 0.0f };
 	};
-	static_assert(sizeof(FO4SharedDataCB) == 960);
+	static_assert(sizeof(FO4SharedDataCB) == 976);
+	static_assert(offsetof(FO4SharedDataCB, WaterRippleOriginAndInvSize) == 960);
 	static_assert(offsetof(FO4SharedDataCB, WaterNormalMipBias) == 896);
 	static_assert(offsetof(FO4SharedDataCB, ShaderFixesFlags) == 900);
 	static_assert(offsetof(FO4SharedDataCB, EnabledGrassCollision) == 904);

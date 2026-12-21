@@ -320,6 +320,7 @@ TextureCube<float3> CubeMapTex : register(t32);
 #		include "FO4/WaterEffects/WaterWaves.hlsli"
 #		include "FO4/WaterEffects/WaterFoam.hlsli"
 #		include "FO4/WaterEffects/WaterShoreline.hlsli"
+#		include "FO4/WaterEffects/WaterRipples.hlsli"
 #		if defined(FO4_ATMOSPHERE_FOG)
 // Bound by Atmosphere for kBsWater (kAtmosphereCloudSlot t99); holds premultiplied 3D volumetric clouds & lightning
 // with zero LOD buildings/trees/terrain cutouts.
@@ -1006,6 +1007,10 @@ float4 main(PS_INPUT input) : SV_Target0
 #	ifdef STENCIL_DISPLACEMENT
 float4 main(PS_INPUT input) : SV_Target0
 {
+#		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
+	if (WaterRipples::IsEnabled())
+		discard;
+#		endif
 	return float4(0.0, 0.0, 0.0, 0.0117648);
 }
 #	endif
@@ -1170,6 +1175,10 @@ float4 main(PS_INPUT input) : SV_Target0
 
 float4 main(PS_INPUT input) : SV_Target0
 {
+#		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE) && defined(WADING)
+	if (WaterRipples::IsEnabled())
+		discard;
+#		endif
 	float3 eyeDirection = normalize(input.eyeVector.xyz);
 	float fade = saturate((input.eyeVector.w - 8192.0) / (perMaterial[10].x - 8192.0));
 	float strength = normalStrength(1.0);
@@ -1313,6 +1322,10 @@ float3 evaluatePhysicalUnderwaterSurface(
 
 float4 main(PS_INPUT input) : SV_Target0
 {
+#		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE) && defined(WADING)
+	if (WaterRipples::IsEnabled())
+		discard;
+#		endif
 	float fade = saturate((input.eyeVector.w - 8192.0) / (perMaterial[10].x - 8192.0));
 	float3 eyeDirection = normalize(input.eyeVector.xyz);
 #		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
@@ -1360,8 +1373,19 @@ float4 main(PS_INPUT input) : SV_Target0
 				normal = normalize(float3(normal.xy - uwCnoidal.slopeXY * normal.z, normal.z));
 			}
 		}
+		[branch] if (WaterRipples::IsEnabled())
+		{
+			WaterRipples::InteractionSample uwRipple = WaterRipples::SampleInteraction(
+				LinearSampler, uwWavePosRel, PosAdjust.xy, uwHydro.a, uwInterior);
+			if (any(uwRipple.slopeXY != 0.0)) {
+				normal = normalize(float3(normal.xy - uwRipple.slopeXY * normal.z, normal.z));
+			}
+		}
 #			ifdef WADING
-		normal = displacedNormal(input.displacement.xy, normal);
+		else
+		{
+			normal = displacedNormal(input.displacement.xy, normal);
+		}
 #			endif
 	}
 	else
@@ -1373,6 +1397,19 @@ float4 main(PS_INPUT input) : SV_Target0
 		normal = normalize(blended);
 #			endif
 		normal = normalize(lerp(float3(0.0, 0.0, 1.0), normal, normalStrength(1.0)));
+		[branch] if (WaterRipples::IsEnabled())
+		{
+#			ifdef INTERIOR
+			bool uwRippleInterior = true;
+#			else
+			bool uwRippleInterior = false;
+#			endif
+			WaterRipples::InteractionSample uwRipple = WaterRipples::SampleInteraction(
+				LinearSampler, uwWavePosRel, PosAdjust.xy, uwHydro.a, uwRippleInterior);
+			if (any(uwRipple.slopeXY != 0.0)) {
+				normal = normalize(float3(normal.xy - uwRipple.slopeXY * normal.z, normal.z));
+			}
+		}
 	}
 
 	[branch] if (PhysicalWater::IsEnabled())
@@ -1496,6 +1533,10 @@ float4 toClip(float3 world)
 
 PS_OUTPUT_SSLR main(PS_INPUT input)
 {
+#		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE) && defined(WADING)
+	if (WaterRipples::IsEnabled())
+		discard;
+#		endif
 #		ifdef BSWATER_RAY_SURFACE
 	float3 eyeDirection = normalize(input.eyeVector.xyz);
 	float fade = saturate((input.eyeVector.w - 8192.0) / (perMaterial[10].x - 8192.0));
@@ -1603,8 +1644,19 @@ PS_OUTPUT_SSLR main(PS_INPUT input)
 					ssrNormal = normalize(float3(ssrNormal.xy - (ssrCnoidal.slopeXY * 0.45) * ssrNormal.z, ssrNormal.z));
 				}
 			}
+			[branch] if (WaterRipples::IsEnabled())
+			{
+				WaterRipples::InteractionSample ssrRipple = WaterRipples::SampleInteraction(
+					LinearSampler, ssrWavePosRel, PosAdjust.xy, ssrHydro.a, ssrInterior);
+				if (any(ssrRipple.slopeXY != 0.0)) {
+					ssrNormal = normalize(float3(ssrNormal.xy - (ssrRipple.slopeXY * 0.75) * ssrNormal.z, ssrNormal.z));
+				}
+			}
 #						ifdef WADING
-			ssrNormal = displacedNormal(input.displacement.xy, ssrNormal);
+			else
+			{
+				ssrNormal = displacedNormal(input.displacement.xy, ssrNormal);
+			}
 #						endif
 			float ssrShoreDamp = smoothstep(0.03, 0.22, ssrVertDepthM);
 			ssrNormal = normalize(lerp(float3(0.0, 0.0, 1.0), ssrNormal, 0.48 * ssrShoreDamp));
@@ -1736,6 +1788,10 @@ PS_OUTPUT_SSLR main(PS_INPUT input)
 
 float4 main(PS_INPUT input) : SV_Target0
 {
+#		if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE) && defined(WADING)
+	if (WaterRipples::IsEnabled())
+		discard;
+#		endif
 	float3 eyeDirection = normalize(input.eyeVector.xyz);
 	float fade = saturate((input.eyeVector.w - 8192.0) / (perMaterial[10].x - 8192.0));
 	float2 screenUv = input.screenPosition.xy * perGeometry[0].xy;
@@ -1781,6 +1837,7 @@ float4 main(PS_INPUT input) : SV_Target0
 	WaterShoreline::SurfEval surfCnoidal;
 	surfCnoidal.slopeXY = 0.0;
 	surfCnoidal.breakingFoam = 0.0;
+	float surfInteractiveWakeFoam = 0.0;
 	[branch] if (WaterWaves::IsEnabled() || WaterWaves::IsFlowEnabled())
 	{
 #			ifdef INTERIOR
@@ -1832,8 +1889,20 @@ float4 main(PS_INPUT input) : SV_Target0
 				normal = normalize(float3(normal.xy - surfCnoidal.slopeXY * normal.z, normal.z));
 			}
 		}
+		[branch] if (WaterRipples::IsEnabled())
+		{
+			WaterRipples::InteractionSample surfRipple = WaterRipples::SampleInteraction(
+				LinearSampler, surfWavePosRel, PosAdjust.xy, surfHydro.a, waveInterior);
+			if (any(surfRipple.slopeXY != 0.0)) {
+				normal = normalize(float3(normal.xy - surfRipple.slopeXY * normal.z, normal.z));
+			}
+			surfInteractiveWakeFoam = surfRipple.wakeFoam;
+		}
 #			ifdef WADING
-		normal = displacedNormal(input.displacement.xy, normal);
+		else
+		{
+			normal = displacedNormal(input.displacement.xy, normal);
+		}
 #			endif
 		float shoreEdgeDamp = saturate(localVertDepthM / 0.05);
 		normal = normalize(lerp(float3(0.0, 0.0, 1.0), normal, shoreEdgeDamp));
@@ -1847,6 +1916,20 @@ float4 main(PS_INPUT input) : SV_Target0
 		normal = normalize(blended);
 #			endif
 		normal = normalize(lerp(float3(0.0, 0.0, 1.0), normal, strength));
+		[branch] if (WaterRipples::IsEnabled())
+		{
+#			ifdef INTERIOR
+			bool rippleInterior = true;
+#			else
+			bool rippleInterior = false;
+#			endif
+			WaterRipples::InteractionSample surfRipple = WaterRipples::SampleInteraction(
+				LinearSampler, surfWavePosRel, PosAdjust.xy, surfHydro.a, rippleInterior);
+			if (any(surfRipple.slopeXY != 0.0)) {
+				normal = normalize(float3(normal.xy - surfRipple.slopeXY * normal.z, normal.z));
+			}
+			surfInteractiveWakeFoam = surfRipple.wakeFoam;
+		}
 	}
 	float3 surfNormalDdx = ddx(normal);
 	float3 surfNormalDdy = ddy(normal);
@@ -1985,13 +2068,13 @@ float4 main(PS_INPUT input) : SV_Target0
 
 		float3 directSpec = PhysicalWater::EvaluateDirectSpecular(wl, normal, V, roughness) * shoreContact;
 		float3 physColor;
-		[branch] if (WaterFoam::IsEnabled() || surfCnoidal.breakingFoam > 1e-3)
+		[branch] if (WaterFoam::IsEnabled() || surfCnoidal.breakingFoam > 1e-3 || surfInteractiveWakeFoam > 0.025)
 		{
 			WaterFoam::FoamEval surfFoam = WaterFoam::Evaluate(
 				sampler4, surfWavePosRel, PosAdjust.xy, surfWaveDdxRel, surfWaveDdyRel,
 				normal, cameraDistance * PhysicalWater::kUnitsToMeters,
 				perMaterial[10].w, perMaterial[6].w, waveDepthForShadeM, contactDepthM, obsGradWorld, obsProx, isInterior, false,
-				surfCnoidal.breakingFoam, surfHydro.a, surfHydro.r);
+				surfCnoidal.breakingFoam, surfHydro.a, surfHydro.r, surfInteractiveWakeFoam);
 			float troughSkyVis = PhysicalWater::ComputeWaveTroughSkyVis(waveHeightM, opt.oceanMask);
 			physColor = WaterFoam::CompositeFoam(
 				surfFoam, wl, waterBody, water, directSpec, surfaceFresnel, troughReflVis, troughSkyVis, V, shoreContact);

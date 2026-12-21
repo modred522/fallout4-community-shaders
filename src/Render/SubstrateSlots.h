@@ -146,6 +146,9 @@ namespace cs::render
 	// and view-independent TESObjectLAND signed water depth input (t115 WaterHydroInput, shared 1:1 by DS and PS).
 	inline constexpr SlotBlock kWaterHydroSlot{ SlotKind::kTexture, kSlotPixel | kSlotHull | kSlotDomain, true, 113,
 		{ "WaterHydroMap", "WaterFlowMap", "WaterHydroInput" } };
+	// R1: World-space 512x512 GPU 2D interactive wading ripple normal/height/wakeFoam field (t116 WaterInteractionMap).
+	inline constexpr SlotBlock kWaterRipplesSlot{ SlotKind::kTexture, kSlotPixel, true, 116,
+		{ "WaterInteractionMap" } };
 	// Post Processing: ISHDR's tonemap reads the adaptation, bloom, grading and creative LUTs; b8 is per draw.
 	inline constexpr SlotBlock kPostProcessTonemapSlot{ SlotKind::kTexture, kSlotPixel, true, 85,
 		{ "PostProcessAdaptation", "PostProcessBloom", "PostProcessLUT", "PostProcessCreativeLUT" } };
@@ -210,7 +213,7 @@ namespace cs::render
 		&kScreenSpaceReflectionsDeferredSlot, &kScreenSpaceReflectionsWaterSlot,
 		&kTerrainBlendingObjectDepthSlot, &kTerrainBlendingReplaySlot, &kVanillaPbrEnvmapTableSlot,
 		&kVanillaPbrAuthoredCubeSlot, &kVolumetricShadowsMapSlot, &kVolumetricShadowsLightsSlot,
-		&kWaterCausticsSlot, &kWaterWaveSlot, &kWaterSurfaceAssetsSlot, &kWaterFoamSlot, &kWaterHydroSlot, &kWaterCausticsSamplerSlot, &kPostProcessTonemapSlot, &kPostProcessLocalExposureSlot, &kPostProcessGlareSlot, &kAtmosphereSkySlot, &kAtmosphereFroxelSlot, &kAtmosphereCloudSlot, &kAtmosphereShaftsSlot, &kPostProcessConstantsSlot,
+		&kWaterCausticsSlot, &kWaterWaveSlot, &kWaterSurfaceAssetsSlot, &kWaterFoamSlot, &kWaterHydroSlot, &kWaterRipplesSlot, &kWaterCausticsSamplerSlot, &kPostProcessTonemapSlot, &kPostProcessLocalExposureSlot, &kPostProcessGlareSlot, &kAtmosphereSkySlot, &kAtmosphereFroxelSlot, &kAtmosphereCloudSlot, &kAtmosphereShaftsSlot, &kPostProcessConstantsSlot,
 		&kGBufferViewSlot, &kIblSHSlot, &kSsgiConsumerSlot,
 		&kSkylightingProbeSlot, &kSkylightingShadowVisibilitySlot, &kSkylightingCoverageSlot, &kTerrainShadowsHeightSlot, &kVanillaPbrEnvironmentSlot,
 		&kLlfTiledSlot, &kGrassCollisionFieldSlot, &kGrassCollisionConstantsSlot

@@ -18,6 +18,7 @@ namespace WaterFlags
 	static const uint kFlagShorelineWaves = 1u << 7;
 	static const uint kFlagCnoidalLutReady = 1u << 8;
 	static const uint kFlagHydroMapReady = 1u << 11;
+	static const uint kFlagInteractiveRipples = 1u << 12;
 	static const uint kFlagShorelineReady = kFlagShorelineWaves | kFlagCnoidalLutReady;
 
 	// Canonical FO4 metric conversion (1 m = 70 FO4 world units; matches WaterEffects.cpp & SharedData.cpp).

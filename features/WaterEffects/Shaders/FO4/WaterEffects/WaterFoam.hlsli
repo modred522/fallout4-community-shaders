@@ -125,7 +125,8 @@ namespace WaterFoam
 		bool a_isLod,
 		float a_cnoidalBreakingFoam = 0.0,
 		float a_openSeaFetch = -1.0,
-		float a_rawShoreDistM = 60.0)
+		float a_rawShoreDistM = 60.0,
+		float a_interactiveWakeFoam = 0.0)
 	{
 		FoamEval outFoam;
 		outFoam.surfaceMask = 0.0;
@@ -134,7 +135,8 @@ namespace WaterFoam
 		outFoam.foamNormal = a_waterNormal;
 		outFoam.foamRoughness = 0.25;
 
-		if (a_isInterior || !HasFoamTile() || (!IsEnabled() && a_cnoidalBreakingFoam <= 1e-3))
+		const bool hasWakeFoam = a_interactiveWakeFoam > 0.025;
+		if (!HasFoamTile() || (!hasWakeFoam && (a_isInterior || (!IsEnabled() && a_cnoidalBreakingFoam <= 1e-3))))
 			return outFoam;
 
 		const float rawMaxDepthM = a_maxDepthUnits * WaterWaves::kUnitsToMeters;
@@ -180,7 +182,7 @@ namespace WaterFoam
 		// --- Source 2: Restrained waterline lapping & emergent rock/pier contact foam ---
 		// Uses screen-space optical contact depth so emergent rocks, piers, and ship hulls (absent from LAND) spawn contact rims.
 		float contactFoamRaw = 0.0;
-		if (IsEnabled() && !a_isLod && a_contactDepthM < 0.72 && a_distM < 120.0) {
+		if (IsEnabled() && !a_isInterior && !a_isLod && a_contactDepthM < 0.72 && a_distM < 120.0) {
 			const float contactDistFade = 1.0 - smoothstep(65.0, 118.0, a_distM);
 			const float cleanWaterFactor = lerp(1.0, 0.30, saturate((a_siltAmount - 0.80) / 0.20) * (1.0 - oceanOpenMask));
 			const float shoreWaterGate = smoothstep(0.55, 2.20, maxDepthM) * cleanWaterFactor;
@@ -205,8 +207,8 @@ namespace WaterFoam
 			contactFoamRaw = saturate((shoreRim * 0.48 + obsRing * 0.85) * contactDistFade * shoreWaterGate * inlandAtten);
 		}
 
-		// --- Unified EasyWaterscape Foam Mask ---
-		const float surfCombined = max(a_cnoidalBreakingFoam, contactFoamRaw);
+		// --- Unified EasyWaterscape Foam Mask (+ Stage R1 delicate interactive wading bubble mist) ---
+		const float surfCombined = max(max(a_cnoidalBreakingFoam, contactFoamRaw), saturate(a_interactiveWakeFoam * 0.48));
 		const float fMask = saturate(openSeaFoamRaw + surfCombined);
 		// Skip foam lace & relief normal sampling in the sub-threshold decay tail.
 		if (fMask <= 0.025)

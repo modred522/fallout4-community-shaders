@@ -16,6 +16,7 @@
 //        transmission falloff (crisp in 0.15-3.0 m clear shallows, zero deep-ocean over-brightening or night glow).
 
 #include "FO4/FO4ShaderData.hlsli"
+#include "FO4/WaterEffects/WaterRipples.hlsli"
 #include "FO4/WaterEffects/WaterSharedResources.hlsli"
 
 namespace PhysicalCaustics
@@ -162,6 +163,14 @@ namespace PhysicalCaustics
 			// positive divergence (wave-trough stretching) acts as a diverging lens softening caustics.
 			const float focusDepthScale = smoothstep(0.10, 0.85, submersionM) * exp(-max(submersionM - 1.8, 0.0) * 0.18);
 			lensFocus = clamp(1.0 - divH * (0.55 * focusDepthScale), 0.55, 1.75);
+		}
+		// Stage R1 (FluidFlux MF_CausticsInteraction): couple live world-space wading ripple slopes & crests
+		// into riverbed refractive caustics so footsteps and V-wakes dance visibly across submerged rocks.
+		if (WaterRipples::IsEnabled()) {
+			const WaterRipples::InteractionSample ripple = WaterRipples::SampleInteraction(
+				SampColorSampler, surfaceHitXY, FrameBuffer::CameraPosAdjust.xy, openFetch, SharedData::InInterior != 0u);
+			liveSlope += ripple.slopeXY * 1.15;
+			lensFocus = clamp(lensFocus + ripple.heightM * 8.5, 0.55, 1.85);
 		}
 
 		// Snell wave-slope refraction offset in caustic UV space (~0.25 * depth * slope * 0.19 cycles/m) + gentle deep defocus.

@@ -195,6 +195,8 @@ namespace
 			{ "FO4/WaterEffects/WaterHydroCS.hlsl", "cs_5_0", { { "CS_HYDRO_NORMAL_PACK", "1" } }, {}, "main" },
 			{ "FO4/WaterEffects/WaterHydroCS.hlsl", "cs_5_0", { { "CS_HYDRO_FLOW_INIT", "1" } }, {}, "main" },
 			{ "FO4/WaterEffects/WaterHydroCS.hlsl", "cs_5_0", { { "CS_HYDRO_FLOW_SMOOTH", "1" } }, {}, "main" },
+			{ "FO4/WaterEffects/WaterRipplesCS.hlsl", "cs_5_0", {}, {}, "CS_RippleStep" },
+			{ "FO4/WaterEffects/WaterRipplesCS.hlsl", "cs_5_0", {}, {}, "CS_RippleResolve" },
 			{ "Water.hlsl", "vs_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "WATER", "1" }, { "WATER_EFFECTS", "1" }, { "VSHADER", "1" }, { "BSWATER_VERTEX_SHADER", "1" }, { "BSWATER_SUBPATCH_INSTANCING", "1" } }, { Toggle("STENCIL", "1"), Toggle("OG", "1") }, "main" },
 			{ "Water.hlsl", "hs_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "WATER", "1" }, { "WATER_EFFECTS", "1" }, { "HSHADER", "1" }, { "BSWATER_HULL_SHADER", "1" } }, { Toggle("STENCIL", "1"), Toggle("OG", "1"), { {}, { { "BSWATER_SUBPATCH_INSTANCING", "1" }, { "SUBPATCH_ID_OFFSET", "0" } }, { { "BSWATER_SUBPATCH_INSTANCING", "1" }, { "SUBPATCH_ID_OFFSET", "1" } } } }, "HS_Main" },
 			{ "Water.hlsl", "ds_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "WATER", "1" }, { "WATER_EFFECTS", "1" }, { "DSHADER", "1" }, { "BSWATER_DOMAIN_SHADER", "1" } }, { Toggle("STENCIL", "1"), Toggle("OG", "1") }, "DS_Main" },

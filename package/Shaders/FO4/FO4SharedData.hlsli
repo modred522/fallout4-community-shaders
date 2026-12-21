@@ -75,6 +75,8 @@ namespace FO4SharedData
 		float4 WaterHydroOriginAndExtent;
 		// W4A: x = oceanSeaState [0..1], y = riverWindChop [0..1], z = riverFlowScale [0.78..1.65], w = rainImpact [0..1].
 		float4 WaterWeatherState;
+		// R1: xy = SW world origin (FO4 units, integer-texel snapped), z = invWorldSize (1/(24*70)), w = ready (0/1).
+		float4 WaterRippleOriginAndInvSize;
 	};
 #if defined(FO4CS_SUBSTRATE) && (defined(TERRAIN_SHADOWS_FULLSCREEN_DEBUG) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG) || defined(SKYLIGHTING_FULLSCREEN_DEBUG))
 	Texture2D<float4> DebugTexture : register(t61);

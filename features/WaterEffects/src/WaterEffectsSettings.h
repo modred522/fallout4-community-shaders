@@ -17,6 +17,7 @@ namespace cs::features::water_effects
 	inline constexpr std::uint32_t kFlagShorelineWaves = 1u << 7;
 	inline constexpr std::uint32_t kFlagCnoidalLutReady = 1u << 8;
 	inline constexpr std::uint32_t kFlagHydroMapReady = 1u << 11;
+	inline constexpr std::uint32_t kFlagInteractiveRipples = 1u << 12;
 
 	struct Settings
 	{
@@ -28,6 +29,8 @@ namespace cs::features::water_effects
 		bool oceanDisplacement = true;
 		bool waterFoam = true;
 		bool shorelineWaves = true;
+		// Stage R1 (opt-in until user sign-off per Iron Rule #3): World-space 512x512 GPU 2D interactive wading ripples.
+		bool interactiveRipples = false;
 	};
 
 	inline constexpr settings::Schema kSchema{
@@ -37,6 +40,7 @@ namespace cs::features::water_effects
 			settings::Field{ "WaterFlow", "Automatic River Flow & Obstacle Deflection", &Settings::waterFlow }.Help("Adds automatic world-space river FlowMap (downstream channel flow with riverbank alignment) and real-time depth-gradient potential-flow deflection around bridge piers, rocks, and shorelines."),
 			settings::Field{ "OceanDisplacement", "3D Ocean Tessellation & Displacement", &Settings::oceanDisplacement }.Help("Enables D3D11 hardware tessellation (2x2 binary sub-patch LOD Hull/Domain shaders) with full-pass synchronized 3D FFT ocean wave displacement, self-depth Z-occlusion, and shoreline depth damping."),
 			settings::Field{ "WaterFoam", "Ocean Whitecaps & Contact Foam", &Settings::waterFoam }.Help("Adds persistent GPU-simulated whitecap foam driven by FFT wave-crest Jacobian compression, Lagrangian lace filaments, subsurface bubble mist, and shoreline/obstacle contact foam."),
-			settings::Field{ "ShorelineWaves", "3D Cnoidal Shoreline Breaking Waves", &Settings::shorelineWaves }.Help("Adds non-repetitive 3D Cnoidal surf waves along open-ocean shallow beaches driven by WaterHydroMap while suppressing vanilla 2D shoreline wave meshes.") }
+			settings::Field{ "ShorelineWaves", "3D Cnoidal Shoreline Breaking Waves", &Settings::shorelineWaves }.Help("Adds non-repetitive 3D Cnoidal surf waves along open-ocean shallow beaches driven by WaterHydroMap while suppressing vanilla 2D shoreline wave meshes."),
+			settings::Field{ "InteractiveRipples", "GPU Interactive Wading Ripples", &Settings::interactiveRipples }.Help("Replaces vanilla frustum-culled 8-bit ISWaterDisplacement patches with a world-space 512x512 60 Hz GPU 2D Verlet ripple simulator with downstream river advection, bow waves, Kelvin V-wakes, wake foam, and riverbed caustics coupling.") }
 	};
 }

@@ -21,4 +21,16 @@ namespace cs::features::water_effects
 		float texelMeters;
 		float pad0;
 	};
+
+	inline constexpr std::uint32_t kMaxRippleEmitters = 32u;
+
+	struct alignas(16) WaterRippleCBData
+	{
+		float simParams[4];                             // x = texelMeters (24/512), y = substepDt (1/60), z = waveBeta (0.65), w = waveDamping (0.990)
+		float originAndShift[4];                        // xy = ripple SW world origin (FO4 units), zw = integer texel scroll shift (step 0 only)
+		float hydroOriginAndFlow[4];                    // xy = hydro SW world origin (FO4 units), z = hydroInvExtent, w = hasHydro ? riverFlowScale : 0
+		float controlParams[4];                         // x = emitterCount, y = clearState (0/1), z = simTimeSec, w = foamDecayPerStep
+		float emitterPosRadius[kMaxRippleEmitters][4];  // xy = rel world pos (m), z = radius (m), w = submersionWeight [0..1]
+		float emitterVelMisc[kMaxRippleEmitters][4];    // xy = actor velocity (m/s), z = impulse/splash, w = stridePhase (rad)
+	};
 }
