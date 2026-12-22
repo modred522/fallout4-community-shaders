@@ -77,6 +77,11 @@ namespace FO4SharedData
 		float4 WaterWeatherState;
 		// R1: xy = SW world origin (FO4 units, integer-texel snapped), z = invWorldSize (1/(24*70)), w = ready (0/1).
 		float4 WaterRippleOriginAndInvSize;
+		// PhysicalShadows feature bitmask: bit 0 = screen-space sun shadow mask valid this frame (t48 bound).
+		uint EnabledPhysicalShadows;
+		uint PhysicalShadowsReserved0;
+		uint PhysicalShadowsReserved1;
+		uint PhysicalShadowsReserved2;
 	};
 #if defined(FO4CS_SUBSTRATE) && (defined(TERRAIN_SHADOWS_FULLSCREEN_DEBUG) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG) || defined(SKYLIGHTING_FULLSCREEN_DEBUG))
 	Texture2D<float4> DebugTexture : register(t61);

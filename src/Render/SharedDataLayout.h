@@ -179,8 +179,14 @@ namespace cs::render
 		// R1: World-space 512x512 interactive wading ripple grid anchor (snapped to integer texels):
 		// xy = SW world origin (FO4 units), z = invWorldSize (1 / (24 * 70)), w = ready (0/1).
 		DirectX::XMFLOAT4 WaterRippleOriginAndInvSize{ 0.0f, 0.0f, 0.0f, 0.0f };
+		// PhysicalShadows feature bitmask: bit 0 = screen-space sun shadow mask valid this frame (t48 bound).
+		std::uint32_t EnabledPhysicalShadows = 0;
+		std::uint32_t PhysicalShadowsReserved0 = 0;
+		std::uint32_t PhysicalShadowsReserved1 = 0;
+		std::uint32_t PhysicalShadowsReserved2 = 0;
 	};
-	static_assert(sizeof(FO4SharedDataCB) == 976);
+	static_assert(sizeof(FO4SharedDataCB) == 992);
+	static_assert(offsetof(FO4SharedDataCB, EnabledPhysicalShadows) == 976);
 	static_assert(offsetof(FO4SharedDataCB, WaterRippleOriginAndInvSize) == 960);
 	static_assert(offsetof(FO4SharedDataCB, WaterNormalMipBias) == 896);
 	static_assert(offsetof(FO4SharedDataCB, ShaderFixesFlags) == 900);

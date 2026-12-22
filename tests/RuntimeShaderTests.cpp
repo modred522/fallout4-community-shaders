@@ -137,6 +137,10 @@ namespace
 			// The shader's sample count is a scaled runtime value; compile its bounds.
 			{ "ScreenSpaceShadows/RaymarchCS.hlsl", "cs_5_0", { { "TERRAIN_BLENDING", "" } }, { { { { "SAMPLE_COUNT", "8" } }, { { "SAMPLE_COUNT", "480" } } } } },
 
+			{ "FO4/PhysicalShadows/PhysicalSunShadowCS.hlsl", "cs_5_0", { { "FO4CS_SUBSTRATE", "1" } } },
+			{ "FO4/PhysicalShadows/ShadowBilateralCS.hlsl", "cs_5_0", { { "FO4CS_SUBSTRATE", "1" } }, { { { { "BILATERAL_HORIZONTAL", "1" } }, { { "BILATERAL_VERTICAL", "1" } } } } },
+			{ "FO4/PhysicalShadows/DebugOverlayPS.hlsl", "ps_5_0", { { "FO4CS_SUBSTRATE", "1" } } },
+
 			{ "FO4/ScreenSpaceReflections/HiZBuildCS.hlsl", "cs_5_0", {}, {}, "CS_HiZBuild03" },
 			{ "FO4/ScreenSpaceReflections/HiZBuildCS.hlsl", "cs_5_0", {}, {}, "CS_HiZBuild46" },
 			{ "FO4/ScreenSpaceReflections/SceneColorPyramidCS.hlsl", "cs_5_0", {}, {}, "CS_ColorMip03" },

@@ -10,6 +10,7 @@
 #include "LightLimitFixSettings.h"
 #include "LightningGeometry.h"
 #include "PerformanceOverlaySettings.h"
+#include "PhysicalShadowsSettings.h"
 #include "PostProcessingSettings.h"
 #include "Render/TemporalRenderSettings.h"
 #include "RenderDocSettings.h"
@@ -74,6 +75,7 @@ namespace
 			std::pair{ "WetnessEffects", MakeSchemaView(wetness::kSchema) },
 			std::pair{ "ScreenSpaceReflections", MakeSchemaView(ssr_settings::kSchema) },
 			std::pair{ "ScreenSpaceShadows", MakeSchemaView(sss_settings::kSchema) },
+			std::pair{ "PhysicalShadows", MakeSchemaView(physical_shadows::kSchema) },
 			std::pair{ "TerrainShadows", SchemaView{} },
 			std::pair{ "SkySync", MakeSchemaView(sky_sync::kSchema) },
 			std::pair{ "VolumetricShadows", SchemaView{} },

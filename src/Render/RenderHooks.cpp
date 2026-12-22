@@ -53,6 +53,7 @@ namespace cs::engine
 		bool EnsurePrecipitationOcclusionInstalled();
 		bool EnsureImagespaceInstalled();
 		bool EnsurePreInterfaceInstalled();
+		bool EnsureSunShadowAccumulateInstalled();
 		bool EnsureSunShadowRenderInstalled();
 		bool EnsureWaterUpdateInstalled();
 		bool EnsureCommandBufferRouteInstalled();
@@ -108,6 +109,9 @@ namespace cs::engine
 		BasicHookPoint<DirectionalShadowLightCallback> g_postDirectionalShadowLightRender{
 			"PostDirectionalShadowLightRender", {}, [] { return EnsureShadowLightRenderInstalled(ShadowLightKind::kDirectional); }, false
 		};
+		SunShadowAccumulateFilter g_sunShadowAccumulateFilter = nullptr;
+		SunShadowMaskFilter g_sunShadowMaskFilter = nullptr;
+		SunShadowPostRenderHook g_sunShadowPostRender = nullptr;
 		HookPoint g_postResetState{ "PostResetState", {}, EnsureResetStateInstalled };
 		struct PrepassHold
 		{
@@ -147,6 +151,7 @@ namespace cs::engine
 		bool g_imagespaceInstalled = false;
 		bool g_preInterfaceInstalled = false;
 		bool g_sunShadowRenderInstalled = false;
+		bool g_sunShadowAccumulateInstalled = false;
 		bool g_frustumShadowRenderInstalled = false;
 		bool g_parabolicShadowRenderInstalled = false;
 		bool g_waterUpdateInstalled = false;
@@ -499,16 +504,45 @@ namespace cs::engine
 			return scene ? scene->directionalShadowLight : nullptr;
 		}
 
+		// Binary-verified across OG 1.10.163 (0x28ca7d0), NG 1.10.984 (0x20f32f0), AE 1.11.240 (0x2250400).
+		// Culls & accumulates shadowMapData[0..shadowMapCount-1] into each cascade's BSShaderAccumulator.
+		constexpr REL::VariantID kSunShadowAccumulateGeometry{ 1390075, 2319338 };
+
+		struct SunShadowAccumulate_Hook
+		{
+			static void thunk(RE::BSShadowDirectionalLight* a_this, RE::BSCullingProcess* a_cullingProcess)
+			{
+				if (a_this && a_this == GetSunShadowLight() && g_sunShadowAccumulateFilter) {
+					const std::uint32_t originalCount = a_this->shadowMapCount;
+					const std::uint32_t effectiveCount = g_sunShadowAccumulateFilter(*a_this);
+					if (effectiveCount > 0u && effectiveCount < originalCount) {
+						const util::ScopedValue scopedCount{ a_this->shadowMapCount, effectiveCount };
+						func(a_this, a_cullingProcess);
+						return;
+					}
+				}
+				func(a_this, a_cullingProcess);
+			}
+			static inline REL::Relocation<void(RE::BSShadowDirectionalLight*, RE::BSCullingProcess*)> func;
+		};
+
 		// The sun's Render(7) is the only directional render in DeferredLightsImpl.
 		struct SunShadowRender_Hook
 		{
 			static void thunk(RE::BSShadowDirectionalLight* a_this, std::uint32_t a_mask)
 			{
 				Dispatch(g_preShadowLightRender[static_cast<std::size_t>(ShadowLightKind::kDirectional)], "Directional shadow light pre");
-				func(a_this, a_mask);
 				constexpr std::uint32_t kMainSunMask = 7;
-				if (a_mask == kMainSunMask && g_insideDeferredLightsImpl && a_this == GetSunShadowLight())
+				const bool isMainSun = (a_mask == kMainSunMask && g_insideDeferredLightsImpl && a_this && a_this == GetSunShadowLight());
+				std::uint32_t effectiveMask = a_mask;
+				if (isMainSun && g_sunShadowMaskFilter)
+					effectiveMask = g_sunShadowMaskFilter(*a_this, a_mask);
+				func(a_this, effectiveMask);
+				if (isMainSun) {
+					if (g_sunShadowPostRender)
+						g_sunShadowPostRender(*a_this, effectiveMask);
 					Dispatch(g_postSunShadowRender, "Post sun shadow render");
+				}
 				if (a_this) {
 					RE::BSShadowDirectionalLight& light = *a_this;
 					auto mask = a_mask;
@@ -753,6 +787,12 @@ namespace cs::engine
 			}
 			L->info("Hook installed on {}::Render (vtable slot {})", a_name, kShadowRenderVtableSlot);
 			return true;
+		}
+
+		bool EnsureSunShadowAccumulateInstalled()
+		{
+			return EnsureDetourInstalled<SunShadowAccumulate_Hook>(
+				g_sunShadowAccumulateInstalled, kSunShadowAccumulateGeometry, "BSShadowDirectionalLight::AccumulateGeometry");
 		}
 
 		bool EnsureSunShadowRenderInstalled()
@@ -1072,6 +1112,21 @@ namespace cs::engine
 
 	CS_DEFINE_HOOK(LocalShadowLightCallback, RegisterPostLocalShadowLightRender, g_postLocalShadowLightRender)
 	CS_DEFINE_HOOK(DirectionalShadowLightCallback, RegisterPostDirectionalShadowLightRender, g_postDirectionalShadowLightRender)
+
+	bool SetSunShadowCascadeHooks(
+		SunShadowAccumulateFilter a_preAccumulate,
+		SunShadowMaskFilter a_preFilter,
+		SunShadowPostRenderHook a_postRender) noexcept
+	{
+		if (!EnsureSunShadowRenderInstalled())
+			return false;
+		if (a_preAccumulate && !EnsureSunShadowAccumulateInstalled())
+			return false;
+		g_sunShadowAccumulateFilter = a_preAccumulate;
+		g_sunShadowMaskFilter = a_preFilter;
+		g_sunShadowPostRender = a_postRender;
+		return true;
+	}
 
 #undef CS_DEFINE_RENDER_HOOK
 #undef CS_DEFINE_HOOK

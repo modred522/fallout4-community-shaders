@@ -429,6 +429,18 @@ namespace cs::render
 			CS_LOG_EVERY_MS(L, 2000, spdlog::level::err, "Shared mip bias constant-buffer map failed.");
 	}
 
+	void SetPhysicalShadowsFlags(ID3D11DeviceContext* a_context, std::uint32_t a_flags) noexcept
+	{
+		auto& state = GetSubstrateState();
+		if (state.fo4.EnabledPhysicalShadows == a_flags)
+			return;
+		state.fo4.EnabledPhysicalShadows = a_flags;
+		if (!a_context || !IsSharedDataReady())
+			return;
+		if (FAILED(engine::WriteDiscard(a_context, state.buffers[kFO4SharedDataSlot - kFrameDataSlot].get(), state.fo4)))
+			CS_LOG_EVERY_MS(L, 2000, spdlog::level::err, "PhysicalShadows shared flags constant-buffer map failed.");
+	}
+
 	ID3D11SamplerState* GetLinearClampSampler() noexcept
 	{
 		return GetSubstrateState().linearClamp.get();

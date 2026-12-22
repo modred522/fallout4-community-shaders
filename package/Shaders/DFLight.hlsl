@@ -15,6 +15,12 @@
 #include "FO4/HairSpecularConsumer.hlsli"
 #include "FO4/ShaderFixes.hlsli"
 #include "FO4/SoftSunShadow.hlsli"
+#if defined(FO4_SUN_SHADOWED_FAMILY) && defined(PHYSICAL_SHADOWS)
+#	include "FO4/PhysicalShadowsConsumer.hlsli"
+#endif
+#if defined(PHYSICAL_SHADOWS)
+#	include "FO4/LocalShadowFiltering.hlsli"
+#endif
 #include "FO4/SphereMapNormal.hlsli"
 
 #include "FO4/LightLimitFixRaster.hlsli"
@@ -1526,35 +1532,77 @@ PS_OUTPUT main(PS_INPUT input)
 
 #			if defined(FILTER_POISSON)
 
-			float poissonSum = 0.0;
-			[loop] for (int p = 0; p < 8; ++p)
+#				if defined(PHYSICAL_SHADOWS)
+			[branch] if (FO4LocalShadows::IsActive())
 			{
-				float2 tap0 = (SHADOW_POISSON_KERNEL[p * 2] - 0.5) * poissonScale;
-				float2 tap1 = (SHADOW_POISSON_KERNEL[p * 2 + 1] - 0.5) * poissonScale;
-				float4 tapUV = float4(tap0, tap1) * 2.0 + shadowCoord.xzxz;
-				float partial = poissonSum + g_tSpotShadowAtlas.SampleCmpLevelZero(
-												 g_sSpotShadowCmp, float3(tapUV.xy, shadowCoord.w), shadowRef);
-				poissonSum = partial + g_tSpotShadowAtlas.SampleCmpLevelZero(
-										   g_sSpotShadowCmp, float3(tapUV.zw, shadowCoord.w), shadowRef);
+				shadowFactor = FO4LocalShadows::SampleVogelPCF(
+					g_tSpotShadowAtlas,
+					g_sSpotShadowCmp,
+					shadowCoord.xz,
+					shadowCoord.w,
+					shadowRef,
+					shadowRef,
+					ShadowSampleParam_row0.zw,
+					ShadowSampleParam_row0.zw * 2.6,
+					input.position.xy,
+					2.5);
 			}
-			shadowFactor = poissonSum * 0.0625;
+			else
+			{
+#				endif
+				float poissonSum = 0.0;
+				[loop] for (int p = 0; p < 8; ++p)
+				{
+					float2 tap0 = (SHADOW_POISSON_KERNEL[p * 2] - 0.5) * poissonScale;
+					float2 tap1 = (SHADOW_POISSON_KERNEL[p * 2 + 1] - 0.5) * poissonScale;
+					float4 tapUV = float4(tap0, tap1) * 2.0 + shadowCoord.xzxz;
+					float partial = poissonSum + g_tSpotShadowAtlas.SampleCmpLevelZero(
+													 g_sSpotShadowCmp, float3(tapUV.xy, shadowCoord.w), shadowRef);
+					poissonSum = partial + g_tSpotShadowAtlas.SampleCmpLevelZero(
+											   g_sSpotShadowCmp, float3(tapUV.zw, shadowCoord.w), shadowRef);
+				}
+				shadowFactor = poissonSum * 0.0625;
+#				if defined(PHYSICAL_SHADOWS)
+			}
+#				endif
 #			elif defined(FILTER_PCF9)
 
-	float pcfSum = 0.0;
-	for (int i = 0; i < 3; ++i) {
-		for (int j = 0; j < 3; ++j) {
+#				if defined(PHYSICAL_SHADOWS)
+	[branch] if (FO4LocalShadows::IsActive())
+	{
+		shadowFactor = FO4LocalShadows::SampleVogelPCF(
+			g_tSpotShadowAtlas,
+			g_sSpotShadowCmp,
+			shadowCoord.xz,
+			shadowCoord.w,
+			shadowRef,
+			shadowRef,
+			ShadowSampleParam_row0.zw,
+			ShadowSampleParam_row0.zw * 1.6,
+			input.position.xy,
+			2.5);
+	}
+	else
+	{
+#				endif
+		float pcfSum = 0.0;
+		for (int i = 0; i < 3; ++i) {
+			for (int j = 0; j < 3; ++j) {
 #				if defined(ATTENUATION_ONLY) || defined(FO4_DEFERRED_PCF9_OMNI_IGNORE_ROUGHNESS) || defined(FO4_DEFERRED_PROJECTED_IGNORE_PAIR) || defined(FO4_DEFERRED_PCF9_OMNI_BASE) || defined(FO4_DEFERRED_PCF9_OMNI_GOBO_BASE) || defined(FO4_DEFERRED_PCF9_POINTSPOT_BASE) || defined(FO4_DEFERRED_PCF9_POINTSPOT_GOBO_BASE) || defined(FO4_DEFERRED_PCF9_OMNI_SPEC_IGNORE) || defined(FO4_DEFERRED_PCF9_POINTSPOT_SPEC_IGNORE) || defined(FO4_DEFERRED_PCF9_POINTSPOT_SPEC_GOBO_IGNORE) || defined(FO4_DEFERRED_HALFOMNI_PCF9_SPEC_IGNORE) || defined(FO4_DEFERRED_PCF9_OMNI_SPEC_BASE) || defined(FO4_DEFERRED_PCF9_OMNI_SPEC_GOBO_BASE) || defined(FO4_DEFERRED_PCF9_POINTSPOT_SPEC_BASE) || defined(FO4_DEFERRED_HALFOMNI_PCF1_SPEC_GOBO_BASE) || defined(FO4_DEFERRED_HALFOMNI_PCF9_SPEC_BASE) || defined(FO4_DEFERRED_HALFOMNI_PCF9_SPEC_GOBO_BASE) || defined(FO4_DEFERRED_PCF9_POINTSPOT_SPEC_GOBO_BASE)
-			float tapI = (float)i - 1.0;
-			float tapJ = (float)j - 1.0;
-			float2 tapOffset = float2(tapI, tapJ) * ShadowSampleParam_row0.zw;
+				float tapI = (float)i - 1.0;
+				float tapJ = (float)j - 1.0;
+				float2 tapOffset = float2(tapI, tapJ) * ShadowSampleParam_row0.zw;
 #				else
 			float2 tapOffset = float2(i - 1, j - 1) * ShadowSampleParam_row0.zw;
 #				endif
-			pcfSum += g_tSpotShadowAtlas.SampleCmpLevelZero(
-				g_sSpotShadowCmp, float3(tapOffset + shadowCoord.xz, shadowCoord.w), shadowRef);
+				pcfSum += g_tSpotShadowAtlas.SampleCmpLevelZero(
+					g_sSpotShadowCmp, float3(tapOffset + shadowCoord.xz, shadowCoord.w), shadowRef);
+			}
 		}
+		shadowFactor = pcfSum / 9.0;
+#				if defined(PHYSICAL_SHADOWS)
 	}
-	shadowFactor = pcfSum / 9.0;
+#				endif
 #			elif defined(FILTER_PCF1)
 	shadowFactor = g_tSpotShadowAtlas.SampleCmpLevelZero(
 		g_sSpotShadowCmp, shadowCoord.xzw, shadowRef);
@@ -2471,19 +2519,45 @@ float2 goboUV = float2(omniUV.x,
 #	if defined(SUBSURFACE_SCATTERING)
 		albedoSample.xyz = Skin::LobeAlbedo(matSample.w, albedoSample.xyz);
 #	endif
-		float slice = SplitDistances_row0.y;
+#	if defined(PHYSICAL_SHADOWS)
+		float shadow;
+		[branch] if (FO4PhysicalShadows::IsActive())
+		{
+			shadow = FO4PhysicalShadows::ApplySunShadow(input.position.xy, posView, ShadowFadeParam_row0.x);
+		}
+		else
+		{
+			float slice = SplitDistances_row0.y;
 
-		float shadow = ComputeCascadeShadow(posView, slice);
+			shadow = ComputeCascadeShadow(posView, slice);
 
-		float distNorm = saturate(dot(posView, posView) / ShadowFadeParam_row0.x);
-		float dist2 = distNorm * distNorm;
-		float dist4 = dist2 * dist2;
-		float fadeFactor = 1.0 - dist4 * dist4;
-		shadow = fadeFactor * (shadow - 1.0) + 1.0;
+			float distNorm = saturate(dot(posView, posView) / ShadowFadeParam_row0.x);
+			float dist2 = distNorm * distNorm;
+			float dist4 = dist2 * dist2;
+			float fadeFactor = 1.0 - dist4 * dist4;
+			shadow = fadeFactor * (shadow - 1.0) + 1.0;
+		}
+#	else
+	float slice = SplitDistances_row0.y;
+
+	float shadow = ComputeCascadeShadow(posView, slice);
+
+	float distNorm = saturate(dot(posView, posView) / ShadowFadeParam_row0.x);
+	float dist2 = distNorm * distNorm;
+	float dist4 = dist2 * dist2;
+	float fadeFactor = 1.0 - dist4 * dist4;
+	shadow = fadeFactor * (shadow - 1.0) + 1.0;
+#	endif
 
 		FO4_SOFT_SHADOW_MAP_CAP(softShadow, shadow);
 #	if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
-		shadow *= FO4DirectionalScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz));
+#		if defined(FO4_SUN_SHADOWED_FAMILY) && defined(PHYSICAL_SHADOWS)
+		shadow *= FO4PhysicalShadows::CoordinateContactShadow(
+			FO4DirectionalScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz)),
+			input.position.xy);
+#		else
+	shadow *= FO4DirectionalScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz));
+#		endif
 		float transmissionContactShadow = FO4BackTransmissionScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz));
 #	endif
 #	if defined(DIRECTIONAL) && defined(EXTENDED_MATERIALS)
@@ -3207,114 +3281,131 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 		bool isMaterial1 = (abs(matSample.w * 255.0 - 1.0) < 0.25);
 #	endif
 
+#	if defined(PHYSICAL_SHADOWS)
+		float shadow = 1.0;
+		[branch] if (FO4PhysicalShadows::IsActive())
+		{
+			shadow = FO4PhysicalShadows::ApplySunShadow(input.position.xy, posView, ShadowFadeParam_row0.x);
+		}
+		else
+		{
+#	endif
 #	ifdef FO4_DS2_TIGHT_NOBLEND
-		float shadow;
-		if (linearizedDepth < SplitDistances.w) {
+#		ifndef PHYSICAL_SHADOWS
+			float shadow;
+#		endif
+			if (linearizedDepth < SplitDistances.w) {
 #	endif
 
 #	ifdef FO4_DS2_EARLY_SPLIT_GATE
-			float shadow;
-#		if !defined(OG)
-			// OG lets the compiler shape the split gate because native code has no branch hint.
-			[branch]
+#		ifndef PHYSICAL_SHADOWS
+				float shadow;
 #		endif
-				if (linearizedDepth < SplitDistances.w)
-			{
+#		if !defined(OG)
+				// OG lets the compiler shape the split gate because native code has no branch hint.
+				[branch]
+#		endif
+					if (linearizedDepth < SplitDistances.w)
+				{
 #	endif
-				bool cascade0Active = (linearizedDepth < FadeDistances.y);
-				bool beforeCascade1 = (linearizedDepth < FadeDistances.x);
+					bool cascade0Active = (linearizedDepth < FadeDistances.y);
+					bool beforeCascade1 = (linearizedDepth < FadeDistances.x);
 #	ifndef FO4_DS2_REASSOC_ORDER
-				bool cascade1Active = (FadeDistances.x < linearizedDepth);
-				bool beyondCascade0 = (FadeDistances.y < linearizedDepth);
+					bool cascade1Active = (FadeDistances.x < linearizedDepth);
+					bool beyondCascade0 = (FadeDistances.y < linearizedDepth);
 #	endif
 
-				float cascade0Shadow = 1.0;
-				if (cascade0Active) {
-					cascade0Shadow = ComputeCascadeShadow(
-						posView, ShadowMapProj_row0, ShadowMapProj_row1, ShadowMapProj_row2,
-						0.0
+					float cascade0Shadow = 1.0;
+					if (cascade0Active) {
+						cascade0Shadow = ComputeCascadeShadow(
+							posView, ShadowMapProj_row0, ShadowMapProj_row1, ShadowMapProj_row2,
+							0.0
 #	ifdef FO4_DS2_USES_WORLD_SCALE
-						,
-						ShadowWorldScale_row0
+							,
+							ShadowWorldScale_row0
 #	endif
 #	ifdef FILTER_POISSON
-						,
-						0.275
+							,
+							0.275
 #	endif
-					);
-				}
+						);
+					}
 
 #	ifdef FO4_DS2_REASSOC_ORDER
-				bool cascade1Active = (FadeDistances.x < linearizedDepth);
-				bool beyondCascade0 = (FadeDistances.y < linearizedDepth);
+					bool cascade1Active = (FadeDistances.x < linearizedDepth);
+					bool beyondCascade0 = (FadeDistances.y < linearizedDepth);
 #	endif
 
-				float cascade1Shadow = 1.0;
-				if (cascade1Active) {
-					cascade1Shadow = ComputeCascadeShadow(
-						posView, ShadowMapProj_row3, ShadowMapProj_row4, ShadowMapProj_row5,
-						1.0
+					float cascade1Shadow = 1.0;
+					if (cascade1Active) {
+						cascade1Shadow = ComputeCascadeShadow(
+							posView, ShadowMapProj_row3, ShadowMapProj_row4, ShadowMapProj_row5,
+							1.0
 #	ifdef FO4_DS2_USES_WORLD_SCALE
-						,
-						ShadowWorldScale_row1
+							,
+							ShadowWorldScale_row1
 #	endif
 #	ifdef FILTER_POISSON
-						,
-						1.0
+							,
+							1.0
 #	endif
-					);
-				}
+						);
+					}
 
 #	ifdef BLENDSPLIT
 
-				float blendRange = FadeDistances.y - FadeDistances.x;
+					float blendRange = FadeDistances.y - FadeDistances.x;
 #		ifdef FO4_DS2_TIGHT_ORDER
-				float blendDistance = linearizedDepth - FadeDistances.x;
-				float blendRangeInv = 1.0 / blendRange;
-				float t = saturate(blendDistance * blendRangeInv);
+					float blendDistance = linearizedDepth - FadeDistances.x;
+					float blendRangeInv = 1.0 / blendRange;
+					float t = saturate(blendDistance * blendRangeInv);
 #		elif defined(FO4_DS2_TARGET_ORDER)
-			float blendDelta = linearizedDepth - FadeDistances.x;
-			float inverseBlendRange = 1.0 / blendRange;
+				float blendDelta = linearizedDepth - FadeDistances.x;
+				float inverseBlendRange = 1.0 / blendRange;
 #			ifdef FO4_DS2_EQUAL_IGNORE_BLEND
-			float t = saturate(blendDelta * inverseBlendRange);
+				float t = saturate(blendDelta * inverseBlendRange);
 #			else
-			float t = saturate(inverseBlendRange * blendDelta);
+				float t = saturate(inverseBlendRange * blendDelta);
 #			endif
 #		else
-			float t = saturate((linearizedDepth - FadeDistances.x) / blendRange);
+				float t = saturate((linearizedDepth - FadeDistances.x) / blendRange);
 #		endif
 #		ifdef FO4_DS2_REASSOC_ORDER
-				float blendSeed = mad(t, -2.0, 3.0);
-				t *= t;
-				float blendW = min(blendSeed * t, 1.0);
+					float blendSeed = mad(t, -2.0, 3.0);
+					t *= t;
+					float blendW = min(blendSeed * t, 1.0);
 #		else
-			float blendW = min(t * t * (3.0 - 2.0 * t), 1.0);
+				float blendW = min(t * t * (3.0 - 2.0 * t), 1.0);
 #		endif
-				float bandShadow = lerp(cascade0Shadow, cascade1Shadow, blendW);
+					float bandShadow = lerp(cascade0Shadow, cascade1Shadow, blendW);
 #	else
 
 	float bandShadow = 1.0;
 #	endif
 
 #	if defined(FO4_DS2_TIGHT_NOBLEND) || defined(FO4_DS2_EARLY_SPLIT_GATE)
-				shadow = beyondCascade0 ? cascade1Shadow : bandShadow;
+					shadow = beyondCascade0 ? cascade1Shadow : bandShadow;
 #	else
+#		ifdef PHYSICAL_SHADOWS
+	shadow = beyondCascade0 ? cascade1Shadow : bandShadow;
+#		else
 	float shadow = beyondCascade0 ? cascade1Shadow : bandShadow;
+#		endif
 #	endif
-				shadow = beforeCascade1 ? cascade0Shadow : shadow;
+					shadow = beforeCascade1 ? cascade0Shadow : shadow;
 
-				float distNorm = saturate(dot(posView, posView) / ShadowFadeParam_row0.x);
-				float dist2 = distNorm * distNorm;
-				float dist4 = dist2 * dist2;
-				float fadeFactor = 1.0 - dist4 * dist4;
-				shadow = fadeFactor * (shadow - 1.0) + 1.0;
+					float distNorm = saturate(dot(posView, posView) / ShadowFadeParam_row0.x);
+					float dist2 = distNorm * distNorm;
+					float dist4 = dist2 * dist2;
+					float fadeFactor = 1.0 - dist4 * dist4;
+					shadow = fadeFactor * (shadow - 1.0) + 1.0;
 
 #	if defined(FO4_DS2_TIGHT_NOBLEND) || defined(FO4_DS2_EARLY_SPLIT_GATE)
-			}
-			else
-			{
-				shadow = 1.0;
-			}
+				}
+				else
+				{
+					shadow = 1.0;
+				}
 #	else
 #		ifndef BLENDSPLIT
 
@@ -3322,6 +3413,9 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 		shadow = 1.0;
 	}
 #		endif
+#	endif
+#	if defined(PHYSICAL_SHADOWS)
+			}
 #	endif
 
 #	ifdef FO4_DS2_REASSOC_ORDER
@@ -3332,7 +3426,13 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 
 			FO4_SOFT_SHADOW_MAP_CAP(softShadow, shadow);
 #	if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
-			shadow *= FO4DirectionalScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz));
+#		if defined(FO4_SUN_SHADOWED_FAMILY) && defined(PHYSICAL_SHADOWS)
+			shadow *= FO4PhysicalShadows::CoordinateContactShadow(
+				FO4DirectionalScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz)),
+				input.position.xy);
+#		else
+		shadow *= FO4DirectionalScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz));
+#		endif
 			float transmissionContactShadow = FO4BackTransmissionScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz));
 #	endif
 #	if defined(DIRECTIONAL) && defined(EXTENDED_MATERIALS)
@@ -3699,7 +3799,7 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 #	else
 	FO4_SOFT_SUN_LOBES(output, shadow, softShadow, LightColor_row0.xyz, ambientTerm, backfaceWrap, albedoPremult, forwardBlend, albedoSample.xyz);
 #	endif
-		FO4_HAIR_OUTPUT(hair, output, shadow, input.position.xy, posView, LightVector.xyz, LightColor_row0.xyz, true);
+			FO4_HAIR_OUTPUT(hair, output, shadow, input.position.xy, posView, LightVector.xyz, LightColor_row0.xyz, true);
 #	if defined(SUBSURFACE_SCATTERING) && defined(SUBSURFACE_SCATTERING_FULLSCREEN_DEBUG)
 			Skin::DebugView(output.diffuse, output.specular, matSample.w, NdotL_raw, uint2(input.position.xy), albedoSample.xyz, float3(0, 1, 0));
 #	endif
@@ -4381,11 +4481,29 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 			bool isMaterial1 = (abs(matSample.w * 255.0 - 1.0) < 0.25);
 #	endif
 
-			float shadow = ComputeDirectionalShadow(posView, linearizedDepth);
+#	if defined(PHYSICAL_SHADOWS)
+			float shadow;
+			[branch] if (FO4PhysicalShadows::IsActive())
+			{
+				shadow = FO4PhysicalShadows::ApplySunShadow(input.position.xy, posView, ShadowFadeParam_row0.x);
+			}
+			else
+			{
+				shadow = ComputeDirectionalShadow(posView, linearizedDepth);
+			}
+#	else
+	float shadow = ComputeDirectionalShadow(posView, linearizedDepth);
+#	endif
 
 			FO4_SOFT_SHADOW_MAP_CAP(softShadow, shadow);
 #	if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
-			shadow *= FO4DirectionalScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz));
+#		if defined(FO4_SUN_SHADOWED_FAMILY) && defined(PHYSICAL_SHADOWS)
+			shadow *= FO4PhysicalShadows::CoordinateContactShadow(
+				FO4DirectionalScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz)),
+				input.position.xy);
+#		else
+		shadow *= FO4DirectionalScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz));
+#		endif
 			float transmissionContactShadow = FO4BackTransmissionScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz));
 #	endif
 #	if defined(DIRECTIONAL) && defined(EXTENDED_MATERIALS)
@@ -5428,19 +5546,40 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 #	elif defined(FILTER_PCF9)
 
 	float zRef = shadowZ + (isMaterial1 ? -slopeBias : -0.275);
-	float sum = 0.0;
-	[loop] for (int i = 0; i < 3; ++i)
+#		if defined(PHYSICAL_SHADOWS)
+	[branch] if (FO4LocalShadows::IsActive())
 	{
-		float offsetX = float(i) - 1.0;
-		[loop] for (int j = 0; j < 3; ++j)
-		{
-			float offsetY = float(j) - 1.0;
-			float2 tapUV = float2(offsetX, offsetY) * ShadowSampleParam_row0.zw + shadowUV;
-			sum += g_tCascadeShadowCmp.SampleCmpLevelZero(
-				g_sCascadeShadowCmp, float3(tapUV, slice), zRef);
-		}
+		shadow = FO4LocalShadows::SampleVogelPCF(
+			g_tCascadeShadowCmp,
+			g_sCascadeShadowCmp,
+			shadowUV,
+			slice,
+			shadowZ,
+			zRef,
+			ShadowSampleParam_row0.zw,
+			ShadowSampleParam_row0.zw * 1.5,
+			input.position.xy,
+			2.0);
 	}
-	shadow = sum * (1.0 / 9.0);
+	else
+	{
+#		endif
+		float sum = 0.0;
+		[loop] for (int i = 0; i < 3; ++i)
+		{
+			float offsetX = float(i) - 1.0;
+			[loop] for (int j = 0; j < 3; ++j)
+			{
+				float offsetY = float(j) - 1.0;
+				float2 tapUV = float2(offsetX, offsetY) * ShadowSampleParam_row0.zw + shadowUV;
+				sum += g_tCascadeShadowCmp.SampleCmpLevelZero(
+					g_sCascadeShadowCmp, float3(tapUV, slice), zRef);
+			}
+		}
+		shadow = sum * (1.0 / 9.0);
+#		if defined(PHYSICAL_SHADOWS)
+	}
+#		endif
 
 #	elif defined(FILTER_PCSS)
 
@@ -5507,18 +5646,39 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 	float rcpWorldRange = 1.0 / (cascadeScale.w - cascadeScale.z);
 	float zRef = shadowZ - poissonBias * rcpWorldRange;
 
-	float sum = 0.0;
-	[loop] for (int k = 0; k < 8; ++k)
+#		if defined(PHYSICAL_SHADOWS)
+	[branch] if (FO4LocalShadows::IsActive())
 	{
-		float2 tap0 = (SHADOW_POISSON_KERNEL[k * 2] - 0.5) * kernelScale;
-		float2 tap1 = (SHADOW_POISSON_KERNEL[k * 2 + 1] - 0.5) * kernelScale;
-		float4 tapUV = float4(tap0, tap1) * 2.0 + shadowUV.xyxy;
-		float partial = sum + g_tCascadeShadowCmp.SampleCmpLevelZero(
-								  g_sCascadeShadowCmp, float3(tapUV.xy, slice), zRef);
-		sum = partial + g_tCascadeShadowCmp.SampleCmpLevelZero(
-							g_sCascadeShadowCmp, float3(tapUV.zw, slice), zRef);
+		shadow = FO4LocalShadows::SampleVogelPCF(
+			g_tCascadeShadowCmp,
+			g_sCascadeShadowCmp,
+			shadowUV,
+			slice,
+			shadowZ,
+			zRef,
+			ShadowSampleParam_row0.zw,
+			ShadowSampleParam_row0.zw * 2.2,
+			input.position.xy,
+			2.0);
 	}
-	shadow = sum * 0.0625;
+	else
+	{
+#		endif
+		float sum = 0.0;
+		[loop] for (int k = 0; k < 8; ++k)
+		{
+			float2 tap0 = (SHADOW_POISSON_KERNEL[k * 2] - 0.5) * kernelScale;
+			float2 tap1 = (SHADOW_POISSON_KERNEL[k * 2 + 1] - 0.5) * kernelScale;
+			float4 tapUV = float4(tap0, tap1) * 2.0 + shadowUV.xyxy;
+			float partial = sum + g_tCascadeShadowCmp.SampleCmpLevelZero(
+									  g_sCascadeShadowCmp, float3(tapUV.xy, slice), zRef);
+			sum = partial + g_tCascadeShadowCmp.SampleCmpLevelZero(
+								g_sCascadeShadowCmp, float3(tapUV.zw, slice), zRef);
+		}
+		shadow = sum * 0.0625;
+#		if defined(PHYSICAL_SHADOWS)
+	}
+#		endif
 
 #	elif defined(FILTER_PCSSPOISSON)
 
@@ -5796,19 +5956,40 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 
 #	elif defined(FILTER_PCF9)
 
-	float sum = 0.0;
-	[loop] for (int i = 0; i < 3; ++i)
+#		if defined(PHYSICAL_SHADOWS)
+	[branch] if (FO4LocalShadows::IsActive())
 	{
-		float offsetX = float(i) - 1.0;
-		[loop] for (int j = 0; j < 3; ++j)
-		{
-			float offsetY = float(j) - 1.0;
-			float2 tapUV = float2(offsetX, offsetY) * ShadowSampleParam_row0.zw + shadowUV;
-			sum += g_tCascadeShadowCmp.SampleCmpLevelZero(
-				g_sCascadeShadowCmp, float3(tapUV, slice), shadowZ);
-		}
+		shadow = FO4LocalShadows::SampleVogelPCF(
+			g_tCascadeShadowCmp,
+			g_sCascadeShadowCmp,
+			shadowUV,
+			slice,
+			shadowZ,
+			shadowZ,
+			ShadowSampleParam_row0.zw,
+			ShadowSampleParam_row0.zw * 1.5,
+			input.position.xy,
+			2.0);
 	}
-	shadow = sum * (1.0 / 9.0);
+	else
+	{
+#		endif
+		float sum = 0.0;
+		[loop] for (int i = 0; i < 3; ++i)
+		{
+			float offsetX = float(i) - 1.0;
+			[loop] for (int j = 0; j < 3; ++j)
+			{
+				float offsetY = float(j) - 1.0;
+				float2 tapUV = float2(offsetX, offsetY) * ShadowSampleParam_row0.zw + shadowUV;
+				sum += g_tCascadeShadowCmp.SampleCmpLevelZero(
+					g_sCascadeShadowCmp, float3(tapUV, slice), shadowZ);
+			}
+		}
+		shadow = sum * (1.0 / 9.0);
+#		if defined(PHYSICAL_SHADOWS)
+	}
+#		endif
 
 #	elif defined(FILTER_POISSON)
 
@@ -5818,18 +5999,39 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 	float rcpWorldRange = 1.0 / (cascadeScale.w - cascadeScale.z);
 	float zRef = shadowZ - 0.275 * rcpWorldRange;
 
-	float sum = 0.0;
-	[loop] for (int k = 0; k < 8; ++k)
+#		if defined(PHYSICAL_SHADOWS)
+	[branch] if (FO4LocalShadows::IsActive())
 	{
-		float2 tap0 = (SHADOW_POISSON_KERNEL[k * 2] - 0.5) * kernelScale;
-		float2 tap1 = (SHADOW_POISSON_KERNEL[k * 2 + 1] - 0.5) * kernelScale;
-		float4 tapUV = float4(tap0, tap1) * 2.0 + shadowUV.xyxy;
-		float partial = sum + g_tCascadeShadowCmp.SampleCmpLevelZero(
-								  g_sCascadeShadowCmp, float3(tapUV.xy, slice), zRef);
-		sum = partial + g_tCascadeShadowCmp.SampleCmpLevelZero(
-							g_sCascadeShadowCmp, float3(tapUV.zw, slice), zRef);
+		shadow = FO4LocalShadows::SampleVogelPCF(
+			g_tCascadeShadowCmp,
+			g_sCascadeShadowCmp,
+			shadowUV,
+			slice,
+			shadowZ,
+			zRef,
+			ShadowSampleParam_row0.zw,
+			ShadowSampleParam_row0.zw * 2.2,
+			input.position.xy,
+			2.0);
 	}
-	shadow = sum * 0.0625;
+	else
+	{
+#		endif
+		float sum = 0.0;
+		[loop] for (int k = 0; k < 8; ++k)
+		{
+			float2 tap0 = (SHADOW_POISSON_KERNEL[k * 2] - 0.5) * kernelScale;
+			float2 tap1 = (SHADOW_POISSON_KERNEL[k * 2 + 1] - 0.5) * kernelScale;
+			float4 tapUV = float4(tap0, tap1) * 2.0 + shadowUV.xyxy;
+			float partial = sum + g_tCascadeShadowCmp.SampleCmpLevelZero(
+									  g_sCascadeShadowCmp, float3(tapUV.xy, slice), zRef);
+			sum = partial + g_tCascadeShadowCmp.SampleCmpLevelZero(
+								g_sCascadeShadowCmp, float3(tapUV.zw, slice), zRef);
+		}
+		shadow = sum * 0.0625;
+#		if defined(PHYSICAL_SHADOWS)
+	}
+#		endif
 #	else
 #		error "unreachable: the filter guard above admits exactly PCF1, PCF9 or POISSON"
 #	endif

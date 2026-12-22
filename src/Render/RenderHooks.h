@@ -96,6 +96,20 @@ namespace cs::engine
 	// After every directional Render (the main sun and focus shadows) with its mask; that light's map is still bound.
 	CS_DECLARE_HOOK(DirectionalShadowLightCallback, RegisterPostDirectionalShadowLightRender);
 
+	// Optional main-sun cascade caching hooks:
+	// - a_preAccumulate runs at entry to main sun BSShadowDirectionalLight::AccumulateGeometry
+	//   (after UpdateCamerasI). Returning a reduced cascade count (e.g. 2) temporarily narrows
+	//   shadowMapCount only during AccumulateGeometry so skipped cascades incur zero CPU culling
+	//   and leave zero undrained BSRenderPasses in shadowMapData[i].accumulator.
+	// - a_preFilter / a_postRender wrap main sun BSShadowDirectionalLight::Render(7) before PostSunShadowRender.
+	using SunShadowAccumulateFilter = std::uint32_t (*)(RE::BSShadowDirectionalLight&) noexcept;
+	using SunShadowMaskFilter = std::uint32_t (*)(RE::BSShadowDirectionalLight&, std::uint32_t) noexcept;
+	using SunShadowPostRenderHook = void (*)(RE::BSShadowDirectionalLight&, std::uint32_t) noexcept;
+	bool SetSunShadowCascadeHooks(
+		SunShadowAccumulateFilter a_preAccumulate,
+		SunShadowMaskFilter a_preFilter,
+		SunShadowPostRenderHook a_postRender) noexcept;
+
 	// Start of Render_UI, before the ImageSpace chain.
 	CS_DECLARE_RENDER_HOOK(RegisterPreImagespace);
 
