@@ -1895,6 +1895,8 @@ namespace cs::features
 					tr.velY = 0.0f;
 					tr.lastSubmersionM = submersionM;
 					tr.stridePhase = static_cast<float>(formId & 0xFFu) * (6.2831853f / 256.0f);
+					tr.splashStrideDistM = 0.0f;
+					tr.splashFootParity = formId & 1u;
 				} else if (dt > 1e-4f) {
 					const float dpx = pos.x - tr.lastX;
 					const float dpy = pos.y - tr.lastY;
@@ -1903,6 +1905,7 @@ namespace cs::features
 					if (moveM > 4.0f) {
 						tr.velX = 0.0f;
 						tr.velY = 0.0f;
+						tr.splashStrideDistM = 0.0f;
 					} else {
 						const float instVx = (dpx * kUnitsToMeters) / dt;
 						const float instVy = (dpy * kUnitsToMeters) / dt;
@@ -1910,7 +1913,6 @@ namespace cs::features
 						tr.velX += (instVx - tr.velX) * velAlpha;
 						tr.velY += (instVy - tr.velY) * velAlpha;
 						const float speedMps = std::hypot(tr.velX, tr.velY);
-						const float prevStride = tr.stridePhase;
 						tr.stridePhase = std::fmod(tr.stridePhase + speedMps * dt * 1.45f, 6.2831853f);
 
 						if (tr.lastSubmersionM <= 0.03f && submersionM > 0.05f && submersionM < actorHeightM + 0.25f) {
@@ -1922,25 +1924,29 @@ namespace cs::features
 						if (_settings.waterSplashes && hasWater && submersionM > 0.03f && submersionM < actorHeightM + 0.20f) {
 							if (splash > 0.15f) {
 								const float power = std::clamp(0.85f + splash * 0.75f, 0.85f, 1.60f);
-								PushActorSplashEvent(pos.x, pos.y, waterZ, tr.velX, tr.velY, power, formId ^ (frameNum * 2654435761u));
+								PushActorSplashEvent(pos.x, pos.y, waterZ, tr.velX, tr.velY, power, formId ^ (++_splashEventSeq * 2654435761u));
 								if (splash > 0.35f) {
-									PushActorSplashEvent(pos.x, pos.y, waterZ, -tr.velX * 0.25f, -tr.velY * 0.25f, power * 0.85f, (formId ^ (frameNum * 2654435761u)) + 0x9E3779B9u);
+									PushActorSplashEvent(pos.x + 4.0f, pos.y - 4.0f, waterZ, -tr.velX * 0.25f, -tr.velY * 0.25f, power * 0.85f, formId ^ (++_splashEventSeq * 2246822519u));
 								}
-							} else if (speedMps > 0.55f && submersionM < 1.35f) {
-								// Trigger crisp footstep splashes at realistic ~0.72 m wading stride cadence (3x ripple phase)
-								const int prevStep = static_cast<int>(std::floor(prevStride * 0.955f));
-								const int curStep = static_cast<int>(std::floor(tr.stridePhase * 0.955f));
-								if (prevStep != curStep) {
-									const float sideSign = (curStep & 1) ? 1.0f : -1.0f;
+								tr.splashStrideDistM = 0.0f;
+							} else if (speedMps > 0.45f && submersionM < 1.35f) {
+								// Monotonic physical distance accumulator: fires 1 clean alternating footstep every 0.72 m (zero wrap double-fire!)
+								tr.splashStrideDistM += moveM;
+								if (tr.splashStrideDistM >= 0.72f) {
+									tr.splashStrideDistM = std::fmod(tr.splashStrideDistM, 0.72f);
+									tr.splashFootParity ^= 1u;
+									const float sideSign = tr.splashFootParity ? 1.0f : -1.0f;
 									const float invSpd = 1.0f / std::max(speedMps, 1e-3f);
 									const float footLatUnits = (0.16f * sideSign) / kUnitsToMeters;
 									const float fx = pos.x - (tr.velY * invSpd) * footLatUnits;
 									const float fy = pos.y + (tr.velX * invSpd) * footLatUnits;
 									const float depthFade = 1.0f - std::clamp((submersionM - 0.90f) / 0.45f, 0.0f, 1.0f);
-									const float power = std::clamp((0.48f + (speedMps - 0.50f) * 0.32f) * depthFade, 0.45f, 1.25f);
-									PushActorSplashEvent(fx, fy, waterZ, tr.velX, tr.velY, power, formId ^ (frameNum * 2246822519u));
+									const float power = std::clamp((0.48f + (speedMps - 0.45f) * 0.32f) * depthFade, 0.45f, 1.25f);
+									PushActorSplashEvent(fx, fy, waterZ, tr.velX, tr.velY, power, formId ^ (++_splashEventSeq * 2246822519u));
 								}
 							}
+						} else {
+							tr.splashStrideDistM = 0.0f;
 						}
 					}
 					tr.lastX = pos.x;
@@ -2064,7 +2070,9 @@ namespace cs::features
 		float a_intensity,
 		std::uint32_t a_seed)
 	{
-		auto& ev = _splashEvents[_splashEventCursor % we::kMaxActorSplashEvents];
+		if (_pendingSplashEventCount >= we::kMaxActorSplashEvents)
+			return;
+		auto& ev = _pendingSplashEvents[_pendingSplashEventCount++];
 		ev.worldX = a_worldX;
 		ev.worldY = a_worldY;
 		ev.waterZ = a_waterZ;
@@ -2073,36 +2081,44 @@ namespace cs::features
 		ev.velY = a_velY;
 		ev.intensity = a_intensity;
 		ev.seed = a_seed;
-		++_splashEventCursor;
 	}
 
 	bool WaterEffects::CompileSplashShaders()
 	{
+		const cs::util::ShaderDefines clearDef{ { "FO4CS_SUBSTRATE", "1" }, { "WATER_SPLASH_CLEAR_CS", "1" } };
 		const cs::util::ShaderDefines surfDef{ { "FO4CS_SUBSTRATE", "1" }, { "WATER_SPLASH_SURFACE_CS", "1" } };
 		const cs::util::ShaderDefines actDef{ { "FO4CS_SUBSTRATE", "1" }, { "WATER_SPLASH_ACTOR_CS", "1" } };
+		const cs::util::ShaderDefines simDef{ { "FO4CS_SUBSTRATE", "1" }, { "WATER_SPLASH_SIM_CS", "1" } };
 		const cs::util::ShaderDefines argsDef{ { "FO4CS_SUBSTRATE", "1" }, { "WATER_SPLASH_ARGS_CS", "1" } };
 		const cs::util::ShaderDefines vsDef{ { "FO4CS_SUBSTRATE", "1" }, { "WATER_SPLASH_VS", "1" } };
 		const cs::util::ShaderDefines psDef{ { "FO4CS_SUBSTRATE", "1" }, { "WATER_SPLASH_PS", "1" } };
 
-		auto surfCS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kSplashesShaderPath, surfDef, "CS_BuildSurfaceSplashes");
-		auto actCS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kSplashesShaderPath, actDef, "CS_BuildActorSplashes");
+		auto clearCS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kSplashesShaderPath, clearDef, "CS_ClearSplashes");
+		auto surfCS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kSplashesShaderPath, surfDef, "CS_EmitSurfaceSplashes");
+		auto actCS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kSplashesShaderPath, actDef, "CS_EmitActorSplashes");
+		auto simCS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kSplashesShaderPath, simDef, "CS_SimulateSplashes");
 		auto argsCS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kSplashesShaderPath, argsDef, "CS_FinalizeSplashArgs");
 		auto vs = cs::util::CompileShaderAs<ID3D11VertexShader>(kSplashesShaderPath, vsDef, "VS_WaterSplash");
 		auto ps = cs::util::CompileShaderAs<ID3D11PixelShader>(kSplashesShaderPath, psDef, "PS_WaterSplash");
-		if (!surfCS || !actCS || !argsCS || !vs || !ps)
+		if (!clearCS || !surfCS || !actCS || !simCS || !argsCS || !vs || !ps)
 			return false;
 
-		cs::render::annotation::SetName(surfCS.get(), "WaterEffects/SplashSurface.CS");
-		cs::render::annotation::SetName(actCS.get(), "WaterEffects/SplashActor.CS");
+		cs::render::annotation::SetName(clearCS.get(), "WaterEffects/SplashClear.CS");
+		cs::render::annotation::SetName(surfCS.get(), "WaterEffects/SplashEmitSurface.CS");
+		cs::render::annotation::SetName(actCS.get(), "WaterEffects/SplashEmitActor.CS");
+		cs::render::annotation::SetName(simCS.get(), "WaterEffects/SplashSimulate.CS");
 		cs::render::annotation::SetName(argsCS.get(), "WaterEffects/SplashArgs.CS");
 		cs::render::annotation::SetName(vs.get(), "WaterEffects/WaterSplashes.VS");
 		cs::render::annotation::SetName(ps.get(), "WaterEffects/WaterSplashes.PS");
 
+		_splashClearCS = std::move(clearCS);
 		_splashSurfaceCS = std::move(surfCS);
 		_splashActorCS = std::move(actCS);
+		_splashSimulateCS = std::move(simCS);
 		_splashArgsCS = std::move(argsCS);
 		_splashVS = std::move(vs);
 		_splashPS = std::move(ps);
+		_splashPoolNeedsClear = true;
 		_splashShadersDirty.store(false, std::memory_order_release);
 		return true;
 	}
@@ -2173,7 +2189,52 @@ namespace cs::features
 		}
 		cs::render::annotation::SetName(_splashCB.get(), "WaterEffects/SplashParams.CB");
 
-		// Structured Append buffer for WaterSplashInstance (3 x float4 = 48 bytes)
+		// Persistent GPU particle pool (WaterSplashParticle: 4 x float4 = 64 bytes x 8192 = 512 KB)
+		constexpr UINT kParticleStride = 64u;
+		D3D11_BUFFER_DESC poolDesc{};
+		poolDesc.ByteWidth = kParticleStride * we::kMaxWaterSplashInstances;
+		poolDesc.Usage = D3D11_USAGE_DEFAULT;
+		poolDesc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+		poolDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+		poolDesc.StructureByteStride = kParticleStride;
+		if (FAILED(a_device->CreateBuffer(&poolDesc, nullptr, _splashPoolBuf.put()))) {
+			_splashInitFailed = true;
+			return false;
+		}
+		cs::render::annotation::SetName(_splashPoolBuf.get(), "WaterEffects/SplashParticlePool");
+
+		D3D11_UNORDERED_ACCESS_VIEW_DESC poolUav{};
+		poolUav.Format = DXGI_FORMAT_UNKNOWN;
+		poolUav.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+		poolUav.Buffer.FirstElement = 0u;
+		poolUav.Buffer.NumElements = we::kMaxWaterSplashInstances;
+		if (FAILED(a_device->CreateUnorderedAccessView(_splashPoolBuf.get(), &poolUav, _splashPoolUAV.put()))) {
+			_splashInitFailed = true;
+			return false;
+		}
+
+		// Atomic ring-buffer spawn cursor (4 bytes)
+		D3D11_BUFFER_DESC curDesc{};
+		curDesc.ByteWidth = 16u;
+		curDesc.Usage = D3D11_USAGE_DEFAULT;
+		curDesc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+		curDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+		if (FAILED(a_device->CreateBuffer(&curDesc, nullptr, _splashCursorBuf.put()))) {
+			_splashInitFailed = true;
+			return false;
+		}
+		D3D11_UNORDERED_ACCESS_VIEW_DESC curUav{};
+		curUav.Format = DXGI_FORMAT_R32_TYPELESS;
+		curUav.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+		curUav.Buffer.FirstElement = 0u;
+		curUav.Buffer.NumElements = 4u;
+		curUav.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+		if (FAILED(a_device->CreateUnorderedAccessView(_splashCursorBuf.get(), &curUav, _splashCursorUAV.put()))) {
+			_splashInitFailed = true;
+			return false;
+		}
+
+		// Per-frame compacted render instance buffer (WaterSplashInstance: 3 x float4 = 48 bytes)
 		constexpr UINT kInstanceStride = 48u;
 		D3D11_BUFFER_DESC instDesc{};
 		instDesc.ByteWidth = kInstanceStride * we::kMaxWaterSplashInstances;
@@ -2287,8 +2348,11 @@ namespace cs::features
 
 	void WaterEffects::OnPreImagespace()
 	{
-		if (!CanBind() || !_settings.waterSplashes)
+		if (!CanBind() || !_settings.waterSplashes) {
+			_splashWasEnabled = false;
+			_pendingSplashEventCount = 0u;
 			return;
+		}
 		if (cs::engine::GetSkyReflectionCubeCapture().has_value() || cs::engine::IsInWaterUpdate())
 			return;
 
@@ -2299,56 +2363,69 @@ namespace cs::features
 
 		const auto frameState = cs::render::GetFrameState();
 		const std::uint32_t frameNum = cs::engine::GetFrameCount();
-		if (frameState.HasReset(cs::render::kWorldAnchoredResets)) {
-			for (auto& ev : _splashEvents) {
-				ev.birthTimeSec = -100.0f;
-				ev.intensity = 0.0f;
-			}
-			_splashEventCursor = 0u;
-		}
+		const auto* tes = RE::TES::GetSingleton();
+		const bool isInterior = tes && tes->interiorCell != nullptr;
+		const std::uint64_t spaceId = isInterior ?
+		                                  (0x100000000ull | static_cast<std::uint64_t>(tes->interiorCell->GetFormID())) :
+		                                  ((tes && tes->worldSpace) ? static_cast<std::uint64_t>(tes->worldSpace->GetFormID()) : 0ull);
+
+		const bool needClear =
+			_splashPoolNeedsClear ||
+			!_splashWasEnabled ||
+			frameState.HasReset(cs::render::kWorldAnchoredResets) ||
+			(spaceId != _splashLastSpaceId);
+		_splashWasEnabled = true;
+		_splashLastSpaceId = spaceId;
+
+		const double prevSimTimeSec = _splashSimTimeSec;
+		float dt = 0.0f;
 		if (frameNum != _splashLastFrame) {
 			_splashLastFrame = frameNum;
 			const auto* timer = RE::BSTimer::GetSingleton();
-			const float dt = (timer && !frameState.paused && !frameState.worldFrozen) ? std::clamp(timer->delta, 0.0f, 0.1f) : 0.0f;
-			_splashSimTimeSec += static_cast<double>(dt);
+			dt = (timer && !frameState.paused && !frameState.worldFrozen) ? std::clamp(timer->delta, 0.0f, 0.1f) : 0.0f;
+			if (!needClear) {
+				_splashSimTimeSec += static_cast<double>(dt);
+			}
 		}
 
-		const auto* tes = RE::TES::GetSingleton();
-		const bool isInterior = tes && tes->interiorCell != nullptr;
+		if (needClear) {
+			_pendingSplashEventCount = 0u;
+			dt = 0.0f;
+		}
+
 		const bool hasHydro = !isInterior && _hydroReady.load(std::memory_order_acquire) &&
 		                      _hydroInput.srv && _hydroMap.srv && _hydroFlow[_hydroFlowIndex].srv;
 
+		const std::uint32_t newEventCount = (std::min)(_pendingSplashEventCount, we::kMaxActorSplashEvents);
 		const float simNow = static_cast<float>(_splashSimTimeSec);
-		std::array<ActorSplashEvent, we::kMaxActorSplashEvents> liveEvents{};
-		std::uint32_t liveEventCount = 0u;
-		for (const auto& ev : _splashEvents) {
-			const float age = simNow - ev.birthTimeSec;
-			if (ev.intensity > 0.05f && age >= 0.0f && age < 0.72f && liveEventCount < we::kMaxActorSplashEvents) {
-				liveEvents[liveEventCount++] = ev;
-			}
-		}
-		if (!hasHydro && liveEventCount == 0u)
-			return;
 
 		const auto camera = cs::engine::GetCapturedWorldCameraRecord();
-		if (!camera)
+		if (!camera) {
+			_pendingSplashEventCount = 0u;
 			return;
+		}
 
 		auto* mainRTV = cs::engine::GetRenderTargetRTV(RE::BSGraphics::RenderTargetID::kMain);
 		auto* mainTex = cs::engine::GetRenderTargetTexture(RE::BSGraphics::RenderTargetID::kMain);
 		auto* sceneDepth = cs::engine::GetSceneDepthSRV();
-		if (!mainRTV || !mainTex || !sceneDepth)
+		if (!mainRTV || !mainTex || !sceneDepth) {
+			_pendingSplashEventCount = 0u;
 			return;
+		}
 
 		D3D11_TEXTURE2D_DESC mainDesc{};
 		mainTex->GetDesc(&mainDesc);
-		if (mainDesc.Width == 0u || mainDesc.Height == 0u)
+		if (mainDesc.Width == 0u || mainDesc.Height == 0u) {
+			_pendingSplashEventCount = 0u;
 			return;
+		}
 		const auto render = cs::render::GetRenderResolution().render;
 		const UINT activeW = render.width > 0u ? (std::min)(render.width, mainDesc.Width) : mainDesc.Width;
 		const UINT activeH = render.height > 0u ? (std::min)(render.height, mainDesc.Height) : mainDesc.Height;
-		if (activeW == 0u || activeH == 0u)
+		if (activeW == 0u || activeH == 0u) {
+			_pendingSplashEventCount = 0u;
 			return;
+		}
 
 		const auto camOrigin = cs::engine::CameraWorldOrigin(*camera);
 		const float camM[3]{ camOrigin.x * kUnitsToMeters, camOrigin.y * kUnitsToMeters, camOrigin.z * kUnitsToMeters };
@@ -2358,8 +2435,10 @@ namespace cs::features
 			const int ctx = std::clamp(static_cast<int>(std::floor((camOrigin.x - _hydroOriginWorldX) / 4096.0f)), 0, 4);
 			const int cty = std::clamp(static_cast<int>(std::floor((camOrigin.y - _hydroOriginWorldY) / 4096.0f)), 0, 4);
 			const auto cIdx = static_cast<std::size_t>(cty * 5 + ctx);
-			if (_hydroCellValidWater[cIdx] && (camOrigin.z < _hydroCellWaterZ[cIdx] - 5.6f))
+			if (_hydroCellValidWater[cIdx] && (camOrigin.z < _hydroCellWaterZ[cIdx] - 5.6f)) {
+				_pendingSplashEventCount = 0u;
 				return;
+			}
 		}
 
 		auto* atmo = Atmosphere::GetSingleton();
@@ -2402,7 +2481,7 @@ namespace cs::features
 		cb.flagsAndCounts[2] = hasLocalLights ? 1.0f : 0.0f;
 		cb.flagsAndCounts[3] = static_cast<float>(we::kMaxWaterSplashInstances);
 		cb.assetAndEventMeta[0] = static_cast<float>(_splashAssetMask);
-		cb.assetAndEventMeta[1] = static_cast<float>(liveEventCount);
+		cb.assetAndEventMeta[1] = static_cast<float>(newEventCount);
 		cb.assetAndEventMeta[2] = std::max(_lastWaveWindSpeed, 0.0f);
 		float interiorWZ = -1.0e9f;
 		if (isInterior && tes->interiorCell) {
@@ -2423,21 +2502,26 @@ namespace cs::features
 			cb.playerPosAndMask[2] = 0.0f;
 			cb.playerPosAndMask[3] = 0.0f;
 		}
+		cb.simStepParams[0] = dt;
+		cb.simStepParams[1] = static_cast<float>(prevSimTimeSec);
+		cb.simStepParams[2] = static_cast<float>(we::kMaxWaterSplashInstances);
+		cb.simStepParams[3] = static_cast<float>(frameNum & 0x00FFFFFFu);
 
 		for (std::uint32_t i = 0u; i < 28u; ++i) {
 			const float zVal = (i < 25u && _hydroCellValidWater[i]) ? _hydroCellWaterZ[i] : -1.0e9f;
 			cb.cellWaterZ[i >> 2u][i & 3u] = zVal;
 		}
-		for (std::uint32_t i = 0u; i < liveEventCount; ++i) {
-			cb.actorEventPosBirth[i][0] = liveEvents[i].worldX;
-			cb.actorEventPosBirth[i][1] = liveEvents[i].worldY;
-			cb.actorEventPosBirth[i][2] = liveEvents[i].waterZ;
-			cb.actorEventPosBirth[i][3] = liveEvents[i].birthTimeSec;
-			cb.actorEventVelPower[i][0] = liveEvents[i].velX;
-			cb.actorEventVelPower[i][1] = liveEvents[i].velY;
-			cb.actorEventVelPower[i][2] = liveEvents[i].intensity;
-			cb.actorEventVelPower[i][3] = static_cast<float>(liveEvents[i].seed & 0x00FFFFFFu);
+		for (std::uint32_t i = 0u; i < newEventCount; ++i) {
+			cb.actorEventPosBirth[i][0] = _pendingSplashEvents[i].worldX;
+			cb.actorEventPosBirth[i][1] = _pendingSplashEvents[i].worldY;
+			cb.actorEventPosBirth[i][2] = _pendingSplashEvents[i].waterZ;
+			cb.actorEventPosBirth[i][3] = _pendingSplashEvents[i].birthTimeSec;
+			cb.actorEventVelPower[i][0] = _pendingSplashEvents[i].velX;
+			cb.actorEventVelPower[i][1] = _pendingSplashEvents[i].velY;
+			cb.actorEventVelPower[i][2] = _pendingSplashEvents[i].intensity;
+			cb.actorEventVelPower[i][3] = static_cast<float>(_pendingSplashEvents[i].seed & 0x00FFFFFFu);
 		}
+		_pendingSplashEventCount = 0u;
 
 		D3D11_MAPPED_SUBRESOURCE mapped{};
 		if (FAILED(context->Map(_splashCB.get(), 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped)))
@@ -2453,46 +2537,61 @@ namespace cs::features
 		ID3D11Buffer* spCb = _splashCB.get();
 		ID3D11SamplerState* linearClamp = cs::render::GetLinearClampSampler();
 		ID3D11SamplerState* linearWrap = _causticsSampler.get();
-		ID3D11UnorderedAccessView* nullUav = nullptr;
+		ID3D11UnorderedAccessView* nullUavs2[2]{ nullptr, nullptr };
 		ID3D11ShaderResourceView* nullSrvs[4]{};
 
 		cs::render::BindSharedData(context, cs::engine::ShaderStage::kCompute);
 		context->CSSetConstantBuffers(0u, 1u, &spCb);
-		ID3D11UnorderedAccessView* appendUav = _splashInstancesUAV.get();
-		bool counterInitialized = false;
 
-		if (hasHydro) {
-			const UINT zeroInit = 0u;
+		// Pass 0: Clear persistent GPU particle pool on init / reset / cell-space switch / shader reload
+		if (needClear) {
+			ID3D11UnorderedAccessView* clearUavs[2]{ _splashPoolUAV.get(), _splashCursorUAV.get() };
+			context->CSSetUnorderedAccessViews(0u, 2u, clearUavs, nullptr);
+			context->CSSetShader(_splashClearCS.get(), nullptr, 0u);
+			context->Dispatch((we::kMaxWaterSplashInstances + 63u) / 64u, 1u, 1u);
+			context->CSSetUnorderedAccessViews(0u, 2u, nullUavs2, nullptr);
+			_splashPoolNeedsClear = false;
+		}
+
+		// Pass 1a: Fixed-clock edge-triggered surface emitter (waterfalls, 3D obstacles, breaking coastal surf)
+		if (!needClear && hasHydro && dt > 1e-5f) {
 			ID3D11ShaderResourceView* surfSrvs[4]{
 				_hydroInput.srv.get(),
 				_hydroMap.srv.get(),
 				_hydroFlow[_hydroFlowIndex].srv.get(),
 				sceneDepth
 			};
+			ID3D11UnorderedAccessView* emitUavs[2]{ _splashPoolUAV.get(), _splashCursorUAV.get() };
 			context->CSSetShaderResources(0u, 4u, surfSrvs);
 			context->CSSetSamplers(0u, 1u, &linearClamp);
-			context->CSSetUnorderedAccessViews(0u, 1u, &appendUav, &zeroInit);
+			context->CSSetUnorderedAccessViews(0u, 2u, emitUavs, nullptr);
 			context->CSSetShader(_splashSurfaceCS.get(), nullptr, 0u);
 			context->Dispatch((kSplashGridDim + 7u) / 8u, (kSplashGridDim + 7u) / 8u, 1u);
-			context->CSSetUnorderedAccessViews(0u, 1u, &nullUav, nullptr);
+			context->CSSetUnorderedAccessViews(0u, 2u, nullUavs2, nullptr);
 			context->CSSetShaderResources(0u, 4u, nullSrvs);
-			counterInitialized = true;
 		}
 
-		if (liveEventCount > 0u) {
-			const UINT initVal = counterInitialized ? static_cast<UINT>(-1) : 0u;
-			context->CSSetUnorderedAccessViews(0u, 1u, &appendUav, &initVal);
+		// Pass 1b: One-shot actor splash emitter (only newly triggered footsteps/jump-ins from this frame!)
+		if (!needClear && newEventCount > 0u) {
+			ID3D11UnorderedAccessView* emitUavs[2]{ _splashPoolUAV.get(), _splashCursorUAV.get() };
+			context->CSSetUnorderedAccessViews(0u, 2u, emitUavs, nullptr);
 			context->CSSetShader(_splashActorCS.get(), nullptr, 0u);
-			const UINT totalThreads = liveEventCount * we::kParticlesPerActorEvent;
+			const UINT totalThreads = newEventCount * we::kParticlesPerActorEvent;
 			context->Dispatch((totalThreads + 63u) / 64u, 1u, 1u);
-			context->CSSetUnorderedAccessViews(0u, 1u, &nullUav, nullptr);
-			counterInitialized = true;
+			context->CSSetUnorderedAccessViews(0u, 2u, nullUavs2, nullptr);
 		}
 
-		if (!counterInitialized)
-			return;
+		// Pass 2: Simulate all alive particles (exact damped ballistics) & compact visible live instances
+		{
+			ID3D11UnorderedAccessView* simUavs[2]{ _splashPoolUAV.get(), _splashInstancesUAV.get() };
+			const UINT simInitCounts[2]{ static_cast<UINT>(-1), 0u };
+			context->CSSetUnorderedAccessViews(0u, 2u, simUavs, simInitCounts);
+			context->CSSetShader(_splashSimulateCS.get(), nullptr, 0u);
+			context->Dispatch((we::kMaxWaterSplashInstances + 63u) / 64u, 1u, 1u);
+			context->CSSetUnorderedAccessViews(0u, 2u, nullUavs2, nullptr);
+		}
 
-		// Build DrawInstancedIndirect arguments on GPU
+		// Pass 3: Build DrawInstancedIndirect arguments on GPU
 		context->CopyStructureCount(_splashCountBuf.get(), 0u, _splashInstancesUAV.get());
 		ID3D11ShaderResourceView* cntSrv = _splashCountSRV.get();
 		ID3D11UnorderedAccessView* argsUav = _splashIndirectUAV.get();
@@ -2500,7 +2599,7 @@ namespace cs::features
 		context->CSSetUnorderedAccessViews(0u, 1u, &argsUav, nullptr);
 		context->CSSetShader(_splashArgsCS.get(), nullptr, 0u);
 		context->Dispatch(1u, 1u, 1u);
-		context->CSSetUnorderedAccessViews(0u, 1u, &nullUav, nullptr);
+		context->CSSetUnorderedAccessViews(0u, 1u, nullUavs2, nullptr);
 		context->CSSetShaderResources(0u, 1u, nullSrvs);
 
 		// Render GPU-instanced 3D water splashes into kMain HDR buffer

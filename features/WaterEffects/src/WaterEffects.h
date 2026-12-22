@@ -287,6 +287,8 @@ namespace cs::features
 			float velY = 0.0f;
 			float lastSubmersionM = -1.0f;
 			float stridePhase = 0.0f;
+			float splashStrideDistM = 0.0f;
+			std::uint32_t splashFootParity = 0u;
 			std::uint32_t lastFrame = 0u;
 		};
 
@@ -313,13 +315,13 @@ namespace cs::features
 		winrt::com_ptr<ID3D11ComputeShader> _rippleStepCS;
 		winrt::com_ptr<ID3D11ComputeShader> _rippleResolveCS;
 
-		// Stage R5B: GPU-instanced 3D Water Splashes (UE 5.7 FluidFlux MF_Splash + NS_SimpleSplash).
+		// Stage R5B: Persistent-state GPU-simulated 3D Water Splashes (UE 5.7 FluidFlux Niagara pool model).
 		struct ActorSplashEvent
 		{
 			float worldX = 0.0f;
 			float worldY = 0.0f;
 			float waterZ = 0.0f;
-			float birthTimeSec = -100.0f;
+			float birthTimeSec = 0.0f;
 			float velX = 0.0f;
 			float velY = 0.0f;
 			float intensity = 0.0f;
@@ -331,12 +333,20 @@ namespace cs::features
 		std::atomic_bool _splashShadersDirty{ true };
 		bool _splashInitFailed = false;
 		bool _splashAssetsAttempted = false;
+		bool _splashPoolNeedsClear = true;
+		bool _splashWasEnabled = false;
 		std::uint32_t _splashAssetMask = 0u;
 		std::uint32_t _splashLastFrame = UINT32_MAX;
+		std::uint64_t _splashLastSpaceId = 0u;
 		double _splashSimTimeSec = 0.0;
-		std::array<ActorSplashEvent, water_effects::kMaxActorSplashEvents> _splashEvents{};
-		std::uint32_t _splashEventCursor = 0u;
+		std::uint32_t _splashEventSeq = 0u;
+		std::array<ActorSplashEvent, water_effects::kMaxActorSplashEvents> _pendingSplashEvents{};
+		std::uint32_t _pendingSplashEventCount = 0u;
 		winrt::com_ptr<ID3D11Buffer> _splashCB;
+		winrt::com_ptr<ID3D11Buffer> _splashPoolBuf;
+		winrt::com_ptr<ID3D11UnorderedAccessView> _splashPoolUAV;
+		winrt::com_ptr<ID3D11Buffer> _splashCursorBuf;
+		winrt::com_ptr<ID3D11UnorderedAccessView> _splashCursorUAV;
 		winrt::com_ptr<ID3D11Buffer> _splashInstancesBuf;
 		winrt::com_ptr<ID3D11ShaderResourceView> _splashInstancesSRV;
 		winrt::com_ptr<ID3D11UnorderedAccessView> _splashInstancesUAV;
@@ -350,8 +360,10 @@ namespace cs::features
 		winrt::com_ptr<ID3D11ShaderResourceView> _splashFoamSrv;
 		winrt::com_ptr<ID3D11ShaderResourceView> _splashFlipbookSrv;
 		winrt::com_ptr<ID3D11ShaderResourceView> _splashDropSrv;
+		winrt::com_ptr<ID3D11ComputeShader> _splashClearCS;
 		winrt::com_ptr<ID3D11ComputeShader> _splashSurfaceCS;
 		winrt::com_ptr<ID3D11ComputeShader> _splashActorCS;
+		winrt::com_ptr<ID3D11ComputeShader> _splashSimulateCS;
 		winrt::com_ptr<ID3D11ComputeShader> _splashArgsCS;
 		winrt::com_ptr<ID3D11VertexShader> _splashVS;
 		winrt::com_ptr<ID3D11PixelShader> _splashPS;

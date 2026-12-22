@@ -34,7 +34,7 @@ namespace cs::features::water_effects
 		float emitterVelMisc[kMaxRippleEmitters][4];    // xy = actor velocity (m/s), z = impulse/splash, w = stridePhase (rad)
 	};
 
-	inline constexpr std::uint32_t kMaxWaterSplashInstances = 16384u;
+	inline constexpr std::uint32_t kMaxWaterSplashInstances = 8192u;
 	inline constexpr std::uint32_t kMaxActorSplashEvents = 48u;
 	inline constexpr std::uint32_t kParticlesPerActorEvent = 24u;
 
@@ -48,6 +48,7 @@ namespace cs::features::water_effects
 		float flagsAndCounts[4];
 		float assetAndEventMeta[4];
 		float playerPosAndMask[4];
+		float simStepParams[4];
 		float cellWaterZ[7][4];
 		float actorEventPosBirth[kMaxActorSplashEvents][4];
 		float actorEventVelPower[kMaxActorSplashEvents][4];

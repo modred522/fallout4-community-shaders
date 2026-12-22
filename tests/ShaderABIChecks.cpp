@@ -1011,11 +1011,12 @@ namespace
 			ABI_AS(WaterSplashCBData, flagsAndCounts, "FlagsAndCounts"),
 			ABI_AS(WaterSplashCBData, assetAndEventMeta, "AssetAndEventMeta"),
 			ABI_AS(WaterSplashCBData, playerPosAndMask, "PlayerPosAndMask"),
+			ABI_AS(WaterSplashCBData, simStepParams, "SimStepParams"),
 			ABI_AS(WaterSplashCBData, cellWaterZ, "CellWaterZ"),
 			ABI_AS(WaterSplashCBData, actorEventPosBirth, "ActorEventPosBirth"),
 			ABI_AS(WaterSplashCBData, actorEventVelPower, "ActorEventVelPower")
 		};
-		if (auto error = CheckPassBuffer(a_root / "FO4/WaterEffects/WaterSplashes.hlsl", a_root, "cs_5_0", "CS_BuildSurfaceSplashes",
+		if (auto error = CheckPassBuffer(a_root / "FO4/WaterEffects/WaterSplashes.hlsl", a_root, "cs_5_0", "CS_EmitSurfaceSplashes",
 				{ { "FO4CS_SUBSTRATE", "1" }, { "WATER_SPLASH_SURFACE_CS", "1" } }, "WaterSplashCB", 0, sizeof(WaterSplashCBData), splashFields);
 			!error.empty())
 			return "WaterSplashes: " + error;
