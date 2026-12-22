@@ -36,6 +36,9 @@ HighPristineCrystals = 0.14
 AerosolAlbedo = 0.96
 AerosolAsymmetry = 0.70
 AerosolAngstrom = 1.25
+# Physical dry air uses Beer-Lambert exponential attenuation alone; clear the non-physical FNAM near-veil (FogMist).
+FogMist = 0.0
+FogMistNight = 0.0
 
 [templates.clear.atmosphere]
 Haze = 0.72
@@ -79,6 +82,8 @@ HighPristineCrystals = 0.10
 AerosolAlbedo = 0.93
 AerosolAsymmetry = 0.72
 AerosolAngstrom = 1.05
+FogMist = 0.0
+FogMistNight = 0.0
 
 [templates.fair.atmosphere]
 Haze = 0.88
@@ -122,6 +127,8 @@ HighOpticalDepth = 0.70
 AerosolAlbedo = 0.93
 AerosolAsymmetry = 0.75
 AerosolAngstrom = 0.85
+FogMist = 0.0
+FogMistNight = 0.0
 
 [templates.cloudy.atmosphere]
 Haze = 0.95
@@ -165,6 +172,8 @@ HighOpticalDepth = 0.75
 AerosolAlbedo = 0.94
 AerosolAsymmetry = 0.78
 AerosolAngstrom = 0.55
+FogMist = 0.0
+FogMistNight = 0.0
 
 [templates.very_cloudy.atmosphere]
 Haze = 1.05
@@ -206,6 +215,8 @@ HighCoverage = 0.0
 AerosolAlbedo = 0.96
 AerosolAsymmetry = 0.82
 AerosolAngstrom = 0.45
+FogMist = 0.0
+FogMistNight = 0.0
 
 [templates.bright_overcast.atmosphere]
 Haze = 1.15
@@ -250,6 +261,8 @@ HighCoverage = 0.0
 AerosolAlbedo = 0.93
 AerosolAsymmetry = 0.78
 AerosolAngstrom = 0.45
+FogMist = 0.0
+FogMistNight = 0.0
 
 [templates.overcast.atmosphere]
 Haze = 1.08
@@ -331,6 +344,8 @@ HighCoverage = 0.0
 AerosolAlbedo = 0.90
 AerosolAsymmetry = 0.80
 AerosolAngstrom = 0.35
+FogMist = 0.0
+FogMistNight = 0.0
 
 [templates.dark_overcast.atmosphere]
 Haze = 1.25
@@ -437,12 +452,44 @@ BloomIntensity = 0.009
 GlareStrength = 0.15
 
 # ---------------------------------------------------------------------------
-# keep_layers: radiation storms, dust, and authored skies
+# keep_layers: radiation storms, dust, and authored skies (standalone so they
+# keep their record-level FogMist / authored stock fog untouched)
 # ---------------------------------------------------------------------------
-[templates.keep_layers]
-inherit = "overcast"
-
 [templates.keep_layers.description]
+LowGenus = "stratocumulus"
+LowCoverage = 0.95
+LowForm = 0.3
+LowBase = 1.0
+LowThickness = 2.0
+LowDensity = 220.0
+MiddleGenus = "altocumulus"
 MiddleCoverage = 0.0
+MiddleOpticalDepth = 5.5
+HighGenus = "cirrus"
 HighCoverage = 0.0
 AuthoredSky = 1.0
+AerosolAlbedo = 0.93
+AerosolAsymmetry = 0.78
+AerosolAngstrom = 0.45
+
+[templates.keep_layers.atmosphere]
+Haze = 1.08
+FogDensity = 1.04
+CloudErosion = 0.98
+CloudWisps = 0.18
+CloudFloorVariation = 0.95
+CloudMacroVariation = 0.16
+CloudEvolution = 1.00
+CloudAltostratusTexture = 0
+CloudAmbient = 0.84
+CloudAmbientAO = 0.56
+CloudDeepTint = 0.12
+
+[templates.keep_layers.postprocessing]
+Temperature = 64.0
+Contrast = 1.03
+Saturation = 0.94
+Vibrance = 1.02
+ShadowsGain = [0.994, 0.998, 1.006]
+BloomIntensity = 0.0055
+GlareStrength = 0.10

@@ -20,6 +20,12 @@ LowCoverage = 0.05
 LowBase = 1.8
 LowThickness = 1.3
 HighCoverage = 0.28
+# NAC_ClearSky (w=15) carries raw FNAM pow=0.32 -> 0.25 veil; template clears FogMist and Visibility=1.25 yields crisp 0.24/km air.
+Visibility = 1.25
+VisibilityNight = 1.25
+
+[weathers."0x1D670E~Fallout4.esm".atmosphere]
+FogDensity = 0.76
 
 [weathers."0x02B52A~Fallout4.esm"] # NAC_Clear / CommonwealthClear
 inherit = "fair"
@@ -30,6 +36,9 @@ LowBase = 1.5
 LowThickness = 1.95
 MiddleCoverage = 0.06
 HighCoverage = 0.30
+
+[weathers."0x02B52A~Fallout4.esm".atmosphere]
+FogDensity = 0.88
 
 [weathers."0x1CC186~Fallout4.esm"] # NAC_Mist / CommonwealthMisty (shallow valley mist; shares atmosphere/postprocessing with Fallout4.toml)
 inherit = "fair"
@@ -63,6 +72,9 @@ LowDensity = 210.0
 MiddleGenus = "altostratus"
 MiddleCoverage = 0.40
 MiddleOpticalDepth = 5.5
+
+[weathers."0x1C8556~Fallout4.esm".atmosphere]
+FogDensity = 1.04
 
 [weathers."0x1C3473~Fallout4.esm"] # NAC_Fog / CommonwealthFoggy
 inherit = "fog"
@@ -344,6 +356,10 @@ LowThickness = 2.2
 LowDensity = 200.0
 MiddleCoverage = 0.18
 HighCoverage = 0.35
+# NAC custom dry cloudy/overcast records author short FNAM far=65k-150k (sigma 1.33-2.19/km -> 33-51% fog @300m & 3-5x sky haze);
+# explicit Visibility restores physical continental air clarity while preserving distinct cloudy/overcast atmospheric depth.
+Visibility = 1.05
+VisibilityNight = 1.00
 AerosolAlbedo = 0.93
 AerosolAsymmetry = 0.73
 AerosolAngstrom = 0.95
@@ -378,6 +394,8 @@ LowThickness = 2.5
 LowDensity = 220.0
 MiddleCoverage = 0.35
 HighCoverage = 0.35
+Visibility = 0.92
+VisibilityNight = 0.88
 
 [weathers."0x00B721~NAC.esp"] # NAC_VeryCloudy (Batch 1 flagship rolling stratocumulus)
 inherit = "very_cloudy"
@@ -388,6 +406,8 @@ LowBase = 1.25
 LowThickness = 2.4
 LowDensity = 175.0
 MiddleCoverage = 0.40
+Visibility = 0.85
+VisibilityNight = 0.80
 
 [weathers."0x040CAE~NAC.esp"] # NAC_HalfOvercast: dense mostly-overcast stratocumulus between VeryCloudy and Overcast
 inherit = "very_cloudy"
@@ -401,6 +421,8 @@ MiddleGenus = "altostratus"
 MiddleCoverage = 0.45
 MiddleOpticalDepth = 3.8
 HighCoverage = 0.10
+Visibility = 0.82
+VisibilityNight = 0.78
 
 [weathers."0x040CAE~NAC.esp".atmosphere]
 Haze = 1.06
@@ -436,6 +458,8 @@ MiddleOpticalDepth = 1.8
 HighGenus = "cirrostratus"
 HighCoverage = 0.35
 HighOpticalDepth = 0.9
+Visibility = 0.90
+VisibilityNight = 0.85
 
 [weathers."0x011A0E~NAC.esp".atmosphere]
 Haze = 1.06
@@ -472,6 +496,8 @@ LowDensity = 105.0
 MiddleGenus = "altostratus"
 MiddleCoverage = 0.28
 MiddleOpticalDepth = 2.0
+Visibility = 0.85
+VisibilityNight = 0.80
 
 [weathers."0x0081CD~NAC.esp"] # NAC_SunnyOvercast: brisk wind-swept luminous overcast with sun-pierced seams
 inherit = "bright_overcast"
@@ -484,6 +510,8 @@ LowDensity = 135.0
 MiddleGenus = "altostratus"
 MiddleCoverage = 0.38
 MiddleOpticalDepth = 2.6
+Visibility = 0.85
+VisibilityNight = 0.80
 
 [weathers."0x0081CD~NAC.esp".atmosphere]
 Haze = 1.12
@@ -585,6 +613,8 @@ inherit = "dark_overcast"
 LowBase = 0.85
 LowThickness = 2.5
 LowDensity = 350.0
+Visibility = 0.72
+VisibilityNight = 0.68
 
 [weathers."0x00DD24~NAC.esp"] # NAC_SunnyDarkOvercast: high-contrast sunbreaks piercing dark storm clouds
 inherit = "dark_overcast"
@@ -596,6 +626,8 @@ LowThickness = 2.5
 LowDensity = 320.0
 MiddleCoverage = 0.25
 MiddleOpticalDepth = 2.5
+Visibility = 0.78
+VisibilityNight = 0.72
 
 [weathers."0x00DD24~NAC.esp".atmosphere]
 Haze = 1.18

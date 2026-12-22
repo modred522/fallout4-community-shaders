@@ -14,6 +14,11 @@ LowBase = 1.8
 LowThickness = 1.3
 HighCoverage = 0.30
 
+# Fallout4.esm clearAir is 0.761/km day (0.92/km night), ~2x NAC's 0.392/km; scale FogDensity on dry vanilla weathers
+# so exponential extinction matches crisp continental visibility (~0.26-0.49/km) without altering sky-view Mie aerosol.
+[weathers."0x1D670E~Fallout4.esm".atmosphere]
+FogDensity = 0.34
+
 [weathers."0x02B52A~Fallout4.esm"] # CommonwealthClear (50.0% main Commonwealth weather)
 inherit = "fair"
 
@@ -23,6 +28,9 @@ LowBase = 1.5
 LowThickness = 1.95
 MiddleCoverage = 0.06
 HighCoverage = 0.30
+
+[weathers."0x02B52A~Fallout4.esm".atmosphere]
+FogDensity = 0.38
 
 [weathers."0x1CC186~Fallout4.esm"] # CommonwealthMisty (6% inland, 25% coastal, 40% marsh): shallow sunlit valley mist
 inherit = "fair"
@@ -80,6 +88,9 @@ MiddleGenus = "altostratus"
 MiddleCoverage = 0.40
 MiddleOpticalDepth = 5.5
 
+[weathers."0x1C8556~Fallout4.esm".atmosphere]
+FogDensity = 0.54
+
 [weathers."0x1C3473~Fallout4.esm"] # CommonwealthFoggy (6-15%)
 inherit = "fog"
 
@@ -97,6 +108,9 @@ inherit = "dark_overcast"
 LowBase = 0.85
 LowDensity = 340.0
 
+[weathers."0x1E5E60~Fallout4.esm".atmosphere]
+FogDensity = 0.62
+
 [weathers."0x2385FB~Fallout4.esm"] # CommonwealthDarkSkies2
 inherit = "dark_overcast"
 
@@ -104,12 +118,20 @@ inherit = "dark_overcast"
 LowBase = 0.80
 LowDensity = 370.0
 
-[weathers."0x226448~Fallout4.esm"] # CommonwealthDarkSkies3
+[weathers."0x2385FB~Fallout4.esm".atmosphere]
+FogDensity = 0.62
+
+[weathers."0x226448~Fallout4.esm"] # CommonwealthDarkSkies3 (vanilla FNAM far=14000 -> 11.3/km wall; clamp to pre-storm visibility)
 inherit = "dark_overcast"
 
 [weathers."0x226448~Fallout4.esm".description]
 LowBase = 0.85
 LowDensity = 350.0
+Visibility = 0.75
+VisibilityNight = 0.70
+
+[weathers."0x226448~Fallout4.esm".atmosphere]
+FogDensity = 0.62
 
 [weathers."0x1CA7E4~Fallout4.esm"] # CommonwealthRain (5-14%)
 inherit = "rain"
@@ -166,9 +188,34 @@ inherit = "keep_layers"
 inherit = "keep_layers"
 [weathers."0x12A18E~Fallout4.esm"] # CommonwealthSanctuaryClear
 inherit = "clear"
+
+[weathers."0x12A18E~Fallout4.esm".description]
+VisibilityNight = 1.0
+
+[weathers."0x12A18E~Fallout4.esm".atmosphere]
+FogDensity = 0.34
+
 [weathers."0x225922~Fallout4.esm"] # CommonwealthSanctuaryClearNoAttach
 inherit = "clear"
+
+[weathers."0x225922~Fallout4.esm".description]
+VisibilityNight = 1.0
+
+[weathers."0x225922~Fallout4.esm".atmosphere]
+FogDensity = 0.34
+
 [weathers."0x1A65E5~Fallout4.esm"] # ConcMuseumWeather
 inherit = "clear"
-[weathers."0x2486A5~Fallout4.esm"] # CommonwealthOvercast_VBFog
+
+[weathers."0x1A65E5~Fallout4.esm".description]
+VisibilityNight = 1.0
+
+[weathers."0x1A65E5~Fallout4.esm".atmosphere]
+FogDensity = 0.34
+
+[weathers."0x2486A5~Fallout4.esm"] # CommonwealthOvercast_VBFog (preserve quest vertibird fog veil)
 inherit = "overcast"
+
+[weathers."0x2486A5~Fallout4.esm".description]
+FogMist = 0.50
+FogMistNight = 0.50

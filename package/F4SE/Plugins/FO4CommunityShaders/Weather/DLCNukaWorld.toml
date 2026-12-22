@@ -25,7 +25,8 @@ AerosolAngstrom = 1.10
 
 [weathers."0x007E3B~DLCNukaWorld.esm".atmosphere]
 Haze = 0.84
-FogDensity = 0.80
+# DLCNukaWorld clearAir is 0.85/km; scale FogDensity to crisp arid valley visibility (~0.27/km) with zero near-veil.
+FogDensity = 0.32
 CloudErosion = 1.42
 CloudWisps = 0.32
 CloudFloorVariation = 0.35
@@ -66,7 +67,7 @@ AerosolAngstrom = 0.35
 
 [weathers."0x0367CA~DLCNukaWorld.esm".atmosphere]
 Haze = 1.38
-FogDensity = 1.08
+FogDensity = 0.52
 CloudErosion = 1.36
 CloudWisps = 0.26
 CloudFloorVariation = 0.40
