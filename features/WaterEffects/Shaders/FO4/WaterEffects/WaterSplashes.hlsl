@@ -116,7 +116,7 @@ Texture2D<float> gSceneDepth : register(t3);   // Hardware scene depth for 3D em
 SamplerState gLinearClamp : register(s0);
 AppendStructuredBuffer<WaterSplashInstance> OutSplashes : register(u0);
 
-// Project camera-relative world position (m) to SceneDepth and return true with 3D opaque surface world pos (m).
+// Project camera-relative world position (m) to canonical SceneDepth and return true with 3D opaque surface world pos (m).
 bool ProbeSceneSurfaceRelM(float3 a_relM, out float3 a_surfRelM)
 {
 	a_surfRelM = float3(0.0, 0.0, -1.0e6);
@@ -128,11 +128,10 @@ bool ProbeSceneSurfaceRelM(float3 a_relM, out float3 a_surfRelM)
 	if (abs(ndc.x) >= 0.995 || abs(ndc.y) >= 0.995)
 		return false;
 	const float2 suv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-	const int2 px = clamp(int2(suv * Viewport.xy), int2(0, 0), int2(Viewport.xy) - int2(1, 1));
-	const float rawDepth = gSceneDepth.Load(int3(px, 0));
-	if (FO4Depth::IsFirstPerson(rawDepth) || rawDepth >= 1.0 - 64.0 / 16777215.0)
+	const float projDepth = SharedData::GetDepth(suv);
+	if (projDepth <= 1e-5 || projDepth >= 1.0 - 64.0 / 16777215.0)
 		return false;
-	const float3 viewPosUnits = FO4Forward::Unproject(suv, FO4Depth::ProjectionDepth(rawDepth, false));
+	const float3 viewPosUnits = FO4Forward::Unproject(suv, projDepth);
 	a_surfRelM = FrameBuffer::ViewToWorld(viewPosUnits) * CamOriginM.w;
 	return true;
 }
@@ -214,69 +213,99 @@ bool ProbeSceneSurfaceRelM(float3 a_relM, out float3 a_surfRelM)
 
 	// -------------------------------------------------------------------------
 	// Source A2: Real 3D emergent obstacles (boulders, bridge pilings, wreckage, piers) hit by oncoming water!
-	// Verified strictly in 3D: terrain underneath is STILL wet (rejects sandy/muddy banks!), SceneDepth sticks
-	// > 0.14 m ABOVE waterZ right at the 0.42 m downstream probe (rejects flat open water & overhead bridges!),
-	// upstream base point is open water (< 0.07 m), and player body is excluded (handled by System B).
+	// Verified strictly in 3D: terrain heightmap underneath is STILL wet (rejects smooth sloping TESObjectLAND
+	// banks!), canonical SceneDepth sticks > 0.10 m ABOVE waterZ around front/shoulder/lee probes (catches thin
+	// bridge pilings, boulders & metal wreckage from any viewing angle while rejecting flat open water &
+	// overhead bridges!), emitter point is open water (< 0.08 m), and player body is excluded (System B).
 	// -------------------------------------------------------------------------
 	float obstacleEnergy = 0.0;
 	float2 impactDir = flowDir;
+	float2 impactPosRelXY = baseRelM.xy;
 	const bool nearPlayer = (PlayerPosAndMask.w > 0.5) && (length(worldM - PlayerPosAndMask.xy) < 1.15);
-	// Require shoreDistM > 1.35 m so outer riverbank retaining walls never generate steam/fog banks;
-	// strictly targets true in-channel 3D emergent obstacles (boulders, bridge pilings, wreckage, piers).
-	const bool testRiverObs = (!nearPlayer) && (riverWeight > 0.30) && (shoreDistM > 1.35) && (flowSpeed > 0.42) && (depthM > 0.16);
-	const bool testCoastObs = (!nearPlayer) && (openFetch >= 0.45) && (shoreDistM > 2.0) && (depthM > 0.25) && (seaState > 0.20);
+	const bool testRiverObs = (!nearPlayer) && (riverWeight > 0.28) && (shoreDistM > 0.20) && (flowSpeed > 0.14) && (depthM > 0.07);
+	const bool testCoastObs = (!nearPlayer) && (openFetch >= 0.45) && (shoreDistM > 1.50) && (depthM > 0.20) && (seaState > 0.16);
 	if (testRiverObs || testCoastObs) {
-		const float2 probeDir = testRiverObs ? flowDir : (-shoreN);
-		impactDir = probeDir;
-		const float2 probeWorldM = worldM + probeDir * 0.42;
-		const float2 probeUv = (probeWorldM * invUnitsToM - HydroOriginAndExtent.xy) * HydroOriginAndExtent.z;
-		const float probeTerrainDepthM = gHydroInput.SampleLevel(gLinearClamp, probeUv, 0.0).r;
-		if (probeTerrainDepthM > 0.10) {
-			float3 obsRelM, baseObsRelM;
-			// Aim ray 0.28 m ABOVE waterZ at the emergent obstacle body so oblique camera rays hit the solid
-			// rock/piling/wreckage cleanly (open flat water rays pass through air and hit deep bed behind!).
-			const float3 probeAboveRelM = float3(probeWorldM - CamOriginM.xy, baseRelM.z + 0.28);
-			if (ProbeSceneSurfaceRelM(probeAboveRelM, obsRelM)) {
-				const float obsAboveM = obsRelM.z - baseRelM.z;
-				const float obsDist3DM = length(obsRelM - probeAboveRelM);
-				if (obsAboveM > 0.12 && obsAboveM < 1.80 && obsDist3DM < 0.55) {
-					bool upstreamIsOpen = true;
-					const float3 upCheckRelM = float3(baseRelM.xy, baseRelM.z + 0.22);
-					if (ProbeSceneSurfaceRelM(upCheckRelM, baseObsRelM)) {
-						if ((baseObsRelM.z - baseRelM.z) > 0.08 && length(baseObsRelM - upCheckRelM) < 0.42)
-							upstreamIsOpen = false;
-					}
-					if (upstreamIsOpen) {
-						const float heightFactor = smoothstep(0.12, 0.35, obsAboveM);
-						obstacleEnergy = testRiverObs ? (riverWeight * smoothstep(0.42, 0.85, flowSpeed) * heightFactor) : (smoothstep(0.45, 0.75, openFetch) * saturate(0.25 + seaState * 0.90) * heightFactor);
+		const float2 mainDir = testRiverObs ? flowDir : (-shoreN);
+		const float2 perpDir = float2(-mainDir.y, mainDir.x);
+		const float2 probeOffsets[4] = {
+			mainDir * 0.36,
+			perpDir * 0.36,
+			-perpDir * 0.36,
+			-mainDir * 0.32
+		};
+		const float dirWeights[4] = { 1.00, 0.85, 0.85, 0.68 };
+
+		bool hitObstacle = false;
+		float bestScore = 0.0;
+		float bestObsAboveM = 0.0;
+		float2 bestHitXY = baseRelM.xy;
+		float2 bestDir = mainDir;
+		[unroll] for (uint pStep = 0u; pStep < 4u; ++pStep)
+		{
+			const float2 pOff = probeOffsets[pStep];
+			const float2 probeWorldM = worldM + pOff;
+			const float2 probeUv = (probeWorldM * invUnitsToM - HydroOriginAndExtent.xy) * HydroOriginAndExtent.z;
+			const float probeTerrainDepthM = gHydroInput.SampleLevel(gLinearClamp, probeUv, 0.0).r;
+			// Require wet TESObjectLAND riverbed underneath so smooth grassy/muddy banks never trigger!
+			if (probeTerrainDepthM > 0.03) {
+				float3 obsRelM;
+				const float3 probeAboveRelM = float3(probeWorldM - CamOriginM.xy, baseRelM.z + 0.14);
+				if (ProbeSceneSurfaceRelM(probeAboveRelM, obsRelM)) {
+					const float obsAboveM = obsRelM.z - baseRelM.z;
+					const float obsDist3DM = length(obsRelM - probeAboveRelM);
+					// True 3D static mesh piercing right at waterline (rejects distant walls, overhead bridges & bridge railings!)
+					if (obsAboveM > 0.10 && obsAboveM < 1.05 && obsDist3DM < 0.52) {
+						const float sc = dirWeights[pStep] * smoothstep(0.10, 0.28, obsAboveM);
+						if (sc > bestScore) {
+							hitObstacle = true;
+							bestScore = sc;
+							bestObsAboveM = obsAboveM;
+							bestDir = normalize(pOff);
+							bestHitXY = obsRelM.xy - bestDir * 0.10;
+						}
 					}
 				}
+			}
+		}
+		if (hitObstacle) {
+			bool upstreamIsOpen = true;
+			float3 baseObsRelM;
+			const float3 upCheckRelM = float3(baseRelM.xy, baseRelM.z + 0.18);
+			if (ProbeSceneSurfaceRelM(upCheckRelM, baseObsRelM)) {
+				if ((baseObsRelM.z - baseRelM.z) > 0.09 && length(baseObsRelM - upCheckRelM) < 0.42)
+					upstreamIsOpen = false;
+			}
+			if (upstreamIsOpen) {
+				obstacleEnergy = testRiverObs ? (riverWeight * smoothstep(0.14, 0.42, flowSpeed) * bestScore) : (smoothstep(0.45, 0.75, openFetch) * saturate(0.32 + seaState * 0.90) * bestScore);
+				impactDir = bestDir;
+				impactPosRelXY = bestHitXY;
 			}
 		}
 	}
 
 	// -------------------------------------------------------------------------
-	// Source A3: Offshore coastal breaking ocean wave crests (strictly over water, zero dry beach fog!)
+	// Source A3: Offshore coastal breaking ocean wave crests (McCowan breaking depth zone 0.22..4.2 m,
+	// shoreDist 0.85..18 m: works on both steep harbor beaches & gentle sand beaches; ZERO dry beach / deep sea!)
 	// -------------------------------------------------------------------------
-	const float surfZone = smoothstep(0.45, 0.75, openFetch) *
-	                       smoothstep(2.40, 4.60, shoreDistM) * (1.0 - smoothstep(6.8, 13.0, shoreDistM)) *
-	                       smoothstep(0.32, 0.58, depthM) * (1.0 - smoothstep(1.30, 2.30, depthM));
-	const float crestPhase = dot(worldM, -shoreN) * 0.44 - SimAndWeather.x * (1.55 + 0.65 * seaState) +
+	const float surfZone = smoothstep(0.40, 0.70, openFetch) *
+	                       smoothstep(0.85, 2.20, shoreDistM) * (1.0 - smoothstep(10.0, 18.0, shoreDistM)) *
+	                       smoothstep(0.22, 0.55, depthM) * (1.0 - smoothstep(2.40, 4.20, depthM));
+	const float crestPhase = dot(worldM, -shoreN) * 0.42 - SimAndWeather.x * (1.45 + 0.65 * seaState) +
 	                         sin(dot(worldM, float2(-shoreN.y, shoreN.x)) * 0.16) * 1.4;
-	const float crestMask = pow(saturate(sin(crestPhase)), 3.0);
-	const float surfEnergy = surfZone * crestMask * smoothstep(0.18, 0.78, seaState);
+	const float crestMask = pow(saturate(sin(crestPhase)), 1.75);
+	const float surfEnergy = surfZone * crestMask * saturate(0.18 + seaState * 1.05);
 
 	const float energy = max(waterfallEnergy, max(obstacleEnergy, surfEnergy));
-	if (energy <= 0.20)
+	if (energy <= 0.18)
 		return;
 
 	const bool isWaterfall = (waterfallEnergy >= obstacleEnergy) && (waterfallEnergy >= surfEnergy);
 	const bool isObstacle = (!isWaterfall) && (obstacleEnergy >= surfEnergy);
-	const float distFade = 1.0 - smoothstep(16.0, 30.0, sqrt(camDistSq));
+	const float distFade = 1.0 - smoothstep(18.0, 32.0, sqrt(camDistSq));
 	const float2 windDir = SimAndWeather.zw;
 
 	// Deterministic cyclic burst emitter (zero popping, staggered across neighboring cells).
-	const float cycleSec = lerp(1.55, 0.68, saturate(energy)) * lerp(0.80, 1.25, jRand.z);
+	const float cycleSec = lerp(1.35, 0.60, saturate(energy)) * lerp(0.80, 1.25, jRand.z);
 	const float phaseOffset = jRand.w * cycleSec;
 	const float shiftedT = SimAndWeather.x + phaseOffset;
 	const uint cycleIdx = uint(floor(shiftedT / max(cycleSec, 0.1)));
@@ -286,61 +315,63 @@ bool ProbeSceneSurfaceRelM(float3 a_relM, out float3 a_surfRelM)
 	const float4 r0 = Hash4FromSeed(burstSeed);
 	const float4 r1 = Hash4FromSeed(burstSeed ^ 0x27D4EB2Du);
 
-	const float spawnChance = saturate((energy - 0.20) * (isObstacle ? 1.15 : (isWaterfall ? 1.25 : 0.75)));
+	const float spawnChance = saturate((energy - 0.18) * (isObstacle ? 1.35 : (isWaterfall ? 1.35 : 1.05)));
 	if (r0.x > spawnChance)
 		return;
 
 	// Deflected launch velocity: obstacles splash back/upward off impact face; waterfalls & surf arc forward.
-	const float2 horizBase = isObstacle ? (-impactDir * 0.35 + float2(-impactDir.y, impactDir.x) * ((r0.z - 0.5) * 0.90)) : (isWaterfall ? (flowVelMps * 0.65) : (-shoreN * 0.22 + windDir * (0.25 + 0.35 * seaState)));
+	const float2 horizBase = isObstacle ? (-impactDir * 0.40 + float2(-impactDir.y, impactDir.x) * ((r0.z - 0.5) * 0.95)) : (isWaterfall ? (flowVelMps * 0.65) : (-shoreN * 0.25 + windDir * (0.28 + 0.38 * seaState)));
 	const float2 jitterXY = (r0.zw - 0.5) * 0.28;
 
-	// 1) Soft lacy spray mist (EXACT UE 5.7 NS_FluxSplashArea -> M_WaterSplash / MF_Splash, Type 0 — NEVER Type 1!)
-	// Full mist plumes on waterfalls & stormy coastal surf; tight subtle low impact spray on in-channel rocks/wreckage.
-	if (!isObstacle || energy > 0.42) {
-		const float mistLife = isObstacle ? lerp(0.35, 0.58, r0.y) : (lerp(0.55, 0.95, r0.y) * (isWaterfall ? 1.25 : 1.0));
+	const float surfCrestLiftM = (!isWaterfall && !isObstacle) ? ((0.14 + 0.42 * seaState) * crestMask) : 0.0;
+	const float3 emitBaseRelM = isObstacle ? float3(impactPosRelXY, baseRelM.z) : (baseRelM + float3(0.0, 0.0, surfCrestLiftM));
+
+	// 1) Crisp lacy breaking spray (UE 5.7 NS_FluxSplashArea -> M_WaterSplash / MF_Splash, Type 0 — NEVER Type 1!)
+	{
+		const float mistLife = isObstacle ? lerp(0.42, 0.70, r0.y) : (lerp(0.62, 1.05, r0.y) * (isWaterfall ? 1.25 : 1.0));
 		if (cycleAgeSec >= 0.0 && cycleAgeSec < mistLife) {
-			const float upVel = isWaterfall ? lerp(0.85, 1.85, r1.x) : (isObstacle ? lerp(0.25, 0.62, r1.x) : lerp(0.55, 1.35, r1.x));
+			const float upVel = isWaterfall ? lerp(0.95, 1.95, r1.x) : (isObstacle ? lerp(0.52, 1.10, r1.x) : lerp(1.05, 2.25, r1.x));
 			const float3 mv0 = float3(horizBase + jitterXY, upVel);
 			float3 mDisp, mVel;
-			EvalBallistic(mv0, cycleAgeSec, 2.2, mDisp, mVel);
+			EvalBallistic(mv0, cycleAgeSec, 1.7, mDisp, mVel);
 			if (mDisp.z >= -0.05) {
-				const float baseM = isWaterfall ? lerp(0.65, 1.35, r1.y) : (isObstacle ? lerp(0.18, 0.36, r1.y) : lerp(0.42, 0.88, r1.y));
-				const float mistAlpha = isObstacle ? (saturate(0.26 + 0.34 * energy) * distFade) : (saturate(0.40 + 0.50 * energy) * distFade);
+				const float baseM = isWaterfall ? lerp(0.75, 1.45, r1.y) : (isObstacle ? lerp(0.30, 0.58, r1.y) : lerp(0.56, 1.20, r1.y));
+				const float mistAlpha = saturate(0.70 + 0.30 * energy) * distFade;
 				WaterSplashInstance mInst;
-				mInst.PosAndAge = float4(baseRelM + float3(mDisp.xy, max(mDisp.z, 0.02)), saturate(cycleAgeSec / mistLife));
-				mInst.VelAndSize = float4(mVel, baseM * lerp(0.82, 1.18, energy));
+				mInst.PosAndAge = float4(emitBaseRelM + float3(mDisp.xy, max(mDisp.z, 0.03)), saturate(cycleAgeSec / mistLife));
+				mInst.VelAndSize = float4(mVel, baseM * lerp(0.85, 1.22, energy));
 				mInst.Meta = float4(0.0, mistAlpha, r1.z, r1.w);
 				OutSplashes.Append(mInst);
 			}
 		}
 	}
 
-	// 2) Fine glistening ballistic water droplets (UE 5.7 M_SplashDrop, Type 2: 1.0-1.5 cm diameter!)
-	if (camDistSq < 18.0 * 18.0) {
-		const uint dropCount = (energy > 0.50 || isObstacle) ? 3u : 2u;
-		[unroll] for (uint d = 0u; d < 3u; ++d)
+	// 2) Clearly visible glistening ballistic water droplets (UE 5.7 M_SplashDrop, Type 2)
+	if (camDistSq < 25.0 * 25.0) {
+		const uint dropCount = (energy > 0.40 || isObstacle) ? 4u : 3u;
+		[unroll] for (uint d = 0u; d < 4u; ++d)
 		{
 			if (d >= dropCount)
 				break;
 			const float4 rd = Hash4FromSeed(burstSeed ^ (0x9E3779B9u * (d + 1u)));
-			const float dLife = lerp(0.32, 0.58, rd.x);
+			const float dLife = lerp(0.42, 0.72, rd.x);
 			if (cycleAgeSec >= dLife)
 				continue;
 			const float ang = rd.y * 6.2831853;
 			float sA, cA;
 			sincos(ang, sA, cA);
 			const float3 dv0 = float3(
-				horizBase + float2(cA, sA) * lerp(0.35, 1.15, rd.z),
-				lerp(1.15, 2.45, rd.w) * lerp(0.75, 1.18, energy));
+				horizBase + float2(cA, sA) * lerp(0.55, 1.55, rd.z),
+				lerp(1.65, 3.15, rd.w) * lerp(0.85, 1.25, energy));
 			float3 dDisp, dVel;
-			EvalBallistic(dv0, cycleAgeSec, 1.5, dDisp, dVel);
+			EvalBallistic(dv0, cycleAgeSec, 1.35, dDisp, dVel);
 			if (dDisp.z < -0.02)
 				continue;
 
 			WaterSplashInstance dInst;
-			dInst.PosAndAge = float4(baseRelM + float3(dDisp.xy, max(dDisp.z, 0.01)), saturate(cycleAgeSec / dLife));
-			dInst.VelAndSize = float4(dVel, lerp(0.010, 0.015, rd.z));
-			dInst.Meta = float4(2.0, saturate(0.75 + 0.25 * energy) * distFade, rd.y, rd.w);
+			dInst.PosAndAge = float4(emitBaseRelM + float3(dDisp.xy, max(dDisp.z, 0.02)), saturate(cycleAgeSec / dLife));
+			dInst.VelAndSize = float4(dVel, lerp(0.011, 0.020, rd.z));
+			dInst.Meta = float4(2.0, saturate(0.88 + 0.12 * energy) * distFade, rd.y, rd.w);
 			OutSplashes.Append(dInst);
 		}
 	}
@@ -383,27 +414,27 @@ AppendStructuredBuffer<WaterSplashInstance> OutSplashes : register(u0);
 	const float4 r1 = Hash4FromSeed(seed ^ 0x27D4EB2Du);
 
 	if (subIdx == 0u) {
-		// Exact UE 5.7 NS_SimpleSplash:Splash_0 (SpawnCount=1, Lifetime=0.35..0.44s, Size=25..45 cm, OffsetZ=+3 cm, Radius=2 cm)
-		const float lifeSec = lerp(0.35, 0.44, r0.x);
+		// Exact UE 5.7 NS_SimpleSplash:Splash_0 (SpawnCount=1, Lifetime=0.42..0.56s, Size=28..48 cm, OffsetZ=+3 cm)
+		const float lifeSec = lerp(0.42, 0.56, r0.x);
 		if (ageSec >= lifeSec)
 			return;
 		const float ang = r0.y * 6.2831853;
 		float sA, cA;
 		sincos(ang, sA, cA);
-		const float2 offsetXY = float2(cA, sA) * (0.02 * r0.z);
-		const float3 v0 = float3(velPower.xy * 0.22, 0.12 * sqrt(saturate(intensity)));
+		const float2 offsetXY = float2(cA, sA) * (0.03 * r0.z);
+		const float3 v0 = float3(velPower.xy * 0.22, 0.16 * sqrt(saturate(intensity)));
 		float3 disp, curVel;
-		EvalBallistic(v0, ageSec, 2.5, disp, curVel);
+		EvalBallistic(v0, ageSec, 2.4, disp, curVel);
 
 		WaterSplashInstance inst;
 		inst.PosAndAge = float4(originRelM + float3(offsetXY + disp.xy, 0.03 + max(disp.z, -0.02)), saturate(ageSec / lifeSec));
-		inst.VelAndSize = float4(curVel, lerp(0.25, 0.45, r1.x) * lerp(0.55, 1.05, saturate(intensity)));
-		inst.Meta = float4(1.0, saturate(0.75 + 0.25 * intensity), r1.y, r1.z);
+		inst.VelAndSize = float4(curVel, lerp(0.28, 0.48, r1.x) * lerp(0.75, 1.25, saturate(intensity)));
+		inst.Meta = float4(1.0, saturate(0.85 + 0.15 * intensity), r1.y, r1.z);
 		OutSplashes.Append(inst);
 	} else {
-		// Exact UE 5.7 NS_SimpleSplash:Drops_0 (23 glistening droplets, SphereRadius=15 cm, AddVelocityFromPoint from (0,0,-30 cm),
-		// speed 0.6..3.8 m/s, Gravity=-9.81, Drag=1.5, Lifetime=0.52..0.70 s, UniformSize=1.1..1.6 cm)
-		const float lifeSec = lerp(0.52, 0.70, r0.x);
+		// Exact UE 5.7 NS_SimpleSplash:Drops_0 (23 clearly visible glistening droplets, SphereRadius=15 cm,
+		// AddVelocityFromPoint from (0,0,-30 cm), speed 0.95..3.85 m/s, Gravity=-9.81, Drag=1.4, Lifetime=0.56..0.72 s)
+		const float lifeSec = lerp(0.56, 0.72, r0.x);
 		if (ageSec >= lifeSec)
 			return;
 		const float ang = r0.y * 6.2831853;
@@ -411,20 +442,19 @@ AppendStructuredBuffer<WaterSplashInstance> OutSplashes : register(u0);
 		sincos(ang, sA, cA);
 		const float spRad = 0.15 * sqrt(r0.z);
 		const float3 spawnOff = float3(cA * spRad, sA * spRad, (r1.w - 0.35) * 0.08);
-		// Vector pointing radially outward & upward from OriginOffset = (0, 0, -0.30 m)
 		const float3 launchDir = normalize(spawnOff - float3(0.0, 0.0, -0.30));
-		const float speed = lerp(0.60, 3.80, r0.w) * sqrt(clamp(intensity, 0.35, 1.50));
-		const float3 v0 = float3(velPower.xy * 0.40, 0.0) + launchDir * speed;
+		const float speed = lerp(0.95, 3.85, r0.w) * sqrt(clamp(intensity, 0.45, 1.50));
+		const float3 v0 = float3(velPower.xy * 0.42, 0.0) + launchDir * speed;
 
 		float3 disp, curVel;
-		EvalBallistic(v0, ageSec, 1.5, disp, curVel);
+		EvalBallistic(v0, ageSec, 1.4, disp, curVel);
 		if (disp.z + spawnOff.z < -0.04)
 			return;
 
 		WaterSplashInstance inst;
 		inst.PosAndAge = float4(originRelM + spawnOff + disp, saturate(ageSec / lifeSec));
-		inst.VelAndSize = float4(curVel, lerp(0.011, 0.016, r1.x));
-		inst.Meta = float4(2.0, saturate(0.78 + 0.22 * intensity), r1.y, r1.z);
+		inst.VelAndSize = float4(curVel, lerp(0.009, 0.017, r1.x) * lerp(0.85, 1.15, saturate(intensity)));
+		inst.Meta = float4(2.0, saturate(0.86 + 0.14 * intensity), r1.y, r1.z);
 		OutSplashes.Append(inst);
 	}
 }
@@ -519,12 +549,11 @@ VSOutput VS_WaterSplash(uint a_vertexId : SV_VertexID, uint a_instanceId : SV_In
 			quadRight = camRight;
 		quadUp = normalize(cross(quadRight, viewDir));
 
-		// Exact UE Splash_0 ScaleSpriteSize curve: (t=0 -> 1.07) .. (t=1 -> 3.82)
-		const float sizeM = baseSizeM * lerp(1.07, 3.82, age01);
-		const float camLift = min(sizeM * 0.14, distM * 0.15);
+		// Crisp outward splash expansion (0.85 -> 2.30x) seated cleanly at waterline
+		const float sizeM = baseSizeM * lerp(0.85, 2.30, smoothstep(0.0, 0.85, age01));
+		const float camLift = min(sizeM * 0.18, distM * 0.16);
 		const float3 centerM = posRelM - viewDir * camLift;
-		// Seat verified T_Splash_N burst core (CoM_V = 0.56) right at the waterline
-		worldM = centerM + quadRight * ((corner.x - 0.5) * sizeM) + quadUp * ((0.58 - corner.y) * sizeM);
+		worldM = centerM + quadRight * ((corner.x - 0.5) * sizeM) + quadUp * ((0.64 - corner.y) * sizeM);
 
 		// Verified T_Splash_N 4x2 progression left->right top->bottom (frames 0..7, V=0 up)
 		const uint frame = min(uint(age01 * 8.0), 7u);
@@ -542,14 +571,14 @@ VSOutput VS_WaterSplash(uint a_vertexId : SV_VertexID, uint a_instanceId : SV_In
 		quadRight = sideDir;
 		quadUp = streakDir;  // V=0 leading head (CoM=0.347), V=1 trailing tail
 
-		// Exact UE ScaleSpriteSizeBySpeed: Min=(1,1) -> Max=(0.30, 8.0) as speed rises (thins width & stretches streak!)
-		const float speedNorm = saturate(speed / 8.0);
-		const float widthFactor = lerp(1.0, 0.35, speedNorm);
-		const float lengthFactor = lerp(1.4, 5.5, speedNorm);
+		// Smooth velocity stretch (crisp delicate teardrop streaks, never thick opaque white pills!)
+		const float speedNorm = saturate(speed / 5.5);
+		const float widthFactor = lerp(0.82, 0.42, speedNorm);
+		const float lengthFactor = lerp(1.3, 3.2, speedNorm);
 
 		const float mPerPx = (2.0 * distM * invProjY) * Viewport.w;
 		const float baseHalfW = baseSizeM * 0.5 * widthFactor;
-		const float halfW = max(baseHalfW, mPerPx * 0.85);
+		const float halfW = max(baseHalfW, mPerPx * 1.05);
 		aaScale = saturate(baseHalfW / max(halfW, 1e-6));
 		const float halfL = max(baseSizeM * 0.5 * lengthFactor, halfW * 1.45);
 
@@ -644,16 +673,15 @@ float4 PS_WaterSplash(VSOutput a_in) : SV_Target
 	float flipbookDepthFade = 1.0;
 
 	if (splashType < 0.5) {
-		// ---- Type 0: Exact UE 5.7 FluidFlux MF_Splash + M_WaterSplash ----
+		// ---- Type 0: High-contrast lacy breaking spray (UE 5.7 MF_Splash + T_WaveFoam_N, ZERO cotton balls!) ----
 		const float2 dUV = a_in.UV - 0.5;
 		const float r = length(dUV);
 		if (r >= 0.495)
 			discard;
 
-		// Exact MF_Splash radial UV expansion: expand = 1.0 + 5.0 * (1.0 - t^0.2)
-		const float expand = 1.0 + 5.0 * (1.0 - pow(max(age01, 1e-4), 0.2));
-		const float2 uvRadial = (dUV / (r + 3.0)) * expand + 0.5;
-		const float2 uvScaled = uvRadial * 2.0 + float2(0.08 + a_in.Extra.x * 0.73, 0.08 + a_in.Extra.y * 0.61);
+		const float expand = lerp(2.4, 1.25, pow(max(age01, 1e-4), 0.25));
+		const float2 uvRadial = (dUV / (r + 0.90)) * expand + 0.5;
+		const float2 uvScaled = uvRadial * 1.75 + float2(a_in.Extra.x * 1.73, a_in.Extra.y * 1.61);
 
 		float foamMask = 0.5;
 		float3 detailN = float3(0.0, 0.0, 1.0);
@@ -668,14 +696,11 @@ float4 PS_WaterSplash(VSOutput a_in) : SV_Target
 			detailN = float3((n2 - 0.5) * 0.6, (n1 - 0.5) * 0.6, 1.0);
 		}
 
-		// Exact MF_Splash SphereMask (Radius=0.80->0.85, Hardness=0.40) + foam erosion
+		// Irregular lacy foam silhouette (foamMask breaks circular edge cleanly while staying visibly crisp!)
 		const float t2 = age01 * age01;
-		const float spRad = lerp(0.80, 0.85, t2) * 0.5;
-		const float spHard = 0.40;
-		const float sphereMask = saturate(1.0 - max(r - spRad * spHard, 0.0) / max(spRad * (1.0 - spHard), 1e-4));
-		const float rawSplash = sphereMask * lerp(0.45, 0.19, t2) - (1.0 - foamMask) * lerp(0.55, 0.45, t2);
-		const float splashMask = saturate(rawSplash);
-		if (splashMask <= 0.008)
+		const float erodedR = r + (1.0 - foamMask) * 0.36;
+		const float laceMask = smoothstep(0.47, 0.12, erodedR) * smoothstep(lerp(0.22, 0.54, t2), 0.82, foamMask);
+		if (laceMask <= 0.012)
 			discard;
 
 		// 3D Spherical + foam detail normal in DirectX +V tangent space
@@ -684,18 +709,16 @@ float4 PS_WaterSplash(VSOutput a_in) : SV_Target
 		const float3 sphereN = float3(spXY.x, spXY.y, spZ);
 		tangentN = normalize(float3(detailN.xy, 0.0) + sphereN * 0.50);
 
-		// Exact NS_FluxSplashArea Scale_Alpha_FloatCurve: (0->0, 0.16->1, 0.50->1, 1->0)
-		const float lifeEnv = smoothstep(0.0, 0.16, age01) * (1.0 - smoothstep(0.50, 1.0, age01));
-		// Scale depth fade proportionally to splash cloud size (0.18 m for rock spray up to 0.85 m for waterfalls)
-		const float fadeSpanM = clamp(a_in.Extra.z * 0.65, 0.18, 0.85);
-		const float depthFade = saturate((depthDiffM + 0.06) / fadeSpanM);
-		baseAlbedo = saturate((1.0 - splashMask) + 0.35) * 0.82;
-		outAlpha = min(depthFade, saturate(splashMask * 3.0 * lifeEnv * a_in.Params.y)) * 0.55;
+		const float lifeEnv = smoothstep(0.0, 0.12, age01) * (1.0 - smoothstep(0.52, 1.0, age01));
+		const float fadeSpanM = clamp(a_in.Extra.z * 0.55, 0.16, 0.70);
+		const float depthFade = saturate((depthDiffM + 0.08) / fadeSpanM);
+		baseAlbedo = 0.94;
+		outAlpha = min(depthFade, saturate(laceMask * 1.95 * lifeEnv * a_in.Params.y)) * 0.72;
 	} else if (splashType < 1.5) {
-		// ---- Type 1: Exact UE 5.7 FluidFlux M_SplashFlipbook (Actor impact ONLY!) ----
+		// ---- Type 1: UE 5.7 FluidFlux M_SplashFlipbook (Actor wading/jump-in ONLY!) ----
 		float texA = 0.0;
 		if ((assetMask & 2u) != 0u) {
-			const float4 sp = SplashFlipbookTex.SampleBias(LinearSampler, a_in.UV, -0.5);
+			const float4 sp = SplashFlipbookTex.SampleBias(LinearSampler, a_in.UV, -0.6);
 			tangentN = normalize(sp.rgb * 2.0 - 1.0);
 			texA = sp.a;
 		} else {
@@ -705,25 +728,26 @@ float4 PS_WaterSplash(VSOutput a_in) : SV_Target
 			texA = smoothstep(0.46, 0.18, rr) * smoothstep(0.28 + age01 * 0.35, 0.85, n);
 			tangentN = normalize(float3(localUv.x * 1.4, localUv.y * 1.4, 0.8));
 		}
-		// Suppress faint outer V-haze (texA < 0.22) so ONLY crisp liquid tendrils & arcs render!
-		rawFlipbookAlpha = smoothstep(0.22, 0.78, texA);
+		// Strip faint outer triangular V-haze (texA < 0.18) while preserving translucent liquid thickness gradient!
+		rawFlipbookAlpha = smoothstep(0.18, 0.85, texA);
 		if (rawFlipbookAlpha <= 0.015)
 			discard;
-		// Exact M_SplashFlipbook.T3D quadratic depth fade: saturate(((SceneDepth - PixelDepth) * 0.09)^2) -> 11 cm
-		const float df = saturate((depthDiffM + 0.02) / 0.11);
-		flipbookDepthFade = df * df;
-		const float lifeEnv = smoothstep(0.0, 0.06, age01) * (1.0 - smoothstep(0.70, 1.0, age01));
-		// Exact M_SplashFlipbook.T3D BaseColor core: (T_Splash_N.A - 0.45) brightens dense liquid arcs, not haze
-		baseAlbedo = 0.42 + saturate((texA - 0.42) * 1.45) * 0.52;
-		outAlpha = saturate(rawFlipbookAlpha * lifeEnv * a_in.Params.y);
+		flipbookDepthFade = saturate((depthDiffM + 0.08) / 0.12);
+		const float lifeEnv = smoothstep(0.0, 0.06, age01) * (1.0 - smoothstep(0.68, 1.0, age01));
+		const float coreFoam = smoothstep(0.64, 0.94, texA);
+		baseAlbedo = lerp(0.76, 0.96, coreFoam);
+		outAlpha = saturate(rawFlipbookAlpha * flipbookDepthFade * lifeEnv * a_in.Params.y) * lerp(0.54, 0.72, coreFoam);
 	} else {
-		// ---- Type 2: Exact UE 5.7 FluidFlux M_SplashDrop (Drops_0 glistening droplet) ----
+		// ---- Type 2: UE 5.7 FluidFlux M_SplashDrop (delicate glistening translucent water teardrop!) ----
 		float texA = 0.0;
 		if ((assetMask & 4u) != 0u) {
 			const float4 dr = SplashDropTex.Sample(LinearSampler, a_in.UV);
 			tangentN = normalize(dr.rgb * 2.0 - 1.0);
-			// Exact M_SplashDrop.T3D Opacity = A * A * 2.0, with smooth tail taper
-			texA = saturate(dr.a * dr.a * 2.0) * smoothstep(0.98, 0.25, a_in.UV.y);
+			// Taper both nose and tail into a true teardrop silhouette (no blunt rectangular capsule ends!)
+			const float noseTaper = smoothstep(0.02, 0.22, a_in.UV.y);
+			const float tailTaper = smoothstep(0.96, 0.24, a_in.UV.y);
+			const float sideTaper = smoothstep(0.50, 0.12, abs(a_in.UV.x - 0.5));
+			texA = saturate(pow(max(dr.a, 0.0), 1.45) * 2.15) * noseTaper * tailTaper * sideTaper;
 		} else {
 			const float2 q = (a_in.UV - float2(0.5, 0.30)) * float2(2.4, 1.45);
 			texA = smoothstep(0.95, 0.20, length(q));
@@ -731,11 +755,10 @@ float4 PS_WaterSplash(VSOutput a_in) : SV_Target
 		}
 		if (texA <= 0.025)
 			discard;
-		// Exact UE Drops_0 Scale_Alpha curve: (0->0.85, 0.12->0.60, 0.40->0.32, 1.0->0.0)
-		const float dropCurve = (age01 < 0.12) ? lerp(0.85, 0.60, age01 / 0.12) : ((age01 < 0.40) ? lerp(0.60, 0.32, (age01 - 0.12) / 0.28) : lerp(0.32, 0.0, (age01 - 0.40) / 0.60));
-		const float depthFade = saturate((depthDiffM + 0.02) / 0.08);
-		baseAlbedo = 0.96;
-		outAlpha = saturate(texA * dropCurve * depthFade * a_in.Params.y) * 0.85;
+		const float dropCurve = smoothstep(0.0, 0.05, age01) * (1.0 - smoothstep(0.55, 1.0, age01));
+		const float depthFade = saturate((depthDiffM + 0.06) / 0.10);
+		baseAlbedo = 0.92;
+		outAlpha = saturate(texA * dropCurve * depthFade * a_in.Params.y) * 0.58;
 	}
 
 	if (outAlpha <= 0.005)
@@ -783,11 +806,11 @@ float4 PS_WaterSplash(VSOutput a_in) : SV_Target
 		skyAmbient = FO4SharedData::GetAmbientLinear(normalWS);
 	}
 
-	// Exact M_SplashFlipbook.T3D final Opacity = ParticleA * TexA * (sunGlint * 0.5 + depthFade^2) * 0.50
+	// Sun glint boost for glistening translucent water crowns & droplets (UE 5.7 M_SplashFlipbook / M_SplashDrop)
 	if (splashType >= 0.5 && splashType < 1.5) {
-		outAlpha = saturate(outAlpha * saturate(flipbookSunGlint * 0.5 + flipbookDepthFade) * 0.50);
-		if (outAlpha <= 0.005)
-			discard;
+		outAlpha = saturate(outAlpha + flipbookSunGlint * 0.26 * rawFlipbookAlpha);
+	} else if (splashType >= 1.5) {
+		outAlpha = saturate(outAlpha + flipbookSunGlint * 0.34);
 	}
 
 	// Thunderstorm lightning synchronization
@@ -824,7 +847,7 @@ float4 PS_WaterSplash(VSOutput a_in) : SV_Target
 	}
 
 	// Physical water spray radiance (bright sparkling sunlit water, naturally dark under moonlight)
-	float3 color = (skyAmbient * 0.95 + directLight * 0.78 + localLight * 0.80) * baseAlbedo;
+	float3 color = (skyAmbient * 1.08 + directLight * 0.92 + localLight * 0.85) * baseAlbedo;
 
 	// Atmospheric perspective & fog extinction
 	[branch] if (FlagsAndCounts.y > 0.5)

@@ -1921,11 +1921,15 @@ namespace cs::features
 
 						if (_settings.waterSplashes && hasWater && submersionM > 0.03f && submersionM < actorHeightM + 0.20f) {
 							if (splash > 0.15f) {
-								const float power = std::clamp(0.65f + splash * 0.85f, 0.65f, 1.50f);
+								const float power = std::clamp(0.85f + splash * 0.75f, 0.85f, 1.60f);
 								PushActorSplashEvent(pos.x, pos.y, waterZ, tr.velX, tr.velY, power, formId ^ (frameNum * 2654435761u));
-							} else if (speedMps > 0.68f && submersionM < 1.35f) {
-								const int prevStep = static_cast<int>(std::floor(prevStride / 3.14159265f));
-								const int curStep = static_cast<int>(std::floor(tr.stridePhase / 3.14159265f));
+								if (splash > 0.35f) {
+									PushActorSplashEvent(pos.x, pos.y, waterZ, -tr.velX * 0.25f, -tr.velY * 0.25f, power * 0.85f, (formId ^ (frameNum * 2654435761u)) + 0x9E3779B9u);
+								}
+							} else if (speedMps > 0.55f && submersionM < 1.35f) {
+								// Trigger crisp footstep splashes at realistic ~0.72 m wading stride cadence (3x ripple phase)
+								const int prevStep = static_cast<int>(std::floor(prevStride * 0.955f));
+								const int curStep = static_cast<int>(std::floor(tr.stridePhase * 0.955f));
 								if (prevStep != curStep) {
 									const float sideSign = (curStep & 1) ? 1.0f : -1.0f;
 									const float invSpd = 1.0f / std::max(speedMps, 1e-3f);
@@ -1933,7 +1937,7 @@ namespace cs::features
 									const float fx = pos.x - (tr.velY * invSpd) * footLatUnits;
 									const float fy = pos.y + (tr.velX * invSpd) * footLatUnits;
 									const float depthFade = 1.0f - std::clamp((submersionM - 0.90f) / 0.45f, 0.0f, 1.0f);
-									const float power = std::clamp((speedMps - 0.50f) * 0.34f * depthFade, 0.28f, 1.15f);
+									const float power = std::clamp((0.48f + (speedMps - 0.50f) * 0.32f) * depthFade, 0.45f, 1.25f);
 									PushActorSplashEvent(fx, fy, waterZ, tr.velX, tr.velY, power, formId ^ (frameNum * 2246822519u));
 								}
 							}
