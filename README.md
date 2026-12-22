@@ -35,7 +35,7 @@ Based on [Skyrim Community Shaders](https://github.com/community-shaders/skyrim-
 > | `Shaders\FO4\Atmosphere\UDSClouds\` | `uds_cells_128_rgba8.uvol`<br>`uds_cells_32_r8.uvol`<br>`uds_cloud_profile_64x256_rgba8.uvol`<br>`uds_formation_256x256x128_rg8.uvol` | **Volumetric cloud volume textures** required by `Atmosphere` volumetric clouds. Convert/extract from a legally owned copy of Unreal Engine's **Ultra Dynamic Sky (UDS)** plugin. |
 > | `Shaders\FO4\Atmosphere\HighClouds\` | `ac_andes.png`, `ac_sheet.png`, `ac_soft.png`, `ac_thin.png`,<br>`as_smooth.png`, `as_striated.png`, `cc_grains.png`, `cc_undulatus.png`,<br>`ci_fibratus.png`, `ci_uncinus.png`, `cs_fibratus.png`, `cs_nebulosus.png` | **Tiling high-altitude cloud textures** (R: cloud coverage, G: internal shading) used by `Atmosphere` high clouds. Excluded due to CC BY-SA / third-party texture licensing constraints; supply your own compatible tiling cloud textures. |
 > | `Shaders\FO4\WetnessEffects\Assets\` | `curtain_mask.uvol`, `curtain_noise_128.uvol`, `glimmer_32.uvol`,<br>`puddle_mask.uvol`, `puddle_rain_ripple.uvol`, `puddle_wind.uvol`,<br>`rain_focus.uvol`, `rain_outfocus.uvol`, `splash_dot.uvol`,<br>`splash_droplets.uvol`, `splash_scale.uvol` | **Physical rain, puddle, and ripple textures** used by `WetnessEffects` precipitation and puddle effects. Convert/extract from a legally owned copy of Unreal Engine's **Easy Rain** asset pack. |
-| `Shaders\FO4\WaterEffects\Assets\` | `WaterDetailNormals.dds`, `WaterVoronoiLut.dds`, `WaterSeaCurrentNoise.dds`, `WaterWindNoise.dds`,<br>`WaterFoamTile.dds`, `WaterCnoidalLut.dds`, `WaterCausticsEW.dds` | **Ocean surface detail, cell-bombing LUT, whitecap lace, Cnoidal breaking-wave LUT, and chromatic caustics textures** used by `WaterEffects`. Convert/extract from a legally owned copy of Unreal Engine's **EasyWaterscape** plugin. Without them, FFT waves run cleanly in pure-FFT fallback and caustics/foam stay cleanly disabled (neutral). |
+> | `Shaders\FO4\WaterEffects\Assets\` | `WaterDetailNormals.dds`, `WaterVoronoiLut.dds`, `WaterSeaCurrentNoise.dds`, `WaterWindNoise.dds`,<br>`WaterFoamTile.dds`, `WaterCnoidalLut.dds`, `WaterCausticsEW.dds`,<br>`WaterRiverDetailWave.dds`, `WaterRiverFoamNSH.dds`,<br>`WaterSplashFoam.dds`, `WaterSplashFlipbook.dds`, `WaterSplashDrop.dds` | **Ocean detail, whitecap lace, Cnoidal surf & caustics textures** (**EasyWaterscape**), plus **3-phase river surface/foam & 3D splash sprite textures** (**FluidFlux**) used by `WaterEffects`. Convert/extract from legally owned copies of those UE plugins. Without them, ocean waves run cleanly in pure-FFT fallback, river optics/ripples fall back cleanly, and 3D water splashes run with procedural fallback (zero errors). |
 >
 > Without these optional third-party asset packs, the plugin still compiles and runs normally, and all other features work unaffected.
 
@@ -45,11 +45,12 @@ Based on [Skyrim Community Shaders](https://github.com/community-shaders/skyrim-
 
 Summary of changes on this `custom` branch relative to [northaxosky/fallout4-community-shaders](https://github.com/northaxosky/fallout4-community-shaders) (`main @ cc31b08b`; all `extern/*` submodules match upstream):
 
-### 1. Five Custom / Reworked Rendering Features
-- **Atmosphere (Physical Sky, Volumetric Clouds & Dynamic Lightning)**: Physical sky and atmospheric scattering, single-layer UDS volumetric clouds and high clouds, 3D volumetric light shafts, physical fog, volumetric intra-cloud lightning, and 3D branching lightning; fully absorbs and replaces upstream's standalone `CloudShadows`.
-- **PostProcessing (Physical Auto Exposure & Tonemapping)**: Physically calibrated auto exposure (smooth low-EV metering and 6-axis exterior exposure floor), local exposure, fused half-resolution bloom, tonemapping (ACES / GT7, etc.), `ISGamma` 16³ LUT decoupling (`GameLUT = 0` by default), and day/night weather grading split.
+### 1. Six Custom / Reworked Rendering Features
+- **Atmosphere (Physical Sky, Volumetric Clouds & Dynamic Lightning)**: Physical sky and atmospheric scattering, single-layer UDS volumetric clouds and high clouds, 3D volumetric light shafts, physical fog, physical night sky / Van Rhijn airglow, volumetric intra-cloud lightning, and 3D branching lightning; fully absorbs and replaces upstream's standalone `CloudShadows`.
+- **PostProcessing (Physical Auto Exposure & Tonemapping)**: Physically calibrated auto exposure (smooth low-EV metering, luminance-driven night curve, and 6-axis exterior exposure floor), UE 5.6 Exposure Fusion local exposure, fused half-resolution bloom, 1-LSB TPDF SDR dithering, tonemapping (ACES / GT7, etc.), `ISGamma` 16³ LUT decoupling (`GameLUT = 0` by default), and day/night weather grading split.
 - **ScreenSpaceReflections (Multi-Pass Hi-Z SSR)**: Rewritten SSR pipeline with conservative Hi-Z ray marching, scene color pyramid, temporal resolve, two-pass spatial denoising, separate water and deferred passes, smooth-surface extension, and debug views.
 - **WetnessEffects (Physical Precipitation & Deferred Surface Wetness)**: Physical rain (streaks, splashes, curtains), eave/roof occlusion, natural dry/wet surface transitions, standing puddles, rain ripples, and wind ripples, integrated with `Atmosphere`, `DynamicCubemaps`, and `SSR`.
+- **WaterEffects (Physical Ocean, Universal River Flow, Interactive Ripples & 3D Splashes)**: Reworked Single Layer Water optics, 512×512 full-spectrum GPU FFT ocean waves with D3D11 hardware tessellation and private self-depth Z-buffer, non-repetitive 3D Cnoidal shoreline breaking waves (with vanilla 2D shore-wave suppression), universal WHC2 watershed routing & 6-level GPU multigrid river flow, FluidFlux 3-phase clear river waves/optics/foam, 512×512 60 Hz world-space GPU interactive wading ripples, and persistent GPU 3D water splashes (optional third-party `.dds` assets degrade gracefully).
 - **SubsurfaceScattering / Skin (Reworked Skin Rendering)**: Expands upstream SSS with pre-integrated terminator, Burley scattering, micro-normal relief, specular antialiasing, sheen, ear transmission, regional facial roughness zones, and dual-lobe specular.
 
 ### 2. Four-Layer Physical Weather Core
@@ -71,7 +72,7 @@ Summary of changes on this `custom` branch relative to [northaxosky/fallout4-com
 - Extends the compatibility plugin scanner to detect legacy OG plugins that export only `F4SEPlugin_Query` / `F4SEPlugin_Load` (including standalone `Fallout4Upscaler`).
 - Extends the legacy `d3dcompiler_47.dll` (`< 10.x`, such as `6.3.9600.16384` left next to `Fallout4.exe`) path warning to native Windows.
 - Expands startup diagnostics for runtime edition/version (`OG/NG/AE`), call-site anchor resolution, and byte-patch failures.
-- Verified offline against both `StockShaderIdentityOG` and `FeatureShaderCompileOG` gates in addition to AE gates.
+- Verified offline against both `StockShaderIdentityOG` and `FeatureShaderCompileOG` gates in addition to AE gates, and verified live on an isolated Fallout 4 OG `1.10.163` + F4SE `0.6.23` installation (full visual features + graceful degradation without optional local assets).
 
 ---
 
@@ -125,7 +126,7 @@ Report issues specific to this fork through [this repository's Issues](https://g
 | **Light Limit Fix** | Smoke, fire, glow, rain and water receive every nearby light, with portal-strict lights bound to rooms and a clustered light count debug view; physically based inverse-square falloff for lights authored in [light TOML files](features/LightLimitFix/README.md), with converting unauthored lights opt-in. |
 | **Dynamic Cubemaps** | Reflections that respond to the surrounding scene. |
 | **Image Based Lighting** | Ambient light and fog tint from environment and sky cubemaps; requires Dynamic Cubemaps. |
-| **Water Effects** | Physically based Single Layer Water optics, 512×512 GPU FFT ocean waves, automatic river flow, 3D hardware tessellation, whitecap/Cnoidal shoreline surf, and wave-coupled chromatic caustics. *(Optional EasyWaterscape `.dds` assets excluded; see above.)* |
+| **Water Effects** | Physically based Single Layer Water optics, 512×512 GPU FFT ocean waves, D3D11 3D hardware tessellation, 3D Cnoidal shoreline surf, universal WHC2 river flow, FluidFlux clear river surface/optics/foam, 512×512 60 Hz GPU interactive wading ripples, persistent GPU 3D water splashes, and wave-coupled chromatic caustics. *(Optional EasyWaterscape / FluidFlux `.dds` assets excluded; see above.)* |
 | **Unified Water** | Distant water matches near water; placed water keeps vanilla distance rendering. |
 | **Motion Vector Fixes** | Motion-data corrections for temporal rendering. |
 | **Shader Fixes** | Core stock-shader bug fixes (always active as infrastructure, no separate menu page). |
@@ -181,7 +182,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, building, testing, and deploym
 - Conflicting mods turn off the CS features they overlap; Home > Compatibility lists them.
 - Native HDR mods (RenoDX, Special K HDR) are unsupported with Upscaling or Frame Generation and untested otherwise.
 - Linux/Proton needs a Windows 10 `d3dcompiler_47.dll` in the prefix's `system32` or next to `Fallout4.exe`; Proton's built-in compiler cannot build the shaders.
-- **Fallout 4 OG (1.10.163) on Windows**: remove any legacy `d3dcompiler_47.dll` (e.g. `6.3.9600.16384`) left in the game root directory next to `Fallout4.exe` so Windows 10/11 loads its modern system compiler; otherwise feature shaders will fail to compile.
+- **Fallout 4 OG (1.10.163) on Windows**: remove any legacy `d3dcompiler_47.dll` (e.g. `6.3.9600.16384`) left in the game root directory next to `Fallout4.exe` so Windows 10/11 loads its modern system compiler; otherwise feature shaders will fail to compile. On NVIDIA RTX 20/30/40/50-series GPUs, also disable vanilla NVIDIA Weapon Debris (`bNVFlexEnable=0`, `bNVFlexInstanceDebris=0`, `bNVFlexDrawDebris=0` in `Fallout4Prefs.ini`) to avoid OG engine hangs/crashes.
 - Upscaling requires a DX12-capable GPU. DLSS requires compatible NVIDIA RTX hardware.
 - FSR 4 requires compatible AMD Radeon hardware.
 - Upscaling (except TAA) and frame generation require borderless windowed mode.
