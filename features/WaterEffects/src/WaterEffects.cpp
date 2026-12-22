@@ -2407,6 +2407,18 @@ namespace cs::features
 				interiorWZ = iwz;
 		}
 		cb.assetAndEventMeta[3] = interiorWZ;
+		if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+			const auto pPos = player->GetPosition();
+			cb.playerPosAndMask[0] = pPos.x * kUnitsToMeters;
+			cb.playerPosAndMask[1] = pPos.y * kUnitsToMeters;
+			cb.playerPosAndMask[2] = pPos.z * kUnitsToMeters;
+			cb.playerPosAndMask[3] = 1.0f;
+		} else {
+			cb.playerPosAndMask[0] = 0.0f;
+			cb.playerPosAndMask[1] = 0.0f;
+			cb.playerPosAndMask[2] = 0.0f;
+			cb.playerPosAndMask[3] = 0.0f;
+		}
 
 		for (std::uint32_t i = 0u; i < 28u; ++i) {
 			const float zVal = (i < 25u && _hydroCellValidWater[i]) ? _hydroCellWaterZ[i] : -1.0e9f;
@@ -2447,18 +2459,19 @@ namespace cs::features
 
 		if (hasHydro) {
 			const UINT zeroInit = 0u;
-			ID3D11ShaderResourceView* surfSrvs[3]{
+			ID3D11ShaderResourceView* surfSrvs[4]{
 				_hydroInput.srv.get(),
 				_hydroMap.srv.get(),
-				_hydroFlow[_hydroFlowIndex].srv.get()
+				_hydroFlow[_hydroFlowIndex].srv.get(),
+				sceneDepth
 			};
-			context->CSSetShaderResources(0u, 3u, surfSrvs);
+			context->CSSetShaderResources(0u, 4u, surfSrvs);
 			context->CSSetSamplers(0u, 1u, &linearClamp);
 			context->CSSetUnorderedAccessViews(0u, 1u, &appendUav, &zeroInit);
 			context->CSSetShader(_splashSurfaceCS.get(), nullptr, 0u);
 			context->Dispatch((kSplashGridDim + 7u) / 8u, (kSplashGridDim + 7u) / 8u, 1u);
 			context->CSSetUnorderedAccessViews(0u, 1u, &nullUav, nullptr);
-			context->CSSetShaderResources(0u, 3u, nullSrvs);
+			context->CSSetShaderResources(0u, 4u, nullSrvs);
 			counterInitialized = true;
 		}
 

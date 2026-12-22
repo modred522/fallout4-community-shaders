@@ -1010,6 +1010,7 @@ namespace
 			ABI_AS(WaterSplashCBData, simAndWeather, "SimAndWeather"),
 			ABI_AS(WaterSplashCBData, flagsAndCounts, "FlagsAndCounts"),
 			ABI_AS(WaterSplashCBData, assetAndEventMeta, "AssetAndEventMeta"),
+			ABI_AS(WaterSplashCBData, playerPosAndMask, "PlayerPosAndMask"),
 			ABI_AS(WaterSplashCBData, cellWaterZ, "CellWaterZ"),
 			ABI_AS(WaterSplashCBData, actorEventPosBirth, "ActorEventPosBirth"),
 			ABI_AS(WaterSplashCBData, actorEventVelPower, "ActorEventVelPower")
