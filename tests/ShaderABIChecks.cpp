@@ -325,7 +325,7 @@ namespace
 			ABI(FO4SharedDataCB, EnabledPhysicalShadows), ABI(FO4SharedDataCB, PhysicalShadowsReserved0),
 			ABI(FO4SharedDataCB, PhysicalShadowsReserved1), ABI(FO4SharedDataCB, PhysicalShadowsReserved2),
 			ABI(FO4SharedDataCB, GIProbeOrigin), ABI(FO4SharedDataCB, GIProbeSpacingAndIntensity),
-			ABI(FO4SharedDataCB, GIParams),
+			ABI(FO4SharedDataCB, GIParams), ABI(FO4SharedDataCB, GIInteriorParams),
 			ABI(FO4SharedDataCB, EnabledDynamicCubemaps), ABI(FO4SharedDataCB, EnabledWaterEffects),
 			ABI(FO4SharedDataCB, EnabledTerrainVariation), ABI(FO4SharedDataCB, EnabledSkylighting),
 			ABI(FO4SharedDataCB, EnabledScreenSpaceGI), ABI(FO4SharedDataCB, EnabledUnifiedWater),
@@ -685,7 +685,8 @@ namespace
 		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/LutCS.hlsl", a_root, "cs_5_0", "CS_SkyView", {}, "AtmosphereLut", 0, sizeof(LutConstants), lut); !error.empty())
 			return error;
 		const ABIField froxel[]{ ABI_AS(FroxelConstants, dims, "Dims"), ABI_AS(FroxelConstants, placement, "Placement"), ABI_AS(FroxelConstants, temporal, "Temporal"),
-			ABI_AS(FroxelConstants, wind, "Wind"), ABI_AS(FroxelConstants, localLights, "LocalLights") };
+			ABI_AS(FroxelConstants, wind, "Wind"), ABI_AS(FroxelConstants, localLights, "LocalLights"), ABI_AS(FroxelConstants, interiorParams, "InteriorParams"),
+			ABI_AS(FroxelConstants, giBrickOrigin, "GiBrickOrigin"), ABI_AS(FroxelConstants, giVoxelSizes, "GiVoxelSizes") };
 		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/FroxelCS.hlsl", a_root, "cs_5_0", "CS_FroxelInject", { { "FO4CS_SUBSTRATE", "" }, { "VOLUMETRIC_SHADOWS", "" } },
 				"Froxel", 0, sizeof(FroxelConstants), froxel);
 			!error.empty())

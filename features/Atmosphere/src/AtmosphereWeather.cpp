@@ -284,9 +284,20 @@ namespace cs::features
 					_inputs.fogMaxOpacity = interiorFog.maxOpacity;
 					_inputs.fogSkyDistance = 0.0f;
 					_inputs.authoredFog = color;
+					if (_settings.interiorVolumetricOverhaul) {
+						// Estimate (Phase 5): gentle suspended-dust floor (6.0/km = 0.006/m, ~5.8% over 10 m) so spotlights
+						// and skylight shafts scatter cleanly even in cells with minimal legacy XCLL fog distance.
+						constexpr float kMinInteriorDustSigma = 6.0f;
+						_inputs.fogSigma = (std::max)(_inputs.fogSigma, kMinInteriorDustSigma * _settings.interiorFogDensity);
+						_inputs.fogMaxOpacity = (std::max)(_inputs.fogMaxOpacity, 0.35f);
+					}
 				} else {
-					_inputs.fogSigma = 0.0f;
+					_inputs.fogSigma = _settings.interiorVolumetricOverhaul ? (6.0f * _settings.interiorFogDensity) : 0.0f;
 					_inputs.fogVeil = 0.0f;
+					if (_settings.interiorVolumetricOverhaul) {
+						_inputs.fogFloor = 1.0f;
+						_inputs.fogMaxOpacity = 0.35f;
+					}
 				}
 			}
 			// The volumetric clouds and the sheets by the description (the inferrer or the record's flags pick a template for a
@@ -323,9 +334,10 @@ namespace cs::features
 			// clouds (CloudPrecipitation's default since W1; its off state, which sent them back to their 2D layers by the
 			// record's flags, went with W3's switch-over). In fog weathers the fog layer hides the clouds itself (W3.3 step 4).
 			_inputs.keptSkyBlend = throughTransition(kept);
-			// Interiors take their cell's fog color whatever the weather outside.
+			// Interiors take their cell's fog color by default; Phase 5 cinematic interior volumetrics dials this veil
+			// down to InteriorFogVeilKeep so real local lights, DDGI air bounce, and skylight godrays own the volume.
 			if (_inputs.interior)
-				_inputs.keptSkyBlend = 1.0f;
+				_inputs.keptSkyBlend = _settings.interiorVolumetricOverhaul ? std::clamp(_settings.interiorFogVeilKeep, 0.0f, 1.0f) : 1.0f;
 			_needsSkyFog.store(!_inputs.interior && _inputs.keptSkyBlend > 1e-4f, std::memory_order_relaxed);
 			_inputs.gameHour = sky->currentGameHour;
 			// The climate's sunrise and sunset windows (10-minute units) are where the game lights dawn and dusk; they

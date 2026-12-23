@@ -72,6 +72,7 @@ namespace VanillaPBR
 	static float2 LivePixelPosition = 0.0;
 	static float3 LiveEnvironmentScale = 1.0;
 	static float LiveAmbient = 0.0;
+	static float LiveGiBounceLum = 0.0;
 	static float LiveNdotV = 1.0;
 	static float LiveRoughness = 1.0;
 	static float LiveScreenVisibility = 1.0;
@@ -99,14 +100,17 @@ namespace VanillaPBR
 		FO4_AMBIENT_SKYLIGHTING_SET(pixelPosition, viewPosition, normalView);
 		float3 normalWS = normalize(FrameBuffer::ViewToWorld(normalView, false));
 		// Brightness only: the live sample already carries the light's color.
-		// Include physical DDGI bounce when active so glossy undersides under roofs reflect real indirect irradiance.
+		// Include physical DDGI bounce when active so glossy undersides & decoupled interior floors reflect real indirect irradiance.
 		float3 liveAmbRGB = FO4Ambient::Diffuse(FO4SharedData::GetAmbientLinear(normalWS), normalView);
+		LiveGiBounceLum = 0.0;
 #	ifdef GLOBAL_ILLUMINATION
 		[branch] if (FO4GI::IsBounceActive())
 		{
 			const float3 worldPosAbs = FrameBuffer::ViewToWorld(viewPosition, true) + FrameBuffer::CameraPosAdjust.xyz;
 			const float3 viewDirWS = normalize(FrameBuffer::ViewToWorld(viewPosition, false));
-			liveAmbRGB += FO4GI::SampleBounce(pixelPosition, worldPosAbs, normalWS, viewDirWS);
+			const float3 giBounce = FO4GI::SampleBounce(pixelPosition, worldPosAbs, normalWS, viewDirWS);
+			liveAmbRGB += giBounce;
+			LiveGiBounceLum = Color::RGBToLuminance(giBounce);
 		}
 #	endif
 		LiveAmbient = Color::RGBToLuminance(liveAmbRGB);
@@ -124,8 +128,9 @@ namespace VanillaPBR
 		float ao = screenSpaceOccluded ? nativeAO : nativeAO * LiveScreenVisibility;
 		// Unified Stage C1/C2 water surfaces already sampled literal linear HDR SceneColor radiance (Water.hlsl L516).
 		[branch] if (WaterSurfaceUsed) return SpecularAOLagarde(LiveNdotV, ao, LiveRoughness);
-		// Never brighter than native, should the shared ambient miss a producer.
-		return min(LiveAmbient, Color::RGBToLuminance(nativeLight)) * SpecularAOLagarde(LiveNdotV, ao, LiveRoughness);
+		// Include LiveGiBounceLum beside nativeLight (which predates DFComposite GI bounce) so decoupled interiors
+		// anchor reflections to true (ambientFloor * DALC + GI bounce) instead of crushing to DALC floor alone.
+		return min(LiveAmbient, Color::RGBToLuminance(nativeLight) + LiveGiBounceLum) * SpecularAOLagarde(LiveNdotV, ao, LiveRoughness);
 	}
 
 	// FO4: single unified physical HDR water reflection model for both rain-soaked film (waterSsrMask = 0) and
@@ -146,10 +151,10 @@ namespace VanillaPBR
 				const float ssrAlpha = saturate(ssr.w) * ssrScale;
 				return environment * specAO * (1.0 - ssrAlpha) + max(0.0, ssr.rgb) * ssrScale;
 			}
-			// Energy-continuous non-water SSR: matches TryLiveEnvironment's exact (probeLum/liveLum)*hue*min(LiveAmbient, nativeLight)
+			// Energy-continuous non-water SSR: matches TryLiveEnvironment's exact (probeLum/liveLum)*hue*min(LiveAmbient, nativeLight+GI)
 			// unit without double-multiplying direct sun or over-darkening occluded local hits with specAO.
 			const float ssrConf = saturate(ssr.w);
-			const float3 ssrMatched = max(0.0, ssr.rgb) * LiveEnvironmentScale * min(LiveAmbient, Color::RGBToLuminance(nativeLight));
+			const float3 ssrMatched = max(0.0, ssr.rgb) * LiveEnvironmentScale * min(LiveAmbient, Color::RGBToLuminance(nativeLight) + LiveGiBounceLum);
 			return environment * LiveReflectionWeight(nativeLight, nativeAO) * (1.0 - ssrConf) + ssrMatched;
 		}
 #	endif
@@ -177,7 +182,7 @@ namespace VanillaPBR
 		const float4 ssr = ScreenSpaceReflections::SampleDeferred(LivePixelPosition);
 		const float ssrConf = saturate(ssr.w);
 		[branch] if (WaterSurfaceUsed) return fallback * (1.0 - ssrConf) + max(0.0, ssr.rgb);
-		const float3 ssrMatched = max(0.0, ssr.rgb) * LiveEnvironmentScale * min(LiveAmbient, Color::RGBToLuminance(nativeLight));
+		const float3 ssrMatched = max(0.0, ssr.rgb) * LiveEnvironmentScale * min(LiveAmbient, Color::RGBToLuminance(nativeLight) + LiveGiBounceLum);
 		return fallback * (1.0 - ssrConf) + ssrMatched;
 	}
 

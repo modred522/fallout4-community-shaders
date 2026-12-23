@@ -63,6 +63,7 @@ namespace cs::features
 			field(&Settings::cloudShadows, { .label = i18n::Tr("Cloud ground shadows", "开启体积云地面投影") });
 			field(&Settings::volumetricInteriors, { .label = i18n::Tr("Volumetric interior fog", "开启室内体积雾") });
 			field(&Settings::syncExteriorWeatherIndoors, { .label = i18n::Tr("Sync exterior weather indoors", "室内同步室外天气与时间") });
+			field(&Settings::interiorVolumetricOverhaul, { .label = i18n::Tr("Cinematic interior volumetrics", "开启室内电影级体积光照") });
 		}
 		if (const ui::Section section{ "atmosphere-celestial", i18n::Tr("Sun, Moon & Stars (Advanced)", "日月与星空参数 (高级)"), closed }; section) {
 			field(&Settings::sunDiameter, { .format = "%.2f deg" });
@@ -127,6 +128,12 @@ namespace cs::features
 			field(&Settings::localLightScattering, { .format = "%.2f" });
 			field(&Settings::cloudShadowStrength, { .format = "%.2f" });
 			field(&Settings::interiorFogDensity, { .format = "%.2f" });
+			field(&Settings::interiorVolumetricRange, { .format = "%.0f m" });
+			field(&Settings::interiorDustNoise, { .format = "%.2f" });
+			field(&Settings::interiorDustSize, { .format = "%.1f m" });
+			field(&Settings::interiorDustPhaseG, { .format = "%.2f" });
+			field(&Settings::interiorFogVeilKeep, { .format = "%.2f" });
+			field(&Settings::interiorAirBounce, { .format = "%.2f" });
 			field(&Settings::volumetricHistory, { .format = "%.2f" });
 			field(&Settings::volumetricCheckerboard);
 			field(&Settings::volumetricAdaptive);

@@ -82,10 +82,11 @@ namespace FO4SharedData
 		uint PhysicalShadowsReserved0;
 		uint PhysicalShadowsReserved1;
 		uint PhysicalShadowsReserved2;
-		// Phase 3 Real-Time GI (3-cascade 24x24x10 toroidal DDGI probes).
+		// Phase 3-4 Real-Time GI (3-cascade 24x24x10 toroidal DDGI probes + Phase 4 interior ambient decoupling).
 		int4 GIProbeOrigin[3];
 		float4 GIProbeSpacingAndIntensity;
 		float4 GIParams;
+		float4 GIInteriorParams;
 	};
 #if defined(FO4CS_SUBSTRATE) && (defined(TERRAIN_SHADOWS_FULLSCREEN_DEBUG) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG) || defined(SKYLIGHTING_FULLSCREEN_DEBUG))
 	Texture2D<float4> DebugTexture : register(t61);

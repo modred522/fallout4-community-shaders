@@ -120,7 +120,7 @@ namespace Atmosphere
 
 		const Params p = Current();
 		const float r = CameraRadius(p);
-		const float3 ambient = SkyLight(f, AtmosphereAmbient, f.cameraZ, view, FogScattering(f, layer.droplets).y);
+		const float3 ambient = SharedData::InInterior ? 0.0 : SkyLight(f, AtmosphereAmbient, f.cameraZ, view, FogScattering(f, layer.droplets).y);
 		// The sun and moon through the cloud deck at the camera's height (no shadow map reaches this far).
 		const float3 physical = FogLight(f, view, SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, f.skySun.z),
 			SunTransmittance(AtmosphereTransmittance, LinearSampler, p, r, f.moonDirection.z), DeckShadow(f, f.cameraZ, f.deckSun.x),

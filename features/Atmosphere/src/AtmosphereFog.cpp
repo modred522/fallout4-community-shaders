@@ -3,6 +3,7 @@
 #include "Atmosphere.h"
 #include "AtmosphereInternal.h"
 
+#include "GlobalIllumination.h"
 #include "LightLimitFix.h"
 #include "Log.h"
 #include "Render/Annotation.h"
@@ -17,12 +18,14 @@
 #include "Render/SubstrateSlots.h"
 #include "SkySync.h"
 #include "VolumetricShadows.h"
+#include "World/Sky.h"
 #include "World/Weather/Core.h"
 
 #include <d3d11.h>
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 
 namespace cs::features
@@ -275,8 +278,18 @@ namespace cs::features
 			return;
 		const auto* timer = RE::BSTimer::GetSingleton();
 		const float delta = timer ? (std::max)(timer->realTimeDelta, 0.0f) : 0.0f;
-		// The ground's wind drifts the fog's noise: the description's (10 m), blended through the transition; still air
-		// indoors. Wrap at 10000 noise cells so long sessions never lose float32 precision.
+		const bool interiorOverhaul = _inputs.interior && _settings.interiorVolumetricOverhaul;
+		const float activeRangeKm = (interiorOverhaul ? _settings.interiorVolumetricRange : _settings.volumetricRange) / 1000.0f;
+		if (std::abs(activeRangeKm - _lastFroxelRangeKm) > 1e-4f) {
+			_historyValid = false;
+			_lastFroxelRangeKm = activeRangeKm;
+		}
+		const float activeNoiseAmount = interiorOverhaul ? _settings.interiorDustNoise : _settings.volumetricNoise;
+		const float activeNoiseSize = interiorOverhaul ? (std::max)(_settings.interiorDustSize, 1.0f) : (std::max)(_settings.volumetricNoiseSize, 1.0f);
+		const float activeNoiseFreq = 1000.0f / activeNoiseSize;
+		constexpr float kNoiseWrap = 10000.0f;
+		// Outdoors: ground wind drifts the fog noise. Indoors (Phase 5): gentle room thermal convection (~0.08 m/s slow
+		// upward/lateral drift, estimate) brings dust beams alive without stormy motion; legacy mode stays still.
 		if (!_inputs.interior) {
 			const auto description = cs::weather::CurrentDescription();
 			float speed10m = description.windSpeed;
@@ -290,11 +303,14 @@ namespace cs::features
 			}
 			const float speed = speed10m * 0.001f;  // km/s
 			const float angle = windDeg * (kPi / 180.0f);
-			const float frequency = 1000.0f / (std::max)(_settings.volumetricNoiseSize, 1.0f);
-			constexpr float kNoiseWrap = 10000.0f;
-			_windOffset.x = std::fmod(_windOffset.x - std::sin(angle) * speed * delta * frequency, kNoiseWrap);
-			_windOffset.y = std::fmod(_windOffset.y - std::cos(angle) * speed * delta * frequency, kNoiseWrap);
-			_windOffset.z = std::fmod(_windOffset.z - 0.0005f * delta * frequency, kNoiseWrap);
+			_windOffset.x = std::fmod(_windOffset.x - std::sin(angle) * speed * delta * activeNoiseFreq, kNoiseWrap);
+			_windOffset.y = std::fmod(_windOffset.y - std::cos(angle) * speed * delta * activeNoiseFreq, kNoiseWrap);
+			_windOffset.z = std::fmod(_windOffset.z - 0.0005f * delta * activeNoiseFreq, kNoiseWrap);
+		} else if (interiorOverhaul) {
+			constexpr float kIndoorConvectionKmPerSec = 0.00008f;  // 0.08 m/s gentle room thermal draft (estimate)
+			_windOffset.x = std::fmod(_windOffset.x + 0.35f * kIndoorConvectionKmPerSec * delta * activeNoiseFreq, kNoiseWrap);
+			_windOffset.y = std::fmod(_windOffset.y - 0.25f * kIndoorConvectionKmPerSec * delta * activeNoiseFreq, kNoiseWrap);
+			_windOffset.z = std::fmod(_windOffset.z - 0.90f * kIndoorConvectionKmPerSec * delta * activeNoiseFreq, kNoiseWrap);
 		}
 		++_froxelFrame;
 		auto* shadowMap = VolumetricShadows::GetSingleton()->GetShadowMapSRV();
@@ -304,20 +320,47 @@ namespace cs::features
 		const bool localLights = _settings.volumetricLocalLights && LightLimitFix::GetSingleton()->IsActive() &&
 		                         LightLimitFix::GetSingleton()->GetClusterViews(clusterViews, localShadowViews, strictLights);
 		ID3D11ShaderResourceView* shadowLights = shadowMap ? cs::engine::GetSunShadowLightsSRV<2>() : nullptr;
-		const FroxelCB data{
+
+		GlobalIllumination::InteriorFroxelBindings giBindings{};
+		std::uint32_t interiorFlags = 0u;
+		float historyWeight = _historyValid ? _settings.volumetricHistory : 0.0f;
+		if (interiorOverhaul) {
+			interiorFlags |= 1u;
+			giBindings = GlobalIllumination::GetSingleton()->GetInteriorFroxelBindings();
+			if (giBindings.voxelValid)
+				interiorFlags |= 2u;
+			if (giBindings.ddgiValid && _settings.interiorAirBounce > 1e-4f)
+				interiorFlags |= 4u;
+			if (cs::engine::HasSunShadows() && shadowMap && shadowLights) {
+				interiorFlags |= 8u;
+				// Relax temporal smoothing during thunderstorm lightning flashes so skylight volumetric shafts snap cleanly.
+				if (_settings.syncExteriorWeatherIndoors && _settings.cloudLightning) {
+					const auto dynamic = cs::weather::CurrentDynamicState();
+					if (dynamic.lightningActive && dynamic.lightningPulse > 0.05f)
+						historyWeight *= (1.0f - 0.75f * std::clamp(dynamic.lightningPulse, 0.0f, 1.0f));
+				}
+			}
+		}
+
+		FroxelCB data{
 			.dims = { _froxelDims[0], _froxelDims[1], _froxelDims[2], _froxelFrame },
-			.placement = { _settings.volumetricRange / 1000.0f, Halton(_froxelFrame % 64 + 1, 2), Halton(_froxelFrame % 64 + 1, 3) - 0.5f,
+			.placement = { activeRangeKm, Halton(_froxelFrame % 64 + 1, 2), Halton(_froxelFrame % 64 + 1, 3) - 0.5f,
 				Halton(_froxelFrame % 64 + 1, 5) - 0.5f },
-			.temporal = { _historyValid ? _settings.volumetricHistory : 0.0f, _settings.volumetricNoise, 1000.0f / (std::max)(_settings.volumetricNoiseSize, 1.0f),
+			.temporal = { historyWeight, activeNoiseAmount, activeNoiseFreq,
 				_settings.volumetricCheckerboard && _historyValid ? 1.0f : 0.0f },
 			.wind = { _windOffset.x, _windOffset.y, _windOffset.z, shadowMap && shadowLights ? 1.0f : 0.0f },
-			.localLights = { localLights ? 1.0f : 0.0f, _settings.localLightScattering, 0.0f, static_cast<float>(_froxelTile) }
+			.localLights = { localLights ? 1.0f : 0.0f, _settings.localLightScattering, 0.0f, static_cast<float>(_froxelTile) },
+			.interiorParams = { std::bit_cast<float>(interiorFlags), std::clamp(_settings.interiorAirBounce, 0.0f, 2.0f), 1.0f, 0.0f },
+			.giBrickOrigin = {
+				{ giBindings.brickOrigin[0][0], giBindings.brickOrigin[0][1], giBindings.brickOrigin[0][2], giBindings.brickOrigin[0][3] },
+				{ giBindings.brickOrigin[1][0], giBindings.brickOrigin[1][1], giBindings.brickOrigin[1][2], giBindings.brickOrigin[1][3] } },
+			.giVoxelSizes = { giBindings.voxelSizes[0], giBindings.voxelSizes[1], 0.0f, 0.0f }
 		};
 		_froxelCB->Update(data);
 
 		const std::uint32_t current = _scatteringIndex ^ 1u;
 		// The scope clears the low slots; the cascades (t18, t98), clusters (t34-t37, t102-t103) and b3 are unbound below.
-		cs::engine::ComputeOMScope scope(a_context, 4, 1, 2, 4);
+		cs::engine::ComputeOMScope scope(a_context, 12, 1, 2, 4);
 		cs::render::ScopedComputeSharedDataBinding substrate(a_context);
 		ID3D11Buffer* cbs[2]{ _froxelCB->CB(), _bsmValid && _beerShadowCB ? _beerShadowCB->CB() : nullptr };
 		a_context->CSSetConstantBuffers(0, 2, cbs);
@@ -326,11 +369,16 @@ namespace cs::features
 		a_context->CSSetSamplers(cs::render::kLinearClampSamplerSlot.first, 1, &sampler);
 		{
 			cs::render::annotation::ScopedEvent event("Atmosphere::FroxelInject");
-			ID3D11ShaderResourceView* srvs[7]{ _transmittance->srv.get(), _ambient->srv.get(), _scatteringSRV[_scatteringIndex].get(), nullptr,
+			ID3D11ShaderResourceView* srvs[12]{ _transmittance->srv.get(), _ambient->srv.get(), _scatteringSRV[_scatteringIndex].get(), nullptr,
 				nullptr,
 				nullptr,
-				_bsmValid && _beerShadowMap ? _beerShadowMap->srv.get() : nullptr };
-			a_context->CSSetShaderResources(0, 7, srvs);
+				_bsmValid && _beerShadowMap ? _beerShadowMap->srv.get() : nullptr,
+				giBindings.solidBricks,
+				giBindings.occMip0,
+				giBindings.ddgiBounce,
+				giBindings.ddgiVisibility,
+				giBindings.ddgiProbeState };
+			a_context->CSSetShaderResources(0, 12, srvs);
 			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsMapSlot.first, 1, &shadowMap);
 			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsLightsSlot.first, 1, &shadowLights);
 			if (localLights) {
@@ -344,8 +392,8 @@ namespace cs::features
 			a_context->Dispatch(Groups(_froxelDims[0], 8), Groups(_froxelDims[1], 8), _froxelDims[2]);
 			uav = nullptr;
 			a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-			ID3D11ShaderResourceView* none[7]{};
-			a_context->CSSetShaderResources(0, 7, none);
+			ID3D11ShaderResourceView* none[12]{};
+			a_context->CSSetShaderResources(0, 12, none);
 			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsMapSlot.first, 1, none);
 			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsLightsSlot.first, 1, none);
 			if (localLights) {

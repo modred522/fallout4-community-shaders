@@ -431,18 +431,19 @@ namespace cs::features
 		p[ATMOSPHERE_ROW_AIRGLOW] = { glow * 0.5f, glow * 0.65f, glow, _inputs.cameraZKm };
 		const float fogDensity = _settings.fog ? _settings.fogDensity : 0.0f;
 		p[ATMOSPHERE_ROW_HEIGHT_FOG] = { _inputs.fogSigma * fogDensity, _inputs.fogFloor, _inputs.fogBase, _inputs.fogInverseHeight };
-		// Outdoors the world's haze is the sky's aerosol (W3.3 step 5): its albedo and its g. Interiors have no description:
-		// their fog keeps the medium it had, the old FogAlbedo and LocalLightPhase defaults (their lamps' scattering; no sun
-		// lights an interior's fog).
+		// Outdoors the world's haze is the sky's aerosol (W3.3 step 5): its albedo and its g. Interiors keep legacy
+		// medium defaults unless Phase 5 interior volumetrics selects forward-scattering suspended dust anisotropy.
 		constexpr float kInteriorFogAlbedo = 0.9f, kInteriorFogPhase = 0.3f;
+		const float interiorPhaseG = _settings.interiorVolumetricOverhaul ? std::clamp(_settings.interiorDustPhaseG, 0.15f, 0.85f) : kInteriorFogPhase;
 		const bool aerosolHaze = _inputs.aerosolFromDescription;
-		p[ATMOSPHERE_ROW_FOG_LOOK] = { aerosolHaze ? _inputs.aerosol.albedo : kInteriorFogAlbedo, aerosolHaze ? _inputs.aerosol.asymmetry : kInteriorFogPhase, _settings.fog ? _inputs.fogMaxOpacity : 0.0f, _settings.fog ? _inputs.fogSkyDistance : 0.0f };
+		p[ATMOSPHERE_ROW_FOG_LOOK] = { aerosolHaze ? _inputs.aerosol.albedo : kInteriorFogAlbedo, aerosolHaze ? _inputs.aerosol.asymmetry : interiorPhaseG, _settings.fog ? _inputs.fogMaxOpacity : 0.0f, _settings.fog ? _inputs.fogSkyDistance : 0.0f };
 		const bool froxels = _settings.fog && _settings.volumetric && _froxelValid.load(std::memory_order_acquire);
 		// Under the cloud deck model the volumetric clouds take their haze from the volume (CloudTraceCS.hlsl AirOver): it
 		// reaches as far as they do.
 		const float aerialRange = deckModel ? (std::max)(kAerialDistance, _settings.cloudDistance) : kAerialDistance;
+		const float activeVolRange = (_inputs.interior && _settings.interiorVolumetricOverhaul) ? _settings.interiorVolumetricRange : _settings.volumetricRange;
 		p[ATMOSPHERE_ROW_VOLUMES] = { aerialRange, _settings.fog && _ambientValid && _aerialValid.load(std::memory_order_acquire) ? 1.0f : 0.0f,
-			_settings.volumetricRange / 1000.0f, froxels ? 1.0f : 0.0f };
+			activeVolRange / 1000.0f, froxels ? 1.0f : 0.0f };
 		p[ATMOSPHERE_ROW_AUTHORED] = { _inputs.authoredFog.x, _inputs.authoredFog.y, _inputs.authoredFog.z, authored };
 		// Volumetric clouds shadow air via the light-space Beer Shadow Map and surfaces via the volumetric occlusion cube.
 		p[ATMOSPHERE_ROW_CLOUD_MAP] = { 0.0f, 0.0f, 0.0f, 0.0f };

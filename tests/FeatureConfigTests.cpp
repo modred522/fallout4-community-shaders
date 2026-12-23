@@ -1271,8 +1271,15 @@ size = nan
 			CHECK(std::abs(composed.fogDensity - 0.0f) < 1e-6f);
 			CHECK(std::abs(composed.haze - 2.8f) < 1e-5f);
 			CHECK(composed.cloudMidTexture == 3u);
-			// Phase 3 default-OFF invariant: SyncExteriorWeatherIndoors must default false until signed off.
+			// Phase 3-5 default-OFF invariants: interior sync, ambient decoupling & cinematic volumetrics stay OFF until signed off.
 			CHECK(!neutral.syncExteriorWeatherIndoors);
+			CHECK(!neutral.interiorVolumetricOverhaul);
+			CHECK(neutral.interiorVolumetricRange >= 20.0f && neutral.interiorVolumetricRange <= 120.0f);
+			CHECK(neutral.interiorDustPhaseG >= 0.15f && neutral.interiorDustPhaseG <= 0.85f);
+			const cs::features::global_illumination::Settings giNeutral{};
+			CHECK(!giNeutral.EnableInteriorGI);
+			CHECK(!giNeutral.DecoupleInteriorAmbient);
+			CHECK(giNeutral.InteriorAmbientFloor > 0.0f && giNeutral.InteriorAmbientFloor < 1.0f);
 		}
 
 		// 10. Phase 3 interior weather lightning simulation gate (default OFF clears strikes indoors; opt-in fires

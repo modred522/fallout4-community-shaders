@@ -368,17 +368,23 @@ namespace cs::features
 		                          _probesInitialized.load(std::memory_order_acquire);
 
 		std::uint32_t flags = 0u;
+		float interiorFloor = 1.0f;
 		if (bounceActive) {
 			flags |= 1u;
 			if (_settings.MultiBounceStrength > 1e-4f)
 				flags |= 2u;
-			// PurePhysicalSkyAmbient stays strictly outdoor-only in Phase 2 (interior ambient decoupling is Phase 4).
+			// PurePhysicalSkyAmbient stays strictly outdoor-only (UE 5.6 SkyLight lower hemisphere black).
 			if (!inInterior && _settings.PurePhysicalSkyAmbient)
 				flags |= 4u;
 			if (_settings.EnableNearFieldTrace && _nfReady.load(std::memory_order_acquire))
 				flags |= 8u;
-			if (inInterior)
+			if (inInterior) {
 				flags |= 16u;
+				if (_settings.DecoupleInteriorAmbient) {
+					flags |= 32u;
+					interiorFloor = std::clamp(_settings.InteriorAmbientFloor, 0.0f, 1.0f);
+				}
+			}
 			const float camPos[3]{ cam->PosAdjust.x, cam->PosAdjust.y, cam->PosAdjust.z };
 			for (std::uint32_t c = 0; c < kProbeCascadeCount; ++c) {
 				const auto orig = ComputeDesiredProbeOrigin(camPos, c, inInterior);
@@ -395,6 +401,35 @@ namespace cs::features
 			kIrradianceGamma,
 			std::bit_cast<float>(flags)
 		};
+		a_fo4.GIInteriorParams = { interiorFloor, 0.0f, 0.0f, 0.0f };
+	}
+
+	GlobalIllumination::InteriorFroxelBindings GlobalIllumination::GetInteriorFroxelBindings() const noexcept
+	{
+		InteriorFroxelBindings out{};
+		if (!IsEnabled() || !_settings.EnableInteriorGI || !_interiorActive.load(std::memory_order_acquire) ||
+			!_resourcesReady.load(std::memory_order_acquire) || !_gridInitialized.load(std::memory_order_acquire))
+			return out;
+		if (_solidBricks.srv && _occMip0.srv) {
+			out.voxelValid = true;
+			out.solidBricks = _solidBricks.srv.get();
+			out.occMip0 = _occMip0.srv.get();
+			for (std::uint32_t c = 0; c < 2u; ++c) {
+				out.brickOrigin[c][0] = _brickOrigin[c][0];
+				out.brickOrigin[c][1] = _brickOrigin[c][1];
+				out.brickOrigin[c][2] = _brickOrigin[c][2];
+				out.brickOrigin[c][3] = 0;
+				out.voxelSizes[c] = kInteriorVoxelSizeMeters[c] * kUnitsPerMeter;
+			}
+		}
+		if (_settings.EnableSurfaceCache && _settings.EnableDDGI && _probesInitialized.load(std::memory_order_acquire) &&
+			_ddgiBounceAtlas.srv && _ddgiVisibilityAtlas.srv && _ddgiProbeState.srv) {
+			out.ddgiValid = true;
+			out.ddgiBounce = _ddgiBounceAtlas.srv.get();
+			out.ddgiVisibility = _ddgiVisibilityAtlas.srv.get();
+			out.ddgiProbeState = _ddgiProbeState.srv.get();
+		}
+		return out;
 	}
 
 	void GlobalIllumination::OnEnabledChanged(bool a_enabled) noexcept
@@ -1991,6 +2026,8 @@ namespace cs::features
 		if (const ui::Section section{ "gi-phase3-ddgi", i18n::Tr("World-Space Real-Time GI (DDGI)", "世界空间实时全局光照 (DDGI)") }; section) {
 			field(&Settings::EnableDDGI, { .label = i18n::Tr("Enable 3-cascade DDGI bounce", "启用三级 DDGI 间接弹跳光") });
 			field(&Settings::EnableInteriorGI, { .label = i18n::Tr("Enable interior real-time GI", "启用室内实时全局光照") });
+			field(&Settings::DecoupleInteriorAmbient, { .label = i18n::Tr("Decouple interior ambient floor", "解耦室内平铺环境光") });
+			field(&Settings::InteriorAmbientFloor, { .label = i18n::Tr("Interior ambient floor", "室内环境底光保留比例"), .format = "%.2f" });
 			field(&Settings::PurePhysicalSkyAmbient, { .label = i18n::Tr("Pure 0-bounce sky decoupling", "纯物理零弹射天光解耦") });
 			field(&Settings::EnableLocalLightGI, { .label = i18n::Tr("Local light bounce (LLF)", "夜间局部灯光弹射 (LLF)") });
 			field(&Settings::EnableNearFieldTrace, { .label = i18n::Tr("Near-field screen trace (0-2.5 m)", "近场屏幕短距追踪 (0–2.5 m)") });

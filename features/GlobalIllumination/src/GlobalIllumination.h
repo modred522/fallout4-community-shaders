@@ -94,6 +94,22 @@ namespace cs::features
 			return a_interior ? kInteriorProbeSpacingMeters : kProbeSpacingMeters;
 		}
 
+		// Read-only GPU view snapshot for Phase 5 Atmosphere interior Froxel anti-wall-leak voxel visibility & DDGI air
+		// bounce (+0 MB extra VRAM; degrades cleanly to false whenever interior GI is inactive or uninitialized).
+		struct InteriorFroxelBindings
+		{
+			bool voxelValid = false;
+			bool ddgiValid = false;
+			ID3D11ShaderResourceView* solidBricks = nullptr;
+			ID3D11ShaderResourceView* occMip0 = nullptr;
+			ID3D11ShaderResourceView* ddgiBounce = nullptr;
+			ID3D11ShaderResourceView* ddgiVisibility = nullptr;
+			ID3D11ShaderResourceView* ddgiProbeState = nullptr;
+			std::int32_t brickOrigin[2][4]{};
+			float voxelSizes[4]{};
+		};
+		[[nodiscard]] InteriorFroxelBindings GetInteriorFroxelBindings() const noexcept;
+
 	private:
 		struct alignas(16) MaintenanceCB
 		{

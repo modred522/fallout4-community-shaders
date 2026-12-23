@@ -70,6 +70,16 @@ namespace cs::features::atmosphere
 		// drives daylight XEMI windows/beams/bounce lights and kUseSkyLighting skylights from the real exterior
 		// physical atmosphere, cloud deck, weather tint, and thunderstorm lightning (0% interference underground).
 		bool syncExteriorWeatherIndoors = false;
+		// Interior Overhaul Phase 5 (default OFF until Phase 4+5 sign-off): 50 m room-scale Froxel range,
+		// GI voxel anti-wall-leak occlusion for unshadowed local lights, drifting suspended dust, DDGI low-frequency
+		// air bounce replacing flat XCLL white veil, and shadow-cut synced skylight volumetric godrays.
+		bool interiorVolumetricOverhaul = false;
+		float interiorVolumetricRange = 50.0f;  // m (estimate: 5x near slice density vs 250 m outdoor range)
+		float interiorDustNoise = 0.65f;        // estimate: room-scale 3D suspended dust density modulation
+		float interiorDustSize = 6.5f;          // m (estimate: 5-8 m room-scale 3D dust cell size)
+		float interiorDustPhaseG = 0.62f;       // estimate: forward-scattering indoor dust HG asymmetry (0.58-0.72)
+		float interiorFogVeilKeep = 0.18f;      // estimate: share of legacy XCLL flat fog color kept for subtle tint
+		float interiorAirBounce = 0.55f;        // estimate: DDGI low-frequency indirect air scattering weight
 		// Cloud shadows in the fog and the aerial perspective (crepuscular rays), from the volumetric Beer Shadow Map or 2D cloud provider.
 		bool cloudShadows = true;
 		float cloudShadowStrength = 1.0f;
@@ -162,6 +172,13 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudShadowStrength", "Cloud shadow strength", &Settings::cloudShadowStrength, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("Strength of the volumetric cloud shadows across ground surfaces, water and air."),
 			settings::Field{ "VolumetricInteriors", "Interior fog", &Settings::volumetricInteriors }.Help("Interiors get the volumetric fog from their lighting's fog, lit by local lights."),
 			settings::Field{ "SyncExteriorWeatherIndoors", "Sync exterior weather indoors", &Settings::syncExteriorWeatherIndoors }.Help("Synchronizes daylight interior windows, beams, bounce lights, and skylight halls with real exterior weather, time of day, and thunderstorm lightning (zero effect on sealed underground interiors)."),
+			settings::Field{ "InteriorVolumetricOverhaul", "Cinematic interior volumetrics", &Settings::interiorVolumetricOverhaul }.Help("Enables 50 m room-scale interior froxels with anti-wall-leak voxel/shadow occlusion, drifting room dust, DDGI indirect air glow, and synced skylight volumetric godrays."),
+			settings::Field{ "InteriorVolumetricRange", "Interior volumetric range", &Settings::interiorVolumetricRange, {}, settings::Range{ 20.0f, 120.0f } }.Help("Metres the interior froxel volume reaches (default 50 m for crisp near-field light cones)."),
+			settings::Field{ "InteriorDustNoise", "Interior dust detail", &Settings::interiorDustNoise, settings::Range{ 0.0f, 1.5f }, settings::Range{ 0.0f, 1.2f } }.Help("Strength of room-scale 3D drifting dust noise inside interior volumetric fog."),
+			settings::Field{ "InteriorDustSize", "Interior dust cell size", &Settings::interiorDustSize, {}, settings::Range{ 2.0f, 20.0f } }.Help("Physical metres per 3D dust noise cell in interiors (5-8 m recommended)."),
+			settings::Field{ "InteriorDustPhaseG", "Interior dust forward scatter", &Settings::interiorDustPhaseG, settings::Range{ 0.15f, 0.85f }, settings::Range{ 0.2f, 0.8f } }.Help("Henyey-Greenstein anisotropy g for suspended indoor dust (0.58-0.72 gives crisp shafts without bulb washout)."),
+			settings::Field{ "InteriorFogVeilKeep", "Legacy interior fog veil", &Settings::interiorFogVeilKeep, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("Share of flat vanilla XCLL fog veil retained alongside physical local-light, DDGI, and skylight scattering."),
+			settings::Field{ "InteriorAirBounce", "Interior DDGI air scattering", &Settings::interiorAirBounce, settings::Range{ 0.0f, 2.0f }, settings::Range{ 0.0f, 1.5f } }.Help("Scale of colored low-frequency DDGI indirect bounce scattering inside indoor air."),
 			settings::Field{ "InteriorFogDensity", "Interior fog density", &Settings::interiorFogDensity, {}, settings::Range{ 0.0f, 8.0f } }.Help("Scale of the interior fog's density."),
 			settings::Field{ "VolumetricClouds", "Volumetric clouds", &Settings::volumetricClouds }.Help("Ray-marched 3D volumetric low clouds beneath photographic middle and high cloud sheets, their coverage, height and wind following the weather description; radiation storms, dust and other tinted skies keep their 2D clouds."),
 			settings::Field{ "CloudCoverage", "Cloud coverage", &Settings::cloudCoverage, {}, settings::Range{ 0.0f, 2.0f } }.Help("Scale of the weather's cloud coverage."),

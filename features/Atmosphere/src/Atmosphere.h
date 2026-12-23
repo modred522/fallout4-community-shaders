@@ -260,6 +260,7 @@ namespace cs::features
 		std::uint32_t _adaptFrames = 0;
 		float _froxelMs = 0.0f;
 		DirectX::XMFLOAT3 _windOffset{};
+		float _lastFroxelRangeKm = 0.0f;
 		std::uint32_t _froxelFrame = 0;
 		std::uint32_t _cloudFrame = 0;  // the clouds' march offsets (CloudFrameInputs::frame)
 		std::uint32_t _snapFrames = 0;  // frames the smoothed values still snap after ResetHistory

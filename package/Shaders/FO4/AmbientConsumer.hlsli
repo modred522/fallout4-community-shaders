@@ -14,6 +14,18 @@
 
 namespace FO4Ambient
 {
+	// Phase 4 Interior Ambient Decoupling: when real-time interior GI and DecoupleInteriorAmbient are active,
+	// scales Bethesda's static uniform DALC down to GIInteriorParams.x (Choice A default 0.22) so real DDGI +
+	// Near-Field bounce & synced Phase 3 windows own indirect light while preserving level hue & shadow readability.
+	// Strictly 1.0 outdoors or whenever the opt-in toggle is off.
+	float InteriorFloorScale()
+	{
+#ifdef FO4CS_SUBSTRATE
+		[branch] if (SharedData::InInterior && ((asuint(FO4SharedData::GIParams.w) & 32u) != 0u)) return saturate(FO4SharedData::GIInteriorParams.x);
+#endif
+		return 1.0;
+	}
+
 	float3 Diffuse(float3 vanillaAmbient, float3 normalView)
 	{
 #if !defined(IBL) && defined(FO4CS_SUBSTRATE)
@@ -23,13 +35,13 @@ namespace FO4Ambient
 			vanillaAmbient *= saturate(0.5 + 0.5 * normalWS.z);
 		}
 #endif
-		return FO4_AMBIENT_SKYLIGHTING(FO4_AMBIENT_VANILLA_DIFFUSE(vanillaAmbient, normalView));
+		return FO4_AMBIENT_SKYLIGHTING(FO4_AMBIENT_VANILLA_DIFFUSE(vanillaAmbient, normalView)) * InteriorFloorScale();
 	}
 
-	// Reflection-direction ambient keeps only the Skylighting scale.
+	// Reflection-direction ambient keeps Skylighting outdoors and matches decoupled interior ambient floor indoors.
 	float3 Specular(float3 vanillaAmbient)
 	{
-		return FO4_AMBIENT_SKYLIGHTING(vanillaAmbient);
+		return FO4_AMBIENT_SKYLIGHTING(vanillaAmbient) * InteriorFloorScale();
 	}
 
 #ifdef FO4CS_SUBSTRATE
@@ -71,7 +83,7 @@ namespace FO4Ambient
 			}
 		}
 #	endif
-		return ambient;
+		return ambient * InteriorFloorScale();
 	}
 #endif
 }

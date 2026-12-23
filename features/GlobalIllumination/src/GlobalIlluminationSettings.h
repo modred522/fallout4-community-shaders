@@ -26,8 +26,14 @@ namespace cs::features::global_illumination
 		// Phase 3: 3-cascade 24x24x10 toroidal DDGI probes (Majercik et al., JCGT 2019 & 2021).
 		bool EnableDDGI = true;
 		// Interior Overhaul Phase 2: opt-in interior voxelization (0.15 m C0) + DDGI (0.85 m C0) + Near-Field (0.08-1.8 m).
-		// Reuses 100% of the outdoor GPU buffers (+0 MB VRAM); kept OFF by default until Phase 2 sign-off.
+		// Reuses 100% of the outdoor GPU buffers (+0 MB VRAM); kept OFF by default until final sign-off.
 		bool EnableInteriorGI = false;
+		// Interior Overhaul Phase 4: decouple flat vanilla interior DALC into a Bent-Normal-modulated ambient floor
+		// while interior real-time GI is active; kept OFF by default until Phase 4+5 sign-off.
+		bool DecoupleInteriorAmbient = false;
+		// Estimate (Choice A cinematic high-contrast interior mood): share of level-authored directional ambient kept
+		// as playable corner/mood floor (0.22) so real DDGI + Near-Field bounce & synced windows dominate indirect light.
+		float InteriorAmbientFloor = 0.22f;
 		// Phase 3.5: Decouple 0-bounce Sky ambient from real DDGI bounce (UE 5.6 SkyLight bLowerHemisphereIsBlack = true).
 		// Removes baked uniform ground bounce (DALC -Z) and underground SkyIBL leak while GI is active outdoors.
 		bool PurePhysicalSkyAmbient = true;
@@ -67,6 +73,8 @@ namespace cs::features::global_illumination
 			settings::Field{ "SunShadowMoveThresholdM", "Camera travel distance (meters) triggering GI ortho shadow map refresh.", &Settings::SunShadowMoveThresholdM, settings::Range{ 2.0f, 32.0f } },
 			settings::Field{ "EnableDDGI", "Enable Phase 3 3-cascade DDGI probe volume and outdoor diffuse bounce.", &Settings::EnableDDGI },
 			settings::Field{ "EnableInteriorGI", "Enable world-space interior voxelization, DDGI bounce, and near-field trace (0.15 m voxels, 0.85 m probes).", &Settings::EnableInteriorGI },
+			settings::Field{ "DecoupleInteriorAmbient", "Scale down flat vanilla interior DALC while interior GI is active so real DDGI bounce & Bent Normal drive mood.", &Settings::DecoupleInteriorAmbient },
+			settings::Field{ "InteriorAmbientFloor", "Fraction of vanilla interior directional ambient kept as shadow/mood floor when interior ambient decoupling is enabled (Choice A default 0.22).", &Settings::InteriorAmbientFloor, settings::Range{ 0.0f, 1.0f } },
 			settings::Field{ "PurePhysicalSkyAmbient", "Strip fake baked ground bounce from 0-bounce ambient while outdoor GI is active (UE 5.6 bLowerHemisphereIsBlack).", &Settings::PurePhysicalSkyAmbient },
 			settings::Field{ "EnableLocalLightGI", "Inject active LightLimitFix local point and spot lights into the 6-face GI surface cache.", &Settings::EnableLocalLightGI },
 			settings::Field{ "EnableNearFieldTrace", "Enable Phase 4A Lumen-style near-field (0.12-2.5 m) screen-space diffuse trace with DDGI fallback.", &Settings::EnableNearFieldTrace },

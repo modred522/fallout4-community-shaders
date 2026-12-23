@@ -10,6 +10,8 @@
 #include "FO4/Atmosphere/FogModel.hlsli"
 #include "FO4/Atmosphere/Lut.hlsli"
 #include "FO4/FO4ShaderData.hlsli"
+#include "FO4/GlobalIllumination/GIDDGICommon.hlsli"
+#include "FO4/GlobalIllumination/GIVoxelTrace.hlsli"
 #include "FO4/ShadowSamplingConsumer.hlsli"
 // Local lights from Light Limit Fix's clusters, with its local shadows.
 #include "FO4/LightLimitFixForward.hlsli"
@@ -26,6 +28,12 @@ cbuffer Froxel : register(b0)
 	float4 Wind;
 	// x 1 = clustered local lights, y their scattering scale, z their anisotropy, w the froxel tile in pixels.
 	float4 LocalLights;
+	// x asfloat(flags: bit0=interiorOverhaul, bit1=voxelOcc, bit2=ddgiAir, bit3=interiorSkylight), y airBounce, z skylightGain, w reserved.
+	float4 InteriorParams;
+	// C0 (0.15 m) & C1 (0.30 m) GI voxel brick origins for anti-wall-leak local light occlusion indoors.
+	int4 GiBrickOrigin[2];
+	// x C0 voxel size (FO4 units), y C1 voxel size (FO4 units), zw unused.
+	float4 GiVoxelSizes;
 };
 
 cbuffer BeerShadow : register(b1)
@@ -43,6 +51,12 @@ Texture3D<float4> History : register(t2);
 Texture3D<float4> Scattering : register(t3);
 Texture2D<float> CloudShadowMap : register(t4);
 Texture2D<float4> BeerShadowMap : register(t6);
+// Phase 5 read-only GI voxel & DDGI views (zero extra VRAM, unbound outdoors).
+Texture3D<uint> GiSolidBricks : register(t7);
+Texture3D<uint> GiOccupancyMip0 : register(t8);
+Texture2D<float3> GiBounceAtlas : register(t9);
+Texture2D<float2> GiVisibilityAtlas : register(t10);
+Texture2D<float4> GiProbeState : register(t11);
 SamplerState LutSampler : register(s0);
 RWTexture3D<float4> OutScattering : register(u0);
 RWTexture3D<float4> OutIntegrated : register(u1);
@@ -73,6 +87,73 @@ float ValueNoise(float3 a_x)
 	f = f * f * (3.0 - 2.0 * f);
 	return lerp(lerp(lerp(Hash(i), Hash(i + float3(1, 0, 0)), f.x), lerp(Hash(i + float3(0, 1, 0)), Hash(i + float3(1, 1, 0)), f.x), f.y),
 		lerp(lerp(Hash(i + float3(0, 0, 1)), Hash(i + float3(1, 0, 1)), f.x), lerp(Hash(i + float3(0, 1, 1)), Hash(i + float3(1, 1, 1)), f.x), f.y), f.z);
+}
+
+// Phase 5 anti-wall-leak visibility ray for unshadowed interior local lights using Phase 2's 0.15/0.30 m GI brickmap.
+// Clears a 0.55 m bulb housing radius at the lamp end so fixtures never self-occlude while thin interior walls stop bleed.
+float TraceFroxelVoxelVisibility(float3 a_startAbs, float3 a_toLightDir, float a_distUnits)
+{
+	const float bulbClearance = 0.55 * kGiUnitsPerMeter;
+	const float maxDist = a_distUnits - bulbClearance;
+	if (maxDist <= 4.0)
+		return 1.0;
+
+	// Choose C0 (0.15 m voxels, 0.60 m bricks) for near segments inside C0 bounds, else C1 (0.30 m voxels, 1.20 m bricks).
+	uint cascade = 1u;
+	float voxSize = GiVoxelSizes.y;
+	int3 minVox = GiBrickOrigin[1].xyz << 2;
+	int3 maxVox = minVox + int3(128, 128, 128);
+	if (GiVoxelSizes.x > 0.0 && a_distUnits <= 8.5 * kGiUnitsPerMeter) {
+		int3 minC0 = GiBrickOrigin[0].xyz << 2;
+		int3 maxC0 = minC0 + int3(128, 128, 128);
+		int3 startVoxC0 = int3(floor(a_startAbs / GiVoxelSizes.x));
+		if (all(startVoxC0 >= minC0) && all(startVoxC0 < maxC0)) {
+			cascade = 0u;
+			voxSize = GiVoxelSizes.x;
+			minVox = minC0;
+			maxVox = maxC0;
+		}
+	}
+	if (voxSize <= 0.0)
+		return 1.0;
+
+	const float invVox = 1.0 / voxSize;
+	float3 safeDir = float3(
+		abs(a_toLightDir.x) < 1e-6 ? (a_toLightDir.x >= 0.0 ? 1e-6 : -1e-6) : a_toLightDir.x,
+		abs(a_toLightDir.y) < 1e-6 ? (a_toLightDir.y >= 0.0 ? 1e-6 : -1e-6) : a_toLightDir.y,
+		abs(a_toLightDir.z) < 1e-6 ? (a_toLightDir.z >= 0.0 ? 1e-6 : -1e-6) : a_toLightDir.z);
+	float3 invDir = 1.0 / safeDir;
+	int3 stepSign = int3(safeDir.x >= 0.0 ? 1 : -1, safeDir.y >= 0.0 ? 1 : -1, safeDir.z >= 0.0 ? 1 : -1);
+
+	float3 originVox = a_startAbs * invVox;
+	int3 voxel = int3(floor(originVox));
+	float tVox = 0.0;
+	float tMaxVox = maxDist * invVox;
+	uint dummyAxis = 0u;
+
+	[loop] for (uint iter = 0u; iter < 14u; ++iter)
+	{
+		if (any(voxel < minVox) || any(voxel >= maxVox) || tVox >= tMaxVox)
+			break;
+		int3 worldBrick = voxel >> 2;
+		uint3 physBrick = GiWorldBrickToPhys(worldBrick, cascade);
+		if ((GiOccupancyMip0.Load(int4(physBrick, 0)) & kGiOccSolidBit) == 0u) {
+			GiAdvanceCell(originVox, safeDir, invDir, stepSign, 4, voxel, tVox, dummyAxis);
+			continue;
+		}
+		uint2 mask64 = GiLoadBrick64(GiSolidBricks, physBrick);
+		int3 brickMinVox = worldBrick << 2;
+		int3 brickMaxVox = brickMinVox + int3(4, 4, 4);
+		[loop] for (uint b = 0u; b < 6u; ++b)
+		{
+			if (GiTestBrick64(mask64, uint3(voxel - brickMinVox)))
+				return 0.0;
+			GiAdvanceCell(originVox, safeDir, invDir, stepSign, 1, voxel, tVox, dummyAxis);
+			if (any(voxel < brickMinVox) || any(voxel >= brickMaxVox) || tVox >= tMaxVox)
+				break;
+		}
+	}
+	return 1.0;
 }
 
 [numthreads(8, 8, 1)] void CS_FroxelInject(uint3 a_id : SV_DispatchThreadID) {
@@ -135,40 +216,75 @@ float ValueNoise(float3 a_x)
 	float3 light = 0.0;
 	[branch] if (density > 0.0)
 	{
-		const Atmosphere::Params p = Atmosphere::MakeParams(FO4SharedData::AtmosphereData);
-		const float r = Atmosphere::CameraRadius(p) + offsetKm.z;
-		const float3 sunDir = f.skySun;
-		const float3 moonDir = f.moonDirection;
+		const uint interiorFlags = asuint(InteriorParams.x);
+		const bool interiorOverhaul = (interiorFlags & 1u) != 0u;
+		const float3 world = offsetKm / unitsToKm;
 		float shadow = 1.0;
 		[branch] if (Wind.w > 0.5)
 		{
 			float detailed;
-			shadow = ShadowSampling::GetLightingShadow(offsetKm / unitsToKm, detailed);
+			shadow = ShadowSampling::GetLightingShadow(world, detailed);
 		}
-		// The sun through the clouds' shadow map (light-space Beer Shadow Map under volumetric clouds, else the 2D
-		// cloud-layer fallback map), past it through the cloud deck's mean; the moon through the deck.
-		const float deckShare = Atmosphere::DeckShareAt(f);
-		const float deckSun = Atmosphere::DeckShadow(f, heightKm, f.deckSun.x);
-		const float atmShadowStrength = Atmosphere::AtmosphereCloudShadowStrength(f.cloudShadowStrength, deckShare);
-		float cloudTau = 0.0;
-		const float clouds = BsmUp.w > 0.5 ? Atmosphere::BeerCloudShadow(BeerShadowMap, LutSampler, BsmAnchor, BsmRight, BsmUp, BsmLight,
-												 atmShadowStrength, offsetKm, deckSun, cloudTau) :
-		                                     Atmosphere::CloudShadow(CloudShadowMap, LutSampler, f.cloudMap, f.cloudShadowStrength, offsetKm / unitsToKm,
-												 FrameBuffer::CameraPosAdjust.xy, sunDir, deckSun);
-		const float cloudDiffuse = BsmUp.w > 0.5 ? Atmosphere::CloudDiffuseTransmission(cloudTau, f.cloudShadowStrength, deckShare) : 0.0;
-		const float3 ambient = Atmosphere::SkyLight(f, AmbientTexture, heightKm, view, Atmosphere::FogScattering(f, layer.droplets).y);
-		const float3 physical = Atmosphere::FogLight(f, view, Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, sunDir.z),
-			Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, moonDir.z), clouds, Atmosphere::DeckShadow(f, heightKm, f.deckMoon.x), shadow, ambient, layer,
-			p.groundAlbedo, cloudDiffuse);
-		// The kept weathers' authored share is the consumers' (with the stock fog color at each site); the volume keeps
-		// the physical share and the local lights.
-		light = physical * (1.0 - f.authoredShare);
+
+		[branch] if (interiorOverhaul)
+		{
+			// Phase 5 cinematic interior volume: strictly isolated from outdoor sky ambient.
+			// 1) Synced skylight volumetric godrays cut by live sun cascades (kUseSkyLighting halls only).
+			[branch] if ((interiorFlags & 8u) != 0u)
+			{
+				const float3 skyDir = normalize(SharedData::DirLightDirection.xyz);
+				const float skyCos = dot(view, skyDir);
+				light += max(SharedData::DirLightColor.rgb, 0.0) * shadow * Atmosphere::FogPhase(f, 0.0, skyCos) * Atmosphere::PI * InteriorParams.z;
+			}
+			// 2) Low-frequency indirect room air scattering from live 3-cascade DDGI probes (Chebyshev wall-isolated).
+			[branch] if ((interiorFlags & 4u) != 0u)
+			{
+				const float3 worldAbs = world + FrameBuffer::CameraPosAdjust.xyz;
+				const float3 airBounce = GiSampleAirIrradiance(
+					worldAbs,
+					view,
+					FO4SharedData::GIProbeOrigin,
+					FO4SharedData::GIProbeSpacingAndIntensity.xyz,
+					FO4SharedData::GIParams.z,
+					GiBounceAtlas,
+					GiVisibilityAtlas,
+					GiProbeState,
+					LutSampler);
+				light += airBounce * FO4SharedData::GIProbeSpacingAndIntensity.w * f.fogAlbedo * InteriorParams.y;
+			}
+		}
+		else
+		{
+			const Atmosphere::Params p = Atmosphere::MakeParams(FO4SharedData::AtmosphereData);
+			const float r = Atmosphere::CameraRadius(p) + offsetKm.z;
+			const float3 sunDir = f.skySun;
+			const float3 moonDir = f.moonDirection;
+			// The sun through the clouds' shadow map (light-space Beer Shadow Map under volumetric clouds, else the 2D
+			// cloud-layer fallback map), past it through the cloud deck's mean; the moon through the deck.
+			const float deckShare = Atmosphere::DeckShareAt(f);
+			const float deckSun = Atmosphere::DeckShadow(f, heightKm, f.deckSun.x);
+			const float atmShadowStrength = Atmosphere::AtmosphereCloudShadowStrength(f.cloudShadowStrength, deckShare);
+			float cloudTau = 0.0;
+			const float clouds = BsmUp.w > 0.5 ? Atmosphere::BeerCloudShadow(BeerShadowMap, LutSampler, BsmAnchor, BsmRight, BsmUp, BsmLight,
+													 atmShadowStrength, offsetKm, deckSun, cloudTau) :
+			                                     Atmosphere::CloudShadow(CloudShadowMap, LutSampler, f.cloudMap, f.cloudShadowStrength, world,
+													 FrameBuffer::CameraPosAdjust.xy, sunDir, deckSun);
+			const float cloudDiffuse = BsmUp.w > 0.5 ? Atmosphere::CloudDiffuseTransmission(cloudTau, f.cloudShadowStrength, deckShare) : 0.0;
+			const float3 ambient = Atmosphere::SkyLight(f, AmbientTexture, heightKm, view, Atmosphere::FogScattering(f, layer.droplets).y);
+			const float3 physical = Atmosphere::FogLight(f, view, Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, sunDir.z),
+				Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, moonDir.z), clouds, Atmosphere::DeckShadow(f, heightKm, f.deckMoon.x), shadow, ambient, layer,
+				p.groundAlbedo, cloudDiffuse);
+			// The kept weathers' authored share is the consumers' (with the stock fog color at each site); the volume keeps
+			// the physical share and the local lights.
+			light = physical * (1.0 - f.authoredShare);
+		}
 
 		// Lamps and fires: the froxel's cluster, each light's color at the point (attenuation, cone, local shadow).
 		[branch] if (LocalLights.x > 0.5)
 		{
-			const float3 world = offsetKm / unitsToKm;
 			const float3 viewPosition = FrameBuffer::WorldToView(world);
+			const bool useVoxelOcc = interiorOverhaul && ((interiorFlags & 2u) != 0u);
+			const float3 worldAbs = world + FrameBuffer::CameraPosAdjust.xyz;
 			uint lightOffset, lightCount;
 			float3 local = 0.0;
 			if (FO4LightLimitFix::GetClusterLights(viewPosition, lightOffset, lightCount)) {
@@ -179,8 +295,14 @@ float ValueNoise(float3 a_x)
 					// Shadow casters without a local shadow still light the fog (unshadowed).
 					if (LightLimitFix::IsLightIgnored(lamp))
 						continue;
-					const float3 toLight = normalize(lamp.positionWS.xyz - world);
-					const float3 color = FO4LightLimitFix::GetEffectLightColor(index, lamp, viewPosition, world, uv * Dims.xy * LocalLights.w);
+					const float3 deltaL = lamp.positionWS.xyz - world;
+					const float distL = length(deltaL);
+					const float3 toLight = deltaL / max(distL, 1e-5);
+					float3 color = FO4LightLimitFix::GetEffectLightColor(index, lamp, viewPosition, world, uv * Dims.xy * LocalLights.w);
+					// Phase 5 anti-wall-leak occlusion: hardware LocalShadowMaps already cut shadowed lights; unshadowed
+					// interior lamps above visible scattering threshold test our 0.15/0.30 m GI brickmap to block cross-wall fog glow.
+					[branch] if (useVoxelOcc && !FO4LightLimitFix::HasLocalShadow(lamp) && max(color.x, max(color.y, color.z)) > 1e-3)
+						color *= TraceFroxelVoxelVisibility(worldAbs, toLight, distL);
 					// Near-field local lights use the Delta-Eddington peak-free phase (FogModel.hlsli FogLocalPhase) so the
 					// narrow f = g^2 forward diffraction peak of rain droplets / Mie haze does not double-count direct lamp
 					// light as a blinding 20x volumetric fireball along the camera-to-lamp ray.

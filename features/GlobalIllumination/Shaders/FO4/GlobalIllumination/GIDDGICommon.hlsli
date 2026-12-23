@@ -283,4 +283,126 @@ float3 GiSampleDDGIBounceFromTextures(
 	return (primary.w > 1e-5) ? primary.xyz : float3(0.0, 0.0, 0.0);
 }
 
+// Phase 5 Interior Volumetric Air Irradiance: evaluates low-frequency indirect room light at an arbitrary air point
+// (no surface normal offset, no backface wrap bias) while retaining Chebyshev visibility so probes behind thin walls
+// never leak cross-room glow into adjacent dark rooms. Sampling along +viewDirWS captures forward-scattered room glow.
+float4 GiSampleCascadeAir(
+	uint a_cascade,
+	float3 a_worldPosAbs,
+	float3 a_sampleDirWS,
+	int3 a_probeOrigin,
+	float a_spacing,
+	float a_irradianceGamma,
+	Texture2D<float3> a_bounceAtlas,
+	Texture2D<float2> a_visAtlas,
+	Texture2D<float4> a_probeState,
+	SamplerState a_linearClamp)
+{
+	float invSpacing = 1.0 / max(a_spacing, 1.0);
+	float3 gridCoord = a_worldPosAbs * invSpacing - float3(a_probeOrigin) - 0.5;
+	int3 baseLocal = int3(floor(gridCoord));
+	float3 alpha = saturate(gridCoord - float3(baseLocal));
+
+	if (any(baseLocal < 0) || baseLocal.x >= int(kGiProbeDimX - 1u) ||
+		baseLocal.y >= int(kGiProbeDimY - 1u) || baseLocal.z >= int(kGiProbeDimZ - 1u)) {
+		return float4(0.0, 0.0, 0.0, 0.0);
+	}
+
+	const float2 kInvBounceDims = float2(1.0 / float(kGiAtlasCols * kGiBounceTile), 1.0 / float(kGiAtlasRows * kGiBounceTile));
+	const float2 kInvVisDims = float2(1.0 / float(kGiAtlasCols * kGiVisTile), 1.0 / float(kGiAtlasRows * kGiVisTile));
+
+	float3 sumIrradiance = 0.0;
+	float sumWeight = 0.0;
+
+	[loop] for (uint i = 0u; i < 8u; ++i)
+	{
+		int3 offset = int3(i & 1u, (i >> 1u) & 1u, (i >> 2u) & 1u);
+		int3 worldProbe = a_probeOrigin + baseLocal + offset;
+		uint3 physProbe = GiWorldProbeToPhys(worldProbe);
+		uint2 atlasCoord = GiProbeAtlasCoord(physProbe, a_cascade);
+
+		float4 state = a_probeState.Load(int3(atlasCoord, 0));
+		if (state.w < 0.5 || state.w > 1.5)
+			continue;
+
+		float3 probePos = (float3(worldProbe) + 0.5) * a_spacing + state.xyz;
+		float3 tri = lerp(1.0 - alpha, alpha, float3(offset));
+		float trilinear = max(tri.x * tri.y * tri.z, 1e-4);
+
+		float3 fromProbe = a_worldPosAbs - probePos;
+		float distUnits = max(length(fromProbe), 1e-4);
+		float distNorm = distUnits * invSpacing;
+		float3 dirFromProbe = fromProbe / distUnits;
+
+		float2 visUV = GiProbeOctUV(atlasCoord, dirFromProbe, kGiVisInner, kGiVisTile, kInvVisDims);
+		float2 moments = a_visAtlas.SampleLevel(a_linearClamp, visUV, 0.0);
+		float mean = moments.x;
+		float variance = max(moments.y - mean * mean, 0.0);
+
+		float chebyshev = 1.0;
+		if (distNorm > mean) {
+			float diff = distNorm - mean;
+			chebyshev = variance / (variance + diff * diff + 1e-4);
+			chebyshev = max(chebyshev * chebyshev * chebyshev, 0.0);
+		}
+
+		float weight = max(trilinear * chebyshev, 1e-6);
+		float2 bounceUV = GiProbeOctUV(atlasCoord, a_sampleDirWS, kGiBounceInner, kGiBounceTile, kInvBounceDims);
+		float3 encodedIrr = max(0.0, a_bounceAtlas.SampleLevel(a_linearClamp, bounceUV, 0.0));
+		float3 linearIrr = pow(encodedIrr, a_irradianceGamma * 0.5);
+		sumIrradiance += linearIrr * weight;
+		sumWeight += weight;
+	}
+
+	if (sumWeight <= 1e-5)
+		return float4(0.0, 0.0, 0.0, 0.0);
+
+	float3 blended = sumIrradiance / sumWeight;
+	return float4(blended * blended, sumWeight);
+}
+
+float3 GiSampleAirIrradiance(
+	float3 a_worldPosAbs,
+	float3 a_sampleDirWS,
+	int4 a_probeOrigins[3],
+	float3 a_spacings,
+	float a_irradianceGamma,
+	Texture2D<float3> a_bounceAtlas,
+	Texture2D<float2> a_visAtlas,
+	Texture2D<float4> a_probeState,
+	SamplerState a_linearClamp)
+{
+	const float3 kMaxLocal = float3(float(kGiProbeDimX - 1u), float(kGiProbeDimY - 1u), float(kGiProbeDimZ - 1u));
+	uint c0 = 3u;
+	float edge0 = 0.0;
+	[unroll] for (uint c = 0u; c < kGiProbeCascadeCount; ++c)
+	{
+		float spacing = GiCascadeSpacing(c, a_spacings);
+		float3 local = a_worldPosAbs / spacing - float3(a_probeOrigins[c].xyz) - 0.5;
+		float3 dMin = local;
+		float3 dMax = kMaxLocal - local;
+		float edge = min(min(dMin.x, min(dMin.y, dMin.z)), min(dMax.x, min(dMax.y, dMax.z)));
+		if (edge > 0.05 && c0 == 3u) {
+			c0 = c;
+			edge0 = edge;
+		}
+	}
+	if (c0 >= kGiProbeCascadeCount)
+		return float3(0.0, 0.0, 0.0);
+
+	float s0 = GiCascadeSpacing(c0, a_spacings);
+	int3 orig0 = (c0 == 0u) ? a_probeOrigins[0].xyz : ((c0 == 1u) ? a_probeOrigins[1].xyz : a_probeOrigins[2].xyz);
+	float4 primary = GiSampleCascadeAir(c0, a_worldPosAbs, a_sampleDirWS, orig0, s0, a_irradianceGamma,
+		a_bounceAtlas, a_visAtlas, a_probeState, a_linearClamp);
+	if (primary.w <= 1e-5 && c0 + 1u < kGiProbeCascadeCount) {
+		uint c1 = c0 + 1u;
+		float s1 = GiCascadeSpacing(c1, a_spacings);
+		int3 orig1 = (c1 == 1u) ? a_probeOrigins[1].xyz : a_probeOrigins[2].xyz;
+		float4 fallback = GiSampleCascadeAir(c1, a_worldPosAbs, a_sampleDirWS, orig1, s1, a_irradianceGamma,
+			a_bounceAtlas, a_visAtlas, a_probeState, a_linearClamp);
+		return (fallback.w > 1e-5) ? fallback.xyz : float3(0.0, 0.0, 0.0);
+	}
+	return (primary.w > 1e-5) ? primary.xyz : float3(0.0, 0.0, 0.0);
+}
+
 #endif

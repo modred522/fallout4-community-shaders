@@ -24,13 +24,16 @@ namespace cs::features::atmosphere
 	// Froxel (b0), FO4/Atmosphere/FroxelCS.hlsl.
 	struct alignas(16) FroxelConstants
 	{
-		std::uint32_t dims[4];  // Dims
-		float placement[4];     // Placement
-		float temporal[4];      // Temporal
-		float wind[4];          // Wind
-		float localLights[4];   // LocalLights
+		std::uint32_t dims[4];             // Dims
+		float placement[4];                // Placement
+		float temporal[4];                 // Temporal
+		float wind[4];                     // Wind
+		float localLights[4];              // LocalLights
+		float interiorParams[4];           // InteriorParams: x flags (asfloat), y airBounce, z skylightGain, w reserved
+		std::int32_t giBrickOrigin[2][4];  // GiBrickOrigin: C0 & C1 voxel brick origins for anti-wall-leak occlusion
+		float giVoxelSizes[4];             // GiVoxelSizes: x C0 voxel units, y C1 voxel units, zw unused
 	};
-	static_assert(sizeof(FroxelConstants) == 80);
+	static_assert(sizeof(FroxelConstants) == 144);
 
 	// SkyFogCube (b0), FO4/Atmosphere/SkyFogCS.hlsl.
 	struct alignas(16) SkyFogConstants
