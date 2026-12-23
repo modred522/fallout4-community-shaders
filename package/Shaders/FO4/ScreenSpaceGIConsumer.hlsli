@@ -2,10 +2,11 @@
 #define FO4_SSGI_CONSUMER
 
 #include "Common/Color.hlsli"
+#include "Common/FastMath.hlsli"
 #include "Common/Shading.hlsli"
-#include "Common/Spherical Harmonics/SphericalHarmonics.hlsli"
 #include "FO4/AmbientConsumer.hlsli"
 #include "FO4/FO4ShaderData.hlsli"
+#include "FO4/GBufferViews.hlsli"
 #include "FO4/HairSpecularConsumer.hlsli"
 #include "FO4/ScreenSpaceGI/Contracts.hlsli"
 #ifdef GLOBAL_ILLUMINATION
@@ -14,20 +15,49 @@
 
 namespace ScreenSpaceGI
 {
-	Texture2D<float> OcclusionTexture : register(t26);
-	Texture2D<float4> BounceLumaTexture : register(t27);
-	Texture2D<float2> BounceChromaTexture : register(t28);
-	Texture2D<float4> NormalTexture : register(t29);
-	Texture2D<float4> SpecularTexture : register(t38);
+	// Native FO4 32-bit VB-GTAO output (.rgb = unitBentNormalWS * 0.5 + 0.5, .a = visibility).
+	Texture2D<float4> BentNormalTexture : register(t49);
 
-	// FO4: the unoccluded fraction alone, without the vertex AO division.
+	// Exact cone-cone intersection (Oat & Sander I3D 2007 / Jimenez SIGGRAPH 2016 / UE 5.6).
+	float ApproximateConeConeIntersection(float arcLength0, float arcLength1, float angleBetweenCones)
+	{
+		float angleDifference = abs(arcLength0 - arcLength1);
+		return smoothstep(0.0, 1.0,
+			1.0 - saturate((angleBetweenCones - angleDifference) / max(arcLength0 + arcLength1 - angleDifference, 1e-4)));
+	}
+
+	float CalculateBentSpecularOcclusion(float3 N, float roughness, float ao, float3 V, float3 bentNormalUnit)
+	{
+		// Cosine-weighted visible solid angle AO maps to half-angle asin(sqrt(AO)) in [0, PI/2].
+		float reflectionConeHalfAngle = max(roughness, 0.1) * Math::HALF_PI;
+		float unoccludedHalfAngle = FastMath::ASin(sqrt(saturate(ao)));
+		float3 reflectionVector = reflect(-V, N);
+		float angleBetween = FastMath::ACos(clamp(dot(bentNormalUnit, reflectionVector), -1.0, 1.0));
+		float specOcc = ApproximateConeConeIntersection(reflectionConeHalfAngle, unoccludedHalfAngle, angleBetween);
+		float lagarde = SpecularAOLagarde(saturate(dot(N, V)), ao, roughness);
+		return saturate(lerp(lagarde, specOcc, saturate((unoccludedHalfAngle - 0.15) / 0.25)));
+	}
+
+	float3 DecodeNativeNormalVS(int3 texel, float3 viewPosition)
+	{
+		float3 normalVS = FO4GBuffer::DecodeViewNormal(FO4GBufferViews::Normal.Load(texel).xy);
+#ifdef CS_HAIR
+		float4 mat = FO4GBufferViews::Material.Load(texel);
+		[branch] if (FO4Hair::IsPixel(mat.w))
+			normalVS = FO4Hair::AmbientNormal(FO4Hair::Tangent(mat), viewPosition);
+#endif
+		float lenSq = dot(normalVS, normalVS);
+		return (lenSq > 1e-6) ? (normalVS * rsqrt(lenSq)) : float3(0.0, 0.0, -1.0);
+	}
+
+	// FO4: unoccluded scalar visibility [0..1] from native VB-GTAO without vertex AO division.
 	float Visibility(float2 screenPosition)
 	{
 		[branch] if (!Enabled) return 1.0;
-		return 1 - OcclusionTexture.Load(int3(int2(screenPosition), 0));
+		return saturate(BentNormalTexture.Load(int3(int2(screenPosition), 0)).a);
 	}
 
-	// Upstream d330bf12d DeferredCompositeCS.hlsl:46-56,123-180.
+	// Native FO4 VB-GTAO + energy-monotone Bent Normal directional ambient + Real-Time GI composition.
 	float3 ComposeDiffuse(float2 screenPosition, float3 viewPosition, float3x3 viewToWorld,
 		float3 albedo, float3 diffuseColor, float3 specularColor, float vertexAOStore)
 	{
@@ -40,19 +70,23 @@ namespace ScreenSpaceGI
 		}
 		FO4_HAIR_COMPOSE_DIFFUSE(screenPosition, viewPosition, albedo, diffuseColor, specularColor);
 		int3 texel = int3(int2(screenPosition), 0);
-		float3 normalVS = GBuffer::DecodeNormal(NormalTexture.Load(texel).xy);
+
+		float3 normalVS = DecodeNativeNormalVS(texel, viewPosition);
 		float3 normalWS = normalize(mul(viewToWorld, normalVS));
-		float ssgiAo = 1 - OcclusionTexture.Load(texel);
-		// FO4: the native emissive attachment alpha supplies upstream Masks2.x.
+		float4 bnSample = BentNormalTexture.Load(texel);
+		float3 rawBent = bnSample.rgb * 2.0 - 1.0;
+		float bLenSq = dot(rawBent, rawBent);
+		float3 bentNormalWS = (bLenSq > 1e-4) ? (rawBent * rsqrt(bLenSq)) : normalWS;
+		float ssgiAo = saturate(bnSample.a);
+
+		// FO4: native emissive attachment alpha carries (1 - vertexAO).
 		float vertexAO = 1.0 - vertexAOStore;
 		ssgiAo = saturate(ssgiAo / max(vertexAO, EPSILON_DIVISION));
-		// FO4: native HDR/albedo are linear; convert once at the upstream colour boundary.
 		float3 linAlbedo = albedo;
 		float3 multiBounceSSGIAo = MultiBounceAO(linAlbedo, ssgiAo);
 		float3 indirectBounce = 0.0;
 #ifdef GLOBAL_ILLUMINATION
-		// Phase 5 Real-Time GI (default ON): world-space DDGI + Phase 4A Near-Field (0.10-2.5 m) replaces legacy
-		// screen-space diffuse GI while ScreenSpaceGI provides lean short-range XeGTAO contact occlusion.
+		// Real-Time GI (world-space DDGI + Near-Field 0.10-2.5 m) coupled with short-range VB-GTAO contact.
 		[branch] if (FO4GI::IsOutdoorBounceActive())
 		{
 			float3 worldPosAbs = FrameBuffer::ViewToWorld(viewPosition, true) + FrameBuffer::CameraPosAdjust.xyz;
@@ -61,7 +95,7 @@ namespace ScreenSpaceGI
 			indirectBounce = FO4GI::SampleBounce(screenPosition, worldPosAbs, normalWS, viewDirWS) * lerp(1.0, multiBounceSSGIAo, microContactStrength);
 		}
 #endif
-		// FO4: native diffuse folds in powered DALC without an upstream Masks.z channel.
+		// FO4: native diffuse folds in powered DALC; strip geometric ambient and rebuild along unoccluded Bent Normal.
 		float3 directionalAmbientColor = FO4Ambient::DiffuseAlbedo(viewPosition, normalWS, albedo, vertexAO);
 		float maxScale = 1.0;
 		if (directionalAmbientColor.x > 0.0)
@@ -70,49 +104,34 @@ namespace ScreenSpaceGI
 			maxScale = min(maxScale, diffuseColor.y / directionalAmbientColor.y);
 		if (directionalAmbientColor.z > 0.0)
 			maxScale = min(maxScale, diffuseColor.z / directionalAmbientColor.z);
-		directionalAmbientColor *= maxScale;
-		diffuseColor = max(0.0, diffuseColor - directionalAmbientColor);
+		float3 removedAmbient = directionalAmbientColor * maxScale;
+		diffuseColor = max(0.0, diffuseColor - removedAmbient);
+
+		// Energy-monotone directional ambient steering: occluded visible subset never exceeds unoccluded geometric ambient.
+		float3 bentAmbient = FO4Ambient::DiffuseAlbedo(viewPosition, bentNormalWS, albedo, vertexAO) * maxScale;
+		float3 occludedAmbient = min(bentAmbient * multiBounceSSGIAo, removedAmbient);
 		diffuseColor *= sqrt(multiBounceSSGIAo);
-		diffuseColor += directionalAmbientColor * multiBounceSSGIAo;
+		diffuseColor += occludedAmbient;
 		diffuseColor += indirectBounce * linAlbedo;
-		// Specular stays outside SSGI, as upstream.
 		return diffuseColor + specularColor;
 	}
 
-	// Upstream d330bf12d DeferredCompositeCS.hlsl:58-76,273-289.
+	// Cone-cone specular occlusion driven by native VB-GTAO Bent Normal + visibility.
 	float3 ComposeSpecular(float2 screenPosition, float3x3 viewToWorld,
 		float3 viewVS, float3 irradiance, float glossiness, float vertexAOStore)
 	{
 		[branch] if (!Enabled) return irradiance;
 		int3 texel = int3(int2(screenPosition), 0);
-		float3 normalVS = GBuffer::DecodeNormal(NormalTexture.Load(texel).xy);
-		float3 normalWS = normalize(mul(viewToWorld, normalVS));
-		float3 viewWS = normalize(mul(viewToWorld, viewVS));
 		float roughness = 1.0 - glossiness;
-		sh2 lobe = SphericalHarmonics::FauxSpecularLobe(normalWS, viewWS, roughness);
-		float ao = saturate((1.0 - OcclusionTexture.Load(texel)) / max(1.0 - vertexAOStore, EPSILON_DIVISION));
-		ao = SpecularOcclusion(saturate(dot(normalWS, viewWS)), roughness * roughness, ao);
-		float3 il;
-		// FO4: a consumer flag selects HQ specular; upstream nulls the SH SRVs.
-		[branch] if (Specular)
-		{
-			float4 hq = SpecularTexture.Load(texel);
-			ao *= 1.0 - hq.a;
-			il = hq.rgb;
-		}
-		else
-		{
-			float ilY = SphericalHarmonics::FuncProductIntegral(BounceLumaTexture.Load(texel), lobe);
-			float2 ilCoCg = BounceChromaTexture.Load(texel);
-			il = max(0, Color::YCoCgToRGB(float3(ilY, ilCoCg / Math::PI)));
-		}
-		irradiance *= ao;
-		il = Color::RGBToYCoCg(il);
-		if (il.x > 0.0)
-			il = max(0, Color::YCoCgToRGB(float3(il.x, lerp(il.yz, Color::RGBToYCoCg(irradiance).yz, 0.5))));
-		else
-			il = 0;
-		return irradiance + il;
+		float3 viewWS = normalize(mul(viewToWorld, viewVS));
+		float3 normalVS = DecodeNativeNormalVS(texel, -viewVS);
+		float3 normalWS = normalize(mul(viewToWorld, normalVS));
+		float4 bnSample = BentNormalTexture.Load(texel);
+		float3 rawBent = bnSample.rgb * 2.0 - 1.0;
+		float bLenSq = dot(rawBent, rawBent);
+		float3 bentNormalWS = (bLenSq > 1e-4) ? (rawBent * rsqrt(bLenSq)) : normalWS;
+		float ao = saturate(bnSample.a / max(1.0 - vertexAOStore, EPSILON_DIVISION));
+		return irradiance * CalculateBentSpecularOcclusion(normalWS, roughness, ao, viewWS, bentNormalWS);
 	}
 }
 #endif

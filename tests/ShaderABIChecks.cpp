@@ -12,11 +12,11 @@
 #include "Render/ForwardDraw.h"
 #include "Render/SharedDataLayout.h"
 #include "Render/SubstrateSlots.h"
-#include "ScreenSpaceGIConstants.h"
 #include "ScreenSpaceReflectionsConstants.h"
 #include "ShaderTestCache.h"
 #include "SubsurfaceScatteringConstants.h"
 #include "Utils/ShaderSamplerBindings.h"
+#include "VBAOConstants.h"
 
 #include <algorithm>
 #include <array>
@@ -362,42 +362,23 @@ namespace
 	}
 	std::string VerifySSGIABI(const std::filesystem::path& a_root)
 	{
-		using Constants = cs::features::ssgi::Constants;
-		const ABIField fields[]{
-			ABI(Constants, PrevInvViewMat), ABI(Constants, NDCToViewMul), ABI(Constants, NDCToViewAdd),
-			ABI(Constants, TexDim), ABI(Constants, RcpTexDim), ABI(Constants, FrameDim), ABI(Constants, RcpFrameDim),
-			ABI(Constants, pad0), ABI(Constants, NumSlices), ABI(Constants, NumSteps), ABI(Constants, MinScreenRadius),
-			ABI(Constants, AORadius), ABI(Constants, GIRadius), ABI(Constants, EffectRadius), ABI(Constants, Thickness),
-			ABI(Constants, DepthFadeRange), ABI(Constants, DepthFadeScaleConst), ABI(Constants, GISaturation),
-			ABI(Constants, GIDistanceCompensation), ABI(Constants, GICompensationMaxDist), ABI(Constants, pad1),
-			ABI(Constants, AOPower), ABI(Constants, GIStrength), ABI(Constants, DepthDisocclusion), ABI(Constants, NormalDisocclusion),
-			ABI(Constants, MaxAccumFrames), ABI(Constants, BlurRadius), ABI(Constants, DistanceNormalisation), ABI(Constants, pad)
-		};
 		std::string error;
-		auto blob = cs::shader_test::CompileToBlob(a_root / "ScreenSpaceGI/gi.cs.hlsl",
-			{ { "GI", "1" }, { "GI_SPECULAR", "1" }, { "TEMPORAL_DENOISER", "1" }, { "HALF_RES", "1" } },
-			"cs_5_0", &error, a_root);
-		if (!blob)
-			return error;
-		Microsoft::WRL::ComPtr<ID3D11ShaderReflection> reflection;
-		if (FAILED(D3DReflect(blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(reflection.GetAddressOf()))))
-			return "SSGI ABI reflection failed";
-		D3D11_SHADER_INPUT_BIND_DESC binding{};
-		if (FAILED(reflection->GetResourceBindingDescByName("SSGICB", &binding)) || binding.BindPoint != 1)
-			return "SSGICB: ABI slot mismatch";
-		auto* cb = reflection->GetConstantBufferByName("SSGICB");
-		D3D11_SHADER_BUFFER_DESC desc{};
-		if (FAILED(cb->GetDesc(&desc)) || desc.Size != sizeof(Constants) || desc.Variables != std::size(fields))
-			return "SSGICB: ABI buffer size/member count mismatch";
-		for (const auto& field : fields) {
-			auto* variable = cb->GetVariableByName(field.name);
-			D3D11_SHADER_VARIABLE_DESC value{};
-			if (FAILED(variable->GetDesc(&value)) || value.StartOffset != field.offset || value.Size != field.size)
-				return std::string("SSGICB.") + field.name + ": ABI offset/size mismatch";
-		}
-		D3D11_SHADER_TYPE_DESC matrix{};
-		if (FAILED(cb->GetVariableByName("PrevInvViewMat")->GetType()->GetDesc(&matrix)) || matrix.Class != D3D_SVC_MATRIX_COLUMNS)
-			return "SSGICB.PrevInvViewMat: expected column-major storage";
+		using VBAO = cs::features::ssgi::VBAOConstants;
+		const ABIField vbaoFields[]{
+			ABI(VBAO, RenderAndHalfDim), ABI(VBAO, WorkDimAndFlags), ABI(VBAO, InvRenderAndWorkDim),
+			ABI(VBAO, RadiusThicknessPowerBent), ABI(VBAO, SampleTemporalFade), ABI(VBAO, DisocclusionParams)
+		};
+		auto vbaoBlob = cs::shader_test::CompileToBlob(a_root / "FO4/ScreenSpaceGI/VBAO.hlsl",
+			{ { "FO4CS_SUBSTRATE", "1" }, { "CS_VBAO_TRACE", "1" } },
+			"cs_5_0", &error, a_root, "CS_VBAOTrace");
+		if (!vbaoBlob)
+			return "VBAOCB compile failed: " + error;
+		Microsoft::WRL::ComPtr<ID3D11ShaderReflection> vbaoRefl;
+		if (FAILED(D3DReflect(vbaoBlob->GetBufferPointer(), vbaoBlob->GetBufferSize(), IID_PPV_ARGS(vbaoRefl.GetAddressOf()))))
+			return "VBAOCB ABI reflection failed";
+		const ConstantBufferABI vbaoCB{ "VBAOCB", 0, sizeof(VBAO), vbaoFields };
+		if (auto err = CheckConstantBuffer(vbaoRefl.Get(), vbaoCB); !err.empty())
+			return err;
 		return {};
 	}
 	std::string VerifySubsurfaceScatteringABI(const std::filesystem::path& a_root)

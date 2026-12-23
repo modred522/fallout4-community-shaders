@@ -24,7 +24,7 @@ cbuffer NearFieldCB : register(b0)
 	uint4 Dims;      // xy = nfDim, zw = renderDim
 	float4 InvDims;  // xy = 1 / nfDim, zw = 1 / renderDim
 	float4 Params;   // x = rangeMeters, y = temporalWeight, z = scale (uint as float), w = frameIndex (uint as float)
-	uint4 Flags;     // x = flags (bit0=hasTiled, bit1=historyValid), y = scaleInt, z = frameIdx, w = unused
+	uint4 Flags;     // x = flags (bit0=hasTiled, bit1=historyValid, bit2=hasSharedHalfDepth), y = scaleInt, z = frameIdx, w = sharedMipLevel
 };
 
 // Duff et al. 2017 (JCGT) pole-free orthonormal basis.
@@ -63,6 +63,7 @@ Texture2D<float4> GBufferNormal : register(t6);
 Texture2D<float3> GIBounceAtlas : register(t7);
 Texture2D<float2> GIVisibilityAtlas : register(t8);
 Texture2D<float4> GIProbeState : register(t9);
+Texture2D<float> SharedHalfDepth : register(t10);
 
 SamplerState LinearClamp : register(s0);
 
@@ -74,17 +75,36 @@ RWTexture2D<float3> OutNFRadiance : register(u1);
 		return;
 
 	uint2 fullPx = NfToFullPixel(a_dtid);
-	float rawD = RawDepth.Load(int3(fullPx, 0));
-	float canD = CanonicalDepth.Load(int3(fullPx, 0));
-	if (canD >= 0.999995 || FO4Depth::IsFirstPerson(rawD)) {
-		OutNFDepth[a_dtid] = kNfSkySentinelM;
-		OutNFRadiance[a_dtid] = float3(0.0, 0.0, 0.0);
-		return;
+	float depthM = kNfSkySentinelM;
+	float canD = 1.0;
+	if ((Flags.x & 4u) != 0u) {
+		// Reuse native VB-GTAO's shared half-res linear depth pyramid (mip0 = 1/2, mip1 = 1/4, meters).
+		depthM = SharedHalfDepth.Load(int3(a_dtid, int(Flags.w)));
+		if (depthM >= 50000.0) {
+			OutNFDepth[a_dtid] = kNfSkySentinelM;
+			OutNFRadiance[a_dtid] = float3(0.0, 0.0, 0.0);
+			return;
+		}
+		canD = CanonicalDepth.Load(int3(fullPx, 0));
+		if (canD >= 0.999995) {
+			OutNFDepth[a_dtid] = kNfSkySentinelM;
+			OutNFRadiance[a_dtid] = float3(0.0, 0.0, 0.0);
+			return;
+		}
+	} else {
+		float rawD = RawDepth.Load(int3(fullPx, 0));
+		canD = CanonicalDepth.Load(int3(fullPx, 0));
+		if (canD >= 0.999995 || FO4Depth::IsFirstPerson(rawD)) {
+			OutNFDepth[a_dtid] = kNfSkySentinelM;
+			OutNFRadiance[a_dtid] = float3(0.0, 0.0, 0.0);
+			return;
+		}
 	}
 
-	float2 uv = (float2(fullPx) + 0.5) * InvDims.zw;
+	float2 uv = FrameBuffer::GetDynamicResolutionUnadjustedScreenPosition((float2(fullPx) + 0.5) * SharedData::BufferDim.zw);
 	float3 viewPos = ReconstructViewPos(uv, canD);
-	float depthM = clamp(abs(viewPos.z) * kNfMetersPerUnit, 0.05, 50000.0);
+	if ((Flags.x & 4u) == 0u)
+		depthM = clamp(abs(viewPos.z) * kNfMetersPerUnit, 0.05, 50000.0);
 
 	float3 diff = max(0.0, DeferredDiffuse.Load(int3(fullPx, 0)));
 	if ((Flags.x & 1u) != 0u)

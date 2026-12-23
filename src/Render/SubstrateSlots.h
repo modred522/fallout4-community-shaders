@@ -107,10 +107,8 @@ namespace cs::render
 		{ "Cones", "lights", "lightList", "lightGrid" } };
 	inline constexpr SlotBlock kLlfLocalShadowSlot{ SlotKind::kTexture, kSlotPixel, true, 102,
 		{ "LocalShadows", "LocalShadowMaps" } };
-	// FO4: native composite inputs hold the low slots; keep main's t26-t29.
-	inline constexpr SlotBlock kSsgiCompositionSlot{ SlotKind::kTexture, kSlotPixel, true, 26,
-		{ "OcclusionTexture", "BounceLumaTexture", "BounceChromaTexture", "NormalTexture" } };
-	inline constexpr SlotBlock kSsgiSpecularSlot{ SlotKind::kTexture, kSlotPixel, true, 38, { "SpecularTexture" } };
+	// Native FO4 32-bit VB-GTAO + Bent Normal (.rgb = unitBentNormalWS * 0.5 + 0.5, .a = visibility).
+	inline constexpr SlotBlock kSsgiBentNormalSlot{ SlotKind::kTexture, kSlotPixel, true, 49, { "BentNormalTexture" } };
 	inline constexpr SlotBlock kSssConsumerSlot{ SlotKind::kConstantBuffer, kSlotPixel, true, 9, { "Consumer" } };
 	// Skin feature: prepass curvature (SSS profile target) and the pre-integrated diffuse LUT, bound before deferred lights.
 	inline constexpr SlotBlock kSkinShadingSlot{ SlotKind::kTexture, kSlotPixel, true, 70,
@@ -219,7 +217,7 @@ namespace cs::render
 		&kLinearClampSamplerSlot, &kSkyDepthSlot, &kCloudShadowsSlot, &kHairTangentShiftSlot,
 		&kDynamicCubemapsSlot, &kDynamicCubemapsCompositionSlot,
 		&kParallaxShadowSlot, &kLlfStrictSlot, &kLlfRasterSlot, &kLlfForwardSlot, &kLlfLocalShadowSlot,
-		&kSsgiCompositionSlot, &kSsgiSpecularSlot, &kSssConsumerSlot, &kSkinShadingSlot, &kSkinMicroSlot, &kSkinRegionSlot, &kScreenSpaceShadowsMaskSlot,
+		&kSsgiBentNormalSlot, &kSssConsumerSlot, &kSkinShadingSlot, &kSkinMicroSlot, &kSkinRegionSlot, &kScreenSpaceShadowsMaskSlot,
 		&kScreenSpaceReflectionsDeferredSlot, &kScreenSpaceReflectionsWaterSlot, &kPhysicalShadowsMaskSlot,
 		&kTerrainBlendingObjectDepthSlot, &kTerrainBlendingReplaySlot, &kVanillaPbrEnvmapTableSlot,
 		&kVanillaPbrAuthoredCubeSlot, &kVolumetricShadowsMapSlot, &kVolumetricShadowsLightsSlot,

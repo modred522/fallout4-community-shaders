@@ -30,9 +30,9 @@ NearFieldRangeM = 2.5
 RaysPerProbe = 96
 
 [features.ScreenSpaceGI]
-ResolutionMode = 1
-NumSlices = 4
-NumSteps = 10
+VBHalfResolution = false
+VBSlices = 4
+VBStepsPerSide = 8
 EnableTemporalDenoiser = true
 EnableBlur = true
 

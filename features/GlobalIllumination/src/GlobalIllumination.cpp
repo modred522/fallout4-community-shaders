@@ -1,4 +1,5 @@
 #include "GlobalIllumination.h"
+#include "ScreenSpaceGI.h"
 
 #include "Atmosphere.h"
 #include "ImageBasedLighting.h"
@@ -1693,6 +1694,15 @@ namespace cs::features
 		}
 
 		const bool tiled = RE::DrawWorld::QTiledLighting() && diffuseTiled != nullptr;
+		const auto sharedHalfDepth = ScreenSpaceGI::GetSingleton()->GetSharedHalfDepthPyramid();
+		const std::uint32_t sharedMip = (_nfScale == 4u) ? 1u : 0u;
+		const std::uint32_t expectedMipW = sharedHalfDepth.halfWidth ? std::max(1u, sharedHalfDepth.halfWidth >> sharedMip) : 0u;
+		const std::uint32_t expectedMipH = sharedHalfDepth.halfHeight ? std::max(1u, sharedHalfDepth.halfHeight >> sharedMip) : 0u;
+		const bool useSharedDepth = sharedHalfDepth.srv != nullptr &&
+		                            sharedHalfDepth.renderWidth == resolution.render.width &&
+		                            sharedHalfDepth.renderHeight == resolution.render.height &&
+		                            (_nfScale == 2u || _nfScale == 4u) &&
+		                            expectedMipW == _nfWidth && expectedMipH == _nfHeight;
 		const std::uint32_t gx = DivUp(_nfWidth, 8u);
 		const std::uint32_t gy = DivUp(_nfHeight, 8u);
 
@@ -1709,14 +1719,14 @@ namespace cs::features
 		cb.Params[1] = 0.88f;
 		cb.Params[2] = static_cast<float>(_nfScale);
 		cb.Params[3] = static_cast<float>(_nfFrameIndex);
-		cb.Flags[0] = (tiled ? 1u : 0u) | (_nfHistoryValid ? 2u : 0u);
+		cb.Flags[0] = (tiled ? 1u : 0u) | (_nfHistoryValid ? 2u : 0u) | (useSharedDepth ? 4u : 0u);
 		cb.Flags[1] = _nfScale;
 		cb.Flags[2] = _nfFrameIndex++;
-		cb.Flags[3] = 0u;
+		cb.Flags[3] = sharedMip;
 		_nearFieldCB->Update(cb);
 
 		cs::render::annotation::ScopedEvent evt("GlobalIllumination::NearField");
-		cs::engine::ComputeOMScope scope(context, 10, 1, 2, 1);
+		cs::engine::ComputeOMScope scope(context, 11, 1, 2, 1);
 		cs::render::BindSharedData(context, cs::engine::ShaderStage::kCompute);
 
 		ID3D11Buffer* cbBuf = _nearFieldCB->CB();
@@ -1724,12 +1734,12 @@ namespace cs::features
 		context->CSSetConstantBuffers(0, 1, &cbBuf);
 		context->CSSetSamplers(0, 1, &linearSamp);
 
-		ID3D11ShaderResourceView* nullSrvs[10]{};
+		ID3D11ShaderResourceView* nullSrvs[11]{};
 		ID3D11UnorderedAccessView* nullUavs[2]{};
 
 		// 1) Prepare half/quarter-res depth (m) & current-frame deferred diffuse + DDGI multi-bounce radiance (zero 1-frame lag).
 		{
-			ID3D11ShaderResourceView* srvs[10]{
+			ID3D11ShaderResourceView* srvs[11]{
 				canDepth,
 				rawDepth,
 				albedo,
@@ -1739,15 +1749,16 @@ namespace cs::features
 				normal,
 				_ddgiBounceAtlas.srv.get(),
 				_ddgiVisibilityAtlas.srv.get(),
-				_ddgiProbeState.srv.get()
+				_ddgiProbeState.srv.get(),
+				useSharedDepth ? sharedHalfDepth.srv : nullptr
 			};
 			ID3D11UnorderedAccessView* uavs[2]{ _nfDepth.uav.get(), _nfRadiance.uav.get() };
 			context->CSSetShader(_nfPrepareCS.get(), nullptr, 0);
-			context->CSSetShaderResources(0, 10, srvs);
+			context->CSSetShaderResources(0, 11, srvs);
 			context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
 			context->Dispatch(gx, gy, 1u);
 			context->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
-			context->CSSetShaderResources(0, 10, nullSrvs);
+			context->CSSetShaderResources(0, 11, nullSrvs);
 		}
 
 		// 2) Trace 6 stratified cosine-weighted near-field hemisphere rays [0.10 m .. NearFieldRangeM].

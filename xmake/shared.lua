@@ -45,7 +45,6 @@ function main(target)
             "features/Post Processing/Shaders/PostProcessing/fullscreen.hlsli",
             "features/Post Processing/Shaders/PostProcessing/LocalExposure",
             "features/Post Processing/Shaders/PostProcessing/ColorGrading",
-            "features/Screen Space GI/Shaders/ScreenSpaceGI",
             "features/Subsurface Scattering/Shaders/SubsurfaceScattering/Burley.hlsli",
             "features/Subsurface Scattering/Shaders/SubsurfaceScattering/DiffuseExtractionCS.hlsl",
             "features/Subsurface Scattering/Shaders/SubsurfaceScattering/SSSCommon.hlsli",
@@ -109,21 +108,6 @@ function main(target)
                 shadow = "features/Skylighting/Shaders/Skylighting/Skylighting.hlsli",
                 local_path = "features/Skylighting/Shaders/Skylighting/Skylighting.hlsli",
                 upstream_sha256 = "0a4681cf87eefd45a102ae87dbeab60eeeffcd23ae6c40b54ba505bc75b0f5f8"
-            },
-            {
-                shadow = "features/Screen Space GI/Shaders/ScreenSpaceGI/blur.cs.hlsl",
-                local_path = "features/ScreenSpaceGI/Shaders/ScreenSpaceGI/blur.cs.hlsl",
-                upstream_sha256 = "a793ee97403d8280df685e3b248d8e1002508be15390c263d2eecc55ed678543"
-            },
-            {
-                shadow = "features/Screen Space GI/Shaders/ScreenSpaceGI/gi.cs.hlsl",
-                local_path = "features/ScreenSpaceGI/Shaders/ScreenSpaceGI/gi.cs.hlsl",
-                upstream_sha256 = "2a927aab615347f5c428886fe5ca49d3e62ca7d171b70fc92fe96c8299fdeac7"
-            },
-            {
-                shadow = "features/Screen Space GI/Shaders/ScreenSpaceGI/radianceDisocc.cs.hlsl",
-                local_path = "features/ScreenSpaceGI/Shaders/ScreenSpaceGI/radianceDisocc.cs.hlsl",
-                upstream_sha256 = "f16d7a3031da5c0b5289aee53784d159883c7e3027c6f96897242e79d956b9eb"
             }
         }
     }

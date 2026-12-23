@@ -30,9 +30,9 @@ EnableNearFieldTrace = false
 RaysPerProbe = 32
 
 [features.ScreenSpaceGI]
-ResolutionMode = 2
-NumSlices = 2
-NumSteps = 6
+VBHalfResolution = true
+VBSlices = 2
+VBStepsPerSide = 4
 EnableTemporalDenoiser = true
 EnableBlur = true
 

@@ -5,13 +5,13 @@
 
 namespace ScreenSpaceGI
 {
-	// FO4: readiness and native radiance selection belong to the consumer, not b7.
+	// FO4: native VB-GTAO consumer readiness belongs to b10, not b7.
 	cbuffer Consumer : register(b10)
 	{
 		bool Enabled;
-		bool Tiled;
-		bool Specular;
-		uint pad;
+		uint pad0;
+		uint pad1;
+		uint pad2;
 	};
 }
 #endif

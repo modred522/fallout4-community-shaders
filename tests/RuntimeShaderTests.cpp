@@ -43,13 +43,6 @@ namespace
 		return { {}, { { a_define, a_value } } };
 	}
 
-	const std::vector<Axis> kScreenSpaceGIAxes{
-		{ {}, { { "HALF_RES", "" } }, { { "QUARTER_RES", "" } } },
-		Toggle("TEMPORAL_DENOISER"),
-		Toggle("GI"),
-		Toggle("GI_SPECULAR")
-	};
-
 	const std::vector<Axis> kSubsurfaceScatteringAxes{ { {}, { { "HORIZONTAL", "" } }, { { "BURLEY", "" } } } };
 
 	// Runtime-compiled shaders with the defines their call sites select.
@@ -81,14 +74,9 @@ namespace
 
 			{ "FrameGeneration/CopyDepthForFrameGenerationCS.hlsl" },
 
-			{ "FO4/ScreenSpaceGI/Prepare.cs.hlsl", "cs_5_0", {}, kScreenSpaceGIAxes },
-			{ "ScreenSpaceGI/prefilterDepths.cs.hlsl", "cs_5_0", { { "LINEAR_FILTER", "" } }, kScreenSpaceGIAxes },
-			{ "ScreenSpaceGI/radianceDisocc.cs.hlsl", "cs_5_0", {}, kScreenSpaceGIAxes },
-			{ "ScreenSpaceGI/prefilterRadiance.cs.hlsl", "cs_5_0", {}, kScreenSpaceGIAxes },
-			{ "ScreenSpaceGI/prefilterNormal.cs.hlsl", "cs_5_0", {}, kScreenSpaceGIAxes },
-			{ "ScreenSpaceGI/gi.cs.hlsl", "cs_5_0", {}, kScreenSpaceGIAxes },
-			{ "ScreenSpaceGI/blur.cs.hlsl", "cs_5_0", {}, kScreenSpaceGIAxes },
-			{ "ScreenSpaceGI/upsample.cs.hlsl", "cs_5_0", {}, kScreenSpaceGIAxes },
+			{ "FO4/ScreenSpaceGI/VBAO.hlsl", "cs_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "CS_VBAO_DEPTH_PYRAMID", "1" } }, {}, "CS_VBAODepthPyramid" },
+			{ "FO4/ScreenSpaceGI/VBAO.hlsl", "cs_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "CS_VBAO_TRACE", "1" } }, {}, "CS_VBAOTrace" },
+			{ "FO4/ScreenSpaceGI/VBAO.hlsl", "cs_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "CS_VBAO_UPSAMPLE", "1" } }, {}, "CS_VBAOUpsample" },
 
 			{ "FO4/SubsurfaceScattering/PrepareCS.hlsl" },
 			{ "FO4/SubsurfaceScattering/ThicknessCS.hlsl" },
