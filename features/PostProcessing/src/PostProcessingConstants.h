@@ -79,8 +79,10 @@ namespace cs::features::post_processing
 		float upsampleMult;      // UpsampleMult
 		float currentMipMult;    // CurrentMipMult
 		float sourceUvScale[4];  // SourceUvScale (xy active/alloc UV scale, zw clamped max UV)
+		Float4 exposure;         // Exposure (x exposureScale, y darkest, z brightest, w 1 = autoExposure)
+		Float4 localParams;      // LocalParams (x fusionStrength when Exposure Fusion active else 0, y nightCurveEV, zw unused)
 	};
-	static_assert(sizeof(BloomConstants) == 32);
+	static_assert(sizeof(BloomConstants) == 64);
 
 	// ColorCB (b1 of the LUT generator), PostProcessing/ColorGrading/Apply.hlsli, same names.
 	struct alignas(16) ColorConstants
@@ -138,7 +140,10 @@ namespace cs::features::post_processing
 		Float4 glare;           // PPGlare
 		Float4 glareView;       // PPGlareView
 		Float4 glareSource[2];  // PPGlareSource
+		Float4 camera0;         // PPCamera0
+		Float4 camera1;         // PPCamera1
+		Float4 split;           // PPSplit
 		bool operator==(const TonemapConstants&) const = default;
 	};
-	static_assert(sizeof(TonemapConstants) == 224);
+	static_assert(sizeof(TonemapConstants) == 272);
 }

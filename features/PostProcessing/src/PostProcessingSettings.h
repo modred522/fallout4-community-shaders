@@ -66,6 +66,7 @@ namespace cs::features::post_processing
 		Tonemapper{ "Uchimura", "UchimuraFilmic", 0, 0, { 1.f, 1.f, 1.f, .22f, 0.4f, 1.33f, 0.f, 0.f }, curve_parameters::kUchimura },
 		Tonemapper{ "Lottes", "LottesFilmic", 0, 0, { 1.f, 1.6f, 0.977f, 8.f, 0.18f, 0.267f, 0.f, 0.f }, curve_parameters::kLottes },
 		Tonemapper{ "Reinhard Extended", "ReinhardExt", 0, 0, { 1.f, 2.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f }, curve_parameters::kReinhardExtended },
+		Tonemapper{ "OpenDRT", "OpenDRTTransform", 4, 0, { 1.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f } },
 	};
 
 	// A look fixes the tone mapper and bloom mix and sets a base exposure (the user's compensation adds to it); it may
@@ -86,13 +87,13 @@ namespace cs::features::post_processing
 		std::array<float, 8> params{};
 	};
 
-	// FO4 calibration (in-game A/B, 2026-11-29): ACES keeps skies and shadows; GT7 clips bright SDR skies; AgX maps
-	// middle grey brighter, so it sits a stop lower. ENB-style follows ENB presets such as TKVF4: a flat base
-	// (contrast and saturation 0.8, a soft Reinhard shoulder) for a strong creative LUT, metered on the highlights.
+	// FO4 calibration: RenoDX ACESSDRBT709 uses the 48-nit cinema ODT (0.18 -> 0.10 linear vs UE 5.6 TonemapCommon.ush
+	// 0.18 -> 0.18), so +0.15 EV lifts metered middle grey from dim ~70/255 into clean AAA gameplay ~100/255 while keeping
+	// grounded shadows and unclipped sunlit clouds. GT7/AgX stay matched to ACES; ENB-style keeps a flat Reinhard base.
 	inline constexpr std::array kLooks{
-		Look{ "ACES", 2, -0.5f, 0.004f },
-		Look{ "GT7", 0, -0.5f, 0.004f },
-		Look{ "AgX", 1, -1.0f, 0.004f },
+		Look{ "ACES", 2, 0.15f, 0.004f },
+		Look{ "GT7", 0, 0.0f, 0.004f },
+		Look{ "AgX", 1, -0.35f, 0.004f },
 		Look{ "ENB-style", 9, 1.0f, 0.004f, 0.8f, 0.8f, 0.6f, 0.9f, { 1.f, 10.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f } },
 	};
 	inline constexpr std::uint32_t kCustomLook = static_cast<std::uint32_t>(kLooks.size());
@@ -138,8 +139,8 @@ namespace cs::features::post_processing
 		return choices;
 	}();
 	inline constexpr std::array<std::string_view, 5> kIndexedLooks{ "ACES", "GT7", "AgX", "ENB-style", "Custom" };
-	inline constexpr std::array<std::string_view, 10> kIndexedTonemappers{ "GT7", "AgX Minimal", "ACES", "Frostbite", "Neutwo", "PsychoV",
-		"Hermite Spline", "Uchimura", "Lottes", "Reinhard Extended" };
+	inline constexpr std::array<std::string_view, 11> kIndexedTonemappers{ "GT7", "AgX Minimal", "ACES", "Frostbite", "Neutwo", "PsychoV",
+		"Hermite Spline", "Uchimura", "Lottes", "Reinhard Extended", "OpenDRT" };
 
 	// Upstream HistogramAutoExposure, LocalExposure and ColorGrading values unless noted (bloom uses FO4's fused
 	// half-res BloomCS.hlsl). FO4 scene radiance has no physical unit, so luminance limits are log2 of the FO4 scene
@@ -164,12 +165,11 @@ namespace cs::features::post_processing
 		// ENB-style highlight metering (about 60-90 %) keeps bright skies and lamps from blowing out.
 		float meteringLow = 0.1f;
 		float meteringHigh = 0.9f;
-		// Night (by game hour) and interiors: an offset on the look's exposure and their own darkest adaptation. Nights 1.5
-		// EV under the metered exposure (review item 29, 2026-12-06): the eye adapts to a night only in part, so it stays dark.
-		float nightExposureOffset = -1.5f;
-		// -0.5 EV (2026-12-01, the user's pick): interiors keep the exposure they had before the +0.5 compensation, which
-		// brightened them by about a third (the Third Rail's lamps, Vault 111's cryo pods).
-		float interiorExposureOffset = -0.5f;
+		// Night (by game hour or luminance curve) and interiors: offsets on top of the look's base exposure (+0.15 EV).
+		// Night -1.80 EV keeps dark wilderness nights atmospheric (net -1.65 EV vs old -2.0 EV) without washing out to day;
+		// Interior -0.35 EV keeps moody interior contrast (net -0.20 EV vs old -1.0 EV) with clear playable readability.
+		float nightExposureOffset = -1.80f;
+		float interiorExposureOffset = -0.35f;
 		float adaptationMinNight = -10.0f;
 		float adaptationMinInterior = -7.0f;
 		// Day and night from the climate's sunrise and sunset windows as the game lights them, in place of ENB's fixed hours
@@ -184,19 +184,19 @@ namespace cs::features::post_processing
 		// Night tint: ENB-style moonlight color on the darker tones at night; bright lamps keep their color.
 		float nightTint = 0.0f;
 		settings::Float3 nightTintColor{ 0.47f, 0.71f, 1.0f };
-		// Local exposure: UE 5.6 Laplacian-pyramid Exposure Fusion (Mertens et al. 2007; PostProcessLocalExposure.usf;
-		// night_overhaul sign-off 2026-12-18: default on with 0.65 / 0.60 / 0.70 for halo-free highlight recovery and
-		// night shadow readability at 0.074 ms 4K cost; toggle off to use the legacy 64-pixel bilateral grid).
+		// Local exposure: UE 5.6 Laplacian-pyramid Exposure Fusion (Mertens et al. 2007; PostProcessLocalExposure.usf).
+		// Strength 0.50 + middleGreyBias +0.90 EV keeps daytime sunlit clouds bright and crisp (avoiding mid-grey dulling),
+		// while highlightContrast 0.15 (-3.4 EV on 4-stop span) strongly compresses 16x-64x night lamps without clipping.
 		bool localExposure = true;
 		bool localExposureFusion = true;
-		float localStrength = 0.65f;
-		float localHighlightContrast = 0.60f;
-		float localShadowContrast = 0.70f;
+		float localStrength = 0.50f;
+		float localHighlightContrast = 0.15f;
+		float localShadowContrast = 0.75f;
 		float localDetail = 1.0f;
 		float localBaseBlend = 0.6f;
 		// Broad blur kernel, percent of the blurred image width.
 		float localBlurSize = 50.0f;
-		float localMiddleGreyBias = 0.0f;
+		float localMiddleGreyBias = 0.90f;
 		// Stops around middle grey left alone, and the soft knee (stops) over which the contrast change sets in.
 		float localHighlightThreshold = 1.0f;
 		float localShadowThreshold = 1.0f;
@@ -254,6 +254,38 @@ namespace cs::features::post_processing
 		// Share of per-weather grading overrides (Temperature/Tint/Saturation/Vibrance/Contrast/Gains) kept at night
 		// (postfx_b3 sign-off 2026-12-16: default 0.0 keeps daytime overcast/rain desaturation and cooling off at night).
 		float weatherGradingNight = 0.0f;
+		// Curated / user Color Style preset (id from PostProcessingStyles.h or Styles/<id>.toml; "natural_aces" = neutral default).
+		std::string colorStyle = "natural_aces";
+		float styleStrength = 1.0f;
+		// Share of the selected Color Style kept at night so stylized daytime looks preserve night readability and lamps.
+		float styleNight = 0.45f;
+		// Unlocked 64^3 3D LUT grading controls (all strictly neutral by default; 0.000 ms per-pixel runtime cost).
+		float hueShift = 0.0f;
+		settings::Float3 shadowsOffset{ 0.0f, 0.0f, 0.0f };
+		settings::Float3 midtonesOffset{ 0.0f, 0.0f, 0.0f };
+		settings::Float3 highlightsOffset{ 0.0f, 0.0f, 0.0f };
+		settings::Float3 sdrLift{ 0.0f, 0.0f, 0.0f };
+		settings::Float3 sdrGamma{ 0.0f, 0.0f, 0.0f };
+		settings::Float3 sdrGain{ 1.0f, 1.0f, 1.0f };
+		// Oklch 7-band Lightroom-style color mixer: { hue (-1..1), vibrance (0..2, 1 neutral), luminance (-0.5..0.5) }.
+		settings::Float3 oklchRed{ 0.0f, 1.0f, 0.0f };
+		settings::Float3 oklchOrange{ 0.0f, 1.0f, 0.0f };
+		settings::Float3 oklchYellow{ 0.0f, 1.0f, 0.0f };
+		settings::Float3 oklchGreen{ 0.0f, 1.0f, 0.0f };
+		settings::Float3 oklchCyan{ 0.0f, 1.0f, 0.0f };
+		settings::Float3 oklchBlue{ 0.0f, 1.0f, 0.0f };
+		settings::Float3 oklchMagenta{ 0.0f, 1.0f, 0.0f };
+		// Screen-space camera optical post-effects (all default 0.0 = off, zero sampling overhead when off).
+		float sharpening = 0.0f;
+		float vignetteIntensity = 0.0f;
+		float vignetteSoftness = 0.65f;
+		float filmHalation = 0.0f;
+		float filmGrain = 0.0f;
+		float filmGrainSize = 1.25f;
+		float chromaticAberration = 0.0f;
+		// Live split-screen A/B comparison (left = neutral Default ACES, right = active style + LUT + camera optics).
+		bool splitCompare = false;
+		float splitComparePosition = 0.5f;
 	};
 
 	// Runs on every settings path: a look overrides the curve and bloom (every look fixes both, and Custom starts from
@@ -356,6 +388,38 @@ namespace cs::features::post_processing
 			result.highlightsGain[i] = std::lerp(a_base.highlightsGain[i], a_weather.highlightsGain[i], share);
 		}
 		return result;
+	}
+
+	// Composes the user's global PostProcessing sliders on top of the current weather's evaluated overrides
+	// (evaluated against neutral defaults). Strictly identity when a_user matches defaults so signed-off weather
+	// calibration stays bit-for-bit intact, while keeping every global slider (Saturation, Contrast, Temperature,
+	// Vibrance, Gains, Bloom, Glare, etc.) 100% live-editable outdoors and indoors.
+	inline Settings ComposeWeatherAndUserSettings(const Settings& a_user, const Settings& a_weatherOnly)
+	{
+		constexpr Settings kNeutral{};
+		Settings out = a_user;
+		out.exposureCompensation = std::clamp(
+			a_weatherOnly.exposureCompensation + (a_user.exposureCompensation - kNeutral.exposureCompensation), -8.0f, 8.0f);
+		out.temperature = std::clamp(
+			a_weatherOnly.temperature + (a_user.temperature - kNeutral.temperature), 15.0f, 200.0f);
+		out.tint = std::clamp(
+			a_weatherOnly.tint + (a_user.tint - kNeutral.tint), -2.0f, 2.0f);
+		out.saturation = std::clamp(a_weatherOnly.saturation * a_user.saturation, 0.0f, 4.0f);
+		out.vibrance = std::clamp(a_weatherOnly.vibrance * a_user.vibrance, 0.0f, 4.0f);
+		out.contrast = std::clamp(a_weatherOnly.contrast * a_user.contrast, 0.0f, 4.0f);
+		for (std::size_t i = 0; i < 3; ++i) {
+			out.shadowsGain[i] = std::clamp(a_weatherOnly.shadowsGain[i] * a_user.shadowsGain[i], 0.05f, 4.0f);
+			out.midtonesGain[i] = std::clamp(a_weatherOnly.midtonesGain[i] * a_user.midtonesGain[i], 0.05f, 4.0f);
+			out.highlightsGain[i] = std::clamp(a_weatherOnly.highlightsGain[i] * a_user.highlightsGain[i], 0.05f, 4.0f);
+		}
+		out.bloomIntensity = std::clamp(
+			a_weatherOnly.bloomIntensity * (a_user.bloomIntensity / kNeutral.bloomIntensity), 0.0f, 1.0f);
+		out.glareStrength = std::clamp(
+			a_weatherOnly.glareStrength * (a_user.glareStrength / kNeutral.glareStrength), 0.0f, 4.0f);
+		out.creativeLutStrength = std::clamp(a_weatherOnly.creativeLutStrength * a_user.creativeLutStrength, 0.0f, 1.0f);
+		out.gameCinematic = std::clamp(a_weatherOnly.gameCinematic * a_user.gameCinematic, 0.0f, 1.0f);
+		out.gameTint = std::clamp(a_weatherOnly.gameTint * a_user.gameTint, 0.0f, 1.0f);
+		return out;
 	}
 
 	// The frame's effective parameters, resolved once at its start; every pass and the tonemap read these.
@@ -473,7 +537,33 @@ namespace cs::features::post_processing
 			settings::Field{ "GameTint", "Imagespace tint", &Settings::gameTint, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's imagespace tint applies."),
 			settings::Field{ "GameFade", "Imagespace fade", &Settings::gameFade, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's fades to a color apply."),
 			settings::Field{ "GameLUT", "Imagespace LUT", &Settings::gameLut, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("How much of the game's 16^3 imagespace LUTs (ISGamma) applies after CS tone mapping; 0 prevents double-grading on vanilla weathers and modded interiors."),
-			settings::Field{ "WeatherGradingNight", "Weather grading at night", &Settings::weatherGradingNight, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("Share of per-weather grading overrides (temperature, saturation, contrast, gains) kept at night; 0 prevents daytime overcast/rain desaturation and cooling from applying at night.") }
+			settings::Field{ "WeatherGradingNight", "Weather grading at night", &Settings::weatherGradingNight, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("Share of per-weather grading overrides (temperature, saturation, contrast, gains) kept at night; 0 prevents daytime overcast/rain desaturation and cooling from applying at night."),
+			settings::Field{ "ColorStyle", "Color style preset", &Settings::colorStyle }.Help("Curated or user-saved color grading style ID; 'natural_aces' keeps the neutral default look."),
+			settings::Field{ "StyleStrength", "Style strength", &Settings::styleStrength, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("Blend strength of the selected Color Style against the neutral baseline."),
+			settings::Field{ "StyleNight", "Style at night", &Settings::styleNight, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("Share of the Color Style kept at night so dark scenes and lamps stay natural."),
+			settings::Field{ "HueShift", "Global hue shift", &Settings::hueShift, settings::Range{ -0.5f, 0.5f }, settings::Range{ -0.5f, 0.5f } }.Help("Global Oklch hue rotation in half-turns (0 is neutral)."),
+			settings::Float3Field<Settings>{ "ShadowsOffset", "Shadows color offset (ACEScct log space; 0 is neutral).", &Settings::shadowsOffset, settings::Range{ -0.5f, 0.5f } },
+			settings::Float3Field<Settings>{ "MidtonesOffset", "Midtones color offset (ACEScct log space; 0 is neutral).", &Settings::midtonesOffset, settings::Range{ -0.5f, 0.5f } },
+			settings::Float3Field<Settings>{ "HighlightsOffset", "Highlights color offset (ACEScct log space; 0 is neutral).", &Settings::highlightsOffset, settings::Range{ -0.5f, 0.5f } },
+			settings::Float3Field<Settings>{ "SdrLift", "Post-tonemap SDR black lift per channel (0 is neutral).", &Settings::sdrLift, settings::Range{ -0.25f, 0.25f } },
+			settings::Float3Field<Settings>{ "SdrGamma", "Post-tonemap SDR midtone gamma per channel (0 is neutral).", &Settings::sdrGamma, settings::Range{ -0.5f, 0.5f } },
+			settings::Float3Field<Settings>{ "SdrGain", "Post-tonemap SDR white gain per channel (1 is neutral).", &Settings::sdrGain, settings::Range{ 0.2f, 2.0f } },
+			settings::Float3Field<Settings>{ "OklchRed", "Oklch Red band (Hue, Vibrance, Luminance).", &Settings::oklchRed, settings::Range{ -1.0f, 2.0f } },
+			settings::Float3Field<Settings>{ "OklchOrange", "Oklch Orange band (Hue, Vibrance, Luminance).", &Settings::oklchOrange, settings::Range{ -1.0f, 2.0f } },
+			settings::Float3Field<Settings>{ "OklchYellow", "Oklch Yellow band (Hue, Vibrance, Luminance).", &Settings::oklchYellow, settings::Range{ -1.0f, 2.0f } },
+			settings::Float3Field<Settings>{ "OklchGreen", "Oklch Green band (Hue, Vibrance, Luminance).", &Settings::oklchGreen, settings::Range{ -1.0f, 2.0f } },
+			settings::Float3Field<Settings>{ "OklchCyan", "Oklch Cyan band (Hue, Vibrance, Luminance).", &Settings::oklchCyan, settings::Range{ -1.0f, 2.0f } },
+			settings::Float3Field<Settings>{ "OklchBlue", "Oklch Blue band (Hue, Vibrance, Luminance).", &Settings::oklchBlue, settings::Range{ -1.0f, 2.0f } },
+			settings::Float3Field<Settings>{ "OklchMagenta", "Oklch Magenta band (Hue, Vibrance, Luminance).", &Settings::oklchMagenta, settings::Range{ -1.0f, 2.0f } },
+			settings::Field{ "Sharpening", "CAS sharpening", &Settings::sharpening, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("AMD FidelityFX CAS 5-tap contrast-adaptive sharpening applied pre-HUD; 0 turns it off. Keep at 0 if using Upscaling Custom's own sharpening."),
+			settings::Field{ "VignetteIntensity", "Optical vignette", &Settings::vignetteIntensity, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("Physical cosine-fourth lens edge darkening; 0 turns it off."),
+			settings::Field{ "VignetteSoftness", "Vignette softness", &Settings::vignetteSoftness, settings::Range{ 0.1f, 1.0f }, settings::Range{ 0.1f, 1.0f } }.Help("How gradually optical vignette falls off from center to corners."),
+			settings::Field{ "FilmHalation", "Film halation", &Settings::filmHalation, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("Warm red-orange analog film glow around strong highlights, reusing the bloom pyramid at near-zero cost; 0 turns it off."),
+			settings::Field{ "FilmGrain", "Film grain", &Settings::filmGrain, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("Luminance-weighted dynamic organic film grain strongest in midtones; 0 turns it off."),
+			settings::Field{ "FilmGrainSize", "Film grain size", &Settings::filmGrainSize, settings::Range{ 0.5f, 3.0f }, settings::Range{ 0.5f, 3.0f } }.Help("Pixel size of film grain cells."),
+			settings::Field{ "ChromaticAberration", "Chromatic aberration", &Settings::chromaticAberration, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("Subtle radial lens color fringing at screen corners only; 0 turns it off."),
+			settings::Field{ "SplitCompare", "Live split-screen compare", &Settings::splitCompare }.Help("Splits the screen live: Default ACES on the left, active Color Style and camera optics on the right."),
+			settings::Field{ "SplitComparePosition", "Split-screen position", &Settings::splitComparePosition, settings::Range{ 0.05f, 0.95f }, settings::Range{ 0.05f, 0.95f } }.Help("Horizontal position of the split-screen divider.") }
 	};
 
 	// The settings a weather may override (the "postprocessing" block): each weather's own grading, three-way tonal

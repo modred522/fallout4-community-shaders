@@ -1,0 +1,10 @@
+# Fallout 4 Community Shaders — 简体中文语言表 (UTF-8)
+$CS_Title	辐射 4 社区着色器 (Community Shaders)
+$CS_Subtitle	次世代物理渲染、实时电影调色与大气水体全面增强面板。
+$CS_Page_Home	首页
+$CS_Page_Presets	风格与预设
+$CS_Page_Advanced	高级设置
+$CS_Section_QuickStyle	快捷调色风格与实时分屏
+$CS_Section_QuickGraphics	快捷画质档位与核心特效
+$CS_Section_StyleGallery	调色风格画廊
+$CS_Section_GraphicsPresets	画质与性能预设

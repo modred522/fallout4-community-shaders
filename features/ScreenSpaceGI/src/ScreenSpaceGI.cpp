@@ -12,6 +12,7 @@
 
 #include "Log.h"
 #include "LogThrottle.h"
+#include "Menu/I18n.h"
 #include "Menu/Section.h"
 #include "Menu/SettingsEdit.h"
 #include "RE/D/DrawWorld.h"
@@ -27,6 +28,7 @@
 #include "Render/ShaderInjection.h"
 #include "Render/SharedData.h"
 #include "Telemetry/Telemetry.h"
+#include "UI/NativeWidgetsBridge.h"
 #include "Utils/CSUtil.h"
 
 namespace cs::features
@@ -499,6 +501,7 @@ namespace cs::features
 		static bool showAdvanced = false;
 		settings::SettingsEdit edit{ *this };
 		const auto field = edit.Bind(_live);
+		constexpr ui::Collapsible closed{};
 		const auto preset = [&](int a_slices, int a_steps, int a_resolution, bool a_gi) {
 			auto& draft = field.Values();
 			draft.numSlices = a_slices;
@@ -509,17 +512,25 @@ namespace cs::features
 			draft.enableGI = a_gi;
 			edit.Apply({ true, true });
 		};
-		if (const ui::Section section{ "ssgi-toggles", "Toggles" }; section) {
-			ui::EditSetting({ "ssgi-show-advanced", { .label = "Show Advanced Options" } }, showAdvanced, false);
-			dmui::ui::BeginDisabled(!IsSwitchedOn());
-			field(&Settings::enableGI, { .label = "Indirect Lighting (IL)" });
-			dmui::ui::EndDisabled();
-			field(&Settings::enableVanillaSSAO, { .label = "Vanilla SSAO" });
-			if (showAdvanced)
-				field(&Settings::enableExperimentalSpecularGI, { .label = "(Experimental) HQ Specular IL" });
-		}
-		if (const ui::Section section{ "ssgi-quality", "Quality/Performance" }; section) {
-			dmui::ui::BeginDisabled(!IsSwitchedOn());
+		const bool isNative = ui::native::IsDrawing();
+		auto scopedDis = [isNative](bool a_dis) {
+			struct Guard
+			{
+				std::optional<dmui::DisabledScope> dmuiGuard;
+				std::optional<ui::native::DisabledScope> natGuard;
+				Guard(bool a_nat, bool a_d)
+				{
+					if (a_nat)
+						natGuard.emplace(a_d);
+					else
+						dmuiGuard.emplace(a_d);
+				}
+			};
+			return Guard(isNative, a_dis);
+		};
+		if (const ui::Section section{ "ssgi-toggles", i18n::Tr("Core Toggles & Quality", "基础开关与画质") }; section) {
+			const auto gRoot = scopedDis(!IsSwitchedOn());
+			field(&Settings::enableGI, { .label = i18n::Tr("Indirect Lighting (GI)", "开启间接反射光照 (GI)") });
 			struct Preset
 			{
 				const char* label;
@@ -536,9 +547,8 @@ namespace cs::features
 				Preset{ "Extreme", "extreme", 4, 8, 0, true },
 				Preset{ "Reference", "reference", 8, 10, 0, true }
 			};
-			// Presets are shortcuts; any other combination reads as Custom.
 			std::uint32_t current = 0;
-			std::vector<dmui::ChoiceOption<std::uint32_t>> presetOptions{ { 0, "Custom", "custom", false } };
+			std::vector<dmui::ChoiceOption<std::uint32_t>> presetOptions{ { 0, i18n::Tr("Custom", "自定义"), "custom", false } };
 			for (std::uint32_t i = 0; i < presets.size(); ++i) {
 				const auto& p = presets[i];
 				presetOptions.push_back({ i + 1, p.label, p.key });
@@ -548,37 +558,43 @@ namespace cs::features
 					current = i + 1;
 			}
 			const auto chosen = ui::PickChoice<std::uint32_t>(
-				{ "ssgi-preset", { .label = "Preset", .help = "Sets slices, steps, resolution and indirect lighting together." } },
+				{ "ssgi-preset", { .label = i18n::Tr("GI Quality Preset", "GI 画质预设"), .help = "Sets slices, steps, resolution and indirect lighting together." } },
 				current, presetOptions);
 			if (chosen && *chosen > 0) {
 				const auto& p = presets[*chosen - 1];
 				preset(p.slices, p.steps, p.resolution, p.gi);
-			}
-			if (showAdvanced) {
-				field(&Settings::numSlices, { .label = "Slices" });
-				field(&Settings::numSteps, { .label = "Steps Per Slice" });
 			}
 			static const std::array resolutions{
 				dmui::ChoiceOption<int>{ 0, "Full", "full" },
 				dmui::ChoiceOption<int>{ 1, "Half", "half" },
 				dmui::ChoiceOption<int>{ 2, "Quarter", "quarter" }
 			};
-			field.Choice(&Settings::resolutionMode, resolutions, { .label = "Resolution", .help = "Resolution of the indirect lighting pass; lower is faster." });
-			dmui::ui::EndDisabled();
+			field.Choice(&Settings::resolutionMode, resolutions, { .label = i18n::Tr("GI Resolution", "计算分辨率"), .help = "Resolution of the indirect lighting pass; lower is faster." });
+			field(&Settings::aoPower, { .label = i18n::Tr("AO Strength", "环境光遮蔽强度 (AO)"), .format = "%.2f" });
+			{
+				const auto gGi = scopedDis(!_live.Draft().enableGI);
+				field(&Settings::giStrength, { .label = i18n::Tr("GI Bounce Brightness", "间接光弹射亮度"), .format = "%.2f" });
+				field(&Settings::giSaturation, { .label = i18n::Tr("GI Saturation", "间接光色彩饱和度"), .format = "%.1f%%", .scale = 100.0f });
+			}
 		}
-		if (const ui::Section section{ "ssgi-visual", "Visual" }; section) {
-			dmui::ui::BeginDisabled(!IsSwitchedOn());
-			field(&Settings::aoPower, { .label = "AO Power", .format = "%.2f" });
-			dmui::ui::BeginDisabled(!_live.Draft().enableGI);
-			field(&Settings::giStrength, { .label = "IL Source Brightness", .format = "%.2f" });
-			dmui::ui::EndDisabled();
+		if (const ui::Section section{ "ssgi-advanced", i18n::Tr("Advanced Sampling, Radii & Denoising", "采样、半径与降噪微调 (高级)"), closed }; section) {
+			ui::EditSetting({ "ssgi-show-advanced", { .label = i18n::Tr("Show Expert Controls", "显示专家级参数") } }, showAdvanced, false);
+			field(&Settings::enableVanillaSSAO, { .label = i18n::Tr("Vanilla SSAO", "保留游戏原版 SSAO") });
+			const auto gAdv = scopedDis(!IsSwitchedOn());
+			if (showAdvanced) {
+				field(&Settings::enableExperimentalSpecularGI, { .label = "(Experimental) HQ Specular IL" });
+				field(&Settings::numSlices, { .label = "Slices" });
+				field(&Settings::numSteps, { .label = "Steps Per Slice" });
+			}
 			field(&Settings::aoRadius, { .label = "AO radius", .format = "%.1f units" });
-			dmui::ui::BeginDisabled(!_live.Draft().enableGI);
-			field(&Settings::giRadius, { .label = "IL radius", .format = "%.1f units" });
-			dmui::ui::EndDisabled();
+			{
+				const auto gGi2 = scopedDis(!_live.Draft().enableGI);
+				field(&Settings::giRadius, { .label = "IL radius", .format = "%.1f units" });
+				if (showAdvanced)
+					field(&Settings::giDistanceCompensation, { .label = "IL Distance Compensation", .format = "%.1f" });
+			}
 			if (showAdvanced)
 				field(&Settings::minScreenRadius, { .label = "Min Screen Radius", .format = "%.3f" });
-			// One schema array edited as two sliders.
 			const Settings defaults = _live.DefaultSettings();
 			const settings::Range fade{ 10000.0f, 50000.0f };
 			edit.Apply(ui::EditSetting({ "DepthFadeNear", { .label = "Depth Fade Near", .help = "Distance where the effect starts to fade out, in game units.", .format = "%.0f units" } },
@@ -587,32 +603,23 @@ namespace cs::features
 				field.Values().depthFadeRange[1], defaults.depthFadeRange[1], fade));
 			if (showAdvanced)
 				field(&Settings::thickness, { .label = "Thickness", .format = "%.1f units" });
-			dmui::ui::EndDisabled();
-		}
-		if (const ui::Section section{ "ssgi-visual-il", "Visual - IL" }; section) {
-			dmui::ui::BeginDisabled(!IsSwitchedOn() || !_live.Draft().enableGI);
-			if (showAdvanced)
-				field(&Settings::giDistanceCompensation, { .label = "IL Distance Compensation", .format = "%.1f" });
-			field(&Settings::giSaturation, { .label = "IL Saturation", .format = "%.1f%%", .scale = 100.0f });
-			dmui::ui::EndDisabled();
-		}
-		if (const ui::Section section{ "ssgi-denoising", "Denoising" }; section) {
-			dmui::ui::BeginDisabled(!IsSwitchedOn());
-			field(&Settings::enableTemporalDenoiser, { .label = "Temporal Denoiser" });
-			field(&Settings::enableBlur, { .label = "Blur" });
+			field(&Settings::enableTemporalDenoiser, { .label = i18n::Tr("Temporal Denoiser", "时域降噪") });
+			field(&Settings::enableBlur, { .label = i18n::Tr("Spatial Blur", "空间滤波") });
 			if (showAdvanced) {
-				dmui::ui::BeginDisabled(!_live.Draft().enableTemporalDenoiser);
-				field(&Settings::maxAccumFrames, { .label = "Max Frame Accumulation" });
-				dmui::ui::EndDisabled();
-				dmui::ui::BeginDisabled(!_live.Draft().enableTemporalDenoiser && !_live.Draft().enableGI);
-				field(&Settings::depthDisocclusion, { .label = "Movement Disocclusion", .format = "%.1f%%", .scale = 100.0f });
-				dmui::ui::EndDisabled();
-				dmui::ui::BeginDisabled(!_live.Draft().enableBlur);
-				field(&Settings::blurRadius, { .label = "Blur Radius", .format = "%.1f px" });
-				field(&Settings::distanceNormalisation, { .label = "Geometry Weight", .format = "%.2f" });
-				dmui::ui::EndDisabled();
+				{
+					const auto gTd = scopedDis(!_live.Draft().enableTemporalDenoiser);
+					field(&Settings::maxAccumFrames, { .label = "Max Frame Accumulation" });
+				}
+				{
+					const auto gDis = scopedDis(!_live.Draft().enableTemporalDenoiser && !_live.Draft().enableGI);
+					field(&Settings::depthDisocclusion, { .label = "Movement Disocclusion", .format = "%.1f%%", .scale = 100.0f });
+				}
+				{
+					const auto gBlur = scopedDis(!_live.Draft().enableBlur);
+					field(&Settings::blurRadius, { .label = "Blur Radius", .format = "%.1f px" });
+					field(&Settings::distanceNormalisation, { .label = "Geometry Weight", .format = "%.2f" });
+				}
 			}
-			dmui::ui::EndDisabled();
 		}
 	}
 

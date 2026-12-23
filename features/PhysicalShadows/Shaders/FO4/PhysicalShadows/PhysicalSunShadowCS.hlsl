@@ -70,9 +70,11 @@ groupshared float s_tanHalfAngle;
 // Shared world-relative position (.xyz) and canonical depth (.w, 1.0 = sky/far/OOB) for zero-fetch LDS RPDB.
 groupshared float4 s_posRelAndDepth[8][8];
 
-float3 ReconstructViewPos(int2 pixel, float canonicalDepth, float2 invRenderSize)
+float3 ReconstructViewPos(int2 pixel, float canonicalDepth)
 {
-	float2 uv = FrameBuffer::GetDynamicResolutionUnadjustedScreenPosition((float2(pixel) + 0.5) * invRenderSize);
+	// Dynamic-resolution texels occupy the top-left [0, renderSize) sub-rect of SharedData::BufferDim.xy (output size).
+	// Dividing by output BufferDim produces DR UV in [0, ratio], which GetDynamicResolutionUnadjustedScreenPosition maps to [0, 1].
+	float2 uv = FrameBuffer::GetDynamicResolutionUnadjustedScreenPosition((float2(pixel) + 0.5) * SharedData::BufferDim.zw);
 	float2 ndc = uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
 	float4 viewH = mul(FrameBuffer::CameraProjInverse, float4(ndc, canonicalDepth, 1.0));
 	return viewH.xyz / viewH.w;
@@ -375,8 +377,7 @@ float3 EvaluateCascadePCSS(
 		if (canonicalDepth < 0.999999) {
 			linearDepth = SharedData::GetScreenDepth(canonicalDepth);
 			if (linearDepth < maxSplit) {
-				const float2 invRenderSize = rcp(float2(renderSize));
-				const float3 posView = ReconstructViewPos(pixel, canonicalDepth, invRenderSize);
+				const float3 posView = ReconstructViewPos(pixel, canonicalDepth);
 				posRelWS = FrameBuffer::ViewToWorld(posView, true);
 				activePixel = true;
 			}

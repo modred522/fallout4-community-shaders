@@ -1,0 +1,10 @@
+# Fallout 4 Community Shaders — English Translation Table (UTF-8)
+$CS_Title	Fallout 4 Community Shaders
+$CS_Subtitle	Next-generation physically based rendering, real-time color grading and atmosphere overhaul for Fallout 4.
+$CS_Page_Home	Home
+$CS_Page_Presets	Styles & Presets
+$CS_Page_Advanced	Advanced
+$CS_Section_QuickStyle	Quick Color Style & Live Compare
+$CS_Section_QuickGraphics	Quick Graphics Tier & Core Modules
+$CS_Section_StyleGallery	Color Style Gallery
+$CS_Section_GraphicsPresets	Graphics & Performance Presets

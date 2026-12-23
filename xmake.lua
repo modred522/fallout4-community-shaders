@@ -108,6 +108,9 @@ add_requires("vcpkg::directx-headers")
 add_requires("vcpkg::directxmath")
 add_requires("vcpkg::directxtex")
 add_requires("vcpkg::directxtk")
+add_requires("vcpkg::imgui", {
+    configs = { features = { "dx11-binding", "win32-binding" } }
+})
 add_requires("vcpkg::magic-enum")
 add_requires("vcpkg::tomlplusplus")
 
@@ -300,6 +303,7 @@ target(plugin_name, function()
         "vcpkg::directxmath",
         "vcpkg::directxtex",
         "vcpkg::directxtk",
+        "vcpkg::imgui",
         "vcpkg::magic-enum",
         "vcpkg::tomlplusplus"
     )

@@ -6,5 +6,5 @@
 float4 main() : SV_Target
 {
 	return PPExposure + PPBloom + PPGame + PPCreative + PPNight + PPNightTint + PPLocal0 + PPLocal1 + PPLocal2 + PPLocal3 + PPGlare + PPGlareView + PPGlareSource[0] +
-	       PPGlareSource[1];
+	       PPGlareSource[1] + PPCamera0 + PPCamera1 + PPSplit;
 }

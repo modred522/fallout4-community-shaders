@@ -51,6 +51,8 @@ namespace cs::compat
 		constexpr std::array<FeatureRef, 1> kHdrDisplay{ Ref<HDRDisplay> };
 		// These replace the game's device creation.
 		constexpr std::array<FeatureRef, 4> kDeviceCreation{ Ref<HDRDisplay>, Ref<Upscaling>, Ref<FrameGeneration>, Ref<RenderDoc> };
+		// Standalone Upscaling Custom replaces CS Upscaling/FG by design; only gate conflicting device-creation features.
+		constexpr std::array<FeatureRef, 2> kExternalUpscalerConflict{ Ref<HDRDisplay>, Ref<RenderDoc> };
 
 		constexpr std::array kRules{
 			Rule{ "Motion Vector Fixes", { Source::kF4SEPlugin, "MotionVectorFixes" }, kMotionVectorFixes,
@@ -58,8 +60,8 @@ namespace cs::compat
 			Rule{ "Dynamic Cubemaps F4", { Source::kF4SEPlugin, "DynamicCubemapF4" }, kDynamicCubemaps,
 				"Turned off Dynamic Cubemaps and Image Based Lighting to avoid conflicting with the standalone Dynamic Cubemaps mod. Remove that mod to use them." },
 			// doodlum's Upscaling and jarari's Upscaling Custom share this plugin name.
-			Rule{ "Upscaling", { Source::kF4SEPlugin, "Upscaling" }, kDeviceCreation,
-				"Turned off HDR Display, Upscaling, Frame Generation and RenderDoc to avoid conflicting with the standalone Upscaling mod. Remove that mod to use them." },
+			Rule{ "Upscaling", { Source::kF4SEPlugin, "Upscaling" }, kExternalUpscalerConflict,
+				"Standalone Upscaling detected: CS Upscaling & Frame Generation are delegated to it (HDR Display and RenderDoc stay off)." },
 			// Standalone OG 1.10.163 Fallout4Upscaler (PureDark / doodlum) uses this plugin name and DLL stem.
 			Rule{ "Fallout 4 Upscaler (OG)", { Source::kF4SEPlugin, "Fallout4Upscaler" }, kDeviceCreation,
 				"Turned off HDR Display, Upscaling, Frame Generation and RenderDoc to avoid conflicting with the standalone Fallout4Upscaler mod. Remove that mod to use them." },

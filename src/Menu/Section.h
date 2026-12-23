@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Host/HostClient.h"
+#include "UI/NativeWidgetsBridge.h"
 
 #include <DearModdingUI/UI.h>
 
@@ -24,9 +25,14 @@ namespace cs::ui
 	class Section
 	{
 	public:
-		Section(const char* a_id, const char* a_title, char32_t a_glyph = 0) :
-			_panel(std::in_place, a_id)
+		Section(const char* a_id, const char* a_title, char32_t a_glyph = 0)
 		{
+			if (native::IsDrawing()) {
+				native::BeginSection(a_id, a_title);
+				_open = true;
+				return;
+			}
+			_panel.emplace(a_id);
 			if (*_panel) {
 				static_cast<void>(
 					host::HostClient::Get().Client().DrawSectionHeader(a_title, a_glyph));
@@ -36,6 +42,10 @@ namespace cs::ui
 
 		Section(const char* a_id, const char* a_title, Collapsible a_collapsible, char32_t a_glyph = 0)
 		{
+			if (native::IsDrawing()) {
+				_open = native::BeginCollapsibleSection(a_id, a_title, a_collapsible.expandedByDefault);
+				return;
+			}
 			if (a_collapsible.framed) {
 				_panel.emplace(a_id);
 				if (!*_panel)

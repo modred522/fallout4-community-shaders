@@ -5,9 +5,12 @@
 #include "Feature.h"
 #include "Host/HostClient.h"
 #include "Log.h"
+#include "Menu/I18n.h"
 #include "Menu/Section.h"
 #include "Menu/SettingsLayout.h"
+#include "PerformanceOverlay.h"
 #include "Plugin.h"
+#include "PostProcessing.h"
 #include "Render/Engine.h"
 #include "Render/FrameAnnotations.h"
 #include "Render/FrameDispatcher.h"
@@ -19,6 +22,7 @@
 #include "Settings/PresetManager.h"
 #include "Settings/SettingsRegistry.h"
 #include "Telemetry/Telemetry.h"
+#include "UI/NativeOverlay.h"
 #include "Utils/CSUtil.h"
 #include "Utils/PathUtf8.h"
 #include "Utils/ShaderCache/CacheStorage.h"
@@ -185,11 +189,18 @@ namespace cs
 		_debugViews.Clear();
 		const auto root = feature_config::GetRoot();
 		_startupLoads.Capture(root);
+		const auto selection = settings::ParseCoreSection(settings::core::kMenu, root, "menu");
+		_languageMode = selection.language.empty() ? std::string(i18n::kLangAuto) : selection.language;
+		_uiBackend = selection.uiBackend.empty() ? std::string("native") : selection.uiBackend;
+		_toggleKey = selection.toggleKey.empty() ? std::string("Shift+F2") : selection.toggleKey;
+		_developerMode = selection.developerMode;
+		_startupDeveloperMode = _developerMode;
+		i18n::Initialize(_languageMode);
+		ui::NativeOverlay::Get().SetToggleKey(_toggleKey);
+
 		const auto* menu = root["menu"].as_table();
 		if (!menu)
 			return;
-
-		const auto selection = settings::ParseCoreSection(settings::core::kMenu, root, "menu");
 		if (const auto* previews = (*menu)["debug_view_previews"].as_table()) {
 			for (const auto& [feature, node] : *previews) {
 				if (const auto view = node.value<std::string>()) {
@@ -215,7 +226,11 @@ namespace cs
 		const auto& fullscreen = _debugViews.Fullscreen();
 		auto menu = settings::SerializeFull(settings::core::kMenu, settings::core::Menu{
 																	   .debugViewFeature = fullscreen.feature,
-																	   .debugView = fullscreen.view });
+																	   .debugView = fullscreen.view,
+																	   .language = _languageMode,
+																	   .developerMode = _developerMode,
+																	   .uiBackend = _uiBackend,
+																	   .toggleKey = _toggleKey });
 		toml::table previews;
 		for (const auto& [feature, view] : _debugViews.Previews())
 			previews.insert_or_assign(feature, view);
@@ -223,10 +238,36 @@ namespace cs
 
 		const auto result = feature_config::UpdateTopLevelSection("menu", menu);
 		if (!result) {
-			L->warn("Failed to save debug-view configuration: {}", result.error);
+			L->warn("Failed to save menu configuration: {}", result.error);
 			return false;
 		}
 		return true;
+	}
+
+	void Menu::SetDeveloperMode(bool a_enabled)
+	{
+		if (_developerMode == a_enabled)
+			return;
+		_developerMode = a_enabled;
+		(void)Save();
+	}
+
+	void Menu::SetLanguageMode(std::string a_mode)
+	{
+		i18n::SetLanguageMode(a_mode);
+		_languageMode = i18n::GetLanguageMode();
+		(void)Save();
+	}
+
+	void Menu::SetToggleKey(std::string a_key)
+	{
+		if (a_key.empty())
+			a_key = "Shift+F2";
+		if (_toggleKey == a_key)
+			return;
+		_toggleKey = std::move(a_key);
+		ui::NativeOverlay::Get().SetToggleKey(_toggleKey);
+		(void)Save();
 	}
 
 	void Menu::ApplyDebugViewSelections()
@@ -445,31 +486,371 @@ namespace cs
 		}
 	}
 
+	void Menu::DrawStylePreview(
+		dmui::Client& a_client,
+		std::string_view a_styleId,
+		const std::string& a_previewFile,
+		float a_width,
+		const char* a_fallbackTitle)
+	{
+		const float width = (std::max)(80.0f, a_width);
+		const float height = width * (9.0f / 16.0f);
+
+		// Fast path: all 15 built-in styles share a single 5x3 preview atlas (styles_atlas.png),
+		// consuming only 1 DearModdingUI image handle so all 15 gallery cards render simultaneously.
+		static constexpr std::array<std::string_view, 15> kAtlasOrder{
+			"natural_aces", "wasteland_cinema", "boston_autumn", "bleach_bypass", "crisp_photography",
+			"classic_commonwealth", "nordic_overcast", "vibrant_nextgen", "lut_kodak_2383", "lut_fuji_3513",
+			"lut_classic_chrome", "lut_portra_400", "lut_fuji_velvia", "lut_fuji_superia", "lut_trix_400"
+		};
+		int atlasIndex = -1;
+		for (std::size_t i = 0; i < kAtlasOrder.size(); ++i) {
+			if (kAtlasOrder[i] == a_styleId) {
+				atlasIndex = static_cast<int>(i);
+				break;
+			}
+		}
+
+		const auto ensureLoaded = [&](const std::string& a_file) -> dmui::ImageHandle {
+			if (a_file.empty())
+				return {};
+			auto& entry = _stylePreviews[a_file];
+			if (entry.generation != _debugImageGeneration) {
+				entry = {};
+				entry.generation = _debugImageGeneration;
+			}
+			if (!entry.attempted) {
+				entry.attempted = true;
+				std::error_code ec;
+				const auto relPath = std::filesystem::path(features::post_processing::kPreviewsFolder) /
+				                     std::filesystem::path(a_file).filename();
+				if (std::filesystem::is_regular_file(relPath, ec)) {
+					const auto absPath = std::filesystem::absolute(relPath, ec);
+					if (!ec) {
+						const auto utf8 = cs::util::PathToUtf8(absPath);
+						if (auto loaded = a_client.LoadImageFile(utf8.c_str()))
+							entry.image = std::move(*loaded);
+					}
+				}
+			}
+			if (entry.image.Handle()) {
+				const auto info = a_client.QueryImage(entry.image.Handle());
+				if (info && info->status == DMUI_IMAGE_STATUS_READY)
+					return entry.image.Handle();
+			}
+			return {};
+		};
+
+		if (atlasIndex >= 0) {
+			if (const auto handle = ensureLoaded("styles_atlas.png")) {
+				constexpr float kCols = 5.0f;
+				constexpr float kRows = 3.0f;
+				const int col = atlasIndex % 5;
+				const int row = atlasIndex / 5;
+				// Inset by 0.5 texel to prevent bilinear bleeding from neighboring atlas tiles.
+				constexpr float kPadU = 0.5f / 1600.0f;
+				constexpr float kPadV = 0.5f / 540.0f;
+				const DMUI_ImageDrawOptions opts{
+					{ width, height },
+					{ static_cast<float>(col) / kCols + kPadU, static_cast<float>(row) / kRows + kPadV },
+					{ static_cast<float>(col + 1) / kCols - kPadU, static_cast<float>(row + 1) / kRows - kPadV },
+					{ 1.0f, 1.0f, 1.0f, 1.0f },
+					0u,
+					0u
+				};
+				(void)dmui::ui::Image(handle, opts);
+				return;
+			}
+		}
+
+		if (const auto handle = ensureLoaded(a_previewFile)) {
+			(void)dmui::ui::Image(handle, { width, height });
+			return;
+		}
+		dmui::ui::TextDisabled("[%s]", a_fallbackTitle ? a_fallbackTitle : a_previewFile.c_str());
+	}
+
+	void Menu::DrawLanguageSelector(dmui::Client& a_client, const char* a_id)
+	{
+		(void)a_client;
+		const std::array options{
+			dmui::ChoiceOption<std::string>{ "auto", i18n::Tr("Auto (Follow Game/OS)", "自动 (跟随系统/游戏)"), "auto" },
+			dmui::ChoiceOption<std::string>{ "zh_CN", "简体中文", "zh_CN" },
+			dmui::ChoiceOption<std::string>{ "en", "English", "en" }
+		};
+		const auto selection = dmui::DrawChoice<std::string>(
+			a_id,
+			_languageMode,
+			std::span<const dmui::ChoiceOption<std::string>>{ options });
+		if (selection.changed)
+			SetLanguageMode(*selection.selected);
+	}
+
+	void Menu::DrawQuickColorStyle(dmui::Client& a_client)
+	{
+		auto* pp = features::PostProcessing::GetSingleton();
+		if (!pp || !pp->IsActive())
+			return;
+		const bool zh = i18n::IsChinese();
+		const ui::Section section{
+			"home-quick-style",
+			i18n::TrKey("$CS_Section_QuickStyle", "Quick Color Style & Live Compare", "快捷调色风格与实时分屏")
+		};
+		if (!section)
+			return;
+
+		const auto& cur = pp->CurrentSettings();
+		const auto styles = pp->GetColorStyles();
+		const auto* activeStyle = features::post_processing::FindColorStyle(styles, cur.colorStyle);
+		const std::string activeName = activeStyle ? (zh ? activeStyle->nameZh : activeStyle->nameEn) :
+		                                             std::string(zh ? "自然写实 (默认 ACES)" : "Natural ACES (Default)");
+
+		const auto commitField = [pp](const char* a_key, auto a_val, bool a_persist) {
+			toml::table patch;
+			patch.insert(a_key, a_val);
+			render::PostToFrame([pp, patch = std::move(patch), a_persist] {
+				std::string err;
+				(void)FeatureManager::Get().CommitLiveSettings(
+					*pp, patch, settings::Scope::kImmediate,
+					a_persist ? settings::Persist::kNow : settings::Persist::kNo,
+					"Home::QuickStyle", err);
+			});
+		};
+
+		// Style dropdown + action buttons
+		dmui::ui::SetNextItemWidth((std::max)(220.0f, dmui::ui::GetContentRegionAvail().x * 0.56f));
+		if (dmui::ui::BeginCombo(i18n::Tr("Color Style##home-style", "调色风格##home-style"), activeName.c_str())) {
+			for (const auto& s : styles) {
+				const bool selected = (cur.colorStyle == s.id);
+				const std::string item = std::format("{}  [{}]##home-s-{}",
+					zh ? s.nameZh : s.nameEn,
+					zh ? s.tagZh : s.tagEn,
+					s.id);
+				if (dmui::ui::Selectable(item.c_str(), selected)) {
+					const std::string chosenId = s.id;
+					render::PostToFrame([pp, chosenId] { (void)pp->ApplyColorStyleId(chosenId); });
+				}
+				if (selected)
+					dmui::ui::SetItemDefaultFocus();
+			}
+			dmui::ui::EndCombo();
+		}
+		dmui::ui::SameLine();
+		if (dmui::ui::Button(i18n::Tr("Style Gallery...##home-gallery", "风格画廊...##home-gallery")))
+			host::HostClient::Get().SelectPage(host::HostPageKind::kPresets);
+		dmui::ui::SameLine();
+		if (dmui::ui::Button(i18n::Tr("Reset##home-style-reset", "恢复默认##home-style-reset"))) {
+			render::PostToFrame([pp] {
+				(void)pp->ApplyColorStyleId(std::string(features::post_processing::kDefaultStyleId));
+			});
+		}
+
+		if (activeStyle) {
+			const auto& desc = zh ? activeStyle->descZh : activeStyle->descEn;
+			if (!desc.empty())
+				dmui::ui::TextDisabled("%s", desc.c_str());
+		}
+
+		// Side-by-side real in-game visual preview card (Default ACES vs Active Style)
+		if (dmui::ui::BeginTable("home-style-preview-pair", 2, dmui::ui::TableFlags::kSizingStretchSame)) {
+			dmui::ui::TableSetupColumn("left", dmui::ui::TableColumnFlags::kWidthStretch, 1.0f);
+			dmui::ui::TableSetupColumn("right", dmui::ui::TableColumnFlags::kWidthStretch, 1.0f);
+			dmui::ui::TableNextRow();
+			(void)dmui::ui::TableSetColumnIndex(0);
+			const float previewW = (std::min)(520.0f, (std::max)(180.0f, dmui::ui::GetContentRegionAvail().x - 12.0f));
+			dmui::ui::TextDisabled("%s", zh ? "默认基准：自然写实 (ACES)" : "Baseline: Natural ACES");
+			DrawStylePreview(a_client, features::post_processing::kDefaultStyleId, "natural_aces.png", previewW, "Default ACES");
+
+			(void)dmui::ui::TableSetColumnIndex(1);
+			const std::string rightTitle = std::format("{}: {}", zh ? "当前风格" : "Active Style", activeName);
+			(void)dmui::DrawStyledText(a_client, rightTitle, { .tone = dmui::TextTone::kStatusSuccess });
+			const std::string activePreview = activeStyle ? activeStyle->previewFile : std::string("natural_aces.png");
+			DrawStylePreview(a_client, activeStyle ? std::string_view(activeStyle->id) : features::post_processing::kDefaultStyleId, activePreview, previewW, activeName.c_str());
+			dmui::ui::EndTable();
+		}
+
+		// Quick sliders (5 everyday controls)
+		dmui::ui::Spacing();
+		auto quickSlider = [&](const char* a_label, const char* a_key, float a_cur, float a_min, float a_max, const char* a_fmt) {
+			float v = a_cur;
+			const bool changed = dmui::ui::SliderScalar<float>(a_label, &v, &a_min, &a_max, a_fmt);
+			const bool done = dmui::ui::IsItemDeactivatedAfterEdit();
+			if (changed || done)
+				commitField(a_key, v, done);
+		};
+		quickSlider(i18n::Tr("Style Strength##hs-str", "风格强度##hs-str"), "StyleStrength", cur.styleStrength, 0.0f, 1.0f, "%.2f");
+		quickSlider(i18n::Tr("Brightness (Exposure)##hs-exp", "画面亮度 (曝光)##hs-exp"), "ExposureCompensation", cur.exposureCompensation, -2.0f, 2.0f, "%+.2f EV");
+		quickSlider(i18n::Tr("Contrast##hs-con", "对比度##hs-con"), "Contrast", cur.contrast, 0.5f, 1.5f, "%.2f");
+		quickSlider(i18n::Tr("Saturation##hs-sat", "色彩饱和度##hs-sat"), "Saturation", cur.saturation, 0.0f, 1.8f, "%.2f");
+		quickSlider(i18n::Tr("CAS Sharpening##hs-cas", "CAS 画面锐化##hs-cas"), "Sharpening", cur.sharpening, 0.0f, 1.0f, "%.2f");
+
+		// Live Split-Screen toggle + divider position
+		const bool splitOn = pp->IsSplitCompareEnabled();
+		const char* splitBtn = splitOn ?
+		                           i18n::Tr("Disable Live Split-Screen##home-split", "关闭实时分屏对比##home-split") :
+		                           i18n::Tr("Live Split-Screen Compare (Left Default / Right Active)##home-split", "开启实时分屏对比 (左默认 / 右当前)##home-split");
+		if (dmui::ui::Button(splitBtn)) {
+			render::PostToFrame([pp, next = !splitOn] { pp->SetSplitCompareEnabled(next); });
+		}
+		if (splitOn) {
+			dmui::ui::SameLine();
+			dmui::ui::SetNextItemWidth(180.0f);
+			float pos = pp->GetSplitComparePosition();
+			constexpr float kMinPos = 0.05f;
+			constexpr float kMaxPos = 0.95f;
+			if (dmui::ui::SliderScalar<float>(i18n::Tr("Divider##home-split-pos", "分割线##home-split-pos"), &pos, &kMinPos, &kMaxPos, "%.0f%%")) {
+				render::PostToFrame([pp, pos] { pp->SetSplitComparePosition(pos); });
+			}
+		}
+	}
+
+	void Menu::DrawQuickGraphicsAndModules(dmui::Client& a_client)
+	{
+		const bool zh = i18n::IsChinese();
+		const ui::Section section{
+			"home-quick-graphics",
+			i18n::TrKey("$CS_Section_QuickGraphics", "Quick Graphics Tier & Core Modules", "快捷画质档位与核心特效")
+		};
+		if (!section)
+			return;
+
+		// One-click Graphics Tiers (preserving Color Style!)
+		auto& presets = PresetManager::Get();
+		dmui::ui::TextDisabled("%s", zh ? "一键画质档位（自动保留当前调色风格与外置超分 Mod）：" :
+										  "One-click Graphics Tiers (preserves your active Color Style & external Upscaling Custom):");
+		struct TierBtn
+		{
+			const char* id;
+			const char* en;
+			const char* zh;
+		};
+		constexpr std::array kTiers{
+			TierBtn{ "b:ultra", "Ultra (Max Quality)", "极致画质 (Ultra)" },
+			TierBtn{ "b:high", "High (Recommended)", "推荐均衡 (High)" },
+			TierBtn{ "b:performance", "Performance (High FPS)", "高帧流畅 (Performance)" }
+		};
+		for (std::size_t i = 0; i < kTiers.size(); ++i) {
+			if (i > 0)
+				dmui::ui::SameLine();
+			const auto* meta = presets.FindByIdentity(kTiers[i].id);
+			const bool isActive = meta && presets.activeIdentity == meta->identity;
+			const std::string label = std::format("{}{}##home-tier-{}",
+				zh ? kTiers[i].zh : kTiers[i].en,
+				isActive ? (zh ? " [当前]" : " [Active]") : "",
+				i);
+			const dmui::DisabledScope disabled{ !meta };
+			if (dmui::ui::Button(label.c_str()) && meta) {
+				render::PostToFrame([&presets, m = *meta] {
+					std::string err;
+					if (!presets.Apply(m, err, true))
+						presets.lastError = err;
+					else
+						presets.lastError.clear();
+				});
+			}
+		}
+
+		// Compact 2-column grid of core live visual module switches (zero Upscaling/FG entries)
+		dmui::ui::Spacing();
+		static constexpr std::array<std::string_view, 8> kCoreModules{
+			"Atmosphere", "PhysicalShadows", "ScreenSpaceGI", "WaterEffects",
+			"WetnessEffects", "Skin", "ScreenSpaceReflections", "VanillaPBR"
+		};
+		if (dmui::ui::BeginTable("home-core-modules", 2, dmui::ui::TableFlags::kSizingStretchSame)) {
+			dmui::ui::TableSetupColumn("c0", dmui::ui::TableColumnFlags::kWidthStretch, 1.0f);
+			dmui::ui::TableSetupColumn("c1", dmui::ui::TableColumnFlags::kWidthStretch, 1.0f);
+			for (const auto modName : kCoreModules) {
+				Feature* target = nullptr;
+				for (auto* f : FeatureManager::Get().GetRegisteredFeatures()) {
+					if (f && f->GetName() == modName) {
+						target = f;
+						break;
+					}
+				}
+				if (!target || !target->IsActive() || !target->SupportsEnableToggle())
+					continue;
+				(void)dmui::ui::TableNextColumn();
+				bool on = target->IsSwitchedOn();
+				const std::string lbl = std::format("{}##home-mod-{}",
+					i18n::LocalizedFeatureName(target->GetName(), target->GetDisplayName()),
+					target->GetName());
+				if (dmui::ui::Checkbox(lbl.c_str(), &on)) {
+					render::PostToFrame([target, on] {
+						std::string err;
+						(void)FeatureManager::Get().CommitLiveSettings(
+							*target, toml::table{ { "enabled", on } },
+							settings::Scope::kImmediate, settings::Persist::kNow,
+							"Home::QuickModule", err);
+					});
+				}
+			}
+			// Performance Overlay (FPS HUD) quick toggle
+			auto* overlay = features::PerformanceOverlay::GetSingleton();
+			if (overlay && overlay->IsHealthy() && overlay->IsOverlayActive()) {
+				(void)dmui::ui::TableNextColumn();
+				bool showHud = host::HostClient::Get().IsOverlayVisible();
+				const char* hudLbl = zh ? "显示性能监测浮窗 (FPS)##home-fps-hud" : "Show Performance Overlay (FPS)##home-fps-hud";
+				if (dmui::ui::Checkbox(hudLbl, &showHud))
+					host::HostClient::Get().SetOverlayVisible(showHud);
+			}
+			dmui::ui::EndTable();
+		}
+		(void)a_client;
+	}
+
 	void Menu::DrawHome(dmui::Client& a_client)
 	{
+		const bool zh = i18n::IsChinese();
 		if (!CheckHostResult(
 				a_client,
 				dmui::DrawStyledText(
 					a_client,
-					"Fallout 4 Community Shaders",
+					i18n::TrKey("$CS_Title", "Fallout 4 Community Shaders", "辐射 4 社区着色器 (Community Shaders)"),
 					{ .fontRole = DMUI_FONT_ROLE_TITLE }),
 				"draw home title"))
 			return;
-		dmui::ui::TextWrapped(
-			"Features ship disabled; "
-			"choose which features to load in Advanced, then restart. "
-			"Use Enabled on each loaded feature's page to toggle its effect live.");
+		dmui::ui::TextDisabled("%s", i18n::TrKey(
+										 "$CS_Subtitle",
+										 "Next-generation physically based rendering, real-time color grading and atmosphere overhaul for Fallout 4.",
+										 "次世代物理渲染、实时电影调色与大气水体全面增强面板。"));
 
-		DrawWhatsNew(a_client);
+		// Compact Hardware + VRAM + Live Language bar
+		if (dmui::ui::BeginTable("home-top-status", 2, dmui::ui::TableFlags::kSizingStretchProp)) {
+			dmui::ui::TableSetupColumn("hw", dmui::ui::TableColumnFlags::kWidthStretch, 0.65f);
+			dmui::ui::TableSetupColumn("lang", dmui::ui::TableColumnFlags::kWidthStretch, 0.35f);
+			dmui::ui::TableNextRow();
+			(void)dmui::ui::TableSetColumnIndex(0);
+			auto gpu = util::AdapterDescription(engine::GetDevice());
+			if (const auto paren = gpu.find(" ("); paren != std::string::npos)
+				gpu.resize(paren);
+			dmui::ui::TextDisabled("%s: %s", zh ? "显卡" : "GPU", gpu.c_str());
+			if (const auto mem = a_client.QueryVideoMemory(); mem && mem->budget > 0) {
+				const float usedGb = static_cast<float>(mem->used) / (1024.0f * 1024.0f * 1024.0f);
+				const float budgetGb = static_cast<float>(mem->budget) / (1024.0f * 1024.0f * 1024.0f);
+				const float frac = std::clamp(usedGb / (std::max)(budgetGb, 0.1f), 0.0f, 1.0f);
+				const std::string vramLabel = std::format("VRAM {:.1f} / {:.1f} GB", usedGb, budgetGb);
+				dmui::ui::ProgressBar(frac, { -FLT_MIN, 0.0f }, vramLabel.c_str());
+			}
+			(void)dmui::ui::TableSetColumnIndex(1);
+			dmui::ui::TextDisabled("%s", zh ? "界面语言 (Language)" : "Language (语言)");
+			DrawLanguageSelector(a_client, "home-lang-choice");
+			dmui::ui::EndTable();
+		}
+
 		DrawCompatibility(a_client);
-		DrawFeatureOverview(a_client);
+		DrawQuickColorStyle(a_client);
+		DrawQuickGraphicsAndModules(a_client);
+		if (_developerMode) {
+			DrawWhatsNew(a_client);
+			DrawFeatureOverview(a_client);
+		}
 		DrawLinks(a_client);
 		DrawFaq(a_client);
 	}
 
 	void Menu::DrawLinks(dmui::Client& a_client)
 	{
-		const ui::Section section{ "home-links", "Links" };
+		const ui::Section section{ "home-links", i18n::Tr("Project Links", "项目链接"), ui::Collapsible{} };
 		if (!section)
 			return;
 		// Host icon data is immutable, so one lookup per icon suffices.
@@ -497,16 +878,27 @@ namespace cs
 
 	void Menu::DrawFaq(dmui::Client& a_client)
 	{
-		const ui::Section section{ "home-faq", "FAQ" };
+		const bool zh = i18n::IsChinese();
+		const ui::Section section{ "home-faq", i18n::Tr("FAQ & Quick Guide", "常见问题与上手指南"), ui::Collapsible{} };
 		if (!section)
 			return;
 		const std::array faq{
 			dmui::FaqEntry{
-				"Why is nothing enabled?",
-				"Every feature ships disabled. Check it under Advanced > Load on startup, then restart." },
+				zh ? "如何实时对比不同调色风格？" : "How do I preview Color Styles live?",
+				zh ? "在首页或「风格与预设」页任选电影/胶片风格，点击「开启实时分屏对比」即可在画面中左默认 ACES / 右当前风格实时对照，且零额外显存开销。" :
+					 "Pick any parametric or bundled open-license film LUT style on Home or Presets, then click Live Split-Screen Compare to inspect Default ACES (left) vs Active Style (right) in real time." },
 			dmui::FaqEntry{
-				"Where are settings stored?",
-				"FO4CommunityShaders.toml is created on first launch (in MO2, under Overwrite)." }
+				zh ? "切换画质档位会覆盖我的调色风格吗？" : "Will switching Graphics Tiers reset my Color Style?",
+				zh ? "不会。内置 Ultra / High / Performance 画质档位默认独立于调色风格，切换画质不会重置你选好的色彩或镜头光学。" :
+					 "No. Built-in Ultra / High / Performance tiers deliberately omit Post Processing so your active Color Style and camera optics stay intact." },
+			dmui::FaqEntry{
+				zh ? "如何与外置超分辨率 Mod (Upscaling Custom) 配合？" : "How does this work with Upscaling Custom?",
+				zh ? "CS 已自动屏蔽内置重复的超分辨率与帧生成模块，同时保留动态分辨率跟踪与原生兼容支持，可直接与 Upscaling Custom 无缝共存。" :
+					 "CS automatically delegates upscaling and frame generation to Upscaling Custom while retaining full dynamic-resolution tracking and compatibility." },
+			dmui::FaqEntry{
+				zh ? "配置文件和自定义 LUT 放在哪里？" : "Where are settings and custom LUTs stored?",
+				zh ? "主配置为 Data/F4SE/Plugins/FO4CommunityShaders/FO4CommunityShaders.toml；自定义 .cube/.png LUT 放入同目录 PostProcessing/LUTs/ 后点击刷新即可加载。" :
+					 "Settings live in FO4CommunityShaders.toml (MO2 Overwrite). Drop custom .cube or strip .png LUTs into PostProcessing/LUTs/ and click Refresh." }
 		};
 		(void)CheckHostResult(
 			a_client,
@@ -601,37 +993,40 @@ namespace cs
 
 	void Menu::DrawShaderSettings(dmui::Client& a_client)
 	{
+		const bool zh = i18n::IsChinese();
 		auto config = engine::GetShaderOwnershipConfig();
-		if (const ui::Section section{ "section-shader-ownership", "Shader Ownership" }; section) {
-			// A comparison restores the ownership it started from.
-			const dmui::DisabledScope disabled{ cs::settings::liveComparisonActive };
-			if (!CheckHostResult(a_client, ui::DrawTable(a_client, "advanced-shader-ownership", [&] {
-					if (!ui::DrawRow(a_client, "shader-ownership-status", "Use Custom Shaders", "", [&](auto&) {
-							if (dmui::ui::Checkbox("##enable-shaders", &config.enableShaders))
-								SaveShaderOwnership(config);
-							return true;
-						}))
-						return false;
-
-					for (const auto& target : engine::GetShaderInjectionTargets()) {
-						if (!ui::DrawRow(a_client, target.name.data(), target.label.data(), "", [&](auto&) {
-								if (dmui::ui::Checkbox("##enabled", &config.targets[target.id]))
+		if (_developerMode) {
+			if (const ui::Section section{ "section-shader-ownership", i18n::Tr("Shader Ownership", "着色器接管开关 (开发者)"), ui::Collapsible{} }; section) {
+				// A comparison restores the ownership it started from.
+				const dmui::DisabledScope disabled{ cs::settings::liveComparisonActive };
+				if (!CheckHostResult(a_client, ui::DrawTable(a_client, "advanced-shader-ownership", [&] {
+						if (!ui::DrawRow(a_client, "shader-ownership-status", i18n::Tr("Use Custom Shaders", "启用社区着色器管线"), "", [&](auto&) {
+								if (dmui::ui::Checkbox("##enable-shaders", &config.enableShaders))
 									SaveShaderOwnership(config);
 								return true;
 							}))
 							return false;
-					}
-					return true;
-				}),
-					"draw shader ownership table"))
-				return;
+
+						for (const auto& target : engine::GetShaderInjectionTargets()) {
+							if (!ui::DrawRow(a_client, target.name.data(), target.label.data(), "", [&](auto&) {
+									if (dmui::ui::Checkbox("##enabled", &config.targets[target.id]))
+										SaveShaderOwnership(config);
+									return true;
+								}))
+								return false;
+						}
+						return true;
+					}),
+						"draw shader ownership table"))
+					return;
+			}
 		}
 
-		if (const ui::Section section{ "section-shader-cache", "Shader Cache" }; section) {
+		if (const ui::Section section{ "section-shader-cache", i18n::Tr("Shader Cache", "着色器缓存"), ui::Collapsible{} }; section) {
 			if (!CheckHostResult(a_client, ui::DrawTable(a_client, "advanced-shader-cache", [&] {
 					const auto cacheRoot = shader_cache::DefaultCacheRoot();
 					{
-						if (!ui::DrawRow(a_client, "shader-cache-location", "Cache directory", "", [&](auto&) {
+						if (!ui::DrawRow(a_client, "shader-cache-location", i18n::Tr("Cache directory", "缓存目录"), "", [&](auto&) {
 								return dmui::DrawStyledText(
 									a_client,
 									cacheRoot.string(),
@@ -640,17 +1035,20 @@ namespace cs
 							return false;
 					}
 
-					return ui::DrawRow(a_client, "open-shader-cache", "Open cache folder",
-						"Under MO2 this may be in Overwrite.", [&](auto&) {
-							if (dmui::ui::Button("Open")) {
+					return ui::DrawRow(a_client, "open-shader-cache", i18n::Tr("Manage cache", "管理缓存"),
+						zh ? "在 MO2 下可能位于 Overwrite 目录中。" : "Under MO2 this may be in Overwrite.", [&](auto&) {
+							if (dmui::ui::Button(i18n::Tr("Open Folder", "打开目录"))) {
 								const auto identity = cacheRoot / shader_cache::kIdentityFileName;
 								std::error_code error;
 								if (!std::filesystem::exists(identity, error) && !error) {
-									ShowToast("The shader cache is not initialized. Restart to initialize it.", 4.0);
+									ShowToast(zh ? "着色器缓存尚未初始化，重启游戏后生效。" : "The shader cache is not initialized. Restart to initialize it.", 4.0);
 								} else {
 									OpenFileLocation(a_client, identity);
 								}
 							}
+							dmui::ui::SameLine();
+							if (dmui::ui::Button(i18n::Tr("Clear Shader Cache", "清除着色器缓存")))
+								RequestClearShaderCache();
 							return true;
 						});
 				}),
@@ -661,10 +1059,32 @@ namespace cs
 
 	void Menu::DrawAdvanced(dmui::Client& a_client)
 	{
-		if (const ui::Section section{ "section-configuration", "Configuration" }; section) {
+		const bool zh = i18n::IsChinese();
+		if (const ui::Section section{ "section-configuration", i18n::Tr("Interface & Configuration", "界面语言与模式配置") }; section) {
 			if (!CheckHostResult(a_client, ui::DrawTable(a_client, "advanced-configuration", [&] {
-					return ui::DrawRow(a_client, "open-configuration-folder", "Configuration file location", "", [&](auto&) {
-						if (dmui::ui::Button("Open")) {
+					if (!ui::DrawRow(a_client, "ui-language", i18n::Tr("Interface language", "界面语言 (Language)"),
+							zh ? "页内文字即时切换；侧边栏标题在下次启动游戏时更新。" : "In-page text updates immediately; sidebar labels update on next launch.", [&](auto&) {
+								DrawLanguageSelector(a_client, "adv-lang-choice");
+								return true;
+							}))
+						return false;
+					if (!ui::DrawRow(a_client, "developer-mode", i18n::Tr("Developer Mode", "开发者模式 (Developer Mode)"),
+							zh ? "显示性能分析、天气调试、日志频道、着色器接管与单模块 Debug 视图。" :
+								 "Shows Profiling, Weather, Unloaded, Changelog, Shader Ownership, 40-channel Logging and per-feature Debug panels.",
+							[&](auto&) {
+								bool dev = _developerMode;
+								if (dmui::ui::Checkbox("##developer-mode", &dev))
+									SetDeveloperMode(dev);
+								if (_developerMode != _startupDeveloperMode) {
+									dmui::ui::SameLine();
+									if (!DrawRestartRequired(a_client, "draw developer mode restart status"))
+										return false;
+								}
+								return true;
+							}))
+						return false;
+					return ui::DrawRow(a_client, "open-configuration-folder", i18n::Tr("Configuration file location", "主配置文件位置"), "", [&](auto&) {
+						if (dmui::ui::Button(i18n::Tr("Open", "打开目录"))) {
 							OpenFileLocation(a_client, feature_config::kConfigPath);
 						}
 						return true;
@@ -676,12 +1096,12 @@ namespace cs
 
 		const auto drawStartupRows = [&](const char* a_tableId, bool a_developerTools) -> bool {
 			const auto& registered = FeatureManager::Get().GetRegisteredFeatures();
-			const auto hostDisplayName = [&](std::string_view a_host) -> std::string_view {
+			const auto hostDisplayName = [&](std::string_view a_host) -> std::string {
 				for (const auto* candidate : registered) {
 					if (candidate && candidate->GetName() == a_host)
-						return candidate->GetDisplayName();
+						return i18n::LocalizedFeatureName(candidate->GetName(), candidate->GetDisplayName());
 				}
-				return a_host;
+				return std::string(a_host);
 			};
 			auto features = registered;
 			std::ranges::sort(
@@ -704,9 +1124,10 @@ namespace cs
 					const auto id =
 						std::format("load-on-startup-{}", feature->GetName());
 					const auto host = feature->GetHostFeature();
+					const auto locName = i18n::LocalizedFeatureName(feature->GetName(), feature->GetDisplayName());
 					const auto label = host.empty() ?
-					                       std::string(feature->GetDisplayName()) :
-					                       std::format("{} ({})", feature->GetDisplayName(), hostDisplayName(host));
+					                       locName :
+					                       std::format("{} ({})", locName, hostDisplayName(host));
 					if (!ui::DrawRow(a_client, id.c_str(), label.c_str(), "", [&](auto&) {
 							if (dmui::ui::Checkbox("##load", &loadAtBoot)) {
 								const auto result = feature_config::UpdateFeatureLoad(
@@ -732,107 +1153,111 @@ namespace cs
 				"draw startup loading table");
 		};
 
-		if (const ui::Section section{ "section-load-on-startup", "Load on startup" }; section) {
-			dmui::ui::TextWrapped(
-				"Changes require a restart.");
+		if (const ui::Section section{ "section-load-on-startup", i18n::Tr("Load on startup", "启动时加载的渲染模块"), ui::Collapsible{} }; section) {
+			dmui::ui::TextWrapped("%s", zh ? "勾选或取消模块后需重启游戏生效；超分辨率已交由外置 Upscaling Custom 接管。" :
+											 "Changes require a restart. Upscaling & Frame Generation are delegated to external Upscaling Custom.");
 			if (!drawStartupRows("advanced-startup-loading", false))
 				return;
 		}
 
-		if (const ui::Section section{ "section-developer-tools", "Developer Tools", ui::Collapsible{} }; section) {
-			dmui::ui::TextWrapped(
-				"Capture and automation tools for shader development; changes require a restart.");
-			if (!drawStartupRows("advanced-developer-tools", true))
-				return;
+		if (_developerMode) {
+			if (const ui::Section section{ "section-developer-tools", i18n::Tr("Developer Tools", "开发者工具 (启动加载)"), ui::Collapsible{} }; section) {
+				dmui::ui::TextWrapped("%s", zh ? "着色器开发用截帧与自动化工具，改动需重启游戏。" :
+												 "Capture and automation tools for shader development; changes require a restart.");
+				if (!drawStartupRows("advanced-developer-tools", true))
+					return;
+			}
 		}
 
 		DrawShaderSettings(a_client);
 
-		if (const ui::Section section{ "section-logging", "Logging" }; section) {
-			if (!CheckHostResult(a_client, ui::DrawTable(a_client, "advanced-logging", [&] {
-					return ui::DrawRow(a_client, "global-log-level", "Global level", "", [&](auto&) {
-						const auto selected =
-							dmui::DrawChoice<spdlog::level::level_enum>(
-								"global-log-level-choice",
-								log::GlobalLevel(),
-								std::span<const dmui::ChoiceOption<
-									spdlog::level::level_enum>>{
-									kLogLevelOptions });
-						if (selected.changed) {
-							log::SetGlobalLevel(*selected.selected);
-							(void)log::SaveConfigToToml();
+		if (_developerMode) {
+			if (const ui::Section section{ "section-logging", i18n::Tr("Logging", "日志级别与频道 (开发者)"), ui::Collapsible{} }; section) {
+				if (!CheckHostResult(a_client, ui::DrawTable(a_client, "advanced-logging", [&] {
+						return ui::DrawRow(a_client, "global-log-level", i18n::Tr("Global level", "全局日志级别"), "", [&](auto&) {
+							const auto selected =
+								dmui::DrawChoice<spdlog::level::level_enum>(
+									"global-log-level-choice",
+									log::GlobalLevel(),
+									std::span<const dmui::ChoiceOption<
+										spdlog::level::level_enum>>{
+										kLogLevelOptions });
+							if (selected.changed) {
+								log::SetGlobalLevel(*selected.selected);
+								(void)log::SaveConfigToToml();
+							}
+							return true;
+						});
+					}),
+						"draw global logging table"))
+					return;
+
+				static std::string loggerSearch;
+				if (!a_client.DrawSearchInput(
+						"advanced-logger-search",
+						i18n::Tr("Search logging channels...", "搜索日志频道..."),
+						loggerSearch)) {
+					CheckHostResult(a_client, false, "draw logger search");
+					return;
+				}
+				if (!CheckHostResult(a_client, ui::DrawTable(a_client, "advanced-log-channels", [&] {
+						for (const auto& name : log::ListLoggers()) {
+							if (!dmui::ContainsFolded(name, loggerSearch))
+								continue;
+							auto* logger = log::Get(name.c_str());
+							const auto current =
+								logger ? logger->level() : log::GlobalLevel();
+							const auto id = "log-channel-" + name;
+							if (!ui::DrawRow(a_client, id.c_str(), name.c_str(), "", [&](auto&) {
+									const auto selected =
+										dmui::DrawChoice<spdlog::level::level_enum>(
+											"log-channel-level-choice",
+											current,
+											std::span<const dmui::ChoiceOption<
+												spdlog::level::level_enum>>{
+												kLogLevelOptions });
+									if (selected.changed) {
+										log::SetLevel(name.c_str(), *selected.selected);
+										(void)log::SaveConfigToToml();
+									}
+									return true;
+								}))
+								return false;
 						}
 						return true;
-					});
-				}),
-					"draw global logging table"))
-				return;
-
-			static std::string loggerSearch;
-			if (!a_client.DrawSearchInput(
-					"advanced-logger-search",
-					"Search logging channels...",
-					loggerSearch)) {
-				CheckHostResult(a_client, false, "draw logger search");
-				return;
+					}),
+						"draw log channels table"))
+					return;
 			}
-			if (!CheckHostResult(a_client, ui::DrawTable(a_client, "advanced-log-channels", [&] {
-					for (const auto& name : log::ListLoggers()) {
-						if (!dmui::ContainsFolded(name, loggerSearch))
-							continue;
-						auto* logger = log::Get(name.c_str());
-						const auto current =
-							logger ? logger->level() : log::GlobalLevel();
-						const auto id = "log-channel-" + name;
-						if (!ui::DrawRow(a_client, id.c_str(), name.c_str(), "", [&](auto&) {
-								const auto selected =
-									dmui::DrawChoice<spdlog::level::level_enum>(
-										"log-channel-level-choice",
-										current,
-										std::span<const dmui::ChoiceOption<
-											spdlog::level::level_enum>>{
-											kLogLevelOptions });
-								if (selected.changed) {
-									log::SetLevel(name.c_str(), *selected.selected);
-									(void)log::SaveConfigToToml();
-								}
-								return true;
-							}))
-							return false;
-					}
-					return true;
-				}),
-					"draw log channels table"))
-				return;
+
+			if (const ui::Section section{ "section-telemetry", i18n::Tr("Telemetry", "遥测统计 (开发者)"), ui::Collapsible{} }; section) {
+				if (!CheckHostResult(a_client, ui::DrawTable(a_client, "advanced-telemetry", [&] {
+						{
+							if (!ui::DrawRow(a_client, "telemetry-enabled", i18n::Tr("Emit telemetry", "输出周期遥测"), "", [&](auto&) {
+									bool enabled = telemetry::pump::Enabled();
+									if (dmui::ui::Checkbox("##enabled", &enabled)) {
+										telemetry::pump::SetEnabled(enabled);
+										(void)log::SaveConfigToToml();
+									}
+									return true;
+								}))
+								return false;
+						}
+						return ui::DrawRow(a_client, "telemetry-dump", i18n::Tr("Dump now", "立即导出日志"), "", [&](auto&) {
+							if (dmui::ui::Button(i18n::Tr("Dump", "导出")))
+								telemetry::pump::RequestDump();
+							return true;
+						});
+					}),
+						"draw telemetry table"))
+					return;
+			}
 		}
 
-		if (const ui::Section section{ "section-telemetry", "Telemetry" }; section) {
-			if (!CheckHostResult(a_client, ui::DrawTable(a_client, "advanced-telemetry", [&] {
-					{
-						if (!ui::DrawRow(a_client, "telemetry-enabled", "Emit telemetry", "", [&](auto&) {
-								bool enabled = telemetry::pump::Enabled();
-								if (dmui::ui::Checkbox("##enabled", &enabled)) {
-									telemetry::pump::SetEnabled(enabled);
-									(void)log::SaveConfigToToml();
-								}
-								return true;
-							}))
-							return false;
-					}
-					return ui::DrawRow(a_client, "telemetry-dump", "Dump now", "", [&](auto&) {
-						if (dmui::ui::Button("Dump"))
-							telemetry::pump::RequestDump();
-						return true;
-					});
-				}),
-					"draw telemetry table"))
-				return;
-		}
-
-		if (const ui::Section section{ "section-diagnostics", "Diagnostics" }; section) {
+		if (const ui::Section section{ "section-diagnostics", i18n::Tr("System & Diagnostics", "系统与版本信息") }; section) {
 			if (!CheckHostResult(a_client, ui::DrawTable(a_client, "advanced-diagnostics", [&] {
-					{
-						if (!ui::DrawRow(a_client, "frame-annotations", "Frame annotations",
+					if (_developerMode) {
+						if (!ui::DrawRow(a_client, "frame-annotations", i18n::Tr("Frame annotations", "GPU 帧标注 (RenderDoc)"),
 								"Names engine passes and draws in GPU captures such as RenderDoc. Adds CPU cost.", [&](auto&) {
 									bool requested = render::frame_annotations::Requested();
 									if (dmui::ui::Checkbox("##frame-annotations", &requested))
@@ -847,9 +1272,9 @@ namespace cs
 							return false;
 					}
 					const std::array values{
-						std::pair{ "Plugin version", Plugin::VERSION.string(".") },
-						std::pair{ "Build", std::string(CS_BUILD_DESCRIBE) },
-						std::pair{ "GPU adapter", util::AdapterDescription(engine::GetDevice()) }
+						std::pair{ i18n::Tr("Plugin version", "插件版本"), Plugin::VERSION.string(".") },
+						std::pair{ i18n::Tr("Build", "构建版本"), std::string(CS_BUILD_DESCRIBE) },
+						std::pair{ i18n::Tr("GPU adapter", "图形适配器"), util::AdapterDescription(engine::GetDevice()) }
 					};
 					for (std::size_t index = 0; index < values.size(); ++index) {
 						const auto id = std::format("diagnostic-{}", index);
@@ -868,41 +1293,213 @@ namespace cs
 		}
 	}
 
+	void Menu::DrawColorStyleGallery(dmui::Client& a_client)
+	{
+		auto* pp = features::PostProcessing::GetSingleton();
+		if (!pp || !pp->IsActive())
+			return;
+		const bool zh = i18n::IsChinese();
+		const ui::Section section{
+			"section-color-style-gallery",
+			i18n::TrKey("$CS_Section_StyleGallery", "Color Style Gallery", "调色风格画廊")
+		};
+		if (!section)
+			return;
+
+		// Filter bar + Save Current Style + Split-Screen toggle + Refresh
+		const std::array<const char*, 4> filters{
+			zh ? "全部风格" : "All",
+			zh ? "内置调色" : "Parametric",
+			zh ? "开源胶片 LUT" : "Film LUTs",
+			zh ? "自定义" : "Custom"
+		};
+		for (int i = 0; i < 4; ++i) {
+			if (i > 0)
+				dmui::ui::SameLine();
+			const std::string btn = std::format("{}{}##sg-filter-{}",
+				filters[i], _styleGalleryFilter == i ? " *" : "", i);
+			if (dmui::ui::Button(btn.c_str()))
+				_styleGalleryFilter = i;
+		}
+		dmui::ui::SameLine();
+		if (dmui::ui::Button(i18n::Tr("Save Current Style...##sg-save", "保存当前风格...##sg-save")) && !_dialog.Active()) {
+			const DMUI_DialogDescriptor descriptor{
+				DMUI_DIALOG_KIND_TEXT_ENTRY,
+				zh ? "保存自定义调色风格" : "Save Custom Color Style",
+				zh ? "输入风格名称（保存当前所有调色与 LUT 参数至 PostProcessing/Styles/）。" :
+					 "Enter a name to save the current Post Processing grading and LUT as a reusable Color Style.",
+				zh ? "保存" : "Save",
+				zh ? "取消" : "Cancel",
+				zh ? "风格名称 (例如 MyCinema)" : "Style name (e.g. MyCinema)",
+				"",
+				65u
+			};
+			StartDialog(a_client, descriptor, [pp, zh](std::string_view a_text) -> std::optional<std::string> {
+				std::string err;
+				if (!pp->SaveCurrentAsCustomStyle(std::string(a_text), err))
+					return err;
+				ShowToast(zh ? "自定义风格已保存" : "Custom Color Style saved", 2.5, DMUI_STATUS_SEVERITY_SUCCESS, std::string(a_text));
+				return std::nullopt;
+			});
+		}
+		dmui::ui::SameLine();
+		const bool splitOn = pp->IsSplitCompareEnabled();
+		if (dmui::ui::Button(splitOn ? i18n::Tr("Split-Screen: ON##sg-sp", "分屏对比: 开##sg-sp") :
+									   i18n::Tr("Split-Screen: OFF##sg-sp", "分屏对比: 关##sg-sp"))) {
+			render::PostToFrame([pp, next = !splitOn] { pp->SetSplitCompareEnabled(next); });
+		}
+		dmui::ui::SameLine();
+		if (dmui::ui::Button(i18n::Tr("Refresh##sg-ref", "刷新##sg-ref"))) {
+			pp->RefreshCreativeLuts();
+			_stylePreviews.clear();
+		}
+
+		dmui::ui::Spacing();
+		const auto styles = pp->GetColorStyles();
+		const std::string activeId = pp->CurrentSettings().colorStyle;
+
+		std::vector<const features::post_processing::ColorStylePreset*> visible;
+		visible.reserve(styles.size());
+		for (const auto& s : styles) {
+			if (_styleGalleryFilter == 1 && (!s.isBuiltin || s.isLutBacked))
+				continue;
+			if (_styleGalleryFilter == 2 && !s.isLutBacked)
+				continue;
+			if (_styleGalleryFilter == 3 && s.isBuiltin)
+				continue;
+			visible.push_back(&s);
+		}
+		if (visible.empty()) {
+			dmui::ui::TextDisabled("%s", zh ? "当前分类下暂无风格。" : "No styles in this category.");
+			return;
+		}
+
+		const float availW = (std::max)(360.0f, dmui::ui::GetContentRegionAvail().x);
+		const int cols = availW >= 960.0f ? 3 : 2;
+		const float cardThumbW = (std::max)(180.0f, (availW / static_cast<float>(cols)) - 24.0f);
+
+		const auto gridFlags = dmui::ui::TableFlags::kSizingStretchSame |
+		                       dmui::ui::TableFlags::kBordersInnerH |
+		                       dmui::ui::TableFlags::kBordersInnerV;
+		if (dmui::ui::BeginTable("presets-style-gallery-grid", cols, gridFlags)) {
+			for (int c = 0; c < cols; ++c)
+				dmui::ui::TableSetupColumn(std::format("col{}", c).c_str(), dmui::ui::TableColumnFlags::kWidthStretch, 1.0f);
+			for (const auto* s : visible) {
+				(void)dmui::ui::TableNextColumn();
+				dmui::ui::PushID(s->id.c_str());
+				const bool isActive = (activeId == s->id);
+				const std::string& name = zh ? s->nameZh : s->nameEn;
+				const std::string& tag = zh ? s->tagZh : s->tagEn;
+				const std::string& desc = zh ? s->descZh : s->descEn;
+
+				const float colW = (std::max)(160.0f, dmui::ui::GetContentRegionAvail().x - 8.0f);
+				DrawStylePreview(a_client, s->id, s->previewFile, (std::min)(cardThumbW, colW), name.c_str());
+				const std::string titleLine = std::format("{}  [{}]", name, tag);
+				(void)dmui::DrawStyledText(
+					a_client,
+					titleLine,
+					{ .tone = isActive ? dmui::TextTone::kStatusSuccess : dmui::TextTone{}, .wrapped = true });
+				if (!desc.empty()) {
+					dmui::ui::PushTextWrapPos(0.0f);
+					dmui::ui::TextDisabled("%s", desc.c_str());
+					dmui::ui::PopTextWrapPos();
+				}
+
+				{
+					const dmui::DisabledScope disabled{ isActive };
+					const char* applyLbl = isActive ?
+					                           i18n::Tr("Active", "当前使用") :
+					                           i18n::Tr("Apply Style", "应用风格");
+					if (dmui::ui::Button(applyLbl) && !isActive) {
+						const std::string sid = s->id;
+						render::PostToFrame([pp, sid] { (void)pp->ApplyColorStyleId(sid); });
+					}
+				}
+				if (!s->isBuiltin && !_dialog.Active()) {
+					dmui::ui::SameLine();
+					if (dmui::ui::Button(i18n::Tr("Delete", "删除"))) {
+						const std::string delId = s->id;
+						const std::string delName = name;
+						const std::string body = zh ? std::format("确定删除自定义风格 '{}'？", delName) :
+						                              std::format("Delete custom color style '{}'?", delName);
+						const DMUI_DialogDescriptor descDlg{
+							DMUI_DIALOG_KIND_CONFIRM,
+							zh ? "删除自定义风格" : "Delete Custom Style",
+							body.c_str(),
+							zh ? "删除" : "Delete",
+							zh ? "取消" : "Cancel",
+							nullptr,
+							nullptr,
+							1u
+						};
+						StartDialog(a_client, descDlg, [pp, delId, delName, zh](std::string_view) -> std::optional<std::string> {
+							std::string err;
+							if (!pp->DeleteCustomStyle(delId, err))
+								return err;
+							ShowToast(zh ? "风格已删除" : "Custom style deleted", 2.5, DMUI_STATUS_SEVERITY_SUCCESS, delName);
+							return std::nullopt;
+						});
+					}
+				}
+				dmui::ui::Spacing();
+				dmui::ui::PopID();
+			}
+			dmui::ui::EndTable();
+		}
+	}
+
 	void Menu::DrawPresets(dmui::Client& a_client)
 	{
+		const bool zh = i18n::IsChinese();
+		DrawColorStyleGallery(a_client);
+
 		auto& presets = PresetManager::Get();
 		const auto& list = presets.List();
 		if (presets.pendingComboIdentity.empty() && !list.empty())
 			presets.pendingComboIdentity = list.front().identity;
 
-		const ui::Section section{ "section-presets", "Presets" };
+		const ui::Section section{
+			"section-presets",
+			i18n::TrKey("$CS_Section_GraphicsPresets", "Graphics & Performance Presets", "画质与性能预设")
+		};
 		if (!section)
 			return;
 		(void)CheckHostResult(a_client, ui::DrawTable(a_client, "presets", [&] {
 			{
-				if (!ui::DrawRow(a_client, "active-preset", "Active preset", "", [&](auto&) {
+				if (!ui::DrawRow(a_client, "active-preset", i18n::Tr("Active preset", "当前画质预设"), "", [&](auto&) {
 						return dmui::DrawStyledText(
 							a_client,
 							presets.activeName.empty() ?
-								"(none)" :
+								(zh ? "(未选择)" : "(none)") :
 								presets.activeName);
 					}))
 					return false;
 			}
 			if (!presets.lastError.empty()) {
-				if (!ui::DrawRow(a_client, "preset-error", "Preset error", "", dmui::RowPresentation::Layout::kFullSpan, [&](auto&) -> bool { return dmui::DrawStyledText(a_client, presets.lastError, { .tone = dmui::TextTone::kStatusError }); }))
+				if (!ui::DrawRow(a_client, "preset-error", i18n::Tr("Preset error", "预设错误"), "", dmui::RowPresentation::Layout::kFullSpan, [&](auto&) -> bool { return dmui::DrawStyledText(a_client, presets.lastError, { .tone = dmui::TextTone::kStatusError }); }))
 					return false;
 			}
 
 			{
-				if (!ui::DrawRow(a_client, "preset-selection", "Preset", "", [&](auto&) {
+				if (!ui::DrawRow(a_client, "preset-keep-style", i18n::Tr("Preserve active Color Style", "切换预设时保留当前调色风格"),
+						zh ? "勾选后加载画质预设不会覆盖后期调色、LUT 与镜头光学。" :
+							 "When enabled, loading a graphics preset skips Post Processing so your active Color Style stays intact.",
+						[&](auto&) {
+							(void)dmui::ui::Checkbox("##keep-color-style", &_keepColorStyleOnPreset);
+							return true;
+						}))
+					return false;
+			}
+
+			{
+				if (!ui::DrawRow(a_client, "preset-selection", i18n::Tr("Preset", "选择预设"), "", [&](auto&) {
 						std::vector<dmui::ChoiceOption<std::string>> options;
 						options.reserve(list.size());
 						for (const auto& preset : list) {
 							options.push_back({ preset.identity,
 								std::format(
 									"{}: {}",
-									preset.builtin ? "B" : "U",
+									preset.builtin ? (zh ? "内置" : "B") : (zh ? "自定义" : "U"),
 									preset.name),
 								preset.identity });
 						}
@@ -911,7 +1508,7 @@ namespace cs
 							presets.pendingComboIdentity,
 							std::span<const dmui::ChoiceOption<std::string>>{
 								options },
-							"(no presets found)");
+							zh ? "(未找到预设)" : "(no presets found)");
 						if (selection.changed)
 							presets.pendingComboIdentity = *selection.selected;
 						return true;
@@ -924,10 +1521,11 @@ namespace cs
 			if (!ui::DrawRow(a_client, "preset-actions", "", "", dmui::RowPresentation::Layout::kFullSpan, [&](auto&) -> bool {
 		{
 			const dmui::DisabledScope disabled{ !pending };
-			if (dmui::ui::Button("Load") && pending) {
-				render::PostToFrame([&presets, meta = *pending] {
+			if (dmui::ui::Button(i18n::Tr("Load", "应用预设")) && pending) {
+				const bool keepStyle = _keepColorStyleOnPreset;
+				render::PostToFrame([&presets, meta = *pending, keepStyle] {
 					std::string error;
-					if (!presets.Apply(meta, error))
+					if (!presets.Apply(meta, error, keepStyle))
 						presets.lastError = "Load failed: " + error;
 					else
 						presets.lastError.clear();
@@ -938,7 +1536,7 @@ namespace cs
 		dmui::ui::SameLine();
 		{
 			const dmui::DisabledScope disabled{ !active || active->builtin };
-			if (dmui::ui::Button("Save") && active && !active->builtin) {
+			if (dmui::ui::Button(i18n::Tr("Save", "覆盖保存")) && active && !active->builtin) {
 				const auto identity = active->identity;
 				const auto name = active->name;
 				const auto path = active->path;
@@ -957,14 +1555,15 @@ namespace cs
 		}
 
 		dmui::ui::SameLine();
-		if (dmui::ui::Button("Save As...") && !_dialog.Active()) {
+		if (dmui::ui::Button(i18n::Tr("Save As...", "另存为...")) && !_dialog.Active()) {
 			const DMUI_DialogDescriptor descriptor{
 				DMUI_DIALOG_KIND_TEXT_ENTRY,
-				"Save Preset As",
-				"Enter a unique preset name using ASCII letters, digits, underscore, or hyphen.",
-				"Save",
-				"Cancel",
-				"Preset name (1-64 characters)",
+				zh ? "预设另存为" : "Save Preset As",
+				zh ? "输入唯一预设名（仅限 ASCII 字母、数字、下划线或连字符）。" :
+					 "Enter a unique preset name using ASCII letters, digits, underscore, or hyphen.",
+				zh ? "保存" : "Save",
+				zh ? "取消" : "Cancel",
+				zh ? "预设名称 (1-64 字符)" : "Preset name (1-64 characters)",
 				"",
 				65u
 			};
@@ -994,7 +1593,7 @@ namespace cs
 		dmui::ui::SameLine();
 		{
 			const dmui::DisabledScope disabled{ !active || active->builtin };
-			if (dmui::ui::Button("Delete") && active && !active->builtin &&
+			if (dmui::ui::Button(i18n::Tr("Delete", "删除")) && active && !active->builtin &&
 				!_dialog.Active()) {
 				const PresetMeta target{ active->name, active->identity, active->path, false };
 				const auto body = std::format(
@@ -1002,10 +1601,10 @@ namespace cs
 					active->name);
 				const DMUI_DialogDescriptor descriptor{
 					DMUI_DIALOG_KIND_CONFIRM,
-					"Delete Preset",
+					zh ? "删除预设" : "Delete Preset",
 					body.c_str(),
-					"Delete",
-					"Cancel",
+					zh ? "删除" : "Delete",
+					zh ? "取消" : "Cancel",
 					nullptr,
 					nullptr,
 					1u
@@ -1030,7 +1629,7 @@ namespace cs
 		}
 
 		dmui::ui::SameLine();
-		if (dmui::ui::Button("Refresh")) {
+		if (dmui::ui::Button(i18n::Tr("Refresh", "刷新"))) {
 			presets.Refresh();
 			if (!presets.FindByIdentity(presets.pendingComboIdentity))
 				presets.pendingComboIdentity.clear();
@@ -1040,7 +1639,7 @@ namespace cs
 				return false;
 
 			{
-				return ui::DrawRow(a_client, "preset-auto-load", "Auto-load on boot", "", [&](auto&) {
+				return ui::DrawRow(a_client, "preset-auto-load", i18n::Tr("Auto-load on boot", "启动游戏时自动加载"), "", [&](auto&) {
 					if (dmui::ui::Checkbox("##auto-load", &presets.autoLoadOnBoot))
 						(void)presets.SaveCoreConfig();
 					return true;
@@ -1150,7 +1749,7 @@ namespace cs
 			a_client,
 			dmui::DrawStyledText(
 				a_client,
-				"Restart required",
+				i18n::Tr("Restart required", "需重启游戏生效"),
 				{ .tone = dmui::TextTone::kStatusWarning }),
 			a_operation);
 	}
@@ -1181,6 +1780,7 @@ namespace cs
 	void Menu::ReleaseDebugImages() noexcept
 	{
 		_debugImages.clear();
+		_stylePreviews.clear();
 	}
 
 	void Menu::ShowToast(
@@ -1189,6 +1789,15 @@ namespace cs
 		DMUI_StatusSeverity a_severity,
 		std::string a_title)
 	{
+		if (Menu::Get().UseNativeUI() && ui::NativeOverlay::Get().IsReady()) {
+			using Tone = ui::NativeOverlay::ToastTone;
+			const Tone tone = a_severity == DMUI_STATUS_SEVERITY_SUCCESS ? Tone::kSuccess :
+			                  a_severity == DMUI_STATUS_SEVERITY_WARNING ? Tone::kWarning :
+			                  a_severity == DMUI_STATUS_SEVERITY_ERROR   ? Tone::kError :
+			                                                               Tone::kInfo;
+			ui::NativeOverlay::Get().AddToast(std::move(a_text), a_durationSec, tone);
+			return;
+		}
 		host::HostClient::Get().PostNotification(
 			a_severity,
 			std::move(a_text),

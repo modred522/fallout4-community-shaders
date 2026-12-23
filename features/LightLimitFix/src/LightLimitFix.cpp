@@ -658,7 +658,13 @@ namespace cs::features
 		}
 		if (const ui::Section section{ "llf-local-shadows", "Local Shadows" }; section) {
 			field(&Settings::enableLocalShadows, { .label = "Enable Local Shadows" });
-			const dmui::DisabledScope disabled{ !_live.Draft().enableLocalShadows };
+			const bool dis = !_live.Draft().enableLocalShadows;
+			std::optional<dmui::DisabledScope> dmuiDis;
+			std::optional<ui::native::DisabledScope> natDis;
+			if (ui::native::IsDrawing())
+				natDis.emplace(dis);
+			else
+				dmuiDis.emplace(dis);
 			field(&Settings::localShadowSlots, { .label = "Shadow Cache Slots" });
 			field.Choice(&Settings::localShadowResolution, { .label = "Shadow Cache Resolution" });
 			field.Choice(&Settings::localShadowSamples, { .label = "Shadow Filter Samples" });

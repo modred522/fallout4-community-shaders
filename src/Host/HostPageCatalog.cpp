@@ -1,6 +1,7 @@
 #include "Host/HostPageCatalog.h"
 
 #include "FeatureCategories.h"
+#include "Menu/I18n.h"
 
 #include <algorithm>
 #include <array>
@@ -25,10 +26,10 @@ namespace cs::host
 
 		constexpr std::array<BuiltInPage, 5> kBuiltInPages{
 			BuiltInPage{ "home", "Home", "", 0, HostPageKind::kHome },
+			BuiltInPage{ "presets", "Presets", "", 10, HostPageKind::kPresets },
 			BuiltInPage{ "advanced", "Advanced", "", 20, HostPageKind::kAdvanced },
-			BuiltInPage{ "profiling", "Profiling", "", 25, HostPageKind::kProfiling },
-			BuiltInPage{ "presets", "Presets", "", 30, HostPageKind::kPresets },
-			BuiltInPage{ "changelog", "Changelog", "", 40, HostPageKind::kChangelog }
+			BuiltInPage{ "profiling", "Profiling", "", 10, HostPageKind::kProfiling },
+			BuiltInPage{ "changelog", "Changelog", "", 30, HostPageKind::kChangelog }
 		};
 
 		using KnownCategory = FeatureCategories::Category;
@@ -36,6 +37,7 @@ namespace cs::host
 		constexpr std::array kKnownCategories{
 			KnownCategory{ kGeneralCategoryId, kGeneralCategory },
 			KnownCategory{ kWeatherCategoryId, kWeatherCategory, "cloud" },
+			KnownCategory{ kDeveloperCategoryId, kDeveloperCategory, "wrench" },
 			KnownCategory{ kOtherCategoryId, kUncategorized },
 			KnownCategory{ kUnloadedCategoryId, kUnloadedCategory },
 			KnownCategory{ kOverlayCategoryId, kOverlayCategory }
@@ -74,6 +76,8 @@ namespace cs::host
 			}
 			if (a_displayName == kUncategorized)
 				return 210;
+			if (a_displayName == kDeveloperCategory)
+				return 850;
 			if (a_displayName == kUnloadedCategory)
 				return 900;
 			if (a_displayName == kOverlayCategory)
@@ -132,41 +136,65 @@ namespace cs::host
 		}
 	}
 
-	HostPageCatalog BuildPageCatalog(const std::vector<FeaturePageInput>& a_features)
+	HostPageCatalog BuildPageCatalog(
+		const std::vector<FeaturePageInput>& a_features,
+		bool a_developerMode,
+		bool a_chinese)
 	{
 		HostPageCatalog catalog;
 		auto& categories = catalog.categories;
 		auto& pages = catalog.pages;
 		pages.reserve(a_features.size() + kBuiltInPages.size() + 4);
 
+		const auto locCat = [&](std::string_view a_en) -> std::string {
+			return a_chinese ? i18n::LocalizedCategoryName(a_en) : std::string(a_en);
+		};
+		const auto locPage = [&](std::string_view a_id, std::string_view a_en) -> std::string {
+			return a_chinese ? i18n::LocalizedPageName(a_id, a_en) : std::string(a_en);
+		};
+		const auto locFeat = [&](std::string_view a_name, std::string_view a_en) -> std::string {
+			return a_chinese ? i18n::LocalizedFeatureName(a_name, a_en) : std::string(a_en);
+		};
+
 		for (const auto& builtIn : kBuiltInPages) {
+			const bool isDevPage =
+				builtIn.kind == HostPageKind::kProfiling ||
+				builtIn.kind == HostPageKind::kChangelog;
+			if (isDevPage && !a_developerMode)
+				continue;
 			pages.push_back(HostPageDescriptor{
 				.id = std::string(builtIn.id),
-				.displayName = std::string(builtIn.displayName),
-				.categoryId = std::string(kGeneralCategoryId),
+				.displayName = locPage(builtIn.id, builtIn.displayName),
+				.categoryId = std::string(isDevPage ? kDeveloperCategoryId : kGeneralCategoryId),
 				.summary = std::string(builtIn.summary),
 				.sortKey = builtIn.sortKey,
 				.kind = builtIn.kind });
 		}
 
-		pages.push_back(HostPageDescriptor{
-			.id = std::string(kWeatherPageId),
-			.displayName = "Weather",
-			.categoryId = std::string(kWeatherCategoryId),
-			.summary = "The weather and the time of day, the review sequence, and per-weather overrides of feature settings.",
-			.sortKey = 0,
-			.kind = HostPageKind::kWeather });
+		if (a_developerMode) {
+			pages.push_back(HostPageDescriptor{
+				.id = std::string(kWeatherPageId),
+				.displayName = locPage(kWeatherPageId, "Weather"),
+				.categoryId = std::string(kDeveloperCategoryId),
+				.summary = a_chinese ?
+			                   "天气与时间调试、评审序列及逐天气覆盖参数。" :
+			                   "The weather and the time of day, the review sequence, and per-weather overrides of feature settings.",
+				.sortKey = 20,
+				.kind = HostPageKind::kWeather });
+		}
 
 		std::set<std::string> categoryNames{
 			std::string(kGeneralCategory),
-			std::string(kWeatherCategory),
 			std::string(kOverlayCategory)
 		};
+		if (a_developerMode)
+			categoryNames.emplace(kDeveloperCategory);
 		for (const auto& feature : a_features) {
 			if (!feature.inFeatureList)
 				continue;
 			if (!feature.active) {
-				categoryNames.emplace(kUnloadedCategory);
+				if (a_developerMode)
+					categoryNames.emplace(kUnloadedCategory);
 				continue;
 			}
 			categoryNames.emplace(
@@ -191,7 +219,7 @@ namespace cs::host
 			categoryIds.emplace(displayName, id);
 			categories.push_back(HostCategoryDescriptor{
 				.id = std::move(id),
-				.displayName = displayName,
+				.displayName = locCat(displayName),
 				.sortKey = CategorySortKey(displayName),
 				.iconName = known ? std::string(known->iconName) : std::string{} });
 		}
@@ -202,9 +230,13 @@ namespace cs::host
 
 		std::vector<std::size_t> order;
 		order.reserve(a_features.size());
-		for (std::size_t i = 0; i < a_features.size(); ++i)
-			if (a_features[i].inFeatureList)
-				order.push_back(i);
+		for (std::size_t i = 0; i < a_features.size(); ++i) {
+			if (!a_features[i].inFeatureList)
+				continue;
+			if (!a_features[i].active && !a_developerMode)
+				continue;
+			order.push_back(i);
+		}
 		std::ranges::sort(order, [&a_features](std::size_t a_lhs, std::size_t a_rhs) {
 			const auto& lhs = a_features[a_lhs];
 			const auto& rhs = a_features[a_rhs];
@@ -233,6 +265,7 @@ namespace cs::host
 			std::string displayName = feature.displayName.empty() ? feature.name : feature.displayName;
 			if (displayName.empty())
 				displayName = id;
+			displayName = locFeat(feature.name, displayName);
 			const std::string_view category = feature.active ?
 			                                      (feature.category.empty() ?
 														  kUncategorized :

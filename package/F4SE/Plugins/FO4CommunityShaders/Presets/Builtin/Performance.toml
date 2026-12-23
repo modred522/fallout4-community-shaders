@@ -1,0 +1,48 @@
+# Built-in Graphics Preset: Performance (High-FPS Optimized)
+# Deliberately omits [features.PostProcessing] so switching graphics tiers preserves your active Color Style.
+
+[meta]
+schema_version = 1
+name = "Performance"
+
+[features.Atmosphere]
+Volumetric = true
+VolumetricQuality = 0
+VolumetricCheckerboard = true
+VolumetricClouds = true
+CloudSteps = 32
+CloudResolution = 0
+CloudShadows = true
+
+[features.PhysicalShadows]
+QualityPreset = 0
+BilateralDenoise = true
+LocalAndFocusShadows = true
+CachedCascade2 = true
+CachedCascade2Interval = 2
+
+[features.ScreenSpaceGI]
+EnableGI = true
+ResolutionMode = 2
+NumSlices = 2
+NumSteps = 6
+EnableTemporalDenoiser = true
+EnableBlur = true
+
+[features.WaterEffects]
+DynamicWaves = true
+WaterFlow = true
+OceanDisplacement = true
+WaterFoam = true
+ShorelineWaves = true
+InteractiveRipples = true
+FluidRiverSurface = true
+FluidRiverOpticsFoam = true
+WaterSplashes = false
+
+[features.WetnessEffects]
+RainStreaks = true
+RainSplashes = true
+RainCurtains = true
+SurfaceWetness = true
+Puddles = true

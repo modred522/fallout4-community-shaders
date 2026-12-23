@@ -4,6 +4,8 @@
 #include "DynamicCubemaps.h"
 #include "LightLimitFix.h"
 #include "Log.h"
+#include "Menu/I18n.h"
+#include "Menu/Menu.h"
 #include "Menu/Section.h"
 #include "Menu/SettingsEdit.h"
 #include "RE/B/BSTimer.h"
@@ -22,6 +24,7 @@
 #include "Render/SkyReflectionCube.h"
 #include "Render/SubstrateSlots.h"
 #include "Skylighting.h"
+#include "UI/NativeWidgetsBridge.h"
 #include "Utils/CSUtil.h"
 #include "Utils/ShaderCompile.h"
 #include "World/Weather/Core.h"
@@ -1638,14 +1641,21 @@ namespace cs::features
 
 	void WetnessEffects::DrawSettings()
 	{
+		const bool devMode = cs::Menu::Get().IsDeveloperMode();
 		settings::SettingsEdit edit{ *this };
 		const auto field = edit.Bind(_live);
 		constexpr ui::Collapsible closed{};
 
-		if (const ui::Section section{ "wetness-rain-streaks", "Rain Streaks" }; section) {
-			field(&Settings::rainStreaks);
-			if (_assetsAttempted && !_assetsReady.load(std::memory_order_acquire))
-				dmui::ui::TextDisabled("Assets missing under Data\\Shaders\\FO4\\WetnessEffects\\Assets\\; stock rain remains active.");
+		if (const ui::Section section{ "wetness-quick", i18n::Tr("Rain & Wetness Core Toggles", "雨幕、潮湿与积水开关") }; section) {
+			field(&Settings::rainStreaks, { .label = i18n::Tr("3D refracted rain streaks", "开启 3D 物理雨丝") });
+			field(&Settings::rainSplashes, { .label = i18n::Tr("Ground raindrop splashes", "开启地面雨滴溅射") });
+			field(&Settings::rainCurtains, { .label = i18n::Tr("Distant rain curtains", "开启远景风吹雨幕") });
+			field(&Settings::surfaceWetness, { .label = i18n::Tr("Dynamic surface wetness", "开启建筑与地面动态潮湿") });
+			field(&Settings::puddles, { .label = i18n::Tr("Rain puddles & ripples", "开启地面动态积水与涟漪") });
+			if (_assetsAttempted && !_assetsReady.load(std::memory_order_acquire) && !ui::native::IsDrawing())
+				dmui::ui::TextDisabled("%s", i18n::Tr("Assets missing under Data\\Shaders\\FO4\\WetnessEffects\\Assets\\; stock rain remains active.", "未找到雨天贴图资产，已自动回退至原版雨效。"));
+		}
+		if (const ui::Section section{ "wetness-rain-streaks", i18n::Tr("Rain Streaks Tuning (Advanced)", "雨丝精细调优 (高级)"), closed }; section) {
 			field(&Settings::rainDensity, { .format = "%.2f" });
 			field(&Settings::rainOpacity, { .format = "%.2f" });
 			field(&Settings::rainDropSize, { .format = "%.2f" });
@@ -1653,57 +1663,58 @@ namespace cs::features
 			field(&Settings::rainBacklight, { .format = "%.2f" });
 			field(&Settings::rainGlimmer, { .format = "%.2f" });
 			field(&Settings::rainGustBreakup, { .format = "%.2f" });
-			const auto dyn = cs::weather::CurrentDynamicState();
-			dmui::ui::TextDisabled("%s", std::format("Rain intensity {:.2f}, active streaks {}, wind {:.1f} m/s", dyn.rainIntensity, _lastActiveInstances, dyn.effectiveWindSpeed).c_str());
+			if (devMode && !ui::native::IsDrawing()) {
+				const auto dyn = cs::weather::CurrentDynamicState();
+				dmui::ui::TextDisabled("%s", std::format("Rain intensity {:.2f}, active streaks {}, wind {:.1f} m/s", dyn.rainIntensity, _lastActiveInstances, dyn.effectiveWindSpeed).c_str());
+			}
 		}
-		if (const ui::Section section{ "wetness-rain-splashes", "Rain Splashes" }; section) {
-			field(&Settings::rainSplashes);
-			if (_splashAssetsAttempted && !_splashAssetsReady.load(std::memory_order_acquire))
-				dmui::ui::TextDisabled("Splash assets missing under Data\\Shaders\\FO4\\WetnessEffects\\Assets\\.");
+		if (const ui::Section section{ "wetness-rain-splashes", i18n::Tr("Rain Splashes & Curtains (Advanced)", "溅射与雨幕微调 (高级)"), closed }; section) {
 			field(&Settings::splashDensity, { .format = "%.2f" });
 			field(&Settings::splashOpacity, { .format = "%.2f" });
 			field(&Settings::splashScale, { .format = "%.2f" });
-			dmui::ui::TextDisabled("Shares Refractive Backlighting, Water Glimmer and Wind Gust Sheets from Rain Streaks.");
-		}
-		if (const ui::Section section{ "wetness-rain-curtains", "Rain Curtains" }; section) {
-			field(&Settings::rainCurtains);
-			if (_curtainAssetsAttempted && !_curtainAssetsReady.load(std::memory_order_acquire))
-				dmui::ui::TextDisabled("Curtain assets missing under Data\\Shaders\\FO4\\WetnessEffects\\Assets\\.");
 			field(&Settings::curtainDensity, { .format = "%.2f" });
 			field(&Settings::curtainOpacity, { .format = "%.2f" });
 			field(&Settings::curtainSpeed, { .format = "%.2f" });
 			field(&Settings::curtainScale, { .format = "%.2f" });
-			const auto dyn = cs::weather::CurrentDynamicState();
-			dmui::ui::TextDisabled("%s", std::format("Active curtain sheets {}, wind {:.1f} m/s", _lastActiveCurtains, dyn.effectiveWindSpeed).c_str());
 		}
-		if (const ui::Section section{ "wetness-surface-c1", "Surface Wetness" }; section) {
-			field(&Settings::surfaceWetness);
+		if (const ui::Section section{ "wetness-surface-c1", i18n::Tr("Surface Wetness & Puddles (Advanced)", "材质潮湿与积水微调 (高级)"), closed }; section) {
 			field(&Settings::wetnessStrength, { .format = "%.2f" });
 			field(&Settings::wetnessDarkening, { .format = "%.2f" });
 			field(&Settings::wetnessGlossiness, { .format = "%.2f" });
 			field(&Settings::wetnessPorosity, { .format = "%.2f" });
-			const auto dyn = cs::weather::CurrentDynamicState();
-			dmui::ui::TextDisabled("%s", std::format("Surface wetness {:.2f}, puddles {:.2f}, ripple rate {:.2f}", dyn.wetness, dyn.puddleWetness, dyn.rainRippleRate).c_str());
-		}
-		if (const ui::Section section{ "wetness-puddles-c2", "Puddles & Ripples" }; section) {
-			field(&Settings::puddles);
-			if (_puddleAssetsAttempted && !_puddleAssetsReady.load(std::memory_order_acquire))
-				dmui::ui::TextDisabled("Puddle assets missing under Data\\Shaders\\FO4\\WetnessEffects\\Assets\\.");
 			field(&Settings::puddleCoverage, { .format = "%.2f" });
 			field(&Settings::puddleScale, { .format = "%.2f" });
 			field(&Settings::puddleRainRipples, { .format = "%.2f" });
 			field(&Settings::puddleWindRipples, { .format = "%.2f" });
-		}
-		if (const ui::Section section{ "wetness-performance", "Performance", closed }; section) {
-			cs::render::profiling::KeepActive();
-			float total = 0.0f;
-			for (const auto& result : cs::render::profiling::GetProfiler().GetResults()) {
-				if (!result.valid || !result.name.starts_with("WetnessEffects::"))
-					continue;
-				total += result.gpuTimeMs;
-				dmui::ui::TextDisabled("%s", std::format("{}: {:.3f} ms", result.name.substr(16), result.gpuTimeMs).c_str());
+			if (devMode) {
+				const auto dyn = cs::weather::CurrentDynamicState();
+				const auto line = std::format("Surface wetness {:.2f}, puddles {:.2f}, ripple rate {:.2f}", dyn.wetness, dyn.puddleWetness, dyn.rainRippleRate);
+				if (ui::native::IsDrawing())
+					ui::native::DrawNote(line);
+				else
+					dmui::ui::TextDisabled("%s", line.c_str());
 			}
-			dmui::ui::TextDisabled("%s", std::format("Total: {:.3f} ms", total).c_str());
+		}
+		if (devMode) {
+			if (const ui::Section section{ "wetness-performance", i18n::Tr("Performance (Developer)", "Pass 耗时统计 (开发者)"), closed }; section) {
+				cs::render::profiling::KeepActive();
+				float total = 0.0f;
+				for (const auto& result : cs::render::profiling::GetProfiler().GetResults()) {
+					if (!result.valid || !result.name.starts_with("WetnessEffects::"))
+						continue;
+					total += result.gpuTimeMs;
+					const auto line = std::format("{}: {:.3f} ms", result.name.substr(16), result.gpuTimeMs);
+					if (ui::native::IsDrawing())
+						ui::native::DrawNote(line);
+					else
+						dmui::ui::TextDisabled("%s", line.c_str());
+				}
+				const auto sum = std::format("Total: {:.3f} ms", total);
+				if (ui::native::IsDrawing())
+					ui::native::DrawNote(sum);
+				else
+					dmui::ui::TextDisabled("%s", sum.c_str());
+			}
 		}
 	}
 

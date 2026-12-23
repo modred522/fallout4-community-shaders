@@ -17,6 +17,7 @@ namespace cs::features
 		static LightLimitFix* GetSingleton();
 		std::string_view GetName() const override { return "LightLimitFix"; }
 		std::string_view GetDisplayName() const override { return "Light Limit Fix"; }
+		std::string_view GetHostFeature() const override { return "ScreenSpaceGI"; }
 		bool SupportsEnableToggle() const override { return false; }
 		std::string GetCategory() const override { return FeatureCategories::kLighting; }
 		std::string GetFeatureSummary() const override

@@ -18,6 +18,8 @@ Texture2D<float> PostProcessLocalBlurred : register(t90);
 // The frame's bright sources (Render/BrightSources.h): per source, rgb the light that reaches the camera past the scene
 // and the clouds (FO4 units), a its disc's visible share.
 StructuredBuffer<float4> PostProcessGlareSources : register(t91);
+// Live split-screen comparison baseline 3D LUT (neutral ACES; bound only while split-screen compare is enabled).
+Texture3D<float4> PostProcessBaselineLUT : register(t119);
 
 namespace PostProcess
 {
@@ -52,6 +54,42 @@ namespace PostProcess
 			[unroll] for (int y = -1; y <= 1; ++y)
 				result += (1 << (!x + !y)) * 0.0625 * PostProcessBloom.SampleLevel(LinearSampler, a_uv + float2(x, y) * a_pixel * PPBloom.y, 0).rgb;
 		return result * PPBloom.x;
+	}
+
+	// Physical film halation: exposure-invariant red-orange emulsion back-scatter around strong highlights (> 1.10 exposed),
+	// reusing the existing Jimenez half-res bloom pyramid (zero extra render passes; 0 when PPCamera0.w == 0).
+	float3 FilmHalation(float2 a_uv, float2 a_pixel, float a_exposure)
+	{
+		[branch] if (PPCamera0.w <= 0.0 || PPBloom.z <= 0.5) return 0.0;
+		const float2 step = a_pixel * (PPBloom.y * 3.5);
+		float3 wide = PostProcessBloom.SampleLevel(LinearSampler, a_uv, 0).rgb * 0.28;
+		wide += PostProcessBloom.SampleLevel(LinearSampler, a_uv + float2(step.x, 0.0), 0).rgb * 0.18;
+		wide += PostProcessBloom.SampleLevel(LinearSampler, a_uv - float2(step.x, 0.0), 0).rgb * 0.18;
+		wide += PostProcessBloom.SampleLevel(LinearSampler, a_uv + float2(0.0, step.y), 0).rgb * 0.18;
+		wide += PostProcessBloom.SampleLevel(LinearSampler, a_uv - float2(0.0, step.y), 0).rgb * 0.18;
+		const float exposedLuma = Color::RGBToLuminance(wide) * a_exposure;
+		const float excess = max(exposedLuma - 1.45, 0.0);
+		const float response = excess / (1.0 + 0.12 * excess);
+		// Emulsion anti-halation layer transmission favors long-wavelength red/amber.
+		const float3 tint = float3(1.0, 0.24, 0.04);
+		return tint * (response * 0.24 * PPCamera0.w);
+	}
+
+	bool SplitBaselineSide(float a_screenX)
+	{
+		return PPSplit.x > 0.0 && PPSplit.w > 0.5 && a_screenX < PPSplit.x;
+	}
+
+	// Physical lens cosine-fourth optical vignetting (UE 5.6 PostProcessTonemap.usf ComputeVignetteMask).
+	float3 ApplyVignette(float3 a_color, float2 a_screenUV)
+	{
+		[branch] if (PPCamera0.y <= 0.0) return a_color;
+		const float2 centered = (a_screenUV - 0.5) * 2.0;
+		const float softness = max(PPCamera0.z, 0.15);
+		const float r2 = dot(centered, centered) * (0.25 + 0.55 * (1.0 - softness));
+		const float cos2 = rcp(1.0 + r2);
+		const float mask = lerp(1.0, cos2 * cos2, saturate(PPCamera0.y));
+		return a_color * mask;
 	}
 
 	float SceneLogLuminance(float3 a_scene)
@@ -148,16 +186,20 @@ namespace PostProcess
 	}
 
 	// Upstream Composite: scene * global exposure * local exposure + bloom * global exposure. FO4 adds the glare with
-	// the bloom.
-	float3 Expose(float3 a_scene, float2 a_uv)
+	// the bloom, plus optional exposure-invariant film halation (0 by default) on the active side of split-screen compare.
+	float3 Expose(float3 a_scene, float2 a_uv, float a_screenX = 1.0)
 	{
-		float3 bloom = PPBloom.z > 0.5 ? Bloom(a_uv, fwidth(a_uv)) : 0.0;
-		float3 scene = max(a_scene, 0.0);
-		float exposure = Exposure();
+		const float2 pixel = fwidth(a_uv);
+		const float3 bloom = PPBloom.z > 0.5 ? Bloom(a_uv, pixel) : 0.0;
+		const float3 scene = max(a_scene, 0.0);
+		const float exposure = Exposure();
 		float local = 1.0;
 		[branch] if (PPLocal0.x > 0.0)
 			local = LocalExposure(scene, a_uv, exposure, PPExposure.w > 0.5 ? PPExposure.x : 0.18);
-		return scene * exposure * local + (bloom + Glare(a_uv)) * exposure;
+		float3 halation = 0.0;
+		[branch] if (!SplitBaselineSide(a_screenX) && PPCamera0.w > 0.0)
+			halation = FilmHalation(a_uv, pixel, exposure);
+		return scene * exposure * local + (bloom + Glare(a_uv)) * exposure + halation;
 	}
 
 	// Upstream Purkinje effect (Cao et al. 2008, NIH PMC2630540; extern/community-shaders-shared Composite/composite.ps.hlsl):
@@ -239,25 +281,36 @@ namespace PostProcess
 		return saturate(log2(a_linear) / 14.0 - log2(0.18) / 14.0 + 444.0 / 1023.0);
 	}
 
-	float3 ApplyLUT(float3 a_color)
+	float3 ApplyLUT(float3 a_color, bool a_baseline = false)
 	{
 		float3 coord = LinearToLog(a_color + LogToLinear(0.0));
 		coord = coord * ((LutSize - 1.0) / LutSize) + (0.5 / LutSize);
-		float3 graded = PostProcessLUT.SampleLevel(LinearSampler, coord, 0).rgb;
+		float3 graded;
+		float3 black;
+		[branch] if (a_baseline)
+		{
+			graded = PostProcessBaselineLUT.SampleLevel(LinearSampler, coord, 0).rgb;
+			black = PostProcessBaselineLUT.Load(int4(0, 0, 0, 0)).rgb;
+		}
+		else
+		{
+			graded = PostProcessLUT.SampleLevel(LinearSampler, coord, 0).rgb;
+			black = PostProcessLUT.Load(int4(0, 0, 0, 0)).rgb;
+		}
 		// Exact linear black-point normalization (matches ACES ODT YToLinCV: (Y - Y_min) / (Y_max - Y_min));
 		// identity for curves whose zero input already maps to 0 (GT7, AgX, Reinhard).
-		float3 black = PostProcessLUT.Load(int4(0, 0, 0, 0)).rgb;
 		return saturate((graded - black) / max(1.0 - black, 1e-4));
 	}
 
 	// a_cinematic is ISHDR's (saturation, unused, contrast, brightness); the alpha follows the vanilla expression.
-	float4 Grade(float3 a_exposed, float a_adaptedLuminance, float4 a_cinematic, float4 a_tint, float4 a_fade)
+	float4 Grade(float3 a_exposed, float a_adaptedLuminance, float4 a_cinematic, float4 a_tint, float4 a_fade, float2 a_screenUV = float2(1.0, 0.5))
 	{
 		const float3 luma = float3(0.2125, 0.7154, 0.0721);
-		float3 color = ApplyLUT(max(Night(a_exposed), 0.0));
+		const bool baselineSide = SplitBaselineSide(a_screenUV.x);
+		float3 color = ApplyLUT(max(Night(a_exposed), 0.0), baselineSide);
 
 		// ENB and ReShade LUTs grade the display-encoded image; ISGamma encodes with gamma 2.2 next.
-		[branch] if (PPCreative.x > 0.0)
+		[branch] if (!baselineSide && PPCreative.x > 0.0)
 		{
 			float3 encoded = pow(saturate(color), 1.0 / 2.2);
 			float3 coord = encoded * ((PPCreative.y - 1.0) / PPCreative.y) + (0.5 / PPCreative.y);
@@ -273,6 +326,8 @@ namespace PostProcess
 		color = lerp(color, luminance * a_tint.rgb, a_tint.w * PPGame.y);
 		color = max(lerp(a_adaptedLuminance.xxx, lerp(1.0, a_cinematic.w, blend) * color, lerp(1.0, a_cinematic.z, blend)), 0.0);
 		color = lerp(color, a_fade.rgb, a_fade.w * PPGame.z);
+		if (!baselineSide)
+			color = ApplyVignette(color, a_screenUV);
 
 		float saturatedW = luminance * (1.0 - a_cinematic.x);
 		float tintedW = lerp(saturatedW, luminance * a_tint.w, a_tint.w);

@@ -994,9 +994,14 @@ namespace cs::features
 	{
 		settings::SettingsEdit edit{ *this };
 		const auto field = edit.Bind(_live);
+		const bool isNative = ui::native::IsDrawing();
 
 		if (const ui::Section section{ "skylighting-visibility", "Visibility" }; section) {
-			dmui::ui::Text("%s", "Minimum visibility values. Diffuse darkens objects. Specular removes the sky from reflections.");
+			constexpr const char* kVisNote = "Minimum visibility values. Diffuse darkens objects. Specular removes the sky from reflections.";
+			if (isNative)
+				ui::native::DrawNote(kVisNote);
+			else
+				dmui::ui::Text("%s", kVisNote);
 			field(&Settings::MinDiffuseVisibility, { .format = "%.2f" });
 			field(&Settings::MinSpecularVisibility, { .format = "%.2f" });
 		}
@@ -1005,10 +1010,15 @@ namespace cs::features
 			field(&Settings::StillCaptureInterval);
 		}
 		if (const ui::Section section{ "skylighting-rebuild", "Rebuild" }; section) {
-			if (dmui::ui::Button("Rebuild Skylighting"))
-				QueueReset(kResetRebuild);
-
-			ui::Tooltip("Changes below require rebuilding, a loading screen, or moving away from the current location to apply.");
+			constexpr const char* kRebuildTip = "Changes below require rebuilding, a loading screen, or moving away from the current location to apply.";
+			if (isNative) {
+				if (ui::native::DrawActionButton("##sky_rebuild", "Rebuild Skylighting", kRebuildTip))
+					QueueReset(kResetRebuild);
+			} else {
+				if (dmui::ui::Button("Rebuild Skylighting"))
+					QueueReset(kResetRebuild);
+				ui::Tooltip(kRebuildTip);
+			}
 
 			// Stored in radians; the slider edits degrees like upstream's SliderAngle.
 			field(&Settings::MaxZenith, { .format = "%.0f deg", .flags = dmui::ui::SliderFlags::kAlwaysClamp, .scale = kRadiansToDegrees });

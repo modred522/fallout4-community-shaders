@@ -1,6 +1,8 @@
 #include "WaterEffects.h"
 #include "Atmosphere.h"
 #include "LightLimitFix.h"
+#include "Menu/I18n.h"
+#include "Menu/Section.h"
 #include "Render/FrameBuffer.h"
 #include "Render/SharedDataLayout.h"
 #include "Render/SubstrateSlots.h"
@@ -250,16 +252,23 @@ namespace cs::features
 	{
 		settings::SettingsEdit edit{ *this };
 		const auto field = edit.Bind(_live);
-		field(&Settings::normalMipBias, { .format = "%.1f" });
-		field(&Settings::dynamicWaves);
-		field(&Settings::waterFlow);
-		field(&Settings::oceanDisplacement);
-		field(&Settings::waterFoam);
-		field(&Settings::shorelineWaves);
-		field(&Settings::interactiveRipples);
-		field(&Settings::fluidRiverSurface);
-		field(&Settings::fluidRiverOpticsFoam);
-		field(&Settings::waterSplashes);
+		constexpr ui::Collapsible closed{};
+		if (const ui::Section section{ "water-ocean-waves", i18n::Tr("Ocean, Waves & Interaction", "海洋、浪花与水体交互") }; section) {
+			field(&Settings::dynamicWaves, { .label = i18n::Tr("Dynamic waves", "动态水面波浪") });
+			field(&Settings::oceanDisplacement, { .label = i18n::Tr("3D ocean wave displacement", "3D 海洋立体起伏") });
+			field(&Settings::waterFoam, { .label = i18n::Tr("Wave & obstacle foam", "浪尖与礁石泡沫") });
+			field(&Settings::shorelineWaves, { .label = i18n::Tr("3D shoreline breaking waves", "3D 海岸碎浪") });
+			field(&Settings::interactiveRipples, { .label = i18n::Tr("Interactive wading ripples", "角色涉水交互涟漪") });
+		}
+		if (const ui::Section section{ "water-rivers-splashes", i18n::Tr("Rivers, Flow & Splashes", "河流流动与水花粒子") }; section) {
+			field(&Settings::waterFlow, { .label = i18n::Tr("Physical flowmap advection", "全图物理流向平流") });
+			field(&Settings::fluidRiverSurface, { .label = i18n::Tr("Clear river surface & rapids", "清澈溪流法线与急流") });
+			field(&Settings::fluidRiverOpticsFoam, { .label = i18n::Tr("River depth optics & foam", "河流深度光学与泡沫") });
+			field(&Settings::waterSplashes, { .label = i18n::Tr("3D GPU water splash particles", "3D 急流水花飞溅粒子") });
+		}
+		if (const ui::Section section{ "water-advanced", i18n::Tr("Advanced Surface Tuning", "高级表面参数"), closed }; section) {
+			field(&Settings::normalMipBias, { .label = i18n::Tr("Normal mip bias", "水面法线 Mip 偏移"), .format = "%.1f" });
+		}
 	}
 
 	void WaterEffects::Load()

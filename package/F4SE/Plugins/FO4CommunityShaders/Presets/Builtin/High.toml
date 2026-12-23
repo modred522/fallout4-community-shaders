@@ -1,0 +1,47 @@
+# Built-in Graphics Preset: High (Recommended Balanced Defaults)
+# Deliberately omits [features.PostProcessing] so switching graphics tiers preserves your active Color Style.
+
+[meta]
+schema_version = 1
+name = "High"
+
+[features.Atmosphere]
+Volumetric = true
+VolumetricQuality = 1
+VolumetricCheckerboard = false
+VolumetricClouds = true
+CloudSteps = 48
+CloudResolution = 0
+CloudShadows = true
+
+[features.PhysicalShadows]
+QualityPreset = 1
+BilateralDenoise = true
+LocalAndFocusShadows = true
+CachedCascade2 = false
+
+[features.ScreenSpaceGI]
+EnableGI = true
+ResolutionMode = 1
+NumSlices = 4
+NumSteps = 8
+EnableTemporalDenoiser = true
+EnableBlur = true
+
+[features.WaterEffects]
+DynamicWaves = true
+WaterFlow = true
+OceanDisplacement = true
+WaterFoam = true
+ShorelineWaves = true
+InteractiveRipples = true
+FluidRiverSurface = true
+FluidRiverOpticsFoam = true
+WaterSplashes = true
+
+[features.WetnessEffects]
+RainStreaks = true
+RainSplashes = true
+RainCurtains = true
+SurfaceWetness = true
+Puddles = true

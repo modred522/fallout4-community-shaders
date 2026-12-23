@@ -1112,8 +1112,13 @@ namespace cs::features
 			edit.Apply(ui::EditSetting({ key + "-distance", { .label = "Mean Free Path Distance", .help = "Distance that the mean free path color travels under the surface.", .format = "%.2f" } },
 				value[3], defaults[3], settings::Range{ 0.01f, 10.0f }));
 		};
-		if (_unsupported)
-			dmui::ui::Text("%s", "Unavailable: this GPU lacks typed UAV loads for the main color format.");
+		if (_unsupported) {
+			constexpr const char* kUnsup = "Unavailable: this GPU lacks typed UAV loads for the main color format.";
+			if (ui::native::IsDrawing())
+				ui::native::DrawNote(kUnsup);
+			else
+				dmui::ui::Text("%s", kUnsup);
+		}
 		constexpr ui::Collapsible closed{};
 		if (const ui::Section section{ "skin-shading", "Skin Shading" }; section) {
 			field(&Settings::skinShading, { .label = "Skin Shading", .help = "Skin terms in the light passes. Off keeps native lighting; scattering below still applies." });
@@ -1209,9 +1214,15 @@ namespace cs::features
 				field(&Settings::humanProfileFalloff, { .label = "Human Falloff" });
 			} else {
 				field(&Settings::burleySamples, { .label = "Burley Samples" });
-				dmui::ui::TextDisabled("Base Profile");
+				if (ui::native::IsDrawing())
+					ui::native::DrawNote("Base Profile");
+				else
+					dmui::ui::TextDisabled("Base Profile");
 				meanFreePath(&Settings::meanFreePathBase);
-				dmui::ui::TextDisabled("Human Profile");
+				if (ui::native::IsDrawing())
+					ui::native::DrawNote("Human Profile");
+				else
+					dmui::ui::TextDisabled("Human Profile");
 				meanFreePath(&Settings::meanFreePathHuman);
 			}
 		}

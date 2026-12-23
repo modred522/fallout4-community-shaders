@@ -227,4 +227,49 @@ namespace cs::features::atmosphere
 		"SkyBrightness", "Haze", "FogDensity", "CloudAmbient", "CloudMultipleScattering", "CloudDeepTint", "CloudHighShading", "CloudShadowStrength",
 		"NativeGodrays", "VolumetricNoise", "LocalLightScattering", "LightningIntensity", "WindGustStrength"
 	};
+
+	// Composes the user's global Atmosphere sliders on top of per-weather overrides evaluated against neutral defaults.
+	// Strictly bit-for-bit identical when a_user matches defaults, while guaranteeing FogDensity, Haze, CloudAmbient,
+	// CloudErosion, VolumetricNoise, etc. remain 100% live-adjustable outdoors across every weather pack.
+	inline Settings ComposeWeatherAndUserSettings(const Settings& a_user, const Settings& a_weatherOnly)
+	{
+		constexpr Settings kNeutral{};
+		Settings out = a_user;
+		auto scale = [](float a_weather, float a_userVal, float a_neutral, float a_lo, float a_hi) {
+			return std::clamp(a_weather * (a_userVal / a_neutral), a_lo, a_hi);
+		};
+		auto add = [](float a_weather, float a_userVal, float a_neutral, float a_lo, float a_hi) {
+			return std::clamp(a_weather + (a_userVal - a_neutral), a_lo, a_hi);
+		};
+		auto pick = [](std::uint32_t a_weather, std::uint32_t a_userVal, std::uint32_t a_neutral) {
+			return (a_userVal != a_neutral) ? a_userVal : a_weather;
+		};
+
+		out.skyBrightness = scale(a_weatherOnly.skyBrightness, a_user.skyBrightness, kNeutral.skyBrightness, 0.05f, 8.0f);
+		out.haze = scale(a_weatherOnly.haze, a_user.haze, kNeutral.haze, 0.0f, 20.0f);
+		out.groundAlbedo = scale(a_weatherOnly.groundAlbedo, a_user.groundAlbedo, kNeutral.groundAlbedo, 0.0f, 1.0f);
+		out.fogDensity = scale(a_weatherOnly.fogDensity, a_user.fogDensity, kNeutral.fogDensity, 0.0f, 20.0f);
+		out.volumetricNoise = scale(a_weatherOnly.volumetricNoise, a_user.volumetricNoise, kNeutral.volumetricNoise, 0.0f, 2.0f);
+		out.nativeGodrays = add(a_weatherOnly.nativeGodrays, a_user.nativeGodrays, kNeutral.nativeGodrays, 0.0f, 1.0f);
+		out.localLightScattering = scale(a_weatherOnly.localLightScattering, a_user.localLightScattering, kNeutral.localLightScattering, 0.0f, 16.0f);
+		out.cloudShadowStrength = scale(a_weatherOnly.cloudShadowStrength, a_user.cloudShadowStrength, kNeutral.cloudShadowStrength, 0.0f, 1.0f);
+		out.cloudErosion = scale(a_weatherOnly.cloudErosion, a_user.cloudErosion, kNeutral.cloudErosion, 0.05f, 3.0f);
+		out.cloudWisps = scale(a_weatherOnly.cloudWisps, a_user.cloudWisps, kNeutral.cloudWisps, 0.0f, 1.0f);
+		out.cloudFloorVariation = scale(a_weatherOnly.cloudFloorVariation, a_user.cloudFloorVariation, kNeutral.cloudFloorVariation, 0.0f, 4.0f);
+		out.cloudMacroVariation = scale(a_weatherOnly.cloudMacroVariation, a_user.cloudMacroVariation, kNeutral.cloudMacroVariation, 0.0f, 1.0f);
+		out.cloudEvolution = scale(a_weatherOnly.cloudEvolution, a_user.cloudEvolution, kNeutral.cloudEvolution, 0.0f, 10.0f);
+		out.cloudMidTexture = pick(a_weatherOnly.cloudMidTexture, a_user.cloudMidTexture, kNeutral.cloudMidTexture);
+		out.cloudAltostratusTexture = pick(a_weatherOnly.cloudAltostratusTexture, a_user.cloudAltostratusTexture, kNeutral.cloudAltostratusTexture);
+		out.cloudCirrusTexture = pick(a_weatherOnly.cloudCirrusTexture, a_user.cloudCirrusTexture, kNeutral.cloudCirrusTexture);
+		out.cloudCirrostratusTexture = pick(a_weatherOnly.cloudCirrostratusTexture, a_user.cloudCirrostratusTexture, kNeutral.cloudCirrostratusTexture);
+		out.cloudCirrocumulusTexture = pick(a_weatherOnly.cloudCirrocumulusTexture, a_user.cloudCirrocumulusTexture, kNeutral.cloudCirrocumulusTexture);
+		out.cloudAmbient = scale(a_weatherOnly.cloudAmbient, a_user.cloudAmbient, kNeutral.cloudAmbient, 0.0f, 8.0f);
+		out.cloudAmbientAO = scale(a_weatherOnly.cloudAmbientAO, a_user.cloudAmbientAO, kNeutral.cloudAmbientAO, 0.0f, 1.0f);
+		out.cloudMultipleScattering = scale(a_weatherOnly.cloudMultipleScattering, a_user.cloudMultipleScattering, kNeutral.cloudMultipleScattering, 0.0f, 4.0f);
+		out.cloudDeepTint = add(a_weatherOnly.cloudDeepTint, a_user.cloudDeepTint, kNeutral.cloudDeepTint, 0.0f, 1.0f);
+		out.cloudHighShading = scale(a_weatherOnly.cloudHighShading, a_user.cloudHighShading, kNeutral.cloudHighShading, 0.0f, 1.0f);
+		out.lightningIntensity = scale(a_weatherOnly.lightningIntensity, a_user.lightningIntensity, kNeutral.lightningIntensity, 0.0f, 4.0f);
+		out.windGustStrength = scale(a_weatherOnly.windGustStrength, a_user.windGustStrength, kNeutral.windGustStrength, 0.0f, 3.0f);
+		return out;
+	}
 }

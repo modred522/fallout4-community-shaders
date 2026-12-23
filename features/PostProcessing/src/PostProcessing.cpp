@@ -5,6 +5,8 @@
 #include "HDRDisplay.h"
 #include "Log.h"
 #include "LogThrottle.h"
+#include "Menu/I18n.h"
+#include "Menu/Menu.h"
 #include "Menu/Section.h"
 #include "Menu/SettingsEdit.h"
 #include "Render/BrightSources.h"
@@ -19,6 +21,7 @@
 #include "Render/ShaderInjection.h"
 #include "Render/SharedData.h"
 #include "Render/SubstrateSlots.h"
+#include "UI/NativeWidgetsBridge.h"
 #include "Utils/CSUtil.h"
 #include "World/Sky.h"
 #include "World/Weather/Core.h"
@@ -332,6 +335,20 @@ namespace cs::features
 		return _histogramCS && _averageCS && _bloomPrefilterCS && _bloomDownsampleCS && _bloomUpsampleCS && EnsureLutShader(_settings.tonemapper);
 	}
 
+	bool PostProcessing::ReloadShaders(std::string& a_error)
+	{
+		_lutTonemapper = ~0u;
+		_lutFailedTonemapper = ~0u;
+		_lutValid = false;
+		_baselineLutCS = nullptr;
+		_baselineLutValid = false;
+		if (!CompileShaders()) {
+			a_error = "Post Processing shader reload failed";
+			return false;
+		}
+		return true;
+	}
+
 	// One LUT generator per tone mapper (TONEMAP_FUNC); a switch compiles the new one once.
 	bool PostProcessing::EnsureLutShader(std::uint32_t a_tonemapper)
 	{
@@ -405,12 +422,27 @@ namespace cs::features
 		const auto moment = cs::weather::Current();
 		const bool interior = moment.interior;
 		const float day = interior ? 1.0f : DayWeight(moment, _settings.dayFromClimate);
-		const auto evaluated = pp::ApplyWeatherGradingNight(_settings, cs::weather::Evaluate(_weather, _settings), day, interior);
+		// Evaluate per-weather grading against neutral defaults, then compose user's global sliders on top so
+		// per-weather TOML packs never clobber user adjustments (e.g. Saturation, Contrast, Temperature) outdoors.
+		pp::Settings weatherBase{};
+		weatherBase.weatherGradingNight = _settings.weatherGradingNight;
+		const auto weatherOnly = pp::ApplyWeatherGradingNight(
+			weatherBase, cs::weather::Evaluate(_weather, weatherBase), day, interior);
+		const auto evaluated = pp::ComposeWeatherAndUserSettings(_settings, weatherOnly);
 		const float sceneIrradiance = interior ? 0.0f : Atmosphere::GetSingleton()->GetPhysicalGroundIrradiance();
 		_frame = pp::Resolve(evaluated, { .interior = interior, .day = day, .sceneIrradiance = sceneIrradiance });
 		// Preserve per-weather BloomIntensity overrides over built-in Look presets (Normalize already sets _settings.bloomIntensity
 		// to the look's bloom when no weather overrides it).
 		_frame.values.bloomIntensity = evaluated.bloomIntensity;
+		// Apply selected Color Style preset (0.000 ms runtime: baked into the 64^3 LUT; strictly identity for "natural_aces").
+		if (!_settings.colorStyle.empty() && _settings.colorStyle != pp::kDefaultStyleId) {
+			const auto styles = GetColorStyles();
+			if (const auto* style = pp::FindColorStyle(styles, _settings.colorStyle)) {
+				const float nightFactor = interior ? 1.0f : std::lerp(std::clamp(_settings.styleNight, 0.0f, 1.0f), 1.0f, std::clamp(day, 0.0f, 1.0f));
+				const float styleWeight = std::clamp(_settings.styleStrength, 0.0f, 1.0f) * nightFactor;
+				pp::ApplyColorStyle(_frame.values, _frame.creativeLutStrength, *style, styleWeight, _settings.look == 0);
+			}
+		}
 		const auto& values = _frame.values;
 		// The first frame after a load meters afresh, and so does auto exposure switched back on; loading screens and the
 		// main menu are not metered (only a pending reset, so the first frame ever has a level).
@@ -429,8 +461,11 @@ namespace cs::features
 				const UINT zero[4]{};
 				context->ClearUnorderedAccessViewUint(_histogram->UAV(), zero);
 			}
-			if (!hdrActive)
+			if (!hdrActive) {
 				UpdateLut(context);
+				if (values.splitCompare)
+					EnsureBaselineLut(context);
+			}
 			if (values.autoExposure && (!frameState.mainOrLoading || _resetAdaptation))
 				Meter(context, scene, activeW, activeH);
 			_localProduced = false;
@@ -460,6 +495,11 @@ namespace cs::features
 		const float darkest = std::exp2(_frame.darkestEV);
 		const float brightest = std::exp2(_frame.brightestEV);
 		const auto& tint = _frame.nightTintColor;
+		const auto outputRes = cs::render::GetRenderResolution().output;
+		const float invOutW = 1.0f / static_cast<float>((std::max)(outputRes.width, 1u));
+		const float invOutH = 1.0f / static_cast<float>((std::max)(outputRes.height, 1u));
+		const bool splitActive = !hdrActive && values.splitCompare && _baselineLutValid;
+		_grainPhase = std::fmod(_grainPhase + 1.0f, 1024.0f);
 		_tonemapData = {
 			.exposure = { values.autoExposure ? kExposureTarget * compensation : compensation, darkest, brightest, values.autoExposure ? 1.0f : 0.0f },
 			.bloom = { values.bloomIntensity, values.bloomRadius, values.bloom ? 1.0f : 0.0f, kProducedMarker },
@@ -470,7 +510,10 @@ namespace cs::features
 			.local0 = { _localProduced ? values.localStrength : 0.0f, values.localHighlightContrast, values.localShadowContrast, values.localDetail },
 			.local1 = { values.localBaseBlend, values.localMiddleGreyBias, values.localHighlightThreshold, values.localShadowThreshold },
 			.local2 = { values.localKnee, (std::max)(values.localHaloLimit, 0.25f), kLocalLogMin, kLocalLogMax },
-			.local3 = { static_cast<float>(activeW), static_cast<float>(activeH), _localFusionActive ? 1.0f : 0.0f, 0.0f }
+			.local3 = { static_cast<float>(activeW), static_cast<float>(activeH), _localFusionActive ? 1.0f : 0.0f, 0.0f },
+			.camera0 = { values.sharpening, values.vignetteIntensity, values.vignetteSoftness, values.filmHalation },
+			.camera1 = { values.filmGrain, values.filmGrainSize, values.chromaticAberration, _grainPhase },
+			.split = { splitActive ? std::clamp(values.splitComparePosition, 0.05f, 0.95f) : 0.0f, invOutW, invOutH, splitActive ? 1.0f : 0.0f }
 		};
 		StoreGlare(_tonemapData);
 		_producedFrame.store(cs::engine::GetFrameCount(), std::memory_order_release);
@@ -574,12 +617,19 @@ namespace cs::features
 		const float scaleY = static_cast<float>(a_activeHeight) * invSrcH;
 		const float maxU = (std::max)(static_cast<float>(a_activeWidth) - 0.5f, 0.0f) * invSrcW;
 		const float maxV = (std::max)(static_cast<float>(a_activeHeight) - 0.5f, 0.0f) * invSrcH;
+		const auto& values = _frame.values;
+		const float compensation = std::exp2(_frame.compensationEV);
+		const float darkest = std::exp2(_frame.darkestEV);
+		const float brightest = std::exp2(_frame.brightestEV);
+		const bool applyLocalFusion = _localProduced && _localFusionActive && _fusionBlend && _fusionBlendSRVs[0] && values.localStrength > 0.0f;
 		BloomCB data{
-			.threshold = std::exp2(_frame.values.bloomThreshold),
-			.upsampleRadius = _frame.values.bloomRadius,
+			.threshold = std::exp2(values.bloomThreshold),
+			.upsampleRadius = values.bloomRadius,
 			.upsampleMult = 1.0f,
 			.currentMipMult = 1.0f,
-			.sourceUvScale = { scaleX, scaleY, maxU, maxV }
+			.sourceUvScale = { scaleX, scaleY, maxU, maxV },
+			.exposure = { values.autoExposure ? kExposureTarget * compensation : compensation, darkest, brightest, values.autoExposure ? 1.0f : 0.0f },
+			.localParams = { applyLocalFusion ? values.localStrength : 0.0f, _frame.nightExposureCurveEV, 0.0f, 0.0f }
 		};
 		_bloomCB->Update(data);
 		ID3D11Buffer* buffer = _bloomCB->CB();
@@ -588,20 +638,25 @@ namespace cs::features
 		a_context->CSSetSamplers(0, 1, &sampler);
 		const UINT width = _bloom->desc.Width, height = _bloom->desc.Height;
 
-		auto pass = [&](ID3D11ComputeShader* a_shader, ID3D11ShaderResourceView* a_color, ID3D11ShaderResourceView* a_bloomIn, UINT a_target) {
+		auto pass = [&](ID3D11ComputeShader* a_shader, ID3D11ShaderResourceView* a_color, ID3D11ShaderResourceView* a_bloomIn, UINT a_target, bool a_bindFusion = false) {
 			ID3D11UnorderedAccessView* uav = _bloomMipUAVs[a_target].get();
 			a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-			ID3D11ShaderResourceView* srvs[2]{ a_color, a_bloomIn };
-			a_context->CSSetShaderResources(0, 2, srvs);
+			ID3D11ShaderResourceView* srvs[4]{
+				a_color,
+				a_bloomIn,
+				a_bindFusion && _adaptation ? _adaptation->SRV() : nullptr,
+				a_bindFusion ? _fusionBlendSRVs[0].get() : nullptr
+			};
+			a_context->CSSetShaderResources(0, 4, srvs);
 			a_context->CSSetShader(a_shader, nullptr, 0);
 			a_context->Dispatch(Groups((std::max)(width >> a_target, 1u), 8), Groups((std::max)(height >> a_target, 1u), 8), 1);
-			ID3D11ShaderResourceView* none[2]{};
-			a_context->CSSetShaderResources(0, 2, none);
+			ID3D11ShaderResourceView* none[4]{};
+			a_context->CSSetShaderResources(0, 4, none);
 		};
 
 		{
 			cs::render::annotation::ScopedEvent event("PostProcessing::BloomPrefilter");
-			pass(_bloomPrefilterCS.get(), a_scene, nullptr, 0);
+			pass(_bloomPrefilterCS.get(), a_scene, nullptr, 0, applyLocalFusion);
 		}
 		{
 			cs::render::annotation::ScopedEvent event("PostProcessing::BloomDownsample");
@@ -774,7 +829,8 @@ namespace cs::features
 		const float darkest = std::exp2(_frame.darkestEV);
 		const float brightest = std::exp2(_frame.brightestEV);
 		// Map the existing contrast sliders monotonically (1.0 = identity, lower = stronger highlight compression / shadow lift).
-		const float hiScale = std::exp2(-3.0f * (1.0f - std::clamp(values.localHighlightContrast, 0.0f, 1.0f)));
+		// Symmetric 4-stop span on both highlights (-4..0 EV) and shadows (0..+4 EV) gives night lamps full recovery headroom.
+		const float hiScale = std::exp2(-4.0f * (1.0f - std::clamp(values.localHighlightContrast, 0.0f, 1.0f)));
 		const float loScale = std::exp2(4.0f * (1.0f - std::clamp(values.localShadowContrast, 0.0f, 1.0f)));
 		const float targetLinear = kExposureTarget * std::exp2(values.localMiddleGreyBias);
 		const float targetTonemapped = std::sqrt((std::max)(targetLinear, 0.0f) / (1.0f + (std::max)(targetLinear, 0.0f)));
@@ -854,28 +910,35 @@ namespace cs::features
 		a_context->CSSetSamplers(0, 1, &sampler);
 	}
 
-	PostProcessing::ColorCB PostProcessing::BuildColorConstants() const
+	PostProcessing::ColorCB PostProcessing::BuildColorConstants(const Settings& a_values, std::uint32_t a_tonemapper)
 	{
-		const auto& tonemapper = pp::kTonemappers[_lutTonemapper];
+		const auto curve = (std::min)(a_tonemapper, static_cast<std::uint32_t>(pp::kTonemappers.size() - 1));
+		const auto& tonemapper = pp::kTonemappers[curve];
 		ColorCB data{};
 		data.asccdl[0] = { 1.0f, 1.0f, 1.0f, 0.0f };
 		data.asccdl[1] = { 1.0f, 1.0f, 1.0f, 0.0f };
-		data.liftgammagain[2] = { 1.0f, 1.0f, 1.0f, 1.0f };
+		// colorgrading.hlsl passes liftgammagain[k].gbar -> (r, g, b, luma), so C++ packs (luma, r, g, b).
+		data.liftgammagain[0] = { 0.0f, a_values.sdrLift[0], a_values.sdrLift[1], a_values.sdrLift[2] };
+		data.liftgammagain[1] = { 0.0f, a_values.sdrGamma[0], a_values.sdrGamma[1], a_values.sdrGamma[2] };
+		data.liftgammagain[2] = { 1.0f, a_values.sdrGain[0], a_values.sdrGain[1], a_values.sdrGain[2] };
 		data.inOutGamma = { 1.0f, 1.0f, 1.0f, 1.0f };
-		// The look is folded in: it may flatten the grading (ENB-style) and fix the curve's parameters.
-		const auto& values = _frame.values;
-		const float saturation = values.saturation;
-		const float contrast = values.contrast;
-		const auto params = pp::CurveParameters(values, _lutTonemapper);
-		data.oklchSaturation = { saturation, values.vibrance, 0.0f, 0.0f };
-		for (auto& mixer : data.oklchColorMixer)
-			mixer = { 0.0f, 1.0f, 0.0f, 0.0f };
-		data.contrast = { contrast, contrast, contrast, 0.0f };
+		const auto params = pp::CurveParameters(a_values, curve);
+		data.oklchSaturation = { a_values.saturation, a_values.vibrance, a_values.hueShift, 0.0f };
+		const std::array<settings::Float3, 7> bands{
+			a_values.oklchRed, a_values.oklchOrange, a_values.oklchYellow,
+			a_values.oklchGreen, a_values.oklchCyan, a_values.oklchBlue, a_values.oklchMagenta
+		};
+		for (std::size_t i = 0; i < 7; ++i)
+			data.oklchColorMixer[i] = { bands[i][0], bands[i][1], bands[i][2], 0.0f };
+		data.contrast = { a_values.contrast, a_values.contrast, a_values.contrast, 0.0f };
 		data.pivot = { pp::kContrastPivot, pp::kContrastPivot, pp::kContrastPivot, 0.0f };
-		data.exposureTemperatureTint = { std::exp2(values.gradingExposure), values.temperature, values.tint, 0.0f };
-		data.shadows = { values.shadowsGain[0], values.shadowsGain[1], values.shadowsGain[2], 0.0f };
-		data.midtones = { values.midtonesGain[0], values.midtonesGain[1], values.midtonesGain[2], 0.0f };
-		data.highlights = { values.highlightsGain[0], values.highlightsGain[1], values.highlightsGain[2], 0.0f };
+		data.exposureTemperatureTint = { std::exp2(a_values.gradingExposure), a_values.temperature, a_values.tint, 0.0f };
+		data.shadows = { a_values.shadowsGain[0], a_values.shadowsGain[1], a_values.shadowsGain[2], 0.0f };
+		data.midtones = { a_values.midtonesGain[0], a_values.midtonesGain[1], a_values.midtonesGain[2], 0.0f };
+		data.highlights = { a_values.highlightsGain[0], a_values.highlightsGain[1], a_values.highlightsGain[2], 0.0f };
+		data.shadowsOffset = { a_values.shadowsOffset[0], a_values.shadowsOffset[1], a_values.shadowsOffset[2], 0.0f };
+		data.midtonesOffset = { a_values.midtonesOffset[0], a_values.midtonesOffset[1], a_values.midtonesOffset[2], 0.0f };
+		data.highlightsOffset = { a_values.highlightsOffset[0], a_values.highlightsOffset[1], a_values.highlightsOffset[2], 0.0f };
 		data.shadowsHighlightsRange = { 0.0f, 0.3f, 0.55f, 1.0f };
 		data.tonemapParams[0] = { params[0], params[1], params[2], params[3] };
 		data.tonemapParams[1] = { params[4], params[5], params[6], params[7] };
@@ -899,7 +962,7 @@ namespace cs::features
 	// Upstream CSLUTGen, regenerated only when its constants or generator change.
 	void PostProcessing::UpdateLut(ID3D11DeviceContext* a_context)
 	{
-		const ColorCB data = BuildColorConstants();
+		const ColorCB data = BuildColorConstants(_frame.values, _lutTonemapper);
 		if (_lutValid && std::memcmp(&data, _lutKey.data(), sizeof(ColorCB)) == 0)
 			return;
 		cs::render::annotation::ScopedEvent event("PostProcessing::Lut");
@@ -914,6 +977,56 @@ namespace cs::features
 		a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 		std::memcpy(_lutKey.data(), &data, sizeof(ColorCB));
 		_lutValid = true;
+	}
+
+	// Lazy-allocated neutral ACES baseline LUT for live split-screen Before/After comparison.
+	void PostProcessing::EnsureBaselineLut(ID3D11DeviceContext* a_context)
+	{
+		if (!_baselineLut) {
+			auto* device = cs::engine::GetDevice();
+			if (!device)
+				return;
+			const D3D11_TEXTURE3D_DESC lut{
+				.Width = kLutSize,
+				.Height = kLutSize,
+				.Depth = kLutSize,
+				.MipLevels = 1,
+				.Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+				.Usage = D3D11_USAGE_DEFAULT,
+				.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
+				.CPUAccessFlags = 0,
+				.MiscFlags = 0
+			};
+			_baselineLut = std::make_unique<buffer::Texture3D>(device, lut, true);
+			_baselineLut->SetName("PostProcessing/BaselineGradingLUT");
+			_baselineLutValid = false;
+		}
+		constexpr std::uint32_t kAcesTonemapper = 2;  // ACES in kTonemappers
+		if (!_baselineLutCS) {
+			const auto& tm = pp::kTonemappers[kAcesTonemapper];
+			const std::string fn(tm.function);
+			_baselineLutCS = Compile("PostProcessing/BaselineLUT.ACESTonemap.CS", kGradingPath, "CSLUTGen", { { "TONEMAP_FUNC", fn.c_str() } });
+			if (!_baselineLutCS)
+				return;
+		}
+		// Pure neutral ACES baseline LUT (cached once; style exposure offsets stay inside the active LUT).
+		Settings neutral{};
+		neutral.tonemapper = kAcesTonemapper;
+		const ColorCB data = BuildColorConstants(neutral, kAcesTonemapper);
+		if (_baselineLutValid && std::memcmp(&data, _baselineLutKey.data(), sizeof(ColorCB)) == 0)
+			return;
+		cs::render::annotation::ScopedEvent event("PostProcessing::BaselineLut");
+		_colorCB->Update(data);
+		ID3D11Buffer* buffer = _colorCB->CB();
+		a_context->CSSetConstantBuffers(1, 1, &buffer);
+		ID3D11UnorderedAccessView* uav = _baselineLut->uav.get();
+		a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+		a_context->CSSetShader(_baselineLutCS.get(), nullptr, 0);
+		a_context->Dispatch(kLutSize / 8, kLutSize / 8, kLutSize / 8);
+		uav = nullptr;
+		a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+		std::memcpy(_baselineLutKey.data(), &data, sizeof(ColorCB));
+		_baselineLutValid = true;
 	}
 
 	void PostProcessing::BindTonemap(ID3D11DeviceContext* a_context)
@@ -939,6 +1052,186 @@ namespace cs::features
 		// The tonemap's glare reads it only while its row is set, which it is on the frames that publish it.
 		ID3D11ShaderResourceView* glare = produced ? _glareSources : nullptr;
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kPostProcessGlareSlot.first, 1, &glare);
+		ID3D11ShaderResourceView* baseline = (produced && _frame.values.splitCompare && _baselineLutValid && _baselineLut) ? _baselineLut->srv.get() : nullptr;
+		cs::engine::BindInjectionShaderResources(a_context, cs::render::kPostProcessSplitBaselineSlot.first, 1, &baseline);
+	}
+
+	std::optional<PostProcessing::SplitScreenInfo> PostProcessing::SplitScreenState() const
+	{
+		if (!CanRun() || !_settings.splitCompare || HDRDisplay::GetSingleton()->IsHdrActive())
+			return std::nullopt;
+		const bool zh = i18n::IsChinese();
+		return SplitScreenInfo{
+			.position = std::clamp(_settings.splitComparePosition, 0.05f, 0.95f),
+			.leftLabel = zh ? "默认 ACES" : "Default ACES",
+			.rightLabel = ActiveStyleDisplayName(zh)
+		};
+	}
+
+	void PostProcessing::SetSplitCompareEnabled(bool a_enabled)
+	{
+		toml::table patch;
+		patch.insert("SplitCompare", a_enabled);
+		std::string err;
+		(void)FeatureManager::Get().CommitLiveSettings(*this, patch, settings::Scope::kImmediate, settings::Persist::kNo, "PostProcessing::SplitCompare", err);
+	}
+
+	void PostProcessing::SetSplitComparePosition(float a_pos)
+	{
+		toml::table patch;
+		patch.insert("SplitComparePosition", static_cast<double>(std::clamp(a_pos, 0.05f, 0.95f)));
+		std::string err;
+		(void)FeatureManager::Get().CommitLiveSettings(*this, patch, settings::Scope::kImmediate, settings::Persist::kNo, "PostProcessing::SplitComparePosition", err);
+	}
+
+	std::vector<post_processing::ColorStylePreset> PostProcessing::GetColorStyles()
+	{
+		std::scoped_lock lock(_catalogMutex);
+		if (!_styleCatalogLoaded) {
+			_styleCatalog = pp::BuildColorStyleCatalog();
+			_styleCatalogLoaded = true;
+		}
+		return _styleCatalog;
+	}
+
+	void PostProcessing::RefreshColorStyles()
+	{
+		std::scoped_lock lock(_catalogMutex);
+		_styleCatalog = pp::BuildColorStyleCatalog();
+		_styleCatalogLoaded = true;
+	}
+
+	std::vector<std::string> PostProcessing::GetAvailableCreativeLuts()
+	{
+		std::scoped_lock lock(_catalogMutex);
+		if (!_lutFilesLoaded) {
+			_lutFiles.clear();
+			std::error_code ec;
+			if (std::filesystem::is_directory(kLutFolder, ec)) {
+				for (const auto& entry : std::filesystem::directory_iterator(kLutFolder, ec)) {
+					if (!entry.is_regular_file(ec))
+						continue;
+					auto ext = entry.path().extension().string();
+					std::ranges::transform(ext, ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+					if (ext == ".cube" || ext == ".png" || ext == ".dds" || ext == ".tga")
+						_lutFiles.push_back(entry.path().filename().string());
+				}
+				std::ranges::sort(_lutFiles);
+			}
+			_lutFilesLoaded = true;
+		}
+		return _lutFiles;
+	}
+
+	void PostProcessing::RefreshCreativeLuts()
+	{
+		{
+			std::scoped_lock lock(_catalogMutex);
+			_lutFilesLoaded = false;
+		}
+		(void)GetAvailableCreativeLuts();
+		RefreshColorStyles();
+	}
+
+	std::string PostProcessing::ActiveStyleDisplayName(bool a_chinese) const
+	{
+		std::scoped_lock lock(_catalogMutex);
+		const auto& catalog = _styleCatalogLoaded ? _styleCatalog : pp::BuiltinColorStyles();
+		if (const auto* s = pp::FindColorStyle(catalog, _settings.colorStyle))
+			return a_chinese ? s->nameZh : s->nameEn;
+		return a_chinese ? "自然写实 (默认 ACES)" : "Natural ACES (Default)";
+	}
+
+	bool PostProcessing::ApplyColorStyleId(const std::string& a_styleId)
+	{
+		toml::table patch;
+		patch.insert("ColorStyle", a_styleId);
+		std::string err;
+		return FeatureManager::Get().CommitLiveSettings(*this, patch, settings::Scope::kAll, settings::Persist::kNow, "PostProcessing::ApplyColorStyle", err);
+	}
+
+	bool PostProcessing::SaveCurrentAsCustomStyle(const std::string& a_name, std::string& a_error)
+	{
+		std::string sanitized;
+		sanitized.reserve(a_name.size());
+		for (unsigned char c : a_name) {
+			if (std::isalnum(c))
+				sanitized.push_back(static_cast<char>(std::tolower(c)));
+			else if (c == ' ' || c == '-' || c == '_')
+				sanitized.push_back('_');
+		}
+		while (!sanitized.empty() && sanitized.front() == '_')
+			sanitized.erase(sanitized.begin());
+		while (!sanitized.empty() && sanitized.back() == '_')
+			sanitized.pop_back();
+		if (sanitized.empty()) {
+			a_error = "Please enter an ASCII/alphanumeric style name.";
+			return false;
+		}
+		for (const auto& b : pp::BuiltinColorStyles()) {
+			if (b.id == sanitized) {
+				sanitized += "_custom";
+				break;
+			}
+		}
+		// Bake effective resolved grading deltas into a portable user style TOML.
+		const auto& v = _frame.values;
+		pp::ColorStylePreset custom{
+			.id = sanitized,
+			.nameEn = a_name,
+			.nameZh = a_name,
+			.tagEn = "Custom",
+			.tagZh = "自定义",
+			.descEn = "Custom style saved from current Post Processing grading.",
+			.descZh = "从当前后期调色保存的自定义风格。",
+			.previewFile = sanitized + ".png",
+			.isBuiltin = false,
+			.isLutBacked = !v.creativeLut.empty(),
+			.preferredTonemapper = static_cast<std::int32_t>(v.tonemapper),
+			.exposureOffsetEV = 0.0f,
+			.temperatureDelta = v.temperature - 65.0f,
+			.tintDelta = v.tint,
+			.contrastMult = v.contrast,
+			.saturationMult = v.saturation,
+			.vibranceMult = v.vibrance,
+			.hueShift = v.hueShift,
+			.shadowsGain = v.shadowsGain,
+			.midtonesGain = v.midtonesGain,
+			.highlightsGain = v.highlightsGain,
+			.shadowsOffset = v.shadowsOffset,
+			.midtonesOffset = v.midtonesOffset,
+			.highlightsOffset = v.highlightsOffset,
+			.sdrLift = v.sdrLift,
+			.sdrGamma = v.sdrGamma,
+			.sdrGain = v.sdrGain,
+			.oklchMixer = { v.oklchRed, v.oklchOrange, v.oklchYellow, v.oklchGreen, v.oklchCyan, v.oklchBlue, v.oklchMagenta },
+			.creativeLutFile = v.creativeLut,
+			.creativeLutStrength = v.creativeLut.empty() ? 0.0f : _frame.creativeLutStrength
+		};
+		if (!pp::SaveUserStyleFile(pp::kStylesFolder, custom, a_error))
+			return false;
+		RefreshColorStyles();
+		return true;
+	}
+
+	bool PostProcessing::DeleteCustomStyle(const std::string& a_id, std::string& a_error)
+	{
+		for (const auto& b : pp::BuiltinColorStyles()) {
+			if (b.id == a_id) {
+				a_error = "Built-in styles cannot be deleted.";
+				return false;
+			}
+		}
+		std::error_code ec;
+		const auto path = std::filesystem::path(pp::kStylesFolder) / (a_id + ".toml");
+		if (!std::filesystem::remove(path, ec) || ec) {
+			a_error = ec ? ec.message() : "Style file not found.";
+			return false;
+		}
+		if (_settings.colorStyle == a_id)
+			(void)ApplyColorStyleId(std::string(pp::kDefaultStyleId));
+		RefreshColorStyles();
+		return true;
 	}
 
 	void PostProcessing::EnsureCreativeLut()
@@ -982,68 +1275,177 @@ namespace cs::features
 
 	void PostProcessing::DrawSettings()
 	{
+		const bool zh = i18n::IsChinese();
+		const bool isNative = ui::native::IsDrawing();
+		auto scopedDisabled = [isNative](bool a_disabled) {
+			struct Guard
+			{
+				bool nativeMode{};
+				bool active{};
+				std::optional<dmui::DisabledScope> dmuiGuard;
+				std::optional<ui::native::DisabledScope> nativeGuard;
+				Guard(bool a_native, bool a_dis) : nativeMode(a_native), active(a_dis)
+				{
+					if (nativeMode)
+						nativeGuard.emplace(active);
+					else if (active)
+						dmuiGuard.emplace(true);
+				}
+			};
+			return Guard(isNative, a_disabled);
+		};
 		settings::SettingsEdit edit{ *this };
 		const auto field = edit.Bind(_live);
-		if (_failed)
-			dmui::ui::TextDisabled("Shaders or resources failed; the vanilla tonemap is in use.");
-		else if (_lutFailedTonemapper == (std::min)(_settings.tonemapper, static_cast<std::uint32_t>(pp::kTonemappers.size() - 1)))
-			dmui::ui::TextDisabled("%s", std::format("The {} curve did not compile; the vanilla tonemap is in use. Choose another curve.",
-											 pp::kTonemappers[_lutFailedTonemapper].name)
-											 .c_str());
-		const bool hdrActive = HDRDisplay::GetSingleton()->IsHdrActive();
-		constexpr ui::Collapsible closed{};
-		if (hdrActive)
-			dmui::ui::TextDisabled("HDR Display is active: exposure, local exposure, bloom and glare apply; SDR tone mapping, grading and creative LUT are bypassed.");
-		const bool custom = _settings.look >= pp::kLooks.size();
-		if (const ui::Section section{ "post-processing-look", "Look" }; section) {
-			static const auto looks = [] {
-				std::array<dmui::ChoiceOption<std::uint32_t>, pp::kLooks.size() + 1> options;
-				for (std::uint32_t i = 0; i < pp::kLooks.size(); ++i)
-					options[i] = { i, std::string(pp::kLooks[i].name) + (i == 0 ? " (default)" : ""), std::string(pp::kLooks[i].name) };
-				options[pp::kLooks.size()] = { pp::kCustomLook, "Custom", "custom" };
-				return options;
-			}();
-			// Custom starts from the look's effective values, so switching to it keeps the image.
-			if (const auto before = field.Values().look; field.Choice(&Settings::look, looks) && before < pp::kLooks.size() && field.Values().look == pp::kCustomLook) {
-				auto previous = field.Values();
-				previous.look = before;
-				field.Values() = pp::EnterCustom(previous);
-			}
-			if (!custom)
-				dmui::ui::TextDisabled("%s", std::format("{} curve, base {:+.1f} EV, bloom {:.3f}. Choose Custom to change the curve and bloom.",
-												 pp::kTonemappers[_settings.tonemapper].name, pp::LookExposure(pp::kLooks[_settings.look]), _settings.bloomIntensity)
+		if (!isNative) {
+			if (_failed)
+				dmui::ui::TextDisabled("%s", i18n::Tr("Shaders or resources failed; the vanilla tonemap is in use.", "着色器或资源初始化失败，已回退至原版色调映射。"));
+			else if (_lutFailedTonemapper == (std::min)(_settings.tonemapper, static_cast<std::uint32_t>(pp::kTonemappers.size() - 1)))
+				dmui::ui::TextDisabled("%s", std::format("The {} curve did not compile; the vanilla tonemap is in use. Choose another curve.",
+												 pp::kTonemappers[_lutFailedTonemapper].name)
 												 .c_str());
 		}
-		if (const ui::Section section{ "post-processing-exposure", "Exposure" }; section) {
-			field(&Settings::autoExposure);
-			field(&Settings::exposureCompensation, { .format = "%.2f EV" });
-			field(&Settings::adaptationMin, { .format = "%.1f" });
-			field(&Settings::adaptationMax, { .format = "%.1f" });
-			field(&Settings::adaptSpeed, { .format = "%.2f" });
+		const bool hdrActive = HDRDisplay::GetSingleton()->IsHdrActive();
+		constexpr ui::Collapsible closed{};
+		if (hdrActive && !isNative)
+			dmui::ui::TextDisabled("%s", i18n::Tr(
+											 "HDR Display is active: exposure, local exposure, bloom and glare apply; SDR tone mapping, grading and creative LUT are bypassed.",
+											 "HDR 显示已启用：曝光、局部曝光、泛光与眩光生效；SDR 色调映射、调色与 Creative LUT 自动旁路。"));
+		const bool custom = _settings.look >= pp::kLooks.size();
+		if (const ui::Section section{ "post-processing-style", i18n::Tr("Color Style & Live Compare", "调色风格与实时分屏对比") }; section) {
+			const auto hdrDisabled = scopedDisabled(hdrActive);
+			const auto styles = GetColorStyles();
+			if (isNative) {
+				std::vector<std::string> names;
+				std::vector<const char*> ptrs;
+				names.reserve(styles.size());
+				ptrs.reserve(styles.size());
+				int selectedIdx = 0;
+				for (std::size_t i = 0; i < styles.size(); ++i) {
+					names.push_back(zh ? styles[i].nameZh : styles[i].nameEn);
+					if (styles[i].id == field.Values().colorStyle)
+						selectedIdx = static_cast<int>(i);
+				}
+				for (const auto& n : names)
+					ptrs.push_back(n.c_str());
+				const auto st = ui::native::DrawChoiceField(
+					"##nc_ColorStyle", i18n::Tr("Color Style", "调色风格"), "",
+					ptrs, selectedIdx, field.Values().colorStyle != "natural_aces", true);
+				if (st.resetPressed) {
+					field.Values().colorStyle = "natural_aces";
+					edit.Apply({ true, true });
+				} else if (st.changed && selectedIdx >= 0 && static_cast<std::size_t>(selectedIdx) < styles.size()) {
+					field.Values().colorStyle = styles[static_cast<std::size_t>(selectedIdx)].id;
+					edit.Apply({ true, true });
+				}
+			} else {
+				const auto* activeStyle = pp::FindColorStyle(styles, field.Values().colorStyle);
+				const std::string previewLabel = activeStyle ? (zh ? activeStyle->nameZh : activeStyle->nameEn) :
+				                                               std::string(zh ? "自然写实 (默认 ACES)" : "Natural ACES (Default)");
+				if (dmui::ui::BeginCombo(i18n::Tr("Color style", "调色风格"), previewLabel.c_str())) {
+					for (const auto& s : styles) {
+						const bool selected = (field.Values().colorStyle == s.id);
+						const std::string item = std::format("{}  [{}]##style-{}",
+							zh ? s.nameZh : s.nameEn,
+							zh ? s.tagZh : s.tagEn,
+							s.id);
+						if (dmui::ui::Selectable(item.c_str(), selected)) {
+							field.Values().colorStyle = s.id;
+							edit.Apply({ true, true });
+						}
+						if (selected)
+							dmui::ui::SetItemDefaultFocus();
+					}
+					dmui::ui::EndCombo();
+				}
+				if (activeStyle) {
+					const auto& desc = zh ? activeStyle->descZh : activeStyle->descEn;
+					if (!desc.empty())
+						dmui::ui::TextWrapped("%s", desc.c_str());
+				}
+			}
+			field(&Settings::styleStrength, { .label = i18n::Tr("Style strength", "风格强度"), .format = "%.2f" });
+			field(&Settings::styleNight, { .label = i18n::Tr("Style strength at night", "夜间风格保留比例"), .format = "%.2f" });
+			field(&Settings::splitCompare, { .label = i18n::Tr("Live split-screen compare", "开启实时分屏对比 (左默认 / 右当前)") });
+			if (_live.Draft().splitCompare)
+				field(&Settings::splitComparePosition, { .label = i18n::Tr("Split divider position", "分屏分割线位置"), .format = "%.2f" });
 		}
-		if (const ui::Section section{ "post-processing-exposure-metering", "Exposure Metering (Advanced)", closed }; section) {
-			field(&Settings::adaptAreaWidth, { .format = "%.2f" });
-			field(&Settings::adaptAreaHeight, { .format = "%.2f" });
-			if (custom || pp::kLooks[_settings.look].meteringLow < 0.0f) {
-				field(&Settings::meteringLow, { .format = "%.2f" });
-				field(&Settings::meteringHigh, { .format = "%.2f" });
+		if (const ui::Section section{ "post-processing-optics", i18n::Tr("Camera Optics & Sharpening", "电影镜头光学与锐化"), closed }; section) {
+			const auto hdrDisabled = scopedDisabled(hdrActive);
+			if (!isNative)
+				dmui::ui::TextDisabled("%s", i18n::Tr(
+												 "All optics default to 0 (OFF). Keep CAS Sharpening at 0 if Upscaling Custom handles sharpening.",
+												 "所有镜头光学默认 0（关闭）。若使用 Upscaling Custom 自带锐化，建议保持 CAS 锐化为 0。"));
+			field(&Settings::sharpening, { .label = i18n::Tr("CAS sharpening", "CAS 自适应锐化"), .format = "%.2f" });
+			field(&Settings::vignetteIntensity, { .label = i18n::Tr("Optical vignette", "物理暗角强度"), .format = "%.2f" });
+			if (_live.Draft().vignetteIntensity > 0.0f)
+				field(&Settings::vignetteSoftness, { .label = i18n::Tr("Vignette softness", "暗角过渡柔度"), .format = "%.2f" });
+			field(&Settings::filmHalation, { .label = i18n::Tr("Film halation", "胶片红晕 (Halation)"), .format = "%.2f" });
+			field(&Settings::filmGrain, { .label = i18n::Tr("Film grain", "胶片颗粒"), .format = "%.2f" });
+			if (_live.Draft().filmGrain > 0.0f)
+				field(&Settings::filmGrainSize, { .label = i18n::Tr("Film grain size", "颗粒尺寸"), .format = "%.2f px" });
+			field(&Settings::chromaticAberration, { .label = i18n::Tr("Chromatic aberration", "边缘镜头色散"), .format = "%.2f" });
+		}
+		if (const ui::Section section{ "post-processing-exposure", i18n::Tr("Exposure & Brightness", "曝光与画面亮度") }; section) {
+			field(&Settings::autoExposure, { .label = i18n::Tr("Auto exposure", "自动曝光") });
+			field(&Settings::exposureCompensation, { .label = i18n::Tr("Exposure compensation", "画面亮度 (曝光补偿)"), .format = "%.2f EV" });
+			field(&Settings::adaptSpeed, { .label = i18n::Tr("Adaptation speed", "人眼明暗适应速度"), .format = "%.2f" });
+		}
+		if (const ui::Section section{ "post-processing-basic-grading", i18n::Tr("Color Grading", "基础色彩微调") }; section) {
+			const auto hdrDisabled = scopedDisabled(hdrActive);
+			field(&Settings::temperature, { .format = "%.0f" });
+			field(&Settings::tint, { .format = "%.2f" });
+			field(&Settings::saturation, { .format = "%.2f" });
+			field(&Settings::vibrance, { .format = "%.2f" });
+			field(&Settings::contrast, { .format = "%.2f" });
+			field(&Settings::gradingExposure, { .format = "%.2f EV" });
+			field(&Settings::hueShift, { .format = "%.3f" });
+		}
+		if (const ui::Section section{ "post-processing-bloom", i18n::Tr("Bloom & Glare", "泛光与镜头眩光"), closed }; section) {
+			field(&Settings::bloom, { .label = i18n::Tr("Bloom", "开启泛光 (Bloom)") });
+			{
+				const auto bloomDisabled = scopedDisabled(!_live.Draft().bloom);
+				field(&Settings::bloomThreshold, { .format = "%.1f" });
+				field(&Settings::bloomRadius, { .format = "%.1f" });
+				if (custom)
+					field(&Settings::bloomIntensity, { .format = "%.3f" });
+			}
+			field(&Settings::glare, { .label = i18n::Tr("Sun / Moon glare", "开启日月眩光 (Glare)") });
+			{
+				const auto glareDisabled = scopedDisabled(!_live.Draft().glare);
+				field(&Settings::glareStrength, { .format = "%.3f" });
+				field(&Settings::glareReach, { .format = "%.0f deg" });
 			}
 		}
-		if (const ui::Section section{ "post-processing-periods", "Night and Interiors", closed }; section) {
-			field(&Settings::nightExposureOffset, { .format = "%.2f EV" });
-			field(&Settings::adaptationMinNight, { .format = "%.1f" });
-			field(&Settings::interiorExposureOffset, { .format = "%.2f EV" });
-			field(&Settings::adaptationMinInterior, { .format = "%.1f" });
-			field(&Settings::dayFromClimate);
-			field(&Settings::nightTint, { .format = "%.2f" });
-			field(&Settings::nightTintColor, { .label = "Night tint color" });
-			field(&Settings::purkinjeStrength, { .format = "%.2f" });
-			field(&Settings::purkinjeStart, { .format = "%.1f" });
-			field(&Settings::purkinjeFull, { .format = "%.1f" });
+		if (const ui::Section section{ "post-processing-grading", i18n::Tr("Three-Way & SDR Grading (Advanced)", "三路与 SDR 精细调色 (高级)"), closed }; section) {
+			const auto hdrDisabled = scopedDisabled(hdrActive);
+			field(&Settings::shadowsGain, { .label = "Shadows" });
+			field(&Settings::midtonesGain, { .label = "Midtones" });
+			field(&Settings::highlightsGain, { .label = "Highlights" });
+			field(&Settings::shadowsOffset, { .label = "Shadows offset" });
+			field(&Settings::midtonesOffset, { .label = "Midtones offset" });
+			field(&Settings::highlightsOffset, { .label = "Highlights offset" });
+			field(&Settings::sdrLift, { .label = "SDR Lift (black)" });
+			field(&Settings::sdrGamma, { .label = "SDR Gamma" });
+			field(&Settings::sdrGain, { .label = "SDR Gain (white)" });
+			field(&Settings::weatherGradingNight, { .format = "%.2f" });
 		}
-		if (const ui::Section section{ "post-processing-local-exposure", "Local Exposure", closed }; section) {
+		if (const ui::Section section{ "post-processing-oklch-mixer", i18n::Tr("Oklch 7-Band Color Mixer (HSL)", "Oklch 七色相独立混色器 (高级)"), closed }; section) {
+			const auto hdrDisabled = scopedDisabled(hdrActive);
+			if (!isNative)
+				dmui::ui::TextDisabled("%s", i18n::Tr(
+												 "Each band: X = Hue (-1..1), Y = Vibrance (0..2, 1 neutral), Z = Luminance (-0.5..0.5).",
+												 "各色相通道：X = 色相偏移 (-1..1)，Y = 鲜艳度 (0..2，1 为中性)，Z = 亮度 (-0.5..0.5)。"));
+			field(&Settings::oklchRed, { .label = i18n::Tr("Red", "红色 (Red)") });
+			field(&Settings::oklchOrange, { .label = i18n::Tr("Orange", "橙色 / 肤色 (Orange)") });
+			field(&Settings::oklchYellow, { .label = i18n::Tr("Yellow", "黄色 (Yellow)") });
+			field(&Settings::oklchGreen, { .label = i18n::Tr("Green", "绿色 / 植被 (Green)") });
+			field(&Settings::oklchCyan, { .label = i18n::Tr("Cyan", "青色 (Cyan)") });
+			field(&Settings::oklchBlue, { .label = i18n::Tr("Blue", "蓝色 / 天空 (Blue)") });
+			field(&Settings::oklchMagenta, { .label = i18n::Tr("Magenta", "品红 (Magenta)") });
+		}
+		if (const ui::Section section{ "post-processing-local-exposure", i18n::Tr("Local Exposure (HDR Fusion)", "局部曝光融合 (高级)"), closed }; section) {
 			field(&Settings::localExposure);
-			const dmui::DisabledScope localDisabled{ !_live.Draft().localExposure };
+			const auto localDisabled = scopedDisabled(!_live.Draft().localExposure);
 			field(&Settings::localExposureFusion);
 			field(&Settings::localStrength, { .format = "%.2f" });
 			field(&Settings::localHighlightContrast, { .format = "%.2f" });
@@ -1059,70 +1461,115 @@ namespace cs::features
 				field(&Settings::localHaloLimit, { .format = "%.2f EV" });
 			}
 		}
-		if (const ui::Section section{ "post-processing-bloom", "Bloom" }; section) {
-			field(&Settings::bloom);
-			const dmui::DisabledScope bloomDisabled{ !_live.Draft().bloom };
-			field(&Settings::bloomThreshold, { .format = "%.1f" });
-			field(&Settings::bloomRadius, { .format = "%.1f" });
-			if (custom)
-				field(&Settings::bloomIntensity, { .format = "%.3f" });
+		if (const ui::Section section{ "post-processing-periods", i18n::Tr("Night and Interiors", "夜间与室内曝光"), closed }; section) {
+			field(&Settings::nightExposureOffset, { .format = "%.2f EV" });
+			field(&Settings::adaptationMinNight, { .format = "%.1f" });
+			field(&Settings::interiorExposureOffset, { .format = "%.2f EV" });
+			field(&Settings::adaptationMinInterior, { .format = "%.1f" });
+			field(&Settings::dayFromClimate);
+			field(&Settings::nightTint, { .format = "%.2f" });
+			field(&Settings::nightTintColor, { .label = "Night tint color" });
+			field(&Settings::purkinjeStrength, { .format = "%.2f" });
+			field(&Settings::purkinjeStart, { .format = "%.1f" });
+			field(&Settings::purkinjeFull, { .format = "%.1f" });
 		}
-		if (const ui::Section section{ "post-processing-glare", "Glare" }; section) {
-			field(&Settings::glare);
-			const dmui::DisabledScope glareDisabled{ !_live.Draft().glare };
-			field(&Settings::glareStrength, { .format = "%.3f" });
-			field(&Settings::glareReach, { .format = "%.0f deg" });
-		}
-		if (const ui::Section section{ "post-processing-grading", "Tone Mapping and Grading", closed }; section) {
-			const dmui::DisabledScope hdrDisabled{ hdrActive };
-			static const auto choices = [] {
-				std::array<dmui::ChoiceOption<std::uint32_t>, pp::kTonemappers.size()> options;
-				for (std::uint32_t i = 0; i < options.size(); ++i)
-					options[i] = { i, std::string(pp::kTonemappers[i].name), std::string(pp::kTonemappers[i].function) };
+		if (const ui::Section section{ "post-processing-look", i18n::Tr("Look & Tone Curve (Advanced)", "基础色调曲线 (高级)"), closed }; section) {
+			static const auto looks = [] {
+				std::array<dmui::ChoiceOption<std::uint32_t>, pp::kLooks.size() + 1> options;
+				for (std::uint32_t i = 0; i < pp::kLooks.size(); ++i)
+					options[i] = { i, std::string(pp::kLooks[i].name) + (i == 0 ? " (default)" : ""), std::string(pp::kLooks[i].name) };
+				options[pp::kLooks.size()] = { pp::kCustomLook, "Custom", "custom" };
 				return options;
 			}();
+			// Custom starts from the look's effective values, so switching to it keeps the image.
+			if (const auto before = field.Values().look; field.Choice(&Settings::look, looks) && before < pp::kLooks.size() && field.Values().look == pp::kCustomLook) {
+				auto previous = field.Values();
+				previous.look = before;
+				field.Values() = pp::EnterCustom(previous);
+			}
 			if (custom) {
+				const auto hdrDisabled = scopedDisabled(hdrActive);
+				static const auto choices = [] {
+					std::array<dmui::ChoiceOption<std::uint32_t>, pp::kTonemappers.size()> options;
+					for (std::uint32_t i = 0; i < options.size(); ++i)
+						options[i] = { i, std::string(pp::kTonemappers[i].name), std::string(pp::kTonemappers[i].function) };
+					return options;
+				}();
 				// Another curve's parameters mean other things: a new curve starts from its defaults.
 				if (const auto before = field.Values().tonemapper; field.Choice(&Settings::tonemapper, choices) && field.Values().tonemapper != before) {
 					field.Values().curveParameters = {};
 					field.Values().curveParameters2 = {};
 				}
 				DrawCurveParameters(edit, field.Values());
+			} else if (!isNative) {
+				dmui::ui::TextDisabled("%s", std::format("{} curve, base {:+.1f} EV, bloom {:.3f}. Choose Custom to change the curve and bloom.",
+												 pp::kTonemappers[_settings.tonemapper].name, pp::LookExposure(pp::kLooks[_settings.look]), _settings.bloomIntensity)
+												 .c_str());
 			}
-			field(&Settings::gradingExposure, { .format = "%.2f EV" });
-			field(&Settings::temperature, { .format = "%.0f" });
-			field(&Settings::tint, { .format = "%.2f" });
-			field(&Settings::saturation, { .format = "%.2f" });
-			field(&Settings::vibrance, { .format = "%.2f" });
-			field(&Settings::contrast, { .format = "%.2f" });
-			field(&Settings::shadowsGain, { .label = "Shadows" });
-			field(&Settings::midtonesGain, { .label = "Midtones" });
-			field(&Settings::highlightsGain, { .label = "Highlights" });
-			field(&Settings::weatherGradingNight, { .format = "%.2f" });
 		}
-		if (const ui::Section section{ "post-processing-creative-lut", "Creative LUT", closed }; section) {
-			const dmui::DisabledScope hdrDisabled{ hdrActive };
-			field(&Settings::creativeLut);
-			field(&Settings::creativeLutStrength, { .format = "%.2f" });
-			field(&Settings::creativeLutNight, { .format = "%.2f" });
-			// The folder is listed at most once a second while the menu is open.
-			static std::string found;
-			static auto listed = std::chrono::steady_clock::time_point{};
-			if (const auto now = std::chrono::steady_clock::now(); now - listed > std::chrono::seconds(1)) {
-				listed = now;
-				found.clear();
-				std::error_code error;
-				for (const auto& entry : std::filesystem::directory_iterator(kLutFolder, error)) {
-					if (entry.is_regular_file(error))
-						found += (found.empty() ? "" : ", ") + entry.path().filename().string();
-				}
+		if (const ui::Section section{ "post-processing-exposure-metering", i18n::Tr("Exposure Metering (Advanced)", "测光范围与阈值 (高级)"), closed }; section) {
+			field(&Settings::adaptationMin, { .format = "%.1f" });
+			field(&Settings::adaptationMax, { .format = "%.1f" });
+			field(&Settings::adaptAreaWidth, { .format = "%.2f" });
+			field(&Settings::adaptAreaHeight, { .format = "%.2f" });
+			if (custom || pp::kLooks[_settings.look].meteringLow < 0.0f) {
+				field(&Settings::meteringLow, { .format = "%.2f" });
+				field(&Settings::meteringHigh, { .format = "%.2f" });
 			}
-			dmui::ui::TextDisabled("%s", found.empty() ? "No files in Data/F4SE/Plugins/FO4CommunityShaders/PostProcessing/LUTs." : ("Files: " + found).c_str());
-			if (!_creativeLutStatus.empty())
+		}
+		if (const ui::Section section{ "post-processing-creative-lut", i18n::Tr("Creative LUT Override", "手动指定 Creative LUT (高级)"), closed }; section) {
+			const auto hdrDisabled = scopedDisabled(hdrActive);
+			const auto lutFiles = GetAvailableCreativeLuts();
+			const std::string noneLabel = zh ? "自动（跟随风格）" : "Auto (Follow Style)";
+			if (isNative) {
+				std::vector<const char*> ptrs;
+				ptrs.reserve(lutFiles.size() + 1);
+				ptrs.push_back(noneLabel.c_str());
+				int selectedIdx = 0;
+				for (std::size_t i = 0; i < lutFiles.size(); ++i) {
+					ptrs.push_back(lutFiles[i].c_str());
+					if (field.Values().creativeLut == lutFiles[i])
+						selectedIdx = static_cast<int>(i + 1);
+				}
+				const auto st = ui::native::DrawChoiceField(
+					"##nc_CreativeLut", i18n::Tr("LUT File", "LUT 文件"), "",
+					ptrs, selectedIdx, !field.Values().creativeLut.empty(), true);
+				if (st.resetPressed || (st.changed && selectedIdx == 0)) {
+					field.Values().creativeLut.clear();
+					edit.Apply({ true, true });
+				} else if (st.changed && selectedIdx > 0 && static_cast<std::size_t>(selectedIdx - 1) < lutFiles.size()) {
+					field.Values().creativeLut = lutFiles[static_cast<std::size_t>(selectedIdx - 1)];
+					edit.Apply({ true, true });
+				}
+			} else {
+				const std::string currentLut = field.Values().creativeLut.empty() ? noneLabel : field.Values().creativeLut;
+				if (dmui::ui::BeginCombo(i18n::Tr("Creative LUT file", "LUT 文件"), currentLut.c_str())) {
+					if (dmui::ui::Selectable(noneLabel.c_str(), field.Values().creativeLut.empty())) {
+						field.Values().creativeLut.clear();
+						edit.Apply({ true, true });
+					}
+					for (const auto& f : lutFiles) {
+						const bool selected = (field.Values().creativeLut == f);
+						if (dmui::ui::Selectable(f.c_str(), selected)) {
+							field.Values().creativeLut = f;
+							edit.Apply({ true, true });
+						}
+						if (selected)
+							dmui::ui::SetItemDefaultFocus();
+					}
+					dmui::ui::EndCombo();
+				}
+				dmui::ui::SameLine();
+				if (dmui::ui::Button(i18n::Tr("Refresh##lut-refresh", "刷新##lut-refresh")))
+					RefreshCreativeLuts();
+			}
+			field(&Settings::creativeLutStrength, { .label = i18n::Tr("Creative LUT strength", "LUT 强度"), .format = "%.2f" });
+			field(&Settings::creativeLutNight, { .label = i18n::Tr("Creative LUT at night", "夜间 LUT 保留比例"), .format = "%.2f" });
+			if (!_creativeLutStatus.empty() && !isNative)
 				dmui::ui::TextDisabled("%s", _creativeLutStatus.c_str());
 		}
-		if (const ui::Section section{ "post-processing-game", "Game Imagespace", closed }; section) {
-			const dmui::DisabledScope hdrDisabled{ hdrActive };
+		if (const ui::Section section{ "post-processing-game", i18n::Tr("Game Imagespace", "游戏原生滤镜混合 (高级)"), closed }; section) {
+			const auto hdrDisabled = scopedDisabled(hdrActive);
 			field(&Settings::gameCinematic, { .format = "%.2f" });
 			field(&Settings::gameTint, { .format = "%.2f" });
 			field(&Settings::gameFade, { .format = "%.2f" });
@@ -1141,7 +1588,8 @@ namespace cs::features
 		bool changed = false;
 		for (const auto& parameter : tonemapper.parameters) {
 			float value = parameters[parameter.slot];
-			const ui::FieldSpec spec{ .id = kIds[parameter.slot], .look = { .label = parameter.name, .help = "A parameter of the curve (upstream Color Grading's).", .format = parameter.min < 0.01f && parameter.min > 0.0f ? "%.4f" : "%.2f" } };
+			const std::string cid = std::string(kIds[parameter.slot]) + "_" + std::string(parameter.name);
+			const ui::FieldSpec spec{ .id = cid, .look = { .label = parameter.name, .help = "A parameter of the curve (upstream Color Grading's).", .format = parameter.min < 0.01f && parameter.min > 0.0f ? "%.4f" : "%.2f" } };
 			if (a_edit.Apply(ui::EditSetting(spec, value, tonemapper.defaults[parameter.slot], settings::Range<float>{ parameter.min, parameter.max }))) {
 				parameters[parameter.slot] = value;
 				changed = true;

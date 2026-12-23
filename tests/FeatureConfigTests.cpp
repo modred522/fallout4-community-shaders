@@ -12,6 +12,7 @@
 #include "PerformanceOverlaySettings.h"
 #include "PhysicalShadowsSettings.h"
 #include "PostProcessingSettings.h"
+#include "PostProcessingStyles.h"
 #include "Render/TemporalRenderSettings.h"
 #include "RenderDocSettings.h"
 #include "ScreenSpaceGISettings.h"
@@ -382,14 +383,15 @@ namespace
 		const auto interior = pp::Resolve(pp::Settings{}, { .interior = true, .day = 0.0f });
 		CHECK(interior.compensationEV == pp::Exposure(pp::Settings{}) + pp::Settings{}.interiorExposureOffset && interior.nightExposureCurveEV == 0.0f && interior.nightTint == 0.0f);
 
-		// PostProcessing defaults (postfx_b1..b3 + night_overhaul sign-off 2026-12-18): Purkinje 0.35 with W3 thresholds,
-		// Exposure Fusion default on (0.65 / 0.60 / 0.70), GameLUT 0.0, WeatherGradingNight 0.0, and physical outdoor
-		// exposure floor anchoring outdoor darkestEV to 6-axis diffuse irradiance.
+		// PostProcessing defaults: calibrated ACES (+0.15 EV base vs 48-nit cinema ODT), Purkinje 0.35 with W3 thresholds,
+		// Exposure Fusion (0.50 / 0.15 / 0.75, middleGreyBias +0.90 EV), Night -1.80 EV, Interior -0.35 EV, GameLUT 0.0,
+		// WeatherGradingNight 0.0, and physical outdoor exposure floor anchoring outdoor darkestEV to 6-axis diffuse irradiance.
 		{
 			const pp::Settings defaults{};
 			CHECK(defaults.look == 0 && defaults.exposureCompensation == 0.0f && defaults.purkinjeStrength == 0.35f && defaults.purkinjeStart == -7.5f && defaults.purkinjeFull == -11.0f);
 			CHECK(defaults.gameLut == 0.0f && defaults.weatherGradingNight == 0.0f);
-			CHECK(defaults.localExposureFusion && defaults.localStrength == 0.65f && defaults.localHighlightContrast == 0.60f && defaults.localShadowContrast == 0.70f);
+			CHECK(defaults.nightExposureOffset == -1.80f && defaults.interiorExposureOffset == -0.35f);
+			CHECK(defaults.localExposureFusion && defaults.localStrength == 0.50f && defaults.localHighlightContrast == 0.15f && defaults.localShadowContrast == 0.75f && defaults.localMiddleGreyBias == 0.90f);
 			{
 				pp::Settings weather = defaults;
 				weather.temperature = 63.0f;
@@ -1092,6 +1094,183 @@ size = nan
 		CHECK(std::abs(WrapPhase01(18.0 + 4.5, 18.0) - 0.25f) < 1e-6f);
 		CHECK(std::abs(WrapPhase01(-4.5, 18.0) - 0.75f) < 1e-6f);
 	}
+
+	void TestPostProcessingStylesAndMenu(const std::filesystem::path& a_dir)
+	{
+		namespace pp = cs::features::post_processing;
+		const auto& builtins = pp::BuiltinColorStyles();
+		CHECK(builtins.size() == 15u);
+		CHECK(builtins.front().id == pp::kDefaultStyleId);
+
+		// 1. Default natural_aces style must be strictly identity.
+		{
+			pp::Settings base{};
+			pp::Settings after = base;
+			float lutStrength = 0.0f;
+			pp::ApplyColorStyle(after, lutStrength, builtins.front(), 1.0f, true);
+			CHECK(after.tonemapper == base.tonemapper);
+			CHECK(after.gradingExposure == base.gradingExposure);
+			CHECK(after.contrast == base.contrast);
+			CHECK(after.saturation == base.saturation);
+			CHECK(after.temperature == base.temperature);
+			CHECK(lutStrength == 0.0f);
+		}
+
+		// 2. Weight 0 must also be strictly identity on any style.
+		{
+			const auto* cinema = pp::FindColorStyle(builtins, "wasteland_cinema");
+			CHECK(cinema != nullptr);
+			pp::Settings base{};
+			pp::Settings after = base;
+			float lutStrength = 0.0f;
+			pp::ApplyColorStyle(after, lutStrength, *cinema, 0.0f, true);
+			CHECK(after.contrast == base.contrast);
+			CHECK(after.temperature == base.temperature);
+		}
+
+		// 3. Crisp Photography activates AgX Punchy curve parameters & calibrated gradingExposure.
+		{
+			const auto* crisp = pp::FindColorStyle(builtins, "crisp_photography");
+			CHECK(crisp != nullptr);
+			pp::Settings values{};
+			float lutStrength = 0.0f;
+			pp::ApplyColorStyle(values, lutStrength, *crisp, 1.0f, true);
+			CHECK(values.tonemapper == 1u);
+			CHECK(std::abs(values.curveParameters[2] - 1.32f) < 1e-4f);
+			CHECK(std::abs(values.curveParameters2[0] - 1.30f) < 1e-4f);
+			CHECK(std::abs(values.gradingExposure - (-0.55f)) < 1e-4f);
+		}
+
+		// 4. Boston Autumn activates OpenDRT (index 10) with grounded shadows.
+		{
+			const auto* autumn = pp::FindColorStyle(builtins, "boston_autumn");
+			CHECK(autumn != nullptr);
+			pp::Settings values{};
+			float lutStrength = 0.0f;
+			pp::ApplyColorStyle(values, lutStrength, *autumn, 1.0f, true);
+			CHECK(values.tonemapper == 10u);
+			CHECK(std::abs(values.gradingExposure - (-0.20f)) < 1e-4f);
+			CHECK(values.sdrLift[0] <= 0.005f);
+		}
+
+		// 5. Graceful degradation: empty LUT dir hides LUT-backed styles while keeping 8 parametric styles.
+		{
+			const auto emptyDir = a_dir / "empty_luts";
+			std::filesystem::create_directories(emptyDir);
+			const auto catalog = pp::BuildColorStyleCatalog(emptyDir, emptyDir);
+			CHECK(catalog.size() == 8u);
+		}
+
+		// 6. User style TOML save / load round-trip.
+		{
+			const auto styleDir = a_dir / "user_styles";
+			pp::ColorStylePreset custom{
+				.id = "test_noir",
+				.nameEn = "Test Noir",
+				.nameZh = "测试黑白",
+				.tagEn = "Custom",
+				.tagZh = "自定义",
+				.descEn = "Unit test custom style",
+				.descZh = "单元测试自定义风格",
+				.isBuiltin = false,
+				.exposureOffsetEV = -0.15f,
+				.temperatureDelta = -3.0f,
+				.contrastMult = 1.12f,
+				.saturationMult = 0.75f,
+				.sdrLift = { -0.01f, -0.01f, -0.005f },
+				.creativeLutFile = "Cinema_Kodak_2383_D65.png",
+				.creativeLutStrength = 0.60f,
+			};
+			std::string err;
+			CHECK(pp::SaveUserStyleFile(styleDir, custom, err));
+			const auto loaded = pp::LoadUserStyleFile(styleDir / "test_noir.toml");
+			CHECK(loaded.has_value());
+			if (loaded) {
+				CHECK(loaded->id == "test_noir");
+				CHECK(loaded->nameEn == "Test Noir");
+				CHECK(std::abs(loaded->contrastMult - 1.12f) < 1e-4f);
+				CHECK(std::abs(loaded->sdrLift[2] - (-0.005f)) < 1e-4f);
+				CHECK(loaded->creativeLutFile == "Cinema_Kodak_2383_D65.png");
+			}
+		}
+
+		// 7. core::Menu language, developer_mode, ui_backend & toggle_key defaults and TOML round-trip.
+		{
+			cs::settings::core::Menu defaults{};
+			CHECK(defaults.language == "auto");
+			CHECK(defaults.developerMode == false);
+			CHECK(defaults.uiBackend == "native");
+			CHECK(defaults.toggleKey == "Shift+F2");
+			cs::settings::core::Menu edited{ .debugViewFeature = "", .debugView = "", .language = "zh_CN", .developerMode = true, .uiBackend = "dmui", .toggleKey = "Shift+End" };
+			const auto tbl = cs::settings::SerializeFull(cs::settings::core::kMenu, edited);
+			toml::table root;
+			root.insert("menu", tbl);
+			const auto parsed = cs::settings::ParseCoreSection(cs::settings::core::kMenu, root, "menu");
+			CHECK(parsed.language == "zh_CN");
+			CHECK(parsed.developerMode == true);
+			CHECK(parsed.uiBackend == "dmui");
+			CHECK(parsed.toggleKey == "Shift+End");
+		}
+
+		// 8. PostProcessing weather + user slider composition (default identity & live editability outdoors).
+		{
+			pp::Settings weatherOnly{};
+			weatherOnly.saturation = 0.85f;
+			weatherOnly.contrast = 1.08f;
+			weatherOnly.temperature = 72.0f;
+			weatherOnly.shadowsGain = { 0.92f, 0.98f, 1.04f };
+			weatherOnly.bloomIntensity = 0.006f;
+			weatherOnly.glareStrength = 0.20f;
+
+			// Defaults must remain bit-for-bit identical to weatherOnly.
+			const pp::Settings neutral{};
+			const auto atDefault = pp::ComposeWeatherAndUserSettings(neutral, weatherOnly);
+			CHECK(std::abs(atDefault.saturation - 0.85f) < 1e-6f);
+			CHECK(std::abs(atDefault.contrast - 1.08f) < 1e-6f);
+			CHECK(std::abs(atDefault.temperature - 72.0f) < 1e-6f);
+			CHECK(std::abs(atDefault.shadowsGain[0] - 0.92f) < 1e-6f);
+			CHECK(std::abs(atDefault.bloomIntensity - 0.006f) < 1e-6f);
+			CHECK(std::abs(atDefault.glareStrength - 0.20f) < 1e-6f);
+
+			// User dragging Saturation to 0.0 must produce true grayscale even when weather sets 0.85!
+			pp::Settings edited{};
+			edited.saturation = 0.0f;
+			edited.contrast = 1.5f;
+			edited.temperature = 75.0f;      // +10 over neutral 65
+			edited.bloomIntensity = 0.008f;  // 2x neutral 0.004
+			const auto composed = pp::ComposeWeatherAndUserSettings(edited, weatherOnly);
+			CHECK(std::abs(composed.saturation - 0.0f) < 1e-6f);
+			CHECK(std::abs(composed.contrast - (1.08f * 1.5f)) < 1e-5f);
+			CHECK(std::abs(composed.temperature - 82.0f) < 1e-5f);
+			CHECK(std::abs(composed.bloomIntensity - 0.012f) < 1e-5f);
+		}
+
+		// 9. Atmosphere weather + user slider composition (default identity & live FogDensity/Haze editability).
+		{
+			namespace at = cs::features::atmosphere;
+			at::Settings weatherOnly{};
+			weatherOnly.fogDensity = 1.8f;
+			weatherOnly.haze = 1.4f;
+			weatherOnly.cloudAmbient = 0.95f;
+			weatherOnly.cloudMidTexture = 2u;
+
+			const at::Settings neutral{};
+			const auto atDefault = at::ComposeWeatherAndUserSettings(neutral, weatherOnly);
+			CHECK(std::abs(atDefault.fogDensity - 1.8f) < 1e-6f);
+			CHECK(std::abs(atDefault.haze - 1.4f) < 1e-6f);
+			CHECK(std::abs(atDefault.cloudAmbient - 0.95f) < 1e-6f);
+			CHECK(atDefault.cloudMidTexture == 2u);
+
+			at::Settings edited{};
+			edited.fogDensity = 0.0f;
+			edited.haze = 2.0f;
+			edited.cloudMidTexture = 3u;
+			const auto composed = at::ComposeWeatherAndUserSettings(edited, weatherOnly);
+			CHECK(std::abs(composed.fogDensity - 0.0f) < 1e-6f);
+			CHECK(std::abs(composed.haze - 2.8f) < 1e-5f);
+			CHECK(composed.cloudMidTexture == 3u);
+		}
+	}
 }
 
 #include "CloudDeckTests.inl"
@@ -1133,6 +1312,7 @@ int main()
 		TestWeatherSimulation();
 		TestLightningGeometry();
 		TestWetnessEffects();
+		TestPostProcessingStylesAndMenu(directory / "PostFXMenu");
 	} catch (const std::exception& error) {
 		std::cerr << "Unexpected exception: " << error.what() << '\n';
 		++cs::tests::failures;

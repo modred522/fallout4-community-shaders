@@ -2,6 +2,7 @@
 
 #include "Feature.h"
 #include "Log.h"
+#include "Menu/I18n.h"
 #include "Menu/Menu.h"
 #include "Menu/ProfilingRenderer.h"
 #include "Menu/Section.h"
@@ -16,6 +17,7 @@
 #include "Telemetry/Telemetry.h"
 
 #include "PerformanceOverlay.h"
+#include "PostProcessing.h"
 #include "RenderDoc.h"
 #include "VanillaPBR.h"
 
@@ -80,7 +82,7 @@ namespace cs::host
 				return;
 			bool enabled = a_feature.IsSwitchedOn();
 			const auto id = std::format("enabled-{}", a_feature.GetName());
-			if (ui::EditSetting({ id, { .label = "Enabled" } }, enabled, a_feature.DefaultEnabled()).changed) {
+			if (ui::EditSetting({ id, { .label = i18n::Tr("Enabled", "启用此效果") } }, enabled, a_feature.DefaultEnabled()).changed) {
 				render::PostToFrame([&a_feature, enabled] {
 					std::string error;
 					if (!FeatureManager::Get().CommitLiveSettings(
@@ -91,9 +93,11 @@ namespace cs::host
 			}
 		}
 
-		// One collapsed Debug section: views, feature tooling, then profiling.
+		// One collapsed Debug section (visible only in Developer Mode): views, feature tooling, then profiling.
 		void DrawFeatureDebugSection(Feature& a_feature)
 		{
+			if (!Menu::Get().IsDeveloperMode())
+				return;
 			const std::string name{ a_feature.GetName() };
 			const bool views = !a_feature.GetDebugViews().empty();
 			const bool tooling = a_feature.HasDebugUI();
@@ -101,7 +105,7 @@ namespace cs::host
 			if (!views && !tooling && !timers)
 				return;
 			const auto id = std::format("feature-debug-{}", name);
-			const ui::Section section{ id.c_str(), "Debug", ui::Collapsible{ std::size_t{ views } + tooling + timers } };
+			const ui::Section section{ id.c_str(), i18n::Tr("Debug", "调试工具 (Debug)"), ui::Collapsible{ std::size_t{ views } + tooling + timers } };
 			if (!section)
 				return;
 			if (views)
@@ -150,6 +154,10 @@ namespace cs::host
 
 	void HostClient::DiscoverAndRegister() noexcept
 	{
+		if (Menu::Get().UseNativeUI()) {
+			L->info("Standalone native UI is active (ui_backend='native'); skipping DearModdingUI host registration (zero DmUI dependency).");
+			return;
+		}
 		try {
 			_registrationComplete.store(false, std::memory_order_release);
 			if (!_client.Connect()) {
@@ -221,15 +229,16 @@ namespace cs::host
 				if (const auto* host = findHost(hostName); host && (host->IsActive() || !feature->IsActive()))
 					input.inFeatureList = false;
 			}
-			if (feature->IsDeveloperTool() && !feature->IsActive() &&
-				feature->GetState().runtimeState != FeatureRuntimeState::kFailed) {
+			if (feature->IsDeveloperTool() &&
+				(!Menu::Get().IsDeveloperMode() ||
+					(!feature->IsActive() && feature->GetState().runtimeState != FeatureRuntimeState::kFailed))) {
 				input.inFeatureList = false;
 			}
 			inputs.push_back(std::move(input));
 			features.push_back(feature);
 		}
 
-		auto catalog = BuildPageCatalog(inputs);
+		auto catalog = BuildPageCatalog(inputs, Menu::Get().IsDeveloperMode(), i18n::IsChinese());
 		for (const auto& category : catalog.categories) {
 			if (!_client.AddCategory({ .id = category.id.c_str(),
 					.displayName = category.displayName.c_str(),
@@ -287,18 +296,20 @@ namespace cs::host
 	bool HostClient::RegisterActionsAndObservers()
 	{
 		bool succeeded = true;
-		if (!_client.AddAction(
-				"clear-shader-cache",
-				"Clear Shader Cache",
-				"trash",
-				"",
-				[this] {
-					if (_registrationComplete.load(std::memory_order_acquire))
-						Menu::Get().RequestClearShaderCache();
-				},
-				100)) {
-			LogFailure("register Clear Shader Cache action");
-			succeeded = false;
+		if (Menu::Get().IsDeveloperMode()) {
+			if (!_client.AddAction(
+					"clear-shader-cache",
+					i18n::Tr("Clear Shader Cache", "清除着色器缓存"),
+					"trash",
+					"",
+					[this] {
+						if (_registrationComplete.load(std::memory_order_acquire))
+							Menu::Get().RequestClearShaderCache();
+					},
+					100)) {
+				LogFailure("register Clear Shader Cache action");
+				succeeded = false;
+			}
 		}
 		if (!_client.AddFrameObserver([this] {
 				if (_registrationComplete.load(std::memory_order_acquire))
@@ -486,7 +497,7 @@ namespace cs::host
 			if (!child || !child->IsInMenu() || child->GetHostFeature() != hostName)
 				continue;
 			const auto sectionId = std::format("hosted-feature-{}", child->GetName());
-			const std::string title{ child->GetDisplayName() };
+			const std::string title = i18n::LocalizedFeatureName(child->GetName(), child->GetDisplayName());
 			if (const ui::Section section{ sectionId.c_str(), title.c_str(), ui::Collapsible{} }; section) {
 				if (const auto summary = child->GetFeatureSummary(); !summary.empty())
 					dmui::ui::TextDisabled("%s", summary.c_str());
@@ -726,9 +737,9 @@ namespace cs::host
 		const dmui::DisabledScope disabled{ comparing || !resetState.modified };
 		const auto resetId = std::format("feature-reset-{}", a_feature.GetName());
 		const auto restore = ui::DrawActionField(
-			{ resetId, { .label = "Restore defaults", .help = a_hostedChild ? "Resets every setting in this section to its default." : "Resets every setting on this page to its default." } },
+			{ resetId, { .label = i18n::Tr("Restore defaults", "恢复默认设置"), .help = a_hostedChild ? i18n::Tr("Resets every setting in this section to its default.", "将此子模块的所有设置恢复为默认值。") : i18n::Tr("Resets every setting on this page to its default.", "将当前页面的所有设置恢复为默认值。") } },
 			[](const char* a_label) {
-				const bool pressed = dmui::ui::Button(std::format("Restore{}", a_label).c_str());
+				const bool pressed = dmui::ui::Button(std::format("{}{}", i18n::Tr("Restore", "恢复默认"), a_label).c_str());
 				return ui::EditResult{ pressed, pressed };
 			});
 		if (restore.changed)
@@ -765,14 +776,27 @@ namespace cs::host
 		_shaderCompile.Draw();
 	}
 
-	// Vanilla PBR split-screen divider: a full-height line on the foreground list, labelled per side.
+	// Split-screen divider: a full-height line on the foreground list, labelled per side (Vanilla PBR or Post Processing).
 	void HostClient::DrawSplitDividerOverlayPage()
 	{
-		const auto position = features::VanillaPBR::GetSingleton()->SplitScreenPosition();
-		const auto* state = engine::GetGraphicsState();
-		if (!position || !state || state->screenWidth == 0 || state->screenHeight == 0)
+		float splitPos = 0.0f;
+		std::string leftLabel;
+		std::string rightLabel;
+		if (const auto ppSplit = features::PostProcessing::GetSingleton()->SplitScreenState()) {
+			splitPos = ppSplit->position;
+			leftLabel = ppSplit->leftLabel;
+			rightLabel = ppSplit->rightLabel;
+		} else if (const auto pbrPos = features::VanillaPBR::GetSingleton()->SplitScreenPosition()) {
+			splitPos = *pbrPos;
+			leftLabel = "Native";
+			rightLabel = "Vanilla PBR";
+		} else {
 			return;
-		const float x = std::floor(*position * static_cast<float>(state->screenWidth)) + 0.5f;
+		}
+		const auto* state = engine::GetGraphicsState();
+		if (!state || state->screenWidth == 0 || state->screenHeight == 0)
+			return;
+		const float x = std::floor(splitPos * static_cast<float>(state->screenWidth)) + 0.5f;
 		const float bottom = static_cast<float>(state->screenHeight);
 		const dmui::ui::DrawList foreground{ dmui::ui::DrawTarget::kForeground };
 		constexpr dmui::ui::Color32 kShadow = 0xB0000000u;
@@ -784,8 +808,9 @@ namespace cs::host
 			foreground.AddText({ a_left + 1.0f, kLabelTop + 1.0f }, kShadow, a_text);
 			foreground.AddText({ a_left, kLabelTop }, kWhite, a_text);
 		};
-		label(x - 62.0f, "Native");
-		label(x + 10.0f, "Vanilla PBR");
+		const float leftWidth = dmui::ui::CalcTextSize(leftLabel).x;
+		label((std::max)(8.0f, x - leftWidth - 12.0f), leftLabel);
+		label(x + 12.0f, rightLabel);
 	}
 
 	void HostClient::ObserveFrame() noexcept
@@ -912,9 +937,10 @@ namespace cs::host
 
 	void HostClient::SyncSplitDividerOverlay() noexcept
 	{
-		const auto position = features::VanillaPBR::GetSingleton()->SplitScreenPosition();
+		const bool hasSplit = features::PostProcessing::GetSingleton()->SplitScreenState().has_value() ||
+		                      features::VanillaPBR::GetSingleton()->SplitScreenPosition().has_value();
 		const auto* state = engine::GetGraphicsState();
-		const bool wanted = position.has_value() && state && state->screenWidth != 0 && state->screenHeight != 0;
+		const bool wanted = hasSplit && state && state->screenWidth != 0 && state->screenHeight != 0;
 		// The window only hosts the draw callback; the divider is drawn on the foreground list.
 		const DMUI_ManagedOverlayOptions options{
 			.anchor = DMUI_OVERLAY_ANCHOR_SCREEN_POSITION,
@@ -1166,6 +1192,20 @@ namespace cs::host
 			return;
 		}
 		L->warn("DearModdingUI select page failed: no matching page");
+	}
+
+	bool HostClient::SelectPageById(std::string_view a_id) noexcept
+	{
+		for (const auto& page : _pages) {
+			if (page->descriptor.id != a_id)
+				continue;
+			if (!_client.SelectPage(page->handle)) {
+				LogFailure("select page by id");
+				return false;
+			}
+			return true;
+		}
+		return false;
 	}
 
 	void HostClient::LogFailure(std::string_view a_operation) const noexcept

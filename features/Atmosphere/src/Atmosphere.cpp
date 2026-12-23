@@ -436,8 +436,11 @@ namespace cs::features
 			return;
 		_lastFrame = frame;
 		_inputs.interior = cs::engine::IsInterior();
-		// The weather's overrides of the settings, blended through its transition (indoors the live settings).
-		_frameSettings = cs::weather::Evaluate(_weather, _live.Get());
+		// Evaluate per-weather overrides against neutral defaults, then compose user's global sliders on top so
+		// per-weather TOMLs never silently overwrite FogDensity, Haze, CloudAmbient, etc. outdoors.
+		const auto userSettings = _live.Get();
+		const auto weatherOnly = cs::weather::Evaluate(_weather, atmosphere::Settings{});
+		_frameSettings = atmosphere::ComposeWeatherAndUserSettings(userSettings, weatherOnly);
 		if (!CanRun() || (_inputs.interior && !(_settings.volumetricInteriors && _settings.fog)) || (!_inputs.interior && cs::engine::IsSkyHidden())) {
 			_produced.store(false, std::memory_order_release);
 			_physicalGroundIrradiance.store(0.0f, std::memory_order_relaxed);

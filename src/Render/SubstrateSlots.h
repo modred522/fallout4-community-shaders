@@ -161,6 +161,8 @@ namespace cs::render
 		{ "PostProcessLocalGrid", "PostProcessLocalBlurred" } };
 	// The frame's bright sources (Render/BrightSources.h) for the tonemap's glare.
 	inline constexpr SlotBlock kPostProcessGlareSlot{ SlotKind::kTexture, kSlotPixel, true, 91, { "PostProcessGlareSources" } };
+	// Live split-screen comparison baseline 3D LUT (bound only while Post Processing split-screen compare is active).
+	inline constexpr SlotBlock kPostProcessSplitBaselineSlot{ SlotKind::kTexture, kSlotPixel, true, 119, { "PostProcessBaselineLUT" } };
 	// Sky & Atmosphere: the transmittance LUT, the per-light sky-view LUTs, the aerial perspective volume and the ambient.
 	inline constexpr SlotBlock kAtmosphereSkySlot{ SlotKind::kTexture, kSlotPixel, true, 92,
 		{ "AtmosphereTransmittance", "AtmosphereSkyView", "AtmosphereAerial", "AtmosphereAmbient" } };
@@ -218,7 +220,7 @@ namespace cs::render
 		&kScreenSpaceReflectionsDeferredSlot, &kScreenSpaceReflectionsWaterSlot, &kPhysicalShadowsMaskSlot,
 		&kTerrainBlendingObjectDepthSlot, &kTerrainBlendingReplaySlot, &kVanillaPbrEnvmapTableSlot,
 		&kVanillaPbrAuthoredCubeSlot, &kVolumetricShadowsMapSlot, &kVolumetricShadowsLightsSlot,
-		&kWaterCausticsSlot, &kWaterWaveSlot, &kWaterSurfaceAssetsSlot, &kWaterFoamSlot, &kWaterHydroSlot, &kWaterRipplesSlot, &kWaterRiverAssetsSlot, &kWaterCausticsSamplerSlot, &kPostProcessTonemapSlot, &kPostProcessLocalExposureSlot, &kPostProcessGlareSlot, &kAtmosphereSkySlot, &kAtmosphereFroxelSlot, &kAtmosphereCloudSlot, &kAtmosphereShaftsSlot, &kPostProcessConstantsSlot,
+		&kWaterCausticsSlot, &kWaterWaveSlot, &kWaterSurfaceAssetsSlot, &kWaterFoamSlot, &kWaterHydroSlot, &kWaterRipplesSlot, &kWaterRiverAssetsSlot, &kWaterCausticsSamplerSlot, &kPostProcessTonemapSlot, &kPostProcessLocalExposureSlot, &kPostProcessGlareSlot, &kPostProcessSplitBaselineSlot, &kAtmosphereSkySlot, &kAtmosphereFroxelSlot, &kAtmosphereCloudSlot, &kAtmosphereShaftsSlot, &kPostProcessConstantsSlot,
 		&kGBufferViewSlot, &kIblSHSlot, &kSsgiConsumerSlot,
 		&kSkylightingProbeSlot, &kSkylightingShadowVisibilitySlot, &kSkylightingCoverageSlot, &kTerrainShadowsHeightSlot, &kVanillaPbrEnvironmentSlot,
 		&kLlfTiledSlot, &kGrassCollisionFieldSlot, &kGrassCollisionConstantsSlot

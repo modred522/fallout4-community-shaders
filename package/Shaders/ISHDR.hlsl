@@ -175,8 +175,9 @@ float4 main(PS_INPUT input) : SV_Target0
 #		ifdef POSTPROCESS
 	// Post Processing meters, blooms and grades instead; HDR output keeps the native curve on its exposure.
 	const bool postProcess = PostProcess::Active();
+	const float2 ppScreenUV = input.Position.xy / max(PPLocal3.xy, float2(1.0, 1.0));
 	if (postProcess)
-		exposed = PostProcess::Expose(scene, input.TexCoord * BloomUvScale);
+		exposed = PostProcess::Expose(scene, input.TexCoord * BloomUvScale, ppScreenUV.x);
 #		endif
 	float3 curve = FilmicCurve(ExposureBias * exposed, Param.w);
 	float whiteScale =
@@ -198,7 +199,7 @@ float4 main(PS_INPUT input) : SV_Target0
 #			else
 	if (postProcess)
 #			endif
-		return PostProcess::Grade(exposed, adaptedLuminance, Cinematic, Tint, postFade);
+		return PostProcess::Grade(exposed, adaptedLuminance, Cinematic, Tint, postFade, ppScreenUV);
 #		endif
 
 	float luminance = dot(toned, float3(0.2125, 0.7154, 0.0721));

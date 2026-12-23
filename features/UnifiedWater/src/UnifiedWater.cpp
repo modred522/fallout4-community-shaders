@@ -1,6 +1,8 @@
 #include "UnifiedWater.h"
+
 #include "Features/UnifiedWater/LoadWatchdog.h"
 #include "Render/SharedDataLayout.h"
+#include "UI/NativeWidgetsBridge.h"
 
 #include "Log.h"
 #include "RE/B/BSModelDB.h"
@@ -451,6 +453,12 @@ namespace cs::features
 
 	void UnifiedWater::DrawSettings()
 	{
+		if (ui::native::IsDrawing()) {
+			if (ui::native::DrawActionButton("##uw_regen", "Regenerate Caches on Next Launch"))
+				_cache.ScheduleRegeneration();
+			ui::native::DrawNote("Activation changes require a restart.");
+			return;
+		}
 		if (dmui::ui::Button("Regenerate Caches on Next Launch"))
 			_cache.ScheduleRegeneration();
 		dmui::ui::Text("%s", "Activation changes require a restart.");

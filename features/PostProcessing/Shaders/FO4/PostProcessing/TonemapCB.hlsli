@@ -31,6 +31,12 @@ cbuffer PostProcessTonemap : register(b8)
 	float4 PPGlareView;
 	// Per source: xyz its unit direction in view space (x right, y up, z forward), w its disc's angular radius (radians).
 	float4 PPGlareSource[2];
+	// Camera optics 0 (all 0.0 by default): x CAS sharpening (0..1), y optical vignette (0..1), z vignette softness (0.1..1), w film halation (0..1).
+	float4 PPCamera0;
+	// Camera optics 1 (all 0.0 by default): x film grain strength (0..1), y film grain size (0.5..3), z chromatic aberration (0..1), w temporal grain phase.
+	float4 PPCamera1;
+	// Live split-screen compare & output metrics: x split divider X in [0..1] (<= 0 off), yz 1/outputWidth and 1/outputHeight, w baseline LUT valid (1 = valid).
+	float4 PPSplit;
 };
 
 #endif

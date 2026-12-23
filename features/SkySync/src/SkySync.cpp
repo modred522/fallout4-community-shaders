@@ -944,14 +944,22 @@ namespace cs::features
 			const auto cell = player ? player->GetParentCell() : nullptr;
 			const std::string editorID(GetEditorID(GetCellWorldspace(cell)));
 			const bool listed = IsListed(field.Values().DisabledWorldspaces, editorID);
-			const dmui::DisabledScope disabled{ editorID.empty() || listed };
-			const auto add = ui::DrawActionField({ "AddCurrentWorldspace", { .label = "Current worldspace", .help = "Adds the player's current worldspace to the list." } },
-				[&](const char* a_label) {
-					const bool pressed = dmui::ui::Button(("Add " + (editorID.empty() ? std::string("-") : editorID) + a_label).c_str());
-					return ui::EditResult{ pressed, pressed };
-				});
-			if (edit.Apply(add))
-				field.Values().DisabledWorldspaces.push_back(editorID);
+			if (ui::native::IsDrawing()) {
+				const bool dis = editorID.empty() || listed;
+				if (ui::native::DrawActionButton("##skysync_add_ws", "Add current worldspace", "Adds the player's current worldspace to the list.", dis)) {
+					field.Values().DisabledWorldspaces.push_back(editorID);
+					edit.Apply({ true, true });
+				}
+			} else {
+				const dmui::DisabledScope disabled{ editorID.empty() || listed };
+				const auto add = ui::DrawActionField({ "AddCurrentWorldspace", { .label = "Current worldspace", .help = "Adds the player's current worldspace to the list." } },
+					[&](const char* a_label) {
+						const bool pressed = dmui::ui::Button(("Add " + (editorID.empty() ? std::string("-") : editorID) + a_label).c_str());
+						return ui::EditResult{ pressed, pressed };
+					});
+				if (edit.Apply(add))
+					field.Values().DisabledWorldspaces.push_back(editorID);
+			}
 		}
 	}
 

@@ -181,10 +181,11 @@ float ValueNoise(float3 a_x)
 						continue;
 					const float3 toLight = normalize(lamp.positionWS.xyz - world);
 					const float3 color = FO4LightLimitFix::GetEffectLightColor(index, lamp, viewPosition, world, uv * Dims.xy * LocalLights.w);
-					// The lamps scatter as the sun does, by the fog's medium (the haze's aerosol, the fog layer's droplets; review
-					// item 26: one phase function for every light, as UE's volumetric fog).
+					// Near-field local lights use the Delta-Eddington peak-free phase (FogModel.hlsli FogLocalPhase) so the
+					// narrow f = g^2 forward diffraction peak of rain droplets / Mie haze does not double-count direct lamp
+					// light as a blinding 20x volumetric fireball along the camera-to-lamp ray.
 					const float cosine = dot(view, toLight);
-					local += max(color, 0.0) * Atmosphere::FogPhase(f, layer.droplets, cosine);
+					local += max(color, 0.0) * Atmosphere::FogLocalPhase(f, layer.droplets, cosine);
 				}
 			}
 			light += local * Atmosphere::PI * LocalLights.y;

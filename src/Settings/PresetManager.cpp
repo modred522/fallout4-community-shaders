@@ -229,7 +229,7 @@ namespace cs
 		return userHit ? userHit : builtinHit;
 	}
 
-	bool PresetManager::Apply(const PresetMeta& a_meta, std::string& a_err)
+	bool PresetManager::Apply(const PresetMeta& a_meta, std::string& a_err, bool a_preservePostProcessing)
 	{
 		toml::table table;
 		try {
@@ -273,6 +273,8 @@ namespace cs
 		std::vector<std::string> skipped;
 
 		for (const auto& [key, node] : *featuresTbl) {
+			if (a_preservePostProcessing && key.str() == "PostProcessing")
+				continue;
 			const auto* sub = node.as_table();
 			if (!sub)
 				continue;

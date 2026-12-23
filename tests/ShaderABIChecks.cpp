@@ -776,7 +776,8 @@ namespace
 			return error;
 		const ABIField bloom[]{ ABI_AS(BloomConstants, threshold, "Threshold"), ABI_AS(BloomConstants, upsampleRadius, "UpsampleRadius"),
 			ABI_AS(BloomConstants, upsampleMult, "UpsampleMult"), ABI_AS(BloomConstants, currentMipMult, "CurrentMipMult"),
-			ABI_AS(BloomConstants, sourceUvScale, "SourceUvScale") };
+			ABI_AS(BloomConstants, sourceUvScale, "SourceUvScale"), ABI_AS(BloomConstants, exposure, "Exposure"),
+			ABI_AS(BloomConstants, localParams, "LocalParams") };
 		if (auto error = CheckPassBuffer(a_root / "FO4/PostProcessing/BloomCS.hlsl", a_root, "cs_5_0", "CS_Prefilter", {}, "BloomCB", 1, sizeof(BloomConstants), bloom);
 			!error.empty())
 			return error;
@@ -802,7 +803,8 @@ namespace
 		const ABIField tonemap[]{ ABI_AS(Tonemap, exposure, "PPExposure"), ABI_AS(Tonemap, bloom, "PPBloom"), ABI_AS(Tonemap, game, "PPGame"),
 			ABI_AS(Tonemap, creative, "PPCreative"), ABI_AS(Tonemap, night, "PPNight"), ABI_AS(Tonemap, nightTint, "PPNightTint"), ABI_AS(Tonemap, local0, "PPLocal0"),
 			ABI_AS(Tonemap, local1, "PPLocal1"), ABI_AS(Tonemap, local2, "PPLocal2"), ABI_AS(Tonemap, local3, "PPLocal3"),
-			ABI_AS(Tonemap, glare, "PPGlare"), ABI_AS(Tonemap, glareView, "PPGlareView"), ABI_AS(Tonemap, glareSource, "PPGlareSource") };
+			ABI_AS(Tonemap, glare, "PPGlare"), ABI_AS(Tonemap, glareView, "PPGlareView"), ABI_AS(Tonemap, glareSource, "PPGlareSource"),
+			ABI_AS(Tonemap, camera0, "PPCamera0"), ABI_AS(Tonemap, camera1, "PPCamera1"), ABI_AS(Tonemap, split, "PPSplit") };
 		return CheckPassBuffer(std::filesystem::path(FO4CS_TEST_SHADER_DIR) / "TonemapProbe.hlsl", a_root, "ps_5_0", "main", {}, "PostProcessTonemap", 8, sizeof(Tonemap),
 			tonemap);
 	}

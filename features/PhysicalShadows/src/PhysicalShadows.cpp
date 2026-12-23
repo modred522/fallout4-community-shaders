@@ -2,6 +2,8 @@
 
 #include "Log.h"
 #include "LogThrottle.h"
+#include "Menu/I18n.h"
+#include "Menu/Menu.h"
 #include "Menu/Section.h"
 #include "Menu/SettingsEdit.h"
 #include "Render/Annotation.h"
@@ -705,21 +707,25 @@ namespace cs::features
 	{
 		settings::SettingsEdit edit{ *this };
 		const auto field = edit.Bind(_live);
-		if (const ui::Section section{ "physical-shadows-pcss", "Physical Sun & Moon Shadows" }; section) {
-			field(&Settings::QualityPreset, { .label = "Quality preset (0 Perf, 1 High, 2 Ultra)" });
-			field(&Settings::PenumbraScale, { .label = "Penumbra scale" });
-			field(&Settings::CloudSoftening, { .label = "Cloud deck softening" });
-			field(&Settings::MaxPenumbraMeters, { .label = "Max penumbra (m)" });
-			field(&Settings::NormalBiasTexels, { .label = "Normal-offset bias (texels)" });
-			field(&Settings::ReceiverPlaneBias, { .label = "Receiver-plane depth bias" });
-			field(&Settings::CascadeBlendFraction, { .label = "Cascade crossfade fraction" });
-			field(&Settings::BilateralDenoise, { .label = "Penumbra-guided bilateral denoiser" });
-			field(&Settings::BilateralStrength, { .label = "Bilateral filter strength" });
-			field(&Settings::ContactShadowBlend, { .label = "Contact shadow (SSS) penumbra coordination" });
-			field(&Settings::LocalAndFocusShadows, { .label = "Local spot/omni & focus shadow filtering" });
-			field(&Settings::CachedCascade2, { .label = "Cached far Cascade 2 (CPU/draw-call opt)" });
-			field(&Settings::CachedCascade2Interval, { .label = "Cached Cascade 2 refresh interval (frames)" });
-			field(&Settings::DebugView, { .label = "Debug view (0 Off, 1 Vis, 2 Cascades, 3 Penumbra, 4 Tiles)" });
+		constexpr ui::Collapsible closed{};
+		if (const ui::Section section{ "physical-shadows-pcss", i18n::Tr("Physical Shadow Quality", "物理阴影画质与柔度") }; section) {
+			field(&Settings::QualityPreset, { .label = i18n::Tr("Quality preset (0 Perf, 1 High, 2 Ultra)", "阴影画质档位 (0 性能 / 1 高 / 2 极致)") });
+			field(&Settings::PenumbraScale, { .label = i18n::Tr("Penumbra softness scale", "物理半影柔和倍率") });
+			field(&Settings::CloudSoftening, { .label = i18n::Tr("Cloud deck softening", "阴天云层软阴影联动") });
+			field(&Settings::BilateralDenoise, { .label = i18n::Tr("Spatial bilateral denoiser", "边缘保持空间降噪") });
+			field(&Settings::LocalAndFocusShadows, { .label = i18n::Tr("Local spot/omni & focus shadows", "点光源与人物特写软阴影") });
+			field(&Settings::CachedCascade2, { .label = i18n::Tr("Cache far Cascade 2 (CPU/FPS opt)", "远景级联 2 分帧缓存 (提升帧率)") });
+		}
+		if (const ui::Section section{ "physical-shadows-advanced", i18n::Tr("Advanced Bias & Cascade Tuning", "偏移、级联与降噪微调 (高级)"), closed }; section) {
+			field(&Settings::MaxPenumbraMeters, { .label = i18n::Tr("Max penumbra (m)", "最大半影半径 (m)") });
+			field(&Settings::NormalBiasTexels, { .label = i18n::Tr("Normal-offset bias (texels)", "法线偏移 (纹素)") });
+			field(&Settings::ReceiverPlaneBias, { .label = i18n::Tr("Receiver-plane depth bias", "接收面斜率深度偏移 (RPDB)") });
+			field(&Settings::CascadeBlendFraction, { .label = i18n::Tr("Cascade crossfade fraction", "级联过渡带比例") });
+			field(&Settings::BilateralStrength, { .label = i18n::Tr("Bilateral filter strength", "双边滤波强度") });
+			field(&Settings::ContactShadowBlend, { .label = i18n::Tr("Contact shadow (SSS) coordination", "接触阴影半影协同") });
+			field(&Settings::CachedCascade2Interval, { .label = i18n::Tr("Cached Cascade 2 refresh interval", "远景级联缓存刷新间隔 (帧)") });
+			if (cs::Menu::Get().IsDeveloperMode())
+				field(&Settings::DebugView, { .label = "Debug view (0 Off, 1 Vis, 2 Cascades, 3 Penumbra, 4 Tiles)" });
 		}
 	}
 

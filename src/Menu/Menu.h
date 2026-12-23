@@ -23,6 +23,12 @@ namespace cs
 
 		void Load();
 		bool Save();
+		[[nodiscard]] bool IsDeveloperMode() const noexcept { return _developerMode; }
+		[[nodiscard]] bool UseNativeUI() const noexcept { return _uiBackend != "dmui"; }
+		[[nodiscard]] const std::string& GetToggleKey() const noexcept { return _toggleKey; }
+		void SetDeveloperMode(bool a_enabled);
+		void SetLanguageMode(std::string a_mode);
+		void SetToggleKey(std::string a_key);
 		void ApplyDebugViewSelections();
 		void SelectDebugView(const Feature& a_feature, std::string_view a_view);
 		void DrawDebugViewSelector(const Feature& a_feature);
@@ -93,7 +99,19 @@ namespace cs
 			dmui::ImageResource image;
 		};
 
+		struct StylePreviewImage
+		{
+			std::uint64_t generation{};
+			bool attempted{};
+			dmui::ImageResource image;
+		};
+
 		void SetDebugViewSelection(const Feature& a_feature, std::string_view a_view);
+		void DrawStylePreview(dmui::Client& a_client, std::string_view a_styleId, const std::string& a_previewFile, float a_width, const char* a_fallbackTitle);
+		void DrawLanguageSelector(dmui::Client& a_client, const char* a_id);
+		void DrawQuickColorStyle(dmui::Client& a_client);
+		void DrawQuickGraphicsAndModules(dmui::Client& a_client);
+		void DrawColorStyleGallery(dmui::Client& a_client);
 		void DrawWhatsNew(dmui::Client& a_client);
 		void DrawCompatibility(dmui::Client& a_client);
 		void DrawFeatureOverview(dmui::Client& a_client);
@@ -116,7 +134,15 @@ namespace cs
 
 		debug_view::SelectionState _debugViews;
 		StartupLoadSnapshot _startupLoads;
+		std::string _languageMode{ "auto" };
+		std::string _uiBackend{ "native" };
+		std::string _toggleKey{ "Shift+F2" };
+		bool _developerMode{ false };
+		bool _startupDeveloperMode{ false };
+		bool _keepColorStyleOnPreset{ true };
+		int _styleGalleryFilter{ 0 };  // 0 All, 1 Builtin Parametric, 2 Film LUT, 3 Custom
 		std::unordered_map<std::string, DebugImage> _debugImages;
+		std::unordered_map<std::string, StylePreviewImage> _stylePreviews;
 		std::unordered_map<std::string, DMUI_Result> _hostCallFailures;
 		dmui::DialogSession _dialog;
 		std::atomic<ClearRequest> _clearRequested{ ClearRequest::kNone };

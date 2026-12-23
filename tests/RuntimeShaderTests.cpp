@@ -57,6 +57,7 @@ namespace
 	{
 		static const std::vector<Shader> shaders{
 			{ "FO4/CanonicalDepthCS.hlsl" },
+			{ "FO4/UI/GlassBlurCS.hlsl", "cs_5_0", {}, { Toggle("PASS_DOWNSAMPLE", "1") } },
 
 			{ "FO4/DynamicCubemaps/PrepareCaptureCS.hlsl", "cs_5_0", {}, { Toggle("REFLECTIONS") } },
 			{ "DynamicCubemaps/DetectCaptureLightingCS.hlsl", "cs_5_0", { { "DYNAMIC_CUBEMAPS_PREPARED_CAPTURE", "1" } } },
@@ -132,7 +133,7 @@ namespace
 			{ "FO4/PostProcessing/ExposureFusionCS.hlsl", "cs_5_0", {}, {}, "CS_FusionDownsample" },
 			{ "FO4/PostProcessing/ExposureFusionCS.hlsl", "cs_5_0", {}, {}, "CS_FusionBlendCoarse" },
 			{ "FO4/PostProcessing/ExposureFusionCS.hlsl", "cs_5_0", {}, {}, "CS_FusionBlendLaplacian" },
-			{ "PostProcessing/ColorGrading/colorgrading.hlsl", "cs_5_0", {}, { { { { "TONEMAP_FUNC", "GT7ToneMapping" } }, { { "TONEMAP_FUNC", "AgxMinimal" } }, { { "TONEMAP_FUNC", "ACESTonemap" } }, { { "TONEMAP_FUNC", "FrostbiteTonemap" } }, { { "TONEMAP_FUNC", "NeutwoTonemap" } }, { { "TONEMAP_FUNC", "PsychoVTonemap" } }, { { "TONEMAP_FUNC", "HermiteSplineTonemap" } }, { { "TONEMAP_FUNC", "UchimuraFilmic" } }, { { "TONEMAP_FUNC", "LottesFilmic" } }, { { "TONEMAP_FUNC", "ReinhardExt" } } } }, "CSLUTGen" },
+			{ "PostProcessing/ColorGrading/colorgrading.hlsl", "cs_5_0", {}, { { { { "TONEMAP_FUNC", "GT7ToneMapping" } }, { { "TONEMAP_FUNC", "AgxMinimal" } }, { { "TONEMAP_FUNC", "ACESTonemap" } }, { { "TONEMAP_FUNC", "FrostbiteTonemap" } }, { { "TONEMAP_FUNC", "NeutwoTonemap" } }, { { "TONEMAP_FUNC", "PsychoVTonemap" } }, { { "TONEMAP_FUNC", "HermiteSplineTonemap" } }, { { "TONEMAP_FUNC", "UchimuraFilmic" } }, { { "TONEMAP_FUNC", "LottesFilmic" } }, { { "TONEMAP_FUNC", "ReinhardExt" } }, { { "TONEMAP_FUNC", "OpenDRTTransform" } } } }, "CSLUTGen" },
 
 			// The shader's sample count is a scaled runtime value; compile its bounds.
 			{ "ScreenSpaceShadows/RaymarchCS.hlsl", "cs_5_0", { { "TERRAIN_BLENDING", "" } }, { { { { "SAMPLE_COUNT", "8" } }, { { "SAMPLE_COUNT", "480" } } } } },

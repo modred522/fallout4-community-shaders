@@ -5,6 +5,7 @@
 #include "OpenDRTSettings.h"
 #include "PostProcessingConstants.h"
 #include "PostProcessingSettings.h"
+#include "PostProcessingStyles.h"
 #include "ShaderDefines.h"
 #include "Utils/CSBuffer.h"
 #include "World/Weather/Block.h"
@@ -13,7 +14,10 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
+#include <vector>
 #include <winrt/base.h>
 
 namespace cs::settings
@@ -49,8 +53,33 @@ namespace cs::features
 				_resetAdaptation = true;
 		}
 		void DrawSettings() override;
+		bool ReloadShaders(std::string& a_error) override;
 		settings::LiveSettingsAccess* GetLiveSettings() override { return &_live; }
 		weather::Profiles* GetWeatherProfiles() override { return &_weather; }
+
+		// Live split-screen comparison state (consumed by HostClient's split divider overlay).
+		struct SplitScreenInfo
+		{
+			float position = 0.5f;
+			std::string leftLabel;
+			std::string rightLabel;
+		};
+		std::optional<SplitScreenInfo> SplitScreenState() const;
+		bool IsSplitCompareEnabled() const noexcept { return _settings.splitCompare; }
+		void SetSplitCompareEnabled(bool a_enabled);
+		float GetSplitComparePosition() const noexcept { return _settings.splitComparePosition; }
+		void SetSplitComparePosition(float a_pos);
+
+		// Color Style catalog & Creative LUT browser (shared with Home and Presets pages).
+		std::vector<post_processing::ColorStylePreset> GetColorStyles();
+		void RefreshColorStyles();
+		std::vector<std::string> GetAvailableCreativeLuts();
+		void RefreshCreativeLuts();
+		std::string ActiveStyleDisplayName(bool a_chinese = false) const;
+		bool ApplyColorStyleId(const std::string& a_styleId);
+		bool SaveCurrentAsCustomStyle(const std::string& a_name, std::string& a_error);
+		bool DeleteCustomStyle(const std::string& a_id, std::string& a_error);
+		const Settings& CurrentSettings() const noexcept { return _settings; }
 
 	private:
 		using F4 = std::array<float, 4>;
@@ -97,9 +126,10 @@ namespace cs::features
 		bool EnsureFusionResources(UINT a_activeWidth, UINT a_activeHeight);
 		void ExposureFusion(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_scene, UINT a_activeWidth, UINT a_activeHeight, UINT a_sourceWidth, UINT a_sourceHeight);
 		void UpdateLut(ID3D11DeviceContext* a_context);
+		void EnsureBaselineLut(ID3D11DeviceContext* a_context);
 		// Loads the creative LUT file when the setting names a new one; a failure leaves none and a status.
 		void EnsureCreativeLut();
-		ColorCB BuildColorConstants() const;
+		static ColorCB BuildColorConstants(const Settings& a_values, std::uint32_t a_tonemapper);
 		// Custom's sliders for the chosen curve's parameters (a_values is the draft).
 		static void DrawCurveParameters(settings::SettingsEdit& a_edit, Settings& a_values);
 		void BindTonemap(ID3D11DeviceContext* a_context);
@@ -148,6 +178,20 @@ namespace cs::features
 		std::unique_ptr<buffer::Texture3D> _lut;
 		bool _lutValid = false;
 		std::array<std::byte, sizeof(ColorCB)> _lutKey{};
+
+		// Lazy-allocated neutral ACES baseline LUT for live split-screen compare (0 VRAM when compare is off).
+		winrt::com_ptr<ID3D11ComputeShader> _baselineLutCS;
+		std::unique_ptr<buffer::Texture3D> _baselineLut;
+		bool _baselineLutValid = false;
+		std::array<std::byte, sizeof(ColorCB)> _baselineLutKey{};
+
+		float _grainPhase = 0.0f;
+
+		mutable std::mutex _catalogMutex;
+		std::vector<post_processing::ColorStylePreset> _styleCatalog;
+		bool _styleCatalogLoaded = false;
+		std::vector<std::string> _lutFiles;
+		bool _lutFilesLoaded = false;
 
 		winrt::com_ptr<ID3D11ShaderResourceView> _creativeLut;
 		float _creativeLutSize = 0.0f;

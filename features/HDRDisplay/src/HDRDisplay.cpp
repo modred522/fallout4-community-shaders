@@ -324,12 +324,19 @@ namespace cs::features
 		constexpr auto clamped = dmui::ui::SliderFlags::kAlwaysClamp;
 
 		if (const ui::Section section{ "hdr-display-output", "Output" }; section) {
+			const char* statusText = nullptr;
 			if (!render::TemporalPipeline::Get().IsHdrContainerActive())
-				dmui::ui::TextDisabled("HDR output is inactive; it needs windowed or borderless mode and Windows HDR on at launch.");
+				statusText = "HDR output is inactive; it needs windowed or borderless mode and Windows HDR on at launch.";
 			else if (_displayKnown.load(std::memory_order_acquire))
-				dmui::ui::TextDisabled(_windowsHdrOn.load(std::memory_order_acquire)       ? "Windows HDR is on." :
-									   _displaySupportsHdr.load(std::memory_order_acquire) ? "Windows HDR is off for this display." :
-																							 "This display does not report HDR.");
+				statusText = _windowsHdrOn.load(std::memory_order_acquire)       ? "Windows HDR is on." :
+				             _displaySupportsHdr.load(std::memory_order_acquire) ? "Windows HDR is off for this display." :
+				                                                                   "This display does not report HDR.";
+			if (statusText) {
+				if (ui::native::IsDrawing())
+					ui::native::DrawNote(statusText);
+				else
+					dmui::ui::TextDisabled("%s", statusText);
+			}
 			field(&Settings::enableHDR);
 			field(&Settings::paperWhite, { .format = "%d nits", .flags = clamped });
 			field(&Settings::peakNits, { .format = "%d nits", .flags = clamped });

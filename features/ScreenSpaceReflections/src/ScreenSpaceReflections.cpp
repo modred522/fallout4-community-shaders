@@ -903,9 +903,16 @@ namespace cs::features
 	{
 		settings::SettingsEdit edit{ *this };
 		const auto field = edit.Bind(_live);
+		const bool isNative = ui::native::IsDrawing();
+		const bool dis = !IsSwitchedOn();
 
 		if (const ui::Section section{ "ssr-quality", "Quality & Scope" }; section) {
-			dmui::ui::BeginDisabled(!IsSwitchedOn());
+			std::optional<dmui::DisabledScope> dmuiDis;
+			std::optional<ui::native::DisabledScope> natDis;
+			if (isNative)
+				natDis.emplace(dis);
+			else
+				dmuiDis.emplace(dis);
 			static const std::array resolutions{
 				dmui::ChoiceOption<std::uint32_t>{ 0u, "Half (Bilateral Upsample)", "half" },
 				dmui::ChoiceOption<std::uint32_t>{ 1u, "Full", "full" }
@@ -915,25 +922,32 @@ namespace cs::features
 			field(&Settings::MaxSteps, { .label = "Max Hi-Z steps" });
 			field(&Settings::WaterSSR, { .label = "Forward water SSR" });
 			field(&Settings::ExtendToSmoothSurfaces, { .label = "Extend to unmarked smooth surfaces" });
-			dmui::ui::EndDisabled();
 		}
 
 		if (const ui::Section section{ "ssr-raymarch", "Raymarch & Material" }; section) {
-			dmui::ui::BeginDisabled(!IsSwitchedOn());
+			std::optional<dmui::DisabledScope> dmuiDis;
+			std::optional<ui::native::DisabledScope> natDis;
+			if (isNative)
+				natDis.emplace(dis);
+			else
+				dmuiDis.emplace(dis);
 			field(&Settings::MaxRoughness, { .label = "Max roughness", .format = "%.2f" });
 			field(&Settings::RoughnessBias, { .label = "GGX tail bias", .format = "%.2f" });
 			field(&Settings::ThicknessBase, { .label = "Base thickness (m)", .format = "%.2f m" });
 			field(&Settings::ThicknessSlope, { .label = "Distance thickness slope", .format = "%.2f" });
 			field(&Settings::EdgeFadeX, { .label = "Horizontal edge fade", .format = "%.2f" });
 			field(&Settings::EdgeFadeY, { .label = "Vertical edge fade", .format = "%.2f" });
-			dmui::ui::EndDisabled();
 		}
 
 		if (const ui::Section section{ "ssr-denoise", "Denoising" }; section) {
-			dmui::ui::BeginDisabled(!IsSwitchedOn());
+			std::optional<dmui::DisabledScope> dmuiDis;
+			std::optional<ui::native::DisabledScope> natDis;
+			if (isNative)
+				natDis.emplace(dis);
+			else
+				dmuiDis.emplace(dis);
 			field(&Settings::TemporalStability, { .label = "Temporal stability", .format = "%.2f" });
 			field(&Settings::SpatialDenoise, { .label = "Roughness-adaptive A-Trous denoise" });
-			dmui::ui::EndDisabled();
 		}
 	}
 }

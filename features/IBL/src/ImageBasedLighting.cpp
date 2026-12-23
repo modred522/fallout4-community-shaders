@@ -295,15 +295,26 @@ namespace cs::features
 			field(&ibl::Settings::DisableInLoadingScreen);
 		if (const ui::Section section{ "ibl-sources", "Sources" }; section) {
 			const bool usesEnvSH = _settings.DALCMode < 2;
+			const bool isNative = ui::native::IsDrawing();
 			{
-				const dmui::DisabledScope disabled{ !usesEnvSH };
+				std::optional<dmui::DisabledScope> dmuiDis;
+				std::optional<ui::native::DisabledScope> natDis;
+				if (isNative)
+					natDis.emplace(!usesEnvSH);
+				else
+					dmuiDis.emplace(!usesEnvSH);
 				field(&ibl::Settings::EnvIBLScale, { .format = "%.2f" });
 				field(&ibl::Settings::EnvIBLSaturation, { .format = "%.2f" });
 			}
 			field(&ibl::Settings::SkyIBLScale, { .format = "%.2f" });
 			field(&ibl::Settings::SkyIBLSaturation, { .format = "%.2f" });
-			if (!usesEnvSH)
-				dmui::ui::TextDisabled("Environment IBL scale & saturation only apply in Luminance/Color Ratio modes.");
+			if (!usesEnvSH) {
+				constexpr const char* kNote = "Environment IBL scale & saturation only apply in Luminance/Color Ratio modes.";
+				if (isNative)
+					ui::native::DrawNote(kNote);
+				else
+					dmui::ui::TextDisabled("%s", kNote);
+			}
 		}
 		if (const ui::Section section{ "ibl-ambient", "Ambient Matching" }; section) {
 			field(&ibl::Settings::DALCAmount, { .format = "%.2f" });

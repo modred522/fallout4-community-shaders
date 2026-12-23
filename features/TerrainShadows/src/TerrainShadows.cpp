@@ -33,6 +33,7 @@
 #include "Render/SharedData.h"
 #include "Render/SharedFeatureData.h"
 #include "Telemetry/Telemetry.h"
+#include "UI/NativeWidgetsBridge.h"
 #include "Utils/CSUtil.h"
 #include "World/CelestialTransition.h"
 #include "World/Sky.h"
@@ -1105,21 +1106,25 @@ namespace cs::features
 			failed = _statusFailed;
 		}
 		if (failed) {
-			auto& client = host::HostClient::Get().Client();
 			const auto warning = std::format(
 				"Warning: Heightmap unavailable for '{}': {}. Terrain shadows "
 				"are doing nothing; regenerate "
 				"the map.",
 				worldspace.empty() ? "none" : worldspace,
 				detail.empty() ? "unknown failure" : detail);
-			if (!dmui::DrawStyledText(
-					client,
-					warning,
-					{ .tone = dmui::TextTone::kWarning,
-						.wrapped = true })) {
-				L->warn(
-					"DearModdingUI draw terrain warning failed: {}",
-					DMUI_ResultToString(client.LastResult()));
+			if (ui::native::IsDrawing()) {
+				ui::native::DrawNote(warning);
+			} else {
+				auto& client = host::HostClient::Get().Client();
+				if (!dmui::DrawStyledText(
+						client,
+						warning,
+						{ .tone = dmui::TextTone::kWarning,
+							.wrapped = true })) {
+					L->warn(
+						"DearModdingUI draw terrain warning failed: {}",
+						DMUI_ResultToString(client.LastResult()));
+				}
 			}
 		}
 	}

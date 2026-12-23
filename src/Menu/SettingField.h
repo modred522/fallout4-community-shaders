@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Host/HostClient.h"
+#include "UI/NativeWidgetsBridge.h"
 
 #include <DearModdingUI/Client.h>
 
@@ -107,6 +108,11 @@ namespace cs::ui
 		template <class Draw>
 		FieldOutcome DrawFieldRow(const FieldSpec& a_spec, std::optional<bool> a_reset, Draw&& a_draw)
 		{
+			if (native::IsDrawing()) {
+				// Fallback path for custom field rows in native mode (standard settings route via EditSetting/EditChoice).
+				const std::string hidden = "##" + std::string(a_spec.id);
+				return FieldOutcome{ a_draw(hidden.c_str()), false };
+			}
 			const std::string id(a_spec.id);
 			const std::string label(a_spec.look.label);
 			const std::string help(a_spec.look.help);

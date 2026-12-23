@@ -16,6 +16,7 @@
 #include "Render/TemporalPipeline.h"
 #include "Settings/FeatureConfig.h"
 #include "Settings/SettingsRegistry.h"
+#include "UI/NativeOverlay.h"
 #include "Utils/CSUtil.h"
 #include "Utils/ShaderCache/CacheStorage.h"
 #include "Utils/ShaderCache/CompilerIdentity.h"
@@ -193,11 +194,22 @@ namespace cs::d3d11
 			InvokeOwner("Debug-view selection", [] {
 				Menu::Get().ApplyDebugViewSelections();
 			});
+			InvokeOwner("Native UI bootstrap", [&] {
+				if (Menu::Get().UseNativeUI()) {
+					ui::NativeOverlay::Get().OnD3D11Ready(
+						*a_device,
+						*a_immediateContext,
+						*a_swapChain,
+						a_swapChainDesc->OutputWindow);
+				}
+			});
 			InvokeOwner("Dear-Modding UI bootstrap", [&] {
-				host::HostClient::Get().OnD3D11Bootstrap(
-					*a_device,
-					*a_swapChain,
-					a_swapChainDesc->OutputWindow);
+				if (!Menu::Get().UseNativeUI()) {
+					host::HostClient::Get().OnD3D11Bootstrap(
+						*a_device,
+						*a_swapChain,
+						a_swapChainDesc->OutputWindow);
+				}
 			});
 			InvokeOwner("Shader cache startup summary", [] {
 				LogShaderCacheSummary();

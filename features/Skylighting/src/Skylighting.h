@@ -37,6 +37,7 @@ namespace cs::features
 
 		std::string_view GetName() const override { return "Skylighting"; }
 		std::string_view GetDisplayName() const override { return "Skylighting"; }
+		std::string_view GetHostFeature() const override { return "ImageBasedLighting"; }
 		std::string GetCategory() const override { return FeatureCategories::kLighting; }
 		std::string GetFeatureSummary() const override
 		{

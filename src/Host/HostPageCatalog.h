@@ -74,6 +74,11 @@ namespace cs::host
 	inline constexpr std::string_view kWeatherCategoryId = "weather";
 	inline constexpr std::string_view kWeatherCategory = "Weather";
 	inline constexpr std::string_view kWeatherPageId = "weather";
+	inline constexpr std::string_view kDeveloperCategoryId = "developer";
+	inline constexpr std::string_view kDeveloperCategory = "Developer";
 
-	HostPageCatalog BuildPageCatalog(const std::vector<FeaturePageInput>& a_features);
+	HostPageCatalog BuildPageCatalog(
+		const std::vector<FeaturePageInput>& a_features,
+		bool a_developerMode = false,
+		bool a_chinese = false);
 }

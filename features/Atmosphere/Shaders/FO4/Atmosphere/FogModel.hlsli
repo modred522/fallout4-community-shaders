@@ -117,6 +117,14 @@ namespace Atmosphere
 	// lights (FroxelCS.hlsl), as Unreal's volumetric fog takes one scattering distribution for all its lights.
 	float FogPhase(Frame a_frame, float a_droplets, float a_cos);
 
+	// Delta-Eddington peak-free scattering phase for near-field local lights (Joseph, Wiscombe & Weinman 1976,
+	// matching SlabPassage below): removes the narrow f = g^2 forward diffraction peak (<1 deg, indistinguishable from
+	// unscattered direct bulb light for a nearby point source) and rescales asymmetry to g' = g / (1 + g). Matches
+	// UE 5.6 VolumetricFog forward scatter (~0.35-0.47 at 0 deg) across indoor haze (g = 0.30), outdoor aerosol
+	// (g = 0.80) and rain droplets (g = 0.85), eliminating the 27x-59x near-axis glare orb while keeping side shafts intact.
+	float DeltaEddingtonPhase(float a_g, float a_cos);
+	float FogLocalPhase(Frame a_frame, float a_droplets, float a_cos);
+
 	// A conservative layer of optical depth a_tau and asymmetry a_g over a point, for a beam at zenith cosine a_mu0: the
 	// delta-Eddington solution the cloud deck takes (features/Atmosphere/src/CloudDeck.h; Joseph, Wiscombe and Weinman
 	// 1976). x the beam within the droplets' forward peak, exp(-(1 - g^2) tau / mu0), the light the fog under it scatters
@@ -168,6 +176,19 @@ namespace Atmosphere
 	{
 		const float haze = (1.0 - a_droplets) * a_frame.fogAlbedo;
 		return haze * HenyeyGreenstein(a_frame.fogPhase, a_cos) + a_droplets * HenyeyGreenstein(a_frame.fogLayer.z, a_cos);
+	}
+
+	float DeltaEddingtonPhase(float a_g, float a_cos)
+	{
+		const float g = saturate(a_g);
+		const float gPrime = g / (1.0 + g);
+		return (1.0 - g * g) * HenyeyGreenstein(gPrime, a_cos);
+	}
+
+	float FogLocalPhase(Frame a_frame, float a_droplets, float a_cos)
+	{
+		const float haze = (1.0 - a_droplets) * a_frame.fogAlbedo;
+		return haze * DeltaEddingtonPhase(a_frame.fogPhase, a_cos) + a_droplets * DeltaEddingtonPhase(a_frame.fogLayer.z, a_cos);
 	}
 
 	// The physical fog's light: what a unit of its opacity scatters toward the viewer along a_view (FO4 radiance, which

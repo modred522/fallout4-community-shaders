@@ -48,9 +48,11 @@ namespace cs::host
 			std::string a_title = {}) noexcept;
 		void ResetOverlay() noexcept;
 		void SelectPage(HostPageKind a_kind) noexcept;
+		bool SelectPageById(std::string_view a_id) noexcept;
 
 		// True while the user has toggled the Performance Overlay HUD visible.
 		[[nodiscard]] bool IsOverlayVisible() const noexcept { return _overlayVisible.load(std::memory_order_relaxed); }
+		void SetOverlayVisible(bool a_visible) noexcept { _overlayVisible.store(a_visible, std::memory_order_relaxed); }
 
 	private:
 		HostClient();
