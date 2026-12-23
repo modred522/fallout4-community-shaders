@@ -1,0 +1,427 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Phase 2: Sparse OccupancyMip1-culled World-Space 6-Face Surface Cache Relighting.
+// Evaluates FO4 physical radiance units (no extra 1/PI, SharedData.cpp:175 & DFLight.hlsl:762):
+//   L_out(v, f) = rho_clamped(v, f) * (DirLight * NdotL * V_GI_sun * V_cloud + E_sky(Skylighting * SkyIBL)) + Emissive
+// Solid voxels strictly use one-sided Lambert + outward face shadow bias (zero thin-wall light leaks);
+// Foliage-only voxels (kTreeAnim) use UE 5.6 two-sided transmission (0.35 backface wrap).
+
+#include "Common/Color.hlsli"
+#include "Common/FrameBuffer.hlsli"
+#include "Common/Math.hlsli"
+#include "Common/SharedData.hlsli"
+#include "Common/Spherical Harmonics/SphericalHarmonics.hlsli"
+#include "Common/TransferFunctions.hlsli"
+#include "FO4/FO4ShaderData.hlsli"
+#include "FO4/GlobalIllumination/GIDDGICommon.hlsli"
+#include "FO4/GlobalIllumination/GIVoxelCommon.hlsli"
+#include "LightLimitFix/Attenuation.hlsli"
+
+cbuffer SurfaceRelightCB : register(b0)
+{
+	int4 CascadeBrickOrigin[4];
+	float4 CascadeVoxelSize;
+	float4 SunOrigin;       // xyz = texel-snapped ortho anchor, w = shadowTexelUnits
+	float4 SunRight;        // xyz = ortho right axis, w = invHalfExtent
+	float4 SunUp;           // xyz = ortho up axis, w = invDepthSpan
+	float4 SunDepth;        // xyz = -sunDir (forward into scene), w = invShadowRes
+	uint4 CascadeAndFlags;  // x = cascadeIndex, y = flags (bit0 sunShadow, bit1 cloudShadow, bit2 skylighting, bit3 skyIBL, bit4 prevDDGI, bit5 pureSky, bit6 localLights), z = localLightCount, w = unused
+	int4 PrevProbeOrigin[3];
+	float4 PrevProbeSpacingsAndMultiBounce;  // xyz = spacings (FO4 units), w = multiBounceStrength
+	float4 PrevProbeParams;                  // x = normalBiasFrac, y = viewBiasFrac, z = irradianceGamma, w = localLightScale
+};
+
+struct GILocalLightCone
+{
+	float3 direction;
+	float cosHalfAngle;
+	float exponent;
+	uint3 pad;
+};
+
+Texture3D<uint> SolidBricks : register(t0);
+Texture3D<uint> FoliageBricks : register(t1);
+Texture3D<uint> OccupancyMip0 : register(t2);
+Texture3D<uint> OccupancyMip1 : register(t3);
+Texture3D<float4> SurfaceAlbedo : register(t4);
+Texture3D<float3> SurfaceEmissive : register(t5);
+Texture2D<float> GISunShadowMap : register(t6);
+TextureCube<float> CloudShadowsCube : register(t7);
+Texture3D<float4> SkylightingProbes : register(t8);
+Texture2D<float4> SkyIBLSH : register(t9);
+Texture2D<float3> PrevBounceAtlas : register(t10);
+Texture2D<float2> PrevVisibilityAtlas : register(t11);
+Texture2D<float4> PrevProbeState : register(t12);
+StructuredBuffer<GILocalLightCone> LocalCones : register(t13);
+StructuredBuffer<LightLimitFix::Light> LocalLights : register(t14);
+
+SamplerComparisonState ShadowCmpSampler : register(s0);
+SamplerState LinearClamp : register(s1);
+
+RWTexture3D<float3> OutSurfaceRadiance : register(u0);
+
+static const uint kGiMaxGroupLocalLights = 32u;
+groupshared uint gs_groupLightCount;
+groupshared uint gs_groupLights[kGiMaxGroupLocalLights];
+
+// Fast coarse voxel shadow march between a surface cell and a local point/spot light.
+// Clears both the emitting surface (+0.6*surfSize along faceN) and the lamp fixture itself (0.85 m bulb clearance)
+// so streetlights inside metal pole voxels never self-occlude while solid walls cleanly block cross-room leaks.
+float TraceLocalLightVisibility(float3 a_startWS, float3 a_toLightDir, float a_distUnits, uint a_cascade, float a_voxSize)
+{
+	const float bulbClearance = max(1.1 * a_voxSize * 2.0, 0.85 * kGiUnitsPerMeter);
+	const float marchDist = a_distUnits - bulbClearance;
+	if (marchDist <= a_voxSize)
+		return 1.0;
+
+	const float stepSize = max(a_voxSize * 1.15, marchDist / 12.0);
+	const uint maxSteps = min(12u, uint(marchDist / stepSize));
+	const int3 minBrick = CascadeBrickOrigin[a_cascade].xyz;
+	const float invVox = 1.0 / a_voxSize;
+
+	[loop] for (uint s = 1u; s <= maxSteps; ++s)
+	{
+		float3 pWS = a_startWS + a_toLightDir * (float(s) * stepSize);
+		int3 vox = int3(floor(pWS * invVox));
+		int3 brick = vox >> 2;
+		int3 relBrick = brick - minBrick;
+		if (any(relBrick < 0) || any(relBrick >= int3(kGiBrickGridDim, kGiBrickGridDim, kGiBrickGridDim)))
+			break;
+		uint3 physBrick = GiWorldBrickToPhys(brick, a_cascade);
+		if ((OccupancyMip0.Load(int4(physBrick, 0)) & kGiOccSolidBit) == 0u)
+			continue;
+		uint2 mask64 = GiLoadBrick64(SolidBricks, physBrick);
+		if (GiTestBrick64(mask64, uint3(vox & 3)))
+			return 0.0;
+	}
+	return 1.0;
+}
+
+// Exact CloudShadows.hlsli spherical shell lookup (2 km altitude shell above planet radius).
+float SampleCloudShadow(float3 a_relPos, float3 a_sunDir)
+{
+	if ((CascadeAndFlags.y & 2u) == 0u || SharedData::cloudShadowsSettings.Opacity <= 1e-4)
+		return 1.0;
+	const float cloudHeight = 2000.0 * kGiUnitsPerMeter;
+	const float planetRadius = 6371000.0 * kGiUnitsPerMeter;
+	const float rcpHPlusR = 1.0 / (cloudHeight + planetRadius);
+	float3 p = (a_relPos + float3(0.0, 0.0, planetRadius)) * rcpHPlusR;
+	float b = dot(p, a_sunDir);
+	float disc = max(b * b - dot(p, p) + 1.0, 0.0);
+	float t = -b + sqrt(disc);
+	float3 dir = (p + a_sunDir * t) * (planetRadius + cloudHeight) - float3(0.0, 0.0, planetRadius);
+	float occ = CloudShadowsCube.SampleLevel(LinearClamp, dir, 0).x;
+	return saturate(1.0 - occ * SharedData::cloudShadowsSettings.Opacity);
+}
+
+// Direct 4-tap PCF lookup into our 2048^2 GI Sun Ortho Shadow Map using UE 5.6 Lumen card bias
+// (LumenSceneLighting.ush:26-35): surface normal offset + slope-scaled light offset in physical world units.
+float SampleGiSunShadow(float3 a_worldPos, float3 a_sunDir)
+{
+	if ((CascadeAndFlags.y & 1u) == 0u)
+		return 1.0;
+	float3 rel = a_worldPos - SunOrigin.xyz;
+	float ndcX = dot(rel, SunRight.xyz) * SunRight.w;
+	float ndcY = dot(rel, SunUp.xyz) * SunRight.w;
+	float depth01 = dot(rel, SunDepth.xyz) * SunUp.w + 0.5;
+	if (abs(ndcX) >= 0.995 || abs(ndcY) >= 0.995 || depth01 <= 0.0 || depth01 >= 1.0)
+		return 1.0;
+	float2 uv = float2(ndcX * 0.5 + 0.5, -ndcY * 0.5 + 0.5);
+	float stepUV = SunDepth.w;  // 1.0 / 2048 = 0.20 m
+	float vis = 0.0;
+	vis += GISunShadowMap.SampleCmpLevelZero(ShadowCmpSampler, uv + float2(-0.5, -0.5) * stepUV, depth01);
+	vis += GISunShadowMap.SampleCmpLevelZero(ShadowCmpSampler, uv + float2(0.5, -0.5) * stepUV, depth01);
+	vis += GISunShadowMap.SampleCmpLevelZero(ShadowCmpSampler, uv + float2(-0.5, 0.5) * stepUV, depth01);
+	vis += GISunShadowMap.SampleCmpLevelZero(ShadowCmpSampler, uv + float2(0.5, 0.5) * stepUV, depth01);
+	return vis * 0.25;
+}
+
+// Zero-dual-model Skylighting probe volume lookup (mirrors Skylighting.hlsli SampleNoBias + EvaluateDiffuse).
+void SampleSkylightingVolume(float3 a_posMS, out float4 a_sh, out float a_fade)
+{
+	a_sh = float4(sqrt(4.0 * Math::PI), 0.0, 0.0, 0.0);
+	a_fade = 0.0;
+	if ((CascadeAndFlags.y & 4u) == 0u || SharedData::InInterior)
+		return;
+	const float3 arraySize = float3(10000.0, 10000.0, 5000.0);
+	const uint3 arrayDim = uint3(256u, 256u, 128u);
+	float3 uvw = (a_posMS - SharedData::skylightingSettings.PosOffset.xyz) / arraySize + 0.5;
+	if (any(uvw <= 0.0) || any(uvw >= 1.0))
+		return;
+	float3 dists = min(uvw, 1.0 - uvw);
+	a_fade = saturate(min(dists.x, min(dists.y, dists.z)) / 0.05);
+
+	// Point-trilinear sample using 2x2x2 toroidal probe fetch.
+	float3 cellCoord = uvw * float3(arrayDim);
+	int3 c000 = int3(floor(cellCoord - 0.5));
+	float3 f = cellCoord - 0.5 - float3(c000);
+	float4 sum = 0.0;
+	float wSum = 0.0;
+	[unroll] for (int k = 0; k < 2; ++k)
+	{
+		[unroll] for (int j = 0; j < 2; ++j)
+		{
+			[unroll] for (int i = 0; i < 2; ++i)
+			{
+				int3 cid = c000 + int3(i, j, k);
+				if (any(cid < 0) || any(uint3(cid) >= arrayDim))
+					continue;
+				float3 tw = 1.0 - abs(float3(i, j, k) - f);
+				float w = tw.x * tw.y * tw.z;
+				uint3 tid = (uint3(cid) + SharedData::skylightingSettings.ArrayOrigin.xyz) % arrayDim;
+				sum += SkylightingProbes.Load(int4(tid, 0)) * w;
+				wSum += w;
+			}
+		}
+	}
+	if (wSum > 1e-5)
+		a_sh = sum / wSum;
+}
+
+float EvaluateSkyVis(float4 a_sh, float a_fade, float3 a_normalWS)
+{
+	const bool pureSky = (CascadeAndFlags.y & 32u) != 0u;
+	float hemiFallback = pureSky ? saturate(0.5 + 0.5 * a_normalWS.z) : lerp(0.25, 1.0, 0.5 + 0.5 * a_normalWS.z);
+	if (a_fade <= 1e-4)
+		return hemiFallback;
+	float3 cand = float3(a_normalWS.xy, max(0.0, a_normalWS.z));
+	float candLenSq = dot(cand, cand);
+	if (pureSky && candLenSq <= 1e-6)
+		return 0.0;
+	float3 biasedN = (candLenSq > 1e-6) ? (cand * rsqrt(candLenSq)) : float3(0.0, 0.0, 1.0);
+	float vis = saturate(SphericalHarmonics::FuncProductIntegral(a_sh, SphericalHarmonics::EvaluateCosineLobe(biasedN)) / Math::PI);
+	if (pureSky) {
+		float porousFloor = 0.08 * saturate(a_normalWS.z * 2.0 + 0.6);
+		vis = lerp(porousFloor, 1.0, vis);
+	} else {
+		vis = lerp(SharedData::skylightingSettings.MinDiffuseVisibility, 1.0, vis);
+	}
+	return lerp(hemiFallback, vis, a_fade);
+}
+
+// Evaluates physical Sky IBL SH (exact match to IBL.hlsli:40 & AmbientConsumer.hlsli:48 using -normalWS).
+float3 EvaluateSkyColor(float3 a_normalWS)
+{
+	const bool pureSky = (CascadeAndFlags.y & 32u) != 0u;
+	if ((CascadeAndFlags.y & 8u) != 0u && !SharedData::InInterior) {
+		float3 dir = -a_normalWS;
+		float4 shR = SkyIBLSH.Load(int3(0, 0, 0));
+		float4 shG = SkyIBLSH.Load(int3(1, 0, 0));
+		float4 shB = SkyIBLSH.Load(int3(2, 0, 0));
+		float3 sky;
+		if (pureSky) {
+			sh2 lobe = SphericalHarmonics::EvaluateCosineLobe(dir);
+			sky = float3(
+					  SphericalHarmonics::FuncProductIntegral(shR, lobe),
+					  SphericalHarmonics::FuncProductIntegral(shG, lobe),
+					  SphericalHarmonics::FuncProductIntegral(shB, lobe)) /
+			      Math::PI;
+		} else {
+			sky = float3(
+					  SphericalHarmonics::SHHallucinateZH3Irradiance(shR, dir),
+					  SphericalHarmonics::SHHallucinateZH3Irradiance(shG, dir),
+					  SphericalHarmonics::SHHallucinateZH3Irradiance(shB, dir)) /
+			      Math::PI;
+		}
+		sky = max(0.0, sky);
+		float dalcCalib = (pureSky && SharedData::iblSettings.DALCMode >= 2u) ? (1.0 + SharedData::iblSettings.DALCAmount) : 1.0;
+		return Color::Saturation(sky, SharedData::iblSettings.SkyIBLSaturation) * (SharedData::iblSettings.SkyIBLScale * dalcCalib);
+	}
+	float3 amb = max(0.0, FO4SharedData::GetAmbientLinear(a_normalWS));
+	return pureSky ? (amb * saturate(0.5 + 0.5 * a_normalWS.z)) : amb;
+}
+
+[numthreads(4, 4, 4)] void CS_RelightSurfaceCache(
+	uint3 a_groupId : SV_GroupID,
+	uint3 a_dtid : SV_DispatchThreadID,
+	uint a_gidx : SV_GroupIndex) {
+	uint cascade = CascadeAndFlags.x;
+	int3 minBrick = CascadeBrickOrigin[cascade].xyz;
+	int3 worldSurf = (minBrick << 1) + int3(a_dtid);
+	int3 worldBrick = worldSurf >> 1;
+
+	// Warp-uniform OccupancyMip1 early-out: 1 threadgroup (4x4x4 surface cells) == 2x2x2 bricks == 1 Mip1 texel!
+	uint3 physBrick = GiWorldBrickToPhys(worldBrick, cascade);
+	uint3 physMip1 = uint3(physBrick.x >> 1u, physBrick.y >> 1u, cascade * 16u + ((physBrick.z & 31u) >> 1u));
+	bool groupActive = (OccupancyMip1.Load(int4(physMip1, 0)) != 0u);
+
+	float voxSizes[4] = { CascadeVoxelSize.x, CascadeVoxelSize.y, CascadeVoxelSize.z, CascadeVoxelSize.w };
+	float voxSize = voxSizes[cascade];
+	float surfSize = voxSize * 2.0;
+
+	// Phase 4B: Warp-uniform cooperative local-light culling (barriers sit in uniform flow control for FXC).
+	uint totalLocalLights = (groupActive && (CascadeAndFlags.y & 64u) != 0u && cascade < 2u) ? min(CascadeAndFlags.z, 256u) : 0u;
+	if (a_gidx == 0u)
+		gs_groupLightCount = 0u;
+	GroupMemoryBarrierWithGroupSync();
+
+	if (totalLocalLights > 0u) {
+		int3 groupMinSurf = (minBrick << 1) + int3(a_groupId * 4u);
+		float3 groupMinMS = float3(groupMinSurf) * surfSize - FrameBuffer::CameraPosAdjust.xyz;
+		float3 groupMaxMS = float3(groupMinSurf + 4) * surfSize - FrameBuffer::CameraPosAdjust.xyz;
+		for (uint li = a_gidx; li < totalLocalLights; li += 64u) {
+			LightLimitFix::Light l = LocalLights[li];
+			if ((l.lightFlags & LightLimitFix::LightFlags::Disabled) != 0u || l.radius <= 1e-2 || l.fade <= 1e-4)
+				continue;
+			float3 closest = clamp(l.positionWS.xyz, groupMinMS, groupMaxMS);
+			float3 d = l.positionWS.xyz - closest;
+			if (dot(d, d) < l.radius * l.radius) {
+				uint slot;
+				InterlockedAdd(gs_groupLightCount, 1u, slot);
+				if (slot < kGiMaxGroupLocalLights)
+					gs_groupLights[slot] = li;
+			}
+		}
+	}
+	GroupMemoryBarrierWithGroupSync();
+	if (!groupActive)
+		return;
+	uint groupLights = min(gs_groupLightCount, kGiMaxGroupLocalLights);
+
+	uint m0 = OccupancyMip0.Load(int4(physBrick, 0));
+	uint faceCount = GiSurfFaceCount(cascade);
+	if (m0 == 0u) {
+		for (uint f = 0u; f < faceCount; ++f)
+			OutSurfaceRadiance[GiWorldSurfToPhys(worldSurf, cascade, f)] = float3(0.0, 0.0, 0.0);
+		return;
+	}
+
+	uint3 subCell = uint3(worldSurf & 1);
+	uint solidMask = ((m0 & kGiOccSolidBit) != 0u) ? GiExtractSubVoxelMask(GiLoadBrick64(SolidBricks, physBrick), subCell) : 0u;
+	uint foliageMask = ((m0 & kGiOccFoliageBit) != 0u) ? GiExtractSubVoxelMask(GiLoadBrick64(FoliageBricks, physBrick), subCell) : 0u;
+	if ((solidMask | foliageMask) == 0u) {
+		for (uint f = 0u; f < faceCount; ++f)
+			OutSurfaceRadiance[GiWorldSurfToPhys(worldSurf, cascade, f)] = float3(0.0, 0.0, 0.0);
+		return;
+	}
+
+	bool isFoliageOnly = (solidMask == 0u && foliageMask != 0u);
+	float3 cellCenterWS = (float3(worldSurf) + 0.5) * surfSize;
+	float3 cellPosMS = cellCenterWS - FrameBuffer::CameraPosAdjust.xyz;
+
+	float3 sunDir = normalize(SharedData::DirLightDirection.xyz);
+	float3 sunColor = max(0.0, SharedData::DirLightColor.rgb);
+	float cloudShadow = SampleCloudShadow(cellPosMS, sunDir);
+
+	float4 skySH;
+	float skyFade;
+	SampleSkylightingVolume(cellPosMS, skySH, skyFade);
+
+	float3 emissive = (cascade < 2u) ? SurfaceEmissive.Load(int4(GiWorldSurfToEmissivePhys(worldSurf, cascade), 0)) : float3(0.0, 0.0, 0.0);
+	// Default albedo for unseen faces: Kodak 18% neutral gray for solid architecture, natural olive green for unseen kTreeAnim foliage.
+	float3 defaultAlbedo = isFoliageOnly ? float3(0.08, 0.14, 0.05) : float3(0.18, 0.18, 0.18);
+
+	for (uint f = 0u; f < faceCount; ++f) {
+		uint3 physFace = GiWorldSurfToPhys(worldSurf, cascade, f);
+		float4 albTex = SurfaceAlbedo.Load(int4(physFace, 0));
+		float3 albedo = (albTex.a > 0.005) ? lerp(defaultAlbedo, GiDecodeAlbedo(albTex.rgb), saturate(albTex.a * 4.0)) : defaultAlbedo;
+		// Physical energy-conservation ceiling (spectral radius <= 0.80^2 = 0.64 guarantees stable infinite multi-bounce).
+		albedo = min(albedo, isFoliageOnly ? 0.70 : 0.80);
+
+		float3 faceN = (cascade < 2u) ? GiFaceNormal(f) : float3(0.0, 0.0, 1.0);
+		float ndlRaw = dot(faceN, sunDir);
+		float ndl;
+		if (cascade >= 2u) {
+			// Far-field isotropic cell represents blended horizontal roofs + vertical walls facing sun.
+			ndl = isFoliageOnly ? (0.55 * saturate(ndlRaw) + 0.25) : (0.65 * saturate(ndlRaw) + 0.20 * saturate(sunDir.z + 0.15));
+		} else if (isFoliageOnly) {
+			// Two-sided translucent canopy transmission (UE 5.6 SHADINGMODELID_TWOSIDED_FOLIAGE).
+			ndl = saturate(ndlRaw) + 0.35 * saturate(-ndlRaw);
+		} else {
+			// Strict one-sided Lambert on solid walls/roofs blocks front-to-back thin-wall light leaks.
+			ndl = saturate(ndlRaw);
+		}
+
+		float sunVis = 0.0;
+		if (ndl > 1e-4) {
+			// UE 5.6 GetCardWorldPositionForShadowing (LumenSceneLighting.ush:26-35):
+			// outward face normal offset + slope-scaled light offset scaled to physical cell size.
+			float3 shadowPos;
+			if (isFoliageOnly || cascade >= 2u) {
+				shadowPos = cellCenterWS + sunDir * (0.60 * surfSize);
+			} else {
+				float slopeBias = (0.35 + 0.65 * saturate(1.0 - saturate(ndlRaw))) * surfSize;
+				shadowPos = cellCenterWS + faceN * (0.55 * surfSize) + sunDir * slopeBias;
+			}
+			sunVis = SampleGiSunShadow(shadowPos, sunDir);
+		}
+
+		float3 direct = sunColor * (ndl * sunVis * cloudShadow);
+
+		// Phase 4B: Active LightLimitFix local point & spot lights (exact FO4 attenuation, cone & voxel shadow ray).
+		if (groupLights > 0u) {
+			float3 localDirect = float3(0.0, 0.0, 0.0);
+			float3 shadowStartWS = cellCenterWS + faceN * (0.60 * surfSize);
+			[loop] for (uint gi = 0u; gi < groupLights; ++gi)
+			{
+				uint li = gs_groupLights[gi];
+				LightLimitFix::Light l = LocalLights[li];
+				float3 toLight = l.positionWS.xyz - cellPosMS;
+				float distSq = dot(toLight, toLight);
+				if (distSq >= l.radius * l.radius)
+					continue;
+				float dist = sqrt(max(distSq, 1.0));
+				float3 lightDir = toLight / dist;
+				float lNdlRaw = dot(faceN, lightDir);
+				float lNdl = isFoliageOnly ? (saturate(lNdlRaw) + 0.35 * saturate(-lNdlRaw)) : saturate(lNdlRaw);
+				if (lNdl <= 1e-4)
+					continue;
+
+				float coneAtten = 1.0;
+				GILocalLightCone cone = LocalCones[li];
+				if (cone.exponent > 0.0) {
+					float cosAng = saturate(dot(-lightDir, cone.direction));
+					float t = saturate(1.0 - (1.0 - cosAng) / max(1.0 - cone.cosHalfAngle, 1e-4));
+					coneAtten = min(pow(t, cone.exponent), 1.0);
+					if (coneAtten <= 1e-4)
+						continue;
+				}
+
+				float x = saturate(dist * l.invRadius);
+				float nativeAtten = pow(max(0.0, 1.0 - x * x), 2.2);
+				float atten = ((l.lightFlags & LightLimitFix::LightFlags::InverseSquare) != 0u) ?
+				                  LightLimitFix::GetAttenuation(dist, l) :
+				                  nativeAtten;
+				float3 linColor = ((l.lightFlags & LightLimitFix::LightFlags::Linear) != 0u) ?
+				                      l.color :
+				                      TransferFunctions::SignedGamma22ToLinear(l.color);
+				float3 contrib = max(0.0, linColor) * (l.fade * atten * coneAtten * lNdl);
+				float contribLum = dot(contrib, float3(0.2126, 0.7152, 0.0722));
+				if (contribLum <= 1e-4)
+					continue;
+
+				float vis = (contribLum > 0.015) ? TraceLocalLightVisibility(shadowStartWS, lightDir, dist, cascade, voxSize) : 1.0;
+				localDirect += contrib * vis;
+			}
+			direct += min(localDirect * PrevProbeParams.w, 16.0);
+		}
+
+		float skyVis = EvaluateSkyVis(skySH, skyFade, faceN);
+		float3 skyIncident = EvaluateSkyColor(faceN) * skyVis;
+
+		// Phase 3 infinite multi-bounce loop: feed previous frame's converged DDGI probe bounce back into Surface Cache.
+		float3 multiBounce = float3(0.0, 0.0, 0.0);
+		if ((CascadeAndFlags.y & 16u) != 0u && PrevProbeSpacingsAndMultiBounce.w > 1e-4) {
+			uint mbCascade;
+			// View-independent surface bias along outward face normal only (viewDir = -faceN -> bias = normalBias).
+			float3 prevIrr = GiSampleDDGIBounceFromTextures(
+				cellCenterWS + faceN * (0.45 * surfSize),
+				faceN,
+				-faceN,
+				PrevProbeOrigin,
+				PrevProbeSpacingsAndMultiBounce.xyz,
+				PrevProbeParams.x,
+				0.0,
+				PrevProbeParams.z,
+				PrevBounceAtlas,
+				PrevVisibilityAtlas,
+				PrevProbeState,
+				LinearClamp,
+				mbCascade);
+			multiBounce = min(prevIrr * PrevProbeSpacingsAndMultiBounce.w, 16.0);
+		}
+
+		float3 radiance = albedo * (direct + skyIncident + multiBounce) + emissive;
+		radiance = (any(isnan(radiance)) || any(isinf(radiance))) ? float3(0.0, 0.0, 0.0) : clamp(radiance, 0.0, 64.0);
+		OutSurfaceRadiance[physFace] = radiance;
+	}
+}

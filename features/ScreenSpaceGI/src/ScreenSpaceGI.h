@@ -22,9 +22,9 @@ namespace cs::features
 		static ScreenSpaceGI* GetSingleton();
 		void WriteSharedData(render::SharedFeatureDataCB&, render::FO4SharedDataCB& a_fo4) override;
 		std::string_view GetName() const override { return "ScreenSpaceGI"; }
-		std::string_view GetDisplayName() const override { return "Screen Space GI"; }
+		std::string_view GetDisplayName() const override { return "Ambient Occlusion (XeGTAO)"; }
 		std::string GetCategory() const override { return FeatureCategories::kLighting; }
-		std::string GetFeatureSummary() const override { return "Screen-space ambient occlusion and indirect lighting."; }
+		std::string GetFeatureSummary() const override { return "Short-range screen-space contact ambient occlusion (XeGTAO)."; }
 		bool Configure(const toml::table&, std::string&) override;
 		void Load() override;
 		void Prepass() override;

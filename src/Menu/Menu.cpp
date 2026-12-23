@@ -753,7 +753,7 @@ namespace cs
 		// Compact 2-column grid of core live visual module switches (zero Upscaling/FG entries)
 		dmui::ui::Spacing();
 		static constexpr std::array<std::string_view, 8> kCoreModules{
-			"Atmosphere", "PhysicalShadows", "ScreenSpaceGI", "WaterEffects",
+			"Atmosphere", "PhysicalShadows", "GlobalIllumination", "WaterEffects",
 			"WetnessEffects", "Skin", "ScreenSpaceReflections", "VanillaPBR"
 		};
 		if (dmui::ui::BeginTable("home-core-modules", 2, dmui::ui::TableFlags::kSizingStretchSame)) {

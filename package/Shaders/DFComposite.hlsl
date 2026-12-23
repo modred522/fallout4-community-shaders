@@ -56,6 +56,9 @@ float3 AuthoredEnvironment(TextureCubeArray<float4> probe, SamplerState probeSam
 #	ifdef SSGI
 #		include "FO4/ScreenSpaceGIConsumer.hlsli"
 #	endif
+#	ifdef GLOBAL_ILLUMINATION
+#		include "FO4/GlobalIlluminationConsumer.hlsli"
+#	endif
 
 namespace VanillaPBR
 {
@@ -96,7 +99,17 @@ namespace VanillaPBR
 		FO4_AMBIENT_SKYLIGHTING_SET(pixelPosition, viewPosition, normalView);
 		float3 normalWS = normalize(FrameBuffer::ViewToWorld(normalView, false));
 		// Brightness only: the live sample already carries the light's color.
-		LiveAmbient = Color::RGBToLuminance(FO4Ambient::Diffuse(FO4SharedData::GetAmbientLinear(normalWS), normalView));
+		// Include physical DDGI bounce when active so glossy undersides under roofs reflect real indirect irradiance.
+		float3 liveAmbRGB = FO4Ambient::Diffuse(FO4SharedData::GetAmbientLinear(normalWS), normalView);
+#	ifdef GLOBAL_ILLUMINATION
+		[branch] if (FO4GI::IsOutdoorBounceActive())
+		{
+			const float3 worldPosAbs = FrameBuffer::ViewToWorld(viewPosition, true) + FrameBuffer::CameraPosAdjust.xyz;
+			const float3 viewDirWS = normalize(FrameBuffer::ViewToWorld(viewPosition, false));
+			liveAmbRGB += FO4GI::SampleBounce(pixelPosition, worldPosAbs, normalWS, viewDirWS);
+		}
+#	endif
+		LiveAmbient = Color::RGBToLuminance(liveAmbRGB);
 		LiveNdotV = saturate(dot(normalView, normalize(-viewPosition)));
 		LiveRoughness = SafeRoughness(gloss, materialClass);
 #	ifdef SSGI
@@ -1971,7 +1984,7 @@ float4 main(float4 svpos : SV_POSITION) : SV_Target
 
 #ifdef BSDFCOMPOSITE_PS_2D_ACCUMULATOR
 
-#	if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG) || defined(SSGI)
+#	if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG) || defined(SSGI) || defined(GLOBAL_ILLUMINATION)
 cbuffer PerFrame_CB12 : register(b12)
 {
 	DEFERRED_PERFRAME_CB12_SHARED_BLOCK;
@@ -1988,6 +2001,9 @@ cbuffer PerFrame_CB12 : register(b12)
 #	ifdef SSGI
 #		include "FO4/ForwardPosition.hlsli"
 #		include "FO4/ScreenSpaceGIConsumer.hlsli"
+#	elif defined(GLOBAL_ILLUMINATION)
+#		include "FO4/ForwardPosition.hlsli"
+#		include "FO4/GlobalIlluminationConsumer.hlsli"
 #	endif
 
 cbuffer ScreenData : register(b2)
@@ -2061,7 +2077,7 @@ float4 main(float4 position : SV_POSITION) : SV_Target0
 #	endif
 	float2 uv = position.xy * VPOSOffset[0].xy;
 	float4 base = baseTexture.SampleLevel(baseSampler, uv, 0.0);
-#	ifdef SSGI
+#	if defined(SSGI) || defined(GLOBAL_ILLUMINATION)
 	float3 ssgiAlbedo = base.xyz;
 #	endif
 #	if COMPOSITE_MATERIAL_5
@@ -2147,6 +2163,13 @@ float4 main(float4 position : SV_POSITION) : SV_Target0
 		color,
 		ssgiSpecular,
 		secondaryTexture.Sample(secondarySampler, uv).w);
+#	elif defined(GLOBAL_ILLUMINATION)
+	color = FO4GI::ComposeDiffuseStandalone(
+		position.xy,
+		FO4Forward::SceneViewPosition(position.xy),
+		float3x3(ViewToWorld_row0.xyz, ViewToWorld_row1.xyz, ViewToWorld_row2.xyz),
+		ssgiAlbedo,
+		color);
 #	endif
 
 #	if COMPOSITE_MODULATION
@@ -2166,6 +2189,8 @@ float4 main(float4 position : SV_POSITION) : SV_Target0
 
 #	ifdef SSGI
 #		include "FO4/ScreenSpaceGIConsumer.hlsli"
+#	elif defined(GLOBAL_ILLUMINATION)
+#		include "FO4/GlobalIlluminationConsumer.hlsli"
 #	endif
 
 cbuffer PerFrame_CB12 : register(b12)
@@ -2413,7 +2438,7 @@ PS_OUTPUT main(PS_INPUT input)
 #		endif
 		ambientWeighted = mad(litColor, 3.0, materialSecondary);
 	}
-#		ifdef SSGI
+#		if defined(SSGI) || defined(GLOBAL_ILLUMINATION)
 #			if defined(OG)
 	float2 ssgiNDC = float2(uv.x, 1.0 - uv.y) * 2.0 - 1.0;
 #			else
@@ -2422,6 +2447,7 @@ PS_OUTPUT main(PS_INPUT input)
 	float4 ssgiPosition = float4(ssgiNDC, linearizedDepth, 1.0);
 	float4 ssgiViewH = float4(dot(reprojRow0, ssgiPosition), dot(reprojRow1, ssgiPosition),
 		dot(reprojRow2, ssgiPosition), dot(reprojRow3, ssgiPosition));
+#			ifdef SSGI
 	ambientWeighted = ScreenSpaceGI::ComposeDiffuse(
 		input.position.xy,
 		ssgiViewH.xyz / ssgiViewH.www,
@@ -2430,6 +2456,14 @@ PS_OUTPUT main(PS_INPUT input)
 		mad(litColor, 3.0, ssgiEmissive),
 		ssgiSpecular,
 		g_tSecondaryColor.Sample(g_sSecondaryColor, uv).w);
+#			else
+	ambientWeighted = FO4GI::ComposeDiffuseStandalone(
+		input.position.xy,
+		ssgiViewH.xyz / ssgiViewH.www,
+		float3x3(ViewToWorld_row0.xyz, ViewToWorld_row1.xyz, ViewToWorld_row2.xyz),
+		baseColor,
+		ambientWeighted);
+#			endif
 #		endif
 #	endif
 
@@ -2510,6 +2544,13 @@ PS_OUTPUT main(PS_INPUT input)
 			mad(litColor, 3.0, ssgiEmissive),
 			ambientLight,
 			g_tSecondaryColor.Sample(g_sSecondaryColor, uv).w);
+#		elif defined(GLOBAL_ILLUMINATION)
+		ambientWeighted = FO4GI::ComposeDiffuseStandalone(
+			input.position.xy,
+			posView,
+			float3x3(ViewToWorld_row0.xyz, ViewToWorld_row1.xyz, ViewToWorld_row2.xyz),
+			baseColor,
+			ambientWeighted);
 #		endif
 #		if COMPOSITE_MODULATION
 #			if defined(OG)
@@ -2586,6 +2627,13 @@ PS_OUTPUT main(PS_INPUT input)
 			ambientWeighted,
 			0.0,
 			g_tSecondaryColor.Sample(g_sSecondaryColor, uv).w);
+#		elif defined(GLOBAL_ILLUMINATION) && COMPOSITE_SCENE_BLEND
+		ambientWeighted = FO4GI::ComposeDiffuseStandalone(
+			input.position.xy,
+			posView,
+			float3x3(ViewToWorld_row0.xyz, ViewToWorld_row1.xyz, ViewToWorld_row2.xyz),
+			baseColor,
+			ambientWeighted);
 #		endif
 #	endif
 		bool useGraySaturated = (fogMixFactor < FogColor1.w);
@@ -2778,6 +2826,8 @@ PS_OUTPUT main(PS_INPUT input)
 
 #	ifdef SSGI
 #		include "FO4/ScreenSpaceGIConsumer.hlsli"
+#	elif defined(GLOBAL_ILLUMINATION)
+#		include "FO4/GlobalIlluminationConsumer.hlsli"
 #	endif
 
 #	ifndef COMPOSITE_CB2_COUNT
@@ -3079,6 +3129,13 @@ float4 main(PSInput input) : SV_Target0
 			mad(diffuse, base.xyz, ssgiEmissive),
 			light,
 			ambientTexture.Sample(ambientSampler, uv).w);
+#	elif defined(GLOBAL_ILLUMINATION)
+	color = FO4GI::ComposeDiffuseStandalone(
+		input.position.xy,
+		worldPosition,
+		float3x3(ViewToWorld[0].xyz, ViewToWorld[1].xyz, ViewToWorld[2].xyz),
+		base.xyz,
+		color);
 #	endif
 #	if COMPOSITE_MATERIAL_EXCLUSION
 		float gloss = typeData.y * 3.0;

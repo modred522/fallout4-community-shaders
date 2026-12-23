@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Phase 3 Real-Time GI pixel consumer for DFComposite.hlsl and ScreenSpaceGIConsumer.hlsli.
+// Strictly orthogonal to Skylighting (0-bounce sky) and short-range XeGTAO; default OFF until Phase 5 sign-off.
+
+#ifndef FO4_GLOBAL_ILLUMINATION_CONSUMER
+#define FO4_GLOBAL_ILLUMINATION_CONSUMER
+
+#include "Common/FrameBuffer.hlsli"
+#include "Common/SharedData.hlsli"
+#include "FO4/FO4SharedData.hlsli"
+#include "FO4/GBuffer.hlsli"
+#include "FO4/GBufferViews.hlsli"
+#include "FO4/GlobalIllumination/GIDDGICommon.hlsli"
+#include "FO4/LinearSampler.hlsli"
+
+namespace FO4GI
+{
+	Texture2D<float3> GIBounceAtlas : register(t120);
+	Texture2D<float2> GIVisibilityAtlas : register(t121);
+	Texture2D<float4> GIProbeState : register(t122);
+	Texture2D<float4> GINearField : register(t123);
+
+	bool IsOutdoorBounceActive()
+	{
+		return ((asuint(FO4SharedData::GIParams.w) & 1u) != 0u) && !SharedData::InInterior;
+	}
+
+	float3 SampleBounce(float2 a_screenPosition, float3 a_worldPosAbs, float3 a_normalWS, float3 a_viewDirWS)
+	{
+		uint cascadeUnused;
+		float3 bounce = GiSampleDDGIBounceFromTextures(
+			a_worldPosAbs,
+			a_normalWS,
+			a_viewDirWS,
+			FO4SharedData::GIProbeOrigin,
+			FO4SharedData::GIProbeSpacingAndIntensity.xyz,
+			FO4SharedData::GIParams.x,
+			FO4SharedData::GIParams.y,
+			FO4SharedData::GIParams.z,
+			GIBounceAtlas,
+			GIVisibilityAtlas,
+			GIProbeState,
+			LinearSampler,
+			cascadeUnused);
+		// Phase 4A: Energy-conserving Lumen-style near-field (0.12-2.5 m) screen-space first-hit + seamless DDGI fallback.
+		// nf.rgb is premultiplied (hitConf * avgScreenHitRadiance), so nf.rgb + (1 - nf.a) * ddgi sums strictly to 1.0!
+		[branch] if ((asuint(FO4SharedData::GIParams.w) & 8u) != 0u)
+		{
+			float2 nfUV = saturate(FrameBuffer::GetDynamicResolutionUnadjustedScreenPosition(a_screenPosition * SharedData::BufferDim.zw));
+			float4 nf = GINearField.SampleLevel(LinearSampler, nfUV, 0);
+			bounce = max(0.0, nf.rgb) + (1.0 - saturate(nf.a)) * bounce;
+		}
+		return bounce * FO4SharedData::GIProbeSpacingAndIntensity.w;
+	}
+
+	// Standalone diffuse bounce path when ScreenSpaceGI is disabled or unloaded.
+	// Uses native FO4GBuffer::DecodeViewNormal on RT::kGBufferNormal (t79) — never Skyrim GBuffer::DecodeNormal!
+	float3 ComposeDiffuseStandalone(
+		float2 a_screenPosition,
+		float3 a_viewPosition,
+		float3x3 a_viewToWorld,
+		float3 a_albedo,
+		float3 a_color)
+	{
+		[branch] if (!IsOutdoorBounceActive()) return a_color;
+		int3 texel = int3(int2(a_screenPosition), 0);
+		float3 normalVS = FO4GBuffer::DecodeViewNormal(FO4GBufferViews::Normal.Load(texel).xy);
+		float3 normalWS = normalize(mul(a_viewToWorld, normalVS));
+		float3 worldPosAbs = FrameBuffer::ViewToWorld(a_viewPosition, true) + FrameBuffer::CameraPosAdjust.xyz;
+		float3 viewDirWS = normalize(FrameBuffer::ViewToWorld(a_viewPosition, false));
+		return a_color + SampleBounce(a_screenPosition, worldPosAbs, normalWS, viewDirWS) * a_albedo;
+	}
+}
+#endif

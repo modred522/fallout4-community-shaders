@@ -20,8 +20,16 @@ BilateralDenoise = true
 LocalAndFocusShadows = true
 CachedCascade2 = false
 
+[features.GlobalIllumination]
+EnableSurfaceCache = true
+EnableDDGI = true
+PurePhysicalSkyAmbient = true
+EnableLocalLightGI = true
+EnableNearFieldTrace = true
+NearFieldRangeM = 2.5
+RaysPerProbe = 96
+
 [features.ScreenSpaceGI]
-EnableGI = true
 ResolutionMode = 1
 NumSlices = 4
 NumSteps = 10

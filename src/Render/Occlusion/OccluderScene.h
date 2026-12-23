@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Render/Occlusion/OccluderBatch.h"
 #include "Render/Occlusion/OrthoFrustum.h"
 #include "Render/Occlusion/PrecipitationOcclusion.h"
 
@@ -10,6 +11,7 @@
 #include <vector>
 
 struct ID3D11DepthStencilView;
+struct ID3D11UnorderedAccessView;
 
 namespace RE
 {
@@ -29,11 +31,51 @@ namespace cs::engine
 	// Whether the scene runs and follows every change.
 	[[nodiscard]] bool OccluderSceneActive() noexcept;
 
+	// Shared render-layer consumers of the attached-cell occluder scene.
+	enum class OccluderSceneConsumer : std::uint32_t
+	{
+		kSkylighting = 1u << 0,
+		kGlobalIllumination = 1u << 1
+	};
+
+	// Marks a consumer active/inactive; clears the scene only once every consumer is inactive.
+	void SetOccluderSceneConsumer(OccluderSceneConsumer a_consumer, bool a_active) noexcept;
+
+	// Render thread: marks a_consumer active and syncs the scene at most once per frame sequence.
+	void SyncOccluderSceneForConsumer(OccluderSceneConsumer a_consumer, const OccluderPolicy& a_policy);
+
 	// Each frame the batch may capture: applies events; ignores the grid cut.
 	void SyncOccluderScene(const OccluderPolicy& a_policy);
 
 	// While the batch cannot capture: drops every leaf; the next sync rebuilds.
 	void ClearOccluderScene();
+
+	// GI voxelization: drains dirty bounds accumulated since the last consumption (render thread).
+	void ConsumeOccluderSceneDirty(bool& a_fullRebuild, std::vector<RE::NiBound>& a_dirtyBounds);
+
+	// GI voxelization: rasterizes core records (+ optional static-pose tree/moving records) into brickmap UAVs.
+	void VoxelizeOccluderScene(
+		const VoxelRegionDraw& a_region,
+		bool a_includeExtraStatic,
+		ID3D11UnorderedAccessView* a_solidBrickUAV,
+		ID3D11UnorderedAccessView* a_foliageBrickUAV);
+
+	// Phase 2 GI: renders core + optional static-pose tree/moving records into the 2048^2 GI sun ortho shadow map.
+	void DrawOccluderSceneForGiSun(
+		ID3D11DepthStencilView* a_target,
+		const SunShadowDraw& a_draw,
+		bool a_includeExtraStatic);
+
+	struct OccluderSceneGiStats
+	{
+		std::uint32_t cells = 0;
+		std::uint32_t leaves = 0;
+		std::uint32_t coreRecords = 0;
+		std::uint32_t extraRecords = 0;
+		std::uint32_t coreAlphaGroups = 0;
+		std::uint32_t extraAlphaGroups = 0;
+	};
+	[[nodiscard]] OccluderSceneGiStats GetOccluderSceneGiStats() noexcept;
 
 	// Any thread: the next sync re-walks every attached cell.
 	void RequestOccluderSceneRebuild() noexcept;

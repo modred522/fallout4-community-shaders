@@ -4,6 +4,7 @@
 #include "Render/FrameProfiler.h"
 #include "Render/Occlusion/OccluderBatch.h"
 #include "Render/Occlusion/OccluderClassify.h"
+#include "Render/Occlusion/OccluderPasses.h"
 #include "Render/Occlusion/OccluderRecordTable.h"
 #include "Render/Occlusion/OccluderWalk.h"
 
@@ -37,6 +38,9 @@ namespace cs::engine
 			// As of the last sync.
 			std::atomic<std::uint32_t> leaves{ 0 };
 			std::atomic<std::uint32_t> records{ 0 };
+			std::atomic<std::uint32_t> giExtraRecords{ 0 };
+			std::atomic<std::uint32_t> coreAlphaGroups{ 0 };
+			std::atomic<std::uint32_t> giExtraAlphaGroups{ 0 };
 			std::atomic<std::uint32_t> fallback{ 0 };
 			std::atomic<std::uint32_t> engineOnly{ 0 };
 			std::atomic<std::uint32_t> pending{ 0 };
@@ -58,6 +62,8 @@ namespace cs::engine
 		std::atomic<bool> g_sinked{ false };
 		// Events queue only while the scene runs; a sync turns it on.
 		std::atomic<bool> g_enabled{ false };
+		std::atomic<std::uint32_t> g_consumers{ 0 };
+		std::atomic<std::uint64_t> g_lastSyncedFrame{ 0 };
 		// Starts set: the first sync walks whatever attached before it.
 		std::atomic<bool> g_rebuild{ true };
 
@@ -181,6 +187,11 @@ namespace cs::engine
 			std::uint32_t group = 0;
 			// The instance buffer pinned in the pool for a resident merge record.
 			ID3D11Buffer* pinned = nullptr;
+			// Static-pose GI extra table for kTreeAnim / non-actor kMoving fallbacks (leaves Skylighting untouched).
+			BatchOutcome giExtraOutcome;
+			std::uint32_t giExtraSlot = kNoSlot;
+			std::uint32_t giExtraGroup = 0;
+			ID3D11Buffer* giExtraPinned = nullptr;
 			std::array<std::uint32_t, static_cast<std::size_t>(List::kCount)> listed{ kUnlisted, kUnlisted };
 			// The owning reference; 0 for cell art such as precombined meshes.
 			RE::TESFormID ref = 0;
@@ -339,8 +350,51 @@ namespace cs::engine
 				_coverageDirty = false;
 				_deferred.clear();
 				_suspects.clear();
+				_giDirtyBounds.clear();
+				_giFullRebuild = true;
 				RetryReleases();
 				Publish();
+			}
+
+			void ConsumeDirty(bool& a_fullRebuild, std::vector<RE::NiBound>& a_dirtyBounds)
+			{
+				a_fullRebuild = std::exchange(_giFullRebuild, false);
+				a_dirtyBounds.swap(_giDirtyBounds);
+				_giDirtyBounds.clear();
+			}
+
+			void Voxelize(
+				const VoxelRegionDraw& a_region,
+				bool a_includeExtraStatic,
+				ID3D11UnorderedAccessView* a_solidBrickUAV,
+				ID3D11UnorderedAccessView* a_foliageBrickUAV)
+			{
+				const auto coreAlpha = _alphaGroups.Active();
+				// Rigid static alpha-cutouts (rusted roofs, grates, chain-link fences) write to SolidBricks (u1);
+				// wind-animated kTreeAnim vegetation in _giExtraTable writes to FoliageBricks (u2).
+				auto coreRegion = a_region;
+				coreRegion.includeAlpha = a_region.includeOpaque;
+				coreRegion.alphaWritesFoliage = false;
+				VoxelizeOccluderBatch(coreRegion, _table, coreAlpha, a_solidBrickUAV, a_foliageBrickUAV);
+				if (a_includeExtraStatic && _giExtraTable.Used()) {
+					const auto extraAlpha = _giExtraAlphaGroups.Active();
+					auto extraRegion = a_region;
+					extraRegion.alphaWritesFoliage = true;
+					VoxelizeOccluderBatch(extraRegion, _giExtraTable, extraAlpha, a_solidBrickUAV, a_foliageBrickUAV);
+				}
+			}
+
+			void DrawGiSunShadow(
+				ID3D11DepthStencilView* a_target,
+				const SunShadowDraw& a_draw,
+				bool a_includeExtraStatic)
+			{
+				const auto coreAlpha = _alphaGroups.Active();
+				DrawOccluderSunShadow(a_target, a_draw, _table, coreAlpha);
+				if (a_includeExtraStatic && _giExtraTable.Used()) {
+					const auto extraAlpha = _giExtraAlphaGroups.Active();
+					DrawOccluderSunShadow(a_target, a_draw, _giExtraTable, extraAlpha);
+				}
 			}
 
 			void RetryReleases()
@@ -533,7 +587,9 @@ namespace cs::engine
 				}
 				std::erase_if(_byRef, [&](auto& a_entry) { return !Compact(a_entry.second, a_entry.first, &Leaf::ref); });
 				std::erase_if(_byCell, [&](auto& a_entry) { return !Compact(a_entry.second, a_entry.first, &Leaf::cell); });
-				L->info("occluder scene rebuilt: cells={} leaves={} records={}", _cellRoots.size(), _leaves.size(), _table.Used());
+				_giDirtyBounds.clear();
+				_giFullRebuild = true;
+				L->info("occluder scene rebuilt: cells={} leaves={} records={} gi_extra={}", _cellRoots.size(), _leaves.size(), _table.Used(), _giExtraTable.Used());
 			}
 
 			// Drops an owner's leaves the last walk did not stamp; compacts its index.
@@ -612,9 +668,102 @@ namespace cs::engine
 				Settle(leaf, verdict);
 			}
 
+			void NoteGiDirty(const RE::NiBound& a_bound)
+			{
+				if (_giFullRebuild || a_bound.fRadius <= 0.0f)
+					return;
+				if (_giDirtyBounds.size() >= 1024u) {
+					_giDirtyBounds.clear();
+					_giFullRebuild = true;
+					return;
+				}
+				_giDirtyBounds.push_back(a_bound);
+			}
+
+			[[nodiscard]] bool InstallGiExtra(Leaf& a_leaf, const BatchOutcome& a_extra)
+			{
+				a_leaf.giExtraOutcome = a_extra;
+				if (auto* instances = a_leaf.giExtraOutcome.instances) {
+					const auto first = AcquireBatchInstances(instances);
+					if (!first)
+						return false;
+					a_leaf.giExtraOutcome.record.instanceBase = *first;
+					a_leaf.giExtraPinned = instances;
+				}
+				if (a_leaf.giExtraOutcome.alpha) {
+					const auto group = _giExtraAlphaGroups.Acquire(a_leaf.giExtraOutcome.alpha->key, a_leaf.bound);
+					if (!group) {
+						if (a_leaf.giExtraPinned)
+							ReleaseBatchInstances(std::exchange(a_leaf.giExtraPinned, nullptr));
+						return false;
+					}
+					a_leaf.giExtraGroup = *group;
+				} else {
+					a_leaf.giExtraGroup = OpaqueGroup(a_leaf.giExtraOutcome.batchClass, a_leaf.giExtraOutcome.twoSided);
+				}
+				const BatchAlphaRecord* alphaRec = a_leaf.giExtraOutcome.alpha ? &a_leaf.giExtraOutcome.alpha->record : nullptr;
+				a_leaf.giExtraSlot = _giExtraTable.Allocate(a_leaf.giExtraOutcome.record, alphaRec, a_leaf.bound, a_leaf.giExtraGroup);
+				return true;
+			}
+
+			void UninstallGiExtra(Leaf& a_leaf)
+			{
+				if (a_leaf.giExtraSlot == kNoSlot)
+					return;
+				_giExtraTable.Release(std::exchange(a_leaf.giExtraSlot, kNoSlot));
+				if (a_leaf.giExtraGroup >= kOpaqueGroupCount)
+					_giExtraAlphaGroups.Release(a_leaf.giExtraGroup);
+				if (a_leaf.giExtraPinned)
+					ReleaseBatchInstances(std::exchange(a_leaf.giExtraPinned, nullptr));
+				a_leaf.giExtraOutcome = {};
+			}
+
+			void SettleGiExtra(Leaf& a_leaf)
+			{
+				if (Resident(a_leaf) || a_leaf.kind != OccluderVerdictKind::kFallback) {
+					UninstallGiExtra(a_leaf);
+					return;
+				}
+				const auto reason = a_leaf.outcome.fallback;
+				if (reason != BatchFallback::kTreeAnim && reason != BatchFallback::kMoving) {
+					UninstallGiExtra(a_leaf);
+					return;
+				}
+				const auto* lighting = netimmerse_cast<const RE::BSLightingShaderProperty*>(walk::ShaderOf(*a_leaf.geometry));
+				if (!lighting) {
+					UninstallGiExtra(a_leaf);
+					return;
+				}
+				const auto extra = ClassifyBatchable(*lighting, *a_leaf.geometry, OcclusionTechnique(*lighting, *a_leaf.geometry), /*a_allowTreeAnim=*/true);
+				if (extra.fallback) {
+					UninstallGiExtra(a_leaf);
+					return;
+				}
+				const bool keep = a_leaf.giExtraSlot != kNoSlot &&
+				                  extra.instances == a_leaf.giExtraOutcome.instances &&
+				                  extra.batchClass == a_leaf.giExtraOutcome.batchClass &&
+				                  extra.twoSided == a_leaf.giExtraOutcome.twoSided &&
+				                  (!extra.alpha == !a_leaf.giExtraOutcome.alpha) &&
+				                  (!extra.alpha || extra.alpha->key == a_leaf.giExtraOutcome.alpha->key);
+				if (keep) {
+					const auto instanceBase = a_leaf.giExtraOutcome.record.instanceBase;
+					a_leaf.giExtraOutcome = extra;
+					a_leaf.giExtraOutcome.record.instanceBase = instanceBase;
+					if (a_leaf.giExtraOutcome.alpha)
+						_giExtraAlphaGroups.Grow(a_leaf.giExtraGroup, a_leaf.bound);
+					const BatchAlphaRecord* alphaRec = a_leaf.giExtraOutcome.alpha ? &a_leaf.giExtraOutcome.alpha->record : nullptr;
+					_giExtraTable.Write(a_leaf.giExtraSlot, a_leaf.giExtraOutcome.record, alphaRec, a_leaf.bound);
+				} else {
+					UninstallGiExtra(a_leaf);
+					(void)InstallGiExtra(a_leaf, extra);
+				}
+			}
+
 			// Moves a leaf to its verdict; a record keeps its slot while it can.
 			void Settle(Leaf& a_leaf, const OccluderVerdict& a_verdict)
 			{
+				const bool hadPrev = Resident(a_leaf) || a_leaf.giExtraSlot != kNoSlot;
+				const RE::NiBound prevBound = a_leaf.bound;
 				a_leaf.bound = a_leaf.geometry->worldBound;
 				const auto& outcome = a_verdict.batch;
 				const bool keep = Resident(a_leaf) && a_verdict.kind == OccluderVerdictKind::kRecord && outcome.instances == a_leaf.outcome.instances &&
@@ -638,6 +787,11 @@ namespace cs::engine
 					}
 					Count(a_leaf, 1);
 				}
+				SettleGiExtra(a_leaf);
+				if (hadPrev)
+					NoteGiDirty(prevBound);
+				if (Resident(a_leaf) || a_leaf.giExtraSlot != kNoSlot)
+					NoteGiDirty(a_leaf.bound);
 				Link(a_leaf, List::kFed, !Resident(a_leaf));
 				Link(a_leaf, List::kPending, NeedsPoll(a_leaf));
 			}
@@ -715,7 +869,10 @@ namespace cs::engine
 			LeafMap::iterator Drop(LeafMap::iterator a_leaf)
 			{
 				auto& leaf = a_leaf->second;
+				if (Resident(leaf) || leaf.giExtraSlot != kNoSlot)
+					NoteGiDirty(leaf.bound);
 				Uninstall(leaf);
+				UninstallGiExtra(leaf);
 				Link(leaf, List::kFed, false);
 				Link(leaf, List::kPending, false);
 				Count(leaf, -1);
@@ -767,11 +924,14 @@ namespace cs::engine
 				}
 			}
 
-			void Publish() const
+			void Publish()
 			{
 				const auto kind = [&](OccluderVerdictKind a_kind) { return _kinds[static_cast<std::size_t>(a_kind)]; };
 				g_stats.leaves.store(static_cast<std::uint32_t>(_leaves.size()), std::memory_order_relaxed);
 				g_stats.records.store(_table.Used(), std::memory_order_relaxed);
+				g_stats.giExtraRecords.store(_giExtraTable.Used(), std::memory_order_relaxed);
+				g_stats.coreAlphaGroups.store(static_cast<std::uint32_t>(_alphaGroups.Active().size()), std::memory_order_relaxed);
+				g_stats.giExtraAlphaGroups.store(static_cast<std::uint32_t>(_giExtraAlphaGroups.Active().size()), std::memory_order_relaxed);
 				g_stats.fallback.store(kind(OccluderVerdictKind::kFallback), std::memory_order_relaxed);
 				g_stats.engineOnly.store(kind(OccluderVerdictKind::kEngineOnly), std::memory_order_relaxed);
 				g_stats.pending.store(static_cast<std::uint32_t>(_lists[static_cast<std::size_t>(List::kPending)].size()), std::memory_order_relaxed);
@@ -816,6 +976,10 @@ namespace cs::engine
 			SuspectMap _suspects;
 			OccluderRecordTable _table;
 			AlphaGroups _alphaGroups;
+			OccluderRecordTable _giExtraTable;
+			AlphaGroups _giExtraAlphaGroups;
+			std::vector<RE::NiBound> _giDirtyBounds;
+			bool _giFullRebuild = true;
 			OccluderPolicy _policy;
 			std::uint64_t _frame = 0;
 			std::uint64_t _stamp = 0;
@@ -831,16 +995,20 @@ namespace cs::engine
 
 	std::vector<HookInstall> InstallOccluderSceneHooks()
 	{
-		std::vector<HookInstall> installs{
-			InstallDetourHook<Set3DVerySimple_Hook>(RE::ID::TESObjectREFR::Set3DVerySimple, "TESObjectREFR::Set3DVerySimple"),
-			InstallDetourHook<PerformCellNodeAttach_Hook>(RE::ID::TESObjectCELL::PerformCellNodeAttach, "TESObjectCELL::PerformCellNodeAttach"),
-			InstallDetourHook<SetTransform_Hook<LocationTag>>(RE::ID::TESObjectREFR::SetLocationOnReference, "TESObjectREFR::SetLocationOnReference"),
-			InstallDetourHook<SetTransform_Hook<AngleTag>>(RE::ID::TESObjectREFR::SetAngleOnReference, "TESObjectREFR::SetAngleOnReference")
-		};
-		for (auto& install : installs)
-			install.required = false;
-		g_hooked.store(std::ranges::all_of(installs, &HookInstall::installed), std::memory_order_release);
-		return installs;
+		static std::once_flag once;
+		static std::vector<HookInstall> cached;
+		std::call_once(once, [] {
+			cached = {
+				InstallDetourHook<Set3DVerySimple_Hook>(RE::ID::TESObjectREFR::Set3DVerySimple, "TESObjectREFR::Set3DVerySimple"),
+				InstallDetourHook<PerformCellNodeAttach_Hook>(RE::ID::TESObjectCELL::PerformCellNodeAttach, "TESObjectCELL::PerformCellNodeAttach"),
+				InstallDetourHook<SetTransform_Hook<LocationTag>>(RE::ID::TESObjectREFR::SetLocationOnReference, "TESObjectREFR::SetLocationOnReference"),
+				InstallDetourHook<SetTransform_Hook<AngleTag>>(RE::ID::TESObjectREFR::SetAngleOnReference, "TESObjectREFR::SetAngleOnReference")
+			};
+			for (auto& install : cached)
+				install.required = false;
+			g_hooked.store(std::ranges::all_of(cached, &HookInstall::installed), std::memory_order_release);
+		});
+		return cached;
 	}
 
 	void RegisterOccluderSceneSinks()
@@ -858,6 +1026,28 @@ namespace cs::engine
 	bool OccluderSceneActive() noexcept
 	{
 		return g_enabled.load(std::memory_order_acquire);
+	}
+
+	void SetOccluderSceneConsumer(OccluderSceneConsumer a_consumer, bool a_active) noexcept
+	{
+		const std::uint32_t bit = static_cast<std::uint32_t>(a_consumer);
+		if (a_active) {
+			g_consumers.fetch_or(bit, std::memory_order_acq_rel);
+		} else {
+			const std::uint32_t prev = g_consumers.fetch_and(~bit, std::memory_order_acq_rel);
+			if ((prev & ~bit) == 0u)
+				ClearOccluderScene();
+		}
+	}
+
+	void SyncOccluderSceneForConsumer(OccluderSceneConsumer a_consumer, const OccluderPolicy& a_policy)
+	{
+		g_consumers.fetch_or(static_cast<std::uint32_t>(a_consumer), std::memory_order_acq_rel);
+		const std::uint64_t frame = cs::render::profiling::FrameSequence();
+		if (g_enabled.load(std::memory_order_acquire) && g_lastSyncedFrame.load(std::memory_order_relaxed) == frame && frame != 0u)
+			return;
+		SyncOccluderScene(a_policy);
+		g_lastSyncedFrame.store(frame, std::memory_order_relaxed);
 	}
 
 	void SyncOccluderScene(const OccluderPolicy& a_policy)
@@ -878,8 +1068,47 @@ namespace cs::engine
 			const std::scoped_lock lock{ g_queueMutex };
 			g_queue.clear();
 		}
+		g_lastSyncedFrame.store(0u, std::memory_order_relaxed);
 		g_rebuild.store(true, std::memory_order_relaxed);
 		GetScene().Clear();
+	}
+
+	void ConsumeOccluderSceneDirty(bool& a_fullRebuild, std::vector<RE::NiBound>& a_dirtyBounds)
+	{
+		GetScene().ConsumeDirty(a_fullRebuild, a_dirtyBounds);
+	}
+
+	void VoxelizeOccluderScene(
+		const VoxelRegionDraw& a_region,
+		bool a_includeExtraStatic,
+		ID3D11UnorderedAccessView* a_solidBrickUAV,
+		ID3D11UnorderedAccessView* a_foliageBrickUAV)
+	{
+		if (!OccluderSceneActive())
+			return;
+		GetScene().Voxelize(a_region, a_includeExtraStatic, a_solidBrickUAV, a_foliageBrickUAV);
+	}
+
+	void DrawOccluderSceneForGiSun(
+		ID3D11DepthStencilView* a_target,
+		const SunShadowDraw& a_draw,
+		bool a_includeExtraStatic)
+	{
+		if (!OccluderSceneActive())
+			return;
+		GetScene().DrawGiSunShadow(a_target, a_draw, a_includeExtraStatic);
+	}
+
+	OccluderSceneGiStats GetOccluderSceneGiStats() noexcept
+	{
+		return {
+			.cells = g_stats.cells.load(std::memory_order_relaxed),
+			.leaves = g_stats.leaves.load(std::memory_order_relaxed),
+			.coreRecords = g_stats.records.load(std::memory_order_relaxed),
+			.extraRecords = g_stats.giExtraRecords.load(std::memory_order_relaxed),
+			.coreAlphaGroups = g_stats.coreAlphaGroups.load(std::memory_order_relaxed),
+			.extraAlphaGroups = g_stats.giExtraAlphaGroups.load(std::memory_order_relaxed)
+		};
 	}
 
 	void RequestOccluderSceneRebuild() noexcept

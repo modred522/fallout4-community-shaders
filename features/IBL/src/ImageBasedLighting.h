@@ -50,6 +50,10 @@ namespace cs::features
 
 		// Packs b6; weather evaluation is frame-keyed as packs repeat.
 		void WriteSharedData(render::SharedFeatureDataCB& a_feature, render::FO4SharedDataCB&) override;
+		// Read-only view of the projected 4x1 Sky SH texture (render-thread only; nullptr when disabled/unready).
+		[[nodiscard]] ID3D11ShaderResourceView* GetSkyIBLSRV() const noexcept;
+		// When enabled (e.g. outdoor Real-Time GI), project SkyIBL with black lower hemisphere (UE 5.6 bLowerHemisphereIsBlack).
+		void SetPureUpperHemisphereSky(bool a_enabled) noexcept { _pureUpperSky.store(a_enabled, std::memory_order_release); }
 
 	private:
 		std::string_view GetRegistrationFailureMessage() const override;
@@ -87,6 +91,8 @@ namespace cs::features
 		// Two 4x1 R16G16B16A16_FLOAT textures: R, G and B SH, then the DALC ratio.
 		std::unique_ptr<buffer::Texture2D> _envSH, _skySH;
 		winrt::com_ptr<ID3D11ComputeShader> _projectCompute;
+		winrt::com_ptr<ID3D11ComputeShader> _projectSkyUpperCompute;
+		std::atomic_bool _pureUpperSky{ false };
 		std::atomic_bool _resourcesReady{ false };
 		// The sky cube provider runs before the pack.
 		std::atomic_bool _wantsSkyCube{ false };

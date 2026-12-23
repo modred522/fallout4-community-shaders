@@ -3,6 +3,7 @@
 #include "DynamicCubemapsSettings.h"
 #include "ExtendedMaterialsSettings.h"
 #include "FrameGenerationSettings.h"
+#include "GlobalIlluminationSettings.h"
 #include "HDRDisplaySettings.h"
 #include "HairSpecularSettings.h"
 #include "ImageBasedLightingSettings.h"
@@ -64,6 +65,7 @@ namespace
 		auto registry = BuildCoreRegistry();
 		const std::array features{
 			std::pair{ "ScreenSpaceGI", MakeSchemaView(ssgi_settings::kSchema) },
+			std::pair{ "GlobalIllumination", MakeSchemaView(global_illumination::kSchema) },
 			std::pair{ "Skin", MakeSchemaView(subsurface_scattering::kSchema) },
 			std::pair{ "HairSpecular", MakeSchemaView(hair_specular::kSchema) },
 			std::pair{ "Skylighting", MakeSchemaView(skylighting::kSchema) },

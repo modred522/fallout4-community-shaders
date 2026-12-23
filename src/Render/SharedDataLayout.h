@@ -184,8 +184,18 @@ namespace cs::render
 		std::uint32_t PhysicalShadowsReserved0 = 0;
 		std::uint32_t PhysicalShadowsReserved1 = 0;
 		std::uint32_t PhysicalShadowsReserved2 = 0;
+		// Phase 3 Real-Time GI (3-cascade 24x24x10 toroidal DDGI probes):
+		// GIProbeOrigin[c].xyz = integer world probe origin for cascade c (w = 0).
+		// GIProbeSpacingAndIntensity = (spacingC0, spacingC1, spacingC2 [FO4 units], bounceIntensity).
+		// GIParams = (normalBiasFrac, viewBiasFrac, irradianceGamma, asfloat(flags: bit0=outdoorBounceActive, bit1=multiBounce)).
+		DirectX::XMINT4 GIProbeOrigin[3]{};
+		DirectX::XMFLOAT4 GIProbeSpacingAndIntensity{ 140.0f, 350.0f, 840.0f, 1.0f };
+		DirectX::XMFLOAT4 GIParams{ 0.12f, 0.28f, 5.0f, 0.0f };
 	};
-	static_assert(sizeof(FO4SharedDataCB) == 992);
+	static_assert(sizeof(FO4SharedDataCB) == 1072);
+	static_assert(offsetof(FO4SharedDataCB, GIProbeOrigin) == 992);
+	static_assert(offsetof(FO4SharedDataCB, GIProbeSpacingAndIntensity) == 1040);
+	static_assert(offsetof(FO4SharedDataCB, GIParams) == 1056);
 	static_assert(offsetof(FO4SharedDataCB, EnabledPhysicalShadows) == 976);
 	static_assert(offsetof(FO4SharedDataCB, WaterRippleOriginAndInvSize) == 960);
 	static_assert(offsetof(FO4SharedDataCB, WaterNormalMipBias) == 896);

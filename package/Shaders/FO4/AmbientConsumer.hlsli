@@ -16,6 +16,13 @@ namespace FO4Ambient
 {
 	float3 Diffuse(float3 vanillaAmbient, float3 normalView)
 	{
+#if !defined(IBL) && defined(FO4CS_SUBSTRATE)
+		[branch] if (((asuint(FO4SharedData::GIParams.w) & 4u) != 0u) && !SharedData::InInterior)
+		{
+			const float3 normalWS = normalize(FrameBuffer::ViewToWorld(normalView, false));
+			vanillaAmbient *= saturate(0.5 + 0.5 * normalWS.z);
+		}
+#endif
 		return FO4_AMBIENT_SKYLIGHTING(FO4_AMBIENT_VANILLA_DIFFUSE(vanillaAmbient, normalView));
 	}
 
@@ -42,18 +49,26 @@ namespace FO4Ambient
 			skylightingDiffuse = Skylighting::GetCompositeDiffuse(skylightingSH, positionMS, normalWS);
 		}
 #	endif
-		float3 ambient = vanillaDALC * albedo * ambientScale;
+		const bool purePhysicalSky = ((asuint(FO4SharedData::GIParams.w) & 4u) != 0u) && !SharedData::InInterior;
+		float3 ambient = (purePhysicalSky ? (vanillaDALC * saturate(0.5 + 0.5 * normalWS.z)) : vanillaDALC) * albedo * ambientScale;
 #	ifdef IBL
 		[branch] if (SharedData::iblSettings.EnableIBL)
 		{
-			// FO4: the lighting replay and the occluded chroma share one evaluation.
-			ImageBasedLighting::DiffuseIBLTerms ibl = ImageBasedLighting::GetDiffuseIBLTerms(vanillaDALC, -normalWS);
-			ambient = ImageBasedLighting::GetDiffuseIBL(ibl) * albedo * ambientScale;
-			float3 directionalAmbientColor = ImageBasedLighting::GetDiffuseIBLOccluded(ibl, skylightingDiffuse) * albedo;
-			directionalAmbientColor = Color::RGBToYCoCg(directionalAmbientColor);
-			// FO4: no Masks.z; the lighting replay above supplies the luminance it wrote.
-			directionalAmbientColor.x = Color::RGBToYCoCg(ambient).x;
-			ambient = max(0, Color::YCoCgToRGB(directionalAmbientColor));
+			[branch] if (purePhysicalSky)
+			{
+				ambient = FO4IBL::PureUpperSky(normalWS) * albedo * ambientScale;
+			}
+			else
+			{
+				// FO4: the lighting replay and the occluded chroma share one evaluation.
+				ImageBasedLighting::DiffuseIBLTerms ibl = ImageBasedLighting::GetDiffuseIBLTerms(vanillaDALC, -normalWS);
+				ambient = ImageBasedLighting::GetDiffuseIBL(ibl) * albedo * ambientScale;
+				float3 directionalAmbientColor = ImageBasedLighting::GetDiffuseIBLOccluded(ibl, skylightingDiffuse) * albedo;
+				directionalAmbientColor = Color::RGBToYCoCg(directionalAmbientColor);
+				// FO4: no Masks.z; the lighting replay above supplies the luminance it wrote.
+				directionalAmbientColor.x = Color::RGBToYCoCg(ambient).x;
+				ambient = max(0, Color::YCoCgToRGB(directionalAmbientColor));
+			}
 		}
 #	endif
 		return ambient;

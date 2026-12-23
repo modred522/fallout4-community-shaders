@@ -130,6 +130,9 @@ namespace cs::features
 		create(_skySH, "IBL/SkySH");
 
 		_projectCompute = util::RequireComputeShader("IBL/DiffuseIBL.CS", L"Data\\Shaders\\IBL\\DiffuseIBLCS.hlsl");
+		_projectSkyUpperCompute = util::CompileShaderAs<ID3D11ComputeShader>(L"Data\\Shaders\\FO4\\IBL\\DiffuseSkyUpperIBLCS.hlsl");
+		if (_projectSkyUpperCompute)
+			render::annotation::SetName(_projectSkyUpperCompute.get(), "IBL/DiffuseSkyUpperIBL.CS");
 		_resourcesReady.store(true, std::memory_order_release);
 		L->info("SH textures ready: 2x 4x1 R16G16B16A16_FLOAT at t{}-t{}.", cs::render::kIblSHSlot.first, cs::render::kIblSHSlot.first + cs::render::kIblSHSlot.count - 1);
 	}
@@ -203,6 +206,13 @@ namespace cs::features
 		_counters.consumerBinds.fetch_add(1, std::memory_order_relaxed);
 	}
 
+	ID3D11ShaderResourceView* ImageBasedLighting::GetSkyIBLSRV() const noexcept
+	{
+		if (!IsEnabled() || !_resourcesReady.load(std::memory_order_acquire) || !_skySH)
+			return nullptr;
+		return _skySH->srv.get();
+	}
+
 	void ImageBasedLighting::Project(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_source,
 		buffer::Texture2D& a_target, std::string_view a_pass)
 	{
@@ -262,6 +272,8 @@ namespace cs::features
 			Project(context, environment, *_envSH, kEnvironmentPass);
 			_counters.envProjected.fetch_add(environment ? 1 : 0, std::memory_order_relaxed);
 		}
+		if (_pureUpperSky.load(std::memory_order_acquire) && _projectSkyUpperCompute)
+			context->CSSetShader(_projectSkyUpperCompute.get(), nullptr, 0);
 		Project(context, sky, *_skySH, kSkyPass);
 		_counters.skyProjected.fetch_add(sky ? 1 : 0, std::memory_order_relaxed);
 		_counters.projections.fetch_add(1, std::memory_order_relaxed);

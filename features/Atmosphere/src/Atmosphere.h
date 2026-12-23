@@ -73,6 +73,8 @@ namespace cs::features
 		{
 			return _produced.load(std::memory_order_acquire) ? _physicalGroundIrradiance.load(std::memory_order_relaxed) : 0.0f;
 		}
+		// Read-only view of the active 64x64x6 volumetric cloud shadow occlusion cube (render-thread only; nullptr if inactive).
+		[[nodiscard]] ID3D11ShaderResourceView* GetCloudShadowsSRV() const noexcept;
 
 	private:
 		using F4 = DirectX::XMFLOAT4;

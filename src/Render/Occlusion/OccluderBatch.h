@@ -11,6 +11,7 @@
 
 struct ID3D11Buffer;
 struct ID3D11DepthStencilView;
+struct ID3D11UnorderedAccessView;
 
 namespace RE
 {
@@ -145,10 +146,12 @@ namespace cs::engine
 	};
 
 	// Pure of capture state; a_technique is the stock occlusion technique.
+	// When a_allowTreeAnim is true, static-pose GI batching ignores kTreeAnim wind displacement.
 	[[nodiscard]] BatchOutcome ClassifyBatchable(
 		const RE::BSLightingShaderProperty& a_property,
 		RE::BSGeometry& a_geometry,
-		std::uint32_t a_technique);
+		std::uint32_t a_technique,
+		bool a_allowTreeAnim = false);
 
 	// Render thread: pins merge instances; the first pool record, or none.
 	[[nodiscard]] std::optional<std::uint32_t> AcquireBatchInstances(ID3D11Buffer* a_source);
@@ -193,6 +196,54 @@ namespace cs::engine
 		std::uint32_t a_extent,
 		const OrthoFrustum& a_frustum,
 		float a_bottom,
+		OccluderRecordTable& a_records,
+		std::span<const BatchAlphaGroup> a_alphaGroups);
+
+	// GI voxelization region parameters (physical meters converted to FO4 world units).
+	struct VoxelRegionDraw
+	{
+		float boxMinWorld[3]{};
+		float boxMaxWorld[3]{};
+		float voxelSizeUnits = 28.0f;  // 0.4 m * 70 units/m
+		std::int32_t regionMinVoxel[3]{};
+		std::int32_t regionMaxVoxel[3]{};
+		std::uint32_t cascadeIndex = 0;
+		bool includeOpaque = true;
+		bool includeAlpha = true;
+		// When false, alpha-tested cutouts (e.g. rusted metal roofs, grates, fences) write to SolidBricks (u1)
+		// instead of FoliageBricks (u2), reserving u2 strictly for wind-animated vegetation.
+		bool alphaWritesFoliage = true;
+	};
+
+	// Rasterizes a_records within a_region into 4x4x4 64-bit toroidal occupancy brickmaps
+	// (64x32x128 R32_UINT: u1 = solid opaque bricks, u2 = alpha-tested foliage bricks).
+	void VoxelizeOccluderBatch(
+		const VoxelRegionDraw& a_region,
+		OccluderRecordTable& a_records,
+		std::span<const BatchAlphaGroup> a_alphaGroups,
+		ID3D11UnorderedAccessView* a_solidBrickUAV,
+		ID3D11UnorderedAccessView* a_foliageBrickUAV);
+
+	// Reloads the lazily compiled GI voxelization & GI sun shadow VS/GS/PS shaders on the render thread.
+	bool ReloadOccluderVoxelShaders(std::string* a_error = nullptr);
+
+	// Phase 2: 2048^2 camera-centered world-aligned ortho sun shadow map parameters (FO4 world units).
+	struct SunShadowDraw
+	{
+		float sunOrigin[3]{};         // texel-snapped world anchor
+		float sunRight[3]{};          // ortho right axis
+		float sunUp[3]{};             // ortho up axis
+		float sunDepth[3]{};          // -sunDir (forward into scene)
+		float halfExtent = 14336.0f;  // 204.8 m -> total extent 409.6 m (0.20 m/texel at 2048)
+		float halfDepth = 24500.0f;   // 350.0 m -> total depth span 700.0 m
+		std::uint32_t resolution = 2048u;
+		bool includeAlpha = true;
+	};
+
+	// Renders a_records into a dedicated depth-only GI sun ortho shadow map using D3D11_CULL_NONE + depth pancaking.
+	void DrawOccluderSunShadow(
+		ID3D11DepthStencilView* a_target,
+		const SunShadowDraw& a_draw,
 		OccluderRecordTable& a_records,
 		std::span<const BatchAlphaGroup> a_alphaGroups);
 

@@ -594,6 +594,10 @@ namespace cs::features
 		a_strict = g_state.strict.CB();
 		return true;
 	}
+	std::uint32_t LightLimitFix::GetGatheredLightCount() const noexcept
+	{
+		return g_state.gridBuilt.load(std::memory_order_relaxed) ? g_state.clusterLights.load(std::memory_order_relaxed) : 0u;
+	}
 
 	void LightLimitFix::OnD3D11Ready(IDXGIAdapter*, ID3D11Device*)
 	{

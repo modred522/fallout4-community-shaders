@@ -199,6 +199,9 @@ namespace cs::render
 	// The prepass MRT2 envmap slot, for the light passes only.
 	inline constexpr SlotBlock kVanillaPbrEnvironmentSlot{ SlotKind::kTexture, kSlotPixel | kSlotCompute, true, 43,
 		{ "EnvironmentGBufferTexture" } };
+	// Phase 3-4 Real-Time GI: 3-cascade DDGI probe bounce atlas, Chebyshev visibility atlas, relocation/state, and Phase 4A near-field trace.
+	inline constexpr SlotBlock kGlobalIlluminationSlot{ SlotKind::kTexture, kSlotPixel | kSlotCompute, true, 120,
+		{ "GIBounceAtlas", "GIVisibilityAtlas", "GIProbeState", "GINearField" } };
 
 	// Compute, by owner.
 	inline constexpr SlotBlock kLlfTiledSlot{ SlotKind::kTexture, kSlotCompute, false, 8, { "LightLimitFixLights" } };
@@ -223,6 +226,7 @@ namespace cs::render
 		&kWaterCausticsSlot, &kWaterWaveSlot, &kWaterSurfaceAssetsSlot, &kWaterFoamSlot, &kWaterHydroSlot, &kWaterRipplesSlot, &kWaterRiverAssetsSlot, &kWaterCausticsSamplerSlot, &kPostProcessTonemapSlot, &kPostProcessLocalExposureSlot, &kPostProcessGlareSlot, &kPostProcessSplitBaselineSlot, &kAtmosphereSkySlot, &kAtmosphereFroxelSlot, &kAtmosphereCloudSlot, &kAtmosphereShaftsSlot, &kPostProcessConstantsSlot,
 		&kGBufferViewSlot, &kIblSHSlot, &kSsgiConsumerSlot,
 		&kSkylightingProbeSlot, &kSkylightingShadowVisibilitySlot, &kSkylightingCoverageSlot, &kTerrainShadowsHeightSlot, &kVanillaPbrEnvironmentSlot,
+		&kGlobalIlluminationSlot,
 		&kLlfTiledSlot, &kGrassCollisionFieldSlot, &kGrassCollisionConstantsSlot
 	};
 }

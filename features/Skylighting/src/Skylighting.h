@@ -78,6 +78,8 @@ namespace cs::features
 			DirectX::XMFLOAT3 anchorPosAdjust{};
 		};
 		[[nodiscard]] std::optional<ZenithOcclusionData> GetZenithOcclusion() const noexcept;
+		// Healthy read-only view of the 256x256x128 Skylighting SH probe volume (render-thread only; nullptr if inactive).
+		[[nodiscard]] ID3D11ShaderResourceView* GetBindableProbeArraySRV() const noexcept;
 
 	private:
 		bool ValidateInjectionPrerequisites(std::string& a_error) override;
@@ -166,8 +168,6 @@ namespace cs::features
 		void OnSunShadowRender();
 		CascadeSkip AcquireSunCascades(ProbeCascades& a_cascades);
 		void RenderDebug(ID3D11DeviceContext* a_context);
-		// Healthy with probes created, whether or not the feature is enabled.
-		ID3D11ShaderResourceView* GetBindableProbeArraySRV() const noexcept;
 		enum class Consumer : std::uint8_t
 		{
 			kWater,

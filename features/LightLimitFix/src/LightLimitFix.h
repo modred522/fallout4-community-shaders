@@ -42,6 +42,7 @@ namespace cs::features
 		// This frame's clusters for other features' compute passes: cones, lights, light list and grid (t34-t37),
 		// local shadow data and maps (t102-t103), the strict-light constants (b3). False before the grid is built.
 		bool GetClusterViews(ID3D11ShaderResourceView* (&a_grid)[4], ID3D11ShaderResourceView* (&a_shadows)[2], ID3D11Buffer*& a_strict) const noexcept;
+		std::uint32_t GetGatheredLightCount() const noexcept;
 		light_limit_fix::LocalShadowConfig GetLocalShadowConfig() const noexcept;
 		void DrawFailLoadMessage() override { DrawSettings(); }
 		std::string GetStartupNotice() const override;

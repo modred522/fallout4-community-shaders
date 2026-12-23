@@ -58,7 +58,7 @@ namespace cs::features
 	void ScreenSpaceGI::OnSettingsChanged(const Settings& a_previous)
 	{
 		// Only these fields change the shaders or history.
-		if (a_previous.enableGI == _settings.enableGI && a_previous.enableExperimentalSpecularGI == _settings.enableExperimentalSpecularGI &&
+		if (a_previous.enableExperimentalSpecularGI == _settings.enableExperimentalSpecularGI &&
 			a_previous.resolutionMode == _settings.resolutionMode && a_previous.enableTemporalDenoiser == _settings.enableTemporalDenoiser)
 			return;
 		_recompile = true;
@@ -106,8 +106,6 @@ namespace cs::features
 			defines.emplace_back("QUARTER_RES", "");
 		if (_settings.enableTemporalDenoiser)
 			defines.emplace_back("TEMPORAL_DENOISER", "");
-		if (_settings.enableGI)
-			defines.emplace_back("GI", "");
 		if (_settings.enableExperimentalSpecularGI)
 			defines.emplace_back("GI_SPECULAR", "");
 		_prepare = cs::util::CompileComputeShader("SSGI/Prepare.CS", L"Data\\Shaders\\FO4\\ScreenSpaceGI\\Prepare.cs.hlsl", defines);
@@ -163,12 +161,7 @@ namespace cs::features
 				specular ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R16G16_FLOAT, "SSGI/NormalGloss");
 			a_resources.normalGlossSpecular = specular;
 		}
-		if (_settings.enableGI) {
-			if (!a_resources.diffuse)
-				a_resources.diffuse = CreateComputeTexture(a_width, a_height, DXGI_FORMAT_R11G11B10_FLOAT, "SSGI/Diffuse");
-		} else {
-			a_resources.diffuse.reset();
-		}
+		a_resources.diffuse.reset();
 		// Only GI_SPECULAR kernels touch the specular history.
 		if (specular && !a_resources.specular[0]) {
 			const float clear[4]{};
@@ -262,17 +255,17 @@ namespace cs::features
 		data.NumSlices = static_cast<UINT>(_settings.numSlices);
 		data.NumSteps = static_cast<UINT>(_settings.numSteps);
 		data.MinScreenRadius = _settings.minScreenRadius * a_width;
-		data.EffectRadius = (std::max)(_settings.aoRadius, _settings.giRadius);
-		data.AORadius = _settings.aoRadius / data.EffectRadius;
-		data.GIRadius = _settings.giRadius / data.EffectRadius;
+		data.EffectRadius = _settings.aoRadius;
+		data.AORadius = 1.0f;
+		data.GIRadius = 0.0f;
 		data.Thickness = _settings.thickness;
 		data.DepthFadeRange = { _settings.depthFadeRange[0], _settings.depthFadeRange[1] };
 		data.DepthFadeScaleConst = 1.0f / (data.DepthFadeRange.y - data.DepthFadeRange.x);
-		data.GISaturation = _settings.giSaturation;
-		data.GIDistanceCompensation = _settings.giDistanceCompensation;
+		data.GISaturation = 0.0f;
+		data.GIDistanceCompensation = 0.0f;
 		data.GICompensationMaxDist = _settings.aoRadius;
 		data.AOPower = _settings.aoPower;
-		data.GIStrength = _settings.giStrength;
+		data.GIStrength = 0.0f;
 		data.DepthDisocclusion = _settings.depthDisocclusion;
 		data.NormalDisocclusion = _settings.normalDisocclusion;
 		data.MaxAccumFrames = static_cast<UINT>(_settings.maxAccumFrames);
@@ -327,7 +320,6 @@ namespace cs::features
 		_motionAvailable = motion != nullptr;
 		_tiledAvailable = diffuseB != nullptr;
 		if (!camera || !depth || !normals || !material || !motion ||
-			(_settings.enableGI && (!albedo || !emissive || !diffuse || !specular || (tiled && (!diffuseB || !specularB)))) ||
 			!cs::render::IsSharedDataReady()) {
 			QueueReset("missing_inputs");
 			return;
@@ -389,9 +381,7 @@ namespace cs::features
 				{ t.radianceTemp->uav.get(), t.accumulation[!_lastAccum]->uav.get(), t.ao[!ao]->uav.get(),
 					t.luma[!gi]->uav.get(), t.chroma[!gi]->uav.get(), specularUAV(!ao) },
 				internalWidth, internalHeight, 8, "ScreenSpaceGI::RadianceDisocc");
-			// gi.cs reads the radiance mips only under GI.
-			if (_settings.enableGI)
-				prefilter(2, t.radianceTemp->srv.get(), t.radiance, internalWidth, internalHeight, "ScreenSpaceGI::PrefilterRadiance");
+			// Phase 5: diffuse bounce moved to GlobalIllumination; ScreenSpaceGI runs lean XeGTAO only.
 			ao = !ao;
 			gi = !gi;
 			_lastAccum = !_lastAccum;
@@ -493,7 +483,7 @@ namespace cs::features
 
 	void ScreenSpaceGI::CollectTelemetry(cs::telemetry::Sink& a_sink) const
 	{
-		a_sink.Field("injection_registered", _registrationsReady.load()).Field("resources_ready", _resourcesReady.load()).Field("resource_init_failed", _failed.load()).Field("ao_produced", _produced.load()).Field("ao_denoised", _produced && _settings.enableTemporalDenoiser).Field("vanilla_ssao_applied", _vanillaSSAOApplied.load()).Field("radiance_available", _produced.load()).Field("bounce_produced", _produced && _settings.enableGI).Field("bounce_denoised", _produced && _settings.enableGI && _settings.enableBlur).Field("normal_bound", _binds > 0 && _produced).Field("history_valid", _produced && _historyUsed).Field("motion_available", _motionAvailable.load()).Field("temporal_dispatches", static_cast<std::int64_t>(_produced && _settings.enableTemporalDenoiser ? 2 + _settings.enableBlur : 0)).Field("reset_count", static_cast<std::int64_t>(_resetCount.load())).Field("last_reset_reason", std::string_view(_resetReason.load())).Field("tiled_b_available", _tiledAvailable.load()).Field("tiled_lighting_active", _tiled.load()).Field("camera_ready", _cameraReady.load()).Field("camera_origin", std::format("{} {} {}", _origin[0].load(), _origin[1].load(), _origin[2].load())).Field("camera_previous_origin", std::format("{} {} {}", _previousOrigin[0].load(), _previousOrigin[1].load(), _previousOrigin[2].load())).Field("radiance_source_count", static_cast<std::int64_t>(_produced && _settings.enableGI ? (_tiled ? 2 : 1) : 0)).Field("composition_binds", static_cast<std::int64_t>(_binds.load())).Field("repeat_callbacks", static_cast<std::int64_t>(_repeats.load())).Field("resolution_mode", static_cast<std::int64_t>(_settings.resolutionMode)).Field("generation", static_cast<std::int64_t>(_generation)).Dimensions("working", _width, _height);
+		a_sink.Field("injection_registered", _registrationsReady.load()).Field("resources_ready", _resourcesReady.load()).Field("resource_init_failed", _failed.load()).Field("ao_produced", _produced.load()).Field("ao_denoised", _produced && _settings.enableTemporalDenoiser).Field("vanilla_ssao_applied", _vanillaSSAOApplied.load()).Field("radiance_available", _produced.load()).Field("bounce_produced", false).Field("bounce_denoised", false).Field("normal_bound", _binds > 0 && _produced).Field("history_valid", _produced && _historyUsed).Field("motion_available", _motionAvailable.load()).Field("temporal_dispatches", static_cast<std::int64_t>(_produced && _settings.enableTemporalDenoiser ? 2 + _settings.enableBlur : 0)).Field("reset_count", static_cast<std::int64_t>(_resetCount.load())).Field("last_reset_reason", std::string_view(_resetReason.load())).Field("tiled_b_available", _tiledAvailable.load()).Field("tiled_lighting_active", _tiled.load()).Field("camera_ready", _cameraReady.load()).Field("camera_origin", std::format("{} {} {}", _origin[0].load(), _origin[1].load(), _origin[2].load())).Field("camera_previous_origin", std::format("{} {} {}", _previousOrigin[0].load(), _previousOrigin[1].load(), _previousOrigin[2].load())).Field("radiance_source_count", static_cast<std::int64_t>(0)).Field("composition_binds", static_cast<std::int64_t>(_binds.load())).Field("repeat_callbacks", static_cast<std::int64_t>(_repeats.load())).Field("resolution_mode", static_cast<std::int64_t>(_settings.resolutionMode)).Field("generation", static_cast<std::int64_t>(_generation)).Dimensions("working", _width, _height);
 	}
 
 	void ScreenSpaceGI::DrawSettings()
@@ -502,14 +492,13 @@ namespace cs::features
 		settings::SettingsEdit edit{ *this };
 		const auto field = edit.Bind(_live);
 		constexpr ui::Collapsible closed{};
-		const auto preset = [&](int a_slices, int a_steps, int a_resolution, bool a_gi) {
+		const auto preset = [&](int a_slices, int a_steps, int a_resolution) {
 			auto& draft = field.Values();
 			draft.numSlices = a_slices;
 			draft.numSteps = a_steps;
 			if (a_resolution >= 0)
 				draft.resolutionMode = a_resolution;
 			draft.enableBlur = true;
-			draft.enableGI = a_gi;
 			edit.Apply({ true, true });
 		};
 		const bool isNative = ui::native::IsDrawing();
@@ -528,9 +517,8 @@ namespace cs::features
 			};
 			return Guard(isNative, a_dis);
 		};
-		if (const ui::Section section{ "ssgi-toggles", i18n::Tr("Core Toggles & Quality", "基础开关与画质") }; section) {
+		if (const ui::Section section{ "ssgi-toggles", i18n::Tr("Ambient Occlusion Quality", "环境光遮蔽画质与强度") }; section) {
 			const auto gRoot = scopedDis(!IsSwitchedOn());
-			field(&Settings::enableGI, { .label = i18n::Tr("Indirect Lighting (GI)", "开启间接反射光照 (GI)") });
 			struct Preset
 			{
 				const char* label;
@@ -538,14 +526,12 @@ namespace cs::features
 				int slices;
 				int steps;
 				int resolution;
-				bool gi;
 			};
 			static constexpr std::array presets{
-				Preset{ "AO only", "ao-only", 1, 6, -1, false },
-				Preset{ "Low", "low", 10, 12, 2, true },
-				Preset{ "Standard", "standard", 4, 8, 1, true },
-				Preset{ "Extreme", "extreme", 4, 8, 0, true },
-				Preset{ "Reference", "reference", 8, 10, 0, true }
+				Preset{ "Low", "low", 2, 6, 2 },
+				Preset{ "Standard", "standard", 4, 8, 1 },
+				Preset{ "Extreme", "extreme", 4, 8, 0 },
+				Preset{ "Reference", "reference", 8, 10, 0 }
 			};
 			std::uint32_t current = 0;
 			std::vector<dmui::ChoiceOption<std::uint32_t>> presetOptions{ { 0, i18n::Tr("Custom", "自定义"), "custom", false } };
@@ -553,29 +539,24 @@ namespace cs::features
 				const auto& p = presets[i];
 				presetOptions.push_back({ i + 1, p.label, p.key });
 				if (!current && _live.Draft().numSlices == p.slices && _live.Draft().numSteps == p.steps &&
-					_live.Draft().enableGI == p.gi && _live.Draft().enableBlur &&
+					_live.Draft().enableBlur &&
 					(p.resolution < 0 || _live.Draft().resolutionMode == p.resolution))
 					current = i + 1;
 			}
 			const auto chosen = ui::PickChoice<std::uint32_t>(
-				{ "ssgi-preset", { .label = i18n::Tr("GI Quality Preset", "GI 画质预设"), .help = "Sets slices, steps, resolution and indirect lighting together." } },
+				{ "ssgi-preset", { .label = i18n::Tr("AO Quality Preset", "AO 画质预设"), .help = "Sets slices, steps, and resolution for short-range XeGTAO contact occlusion." } },
 				current, presetOptions);
 			if (chosen && *chosen > 0) {
 				const auto& p = presets[*chosen - 1];
-				preset(p.slices, p.steps, p.resolution, p.gi);
+				preset(p.slices, p.steps, p.resolution);
 			}
 			static const std::array resolutions{
 				dmui::ChoiceOption<int>{ 0, "Full", "full" },
 				dmui::ChoiceOption<int>{ 1, "Half", "half" },
 				dmui::ChoiceOption<int>{ 2, "Quarter", "quarter" }
 			};
-			field.Choice(&Settings::resolutionMode, resolutions, { .label = i18n::Tr("GI Resolution", "计算分辨率"), .help = "Resolution of the indirect lighting pass; lower is faster." });
+			field.Choice(&Settings::resolutionMode, resolutions, { .label = i18n::Tr("AO Resolution", "计算分辨率"), .help = "Resolution of the XeGTAO pass; lower is faster." });
 			field(&Settings::aoPower, { .label = i18n::Tr("AO Strength", "环境光遮蔽强度 (AO)"), .format = "%.2f" });
-			{
-				const auto gGi = scopedDis(!_live.Draft().enableGI);
-				field(&Settings::giStrength, { .label = i18n::Tr("GI Bounce Brightness", "间接光弹射亮度"), .format = "%.2f" });
-				field(&Settings::giSaturation, { .label = i18n::Tr("GI Saturation", "间接光色彩饱和度"), .format = "%.1f%%", .scale = 100.0f });
-			}
 		}
 		if (const ui::Section section{ "ssgi-advanced", i18n::Tr("Advanced Sampling, Radii & Denoising", "采样、半径与降噪微调 (高级)"), closed }; section) {
 			ui::EditSetting({ "ssgi-show-advanced", { .label = i18n::Tr("Show Expert Controls", "显示专家级参数") } }, showAdvanced, false);
@@ -587,12 +568,6 @@ namespace cs::features
 				field(&Settings::numSteps, { .label = "Steps Per Slice" });
 			}
 			field(&Settings::aoRadius, { .label = "AO radius", .format = "%.1f units" });
-			{
-				const auto gGi2 = scopedDis(!_live.Draft().enableGI);
-				field(&Settings::giRadius, { .label = "IL radius", .format = "%.1f units" });
-				if (showAdvanced)
-					field(&Settings::giDistanceCompensation, { .label = "IL Distance Compensation", .format = "%.1f" });
-			}
 			if (showAdvanced)
 				field(&Settings::minScreenRadius, { .label = "Min Screen Radius", .format = "%.3f" });
 			const Settings defaults = _live.DefaultSettings();
@@ -611,7 +586,7 @@ namespace cs::features
 					field(&Settings::maxAccumFrames, { .label = "Max Frame Accumulation" });
 				}
 				{
-					const auto gDis = scopedDis(!_live.Draft().enableTemporalDenoiser && !_live.Draft().enableGI);
+					const auto gDis = scopedDis(!_live.Draft().enableTemporalDenoiser);
 					field(&Settings::depthDisocclusion, { .label = "Movement Disocclusion", .format = "%.1f%%", .scale = 100.0f });
 				}
 				{

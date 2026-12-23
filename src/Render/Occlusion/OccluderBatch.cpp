@@ -10,6 +10,7 @@
 #include "Render/ScopedContextState.h"
 #include "Utils/CSBuffer.h"
 #include "Utils/CSUtil.h"
+#include "Utils/ShaderCompile.h"
 
 #include <d3d11.h>
 
@@ -308,6 +309,43 @@ namespace cs::engine
 		};
 		static_assert(sizeof(CullConstants) % 16 == 0);
 
+		// Mirrors GIVoxel*.hlsl VoxelParams (b1).
+		struct alignas(16) VoxelConstants
+		{
+			float regionMinAndVoxelSize[4];  // xyz = boxMinWorld, w = voxelSizeUnits
+			float regionMaxAndInvSize[4];    // xyz = boxMaxWorld, w = 1 / voxelSizeUnits
+			std::int32_t regionMinVoxel[4];  // xyz = min world voxel, w = cascadeIndex
+			std::int32_t regionMaxVoxel[4];  // xyz = max world voxel (excl), w = flags (bit 0 = write foliage UAV)
+			std::uint32_t viewportDims[4];   // xyz = region voxel extent, w = maxDim (<= 128)
+		};
+		static_assert(sizeof(VoxelConstants) == 80);
+
+		// Mirrors GIVoxelVS.hlsl GI_SUN_SHADOW SunShadowParams (b1).
+		struct alignas(16) SunShadowConstants
+		{
+			float sunOrigin[4];  // xyz = anchor, w = 0
+			float sunRight[4];   // xyz = right, w = invHalfExtent
+			float sunUp[4];      // xyz = up, w = invDepthSpan
+			float sunDepth[4];   // xyz = -sunDir, w = 0
+		};
+		static_assert(sizeof(SunShadowConstants) == 64);
+
+		struct VoxelResources
+		{
+			std::array<std::array<winrt::com_ptr<ID3D11VertexShader>, 2>, 2> vs;
+			std::array<winrt::com_ptr<ID3D11GeometryShader>, 2> gs;
+			std::array<winrt::com_ptr<ID3D11PixelShader>, 2> ps;
+			std::array<std::array<winrt::com_ptr<ID3D11VertexShader>, 2>, 2> sunVS;
+			winrt::com_ptr<ID3D11PixelShader> sunAlphaPS;
+			winrt::com_ptr<ID3D11RasterizerState> sunPancakeRS;
+			winrt::com_ptr<ID3D11Texture2D> dummyRT;
+			winrt::com_ptr<ID3D11RenderTargetView> dummyRTV;
+			winrt::com_ptr<ID3D11BlendState> noColorWrite;
+			winrt::com_ptr<ID3D11DepthStencilState> depthOff;
+			std::unique_ptr<cs::buffer::ConstantBuffer> voxelConstants;
+			std::unique_ptr<cs::buffer::ConstantBuffer> sunConstants;
+		};
+
 		// Draw-side state: shaders, raster variants, cull and draw buffers.
 		struct Resources
 		{
@@ -330,6 +368,7 @@ namespace cs::engine
 			std::uint32_t chunkCapacity = 0;
 			// Each group's first chunk; the cull appends from there.
 			std::unique_ptr<cs::buffer::StructuredBuffer> groupBase;
+			std::unique_ptr<VoxelResources> voxel;
 		};
 
 		HeapTable g_heaps;
@@ -454,6 +493,129 @@ namespace cs::engine
 			return resources;
 		}
 
+		[[nodiscard]] bool CompileVoxelShaders(VoxelResources& a_voxel, std::string* a_error)
+		{
+			constexpr const wchar_t* kVoxelVS = L"Data\\Shaders\\FO4\\GlobalIllumination\\GIVoxelVS.hlsl";
+			constexpr const wchar_t* kVoxelGS = L"Data\\Shaders\\FO4\\GlobalIllumination\\GIVoxelGS.hlsl";
+			constexpr const wchar_t* kVoxelPS = L"Data\\Shaders\\FO4\\GlobalIllumination\\GIVoxelPS.hlsl";
+			constexpr const wchar_t* kSunPS = L"Data\\Shaders\\FO4\\GlobalIllumination\\GISunShadowPS.hlsl";
+
+			std::array<std::array<winrt::com_ptr<ID3D11VertexShader>, 2>, 2> vs;
+			std::array<std::array<winrt::com_ptr<ID3D11VertexShader>, 2>, 2> sunVS;
+			std::array<winrt::com_ptr<ID3D11GeometryShader>, 2> gs;
+			std::array<winrt::com_ptr<ID3D11PixelShader>, 2> ps;
+			for (std::size_t merge = 0; merge < 2; ++merge) {
+				for (std::size_t alpha = 0; alpha < 2; ++alpha) {
+					cs::util::ShaderDefines defs;
+					if (merge)
+						defs.emplace_back("MERGE_INSTANCED", "1");
+					if (alpha)
+						defs.emplace_back("ALPHA_TEST", "1");
+					vs[merge][alpha] = cs::util::CompileShaderAs<ID3D11VertexShader>(kVoxelVS, defs, "main");
+					if (!vs[merge][alpha]) {
+						if (a_error)
+							*a_error = "GIVoxelVS compilation failed";
+						return false;
+					}
+					cs::util::ShaderDefines sunDefs = defs;
+					sunDefs.emplace_back("GI_SUN_SHADOW", "1");
+					sunVS[merge][alpha] = cs::util::CompileShaderAs<ID3D11VertexShader>(kVoxelVS, sunDefs, "main");
+					if (!sunVS[merge][alpha]) {
+						if (a_error)
+							*a_error = "GIVoxelVS (GI_SUN_SHADOW) compilation failed";
+						return false;
+					}
+				}
+			}
+			auto* device = GetDevice();
+			if (!device) {
+				if (a_error)
+					*a_error = "D3D11 device unavailable";
+				return false;
+			}
+			for (std::size_t alpha = 0; alpha < 2; ++alpha) {
+				cs::util::ShaderDefines defs;
+				if (alpha)
+					defs.emplace_back("ALPHA_TEST", "1");
+				std::string gsErr;
+				auto gsBlob = cs::util::CompileShaderToBlob(kVoxelGS, defs, "gs_5_0", "main", &gsErr);
+				if (!gsBlob || FAILED(device->CreateGeometryShader(gsBlob->GetBufferPointer(), gsBlob->GetBufferSize(), nullptr, gs[alpha].put()))) {
+					if (a_error)
+						*a_error = gsErr.empty() ? "GIVoxelGS compilation failed" : gsErr;
+					return false;
+				}
+				ps[alpha] = cs::util::CompileShaderAs<ID3D11PixelShader>(kVoxelPS, defs, "main");
+				if (!ps[alpha]) {
+					if (a_error)
+						*a_error = "GIVoxelPS compilation failed";
+					return false;
+				}
+			}
+			auto sunAlphaPS = cs::util::CompileShaderAs<ID3D11PixelShader>(kSunPS, {}, "main");
+			if (!sunAlphaPS) {
+				if (a_error)
+					*a_error = "GISunShadowPS compilation failed";
+				return false;
+			}
+			a_voxel.vs = std::move(vs);
+			a_voxel.sunVS = std::move(sunVS);
+			a_voxel.gs = std::move(gs);
+			a_voxel.ps = std::move(ps);
+			a_voxel.sunAlphaPS = std::move(sunAlphaPS);
+			return true;
+		}
+
+		[[nodiscard]] VoxelResources* EnsureVoxelResources(Resources& a_resources)
+		{
+			if (a_resources.voxel)
+				return a_resources.voxel.get();
+			auto* device = GetDevice();
+			if (!device)
+				return nullptr;
+			auto voxel = std::make_unique<VoxelResources>();
+			std::string error;
+			if (!CompileVoxelShaders(*voxel, &error)) {
+				L->error("GI voxelizer shaders failed: {}", error);
+				return nullptr;
+			}
+			// Universal D3D11 FL11_0 UAV rasterization: 128x128 dummy RTV with color writes masked off.
+			D3D11_TEXTURE2D_DESC rtDesc{};
+			rtDesc.Width = 128;
+			rtDesc.Height = 128;
+			rtDesc.MipLevels = 1;
+			rtDesc.ArraySize = 1;
+			rtDesc.Format = DXGI_FORMAT_R8_UNORM;
+			rtDesc.SampleDesc.Count = 1;
+			rtDesc.Usage = D3D11_USAGE_DEFAULT;
+			rtDesc.BindFlags = D3D11_BIND_RENDER_TARGET;
+			if (FAILED(device->CreateTexture2D(&rtDesc, nullptr, voxel->dummyRT.put())) ||
+				FAILED(device->CreateRenderTargetView(voxel->dummyRT.get(), nullptr, voxel->dummyRTV.put()))) {
+				L->error("GI voxelizer dummy RTV creation failed");
+				return nullptr;
+			}
+			D3D11_BLEND_DESC blend{};
+			blend.RenderTarget[0].RenderTargetWriteMask = 0;
+			if (FAILED(device->CreateBlendState(&blend, voxel->noColorWrite.put())))
+				return nullptr;
+			D3D11_DEPTH_STENCIL_DESC depth{};
+			depth.DepthEnable = FALSE;
+			depth.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+			if (FAILED(device->CreateDepthStencilState(&depth, voxel->depthOff.put())))
+				return nullptr;
+			D3D11_RASTERIZER_DESC pancake{};
+			pancake.FillMode = D3D11_FILL_SOLID;
+			pancake.CullMode = D3D11_CULL_NONE;
+			pancake.DepthClipEnable = FALSE;  // Pancakes near occluders (tall buildings/ridges) to z=0 without clipping.
+			if (FAILED(device->CreateRasterizerState(&pancake, voxel->sunPancakeRS.put())))
+				return nullptr;
+			voxel->voxelConstants = std::make_unique<cs::buffer::ConstantBuffer>(cs::buffer::ConstantBufferDesc<VoxelConstants>(false));
+			voxel->voxelConstants->SetName("GlobalIllumination/VoxelParams.CB");
+			voxel->sunConstants = std::make_unique<cs::buffer::ConstantBuffer>(cs::buffer::ConstantBufferDesc<SunShadowConstants>(false));
+			voxel->sunConstants->SetName("GlobalIllumination/SunShadowParams.CB");
+			a_resources.voxel = std::move(voxel);
+			return a_resources.voxel.get();
+		}
+
 		void EnsureChunkCapacity(Resources& a_resources, std::uint32_t a_count)
 		{
 			if (a_resources.chunks && a_resources.chunkCapacity >= a_count)
@@ -484,20 +646,24 @@ namespace cs::engine
 	BatchOutcome ClassifyBatchable(
 		const RE::BSLightingShaderProperty& a_property,
 		RE::BSGeometry& a_geometry,
-		std::uint32_t a_technique)
+		std::uint32_t a_technique,
+		bool a_allowTreeAnim)
 	{
 		BatchOutcome outcome;
 		const auto fallback = [&](BatchFallback a_reason) {
 			outcome.fallback = a_reason;
 			return outcome;
 		};
-		if (const auto unbatchable = a_technique & ~(kBatchableTechnique | kAlphaTechnique))
+		const std::uint32_t treeAnimBit = std::to_underlying(Flag::kTreeAnim);
+		const bool isTreeAnim = (a_technique & treeAnimBit) != 0;
+		const std::uint32_t effectiveTechnique = a_allowTreeAnim ? (a_technique & ~treeAnimBit) : a_technique;
+		if (const auto unbatchable = effectiveTechnique & ~(kBatchableTechnique | kAlphaTechnique))
 			return fallback(UnbatchableReason(unbatchable));
 		if (a_property.flags.any(ShaderFlag::kVATSTarget))
 			return fallback(BatchFallback::kVatsTarget);
-		// The engine builds no draw for animated properties; neither do we.
+		// Static-pose GI batching ignores animated property controllers; Skylighting keeps strict exclusion.
 		const auto* alpha = a_geometry.GetAlphaProperty();
-		if (a_property.controllers || (alpha && alpha->controllers))
+		if (!a_allowTreeAnim && (a_property.controllers || (alpha && alpha->controllers)))
 			return fallback(BatchFallback::kAnimated);
 
 		const bool merge = (a_technique & kMergeTechnique) == kMergeTechnique;
@@ -598,7 +764,8 @@ namespace cs::engine
 				ref = ref + kRefScale;
 			inputs.alphaRef = ref;
 		}
-		const bool vertexColor = a_technique & std::to_underlying(Flag::kVertexColors);
+		// Utility PS: TREE_ANIM vertex alpha carries wind-bend weight, not opacity (OccluderBatchAlphaPS.hlsl:21).
+		const bool vertexColor = !isTreeAnim && ((a_technique & std::to_underlying(Flag::kVertexColors)) != 0);
 		inputs.flags = vertexColor ? kAlphaVertexColor : 0;
 		if (merge) {
 			inputs.uvOffset = merged->vsAttributeOffsets[2];
@@ -645,6 +812,8 @@ namespace cs::engine
 
 	void CreateOccluderBatchResources()
 	{
+		if (g_resources)
+			return;
 		try {
 			g_resources = CreateResources();
 		} catch (const std::exception& error) {
@@ -808,5 +977,367 @@ namespace cs::engine
 			++drawn;
 		}
 		g_stats.alphaGroupsDrawn.store(drawn, std::memory_order_relaxed);
+	}
+
+	bool ReloadOccluderVoxelShaders(std::string* a_error)
+	{
+		if (!g_resources) {
+			if (a_error)
+				*a_error = "OccluderBatch resources not initialized";
+			return false;
+		}
+		if (!g_resources->voxel)
+			return EnsureVoxelResources(*g_resources) != nullptr;
+		return CompileVoxelShaders(*g_resources->voxel, a_error);
+	}
+
+	void VoxelizeOccluderBatch(
+		const VoxelRegionDraw& a_region,
+		OccluderRecordTable& a_records,
+		std::span<const BatchAlphaGroup> a_alphaGroups,
+		ID3D11UnorderedAccessView* a_solidBrickUAV,
+		ID3D11UnorderedAccessView* a_foliageBrickUAV)
+	{
+		auto* context = GetImmediateContext();
+		if (!g_resources || !context || !a_records.Used() || !a_solidBrickUAV || !a_foliageBrickUAV)
+			return;
+		auto& resources = *g_resources;
+		auto* voxel = EnsureVoxelResources(resources);
+		if (!voxel)
+			return;
+
+		const std::uint32_t dimX = static_cast<std::uint32_t>(std::max(0, a_region.regionMaxVoxel[0] - a_region.regionMinVoxel[0]));
+		const std::uint32_t dimY = static_cast<std::uint32_t>(std::max(0, a_region.regionMaxVoxel[1] - a_region.regionMinVoxel[1]));
+		const std::uint32_t dimZ = static_cast<std::uint32_t>(std::max(0, a_region.regionMaxVoxel[2] - a_region.regionMinVoxel[2]));
+		const std::uint32_t maxDim = std::clamp(std::max({ dimX, dimY, dimZ }), 1u, 128u);
+		if (dimX == 0u || dimY == 0u || dimZ == 0u)
+			return;
+
+		g_pool.Flush(context);
+		a_records.Flush(context);
+
+		const auto groupChunks = a_records.GroupChunks();
+		const auto groups = static_cast<std::uint32_t>(groupChunks.size());
+		std::vector<std::uint32_t> groupBase(groups);
+		std::uint32_t chunks = 0;
+		for (std::uint32_t group = 0; group < groups; ++group) {
+			groupBase[group] = chunks;
+			chunks += groupChunks[group];
+		}
+		if (!chunks)
+			return;
+		EnsureChunkCapacity(resources, chunks);
+		const D3D11_BOX baseBox{ 0, 0, 0, groups * static_cast<UINT>(sizeof(std::uint32_t)), 1, 1 };
+		context->UpdateSubresource(resources.groupBase->Resource(), 0, &baseBox, groupBase.data(), 0, 0);
+
+		// Axis-aligned ortho frustum tightly matching [boxMinWorld, boxMaxWorld] for GPU sphere cull.
+		const float cx = 0.5f * (a_region.boxMinWorld[0] + a_region.boxMaxWorld[0]);
+		const float cy = 0.5f * (a_region.boxMinWorld[1] + a_region.boxMaxWorld[1]);
+		const float cz = 0.5f * (a_region.boxMinWorld[2] + a_region.boxMaxWorld[2]);
+		const float hx = 0.5f * (a_region.boxMaxWorld[0] - a_region.boxMinWorld[0]);
+		const float hy = 0.5f * (a_region.boxMaxWorld[1] - a_region.boxMinWorld[1]);
+		const float hz = 0.5f * (a_region.boxMaxWorld[2] - a_region.boxMinWorld[2]);
+		const OrthoFrustum frustum{
+			.depthAxis = { 0.0f, 0.0f, 1.0f },
+			.upAxis = { 0.0f, 1.0f, 0.0f },
+			.rightAxis = { 1.0f, 0.0f, 0.0f },
+			.origin = { cx, cy, cz },
+			.left = -hx,
+			.right = hx,
+			.top = hy,
+			.bottom = -hy,
+			.nearPlane = -hz,
+			.farPlane = hz
+		};
+
+		CullConstants cull{};
+		cull.origin[0] = cx;
+		cull.origin[1] = cy;
+		cull.origin[2] = cz;
+		cull.depthAxis[2] = 1.0f;
+		cull.upAxis[1] = 1.0f;
+		cull.rightAxis[0] = 1.0f;
+		cull.extents[0] = frustum.left;
+		cull.extents[1] = frustum.right;
+		cull.extents[2] = frustum.top;
+		cull.extents[3] = frustum.bottom;
+		cull.range[0] = frustum.nearPlane;
+		cull.range[1] = frustum.farPlane;
+		cull.range[2] = -3.402823466e+38f;  // No Skylighting below-grid cut for GI terrain/ground.
+		cull.counts[0] = a_records.Slots();
+		std::uint32_t classMask = 0u;
+		if (a_region.includeOpaque)
+			classMask |= (1u << static_cast<unsigned>(BatchClass::kPlain)) | (1u << static_cast<unsigned>(BatchClass::kMergeInstanced));
+		if (a_region.includeAlpha)
+			classMask |= (1u << static_cast<unsigned>(BatchClass::kAlpha));
+		cull.counts[1] = classMask;
+		resources.cullConstants->Update(cull);
+
+		std::vector<std::uint32_t> args(kArgsHeaderWords + groups * 4, 0);
+		for (std::uint32_t group = 0; group < groups; ++group)
+			args[kArgsHeaderWords + group * 4] = kBatchChunkIndices;
+		const D3D11_BOX argsBox{ 0, 0, 0, static_cast<UINT>(args.size() * sizeof(std::uint32_t)), 1, 1 };
+		context->UpdateSubresource(resources.args.get(), 0, &argsBox, args.data(), 0, 0);
+
+		const cs::render::ScopedContextState state{ context, resources.state.get() };
+		if (!state.IsActive())
+			return;
+		{
+			ID3D11ShaderResourceView* inputs[]{ a_records.CullView(), resources.groupBase->SRV() };
+			ID3D11UnorderedAccessView* uavs[]{ resources.argsView.get(), resources.chunks->UAV() };
+			ID3D11Buffer* constants[]{ resources.cullConstants->CB() };
+			context->CSSetShader(resources.cull.get(), nullptr, 0);
+			context->CSSetShaderResources(0, 2, inputs);
+			context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+			context->CSSetConstantBuffers(0, 1, constants);
+			context->Dispatch((a_records.Slots() + kCullThreads - 1) / kCullThreads, 1, 1);
+			ID3D11UnorderedAccessView* const none[2]{};
+			context->CSSetUnorderedAccessViews(0, 2, none, nullptr);
+		}
+
+		VoxelConstants vc{};
+		vc.regionMinAndVoxelSize[0] = a_region.boxMinWorld[0];
+		vc.regionMinAndVoxelSize[1] = a_region.boxMinWorld[1];
+		vc.regionMinAndVoxelSize[2] = a_region.boxMinWorld[2];
+		vc.regionMinAndVoxelSize[3] = a_region.voxelSizeUnits;
+		vc.regionMaxAndInvSize[0] = a_region.boxMaxWorld[0];
+		vc.regionMaxAndInvSize[1] = a_region.boxMaxWorld[1];
+		vc.regionMaxAndInvSize[2] = a_region.boxMaxWorld[2];
+		vc.regionMaxAndInvSize[3] = 1.0f / std::max(a_region.voxelSizeUnits, 1e-4f);
+		vc.regionMinVoxel[0] = a_region.regionMinVoxel[0];
+		vc.regionMinVoxel[1] = a_region.regionMinVoxel[1];
+		vc.regionMinVoxel[2] = a_region.regionMinVoxel[2];
+		vc.regionMinVoxel[3] = static_cast<std::int32_t>(a_region.cascadeIndex);
+		vc.regionMaxVoxel[0] = a_region.regionMaxVoxel[0];
+		vc.regionMaxVoxel[1] = a_region.regionMaxVoxel[1];
+		vc.regionMaxVoxel[2] = a_region.regionMaxVoxel[2];
+		vc.regionMaxVoxel[3] = 0;  // Opaque pass writes solid brick UAV (u1).
+		vc.viewportDims[0] = dimX;
+		vc.viewportDims[1] = dimY;
+		vc.viewportDims[2] = dimZ;
+		vc.viewportDims[3] = maxDim;
+		voxel->voxelConstants->Update(vc);
+
+		std::array<ID3D11ShaderResourceView*, kShaderResourceCount> views{};
+		g_heaps.Bind(views);
+		views[8] = g_pool.View();
+		views[9] = resources.chunks->SRV();
+		views[10] = a_records.RecordView();
+		views[kAlphaRecordSlot] = a_records.AlphaView();
+		context->VSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+
+		ID3D11Buffer* drawCB = resources.drawConstants->CB();
+		ID3D11Buffer* voxelCB = voxel->voxelConstants->CB();
+		context->VSSetConstantBuffers(0, 1, &drawCB);
+		context->GSSetConstantBuffers(1, 1, &voxelCB);
+		context->PSSetConstantBuffers(1, 1, &voxelCB);
+
+		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		// Voxelization always uses CULL_NONE so thin walls & mirrored terrain never drop faces.
+		context->RSSetState(resources.cullNone.get());
+		const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, static_cast<float>(maxDim), static_cast<float>(maxDim), 0.0f, 1.0f };
+		context->RSSetViewports(1, &viewport);
+		context->OMSetBlendState(voxel->noColorWrite.get(), nullptr, 0xffffffffu);
+		context->OMSetDepthStencilState(voxel->depthOff.get(), 0);
+
+		ID3D11RenderTargetView* rtv = voxel->dummyRTV.get();
+		ID3D11UnorderedAccessView* uavs[2]{ a_solidBrickUAV, a_foliageBrickUAV };
+		context->OMSetRenderTargetsAndUnorderedAccessViews(1, &rtv, nullptr, 1, 2, uavs, nullptr);
+
+		const auto drawGroup = [&](std::uint32_t a_group, bool a_merge, bool a_alpha) {
+			const std::uint32_t dc[4]{ groupBase[a_group], 0, 0, 0 };
+			resources.drawConstants->Update(dc, sizeof(dc));
+			context->VSSetShader(voxel->vs[a_merge ? 1 : 0][a_alpha ? 1 : 0].get(), nullptr, 0);
+			context->GSSetShader(voxel->gs[a_alpha ? 1 : 0].get(), nullptr, 0);
+			context->PSSetShader(voxel->ps[a_alpha ? 1 : 0].get(), nullptr, 0);
+			context->DrawInstancedIndirect(resources.args.get(), (kArgsHeaderWords + a_group * 4) * sizeof(std::uint32_t));
+		};
+
+		if (a_region.includeOpaque) {
+			for (std::uint32_t group = 0; group < std::min(groups, kOpaqueGroupCount); ++group) {
+				const auto batchClass = group / 2;
+				if (groupChunks[group])
+					drawGroup(group, batchClass == static_cast<std::uint32_t>(BatchClass::kMergeInstanced), false);
+			}
+		}
+
+		if (a_region.includeAlpha && !a_alphaGroups.empty()) {
+			vc.regionMaxVoxel[3] = a_region.alphaWritesFoliage ? 1 : 0;  // u2 (foliage) or u1 (rigid alpha-cutout solid).
+			voxel->voxelConstants->Update(vc);
+			auto& samplers = RE::BSGraphics::GetSamplerStateTable();
+			for (const auto& group : a_alphaGroups) {
+				if (!groupChunks[group.id] || BoundOutside(frustum, group.bound))
+					continue;
+				const auto& key = group.key;
+				auto* view = reinterpret_cast<ID3D11ShaderResourceView*>(key.texture->srView);
+				if (!view)
+					continue;
+				auto* sampler = reinterpret_cast<ID3D11SamplerState*>(
+					samplers[std::to_underlying(key.address)][std::to_underlying(kAlphaFilter)][std::min<std::uint32_t>(key.texture->minLOD, 15)]);
+				context->PSSetShaderResources(0, 1, &view);
+				context->PSSetSamplers(0, 1, &sampler);
+				drawGroup(group.id, key.merge, true);
+			}
+		}
+
+		context->GSSetShader(nullptr, nullptr, 0);
+		ID3D11RenderTargetView* nullRTV = nullptr;
+		ID3D11UnorderedAccessView* nullUAVs[2]{};
+		context->OMSetRenderTargetsAndUnorderedAccessViews(1, &nullRTV, nullptr, 1, 2, nullUAVs, nullptr);
+	}
+
+	void DrawOccluderSunShadow(
+		ID3D11DepthStencilView* a_target,
+		const SunShadowDraw& a_draw,
+		OccluderRecordTable& a_records,
+		std::span<const BatchAlphaGroup> a_alphaGroups)
+	{
+		auto* context = GetImmediateContext();
+		if (!g_resources || !context || !a_target || !a_records.Used() || a_draw.resolution == 0u)
+			return;
+		auto& resources = *g_resources;
+		auto* voxel = EnsureVoxelResources(resources);
+		if (!voxel)
+			return;
+
+		g_pool.Flush(context);
+		a_records.Flush(context);
+
+		const auto groupChunks = a_records.GroupChunks();
+		const auto groups = static_cast<std::uint32_t>(groupChunks.size());
+		std::vector<std::uint32_t> groupBase(groups);
+		std::uint32_t chunks = 0;
+		for (std::uint32_t group = 0; group < groups; ++group) {
+			groupBase[group] = chunks;
+			chunks += groupChunks[group];
+		}
+		if (!chunks)
+			return;
+		EnsureChunkCapacity(resources, chunks);
+		const D3D11_BOX baseBox{ 0, 0, 0, groups * static_cast<UINT>(sizeof(std::uint32_t)), 1, 1 };
+		context->UpdateSubresource(resources.groupBase->Resource(), 0, &baseBox, groupBase.data(), 0, 0);
+
+		// Widen near plane for frustum culling so tall ridges/skyscrapers closer to the sun still pancake cleanly.
+		const OrthoFrustum frustum{
+			.depthAxis = { a_draw.sunDepth[0], a_draw.sunDepth[1], a_draw.sunDepth[2] },
+			.upAxis = { a_draw.sunUp[0], a_draw.sunUp[1], a_draw.sunUp[2] },
+			.rightAxis = { a_draw.sunRight[0], a_draw.sunRight[1], a_draw.sunRight[2] },
+			.origin = { a_draw.sunOrigin[0], a_draw.sunOrigin[1], a_draw.sunOrigin[2] },
+			.left = -a_draw.halfExtent,
+			.right = a_draw.halfExtent,
+			.top = a_draw.halfExtent,
+			.bottom = -a_draw.halfExtent,
+			.nearPlane = -a_draw.halfDepth * 2.0f,
+			.farPlane = a_draw.halfDepth
+		};
+
+		CullConstants cull{};
+		for (int i = 0; i < 3; ++i) {
+			cull.origin[i] = frustum.origin[i];
+			cull.depthAxis[i] = frustum.depthAxis[i];
+			cull.upAxis[i] = frustum.upAxis[i];
+			cull.rightAxis[i] = frustum.rightAxis[i];
+		}
+		cull.extents[0] = frustum.left;
+		cull.extents[1] = frustum.right;
+		cull.extents[2] = frustum.top;
+		cull.extents[3] = frustum.bottom;
+		cull.range[0] = frustum.nearPlane;
+		cull.range[1] = frustum.farPlane;
+		cull.range[2] = -3.402823466e+38f;
+		cull.counts[0] = a_records.Slots();
+		std::uint32_t classMask = (1u << static_cast<unsigned>(BatchClass::kPlain)) |
+		                          (1u << static_cast<unsigned>(BatchClass::kMergeInstanced));
+		if (a_draw.includeAlpha)
+			classMask |= (1u << static_cast<unsigned>(BatchClass::kAlpha));
+		cull.counts[1] = classMask;
+		resources.cullConstants->Update(cull);
+
+		std::vector<std::uint32_t> args(kArgsHeaderWords + groups * 4, 0);
+		for (std::uint32_t group = 0; group < groups; ++group)
+			args[kArgsHeaderWords + group * 4] = kBatchChunkIndices;
+		const D3D11_BOX argsBox{ 0, 0, 0, static_cast<UINT>(args.size() * sizeof(std::uint32_t)), 1, 1 };
+		context->UpdateSubresource(resources.args.get(), 0, &argsBox, args.data(), 0, 0);
+
+		const cs::render::ScopedContextState state{ context, resources.state.get() };
+		if (!state.IsActive())
+			return;
+		{
+			ID3D11ShaderResourceView* inputs[]{ a_records.CullView(), resources.groupBase->SRV() };
+			ID3D11UnorderedAccessView* uavs[]{ resources.argsView.get(), resources.chunks->UAV() };
+			ID3D11Buffer* constants[]{ resources.cullConstants->CB() };
+			context->CSSetShader(resources.cull.get(), nullptr, 0);
+			context->CSSetShaderResources(0, 2, inputs);
+			context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+			context->CSSetConstantBuffers(0, 1, constants);
+			context->Dispatch((a_records.Slots() + kCullThreads - 1) / kCullThreads, 1, 1);
+			ID3D11UnorderedAccessView* const none[2]{};
+			context->CSSetUnorderedAccessViews(0, 2, none, nullptr);
+		}
+
+		SunShadowConstants sc{};
+		for (int i = 0; i < 3; ++i) {
+			sc.sunOrigin[i] = a_draw.sunOrigin[i];
+			sc.sunRight[i] = a_draw.sunRight[i];
+			sc.sunUp[i] = a_draw.sunUp[i];
+			sc.sunDepth[i] = a_draw.sunDepth[i];
+		}
+		sc.sunRight[3] = 1.0f / std::max(a_draw.halfExtent, 1.0f);
+		sc.sunUp[3] = 1.0f / std::max(a_draw.halfDepth * 2.0f, 1.0f);
+		voxel->sunConstants->Update(sc);
+
+		std::array<ID3D11ShaderResourceView*, kShaderResourceCount> views{};
+		g_heaps.Bind(views);
+		views[8] = g_pool.View();
+		views[9] = resources.chunks->SRV();
+		views[10] = a_records.RecordView();
+		views[kAlphaRecordSlot] = a_records.AlphaView();
+		context->VSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+
+		ID3D11Buffer* vsCBs[2]{ resources.drawConstants->CB(), voxel->sunConstants->CB() };
+		context->VSSetConstantBuffers(0, 2, vsCBs);
+		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		context->GSSetShader(nullptr, nullptr, 0);
+		context->RSSetState(voxel->sunPancakeRS.get());
+		const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, static_cast<float>(a_draw.resolution), static_cast<float>(a_draw.resolution), 0.0f, 1.0f };
+		context->RSSetViewports(1, &viewport);
+		context->OMSetDepthStencilState(resources.depth.get(), 0);
+		context->OMSetRenderTargets(0, nullptr, a_target);
+
+		const auto drawGroup = [&](std::uint32_t a_group, bool a_merge, bool a_alpha) {
+			const std::uint32_t dc[4]{ groupBase[a_group], 0, 0, 0 };
+			resources.drawConstants->Update(dc, sizeof(dc));
+			context->VSSetShader(voxel->sunVS[a_merge ? 1 : 0][a_alpha ? 1 : 0].get(), nullptr, 0);
+			context->DrawInstancedIndirect(resources.args.get(), (kArgsHeaderWords + a_group * 4) * sizeof(std::uint32_t));
+		};
+
+		// Depth-only pass for opaque geometry (2x GPU fill rate).
+		context->PSSetShader(nullptr, nullptr, 0);
+		for (std::uint32_t group = 0; group < std::min(groups, kOpaqueGroupCount); ++group) {
+			const auto batchClass = group / 2;
+			if (groupChunks[group])
+				drawGroup(group, batchClass == static_cast<std::uint32_t>(BatchClass::kMergeInstanced), false);
+		}
+
+		// Alpha-tested cutout pass for rusted roofs, fences, and kTreeAnim foliage.
+		if (a_draw.includeAlpha && !a_alphaGroups.empty()) {
+			context->PSSetShader(voxel->sunAlphaPS.get(), nullptr, 0);
+			auto& samplers = RE::BSGraphics::GetSamplerStateTable();
+			for (const auto& group : a_alphaGroups) {
+				if (!groupChunks[group.id] || BoundOutside(frustum, group.bound))
+					continue;
+				const auto& key = group.key;
+				auto* view = reinterpret_cast<ID3D11ShaderResourceView*>(key.texture->srView);
+				if (!view)
+					continue;
+				auto* sampler = reinterpret_cast<ID3D11SamplerState*>(
+					samplers[std::to_underlying(key.address)][std::to_underlying(kAlphaFilter)][std::min<std::uint32_t>(key.texture->minLOD, 15)]);
+				context->PSSetShaderResources(0, 1, &view);
+				context->PSSetSamplers(0, 1, &sampler);
+				drawGroup(group.id, key.merge, true);
+			}
+		}
+
+		context->OMSetRenderTargets(0, nullptr, nullptr);
 	}
 }

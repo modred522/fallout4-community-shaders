@@ -8,6 +8,9 @@
 #include "FO4/FO4ShaderData.hlsli"
 #include "FO4/HairSpecularConsumer.hlsli"
 #include "FO4/ScreenSpaceGI/Contracts.hlsli"
+#ifdef GLOBAL_ILLUMINATION
+#	include "FO4/GlobalIlluminationConsumer.hlsli"
+#endif
 
 namespace ScreenSpaceGI
 {
@@ -28,7 +31,13 @@ namespace ScreenSpaceGI
 	float3 ComposeDiffuse(float2 screenPosition, float3 viewPosition, float3x3 viewToWorld,
 		float3 albedo, float3 diffuseColor, float3 specularColor, float vertexAOStore)
 	{
-		[branch] if (!Enabled) return diffuseColor + specularColor;
+		[branch] if (!Enabled)
+		{
+#ifdef GLOBAL_ILLUMINATION
+			diffuseColor = FO4GI::ComposeDiffuseStandalone(screenPosition, viewPosition, viewToWorld, albedo, diffuseColor);
+#endif
+			return diffuseColor + specularColor;
+		}
 		FO4_HAIR_COMPOSE_DIFFUSE(screenPosition, viewPosition, albedo, diffuseColor, specularColor);
 		int3 texel = int3(int2(screenPosition), 0);
 		float3 normalVS = GBuffer::DecodeNormal(NormalTexture.Load(texel).xy);
@@ -37,13 +46,21 @@ namespace ScreenSpaceGI
 		// FO4: the native emissive attachment alpha supplies upstream Masks2.x.
 		float vertexAO = 1.0 - vertexAOStore;
 		ssgiAo = saturate(ssgiAo / max(vertexAO, EPSILON_DIVISION));
-		float4 ssgiIlYSh = BounceLumaTexture.Load(texel);
-		float ssgiIlY = SphericalHarmonics::SHHallucinateZH3Irradiance(ssgiIlYSh, normalWS);
-		float2 ssgiIlCoCg = BounceChromaTexture.Load(texel);
-		float3 ssgiIl = max(0, Color::YCoCgToRGB(float3(ssgiIlY, ssgiIlCoCg)));
 		// FO4: native HDR/albedo are linear; convert once at the upstream colour boundary.
 		float3 linAlbedo = albedo;
 		float3 multiBounceSSGIAo = MultiBounceAO(linAlbedo, ssgiAo);
+		float3 indirectBounce = 0.0;
+#ifdef GLOBAL_ILLUMINATION
+		// Phase 5 Real-Time GI (default ON): world-space DDGI + Phase 4A Near-Field (0.10-2.5 m) replaces legacy
+		// screen-space diffuse GI while ScreenSpaceGI provides lean short-range XeGTAO contact occlusion.
+		[branch] if (FO4GI::IsOutdoorBounceActive())
+		{
+			float3 worldPosAbs = FrameBuffer::ViewToWorld(viewPosition, true) + FrameBuffer::CameraPosAdjust.xyz;
+			float3 viewDirWS = normalize(FrameBuffer::ViewToWorld(viewPosition, false));
+			const float microContactStrength = ((asuint(FO4SharedData::GIParams.w) & 8u) != 0u) ? 0.15 : 0.25;
+			indirectBounce = FO4GI::SampleBounce(screenPosition, worldPosAbs, normalWS, viewDirWS) * lerp(1.0, multiBounceSSGIAo, microContactStrength);
+		}
+#endif
 		// FO4: native diffuse folds in powered DALC without an upstream Masks.z channel.
 		float3 directionalAmbientColor = FO4Ambient::DiffuseAlbedo(viewPosition, normalWS, albedo, vertexAO);
 		float maxScale = 1.0;
@@ -57,7 +74,7 @@ namespace ScreenSpaceGI
 		diffuseColor = max(0.0, diffuseColor - directionalAmbientColor);
 		diffuseColor *= sqrt(multiBounceSSGIAo);
 		diffuseColor += directionalAmbientColor * multiBounceSSGIAo;
-		diffuseColor += ssgiIl * linAlbedo;
+		diffuseColor += indirectBounce * linAlbedo;
 		// Specular stays outside SSGI, as upstream.
 		return diffuseColor + specularColor;
 	}

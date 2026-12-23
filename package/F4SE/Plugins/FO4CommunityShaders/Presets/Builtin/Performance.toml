@@ -21,8 +21,15 @@ LocalAndFocusShadows = true
 CachedCascade2 = true
 CachedCascade2Interval = 2
 
+[features.GlobalIllumination]
+EnableSurfaceCache = true
+EnableDDGI = true
+PurePhysicalSkyAmbient = true
+EnableLocalLightGI = true
+EnableNearFieldTrace = false
+RaysPerProbe = 32
+
 [features.ScreenSpaceGI]
-EnableGI = true
 ResolutionMode = 2
 NumSlices = 2
 NumSteps = 6

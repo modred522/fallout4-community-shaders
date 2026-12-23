@@ -180,13 +180,18 @@ namespace cs::features
 		return cs::engine::ValidateShaderInjectionRoutes("AtmosphereCloudShadows", a_error);
 	}
 
+	ID3D11ShaderResourceView* Atmosphere::GetCloudShadowsSRV() const noexcept
+	{
+		const bool active = CanRun() && !_inputs.interior && _settings.volumetricClouds && _settings.cloudShadows &&
+		                    _settings.cloudReplaceLayers && (_inputs.groundSunFromModel || _inputs.groundMoonFromModel);
+		return active && _volumetricClouds ? _volumetricClouds->OcclusionCubeSRV() : nullptr;
+	}
+
 	void Atmosphere::BindCloudShadows(ID3D11DeviceContext* a_context) const noexcept
 	{
 		if (!a_context)
 			return;
-		const bool active = CanRun() && !_inputs.interior && _settings.volumetricClouds && _settings.cloudShadows &&
-		                    _settings.cloudReplaceLayers && (_inputs.groundSunFromModel || _inputs.groundMoonFromModel);
-		ID3D11ShaderResourceView* srv = active && _volumetricClouds ? _volumetricClouds->OcclusionCubeSRV() : nullptr;
+		ID3D11ShaderResourceView* srv = GetCloudShadowsSRV();
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kCloudShadowsSlot.first, 1, &srv);
 	}
 

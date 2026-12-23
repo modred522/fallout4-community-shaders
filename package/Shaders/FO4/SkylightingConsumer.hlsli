@@ -67,15 +67,35 @@ namespace Skylighting
 		return ProbesSH;
 	}
 
+	// Pure 0-bounce upper-hemisphere sky visibility (no straight-down +Z flip, zero underground sky on ceilings).
+	// Keeps a small sub-texel porous-canopy floor on non-downward surfaces (vanishes to 0 for normalWS.z <= -0.25)
+	// so coarse 512x512 top-down zenith depth behind porous hanging vines never snaps open-air walls to exact 0.0.
+	float GetPureSkyVisibility(sh2 skylightingSH, float3 positionMS, float3 normalWS)
+	{
+		if (SharedData::InInterior)
+			return 1.0;
+		const float3 cand = float3(normalWS.xy, max(0.0, normalWS.z));
+		const float lenSq = dot(cand, cand);
+		if (lenSq <= 1e-6)
+			return 0.0;
+		const float rawVis = CosineLobeVisibility(skylightingSH, cand * rsqrt(lenSq), GetFadeOutFactor(positionMS));
+		const float porousFloor = 0.08 * saturate(normalWS.z * 2.0 + 0.6);
+		return lerp(porousFloor, 1.0, rawVis);
+	}
+
 	// Upstream's composite takes the faded cosine lobe, without vertex AO.
 	float GetCompositeDiffuse(sh2 skylightingSH, float3 positionMS, float3 normalWS)
 	{
+		[branch] if (((asuint(FO4SharedData::GIParams.w) & 4u) != 0u) && !SharedData::InInterior) return GetPureSkyVisibility(skylightingSH, positionMS, normalWS);
 		return EvaluateDiffuse(skylightingSH, normalWS, GetFadeOutFactor(positionMS));
 	}
 
 	// FO4: ambient is a linear addend and gamma is the identity, so scale it.
+	// MultiBounceAO(albedo, 0) == 0 so downward ceilings remain strictly 0-bounce while porous recesses retain
+	// realistic sub-probe micro-cavity sky interreflection (Jimenez 2016).
 	float3 GetAmbientScale(sh2 skylightingSH, float3 positionMS, float3 normalWS, float3 albedo, float vertexAO)
 	{
+		[branch] if (((asuint(FO4SharedData::GIParams.w) & 4u) != 0u) && !SharedData::InInterior) return MultiBounceAO(albedo, saturate(GetPureSkyVisibility(skylightingSH, positionMS, normalWS) / max(vertexAO, EPSILON_DIVISION)));
 		return MultiBounceAO(albedo, GetSkylightingDiffuse(skylightingSH, positionMS, normalWS, vertexAO));
 	}
 

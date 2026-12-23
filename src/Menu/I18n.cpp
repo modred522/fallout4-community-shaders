@@ -261,8 +261,10 @@ namespace cs::i18n
 			return "物理阴影";
 		if (a_featureName == "ScreenSpaceShadows")
 			return "屏幕空间接触阴影";
+		if (a_featureName == "GlobalIllumination")
+			return "全局光照 (GI)";
 		if (a_featureName == "ScreenSpaceGI")
-			return "全局光照 (SSGI)";
+			return "环境光遮蔽 (XeGTAO)";
 		if (a_featureName == "LightLimitFix")
 			return "光源上限扩展";
 		if (a_featureName == "ImageBasedLighting")
