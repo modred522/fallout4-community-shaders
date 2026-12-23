@@ -62,6 +62,7 @@ namespace cs::features
 			field(&Settings::volumetricQuality, { .label = i18n::Tr("Volumetric quality (0 Low, 1 High, 2 Ultra)", "体积光画质 (0 低 / 1 高 / 2 极致)") });
 			field(&Settings::cloudShadows, { .label = i18n::Tr("Cloud ground shadows", "开启体积云地面投影") });
 			field(&Settings::volumetricInteriors, { .label = i18n::Tr("Volumetric interior fog", "开启室内体积雾") });
+			field(&Settings::syncExteriorWeatherIndoors, { .label = i18n::Tr("Sync exterior weather indoors", "室内同步室外天气与时间") });
 		}
 		if (const ui::Section section{ "atmosphere-celestial", i18n::Tr("Sun, Moon & Stars (Advanced)", "日月与星空参数 (高级)"), closed }; section) {
 			field(&Settings::sunDiameter, { .format = "%.2f deg" });

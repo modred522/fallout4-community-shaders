@@ -66,6 +66,10 @@ namespace cs::features::atmosphere
 		bool volumetricLocalLights = true;
 		float localLightScattering = 1.0f;
 		bool volumetricInteriors = true;
+		// Exterior-to-Interior weather & diurnal time sync (Phase 3, default OFF until signed off):
+		// drives daylight XEMI windows/beams/bounce lights and kUseSkyLighting skylights from the real exterior
+		// physical atmosphere, cloud deck, weather tint, and thunderstorm lightning (0% interference underground).
+		bool syncExteriorWeatherIndoors = false;
 		// Cloud shadows in the fog and the aerial perspective (crepuscular rays), from the volumetric Beer Shadow Map or 2D cloud provider.
 		bool cloudShadows = true;
 		float cloudShadowStrength = 1.0f;
@@ -157,6 +161,7 @@ namespace cs::features::atmosphere
 			settings::Field{ "CloudShadows", "Volumetric cloud shadows", &Settings::cloudShadows }.Help("Volumetric clouds cast shadows onto the ground, water, volumetric fog, distant haze and sky (crepuscular rays via the light-space Beer Shadow Map and surface occlusion cube)."),
 			settings::Field{ "CloudShadowStrength", "Cloud shadow strength", &Settings::cloudShadowStrength, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("Strength of the volumetric cloud shadows across ground surfaces, water and air."),
 			settings::Field{ "VolumetricInteriors", "Interior fog", &Settings::volumetricInteriors }.Help("Interiors get the volumetric fog from their lighting's fog, lit by local lights."),
+			settings::Field{ "SyncExteriorWeatherIndoors", "Sync exterior weather indoors", &Settings::syncExteriorWeatherIndoors }.Help("Synchronizes daylight interior windows, beams, bounce lights, and skylight halls with real exterior weather, time of day, and thunderstorm lightning (zero effect on sealed underground interiors)."),
 			settings::Field{ "InteriorFogDensity", "Interior fog density", &Settings::interiorFogDensity, {}, settings::Range{ 0.0f, 8.0f } }.Help("Scale of the interior fog's density."),
 			settings::Field{ "VolumetricClouds", "Volumetric clouds", &Settings::volumetricClouds }.Help("Ray-marched 3D volumetric low clouds beneath photographic middle and high cloud sheets, their coverage, height and wind following the weather description; radiation storms, dust and other tinted skies keep their 2D clouds."),
 			settings::Field{ "CloudCoverage", "Cloud coverage", &Settings::cloudCoverage, {}, settings::Range{ 0.0f, 2.0f } }.Help("Scale of the weather's cloud coverage."),

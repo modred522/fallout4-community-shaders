@@ -250,6 +250,10 @@ namespace cs::weather
 		bool hasGameHour = false;
 		bool interior = false;
 		bool reset = false;
+		// Phase 3 Exterior-to-Interior weather sync: allows exterior thunderstorm lightning pulses (and deterministic
+		// test triggers) to keep firing while indoors without adding indoor rain wetness or indoor wind drift.
+		bool allowIndoorLightning = false;
+		float indoorThunderFreq = 0.0f;  // 0..1 normalized thunder frequency of the cached exterior storm weather
 
 		// Engine lightning & precipitation inputs (read exclusively by src/World/Weather/Core.cpp).
 		float engineFlash = 0.0f;
@@ -435,8 +439,9 @@ namespace cs::weather
 			}
 
 			// ---- 3. Thunderstorm lightning (synced 1:1 to engine strikes + deterministic test override) ----
-			if (a_input.interior) {
+			if (a_input.interior && !a_input.allowIndoorLightning) {
 				ClearActiveStrike();
+				_indoorThunderCooldown = -1.0;
 				_lastEngineFlash = a_input.engineFlash;
 				_lastEngineFlashTime = a_input.engineFlashTime;
 				return _state;
@@ -446,10 +451,38 @@ namespace cs::weather
 				_pendingTrigger = false;
 				StartTriggeredStrike(a_input);
 			} else if (!_lightningOverrideActive) {
-				const bool timeChanged = a_input.engineFlashTime != 0 && a_input.engineFlashTime != _lastEngineFlashTime && a_input.engineFlash > 0.0f;
-				const bool flashRose = a_input.engineFlash > 0.01f && (_lastEngineFlash <= 0.01f || a_input.engineFlash > _lastEngineFlash + 0.15f);
-				if (timeChanged || flashRose)
-					StartEngineStrike(a_input);
+				if (a_input.interior) {
+					// Indoors the engine halts exterior Sky::flash generation; when the pre-entry exterior weather is a
+					// thunderstorm (indoorThunderFreq > 0), schedule natural storm strikes on the same multi-stroke
+					// Rakov & Uman 2003 optical envelope so daylight windows & skylights flash realistically.
+					const float freq = std::clamp(a_input.indoorThunderFreq, 0.0f, 1.0f);
+					if (freq > 0.01f && !_state.lightningActive) {
+						if (_indoorThunderCooldown < 0.0) {
+							_indoorThunderRng ^= (_nextStrikeId + 1u) * 0x9E3779B9u;
+							if (_indoorThunderRng == 0u)
+								_indoorThunderRng = 0x6D2B79F5u;
+							const double meanSec = std::lerp(18.0, 6.5, static_cast<double>(freq));
+							_indoorThunderCooldown = meanSec * (0.35 + 0.65 * static_cast<double>(Rand01(_indoorThunderRng)));
+						} else if (dt > 0.0f) {
+							_indoorThunderCooldown -= static_cast<double>(dt);
+							if (_indoorThunderCooldown <= 0.0) {
+								SimulationInput synth = a_input;
+								synth.engineFlashTime = static_cast<std::uint64_t>(SplitMix32(_indoorThunderRng)) + 1ull;
+								StartEngineStrike(synth);
+								const double meanSec = std::lerp(18.0, 6.5, static_cast<double>(freq));
+								_indoorThunderCooldown = meanSec * (0.55 + 0.90 * static_cast<double>(Rand01(_indoorThunderRng)));
+							}
+						}
+					} else if (freq <= 0.01f) {
+						_indoorThunderCooldown = -1.0;
+					}
+				} else {
+					_indoorThunderCooldown = -1.0;
+					const bool timeChanged = a_input.engineFlashTime != 0 && a_input.engineFlashTime != _lastEngineFlashTime && a_input.engineFlash > 0.0f;
+					const bool flashRose = a_input.engineFlash > 0.01f && (_lastEngineFlash <= 0.01f || a_input.engineFlash > _lastEngineFlash + 0.15f);
+					if (timeChanged || flashRose)
+						StartEngineStrike(a_input);
+				}
 			}
 			_lastEngineFlash = a_input.engineFlash;
 			_lastEngineFlashTime = a_input.engineFlashTime;
@@ -767,6 +800,8 @@ namespace cs::weather
 		lightning::PulseParameters _pulseParams{};
 		double _strikeElapsed = 0.0;
 		double _leaderDuration = 0.0;
+		double _indoorThunderCooldown = -1.0;
+		std::uint32_t _indoorThunderRng = 0x517CC1B7u;
 
 		bool _pendingTrigger = false;
 		bool _lightningOverrideActive = false;

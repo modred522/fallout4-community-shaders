@@ -1271,6 +1271,44 @@ size = nan
 			CHECK(std::abs(composed.fogDensity - 0.0f) < 1e-6f);
 			CHECK(std::abs(composed.haze - 2.8f) < 1e-5f);
 			CHECK(composed.cloudMidTexture == 3u);
+			// Phase 3 default-OFF invariant: SyncExteriorWeatherIndoors must default false until signed off.
+			CHECK(!neutral.syncExteriorWeatherIndoors);
+		}
+
+		// 10. Phase 3 interior weather lightning simulation gate (default OFF clears strikes indoors; opt-in fires
+		//     both deterministic test strikes and natural storm cadence while keeping indoor rain/wind strictly zero).
+		{
+			cs::weather::Simulation sim;
+			cs::weather::SimulationInput in{};
+			in.realDeltaSec = 1.0f / 60.0f;
+			in.gameHour = 23.0f;
+			in.hasGameHour = true;
+			in.interior = true;
+			in.rainIntensity = 1.0f;
+			in.meanWindSpeed = 12.0f;
+			in.allowIndoorLightning = false;
+			sim.TriggerLightning(0.0f, 3.0f, 0.45f, 0.8f);
+			const auto offState = sim.Step(in);
+			CHECK(!offState.lightningActive && offState.lightningPulse == 0.0f);
+			CHECK(offState.rainIntensity == 0.0f && offState.effectiveWindSpeed == 0.0f);
+
+			in.allowIndoorLightning = true;
+			sim.TriggerLightning(0.0f, 3.0f, 0.45f, 0.8f);
+			const auto onState = sim.Step(in);
+			CHECK(onState.lightningActive && std::abs(onState.lightningPulse - 0.8f) < 1e-5f);
+			CHECK(onState.rainIntensity == 0.0f && onState.effectiveWindSpeed == 0.0f);
+			sim.ClearLightningOverride();
+
+			// Natural storm cadence indoors when cached exterior weather has thunderFreq > 0.
+			in.indoorThunderFreq = 0.9f;
+			in.realDeltaSec = 0.5f;
+			bool fired = false;
+			for (int i = 0; i < 60 && !fired; ++i) {
+				const auto st = sim.Step(in);
+				if (st.lightningActive && st.lightningPulse > 0.0f)
+					fired = true;
+			}
+			CHECK(fired);
 		}
 	}
 }

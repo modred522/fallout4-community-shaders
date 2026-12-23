@@ -19,6 +19,8 @@
 #include "RE/T/TESClimate.h"
 #include "RE/T/TESDataHandler.h"
 #include "RE/T/TESImageSpace.h"
+#include "RE/T/TESRegion.h"
+#include "RE/T/TESRegionData.h"
 #include "RE/T/TESWeather.h"
 #include "RE/W/WeatherEntry.h"
 
@@ -400,6 +402,159 @@ namespace cs::weather
 			return frame;
 		}
 
+		// Cached exterior weather state for ExteriorBridge() (Phase 3).
+		struct BridgeCache
+		{
+			std::mutex mutex;
+			std::uint32_t frame = UINT32_MAX;
+			ExteriorBridgeState value{};
+			const RE::TESClimate* lastExteriorClimate = nullptr;
+			const RE::TESWeather* lastExteriorCurrent = nullptr;
+			const RE::TESWeather* lastExteriorPrevious = nullptr;
+			float lastExteriorPct = 1.0f;
+			float lastExteriorRain = 0.0f;
+			float lastExteriorThunder = 0.0f;
+			Daylight lastExteriorDaylight{};
+			Description lastExteriorDescription{};
+			ClearAir lastExteriorClearAir{};
+			float lastSunriseBegin = 5.0f, lastSunriseEnd = 7.0f, lastSunsetBegin = 18.0f, lastSunsetEnd = 20.0f;
+			bool hasExterior = false;
+			const RE::TESWeather* testOverride = nullptr;
+		};
+
+		// Creation Engine TESRegionDataList & TESRegionDataWeather layouts (unwrapped in CommonLibF4).
+		struct RegionDataListLayout
+		{
+			RE::BSSimpleList<RE::TESRegionData*> regionDataList;  // 00
+			bool ownsDataMemory;                                  // 10
+		};
+
+		struct RegionDataWeatherLayout : public RE::TESRegionData
+		{
+			RE::BSSimpleList<RE::WeatherEntry*> weatherTypes;  // 10
+		};
+
+		const RE::TESWeather* FirstWeatherOfRegion(const RE::TESRegion& a_region) noexcept
+		{
+			if (a_region.currentWeather)
+				return a_region.currentWeather;
+			const auto* list = reinterpret_cast<const RegionDataListLayout*>(a_region.dataList);
+			if (!list)
+				return nullptr;
+			for (auto* data : const_cast<RE::BSSimpleList<RE::TESRegionData*>&>(list->regionDataList)) {
+				if (!data)
+					continue;
+				if (data->GetID() != RE::REGION_DATA_ID::kWeatherID)
+					continue;
+				auto* weatherData = static_cast<RegionDataWeatherLayout*>(data);
+				for (const auto* entry : weatherData->weatherTypes) {
+					if (entry && entry->weather)
+						return entry->weather;
+				}
+			}
+			return nullptr;
+		}
+
+		BridgeCache& GetBridgeCache()
+		{
+			static BridgeCache cache;
+			return cache;
+		}
+
+		std::atomic_bool g_indoorLightningSync{ false };
+
+		// Unpacks a TESWeather RGBA color slot into linear RGB (pow 2.2), matching Fallout 4's deferred light conversion.
+		RE::NiColor UnpackWeatherColorLinear(const RE::TESWeather& a_weather, std::size_t a_type, RE::TESWeather::ColorTime a_time) noexcept
+		{
+			const auto packed = a_weather.colorData[a_type][static_cast<std::size_t>(a_time)];
+			const auto toLin = [](std::uint32_t a_byte) {
+				return std::pow(static_cast<float>(a_byte) / 255.0f, 2.2f);
+			};
+			return { toLin(packed & 0xFFu), toLin((packed >> 8) & 0xFFu), toLin((packed >> 16) & 0xFFu) };
+		}
+
+		float ReadWeatherSunlightHdrScale(const RE::TESWeather& a_weather, RE::TESWeather::ColorTime a_time) noexcept
+		{
+			const auto* space = a_weather.imageSpace[static_cast<std::size_t>(a_time)];
+			return space && space->data.hdrData.sunlightScale > 0.0f ? space->data.hdrData.sunlightScale : 1.0f;
+		}
+
+		// Evaluates a weather record's linear color at an arbitrary game hour against the climate sunrise/sunset windows
+		// (used strictly inside Layer 1 for keep_layers weathers such as radstorms/dust when indoors).
+		RE::NiColor EvaluateWeatherLinearAtHour(const RE::TESWeather& a_weather, std::size_t a_type, bool a_applySunHdr,
+			float a_hour, float a_srBegin, float a_srEnd, float a_ssBegin, float a_ssEnd) noexcept
+		{
+			const float srMid = 0.5f * (a_srBegin + a_srEnd);
+			const float ssMid = 0.5f * (a_ssBegin + a_ssEnd);
+			using CT = RE::TESWeather::ColorTime;
+			CT t0 = CT::kNight, t1 = CT::kNight;
+			float w = 0.0f;
+			if (a_hour >= a_srBegin && a_hour < srMid) {
+				t0 = CT::kNight;
+				t1 = CT::kSunrise;
+				w = (a_hour - a_srBegin) / (std::max)(srMid - a_srBegin, 1e-3f);
+			} else if (a_hour >= srMid && a_hour < a_srEnd) {
+				t0 = CT::kSunrise;
+				t1 = CT::kDay;
+				w = (a_hour - srMid) / (std::max)(a_srEnd - srMid, 1e-3f);
+			} else if (a_hour >= a_srEnd && a_hour < a_ssBegin) {
+				t0 = CT::kDay;
+				t1 = CT::kDay;
+				w = 0.0f;
+			} else if (a_hour >= a_ssBegin && a_hour < ssMid) {
+				t0 = CT::kDay;
+				t1 = CT::kSunset;
+				w = (a_hour - a_ssBegin) / (std::max)(ssMid - a_ssBegin, 1e-3f);
+			} else if (a_hour >= ssMid && a_hour < a_ssEnd) {
+				t0 = CT::kSunset;
+				t1 = CT::kNight;
+				w = (a_hour - ssMid) / (std::max)(a_ssEnd - ssMid, 1e-3f);
+			}
+			w = std::clamp(w, 0.0f, 1.0f);
+			const auto c0 = UnpackWeatherColorLinear(a_weather, a_type, t0);
+			const auto c1 = UnpackWeatherColorLinear(a_weather, a_type, t1);
+			const float s0 = a_applySunHdr ? ReadWeatherSunlightHdrScale(a_weather, t0) : 1.0f;
+			const float s1 = a_applySunHdr ? ReadWeatherSunlightHdrScale(a_weather, t1) : 1.0f;
+			return {
+				std::lerp(c0.r * s0, c1.r * s1, w),
+				std::lerp(c0.g * s0, c1.g * s1, w),
+				std::lerp(c0.b * s0, c1.b * s1, w)
+			};
+		}
+
+		float ReadWeatherThunderFreq(const RE::TESWeather* a_weather) noexcept
+		{
+			if (!a_weather)
+				return 0.0f;
+			return static_cast<float>(static_cast<std::uint8_t>(
+					   a_weather->weatherData[static_cast<int>(RE::TESWeather::WeatherData::kThunderFreq)])) /
+			       255.0f;
+		}
+
+		float ReadWeatherRecordDaySunlight(const RE::TESWeather& a_weather, RE::TESWeather::ColorTime a_time) noexcept
+		{
+			const auto lin = UnpackWeatherColorLinear(a_weather, RE::TESWeather::kSunlight, a_time);
+			const float luma = 0.2126f * lin.r + 0.7152f * lin.g + 0.0722f * lin.b;
+			return luma * ReadWeatherSunlightHdrScale(a_weather, a_time);
+		}
+
+		const RE::TESClimate* FindFallbackExteriorClimate(const RE::Sky* a_sky) noexcept
+		{
+			if (a_sky && a_sky->currentClimate && !a_sky->currentClimate->weatherList.empty())
+				return a_sky->currentClimate;
+			auto* handler = RE::TESDataHandler::GetSingleton();
+			if (!handler)
+				return nullptr;
+			// Prefer Fallout4.esm DefaultClimate (0x0000015F) if loaded, else the first climate with weathers.
+			if (auto* def = handler->LookupForm<RE::TESClimate>(0x0000015Fu, "Fallout4.esm"); def && !def->weatherList.empty())
+				return def;
+			for (const auto* climate : handler->GetFormArray<RE::TESClimate>()) {
+				if (climate && !climate->weatherList.empty())
+					return climate;
+			}
+			return nullptr;
+		}
+
 		bool IsRainWeather(const RE::TESWeather* a_weather) noexcept
 		{
 			if (!a_weather)
@@ -506,6 +661,8 @@ namespace cs::weather
 		// Read moment and description outside dyn.mutex to avoid lock-ordering cycles.
 		const auto moment = Current();
 		const auto description = CurrentDescription();
+		const bool indoorLightning = moment.interior && g_indoorLightningSync.load(std::memory_order_relaxed);
+		const auto bridge = indoorLightning ? ExteriorBridge() : ExteriorBridgeState{};
 		const auto* timer = RE::BSTimer::GetSingleton();
 		const auto frameState = cs::render::GetFrameState();
 		const auto camera = engine::GetCapturedWorldCameraRecord();
@@ -513,8 +670,10 @@ namespace cs::weather
 		SimulationInput input{};
 		input.realDeltaSec = timer && !frameState.paused ? (std::max)(timer->realTimeDelta, 0.0f) : 0.0f;
 		input.gameHour = moment.hour;
-		input.hasGameHour = moment.current != nullptr;
+		input.hasGameHour = moment.current != nullptr || moment.interior;
 		input.interior = moment.interior;
+		input.allowIndoorLightning = indoorLightning;
+		input.indoorThunderFreq = indoorLightning && bridge.valid ? bridge.thunderFreq : 0.0f;
 		input.reset = frameState.HasReset(cs::render::kWorldAnchoredResets);
 		input.engineFlash = moment.flash;
 		input.engineFlashTime = moment.flashTime;
@@ -524,9 +683,9 @@ namespace cs::weather
 		input.meanWindDirection = description.windDirection;
 		input.windTurbulence = moment.windTurbulence;
 		input.windDirRangeDeg = moment.windDirRangeDeg;
-		input.cloudBaseKm = description.lowBase;
-		input.cloudThicknessKm = description.lowThickness;
-		input.cloudCoverage = description.lowCoverage;
+		input.cloudBaseKm = indoorLightning && bridge.valid ? bridge.description.lowBase : description.lowBase;
+		input.cloudThicknessKm = indoorLightning && bridge.valid ? bridge.description.lowThickness : description.lowThickness;
+		input.cloudCoverage = indoorLightning && bridge.valid ? bridge.description.lowCoverage : description.lowCoverage;
 		if (camera) {
 			constexpr float kUnitsToKm = 1.0f / 70000.0f;
 			const auto origin = engine::CameraWorldOrigin(*camera);
@@ -586,6 +745,212 @@ namespace cs::weather
 		const std::scoped_lock lock(dyn.mutex);
 		dyn.simulation.ClearWetnessOverride();
 		dyn.frame = UINT32_MAX;
+	}
+
+	void SetIndoorLightningSync(bool a_enabled) noexcept
+	{
+		g_indoorLightningSync.store(a_enabled, std::memory_order_relaxed);
+	}
+
+	void SetExteriorBridgeOverride(const RE::TESWeather* a_weather)
+	{
+		auto& cache = GetBridgeCache();
+		const std::scoped_lock lock(cache.mutex);
+		cache.testOverride = a_weather;
+		cache.frame = UINT32_MAX;
+	}
+
+	void ClearExteriorBridgeOverride()
+	{
+		auto& cache = GetBridgeCache();
+		const std::scoped_lock lock(cache.mutex);
+		cache.testOverride = nullptr;
+		cache.frame = UINT32_MAX;
+	}
+
+	ExteriorBridgeState ExteriorBridge()
+	{
+		const auto* graphics = engine::GetGraphicsState();
+		const auto frame = graphics ? graphics->frameCount : UINT32_MAX;
+		{
+			auto& cache = GetBridgeCache();
+			const std::scoped_lock lock(cache.mutex);
+			if (frame != UINT32_MAX && frame == cache.frame)
+				return cache.value;
+		}
+		// Read Current(), CurrentDescription() and sky outside cache.mutex to prevent lock-order inversion.
+		const auto moment = Current();
+		const auto* sky = RE::Sky::GetSingleton();
+		const auto description = !moment.interior ? CurrentDescription() : Description{};
+		const auto catalog = GetCatalog();
+
+		auto& cache = GetBridgeCache();
+		const std::scoped_lock lock(cache.mutex);
+		if (frame != UINT32_MAX && frame == cache.frame)
+			return cache.value;
+
+		if (!moment.interior && sky && sky->currentClimate && moment.current) {
+			cache.hasExterior = true;
+			cache.lastExteriorClimate = sky->currentClimate;
+			cache.lastExteriorCurrent = moment.current;
+			cache.lastExteriorPrevious = moment.previous;
+			cache.lastExteriorPct = moment.pct;
+			cache.lastExteriorRain = moment.rainIntensity;
+			const float curThunder = ReadWeatherThunderFreq(moment.current);
+			const float prevThunder = ReadWeatherThunderFreq(moment.previous);
+			cache.lastExteriorThunder = moment.previous ? std::lerp(prevThunder, curThunder, moment.pct) : curThunder;
+			if (moment.daylight.clear && moment.daylight.clearDaySunlight > 0.0f)
+				cache.lastExteriorDaylight = moment.daylight;
+			else if (!cache.lastExteriorDaylight.clear || cache.lastExteriorDaylight.clearDaySunlight <= 0.0f) {
+				if (const auto* clear = PickClearReference(*catalog, sky->currentClimate, nullptr)) {
+					cache.lastExteriorDaylight.clear = clear;
+					cache.lastExteriorDaylight.clearDaySunlight = ReadWeatherRecordDaySunlight(*clear, RE::TESWeather::ColorTime::kDay);
+					cache.lastExteriorDaylight.clearNightSunlight = ReadWeatherRecordDaySunlight(*clear, RE::TESWeather::ColorTime::kNight);
+				}
+			}
+			cache.lastExteriorDescription = description;
+			cache.lastExteriorClearAir = ClearAirOf(sky->currentClimate);
+			cache.lastSunriseBegin = moment.climate ? moment.sunriseBegin : 5.0f;
+			cache.lastSunriseEnd = moment.climate ? (std::max)(moment.sunriseEnd, cache.lastSunriseBegin + 0.25f) : 7.0f;
+			cache.lastSunsetBegin = moment.climate ? moment.sunsetBegin : 18.0f;
+			cache.lastSunsetEnd = moment.climate ? (std::max)(moment.sunsetEnd, cache.lastSunsetBegin + 0.25f) : 20.0f;
+		}
+
+		ExteriorBridgeState out{};
+		const float liveHour = sky ? sky->currentGameHour : 12.0f;
+		if (cache.testOverride) {
+			const auto* climate = cache.lastExteriorClimate ? cache.lastExteriorClimate : FindFallbackExteriorClimate(sky);
+			if (climate) {
+				out.valid = true;
+				out.fromExterior = true;
+				out.climate = climate;
+				out.current = cache.testOverride;
+				out.previous = nullptr;
+				out.pct = 1.0f;
+				out.hour = liveHour;
+				out.sunriseBegin = climate->sunriseBegin / 6.0f;
+				out.sunriseEnd = (std::max)(climate->sunriseEnd / 6.0f, out.sunriseBegin + 0.25f);
+				out.sunsetBegin = climate->sunsetBegin / 6.0f;
+				out.sunsetEnd = (std::max)(climate->sunsetEnd / 6.0f, out.sunsetBegin + 0.25f);
+				if (cache.lastExteriorDaylight.clear && cache.lastExteriorDaylight.clearDaySunlight > 0.0f) {
+					out.daylight = cache.lastExteriorDaylight;
+				} else if (const auto* clear = PickClearReference(*catalog, climate, nullptr)) {
+					out.daylight.clear = clear;
+					out.daylight.clearDaySunlight = ReadWeatherRecordDaySunlight(*clear, RE::TESWeather::ColorTime::kDay);
+					out.daylight.clearNightSunlight = ReadWeatherRecordDaySunlight(*clear, RE::TESWeather::ColorTime::kNight);
+				}
+				if (const auto traits = TraitsOf(cache.testOverride))
+					out.description = DescriptionOf(*traits);
+				out.clearAir = ClearAirOf(climate);
+				out.thunderFreq = ReadWeatherThunderFreq(cache.testOverride);
+				out.rainIntensity = IsRainWeather(cache.testOverride) ? 1.0f : 0.0f;
+			}
+		} else if (cache.hasExterior && cache.lastExteriorClimate && cache.lastExteriorCurrent) {
+			out.valid = true;
+			out.fromExterior = true;
+			out.climate = cache.lastExteriorClimate;
+			out.current = cache.lastExteriorCurrent;
+			out.previous = cache.lastExteriorPrevious;
+			out.pct = cache.lastExteriorPct;
+			out.hour = liveHour;
+			out.sunriseBegin = cache.lastSunriseBegin;
+			out.sunriseEnd = cache.lastSunriseEnd;
+			out.sunsetBegin = cache.lastSunsetBegin;
+			out.sunsetEnd = cache.lastSunsetEnd;
+			out.daylight = cache.lastExteriorDaylight;
+			out.description = cache.lastExteriorDescription;
+			out.clearAir = cache.lastExteriorClearAir;
+			out.thunderFreq = cache.lastExteriorThunder;
+			out.rainIntensity = cache.lastExteriorRain;
+		} else if (const auto* fallbackClimate = FindFallbackExteriorClimate(sky)) {
+			if (const auto* clear = PickClearReference(*catalog, fallbackClimate, nullptr)) {
+				out.valid = true;
+				out.fromExterior = false;
+				out.climate = fallbackClimate;
+				out.current = clear;
+				out.previous = nullptr;
+				out.pct = 1.0f;
+				out.hour = liveHour;
+				out.sunriseBegin = fallbackClimate->sunriseBegin / 6.0f;
+				out.sunriseEnd = (std::max)(fallbackClimate->sunriseEnd / 6.0f, out.sunriseBegin + 0.25f);
+				out.sunsetBegin = fallbackClimate->sunsetBegin / 6.0f;
+				out.sunsetEnd = (std::max)(fallbackClimate->sunsetEnd / 6.0f, out.sunsetBegin + 0.25f);
+				out.daylight.clear = clear;
+				out.daylight.clearDaySunlight = ReadWeatherRecordDaySunlight(*clear, RE::TESWeather::ColorTime::kDay);
+				out.daylight.clearNightSunlight = ReadWeatherRecordDaySunlight(*clear, RE::TESWeather::ColorTime::kNight);
+				if (const auto traits = TraitsOf(clear))
+					out.description = DescriptionOf(*traits);
+				out.clearAir = ClearAirOf(fallbackClimate);
+				out.thunderFreq = 0.0f;
+				out.rainIntensity = 0.0f;
+			}
+		}
+
+		// Evaluate keep_layers authored sky/sunlight colors at live game hour (strictly inside Layer 1) so radstorms
+		// and dust storms tint interior skylights and daylight windows accurately as time advances indoors.
+		if (out.valid && out.current) {
+			const float keepShare = std::clamp(out.description.authoredSky, 0.0f, 1.0f);
+			out.keepLayersShare = keepShare;
+			if (keepShare > 1e-4f) {
+				const auto evalBlended = [&](std::size_t a_type, bool a_hdr) {
+					const auto cur = EvaluateWeatherLinearAtHour(*out.current, a_type, a_hdr, out.hour,
+						out.sunriseBegin, out.sunriseEnd, out.sunsetBegin, out.sunsetEnd);
+					if (!out.previous || out.pct >= 0.999f)
+						return cur;
+					const auto prev = EvaluateWeatherLinearAtHour(*out.previous, a_type, a_hdr, out.hour,
+						out.sunriseBegin, out.sunriseEnd, out.sunsetBegin, out.sunsetEnd);
+					return RE::NiColor{
+						std::lerp(prev.r, cur.r, out.pct),
+						std::lerp(prev.g, cur.g, out.pct),
+						std::lerp(prev.b, cur.b, out.pct)
+					};
+				};
+				out.keptSunRgb = evalBlended(RE::TESWeather::kSunlight, true);
+				// Blend kSkyUpper + kHorizon + kEffectLighting for window radiance so eerie radstorm sky greens and
+				// warm dust-storm horizons carry their true chromaticity through interior windows.
+				const auto skyUpper = evalBlended(RE::TESWeather::kSkyUpper, false);
+				const auto horizon = evalBlended(RE::TESWeather::kHorizon, false);
+				const auto effect = evalBlended(RE::TESWeather::kEffectLighting, false);
+				out.keptEffectRgb = {
+					0.45f * horizon.r + 0.35f * skyUpper.r + 0.20f * effect.r,
+					0.45f * horizon.g + 0.35f * skyUpper.g + 0.20f * effect.g,
+					0.45f * horizon.b + 0.35f * skyUpper.b + 0.20f * effect.b
+				};
+			}
+		}
+
+		cache.value = out;
+		cache.frame = frame;
+		return out;
+	}
+
+	DaylightRegionInfo ClassifyEmittanceRegion(const RE::TESRegion* a_region) noexcept
+	{
+		DaylightRegionInfo info{};
+		if (!a_region)
+			return info;
+		const auto* weather = FirstWeatherOfRegion(*a_region);
+		if (!weather)
+			return info;
+		const auto& w = *weather;
+		const auto readLuma = [&](std::size_t a_time) {
+			const auto packed = w.colorData[RE::TESWeather::kEffectLighting][a_time];
+			const float r = static_cast<float>(packed & 0xFFu) / 255.0f;
+			const float g = static_cast<float>((packed >> 8) & 0xFFu) / 255.0f;
+			const float b = static_cast<float>((packed >> 16) & 0xFFu) / 255.0f;
+			return 0.2126f * r + 0.7152f * g + 0.0722f * b;
+		};
+		const float dayLuma = readLuma(static_cast<std::size_t>(RE::TESWeather::ColorTime::kDay));
+		const float nightLuma = readLuma(static_cast<std::size_t>(RE::TESWeather::ColorTime::kNight));
+		// Captures 100% of daylight window/bounce regions (FXLightRegionSunlight*, FXConcordSky: day >= 0.77,
+		// night/day <= 0.35) while excluding inverted night lamps (day=0, night=1), underground Institute fake sky
+		// (ratio=0.62), and Glowing Sea audio regions (day=0.25).
+		if (dayLuma >= 0.55f && nightLuma <= dayLuma * 0.42f) {
+			info.isDaylight = true;
+			info.dayLuma = dayLuma;
+			info.nightRatio = nightLuma / dayLuma;
+		}
+		return info;
 	}
 
 	Moment ReadEngine(const RE::Sky& a_sky)

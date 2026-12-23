@@ -171,6 +171,7 @@ namespace cs::features
 		void OnFrame();
 		void UpdateInputs();
 		void UpdateGroundLight();
+		void UpdateInteriorWeatherSync();
 		// The climate's sun above the atmosphere (W2.5 step 2; AtmosphereWeather.cpp), the sky's sun and its moon. valid is
 		// false when the climate or the clear-sky reference is unknown.
 		struct FixedSunReading

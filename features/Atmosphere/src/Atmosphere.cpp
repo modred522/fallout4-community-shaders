@@ -451,7 +451,10 @@ namespace cs::features
 			_physicalGroundIrradiance.store(0.0f, std::memory_order_relaxed);
 			SkySync::GetSingleton()->RequestGodrayScale(1.0f);
 			cs::engine::SuppressSunLensFlare(false);
-			ReleaseGroundSun();
+			if (CanRun() && _inputs.interior && _settings.syncExteriorWeatherIndoors)
+				UpdateInteriorWeatherSync();
+			else
+				ReleaseGroundSun();
 			return;
 		}
 		auto* context = cs::engine::GetImmediateContext();

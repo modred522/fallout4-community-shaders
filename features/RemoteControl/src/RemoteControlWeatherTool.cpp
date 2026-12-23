@@ -658,6 +658,36 @@ namespace cs::features::remote_control
 			});
 		}
 
+		Json Bridge(const Json& a_args)
+		{
+			const bool clear = OptionalBool(a_args, "clear").value_or(false);
+			if (clear) {
+				return OnFrame([]() -> Json {
+					weather::ClearExteriorBridgeOverride();
+					const auto b = weather::ExteriorBridge();
+					return { { "cleared", true }, { "valid", b.valid }, { "weather", WeatherJson(b.current) } };
+				});
+			}
+			const auto name = a_args.value("weather", std::string{});
+			if (name.empty()) {
+				return OnFrame([]() -> Json {
+					const auto b = weather::ExteriorBridge();
+					return { { "valid", b.valid }, { "fromExterior", b.fromExterior }, { "hour", b.hour },
+						{ "weather", WeatherJson(b.current) }, { "keepLayersShare", b.keepLayersShare },
+						{ "thunderFreq", b.thunderFreq }, { "rainIntensity", b.rainIntensity } };
+				});
+			}
+			return OnFrame([name]() -> Json {
+				auto* w = Lookup(name);
+				if (!w)
+					return Error("unknown weather", { { "weather", name } });
+				weather::SetExteriorBridgeOverride(w);
+				const auto b = weather::ExteriorBridge();
+				return { { "override", true }, { "valid", b.valid }, { "weather", WeatherJson(b.current) },
+					{ "keepLayersShare", b.keepLayersShare }, { "thunderFreq", b.thunderFreq } };
+			});
+		}
+
 		Json Handle(const Json& a_args)
 		{
 			const auto action = a_args.value("action", std::string{ "state" });
@@ -687,13 +717,15 @@ namespace cs::features::remote_control
 				return Lightning(a_args);
 			if (action == "wetness")
 				return Wetness(a_args);
-			return Error("unknown action (state|list|set|unlock|reset|time|review|reload|get|override|clear|lightning|wetness)", { { "action", action } });
+			if (action == "bridge")
+				return Bridge(a_args);
+			return Error("unknown action (state|list|set|unlock|reset|time|review|reload|get|override|clear|lightning|wetness|bridge)", { { "action", action } });
 		}
 	}
 
 	const Tool kWeatherTool{
 		"communityshaders.weather",
-		R"({"description":"The weather and the time of day for reviews and surveys, through the weather core (data packs in Data/F4SE/Plugins/FO4CommunityShaders/Weather). Action-dispatched; every action runs at the frame boundary, and a change reaches the renderers on the following frames, so poll state to see it. state (default): includes current, previous, pct, skyHour, gameHour, flash, dynamic (lightning, wind gusts, rainIntensity, wetness, puddleWetness, rainRippleRate), daylight, sunLight, climate, catalog, imageSpace. list, set, unlock, reset, time, review, reload, get, override, clear: per-weather controls and overrides. lightning: trigger or clear a deterministic thunderstorm strike (params clear, azimuth deg, distance km, height 0-1, hold pulse >0 for steady captures, radius km, relative bool, bolt cg|ic|sheet, seed uint). wetness: override or clear dynamic rain wetness state (params clear, wetness, puddleWetness, rainRippleRate).","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["state","list","set","unlock","reset","time","review","reload","get","override","clear","lightning","wetness"]},"weather":{"type":"string"},"instant":{"type":"boolean"},"lock":{"type":"boolean"},"hour":{"type":"number","minimum":0,"maximum":24},"pause":{"type":"boolean"},"index":{"type":"integer","minimum":0},"label":{"type":"string"},"filter":{"type":"string"},"block":{"type":"string"},"values":{"type":"object"},"enabled":{"type":"boolean"},"save":{"type":"boolean"},"variables":{"type":"array","items":{"type":"string"}},"clear":{"type":"boolean"},"azimuth":{"type":"number"},"distance":{"type":"number"},"height":{"type":"number"},"hold":{"type":"number"},"radius":{"type":"number"},"relative":{"type":"boolean"},"bolt":{"type":"string","enum":["cg","ic","sheet"]},"seed":{"type":"integer","minimum":0},"wetness":{"type":"number"},"puddleWetness":{"type":"number"},"rainRippleRate":{"type":"number"}}}})",
+		R"({"description":"The weather and the time of day for reviews and surveys, through the weather core (data packs in Data/F4SE/Plugins/FO4CommunityShaders/Weather). Action-dispatched; every action runs at the frame boundary, and a change reaches the renderers on the following frames, so poll state to see it. state (default): includes current, previous, pct, skyHour, gameHour, flash, dynamic (lightning, wind gusts, rainIntensity, wetness, puddleWetness, rainRippleRate), daylight, sunLight, climate, catalog, imageSpace. list, set, unlock, reset, time, review, reload, get, override, clear: per-weather controls and overrides. lightning: trigger or clear a deterministic thunderstorm strike (params clear, azimuth deg, distance km, height 0-1, hold pulse >0 for steady captures, radius km, relative bool, bolt cg|ic|sheet, seed uint). wetness: override or clear dynamic rain wetness state (params clear, wetness, puddleWetness, rainRippleRate).","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["state","list","set","unlock","reset","time","review","reload","get","override","clear","lightning","wetness","bridge"]},"weather":{"type":"string"},"instant":{"type":"boolean"},"lock":{"type":"boolean"},"hour":{"type":"number","minimum":0,"maximum":24},"pause":{"type":"boolean"},"index":{"type":"integer","minimum":0},"label":{"type":"string"},"filter":{"type":"string"},"block":{"type":"string"},"values":{"type":"object"},"enabled":{"type":"boolean"},"save":{"type":"boolean"},"variables":{"type":"array","items":{"type":"string"}},"clear":{"type":"boolean"},"azimuth":{"type":"number"},"distance":{"type":"number"},"height":{"type":"number"},"hold":{"type":"number"},"radius":{"type":"number"},"relative":{"type":"boolean"},"bolt":{"type":"string","enum":["cg","ic","sheet"]},"seed":{"type":"integer","minimum":0},"wetness":{"type":"number"},"puddleWetness":{"type":"number"},"rainRippleRate":{"type":"number"}}}})",
 		&Handle
 	};
 }

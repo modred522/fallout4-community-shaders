@@ -20,6 +20,7 @@ namespace RE
 {
 	class Sky;
 	class TESClimate;
+	class TESRegion;
 	class TESWeather;
 }
 
@@ -206,4 +207,47 @@ namespace cs::weather
 	void ClearTestLightning();
 	void SetWetnessOverride(float a_wetness, float a_puddleWetness, float a_rainRippleRate);
 	void ClearWetnessOverride();
+
+	// Exterior-to-Interior weather bridge (Phase 3): caches the last active exterior climate, weather, description and
+	// storm traits while outdoors, holds the exterior weather type on interior entry (falling back cleanly to the
+	// loaded exterior climate's clear reference if a save loads directly indoors), and tracks live Sky::currentGameHour
+	// so daylight XEMI windows and skylight halls follow both real exterior weather and indoor wait/sleep time shifts.
+	struct ExteriorBridgeState
+	{
+		bool valid = false;
+		bool fromExterior = false;
+		const RE::TESClimate* climate = nullptr;
+		const RE::TESWeather* current = nullptr;
+		const RE::TESWeather* previous = nullptr;
+		float pct = 1.0f;
+		float hour = 12.0f;
+		float sunriseBegin = 5.0f, sunriseEnd = 7.0f, sunsetBegin = 18.0f, sunsetEnd = 20.0f;
+		Daylight daylight{};
+		Description description{};
+		ClearAir clearAir{};
+		// For keep_layers weathers (e.g., radstorms, dust storms), the weather's own linear sunlight & sky/effect colors
+		// evaluated at the live game hour strictly inside Layer 1 (WeatherCore).
+		float keepLayersShare = 0.0f;
+		RE::NiColor keptSunRgb{ 1.0f, 1.0f, 1.0f };
+		RE::NiColor keptEffectRgb{ 1.0f, 1.0f, 1.0f };
+		float thunderFreq = 0.0f;
+		float rainIntensity = 0.0f;
+	};
+	ExteriorBridgeState ExteriorBridge();
+	void SetIndoorLightningSync(bool a_enabled) noexcept;
+	// Test-only override (RemoteControl): injects an exterior weather into ExteriorBridge() without requiring a
+	// worldspace round-trip; ClearExteriorBridgeOverride() restores normal pre-entry exterior caching.
+	void SetExteriorBridgeOverride(const RE::TESWeather* a_weather);
+	void ClearExteriorBridgeOverride();
+
+	// Data-driven classification of a TESRegion's XEMI emittance weather (Layer 1): distinguishes daylight window/bounce
+	// regions (FXLightRegionSunlight*, FXConcordSky) from inverted night lamps, underground Institute fake sky, and audio
+	// regions without hardcoding FormIDs or EditorIDs.
+	struct DaylightRegionInfo
+	{
+		bool isDaylight = false;
+		float dayLuma = 0.0f;     // gamma luminance of kEffectLighting at day (e.g., 0.77..0.90)
+		float nightRatio = 0.0f;  // nightLuma / dayLuma (0.0 for OffAtNightBlack, 0.09 Glass, 0.17..0.34 Bounce/White)
+	};
+	[[nodiscard]] DaylightRegionInfo ClassifyEmittanceRegion(const RE::TESRegion* a_region) noexcept;
 }
