@@ -578,6 +578,8 @@ namespace cs::engine
 						}
 					}
 				}
+				if (const auto* interior = tes ? tes->interiorCell : nullptr; interior && interior->IsAttached())
+					WalkCell(interior->GetFormID());
 				for (auto it = _leaves.begin(); it != _leaves.end();) {
 					if (it->second.stamp == stamp) {
 						++it;

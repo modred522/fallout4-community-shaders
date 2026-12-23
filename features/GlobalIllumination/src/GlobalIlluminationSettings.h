@@ -25,6 +25,9 @@ namespace cs::features::global_illumination
 
 		// Phase 3: 3-cascade 24x24x10 toroidal DDGI probes (Majercik et al., JCGT 2019 & 2021).
 		bool EnableDDGI = true;
+		// Interior Overhaul Phase 2: opt-in interior voxelization (0.15 m C0) + DDGI (0.85 m C0) + Near-Field (0.08-1.8 m).
+		// Reuses 100% of the outdoor GPU buffers (+0 MB VRAM); kept OFF by default until Phase 2 sign-off.
+		bool EnableInteriorGI = false;
 		// Phase 3.5: Decouple 0-bounce Sky ambient from real DDGI bounce (UE 5.6 SkyLight bLowerHemisphereIsBlack = true).
 		// Removes baked uniform ground bounce (DALC -Z) and underground SkyIBL leak while GI is active outdoors.
 		bool PurePhysicalSkyAmbient = true;
@@ -63,6 +66,7 @@ namespace cs::features::global_illumination
 			settings::Field{ "SunShadowAngleThresholdDeg", "Sun angle delta (degrees) triggering GI ortho shadow map refresh.", &Settings::SunShadowAngleThresholdDeg, settings::Range{ 0.1f, 5.0f } },
 			settings::Field{ "SunShadowMoveThresholdM", "Camera travel distance (meters) triggering GI ortho shadow map refresh.", &Settings::SunShadowMoveThresholdM, settings::Range{ 2.0f, 32.0f } },
 			settings::Field{ "EnableDDGI", "Enable Phase 3 3-cascade DDGI probe volume and outdoor diffuse bounce.", &Settings::EnableDDGI },
+			settings::Field{ "EnableInteriorGI", "Enable world-space interior voxelization, DDGI bounce, and near-field trace (0.15 m voxels, 0.85 m probes).", &Settings::EnableInteriorGI },
 			settings::Field{ "PurePhysicalSkyAmbient", "Strip fake baked ground bounce from 0-bounce ambient while outdoor GI is active (UE 5.6 bLowerHemisphereIsBlack).", &Settings::PurePhysicalSkyAmbient },
 			settings::Field{ "EnableLocalLightGI", "Inject active LightLimitFix local point and spot lights into the 6-face GI surface cache.", &Settings::EnableLocalLightGI },
 			settings::Field{ "EnableNearFieldTrace", "Enable Phase 4A Lumen-style near-field (0.12-2.5 m) screen-space diffuse trace with DDGI fallback.", &Settings::EnableNearFieldTrace },

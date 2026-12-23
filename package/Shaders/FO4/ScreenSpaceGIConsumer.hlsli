@@ -86,8 +86,8 @@ namespace ScreenSpaceGI
 		float3 multiBounceSSGIAo = MultiBounceAO(linAlbedo, ssgiAo);
 		float3 indirectBounce = 0.0;
 #ifdef GLOBAL_ILLUMINATION
-		// Real-Time GI (world-space DDGI + Near-Field 0.10-2.5 m) coupled with short-range VB-GTAO contact.
-		[branch] if (FO4GI::IsOutdoorBounceActive())
+		// Real-Time GI (world-space DDGI + Near-Field) coupled with short-range VB-GTAO contact.
+		[branch] if (FO4GI::IsBounceActive())
 		{
 			float3 worldPosAbs = FrameBuffer::ViewToWorld(viewPosition, true) + FrameBuffer::CameraPosAdjust.xyz;
 			float3 viewDirWS = normalize(FrameBuffer::ViewToWorld(viewPosition, false));

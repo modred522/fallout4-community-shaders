@@ -63,8 +63,13 @@ namespace cs::features
 		constexpr const wchar_t* kRelocateProbesCSPath = L"Data\\Shaders\\FO4\\GlobalIllumination\\GIDDGIRelocateCS.hlsl";
 		constexpr const wchar_t* kNearFieldCSPath = L"Data\\Shaders\\FO4\\GlobalIllumination\\GINearFieldCS.hlsl";
 		constexpr const wchar_t* kDebugPSPath = L"Data\\Shaders\\FO4\\GlobalIllumination\\GIVoxelDebugPS.hlsl";
-		constexpr float kGiMinOccluderRadiusUnits = 24.0f;  // ~0.34 m matching L0 0.4 m voxel resolution.
+		constexpr float kGiMinOccluderRadiusUnits = 24.0f;          // ~0.34 m matching outdoor L0 0.4 m voxel resolution.
+		constexpr float kGiInteriorMinOccluderRadiusUnits = 10.0f;  // ~0.14 m matching interior L0 0.15 m voxel resolution.
 		constexpr float kGiBelowGridMarginUnits = 512.0f;
+		constexpr float kOutdoorSunHalfExtentUnits = 204.8f * GlobalIllumination::kUnitsPerMeter;  // 409.6 m -> 0.20 m/texel
+		constexpr float kOutdoorSunHalfDepthUnits = 350.0f * GlobalIllumination::kUnitsPerMeter;   // 700.0 m depth span
+		constexpr float kInteriorSunHalfExtentUnits = 80.0f * GlobalIllumination::kUnitsPerMeter;  // 160.0 m -> 0.078 m/texel crisp skylight shafts
+		constexpr float kInteriorSunHalfDepthUnits = 150.0f * GlobalIllumination::kUnitsPerMeter;  // 300.0 m depth span
 		constexpr std::size_t kMaxPendingRegions = 256u;
 
 		struct GIRayHitCPU
@@ -289,9 +294,10 @@ namespace cs::features
 		L->info("GlobalIllumination Phase 1-3 resources ready (brickmap 2.39 MB + sun shadow 16 MB + surface cache 30 MB + DDGI 31.10 MB = 79.49 MB).");
 	}
 
-	std::array<std::int32_t, 3> GlobalIllumination::ComputeDesiredProbeOrigin(const float (&a_camPos)[3], std::uint32_t a_cascade) noexcept
+	std::array<std::int32_t, 3> GlobalIllumination::ComputeDesiredProbeOrigin(const float (&a_camPos)[3], std::uint32_t a_cascade, bool a_interior) noexcept
 	{
-		const float spacingUnits = kProbeSpacingMeters[a_cascade] * kUnitsPerMeter;
+		const auto& spacings = ActiveProbeSpacingMeters(a_interior);
+		const float spacingUnits = spacings[a_cascade] * kUnitsPerMeter;
 		return {
 			static_cast<std::int32_t>(std::floor(a_camPos[0] / spacingUnits)) - static_cast<std::int32_t>(kProbeDimX / 2u),
 			static_cast<std::int32_t>(std::floor(a_camPos[1] / spacingUnits)) - static_cast<std::int32_t>(kProbeDimY / 2u),
@@ -299,18 +305,33 @@ namespace cs::features
 		};
 	}
 
+	bool GlobalIllumination::ResolveGiDomain(bool& a_outInterior) const noexcept
+	{
+		const auto* tes = RE::TES::GetSingleton();
+		if (!tes) {
+			a_outInterior = false;
+			return false;
+		}
+		if (tes->interiorCell != nullptr) {
+			a_outInterior = true;
+			return _settings.EnableInteriorGI;
+		}
+		a_outInterior = false;
+		return true;
+	}
+
 	void GlobalIllumination::Prepass()
 	{
 		auto* context = cs::engine::GetImmediateContext();
 		if (!context)
 			return;
-		const auto* tes = RE::TES::GetSingleton();
-		const bool outdoor = tes && !tes->interiorCell;
-		const bool ready = IsEnabled() && outdoor && _settings.EnableSurfaceCache && _settings.EnableDDGI &&
+		bool inInterior = false;
+		const bool domainActive = ResolveGiDomain(inInterior);
+		const bool ready = IsEnabled() && domainActive && _settings.EnableSurfaceCache && _settings.EnableDDGI &&
 		                   _resourcesReady.load(std::memory_order_acquire) &&
 		                   _probesInitialized.load(std::memory_order_acquire);
 		if (auto* ibl = ImageBasedLighting::GetSingleton())
-			ibl->SetPureUpperHemisphereSky(ready && _settings.PurePhysicalSkyAmbient);
+			ibl->SetPureUpperHemisphereSky(!inInterior && ready && _settings.PurePhysicalSkyAmbient);
 		ID3D11ShaderResourceView* views[cs::render::kGlobalIlluminationSlot.count]{};
 		if (ready) {
 			views[0] = _ddgiBounceAtlas.srv.get();
@@ -328,17 +349,19 @@ namespace cs::features
 
 	void GlobalIllumination::WriteSharedData(render::SharedFeatureDataCB&, render::FO4SharedDataCB& a_fo4)
 	{
+		bool inInterior = false;
+		const bool domainActive = ResolveGiDomain(inInterior);
+		const auto& spacings = ActiveProbeSpacingMeters(inInterior);
+
 		a_fo4.GIProbeSpacingAndIntensity = {
-			kProbeSpacingMeters[0] * kUnitsPerMeter,
-			kProbeSpacingMeters[1] * kUnitsPerMeter,
-			kProbeSpacingMeters[2] * kUnitsPerMeter,
+			spacings[0] * kUnitsPerMeter,
+			spacings[1] * kUnitsPerMeter,
+			spacings[2] * kUnitsPerMeter,
 			std::clamp(_settings.BounceIntensity, 0.0f, 2.0f)
 		};
 
-		const auto* tes = RE::TES::GetSingleton();
-		const bool outdoor = tes && !tes->interiorCell;
 		const auto cam = cs::engine::GetCapturedWorldCameraRecord(cs::engine::GetFrameCount());
-		const bool bounceActive = IsEnabled() && outdoor && cam.has_value() &&
+		const bool bounceActive = IsEnabled() && domainActive && cam.has_value() &&
 		                          _settings.EnableSurfaceCache && _settings.EnableDDGI &&
 		                          _resourcesReady.load(std::memory_order_acquire) &&
 		                          _shadersReady.load(std::memory_order_acquire) &&
@@ -349,13 +372,16 @@ namespace cs::features
 			flags |= 1u;
 			if (_settings.MultiBounceStrength > 1e-4f)
 				flags |= 2u;
-			if (_settings.PurePhysicalSkyAmbient)
+			// PurePhysicalSkyAmbient stays strictly outdoor-only in Phase 2 (interior ambient decoupling is Phase 4).
+			if (!inInterior && _settings.PurePhysicalSkyAmbient)
 				flags |= 4u;
 			if (_settings.EnableNearFieldTrace && _nfReady.load(std::memory_order_acquire))
 				flags |= 8u;
+			if (inInterior)
+				flags |= 16u;
 			const float camPos[3]{ cam->PosAdjust.x, cam->PosAdjust.y, cam->PosAdjust.z };
 			for (std::uint32_t c = 0; c < kProbeCascadeCount; ++c) {
-				const auto orig = ComputeDesiredProbeOrigin(camPos, c);
+				const auto orig = ComputeDesiredProbeOrigin(camPos, c, inInterior);
 				a_fo4.GIProbeOrigin[c] = { orig[0], orig[1], orig[2], 0 };
 			}
 		} else {
@@ -681,12 +707,19 @@ namespace cs::features
 		_terrainReady.store(1u, std::memory_order_relaxed);
 	}
 
-	bool GlobalIllumination::UpdateSunShadowMap(ID3D11DeviceContext* a_context, const float (&a_camPos)[3], bool a_forceRefresh)
+	bool GlobalIllumination::UpdateSunShadowMap(ID3D11DeviceContext* a_context, const float (&a_camPos)[3], bool a_interior, bool a_hasSunShadows, bool a_forceRefresh)
 	{
-		if (!_settings.EnableSurfaceCache || !_sunShadowMap.dsv) {
+		if (!_settings.EnableSurfaceCache || !_sunShadowMap.dsv || !a_hasSunShadows) {
+			_sunShadowValid = false;
 			cs::render::profiling::MarkPassSkipped("GlobalIllumination::SunShadow");
 			return false;
 		}
+
+		const float targetHalfExtent = a_interior ? kInteriorSunHalfExtentUnits : kOutdoorSunHalfExtentUnits;
+		const float targetHalfDepth = a_interior ? kInteriorSunHalfDepthUnits : kOutdoorSunHalfDepthUnits;
+		const bool extentChanged = (_sunHalfExtent != targetHalfExtent || _sunHalfDepth != targetHalfDepth);
+		_sunHalfExtent = targetHalfExtent;
+		_sunHalfDepth = targetHalfDepth;
 
 		// Match SharedData.cpp:150 exactly: DirLightDirection = (-sunX, -sunY, -sunZ) points toward the sun/moon.
 		float sunX = 0.0f, sunY = 0.0f, sunZ = -1.0f;
@@ -705,7 +738,7 @@ namespace cs::features
 		const float dz = cam[2] - _sunAnchorPos[2];
 		const float moveDistSq = dx * dx + dy * dy + dz * dz;
 
-		const bool needsRefresh = a_forceRefresh || !_sunShadowValid ||
+		const bool needsRefresh = a_forceRefresh || extentChanged || !_sunShadowValid ||
 		                          Dot3(toSun, _sunLastDir) < cosThresh ||
 		                          moveDistSq >= moveThreshUnits * moveThreshUnits;
 		if (!needsRefresh) {
@@ -756,7 +789,7 @@ namespace cs::features
 		return true;
 	}
 
-	void GlobalIllumination::InjectSurfaceGBuffer(ID3D11DeviceContext* a_context)
+	void GlobalIllumination::InjectSurfaceGBuffer(ID3D11DeviceContext* a_context, bool a_interior)
 	{
 		if (!_settings.EnableSurfaceCache || !_injectSurfaceCS) {
 			cs::render::profiling::MarkPassSkipped("GlobalIllumination::SurfaceInject");
@@ -772,13 +805,14 @@ namespace cs::features
 			return;
 		}
 
+		const auto& voxSizesM = ActiveVoxelSizeMeters(a_interior);
 		SurfaceInjectCB cb{};
 		for (std::uint32_t c = 0; c < kCascadeCount; ++c) {
 			cb.CascadeBrickOrigin[c][0] = _brickOrigin[c][0];
 			cb.CascadeBrickOrigin[c][1] = _brickOrigin[c][1];
 			cb.CascadeBrickOrigin[c][2] = _brickOrigin[c][2];
 			cb.CascadeBrickOrigin[c][3] = 0;
-			cb.CascadeVoxelSize[c] = kVoxelSizeMeters[c] * kUnitsPerMeter;
+			cb.CascadeVoxelSize[c] = voxSizesM[c] * kUnitsPerMeter;
 		}
 		// 16-frame coprime jitter covering every pixel of each 4x4 tile.
 		const std::uint32_t jitterIdx = _surfaceFrameIndex & 15u;
@@ -808,7 +842,7 @@ namespace cs::features
 		a_context->CSSetShaderResources(0, 5, nullSrvs);
 	}
 
-	void GlobalIllumination::RelightSurfaceCache(ID3D11DeviceContext* a_context, bool a_relightAll)
+	void GlobalIllumination::RelightSurfaceCache(ID3D11DeviceContext* a_context, bool a_interior, bool a_hasSunShadows, bool a_relightAll)
 	{
 		if (!_settings.EnableSurfaceCache || !_relightSurfaceCS) {
 			cs::render::profiling::MarkPassSkipped("GlobalIllumination::SurfaceRelight");
@@ -816,12 +850,12 @@ namespace cs::features
 		}
 
 		// Read-only SRVs from sibling features; every one degrades cleanly to nullptr when disabled.
-		ID3D11ShaderResourceView* cloudSrv = Atmosphere::GetSingleton()->GetCloudShadowsSRV();
-		ID3D11ShaderResourceView* skylightSrv = Skylighting::GetSingleton()->GetBindableProbeArraySRV();
-		ID3D11ShaderResourceView* skyIblSrv = ImageBasedLighting::GetSingleton()->GetSkyIBLSRV();
+		ID3D11ShaderResourceView* cloudSrv = !a_interior ? Atmosphere::GetSingleton()->GetCloudShadowsSRV() : nullptr;
+		ID3D11ShaderResourceView* skylightSrv = !a_interior ? Skylighting::GetSingleton()->GetBindableProbeArraySRV() : nullptr;
+		ID3D11ShaderResourceView* skyIblSrv = !a_interior ? ImageBasedLighting::GetSingleton()->GetSkyIBLSRV() : nullptr;
 
 		std::uint32_t flags = 0u;
-		if (_sunShadowValid && _sunShadowMap.srv)
+		if (a_hasSunShadows && _sunShadowValid && _sunShadowMap.srv)
 			flags |= 1u;
 		if (cloudSrv)
 			flags |= 2u;
@@ -834,22 +868,35 @@ namespace cs::features
 		                            _ddgiVisibilityAtlas.srv && _ddgiProbeState.srv;
 		if (useMultiBounce)
 			flags |= 16u;
-		if (_settings.PurePhysicalSkyAmbient && _settings.EnableDDGI)
+		if (!a_interior && _settings.PurePhysicalSkyAmbient && _settings.EnableDDGI)
 			flags |= 32u;
 
 		ID3D11ShaderResourceView* llfGrid[4]{};
 		ID3D11ShaderResourceView* llfShadows[2]{};
 		ID3D11Buffer* llfStrict = nullptr;
 		std::uint32_t localLightCount = 0u;
+		bool hasLocalShadows = false;
 		if (_settings.EnableLocalLightGI) {
 			if (auto* llf = LightLimitFix::GetSingleton(); llf && llf->GetClusterViews(llfGrid, llfShadows, llfStrict)) {
-				localLightCount = std::min(llf->GetGatheredLightCount(), 256u);
-				if (localLightCount > 0u && llfGrid[0] && llfGrid[1])
+				localLightCount = std::min(llf->GetGatheredLightCount(), 512u);
+				if (localLightCount > 0u && llfGrid[0] && llfGrid[1]) {
 					flags |= 64u;
-				else
+					if (llfShadows[0] && llfShadows[1]) {
+						hasLocalShadows = true;
+						flags |= 512u;
+					}
+				} else {
 					localLightCount = 0u;
+				}
 			}
 		}
+		if (a_interior)
+			flags |= 128u;
+		if (a_interior && a_hasSunShadows)
+			flags |= 256u;
+
+		const auto& voxSizesM = ActiveVoxelSizeMeters(a_interior);
+		const auto& probeSpacingsM = ActiveProbeSpacingMeters(a_interior);
 
 		SurfaceRelightCB cb{};
 		for (std::uint32_t c = 0; c < kCascadeCount; ++c) {
@@ -857,7 +904,7 @@ namespace cs::features
 			cb.CascadeBrickOrigin[c][1] = _brickOrigin[c][1];
 			cb.CascadeBrickOrigin[c][2] = _brickOrigin[c][2];
 			cb.CascadeBrickOrigin[c][3] = 0;
-			cb.CascadeVoxelSize[c] = kVoxelSizeMeters[c] * kUnitsPerMeter;
+			cb.CascadeVoxelSize[c] = voxSizesM[c] * kUnitsPerMeter;
 		}
 		for (int i = 0; i < 3; ++i) {
 			cb.SunOrigin[i] = _sunAnchorPos[i];
@@ -879,9 +926,9 @@ namespace cs::features
 			cb.PrevProbeOrigin[c][2] = _probeOrigin[c][2];
 			cb.PrevProbeOrigin[c][3] = 0;
 		}
-		cb.PrevProbeSpacingsAndMultiBounce[0] = kProbeSpacingMeters[0] * kUnitsPerMeter;
-		cb.PrevProbeSpacingsAndMultiBounce[1] = kProbeSpacingMeters[1] * kUnitsPerMeter;
-		cb.PrevProbeSpacingsAndMultiBounce[2] = kProbeSpacingMeters[2] * kUnitsPerMeter;
+		cb.PrevProbeSpacingsAndMultiBounce[0] = probeSpacingsM[0] * kUnitsPerMeter;
+		cb.PrevProbeSpacingsAndMultiBounce[1] = probeSpacingsM[1] * kUnitsPerMeter;
+		cb.PrevProbeSpacingsAndMultiBounce[2] = probeSpacingsM[2] * kUnitsPerMeter;
 		cb.PrevProbeSpacingsAndMultiBounce[3] = std::clamp(_settings.MultiBounceStrength, 0.0f, 1.0f);
 		cb.PrevProbeParams[0] = std::clamp(_settings.NormalBias, 0.02f, 0.40f);
 		cb.PrevProbeParams[1] = std::clamp(_settings.ViewBias, 0.05f, 0.60f);
@@ -899,7 +946,7 @@ namespace cs::features
 			_occMip1.srv.get(),
 			_surfaceAlbedo.srv.get(),
 			_surfaceEmissive.srv.get(),
-			_sunShadowMap.srv.get(),
+			(a_hasSunShadows && _sunShadowValid) ? _sunShadowMap.srv.get() : nullptr,
 			cloudSrv,
 			skylightSrv,
 			skyIblSrv,
@@ -914,6 +961,8 @@ namespace cs::features
 
 		a_context->CSSetShader(_relightSurfaceCS.get(), nullptr, 0);
 		a_context->CSSetShaderResources(0, 15, srvs);
+		if (hasLocalShadows)
+			a_context->CSSetShaderResources(cs::render::kLlfLocalShadowSlot.first, 2, llfShadows);
 		a_context->CSSetSamplers(0, 2, samplers);
 		a_context->CSSetUnorderedAccessViews(0, 1, &outRad, nullptr);
 
@@ -930,7 +979,7 @@ namespace cs::features
 			for (std::uint32_t c = 0; c < kCascadeCount; ++c)
 				dispatchCascade(c);
 		} else {
-			// Always refresh L0 (near 51.2 m) + round-robin 1 far cascade (L1 -> L2 -> L3) per frame.
+			// Always refresh L0 (near 51.2 m outdoor / 19.2 m interior) + round-robin 1 far cascade (L1 -> L2 -> L3) per frame.
 			dispatchCascade(0u);
 			dispatchCascade(_relightFarCursor);
 			_relightFarCursor = (_relightFarCursor >= 3u) ? 1u : (_relightFarCursor + 1u);
@@ -940,6 +989,10 @@ namespace cs::features
 		ID3D11ShaderResourceView* nullSrvs[15]{};
 		a_context->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
 		a_context->CSSetShaderResources(0, 15, nullSrvs);
+		if (hasLocalShadows) {
+			ID3D11ShaderResourceView* noShadows[2]{};
+			a_context->CSSetShaderResources(cs::render::kLlfLocalShadowSlot.first, 2, noShadows);
+		}
 	}
 
 	void GlobalIllumination::ClearProbeBox(
@@ -983,6 +1036,7 @@ namespace cs::features
 	void GlobalIllumination::UpdateDDGIProbes(
 		ID3D11DeviceContext* a_context,
 		const float (&a_camPos)[3],
+		bool a_interior,
 		bool a_forceReset,
 		bool a_geometryChanged)
 	{
@@ -994,10 +1048,14 @@ namespace cs::features
 			return;
 		}
 
+		const auto& voxSizesM = ActiveVoxelSizeMeters(a_interior);
+		const auto& probeSpacingsM = ActiveProbeSpacingMeters(a_interior);
+		const float maxRayCapUnits = (a_interior ? 120.0f : 200.0f) * kUnitsPerMeter;
+
 		const bool coldStart = a_forceReset || !_probesInitialized.load(std::memory_order_relaxed);
 		if (coldStart) {
 			for (std::uint32_t c = 0; c < kProbeCascadeCount; ++c) {
-				_probeOrigin[c] = ComputeDesiredProbeOrigin(a_camPos, c);
+				_probeOrigin[c] = ComputeDesiredProbeOrigin(a_camPos, c, a_interior);
 				ClearProbeBox(a_context, c,
 					_probeOrigin[c][0], _probeOrigin[c][0] + static_cast<std::int32_t>(kProbeDimX),
 					_probeOrigin[c][1], _probeOrigin[c][1] + static_cast<std::int32_t>(kProbeDimY),
@@ -1005,7 +1063,7 @@ namespace cs::features
 			}
 		} else {
 			for (std::uint32_t c = 0; c < kProbeCascadeCount; ++c) {
-				const auto newOrigin = ComputeDesiredProbeOrigin(a_camPos, c);
+				const auto newOrigin = ComputeDesiredProbeOrigin(a_camPos, c, a_interior);
 				if (newOrigin == _probeOrigin[c])
 					continue;
 				const auto oldOrigin = _probeOrigin[c];
@@ -1064,16 +1122,16 @@ namespace cs::features
 					tcb.CascadeBrickOrigin[c][1] = _brickOrigin[c][1];
 					tcb.CascadeBrickOrigin[c][2] = _brickOrigin[c][2];
 					tcb.CascadeBrickOrigin[c][3] = 0;
-					tcb.CascadeVoxelSize[c] = kVoxelSizeMeters[c] * kUnitsPerMeter;
+					tcb.CascadeVoxelSize[c] = voxSizesM[c] * kUnitsPerMeter;
 				}
 				for (std::uint32_t c = 0; c < kProbeCascadeCount; ++c) {
 					tcb.ProbeOrigin[c][0] = _probeOrigin[c][0];
 					tcb.ProbeOrigin[c][1] = _probeOrigin[c][1];
 					tcb.ProbeOrigin[c][2] = _probeOrigin[c][2];
 					tcb.ProbeOrigin[c][3] = 0;
-					tcb.ProbeSpacings[c] = kProbeSpacingMeters[c] * kUnitsPerMeter;
+					tcb.ProbeSpacings[c] = probeSpacingsM[c] * kUnitsPerMeter;
 				}
-				tcb.ProbeSpacings[3] = 200.0f * kUnitsPerMeter;
+				tcb.ProbeSpacings[3] = maxRayCapUnits;
 				for (int i = 0; i < 4; ++i) {
 					tcb.RayRotRow0[i] = rot0[i];
 					tcb.RayRotRow1[i] = rot1[i];
@@ -1117,7 +1175,7 @@ namespace cs::features
 					ucb.ProbeOrigin[c][1] = _probeOrigin[c][1];
 					ucb.ProbeOrigin[c][2] = _probeOrigin[c][2];
 					ucb.ProbeOrigin[c][3] = 0;
-					ucb.ProbeSpacings[c] = kProbeSpacingMeters[c] * kUnitsPerMeter;
+					ucb.ProbeSpacings[c] = probeSpacingsM[c] * kUnitsPerMeter;
 				}
 				ucb.ProbeSpacings[3] = kIrradianceGamma;
 				for (int i = 0; i < 4; ++i) {
@@ -1167,16 +1225,16 @@ namespace cs::features
 					rcb.CascadeBrickOrigin[c][1] = _brickOrigin[c][1];
 					rcb.CascadeBrickOrigin[c][2] = _brickOrigin[c][2];
 					rcb.CascadeBrickOrigin[c][3] = 0;
-					rcb.CascadeVoxelSize[c] = kVoxelSizeMeters[c] * kUnitsPerMeter;
+					rcb.CascadeVoxelSize[c] = voxSizesM[c] * kUnitsPerMeter;
 				}
 				for (std::uint32_t c = 0; c < kProbeCascadeCount; ++c) {
 					rcb.ProbeOrigin[c][0] = _probeOrigin[c][0];
 					rcb.ProbeOrigin[c][1] = _probeOrigin[c][1];
 					rcb.ProbeOrigin[c][2] = _probeOrigin[c][2];
 					rcb.ProbeOrigin[c][3] = 0;
-					rcb.ProbeSpacings[c] = kProbeSpacingMeters[c] * kUnitsPerMeter;
+					rcb.ProbeSpacings[c] = probeSpacingsM[c] * kUnitsPerMeter;
 				}
-				rcb.ProbeSpacings[3] = 200.0f * kUnitsPerMeter;
+				rcb.ProbeSpacings[3] = maxRayCapUnits;
 				for (int i = 0; i < 4; ++i) {
 					rcb.RayRotRow0[i] = rot0[i];
 					rcb.RayRotRow1[i] = rot1[i];
@@ -1313,16 +1371,17 @@ namespace cs::features
 			pushSlab(nx0, nx1, ny0, ny1, nz0, nz0 - dz);
 	}
 
-	void GlobalIllumination::QueueDirtyBound(const RE::NiBound& a_bound)
+	void GlobalIllumination::QueueDirtyBound(const RE::NiBound& a_bound, bool a_interior)
 	{
 		if (a_bound.fRadius <= 0.0f)
 			return;
+		const auto& voxSizesM = ActiveVoxelSizeMeters(a_interior);
 		for (std::uint32_t c = 0; c < kCascadeCount; ++c) {
 			if (_pendingRegions.size() >= kMaxPendingRegions) {
 				_forceRebuild.store(true, std::memory_order_release);
 				return;
 			}
-			const float brickUnits = kVoxelSizeMeters[c] * kUnitsPerMeter * static_cast<float>(kBrickSize);
+			const float brickUnits = voxSizesM[c] * kUnitsPerMeter * static_cast<float>(kBrickSize);
 			const float invBrick = 1.0f / brickUnits;
 			const auto& o = _brickOrigin[c];
 			const std::int32_t minB[3]{
@@ -1349,13 +1408,15 @@ namespace cs::features
 
 	void GlobalIllumination::OnPreDeferredLights()
 	{
-		const auto* tes = RE::TES::GetSingleton();
-		const bool outdoor = tes && !tes->interiorCell;
-		if (!IsEnabled() || !outdoor || !_resourcesReady.load(std::memory_order_acquire) || !_shadersReady.load(std::memory_order_acquire)) {
+		bool inInterior = false;
+		const bool domainActive = ResolveGiDomain(inInterior);
+		if (!IsEnabled() || !domainActive || !_resourcesReady.load(std::memory_order_acquire) || !_shadersReady.load(std::memory_order_acquire)) {
 			if (_activeLastFrame) {
 				cs::engine::SetOccluderSceneConsumer(cs::engine::OccluderSceneConsumer::kGlobalIllumination, false);
 				_activeLastFrame = false;
 			}
+			_interiorActive.store(false, std::memory_order_relaxed);
+			_probesInitialized.store(false, std::memory_order_release);
 			_nfReady.store(false, std::memory_order_release);
 			_nfHistoryValid = false;
 			if (auto* ibl = ImageBasedLighting::GetSingleton())
@@ -1386,14 +1447,34 @@ namespace cs::features
 			return;
 		}
 
+		const auto* tes = RE::TES::GetSingleton();
+		const RE::TESFormID curInteriorId = (inInterior && tes && tes->interiorCell) ? tes->interiorCell->GetFormID() : 0u;
+		const bool domainChanged = !_activeLastFrame || (inInterior != _lastInteriorMode) || (curInteriorId != _lastInteriorCellId);
+		if (domainChanged) {
+			cs::engine::RequestOccluderSceneRebuild();
+			_sunShadowValid = false;
+			_nfHistoryValid = false;
+			_lastLightingValid = false;
+			_probesInitialized.store(false, std::memory_order_release);
+		}
+		_lastInteriorMode = inInterior;
+		_lastInteriorCellId = curInteriorId;
+		_interiorActive.store(inInterior, std::memory_order_relaxed);
+
 		cs::engine::SyncOccluderSceneForConsumer(
 			cs::engine::OccluderSceneConsumer::kGlobalIllumination,
-			{ .minOccluderRadius = kGiMinOccluderRadiusUnits, .belowGridMargin = kGiBelowGridMarginUnits });
+			{ .minOccluderRadius = inInterior ? kGiInteriorMinOccluderRadiusUnits : kGiMinOccluderRadiusUnits,
+				.belowGridMargin = kGiBelowGridMarginUnits });
 		_activeLastFrame = true;
 		++_surfaceFrameIndex;
 
-		if (_settings.InjectTerrainHeight)
+		const bool useTerrain = !inInterior && _settings.InjectTerrainHeight;
+		if (useTerrain) {
 			UpdateTerrainHeightmap(context);
+		} else {
+			_terrainHasData = false;
+			_terrainReady.store(0u, std::memory_order_relaxed);
+		}
 
 		bool sceneFullRebuild = false;
 		_scratchDirtyBounds.clear();
@@ -1402,17 +1483,19 @@ namespace cs::features
 		const std::uint32_t settingsMask =
 			(_settings.IncludeFoliage ? 1u : 0u) |
 			(_settings.IncludeExtraStatic ? 2u : 0u) |
-			(_settings.InjectTerrainHeight ? 4u : 0u);
+			(useTerrain ? 4u : 0u) |
+			(inInterior ? 8u : 0u);
 		const bool settingsChanged = (_lastSettingsMask != 0xFFFFFFFFu && _lastSettingsMask != settingsMask);
 		_lastSettingsMask = settingsMask;
 
-		const bool needFullRebuild = _forceRebuild.exchange(false, std::memory_order_acq_rel) || sceneFullRebuild || settingsChanged || !_gridInitialized.load(std::memory_order_relaxed);
+		const bool needFullRebuild = _forceRebuild.exchange(false, std::memory_order_acq_rel) || domainChanged || sceneFullRebuild || settingsChanged || !_gridInitialized.load(std::memory_order_relaxed);
 		const float camPos[3]{ cam->PosAdjust.x, cam->PosAdjust.y, cam->PosAdjust.z };
+		const auto& voxSizesM = ActiveVoxelSizeMeters(inInterior);
 
 		if (needFullRebuild) {
 			_pendingRegions.clear();
 			for (std::uint32_t c = 0; c < kCascadeCount; ++c) {
-				const float brickUnits = kVoxelSizeMeters[c] * kUnitsPerMeter * static_cast<float>(kBrickSize);
+				const float brickUnits = voxSizesM[c] * kUnitsPerMeter * static_cast<float>(kBrickSize);
 				for (int i = 0; i < 3; ++i)
 					_brickOrigin[c][i] = static_cast<std::int32_t>(std::floor(camPos[i] / brickUnits)) - static_cast<std::int32_t>(kBrickGridDim / 2u);
 				QueueFullCascadeRebuild(c);
@@ -1420,7 +1503,7 @@ namespace cs::features
 			_gridInitialized.store(true, std::memory_order_release);
 		} else {
 			for (std::uint32_t c = 0; c < kCascadeCount; ++c) {
-				const float brickUnits = kVoxelSizeMeters[c] * kUnitsPerMeter * static_cast<float>(kBrickSize);
+				const float brickUnits = voxSizesM[c] * kUnitsPerMeter * static_cast<float>(kBrickSize);
 				std::array<std::int32_t, 3> newOrigin{};
 				for (int i = 0; i < 3; ++i)
 					newOrigin[i] = static_cast<std::int32_t>(std::floor(camPos[i] / brickUnits)) - static_cast<std::int32_t>(kBrickGridDim / 2u);
@@ -1431,7 +1514,7 @@ namespace cs::features
 				}
 			}
 			for (const auto& bound : _scratchDirtyBounds)
-				QueueDirtyBound(bound);
+				QueueDirtyBound(bound, inInterior);
 		}
 
 		const std::uint32_t budget = static_cast<std::uint32_t>(std::clamp(_settings.MaxDirtyRegionsPerFrame, 1, 64));
@@ -1455,7 +1538,7 @@ namespace cs::features
 				const std::uint32_t bDimX = static_cast<std::uint32_t>(reg.maxBrick[0] - reg.minBrick[0]);
 				const std::uint32_t bDimY = static_cast<std::uint32_t>(reg.maxBrick[1] - reg.minBrick[1]);
 				const std::uint32_t bDimZ = static_cast<std::uint32_t>(reg.maxBrick[2] - reg.minBrick[2]);
-				const float voxelSizeUnits = kVoxelSizeMeters[reg.cascade] * kUnitsPerMeter;
+				const float voxelSizeUnits = voxSizesM[reg.cascade] * kUnitsPerMeter;
 
 				MaintenanceCB mcb{};
 				mcb.MinBrickAndCascade[0] = reg.minBrick[0];
@@ -1466,7 +1549,7 @@ namespace cs::features
 				mcb.BrickDimsAndFlags[1] = bDimY;
 				mcb.BrickDimsAndFlags[2] = bDimZ;
 				mcb.BrickDimsAndFlags[3] =
-					((_settings.InjectTerrainHeight && _terrainHasData) ? 1u : 0u) |
+					((useTerrain && _terrainHasData) ? 1u : 0u) |
 					(_settings.EnableSurfaceCache ? 2u : 0u);
 				mcb.TerrainOriginAndInv[0] = _terrainOriginX;
 				mcb.TerrainOriginAndInv[1] = _terrainOriginY;
@@ -1507,8 +1590,8 @@ namespace cs::features
 				}
 				cs::engine::VoxelizeOccluderScene(draw, _settings.IncludeExtraStatic, _solidBricks.uav.get(), _foliageBricks.uav.get());
 
-				// 3) Analytic waterproof TESObjectLAND ground crust injection.
-				if (_settings.InjectTerrainHeight && _terrainHasData) {
+				// 3) Analytic waterproof TESObjectLAND ground crust injection (exteriors only).
+				if (useTerrain && _terrainHasData) {
 					cs::engine::ComputeOMScope scope(context, 1, 1, 1, 1);
 					ID3D11Buffer* cb = _maintenanceCB->CB();
 					ID3D11ShaderResourceView* landSrv = _terrainHeight.srv.get();
@@ -1572,35 +1655,39 @@ namespace cs::features
 			cs::render::profiling::MarkPassSkipped("GlobalIllumination::OccupancyMips");
 		}
 
+		const bool hasSunShadows = !inInterior || cs::engine::HasSunShadows();
+
 		// Detect wait/sleep/fast-travel/time-slider sky cuts (>6 deg sun jump or >2.5x direct light jump)
 		// so residual noon bounce never lingers after jumping to night (mirrors Atmosphere.cpp:462).
 		bool lightingCut = false;
-		float curSunX = 0.0f, curSunY = 0.0f, curSunZ = 1.0f;
-		DirectX::XMFLOAT3 curSunCol{};
-		if (cs::engine::TryGetSunDirectionWS(curSunX, curSunY, curSunZ) && cs::engine::TryGetSunLightColor(curSunCol)) {
-			const auto curDir = Normalize3({ -curSunX, -curSunY, -curSunZ });
-			const float curLuma = std::max(0.0f, 0.2126f * curSunCol.x + 0.7152f * curSunCol.y + 0.0722f * curSunCol.z);
-			if (_lastLightingValid) {
-				const float cosJump = Dot3(curDir, _lastLightDir);
-				const float lumaRatio = (std::max(curLuma, _lastLightLuma) + 0.015f) / (std::min(curLuma, _lastLightLuma) + 0.015f);
-				if (cosJump < 0.9945f || lumaRatio > 2.5f)
-					lightingCut = true;
+		if (hasSunShadows) {
+			float curSunX = 0.0f, curSunY = 0.0f, curSunZ = 1.0f;
+			DirectX::XMFLOAT3 curSunCol{};
+			if (cs::engine::TryGetSunDirectionWS(curSunX, curSunY, curSunZ) && cs::engine::TryGetSunLightColor(curSunCol)) {
+				const auto curDir = Normalize3({ -curSunX, -curSunY, -curSunZ });
+				const float curLuma = std::max(0.0f, 0.2126f * curSunCol.x + 0.7152f * curSunCol.y + 0.0722f * curSunCol.z);
+				if (_lastLightingValid) {
+					const float cosJump = Dot3(curDir, _lastLightDir);
+					const float lumaRatio = (std::max(curLuma, _lastLightLuma) + 0.015f) / (std::min(curLuma, _lastLightLuma) + 0.015f);
+					if (cosJump < 0.9945f || lumaRatio > 2.5f)
+						lightingCut = true;
+				}
+				_lastLightDir = curDir;
+				_lastLightLuma = curLuma;
+				_lastLightingValid = true;
 			}
-			_lastLightDir = curDir;
-			_lastLightLuma = curLuma;
-			_lastLightingValid = true;
 		}
 		if (lightingCut)
 			_nfHistoryValid = false;
 
 		// Phase 2: Event-driven GI Sun Ortho Shadow Map + G-Buffer Albedo Injection + 6-Face Surface Cache Relighting
 		// (feeds previous frame's DDGI bounce back into Surface Cache before scrolling/updating probes).
-		const bool sunRefreshed = UpdateSunShadowMap(context, camPos, needFullRebuild || lightingCut || !_scratchDirtyBounds.empty());
-		InjectSurfaceGBuffer(context);
-		RelightSurfaceCache(context, sunRefreshed || lightingCut || processed > 0u);
+		const bool sunRefreshed = UpdateSunShadowMap(context, camPos, inInterior, hasSunShadows, needFullRebuild || lightingCut || !_scratchDirtyBounds.empty());
+		InjectSurfaceGBuffer(context, inInterior);
+		RelightSurfaceCache(context, inInterior, hasSunShadows, sunRefreshed || lightingCut || processed > 0u);
 
 		// Phase 3: 3-cascade 24x24x10 DDGI probe tracing, octahedral convolution, relocation & composite binding.
-		UpdateDDGIProbes(context, camPos, needFullRebuild || lightingCut, processed > 0u || sunRefreshed || lightingCut);
+		UpdateDDGIProbes(context, camPos, inInterior, needFullRebuild || lightingCut, processed > 0u || sunRefreshed || lightingCut);
 		BindCompositeResources(
 			context,
 			_settings.EnableSurfaceCache && _settings.EnableDDGI && _probesInitialized.load(std::memory_order_relaxed));
@@ -1652,9 +1739,9 @@ namespace cs::features
 
 	void GlobalIllumination::OnPostDeferredLights()
 	{
-		const auto* tes = RE::TES::GetSingleton();
-		const bool outdoor = tes && !tes->interiorCell;
-		const bool ddgiReady = IsEnabled() && outdoor && _settings.EnableSurfaceCache && _settings.EnableDDGI &&
+		bool inInterior = false;
+		const bool domainActive = ResolveGiDomain(inInterior);
+		const bool ddgiReady = IsEnabled() && domainActive && _settings.EnableSurfaceCache && _settings.EnableDDGI &&
 		                       _resourcesReady.load(std::memory_order_acquire) &&
 		                       _shadersReady.load(std::memory_order_acquire) &&
 		                       _probesInitialized.load(std::memory_order_acquire);
@@ -1715,7 +1802,8 @@ namespace cs::features
 		cb.InvDims[1] = 1.0f / static_cast<float>(_nfHeight);
 		cb.InvDims[2] = 1.0f / static_cast<float>(resolution.render.width);
 		cb.InvDims[3] = 1.0f / static_cast<float>(resolution.render.height);
-		cb.Params[0] = std::clamp(_settings.NearFieldRangeM, 1.0f, 5.0f);
+		const float activeRangeM = inInterior ? std::min(std::clamp(_settings.NearFieldRangeM, 1.0f, 5.0f), 1.8f) : std::clamp(_settings.NearFieldRangeM, 1.0f, 5.0f);
+		cb.Params[0] = activeRangeM;
 		cb.Params[1] = 0.88f;
 		cb.Params[2] = static_cast<float>(_nfScale);
 		cb.Params[3] = static_cast<float>(_nfFrameIndex);
@@ -1826,13 +1914,15 @@ namespace cs::features
 		if (!resolution.render.IsValid())
 			return;
 
+		const auto& voxSizesM = ActiveVoxelSizeMeters(_lastInteriorMode);
+		const auto& probeSpacingsM = ActiveProbeSpacingMeters(_lastInteriorMode);
 		DebugCB cb{};
 		for (std::uint32_t c = 0; c < kCascadeCount; ++c) {
 			cb.CascadeBrickOrigin[c][0] = _brickOrigin[c][0];
 			cb.CascadeBrickOrigin[c][1] = _brickOrigin[c][1];
 			cb.CascadeBrickOrigin[c][2] = _brickOrigin[c][2];
 			cb.CascadeBrickOrigin[c][3] = 0;
-			cb.CascadeVoxelSize[c] = kVoxelSizeMeters[c] * kUnitsPerMeter;
+			cb.CascadeVoxelSize[c] = voxSizesM[c] * kUnitsPerMeter;
 		}
 		cb.RenderDimsAndMode[0] = resolution.render.width;
 		cb.RenderDimsAndMode[1] = resolution.render.height;
@@ -1853,9 +1943,9 @@ namespace cs::features
 			cb.ProbeOrigin[c][2] = _probeOrigin[c][2];
 			cb.ProbeOrigin[c][3] = 0;
 		}
-		cb.ProbeSpacingsAndIntensity[0] = kProbeSpacingMeters[0] * kUnitsPerMeter;
-		cb.ProbeSpacingsAndIntensity[1] = kProbeSpacingMeters[1] * kUnitsPerMeter;
-		cb.ProbeSpacingsAndIntensity[2] = kProbeSpacingMeters[2] * kUnitsPerMeter;
+		cb.ProbeSpacingsAndIntensity[0] = probeSpacingsM[0] * kUnitsPerMeter;
+		cb.ProbeSpacingsAndIntensity[1] = probeSpacingsM[1] * kUnitsPerMeter;
+		cb.ProbeSpacingsAndIntensity[2] = probeSpacingsM[2] * kUnitsPerMeter;
 		cb.ProbeSpacingsAndIntensity[3] = std::clamp(_settings.BounceIntensity, 0.0f, 2.0f);
 		cb.ProbeParams[0] = std::clamp(_settings.NormalBias, 0.02f, 0.40f);
 		cb.ProbeParams[1] = std::clamp(_settings.ViewBias, 0.05f, 0.60f);
@@ -1900,6 +1990,7 @@ namespace cs::features
 		constexpr ui::Collapsible closed{};
 		if (const ui::Section section{ "gi-phase3-ddgi", i18n::Tr("World-Space Real-Time GI (DDGI)", "世界空间实时全局光照 (DDGI)") }; section) {
 			field(&Settings::EnableDDGI, { .label = i18n::Tr("Enable 3-cascade DDGI bounce", "启用三级 DDGI 间接弹跳光") });
+			field(&Settings::EnableInteriorGI, { .label = i18n::Tr("Enable interior real-time GI", "启用室内实时全局光照") });
 			field(&Settings::PurePhysicalSkyAmbient, { .label = i18n::Tr("Pure 0-bounce sky decoupling", "纯物理零弹射天光解耦") });
 			field(&Settings::EnableLocalLightGI, { .label = i18n::Tr("Local light bounce (LLF)", "夜间局部灯光弹射 (LLF)") });
 			field(&Settings::EnableNearFieldTrace, { .label = i18n::Tr("Near-field screen trace (0-2.5 m)", "近场屏幕短距追踪 (0–2.5 m)") });
@@ -1975,6 +2066,7 @@ namespace cs::features
 			.Field("shaders_ready", _shadersReady.load(std::memory_order_relaxed))
 			.Field("grid_initialized", _gridInitialized.load(std::memory_order_relaxed))
 			.Field("probes_initialized", _probesInitialized.load(std::memory_order_relaxed))
+			.Field("interior_active", _interiorActive.load(std::memory_order_relaxed))
 			.Field("terrain_ready", _terrainReady.load(std::memory_order_relaxed))
 			.Field("pending_regions", _pendingCount.load(std::memory_order_relaxed))
 			.Field("regions_last_frame", _regionsUpdatedLastFrame.load(std::memory_order_relaxed))

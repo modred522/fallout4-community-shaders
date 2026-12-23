@@ -60,8 +60,10 @@ namespace cs::features
 		static constexpr std::uint32_t kSunShadowRes = 2048u;
 		static constexpr std::uint32_t kTerrainRes = 256u;
 		static constexpr float kUnitsPerMeter = 70.0f;
-		// Physical voxel sizes (m): 0.4 m, 0.8 m, 1.6 m, 3.2 m -> extents 51.2 m, 102.4 m, 204.8 m, 409.6 m.
+		// Physical voxel sizes (m): outdoor 0.4/0.8/1.6/3.2 m (51.2..409.6 m),
+		// interior (estimated, tuned in Phase 2) 0.15/0.30/0.60/1.20 m (19.2..153.6 m) to resolve 0.25 m thin walls.
 		static constexpr std::array<float, kCascadeCount> kVoxelSizeMeters{ 0.4f, 0.8f, 1.6f, 3.2f };
+		static constexpr std::array<float, kCascadeCount> kInteriorVoxelSizeMeters{ 0.15f, 0.30f, 0.60f, 1.20f };
 
 		// Phase 3: 3-cascade 24x24x10 toroidal DDGI probe volume (17,280 probes total).
 		static constexpr std::uint32_t kProbeCascadeCount = 3u;
@@ -78,8 +80,19 @@ namespace cs::features
 		static constexpr std::uint32_t kProbeBatchStride = 4u;
 		static constexpr std::uint32_t kProbeBatchCount = kTotalProbes / kProbeBatchStride;  // 4,320 / frame
 		static constexpr float kIrradianceGamma = 5.0f;                                      // Majercik 2019 §4.4
-		// Physical probe spacings (m): 2.0 m (48x48x20 m), 5.0 m (120x120x50 m), 12.0 m (288x288x120 m).
+		// Physical probe spacings (m): outdoor 2.0/5.0/12.0 m (48/120/288 m),
+		// interior (estimated, tuned in Phase 2) 0.85/2.20/6.00 m (20.4/52.8/144.0 m).
 		static constexpr std::array<float, kProbeCascadeCount> kProbeSpacingMeters{ 2.0f, 5.0f, 12.0f };
+		static constexpr std::array<float, kProbeCascadeCount> kInteriorProbeSpacingMeters{ 0.85f, 2.20f, 6.00f };
+
+		static constexpr const std::array<float, kCascadeCount>& ActiveVoxelSizeMeters(bool a_interior) noexcept
+		{
+			return a_interior ? kInteriorVoxelSizeMeters : kVoxelSizeMeters;
+		}
+		static constexpr const std::array<float, kProbeCascadeCount>& ActiveProbeSpacingMeters(bool a_interior) noexcept
+		{
+			return a_interior ? kInteriorProbeSpacingMeters : kProbeSpacingMeters;
+		}
 
 	private:
 		struct alignas(16) MaintenanceCB
@@ -221,21 +234,22 @@ namespace cs::features
 
 		settings::LiveSettingsAccess* GetLiveSettings() override { return &_live; }
 
-		static std::array<std::int32_t, 3> ComputeDesiredProbeOrigin(const float (&a_camPos)[3], std::uint32_t a_cascade) noexcept;
+		static std::array<std::int32_t, 3> ComputeDesiredProbeOrigin(const float (&a_camPos)[3], std::uint32_t a_cascade, bool a_interior) noexcept;
+		[[nodiscard]] bool ResolveGiDomain(bool& a_outInterior) const noexcept;
 
 		bool CompileShaders(std::string* a_error = nullptr);
 		bool CreateResources(ID3D11Device* a_device);
 		bool EnsureNearFieldResources(ID3D11Device* a_device, std::uint32_t a_renderW, std::uint32_t a_renderH);
 		void UpdateTerrainHeightmap(ID3D11DeviceContext* a_context);
-		bool UpdateSunShadowMap(ID3D11DeviceContext* a_context, const float (&a_camPos)[3], bool a_forceRefresh);
-		void InjectSurfaceGBuffer(ID3D11DeviceContext* a_context);
-		void RelightSurfaceCache(ID3D11DeviceContext* a_context, bool a_relightAll);
+		bool UpdateSunShadowMap(ID3D11DeviceContext* a_context, const float (&a_camPos)[3], bool a_interior, bool a_hasSunShadows, bool a_forceRefresh);
+		void InjectSurfaceGBuffer(ID3D11DeviceContext* a_context, bool a_interior);
+		void RelightSurfaceCache(ID3D11DeviceContext* a_context, bool a_interior, bool a_hasSunShadows, bool a_relightAll);
 		void ClearProbeBox(ID3D11DeviceContext* a_context, std::uint32_t a_cascade, std::int32_t a_x0, std::int32_t a_x1, std::int32_t a_y0, std::int32_t a_y1, std::int32_t a_z0, std::int32_t a_z1);
-		void UpdateDDGIProbes(ID3D11DeviceContext* a_context, const float (&a_camPos)[3], bool a_forceReset, bool a_geometryChanged);
+		void UpdateDDGIProbes(ID3D11DeviceContext* a_context, const float (&a_camPos)[3], bool a_interior, bool a_forceReset, bool a_geometryChanged);
 		void BindCompositeResources(ID3D11DeviceContext* a_context, bool a_ready);
 		void QueueFullCascadeRebuild(std::uint32_t a_cascade);
 		void QueueScrollSlabs(std::uint32_t a_cascade, const std::array<std::int32_t, 3>& a_oldOrigin, const std::array<std::int32_t, 3>& a_newOrigin);
-		void QueueDirtyBound(const RE::NiBound& a_bound);
+		void QueueDirtyBound(const RE::NiBound& a_bound, bool a_interior);
 		void OnPreDeferredLights();
 		void OnPostDeferredLights();
 		void DrawDebugOverlay();
@@ -256,9 +270,12 @@ namespace cs::features
 		std::atomic_uint32_t _terrainReady{ 0u };
 		std::atomic_uint64_t _sunShadowUpdatesTotal{ 0u };
 		std::atomic_uint64_t _ddgiUpdatesTotal{ 0u };
+		std::atomic_bool _interiorActive{ false };
 
 		// Render thread only.
 		bool _activeLastFrame = false;
+		bool _lastInteriorMode = false;
+		RE::TESFormID _lastInteriorCellId = 0u;
 		std::uint32_t _lastSettingsMask = 0xFFFFFFFFu;
 		std::uint32_t _surfaceFrameIndex = 0u;
 		std::uint32_t _relightFarCursor = 1u;

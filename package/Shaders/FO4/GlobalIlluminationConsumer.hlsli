@@ -20,9 +20,9 @@ namespace FO4GI
 	Texture2D<float4> GIProbeState : register(t122);
 	Texture2D<float4> GINearField : register(t123);
 
-	bool IsOutdoorBounceActive()
+	bool IsBounceActive()
 	{
-		return ((asuint(FO4SharedData::GIParams.w) & 1u) != 0u) && !SharedData::InInterior;
+		return (asuint(FO4SharedData::GIParams.w) & 1u) != 0u;
 	}
 
 	float3 SampleBounce(float2 a_screenPosition, float3 a_worldPosAbs, float3 a_normalWS, float3 a_viewDirWS)
@@ -62,7 +62,7 @@ namespace FO4GI
 		float3 a_albedo,
 		float3 a_color)
 	{
-		[branch] if (!IsOutdoorBounceActive()) return a_color;
+		[branch] if (!IsBounceActive()) return a_color;
 		int3 texel = int3(int2(a_screenPosition), 0);
 		float3 normalVS = FO4GBuffer::DecodeViewNormal(FO4GBufferViews::Normal.Load(texel).xy);
 		float3 normalWS = normalize(mul(a_viewToWorld, normalVS));

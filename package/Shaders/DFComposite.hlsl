@@ -102,7 +102,7 @@ namespace VanillaPBR
 		// Include physical DDGI bounce when active so glossy undersides under roofs reflect real indirect irradiance.
 		float3 liveAmbRGB = FO4Ambient::Diffuse(FO4SharedData::GetAmbientLinear(normalWS), normalView);
 #	ifdef GLOBAL_ILLUMINATION
-		[branch] if (FO4GI::IsOutdoorBounceActive())
+		[branch] if (FO4GI::IsBounceActive())
 		{
 			const float3 worldPosAbs = FrameBuffer::ViewToWorld(viewPosition, true) + FrameBuffer::CameraPosAdjust.xyz;
 			const float3 viewDirWS = normalize(FrameBuffer::ViewToWorld(viewPosition, false));

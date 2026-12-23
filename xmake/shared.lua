@@ -53,6 +53,8 @@ function main(target)
             "features/Light Limit Fix/Shaders/LightLimitFix/LightLimitFix.hlsli",
             "features/Light Limit Fix/Shaders/LightLimitFix/ClusterBuildingCS.hlsl",
             "features/Light Limit Fix/Shaders/LightLimitFix/ClusterCullingCS.hlsl",
+            -- STBN blue-noise texture shared by ScreenSpaceReflections (legacy XeGTAO shaders removed in Phase 1).
+            "features/Screen Space GI/Shaders/ScreenSpaceGI/fast_2uges.dds",
             "features/Screen-Space Shadows/Shaders/ScreenSpaceShadows/RaymarchCS.hlsl",
             "features/Screen-Space Shadows/Shaders/ScreenSpaceShadows/bend_sss_gpu.hlsli",
             "features/Screen-Space Shadows/Shaders/ScreenSpaceShadows/ScreenSpaceShadows.hlsli",

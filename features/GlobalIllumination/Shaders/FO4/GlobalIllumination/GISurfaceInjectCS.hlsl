@@ -119,7 +119,12 @@ void BlendAlbedoFace(int3 a_worldSurf, uint a_cascade, uint a_face, float3 a_alb
 				if (k == 0u) {
 					uint3 emPhys = GiWorldSurfToEmissivePhys(worldSurf, c);
 					float3 prevEm = SurfaceEmissive[emPhys];
-					SurfaceEmissive[emPhys] = lerp(prevEm, emissiveLin, 0.25);
+					// Asymmetric temporal filter preserves thin neon tubes & Nuka-Cola panels under 4x4 sub-tile jitter
+					// without diluting their emissive energy against adjacent non-emissive wall pixels.
+					float prevLum = dot(prevEm, float3(0.2126, 0.7152, 0.0722));
+					float curLum = dot(emissiveLin, float3(0.2126, 0.7152, 0.0722));
+					float emAlpha = (curLum > prevLum) ? 0.45 : 0.06;
+					SurfaceEmissive[emPhys] = lerp(prevEm, emissiveLin, emAlpha);
 				}
 			} else if (k == 0u) {
 				BlendAlbedoFace(worldSurf, c, 0u, albedoLin, 0.35);

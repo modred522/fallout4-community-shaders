@@ -190,11 +190,11 @@ float4 main(float4 position : SV_POSITION) : SV_TARGET
 		float3 pRel = mul(FrameBuffer::CameraViewInverse, float4(ReconstructViewPos(pixel, 0.5), 1.0)).xyz;
 		float3 rayDir = normalize(pRel - camOriginRel);
 
-		// DDA march through Cascade 0 (2.0 m) probe cells up to 30 m to intersect probe spheres.
+		// DDA march through Cascade 0 probe cells (2.0 m outdoor / 0.85 m interior) up to 30 m to intersect probe spheres.
 		float spacing = ProbeSpacingsAndIntensity.x;
 		float invSpacing = 1.0 / max(spacing, 1.0);
 		float maxSphereDist = min(sceneDist, 30.0 * kGiUnitsPerMeter);
-		float sphereRadius = 0.22 * kGiUnitsPerMeter;
+		float sphereRadius = min(0.22 * kGiUnitsPerMeter, 0.14 * spacing);
 		int3 minP = ProbeOrigin[0].xyz;
 		int3 maxP = minP + int3(kGiProbeDimX, kGiProbeDimY, kGiProbeDimZ);
 
@@ -284,7 +284,7 @@ float4 main(float4 position : SV_POSITION) : SV_TARGET
 
 	float3 pRel = mul(FrameBuffer::CameraViewInverse, float4(ReconstructViewPos(pixel, 0.5), 1.0)).xyz;
 	float3 rayDir = normalize(pRel - camOriginRel);
-	float3 rayStart = camOriginAbs + rayDir * (0.6 * kGiUnitsPerMeter);
+	float3 rayStart = camOriginAbs + rayDir * min(0.6 * kGiUnitsPerMeter, 1.5 * CascadeVoxelSize.x);
 	GIVoxelHit hit = TraceVoxelWorld(
 		rayStart, rayDir, 220.0 * kGiUnitsPerMeter, includeFoliage,
 		CascadeBrickOrigin, CascadeVoxelSize,
