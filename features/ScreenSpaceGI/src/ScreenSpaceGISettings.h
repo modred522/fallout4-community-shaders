@@ -10,6 +10,11 @@ namespace cs::features::ssgi_settings
 	{
 		bool enableVanillaSSAO = false;
 		bool vbHalfResolution = true;
+		// Phase 6 AO Stage 2 (UE 5.6 Lumen ShortRangeAO handoff; signed off 2026-12-24 interior_phase6):
+		// automatically narrows VB-GTAO to ultra-fast 0.02-0.60 m (2x4) micro-contact crevices while real-time GI is
+		// active in the current domain, seamlessly falling back to full vbRadiusMeters / slices / steps when GI is off.
+		bool vbShortRangeWithGI = true;
+		float vbShortRangeRadiusMeters = 0.60f;
 		int vbSlices = 3;
 		int vbStepsPerSide = 6;
 		float vbRadiusMeters = 1.60f;
@@ -28,6 +33,8 @@ namespace cs::features::ssgi_settings
 		std::tuple{
 			settings::Field{ "EnableVanillaSSAO", "Enable Fallout 4's built-in SSAO.", &Settings::enableVanillaSSAO }.Help("Enable Fallout 4's built-in SSAO. Usually disabled when using native VB-GTAO to avoid double-darkening."),
 			settings::Field{ "VBHalfResolution", "Trace native VB-GTAO at half render resolution with bilateral joint upsample.", &Settings::vbHalfResolution }.Help("Half-resolution trace + depth/normal-aware bilateral upsample (~0.37-0.53 ms at 4K)."),
+			settings::Field{ "VBShortRangeWithGI", "Auto-switch VB-GTAO to fast 0.02-0.60 m (2x4) micro-contact mode while real-time GI is active (UE 5.6 ShortRangeAO).", &Settings::vbShortRangeWithGI },
+			settings::Field{ "VBShortRangeRadiusMeters", "Micro-contact occlusion radius in meters when GI Short-Range handoff is active (default 0.60 m).", &Settings::vbShortRangeRadiusMeters, {}, settings::Range{ 0.25f, 1.50f } },
 			settings::Field{ "VBSlices", "Number of hemisphere horizon slices for native VB-GTAO.", &Settings::vbSlices, settings::Range{ 1, 6 } },
 			settings::Field{ "VBStepsPerSide", "Number of depth march steps per side per slice.", &Settings::vbStepsPerSide, settings::Range{ 2, 12 } },
 			settings::Field{ "VBRadiusMeters", "Physical occlusion radius in meters (resolution-independent).", &Settings::vbRadiusMeters, {}, settings::Range{ 0.25f, 4.0f } },

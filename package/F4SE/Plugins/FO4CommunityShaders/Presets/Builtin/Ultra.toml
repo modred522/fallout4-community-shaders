@@ -13,6 +13,9 @@ VolumetricClouds = true
 CloudSteps = 64
 CloudResolution = 1
 CloudShadows = true
+SyncExteriorWeatherIndoors = true
+VolumetricInteriors = true
+InteriorVolumetricOverhaul = true
 
 [features.PhysicalShadows]
 QualityPreset = 2
@@ -28,9 +31,20 @@ EnableLocalLightGI = true
 EnableNearFieldTrace = true
 NearFieldRangeM = 2.5
 RaysPerProbe = 96
+EnableInteriorGI = true
+DecoupleInteriorAmbient = true
+InteriorAmbientFloor = 0.22
+
+[features.LightLimitFix]
+enable_local_shadows = true
+local_shadow_slots = 24
+local_shadow_resolution = "1024"
+local_shadow_samples = "8"
+local_shadow_filter_scale = 1.0
 
 [features.ScreenSpaceGI]
 VBHalfResolution = false
+VBShortRangeWithGI = true
 VBSlices = 4
 VBStepsPerSide = 8
 EnableTemporalDenoiser = true

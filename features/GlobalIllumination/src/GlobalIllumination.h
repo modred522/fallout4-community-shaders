@@ -109,6 +109,9 @@ namespace cs::features
 			float voxelSizes[4]{};
 		};
 		[[nodiscard]] InteriorFroxelBindings GetInteriorFroxelBindings() const noexcept;
+		// True while real-time GI bounce is active in the current domain (outdoors, or indoors with EnableInteriorGI).
+		// Used by Phase 6 AO Stage 2 to seamlessly hand VB-GTAO off to 0.02-0.60 m micro-contact mode.
+		[[nodiscard]] bool IsBounceActiveThisDomain() const noexcept;
 
 	private:
 		struct alignas(16) MaintenanceCB

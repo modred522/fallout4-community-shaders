@@ -19,6 +19,7 @@
 #include <mutex>
 #include <utility>
 
+#include "Menu/I18n.h"
 #include "Menu/Section.h"
 #include "Menu/SettingsEdit.h"
 #include "Render/Engine.h"
@@ -652,16 +653,20 @@ namespace cs::features
 	{
 		settings::SettingsEdit edit{ *this };
 		const auto field = edit.Bind(_live);
-		if (const ui::Section section{ "llf-general", "General" }; section) {
-			const auto help = std::format(
-				"Off: only lights authored in {}\\*.toml are inverse-square. On: lights "
-				"without an entry convert from their native falloff; an entry is "
-				"authoritative and never merged. Changes require a restart.",
-				kDirectory);
-			field(&Settings::deriveUnauthoredLights, { .help = help });
+		if (const ui::Section section{ "llf-general", i18n::Tr("Local Light Falloff", "局部光源衰减") }; section) {
+			const auto help = i18n::IsChinese() ?
+			                      std::format(
+									  "关闭：仅 {}\\*.toml 中显式配置的灯光采用物理平方反比衰减；开启：自动将未配置的原生灯光转换为物理衰减（修改需重启生效）。",
+									  kDirectory) :
+			                      std::format(
+									  "Off: only lights authored in {}\\*.toml are inverse-square. On: lights "
+									  "without an entry convert from their native falloff; an entry is "
+									  "authoritative and never merged. Changes require a restart.",
+									  kDirectory);
+			field(&Settings::deriveUnauthoredLights, { .label = i18n::Tr("Derive Unauthored Lights", "推导未配置光源衰减"), .help = help });
 		}
-		if (const ui::Section section{ "llf-local-shadows", "Local Shadows" }; section) {
-			field(&Settings::enableLocalShadows, { .label = "Enable Local Shadows" });
+		if (const ui::Section section{ "llf-local-shadows", i18n::Tr("Local Shadow Cache", "局部光源阴影缓存") }; section) {
+			field(&Settings::enableLocalShadows, { .label = i18n::Tr("Local Light Shadows", "局部光源动态阴影") });
 			const bool dis = !_live.Draft().enableLocalShadows;
 			std::optional<dmui::DisabledScope> dmuiDis;
 			std::optional<ui::native::DisabledScope> natDis;
@@ -669,10 +674,10 @@ namespace cs::features
 				natDis.emplace(dis);
 			else
 				dmuiDis.emplace(dis);
-			field(&Settings::localShadowSlots, { .label = "Shadow Cache Slots" });
-			field.Choice(&Settings::localShadowResolution, { .label = "Shadow Cache Resolution" });
-			field.Choice(&Settings::localShadowSamples, { .label = "Shadow Filter Samples" });
-			field(&Settings::localShadowFilterScale, { .label = "Shadow Filter Scale" });
+			field(&Settings::localShadowSlots, { .label = i18n::Tr("Shadow Cache Slots", "局部阴影缓存槽数") });
+			field.Choice(&Settings::localShadowResolution, { .label = i18n::Tr("Shadow Cache Resolution", "局部阴影分辨率") });
+			field.Choice(&Settings::localShadowSamples, { .label = i18n::Tr("Shadow Filter Samples", "阴影过滤采样数") });
+			field(&Settings::localShadowFilterScale, { .label = i18n::Tr("Shadow Filter Scale", "阴影过滤半径倍率") });
 		}
 	}
 	std::string LightLimitFix::GetStartupNotice() const

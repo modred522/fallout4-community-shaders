@@ -114,6 +114,7 @@ namespace cs::features
 		std::atomic<DebugPreviewMode> _previewMode{ DebugPreviewMode::kNone };
 		std::atomic_bool _cameraReady{ false }, _failed{ false };
 		std::atomic_bool _motionAvailable{ false }, _historyUsed{ false };
+		std::atomic_bool _shortRangeActive{ false };
 		std::atomic_bool _vanillaSSAOApplied{ false };
 		std::array<std::atomic<float>, 3> _origin{}, _previousOrigin{};
 		std::atomic<const char*> _resetReason{ "first_frame" };

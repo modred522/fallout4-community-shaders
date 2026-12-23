@@ -25,12 +25,12 @@ namespace cs::features::global_illumination
 
 		// Phase 3: 3-cascade 24x24x10 toroidal DDGI probes (Majercik et al., JCGT 2019 & 2021).
 		bool EnableDDGI = true;
-		// Interior Overhaul Phase 2: opt-in interior voxelization (0.15 m C0) + DDGI (0.85 m C0) + Near-Field (0.08-1.8 m).
-		// Reuses 100% of the outdoor GPU buffers (+0 MB VRAM); kept OFF by default until final sign-off.
-		bool EnableInteriorGI = false;
-		// Interior Overhaul Phase 4: decouple flat vanilla interior DALC into a Bent-Normal-modulated ambient floor
-		// while interior real-time GI is active; kept OFF by default until Phase 4+5 sign-off.
-		bool DecoupleInteriorAmbient = false;
+		// Interior Overhaul Phase 2 (signed off 2026-12-24 interior_phase6): interior voxelization (0.15 m C0) +
+		// DDGI (0.85 m C0) + Near-Field (0.08-1.8 m); reuses 100% of outdoor GPU buffers (+0 MB VRAM).
+		bool EnableInteriorGI = true;
+		// Interior Overhaul Phase 4 (signed off 2026-12-24 interior_phase6): decouple flat vanilla interior DALC into
+		// a Bent-Normal-modulated ambient floor while interior real-time GI is active.
+		bool DecoupleInteriorAmbient = true;
 		// Estimate (Choice A cinematic high-contrast interior mood): share of level-authored directional ambient kept
 		// as playable corner/mood floor (0.22) so real DDGI + Near-Field bounce & synced windows dominate indirect light.
 		float InteriorAmbientFloor = 0.22f;

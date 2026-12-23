@@ -1,4 +1,5 @@
 #include "ScreenSpaceGI.h"
+#include "GlobalIllumination.h"
 #include "Render/SharedDataLayout.h"
 #include "Render/SubstrateSlots.h"
 
@@ -325,6 +326,7 @@ namespace cs::features
 		if (const auto resets = cs::render::GetFrameState().resets)
 			QueueReset(cs::render::ResetLabel(resets));
 		if (!IsEnabled()) {
+			_shortRangeActive.store(false, std::memory_order_release);
 			cs::render::profiling::MarkPassSkipped("ScreenSpaceGI::VBAO");
 			return;
 		}
@@ -372,7 +374,11 @@ namespace cs::features
 			return;
 		}
 
-		const bool reset = _queuedReset.exchange(false);
+		auto* gi = GlobalIllumination::GetSingleton();
+		const bool shortRange = _settings.vbShortRangeWithGI && gi && gi->IsBounceActiveThisDomain();
+		const bool prevShortRange = _shortRangeActive.exchange(shortRange, std::memory_order_acq_rel);
+
+		const bool reset = _queuedReset.exchange(false) || (prevShortRange != shortRange);
 		if (reset) {
 			_vbaoHistoryValid = false;
 			++_resetCount;
@@ -385,6 +391,16 @@ namespace cs::features
 		const float temporalMaxWeight = std::clamp(1.0f - 1.0f / static_cast<float>(maxAccum), 0.0f, 0.92f);
 		const float fadeNearM = std::max(50.0f, _settings.depthFadeRange[0] / kUnitsPerMeter);
 		const float fadeFarM = std::max(fadeNearM + 20.0f, _settings.depthFadeRange[1] / kUnitsPerMeter);
+
+		const float fullRadiusM = std::clamp(_settings.vbRadiusMeters, 0.25f, 4.0f);
+		const float shortRadiusM = std::clamp(_settings.vbShortRangeRadiusMeters, 0.25f, 1.50f);
+		const float effRadiusM = shortRange ? std::min(fullRadiusM, shortRadiusM) : fullRadiusM;
+		const float fullThicknessM = std::clamp(_settings.vbThicknessMeters, 0.05f, 1.50f);
+		const float effThicknessM = shortRange ? std::min(fullThicknessM, std::max(0.05f, effRadiusM * 0.40f)) : fullThicknessM;
+		const int fullSlices = std::clamp(_settings.vbSlices, 1, 6);
+		const int fullSteps = std::clamp(_settings.vbStepsPerSide, 2, 12);
+		const int effSlices = shortRange ? std::min(fullSlices, 2) : fullSlices;
+		const int effSteps = shortRange ? std::min(fullSteps, 4) : fullSteps;
 
 		VBAOCB cb{};
 		cb.RenderAndHalfDim[0] = _vbao.renderW;
@@ -403,12 +419,12 @@ namespace cs::features
 		cb.InvRenderAndWorkDim[1] = 1.0f / static_cast<float>(_vbao.renderH);
 		cb.InvRenderAndWorkDim[2] = 1.0f / static_cast<float>(_vbao.workW);
 		cb.InvRenderAndWorkDim[3] = 1.0f / static_cast<float>(_vbao.workH);
-		cb.RadiusThicknessPowerBent[0] = std::clamp(_settings.vbRadiusMeters, 0.25f, 4.0f);
-		cb.RadiusThicknessPowerBent[1] = std::clamp(_settings.vbThicknessMeters, 0.05f, 1.50f);
+		cb.RadiusThicknessPowerBent[0] = effRadiusM;
+		cb.RadiusThicknessPowerBent[1] = effThicknessM;
 		cb.RadiusThicknessPowerBent[2] = std::clamp(_settings.vbPower, 0.25f, 4.0f);
 		cb.RadiusThicknessPowerBent[3] = std::clamp(_settings.vbBentNormalStrength, 0.0f, 1.0f);
-		cb.SampleTemporalFade[0] = static_cast<float>(std::clamp(_settings.vbSlices, 1, 6));
-		cb.SampleTemporalFade[1] = static_cast<float>(std::clamp(_settings.vbStepsPerSide, 2, 12));
+		cb.SampleTemporalFade[0] = static_cast<float>(effSlices);
+		cb.SampleTemporalFade[1] = static_cast<float>(effSteps);
 		cb.SampleTemporalFade[2] = temporalMaxWeight;
 		cb.SampleTemporalFade[3] = fadeFarM;
 		cb.DisocclusionParams[0] = fadeNearM;
@@ -590,6 +606,7 @@ namespace cs::features
 			.Field("resources_ready", ready)
 			.Field("resource_init_failed", _failed.load())
 			.Field("native_vbao_active", _produced.load())
+			.Field("vbao_short_range_active", _produced.load() && _shortRangeActive.load(std::memory_order_acquire))
 			.Field("vbao_half_res", _settings.vbHalfResolution)
 			.Field("vbao_vram_mb", ComputeAllocatedVRAMMB())
 			.Field("ao_produced", _produced.load())
@@ -611,7 +628,6 @@ namespace cs::features
 
 	void ScreenSpaceGI::DrawSettings()
 	{
-		static bool showAdvanced = false;
 		settings::SettingsEdit edit{ *this };
 		const auto field = edit.Bind(_live);
 		constexpr ui::Collapsible closed{};
@@ -631,26 +647,27 @@ namespace cs::features
 			};
 			return Guard(isNative, a_dis);
 		};
-		if (const ui::Section section{ "ssgi-toggles", i18n::Tr("Ambient Occlusion (VB-GTAO + Bent Normal)", "环境光遮蔽（原生 VB-GTAO + 弯曲法线）") }; section) {
+		if (const ui::Section section{ "ssgi-toggles", i18n::Tr("Ambient Occlusion (VB-GTAO)", "环境光遮蔽 (VB-GTAO)") }; section) {
 			const auto gRoot = scopedDis(!IsSwitchedOn());
 			struct Preset
 			{
-				const char* label;
+				const char* labelEn;
+				const char* labelZh;
 				const char* key;
 				int slices;
 				int steps;
 				bool halfRes;
 			};
 			static constexpr std::array presets{
-				Preset{ "Performance", "performance", 2, 4, true },
-				Preset{ "Standard", "standard", 3, 6, true },
-				Preset{ "Ultra", "ultra", 4, 8, false }
+				Preset{ "Performance", "性能", "performance", 2, 4, true },
+				Preset{ "Standard", "标准", "standard", 3, 6, true },
+				Preset{ "Ultra", "极致", "ultra", 4, 8, false }
 			};
 			std::uint32_t current = 0;
 			std::vector<dmui::ChoiceOption<std::uint32_t>> presetOptions{ { 0, i18n::Tr("Custom", "自定义"), "custom", false } };
 			for (std::uint32_t i = 0; i < presets.size(); ++i) {
 				const auto& p = presets[i];
-				presetOptions.push_back({ i + 1, p.label, p.key });
+				presetOptions.push_back({ i + 1, i18n::Tr(p.labelEn, p.labelZh), p.key });
 				if (!current && _live.Draft().vbSlices == p.slices && _live.Draft().vbStepsPerSide == p.steps &&
 					_live.Draft().vbHalfResolution == p.halfRes)
 					current = i + 1;
@@ -667,48 +684,50 @@ namespace cs::features
 				draft.enableBlur = true;
 				edit.Apply({ true, true });
 			}
+			field(&Settings::vbShortRangeWithGI, { .label = i18n::Tr("GI Short-Range Micro-AO", "GI 联动近距微接触 AO"),
+													 .help = i18n::Tr("Automatically narrows VB-GTAO to ultra-fast 0.02-0.60 m (2x4) micro-contact crevices while real-time GI is active; falls back to full range when GI is off.", "当前室内/室外实时 GI 激活时，自动收窄至 0.02–0.60 m（2×4 步）专注微缝接触遮蔽并提速；GI 关闭时自动恢复全半径模式。") });
 			field(&Settings::vbHalfResolution, { .label = i18n::Tr("Half-Resolution Trace + Bilateral Upsample", "半分辨率追踪 + 双边上采样"),
 												   .help = i18n::Tr("Runs VB-GTAO at half render resolution with depth/normal-aware bilateral upsampling (~0.37-0.53 ms at 4K).", "以半分辨率追踪并经深度+法线双边上采样，4K 仅 ~0.37–0.53 ms。") });
 			field(&Settings::vbPower, { .label = i18n::Tr("AO Strength", "环境光遮蔽强度 (AO)"),
 										  .help = i18n::Tr("Controls occlusion contrast curve (1.0 = strictly physical cosine visibility).", "控制接触遮蔽对比度（1.0 为严格物理余弦可见度）。"),
 										  .format = "%.2f" });
-			field(&Settings::vbRadiusMeters, { .label = i18n::Tr("Physical Radius", "物理遮蔽半径"),
-												 .help = i18n::Tr("World-space occlusion search radius in meters (resolution-independent).", "世界空间物理搜索半径（米），分辨率无关。"),
-												 .format = "%.2f m" });
-			field(&Settings::vbThicknessMeters, { .label = i18n::Tr("Occluder Thickness", "遮挡物物理厚度"),
-													.help = i18n::Tr("Finite occluder thickness in meters; prevents dark halos behind thin railings and foliage.", "有限物理厚度（米），彻底防止栏杆、细管与灌木背后出现墨黑光晕。"),
-													.format = "%.2f m" });
 			field(&Settings::vbBentNormalStrength, { .label = i18n::Tr("Bent Normal Strength", "弯曲法线方向强度"),
 													   .help = i18n::Tr("Steers diffuse ambient and cone-cone specular occlusion along unoccluded directions.", "沿未遮挡方向偏转漫反射环境光与镜面圆锥遮蔽，提升立体感。"),
 													   .format = "%.2f" });
 		}
-		if (const ui::Section section{ "ssgi-advanced", i18n::Tr("Advanced Sampling & Denoising", "采样与降噪微调 (高级)"), closed }; section) {
-			ui::EditSetting({ "ssgi-show-advanced", { .label = i18n::Tr("Show Expert Controls", "显示专家级参数") } }, showAdvanced, false);
-			field(&Settings::enableVanillaSSAO, { .label = i18n::Tr("Vanilla SSAO", "保留游戏原版 SSAO") });
-			const auto gAdv = scopedDis(!IsSwitchedOn());
-			if (showAdvanced) {
+		if (const ui::Section section{ "ssgi-advanced", i18n::Tr("Sampling, Radii & Denoising (Advanced)", "采样、半径与降噪微调 (高级)"), closed }; section) {
+			{
+				const auto gAdv = scopedDis(!IsSwitchedOn());
+				field(&Settings::vbRadiusMeters, { .label = i18n::Tr("Physical Radius", "物理遮蔽半径"),
+													 .help = i18n::Tr("World-space occlusion search radius in meters (resolution-independent).", "世界空间物理搜索半径（米），分辨率无关。"),
+													 .format = "%.2f m" });
+				field(&Settings::vbThicknessMeters, { .label = i18n::Tr("Occluder Thickness", "遮挡物物理厚度"),
+														.help = i18n::Tr("Finite occluder thickness in meters; prevents dark halos behind thin railings and foliage.", "有限物理厚度（米），彻底防止栏杆、细管与灌木背后出现墨黑光晕。"),
+														.format = "%.2f m" });
+				{
+					const auto gShort = scopedDis(!_live.Draft().vbShortRangeWithGI);
+					field(&Settings::vbShortRangeRadiusMeters, { .label = i18n::Tr("GI Micro-AO Radius", "GI 联动微接触半径"),
+																   .help = i18n::Tr("Physical search radius in meters when GI Short-Range Micro-AO is active (default 0.60 m).", "GI 联动近距微接触模式下的物理搜索半径（米，默认 0.60 m）。"),
+																   .format = "%.2f m" });
+				}
 				field(&Settings::vbSlices, { .label = i18n::Tr("Horizon Slices", "地平线切片数"), .help = i18n::Tr("Directions integrated per pixel (3 recommended).", "每像素积分的方位切片数（推荐 3）。") });
 				field(&Settings::vbStepsPerSide, { .label = i18n::Tr("Steps Per Side", "单侧步进数"), .help = i18n::Tr("Depth samples per slice side (6 recommended).", "每侧切片的深度采样步数（推荐 6）。") });
-			}
-			const Settings defaults = _live.DefaultSettings();
-			const settings::Range fade{ 10000.0f, 50000.0f };
-			edit.Apply(ui::EditSetting({ "DepthFadeNear", { .label = i18n::Tr("Depth Fade Near", "远距淡出起点"), .help = i18n::Tr("Distance where the effect starts to fade out, in game units.", "遮蔽效果开始随距离淡出的起点（游戏单位）。"), .format = "%.0f units" } },
-				field.Values().depthFadeRange[0], defaults.depthFadeRange[0], fade));
-			edit.Apply(ui::EditSetting({ "DepthFadeFar", { .label = i18n::Tr("Depth Fade Far", "远距淡出终点"), .help = i18n::Tr("Distance where the effect has fully faded out, in game units.", "遮蔽效果完全淡出的距离（游戏单位）。"), .format = "%.0f units" } },
-				field.Values().depthFadeRange[1], defaults.depthFadeRange[1], fade));
-			field(&Settings::enableTemporalDenoiser, { .label = i18n::Tr("Temporal Denoiser", "时域降噪") });
-			field(&Settings::enableBlur, { .label = i18n::Tr("Spatial Blur", "空间滤波") });
-			if (showAdvanced) {
+				const Settings defaults = _live.DefaultSettings();
+				const settings::Range fade{ 10000.0f, 50000.0f };
+				edit.Apply(ui::EditSetting({ "DepthFadeNear", { .label = i18n::Tr("Depth Fade Near", "远距淡出起点"), .help = i18n::Tr("Distance where the effect starts to fade out, in game units.", "遮蔽效果开始随距离淡出的起点（游戏单位）。"), .format = "%.0f units" } },
+					field.Values().depthFadeRange[0], defaults.depthFadeRange[0], fade));
+				edit.Apply(ui::EditSetting({ "DepthFadeFar", { .label = i18n::Tr("Depth Fade Far", "远距淡出终点"), .help = i18n::Tr("Distance where the effect has fully faded out, in game units.", "遮蔽效果完全淡出的距离（游戏单位）。"), .format = "%.0f units" } },
+					field.Values().depthFadeRange[1], defaults.depthFadeRange[1], fade));
+				field(&Settings::enableTemporalDenoiser, { .label = i18n::Tr("Temporal Denoiser", "时域降噪") });
+				field(&Settings::enableBlur, { .label = i18n::Tr("Spatial Blur", "空间滤波") });
 				{
 					const auto gTd = scopedDis(!_live.Draft().enableTemporalDenoiser);
 					field(&Settings::maxAccumFrames, { .label = i18n::Tr("Max Frame Accumulation", "最大时域累积帧数") });
-				}
-				{
-					const auto gDis = scopedDis(!_live.Draft().enableTemporalDenoiser);
 					field(&Settings::depthDisocclusion, { .label = i18n::Tr("Movement Disocclusion", "运动深度剔除阈值"), .format = "%.1f%%", .scale = 100.0f });
 					field(&Settings::normalDisocclusion, { .label = i18n::Tr("Normal Disocclusion", "法线剔除阈值"), .format = "%.2f" });
 				}
 			}
+			field(&Settings::enableVanillaSSAO, { .label = i18n::Tr("Vanilla SSAO", "保留游戏原版 SSAO") });
 		}
 	}
 

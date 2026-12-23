@@ -66,14 +66,14 @@ namespace cs::features::atmosphere
 		bool volumetricLocalLights = true;
 		float localLightScattering = 1.0f;
 		bool volumetricInteriors = true;
-		// Exterior-to-Interior weather & diurnal time sync (Phase 3, default OFF until signed off):
+		// Exterior-to-Interior weather & diurnal time sync (Phase 3, signed off 2026-12-24 interior_phase6):
 		// drives daylight XEMI windows/beams/bounce lights and kUseSkyLighting skylights from the real exterior
 		// physical atmosphere, cloud deck, weather tint, and thunderstorm lightning (0% interference underground).
-		bool syncExteriorWeatherIndoors = false;
-		// Interior Overhaul Phase 5 (default OFF until Phase 4+5 sign-off): 50 m room-scale Froxel range,
+		bool syncExteriorWeatherIndoors = true;
+		// Interior Overhaul Phase 5 (signed off 2026-12-24 interior_phase6): 50 m room-scale Froxel range,
 		// GI voxel anti-wall-leak occlusion for unshadowed local lights, drifting suspended dust, DDGI low-frequency
 		// air bounce replacing flat XCLL white veil, and shadow-cut synced skylight volumetric godrays.
-		bool interiorVolumetricOverhaul = false;
+		bool interiorVolumetricOverhaul = true;
 		float interiorVolumetricRange = 50.0f;  // m (estimate: 5x near slice density vs 250 m outdoor range)
 		float interiorDustNoise = 0.65f;        // estimate: room-scale 3D suspended dust density modulation
 		float interiorDustSize = 6.5f;          // m (estimate: 5-8 m room-scale 3D dust cell size)

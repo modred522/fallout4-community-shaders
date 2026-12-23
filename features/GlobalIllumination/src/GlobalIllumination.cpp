@@ -432,6 +432,16 @@ namespace cs::features
 		return out;
 	}
 
+	bool GlobalIllumination::IsBounceActiveThisDomain() const noexcept
+	{
+		bool inInterior = false;
+		const bool domainActive = ResolveGiDomain(inInterior);
+		return IsEnabled() && domainActive && _settings.EnableSurfaceCache && _settings.EnableDDGI &&
+		       _resourcesReady.load(std::memory_order_acquire) &&
+		       _shadersReady.load(std::memory_order_acquire) &&
+		       _probesInitialized.load(std::memory_order_acquire);
+	}
+
 	void GlobalIllumination::OnEnabledChanged(bool a_enabled) noexcept
 	{
 		if (a_enabled) {
@@ -2023,20 +2033,44 @@ namespace cs::features
 		settings::SettingsEdit edit{ *this };
 		const auto field = edit.Bind(_live);
 		constexpr ui::Collapsible closed{};
-		if (const ui::Section section{ "gi-phase3-ddgi", i18n::Tr("World-Space Real-Time GI (DDGI)", "世界空间实时全局光照 (DDGI)") }; section) {
+		const bool isNative = ui::native::IsDrawing();
+		auto scopedDis = [isNative](bool a_dis) {
+			struct Guard
+			{
+				std::optional<dmui::DisabledScope> dmuiGuard;
+				std::optional<ui::native::DisabledScope> natGuard;
+				Guard(bool a_nat, bool a_d)
+				{
+					if (a_nat)
+						natGuard.emplace(a_d);
+					else
+						dmuiGuard.emplace(a_d);
+				}
+			};
+			return Guard(isNative, a_dis);
+		};
+		if (const ui::Section section{ "gi-core", i18n::Tr("Real-Time Global Illumination", "实时全局光照") }; section) {
 			field(&Settings::EnableDDGI, { .label = i18n::Tr("Enable 3-cascade DDGI bounce", "启用三级 DDGI 间接弹跳光") });
-			field(&Settings::EnableInteriorGI, { .label = i18n::Tr("Enable interior real-time GI", "启用室内实时全局光照") });
-			field(&Settings::DecoupleInteriorAmbient, { .label = i18n::Tr("Decouple interior ambient floor", "解耦室内平铺环境光") });
-			field(&Settings::InteriorAmbientFloor, { .label = i18n::Tr("Interior ambient floor", "室内环境底光保留比例"), .format = "%.2f" });
-			field(&Settings::PurePhysicalSkyAmbient, { .label = i18n::Tr("Pure 0-bounce sky decoupling", "纯物理零弹射天光解耦") });
-			field(&Settings::EnableLocalLightGI, { .label = i18n::Tr("Local light bounce (LLF)", "夜间局部灯光弹射 (LLF)") });
-			field(&Settings::EnableNearFieldTrace, { .label = i18n::Tr("Near-field screen trace (0-2.5 m)", "近场屏幕短距追踪 (0–2.5 m)") });
-			field(&Settings::NearFieldRangeM, { .label = i18n::Tr("Near-field trace range (m)", "近场追踪物理半径 (m)"), .format = "%.1f m" });
 			field(&Settings::BounceIntensity, { .label = i18n::Tr("Indirect bounce intensity", "间接弹跳光强度"), .format = "%.2f" });
-			field(&Settings::MultiBounceStrength, { .label = i18n::Tr("Multi-bounce feedback", "无限次多弹射反馈"), .format = "%.2f" });
-			field(&Settings::RaysPerProbe, { .label = i18n::Tr("Rays per probe (32-128)", "每探针追踪射线数") });
+			field(&Settings::EnableNearFieldTrace, { .label = i18n::Tr("Near-field screen trace (0-2.5 m)", "近场屏幕短距色渗 (0–2.5 m)") });
+			field(&Settings::EnableLocalLightGI, { .label = i18n::Tr("Local light bounce (LLF)", "局部灯光间接反弹 (LLF)") });
 		}
-		if (const ui::Section section{ "gi-phase1-voxels", i18n::Tr("Advanced Voxel, Cache & Probe Tuning", "体素、表面缓存与探针微调 (高级)"), closed }; section) {
+		if (const ui::Section section{ "gi-interior", i18n::Tr("Interior Lighting Overhaul", "室内光影大改") }; section) {
+			field(&Settings::EnableInteriorGI, { .label = i18n::Tr("Enable interior real-time GI", "启用室内实时全局光照") });
+			{
+				const auto gInt = scopedDis(!_live.Draft().EnableInteriorGI);
+				field(&Settings::DecoupleInteriorAmbient, { .label = i18n::Tr("Decouple interior ambient floor", "解耦室内平铺环境光") });
+				{
+					const auto gDec = scopedDis(!_live.Draft().EnableInteriorGI || !_live.Draft().DecoupleInteriorAmbient);
+					field(&Settings::InteriorAmbientFloor, { .label = i18n::Tr("Interior ambient floor", "室内环境底光保留比例"), .format = "%.2f" });
+				}
+			}
+		}
+		if (const ui::Section section{ "gi-phase1-voxels", i18n::Tr("Voxel, Cache & Probe Tuning (Advanced)", "体素、探针与物理细节 (高级)"), closed }; section) {
+			field(&Settings::PurePhysicalSkyAmbient, { .label = i18n::Tr("Pure 0-bounce sky decoupling", "纯物理零弹射天光解耦") });
+			field(&Settings::MultiBounceStrength, { .label = i18n::Tr("Multi-bounce feedback", "无限次多弹射反馈"), .format = "%.2f" });
+			field(&Settings::NearFieldRangeM, { .label = i18n::Tr("Near-field trace range (m)", "近场追踪物理半径 (m)"), .format = "%.1f m" });
+			field(&Settings::RaysPerProbe, { .label = i18n::Tr("Rays per probe (32-128)", "每探针追踪射线数") });
 			field(&Settings::IncludeFoliage, { .label = i18n::Tr("Include foliage & tree canopies", "纳入树冠与透空植被体素") });
 			field(&Settings::IncludeExtraStatic, { .label = i18n::Tr("Include static-pose trees & props", "纳入风动树木与动件静态基姿") });
 			field(&Settings::InjectTerrainHeight, { .label = i18n::Tr("Inject exact terrain heightfield", "注入精确地形地基") });
