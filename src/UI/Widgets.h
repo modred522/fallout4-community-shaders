@@ -31,6 +31,7 @@ namespace cs::ui::widgets
 
 	// Concept 1 frameless atmospheric edge scrims (seamless multi-stop fade, zero visible edges).
 	void DrawLeftScrim(ImDrawList* a_dl, const ImVec2& a_displaySize, float a_intensity = 1.0f) noexcept;
+	void DrawRightScrim(ImDrawList* a_dl, const ImVec2& a_displaySize, float a_intensity = 1.0f) noexcept;
 	void DrawBottomScrim(ImDrawList* a_dl, const ImVec2& a_displaySize, float a_intensity = 1.0f) noexcept;
 
 	// Minimal sharp-edged translucent utility surface (used only for small HUD badges, split pills, toasts).

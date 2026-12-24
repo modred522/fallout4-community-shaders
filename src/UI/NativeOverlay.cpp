@@ -914,6 +914,14 @@ namespace cs::ui
 					_perfHudVisible.store(!_perfHudVisible.load(std::memory_order_acquire), std::memory_order_release);
 					return 0;
 				}
+				// Shift+F3 toggles CS Master Bypass (instant live Vanilla vs CS comparison) whether menu is open or closed.
+				if (a_wParam == VK_F3 &&
+					((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) &&
+					((GetAsyncKeyState(VK_CONTROL) & 0x8000) == 0) &&
+					((GetAsyncKeyState(VK_MENU) & 0x8000) == 0)) {
+					ToggleGlobalBypassLive();
+					return 0;
+				}
 				if (a_wParam == VK_ESCAPE && _open.load(std::memory_order_acquire)) {
 					if (_mode.load(std::memory_order_acquire) == Mode::kFilmstrip) {
 						SetMode(Mode::kDrawer);
@@ -995,6 +1003,7 @@ namespace cs::ui
 		ImGui::GetIO().MouseDrawCursor = false;  // Rendered crisply at native DPI by DrawEditorialCursor().
 
 		const bool perfVisible = _perfHudVisible.load(std::memory_order_acquire);
+		const bool bypassVisible = cs::FeatureManager::Get().IsGlobalBypassActive();
 		bool splitVisible = false;
 		if (auto* pp = cs::features::PostProcessing::GetSingleton(); pp && pp->IsEnabled()) {
 			splitVisible = pp->IsSplitCompareEnabled();
@@ -1005,13 +1014,13 @@ namespace cs::ui
 			hasToasts = !_toasts.empty();
 		}
 
-		if (open || perfVisible || compileVisible || splitVisible || hasToasts) {
+		if (open || perfVisible || bypassVisible || compileVisible || splitVisible || hasToasts) {
 			std::scoped_lock lock(_renderMutex);
 			if (EnsureBackBuffer(a_swapChain)) {
-				// Run Kawase blur only when subtle frosted badges (split pills / F10 HUD / compile bar / toasts) are visible.
+				// Run Kawase blur only when subtle frosted badges (split pills / F10 HUD / bypass pill / compile bar / toasts) are visible.
 				winrt::com_ptr<ID3D11Texture2D> backBuffer;
 				ID3D11ShaderResourceView* blurSRV = nullptr;
-				if ((perfVisible || compileVisible || splitVisible || hasToasts) &&
+				if ((perfVisible || bypassVisible || compileVisible || splitVisible || hasToasts) &&
 					SUCCEEDED(a_swapChain->GetBuffer(0, IID_PPV_ARGS(backBuffer.put()))) && backBuffer) {
 					blurSRV = _blur.Update(_device, _context, backBuffer.get());
 				}
@@ -1108,6 +1117,8 @@ namespace cs::ui
 
 		if (perfVisible && !_holdPeekHide)
 			DrawPerfCapsule(metrics);
+		if (cs::FeatureManager::Get().IsGlobalBypassActive() && !open && !_holdPeekHide)
+			DrawBypassCapsule(metrics);
 		if (_compileState.phase != host::ShaderCompilePhase::kHidden)
 			DrawShaderCompileCapsule(metrics);
 		DrawToasts(metrics, a_dt);
@@ -1131,20 +1142,45 @@ namespace cs::ui
 		}
 	}
 
+	void NativeOverlay::ToggleGlobalBypassLive() noexcept
+	{
+		const bool nextBypass = !cs::FeatureManager::Get().IsGlobalBypassActive();
+		const bool zh = i18n::IsChinese();
+		cs::render::PostToFrame([nextBypass, zh] {
+			cs::FeatureManager::Get().SetGlobalBypass(nextBypass);
+			NativeOverlay::Get().AddToast(
+				nextBypass ?
+					(zh ? "原版对比模式：CS 效果已暂停（配置已保留）" : "Vanilla Compare: CS effects paused (settings preserved)") :
+					(zh ? "Community Shaders 渲染效果已恢复" : "Community Shaders effects resumed"),
+				2.4,
+				nextBypass ? ToastTone::kWarning : ToastTone::kSuccess);
+		});
+	}
+
 	void NativeOverlay::DrawLeftDrawer(const theme::Metrics& a_m) noexcept
 	{
 		const bool zh = i18n::IsChinese();
 		const float scrimK = _glassOpacity.load(std::memory_order_acquire);
+		const bool right = _drawerRight.load(std::memory_order_acquire);
 
-		// 1. Seamless atmospheric left-edge scrim melting into the live 4K world (ZERO box borders!).
-		widgets::DrawLeftScrim(
-			ImGui::GetBackgroundDrawList(),
-			ImVec2(static_cast<float>(_bbWidth), static_cast<float>(_bbHeight)),
-			scrimK);
+		// 1. Seamless atmospheric edge scrim melting into the live 4K world (left or right docked, ZERO box borders!).
+		if (right) {
+			widgets::DrawRightScrim(
+				ImGui::GetBackgroundDrawList(),
+				ImVec2(static_cast<float>(_bbWidth), static_cast<float>(_bbHeight)),
+				scrimK);
+		} else {
+			widgets::DrawLeftScrim(
+				ImGui::GetBackgroundDrawList(),
+				ImVec2(static_cast<float>(_bbWidth), static_cast<float>(_bbHeight)),
+				scrimK);
+		}
 
 		// 2. Frameless editorial canvas with left focus gutter so the 2px vertical hover bar never clips.
 		const float gutter = a_m.FocusGutter();
-		const float winX = a_m.ColumnLeft() - gutter;
+		const float winX = right ?
+		                       (static_cast<float>(_bbWidth) - a_m.ColumnLeft() - a_m.ColumnWidth() - gutter) :
+		                       (a_m.ColumnLeft() - gutter);
 		const float winY = a_m.ColumnTop();
 		const float winW = a_m.ColumnWidth() + gutter + 14.0f * a_m.scale;
 		const float winH = static_cast<float>(_bbHeight) - winY - a_m.ColumnBottom();
@@ -1258,17 +1294,28 @@ namespace cs::ui
 			ImGui::PushFont(_fontRegular, a_m.FontSmall());
 			dl->AddText(ImVec2(hp.x + ksz.x + 6.0f * a_m.scale, hp.y), theme::ToU32(hov ? theme::Palette::TextPrimary : theme::Palette::TextMuted), a_desc);
 			ImGui::PopFont();
-			ImGui::SameLine(0.0f, 22.0f * a_m.scale);
+			ImGui::SameLine(0.0f, 14.0f * a_m.scale);
 			return clicked;
 		};
 
 		const std::string toggleLbl = GetToggleKeyLabel();
 		if (drawKeyHint("##hint_close", toggleLbl.c_str(), zh ? "收起" : "Close", false))
 			SetOpen(false);
-		(void)drawKeyHint("##hint_peek", "SPACE", zh ? "按住看原画" : "Hold Peek", true);
-		if (drawKeyHint("##hint_perf", "F10", zh ? "帧率" : "HUD", false))
-			_perfHudVisible.store(!_perfHudVisible.load(std::memory_order_acquire), std::memory_order_release);
-		if (widgets::EditorialLink("##hint_lang", zh ? "中 / EN" : "EN / 中", false, a_m.FontSmall()))
+		(void)drawKeyHint("##hint_peek", "SPACE", zh ? "原画" : "Peek", true);
+		const bool bypassed = cs::FeatureManager::Get().IsGlobalBypassActive();
+		if (widgets::EditorialLink("##hint_vanilla",
+				bypassed ? (zh ? "● 原版对比" : "● Vanilla") : (zh ? "原版对比" : "Vanilla"),
+				bypassed, a_m.FontSmall())) {
+			ToggleGlobalBypassLive();
+		}
+		ImGui::SameLine(0.0f, 14.0f * a_m.scale);
+		if (widgets::EditorialLink("##hint_side",
+				right ? (zh ? "← 靠左" : "← Left") : (zh ? "靠右 →" : "Right →"),
+				false, a_m.FontSmall())) {
+			cs::Menu::Get().SetDrawerSide(right ? "left" : "right");
+		}
+		ImGui::SameLine(0.0f, 14.0f * a_m.scale);
+		if (widgets::EditorialLink("##hint_lang", zh ? "中/EN" : "EN/中", false, a_m.FontSmall()))
 			cs::Menu::Get().SetLanguageMode(zh ? "en" : "zh_CN");
 
 		ImGui::End();
@@ -1277,6 +1324,33 @@ namespace cs::ui
 	void NativeOverlay::DrawOverviewTab(const theme::Metrics& a_m) noexcept
 	{
 		const bool zh = i18n::IsChinese();
+
+		// 0. Master Community Shaders Effect Toggle (instant non-destructive CS vs Stock Vanilla comparison).
+		bool csActive = !cs::FeatureManager::Get().IsGlobalBypassActive();
+		if (widgets::ToggleRow("##ov_master_cs",
+				zh ? "CS 渲染总控" : "CS Master Effects",
+				csActive,
+				zh ? "一键开关所有 CS 渲染效果以实时对比辐射 4 原版画面（快捷键 Shift+F3，不会修改你的个人配置）" :
+					 "Instantly toggle all Community Shaders rendering effects to compare against stock vanilla Fallout 4 (Hotkey: Shift+F3; preserves saved config)")) {
+			const bool nextBypass = !csActive;
+			cs::render::PostToFrame([nextBypass, zh] {
+				cs::FeatureManager::Get().SetGlobalBypass(nextBypass);
+				NativeOverlay::Get().AddToast(
+					nextBypass ?
+						(zh ? "原版对比模式：CS 效果已暂停" : "Vanilla Compare: CS effects paused") :
+						(zh ? "Community Shaders 渲染效果已恢复" : "Community Shaders effects resumed"),
+					2.2,
+					nextBypass ? ToastTone::kWarning : ToastTone::kSuccess);
+			});
+		}
+		if (!csActive) {
+			ImGui::PushFont(_fontRegular, a_m.FontMicro());
+			ImGui::TextColored(theme::Palette::GoldAccent, "%s",
+				zh ? "当前显示原版画面 · 个人配置已完整保留 (Shift+F3 快速切换)" :
+					 "Showing stock vanilla rendering · settings preserved (Shift+F3 to toggle)");
+			ImGui::PopFont();
+			ImGui::Dummy(ImVec2(0.0f, 4.0f * a_m.scale));
+		}
 
 		// 1. Quality tier editorial cycle row (`画质档位    ‹  高  ›`, pinned left ivory focus bar).
 		auto& pm = cs::PresetManager::Get();
@@ -2131,6 +2205,14 @@ namespace cs::ui
 		}
 
 		widgets::SectionLabel(zh ? "界面" : "INTERFACE");
+		int sideIdx = _drawerRight.load(std::memory_order_acquire) ? 1 : 0;
+		const std::array<const char*, 2> sideLabels = zh ?
+		                                                  std::array<const char*, 2>{ "靠左停靠", "靠右停靠" } :
+		                                                  std::array<const char*, 2>{ "Dock Left", "Dock Right" };
+		if (widgets::SegmentedBar("##set_drawer_side", sideLabels, sideIdx)) {
+			cs::Menu::Get().SetDrawerSide(sideIdx == 1 ? "right" : "left");
+		}
+		ImGui::Dummy(ImVec2(0.0f, 6.0f * a_m.scale));
 		static constexpr std::array<const char*, 10> kHotkeySpecs{
 			"Shift+F2", "F2", "F3", "F4", "PageDown", "PageUp", "Insert", "ScrollLock", "Shift+End", "End"
 		};
@@ -2290,7 +2372,11 @@ namespace cs::ui
 		const float w = tsz.x + padX * 2.0f + 12.0f * a_m.scale;
 		const float h = tsz.y + padY * 2.0f;
 
-		ImGui::SetNextWindowPos(ImVec2(static_cast<float>(_bbWidth) - w - margin, margin), ImGuiCond_Always);
+		const bool dockLeft = _open.load(std::memory_order_acquire) &&
+		                      _mode.load(std::memory_order_acquire) == Mode::kDrawer &&
+		                      _drawerRight.load(std::memory_order_acquire);
+		const float posX = dockLeft ? margin : (static_cast<float>(_bbWidth) - w - margin);
+		ImGui::SetNextWindowPos(ImVec2(posX, margin), ImGuiCond_Always);
 		ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
 		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
 		if (ImGui::Begin("##cs_perf_capsule", nullptr,
@@ -2308,6 +2394,45 @@ namespace cs::ui
 			const float r = 3.2f * a_m.scale;
 			const ImVec2 pts[4]{ ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y), ImVec2(c.x, c.y + r), ImVec2(c.x - r, c.y) };
 			dl->AddConvexPolyFilled(pts, 4, theme::ToU32(dotCol));
+
+			ImGui::PushFont(_fontRegular, a_m.FontSmall());
+			dl->AddText(ImVec2(p0.x + padX + 10.0f * a_m.scale, p0.y + padY), theme::ToU32(theme::Palette::TextPrimary), text);
+			ImGui::PopFont();
+		}
+		ImGui::End();
+		ImGui::PopStyleVar();
+	}
+
+	void NativeOverlay::DrawBypassCapsule(const theme::Metrics& a_m) noexcept
+	{
+		const bool zh = i18n::IsChinese();
+		const char* text = zh ? "原版画面对比  ·  CS 已暂停   (SHIFT+F3 恢复)" : "VANILLA COMPARE  ·  CS PAUSED   (SHIFT+F3)";
+		ImGui::PushFont(_fontRegular, a_m.FontSmall());
+		const ImVec2 tsz = ImGui::CalcTextSize(text);
+		ImGui::PopFont();
+
+		const float padX = 16.0f * a_m.scale;
+		const float padY = 7.0f * a_m.scale;
+		const float w = tsz.x + padX * 2.0f + 12.0f * a_m.scale;
+		const float h = tsz.y + padY * 2.0f;
+		const float x = (static_cast<float>(_bbWidth) - w) * 0.5f;
+		const float y = 24.0f * a_m.scale;
+
+		ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Always);
+		ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+		if (ImGui::Begin("##cs_bypass_capsule", nullptr,
+				ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoSavedSettings |
+					ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoInputs)) {
+			const ImVec2 p0 = ImGui::GetWindowPos();
+			const ImVec2 p1(p0.x + w, p0.y + h);
+			auto* dl = ImGui::GetWindowDrawList();
+			widgets::DrawGlassPanel(dl, p0, p1, 0.0f, 0.62f, true);
+
+			const ImVec2 c(p0.x + padX, (p0.y + p1.y) * 0.5f);
+			const float r = 3.2f * a_m.scale;
+			const ImVec2 pts[4]{ ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y), ImVec2(c.x, c.y + r), ImVec2(c.x - r, c.y) };
+			dl->AddConvexPolyFilled(pts, 4, theme::ToU32(theme::Palette::GoldAccent));
 
 			ImGui::PushFont(_fontRegular, a_m.FontSmall());
 			dl->AddText(ImVec2(p0.x + padX + 10.0f * a_m.scale, p0.y + padY), theme::ToU32(theme::Palette::TextPrimary), text);
@@ -2400,7 +2525,10 @@ namespace cs::ui
 			const float h = tsz.y + padY * 2.0f;
 			y -= h;
 
-			const ImVec2 p0(static_cast<float>(_bbWidth) - margin - w, y);
+			const bool toastLeft = _open.load(std::memory_order_acquire) &&
+			                       _mode.load(std::memory_order_acquire) == Mode::kDrawer &&
+			                       _drawerRight.load(std::memory_order_acquire);
+			const ImVec2 p0(toastLeft ? margin : (static_cast<float>(_bbWidth) - margin - w), y);
 			const ImVec2 p1(p0.x + w, p0.y + h);
 			widgets::DrawGlassPanel(dl, p0, p1, 0.0f, 0.68f * alpha, false);
 

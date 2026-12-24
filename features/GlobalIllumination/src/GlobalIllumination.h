@@ -80,9 +80,9 @@ namespace cs::features
 		static constexpr std::uint32_t kProbeBatchStride = 4u;
 		static constexpr std::uint32_t kProbeBatchCount = kTotalProbes / kProbeBatchStride;  // 4,320 / frame
 		static constexpr float kIrradianceGamma = 5.0f;                                      // Majercik 2019 §4.4
-		// Physical probe spacings (m): outdoor 2.0/5.0/12.0 m (48/120/288 m),
+		// Physical probe spacings (m): outdoor 2.0/6.0/18.0 m (48/144/432 m -> +-216 m XY, +-90 m Z, matching L3 409.6 m voxels),
 		// interior (estimated, tuned in Phase 2) 0.85/2.20/6.00 m (20.4/52.8/144.0 m).
-		static constexpr std::array<float, kProbeCascadeCount> kProbeSpacingMeters{ 2.0f, 5.0f, 12.0f };
+		static constexpr std::array<float, kProbeCascadeCount> kProbeSpacingMeters{ 2.0f, 6.0f, 18.0f };
 		static constexpr std::array<float, kProbeCascadeCount> kInteriorProbeSpacingMeters{ 0.85f, 2.20f, 6.00f };
 
 		static constexpr const std::array<float, kCascadeCount>& ActiveVoxelSizeMeters(bool a_interior) noexcept

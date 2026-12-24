@@ -208,6 +208,9 @@ namespace cs
 		// Core infrastructure auto-loads unless blocked by compatibility rules or explicitly set load = false in TOML.
 		virtual bool IsCoreInfrastructure() const { return false; }
 
+		// True when live Vanilla Comparison (Global Bypass) should suspend this feature cleanly.
+		virtual bool ParticipatesInGlobalBypass() const noexcept { return !IsDeveloperTool() && !IsCoreInfrastructure(); }
+
 		// Show load failures instead of silently skipping.
 		virtual void DrawFailLoadMessage() {}
 
@@ -434,6 +437,13 @@ namespace cs
 		// Sole route for ownership changes; refreshes every feature.
 		void ApplyShaderOwnership(const feature_config::ShaderOwnershipConfig& a_config);
 
+		// Live non-destructive vanilla comparison toggle (never persisted to TOML).
+		void SetGlobalBypass(bool a_bypass);
+		[[nodiscard]] bool IsGlobalBypassActive() const noexcept
+		{
+			return _globalBypass.load(std::memory_order_acquire);
+		}
+
 		void WriteSharedDataAll(render::SharedFeatureDataCB& a_feature, render::FO4SharedDataCB& a_fo4);
 		void WriteSharedFrameDataAll(render::SharedDataCB& a_shared);
 
@@ -457,6 +467,7 @@ namespace cs
 		std::vector<Feature*> _registeredFeatures;
 		std::vector<Feature*> _loadedFeatures;
 		std::atomic<Feature*> _fullscreenDebugFeature{ nullptr };
+		std::atomic_bool _globalBypass{ false };
 		bool _d3d11ReadyDone = false;
 		std::string _ownershipSummary;
 	};

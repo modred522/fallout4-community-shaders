@@ -1095,9 +1095,10 @@ namespace cs::features
 
 		const auto& voxSizesM = ActiveVoxelSizeMeters(a_interior);
 		const auto& probeSpacingsM = ActiveProbeSpacingMeters(a_interior);
-		const float maxRayCapUnits = (a_interior ? 120.0f : 200.0f) * kUnitsPerMeter;
+		const float maxRayCapUnits = (a_interior ? 120.0f : 240.0f) * kUnitsPerMeter;
 
 		const bool coldStart = a_forceReset || !_probesInitialized.load(std::memory_order_relaxed);
+		bool outerCascadeScrolled = false;
 		if (coldStart) {
 			for (std::uint32_t c = 0; c < kProbeCascadeCount; ++c) {
 				_probeOrigin[c] = ComputeDesiredProbeOrigin(a_camPos, c, a_interior);
@@ -1111,6 +1112,8 @@ namespace cs::features
 				const auto newOrigin = ComputeDesiredProbeOrigin(a_camPos, c, a_interior);
 				if (newOrigin == _probeOrigin[c])
 					continue;
+				if (c == kProbeCascadeCount - 1u)
+					outerCascadeScrolled = true;
 				const auto oldOrigin = _probeOrigin[c];
 				_probeOrigin[c] = newOrigin;
 
@@ -1150,11 +1153,14 @@ namespace cs::features
 		const std::uint32_t traceFlags =
 			(_settings.IncludeFoliage ? 1u : 0u) |
 			((coldStart || a_geometryChanged) ? 2u : 0u);
-		const std::uint32_t slicesToRun = coldStart ? kProbeBatchStride : 1u;
+		// Run all 4 batch slices on cold start OR when outermost Cascade 2 scrolls (once every 18 m of travel)
+		// so newly scrolled far-field slabs initialize in 1 frame with zero 3-frame uninitialized holes.
+		const bool runAllSlices = coldStart || outerCascadeScrolled;
+		const std::uint32_t slicesToRun = runAllSlices ? kProbeBatchStride : 1u;
 
 		for (std::uint32_t s = 0u; s < slicesToRun; ++s) {
 			const std::uint32_t frameIdx = _ddgiFrameIndex++;
-			const std::uint32_t sliceIndex = coldStart ? s : (frameIdx & (kProbeBatchStride - 1u));
+			const std::uint32_t sliceIndex = runAllSlices ? s : (frameIdx & (kProbeBatchStride - 1u));
 
 			float rot0[4]{}, rot1[4]{}, rot2[4]{};
 			BuildRayRotationMatrix(frameIdx, rot0, rot1, rot2);

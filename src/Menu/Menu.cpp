@@ -193,10 +193,12 @@ namespace cs
 		_languageMode = selection.language.empty() ? std::string(i18n::kLangAuto) : selection.language;
 		_uiBackend = selection.uiBackend.empty() ? std::string("native") : selection.uiBackend;
 		_toggleKey = selection.toggleKey.empty() ? std::string("Shift+F2") : selection.toggleKey;
+		_drawerSide = (selection.drawerSide == "right") ? std::string("right") : std::string("left");
 		_developerMode = selection.developerMode;
 		_startupDeveloperMode = _developerMode;
 		i18n::Initialize(_languageMode);
 		ui::NativeOverlay::Get().SetToggleKey(_toggleKey);
+		ui::NativeOverlay::Get().SetDrawerRight(_drawerSide == "right");
 
 		const auto* menu = root["menu"].as_table();
 		if (!menu)
@@ -230,7 +232,8 @@ namespace cs
 																	   .language = _languageMode,
 																	   .developerMode = _developerMode,
 																	   .uiBackend = _uiBackend,
-																	   .toggleKey = _toggleKey });
+																	   .toggleKey = _toggleKey,
+																	   .drawerSide = _drawerSide });
 		toml::table previews;
 		for (const auto& [feature, view] : _debugViews.Previews())
 			previews.insert_or_assign(feature, view);
@@ -267,6 +270,16 @@ namespace cs
 			return;
 		_toggleKey = std::move(a_key);
 		ui::NativeOverlay::Get().SetToggleKey(_toggleKey);
+		(void)Save();
+	}
+
+	void Menu::SetDrawerSide(std::string a_side)
+	{
+		const std::string normalized = (a_side == "right") ? std::string("right") : std::string("left");
+		if (_drawerSide == normalized)
+			return;
+		_drawerSide = normalized;
+		ui::NativeOverlay::Get().SetDrawerRight(_drawerSide == "right");
 		(void)Save();
 	}
 

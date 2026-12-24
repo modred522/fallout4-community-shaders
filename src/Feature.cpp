@@ -787,9 +787,20 @@ namespace cs
 		RefreshShaderOwnership();
 	}
 
+	void FeatureManager::SetGlobalBypass(bool a_bypass)
+	{
+		render::CheckFrameBoundary("FeatureManager::SetGlobalBypass");
+		if (_globalBypass.exchange(a_bypass, std::memory_order_acq_rel) == a_bypass)
+			return;
+		engine::SetShaderInjectionBypass(a_bypass);
+		RefreshShaderOwnership();
+		L->info("Global Vanilla Comparison bypass {}", a_bypass ? "ENABLED (stock vanilla rendering)" : "DISABLED (Community Shaders active)");
+	}
+
 	void FeatureManager::RefreshShaderOwnership()
 	{
-		const bool enabled = engine::IsShaderInjectionEnabled();
+		const bool bypassed = _globalBypass.load(std::memory_order_acquire);
+		const bool enabled = !bypassed && engine::IsShaderInjectionEnabled();
 		const auto join = [](const std::vector<std::string_view>& a_names) {
 			std::string joined;
 			for (const auto name : a_names)
@@ -802,8 +813,20 @@ namespace cs
 			if (!feature)
 				continue;
 			const auto unowned = feature->RefreshShaderOwnership();
-			if (!feature->FollowsShaderOwnership())
+			if (bypassed && feature->ParticipatesInGlobalBypass()) {
+				feature->SetSuspended(true);
+				if (feature->IsActive()) {
+					suspended.push_back(feature->GetName());
+					feature->SetActiveNote("Suspended: Vanilla comparison bypass active");
+				}
 				continue;
+			}
+			if (!feature->FollowsShaderOwnership()) {
+				feature->SetSuspended(false);
+				if (feature->IsActive())
+					feature->SetActiveNote({});
+				continue;
+			}
 			// Degraded features suspend and resume too; only active ones are reported.
 			feature->SetSuspended(!unowned.empty());
 			if (!feature->IsActive())
@@ -826,7 +849,9 @@ namespace cs
 		}
 
 		std::string summary;
-		if (!enabled)
+		if (bypassed)
+			summary = "Vanilla comparison bypass is active; visual features are suspended";
+		else if (!enabled)
 			summary = "Custom shaders are off; shader features are suspended";
 		else if (!suspended.empty())
 			summary = std::format("Custom shaders are off for {}; suspended features: {}", join(targets), join(suspended));

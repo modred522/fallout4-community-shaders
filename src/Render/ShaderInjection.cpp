@@ -219,6 +219,20 @@ namespace cs::engine
 		return GetService().enabled.load(std::memory_order_relaxed);
 	}
 
+	void SetShaderInjectionBypass(bool a_bypass) noexcept
+	{
+		auto& service = GetService();
+		if (service.globalBypass.exchange(a_bypass, std::memory_order_acq_rel) == a_bypass)
+			return;
+		service.bindingEpoch.fetch_add(1, std::memory_order_release);
+		InvalidateShaderInjectionBindings();
+	}
+
+	bool IsShaderInjectionBypassed() noexcept
+	{
+		return GetService().globalBypass.load(std::memory_order_acquire);
+	}
+
 	feature_config::ShaderOwnershipConfig GetShaderOwnershipConfig() noexcept
 	{
 		auto& service = GetService();

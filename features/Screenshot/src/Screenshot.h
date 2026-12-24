@@ -52,6 +52,7 @@ namespace cs::features
 		std::string_view GetName() const override { return "Screenshot"; }
 		std::string_view GetDisplayName() const override { return "Screenshot"; }
 		bool SupportsEnableToggle() const override { return false; }
+		bool ParticipatesInGlobalBypass() const noexcept override { return false; }
 		std::string GetCategory() const override { return FeatureCategories::kUtility; }
 		std::string GetFeatureSummary() const override
 		{

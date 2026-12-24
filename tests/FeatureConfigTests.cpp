@@ -229,9 +229,10 @@ namespace
 		CHECK(!activation["features"]["Upscaling"].as_table()->contains("enabled"));
 
 		// Open-map weather tables are the one unowned section that must survive.
-		WriteFile(a_path, "[features.ImageBasedLighting.weather]\nClear = { SkyIBLScale = 2.0 }\nFoggy = { SkyIBLScale = 5.0 }\n");
+		WriteFile(a_path, "[menu]\ndrawer_side = 'right'\n[features.ImageBasedLighting.weather]\nClear = { SkyIBLScale = 2.0 }\nFoggy = { SkyIBLScale = 5.0 }\n");
 		CHECK(InitializeAt(a_path, a_registry).error.empty());
 		const auto rewritten = LoadFile(a_path).table;
+		CHECK(ParseCoreSection(core::kMenu, rewritten, "menu").drawerSide == "right");
 		const auto weather = rewritten["features"]["ImageBasedLighting"]["weather"];
 		CHECK(weather["Clear"]["SkyIBLScale"].value<double>() == 2.0 && weather["Foggy"]["SkyIBLScale"].value<double>() == 5.0);
 

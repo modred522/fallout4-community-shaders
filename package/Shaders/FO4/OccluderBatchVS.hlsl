@@ -2,18 +2,17 @@
 
 // Utility VS occlusion depth from the heaps; ALPHA_TEST adds UV and alpha.
 
-cbuffer PerFrame : register(b12)
-{
-	row_major float4x4 CameraView;
-	float4 PerFrameReserved4[4];
-	row_major float4x4 CameraViewProj;
-	float4 PerFrameReserved12[23];
-	float3 CameraPosAdjust;
-}
-
 cbuffer Draw : register(b0)
 {
 	uint ChunkBase;
+}
+
+// Authoritative occlusion ortho camera uploaded directly from OrthoFrustum by DrawOccluderBatch
+// (never relies on engine b12, which stays stale whenever the unbatched pass draws 0 objects).
+cbuffer BatchCamera : register(b1)
+{
+	row_major float4x4 CameraViewProj;
+	float4 CameraPosAdjust;
 }
 
 // Mirrors OccluderBatch.cpp Record.

@@ -64,8 +64,27 @@ namespace cs::engine
 		std::atomic<bool> g_enabled{ false };
 		std::atomic<std::uint32_t> g_consumers{ 0 };
 		std::atomic<std::uint64_t> g_lastSyncedFrame{ 0 };
+		// Per-consumer minimum occluder radius (render thread); shared scene always stores the smallest active threshold.
+		std::array<float, 2> g_consumerMinRadius{ FLT_MAX, FLT_MAX };
+		float g_activeSceneMinRadius = FLT_MAX;
 		// Starts set: the first sync walks whatever attached before it.
 		std::atomic<bool> g_rebuild{ true };
+
+		[[nodiscard]] std::size_t ConsumerIndex(OccluderSceneConsumer a_consumer) noexcept
+		{
+			return a_consumer == OccluderSceneConsumer::kGlobalIllumination ? 1u : 0u;
+		}
+
+		[[nodiscard]] float EffectiveConsumerMinRadius(float a_fallback) noexcept
+		{
+			const std::uint32_t mask = g_consumers.load(std::memory_order_acquire);
+			float result = FLT_MAX;
+			if (mask & static_cast<std::uint32_t>(OccluderSceneConsumer::kSkylighting))
+				result = std::min(result, g_consumerMinRadius[0]);
+			if (mask & static_cast<std::uint32_t>(OccluderSceneConsumer::kGlobalIllumination))
+				result = std::min(result, g_consumerMinRadius[1]);
+			return result < FLT_MAX ? result : a_fallback;
+		}
 
 		enum class Event : std::uint8_t
 		{
@@ -411,10 +430,10 @@ namespace cs::engine
 
 			void Feed(const OrthoFrustum& a_frustum, const OccluderPolicy& a_policy, const std::function<void(RE::BSGeometry&)>& a_feed) const
 			{
-				// The pass hook would reject leaves below the grid only after the cull.
+				// The pass hook would reject leaves below the grid or smaller than this consumer's radius only after the cull.
 				for (auto* geometry : _lists[static_cast<std::size_t>(List::kFed)]) {
 					const auto& bound = geometry->worldBound;
-					if (!a_policy.BelowGrid(bound) && !BoundOutside(a_frustum, bound))
+					if (bound.fRadius > a_policy.minOccluderRadius && !a_policy.BelowGrid(bound) && !BoundOutside(a_frustum, bound))
 						a_feed(*geometry);
 				}
 			}
@@ -423,7 +442,7 @@ namespace cs::engine
 			{
 				const auto groups = _alphaGroups.Active();
 				GetBatchStats().alphaGroups.store(static_cast<std::uint32_t>(groups.size()), std::memory_order_relaxed);
-				DrawOccluderBatch(a_target, a_extent, a_frustum, a_policy.GridCut(), _table, groups);
+				DrawOccluderBatch(a_target, a_extent, a_frustum, a_policy.GridCut(), a_policy.minOccluderRadius, _table, groups);
 			}
 
 			// A mismatch persists over checks whose frustum held it, not consecutive ones.
@@ -1036,19 +1055,30 @@ namespace cs::engine
 		if (a_active) {
 			g_consumers.fetch_or(bit, std::memory_order_acq_rel);
 		} else {
+			g_consumerMinRadius[ConsumerIndex(a_consumer)] = FLT_MAX;
 			const std::uint32_t prev = g_consumers.fetch_and(~bit, std::memory_order_acq_rel);
-			if ((prev & ~bit) == 0u)
+			if ((prev & ~bit) == 0u) {
+				g_activeSceneMinRadius = FLT_MAX;
 				ClearOccluderScene();
+			}
 		}
 	}
 
 	void SyncOccluderSceneForConsumer(OccluderSceneConsumer a_consumer, const OccluderPolicy& a_policy)
 	{
 		g_consumers.fetch_or(static_cast<std::uint32_t>(a_consumer), std::memory_order_acq_rel);
+		g_consumerMinRadius[ConsumerIndex(a_consumer)] = a_policy.minOccluderRadius;
+		const float effectiveMinRadius = EffectiveConsumerMinRadius(a_policy.minOccluderRadius);
+		const bool radiusTightened = effectiveMinRadius + 0.5f < g_activeSceneMinRadius;
+		if (radiusTightened)
+			g_rebuild.store(true, std::memory_order_relaxed);
 		const std::uint64_t frame = cs::render::profiling::FrameSequence();
-		if (g_enabled.load(std::memory_order_acquire) && g_lastSyncedFrame.load(std::memory_order_relaxed) == frame && frame != 0u)
+		if (!radiusTightened && g_enabled.load(std::memory_order_acquire) && g_lastSyncedFrame.load(std::memory_order_relaxed) == frame && frame != 0u)
 			return;
-		SyncOccluderScene(a_policy);
+		OccluderPolicy merged = a_policy;
+		merged.minOccluderRadius = effectiveMinRadius;
+		g_activeSceneMinRadius = effectiveMinRadius;
+		SyncOccluderScene(merged);
 		g_lastSyncedFrame.store(frame, std::memory_order_relaxed);
 	}
 

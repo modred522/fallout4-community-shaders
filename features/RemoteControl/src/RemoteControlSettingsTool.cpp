@@ -31,6 +31,10 @@ namespace cs::features::remote_control
 				Menu::Get().SetLanguageMode(a_args["language"].get<std::string>());
 			if (a_args.contains("developerMode") && a_args["developerMode"].is_boolean())
 				Menu::Get().SetDeveloperMode(a_args["developerMode"].get<bool>());
+			if (a_args.contains("drawerSide") && a_args["drawerSide"].is_string())
+				Menu::Get().SetDrawerSide(a_args["drawerSide"].get<std::string>());
+			if (a_args.contains("globalBypass") && a_args["globalBypass"].is_boolean())
+				FeatureManager::Get().SetGlobalBypass(a_args["globalBypass"].get<bool>());
 
 			bool pageOk = true;
 			const bool useNative = Menu::Get().UseNativeUI() && ui::NativeOverlay::Get().IsReady();
@@ -66,7 +70,9 @@ namespace cs::features::remote_control
 				{ "pageOk", pageOk },
 				{ "language", i18n::GetLanguageMode() },
 				{ "chinese", i18n::IsChinese() },
-				{ "developerMode", Menu::Get().IsDeveloperMode() }
+				{ "developerMode", Menu::Get().IsDeveloperMode() },
+				{ "drawerSide", Menu::Get().GetDrawerSide() },
+				{ "globalBypass", FeatureManager::Get().IsGlobalBypassActive() }
 			};
 		}
 
@@ -85,7 +91,7 @@ namespace cs::features::remote_control
 
 	const Tool kSettingsTool{
 		"communityshaders.settings",
-		R"({"description":"Save, load, or reset the GLOBAL Community Shaders user configuration (FO4CommunityShaders.toml), or control the CS menu state (action=menu with optional open, page, mode, perfHud, language, developerMode) for isolated UI verification.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["save","load","reset","menu"]},"open":{"type":"boolean"},"page":{"type":"string"},"mode":{"type":"string"},"perfHud":{"type":"boolean"},"language":{"type":"string"},"developerMode":{"type":"boolean"}},"required":["action"]}})",
+		R"({"description":"Save, load, or reset the GLOBAL Community Shaders user configuration (FO4CommunityShaders.toml), or control the CS menu state (action=menu with optional open, page, mode, perfHud, language, developerMode, drawerSide, globalBypass) for isolated UI verification.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["save","load","reset","menu"]},"open":{"type":"boolean"},"page":{"type":"string"},"mode":{"type":"string"},"perfHud":{"type":"boolean"},"language":{"type":"string"},"developerMode":{"type":"boolean"},"drawerSide":{"type":"string","enum":["left","right"]},"globalBypass":{"type":"boolean"}},"required":["action"]}})",
 		&Handle
 	};
 }

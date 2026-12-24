@@ -83,6 +83,9 @@ namespace cs::ui
 		void SetGlassOpacity(float a_opacity) noexcept;
 		[[nodiscard]] float GetGlassOpacity() const noexcept { return _glassOpacity.load(std::memory_order_acquire); }
 
+		void SetDrawerRight(bool a_right) noexcept { _drawerRight.store(a_right, std::memory_order_release); }
+		[[nodiscard]] bool IsDrawerRight() const noexcept { return _drawerRight.load(std::memory_order_acquire); }
+
 		void SetToggleKey(std::string_view a_spec) noexcept;
 		[[nodiscard]] std::string GetToggleKeyLabel() const noexcept;
 
@@ -132,7 +135,9 @@ namespace cs::ui
 		void DrawFeatureBlock(cs::Feature& a_feature, bool a_zh, bool a_showReset) noexcept;
 		void FlushAllFeatureEdits() noexcept;
 		void DrawPerfCapsule(const theme::Metrics& a_m) noexcept;
+		void DrawBypassCapsule(const theme::Metrics& a_m) noexcept;
 		void DrawShaderCompileCapsule(const theme::Metrics& a_m) noexcept;
+		void ToggleGlobalBypassLive() noexcept;
 		void DrawToasts(const theme::Metrics& a_m, float a_dt) noexcept;
 		void DrawEditorialCursor(const theme::Metrics& a_m) noexcept;
 		void DrawInteractiveSplitScreen() noexcept;
@@ -145,6 +150,7 @@ namespace cs::ui
 		std::atomic_bool _ready{ false };
 		std::atomic_bool _open{ false };
 		std::atomic_bool _perfHudVisible{ false };
+		std::atomic_bool _drawerRight{ false };
 		std::atomic<Mode> _mode{ Mode::kDrawer };
 		std::atomic<Tab> _activeTab{ Tab::kOverview };
 		std::atomic<float> _glassOpacity{ 1.00f };  // Scrim opacity intensity multiplier (0.50..1.35)

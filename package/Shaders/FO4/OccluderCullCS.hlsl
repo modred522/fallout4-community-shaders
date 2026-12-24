@@ -9,7 +9,7 @@ cbuffer Cull : register(b0)
 	float4 UpAxis;
 	float4 RightAxis;
 	float4 Extents;  // left, right, top, bottom
-	float4 Range;    // near, far, grid bottom
+	float4 Range;    // near, far, grid bottom, min occluder radius
 	uint4 Counts;    // slots, class mask
 }
 
@@ -55,8 +55,8 @@ bool SphereOutside(float3 center, float radius)
 	uint batchClass = group < kOpaqueGroups ? group >> 1 : kAlphaClass;
 	if (chunks == 0 || !((Counts.y >> batchClass) & 1))
 		return;
-	// Only occluders above a probe lie on its ray to the sky
-	if (entry.Sphere.z + entry.Sphere.w < Range.z || SphereOutside(entry.Sphere.xyz, entry.Sphere.w))
+	// Only occluders above the consumer's minimum radius and above a probe lie on its ray to the sky
+	if (entry.Sphere.w <= Range.w || entry.Sphere.z + entry.Sphere.w < Range.z || SphereOutside(entry.Sphere.xyz, entry.Sphere.w))
 		return;
 
 	uint first;

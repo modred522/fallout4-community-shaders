@@ -296,6 +296,14 @@ namespace cs::engine
 			std::uint32_t _used = 0;
 		};
 
+		// Mirrors OccluderBatchVS.hlsl BatchCamera (b1).
+		struct alignas(16) BatchCameraConstants
+		{
+			float viewProj[4][4];
+			float posAdjust[4];
+		};
+		static_assert(sizeof(BatchCameraConstants) == 80);
+
 		// Mirrors OccluderCullCS.hlsl Cull.
 		struct CullConstants
 		{
@@ -358,6 +366,7 @@ namespace cs::engine
 			winrt::com_ptr<ID3D11RasterizerState> cullNone;
 			winrt::com_ptr<ID3D11DepthStencilState> depth;
 			std::unique_ptr<cs::buffer::ConstantBuffer> drawConstants;
+			std::unique_ptr<cs::buffer::ConstantBuffer> cameraConstants;
 			std::unique_ptr<cs::buffer::ConstantBuffer> cullConstants;
 			winrt::com_ptr<ID3D11Buffer> args;
 			winrt::com_ptr<ID3D11UnorderedAccessView> argsView;
@@ -454,6 +463,9 @@ namespace cs::engine
 
 			resources->drawConstants = std::make_unique<cs::buffer::ConstantBuffer>(cs::buffer::ConstantBufferDesc(16, false));
 			resources->drawConstants->SetName("Skylighting/OccluderBatch.Draw");
+
+			resources->cameraConstants = std::make_unique<cs::buffer::ConstantBuffer>(cs::buffer::ConstantBufferDesc<BatchCameraConstants>(false));
+			resources->cameraConstants->SetName("Skylighting/OccluderBatch.Camera");
 
 			resources->cullConstants = std::make_unique<cs::buffer::ConstantBuffer>(cs::buffer::ConstantBufferDesc<CullConstants>(false));
 			resources->cullConstants->SetName("Skylighting/OccluderBatch.Cull");
@@ -850,12 +862,12 @@ namespace cs::engine
 		std::uint32_t a_extent,
 		const OrthoFrustum& a_frustum,
 		float a_bottom,
+		float a_minRadius,
 		OccluderRecordTable& a_records,
 		std::span<const BatchAlphaGroup> a_alphaGroups)
 	{
 		auto* context = GetImmediateContext();
-		auto* engineContext = GetActiveContext();
-		if (!g_resources || !context || !engineContext || !engineContext->perFrameConstantBuffer || !a_records.Used())
+		if (!g_resources || !context || !a_target || !a_records.Used())
 			return;
 		auto& resources = *g_resources;
 
@@ -889,7 +901,7 @@ namespace cs::engine
 		copy(cull.rightAxis, a_frustum.rightAxis);
 		const float extents[4]{ a_frustum.left, a_frustum.right, a_frustum.top, a_frustum.bottom };
 		std::ranges::copy(extents, cull.extents);
-		const float range[4]{ a_frustum.nearPlane, a_frustum.farPlane, a_bottom, 0.0f };
+		const float range[4]{ a_frustum.nearPlane, a_frustum.farPlane, a_bottom, a_minRadius };
 		std::ranges::copy(range, cull.range);
 		cull.counts[0] = a_records.Slots();
 		cull.counts[1] = BatchClassMask();
@@ -930,10 +942,40 @@ namespace cs::engine
 		views[10] = a_records.RecordView();
 		views[kAlphaRecordSlot] = a_records.AlphaView();
 		context->VSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
-		// The per-frame buffer still holds the occlusion camera.
-		ID3D11Buffer* constants[]{ resources.drawConstants->CB(), reinterpret_cast<ID3D11Buffer*>(engineContext->perFrameConstantBuffer) };
-		context->VSSetConstantBuffers(0, 1, &constants[0]);
-		context->VSSetConstantBuffers(12, 1, &constants[1]);
+		// Build authoritative ortho view-projection directly from a_frustum (relative to a_frustum.origin)
+		// so batched draws never depend on engineContext->perFrameConstantBuffer (b12), which stays stale
+		// whenever the unbatched pass draws 0 objects (e.g. zenith capture or fully-batched quadrants).
+		const float invW = 1.0f / std::max(a_frustum.right - a_frustum.left, 1e-4f);
+		const float invH = 1.0f / std::max(a_frustum.top - a_frustum.bottom, 1e-4f);
+		const float invD = 1.0f / std::max(a_frustum.farPlane - a_frustum.nearPlane, 1e-4f);
+		const float sx = 2.0f * invW;
+		const float sy = 2.0f * invH;
+		const float sz = invD;
+		BatchCameraConstants cam{};
+		cam.viewProj[0][0] = a_frustum.rightAxis[0] * sx;
+		cam.viewProj[0][1] = a_frustum.rightAxis[1] * sx;
+		cam.viewProj[0][2] = a_frustum.rightAxis[2] * sx;
+		cam.viewProj[0][3] = -(a_frustum.right + a_frustum.left) * invW;
+		cam.viewProj[1][0] = a_frustum.upAxis[0] * sy;
+		cam.viewProj[1][1] = a_frustum.upAxis[1] * sy;
+		cam.viewProj[1][2] = a_frustum.upAxis[2] * sy;
+		cam.viewProj[1][3] = -(a_frustum.top + a_frustum.bottom) * invH;
+		cam.viewProj[2][0] = a_frustum.depthAxis[0] * sz;
+		cam.viewProj[2][1] = a_frustum.depthAxis[1] * sz;
+		cam.viewProj[2][2] = a_frustum.depthAxis[2] * sz;
+		cam.viewProj[2][3] = -a_frustum.nearPlane * invD;
+		cam.viewProj[3][0] = 0.0f;
+		cam.viewProj[3][1] = 0.0f;
+		cam.viewProj[3][2] = 0.0f;
+		cam.viewProj[3][3] = 1.0f;
+		cam.posAdjust[0] = a_frustum.origin[0];
+		cam.posAdjust[1] = a_frustum.origin[1];
+		cam.posAdjust[2] = a_frustum.origin[2];
+		cam.posAdjust[3] = 0.0f;
+		resources.cameraConstants->Update(cam);
+
+		ID3D11Buffer* constants[]{ resources.drawConstants->CB(), resources.cameraConstants->CB() };
+		context->VSSetConstantBuffers(0, 2, constants);
 		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 		context->PSSetShader(nullptr, nullptr, 0);
 		const D3D11_VIEWPORT viewport{ 0, 0, static_cast<float>(a_extent), static_cast<float>(a_extent), 0, 1 };

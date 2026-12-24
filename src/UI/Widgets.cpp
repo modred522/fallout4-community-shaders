@@ -150,6 +150,30 @@ namespace cs::ui::widgets
 		a_dl->AddRectFilledMultiColor(ImVec2(x2, 0.0f), ImVec2(x3, h), c2, c3, c3, c2);
 	}
 
+	void DrawRightScrim(ImDrawList* a_dl, const ImVec2& a_displaySize, float a_intensity) noexcept
+	{
+		if (!a_dl || a_displaySize.x < 10.0f || a_displaySize.y < 10.0f)
+			return;
+		const float k = std::clamp(a_intensity, 0.35f, 1.45f);
+		const float w = a_displaySize.x;
+		const float h = a_displaySize.y;
+
+		// Exact right-edge mirror of DrawLeftScrim (seamless 4-stop fade melting leftward into the world).
+		const float x0 = w * 0.50f;
+		const float x1 = w * 0.66f;
+		const float x2 = w * 0.79f;
+		const float x3 = w;
+
+		const ImU32 c3 = theme::ToU32(theme::Palette::ScrimDark, 0.0f);
+		const ImU32 c2 = theme::ToU32(theme::Palette::ScrimDark, std::clamp(0.32f * k, 0.0f, 0.60f));
+		const ImU32 c1 = theme::ToU32(theme::Palette::ScrimDark, std::clamp(0.68f * k, 0.0f, 0.90f));
+		const ImU32 c0 = theme::ToU32(theme::Palette::ScrimDark, std::clamp(0.84f * k, 0.0f, 0.96f));
+
+		a_dl->AddRectFilledMultiColor(ImVec2(x0, 0.0f), ImVec2(x1, h), c3, c2, c2, c3);
+		a_dl->AddRectFilledMultiColor(ImVec2(x1, 0.0f), ImVec2(x2, h), c2, c1, c1, c2);
+		a_dl->AddRectFilledMultiColor(ImVec2(x2, 0.0f), ImVec2(x3, h), c1, c0, c0, c1);
+	}
+
 	void DrawBottomScrim(ImDrawList* a_dl, const ImVec2& a_displaySize, float a_intensity) noexcept
 	{
 		if (!a_dl || a_displaySize.x < 10.0f || a_displaySize.y < 10.0f)

@@ -211,6 +211,7 @@ namespace cs::engine::injection
 		std::mutex mutex;
 		Lifecycle lifecycle = Lifecycle::kCollecting;
 		std::atomic_bool enabled = true;
+		std::atomic_bool globalBypass = false;
 		GameRuntime gameRuntime = GameRuntime::kAE;
 		std::array<std::atomic_bool,
 			static_cast<std::size_t>(ShaderInjectionTarget::kCount)>
@@ -261,6 +262,7 @@ namespace cs::engine::injection
 	{
 		auto& service = GetService();
 		return IsValidTarget(a_target) &&
+		       !service.globalBypass.load(std::memory_order_relaxed) &&
 		       service.enabled.load(std::memory_order_relaxed) &&
 		       service.baselineOwnership[ToIndex(a_target)].load(std::memory_order_relaxed);
 	}

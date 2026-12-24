@@ -126,11 +126,18 @@ bool GiRelocatePosIsSolid(float3 a_worldPos)
 	if (offLen > maxOffset)
 		fullOffset *= (maxOffset / offLen);
 
-	// Majercik 2021 §3.3 classification: probes whose cage has nearby geometry stay Active;
-	// high-sky or permanently buried underground probes sleep as Inactive.
-	bool stillBuried = (backfaceRatio >= 0.80) && GiRelocatePosIsSolid(basePos + fullOffset);
-	bool nearGeometry = (closestFrontDist < spacing * 2.25);
-	float nextState = (!stillBuried && (nearGeometry || backfaceRatio > 0.05)) ? kGiProbeStateActive : kGiProbeStateInactive;
+	// Smoothly damp steady-state relocation offsets so 64-ray rotation never jitters probe coordinates,
+	// while keeping immediate single-frame escape on cold start or solid-wall penetration.
+	const bool initialized = (state.w >= 0.5);
+	float3 nextOffset = (!initialized || backfaceRatio > 0.25) ? fullOffset : lerp(offset, fullOffset, 0.25);
 
-	GIProbeStateUAV[atlasCoord] = float4(fullOffset, nextState);
+	// Majercik 2021 §3.3 classification with Schmitt-trigger hysteresis so boundary probes on distant
+	// buildings never flip Active <-> Inactive across frames under 64-ray rotation.
+	const bool wasActive = (state.w >= 0.5 && state.w <= 1.5);
+	bool stillBuried = (backfaceRatio >= 0.85) && GiRelocatePosIsSolid(basePos + nextOffset);
+	bool nearGeometry = wasActive ? (closestFrontDist < spacing * 3.5) : (closestFrontDist < spacing * 2.5);
+	bool hasBackface = wasActive ? (backfaceRatio > 0.02) : (backfaceRatio > 0.05);
+	float nextState = (!stillBuried && (nearGeometry || hasBackface)) ? kGiProbeStateActive : kGiProbeStateInactive;
+
+	GIProbeStateUAV[atlasCoord] = float4(nextOffset, nextState);
 }

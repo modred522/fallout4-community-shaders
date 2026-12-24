@@ -70,6 +70,7 @@ namespace cs::settings
 			bool developerMode = false;
 			std::string uiBackend = "native";
 			std::string toggleKey = "Shift+F2";
+			std::string drawerSide = "left";
 		};
 
 		inline constexpr Schema kMenu{
@@ -79,7 +80,8 @@ namespace cs::settings
 				Field{ "language", "Panel UI language: auto (follow game/OS), zh_CN, or en.", &Menu::language },
 				Field{ "developer_mode", "Show developer pages (Profiling, Weather, Unloaded, Changelog) and per-feature Debug panels.", &Menu::developerMode },
 				Field{ "ui_backend", "UI backend: native (standalone built-in modern UI, zero DmUI dependency) or dmui (legacy DearModdingUI).", &Menu::uiBackend },
-				Field{ "toggle_key", "Hotkey to toggle the native UI overlay (default Shift+F2; conflict-free with common Fallout 4 mods).", &Menu::toggleKey } }
+				Field{ "toggle_key", "Hotkey to toggle the native UI overlay (default Shift+F2; conflict-free with common Fallout 4 mods).", &Menu::toggleKey },
+				Field{ "drawer_side", "Native UI drawer docking side: left or right.", &Menu::drawerSide } }
 		};
 
 		struct Preset

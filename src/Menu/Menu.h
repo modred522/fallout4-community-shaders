@@ -26,9 +26,12 @@ namespace cs
 		[[nodiscard]] bool IsDeveloperMode() const noexcept { return _developerMode; }
 		[[nodiscard]] bool UseNativeUI() const noexcept { return _uiBackend != "dmui"; }
 		[[nodiscard]] const std::string& GetToggleKey() const noexcept { return _toggleKey; }
+		[[nodiscard]] const std::string& GetDrawerSide() const noexcept { return _drawerSide; }
+		[[nodiscard]] bool IsDrawerRight() const noexcept { return _drawerSide == "right"; }
 		void SetDeveloperMode(bool a_enabled);
 		void SetLanguageMode(std::string a_mode);
 		void SetToggleKey(std::string a_key);
+		void SetDrawerSide(std::string a_side);
 		void ApplyDebugViewSelections();
 		void SelectDebugView(const Feature& a_feature, std::string_view a_view);
 		void DrawDebugViewSelector(const Feature& a_feature);
@@ -137,6 +140,7 @@ namespace cs
 		std::string _languageMode{ "auto" };
 		std::string _uiBackend{ "native" };
 		std::string _toggleKey{ "Shift+F2" };
+		std::string _drawerSide{ "left" };
 		bool _developerMode{ false };
 		bool _startupDeveloperMode{ false };
 		bool _keepColorStyleOnPreset{ true };

@@ -227,7 +227,11 @@ float3 GiSampleDDGIBounceFromTextures(
 {
 	o_selectedCascade = 3u;
 	const float3 kMaxLocal = float3(float(kGiProbeDimX - 1u), float(kGiProbeDimY - 1u), float(kGiProbeDimZ - 1u));
-	const float kBlendMargin = 1.75;
+	// Inner cascades (C0, C1) keep a 1.10-probe guard band from their outer boundary so newly scrolled
+	// 1-probe uninitialized slabs stay seamlessly covered by the converged coarser cascade during warmup.
+	const float kInnerMinEdge = 1.10;
+	const float kInnerBlendEnd = 2.75;
+	const float kOuterFadeEnd = 3.05;
 
 	uint c0 = 3u;
 	float edge0 = 0.0;
@@ -238,7 +242,8 @@ float3 GiSampleDDGIBounceFromTextures(
 		float3 dMin = local;
 		float3 dMax = kMaxLocal - local;
 		float edge = min(min(dMin.x, min(dMin.y, dMin.z)), min(dMax.x, min(dMax.y, dMax.z)));
-		if (edge > 0.05 && c0 == 3u) {
+		float minEdge = (c + 1u < kGiProbeCascadeCount) ? kInnerMinEdge : 0.05;
+		if (edge > minEdge && c0 == 3u) {
 			c0 = c;
 			edge0 = edge;
 		}
@@ -257,7 +262,7 @@ float3 GiSampleDDGIBounceFromTextures(
 	if (primary.w > 1e-5)
 		o_selectedCascade = c0;
 
-	bool needFallback = (primary.w <= 1e-5 || edge0 < kBlendMargin) && (c0 + 1u < kGiProbeCascadeCount);
+	bool needFallback = (primary.w <= 1e-5 || edge0 < kInnerBlendEnd) && (c0 + 1u < kGiProbeCascadeCount);
 	[branch] if (needFallback)
 	{
 		uint c1 = c0 + 1u;
@@ -275,12 +280,17 @@ float3 GiSampleDDGIBounceFromTextures(
 			return float3(0.0, 0.0, 0.0);
 		}
 		if (fallback.w > 1e-5) {
-			float t = smoothstep(0.05, kBlendMargin, edge0);
+			float t = smoothstep(kInnerMinEdge, kInnerBlendEnd, edge0);
 			return lerp(fallback.xyz, primary.xyz, t);
 		}
 	}
 
-	return (primary.w > 1e-5) ? primary.xyz : float3(0.0, 0.0, 0.0);
+	if (primary.w <= 1e-5)
+		return float3(0.0, 0.0, 0.0);
+
+	// Smoothly fade outermost Cascade 2 over its outer 3 probe cells (~162..216 m) instead of clipping hard.
+	float outerFade = (c0 == kGiProbeCascadeCount - 1u) ? smoothstep(0.05, kOuterFadeEnd, edge0) : 1.0;
+	return primary.xyz * outerFade;
 }
 
 // Phase 5 Interior Volumetric Air Irradiance: evaluates low-frequency indirect room light at an arbitrary air point

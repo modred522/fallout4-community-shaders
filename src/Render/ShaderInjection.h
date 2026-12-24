@@ -314,6 +314,9 @@ namespace cs::engine
 	// Call only via FeatureManager::ApplyShaderOwnership.
 	void ApplyShaderOwnershipConfig(const feature_config::ShaderOwnershipConfig& a_config);
 	bool IsShaderInjectionEnabled() noexcept;
+	// Live non-destructive vanilla comparison bypass; call only via FeatureManager::SetGlobalBypass.
+	void SetShaderInjectionBypass(bool a_bypass) noexcept;
+	bool IsShaderInjectionBypassed() noexcept;
 	// The ownership last applied, not the saved configuration.
 	feature_config::ShaderOwnershipConfig GetShaderOwnershipConfig() noexcept;
 	std::vector<ShaderInjectionTarget> GetUnownedShaderTargets(std::string_view a_contributor);

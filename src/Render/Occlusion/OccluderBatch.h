@@ -190,12 +190,13 @@ namespace cs::engine
 	class OccluderRecordTable;
 	struct OrthoFrustum;
 
-	// After the engine pass: culls and draws a_records above a_bottom.
+	// After the engine pass: culls and draws a_records above a_bottom and larger than a_minRadius.
 	void DrawOccluderBatch(
 		ID3D11DepthStencilView* a_target,
 		std::uint32_t a_extent,
 		const OrthoFrustum& a_frustum,
 		float a_bottom,
+		float a_minRadius,
 		OccluderRecordTable& a_records,
 		std::span<const BatchAlphaGroup> a_alphaGroups);
 

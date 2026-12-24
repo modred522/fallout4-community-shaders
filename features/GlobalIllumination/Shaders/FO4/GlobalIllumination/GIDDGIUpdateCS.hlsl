@@ -111,15 +111,19 @@ groupshared float3 gs_tileOut[kGiBounceTile][kGiBounceTile];
 		// then store in perceptual gamma-5 space for smooth spatial bilinear interpolation (Majercik 2019 §4.4).
 		float3 prevEncoded = max(0.0, GIBounceAtlasUAV[tilePixel]);
 		float3 prevLinear = pow(prevEncoded, gamma);
-		float3 newEncoded = pow(newIrr, invGamma);
 
 		float h = (stateFlag < 0.5) ? 0.0 : BlendParams.x;
-		// Majercik 2019 §4.3 adaptive hysteresis acceleration on large perceptual lighting, local-light, or sun changes.
-		float delta = max(abs(newEncoded.x - prevEncoded.x), max(abs(newEncoded.y - prevEncoded.y), abs(newEncoded.z - prevEncoded.z)));
-		if (delta > BlendParams.z)
-			h = max(0.0, h - 0.25);
-		if (delta > BlendParams.z * 2.0)
-			h = 0.0;
+		// Gate adaptive hysteresis acceleration in LINEAR luminance space (never on gamma-5 pow(x, 0.2), which
+		// amplifies dark-end Monte Carlo noise 0.000 <-> 0.007 into a 0.37 spike that strobes distant Cascade 2 probes).
+		// True lighting cuts (time/weather/cell transitions) already trigger CPU coldStart -> stateFlag == 0.
+		if (stateFlag >= 0.5) {
+			float prevLum = dot(prevLinear, float3(0.2126, 0.7152, 0.0722));
+			float newLum = dot(newIrr, float3(0.2126, 0.7152, 0.0722));
+			float absDiff = abs(newLum - prevLum);
+			float relDiff = absDiff / max(max(prevLum, newLum), 0.08);
+			if (relDiff > 0.50 && absDiff > 0.04)
+				h = max(0.75, h - 0.15);
+		}
 
 		float3 mergedLinear = lerp(newIrr, prevLinear, h);
 		float3 merged = pow(max(0.0, mergedLinear), invGamma);
