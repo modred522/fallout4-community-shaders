@@ -9,8 +9,6 @@
 #include "Sidecar/InverseSquareMath.h"
 #include "Sidecar/LightSidecar.h"
 
-#include <DearModdingUI/Client.h>
-
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -667,13 +665,7 @@ namespace cs::features
 		}
 		if (const ui::Section section{ "llf-local-shadows", i18n::Tr("Local Shadow Cache", "局部光源阴影缓存") }; section) {
 			field(&Settings::enableLocalShadows, { .label = i18n::Tr("Local Light Shadows", "局部光源动态阴影") });
-			const bool dis = !_live.Draft().enableLocalShadows;
-			std::optional<dmui::DisabledScope> dmuiDis;
-			std::optional<ui::native::DisabledScope> natDis;
-			if (ui::native::IsDrawing())
-				natDis.emplace(dis);
-			else
-				dmuiDis.emplace(dis);
+			const ui::native::DisabledScope dis(!_live.Draft().enableLocalShadows);
 			field(&Settings::localShadowSlots, { .label = i18n::Tr("Shadow Cache Slots", "局部阴影缓存槽数") });
 			field.Choice(&Settings::localShadowResolution, { .label = i18n::Tr("Shadow Cache Resolution", "局部阴影分辨率") });
 			field.Choice(&Settings::localShadowSamples, { .label = i18n::Tr("Shadow Filter Samples", "阴影过滤采样数") });

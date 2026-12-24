@@ -106,8 +106,8 @@ namespace
 			{ "FO4/Atmosphere/LightningBolt.hlsl", "ps_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "LIGHTNING_BOLT_PS", "1" } }, {}, "PS_LightningBolt" },
 			{ "FO4/Atmosphere/CelestialCS.hlsl", "cs_5_0", { { "FO4CS_SUBSTRATE", "1" } }, {}, "CS_CelestialLayers" },
 			{ "FO4/Atmosphere/CelestialCS.hlsl", "cs_5_0", { { "FO4CS_SUBSTRATE", "1" } }, {}, "CS_CelestialSources" },
-			{ "FO4/Atmosphere/FroxelCS.hlsl", "cs_5_0", {}, { Toggle("FO4CS_SUBSTRATE"), Toggle("VOLUMETRIC_SHADOWS") }, "CS_FroxelInject" },
-			{ "FO4/Atmosphere/FroxelCS.hlsl", "cs_5_0", {}, { Toggle("FO4CS_SUBSTRATE"), Toggle("VOLUMETRIC_SHADOWS") }, "CS_FroxelIntegrate" },
+			{ "FO4/Atmosphere/FroxelCS.hlsl", "cs_5_0", {}, { Toggle("FO4CS_SUBSTRATE") }, "CS_FroxelInject" },
+			{ "FO4/Atmosphere/FroxelCS.hlsl", "cs_5_0", {}, { Toggle("FO4CS_SUBSTRATE") }, "CS_FroxelIntegrate" },
 			{ "FO4/PostProcessing/HistogramCS.hlsl", "cs_5_0", {}, {}, "CS_Histogram" },
 			{ "FO4/PostProcessing/HistogramCS.hlsl", "cs_5_0", {}, {}, "CS_Average" },
 			{ "FO4/PostProcessing/BloomCS.hlsl", "cs_5_0", {}, {}, "CS_Prefilter" },
@@ -172,10 +172,6 @@ namespace
 
 			{ "FO4/VanillaPBR/BlurDetailCS.hlsl", "cs_5_0", cs::features::vanilla_pbr::kBlurMatchShaderDefines },
 			{ "FO4/VanillaPBR/BlurMatchCS.hlsl", "cs_5_0", cs::features::vanilla_pbr::kBlurMatchShaderDefines },
-
-			{ "VolumetricShadows/DownsampleShadowCS.hlsl", "cs_5_0", {}, { { { { "DOWNSAMPLE_SHADOW_MIP0", "1" } }, { { "DOWNSAMPLE_SHADOW_MIP1", "1" } } } } },
-			{ "FO4/VolumetricShadows/ShadowPreviewCS.hlsl" },
-			{ "VolumetricShadows/BlurShadowCS.hlsl", "cs_5_0", {}, { { { { "BLUR_HORIZONTAL", "1" } }, { { "BLUR_VERTICAL", "1" } } } } },
 
 			{ "FO4/Upscaling/EncodeTexturesCS.hlsl", "cs_5_0", { { "DEPTH_OUTPUT", "1" } }, { { {}, { { "DLSS", "" } }, { { "FSR", "" } } } } },
 			{ "FO4/Upscaling/ReactiveMaskCS.hlsl" },

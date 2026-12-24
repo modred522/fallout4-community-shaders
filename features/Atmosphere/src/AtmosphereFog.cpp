@@ -16,8 +16,8 @@
 #include "Render/SharedData.h"
 #include "Render/SkyReflectionCube.h"
 #include "Render/SubstrateSlots.h"
+#include "Render/SunShadowLights.h"
 #include "SkySync.h"
-#include "VolumetricShadows.h"
 #include "World/Sky.h"
 #include "World/Weather/Core.h"
 
@@ -313,7 +313,7 @@ namespace cs::features
 			_windOffset.z = std::fmod(_windOffset.z - 0.90f * kIndoorConvectionKmPerSec * delta * activeNoiseFreq, kNoiseWrap);
 		}
 		++_froxelFrame;
-		auto* shadowMap = VolumetricShadows::GetSingleton()->GetShadowMapSRV();
+		auto* shadowMap = cs::engine::GetSunCascadeMirrorSRV();
 		ID3D11ShaderResourceView* clusterViews[4]{};
 		ID3D11ShaderResourceView* localShadowViews[2]{};
 		ID3D11Buffer* strictLights = nullptr;
@@ -379,8 +379,8 @@ namespace cs::features
 				giBindings.ddgiVisibility,
 				giBindings.ddgiProbeState };
 			a_context->CSSetShaderResources(0, 12, srvs);
-			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsMapSlot.first, 1, &shadowMap);
-			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsLightsSlot.first, 1, &shadowLights);
+			a_context->CSSetShaderResources(cs::render::kSunCascadeMirrorSlot.first, 1, &shadowMap);
+			a_context->CSSetShaderResources(cs::render::kSunShadowLightsSlot.first, 1, &shadowLights);
 			if (localLights) {
 				a_context->CSSetShaderResources(cs::render::kLlfForwardSlot.first, 4, clusterViews);
 				a_context->CSSetShaderResources(cs::render::kLlfLocalShadowSlot.first, 2, localShadowViews);
@@ -394,8 +394,8 @@ namespace cs::features
 			a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 			ID3D11ShaderResourceView* none[12]{};
 			a_context->CSSetShaderResources(0, 12, none);
-			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsMapSlot.first, 1, none);
-			a_context->CSSetShaderResources(cs::render::kVolumetricShadowsLightsSlot.first, 1, none);
+			a_context->CSSetShaderResources(cs::render::kSunCascadeMirrorSlot.first, 1, none);
+			a_context->CSSetShaderResources(cs::render::kSunShadowLightsSlot.first, 1, none);
 			if (localLights) {
 				ID3D11ShaderResourceView* noViews[4]{};
 				ID3D11Buffer* noBuffer = nullptr;

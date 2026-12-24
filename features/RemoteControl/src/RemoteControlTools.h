@@ -55,8 +55,6 @@ namespace cs::features::remote_control
 	void SubscribeCaptureEvents();
 	void SubscribeNvPerfEvents();
 
-	void DrawNvPerfPanel();
-
 	std::vector<std::string_view> RegisterTools(DevBenchAPI::IDevBenchInterface001& a_host);
 
 	[[nodiscard]] Feature* FindFeature(std::string_view a_shortName, bool a_loadedOnly);

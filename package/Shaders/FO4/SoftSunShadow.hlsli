@@ -4,13 +4,8 @@
 #include "FO4/SkylightingConsumer.hlsli"
 #include "FO4/SunShadowFamilies.hlsli"
 
-// Lobe source without Skylighting: the VSM, else the pass shadow.
-#if defined(VOLUMETRIC_SHADOWS) && defined(FO4_SUN_SHADOWED_FAMILY)
-#	include "FO4/VolumetricShadowsConsumer.hlsli"
-#	define FO4_UNLOADED_SOFT_SHADOW
-#	define FO4_UNLOADED_SOFT_SHADOW_BEGIN(softShadow, viewPosition) FO4_VSM_SOFT_SHADOW(softShadow, viewPosition)
-#	define FO4_UNLOADED_SOFT_SHADOW_NATIVE(softShadow, shadow) FO4_VSM_NATIVE_SOFT_SHADOW(softShadow, shadow)
-#elif defined(FO4_SUN_SHADOWED_FAMILY)
+// Lobe source without Skylighting: the pass shadow.
+#if defined(FO4_SUN_SHADOWED_FAMILY)
 #	define FO4_UNLOADED_SOFT_SHADOW_BEGIN(softShadow, viewPosition)
 #	define FO4_UNLOADED_SOFT_SHADOW_NATIVE(softShadow, shadow) softShadow = (shadow)
 #else
@@ -18,7 +13,7 @@
 #	define FO4_UNLOADED_SOFT_SHADOW_NATIVE(softShadow, shadow)
 #endif
 
-// Soft, rim and back lobes take probe visibility (SHADOW_VIS), else the VSM.
+// Soft, rim and back lobes take probe visibility (SHADOW_VIS).
 #if defined(SKYLIGHTING_SHADOW_VIS)
 #	define FO4_SOFT_SUN_SHADOW_ACTIVE
 // FO4: disabled or non-opted pixels fall back to the unloaded source.
@@ -32,12 +27,6 @@
 // Probes are coarse and lagged, so the map shadow caps them to keep shaded foliage unlit.
 #	define FO4_SOFT_SHADOW_MAP_CAP(softShadow, mapShadow) \
 		[branch] if (Skylighting::SoftSunVisibilityApplies()) softShadow = min(softShadow, mapShadow)
-#elif defined(FO4_UNLOADED_SOFT_SHADOW)
-#	define FO4_SOFT_SUN_SHADOW_ACTIVE
-#	define FO4_SOFT_SHADOW_BEGIN(softShadow, viewPosition, normalView, albedoSample, matSample) \
-		float softShadow;                                                                        \
-		FO4_UNLOADED_SOFT_SHADOW_BEGIN(softShadow, viewPosition)
-#	define FO4_SOFT_SHADOW_NATIVE(softShadow, shadow) FO4_UNLOADED_SOFT_SHADOW_NATIVE(softShadow, shadow)
 #endif
 #ifndef FO4_SOFT_SHADOW_NATIVE
 #	define FO4_SOFT_SHADOW_NATIVE(softShadow, shadow)

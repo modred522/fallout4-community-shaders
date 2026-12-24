@@ -7,7 +7,6 @@
 #include "Render/SharedDataLayout.h"
 #include "Render/SubstrateSlots.h"
 
-#include <DearModdingUI/Client.h>
 #include <DirectXTex.h>
 #include <d3d11.h>
 

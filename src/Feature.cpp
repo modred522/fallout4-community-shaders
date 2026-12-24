@@ -356,7 +356,7 @@ namespace cs
 			if (!pending)
 				return;
 			std::string error;
-			if (!CommitLiveSettings(*feature, pending->values, settings::Scope::kAll, pending->persist, "DearModdingUI::CommitEdits", error)) {
+			if (!CommitLiveSettings(*feature, pending->values, settings::Scope::kAll, pending->persist, "NativeUI::CommitEdits", error)) {
 				L->warn("{} settings commit failed: {}", feature->GetName(), error);
 				live->Resync();
 			}
@@ -561,13 +561,12 @@ namespace cs
 				feature->_enabled.store((*featureTable)["enabled"].value_or(feature->DefaultEnabled()), std::memory_order_release);
 
 				const auto* deactivation = compat::Find(*feature);
-				const bool delegatedExternal = key == "Upscaling" || key == "FrameGeneration";
 				const bool explicitLoad = featureTable->get("load") != nullptr;
-				const bool wantsLoad = delegatedExternal ? false : (feature->IsCoreInfrastructure() ? (!explicitLoad || feature_config::ParseActivation(*featureTable)) : feature_config::ParseActivation(*featureTable));
+				const bool wantsLoad = feature->IsCoreInfrastructure() ? (!explicitLoad || feature_config::ParseActivation(*featureTable)) : feature_config::ParseActivation(*featureTable);
 				const bool desiredActive = wantsLoad && !deactivation;
 				feature->SetState({ .desiredActive = desiredActive,
 					.runtimeState = desiredActive ? FeatureRuntimeState::kPending : FeatureRuntimeState::kInactive,
-					.detail = delegatedExternal ? std::string("Delegated to external Upscaling Custom mod.") : (deactivation ? std::string(deactivation->rule.reason) : std::string{}) });
+					.detail = deactivation ? std::string(deactivation->rule.reason) : std::string{} });
 			} catch (const std::exception& e) {
 				failConfiguration(feature, e.what());
 			} catch (...) {

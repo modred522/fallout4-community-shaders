@@ -1354,7 +1354,8 @@ namespace cs::ui::native_i18n
 			PairEntry{ "TerrainBlending", "地形无缝过渡混合", "Terrain Blending" },
 			PairEntry{ "LODBlending", "远景 LOD 亮度色彩融合", "LOD Blending" },
 			PairEntry{ "GrassCollision", "草丛动态物理碰撞", "Grass Collision" },
-			PairEntry{ "VolumetricShadows", "体积光云影增强", "Volumetric Shadows" },
+			PairEntry{ "Upscaling", "超分辨率与抗锯齿 (DLSS / FSR)", "Upscaling & Anti-Aliasing" },
+			PairEntry{ "FrameGeneration", "帧生成 (DLSS-G / FSR FG)", "Frame Generation" },
 		};
 
 		constexpr std::array kMisc{

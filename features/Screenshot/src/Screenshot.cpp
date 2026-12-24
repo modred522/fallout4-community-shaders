@@ -1,10 +1,8 @@
 #include "Screenshot.h"
 
-#include <DearModdingUI/Client.h>
-
 #include "HDRDisplay.h"
-#include "Host/HostClient.h"
 #include "Log.h"
+#include "Menu/Menu.h"
 #include "Menu/Section.h"
 #include "Menu/SettingsEdit.h"
 #include "RE/M/Main.h"
@@ -15,7 +13,9 @@
 #include "Render/RenderHooks.h"
 #include "Render/ScreenshotSites.h"
 #include "ScreenshotFile.h"
+#include "UI/NativeWidgetsBridge.h"
 #include "Utils/PathUtf8.h"
+#include <shellapi.h>
 
 #include <array>
 #include <cstring>
@@ -330,12 +330,10 @@ namespace cs::features
 		for (const auto& completion : done) {
 			if (completion.error.empty()) {
 				L->info("Saved screenshot to {}", util::PathToUtf8(completion.path));
-				host::HostClient::Get().PostNotification(DMUI_STATUS_SEVERITY_SUCCESS,
-					util::PathToUtf8(completion.path.filename()), 3000, "Screenshot saved");
+				Menu::ShowToast(util::PathToUtf8(completion.path.filename()), 3.0, ui::ToastSeverity::kSuccess, "Screenshot saved");
 			} else {
 				L->error("Screenshot failed: {}", completion.error);
-				host::HostClient::Get().PostNotification(DMUI_STATUS_SEVERITY_ERROR,
-					completion.error + "; see the log.", 5000, "Screenshot failed");
+				Menu::ShowToast(completion.error + "; see the log.", 5.0, ui::ToastSeverity::kError, "Screenshot failed");
 			}
 			_observers.Notify(completion);
 		}
@@ -347,8 +345,8 @@ namespace cs::features
 		const auto field = edit.Bind(_live);
 
 		if (const ui::Section section{ "screenshot-capture", "Capture" }; section) {
-			dmui::ui::TextWrapped("Print Screen captures with this feature; saving runs in the background.");
-			if (dmui::ui::Button("Take Screenshot Now"))
+			ui::native::DrawNote("Print Screen captures with this feature; saving runs in the background.");
+			if (ui::native::DrawActionButton("##ss_capture_now", "Take Screenshot Now"))
 				static_cast<void>(RequestCapture());
 			field(&Settings::captureWithoutInterface);
 			field(&Settings::disableVanillaScreenshot);
@@ -358,34 +356,30 @@ namespace cs::features
 			field(&Settings::applyCropToScreenshot);
 			using screenshot_settings::CropAspect;
 			const std::array aspects{
-				dmui::ChoiceOption<CropAspect>{ CropAspect::kFullFrame, "Full frame", "full-frame", true },
-				dmui::ChoiceOption<CropAspect>{ CropAspect::k16x9, "16:9", "16-9", true },
-				dmui::ChoiceOption<CropAspect>{ CropAspect::k21x9, "21:9", "21-9", true },
-				dmui::ChoiceOption<CropAspect>{ CropAspect::k32x9, "32:9", "32-9", true },
-				dmui::ChoiceOption<CropAspect>{ CropAspect::k4x3, "4:3", "4-3", true },
-				dmui::ChoiceOption<CropAspect>{ CropAspect::k1x1, "1:1", "1-1", true }
+				ui::ChoiceOption<CropAspect>{ CropAspect::kFullFrame, "Full frame", "full-frame", true },
+				ui::ChoiceOption<CropAspect>{ CropAspect::k16x9, "16:9", "16-9", true },
+				ui::ChoiceOption<CropAspect>{ CropAspect::k21x9, "21:9", "21-9", true },
+				ui::ChoiceOption<CropAspect>{ CropAspect::k32x9, "32:9", "32-9", true },
+				ui::ChoiceOption<CropAspect>{ CropAspect::k4x3, "4:3", "4-3", true },
+				ui::ChoiceOption<CropAspect>{ CropAspect::k1x1, "1:1", "1-1", true }
 			};
 			field.Choice(&Settings::cropAspect, aspects);
 		}
 
 		if (const ui::Section section{ "screenshot-output", "Output" }; section) {
 			field(&Settings::screenshotPath);
-			if (dmui::ui::Button("Open Folder")) {
+			if (ui::native::DrawActionButton("##ss_open_folder", "Open Folder")) {
 				const auto folder = screenshot_file::ResolveFolder(_live.Draft().screenshotPath);
 				std::error_code ec;
 				std::filesystem::create_directories(folder, ec);
-				const auto utf8 = util::PathToUtf8(folder);
-				auto& client = host::HostClient::Get().Client();
-				std::uint32_t nativeError{};
-				if (!client.OpenExternal({ .targetKind = DMUI_EXTERNAL_TARGET_DIRECTORY, .target = utf8.c_str() }, &nativeError))
-					L->warn("Failed to open '{}' (native error {})", utf8, nativeError);
+				::ShellExecuteW(nullptr, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 			}
 			field(&Settings::copyToClipboard);
 			if (HDRDisplay::GetSingleton()->IsHdrActive()) {
-				field(&Settings::hdrPngBitDepth, { .format = "%d-bit", .flags = dmui::ui::SliderFlags::kAlwaysClamp });
+				field(&Settings::hdrPngBitDepth, { .format = "%d-bit", .flags = ui::SliderFlags::kAlwaysClamp });
 				field(&Settings::fixDiscordHdr);
 			} else {
-				dmui::ui::TextDisabled("HDR PNG options appear while HDR output is on.");
+				ui::native::DrawNote("HDR PNG options appear while HDR output is on.");
 			}
 		}
 	}

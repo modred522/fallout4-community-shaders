@@ -19,7 +19,6 @@
 #include "Telemetry/Telemetry.h"
 #include "Utils/CSUtil.h"
 
-#include <DearModdingUI/Client.h>
 #include <DirectXTex.h>
 #include <algorithm>
 #include <array>
@@ -903,19 +902,13 @@ namespace cs::features
 	{
 		settings::SettingsEdit edit{ *this };
 		const auto field = edit.Bind(_live);
-		const bool isNative = ui::native::IsDrawing();
 		const bool dis = !IsSwitchedOn();
 
 		if (const ui::Section section{ "ssr-quality", "Quality & Scope" }; section) {
-			std::optional<dmui::DisabledScope> dmuiDis;
-			std::optional<ui::native::DisabledScope> natDis;
-			if (isNative)
-				natDis.emplace(dis);
-			else
-				dmuiDis.emplace(dis);
+			const ui::native::DisabledScope guard(dis);
 			static const std::array resolutions{
-				dmui::ChoiceOption<std::uint32_t>{ 0u, "Half (Bilateral Upsample)", "half" },
-				dmui::ChoiceOption<std::uint32_t>{ 1u, "Full", "full" }
+				ui::ChoiceOption<std::uint32_t>{ 0u, "Half (Bilateral Upsample)", "half" },
+				ui::ChoiceOption<std::uint32_t>{ 1u, "Full", "full" }
 			};
 			field.Choice(&Settings::Resolution, resolutions,
 				{ .label = "Trace resolution", .help = "Half resolution with depth-bilateral upsampling is recommended at 4K." });
@@ -925,12 +918,7 @@ namespace cs::features
 		}
 
 		if (const ui::Section section{ "ssr-raymarch", "Raymarch & Material" }; section) {
-			std::optional<dmui::DisabledScope> dmuiDis;
-			std::optional<ui::native::DisabledScope> natDis;
-			if (isNative)
-				natDis.emplace(dis);
-			else
-				dmuiDis.emplace(dis);
+			const ui::native::DisabledScope guard(dis);
 			field(&Settings::MaxRoughness, { .label = "Max roughness", .format = "%.2f" });
 			field(&Settings::RoughnessBias, { .label = "GGX tail bias", .format = "%.2f" });
 			field(&Settings::ThicknessBase, { .label = "Base thickness (m)", .format = "%.2f m" });
@@ -940,12 +928,7 @@ namespace cs::features
 		}
 
 		if (const ui::Section section{ "ssr-denoise", "Denoising" }; section) {
-			std::optional<dmui::DisabledScope> dmuiDis;
-			std::optional<ui::native::DisabledScope> natDis;
-			if (isNative)
-				natDis.emplace(dis);
-			else
-				dmuiDis.emplace(dis);
+			const ui::native::DisabledScope guard(dis);
 			field(&Settings::TemporalStability, { .label = "Temporal stability", .format = "%.2f" });
 			field(&Settings::SpatialDenoise, { .label = "Roughness-adaptive A-Trous denoise" });
 		}

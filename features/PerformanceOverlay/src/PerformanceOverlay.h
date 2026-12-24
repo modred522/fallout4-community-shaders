@@ -4,8 +4,6 @@
 #include "Feature.h"
 #include "PerformanceOverlaySettings.h"
 #include "Utils/GraphSampleGate.h"
-#include <DearModdingUI/API.h>
-#include <DearModdingUI/UI.h>
 #include <Features/PerformanceOverlay/CircularBuffer.h>
 #include <Profiler.h>
 #include <deque>
@@ -29,17 +27,16 @@ namespace cs::features
 		void OnDataLoaded() override;
 		void OnRuntimeQuarantined(std::string_view, std::string_view) noexcept override;
 		void DrawSettings() override;
-		void DrawOverlay() override;
+		void DrawOverlay() override {}
 		bool IsOverlayActive() const override { return settings.ShowInOverlay || _comparison.Testing() || _comparison.RestorePending(); }
 		void RestoreDefaultSettings() override;
 		bool ProducesTelemetry() const override { return true; }
 		void CollectTelemetry(cs::telemetry::Sink&) const override;
-		void TickHostFrame(std::uint64_t a_vramUsedBytes, std::uint64_t a_vramBudgetBytes);
+		void TickFrame();
 		// An empty variant runs the custom-shaders cost comparison.
 		std::expected<void, std::string> StartComparison(const performance_overlay::ABComparison::Variant&, const performance_overlay::ABComparison::RunOptions&);
 		std::expected<void, std::string> StopComparison();
 		const performance_overlay::ABComparison& Comparison() const noexcept { return _comparison; }
-		DMUI_ManagedOverlayOptions ManagedOverlayOptions() const noexcept;
 		const std::string& SuggestedToggleHotkey() const noexcept { return settings.toggleHotkey; }
 		using Settings = performance_overlay::Settings;
 		settings::LiveSettingsAccess* GetLiveSettings() override { return &_live; }
@@ -53,10 +50,6 @@ namespace cs::features
 		const Settings& settings = _live.Get();
 
 	private:
-		void DrawGroupFilter(cs::settings::SettingsEdit&, Settings& a_draft);
-		void DrawDrawCalls(const std::vector<DrawCallRow>&);
-		void DrawGraph(const char*, const char*, const CircularBuffer<float>&, dmui::ui::Vec4 DMUI_ThemeColors::*);
-		static float OverlayContentWidth() noexcept;
 		void UpdateGraphValues();
 		void AccumulateFrameGeneration(double a_decay);
 		void ResetFrameStats();

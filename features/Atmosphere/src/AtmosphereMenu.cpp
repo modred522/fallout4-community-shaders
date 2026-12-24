@@ -12,8 +12,6 @@
 #include "UI/NativeWidgetsBridge.h"
 #include "World/EditorIDs.h"
 
-#include <DearModdingUI/Client.h>
-
 #include <cmath>
 #include <format>
 #include <string>
@@ -33,8 +31,8 @@ namespace cs::features
 		settings::SettingsEdit edit{ *this };
 		const auto field = edit.Bind(_live);
 		constexpr ui::Collapsible closed{};
-		if (_failed && !ui::native::IsDrawing())
-			dmui::ui::TextDisabled("%s", i18n::Tr("Shaders or resources failed; the stock sky is in use.", "着色器或资源加载失败，已回退至原版天空。"));
+		if (_failed)
+			ui::native::DrawNote(i18n::Tr("Shaders or resources failed; the stock sky is in use.", "着色器或资源加载失败，已回退至原版天空。"));
 		if (const ui::Section section{ "atmosphere-clouds", i18n::Tr("Sky & Volumetric Clouds", "天空与体积云") }; section) {
 			field(&Settings::skyBrightness, { .label = i18n::Tr("Sky brightness", "天空亮度"), .format = "%.2f" });
 			field(&Settings::volumetricClouds, { .label = i18n::Tr("Volumetric clouds", "开启 3D 体积云") });
@@ -42,35 +40,19 @@ namespace cs::features
 			field(&Settings::cloudDistance, { .label = i18n::Tr("Cloud view distance (km)", "云层可视距离 (km)"), .format = "%.0f" });
 			field(&Settings::cloudLightning, { .label = i18n::Tr("3D thunderstorm lightning", "开启雷暴云内闪电") });
 			field(&Settings::cloudLightningBolts, { .label = i18n::Tr("3D branching lightning bolts", "开启 3D 物理分叉闪电") });
-			if (devMode && !ui::native::IsDrawing()) {
+			if (devMode) {
 				if (_fixedSun.valid) {
 					const auto name = cs::engine::GetEditorID(_fixedSun.reference);
 					const float noon = std::asin(std::clamp(_fixedSun.noonZ, -1.0f, 1.0f)) * 180.0f / 3.14159265f;
-					dmui::ui::TextDisabled("%s", std::format("Sun above the atmosphere {:.3f} ({}, noon sun {:.1f} deg)", _fixedSun.illuminance,
-													 name.empty() ? std::string_view{ "clear-sky reference" } : name, noon)
-													 .c_str());
+					ui::native::DrawNote(std::format("Sun above the atmosphere {:.3f} ({}, noon sun {:.1f} deg)", _fixedSun.illuminance,
+						name.empty() ? std::string_view{ "clear-sky reference" } : name, noon));
 				}
-				dmui::ui::TextDisabled("%s", _inputs.groundSunFromModel ? std::format("Ground sun: {:.3f} {:.3f} {:.3f} | Moon: {:.5f} {:.5f} {:.5f}", _groundSunLight[0], _groundSunLight[1], _groundSunLight[2], _groundMoonLight[0], _groundMoonLight[1], _groundMoonLight[2]).c_str() :
-																		  "Ground sun/moon: needs Sky Sync and volumetric clouds.");
-				dmui::ui::TextDisabled("%s", std::format("Weather template {} (from {}), coverage {:.2f}, type {:.2f}, base {:.2f} km", _inputs.cloudTemplate, _inputs.cloudLastTemplate, _inputs.cloudCoverage, _inputs.cloudType, _inputs.cloudBase).c_str());
+				ui::native::DrawNote(_inputs.groundSunFromModel ?
+										 std::format("Ground sun: {:.3f} {:.3f} {:.3f} | Moon: {:.5f} {:.5f} {:.5f}", _groundSunLight[0], _groundSunLight[1], _groundSunLight[2], _groundMoonLight[0], _groundMoonLight[1], _groundMoonLight[2]) :
+										 std::string("Ground sun/moon: needs Sky Sync and volumetric clouds."));
+				ui::native::DrawNote(std::format("Weather template {} (from {}), coverage {:.2f}, type {:.2f}, base {:.2f} km", _inputs.cloudTemplate, _inputs.cloudLastTemplate, _inputs.cloudCoverage, _inputs.cloudType, _inputs.cloudBase));
 			}
 		}
-		const bool isNative = ui::native::IsDrawing();
-		auto scopedDis = [isNative](bool a_dis) {
-			struct Guard
-			{
-				std::optional<dmui::DisabledScope> dmuiGuard;
-				std::optional<ui::native::DisabledScope> natGuard;
-				Guard(bool a_nat, bool a_d)
-				{
-					if (a_nat)
-						natGuard.emplace(a_d);
-					else
-						dmuiGuard.emplace(a_d);
-				}
-			};
-			return Guard(isNative, a_dis);
-		};
 		if (const ui::Section section{ "atmosphere-fog", i18n::Tr("Outdoor Fog & Volumetric Light", "室外雾效与体积光") }; section) {
 			field(&Settings::fog, { .label = i18n::Tr("Physical height fog", "开启物理高度雾") });
 			field(&Settings::fogDensity, { .label = i18n::Tr("Outdoor fog density", "室外雾效浓度"), .format = "%.2f" });
@@ -82,17 +64,17 @@ namespace cs::features
 			field(&Settings::syncExteriorWeatherIndoors, { .label = i18n::Tr("Sync exterior weather indoors", "室内同步室外天气与时间") });
 			field(&Settings::volumetricInteriors, { .label = i18n::Tr("Volumetric interior fog", "开启室内体积雾") });
 			{
-				const auto gInt = scopedDis(!_live.Draft().volumetricInteriors);
+				const ui::native::DisabledScope gInt(!_live.Draft().volumetricInteriors);
 				field(&Settings::interiorVolumetricOverhaul, { .label = i18n::Tr("Cinematic interior volumetrics", "开启室内电影级体积光照") });
 			}
 		}
 		if (const ui::Section section{ "atmosphere-celestial", i18n::Tr("Sun, Moon & Stars (Advanced)", "日月与星空参数 (高级)"), closed }; section) {
 			field(&Settings::sunDiameter, { .format = "%.2f deg" });
-			field(&Settings::sunDiscBrightness, { .format = "%.0f", .flags = dmui::ui::SliderFlags::kLogarithmic });
+			field(&Settings::sunDiscBrightness, { .format = "%.0f", .flags = ui::SliderFlags::kLogarithmic });
 			field(&Settings::moonBrightness, { .format = "%.2f" });
-			if (devMode && !ui::native::IsDrawing() && _fixedSun.valid && _fixedSun.moonTop > 0.0f)
-				dmui::ui::TextDisabled("%s", std::format("Full moon from the clear night {:.5f}: {:.1f} EV over the real full moon", _fixedSun.moonTop, _fixedSun.moonEv).c_str());
-			field(&Settings::moonDiscBrightness, { .format = "%.1f", .flags = dmui::ui::SliderFlags::kLogarithmic });
+			if (devMode && _fixedSun.valid && _fixedSun.moonTop > 0.0f)
+				ui::native::DrawNote(std::format("Full moon from the clear night {:.5f}: {:.1f} EV over the real full moon", _fixedSun.moonTop, _fixedSun.moonEv));
+			field(&Settings::moonDiscBrightness, { .format = "%.1f", .flags = ui::SliderFlags::kLogarithmic });
 			field(&Settings::starBrightness, { .format = "%.2f" });
 			field(&Settings::nightAirglow, { .format = "%.4f" });
 			field(&Settings::nightCloudSkyglow, { .format = "%.4f" });
@@ -141,10 +123,10 @@ namespace cs::features
 			field(&Settings::skyViewSteps);
 		}
 		if (const ui::Section section{ "atmosphere-interior-advanced", i18n::Tr("Interior Volumetrics Tuning (Advanced)", "室内体积光与微尘微调 (高级)"), closed }; section) {
-			const auto gIntFog = scopedDis(!_live.Draft().volumetricInteriors);
+			const ui::native::DisabledScope gIntFog(!_live.Draft().volumetricInteriors);
 			field(&Settings::interiorFogDensity, { .format = "%.2f" });
 			{
-				const auto gIntOv = scopedDis(!_live.Draft().volumetricInteriors || !_live.Draft().interiorVolumetricOverhaul);
+				const ui::native::DisabledScope gIntOv(!_live.Draft().volumetricInteriors || !_live.Draft().interiorVolumetricOverhaul);
 				field(&Settings::interiorVolumetricRange, { .format = "%.0f m" });
 				field(&Settings::interiorDustNoise, { .format = "%.2f" });
 				field(&Settings::interiorDustSize, { .format = "%.1f m" });
@@ -166,11 +148,7 @@ namespace cs::features
 			field(&Settings::volumetricAdaptive);
 			field(&Settings::volumetricBudget, { .format = "%.2f ms" });
 			if (devMode) {
-				const auto msg = std::format("Froxels {}x{}x{} ({}-pixel tiles), {:.2f} ms", _froxelDims[0], _froxelDims[1], _froxelDims[2], _froxelTile, _froxelMs);
-				if (ui::native::IsDrawing())
-					ui::native::DrawNote(msg);
-				else
-					dmui::ui::TextDisabled("%s", msg.c_str());
+				ui::native::DrawNote(std::format("Froxels {}x{}x{} ({}-pixel tiles), {:.2f} ms", _froxelDims[0], _froxelDims[1], _froxelDims[2], _froxelTile, _froxelMs));
 			}
 		}
 		if (devMode) {
@@ -182,17 +160,9 @@ namespace cs::features
 					if (!result.valid || !result.name.starts_with("Atmosphere::"))
 						continue;
 					total += result.gpuTimeMs;
-					const auto line = std::format("{}: {:.3f} ms", result.name.substr(12), result.gpuTimeMs);
-					if (ui::native::IsDrawing())
-						ui::native::DrawNote(line);
-					else
-						dmui::ui::TextDisabled("%s", line.c_str());
+					ui::native::DrawNote(std::format("{}: {:.3f} ms", result.name.substr(12), result.gpuTimeMs));
 				}
-				const auto sum = std::format("Total: {:.3f} ms (medium LUTs rebuilt {} times)", total, _mediumTask.runs);
-				if (ui::native::IsDrawing())
-					ui::native::DrawNote(sum);
-				else
-					dmui::ui::TextDisabled("%s", sum.c_str());
+				ui::native::DrawNote(std::format("Total: {:.3f} ms (medium LUTs rebuilt {} times)", total, _mediumTask.runs));
 			}
 		}
 	}

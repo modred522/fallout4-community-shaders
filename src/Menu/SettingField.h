@@ -1,10 +1,8 @@
 #pragma once
 
-#include "Host/HostClient.h"
 #include "UI/NativeWidgetsBridge.h"
 
-#include <DearModdingUI/Client.h>
-
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <span>
@@ -14,6 +12,35 @@
 
 namespace cs::ui
 {
+	enum class SliderFlags : std::uint32_t
+	{
+		kNone = 0u,
+		kAlwaysClamp = 1u << 0,
+		kLogarithmic = 1u << 1,
+	};
+
+	[[nodiscard]] constexpr SliderFlags operator|(SliderFlags a_lhs, SliderFlags a_rhs) noexcept
+	{
+		return static_cast<SliderFlags>(static_cast<std::uint32_t>(a_lhs) | static_cast<std::uint32_t>(a_rhs));
+	}
+
+	template <class T>
+	struct ChoiceOption
+	{
+		T value{};
+		std::string label;
+		std::string key;
+		bool enabled = true;
+	};
+
+	enum class ToastSeverity : std::uint8_t
+	{
+		kInfo,
+		kSuccess,
+		kWarning,
+		kError,
+	};
+
 	struct EditResult
 	{
 		bool changed = false;
@@ -26,18 +53,18 @@ namespace cs::ui
 	{
 		// The schema description when empty.
 		std::string_view label;
-		// Host field description; the schema help when empty, or for a renamed field its description.
+		// Tooltip / field description; the schema help when empty, or for a renamed field its description.
 		std::string_view help;
 		// Slider display format; null keeps the type's default.
 		const char* format = nullptr;
-		dmui::ui::SliderFlags flags = dmui::ui::SliderFlags::kNone;
+		SliderFlags flags = SliderFlags::kNone;
 		// Sliders show the stored value times this, for units like percent.
 		float scale = 1.0f;
 	};
 
 	using FieldOptions = FieldPresentation;
 
-	// Identity and presentation of one host field row.
+	// Identity and presentation of one field row.
 	struct FieldSpec
 	{
 		// Unique on the page; also the widget id behind the hidden label.
@@ -54,7 +81,6 @@ namespace cs::ui
 	class FieldPage
 	{
 	public:
-		// a_restart lists the settings (RestartPending) that need a restart; a_notes, if any, outlives the page.
 		explicit FieldPage(std::span<const std::string_view> a_restart, const FieldNotes* a_notes = nullptr) noexcept :
 			_restart(a_restart), _notes(a_notes), _previous(Slot())
 		{
@@ -104,37 +130,16 @@ namespace cs::ui
 			bool resetPressed = false;
 		};
 
-		// a_reset: no Reset when empty, else whether it is enabled.
 		template <class Draw>
-		FieldOutcome DrawFieldRow(const FieldSpec& a_spec, std::optional<bool> a_reset, Draw&& a_draw)
+		FieldOutcome DrawFieldRow(const FieldSpec& a_spec, std::optional<bool>, Draw&& a_draw)
 		{
-			if (native::IsDrawing()) {
-				// Fallback path for custom field rows in native mode (standard settings route via EditSetting/EditChoice).
-				const std::string hidden = "##" + std::string(a_spec.id);
-				return FieldOutcome{ a_draw(hidden.c_str()), false };
-			}
-			const std::string id(a_spec.id);
-			const std::string label(a_spec.look.label);
-			const std::string help(a_spec.look.help);
-			dmui::FieldScope field{ host::HostClient::Get().Client(), id.c_str(), label.c_str(),
-				help.empty() ? nullptr : help.c_str() };
-			if (field.Result() != DMUI_RESULT_OK || !field.Visible())
+			if (!native::IsDrawing())
 				return {};
-
-			const std::string hidden = "##" + id;
-			FieldOutcome outcome{ a_draw(hidden.c_str()) };
-			const auto* page = FieldPage::Current();
-			if (page && page->NeedsRestart(a_spec.restart.empty() ? a_spec.look.label : a_spec.restart))
-				static_cast<void>(field.SetFeedback(dmui::FieldFeedbackSeverity::kWarning, "Restart required"));
-			else if (const auto* note = page ? page->Note(a_spec.id) : nullptr)
-				static_cast<void>(field.SetFeedback(dmui::FieldFeedbackSeverity::kInfo, note->c_str()));
-			const auto pressed = field.End(a_reset.has_value(), a_reset.value_or(false));
-			outcome.resetPressed = pressed.value_or(false);
-			return outcome;
+			const std::string hidden = "##" + std::string(a_spec.id);
+			return FieldOutcome{ a_draw(hidden.c_str()), false };
 		}
 	}
 
-	// Field row; Reset enabled while a_modified, a_reset restores the default.
 	template <class Draw, class Reset>
 	EditResult DrawField(const FieldSpec& a_spec, bool a_modified, Draw&& a_draw, Reset&& a_reset)
 	{
@@ -146,7 +151,6 @@ namespace cs::ui
 		return outcome.edit;
 	}
 
-	// A labeled field row for an action control, without a Reset.
 	template <class Draw>
 	EditResult DrawActionField(const FieldSpec& a_spec, Draw&& a_draw)
 	{

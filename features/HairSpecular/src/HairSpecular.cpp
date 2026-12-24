@@ -3,7 +3,6 @@
 
 #include <d3d11.h>
 
-#include <DearModdingUI/Client.h>
 #include <DirectXTex.h>
 
 #include <exception>

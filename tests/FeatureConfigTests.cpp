@@ -81,7 +81,6 @@ namespace
 			std::pair{ "PhysicalShadows", MakeSchemaView(physical_shadows::kSchema) },
 			std::pair{ "TerrainShadows", SchemaView{} },
 			std::pair{ "SkySync", MakeSchemaView(sky_sync::kSchema) },
-			std::pair{ "VolumetricShadows", SchemaView{} },
 			std::pair{ "Atmosphere", MakeSchemaView(atmosphere::kSchema) },
 			std::pair{ "LODBlending", MakeSchemaView(lod_blending::kSchema) },
 			std::pair{ "TerrainVariation", MakeSchemaView(terrain_variation::kSchema) },
@@ -1197,22 +1196,22 @@ size = nan
 			}
 		}
 
-		// 7. core::Menu language, developer_mode, ui_backend & toggle_key defaults and TOML round-trip.
+		// 7. core::Menu language, developer_mode, toggle_key & drawer_side defaults and TOML round-trip.
 		{
 			cs::settings::core::Menu defaults{};
 			CHECK(defaults.language == "auto");
 			CHECK(defaults.developerMode == false);
-			CHECK(defaults.uiBackend == "native");
 			CHECK(defaults.toggleKey == "Shift+F2");
-			cs::settings::core::Menu edited{ .debugViewFeature = "", .debugView = "", .language = "zh_CN", .developerMode = true, .uiBackend = "dmui", .toggleKey = "Shift+End" };
+			CHECK(defaults.drawerSide == "left");
+			cs::settings::core::Menu edited{ .debugViewFeature = "", .debugView = "", .language = "zh_CN", .developerMode = true, .toggleKey = "Shift+End", .drawerSide = "right" };
 			const auto tbl = cs::settings::SerializeFull(cs::settings::core::kMenu, edited);
 			toml::table root;
 			root.insert("menu", tbl);
 			const auto parsed = cs::settings::ParseCoreSection(cs::settings::core::kMenu, root, "menu");
 			CHECK(parsed.language == "zh_CN");
 			CHECK(parsed.developerMode == true);
-			CHECK(parsed.uiBackend == "dmui");
 			CHECK(parsed.toggleKey == "Shift+End");
+			CHECK(parsed.drawerSide == "right");
 		}
 
 		// 8. PostProcessing weather + user slider composition (default identity & live editability outdoors).

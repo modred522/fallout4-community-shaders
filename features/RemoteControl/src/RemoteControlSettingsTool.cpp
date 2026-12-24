@@ -1,13 +1,10 @@
 #include "RemoteControlTools.h"
 
 #include "Feature.h"
-#include "Host/HostClient.h"
 #include "Menu/I18n.h"
 #include "Menu/Menu.h"
 #include "Settings/LiveSettings.h"
 #include "UI/NativeOverlay.h"
-
-#include <RE/U/UIMessageQueue.h>
 
 namespace cs::features::remote_control
 {
@@ -37,7 +34,7 @@ namespace cs::features::remote_control
 				FeatureManager::Get().SetGlobalBypass(a_args["globalBypass"].get<bool>());
 
 			bool pageOk = true;
-			const bool useNative = Menu::Get().UseNativeUI() && ui::NativeOverlay::Get().IsReady();
+			const bool useNative = ui::NativeOverlay::Get().IsReady();
 			if (useNative) {
 				auto& overlay = ui::NativeOverlay::Get();
 				if (a_args.contains("page") && a_args["page"].is_string())
@@ -53,15 +50,6 @@ namespace cs::features::remote_control
 					overlay.SetPerfHudVisible(a_args["perfHud"].get<bool>());
 				if (a_args.contains("open") && a_args["open"].is_boolean())
 					overlay.SetOpen(a_args["open"].get<bool>());
-			} else {
-				if (a_args.contains("page") && a_args["page"].is_string())
-					pageOk = host::HostClient::Get().SelectPageById(a_args["page"].get<std::string>());
-				if (a_args.contains("open") && a_args["open"].is_boolean()) {
-					if (auto* q = RE::UIMessageQueue::GetSingleton()) {
-						q->AddMessage("DearModdingUI_Menu",
-							a_args["open"].get<bool>() ? RE::UI_MESSAGE_TYPE::kShow : RE::UI_MESSAGE_TYPE::kHide);
-					}
-				}
 			}
 			return {
 				{ "action", "menu" },

@@ -8,9 +8,8 @@
 #include <utility>
 #include <vector>
 
-#include <DearModdingUI/Client.h>
-
 #include "Log.h"
+#include "Menu/I18n.h"
 #include "Menu/Menu.h"
 #include "Menu/Section.h"
 #include "Menu/SettingsEdit.h"
@@ -413,7 +412,7 @@ namespace cs::features
 		const auto methodOption = [&](std::uint32_t a_method,
 									  std::string_view a_key) {
 			const auto methodAvailability = availability(a_method);
-			return dmui::ChoiceOption<std::uint32_t>{
+			return ui::ChoiceOption<std::uint32_t>{
 				a_method,
 				render::temporal::presentation::OptionLabel(
 					MethodName(a_method), methodAvailability),
@@ -427,16 +426,18 @@ namespace cs::features
 			methodOption(2, "dlss"),
 			methodOption(3, "fsr-4")
 		};
-		if (const ui::Section section{ "frame-generation-method", "Frame Generation" }; section) {
-			dmui::ui::TextDisabled("Requires windowed or borderless mode; exclusive fullscreen turns it off.");
-			field.Choice(&Settings::frameGenerationMethod, methods, { .label = "Method" });
+		if (const ui::Section section{ "frame-generation-method", i18n::Tr("Frame Generation", "帧生成") }; section) {
+			ui::native::DrawNote(i18n::Tr(
+				"Requires windowed or borderless mode; exclusive fullscreen turns it off.",
+				"需在窗口化或无边框全屏模式下启用，独占全屏会自动关闭。"));
+			field.Choice(&Settings::frameGenerationMethod, methods, { .label = i18n::Tr("Method", "帧生成算法") });
 
 			if (_live.Draft().frameGenerationMethod ==
 				static_cast<std::uint32_t>(Method::kDLSSG)) {
 				constexpr std::uint32_t kDynamicChoice = 1;
 				const auto currentGeneration =
 					_live.Draft().dlssgMode == 1 ? kDynamicChoice : _live.Draft().dlssgFixedMultiplier;
-				std::vector<dmui::ChoiceOption<std::uint32_t>>
+				std::vector<ui::ChoiceOption<std::uint32_t>>
 					generationOptions;
 				const bool capabilitiesCurrent =
 					dlssCapabilities.availability ==
@@ -510,15 +511,15 @@ namespace cs::features
 					currentGeneration == 2 &&
 					generationOptions.front().value == 2 &&
 					generationOptions.front().enabled) {
-					dmui::ui::TextDisabled("Generation: 2x");
+					ui::native::DrawNote("Generation: 2x");
 				} else {
 					// One dropdown over the mode and the fixed multiplier.
 					auto generation = currentGeneration;
 					const auto defaultGeneration =
 						defaults.dlssgMode == 1 ? kDynamicChoice : defaults.dlssgFixedMultiplier;
 					if (edit.Apply(ui::EditChoice(
-							{ "dlssg_generation", { .label = "Generation", .help = "Generated frames per real frame, or Dynamic to follow a target frame rate." } },
-							generation, defaultGeneration, std::span<const dmui::ChoiceOption<std::uint32_t>>{ generationOptions }))) {
+							{ "dlssg_generation", { .label = i18n::Tr("Generation", "帧生成倍率"), .help = "Generated frames per real frame, or Dynamic to follow a target frame rate." } },
+							generation, defaultGeneration, std::span<const ui::ChoiceOption<std::uint32_t>>{ generationOptions }))) {
 						if (generation == kDynamicChoice) {
 							field.Values().dlssgMode = 1;
 						} else {
@@ -532,56 +533,38 @@ namespace cs::features
 					const std::uint32_t currentTarget =
 						_live.Draft().dlssgDynamicTargetFps > 0.0f ? 1u : 0u;
 					static const std::array targets{
-						dmui::ChoiceOption<std::uint32_t>{
+						ui::ChoiceOption<std::uint32_t>{
 							0, "Display refresh", "display" },
-						dmui::ChoiceOption<std::uint32_t>{
+						ui::ChoiceOption<std::uint32_t>{
 							1, "Custom", "custom" }
 					};
 					auto targetKind = currentTarget;
 					const std::uint32_t defaultTarget = defaults.dlssgDynamicTargetFps > 0.0f ? 1u : 0u;
 					if (edit.Apply(ui::EditChoice(
-							{ "dlssg_dynamic_target", { .label = "Dynamic target", .help = "The frame rate Dynamic generation aims for: the display refresh rate or a custom value." } },
-							targetKind, defaultTarget, std::span<const dmui::ChoiceOption<std::uint32_t>>{ targets }))) {
+							{ "dlssg_dynamic_target", { .label = i18n::Tr("Dynamic target", "动态帧率目标"), .help = "The frame rate Dynamic generation aims for: the display refresh rate or a custom value." } },
+							targetKind, defaultTarget, std::span<const ui::ChoiceOption<std::uint32_t>>{ targets }))) {
 						field.Values().dlssgDynamicTargetFps =
 							targetKind == 0 ? 0.0f : 60.0f;
 					}
 					if (_live.Draft().dlssgDynamicTargetFps > 0.0f) {
-						float customTarget =
-							_live.Draft().dlssgDynamicTargetFps;
-						const auto input = ui::DrawActionField(
-							{ "dlssg_dynamic_target_fps", { .label = "Custom target FPS", .help = "Target frame rate in FPS; VSync overrides custom targets." } },
-							[&](const char* a_label) {
-								ui::EditResult result;
-								result.changed = dmui::ui::InputScalar(a_label, &customTarget);
-								result.completed = dmui::ui::IsItemDeactivatedAfterEdit();
-								return result;
-							});
-						if (edit.Apply(input)) {
-							if (std::isfinite(customTarget) &&
-								customTarget > 0.0f) {
-								field.Values().dlssgDynamicTargetFps =
-									customTarget;
-							} else {
-								Menu::ShowToast(
-									"Custom target must be a finite positive number.",
-									4.0,
-									DMUI_STATUS_SEVERITY_INFO,
-									std::string(GetDisplayName()));
-							}
+						float customTarget = _live.Draft().dlssgDynamicTargetFps;
+						if (edit.Apply(ui::EditSetting(
+								{ "dlssg_dynamic_target_fps", { .label = i18n::Tr("Custom target FPS", "自定义目标帧率"), .help = "Target frame rate in FPS; VSync overrides custom targets.", .format = "%.0f" } },
+								customTarget, 60.0f, cs::settings::Range<float>{ 30.0f, 360.0f }))) {
+							field.Values().dlssgDynamicTargetFps = customTarget;
 						}
 						if (dlssCapabilities.vsyncEnabled) {
-							dmui::ui::TextDisabled(
-								"VSync is enabled; DLSS ignores the custom target.");
+							ui::native::DrawNote("VSync is enabled; DLSS ignores the custom target.");
 						}
 					}
 				}
 			}
 
-			field(&Settings::frameGenerationAllowInMenus, { .label = "Allow in menus" });
-			field(&Settings::frameGenerationInterpolateUi, { .label = "Interpolate UI" });
+			field(&Settings::frameGenerationAllowInMenus, { .label = i18n::Tr("Allow in menus", "菜单内保持帧生成") });
+			field(&Settings::frameGenerationInterpolateUi, { .label = i18n::Tr("Interpolate UI", "插值渲染游戏 UI") });
 
 			if (status.pending.required) {
-				dmui::ui::TextWrapped("%s", status.pending.reason.c_str());
+				ui::native::DrawNote(status.pending.reason);
 			}
 		}
 	}
@@ -596,34 +579,27 @@ namespace cs::features
 		const auto diagnostics =
 			pipeline.GetFrameGenerationDiagnostics();
 		edit.Bind(_live)(&Settings::detailedDiagnostics, { .label = "Detailed diagnostics" });
-		dmui::ui::TextDisabled(
-			"Ready: %s | active: %s | dispatches: %llu | failures: %llu",
+		ui::native::DrawNote(std::format(
+			"Ready: {} | active: {} | dispatches: {} | failures: {}",
 			diagnostics.ready ? "yes" : "no",
 			diagnostics.active ? "yes" : "no",
-			static_cast<unsigned long long>(diagnostics.dispatches),
-			static_cast<unsigned long long>(diagnostics.failures));
+			diagnostics.dispatches,
+			diagnostics.failures));
 		if (diagnostics.generatedFrameCountAvailable) {
-			dmui::ui::TextDisabled(
-				"Provider generated frames: %llu",
-				static_cast<unsigned long long>(
-					diagnostics.generatedFrames));
+			ui::native::DrawNote(std::format("Provider generated frames: {}", diagnostics.generatedFrames));
 		}
-		dmui::ui::TextDisabled(
-			"DLSS-G: %s | current: %s | max generation: %ux | dynamic: %s | status: %u",
+		ui::native::DrawNote(std::format(
+			"DLSS-G: {} | current: {} | max generation: {}x | dynamic: {} | status: {}",
 			AvailabilityName(dlssCapabilities.availability),
 			dlssCapabilities.IsCurrent() ? "yes" : "no",
 			dlssCapabilities.maxGeneratedFrames ? dlssCapabilities.maxGeneratedFrames + 1 : 0,
 			dlssCapabilities.dynamicModeSupported ? "yes" : "no",
-			dlssCapabilities.providerStatus);
+			dlssCapabilities.providerStatus));
 		if (currentStatus.pending.required) {
-			dmui::ui::TextDisabled(
-				"Restart required: %s",
-				currentStatus.pending.reason.c_str());
+			ui::native::DrawNote(std::format("Restart required: {}", currentStatus.pending.reason));
 		}
 		if (!currentStatus.failure.empty()) {
-			dmui::ui::TextDisabled(
-				"%s",
-				currentStatus.failure.c_str());
+			ui::native::DrawNote(currentStatus.failure);
 		}
 		Upscaling::DrawDebugSnapshotRefresh(pipeline.Renderer().FrameGenerationSnapshot());
 	}

@@ -97,6 +97,7 @@ namespace cs::features
 		bool EnsureCachedCascade2Target(ID3D11Texture2D* a_engineTex) noexcept;
 		void InvalidateCascade2Cache() noexcept;
 		void OnPreDeferredLights();
+		void BindForwardConsumer(ID3D11DeviceContext* a_context) const noexcept;
 		void Produce();
 		void DrawDebugOverlay();
 		bool CompileShaders(std::string* a_error = nullptr);

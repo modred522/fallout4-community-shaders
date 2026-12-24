@@ -1,8 +1,6 @@
 #include "TerrainVariation.h"
 #include "Render/SharedDataLayout.h"
 
-#include <DearModdingUI/Client.h>
-
 #include <algorithm>
 #include <array>
 #include <cctype>

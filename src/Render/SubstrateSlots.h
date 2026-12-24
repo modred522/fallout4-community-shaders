@@ -130,8 +130,9 @@ namespace cs::render
 		{ "TerrainBlendingDraw" } };
 	// Stock DFComposite's probe cube.
 	inline constexpr SlotBlock kVanillaPbrAuthoredCubeSlot{ SlotKind::kTexture, kSlotPixel, false, 8, { "g_tIblProbeCube" } };
-	inline constexpr SlotBlock kVolumetricShadowsMapSlot{ SlotKind::kTexture, kSlotPixel, true, 18, { "SharedShadowMap" } };
-	inline constexpr SlotBlock kVolumetricShadowsLightsSlot{ SlotKind::kTexture, kSlotPixel, true, 98,
+	inline constexpr SlotBlock kSunCascadeMirrorSlot{ SlotKind::kTexture, kSlotPixel, true, 18,
+		{ "SunCascadeMirror" } };
+	inline constexpr SlotBlock kSunShadowLightsSlot{ SlotKind::kTexture, kSlotPixel, true, 98,
 		{ "DirectionalShadowLights" } };
 	inline constexpr SlotBlock kWaterCausticsSlot{ SlotKind::kTexture, kSlotPixel, true, 65, { "WaterCaustics" } };
 	inline constexpr SlotBlock kWaterWaveSlot{ SlotKind::kTexture, kSlotPixel | kSlotDomain, true, 67,
@@ -220,7 +221,7 @@ namespace cs::render
 		&kSsgiBentNormalSlot, &kSssConsumerSlot, &kSkinShadingSlot, &kSkinMicroSlot, &kSkinRegionSlot, &kScreenSpaceShadowsMaskSlot,
 		&kScreenSpaceReflectionsDeferredSlot, &kScreenSpaceReflectionsWaterSlot, &kPhysicalShadowsMaskSlot,
 		&kTerrainBlendingObjectDepthSlot, &kTerrainBlendingReplaySlot, &kVanillaPbrEnvmapTableSlot,
-		&kVanillaPbrAuthoredCubeSlot, &kVolumetricShadowsMapSlot, &kVolumetricShadowsLightsSlot,
+		&kVanillaPbrAuthoredCubeSlot, &kSunCascadeMirrorSlot, &kSunShadowLightsSlot,
 		&kWaterCausticsSlot, &kWaterWaveSlot, &kWaterSurfaceAssetsSlot, &kWaterFoamSlot, &kWaterHydroSlot, &kWaterRipplesSlot, &kWaterRiverAssetsSlot, &kWaterCausticsSamplerSlot, &kPostProcessTonemapSlot, &kPostProcessLocalExposureSlot, &kPostProcessGlareSlot, &kPostProcessSplitBaselineSlot, &kAtmosphereSkySlot, &kAtmosphereFroxelSlot, &kAtmosphereCloudSlot, &kAtmosphereShaftsSlot, &kPostProcessConstantsSlot,
 		&kGBufferViewSlot, &kIblSHSlot, &kSsgiConsumerSlot,
 		&kSkylightingProbeSlot, &kSkylightingShadowVisibilitySlot, &kSkylightingCoverageSlot, &kTerrainShadowsHeightSlot, &kVanillaPbrEnvironmentSlot,

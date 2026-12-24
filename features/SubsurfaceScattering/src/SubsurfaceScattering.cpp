@@ -1,6 +1,5 @@
 #include "SubsurfaceScattering.h"
 
-#include <DearModdingUI/Client.h>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -1112,13 +1111,8 @@ namespace cs::features
 			edit.Apply(ui::EditSetting({ key + "-distance", { .label = "Mean Free Path Distance", .help = "Distance that the mean free path color travels under the surface.", .format = "%.2f" } },
 				value[3], defaults[3], settings::Range{ 0.01f, 10.0f }));
 		};
-		if (_unsupported) {
-			constexpr const char* kUnsup = "Unavailable: this GPU lacks typed UAV loads for the main color format.";
-			if (ui::native::IsDrawing())
-				ui::native::DrawNote(kUnsup);
-			else
-				dmui::ui::Text("%s", kUnsup);
-		}
+		if (_unsupported)
+			ui::native::DrawNote("Unavailable: this GPU lacks typed UAV loads for the main color format.");
 		constexpr ui::Collapsible closed{};
 		if (const ui::Section section{ "skin-shading", "Skin Shading" }; section) {
 			field(&Settings::skinShading, { .label = "Skin Shading", .help = "Skin terms in the light passes. Off keeps native lighting; scattering below still applies." });
@@ -1170,9 +1164,9 @@ namespace cs::features
 			}
 			if (const ui::Section section{ "skin-specular", "Skin Specular", closed }; section) {
 				static const std::array models{
-					dmui::ChoiceOption<int>{ 0, "Native (Blinn-Phong)", "native" },
-					dmui::ChoiceOption<int>{ 1, "GGX Dual Lobe", "ggx" },
-					dmui::ChoiceOption<int>{ 2, "Native Dual Lobe", "native-dual" }
+					ui::ChoiceOption<int>{ 0, "Native (Blinn-Phong)", "native" },
+					ui::ChoiceOption<int>{ 1, "GGX Dual Lobe", "ggx" },
+					ui::ChoiceOption<int>{ 2, "Native Dual Lobe", "native-dual" }
 				};
 				field.Choice(&Settings::specularModel, models, { .label = "Model" });
 				if (_live.Draft().specularModel == 2) {
@@ -1193,15 +1187,15 @@ namespace cs::features
 		}
 		if (const ui::Section section{ "sss-method", "Scattering Method & Profiles", closed }; section) {
 			static const std::array modes{
-				dmui::ChoiceOption<int>{ sss::kSeparable, "Separable SSS", "separable" },
-				dmui::ChoiceOption<int>{ sss::kBurley, "Burley", "burley" }
+				ui::ChoiceOption<int>{ sss::kSeparable, "Separable SSS", "separable" },
+				ui::ChoiceOption<int>{ sss::kBurley, "Burley", "burley" }
 			};
 			field.Choice(&Settings::ssMode, modes, { .label = "Mode" });
 			if (_live.Draft().ssMode == sss::kSeparable) {
 				static const std::array scatter{
-					dmui::ChoiceOption<int>{ sss::kPreScatter, "Pre-scatter", "pre" },
-					dmui::ChoiceOption<int>{ sss::kPostScatter, "Post-scatter", "post" },
-					dmui::ChoiceOption<int>{ sss::kPreAndPostScatter, "Pre and Post", "pre-post" }
+					ui::ChoiceOption<int>{ sss::kPreScatter, "Pre-scatter", "pre" },
+					ui::ChoiceOption<int>{ sss::kPostScatter, "Post-scatter", "post" },
+					ui::ChoiceOption<int>{ sss::kPreAndPostScatter, "Pre and Post", "pre-post" }
 				};
 				field.Choice(&Settings::scatterMode, scatter, { .label = "Albedo Handling" });
 				field(&Settings::baseProfileBlurRadius, { .label = "Base Blur Radius (mm)", .format = "%.2f" });
@@ -1214,15 +1208,9 @@ namespace cs::features
 				field(&Settings::humanProfileFalloff, { .label = "Human Falloff" });
 			} else {
 				field(&Settings::burleySamples, { .label = "Burley Samples" });
-				if (ui::native::IsDrawing())
-					ui::native::DrawNote("Base Profile");
-				else
-					dmui::ui::TextDisabled("Base Profile");
+				ui::native::DrawNote("Base Profile");
 				meanFreePath(&Settings::meanFreePathBase);
-				if (ui::native::IsDrawing())
-					ui::native::DrawNote("Human Profile");
-				else
-					dmui::ui::TextDisabled("Human Profile");
+				ui::native::DrawNote("Human Profile");
 				meanFreePath(&Settings::meanFreePathHuman);
 			}
 		}

@@ -1,6 +1,6 @@
 #include "FO4/FO4ShaderData.hlsli"
-#ifdef VOLUMETRIC_SHADOWS
-#	include "FO4/VolumetricShadowsConsumer.hlsli"
+#ifdef PHYSICAL_SHADOWS
+#	include "FO4/SunCascadeShadow.hlsli"
 #endif
 #ifdef LIGHT_LIMIT_FIX
 #	include "FO4/LightLimitFixRaster.hlsli"
@@ -33,8 +33,8 @@ float4 main(float4 position : SV_Position) : SV_Target
 	value += FO4SharedData::DeltaTime + FO4SharedData::WaterNormalMipBias + asfloat(FO4SharedData::ShaderFixesFlags + FO4SharedData::EnabledGrassCollision + FO4SharedData::WaterEffectsFlags);
 	value += asfloat(FO4SharedData::GIProbeOrigin[2].x) + FO4SharedData::GIProbeSpacingAndIntensity.w + FO4SharedData::GIParams.w;
 	value += SharedData::DepthTexture.Load(int3(position.xy, 0)).x;
-#	ifdef VOLUMETRIC_SHADOWS
-	value += FO4VolumetricShadows::GetSoftShadow(position.xyz) + FO4VolumetricShadows::GetWaterSurfaceShadow(position.xyz, position.xy);
+#	ifdef PHYSICAL_SHADOWS
+	value += FO4SunCascadeShadow::GetWaterSurfaceShadow(position.xyz, position.xy);
 #	endif
 #	ifdef LIGHT_LIMIT_FIX
 	value += FO4LocalLightAttenuation(1.0, 0.5) + LightLimitFixLight.fade;

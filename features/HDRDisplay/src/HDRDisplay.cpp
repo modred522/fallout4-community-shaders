@@ -5,8 +5,6 @@
 #include <cstddef>
 #include <cstring>
 
-#include <DearModdingUI/Client.h>
-
 #include "Api/CommunityShadersAPI.h"
 #include "HDRDetection.h"
 #include "Log.h"
@@ -321,7 +319,7 @@ namespace cs::features
 	{
 		settings::SettingsEdit edit{ *this };
 		const auto field = edit.Bind(_live);
-		constexpr auto clamped = dmui::ui::SliderFlags::kAlwaysClamp;
+		constexpr auto clamped = ui::SliderFlags::kAlwaysClamp;
 
 		if (const ui::Section section{ "hdr-display-output", "Output" }; section) {
 			const char* statusText = nullptr;
@@ -331,12 +329,8 @@ namespace cs::features
 				statusText = _windowsHdrOn.load(std::memory_order_acquire)       ? "Windows HDR is on." :
 				             _displaySupportsHdr.load(std::memory_order_acquire) ? "Windows HDR is off for this display." :
 				                                                                   "This display does not report HDR.";
-			if (statusText) {
-				if (ui::native::IsDrawing())
-					ui::native::DrawNote(statusText);
-				else
-					dmui::ui::TextDisabled("%s", statusText);
-			}
+			if (statusText)
+				ui::native::DrawNote(statusText);
 			field(&Settings::enableHDR);
 			field(&Settings::paperWhite, { .format = "%d nits", .flags = clamped });
 			field(&Settings::peakNits, { .format = "%d nits", .flags = clamped });

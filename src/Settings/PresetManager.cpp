@@ -331,7 +331,7 @@ namespace cs
 			if (!settings::ApplyPreparedLiveSettings(prepared)) {
 				a_err = "live preset state was swapped, but feature files could not be saved; active preset identity was not persisted; see log";
 				Menu::ShowToast("Applied '" + a_meta.name + "' but active preset could not be saved",
-					5.0, DMUI_STATUS_SEVERITY_ERROR, a_meta.name);
+					5.0, ui::ToastSeverity::kError, a_meta.name);
 				return false;
 			}
 		} catch (const std::exception& e) {
@@ -349,7 +349,7 @@ namespace cs
 			a_err = "live preset state was swapped, but active preset identity could not be saved";
 			L->error("{}", a_err);
 			Menu::ShowToast("Applied '" + a_meta.name + "' but active preset could not be saved",
-				5.0, DMUI_STATUS_SEVERITY_ERROR, a_meta.name);
+				5.0, ui::ToastSeverity::kError, a_meta.name);
 			return false;
 		}
 
@@ -358,7 +358,7 @@ namespace cs
 		auto toast = "Applied preset '" + a_meta.name + "'";
 		if (!skipped.empty())
 			toast += std::format("; {} value{} skipped", skipped.size(), skipped.size() == 1 ? "" : "s");
-		Menu::ShowToast(std::move(toast), 2.5, skipped.empty() ? DMUI_STATUS_SEVERITY_INFO : DMUI_STATUS_SEVERITY_WARNING, a_meta.name);
+		Menu::ShowToast(std::move(toast), 2.5, skipped.empty() ? ui::ToastSeverity::kInfo : ui::ToastSeverity::kWarning, a_meta.name);
 		return true;
 	}
 

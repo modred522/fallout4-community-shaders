@@ -2,7 +2,6 @@
 #include "Render/SharedDataLayout.h"
 #include "Render/SubstrateSlots.h"
 
-#include <DearModdingUI/Client.h>
 #include <d3d11.h>
 
 #include <algorithm>
@@ -996,14 +995,9 @@ namespace cs::features
 	{
 		settings::SettingsEdit edit{ *this };
 		const auto field = edit.Bind(_live);
-		const bool isNative = ui::native::IsDrawing();
 
 		if (const ui::Section section{ "skylighting-visibility", "Visibility" }; section) {
-			constexpr const char* kVisNote = "Minimum visibility values. Diffuse darkens objects. Specular removes the sky from reflections.";
-			if (isNative)
-				ui::native::DrawNote(kVisNote);
-			else
-				dmui::ui::Text("%s", kVisNote);
+			ui::native::DrawNote("Minimum visibility values. Diffuse darkens objects. Specular removes the sky from reflections.");
 			field(&Settings::MinDiffuseVisibility, { .format = "%.2f" });
 			field(&Settings::MinSpecularVisibility, { .format = "%.2f" });
 		}
@@ -1013,17 +1007,11 @@ namespace cs::features
 		}
 		if (const ui::Section section{ "skylighting-rebuild", "Rebuild" }; section) {
 			constexpr const char* kRebuildTip = "Changes below require rebuilding, a loading screen, or moving away from the current location to apply.";
-			if (isNative) {
-				if (ui::native::DrawActionButton("##sky_rebuild", "Rebuild Skylighting", kRebuildTip))
-					QueueReset(kResetRebuild);
-			} else {
-				if (dmui::ui::Button("Rebuild Skylighting"))
-					QueueReset(kResetRebuild);
-				ui::Tooltip(kRebuildTip);
-			}
+			if (ui::native::DrawActionButton("##sky_rebuild", "Rebuild Skylighting", kRebuildTip))
+				QueueReset(kResetRebuild);
 
 			// Stored in radians; the slider edits degrees like upstream's SliderAngle.
-			field(&Settings::MaxZenith, { .format = "%.0f deg", .flags = dmui::ui::SliderFlags::kAlwaysClamp, .scale = kRadiansToDegrees });
+			field(&Settings::MaxZenith, { .format = "%.0f deg", .flags = ui::SliderFlags::kAlwaysClamp, .scale = kRadiansToDegrees });
 		}
 	}
 

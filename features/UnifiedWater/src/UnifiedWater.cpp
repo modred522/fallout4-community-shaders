@@ -17,9 +17,6 @@
 
 #include <bit>
 
-#include <DearModdingUI/Client.h>
-#include <DearModdingUI/UI.h>
-
 namespace cs::features
 {
 	namespace
@@ -453,15 +450,9 @@ namespace cs::features
 
 	void UnifiedWater::DrawSettings()
 	{
-		if (ui::native::IsDrawing()) {
-			if (ui::native::DrawActionButton("##uw_regen", "Regenerate Caches on Next Launch"))
-				_cache.ScheduleRegeneration();
-			ui::native::DrawNote("Activation changes require a restart.");
-			return;
-		}
-		if (dmui::ui::Button("Regenerate Caches on Next Launch"))
+		if (ui::native::DrawActionButton("##uw_regen", "Regenerate Caches on Next Launch"))
 			_cache.ScheduleRegeneration();
-		dmui::ui::Text("%s", "Activation changes require a restart.");
+		ui::native::DrawNote("Activation changes require a restart.");
 	}
 
 	bool UnifiedWater::IsOverlayActive() const
@@ -474,12 +465,10 @@ namespace cs::features
 	{
 		const auto progress = _cache.GetProgress();
 		if (progress.active) {
-			dmui::ui::Text("%s", "Generating Water Cache:");
-			const auto text = std::format("{}/{} ({:.1f}%)", progress.completed, progress.total,
-				progress.total ? 100.0f * progress.completed / progress.total : 0.0f);
-			dmui::ui::ProgressBar(progress.total ? static_cast<float>(progress.completed) / progress.total : 0.0f, {}, text.c_str());
+			ui::native::DrawNote(std::format("Generating Water Cache: {}/{} ({:.1f}%)", progress.completed, progress.total,
+				progress.total ? 100.0f * progress.completed / progress.total : 0.0f));
 		} else if (progress.failed) {
-			dmui::ui::Text("ERROR: Water cache generation failed for %u WorldSpaces. Check FO4CommunityShaders.log", progress.failed);
+			ui::native::DrawNote(std::format("ERROR: Water cache generation failed for {} WorldSpaces. Check FO4CommunityShaders.log", progress.failed));
 		}
 	}
 

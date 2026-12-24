@@ -24,9 +24,6 @@ namespace cs::features
 		std::string_view GetHostFeature() const override { return "Upscaling"; }
 		bool SupportsEnableToggle() const override { return false; }
 		bool ParticipatesInGlobalBypass() const noexcept override { return false; }
-		// Delegated to standalone Upscaling Custom: hide from CS menus and never activate.
-		bool IsInMenu() const override { return false; }
-		bool IsInFeatureList() const override { return false; }
 		std::string GetCategory() const override { return FeatureCategories::kDisplay; }
 		std::string GetFeatureSummary() const override
 		{

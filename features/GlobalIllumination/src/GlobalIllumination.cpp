@@ -32,7 +32,6 @@
 #include "Utils/CSUtil.h"
 #include "World/Sky.h"
 
-#include <DearModdingUI/Client.h>
 #include <RE/E/EXTERIOR_DATA.h>
 #include <RE/G/GridCellArray.h>
 #include <RE/T/TES.h>
@@ -2039,22 +2038,6 @@ namespace cs::features
 		settings::SettingsEdit edit{ *this };
 		const auto field = edit.Bind(_live);
 		constexpr ui::Collapsible closed{};
-		const bool isNative = ui::native::IsDrawing();
-		auto scopedDis = [isNative](bool a_dis) {
-			struct Guard
-			{
-				std::optional<dmui::DisabledScope> dmuiGuard;
-				std::optional<ui::native::DisabledScope> natGuard;
-				Guard(bool a_nat, bool a_d)
-				{
-					if (a_nat)
-						natGuard.emplace(a_d);
-					else
-						dmuiGuard.emplace(a_d);
-				}
-			};
-			return Guard(isNative, a_dis);
-		};
 		if (const ui::Section section{ "gi-core", i18n::Tr("Real-Time Global Illumination", "实时全局光照") }; section) {
 			field(&Settings::EnableDDGI, { .label = i18n::Tr("Enable 3-cascade DDGI bounce", "启用三级 DDGI 间接弹跳光") });
 			field(&Settings::BounceIntensity, { .label = i18n::Tr("Indirect bounce intensity", "间接弹跳光强度"), .format = "%.2f" });
@@ -2064,10 +2047,10 @@ namespace cs::features
 		if (const ui::Section section{ "gi-interior", i18n::Tr("Interior Lighting Overhaul", "室内光影大改") }; section) {
 			field(&Settings::EnableInteriorGI, { .label = i18n::Tr("Enable interior real-time GI", "启用室内实时全局光照") });
 			{
-				const auto gInt = scopedDis(!_live.Draft().EnableInteriorGI);
+				const ui::native::DisabledScope gInt(!_live.Draft().EnableInteriorGI);
 				field(&Settings::DecoupleInteriorAmbient, { .label = i18n::Tr("Decouple interior ambient floor", "解耦室内平铺环境光") });
 				{
-					const auto gDec = scopedDis(!_live.Draft().EnableInteriorGI || !_live.Draft().DecoupleInteriorAmbient);
+					const ui::native::DisabledScope gDec(!_live.Draft().EnableInteriorGI || !_live.Draft().DecoupleInteriorAmbient);
 					field(&Settings::InteriorAmbientFloor, { .label = i18n::Tr("Interior ambient floor", "室内环境底光保留比例"), .format = "%.2f" });
 				}
 			}

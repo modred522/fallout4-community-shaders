@@ -24,7 +24,6 @@
 #include "Telemetry/Telemetry.h"
 #include "Utils/CSUtil.h"
 
-#include <DearModdingUI/Client.h>
 #include <RE/B/BSShadowDirectionalLight.h>
 #include <algorithm>
 #include <array>
@@ -68,12 +67,17 @@ namespace cs::features
 
 	void PhysicalShadows::Load()
 	{
-		if (!cs::engine::RegisterFeatureShaderBindings(*this)) {
+		if (!cs::engine::RegisterFeatureShaderBindings(*this, [this](cs::engine::ShaderReplacementRegistration& a_registration) {
+				using Target = cs::engine::ShaderInjectionTarget;
+				if (a_registration.targetId == Target::kBsWater || a_registration.targetId == Target::kEffect) {
+					a_registration.bind = [this](ID3D11DeviceContext* a_context) { BindForwardConsumer(a_context); };
+				}
+			})) {
 			FailLoad("Failed to register PhysicalShadows shader bindings.");
 			return;
 		}
-		if (!cs::engine::AcquireSunShadowLights<3>()) {
-			FailLoad("PhysicalShadows requires the shared 3-cascade sun shadow light substrate.");
+		if (!cs::engine::AcquireSunShadowLights<3>() || !cs::engine::AcquireSunCascadeMirror()) {
+			FailLoad("PhysicalShadows requires the shared sun shadow light substrate.");
 			return;
 		}
 		if (!cs::engine::RegisterPreDeferredLightsImpl(
@@ -462,6 +466,18 @@ namespace cs::features
 			const std::uint32_t localBit = (IsEnabled() && IsHealthy() && _settings.LocalAndFocusShadows) ? 2u : 0u;
 			cs::render::SetPhysicalShadowsFlags(context, localBit);
 		}
+	}
+
+	void PhysicalShadows::BindForwardConsumer(ID3D11DeviceContext* a_context) const noexcept
+	{
+		if (!a_context || !IsEnabled() || !IsHealthy())
+			return;
+		auto* mirror = cs::engine::GetSunCascadeMirrorSRV();
+		auto* lights = cs::engine::GetSunShadowLightsSRV<2>();
+		if (!mirror || !lights)
+			return;
+		cs::engine::BindInjectionShaderResources(a_context, cs::render::kSunCascadeMirrorSlot, 1, &mirror);
+		cs::engine::BindInjectionShaderResources(a_context, cs::render::kSunShadowLightsSlot, 1, &lights);
 	}
 
 	void PhysicalShadows::Produce()

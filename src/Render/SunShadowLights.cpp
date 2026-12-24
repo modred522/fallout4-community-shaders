@@ -42,9 +42,21 @@ namespace cs::engine
 			winrt::com_ptr<ID3D11ShaderResourceView> srv;
 		};
 
+		// Focus-Shadow-safe 2-slice hardware copy of cascades 0..1 for forward & volumetric consumers.
+		struct CascadeMirror
+		{
+			winrt::com_ptr<ID3D11Texture2D> texture;
+			winrt::com_ptr<ID3D11ShaderResourceView> srv;
+			std::uint32_t width = 0;
+			std::uint32_t height = 0;
+			bool valid = false;
+		};
+
 		bool g_hooked = false;
+		bool g_mirrorAcquired = false;
 		SunShadowLightState g_state;
 		CascadeView g_cascadeView;
+		CascadeMirror g_cascadeMirror;
 		// Indexed by the layout's cascade count.
 		std::array<Slot, kMaxLayoutCascades + 1> g_slots;
 
@@ -117,8 +129,78 @@ namespace cs::engine
 			return true;
 		}
 
+		[[nodiscard]] bool UpdateCascadeMirror(ID3D11DeviceContext* a_context, const SunCascadeSnapshot& a_snapshot)
+		{
+			g_cascadeMirror.valid = false;
+			if (!g_mirrorAcquired || !a_context || !a_snapshot.texture || a_snapshot.count == 0u)
+				return false;
+			D3D11_TEXTURE2D_DESC source{};
+			a_snapshot.texture->GetDesc(&source);
+			if (source.Format != DXGI_FORMAT_R16_TYPELESS || source.Width == 0u || source.Height == 0u ||
+				source.MipLevels != 1u || source.SampleDesc.Count != 1u || source.ArraySize < 1u)
+				return false;
+
+			if (!g_cascadeMirror.texture || !g_cascadeMirror.srv ||
+				g_cascadeMirror.width != source.Width || g_cascadeMirror.height != source.Height) {
+				g_cascadeMirror = {};
+				auto* device = GetDevice();
+				if (!device)
+					return false;
+				D3D11_TEXTURE2D_DESC dstDesc{};
+				dstDesc.Width = source.Width;
+				dstDesc.Height = source.Height;
+				dstDesc.MipLevels = 1;
+				dstDesc.ArraySize = 2;
+				dstDesc.Format = DXGI_FORMAT_R16_TYPELESS;
+				dstDesc.SampleDesc.Count = 1;
+				dstDesc.Usage = D3D11_USAGE_DEFAULT;
+				dstDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+				const D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{
+					.Format = DXGI_FORMAT_R16_UNORM,
+					.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY,
+					.Texture2DArray = { .MostDetailedMip = 0, .MipLevels = 1, .FirstArraySlice = 0, .ArraySize = 2 }
+				};
+				winrt::com_ptr<ID3D11Texture2D> tex;
+				winrt::com_ptr<ID3D11ShaderResourceView> srv;
+				if (FAILED(device->CreateTexture2D(&dstDesc, nullptr, tex.put())) ||
+					FAILED(device->CreateShaderResourceView(tex.get(), &srvDesc, srv.put()))) {
+					L->error("failed to create 2-slice sun cascade mirror ({}x{})", source.Width, source.Height);
+					return false;
+				}
+				cs::render::annotation::SetName(tex.get(), "SunShadowLights/CascadeMirror");
+				cs::render::annotation::SetName(srv.get(), "SunShadowLights/CascadeMirror.SRV");
+				g_cascadeMirror.texture = std::move(tex);
+				g_cascadeMirror.srv = std::move(srv);
+				g_cascadeMirror.width = source.Width;
+				g_cascadeMirror.height = source.Height;
+				L->info("sun cascade mirror: {}x{}x2 R16_TYPELESS, SRV R16_UNORM", source.Width, source.Height);
+			}
+
+			// Flush DSV binding around CopySubresourceRegion so compressed depth/HiZ metadata resolves cleanly.
+			ID3D11RenderTargetView* savedRTVs[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+			ID3D11DepthStencilView* savedDSV = nullptr;
+			a_context->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, savedRTVs, &savedDSV);
+			a_context->OMSetRenderTargets(0, nullptr, nullptr);
+
+			const UINT slice1 = source.ArraySize > 1u ? 1u : 0u;
+			a_context->CopySubresourceRegion(g_cascadeMirror.texture.get(), 0u, 0u, 0u, 0u, a_snapshot.texture, 0u, nullptr);
+			a_context->CopySubresourceRegion(g_cascadeMirror.texture.get(), 1u, 0u, 0u, 0u, a_snapshot.texture, slice1, nullptr);
+
+			a_context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, savedRTVs, savedDSV);
+			for (auto* rtv : savedRTVs) {
+				if (rtv)
+					rtv->Release();
+			}
+			if (savedDSV)
+				savedDSV->Release();
+
+			g_cascadeMirror.valid = true;
+			return true;
+		}
+
 		void Retire()
 		{
+			g_cascadeMirror.valid = false;
 			if (!g_state.published)
 				return;
 			g_state.published = false;
@@ -153,8 +235,9 @@ namespace cs::engine
 		void Publish()
 		{
 			SunCascadeSnapshot snapshot;
+			auto* context = GetImmediateContext();
 			auto status = TryGetSunCascades(snapshot);
-			if (status == SunCascadeStatus::kOk && !WriteAll(GetImmediateContext(), snapshot))
+			if (status == SunCascadeStatus::kOk && !WriteAll(context, snapshot))
 				status = SunCascadeStatus::kInvalid;
 			if (status != SunCascadeStatus::kOk) {
 				// A failed frame must not leave the previous cascades visible.
@@ -163,6 +246,8 @@ namespace cs::engine
 				g_state.status = status;
 				return;
 			}
+			if (g_mirrorAcquired)
+				(void)UpdateCascadeMirror(context, snapshot);
 			g_state.status = status;
 			g_state.published = true;
 			++g_state.generation;
@@ -193,6 +278,19 @@ namespace cs::engine
 		if (!g_state.published || !g_state.snapshot.texture || !EnsureCascadeView(g_state.snapshot))
 			return nullptr;
 		return g_cascadeView.srv.get();
+	}
+
+	bool AcquireSunCascadeMirror()
+	{
+		if (!AcquireSunShadowLights<2>())
+			return false;
+		g_mirrorAcquired = true;
+		return true;
+	}
+
+	ID3D11ShaderResourceView* GetSunCascadeMirrorSRV() noexcept
+	{
+		return (g_state.published && g_cascadeMirror.valid) ? g_cascadeMirror.srv.get() : nullptr;
 	}
 
 	ID3D11ShaderResourceView* GetSunShadowLightsSRV(const SunShadowLightLayout& a_layout) noexcept

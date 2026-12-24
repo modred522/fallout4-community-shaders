@@ -17,15 +17,15 @@
 #include "Render/SharedDataLayout.h"
 #include "Render/SkyReflectionCube.h"
 #include "Render/SubstrateSlots.h"
+#include "Render/SunShadowLights.h"
 #include "SkySync.h"
 #include "Telemetry/Telemetry.h"
+#include "UI/NativeWidgetsBridge.h"
 #include "Utils/CSUtil.h"
-#include "VolumetricShadows.h"
 #include "World/Sky.h"
 #include "World/SunPlacement.h"
 #include "World/Weather/Core.h"
 
-#include <DearModdingUI/Client.h>
 #include <d3d11.h>
 
 #include <algorithm>
@@ -101,6 +101,8 @@ namespace cs::features
 			FailLoad("Sky & Atmosphere could not register its volumetric cloud shadow shader define.");
 			return;
 		}
+		if (!cs::engine::AcquireSunCascadeMirror())
+			L->warn("Sky & Atmosphere: no shared sun cascade mirror; volumetric fog runs without sun shadows.");
 		// The sky as drawn, for the kept weathers' fog color (Fog.hlsli SkyMatch).
 		_skyCubeConsumer = cs::engine::RegisterSkyReflectionCubeConsumer(*this, "Atmosphere",
 			[this] { return IsEnabled() && _needsSkyFog.load(std::memory_order_relaxed); });
@@ -211,7 +213,7 @@ namespace cs::features
 
 	bool Atmosphere::CompilePasses()
 	{
-		const cs::util::ShaderDefines froxelDefines{ { "FO4CS_SUBSTRATE", "1" }, { "VOLUMETRIC_SHADOWS", "1" } };
+		const cs::util::ShaderDefines froxelDefines{ { "FO4CS_SUBSTRATE", "1" } };
 		auto transmittance = Compile("Atmosphere/Transmittance.CS", "CS_Transmittance");
 		auto multiScattering = Compile("Atmosphere/MultiScattering.CS", "CS_MultiScattering");
 		auto skyView = Compile("Atmosphere/SkyView.CS", "CS_SkyView");
@@ -632,15 +634,12 @@ namespace cs::features
 
 	void Atmosphere::DrawDebug()
 	{
-		dmui::ui::TextDisabled("%s", std::format("Produced {}, sun z {:.3f}, moon z {:.3f} ({}), camera {:.3f} km",
-										 _produced.load(), _inputs.sunDir.z, _inputs.moonDir.z, _inputs.moonVisible ? "visible" : "hidden", _inputs.cameraAltitudeKm)
-										 .c_str());
-		dmui::ui::TextDisabled("%s", std::format("Sun illuminance {:.3f}, moon {:.4f}, visibility {:.2f}, weather haze {:.2f}",
-										 _inputs.sunIlluminance, _inputs.moonIlluminance, _inputs.visibility, _inputs.weatherHaze)
-										 .c_str());
-		dmui::ui::TextDisabled("%s", std::format("Cloud deck {:.2f}, optical depth {:.1f}; physical sky luminance {:.4f}", _inputs.deckShare, _inputs.deckOpticalDepth,
-										 _inputs.physicalLuminance)
-										 .c_str());
+		ui::native::DrawNote(std::format("Produced {}, sun z {:.3f}, moon z {:.3f} ({}), camera {:.3f} km",
+			_produced.load(), _inputs.sunDir.z, _inputs.moonDir.z, _inputs.moonVisible ? "visible" : "hidden", _inputs.cameraAltitudeKm));
+		ui::native::DrawNote(std::format("Sun illuminance {:.3f}, moon {:.4f}, visibility {:.2f}, weather haze {:.2f}",
+			_inputs.sunIlluminance, _inputs.moonIlluminance, _inputs.visibility, _inputs.weatherHaze));
+		ui::native::DrawNote(std::format("Cloud deck {:.2f}, optical depth {:.1f}; physical sky luminance {:.4f}",
+			_inputs.deckShare, _inputs.deckOpticalDepth, _inputs.physicalLuminance));
 	}
 
 	namespace

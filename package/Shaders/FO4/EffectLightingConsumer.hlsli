@@ -2,7 +2,7 @@
 #define FO4_EFFECT_LIGHTING_CONSUMER
 
 // Scene lighting replaces DLightColor only with a feature that shapes it.
-#if defined(LIGHTING) && (defined(SKYLIGHTING) || defined(TERRAIN_SHADOWS) || defined(VOLUMETRIC_SHADOWS) || defined(CLOUD_SHADOWS) || defined(IBL))
+#if defined(LIGHTING) && (defined(SKYLIGHTING) || defined(TERRAIN_SHADOWS) || defined(PHYSICAL_SHADOWS) || defined(CLOUD_SHADOWS) || defined(IBL))
 #	define FO4_EFFECT_LIGHTING
 #endif
 // FO4: soft falloff volume; TEXTURE implies TEXCOORD.
@@ -22,6 +22,9 @@
 
 #	define EFFECT
 #	include "FO4/ShadowSamplingConsumer.hlsli"
+#	if defined(FO4_EFFECT_LIGHTING) && defined(PHYSICAL_SHADOWS)
+#		include "FO4/SunCascadeShadow.hlsli"
+#	endif
 
 namespace FO4EffectLighting
 {
@@ -39,8 +42,8 @@ namespace FO4EffectLighting
 #		if defined(TERRAIN_SHADOWS)
 		enabled = enabled || SharedData::terraOccSettings.EnableTerrainShadow;
 #		endif
-#		if defined(VOLUMETRIC_SHADOWS)
-		enabled = enabled || FO4SharedData::EnabledVolumetricShadows != 0;
+#		if defined(PHYSICAL_SHADOWS)
+		enabled = enabled || ((FO4SharedData::EnabledPhysicalShadows & 1u) != 0u);
 #		endif
 		return enabled;
 	}
@@ -101,7 +104,15 @@ namespace FO4EffectLighting
 		const bool inWorld = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld);
 
 		[branch] if (inWorld && ShadowSampling::HasDirectionalShadows() && SunShadowEnabled())
+		{
+#		if defined(PHYSICAL_SHADOWS)
+			[branch] if ((FO4SharedData::EnabledPhysicalShadows & 1u) != 0u)
+				dirShadow = FO4SunCascadeShadow::GetEffectShadow3D(worldPosition.xyz, viewDirection, screenPosition.xy, Permutation::EffectRadius);
+			else dirShadow = ShadowSampling::Get3DFilteredShadow(worldPosition.xyz, viewDirection, screenPosition.xy, unusedSurfaceShadow);
+#		else
 			dirShadow = ShadowSampling::Get3DFilteredShadow(worldPosition.xyz, viewDirection, screenPosition.xy, unusedSurfaceShadow);
+#		endif
+		}
 
 		dirColor *= dirShadow;
 

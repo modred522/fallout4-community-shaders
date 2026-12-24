@@ -1,7 +1,6 @@
 #include "BuildIdentity.h"
 #include "Compat/Compat.h"
 #include "Feature.h"
-#include "Host/HostClient.h"
 #include "Log.h"
 #include "Menu/Menu.h"
 #include "Render/CameraCutWatch.h"
@@ -65,7 +64,6 @@ static void OnMessage(F4SE::MessagingInterface::Message* a_msg)
 	case F4SE::MessagingInterface::kPostPostLoad:
 		cs::FeatureManager::Get().OnPostPostLoadAll();
 		cs::render::TemporalPipeline::Get().FreezeRequest();
-		cs::host::HostClient::Get().DiscoverAndRegister();
 		break;
 	case F4SE::MessagingInterface::kGameDataReady:
 		cs::engine::LogWeatherEditorIDs();

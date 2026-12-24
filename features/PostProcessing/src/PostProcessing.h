@@ -57,7 +57,7 @@ namespace cs::features
 		settings::LiveSettingsAccess* GetLiveSettings() override { return &_live; }
 		weather::Profiles* GetWeatherProfiles() override { return &_weather; }
 
-		// Live split-screen comparison state (consumed by HostClient's split divider overlay).
+		// Live split-screen comparison state (consumed by NativeOverlay's split divider).
 		struct SplitScreenInfo
 		{
 			float position = 0.5f;

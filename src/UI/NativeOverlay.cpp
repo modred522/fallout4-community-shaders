@@ -1,5 +1,6 @@
 #include "UI/NativeOverlay.h"
 
+#include "Compat/Compat.h"
 #include "Feature.h"
 #include "Log.h"
 #include "Menu/I18n.h"
@@ -10,6 +11,7 @@
 #include "Render/ShaderCacheClear.h"
 #include "Render/ShaderCompileGate.h"
 #include "Render/ShaderVariantCompilation.h"
+#include "Settings/FeatureConfig.h"
 #include "Settings/PresetManager.h"
 #include "UI/NativeI18n.h"
 #include "UI/NativeWidgetsBridge.h"
@@ -266,8 +268,8 @@ namespace cs::ui
 		};
 
 		constexpr std::array<GraphicsGroup, 8> kGraphicsGroups{
-			GraphicsGroup{ "Color", "后期", "PostProcessing", { "HDRDisplay" } },
-			GraphicsGroup{ "Sky", "天空", "Atmosphere", { "SkySync", "VolumetricShadows" } },
+			GraphicsGroup{ "Color", "后期", "PostProcessing", { "HDRDisplay", "Upscaling", "FrameGeneration" } },
+			GraphicsGroup{ "Sky", "天空", "Atmosphere", { "SkySync" } },
 			GraphicsGroup{ "Shadows", "阴影", "PhysicalShadows", { "ScreenSpaceShadows", "TerrainShadows" } },
 			GraphicsGroup{ "Lighting", "光照", "GlobalIllumination", { "ScreenSpaceGI", "LightLimitFix", "ImageBasedLighting", "Skylighting", "DynamicCubemaps" } },
 			GraphicsGroup{ "Reflect", "反射", "ScreenSpaceReflections", {} },
@@ -353,6 +355,15 @@ namespace cs::ui
 		[[nodiscard]] cs::Feature* FindFeatureByName(std::string_view a_name) noexcept
 		{
 			for (auto* f : cs::FeatureManager::Get().GetAll()) {
+				if (f && f->GetName() == a_name)
+					return f;
+			}
+			return nullptr;
+		}
+
+		[[nodiscard]] cs::Feature* FindRegisteredFeatureByName(std::string_view a_name) noexcept
+		{
+			for (auto* f : cs::FeatureManager::Get().GetRegisteredFeatures()) {
 				if (f && f->GetName() == a_name)
 					return f;
 			}
@@ -2242,6 +2253,43 @@ namespace cs::ui
 		}
 		(void)widgets::ToggleRow("##set_keep_style", zh ? "切画质保留调色" : "Keep Style on Preset", _keepColorStyleOnPreset,
 			zh ? "切换高/极致/性能画质档位时保留你当前的调色风格预设" : "Preserve your active Color Style when switching quality presets");
+
+		// Built-in Upscaling & Frame Generation: completely hidden when an external upscaler (e.g. Upscaling Custom) is present.
+		if (auto* upscaling = FindRegisteredFeatureByName("Upscaling"); upscaling && cs::compat::Find(*upscaling) == nullptr) {
+			widgets::SectionLabel(zh ? "超分辨率与帧生成" : "UPSCALING & FRAME GEN");
+			const auto cfg = feature_config::GetFeature("Upscaling");
+			bool bootLoad = cfg && feature_config::ParseActivation(*cfg);
+			if (widgets::ToggleRow("##set_upscaling_load",
+					zh ? "启动时加载内置超分与帧生成" : "Load Built-in Upscaling & FG on Startup",
+					bootLoad,
+					zh ? "未安装独立 Upscaling Custom 时启用 CS 内置 DLSS/FSR 超分与帧生成（修改后需重启游戏生效）" :
+						 "Enable CS built-in DLSS/FSR upscaling and frame generation when no standalone upscaler is installed (requires restart)")) {
+				const bool wanted = bootLoad;
+				const bool isZh = zh;
+				cs::render::PostToFrame([wanted, isZh] {
+					const auto r1 = feature_config::UpdateFeatureLoad("Upscaling", wanted);
+					const auto r2 = feature_config::UpdateFeatureLoad("FrameGeneration", wanted);
+					if (r1 && r2) {
+						NativeOverlay::Get().AddToast(
+							isZh ? "已保存超分启动项，重启游戏后生效" : "Upscaling boot setting saved (restart required)",
+							2.8, ToastTone::kInfo);
+					} else {
+						NativeOverlay::Get().AddToast(!r1 ? r1.error : r2.error, 3.5, ToastTone::kError);
+					}
+				});
+			}
+			if (upscaling->IsActive()) {
+				DrawFeatureBlock(*upscaling, zh, true);
+				if (auto* fg = FindFeatureByName("FrameGeneration"); fg && fg->IsActive()) {
+					if (widgets::CollapsibleSection("##set_fg_sub", zh ? "帧生成 (Frame Generation)" : "Frame Generation", true)) {
+						DrawFeatureBlock(*fg, zh, true);
+					}
+				}
+			} else if (bootLoad) {
+				native::DrawNote(zh ? "已开启启动加载，重启游戏后可在此调节 DLSS / FSR 与帧生成。" :
+									  "Enabled for next launch. Restart the game to configure DLSS / FSR and Frame Generation here.");
+			}
+		}
 
 		widgets::SectionLabel(zh ? "预设管理" : "PRESETS");
 		auto& pm = cs::PresetManager::Get();

@@ -1,12 +1,9 @@
 #include "PerformanceOverlay.h"
 
-#include "Host/HostClient.h"
 #include "Log.h"
 #include "Menu/Menu.h"
-#include "Menu/ProfilingRenderer.h"
 #include "Menu/Section.h"
 #include "Menu/SettingsEdit.h"
-#include "OverlayTable.h"
 #include "Render/FrameBoundary.h"
 #include "Render/FrameDispatcher.h"
 #include "Render/FrameProfiler.h"
@@ -14,10 +11,9 @@
 #include "Render/ShaderSubclassHooks.h"
 #include "Render/TemporalPipeline.h"
 #include "Telemetry/Telemetry.h"
+#include "UI/NativeOverlay.h"
 #include "Utils/PerfUtils.h"
-#include "Utils/UI.h"
 
-#include <DearModdingUI/Client.h>
 #include <RE/B/BSShaderManager.h>
 
 #include <algorithm>
@@ -31,10 +27,6 @@ namespace cs::features
 	namespace
 	{
 		auto* L = cs::log::Get("cs.feature.performanceoverlay");
-
-		using performance_overlay::DrawMilliseconds;
-		using performance_overlay::SortHeaders;
-		using performance_overlay::SortRows;
 
 		float Percentage(float a_part, float a_total)
 		{
@@ -72,15 +64,6 @@ namespace cs::features
 				return "Draw calls for this shader type.";
 			}
 		}
-
-		dmui::TextTone MetricTone(float a_value, bool a_costPerCall)
-		{
-			using Settings = performance_overlay::Settings;
-			const float good = a_costPerCall ? Settings::kCostPerCallGoodThreshold : Settings::kFrameTimeGoodThreshold;
-			const float warning = a_costPerCall ? Settings::kCostPerCallWarningThreshold : Settings::kFrameTimeWarningThreshold;
-			return a_value < good ? dmui::TextTone::kSuccess : a_value < warning ? dmui::TextTone::kWarning :
-			                                                                       dmui::TextTone::kError;
-		}
 	}
 
 	PerformanceOverlay* PerformanceOverlay::GetSingleton()
@@ -103,7 +86,10 @@ namespace cs::features
 		QueryPerformanceFrequency(&_frequency);
 		QueryPerformanceCounter(&_lastFrame);
 		if (!render::RegisterPreSwap(*this, [this] { QueryPerformanceCounter(&_presentStart); }) ||
-			!render::RegisterPostSwap(*this, [this] { AccumulatePresentTime(); }))
+			!render::RegisterPostSwap(*this, [this] {
+				AccumulatePresentTime();
+				TickFrame();
+			}))
 			L->warn("Present timing unavailable; frame boundary callbacks were not registered");
 		L->info("Loaded: ShowInOverlay={} FrameHistorySize={} toggle_hotkey={}",
 			settings.ShowInOverlay, settings.FrameHistorySize, settings.toggleHotkey);
@@ -111,9 +97,6 @@ namespace cs::features
 
 	std::expected<void, std::string> PerformanceOverlay::StartComparison(const performance_overlay::ABComparison::Variant& a_variant, const performance_overlay::ABComparison::RunOptions& a_options)
 	{
-		const auto state = host::HostClient::Get().Client().QueryState();
-		if (!state || state->state != DMUI_HOST_STATE_READY)
-			return std::unexpected("the DearModdingUI host is not ready, and the comparison advances only from its frame tick");
 		return performance_overlay::ABComparison::Try([&] {
 			if (a_variant.Empty())
 				_comparison.StartCostRun(a_options);
@@ -296,13 +279,11 @@ namespace cs::features
 		_windowP99Ms = sorted[index];
 	}
 
-	void PerformanceOverlay::TickHostFrame(std::uint64_t a_used, std::uint64_t a_budget)
+	void PerformanceOverlay::TickFrame()
 	{
-		_vramUsed = a_used;
-		_vramBudget = a_budget;
 		// A cost run needs frame time only, so draw profiling stays off for it.
-		const bool overlayVisible = host::HostClient::Get().IsOverlayVisible() && IsOverlayActive();
-		const bool drawTimings = (overlayVisible && settings.ShowInOverlay) || _comparison.WantsDrawTimings();
+		const bool overlayVisible = ui::NativeOverlay::Get().IsPerfHudVisible() || _comparison.Testing();
+		const bool drawTimings = _comparison.WantsDrawTimings();
 		const bool consuming = overlayVisible || drawTimings || _comparison.Testing();
 		render::profiling::SetEnabled(drawTimings);
 		if (drawTimings)
@@ -314,7 +295,6 @@ namespace cs::features
 			ResetFrameStats();
 			return;
 		}
-		// FO4: DearModdingUI supplies the native-frame UI cadence independently of the deferred scene.
 		UpdateGraphValues();
 		if (!_comparison.Testing())
 			return;
@@ -362,159 +342,11 @@ namespace cs::features
 		return rows;
 	}
 
-	void PerformanceOverlay::DrawGraph(const char* a_id, const char* a_overlay, const CircularBuffer<float>& a_history, dmui::ui::Vec4 DMUI_ThemeColors::* a_role)
-	{
-		const auto theme = dmui::ui::GetThemeColors();
-		const std::array references{
-			DMUI_PlotReferenceLine{ 1000.0f / 30.0f, theme.error },
-			DMUI_PlotReferenceLine{ 1000.0f / 60.0f, theme.warning },
-			DMUI_PlotReferenceLine{ 1000.0f / 120.0f, theme.success }
-		};
-		const auto samples = a_history.GetData();
-		dmui::ui::PushStyleColor(dmui::ui::Color::kPlotLines, theme.*a_role);
-		dmui::ui::PlotAnnotated(a_id,
-			{ .samples = samples.data(),
-				.sampleCount = static_cast<std::uint32_t>(samples.size()),
-				.sampleOffset = static_cast<std::uint32_t>(a_history.GetHeadIdx()),
-				.scaleMinimum = _graphMin,
-				// The host rejects an empty scale range.
-				.scaleMaximum = std::max(_graphMax, _graphMin + 0.001f),
-				.size = { OverlayContentWidth(), 50.0f * Util::GetUIScale() * settings.TextSize },
-				.overlayText = a_overlay,
-				.referenceLines = references.data(),
-				.referenceLineCount = static_cast<std::uint32_t>(references.size()) });
-		dmui::ui::PopStyleColor();
-		ui::Tooltip("Reference lines: 30 FPS = 33.3 ms, 60 FPS = 16.7 ms, 120 FPS = 8.3 ms");
-	}
-
-	float PerformanceOverlay::OverlayContentWidth() noexcept
-	{
-		return dmui::ui::GetContentRegionAvail().x * 0.9f;
-	}
-
-	void PerformanceOverlay::DrawDrawCalls(const std::vector<DrawCallRow>& a_rows)
-	{
-		auto rows = a_rows;
-		if (!dmui::ui::BeginTable("ShaderTimings", 4, dmui::ui::TableFlags::kSortable))
-			return;
-		const char* labels[]{ "Shader Type", "Draw Calls", "Frame Time", "Cost/Call" };
-		const auto sort = SortHeaders(labels, 2);
-		SortRows(rows, sort, [&sort](const auto& a_row) {
-			switch (sort.column) {
-			case 1:
-				return static_cast<float>(a_row.drawCalls);
-			case 3:
-				return a_row.costPerCall;
-			default:
-				return a_row.frameTime;
-			}
-		});
-		for (const auto& row : rows) {
-			dmui::ui::TableNextRow();
-			(void)dmui::ui::TableSetColumnIndex(0);
-			dmui::ui::TextUnformatted(row.label.c_str());
-			ui::Tooltip(row.tooltip.c_str());
-			(void)dmui::ui::TableSetColumnIndex(1);
-			if (row.drawCalls >= 0)
-				dmui::ui::Text("%d", row.drawCalls);
-			else
-				dmui::ui::TextUnformatted("-");
-			(void)dmui::ui::TableSetColumnIndex(2);
-			DrawMilliseconds(row.frameTime, MetricTone(row.frameTime, false), true);
-			(void)dmui::ui::TableSetColumnIndex(3);
-			if (row.drawCalls >= 0)
-				DrawMilliseconds(row.costPerCall, MetricTone(row.costPerCall, true), true);
-			else
-				dmui::ui::TextUnformatted("-");
-		}
-		dmui::ui::EndTable();
-	}
-
-	void PerformanceOverlay::DrawOverlay()
-	{
-		if (!IsOverlayActive())
-			return;
-		if (settings.ShowInOverlay) {
-			if (settings.ShowFPS) {
-				dmui::ui::Text("%s %.1f FPS (%.2f ms)", _frameGeneration ? "[Pre-FG]" : "[Engine]", _displayFps, _displayMs);
-				if (_windowAvgMs > 0.0f)
-					dmui::ui::Text("Avg: %.1f FPS | 1%% Low: %.1f FPS", Util::CalcFPS(_windowAvgMs), Util::CalcFPS(_windowP99Ms));
-				if (settings.ShowPreFGFrameTimeGraph) {
-					const auto overlay = std::format("{}{:.2f} ms ({:.1f} FPS)", _frameGeneration ? "Pre-FG: " : "", _displayMs, _displayFps);
-					DrawGraph("##frametime", overlay.c_str(), _history, &DMUI_ThemeColors::success);
-				}
-				if (_frameGeneration) {
-					dmui::ui::Text("[Post-FG %s, %.1fx] %.1f FPS (%.2f ms)", _postMeasured ? "measured" : "calculated", _postMultiplier, _postDisplayFps, _postDisplayMs);
-					if (settings.ShowPostFGFrameTimeGraph) {
-						const auto overlay = std::format("Post-FG: {:.2f} ms ({:.1f} FPS)", _postDisplayMs, _postDisplayFps);
-						DrawGraph("##postfgframetime", overlay.c_str(), _postHistory, &DMUI_ThemeColors::info);
-					}
-				}
-			}
-			if (settings.ShowVRAM) {
-				if (_vramBudget) {
-					const float fraction = static_cast<float>(static_cast<double>(_vramUsed) / static_cast<double>(_vramBudget));
-					dmui::ui::Text("VRAM %.2f / %.2f GB (%.1f%%)",
-						_vramUsed / (1024.0 * 1024 * 1024), _vramBudget / (1024.0 * 1024 * 1024), fraction * 100.0f);
-					dmui::ui::ProgressBar(fraction, { OverlayContentWidth(), 0.0f }, "");
-				} else {
-					dmui::ui::TextDisabled("VRAM unavailable");
-				}
-			}
-			if (settings.ShowDrawCalls)
-				DrawDrawCalls(BuildRows(_displayMs));
-			if (settings.ShowCSPasses)
-				ProfilingRenderer::RenderStatistics(ProfilingRenderer::Surface::kOverlay, settings.HiddenProfilerGroups);
-		}
-		_comparison.DrawResults();
-	}
-
-	void PerformanceOverlay::DrawGroupFilter(cs::settings::SettingsEdit& a_edit, Settings& a_draft)
-	{
-		auto& hidden = a_draft.HiddenProfilerGroups;
-		const ui::Section section{ "overlay-pass-groups", "Overlay Pass Groups", ui::Collapsible{ .count = hidden.size() } };
-		if (!section)
-			return;
-		auto groups = ProfilingRenderer::CurrentGroups();
-		groups.insert(groups.end(), hidden.begin(), hidden.end());
-		std::ranges::sort(groups);
-		groups.erase(std::ranges::unique(groups).begin(), groups.end());
-
-		const auto button = [&](const char* a_id, const char* a_label, const char* a_help, auto a_apply) {
-			const auto result = ui::DrawActionField({ a_id, { .label = a_label, .help = a_help } }, [&](const char* a_suffix) {
-				const bool pressed = dmui::ui::Button(std::format("{}{}", a_label, a_suffix).c_str());
-				return ui::EditResult{ pressed, pressed };
-			});
-			if (a_edit.Apply(result))
-				a_apply();
-		};
-		button("overlay-groups-show-all", "Show all", "Draws every profiler group in the overlay.", [&] { hidden.clear(); });
-		button("overlay-groups-hide-all", "Hide all", "Hides every group listed here from the overlay.", [&] { hidden = groups; });
-
-		if (groups.empty())
-			dmui::ui::TextDisabled("No profiler groups yet (enter game world)");
-		for (const auto& group : groups) {
-			const auto listed = std::ranges::find(hidden, group);
-			bool shown = listed == hidden.end();
-			const auto result = ui::DrawActionField({ "overlay-group-" + group, { .label = group } }, [&](const char* a_suffix) {
-				const bool changed = dmui::ui::Checkbox(std::format("Show{}", a_suffix).c_str(), &shown);
-				return ui::EditResult{ changed, changed };
-			});
-			if (!a_edit.Apply(result))
-				continue;
-			if (shown)
-				hidden.erase(listed);
-			else
-				hidden.push_back(group);
-			a_draft.NormalizeHiddenGroups();
-		}
-	}
-
 	void PerformanceOverlay::DrawSettings()
 	{
 		cs::settings::SettingsEdit edit{ *this };
 		const auto field = edit.Bind(_live);
-		constexpr auto clamped = dmui::ui::SliderFlags::kAlwaysClamp;
+		constexpr auto clamped = ui::SliderFlags::kAlwaysClamp;
 		if (const ui::Section section{ "overlay-content", "Display Options" }; section) {
 			field(&Settings::ShowInOverlay);
 			if (_live.Draft().ShowInOverlay) {
@@ -522,24 +354,12 @@ namespace cs::features
 				field(&Settings::ShowDrawCalls);
 				field(&Settings::ShowVRAM);
 				field(&Settings::ShowCSPasses);
-				if (_live.Draft().ShowFPS) {
-					field(&Settings::ShowPreFGFrameTimeGraph, { .label = _frameGeneration ? "Show Pre-FG Frametime Graph" : "Show Frametime Graph" });
-					if (_frameGeneration)
-						field(&Settings::ShowPostFGFrameTimeGraph);
-				}
 			}
 		}
-		if (_live.Draft().ShowInOverlay && _live.Draft().ShowCSPasses)
-			DrawGroupFilter(edit, field.Values());
 		if (_live.Draft().ShowInOverlay) {
 			if (const ui::Section section{ "overlay-layout", "Appearance" }; section) {
-				field(&Settings::TextSize, { .format = "%.2f", .flags = clamped });
-				field(&Settings::BackgroundOpacity, { .format = "%.2f", .flags = clamped });
-				field(&Settings::ShowBorder);
-				field(&Settings::UpdateInterval, { .help = "How long the FPS readout averages over. It updates every frame; higher values steady it, lower values follow changes faster. Avg and 1% low refresh at this rate too (at most 4 times a second).", .format = "%.2f seconds", .flags = clamped });
+				field(&Settings::UpdateInterval, { .help = "How long the FPS readout averages over.", .format = "%.2f seconds", .flags = clamped });
 				field(&Settings::FrameHistorySize, { .format = "%d", .flags = clamped });
-				if (dmui::ui::Button("Reset Layout"))
-					host::HostClient::Get().ResetOverlay();
 			}
 		}
 		if (const ui::Section section{ "overlay-ab-test", "A/B Testing" }; section) {
@@ -547,22 +367,6 @@ namespace cs::features
 			_comparison.DrawCostControls();
 			_comparison.DrawResults();
 		}
-	}
-
-	DMUI_ManagedOverlayOptions PerformanceOverlay::ManagedOverlayOptions() const noexcept
-	{
-		return {
-			.anchor = DMUI_OVERLAY_ANCHOR_FREE,
-			.offset = { 10.0f, 10.0f },
-			.size = { 0.0f, 0.0f },
-			.minimumSize = { 600.0f, 0.0f },
-			.maximumSize = { 1000.0f, 10000.0f },
-			.opacity = settings.BackgroundOpacity,
-			.contentScale = settings.TextSize,
-			.backgroundVisible = settings.ShowBorder ? 1u : 0u,
-			.borderVisible = settings.ShowBorder ? 1u : 0u,
-			.allowArrangement = settings.ShowBorder ? 1u : 0u
-		};
 	}
 
 	void PerformanceOverlay::RestoreDefaultSettings()

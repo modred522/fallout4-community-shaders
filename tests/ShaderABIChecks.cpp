@@ -5,7 +5,6 @@
 #include "../features/PostProcessing/src/PostProcessingConstants.h"
 #include "../features/VanillaPBR/src/BlurMatchConstants.h"
 #include "../features/VanillaPBR/src/ShaderDefines.h"
-#include "../features/VolumetricShadows/src/ShaderDefines.h"
 #include "../features/WaterEffects/src/WaterEffectsConstants.h"
 #include "../features/WetnessEffects/src/WetnessEffectsConstants.h"
 #include "Render/DirectionalShadowLightData.h"
@@ -329,7 +328,7 @@ namespace
 			ABI(FO4SharedDataCB, EnabledDynamicCubemaps), ABI(FO4SharedDataCB, EnabledWaterEffects),
 			ABI(FO4SharedDataCB, EnabledTerrainVariation), ABI(FO4SharedDataCB, EnabledSkylighting),
 			ABI(FO4SharedDataCB, EnabledScreenSpaceGI), ABI(FO4SharedDataCB, EnabledUnifiedWater),
-			ABI(FO4SharedDataCB, EnabledScreenSpaceShadows), ABI(FO4SharedDataCB, EnabledVolumetricShadows),
+			ABI(FO4SharedDataCB, EnabledScreenSpaceShadows), ABI(FO4SharedDataCB, FO4Reserved0),
 			ABI(FO4SharedDataCB, DirectionalAmbient), ABI(FO4SharedDataCB, EnabledLODBlending),
 			ABI(FO4SharedDataCB, EnabledLightLimitFix), ABI(FO4SharedDataCB, EnabledMotionVectorFixes),
 			ABI(FO4SharedDataCB, EnabledWetnessEffects), ABI(FO4SharedDataCB, SunDiscDirection),
@@ -496,31 +495,15 @@ namespace
 			return "DiffuseIBLCS: ABI slot mismatch";
 		return {};
 	}
-	std::string VerifyVolumetricShadowsABI(const std::filesystem::path& a_root)
+	std::string VerifySunCascadeMirrorABI(const std::filesystem::path& a_root)
 	{
 		std::string error;
-		// Host binds cascades at t0/t1, the map mip at u0, a clamp sampler at s0.
-		for (const char* define : { "DOWNSAMPLE_SHADOW_MIP0", "DOWNSAMPLE_SHADOW_MIP1" }) {
-			const auto downsample = Reflect(a_root, "VolumetricShadows/DownsampleShadowCS.hlsl", { { define, "1" } }, "cs_5_0", error);
-			if (!downsample)
-				return error;
-			if (BindPoint(downsample.Get(), "InputTexture") != 0 || BindPoint(downsample.Get(), "ESRAMShadow") != 1 ||
-				BindPoint(downsample.Get(), "OutputTexture") != 0 || BindPoint(downsample.Get(), "LinearSampler") != 0)
-				return "DownsampleShadowCS: ABI slot mismatch";
-		}
-		for (const char* define : { "BLUR_HORIZONTAL", "BLUR_VERTICAL" }) {
-			const auto blur = Reflect(a_root, "VolumetricShadows/BlurShadowCS.hlsl", { { define, "1" } }, "cs_5_0", error);
-			if (!blur)
-				return error;
-			if (BindPoint(blur.Get(), "InputTexture") != 0 || BindPoint(blur.Get(), "OutputTexture") != 0)
-				return "BlurShadowCS: ABI slot mismatch";
-		}
 		Microsoft::WRL::ComPtr<ID3DBlob> consumerBlob;
-		const auto consumer = Reflect(a_root, ProbeShader(), { { "FO4CS_SUBSTRATE", "1" }, { "VOLUMETRIC_SHADOWS", "1" } }, "ps_5_0", error, &consumerBlob);
+		const auto consumer = Reflect(a_root, ProbeShader(), { { "FO4CS_SUBSTRATE", "1" }, { "PHYSICAL_SHADOWS", "1" } }, "ps_5_0", error, &consumerBlob);
 		if (!consumer)
 			return error;
-		if (BindPoint(consumer.Get(), "VolumetricShadows::SharedShadowMap") != cs::render::kVolumetricShadowsMapSlot ||
-			BindPoint(consumer.Get(), "DirectionalShadowLights") != cs::render::kVolumetricShadowsLightsSlot)
+		if (BindPoint(consumer.Get(), "FO4SunCascadeShadow::SunCascadeMirror") != cs::render::kSunCascadeMirrorSlot ||
+			BindPoint(consumer.Get(), "DirectionalShadowLights") != cs::render::kSunShadowLightsSlot)
 			return "consumer: ABI slot mismatch";
 		// Injection binds the host sampler only for shaders declaring it by name.
 		const auto use = cs::util::ReflectShaderSamplers(consumerBlob->GetBufferPointer(), consumerBlob->GetBufferSize());
@@ -687,7 +670,7 @@ namespace
 		const ABIField froxel[]{ ABI_AS(FroxelConstants, dims, "Dims"), ABI_AS(FroxelConstants, placement, "Placement"), ABI_AS(FroxelConstants, temporal, "Temporal"),
 			ABI_AS(FroxelConstants, wind, "Wind"), ABI_AS(FroxelConstants, localLights, "LocalLights"), ABI_AS(FroxelConstants, interiorParams, "InteriorParams"),
 			ABI_AS(FroxelConstants, giBrickOrigin, "GiBrickOrigin"), ABI_AS(FroxelConstants, giVoxelSizes, "GiVoxelSizes") };
-		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/FroxelCS.hlsl", a_root, "cs_5_0", "CS_FroxelInject", { { "FO4CS_SUBSTRATE", "" }, { "VOLUMETRIC_SHADOWS", "" } },
+		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/FroxelCS.hlsl", a_root, "cs_5_0", "CS_FroxelInject", { { "FO4CS_SUBSTRATE", "" } },
 				"Froxel", 0, sizeof(FroxelConstants), froxel);
 			!error.empty())
 			return error;
@@ -1088,8 +1071,8 @@ std::string VerifyShaderABI(const std::filesystem::path& a_root)
 		return "Skylighting ABI: " + error;
 	if (auto error = VerifyIBLABI(a_root); !error.empty())
 		return "IBL ABI: " + error;
-	if (auto error = VerifyVolumetricShadowsABI(a_root); !error.empty())
-		return "Volumetric Shadows ABI: " + error;
+	if (auto error = VerifySunCascadeMirrorABI(a_root); !error.empty())
+		return "Sun Cascade Mirror ABI: " + error;
 	if (auto error = VerifyCloudShadowsABI(a_root); !error.empty())
 		return "Cloud Shadows ABI: " + error;
 	if (auto error = VerifyVanillaPBRABI(a_root); !error.empty())

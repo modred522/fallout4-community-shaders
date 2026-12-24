@@ -3,7 +3,6 @@
 #include "Render/SharedDataLayout.h"
 #include "Render/SubstrateSlots.h"
 
-#include <DearModdingUI/Client.h>
 #include <algorithm>
 #include <cmath>
 #include <format>
@@ -631,24 +630,8 @@ namespace cs::features
 		settings::SettingsEdit edit{ *this };
 		const auto field = edit.Bind(_live);
 		constexpr ui::Collapsible closed{};
-		const bool isNative = ui::native::IsDrawing();
-		auto scopedDis = [isNative](bool a_dis) {
-			struct Guard
-			{
-				std::optional<dmui::DisabledScope> dmuiGuard;
-				std::optional<ui::native::DisabledScope> natGuard;
-				Guard(bool a_nat, bool a_d)
-				{
-					if (a_nat)
-						natGuard.emplace(a_d);
-					else
-						dmuiGuard.emplace(a_d);
-				}
-			};
-			return Guard(isNative, a_dis);
-		};
 		if (const ui::Section section{ "ssgi-toggles", i18n::Tr("Ambient Occlusion (VB-GTAO)", "环境光遮蔽 (VB-GTAO)") }; section) {
-			const auto gRoot = scopedDis(!IsSwitchedOn());
+			const ui::native::DisabledScope gRoot(!IsSwitchedOn());
 			struct Preset
 			{
 				const char* labelEn;
@@ -664,7 +647,7 @@ namespace cs::features
 				Preset{ "Ultra", "极致", "ultra", 4, 8, false }
 			};
 			std::uint32_t current = 0;
-			std::vector<dmui::ChoiceOption<std::uint32_t>> presetOptions{ { 0, i18n::Tr("Custom", "自定义"), "custom", false } };
+			std::vector<ui::ChoiceOption<std::uint32_t>> presetOptions{ { 0, i18n::Tr("Custom", "自定义"), "custom", false } };
 			for (std::uint32_t i = 0; i < presets.size(); ++i) {
 				const auto& p = presets[i];
 				presetOptions.push_back({ i + 1, i18n::Tr(p.labelEn, p.labelZh), p.key });
@@ -697,7 +680,7 @@ namespace cs::features
 		}
 		if (const ui::Section section{ "ssgi-advanced", i18n::Tr("Sampling, Radii & Denoising (Advanced)", "采样、半径与降噪微调 (高级)"), closed }; section) {
 			{
-				const auto gAdv = scopedDis(!IsSwitchedOn());
+				const ui::native::DisabledScope gAdv(!IsSwitchedOn());
 				field(&Settings::vbRadiusMeters, { .label = i18n::Tr("Physical Radius", "物理遮蔽半径"),
 													 .help = i18n::Tr("World-space occlusion search radius in meters (resolution-independent).", "世界空间物理搜索半径（米），分辨率无关。"),
 													 .format = "%.2f m" });
@@ -705,7 +688,7 @@ namespace cs::features
 														.help = i18n::Tr("Finite occluder thickness in meters; prevents dark halos behind thin railings and foliage.", "有限物理厚度（米），彻底防止栏杆、细管与灌木背后出现墨黑光晕。"),
 														.format = "%.2f m" });
 				{
-					const auto gShort = scopedDis(!_live.Draft().vbShortRangeWithGI);
+					const ui::native::DisabledScope gShort(!_live.Draft().vbShortRangeWithGI);
 					field(&Settings::vbShortRangeRadiusMeters, { .label = i18n::Tr("GI Micro-AO Radius", "GI 联动微接触半径"),
 																   .help = i18n::Tr("Physical search radius in meters when GI Short-Range Micro-AO is active (default 0.60 m).", "GI 联动近距微接触模式下的物理搜索半径（米，默认 0.60 m）。"),
 																   .format = "%.2f m" });
@@ -721,7 +704,7 @@ namespace cs::features
 				field(&Settings::enableTemporalDenoiser, { .label = i18n::Tr("Temporal Denoiser", "时域降噪") });
 				field(&Settings::enableBlur, { .label = i18n::Tr("Spatial Blur", "空间滤波") });
 				{
-					const auto gTd = scopedDis(!_live.Draft().enableTemporalDenoiser);
+					const ui::native::DisabledScope gTd(!_live.Draft().enableTemporalDenoiser);
 					field(&Settings::maxAccumFrames, { .label = i18n::Tr("Max Frame Accumulation", "最大时域累积帧数") });
 					field(&Settings::depthDisocclusion, { .label = i18n::Tr("Movement Disocclusion", "运动深度剔除阈值"), .format = "%.1f%%", .scale = 100.0f });
 					field(&Settings::normalDisocclusion, { .label = i18n::Tr("Normal Disocclusion", "法线剔除阈值"), .format = "%.2f" });

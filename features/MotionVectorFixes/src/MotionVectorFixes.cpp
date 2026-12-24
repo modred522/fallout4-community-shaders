@@ -4,8 +4,6 @@
 #include <cstdint>
 #include <unordered_map>
 
-#include <DearModdingUI/Client.h>
-
 #include "Log.h"
 #include "Render/EngineCallSite.h"
 #include "Render/FeatureShaderBindings.h"

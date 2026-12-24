@@ -255,8 +255,6 @@ namespace cs::i18n
 			return "天空与体积云";
 		if (a_featureName == "SkySync")
 			return "日月同步";
-		if (a_featureName == "VolumetricShadows")
-			return "体积光阴影";
 		if (a_featureName == "PhysicalShadows")
 			return "物理阴影";
 		if (a_featureName == "ScreenSpaceShadows")

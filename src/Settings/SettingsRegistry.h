@@ -68,7 +68,6 @@ namespace cs::settings
 			std::string debugView;
 			std::string language = "auto";
 			bool developerMode = false;
-			std::string uiBackend = "native";
 			std::string toggleKey = "Shift+F2";
 			std::string drawerSide = "left";
 		};
@@ -78,8 +77,7 @@ namespace cs::settings
 				Field{ "debug_view_feature", "Feature owning the selected fullscreen debug view.", &Menu::debugViewFeature },
 				Field{ "debug_view", "Selected fullscreen debug view; empty disables it.", &Menu::debugView },
 				Field{ "language", "Panel UI language: auto (follow game/OS), zh_CN, or en.", &Menu::language },
-				Field{ "developer_mode", "Show developer pages (Profiling, Weather, Unloaded, Changelog) and per-feature Debug panels.", &Menu::developerMode },
-				Field{ "ui_backend", "UI backend: native (standalone built-in modern UI, zero DmUI dependency) or dmui (legacy DearModdingUI).", &Menu::uiBackend },
+				Field{ "developer_mode", "Show developer tools (GPU profiler, shader cache) and per-feature Debug controls.", &Menu::developerMode },
 				Field{ "toggle_key", "Hotkey to toggle the native UI overlay (default Shift+F2; conflict-free with common Fallout 4 mods).", &Menu::toggleKey },
 				Field{ "drawer_side", "Native UI drawer docking side: left or right.", &Menu::drawerSide } }
 		};

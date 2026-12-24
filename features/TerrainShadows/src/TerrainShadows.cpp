@@ -2,7 +2,6 @@
 #include "Render/SharedDataLayout.h"
 #include "Render/SubstrateSlots.h"
 
-#include <DearModdingUI/Client.h>
 #include <DirectXTex.h>
 #include <d3d11.h>
 
@@ -21,7 +20,6 @@
 
 #include <toml++/toml.hpp>
 
-#include "Host/HostClient.h"
 #include "Log.h"
 #include "LogThrottle.h"
 #include "Render/Annotation.h"
@@ -1112,20 +1110,7 @@ namespace cs::features
 				"the map.",
 				worldspace.empty() ? "none" : worldspace,
 				detail.empty() ? "unknown failure" : detail);
-			if (ui::native::IsDrawing()) {
-				ui::native::DrawNote(warning);
-			} else {
-				auto& client = host::HostClient::Get().Client();
-				if (!dmui::DrawStyledText(
-						client,
-						warning,
-						{ .tone = dmui::TextTone::kWarning,
-							.wrapped = true })) {
-					L->warn(
-						"DearModdingUI draw terrain warning failed: {}",
-						DMUI_ResultToString(client.LastResult()));
-				}
-			}
+			ui::native::DrawNote(warning);
 		}
 	}
 

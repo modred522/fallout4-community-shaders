@@ -2,7 +2,6 @@
 #include "Render/SharedDataLayout.h"
 #include "Render/SubstrateSlots.h"
 
-#include <DearModdingUI/Client.h>
 #include <d3d11.h>
 
 #include <span>
@@ -307,34 +306,24 @@ namespace cs::features
 			field(&ibl::Settings::DisableInLoadingScreen);
 		if (const ui::Section section{ "ibl-sources", "Sources" }; section) {
 			const bool usesEnvSH = _settings.DALCMode < 2;
-			const bool isNative = ui::native::IsDrawing();
 			{
-				std::optional<dmui::DisabledScope> dmuiDis;
-				std::optional<ui::native::DisabledScope> natDis;
-				if (isNative)
-					natDis.emplace(!usesEnvSH);
-				else
-					dmuiDis.emplace(!usesEnvSH);
+				const ui::native::DisabledScope dis(!usesEnvSH);
 				field(&ibl::Settings::EnvIBLScale, { .format = "%.2f" });
 				field(&ibl::Settings::EnvIBLSaturation, { .format = "%.2f" });
 			}
 			field(&ibl::Settings::SkyIBLScale, { .format = "%.2f" });
 			field(&ibl::Settings::SkyIBLSaturation, { .format = "%.2f" });
 			if (!usesEnvSH) {
-				constexpr const char* kNote = "Environment IBL scale & saturation only apply in Luminance/Color Ratio modes.";
-				if (isNative)
-					ui::native::DrawNote(kNote);
-				else
-					dmui::ui::TextDisabled("%s", kNote);
+				ui::native::DrawNote("Environment IBL scale & saturation only apply in Luminance/Color Ratio modes.");
 			}
 		}
 		if (const ui::Section section{ "ibl-ambient", "Ambient Matching" }; section) {
 			field(&ibl::Settings::DALCAmount, { .format = "%.2f" });
 			static const std::array modes{
-				dmui::ChoiceOption<std::uint32_t>{ 0, "Luminance Ratio", "luminance-ratio" },
-				dmui::ChoiceOption<std::uint32_t>{ 1, "Color Ratio", "color-ratio" },
-				dmui::ChoiceOption<std::uint32_t>{ 2, "DALC + Sky", "dalc-sky" },
-				dmui::ChoiceOption<std::uint32_t>{ 3, "DALC + Sky (Directional)", "dalc-sky-directional" }
+				ui::ChoiceOption<std::uint32_t>{ 0, "Luminance Ratio", "luminance-ratio" },
+				ui::ChoiceOption<std::uint32_t>{ 1, "Color Ratio", "color-ratio" },
+				ui::ChoiceOption<std::uint32_t>{ 2, "DALC + Sky", "dalc-sky" },
+				ui::ChoiceOption<std::uint32_t>{ 3, "DALC + Sky (Directional)", "dalc-sky-directional" }
 			};
 			field.Choice(&ibl::Settings::DALCMode, modes);
 		}

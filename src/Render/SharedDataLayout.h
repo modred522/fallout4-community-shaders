@@ -101,7 +101,7 @@ namespace cs::render
 		std::uint32_t EnabledTerrainVariation = 0;
 		std::uint32_t EnabledSkylighting = 0, EnabledScreenSpaceGI = 0;
 		std::uint32_t EnabledUnifiedWater = 0;
-		std::uint32_t EnabledScreenSpaceShadows = 0, EnabledVolumetricShadows = 0;
+		std::uint32_t EnabledScreenSpaceShadows = 0, FO4Reserved0 = 0;
 		// Engine DALC rows, so vanilla ambient replays exactly beside the linear SH.
 		DirectX::XMFLOAT4 DirectionalAmbient[3]{};
 		std::uint32_t EnabledLODBlending = 0, EnabledLightLimitFix = 0;
@@ -228,7 +228,7 @@ namespace cs::render
 	static_assert(offsetof(FO4SharedDataCB, EnabledScreenSpaceGI) == 48);
 	static_assert(offsetof(FO4SharedDataCB, EnabledUnifiedWater) == 52);
 	static_assert(offsetof(FO4SharedDataCB, EnabledScreenSpaceShadows) == 56);
-	static_assert(offsetof(FO4SharedDataCB, EnabledVolumetricShadows) == 60);
+	static_assert(offsetof(FO4SharedDataCB, FO4Reserved0) == 60);
 	static_assert(offsetof(FO4SharedDataCB, DirectionalAmbient) == 64);
 	static_assert(offsetof(FO4SharedDataCB, EnabledLODBlending) == 112);
 	static_assert(offsetof(FO4SharedDataCB, EnabledLightLimitFix) == 116);

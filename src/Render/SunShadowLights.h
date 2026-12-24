@@ -53,6 +53,11 @@ namespace cs::engine
 	// Live sun cascade array view; null unless a valid R16 array is published.
 	[[nodiscard]] ID3D11ShaderResourceView* GetSunCascadeArraySRV() noexcept;
 
+	// Focus-Shadow-safe 2-slice hardware mirror of cascades 0..1 copied at PostSunShadowRender
+	// before Focus Shadows overwrite the engine's cascade array. Call AcquireSunCascadeMirror in Load().
+	[[nodiscard]] bool AcquireSunCascadeMirror();
+	[[nodiscard]] ID3D11ShaderResourceView* GetSunCascadeMirrorSRV() noexcept;
+
 	// Zeroed while unpublished; null before D3D is ready or when not acquired.
 	template <std::size_t N>
 	[[nodiscard]] ID3D11ShaderResourceView* GetSunShadowLightsSRV() noexcept

@@ -26,7 +26,6 @@
 #include "World/Sky.h"
 #include "World/Weather/Core.h"
 
-#include <DearModdingUI/Client.h>
 #include <DirectXTex.h>
 #include <d3d11.h>
 #include <objbase.h>
@@ -1276,92 +1275,44 @@ namespace cs::features
 	void PostProcessing::DrawSettings()
 	{
 		const bool zh = i18n::IsChinese();
-		const bool isNative = ui::native::IsDrawing();
-		auto scopedDisabled = [isNative](bool a_disabled) {
-			struct Guard
-			{
-				bool nativeMode{};
-				bool active{};
-				std::optional<dmui::DisabledScope> dmuiGuard;
-				std::optional<ui::native::DisabledScope> nativeGuard;
-				Guard(bool a_native, bool a_dis) : nativeMode(a_native), active(a_dis)
-				{
-					if (nativeMode)
-						nativeGuard.emplace(active);
-					else if (active)
-						dmuiGuard.emplace(true);
-				}
-			};
-			return Guard(isNative, a_disabled);
-		};
 		settings::SettingsEdit edit{ *this };
 		const auto field = edit.Bind(_live);
-		if (!isNative) {
-			if (_failed)
-				dmui::ui::TextDisabled("%s", i18n::Tr("Shaders or resources failed; the vanilla tonemap is in use.", "着色器或资源初始化失败，已回退至原版色调映射。"));
-			else if (_lutFailedTonemapper == (std::min)(_settings.tonemapper, static_cast<std::uint32_t>(pp::kTonemappers.size() - 1)))
-				dmui::ui::TextDisabled("%s", std::format("The {} curve did not compile; the vanilla tonemap is in use. Choose another curve.",
-												 pp::kTonemappers[_lutFailedTonemapper].name)
-												 .c_str());
-		}
+		if (_failed)
+			ui::native::DrawNote(i18n::Tr("Shaders or resources failed; the vanilla tonemap is in use.", "着色器或资源初始化失败，已回退至原版色调映射。"));
+		else if (_lutFailedTonemapper == (std::min)(_settings.tonemapper, static_cast<std::uint32_t>(pp::kTonemappers.size() - 1)))
+			ui::native::DrawNote(std::format("The {} curve did not compile; the vanilla tonemap is in use. Choose another curve.",
+				pp::kTonemappers[_lutFailedTonemapper].name));
 		const bool hdrActive = HDRDisplay::GetSingleton()->IsHdrActive();
 		constexpr ui::Collapsible closed{};
-		if (hdrActive && !isNative)
-			dmui::ui::TextDisabled("%s", i18n::Tr(
-											 "HDR Display is active: exposure, local exposure, bloom and glare apply; SDR tone mapping, grading and creative LUT are bypassed.",
-											 "HDR 显示已启用：曝光、局部曝光、泛光与眩光生效；SDR 色调映射、调色与 Creative LUT 自动旁路。"));
+		if (hdrActive)
+			ui::native::DrawNote(i18n::Tr(
+				"HDR Display is active: exposure, local exposure, bloom and glare apply; SDR tone mapping, grading and creative LUT are bypassed.",
+				"HDR 显示已启用：曝光、局部曝光、泛光与眩光生效；SDR 色调映射、调色与 Creative LUT 自动旁路。"));
 		const bool custom = _settings.look >= pp::kLooks.size();
 		if (const ui::Section section{ "post-processing-style", i18n::Tr("Color Style & Live Compare", "调色风格与实时分屏对比") }; section) {
-			const auto hdrDisabled = scopedDisabled(hdrActive);
+			const ui::native::DisabledScope hdrDisabled(hdrActive);
 			const auto styles = GetColorStyles();
-			if (isNative) {
-				std::vector<std::string> names;
-				std::vector<const char*> ptrs;
-				names.reserve(styles.size());
-				ptrs.reserve(styles.size());
-				int selectedIdx = 0;
-				for (std::size_t i = 0; i < styles.size(); ++i) {
-					names.push_back(zh ? styles[i].nameZh : styles[i].nameEn);
-					if (styles[i].id == field.Values().colorStyle)
-						selectedIdx = static_cast<int>(i);
-				}
-				for (const auto& n : names)
-					ptrs.push_back(n.c_str());
-				const auto st = ui::native::DrawChoiceField(
-					"##nc_ColorStyle", i18n::Tr("Color Style", "调色风格"), "",
-					ptrs, selectedIdx, field.Values().colorStyle != "natural_aces", true);
-				if (st.resetPressed) {
-					field.Values().colorStyle = "natural_aces";
-					edit.Apply({ true, true });
-				} else if (st.changed && selectedIdx >= 0 && static_cast<std::size_t>(selectedIdx) < styles.size()) {
-					field.Values().colorStyle = styles[static_cast<std::size_t>(selectedIdx)].id;
-					edit.Apply({ true, true });
-				}
-			} else {
-				const auto* activeStyle = pp::FindColorStyle(styles, field.Values().colorStyle);
-				const std::string previewLabel = activeStyle ? (zh ? activeStyle->nameZh : activeStyle->nameEn) :
-				                                               std::string(zh ? "自然写实 (默认 ACES)" : "Natural ACES (Default)");
-				if (dmui::ui::BeginCombo(i18n::Tr("Color style", "调色风格"), previewLabel.c_str())) {
-					for (const auto& s : styles) {
-						const bool selected = (field.Values().colorStyle == s.id);
-						const std::string item = std::format("{}  [{}]##style-{}",
-							zh ? s.nameZh : s.nameEn,
-							zh ? s.tagZh : s.tagEn,
-							s.id);
-						if (dmui::ui::Selectable(item.c_str(), selected)) {
-							field.Values().colorStyle = s.id;
-							edit.Apply({ true, true });
-						}
-						if (selected)
-							dmui::ui::SetItemDefaultFocus();
-					}
-					dmui::ui::EndCombo();
-				}
-				if (activeStyle) {
-					const auto& desc = zh ? activeStyle->descZh : activeStyle->descEn;
-					if (!desc.empty())
-						dmui::ui::TextWrapped("%s", desc.c_str());
-				}
+			std::vector<std::string> names;
+			std::vector<const char*> ptrs;
+			names.reserve(styles.size());
+			ptrs.reserve(styles.size());
+			int selectedIdx = 0;
+			for (std::size_t i = 0; i < styles.size(); ++i) {
+				names.push_back(zh ? styles[i].nameZh : styles[i].nameEn);
+				if (styles[i].id == field.Values().colorStyle)
+					selectedIdx = static_cast<int>(i);
+			}
+			for (const auto& n : names)
+				ptrs.push_back(n.c_str());
+			const auto st = ui::native::DrawChoiceField(
+				"##nc_ColorStyle", i18n::Tr("Color Style", "调色风格"), "",
+				ptrs, selectedIdx, field.Values().colorStyle != "natural_aces", true);
+			if (st.resetPressed) {
+				field.Values().colorStyle = "natural_aces";
+				edit.Apply({ true, true });
+			} else if (st.changed && selectedIdx >= 0 && static_cast<std::size_t>(selectedIdx) < styles.size()) {
+				field.Values().colorStyle = styles[static_cast<std::size_t>(selectedIdx)].id;
+				edit.Apply({ true, true });
 			}
 			field(&Settings::styleStrength, { .label = i18n::Tr("Style strength", "风格强度"), .format = "%.2f" });
 			field(&Settings::styleNight, { .label = i18n::Tr("Style strength at night", "夜间风格保留比例"), .format = "%.2f" });
@@ -1370,11 +1321,7 @@ namespace cs::features
 				field(&Settings::splitComparePosition, { .label = i18n::Tr("Split divider position", "分屏分割线位置"), .format = "%.2f" });
 		}
 		if (const ui::Section section{ "post-processing-optics", i18n::Tr("Camera Optics & Sharpening", "电影镜头光学与锐化"), closed }; section) {
-			const auto hdrDisabled = scopedDisabled(hdrActive);
-			if (!isNative)
-				dmui::ui::TextDisabled("%s", i18n::Tr(
-												 "All optics default to 0 (OFF). Keep CAS Sharpening at 0 if Upscaling Custom handles sharpening.",
-												 "所有镜头光学默认 0（关闭）。若使用 Upscaling Custom 自带锐化，建议保持 CAS 锐化为 0。"));
+			const ui::native::DisabledScope hdrDisabled(hdrActive);
 			field(&Settings::sharpening, { .label = i18n::Tr("CAS sharpening", "CAS 自适应锐化"), .format = "%.2f" });
 			field(&Settings::vignetteIntensity, { .label = i18n::Tr("Optical vignette", "物理暗角强度"), .format = "%.2f" });
 			if (_live.Draft().vignetteIntensity > 0.0f)
@@ -1391,7 +1338,7 @@ namespace cs::features
 			field(&Settings::adaptSpeed, { .label = i18n::Tr("Adaptation speed", "人眼明暗适应速度"), .format = "%.2f" });
 		}
 		if (const ui::Section section{ "post-processing-basic-grading", i18n::Tr("Color Grading", "基础色彩微调") }; section) {
-			const auto hdrDisabled = scopedDisabled(hdrActive);
+			const ui::native::DisabledScope hdrDisabled(hdrActive);
 			field(&Settings::temperature, { .format = "%.0f" });
 			field(&Settings::tint, { .format = "%.2f" });
 			field(&Settings::saturation, { .format = "%.2f" });
@@ -1403,7 +1350,7 @@ namespace cs::features
 		if (const ui::Section section{ "post-processing-bloom", i18n::Tr("Bloom & Glare", "泛光与镜头眩光"), closed }; section) {
 			field(&Settings::bloom, { .label = i18n::Tr("Bloom", "开启泛光 (Bloom)") });
 			{
-				const auto bloomDisabled = scopedDisabled(!_live.Draft().bloom);
+				const ui::native::DisabledScope bloomDisabled(!_live.Draft().bloom);
 				field(&Settings::bloomThreshold, { .format = "%.1f" });
 				field(&Settings::bloomRadius, { .format = "%.1f" });
 				if (custom)
@@ -1411,13 +1358,13 @@ namespace cs::features
 			}
 			field(&Settings::glare, { .label = i18n::Tr("Sun / Moon glare", "开启日月眩光 (Glare)") });
 			{
-				const auto glareDisabled = scopedDisabled(!_live.Draft().glare);
+				const ui::native::DisabledScope glareDisabled(!_live.Draft().glare);
 				field(&Settings::glareStrength, { .format = "%.3f" });
 				field(&Settings::glareReach, { .format = "%.0f deg" });
 			}
 		}
 		if (const ui::Section section{ "post-processing-grading", i18n::Tr("Three-Way & SDR Grading (Advanced)", "三路与 SDR 精细调色 (高级)"), closed }; section) {
-			const auto hdrDisabled = scopedDisabled(hdrActive);
+			const ui::native::DisabledScope hdrDisabled(hdrActive);
 			field(&Settings::shadowsGain, { .label = "Shadows" });
 			field(&Settings::midtonesGain, { .label = "Midtones" });
 			field(&Settings::highlightsGain, { .label = "Highlights" });
@@ -1430,11 +1377,7 @@ namespace cs::features
 			field(&Settings::weatherGradingNight, { .format = "%.2f" });
 		}
 		if (const ui::Section section{ "post-processing-oklch-mixer", i18n::Tr("Oklch 7-Band Color Mixer (HSL)", "Oklch 七色相独立混色器 (高级)"), closed }; section) {
-			const auto hdrDisabled = scopedDisabled(hdrActive);
-			if (!isNative)
-				dmui::ui::TextDisabled("%s", i18n::Tr(
-												 "Each band: X = Hue (-1..1), Y = Vibrance (0..2, 1 neutral), Z = Luminance (-0.5..0.5).",
-												 "各色相通道：X = 色相偏移 (-1..1)，Y = 鲜艳度 (0..2，1 为中性)，Z = 亮度 (-0.5..0.5)。"));
+			const ui::native::DisabledScope hdrDisabled(hdrActive);
 			field(&Settings::oklchRed, { .label = i18n::Tr("Red", "红色 (Red)") });
 			field(&Settings::oklchOrange, { .label = i18n::Tr("Orange", "橙色 / 肤色 (Orange)") });
 			field(&Settings::oklchYellow, { .label = i18n::Tr("Yellow", "黄色 (Yellow)") });
@@ -1445,7 +1388,7 @@ namespace cs::features
 		}
 		if (const ui::Section section{ "post-processing-local-exposure", i18n::Tr("Local Exposure (HDR Fusion)", "局部曝光融合 (高级)"), closed }; section) {
 			field(&Settings::localExposure);
-			const auto localDisabled = scopedDisabled(!_live.Draft().localExposure);
+			const ui::native::DisabledScope localDisabled(!_live.Draft().localExposure);
 			field(&Settings::localExposureFusion);
 			field(&Settings::localStrength, { .format = "%.2f" });
 			field(&Settings::localHighlightContrast, { .format = "%.2f" });
@@ -1475,7 +1418,7 @@ namespace cs::features
 		}
 		if (const ui::Section section{ "post-processing-look", i18n::Tr("Look & Tone Curve (Advanced)", "基础色调曲线 (高级)"), closed }; section) {
 			static const auto looks = [] {
-				std::array<dmui::ChoiceOption<std::uint32_t>, pp::kLooks.size() + 1> options;
+				std::array<ui::ChoiceOption<std::uint32_t>, pp::kLooks.size() + 1> options;
 				for (std::uint32_t i = 0; i < pp::kLooks.size(); ++i)
 					options[i] = { i, std::string(pp::kLooks[i].name) + (i == 0 ? " (default)" : ""), std::string(pp::kLooks[i].name) };
 				options[pp::kLooks.size()] = { pp::kCustomLook, "Custom", "custom" };
@@ -1488,9 +1431,9 @@ namespace cs::features
 				field.Values() = pp::EnterCustom(previous);
 			}
 			if (custom) {
-				const auto hdrDisabled = scopedDisabled(hdrActive);
+				const ui::native::DisabledScope hdrDisabled(hdrActive);
 				static const auto choices = [] {
-					std::array<dmui::ChoiceOption<std::uint32_t>, pp::kTonemappers.size()> options;
+					std::array<ui::ChoiceOption<std::uint32_t>, pp::kTonemappers.size()> options;
 					for (std::uint32_t i = 0; i < options.size(); ++i)
 						options[i] = { i, std::string(pp::kTonemappers[i].name), std::string(pp::kTonemappers[i].function) };
 					return options;
@@ -1501,10 +1444,6 @@ namespace cs::features
 					field.Values().curveParameters2 = {};
 				}
 				DrawCurveParameters(edit, field.Values());
-			} else if (!isNative) {
-				dmui::ui::TextDisabled("%s", std::format("{} curve, base {:+.1f} EV, bloom {:.3f}. Choose Custom to change the curve and bloom.",
-												 pp::kTonemappers[_settings.tonemapper].name, pp::LookExposure(pp::kLooks[_settings.look]), _settings.bloomIntensity)
-												 .c_str());
 			}
 		}
 		if (const ui::Section section{ "post-processing-exposure-metering", i18n::Tr("Exposure Metering (Advanced)", "测光范围与阈值 (高级)"), closed }; section) {
@@ -1518,58 +1457,35 @@ namespace cs::features
 			}
 		}
 		if (const ui::Section section{ "post-processing-creative-lut", i18n::Tr("Creative LUT Override", "手动指定 Creative LUT (高级)"), closed }; section) {
-			const auto hdrDisabled = scopedDisabled(hdrActive);
+			const ui::native::DisabledScope hdrDisabled(hdrActive);
 			const auto lutFiles = GetAvailableCreativeLuts();
 			const std::string noneLabel = zh ? "自动（跟随风格）" : "Auto (Follow Style)";
-			if (isNative) {
-				std::vector<const char*> ptrs;
-				ptrs.reserve(lutFiles.size() + 1);
-				ptrs.push_back(noneLabel.c_str());
-				int selectedIdx = 0;
-				for (std::size_t i = 0; i < lutFiles.size(); ++i) {
-					ptrs.push_back(lutFiles[i].c_str());
-					if (field.Values().creativeLut == lutFiles[i])
-						selectedIdx = static_cast<int>(i + 1);
-				}
-				const auto st = ui::native::DrawChoiceField(
-					"##nc_CreativeLut", i18n::Tr("LUT File", "LUT 文件"), "",
-					ptrs, selectedIdx, !field.Values().creativeLut.empty(), true);
-				if (st.resetPressed || (st.changed && selectedIdx == 0)) {
-					field.Values().creativeLut.clear();
-					edit.Apply({ true, true });
-				} else if (st.changed && selectedIdx > 0 && static_cast<std::size_t>(selectedIdx - 1) < lutFiles.size()) {
-					field.Values().creativeLut = lutFiles[static_cast<std::size_t>(selectedIdx - 1)];
-					edit.Apply({ true, true });
-				}
-			} else {
-				const std::string currentLut = field.Values().creativeLut.empty() ? noneLabel : field.Values().creativeLut;
-				if (dmui::ui::BeginCombo(i18n::Tr("Creative LUT file", "LUT 文件"), currentLut.c_str())) {
-					if (dmui::ui::Selectable(noneLabel.c_str(), field.Values().creativeLut.empty())) {
-						field.Values().creativeLut.clear();
-						edit.Apply({ true, true });
-					}
-					for (const auto& f : lutFiles) {
-						const bool selected = (field.Values().creativeLut == f);
-						if (dmui::ui::Selectable(f.c_str(), selected)) {
-							field.Values().creativeLut = f;
-							edit.Apply({ true, true });
-						}
-						if (selected)
-							dmui::ui::SetItemDefaultFocus();
-					}
-					dmui::ui::EndCombo();
-				}
-				dmui::ui::SameLine();
-				if (dmui::ui::Button(i18n::Tr("Refresh##lut-refresh", "刷新##lut-refresh")))
-					RefreshCreativeLuts();
+			std::vector<const char*> ptrs;
+			ptrs.reserve(lutFiles.size() + 1);
+			ptrs.push_back(noneLabel.c_str());
+			int selectedIdx = 0;
+			for (std::size_t i = 0; i < lutFiles.size(); ++i) {
+				ptrs.push_back(lutFiles[i].c_str());
+				if (field.Values().creativeLut == lutFiles[i])
+					selectedIdx = static_cast<int>(i + 1);
 			}
+			const auto st = ui::native::DrawChoiceField(
+				"##nc_CreativeLut", i18n::Tr("LUT File", "LUT 文件"), "",
+				ptrs, selectedIdx, !field.Values().creativeLut.empty(), true);
+			if (st.resetPressed || (st.changed && selectedIdx == 0)) {
+				field.Values().creativeLut.clear();
+				edit.Apply({ true, true });
+			} else if (st.changed && selectedIdx > 0 && static_cast<std::size_t>(selectedIdx - 1) < lutFiles.size()) {
+				field.Values().creativeLut = lutFiles[static_cast<std::size_t>(selectedIdx - 1)];
+				edit.Apply({ true, true });
+			}
+			if (ui::native::DrawActionButton("##lut_refresh", i18n::Tr("Refresh LUT list", "刷新 LUT 列表")))
+				RefreshCreativeLuts();
 			field(&Settings::creativeLutStrength, { .label = i18n::Tr("Creative LUT strength", "LUT 强度"), .format = "%.2f" });
 			field(&Settings::creativeLutNight, { .label = i18n::Tr("Creative LUT at night", "夜间 LUT 保留比例"), .format = "%.2f" });
-			if (!_creativeLutStatus.empty() && !isNative)
-				dmui::ui::TextDisabled("%s", _creativeLutStatus.c_str());
 		}
 		if (const ui::Section section{ "post-processing-game", i18n::Tr("Game Imagespace", "游戏原生滤镜混合 (高级)"), closed }; section) {
-			const auto hdrDisabled = scopedDisabled(hdrActive);
+			const ui::native::DisabledScope hdrDisabled(hdrActive);
 			field(&Settings::gameCinematic, { .format = "%.2f" });
 			field(&Settings::gameTint, { .format = "%.2f" });
 			field(&Settings::gameFade, { .format = "%.2f" });

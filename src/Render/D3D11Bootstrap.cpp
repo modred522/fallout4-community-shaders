@@ -6,7 +6,6 @@
 #include <string_view>
 
 #include "Feature.h"
-#include "Host/HostClient.h"
 #include "Log.h"
 #include "Menu/Menu.h"
 #include "Render/Annotation.h"
@@ -14,6 +13,7 @@
 #include "Render/ShaderInjection.h"
 #include "Render/SharedData.h"
 #include "Render/TemporalPipeline.h"
+#include "RenderDoc.h"
 #include "Settings/FeatureConfig.h"
 #include "Settings/SettingsRegistry.h"
 #include "UI/NativeOverlay.h"
@@ -194,22 +194,19 @@ namespace cs::d3d11
 			InvokeOwner("Debug-view selection", [] {
 				Menu::Get().ApplyDebugViewSelections();
 			});
-			InvokeOwner("Native UI bootstrap", [&] {
-				if (Menu::Get().UseNativeUI()) {
-					ui::NativeOverlay::Get().OnD3D11Ready(
-						*a_device,
-						*a_immediateContext,
-						*a_swapChain,
-						a_swapChainDesc->OutputWindow);
+			InvokeOwner("RenderDoc capture target binding", [&] {
+				if (auto* renderDoc = features::RenderDoc::GetSingleton(); renderDoc && renderDoc->IsActive()) {
+					FeatureManager::Get().RunRuntimeCallback(*renderDoc, "D3D11Bootstrap::BindD3D11CaptureTarget", [&] {
+						renderDoc->BindD3D11CaptureTarget(*a_device, a_swapChainDesc->OutputWindow);
+					});
 				}
 			});
-			InvokeOwner("Dear-Modding UI bootstrap", [&] {
-				if (!Menu::Get().UseNativeUI()) {
-					host::HostClient::Get().OnD3D11Bootstrap(
-						*a_device,
-						*a_swapChain,
-						a_swapChainDesc->OutputWindow);
-				}
+			InvokeOwner("Native UI bootstrap", [&] {
+				ui::NativeOverlay::Get().OnD3D11Ready(
+					*a_device,
+					*a_immediateContext,
+					*a_swapChain,
+					a_swapChainDesc->OutputWindow);
 			});
 			InvokeOwner("Shader cache startup summary", [] {
 				LogShaderCacheSummary();

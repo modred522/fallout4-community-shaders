@@ -1,9 +1,9 @@
 // Near-field volumetric lighting (froxels, after Wronski 2014 and Hillaire 2015): screen tiles by depth slices out to
 // the volumetric range, slices ending at range * ((k + 1) / D)^2. The inject pass evaluates the weather's height fog
-// (with wind-driven noise) lit by the sun and moon through the transmittance LUT and the sun cascades' variance shadow
-// map (Volumetric Shadows), plus the sky's ambient, at a per-frame jittered point, and blends it with the previous
-// frame's reprojected froxel. The integrate pass accumulates in-scattering and transmittance front to back with the
-// energy-conserving step. Built at PreDeferredComposite with the substrate bound.
+// (with wind-driven noise) lit by the sun and moon through the transmittance LUT and the Focus-Shadow-safe 2-slice sun
+// cascade mirror (direct GatherRed 2x2 PCF), plus the sky's ambient, at a per-frame jittered point, and blends it with
+// the previous frame's reprojected froxel. The integrate pass accumulates in-scattering and transmittance front to back
+// with the energy-conserving step. Built at PreDeferredComposite with the substrate bound.
 
 #include "FO4/Atmosphere/Clouds.hlsli"
 #include "FO4/Atmosphere/Deck.hlsli"
@@ -12,7 +12,7 @@
 #include "FO4/FO4ShaderData.hlsli"
 #include "FO4/GlobalIllumination/GIDDGICommon.hlsli"
 #include "FO4/GlobalIllumination/GIVoxelTrace.hlsli"
-#include "FO4/ShadowSamplingConsumer.hlsli"
+#include "FO4/SunCascadeShadow.hlsli"
 // Local lights from Light Limit Fix's clusters, with its local shadows.
 #include "FO4/LightLimitFixForward.hlsli"
 
@@ -222,8 +222,7 @@ float TraceFroxelVoxelVisibility(float3 a_startAbs, float3 a_toLightDir, float a
 		float shadow = 1.0;
 		[branch] if (Wind.w > 0.5)
 		{
-			float detailed;
-			shadow = ShadowSampling::GetLightingShadow(world, detailed);
+			shadow = FO4SunCascadeShadow::SamplePointPCF(world, LutSampler);
 		}
 
 		[branch] if (interiorOverhaul)

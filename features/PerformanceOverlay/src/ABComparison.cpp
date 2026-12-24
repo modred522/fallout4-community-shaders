@@ -4,10 +4,10 @@
 #include "Menu/Menu.h"
 #include "Menu/Section.h"
 #include "Menu/SettingsEdit.h"
-#include "OverlayTable.h"
 #include "Render/FrameDispatcher.h"
 #include "Render/ShaderInjection.h"
 #include "Settings/LiveSettings.h"
+#include "UI/NativeWidgetsBridge.h"
 #include "Utils/PerfUtils.h"
 
 #include <algorithm>
@@ -196,13 +196,13 @@ namespace cs::features::performance_overlay
 				// The stop path already recorded the failed restoration.
 			}
 		});
-		Menu::ShowToast(_testError, 8.0, DMUI_STATUS_SEVERITY_ERROR, std::string(_owner.GetDisplayName()));
+		Menu::ShowToast(_testError, 8.0, ui::ToastSeverity::kError, std::string(_owner.GetDisplayName()));
 	}
 
 	void ABComparison::Fail(std::string a_message)
 	{
 		_testError = std::move(a_message);
-		Menu::ShowToast(_testError, 6.0, DMUI_STATUS_SEVERITY_ERROR, std::string(_owner.GetDisplayName()));
+		Menu::ShowToast(_testError, 6.0, ui::ToastSeverity::kError, std::string(_owner.GetDisplayName()));
 	}
 
 	ABComparison::State ABComparison::Capture()
@@ -462,136 +462,48 @@ namespace cs::features::performance_overlay
 
 	void ABComparison::DrawControls()
 	{
-		dmui::ui::TextWrapped("Capture USER before editing TEST. Set the interval to 0 to restore TEST.");
-		if (const auto retry = std::format("Retry {} Restoration", _labelB); _restorePending && dmui::ui::Button(retry.c_str()))
+		ui::native::DrawNote("Capture USER before editing TEST. Set the interval to 0 to restore TEST.");
+		if (_restorePending && ui::native::DrawActionButton("##ab_retry", std::format("Retry {} Restoration", _labelB)))
 			Attempt([this] { SetInterval(0); });
+		if (ui::native::DrawActionButton("##ab_capture", "Capture USER Baseline", {}, _testing || _restorePending))
+			CaptureBaseline();
 		{
-			const dmui::DisabledScope disabled{ _testing || _restorePending };
-			if (dmui::ui::Button("Capture USER Baseline"))
-				CaptureBaseline();
+			const ui::native::DisabledScope disabled{ ScriptedRunning() };
+			int interval = _testInterval;
+			if (ui::EditSetting({ "overlay-ab-test-interval", { .label = "A/B Test Interval" } }, interval, 0, cs::settings::Range{ 0, 10 }).changed)
+				Attempt([this, interval] { SetInterval(interval); });
 		}
-		const dmui::DisabledScope disabled{ ScriptedRunning() };
-		int interval = _testInterval;
-		if (ui::EditSetting({ "overlay-ab-test-interval", { .label = "A/B Test Interval" } }, interval, 0, cs::settings::Range{ 0, 10 }).changed)
-			Attempt([this, interval] { SetInterval(interval); });
 	}
 
 	void ABComparison::DrawCostControls()
 	{
-		{
-			const dmui::DisabledScope disabled{ _testing || _restorePending };
-			if (dmui::ui::Button("Measure CS cost"))
-				Attempt([this] { StartCostRun(RunOptions{}); });
-		}
-		if (ScriptedRunning() && dmui::ui::Button("Stop Scripted Comparison"))
+		if (ui::native::DrawActionButton("##ab_cost", "Measure CS cost", {}, _testing || _restorePending))
+			Attempt([this] { StartCostRun(RunOptions{}); });
+		if (ScriptedRunning() && ui::native::DrawActionButton("##ab_stop", "Stop Scripted Comparison"))
 			Attempt([this] { SetInterval(0); });
-		dmui::ui::TextWrapped("%s", CostHelp().c_str());
+		ui::native::DrawNote(CostHelp());
 	}
 
 	void ABComparison::DrawResults()
 	{
 		if (_testing) {
 			const auto progress = GetProgress();
-			dmui::ui::Text("Variant %s (%s): %.1f seconds left",
-				_variantB ? "B" : "A", (_variantB ? _labelB : _labelA).c_str(), progress.windowSecondsLeft);
+			ui::native::DrawNote(std::format("Variant {} ({}): {:.1f} seconds left",
+				_variantB ? "B" : "A", _variantB ? _labelB : _labelA, progress.windowSecondsLeft));
 			if (progress.scripted)
-				dmui::ui::Text("Window %d of %d", progress.window, progress.windows);
-		}
-		std::vector<std::string> changes;
-		for (const auto& [feature, values] : _b.live) {
-			const auto baseline = _a.live.find(feature);
-			if (baseline == _a.live.end())
-				continue;
-			for (const auto& [key, value] : values) {
-				const auto* original = baseline->second.get(key);
-				if (original && toml::node_view<const toml::node>{ original } == toml::node_view<const toml::node>{ &value })
-					continue;
-				std::ostringstream text;
-				text << feature->GetName() << "." << key.str() << ": ";
-				if (original)
-					original->visit([&](const auto& node) { text << node; });
-				text << " -> ";
-				value.visit([&](const auto& node) { text << node; });
-				changes.push_back(text.str());
-			}
-		}
-		const auto& ownershipA = _a.ownership;
-		const auto& ownershipB = _b.ownership;
-		if (ownershipA.enableShaders != ownershipB.enableShaders)
-			changes.push_back(std::format("ShaderOwnership.enable_shaders: {} -> {}", ownershipA.enableShaders, ownershipB.enableShaders));
-		for (const auto& target : engine::GetShaderInjectionTargets()) {
-			if (ownershipA.targets[target.id] != ownershipB.targets[target.id])
-				changes.push_back(std::format("ShaderOwnership.targets.{}: {} -> {}", target.name, ownershipA.targets[target.id], ownershipB.targets[target.id]));
-		}
-		if (!changes.empty()) {
-			const auto title = std::format("Changes from {}", _labelA);
-			if (const ui::Section section{ "overlay-ab-changes", title.c_str(), ui::Collapsible{ .count = changes.size(), .framed = false } }; section) {
-				for (const auto& change : changes)
-					dmui::ui::TextUnformatted(change.c_str());
-			}
+				ui::native::DrawNote(std::format("Window {} of {}", progress.window, progress.windows));
 		}
 		if (!_testError.empty())
-			dmui::ui::Text("A/B error: %s", _testError.c_str());
+			ui::native::DrawNote(std::format("A/B error: {}", _testError));
 		const auto summary = Summarize();
 		if (!summary)
 			return;
-		if (_scripted && summary->comparable) {
-			dmui::ui::Text("%s minus %s per frame: %s (%.2f ms / %.1f FPS %s, %.2f ms / %.1f FPS %s)",
-				_labelB.c_str(), _labelA.c_str(), DescribeDelta(*summary).c_str(),
-				summary->meanB, summary->fpsB, _labelB.c_str(), summary->meanA, summary->fpsA, _labelA.c_str());
+		if (summary->comparable) {
+			ui::native::DrawNote(std::format("{} minus {} per frame: {} ({:.2f} ms / {:.1f} FPS {}, {:.2f} ms / {:.1f} FPS {})",
+				_labelB, _labelA, DescribeDelta(*summary),
+				summary->meanB, summary->fpsB, _labelB, summary->meanA, summary->fpsA, _labelA));
 		}
-		dmui::ui::Text("%s: %d frames, %.1f seconds, %d excluded, %.1f%% valid", ValidityName(summary->validity).data(),
-			summary->frames, summary->duration, summary->excluded, summary->validPercent);
-		if (_scripted)
-			return;
-		if (!dmui::ui::BeginTable("ABResults", 7, dmui::ui::TableFlags::kSortable))
-			return;
-		const char* labels[]{ "Shader Type", "A Avg", "B Avg", "Delta", "A Median", "B Median", "Median Delta" };
-		const auto sort = SortHeaders(labels, 3);
-		auto rows = _aggregator.GetAggregatedResults();
-		SortRows(rows, sort, [&sort](const auto& row) {
-			switch (sort.column) {
-			case 1:
-				return row.meanA;
-			case 2:
-				return row.meanB;
-			case 4:
-				return row.medianA;
-			case 5:
-				return row.medianB;
-			case 6:
-				return row.medianB - row.medianA;
-			default:
-				return row.delta;
-			}
-		});
-		for (const auto& row : rows) {
-			dmui::ui::TableNextRow();
-			(void)dmui::ui::TableSetColumnIndex(0);
-			dmui::ui::TextUnformatted(row.label.c_str());
-			const float values[]{ row.meanA, row.meanB, row.delta, row.medianA, row.medianB, row.medianB - row.medianA };
-			for (int i = 0; i < 6; ++i) {
-				(void)dmui::ui::TableSetColumnIndex(i + 1);
-				const bool available = (i == 0 || i == 3) ? row.frameCountA > 0 :
-				                       (i == 1 || i == 4) ? row.frameCountB > 0 :
-				                                            row.frameCountA > 0 && row.frameCountB > 0;
-				if (!available) {
-					dmui::ui::TextUnformatted("-");
-				} else if (i == 2 || i == 5) {
-					DrawDelta(i == 2 ? row.meanA : row.medianA, i == 2 ? row.meanB : row.medianB);
-				} else {
-					const float counterpart = i == 0 ? row.meanB : i == 1 ? row.meanA :
-					                                           i == 3     ? row.medianB :
-					                                                        row.medianA;
-					const auto tone = row.frameCountA > 0 && row.frameCountB > 0 ?
-					                      ComparisonTone(values[i], counterpart) :
-					                      dmui::TextTone::kInherit;
-					DrawMilliseconds(values[i], tone);
-				}
-				if (row.shaderType == -1 && row.frameCountA > 0 && row.frameCountB > 0)
-					ui::Tooltip("A (%s): %.2f FPS; B (%s): %.2f FPS", _labelA.c_str(), Util::CalcFPS(row.meanA), _labelB.c_str(), Util::CalcFPS(row.meanB));
-			}
-		}
-		dmui::ui::EndTable();
+		ui::native::DrawNote(std::format("{}: {} frames, {:.1f} seconds, {} excluded, {:.1f}% valid",
+			ValidityName(summary->validity), summary->frames, summary->duration, summary->excluded, summary->validPercent));
 	}
 }

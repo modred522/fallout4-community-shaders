@@ -1,7 +1,5 @@
 #include "SkySync.h"
 
-#include <DearModdingUI/Client.h>
-
 #include "Log.h"
 #include "Menu/Section.h"
 #include "Menu/SettingsEdit.h"
@@ -1144,10 +1142,10 @@ namespace cs::features
 	void SkySync::DrawSettings()
 	{
 		static const std::array sunPaths{
-			dmui::ChoiceOption<sky_sync::SunPathMode>{ sky_sync::SunPathMode::kSouthern, "Southern Sky", "southern" },
-			dmui::ChoiceOption<sky_sync::SunPathMode>{ sky_sync::SunPathMode::kNorthern, "Northern Sky", "northern" },
-			dmui::ChoiceOption<sky_sync::SunPathMode>{ sky_sync::SunPathMode::kVanilla, "Vanilla", "vanilla" },
-			dmui::ChoiceOption<sky_sync::SunPathMode>{ sky_sync::SunPathMode::kCustom, "Custom", "custom" }
+			ui::ChoiceOption<sky_sync::SunPathMode>{ sky_sync::SunPathMode::kSouthern, "Southern Sky", "southern" },
+			ui::ChoiceOption<sky_sync::SunPathMode>{ sky_sync::SunPathMode::kNorthern, "Northern Sky", "northern" },
+			ui::ChoiceOption<sky_sync::SunPathMode>{ sky_sync::SunPathMode::kVanilla, "Vanilla", "vanilla" },
+			ui::ChoiceOption<sky_sync::SunPathMode>{ sky_sync::SunPathMode::kCustom, "Custom", "custom" }
 		};
 
 		settings::SettingsEdit edit{ *this };
@@ -1158,12 +1156,12 @@ namespace cs::features
 			if (_live.Draft().UseAlternateSunPath) {
 				field.Choice(&Settings::SunPath, sunPaths);
 				if (_live.Draft().SunPath == sky_sync::SunPathMode::kCustom)
-					field(&Settings::CustomAngle, { .format = "%.0f", .flags = dmui::ui::SliderFlags::kAlwaysClamp });
+					field(&Settings::CustomAngle, { .format = "%.0f", .flags = ui::SliderFlags::kAlwaysClamp });
 			}
 		}
 
 		if (const ui::Section section{ "sky-sync-shadows", "Shadows and Light" }; section) {
-			constexpr auto clamped = dmui::ui::SliderFlags::kAlwaysClamp;
+			constexpr auto clamped = ui::SliderFlags::kAlwaysClamp;
 			field(&Settings::MinShadowElevation, { .format = "%.1f deg", .flags = clamped });
 			field(&Settings::ShadowTransitionDuration, { .format = "%.0f", .flags = clamped });
 			field(&Settings::HorizonElevation, { .format = "%.1f deg", .flags = clamped });
@@ -1182,21 +1180,10 @@ namespace cs::features
 			const auto cell = player ? player->GetParentCell() : nullptr;
 			const std::string editorID(GetEditorID(GetCellWorldspace(cell)));
 			const bool listed = IsListed(field.Values().DisabledWorldspaces, editorID);
-			if (ui::native::IsDrawing()) {
-				const bool dis = editorID.empty() || listed;
-				if (ui::native::DrawActionButton("##skysync_add_ws", "Add current worldspace", "Adds the player's current worldspace to the list.", dis)) {
-					field.Values().DisabledWorldspaces.push_back(editorID);
-					edit.Apply({ true, true });
-				}
-			} else {
-				const dmui::DisabledScope disabled{ editorID.empty() || listed };
-				const auto add = ui::DrawActionField({ "AddCurrentWorldspace", { .label = "Current worldspace", .help = "Adds the player's current worldspace to the list." } },
-					[&](const char* a_label) {
-						const bool pressed = dmui::ui::Button(("Add " + (editorID.empty() ? std::string("-") : editorID) + a_label).c_str());
-						return ui::EditResult{ pressed, pressed };
-					});
-				if (edit.Apply(add))
-					field.Values().DisabledWorldspaces.push_back(editorID);
+			const bool dis = editorID.empty() || listed;
+			if (ui::native::DrawActionButton("##skysync_add_ws", "Add current worldspace", "Adds the player's current worldspace to the list.", dis)) {
+				field.Values().DisabledWorldspaces.push_back(editorID);
+				edit.Apply({ true, true });
 			}
 		}
 	}
@@ -1210,23 +1197,20 @@ namespace cs::features
 		const char* phase = sky ? phaseNames[static_cast<int>(engine::moon::GetPhase(*sky))] : "Unknown";
 		const auto drawMoon = [&](const char* a_label, Caster a_caster) {
 			const auto& color = _colors[static_cast<int>(a_caster)];
-			dmui::ui::Text("%s  [%s]  color (%.3f, %.3f, %.3f, %.3f)", a_label, phase, static_cast<double>(color.x), static_cast<double>(color.y), static_cast<double>(color.z), static_cast<double>(color.w));
+			ui::native::DrawNote(std::format("{} [{}] color ({:.3f}, {:.3f}, {:.3f}, {:.3f})", a_label, phase, color.x, color.y, color.z, color.w));
 		};
 		drawMoon("Masser", Caster::kMasser);
 		drawMoon("Secunda", Caster::kSecunda);
-
-		dmui::ui::Text("Dim: %.3f", static_cast<double>(_currentDim));
-		dmui::ui::Separator();
-		dmui::ui::Text("Shadow target: %s", casterNames[static_cast<int>(_shadowFader.target)]);
-		dmui::ui::Text("Shadow dir:    (%.2f, %.2f, %.2f)", static_cast<double>(_shadowFader.currentDir.x), static_cast<double>(_shadowFader.currentDir.y), static_cast<double>(_shadowFader.currentDir.z));
-		dmui::ui::Text("Transition intensity factor: %.3f", static_cast<double>(_shadowFader.intensityFactor));
-		dmui::ui::Text("Caster fade: %.3f", static_cast<double>(_shadowFader.casterFade));
+		ui::native::DrawNote(std::format("Dim: {:.3f} | Shadow target: {} | Dir: ({:.2f}, {:.2f}, {:.2f})",
+			_currentDim, casterNames[static_cast<int>(_shadowFader.target)],
+			_shadowFader.currentDir.x, _shadowFader.currentDir.y, _shadowFader.currentDir.z));
+		ui::native::DrawNote(std::format("Transition factor: {:.3f} | Caster fade: {:.3f}",
+			_shadowFader.intensityFactor, _shadowFader.casterFade));
 		if (_shadowFader.transitioning) {
 			const float t = _shadowFader.Progress(_settings.ShadowTransitionDuration);
-			dmui::ui::ProgressBar(t);
-			dmui::ui::Text("Transitioning %.0f%%", static_cast<double>(t * 100.0f));
+			ui::native::DrawNote(std::format("Transitioning {:.0f}%", t * 100.0f));
 		} else {
-			dmui::ui::TextDisabled("No transition");
+			ui::native::DrawNote("No transition");
 		}
 	}
 

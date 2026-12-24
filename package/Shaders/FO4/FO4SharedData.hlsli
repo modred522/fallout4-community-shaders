@@ -20,7 +20,7 @@ namespace FO4SharedData
 		uint EnabledScreenSpaceGI;
 		uint EnabledUnifiedWater;
 		uint EnabledScreenSpaceShadows;
-		uint EnabledVolumetricShadows;
+		uint FO4Reserved0;
 		float4 DirectionalAmbient[3];
 		uint EnabledLODBlending;
 		uint EnabledLightLimitFix;

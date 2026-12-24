@@ -12,8 +12,6 @@
 #include "Render/SubstrateSlots.h"
 #include "Telemetry/Telemetry.h"
 
-#include <DearModdingUI/Client.h>
-
 namespace cs::features
 {
 	namespace
@@ -144,9 +142,9 @@ namespace cs::features
 		}
 		if (const ui::Section section{ "vanilla-pbr-comparison", "Split-Screen Comparison", ui::Collapsible{} }; section) {
 			constexpr std::array splitModes{
-				dmui::ChoiceOption<SplitMode>{ SplitMode::kDirect, "Direct", "direct" },
-				dmui::ChoiceOption<SplitMode>{ SplitMode::kReflections, "Reflections", "reflections" },
-				dmui::ChoiceOption<SplitMode>{ SplitMode::kCombined, "Combined", "combined" }
+				ui::ChoiceOption<SplitMode>{ SplitMode::kDirect, "Direct", "direct" },
+				ui::ChoiceOption<SplitMode>{ SplitMode::kReflections, "Reflections", "reflections" },
+				ui::ChoiceOption<SplitMode>{ SplitMode::kCombined, "Combined", "combined" }
 			};
 			field(&Settings::SplitScreen, { .help = "Native on the left; selected Vanilla PBR paths on the right." });
 			field.Choice(&Settings::splitMode, splitModes, { .help = "Choose which feature paths use the split-screen side; Reflections is the live environment." });

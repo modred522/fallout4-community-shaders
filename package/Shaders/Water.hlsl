@@ -270,15 +270,15 @@ VS_OUTPUT main(VS_INPUT input)
 #	include "FO4/ShaderFixes.hlsli"
 #	include "FO4/FogConsumer.hlsli"
 #	include "FO4/WorldShadowConsumer.hlsli"
-#	ifdef VOLUMETRIC_SHADOWS
-#		include "FO4/VolumetricShadowsConsumer.hlsli"
+#	ifdef PHYSICAL_SHADOWS
+#		include "FO4/SunCascadeShadow.hlsli"
 #	endif
-#	if defined(VOLUMETRIC_SHADOWS) || defined(FO4_WORLD_SHADOW)
-// FO4: a disabled VSM falls back to the world term it adds to.
+#	if defined(PHYSICAL_SHADOWS) || defined(FO4_WORLD_SHADOW)
+// FO4: direct 2-cascade PCF sun shadow on water, falling back to WorldShadow when PhysicalShadows is off.
 float FO4WaterSunShadow(float3 worldPosition, float2 screenPosition)
 {
-#		ifdef VOLUMETRIC_SHADOWS
-	[branch] if (FO4SharedData::EnabledVolumetricShadows != 0) return FO4VolumetricShadows::GetWaterSurfaceShadow(worldPosition, screenPosition);
+#		ifdef PHYSICAL_SHADOWS
+	[branch] if ((FO4SharedData::EnabledPhysicalShadows & 1u) != 0u) return FO4SunCascadeShadow::GetWaterSurfaceShadow(worldPosition, screenPosition);
 #		endif
 #		ifdef FO4_WORLD_SHADOW
 	return WorldShadow::GetMultFromWorldPosition(worldPosition);

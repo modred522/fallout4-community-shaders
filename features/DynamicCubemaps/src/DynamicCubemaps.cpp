@@ -2,7 +2,6 @@
 #include "ScreenSpaceReflections.h"
 
 #include <DDSTextureLoader.h>
-#include <DearModdingUI/Client.h>
 #include <d3d11.h>
 
 #include <algorithm>
@@ -1095,10 +1094,10 @@ namespace cs::features
 			field(&Settings::engineCubeLod, { .label = "Engine Cube LOD" });
 			using dynamic_cubemaps::EngineCubeSize;
 			static constexpr std::array kSizes{
-				dmui::ChoiceOption<EngineCubeSize>{ EngineCubeSize::k256, "256", "256", true },
-				dmui::ChoiceOption<EngineCubeSize>{ EngineCubeSize::k512, "512", "512", true },
-				dmui::ChoiceOption<EngineCubeSize>{ EngineCubeSize::k1024, "1024", "1024", true },
-				dmui::ChoiceOption<EngineCubeSize>{ EngineCubeSize::k2048, "2048", "2048", true }
+				ui::ChoiceOption<EngineCubeSize>{ EngineCubeSize::k256, "256", "256", true },
+				ui::ChoiceOption<EngineCubeSize>{ EngineCubeSize::k512, "512", "512", true },
+				ui::ChoiceOption<EngineCubeSize>{ EngineCubeSize::k1024, "1024", "1024", true },
+				ui::ChoiceOption<EngineCubeSize>{ EngineCubeSize::k2048, "2048", "2048", true }
 			};
 			field.Choice(&Settings::engineCubeSize, kSizes, { .label = "Engine Cube Size" });
 		}

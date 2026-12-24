@@ -245,24 +245,6 @@ target(plugin_name, function()
         "features/*/src/**.cpp",
         "extern/bethesda-devbench/include/DevBenchAPI.cpp"
     )
-    local resources = {
-        ["src/Menu/Changelog.rc"] = { "CHANGELOG.md" }
-    }
-    for resource in pairs(resources) do
-        add_files(resource, { includedirs = os.projectdir() })
-    end
-
-    before_build(function(target)
-        -- The resource rule does not track RCDATA payload files.
-        for resource, payloads in pairs(resources) do
-            local resource_object = target:objectfile(resource)
-            for _, payload in ipairs(payloads) do
-                if os.isfile(resource_object) and os.mtime(path.join(os.projectdir(), payload)) > os.mtime(resource_object) then
-                    os.rm(resource_object)
-                end
-            end
-        end
-    end)
 
     add_headerfiles("src/**.h", "features/*/src/**.h")
     add_includedirs(generated_include, "src", "extern")
@@ -351,10 +333,7 @@ target(plugin_name, function()
 end)
 
 -- Host tests remain ordinary, non-default C++ executable targets.
-add_includedirs(
-    "src",
-    "extern/CommonLibF4/lib/dearmoddingui-api/include"
-)
+add_includedirs("src")
 
 target("FeatureConfigTests", function()
     set_kind("binary")
