@@ -78,9 +78,12 @@ namespace cs::render
 	inline constexpr SlotBlock kFullscreenDebugTextureSlot{ SlotKind::kTexture, kSlotAnyStage, true, 61, { "DebugTexture" } };
 
 	// Vertex, by owner.
-	// Phase F2 Next-Gen Foliage: 256x256 RGBA16F spring-damper 2D vector bend field (curr + prev for zero TAA ghosting) + hardware WRAP sampler.
+	// Phase F2-F3 Next-Gen Foliage: 256x256 RGBA16F spring-damper 2D vector bend field (t101..t102) +
+	// 256x256 RGBA16F 128 m traveling wind gust field (t126..t127) sharing hardware WRAP bilinear sampler s12.
 	inline constexpr SlotBlock kFoliageBendFieldSlot{ SlotKind::kTexture, kSlotVertex, true, 101,
 		{ "FoliageBendCurr", "FoliageBendPrev" } };
+	inline constexpr SlotBlock kFoliageWindFieldSlot{ SlotKind::kTexture, kSlotVertex, true, 126,
+		{ "FoliageWindCurr", "FoliageWindPrev" } };
 	inline constexpr SlotBlock kFoliageBendSamplerSlot{ SlotKind::kSampler, kSlotVertex, false, 12,
 		{ "FoliageBendWrapSampler" } };
 
@@ -234,6 +237,6 @@ namespace cs::render
 		&kSkylightingProbeSlot, &kSkylightingShadowVisibilitySlot, &kSkylightingCoverageSlot, &kTerrainShadowsHeightSlot, &kVanillaPbrEnvironmentSlot,
 		&kGlobalIlluminationSlot, &kGlobalIlluminationVoxelDensitySlot, &kGlobalIlluminationVoxelWrapSamplerSlot,
 		&kLlfTiledSlot,
-		&kFoliageBendFieldSlot, &kFoliageBendSamplerSlot
+		&kFoliageBendFieldSlot, &kFoliageWindFieldSlot, &kFoliageBendSamplerSlot
 	};
 }

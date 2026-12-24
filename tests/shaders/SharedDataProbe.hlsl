@@ -34,7 +34,8 @@ float4 main(float4 position : SV_Position) : SV_Target
 	value += asfloat(FO4SharedData::GIProbeOrigin[2].x) + FO4SharedData::GIProbeSpacingAndIntensity.w + FO4SharedData::GIParams.w +
 	         FO4SharedData::GIInteriorParams.z + FO4SharedData::GIVoxelC0OriginAndSize.w + FO4SharedData::GIVoxelC1OriginAndSize.w +
 	         FO4SharedData::FoliageParams0.w + FO4SharedData::FoliageParams1.x +
-	         FO4SharedData::FoliageBendOrigin.x + FO4SharedData::FoliageBendParams.x;
+	         FO4SharedData::FoliageBendOrigin.x + FO4SharedData::FoliageBendParams.x +
+	         FO4SharedData::FoliageWindOrigin.x + FO4SharedData::FoliageWindParams0.x + FO4SharedData::FoliageWindParams1.x;
 	value += SharedData::DepthTexture.Load(int3(position.xy, 0)).x;
 #	ifdef PHYSICAL_SHADOWS
 	value += FO4SunCascadeShadow::GetWaterSurfaceShadow(position.xyz, position.xy);

@@ -51,6 +51,20 @@ namespace cs::features::foliage
 		float InteractionDamping = 0.72f;
 		// Estimate: maximum interactive height above actor feet (meters) to isolate high tree canopies above 2.2 m.
 		float ShrubMaxHeightM = 2.20f;
+
+		// Phase F3: Next-Gen 4-layer hierarchical physical foliage wind driven by WeatherCore's single 10 m wind state
+		// (signed off default ON via foliage_phase_f3 review).
+		bool EnableNextGenWind = true;
+		// Estimate: global wind response multiplier across trees, shrubs and grass.
+		float WindStrength = 1.00f;
+		// Estimate: L0 whole-tree Euler-Bernoulli cantilever trunk bend multiplier (bit-identical on bark & leaves).
+		float TrunkBendStrength = 1.00f;
+		// Estimate: L1 spatially coherent independent per-branch sway multiplier.
+		float BranchSwayStrength = 1.00f;
+		// Estimate: L2 high-frequency vortex-induced leaf-edge flutter multiplier.
+		float LeafFlutterStrength = 1.00f;
+		// Estimate: 2D traveling grass wave & gust flattening multiplier.
+		float GrassWindStrength = 1.00f;
 	};
 
 	inline constexpr settings::Schema kSchema{
@@ -71,6 +85,12 @@ namespace cs::features::foliage
 			settings::Field{ "InteractionStrength", "Multiplier for grass and shrub parting displacement around players, companions and creatures.", &Settings::InteractionStrength, settings::Range{ 0.0f, 1.50f } },
 			settings::Field{ "InteractionStiffness", "Spring recovery frequency (rad/s); higher values rebound faster after passing through vegetation.", &Settings::InteractionStiffness, settings::Range{ 1.50f, 8.00f } },
 			settings::Field{ "InteractionDamping", "Spring damping ratio (0.72 natural subtle elastic rebound; 1.00 smooth settle with zero overshoot).", &Settings::InteractionDamping, settings::Range{ 0.35f, 1.20f } },
-			settings::Field{ "ShrubMaxHeightM", "Maximum vertical height above actor feet (meters) affected by foliage interaction (isolates tall tree canopies).", &Settings::ShrubMaxHeightM, settings::Range{ 1.00f, 3.50f } } }
+			settings::Field{ "ShrubMaxHeightM", "Maximum vertical height above actor feet (meters) affected by foliage interaction (isolates tall tree canopies).", &Settings::ShrubMaxHeightM, settings::Range{ 1.00f, 3.50f } },
+			settings::Field{ "EnableNextGenWind", "Enable WeatherCore-driven 4-layer hierarchical physical wind (128 m 2D traveling gust waves, synchronized trunk cantilever bend, independent per-branch sway, and vortex leaf-edge flutter).", &Settings::EnableNextGenWind },
+			settings::Field{ "WindStrength", "Global response multiplier for Next-Gen hierarchical foliage wind across trees, shrubs and grass.", &Settings::WindStrength, settings::Range{ 0.0f, 2.0f } },
+			settings::Field{ "TrunkBendStrength", "L0 whole-tree cantilever trunk sway multiplier (shared bit-identically by tree trunks and canopies).", &Settings::TrunkBendStrength, settings::Range{ 0.0f, 2.0f } },
+			settings::Field{ "BranchSwayStrength", "L1 independent per-branch sway and cross-wind vortex oscillation multiplier.", &Settings::BranchSwayStrength, settings::Range{ 0.0f, 2.0f } },
+			settings::Field{ "LeafFlutterStrength", "L2 high-frequency vortex-induced leaf-edge flutter during gusts (replaces stock normal inflation).", &Settings::LeafFlutterStrength, settings::Range{ 0.0f, 2.0f } },
+			settings::Field{ "GrassWindStrength", "2D traveling grass wave, gust flattening, and arc-length bending multiplier.", &Settings::GrassWindStrength, settings::Range{ 0.0f, 2.0f } } }
 	};
 }

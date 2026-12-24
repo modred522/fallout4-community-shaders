@@ -60,6 +60,11 @@ namespace FO4Foliage
 		return (Flags() & 65u) == 65u;
 	}
 
+	bool IsNextGenWindActive()
+	{
+		return (Flags() & 129u) == 129u;
+	}
+
 	float GrassNormalUpBlend()
 	{
 		return saturate(FO4SharedData::FoliageParams1.y);
@@ -266,4 +271,7 @@ namespace FO4Foliage
 	}
 #endif
 }
+#ifdef BSDFPREPASS_VS_SOURCE
+#	include "FO4/FoliageWind.hlsli"
+#endif
 #endif

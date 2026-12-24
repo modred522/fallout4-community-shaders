@@ -124,8 +124,9 @@
 #	endif
 
 // FO4: PARALLAX/LANDSCAPE map to prepass variants that carry world position.
+// Phase F3: permit opaque TREE_ANIM trunks (!ALPHA_TEST) to keep 3D BC7 POM bark relief while swaying in lockstep with canopies.
 #	if defined(EXTENDED_MATERIALS) && !TESSELLATE_DISP_HEIGHT && !(defined(OG) && BLEND)
-#		if TEXTURE && !LANDSCAPE && !MODELSPACENORMALS && !(LOD_LANDSCAPE || SKIN_TINT || HAIR || EYE || FACE || TREE_ANIM || GRASS || DISMEMBERMENT_MEATCUFF || PIPBOY_SCREEN || MENU_SCREEN)
+#		if TEXTURE && !LANDSCAPE && !MODELSPACENORMALS && !(LOD_LANDSCAPE || SKIN_TINT || HAIR || EYE || FACE || (TREE_ANIM && ALPHA_TEST) || GRASS || DISMEMBERMENT_MEATCUFF || PIPBOY_SCREEN || MENU_SCREEN)
 #			define EMAT
 #			define EMAT_OBJECT
 #		elif LANDSCAPE && !INSTANCED
@@ -1876,7 +1877,7 @@ struct PS_OUTPUT
 #		define TREE_PREVIOUS_DISTANCE treeDistance
 #	endif
 
-#	if defined(FO4_FOLIAGE_VS) && ((GRASS && VC) || (TREE_ANIM && VC && !SKINNED))
+#	if defined(FO4_FOLIAGE_VS) && (GRASS || (TREE_ANIM && !SKINNED))
 #		include "FO4/Foliage.hlsli"
 #	endif
 
@@ -2689,6 +2690,30 @@ VertexOutput main(VertexInput input)
 	binormal = ProjectRows(input.grass_row0.xyz, input.grass_row1.xyz, grassRow2, binormal);
 	tangent = ProjectRows(input.grass_row0.xyz, input.grass_row1.xyz, grassRow2, tangent);
 #		if VC
+	float3 grassGust = float3(0.0, 0.0, 0.0);
+	float3 grassNormalTilt = float3(0.0, 0.0, 0.0);
+#			if defined(FO4_FOLIAGE_VS)
+	[branch] if (FO4Foliage::IsNextGenWindActive())
+	{
+		const float4 grassRootLocal = float4(input.grass_origin.xyz, 1.0);
+		const float2 absGrassRootXY = float2(dot(World_row0, grassRootLocal), dot(World_row1, grassRootLocal));
+		grassGust = FO4Foliage::EvaluateGrassWindUnits(
+			absGrassRootXY, grassPlaced, VERTEX_COLOR.a,
+			FO4Foliage::FoliageWindCurr, FO4Foliage::WindClockCurr(), grassNormalTilt);
+	}
+	else
+	{
+		float2 grassAngle = float2(WindVector.w, WindVector.z) - (input.grass_origin.x + input.grass_origin.y) * 0.0078125;
+		float grassSpan = (WindVectorEx.y - WindVectorEx.x) * 0.5;
+		grassAngle *= WindVectorEx.z;
+		float grassSweep = GrassGust(grassAngle.x, grassSpan) * (VERTEX_COLOR.a * VERTEX_COLOR.a * 0.5);
+		float3 grassLean;
+		sincos(WindVector.x, grassLean.y, grassLean.x);
+		grassLean.z = 0.0;
+		grassGust = grassLean * grassSweep;
+		grassNormalTilt = grassGust;
+	}
+#			else
 	float2 grassAngle = float2(WindVector.w, WindVector.z) - (input.grass_origin.x + input.grass_origin.y) * 0.0078125;
 	float grassSpan = (WindVectorEx.y - WindVectorEx.x) * 0.5;
 	grassAngle *= WindVectorEx.z;
@@ -2696,17 +2721,43 @@ VertexOutput main(VertexInput input)
 	float3 grassLean;
 	sincos(WindVector.x, grassLean.y, grassLean.x);
 	grassLean.z = 0.0;
-	float3 grassGust = grassLean * grassSweep;
+	grassGust = grassLean * grassSweep;
+	grassNormalTilt = grassGust;
+#			endif
 #		else
 	float3 grassGust = float3(0.0, 0.0, 0.0);
+	float3 grassNormalTilt = float3(0.0, 0.0, 0.0);
 #		endif
-	normal = normalize(normal + grassGust);
-	binormal = normalize(binormal + grassGust);
-	tangent = normalize(tangent + grassGust);
+	normal = normalize(normal + grassNormalTilt);
+	binormal = normalize(binormal + grassNormalTilt);
+	tangent = normalize(tangent + grassNormalTilt);
 	position.xyz = grassPlaced + grassGust + input.grass_origin.xyz;
 #		if VC && (!(TREE_ANIM || SPLINE) || defined(FO4_GRASS_PREVIOUS_GUST))
 	// The previous gust only shapes the previous frame, so it is taken after the blade lands.
-	float3 grassPreviousGust = grassLean * (GrassGust(grassAngle.y, grassSpan) * (VERTEX_COLOR.a * VERTEX_COLOR.a * 0.5));
+	float3 grassPreviousGust = float3(0.0, 0.0, 0.0);
+#			if defined(FO4_FOLIAGE_VS)
+	[branch] if (FO4Foliage::IsNextGenWindActive())
+	{
+		const float4 prevGrassRootLocal = float4(input.grass_origin.xyz, 1.0);
+		const float2 prevAbsGrassRootXY = float2(dot(PreviousWorld_row0, prevGrassRootLocal), dot(PreviousWorld_row1, prevGrassRootLocal));
+		float3 unusedPrevTilt;
+		grassPreviousGust = FO4Foliage::EvaluateGrassWindUnits(
+			prevAbsGrassRootXY, grassPlaced, VERTEX_COLOR.a,
+			FO4Foliage::FoliageWindPrev, FO4Foliage::WindClockPrev(), unusedPrevTilt);
+	}
+	else
+	{
+		float2 prevGrassAngle = float2(WindVector.w, WindVector.z) - (input.grass_origin.x + input.grass_origin.y) * 0.0078125;
+		float prevGrassSpan = (WindVectorEx.y - WindVectorEx.x) * 0.5;
+		prevGrassAngle *= WindVectorEx.z;
+		float3 prevGrassLean;
+		sincos(WindVector.x, prevGrassLean.y, prevGrassLean.x);
+		prevGrassLean.z = 0.0;
+		grassPreviousGust = prevGrassLean * (GrassGust(prevGrassAngle.y, prevGrassSpan) * (VERTEX_COLOR.a * VERTEX_COLOR.a * 0.5));
+	}
+#			else
+	grassPreviousGust = grassLean * (GrassGust(grassAngle.y, grassSpan) * (VERTEX_COLOR.a * VERTEX_COLOR.a * 0.5));
+#			endif
 #		elif !(TREE_ANIM || SPLINE)
 	float3 grassPreviousGust = float3(0.0, 0.0, 0.0);
 #		endif
@@ -2743,6 +2794,10 @@ VertexOutput main(VertexInput input)
 #	endif
 
 #	if TREE_ANIM
+#		if defined(FO4_FOLIAGE_VS) && !SKINNED && !GRASS
+	const float3 foliageLocalRestPos = position.xyz;
+	const float3 foliageLocalRestNormal = normal;
+#		endif
 #		if GRASS
 	// A blade already scales its own wind rows, so a grassy trunk takes the shape lane raw.
 	float windStrength = TreeParams.w;
@@ -2776,7 +2831,13 @@ VertexOutput main(VertexInput input)
 	// A bare trunk keeps its previous frame where the leaf found it, so the sway lands later.
 	float4 previousPosition = float4(position.xyz, 1.0);
 #		endif
+#		if defined(FO4_FOLIAGE_VS) && !SKINNED && !GRASS
+	// Phase F3: suppress stock isotropic normal inflation when Next-Gen 4-layer hierarchical wind is active.
+	if (!FO4Foliage::IsNextGenWindActive())
+		position.xyz = normal * leafSway.x * windWeight + position.xyz;
+#		else
 	position.xyz = normal * leafSway.x * windWeight + position.xyz;
+#		endif
 #		if SKINNED
 	// The palette blends an already bent vertex, so the trunk leans about the model origin.
 	float treeRatio = (position.x + position.y + position.z) / TreeParams.x;
@@ -2894,6 +2955,30 @@ VertexOutput main(VertexInput input)
 	float treeDepth = dot(worldRow3, position);
 	float3 treeDelta = treePlaced - treeOrigin;
 	float treeDistance = length(treeDelta);
+#		if defined(FO4_FOLIAGE_VS) && !SKINNED && !GRASS
+	float4 world;
+	[branch] if (FO4Foliage::IsNextGenWindActive())
+	{
+		const float3 absTreeOrigin = treeOrigin + PosAdjust.xyz;
+		const float3 absVertPos = treePlaced + PosAdjust.xyz;
+		const float3 windDisp = FO4Foliage::EvaluateTreeWindUnits(
+			absTreeOrigin, absVertPos, foliageLocalRestPos, foliageLocalRestNormal,
+			VERTEX_COLOR.a, FO4Foliage::FoliageWindCurr, FO4Foliage::WindClockCurr());
+		world = float4(treePlaced + windDisp, treeDepth);
+	}
+	else
+	{
+		float treeRatio = (treeDelta.x + treeDelta.y + treeDelta.z) / TreeParams.x;
+		float2 windTime = windBeat * WindVectorEx.z;
+		// The flat lane keeps the lean a triple, so the sway never leaves the ground plane.
+		float3 windLean;
+		sincos(WindVector.x, windLean.y, windLean.x);
+		windLean.z = 0.0;
+		world = float4(BendTree(treeOrigin, treeDelta, treeDistance,
+						   (TreeThrow(treeRatio, windSeed, windTime.x * windStrength) * windLean) * windWeight),
+			treeDepth);
+	}
+#		else
 	float treeRatio = (treeDelta.x + treeDelta.y + treeDelta.z) / TreeParams.x;
 	float2 windTime = windBeat * WindVectorEx.z;
 	// The flat lane keeps the lean a triple, so the sway never leaves the ground plane.
@@ -2903,6 +2988,7 @@ VertexOutput main(VertexInput input)
 	float4 world = float4(BendTree(treeOrigin, treeDelta, treeDistance,
 							  (TreeThrow(treeRatio, windSeed, windTime.x * windStrength) * windLean) * windWeight),
 		treeDepth);
+#		endif
 #	elif SPLINE
 	float4 worldRow0 = World_row0;
 	float4 worldRow1 = World_row1;
@@ -2953,6 +3039,38 @@ VertexOutput main(VertexInput input)
 #	elif STRUCTURED_TERRAIN
 	float3 previous = OffsetPosition(position, PreviousPosAdjust.xyz);
 #	elif TREE_ANIM
+#		if defined(FO4_FOLIAGE_VS) && !SKINNED && !GRASS
+	float3 previous;
+	[branch] if (FO4Foliage::IsNextGenWindActive())
+	{
+		const float3 prevPlaced = TransformPosition(PreviousWorld_row0,
+			PreviousWorld_row1, PreviousWorld_row2,
+			PreviousPosAdjust.xyz, previousPosition);
+		const float3 prevAbsOrigin = previousOrigin + PreviousPosAdjust.xyz;
+		const float3 prevAbsVertPos = prevPlaced + PreviousPosAdjust.xyz;
+		const float3 prevWindDisp = FO4Foliage::EvaluateTreeWindUnits(
+			prevAbsOrigin, prevAbsVertPos, foliageLocalRestPos, foliageLocalRestNormal,
+			VERTEX_COLOR.a, FO4Foliage::FoliageWindPrev, FO4Foliage::WindClockPrev());
+		previous = prevPlaced + prevWindDisp;
+	}
+	else
+	{
+		// The previous frame sways only where it is projected, so the leaf lane is taken here.
+		previousPosition.xyz = normal * leafSway.y * windWeight + previousPosition.xyz;
+		float3 previousDelta = TransformPosition(PreviousWorld_row0,
+								   PreviousWorld_row1, PreviousWorld_row2,
+								   PreviousPosAdjust.xyz, previousPosition) -
+		                       previousOrigin;
+		float previousRatio =
+			(previousDelta.x + previousDelta.y + previousDelta.z) / TreeParams.x;
+		float2 prevWindTime = windBeat * WindVectorEx.z;
+		float3 prevWindLean;
+		sincos(WindVector.x, prevWindLean.y, prevWindLean.x);
+		prevWindLean.z = 0.0;
+		previous = BendTree(previousOrigin, previousDelta, TREE_PREVIOUS_DISTANCE,
+			(prevWindLean * TreeThrow(previousRatio, windSeed, prevWindTime.y * windStrength)) * windWeight);
+	}
+#		else
 	// The previous frame sways only where it is projected, so the leaf lane is taken here.
 	previousPosition.xyz = normal * leafSway.y * windWeight + previousPosition.xyz;
 	float3 previousDelta = TransformPosition(PreviousWorld_row0,
@@ -2963,6 +3081,7 @@ VertexOutput main(VertexInput input)
 		(previousDelta.x + previousDelta.y + previousDelta.z) / TreeParams.x;
 	float3 previous = BendTree(previousOrigin, previousDelta, TREE_PREVIOUS_DISTANCE,
 		(windLean * TreeThrow(previousRatio, windSeed, windTime.y * windStrength)) * windWeight);
+#		endif
 #	elif SPLINE
 	float3 previous = ProjectRows(
 		float4(PreviousWorld_row0.xyz, previousSway.x),

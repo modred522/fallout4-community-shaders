@@ -196,19 +196,28 @@ namespace cs::render
 		DirectX::XMFLOAT4 GIInteriorParams{ 1.0f, 1.0f, 0.0f, 0.12f };
 		DirectX::XMFLOAT4 GIVoxelC0OriginAndSize{ 0.0f, 0.0f, 0.0f, 10.5f };
 		DirectX::XMFLOAT4 GIVoxelC1OriginAndSize{ 0.0f, 0.0f, 0.0f, 21.0f };
-		// Phase F1-F2 Next-Gen Foliage:
+		// Phase F1-F3 Next-Gen Foliage:
 		// FoliageParams0 = (translucencyStrength, translucencyWrap, alphaSharpenStrength, asfloat(flags:
 		//   bit0=active, bit1=translucency, bit2=decoupleAO, bit3=antiFlickerAlpha, bit4=colorVariation,
-		//   bit5=grassLighting, bit6=foliageInteraction)).
+		//   bit5=grassLighting, bit6=foliageInteraction, bit7=nextGenWind)).
 		// FoliageParams1 = (instanceColorVariation, grassNormalUpBlend, grassRootAO, grassRoughnessFloor).
 		// FoliageBendOrigin = (originWorldX_units, originWorldY_units, originWrapTexelX_norm, originWrapTexelY_norm).
 		// FoliageBendParams = (interactionStrength, shrubMaxHeightM, fieldRefZ_units, invWorldSizeUnits).
+		// FoliageWindOrigin = (originWorldX_units, originWorldY_units, originWrapTexelX_norm, originWrapTexelY_norm).
+		// FoliageWindParams0 = (windStrength, trunkBendStrength, branchSwayStrength, leafFlutterStrength).
+		// FoliageWindParams1 = (grassWindStrength, windClockCurrSec, windClockPrevSec, invWindWorldSizeUnits).
 		DirectX::XMFLOAT4 FoliageParams0{ 1.0f, 0.50f, 0.75f, 0.0f };
 		DirectX::XMFLOAT4 FoliageParams1{ 0.45f, 0.55f, 0.35f, 0.65f };
 		DirectX::XMFLOAT4 FoliageBendOrigin{ 0.0f, 0.0f, 0.0f, 0.0f };
 		DirectX::XMFLOAT4 FoliageBendParams{ 1.0f, 2.20f, 0.0f, 1.0f / 2240.0f };
+		DirectX::XMFLOAT4 FoliageWindOrigin{ 0.0f, 0.0f, 0.0f, 0.0f };
+		DirectX::XMFLOAT4 FoliageWindParams0{ 1.0f, 1.0f, 1.0f, 1.0f };
+		DirectX::XMFLOAT4 FoliageWindParams1{ 1.0f, 0.0f, 0.0f, 1.0f / 8960.0f };
 	};
-	static_assert(sizeof(FO4SharedDataCB) == 1184);
+	static_assert(sizeof(FO4SharedDataCB) == 1232);
+	static_assert(offsetof(FO4SharedDataCB, FoliageWindParams1) == 1216);
+	static_assert(offsetof(FO4SharedDataCB, FoliageWindParams0) == 1200);
+	static_assert(offsetof(FO4SharedDataCB, FoliageWindOrigin) == 1184);
 	static_assert(offsetof(FO4SharedDataCB, FoliageBendParams) == 1168);
 	static_assert(offsetof(FO4SharedDataCB, FoliageBendOrigin) == 1152);
 	static_assert(offsetof(FO4SharedDataCB, FoliageParams1) == 1136);

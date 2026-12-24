@@ -328,6 +328,8 @@ namespace
 			ABI(FO4SharedDataCB, GIVoxelC0OriginAndSize), ABI(FO4SharedDataCB, GIVoxelC1OriginAndSize),
 			ABI(FO4SharedDataCB, FoliageParams0), ABI(FO4SharedDataCB, FoliageParams1),
 			ABI(FO4SharedDataCB, FoliageBendOrigin), ABI(FO4SharedDataCB, FoliageBendParams),
+			ABI(FO4SharedDataCB, FoliageWindOrigin), ABI(FO4SharedDataCB, FoliageWindParams0),
+			ABI(FO4SharedDataCB, FoliageWindParams1),
 			ABI(FO4SharedDataCB, EnabledDynamicCubemaps), ABI(FO4SharedDataCB, EnabledWaterEffects),
 			ABI(FO4SharedDataCB, EnabledTerrainVariation), ABI(FO4SharedDataCB, EnabledSkylighting),
 			ABI(FO4SharedDataCB, EnabledScreenSpaceGI), ABI(FO4SharedDataCB, EnabledUnifiedWater),

@@ -152,6 +152,7 @@ namespace
 			{ "FO4/GlobalIllumination/GINearFieldCS.hlsl", "cs_5_0", { { "FO4CS_SUBSTRATE", "1" }, { "CS_NF_BILATERAL", "1" } }, {}, "CS_NFBilateral" },
 			{ "FO4/GlobalIllumination/GIVoxelDebugPS.hlsl", "ps_5_0", { { "FO4CS_SUBSTRATE", "1" } } },
 			{ "FO4/Foliage/FoliageBendFieldCS.hlsl", "cs_5_0", {}, {}, "main" },
+			{ "FO4/Foliage/FoliageWindFieldCS.hlsl", "cs_5_0", {}, {}, "main" },
 
 			{ "FO4/ScreenSpaceReflections/HiZBuildCS.hlsl", "cs_5_0", {}, {}, "CS_HiZBuild03" },
 			{ "FO4/ScreenSpaceReflections/HiZBuildCS.hlsl", "cs_5_0", {}, {}, "CS_HiZBuild46" },

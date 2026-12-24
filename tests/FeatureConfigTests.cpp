@@ -1295,6 +1295,8 @@ size = nan
 			// Phase F2 GrassLighting & FoliageBendField defaults (signed off default ON via foliage_phase_f2 review).
 			CHECK(foliageNeutral.EnableGrassLighting);
 			CHECK(foliageNeutral.EnableFoliageInteraction);
+			// Phase F3 Next-Gen 4-layer hierarchical physical wind default (signed off default ON via foliage_phase_f3 review).
+			CHECK(foliageNeutral.EnableNextGenWind);
 			const cs::features::ssgi_settings::Settings ssgiNeutral{};
 			CHECK(ssgiNeutral.vbShortRangeWithGI);
 			CHECK(ssgiNeutral.vbShortRangeRadiusMeters >= 0.25f && ssgiNeutral.vbShortRangeRadiusMeters <= 1.50f);
