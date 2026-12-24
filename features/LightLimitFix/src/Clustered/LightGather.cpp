@@ -2,6 +2,7 @@
 
 #include "Sidecar/LightSidecar.h"
 
+#include <algorithm>
 #include <cmath>
 #include <mutex>
 
@@ -84,6 +85,95 @@ namespace cs::features::light_limit_fix
 			add(light.get(), false);
 		for (auto& light : a_scene.shadowLights)
 			add(light.get(), true);
+		_stats.lights = static_cast<std::uint32_t>(_lights.size());
+	}
+
+	void LightGather::GatherWorld(RE::ShadowSceneNode& a_scene, const DirectX::XMFLOAT4& a_posAdjust,
+		float a_maxRangeUnits, std::size_t a_maxCount,
+		SidecarSnapshot a_snapshot, LocalShadowResolver a_localShadow)
+	{
+		Clear();
+		const std::size_t limit = std::min(a_maxCount, static_cast<std::size_t>(kMaxLights));
+		if (limit == 0 || a_maxRangeUnits <= 1.0f)
+			return;
+
+		struct Candidate
+		{
+			LightData light;
+			ConeData cone;
+			float sortDist;
+		};
+		std::vector<Candidate> candidates;
+		candidates.reserve(std::min<std::size_t>(limit, 256u));
+
+		const float fadeStart = a_maxRangeUnits * 0.80f;
+		const float invFadeSpan = 1.0f / std::max(a_maxRangeUnits - fadeStart, 1.0f);
+
+		const auto add = [&](RE::BSLight* a_light, bool a_shadowList) {
+			auto* niLight = a_light ? a_light->GetSourceLight() : nullptr;
+			// Intentionally ignore a_light->cullResult (camera frustum cull) and render currentFade so rotating
+			// the camera never drops off-screen room lights out of world-space GI surface relighting.
+			if (!niLight || niLight->GetAppCulled())
+				return;
+
+			LightData light = a_snapshot(a_light, false);
+			if ((light.lightFlags & kInitialised) == 0)
+				light = NativeLightData(*niLight, niLight->GetRadius());
+
+			const auto& position = niLight->world.translate;
+			const float rx = position.x - a_posAdjust.x;
+			const float ry = position.y - a_posAdjust.y;
+			const float rz = position.z - a_posAdjust.z;
+			const float dist = std::sqrt(rx * rx + ry * ry + rz * rz);
+			const float signedDist = dist - light.radius;
+			if (signedDist > a_maxRangeUnits || light.radius <= 1e-4f)
+				return;
+
+			// Smooth radial fade at outer GI bubble edge so lights never pop on camera translation.
+			if (signedDist > fadeStart) {
+				const float t = std::clamp((signedDist - fadeStart) * invFadeSpan, 0.0f, 1.0f);
+				light.fade *= 1.0f - t * t * (3.0f - 2.0f * t);
+			}
+			if ((std::abs(light.color.x) + std::abs(light.color.y) + std::abs(light.color.z)) * light.fade <= 1e-4f)
+				return;
+
+			light.positionWS.data = { rx, ry, rz };
+			if (!a_light->affectWater)
+				light.lightFlags |= kNoWater;
+			if (a_shadowList) {
+				light.lightFlags |= kShadowCaster;
+				if (a_localShadow && a_light->IsShadowLight())
+					a_localShadow(static_cast<RE::BSShadowLight&>(*a_light), light);
+			}
+
+			ConeData cone{};
+			if (a_light->GetShape() == RE::BSLight::Shape::kCone) {
+				const auto& direction = niLight->world.rotate[0];
+				cone = { .direction = { direction.x, direction.y, direction.z },
+					.cosHalfAngle = a_light->cone.cosineCutoff,
+					.exponent = a_light->cone.exponent + 0.001f };
+			}
+			candidates.push_back({ light, cone, signedDist });
+		};
+
+		{
+			std::scoped_lock lock(a_scene.lightLock);
+			for (auto& light : a_scene.nonShadowLights)
+				add(light.get(), false);
+			for (auto& light : a_scene.shadowLights)
+				add(light.get(), true);
+		}
+
+		if (candidates.size() > limit) {
+			std::nth_element(candidates.begin(), candidates.begin() + static_cast<std::ptrdiff_t>(limit), candidates.end(),
+				[](const Candidate& a, const Candidate& b) noexcept { return a.sortDist < b.sortDist; });
+			candidates.resize(limit);
+		}
+
+		for (const auto& c : candidates) {
+			_lights.push_back(c.light);
+			_cones.push_back(c.cone);
+		}
 		_stats.lights = static_cast<std::uint32_t>(_lights.size());
 	}
 }

@@ -517,6 +517,20 @@ namespace
 				CHECK(ReadFile(a_path) == before);
 			}
 		}
+		{
+			// Regression: closing the settings drawer calls QueueEdits(true) after an external commit
+			// (Overview quick slider / preset / filmstrip) advanced _version without updating _draftVersion.
+			// QueueEdits(true) must resync the stale draft instead of reverting live settings & disk.
+			Binding binding;
+			open(binding, "");
+			(void)binding.Draft();
+			CHECK(commit(binding, "local_shadow_filter_scale = 1.75\n", Scope::kImmediate, Persist::kNow));
+			CHECK(binding.Get().localShadowFilterScale == 1.75f);
+			CHECK(!binding.QueueEdits(true));
+			CHECK(binding.Get().localShadowFilterScale == 1.75f);
+			CHECK(binding.Draft().localShadowFilterScale == 1.75f);
+			CHECK(LoadFile(a_path).table["features"]["LightLimitFix"]["settings"]["local_shadow_filter_scale"].value<double>() == 1.75);
+		}
 	}
 
 	void TestLightAuthoring(const std::filesystem::path& a_directory)

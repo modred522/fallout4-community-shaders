@@ -14,6 +14,7 @@
 #include "Render/Engine.h"
 #include "Render/FeatureShaderBindings.h"
 #include "Render/FrameBuffer.h"
+#include "Render/FrameDispatcher.h"
 #include "Render/FrameState.h"
 #include "Render/RenderExtents.h"
 #include "Render/RenderHooks.h"
@@ -831,7 +832,7 @@ namespace cs::features
 		// Symmetric 4-stop span on both highlights (-4..0 EV) and shadows (0..+4 EV) gives night lamps full recovery headroom.
 		const float hiScale = std::exp2(-4.0f * (1.0f - std::clamp(values.localHighlightContrast, 0.0f, 1.0f)));
 		const float loScale = std::exp2(4.0f * (1.0f - std::clamp(values.localShadowContrast, 0.0f, 1.0f)));
-		const float targetLinear = kExposureTarget * std::exp2(values.localMiddleGreyBias);
+		const float targetLinear = kExposureTarget * std::exp2(values.localMiddleGreyBias + _settings.exposureCompensation);
 		const float targetTonemapped = std::sqrt((std::max)(targetLinear, 0.0f) / (1.0f + (std::max)(targetLinear, 0.0f)));
 		const float invSrcW = 1.0f / static_cast<float>((std::max)(a_sourceWidth, 1u));
 		const float invSrcH = 1.0f / static_cast<float>((std::max)(a_sourceHeight, 1u));
@@ -1069,18 +1070,22 @@ namespace cs::features
 
 	void PostProcessing::SetSplitCompareEnabled(bool a_enabled)
 	{
-		toml::table patch;
-		patch.insert("SplitCompare", a_enabled);
-		std::string err;
-		(void)FeatureManager::Get().CommitLiveSettings(*this, patch, settings::Scope::kImmediate, settings::Persist::kNo, "PostProcessing::SplitCompare", err);
+		cs::render::PostToFrame([this, a_enabled] {
+			toml::table patch;
+			patch.insert("SplitCompare", a_enabled);
+			std::string err;
+			(void)FeatureManager::Get().CommitLiveSettings(*this, patch, settings::Scope::kImmediate, settings::Persist::kNo, "PostProcessing::SplitCompare", err);
+		});
 	}
 
 	void PostProcessing::SetSplitComparePosition(float a_pos)
 	{
-		toml::table patch;
-		patch.insert("SplitComparePosition", static_cast<double>(std::clamp(a_pos, 0.05f, 0.95f)));
-		std::string err;
-		(void)FeatureManager::Get().CommitLiveSettings(*this, patch, settings::Scope::kImmediate, settings::Persist::kNo, "PostProcessing::SplitComparePosition", err);
+		cs::render::PostToFrame([this, a_pos] {
+			toml::table patch;
+			patch.insert("SplitComparePosition", static_cast<double>(std::clamp(a_pos, 0.05f, 0.95f)));
+			std::string err;
+			(void)FeatureManager::Get().CommitLiveSettings(*this, patch, settings::Scope::kImmediate, settings::Persist::kNo, "PostProcessing::SplitComparePosition", err);
+		});
 	}
 
 	std::vector<post_processing::ColorStylePreset> PostProcessing::GetColorStyles()
@@ -1143,10 +1148,13 @@ namespace cs::features
 
 	bool PostProcessing::ApplyColorStyleId(const std::string& a_styleId)
 	{
-		toml::table patch;
-		patch.insert("ColorStyle", a_styleId);
-		std::string err;
-		return FeatureManager::Get().CommitLiveSettings(*this, patch, settings::Scope::kAll, settings::Persist::kNow, "PostProcessing::ApplyColorStyle", err);
+		cs::render::PostToFrame([this, a_styleId] {
+			toml::table patch;
+			patch.insert("ColorStyle", a_styleId);
+			std::string err;
+			(void)FeatureManager::Get().CommitLiveSettings(*this, patch, settings::Scope::kAll, settings::Persist::kNow, "PostProcessing::ApplyColorStyle", err);
+		});
+		return true;
 	}
 
 	bool PostProcessing::SaveCurrentAsCustomStyle(const std::string& a_name, std::string& a_error)

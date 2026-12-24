@@ -428,33 +428,20 @@ namespace cs::features
 			}
 			const float brick0 = voxC0Units * static_cast<float>(kBrickSize);
 			const float brick1 = voxC1Units * static_cast<float>(kBrickSize);
-			if (_gridInitialized.load(std::memory_order_acquire)) {
-				c0OriginAndSize = {
-					static_cast<float>(_brickOrigin[0][0]) * brick0,
-					static_cast<float>(_brickOrigin[0][1]) * brick0,
-					static_cast<float>(_brickOrigin[0][2]) * brick0,
-					voxC0Units
-				};
-				c1OriginAndSize = {
-					static_cast<float>(_brickOrigin[1][0]) * brick1,
-					static_cast<float>(_brickOrigin[1][1]) * brick1,
-					static_cast<float>(_brickOrigin[1][2]) * brick1,
-					voxC1Units
-				};
-			} else {
-				c0OriginAndSize = {
-					static_cast<float>(static_cast<std::int32_t>(std::floor(camPos[0] / brick0)) - static_cast<std::int32_t>(kBrickGridDim / 2u)) * brick0,
-					static_cast<float>(static_cast<std::int32_t>(std::floor(camPos[1] / brick0)) - static_cast<std::int32_t>(kBrickGridDim / 2u)) * brick0,
-					static_cast<float>(static_cast<std::int32_t>(std::floor(camPos[2] / brick0)) - static_cast<std::int32_t>(kBrickGridDim / 2u)) * brick0,
-					voxC0Units
-				};
-				c1OriginAndSize = {
-					static_cast<float>(static_cast<std::int32_t>(std::floor(camPos[0] / brick1)) - static_cast<std::int32_t>(kBrickGridDim / 2u)) * brick1,
-					static_cast<float>(static_cast<std::int32_t>(std::floor(camPos[1] / brick1)) - static_cast<std::int32_t>(kBrickGridDim / 2u)) * brick1,
-					static_cast<float>(static_cast<std::int32_t>(std::floor(camPos[2] / brick1)) - static_cast<std::int32_t>(kBrickGridDim / 2u)) * brick1,
-					voxC1Units
-				};
-			}
+			// Compute this frame's desired toroidal brick origin (matching OnPreDeferredLights scroll) so
+			// FO4VoxelLocalShadow never reads a 1-frame-stale C0/C1 origin after _voxelDensity scrolls.
+			c0OriginAndSize = {
+				static_cast<float>(static_cast<std::int32_t>(std::floor(camPos[0] / brick0)) - static_cast<std::int32_t>(kBrickGridDim / 2u)) * brick0,
+				static_cast<float>(static_cast<std::int32_t>(std::floor(camPos[1] / brick0)) - static_cast<std::int32_t>(kBrickGridDim / 2u)) * brick0,
+				static_cast<float>(static_cast<std::int32_t>(std::floor(camPos[2] / brick0)) - static_cast<std::int32_t>(kBrickGridDim / 2u)) * brick0,
+				voxC0Units
+			};
+			c1OriginAndSize = {
+				static_cast<float>(static_cast<std::int32_t>(std::floor(camPos[0] / brick1)) - static_cast<std::int32_t>(kBrickGridDim / 2u)) * brick1,
+				static_cast<float>(static_cast<std::int32_t>(std::floor(camPos[1] / brick1)) - static_cast<std::int32_t>(kBrickGridDim / 2u)) * brick1,
+				static_cast<float>(static_cast<std::int32_t>(std::floor(camPos[2] / brick1)) - static_cast<std::int32_t>(kBrickGridDim / 2u)) * brick1,
+				voxC1Units
+			};
 		} else {
 			for (std::uint32_t c = 0; c < kProbeCascadeCount; ++c)
 				a_fo4.GIProbeOrigin[c] = { 0, 0, 0, 0 };
@@ -1035,15 +1022,14 @@ namespace cs::features
 		if (!a_interior && _settings.PurePhysicalSkyAmbient && _settings.EnableDDGI)
 			flags |= 32u;
 
-		ID3D11ShaderResourceView* llfGrid[4]{};
+		ID3D11ShaderResourceView* llfWorld[2]{};
 		ID3D11ShaderResourceView* llfShadows[2]{};
-		ID3D11Buffer* llfStrict = nullptr;
 		std::uint32_t localLightCount = 0u;
 		bool hasLocalShadows = false;
 		if (_settings.EnableLocalLightGI) {
-			if (auto* llf = LightLimitFix::GetSingleton(); llf && llf->GetClusterViews(llfGrid, llfShadows, llfStrict)) {
-				localLightCount = std::min(llf->GetGatheredLightCount(), 512u);
-				if (localLightCount > 0u && llfGrid[0] && llfGrid[1]) {
+			if (auto* llf = LightLimitFix::GetSingleton(); llf && llf->GetWorldLightViews(llfWorld, llfShadows, localLightCount)) {
+				localLightCount = std::min(localLightCount, 512u);
+				if (localLightCount > 0u && llfWorld[0] && llfWorld[1]) {
 					flags |= 64u;
 					if (llfShadows[0] && llfShadows[1]) {
 						hasLocalShadows = true;
@@ -1119,8 +1105,8 @@ namespace cs::features
 			useMultiBounce ? _ddgiBounceAtlas.srv.get() : nullptr,
 			useMultiBounce ? _ddgiVisibilityAtlas.srv.get() : nullptr,
 			useMultiBounce ? _ddgiProbeState.srv.get() : nullptr,
-			(localLightCount > 0u) ? llfGrid[0] : nullptr,
-			(localLightCount > 0u) ? llfGrid[1] : nullptr
+			(localLightCount > 0u) ? llfWorld[0] : nullptr,
+			(localLightCount > 0u) ? llfWorld[1] : nullptr
 		};
 		ID3D11SamplerState* samplers[2]{ _shadowCmpSampler.get(), cs::render::GetLinearClampSampler() };
 		ID3D11UnorderedAccessView* outRad = _surfaceRadiance.uav.get();

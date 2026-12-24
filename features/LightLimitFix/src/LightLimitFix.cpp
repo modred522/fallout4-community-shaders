@@ -51,8 +51,13 @@ namespace cs::features
 			std::unordered_map<RE::TESFormID, AuthoredLight> forms, references;
 			DeferredLights deferred;
 			LightGather gather;
+			LightGather worldGather;
 			ClusterGrid grid;
 			LocalShadows localShadows;
+			std::unique_ptr<buffer::StructuredBuffer> worldLights;
+			std::unique_ptr<buffer::StructuredBuffer> worldCones;
+			std::uint32_t worldLightFrame = UINT32_MAX;
+			std::uint32_t worldLightCount = 0;
 			buffer::CachedConstantBuffer<StrictLightDataCB> strict;
 			std::atomic<bool> gridBuilt{ false };
 			std::atomic<std::uint32_t> debugView{ 0 };
@@ -84,6 +89,10 @@ namespace cs::features
 		void ResolveLocalShadow(RE::BSShadowLight& a_light, LightData& a_data)
 		{
 			g_state.localShadows.Resolve(a_light, a_data);
+		}
+		void ResolveLocalShadowReadOnly(RE::BSShadowLight& a_light, LightData& a_data)
+		{
+			g_state.localShadows.ResolveReadOnly(a_light, a_data);
 		}
 		bool IsInverseSquare(const LightData& a_data)
 		{
@@ -550,6 +559,10 @@ namespace cs::features
 		RevokeInjections();
 		std::scoped_lock lock(g_state.mutex);
 		g_state.gridBuilt = false;
+		g_state.worldLightFrame = UINT32_MAX;
+		g_state.worldLightCount = 0;
+		g_state.worldLights.reset();
+		g_state.worldCones.reset();
 		g_state.localShadows.Clear();
 		g_state.sidecar.RestoreNativeRadii();
 		g_state.deferred.Clear();
@@ -599,6 +612,67 @@ namespace cs::features
 		a_shadows[0] = g_state.localShadows.DataView();
 		a_shadows[1] = g_state.localShadows.CacheView();
 		a_strict = g_state.strict.CB();
+		return true;
+	}
+	bool LightLimitFix::GetWorldLightViews(
+		ID3D11ShaderResourceView* (&a_views)[2],
+		ID3D11ShaderResourceView* (&a_shadows)[2],
+		std::uint32_t& a_count) const noexcept
+	{
+		a_views[0] = nullptr;
+		a_views[1] = nullptr;
+		a_shadows[0] = nullptr;
+		a_shadows[1] = nullptr;
+		a_count = 0u;
+		if (!Enabled() || !g_state.resources.load())
+			return false;
+
+		const auto* graphics = engine::GetGraphicsState();
+		auto* scene = engine::GetWorldShadowSceneNode();
+		const auto camera = graphics ? engine::GetCapturedWorldCameraRecord(graphics->frameCount) : std::nullopt;
+		if (!graphics || !scene || !camera)
+			return false;
+
+		constexpr std::uint32_t kMaxWorldLights = 512u;
+		// 64 m (4480 FO4 units) covers both interior C1 (19.2 m) and outdoor C1 (51.2 m) GI relight half-extents.
+		constexpr float kMaxWorldRangeUnits = 64.0f * 70.0f;
+
+		if (g_state.worldLightFrame != graphics->frameCount) {
+			if (!g_state.worldLights || !g_state.worldCones) {
+				try {
+					auto lights = std::make_unique<buffer::StructuredBuffer>(
+						buffer::StructuredBufferDesc<LightData>(kMaxWorldLights, false, true), kMaxWorldLights);
+					lights->CreateSRV();
+					lights->SetName("LLF GI World Lights");
+					auto cones = std::make_unique<buffer::StructuredBuffer>(
+						buffer::StructuredBufferDesc<ConeData>(kMaxWorldLights, false, true), kMaxWorldLights);
+					cones->CreateSRV();
+					cones->SetName("LLF GI World Cones");
+					g_state.worldLights = std::move(lights);
+					g_state.worldCones = std::move(cones);
+				} catch (const std::exception&) {
+					return false;
+				}
+			}
+
+			g_state.worldGather.GatherWorld(*scene, camera->PosAdjust, kMaxWorldRangeUnits, kMaxWorldLights,
+				&Snapshot, &ResolveLocalShadowReadOnly);
+			const auto lights = g_state.worldGather.Lights();
+			const auto cones = g_state.worldGather.Cones();
+			const auto count = static_cast<std::uint32_t>(lights.size());
+			if (count > 0u) {
+				g_state.worldLights->Update(lights.data(), lights.size_bytes());
+				g_state.worldCones->Update(cones.data(), cones.size_bytes());
+			}
+			g_state.worldLightCount = count;
+			g_state.worldLightFrame = graphics->frameCount;
+		}
+
+		a_views[0] = g_state.worldCones->SRV();
+		a_views[1] = g_state.worldLights->SRV();
+		a_shadows[0] = g_state.localShadows.DataView();
+		a_shadows[1] = g_state.localShadows.CacheView();
+		a_count = g_state.worldLightCount;
 		return true;
 	}
 	std::uint32_t LightLimitFix::GetGatheredLightCount() const noexcept

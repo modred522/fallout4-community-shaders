@@ -32,9 +32,109 @@ namespace FO4VoxelLocalShadow
 		return normalize(mul((float3x3)FrameBuffer::CameraViewInverse, a_normalView));
 	}
 
+	float ChebyshevDist(float3 a_delta)
+	{
+		const float3 a = abs(a_delta);
+		return max(a.x, max(a.y, a.z));
+	}
+
+	// Traces one soft volumetric cone from a shaded receiver toward a local light using voxel-scaled
+	// receiver offset and lamp fixture clearance (Crassin et al. 2011 §6).
+	// When a_allowC0 is true, samples C0 inside its camera-continuous safe core and smoothly hands off
+	// mid-ray into C1 before reaching C0's outer brick-scroll slab. When false, starts with C1-scaled
+	// clearance so coarse 0.30 m C1 voxels never self-shadow receivers or lamp housings.
+	float TraceCascade(
+		float3 a_posWS,
+		float3 a_normalWS,
+		float3 a_dir,
+		float a_dist,
+		float a_coneTan,
+		float3 a_camPos,
+		float a_voxC0,
+		float a_invC0Extent,
+		float3 a_c0SafeMin,
+		float3 a_c0SafeMax,
+		float a_voxC1,
+		float a_invC1Extent,
+		float3 a_c1SafeMin,
+		float3 a_c1SafeMax,
+		bool a_allowC0)
+	{
+		const float startVox = a_allowC0 ? a_voxC0 : a_voxC1;
+		// Lamp fixture housing clearance scales with the starting cascade voxel size so neither C0 (0.15 m)
+		// nor C1 (0.30 m) self-occludes ceiling/wall housings around the bulb.
+		const float bulbClearance = max(2.6 * startVox, 0.42 * 70.0);
+		const float maxDist = a_dist - bulbClearance;
+		if (maxDist <= 0.65 * startVox)
+			return 1.0;
+
+		// Receiver offset clears the surface's own rasterized voxel and trilinear filter footprint
+		// cleanly in the active cascade (prevents C1 self-shadowing cliff outside C0).
+		const float3 startWS = a_posWS + a_normalWS * (1.25 * startVox) + a_dir * (0.65 * startVox);
+		const float marchLimit = maxDist - 0.65 * startVox;
+		if (marchLimit <= 0.0)
+			return 1.0;
+
+		// Camera-continuous C0 mid-ray handoff radii (strictly inside [c0Min + 6*voxC0, c0Max - 6*voxC0],
+		// immune to 4-voxel brick-origin snapping and freshly scrolled-in dirty slabs).
+		const float c0RayBlendStart = 46.0 * a_voxC0;
+		const float c0RayBlendEnd = 54.0 * a_voxC0;
+
+		float occlusion = 0.0;
+		float t = 0.0;
+
+		[loop] for (uint stepIdx = 0u; stepIdx < 16u; ++stepIdx)
+		{
+			const float rem = marchLimit - t;
+			if (rem <= 1e-3 || occlusion >= 0.96)
+				break;
+
+			const float3 pProbe = startWS + a_dir * t;
+			const bool inC1Bounds = all(pProbe >= a_c1SafeMin) && all(pProbe <= a_c1SafeMax);
+			if (!inC1Bounds)
+				break;
+
+			float stepWC0 = 0.0;
+			if (a_allowC0 && all(pProbe >= a_c0SafeMin) && all(pProbe <= a_c0SafeMax)) {
+				const float probeCamDist = ChebyshevDist(pProbe - a_camPos);
+				stepWC0 = 1.0 - smoothstep(c0RayBlendStart, c0RayBlendEnd, probeCamDist);
+			}
+
+			const float vox = lerp(a_voxC1, a_voxC0, stepWC0);
+			const float diameter = max(vox, (t + vox) * (2.0 * a_coneTan));
+			const float rawStepLen = clamp(diameter * 0.55, 0.65 * vox, 2.5 * vox);
+			// Clamp final step to exact remaining distance before bulbClearance so optical depth is C0-continuous
+			// as marchLimit -> 0+ and never overshoots into the lamp fixture housing.
+			const float stepLen = min(rawStepLen, rem);
+			const float3 pSample = startWS + a_dir * (t + 0.5 * stepLen);
+
+			float occ = 0.0;
+			if (stepWC0 >= 0.999) {
+				const float mip0 = clamp(log2(diameter / a_voxC0), 0.0, 2.0);
+				occ = GIVoxelDensityC0.SampleLevel(GIVoxelWrapSampler, pSample * a_invC0Extent, mip0);
+			} else if (stepWC0 <= 0.001) {
+				const float mip1 = clamp(log2(diameter / a_voxC1), 0.0, 2.0);
+				occ = GIVoxelDensityC1.SampleLevel(GIVoxelWrapSampler, pSample * a_invC1Extent, mip1);
+			} else {
+				const float mip0 = clamp(log2(diameter / a_voxC0), 0.0, 2.0);
+				const float mip1 = clamp(log2(diameter / a_voxC1), 0.0, 2.0);
+				const float occ0 = GIVoxelDensityC0.SampleLevel(GIVoxelWrapSampler, pSample * a_invC0Extent, mip0);
+				const float occ1 = GIVoxelDensityC1.SampleLevel(GIVoxelWrapSampler, pSample * a_invC1Extent, mip1);
+				occ = lerp(occ1, occ0, stepWC0);
+			}
+
+			// Front-to-back optical opacity accumulation (Crassin 2011): 1-voxel walls hit >=0.92 occlusion with zero tunneling.
+			const float alpha = saturate(occ * (1.60 * (stepLen / max(diameter, vox))));
+			occlusion += (1.0 - occlusion) * alpha;
+			t += stepLen;
+		}
+
+		return saturate(1.0 - smoothstep(0.08, 0.92, occlusion));
+	}
+
 	// Evaluates soft volumetric cone visibility [0..1] between a shaded surface point and an unshadowed local light.
-	// Starts offset along surface normal (+1.25*voxC0) and light direction (+0.65*voxC0) to prevent self-shadowing,
-	// and stops before the lamp fixture housing (max(2.6*voxC0, 0.42 m)) so ceiling/wall housings never self-occlude.
+	// Uses continuous camera-centered C0->C1 crossfade (5.7-8.1 m) and C1->unshadowed fadeout (12.0-16.2 m)
+	// so walking or orbiting the camera across toroidal brick-scroll boundaries never pops shadows or specular.
 	float Evaluate(float3 a_posWS, float3 a_normalWS, float3 a_lightPosWS)
 	{
 		const float strength = FO4SharedData::GIInteriorParams.z;
@@ -46,18 +146,23 @@ namespace FO4VoxelLocalShadow
 		if (voxC0 <= 1e-3 || voxC1 <= 1e-3)
 			return 1.0;
 
+		const float3 camPos = FrameBuffer::CameraPosAdjust.xyz;
+		const float receiverCamDist = ChebyshevDist(a_posWS - camPos);
+
+		// Worst-case camera-centered safe radius inside [cMin + 6*vox, cMax - 6*vox] is 54*vox
+		// (clears both the 4-voxel brick-scroll slab and 2-voxel trilinear filter border on all 6 faces).
+		const float fadeC1 = 1.0 - smoothstep(40.0 * voxC1, 54.0 * voxC1, receiverCamDist);
+		if (fadeC1 <= 1e-4)
+			return 1.0;
+
 		const float3 toLight = a_lightPosWS - a_posWS;
 		const float distSq = dot(toLight, toLight);
-		// Lamp fixture housing clearance (~0.42 m indoors at 0.15 m C0).
-		const float bulbClearance = max(2.6 * voxC0, 0.42 * 70.0);
-		if (distSq <= bulbClearance * bulbClearance)
+		const float minClearance = max(2.6 * voxC0, 0.42 * 70.0);
+		if (distSq <= minClearance * minClearance)
 			return 1.0;
 
 		const float dist = sqrt(distSq);
 		const float3 dir = toLight / dist;
-		const float maxDist = dist - bulbClearance;
-		if (maxDist <= 0.65 * voxC0)
-			return 1.0;
 
 		const float3 c0Min = FO4SharedData::GIVoxelC0OriginAndSize.xyz;
 		const float c0Extent = 128.0 * voxC0;
@@ -74,47 +179,35 @@ namespace FO4VoxelLocalShadow
 		// Physical penumbra cone half-angle tangent (default ~0.12 -> ~6.8 deg half-angle).
 		const float coneTan = clamp(FO4SharedData::GIInteriorParams.w, 0.04, 0.35);
 
-		// Receiver offset clears the surface's own rasterized 0.15 m voxel cleanly across grazing angles.
-		const float3 startWS = a_posWS + a_normalWS * (1.25 * voxC0) + dir * (0.65 * voxC0);
-		const float marchLimit = maxDist - 0.65 * voxC0;
-		if (marchLimit <= 0.0)
-			return 1.0;
+		// Camera-continuous C0->C1 crossfade (38..54 * voxC0 = 5.7..8.1 m indoors): eliminates both
+		// the hard C0/C1 resolution boundary and 0.60 m toroidal brick-scroll snap pops.
+		const float wC0 = 1.0 - smoothstep(38.0 * voxC0, 54.0 * voxC0, receiverCamDist);
 
-		float occlusion = 0.0;
-		float t = 0.0;
-
-		[loop] for (uint stepIdx = 0u; stepIdx < 16u; ++stepIdx)
+		float vis = 1.0;
+		[branch] if (wC0 >= 0.999)
 		{
-			const float rem = marchLimit - t;
-			if (rem <= 1e-3 || occlusion >= 0.96)
-				break;
-
-			const float3 pProbe = startWS + dir * t;
-			const bool inC0 = all(pProbe >= c0SafeMin) && all(pProbe <= c0SafeMax);
-			const bool inC1 = !inC0 && all(pProbe >= c1SafeMin) && all(pProbe <= c1SafeMax);
-			if (!inC0 && !inC1)
-				break;
-
-			const float vox = inC0 ? voxC0 : voxC1;
-			const float diameter = max(vox, (t + vox) * (2.0 * coneTan));
-			const float rawStepLen = clamp(diameter * 0.55, 0.65 * vox, 2.5 * vox);
-			// Clamp final step to exact remaining distance before bulbClearance so optical depth is C0-continuous
-			// as marchLimit -> 0+ and never overshoots into the lamp fixture housing.
-			const float stepLen = min(rawStepLen, rem);
-			const float3 pSample = startWS + dir * (t + 0.5 * stepLen);
-			const float mip = clamp(log2(diameter / vox), 0.0, 2.0);
-			const float occ = inC0 ?
-			                      GIVoxelDensityC0.SampleLevel(GIVoxelWrapSampler, pSample * invC0Extent, mip) :
-			                      GIVoxelDensityC1.SampleLevel(GIVoxelWrapSampler, pSample * invC1Extent, mip);
-
-			// Front-to-back optical opacity accumulation (Crassin 2011): 1-voxel walls hit >=0.92 occlusion with zero tunneling.
-			const float alpha = saturate(occ * (1.60 * (stepLen / max(diameter, vox))));
-			occlusion += (1.0 - occlusion) * alpha;
-			t += stepLen;
+			vis = TraceCascade(a_posWS, a_normalWS, dir, dist, coneTan, camPos,
+				voxC0, invC0Extent, c0SafeMin, c0SafeMax,
+				voxC1, invC1Extent, c1SafeMin, c1SafeMax, true);
+		}
+		else[branch] if (wC0 <= 0.001)
+		{
+			vis = TraceCascade(a_posWS, a_normalWS, dir, dist, coneTan, camPos,
+				voxC0, invC0Extent, c0SafeMin, c0SafeMax,
+				voxC1, invC1Extent, c1SafeMin, c1SafeMax, false);
+		}
+		else
+		{
+			const float visC0 = TraceCascade(a_posWS, a_normalWS, dir, dist, coneTan, camPos,
+				voxC0, invC0Extent, c0SafeMin, c0SafeMax,
+				voxC1, invC1Extent, c1SafeMin, c1SafeMax, true);
+			const float visC1 = TraceCascade(a_posWS, a_normalWS, dir, dist, coneTan, camPos,
+				voxC0, invC0Extent, c0SafeMin, c0SafeMax,
+				voxC1, invC1Extent, c1SafeMin, c1SafeMax, false);
+			vis = lerp(visC1, visC0, wC0);
 		}
 
-		const float vis = saturate(1.0 - smoothstep(0.08, 0.92, occlusion));
-		return lerp(1.0, vis, strength);
+		return lerp(1.0, vis, strength * fadeC1);
 	}
 }
 #endif

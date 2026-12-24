@@ -3161,15 +3161,18 @@ VertexOutput main(VertexInput input)
 	float4 projected =
 		float4(CollideGrass(world.xyz, saturate(ceil(VERTEX_COLOR.a))), world.w);
 #		elif TREE_ANIM && VC && !SKINNED && defined(FO4_FOLIAGE_VS)
-	// Phase F2: unified spring-damper interaction for shrubs, ferns & low hanging branches.
-	// Solid tree trunks (vc.a ~ 0) stay pinned via smoothstep(0.10, 0.65, vc.a); canopies > ShrubMaxHeightM stay 0.
+	// Phase F2/F3: whole-shrub cantilever interaction for bushes & low shrubs (zero intra-leaf stretching).
+	// Solid tree trunks (vc.a ~ 0) stay pinned; tall canopies > ShrubMaxHeightM stay 0.
 	[branch] if (FO4Foliage::IsInteractionActive())
 	{
-		const float shrubFlex = smoothstep(0.10, 0.65, VERTEX_COLOR.a);
-		FO4Foliage::ApplyBendField(
+		FO4Foliage::ApplyShrubBendField(
+			treeOrigin + PosAdjust.xyz,
 			world.xyz + PosAdjust.xyz,
+			previousOrigin + PreviousPosAdjust.xyz,
 			previous + PreviousPosAdjust.xyz,
-			shrubFlex, 0.90, world.xyz, previous);
+			foliageLocalRestPos.z,
+			VERTEX_COLOR.a,
+			world.xyz, previous);
 	}
 	float4 projected = world;
 #		else

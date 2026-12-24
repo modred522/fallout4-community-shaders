@@ -269,6 +269,84 @@ namespace FO4Foliage
 		a_currWorldPos += SampleBendDisplacementUnits(FoliageBendCurr, a_currAbsWorldPos, a_flexWeight, a_bendArmMeters);
 		a_prevWorldPos += SampleBendDisplacementUnits(FoliageBendPrev, a_prevAbsWorldPos, a_flexWeight, a_bendArmMeters);
 	}
+
+	// Whole-shrub cantilever bend for TREE_ANIM bushes & low shrubs:
+	// - Uses vc.a only as a rigid-trunk guard (0 on opaque v3 bark trunks, uniform 1 across every leaf card's
+	//   0.19..0.87 range) so leaf base and leaf tip move coherently without stretching leaf cards into giant leaves.
+	// - Samples FoliageBendField primarily at the shrub root (80% origin + 20% vertex for standalone bushes) so
+	//   standing inside a bush tilts/parts it smoothly instead of inflating opposite vertices radially outward.
+	float3 SampleShrubBendUnits(
+		Texture2D<float4> a_fieldTex,
+		float3 a_absOriginPos,
+		float3 a_absVertPos,
+		float a_localHeightUnits,
+		float a_vcAlpha)
+	{
+		const float leafGate = smoothstep(0.01, 0.08, saturate(a_vcAlpha));
+		if (leafGate <= 1e-4)
+			return 0.0.xxx;
+
+		const float invWorldUnits = FO4SharedData::FoliageBendParams.w;
+		const float radialFromOriginM = length((a_absVertPos.xy - a_absOriginPos.xy) * (1.0 / 70.0));
+		const bool standaloneShrub = radialFromOriginM < 2.5 && a_localHeightUnits >= -35.0 && a_localHeightUnits < 245.0;
+		const float2 sampleXY = standaloneShrub ? lerp(a_absOriginPos.xy, a_absVertPos.xy, 0.20) : a_absVertPos.xy;
+		const float2 winUV = (sampleXY - FO4SharedData::FoliageBendOrigin.xy) * invWorldUnits;
+		if (any(winUV <= 0.0) || any(winUV >= 1.0))
+			return 0.0.xxx;
+
+		const float edgeDist = min(min(winUV.x, 1.0 - winUV.x), min(winUV.y, 1.0 - winUV.y));
+		const float winFade = smoothstep(0.0, 0.06, edgeDist);
+		if (winFade <= 1e-4)
+			return 0.0.xxx;
+
+		const float2 toroidalUV = winUV + FO4SharedData::FoliageBendOrigin.zw;
+		const float4 s = a_fieldTex.SampleLevel(FoliageBendWrapSampler, toroidalUV, 0.0);
+		const float activeW = s.w;
+		if (activeW <= 1e-3)
+			return 0.0.xxx;
+
+		const float actorBaseZRelM = s.z / activeW;
+		const float vertexRelZM = (a_absVertPos.z - FO4SharedData::FoliageBendParams.z) * (1.0 / 70.0);
+		const float heightAboveFeetM = vertexRelZM - actorBaseZRelM;
+		const float maxHeightM = max(FO4SharedData::FoliageBendParams.y, 1.0);
+		const float zBand = smoothstep(-0.35, 0.05, heightAboveFeetM) *
+		                    (1.0 - smoothstep(maxHeightM - 0.55, maxHeightM, heightAboveFeetM));
+
+		const float hMeters = standaloneShrub ? max(a_localHeightUnits, 0.0) * (1.0 / 70.0) : max(heightAboveFeetM, 0.0);
+		const float tallTreeCut = standaloneShrub ? (1.0 - smoothstep(maxHeightM - 0.45, maxHeightM + 0.15, hMeters)) : 1.0;
+		const float heightFlex = pow(saturate(hMeters / 1.15), 1.20) * tallTreeCut * leafGate;
+		const float weight = winFade * zBand * heightFlex * FO4SharedData::FoliageBendParams.x;
+		if (weight <= 1e-4)
+			return 0.0.xxx;
+
+		float2 dispXYMeters = s.xy * weight;
+		const float d2 = dot(dispXYMeters, dispXYMeters);
+		if (d2 <= 1e-8)
+			return 0.0.xxx;
+
+		// Unit-slope physical shrub bend cap prevents rubbery distortion while keeping full boot/leg parting.
+		const float maxShrubM = standaloneShrub ? 0.38 : 0.28;
+		dispXYMeters *= maxShrubM * rsqrt(d2 + maxShrubM * maxShrubM);
+		const float clampedD2 = dot(dispXYMeters, dispXYMeters);
+
+		const float arm = max(hMeters, 0.70);
+		const float dzMeters = -(arm - sqrt(max(arm * arm - clampedD2, 0.25 * arm * arm)));
+		return float3(dispXYMeters.x, dispXYMeters.y, dzMeters) * 70.0;
+	}
+
+	void ApplyShrubBendField(
+		float3 a_currAbsOrigin,
+		float3 a_currAbsVert,
+		float3 a_prevAbsOrigin,
+		float3 a_prevAbsVert,
+		float a_localHeightUnits,
+		float a_vcAlpha,
+		inout float3 a_currWorldPos,
+		inout float3 a_prevWorldPos)
+	{
+		a_currWorldPos += SampleShrubBendUnits(FoliageBendCurr, a_currAbsOrigin, a_currAbsVert, a_localHeightUnits, a_vcAlpha);
+		a_prevWorldPos += SampleShrubBendUnits(FoliageBendPrev, a_prevAbsOrigin, a_prevAbsVert, a_localHeightUnits, a_vcAlpha);
+	}
 #endif
 }
 #ifdef BSDFPREPASS_VS_SOURCE
