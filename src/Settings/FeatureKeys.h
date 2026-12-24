@@ -6,11 +6,12 @@
 
 namespace cs::feature_config
 {
-	inline constexpr std::array<std::string_view, 33> kAllFeatureKeys{
+	inline constexpr std::array<std::string_view, 34> kAllFeatureKeys{
 		"ScreenSpaceGI",
 		"GlobalIllumination",
 		"Skin",
 		"HairSpecular",
+		"Foliage",
 		"Skylighting",
 		"LightLimitFix",
 		"VanillaPBR",

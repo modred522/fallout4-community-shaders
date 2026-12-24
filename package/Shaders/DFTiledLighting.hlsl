@@ -28,6 +28,9 @@ StructuredBuffer<LightLimitFix::Light> LightLimitFixLights : register(t8);
 #	ifdef GLOBAL_ILLUMINATION
 #		include "FO4/VoxelLocalShadow.hlsli"
 #	endif
+#	ifdef FO4_FOLIAGE
+#		include "FO4/Foliage.hlsli"
+#	endif
 
 cbuffer TiledLightingParameters : register(b0)
 {
@@ -512,6 +515,12 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 					diffuse += light.Color * rim;
 				}
 				FO4_HAIR_LIGHT(hair, diffuse, specular, float2(pixel), positionView, lightDirection, light.Color, (light.Flags & 16u) != 0);
+#	ifdef FO4_FOLIAGE
+				[branch] if (FO4Foliage::IsFoliageMaterial(material.w))
+				{
+					diffuse += FO4Foliage::EvaluateTransmission(light.Color, normalView, viewDirection, lightDirection, albedoAlpha);
+				}
+#	endif
 			} else {
 				specular = 0.0;
 			}

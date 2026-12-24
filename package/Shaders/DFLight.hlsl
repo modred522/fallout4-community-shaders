@@ -27,6 +27,9 @@
 #if defined(GLOBAL_ILLUMINATION) && !defined(SHADOW) && !defined(DIRECTIONAL) && !defined(AMBIENT)
 #	include "FO4/VoxelLocalShadow.hlsli"
 #endif
+#ifdef FO4_FOLIAGE
+#	include "FO4/Foliage.hlsli"
+#endif
 #if defined(VANILLA_PBR)
 #	include "FO4/VanillaPBR.hlsli"
 
@@ -764,12 +767,27 @@ PS_OUTPUT main(PS_INPUT input)
 	float3 finalDiffuse = LightColor_row0.xyz * ambientTerm;
 	finalDiffuse += LightColor_row0.xyz * brdfShadowMix;
 
+#		ifdef FO4_FOLIAGE
+	float backfaceWrap = saturate(-NdotL_raw);
+	float forwardBlend = saturate((brdfModulator + NdotL_raw) / (brdfModulator + 1.0));
+	forwardBlend = max(forwardBlend - NdotL_clamped, 0.0);
+	[branch] if (FO4Foliage::IsFoliageMaterial(matSample.w) && FO4Foliage::IsTranslucencyActive())
+	{
+		finalDiffuse += FO4Foliage::EvaluateTransmission(LightColor_row0.xyz, normalView, viewDirNeg, LightVector.xyz, albedoSample.w);
+	}
+	else
+	{
+		finalDiffuse += LightColor_row0.xyz * (albedoPremult * backfaceWrap);
+		finalDiffuse += (forwardBlend * LightColor_row0.xyz) * albedoSample.xyz;
+	}
+#		else
 	float backfaceWrap = saturate(-NdotL_raw);
 	finalDiffuse += LightColor_row0.xyz * (albedoPremult * backfaceWrap);
 
 	float forwardBlend = saturate((brdfModulator + NdotL_raw) / (brdfModulator + 1.0));
 	forwardBlend = max(forwardBlend - NdotL_clamped, 0.0);
 	finalDiffuse += (forwardBlend * LightColor_row0.xyz) * albedoSample.xyz;
+#		endif
 
 	float specMix = (1.0 - schlickFres * 0.5);
 	output.specular.xyz = shadowPcf * specMix * brdfSpecular;
@@ -1091,6 +1109,13 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float3 diffuseAccum = FO4LocalLightColor(LightColor_row0.xyz) * ambientTerm;
 	diffuseAccum += FO4LocalLightColor(LightColor_row0.xyz) * brdfShadowMix;
+#		ifdef FO4_FOLIAGE
+	[branch] if (FO4Foliage::IsFoliageMaterial(matSample.w) && FO4Foliage::IsTranslucencyActive())
+	{
+		const float leafMask = g_tGbufferAlbedo.SampleLevel(g_sGbufferAlbedo, uv, 0.0).w;
+		diffuseAccum += FO4Foliage::EvaluateTransmission(FO4LocalLightColor(LightColor_row0.xyz), normalView, viewDirNeg, lightDir, leafMask);
+	}
+#		endif
 
 	float4 posViewHomog = float4(posView, 1.0);
 	float3 lsDir;
@@ -1964,6 +1989,14 @@ diffuseAccum = FO4LocalLightColor(LightColor_row0.xyz) * ambientTerm + diffuseAc
 #				endif
 #			endif
 		FO4_HAIR_LIGHT(hair, diffuseAccum, brdfSpecular, input.position.xy, posView, lightDir, FO4LocalLightColor(LightColor_row0.xyz), FO4_HAIR_SPECULAR);
+#			ifdef FO4_FOLIAGE
+		[branch] if (FO4Foliage::IsFoliageMaterial(matSample.w) && FO4Foliage::IsTranslucencyActive())
+		{
+			const float leafMask = g_tGbufferAlbedo.SampleLevel(g_sGbufferAlbedo, uv, 0.0).w;
+			diffuseAccum += FO4Foliage::EvaluateTransmission(
+				FO4LocalLightColor(LightColor_row0.xyz), normalView, normalize(-posView), lightDir, leafMask);
+		}
+#			endif
 #		else
 
 	float3 diffuseAccum = FO4LocalLightColor(LightColor_row0.xyz);
@@ -2793,19 +2826,48 @@ float2 goboUV = float2(omniUV.x,
 		float3 finalDiffuse = LightColor_row0.xyz * brdfShadowMix;
 		finalDiffuse += LightColor_row0.xyz * ambientTerm;
 
+#	ifdef FO4_FOLIAGE
 		float backfaceWrap = saturate(-NdotL_raw);
-#	if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
+#		if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
 		backfaceWrap *= transmissionContactShadow;
-#	endif
-		finalDiffuse += LightColor_row0.xyz * (backfaceWrap * albedoPremult);
-
+#		endif
 		float forwardBlend =
 			saturate((NdotL_raw + brdfModulator) / (brdfModulator + 1.0));
 		forwardBlend = max(forwardBlend - NdotL_clamped, 0.0);
-#	if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
+#		if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
 		forwardBlend *= transmissionContactShadow;
+#		endif
+		[branch] if (FO4Foliage::IsFoliageMaterial(matSample.w) && FO4Foliage::IsTranslucencyActive())
+		{
+			backfaceWrap = 0.0;
+			forwardBlend = 0.0;
+			float3 foliageTrans = FO4Foliage::EvaluateTransmission(
+				LightColor_row0.xyz, normalView, normalize(-posView), LightVector.xyz, albedoSample.w);
+#		if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
+			foliageTrans *= transmissionContactShadow;
+#		endif
+			finalDiffuse += foliageTrans;
+		}
+		else
+		{
+			finalDiffuse += LightColor_row0.xyz * (backfaceWrap * albedoPremult);
+			finalDiffuse += (forwardBlend * LightColor_row0.xyz) * albedoSample.xyz;
+		}
+#	else
+	float backfaceWrap = saturate(-NdotL_raw);
+#		if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
+	backfaceWrap *= transmissionContactShadow;
+#		endif
+	finalDiffuse += LightColor_row0.xyz * (backfaceWrap * albedoPremult);
+
+	float forwardBlend =
+		saturate((NdotL_raw + brdfModulator) / (brdfModulator + 1.0));
+	forwardBlend = max(forwardBlend - NdotL_clamped, 0.0);
+#		if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
+	forwardBlend *= transmissionContactShadow;
+#		endif
+	finalDiffuse += (forwardBlend * LightColor_row0.xyz) * albedoSample.xyz;
 #	endif
-		finalDiffuse += (forwardBlend * LightColor_row0.xyz) * albedoSample.xyz;
 #	if defined(SUBSURFACE_SCATTERING)
 		// Skin: pre-integrated terminator scattering on top of the native lobes.
 		[branch] if (Skin::PreintegratedStrength(matSample.w) > 0.0)
@@ -3754,28 +3816,66 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 #		endif
 #	endif
 
+#	ifdef FO4_FOLIAGE
 			float backfaceWrap = saturate(-NdotL_raw);
-#	if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
+#		if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
 			backfaceWrap *= transmissionContactShadow;
-#	endif
-#	ifdef FO4_DS2_REASSOC_ORDER
-			finalDiffuse += LightColor_row0.xyz * (backfaceWrap * albedoPremult);
-#	else
-	finalDiffuse += LightColor_row0.xyz * (albedoPremult * backfaceWrap);
-#	endif
-
-#	if defined(FO4_DS2_TIGHT_ORDER) || defined(FO4_DS2_EQUAL_IGNORE_BLEND)
+#		endif
+#		if defined(FO4_DS2_TIGHT_ORDER) || defined(FO4_DS2_EQUAL_IGNORE_BLEND)
 			float forwardBlend =
 				saturate((NdotL_raw + brdfModulator) / (brdfModulator + 1.0));
+#		else
+		float forwardBlend =
+			saturate((brdfModulator + NdotL_raw) / (brdfModulator + 1.0));
+#		endif
+			forwardBlend = max(forwardBlend - NdotL_clamped, 0.0);
+#		if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
+			forwardBlend *= transmissionContactShadow;
+#		endif
+			[branch] if (FO4Foliage::IsFoliageMaterial(matSample.w) && FO4Foliage::IsTranslucencyActive())
+			{
+				backfaceWrap = 0.0;
+				forwardBlend = 0.0;
+				float3 foliageTrans = FO4Foliage::EvaluateTransmission(
+					LightColor_row0.xyz, normalView, normalize(-posView), LightVector.xyz, albedoSample.w);
+#		if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
+				foliageTrans *= transmissionContactShadow;
+#		endif
+				finalDiffuse += foliageTrans;
+			}
+			else
+			{
+#		ifdef FO4_DS2_REASSOC_ORDER
+				finalDiffuse += LightColor_row0.xyz * (backfaceWrap * albedoPremult);
+#		else
+			finalDiffuse += LightColor_row0.xyz * (albedoPremult * backfaceWrap);
+#		endif
+				finalDiffuse += (forwardBlend * LightColor_row0.xyz) * albedoSample.xyz;
+			}
 #	else
+	float backfaceWrap = saturate(-NdotL_raw);
+#		if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
+	backfaceWrap *= transmissionContactShadow;
+#		endif
+#		ifdef FO4_DS2_REASSOC_ORDER
+	finalDiffuse += LightColor_row0.xyz * (backfaceWrap * albedoPremult);
+#		else
+	finalDiffuse += LightColor_row0.xyz * (albedoPremult * backfaceWrap);
+#		endif
+
+#		if defined(FO4_DS2_TIGHT_ORDER) || defined(FO4_DS2_EQUAL_IGNORE_BLEND)
+	float forwardBlend =
+		saturate((NdotL_raw + brdfModulator) / (brdfModulator + 1.0));
+#		else
 	float forwardBlend =
 		saturate((brdfModulator + NdotL_raw) / (brdfModulator + 1.0));
+#		endif
+	forwardBlend = max(forwardBlend - NdotL_clamped, 0.0);
+#		if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
+	forwardBlend *= transmissionContactShadow;
+#		endif
+	finalDiffuse += (forwardBlend * LightColor_row0.xyz) * albedoSample.xyz;
 #	endif
-			forwardBlend = max(forwardBlend - NdotL_clamped, 0.0);
-#	if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
-			forwardBlend *= transmissionContactShadow;
-#	endif
-			finalDiffuse += (forwardBlend * LightColor_row0.xyz) * albedoSample.xyz;
 #	if defined(SUBSURFACE_SCATTERING)
 			// Skin: pre-integrated terminator scattering on top of the native lobes.
 			[branch] if (Skin::PreintegratedStrength(matSample.w) > 0.0)
@@ -4836,28 +4936,66 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 #		endif
 #	endif
 
+#	ifdef FO4_FOLIAGE
 			float backfaceWrap = saturate(-NdotL_raw);
-#	if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
+#		if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
 			backfaceWrap *= transmissionContactShadow;
-#	endif
-#	ifdef FO4_DS3_REASSOC_ORDER
-			finalDiffuse += LightColor_row0.xyz * (backfaceWrap * albedoPremult);
-#	else
-	finalDiffuse += LightColor_row0.xyz * (albedoPremult * backfaceWrap);
-#	endif
-
-#	if defined(FO4_DS3_PHASED_BLEND) || defined(FO4_DS3_EQUAL_NONAMBIENT_PCF1)
+#		endif
+#		if defined(FO4_DS3_PHASED_BLEND) || defined(FO4_DS3_EQUAL_NONAMBIENT_PCF1)
 			float forwardBlend =
 				saturate((NdotL_raw + brdfModulator) / (brdfModulator + 1.0));
+#		else
+		float forwardBlend =
+			saturate((brdfModulator + NdotL_raw) / (brdfModulator + 1.0));
+#		endif
+			forwardBlend = max(forwardBlend - NdotL_clamped, 0.0);
+#		if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
+			forwardBlend *= transmissionContactShadow;
+#		endif
+			[branch] if (FO4Foliage::IsFoliageMaterial(matSample.w) && FO4Foliage::IsTranslucencyActive())
+			{
+				backfaceWrap = 0.0;
+				forwardBlend = 0.0;
+				float3 foliageTrans = FO4Foliage::EvaluateTransmission(
+					LightColor_row0.xyz, normalView, normalize(-posView), LightVector.xyz, albedoSample.w);
+#		if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
+				foliageTrans *= transmissionContactShadow;
+#		endif
+				finalDiffuse += foliageTrans;
+			}
+			else
+			{
+#		ifdef FO4_DS3_REASSOC_ORDER
+				finalDiffuse += LightColor_row0.xyz * (backfaceWrap * albedoPremult);
+#		else
+			finalDiffuse += LightColor_row0.xyz * (albedoPremult * backfaceWrap);
+#		endif
+				finalDiffuse += (forwardBlend * LightColor_row0.xyz) * albedoSample.xyz;
+			}
 #	else
+	float backfaceWrap = saturate(-NdotL_raw);
+#		if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
+	backfaceWrap *= transmissionContactShadow;
+#		endif
+#		ifdef FO4_DS3_REASSOC_ORDER
+	finalDiffuse += LightColor_row0.xyz * (backfaceWrap * albedoPremult);
+#		else
+	finalDiffuse += LightColor_row0.xyz * (albedoPremult * backfaceWrap);
+#		endif
+
+#		if defined(FO4_DS3_PHASED_BLEND) || defined(FO4_DS3_EQUAL_NONAMBIENT_PCF1)
+	float forwardBlend =
+		saturate((NdotL_raw + brdfModulator) / (brdfModulator + 1.0));
+#		else
 	float forwardBlend =
 		saturate((brdfModulator + NdotL_raw) / (brdfModulator + 1.0));
+#		endif
+	forwardBlend = max(forwardBlend - NdotL_clamped, 0.0);
+#		if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
+	forwardBlend *= transmissionContactShadow;
+#		endif
+	finalDiffuse += (forwardBlend * LightColor_row0.xyz) * albedoSample.xyz;
 #	endif
-			forwardBlend = max(forwardBlend - NdotL_clamped, 0.0);
-#	if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
-			forwardBlend *= transmissionContactShadow;
-#	endif
-			finalDiffuse += (forwardBlend * LightColor_row0.xyz) * albedoSample.xyz;
 #	if defined(SUBSURFACE_SCATTERING)
 			// Skin: pre-integrated terminator scattering on top of the native lobes.
 			[branch] if (Skin::PreintegratedStrength(matSample.w) > 0.0)
@@ -6837,28 +6975,53 @@ static const float FO4_SPECULAR_SCALE = 3.1415927;
 			brdfSpecular *= directContactShadow;
 #			endif
 #		endif
+#		ifdef FO4_FOLIAGE
 			float backfaceWrap = saturate(-NdotL_raw);
-#		ifdef SCREEN_SPACE_SHADOWS
+#			ifdef SCREEN_SPACE_SHADOWS
 			backfaceWrap *= transmissionContactShadow;
-#		endif
-#		if defined(FO4_UNSHADOWED_AMBIENT_IGNORE_ROUGHNESS) || defined(FO4_UNSHADOWED_AMBIENT_ROUGHNESS)
-			FO4_SOFT_LOBE(finalDiffuse, softDiffuse) += FO4LocalLightColor(LightColor_row0.xyz) * (backfaceWrap * albedoPremult);
-#		else
-		FO4_SOFT_LOBE(finalDiffuse, softDiffuse) += FO4LocalLightColor(LightColor_row0.xyz) * (backfaceWrap * albedoPremult);
-#		endif
-
-#		if defined(FO4_UNSHADOWED_AMBIENT_IGNORE_ROUGHNESS) || defined(FO4_UNSHADOWED_AMBIENT_ROUGHNESS)
+#			endif
 			float forwardBlend =
 				saturate((NdotL_raw + brdfModulator) / (brdfModulator + 1.0));
+			forwardBlend = max(forwardBlend - NdotL_clamped, 0.0);
+#			ifdef SCREEN_SPACE_SHADOWS
+			forwardBlend *= transmissionContactShadow;
+#			endif
+			[branch] if (FO4Foliage::IsFoliageMaterial(matSample.w) && FO4Foliage::IsTranslucencyActive())
+			{
+				float3 foliageTrans = FO4Foliage::EvaluateTransmission(
+					FO4LocalLightColor(LightColor_row0.xyz), normalView, normalize(-posView), lightDir, albedoSample.w);
+#			ifdef SCREEN_SPACE_SHADOWS
+				foliageTrans *= transmissionContactShadow;
+#			endif
+				FO4_SOFT_LOBE(finalDiffuse, softDiffuse) += foliageTrans;
+			}
+			else
+			{
+				FO4_SOFT_LOBE(finalDiffuse, softDiffuse) += FO4LocalLightColor(LightColor_row0.xyz) * (backfaceWrap * albedoPremult);
+				FO4_SOFT_LOBE(finalDiffuse, softDiffuse) += (forwardBlend * FO4LocalLightColor(LightColor_row0.xyz)) * albedoSample.xyz;
+			}
 #		else
+		float backfaceWrap = saturate(-NdotL_raw);
+#			ifdef SCREEN_SPACE_SHADOWS
+		backfaceWrap *= transmissionContactShadow;
+#			endif
+		FO4_SOFT_LOBE(finalDiffuse, softDiffuse) += FO4LocalLightColor(LightColor_row0.xyz) * (backfaceWrap * albedoPremult);
+
 		float forwardBlend =
 			saturate((NdotL_raw + brdfModulator) / (brdfModulator + 1.0));
+		forwardBlend = max(forwardBlend - NdotL_clamped, 0.0);
+#			ifdef SCREEN_SPACE_SHADOWS
+		forwardBlend *= transmissionContactShadow;
+#			endif
+		FO4_SOFT_LOBE(finalDiffuse, softDiffuse) += (forwardBlend * FO4LocalLightColor(LightColor_row0.xyz)) * albedoSample.xyz;
 #		endif
-			forwardBlend = max(forwardBlend - NdotL_clamped, 0.0);
-#		ifdef SCREEN_SPACE_SHADOWS
-			forwardBlend *= transmissionContactShadow;
-#		endif
-			FO4_SOFT_LOBE(finalDiffuse, softDiffuse) += (forwardBlend * FO4LocalLightColor(LightColor_row0.xyz)) * albedoSample.xyz;
+#	elif defined(FO4_FOLIAGE) && defined(POINTOMNI)
+	[branch] if (FO4Foliage::IsFoliageMaterial(matSample.w) && FO4Foliage::IsTranslucencyActive())
+	{
+		const float leafMask = g_tGbufferAlbedo.SampleLevel(g_sGbufferAlbedo, uv, 0.0).w;
+		finalDiffuse += FO4Foliage::EvaluateTransmission(
+			FO4LocalLightColor(LightColor_row0.xyz), normalView, normalize(-posView), lightDir, leafMask);
+	}
 #	endif
 
 #	if defined(DIRECTIONAL) && defined(FO4_WORLD_SHADOW)

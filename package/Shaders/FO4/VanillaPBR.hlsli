@@ -25,7 +25,7 @@ namespace VanillaPBR
 	bool IsEligible(float materialClass)
 	{
 		float materialId = materialClass * 255.0;
-		return abs(materialId - 255.0) < 0.25 || abs(materialId - 254.0) < 0.25;
+		return abs(materialId - 255.0) < 0.25 || abs(materialId - 254.0) < 0.25 || abs(materialId - 253.0) < 0.25;
 	}
 
 	bool IsEye(float materialClass)

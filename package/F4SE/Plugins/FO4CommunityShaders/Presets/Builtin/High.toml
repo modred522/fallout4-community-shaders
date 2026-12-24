@@ -71,3 +71,13 @@ RainSplashes = true
 RainCurtains = true
 SurfaceWetness = true
 Puddles = true
+
+[features.Foliage]
+EnableFoliageOverhaul = true
+EnableTranslucency = true
+TranslucencyStrength = 1.0
+TranslucencyWrap = 0.50
+DecoupleCanopyVertexAO = true
+EnableAntiFlickerAlpha = true
+AlphaSharpenStrength = 0.75
+InstanceColorVariation = 0.45

@@ -137,6 +137,9 @@
 #	include "FO4/FO4ShaderData.hlsli"
 #	include "FO4/ShaderFixes.hlsli"
 #	include "FO4/HairSpecularConsumer.hlsli"
+#	ifdef FO4_FOLIAGE
+#		include "FO4/Foliage.hlsli"
+#	endif
 #	if defined(SUBSURFACE_SCATTERING) && (FACE || SKIN_TINT) && !BLEND
 #		include "FO4/SkinMicro.hlsli"
 #	endif
@@ -1114,7 +1117,22 @@ struct PS_OUTPUT
 #		if LANDSCAPE
 		landAlbedo *= input.vertexColor.xyz;
 #		elif TREE_ANIM && ALPHA_TEST
+#			ifdef FO4_FOLIAGE
+		if (FO4Foliage::ShouldDecoupleCanopyAO()) {
+			// Preserve any chromatic vertex tint while moving grayscale cavity AO solely to specTint.w
+			// (indirect Skylighting/SSGI) so canopies never suffer AO^2 double darkening.
+			const float vcMax = max(max(input.vertexColor.x, input.vertexColor.y), input.vertexColor.z);
+#				ifdef FO4_PREPASS_VERTEX_AO
+			albedoSample.xyz *= input.vertexColor.xyz / max(vcMax, 0.05);
+#				else
+			albedoSample.xyz *= (input.vertexColor.xyz / max(vcMax, 0.05)) * lerp(1.0, vcMax, 0.65);
+#				endif
+		} else {
+			albedoSample.xyz *= input.vertexColor.xyz;
+		}
+#			else
 		albedoSample.xyz *= input.vertexColor.xyz;
+#			endif
 #		elif EYE && DISMEMBERMENT && BLEND
 		albedoSample.a *= input.vertexColor.a;
 #		elif EYE && DISMEMBERMENT_MEATCUFF && GRADIENT_REMAP
@@ -1187,6 +1205,8 @@ struct PS_OUTPUT
 #	if ALPHA_TEST && !SKIN_TINT
 #		if EYE && COMBINED
 		clip(albedoSample.a - eyeParams.x);
+#		elif defined(FO4_FOLIAGE) && (TREE_ANIM || GRASS)
+		FO4Foliage::ClipLeafAlpha(albedoSample.a, EmissiveColor_row0.w, input.position.xy);
 #		else
 		clip(albedoSample.a - EmissiveColor_row0.w);
 #		endif
@@ -1705,6 +1725,30 @@ struct PS_OUTPUT
 		// FO4: eyes share the default class; a spare class lets Vanilla PBR find them.
 		output.auxA.w = 254.0 / 255.0;
 #	endif
+#	if defined(FO4_FOLIAGE) && !BLEND && !LANDSCAPE && !LOD_LANDSCAPE && !PIPBOY_SCREEN && !SKIN_TINT && !HAIR && !FACE && !EYE && !MENU_SCREEN && !DISMEMBERMENT_MEATCUFF && !TESSELLATE_DISP_HEIGHT
+		// Phase F1 Next-Gen Foliage: PrepassFeatureLane.w < -0.5 flags foliage draws (disjoint from Skin > 0.5).
+		//   w < -1.5 : Next-Gen BC7/RGBA _s.dds -> pixel-exact _s.B LeafTranslucencyMask (0 on woody twigs).
+		//   w < -0.5 : Vanilla 2-channel BC5 _s.dds -> graceful chromatic/material fallback leaf mask.
+		[branch] if (FO4Foliage::IsActive() && PrepassFeatureLane.w < -0.5)
+		{
+			float foliageLeafMask = 0.0;
+#		if TEXTURE
+			if (PrepassFeatureLane.w < -1.5) {
+				foliageLeafMask = saturate(materialSample.z);
+			} else {
+				foliageLeafMask = FO4Foliage::VanillaFallbackLeafMask(output.albedo.xyz, output.albedo.w, output.auxA.z * 100.0);
+			}
+#		else
+			foliageLeafMask = FO4Foliage::VanillaFallbackLeafMask(output.albedo.xyz, output.albedo.w, output.auxA.z * 100.0);
+#		endif
+			if (foliageLeafMask > 0.004) {
+				const float3 absPosWS = input.curr_pos_u.xyz + FrameBuffer::CameraPosAdjust.xyz;
+				output.albedo.xyz = FO4Foliage::ApplyWorldAutumnTint(output.albedo.xyz, absPosWS, foliageLeafMask);
+				output.albedo.w = foliageLeafMask;
+				output.auxA.w = FO4Foliage::kMaterialClassFoliage;
+			}
+		}
+#	endif
 
 #	if PREPASS_MOTION_VECTOR
 #		if TESSELLATE_DISP_HEIGHT
@@ -1751,7 +1795,8 @@ struct PS_OUTPUT
 #		if LANDSCAPE
 		const float sssProfile = 0.0;
 #		else
-		const float sssProfile = PrepassFeatureLane.w != 0.0 ? 1.0 : 0.0;
+		// Skin uses positive lane codes (1.0/2.0); negative values belong to disjoint Foliage draws.
+		const float sssProfile = PrepassFeatureLane.w > 0.5 ? 1.0 : 0.0;
 #		endif
 	// Skin feature: geometric curvature (1 / game units) for the pre-integrated terminator, encoded as c / 2.
 #		if LANDSCAPE || TESSELLATE_DISP_HEIGHT

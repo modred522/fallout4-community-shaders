@@ -264,7 +264,7 @@ namespace cs::ui
 			const char* labelEn;
 			const char* labelZh;
 			std::string_view primaryFeature;
-			std::array<std::string_view, 7> extraFeatures;
+			std::array<std::string_view, 8> extraFeatures;
 		};
 
 		constexpr std::array<GraphicsGroup, 8> kGraphicsGroups{
@@ -275,7 +275,7 @@ namespace cs::ui
 			GraphicsGroup{ "Reflect", "反射", "ScreenSpaceReflections", {} },
 			GraphicsGroup{ "Water", "水体", "WaterEffects", { "UnifiedWater" } },
 			GraphicsGroup{ "Wetness", "雨湿", "WetnessEffects", {} },
-			GraphicsGroup{ "Material", "材质", "VanillaPBR", { "ExtendedMaterials", "Skin", "HairSpecular", "TerrainVariation", "TerrainBlending", "LODBlending", "GrassCollision" } },
+			GraphicsGroup{ "Material", "材质", "VanillaPBR", { "ExtendedMaterials", "Foliage", "Skin", "HairSpecular", "TerrainVariation", "TerrainBlending", "LODBlending", "GrassCollision" } },
 		};
 
 		[[nodiscard]] std::uint8_t WeatherFlagsOf(const RE::TESWeather& a_weather) noexcept

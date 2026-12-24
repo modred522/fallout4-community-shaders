@@ -196,8 +196,15 @@ namespace cs::render
 		DirectX::XMFLOAT4 GIInteriorParams{ 1.0f, 1.0f, 0.0f, 0.12f };
 		DirectX::XMFLOAT4 GIVoxelC0OriginAndSize{ 0.0f, 0.0f, 0.0f, 10.5f };
 		DirectX::XMFLOAT4 GIVoxelC1OriginAndSize{ 0.0f, 0.0f, 0.0f, 21.0f };
+		// Phase F1 Next-Gen Foliage:
+		// FoliageParams0 = (translucencyStrength, translucencyWrap, alphaSharpenStrength, asfloat(flags: bit0=active, bit1=translucency, bit2=decoupleAO, bit3=antiFlickerAlpha, bit4=colorVariation)).
+		// FoliageParams1 = (instanceColorVariation, reserved, reserved, reserved).
+		DirectX::XMFLOAT4 FoliageParams0{ 1.0f, 0.50f, 0.75f, 0.0f };
+		DirectX::XMFLOAT4 FoliageParams1{ 0.45f, 0.0f, 0.0f, 0.0f };
 	};
-	static_assert(sizeof(FO4SharedDataCB) == 1120);
+	static_assert(sizeof(FO4SharedDataCB) == 1152);
+	static_assert(offsetof(FO4SharedDataCB, FoliageParams1) == 1136);
+	static_assert(offsetof(FO4SharedDataCB, FoliageParams0) == 1120);
 	static_assert(offsetof(FO4SharedDataCB, GIVoxelC1OriginAndSize) == 1104);
 	static_assert(offsetof(FO4SharedDataCB, GIVoxelC0OriginAndSize) == 1088);
 	static_assert(offsetof(FO4SharedDataCB, GIInteriorParams) == 1072);

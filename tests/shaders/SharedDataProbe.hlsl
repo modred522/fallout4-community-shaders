@@ -32,7 +32,8 @@ float4 main(float4 position : SV_Position) : SV_Target
 	value += SharedData::grassLightingSettings.Glossiness + SharedData::horizonFixSettings.farWaterDistance;
 	value += FO4SharedData::DeltaTime + FO4SharedData::WaterNormalMipBias + asfloat(FO4SharedData::ShaderFixesFlags + FO4SharedData::EnabledGrassCollision + FO4SharedData::WaterEffectsFlags);
 	value += asfloat(FO4SharedData::GIProbeOrigin[2].x) + FO4SharedData::GIProbeSpacingAndIntensity.w + FO4SharedData::GIParams.w +
-	         FO4SharedData::GIInteriorParams.z + FO4SharedData::GIVoxelC0OriginAndSize.w + FO4SharedData::GIVoxelC1OriginAndSize.w;
+	         FO4SharedData::GIInteriorParams.z + FO4SharedData::GIVoxelC0OriginAndSize.w + FO4SharedData::GIVoxelC1OriginAndSize.w +
+	         FO4SharedData::FoliageParams0.w + FO4SharedData::FoliageParams1.x;
 	value += SharedData::DepthTexture.Load(int3(position.xy, 0)).x;
 #	ifdef PHYSICAL_SHADOWS
 	value += FO4SunCascadeShadow::GetWaterSurfaceShadow(position.xyz, position.xy);

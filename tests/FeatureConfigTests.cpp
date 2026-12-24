@@ -2,6 +2,7 @@
 #include "Authoring/LightAuthoring.h"
 #include "DynamicCubemapsSettings.h"
 #include "ExtendedMaterialsSettings.h"
+#include "FoliageSettings.h"
 #include "FrameGenerationSettings.h"
 #include "GlobalIlluminationSettings.h"
 #include "HDRDisplaySettings.h"
@@ -68,6 +69,7 @@ namespace
 			std::pair{ "GlobalIllumination", MakeSchemaView(global_illumination::kSchema) },
 			std::pair{ "Skin", MakeSchemaView(subsurface_scattering::kSchema) },
 			std::pair{ "HairSpecular", MakeSchemaView(hair_specular::kSchema) },
+			std::pair{ "Foliage", MakeSchemaView(foliage::kSchema) },
 			std::pair{ "Skylighting", MakeSchemaView(skylighting::kSchema) },
 			std::pair{ "LightLimitFix", MakeSchemaView(light_limit_fix::kSchema) },
 			std::pair{ "VanillaPBR", MakeSchemaView(vanilla_pbr::kSchema) },
@@ -1285,6 +1287,12 @@ size = nan
 			CHECK(giNeutral.InteriorFakeFillFloor >= 0.0f && giNeutral.InteriorFakeFillFloor <= 1.0f);
 			CHECK(giNeutral.InteriorVoxelLocalShadows);
 			CHECK(giNeutral.InteriorVoxelShadowSoftness >= 0.04f && giNeutral.InteriorVoxelShadowSoftness <= 0.30f);
+			// Phase F1 Next-Gen Foliage defaults (signed off default ON via foliage_phase_f1 review).
+			const cs::features::foliage::Settings foliageNeutral{};
+			CHECK(foliageNeutral.EnableFoliageOverhaul);
+			CHECK(foliageNeutral.EnableTranslucency);
+			CHECK(foliageNeutral.DecoupleCanopyVertexAO);
+			CHECK(foliageNeutral.EnableAntiFlickerAlpha);
 			const cs::features::ssgi_settings::Settings ssgiNeutral{};
 			CHECK(ssgiNeutral.vbShortRangeWithGI);
 			CHECK(ssgiNeutral.vbShortRangeRadiusMeters >= 0.25f && ssgiNeutral.vbShortRangeRadiusMeters <= 1.50f);

@@ -202,6 +202,7 @@ namespace cs::engine
 
 		constexpr std::size_t kPrepassLaneComponents = 4;
 		constexpr std::size_t kPrepassBakePaths = 2;
+		constexpr std::size_t kMaxClassifiersPerComponent = 2;
 
 		struct ClassifierCounts
 		{
@@ -217,7 +218,8 @@ namespace cs::engine
 		};
 
 		// Written only during Load, before rendering, so reads need no lock.
-		std::array<RegisteredClassifier, kPrepassLaneComponents> g_prepassClassifiers{};
+		// Up to two disjoint classifiers may share one lane component (first non-zero value wins, e.g. Skin > 0 and Foliage < 0 on kW).
+		std::array<std::array<RegisteredClassifier, kMaxClassifiersPerComponent>, kPrepassLaneComponents> g_prepassClassifiers{};
 		bool g_prepassLaneActive = false;
 		std::array<std::array<ClassifierCounts, kPrepassBakePaths>, kPrepassLaneComponents> g_classifierCounts;
 		std::atomic<std::uint64_t> g_laneBaked{ 0 };
@@ -286,12 +288,22 @@ namespace cs::engine
 			};
 			PrepassDrawContext draw(a_pass, a_path);
 			for (std::size_t component = 0; component < kPrepassLaneComponents; ++component) {
-				const auto& [classifier, owner, valueClassifier] = g_prepassClassifiers[component];
-				if (!classifier && !valueClassifier)
+				float value = 0.0f;
+				bool anyActive = false;
+				for (const auto& entry : g_prepassClassifiers[component]) {
+					if (!entry.classify && !entry.value)
+						continue;
+					if (a_path == PrepassBakePath::kImmediate && !entry.owner->IsEnabled())
+						continue;
+					anyActive = true;
+					const float candidate = entry.value ? entry.value(draw) : (entry.classify(draw) ? 1.0f : 0.0f);
+					if (candidate != 0.0f) {
+						value = candidate;
+						break;
+					}
+				}
+				if (!anyActive)
 					continue;
-				if (a_path == PrepassBakePath::kImmediate && !owner->IsEnabled())
-					continue;
-				const float value = valueClassifier ? valueClassifier(draw) : (classifier(draw) ? 1.0f : 0.0f);
 				const bool flagged = value != 0.0f;
 				if (telemetry::pump::Enabled()) {
 					auto& counts = g_classifierCounts[component][static_cast<std::size_t>(a_path)];
@@ -449,22 +461,30 @@ namespace cs::engine
 
 	bool RegisterPrepassDrawClassifier(Feature& a_owner, PrepassLaneComponent a_component, PrepassDrawClassifier a_classifier)
 	{
-		auto& slot = g_prepassClassifiers[static_cast<std::size_t>(a_component)];
-		if (!InstallPrepassLane() || !a_classifier || slot.classify || slot.value)
+		if (!InstallPrepassLane() || !a_classifier)
 			return false;
-		slot = { a_classifier, &a_owner, nullptr };
-		g_prepassLaneActive = true;
-		return true;
+		for (auto& slot : g_prepassClassifiers[static_cast<std::size_t>(a_component)]) {
+			if (!slot.classify && !slot.value) {
+				slot = { a_classifier, &a_owner, nullptr };
+				g_prepassLaneActive = true;
+				return true;
+			}
+		}
+		return false;
 	}
 
 	bool RegisterPrepassDrawValueClassifier(Feature& a_owner, PrepassLaneComponent a_component, PrepassDrawValueClassifier a_classifier)
 	{
-		auto& slot = g_prepassClassifiers[static_cast<std::size_t>(a_component)];
-		if (!InstallPrepassLane() || !a_classifier || slot.classify || slot.value)
+		if (!InstallPrepassLane() || !a_classifier)
 			return false;
-		slot = { nullptr, &a_owner, a_classifier };
-		g_prepassLaneActive = true;
-		return true;
+		for (auto& slot : g_prepassClassifiers[static_cast<std::size_t>(a_component)]) {
+			if (!slot.classify && !slot.value) {
+				slot = { nullptr, &a_owner, a_classifier };
+				g_prepassLaneActive = true;
+				return true;
+			}
+		}
+		return false;
 	}
 
 	namespace
