@@ -1280,6 +1280,11 @@ size = nan
 			CHECK(giNeutral.EnableInteriorGI);
 			CHECK(giNeutral.DecoupleInteriorAmbient);
 			CHECK(giNeutral.InteriorAmbientFloor > 0.0f && giNeutral.InteriorAmbientFloor < 1.0f);
+			// Interior Light Overhaul Phase A+B defaults (signed off 2026-12-24 interior_light_overhaul).
+			CHECK(giNeutral.InteriorLightOverhaul);
+			CHECK(giNeutral.InteriorFakeFillFloor >= 0.0f && giNeutral.InteriorFakeFillFloor <= 1.0f);
+			CHECK(giNeutral.InteriorVoxelLocalShadows);
+			CHECK(giNeutral.InteriorVoxelShadowSoftness >= 0.04f && giNeutral.InteriorVoxelShadowSoftness <= 0.30f);
 			const cs::features::ssgi_settings::Settings ssgiNeutral{};
 			CHECK(ssgiNeutral.vbShortRangeWithGI);
 			CHECK(ssgiNeutral.vbShortRangeRadiusMeters >= 0.25f && ssgiNeutral.vbShortRangeRadiusMeters <= 1.50f);

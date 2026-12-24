@@ -120,8 +120,17 @@ namespace cs::features
 				if (!light || !a_form || !a_root || !Capturing())
 					return light;
 				const bool derive = LightLimitFix::GetSingleton()->DeriveUnauthoredLights();
-				// GetFade locks the reference's ExtraDataList; keep it outside our mutex.
+				// GetFade and extraList->HasType lock the reference's ExtraDataList; keep them outside our mutex.
 				const float fade = derive && a_reference ? a_reference->GetFade(a_form->fade) : a_form->fade;
+				const bool hasEmittance = a_reference && a_reference->extraList &&
+				                          a_reference->extraList->HasType(RE::EXTRA_DATA_TYPE::kEmittanceSource);
+				const bool isShadowForm = a_form->data.flags.any(
+					Flag::kShadowSpotlight, Flag::kShadowHemisphere, Flag::kShadowOmnidirectional);
+				// Vanilla Bethesda fake bounce/fill bulbs are marked kNonSpecular (40.6% of all interior lights,
+				// 0% of interior cells are NonSpec-only). Keep shadow casters, carryable lights, negative lights,
+				// and XEMI exterior-synced window lights intact.
+				const bool isFakeFill = a_form->data.flags.any(Flag::kNonSpecular) && !isShadowForm &&
+				                        !a_form->data.flags.any(Flag::kCanBeCarried, Flag::kNegative) && !hasEmittance;
 				std::scoped_lock lock(g_state.mutex);
 				const auto referenceID = a_reference ? a_reference->GetFormID() : 0;
 				const auto* existing = g_state.sidecar.Find(*light);
@@ -130,8 +139,7 @@ namespace cs::features
 				                        light->GetRadius();
 				const auto shadow = wrapper  ? wrapper->IsShadowLight() :
 				                    existing ? existing->shadowCaster :
-				                               a_form->data.flags.any(Flag::kShadowSpotlight, Flag::kShadowHemisphere,
-												   Flag::kShadowOmnidirectional);
+				                               isShadowForm;
 				AuthoredLight authored;
 				float intensityScale = 1;
 				bool found = false;
@@ -161,7 +169,7 @@ namespace cs::features
 						++g_state.keptNative;
 					}
 				}
-				if (!found) {
+				if (!found && !isFakeFill) {
 					// A reused light may carry a stale entry from an earlier conversion.
 					if (existing) {
 						g_state.sidecar.Remove(*light);
@@ -170,7 +178,7 @@ namespace cs::features
 					return light;
 				}
 				const auto& data = g_state.sidecar.CaptureAuthoredLight(*light, *a_form,
-					referenceID, authored, radius, shadow, intensityScale, fromDerivation);
+					referenceID, authored, radius, shadow, intensityScale, fromDerivation, isFakeFill);
 				// While suspended, keep the native radius; CullLight applies ours on resume.
 				if (!Enabled())
 					g_state.sidecar.RestoreNativeRadius(*light);

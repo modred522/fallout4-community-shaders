@@ -70,7 +70,7 @@ namespace FO4LightLimitFix
 		float distance = length(lightDirection);
 		float x = saturate(distance * light.invRadius);
 		float attenuation = GetAttenuation(light, distance, pow(1.0 - x * x, 2.2));
-		float3 color = GetLinearColor(light.color, light.lightFlags) * light.fade * attenuation;
+		float3 color = GetLinearColor(light.color, light.lightFlags) * (light.fade * GetInteriorFakeFillScale(light.lightFlags)) * attenuation;
 		// FO4: the local shadow carries the spot falloff; skip the cone.
 		[branch] if (HasLocalShadow(light)) return ApplyLocalShadow(light, color, viewPosition, worldPosition, lightDirection / max(distance, 1e-5), screenPosition);
 		return color * GetConeAttenuation(lightIndex, lightPosition, worldPosition);
@@ -128,7 +128,7 @@ namespace FO4LightLimitFix
 			float attenuation = GetAttenuation(light, distance, 1.0 - x * x);
 			float3 towardLight = normalize(lightDirection);
 			float3 H = normalize(towardLight - viewDirection);
-			float3 lightColor = GetLinearColor(light.color, light.lightFlags) * GuardedPow(saturate(dot(H, normal)), specularPower) * light.fade * attenuation;
+			float3 lightColor = GetLinearColor(light.color, light.lightFlags) * GuardedPow(saturate(dot(H, normal)), specularPower) * (light.fade * GetInteriorFakeFillScale(light.lightFlags)) * attenuation;
 			[branch] if (HasLocalShadow(light)) lightColor = ApplyLocalShadow(light, lightColor, viewPosition, worldPosition, towardLight, screenPosition);
 			result += lightColor;
 		}

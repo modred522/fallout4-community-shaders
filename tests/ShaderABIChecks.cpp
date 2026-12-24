@@ -325,6 +325,7 @@ namespace
 			ABI(FO4SharedDataCB, PhysicalShadowsReserved1), ABI(FO4SharedDataCB, PhysicalShadowsReserved2),
 			ABI(FO4SharedDataCB, GIProbeOrigin), ABI(FO4SharedDataCB, GIProbeSpacingAndIntensity),
 			ABI(FO4SharedDataCB, GIParams), ABI(FO4SharedDataCB, GIInteriorParams),
+			ABI(FO4SharedDataCB, GIVoxelC0OriginAndSize), ABI(FO4SharedDataCB, GIVoxelC1OriginAndSize),
 			ABI(FO4SharedDataCB, EnabledDynamicCubemaps), ABI(FO4SharedDataCB, EnabledWaterEffects),
 			ABI(FO4SharedDataCB, EnabledTerrainVariation), ABI(FO4SharedDataCB, EnabledSkylighting),
 			ABI(FO4SharedDataCB, EnabledScreenSpaceGI), ABI(FO4SharedDataCB, EnabledUnifiedWater),

@@ -34,6 +34,19 @@ namespace cs::features::global_illumination
 		// Estimate (Choice A cinematic high-contrast interior mood): share of level-authored directional ambient kept
 		// as playable corner/mood floor (0.22) so real DDGI + Near-Field bounce & synced windows dominate indirect light.
 		float InteriorAmbientFloor = 0.22f;
+		// Interior Light Overhaul (signed off 2026-12-24 interior_light_overhaul, default ON, standalone toggle):
+		// Phase A: decouples vanilla kNonSpecular fake bounce/fill bulbs (40.6% of interior lights in Fallout4.esm,
+		// 0% of interior cells are NonSpec-only) from direct diffuse, GI surface cache, and interior volumetric fog
+		// while preserving real specular fixtures and XEMI exterior-synced window lights.
+		bool InteriorLightOverhaul = true;
+		// Estimate: minimum direct-diffuse safety floor kept on vanilla NonSpec fake fill bulbs while
+		// InteriorLightOverhaul is active (0.18 prevents overly dark hand-tuned corners while stripping 82% of fake wash).
+		float InteriorFakeFillFloor = 0.18f;
+		// Phase B Interior Light Overhaul: soft 3D voxel cone shadows (Crassin 2011) for the 97.1% unshadowed
+		// interior local lights using C0 (0.15 m) & C1 (0.30 m) 3-mip toroidal density volumes (0 extra shadow draws).
+		bool InteriorVoxelLocalShadows = true;
+		// Estimate: physical local-lamp penumbra cone half-angle tangent (0.12 ~= 6.8 deg -> 0.24 m penumbra at 2 m).
+		float InteriorVoxelShadowSoftness = 0.12f;
 		// Phase 3.5: Decouple 0-bounce Sky ambient from real DDGI bounce (UE 5.6 SkyLight bLowerHemisphereIsBlack = true).
 		// Removes baked uniform ground bounce (DALC -Z) and underground SkyIBL leak while GI is active outdoors.
 		bool PurePhysicalSkyAmbient = true;
@@ -75,6 +88,10 @@ namespace cs::features::global_illumination
 			settings::Field{ "EnableInteriorGI", "Enable world-space interior voxelization, DDGI bounce, and near-field trace (0.15 m voxels, 0.85 m probes).", &Settings::EnableInteriorGI },
 			settings::Field{ "DecoupleInteriorAmbient", "Scale down flat vanilla interior DALC while interior GI is active so real DDGI bounce & Bent Normal drive mood.", &Settings::DecoupleInteriorAmbient },
 			settings::Field{ "InteriorAmbientFloor", "Fraction of vanilla interior directional ambient kept as shadow/mood floor when interior ambient decoupling is enabled (Choice A default 0.22).", &Settings::InteriorAmbientFloor, settings::Range{ 0.0f, 1.0f } },
+			settings::Field{ "InteriorLightOverhaul", "Overhaul vanilla interior lighting: attenuate NonSpecular fake bounce bulbs, exclude them from GI & interior fog, and cast soft 3D voxel shadows for unshadowed local lights.", &Settings::InteriorLightOverhaul },
+			settings::Field{ "InteriorFakeFillFloor", "Direct-diffuse safety floor kept on vanilla NonSpecular fake fill bulbs when Interior Light Overhaul is enabled (default 0.18).", &Settings::InteriorFakeFillFloor, settings::Range{ 0.0f, 1.0f } },
+			settings::Field{ "InteriorVoxelLocalShadows", "Cast soft 3D voxel cone shadows from unshadowed interior local lights using the 0.15/0.30 m GI voxel grid (0 extra shadow draw calls).", &Settings::InteriorVoxelLocalShadows },
+			settings::Field{ "InteriorVoxelShadowSoftness", "Physical penumbra cone half-angle tangent for interior voxel local shadows (default 0.12).", &Settings::InteriorVoxelShadowSoftness, settings::Range{ 0.04f, 0.30f } },
 			settings::Field{ "PurePhysicalSkyAmbient", "Strip fake baked ground bounce from 0-bounce ambient while outdoor GI is active (UE 5.6 bLowerHemisphereIsBlack).", &Settings::PurePhysicalSkyAmbient },
 			settings::Field{ "EnableLocalLightGI", "Inject active LightLimitFix local point and spot lights into the 6-face GI surface cache.", &Settings::EnableLocalLightGI },
 			settings::Field{ "EnableNearFieldTrace", "Enable Phase 4A Lumen-style near-field (0.12-2.5 m) screen-space diffuse trace with DDGI fallback.", &Settings::EnableNearFieldTrace },

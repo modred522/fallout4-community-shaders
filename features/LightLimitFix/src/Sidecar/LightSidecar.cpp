@@ -115,7 +115,7 @@ namespace cs::features::light_limit_fix
 	const RuntimeLightData& LightSidecar::CaptureAuthoredLight(RE::NiLight& a_light,
 		const RE::TESObjectLIGH& a_form, RE::TESFormID a_reference,
 		const AuthoredLight& a_authored, float a_nativeRadius, bool a_shadowCaster,
-		float a_intensityScale, bool a_derived)
+		float a_intensityScale, bool a_derived, bool a_fakeFill)
 	{
 		auto& entry = _lights[&a_light];
 		entry.owner = &a_light;
@@ -127,6 +127,7 @@ namespace cs::features::light_limit_fix
 		data.nativeRadius = a_nativeRadius;
 		data.intensityScale = a_intensityScale;
 		data.derived = a_derived;
+		data.fakeFill = a_fakeFill;
 		data.cullRadius = a_nativeRadius;
 		data.cutoffOverride = std::clamp(a_authored.cutoff.value_or(1.0f), kMinCutoff, 1.0f);
 		const float authoredSize = a_authored.size.value_or(kDefaultSize);
@@ -136,6 +137,8 @@ namespace cs::features::light_limit_fix
 			data.shaderData.lightFlags |= static_cast<std::uint32_t>(LightFlags::kInverseSquare);
 		if (a_authored.linear.value_or(false))
 			data.shaderData.lightFlags |= static_cast<std::uint32_t>(LightFlags::kLinear);
+		if (a_fakeFill)
+			data.shaderData.lightFlags |= static_cast<std::uint32_t>(LightFlags::kFO4FakeFill);
 		UpdateShaderData(data, a_light);
 		return data;
 	}

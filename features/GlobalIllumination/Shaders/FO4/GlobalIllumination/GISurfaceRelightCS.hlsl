@@ -24,7 +24,7 @@ cbuffer SurfaceRelightCB : register(b0)
 	float4 SunRight;        // xyz = ortho right axis, w = invHalfExtent
 	float4 SunUp;           // xyz = ortho up axis, w = invDepthSpan
 	float4 SunDepth;        // xyz = -sunDir (forward into scene), w = invShadowRes
-	uint4 CascadeAndFlags;  // x = cascadeIndex, y = flags (bit0 sunShadow, bit1 cloudShadow, bit2 skylighting, bit3 skyIBL, bit4 prevDDGI, bit5 pureSky, bit6 localLights, bit7 inInterior, bit8 interiorHasSun, bit9 localShadowMaps), z = localLightCount, w = unused
+	uint4 CascadeAndFlags;  // x = cascadeIndex, y = flags (bit0 sunShadow, bit1 cloudShadow, bit2 skylighting, bit3 skyIBL, bit4 prevDDGI, bit5 pureSky, bit6 localLights, bit7 inInterior, bit8 interiorHasSun, bit9 localShadowMaps, bit10 excludeFakeFill), z = localLightCount, w = unused
 	int4 PrevProbeOrigin[3];
 	float4 PrevProbeSpacingsAndMultiBounce;  // xyz = spacings (FO4 units), w = multiBounceStrength
 	float4 PrevProbeParams;                  // x = normalBiasFrac, y = viewBiasFrac, z = irradianceGamma, w = localLightScale
@@ -60,6 +60,7 @@ SamplerState LinearClamp : register(s1);
 RWTexture3D<float3> OutSurfaceRadiance : register(u0);
 
 static const uint kGiMaxGroupLocalLights = 32u;
+static const uint kGiLightFlagFakeFill = (1u << 12);
 groupshared uint gs_groupLightCount;
 groupshared uint gs_groupLights[kGiMaxGroupLocalLights];
 
@@ -275,12 +276,17 @@ float3 EvaluateSkyColor(float3 a_normalWS)
 	GroupMemoryBarrierWithGroupSync();
 
 	if (totalLocalLights > 0u) {
+		const bool excludeFakeFill = (CascadeAndFlags.y & 1024u) != 0u;
 		int3 groupMinSurf = (minBrick << 1) + int3(a_groupId * 4u);
 		float3 groupMinMS = float3(groupMinSurf) * surfSize - FrameBuffer::CameraPosAdjust.xyz;
 		float3 groupMaxMS = float3(groupMinSurf + 4) * surfSize - FrameBuffer::CameraPosAdjust.xyz;
 		for (uint li = a_gidx; li < totalLocalLights; li += 64u) {
 			LightLimitFix::Light l = LocalLights[li];
 			if ((l.lightFlags & LightLimitFix::LightFlags::Disabled) != 0u || l.radius <= 1e-2 || l.fade <= 1e-4)
+				continue;
+			// Phase A Interior Light Overhaul: keep vanilla NonSpec fake-bounce fill bulbs out of the GI surface cache
+			// so DDGI multi-bounce is driven purely by real physical fixtures & XEMI window apertures.
+			if (excludeFakeFill && (l.lightFlags & kGiLightFlagFakeFill) != 0u)
 				continue;
 			float3 closest = clamp(l.positionWS.xyz, groupMinMS, groupMaxMS);
 			float3 d = l.positionWS.xyz - closest;

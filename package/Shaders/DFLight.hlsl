@@ -24,6 +24,9 @@
 #include "FO4/SphereMapNormal.hlsli"
 
 #include "FO4/LightLimitFixRaster.hlsli"
+#if defined(GLOBAL_ILLUMINATION) && !defined(SHADOW) && !defined(DIRECTIONAL) && !defined(AMBIENT)
+#	include "FO4/VoxelLocalShadow.hlsli"
+#endif
 #if defined(VANILLA_PBR)
 #	include "FO4/VanillaPBR.hlsli"
 
@@ -937,6 +940,24 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float3 normalView = DecodeOctahedralNormal(normalEnc);
 
+#		if defined(GLOBAL_ILLUMINATION) && !defined(SHADOW) && !defined(DIRECTIONAL) && !defined(AMBIENT)
+	[branch] if (!isNearPath && FO4VoxelLocalShadow::IsActive())
+	{
+		const bool skipVoxelShadow =
+#			ifdef LIGHT_LIMIT_FIX
+			((LightLimitFixLight.lightFlags & (FO4LightLimitFix::kLightFlagFakeFill | LightLimitFix::LightFlags::ShadowCaster)) != 0u);
+#			else
+			false;
+#			endif
+		if (!skipVoxelShadow) {
+			attenuation *= FO4VoxelLocalShadow::Evaluate(
+				FO4VoxelLocalShadow::ViewToAbsWorld(posView),
+				FO4VoxelLocalShadow::ViewNormalToWorld(normalView),
+				FO4VoxelLocalShadow::ViewToAbsWorld(LightVector.xyz));
+		}
+	}
+#		endif
+
 	float roughness01 = 1.0 - matSample.x;
 
 	float posViewLenInv = rsqrt(dot(posView, posView));
@@ -1353,6 +1374,24 @@ PS_OUTPUT main(PS_INPUT input)
 	float2 normalEnc = g_tGbufferNormal.Sample(g_sGbufferNormal, uv).xy;
 
 	float3 normalView = DecodeOctahedralNormal(normalEnc);
+
+#			if defined(GLOBAL_ILLUMINATION) && !defined(SHADOW) && !defined(DIRECTIONAL) && !defined(AMBIENT)
+	[branch] if (depth > 0.01 && FO4VoxelLocalShadow::IsActive())
+	{
+		const bool skipVoxelShadow =
+#				ifdef LIGHT_LIMIT_FIX
+			((LightLimitFixLight.lightFlags & (FO4LightLimitFix::kLightFlagFakeFill | LightLimitFix::LightFlags::ShadowCaster)) != 0u);
+#				else
+			false;
+#				endif
+		if (!skipVoxelShadow) {
+			attenuation *= FO4VoxelLocalShadow::Evaluate(
+				FO4VoxelLocalShadow::ViewToAbsWorld(posView),
+				FO4VoxelLocalShadow::ViewNormalToWorld(normalView),
+				FO4VoxelLocalShadow::ViewToAbsWorld(LightVector.xyz));
+		}
+	}
+#			endif
 
 	float roughness01 = 1.0 - matSample.x;
 	FO4_HAIR_DECODE(hair, input.position.xy, matStored);
@@ -5100,6 +5139,23 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 #	endif
 			float2 normalEnc = g_tGbufferNormal.Sample(g_sGbufferNormal, uv).xy;
 			float3 normalView = DecodeOctahedralNormal(normalEnc);
+#	if defined(GLOBAL_ILLUMINATION) && !defined(SHADOW) && !defined(DIRECTIONAL) && !defined(AMBIENT)
+			[branch] if (depth > 0.01 && FO4VoxelLocalShadow::IsActive())
+			{
+				const bool skipVoxelShadow =
+#		ifdef LIGHT_LIMIT_FIX
+					((LightLimitFixLight.lightFlags & (FO4LightLimitFix::kLightFlagFakeFill | LightLimitFix::LightFlags::ShadowCaster)) != 0u);
+#		else
+				false;
+#		endif
+				if (!skipVoxelShadow) {
+					attenuation *= FO4VoxelLocalShadow::Evaluate(
+						FO4VoxelLocalShadow::ViewToAbsWorld(posView),
+						FO4VoxelLocalShadow::ViewNormalToWorld(normalView),
+						FO4VoxelLocalShadow::ViewToAbsWorld(LightVector.xyz));
+				}
+			}
+#	endif
 			FO4_HAIR_DECODE(hair, input.position.xy, matStored);
 #	ifndef IGNOREROUGHNESS
 			float roughness01 = 1.0 - matSample.x;
@@ -6342,6 +6398,24 @@ static const float FO4_SPECULAR_SCALE = 3.1415927;
 			float2 normalEnc = g_tGbufferNormal.Sample(g_sGbufferNormal, uv).xy;
 
 			float3 normalView = DecodeOctahedralNormal(normalEnc);
+
+#	if defined(GLOBAL_ILLUMINATION) && defined(POINTOMNI) && !defined(SHADOW) && !defined(DIRECTIONAL) && !defined(AMBIENT)
+			[branch] if (depth > 0.01 && FO4VoxelLocalShadow::IsActive())
+			{
+				const bool skipVoxelShadow =
+#		ifdef LIGHT_LIMIT_FIX
+					((LightLimitFixLight.lightFlags & (FO4LightLimitFix::kLightFlagFakeFill | LightLimitFix::LightFlags::ShadowCaster)) != 0u);
+#		else
+				false;
+#		endif
+				if (!skipVoxelShadow) {
+					attenuation *= FO4VoxelLocalShadow::Evaluate(
+						FO4VoxelLocalShadow::ViewToAbsWorld(posView),
+						FO4VoxelLocalShadow::ViewNormalToWorld(normalView),
+						FO4VoxelLocalShadow::ViewToAbsWorld(LightVector.xyz));
+				}
+			}
+#	endif
 
 #	ifdef FO4_UNSHADOWED_AMBIENT_ROUGHNESS
 			float roughness01 = 1.0 - matSample.x;

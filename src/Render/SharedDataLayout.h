@@ -187,14 +187,19 @@ namespace cs::render
 		// Phase 3 Real-Time GI (3-cascade 24x24x10 toroidal DDGI probes):
 		// GIProbeOrigin[c].xyz = integer world probe origin for cascade c (w = 0).
 		// GIProbeSpacingAndIntensity = (spacingC0, spacingC1, spacingC2 [FO4 units], bounceIntensity).
-		// GIParams = (normalBiasFrac, viewBiasFrac, irradianceGamma, asfloat(flags: bit0=bounceActive, bit1=multiBounce, bit2=purePhysicalSky, bit3=nearField, bit4=inInterior, bit5=interiorAmbientDecoupled)).
-		// GIInteriorParams = (interiorAmbientFloor [0..1, 1.0 when off/outdoors], reserved, reserved, reserved).
+		// GIParams = (normalBiasFrac, viewBiasFrac, irradianceGamma, asfloat(flags: bit0=bounceActive, bit1=multiBounce, bit2=purePhysicalSky, bit3=nearField, bit4=inInterior, bit5=interiorAmbientDecoupled, bit6=interiorFakeFillDecoupled, bit7=interiorVoxelLocalShadows)).
+		// GIInteriorParams = (interiorAmbientFloor [0..1, 1.0 when off/outdoors], interiorFakeFillScale [0..1, 1.0 when off/outdoors], interiorVoxelShadowStrength [0..1], interiorVoxelShadowSoftness [cone tan]).
+		// GIVoxelC0OriginAndSize / GIVoxelC1OriginAndSize = (worldMinX, worldMinY, worldMinZ, voxelSizeUnits) for 3-mip toroidal density volumes.
 		DirectX::XMINT4 GIProbeOrigin[3]{};
 		DirectX::XMFLOAT4 GIProbeSpacingAndIntensity{ 140.0f, 350.0f, 840.0f, 1.0f };
 		DirectX::XMFLOAT4 GIParams{ 0.12f, 0.28f, 5.0f, 0.0f };
-		DirectX::XMFLOAT4 GIInteriorParams{ 1.0f, 0.0f, 0.0f, 0.0f };
+		DirectX::XMFLOAT4 GIInteriorParams{ 1.0f, 1.0f, 0.0f, 0.12f };
+		DirectX::XMFLOAT4 GIVoxelC0OriginAndSize{ 0.0f, 0.0f, 0.0f, 10.5f };
+		DirectX::XMFLOAT4 GIVoxelC1OriginAndSize{ 0.0f, 0.0f, 0.0f, 21.0f };
 	};
-	static_assert(sizeof(FO4SharedDataCB) == 1088);
+	static_assert(sizeof(FO4SharedDataCB) == 1120);
+	static_assert(offsetof(FO4SharedDataCB, GIVoxelC1OriginAndSize) == 1104);
+	static_assert(offsetof(FO4SharedDataCB, GIVoxelC0OriginAndSize) == 1088);
 	static_assert(offsetof(FO4SharedDataCB, GIInteriorParams) == 1072);
 	static_assert(offsetof(FO4SharedDataCB, GIProbeOrigin) == 992);
 	static_assert(offsetof(FO4SharedDataCB, GIProbeSpacingAndIntensity) == 1040);

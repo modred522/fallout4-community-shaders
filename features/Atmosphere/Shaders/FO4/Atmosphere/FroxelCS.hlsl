@@ -283,6 +283,7 @@ float TraceFroxelVoxelVisibility(float3 a_startAbs, float3 a_toLightDir, float a
 		{
 			const float3 viewPosition = FrameBuffer::WorldToView(world);
 			const bool useVoxelOcc = interiorOverhaul && ((interiorFlags & 2u) != 0u);
+			const bool excludeFakeFill = interiorOverhaul && ((asuint(FO4SharedData::GIParams.w) & 64u) != 0u);
 			const float3 worldAbs = world + FrameBuffer::CameraPosAdjust.xyz;
 			uint lightOffset, lightCount;
 			float3 local = 0.0;
@@ -293,6 +294,9 @@ float TraceFroxelVoxelVisibility(float3 a_startAbs, float3 a_toLightDir, float a
 					const LightLimitFix::Light lamp = LightLimitFix::lights[index];
 					// Shadow casters without a local shadow still light the fog (unshadowed).
 					if (LightLimitFix::IsLightIgnored(lamp))
+						continue;
+					// Exclude decoupled vanilla NonSpec fake-bounce fill bulbs so mid-air fill lights never form glowing fog orbs.
+					if (excludeFakeFill && (lamp.lightFlags & FO4LightLimitFix::kLightFlagFakeFill) != 0u)
 						continue;
 					const float3 deltaL = lamp.positionWS.xyz - world;
 					const float distL = length(deltaL);

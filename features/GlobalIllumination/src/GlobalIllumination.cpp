@@ -251,7 +251,28 @@ namespace cs::features
 
 	void GlobalIllumination::Load()
 	{
-		if (!cs::engine::RegisterFeatureShaderBindings(*this)) {
+		if (!cs::engine::RegisterFeatureShaderBindings(*this, [this](cs::engine::ShaderReplacementRegistration& registration) {
+				switch (registration.targetId) {
+				case cs::engine::ShaderInjectionTarget::kDfTiledLighting:
+				case cs::engine::ShaderInjectionTarget::kBsdfLight:
+					registration.bind = [this](ID3D11DeviceContext* context) {
+						const bool ready = _voxelDensityReady.load(std::memory_order_acquire) &&
+					                       _voxelDensity[0].srv && _voxelDensity[1].srv;
+						ID3D11ShaderResourceView* srvs[2]{
+							ready ? _voxelDensity[0].srv.get() : nullptr,
+							ready ? _voxelDensity[1].srv.get() : nullptr
+						};
+						cs::engine::BindInjectionShaderResources(
+							context, cs::render::kGlobalIlluminationVoxelDensitySlot.first, 2, srvs);
+						ID3D11SamplerState* wrapSamp = _linearWrapSampler.get();
+						cs::engine::BindInjectionSamplers(
+							context, cs::render::kGlobalIlluminationVoxelWrapSamplerSlot.first, 1, &wrapSamp);
+					};
+					break;
+				default:
+					break;
+				}
+			})) {
 			FailLoad("Failed to register GlobalIllumination shader bindings.");
 			return;
 		}
@@ -368,6 +389,14 @@ namespace cs::features
 
 		std::uint32_t flags = 0u;
 		float interiorFloor = 1.0f;
+		float interiorFakeFillScale = 1.0f;
+		float interiorVoxelShadowStrength = 0.0f;
+		const float interiorVoxelShadowSoftness = std::clamp(_settings.InteriorVoxelShadowSoftness, 0.04f, 0.30f);
+		const auto& voxSizesM = ActiveVoxelSizeMeters(inInterior);
+		const float voxC0Units = voxSizesM[0] * kUnitsPerMeter;
+		const float voxC1Units = voxSizesM[1] * kUnitsPerMeter;
+		DirectX::XMFLOAT4 c0OriginAndSize{ 0.0f, 0.0f, 0.0f, voxC0Units };
+		DirectX::XMFLOAT4 c1OriginAndSize{ 0.0f, 0.0f, 0.0f, voxC1Units };
 		if (bounceActive) {
 			flags |= 1u;
 			if (_settings.MultiBounceStrength > 1e-4f)
@@ -383,11 +412,48 @@ namespace cs::features
 					flags |= 32u;
 					interiorFloor = std::clamp(_settings.InteriorAmbientFloor, 0.0f, 1.0f);
 				}
+				if (_settings.InteriorLightOverhaul) {
+					flags |= 64u;
+					interiorFakeFillScale = std::clamp(_settings.InteriorFakeFillFloor, 0.0f, 1.0f);
+					if (_settings.InteriorVoxelLocalShadows && _voxelDensityReady.load(std::memory_order_acquire)) {
+						flags |= 128u;
+						interiorVoxelShadowStrength = 1.0f;
+					}
+				}
 			}
 			const float camPos[3]{ cam->PosAdjust.x, cam->PosAdjust.y, cam->PosAdjust.z };
 			for (std::uint32_t c = 0; c < kProbeCascadeCount; ++c) {
 				const auto orig = ComputeDesiredProbeOrigin(camPos, c, inInterior);
 				a_fo4.GIProbeOrigin[c] = { orig[0], orig[1], orig[2], 0 };
+			}
+			const float brick0 = voxC0Units * static_cast<float>(kBrickSize);
+			const float brick1 = voxC1Units * static_cast<float>(kBrickSize);
+			if (_gridInitialized.load(std::memory_order_acquire)) {
+				c0OriginAndSize = {
+					static_cast<float>(_brickOrigin[0][0]) * brick0,
+					static_cast<float>(_brickOrigin[0][1]) * brick0,
+					static_cast<float>(_brickOrigin[0][2]) * brick0,
+					voxC0Units
+				};
+				c1OriginAndSize = {
+					static_cast<float>(_brickOrigin[1][0]) * brick1,
+					static_cast<float>(_brickOrigin[1][1]) * brick1,
+					static_cast<float>(_brickOrigin[1][2]) * brick1,
+					voxC1Units
+				};
+			} else {
+				c0OriginAndSize = {
+					static_cast<float>(static_cast<std::int32_t>(std::floor(camPos[0] / brick0)) - static_cast<std::int32_t>(kBrickGridDim / 2u)) * brick0,
+					static_cast<float>(static_cast<std::int32_t>(std::floor(camPos[1] / brick0)) - static_cast<std::int32_t>(kBrickGridDim / 2u)) * brick0,
+					static_cast<float>(static_cast<std::int32_t>(std::floor(camPos[2] / brick0)) - static_cast<std::int32_t>(kBrickGridDim / 2u)) * brick0,
+					voxC0Units
+				};
+				c1OriginAndSize = {
+					static_cast<float>(static_cast<std::int32_t>(std::floor(camPos[0] / brick1)) - static_cast<std::int32_t>(kBrickGridDim / 2u)) * brick1,
+					static_cast<float>(static_cast<std::int32_t>(std::floor(camPos[1] / brick1)) - static_cast<std::int32_t>(kBrickGridDim / 2u)) * brick1,
+					static_cast<float>(static_cast<std::int32_t>(std::floor(camPos[2] / brick1)) - static_cast<std::int32_t>(kBrickGridDim / 2u)) * brick1,
+					voxC1Units
+				};
 			}
 		} else {
 			for (std::uint32_t c = 0; c < kProbeCascadeCount; ++c)
@@ -400,7 +466,9 @@ namespace cs::features
 			kIrradianceGamma,
 			std::bit_cast<float>(flags)
 		};
-		a_fo4.GIInteriorParams = { interiorFloor, 0.0f, 0.0f, 0.0f };
+		a_fo4.GIInteriorParams = { interiorFloor, interiorFakeFillScale, interiorVoxelShadowStrength, interiorVoxelShadowSoftness };
+		a_fo4.GIVoxelC0OriginAndSize = c0OriginAndSize;
+		a_fo4.GIVoxelC1OriginAndSize = c1OriginAndSize;
 	}
 
 	GlobalIllumination::InteriorFroxelBindings GlobalIllumination::GetInteriorFroxelBindings() const noexcept
@@ -463,6 +531,7 @@ namespace cs::features
 		auto mip0CS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kMaintenanceCSPath, { { "CS_BUILD_MIP0", "1" } }, "CS_BuildOccupancyMip0");
 		auto mip1CS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kMaintenanceCSPath, { { "CS_BUILD_MIP1", "1" } }, "CS_BuildOccupancyMip1");
 		auto mip2CS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kMaintenanceCSPath, { { "CS_BUILD_MIP2", "1" } }, "CS_BuildOccupancyMip2");
+		auto densityMipsCS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kMaintenanceCSPath, { { "CS_BUILD_DENSITY_MIPS", "1" } }, "CS_BuildDensityMips");
 		auto injectSurfaceCS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kInjectSurfaceCSPath, { { "FO4CS_SUBSTRATE", "1" } }, "CS_InjectSurfaceGBuffer");
 		auto relightSurfaceCS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kRelightSurfaceCSPath, { { "FO4CS_SUBSTRATE", "1" } }, "CS_RelightSurfaceCache");
 		auto clearProbesCS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kTraceProbesCSPath, { { "CS_CLEAR_PROBES", "1" } }, "CS_ClearScrolledProbes");
@@ -476,14 +545,14 @@ namespace cs::features
 		auto nfBilateralCS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kNearFieldCSPath, { { "FO4CS_SUBSTRATE", "1" }, { "CS_NF_BILATERAL", "1" } }, "CS_NFBilateral");
 		auto debugPS = cs::util::CompileShaderAs<ID3D11PixelShader>(kDebugPSPath, { { "FO4CS_SUBSTRATE", "1" } }, "main");
 
-		if (!clearCS || !injectCS || !mip0CS || !mip1CS || !mip2CS || !injectSurfaceCS || !relightSurfaceCS ||
+		if (!clearCS || !injectCS || !mip0CS || !mip1CS || !mip2CS || !densityMipsCS || !injectSurfaceCS || !relightSurfaceCS ||
 			!clearProbesCS || !traceProbesCS || !updateBounceCS || !updateVisCS || !relocateProbesCS ||
 			!nfPrepareCS || !nfTraceCS || !nfTemporalCS || !nfBilateralCS || !debugPS) {
 			if (a_error)
 				*a_error = "GlobalIllumination shader compilation failed";
-			L->error("GlobalIllumination shader compile failed (clear={}, inject={}, mips={}/{}/{}, surf={}/{}, ddgi={}/{}/{}/{}/{}, nf={}/{}/{}/{}, debugPS={}).",
+			L->error("GlobalIllumination shader compile failed (clear={}, inject={}, mips={}/{}/{}/dens={}, surf={}/{}, ddgi={}/{}/{}/{}/{}, nf={}/{}/{}/{}, debugPS={}).",
 				static_cast<bool>(clearCS), static_cast<bool>(injectCS), static_cast<bool>(mip0CS),
-				static_cast<bool>(mip1CS), static_cast<bool>(mip2CS), static_cast<bool>(injectSurfaceCS),
+				static_cast<bool>(mip1CS), static_cast<bool>(mip2CS), static_cast<bool>(densityMipsCS), static_cast<bool>(injectSurfaceCS),
 				static_cast<bool>(relightSurfaceCS), static_cast<bool>(clearProbesCS), static_cast<bool>(traceProbesCS),
 				static_cast<bool>(updateBounceCS), static_cast<bool>(updateVisCS), static_cast<bool>(relocateProbesCS),
 				static_cast<bool>(nfPrepareCS), static_cast<bool>(nfTraceCS), static_cast<bool>(nfTemporalCS),
@@ -495,6 +564,7 @@ namespace cs::features
 		cs::render::annotation::SetName(mip0CS.get(), "GlobalIllumination/OccMip0.CS");
 		cs::render::annotation::SetName(mip1CS.get(), "GlobalIllumination/OccMip1.CS");
 		cs::render::annotation::SetName(mip2CS.get(), "GlobalIllumination/OccMip2.CS");
+		cs::render::annotation::SetName(densityMipsCS.get(), "GlobalIllumination/VoxelDensityMips.CS");
 		cs::render::annotation::SetName(injectSurfaceCS.get(), "GlobalIllumination/SurfaceInject.CS");
 		cs::render::annotation::SetName(relightSurfaceCS.get(), "GlobalIllumination/SurfaceRelight.CS");
 		cs::render::annotation::SetName(clearProbesCS.get(), "GlobalIllumination/DDGIClearProbes.CS");
@@ -513,6 +583,7 @@ namespace cs::features
 		_mip0CS = std::move(mip0CS);
 		_mip1CS = std::move(mip1CS);
 		_mip2CS = std::move(mip2CS);
+		_densityMipsCS = std::move(densityMipsCS);
 		_injectSurfaceCS = std::move(injectSurfaceCS);
 		_relightSurfaceCS = std::move(relightSurfaceCS);
 		_clearProbesCS = std::move(clearProbesCS);
@@ -607,6 +678,55 @@ namespace cs::features
 			if (FAILED(a_device->CreateSamplerState(&cmpDesc, _shadowCmpSampler.put()))) {
 				L->error("GlobalIllumination shadow comparison sampler creation failed.");
 				return false;
+			}
+
+			// Phase B Interior Light Overhaul: 3-mip toroidal R8_UNORM solid density volumes (C0 0.15 m, C1 0.30 m, 4.56 MB)
+			// plus trilinear WRAP sampler for seamless toroidal cone marching.
+			D3D11_SAMPLER_DESC wrapDesc{};
+			wrapDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+			wrapDesc.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
+			wrapDesc.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
+			wrapDesc.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+			wrapDesc.MaxLOD = D3D11_FLOAT32_MAX;
+			if (FAILED(a_device->CreateSamplerState(&wrapDesc, _linearWrapSampler.put()))) {
+				L->error("GlobalIllumination linear wrap sampler creation failed.");
+				return false;
+			}
+			for (std::uint32_t c = 0; c < 2u; ++c) {
+				D3D11_TEXTURE3D_DESC dd{};
+				dd.Width = kGridDim;
+				dd.Height = kGridDim;
+				dd.Depth = kGridDim;
+				dd.MipLevels = 3;
+				dd.Format = DXGI_FORMAT_R8_UNORM;
+				dd.Usage = D3D11_USAGE_DEFAULT;
+				dd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+				if (FAILED(a_device->CreateTexture3D(&dd, nullptr, _voxelDensity[c].texture.put()))) {
+					L->error("GlobalIllumination VoxelDensity C{} texture creation failed.", c);
+					return false;
+				}
+				D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
+				srvd.Format = DXGI_FORMAT_R8_UNORM;
+				srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE3D;
+				srvd.Texture3D.MostDetailedMip = 0;
+				srvd.Texture3D.MipLevels = 3;
+				if (FAILED(a_device->CreateShaderResourceView(_voxelDensity[c].texture.get(), &srvd, _voxelDensity[c].srv.put()))) {
+					L->error("GlobalIllumination VoxelDensity C{} SRV creation failed.", c);
+					return false;
+				}
+				for (std::uint32_t m = 0; m < 3u; ++m) {
+					D3D11_UNORDERED_ACCESS_VIEW_DESC uavd{};
+					uavd.Format = DXGI_FORMAT_R8_UNORM;
+					uavd.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE3D;
+					uavd.Texture3D.MipSlice = m;
+					uavd.Texture3D.FirstWSlice = 0;
+					uavd.Texture3D.WSize = kGridDim >> m;
+					if (FAILED(a_device->CreateUnorderedAccessView(_voxelDensity[c].texture.get(), &uavd, _voxelDensity[c].mipUavs[m].put()))) {
+						L->error("GlobalIllumination VoxelDensity C{} Mip{} UAV creation failed.", c, m);
+						return false;
+					}
+				}
+				cs::render::annotation::SetName(_voxelDensity[c].texture.get(), c == 0u ? "GlobalIllumination/VoxelDensityC0" : "GlobalIllumination/VoxelDensityC1");
 			}
 
 			// Phase 3 DDGI probe atlases & pluggable ray trace buffer (31.10 MB).
@@ -938,6 +1058,8 @@ namespace cs::features
 			flags |= 128u;
 		if (a_interior && a_hasSunShadows)
 			flags |= 256u;
+		if (a_interior && _settings.InteriorLightOverhaul)
+			flags |= 1024u;
 
 		const auto& voxSizesM = ActiveVoxelSizeMeters(a_interior);
 		const auto& probeSpacingsM = ActiveProbeSpacingMeters(a_interior);
@@ -1466,6 +1588,8 @@ namespace cs::features
 				_activeLastFrame = false;
 			}
 			_interiorActive.store(false, std::memory_order_relaxed);
+			_voxelDensityReady.store(false, std::memory_order_release);
+			_voxelDensityStale = true;
 			_probesInitialized.store(false, std::memory_order_release);
 			_nfReady.store(false, std::memory_order_release);
 			_nfHistoryValid = false;
@@ -1474,6 +1598,7 @@ namespace cs::features
 			BindCompositeResources(cs::engine::GetImmediateContext(), false);
 			cs::render::profiling::MarkPassSkipped("GlobalIllumination::VoxelUpdate");
 			cs::render::profiling::MarkPassSkipped("GlobalIllumination::OccupancyMips");
+			cs::render::profiling::MarkPassSkipped("GlobalIllumination::VoxelDensityMips");
 			cs::render::profiling::MarkPassSkipped("GlobalIllumination::SunShadow");
 			cs::render::profiling::MarkPassSkipped("GlobalIllumination::SurfaceInject");
 			cs::render::profiling::MarkPassSkipped("GlobalIllumination::SurfaceRelight");
@@ -1505,6 +1630,8 @@ namespace cs::features
 			_sunShadowValid = false;
 			_nfHistoryValid = false;
 			_lastLightingValid = false;
+			_voxelDensityStale = true;
+			_voxelDensityReady.store(false, std::memory_order_release);
 			_probesInitialized.store(false, std::memory_order_release);
 		}
 		_lastInteriorMode = inInterior;
@@ -1705,11 +1832,54 @@ namespace cs::features
 			cs::render::profiling::MarkPassSkipped("GlobalIllumination::OccupancyMips");
 		}
 
+		// Phase B: Event-driven 3-mip toroidal R8_UNORM solid density volumes for unshadowed local-light soft cone shadows.
+		// Latch stale whenever SolidBricks mutated (even while toggled off) so re-enabling or crossing interior->interior
+		// cells never samples stale voxels from a previous room, while steady state stays 0.00 ms/frame.
+		if (processed > 0u || needFullRebuild)
+			_voxelDensityStale = true;
+		const bool wantVoxelDensity = inInterior && _settings.InteriorLightOverhaul && _settings.InteriorVoxelLocalShadows && _densityMipsCS &&
+		                              _voxelDensity[0].srv && _voxelDensity[1].srv;
+		if (wantVoxelDensity && (_voxelDensityStale || !_voxelDensityReady.load(std::memory_order_relaxed))) {
+			cs::render::annotation::ScopedEvent densEvt("GlobalIllumination::VoxelDensityMips");
+			cs::engine::ComputeOMScope scope(context, 1, 1, 3, 0);
+			ID3D11ShaderResourceView* solidSrv = _solidBricks.srv.get();
+			ID3D11ShaderResourceView* nullSrv = nullptr;
+			ID3D11UnorderedAccessView* null3[3]{};
+			context->CSSetShader(_densityMipsCS.get(), nullptr, 0);
+			context->CSSetShaderResources(0, 1, &solidSrv);
+			for (std::uint32_t c = 0u; c < 2u; ++c) {
+				MaintenanceCB dcb{};
+				dcb.MinBrickAndCascade[3] = static_cast<std::int32_t>(c);
+				_maintenanceCB->Update(dcb);
+				ID3D11Buffer* cbBuf = _maintenanceCB->CB();
+				ID3D11UnorderedAccessView* uavs[3]{
+					_voxelDensity[c].mipUavs[0].get(),
+					_voxelDensity[c].mipUavs[1].get(),
+					_voxelDensity[c].mipUavs[2].get()
+				};
+				context->CSSetConstantBuffers(0, 1, &cbBuf);
+				context->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
+				context->Dispatch(kBrickGridDim, kBrickGridDim, kBrickGridDim);
+				context->CSSetUnorderedAccessViews(0, 3, null3, nullptr);
+			}
+			context->CSSetShaderResources(0, 1, &nullSrv);
+			_voxelDensityStale = false;
+			_voxelDensityReady.store(true, std::memory_order_release);
+		} else {
+			if (!inInterior) {
+				_voxelDensityStale = true;
+				_voxelDensityReady.store(false, std::memory_order_release);
+			}
+			cs::render::profiling::MarkPassSkipped("GlobalIllumination::VoxelDensityMips");
+		}
+
 		const bool hasSunShadows = !inInterior || cs::engine::HasSunShadows();
 
 		// Detect wait/sleep/fast-travel/time-slider sky cuts (>6 deg sun jump or >2.5x direct light jump)
-		// so residual noon bounce never lingers after jumping to night (mirrors Atmosphere.cpp:462).
-		bool lightingCut = false;
+		// or live Interior Light Overhaul toggle flips so residual bounce never lingers across the transition.
+		const bool interiorOverhaulNow = inInterior && _settings.InteriorLightOverhaul;
+		bool lightingCut = (interiorOverhaulNow != _lastInteriorOverhaulActive);
+		_lastInteriorOverhaulActive = interiorOverhaulNow;
 		if (hasSunShadows) {
 			float curSunX = 0.0f, curSunY = 0.0f, curSunZ = 1.0f;
 			DirectX::XMFLOAT3 curSunCol{};
@@ -2052,6 +2222,16 @@ namespace cs::features
 				{
 					const ui::native::DisabledScope gDec(!_live.Draft().EnableInteriorGI || !_live.Draft().DecoupleInteriorAmbient);
 					field(&Settings::InteriorAmbientFloor, { .label = i18n::Tr("Interior ambient floor", "室内环境底光保留比例"), .format = "%.2f" });
+				}
+				field(&Settings::InteriorLightOverhaul, { .label = i18n::Tr("Vanilla interior light overhaul", "原版室内灯光物理重构") });
+				{
+					const ui::native::DisabledScope gOvh(!_live.Draft().EnableInteriorGI || !_live.Draft().InteriorLightOverhaul);
+					field(&Settings::InteriorFakeFillFloor, { .label = i18n::Tr("Fake fill light floor", "假补光基底保留比例"), .format = "%.2f" });
+					field(&Settings::InteriorVoxelLocalShadows, { .label = i18n::Tr("Voxel soft local shadows", "无阴影局部灯体素软阴影") });
+					{
+						const ui::native::DisabledScope gVox(!_live.Draft().EnableInteriorGI || !_live.Draft().InteriorLightOverhaul || !_live.Draft().InteriorVoxelLocalShadows);
+						field(&Settings::InteriorVoxelShadowSoftness, { .label = i18n::Tr("Local shadow softness", "局部软阴影半影柔度"), .format = "%.2f" });
+					}
 				}
 			}
 		}

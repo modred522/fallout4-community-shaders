@@ -228,6 +228,13 @@ namespace cs::features
 			winrt::com_ptr<ID3D11UnorderedAccessView> uav;
 		};
 
+		struct Texture3DMipResource
+		{
+			winrt::com_ptr<ID3D11Texture3D> texture;
+			winrt::com_ptr<ID3D11ShaderResourceView> srv;
+			std::array<winrt::com_ptr<ID3D11UnorderedAccessView>, 3> mipUavs;
+		};
+
 		struct Texture2DResource
 		{
 			winrt::com_ptr<ID3D11Texture2D> texture;
@@ -279,6 +286,7 @@ namespace cs::features
 		std::atomic_bool _resourcesReady{ false };
 		std::atomic_bool _shadersReady{ false };
 		std::atomic_bool _gridInitialized{ false };
+		std::atomic_bool _voxelDensityReady{ false };
 		std::atomic_bool _probesInitialized{ false };
 		std::atomic_bool _nfReady{ false };
 		std::atomic_bool _forceRebuild{ true };
@@ -294,6 +302,8 @@ namespace cs::features
 		// Render thread only.
 		bool _activeLastFrame = false;
 		bool _lastInteriorMode = false;
+		bool _lastInteriorOverhaulActive = false;
+		bool _voxelDensityStale = true;
 		RE::TESFormID _lastInteriorCellId = 0u;
 		std::uint32_t _lastSettingsMask = 0xFFFFFFFFu;
 		std::uint32_t _surfaceFrameIndex = 0u;
@@ -333,6 +343,10 @@ namespace cs::features
 		Texture3DResource _occMip1;        // 16x16x64  R8_UINT  (16 KB)
 		Texture3DResource _occMip2;        // 8x8x32    R8_UINT  (2 KB)
 		Texture2DResource _terrainHeight;  // 256x256   R32_FLOAT (256 KB)
+
+		// Phase B Interior Light Overhaul: 3-mip toroidal R8_UNORM solid voxel density volumes (C0 0.15 m, C1 0.30 m, 4.56 MB).
+		std::array<Texture3DMipResource, 2> _voxelDensity;
+		winrt::com_ptr<ID3D11SamplerState> _linearWrapSampler;
 
 		// Phase 2 GPU resources (46.00 MB -> cumulative 48.39 MB).
 		Depth2DResource _sunShadowMap;       // 2048x2048 D32_FLOAT / R32_FLOAT (16.00 MB)
@@ -376,6 +390,7 @@ namespace cs::features
 		winrt::com_ptr<ID3D11ComputeShader> _mip0CS;
 		winrt::com_ptr<ID3D11ComputeShader> _mip1CS;
 		winrt::com_ptr<ID3D11ComputeShader> _mip2CS;
+		winrt::com_ptr<ID3D11ComputeShader> _densityMipsCS;
 		winrt::com_ptr<ID3D11ComputeShader> _injectSurfaceCS;
 		winrt::com_ptr<ID3D11ComputeShader> _relightSurfaceCS;
 		winrt::com_ptr<ID3D11ComputeShader> _clearProbesCS;

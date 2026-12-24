@@ -189,3 +189,63 @@ RWTexture3D<uint> OutMip2 : register(u0);
 	OutMip2[id] = acc;
 }
 #endif
+
+#ifdef CS_BUILD_DENSITY_MIPS
+Texture3D<uint> SolidBricks : register(t0);
+RWTexture3D<unorm float> OutDensityMip0 : register(u0);
+RWTexture3D<unorm float> OutDensityMip1 : register(u1);
+RWTexture3D<unorm float> OutDensityMip2 : register(u2);
+
+groupshared uint2 gs_brickWords;
+groupshared float gs_d0[64];
+groupshared float gs_d1[8];
+
+// Builds Mip0 (128^3), Mip1 (64^3), and Mip2 (32^3) of one cascade's toroidal R8_UNORM solid density
+// texture in a single 4x4x4-brick workgroup dispatch (zero SRV/UAV resource hazard, zero scratch VRAM).
+[numthreads(4, 4, 4)] void CS_BuildDensityMips(
+	uint3 a_groupId : SV_GroupID,
+	uint3 a_gtid : SV_GroupThreadID,
+	uint a_gidx : SV_GroupIndex) {
+	const uint cascade = uint(MinBrickAndCascade.w);
+	if (a_gidx == 0u) {
+		const uint3 physBrick = uint3(a_groupId.x, a_groupId.y, cascade * kGiBrickGridDim + a_groupId.z);
+		gs_brickWords = GiLoadBrick64(SolidBricks, physBrick);
+	}
+	GroupMemoryBarrierWithGroupSync();
+
+	const bool solid = GiTestBrick64(gs_brickWords, a_gtid);
+	const float d0 = solid ? 1.0 : 0.0;
+	const uint3 p0 = (a_groupId << 2u) + a_gtid;
+	OutDensityMip0[p0] = d0;
+	gs_d0[a_gtid.x | (a_gtid.y << 2u) | (a_gtid.z << 4u)] = d0;
+	GroupMemoryBarrierWithGroupSync();
+
+	if (a_gtid.x < 2u && a_gtid.y < 2u && a_gtid.z < 2u) {
+		const uint3 b = a_gtid << 1u;
+		float sum = 0.0;
+		[unroll] for (uint dz = 0u; dz < 2u; ++dz)
+		{
+			[unroll] for (uint dy = 0u; dy < 2u; ++dy)
+			{
+				[unroll] for (uint dx = 0u; dx < 2u; ++dx)
+				{
+					sum += gs_d0[(b.x + dx) | ((b.y + dy) << 2u) | ((b.z + dz) << 4u)];
+				}
+			}
+		}
+		// Crassin 2011 directional wall-opacity preservation: 1-voxel flat walls (4/8 = 0.50) boost to 0.675
+		// so thin interior walls remain opaque at Mip1/Mip2 while corners and props keep soft penumbras.
+		const float d1 = saturate((sum * 0.125) * 1.35);
+		OutDensityMip1[(a_groupId << 1u) + a_gtid] = d1;
+		gs_d1[a_gtid.x | (a_gtid.y << 1u) | (a_gtid.z << 2u)] = d1;
+	}
+	GroupMemoryBarrierWithGroupSync();
+
+	if (a_gidx == 0u) {
+		float sum2 = 0.0;
+		[unroll] for (uint i = 0u; i < 8u; ++i)
+			sum2 += gs_d1[i];
+		OutDensityMip2[a_groupId] = saturate((sum2 * 0.125) * 1.35);
+	}
+}
+#endif

@@ -140,6 +140,7 @@ namespace
 			{ "FO4/GlobalIllumination/GIVoxelMaintenanceCS.hlsl", "cs_5_0", { { "CS_BUILD_MIP0", "1" } }, {}, "CS_BuildOccupancyMip0" },
 			{ "FO4/GlobalIllumination/GIVoxelMaintenanceCS.hlsl", "cs_5_0", { { "CS_BUILD_MIP1", "1" } }, {}, "CS_BuildOccupancyMip1" },
 			{ "FO4/GlobalIllumination/GIVoxelMaintenanceCS.hlsl", "cs_5_0", { { "CS_BUILD_MIP2", "1" } }, {}, "CS_BuildOccupancyMip2" },
+			{ "FO4/GlobalIllumination/GIVoxelMaintenanceCS.hlsl", "cs_5_0", { { "CS_BUILD_DENSITY_MIPS", "1" } }, {}, "CS_BuildDensityMips" },
 			{ "FO4/GlobalIllumination/GISurfaceInjectCS.hlsl", "cs_5_0", { { "FO4CS_SUBSTRATE", "1" } }, {}, "CS_InjectSurfaceGBuffer" },
 			{ "FO4/GlobalIllumination/GISurfaceRelightCS.hlsl", "cs_5_0", { { "FO4CS_SUBSTRATE", "1" } }, {}, "CS_RelightSurfaceCache" },
 			{ "FO4/GlobalIllumination/GIDDGITraceCS.hlsl", "cs_5_0", { { "CS_CLEAR_PROBES", "1" } }, {}, "CS_ClearScrolledProbes" },

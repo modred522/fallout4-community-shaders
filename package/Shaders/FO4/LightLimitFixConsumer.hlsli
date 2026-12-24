@@ -8,6 +8,20 @@
 
 namespace FO4LightLimitFix
 {
+	// FO4-native flag (bit 12, outside upstream LightFlags 0..11):
+	// Marks vanilla NonSpecular, non-shadow, non-carryable, non-negative, non-XEMI interior fake bounce/fill bulbs.
+	static const uint kLightFlagFakeFill = (1u << 12);
+
+	float GetInteriorFakeFillScale(uint lightFlags)
+	{
+		if ((lightFlags & kLightFlagFakeFill) == 0u)
+			return 1.0;
+		// Bit 6 of GIParams.w signals active interior fake-fill decoupling (fail-safe 1.0 when GI is inactive/outdoors).
+		if ((asuint(FO4SharedData::GIParams.w) & 64u) == 0u)
+			return 1.0;
+		return FO4SharedData::GIInteriorParams.y;
+	}
+
 	float3 GetLinearColor(float3 color, uint lightFlags)
 	{
 		// FO4: native color stays gamma 2.2; signed so kNegative lights subtract.
@@ -22,11 +36,12 @@ namespace FO4LightLimitFix
 		[branch] if (FO4SharedData::EnabledLightLimitFix == 0) return nativeColor;
 		if ((data.lightFlags & LightLimitFix::LightFlags::Disabled) != 0)
 			return 0.0;
+		const float fakeFillScale = GetInteriorFakeFillScale(data.lightFlags);
 		if ((data.lightFlags & LightLimitFix::LightFlags::InverseSquare) == 0)
-			return nativeColor;
+			return nativeColor * fakeFillScale;
 		float3 color = GetLinearColor(data.color, data.lightFlags);
 		// FO4: native local BRDF lacks upstream's 1/pi; apply it here.
-		return Color::PointLight(color) * data.fade * Color::BRDFScale;
+		return Color::PointLight(color) * (data.fade * fakeFillScale) * Color::BRDFScale;
 	}
 
 	float GetAttenuation(LightLimitFix::Light data, float distance, float nativeAttenuation)

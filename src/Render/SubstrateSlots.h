@@ -201,6 +201,11 @@ namespace cs::render
 	// Phase 3-4 Real-Time GI: 3-cascade DDGI probe bounce atlas, Chebyshev visibility atlas, relocation/state, and Phase 4A near-field trace.
 	inline constexpr SlotBlock kGlobalIlluminationSlot{ SlotKind::kTexture, kSlotPixel | kSlotCompute, true, 120,
 		{ "GIBounceAtlas", "GIVisibilityAtlas", "GIProbeState", "GINearField" } };
+	// Phase B Interior Light Overhaul: 3-mip toroidal R8_UNORM solid voxel density volumes (C0 0.15 m, C1 0.30 m) + trilinear WRAP sampler.
+	inline constexpr SlotBlock kGlobalIlluminationVoxelDensitySlot{ SlotKind::kTexture, kSlotPixel | kSlotCompute, true, 124,
+		{ "GIVoxelDensityC0", "GIVoxelDensityC1" } };
+	inline constexpr SlotBlock kGlobalIlluminationVoxelWrapSamplerSlot{ SlotKind::kSampler, kSlotPixel | kSlotCompute, false, 12,
+		{ "GIVoxelWrapSampler" } };
 
 	// Compute, by owner.
 	inline constexpr SlotBlock kLlfTiledSlot{ SlotKind::kTexture, kSlotCompute, false, 8, { "LightLimitFixLights" } };
@@ -225,7 +230,7 @@ namespace cs::render
 		&kWaterCausticsSlot, &kWaterWaveSlot, &kWaterSurfaceAssetsSlot, &kWaterFoamSlot, &kWaterHydroSlot, &kWaterRipplesSlot, &kWaterRiverAssetsSlot, &kWaterCausticsSamplerSlot, &kPostProcessTonemapSlot, &kPostProcessLocalExposureSlot, &kPostProcessGlareSlot, &kPostProcessSplitBaselineSlot, &kAtmosphereSkySlot, &kAtmosphereFroxelSlot, &kAtmosphereCloudSlot, &kAtmosphereShaftsSlot, &kPostProcessConstantsSlot,
 		&kGBufferViewSlot, &kIblSHSlot, &kSsgiConsumerSlot,
 		&kSkylightingProbeSlot, &kSkylightingShadowVisibilitySlot, &kSkylightingCoverageSlot, &kTerrainShadowsHeightSlot, &kVanillaPbrEnvironmentSlot,
-		&kGlobalIlluminationSlot,
+		&kGlobalIlluminationSlot, &kGlobalIlluminationVoxelDensitySlot, &kGlobalIlluminationVoxelWrapSamplerSlot,
 		&kLlfTiledSlot, &kGrassCollisionFieldSlot, &kGrassCollisionConstantsSlot
 	};
 }

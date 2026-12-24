@@ -34,6 +34,10 @@ RaysPerProbe = 64
 EnableInteriorGI = true
 DecoupleInteriorAmbient = true
 InteriorAmbientFloor = 0.22
+InteriorLightOverhaul = true
+InteriorFakeFillFloor = 0.18
+InteriorVoxelLocalShadows = true
+InteriorVoxelShadowSoftness = 0.12
 
 [features.LightLimitFix]
 enable_local_shadows = true

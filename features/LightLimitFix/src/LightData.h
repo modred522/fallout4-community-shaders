@@ -19,7 +19,10 @@ namespace cs::features::light_limit_fix
 		kInitialised = 1 << 8,
 		kDisabled = 1 << 9,
 		kInverseSquare = 1 << 10,
-		kLinear = 1 << 11
+		kLinear = 1 << 11,
+		// FO4-native bit 12 (outside upstream 0..11): marks vanilla NonSpecular, non-shadow,
+		// non-carryable, non-negative, non-XEMI interior fake bounce/fill bulbs.
+		kFO4FakeFill = 1 << 12
 	};
 
 	struct PositionOpt

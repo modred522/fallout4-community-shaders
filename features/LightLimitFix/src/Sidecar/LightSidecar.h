@@ -24,6 +24,7 @@ namespace cs::features::light_limit_fix
 		float nativeRadius = 0;
 		float cullRadius = 0;
 		bool derived = false;
+		bool fakeFill = false;
 	};
 
 	LightData NativeLightData(const RE::NiLight& a_light, float a_radius);
@@ -43,7 +44,7 @@ namespace cs::features::light_limit_fix
 		const RuntimeLightData& CaptureAuthoredLight(RE::NiLight& a_light,
 			const RE::TESObjectLIGH& a_form, RE::TESFormID a_reference,
 			const AuthoredLight& a_authored, float a_nativeRadius, bool a_shadowCaster,
-			float a_intensityScale, bool a_derived = false);
+			float a_intensityScale, bool a_derived = false, bool a_fakeFill = false);
 
 	private:
 		struct Entry
