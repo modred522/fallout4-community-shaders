@@ -158,7 +158,7 @@ namespace cs::render
 		// Appended beyond 896 B to preserve overhaul's custom b7 slots (Wetness, SunDiscDirection, SSR, Skin, Atmosphere).
 		float WaterNormalMipBias = 0.0f;
 		std::uint32_t ShaderFixesFlags = 0;
-		std::uint32_t EnabledGrassCollision = 0;
+		std::uint32_t FO4Reserved1 = 0;  // Previously legacy EnabledGrassCollision (removed in Phase F2).
 		std::uint32_t WaterEffectsFlags = 0;
 		// W3.2-W3.4: 25-bit ocean mask for the 5x5 SharedData::WaterData grid (1 = open ocean WATR), signed
 		// camera submersion depth below the active water plane (meters; > 0 underwater, < 0 above water),
@@ -196,13 +196,21 @@ namespace cs::render
 		DirectX::XMFLOAT4 GIInteriorParams{ 1.0f, 1.0f, 0.0f, 0.12f };
 		DirectX::XMFLOAT4 GIVoxelC0OriginAndSize{ 0.0f, 0.0f, 0.0f, 10.5f };
 		DirectX::XMFLOAT4 GIVoxelC1OriginAndSize{ 0.0f, 0.0f, 0.0f, 21.0f };
-		// Phase F1 Next-Gen Foliage:
-		// FoliageParams0 = (translucencyStrength, translucencyWrap, alphaSharpenStrength, asfloat(flags: bit0=active, bit1=translucency, bit2=decoupleAO, bit3=antiFlickerAlpha, bit4=colorVariation)).
-		// FoliageParams1 = (instanceColorVariation, reserved, reserved, reserved).
+		// Phase F1-F2 Next-Gen Foliage:
+		// FoliageParams0 = (translucencyStrength, translucencyWrap, alphaSharpenStrength, asfloat(flags:
+		//   bit0=active, bit1=translucency, bit2=decoupleAO, bit3=antiFlickerAlpha, bit4=colorVariation,
+		//   bit5=grassLighting, bit6=foliageInteraction)).
+		// FoliageParams1 = (instanceColorVariation, grassNormalUpBlend, grassRootAO, grassRoughnessFloor).
+		// FoliageBendOrigin = (originWorldX_units, originWorldY_units, originWrapTexelX_norm, originWrapTexelY_norm).
+		// FoliageBendParams = (interactionStrength, shrubMaxHeightM, fieldRefZ_units, invWorldSizeUnits).
 		DirectX::XMFLOAT4 FoliageParams0{ 1.0f, 0.50f, 0.75f, 0.0f };
-		DirectX::XMFLOAT4 FoliageParams1{ 0.45f, 0.0f, 0.0f, 0.0f };
+		DirectX::XMFLOAT4 FoliageParams1{ 0.45f, 0.55f, 0.35f, 0.65f };
+		DirectX::XMFLOAT4 FoliageBendOrigin{ 0.0f, 0.0f, 0.0f, 0.0f };
+		DirectX::XMFLOAT4 FoliageBendParams{ 1.0f, 2.20f, 0.0f, 1.0f / 2240.0f };
 	};
-	static_assert(sizeof(FO4SharedDataCB) == 1152);
+	static_assert(sizeof(FO4SharedDataCB) == 1184);
+	static_assert(offsetof(FO4SharedDataCB, FoliageBendParams) == 1168);
+	static_assert(offsetof(FO4SharedDataCB, FoliageBendOrigin) == 1152);
 	static_assert(offsetof(FO4SharedDataCB, FoliageParams1) == 1136);
 	static_assert(offsetof(FO4SharedDataCB, FoliageParams0) == 1120);
 	static_assert(offsetof(FO4SharedDataCB, GIVoxelC1OriginAndSize) == 1104);
@@ -215,7 +223,7 @@ namespace cs::render
 	static_assert(offsetof(FO4SharedDataCB, WaterRippleOriginAndInvSize) == 960);
 	static_assert(offsetof(FO4SharedDataCB, WaterNormalMipBias) == 896);
 	static_assert(offsetof(FO4SharedDataCB, ShaderFixesFlags) == 900);
-	static_assert(offsetof(FO4SharedDataCB, EnabledGrassCollision) == 904);
+	static_assert(offsetof(FO4SharedDataCB, FO4Reserved1) == 904);
 	static_assert(offsetof(FO4SharedDataCB, WaterEffectsFlags) == 908);
 	static_assert(offsetof(FO4SharedDataCB, WaterCellOceanMask) == 912);
 	static_assert(offsetof(FO4SharedDataCB, WaterCameraSubmersionM) == 916);

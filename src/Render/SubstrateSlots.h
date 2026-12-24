@@ -78,9 +78,11 @@ namespace cs::render
 	inline constexpr SlotBlock kFullscreenDebugTextureSlot{ SlotKind::kTexture, kSlotAnyStage, true, 61, { "DebugTexture" } };
 
 	// Vertex, by owner.
-	inline constexpr SlotBlock kGrassCollisionFieldSlot{ SlotKind::kTexture, kSlotVertex, true, 100, { "Collision" } };
-	// Stock Effect VS binds IndexedTextureData at b11.
-	inline constexpr SlotBlock kGrassCollisionConstantsSlot{ SlotKind::kConstantBuffer, kSlotVertex, false, 11, { "GrassCollisionPerFrame" } };
+	// Phase F2 Next-Gen Foliage: 256x256 RGBA16F spring-damper 2D vector bend field (curr + prev for zero TAA ghosting) + hardware WRAP sampler.
+	inline constexpr SlotBlock kFoliageBendFieldSlot{ SlotKind::kTexture, kSlotVertex, true, 101,
+		{ "FoliageBendCurr", "FoliageBendPrev" } };
+	inline constexpr SlotBlock kFoliageBendSamplerSlot{ SlotKind::kSampler, kSlotVertex, false, 12,
+		{ "FoliageBendWrapSampler" } };
 
 	// Pixel, host-owned.
 	// Per-draw; TerrainBlending reuses b8 in a disjoint PS.
@@ -231,6 +233,7 @@ namespace cs::render
 		&kGBufferViewSlot, &kIblSHSlot, &kSsgiConsumerSlot,
 		&kSkylightingProbeSlot, &kSkylightingShadowVisibilitySlot, &kSkylightingCoverageSlot, &kTerrainShadowsHeightSlot, &kVanillaPbrEnvironmentSlot,
 		&kGlobalIlluminationSlot, &kGlobalIlluminationVoxelDensitySlot, &kGlobalIlluminationVoxelWrapSamplerSlot,
-		&kLlfTiledSlot, &kGrassCollisionFieldSlot, &kGrassCollisionConstantsSlot
+		&kLlfTiledSlot,
+		&kFoliageBendFieldSlot, &kFoliageBendSamplerSlot
 	};
 }

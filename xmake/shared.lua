@@ -32,8 +32,6 @@ function main(target)
             "features/Dynamic Cubemaps/Shaders/DynamicCubemaps/UpdateCubemapCS.hlsl",
             "features/Dynamic Cubemaps/Shaders/DynamicCubemaps/defaultcubemap.dds",
             "features/Extended Materials/Shaders/ExtendedMaterials",
-            "features/Grass Collision/Shaders/GrassCollision/CollisionUpdateCS.hlsl",
-            "features/Grass Collision/Shaders/GrassCollision/GrassCollision.hlsli",
             "features/Hair Specular/Shaders/Hair/HairShading.hlsli",
             "features/Hair Specular/Shaders/Hair/TangentShift.dds",
             "features/HDR Display/Shaders/HDRDisplay/HDROutputCS.hlsl",

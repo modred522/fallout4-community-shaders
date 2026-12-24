@@ -289,8 +289,6 @@ namespace cs::i18n
 			return "地形远景阴影";
 		if (a_featureName == "LODBlending")
 			return "远景 LOD 过渡";
-		if (a_featureName == "GrassCollision")
-			return "草地交互碰撞";
 		if (a_featureName == "Foliage")
 			return "次世代植被光学";
 		if (a_featureName == "WaterEffects")

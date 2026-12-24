@@ -66,7 +66,7 @@ namespace FO4SharedData
 		float4 WeatherWetnessState;
 		float WaterNormalMipBias;
 		uint ShaderFixesFlags;
-		uint EnabledGrassCollision;
+		uint FO4Reserved1;
 		uint WaterEffectsFlags;
 		uint WaterCellOceanMask;
 		float WaterCameraSubmersionM;
@@ -91,6 +91,8 @@ namespace FO4SharedData
 		float4 GIVoxelC1OriginAndSize;
 		float4 FoliageParams0;
 		float4 FoliageParams1;
+		float4 FoliageBendOrigin;
+		float4 FoliageBendParams;
 	};
 #if defined(FO4CS_SUBSTRATE) && (defined(TERRAIN_SHADOWS_FULLSCREEN_DEBUG) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG) || defined(SKYLIGHTING_FULLSCREEN_DEBUG))
 	Texture2D<float4> DebugTexture : register(t61);

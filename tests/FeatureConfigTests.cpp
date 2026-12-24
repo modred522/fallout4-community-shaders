@@ -87,7 +87,6 @@ namespace
 			std::pair{ "LODBlending", MakeSchemaView(lod_blending::kSchema) },
 			std::pair{ "TerrainVariation", MakeSchemaView(terrain_variation::kSchema) },
 			std::pair{ "TerrainBlending", SchemaView{} },
-			std::pair{ "GrassCollision", SchemaView{} },
 			std::pair{ "ExtendedMaterials", MakeSchemaView(extended_materials::kSchema) },
 			std::pair{ "MotionVectorFixes", SchemaView{} },
 			std::pair{ "ShaderFixes", SchemaView{} },
@@ -1293,6 +1292,9 @@ size = nan
 			CHECK(foliageNeutral.EnableTranslucency);
 			CHECK(foliageNeutral.DecoupleCanopyVertexAO);
 			CHECK(foliageNeutral.EnableAntiFlickerAlpha);
+			// Phase F2 GrassLighting & FoliageBendField defaults (signed off default ON via foliage_phase_f2 review).
+			CHECK(foliageNeutral.EnableGrassLighting);
+			CHECK(foliageNeutral.EnableFoliageInteraction);
 			const cs::features::ssgi_settings::Settings ssgiNeutral{};
 			CHECK(ssgiNeutral.vbShortRangeWithGI);
 			CHECK(ssgiNeutral.vbShortRangeRadiusMeters >= 0.25f && ssgiNeutral.vbShortRangeRadiusMeters <= 1.50f);

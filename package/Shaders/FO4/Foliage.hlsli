@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Phase F1 Next-Gen Foliage Optics:
+// Phase F1-F2 Next-Gen Foliage Optics, GrassLighting & Physical Spring-Damper Bend Field:
 // - UE 5.7 TwoSidedBxDF energy-conserving wrapped diffuse + GGX forward-scattering leaf transmission
 //   (UE 5.7 Engine/Shaders/Private/ShadingModels.ush + Steve McAuley 2011 wrapped diffuse).
 // - Per-pixel BC7 _s.B LeafTranslucencyMask (woody twigs = 0) with automatic vanilla BC5 fallback.
 // - Coverage-preserving, derivative-sharpened anti-flicker Alpha-Test (Jimenez 2014 IGN on 1-px edge).
 // - Deterministic world-space late-autumn leaf tinting gated strictly by LeafTranslucencyMask.
+// - Phase F2: GrassLighting (hemisphere up-normal softening, root ground-contact AO, roughness floor)
+//   and native 256x256 hardware-wrapped spring-damper 2D vector bend field for grass, shrubs & low branches.
 
 #ifndef FO4_FOLIAGE_HLSLI
 #define FO4_FOLIAGE_HLSLI
@@ -46,6 +48,31 @@ namespace FO4Foliage
 	bool IsColorVariationActive()
 	{
 		return (Flags() & 17u) == 17u && FO4SharedData::FoliageParams1.x > 1e-4;
+	}
+
+	bool IsGrassLightingActive()
+	{
+		return (Flags() & 33u) == 33u;
+	}
+
+	bool IsInteractionActive()
+	{
+		return (Flags() & 65u) == 65u;
+	}
+
+	float GrassNormalUpBlend()
+	{
+		return saturate(FO4SharedData::FoliageParams1.y);
+	}
+
+	float GrassRootAO()
+	{
+		return saturate(FO4SharedData::FoliageParams1.z);
+	}
+
+	float GrassRoughnessFloor()
+	{
+		return clamp(FO4SharedData::FoliageParams1.w, 0.30, 0.95);
 	}
 
 	bool IsFoliageMaterial(float a_materialClass)
@@ -168,5 +195,75 @@ namespace FO4Foliage
 		const float3 chlorophyllTint = float3(1.12, 1.08, 0.68);
 		return a_lightColor * (wrapNoL * scatter * a_leafMask * strength) * chlorophyllTint;
 	}
+
+#ifdef BSDFPREPASS_VS_SOURCE
+	// Phase F2: Vertex-stage hardware-wrapped 256x256 spring-damper 2D vector bend field (t101..t102 + s12).
+	Texture2D<float4> FoliageBendCurr : register(t101);
+	Texture2D<float4> FoliageBendPrev : register(t102);
+	SamplerState FoliageBendWrapSampler : register(s12);
+
+	// Evaluates arc-length preserving 3D displacement (FO4 units) from one bend field slice.
+	// Uses 1 hardware bilinear sample with premultiplied actorBaseZ/active decoding for exact vertical band gating.
+	float3 SampleBendDisplacementUnits(
+		Texture2D<float4> a_fieldTex,
+		float3 a_absWorldPos,
+		float a_flexWeight,
+		float a_bendArmMeters)
+	{
+		const float invWorldUnits = FO4SharedData::FoliageBendParams.w;
+		const float2 winUV = (a_absWorldPos.xy - FO4SharedData::FoliageBendOrigin.xy) * invWorldUnits;
+		if (any(winUV <= 0.0) || any(winUV >= 1.0))
+			return 0.0.xxx;
+
+		// Smooth 6% outer-edge fade prevents any wrap seam near the 16 m field radius.
+		const float edgeDist = min(min(winUV.x, 1.0 - winUV.x), min(winUV.y, 1.0 - winUV.y));
+		const float winFade = smoothstep(0.0, 0.06, edgeDist);
+		if (winFade <= 1e-4)
+			return 0.0.xxx;
+
+		const float2 toroidalUV = winUV + FO4SharedData::FoliageBendOrigin.zw;
+		const float4 s = a_fieldTex.SampleLevel(FoliageBendWrapSampler, toroidalUV, 0.0);
+		const float activeW = s.w;
+		if (activeW <= 1e-3)
+			return 0.0.xxx;
+
+		// Exact bilinear-safe actor foot height (premultiplied by activeW in FoliageBendFieldCS).
+		const float actorBaseZRelM = s.z / activeW;
+		const float vertexRelZM = (a_absWorldPos.z - FO4SharedData::FoliageBendParams.z) * (1.0 / 70.0);
+		const float heightAboveFeetM = vertexRelZM - actorBaseZRelM;
+
+		const float maxHeightM = max(FO4SharedData::FoliageBendParams.y, 1.0);
+		// Strictly isolate vegetation below bridges/2nd floors (< -0.35 m) and high tree canopies (> maxHeightM).
+		const float zBand = smoothstep(-0.35, 0.05, heightAboveFeetM) *
+		                    (1.0 - smoothstep(maxHeightM - 0.55, maxHeightM, heightAboveFeetM));
+		const float weight = winFade * zBand * a_flexWeight * FO4SharedData::FoliageBendParams.x;
+		if (weight <= 1e-4)
+			return 0.0.xxx;
+
+		const float2 dispXYMeters = s.xy * weight;
+		const float d2 = dot(dispXYMeters, dispXYMeters);
+		if (d2 <= 1e-8)
+			return 0.0.xxx;
+
+		// Arc-length preservation: horizontal bend curves stalk downward along a circular arc instead of stretching.
+		const float arm = max(a_bendArmMeters, 0.35);
+		const float dzMeters = -(arm - sqrt(max(arm * arm - d2, 0.25 * arm * arm)));
+		return float3(dispXYMeters.x, dispXYMeters.y, dzMeters) * 70.0;
+	}
+
+	void ApplyBendField(
+		float3 a_currAbsWorldPos,
+		float3 a_prevAbsWorldPos,
+		float a_flexWeight,
+		float a_bendArmMeters,
+		inout float3 a_currWorldPos,
+		inout float3 a_prevWorldPos)
+	{
+		if (a_flexWeight <= 1e-4)
+			return;
+		a_currWorldPos += SampleBendDisplacementUnits(FoliageBendCurr, a_currAbsWorldPos, a_flexWeight, a_bendArmMeters);
+		a_prevWorldPos += SampleBendDisplacementUnits(FoliageBendPrev, a_prevAbsWorldPos, a_flexWeight, a_bendArmMeters);
+	}
+#endif
 }
 #endif

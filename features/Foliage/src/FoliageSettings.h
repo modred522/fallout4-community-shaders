@@ -30,6 +30,27 @@ namespace cs::features::foliage
 		// Phase F1: Estimate — restrained per-instance world-space late-autumn foliage hue/value variation
 		// strictly gated by LeafTranslucencyMask (bark & twigs remain 100% untouched; 0.0 = exact authored color).
 		float InstanceColorVariation = 0.45f;
+
+		// Phase F2 Module A: Next-Gen GrassLighting (signed off default ON via foliage_phase_f2 review).
+		bool EnableGrassLighting = true;
+		// Estimate: blend weight toward hemisphere world-up normal to soften cross-card lighting seams on grass.
+		float GrassNormalUpBlend = 0.55f;
+		// Estimate: soft indirect contact darkening at grass roots (specTint.w) to ground blades into terrain.
+		float GrassRootAmbientOcclusion = 0.35f;
+		// Estimate: minimum roughness floor for grass cards to prevent harsh plastic grazing specular glare.
+		float GrassRoughnessFloor = 0.65f;
+
+		// Phase F2 Module B: Native 256x256 spring-damper 2D vector bend field for grass, shrubs & low branches
+		// (signed off default ON via foliage_phase_f2 review; legacy GrassCollision removed atomically).
+		bool EnableFoliageInteraction = true;
+		// Estimate: overall displacement multiplier for actor parting & movement wake.
+		float InteractionStrength = 1.00f;
+		// Estimate: damped harmonic spring angular frequency omega (rad/s); higher rebounds faster.
+		float InteractionStiffness = 3.80f;
+		// Estimate: damping ratio zeta (< 1.0 produces subtle natural elastic swing back; >= 1.0 critically damped).
+		float InteractionDamping = 0.72f;
+		// Estimate: maximum interactive height above actor feet (meters) to isolate high tree canopies above 2.2 m.
+		float ShrubMaxHeightM = 2.20f;
 	};
 
 	inline constexpr settings::Schema kSchema{
@@ -41,6 +62,15 @@ namespace cs::features::foliage
 			settings::Field{ "DecoupleCanopyVertexAO", "Prevent double-applied vertex AO on TREE_ANIM leaf canopies by keeping baked cavity AO strictly in indirect lighting.", &Settings::DecoupleCanopyVertexAO },
 			settings::Field{ "EnableAntiFlickerAlpha", "Derivative-sharpened coverage-preserving Alpha-Test to reduce distant tree thinning and 4K/DLSS moire shimmer.", &Settings::EnableAntiFlickerAlpha },
 			settings::Field{ "AlphaSharpenStrength", "Blend strength for derivative alpha-test edge sharpening and distance coverage preservation (default 0.75).", &Settings::AlphaSharpenStrength, settings::Range{ 0.0f, 1.0f } },
-			settings::Field{ "InstanceColorVariation", "Per-instance world-space autumn leaf tint variation strictly gated to leaf pixels (0.0 = exact authored color).", &Settings::InstanceColorVariation, settings::Range{ 0.0f, 1.0f } } }
+			settings::Field{ "InstanceColorVariation", "Per-instance world-space autumn leaf tint variation strictly gated to leaf pixels (0.0 = exact authored color).", &Settings::InstanceColorVariation, settings::Range{ 0.0f, 1.0f } },
+			settings::Field{ "EnableGrassLighting", "Enable Next-Gen GrassLighting (hemisphere up-normal softening, root ground-contact AO, and grass roughness floor).", &Settings::EnableGrassLighting },
+			settings::Field{ "GrassNormalUpBlend", "Blend grass normals toward world-up to soften harsh cross-card light/dark seams (0.55 natural, 0.80 velvety).", &Settings::GrassNormalUpBlend, settings::Range{ 0.0f, 1.0f } },
+			settings::Field{ "GrassRootAmbientOcclusion", "Indirect ground-contact darkening near grass roots to blend blades seamlessly into terrain shadows.", &Settings::GrassRootAmbientOcclusion, settings::Range{ 0.0f, 0.80f } },
+			settings::Field{ "GrassRoughnessFloor", "Minimum roughness floor for grass blades to eliminate plastic specular glare at grazing sun angles.", &Settings::GrassRoughnessFloor, settings::Range{ 0.30f, 0.95f } },
+			settings::Field{ "EnableFoliageInteraction", "Enable native 32 m physical spring-damper vector bend field for grass, shrubs and low branches (replaces legacy GrassCollision).", &Settings::EnableFoliageInteraction },
+			settings::Field{ "InteractionStrength", "Multiplier for grass and shrub parting displacement around players, companions and creatures.", &Settings::InteractionStrength, settings::Range{ 0.0f, 1.50f } },
+			settings::Field{ "InteractionStiffness", "Spring recovery frequency (rad/s); higher values rebound faster after passing through vegetation.", &Settings::InteractionStiffness, settings::Range{ 1.50f, 8.00f } },
+			settings::Field{ "InteractionDamping", "Spring damping ratio (0.72 natural subtle elastic rebound; 1.00 smooth settle with zero overshoot).", &Settings::InteractionDamping, settings::Range{ 0.35f, 1.20f } },
+			settings::Field{ "ShrubMaxHeightM", "Maximum vertical height above actor feet (meters) affected by foliage interaction (isolates tall tree canopies).", &Settings::ShrubMaxHeightM, settings::Range{ 1.00f, 3.50f } } }
 	};
 }

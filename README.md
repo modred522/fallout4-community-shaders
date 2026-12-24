@@ -60,12 +60,12 @@ Summary of changes on this `custom` branch relative to [northaxosky/fallout4-com
 
 ### 3. Feature Cleanup & Menu Consolidation (`29 -> 16` Feature Pages)
 - **Removed two upstream features**: `CloudShadows` (merged into `Atmosphere`) and `CSEditor` (replaced by the custom Weather override editor and review tools).
-- **Consolidated feature menu**: Companion/secondary features are hosted inside their primary feature pages (e.g., `HairSpecular` under **Skin & Hair**, `GrassCollision` under **Terrain & LOD**), while `ShaderFixes` runs automatically as core infrastructure without taking a menu page.
+- **Consolidated feature menu**: Companion/secondary features are hosted inside their primary feature pages (e.g., `HairSpecular` under **Material** alongside **Skin** and **Next-Gen Foliage**), while `ShaderFixes` runs automatically as core infrastructure without taking a menu page.
 
 ### 4. Core Pipeline, Shader Slot Remapping & Policy Differences
 - **Shader slot remapping**: Remaps upstream `GBufferViews` (`t69-t72`) and `HairSpecular` (`t73`) to `t78-t82` to avoid colliding with `Skin` (`t70-t74`).
 - **Intentional upstream skips**: Preserves `DynamicCubemaps` `t39-t41` and specular visibility outputs for `SSR` and `WetnessEffects`; skips upstream's `HDRDisplay` sun highlight boost to avoid interfering with physical sky and exposure metering.
-- **Experimental upstream features opt-in**: Synced `HairSpecular` and `GrassCollision` ship disabled by default and can be enabled via the in-game menu or TOML.
+- **Native Foliage Overhaul replaces upstream `GrassCollision`**: `Foliage` (Phase F1–F2) provides UE 5.7 TwoSidedBxDF leaf transmission, hemisphere `GrassLighting`, and a native 256×256 bitwise-wrapped spring-damper 2D vector bend field for grass, shrubs and low branches; legacy `GrassCollision` has been removed. Synced `HairSpecular` remains opt-in.
 
 ### 5. Fallout 4 OG (`1.10.163`) Hardening & Startup Diagnostics
 - Fixes `F4SEPlugin_Query` version packing (`Plugin::VERSION.pack()`) and cleanly rejects the Creation Kit and unsupported legacy builds.
@@ -118,7 +118,7 @@ Report issues specific to this fork through [this repository's Issues](https://g
 | **Volumetric Shadows** | Blurred sun shadow maps that soften the sun's soft, rim, and back lighting and shadow the sun on water and effects. |
 | **Terrain Variation** | Stochastic terrain texture sampling to reduce tiling, including LOD terrain and landscape-textured meshes. |
 | **Terrain Blending** | Terrain blends into objects that sink into it, removing the hard seam. |
-| **Grass Collision** | Dynamic grass displacement around actors (hosted under **Terrain & LOD**, opt-in). |
+| **Next-Gen Foliage** | UE 5.7 TwoSidedBxDF per-pixel backlit leaf transmission (BC7 `_s.B` leaf/twig separation + BC5 fallback), anti-flicker Alpha-Test, canopy vertex AO fix, world-space autumn color variation, hemisphere `GrassLighting`, and native 256×256 bitwise-wrapped spring-damper 2D vector bend field for grass, shrubs and low branches (replaces legacy Grass Collision). |
 | **Extended Materials** | Parallax on objects and terrain, with sun parallax shadows; object parallax needs a height map in the specular texture's alpha. |
 | **LOD Blending** | LOD terrain and object brightness and gamma matching, optional terrain vertex-color removal. |
 | **Screen Space GI** | Ambient occlusion and indirect lighting. |

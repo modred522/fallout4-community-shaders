@@ -1438,6 +1438,24 @@ struct PS_OUTPUT
 #	endif
 
 		float3 nWorldFromTBN = normalize(float3(axisX, axisY, min(axisZ, 0.0)));
+#	if defined(FO4_FOLIAGE) && GRASS && !BLEND
+		// Phase F2 GrassLighting: soften cross-card normal seams toward world-up (in view space)
+		// and enforce grass roughness floor to eliminate harsh grazing plastic specular glare.
+		[branch] if (FO4Foliage::IsGrassLightingActive())
+		{
+			const float3 upVS = normalize(mul(float3(0.0, 0.0, 1.0), (float3x3)ViewToWorld));
+#		if VC && defined(FO4_PREPASS_VERTEX_AO)
+			const float grassTip = saturate(grassVertexAO);
+#		else
+			const float grassTip = 1.0;
+#		endif
+			const float upWeight = FO4Foliage::GrassNormalUpBlend() * (0.35 + 0.65 * grassTip);
+			const float3 softN = normalize(lerp(nWorldFromTBN, upVS, upWeight));
+			// Preserve FO4 Sphere-Map camera-facing hemisphere (z <= 0) at every camera pitch.
+			nWorldFromTBN = normalize(float3(softN.xy, min(softN.z, -0.01)));
+			output.auxA.x = min(output.auxA.x, 1.0 - FO4Foliage::GrassRoughnessFloor());
+		}
+#	endif
 #	if defined(SUBSURFACE_SCATTERING) && (FACE || SKIN_TINT) && !BLEND
 		// Skin micro relief (face, hands, body): pores and furrows over the final view-space normal; the gloss takes the
 		// slope variance the filter averaged away. b12 holds view-to-world, as for parallax.
@@ -1586,6 +1604,13 @@ struct PS_OUTPUT
 	// 1 - vertexAO as upstream's Masks2; SSGI composite and Skylighting read it.
 #			if GRASS && VC
 	output.specTint.w = 1.0 - grassVertexAO;
+#				ifdef FO4_FOLIAGE
+	[branch] if (FO4Foliage::IsGrassLightingActive())
+	{
+		const float rootFactor = 1.0 - smoothstep(0.0, 0.72, grassVertexAO);
+		output.specTint.w = saturate(output.specTint.w + rootFactor * FO4Foliage::GrassRootAO());
+	}
+#				endif
 #			elif VC && !LANDSCAPE && !HAIR && !EYE && !SKIN_TINT && !GRADIENT_REMAP
 	// FO4: gradient remap reads COLOR0.x as a row index, not baked AO.
 	// Albedo is already linear here, so unlike upstream the max needs no ColorToLinear.
@@ -1851,11 +1876,8 @@ struct PS_OUTPUT
 #		define TREE_PREVIOUS_DISTANCE treeDistance
 #	endif
 
-#	if defined(GRASS_COLLISION) && GRASS && VC
-#		include "FO4/FO4ShaderData.hlsli"
-// FO4: b5 holds the shared substrate, so the field constants bind at b11.
-#		define GRASS_COLLISION_CBUFFER_REGISTER b11
-#		include "GrassCollision/GrassCollision.hlsli"
+#	if defined(FO4_FOLIAGE_VS) && ((GRASS && VC) || (TREE_ANIM && VC && !SKINNED))
+#		include "FO4/Foliage.hlsli"
 #	endif
 
 cbuffer PerFrame_CB12 : register(b12)
@@ -2999,24 +3021,16 @@ VertexOutput main(VertexInput input)
 	output.position1 = world;
 	output.position2 = float4(previous, 1.0);
 #	else
-#		if GRASS && VC && defined(GRASS_COLLISION)
+#		if GRASS && VC && defined(FO4_FOLIAGE_VS)
 	float4 projected = world;
-	// FO4: the contact field replaces the engine's four colliders, never both.
-	[branch] if (FO4SharedData::EnabledGrassCollision != 0)
+	// Phase F2: native spring-damper 2D vector bend field (single physical model; bypasses stock CollideGrass when active).
+	[branch] if (FO4Foliage::IsInteractionActive())
 	{
-		float3 grassRest = TransformRows(World_row0, World_row1, World_row2, grassTranslation,
-			float4(grassPlaced + input.grass_origin.xyz, 1.0));
-		float3 grassCenter = TransformRows(World_row0, World_row1, World_row2, grassTranslation,
-			float4(input.grass_origin.xyz, 1.0));
-		// FO4: instances are 90-unit patches; bend about each vertex's ground.
-		grassCenter.xy = grassRest.xy;
-		float3 grassDisplacement, grassPreviousDisplacement;
-		// FO4: the spring recovery threw blades past upright toward the actor.
-		GrassCollision::GetDisplacedPosition(grassRest, grassCenter, saturate(VERTEX_COLOR.a * 10.0),
-			smoothstep(2048.0, 0.0, length(grassRest)), true, 0.75, grassDisplacement, grassPreviousDisplacement);
-		// FO4: the bend moves the world and motion lanes, not only clip space.
-		world.xyz += grassDisplacement;
-		previous += grassPreviousDisplacement;
+		const float grassFlex = saturate(VERTEX_COLOR.a * 3.0);
+		FO4Foliage::ApplyBendField(
+			world.xyz + PosAdjust.xyz,
+			previous + PreviousPosAdjust.xyz,
+			grassFlex, 0.55, world.xyz, previous);
 		projected = world;
 	}
 	else
@@ -3027,6 +3041,18 @@ VertexOutput main(VertexInput input)
 	// The colliders only push the blade in clip space, so the world lane keeps its own place.
 	float4 projected =
 		float4(CollideGrass(world.xyz, saturate(ceil(VERTEX_COLOR.a))), world.w);
+#		elif TREE_ANIM && VC && !SKINNED && defined(FO4_FOLIAGE_VS)
+	// Phase F2: unified spring-damper interaction for shrubs, ferns & low hanging branches.
+	// Solid tree trunks (vc.a ~ 0) stay pinned via smoothstep(0.10, 0.65, vc.a); canopies > ShrubMaxHeightM stay 0.
+	[branch] if (FO4Foliage::IsInteractionActive())
+	{
+		const float shrubFlex = smoothstep(0.10, 0.65, VERTEX_COLOR.a);
+		FO4Foliage::ApplyBendField(
+			world.xyz + PosAdjust.xyz,
+			previous + PreviousPosAdjust.xyz,
+			shrubFlex, 0.90, world.xyz, previous);
+	}
+	float4 projected = world;
 #		else
 	float4 projected = world;
 #		endif
