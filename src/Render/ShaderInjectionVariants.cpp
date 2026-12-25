@@ -606,6 +606,55 @@ namespace cs::engine
 		}
 	}
 
+	SubstitutePixelShader::SubstitutePixelShader(ShaderInjectionTarget a_target, std::string a_source, ShaderInjectionDefines a_defines) :
+		_target(a_target), _source(std::move(a_source)), _defines(std::move(a_defines))
+	{}
+
+	bool SubstitutePixelShader::Prepare()
+	{
+		auto& service = GetService();
+		// The shader at hand draws until its successor is ready.
+		if (const auto epoch = service.bindingEpoch.load(std::memory_order_acquire); epoch != _epoch) {
+			const auto plan = service.published.load(std::memory_order_acquire);
+			const auto* target = plan ? FindPublishedTarget(*plan, _target) : nullptr;
+			const auto* metadata = GetShaderInjectionTarget(_target);
+			if (!target || !metadata || !plan->compilationCache)
+				return false;
+			_epoch = epoch;
+			const auto path = std::filesystem::path(util::kDefaultShaderRoot) / _source;
+			std::string error;
+			auto effective = BuildEffectiveShaderCompileRequest(*metadata, ShaderStage::kPixel,
+				{ .sourcePath = std::filesystem::path(_source).wstring(), .entryPoint = "main", .profile = "ps_5_0", .defines = _defines },
+				target->contributions, plan->runtime, &error);
+			if (!effective) {
+				L->error("Substitute shader '{}' rejected: {}", _source, error);
+				return !!_shader;
+			}
+			ShaderVariantCompilationRequest request{
+				.device = plan->device,
+				.sourcePath = path,
+				.entryPoint = effective->entryPoint,
+				.profile = effective->profile,
+				.stage = ShaderStage::kPixel,
+				.defines = { effective->defines.begin(), effective->defines.end() },
+				.familyId = static_cast<std::uint32_t>(_target),
+				.owner = _source
+			};
+			// An unchanged request returns the compile it already has.
+			_compilation = plan->compilationCache->Request(std::move(request));
+			if (_compilation)
+				plan->compilationCache->Demand(_compilation);
+		}
+		if (_compilation && _compilation->GetState() != ShaderVariantCompilationState::kPending) {
+			if (auto shader = _compilation->Acquire()) {
+				_shader = std::move(shader);
+				_samplers = _compilation->GetSamplerUse();
+			}
+			_compilation = nullptr;
+		}
+		return !!_shader;
+	}
+
 	void RebuildShaderInjectionVariants(std::span<const ShaderInjectionTarget> a_targets)
 	{
 		if (a_targets.empty())

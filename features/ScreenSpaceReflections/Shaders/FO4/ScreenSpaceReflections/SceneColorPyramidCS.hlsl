@@ -1,6 +1,7 @@
 // Pass 0 (PreImagespace): Snapshots the completed linear HDR scene color (kMain, including opaque + sky +
 // volumetric clouds + 3D lightning + water + alpha) into a 6-mip Karis luma-weighted pyramid (Jimenez 2014 /
 // Stachowiak 2015) alongside full-resolution PrevLinearDepth (meters, R16F) for Frame N+1 deferred SSR.
+// Translucency builds the picture behind rough glass with the same passes and PYRAMID_KEEP_ENERGY.
 
 #include "FO4/ScreenSpaceReflections/SSRCommon.hlsli"
 
@@ -24,6 +25,17 @@ float3 KarisAverage2x2(float3 c00, float3 c10, float3 c01, float3 c11)
 	float w11 = rcp(1.0 + SSR::Luminance(c11));
 	float invSum = rcp(max(w00 + w10 + w01 + w11, 1e-6));
 	return (c00 * w00 + c10 * w10 + c01 * w01 + c11 * w11) * invSum;
+}
+
+// Jimenez 2014 weights only the first level, against flicker. Weights at every level tame reflections further, but would put
+// out the lamps behind a frosted pane.
+float3 CoarseAverage2x2(float3 c00, float3 c10, float3 c01, float3 c11)
+{
+#if defined(PYRAMID_KEEP_ENERGY)
+	return 0.25 * (c00 + c10 + c01 + c11);
+#else
+	return KarisAverage2x2(c00, c10, c01, c11);
+#endif
 }
 
 [numthreads(8, 8, 1)]
@@ -57,7 +69,7 @@ void CS_ColorMip03(uint2 dtid : SV_DispatchThreadID, uint2 gtid : SV_GroupThread
 	GroupMemoryBarrierWithGroupSync();
 
 	if (all((gtid & 3u) == 0u)) {
-		float3 c2 = KarisAverage2x2(
+		float3 c2 = CoarseAverage2x2(
 			gsColor[gtid.y][gtid.x],
 			gsColor[gtid.y][gtid.x + 2u],
 			gsColor[gtid.y + 2u][gtid.x],
@@ -69,7 +81,7 @@ void CS_ColorMip03(uint2 dtid : SV_DispatchThreadID, uint2 gtid : SV_GroupThread
 	GroupMemoryBarrierWithGroupSync();
 
 	if (all(gtid == 0u)) {
-		float3 c3 = KarisAverage2x2(
+		float3 c3 = CoarseAverage2x2(
 			gsColor[0][0],
 			gsColor[0][4],
 			gsColor[4][0],
@@ -94,7 +106,7 @@ void CS_ColorMip45(uint2 dtid : SV_DispatchThreadID, uint2 gtid : SV_GroupThread
 	GroupMemoryBarrierWithGroupSync();
 
 	if (all((gtid & 1u) == 0u)) {
-		float3 c4 = KarisAverage2x2(
+		float3 c4 = CoarseAverage2x2(
 			c3,
 			gsColor[gtid.y][gtid.x + 1u],
 			gsColor[gtid.y + 1u][gtid.x],
@@ -106,7 +118,7 @@ void CS_ColorMip45(uint2 dtid : SV_DispatchThreadID, uint2 gtid : SV_GroupThread
 	GroupMemoryBarrierWithGroupSync();
 
 	if (all((gtid & 3u) == 0u)) {
-		float3 c5 = KarisAverage2x2(
+		float3 c5 = CoarseAverage2x2(
 			gsColor[gtid.y][gtid.x],
 			gsColor[gtid.y][gtid.x + 2u],
 			gsColor[gtid.y + 2u][gtid.x],

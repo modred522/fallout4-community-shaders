@@ -11,11 +11,4 @@
 #undef DYNAMIC_CUBEMAPS_ENVIRONMENT_REGISTER
 #undef DYNAMIC_CUBEMAPS_REFLECTIONS_REGISTER
 
-// FO4: IBL builds pair the specular lobe with visibility.
-#ifdef IBL
-#	define FO4_SPECULAR_LOBE(skylightingSpecular) skylightingSpecular.specular
-#else
-#	define FO4_SPECULAR_LOBE(skylightingSpecular) skylightingSpecular
-#endif
-
 #endif

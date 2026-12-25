@@ -65,6 +65,8 @@ namespace cs::render::forward_draw
 	using Observer = void (*)(const Draw&);
 	// Startup only; runs before the engine SetupGeometry of effect and water draws, quarantined.
 	void Subscribe(Feature* a_owner, std::string_view a_label, Observer a_observer);
+	// The effect, water or sky draw being set up on this thread; null between draws.
+	[[nodiscard]] const Draw* Current() noexcept;
 
 	void Install();
 	void Initialize(ID3D11Device* a_device);

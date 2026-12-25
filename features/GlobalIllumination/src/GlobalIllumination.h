@@ -49,6 +49,9 @@ namespace cs::features
 		std::span<const FeatureDebugView> GetDebugViews() const noexcept override;
 		void SetDebugView(std::string_view a_view) noexcept override;
 
+		// Render thread, inside a draw: the voxels that shadow local lights (FO4/VoxelLocalShadow.hlsli).
+		void BindVoxelDensity(ID3D11DeviceContext* a_context) const;
+
 		using Settings = global_illumination::Settings;
 
 		static constexpr std::uint32_t kCascadeCount = 4u;

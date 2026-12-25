@@ -34,8 +34,9 @@ namespace
 		const char* entry = "main";
 	};
 
-	// Upstream libraries with an .hlsl extension that only other shaders include.
-	constexpr std::string_view kIncludeOnly[]{ "PostProcessing/ColorGrading/Include/" };
+	// Not compiled here: an upstream library that only other shaders include, and the pixel shader of glass draws, which
+	// StockShaderIdentityTests compiles with every feature's contribution.
+	constexpr std::string_view kCoveredElsewhere[]{ "PostProcessing/ColorGrading/Include/", "FO4/Translucency/TranslucentForward.hlsl" };
 
 	Axis Toggle(const char* a_define, const char* a_value = "")
 	{
@@ -158,6 +159,8 @@ namespace
 			{ "FO4/ScreenSpaceReflections/HiZBuildCS.hlsl", "cs_5_0", {}, {}, "CS_HiZBuild46" },
 			{ "FO4/ScreenSpaceReflections/SceneColorPyramidCS.hlsl", "cs_5_0", {}, {}, "CS_ColorMip03" },
 			{ "FO4/ScreenSpaceReflections/SceneColorPyramidCS.hlsl", "cs_5_0", {}, {}, "CS_ColorMip45" },
+			{ "FO4/ScreenSpaceReflections/SceneColorPyramidCS.hlsl", "cs_5_0", { { "PYRAMID_KEEP_ENERGY", "1" } }, {}, "CS_ColorMip03" },
+			{ "FO4/ScreenSpaceReflections/SceneColorPyramidCS.hlsl", "cs_5_0", { { "PYRAMID_KEEP_ENERGY", "1" } }, {}, "CS_ColorMip45" },
 			{ "FO4/ScreenSpaceReflections/TraceCS.hlsl" },
 			{ "FO4/ScreenSpaceReflections/TemporalResolveCS.hlsl" },
 			{ "FO4/ScreenSpaceReflections/SpatialDenoiseCS.hlsl" },
@@ -288,7 +291,7 @@ namespace
 			const auto relative = entry.path().lexically_relative(a_root);
 			if (!relative.has_parent_path() || *relative.begin() == "Common")
 				continue;
-			if (std::ranges::any_of(kIncludeOnly, [&](std::string_view a_prefix) { return relative.generic_string().starts_with(a_prefix); }))
+			if (std::ranges::any_of(kCoveredElsewhere, [&](std::string_view a_prefix) { return relative.generic_string().starts_with(a_prefix); }))
 				continue;
 			if (!listed.contains(Key(relative.generic_string())))
 				uncovered.push_back(relative.generic_string());

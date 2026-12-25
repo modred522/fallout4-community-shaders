@@ -26,10 +26,10 @@ namespace FO4GI
 		return (asuint(FO4SharedData::GIParams.w) & 1u) != 0u;
 	}
 
-	float3 SampleBounce(float2 a_screenPosition, float3 a_worldPosAbs, float3 a_normalWS, float3 a_viewDirWS)
+	float3 SampleProbes(float3 a_worldPosAbs, float3 a_normalWS, float3 a_viewDirWS)
 	{
 		uint cascadeUnused;
-		float3 bounce = GiSampleDDGIBounceFromTextures(
+		return GiSampleDDGIBounceFromTextures(
 			a_worldPosAbs,
 			a_normalWS,
 			a_viewDirWS,
@@ -43,6 +43,17 @@ namespace FO4GI
 			GIProbeState,
 			LinearSampler,
 			cascadeUnused);
+	}
+
+	// Forward surfaces: the near-field trace belongs to the G-buffer pixel behind them.
+	float3 SampleForwardBounce(float3 a_worldPosAbs, float3 a_normalWS, float3 a_viewDirWS)
+	{
+		return SampleProbes(a_worldPosAbs, a_normalWS, a_viewDirWS) * FO4SharedData::GIProbeSpacingAndIntensity.w;
+	}
+
+	float3 SampleBounce(float2 a_screenPosition, float3 a_worldPosAbs, float3 a_normalWS, float3 a_viewDirWS)
+	{
+		float3 bounce = SampleProbes(a_worldPosAbs, a_normalWS, a_viewDirWS);
 		// Phase 4A: Energy-conserving Lumen-style near-field (0.12-2.5 m) screen-space first-hit + seamless DDGI fallback.
 		// nf.rgb is premultiplied (hitConf * avgScreenHitRadiance), so nf.rgb + (1 - nf.a) * ddgi sums strictly to 1.0!
 		[branch] if ((asuint(FO4SharedData::GIParams.w) & 8u) != 0u)

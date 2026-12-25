@@ -429,6 +429,17 @@ namespace cs::features
 			&a_srv);
 	}
 
+	bool ScreenSpaceReflections::BindForwardTrace(ID3D11DeviceContext* a_context) const
+	{
+		const auto* state = cs::engine::GetGraphicsState();
+		const bool ready = state && IsEnabled() && IsInjectionOperational() && _hizBuiltFrame == state->frameCount;
+		auto* depth = ready ? _hizDepth.texture->srv.get() : nullptr;
+		auto* constants = ready ? _constants->CB() : nullptr;
+		cs::engine::BindInjectionShaderResources(a_context, cs::render::kScreenSpaceReflectionsForwardSlot, 1, &depth);
+		cs::engine::BindInjectionConstantBuffers(a_context, cs::render::kScreenSpaceReflectionsForwardConstantsSlot, 1, &constants);
+		return ready;
+	}
+
 	void ScreenSpaceReflections::Prepass()
 	{
 		auto* context = cs::engine::GetImmediateContext();

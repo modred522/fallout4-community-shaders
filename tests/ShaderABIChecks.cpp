@@ -3,6 +3,7 @@
 #include "../features/Atmosphere/src/AtmosphereConstants.h"
 #include "../features/LightLimitFix/src/LightData.h"
 #include "../features/PostProcessing/src/PostProcessingConstants.h"
+#include "../features/Translucency/src/TranslucencyDraw.h"
 #include "../features/VanillaPBR/src/PbrMaterialRegistry.h"
 #include "../features/VanillaPBR/src/ShaderDefines.h"
 #include "../features/WaterEffects/src/WaterEffectsConstants.h"
@@ -603,6 +604,22 @@ namespace
 			return "consumer: ABI slot mismatch";
 		return {};
 	}
+	// FO4PBR::PbrMaterialOverride, in the prepass's buffer and in a translucent draw's constants.
+	std::span<const ABIField> PbrOverrideFields()
+	{
+		using cs::features::vanilla_pbr::PbrMaterialOverride;
+		static constexpr ABIField kFields[]{
+			ABI(PbrMaterialOverride, Flags), ABI(PbrMaterialOverride, ShadingModel),
+			ABI(PbrMaterialOverride, RoughnessScale), ABI(PbrMaterialOverride, MetallicScale),
+			ABI(PbrMaterialOverride, DielectricF0), ABI(PbrMaterialOverride, CoatStrength),
+			ABI(PbrMaterialOverride, CoatRoughness), ABI(PbrMaterialOverride, AuxWeight),
+			ABI(PbrMaterialOverride, AuxColor), ABI(PbrMaterialOverride, AuxRoughness),
+			ABI(PbrMaterialOverride, AoStrength), ABI(PbrMaterialOverride, ParallaxScale),
+			ABI(PbrMaterialOverride, Pad)
+		};
+		return kFields;
+	}
+
 	std::string VerifyVanillaPBRABI(const std::filesystem::path& a_root)
 	{
 		namespace vpbr = cs::features::vanilla_pbr;
@@ -624,17 +641,8 @@ namespace
 			"ps_5_0", error);
 		if (!prepass)
 			return error;
-		const ABIField pbrFields[]{
-			ABI(vpbr::PbrMaterialOverride, Flags), ABI(vpbr::PbrMaterialOverride, ShadingModel),
-			ABI(vpbr::PbrMaterialOverride, RoughnessScale), ABI(vpbr::PbrMaterialOverride, MetallicScale),
-			ABI(vpbr::PbrMaterialOverride, DielectricF0), ABI(vpbr::PbrMaterialOverride, CoatStrength),
-			ABI(vpbr::PbrMaterialOverride, CoatRoughness), ABI(vpbr::PbrMaterialOverride, AuxWeight),
-			ABI(vpbr::PbrMaterialOverride, AuxColor), ABI(vpbr::PbrMaterialOverride, AuxRoughness),
-			ABI(vpbr::PbrMaterialOverride, AoStrength), ABI(vpbr::PbrMaterialOverride, ParallaxScale),
-			ABI(vpbr::PbrMaterialOverride, Pad)
-		};
 		if (const auto mismatch = CheckStructuredBuffer(prepass.Get(),
-				{ "PbrMaterialOverrides", cs::render::kPbrMaterialOverridesSlot, sizeof(vpbr::PbrMaterialOverride), pbrFields });
+				{ "PbrMaterialOverrides", cs::render::kPbrMaterialOverridesSlot, sizeof(vpbr::PbrMaterialOverride), PbrOverrideFields() });
 			!mismatch.empty())
 			return "DFPrepass PbrMaterialOverrides: " + mismatch;
 		// Merged Parallax soft-shadow slot (t66) in directional DFLight under VANILLA_PBR.
@@ -645,6 +653,27 @@ namespace
 			return error;
 		if (BindPoint(dirLight.Get(), "ExtendedMaterials::ParallaxShadowTexture") != cs::render::kParallaxShadowSlot)
 			return "DFLight ParallaxShadowTexture: ABI slot mismatch";
+		return {};
+	}
+
+	std::string VerifyTranslucencyABI(const std::filesystem::path& a_root)
+	{
+		std::string error;
+		using cs::features::translucency::DrawCB;
+		const auto forward = Reflect(a_root, cs::features::translucency::kForwardShader, { { "PSHADER", "1" }, { "FO4CS_SUBSTRATE", "1" }, { "FRAMEBUFFER_REGISTER", "b4" } }, "ps_5_0", error);
+		if (!forward)
+			return error;
+		const ABIField fields[]{ ABI(DrawCB, Model), ABI(DrawCB, Flags), ABI(DrawCB, ReflectionWeight), ABI(DrawCB, FacingOpacity),
+			ABI(DrawCB, TransmittanceColor), ABI(DrawCB, IndexOfRefraction),
+			ABI(DrawCB, Thickness), ABI(DrawCB, Dispersion), ABI(DrawCB, MaterialAlpha), ABI(DrawCB, BackgroundLevels),
+			ABI(DrawCB, Roughness), ABI(DrawCB, DrawPad), ABI(DrawCB, Sidecar) };
+		if (const auto mismatch = CheckConstantBuffer(forward.Get(), { "TranslucencyDraw", cs::render::kTranslucencyDrawSlot, sizeof(DrawCB), fields, "Sidecar", PbrOverrideFields() }); !mismatch.empty())
+			return mismatch;
+		if (BindPoint(forward.Get(), "FO4Translucency::TranslucencyBackground") != cs::render::kTranslucencyBackgroundSlot)
+			return "TranslucencyBackground: ABI slot mismatch";
+		if (BindPoint(forward.Get(), "FO4Translucency::ReflectionDepth") != cs::render::kScreenSpaceReflectionsForwardSlot ||
+			BindPoint(forward.Get(), "SSRConstants") != cs::render::kScreenSpaceReflectionsForwardConstantsSlot)
+			return "ScreenSpaceReflections in the glass draw: ABI slot mismatch";
 		return {};
 	}
 
@@ -1094,6 +1123,8 @@ std::string VerifyShaderABI(const std::filesystem::path& a_root)
 		return "Cloud Shadows ABI: " + error;
 	if (auto error = VerifyVanillaPBRABI(a_root); !error.empty())
 		return "Vanilla PBR ABI: " + error;
+	if (auto error = VerifyTranslucencyABI(a_root); !error.empty())
+		return "Translucency ABI: " + error;
 	if (auto error = VerifyAtmosphereABI(a_root); !error.empty())
 		return "Sky & Atmosphere ABI: " + error;
 	if (auto error = VerifyPostProcessingABI(a_root); !error.empty())

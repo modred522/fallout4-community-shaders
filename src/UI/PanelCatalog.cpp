@@ -51,6 +51,8 @@ namespace cs::ui::catalog
 				{ "Light through leaves, grass lighting, trampling and wind.", "草木透光、草地光照、踩踏交互与风。" } },
 			Module{ "VanillaPBR", { "PBR & Parallax", "PBR 与视差材质" }, "",
 				{ "Unified Metallic-Roughness PBR, sidecar JSON overrides, and 3D parallax height mapping for objects and terrain.", "统一金属度-粗糙度 PBR、JSON 材质覆盖与物体/地形 3D 视差高度贴图。" } },
+			Module{ "Translucency", { "Glass & Translucency", "玻璃与透明材质" }, "",
+				{ "Glass, bottles, clear plastic and sheer cloth with PBR lighting, reflections, colored transmission and refraction.", "玻璃、瓶子、透明塑料与薄纱使用统一的 PBR 光照，带反射、有色透光与折射。" } },
 			Module{ "TerrainVariation", { "Terrain Variation", "地表防重复" }, "",
 				{ "Hides the repeating pattern of ground and rock textures.", "消除地面与岩石贴图的重复平铺感。" } },
 			Module{ "TerrainBlending", { "Terrain Blending", "地形过渡" }, "",
@@ -91,7 +93,7 @@ namespace cs::ui::catalog
 		constexpr std::array kRainBlocks{ Block{ "WetnessEffects" }, Block{ "Atmosphere", kStorm } };
 		constexpr std::array kWaterBlocks{ Block{ "WaterEffects" }, Block{ "UnifiedWater" } };
 		constexpr std::array kFoliageBlocks{ Block{ "Foliage" } };
-		constexpr std::array kGroundBlocks{ Block{ "VanillaPBR" }, Block{ "TerrainVariation" }, Block{ "TerrainBlending" }, Block{ "LODBlending" } };
+		constexpr std::array kGroundBlocks{ Block{ "VanillaPBR" }, Block{ "Translucency" }, Block{ "TerrainVariation" }, Block{ "TerrainBlending" }, Block{ "LODBlending" } };
 		constexpr std::array kCharacterBlocks{ Block{ "Skin" }, Block{ "HairSpecular" } };
 		constexpr std::array kToolBlocks{ Block{ "Screenshot" }, Block{ "PerformanceOverlay" } };
 		constexpr std::array kDeveloperBlocks{ Block{ "RenderDoc" }, Block{ "RemoteControl" } };

@@ -5,7 +5,9 @@
 #include "Common/Color.hlsli"
 #include "Common/FrameBuffer.hlsli"
 #include "Common/Math.hlsli"
+#include "Common/Shading.hlsli"
 #include "Common/SharedData.hlsli"
+#include "FO4/FO4ShaderData.hlsli"
 #include "FO4/FO4SharedData.hlsli"
 
 namespace FO4PBR
@@ -347,22 +349,11 @@ namespace FO4PBR
 		return s;
 	}
 
-#ifdef FO4_PBR_PREPASS
-	// Optional per-material POM height multiplier from L2 Sidecar JSON ("parallaxScale": 0 disables POM).
-	float GetParallaxScale(float a_laneW)
-	{
-		if (!HasJsonOverrides() || a_laneW < kLaneCodeJsonBase - 0.5)
-			return 1.0;
-		const uint slot = (a_laneW >= kLaneCodeJsonOrmBase - 0.5) ? uint(round(a_laneW - kLaneCodeJsonOrmBase)) : uint(round(a_laneW - kLaneCodeJsonBase));
-		if (slot >= OverrideCount())
-			return 1.0;
-		return max(PbrMaterialOverrides[slot].ParallaxScale, 0.0);
-	}
-
 	// L2 optional Sidecar JSON override (Data\PBRMaterials\*.json): overrides packing, scales, F0, or shading model.
 	// Automatically inherits L1 ORM packing when a_isDirectOrm is true unless JSON forces "packing": "vanilla".
-	Surface ApplyPbrOverride(
-		uint a_slot,
+	// Shared by the deferred prepass and the translucent surfaces (FO4/Translucency.hlsli).
+	Surface ApplyOverride(
+		PbrMaterialOverride ov,
 		bool a_isDirectOrm,
 		float3 a_baseColor,
 		float3 a_materialSample,
@@ -371,14 +362,6 @@ namespace FO4PBR
 		bool a_hasEnvmap,
 		float a_envmapScale)
 	{
-		const uint count = OverrideCount();
-		if (!HasJsonOverrides() || count == 0u || a_slot >= count) {
-			if (a_isDirectOrm)
-				return DirectTruePBR(a_baseColor, a_materialSample);
-			return CanonicalizeVanilla(a_baseColor, a_gloss, a_specMask, a_hasEnvmap, a_envmapScale);
-		}
-
-		const PbrMaterialOverride ov = PbrMaterialOverrides[a_slot];
 		Surface s;
 		const bool useOrm = (a_isDirectOrm || (ov.Flags & kOverrideFlagUseOrm) != 0u) && ((ov.Flags & kOverrideFlagForceVanilla) == 0u);
 		if (useOrm) {
@@ -428,6 +411,37 @@ namespace FO4PBR
 			}
 		}
 		return s;
+	}
+
+#ifdef FO4_PBR_PREPASS
+	// Optional per-material POM height multiplier from L2 Sidecar JSON ("parallaxScale": 0 disables POM).
+	float GetParallaxScale(float a_laneW)
+	{
+		if (!HasJsonOverrides() || a_laneW < kLaneCodeJsonBase - 0.5)
+			return 1.0;
+		const uint slot = (a_laneW >= kLaneCodeJsonOrmBase - 0.5) ? uint(round(a_laneW - kLaneCodeJsonOrmBase)) : uint(round(a_laneW - kLaneCodeJsonBase));
+		if (slot >= OverrideCount())
+			return 1.0;
+		return max(PbrMaterialOverrides[slot].ParallaxScale, 0.0);
+	}
+
+	Surface ApplyPbrOverride(
+		uint a_slot,
+		bool a_isDirectOrm,
+		float3 a_baseColor,
+		float3 a_materialSample,
+		float a_gloss,
+		float a_specMask,
+		bool a_hasEnvmap,
+		float a_envmapScale)
+	{
+		const uint count = OverrideCount();
+		if (!HasJsonOverrides() || count == 0u || a_slot >= count) {
+			if (a_isDirectOrm)
+				return DirectTruePBR(a_baseColor, a_materialSample);
+			return CanonicalizeVanilla(a_baseColor, a_gloss, a_specMask, a_hasEnvmap, a_envmapScale);
+		}
+		return ApplyOverride(PbrMaterialOverrides[a_slot], a_isDirectOrm, a_baseColor, a_materialSample, a_gloss, a_specMask, a_hasEnvmap, a_envmapScale);
 	}
 #endif
 
@@ -612,6 +626,71 @@ namespace FO4PBR
 		const float3 Favg = a_F0 + (1.0 - a_F0) * (1.0 / 21.0);
 		const float3 Fms = FssEss * Favg / max(1.0 - Ems * Favg, 1e-4);
 		return saturate(FssEss + Fms * Ems);
+	}
+
+	// Indirect specular of one surface, given as its G-buffer texels: split-sum GGX base plus the shading model's own lobe.
+	// Shared by the deferred composite and the translucent surfaces.
+	//   a_reflection  live environment along the mirror ray at the top layer's roughness
+	//   a_secondary   the same ray at the roughness below a coat, or at the fibers' breadth
+	//   a_ssr         premultiplied screen-space hit and its confidence; 0 where none is traced
+	float3 EvaluateIndirectSpecular(
+		float4 a_albedo,
+		float4 a_mat,
+		float4 a_env,
+		float3 a_normalWS,
+		float a_ndotv,
+		float3 a_reflection,
+		float3 a_secondary,
+		float a_nativeAO,
+		float a_ssgiVis,
+		float4 a_ssr)
+	{
+		const float3 baseColor = max(a_albedo.rgb, 0.0);
+		const float roughness = clamp(a_mat.x, 0.04, 1.0);
+		const float metallic = saturate(a_mat.y);
+		const float materialAO = saturate(a_mat.z);
+		const float dielectricF0 = DecodeDielectricF0(a_env.x);
+
+		const float3 F0 = lerp(dielectricF0.xxx, baseColor, metallic);
+		const float3 envBRDF = EvaluateEnvBRDF(roughness, a_ndotv, F0);
+		const float ssrConf = saturate(a_ssr.w);
+		const float combinedAO = saturate(a_nativeAO * a_ssgiVis * materialAO);
+		const float specAO = SpecularAOLagarde(a_ndotv, combinedAO, roughness);
+		const float3 baseIbl = envBRDF * (max(a_reflection, 0.0) * specAO * (1.0 - ssrConf) + max(0.0, a_ssr.rgb));
+
+		[branch] if (!IsAdvancedShadingModel(a_mat.w)) return baseIbl * IndirectSpecularScale();
+
+		[branch] if (IsClearCoat(a_mat.w))
+		{
+			const float coat = saturate(a_albedo.w);
+			const float coatRough = clamp(a_env.y, 0.04, 1.0);
+			const float3 coatEnvBRDF = coat * EvaluateEnvBRDF(coatRough, a_ndotv, 0.04.xxx);
+			const float coatSpecAO = SpecularAOLagarde(a_ndotv, combinedAO, coatRough);
+			const float3 coatIbl = coatEnvBRDF * (max(a_reflection, 0.0) * coatSpecAO * (1.0 - ssrConf) + max(0.0, a_ssr.rgb));
+			const float baseAtten = saturate(1.0 - coatEnvBRDF.x);
+			const float3 underIbl = baseAtten * envBRDF * a_secondary * specAO;
+			return (underIbl + coatIbl) * IndirectSpecularScale();
+		}
+		[branch] if (IsFuzz(a_mat.w))
+		{
+			float3 fuzzColor;
+			float fuzzRough;
+			UnpackAuxColorAndRoughness(a_env.yz, fuzzColor, fuzzRough);
+			const float fuzzAlbedo = saturate(saturate(a_albedo.w) * FuzzDirectionalAlbedo(a_ndotv, fuzzRough));
+			const float throughput = saturate(1.0 - fuzzAlbedo);
+			const float fuzzSpecAO = SpecularAOLagarde(a_ndotv, combinedAO, max(fuzzRough, 0.65));
+			const float3 fuzzIbl = fuzzColor * fuzzAlbedo * a_secondary * fuzzSpecAO;
+			return (baseIbl * throughput + fuzzIbl) * IndirectSpecularScale();
+		}
+		// Subsurface (243): standard Split-Sum specular IBL + subtle edge-weighted backlit ambient subsurface wrap.
+		float3 sssColor;
+		float sssWrap;
+		UnpackAuxColorAndRoughness(a_env.yz, sssColor, sssWrap);
+		const float thickness = saturate(a_albedo.w);
+		const float3 ambientBack = FO4SharedData::GetAmbientLinear(-a_normalWS);
+		const float edgeWeight = lerp(0.18, 1.0, pow(1.0 - saturate(a_ndotv), 1.5));
+		const float3 sssAmbient = (sssColor * sssColor) * (0.045 * thickness * edgeWeight) * ambientBack * saturate(a_nativeAO * materialAO);
+		return baseIbl * IndirectSpecularScale() + sssAmbient;
 	}
 
 	// Color-coded visualization for pbr-model debug view.

@@ -7,6 +7,7 @@
 #include "Render/RendererContext.h"
 #include "Render/RuntimeCallback.h"
 #include "Render/ShaderInjectionInternal.h"
+#include "Render/ShaderVariantCompilation.h"
 #include "Render/SharedData.h"
 #include "Render/SubstrateSlots.h"
 #include "Telemetry/Telemetry.h"
@@ -233,6 +234,22 @@ namespace cs::engine
 		CaptureBindings(a_context, ShaderResourceType::kRasterizerState, 0, 1);
 	}
 
+	bool SubstitutePixelShader::Bind(ID3D11DeviceContext* a_context) noexcept
+	{
+		if (!_shader || !t_bindings || t_bindings->GetStage() != ShaderStage::kPixel)
+			return false;
+		CaptureBindings(a_context, ShaderResourceType::kPixelShader, 0, 1);
+		a_context->PSSetShader(static_cast<ID3D11PixelShader*>(_shader.get()), nullptr, 0);
+		RecordShaderInjectionD3DBinds();
+		// The rest of this draw's sampler binds follow this shader; the dispatch puts the mask back.
+		t_samplerMask = _samplers.declared;
+		if (_samplers.hostLinearClamp) {
+			auto* sampler = render::GetLinearClampSampler();
+			BindInjectionSamplers(a_context, render::kLinearClampSamplerSlot, 1, &sampler);
+		}
+		return true;
+	}
+
 	void OverrideInjectionFrameShaderResource(ID3D11DeviceContext* a_context, UINT a_slot, ID3D11ShaderResourceView* a_value) noexcept
 	{
 		if (!t_bindings)
@@ -377,11 +394,17 @@ namespace cs::engine
 				_domain->Release();
 			calls += 15;
 		}
+		if (_pixelCaptured) {
+			_context->PSSetShader(_pixel, nullptr, 0);
+			if (_pixel)
+				_pixel->Release();
+			++calls;
+		}
 		calls += RestoreRuns(_context, _stage, std::span(_buffers).first(_bufferCount));
 		calls += RestoreRuns(_context, _stage, std::span(_resources).first(_resourceCount));
 		calls += RestoreRuns(_context, _stage, std::span(_samplers).first(_samplerCount));
 		if (_stage == ShaderStage::kPixel) {
-			Tally(t_drawMetrics.restores, _bufferCount + _resourceCount + _samplerCount + (_blendCaptured ? 1u : 0u));
+			Tally(t_drawMetrics.restores, _bufferCount + _resourceCount + _samplerCount + (_blendCaptured ? 1u : 0u) + (_pixelCaptured ? 1u : 0u));
 			Tally(t_drawMetrics.d3dBinds, calls);
 		}
 		finish();
@@ -412,6 +435,12 @@ namespace cs::engine
 			if (a_type == ShaderResourceType::kRasterizerState && !_rasterizerCaptured) {
 				_context->RSGetState(&_rasterizer);
 				_rasterizerCaptured = true;
+				if (_stage == ShaderStage::kPixel)
+					Tally(t_drawMetrics.captures);
+			}
+			if (a_type == ShaderResourceType::kPixelShader && !_pixelCaptured) {
+				_context->PSGetShader(&_pixel, nullptr, nullptr);
+				_pixelCaptured = true;
 				if (_stage == ShaderStage::kPixel)
 					Tally(t_drawMetrics.captures);
 			}

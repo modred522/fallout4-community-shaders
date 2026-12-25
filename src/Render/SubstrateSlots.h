@@ -127,6 +127,11 @@ namespace cs::render
 		{ "SSRDeferredTexture" } };
 	inline constexpr SlotBlock kScreenSpaceReflectionsWaterSlot{ SlotKind::kTexture, kSlotPixel, true, 47,
 		{ "SSRWaterTexture" } };
+	// Forward draws that trace for themselves; the compute passes have the constants at b0.
+	inline constexpr SlotBlock kScreenSpaceReflectionsForwardSlot{ SlotKind::kTexture, kSlotPixel, true, 57,
+		{ "ReflectionDepth" } };
+	inline constexpr SlotBlock kScreenSpaceReflectionsForwardConstantsSlot{ SlotKind::kConstantBuffer, kSlotPixel, false, 13,
+		{ "SSRConstants" } };
 	inline constexpr SlotBlock kPhysicalShadowsMaskSlot{ SlotKind::kTexture, kSlotPixel, true, 48,
 		{ "PhysicalShadowMask" } };
 	inline constexpr SlotBlock kTerrainBlendingObjectDepthSlot{ SlotKind::kTexture, kSlotPixel, true, 55,
@@ -205,6 +210,10 @@ namespace cs::render
 	// Phase P1 Unified PBR: optional L2 Sidecar JSON material overrides (StructuredBuffer<PbrMaterialOverride>).
 	inline constexpr SlotBlock kPbrMaterialOverridesSlot{ SlotKind::kTexture, kSlotPixel, true, 44,
 		{ "PbrMaterialOverrides" } };
+	// Translucency: one effect draw's glass model and the picture behind the first refracting surface. b11 is the
+	// deferred light's LightLimitFixDraw in a disjoint PS.
+	inline constexpr SlotBlock kTranslucencyDrawSlot{ SlotKind::kConstantBuffer, kSlotPixel, false, 11, { "TranslucencyDraw" } };
+	inline constexpr SlotBlock kTranslucencyBackgroundSlot{ SlotKind::kTexture, kSlotPixel, true, 56, { "TranslucencyBackground" } };
 	// Phase 3-4 Real-Time GI: 3-cascade DDGI probe bounce atlas, Chebyshev visibility atlas, relocation/state, and Phase 4A near-field trace.
 	inline constexpr SlotBlock kGlobalIlluminationSlot{ SlotKind::kTexture, kSlotPixel | kSlotCompute, true, 120,
 		{ "GIBounceAtlas", "GIVisibilityAtlas", "GIProbeState", "GINearField" } };
@@ -231,12 +240,13 @@ namespace cs::render
 		&kDynamicCubemapsSlot, &kDynamicCubemapsCompositionSlot,
 		&kParallaxShadowSlot, &kLlfStrictSlot, &kLlfRasterSlot, &kLlfForwardSlot, &kLlfLocalShadowSlot,
 		&kSsgiBentNormalSlot, &kSssConsumerSlot, &kSkinShadingSlot, &kSkinMicroSlot, &kSkinRegionSlot, &kScreenSpaceShadowsMaskSlot,
-		&kScreenSpaceReflectionsDeferredSlot, &kScreenSpaceReflectionsWaterSlot, &kPhysicalShadowsMaskSlot,
+		&kScreenSpaceReflectionsDeferredSlot, &kScreenSpaceReflectionsWaterSlot, &kScreenSpaceReflectionsForwardSlot, &kScreenSpaceReflectionsForwardConstantsSlot, &kPhysicalShadowsMaskSlot,
 		&kTerrainBlendingObjectDepthSlot, &kTerrainBlendingReplaySlot,
 		&kVanillaPbrAuthoredCubeSlot, &kSunCascadeMirrorSlot, &kSunShadowLightsSlot,
 		&kWaterCausticsSlot, &kWaterWaveSlot, &kWaterSurfaceAssetsSlot, &kWaterFoamSlot, &kWaterHydroSlot, &kWaterRipplesSlot, &kWaterRiverAssetsSlot, &kWaterCausticsSamplerSlot, &kPostProcessTonemapSlot, &kPostProcessLocalExposureSlot, &kPostProcessGlareSlot, &kPostProcessSplitBaselineSlot, &kAtmosphereSkySlot, &kAtmosphereFroxelSlot, &kAtmosphereCloudSlot, &kAtmosphereShaftsSlot, &kPostProcessConstantsSlot,
 		&kGBufferViewSlot, &kIblSHSlot, &kSsgiConsumerSlot,
 		&kSkylightingProbeSlot, &kSkylightingShadowVisibilitySlot, &kSkylightingCoverageSlot, &kTerrainShadowsHeightSlot, &kVanillaPbrEnvironmentSlot, &kPbrMaterialOverridesSlot,
+		&kTranslucencyDrawSlot, &kTranslucencyBackgroundSlot,
 		&kGlobalIlluminationSlot, &kGlobalIlluminationVoxelDensitySlot, &kGlobalIlluminationVoxelWrapSamplerSlot,
 		&kLlfTiledSlot,
 		&kFoliageBendFieldSlot, &kFoliageWindFieldSlot, &kFoliageBendSamplerSlot

@@ -85,6 +85,11 @@ namespace cs::render::forward_draw
 		g_subscriptions.push_back({ a_owner, a_label, a_observer });
 	}
 
+	const Draw* Current() noexcept
+	{
+		return t_active ? &t_draw : nullptr;
+	}
+
 	void Install()
 	{
 		for (const auto target : kTargets) {

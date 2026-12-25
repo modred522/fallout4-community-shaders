@@ -12,7 +12,11 @@ static const uint SSR_CTRL_SPATIAL_DENOISE = 1u << 3;
 static const uint SSR_CTRL_HALF_RES = 1u << 4;
 static const uint SSR_CTRL_WATER_SSR = 1u << 5;
 
-cbuffer SSRConstants : register(b0)
+// A pixel shader that traces for itself has its own b0.
+#if !defined(SSR_CONSTANTS_REGISTER)
+#	define SSR_CONSTANTS_REGISTER b0
+#endif
+cbuffer SSRConstants : register(SSR_CONSTANTS_REGISTER)
 {
 	float4 RenderDim;
 	float4 TraceDim;

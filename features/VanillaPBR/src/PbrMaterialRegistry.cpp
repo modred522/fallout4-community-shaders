@@ -138,9 +138,15 @@ namespace cs::features::vanilla_pbr
 		return EndsWithInsensitive(a_texturePath, "_orm.dds") || EndsWithInsensitive(a_texturePath, "_pbr.dds");
 	}
 
-	bool ParsePbrOverrideJson(std::string_view a_jsonText, PbrMaterialOverride& a_out, std::string& a_error)
+	bool IsTruePbrTexture(const RE::NiTexture* a_texture) noexcept
 	{
-		a_out = PbrMaterialOverride{};
+		return a_texture && HasTruePbrTextureSuffix(a_texture->GetName()) && HasThreeOrFourChannels(cs::engine::GetTextureFormat(a_texture));
+	}
+
+	bool ParsePbrSidecarJson(std::string_view a_jsonText, PbrSidecar& a_sidecar, std::string& a_error)
+	{
+		a_sidecar = {};
+		auto& a_out = a_sidecar.Surface;
 		a_error.clear();
 
 		nlohmann::json doc;
@@ -217,17 +223,43 @@ namespace cs::features::vanilla_pbr
 		if (const auto it = doc.find("parallaxScale"); it != doc.end() && it->is_number())
 			a_out.ParallaxScale = ClampFinite(it->get<float>(), 0.0f, 4.0f, 1.0f);
 
-		const auto readColor = [&](const char* a_key) {
-			if (const auto it = doc.find(a_key); it != doc.end() && it->is_array() && it->size() >= 3) {
-				if ((*it)[0].is_number() && (*it)[1].is_number() && (*it)[2].is_number()) {
-					a_out.AuxColor[0] = ClampFinite((*it)[0].get<float>(), 0.0f, 1.0f, 1.0f);
-					a_out.AuxColor[1] = ClampFinite((*it)[1].get<float>(), 0.0f, 1.0f, 1.0f);
-					a_out.AuxColor[2] = ClampFinite((*it)[2].get<float>(), 0.0f, 1.0f, 1.0f);
-				}
-			}
+		const auto readColor = [&](const char* a_key) -> std::optional<std::array<float, 3>> {
+			const auto it = doc.find(a_key);
+			if (it == doc.end() || !it->is_array() || it->size() < 3 || !(*it)[0].is_number() || !(*it)[1].is_number() || !(*it)[2].is_number())
+				return std::nullopt;
+			std::array<float, 3> color;
+			for (std::size_t i = 0; i < 3; ++i)
+				color[i] = ClampFinite((*it)[i].get<float>(), 0.0f, 1.0f, 1.0f);
+			return color;
 		};
-		readColor("fuzzColor");
-		readColor("subsurfaceColor");
+		for (const char* key : { "fuzzColor", "subsurfaceColor" }) {
+			if (const auto color = readColor(key))
+				std::ranges::copy(*color, a_out.AuxColor);
+		}
+
+		auto& body = a_sidecar.Body;
+		if (const auto it = doc.find("translucent"); it != doc.end() && it->is_string()) {
+			const std::string t = NormalizePathSlashesLower(it->get<std::string>());
+			body.Model = t == "thin" ? TranslucentModel::kThin : t == "solid" ? TranslucentModel::kSolid :
+			             t == "fabric" ? TranslucentModel::kFabric : t == "none" ? TranslucentModel::kNone : TranslucentModel::kUnstated;
+			if (body.Model == TranslucentModel::kUnstated) {
+				a_error = "\"translucent\" must be thin, solid, fabric or none";
+				return false;
+			}
+		}
+		if (const auto it = doc.find("ior"); it != doc.end() && it->is_number()) {
+			const float n = ClampFinite(it->get<float>(), 1.0f, 2.5f, 1.5f);
+			body.IndexOfRefraction = n;
+			if ((a_out.Flags & kPbrOverrideFlagOverrideF0) == 0u) {
+				a_out.DielectricF0 = (std::min)(((n - 1.0f) / (n + 1.0f)) * ((n - 1.0f) / (n + 1.0f)), 0.16f);
+				a_out.Flags |= kPbrOverrideFlagOverrideF0;
+			}
+		}
+		if (const auto it = doc.find("dispersion"); it != doc.end() && it->is_number())
+			body.Dispersion = ClampFinite(it->get<float>(), 0.0f, 2.0f, 0.0f);
+		if (const auto it = doc.find("thickness"); it != doc.end() && it->is_number())
+			body.Thickness = ClampFinite(it->get<float>(), 0.01f, 1000.0f, 1.0f);
+		body.TransmittanceColor = readColor("transmittanceColor");
 		return true;
 	}
 
@@ -241,6 +273,7 @@ namespace cs::features::vanilla_pbr
 	{
 		std::unordered_map<std::string, std::uint32_t> newMap;
 		std::vector<PbrMaterialOverride> newEntries;
+		std::vector<TranslucentBody> newBodies;
 
 		std::error_code ec;
 		if (std::filesystem::exists(a_root, ec) && std::filesystem::is_directory(a_root, ec)) {
@@ -262,9 +295,9 @@ namespace cs::features::vanilla_pbr
 				std::ostringstream oss;
 				oss << ifs.rdbuf();
 
-				PbrMaterialOverride parsed{};
+				PbrSidecar parsed;
 				std::string err;
-				if (!ParsePbrOverrideJson(oss.str(), parsed, err)) {
+				if (!ParsePbrSidecarJson(oss.str(), parsed, err)) {
 					if (a_log)
 						a_log->warn("PBR sidecar JSON skipped ({}): {}", filePath.string(), err);
 					continue;
@@ -274,7 +307,8 @@ namespace cs::features::vanilla_pbr
 				if (key.empty())
 					continue;
 				const auto slot = static_cast<std::uint32_t>(newEntries.size());
-				newEntries.push_back(parsed);
+				newEntries.push_back(parsed.Surface);
+				newBodies.push_back(parsed.Body);
 				newMap[key] = slot;
 			}
 		}
@@ -284,12 +318,32 @@ namespace cs::features::vanilla_pbr
 			std::unique_lock lock(_mutex);
 			_keyToSlot = std::move(newMap);
 			_overrides = std::move(newEntries);
+			_bodies = std::move(newBodies);
+			_scanned.store(true, std::memory_order_release);
 			_overrideCount.store(count, std::memory_order_release);
 			_gpuDirty.store(true, std::memory_order_release);
 		}
 		if (a_log && count > 0u)
 			a_log->info("Unified PBR: loaded {} sidecar JSON material overrides from {}", count, a_root.string());
 		return count;
+	}
+
+	void PbrMaterialRegistry::EnsureScanned(const std::filesystem::path& a_root, spdlog::logger* a_log)
+	{
+		if (!_scanned.load(std::memory_order_acquire))
+			ScanDirectory(a_root, a_log);
+	}
+
+	std::optional<PbrSidecar> PbrMaterialRegistry::Find(std::string_view a_materialPath, std::string_view a_mapPath, std::string_view a_colorPath) const
+	{
+		if (_overrideCount.load(std::memory_order_acquire) == 0u)
+			return std::nullopt;
+		std::shared_lock lock(_mutex);
+		const float lane = LookupOverrideSlotLocked(a_materialPath, a_mapPath, a_colorPath);
+		if (lane < kPbrLaneCodeJsonBase)
+			return std::nullopt;
+		const auto slot = static_cast<std::size_t>(lane - kPbrLaneCodeJsonBase);
+		return PbrSidecar{ _overrides[slot], _bodies[slot] };
 	}
 
 	bool PbrMaterialRegistry::EnsureGpuBuffer(ID3D11Device* a_device, spdlog::logger* a_log)
@@ -412,9 +466,7 @@ namespace cs::features::vanilla_pbr
 
 		const auto* specTex = material->smoothnessSpecMaskTexture.get();
 		const std::string_view specName = specTex ? specTex->GetName() : std::string_view{};
-		const bool isDirectOrm =
-			!specName.empty() && HasTruePbrTextureSuffix(specName) &&
-			HasThreeOrFourChannels(cs::engine::GetTextureFormat(specTex));
+		const bool isDirectOrm = IsTruePbrTexture(specTex);
 
 		auto* reg = GetSingleton();
 		// Fast lock-free path when no L2 Sidecar JSON overrides are loaded:

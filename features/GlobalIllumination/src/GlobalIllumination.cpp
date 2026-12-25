@@ -249,25 +249,25 @@ namespace cs::features
 		return _live.Configure(a_config, a_error);
 	}
 
+	void GlobalIllumination::BindVoxelDensity(ID3D11DeviceContext* a_context) const
+	{
+		const bool ready = _voxelDensityReady.load(std::memory_order_acquire) && _voxelDensity[0].srv && _voxelDensity[1].srv;
+		ID3D11ShaderResourceView* srvs[2]{
+			ready ? _voxelDensity[0].srv.get() : nullptr,
+			ready ? _voxelDensity[1].srv.get() : nullptr
+		};
+		cs::engine::BindInjectionShaderResources(a_context, cs::render::kGlobalIlluminationVoxelDensitySlot.first, 2, srvs);
+		ID3D11SamplerState* wrapSampler = _linearWrapSampler.get();
+		cs::engine::BindInjectionSamplers(a_context, cs::render::kGlobalIlluminationVoxelWrapSamplerSlot.first, 1, &wrapSampler);
+	}
+
 	void GlobalIllumination::Load()
 	{
 		if (!cs::engine::RegisterFeatureShaderBindings(*this, [this](cs::engine::ShaderReplacementRegistration& registration) {
 				switch (registration.targetId) {
 				case cs::engine::ShaderInjectionTarget::kDfTiledLighting:
 				case cs::engine::ShaderInjectionTarget::kBsdfLight:
-					registration.bind = [this](ID3D11DeviceContext* context) {
-						const bool ready = _voxelDensityReady.load(std::memory_order_acquire) &&
-					                       _voxelDensity[0].srv && _voxelDensity[1].srv;
-						ID3D11ShaderResourceView* srvs[2]{
-							ready ? _voxelDensity[0].srv.get() : nullptr,
-							ready ? _voxelDensity[1].srv.get() : nullptr
-						};
-						cs::engine::BindInjectionShaderResources(
-							context, cs::render::kGlobalIlluminationVoxelDensitySlot.first, 2, srvs);
-						ID3D11SamplerState* wrapSamp = _linearWrapSampler.get();
-						cs::engine::BindInjectionSamplers(
-							context, cs::render::kGlobalIlluminationVoxelWrapSamplerSlot.first, 1, &wrapSamp);
-					};
+					registration.bind = [this](ID3D11DeviceContext* context) { BindVoxelDensity(context); };
 					break;
 				default:
 					break;

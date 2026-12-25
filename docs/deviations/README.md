@@ -36,6 +36,7 @@ Classification rules live in [FEATURES](../FEATURES.md#classification).
 - [Frame Annotations](FrameAnnotations.md)
 - [Light Limit Fix](LightLimitFix.md)
 - [Vanilla PBR](VanillaPBR.md)
+- [Translucency](Translucency.md)
 - [WaterEffects](WaterEffects.md)
 - [Unified Water](UnifiedWater.md)
 - [Performance Overlay](PerformanceOverlay.md)

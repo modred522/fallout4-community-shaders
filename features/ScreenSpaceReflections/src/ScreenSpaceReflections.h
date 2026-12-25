@@ -49,6 +49,10 @@ namespace cs::features
 
 		using Settings = ssr_settings::Settings;
 
+		// This frame's depth pyramid and the constants for one forward draw that traces for itself. The shader reads zero
+		// constants as "no reflections"; false says the same.
+		bool BindForwardTrace(ID3D11DeviceContext* a_context) const;
+
 	private:
 		enum class PreviewMode : std::uint8_t
 		{

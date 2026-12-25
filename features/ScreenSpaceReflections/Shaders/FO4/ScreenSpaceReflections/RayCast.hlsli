@@ -69,6 +69,8 @@ namespace SSR
 	// Eliminates vanilla pitch pops (smooth angle fade + exact near-plane clip), checkerboard flicker
 	// (power-of-two exact conservative min-depth mip traversal down to mip 0), thin-foreground black holes
 	// (perspective-proportional linear thickness + pass-through), and 16:9 corner/Y-axis cutoffs (UE 5.6 vignette).
+	// fadeTravel: fades hits in the last quarter of the ray's way across the screen. A ray that runs away from the camera
+	// covers most of that way within a few times its own distance, so callers without a denoiser keep those hits.
 	RayHit TraceHiZRay(
 		Texture2D<float> hizDepth,
 		float3 originVS,
@@ -76,7 +78,8 @@ namespace SSR
 		float3 rayDirVS,
 		float roughness,
 		float jitter,
-		bool isWater)
+		bool isWater,
+		bool fadeTravel = true)
 	{
 		RayHit hit;
 		hit.found = false;
@@ -289,7 +292,7 @@ namespace SSR
 				float edgeX = smoothstep(0.0, max(FilterParams.y, 1e-3), edgeDist.x);
 				float edgeY = smoothstep(0.0, max(FilterParams.z, 1e-3), edgeDist.y);
 				float travelFrac = saturate(tCross / max(tMax, 1e-5));
-				float travelFade = 1.0 - smoothstep(0.75, 1.0, travelFrac);
+				float travelFade = fadeTravel ? 1.0 - smoothstep(0.75, 1.0, travelFrac) : 1.0;
 				float thickStart = thicknessM * 0.65;
 				float thicknessConfidence = 1.0 - smoothstep(thickStart, thicknessM, max(deltaM, 0.0));
 				float conf = angleWeight * roughnessFade * edgeX * edgeY * travelFade * thicknessConfidence;

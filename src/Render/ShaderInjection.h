@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -54,6 +55,7 @@ namespace cs::feature_config
 namespace cs::engine
 {
 	struct ShaderFamilyDescriptor;
+	class ShaderVariantCompilationHandle;
 	// Startup barrier for features that mutate inputs consumed by required replacements.
 	bool PrepareShaderInjectionVariants(std::span<const ShaderFamilyDescriptor> a_variants,
 		std::string& a_error);
@@ -66,7 +68,8 @@ namespace cs::engine
 		kBlendState,
 		kRenderTarget,
 		kDepthStencilState,
-		kRasterizerState
+		kRasterizerState,
+		kPixelShader
 	};
 
 	struct ShaderInjectionDrawMetrics
@@ -203,6 +206,8 @@ namespace cs::engine
 		bool _depthStencilCaptured = false;
 		ID3D11RasterizerState* _rasterizer = nullptr;
 		bool _rasterizerCaptured = false;
+		ID3D11PixelShader* _pixel = nullptr;
+		bool _pixelCaptured = false;
 		ID3D11VertexShader* _vertex = nullptr;
 		bool _vertexCaptured = false;
 		ID3D11HullShader* _hull = nullptr;
@@ -217,11 +222,34 @@ namespace cs::engine
 	using ShaderInjectionDefines = std::map<std::string, std::string, std::less<>>;
 	using ShaderInjectionBindCallback = std::function<void(ID3D11DeviceContext*)>;
 
+	// A feature's own pixel shader for chosen draws of a target, in place of the target's. It compiles with the defines the
+	// target's loaded features contribute, on the replacements' workers and through their disk cache; the target's own
+	// shaders stay as they are.
+	class SubstitutePixelShader
+	{
+	public:
+		SubstitutePixelShader(ShaderInjectionTarget a_target, std::string a_source, ShaderInjectionDefines a_defines);
+		// Render thread. Queues the compile when the sources or the published features changed; true once the shader can draw.
+		bool Prepare();
+		// Inside a draw's binding callback: the draw runs this shader, and its scope restores the engine's.
+		bool Bind(ID3D11DeviceContext* a_context) noexcept;
+
+	private:
+		ShaderInjectionTarget _target;
+		std::string _source;
+		ShaderInjectionDefines _defines;
+		std::uint64_t _epoch = UINT64_MAX;
+		std::shared_ptr<ShaderVariantCompilationHandle> _compilation;
+		winrt::com_ptr<ID3D11DeviceChild> _shader;
+		util::ShaderSamplerUse _samplers;
+	};
+
 	struct ShaderReplacementRegistration
 	{
 		ShaderInjectionTarget targetId = ShaderInjectionTarget::kCount;
 		ShaderStageMask stages = ShaderStageBit(ShaderStage::kPixel);
 		std::string contributor;
+		// Its define for the target joins the compile; without one only bind takes part.
 		const ShaderDefineProvider* feature = nullptr;
 		ShaderInjectionBindCallback bind;
 		// For binds the shader needs while off (declared RTs, depth reads).

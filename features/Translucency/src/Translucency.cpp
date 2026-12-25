@@ -1,0 +1,365 @@
+#include "Translucency.h"
+
+#include "DynamicCubemaps.h"
+#include "GlobalIllumination.h"
+#include "LightLimitFix.h"
+#include "Menu/Section.h"
+#include "Menu/SettingsEdit.h"
+#include "PbrMaterialRegistry.h"
+#include "Render/DerivedBlendStates.h"
+#include "Render/Engine.h"
+#include "Render/ForwardDraw.h"
+#include "Render/FrameBuffer.h"
+#include "Render/ShaderInjection.h"
+#include "Render/SubstrateSlots.h"
+#include "ScreenSpaceReflections.h"
+#include "Telemetry/Telemetry.h"
+#include "VanillaPBR.h"
+
+#include "RE/B/BSEffectShaderMaterial.h"
+#include "RE/B/BSEffectShaderProperty.h"
+#include "RE/B/BSGeometry.h"
+#include "RE/B/BSRenderPass.h"
+#include "RE/N/NiRTTI.h"
+
+#include <algorithm>
+
+namespace cs::features
+{
+	namespace
+	{
+		using namespace translucency;
+
+		constexpr std::array kDebugViews{
+			FeatureDebugView{ "translucency-model", "Glass: model (blue thin, green shell, red opaque, yellow solid, magenta fabric)", FeatureDebugViewKind::kFullscreen },
+			FeatureDebugView{ "translucency-source", "Glass: material entry (blue vanilla, green PBR textures, yellow sidecar JSON)", FeatureDebugViewKind::kFullscreen }
+		};
+
+		constexpr auto kTarget = engine::ShaderInjectionTarget::kEffect;
+
+		// Which model a stock blend state asks for.
+		[[nodiscard]] Model GetModel(const D3D11_RENDER_TARGET_BLEND_DESC& a_blend) noexcept
+		{
+			if (!a_blend.BlendEnable)
+				return Model::kOpaque;
+			if (a_blend.SrcBlend != D3D11_BLEND_SRC_ALPHA || a_blend.BlendOp != D3D11_BLEND_OP_ADD)
+				return Model::kStock;
+			return a_blend.DestBlend == D3D11_BLEND_INV_SRC_ALPHA ? Model::kThin :
+			       a_blend.DestBlend == D3D11_BLEND_ONE           ? Model::kCoat :
+			                                                        Model::kStock;
+		}
+
+		// framebuffer = Color + framebuffer * Transmittance, per channel.
+		bool UseDualSource(D3D11_BLEND_DESC& a_desc)
+		{
+			auto& blend = a_desc.RenderTarget[0];
+			const auto model = GetModel(blend);
+			if (model != Model::kThin && model != Model::kCoat)
+				return false;
+			blend.SrcBlend = D3D11_BLEND_ONE;
+			blend.DestBlend = D3D11_BLEND_SRC1_COLOR;
+			// Dual-source blending has one target.
+			a_desc.IndependentBlendEnable = FALSE;
+			return true;
+		}
+
+		engine::DerivedBlendStates g_dualSource{ &UseDualSource, "Translucency/DualSource" };
+
+		[[nodiscard]] std::string_view FileName(std::string_view a_path) noexcept
+		{
+			const auto slash = a_path.find_last_of("\\/");
+			return slash == std::string_view::npos ? a_path : a_path.substr(slash + 1);
+		}
+
+		// "vertibird06_s.dds" is the specular map of "vertibird06_d.dds".
+		[[nodiscard]] bool IsOwnSpecularMap(std::string_view a_mask, std::string_view a_base) noexcept
+		{
+			a_mask = FileName(a_mask);
+			a_base = FileName(a_base);
+			constexpr std::size_t kSuffix = 6;  // "_s.dds"
+			if (a_mask.size() <= kSuffix || a_mask.size() != a_base.size())
+				return false;
+			const auto same = [](std::string_view a, std::string_view b) {
+				return std::ranges::equal(a, b, [](char x, char y) {
+					const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; };
+					return lower(x) == lower(y);
+				});
+			};
+			const auto stem = a_mask.size() - kSuffix;
+			return same(a_mask.substr(stem), "_s.dds") && same(a_base.substr(stem), "_d.dds") && same(a_mask.substr(0, stem), a_base.substr(0, stem));
+		}
+
+		// The split screen divides opaque surfaces by the pixel; a glass draw belongs to the side its center is on.
+		[[nodiscard]] bool IsLeftOfSplit(const render::forward_draw::Draw& a_draw) noexcept
+		{
+			const auto split = VanillaPBR::GetSingleton()->SplitScreenPosition();
+			const auto camera = split ? engine::GetCapturedWorldCameraRecord() : std::nullopt;
+			const auto* geometry = a_draw.pass->GetGeometry();
+			if (!camera || !geometry)
+				return false;
+			constexpr render::Extent kGrid{ 4096, 4096 };
+			const auto& center = geometry->worldBound.center;
+			const auto rect = engine::ProjectSphereToPixelRect(*camera, { center.x, center.y, center.z }, 0.0f, kGrid);
+			return rect && static_cast<float>(rect->x0) < *split * static_cast<float>(kGrid.width);
+		}
+
+		[[nodiscard]] float Smoothstep(float a_low, float a_high, float a_value) noexcept
+		{
+			const float t = std::clamp((a_value - a_low) / (a_high - a_low), 0.0f, 1.0f);
+			return t * t * (3.0f - 2.0f * t);
+		}
+	}
+
+	Translucency* Translucency::GetSingleton()
+	{
+		static Translucency instance;
+		return &instance;
+	}
+
+	bool Translucency::Configure(const toml::table& a_config, std::string& a_error)
+	{
+		return _live.Configure(a_config, a_error);
+	}
+
+	bool Translucency::ValidateInjectionPrerequisites(std::string& a_error)
+	{
+		// One lighting for every surface: glass takes its lamps from the clusters, not from the effect shader's four lights.
+		if (!LightLimitFix::GetSingleton()->IsLoaded()) {
+			a_error = "Light Limit Fix is not loaded, so glass keeps its stock look";
+			return false;
+		}
+		return RequireSharedData(a_error, "Glass needs the shared b4-b7 data");
+	}
+
+	void Translucency::Load()
+	{
+		// No define: the effect shader stays as it is, and chosen draws run the forward shader instead.
+		if (!engine::RegisterReplacement({ .targetId = kTarget,
+				.contributor = std::string(GetName()),
+				.feature = this,
+				.bind = [this](ID3D11DeviceContext* a_context) { Bind(a_context); } })) {
+			FailLoad("The effect draws did not register.");
+			return;
+		}
+		vanilla_pbr::PbrMaterialRegistry::GetSingleton()->EnsureScanned(L"Data\\PBRMaterials", Log());
+		_registrationsReady.store(true, std::memory_order_release);
+	}
+
+	void Translucency::OnD3D11Ready(IDXGIAdapter*, ID3D11Device* a_device)
+	{
+		if (!a_device)
+			return;
+		_drawBuffer.Create("Translucency.Draw");
+		engine::ShaderInjectionDefines defines{ { "PSHADER", "1" } };
+		if (GlobalIllumination::GetSingleton()->IsLoaded())
+			defines.emplace("GLOBAL_ILLUMINATION", "1");
+		_shaders[0].emplace(kTarget, kForwardShader, defines);
+		defines.emplace(kVertexColorDefine, "1");
+		_shaders[1].emplace(kTarget, kForwardShader, defines);
+		if (std::string error; !_background.CompileShaders(error))
+			Log()->warn("{} Frosted and solid glass stay clear.", error);
+	}
+
+	bool Translucency::ReloadShaders(std::string& a_error)
+	{
+		return _background.CompileShaders(a_error);
+	}
+
+	void Translucency::OnEnabledChanged(bool a_enabled) noexcept
+	{
+		if (!a_enabled)
+			_releaseGpuResources.store(true, std::memory_order_release);
+	}
+
+	void Translucency::Prepass()
+	{
+		if (_releaseGpuResources.exchange(false, std::memory_order_acq_rel))
+			_background.Release();
+		if (IsInjectionOperational())
+			_shadersReady.store(std::ranges::all_of(_shaders, [](auto& a_shader) { return a_shader && a_shader->Prepare(); }), std::memory_order_relaxed);
+		for (auto& counter : _modelDraws)
+			counter.Roll();
+		for (auto* counter : { &_pbrTextureDraws, &_sidecarDraws, &_backgroundDraws })
+			counter->Roll();
+	}
+
+	void Translucency::Bind(ID3D11DeviceContext* a_context)
+	{
+		const auto* defines = engine::GetActiveShaderInjectionVariantDefines(kTarget);
+		const auto variant = defines ? GetVariantFlags(*defines) : std::nullopt;
+		if (!variant || !IsInjectionOperational())
+			return;
+		winrt::com_ptr<ID3D11BlendState> blend;
+		float factor[4];
+		UINT sampleMask = 0;
+		a_context->OMGetBlendState(blend.put(), factor, &sampleMask);
+
+		auto& shader = _shaders[defines->contains(kVertexColorDefine) ? 1 : 0];
+		const auto draw = blend && shader && shader->Prepare() ? Describe(a_context, blend.get(), *variant) : DrawCB{};
+		_modelDraws[static_cast<std::size_t>(draw.Model)].Add();
+		if (draw.Model == Model::kStock || !shader->Bind(a_context))
+			return;
+		auto* constants = _drawBuffer.Update(draw);
+		engine::BindInjectionConstantBuffers(a_context, cs::render::kTranslucencyDrawSlot, 1, &constants);
+		if (auto* gi = GlobalIllumination::GetSingleton(); gi->IsLoaded())
+			gi->BindVoxelDensity(a_context);
+		if (draw.Model == Model::kOpaque)
+			return;
+		engine::CaptureShaderInjectionBlendState(a_context);
+		a_context->OMSetBlendState(g_dualSource.Get(blend.get()), factor, sampleMask);
+	}
+
+	DrawCB Translucency::Describe(ID3D11DeviceContext* a_context, ID3D11BlendState* a_blend, std::uint32_t a_variantFlags)
+	{
+		const DrawCB stock;
+		const auto* current = render::forward_draw::Current();
+		// Glass is a part of Unified PBR and leaves with it.
+		if (!current || !current->pass || !current->inWorld || !VanillaPBR::GetSingleton()->IsActive() || !VanillaPBR::GetSingleton()->IsEnabled() || IsLeftOfSplit(*current))
+			return stock;
+		D3D11_BLEND_DESC desc{};
+		a_blend->GetDesc(&desc);
+		const auto model = GetModel(desc.RenderTarget[0]);
+		if (model == Model::kStock)
+			return stock;
+		// The live environment is the reflection; without it the authored cube keeps its look.
+		const auto* cubemaps = DynamicCubemaps::GetSingleton();
+		if (!cubemaps->GetReflectionsSRV() && !cubemaps->GetEnvironmentSRV())
+			return stock;
+		ID3D11RenderTargetView* targets[2]{};
+		a_context->OMGetRenderTargets(2, targets, nullptr);
+		const bool shared = targets[1] != nullptr;
+		for (auto* target : targets) {
+			if (target)
+				target->Release();
+		}
+		if (shared) {
+			_sharedTargetDraws.fetch_add(1, std::memory_order_relaxed);
+			return stock;
+		}
+
+		const auto* property = netimmerse_cast<RE::BSEffectShaderProperty*>(current->pass->GetShaderProperty());
+		const auto* material = property ? static_cast<const RE::BSEffectShaderMaterial*>(property->material) : nullptr;
+		if (!material || property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kEyeReflect))
+			return stock;
+		const std::string_view name = property->name;
+		const auto* map = material->environmentMaskTexture.get();
+		const auto sidecar = vanilla_pbr::PbrMaterialRegistry::GetSingleton()->Find(name, material->environmentMaskTexturePath, material->sourceTexturePath);
+		if (sidecar && sidecar->Body.Model == vanilla_pbr::TranslucentModel::kNone)
+			return stock;
+
+		DrawCB draw;
+		draw.Model = model;
+		draw.Roughness = _settings.GlassRoughness;
+		draw.MaterialAlpha = (std::max)(property->alpha, 1e-3f);
+		draw.Flags = a_variantFlags | _debugFlags.load(std::memory_order_relaxed);
+
+		// L2: the opaque materials' sidecar, with the body under its surface.
+		if (sidecar) {
+			const auto& body = sidecar->Body;
+			draw.Flags |= kSidecar;
+			draw.Sidecar = sidecar->Surface;
+			draw.IndexOfRefraction = body.IndexOfRefraction;
+			draw.Dispersion = body.Dispersion;
+			if (body.TransmittanceColor) {
+				draw.Flags |= kTransmittanceColor;
+				std::ranges::copy(*body.TransmittanceColor, draw.TransmittanceColor);
+			}
+			if (model != Model::kOpaque && body.Model != vanilla_pbr::TranslucentModel::kUnstated)
+				draw.Model = body.Model == vanilla_pbr::TranslucentModel::kSolid ? Model::kSolid : body.Model == vanilla_pbr::TranslucentModel::kFabric ? Model::kFabric :
+				                                                                                                                                          Model::kThin;
+			_sidecarDraws.Add();
+		}
+		if (draw.Model == Model::kSolid) {
+			constexpr float kUnitsPerCm = 70.0f / 100.0f;
+			// Estimate: a body as thick as its bounding sphere is wide.
+			const auto* geometry = current->pass->GetGeometry();
+			draw.Thickness = sidecar->Body.Thickness ? *sidecar->Body.Thickness * kUnitsPerCm : geometry ? 2.0f * geometry->worldBound.fRadius :
+			                                                                                               1.0f;
+		}
+
+		// L1: the opaque materials' texture set, in the mask slot.
+		const bool pbrTexture = (vanilla_pbr::IsTruePbrTexture(map) || (draw.Sidecar.Flags & vanilla_pbr::kPbrOverrideFlagUseOrm) != 0) &&
+		                        (draw.Sidecar.Flags & vanilla_pbr::kPbrOverrideFlagForceVanilla) == 0;
+		if (pbrTexture) {
+			draw.Flags |= kPbrTexture;
+			_pbrTextureDraws.Add();
+		} else {
+			// The authored strength belongs to the authored cube. Only "off" is meaningful: glows and mud keep 0.01 to 0.06
+			// to silence the slot, the faintest real glass has 0.10.
+			if (!sidecar || sidecar->Body.Model == vanilla_pbr::TranslucentModel::kUnstated)
+				draw.ReflectionWeight = Smoothstep(0.05f, 0.1f, material->environmentMaskScaleOrRefractionPower);
+			if (engine::GetTextureFormat(map) == DXGI_FORMAT_BC5_UNORM && IsOwnSpecularMap(material->environmentMaskTexturePath, material->sourceTexturePath))
+				draw.Flags |= kGlossMap;
+			if (material->falloffStopOpacity > material->falloffStartOpacity && (a_variantFlags & (kColorFalloff | kAlphaFalloff)) != 0) {
+				draw.Flags |= kFresnelFalloff;
+				draw.FacingOpacity = material->falloffStartOpacity;
+			}
+		}
+
+		// Near reflections, and what rough or solid bodies blur and bend, come from the picture before the first glass. Clear
+		// sheets do not bend what lies behind them.
+		const bool rough = pbrTexture || ((draw.Sidecar.Flags & vanilla_pbr::kPbrOverrideFlagOverrideRoughness) != 0 && draw.Sidecar.RoughnessScale > 0.1f);
+		const bool seeThrough = _settings.GlassRefraction && (draw.Model == Model::kSolid || (draw.Model == Model::kThin && rough));
+		if (const bool traced = ScreenSpaceReflections::GetSingleton()->BindForwardTrace(a_context); traced || seeThrough) {
+			if (auto* background = _background.Capture(a_context)) {
+				draw.Flags |= seeThrough ? kSeeThrough : 0u;
+				draw.BackgroundLevels = static_cast<float>(_background.Levels());
+				engine::BindInjectionShaderResources(a_context, cs::render::kTranslucencyBackgroundSlot.first, 1, &background);
+				_backgroundDraws.Add();
+			}
+		}
+		if (auto* log = Log(); log->should_log(spdlog::level::debug) && _seenMaterials.emplace(name).second)
+			log->debug("{} model {} flags {:#x} alpha {} base {} {} {} {} scale {} env {} falloff {} {} {} {} lit {}", name, static_cast<std::uint32_t>(draw.Model),
+				draw.Flags, property->alpha, material->baseColor.r, material->baseColor.g, material->baseColor.b, material->baseColor.a, material->baseColorScale,
+				material->environmentMaskScaleOrRefractionPower, material->falloffStartAngle, material->falloffStopAngle, material->falloffStartOpacity,
+				material->falloffStopOpacity, material->lightingInfluence);
+		return draw;
+	}
+
+	void Translucency::DrawSettings()
+	{
+		settings::SettingsEdit edit{ *this };
+		const auto field = edit.Bind(_live);
+		if (const ui::Section section{ "translucency-glass", "Glass" }; section) {
+			field(&Settings::GlassRefraction);
+			field(&Settings::GlassRoughness);
+		}
+	}
+
+	std::span<const FeatureDebugView> Translucency::GetDebugViews() const noexcept { return kDebugViews; }
+
+	void Translucency::SetDebugView(std::string_view a_view) noexcept
+	{
+		_debugFlags.store(a_view == kDebugViews[0].id ? kDebugModel : a_view == kDebugViews[1].id ? kDebugSource :
+																									0u,
+			std::memory_order_relaxed);
+	}
+
+	void Translucency::CollectTelemetry(telemetry::Sink& a_sink) const
+	{
+		const auto draws = [this](Model a_model) { return _modelDraws[static_cast<std::size_t>(a_model)].Last(); };
+		a_sink.Field("injection_operational", IsInjectionOperational())
+			.Field("draws_stock", draws(Model::kStock))
+			.Field("draws_thin", draws(Model::kThin))
+			.Field("draws_coat", draws(Model::kCoat))
+			.Field("draws_opaque", draws(Model::kOpaque))
+			.Field("draws_solid", draws(Model::kSolid))
+			.Field("draws_fabric", draws(Model::kFabric))
+			.Field("draws_pbr_textures", _pbrTextureDraws.Last())
+			.Field("draws_sidecar", _sidecarDraws.Last())
+			.Field("draws_with_background", _backgroundDraws.Last())
+			.Field("draws_with_second_target", _sharedTargetDraws.load(std::memory_order_relaxed))
+			.Field("shaders_ready", _shadersReady.load(std::memory_order_relaxed))
+			.Field("background_copies", _background.Copies())
+			.Field("background_levels", _background.Levels());
+	}
+
+	namespace
+	{
+		struct AutoRegister
+		{
+			AutoRegister() { FeatureManager::Get().Register(Translucency::GetSingleton()); }
+		};
+		static AutoRegister _autoRegister;
+	}
+}

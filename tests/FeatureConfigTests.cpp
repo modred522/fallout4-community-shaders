@@ -28,6 +28,7 @@
 #include "SkylightingSettings.h"
 #include "SubsurfaceScatteringSettings.h"
 #include "TerrainVariationSettings.h"
+#include "TranslucencySettings.h"
 #include "VanillaPBRSettings.h"
 #include "WaterEffectsSettings.h"
 #include "WaterTiles.h"
@@ -72,6 +73,7 @@ namespace
 			std::pair{ "Skylighting", MakeSchemaView(skylighting::kSchema) },
 			std::pair{ "LightLimitFix", MakeSchemaView(light_limit_fix::kSchema) },
 			std::pair{ "VanillaPBR", MakeSchemaView(vanilla_pbr::kSchema) },
+			std::pair{ "Translucency", MakeSchemaView(translucency::kSchema) },
 			std::pair{ "DynamicCubemaps", MakeSchemaView(dynamic_cubemaps::kSchema) },
 			std::pair{ "ImageBasedLighting", MakeSchemaView(image_based_lighting::kSchema) },
 			std::pair{ "WaterEffects", MakeSchemaView(water_effects::kSchema) },
@@ -104,7 +106,7 @@ namespace
 				if (a_key == optOut)
 					return std::nullopt;
 			}
-			if (a_key == "TerrainBlending")
+			if (a_key == "TerrainBlending" || a_key == "Translucency")
 				return false;
 			return true;
 		};

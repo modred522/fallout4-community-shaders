@@ -1037,6 +1037,14 @@ namespace cs::ui::native_i18n
 				"调节 PBR 分屏对比竖直分割线的水平位置。",
 				"Horizontal position of the PBR split-screen divider." },
 
+			// ===== Translucency =====
+			FieldEntry{ "GlassRefraction", "折射", "Refraction",
+				"磨砂玻璃后的景物会变模糊，透镜等实心玻璃后的景物会弯曲。",
+				"Blurs what is seen through frosted glass and bends it in lenses and other solid glass." },
+			FieldEntry{ "GlassRoughness", "玻璃粗糙度", "Glass roughness",
+				"没有光滑度贴图的玻璃，反射的模糊程度；0.05 是干净的玻璃。",
+				"Reflection blur of glass whose material has no smoothness map; 0.05 is clean glass." },
+
 			// ===== SubsurfaceScattering (Skin) =====
 			FieldEntry{ "SkinShading", "物理皮肤着色", "Physical skin shading",
 				"启用包含明暗交界散射、皮肤微孔起伏、脸部绒毛与薄肤透光的现代写实皮肤渲染。",
