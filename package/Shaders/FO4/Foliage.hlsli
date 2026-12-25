@@ -65,6 +65,11 @@ namespace FO4Foliage
 		return (Flags() & 129u) == 129u;
 	}
 
+	bool IsWholeTreeCantileverActive()
+	{
+		return (Flags() & 385u) == 385u;
+	}
+
 	float GrassNormalUpBlend()
 	{
 		return saturate(FO4SharedData::FoliageParams1.y);

@@ -142,9 +142,21 @@ namespace FO4Foliage
 		const float treeSeed = WindHash21(floor(a_treeOriginAbsUnits.xy * (1.0 / 70.0) + 0.5)) * 6.2831853;
 
 		// ---- L0: Whole-Tree Euler-Bernoulli Cantilever Trunk Sway (bit-identical on bark & leaf shapes!) ----
+		// - MERGE_INSTANCED (precombined multi-tree canopy batches): localPos.z is in merged cell space rather than
+		//   height above an individual tree root, and static trunks live in separate non-TREE_ANIM batches -> disable
+		//   L0 cantilever so neither split-mesh canopies detach nor high-elevation merged shrubs get tall-tree bend.
+		// - Articulated rigs with opaque TREE_ANIM bark trunks (IsWholeTreeCantileverActive() == true): full L0 bends
+		//   bark (vc.a == 0) and leaves bit-identically.
+		// - Vanilla / leaf-only rigs without opaque TREE_ANIM bark (IsWholeTreeCantileverActive() == false): gate L0
+		//   smoothly by vc.a so trunk-junction roots (vc.a == 0) stay 100% pinned to stationary trunks.
+#	ifdef MERGE_INSTANCED
+		const float l0AttachGate = 0.0;
+#	else
+		const float l0AttachGate = IsWholeTreeCantileverActive() ? 1.0 : smoothstep(0.04, 0.45, saturate(a_vcAlpha));
+#	endif
 		const float hMeters = max(a_localPosUnits.z, 0.0) * (1.0 / 70.0);
 		float3 totalDispUnits = 0.0.xxx;
-		const float trunkScale = TrunkBendStrength() * globalScale;
+		const float trunkScale = TrunkBendStrength() * globalScale * l0AttachGate;
 		if (hMeters > 0.05 && trunkScale > 1e-4) {
 			// Normalized cantilever deflection: 0 at root skirt (z <= 0), gentle curve mid-bole, full sway at 18-24 m crown.
 			const float hNorm = saturate(hMeters / 18.0);

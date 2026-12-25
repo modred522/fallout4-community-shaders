@@ -49,27 +49,61 @@ namespace cs::features
 		constexpr float kUnitsToMeters = 1.0f / Foliage::kUnitsPerMeter;
 		constexpr float kMaxBendMeters = 0.78f;
 
-		// Formats whose sampled RGB carries an explicit Blue channel (BC7/RGBA/BC1..BC3).
-		// Two-channel BC5_UNORM returns B == 0 by D3D11 spec, so checking format distinguishes
-		// Next-Gen BC7 leaf atlases (where B == 0 means opaque woody twigs!) from vanilla BC5 leaves.
-		[[nodiscard]] bool HasBlueChannel(DXGI_FORMAT a_format) noexcept
+		// Lock-free per-worldspace/cell tracker of opaque TREE_ANIM bark rigs (TREE_ANIM && !ALPHA_TEST).
+		// Vanilla Fallout 4 has 0 opaque TREE_ANIM materials (all 60 vanilla tree=True BGSMs are alpha-tested),
+		// so split-mesh vanilla trees (e.g. treemapleforest1..6) whose static mapleatlas01 trunks lack TREE_ANIM
+		// stay safely vc.a-gated on L0, while articulated Next-Gen tree rigs (whose opaque bark + leaf shapes
+		// share TREE_ANIM) automatically activate full whole-tree L0 cantilever bend per worldspace.
+		std::array<std::atomic<std::uint32_t>, 8> g_animatedBarkSpaces{};
+
+		[[nodiscard]] std::uint32_t QueryCurrentSpaceId() noexcept
+		{
+			if (const auto* tes = RE::TES::GetSingleton()) {
+				if (tes->interiorCell)
+					return tes->interiorCell->GetFormID();
+				if (tes->worldSpace)
+					return tes->worldSpace->GetFormID();
+			}
+			return 0u;
+		}
+
+		void RecordAnimatedBarkInCurrentSpace() noexcept
+		{
+			const std::uint32_t spaceId = QueryCurrentSpaceId();
+			if (spaceId == 0u)
+				return;
+			for (auto& slot : g_animatedBarkSpaces) {
+				std::uint32_t cur = slot.load(std::memory_order_acquire);
+				if (cur == spaceId)
+					return;
+				if (cur == 0u && slot.compare_exchange_strong(cur, spaceId, std::memory_order_acq_rel, std::memory_order_acquire))
+					return;
+			}
+		}
+
+		[[nodiscard]] bool HasAnimatedBarkInSpace(std::uint32_t a_spaceId) noexcept
+		{
+			if (a_spaceId == 0u)
+				return false;
+			for (const auto& slot : g_animatedBarkSpaces) {
+				if (slot.load(std::memory_order_acquire) == a_spaceId)
+					return true;
+			}
+			return false;
+		}
+
+		// Formats carrying an explicit Next-Gen _s.B LeafTranslucencyMask (BC7/RGBA8).
+		// Vanilla FO4 _s.dds are BC5_UNORM (D3D11 B == 0) or legacy BC1_UNORM (unused grayscale B remnant,
+		// e.g. deadshrub01_s.dds / bramble01_s.dds); both must use VanillaFallbackLeafMask rather than raw _s.B.
+		[[nodiscard]] bool HasLeafMaskChannel(DXGI_FORMAT a_format) noexcept
 		{
 			switch (a_format) {
-			case DXGI_FORMAT_BC1_UNORM:
-			case DXGI_FORMAT_BC1_UNORM_SRGB:
-			case DXGI_FORMAT_BC2_UNORM:
-			case DXGI_FORMAT_BC2_UNORM_SRGB:
-			case DXGI_FORMAT_BC3_UNORM:
-			case DXGI_FORMAT_BC3_UNORM_SRGB:
 			case DXGI_FORMAT_BC7_UNORM:
 			case DXGI_FORMAT_BC7_UNORM_SRGB:
 			case DXGI_FORMAT_R8G8B8A8_UNORM:
 			case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
 			case DXGI_FORMAT_B8G8R8A8_UNORM:
 			case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
-			case DXGI_FORMAT_B8G8R8X8_UNORM:
-			case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
-			case DXGI_FORMAT_R11G11B10_FLOAT:
 				return true;
 			default:
 				return false;
@@ -111,11 +145,16 @@ namespace cs::features
 				isAlphaTest && property->flags.any(Flag::kTwoSided) && material &&
 				(material->subSurfaceLightRolloff > 0.01f || material->backLightPower > 0.01f);
 
+			if (isTreeAnim && !isAlphaTest && !isGrass) {
+				RecordAnimatedBarkInCurrentSpace();
+				return 0.0f;
+			}
+
 			if (!(isGrass || (isTreeAnim && isAlphaTest) || isTwoSidedBacklitLeaf))
 				return 0.0f;
 
-			const bool hasBlue = material && HasBlueChannel(cs::engine::GetTextureFormat(material->smoothnessSpecMaskTexture.get()));
-			return hasBlue ? -2.0f : -1.0f;
+			const bool hasLeafMask = material && HasLeafMaskChannel(cs::engine::GetTextureFormat(material->smoothnessSpecMaskTexture.get()));
+			return hasLeafMask ? -2.0f : -1.0f;
 		}
 	}
 
@@ -717,7 +756,8 @@ namespace cs::features
 			.Field("interaction_active", _settings.EnableFoliageInteraction && _bendResourcesReady.load(std::memory_order_relaxed))
 			.Field("bend_capsules", static_cast<std::int64_t>(_bendActiveCapsules.load(std::memory_order_relaxed)))
 			.Field("nextgen_wind_active", _settings.EnableNextGenWind && _windResourcesReady.load(std::memory_order_relaxed))
-			.Field("wind_speed_mps", _windLastSpeedMps.load(std::memory_order_relaxed));
+			.Field("wind_speed_mps", _windLastSpeedMps.load(std::memory_order_relaxed))
+			.Field("whole_tree_cantilever", HasAnimatedBarkInSpace(_windLastSpaceId));
 	}
 
 	void Foliage::WriteSharedData(render::SharedFeatureDataCB&, render::FO4SharedDataCB& a_fo4)
@@ -753,8 +793,11 @@ namespace cs::features
 				flags |= 32u;
 			if (_settings.EnableFoliageInteraction && interactionStrength > 1e-4f && _bendResourcesReady.load(std::memory_order_acquire) && _bendInitialized)
 				flags |= 64u;
-			if (_settings.EnableNextGenWind && windStrength > 1e-4f && _windResourcesReady.load(std::memory_order_acquire) && _windInitialized)
+			if (_settings.EnableNextGenWind && windStrength > 1e-4f && _windResourcesReady.load(std::memory_order_acquire) && _windInitialized) {
 				flags |= 128u;
+				if (HasAnimatedBarkInSpace(_windLastSpaceId))
+					flags |= 256u;
+			}
 		}
 
 		const float originWorldX = static_cast<float>(_bendOriginCellX) * kBendCellUnits;
