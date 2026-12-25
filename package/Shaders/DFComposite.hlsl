@@ -4497,6 +4497,18 @@ PS_OUTPUT main(PS_INPUT input)
 	output.material.x = 0.0;
 	output.material.y = cb2[3].y / 255.0;
 	output.auxiliary = float4(auxiliary, 0.0, alpha);
+#	ifdef VANILLA_PBR
+	[branch] if (FO4PBR::UseUnifiedAtPixel(input.position.xy))
+	{
+		// Deferred projected decals (puddles, mud, blood, scorches, cracks) are dielectrics;
+		// convert stock (Gloss, SpecMask) into Unified PBR (Roughness, Metallic=0, AO=1, DielectricF0)
+		// so they blend cleanly onto PBR_DefaultLit G-Buffer instead of writing raw SpecMask into Metallic.
+		const FO4PBR::Surface pbr = FO4PBR::CanonicalizeVanilla(
+			output.color.xyz, auxiliary.x, auxiliary.y, false, 0.0);
+		output.auxiliary.xyz = float3(pbr.roughness, pbr.metallic, pbr.materialAO);
+		output.material = float4(FO4PBR::EncodeDielectricF0(pbr.dielectricF0), pbr.auxRoughness, pbr.auxTint, 0.0);
+	}
+#	endif
 	return output;
 }
 #endif
@@ -4855,6 +4867,15 @@ PS_OUTPUT main(PS_INPUT input)
 	output.material.x = 0.0;
 	output.material.y = cb2[3].y / 255.0;
 	output.auxiliary = float4(auxiliary, 0.0, alpha);
+#	ifdef VANILLA_PBR
+	[branch] if (FO4PBR::UseUnifiedAtPixel(input.position.xy))
+	{
+		const FO4PBR::Surface pbr = FO4PBR::CanonicalizeVanilla(
+			output.color.xyz, auxiliary.x, auxiliary.y, false, 0.0);
+		output.auxiliary.xyz = float3(pbr.roughness, pbr.metallic, pbr.materialAO);
+		output.material = float4(FO4PBR::EncodeDielectricF0(pbr.dielectricF0), pbr.auxRoughness, pbr.auxTint, 0.0);
+	}
+#	endif
 	return output;
 }
 #endif

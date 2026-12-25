@@ -121,6 +121,7 @@ namespace cs::features
 		bool CompileWindFieldShader(std::string& a_error);
 		void BindBendField(ID3D11DeviceContext* a_context) const noexcept;
 		void BindWindField(ID3D11DeviceContext* a_context) const noexcept;
+		void BindShadowVertexResources(ID3D11DeviceContext* a_context) const noexcept;
 		void UpdateWindField(ID3D11DeviceContext* a_context, std::uint32_t a_frameNum, float a_centerX, float a_centerY, std::uint32_t a_spaceId, float a_dt);
 		FeatureDebugTexture GetBendFieldDebugTexture() const;
 		FeatureDebugTexture GetWindFieldDebugTexture() const;

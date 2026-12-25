@@ -32,8 +32,11 @@
 #include "Render/FrameProfiler.h"
 #include "Render/FrameState.h"
 #include "Render/PrepassTechnique.h"
+#include "Render/RenderHooks.h"
 #include "Render/RendererContext.h"
+#include "Render/ShaderObservers.h"
 #include "Render/ShaderSubclassHooks.h"
+#include "Render/SharedData.h"
 #include "Render/SharedDataLayout.h"
 #include "Render/SubstrateSlots.h"
 #include "Telemetry/Telemetry.h"
@@ -183,6 +186,40 @@ namespace cs::features
 			FailLoad("Foliage prepass draw classifier registration failed.");
 			return;
 		}
+		// Ensure BSUtilityShader TREE_ANIM shadow-map passes (directional, spot, omni & depth)
+		// always see the exact same SharedData (b4-b7), FoliageWind (t126-t127), FoliageBend (t101-t102),
+		// and wrap sampler (s12) as DFPrepass.hlsl.
+		auto bindShadowVS = [this] {
+			if (!IsEnabled() || !_injectionsOperational.load(std::memory_order_acquire))
+				return;
+			BindShadowVertexResources(engine::GetImmediateContext());
+		};
+		(void)engine::RegisterPostResetState([this] {
+			if (!IsEnabled() || !_injectionsOperational.load(std::memory_order_acquire))
+				return;
+			auto* ctx = engine::GetImmediateContext();
+			BindBendField(ctx);
+			BindWindField(ctx);
+		});
+		for (const auto kind : { engine::ShadowLightKind::kDirectional, engine::ShadowLightKind::kFrustum, engine::ShadowLightKind::kParabolic }) {
+			(void)engine::RegisterPreShadowLightRender(kind, bindShadowVS, engine::HookPriority::Late);
+		}
+		engine::ObserveShaderGeometry(
+			engine::ShaderInjectionTarget::kUtility,
+			{ .setup = [](RE::BSShader*, RE::BSRenderPass*) noexcept {
+				auto* self = GetSingleton();
+				if (!self->IsEnabled() || !self->_injectionsOperational.load(std::memory_order_acquire))
+					return;
+				auto* ctx = engine::GetImmediateContext();
+				if (!ctx)
+					return;
+				thread_local std::uint64_t t_boundEpoch = UINT64_MAX;
+				const std::uint64_t epoch = engine::GetFrameBindingEpoch();
+				if (t_boundEpoch == epoch)
+					return;
+				t_boundEpoch = epoch;
+				self->BindShadowVertexResources(ctx);
+			} });
 		_registrationsReady.store(true, std::memory_order_release);
 	}
 
@@ -323,6 +360,15 @@ namespace cs::features
 			_windField[prevIdx]->srv.get(),
 		};
 		engine::BindFrameShaderResources(a_context, engine::ShaderStage::kVertex, render::kFoliageWindFieldSlot, 2, srvs);
+	}
+
+	void Foliage::BindShadowVertexResources(ID3D11DeviceContext* a_context) const noexcept
+	{
+		if (!a_context)
+			return;
+		render::BindSharedData(a_context, engine::ShaderStage::kVertex);
+		BindBendField(a_context);
+		BindWindField(a_context);
 	}
 
 	void Foliage::UpdateWindField(

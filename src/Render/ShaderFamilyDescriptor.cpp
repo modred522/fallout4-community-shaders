@@ -659,6 +659,42 @@ namespace cs::engine
 			return true;
 		}
 
+		[[nodiscard]] bool IsUtilityTreeAnimVertex(const ShaderFamilyDescriptor& a_descriptor) noexcept
+		{
+			// BSUtilityShader non-skinned TREE_ANIM vertex shaders (bit 26 set, bit 2 SKINNED clear):
+			// 19 descriptors (14 unique DXBC blobs, identical in AE and OG) driving directional, spot,
+			// omni paraboloid, and depth shadows for tree trunks, canopies, and merge-instanced trees.
+			return a_descriptor.target == ShaderInjectionTarget::kUtility &&
+			       a_descriptor.stage == ShaderStage::kVertex &&
+			       (a_descriptor.descriptor & 0x04000004U) == 0x04000000U;
+		}
+
+		bool AddUtilityTreeAnimDefines(
+			ShaderInjectionDefines& a_defines,
+			std::uint32_t d)
+		{
+			if ((d & 0x00A00000U) == 0x00A00000U)
+				Define(a_defines, "MERGE_INSTANCED");
+			if ((d & 0x00000080U) != 0)
+				Define(a_defines, "ALPHA_TEST");
+			if ((d & 0x00008000U) != 0)
+				Define(a_defines, "CLAMP_Z");
+
+			unsigned mode = 0;
+			if ((d & 0x00010000U) != 0)
+				mode = 2;  // PARABOLOID
+			else if ((d & 0x00006000U) != 0)
+				mode = 1;  // DEPTH
+			else if ((d & 0x00040000U) != 0)
+				mode = 3;  // UV_CLIPZ
+			else if ((d & 0x01000000U) != 0 && (d & 0x20000000U) == 0)
+				mode = 4;  // NORMAL_UV_COLOR
+			else if ((d & 0x00000080U) != 0)
+				mode = 5;  // UV_COLOR
+			Define(a_defines, "UTILITY_TREE_MODE", std::to_string(mode));
+			return true;
+		}
+
 		bool AddFamilyDefines(
 			ShaderInjectionDefines& a_defines,
 			const ShaderFamilyDescriptor& a_descriptor)
@@ -672,6 +708,10 @@ namespace cs::engine
 					a_descriptor.forceEarlyDepthStencil) {
 					Define(a_defines, "EARLYDEPTH");
 				}
+				return true;
+			case ShaderInjectionTarget::kUtility:
+				if (IsUtilityTreeAnimVertex(a_descriptor))
+					return AddUtilityTreeAnimDefines(a_defines, d);
 				return true;
 			case ShaderInjectionTarget::kEffect:
 				return AddEffectDefines(a_defines, d);
@@ -733,6 +773,10 @@ namespace cs::engine
 				define = a_descriptor.stage == ShaderStage::kVertex ?
 				             "BSDFPREPASS_VS_SOURCE" :
 				             "BSDFPREPASS_PS_SOURCE";
+				break;
+			case ShaderInjectionTarget::kUtility:
+				if (IsUtilityTreeAnimVertex(a_descriptor))
+					define = "BSUTILITY_TREE_VS_SOURCE";
 				break;
 			case ShaderInjectionTarget::kEffect:
 				define = a_descriptor.stage == ShaderStage::kVertex ?
@@ -796,6 +840,8 @@ namespace cs::engine
 		if (a_descriptor.target == ShaderInjectionTarget::kImageSpace &&
 			!a_descriptor.nativeSourceGroup.empty())
 			return a_descriptor.nativeSourceGroup;
+		if (IsUtilityTreeAnimVertex(a_descriptor))
+			return "UtilityTreeAnim";
 		return a_descriptor.nativeName;
 	}
 

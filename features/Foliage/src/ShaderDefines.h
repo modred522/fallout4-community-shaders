@@ -17,6 +17,7 @@ namespace cs::features::foliage_shader
 		"FO4_FOLIAGE_VS",
 		{
 			engine::ShaderInjectionTarget::kDeferredPrepass,
+			engine::ShaderInjectionTarget::kUtility,
 		},
 		{},
 		engine::ShaderInjectionTarget::kCount,

@@ -206,7 +206,7 @@ namespace FO4Foliage
 		return a_lightColor * (wrapNoL * scatter * a_leafMask * strength) * chlorophyllTint;
 	}
 
-#ifdef BSDFPREPASS_VS_SOURCE
+#if defined(BSDFPREPASS_VS_SOURCE) || defined(BSUTILITY_TREE_VS_SOURCE)
 	// Phase F2: Vertex-stage hardware-wrapped 256x256 spring-damper 2D vector bend field (t101..t102 + s12).
 	Texture2D<float4> FoliageBendCurr : register(t101);
 	Texture2D<float4> FoliageBendPrev : register(t102);
@@ -354,7 +354,7 @@ namespace FO4Foliage
 	}
 #endif
 }
-#ifdef BSDFPREPASS_VS_SOURCE
+#if defined(BSDFPREPASS_VS_SOURCE) || defined(BSUTILITY_TREE_VS_SOURCE)
 #	include "FO4/FoliageWind.hlsli"
 #endif
 #endif

@@ -14,7 +14,7 @@
 #ifndef FO4_FOLIAGE_WIND_HLSLI
 #define FO4_FOLIAGE_WIND_HLSLI
 
-#ifdef BSDFPREPASS_VS_SOURCE
+#if defined(BSDFPREPASS_VS_SOURCE) || defined(BSUTILITY_TREE_VS_SOURCE)
 
 namespace FO4Foliage
 {

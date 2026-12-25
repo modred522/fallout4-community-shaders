@@ -472,11 +472,11 @@ namespace
 			open(binding, "");
 			// Another section and an unrelated key edited by hand since the load.
 			WriteFile(a_path, "[features.LightLimitFix.settings]\nlocal_shadow_slots = 32\n[features.Upscaling.settings]\nquality_mode = 3\n");
-			CHECK(commit(binding, "enable_local_shadows = true\nlocal_shadow_filter_scale = 1.5\n", Scope::kImmediate, Persist::kNow));
-			CHECK(binding.Get().enableLocalShadows && binding.Get().localShadowFilterScale == 1.5f);
+			CHECK(commit(binding, "enable_local_shadows = false\nlocal_shadow_filter_scale = 1.5\n", Scope::kImmediate, Persist::kNow));
+			CHECK(!binding.Get().enableLocalShadows && binding.Get().localShadowFilterScale == 1.5f);
 			const auto table = LoadFile(a_path).table;
 			const auto stored = table["features"];
-			CHECK(stored["LightLimitFix"]["settings"]["enable_local_shadows"].value<bool>() == true);
+			CHECK(stored["LightLimitFix"]["settings"]["enable_local_shadows"].value<bool>() == false);
 			CHECK(stored["LightLimitFix"]["settings"]["local_shadow_filter_scale"].value<double>() == 1.5);
 			CHECK(stored["LightLimitFix"]["settings"]["local_shadow_slots"].value<std::int64_t>() == 32);
 			CHECK(stored["Upscaling"]["settings"]["quality_mode"].value<std::int64_t>() == 3);
@@ -484,15 +484,15 @@ namespace
 		{
 			Binding binding;
 			open(binding, "");
-			CHECK(commit(binding, "derive_unauthored_lights = true\n", Scope::kAll, Persist::kNow));
-			CHECK(!binding.Get().deriveUnauthoredLights);
+			CHECK(commit(binding, "derive_unauthored_lights = false\n", Scope::kAll, Persist::kNow));
+			CHECK(binding.Get().deriveUnauthoredLights);
 			CHECK(binding.RestartPending().size() == 1);
-			CHECK(LoadFile(a_path).table["features"]["LightLimitFix"]["settings"]["derive_unauthored_lights"].value<bool>() == true);
+			CHECK(LoadFile(a_path).table["features"]["LightLimitFix"]["settings"]["derive_unauthored_lights"].value<bool>() == false);
 		}
 		{
 			Binding binding;
 			open(binding, "");
-			WriteFile(a_path, "[features.LightLimitFix.settings]\nderive_unauthored_lights = true\n");
+			WriteFile(a_path, "[features.LightLimitFix.settings]\nderive_unauthored_lights = false\n");
 			const auto before = ReadFile(a_path);
 			const auto stored = toml::parse(before);
 			binding.ReloadNext(stored["features"]["LightLimitFix"].as_table());
@@ -501,16 +501,16 @@ namespace
 		}
 		{
 			Binding binding({ .finalize = [](const llf::Settings& a_previous) {
-				if (!a_previous.enableLocalShadows)
+				if (a_previous.enableLocalShadows)
 					throw std::runtime_error("Effect finalization failed");
 			} });
 			open(binding, "");
 			const auto before = ReadFile(a_path);
 			try {
-				(void)commit(binding, "enable_local_shadows = true\nderive_unauthored_lights = true\n", Scope::kAll, Persist::kNow);
+				(void)commit(binding, "enable_local_shadows = false\nderive_unauthored_lights = false\n", Scope::kAll, Persist::kNow);
 				CHECK(false);
 			} catch (const std::runtime_error&) {
-				CHECK(!binding.Get().enableLocalShadows);
+				CHECK(binding.Get().enableLocalShadows);
 				CHECK(binding.RestartPending().empty());
 				CHECK(ReadFile(a_path) == before);
 			}

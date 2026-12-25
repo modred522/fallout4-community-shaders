@@ -15,8 +15,8 @@ namespace cs::engine
 	// Engine order per pass: SetupGeometry, draw flush, RestoreGeometry.
 	struct GeometryObserver
 	{
-		void (*setup)(RE::BSShader*, RE::BSRenderPass*) noexcept;    // before SetupGeometry
-		void (*restore)(RE::BSShader*, RE::BSRenderPass*) noexcept;  // after RestoreGeometry
+		void (*setup)(RE::BSShader*, RE::BSRenderPass*) noexcept = nullptr;    // before SetupGeometry
+		void (*restore)(RE::BSShader*, RE::BSRenderPass*) noexcept = nullptr;  // after RestoreGeometry
 	};
 
 	// Startup only; the first observer of a target hooks its vtable pair once.
