@@ -203,3 +203,5 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, building, testing, and deploym
 ## License
 
 Licensed under **GPL-3.0-or-later** with the project [Modding and Linking Exceptions](EXCEPTIONS.md). See [LICENSE](LICENSE) for the full text.
+
+The panel's fonts, `PanelSans` and `PanelSerif`, are cut from Noto Sans SC and Noto Serif SC by `scripts/make-panel-fonts.py` and stay under the [SIL Open Font License 1.1](package/F4SE/Plugins/FO4CommunityShaders/Fonts/OFL.txt).

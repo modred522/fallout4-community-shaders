@@ -250,8 +250,7 @@ namespace cs::ui::native
 				const float gutter = widgets::GetFrameContext().metrics.Gutter();
 				const ImVec2 lo = ImGui::GetItemRectMin();
 				const ImVec2 hi = ImGui::GetItemRectMax();
-				ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(lo.x - gutter, lo.y), ImVec2(hi.x + gutter * 0.6f, hi.y),
-					theme::ToU32(theme::Palette::GoldAccent, 0.20f * static_cast<float>(1.0 - age / 1.6)));
+				widgets::Ray(ImGui::GetWindowDrawList(), ImVec2(lo.x - gutter, lo.y), ImVec2(hi.x + gutter * 0.6f, hi.y), theme::Palette::Amber, 0.34f * static_cast<float>(1.0 - age / 1.6));
 			}
 			g_state.sections.push_back(std::move(section));
 			return open;
@@ -341,12 +340,12 @@ namespace cs::ui::native
 		const ImVec2 origin = ImGui::GetCursorScreenPos();
 		const float width = ImGui::GetContentRegionAvail().x;
 		// Lines up with the controls of the rows around it.
-		ImGui::SetCursorScreenPos(ImVec2(origin.x + m.LabelColumn(), origin.y + 5.0f * m.scale));
-		const bool clicked = widgets::Button(a_id, label, false, ImVec2(width - m.LabelColumn(), 28.0f * m.scale));
+		ImGui::SetCursorScreenPos(ImVec2(origin.x + m.LabelColumn(), origin.y + 7.0f * m.scale));
+		const bool clicked = widgets::Button(a_id, label, false, ImVec2(width - m.LabelColumn(), 30.0f * m.scale));
 		if (!a_help.empty())
 			widgets::DescribeItem(label, native_i18n::ResolveMisc(a_help, ctx.isChinese));
 		ImGui::SetCursorScreenPos(origin);
-		ImGui::Dummy(ImVec2(width, 38.0f * m.scale));
+		ImGui::Dummy(ImVec2(width, 44.0f * m.scale));
 		return clicked && !a_disabled;
 	}
 
@@ -466,8 +465,9 @@ namespace cs::ui::native
 		out.resetPressed = row.reset;
 		const float left = ctx.metrics.LabelColumn();
 		const auto indent = [&] { ImGui::SetCursorPosX(ImGui::GetCursorPosX() + left); };
+		ImGui::Dummy(ImVec2(0.0f, 7.0f * s));
 		indent();
-		if (widgets::Button("##add", zh ? "添加" : "Add", false, ImVec2(96.0f * s, 26.0f * s)) && !entry.empty()) {
+		if (widgets::Button("##add", zh ? "添加" : "Add", false, ImVec2(96.0f * s, 30.0f * s)) && !entry.empty()) {
 			a_value.push_back(std::exchange(entry, {}));
 			out.changed = out.completed = true;
 		}

@@ -2,6 +2,7 @@
 
 #include "UI/NativeWidgetsBridge.h"
 #include "UI/PanelCatalog.h"
+#include "UI/Widgets.h"
 
 #include <d3d11.h>
 
@@ -29,7 +30,11 @@ namespace cs::ui
 		float vramGB{};
 		bool vramKnown{};
 		bool right{};
+		// 0 hidden, 1 fully open.
+		float reveal = 1.0f;
 		ID3D11ShaderResourceView* styleAtlas{};
+
+		[[nodiscard]] std::vector<widgets::Figure> Figures() const;
 	};
 
 	// The settings panel at the screen edge: navigation, the open page, search and the description strip.
@@ -70,9 +75,11 @@ namespace cs::ui
 		[[nodiscard]] int Changed(std::string_view a_feature) const noexcept;
 
 		void DrawHeader(float a_navX, float a_right, float a_y);
+		void DrawRule(float a_x, float a_top, float a_bottom);
 		void DrawNav();
 		void DrawContent();
-		void DrawDescription(float a_x, float a_y, float a_width);
+		// Returns where the text ends.
+		float DrawDescription(float a_x, float a_y, float a_width);
 		void DrawFooter(float a_x, float a_y);
 		void DrawModulePage(const catalog::Page& a_page);
 		void DrawBlock(const catalog::Block& a_block, bool a_isPage);
@@ -113,6 +120,9 @@ namespace cs::ui
 		double _countedAt = -10.0;
 		char _search[96]{};
 		std::string _scrollToModule;
+		// When the open page came up, and which it was; its content fades in.
+		double _shownAt = -10.0;
+		std::string _shown;
 
 		// Overview.
 		bool _namingPreset{};

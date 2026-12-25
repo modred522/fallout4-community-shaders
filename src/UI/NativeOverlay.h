@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Host/ShaderCompileOverlay.h"
-#include "UI/NativeBlur.h"
+#include "UI/Backdrop.h"
 #include "UI/Theme.h"
 
 #include <atomic>
@@ -13,6 +13,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 #include <windows.h>
@@ -112,7 +113,7 @@ namespace cs::ui
 		// Returns whether the key was ours alone.
 		[[nodiscard]] bool OnKeyDown(WPARAM a_key) noexcept;
 
-		void DrawFrame(float a_dt, ID3D11ShaderResourceView* a_blurSRV) noexcept;
+		void DrawFrame(float a_dt) noexcept;
 		// Left and right end of the screen the panel leaves free.
 		[[nodiscard]] std::pair<float, float> FreeSpan(const theme::Metrics& a_m) const noexcept;
 		void DrawSplitScreen() noexcept;
@@ -143,9 +144,12 @@ namespace cs::ui
 		bool _styleAtlasAttempted{};
 
 		ImGuiContext* _imguiCtx{};
-		ImFont* _fontRegular{};
-		ImFont* _fontTitle{};
-		NativeBlur _blur;
+		// The font files stay in memory while ImGui draws from them.
+		std::unordered_map<std::string_view, std::vector<char>> _fontFiles;
+		ImFont* _fontSans{};
+		ImFont* _fontSerif{};
+		ImFont* _fontDigits{};
+		Backdrop _backdrop;
 
 		std::uint32_t _bbWidth{};
 		std::uint32_t _bbHeight{};

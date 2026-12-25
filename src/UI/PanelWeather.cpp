@@ -99,14 +99,16 @@ namespace cs::ui
 				state = i18n::Tr("Locked", "已锁定");
 			else if (outdoors && moment.previous && sky->currentWeatherPct < 0.995f)
 				state = std::format("{} {:.0f}%", i18n::Tr("Changing", "过渡中"), std::clamp(sky->currentWeatherPct, 0.0f, 1.0f) * 100.0f);
-			const float stateWidth = widgets::Measure(ctx.regularFont, m.FontSmall(), state).x;
-			widgets::Text(dl, ctx.regularFont, m.FontSmall(), ImVec2(at.x + width - stateWidth, at.y + 2.0f * s), locked ? Palette::GoldAccent : Palette::TextSecondary, state);
+			const float height = m.FontModule() + 4.0f * s;
+			const float cy = at.y + m.FontModule() * 0.5f;
+			const float stateWidth = widgets::Measure(ctx.sans, m.FontSmall(), state).x;
+			widgets::Text(dl, ctx.sans, m.FontSmall(), ImVec2(at.x + width - stateWidth, cy - m.FontSmall() * 0.5f), locked ? Palette::Amber : Palette::TextSecondary, state);
 			const std::string kind = current ? KindName(KindOf(*current), zh) : i18n::Tr("Interior", "室内");
-			widgets::Text(dl, ctx.titleFont, m.FontBody(), at, Palette::TextPrimary, kind);
+			const float kindWidth = widgets::Measure(ctx.serif, m.FontModule(), kind).x;
+			widgets::Text(dl, ctx.serif, m.FontModule(), at, Palette::Bright, kind);
 			if (current)
-				widgets::Text(dl, ctx.regularFont, m.FontSmall(), ImVec2(at.x + widgets::Measure(ctx.titleFont, m.FontBody(), kind).x + 12.0f * s, at.y + 1.5f * s), Palette::TextSecondary, NameOf(*current),
-					width - stateWidth - widgets::Measure(ctx.titleFont, m.FontBody(), kind).x - 28.0f * s);
-			ImGui::Dummy(ImVec2(width, m.FontBody() + 4.0f * s));
+				widgets::Text(dl, ctx.sans, m.FontSmall(), ImVec2(at.x + kindWidth + 14.0f * s, cy - m.FontSmall() * 0.5f + 1.5f * s), Palette::TextSecondary, NameOf(*current), width - stateWidth - kindWidth - 30.0f * s);
+			ImGui::Dummy(ImVec2(width, height));
 		}
 
 		widgets::SectionHeader(i18n::Tr("Time of day", "时刻"));
@@ -143,9 +145,8 @@ namespace cs::ui
 				if ((std::min)(apart, 24.0f - apart) < 0.4f)
 					mark = i;
 			}
-			if (widgets::SegmentedBar("##marks", names, mark, 28.0f * s))
+			if (widgets::SegmentedBar("##marks", names, mark))
 				setHour(hours[static_cast<std::size_t>(mark)]);
-			ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
 
 			bool paused = engine::IsGameTimePaused();
 			if (widgets::ToggleRow({ .id = "##pause", .label = i18n::Tr("Pause time", "暂停时间"), .tip = i18n::Tr("Holds the light still while you adjust the picture.", "让光影停在这一刻，便于对比与调整。") }, paused).changed) {
@@ -201,18 +202,17 @@ namespace cs::ui
 			});
 		}
 
-		ImGui::Dummy(ImVec2(0.0f, 8.0f * s));
 		std::array<const char*, kFilters.size() + 1> kinds{ i18n::Tr("All", "全部") };
 		for (std::size_t i = 0; i < kFilters.size(); ++i)
 			kinds[i + 1] = KindName(kFilters[i], zh);
-		(void)widgets::SegmentedBar("##kind", kinds, _weatherKind, 28.0f * s);
+		(void)widgets::SegmentedBar("##kind", kinds, _weatherKind);
 		ImGui::Dummy(ImVec2(0.0f, 8.0f * s));
 		const ImVec2 line = ImGui::GetCursorScreenPos();
 		const float width = ImGui::GetContentRegionAvail().x;
 		const char* natural = i18n::Tr("Natural weather", "恢复自然天气");
-		const float button = widgets::Measure(ctx.regularFont, m.FontValue(), natural).x + 28.0f * s;
-		(void)widgets::SearchInput("##search", i18n::Tr("Name or form ID", "天气名称或 Form ID"), _weatherSearch, sizeof(_weatherSearch), width - button - 8.0f * s);
-		ImGui::SetCursorScreenPos(ImVec2(line.x + width - button, line.y));
+		const float button = widgets::Measure(ctx.sans, m.FontValue(), natural).x + 32.0f * s;
+		(void)widgets::SearchInput("##search", i18n::Tr("Name or form ID", "天气名称或 Form ID"), _weatherSearch, sizeof(_weatherSearch), width - button - 20.0f * s);
+		ImGui::SetCursorScreenPos(ImVec2(line.x + width - button, line.y + 4.0f * s));
 		if (widgets::Button("##natural", natural, false, ImVec2(button, 32.0f * s))) {
 			render::PostToFrame([] {
 				engine::UnlockWeather();
@@ -232,7 +232,7 @@ namespace cs::ui
 		ImGui::PopStyleVar();
 		if (visible) {
 			const search::Query query(_weatherSearch);
-			const float rowHeight = 32.0f * s;
+			const float rowHeight = m.GridRow();
 			auto* list = ImGui::GetWindowDrawList();
 			bool any = false;
 			for (auto* weather : all) {
@@ -261,15 +261,14 @@ namespace cs::ui
 				}
 				const bool active = weather == current;
 				const float cy = at.y + rowHeight * 0.5f;
-				if (hover > 0.01f || active)
-					list->AddRectFilled(ImVec2(at.x - gutter, at.y), ImVec2(at.x + width + gutter * 0.6f, at.y + rowHeight), theme::ToU32(Palette::RowHover, (std::max)(hover, active ? 1.4f : 0.0f)));
-				if (active)
-					list->AddRectFilled(ImVec2(at.x - 10.0f * s, cy - 8.0f * s), ImVec2(at.x - 8.0f * s, cy + 8.0f * s), theme::ToU32(locked ? Palette::GoldAccent : Palette::Accent));
+				const float chosen = widgets::Animate(ImGui::GetItemID() + 2, active ? 1.0f : 0.0f, 16.0f);
+				widgets::RowLight(list, ImVec2(at.x - gutter, at.y), ImVec2(at.x + width + gutter * 0.6f, at.y + rowHeight), hover, chosen);
+				widgets::Fill(list, at.x, at.y + rowHeight - widgets::Hair(), at.x + width, at.y + rowHeight, theme::ToU32(Palette::Line));
 				const char* label = KindName(kind, zh);
-				const float labelWidth = widgets::Measure(ctx.regularFont, m.FontSmall(), label).x;
-				widgets::Text(list, ctx.regularFont, m.FontSmall(), ImVec2(at.x + width - labelWidth, cy - m.FontSmall() * 0.5f), active ? Palette::TextBody : Palette::TextMuted, label);
-				widgets::Text(list, ctx.regularFont, m.FontValue(), ImVec2(at.x, cy - m.FontValue() * 0.5f),
-					theme::LerpColor(active ? Palette::TextPrimary : Palette::TextBody, Palette::TextPrimary, hover), name, width - labelWidth - 16.0f * s);
+				const float labelWidth = widgets::Measure(ctx.sans, m.FontSmall(), label).x;
+				widgets::Text(list, ctx.sans, m.FontSmall(), ImVec2(at.x + width - labelWidth, cy - m.FontSmall() * 0.5f), theme::LerpColor(Palette::TextMuted, Palette::TextBody, (std::max)(hover, chosen)), label);
+				widgets::Text(list, ctx.sans, m.FontValue(), ImVec2(at.x + 3.0f * s * hover * (1.0f - chosen), cy - m.FontValue() * 0.5f),
+					theme::LerpColor(Palette::TextBody, Palette::Bright, (std::max)(hover, chosen)), name, width - labelWidth - 16.0f * s);
 			}
 			if (!any)
 				widgets::Note(all.empty() ? i18n::Tr("Reading the weather list…", "正在读取天气列表…") : i18n::Tr("No weather matches.", "没有匹配的天气。"));

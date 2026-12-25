@@ -50,7 +50,8 @@ namespace
 	{
 		static const std::vector<Shader> shaders{
 			{ "FO4/CanonicalDepthCS.hlsl" },
-			{ "FO4/UI/GlassBlurCS.hlsl", "cs_5_0", {}, { Toggle("PASS_DOWNSAMPLE", "1") } },
+			{ "FO4/UI/BackdropCS.hlsl" },
+			{ "FO4/UI/BackdropPS.hlsl", "ps_5_0" },
 
 			{ "FO4/DynamicCubemaps/PrepareCaptureCS.hlsl", "cs_5_0", {}, { Toggle("REFLECTIONS") } },
 			{ "DynamicCubemaps/DetectCaptureLightingCS.hlsl", "cs_5_0", { { "DYNAMIC_CUBEMAPS_PREPARED_CAPTURE", "1" } } },

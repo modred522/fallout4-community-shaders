@@ -30,6 +30,9 @@
 #include <cmath>
 #include <filesystem>
 #include <format>
+#include <fstream>
+#include <iterator>
+#include <span>
 #include <utility>
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -206,13 +209,20 @@ namespace cs::ui
 		// Height of the style strip along the bottom, at the 1080p base.
 		constexpr float kStripHeight = 330.0f;
 
-		// A line of text on a small frosted plate, with a mark in the colour of its state.
+		constexpr const char* kSansFile = "Data\\F4SE\\Plugins\\FO4CommunityShaders\\Fonts\\PanelSans.ttf";
+		constexpr const char* kSerifFile = "Data\\F4SE\\Plugins\\FO4CommunityShaders\\Fonts\\PanelSerif.ttf";
+		// Windows' own: the figures (Bahnschrift, a DIN), and YaHei for characters the two above leave out.
+		constexpr const char* kDigitsFile = "C:\\Windows\\Fonts\\bahnschrift.ttf";
+		constexpr const char* kSystemFile = "C:\\Windows\\Fonts\\msyh.ttc";
+
+		// A line on a small dark plate, with a lamp in the colour of its state.
 		struct Badge
 		{
 			std::string text;
+			// Shown instead of the text.
+			std::span<const widgets::Figure> figures{};
 			ImVec4 mark;
 			float alpha = 1.0f;
-			bool gold = false;
 			// 0..1 draws a progress line along the bottom.
 			float progress = -1.0f;
 			float wrap = 0.0f;
@@ -223,29 +233,34 @@ namespace cs::ui
 			const auto& ctx = widgets::GetFrameContext();
 			const float s = ctx.metrics.scale;
 			const float size = ctx.metrics.FontSmall();
-			const float width = (std::min)(widgets::Measure(ctx.regularFont, size, a_badge.text).x, a_badge.wrap > 0.0f ? a_badge.wrap : FLT_MAX);
-			const float height = widgets::Paragraph(nullptr, size, {}, 0, a_badge.text, width);
-			return ImVec2(width + 42.0f * s, height + (a_badge.progress >= 0.0f ? 24.0f : 16.0f) * s);
+			if (!a_badge.figures.empty())
+				return ImVec2(widgets::Figures(nullptr, {}, size, a_badge.figures) + 48.0f * s, size + 20.0f * s);
+			const float width = (std::min)(widgets::Measure(ctx.sans, size, a_badge.text).x, a_badge.wrap > 0.0f ? a_badge.wrap : FLT_MAX);
+			return ImVec2(width + 50.0f * s, widgets::Paragraph(nullptr, size, {}, 0, a_badge.text, width) + 20.0f * s);
 		}
 
 		void DrawBadge(ImDrawList* a_dl, const ImVec2& a_min, const Badge& a_badge)
 		{
 			const auto& ctx = widgets::GetFrameContext();
+			const theme::AlphaScope alpha(a_badge.alpha);
 			const float s = ctx.metrics.scale;
 			const float size = ctx.metrics.FontSmall();
 			const ImVec2 box = BadgeSize(a_badge);
 			const ImVec2 lo(std::floor(a_min.x), std::floor(a_min.y));
 			const ImVec2 hi(lo.x + box.x, lo.y + box.y);
-			widgets::DrawGlassPanel(a_dl, lo, hi, 0.66f, a_badge.gold, a_badge.alpha);
-			a_dl->AddRectFilled(ImVec2(lo.x + 14.0f * s, lo.y + 8.0f * s + size * 0.18f), ImVec2(lo.x + 17.0f * s, lo.y + 8.0f * s + size * 0.96f), theme::ToU32(a_badge.mark, a_badge.alpha));
-			widgets::Paragraph(a_dl, size, ImVec2(lo.x + 26.0f * s, lo.y + 8.0f * s), theme::ToU32(theme::Palette::TextPrimary, a_badge.alpha), a_badge.text, box.x - 42.0f * s);
-			if (a_badge.progress >= 0.0f) {
-				const float y = hi.y - 9.0f * s;
-				const float x0 = lo.x + 14.0f * s;
-				const float x1 = hi.x - 14.0f * s;
-				a_dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + 2.0f * s), theme::ToU32(theme::Palette::TrackBg, a_badge.alpha));
-				a_dl->AddRectFilled(ImVec2(x0, y), ImVec2(x0 + (x1 - x0) * std::clamp(a_badge.progress, 0.0f, 1.0f), y + 2.0f * s), theme::ToU32(a_badge.mark, a_badge.alpha));
-			}
+			widgets::Plate(a_dl, lo, hi, 0.80f);
+			const ImVec2 mark(lo.x + 18.0f * s, lo.y + 10.0f * s + size * 0.5f);
+			const float half = 3.4f * s;
+			const ImVec2 points[4]{ ImVec2(mark.x, mark.y - half), ImVec2(mark.x + half, mark.y), ImVec2(mark.x, mark.y + half), ImVec2(mark.x - half, mark.y) };
+			widgets::Glow(a_dl, mark, 12.0f * s, a_badge.mark, 0.45f);
+			a_dl->AddConvexPolyFilled(points, 4, theme::ToU32(a_badge.mark));
+			const ImVec2 text(lo.x + 33.0f * s, lo.y + 10.0f * s);
+			if (!a_badge.figures.empty())
+				(void)widgets::Figures(a_dl, text, size, a_badge.figures);
+			else
+				(void)widgets::Paragraph(a_dl, size, text, theme::ToU32(theme::Palette::TextBody), a_badge.text, box.x - 50.0f * s + 1.0f);
+			if (a_badge.progress >= 0.0f)
+				widgets::Stroke(a_dl, ImVec2(lo.x, hi.y - widgets::Hair() * 2.0f), ImVec2(lo.x + box.x * std::clamp(a_badge.progress, 0.0f, 1.0f), hi.y), a_badge.mark, 1.0f);
 		}
 	}
 
@@ -290,7 +305,7 @@ namespace cs::ui
 			return;
 		}
 
-		(void)_blur.Initialize(_device);
+		(void)_backdrop.Initialize(_device);
 
 		if (!InstallHooks(_swapChain, _hwnd)) {
 			L->error("NativeOverlay Present/WndProc hook installation failed.");
@@ -305,36 +320,52 @@ namespace cs::ui
 
 	void NativeOverlay::LoadFonts() noexcept
 	{
-		auto& io = ImGui::GetIO();
-		io.Fonts->Clear();
-		const auto exists = [](const char* a_path) {
-			std::error_code error;
-			return std::filesystem::is_regular_file(a_path, error);
-		};
-		// Latin from the first font found, everything else from the first Chinese font found.
-		const auto load = [&](std::initializer_list<const char*> a_latin, std::initializer_list<const char*> a_chinese) -> ImFont* {
-			static constexpr ImWchar kLatin[] = { 0x0020, 0x007E, 0 };
+		auto& fonts = *ImGui::GetIO().Fonts;
+		fonts.Clear();
+		constexpr float kUnit = 16.0f;
+		// a_em brings a face to one em per line box, which is what the panel's own fonts have; a_drop moves it down, in ems.
+		const auto add = [&](const char* a_path, float a_em = 1.0f, float a_drop = 0.0f, bool a_merge = false) -> ImFont* {
+			auto [file, fresh] = _fontFiles.try_emplace(a_path);
+			if (fresh)
+				if (std::ifstream in(a_path, std::ios::binary); in)
+					file->second.assign(std::istreambuf_iterator<char>(in), {});
+			if (file->second.empty())
+				return nullptr;
 			ImFontConfig config{};
-			config.OversampleH = 2;
-			config.OversampleV = 2;
-			config.PixelSnapH = true;
-			ImFont* font = nullptr;
-			if (const auto latin = std::ranges::find_if(a_latin, exists); latin != a_latin.end())
-				font = io.Fonts->AddFontFromFileTTF(*latin, 16.0f, &config);
-			if (const auto chinese = std::ranges::find_if(a_chinese, exists); chinese != a_chinese.end()) {
-				config.MergeMode = font != nullptr;
-				config.GlyphExcludeRanges = font ? kLatin : nullptr;
-				auto* added = io.Fonts->AddFontFromFileTTF(*chinese, 16.0f, &config);
-				font = font ? font : added;
-			}
+			config.FontDataOwnedByAtlas = false;
+			config.MergeMode = a_merge;
+			// Every character sits on whole pixels (Paint.cpp), so no blur from oversampling is needed.
+			config.OversampleH = config.OversampleV = 1;
+			config.ExtraSizeScale = a_em;
+			config.GlyphOffset.y = a_drop * kUnit;
+			return fonts.AddFontFromMemoryTTF(file->second.data(), static_cast<int>(file->second.size()), kUnit, &config);
+		};
+		constexpr float kSystemEm = 1.32f;
+		constexpr float kSystemDrop = 0.04f;
+		const auto text = [&](const char* a_path) {
+			ImFont* font = add(a_path);
+			if (font)
+				(void)add(kSystemFile, kSystemEm, 0.0f, true);
 			return font;
 		};
-		_fontRegular = load({ "C:\\Windows\\Fonts\\segoeui.ttf" }, { "C:\\Windows\\Fonts\\msyh.ttc", "C:\\Windows\\Fonts\\Deng.ttf" });
-		if (!_fontRegular)
-			_fontRegular = io.Fonts->AddFontDefault();
-		_fontTitle = load({ "C:\\Windows\\Fonts\\seguisb.ttf", "C:\\Windows\\Fonts\\segoeui.ttf" }, { "C:\\Windows\\Fonts\\msyh.ttc", "C:\\Windows\\Fonts\\Deng.ttf" });
-		if (!_fontTitle)
-			_fontTitle = _fontRegular;
+		_fontSans = text(kSansFile);
+		if (!_fontSans) {
+			L->warn("The panel's fonts are missing; it uses the system's.");
+			_fontSans = add(kSystemFile, kSystemEm, kSystemDrop);
+		}
+		if (!_fontSans)
+			_fontSans = fonts.AddFontDefault();
+		_fontSerif = text(kSerifFile);
+		if (!_fontSerif)
+			_fontSerif = _fontSans;
+		// Figures are as tall as a capital, so they stand a little lower to centre on the Chinese beside them.
+		constexpr float kDigitsDrop = 0.066f;
+		_fontDigits = add(kDigitsFile, 1.0f, kDigitsDrop);
+		if (_fontDigits)
+			(void)add(kSansFile, 1.0f, kDigitsDrop, true);
+		else
+			_fontDigits = _fontSans;
+		ImGui::GetIO().FontDefault = _fontSans;
 	}
 
 	bool NativeOverlay::InstallHooks(IDXGISwapChain* a_swapChain, HWND a_hwnd) noexcept
@@ -406,7 +437,7 @@ namespace cs::ui
 		}
 		ReleaseBackBuffer();
 		_styleAtlasSRV = nullptr;
-		_blur.Shutdown();
+		_backdrop.Shutdown();
 		if (_imguiCtx) {
 			ImGui::SetCurrentContext(_imguiCtx);
 			ImGui_ImplDX11_Shutdown();
@@ -421,7 +452,7 @@ namespace cs::ui
 		_backBufferRTV = nullptr;
 		_bbWidth = 0;
 		_bbHeight = 0;
-		_blur.ReleaseTargets();
+		_backdrop.ReleaseTargets();
 	}
 
 	bool NativeOverlay::EnsureBackBuffer(IDXGISwapChain* a_swapChain) noexcept
@@ -757,9 +788,8 @@ namespace cs::ui
 			if (EnsureBackBuffer(a_swapChain)) {
 				const cs::render::annotation::ScopedEvent event("Interface::Panel");
 				winrt::com_ptr<ID3D11Texture2D> backBuffer;
-				ID3D11ShaderResourceView* blurSRV = nullptr;
 				if (SUCCEEDED(a_swapChain->GetBuffer(0, IID_PPV_ARGS(backBuffer.put()))) && backBuffer)
-					blurSRV = _blur.Update(_device, _context, backBuffer.get());
+					(void)_backdrop.Update(_device, _context, backBuffer.get());
 
 				if (open)
 					EnsureStyleAtlas();
@@ -798,10 +828,13 @@ namespace cs::ui
 				}
 				ImGui::NewFrame();
 
-				DrawFrame(dt, blurSRV);
+				DrawFrame(dt);
 
 				ImGui::Render();
-				ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+				{
+					const Backdrop::StateGuard guard(_context);
+					ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+				}
 
 				_context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, savedRTVs, savedDSV);
 				for (auto* r : savedRTVs) {
@@ -817,17 +850,18 @@ namespace cs::ui
 		return g_origPresent ? g_origPresent(a_swapChain, a_syncInterval, a_flags) : E_FAIL;
 	}
 
-	void NativeOverlay::DrawFrame(float a_dt, ID3D11ShaderResourceView* a_blurSRV) noexcept
+	void NativeOverlay::DrawFrame(float a_dt) noexcept
 	{
 		const auto& menu = cs::Menu::Get();
 		const theme::Metrics metrics{ .scale = std::clamp(static_cast<float>(_bbHeight) / 1080.0f, 0.88f, 2.0f) * menu.GetInterfaceScale() };
 		theme::ApplyImGuiStyle(metrics);
-		widgets::SetFrameContext({ .metrics = metrics,
-			.regularFont = _fontRegular,
-			.titleFont = _fontTitle,
-			.blurSRV = a_blurSRV,
+		widgets::BeginFrame({ .metrics = metrics,
+			.sans = _fontSans,
+			.serif = _fontSerif,
+			.digits = _fontDigits,
+			.backdrop = &_backdrop,
 			.displaySize = ImVec2(static_cast<float>(_bbWidth), static_cast<float>(_bbHeight)),
-			.backdrop = menu.GetBackdrop(),
+			.depth = menu.GetBackdrop(),
 			.isChinese = i18n::IsChinese(),
 			.fadeOnDrag = menu.FadesWhileDragging(),
 			.deltaTime = a_dt });
@@ -859,7 +893,7 @@ namespace cs::ui
 				if (!StyleGallery::Get().DrawStrip(_styleAtlasSRV.get()))
 					SetMode(Mode::kDrawer);
 			} else {
-				Panel::Get().Draw({ .fps = _smoothFps, .frameMs = _smoothFrameMs, .vramGB = _vramUsedGB, .vramKnown = _vramBudgetGB > 0.1f, .right = IsDrawerRight(), .styleAtlas = _styleAtlasSRV.get() });
+				Panel::Get().Draw({ .fps = _smoothFps, .frameMs = _smoothFrameMs, .vramGB = _vramUsedGB, .vramKnown = _vramBudgetGB > 0.1f, .right = IsDrawerRight(), .reveal = _reveal, .styleAtlas = _styleAtlasSRV.get() });
 			}
 		}
 		const bool typing = ImGui::GetIO().WantTextInput;
@@ -879,7 +913,7 @@ namespace cs::ui
 		const float width = static_cast<float>(_bbWidth);
 		if (_reveal <= 0.0f || GetMode() == Mode::kFilmstrip)
 			return { 0.0f, width };
-		const float taken = (std::min)(a_m.PanelWidth() + a_m.PanelFade() * 0.6f, width * 0.6f);
+		const float taken = (std::min)(a_m.PanelReach(), width * 0.6f);
 		return IsDrawerRight() ? std::pair{ 0.0f, width - taken } : std::pair{ taken, width };
 	}
 
@@ -906,14 +940,15 @@ namespace cs::ui
 		const auto [left, right] = FreeSpan(a_m);
 		const bool strip = _reveal > 0.0f && GetMode() == Mode::kFilmstrip;
 		if (a_readout) {
-			const Badge badge{ .text = _vramBudgetGB > 0.1f ? std::format("{:.0f} FPS      {:.1f} ms      {:.1f} GB", _smoothFps, _smoothFrameMs, _vramUsedGB) : std::format("{:.0f} FPS      {:.1f} ms", _smoothFps, _smoothFrameMs),
+			const auto figures = PanelStatus{ .fps = _smoothFps, .frameMs = _smoothFrameMs, .vramGB = _vramUsedGB, .vramKnown = _vramBudgetGB > 0.1f }.Figures();
+			const Badge badge{ .figures = figures,
 				.mark = _smoothFps >= 55.0f ? Palette::StatusOk : _smoothFps >= 35.0f ? Palette::StatusWarn :
 				                                                                        Palette::StatusErr };
 			DrawBadge(dl, ImVec2(IsDrawerRight() && _reveal > 0.0f ? left + margin : right - margin - BadgeSize(badge).x, margin), badge);
 		}
 		// The open panel says so itself.
 		if (cs::FeatureManager::Get().IsGlobalBypassActive() && (_reveal <= 0.0f || strip)) {
-			const Badge badge{ .text = i18n::Tr("Showing the original game      Shift+F3 to return", "正在显示原版画面      Shift+F3 恢复"), .mark = Palette::GoldAccent, .gold = true };
+			const Badge badge{ .text = i18n::Tr("Showing the original game      Shift+F3 to return", "正在显示原版画面      Shift+F3 恢复"), .mark = Palette::Amber };
 			DrawBadge(dl, ImVec2((left + right - BadgeSize(badge).x) * 0.5f, 24.0f * s), badge);
 		}
 		if (_compileState.phase != host::ShaderCompilePhase::kHidden) {
@@ -921,7 +956,7 @@ namespace cs::ui
 			const bool done = _compileState.phase == host::ShaderCompilePhase::kReady;
 			const auto finished = batch.FinishedTasks();
 			const Badge badge{ .text = done ? std::format("{}      {}", i18n::Tr("Shaders ready", "着色器已就绪"), batch.totalTasks) : std::format("{}      {} / {}", i18n::Tr("Compiling shaders", "正在编译着色器"), finished, batch.totalTasks),
-				.mark = done ? Palette::StatusOk : Palette::Accent,
+				.mark = done ? Palette::StatusOk : Palette::Amber,
 				.progress = batch.totalTasks > 0u ? static_cast<float>(finished) / static_cast<float>(batch.totalTasks) : 1.0f };
 			const ImVec2 size = BadgeSize(badge);
 			DrawBadge(dl, ImVec2((left + right - size.x) * 0.5f, static_cast<float>(_bbHeight) - size.y - (strip ? kStripHeight : 32.0f) * s), badge);
@@ -949,12 +984,14 @@ namespace cs::ui
 			const Badge badge{ .text = toast->text,
 				.mark = toast->tone == ToastTone::kSuccess ? Palette::StatusOk : toast->tone == ToastTone::kWarning ? Palette::StatusWarn :
 				                                                             toast->tone == ToastTone::kError       ? Palette::StatusErr :
-				                                                                                                      Palette::Accent,
+				                                                                                                      Palette::TextBody,
 				.alpha = in * out,
 				.wrap = 460.0f * s };
 			const ImVec2 size = BadgeSize(badge);
 			y -= size.y;
-			DrawBadge(ImGui::GetForegroundDrawList(), ImVec2(IsDrawerRight() && _reveal > 0.0f ? left + margin : right - margin - size.x, y), badge);
+			// Comes in from the edge it stands at.
+			const float slide = (1.0f - widgets::Smooth(in)) * 14.0f * s;
+			DrawBadge(ImGui::GetForegroundDrawList(), ImVec2(IsDrawerRight() && _reveal > 0.0f ? left + margin - slide : right - margin - size.x + slide, y), badge);
 			y -= 8.0f * s;
 		}
 	}
@@ -964,57 +1001,42 @@ namespace cs::ui
 		const ImVec2 pos = ImGui::GetIO().MousePos;
 		if (pos.x < -1000.0f || pos.y < -1000.0f)
 			return;
-
 		auto* dl = ImGui::GetForegroundDrawList();
 		const float s = a_m.scale;
-		const ImGuiMouseCursor cursor = ImGui::GetMouseCursor();
-
-		if (cursor == ImGuiMouseCursor_ResizeEW) {
-			const ImU32 dark = IM_COL32(6, 7, 9, 220);
-			const ImU32 ivory = theme::ToU32(theme::Palette::AccentHover);
-			const float w = 10.0f * s;
-			const float h = 5.0f * s;
-			dl->AddLine(ImVec2(pos.x, pos.y - 7.0f * s), ImVec2(pos.x, pos.y + 7.0f * s), dark, 3.6f * s);
-			dl->AddLine(ImVec2(pos.x, pos.y - 7.0f * s), ImVec2(pos.x, pos.y + 7.0f * s), ivory, 1.6f * s);
-			dl->AddLine(ImVec2(pos.x - w, pos.y), ImVec2(pos.x - 4.0f * s, pos.y - h), ivory, 1.6f * s);
-			dl->AddLine(ImVec2(pos.x - w, pos.y), ImVec2(pos.x - 4.0f * s, pos.y + h), ivory, 1.6f * s);
-			dl->AddLine(ImVec2(pos.x + w, pos.y), ImVec2(pos.x + 4.0f * s, pos.y - h), ivory, 1.6f * s);
-			dl->AddLine(ImVec2(pos.x + w, pos.y), ImVec2(pos.x + 4.0f * s, pos.y + h), ivory, 1.6f * s);
-			return;
+		const ImU32 ivory = theme::ToU32(theme::Palette::Bright);
+		constexpr ImU32 kDark = IM_COL32(8, 8, 10, 225);
+		// Ivory over a dark edge, which keeps it visible against a bright sky.
+		const auto strokes = [&](std::span<const ImVec4> a_lines) {
+			for (const bool edge : { true, false })
+				for (const auto& line : a_lines)
+					dl->AddLine(ImVec2(pos.x + line.x * s, pos.y + line.y * s), ImVec2(pos.x + line.z * s, pos.y + line.w * s), edge ? kDark : ivory, (edge ? 3.6f : 1.5f) * s);
+		};
+		switch (ImGui::GetMouseCursor()) {
+		case ImGuiMouseCursor_ResizeEW:
+			{
+				static constexpr std::array kLines{ ImVec4(0.0f, -7.0f, 0.0f, 7.0f), ImVec4(-10.0f, 0.0f, -5.0f, -5.0f), ImVec4(-10.0f, 0.0f, -5.0f, 5.0f), ImVec4(10.0f, 0.0f, 5.0f, -5.0f), ImVec4(10.0f, 0.0f, 5.0f, 5.0f) };
+				strokes(kLines);
+				break;
+			}
+		case ImGuiMouseCursor_TextInput:
+			{
+				static constexpr std::array kLines{ ImVec4(0.0f, -8.5f, 0.0f, 8.5f), ImVec4(-3.5f, -8.5f, 3.5f, -8.5f), ImVec4(-3.5f, 8.5f, 3.5f, 8.5f) };
+				strokes(kLines);
+				break;
+			}
+		default:
+			{
+				const auto arrow = [&](float a_dx, float a_dy) {
+					const ImVec2 tip(pos.x + a_dx * s, pos.y + a_dy * s);
+					return std::array{ tip, ImVec2(tip.x + 12.0f * s, tip.y + 12.2f * s), ImVec2(tip.x + 4.8f * s, tip.y + 12.9f * s), ImVec2(tip.x, tip.y + 17.4f * s) };
+				};
+				const auto shadow = arrow(1.2f, 1.8f);
+				dl->AddConcavePolyFilled(shadow.data(), static_cast<int>(shadow.size()), IM_COL32(0, 0, 0, 110));
+				const auto shape = arrow(0.0f, 0.0f);
+				dl->AddConcavePolyFilled(shape.data(), static_cast<int>(shape.size()), ivory);
+				dl->AddPolyline(shape.data(), static_cast<int>(shape.size()), kDark, ImDrawFlags_Closed, 1.3f * s);
+				break;
+			}
 		}
-
-		if (cursor == ImGuiMouseCursor_TextInput) {
-			const ImU32 dark = IM_COL32(6, 7, 9, 210);
-			const ImU32 ivory = theme::ToU32(theme::Palette::AccentHover);
-			const float h = 8.5f * s;
-			dl->AddLine(ImVec2(pos.x, pos.y - h), ImVec2(pos.x, pos.y + h), dark, 3.4f * s);
-			dl->AddLine(ImVec2(pos.x, pos.y - h), ImVec2(pos.x, pos.y + h), ivory, 1.5f * s);
-			dl->AddLine(ImVec2(pos.x - 3.5f * s, pos.y - h), ImVec2(pos.x + 3.5f * s, pos.y - h), ivory, 1.5f * s);
-			dl->AddLine(ImVec2(pos.x - 3.5f * s, pos.y + h), ImVec2(pos.x + 3.5f * s, pos.y + h), ivory, 1.5f * s);
-			return;
-		}
-
-		// An ivory arrow with a dark outline.
-		const bool isHand = (cursor == ImGuiMouseCursor_Hand);
-		const ImVec2 tip = pos;
-		const ImVec2 pLeft(tip.x, tip.y + 17.5f * s);
-		const ImVec2 pNotch(tip.x + 4.6f * s, tip.y + 13.0f * s);
-		const ImVec2 pRight(tip.x + 12.2f * s, tip.y + 12.6f * s);
-
-		const ImVec2 triA[3]{ tip, pLeft, pNotch };
-		const ImVec2 triB[3]{ tip, pNotch, pRight };
-		const ImVec2 outline[4]{ tip, pLeft, pNotch, pRight };
-
-		// The shadow keeps it visible over a bright sky.
-		const ImVec2 sh(1.2f * s, 1.8f * s);
-		const ImVec2 shA[3]{ ImVec2(tip.x + sh.x, tip.y + sh.y), ImVec2(pLeft.x + sh.x, pLeft.y + sh.y), ImVec2(pNotch.x + sh.x, pNotch.y + sh.y) };
-		const ImVec2 shB[3]{ ImVec2(tip.x + sh.x, tip.y + sh.y), ImVec2(pNotch.x + sh.x, pNotch.y + sh.y), ImVec2(pRight.x + sh.x, pRight.y + sh.y) };
-		dl->AddTriangleFilled(shA[0], shA[1], shA[2], IM_COL32(0, 0, 0, 125));
-		dl->AddTriangleFilled(shB[0], shB[1], shB[2], IM_COL32(0, 0, 0, 125));
-
-		const ImU32 fillCol = isHand ? theme::ToU32(theme::Palette::AccentHover) : theme::ToU32(theme::Palette::Accent);
-		dl->AddTriangleFilled(triA[0], triA[1], triA[2], fillCol);
-		dl->AddTriangleFilled(triB[0], triB[1], triB[2], fillCol);
-		dl->AddPolyline(outline, 4, IM_COL32(8, 10, 14, 240), ImDrawFlags_Closed, 1.35f * s);
 	}
 }

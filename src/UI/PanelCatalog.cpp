@@ -102,7 +102,7 @@ namespace cs::ui::catalog
 			Page{ "overview", PageKind::kOverview, Group::kNone, { "Overview", "概览" },
 				{ "Quality, presets, the color style and every module's switch in one place.", "画质档位、预设、调色风格和所有模块的开关，常用操作都在这里。" }, {}, "画质 档位 预设 开关 quality preset tier switch" },
 			Page{ "weather", PageKind::kWeather, Group::kNone, { "Time & Weather", "时间与天气" },
-				{ "Change the hour and the weather in the running game to see how the picture holds up.", "直接调整游戏内的时刻与天气，查看不同光照下的画面。" }, {}, "时刻 流速 暂停 锁定 日出 日落 timescale pause lock" },
+				{ "Sets the hour and the weather of the running game, to see any light.", "直接调整游戏内的时刻与天气，查看不同光照下的画面。" }, {}, "时刻 流速 暂停 锁定 日出 日落 timescale pause lock" },
 			Page{ "changed", PageKind::kChanged, Group::kNone, { "Changed", "已改动" },
 				{ "Every setting that differs from its default. Click a gold mark to put it back.", "所有与默认值不同的设置，点金色标记即可恢复。" }, {}, "默认 恢复 重置 default reset modified" },
 

@@ -48,19 +48,15 @@ namespace cs::ui
 		const float s = widgets::GetFrameContext().metrics.scale;
 		const bool bypassed = FeatureManager::Get().IsGlobalBypassActive();
 		bool on = !bypassed;
-		if (widgets::ModuleHeader("##title", _page->name.In(zh), {}, {}, &on, false, true).toggled)
+		const widgets::ModuleHeaderText title{
+			.name = _page->name.In(zh),
+			.caption = zh ? _page->name.en : "",
+			.state = i18n::Tr("All effects", "全部效果"),
+			.stateTip = i18n::Tr("Turns every Community Shaders effect off to compare with the original game. Settings are kept.", "一次关闭所有 Community Shaders 效果，与原版画面对比，设置不会丢失。"),
+			.stateKey = "Shift+F3",
+		};
+		if (widgets::ModuleHeader("##title", title, &on, false, true).toggled)
 			NativeOverlay::Get().ToggleGlobalBypass();
-		{
-			const auto& ctx = widgets::GetFrameContext();
-			const ImVec2 lo = ImGui::GetItemRectMin();
-			const ImVec2 hi = ImGui::GetItemRectMax();
-			const char* label = i18n::Tr("All effects", "全部效果");
-			const float size = ctx.metrics.FontSmall();
-			const float left = hi.x - 46.0f * s - widgets::Measure(ctx.regularFont, size, label).x;
-			widgets::Text(ImGui::GetWindowDrawList(), ctx.regularFont, size, ImVec2(left, (lo.y + hi.y - size) * 0.5f), Palette::TextSecondary, label);
-			if (ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(ImVec2(left, lo.y), hi))
-				widgets::ReportHover(label, i18n::Tr("Turns every Community Shaders effect off to compare with the original game. Settings are kept.", "一次关闭所有 Community Shaders 效果，与原版画面对比，设置不会丢失。"), "Shift+F3");
-		}
 		if (bypassed)
 			widgets::Note(i18n::Tr("Showing the original game. Your settings are kept.", "正在显示原版画面，设置已保留。"), true);
 
@@ -69,14 +65,14 @@ namespace cs::ui
 		auto* post = features::PostProcessing::GetSingleton();
 		if (auto* module = Find("PostProcessing"); post && module && post->IsEnabled()) {
 			widgets::SectionHeader(i18n::Tr("Color", "调色"));
-			ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
+			ImGui::Dummy(ImVec2(0.0f, 7.0f * s));
 			const auto& style = post->CurrentSettings().colorStyle;
 			const auto name = StyleGallery::ShortName(style, zh, post->ActiveStyleDisplayName(zh));
 			auto tile = StyleGallery::Tile(style, _status.styleAtlas);
 			tile.id = "##style";
 			tile.title = name;
 			tile.tag = i18n::Tr("All styles  ›", "全部风格  ›");
-			tile.size = ImVec2(ImGui::GetContentRegionAvail().x, std::floor(132.0f * s));
+			tile.size = ImVec2(ImGui::GetContentRegionAvail().x, std::floor(134.0f * s));
 			switch (widgets::StyleBanner(tile)) {
 			case 2:
 				Go("PostProcessing");
@@ -90,7 +86,7 @@ namespace cs::ui
 			default:
 				break;
 			}
-			ImGui::Dummy(ImVec2(0.0f, 8.0f * s));
+			ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
 			ImGui::PushID("quick");
 			Run(*module, { .pass = native::Pass::kPicked, .feature = "PostProcessing", .picked = kQuickRows });
 			ImGui::PopID();
@@ -109,18 +105,16 @@ namespace cs::ui
 			presets.Refresh();
 
 		widgets::SectionHeader(i18n::Tr("Quality", "画质档位"));
-		ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
 		int tier = -1;
 		for (int i = 0; i < static_cast<int>(kTiers.size()); ++i)
 			if (presets.activeName == kTiers[static_cast<std::size_t>(i)])
 				tier = i;
 		const std::array<const char*, 3> labels{ i18n::Tr("Performance", "性能"), i18n::Tr("High", "高"), i18n::Tr("Ultra", "极致") };
-		if (widgets::SegmentedBar("##tier", labels, tier, 34.0f * s))
+		if (widgets::SegmentedBar("##tier", labels, tier, 44.0f * s))
 			if (const auto* preset = presets.FindByName(kTiers[static_cast<std::size_t>(tier)]))
 				ApplyPreset(*preset);
 		if (ImGui::IsMouseHoveringRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()) && ImGui::IsWindowHovered())
 			widgets::ReportHover(i18n::Tr("Quality", "画质档位"), i18n::Tr("Sets every module to one level at once. It replaces your own adjustments.", "一次把所有模块调到同一档位，会覆盖你手动调整过的数值。"));
-		ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
 
 		// The user's presets.
 		for (const auto& preset : std::vector(presets.List())) {
@@ -132,19 +126,22 @@ namespace cs::ui
 			const float width = ImGui::GetContentRegionAvail().x;
 			const float height = m.RowHeight();
 			auto* dl = ImGui::GetWindowDrawList();
-			if (active)
-				dl->AddRectFilled(ImVec2(origin.x - 10.0f * s, origin.y + 10.0f * s), ImVec2(origin.x - 8.0f * s, origin.y + height - 10.0f * s), theme::ToU32(Palette::Accent));
+			const ImVec2 lo(origin.x - m.Gutter(), origin.y);
+			const ImVec2 hi(origin.x + width + m.Gutter() * 0.6f, origin.y + height);
+			const float hover = widgets::Animate(ImGui::GetID("##hover"), ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(lo, hi) ? 1.0f : 0.0f, 20.0f);
+			widgets::RowLight(dl, lo, hi, hover, widgets::Animate(ImGui::GetID("##active"), active ? 1.0f : 0.0f, 16.0f));
+			widgets::Fill(dl, origin.x, hi.y - widgets::Hair(), origin.x + width, hi.y, theme::ToU32(Palette::Line));
 			const char* load = i18n::Tr("Load", "载入");
 			const char* remove = i18n::Tr("Delete", "删除");
 			const char* confirm = i18n::Tr("Delete?", "确认删除？");
-			const float loadWidth = widgets::Measure(ctx.regularFont, m.FontSmall(), load).x + 4.0f * s;
-			const float removeWidth = (std::max)(widgets::Measure(ctx.regularFont, m.FontSmall(), remove).x, widgets::Measure(ctx.regularFont, m.FontSmall(), confirm).x) + 4.0f * s;
-			widgets::Text(dl, ctx.regularFont, m.FontBody(), ImVec2(origin.x, origin.y + (height - m.FontBody()) * 0.5f), active ? Palette::TextPrimary : Palette::TextBody, preset.name, width - loadWidth - removeWidth - 40.0f * s);
+			const float loadWidth = widgets::Measure(ctx.sans, m.FontSmall(), load).x + 4.0f * s;
+			const float removeWidth = (std::max)(widgets::Measure(ctx.sans, m.FontSmall(), remove).x, widgets::Measure(ctx.sans, m.FontSmall(), confirm).x) + 4.0f * s;
+			widgets::Text(dl, ctx.sans, m.FontBody(), ImVec2(origin.x, origin.y + (height - m.FontBody()) * 0.5f), active ? Palette::Bright : theme::LerpColor(Palette::TextBody, Palette::Bright, hover), preset.name, width - loadWidth - removeWidth - 40.0f * s);
 			const float linkY = origin.y + (height - m.FontSmall() - 11.0f * s) * 0.5f;
 			ImGui::SetCursorScreenPos(ImVec2(origin.x + width - removeWidth - loadWidth - 18.0f * s, linkY));
 			if (widgets::Link("##load", load))
 				ApplyPreset(preset);
-			ImGui::SetCursorScreenPos(ImVec2(origin.x + width - removeWidth, linkY));
+			ImGui::SetCursorScreenPos(ImVec2(origin.x + width - removeWidth + 4.0f * s, linkY));
 			if (widgets::ConfirmLink("##delete", remove, confirm)) {
 				std::string error;
 				if (presets.Delete(preset, error))
@@ -169,6 +166,7 @@ namespace cs::ui
 				.changed)
 			Menu::Get().SetKeepStyleOnPreset(keep);
 
+		ImGui::Dummy(ImVec2(0.0f, 7.0f * s));
 		if (!_namingPreset) {
 			if (widgets::Link("##save", i18n::Tr("+  Save the current settings as a preset", "+  将当前设置存为预设"))) {
 				_namingPreset = _focusPresetName = true;
@@ -204,11 +202,12 @@ namespace cs::ui
 		const auto& m = ctx.metrics;
 		const float s = m.scale;
 		widgets::SectionHeader(i18n::Tr("Modules", "模块开关"));
-		ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
 		const ImVec2 origin = ImGui::GetCursorScreenPos();
 		const float gap = 32.0f * s;
-		const float width = (ImGui::GetContentRegionAvail().x - gap) * 0.5f;
-		const float height = 32.0f * s;
+		const float width = std::floor((ImGui::GetContentRegionAvail().x - gap) * 0.5f);
+		const float height = m.GridRow();
+		// The lamp at the right end is a switch of its own; the name opens the module's page.
+		const float lamp = 34.0f * s;
 		auto* dl = ImGui::GetWindowDrawList();
 		std::vector<std::pair<const catalog::Module*, Feature*>> shown;
 		for (const auto& module : catalog::Modules())
@@ -221,23 +220,28 @@ namespace cs::ui
 			const char* name = module->name.In(ctx.isChinese);
 			ImGui::PushID(module->feature.data(), module->feature.data() + module->feature.size());
 			ImGui::SetCursorScreenPos(at);
-			if (ImGui::InvisibleButton("##name", ImVec2(width - 50.0f * s, height)))
+			if (ImGui::InvisibleButton("##name", ImVec2(width - lamp, height)))
 				Go(module->feature);
 			const bool overName = ImGui::IsItemHovered();
-			ImGui::SetCursorScreenPos(ImVec2(at.x + width - 44.0f * s, at.y));
+			ImGui::SetCursorScreenPos(ImVec2(at.x + width - lamp, at.y));
 			const bool on = feature->IsSwitchedOn();
-			if (ImGui::InvisibleButton("##switch", ImVec2(44.0f * s, height)))
+			if (ImGui::InvisibleButton("##switch", ImVec2(lamp + 8.0f * s, height)))
 				SetEnabled(*feature, !on);
-			const bool overSwitch = ImGui::IsItemHovered();
-			if (overName || overSwitch) {
+			const bool overLamp = ImGui::IsItemHovered();
+			if (overName || overLamp) {
 				ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-				widgets::ReportHover(name, module->description.In(ctx.isChinese), overName ? i18n::Tr("Click to open its settings", "点击打开设置") : "");
+				widgets::ReportHover(name, module->description.In(ctx.isChinese), overName ? i18n::Tr("Click to open its settings", "点击打开设置") : on ? i18n::Tr("Click to turn off", "点击关闭") :
+																																						   i18n::Tr("Click to turn on", "点击开启"));
 			}
 			const auto id = ImGui::GetID("##cell");
-			const float hover = widgets::Animate(id, overName ? 1.0f : 0.0f, 20.0f);
-			widgets::Text(dl, ctx.regularFont, m.FontValue(), ImVec2(at.x, at.y + (height - m.FontValue()) * 0.5f),
-				theme::LerpColor(on ? Palette::TextBody : Palette::TextMuted, Palette::TextPrimary, hover), name, width - 52.0f * s);
-			widgets::DrawSwitch(dl, ImVec2(at.x + width, at.y + height * 0.5f), widgets::Animate(id + 1, on ? 1.0f : 0.0f, 20.0f), widgets::Animate(id + 2, overSwitch ? 1.0f : 0.0f, 20.0f), 0.88f);
+			const float hover = widgets::Animate(id, overName || overLamp ? 1.0f : 0.0f, 20.0f);
+			const float lit = widgets::Animate(id + 1, on ? 1.0f : 0.0f, 14.0f);
+			const ImVec2 hi(at.x + width, at.y + height);
+			widgets::RowLight(dl, ImVec2(at.x - 10.0f * s, at.y), hi, hover);
+			widgets::Fill(dl, at.x, hi.y - widgets::Hair(), hi.x, hi.y, theme::ToU32(Palette::Line));
+			widgets::Text(dl, ctx.sans, m.FontValue(), ImVec2(at.x + 3.0f * s * hover, at.y + (height - m.FontValue()) * 0.5f),
+				theme::LerpColor(theme::LerpColor(Palette::TextMuted, Palette::TextBody, lit), Palette::Bright, hover), name, width - lamp);
+			widgets::Lamp(dl, ImVec2(hi.x - 6.0f * s, at.y + height * 0.5f), lit, widgets::Animate(id + 2, overLamp ? 1.0f : 0.0f, 20.0f));
 			ImGui::PopID();
 		}
 		ImGui::SetCursorScreenPos(origin);
@@ -337,15 +341,18 @@ namespace cs::ui
 		const float longest = results.empty() ? 1.0f : results.front().gpuTimeMs;
 		for (const auto& result : results) {
 			const ImVec2 at = ImGui::GetCursorScreenPos();
-			const float height = 25.0f * s;
+			const float height = 30.0f * s;
 			const float cy = at.y + height * 0.5f;
-			const float bar = 96.0f * s;
-			const float barX = at.x + width - bar - 62.0f * s;
-			const auto time = std::format("{:.2f} ms", result.gpuTimeMs);
-			widgets::Text(dl, ctx.regularFont, m.FontSmall(), ImVec2(at.x, cy - m.FontSmall() * 0.5f), Palette::TextBody, result.name, barX - at.x - 12.0f * s);
-			dl->AddRectFilled(ImVec2(barX, cy - 1.0f * s), ImVec2(barX + bar, cy + 1.0f * s), theme::ToU32(Palette::TrackBg, 0.6f));
-			dl->AddRectFilled(ImVec2(barX, cy - 1.0f * s), ImVec2(barX + bar * result.gpuTimeMs / longest, cy + 1.0f * s), theme::ToU32(Palette::Accent, 0.9f));
-			widgets::Text(dl, ctx.regularFont, m.FontSmall(), ImVec2(at.x + width - widgets::Measure(ctx.regularFont, m.FontSmall(), time).x, cy - m.FontSmall() * 0.5f), Palette::TextPrimary, time);
+			const float bar = 110.0f * s;
+			const float barX = at.x + width - bar - 72.0f * s;
+			const auto time = std::format("{:.2f}", result.gpuTimeMs);
+			const std::array<widgets::Figure, 1> cost{ { { time, "ms" } } };
+			const float size = m.FontSmall();
+			widgets::Text(dl, ctx.sans, size, ImVec2(at.x, cy - size * 0.5f), Palette::TextBody, result.name, barX - at.x - 12.0f * s);
+			widgets::Fill(dl, barX, cy, barX + bar, cy + widgets::Hair(), theme::ToU32(Palette::Track));
+			widgets::Fill(dl, barX, cy - widgets::Hair(), barX + bar * result.gpuTimeMs / longest, cy + widgets::Hair(), theme::ToU32(Palette::Amber, 0.9f));
+			(void)widgets::Figures(dl, ImVec2(at.x + width - widgets::Figures(nullptr, {}, m.FontValue(), cost), cy - m.FontValue() * 0.5f), m.FontValue(), cost);
+			widgets::Fill(dl, at.x, at.y + height - widgets::Hair(), at.x + width, at.y + height, theme::ToU32(Palette::Line));
 			ImGui::Dummy(ImVec2(width, height));
 		}
 		for (const auto& block : _page->blocks)

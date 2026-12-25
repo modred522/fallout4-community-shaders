@@ -179,17 +179,17 @@ namespace cs::ui
 		const auto styles = post->GetColorStyles();
 		const auto& active = post->CurrentSettings().colorStyle;
 
-		ImGui::Dummy(ImVec2(0.0f, 8.0f * s));
+		ImGui::Dummy(ImVec2(0.0f, 6.0f * s));
 		const std::array<const char*, 4> filters{ i18n::Tr("All", "全部"), i18n::Tr("Grades", "调色"), i18n::Tr("Film", "胶片"), i18n::Tr("My styles", "我的") };
-		(void)widgets::SegmentedBar("##filter", filters, _filter, 28.0f * s);
-		ImGui::Dummy(ImVec2(0.0f, 10.0f * s));
+		(void)widgets::SegmentedBar("##filter", filters, _filter);
+		ImGui::Dummy(ImVec2(0.0f, 14.0f * s));
 
 		constexpr int kAcross = 4;
 		const float gap = 10.0f * s;
 		const float width = std::floor((ImGui::GetContentRegionAvail().x - gap * (kAcross - 1)) / kAcross);
 		const float height = std::floor(width * 9.0f / 16.0f);
 		const ImVec2 origin = ImGui::GetCursorScreenPos();
-		const float step = height + 32.0f * s;
+		const float step = height + 38.0f * s;
 		int shown = 0;
 		for (const auto& style : styles) {
 			if (!Shows(style.isBuiltin, style.isLutBacked))
@@ -248,7 +248,7 @@ namespace cs::ui
 		const auto& m = ctx.metrics;
 		const float s = m.scale;
 		const bool zh = ctx.isChinese;
-		widgets::DrawBottomBackdrop(ImGui::GetBackgroundDrawList(), 284.0f * s, 150.0f * s);
+		widgets::DrawBottomBackdrop(ImGui::GetBackgroundDrawList(), 330.0f * s);
 
 		const float margin = 40.0f * s;
 		const float width = ctx.displaySize.x - margin * 2.0f;
@@ -275,7 +275,7 @@ namespace cs::ui
 			// Right side: strength, split compare, save, back.
 			float x = origin.x + width;
 			const auto place = [&](std::string_view a_label) {
-				x -= widgets::Measure(ctx.regularFont, m.FontValue(), a_label).x + 4.0f * s;
+				x -= widgets::Measure(ctx.sans, m.FontValue(), a_label).x + 4.0f * s;
 				ImGui::SetCursorScreenPos(ImVec2(x, top));
 				x -= 26.0f * s;
 			};
@@ -303,8 +303,11 @@ namespace cs::ui
 				CommitStrength(*post, strength * 0.01f, row.completed);
 
 			ImGui::SetNextWindowPos(ImVec2(saveAt.x - 190.0f * s, saveAt.y - 66.0f * s));
-			ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f * s, 12.0f * s));
+			ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f * s, 14.0f * s));
 			if (ImGui::BeginPopup("##name_popup", ImGuiWindowFlags_NoMove)) {
+				const ImVec2 lo = ImGui::GetWindowPos();
+				const ImVec2 size = ImGui::GetWindowSize();
+				widgets::Plate(ImGui::GetWindowDrawList(), lo, ImVec2(lo.x + size.x, lo.y + size.y), 0.90f);
 				_naming = true;
 				DrawNaming(320.0f * s);
 				if (!_naming)
@@ -337,7 +340,7 @@ namespace cs::ui
 			}
 			ImGui::SetCursorScreenPos(ImVec2(0.0f, origin.y + stripTop));
 			ImGui::SetNextWindowContentSize(ImVec2(total + margin * 2.0f, 0.0f));
-			if (ImGui::BeginChild("##stills", ImVec2(ctx.displaySize.x, stripHeight), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollWithMouse)) {
+			if (ImGui::BeginChild("##stills", ImVec2(ctx.displaySize.x, stripHeight), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollWithMouse)) {
 				if (const float wheel = ImGui::GetIO().MouseWheel; ImGui::IsWindowHovered() && wheel != 0.0f)
 					ImGui::SetScrollX(ImGui::GetScrollX() - wheel * smallWidth * 0.8f);
 				if (_showActive || _shownActive != active) {
@@ -369,6 +372,7 @@ namespace cs::ui
 					ImGui::SetCursorPos(ImVec2(margin, stripHeight * 0.45f));
 					widgets::Note(i18n::Tr("Styles you save appear here.", "你保存的风格会显示在这里。"));
 				}
+				widgets::ScrollHandleAcross(margin);
 			}
 			ImGui::EndChild();
 		}

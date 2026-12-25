@@ -11,7 +11,6 @@
 #include <cstring>
 #include <unordered_map>
 #include <unordered_set>
-#include <vector>
 
 namespace cs::ui::widgets
 {
@@ -21,7 +20,6 @@ namespace cs::ui::widgets
 		using theme::Palette;
 		using theme::ToU32;
 
-		Context g_ctx{};
 		std::unordered_map<ImGuiID, float> g_anim;
 		std::unordered_map<ImGuiID, bool> g_open;
 		// Sliders edited since their last finished edit.
@@ -61,64 +59,15 @@ namespace cs::ui::widgets
 		};
 		Armed g_armed;
 
+		// How far open the section above is; a heading starts over.
+		float g_openAbove{};
+
 		HoverInfo g_hover;
 		double g_hoverTime = -100.0;
 
-		[[nodiscard]] float Snap(float a_value) noexcept { return std::floor(a_value + 0.5f); }
+		constexpr float kDisabled = 0.42f;
 
-		// Whether a line of text may end between two characters: after a space, and beside any Chinese character unless the
-		// next line would start with a closing mark or this one end with an opening one.
-		[[nodiscard]] bool MayBreak(char32_t a_left, char32_t a_right) noexcept
-		{
-			constexpr std::u32string_view kClosing = U"，。、；：！？）」』》〉】”’…—～·％°,.;:!?)]}%";
-			constexpr std::u32string_view kOpening = U"（「『《〈【“‘([{";
-			constexpr auto wide = [](char32_t a_c) { return (a_c >= 0x2E80 && a_c <= 0x9FFF) || (a_c >= 0xF900 && a_c <= 0xFAFF) || (a_c >= 0xFF00 && a_c <= 0xFFEF); };
-			if (a_left == 0 || a_right == U' ' || kClosing.contains(a_right) || kOpening.contains(a_left))
-				return false;
-			return a_left == U' ' || wide(a_left) || wide(a_right);
-		}
-		[[nodiscard]] float Hair() noexcept { return (std::max)(1.0f, std::floor(g_ctx.metrics.scale + 0.25f)); }
 		[[nodiscard]] bool IsDisabled() noexcept { return (ImGui::GetCurrentContext()->CurrentItemFlags & ImGuiItemFlags_Disabled) != 0; }
-
-		void Fill(ImDrawList* a_dl, float a_x0, float a_y0, float a_x1, float a_y1, ImU32 a_col) noexcept
-		{
-			a_dl->AddRectFilled(ImVec2(Snap(a_x0), Snap(a_y0)), ImVec2(Snap(a_x1), Snap(a_y1)), a_col);
-		}
-
-		// A crisp frame at whole pixels.
-		void Frame(ImDrawList* a_dl, const ImVec2& a_min, const ImVec2& a_max, ImU32 a_col) noexcept
-		{
-			const float t = Hair();
-			const float x0 = Snap(a_min.x), y0 = Snap(a_min.y), x1 = Snap(a_max.x), y1 = Snap(a_max.y);
-			a_dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y0 + t), a_col);
-			a_dl->AddRectFilled(ImVec2(x0, y1 - t), ImVec2(x1, y1), a_col);
-			a_dl->AddRectFilled(ImVec2(x0, y0 + t), ImVec2(x0 + t, y1 - t), a_col);
-			a_dl->AddRectFilled(ImVec2(x1 - t, y0 + t), ImVec2(x1, y1 - t), a_col);
-		}
-
-		void Diamond(ImDrawList* a_dl, const ImVec2& a_centre, float a_half, ImU32 a_col) noexcept
-		{
-			const ImVec2 points[4]{
-				ImVec2(a_centre.x, a_centre.y - a_half),
-				ImVec2(a_centre.x + a_half, a_centre.y),
-				ImVec2(a_centre.x, a_centre.y + a_half),
-				ImVec2(a_centre.x - a_half, a_centre.y),
-			};
-			a_dl->AddConvexPolyFilled(points, 4, a_col);
-		}
-
-		// Points right at 0 turns and down at a quarter turn.
-		void Chevron(ImDrawList* a_dl, const ImVec2& a_centre, float a_size, float a_turn, ImU32 a_col) noexcept
-		{
-			const float angle = a_turn * 6.2831853f;
-			const float c = std::cos(angle);
-			const float s = std::sin(angle);
-			const auto at = [&](float a_x, float a_y) {
-				return ImVec2(a_centre.x + a_x * c - a_y * s, a_centre.y + a_x * s + a_y * c);
-			};
-			const ImVec2 points[3]{ at(-a_size * 0.5f, -a_size), at(a_size * 0.5f, 0.0f), at(-a_size * 0.5f, a_size) };
-			a_dl->AddPolyline(points, 3, a_col, ImDrawFlags_None, 1.4f * g_ctx.metrics.scale);
-		}
 
 		// Registers an item's footprint after custom drawing moved the cursor.
 		void Advance(const ImVec2& a_origin, float a_width, float a_height, float a_gap = 0.0f) noexcept
@@ -130,6 +79,13 @@ namespace cs::ui::widgets
 		}
 
 		void Hand() noexcept { ImGui::SetMouseCursor(ImGuiMouseCursor_Hand); }
+
+		[[nodiscard]] ImVec4 Dimmed(const ImVec4& a_col, float a_alpha) noexcept { return ImVec4(a_col.x, a_col.y, a_col.z, a_col.w * a_alpha); }
+
+		[[nodiscard]] std::string_view Says(bool a_on) noexcept
+		{
+			return GetFrameContext().isChinese ? (a_on ? "开启" : "关闭") : (a_on ? "On" : "Off");
+		}
 
 		// ---- numbers ----
 
@@ -193,29 +149,56 @@ namespace cs::ui::widgets
 			return (std::max)(unit, a_spec.integer ? (std::max)(1.0f, std::round(nice)) : nice);
 		}
 
-		// The text field that replaces a number while it is typed; true when a number was entered.
-		bool TypeNumber(const ImVec2& a_min, const ImVec2& a_max, float& a_value) noexcept
+		// ---- text fields ----
+
+		struct Field
 		{
-			const auto& m = g_ctx.metrics;
-			auto* dl = ImGui::GetWindowDrawList();
-			dl->AddRectFilled(a_min, a_max, ToU32(Palette::PanelInk, 0.9f));
-			Frame(dl, a_min, a_max, ToU32(Palette::GoldAccent, 0.85f));
-			ImGui::SetCursorScreenPos(ImVec2(a_min.x, a_min.y));
-			ImGui::PushFont(g_ctx.regularFont, m.FontValue());
-			ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f * m.scale, (a_max.y - a_min.y - m.FontValue()) * 0.5f));
-			ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+			bool active{};
+			bool over{};
+		};
+
+		// An ImGui text field without a box, its text centred in the height; a_input submits the widget itself.
+		template <class Input>
+		Field TextField(const ImVec2& a_min, const ImVec2& a_max, float a_size, float a_pad, bool a_focus, Input&& a_input) noexcept
+		{
+			ImGui::SetCursorScreenPos(a_min);
+			ImGui::PushFont(GetFrameContext().sans, a_size);
+			ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(a_pad, (a_max.y - a_min.y - a_size) * 0.5f));
 			ImGui::SetNextItemWidth(a_max.x - a_min.x);
-			if (g_typing.focus) {
+			if (a_focus)
 				ImGui::SetKeyboardFocusHere();
-				g_typing.focus = false;
-			}
-			const bool entered = ImGui::InputText("##type", g_typing.text, sizeof(g_typing.text),
-				ImGuiInputTextFlags_AutoSelectAll | ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CharsScientific);
-			const bool left = ImGui::IsItemDeactivated();
-			const bool edited = ImGui::IsItemDeactivatedAfterEdit();
-			ImGui::PopStyleColor();
+			a_input();
+			const Field field{ ImGui::IsItemActive(), ImGui::IsItemHovered() };
+			if (field.over)
+				ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput);
 			ImGui::PopStyleVar();
 			ImGui::PopFont();
+			return field;
+		}
+
+		// The line under a field; the accent runs along it while the field has the keyboard.
+		void Underline(ImDrawList* a_dl, ImGuiID a_id, float a_x0, float a_x1, float a_y, const Field& a_field) noexcept
+		{
+			const float hair = Hair();
+			const float hover = Animate(a_id + 1, a_field.over ? 1.0f : 0.0f, 18.0f);
+			const float active = Animate(a_id + 2, a_field.active ? 1.0f : 0.0f, 16.0f);
+			Fill(a_dl, a_x0, a_y - hair, a_x1, a_y, ToU32(Palette::LineStrong, 1.0f + 0.9f * hover));
+			if (active > 0.01f)
+				Stroke(a_dl, ImVec2(a_x0, a_y - hair), ImVec2(a_x0 + (a_x1 - a_x0) * Smooth(active), a_y), Palette::Amber, active);
+		}
+
+		// The field that replaces a number while it is typed; true when a number was entered.
+		bool TypeNumber(const ImVec2& a_min, const ImVec2& a_max, float& a_value) noexcept
+		{
+			const auto& m = GetFrameContext().metrics;
+			bool entered = false, left = false, edited = false;
+			const auto field = TextField(a_min, a_max, m.FontValue(), 4.0f * m.scale, std::exchange(g_typing.focus, false), [&] {
+				entered = ImGui::InputText("##type", g_typing.text, sizeof(g_typing.text),
+					ImGuiInputTextFlags_AutoSelectAll | ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CharsScientific);
+				left = ImGui::IsItemDeactivated();
+				edited = ImGui::IsItemDeactivatedAfterEdit();
+			});
+			Stroke(ImGui::GetWindowDrawList(), ImVec2(a_min.x, a_max.y - Hair()), a_max, Palette::Amber, field.active ? 1.0f : 0.6f);
 			if (!entered && !left)
 				return false;
 			g_typing.id = 0;
@@ -254,10 +237,11 @@ namespace cs::ui::widgets
 			ImDrawList* dl{};
 		};
 
-		// Lays the row out and draws its plate, mark and label; false when it is scrolled out of view.
+		// Lays the row out and draws its light, line, mark and label; false when it is scrolled out of view.
 		bool BeginRow(const RowText& a_text, float a_labelColumn, Row& a_row, RowOutcome& a_out, bool a_rightClickResets = true) noexcept
 		{
-			const auto& m = g_ctx.metrics;
+			const auto& ctx = GetFrameContext();
+			const auto& m = ctx.metrics;
 			const float s = m.scale;
 			const float height = m.RowHeight();
 			a_row.dl = ImGui::GetWindowDrawList();
@@ -277,16 +261,18 @@ namespace cs::ui::widgets
 			}
 
 			const bool disabled = IsDisabled();
-			a_row.dim = disabled ? 0.42f : 1.0f;
+			a_row.dim = disabled ? kDisabled : 1.0f;
 			const bool held = g_drag.id == a_row.id;
 			a_row.hovered = held || (ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(plate0, plate1));
 			a_row.hover = Animate(a_row.id + 1, a_row.hovered ? 1.0f : 0.0f, 20.0f);
 
 			const float lone = g_fadeRow == a_row.id ? g_fade : 0.0f;
 			if (lone > 0.01f)
-				DrawGlassPanel(a_row.dl, plate0, plate1, 0.72f, false, lone);
-			else if (a_row.hover > 0.01f)
-				a_row.dl->AddRectFilled(plate0, plate1, ToU32(Palette::RowHover, a_row.hover));
+				Plate(a_row.dl, plate0, plate1, 0.80f, lone);
+			if (lone < 0.99f) {
+				RowLight(a_row.dl, plate0, plate1, a_row.hover * (1.0f - lone));
+				Fill(a_row.dl, a_row.p0.x, a_row.p1.y - Hair(), a_row.p1.x, a_row.p1.y, ToU32(Palette::Line, 1.0f - lone));
+			}
 
 			if (a_text.modified && a_text.resettable && !disabled) {
 				ImGui::PushID(a_text.id);
@@ -298,14 +284,15 @@ namespace cs::ui::widgets
 				if (over)
 					Hand();
 				const float grow = Animate(a_row.id + 2, over ? 1.0f : 0.0f, 20.0f);
-				Diamond(a_row.dl, ImVec2(a_row.p0.x - 10.0f * s, a_row.cy), (3.1f + 1.5f * grow) * s, ToU32(LerpColor(Palette::GoldAccent, Palette::AccentHover, grow * 0.6f)));
+				const ImVec2 mark(a_row.p0.x - 11.0f * s, a_row.cy);
+				Glow(a_row.dl, mark, (7.0f + 4.0f * grow) * s, Palette::Amber, 0.35f + 0.30f * grow);
+				a_row.dl->AddCircleFilled(mark, (2.0f + 1.4f * grow) * s, ToU32(LerpColor(Palette::Amber, Palette::Bright, grow * 0.5f)));
 				if (a_rightClickResets && a_row.hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right))
 					a_out.reset = true;
 			}
 
-			const ImVec4 ink = LerpColor(Palette::TextBody, Palette::TextPrimary, a_row.hover);
-			Text(a_row.dl, g_ctx.regularFont, m.FontBody(), ImVec2(a_row.p0.x, a_row.cy - m.FontBody() * 0.5f),
-				ImVec4(ink.x, ink.y, ink.z, ink.w * a_row.dim), a_text.label, a_labelColumn - 12.0f * s);
+			Text(a_row.dl, ctx.sans, m.FontBody(), ImVec2(a_row.p0.x + 3.0f * s * a_row.hover, a_row.cy - m.FontBody() * 0.5f),
+				Dimmed(LerpColor(Palette::TextBody, Palette::Bright, a_row.hover), a_row.dim), a_text.label, a_labelColumn - 12.0f * s);
 
 			if (a_row.hovered)
 				ReportHover(a_text.label, a_text.tip, a_text.meta);
@@ -315,12 +302,20 @@ namespace cs::ui::widgets
 
 		void EndRow(const Row& a_row) noexcept { Advance(a_row.p0, a_row.width, a_row.p1.y - a_row.p0.y); }
 
+		// English names run longer than Chinese ones.
+		[[nodiscard]] float LabelColumn() noexcept
+		{
+			const auto& ctx = GetFrameContext();
+			return ctx.metrics.LabelColumn() + (ctx.isChinese ? 0.0f : 20.0f * ctx.metrics.scale);
+		}
+
 		// The label column widens for a long label instead of cutting it.
 		[[nodiscard]] float LabelColumnFor(std::string_view a_label) noexcept
 		{
-			const auto& m = g_ctx.metrics;
-			const float wanted = Measure(g_ctx.regularFont, m.FontBody(), a_label).x + 16.0f * m.scale;
-			return std::clamp(wanted, m.LabelColumn(), m.LabelColumn() + 60.0f * m.scale);
+			const auto& ctx = GetFrameContext();
+			const auto& m = ctx.metrics;
+			const float wanted = Measure(ctx.sans, m.FontBody(), a_label).x + 15.0f * m.scale;
+			return std::clamp(wanted, LabelColumn(), LabelColumn() + 56.0f * m.scale);
 		}
 
 		// The dragged row draws at full strength while the rest of the panel fades.
@@ -329,72 +324,128 @@ namespace cs::ui::widgets
 			return g_fade > 0.0f && g_fadeRow == ImGui::GetID(a_id) ? 1.0f : theme::g_alpha;
 		}
 
-		void DrawTrack(ImDrawList* a_dl, float a_x0, float a_x1, float a_cy, float a_origin, float a_norm, float a_default, bool a_modified, float a_hover, float a_dim) noexcept
+		[[nodiscard]] ImVec4 ValueInk(bool a_modified, float a_hover, float a_dim) noexcept
 		{
-			const float s = g_ctx.metrics.scale;
+			return Dimmed(a_modified ? LerpColor(Palette::Amber, Palette::Bright, 0.25f * a_hover) : LerpColor(Palette::TextBody, Palette::Bright, a_hover), a_dim);
+		}
+
+		// A value as it stands in the value column: the figure, and its unit smaller and fainter behind it.
+		struct Reading
+		{
+			std::string_view figure;
+			std::string_view unit;
+			float unitSize{};
+			float gap{};
+			float width{};
+		};
+
+		[[nodiscard]] Reading Read(std::string_view a_shown) noexcept
+		{
+			const auto& ctx = GetFrameContext();
+			const float size = ctx.metrics.FontDigits();
+			Reading reading{ .figure = a_shown };
+			// The degree sign hangs high and stays with the figure.
+			constexpr std::string_view kDegree = "°";
+			if (const auto last = a_shown.find_last_of("0123456789"); last != std::string_view::npos && a_shown.find_first_not_of("0123456789.,:+- ") > last) {
+				const auto end = last + 1 + (a_shown.substr(last + 1).starts_with(kDegree) ? kDegree.size() : 0);
+				if (const auto unit = a_shown.find_first_not_of(' ', end); unit != std::string_view::npos) {
+					reading.figure = a_shown.substr(0, end);
+					reading.unit = a_shown.substr(unit);
+					reading.unitSize = size * 0.84f;
+					reading.gap = size * (unit > end ? 0.26f : 0.10f);
+				}
+			}
+			reading.width = Measure(ctx.digits, size, reading.figure).x;
+			if (!reading.unit.empty())
+				reading.width += reading.gap + Measure(ctx.digits, reading.unitSize, reading.unit).x;
+			return reading;
+		}
+
+		// Right-aligned at a_right, the unit on the figure's baseline.
+		void DrawReading(ImDrawList* a_dl, float a_right, float a_cy, const Reading& a_reading, const ImVec4& a_ink) noexcept
+		{
+			const auto& ctx = GetFrameContext();
+			const float size = ctx.metrics.FontDigits();
+			const ImVec2 at(a_right - a_reading.width, a_cy - size * 0.5f);
+			Text(a_dl, ctx.digits, size, at, a_ink, a_reading.figure);
+			if (!a_reading.unit.empty())
+				Text(a_dl, ctx.digits, a_reading.unitSize, ImVec2(a_right - Measure(ctx.digits, a_reading.unitSize, a_reading.unit).x, at.y + (size - a_reading.unitSize) * 0.86f), Dimmed(a_ink, 0.62f), a_reading.unit);
+		}
+
+		// A hairline that brightens from its origin to the handle, a short upright stroke.
+		void DrawTrack(ImDrawList* a_dl, float a_x0, float a_x1, float a_cy, float a_origin, float a_norm, float a_default, float a_hover, float a_held, float a_dim) noexcept
+		{
+			const float s = GetFrameContext().metrics.scale;
 			const float w = a_x1 - a_x0;
-			const float half = (std::max)(1.0f, Snap(s));
-			const float y0 = Snap(a_cy) - half * 0.5f;
-			a_dl->AddRectFilled(ImVec2(a_x0, y0), ImVec2(a_x1, y0 + half), ToU32(Palette::TrackBg, a_dim));
-			const float at = a_x0 + w * a_norm;
-			const float from = a_x0 + w * a_origin;
-			const float thick = half + (std::max)(1.0f, Snap(s * 0.6f));
-			if (std::fabs(at - from) > 0.5f)
-				a_dl->AddRectFilled(ImVec2((std::min)(at, from), y0 - (thick - half) * 0.5f), ImVec2((std::max)(at, from), y0 - (thick - half) * 0.5f + thick), ToU32(Palette::Accent, 0.92f * a_dim));
+			const float hair = Hair();
+			const float y = Snap(a_cy - hair * 0.5f);
+			a_dl->AddRectFilled(ImVec2(a_x0, y), ImVec2(a_x1, y + hair), ToU32(Palette::Track, a_dim));
+			const float at = Snap(a_x0 + w * a_norm);
+			const float from = Snap(a_x0 + w * a_origin);
+			const ImVec4 ink = LerpColor(Palette::Bright, Palette::Amber, a_held);
+			if (std::fabs(at - from) > 0.5f) {
+				const float thick = hair * 2.0f;
+				const float top = y - Snap((thick - hair) * 0.5f);
+				const ImU32 faint = ToU32(ink, 0.34f * a_dim);
+				const ImU32 lit = ToU32(ink, 0.96f * a_dim);
+				if (at > from)
+					a_dl->AddRectFilledMultiColor(ImVec2(from, top), ImVec2(at, top + thick), faint, lit, lit, faint);
+				else
+					a_dl->AddRectFilledMultiColor(ImVec2(at, top), ImVec2(from, top + thick), lit, faint, faint, lit);
+			}
 			if (std::isfinite(a_default)) {
 				const float x = Snap(a_x0 + w * a_default);
-				a_dl->AddRectFilled(ImVec2(x - half * 0.5f, Snap(a_cy + 4.0f * s)), ImVec2(x + half * 0.5f, Snap(a_cy + 9.0f * s)),
-					ToU32(a_modified ? Palette::GoldAccent : Palette::TextMuted, (a_modified ? 0.95f : 0.8f) * a_dim));
+				if (std::fabs(x - at) > 3.0f * s)
+					Fill(a_dl, x, a_cy + 4.0f * s, x + hair, a_cy + 8.0f * s, ToU32(Palette::TextMuted, a_dim));
 			}
-			const float hw = Snap((2.0f + 0.6f * a_hover) * s);
-			const float hh = Snap((7.0f + 1.0f * a_hover) * s);
-			const float hx = Snap(at);
-			a_dl->AddRectFilled(ImVec2(hx - hw - Hair(), a_cy - hh), ImVec2(hx + hw + Hair(), a_cy + hh), ToU32(Palette::PanelInk, 0.85f * a_dim));
-			a_dl->AddRectFilled(ImVec2(hx - hw, a_cy - hh), ImVec2(hx + hw, a_cy + hh), ToU32(LerpColor(Palette::Accent, Palette::AccentHover, a_hover), a_dim));
+			const float hw = (std::max)(Snap((1.0f + 0.35f * a_hover) * s), 1.0f);
+			const float hh = Snap((7.0f + 1.5f * a_hover) * s);
+			const float cy = Snap(a_cy);
+			Glow(a_dl, ImVec2(at, cy), (13.0f + 3.0f * a_hover) * s, ink, (0.20f + 0.18f * a_hover + 0.14f * a_held) * a_dim);
+			a_dl->AddRectFilled(ImVec2(at - hw, cy - hh), ImVec2(at + hw, cy + hh), ToU32(ink, a_dim));
 		}
 
-		// Horizontal strips of the blurred scene and the tint, sharing one alpha ramp.
-		void DrawFadingQuad(ImDrawList* a_dl, const ImVec2& a_min, const ImVec2& a_max, float a_alpha0, float a_alpha1, bool a_vertical, float a_tint) noexcept
+		// One choice of several side by side.
+		void DrawOption(ImDrawList* a_dl, const ImVec2& a_min, const ImVec2& a_max, float a_size, std::string_view a_label, bool a_selected, bool a_over, ImGuiID a_id) noexcept
 		{
-			const ImVec2 display = g_ctx.displaySize;
-			const auto colours = [&](const ImVec4& a_col, float a_mul) {
-				const ImU32 first = ToU32(a_col, a_alpha0 * a_mul);
-				const ImU32 last = ToU32(a_col, a_alpha1 * a_mul);
-				return a_vertical ? std::array<ImU32, 4>{ first, first, last, last } : std::array<ImU32, 4>{ first, last, last, first };
-			};
-			if (g_ctx.blurSRV) {
-				const auto col = colours(ImVec4(1.0f, 1.0f, 1.0f, 1.0f), 1.0f);
-				const ImVec2 corners[4]{ a_min, ImVec2(a_max.x, a_min.y), a_max, ImVec2(a_min.x, a_max.y) };
-				a_dl->PushTexture(ImTextureRef(reinterpret_cast<void*>(g_ctx.blurSRV)));
-				a_dl->PrimReserve(6, 4);
-				const auto first = static_cast<ImDrawIdx>(a_dl->_VtxCurrentIdx);
-				for (const int i : { 0, 1, 2, 0, 2, 3 })
-					a_dl->PrimWriteIdx(static_cast<ImDrawIdx>(first + i));
-				for (int i = 0; i < 4; ++i)
-					a_dl->PrimWriteVtx(corners[i], ImVec2(corners[i].x / display.x, corners[i].y / display.y), col[i]);
-				a_dl->PopTexture();
-			}
-			const auto ink = colours(Palette::PanelInk, a_tint);
-			a_dl->AddRectFilledMultiColor(a_min, a_max, ink[0], ink[1], ink[2], ink[3]);
+			const float hover = Animate(a_id + 1, a_over ? 1.0f : 0.0f, 18.0f);
+			const float chosen = Animate(a_id + 2, a_selected ? 1.0f : 0.0f, 16.0f);
+			const float room = a_max.x - a_min.x;
+			const float width = (std::min)(Measure(GetFrameContext().sans, a_size, a_label).x, room);
+			Text(a_dl, GetFrameContext().sans, a_size, ImVec2((a_min.x + a_max.x - width) * 0.5f, (a_min.y + a_max.y - a_size) * 0.5f),
+				LerpColor(LerpColor(Palette::TextSecondary, Palette::TextBody, hover), Palette::Bright, chosen), a_label, room);
 		}
 
-		[[nodiscard]] float SmoothStep(float a_t) noexcept
+		// The accent under the choice made, from a_from to a_to along the control, with a_light rising from it; it
+		// glides to a new choice.
+		void DrawChosen(ImDrawList* a_dl, ImGuiID a_id, float a_left, float a_from, float a_to, float a_top, float a_bottom, float a_light, bool a_any) noexcept
 		{
-			const float t = std::clamp(a_t, 0.0f, 1.0f);
-			return t * t * (3.0f - 2.0f * t);
+			const float s = GetFrameContext().metrics.scale;
+			const float shown = Animate(a_id + 1, a_any ? 1.0f : 0.0f, 18.0f);
+			if (a_any && shown < 0.02f) {
+				g_anim[a_id + 2] = a_from;
+				g_anim[a_id + 3] = a_to;
+			}
+			if (shown <= 0.01f)
+				return;
+			const float x0 = a_left + (a_any ? Animate(a_id + 2, a_from, 20.0f) : g_anim[a_id + 2]);
+			const float x1 = a_left + (a_any ? Animate(a_id + 3, a_to, 20.0f) : g_anim[a_id + 3]);
+			if (a_light > 0.0f)
+				Rise(a_dl, ImVec2(x0, a_top), ImVec2(x1, a_bottom), Palette::Amber, a_light * shown);
+			Stroke(a_dl, ImVec2(x0, a_bottom - Snap(2.0f * s)), ImVec2(x1, a_bottom), Palette::Amber, shown);
 		}
 	}
 
-	void SetFrameContext(const Context& a_ctx) noexcept
+	void BeginFrame(const Context& a_ctx) noexcept
 	{
-		g_ctx = a_ctx;
+		SetPaintContext(a_ctx);
 		const int frame = ImGui::GetFrameCount();
 		if (g_drag.id != 0 && frame - g_drag.frame > 1)
 			g_drag.id = 0;
-		const bool fading = g_ctx.fadeOnDrag && g_drag.id != 0 && g_drag.moved && !g_drag.keepPanel;
+		const bool fading = a_ctx.fadeOnDrag && g_drag.id != 0 && g_drag.moved && !g_drag.keepPanel;
 		if (fading)
 			g_fadeRow = g_drag.id;
-		const float dt = std::clamp(g_ctx.deltaTime, 0.0005f, 0.05f);
+		const float dt = std::clamp(a_ctx.deltaTime, 0.0005f, 0.05f);
 		g_fade += ((fading ? 1.0f : 0.0f) - g_fade) * (1.0f - std::exp(-(fading ? 14.0f : 9.0f) * dt));
 		if (!fading && g_fade < 0.01f) {
 			g_fade = 0.0f;
@@ -404,14 +455,12 @@ namespace cs::ui::widgets
 			g_armed = {};
 	}
 
-	const Context& GetFrameContext() noexcept { return g_ctx; }
-
 	float Animate(ImGuiID a_id, float a_target, float a_speed) noexcept
 	{
 		auto [it, inserted] = g_anim.try_emplace(a_id, a_target);
 		if (inserted)
 			return a_target;
-		const float dt = std::clamp(g_ctx.deltaTime, 0.0005f, 0.05f);
+		const float dt = std::clamp(GetFrameContext().deltaTime, 0.0005f, 0.05f);
 		it->second += (a_target - it->second) * (1.0f - std::exp(-a_speed * dt));
 		if (std::fabs(a_target - it->second) < 0.002f)
 			it->second = a_target;
@@ -420,166 +469,14 @@ namespace cs::ui::widgets
 
 	float DragFade() noexcept { return g_fade; }
 
-	// ---- text ----
-
-	ImVec2 Measure(ImFont* a_font, float a_size, std::string_view a_text) noexcept
-	{
-		if (!a_font || a_text.empty())
-			return ImVec2(0.0f, a_size);
-		const ImVec2 size = a_font->CalcTextSizeA(a_size, FLT_MAX, 0.0f, a_text.data(), a_text.data() + a_text.size());
-		return ImVec2(std::ceil(size.x), size.y);
-	}
-
-	void Text(ImDrawList* a_dl, ImFont* a_font, float a_size, const ImVec2& a_pos, const ImVec4& a_col, std::string_view a_text, float a_maxWidth) noexcept
-	{
-		if (!a_dl || !a_font || a_text.empty())
-			return;
-		const ImU32 col = ToU32(a_col);
-		const ImVec2 pos(Snap(a_pos.x), Snap(a_pos.y));
-		const char* begin = a_text.data();
-		const char* end = begin + a_text.size();
-		if (a_maxWidth <= 0.0f || Measure(a_font, a_size, a_text).x <= a_maxWidth) {
-			a_dl->AddText(a_font, a_size, pos, col, begin, end);
-			return;
-		}
-		constexpr std::string_view kDots = "…";
-		const float room = a_maxWidth - Measure(a_font, a_size, kDots).x;
-		const char* cut = begin;
-		const float used = a_font->CalcTextSizeA(a_size, (std::max)(room, 1.0f), 0.0f, begin, end, &cut).x;
-		a_dl->AddText(a_font, a_size, pos, col, begin, cut);
-		a_dl->AddText(a_font, a_size, ImVec2(pos.x + used, pos.y), col, kDots.data(), kDots.data() + kDots.size());
-	}
-
-	float Paragraph(ImDrawList* a_dl, float a_size, const ImVec2& a_pos, ImU32 a_col, std::string_view a_text, float a_width) noexcept
-	{
-		auto* font = g_ctx.regularFont;
-		if (!font || a_text.empty())
-			return 0.0f;
-		auto* glyphs = font->GetFontBaked(a_size);
-		const float scale = a_size / glyphs->Size;
-		const float pitch = a_size + Snap(4.0f * g_ctx.metrics.scale);
-		const char* const end = a_text.data() + a_text.size();
-		const char* line = a_text.data();
-		const char* cut = nullptr;
-		float height = 0.0f;
-		const auto finish = [&](const char* a_end) {
-			if (a_dl && a_end > line)
-				a_dl->AddText(font, a_size, ImVec2(Snap(a_pos.x), Snap(a_pos.y + height)), a_col, line, a_end);
-			height += pitch;
-		};
-		float x = 0.0f;
-		char32_t left = 0;
-		for (const char* at = line; at < end;) {
-			unsigned int code = 0;
-			const int bytes = (std::max)(ImTextCharFromUtf8(&code, at, end), 1);
-			if (code == '\n') {
-				finish(at);
-				line = at += bytes;
-				cut = nullptr;
-				x = 0.0f;
-				left = 0;
-				continue;
-			}
-			if (MayBreak(left, code))
-				cut = at;
-			const float advance = glyphs->GetCharAdvance(static_cast<ImWchar>(code)) * scale;
-			if (x + advance > a_width && at > line && code != ' ') {
-				// A single word wider than the line is cut where it overflows.
-				const char* const next = cut ? cut : at;
-				const char* shown = next;
-				while (shown > line && shown[-1] == ' ')
-					--shown;
-				finish(shown);
-				line = at = next;
-				cut = nullptr;
-				x = 0.0f;
-				left = 0;
-				continue;
-			}
-			x += advance;
-			left = code;
-			at += bytes;
-		}
-		finish(end);
-		return height - pitch + a_size;
-	}
-
-	float TrackedText(ImDrawList* a_dl, float a_size, const ImVec2& a_pos, const ImVec4& a_col, std::string_view a_text, float a_tracking) noexcept
-	{
-		float x = Snap(a_pos.x);
-		const float start = x;
-		for (std::size_t i = 0; i < a_text.size(); ++i) {
-			const std::string_view one = a_text.substr(i, 1);
-			a_dl->AddText(g_ctx.titleFont, a_size, ImVec2(x, Snap(a_pos.y)), ToU32(a_col), one.data(), one.data() + 1);
-			x += g_ctx.titleFont->CalcTextSizeA(a_size, FLT_MAX, 0.0f, one.data(), one.data() + 1).x + a_tracking;
-		}
-		return x - start;
-	}
-
-	// ---- surfaces ----
-
-	void DrawPanelBackdrop(ImDrawList* a_dl, bool a_right, float a_solidWidth, float a_fadeWidth) noexcept
-	{
-		if (!a_dl)
-			return;
-		const ImVec2 display = g_ctx.displaySize;
-		const float tint = std::clamp(0.80f * g_ctx.backdrop, 0.35f, 0.98f);
-		const auto quad = [&](float a_x0, float a_x1, float a_alpha0, float a_alpha1) {
-			if (a_right)
-				DrawFadingQuad(a_dl, ImVec2(display.x - a_x1, 0.0f), ImVec2(display.x - a_x0, display.y), a_alpha1, a_alpha0, false, tint);
-			else
-				DrawFadingQuad(a_dl, ImVec2(a_x0, 0.0f), ImVec2(a_x1, display.y), a_alpha0, a_alpha1, false, tint);
-		};
-		const float solid = Snap(a_solidWidth);
-		quad(0.0f, solid, 1.0f, 1.0f);
-		constexpr int kSteps = 12;
-		for (int i = 0; i < kSteps; ++i) {
-			const float t0 = static_cast<float>(i) / kSteps;
-			const float t1 = static_cast<float>(i + 1) / kSteps;
-			quad(Snap(solid + a_fadeWidth * t0), Snap(solid + a_fadeWidth * t1), 1.0f - SmoothStep(t0), 1.0f - SmoothStep(t1));
-		}
-	}
-
-	void DrawBottomBackdrop(ImDrawList* a_dl, float a_solidHeight, float a_fadeHeight) noexcept
-	{
-		if (!a_dl)
-			return;
-		const ImVec2 display = g_ctx.displaySize;
-		const float tint = std::clamp(0.80f * g_ctx.backdrop, 0.35f, 0.98f);
-		const float solid = Snap(display.y - a_solidHeight);
-		DrawFadingQuad(a_dl, ImVec2(0.0f, solid), display, 1.0f, 1.0f, true, tint);
-		constexpr int kSteps = 12;
-		for (int i = 0; i < kSteps; ++i) {
-			const float t0 = static_cast<float>(i) / kSteps;
-			const float t1 = static_cast<float>(i + 1) / kSteps;
-			DrawFadingQuad(a_dl, ImVec2(0.0f, Snap(solid - a_fadeHeight * t1)), ImVec2(display.x, Snap(solid - a_fadeHeight * t0)),
-				1.0f - SmoothStep(t1), 1.0f - SmoothStep(t0), true, tint);
-		}
-	}
-
-	void DrawGlassPanel(ImDrawList* a_dl, const ImVec2& a_min, const ImVec2& a_max, float a_opacity, bool a_goldBorder, float a_alpha) noexcept
-	{
-		if (!a_dl || a_alpha <= 0.0f)
-			return;
-		const ImVec2 lo(Snap(a_min.x), Snap(a_min.y));
-		const ImVec2 hi(Snap(a_max.x), Snap(a_max.y));
-		if (g_ctx.blurSRV && g_ctx.displaySize.x > 1.0f && g_ctx.displaySize.y > 1.0f) {
-			const ImVec2 uv0(std::clamp(lo.x / g_ctx.displaySize.x, 0.0f, 1.0f), std::clamp(lo.y / g_ctx.displaySize.y, 0.0f, 1.0f));
-			const ImVec2 uv1(std::clamp(hi.x / g_ctx.displaySize.x, 0.0f, 1.0f), std::clamp(hi.y / g_ctx.displaySize.y, 0.0f, 1.0f));
-			a_dl->AddImage(ImTextureRef(reinterpret_cast<void*>(g_ctx.blurSRV)), lo, hi, uv0, uv1, ToU32(ImVec4(1.0f, 1.0f, 1.0f, 1.0f), a_alpha));
-		}
-		a_dl->AddRectFilled(lo, hi, ToU32(ImVec4(Palette::GlassBase.x, Palette::GlassBase.y, Palette::GlassBase.z, std::clamp(a_opacity, 0.25f, 0.97f)), a_alpha));
-		Frame(a_dl, lo, hi, a_goldBorder ? ToU32(Palette::GoldAccent, 0.58f * a_alpha) : ToU32(Palette::HairlineHi, 0.85f * a_alpha));
-	}
-
 	// ---- the description strip ----
 
-	void ReportHover(std::string_view a_title, std::string_view a_text, std::string_view a_meta, bool a_warn)
+	void ReportHover(std::string_view a_title, std::string_view a_text, std::string_view a_meta)
 	{
 		g_hoverTime = ImGui::GetTime();
 		if (g_hover.title == a_title && g_hover.text == a_text && g_hover.meta == a_meta)
 			return;
-		g_hover = { std::string(a_title), std::string(a_text), std::string(a_meta), a_warn };
+		g_hover = { std::string(a_title), std::string(a_text), std::string(a_meta) };
 	}
 
 	const HoverInfo* CurrentHover() noexcept
@@ -598,12 +495,17 @@ namespace cs::ui::widgets
 	{
 		if (!a_text || !*a_text || !ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal | ImGuiHoveredFlags_NoSharedDelay))
 			return;
-		const auto& m = g_ctx.metrics;
-		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f * m.scale, 9.0f * m.scale));
+		const auto& ctx = GetFrameContext();
+		const auto& m = ctx.metrics;
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f * m.scale, 11.0f * m.scale));
 		if (ImGui::BeginTooltip()) {
-			const float size = m.FontSmall();
-			const float width = (std::min)(Measure(g_ctx.regularFont, size, a_text).x, 320.0f * m.scale);
-			ImGui::Dummy(ImVec2(width, Paragraph(ImGui::GetWindowDrawList(), size, ImGui::GetCursorScreenPos(), ToU32(Palette::TextPrimary), a_text, width)));
+			auto* dl = ImGui::GetWindowDrawList();
+			const ImVec2 lo = ImGui::GetWindowPos();
+			const ImVec2 size = ImGui::GetWindowSize();
+			Plate(dl, lo, ImVec2(lo.x + size.x, lo.y + size.y), 0.90f);
+			const float font = m.FontSmall();
+			const float width = (std::min)(Measure(ctx.sans, font, a_text).x, 320.0f * m.scale);
+			ImGui::Dummy(ImVec2(width, Paragraph(dl, font, ImGui::GetCursorScreenPos(), ToU32(Palette::TextBody), a_text, width)));
 			ImGui::EndTooltip();
 		}
 		ImGui::PopStyleVar();
@@ -613,50 +515,56 @@ namespace cs::ui::widgets
 
 	void SectionHeader(const char* a_title) noexcept
 	{
-		const auto& m = g_ctx.metrics;
+		const auto& ctx = GetFrameContext();
+		const auto& m = ctx.metrics;
 		const float s = m.scale;
-		ImGui::Dummy(ImVec2(0.0f, 16.0f * s));
+		g_openAbove = 0.0f;
+		ImGui::Dummy(ImVec2(0.0f, 22.0f * s));
 		const float width = ImGui::GetContentRegionAvail().x;
 		const ImVec2 pos = ImGui::GetCursorScreenPos();
-		const float height = 26.0f * s;
-		auto* dl = ImGui::GetWindowDrawList();
+		const float height = 24.0f * s;
 		const float cy = pos.y + height * 0.5f;
-		Text(dl, g_ctx.titleFont, m.FontSmall(), ImVec2(pos.x, cy - m.FontSmall() * 0.5f), Palette::TextSecondary, a_title, width);
-		const float from = pos.x + Measure(g_ctx.titleFont, m.FontSmall(), a_title).x + 14.0f * s;
+		auto* dl = ImGui::GetWindowDrawList();
+		const float size = ctx.isChinese ? m.FontGroup() : m.FontMicro();
+		const ImVec2 at(pos.x, cy - size * 0.5f);
+		const float taken = ctx.isChinese ? Tracked(dl, ctx.sans, size, at, Palette::Amber, a_title, 0.20f) : TrackedCapitals(dl, size, at, Palette::Amber, a_title, 0.18f);
+		const float from = pos.x + taken + 16.0f * s;
 		if (from < pos.x + width)
-			Fill(dl, from, cy, pos.x + width, cy + Hair(), ToU32(Palette::Hairline));
-		Advance(pos, width, height, 2.0f * s);
+			Ray(dl, ImVec2(from, cy), ImVec2(pos.x + width, cy + Hair()), Palette::LineStrong);
+		Advance(pos, width, height, 3.0f * s);
 	}
 
 	bool CollapsibleSection(const char* a_id, const char* a_title, bool a_defaultOpen) noexcept
 	{
-		const auto& m = g_ctx.metrics;
+		const auto& ctx = GetFrameContext();
+		const auto& m = ctx.metrics;
 		const float s = m.scale;
 		const ImGuiID id = ImGui::GetID(a_id);
 		bool& open = g_open.try_emplace(id, a_defaultOpen).first->second;
-		ImGui::Dummy(ImVec2(0.0f, 8.0f * s));
 		const float width = ImGui::GetContentRegionAvail().x;
-		const float height = 32.0f * s;
+		const float height = m.RowHeight();
+		// An open section stands off from the rows before it, and what follows stands off from it.
+		const float turn = Animate(id + 2, open ? 1.0f : 0.0f, 18.0f);
+		if (const float apart = (std::max)(turn, std::exchange(g_openAbove, turn)); apart > 0.0f)
+			ImGui::Dummy(ImVec2(0.0f, 12.0f * s * apart));
 		const ImVec2 pos = ImGui::GetCursorScreenPos();
 		ImGui::SetCursorScreenPos(ImVec2(pos.x - m.Gutter(), pos.y));
-		if (ImGui::InvisibleButton(a_id, ImVec2(width + m.Gutter(), height)))
+		if (ImGui::InvisibleButton(a_id, ImVec2(width + m.Gutter() * 1.6f, height)))
 			open = !open;
 		const bool hovered = ImGui::IsItemHovered();
 		if (hovered)
 			Hand();
 		const float hover = Animate(id + 1, hovered ? 1.0f : 0.0f, 20.0f);
-		const float turn = Animate(id + 2, open ? 0.25f : 0.0f, 18.0f);
 		auto* dl = ImGui::GetWindowDrawList();
-		if (hover > 0.01f)
-			dl->AddRectFilled(ImVec2(pos.x - m.Gutter(), pos.y), ImVec2(pos.x + width + m.Gutter() * 0.6f, pos.y + height), ToU32(Palette::RowHover, hover));
+		RowLight(dl, ImVec2(pos.x - m.Gutter(), pos.y), ImVec2(pos.x + width + m.Gutter() * 0.6f, pos.y + height), hover);
+		// Closed it is one more row; open it turns into the heading of what follows.
 		const float cy = pos.y + height * 0.5f;
-		const ImVec4 ink = LerpColor(Palette::TextSecondary, Palette::TextPrimary, (std::max)(hover, open ? 0.35f : 0.0f));
-		Chevron(dl, ImVec2(pos.x - 10.0f * s, cy), 3.4f * s, turn, ToU32(ink));
-		Text(dl, g_ctx.titleFont, m.FontSmall(), ImVec2(pos.x, cy - m.FontSmall() * 0.5f), ink, a_title, width);
-		const float from = pos.x + Measure(g_ctx.titleFont, m.FontSmall(), a_title).x + 14.0f * s;
-		if (from < pos.x + width)
-			Fill(dl, from, cy, pos.x + width, cy + Hair(), ToU32(Palette::Hairline));
-		Advance(pos, width, height, open ? 2.0f * s : 0.0f);
+		const float size = m.FontValue();
+		const ImVec4 ink = LerpColor(LerpColor(Palette::TextSecondary, Palette::Amber, turn), Palette::Bright, hover * (1.0f - 0.6f * turn));
+		(void)Tracked(dl, ctx.sans, size, ImVec2(pos.x + 3.0f * s * hover, cy - size * 0.5f), ink, a_title, ctx.isChinese ? 0.08f : 0.03f);
+		Chevron(dl, ImVec2(pos.x + width - 5.0f * s, cy), 3.8f * s, turn * 0.25f, ToU32(LerpColor(Palette::TextMuted, ink, (std::max)(hover, turn))));
+		Fill(dl, pos.x, pos.y + height - Hair(), pos.x + width, pos.y + height, ToU32(LerpColor(Palette::Line, Palette::LineStrong, turn)));
+		Advance(pos, width, height);
 		return open;
 	}
 
@@ -666,89 +574,148 @@ namespace cs::ui::widgets
 	{
 		if (a_text.empty())
 			return;
-		const auto& m = g_ctx.metrics;
+		const auto& m = GetFrameContext().metrics;
 		const float s = m.scale;
 		const float width = ImGui::GetContentRegionAvail().x;
-		const float indent = a_warn ? 12.0f * s : 0.0f;
+		const float indent = a_warn ? 14.0f * s : 0.0f;
 		const ImVec2 pos = ImGui::GetCursorScreenPos();
-		const float top = pos.y + 5.0f * s;
+		const float top = pos.y + 9.0f * s;
 		const float size = m.FontSmall();
 		auto* dl = ImGui::GetWindowDrawList();
-		const float height = Paragraph(dl, size, ImVec2(pos.x + indent, top), ToU32(a_warn ? Palette::GoldAccent : Palette::TextMuted, a_warn ? 1.0f : 1.15f), a_text, width - indent);
+		const float height = Paragraph(dl, size, ImVec2(pos.x + indent, top), ToU32(a_warn ? LerpColor(Palette::Amber, Palette::Bright, 0.35f) : Palette::TextSecondary), a_text, width - indent);
 		if (a_warn)
-			Fill(dl, pos.x, top, pos.x + 2.0f * s, top + height, ToU32(Palette::GoldAccent));
-		Advance(pos, width, height + 10.0f * s);
+			Stroke(dl, ImVec2(pos.x, top + 1.0f * s), ImVec2(pos.x + Snap(2.0f * s), top + height), Palette::Amber, 1.0f);
+		Advance(pos, width, height + 18.0f * s);
 	}
 
-	void DrawSwitch(ImDrawList* a_dl, const ImVec2& a_rightCentre, float a_on, float a_hover, float a_size) noexcept
+	void RowLight(ImDrawList* a_dl, const ImVec2& a_min, const ImVec2& a_max, float a_hover, float a_chosen) noexcept
 	{
-		const float s = g_ctx.metrics.scale * a_size;
-		const float w = Snap(34.0f * s);
-		const float h = Snap(16.0f * s);
-		const ImVec2 lo(Snap(a_rightCentre.x - w), Snap(a_rightCentre.y - h * 0.5f));
-		const ImVec2 hi(lo.x + w, lo.y + h);
-		// Only the knob is bright, so a column of switches does not outshine the text.
-		a_dl->AddRectFilled(lo, hi, ToU32(Palette::TextPrimary, 0.04f + (0.24f + 0.10f * a_hover) * a_on));
-		Frame(a_dl, lo, hi, ToU32(Palette::TextPrimary, 0.30f + 0.32f * a_on + 0.22f * a_hover));
-		const float pad = Hair() + Snap(2.0f * s);
-		const float knob = Snap(13.0f * s);
-		const float x = Snap(lo.x + pad + (w - pad * 2.0f - knob) * a_on);
-		a_dl->AddRectFilled(ImVec2(x, lo.y + pad), ImVec2(x + knob, hi.y - pad), ToU32(Palette::AccentHover, 0.36f + 0.64f * a_on + 0.24f * a_hover * (1.0f - a_on)));
+		const float tick = Snap(2.0f * GetFrameContext().metrics.scale);
+		if (a_hover > 0.01f) {
+			Ray(a_dl, a_min, a_max, Palette::Beam, a_hover * (1.0f - 0.5f * a_chosen));
+			if (a_chosen < 0.99f)
+				Fill(a_dl, a_min.x, a_min.y, a_min.x + tick, a_max.y, ToU32(Palette::TextBody, 0.55f * a_hover * (1.0f - a_chosen)));
+		}
+		if (a_chosen > 0.01f) {
+			Ray(a_dl, a_min, ImVec2(a_min.x + (a_max.x - a_min.x) * 0.92f, a_max.y), Palette::Amber, 0.20f * a_chosen);
+			const float inset = (a_max.y - a_min.y) * 0.5f * (1.0f - 0.62f * a_chosen);
+			Stroke(a_dl, ImVec2(a_min.x, a_min.y + inset), ImVec2(a_min.x + tick, a_max.y - inset), Palette::Amber, a_chosen);
+		}
 	}
 
-	ModuleHeaderResult ModuleHeader(const char* a_id, std::string_view a_name, std::string_view a_tag, std::string_view a_description, bool* a_enabled, bool a_canReset, bool a_page) noexcept
+	float LampState(ImDrawList* a_dl, float a_right, float a_cy, bool a_value, float a_on, float a_hover, std::string_view a_text) noexcept
+	{
+		const auto& ctx = GetFrameContext();
+		const float s = ctx.metrics.scale;
+		const float size = ctx.metrics.FontValue();
+		// The lamps of a column stand in line whatever their words.
+		const float width = a_text.empty() ? (std::max)(Measure(ctx.sans, size, Says(true)).x, Measure(ctx.sans, size, Says(false)).x) : Measure(ctx.sans, size, a_text).x;
+		const float left = a_right - width;
+		Text(a_dl, ctx.sans, size, ImVec2(left, a_cy - size * 0.5f), LerpColor(LerpColor(Palette::TextMuted, Palette::TextBody, a_hover), Palette::Bright, a_on), a_text.empty() ? Says(a_value) : a_text);
+		const float lamp = left - 16.0f * s;
+		Lamp(a_dl, ImVec2(lamp, a_cy), a_on, a_hover);
+		return lamp - 8.0f * s;
+	}
+
+	float Figures(ImDrawList* a_dl, const ImVec2& a_pos, float a_size, std::span<const Figure> a_figures) noexcept
+	{
+		const auto& ctx = GetFrameContext();
+		const float unitSize = a_size * 0.84f;
+		float x = 0.0f;
+		for (const auto& figure : a_figures) {
+			if (x > 0.0f)
+				x += a_size * 1.75f;
+			if (a_dl)
+				Text(a_dl, ctx.digits, a_size, ImVec2(a_pos.x + x, a_pos.y), Palette::TextBody, figure.value);
+			x += Measure(ctx.digits, a_size, figure.value).x + a_size * 0.34f;
+			// On the baseline of the value.
+			x += Tracked(a_dl, ctx.digits, unitSize, ImVec2(a_pos.x + x, a_pos.y + (a_size - unitSize) * 0.86f), Palette::TextMuted, figure.unit, 0.06f);
+		}
+		return std::ceil(x);
+	}
+
+	ModuleHeaderResult ModuleHeader(const char* a_id, const ModuleHeaderText& a_text, bool* a_enabled, bool a_canReset, bool a_page) noexcept
 	{
 		ModuleHeaderResult out{};
-		const auto& m = g_ctx.metrics;
+		const auto& ctx = GetFrameContext();
+		const auto& m = ctx.metrics;
 		const float s = m.scale;
-		const bool zh = g_ctx.isChinese;
+		const bool zh = ctx.isChinese;
+		g_openAbove = 0.0f;
 		ImGui::PushID(a_id);
 		const float width = ImGui::GetContentRegionAvail().x;
 		const ImVec2 pos = ImGui::GetCursorScreenPos();
-		const float height = (a_page ? 42.0f : 34.0f) * s;
-		const float cy = pos.y + height * 0.5f;
+		const float size = a_page ? m.FontPage() : m.FontModule();
+		const float height = (a_page ? 46.0f : 34.0f) * s;
+		const float top = pos.y + (height - size) * 0.5f;
+		const float cy = pos.y + height * 0.5f + (a_page ? 3.0f * s : 0.0f);
 		auto* dl = ImGui::GetWindowDrawList();
 
 		float right = pos.x + width;
 		if (a_enabled) {
-			ImGui::SetCursorScreenPos(ImVec2(right - 44.0f * s, pos.y));
-			if (ImGui::InvisibleButton("##on", ImVec2(44.0f * s, height))) {
+			const ImGuiID id = ImGui::GetID("##on");
+			const float reach = (a_text.state.empty() ? (std::max)(Measure(ctx.sans, m.FontValue(), Says(true)).x, Measure(ctx.sans, m.FontValue(), Says(false)).x) : Measure(ctx.sans, m.FontValue(), a_text.state).x) + 30.0f * s;
+			ImGui::SetCursorScreenPos(ImVec2(right - reach, pos.y));
+			if (ImGui::InvisibleButton("##on", ImVec2(reach, height))) {
 				*a_enabled = !*a_enabled;
 				out.toggled = true;
 			}
-			const bool hovered = ImGui::IsItemHovered();
-			if (hovered) {
+			const bool over = ImGui::IsItemHovered();
+			if (over)
 				Hand();
-				ReportHover(a_name, a_description, *a_enabled ? (zh ? "点击关闭此模块" : "Click to turn this module off") : (zh ? "点击开启此模块" : "Click to turn this module on"));
-			}
-			DrawSwitch(dl, ImVec2(right, cy), Animate(ImGui::GetID("##on") + 1, *a_enabled ? 1.0f : 0.0f, 20.0f), Animate(ImGui::GetID("##on") + 2, hovered ? 1.0f : 0.0f, 20.0f));
-			right -= 50.0f * s;
+			if (over && !a_text.state.empty())
+				ReportHover(a_text.state, a_text.stateTip, a_text.stateKey);
+			else if (over)
+				ReportHover(a_text.name, a_text.description, *a_enabled ? (zh ? "点击关闭此模块" : "Click to turn this module off") : (zh ? "点击开启此模块" : "Click to turn this module on"));
+			right = LampState(dl, right, cy, *a_enabled, Animate(id + 1, *a_enabled ? 1.0f : 0.0f, 14.0f), Animate(id + 2, over ? 1.0f : 0.0f, 20.0f), a_text.state) - 14.0f * s;
 		}
 		if (a_canReset) {
 			const char* label = zh ? "恢复默认" : "Reset";
 			const char* confirm = zh ? "确认恢复？" : "Reset all?";
-			const float w = (std::max)(Measure(g_ctx.regularFont, m.FontSmall(), label).x, Measure(g_ctx.regularFont, m.FontSmall(), confirm).x);
-			ImGui::SetCursorScreenPos(ImVec2(right - w - 4.0f * s, cy - 12.0f * s));
+			const float room = (std::max)(Measure(ctx.sans, m.FontSmall(), label).x, Measure(ctx.sans, m.FontSmall(), confirm).x) + 4.0f * s;
+			ImGui::SetCursorScreenPos(ImVec2(right - room + 4.0f * s, cy - (m.FontSmall() + 11.0f * s) * 0.5f));
 			if (ConfirmLink("##reset", label, confirm))
 				out.reset = true;
-			right -= w + 14.0f * s;
+			right -= room + 14.0f * s;
 		}
 
-		const float nameSize = a_page ? m.FontPage() : m.FontModule();
-		const float nameWidth = Measure(g_ctx.titleFont, nameSize, a_name).x;
-		Text(dl, g_ctx.titleFont, nameSize, ImVec2(pos.x, cy - nameSize * 0.5f), Palette::TextPrimary, a_name, right - pos.x);
-		if (!a_tag.empty()) {
-			const float x = pos.x + nameWidth + 10.0f * s;
-			if (x + Measure(g_ctx.regularFont, m.FontMicro(), a_tag).x < right)
-				Text(dl, g_ctx.regularFont, m.FontMicro(), ImVec2(x, cy - nameSize * 0.5f + (nameSize - m.FontMicro()) * 0.78f), Palette::TextMuted, a_tag);
+		Text(dl, ctx.serif, size, ImVec2(pos.x, top), Palette::Bright, a_text.name, right - pos.x);
+		if (!a_text.caption.empty()) {
+			const float caption = m.FontMicro() * (a_page ? 0.96f : 0.92f);
+			const float x = pos.x + Measure(ctx.serif, size, a_text.name).x + (a_page ? 16.0f : 11.0f) * s;
+			const float tracking = a_page ? 0.26f : 0.12f;
+			// On the baseline of the name.
+			if (x + TrackedCapitals(nullptr, caption, {}, Palette::TextMuted, a_text.caption, tracking) < right)
+				(void)TrackedCapitals(dl, caption, ImVec2(x, top + size * 0.88f - caption * 0.88f), Palette::TextMuted, a_text.caption, tracking);
 		}
 		ImGui::PopID();
-		Advance(pos, width, height);
-		if (!a_description.empty()) {
+		Advance(pos, width, height + (a_page ? 8.0f * s : 0.0f));
+		if (!a_text.description.empty()) {
 			const ImVec2 at = ImGui::GetCursorScreenPos();
-			Advance(at, width, Paragraph(dl, m.FontSmall(), at, ToU32(Palette::TextMuted), a_description, width) + 6.0f * s);
+			Advance(at, width, Paragraph(dl, m.FontSmall(), ImVec2(at.x, at.y + 1.0f * s), ToU32(Palette::TextSecondary), a_text.description, width) + 9.0f * s);
 		}
 		return out;
+	}
+
+	namespace
+	{
+		// The grip on a scrolled window's track; returns how far it was dragged along it.
+		float Grip(const ImVec2& a_at, float a_length, bool a_upright) noexcept
+		{
+			const float s = GetFrameContext().metrics.scale;
+			const float reach = 5.0f * s;
+			ImGui::SetCursorScreenPos(a_upright ? ImVec2(a_at.x - reach, a_at.y) : ImVec2(a_at.x, a_at.y - reach));
+			ImGui::InvisibleButton("##scroll", a_upright ? ImVec2(reach * 2.0f, a_length) : ImVec2(a_length, reach * 2.0f));
+			const bool active = ImGui::IsItemActive();
+			const ImGuiID id = ImGui::GetItemID();
+			const float hover = Animate(id + 1, active || ImGui::IsItemHovered() ? 1.0f : 0.0f, 18.0f);
+			// Hardly there until the pointer is on the page.
+			const float awake = Animate(id + 2, active || ImGui::IsWindowHovered() ? 1.0f : 0.0f, 10.0f);
+			const float thick = (1.0f + hover) * s;
+			Fill(ImGui::GetWindowDrawList(), a_at.x, a_at.y, a_at.x + (a_upright ? thick : a_length), a_at.y + (a_upright ? a_length : thick), ToU32(Palette::TextBody, 0.07f + 0.15f * awake + 0.50f * hover));
+			return !active ? 0.0f : a_upright ? ImGui::GetIO().MouseDelta.y :
+			                                    ImGui::GetIO().MouseDelta.x;
+		}
 	}
 
 	void ScrollHandle() noexcept
@@ -756,10 +723,10 @@ namespace cs::ui::widgets
 		const float most = ImGui::GetScrollMaxY();
 		if (most <= 0.0f)
 			return;
-		const float s = g_ctx.metrics.scale;
-		// What runs on past an edge fades there. The vertices carry the fade, so the glass behind stays as it is.
+		const float s = GetFrameContext().metrics.scale;
+		// What runs on past an edge fades there. The vertices carry the fade, so what lies behind stays as it is.
 		{
-			const float length = 30.0f * s;
+			const float length = 34.0f * s;
 			const float above = std::clamp(ImGui::GetScrollY() / length, 0.0f, 1.0f);
 			const float below = std::clamp((most - ImGui::GetScrollY()) / length, 0.0f, 1.0f);
 			const float top = ImGui::GetWindowPos().y;
@@ -778,16 +745,26 @@ namespace cs::ui::widgets
 		const ImVec2 size = ImGui::GetWindowSize();
 		const float length = (std::max)(size.y * size.y / (size.y + most), 36.0f * s);
 		const float travel = size.y - length;
-		const float x = lo.x + size.x - 6.0f * s;
-		const float y = lo.y + travel * std::clamp(ImGui::GetScrollY() / most, 0.0f, 1.0f);
-		ImGui::SetCursorScreenPos(ImVec2(x - 5.0f * s, y));
-		ImGui::InvisibleButton("##scroll", ImVec2(11.0f * s, length));
-		const bool active = ImGui::IsItemActive();
-		const bool over = ImGui::IsItemHovered();
-		if (active && travel > 0.0f)
-			ImGui::SetScrollY(std::clamp(ImGui::GetScrollY() + ImGui::GetIO().MouseDelta.y * most / travel, 0.0f, most));
-		const float hover = Animate(ImGui::GetItemID() + 1, active || over ? 1.0f : 0.0f, 18.0f);
-		Fill(ImGui::GetWindowDrawList(), x, y, x + (2.0f + 1.0f * hover) * s, y + length, ToU32(Palette::TextPrimary, 0.16f + 0.30f * hover));
+		if (const float moved = Grip(ImVec2(lo.x + size.x - 5.0f * s, lo.y + travel * std::clamp(ImGui::GetScrollY() / most, 0.0f, 1.0f)), length, true); moved != 0.0f && travel > 0.0f)
+			ImGui::SetScrollY(std::clamp(ImGui::GetScrollY() + moved * most / travel, 0.0f, most));
+		ImGui::SetCursorPos(at);
+		ImGui::Dummy(ImVec2(0.0f, 0.0f));
+	}
+
+	void ScrollHandleAcross(float a_margin) noexcept
+	{
+		const float most = ImGui::GetScrollMaxX();
+		if (most <= 0.0f)
+			return;
+		const float s = GetFrameContext().metrics.scale;
+		const ImVec2 at = ImGui::GetCursorPos();
+		const ImVec2 lo = ImGui::GetWindowPos();
+		const ImVec2 size = ImGui::GetWindowSize();
+		const float track = size.x - a_margin * 2.0f;
+		const float length = (std::max)(track * size.x / (size.x + most), 48.0f * s);
+		const float travel = track - length;
+		if (const float moved = Grip(ImVec2(lo.x + a_margin + travel * std::clamp(ImGui::GetScrollX() / most, 0.0f, 1.0f), lo.y + size.y - 6.0f * s), length, false); moved != 0.0f && travel > 0.0f)
+			ImGui::SetScrollX(std::clamp(ImGui::GetScrollX() + moved * most / travel, 0.0f, most));
 		ImGui::SetCursorPos(at);
 		ImGui::Dummy(ImVec2(0.0f, 0.0f));
 	}
@@ -799,7 +776,7 @@ namespace cs::ui::widgets
 		RowOutcome out{};
 		Row row{};
 		const float width = ImGui::GetContentRegionAvail().x;
-		if (!BeginRow(a_text, width - 44.0f * g_ctx.metrics.scale, row, out))
+		if (!BeginRow(a_text, width - 74.0f * GetFrameContext().metrics.scale, row, out))
 			return out;
 		if (ImGui::InvisibleButton(a_text.id, ImVec2(row.width, row.p1.y - row.p0.y)) && !out.reset) {
 			a_value = !a_value;
@@ -808,7 +785,7 @@ namespace cs::ui::widgets
 		if (ImGui::IsItemHovered())
 			Hand();
 		const theme::AlphaScope dim(theme::g_alpha * row.dim);
-		DrawSwitch(row.dl, ImVec2(row.p1.x, row.cy), Animate(row.id + 3, a_value ? 1.0f : 0.0f, 22.0f), row.hover);
+		(void)LampState(row.dl, row.p1.x, row.cy, a_value, Animate(row.id + 3, a_value ? 1.0f : 0.0f, 14.0f), row.hover);
 		EndRow(row);
 		return out;
 	}
@@ -817,7 +794,8 @@ namespace cs::ui::widgets
 	{
 		RowOutcome out{};
 		const theme::AlphaScope lone(RowAlpha(a_text.id));
-		const auto& m = g_ctx.metrics;
+		const auto& ctx = GetFrameContext();
+		const auto& m = ctx.metrics;
 		const float s = m.scale;
 		const auto& io = ImGui::GetIO();
 
@@ -833,9 +811,10 @@ namespace cs::ui::widgets
 		if (!BeginRow(a_text, LabelColumnFor(a_text.label), row, out))
 			return out;
 		const float height = row.p1.y - row.p0.y;
-		const float valueWidth = (std::max)(m.ValueColumn(), Measure(g_ctx.regularFont, m.FontValue(), shown).x + 8.0f * s);
-		const float x0 = row.control + 3.0f * s;
-		const float x1 = row.p1.x - valueWidth - 8.0f * s;
+		const Reading reading = Read(shown);
+		const float valueWidth = (std::max)(m.ValueColumn(), reading.width + 8.0f * s);
+		const float x0 = row.control + 1.0f * s;
+		const float x1 = row.p1.x - valueWidth - 4.0f * s;
 		const float w = (std::max)(x1 - x0, 1.0f);
 
 		ImGui::SetCursorScreenPos(ImVec2(x0 - 7.0f * s, row.p0.y));
@@ -900,11 +879,12 @@ namespace cs::ui::widgets
 
 		const float origin = a_spec.min < 0.0f && a_spec.max > 0.0f && !a_spec.logarithmic ? ToNorm(0.0f, a_spec) : 0.0f;
 		const float notch = std::isfinite(a_spec.defaultValue) ? ToNorm(a_spec.defaultValue, a_spec) : a_spec.defaultValue;
-		DrawTrack(row.dl, x0, x1, row.cy, origin, ToNorm(a_value, a_spec), notch, a_text.modified, active ? 1.0f : row.hover * (over ? 1.0f : 0.5f), row.dim);
+		const float held = Animate(row.id + 3, active ? 1.0f : 0.0f, 20.0f);
+		DrawTrack(row.dl, x0, x1, row.cy, origin, ToNorm(a_value, a_spec), notch, (std::max)(held, row.hover * (over ? 1.0f : 0.5f)), held, row.dim);
 
 		// The value: click it to type.
 		ImGui::PushID(a_text.id);
-		const ImVec2 v0(row.p1.x - valueWidth, row.cy - m.ControlHeight() * 0.5f);
+		const ImVec2 v0(row.p1.x - valueWidth + 4.0f * s, row.cy - m.ControlHeight() * 0.5f);
 		const ImVec2 v1(row.p1.x, row.cy + m.ControlHeight() * 0.5f);
 		if (g_typing.id == id) {
 			float typed = a_value;
@@ -923,14 +903,11 @@ namespace cs::ui::widgets
 			const bool overValue = typeable && ImGui::IsItemHovered();
 			if (overValue) {
 				ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput);
-				row.dl->AddRectFilled(v0, v1, ToU32(Palette::ControlFill));
-				Frame(row.dl, v0, v1, ToU32(Palette::ControlEdge));
+				Fill(row.dl, v1.x - reading.width, v1.y - 1.0f * s - Hair(), v1.x, v1.y - 1.0f * s, ToU32(Palette::TextSecondary));
 			}
 			if (clicked && typeable)
 				BeginTyping(id, a_value, a_spec.integer ? 0 : Precision(a_spec.format));
-			const float textWidth = Measure(g_ctx.regularFont, m.FontValue(), shown).x;
-			const ImVec4 ink = LerpColor(Palette::TextBody, Palette::AccentHover, (std::max)(row.hover, a_text.modified ? 0.6f : 0.0f));
-			Text(row.dl, g_ctx.regularFont, m.FontValue(), ImVec2(v1.x - textWidth - (overValue ? 6.0f * s : 0.0f), row.cy - m.FontValue() * 0.5f), ImVec4(ink.x, ink.y, ink.z, ink.w * row.dim), shown);
+			DrawReading(row.dl, v1.x, row.cy, reading, ValueInk(a_text.modified, row.hover, row.dim));
 		}
 		ImGui::PopID();
 		EndRow(row);
@@ -942,99 +919,112 @@ namespace cs::ui::widgets
 		RowOutcome out{};
 		if (a_options.empty())
 			return out;
-		const auto& m = g_ctx.metrics;
+		const auto& ctx = GetFrameContext();
+		const auto& m = ctx.metrics;
 		const float s = m.scale;
-		Row row{};
-		if (!BeginRow(a_text, LabelColumnFor(a_text.label), row, out))
-			return out;
 		const int count = static_cast<int>(a_options.size());
+
+		// A few short options stand side by side at the right edge, each as wide as its words; others drop down.
+		std::array<float, 5> widths{};
+		const bool few = count > 1 && count <= static_cast<int>(widths.size());
+		float words = 0.0f;
+		for (int i = 0; few && i < count; ++i)
+			words += widths[static_cast<std::size_t>(i)] = Measure(ctx.sans, m.FontValue(), a_options[static_cast<std::size_t>(i)]).x;
+		const float room = (std::min)(ImGui::GetContentRegionAvail().x - Measure(ctx.sans, m.FontBody(), a_text.label).x - 28.0f * s, 300.0f * s);
+		const float between = few ? Snap((std::min)((room - words) / static_cast<float>(count - 1), 24.0f * s)) : 0.0f;
+		const bool abreast = few && between >= 14.0f * s;
+		const float taken = words + between * static_cast<float>(count - 1);
+
+		Row row{};
+		if (!BeginRow(a_text, abreast ? ImGui::GetContentRegionAvail().x - taken : LabelColumnFor(a_text.label), row, out))
+			return out;
 		const int current = std::clamp(a_selected, 0, count - 1);
 		const float width = row.p1.x - row.control;
-		const ImVec2 b0(Snap(row.control), Snap(row.cy - m.ControlHeight() * 0.5f));
-		const ImVec2 b1(Snap(row.p1.x), Snap(row.cy + m.ControlHeight() * 0.5f));
 		const theme::AlphaScope dim(theme::g_alpha * row.dim);
-
-		std::array<float, 5> widths{};
-		float total = 0.0f;
-		for (int i = 0; i < count && i < static_cast<int>(widths.size()); ++i)
-			total += widths[static_cast<std::size_t>(i)] = Measure(g_ctx.regularFont, m.FontValue(), a_options[static_cast<std::size_t>(i)]).x + 14.0f * s;
 		ImGui::PushID(a_text.id);
-		if (count <= static_cast<int>(widths.size()) && total <= width) {
-			row.dl->AddRectFilled(b0, b1, ToU32(Palette::ControlFill));
-			const float extra = (width - total) / static_cast<float>(count);
-			float x = b0.x;
+		if (abreast) {
+			float at = 0.0f;
+			for (int i = 0; i < current; ++i)
+				at += widths[static_cast<std::size_t>(i)] + between;
+			DrawChosen(row.dl, ImGui::GetID("##chosen"), row.control, at, at + widths[static_cast<std::size_t>(current)], row.p0.y, row.p1.y, 0.0f, true);
+			float x = row.control;
 			for (int i = 0; i < count; ++i) {
-				const float next = i + 1 == count ? b1.x : Snap(x + widths[static_cast<std::size_t>(i)] + extra);
-				ImGui::SetCursorScreenPos(ImVec2(x, row.p0.y));
+				// The pointer finds an option from halfway to its neighbours.
+				const float w = widths[static_cast<std::size_t>(i)];
+				const ImVec2 lo(x - between * 0.5f, row.p0.y);
+				const ImVec2 hi(x + w + (i + 1 == count ? 0.0f : between * 0.5f), row.p1.y);
+				ImGui::SetCursorScreenPos(lo);
 				ImGui::PushID(i);
-				if (ImGui::InvisibleButton("##segment", ImVec2(next - x, row.p1.y - row.p0.y)) && i != current && !out.reset) {
+				if (ImGui::InvisibleButton("##segment", ImVec2(hi.x - lo.x, hi.y - lo.y)) && i != current && !out.reset) {
 					a_selected = i;
 					out.changed = out.completed = true;
 				}
+				const ImGuiID id = ImGui::GetItemID();
 				const bool over = ImGui::IsItemHovered();
 				ImGui::PopID();
 				if (over)
 					Hand();
-				const bool selected = i == current;
-				if (selected)
-					row.dl->AddRectFilled(ImVec2(x, b0.y), ImVec2(next, b1.y), ToU32(Palette::ControlOn));
-				else if (over)
-					row.dl->AddRectFilled(ImVec2(x, b0.y), ImVec2(next, b1.y), ToU32(Palette::RowHover));
-				const char* label = a_options[static_cast<std::size_t>(i)];
-				const float tw = Measure(g_ctx.regularFont, m.FontValue(), label).x;
-				Text(row.dl, g_ctx.regularFont, m.FontValue(), ImVec2(x + (next - x - tw) * 0.5f, row.cy - m.FontValue() * 0.5f),
-					selected ? Palette::TextPrimary : over ? Palette::TextBody :
-															 Palette::TextSecondary,
-					label);
-				if (i > 0 && i != current && i != current + 1)
-					Fill(row.dl, x, b0.y + 6.0f * s, x + Hair(), b1.y - 6.0f * s, ToU32(Palette::Hairline));
-				x = next;
+				DrawOption(row.dl, ImVec2(x, row.p0.y), ImVec2(x + w, row.p1.y), m.FontValue(), a_options[static_cast<std::size_t>(i)], i == current, over, id);
+				x += w + between;
 			}
-			Frame(row.dl, b0, b1, ToU32(Palette::ControlEdge, 0.8f + 0.4f * row.hover));
 		} else {
-			ImGui::SetCursorScreenPos(ImVec2(b0.x, row.p0.y));
-			const bool pressed = ImGui::InvisibleButton("##box", ImVec2(b1.x - b0.x, row.p1.y - row.p0.y));
+			ImGui::SetCursorScreenPos(ImVec2(row.control, row.p0.y));
+			const bool pressed = ImGui::InvisibleButton("##box", ImVec2(width, row.p1.y - row.p0.y));
 			const bool over = ImGui::IsItemHovered();
 			if (over)
 				Hand();
 			const bool open = ImGui::IsPopupOpen("##list");
-			row.dl->AddRectFilled(b0, b1, ToU32(Palette::ControlFill, over || open ? 1.6f : 1.0f));
-			Frame(row.dl, b0, b1, ToU32(over || open ? Palette::ControlEdgeHi : Palette::ControlEdge));
-			Text(row.dl, g_ctx.regularFont, m.FontValue(), ImVec2(b0.x + 10.0f * s, row.cy - m.FontValue() * 0.5f), Palette::TextPrimary, a_options[static_cast<std::size_t>(current)], b1.x - b0.x - 34.0f * s);
-			Chevron(row.dl, ImVec2(b1.x - 13.0f * s, row.cy), 3.4f * s, 0.25f, ToU32(over || open ? Palette::TextPrimary : Palette::TextSecondary));
+			const float lit = Animate(row.id + 3, over || open ? 1.0f : 0.0f, 18.0f);
+			const float turn = Animate(row.id + 4, open ? 0.75f : 0.25f, 18.0f);
+			const char* chosen = a_options[static_cast<std::size_t>(current)];
+			const float most = width - 20.0f * s;
+			const float shown = (std::min)(Measure(ctx.sans, m.FontValue(), chosen).x, most);
+			Text(row.dl, ctx.sans, m.FontValue(), ImVec2(row.p1.x - 20.0f * s - shown, row.cy - m.FontValue() * 0.5f), ValueInk(a_text.modified, (std::max)(row.hover, lit), 1.0f), chosen, most);
+			Chevron(row.dl, ImVec2(row.p1.x - 5.0f * s, row.cy), 3.8f * s, turn, ToU32(LerpColor(Palette::TextMuted, Palette::Bright, lit)));
 			if (pressed && !out.reset)
 				ImGui::OpenPopup("##list");
 
-			const float itemHeight = 30.0f * s;
-			const float pad = 5.0f * s;
-			const float listHeight = (std::min)(itemHeight * static_cast<float>(count) + pad * 2.0f, 330.0f * s);
-			const bool above = b1.y + listHeight > g_ctx.displaySize.y - 12.0f * s;
-			ImGui::SetNextWindowPos(ImVec2(b0.x, above ? b0.y - listHeight - 2.0f * s : b1.y + 2.0f * s));
-			ImGui::SetNextWindowSize(ImVec2(b1.x - b0.x, listHeight));
+			const float item = 32.0f * s;
+			const float pad = 6.0f * s;
+			float listWidth = width;
+			for (const char* option : a_options)
+				listWidth = (std::max)(listWidth, Measure(ctx.sans, m.FontValue(), option).x + 40.0f * s);
+			listWidth = (std::min)(listWidth, row.width);
+			const float listHeight = (std::min)(item * static_cast<float>(count) + pad * 2.0f, 332.0f * s);
+			const bool above = row.p1.y + listHeight > ctx.displaySize.y - 12.0f * s;
+			ImGui::SetNextWindowPos(ImVec2(row.p1.x - listWidth, above ? row.p0.y - listHeight : row.p1.y));
+			ImGui::SetNextWindowSize(ImVec2(listWidth, listHeight));
 			ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, pad));
 			if (ImGui::BeginPopup("##list", ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings)) {
+				if (ImGui::IsWindowAppearing())
+					g_anim[row.id + 5] = 0.0f;
+				const theme::AlphaScope arriving(theme::g_alpha * Smooth(Animate(row.id + 5, 1.0f, 26.0f)));
 				auto* dl = ImGui::GetWindowDrawList();
+				const ImVec2 lo = ImGui::GetWindowPos();
+				const ImVec2 hi(lo.x + listWidth, lo.y + listHeight);
+				dl->PushClipRectFullScreen();
+				Halo(dl, lo, hi, 22.0f * s, ImVec4(0.0f, 0.0f, 0.0f, 1.0f), 0.45f);
+				dl->PopClipRect();
+				Plate(dl, lo, hi, 0.93f);
 				for (int i = 0; i < count; ++i) {
 					const ImVec2 p = ImGui::GetCursorScreenPos();
-					const float iw = ImGui::GetContentRegionAvail().x;
 					ImGui::PushID(i);
-					if (ImGui::InvisibleButton("##item", ImVec2(iw, itemHeight))) {
+					if (ImGui::InvisibleButton("##item", ImVec2(listWidth, item))) {
 						if (i != current) {
 							a_selected = i;
 							out.changed = out.completed = true;
 						}
 						ImGui::CloseCurrentPopup();
 					}
+					const ImGuiID id = ImGui::GetItemID();
 					const bool overItem = ImGui::IsItemHovered();
 					ImGui::PopID();
-					if (overItem) {
+					if (overItem)
 						Hand();
-						dl->AddRectFilled(p, ImVec2(p.x + iw, p.y + itemHeight), ToU32(Palette::RowHover, 1.5f));
-					}
-					if (i == current)
-						Fill(dl, p.x, p.y + 7.0f * s, p.x + 2.0f * s, p.y + itemHeight - 7.0f * s, ToU32(Palette::Accent));
-					Text(dl, g_ctx.regularFont, m.FontValue(), ImVec2(p.x + 12.0f * s, p.y + (itemHeight - m.FontValue()) * 0.5f),
-						i == current || overItem ? Palette::TextPrimary : Palette::TextBody, a_options[static_cast<std::size_t>(i)], iw - 20.0f * s);
+					const float hover = Animate(id + 1, overItem ? 1.0f : 0.0f, 22.0f);
+					RowLight(dl, p, ImVec2(p.x + listWidth, p.y + item), hover, i == current ? 1.0f : 0.0f);
+					Text(dl, ctx.sans, m.FontValue(), ImVec2(p.x + 16.0f * s, p.y + (item - m.FontValue()) * 0.5f),
+						i == current ? Palette::Bright : LerpColor(Palette::TextBody, Palette::Bright, hover), a_options[static_cast<std::size_t>(i)], listWidth - 26.0f * s);
 					if (i == current && ImGui::IsWindowAppearing())
 						ImGui::SetScrollHereY(0.5f);
 				}
@@ -1054,23 +1044,32 @@ namespace cs::ui::widgets
 		if (count == 0)
 			return out;
 		const theme::AlphaScope lone(RowAlpha(a_text.id));
-		const auto& m = g_ctx.metrics;
+		const auto& ctx = GetFrameContext();
+		const auto& m = ctx.metrics;
 		const float s = m.scale;
 		const auto& io = ImGui::GetIO();
 		Row row{};
-		if (!BeginRow(a_text, m.LabelColumn(), row, out, false))
+		if (!BeginRow(a_text, LabelColumn(), row, out, false))
 			return out;
-		const float gap = 6.0f * s;
+		const float gap = 14.0f * s;
 		float x = row.control;
 		if (a_swatch) {
 			float peak = 1.0f;
 			for (std::size_t i = 0; i < (std::min)(count, std::size_t{ 3 }); ++i)
 				peak = (std::max)(peak, a_values[i]);
-			const auto part = [&](std::size_t a_index) { return a_index < count ? std::clamp(a_values[a_index] / peak, 0.0f, 1.0f) : 0.0f; };
-			const float size = 14.0f * s;
-			const ImVec2 lo(Snap(x - size - 8.0f * s), Snap(row.cy - size * 0.5f));
-			row.dl->AddRectFilled(lo, ImVec2(lo.x + Snap(size), lo.y + Snap(size)), ToU32(ImVec4(part(0), part(1), part(2), 1.0f), row.dim));
-			Frame(row.dl, lo, ImVec2(lo.x + Snap(size), lo.y + Snap(size)), ToU32(Palette::ControlEdge));
+			// An offset either way of nothing shows around grey.
+			const auto part = [&](std::size_t a_index) {
+				if (a_index >= count)
+					return 0.0f;
+				const auto& channel = a_channels[a_index];
+				return channel.min < 0.0f && channel.max > 0.0f ? std::clamp(0.5f + 0.5f * a_values[a_index] / channel.max, 0.0f, 1.0f) : std::clamp(a_values[a_index] / peak, 0.0f, 1.0f);
+			};
+			const float size = Snap(12.0f * s);
+			const ImVec2 lo(Snap(x - size - 12.0f * s), Snap(row.cy - size * 0.5f));
+			const ImVec4 colour(part(0), part(1), part(2), 1.0f);
+			Halo(row.dl, lo, ImVec2(lo.x + size, lo.y + size), 7.0f * s, colour, 0.22f * row.dim);
+			row.dl->AddRectFilled(lo, ImVec2(lo.x + size, lo.y + size), ToU32(colour, row.dim));
+			Frame(row.dl, lo, ImVec2(lo.x + size, lo.y + size), ToU32(Palette::LineStrong));
 		}
 		const float cell = (row.p1.x - x - gap * static_cast<float>(count - 1)) / static_cast<float>(count);
 		ImGui::PushID(a_text.id);
@@ -1130,21 +1129,24 @@ namespace cs::ui::widgets
 					out.changed = out.completed = true;
 				}
 				const theme::AlphaScope dim(theme::g_alpha * row.dim);
-				row.dl->AddRectFilled(c0, c1, ToU32(Palette::ControlFill, over || active ? 1.6f : 1.0f));
+				const float hover = Animate(id + 1, over || active ? 1.0f : 0.0f, 20.0f);
+				const float held = Animate(id + 2, active ? 1.0f : 0.0f, 20.0f);
+				// The number stands on its own little track.
 				const float origin = spec.min < 0.0f && spec.max > 0.0f ? ToNorm(0.0f, spec) : 0.0f;
 				const float at = ToNorm(a_values[i], spec);
-				const float base = c1.y - Snap(2.0f * s);
-				row.dl->AddRectFilled(ImVec2(c0.x, base), c1, ToU32(Palette::TrackBg, 0.7f));
-				row.dl->AddRectFilled(ImVec2(c0.x + (c1.x - c0.x) * (std::min)(origin, at), base), ImVec2(c0.x + (c1.x - c0.x) * (std::max)(origin, at), c1.y), ToU32(Palette::Accent, 0.9f));
+				const float hair = Hair();
+				const float base = c1.y - hair;
+				const ImVec4 ink = LerpColor(Palette::Bright, Palette::Amber, held);
+				row.dl->AddRectFilled(ImVec2(c0.x, base), c1, ToU32(Palette::Track));
+				row.dl->AddRectFilled(ImVec2(Snap(c0.x + (c1.x - c0.x) * (std::min)(origin, at)), base - hair), ImVec2(Snap(c0.x + (c1.x - c0.x) * (std::max)(origin, at)), c1.y), ToU32(ink, 0.62f + 0.38f * hover));
 				char number[32]{};
 				std::snprintf(number, sizeof(number), a_format, static_cast<double>(a_values[i]));
 				const float size = m.FontSmall();
-				const float nw = Measure(g_ctx.regularFont, size, number).x;
+				const float nw = Measure(ctx.digits, size, number).x;
 				const float ty = row.cy - size * 0.5f - 1.0f * s;
-				const bool changed = a_values[i] != channel.defaultValue;
-				if (Measure(g_ctx.regularFont, m.FontMicro(), channel.name).x + nw + 14.0f * s < c1.x - c0.x)
-					Text(row.dl, g_ctx.regularFont, m.FontMicro(), ImVec2(c0.x + 6.0f * s, row.cy - m.FontMicro() * 0.5f - 1.0f * s), Palette::TextMuted, channel.name);
-				Text(row.dl, g_ctx.regularFont, size, ImVec2(c1.x - nw - 6.0f * s, ty), changed ? Palette::GoldAccent : Palette::TextBody, number);
+				if (Measure(ctx.sans, m.FontMicro(), channel.name).x + nw + 8.0f * s < c1.x - c0.x)
+					Text(row.dl, ctx.sans, m.FontMicro(), ImVec2(c0.x, row.cy - m.FontMicro() * 0.5f - 1.0f * s), Palette::TextMuted, channel.name);
+				Text(row.dl, ctx.digits, size, ImVec2(c1.x - nw, ty), ValueInk(a_values[i] != channel.defaultValue, hover, 1.0f), number);
 			}
 			ImGui::PopID();
 			x += cell + gap;
@@ -1157,33 +1159,20 @@ namespace cs::ui::widgets
 	RowOutcome TextRow(const RowText& a_text, std::string& a_value) noexcept
 	{
 		RowOutcome out{};
-		const auto& m = g_ctx.metrics;
-		const float s = m.scale;
+		const auto& m = GetFrameContext().metrics;
 		Row row{};
 		if (!BeginRow(a_text, LabelColumnFor(a_text.label), row, out))
 			return out;
-		const ImVec2 b0(Snap(row.control), Snap(row.cy - m.ControlHeight() * 0.5f - 1.0f * s));
-		const ImVec2 b1(Snap(row.p1.x), Snap(row.cy + m.ControlHeight() * 0.5f + 1.0f * s));
 		char buffer[512]{};
 		std::snprintf(buffer, sizeof(buffer), "%s", a_value.c_str());
-		row.dl->AddRectFilled(b0, b1, ToU32(Palette::ControlFill));
-		ImGui::SetCursorScreenPos(b0);
-		ImGui::PushFont(g_ctx.regularFont, m.FontValue());
-		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f * s, (b1.y - b0.y - m.FontValue()) * 0.5f));
-		ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-		ImGui::SetNextItemWidth(b1.x - b0.x);
-		if (ImGui::InputText(a_text.id, buffer, sizeof(buffer))) {
-			a_value = buffer;
-			out.changed = true;
-		}
-		out.completed = ImGui::IsItemDeactivatedAfterEdit();
-		const bool active = ImGui::IsItemActive();
-		if (ImGui::IsItemHovered())
-			ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput);
-		ImGui::PopStyleColor();
-		ImGui::PopStyleVar();
-		ImGui::PopFont();
-		Frame(row.dl, b0, b1, ToU32(active ? Palette::ControlEdgeHi : Palette::ControlEdge));
+		const auto field = TextField(ImVec2(row.control, row.p0.y), row.p1, m.FontValue(), 2.0f * m.scale, false, [&] {
+			if (ImGui::InputText(a_text.id, buffer, sizeof(buffer))) {
+				a_value = buffer;
+				out.changed = true;
+			}
+			out.completed = ImGui::IsItemDeactivatedAfterEdit();
+		});
+		Underline(row.dl, row.id + 3, row.control, row.p1.x, row.p1.y, field);
 		EndRow(row);
 		return out;
 	}
@@ -1194,117 +1183,119 @@ namespace cs::ui::widgets
 	{
 		if (a_labels.empty())
 			return false;
-		const auto& m = g_ctx.metrics;
+		const auto& m = GetFrameContext().metrics;
 		const float s = m.scale;
 		const float width = ImGui::GetContentRegionAvail().x;
-		const float height = a_height > 0.0f ? a_height : 30.0f * s;
+		const float height = a_height > 0.0f ? a_height : 36.0f * s;
 		const ImVec2 pos = ImGui::GetCursorScreenPos();
 		auto* dl = ImGui::GetWindowDrawList();
-		const ImVec2 lo(Snap(pos.x), Snap(pos.y));
-		const ImVec2 hi(Snap(pos.x + width), Snap(pos.y + height));
-		dl->AddRectFilled(lo, hi, ToU32(Palette::ControlFill));
-		const float dim = IsDisabled() ? 0.42f : 1.0f;
+		const float dim = IsDisabled() ? kDisabled : 1.0f;
+		const theme::AlphaScope dimmed(theme::g_alpha * dim);
 		bool changed = false;
 		const int count = static_cast<int>(a_labels.size());
+		const auto edge = [&](int a_index) { return Snap(width * static_cast<float>(a_index) / static_cast<float>(count)); };
 		ImGui::PushID(a_id);
+		Fill(dl, pos.x, pos.y + height - Hair(), pos.x + width, pos.y + height, ToU32(Palette::LineStrong, 0.85f));
+		const bool any = a_selected >= 0 && a_selected < count;
+		const bool tall = height > 40.0f * s;
+		DrawChosen(dl, ImGui::GetID("##chosen"), pos.x, any ? edge(a_selected) : 0.0f, any ? edge(a_selected + 1) : 0.0f, pos.y + height * 0.15f, pos.y + height, tall ? 0.20f : 0.12f, any);
 		for (int i = 0; i < count; ++i) {
-			const float x0 = Snap(lo.x + (hi.x - lo.x) * static_cast<float>(i) / static_cast<float>(count));
-			const float x1 = Snap(lo.x + (hi.x - lo.x) * static_cast<float>(i + 1) / static_cast<float>(count));
-			ImGui::SetCursorScreenPos(ImVec2(x0, lo.y));
+			const ImVec2 lo(pos.x + edge(i), pos.y);
+			const ImVec2 hi(pos.x + edge(i + 1), pos.y + height);
+			ImGui::SetCursorScreenPos(lo);
 			ImGui::PushID(i);
-			if (ImGui::InvisibleButton("##segment", ImVec2(x1 - x0, height)) && a_selected != i) {
+			if (ImGui::InvisibleButton("##segment", ImVec2(hi.x - lo.x, height)) && a_selected != i) {
 				a_selected = i;
 				changed = true;
 			}
+			const ImGuiID id = ImGui::GetItemID();
 			const bool over = ImGui::IsItemHovered();
 			ImGui::PopID();
 			if (over)
 				Hand();
-			const bool selected = i == a_selected;
-			if (selected || over)
-				dl->AddRectFilled(ImVec2(x0, lo.y), ImVec2(x1, hi.y), ToU32(selected ? Palette::ControlOn : Palette::RowHover));
-			if (i > 0 && !selected && i != a_selected + 1)
-				Fill(dl, x0, lo.y + 8.0f * s, x0 + Hair(), hi.y - 8.0f * s, ToU32(Palette::Hairline));
-			const std::string_view label = a_labels[static_cast<std::size_t>(i)];
-			const float tw = (std::min)(Measure(g_ctx.regularFont, m.FontValue(), label).x, x1 - x0 - 6.0f * s);
-			const ImVec4 ink = selected ? Palette::TextPrimary : over ? Palette::TextBody :
-			                                                            Palette::TextSecondary;
-			Text(dl, g_ctx.regularFont, m.FontValue(), ImVec2(x0 + (x1 - x0 - tw) * 0.5f, lo.y + (height - m.FontValue()) * 0.5f), ImVec4(ink.x, ink.y, ink.z, ink.w * dim), label, x1 - x0 - 6.0f * s);
+			DrawOption(dl, lo, hi, tall ? m.FontBody() : m.FontValue(), a_labels[static_cast<std::size_t>(i)], i == a_selected, over, id);
 		}
 		ImGui::PopID();
-		Frame(dl, lo, hi, ToU32(Palette::ControlEdge));
 		Advance(pos, width, height);
 		return changed;
 	}
 
 	bool Button(const char* a_id, std::string_view a_label, bool a_primary, const ImVec2& a_size) noexcept
 	{
-		const auto& m = g_ctx.metrics;
+		const auto& ctx = GetFrameContext();
+		const auto& m = ctx.metrics;
 		const float s = m.scale;
-		const float tw = Measure(g_ctx.regularFont, m.FontValue(), a_label).x;
-		const ImVec2 size(a_size.x > 0.0f ? a_size.x : tw + 28.0f * s, a_size.y > 0.0f ? a_size.y : 30.0f * s);
+		const float tw = Measure(ctx.sans, m.FontValue(), a_label).x;
+		const ImVec2 size(a_size.x > 0.0f ? a_size.x : tw + 32.0f * s, a_size.y > 0.0f ? a_size.y : 32.0f * s);
 		const ImVec2 pos = ImGui::GetCursorScreenPos();
 		const bool clicked = ImGui::InvisibleButton(a_id, size);
 		const bool over = ImGui::IsItemHovered();
 		const bool held = ImGui::IsItemActive();
 		if (over)
 			Hand();
-		const float hover = Animate(ImGui::GetItemID() + 1, over ? 1.0f : 0.0f, 20.0f);
-		const theme::AlphaScope dim(theme::g_alpha * (IsDisabled() ? 0.42f : 1.0f));
+		const float hover = Animate(ImGui::GetItemID() + 1, over ? 1.0f : 0.0f, 18.0f);
+		const theme::AlphaScope dim(theme::g_alpha * (IsDisabled() ? kDisabled : 1.0f));
 		auto* dl = ImGui::GetWindowDrawList();
 		const ImVec2 lo(Snap(pos.x), Snap(pos.y));
 		const ImVec2 hi(Snap(pos.x + size.x), Snap(pos.y + size.y));
-		ImVec4 ink = LerpColor(Palette::TextBody, Palette::AccentHover, hover);
-		if (a_primary) {
-			dl->AddRectFilled(lo, hi, ToU32(Palette::Accent, held ? 0.78f : 0.88f + 0.12f * hover));
-			ink = Palette::PanelInk;
-		} else {
-			dl->AddRectFilled(lo, hi, ToU32(Palette::ControlFill, 1.0f + (held ? 1.8f : 1.0f * hover)));
-			Frame(dl, lo, hi, ToU32(LerpColor(Palette::ControlEdge, Palette::ControlEdgeHi, hover)));
-		}
-		Text(dl, g_ctx.regularFont, m.FontValue(), ImVec2(lo.x + (size.x - tw) * 0.5f, lo.y + (size.y - m.FontValue()) * 0.5f), ink, a_label, size.x - 8.0f * s);
+		const ImVec4 accent = a_primary ? Palette::Amber : Palette::TextBody;
+		dl->AddRectFilled(lo, hi, ToU32(accent, (a_primary ? 0.08f : 0.025f) + (held ? 0.10f : 0.0f)));
+		if (hover > 0.01f || a_primary)
+			Rise(dl, lo, hi, accent, (a_primary ? 0.16f : 0.0f) + 0.15f * hover);
+		Frame(dl, lo, hi, ToU32(accent, (a_primary ? 0.62f : 0.26f) + 0.34f * hover));
+		Text(dl, ctx.sans, m.FontValue(), ImVec2(lo.x + (size.x - (std::min)(tw, size.x - 10.0f * s)) * 0.5f, lo.y + (size.y - m.FontValue()) * 0.5f), LerpColor(a_primary ? LerpColor(Palette::Amber, Palette::Bright, 0.55f) : Palette::TextBody, Palette::Bright, hover), a_label, size.x - 10.0f * s);
 		return clicked;
 	}
 
 	bool Link(const char* a_id, std::string_view a_label, bool a_active, float a_fontSize) noexcept
 	{
-		const auto& m = g_ctx.metrics;
+		const auto& ctx = GetFrameContext();
+		const auto& m = ctx.metrics;
 		const float s = m.scale;
 		const float size = a_fontSize > 0.0f ? a_fontSize : m.FontSmall();
-		const float tw = Measure(g_ctx.regularFont, size, a_label).x;
+		const float tw = Measure(ctx.sans, size, a_label).x;
 		const float height = size + 11.0f * s;
 		const ImVec2 pos = ImGui::GetCursorScreenPos();
 		const bool clicked = ImGui::InvisibleButton(a_id, ImVec2(tw + 4.0f * s, height));
 		const bool over = ImGui::IsItemHovered();
 		if (over)
 			Hand();
-		const float hover = Animate(ImGui::GetItemID() + 1, over ? 1.0f : 0.0f, 20.0f);
+		const ImGuiID id = ImGui::GetItemID();
+		const float hover = Animate(id + 1, over ? 1.0f : 0.0f, 18.0f);
+		const float active = Animate(id + 2, a_active ? 1.0f : 0.0f, 16.0f);
 		auto* dl = ImGui::GetWindowDrawList();
-		Text(dl, g_ctx.regularFont, size, ImVec2(pos.x, pos.y + (height - size) * 0.5f), a_active ? Palette::AccentHover : LerpColor(Palette::TextSecondary, Palette::AccentHover, hover), a_label);
-		if (a_active)
-			Fill(dl, pos.x, pos.y + height - 1.5f * s, pos.x + tw, pos.y + height, ToU32(Palette::Accent));
+		Text(dl, ctx.sans, size, ImVec2(pos.x, pos.y + (height - size) * 0.5f), LerpColor(Palette::TextSecondary, Palette::Bright, (std::max)(hover, active)), a_label);
+		// A line runs along under the pointer.
+		if (hover > 0.01f && active < 0.99f)
+			Fill(dl, pos.x, pos.y + height - 1.0f * s - Hair(), pos.x + tw * Smooth(hover), pos.y + height - 1.0f * s, ToU32(Palette::TextBody, 0.55f * (1.0f - active)));
+		if (active > 0.01f)
+			Stroke(dl, ImVec2(pos.x, pos.y + height), ImVec2(pos.x + tw, pos.y + height + Snap(2.0f * s)), Palette::Amber, active);
 		return clicked;
 	}
 
 	bool ConfirmLink(const char* a_id, std::string_view a_label, std::string_view a_confirm, float a_fontSize) noexcept
 	{
-		const auto& m = g_ctx.metrics;
+		const auto& ctx = GetFrameContext();
+		const auto& m = ctx.metrics;
 		const float s = m.scale;
 		const float size = a_fontSize > 0.0f ? a_fontSize : m.FontSmall();
 		const ImGuiID id = ImGui::GetID(a_id);
 		const bool armed = g_armed.id == id;
-		const float width = (std::max)(Measure(g_ctx.regularFont, size, a_label).x, Measure(g_ctx.regularFont, size, a_confirm).x);
+		const float width = (std::max)(Measure(ctx.sans, size, a_label).x, Measure(ctx.sans, size, a_confirm).x);
 		const float height = size + 11.0f * s;
 		const ImVec2 pos = ImGui::GetCursorScreenPos();
 		const bool clicked = ImGui::InvisibleButton(a_id, ImVec2(width + 4.0f * s, height));
 		const bool over = ImGui::IsItemHovered();
 		if (over)
 			Hand();
-		const float hover = Animate(id + 1, over ? 1.0f : 0.0f, 20.0f);
+		const float hover = Animate(id + 1, over ? 1.0f : 0.0f, 18.0f);
 		const std::string_view text = armed ? a_confirm : a_label;
-		const float tw = Measure(g_ctx.regularFont, size, text).x;
-		Text(ImGui::GetWindowDrawList(), g_ctx.regularFont, size, ImVec2(pos.x + width - tw, pos.y + (height - size) * 0.5f),
-			armed ? Palette::GoldAccent : LerpColor(Palette::TextSecondary, Palette::AccentHover, hover), text);
+		const float tw = Measure(ctx.sans, size, text).x;
+		const float left = pos.x + width - tw;
+		auto* dl = ImGui::GetWindowDrawList();
+		Text(dl, ctx.sans, size, ImVec2(left, pos.y + (height - size) * 0.5f), armed ? Palette::Amber : LerpColor(Palette::TextMuted, Palette::Bright, hover), text);
+		if (hover > 0.01f || armed)
+			Fill(dl, left, pos.y + height - 1.0f * s - Hair(), left + tw * (armed ? 1.0f : Smooth(hover)), pos.y + height - 1.0f * s, ToU32(armed ? Palette::Amber : Palette::TextBody, 0.55f));
 		if (!clicked)
 			return false;
 		if (armed) {
@@ -1315,182 +1306,191 @@ namespace cs::ui::widgets
 		return false;
 	}
 
-	bool SearchInput(const char* a_id, const char* a_placeholder, char* a_buf, std::size_t a_bufSize, float a_width, bool a_focus) noexcept
+	bool SearchInput(const char* a_id, const char* a_placeholder, char* a_buf, std::size_t a_bufSize, float a_width, bool a_focus, std::string_view a_keys) noexcept
 	{
-		const auto& m = g_ctx.metrics;
+		const auto& ctx = GetFrameContext();
+		const auto& m = ctx.metrics;
 		const float s = m.scale;
 		const float width = a_width > 0.0f ? a_width : ImGui::GetContentRegionAvail().x;
-		const float height = 32.0f * s;
-		const ImVec2 pos = ImGui::GetCursorScreenPos();
-		const ImVec2 lo(Snap(pos.x), Snap(pos.y));
-		const ImVec2 hi(Snap(pos.x + width), Snap(pos.y + height));
+		const float height = 36.0f * s;
+		const ImVec2 lo = ImGui::GetCursorScreenPos();
+		const ImVec2 hi(lo.x + width, lo.y + height);
 		auto* dl = ImGui::GetWindowDrawList();
-		dl->AddRectFilled(lo, hi, ToU32(Palette::ControlFill));
 		const bool filled = a_buf[0] != '\0';
-		const float cross = filled ? 26.0f * s : 0.0f;
+		const float indent = 27.0f * s;
+		const float tail = filled ? 24.0f * s : 0.0f;
+		bool changed = false;
 		ImGui::PushID(a_id);
-		ImGui::SetCursorScreenPos(ImVec2(lo.x + 28.0f * s, lo.y));
-		ImGui::PushFont(g_ctx.regularFont, m.FontValue());
-		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f * s, (height - m.FontValue()) * 0.5f));
-		ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-		ImGui::SetNextItemWidth(width - 28.0f * s - cross);
-		if (a_focus)
-			ImGui::SetKeyboardFocusHere();
-		bool changed = ImGui::InputTextWithHint("##text", a_placeholder, a_buf, a_bufSize);
-		const bool active = ImGui::IsItemActive();
-		const bool over = ImGui::IsItemHovered();
-		if (over)
-			ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput);
-		ImGui::PopStyleColor();
-		ImGui::PopStyleVar();
-		ImGui::PopFont();
+		const auto field = TextField(ImVec2(lo.x + indent, lo.y), ImVec2(hi.x - tail, hi.y), m.FontValue(), 0.0f, a_focus, [&] {
+			changed = ImGui::InputTextWithHint("##text", a_placeholder, a_buf, a_bufSize);
+		});
+		const ImGuiID id = ImGui::GetID("##line");
+		const float cy = lo.y + height * 0.5f;
 		if (filled) {
-			ImGui::SetCursorScreenPos(ImVec2(hi.x - cross, lo.y));
-			if (ImGui::InvisibleButton("##clear", ImVec2(cross, height))) {
+			ImGui::SetCursorScreenPos(ImVec2(hi.x - tail, lo.y));
+			if (ImGui::InvisibleButton("##clear", ImVec2(tail, height))) {
 				a_buf[0] = '\0';
 				changed = true;
 			}
-			const bool overClear = ImGui::IsItemHovered();
-			if (overClear)
+			const bool over = ImGui::IsItemHovered();
+			if (over)
 				Hand();
-			const ImVec2 c(hi.x - 13.0f * s, lo.y + height * 0.5f);
-			const float r = 3.6f * s;
-			const ImU32 col = ToU32(overClear ? Palette::TextPrimary : Palette::TextSecondary);
-			dl->AddLine(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), col, 1.4f * s);
-			dl->AddLine(ImVec2(c.x - r, c.y + r), ImVec2(c.x + r, c.y - r), col, 1.4f * s);
+			const ImVec2 c(hi.x - 6.0f * s, cy);
+			const float r = 4.0f * s;
+			const ImU32 col = ToU32(over ? Palette::Bright : Palette::TextSecondary);
+			dl->AddLine(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), col, 1.25f * s);
+			dl->AddLine(ImVec2(c.x - r, c.y + r), ImVec2(c.x + r, c.y - r), col, 1.25f * s);
+		} else if (!a_keys.empty() && !field.active) {
+			const float size = m.FontMicro();
+			const float w = Tracked(nullptr, ctx.digits, size, {}, Palette::TextMuted, a_keys, 0.08f);
+			(void)Tracked(dl, ctx.digits, size, ImVec2(hi.x - w, cy - size * 0.5f), Palette::TextMuted, a_keys, 0.08f);
 		}
+		const float lit = Animate(id + 3, field.active || filled ? 1.0f : 0.0f, 18.0f);
+		const ImU32 ink = ToU32(LerpColor(Palette::TextSecondary, Palette::Bright, lit));
+		const ImVec2 lens(lo.x + 6.5f * s, cy - 1.5f * s);
+		dl->AddCircle(lens, 5.0f * s, ink, 32, 1.25f * s);
+		dl->AddLine(ImVec2(lens.x + 3.7f * s, lens.y + 3.7f * s), ImVec2(lens.x + 8.0f * s, lens.y + 8.0f * s), ink, 1.35f * s);
+		Underline(dl, id, lo.x, hi.x, hi.y, field);
 		ImGui::PopID();
-		const ImU32 icon = ToU32(active || filled ? Palette::TextPrimary : Palette::TextSecondary);
-		const ImVec2 lens(lo.x + 14.5f * s, lo.y + height * 0.5f - 1.2f * s);
-		dl->AddCircle(lens, 4.6f * s, icon, 24, 1.4f * s);
-		dl->AddLine(ImVec2(lens.x + 3.3f * s, lens.y + 3.3f * s), ImVec2(lens.x + 7.0f * s, lens.y + 7.0f * s), icon, 1.5f * s);
-		Frame(dl, lo, hi, ToU32(active ? Palette::ControlEdgeHi : Palette::ControlEdge, over && !active ? 1.5f : 1.0f));
-		Advance(pos, width, height);
+		Advance(lo, width, height);
 		return changed;
 	}
 
 	bool NameInput(const char* a_id, const char* a_placeholder, char* a_buf, std::size_t a_bufSize, float a_width, bool a_focus) noexcept
 	{
-		const auto& m = g_ctx.metrics;
+		const auto& m = GetFrameContext().metrics;
 		const float s = m.scale;
 		const float width = a_width > 0.0f ? a_width : ImGui::GetContentRegionAvail().x;
 		const float height = 32.0f * s;
-		const ImVec2 pos = ImGui::GetCursorScreenPos();
-		const ImVec2 lo(Snap(pos.x), Snap(pos.y));
-		const ImVec2 hi(Snap(pos.x + width), Snap(pos.y + height));
-		auto* dl = ImGui::GetWindowDrawList();
-		dl->AddRectFilled(lo, hi, ToU32(Palette::ControlFill));
-		ImGui::PushFont(g_ctx.regularFont, m.FontValue());
-		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f * s, (height - m.FontValue()) * 0.5f));
-		ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-		ImGui::SetNextItemWidth(width);
-		if (a_focus)
-			ImGui::SetKeyboardFocusHere();
-		const bool entered = ImGui::InputTextWithHint(a_id, a_placeholder, a_buf, a_bufSize, ImGuiInputTextFlags_EnterReturnsTrue);
-		const bool active = ImGui::IsItemActive();
-		if (ImGui::IsItemHovered())
-			ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput);
-		ImGui::PopStyleColor();
-		ImGui::PopStyleVar();
-		ImGui::PopFont();
-		Frame(dl, lo, hi, ToU32(active ? Palette::ControlEdgeHi : Palette::ControlEdge));
-		Advance(pos, width, height);
+		const ImVec2 lo = ImGui::GetCursorScreenPos();
+		const ImVec2 hi(lo.x + width, lo.y + height);
+		bool entered = false;
+		const auto field = TextField(lo, hi, m.FontValue(), 2.0f * s, a_focus, [&] {
+			entered = ImGui::InputTextWithHint(a_id, a_placeholder, a_buf, a_bufSize, ImGuiInputTextFlags_EnterReturnsTrue);
+		});
+		Underline(ImGui::GetWindowDrawList(), ImGui::GetID(a_id), lo.x, hi.x, hi.y, field);
+		Advance(lo, width, height);
 		return entered;
 	}
 
-	bool NavItem(const char* a_id, std::string_view a_label, bool a_selected, std::string_view a_badge, float a_fit) noexcept
+	// ---- navigation ----
+
+	bool NavItem(const char* a_id, std::string_view a_label, bool a_selected, std::string_view a_badge, float a_height) noexcept
 	{
-		const auto& m = g_ctx.metrics;
+		const auto& ctx = GetFrameContext();
+		const auto& m = ctx.metrics;
 		const float s = m.scale;
 		const float width = ImGui::GetContentRegionAvail().x;
-		const float height = m.NavRow() * a_fit;
 		const ImVec2 pos = ImGui::GetCursorScreenPos();
-		const bool clicked = ImGui::InvisibleButton(a_id, ImVec2(width, height));
+		const bool clicked = ImGui::InvisibleButton(a_id, ImVec2(width, a_height));
 		const bool over = ImGui::IsItemHovered();
 		if (over)
 			Hand();
 		const ImGuiID id = ImGui::GetItemID();
 		const float hover = Animate(id + 1, over ? 1.0f : 0.0f, 20.0f);
-		const float chosen = Animate(id + 2, a_selected ? 1.0f : 0.0f, 20.0f);
+		const float chosen = Animate(id + 2, a_selected ? 1.0f : 0.0f, 16.0f);
 		auto* dl = ImGui::GetWindowDrawList();
-		const float inset = 12.0f * s;
-		const float cy = pos.y + height * 0.5f;
-		if (hover > 0.01f || chosen > 0.01f)
-			dl->AddRectFilled(pos, ImVec2(pos.x + width, pos.y + height), ToU32(Palette::RowHover, (std::max)(hover, chosen * 1.5f)));
-		if (chosen > 0.01f)
-			Fill(dl, pos.x, cy - 8.0f * s * chosen, pos.x + 2.0f * s, cy + 8.0f * s * chosen, ToU32(Palette::Accent, chosen));
+		const float cy = pos.y + a_height * 0.5f;
+		if (hover > 0.01f && chosen < 0.99f)
+			Ray(dl, pos, ImVec2(pos.x + width, pos.y + a_height), Palette::Beam, 0.8f * hover * (1.0f - chosen));
 		const float size = m.FontNav();
-		Text(dl, a_selected ? g_ctx.titleFont : g_ctx.regularFont, size, ImVec2(pos.x + inset, cy - size * 0.5f), LerpColor(Palette::TextSecondary, Palette::TextPrimary, (std::max)(hover, chosen)), a_label, width - inset);
+		float room = width - m.NavInset();
 		if (!a_badge.empty()) {
-			const float bw = Measure(g_ctx.regularFont, m.FontMicro(), a_badge).x;
-			Text(dl, g_ctx.regularFont, m.FontMicro(), ImVec2(pos.x + width - bw - 8.0f * s, cy - m.FontMicro() * 0.5f), Palette::GoldAccent, a_badge);
+			const float bw = Measure(ctx.digits, m.FontMicro(), a_badge).x;
+			Text(dl, ctx.digits, m.FontMicro(), ImVec2(pos.x + width - bw - 12.0f * s, cy - m.FontMicro() * 0.5f), Palette::Amber, a_badge);
+			room -= bw + 18.0f * s;
 		}
+		Text(dl, ctx.sans, size, ImVec2(pos.x + m.NavInset() + 3.0f * s * hover * (1.0f - chosen), cy - size * 0.5f), LerpColor(Palette::TextSecondary, Palette::Bright, (std::max)(hover, chosen)), a_label, room);
 		return clicked;
 	}
 
-	void NavGroup(std::string_view a_label, float a_fit) noexcept
+	void NavGroup(std::string_view a_label, float a_height) noexcept
 	{
-		const auto& m = g_ctx.metrics;
-		const float s = m.scale;
+		const auto& ctx = GetFrameContext();
+		const auto& m = ctx.metrics;
 		const ImVec2 pos = ImGui::GetCursorScreenPos();
-		const float height = m.NavGroupRow() * a_fit;
-		Text(ImGui::GetWindowDrawList(), g_ctx.regularFont, m.FontMicro(), ImVec2(pos.x + 12.0f * s, pos.y + height - m.FontMicro() - 5.0f * s * a_fit), Palette::TextMuted, a_label);
-		ImGui::Dummy(ImVec2(ImGui::GetContentRegionAvail().x, height));
+		const float size = m.FontMicro();
+		const ImVec2 at(pos.x + m.NavInset(), pos.y + a_height * (1.0f - 6.0f / 35.0f) - size);
+		if (ctx.isChinese)
+			(void)Tracked(ImGui::GetWindowDrawList(), ctx.sans, size, at, Palette::TextMuted, a_label, 0.24f);
+		else
+			(void)TrackedCapitals(ImGui::GetWindowDrawList(), size * 0.92f, at, Palette::TextMuted, a_label, 0.22f);
+		ImGui::Dummy(ImVec2(ImGui::GetContentRegionAvail().x, a_height));
 	}
+
+	void NavMarker(float a_offset, float a_height) noexcept
+	{
+		const float s = GetFrameContext().metrics.scale;
+		const ImGuiID id = ImGui::GetID("##marker");
+		const bool any = a_offset >= 0.0f;
+		const float shown = Animate(id, any ? 1.0f : 0.0f, 18.0f);
+		// Measured at the 1080p base, so a change of size does not send it travelling.
+		if (any && shown < 0.02f)
+			g_anim[id + 1] = a_offset / s;
+		if (shown <= 0.01f)
+			return;
+		const float at = (any ? Animate(id + 1, a_offset / s, 20.0f) : g_anim[id + 1]) * s;
+		const ImVec2 pos = ImGui::GetCursorScreenPos();
+		RowLight(ImGui::GetWindowDrawList(), ImVec2(pos.x, pos.y + at), ImVec2(pos.x + ImGui::GetContentRegionAvail().x, pos.y + at + a_height), 0.0f, shown);
+	}
+
+	// ---- stills ----
 
 	bool StyleCard(const StyleTile& a_tile) noexcept
 	{
-		const auto& m = g_ctx.metrics;
+		const auto& ctx = GetFrameContext();
+		const auto& m = ctx.metrics;
 		const float s = m.scale;
 		const ImVec2 slot = ImGui::GetCursorScreenPos();
-		const bool clicked = ImGui::InvisibleButton(a_tile.id, ImVec2(a_tile.size.x, a_tile.size.y + 25.0f * s));
+		const bool clicked = ImGui::InvisibleButton(a_tile.id, ImVec2(a_tile.size.x, a_tile.size.y + 28.0f * s));
 		const bool over = ImGui::IsItemHovered();
 		if (over)
 			Hand();
 		const ImGuiID id = ImGui::GetItemID();
-		const float hover = Animate(id + 1, over ? 1.0f : 0.0f, 16.0f);
+		const float hover = Animate(id + 1, over ? 1.0f : 0.0f, 14.0f);
 		const float chosen = Animate(id + 2, a_tile.selected ? 1.0f : 0.0f, 14.0f);
 		const float lift = a_tile.lift * chosen + (a_tile.lift > 0.0f ? 5.0f * s * hover * (1.0f - chosen) : 0.0f);
 		const ImVec2 p0(Snap(slot.x), Snap(slot.y - lift));
 		const ImVec2 p1(Snap(p0.x + a_tile.size.x), Snap(p0.y + a_tile.size.y));
 		auto* dl = ImGui::GetWindowDrawList();
+		if (chosen > 0.01f)
+			Halo(dl, p0, p1, 11.0f * s, Palette::Amber, 0.20f * chosen);
 		if (a_tile.srv) {
-			const float zoom = 0.015f * hover;
+			// It comes a little closer under the pointer.
+			const float zoom = 0.022f * hover;
 			const ImVec2 inset((a_tile.uv1.x - a_tile.uv0.x) * zoom, (a_tile.uv1.y - a_tile.uv0.y) * zoom);
 			dl->AddImage(ImTextureRef(reinterpret_cast<void*>(a_tile.srv)), p0, p1, ImVec2(a_tile.uv0.x + inset.x, a_tile.uv0.y + inset.y), ImVec2(a_tile.uv1.x - inset.x, a_tile.uv1.y - inset.y),
-				theme::ImageTint(std::clamp(0.88f + 0.12f * (std::max)(hover, chosen), 0.0f, 1.0f)));
+				theme::ImageTint(0.78f + 0.22f * (std::max)(hover, chosen)));
 		} else {
-			dl->AddRectFilled(p0, p1, ToU32(Palette::ControlFill, 1.0f + 0.8f * hover));
-			const float tw = Measure(g_ctx.regularFont, m.FontSmall(), a_tile.blank).x;
-			Text(dl, g_ctx.regularFont, m.FontSmall(), ImVec2((p0.x + p1.x - tw) * 0.5f, (p0.y + p1.y - m.FontSmall()) * 0.5f), Palette::TextMuted, a_tile.blank);
+			dl->AddRectFilled(p0, p1, ToU32(Palette::TextBody, 0.05f));
+			Rise(dl, p0, p1, Palette::TextBody, 0.05f + 0.07f * hover);
+			const float tw = Measure(ctx.sans, m.FontSmall(), a_tile.blank).x;
+			Text(dl, ctx.sans, m.FontSmall(), ImVec2((p0.x + p1.x - tw) * 0.5f, (p0.y + p1.y - m.FontSmall()) * 0.5f), Palette::TextMuted, a_tile.blank);
 		}
-		if (a_tile.selected) {
-			const float t = Hair();
-			Frame(dl, p0, p1, ToU32(Palette::AccentHover));
-			Frame(dl, ImVec2(p0.x + t, p0.y + t), ImVec2(p1.x - t, p1.y - t), ToU32(Palette::AccentHover));
-		} else {
-			Frame(dl, p0, p1, ToU32(LerpColor(Palette::Hairline, Palette::ControlEdgeHi, hover)));
-		}
-		const float size = a_tile.lift > 0.0f && a_tile.selected ? m.FontHeading() : m.FontSmall();
-		const float y = p1.y + 6.0f * s;
+		Frame(dl, p0, p1, ToU32(LerpColor(LerpColor(Palette::LineStrong, Palette::TextSecondary, hover), Palette::Amber, chosen)), Hair() * (1.0f + chosen));
+
+		const bool large = a_tile.lift > 0.0f && a_tile.selected;
+		const float size = large ? m.FontHeading() : m.FontSmall();
+		const float y = p1.y + (large ? 9.0f : 8.0f) * s;
 		float room = p1.x - p0.x;
 		if (!a_tile.tag.empty()) {
-			const float tw = Measure(g_ctx.regularFont, m.FontMicro(), a_tile.tag).x;
-			Text(dl, g_ctx.regularFont, m.FontMicro(), ImVec2(p1.x - tw, y + (size - m.FontMicro()) * 0.7f), Palette::TextMuted, a_tile.tag);
-			room -= tw + 6.0f * s;
+			const float tw = Measure(ctx.sans, m.FontMicro(), a_tile.tag).x;
+			Text(dl, ctx.sans, m.FontMicro(), ImVec2(p1.x - tw, y + (size - m.FontMicro()) * 0.8f), Palette::TextMuted, a_tile.tag);
+			room -= tw + 8.0f * s;
 		}
-		Text(dl, g_ctx.regularFont, size, ImVec2(p0.x, y), LerpColor(Palette::TextSecondary, Palette::TextPrimary, (std::max)(hover, chosen)), a_tile.title, room);
+		Text(dl, large ? ctx.serif : ctx.sans, size, ImVec2(p0.x, y), LerpColor(Palette::TextSecondary, Palette::Bright, (std::max)(hover, chosen)), a_tile.title, room);
 		return clicked;
 	}
 
 	int StyleBanner(const StyleTile& a_tile) noexcept
 	{
-		const auto& m = g_ctx.metrics;
+		const auto& ctx = GetFrameContext();
+		const auto& m = ctx.metrics;
 		const float s = m.scale;
 		const ImVec2 pos = ImGui::GetCursorScreenPos();
 		const ImVec2 p0(Snap(pos.x), Snap(pos.y));
 		const ImVec2 p1(Snap(pos.x + a_tile.size.x), Snap(pos.y + a_tile.size.y));
-		const float arrow = 40.0f * s;
+		const float arrow = 46.0f * s;
 		int action = 0;
 		ImGui::PushID(a_tile.id);
 		ImGui::SetCursorScreenPos(ImVec2(p0.x + arrow, p0.y));
@@ -1506,39 +1506,43 @@ namespace cs::ui::widgets
 			overArrow[static_cast<std::size_t>(i)] = ImGui::IsItemHovered();
 			ImGui::PopID();
 		}
-		if (over || overArrow[0] || overArrow[1])
+		const bool any = over || overArrow[0] || overArrow[1];
+		if (any)
 			Hand();
-		const float hover = Animate(ImGui::GetID("##hover"), over ? 1.0f : 0.0f, 16.0f);
+		const ImGuiID id = ImGui::GetID("##hover");
+		const float hover = Animate(id, any ? 1.0f : 0.0f, 14.0f);
+		const std::array<float, 2> lit{ Animate(id + 1, overArrow[0] ? 1.0f : 0.0f, 18.0f), Animate(id + 2, overArrow[1] ? 1.0f : 0.0f, 18.0f) };
 		ImGui::PopID();
 
 		auto* dl = ImGui::GetWindowDrawList();
 		if (a_tile.srv) {
-			// The stills are 16:9; the banner shows the middle of one.
+			// The stills are 16:9; the banner shows the middle of one, a little closer under the pointer.
 			const float aspect = (p1.x - p0.x) / (p1.y - p0.y);
-			const float keep = std::clamp((16.0f / 9.0f) / aspect, 0.2f, 1.0f);
+			const float zoom = 0.012f * hover;
+			const float du = (a_tile.uv1.x - a_tile.uv0.x) * zoom;
+			const float keep = std::clamp((16.0f / 9.0f) / aspect, 0.2f, 1.0f) * (1.0f - 2.0f * zoom);
 			const float dv = (a_tile.uv1.y - a_tile.uv0.y) * (1.0f - keep) * 0.5f;
-			dl->AddImage(ImTextureRef(reinterpret_cast<void*>(a_tile.srv)), p0, p1, ImVec2(a_tile.uv0.x, a_tile.uv0.y + dv), ImVec2(a_tile.uv1.x, a_tile.uv1.y - dv), theme::ImageTint(0.88f + 0.12f * hover));
+			dl->AddImage(ImTextureRef(reinterpret_cast<void*>(a_tile.srv)), p0, p1, ImVec2(a_tile.uv0.x + du, a_tile.uv0.y + dv), ImVec2(a_tile.uv1.x - du, a_tile.uv1.y - dv), theme::ImageTint(0.86f + 0.14f * hover));
 		} else {
-			dl->AddRectFilled(p0, p1, ToU32(Palette::GlassDeep));
+			dl->AddRectFilled(p0, p1, ToU32(Palette::TextBody, 0.05f));
 		}
-		const ImU32 clear = ToU32(ImVec4(Palette::PanelInk.x, Palette::PanelInk.y, Palette::PanelInk.z, 0.0f));
-		const ImU32 dark = ToU32(Palette::PanelInk, 0.82f);
-		dl->AddRectFilledMultiColor(ImVec2(p0.x, p0.y + (p1.y - p0.y) * 0.45f), p1, clear, clear, dark, dark);
-		const float cy = (p0.y + p1.y) * 0.5f;
+		Rise(dl, ImVec2(p0.x, p0.y + (p1.y - p0.y) * 0.38f), p1, Palette::Ink, 0.90f);
+		const ImU32 shade = ToU32(Palette::Ink, 0.62f * hover), clear = shade & ~IM_COL32_A_MASK;
+		dl->AddRectFilledMultiColor(p0, ImVec2(p0.x + arrow * 1.7f, p1.y), shade, clear, clear, shade);
+		dl->AddRectFilledMultiColor(ImVec2(p1.x - arrow * 1.7f, p0.y), p1, clear, shade, shade, clear);
+		const float cy = (p0.y + p1.y) * 0.5f - 6.0f * s;
 		for (int i = 0; i < 2; ++i) {
-			const bool hot = overArrow[static_cast<std::size_t>(i)];
-			const ImVec2 centre(i == 0 ? p0.x + arrow * 0.5f : p1.x - arrow * 0.5f, cy);
-			const float half = 13.0f * s;
-			dl->AddRectFilled(ImVec2(centre.x - half, centre.y - half), ImVec2(centre.x + half, centre.y + half), ToU32(Palette::PanelInk, hot ? 0.82f : 0.52f));
-			Chevron(dl, centre, 4.4f * s, i == 0 ? 0.5f : 0.0f, ToU32(hot ? Palette::AccentHover : Palette::TextBody));
+			const float on = lit[static_cast<std::size_t>(i)];
+			const float x = i == 0 ? p0.x + (18.0f - 2.0f * on) * s : p1.x - (18.0f - 2.0f * on) * s;
+			Chevron(dl, ImVec2(x, cy), 6.0f * s, i == 0 ? 0.5f : 0.0f, ToU32(LerpColor(Palette::TextBody, Palette::Bright, on), 0.50f + 0.50f * (std::max)(on, hover * 0.4f)));
 		}
-		const float base = p1.y - 11.0f * s;
-		Text(dl, g_ctx.titleFont, m.FontHeading(), ImVec2(p0.x + 14.0f * s, base - m.FontHeading()), Palette::AccentHover, a_tile.title);
+		const float base = p1.y - 13.0f * s;
+		Text(dl, ctx.serif, m.FontHeading(), ImVec2(p0.x + 16.0f * s, base - m.FontHeading()), Palette::Bright, a_tile.title);
 		if (!a_tile.tag.empty()) {
-			const float tw = Measure(g_ctx.regularFont, m.FontSmall(), a_tile.tag).x;
-			Text(dl, g_ctx.regularFont, m.FontSmall(), ImVec2(p1.x - 14.0f * s - tw, base - m.FontSmall() - 1.0f * s), LerpColor(Palette::TextBody, Palette::AccentHover, hover), a_tile.tag);
+			const float tw = Measure(ctx.sans, m.FontSmall(), a_tile.tag).x;
+			Text(dl, ctx.sans, m.FontSmall(), ImVec2(p1.x - 16.0f * s - tw, base - m.FontSmall() - 1.0f * s), LerpColor(Palette::TextBody, Palette::Bright, hover), a_tile.tag);
 		}
-		Frame(dl, p0, p1, ToU32(LerpColor(Palette::ControlEdge, Palette::ControlEdgeHi, hover)));
+		Frame(dl, p0, p1, ToU32(LerpColor(Palette::LineStrong, Palette::TextSecondary, hover)));
 		Advance(pos, a_tile.size.x, a_tile.size.y);
 		return action;
 	}
@@ -1546,7 +1550,8 @@ namespace cs::ui::widgets
 	RowOutcome InlineSlider(const char* a_id, const char* a_label, float& a_value, float a_min, float a_max, const char* a_format, float a_totalWidth) noexcept
 	{
 		RowOutcome out{};
-		const auto& m = g_ctx.metrics;
+		const auto& ctx = GetFrameContext();
+		const auto& m = ctx.metrics;
 		const float s = m.scale;
 		const SliderSpec spec{ .min = a_min, .max = a_max, .format = a_format };
 		const ImVec2 pos = ImGui::GetCursorScreenPos();
@@ -1554,8 +1559,8 @@ namespace cs::ui::widgets
 		const float cy = pos.y + height * 0.5f;
 		char shown[32]{};
 		std::snprintf(shown, sizeof(shown), a_format, static_cast<double>(a_value));
-		const float x0 = pos.x + Measure(g_ctx.regularFont, m.FontValue(), a_label).x + 12.0f * s;
-		const float x1 = pos.x + a_totalWidth - 48.0f * s;
+		const float x0 = pos.x + Measure(ctx.sans, m.FontValue(), a_label).x + 16.0f * s;
+		const float x1 = pos.x + a_totalWidth - 54.0f * s;
 		const float w = (std::max)(x1 - x0, 1.0f);
 		ImGui::SetCursorScreenPos(ImVec2(x0 - 6.0f * s, pos.y));
 		ImGui::InvisibleButton(a_id, ImVec2(w + 12.0f * s, height));
@@ -1576,40 +1581,40 @@ namespace cs::ui::widgets
 			out.completed = true;
 		auto* dl = ImGui::GetWindowDrawList();
 		const float hover = Animate(id + 1, over || active ? 1.0f : 0.0f, 20.0f);
-		Text(dl, g_ctx.regularFont, m.FontValue(), ImVec2(pos.x, cy - m.FontValue() * 0.5f), Palette::TextSecondary, a_label);
-		DrawTrack(dl, x0, x1, cy, 0.0f, ToNorm(a_value, spec), spec.defaultValue, false, hover, 1.0f);
-		const float tw = Measure(g_ctx.regularFont, m.FontValue(), shown).x;
-		Text(dl, g_ctx.regularFont, m.FontValue(), ImVec2(pos.x + a_totalWidth - tw, cy - m.FontValue() * 0.5f), Palette::TextPrimary, shown);
+		Text(dl, ctx.sans, m.FontValue(), ImVec2(pos.x, cy - m.FontValue() * 0.5f), Palette::TextSecondary, a_label);
+		DrawTrack(dl, x0, x1, cy, 0.0f, ToNorm(a_value, spec), spec.defaultValue, hover, Animate(id + 2, active ? 1.0f : 0.0f, 20.0f), 1.0f);
+		DrawReading(dl, pos.x + a_totalWidth, cy, Read(shown), Palette::TextBody);
 		Advance(pos, a_totalWidth, height);
 		return out;
 	}
 
 	bool DrawSplitScreenDivider(float& a_position01, const char* a_leftLabel, const char* a_rightLabel, bool a_interactive, float a_labelMinX, float a_labelMaxX) noexcept
 	{
-		const auto& m = g_ctx.metrics;
+		const auto& ctx = GetFrameContext();
+		const auto& m = ctx.metrics;
 		const float s = m.scale;
-		const ImVec2 display = g_ctx.displaySize;
+		const ImVec2 display = ctx.displaySize;
 		if (display.x < 10.0f || display.y < 10.0f)
 			return false;
-		const float x = std::clamp(a_position01, 0.05f, 0.95f) * display.x;
+		const float x = Snap(std::clamp(a_position01, 0.05f, 0.95f) * display.x);
 		auto* dl = ImGui::GetBackgroundDrawList();
-		dl->AddLine(ImVec2(x, 0.0f), ImVec2(x, display.y), IM_COL32(0, 0, 0, 115), 3.0f * s);
-		dl->AddLine(ImVec2(x, 0.0f), ImVec2(x, display.y), IM_COL32(255, 255, 255, 210), 1.4f * s);
+		const float hair = Hair();
+		dl->AddRectFilled(ImVec2(x - hair * 2.0f, 0.0f), ImVec2(x + hair * 2.0f, display.y), IM_COL32(0, 0, 0, 70));
+		dl->AddRectFilled(ImVec2(x - hair, 0.0f), ImVec2(x + hair, display.y), IM_COL32(255, 253, 248, 225));
 
-		const auto badge = [&](const char* a_text, bool a_left, bool a_gold) {
+		const auto badge = [&](const char* a_text, bool a_left, bool a_ours) {
 			if (!a_text || !*a_text)
 				return;
 			const float size = m.FontSmall();
-			const ImVec2 text = Measure(g_ctx.regularFont, size, a_text);
-			const float w = text.x + 28.0f * s;
-			const float h = size + 13.0f * s;
+			const float w = Measure(ctx.sans, size, a_text).x + 32.0f * s;
+			const float h = size + 16.0f * s;
 			const float wanted = a_left ? x - 16.0f * s - w : x + 16.0f * s;
 			const ImVec2 lo(std::clamp(wanted, a_labelMinX + 16.0f * s, (std::max)(a_labelMinX + 16.0f * s, a_labelMaxX - w - 16.0f * s)), 64.0f * s);
 			// Both labels keep to their own side of the line.
 			if (a_left ? lo.x + w > x : lo.x < x)
 				return;
-			DrawGlassPanel(dl, lo, ImVec2(lo.x + w, lo.y + h), 0.58f, a_gold);
-			Text(dl, g_ctx.regularFont, size, ImVec2(lo.x + 14.0f * s, lo.y + 6.5f * s), a_gold ? Palette::GoldAccent : Palette::TextPrimary, a_text);
+			Plate(dl, lo, ImVec2(lo.x + w, lo.y + h), 0.72f);
+			Text(dl, ctx.sans, size, ImVec2(lo.x + 16.0f * s, lo.y + 8.0f * s), a_ours ? LerpColor(Palette::Amber, Palette::Bright, 0.25f) : Palette::TextBody, a_text);
 		};
 		badge(a_leftLabel, true, false);
 		badge(a_rightLabel, false, true);
@@ -1617,8 +1622,8 @@ namespace cs::ui::widgets
 			return false;
 
 		bool dragged = false;
-		const float cy = display.y * 0.44f;
-		const float grip = 26.0f * s;
+		const float cy = Snap(display.y * 0.44f);
+		const float grip = 28.0f * s;
 		const float pad = 6.0f * s;
 		ImGui::SetNextWindowPos(ImVec2(x - grip * 0.5f - pad, cy - grip * 0.5f - pad));
 		ImGui::SetNextWindowSize(ImVec2(grip + pad * 2.0f, grip + pad * 2.0f));
@@ -1638,12 +1643,14 @@ namespace cs::ui::widgets
 			}
 			const float hover = Animate(ImGui::GetID("split_grip"), over || active ? 1.0f : 0.0f, 18.0f);
 			auto* front = ImGui::GetWindowDrawList();
-			const ImVec2 lo(x - grip * 0.5f, cy - grip * 0.5f);
-			const ImVec2 hi(x + grip * 0.5f, cy + grip * 0.5f);
-			front->AddRectFilled(lo, hi, ToU32(Palette::GlassDeep, 0.72f + 0.22f * hover));
-			Frame(front, lo, hi, ToU32(LerpColor(Palette::HairlineHi, Palette::AccentHover, hover)));
-			Chevron(front, ImVec2(x - 5.0f * s, cy), 3.6f * s, 0.5f, ToU32(Palette::AccentHover));
-			Chevron(front, ImVec2(x + 5.0f * s, cy), 3.6f * s, 0.0f, ToU32(Palette::AccentHover));
+			const ImVec2 lo(Snap(x - grip * 0.5f), Snap(cy - grip * 0.5f));
+			const ImVec2 hi(lo.x + Snap(grip), lo.y + Snap(grip));
+			Plate(front, lo, hi, 0.86f);
+			if (hover > 0.01f)
+				Frame(front, lo, hi, ToU32(Palette::Amber, hover));
+			const ImU32 ink = ToU32(LerpColor(Palette::Bright, Palette::Amber, hover));
+			Chevron(front, ImVec2(x - 5.5f * s, cy), 3.9f * s, 0.5f, ink);
+			Chevron(front, ImVec2(x + 5.5f * s, cy), 3.9f * s, 0.0f, ink);
 		}
 		ImGui::End();
 		return dragged;

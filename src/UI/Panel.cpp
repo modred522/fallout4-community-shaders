@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <format>
 #include <utility>
@@ -32,6 +33,9 @@ namespace cs::ui
 
 		// The picker on the color page replaces this row.
 		constexpr std::array<std::string_view, 1> kHiddenOnColorPage{ "ColorStyle" };
+
+		// The page's English name beside the Chinese one.
+		[[nodiscard]] std::string_view Caption(const catalog::Page& a_page) { return i18n::IsChinese() ? a_page.name.en : ""; }
 
 		[[nodiscard]] std::string_view NameOf(const Feature& a_feature)
 		{
@@ -51,6 +55,14 @@ namespace cs::ui
 			}
 			return found->second;
 		}
+	}
+
+	std::vector<widgets::Figure> PanelStatus::Figures() const
+	{
+		std::vector<widgets::Figure> figures{ { std::format("{:.0f}", fps), "FPS" }, { std::format("{:.1f}", frameMs), "MS" } };
+		if (vramKnown)
+			figures.push_back({ std::format("{:.1f}", vramGB), "GB" });
+		return figures;
 	}
 
 	Panel& Panel::Get() noexcept
@@ -245,47 +257,58 @@ namespace cs::ui
 		const auto& m = ctx.metrics;
 		const float s = m.scale;
 		const theme::AlphaScope ink(theme::g_alpha * (1.0f - widgets::DragFade()));
-		widgets::DrawPanelBackdrop(ImGui::GetBackgroundDrawList(), a_status.right, m.PanelWidth(), m.PanelFade());
+		widgets::DrawPanelBackdrop(ImGui::GetBackgroundDrawList(), a_status.right);
 		ImGui::PushStyleVar(ImGuiStyleVar_Alpha, (std::max)(theme::g_alpha, 0.02f));
 
-		const float left = a_status.right ? ctx.displaySize.x - m.PanelWidth() : 0.0f;
+		// The text follows the dark in from the screen edge.
+		const float slide = (1.0f - widgets::Smooth(a_status.reveal)) * 16.0f * s;
+		const float left = std::floor(a_status.right ? ctx.displaySize.x - m.PanelWidth() + slide : -slide);
 		ImGui::SetNextWindowPos(ImVec2(left, 0.0f));
 		ImGui::SetNextWindowSize(ImVec2(m.PanelWidth(), ctx.displaySize.y));
 		if (ImGui::Begin("##cs_panel", nullptr, kPlainWindow)) {
 			const float navX = left + m.PanelMargin();
 			const float contentX = navX + m.NavWidth() + m.NavGap();
-			const float top = 56.0f * s;
-			const float footerY = ctx.displaySize.y - 38.0f * s;
-			const float noteY = footerY - 104.0f * s;
+			const float right = contentX + m.ContentWidth();
+			const float top = 70.0f * s;
+			const float footerY = ctx.displaySize.y - 52.0f * s;
+			const float noteY = ctx.displaySize.y - 142.0f * s;
 			const float gutter = m.Gutter();
-			DrawHeader(navX, contentX + m.ContentWidth(), 24.0f * s);
+			DrawHeader(navX + m.NavInset(), right, 34.0f * s);
 
-			ImGui::SetCursorScreenPos(ImVec2(navX, top));
-			if (ImGui::BeginChild("##nav", ImVec2(m.NavWidth(), footerY - top - 6.0f * s), ImGuiChildFlags_None, kPlainChild))
+			ImGui::SetCursorScreenPos(ImVec2(navX, top + 8.0f * s));
+			if (ImGui::BeginChild("##nav", ImVec2(m.NavWidth(), footerY - top - 24.0f * s), ImGuiChildFlags_None, kPlainChild))
 				DrawNav();
 			ImGui::EndChild();
+			DrawRule(navX + m.NavWidth() + 16.0f * s, top + 8.0f * s, footerY - 18.0f * s);
 
 			ImGui::SetCursorScreenPos(ImVec2(contentX, top));
-			(void)widgets::SearchInput("##search", i18n::Tr("Search settings   (Ctrl+F)", "搜索设置，支持拼音   (Ctrl+F)"), _search, sizeof(_search), m.ContentWidth(), _focusRequested.exchange(false, std::memory_order_acq_rel));
+			(void)widgets::SearchInput("##search", i18n::Tr("Search settings", "搜索设置，支持拼音"), _search, sizeof(_search), m.ContentWidth(), _focusRequested.exchange(false, std::memory_order_acq_rel), "CTRL + F");
 			widgets::DescribeItem(i18n::Tr("Search", "搜索"), i18n::Tr("Finds settings and modules by Chinese name, pinyin or initials, English name or config key.", "可用中文、拼音全拼或首字母、英文名称和配置项名查找设置与模块。"));
 
 			// Each page keeps its own scroll position.
 			const std::string child = _search[0] ? "##page_search" : "##page_" + std::string(_page->id);
-			const float bodyY = top + 46.0f * s;
-			ImGui::SetCursorScreenPos(ImVec2(contentX - gutter, bodyY));
-			ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(gutter, 4.0f * s));
-			const bool visible = ImGui::BeginChild(child.c_str(), ImVec2(m.ContentWidth() + gutter * 2.0f, noteY - bodyY), ImGuiChildFlags_AlwaysUseWindowPadding, kPlainChild);
+			if (std::exchange(_shown, child) != child)
+				_shownAt = ImGui::GetTime();
+			const float arrival = widgets::Smooth(static_cast<float>(ImGui::GetTime() - _shownAt) / 0.22f);
+			const float bodyY = top + 42.0f * s;
+			ImGui::SetCursorScreenPos(ImVec2(contentX - gutter, bodyY + std::floor((1.0f - arrival) * 12.0f * s)));
+			ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(gutter, 0.0f));
+			const bool visible = ImGui::BeginChild(child.c_str(), ImVec2(m.ContentWidth() + gutter * 2.0f, noteY - 6.0f * s - bodyY), ImGuiChildFlags_AlwaysUseWindowPadding, kPlainChild);
 			ImGui::PopStyleVar();
 			if (visible) {
+				const theme::AlphaScope arriving(theme::g_alpha * arrival);
+				ImGui::Dummy(ImVec2(0.0f, 20.0f * s));
 				DrawContent();
 				// The weather list fills its page to the bottom.
-				ImGui::Dummy(ImVec2(0.0f, (_page->kind == catalog::PageKind::kWeather && !_search[0] ? 4.0f : 28.0f) * s));
+				ImGui::Dummy(ImVec2(0.0f, (_page->kind == catalog::PageKind::kWeather && !_search[0] ? 4.0f : 34.0f) * s));
 				widgets::ScrollHandle();
 			}
 			ImGui::EndChild();
 
-			DrawDescription(contentX, noteY, m.ContentWidth());
-			DrawFooter(navX, footerY);
+			// A long description needs the footer's place while it shows.
+			const float end = DrawDescription(contentX, noteY, m.ContentWidth());
+			const theme::AlphaScope yielding(theme::g_alpha * (1.0f - widgets::Animate(ImGui::GetID("##footer"), end > footerY + 6.0f * s ? 1.0f : 0.0f, 20.0f)));
+			DrawFooter(navX + m.NavInset(), footerY);
 		}
 		ImGui::End();
 		ImGui::PopStyleVar();
@@ -296,35 +319,58 @@ namespace cs::ui
 		const auto& ctx = widgets::GetFrameContext();
 		const auto& m = ctx.metrics;
 		auto* dl = ImGui::GetWindowDrawList();
-		(void)widgets::TrackedText(dl, m.FontMicro(), ImVec2(a_navX, a_y), Palette::TextSecondary, "COMMUNITY SHADERS", 1.5f * m.scale);
-		const auto stats = _status.vramKnown ? std::format("{:.0f} FPS      {:.1f} ms      {:.1f} GB", _status.fps, _status.frameMs, _status.vramGB) :
-		                                       std::format("{:.0f} FPS      {:.1f} ms", _status.fps, _status.frameMs);
-		const float width = widgets::Measure(ctx.regularFont, m.FontMicro(), stats).x;
-		widgets::Text(dl, ctx.regularFont, m.FontMicro(), ImVec2(a_right - width, a_y), Palette::TextMuted, stats);
+		(void)widgets::Tracked(dl, ctx.digits, m.FontMicro(), ImVec2(a_navX, a_y), Palette::TextSecondary, "COMMUNITY SHADERS", 0.30f);
+		const auto figures = _status.Figures();
+		const float size = m.FontGroup();
+		(void)widgets::Figures(dl, ImVec2(a_right - widgets::Figures(nullptr, {}, size, figures), a_y - 0.5f * m.scale), size, figures);
+	}
+
+	// The upright line between the navigation and the page, fading out at both ends.
+	void Panel::DrawRule(float a_x, float a_top, float a_bottom)
+	{
+		auto* dl = ImGui::GetWindowDrawList();
+		const float x = widgets::Snap(a_x);
+		const float upper = widgets::Snap(a_top + (a_bottom - a_top) * 0.12f);
+		const float lower = widgets::Snap(a_top + (a_bottom - a_top) * 0.80f);
+		const float hair = widgets::Hair();
+		const ImU32 lit = theme::ToU32(Palette::LineStrong, 0.72f), clear = lit & ~IM_COL32_A_MASK;
+		dl->AddRectFilledMultiColor(ImVec2(x, a_top), ImVec2(x + hair, upper), clear, clear, lit, lit);
+		dl->AddRectFilled(ImVec2(x, upper), ImVec2(x + hair, lower), lit);
+		dl->AddRectFilledMultiColor(ImVec2(x, lower), ImVec2(x + hair, a_bottom), lit, lit, clear, clear);
 	}
 
 	void Panel::DrawNav()
 	{
 		const auto& m = widgets::GetFrameContext().metrics;
 		const bool zh = i18n::IsChinese();
-		// Every page stays in sight, whatever the interface size.
-		float tall = 0.0f;
+		int rows = 0, heads = 0, rowsAbove = -1, headsAbove = 0;
 		auto group = catalog::Group::kNone;
-		for (const auto& page : catalog::Pages())
-			if (Available(page))
-				tall += m.NavRow() + (std::exchange(group, page.group) != page.group ? m.NavGroupRow() : 0.0f);
-		const float fit = std::clamp(ImGui::GetContentRegionAvail().y / tall, 0.7f, 1.0f);
+		for (const auto& page : catalog::Pages()) {
+			if (!Available(page))
+				continue;
+			heads += std::exchange(group, page.group) != page.group ? 1 : 0;
+			if (&page == _page && !_search[0]) {
+				rowsAbove = rows;
+				headsAbove = heads;
+			}
+			++rows;
+		}
+		// Every page stays in sight, whatever the interface size.
+		const float fit = std::clamp(ImGui::GetContentRegionAvail().y / (m.NavRow() * static_cast<float>(rows) + m.NavGroupRow() * static_cast<float>(heads)), 0.7f, 1.0f);
+		const float row = std::floor(m.NavRow() * fit);
+		const float head = std::floor(m.NavGroupRow() * fit);
+		widgets::NavMarker(row * static_cast<float>(rowsAbove) + head * static_cast<float>(headsAbove), row);
 		group = catalog::Group::kNone;
 		for (const auto& page : catalog::Pages()) {
 			if (!Available(page))
 				continue;
 			if (page.group != group) {
 				group = page.group;
-				widgets::NavGroup(catalog::GroupName(group).In(zh), fit);
+				widgets::NavGroup(catalog::GroupName(group).In(zh), head);
 			}
 			const bool counted = page.kind == catalog::PageKind::kChanged && _changedTotal > 0;
 			ImGui::PushID(page.id.data(), page.id.data() + page.id.size());
-			if (widgets::NavItem("##item", page.name.In(zh), &page == _page && !_search[0], counted ? std::to_string(_changedTotal) : std::string{}, fit)) {
+			if (widgets::NavItem("##item", page.name.In(zh), &page == _page && !_search[0], counted ? std::to_string(_changedTotal) : std::string{}, row)) {
 				_search[0] = '\0';
 				Open(page);
 			}
@@ -366,35 +412,32 @@ namespace cs::ui
 		}
 	}
 
-	void Panel::DrawDescription(float a_x, float a_y, float a_width)
+	float Panel::DrawDescription(float a_x, float a_y, float a_width)
 	{
 		const auto& ctx = widgets::GetFrameContext();
 		const auto& m = ctx.metrics;
 		const float s = m.scale;
-		const bool zh = ctx.isChinese;
 		auto* dl = ImGui::GetWindowDrawList();
-		dl->AddRectFilled(ImVec2(a_x, a_y), ImVec2(a_x + a_width, a_y + (std::max)(1.0f, std::floor(s + 0.25f))), theme::ToU32(Palette::HairlineHi));
+		widgets::Fill(dl, a_x, a_y, a_x + a_width, a_y + widgets::Hair(), theme::ToU32(Palette::LineStrong, 0.85f));
+		const float top = a_y + 14.0f * s;
 		const auto body = [&](std::string_view a_text, const ImVec4& a_colour, float a_top) {
 			return widgets::Paragraph(dl, m.FontSmall(), ImVec2(a_x, a_top), theme::ToU32(a_colour), a_text, a_width);
 		};
 		if (const auto* hover = widgets::CurrentHover(); hover && (!hover->title.empty() || !hover->text.empty())) {
-			float top = a_y + 12.0f * s;
+			float y = top;
 			if (!hover->title.empty()) {
-				const float meta = widgets::Measure(ctx.regularFont, m.FontMicro(), hover->meta).x;
-				widgets::Text(dl, ctx.titleFont, m.FontValue(), ImVec2(a_x, top), hover->warn ? Palette::GoldAccent : Palette::TextPrimary, hover->title, a_width - (meta > 0.0f ? meta + 16.0f * s : 0.0f));
+				const float meta = widgets::Measure(ctx.sans, m.FontGroup(), hover->meta).x;
+				widgets::Text(dl, ctx.sans, m.FontValue(), ImVec2(a_x, y), Palette::Bright, hover->title, a_width - (meta > 0.0f ? meta + 16.0f * s : 0.0f));
 				if (meta > 0.0f)
-					widgets::Text(dl, ctx.regularFont, m.FontMicro(), ImVec2(a_x + a_width - meta, top + (m.FontValue() - m.FontMicro()) * 0.6f), Palette::TextMuted, hover->meta);
-				top += m.FontValue() + 9.0f * s;
+					widgets::Text(dl, ctx.sans, m.FontGroup(), ImVec2(a_x + a_width - meta, y + (m.FontValue() - m.FontGroup()) * 0.6f), Palette::TextMuted, hover->meta);
+				y += m.FontValue() + 8.0f * s;
 			}
-			(void)body(hover->text, Palette::TextSecondary, top);
-			return;
+			return y + body(hover->text, Palette::TextSecondary, y);
 		}
-		const std::string_view text = _search[0] ? i18n::Tr("Click a heading to open its page.", "点分组标题可前往对应页面。") : _page->description.In(zh);
-		const float top = a_y + 12.0f * s;
-		const float height = body(text, Palette::TextSecondary, top);
-		(void)body(i18n::Tr("Click a number to type it. Hold Shift to adjust finely. Right-click a row or click its gold mark to restore the default. Changes save themselves.",
-					   "点数值可直接输入，按住 Shift 拖动为微调，右键某一行或点金色标记恢复默认。改动会自动保存。"),
-			Palette::TextMuted, top + height + 7.0f * s);
+		const float hint = top + 8.0f * s + body(_search[0] ? i18n::Tr("Click a heading to open its page.", "点分组标题可前往对应页面。") : _page->description.In(ctx.isChinese), Palette::TextSecondary, top);
+		return hint + body(i18n::Tr("Click a number to type it. Hold Shift to adjust finely. Right-click a row or click its gold mark to restore the default. Changes save themselves.",
+							   "点数值可直接输入，按住 Shift 拖动为微调，右键某一行或点金色标记恢复默认。改动会自动保存。"),
+						  Palette::TextMuted, hint);
 	}
 
 	void Panel::DrawFooter(float a_x, float a_y)
@@ -407,28 +450,27 @@ namespace cs::ui
 		float x = a_x;
 		// A key and what it does; also a button.
 		const auto hint = [&](const char* a_id, std::string_view a_key, std::string_view a_text, bool a_active) {
-			const float size = m.FontMicro();
-			const float key = widgets::Measure(ctx.regularFont, size, a_key).x + 12.0f * s;
-			const float text = widgets::Measure(ctx.regularFont, size, a_text).x;
-			const float height = size + 8.0f * s;
+			const float keySize = m.FontGroup();
+			const float size = m.FontGroup();
+			const float height = 28.0f * s;
+			const float cy = a_y + height * 0.5f;
+			const float key = widgets::TrackedCapitals(nullptr, keySize, {}, {}, a_key, 0.09f);
+			const float text = widgets::Measure(ctx.sans, size, a_text).x;
+			const float gap = 9.0f * s;
 			ImGui::SetCursorScreenPos(ImVec2(x, a_y));
-			const bool clicked = ImGui::InvisibleButton(a_id, ImVec2(key + 7.0f * s + text, height));
+			const bool clicked = ImGui::InvisibleButton(a_id, ImVec2(key + gap + text, height));
 			const bool over = ImGui::IsItemHovered();
 			if (over)
 				ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-			const ImVec4& ink = a_active ? Palette::GoldAccent : over ? Palette::TextPrimary :
-			                                                            Palette::TextSecondary;
-			const ImVec2 lo(std::floor(x), std::floor(a_y));
-			const ImVec2 hi(std::floor(x + key), std::floor(a_y + height));
-			dl->AddRectFilled(lo, hi, theme::ToU32(over ? Palette::ControlOn : Palette::ControlFill, over ? 1.0f : 1.4f));
-			widgets::Text(dl, ctx.regularFont, size, ImVec2(x + 6.0f * s, a_y + 4.0f * s), ink, a_key);
-			widgets::Text(dl, ctx.regularFont, size, ImVec2(x + key + 7.0f * s, a_y + 4.0f * s), ink, a_text);
-			x += key + 7.0f * s + text + 22.0f * s;
+			const float hover = widgets::Animate(ImGui::GetItemID() + 1, over ? 1.0f : 0.0f, 18.0f);
+			(void)widgets::TrackedCapitals(dl, keySize, ImVec2(x, cy - keySize * 0.5f), a_active ? Palette::Amber : theme::LerpColor(Palette::TextBody, Palette::Bright, hover), a_key, 0.09f);
+			widgets::Text(dl, ctx.sans, size, ImVec2(x + key + gap, cy - size * 0.5f), a_active ? Palette::Amber : theme::LerpColor(Palette::TextMuted, Palette::Bright, hover), a_text);
+			x += key + gap + text + 28.0f * s;
 			return clicked;
 		};
 		if (hint("##close", overlay.GetToggleKeyLabel(), i18n::Tr("Close", "收起"), false))
 			overlay.SetOpen(false);
-		(void)hint("##peek", i18n::Tr("Space", "空格"), i18n::Tr("Hold to see the scene", "按住查看画面"), false);
+		(void)hint("##peek", "Space", i18n::Tr("Hold to see the scene", "按住查看画面"), false);
 		if (ImGui::IsItemActive())
 			overlay.HoldPeek();
 		const bool bypassed = FeatureManager::Get().IsGlobalBypassActive();
@@ -440,7 +482,7 @@ namespace cs::ui
 
 	void Panel::DrawTitle(std::string_view a_name)
 	{
-		(void)widgets::ModuleHeader("##title", a_name, {}, {}, nullptr, false, true);
+		(void)widgets::ModuleHeader("##title", { .name = a_name, .caption = !_search[0] ? Caption(*_page) : "" }, nullptr, false, true);
 	}
 
 	void Panel::DrawAnchors(const catalog::Page& a_page)
@@ -459,7 +501,7 @@ namespace cs::ui
 			ImGui::PushID(static_cast<int>(i));
 			if (i > 0) {
 				ImGui::SameLine(0.0f, 18.0f * s);
-				if (ImGui::GetCursorScreenPos().x + widgets::Measure(widgets::GetFrameContext().regularFont, widgets::GetFrameContext().metrics.FontSmall(), name).x > right)
+				if (ImGui::GetCursorScreenPos().x + widgets::Measure(widgets::GetFrameContext().sans, widgets::GetFrameContext().metrics.FontSmall(), name).x > right)
 					ImGui::NewLine();
 			}
 			if (widgets::Link("##anchor", name))
@@ -513,8 +555,11 @@ namespace cs::ui
 		}
 
 		if (!a_isPage)
-			ImGui::Dummy(ImVec2(0.0f, 14.0f * s));
-		const auto header = widgets::ModuleHeader("##module", name, module && !a_isPage ? module->tag : "", module && !a_isPage ? module->description.In(zh) : "",
+			ImGui::Dummy(ImVec2(0.0f, 24.0f * s));
+		const auto header = widgets::ModuleHeader("##module",
+			{ .name = name, .caption = a_isPage ? Caption(*_page) : module ? module->tag :
+		                                                                     "",
+				.description = module && !a_isPage ? module->description.In(zh) : "" },
 			feature->SupportsEnableToggle() ? &on : nullptr, Changed(a_block.feature) > 0, a_isPage);
 		if (_scrollToModule == a_block.feature) {
 			ImGui::SetScrollHereY(0.0f);
@@ -554,8 +599,8 @@ namespace cs::ui
 			const auto* module = catalog::FindModule(block.feature);
 			ImGui::PushID(block.feature.data(), block.feature.data() + block.feature.size());
 			if (a_page.blocks.size() > 1) {
-				ImGui::Dummy(ImVec2(0.0f, 14.0f * s));
-				(void)widgets::ModuleHeader("##module", NameOf(*feature), module->tag, module->description.In(zh), nullptr, false);
+				ImGui::Dummy(ImVec2(0.0f, 24.0f * s));
+				(void)widgets::ModuleHeader("##module", { .name = NameOf(*feature), .caption = module->tag, .description = module->description.In(zh) }, nullptr, false);
 			}
 			if (_scrollToModule == block.feature) {
 				ImGui::SetScrollHereY(0.0f);
@@ -619,7 +664,7 @@ namespace cs::ui
 		for (const auto step : steps)
 			path.append(path.empty() ? "" : "  ›  ").append(step);
 
-		ImGui::Dummy(ImVec2(0.0f, 10.0f * ctx.metrics.scale));
+		ImGui::Dummy(ImVec2(0.0f, 14.0f * ctx.metrics.scale));
 		ImGui::PushID(a_section.data(), a_section.data() + a_section.size());
 		if (widgets::Link("##heading", path))
 			Go(feature, a_section);
@@ -639,7 +684,7 @@ namespace cs::ui
 		const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
 		int places = 0;
 		const auto place = [&](const char* a_id, std::string_view a_name, std::string_view a_description, auto&& a_go) {
-			const float width = widgets::Measure(widgets::GetFrameContext().regularFont, widgets::GetFrameContext().metrics.FontValue(), a_name).x + 28.0f * s;
+			const float width = widgets::Measure(widgets::GetFrameContext().sans, widgets::GetFrameContext().metrics.FontValue(), a_name).x + 32.0f * s;
 			if (places++ > 0) {
 				ImGui::SameLine(0.0f, 8.0f * s);
 				if (ImGui::GetCursorScreenPos().x + width > right) {
@@ -704,9 +749,9 @@ namespace cs::ui
 			if (Changed(name) == 0)
 				return;
 			ImGui::PushID(name.data(), name.data() + name.size());
-			ImGui::Dummy(ImVec2(0.0f, 10.0f * widgets::GetFrameContext().metrics.scale));
+			ImGui::Dummy(ImVec2(0.0f, 20.0f * widgets::GetFrameContext().metrics.scale));
 			const auto* module = catalog::FindModule(name);
-			if (widgets::ModuleHeader("##module", NameOf(a_feature), module ? module->tag : "", {}, nullptr, true).reset)
+			if (widgets::ModuleHeader("##module", { .name = NameOf(a_feature), .caption = module ? module->tag : "" }, nullptr, true).reset)
 				RestoreDefaults(a_feature);
 			if (a_feature.SupportsEnableToggle() && a_feature.IsSwitchedOn() != a_feature.DefaultEnabled()) {
 				bool on = a_feature.IsSwitchedOn();
