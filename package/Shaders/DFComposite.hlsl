@@ -3189,7 +3189,7 @@ float4 main(PSInput input) : SV_Target0
 	}
 #	endif
 
-#	if COMPOSITE_MATERIAL_EXCLUSION || COMPOSITE_FOG_STACK || defined(SSGI) || defined(VANILLA_PBR)
+#	if COMPOSITE_MATERIAL_EXCLUSION || COMPOSITE_FOG_STACK || defined(SSGI) || defined(VANILLA_PBR) || defined(GLOBAL_ILLUMINATION)
 #		if defined(OG)
 	// OG has no cb2[0].zw screen-UV rescale.
 	float2 projectedXY = float2(uv.x, 1.0 - uv.y) * 2.0 - 1.0;
