@@ -14,6 +14,7 @@
 #include <system_error>
 
 #include "Log.h"
+#include "Menu/I18n.h"
 #include "Menu/Menu.h"
 #include "Menu/Section.h"
 #include "Menu/SettingsEdit.h"
@@ -678,8 +679,8 @@ namespace cs::features
 			field(&Settings::captureFolder, { .label = "Capture folder" });
 			field(&Settings::unoptimizedShaders, { .label = "Unoptimized shaders" });
 			field(&Settings::captureFrameCount);
-			ui::native::DrawNote(std::format("Required free space: {} MiB.",
-				renderdoc::RequiredSpaceBytes(_live.Draft().captureFrameCount) / (1024 * 1024)));
+			const auto requiredMiB = renderdoc::RequiredSpaceBytes(_live.Draft().captureFrameCount) / (1024 * 1024);
+			ui::native::DrawNote(std::vformat(i18n::Tr("Needs {} MiB of free space.", "需要 {} MiB 可用空间。"), std::make_format_args(requiredMiB)));
 		}
 
 		if (const ui::Section section{ "renderdoc-capture", "Capture" }; section) {
@@ -695,14 +696,15 @@ namespace cs::features
 			try {
 				if (ui::native::DrawActionButton("##rd_open_dir", "Open Capture Directory"))
 					OpenCaptureLocation(_resolvedCaptureFolder);
-				ui::native::DrawNote(std::format("Capture Directory: {}", _resolvedCaptureFolderUtf8));
+				ui::native::DrawNote(_resolvedCaptureFolderUtf8);
 				const auto usageMiB = _captures.DiskUsageBytes() / (1024 * 1024);
-				ui::native::DrawNote(std::format("Capture Size: {:.2f} GiB", static_cast<double>(usageMiB) / 1024.0));
+				const double usageGiB = static_cast<double>(usageMiB) / 1024.0;
+				ui::native::DrawNote(std::vformat(i18n::Tr("{:.2f} GiB used.", "已占用 {:.2f} GiB。"), std::make_format_args(usageGiB)));
 				if (usageMiB > 0 && ui::native::DrawActionButton("##rd_clear_all", "Clear All Captures"))
 					ClearCaptures();
 				DrawCaptureFiles();
 			} catch (const std::filesystem::filesystem_error& error) {
-				ui::native::DrawNote(std::format("Capture directory unavailable: {}", error.what()));
+				ui::native::DrawNote(std::format("{}{}", i18n::Tr("The capture folder is not available: ", "截帧文件夹不可用："), error.what()));
 			}
 		}
 	}
@@ -715,7 +717,8 @@ namespace cs::features
 			ui::native::DrawNote("No capture files found.");
 			return;
 		}
-		ui::native::DrawNote(std::format("{} capture file(s) in directory.", files.size()));
+		const auto count = files.size();
+		ui::native::DrawNote(std::vformat(i18n::Tr("Captures in the folder: {}", "共 {} 个截帧文件。"), std::make_format_args(count)));
 	}
 
 	namespace

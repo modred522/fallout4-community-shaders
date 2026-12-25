@@ -1,6 +1,7 @@
 #include "ABComparison.h"
 
 #include "Log.h"
+#include "Menu/I18n.h"
 #include "Menu/Menu.h"
 #include "Menu/Section.h"
 #include "Menu/SettingsEdit.h"
@@ -8,6 +9,7 @@
 #include "Render/ShaderInjection.h"
 #include "Settings/LiveSettings.h"
 #include "UI/NativeWidgetsBridge.h"
+#include "UI/PanelCatalog.h"
 #include "Utils/PerfUtils.h"
 
 #include <algorithm>
@@ -24,6 +26,34 @@ namespace cs::features::performance_overlay
 	namespace
 	{
 		auto* L = cs::log::Get("cs.feature.performanceoverlay");
+
+		// The two sides as the panel names them; logs and tools keep the labels.
+		std::string SideName(std::string_view a_label)
+		{
+			if (a_label == "USER")
+				return i18n::Tr("Baseline", "基准设置");
+			if (a_label == "TEST")
+				return i18n::Tr("Changed", "改动后");
+			if (a_label == "CS off")
+				return i18n::Tr("Effects off", "关闭全部效果");
+			if (a_label == "CS on")
+				return i18n::Tr("Effects on", "开启全部效果");
+			return std::string(a_label);
+		}
+
+		const char* ValidityText(ABComparison::Validity a_validity)
+		{
+			switch (a_validity) {
+			case ABComparison::Validity::kValid:
+				return i18n::Tr("Reliable", "结果可靠");
+			case ABComparison::Validity::kMarginal:
+				return i18n::Tr("Rough", "结果仅供参考");
+			case ABComparison::Validity::kCapped:
+				return i18n::Tr("The frame rate is capped, so the result means little", "帧率被限制，结果没有意义");
+			default:
+				return i18n::Tr("Not enough data yet", "数据还不够");
+			}
+		}
 
 		// A switch recreates resources; sample only after both gates pass.
 		constexpr int kSettleFrames = 10;
@@ -431,15 +461,19 @@ namespace cs::features::performance_overlay
 		for (auto* feature : FeatureManager::Get().GetAll()) {
 			if (!feature->IsActive())
 				continue;
-			if (!feature->FollowsShaderOwnership())
-				unaffected += std::format("{}{}", unaffected.empty() ? "" : ", ", feature->GetDisplayName());
+			if (feature->FollowsShaderOwnership() || !feature->IsInMenu())
+				continue;
+			const auto* module = ui::catalog::FindModule(feature->GetName());
+			unaffected += unaffected.empty() ? "" : i18n::Tr(", ", "、");
+			unaffected += module ? std::string_view(module->name.In(i18n::IsChinese())) : feature->GetDisplayName();
 		}
 		const RunOptions options;
-		return std::format(
-			"Alternates custom shaders on and off in {} second windows for {} cycles. Off still includes CS hooks and per-draw lookups{}, "
-			"so it reads lower than removing the plugin.",
-			options.windowSeconds, options.cycles,
-			unaffected.empty() ? "" : std::format(", and features that do not follow shader ownership ({})", unaffected));
+		auto text = std::vformat(i18n::Tr("Turns the effects off and on every {} seconds, {} times over. The plugin's own small overhead is not part of the result.",
+									 "每 {} 秒关闭再开启一次全部效果，共 {} 轮。本插件自身的少量固定开销不计入结果。"),
+			std::make_format_args(options.windowSeconds, options.cycles));
+		if (!unaffected.empty())
+			text += std::vformat(i18n::Tr(" These stay on: {}.", "以下模块始终开启，也不计入：{}。"), std::make_format_args(unaffected));
+		return text;
 	}
 
 	std::expected<void, std::string> ABComparison::Try(const std::function<void()>& a_action)
@@ -463,7 +497,7 @@ namespace cs::features::performance_overlay
 	void ABComparison::DrawControls()
 	{
 		ui::native::DrawNote("Capture USER before editing TEST. Set the interval to 0 to restore TEST.");
-		if (_restorePending && ui::native::DrawActionButton("##ab_retry", std::format("Retry {} Restoration", _labelB)))
+		if (_restorePending && ui::native::DrawActionButton("##ab_retry", std::format("{}{}", i18n::Tr("Restore again: ", "重新恢复："), SideName(_labelB))))
 			Attempt([this] { SetInterval(0); });
 		if (ui::native::DrawActionButton("##ab_capture", "Capture USER Baseline", {}, _testing || _restorePending))
 			CaptureBaseline();
@@ -488,22 +522,28 @@ namespace cs::features::performance_overlay
 	{
 		if (_testing) {
 			const auto progress = GetProgress();
-			ui::native::DrawNote(std::format("Variant {} ({}): {:.1f} seconds left",
-				_variantB ? "B" : "A", _variantB ? _labelB : _labelA, progress.windowSecondsLeft));
+			const auto side = SideName(_variantB ? _labelB : _labelA);
+			auto line = std::vformat(i18n::Tr("Measuring: {}, {:.0f} seconds left", "正在测量：{}，还剩 {:.0f} 秒"), std::make_format_args(side, progress.windowSecondsLeft));
 			if (progress.scripted)
-				ui::native::DrawNote(std::format("Window {} of {}", progress.window, progress.windows));
+				line += std::vformat(i18n::Tr(" (part {} of {})", "（第 {} 段，共 {} 段）"), std::make_format_args(progress.window, progress.windows));
+			ui::native::DrawNote(line);
 		}
 		if (!_testError.empty())
-			ui::native::DrawNote(std::format("A/B error: {}", _testError));
+			ui::native::DrawNote(std::format("{}{}", i18n::Tr("The test stopped: ", "测试中止："), _testError));
 		const auto summary = Summarize();
 		if (!summary)
 			return;
 		if (summary->comparable) {
-			ui::native::DrawNote(std::format("{} minus {} per frame: {} ({:.2f} ms / {:.1f} FPS {}, {:.2f} ms / {:.1f} FPS {})",
-				_labelB, _labelA, DescribeDelta(*summary),
-				summary->meanB, summary->fpsB, _labelB, summary->meanA, summary->fpsA, _labelA));
+			const auto line = [](std::string_view a_label, double a_ms, double a_fps) {
+				ui::native::DrawNote(std::format("{}{}{:.2f} ms · {:.0f} FPS", SideName(a_label), i18n::Tr(": ", "："), a_ms, a_fps));
+			};
+			line(_labelA, summary->meanA, summary->fpsA);
+			line(_labelB, summary->meanB, summary->fpsB);
+			ui::native::DrawNote(std::format("{}{:+.2f}{} ms", i18n::Tr("Difference per frame: ", "每帧相差："), summary->delta,
+				summary->deltaStdErr ? std::format(" ± {:.2f}", *summary->deltaStdErr) : std::string{}));
 		}
-		ui::native::DrawNote(std::format("{}: {} frames, {:.1f} seconds, {} excluded, {:.1f}% valid",
-			ValidityName(summary->validity), summary->frames, summary->duration, summary->excluded, summary->validPercent));
+		const char* validity = ValidityText(summary->validity);
+		ui::native::DrawNote(std::vformat(i18n::Tr("{}. {} frames in {:.0f} seconds, {} left out.", "{}。共 {} 帧、{:.0f} 秒，剔除 {} 帧。"),
+			std::make_format_args(validity, summary->frames, summary->duration, summary->excluded)));
 	}
 }

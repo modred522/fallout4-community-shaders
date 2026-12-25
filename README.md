@@ -84,7 +84,6 @@ Summary of changes on this `custom` branch relative to [northaxosky/fallout4-com
 | **[Fallout 4 Script Extender (F4SE)](https://f4se.silverlock.org/)** | Required. |
 | **[Address Library for F4SE](https://www.nexusmods.com/fallout4/mods/47327)** | Required. |
 | **[Addictol](https://www.nexusmods.com/fallout4/mods/84214)** | Recommended. All-in-one engine patch (stability, performance, bug fixes) by Dear-Modding-FO4 (includes me), the maintainers of the CommonLibF4 fork this plugin builds on. |
-| **[DearModdingUI](https://github.com/Dear-Modding-FO4/DearModdingUI)** | Recommended. Provides the in-game menu, performance overlay, and shader compilation window. Use DearModdingUI plugin 0.2.2 (host ABI 2.2) or a later 2.x release; hosts that lack a feature do not show it, and other ABI majors are logged and ignored, leaving Community Shaders headless. |
 
 ---
 
@@ -158,7 +157,7 @@ The menu writes only changed values. Reset restores each setting's commented def
 
 ## Shader compilation
 
-Shaders compile at startup when they are not already cached, such as on first launch or after an update that changes them. When compilation takes over a second, Continue, Load, and New Game wait behind the main menu's loading spinner until it finishes, and DearModdingUI shows a progress window.
+Shaders compile at startup when they are not already cached, such as on first launch or after an update that changes them. When compilation takes over a second, Continue, Load, and New Game wait behind the main menu's loading spinner until it finishes, and a badge in the corner shows the progress.
 
 Set `background_compilation = true` under `[shader_cache]` to play while shaders compile instead. It applies at the next launch, and shaders not yet compiled render as stock. Loads that bypass the main menu, such as the console `load` command or autoload mods, are never held and render stock shaders until compilation finishes.
 
@@ -166,7 +165,14 @@ Set `background_compilation = true` under `[shader_cache]` to play while shaders
 
 ## In-game Menu
 
-Settings, feature toggles, and the performance overlay use [DearModdingUI](https://github.com/Dear-Modding-FO4/dearmoddingui). Without it, edit the TOML file instead.
+Press `Shift+F2` in game to open the panel; another key can be chosen on its **Panel** page. No other mod is needed.
+
+- Search finds settings by name in English or Chinese, by pinyin, and by config key.
+- Click a number to type it, hold `Shift` while dragging for fine steps, and right-click a row to restore its default.
+- **Changed** lists every setting that differs from its default.
+- `Shift+F3` compares with vanilla, holding `Space` hides the panel, and `F10` shows the performance readout.
+
+Changes save to the TOML file by themselves; the file can also be edited by hand.
 
 ---
 

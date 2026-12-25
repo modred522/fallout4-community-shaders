@@ -72,6 +72,8 @@ namespace cs::ui
 		FieldPresentation look;
 		// Names the setting in RestartPending(); the label when empty.
 		std::string_view restart;
+		// Read at launch only.
+		bool nextLaunch = false;
 	};
 
 	// Per field id, a note its row shows (the current weather's override of the setting).

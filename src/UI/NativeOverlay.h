@@ -13,38 +13,22 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 #include <windows.h>
 #include <winrt/base.h>
 
-namespace cs
-{
-	class Feature;
-}
-
 namespace cs::ui
 {
-	// Standalone zero-DmUI modern native UI overlay for Fallout 4 Community Shaders.
-	// Hooks the final IDXGISwapChain::Present & ResizeBuffers via Detours (compatible with
-	// Upscaling Custom / DLSS / FSR / XeSS / FG on both AE and OG 1.10.163), renders
-	// real-time Kawase frosted-glass panels with an editorial minimalist aesthetic.
+	// The settings panel's host: hooks the swap chain's Present and ResizeBuffers (with any upscaler, on AE and OG), takes
+	// the input while the panel is open, and draws the panel, the style strip, the status badges and the toasts.
 	class NativeOverlay
 	{
 	public:
 		enum class Mode : std::uint8_t
 		{
-			kDrawer = 0,     // Sleek left frosted glass drawer (~21% width, 79% live game visible)
-			kFilmstrip = 1,  // Immersive bottom horizontal color style strip (~19% height, 81% visible)
-		};
-
-		enum class Tab : std::uint8_t
-		{
-			kOverview = 0,
-			kStyles = 1,
-			kWeather = 2,
-			kGraphics = 3,
-			kSettings = 4,
-			kDeveloper = 5,
+			kDrawer = 0,     // the panel at the screen edge
+			kFilmstrip = 1,  // the color styles along the bottom
 		};
 
 		enum class ToastTone : std::uint8_t
@@ -76,12 +60,13 @@ namespace cs::ui
 		void SetMode(Mode a_mode) noexcept;
 		[[nodiscard]] Mode GetMode() const noexcept { return _mode.load(std::memory_order_acquire); }
 
+		// A page or module of the panel, or "styles" for the strip.
 		bool SelectPageById(std::string_view a_id) noexcept;
+		// Hides everything while Space or the mouse button is held.
+		void HoldPeek() noexcept { _peek.store(true, std::memory_order_release); }
+		void ToggleGlobalBypass() noexcept;
 		void SetPerfHudVisible(bool a_visible) noexcept { _perfHudVisible.store(a_visible, std::memory_order_release); }
 		[[nodiscard]] bool IsPerfHudVisible() const noexcept { return _perfHudVisible.load(std::memory_order_acquire); }
-
-		void SetGlassOpacity(float a_opacity) noexcept;
-		[[nodiscard]] float GetGlassOpacity() const noexcept { return _glassOpacity.load(std::memory_order_acquire); }
 
 		void SetDrawerRight(bool a_right) noexcept { _drawerRight.store(a_right, std::memory_order_release); }
 		[[nodiscard]] bool IsDrawerRight() const noexcept { return _drawerRight.load(std::memory_order_acquire); }
@@ -124,27 +109,16 @@ namespace cs::ui
 		void QueryVramUsage(float& a_usedGB, float& a_budgetGB) noexcept;
 		void UpdateFramerate(float a_dt) noexcept;
 
-		void DrawFrame(float a_dt, ID3D11ShaderResourceView* a_blurSRV) noexcept;
-		void DrawLeftDrawer(const theme::Metrics& a_m) noexcept;
-		void DrawBottomFilmstrip(const theme::Metrics& a_m) noexcept;
-		void DrawOverviewTab(const theme::Metrics& a_m) noexcept;
-		void DrawWeatherTab(const theme::Metrics& a_m) noexcept;
-		void DrawGraphicsTab(const theme::Metrics& a_m) noexcept;
-		void DrawSettingsTab(const theme::Metrics& a_m) noexcept;
-		void DrawDeveloperTab(const theme::Metrics& a_m) noexcept;
-		void DrawFeatureBlock(cs::Feature& a_feature, bool a_zh, bool a_showReset) noexcept;
-		void FlushAllFeatureEdits() noexcept;
-		void DrawPerfCapsule(const theme::Metrics& a_m) noexcept;
-		void DrawBypassCapsule(const theme::Metrics& a_m) noexcept;
-		void DrawShaderCompileCapsule(const theme::Metrics& a_m) noexcept;
-		void ToggleGlobalBypassLive() noexcept;
-		void DrawToasts(const theme::Metrics& a_m, float a_dt) noexcept;
-		void DrawEditorialCursor(const theme::Metrics& a_m) noexcept;
-		void DrawInteractiveSplitScreen() noexcept;
+		// Returns whether the key was ours alone.
+		[[nodiscard]] bool OnKeyDown(WPARAM a_key) noexcept;
 
-		static void DrawStyleTileUV(std::string_view a_styleId, ImVec2& a_uv0, ImVec2& a_uv1) noexcept;
-		static const char* ShortStyleName(std::string_view a_id, bool a_zh, const std::string& a_fallback) noexcept;
-		static const char* ShortStyleTag(std::string_view a_id, bool a_isLut, std::int32_t a_tonemapper) noexcept;
+		void DrawFrame(float a_dt, ID3D11ShaderResourceView* a_blurSRV) noexcept;
+		// Left and right end of the screen the panel leaves free.
+		[[nodiscard]] std::pair<float, float> FreeSpan(const theme::Metrics& a_m) const noexcept;
+		void DrawSplitScreen() noexcept;
+		void DrawStatusBadges(const theme::Metrics& a_m, bool a_readout) noexcept;
+		void DrawToasts(const theme::Metrics& a_m, float a_dt) noexcept;
+		void DrawCursor(const theme::Metrics& a_m) noexcept;
 
 		std::mutex _renderMutex;
 		std::atomic_bool _ready{ false };
@@ -152,8 +126,11 @@ namespace cs::ui
 		std::atomic_bool _perfHudVisible{ false };
 		std::atomic_bool _drawerRight{ false };
 		std::atomic<Mode> _mode{ Mode::kDrawer };
-		std::atomic<Tab> _activeTab{ Tab::kOverview };
-		std::atomic<float> _glassOpacity{ 1.00f };  // Scrim opacity intensity multiplier (0.50..1.35)
+		std::atomic_bool _peek{ false };
+		// Whether a text field has the keyboard, and whether Escape has something to close inside the panel.
+		std::atomic_bool _typing{ false };
+		std::atomic_bool _escapeClosesItem{ false };
+		std::atomic_bool _escapePressed{ false };
 
 		ID3D11Device* _device{};
 		ID3D11DeviceContext* _context{};
@@ -167,7 +144,7 @@ namespace cs::ui
 
 		ImGuiContext* _imguiCtx{};
 		ImFont* _fontRegular{};
-		ImFont* _fontBold{};
+		ImFont* _fontTitle{};
 		NativeBlur _blur;
 
 		std::uint32_t _bbWidth{};
@@ -180,29 +157,14 @@ namespace cs::ui
 		double _vramPollAccum{ 10.0 };
 		bool _inputIsolated{};
 		bool _prevPollingEnabled{ true };
-		int _osCursorForcedCount{};
-		bool _holdPeekHide{};
+		// 0 hidden, 1 fully shown.
+		float _reveal{};
+		bool _wasOpen{};
 
 		std::atomic<std::uint32_t> _toggleVk{ VK_F2 };
 		std::atomic<std::uint8_t> _toggleMods{ 1 };  // bit 0: Shift, bit 1: Ctrl, bit 2: Alt
 		mutable std::mutex _hotkeyMutex;
-		std::string _toggleKeyLabel{ "SHIFT+F2" };
-
-		int _styleFilter{ 0 };  // 0 All, 1 Builtin, 2 Film LUT, 3 Custom
-		int _selectedGraphicsIdx{ 0 };
-		int _weatherCategory{ 0 };  // 0 All, 1 Pleasant, 2 Cloudy, 3 Rainy, 4 Radstorm, 5 Dusty
-		bool _weatherInstant{ true };
-		float _weatherHourDraft{ 12.0f };
-		bool _weatherHourDragging{ false };
-		float _weatherTimeScaleDraft{ 20.0f };
-		char _weatherSearchBuf[96]{};
-		std::string _lastFilmstripActiveId;
-		bool _filmstripScrollDirty{ true };
-		bool _keepColorStyleOnPreset{ true };
-		bool _perfExpanded{ false };
-		bool _showSaveStylePopup{ false };
-		bool _showSavePresetPopup{ false };
-		char _saveNameBuf[64]{};
+		std::string _toggleKeyLabel{ "Shift+F2" };
 
 		host::ShaderCompileOverlayModel _compileModel;
 		host::ShaderCompilePresentation _compileState;

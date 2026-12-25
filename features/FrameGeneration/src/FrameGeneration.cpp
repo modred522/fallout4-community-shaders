@@ -511,7 +511,7 @@ namespace cs::features
 					currentGeneration == 2 &&
 					generationOptions.front().value == 2 &&
 					generationOptions.front().enabled) {
-					ui::native::DrawNote("Generation: 2x");
+					ui::native::DrawNote(i18n::Tr("Multiplier: 2x", "帧生成倍率：2x"));
 				} else {
 					// One dropdown over the mode and the fixed multiplier.
 					auto generation = currentGeneration;

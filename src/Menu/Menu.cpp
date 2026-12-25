@@ -47,9 +47,15 @@ namespace cs
 		_toggleKey = selection.toggleKey.empty() ? std::string("Shift+F2") : selection.toggleKey;
 		_drawerSide = (selection.drawerSide == "right") ? std::string("right") : std::string("left");
 		_developerMode = selection.developerMode;
+		_interfaceScale = selection.interfaceScale;
+		_backdrop = selection.backdrop;
+		_fadeWhileDragging = selection.fadeWhileDragging;
+		_keepStyleOnPreset = selection.keepStyleOnPreset;
+		_performanceReadout = selection.performanceReadout;
 		i18n::Initialize(_languageMode);
 		ui::NativeOverlay::Get().SetToggleKey(_toggleKey);
 		ui::NativeOverlay::Get().SetDrawerRight(_drawerSide == "right");
+		ui::NativeOverlay::Get().SetPerfHudVisible(_performanceReadout);
 
 		const auto* menu = root["menu"].as_table();
 		if (!menu)
@@ -83,7 +89,12 @@ namespace cs
 																	   .language = _languageMode,
 																	   .developerMode = _developerMode,
 																	   .toggleKey = _toggleKey,
-																	   .drawerSide = _drawerSide });
+																	   .drawerSide = _drawerSide,
+																	   .interfaceScale = _interfaceScale,
+																	   .backdrop = _backdrop,
+																	   .fadeWhileDragging = _fadeWhileDragging,
+																	   .keepStyleOnPreset = _keepStyleOnPreset,
+																	   .performanceReadout = _performanceReadout });
 		toml::table previews;
 		for (const auto& [feature, view] : _debugViews.Previews())
 			previews.insert_or_assign(feature, view);
@@ -130,6 +141,46 @@ namespace cs
 			return;
 		_drawerSide = normalized;
 		ui::NativeOverlay::Get().SetDrawerRight(_drawerSide == "right");
+		(void)Save();
+	}
+
+	void Menu::SetInterfaceScale(float a_scale)
+	{
+		if (_interfaceScale == a_scale)
+			return;
+		_interfaceScale = a_scale;
+		(void)Save();
+	}
+
+	void Menu::SetBackdrop(float a_strength, bool a_save)
+	{
+		_backdrop = a_strength;
+		if (a_save)
+			(void)Save();
+	}
+
+	void Menu::SetFadeWhileDragging(bool a_enabled)
+	{
+		if (_fadeWhileDragging == a_enabled)
+			return;
+		_fadeWhileDragging = a_enabled;
+		(void)Save();
+	}
+
+	void Menu::SetKeepStyleOnPreset(bool a_enabled)
+	{
+		if (_keepStyleOnPreset == a_enabled)
+			return;
+		_keepStyleOnPreset = a_enabled;
+		(void)Save();
+	}
+
+	void Menu::SetPerformanceReadout(bool a_visible)
+	{
+		ui::NativeOverlay::Get().SetPerfHudVisible(a_visible);
+		if (_performanceReadout == a_visible)
+			return;
+		_performanceReadout = a_visible;
 		(void)Save();
 	}
 

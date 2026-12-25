@@ -6,8 +6,7 @@
 
 namespace cs::ui
 {
-	// Lightweight 2-pass quarter-res Dual-Kawase backdrop blur for frosted-glass panels.
-	// Runs strictly when the native UI is visible (0.000 ms when closed).
+	// Quarter-size Kawase blur of the back buffer behind the panel and the badges; runs only while one is visible.
 	class NativeBlur
 	{
 	public:

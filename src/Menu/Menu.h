@@ -21,10 +21,20 @@ namespace cs
 		[[nodiscard]] const std::string& GetToggleKey() const noexcept { return _toggleKey; }
 		[[nodiscard]] const std::string& GetDrawerSide() const noexcept { return _drawerSide; }
 		[[nodiscard]] bool IsDrawerRight() const noexcept { return _drawerSide == "right"; }
+		[[nodiscard]] float GetInterfaceScale() const noexcept { return _interfaceScale; }
+		[[nodiscard]] float GetBackdrop() const noexcept { return _backdrop; }
+		[[nodiscard]] bool FadesWhileDragging() const noexcept { return _fadeWhileDragging; }
+		[[nodiscard]] bool KeepsStyleOnPreset() const noexcept { return _keepStyleOnPreset; }
 		void SetDeveloperMode(bool a_enabled);
 		void SetLanguageMode(std::string a_mode);
 		void SetToggleKey(std::string a_key);
 		void SetDrawerSide(std::string a_side);
+		void SetInterfaceScale(float a_scale);
+		// Saves only when a_save is set, so a drag writes the file once.
+		void SetBackdrop(float a_strength, bool a_save);
+		void SetFadeWhileDragging(bool a_enabled);
+		void SetKeepStyleOnPreset(bool a_enabled);
+		void SetPerformanceReadout(bool a_visible);
 		void ApplyDebugViewSelections();
 		void SelectDebugView(const Feature& a_feature, std::string_view a_view);
 
@@ -41,6 +51,11 @@ namespace cs
 		std::string _languageMode{ "auto" };
 		std::string _toggleKey{ "Shift+F2" };
 		std::string _drawerSide{ "left" };
+		float _interfaceScale{ 1.0f };
+		float _backdrop{ 1.0f };
+		bool _fadeWhileDragging{ true };
+		bool _keepStyleOnPreset{ true };
+		bool _performanceReadout{ false };
 		bool _developerMode{ false };
 	};
 }

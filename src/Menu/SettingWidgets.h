@@ -4,8 +4,11 @@
 #include "Settings/SettingsSchema.h"
 #include "UI/NativeWidgetsBridge.h"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <concepts>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
@@ -50,31 +53,24 @@ namespace cs::ui
 		const bool modified = (a_value != a_default);
 		native::FieldState st{};
 		if constexpr (std::same_as<T, bool>) {
-			st = native::DrawBoolField(id.c_str(), a_spec.look.label, a_spec.look.help, a_value, modified, true);
+			st = native::DrawBoolField(id.c_str(), a_spec.look.label, a_spec.look.help, a_value, a_default, true, a_spec.nextLaunch);
 		} else if constexpr (std::floating_point<T>) {
 			float fv = static_cast<float>(a_value);
 			const bool isLog = (static_cast<std::uint32_t>(a_spec.look.flags) &
 								   static_cast<std::uint32_t>(SliderFlags::kLogarithmic)) != 0u;
 			st = native::DrawFloatField(
-				id.c_str(), a_spec.look.label, a_spec.look.help, fv,
+				id.c_str(), a_spec.look.label, a_spec.look.help, fv, static_cast<float>(a_default),
 				static_cast<float>(a_edit.min), static_cast<float>(a_edit.max),
-				a_spec.look.scale, a_spec.look.format, modified, true, isLog);
+				a_spec.look.scale, a_spec.look.format, true, isLog, a_spec.nextLaunch);
 			if (st.changed)
 				a_value = static_cast<T>(fv);
-		} else if constexpr (std::unsigned_integral<T>) {
-			std::uint32_t uv = static_cast<std::uint32_t>(a_value);
-			st = native::DrawUIntField(
-				id.c_str(), a_spec.look.label, a_spec.look.help, uv,
-				static_cast<std::uint32_t>(a_edit.min), static_cast<std::uint32_t>(a_edit.max),
-				a_spec.look.format, modified, true);
-			if (st.changed)
-				a_value = static_cast<T>(uv);
-		} else if constexpr (std::signed_integral<T>) {
+		} else if constexpr (std::integral<T>) {
+			const auto bounded = [](auto a_number) { return static_cast<int>(std::clamp<std::int64_t>(static_cast<std::int64_t>(a_number), -1000000, 1000000)); };
 			int iv = static_cast<int>(a_value);
 			st = native::DrawIntField(
-				id.c_str(), a_spec.look.label, a_spec.look.help, iv,
-				static_cast<int>(a_edit.min), static_cast<int>(a_edit.max),
-				a_spec.look.format, modified, true);
+				id.c_str(), a_spec.look.label, a_spec.look.help, iv, static_cast<int>(a_default),
+				bounded(a_edit.min), bounded(a_edit.max),
+				a_spec.look.format, true, a_spec.nextLaunch);
 			if (st.changed)
 				a_value = static_cast<T>(iv);
 		} else if constexpr (std::same_as<T, std::string>) {
@@ -82,35 +78,17 @@ namespace cs::ui
 		} else if constexpr (std::same_as<T, settings::StringList>) {
 			st = native::DrawStringListField(id.c_str(), a_spec.look.label, a_spec.look.help, a_value, modified, true);
 		} else if constexpr (detail::kIsFloatArray<T>) {
-			const bool isOklch = a_spec.id.starts_with("Oklch");
-			constexpr const char* rgbaSuffixes[]{ "R", "G", "B", "A" };
-			constexpr const char* oklchSuffixes[]{ "Hue", "Vibrance", "Luma" };
-			constexpr float oklchMins[]{ -1.0f, 0.0f, -0.5f };
-			constexpr float oklchMaxs[]{ 1.0f, 2.0f, 0.5f };
+			const bool isOklch = a_spec.id.starts_with("Oklch") && a_value.size() == 3;
 			const bool hasValidRange = std::isfinite(a_edit.min[0]) && std::isfinite(a_edit.max[0]) &&
 			                           (a_edit.max[0] > a_edit.min[0]) && ((a_edit.max[0] - a_edit.min[0]) < 1000.0f);
-			const float defaultMin = hasValidRange ? a_edit.min[0] : 0.0f;
-			const float defaultMax = hasValidRange ? a_edit.max[0] : 2.0f;
-			for (std::size_t i = 0; i < a_value.size(); ++i) {
-				const char* suffix = (isOklch && i < 3) ? oklchSuffixes[i] : rgbaSuffixes[i];
-				const float lo = (isOklch && i < 3) ? oklchMins[i] : defaultMin;
-				const float hi = (isOklch && i < 3) ? oklchMaxs[i] : defaultMax;
-				const std::string cid = id + "_" + suffix;
-				const std::string clabel = std::string(a_spec.look.label) + " " + suffix;
-				float fv = a_value[i];
-				const auto cst = native::DrawFloatField(
-					cid.c_str(), clabel, a_spec.look.help, fv,
-					lo, hi, 1.0f, "%.3f", a_value[i] != a_default[i], true, false);
-				if (cst.changed) {
-					a_value[i] = fv;
-					st.changed = true;
-				}
-				if (cst.resetPressed) {
-					a_value[i] = a_default[i];
-					st.changed = st.completed = true;
-				}
-				st.completed |= cst.completed;
-			}
+			const float lo = hasValidRange ? a_edit.min[0] : 0.0f;
+			const float hi = hasValidRange ? a_edit.max[0] : 2.0f;
+			const std::array<native::Channel, 4> rgba{ { { "R", "R", lo, hi }, { "G", "G", lo, hi }, { "B", "B", lo, hi }, { "A", "A", lo, hi } } };
+			static constexpr std::array<native::Channel, 3> kOklch{ { { "Hue", "色相", -1.0f, 1.0f }, { "Vib", "鲜艳", 0.0f, 2.0f }, { "Luma", "明暗", -0.5f, 0.5f } } };
+			st = native::DrawChannelField(
+				id.c_str(), a_spec.look.label, a_spec.look.help, a_value, a_default,
+				isOklch ? std::span<const native::Channel>(kOklch) : std::span<const native::Channel>(rgba),
+				isOklch ? "%.2f" : "%.3f", !isOklch, a_spec.nextLaunch);
 		}
 		if (st.resetPressed) {
 			a_value = a_default;
@@ -127,27 +105,32 @@ namespace cs::ui
 		if (!native::IsDrawing())
 			return {};
 
+		// An entry that cannot be picked shows only while it is the current one.
 		std::vector<const char*> labels;
-		labels.reserve(a_options.size());
+		std::vector<T> values;
 		int selected = 0;
-		for (std::size_t i = 0; i < a_options.size(); ++i) {
-			labels.push_back(a_options[i].label.c_str());
-			if (a_options[i].value == a_value)
-				selected = static_cast<int>(i);
+		int standard = -1;
+		for (const auto& option : a_options) {
+			if (!option.enabled && option.value != a_value)
+				continue;
+			if (option.value == a_value)
+				selected = static_cast<int>(labels.size());
+			if (option.value == a_default)
+				standard = static_cast<int>(labels.size());
+			labels.push_back(option.label.c_str());
+			values.push_back(option.value);
 		}
 		const std::string id = "##nc_" + std::string(a_spec.id);
 		const auto st = native::DrawChoiceField(
 			id.c_str(), a_spec.look.label, a_spec.look.help,
-			labels, selected, a_value != a_default, true);
+			labels, selected, a_value != a_default, true, standard, a_spec.nextLaunch);
 		if (st.resetPressed) {
 			a_value = a_default;
 			return { true, true };
 		}
-		if (st.changed && selected >= 0 && static_cast<std::size_t>(selected) < a_options.size()) {
-			if (a_options[static_cast<std::size_t>(selected)].enabled) {
-				a_value = a_options[static_cast<std::size_t>(selected)].value;
-				return { true, true };
-			}
+		if (st.changed && selected >= 0 && static_cast<std::size_t>(selected) < values.size()) {
+			a_value = values[static_cast<std::size_t>(selected)];
+			return { true, true };
 		}
 		return {};
 	}
@@ -187,7 +170,7 @@ namespace cs::ui
 			look.label = a_field.description;
 		if (look.help.empty())
 			look.help = help;
-		return { .id = a_field.key, .look = look, .restart = a_field.description };
+		return { .id = a_field.key, .look = look, .restart = a_field.description, .nextLaunch = a_field.timing != settings::ApplyTiming::kImmediate };
 	}
 
 	// A schema value as a field row with a Reset to a_defaults.

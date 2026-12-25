@@ -3,6 +3,7 @@
 #include "RemoteControlTools.h"
 
 #include "Log.h"
+#include "Menu/I18n.h"
 #include "Render/Annotation.h"
 #include "Render/FrameBoundary.h"
 #include "UI/NativeWidgetsBridge.h"
@@ -115,9 +116,9 @@ namespace cs::features
 			ui::native::DrawNote("DevBench host not detected. Install the DevBench plugin and restart; the tools register automatically.");
 			return;
 		}
-		ui::native::DrawNote(std::format("DevBench host present (build {})", _hostBuild));
+		ui::native::DrawNote(std::vformat(i18n::Tr("DevBench is running (build {}).", "已连接 DevBench（版本 {}）。"), std::make_format_args(_hostBuild)));
 		if (const auto port = ReadHostPort(); port > 0)
-			ui::native::DrawNote(std::format("Host bound on port {}", port));
+			ui::native::DrawNote(std::vformat(i18n::Tr("It listens on port {}.", "监听端口 {}。"), std::make_format_args(port)));
 		else
 			ui::native::DrawNote("Port unknown; DevBench writes it to %LOCALAPPDATA%\\devbench\\fo4\\runtime.json once it binds.");
 	}

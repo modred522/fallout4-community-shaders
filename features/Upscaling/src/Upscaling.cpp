@@ -193,15 +193,15 @@ namespace cs::features
 			const auto selectedName = MethodName(_live.Draft().upscaleMethod);
 			const auto selectedAvailability = availability(_live.Draft().upscaleMethod);
 			if (status.transitionInFlight) {
-				ui::native::DrawNote(std::format("Switching to {}...", selectedName));
+				ui::native::DrawNote(std::vformat(i18n::Tr("Switching to {}...", "正在切换到 {}……"), std::make_format_args(selectedName)));
 			} else if (selectedAvailability.kind !=
 					   render::temporal::presentation::AvailabilityKind::kAvailable) {
-				ui::native::DrawNote(std::format("{} {} remains active.", selectedAvailability.reason, effectiveName));
+				ui::native::DrawNote(std::vformat(i18n::Tr("{} {} remains active.", "{} 当前仍使用 {}。"), std::make_format_args(selectedAvailability.reason, effectiveName)));
 			} else if (status.effective.superResolution !=
 						   static_cast<render::temporal::SuperResolutionMethod>(
 							   _live.Draft().upscaleMethod) &&
 					   !status.failure.empty()) {
-				ui::native::DrawNote(std::format("Could not activate {}. {} remains active.", selectedName, effectiveName));
+				ui::native::DrawNote(std::vformat(i18n::Tr("Could not activate {}. {} remains active.", "无法启用 {}，当前仍使用 {}。"), std::make_format_args(selectedName, effectiveName)));
 			}
 		}
 

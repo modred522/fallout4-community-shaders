@@ -295,10 +295,14 @@ namespace cs::ui
 
 		// Pass 1: BackBuffer -> Quarter A (soft Kawase downsample).
 		dispatch(_downsampleCS.get(), _sourceCopySRV.get(), _halfAUAV.get(), _width, _height, qW, qH, 1.5f);
-		// Pass 2-4: Wide Dual-Kawase tent blur for creamy, painterly frosted glass (~0.04 ms at 4K).
-		dispatch(_blurCS.get(), _halfASRV.get(), _blurUAV.get(), qW, qH, qW, qH, 1.6f);
-		dispatch(_blurCS.get(), _blurSRV.get(), _halfAUAV.get(), qW, qH, qW, qH, 2.8f);
-		dispatch(_blurCS.get(), _halfASRV.get(), _blurUAV.get(), qW, qH, qW, qH, 2.1f);
+		// Then widening tent blurs between the two quarter-size targets, ending in B. The offsets are texels at 4K and
+		// scale with the height, so the glass looks alike at every resolution.
+		const float unit = static_cast<float>(qH) / 540.0f;
+		bool toBlur = true;
+		for (const float offset : { 1.6f, 2.8f, 4.6f, 6.6f, 3.6f }) {
+			dispatch(_blurCS.get(), toBlur ? _halfASRV.get() : _blurSRV.get(), toBlur ? _blurUAV.get() : _halfAUAV.get(), qW, qH, qW, qH, offset * unit);
+			toBlur = !toBlur;
+		}
 
 		saved.Restore(a_context);
 		return _blurSRV.get();

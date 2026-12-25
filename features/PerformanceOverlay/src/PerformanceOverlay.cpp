@@ -344,24 +344,7 @@ namespace cs::features
 
 	void PerformanceOverlay::DrawSettings()
 	{
-		cs::settings::SettingsEdit edit{ *this };
-		const auto field = edit.Bind(_live);
-		constexpr auto clamped = ui::SliderFlags::kAlwaysClamp;
-		if (const ui::Section section{ "overlay-content", "Display Options" }; section) {
-			field(&Settings::ShowInOverlay);
-			if (_live.Draft().ShowInOverlay) {
-				field(&Settings::ShowFPS);
-				field(&Settings::ShowDrawCalls);
-				field(&Settings::ShowVRAM);
-				field(&Settings::ShowCSPasses);
-			}
-		}
-		if (_live.Draft().ShowInOverlay) {
-			if (const ui::Section section{ "overlay-layout", "Appearance" }; section) {
-				field(&Settings::UpdateInterval, { .help = "How long the FPS readout averages over.", .format = "%.2f seconds", .flags = clamped });
-				field(&Settings::FrameHistorySize, { .format = "%d", .flags = clamped });
-			}
-		}
+		// The readout on screen is the overlay's own; its switch is on the panel's tools page.
 		if (const ui::Section section{ "overlay-ab-test", "A/B Testing" }; section) {
 			_comparison.DrawControls();
 			_comparison.DrawCostControls();

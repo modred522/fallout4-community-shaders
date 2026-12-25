@@ -38,8 +38,6 @@ namespace cs::features
 			field(&Settings::volumetricClouds, { .label = i18n::Tr("Volumetric clouds", "开启 3D 体积云") });
 			field(&Settings::cloudCoverage, { .label = i18n::Tr("Cloud coverage scale", "云层覆盖倍率"), .format = "%.2f" });
 			field(&Settings::cloudDistance, { .label = i18n::Tr("Cloud view distance (km)", "云层可视距离 (km)"), .format = "%.0f" });
-			field(&Settings::cloudLightning, { .label = i18n::Tr("3D thunderstorm lightning", "开启雷暴云内闪电") });
-			field(&Settings::cloudLightningBolts, { .label = i18n::Tr("3D branching lightning bolts", "开启 3D 物理分叉闪电") });
 			if (devMode) {
 				if (_fixedSun.valid) {
 					const auto name = cs::engine::GetEditorID(_fixedSun.reference);
@@ -109,6 +107,8 @@ namespace cs::features
 			field(&Settings::cloudAmbientAO, { .format = "%.2f" });
 		}
 		if (const ui::Section section{ "atmosphere-storm-dynamics", i18n::Tr("Storm & Wind Dynamics (Advanced)", "雷暴与强风动态 (高级)"), closed }; section) {
+			field(&Settings::cloudLightning, { .label = i18n::Tr("3D thunderstorm lightning", "开启雷暴云内闪电") });
+			field(&Settings::cloudLightningBolts, { .label = i18n::Tr("3D branching lightning bolts", "开启 3D 物理分叉闪电") });
 			field(&Settings::lightningIntensity, { .format = "%.2f" });
 			field(&Settings::windGusts);
 			field(&Settings::windGustStrength, { .format = "%.2f" });

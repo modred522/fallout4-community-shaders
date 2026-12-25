@@ -1,5 +1,6 @@
 #pragma once
 
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -11,10 +12,14 @@ namespace cs::ui::native_i18n
 		std::string tip;
 	};
 
-	// Resolves a schema setting field (including Float3/Color4 channel suffixes like _R/_G/_B/_Hue/_Vibrance/_Luma)
-	// into concise bilingual (label, hover tooltip). Falls back gracefully to caller strings when absent.
+	// The setting's key behind a row's widget id ("##nf_CloudSteps" -> "CloudSteps").
+	[[nodiscard]] std::string_view FieldKey(std::string_view a_id) noexcept;
+
+	// A setting's label and description in one language; the caller's strings when the table has none. Settings of
+	// two modules that share a key are listed as "Module/Key".
 	[[nodiscard]] ResolvedText ResolveField(
-		std::string_view a_key,
+		std::string_view a_feature,
+		std::string_view a_id,
 		std::string_view a_fallbackLabel,
 		std::string_view a_fallbackHelp,
 		bool a_zh) noexcept;
@@ -28,11 +33,8 @@ namespace cs::ui::native_i18n
 	// Resolves a dropdown / choice option string (returns a_option.data() if no explicit translation needed).
 	[[nodiscard]] std::string ResolveChoice(std::string_view a_option, bool a_zh) noexcept;
 
-	// Resolves a graphics module's player-facing name (e.g. "ImageBasedLighting" -> "基于图像的光照 (IBL)").
-	[[nodiscard]] const char* ResolveFeatureName(
-		std::string_view a_featureName,
-		std::string_view a_fallback,
-		bool a_zh) noexcept;
+	// The names of a number that stands for a list of modes, from its lowest value up; empty for plain numbers.
+	[[nodiscard]] std::span<const char* const> NumberNames(std::string_view a_feature, std::string_view a_id, bool a_zh) noexcept;
 
 	// Resolves action button labels & inline status notes.
 	[[nodiscard]] std::string ResolveMisc(std::string_view a_text, bool a_zh) noexcept;

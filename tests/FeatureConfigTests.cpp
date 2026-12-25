@@ -1218,7 +1218,17 @@ size = nan
 			CHECK(defaults.developerMode == false);
 			CHECK(defaults.toggleKey == "Shift+F2");
 			CHECK(defaults.drawerSide == "left");
+			CHECK(defaults.interfaceScale == 1.0f);
+			CHECK(defaults.backdrop == 1.0f);
+			CHECK(defaults.fadeWhileDragging);
+			CHECK(defaults.keepStyleOnPreset);
+			CHECK(!defaults.performanceReadout);
 			cs::settings::core::Menu edited{ .debugViewFeature = "", .debugView = "", .language = "zh_CN", .developerMode = true, .toggleKey = "Shift+End", .drawerSide = "right" };
+			edited.interfaceScale = 1.15f;
+			edited.backdrop = 0.75f;
+			edited.fadeWhileDragging = false;
+			edited.keepStyleOnPreset = false;
+			edited.performanceReadout = true;
 			const auto tbl = cs::settings::SerializeFull(cs::settings::core::kMenu, edited);
 			toml::table root;
 			root.insert("menu", tbl);
@@ -1227,6 +1237,11 @@ size = nan
 			CHECK(parsed.developerMode == true);
 			CHECK(parsed.toggleKey == "Shift+End");
 			CHECK(parsed.drawerSide == "right");
+			CHECK(std::abs(parsed.interfaceScale - 1.15f) < 1e-6f);
+			CHECK(std::abs(parsed.backdrop - 0.75f) < 1e-6f);
+			CHECK(!parsed.fadeWhileDragging);
+			CHECK(!parsed.keepStyleOnPreset);
+			CHECK(parsed.performanceReadout);
 		}
 
 		// 8. PostProcessing weather + user slider composition (default identity & live editability outdoors).

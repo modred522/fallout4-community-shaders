@@ -1288,8 +1288,8 @@ namespace cs::features
 		if (_failed)
 			ui::native::DrawNote(i18n::Tr("Shaders or resources failed; the vanilla tonemap is in use.", "着色器或资源初始化失败，已回退至原版色调映射。"));
 		else if (_lutFailedTonemapper == (std::min)(_settings.tonemapper, static_cast<std::uint32_t>(pp::kTonemappers.size() - 1)))
-			ui::native::DrawNote(std::format("The {} curve did not compile; the vanilla tonemap is in use. Choose another curve.",
-				pp::kTonemappers[_lutFailedTonemapper].name));
+			ui::native::DrawNote(std::vformat(i18n::Tr("The {} curve did not compile; the vanilla tonemap is in use. Choose another curve.", "{} 曲线编译失败，正在使用原版色调映射，请换一条曲线。"),
+				std::make_format_args(pp::kTonemappers[_lutFailedTonemapper].name)));
 		const bool hdrActive = HDRDisplay::GetSingleton()->IsHdrActive();
 		constexpr ui::Collapsible closed{};
 		if (hdrActive)

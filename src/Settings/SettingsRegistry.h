@@ -70,6 +70,11 @@ namespace cs::settings
 			bool developerMode = false;
 			std::string toggleKey = "Shift+F2";
 			std::string drawerSide = "left";
+			float interfaceScale = 1.0f;
+			float backdrop = 1.0f;
+			bool fadeWhileDragging = true;
+			bool keepStyleOnPreset = true;
+			bool performanceReadout = false;
 		};
 
 		inline constexpr Schema kMenu{
@@ -79,7 +84,12 @@ namespace cs::settings
 				Field{ "language", "Panel UI language: auto (follow game/OS), zh_CN, or en.", &Menu::language },
 				Field{ "developer_mode", "Show developer tools (GPU profiler, shader cache) and per-feature Debug controls.", &Menu::developerMode },
 				Field{ "toggle_key", "Hotkey to toggle the native UI overlay (default Shift+F2; conflict-free with common Fallout 4 mods).", &Menu::toggleKey },
-				Field{ "drawer_side", "Native UI drawer docking side: left or right.", &Menu::drawerSide } }
+				Field{ "drawer_side", "Native UI drawer docking side: left or right.", &Menu::drawerSide },
+				Field{ "interface_scale", "Size of the panel's text and controls, on top of the screen resolution's.", &Menu::interfaceScale, Range{ 0.85f, 1.3f } },
+				Field{ "backdrop", "Darkness of the panel's background.", &Menu::backdrop, Range{ 0.5f, 1.2f } },
+				Field{ "fade_while_dragging", "Hide the panel except the slider being dragged.", &Menu::fadeWhileDragging },
+				Field{ "keep_style_on_preset", "Keep the color style and its adjustments when a preset is loaded.", &Menu::keepStyleOnPreset },
+				Field{ "performance_readout", "Show frame rate, frame time and video memory on screen.", &Menu::performanceReadout } }
 		};
 
 		struct Preset
