@@ -52,6 +52,7 @@ namespace cs::engine
 		bool EnsureSecondCompositeInstalled();
 		bool EnsurePrecipitationOcclusionInstalled();
 		bool EnsureImagespaceInstalled();
+		bool EnsureTonemapInstalled();
 		bool EnsurePreInterfaceInstalled();
 		bool EnsureSunShadowAccumulateInstalled();
 		bool EnsureSunShadowRenderInstalled();
@@ -80,6 +81,7 @@ namespace cs::engine
 		HookPoint g_preSecondDeferredComposite{ "PreSecondDeferredComposite", {}, EnsureSecondCompositeInstalled };
 		HookPoint g_postForwardSky{ "PostForwardSky", {}, EnsureForwardSkyInstalled };
 		HookPoint g_preImagespace{ "PreImagespace", {}, EnsureImagespaceInstalled };
+		HookPoint g_postTonemap{ "PostTonemap", {}, EnsureTonemapInstalled };
 		HookPoint g_preInterface{ "PreInterface", {}, EnsurePreInterfaceInstalled };
 		HookPoint g_sceneFinal{ "SceneFinal", {}, [] { return EnsureImagespaceInstalled() && EnsurePreInterfaceInstalled(); } };
 		HookPoint g_postImagespace{ "PostImagespace", {}, EnsureImagespaceInstalled };
@@ -474,6 +476,16 @@ namespace cs::engine
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
 
+		struct Tonemap_Hook
+		{
+			static void thunk(RE::ImageSpaceEffect* a_this, RE::BSTriShape* a_geometry, RE::ImageSpaceEffectParam* a_param)
+			{
+				func(a_this, a_geometry, a_param);
+				Dispatch(g_postTonemap, "Tonemap post");
+			}
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+
 		// Render_UI marks the scene final here, before the post-AA interface draws.
 		struct PreInterface_Hook
 		{
@@ -736,6 +748,17 @@ namespace cs::engine
 					CallSiteAnchor{ "Main::DrawGamePause -> Render_UI", RE::ID::Main::DrawGamePause, { 0x103, 0xEA, 0xEA }, kCallee },
 					CallSiteAnchor{ "Main::DrawGamePause -> Render_UI (second)", RE::ID::Main::DrawGamePause, { 0x1A7, 0x18E, 0x18E }, kCallee } },
 				"Render_UI call sites (imagespace boundary)");
+		}
+
+		bool EnsureTonemapInstalled()
+		{
+			constexpr std::size_t kRenderVtableSlot = 1;
+			static bool installed = false;
+			if (!std::exchange(installed, true)) {
+				stl::write_vfunc<kRenderVtableSlot, Tonemap_Hook>(RE::VTABLE::ImageSpaceEffectHDR[0]);
+				L->info("Hook installed on ImageSpaceEffectHDR::Render (vtable slot {})", kRenderVtableSlot);
+			}
+			return true;
 		}
 
 		bool EnsurePreInterfaceInstalled()
@@ -1103,6 +1126,7 @@ namespace cs::engine
 	CS_DEFINE_RENDER_HOOK(RegisterPostResetState, g_postResetState)
 	CS_DEFINE_RENDER_HOOK(RegisterPostForwardSky, g_postForwardSky)
 	CS_DEFINE_RENDER_HOOK(RegisterPreImagespace, g_preImagespace)
+	CS_DEFINE_RENDER_HOOK(RegisterPostTonemap, g_postTonemap)
 	CS_DEFINE_RENDER_HOOK(RegisterPreInterface, g_preInterface)
 	CS_DEFINE_RENDER_HOOK(RegisterSceneFinal, g_sceneFinal)
 	CS_DEFINE_RENDER_HOOK(RegisterPostImagespace, g_postImagespace)

@@ -79,6 +79,8 @@ namespace cs::ui
 
 		// Hooks invoked from Detours trampolines.
 		HRESULT OnPresent(IDXGISwapChain* a_swapChain, UINT a_syncInterval, UINT a_flags) noexcept;
+		// The scene is drawn and nothing of the interface is on it yet.
+		void OnTonemapped() noexcept;
 		HRESULT OnResizeBuffers(
 			IDXGISwapChain* a_swapChain,
 			UINT a_bufferCount,
@@ -150,6 +152,9 @@ namespace cs::ui
 		ImFont* _fontSerif{};
 		ImFont* _fontDigits{};
 		Backdrop _backdrop;
+		// Whether the frame being drawn has to keep its scene for the backdrop.
+		std::atomic_bool _sceneWanted{ false };
+		bool _sceneHooked{};
 
 		std::uint32_t _bbWidth{};
 		std::uint32_t _bbHeight{};

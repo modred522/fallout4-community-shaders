@@ -1,12 +1,13 @@
 // The panel's backdrop and the small plates: the scene behind them, out of focus and in the dark. Across the backdrop's
 // inner edge the scene first comes back into focus and only then into the light, so no smear shows beside the panel.
-// Works on display values, as the interface does.
+// The sharp part of the scene is never drawn: alpha says how much of it is covered, and the rest shows through, whether it
+// is in the target already or an upscaler adds it later. Works on display values, as the interface does.
 
 cbuffer LookCB : register(b0)
 {
-	float4 Axis;          // distance from the docked edge in panel units = dot(pixel, Axis.xy) + Axis.z
-	float3 Ink;           // what the scene sinks into
-	float Tint;           // how far it sinks behind the text
+	float4 Axis;  // distance from the docked edge in panel units = dot(pixel, Axis.xy) + Axis.z
+	float3 Ink;   // what the scene sinks into
+	float Tint;   // how far it sinks behind the text
 	float2 InvScreen;
 	float PixelsPerUnit;  // panel units are pixels at 1080p and the standard interface size
 	float Focus;          // the blur's standard deviation behind the text, in panel units
@@ -16,14 +17,13 @@ cbuffer LookCB : register(b0)
 };
 
 Texture2D<float3> Blurred : register(t0);
-Texture2D<float3> Sharp : register(t1);
 SamplerState LinearClamp : register(s1);
 
 struct Input
 {
-	float4 position : SV_POSITION;
-	float4 color : COLOR0;
-	float2 uv : TEXCOORD0;
+	float4 position: SV_POSITION;
+	float4 color: COLOR0;
+	float2 uv: TEXCOORD0;
 };
 
 // A blurred level's standard deviation is about nine tenths of its texel; the first level's texel is four pixels.
@@ -63,6 +63,12 @@ float Noise(float2 cell)
 	return frac((p.x + p.y) * p.z);
 }
 
+// Two throws added up: around zero, up to one either way, mostly small.
+float Grain(float2 cell)
+{
+	return Noise(cell) + Noise(cell + 171.0) - 1.0;
+}
+
 float4 main(Input input) : SV_Target
 {
 	const float2 pixel = input.position.xy;
@@ -78,8 +84,9 @@ float4 main(Input input) : SV_Target
 		light = Key * saturate(1.0 - length(float2((at - 0.37) / 0.90, (pixel.y / PixelsPerUnit + 120.0) / 434.0)));
 	}
 
-	float3 scene = Sharp.Load(int3(pixel, 0));
-	if (sigma > 0.2) {
+	const float blurred = saturate(sigma / kFirstLevel);
+	float3 color = 0.0;
+	if (blurred > 0.0) {
 		uint2 size;
 		uint levels;
 		Blurred.GetDimensions(0, size.x, size.y, levels);
@@ -90,13 +97,17 @@ float4 main(Input input) : SV_Target
 			soft = lerp(soft, SampleLevel(pixel * InvScreen, lower + 1), level - lower);
 		// The dark takes the color out of what is left of the scene; this gives some back.
 		soft = max(lerp(dot(soft, float3(0.2126, 0.7152, 0.0722)).xxx, soft, 1.3), 0.0);
-		scene = lerp(scene, soft, saturate(sigma / kFirstLevel));
+		color = soft * blurred;
 	}
 
-	float3 color = lerp(scene, Ink, tint);
+	// Our share of the pixel; the scene keeps the rest.
+	color = lerp(color, Ink, tint);
 	color = lerp(color, float3(1.0, 0.925, 0.81), light);
-	// Fine grain, which also keeps the long gradients from banding.
+	float covered = 1.0 - (1.0 - blurred) * (1.0 - tint) * (1.0 - light);
 	const float2 cell = floor(pixel / max(1.0, round(PixelsPerUnit)));
-	color += (Noise(cell) + Noise(cell + 171.0) - 1.0) * 0.008 * tint;
-	return float4(color, input.color.a);
+	color += Grain(cell) * 0.008 * tint;
+	// The target rounds both to eight bits, which would show as fine stripes along the gradient; one step of noise hides it.
+	color = max(color + Grain(pixel + 57.0) / 255.0, 0.0);
+	covered = saturate(covered + Grain(pixel + 311.0) / 255.0);
+	return float4(color / max(covered, 1e-4), covered * input.color.a);
 }

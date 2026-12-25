@@ -9,8 +9,9 @@
 
 namespace cs::ui
 {
-	// What lies behind the panel's text: the scene out of focus and in the dark. It keeps a copy of the frame and a blur
-	// pyramid of it, made only while something of the interface shows, and draws from both inside the ImGui pass.
+	// What lies behind the panel's text: the scene out of focus and in the dark. The blur comes from copies of the scene
+	// and the frame, made only while something of the interface shows; where the scene stays sharp it is not drawn again
+	// but left to show through, so the target may as well be an interface layer without a scene in it.
 	class Backdrop
 	{
 	public:
@@ -25,7 +26,9 @@ namespace cs::ui
 		void Shutdown() noexcept;
 		void ReleaseTargets() noexcept;
 
-		// Takes the frame for this pass; false when the interface has to do without.
+		// Keeps the scene from the bound target, which the game's tone mapping has just drawn it to.
+		void TakeScene(ID3D11Device* a_device, ID3D11DeviceContext* a_context) noexcept;
+		// Blurs what is on screen for this pass; false when the interface has to do without.
 		bool Update(ID3D11Device* a_device, ID3D11DeviceContext* a_context, ID3D11Texture2D* a_backBuffer) noexcept;
 
 		// The dark along one screen edge, solid as far as the content reaches and dissolving into the scene after that.
@@ -45,7 +48,6 @@ namespace cs::ui
 		private:
 			ID3D11DeviceContext* _context{};
 			winrt::com_ptr<ID3D11Buffer> _buffer;
-			winrt::com_ptr<ID3D11ShaderResourceView> _view;
 			winrt::com_ptr<ID3D11SamplerState> _sampler;
 		};
 
@@ -77,7 +79,19 @@ namespace cs::ui
 			LookCB constants{};
 		};
 
-		bool EnsureTargets(ID3D11Device* a_device, std::uint32_t a_width, std::uint32_t a_height, DXGI_FORMAT a_format) noexcept;
+		// A picture of the game's, kept for the blur.
+		struct Copy
+		{
+			winrt::com_ptr<ID3D11Texture2D> texture;
+			winrt::com_ptr<ID3D11ShaderResourceView> view;
+			std::uint32_t width{};
+			std::uint32_t height{};
+			DXGI_FORMAT format{ DXGI_FORMAT_UNKNOWN };
+
+			bool Fit(ID3D11Device* a_device, std::uint32_t a_width, std::uint32_t a_height, DXGI_FORMAT a_format) noexcept;
+		};
+
+		bool EnsurePyramid(ID3D11Device* a_device, std::uint32_t a_width, std::uint32_t a_height) noexcept;
 		void Draw(ImDrawList* a_dl, const ImVec2& a_min, const ImVec2& a_max, const LookCB& a_look, float a_alpha) const noexcept;
 		static void Bind(const ImDrawList* a_list, const ImDrawCmd* a_command);
 
@@ -87,8 +101,8 @@ namespace cs::ui
 		winrt::com_ptr<ID3D11Buffer> _lookCB;
 		winrt::com_ptr<ID3D11SamplerState> _linearClamp;
 
-		winrt::com_ptr<ID3D11Texture2D> _frame;
-		winrt::com_ptr<ID3D11ShaderResourceView> _frameSRV;
+		Copy _scene;
+		Copy _frame;
 		winrt::com_ptr<ID3D11Texture2D> _pyramid;
 		winrt::com_ptr<ID3D11ShaderResourceView> _pyramidSRV;
 		std::array<winrt::com_ptr<ID3D11ShaderResourceView>, kLevels> _levelSRV;
@@ -97,9 +111,10 @@ namespace cs::ui
 		std::uint32_t _width{};
 		std::uint32_t _height{};
 		std::uint32_t _levels{};
-		DXGI_FORMAT _format{ DXGI_FORMAT_UNKNOWN };
 		bool _ready{};
-		// Whether this pass has the frame.
+		// Whether _scene is this frame's.
+		bool _sceneTaken{};
+		// Whether this pass has the blur.
 		bool _live{};
 	};
 }

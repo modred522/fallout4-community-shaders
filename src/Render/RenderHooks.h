@@ -113,6 +113,10 @@ namespace cs::engine
 	// Start of Render_UI, before the ImageSpace chain.
 	CS_DECLARE_RENDER_HOOK(RegisterPreImagespace);
 
+	// Right after the engine's tone mapping, on pause frames too. Its target is still bound and holds the scene alone;
+	// a separate upscaler may keep the interface in a layer of its own from here on, and then RT0 never has the scene.
+	CS_DECLARE_RENDER_HOOK(RegisterPostTonemap);
+
 	// Scene is final, before the post-AA interface draws; not on pause frames.
 	CS_DECLARE_RENDER_HOOK(RegisterPreInterface);
 

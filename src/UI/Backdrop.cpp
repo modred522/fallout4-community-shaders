@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 namespace cs::ui
 {
@@ -69,6 +70,7 @@ namespace cs::ui
 			{
 				_context->CSGetShader(_shader.put(), nullptr, nullptr);
 				_context->CSGetShaderResources(0, 1, _input.put());
+				_context->CSGetShaderResources(1, 1, _scene.put());
 				_context->CSGetUnorderedAccessViews(0, 1, _output.put());
 				_context->CSGetSamplers(0, 1, _sampler.put());
 				_context->CSGetConstantBuffers(0, 1, _buffer.put());
@@ -77,12 +79,12 @@ namespace cs::ui
 			{
 				ID3D11UnorderedAccessView* none = nullptr;
 				_context->CSSetUnorderedAccessViews(0, 1, &none, nullptr);
-				ID3D11ShaderResourceView* input = _input.get();
+				ID3D11ShaderResourceView* inputs[2]{ _input.get(), _scene.get() };
 				ID3D11UnorderedAccessView* output = _output.get();
 				ID3D11SamplerState* sampler = _sampler.get();
 				ID3D11Buffer* buffer = _buffer.get();
 				_context->CSSetShader(_shader.get(), nullptr, 0);
-				_context->CSSetShaderResources(0, 1, &input);
+				_context->CSSetShaderResources(0, 2, inputs);
 				_context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
 				_context->CSSetSamplers(0, 1, &sampler);
 				_context->CSSetConstantBuffers(0, 1, &buffer);
@@ -94,6 +96,7 @@ namespace cs::ui
 			ID3D11DeviceContext* _context;
 			winrt::com_ptr<ID3D11ComputeShader> _shader;
 			winrt::com_ptr<ID3D11ShaderResourceView> _input;
+			winrt::com_ptr<ID3D11ShaderResourceView> _scene;
 			winrt::com_ptr<ID3D11UnorderedAccessView> _output;
 			winrt::com_ptr<ID3D11SamplerState> _sampler;
 			winrt::com_ptr<ID3D11Buffer> _buffer;
@@ -148,14 +151,14 @@ namespace cs::ui
 
 	void Backdrop::ReleaseTargets() noexcept
 	{
-		_frameSRV = nullptr;
-		_frame = nullptr;
+		_scene = {};
+		_frame = {};
 		_pyramidSRV = nullptr;
 		_levelSRV = {};
 		_levelUAV = {};
 		_pyramid = nullptr;
 		_width = _height = _levels = 0;
-		_format = DXGI_FORMAT_UNKNOWN;
+		_sceneTaken = false;
 		_live = false;
 	}
 
@@ -170,41 +173,57 @@ namespace cs::ui
 		_ready = false;
 	}
 
-	bool Backdrop::EnsureTargets(ID3D11Device* a_device, std::uint32_t a_width, std::uint32_t a_height, DXGI_FORMAT a_format) noexcept
+	bool Backdrop::Copy::Fit(ID3D11Device* a_device, std::uint32_t a_width, std::uint32_t a_height, DXGI_FORMAT a_format) noexcept
+	{
+		if (texture && width == a_width && height == a_height && format == a_format)
+			return true;
+		*this = {};
+		const D3D11_TEXTURE2D_DESC desc{ .Width = a_width, .Height = a_height, .MipLevels = 1, .ArraySize = 1, .Format = ToTypelessFormat(a_format), .SampleDesc = { .Count = 1 }, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE };
+		D3D11_SHADER_RESOURCE_VIEW_DESC look{};
+		look.Format = ToShaderReadableFormat(a_format);
+		look.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+		look.Texture2D.MipLevels = 1;
+		if (FAILED(a_device->CreateTexture2D(&desc, nullptr, texture.put())) || FAILED(a_device->CreateShaderResourceView(texture.get(), &look, view.put()))) {
+			L->warn("The backdrop's copy could not be made ({}x{}, format {}).", a_width, a_height, static_cast<int>(a_format));
+			*this = {};
+			return false;
+		}
+		cs::render::annotation::SetName(texture.get(), "UI/BackdropCopy");
+		width = a_width;
+		height = a_height;
+		format = a_format;
+		return true;
+	}
+
+	bool Backdrop::EnsurePyramid(ID3D11Device* a_device, std::uint32_t a_width, std::uint32_t a_height) noexcept
 	{
 		if (a_width < 64u || a_height < 64u)
 			return false;
-		if (_pyramid && _width == a_width && _height == a_height && _format == a_format)
+		if (_pyramid && _width == a_width && _height == a_height)
 			return true;
-		ReleaseTargets();
+		_pyramidSRV = nullptr;
+		_levelSRV = {};
+		_levelUAV = {};
+		_pyramid = nullptr;
 
-		const DXGI_FORMAT readable = ToShaderReadableFormat(a_format);
 		D3D11_TEXTURE2D_DESC desc{};
-		desc.Width = a_width;
-		desc.Height = a_height;
-		desc.MipLevels = 1;
-		desc.ArraySize = 1;
-		desc.Format = ToTypelessFormat(a_format);
-		desc.SampleDesc.Count = 1;
-		desc.Usage = D3D11_USAGE_DEFAULT;
-		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-		D3D11_SHADER_RESOURCE_VIEW_DESC view{};
-		view.Format = readable;
-		view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-		view.Texture2D.MipLevels = 1;
-		bool made = SUCCEEDED(a_device->CreateTexture2D(&desc, nullptr, _frame.put())) && SUCCEEDED(a_device->CreateShaderResourceView(_frame.get(), &view, _frameSRV.put()));
-
 		desc.Width = a_width / 4u;
 		desc.Height = a_height / 4u;
 		desc.MipLevels = 1;
 		while (desc.MipLevels < kLevels && (std::min)(desc.Width, desc.Height) >> desc.MipLevels >= 8u)
 			++desc.MipLevels;
+		desc.ArraySize = 1;
 		desc.Format = DXGI_FORMAT_R11G11B10_FLOAT;
+		desc.SampleDesc.Count = 1;
+		desc.Usage = D3D11_USAGE_DEFAULT;
 		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-		made = made && SUCCEEDED(a_device->CreateTexture2D(&desc, nullptr, _pyramid.put())) && SUCCEEDED(a_device->CreateShaderResourceView(_pyramid.get(), nullptr, _pyramidSRV.put()));
+		bool made = SUCCEEDED(a_device->CreateTexture2D(&desc, nullptr, _pyramid.put())) && SUCCEEDED(a_device->CreateShaderResourceView(_pyramid.get(), nullptr, _pyramidSRV.put()));
 		for (std::uint32_t level = 0; made && level < desc.MipLevels; ++level) {
+			D3D11_SHADER_RESOURCE_VIEW_DESC view{};
 			view.Format = desc.Format;
+			view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
 			view.Texture2D.MostDetailedMip = level;
+			view.Texture2D.MipLevels = 1;
 			D3D11_UNORDERED_ACCESS_VIEW_DESC access{};
 			access.Format = desc.Format;
 			access.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
@@ -212,30 +231,59 @@ namespace cs::ui
 			made = SUCCEEDED(a_device->CreateShaderResourceView(_pyramid.get(), &view, _levelSRV[level].put())) && SUCCEEDED(a_device->CreateUnorderedAccessView(_pyramid.get(), &access, _levelUAV[level].put()));
 		}
 		if (!made) {
-			L->warn("The backdrop's textures could not be made ({}x{}, format {}).", a_width, a_height, static_cast<int>(a_format));
+			L->warn("The backdrop's blur could not be made ({}x{}).", a_width, a_height);
 			ReleaseTargets();
 			return false;
 		}
-		cs::render::annotation::SetName(_frame.get(), "UI/BackdropFrame");
 		cs::render::annotation::SetName(_pyramid.get(), "UI/BackdropPyramid");
 		_width = a_width;
 		_height = a_height;
 		_levels = desc.MipLevels;
-		_format = a_format;
 		return true;
+	}
+
+	void Backdrop::TakeScene(ID3D11Device* a_device, ID3D11DeviceContext* a_context) noexcept
+	{
+		_sceneTaken = false;
+		if (!_ready || !a_device || !a_context)
+			return;
+		winrt::com_ptr<ID3D11RenderTargetView> target;
+		a_context->OMGetRenderTargets(1, target.put(), nullptr);
+		UINT areas = 1;
+		D3D11_VIEWPORT area{};
+		a_context->RSGetViewports(&areas, &area);
+		if (!target || areas == 0u)
+			return;
+		winrt::com_ptr<ID3D11Resource> resource;
+		target->GetResource(resource.put());
+		const auto texture = resource.try_as<ID3D11Texture2D>();
+		if (!texture)
+			return;
+		D3D11_TEXTURE2D_DESC desc{};
+		texture->GetDesc(&desc);
+		// Below full resolution the scene fills only the corner the viewport covers.
+		const std::uint32_t width = (std::min)(static_cast<std::uint32_t>(area.Width), desc.Width);
+		const std::uint32_t height = (std::min)(static_cast<std::uint32_t>(area.Height), desc.Height);
+		if (desc.SampleDesc.Count != 1u || width == 0u || height == 0u || !_scene.Fit(a_device, width, height, desc.Format))
+			return;
+		const D3D11_BOX corner{ 0u, 0u, 0u, width, height, 1u };
+		a_context->CopySubresourceRegion(_scene.texture.get(), 0, 0, 0, 0, texture.get(), 0, &corner);
+		_sceneTaken = true;
 	}
 
 	bool Backdrop::Update(ID3D11Device* a_device, ID3D11DeviceContext* a_context, ID3D11Texture2D* a_backBuffer) noexcept
 	{
 		_live = false;
+		// Menus without a scene behind them are whole in the back buffer.
+		const bool sceneTaken = std::exchange(_sceneTaken, false);
 		if (!_ready || !a_device || !a_context || !a_backBuffer)
 			return false;
 		D3D11_TEXTURE2D_DESC frame{};
 		a_backBuffer->GetDesc(&frame);
-		if (frame.SampleDesc.Count != 1u || !EnsureTargets(a_device, frame.Width, frame.Height, frame.Format))
+		if (frame.SampleDesc.Count != 1u || !EnsurePyramid(a_device, frame.Width, frame.Height) || !_frame.Fit(a_device, frame.Width, frame.Height, frame.Format))
 			return false;
 
-		a_context->CopyResource(_frame.get(), a_backBuffer);
+		a_context->CopyResource(_frame.texture.get(), a_backBuffer);
 
 		const SavedComputeState saved(a_context);
 		ID3D11Buffer* buffer = _stepCB.get();
@@ -243,6 +291,8 @@ namespace cs::ui
 		a_context->CSSetShader(_stepCS.get(), nullptr, 0);
 		a_context->CSSetConstantBuffers(0, 1, &buffer);
 		a_context->CSSetSamplers(0, 1, &sampler);
+		ID3D11ShaderResourceView* scene = sceneTaken ? _scene.view.get() : nullptr;
+		a_context->CSSetShaderResources(1, 1, &scene);
 		std::uint32_t inWidth = _width, inHeight = _height;
 		for (std::uint32_t level = 0; level < _levels; ++level) {
 			const std::uint32_t width = (std::max)((_width / 4u) >> level, 1u);
@@ -252,7 +302,7 @@ namespace cs::ui
 			// The view written last becomes the input, so it leaves its slot first.
 			ID3D11UnorderedAccessView* output = nullptr;
 			a_context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
-			ID3D11ShaderResourceView* input = level == 0 ? _frameSRV.get() : _levelSRV[level - 1].get();
+			ID3D11ShaderResourceView* input = level == 0 ? _frame.view.get() : _levelSRV[level - 1].get();
 			a_context->CSSetShaderResources(0, 1, &input);
 			output = _levelUAV[level].get();
 			a_context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
@@ -276,11 +326,9 @@ namespace cs::ui
 		auto* context = state->DeviceContext;
 		Upload(context, self._lookCB.get(), look->constants);
 		ID3D11Buffer* buffer = self._lookCB.get();
-		ID3D11ShaderResourceView* frame = self._frameSRV.get();
 		ID3D11SamplerState* sampler = self._linearClamp.get();
 		context->PSSetShader(self._lookPS.get(), nullptr, 0);
 		context->PSSetConstantBuffers(0, 1, &buffer);
-		context->PSSetShaderResources(1, 1, &frame);
 		context->PSSetSamplers(1, 1, &sampler);
 	}
 
@@ -344,17 +392,14 @@ namespace cs::ui
 	Backdrop::StateGuard::StateGuard(ID3D11DeviceContext* a_context) noexcept : _context(a_context)
 	{
 		_context->PSGetConstantBuffers(0, 1, _buffer.put());
-		_context->PSGetShaderResources(1, 1, _view.put());
 		_context->PSGetSamplers(1, 1, _sampler.put());
 	}
 
 	Backdrop::StateGuard::~StateGuard() noexcept
 	{
 		ID3D11Buffer* buffer = _buffer.get();
-		ID3D11ShaderResourceView* view = _view.get();
 		ID3D11SamplerState* sampler = _sampler.get();
 		_context->PSSetConstantBuffers(0, 1, &buffer);
-		_context->PSSetShaderResources(1, 1, &view);
 		_context->PSSetSamplers(1, 1, &sampler);
 	}
 }

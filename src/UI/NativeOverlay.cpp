@@ -8,6 +8,7 @@
 #include "Render/Annotation.h"
 #include "Render/FrameDispatcher.h"
 #include "Render/FrameProfiler.h"
+#include "Render/RenderHooks.h"
 #include "Render/ShaderCompileGate.h"
 #include "Render/ShaderVariantCompilation.h"
 #include "UI/Panel.h"
@@ -306,6 +307,8 @@ namespace cs::ui
 		}
 
 		(void)_backdrop.Initialize(_device);
+		if (!std::exchange(_sceneHooked, true) && !cs::engine::RegisterPostTonemap([this] { OnTonemapped(); }, cs::engine::HookPriority::EnclosingPost))
+			L->warn("The scene cannot be taken before the interface; under some upscalers the panel's backdrop stays plain dark.");
 
 		if (!InstallHooks(_swapChain, _hwnd)) {
 			L->error("NativeOverlay Present/WndProc hook installation failed.");
@@ -761,6 +764,15 @@ namespace cs::ui
 
 	// ---- the frame ----
 
+	void NativeOverlay::OnTonemapped() noexcept
+	{
+		if (!_ready.load(std::memory_order_acquire) || !_sceneWanted.load(std::memory_order_acquire))
+			return;
+		std::scoped_lock lock(_renderMutex);
+		const cs::render::annotation::ScopedEvent event("Interface::Scene");
+		_backdrop.TakeScene(_device, _context);
+	}
+
 	HRESULT NativeOverlay::OnPresent(IDXGISwapChain* a_swapChain, UINT a_syncInterval, UINT a_flags) noexcept
 	{
 		if (!_ready.load(std::memory_order_acquire) || a_swapChain != _swapChain || g_inPresent.exchange(true, std::memory_order_acq_rel)) {
@@ -783,7 +795,9 @@ namespace cs::ui
 			badges |= !_toasts.empty();
 		}
 
-		if (shown || badges) {
+		// The backdrop needs the scene of the very frame it lies on, so what is asked for now appears with the next frame.
+		const bool wanted = shown || badges;
+		if (_sceneWanted.exchange(wanted, std::memory_order_acq_rel) && wanted) {
 			std::scoped_lock lock(_renderMutex);
 			if (EnsureBackBuffer(a_swapChain)) {
 				const cs::render::annotation::ScopedEvent event("Interface::Panel");
