@@ -315,10 +315,18 @@ target(plugin_name, function()
         "COMMONLIB_RUNTIMECOUNT=3"
     )
     if is_mode("release", "releasedbg") then
-        -- The LTO policy appends a full -LTCG that overrides incremental codegen.
-        add_cxflags("/GL", { force = true })
-        add_shflags("/LTCG:INCREMENTAL", { force = true })
+        -- Never /LTCG:INCREMENTAL: once a constant table gains entries, it crashes (C1001) or keeps the old table.
+        set_policy("build.optimization.lto", true)
     end
+
+    -- A failed link leaves a broken DLL newer than every input, which xmake would take as up to date. A completed
+    -- link writes its dependency file last, so a DLL newer than that file is a leftover.
+    before_link(function(target)
+        local dll = target:targetfile()
+        if os.isfile(dll) and os.mtime(dll) > os.mtime(target:dependfile()) then
+            os.rm(dll)
+        end
+    end)
 
     set_pcxxheader("src/PCH.h")
 
