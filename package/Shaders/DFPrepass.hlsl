@@ -1817,13 +1817,14 @@ struct PS_OUTPUT
 			FO4PBR::Surface pbr;
 			[branch] if (PrepassFeatureLane.w >= FO4PBR::kLaneCodeJsonBase - 0.5)
 			{
-				const uint ovSlot = uint(round(PrepassFeatureLane.w - FO4PBR::kLaneCodeJsonBase));
+				const bool isJsonOrm = (PrepassFeatureLane.w >= FO4PBR::kLaneCodeJsonOrmBase - 0.5);
+				const uint ovSlot = isJsonOrm ? uint(round(PrepassFeatureLane.w - FO4PBR::kLaneCodeJsonOrmBase)) : uint(round(PrepassFeatureLane.w - FO4PBR::kLaneCodeJsonBase));
 				pbr = FO4PBR::ApplyPbrOverride(
-					ovSlot, output.albedo.xyz, pbrMatSample, pbrGloss, pbrSpec, pbrHasEnv, pbrEnvScale);
+					ovSlot, isJsonOrm, output.albedo.xyz, pbrMatSample, pbrGloss, pbrSpec, pbrHasEnv, pbrEnvScale);
 			}
 			else if (PrepassFeatureLane.w >= FO4PBR::kLaneCodeTruePbrOrm - 0.5)
 			{
-				pbr = FO4PBR::DirectTruePBR(output.albedo.xyz, pbrMatSample);
+				pbr = FO4PBR::DirectTruePBR(output.albedo.xyz, pbrMatSample, output.albedo.w);
 			}
 			else
 			{

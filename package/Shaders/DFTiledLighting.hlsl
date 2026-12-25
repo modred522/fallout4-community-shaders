@@ -257,8 +257,7 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 		float albedoAlpha = albedoFull.w;
 #	if defined(VANILLA_PBR)
 		const bool isUnifiedPbr = FO4PBR::IsPBRMaterial(material.w);
-		float3 pbrBaseColor = albedoFull.rgb;
-		float pbrDielectricF0 = isUnifiedPbr ? FO4PBR::DecodeDielectricF0(FO4PBR::EnvironmentGBufferTexture.Load(uint3(pixel, 0)).x) : 0.04;
+		float4 pbrEnvSample = isUnifiedPbr ? FO4PBR::EnvironmentGBufferTexture.Load(uint3(pixel, 0)) : float4(0.25, 0.0, 0.0, 0.0);
 #	endif
 		float specularExponent = exp2(material.x * 10.0 + 1.0);
 		lightCount = min(lightCount, 127u);
@@ -423,7 +422,7 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 					diffuse = light.Color * diffuseFactors;
 #	if defined(VANILLA_PBR)
 					[branch] if (isUnifiedPbr)
-						diffuse = light.Color * FO4PBR::EvaluateDirectDiffuse(normalView, viewDirection, lightDirection, material.x);
+						diffuse = light.Color * FO4PBR::EvaluateDirectDiffuseEx(normalView, viewDirection, lightDirection, material, albedoFull, pbrEnvSample);
 #	endif
 
 					[branch] if ((light.Flags & 16u) != 0)
@@ -437,8 +436,8 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 #	endif
 #	if defined(VANILLA_PBR)
 						[branch] if (isUnifiedPbr) {
-						specular = light.Color * FO4PBR::EvaluateDirectSpecular(normalView, viewDirection, lightDirection,
-													 material.x, material.y, pbrBaseColor, pbrDielectricF0);
+						specular = light.Color * FO4PBR::EvaluateDirectSpecularEx(normalView, viewDirection, lightDirection,
+													 material, albedoFull, pbrEnvSample);
 						} else if (FO4PBR::UseEyeSpecialHandling(material.w)) {
 						specular = light.Color * FO4PBR::EvaluateEyeSpecular(normalView, viewDirection, lightDirection);
 						} else {
@@ -551,6 +550,12 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 				[branch] if (FO4Foliage::IsFoliageMaterial(material.w))
 				{
 					diffuse += FO4Foliage::EvaluateTransmission(light.Color, normalView, viewDirection, lightDirection, albedoAlpha);
+				}
+#	endif
+#	if defined(VANILLA_PBR)
+				[branch] if (FO4PBR::IsSubsurface(material.w))
+				{
+					specular += FO4PBR::EvaluateSubsurfaceTransmission(light.Color, normalView, viewDirection, lightDirection, material, albedoFull, pbrEnvSample);
 				}
 #	endif
 			} else {

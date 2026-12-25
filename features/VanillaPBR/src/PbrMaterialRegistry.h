@@ -30,6 +30,9 @@ namespace cs::features::vanilla_pbr
 	// PrepassFeatureLane.w disjoint codes for Unified PBR (Skin uses 1..2, Foliage uses -2..-1).
 	inline constexpr float kPbrLaneCodeTruePbrOrm = 16.0f;
 	inline constexpr float kPbrLaneCodeJsonBase = 17.0f;
+	// JSON override whose specular texture is also an auto-detected 3/4-channel *_orm.dds / *_pbr.dds:
+	// lets modders add ClearCoat/Fuzz/Subsurface/parallaxScale JSON without redundantly repeating "packing": "orm".
+	inline constexpr float kPbrLaneCodeJsonOrmBase = 65536.0f;
 
 	inline constexpr std::uint32_t kPbrOverrideFlagUseOrm = 1u << 0;
 	inline constexpr std::uint32_t kPbrOverrideFlagOverrideRoughness = 1u << 1;

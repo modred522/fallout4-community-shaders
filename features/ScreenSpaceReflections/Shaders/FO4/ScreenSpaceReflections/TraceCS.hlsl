@@ -53,6 +53,8 @@ RWTexture2D<float2> OutHitData : register(u1);
 	bool isEye = abs(matId - 254.0) < 0.5;
 
 	float roughness = SSR::SurfaceRoughness(gloss, matClass, isWaterSurface);
+	if (FO4PBR::IsClearCoat(matClass))
+		roughness = min(roughness, clamp(envMat.y, 0.04, 1.0));
 	OutHitData[dtid] = float2(0.0, roughness);
 
 	bool eligible = false;

@@ -69,6 +69,10 @@ namespace LiveReflections
 	static float LiveNdotV = 1.0;
 	static float LiveRoughness = 1.0;
 	static float LiveScreenVisibility = 1.0;
+	static float LiveSkyVis = 1.0;
+	static float3 LiveReflDirWS = float3(0.0, 0.0, 1.0);
+	static float3 LiveNormalWS = float3(0.0, 0.0, 1.0);
+	static float3 LiveSecondaryCubemap = 0.0;
 
 	// Stock Blinn-Phong gloss -> GGX roughness fallback when WetnessEffects + DynamicCubemaps run without PBR.
 	float SafeRoughness(float gloss)
@@ -144,22 +148,44 @@ namespace LiveReflections
 		float3 sampleDir = normalize(-direction);
 		if (horizonClampWeight > 0.01)
 			sampleDir = normalize(float3(sampleDir.xy, max(sampleDir.z, lerp(-1.0, 0.03, saturate(horizonClampWeight)))));
+		LiveReflDirWS = sampleDir;
 		const float3 fullSample = max(0.0, DynamicCubemaps::EnvReflectionsTexture.SampleLevel(probeSampler, sampleDir, sampleMip).xyz);
 		uint envWidth, envHeight, envLevels;
 		DynamicCubemaps::EnvTexture.GetDimensions(0, envWidth, envHeight, envLevels);
 		if (envWidth == 0 || envLevels == 0) {
+			LiveSkyVis = 1.0;
 			color = fullSample;
 			return true;
 		}
 		const float envMip = clamp(r * float(envLevels - 1), 0.0, float(envLevels - 1));
 		const float3 envSample = max(0.0, DynamicCubemaps::EnvTexture.SampleLevel(probeSampler, sampleDir, envMip).xyz);
 		if (SharedData::InInterior) {
+			LiveSkyVis = 0.0;
 			color = envSample;
 			return true;
 		}
 		const float skyVis = saturate(FO4_SPECULAR_LOBE(FO4_SKYLIGHTING_SPECULAR_ROUGHNESS(viewPosition, normalView, r)));
+		LiveSkyVis = skyVis;
 		color = lerp(envSample, fullSample, skyVis);
 		return true;
+	}
+
+	// Reuses cached LiveReflDirWS & LiveSkyVis from TryUnifiedLiveCubemap (zero duplicate Skylighting work)
+	// for ClearCoat substrate rough reflections and Fuzz broad hemisphere sheen irradiance.
+	float3 SampleSecondaryLiveCubemap(SamplerState probeSampler, float roughness)
+	{
+		uint liveWidth, liveHeight, liveLevels;
+		DynamicCubemaps::EnvReflectionsTexture.GetDimensions(0, liveWidth, liveHeight, liveLevels);
+		if (liveWidth == 0 || liveLevels == 0)
+			return 0.0;
+		const float r = clamp(roughness, 0.04, 1.0);
+		const float3 fullSample = max(0.0, DynamicCubemaps::EnvReflectionsTexture.SampleLevel(probeSampler, LiveReflDirWS, r * float(liveLevels - 1)).xyz);
+		uint envWidth, envHeight, envLevels;
+		DynamicCubemaps::EnvTexture.GetDimensions(0, envWidth, envHeight, envLevels);
+		if (envWidth == 0 || envLevels == 0)
+			return fullSample;
+		const float3 envSample = max(0.0, DynamicCubemaps::EnvTexture.SampleLevel(probeSampler, LiveReflDirWS, r * float(envLevels - 1)).xyz);
+		return lerp(envSample, fullSample, LiveSkyVis);
 	}
 
 	float3 SoftClampWetRadiance(float3 live, float3 normalView, float weight)
@@ -189,21 +215,23 @@ namespace LiveReflections
 		// SurfaceWetness writes sentinel slice 253 only for legacy class-255 puddles when Unified PBR is off;
 		// Unified PBR stores clean WetPuddleMask in EnvironmentGBufferTexture.w.
 		const bool isWaterSurface = !isUnifiedPbr && (FO4SharedData::EnabledWetnessEffects & 8u) != 0u && slice > 252.5;
-		const float wetPuddleMask = isUnifiedPbr
 #	ifdef VANILLA_PBR
-		                                ?
-		                                saturate(FO4PBR::EnvironmentGBufferTexture.Load(int3(int2(pixelPosition), 0)).w)
+		const float4 pbrEnvSample = isUnifiedPbr ? FO4PBR::EnvironmentGBufferTexture.Load(int3(int2(pixelPosition), 0)) : 0.0;
+		const float wetPuddleMask = isUnifiedPbr ? saturate(pbrEnvSample.w) : (isWaterSurface ? 1.0 : 0.0);
+		const bool isClearCoat = isUnifiedPbr && FO4PBR::IsClearCoat(materialClass);
+		const bool isFuzz = isUnifiedPbr && FO4PBR::IsFuzz(materialClass);
 #	else
-		                                ?
-		                                0.0
+		const float wetPuddleMask = isWaterSurface ? 1.0 : 0.0;
 #	endif
-		                                :
-		                                (isWaterSurface ? 1.0 : 0.0);
 		// Single TryUnifiedLiveCubemap call shared by Unified PBR & legacy wet/water surfaces so FXC
 		// never duplicates the Skylighting 3D SH probe volume interpolation inside EnvironmentSample.
 		[branch] if (isUnifiedPbr || isWaterSurface)
 		{
-			const float unifiedRoughness = isUnifiedPbr ? gloss : pow(saturate(1.0 - gloss), 1.5);
+#	ifdef VANILLA_PBR
+			const float unifiedRoughness = isClearCoat ? clamp(pbrEnvSample.y, 0.04, 1.0) : (isUnifiedPbr ? gloss : pow(saturate(1.0 - gloss), 1.5));
+#	else
+			const float unifiedRoughness = pow(saturate(1.0 - gloss), 1.5);
+#	endif
 			useLive = TryUnifiedLiveCubemap(probeSampler, direction, viewPosition, normalView, unifiedRoughness, wetPuddleMask, live);
 		}
 #	ifdef VANILLA_PBR
@@ -213,6 +241,12 @@ namespace LiveReflections
 				live = FO4SharedData::GetAmbientLinear(normalize(-direction));
 			if (wetPuddleMask > 0.01)
 				live = SoftClampWetRadiance(live, normalView, wetPuddleMask);
+			LiveSecondaryCubemap = live;
+			[branch] if (isClearCoat && useLive)
+				LiveSecondaryCubemap = SampleSecondaryLiveCubemap(probeSampler, gloss);
+			else if (isFuzz && useLive)
+				LiveSecondaryCubemap = SampleSecondaryLiveCubemap(probeSampler, 0.85);
+			LiveNormalWS = normalize(FrameBuffer::ViewToWorld(normalView, false));
 			WaterSurfaceUsed = false;
 			LivePixelPosition = pixelPosition;
 			LiveNdotV = saturate(dot(normalView, normalize(-viewPosition)));
@@ -272,7 +306,8 @@ namespace FO4PBRComposite
 		float4 a_ssrSample)
 	{
 		const int3 px = int3(int2(a_pixelPos), 0);
-		const float3 baseColor = max(FO4GBufferViews::Albedo.Load(px).rgb, 0.0);
+		const float4 albedo = FO4GBufferViews::Albedo.Load(px);
+		const float3 baseColor = max(albedo.rgb, 0.0);
 		const float4 mat = FO4GBufferViews::Material.Load(px);
 		const float4 env = FO4PBR::EnvironmentGBufferTexture.Load(px);
 
@@ -284,8 +319,51 @@ namespace FO4PBRComposite
 		const float3 F0 = lerp(dielectricF0.xxx, baseColor, metallic);
 		const float3 envBRDF = FO4PBR::EvaluateEnvBRDF(roughness, a_ndotv, F0);
 		const float ssrConf = saturate(a_ssrSample.w);
-		const float specAO = SpecularAOLagarde(a_ndotv, saturate(a_nativeAO * a_ssgiVis * materialAO), roughness);
-		return envBRDF * (max(a_farCubemap, 0.0) * specAO * (1.0 - ssrConf) + max(0.0, a_ssrSample.rgb)) * FO4PBR::IndirectSpecularScale();
+		const float combinedAO = saturate(a_nativeAO * a_ssgiVis * materialAO);
+		const float specAO = SpecularAOLagarde(a_ndotv, combinedAO, roughness);
+		const float3 baseIbl = envBRDF * (max(a_farCubemap, 0.0) * specAO * (1.0 - ssrConf) + max(0.0, a_ssrSample.rgb));
+
+		[branch] if (!FO4PBR::IsAdvancedShadingModel(mat.w)) return baseIbl * FO4PBR::IndirectSpecularScale();
+
+#	if defined(DYNAMIC_CUBEMAPS)
+		const float3 secondaryCube = max(LiveReflections::LiveSecondaryCubemap, 0.0);
+		const float3 normalWS = LiveReflections::LiveNormalWS;
+#	else
+		const float3 secondaryCube = max(a_farCubemap, 0.0);
+		const float3 normalWS = float3(0.0, 0.0, 1.0);
+#	endif
+
+		[branch] if (FO4PBR::IsClearCoat(mat.w))
+		{
+			const float coat = saturate(albedo.w);
+			const float coatRough = clamp(env.y, 0.04, 1.0);
+			const float3 coatEnvBRDF = coat * FO4PBR::EvaluateEnvBRDF(coatRough, a_ndotv, 0.04.xxx);
+			const float coatSpecAO = SpecularAOLagarde(a_ndotv, combinedAO, coatRough);
+			const float3 coatIbl = coatEnvBRDF * (max(a_farCubemap, 0.0) * coatSpecAO * (1.0 - ssrConf) + max(0.0, a_ssrSample.rgb));
+			const float baseAtten = saturate(1.0 - coatEnvBRDF.x);
+			const float3 underIbl = baseAtten * envBRDF * secondaryCube * specAO;
+			return (underIbl + coatIbl) * FO4PBR::IndirectSpecularScale();
+		}
+		[branch] if (FO4PBR::IsFuzz(mat.w))
+		{
+			float3 fuzzColor;
+			float fuzzRough;
+			FO4PBR::UnpackAuxColorAndRoughness(env.yz, fuzzColor, fuzzRough);
+			const float fuzzAlbedo = saturate(saturate(albedo.w) * FO4PBR::FuzzDirectionalAlbedo(a_ndotv, fuzzRough));
+			const float throughput = saturate(1.0 - fuzzAlbedo);
+			const float fuzzSpecAO = SpecularAOLagarde(a_ndotv, combinedAO, max(fuzzRough, 0.65));
+			const float3 fuzzIbl = fuzzColor * fuzzAlbedo * secondaryCube * fuzzSpecAO;
+			return (baseIbl * throughput + fuzzIbl) * FO4PBR::IndirectSpecularScale();
+		}
+		// Subsurface (243): standard Split-Sum specular IBL + subtle edge-weighted backlit ambient subsurface wrap.
+		float3 sssColor;
+		float sssWrap;
+		FO4PBR::UnpackAuxColorAndRoughness(env.yz, sssColor, sssWrap);
+		const float thickness = saturate(albedo.w);
+		const float3 ambientBack = FO4SharedData::GetAmbientLinear(-normalWS);
+		const float edgeWeight = lerp(0.18, 1.0, pow(1.0 - saturate(a_ndotv), 1.5));
+		const float3 sssAmbient = (sssColor * sssColor) * (0.045 * thickness * edgeWeight) * ambientBack * saturate(a_nativeAO * materialAO);
+		return baseIbl * FO4PBR::IndirectSpecularScale() + sssAmbient;
 	}
 
 	bool TryGetDebugColor(float2 a_pixelPos, float3 a_pbrIbl, out float4 a_outColor)

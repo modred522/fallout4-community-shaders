@@ -14,6 +14,8 @@ namespace cs::features::vanilla_pbr
 		float IndirectSpecularScale = 1.0f;
 		// Dedicated cornea shading (F0 = 0.027, roughness = 0.10) for character eyes (materialClass 254).
 		bool EnableEyeSpecialHandling = true;
+		// Phase P2: ClearCoat (241), Fuzz/Cloth (242), and non-skin Subsurface (243) shading models.
+		bool EnableShadingModels = true;
 		// Parallax & Height Mapping (unified from legacy ExtendedMaterials; reads _s / *_orm.dds alpha height).
 		bool EnableParallax = true;
 		bool EnableTerrain = true;
@@ -30,6 +32,7 @@ namespace cs::features::vanilla_pbr
 			settings::Field{ "RoughnessMultiplier", "Roughness Multiplier", &Settings::RoughnessMultiplier, settings::Range{ 0.25f, 2.0f } },
 			settings::Field{ "IndirectSpecularScale", "Indirect Specular Scale", &Settings::IndirectSpecularScale, settings::Range{ 0.0f, 2.0f } },
 			settings::Field{ "EnableEyeSpecialHandling", "Enable Eye Special Handling", &Settings::EnableEyeSpecialHandling },
+			settings::Field{ "EnableShadingModels", "Advanced Shading Models (ClearCoat / Fuzz / SSS)", &Settings::EnableShadingModels }.Help("Enables Phase P2 ClearCoat (241), Fuzz/Cloth (242), and non-skin Subsurface (243) PBR shading models."),
 			settings::Field{ "EnableParallax", "Enable Parallax", &Settings::EnableParallax }.Help("Enables parallax occlusion mapping on meshes whose _s / *_orm texture carries a height map in alpha."),
 			settings::Field{ "EnableTerrain", "Enable Terrain Parallax", &Settings::EnableTerrain }.Help("Enables terrain parallax using the alpha channel of each landscape specular (_s) texture. Layers without a height map stay flat."),
 			settings::Field{ "EnableHeightBlending", "Enable Terrain Height Blending", &Settings::EnableHeightBlending }.Help("Enables landscape texture blending based on parallax height."),

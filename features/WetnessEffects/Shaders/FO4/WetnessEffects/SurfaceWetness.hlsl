@@ -497,7 +497,8 @@ PSOutput PS_SurfaceWetnessImpl(VSOutput a_in)
 	//        * Lagarde 2012 staged porous wetting/drying: internal pores absorb water FIRST (diffuse darkening leads,
 	//          saturating around wet ~ 0.58) before liquid film builds up sheen (gloss ramps smoothly 0.20..0.90);
 	//          during drying, shiny film evaporates FIRST leaving rich dark-damp matte concrete before lightening dry!
-	const float porosity = saturate((dryLinRough - 0.08) / 0.48) * metalGuard * WetnessTuning.z;
+	const float clearCoatSeal = (isUnifiedPbr && FO4PBR::IsClearCoat(ambientIn.w)) ? saturate(albedoIn.a) : 0.0;
+	const float porosity = saturate((dryLinRough - 0.08) / 0.48) * metalGuard * (1.0 - clearCoatSeal) * WetnessTuning.z;
 
 	const float glossScale = WetnessTuning.y;
 	const float topFilmGloss = lerp(0.78, 0.42, roughSubstrate);

@@ -207,7 +207,9 @@ namespace cs::features::vanilla_pbr
 		if (const auto it = doc.find("fuzzWeight"); it != doc.end() && it->is_number())
 			a_out.AuxWeight = ClampFinite(it->get<float>(), 0.0f, 1.0f, 0.0f);
 		if (const auto it = doc.find("fuzzRoughness"); it != doc.end() && it->is_number())
-			a_out.AuxRoughness = ClampFinite(it->get<float>(), 0.04f, 1.0f, 0.5f);
+			a_out.AuxRoughness = ClampFinite(it->get<float>(), 0.05f, 1.0f, 0.5f);
+		if (const auto it = doc.find("subsurfaceWrap"); it != doc.end() && it->is_number())
+			a_out.AuxRoughness = ClampFinite(it->get<float>(), 0.05f, 1.0f, 0.5f);
 		if (const auto it = doc.find("subsurfaceThickness"); it != doc.end() && it->is_number())
 			a_out.AuxWeight = ClampFinite(it->get<float>(), 0.0f, 1.0f, 0.0f);
 		if (const auto it = doc.find("aoStrength"); it != doc.end() && it->is_number())
@@ -410,6 +412,9 @@ namespace cs::features::vanilla_pbr
 
 		const auto* specTex = material->smoothnessSpecMaskTexture.get();
 		const std::string_view specName = specTex ? specTex->GetName() : std::string_view{};
+		const bool isDirectOrm =
+			!specName.empty() && HasTruePbrTextureSuffix(specName) &&
+			HasThreeOrFourChannels(cs::engine::GetTextureFormat(specTex));
 
 		auto* reg = GetSingleton();
 		// Fast lock-free path when no L2 Sidecar JSON overrides are loaded:
@@ -420,13 +425,12 @@ namespace cs::features::vanilla_pbr
 			std::shared_lock lock(reg->_mutex);
 			if (const float jsonLane = reg->LookupOverrideSlotLocked(bgsmName, specName, diffName); jsonLane >= kPbrLaneCodeJsonBase) {
 				reg->_l2JsonDraws.fetch_add(1u, std::memory_order_relaxed);
-				return jsonLane;
+				return isDirectOrm ? (kPbrLaneCodeJsonOrmBase + (jsonLane - kPbrLaneCodeJsonBase)) : jsonLane;
 			}
 		}
 
 		// L1 zero-JSON direct TruePBR detection: *_orm.dds or *_pbr.dds with >= 3 channels (not BC5).
-		if (!specName.empty() && HasTruePbrTextureSuffix(specName) &&
-			HasThreeOrFourChannels(cs::engine::GetTextureFormat(specTex))) {
+		if (isDirectOrm) {
 			reg->_l1OrmDraws.fetch_add(1u, std::memory_order_relaxed);
 			return kPbrLaneCodeTruePbrOrm;
 		}

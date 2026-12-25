@@ -254,6 +254,8 @@ namespace cs::features
 			pbrFlags |= 1u << 3;
 		if (_settings.EnableEyeSpecialHandling)
 			pbrFlags |= 1u << 4;
+		if (_settings.EnableShadingModels)
+			pbrFlags |= 1u << 5;
 
 		a_fo4.PBRParams0 = {
 			std::clamp(_settings.VanillaMetalnessScale, 0.0f, 2.0f),
@@ -279,6 +281,7 @@ namespace cs::features
 			field(&Settings::RoughnessMultiplier, { .help = "Global roughness multiplier on unified PBR surfaces (1.0 = physical baseline)." });
 			field(&Settings::IndirectSpecularScale, { .help = "Scales unified Split-Sum EnvBRDF + SSR/DynamicCubemaps indirect specular intensity (1.0 = physical baseline)." });
 			field(&Settings::EnableEyeSpecialHandling, { .help = "Preserves dedicated cornea shading (F0 = 0.027, roughness = 0.10) on character eyes." });
+			field(&Settings::EnableShadingModels, { .help = "Enables Phase P2 ClearCoat (car/lacquer), Fuzz/Cloth (velvet/moss), and Subsurface (jade/wax) PBR models." });
 		}
 		if (const ui::Section section{ "vanilla-pbr-parallax", "Parallax & Height Mapping" }; section) {
 			field(&Settings::EnableParallax);

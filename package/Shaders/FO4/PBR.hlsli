@@ -25,6 +25,7 @@ namespace FO4PBR
 	static const uint kFlagSplitScreen = 1u << 2;
 	static const uint kFlagDynamicCubemaps = 1u << 3;
 	static const uint kFlagEyeSpecialHandling = 1u << 4;
+	static const uint kFlagShadingModels = 1u << 5;
 
 	static const uint kOverrideFlagUseOrm = 1u << 0;
 	static const uint kOverrideFlagOverrideRoughness = 1u << 1;
@@ -37,6 +38,7 @@ namespace FO4PBR
 	// PrepassFeatureLane.w disjoint codes (Skin owns 1..2, Foliage owns -2..-1).
 	static const float kLaneCodeTruePbrOrm = 16.0;
 	static const float kLaneCodeJsonBase = 17.0;
+	static const float kLaneCodeJsonOrmBase = 65536.0;
 
 	// Mirrors cs::features::vanilla_pbr::PbrMaterialOverride (64 bytes, ABI-checked in ShaderABIChecks.cpp).
 	struct PbrMaterialOverride
@@ -86,6 +88,11 @@ namespace FO4PBR
 		return (Flags() & kFlagDynamicCubemaps) != 0u;
 	}
 
+	bool AreShadingModelsActive()
+	{
+		return (Flags() & kFlagShadingModels) != 0u;
+	}
+
 	uint OverrideCount()
 	{
 		return asuint(FO4SharedData::PBRParams1.w);
@@ -131,6 +138,79 @@ namespace FO4PBR
 	{
 		const float id = a_materialClass * 255.0;
 		return id >= 239.5 && id <= 243.5;
+	}
+
+	bool IsClearCoat(float a_materialClass)
+	{
+		return abs(a_materialClass * 255.0 - 241.0) < 0.5;
+	}
+
+	bool IsFuzz(float a_materialClass)
+	{
+		return abs(a_materialClass * 255.0 - 242.0) < 0.5;
+	}
+
+	bool IsSubsurface(float a_materialClass)
+	{
+		return abs(a_materialClass * 255.0 - 243.0) < 0.5;
+	}
+
+	bool IsAdvancedShadingModel(float a_materialClass)
+	{
+		const float id = a_materialClass * 255.0;
+		return id >= 240.5 && id <= 243.5;
+	}
+
+	// Bit-exact 16-bit packing for Fuzz/Subsurface AuxColor (perceptual sqrt 4-4-4 RGB = 4,096 colors) +
+	// AuxRoughness/Wrap (4-bit = 16 steps in [0.05..1.0]) into SV_Target2.yz (R8G8B8A8_UNORM, point .Load).
+	float2 PackAuxColorAndRoughness(float3 a_linearColor, float a_roughness)
+	{
+		const float3 s = sqrt(saturate(a_linearColor));
+		const uint r4 = min(uint(round(s.r * 15.0)), 15u);
+		const uint g4 = min(uint(round(s.g * 15.0)), 15u);
+		const uint b4 = min(uint(round(s.b * 15.0)), 15u);
+		const uint a4 = min(uint(round(saturate((a_roughness - 0.05) * (1.0 / 0.95)) * 15.0)), 15u);
+		return float2(float((r4 << 4u) | g4) * (1.0 / 255.0), float((b4 << 4u) | a4) * (1.0 / 255.0));
+	}
+
+	void UnpackAuxColorAndRoughness(float2 a_yz, out float3 a_linearColor, out float a_roughness)
+	{
+		const uint rg = uint(round(saturate(a_yz.x) * 255.0));
+		const uint ba = uint(round(saturate(a_yz.y) * 255.0));
+		const float3 s = float3(float((rg >> 4u) & 15u), float(rg & 15u), float((ba >> 4u) & 15u)) * (1.0 / 15.0);
+		a_linearColor = s * s;
+		a_roughness = lerp(0.05, 1.0, float(ba & 15u) * (1.0 / 15.0));
+	}
+
+	// OpenPBR / Zeltner et al. 2022 ("Practical Multiple-Scattering Sheen Using Linearly Transformed Cosines"):
+	// MaterialX rational fit matching extern/community-shaders-shared/package/Shaders/Common/PBRMath.hlsli.
+	float FuzzDirectionalAlbedo(float a_NdotV, float a_roughness)
+	{
+		const float r = clamp(a_roughness, 0.05, 1.0);
+		const float s = r * (0.0206607 + 1.58491 * r) / (0.0379424 + r * (1.32227 + r));
+		const float m = r * (-0.193854 + r * (-1.14885 + r * (1.7932 - 0.95943 * r * r))) / (0.046391 + r);
+		const float o = r * (0.000654023 + (-0.0207818 + 0.119681 * r) * r) / (1.26264 + r * (-1.92021 + r));
+		const float d = (saturate(a_NdotV) - m) / s;
+		return saturate(exp(-0.5 * d * d) / (s * sqrt(Math::TAU)) + o);
+	}
+
+	float EvaluateFuzzLobe(float3 a_N, float3 a_V, float3 a_L, float a_NdotV, float a_roughness)
+	{
+		const float r = clamp(a_roughness, 0.05, 1.0);
+		const float nv = max(saturate(a_NdotV), 1e-4);
+		float3 X = a_V - a_N * nv;
+		const float lenSq = dot(X, X);
+		X = lenSq > 1e-8 ? X * rsqrt(lenSq) : normalize(abs(a_N.z) < 0.999 ? cross(float3(0.0, 0.0, 1.0), a_N) : float3(1.0, 0.0, 0.0));
+		const float3 Y = cross(a_N, X);
+
+		const float aInv = (2.58126 * nv + 0.813703 * r) * r / (1.0 + 0.310327 * nv * nv + 2.60994 * nv * r);
+		const float bInv = sqrt(1.0 - nv) * (r - 1.0) * r * r * r /
+		                   (0.0000254053 + 1.71228 * nv - 1.71506 * nv * r + 1.34174 * r * r);
+		const float3 w = float3(dot(a_L, X), dot(a_L, Y), dot(a_L, a_N));
+		const float3 wo = float3(aInv * w.x + bInv * w.z, aInv * w.y, w.z);
+		const float denom = max(dot(wo, wo), 1e-8);
+		const float scale = aInv / denom;
+		return max(wo.z, 0.0) * Math::INV_PI * scale * scale;
 	}
 
 	bool IsEye(float a_materialClass)
@@ -243,7 +323,9 @@ namespace FO4PBR
 	}
 
 	// L1 zero-JSON direct TruePBR: reads *_orm.dds / *_pbr.dds (R=Roughness, G=Metallic, B=MaterialAO, A=Height->POM).
-	Surface DirectTruePBR(float3 a_baseColor, float3 a_ormSample)
+	// When Phase P2 shading models are enabled and native .bgsm SubsurfaceLighting (SpecularParam.z > 0.01) is set,
+	// automatically promotes to PBR_Subsurface (243) without requiring a sidecar JSON.
+	Surface DirectTruePBR(float3 a_baseColor, float3 a_ormSample, float a_subsurfaceRolloff = 0.0)
 	{
 		Surface s;
 		s.baseColor = max(a_baseColor, 0.0);
@@ -255,6 +337,13 @@ namespace FO4PBR
 		s.auxRoughness = 0.0;
 		s.auxTint = 0.0;
 		s.materialClass = kClassDefaultLit;
+		if (AreShadingModelsActive() && a_subsurfaceRolloff > 0.01) {
+			s.materialClass = kClassSubsurface;
+			s.layerWeight = saturate(a_subsurfaceRolloff);
+			const float2 packed = PackAuxColorAndRoughness(saturate(s.baseColor), 0.5);
+			s.auxRoughness = packed.x;
+			s.auxTint = packed.y;
+		}
 		return s;
 	}
 
@@ -264,15 +353,17 @@ namespace FO4PBR
 	{
 		if (!HasJsonOverrides() || a_laneW < kLaneCodeJsonBase - 0.5)
 			return 1.0;
-		const uint slot = uint(round(a_laneW - kLaneCodeJsonBase));
+		const uint slot = (a_laneW >= kLaneCodeJsonOrmBase - 0.5) ? uint(round(a_laneW - kLaneCodeJsonOrmBase)) : uint(round(a_laneW - kLaneCodeJsonBase));
 		if (slot >= OverrideCount())
 			return 1.0;
 		return max(PbrMaterialOverrides[slot].ParallaxScale, 0.0);
 	}
 
 	// L2 optional Sidecar JSON override (Data\PBRMaterials\*.json): overrides packing, scales, F0, or shading model.
+	// Automatically inherits L1 ORM packing when a_isDirectOrm is true unless JSON forces "packing": "vanilla".
 	Surface ApplyPbrOverride(
 		uint a_slot,
+		bool a_isDirectOrm,
 		float3 a_baseColor,
 		float3 a_materialSample,
 		float a_gloss,
@@ -281,12 +372,15 @@ namespace FO4PBR
 		float a_envmapScale)
 	{
 		const uint count = OverrideCount();
-		if (!HasJsonOverrides() || count == 0u || a_slot >= count)
+		if (!HasJsonOverrides() || count == 0u || a_slot >= count) {
+			if (a_isDirectOrm)
+				return DirectTruePBR(a_baseColor, a_materialSample);
 			return CanonicalizeVanilla(a_baseColor, a_gloss, a_specMask, a_hasEnvmap, a_envmapScale);
+		}
 
 		const PbrMaterialOverride ov = PbrMaterialOverrides[a_slot];
 		Surface s;
-		const bool useOrm = ((ov.Flags & kOverrideFlagUseOrm) != 0u) && ((ov.Flags & kOverrideFlagForceVanilla) == 0u);
+		const bool useOrm = (a_isDirectOrm || (ov.Flags & kOverrideFlagUseOrm) != 0u) && ((ov.Flags & kOverrideFlagForceVanilla) == 0u);
 		if (useOrm) {
 			float3 packed = a_materialSample;
 			if ((ov.Flags & kOverrideFlagPackGltfOrm) != 0u)
@@ -312,8 +406,27 @@ namespace FO4PBR
 			s.dielectricF0 = clamp(ov.DielectricF0, 0.0, 0.16);
 
 		s.materialAO = saturate(lerp(1.0, s.materialAO, ov.AoStrength));
-		// Phase P1 writes DefaultLit (240); Phase P2 enables ClearCoat (241) / Fuzz (242) / Subsurface (243) lobes.
 		s.materialClass = kClassDefaultLit;
+		if (AreShadingModelsActive()) {
+			if (ov.ShadingModel == 1u && ov.CoatStrength > 1e-3) {
+				s.materialClass = kClassClearCoat;
+				s.layerWeight = saturate(ov.CoatStrength);
+				s.auxRoughness = clamp(ov.CoatRoughness * RoughnessScale(), 0.04, 1.0);
+				s.auxTint = 0.0;
+			} else if (ov.ShadingModel == 2u && ov.AuxWeight > 1e-3) {
+				s.materialClass = kClassFuzz;
+				s.layerWeight = saturate(ov.AuxWeight);
+				const float2 packed = PackAuxColorAndRoughness(ov.AuxColor, clamp(ov.AuxRoughness, 0.05, 1.0));
+				s.auxRoughness = packed.x;
+				s.auxTint = packed.y;
+			} else if (ov.ShadingModel == 3u && ov.AuxWeight > 1e-3) {
+				s.materialClass = kClassSubsurface;
+				s.layerWeight = saturate(ov.AuxWeight);
+				const float2 packed = PackAuxColorAndRoughness(ov.AuxColor, clamp(ov.AuxRoughness, 0.05, 1.0));
+				s.auxRoughness = packed.x;
+				s.auxTint = packed.y;
+			}
+		}
 		return s;
 	}
 #endif
@@ -370,6 +483,122 @@ namespace FO4PBR
 		// Guard against NaN/Inf/extreme grazing singularities without distorting physical conductor highlights.
 		spec = min(max(spec, 0.0), 64.0.xxx);
 		return spec * (NdotL * Math::PI);
+	}
+
+	// Phase P2 unified direct diffuse factor (energy-conserving attenuation under ClearCoat / Fuzz / Subsurface).
+	float EvaluateDirectDiffuseEx(float3 a_N, float3 a_V, float3 a_L, float4 a_matSample, float4 a_albedoSample, float4 a_envSample)
+	{
+		const float baseDiff = EvaluateDirectDiffuse(a_N, a_V, a_L, a_matSample.x);
+		if (!IsAdvancedShadingModel(a_matSample.w) || baseDiff <= 0.0)
+			return baseDiff;
+
+		const float NdotV = saturate(dot(a_N, a_V));
+		[branch] if (IsClearCoat(a_matSample.w))
+		{
+			// UE 5.7 ShadingModels.ush::ClearCoatBxDF dual-pass Fresnel (polyurethane F0 = 0.04).
+			float3 H = a_L + a_V;
+			H *= rsqrt(max(dot(H, H), 1e-12));
+			const float VdotH = saturate(dot(a_V, H));
+			const float F_coat = BRDF::F_Schlick(0.04.xxx, 1.0.xxx, VdotH).x;
+			const float coatAtten = lerp(1.0, (1.0 - F_coat) * (1.0 - F_coat), saturate(a_albedoSample.w));
+			return baseDiff * coatAtten;
+		}
+		[branch] if (IsFuzz(a_matSample.w))
+		{
+			float3 fuzzColor;
+			float fuzzRough;
+			UnpackAuxColorAndRoughness(a_envSample.yz, fuzzColor, fuzzRough);
+			const float NdotL = saturate(dot(a_N, a_L));
+			const float fuzzAlbedo = saturate(saturate(a_albedoSample.w) * max(FuzzDirectionalAlbedo(NdotV, fuzzRough), FuzzDirectionalAlbedo(NdotL, fuzzRough)));
+			return baseDiff * saturate(1.0 - fuzzAlbedo);
+		}
+		// Subsurface (243): slight front diffuse reduction to preserve energy with wrapped terminator scatter.
+		return baseDiff * (1.0 - 0.12 * saturate(a_albedoSample.w));
+	}
+
+	// Phase P2 unified direct specular BRDF (DefaultLit + UE 5.7 ClearCoat + OpenPBR/Zeltner 2022 Fuzz LTC).
+	float3 EvaluateDirectSpecularEx(float3 a_N, float3 a_V, float3 a_L, float4 a_matSample, float4 a_albedoSample, float4 a_envSample)
+	{
+		const float dielectricF0 = DecodeDielectricF0(a_envSample.x);
+		const float3 baseSpec = EvaluateDirectSpecular(a_N, a_V, a_L, a_matSample.x, a_matSample.y, a_albedoSample.rgb, dielectricF0);
+		if (!IsAdvancedShadingModel(a_matSample.w))
+			return baseSpec;
+
+		const float NdotL = saturate(dot(a_N, a_L));
+		const float NdotV = saturate(dot(a_N, a_V));
+		if (NdotL <= 0.0 || NdotV <= 0.0)
+			return baseSpec;
+
+		[branch] if (IsClearCoat(a_matSample.w))
+		{
+			// UE 5.7 ShadingModels.ush::ClearCoatBxDF: top polyurethane lobe (IOR 1.5 -> F0 = 0.04) over attenuated substrate.
+			const float coat = saturate(a_albedoSample.w);
+			const float coatRough = clamp(a_envSample.y, 0.04, 1.0);
+			float3 H = a_L + a_V;
+			H *= rsqrt(max(dot(H, H), 1e-12));
+			const float NdotH = saturate(dot(a_N, H));
+			const float VdotH = saturate(dot(a_V, H));
+			const float3 F_coat = BRDF::F_Schlick(0.04.xxx, 1.0.xxx, VdotH);
+			const float coatAtten = lerp(1.0, (1.0 - F_coat.x) * (1.0 - F_coat.x), coat);
+			float3 coatSpec = BRDF::D_GGX(coatRough, NdotH) *
+			                  BRDF::Vis_SmithJointApprox(coatRough, NdotV, NdotL) *
+			                  F_coat *
+			                  BRDF::GGXEnergyCompensation(coatRough, NdotV, 0.04.xxx);
+			coatSpec = min(max(coatSpec, 0.0), 64.0.xxx) * (coat * NdotL * Math::PI);
+			return baseSpec * coatAtten + coatSpec;
+		}
+		[branch] if (IsFuzz(a_matSample.w))
+		{
+			// OpenPBR / Zeltner 2022 LTC multiple-scattering sheen over attenuated substrate.
+			float3 fuzzColor;
+			float fuzzRough;
+			UnpackAuxColorAndRoughness(a_envSample.yz, fuzzColor, fuzzRough);
+			const float fuzzWeight = saturate(a_albedoSample.w);
+			const float fuzzAlbedo = saturate(fuzzWeight * FuzzDirectionalAlbedo(NdotV, fuzzRough));
+			const float throughput = saturate(1.0 - fuzzAlbedo);
+			const float fuzzLobe = EvaluateFuzzLobe(a_N, a_V, a_L, NdotV, fuzzRough);
+			const float3 fuzzSpec = min(fuzzColor * fuzzAlbedo * (fuzzLobe * Math::PI), 16.0.xxx);
+			return baseSpec * throughput + fuzzSpec;
+		}
+		return baseSpec;
+	}
+
+	// UE 5.7 ShadingModels.ush::SubsurfaceBxDF chromatic wrapped terminator + forward backlit in-scatter (FO4 linear light units).
+	// Added to specular accumulator so exact RGB SubsurfaceColor is preserved independently of BaseColor.
+	float3 EvaluateSubsurfaceTransmission(
+		float3 a_lightColor,
+		float3 a_N,
+		float3 a_V,
+		float3 a_L,
+		float4 a_matSample,
+		float4 a_albedoSample,
+		float4 a_envSample)
+	{
+		const float thickness = saturate(a_albedoSample.w);
+		if (thickness <= 1e-3)
+			return 0.0;
+		float3 sssColor;
+		float sssWrap;
+		UnpackAuxColorAndRoughness(a_envSample.yz, sssColor, sssWrap);
+		const float NdotL = dot(a_N, a_L);
+		const float NdotV = saturate(dot(a_N, a_V));
+		const float materialAO = saturate(a_matSample.z);
+
+		// Chromatic wrap excess across the shadow terminator only (zero neon washout on directly lit front face).
+		const float w = lerp(0.35, 0.90, sssWrap);
+		const float wrapped = pow(saturate((NdotL + w) / (1.0 + w)), 1.6);
+		const float terminator = max(wrapped - saturate(NdotL), 0.0) * (0.48 / (1.0 + 0.35 * w));
+
+		// Forward view-dependent backlit glow (UE 5.7 ShadingModels.ush L731 + thin-edge silhouette boost).
+		const float backDot = saturate(dot(a_L, -a_V));
+		const float forwardCore = pow(backDot, 8.0) * 1.15 + pow(backDot, 3.0) * 0.24;
+		const float edgeThin = lerp(0.42, 1.35, pow(1.0 - NdotV, 1.5));
+		const float inScatter = forwardCore * edgeThin * saturate(0.25 + 0.75 * saturate(-NdotL * 0.5 + 0.5));
+
+		// Beer-Lambert hue-shifted transmission tint (rich deeper hue at terminator, luminous emerald/warm core when backlit).
+		const float3 deepTint = sssColor * sssColor;
+		const float3 transmittedColor = lerp(deepTint, sssColor, saturate(0.25 + 0.75 * saturate(inScatter)));
+		return a_lightColor * transmittedColor * (terminator * materialAO + inScatter) * thickness;
 	}
 
 	// Multi-scattering Split-Sum EnvBRDF (Karis 2014 / Lazarov 2013 + Fdez-Aguera 2019 energy conservation).

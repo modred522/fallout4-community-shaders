@@ -45,9 +45,29 @@ int2 VanillaPBRTexel(float2 uv)
 float3 UnifiedPBRDirectSpecular(float2 uv, float3 N, float3 V, float3 L, float4 matSample)
 {
 	const int2 px = VanillaPBRTexel(uv);
-	const float3 baseColor = FO4GBufferViews::Albedo.Load(int3(px, 0)).rgb;
-	const float dielectricF0 = FO4PBR::DecodeDielectricF0(FO4PBR::EnvironmentGBufferTexture.Load(int3(px, 0)).x);
-	return FO4PBR::EvaluateDirectSpecular(N, V, L, matSample.x, matSample.y, baseColor, dielectricF0);
+	const float4 albedo = FO4GBufferViews::Albedo.Load(int3(px, 0));
+	const float4 env = FO4PBR::EnvironmentGBufferTexture.Load(int3(px, 0));
+	return FO4PBR::EvaluateDirectSpecularEx(N, V, L, matSample, albedo, env);
+}
+
+float UnifiedPBRDirectDiffuse(float2 uv, float3 N, float3 V, float3 L, float4 matSample)
+{
+	if (!FO4PBR::IsAdvancedShadingModel(matSample.w))
+		return FO4PBR::EvaluateDirectDiffuse(N, V, L, matSample.x);
+	const int2 px = VanillaPBRTexel(uv);
+	const float4 albedo = FO4GBufferViews::Albedo.Load(int3(px, 0));
+	const float4 env = FO4PBR::EnvironmentGBufferTexture.Load(int3(px, 0));
+	return FO4PBR::EvaluateDirectDiffuseEx(N, V, L, matSample, albedo, env);
+}
+
+float3 UnifiedPBRSubsurfaceTransmission(float2 uv, float3 lightColor, float3 N, float3 V, float3 L, float4 matSample)
+{
+	if (!FO4PBR::IsSubsurface(matSample.w))
+		return 0.0;
+	const int2 px = VanillaPBRTexel(uv);
+	const float4 albedo = FO4GBufferViews::Albedo.Load(int3(px, 0));
+	const float4 env = FO4PBR::EnvironmentGBufferTexture.Load(int3(px, 0));
+	return FO4PBR::EvaluateSubsurfaceTransmission(lightColor, N, V, L, matSample, albedo, env);
 }
 
 // Physical fallback ambient specular when DynamicCubemaps is unavailable; with DynamicCubemaps active,
@@ -732,7 +752,7 @@ PS_OUTPUT main(PS_INPUT input)
 #		if defined(VANILLA_PBR)
 		[branch] if (FO4PBR::IsPBRMaterial(matSample.w)) {
 		brdfSpecular = LightColor_row0.xyz * UnifiedPBRDirectSpecular(uv, normalView, viewDirNeg, LightVector.xyz, matSample);
-		brdfShadowMix = FO4PBR::EvaluateDirectDiffuse(normalView, viewDirNeg, LightVector.xyz, matSample.x);
+		brdfShadowMix = UnifiedPBRDirectDiffuse(uv, normalView, viewDirNeg, LightVector.xyz, matSample);
 		depthScale = 0.0;
 		albedoPremult = 0.0;
 		} else if (FO4PBR::UseEyeSpecialHandling(matSample.w)) {
@@ -834,6 +854,10 @@ PS_OUTPUT main(PS_INPUT input)
 		specMix = 1.0;
 #		endif
 	output.specular.xyz = shadowPcf * specMix * brdfSpecular;
+#		if defined(VANILLA_PBR)
+	[branch] if (FO4PBR::IsSubsurface(matSample.w))
+		output.specular.xyz += UnifiedPBRSubsurfaceTransmission(uv, LightColor_row0.xyz, normalView, viewDirNeg, LightVector.xyz, matSample) * lerp(shadowPcf, 1.0, 0.80);
+#		endif
 #		ifdef AMBIENT_IBL_IN_LIGHT
 	output.specular.xyz += ambientSpecular;
 #		endif
@@ -1088,7 +1112,7 @@ PS_OUTPUT main(PS_INPUT input)
 #		if defined(VANILLA_PBR)
 		[branch] if (FO4PBR::IsPBRMaterial(matSample.w)) {
 		brdfSpecular = FO4LocalLightColor(LightColor_row0.xyz) * UnifiedPBRDirectSpecular(uv, normalView, viewDirNeg, lightDir, matSample);
-		brdfShadowMix = FO4PBR::EvaluateDirectDiffuse(normalView, viewDirNeg, lightDir, matSample.x);
+		brdfShadowMix = UnifiedPBRDirectDiffuse(uv, normalView, viewDirNeg, lightDir, matSample);
 		} else if (FO4PBR::UseEyeSpecialHandling(matSample.w)) {
 		brdfSpecular = FO4LocalLightColor(LightColor_row0.xyz) * FO4PBR::EvaluateEyeSpecular(normalView, viewDirNeg, lightDir);
 		} else {
@@ -1164,6 +1188,10 @@ PS_OUTPUT main(PS_INPUT input)
 		const float leafMask = g_tGbufferAlbedo.SampleLevel(g_sGbufferAlbedo, uv, 0.0).w;
 		diffuseAccum += FO4Foliage::EvaluateTransmission(FO4LocalLightColor(LightColor_row0.xyz), normalView, viewDirNeg, lightDir, leafMask);
 	}
+#		endif
+#		if defined(VANILLA_PBR)
+	[branch] if (FO4PBR::IsSubsurface(matSample.w))
+		brdfSpecular += UnifiedPBRSubsurfaceTransmission(uv, FO4LocalLightColor(LightColor_row0.xyz), normalView, viewDirNeg, lightDir, matSample);
 #		endif
 
 	float4 posViewHomog = float4(posView, 1.0);
@@ -1900,7 +1928,7 @@ attenuation = attenuation * shadowFactor;
 #			endif
 #			if defined(VANILLA_PBR)
 			[branch] if (FO4PBR::IsPBRMaterial(matSample.w))
-				brdfShadowMix = FO4PBR::EvaluateDirectDiffuse(normalView, normalize(-posView), lightDir, matSample.x);
+				brdfShadowMix = UnifiedPBRDirectDiffuse(uv, normalView, normalize(-posView), lightDir, matSample);
 #			endif
 
 #			ifdef SPECULAR
@@ -2054,6 +2082,10 @@ diffuseAccum = FO4LocalLightColor(LightColor_row0.xyz) * ambientTerm + diffuseAc
 			diffuseAccum += FO4Foliage::EvaluateTransmission(
 				FO4LocalLightColor(LightColor_row0.xyz), normalView, normalize(-posView), lightDir, leafMask);
 		}
+#			endif
+#			if defined(VANILLA_PBR)
+		[branch] if (FO4PBR::IsSubsurface(matSample.w))
+			brdfSpecular += UnifiedPBRSubsurfaceTransmission(uv, FO4LocalLightColor(LightColor_row0.xyz), normalView, normalize(-posView), lightDir, matSample);
 #			endif
 #		else
 
@@ -2815,7 +2847,7 @@ float2 goboUV = float2(omniUV.x,
 #	if defined(VANILLA_PBR)
 			[branch] if (FO4PBR::IsPBRMaterial(matSample.w)) {
 			brdfSpecular = LightColor_row0.xyz * UnifiedPBRDirectSpecular(uv, normalView, viewDirNeg, LightVector.xyz, matSample);
-			brdfShadowMix = FO4PBR::EvaluateDirectDiffuse(normalView, viewDirNeg, LightVector.xyz, matSample.x);
+			brdfShadowMix = UnifiedPBRDirectDiffuse(uv, normalView, viewDirNeg, LightVector.xyz, matSample);
 			depthScale = 0.0;
 			albedoPremult = 0.0;
 			} else if (FO4PBR::UseEyeSpecialHandling(matSample.w)) {
@@ -2967,6 +2999,16 @@ float2 goboUV = float2(omniUV.x,
 #	else
 	output.specular.xyz = (brdfSpecular * specMix) * shadow;
 	output.specular.w = 1.0;
+#	endif
+#	if defined(VANILLA_PBR)
+		[branch] if (FO4PBR::IsSubsurface(matSample.w))
+		{
+			float sssShadow = lerp(shadow, 1.0, 0.80);
+#		if defined(DIRECTIONAL) && defined(FO4_WORLD_SHADOW)
+			sssShadow *= WorldShadow::GetMultFromViewPosition(posView);
+#		endif
+			output.specular.xyz += UnifiedPBRSubsurfaceTransmission(uv, LightColor_row0.xyz, normalView, normalize(-posView), LightVector.xyz, matSample) * sssShadow;
+		}
 #	endif
 
 #	ifdef AMBIENT
@@ -3784,7 +3826,7 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 #	if defined(VANILLA_PBR)
 				[branch] if (FO4PBR::IsPBRMaterial(matSample.w)) {
 				brdfSpecular = LightColor_row0.xyz * UnifiedPBRDirectSpecular(uv, normalView, viewDirNeg, LightVector.xyz, matSample);
-				brdfShadowMix = FO4PBR::EvaluateDirectDiffuse(normalView, viewDirNeg, LightVector.xyz, matSample.x);
+				brdfShadowMix = UnifiedPBRDirectDiffuse(uv, normalView, viewDirNeg, LightVector.xyz, matSample);
 				depthScale = 0.0;
 				albedoPremult = 0.0;
 				} else if (FO4PBR::UseEyeSpecialHandling(matSample.w)) {
@@ -4011,6 +4053,16 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 	output.specular.xyz = shadow * specMix * brdfSpecular;
 #		endif
 	output.specular.w = 1.0;
+#	endif
+#	if defined(VANILLA_PBR)
+			[branch] if (FO4PBR::IsSubsurface(matSample.w))
+			{
+				float sssShadow = lerp(shadow, 1.0, 0.80);
+#		if defined(DIRECTIONAL) && defined(FO4_WORLD_SHADOW)
+				sssShadow *= WorldShadow::GetMultFromViewPosition(posView);
+#		endif
+				output.specular.xyz += UnifiedPBRSubsurfaceTransmission(uv, LightColor_row0.xyz, normalView, normalize(-posView), LightVector.xyz, matSample) * sssShadow;
+			}
 #	endif
 
 #	ifdef AMBIENT
@@ -4925,7 +4977,7 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 #	if defined(VANILLA_PBR)
 				[branch] if (FO4PBR::IsPBRMaterial(matSample.w)) {
 				brdfSpecular = LightColor_row0.xyz * UnifiedPBRDirectSpecular(uv, normalView, viewDirNeg, LightVector.xyz, matSample);
-				brdfShadowMix = FO4PBR::EvaluateDirectDiffuse(normalView, viewDirNeg, LightVector.xyz, matSample.x);
+				brdfShadowMix = UnifiedPBRDirectDiffuse(uv, normalView, viewDirNeg, LightVector.xyz, matSample);
 				depthScale = 0.0;
 				albedoPremult = 0.0;
 				} else if (FO4PBR::UseEyeSpecialHandling(matSample.w)) {
@@ -5148,6 +5200,16 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 	output.specular.xyz += ambientSpecular;
 #		endif
 	output.specular.w = 1.0;
+#	endif
+#	if defined(VANILLA_PBR)
+			[branch] if (FO4PBR::IsSubsurface(matSample.w))
+			{
+				float sssShadow = lerp(shadow, 1.0, 0.80);
+#		if defined(DIRECTIONAL) && defined(FO4_WORLD_SHADOW)
+				sssShadow *= WorldShadow::GetMultFromViewPosition(posView);
+#		endif
+				output.specular.xyz += UnifiedPBRSubsurfaceTransmission(uv, LightColor_row0.xyz, normalView, normalize(-posView), LightVector.xyz, matSample) * sssShadow;
+			}
 #	endif
 
 #	ifdef FO4_DS3_TIGHT_NONAMBIENT
@@ -5518,7 +5580,7 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 #	endif
 #	if defined(VANILLA_PBR)
 				[branch] if (FO4PBR::IsPBRMaterial(matSample.w))
-					brdfShadowMix = FO4PBR::EvaluateDirectDiffuse(normalView, normalize(-posView), lightDir, matSample.x);
+					brdfShadowMix = UnifiedPBRDirectDiffuse(uv, normalView, normalize(-posView), lightDir, matSample);
 #	endif
 #	ifdef SPECULAR
 				// clang-format off
@@ -5641,6 +5703,10 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 
 			diffuseAccum *= cookieRGB;
 #	ifdef SPECULAR
+#		if defined(VANILLA_PBR)
+			[branch] if (FO4PBR::IsSubsurface(matSample.w))
+				brdfSpecular += UnifiedPBRSubsurfaceTransmission(uv, FO4LocalLightColor(LightColor_row0.xyz), normalView, normalize(-posView), lightDir, matSample);
+#		endif
 			output.specular.xyz = (brdfSpecular * cookieRGB) * attenuation;
 #	else
 	output.specular.xyz = float3(0, 0, 0);
@@ -6954,9 +7020,9 @@ static const float FO4_SPECULAR_SCALE = 3.1415927;
 				[branch] if (FO4PBR::IsPBRMaterial(matSample.w))
 				{
 #		if defined(POINTOMNI) && defined(IGNOREROUGHNESS) && !defined(SPECULAR)
-					brdfShadowMix = FO4PBR::EvaluateDirectDiffuse(normalView, normalize(-posView), lightDir, matSample.x);
+					brdfShadowMix = UnifiedPBRDirectDiffuse(uv, normalView, normalize(-posView), lightDir, matSample);
 #		else
-				brdfShadowMix = FO4PBR::EvaluateDirectDiffuse(normalView, viewDirNeg, lightDir, matSample.x);
+				brdfShadowMix = UnifiedPBRDirectDiffuse(uv, normalView, viewDirNeg, lightDir, matSample);
 #		endif
 #		if defined(DIRECTIONAL)
 					albedoPremult = 0.0;
@@ -7245,6 +7311,20 @@ static const float FO4_SPECULAR_SCALE = 3.1415927;
 #	endif
 #	if !defined(FO4_UNSHADOWED_AMBIENT_IGNORE_ROUGHNESS) && !defined(FO4_UNSHADOWED_AMBIENT_ROUGHNESS)
 			output.specular.w = 1.0;
+#	endif
+#	if defined(VANILLA_PBR)
+			[branch] if (FO4PBR::IsSubsurface(matSample.w))
+			{
+				float sssScale = 1.0;
+#		if defined(DIRECTIONAL)
+#			if defined(FO4_WORLD_SHADOW)
+				sssScale *= worldShadowMult;
+#			endif
+#		elif defined(POINTOMNI)
+			sssScale *= attenuation;
+#		endif
+				output.specular.xyz += UnifiedPBRSubsurfaceTransmission(uv, FO4LocalLightColor(LightColor_row0.xyz), normalView, normalize(-posView), lightDir, matSample) * sssScale;
+			}
 #	endif
 
 #	if defined(FO4_UNSHADOWED_AMBIENT_IGNORE_ROUGHNESS) || defined(FO4_UNSHADOWED_AMBIENT_ROUGHNESS)
