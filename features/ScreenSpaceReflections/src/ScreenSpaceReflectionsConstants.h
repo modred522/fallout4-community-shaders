@@ -9,21 +9,19 @@ namespace cs::features::ssr
 	// Bitmask written to FO4SharedData::EnabledScreenSpaceReflections (offset 204).
 	inline constexpr std::uint32_t kSharedDeferredBit = 1u << 0;
 	inline constexpr std::uint32_t kSharedWaterBit = 1u << 1;
-	inline constexpr std::uint32_t kSharedExtendSmoothBit = 1u << 2;
 	inline constexpr std::uint32_t kSharedHalfResBit = 1u << 3;
 	inline constexpr std::uint32_t kSharedDebugOutputBit = 1u << 4;
 
 	// Bitmask inside Constants::control[1].
 	inline constexpr std::uint32_t kCtrlPrevSceneValid = 1u << 0;
 	inline constexpr std::uint32_t kCtrlHistoryValid = 1u << 1;
-	inline constexpr std::uint32_t kCtrlExtendSmooth = 1u << 2;
 	inline constexpr std::uint32_t kCtrlSpatialDenoise = 1u << 3;
 	inline constexpr std::uint32_t kCtrlHalfRes = 1u << 4;
 	inline constexpr std::uint32_t kCtrlWaterSSR = 1u << 5;
 
-	inline constexpr std::uint32_t kHiZMipCount = 7u;     // mip 0..6 (up to 64x64 pixel blocks)
-	inline constexpr std::uint32_t kColorMipCount = 6u;   // mip 0..5 (Karis HDR pyramid)
-	inline constexpr std::uint32_t kHiZAlignment = 64u;   // 2^(kHiZMipCount - 1) -> exact power-of-two mips, zero odd-size drift
+	inline constexpr std::uint32_t kHiZMipCount = 7u;    // mip 0..6 (up to 64x64 pixel blocks)
+	inline constexpr std::uint32_t kColorMipCount = 6u;  // mip 0..5 (Karis HDR pyramid)
+	inline constexpr std::uint32_t kHiZAlignment = 64u;  // 2^(kHiZMipCount - 1) -> exact power-of-two mips, zero odd-size drift
 
 	// Compute constant buffer bound at b0 for all ScreenSpaceReflections compute passes.
 	struct alignas(16) Constants

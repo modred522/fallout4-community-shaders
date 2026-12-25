@@ -3,11 +3,11 @@
 
 #include "FO4/Depth.hlsli"
 #include "FO4/FO4ShaderData.hlsli"
+#include "FO4/PBR.hlsli"
 #include "FO4/SphereMapNormal.hlsli"
 
 static const uint SSR_CTRL_PREV_SCENE_VALID = 1u << 0;
 static const uint SSR_CTRL_HISTORY_VALID = 1u << 1;
-static const uint SSR_CTRL_EXTEND_SMOOTH = 1u << 2;
 static const uint SSR_CTRL_SPATIAL_DENOISE = 1u << 3;
 static const uint SSR_CTRL_HALF_RES = 1u << 4;
 static const uint SSR_CTRL_WATER_SSR = 1u << 5;
@@ -93,21 +93,18 @@ namespace SSR
 		return normalize(float3(enc * sqrt(zRecon), -(1.0 - encDot * 0.5)));
 	}
 
-	// Matches VanillaPBR.hlsli::Roughness(gloss, false, 0, materialClass) so SSR roughness gates are 1:1 with DFComposite.
+	// Matches FO4/PBR.hlsli linear roughness 1:1 with DFComposite (with stock fallback when Unified PBR is off).
 	float SurfaceRoughness(float gloss, float materialClass, bool isWaterSurface)
 	{
+		if (FO4PBR::IsPBRMaterial(materialClass))
+			return clamp(gloss, 0.04, 1.0);
 		if (isWaterSurface)
 			return pow(saturate(1.0 - gloss), 1.5);
-		float matId = materialClass * 255.0;
-		bool isEye = abs(matId - 254.0) < 0.25;
-		if (isEye && FO4SharedData::VanillaPBREnableEyeSpecialHandling != 0u)
-			return clamp(0.1 * FO4SharedData::VanillaPBRRoughnessMultiplier, 0.04, 1.0);
+		if (FO4PBR::UseEyeSpecialHandling(materialClass))
+			return clamp(0.10 * FO4PBR::RoughnessScale(), 0.04, 1.0);
 		float exponent = exp2(10.0 * gloss + 1.0);
 		float rShininess = pow(2.0 / (exponent + 2.0), 0.25);
-		float rSpecular = (1.0 - gloss) * (1.0 - gloss);
-		float roughMult = (FO4SharedData::VanillaPBREnable != 0u) ? FO4SharedData::VanillaPBRRoughnessMultiplier : 1.0;
-		float specBlend = (FO4SharedData::VanillaPBREnable != 0u) ? FO4SharedData::VanillaPBRSpecularRoughnessBlend : 0.0;
-		return clamp(lerp(rShininess, rSpecular, specBlend * (1.0 - gloss)) * roughMult, 0.04, 1.0);
+		return clamp(rShininess, 0.04, 1.0);
 	}
 
 	// EA 128x128x64 spatio-temporal blue noise (fast_2uges.dds, vertical 128x8192 strip).

@@ -96,6 +96,9 @@ namespace FO4SharedData
 		float4 FoliageWindOrigin;
 		float4 FoliageWindParams0;
 		float4 FoliageWindParams1;
+		// Phase P1 Unified Metallic-Roughness PBR (layout in SharedDataLayout.h).
+		float4 PBRParams0;
+		float4 PBRParams1;
 	};
 #if defined(FO4CS_SUBSTRATE) && (defined(TERRAIN_SHADOWS_FULLSCREEN_DEBUG) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG) || defined(SKYLIGHTING_FULLSCREEN_DEBUG))
 	Texture2D<float4> DebugTexture : register(t61);

@@ -3,28 +3,75 @@
 #include "DynamicCubemaps.h"
 #include "Menu/Section.h"
 #include "Menu/SettingsEdit.h"
+#include "PbrMaterialRegistry.h"
 #include "Render/Engine.h"
 #include "Render/FeatureShaderBindings.h"
 #include "Render/FrameBindings.h"
-#include "Render/ShaderFamilyDescriptor.h"
+#include "Render/GBufferViews.h"
+#include "Render/ObjectLOD.h"
+#include "Render/OverlayShape.h"
+#include "Render/PrepassExtraTargets.h"
+#include "Render/RenderHooks.h"
+#include "Render/ShaderSubclassHooks.h"
 #include "Render/SharedData.h"
 #include "Render/SharedDataLayout.h"
 #include "Render/SubstrateSlots.h"
 #include "Telemetry/Telemetry.h"
+
+#include "RE/B/BSLightingShaderMaterialBase.h"
+#include "RE/B/BSLightingShaderProperty.h"
+#include "RE/B/BSRenderPass.h"
+#include "RE/N/NiRTTI.h"
+
+#include <bit>
+#include <filesystem>
 
 namespace cs::features
 {
 	namespace
 	{
 		constexpr std::array kDebugViews{
-			FeatureDebugView{ "live", "Live sample (conditioned)", FeatureDebugViewKind::kFullscreen },
-			FeatureDebugView{ "authored", "Authored sample", FeatureDebugViewKind::kFullscreen },
-			FeatureDebugView{ "environment", "Final environment (iblColor)", FeatureDebugViewKind::kFullscreen },
-			FeatureDebugView{ "live-lod", "Live LOD (red: raised to the authored blur)", FeatureDebugViewKind::kFullscreen },
-			FeatureDebugView{ "live-light", "Live reflection light (ambient only)", FeatureDebugViewKind::kFullscreen },
-			FeatureDebugView{ "live-occlusion", "Live specular occlusion (SSGI, without native AO)", FeatureDebugViewKind::kFullscreen }
+			FeatureDebugView{ "pbr-basecolor", "Unified PBR: BaseColor (linear)", FeatureDebugViewKind::kFullscreen },
+			FeatureDebugView{ "pbr-roughness", "Unified PBR: Roughness", FeatureDebugViewKind::kFullscreen },
+			FeatureDebugView{ "pbr-metallic", "Unified PBR: Metallic", FeatureDebugViewKind::kFullscreen },
+			FeatureDebugView{ "pbr-ao", "Unified PBR: Material AO", FeatureDebugViewKind::kFullscreen },
+			FeatureDebugView{ "pbr-model", "Unified PBR: Shading Model", FeatureDebugViewKind::kFullscreen },
+			FeatureDebugView{ "pbr-ibl", "Unified PBR: Specular IBL + SSR", FeatureDebugViewKind::kFullscreen },
+			FeatureDebugView{ "pbr-f0", "Unified PBR: Dielectric F0 (x6.25)", FeatureDebugViewKind::kFullscreen }
 		};
 
+		constexpr const wchar_t* kPbrOverridesDir = L"Data\\PBRMaterials";
+
+		// Height lives in _s / *_orm.dds alpha, so only formats that store alpha can carry it.
+		[[nodiscard]] bool HasAlphaChannel(DXGI_FORMAT a_format) noexcept
+		{
+			switch (a_format) {
+			case DXGI_FORMAT_BC2_UNORM:
+			case DXGI_FORMAT_BC2_UNORM_SRGB:
+			case DXGI_FORMAT_BC3_UNORM:
+			case DXGI_FORMAT_BC3_UNORM_SRGB:
+			case DXGI_FORMAT_BC7_UNORM:
+			case DXGI_FORMAT_BC7_UNORM_SRGB:
+			case DXGI_FORMAT_R8G8B8A8_UNORM:
+			case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+			case DXGI_FORMAT_B8G8R8A8_UNORM:
+			case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+				return true;
+			default:
+				return false;
+			}
+		}
+
+		// FO4: _s / *_orm.dds alpha format marks parallax eligibility; skip object LOD and decals/overlays.
+		bool IsParallaxEligible(engine::PrepassDrawContext& a_draw) noexcept
+		{
+			auto* pass = a_draw.pass;
+			if (a_draw.InObjectLOD() || engine::IsOverlayShape(pass))
+				return false;
+			const auto* property = netimmerse_cast<RE::BSLightingShaderProperty*>(pass->GetShaderProperty());
+			const auto* material = property ? static_cast<const RE::BSLightingShaderMaterialBase*>(property->material) : nullptr;
+			return material && HasAlphaChannel(engine::GetTextureFormat(material->smoothnessSpecMaskTexture.get()));
+		}
 	}
 
 	VanillaPBR* VanillaPBR::GetSingleton()
@@ -43,31 +90,38 @@ namespace cs::features
 		if (!engine::RegisterFeatureShaderBindings(*this, [this](engine::ShaderReplacementRegistration& registration) {
 				using Target = engine::ShaderInjectionTarget;
 				if (registration.targetId == Target::kBsdfComposite)
-					registration.bind = [this](ID3D11DeviceContext* a_context) {
-						if (_blurMatchActive && engine::ActiveCompositeHasVanillaPbrEnvironment())
-							_blurMatch.CaptureAuthored(a_context);
-					};
+					registration.bind = [this](ID3D11DeviceContext* a_context) { BindCompositeInputs(a_context); };
 				else if (registration.targetId == Target::kBsdfLight || registration.targetId == Target::kDfTiledLighting)
 					registration.bind = [this](ID3D11DeviceContext* a_context) { BindDirectInputs(a_context); };
+				else if (registration.targetId == Target::kDeferredPrepass)
+					registration.bind = [this](ID3D11DeviceContext* a_context) { BindPrepassInputs(a_context); };
 			})) {
-			FailLoad("Vanilla PBR shader contribution registration failed.");
+			FailLoad("Unified PBR shader contribution registration failed.");
 			return;
 		}
-		if (!vanilla_pbr::BlurMatch::InstallSlotTracking())
-			Log()->warn("Envmap slot tracking unavailable; a reused slot keeps its old blur until re-profiled.");
+		if (!engine::RegisterPrepassExtraTarget(*this, { .name = "VanillaPBR/ParallaxShadow", .rtvSlot = cs::render::kParallaxShadowTargetSlot, .format = DXGI_FORMAT_R8_UNORM, .clear = { 1, 1, 1, 1 }, .publishSlot = cs::render::kParallaxShadowSlot, .active = [this] { return ParallaxShadowsActive(); } }))
+			Log()->warn("Unified PBR parallax shadow target unavailable; parallax soft shadows disabled.");
+		if (!engine::RegisterPrepassDrawClassifier(*this, engine::PrepassLaneComponent::kZ, &IsParallaxEligible))
+			Log()->warn("Unified PBR parallax draw classifier unavailable; object parallax disabled.");
+		if (!engine::RegisterPrepassDrawValueClassifier(*this, engine::PrepassLaneComponent::kW, &vanilla_pbr::PbrMaterialRegistry::ClassifyDraw))
+			Log()->warn("Unified PBR prepass lane classifier unavailable; L1/L2 ORM/JSON classification disabled.");
+		if (!engine::RegisterPreDeferredComposite(*this, [this] { OnPreDeferredComposite(); }))
+			Log()->warn("Unified PBR pre-composite albedo snapshot hook unavailable.");
+		vanilla_pbr::PbrMaterialRegistry::GetSingleton()->ScanDirectory(std::filesystem::path(kPbrOverridesDir), Log());
 		_registrationsReady.store(true, std::memory_order_release);
 	}
 
 	void VanillaPBR::OnD3D11Ready(IDXGIAdapter*, ID3D11Device* a_device)
 	{
+		_device = a_device;
 		if (_registrationsReady.load(std::memory_order_acquire))
-			_blurMatchCreated.store(_blurMatch.Create(a_device, *Log()), std::memory_order_release);
+			vanilla_pbr::PbrMaterialRegistry::GetSingleton()->EnsureGpuBuffer(a_device, Log());
 	}
 
 	void VanillaPBR::OnEnabledChanged(bool a_enabled) noexcept
 	{
 		if (!a_enabled)
-			_releaseBlurMatch.store(true, std::memory_order_release);
+			_releaseGpuResources.store(true, std::memory_order_release);
 	}
 
 	void VanillaPBR::Prepass()
@@ -75,55 +129,144 @@ namespace cs::features
 		auto* context = engine::GetImmediateContext();
 		if (!context)
 			return;
-		if (_releaseBlurMatch.exchange(false, std::memory_order_acq_rel))
-			_blurMatch.Release();
-		// Unbound first: the table is rewritten as a compute output.
-		_table = nullptr;
-		engine::BindFrameShaderResources(context, engine::ShaderStage::kPixel, cs::render::kVanillaPbrEnvmapTableSlot, 1, &_table);
-		_blurMatchActive = IsEnabled() && _blurMatchCreated.load(std::memory_order_acquire);
-		if (!_blurMatchActive)
-			return;
-		auto* cubemaps = DynamicCubemaps::GetSingleton();
-		const bool live = _liveEnvironmentEnabled.load() && _liveEnvironmentReady.load();
-		_table = _blurMatch.Update(context, live ? cubemaps->GetSharpReflectionsSRV() : nullptr, cubemaps->GetReflectionsGeneration());
-		engine::BindFrameShaderResources(context, engine::ShaderStage::kPixel, cs::render::kVanillaPbrEnvmapTableSlot, 1, &_table);
+		auto* registry = vanilla_pbr::PbrMaterialRegistry::GetSingleton();
+		if (_releaseGpuResources.exchange(false, std::memory_order_acq_rel)) {
+			registry->ReleaseGpu();
+			_albedoSnapshotSRV = nullptr;
+			_albedoSnapshotTex = nullptr;
+			_albedoSnapW = 0u;
+			_albedoSnapH = 0u;
+			_albedoSnapFmt = DXGI_FORMAT_UNKNOWN;
+		}
+		if (_reloadOverridesQueued.exchange(false, std::memory_order_acq_rel)) {
+			registry->ScanDirectory(std::filesystem::path(kPbrOverridesDir), Log());
+			if (_device)
+				registry->EnsureGpuBuffer(_device, Log());
+		}
+
+		ID3D11ShaderResourceView* overrideSrv = nullptr;
+		if (IsEnabled() && _device) {
+			registry->EnsureGpuBuffer(_device, Log());
+			overrideSrv = registry->GetSRV();
+		}
+		_overrideSrv.store(overrideSrv, std::memory_order_release);
+		engine::BindFrameShaderResources(context, engine::ShaderStage::kPixel, cs::render::kPbrMaterialOverridesSlot, 1, &overrideSrv);
+	}
+
+	void VanillaPBR::BindPrepassInputs(ID3D11DeviceContext* a_context) const
+	{
+		engine::BindPrepassExtraTargets(a_context);
+		auto* overrides = _overrideSrv.load(std::memory_order_acquire);
+		engine::BindInjectionShaderResources(a_context, cs::render::kPbrMaterialOverridesSlot.first, 1, &overrides);
 	}
 
 	void VanillaPBR::BindDirectInputs(ID3D11DeviceContext* a_context) const
 	{
 		using RE::BSGraphics::RenderTargetID;
 		// The light passes run after the prepass, so the target is no longer an RTV.
-		auto* environment = _table ? engine::GetRenderTargetSRV(RenderTargetID::kGBufferEnvironment) : nullptr;
-		engine::BindInjectionShaderResources(a_context, cs::render::kVanillaPbrEnvmapTableSlot.first, 1, &_table);
+		auto* environment = engine::GetRenderTargetSRV(RenderTargetID::kGBufferEnvironment);
 		engine::BindInjectionShaderResources(a_context, cs::render::kVanillaPbrEnvironmentSlot.first, 1, &environment);
+		engine::BindGBufferViews(a_context);
+	}
+
+	void VanillaPBR::OnPreDeferredComposite()
+	{
+		if (!IsEnabled() || !_device)
+			return;
+		auto* context = engine::GetImmediateContext();
+		auto* albedoTex = engine::GetRenderTargetTexture(RE::BSGraphics::RenderTargetID::kGBufferAlbedoSpecular);
+		auto* albedoSrv = engine::GetRenderTargetSRV(RE::BSGraphics::RenderTargetID::kGBufferAlbedoSpecular);
+		if (!context || !albedoTex || !albedoSrv)
+			return;
+
+		D3D11_TEXTURE2D_DESC srcDesc{};
+		albedoTex->GetDesc(&srcDesc);
+		D3D11_SHADER_RESOURCE_VIEW_DESC srcSrvDesc{};
+		albedoSrv->GetDesc(&srcSrvDesc);
+
+		if (!_albedoSnapshotTex || _albedoSnapW != srcDesc.Width || _albedoSnapH != srcDesc.Height || _albedoSnapFmt != srcDesc.Format) {
+			_albedoSnapshotSRV = nullptr;
+			_albedoSnapshotTex = nullptr;
+			D3D11_TEXTURE2D_DESC dstDesc = srcDesc;
+			dstDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+			dstDesc.MiscFlags = 0u;
+			dstDesc.CPUAccessFlags = 0u;
+			dstDesc.Usage = D3D11_USAGE_DEFAULT;
+			if (FAILED(_device->CreateTexture2D(&dstDesc, nullptr, _albedoSnapshotTex.put())))
+				return;
+			if (FAILED(_device->CreateShaderResourceView(_albedoSnapshotTex.get(), &srcSrvDesc, _albedoSnapshotSRV.put()))) {
+				_albedoSnapshotTex = nullptr;
+				return;
+			}
+			_albedoSnapW = srcDesc.Width;
+			_albedoSnapH = srcDesc.Height;
+			_albedoSnapFmt = srcDesc.Format;
+		}
+		context->CopyResource(_albedoSnapshotTex.get(), albedoTex);
+	}
+
+	void VanillaPBR::BindCompositeInputs(ID3D11DeviceContext* a_context) const
+	{
+		engine::BindGBufferViews(a_context);
+		if (_albedoSnapshotSRV) {
+			auto* snap = _albedoSnapshotSRV.get();
+			engine::BindInjectionShaderResources(a_context, cs::render::kGBufferViewSlot.first, 1, &snap);
+		}
+		auto* environment = engine::GetRenderTargetSRV(RE::BSGraphics::RenderTargetID::kGBufferEnvironment);
+		engine::BindInjectionShaderResources(a_context, cs::render::kVanillaPbrEnvironmentSlot.first, 1, &environment);
+	}
+
+	bool VanillaPBR::ParallaxShadowsActive() const noexcept
+	{
+		return IsInjectionOperational() && IsEnabled() && _settings.EnableShadows &&
+		       (_settings.EnableParallax || _settings.EnableTerrain);
 	}
 
 	bool VanillaPBR::ValidateInjectionPrerequisites(std::string& a_error)
 	{
-		if (!render::IsSharedDataReady()) {
-			a_error = "Vanilla PBR requires the shared b7 substrate";
-			return false;
-		}
-		return true;
+		return RequireSharedData(a_error, "Unified PBR & Parallax requires shared b6/b7 substrate");
 	}
 
-	void VanillaPBR::WriteSharedData(render::SharedFeatureDataCB&, render::FO4SharedDataCB& a_fo4)
+	void VanillaPBR::WriteSharedData(render::SharedFeatureDataCB& a_feature, render::FO4SharedDataCB& a_fo4)
 	{
-		a_fo4.VanillaPBREnable = 1u;
-		a_fo4.VanillaPBREnableGGX = _settings.EnableGGX;
-		a_fo4.VanillaPBREnableEyeSpecialHandling = _settings.EnableEyeSpecialHandling;
-		a_fo4.VanillaPBRRoughnessMultiplier = _settings.RoughnessMultiplier;
-		a_fo4.VanillaPBRSpecularRoughnessBlend = _settings.SpecularRoughnessBlend;
-		a_fo4.VanillaPBRBaseF0Multiplier = _settings.BaseF0Multiplier;
-		a_fo4.VanillaPBRMinF0 = _settings.MinF0;
-		a_fo4.VanillaPBRSplitScreen = _settings.SplitScreen;
-		a_fo4.VanillaPBRSplitPosition = _settings.SplitPosition;
-		a_fo4.VanillaPBRSplitMode = static_cast<std::uint32_t>(_settings.splitMode);
-		const bool environmentReady = DynamicCubemaps::GetSingleton()->GetSharpReflectionsSRV() != nullptr;
-		a_fo4.VanillaPBRLiveEnvironment = _settings.LiveEnvironment && environmentReady;
-		_directEnabled = _settings.EnableGGX;
-		_liveEnvironmentEnabled = _settings.LiveEnvironment;
+		if (!IsInjectionOperational())
+			return;
+		auto& parallax = a_feature.extendedMaterialSettings;
+		parallax.EnableParallax = _settings.EnableParallax ? 1u : 0u;
+		parallax.EnableTerrainParallax = _settings.EnableTerrain ? 1u : 0u;
+		parallax.EnableHeightBlending = _settings.EnableHeightBlending ? 1u : 0u;
+		parallax.EnableShadows = _settings.EnableShadows ? 1u : 0u;
+		parallax.EnableParallaxWarpingFix = _settings.EnableParallaxWarpingFix ? 1u : 0u;
+
+		const auto* dc = DynamicCubemaps::GetSingleton();
+		const bool environmentReady = dc->GetReflectionsSRV() != nullptr || dc->GetEnvironmentSRV() != nullptr;
 		_liveEnvironmentReady = environmentReady;
+
+		const auto* registry = vanilla_pbr::PbrMaterialRegistry::GetSingleton();
+		const std::uint32_t overrideCount = registry->OverrideCount();
+
+		std::uint32_t pbrFlags = 1u << 0;  // Unified PBR is always active when PBR & Parallax is enabled.
+		if (overrideCount > 0u && registry->GetSRV() != nullptr)
+			pbrFlags |= 1u << 1;
+		if (_settings.SplitScreen)
+			pbrFlags |= 1u << 2;
+		if (environmentReady)
+			pbrFlags |= 1u << 3;
+		if (_settings.EnableEyeSpecialHandling)
+			pbrFlags |= 1u << 4;
+
+		a_fo4.PBRParams0 = {
+			std::clamp(_settings.VanillaMetalnessScale, 0.0f, 2.0f),
+			std::clamp(_settings.RoughnessMultiplier, 0.25f, 2.0f),
+			std::clamp(_settings.IndirectSpecularScale, 0.0f, 2.0f),
+			std::bit_cast<float>(pbrFlags)
+		};
+		a_fo4.PBRParams1 = {
+			std::clamp(_settings.SplitPosition, 0.0f, 1.0f),
+			0.04f,
+			std::bit_cast<float>(_pbrDebugMode.load(std::memory_order_relaxed)),
+			std::bit_cast<float>(overrideCount)
+		};
 	}
 
 	void VanillaPBR::DrawSettings()
@@ -131,23 +274,21 @@ namespace cs::features
 		using namespace vanilla_pbr;
 		settings::SettingsEdit edit{ *this };
 		const auto field = edit.Bind(_live);
-		if (const ui::Section section{ "vanilla-pbr-general", "General" }; section) {
-			field(&Settings::EnableGGX, { .help = "Replace direct Phong specular with GGX." });
-			field(&Settings::EnableEyeSpecialHandling);
-			field(&Settings::RoughnessMultiplier);
-			field(&Settings::SpecularRoughnessBlend);
-			field(&Settings::BaseF0Multiplier);
-			field(&Settings::MinF0, { .help = "Minimum dielectric F0." });
-			field(&Settings::LiveEnvironment, { .help = "Envmapped materials reflect the live Dynamic Cubemaps world through vanilla's envmap formula instead of their authored cubemap." });
+		if (const ui::Section section{ "vanilla-pbr-unified", "Unified PBR (Metallic-Roughness)" }; section) {
+			field(&Settings::VanillaMetalnessScale, { .help = "Scales the inferred metallic weight for vanilla envmap materials." });
+			field(&Settings::RoughnessMultiplier, { .help = "Global roughness multiplier on unified PBR surfaces (1.0 = physical baseline)." });
+			field(&Settings::IndirectSpecularScale, { .help = "Scales unified Split-Sum EnvBRDF + SSR/DynamicCubemaps indirect specular intensity (1.0 = physical baseline)." });
+			field(&Settings::EnableEyeSpecialHandling, { .help = "Preserves dedicated cornea shading (F0 = 0.027, roughness = 0.10) on character eyes." });
+		}
+		if (const ui::Section section{ "vanilla-pbr-parallax", "Parallax & Height Mapping" }; section) {
+			field(&Settings::EnableParallax);
+			field(&Settings::EnableTerrain);
+			field(&Settings::EnableHeightBlending);
+			field(&Settings::EnableShadows);
+			field(&Settings::EnableParallaxWarpingFix);
 		}
 		if (const ui::Section section{ "vanilla-pbr-comparison", "Split-Screen Comparison", ui::Collapsible{} }; section) {
-			constexpr std::array splitModes{
-				ui::ChoiceOption<SplitMode>{ SplitMode::kDirect, "Direct", "direct" },
-				ui::ChoiceOption<SplitMode>{ SplitMode::kReflections, "Reflections", "reflections" },
-				ui::ChoiceOption<SplitMode>{ SplitMode::kCombined, "Combined", "combined" }
-			};
-			field(&Settings::SplitScreen, { .help = "Native on the left; selected Vanilla PBR paths on the right." });
-			field.Choice(&Settings::splitMode, splitModes, { .help = "Choose which feature paths use the split-screen side; Reflections is the live environment." });
+			field(&Settings::SplitScreen, { .help = "Stock Fallout 4 on the left; Unified PBR & Parallax on the right." });
 			field(&Settings::SplitPosition);
 		}
 	}
@@ -162,27 +303,31 @@ namespace cs::features
 	std::span<const FeatureDebugView> VanillaPBR::GetDebugViews() const noexcept { return kDebugViews; }
 	void VanillaPBR::SetDebugView(std::string_view a_view) noexcept
 	{
-		_debugMode = a_view == "live"           ? 1u :
-		             a_view == "authored"       ? 2u :
-		             a_view == "environment"    ? 3u :
-		             a_view == "live-lod"       ? 4u :
-		             a_view == "live-light"     ? 5u :
-		             a_view == "live-occlusion" ? 6u :
-		                                          0u;
+		const std::uint32_t pbrMode =
+			a_view == "pbr-basecolor" ? 1u :
+			a_view == "pbr-roughness" ? 2u :
+			a_view == "pbr-metallic"  ? 3u :
+			a_view == "pbr-ao"        ? 4u :
+			a_view == "pbr-model"     ? 5u :
+			a_view == "pbr-ibl"       ? 6u :
+			a_view == "pbr-f0"        ? 7u :
+										0u;
+		_pbrDebugMode.store(pbrMode, std::memory_order_relaxed);
 	}
 	FullscreenDebugData VanillaPBR::GetFullscreenDebugData() const noexcept
 	{
-		return { .owner = FullscreenDebugOwner::VanillaPBR, .mode = _debugMode.load() };
+		return { .owner = FullscreenDebugOwner::VanillaPBR, .mode = _pbrDebugMode.load() };
 	}
 	void VanillaPBR::CollectTelemetry(telemetry::Sink& a_sink) const
 	{
-		a_sink.Field("direct_enabled", _directEnabled.load())
-			.Field("live_environment_enabled", _liveEnvironmentEnabled.load())
+		const auto* registry = vanilla_pbr::PbrMaterialRegistry::GetSingleton();
+		a_sink.Field("unified_pbr_enabled", IsEnabled())
+			.Field("pbr_json_overrides", registry->OverrideCount())
+			.Field("pbr_l1_orm_draws", registry->L1OrmDraws())
+			.Field("pbr_l2_json_draws", registry->L2JsonDraws())
 			.Field("live_environment_ready", _liveEnvironmentReady.load())
-			.Field("blur_match_authored_slots", _blurMatch.AuthoredSlots())
-			.Field("blur_match_profiled_slots", _blurMatch.ProfiledSlots())
-			.Field("blur_match_live_ready", _blurMatch.LiveReady())
 			.Field("injection_operational", IsInjectionOperational());
+		engine::WritePrepassLaneTelemetry(a_sink, engine::PrepassLaneComponent::kZ, "parallax_eligible");
 	}
 	namespace
 	{

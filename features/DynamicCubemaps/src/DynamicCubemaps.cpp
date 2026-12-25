@@ -286,7 +286,7 @@ namespace cs::features
 			return;
 		}
 		std::array<ID3D11ShaderResourceView*, cs::render::kDynamicCubemapsCompositionSlot.count> resources{
-			GetEnvironmentSRV(), GetReflectionsSRV(), GetSharpReflectionsSRV()
+			GetEnvironmentSRV(), GetReflectionsSRV()
 		};
 		if (Operational() &&
 			_debugVisualization.load(std::memory_order_acquire) ==
@@ -317,13 +317,6 @@ namespace cs::features
 		return PublishedSRV(_activeReflections.load(std::memory_order_acquire));
 	}
 
-	ID3D11ShaderResourceView* DynamicCubemaps::GetSharpReflectionsSRV() const noexcept
-	{
-		if (_debugVisualization.load(std::memory_order_acquire) == DebugVisualization::kEngineCube)
-			return nullptr;
-		return PublishedSRV(_activeReflections.load(std::memory_order_acquire) && !cs::engine::IsInterior(), true);
-	}
-
 	bool DynamicCubemaps::Operational() const noexcept
 	{
 		return _resourcesReady.load(std::memory_order_acquire) &&
@@ -331,14 +324,12 @@ namespace cs::features
 		       IsEnabled();
 	}
 
-	ID3D11ShaderResourceView* DynamicCubemaps::PublishedSRV(bool a_reflections, bool a_sharp) const noexcept
+	ID3D11ShaderResourceView* DynamicCubemaps::PublishedSRV(bool a_reflections) const noexcept
 	{
 		if (!Operational() ||
 			!_cubemapValid[a_reflections ? 1 : 0].load(std::memory_order_acquire)) {
 			return nullptr;
 		}
-		if (a_sharp)
-			return (a_reflections ? _reflectionsSharp : _environmentSharp).srv.get();
 		return (a_reflections ? _reflections : _environment).srv.get();
 	}
 
@@ -465,8 +456,6 @@ namespace cs::features
 		createCube(_filtered, DXGI_FORMAT_R11G11B10_FLOAT, true, true, "DynamicCubemaps/Filtered");
 		createCube(_environment, DXGI_FORMAT_R11G11B10_FLOAT, true, false, "DynamicCubemaps/Environment");
 		createCube(_reflections, DXGI_FORMAT_R11G11B10_FLOAT, true, false, "DynamicCubemaps/Reflections");
-		createCube(_environmentSharp, DXGI_FORMAT_R11G11B10_FLOAT, true, false, "DynamicCubemaps/Environment.Sharp");
-		createCube(_reflectionsSharp, DXGI_FORMAT_R11G11B10_FLOAT, true, false, "DynamicCubemaps/Reflections.Sharp");
 		createCube(_preparedPosition, DXGI_FORMAT_R32G32B32A32_FLOAT, false, false, "DynamicCubemaps/PreparedPosition", 1);
 		createCube(_preparedColor, DXGI_FORMAT_R32G32B32A32_FLOAT, false, false, "DynamicCubemaps/PreparedColor", 1);
 		createCube(_preparedUV, DXGI_FORMAT_R32G32_FLOAT, false, false, "DynamicCubemaps/PreparedUV", 1);
@@ -958,9 +947,6 @@ namespace cs::features
 		context->CopyResource(
 			published.texture.get(),
 			_filtered.texture.get());
-		context->CopyResource(
-			(a_reflections ? _reflectionsSharp : _environmentSharp).texture.get(),
-			_inferred.texture.get());
 		if (!a_reflections) {
 			_cubemapValid[0].store(true, std::memory_order_release);
 		} else if (std::exchange(_reflectionsResetCaptured, false)) {

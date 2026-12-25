@@ -950,8 +950,9 @@ namespace cs::features
 		auto* albedoSrv = cs::engine::GetRenderTargetSRV(RT::kGBufferAlbedoSpecular);
 		auto* normalSrv = cs::engine::GetRenderTargetSRV(RT::kGBufferNormal);
 		auto* emissiveSrv = cs::engine::GetRenderTargetSRV(RT::kGBufferEmissive);
+		auto* materialSrv = cs::engine::GetRenderTargetSRV(RT::kGBufferAmbient);
 		const auto resolution = cs::render::GetRenderResolution();
-		if (!depthSrv || !albedoSrv || !normalSrv || !emissiveSrv || !resolution.render.IsValid()) {
+		if (!depthSrv || !albedoSrv || !normalSrv || !emissiveSrv || !materialSrv || !resolution.render.IsValid()) {
 			cs::render::profiling::MarkPassSkipped("GlobalIllumination::SurfaceInject");
 			return;
 		}
@@ -974,23 +975,23 @@ namespace cs::features
 		_injectCB->Update(cb);
 
 		cs::render::annotation::ScopedEvent evt("GlobalIllumination::SurfaceInject");
-		cs::engine::ComputeOMScope scope(a_context, 5, 1, 2, 0);
+		cs::engine::ComputeOMScope scope(a_context, 6, 1, 2, 0);
 		cs::render::BindSharedData(a_context, cs::engine::ShaderStage::kCompute);
 		ID3D11Buffer* cbBuf = _injectCB->CB();
-		ID3D11ShaderResourceView* srvs[5]{ depthSrv, albedoSrv, normalSrv, emissiveSrv, _occMip0.srv.get() };
+		ID3D11ShaderResourceView* srvs[6]{ depthSrv, albedoSrv, normalSrv, emissiveSrv, _occMip0.srv.get(), materialSrv };
 		ID3D11UnorderedAccessView* uavs[2]{ _surfaceAlbedo.uav.get(), _surfaceEmissive.uav.get() };
 		a_context->CSSetShader(_injectSurfaceCS.get(), nullptr, 0);
 		a_context->CSSetConstantBuffers(0, 1, &cbBuf);
-		a_context->CSSetShaderResources(0, 5, srvs);
+		a_context->CSSetShaderResources(0, 6, srvs);
 		a_context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
 		const std::uint32_t qW = DivUp(resolution.render.width, 4u);
 		const std::uint32_t qH = DivUp(resolution.render.height, 4u);
 		a_context->Dispatch(DivUp(qW, 8u), DivUp(qH, 8u), 1u);
 
 		ID3D11UnorderedAccessView* nullUavs[2]{};
-		ID3D11ShaderResourceView* nullSrvs[5]{};
+		ID3D11ShaderResourceView* nullSrvs[6]{};
 		a_context->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
-		a_context->CSSetShaderResources(0, 5, nullSrvs);
+		a_context->CSSetShaderResources(0, 6, nullSrvs);
 	}
 
 	void GlobalIllumination::RelightSurfaceCache(ID3D11DeviceContext* a_context, bool a_interior, bool a_hasSunShadows, bool a_relightAll)

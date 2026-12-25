@@ -213,8 +213,16 @@ namespace cs::render
 		DirectX::XMFLOAT4 FoliageWindOrigin{ 0.0f, 0.0f, 0.0f, 0.0f };
 		DirectX::XMFLOAT4 FoliageWindParams0{ 1.0f, 1.0f, 1.0f, 1.0f };
 		DirectX::XMFLOAT4 FoliageWindParams1{ 1.0f, 0.0f, 0.0f, 1.0f / 8960.0f };
+		// Phase P1 Unified Metallic-Roughness PBR (replaces legacy VanillaPBR on sign-off):
+		// PBRParams0 = (vanillaMetalnessScale, vanillaRoughnessScale, indirectSpecularScale, asfloat(flags:
+		//   bit0=unifiedActive, bit1=hasJsonOverrides, bit2=splitScreen, bit3=dynamicCubemapsReady)).
+		// PBRParams1 = (splitPosition, defaultDielectricF0, asfloat(pbrDebugMode), asfloat(overrideCount)).
+		DirectX::XMFLOAT4 PBRParams0{ 1.0f, 1.0f, 1.0f, 0.0f };
+		DirectX::XMFLOAT4 PBRParams1{ 0.5f, 0.04f, 0.0f, 0.0f };
 	};
-	static_assert(sizeof(FO4SharedDataCB) == 1232);
+	static_assert(sizeof(FO4SharedDataCB) == 1264);
+	static_assert(offsetof(FO4SharedDataCB, PBRParams1) == 1248);
+	static_assert(offsetof(FO4SharedDataCB, PBRParams0) == 1232);
 	static_assert(offsetof(FO4SharedDataCB, FoliageWindParams1) == 1216);
 	static_assert(offsetof(FO4SharedDataCB, FoliageWindParams0) == 1200);
 	static_assert(offsetof(FO4SharedDataCB, FoliageWindOrigin) == 1184);

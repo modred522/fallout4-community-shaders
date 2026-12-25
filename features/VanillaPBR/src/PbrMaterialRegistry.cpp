@@ -1,0 +1,436 @@
+#include "PbrMaterialRegistry.h"
+
+#include <d3d11.h>
+#include <dxgiformat.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <fstream>
+#include <sstream>
+
+#include <nlohmann/json.hpp>
+#include <spdlog/logger.h>
+
+#include "RE/B/BSLightingShaderMaterialBase.h"
+#include "RE/B/BSLightingShaderProperty.h"
+#include "RE/B/BSRenderPass.h"
+#include "RE/B/BSShaderProperty.h"
+#include "RE/N/NiRTTI.h"
+#include "RE/N/NiTexture.h"
+#include "Render/Engine.h"
+#include "Render/PrepassTechnique.h"
+#include "Render/ShaderSubclassHooks.h"
+
+namespace cs::features::vanilla_pbr
+{
+	namespace
+	{
+		[[nodiscard]] char AsciiLower(char a_ch) noexcept
+		{
+			return (a_ch >= 'A' && a_ch <= 'Z') ? static_cast<char>(a_ch - 'A' + 'a') : a_ch;
+		}
+
+		[[nodiscard]] bool EndsWithInsensitive(std::string_view a_str, std::string_view a_suffix) noexcept
+		{
+			if (a_str.size() < a_suffix.size())
+				return false;
+			const std::size_t offset = a_str.size() - a_suffix.size();
+			for (std::size_t i = 0; i < a_suffix.size(); ++i) {
+				if (AsciiLower(a_str[offset + i]) != AsciiLower(a_suffix[i]))
+					return false;
+			}
+			return true;
+		}
+
+		[[nodiscard]] bool StartsWithInsensitive(std::string_view a_str, std::string_view a_prefix) noexcept
+		{
+			if (a_str.size() < a_prefix.size())
+				return false;
+			for (std::size_t i = 0; i < a_prefix.size(); ++i) {
+				if (AsciiLower(a_str[i]) != AsciiLower(a_prefix[i]))
+					return false;
+			}
+			return true;
+		}
+
+		// TruePBR ORM/PBR textures require at least 3 channels (R=Roughness, G=Metallic, B=AO); reject 2-channel BC5.
+		[[nodiscard]] bool HasThreeOrFourChannels(DXGI_FORMAT a_format) noexcept
+		{
+			switch (a_format) {
+			case DXGI_FORMAT_BC7_UNORM:
+			case DXGI_FORMAT_BC7_UNORM_SRGB:
+			case DXGI_FORMAT_BC1_UNORM:
+			case DXGI_FORMAT_BC1_UNORM_SRGB:
+			case DXGI_FORMAT_BC2_UNORM:
+			case DXGI_FORMAT_BC2_UNORM_SRGB:
+			case DXGI_FORMAT_BC3_UNORM:
+			case DXGI_FORMAT_BC3_UNORM_SRGB:
+			case DXGI_FORMAT_R8G8B8A8_UNORM:
+			case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+			case DXGI_FORMAT_B8G8R8A8_UNORM:
+			case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+			case DXGI_FORMAT_R16G16B16A16_UNORM:
+			case DXGI_FORMAT_R16G16B16A16_FLOAT:
+				return true;
+			default:
+				return false;
+			}
+		}
+
+		[[nodiscard]] std::string NormalizePathSlashesLower(std::string_view a_path)
+		{
+			std::string out;
+			out.reserve(a_path.size());
+			for (char c : a_path) {
+				if (c == '\\')
+					c = '/';
+				else
+					c = AsciiLower(c);
+				if (c == '/' && !out.empty() && out.back() == '/')
+					continue;
+				out.push_back(c);
+			}
+			while (!out.empty() && (out.front() == '/' || out.front() == '.')) {
+				if (out.size() >= 2 && out[0] == '.' && out[1] == '/')
+					out.erase(0, 2);
+				else if (out[0] == '/')
+					out.erase(0, 1);
+				else
+					break;
+			}
+			return out;
+		}
+
+		[[nodiscard]] float ClampFinite(float a_val, float a_min, float a_max, float a_fallback) noexcept
+		{
+			if (!std::isfinite(a_val))
+				return a_fallback;
+			return std::clamp(a_val, a_min, a_max);
+		}
+	}
+
+	std::string NormalizePbrAssetKey(std::string_view a_path)
+	{
+		std::string s = NormalizePathSlashesLower(a_path);
+		if (StartsWithInsensitive(s, "data/"))
+			s.erase(0, 5);
+		if (StartsWithInsensitive(s, "pbrmaterials/"))
+			s.erase(0, 13);
+		if (StartsWithInsensitive(s, "materials/"))
+			s.erase(0, 10);
+		else if (StartsWithInsensitive(s, "textures/"))
+			s.erase(0, 9);
+
+		if (EndsWithInsensitive(s, ".json"))
+			s.erase(s.size() - 5);
+		if (EndsWithInsensitive(s, ".bgsm"))
+			s.erase(s.size() - 5);
+		else if (EndsWithInsensitive(s, ".bgem"))
+			s.erase(s.size() - 5);
+		else if (EndsWithInsensitive(s, ".dds"))
+			s.erase(s.size() - 4);
+		return s;
+	}
+
+	bool HasTruePbrTextureSuffix(std::string_view a_texturePath) noexcept
+	{
+		return EndsWithInsensitive(a_texturePath, "_orm.dds") || EndsWithInsensitive(a_texturePath, "_pbr.dds");
+	}
+
+	bool ParsePbrOverrideJson(std::string_view a_jsonText, PbrMaterialOverride& a_out, std::string& a_error)
+	{
+		a_out = PbrMaterialOverride{};
+		a_error.clear();
+
+		nlohmann::json doc;
+		try {
+			doc = nlohmann::json::parse(a_jsonText);
+		} catch (const std::exception& e) {
+			a_error = e.what();
+			return false;
+		}
+
+		if (!doc.is_object()) {
+			a_error = "PBR sidecar JSON root must be an object";
+			return false;
+		}
+
+		if (const auto it = doc.find("model"); it != doc.end() && it->is_string()) {
+			const std::string m = NormalizePathSlashesLower(it->get<std::string>());
+			if (m == "clearcoat" || m == "clear_coat")
+				a_out.ShadingModel = 1u;
+			else if (m == "fuzz" || m == "cloth" || m == "velvet")
+				a_out.ShadingModel = 2u;
+			else if (m == "subsurface" || m == "sss")
+				a_out.ShadingModel = 3u;
+			else
+				a_out.ShadingModel = 0u;
+		}
+
+		if (const auto it = doc.find("packing"); it != doc.end() && it->is_string()) {
+			const std::string p = NormalizePathSlashesLower(it->get<std::string>());
+			if (p == "orm" || p == "pbr" || p == "rmo" || p == "rma")
+				a_out.Flags |= kPbrOverrideFlagUseOrm;
+			else if (p == "gltf" || p == "ue" || p == "arm" || p == "aorm")
+				a_out.Flags |= kPbrOverrideFlagUseOrm | kPbrOverrideFlagPackGltfOrm;
+			else if (p == "mro")
+				a_out.Flags |= kPbrOverrideFlagUseOrm | kPbrOverrideFlagPackMro;
+			else if (p == "vanilla")
+				a_out.Flags |= kPbrOverrideFlagForceVanilla;
+		}
+
+		if (const auto it = doc.find("roughness"); it != doc.end() && it->is_number()) {
+			a_out.RoughnessScale = ClampFinite(it->get<float>(), 0.04f, 1.0f, 0.5f);
+			a_out.Flags |= kPbrOverrideFlagOverrideRoughness;
+		} else if (const auto itScale = doc.find("roughnessScale"); itScale != doc.end() && itScale->is_number()) {
+			a_out.RoughnessScale = ClampFinite(itScale->get<float>(), 0.05f, 4.0f, 1.0f);
+		}
+
+		if (const auto it = doc.find("metallic"); it != doc.end() && it->is_number()) {
+			a_out.MetallicScale = ClampFinite(it->get<float>(), 0.0f, 1.0f, 0.0f);
+			a_out.Flags |= kPbrOverrideFlagOverrideMetallic;
+		} else if (const auto itScale = doc.find("metallicScale"); itScale != doc.end() && itScale->is_number()) {
+			a_out.MetallicScale = ClampFinite(itScale->get<float>(), 0.0f, 4.0f, 1.0f);
+		}
+
+		if (const auto it = doc.find("dielectricF0"); it != doc.end() && it->is_number()) {
+			a_out.DielectricF0 = ClampFinite(it->get<float>(), 0.0f, 0.16f, 0.04f);
+			a_out.Flags |= kPbrOverrideFlagOverrideF0;
+		}
+
+		if (const auto it = doc.find("coatStrength"); it != doc.end() && it->is_number())
+			a_out.CoatStrength = ClampFinite(it->get<float>(), 0.0f, 1.0f, 0.0f);
+		if (const auto it = doc.find("coatRoughness"); it != doc.end() && it->is_number())
+			a_out.CoatRoughness = ClampFinite(it->get<float>(), 0.04f, 1.0f, 0.08f);
+
+		if (const auto it = doc.find("fuzzWeight"); it != doc.end() && it->is_number())
+			a_out.AuxWeight = ClampFinite(it->get<float>(), 0.0f, 1.0f, 0.0f);
+		if (const auto it = doc.find("fuzzRoughness"); it != doc.end() && it->is_number())
+			a_out.AuxRoughness = ClampFinite(it->get<float>(), 0.04f, 1.0f, 0.5f);
+		if (const auto it = doc.find("subsurfaceThickness"); it != doc.end() && it->is_number())
+			a_out.AuxWeight = ClampFinite(it->get<float>(), 0.0f, 1.0f, 0.0f);
+		if (const auto it = doc.find("aoStrength"); it != doc.end() && it->is_number())
+			a_out.AoStrength = ClampFinite(it->get<float>(), 0.0f, 2.0f, 1.0f);
+		if (const auto it = doc.find("parallaxScale"); it != doc.end() && it->is_number())
+			a_out.ParallaxScale = ClampFinite(it->get<float>(), 0.0f, 4.0f, 1.0f);
+
+		const auto readColor = [&](const char* a_key) {
+			if (const auto it = doc.find(a_key); it != doc.end() && it->is_array() && it->size() >= 3) {
+				if ((*it)[0].is_number() && (*it)[1].is_number() && (*it)[2].is_number()) {
+					a_out.AuxColor[0] = ClampFinite((*it)[0].get<float>(), 0.0f, 1.0f, 1.0f);
+					a_out.AuxColor[1] = ClampFinite((*it)[1].get<float>(), 0.0f, 1.0f, 1.0f);
+					a_out.AuxColor[2] = ClampFinite((*it)[2].get<float>(), 0.0f, 1.0f, 1.0f);
+				}
+			}
+		};
+		readColor("fuzzColor");
+		readColor("subsurfaceColor");
+		return true;
+	}
+
+	PbrMaterialRegistry* PbrMaterialRegistry::GetSingleton() noexcept
+	{
+		static PbrMaterialRegistry instance;
+		return &instance;
+	}
+
+	std::uint32_t PbrMaterialRegistry::ScanDirectory(const std::filesystem::path& a_root, spdlog::logger* a_log)
+	{
+		std::unordered_map<std::string, std::uint32_t> newMap;
+		std::vector<PbrMaterialOverride> newEntries;
+
+		std::error_code ec;
+		if (std::filesystem::exists(a_root, ec) && std::filesystem::is_directory(a_root, ec)) {
+			std::vector<std::filesystem::path> files;
+			for (const auto& entry : std::filesystem::recursive_directory_iterator(
+					 a_root, std::filesystem::directory_options::skip_permission_denied, ec)) {
+				if (!entry.is_regular_file(ec))
+					continue;
+				const auto ext = entry.path().extension().string();
+				if (EndsWithInsensitive(ext, ".json"))
+					files.push_back(entry.path());
+			}
+			std::sort(files.begin(), files.end());
+
+			for (const auto& filePath : files) {
+				std::ifstream ifs(filePath, std::ios::binary);
+				if (!ifs)
+					continue;
+				std::ostringstream oss;
+				oss << ifs.rdbuf();
+
+				PbrMaterialOverride parsed{};
+				std::string err;
+				if (!ParsePbrOverrideJson(oss.str(), parsed, err)) {
+					if (a_log)
+						a_log->warn("PBR sidecar JSON skipped ({}): {}", filePath.string(), err);
+					continue;
+				}
+				const auto rel = std::filesystem::relative(filePath, a_root, ec).generic_string();
+				const std::string key = NormalizePbrAssetKey(rel);
+				if (key.empty())
+					continue;
+				const auto slot = static_cast<std::uint32_t>(newEntries.size());
+				newEntries.push_back(parsed);
+				newMap[key] = slot;
+			}
+		}
+
+		const auto count = static_cast<std::uint32_t>(newEntries.size());
+		{
+			std::unique_lock lock(_mutex);
+			_keyToSlot = std::move(newMap);
+			_overrides = std::move(newEntries);
+			_overrideCount.store(count, std::memory_order_release);
+			_gpuDirty.store(true, std::memory_order_release);
+		}
+		if (a_log && count > 0u)
+			a_log->info("Unified PBR: loaded {} sidecar JSON material overrides from {}", count, a_root.string());
+		return count;
+	}
+
+	bool PbrMaterialRegistry::EnsureGpuBuffer(ID3D11Device* a_device, spdlog::logger* a_log)
+	{
+		if (!a_device)
+			return false;
+		if (!_gpuDirty.load(std::memory_order_acquire) && _srv)
+			return true;
+
+		std::vector<PbrMaterialOverride> uploadData;
+		{
+			std::shared_lock lock(_mutex);
+			uploadData = _overrides;
+		}
+		if (uploadData.empty())
+			uploadData.emplace_back();  // Always keep 1 default entry so t44 SRV is valid.
+
+		D3D11_BUFFER_DESC desc{};
+		desc.ByteWidth = static_cast<UINT>(uploadData.size() * sizeof(PbrMaterialOverride));
+		desc.Usage = D3D11_USAGE_IMMUTABLE;
+		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+		desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+		desc.StructureByteStride = sizeof(PbrMaterialOverride);
+
+		D3D11_SUBRESOURCE_DATA init{};
+		init.pSysMem = uploadData.data();
+
+		winrt::com_ptr<ID3D11Buffer> buf;
+		if (FAILED(a_device->CreateBuffer(&desc, &init, buf.put()))) {
+			if (a_log)
+				a_log->warn("Unified PBR: failed to create PbrMaterialOverrides StructuredBuffer.");
+			return false;
+		}
+
+		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+		srvDesc.Format = DXGI_FORMAT_UNKNOWN;
+		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+		srvDesc.Buffer.FirstElement = 0u;
+		srvDesc.Buffer.NumElements = static_cast<UINT>(uploadData.size());
+
+		winrt::com_ptr<ID3D11ShaderResourceView> srv;
+		if (FAILED(a_device->CreateShaderResourceView(buf.get(), &srvDesc, srv.put()))) {
+			if (a_log)
+				a_log->warn("Unified PBR: failed to create PbrMaterialOverrides SRV.");
+			return false;
+		}
+
+		_buffer = std::move(buf);
+		_srv = std::move(srv);
+		_gpuDirty.store(false, std::memory_order_release);
+		return true;
+	}
+
+	void PbrMaterialRegistry::ReleaseGpu() noexcept
+	{
+		_srv = nullptr;
+		_buffer = nullptr;
+		_gpuDirty.store(true, std::memory_order_release);
+	}
+
+	float PbrMaterialRegistry::LookupOverrideSlotLocked(
+		std::string_view a_bgsmPath,
+		std::string_view a_specTexPath,
+		std::string_view a_diffTexPath) const
+	{
+		const auto tryPath = [this](std::string_view a_raw) -> float {
+			if (a_raw.empty())
+				return 0.0f;
+			const std::string key = NormalizePbrAssetKey(a_raw);
+			if (const auto it = _keyToSlot.find(key); it != _keyToSlot.end())
+				return kPbrLaneCodeJsonBase + static_cast<float>(it->second);
+			return 0.0f;
+		};
+
+		if (const float slot = tryPath(a_bgsmPath); slot > 0.0f)
+			return slot;
+		if (const float slot = tryPath(a_specTexPath); slot > 0.0f)
+			return slot;
+		if (const float slot = tryPath(a_diffTexPath); slot > 0.0f)
+			return slot;
+		return 0.0f;
+	}
+
+	float PbrMaterialRegistry::ClassifyDraw(cs::engine::PrepassDrawContext& a_draw) noexcept
+	{
+		namespace pt = cs::engine::prepass_technique;
+		auto* pass = a_draw.pass;
+		if (!pass)
+			return 0.0f;
+
+		const std::uint32_t e = pass->passEnum;
+		// Order-independent strict disjointness with Skin (kFace/kSkinTint), Foliage (kGrass/kTreeAnim+kAlphaTest),
+		// Hair, Eye, PipBoy, Landscape, and Blend decals.
+		constexpr std::uint32_t kExcludedBits =
+			pt::kBlend | pt::kLandscape | pt::kLodLandscape | pt::kFace | pt::kSkinTint |
+			pt::kHair | pt::kEye | pt::kPipboyScreen | pt::kMenuScreen | pt::kGrass;
+		if ((e & kExcludedBits) != 0u)
+			return 0.0f;
+
+		const auto* property = netimmerse_cast<RE::BSLightingShaderProperty*>(pass->GetShaderProperty());
+		if (!property)
+			return 0.0f;
+
+		using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
+		if (property->flags.any(Flag::kDecal, Flag::kDynamicDecal, Flag::kLODLandscape,
+				Flag::kFace, Flag::kHairTint, Flag::kEyeReflect, Flag::kPipboyScreen, Flag::kMenuScreen))
+			return 0.0f;
+
+		const auto* material = static_cast<const RE::BSLightingShaderMaterialBase*>(property->material);
+		if (!material)
+			return 0.0f;
+
+		const bool isAlphaTest = (e & pt::kAlphaTest) != 0u || property->flags.any(Flag::kAlphaTest);
+		const bool isTreeAnim = (e & pt::kTreeAnim) != 0u || property->flags.any(Flag::kTreeAnim);
+		const bool isTwoSidedBacklitLeaf =
+			isAlphaTest && property->flags.any(Flag::kTwoSided) &&
+			(material->subSurfaceLightRolloff > 0.01f || material->backLightPower > 0.01f);
+		if ((isTreeAnim && isAlphaTest) || isTwoSidedBacklitLeaf)
+			return 0.0f;
+
+		const auto* specTex = material->smoothnessSpecMaskTexture.get();
+		const std::string_view specName = specTex ? specTex->GetName() : std::string_view{};
+
+		auto* reg = GetSingleton();
+		// Fast lock-free path when no L2 Sidecar JSON overrides are loaded:
+		if (reg->_overrideCount.load(std::memory_order_acquire) > 0u) {
+			const std::string_view bgsmName = !property->rootName.empty() ? std::string_view(property->rootName) : std::string_view(property->name);
+			const auto* diffTex = material->diffuseTexture.get();
+			const std::string_view diffName = diffTex ? diffTex->GetName() : std::string_view{};
+			std::shared_lock lock(reg->_mutex);
+			if (const float jsonLane = reg->LookupOverrideSlotLocked(bgsmName, specName, diffName); jsonLane >= kPbrLaneCodeJsonBase) {
+				reg->_l2JsonDraws.fetch_add(1u, std::memory_order_relaxed);
+				return jsonLane;
+			}
+		}
+
+		// L1 zero-JSON direct TruePBR detection: *_orm.dds or *_pbr.dds with >= 3 channels (not BC5).
+		if (!specName.empty() && HasTruePbrTextureSuffix(specName) &&
+			HasThreeOrFourChannels(cs::engine::GetTextureFormat(specTex))) {
+			reg->_l1OrmDraws.fetch_add(1u, std::memory_order_relaxed);
+			return kPbrLaneCodeTruePbrOrm;
+		}
+
+		return 0.0f;
+	}
+}

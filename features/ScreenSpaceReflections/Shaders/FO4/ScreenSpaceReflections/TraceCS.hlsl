@@ -19,9 +19,7 @@ SamplerState LinearClamp : register(s0);
 RWTexture2D<float4> OutTraceRaw : register(u0);
 RWTexture2D<float2> OutHitData : register(u1);
 
-[numthreads(8, 8, 1)]
-void main(uint2 dtid : SV_DispatchThreadID)
-{
+[numthreads(8, 8, 1)] void main(uint2 dtid : SV_DispatchThreadID) {
 	uint2 traceDim = uint2(TraceDim.xy);
 	if (any(dtid >= traceDim))
 		return;
@@ -48,22 +46,22 @@ void main(uint2 dtid : SV_DispatchThreadID)
 	float matClass = ambMat.w;
 	float matId = matClass * 255.0;
 
-	bool isWaterSurface = ((FO4SharedData::EnabledWetnessEffects & 8u) != 0u) && (envMat.y > 253.5 / 255.0);
-	bool hasAuthoredEnv = (envMat.y > 0.5 / 255.0) && !isWaterSurface;
-	bool hasSSRMask = (envMat.x > 0.01) && !isWaterSurface;
-	bool isStandardClass = abs(matId - 255.0) < 0.5;
+	const bool isUnifiedPbr = FO4PBR::IsPBRMaterial(matClass);
+	bool isWaterSurface = !isUnifiedPbr && ((FO4SharedData::EnabledWetnessEffects & 8u) != 0u) && (envMat.y > 253.5 / 255.0);
+	bool hasAuthoredEnv = !isUnifiedPbr && (envMat.y > 0.5 / 255.0) && !isWaterSurface;
+	bool hasSSRMask = !isUnifiedPbr && (envMat.x > 0.01) && !isWaterSurface;
 	bool isEye = abs(matId - 254.0) < 0.5;
 
 	float roughness = SSR::SurfaceRoughness(gloss, matClass, isWaterSurface);
 	OutHitData[dtid] = float2(0.0, roughness);
 
 	bool eligible = false;
-	if (isWaterSurface) {
+	if (isUnifiedPbr) {
+		eligible = (roughness < RayParams.y);
+	} else if (isWaterSurface) {
 		eligible = (envMat.x > 0.01) && (roughness < RayParams.y);
 	} else if (hasAuthoredEnv || hasSSRMask) {
 		eligible = !isEye && (roughness < RayParams.y);
-	} else if ((Control.y & SSR_CTRL_EXTEND_SMOOTH) != 0u) {
-		eligible = isStandardClass && (roughness < RayParams.y);
 	}
 
 	if (!eligible) {

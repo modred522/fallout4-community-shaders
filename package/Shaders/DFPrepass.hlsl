@@ -123,9 +123,9 @@
 #		define PREPASS_MOTION_VECTOR (!BLEND || TESSELLATE_DISP_HEIGHT || DISMEMBERMENT_MEATCUFF)
 #	endif
 
-// FO4: PARALLAX/LANDSCAPE map to prepass variants that carry world position.
+// FO4: PARALLAX/LANDSCAPE map to prepass variants that carry world position (unified into VANILLA_PBR).
 // Phase F3: permit opaque TREE_ANIM trunks (!ALPHA_TEST) to keep 3D BC7 POM bark relief while swaying in lockstep with canopies.
-#	if defined(EXTENDED_MATERIALS) && !TESSELLATE_DISP_HEIGHT && !(defined(OG) && BLEND)
+#	if defined(VANILLA_PBR) && !TESSELLATE_DISP_HEIGHT && !(defined(OG) && BLEND)
 #		if TEXTURE && !LANDSCAPE && !MODELSPACENORMALS && !(LOD_LANDSCAPE || SKIN_TINT || HAIR || EYE || FACE || (TREE_ANIM && ALPHA_TEST) || GRASS || DISMEMBERMENT_MEATCUFF || PIPBOY_SCREEN || MENU_SCREEN)
 #			define EMAT
 #			define EMAT_OBJECT
@@ -138,6 +138,10 @@
 #	include "FO4/FO4ShaderData.hlsli"
 #	include "FO4/ShaderFixes.hlsli"
 #	include "FO4/HairSpecularConsumer.hlsli"
+#	ifdef VANILLA_PBR
+#		define FO4_PBR_PREPASS 1
+#		include "FO4/PBR.hlsli"
+#	endif
 #	ifdef FO4_FOLIAGE
 #		include "FO4/Foliage.hlsli"
 #	endif
@@ -596,6 +600,7 @@ struct PS_OUTPUT
 #	else
 	float3 specTint: SV_Target4;
 #	endif
+
 #	if PREPASS_MOTION_VECTOR
 #		if defined(FO4_TERRAIN_BLENDING)
 	float4 motionVec: SV_Target5;
@@ -603,7 +608,7 @@ struct PS_OUTPUT
 	float2 motionVec: SV_Target5;
 #		endif
 #	endif
-#	if defined(EXTENDED_MATERIALS)
+#	if defined(VANILLA_PBR)
 	// FO4: upstream shades parallax shadows forward; DFLight reads them from here.
 	float4 parallaxShadow: SV_Target6;
 #	endif
@@ -641,7 +646,7 @@ struct PS_OUTPUT
 #	else
 	PS_OUTPUT output;
 #	endif
-#	if defined(EXTENDED_MATERIALS)
+#	if defined(VANILLA_PBR)
 		float parallaxShadow = 1.0;
 #	endif
 #	if defined(TERRAIN_VARIATION_LOD) || defined(EMAT)
@@ -791,10 +796,10 @@ struct PS_OUTPUT
 #	endif
 
 #	if defined(EMAT_OBJECT)
-		// FO4: PrepassFeatureLane.z marks non-LOD meshes whose _s format stores alpha.
+		// FO4: PrepassFeatureLane.z marks non-LOD meshes whose _s / *_orm format stores alpha.
 		[branch] if (SharedData::extendedMaterialSettings.EnableParallax && PrepassFeatureLane.z != 0.0)
 		{
-			displacementParams.HeightScale *= HeightScaleOf(g_tMaterial, g_sMaterial);
+			displacementParams.HeightScale *= HeightScaleOf(g_tMaterial, g_sMaterial) * FO4PBR::GetParallaxScale(PrepassFeatureLane.w);
 			[branch] if (displacementParams.HeightScale > 0.0)
 			{
 				mipLevel = ExtendedMaterials::GetMipLevel(uv, g_tMaterial);
@@ -1463,7 +1468,7 @@ struct PS_OUTPUT
 		const float3 skinBaseNormal = nWorldFromTBN;
 #		if FACE
 		// Regional roughness and lip specular on vanilla-UV heads (the classifier writes 2 for those face draws).
-		[branch] if (PrepassFeatureLane.w > 1.5 && SkinRegions::Strength() > 0.0)
+		[branch] if (PrepassFeatureLane.w > 1.5 && PrepassFeatureLane.w < 3.5 && SkinRegions::Strength() > 0.0)
 		{
 			float regionGloss = output.auxA.x, regionSpecular = output.auxA.y;
 			SkinRegions::Apply(uv, g_sNormalMap, regionGloss, regionSpecular);
@@ -1776,6 +1781,64 @@ struct PS_OUTPUT
 		}
 #	endif
 
+#	if defined(VANILLA_PBR) && !PIPBOY_SCREEN && !SKIN_TINT && !HAIR && !FACE && !EYE && !MENU_SCREEN && !DISMEMBERMENT_MEATCUFF
+	// Unified Metallic-Roughness PBR:
+	// Canonicalizes L0 vanilla assets, reads L1 *_orm.dds/*_pbr.dds directly (lane w == 16), and applies
+	// L2 Data\PBRMaterials\*.json overrides (lane w >= 17) into one single physical G-Buffer layout.
+#		if BLEND
+		[branch] if (FO4PBR::UseUnifiedAtPixel(input.position.xy))
+		{
+			const float pbrSlot = cb2_material_id_and_smoothness.x;
+			const bool pbrHasEnv = pbrSlot > 0.5;
+			const float pbrEnvScale = pbrHasEnv ? max(matVal, 0.0) : 0.0;
+			const FO4PBR::Surface pbr = FO4PBR::CanonicalizeVanilla(
+				output.albedo.xyz, output.auxA.x, output.auxA.y, pbrHasEnv, pbrEnvScale);
+			output.albedo.xyz = pbr.baseColor;
+			output.auxA.xyz = float3(pbr.roughness, pbr.metallic, pbr.materialAO);
+			output.material.x = FO4PBR::EncodeDielectricF0(pbr.dielectricF0);
+		}
+#		else
+		[branch] if (FO4PBR::UseUnifiedAtPixel(input.position.xy) && abs(output.auxA.w * 255.0 - 255.0) < 0.25)
+		{
+			const float pbrGloss = output.auxA.x;
+			const float pbrSpec = output.auxA.y;
+#			if LANDSCAPE
+			const FO4PBR::Surface pbr = FO4PBR::CanonicalizeVanilla(
+				output.albedo.xyz, pbrGloss, pbrSpec, false, 0.0);
+#			else
+			const float pbrSlot = cb2_material_id_and_smoothness.x;
+			const bool pbrHasEnv = pbrSlot > 0.5;
+			const float pbrEnvScale = pbrHasEnv ? max(matVal, 0.0) : 0.0;
+#				if TEXTURE
+			const float3 pbrMatSample = materialSample.xyz;
+#				else
+			const float3 pbrMatSample = float3(0.5, 0.0, 1.0);
+#				endif
+			FO4PBR::Surface pbr;
+			[branch] if (PrepassFeatureLane.w >= FO4PBR::kLaneCodeJsonBase - 0.5)
+			{
+				const uint ovSlot = uint(round(PrepassFeatureLane.w - FO4PBR::kLaneCodeJsonBase));
+				pbr = FO4PBR::ApplyPbrOverride(
+					ovSlot, output.albedo.xyz, pbrMatSample, pbrGloss, pbrSpec, pbrHasEnv, pbrEnvScale);
+			}
+			else if (PrepassFeatureLane.w >= FO4PBR::kLaneCodeTruePbrOrm - 0.5)
+			{
+				pbr = FO4PBR::DirectTruePBR(output.albedo.xyz, pbrMatSample);
+			}
+			else
+			{
+				pbr = FO4PBR::CanonicalizeVanilla(
+					output.albedo.xyz, pbrGloss, pbrSpec, pbrHasEnv, pbrEnvScale);
+			}
+#			endif
+			output.albedo.xyz = pbr.baseColor;
+			output.albedo.w = pbr.layerWeight;
+			output.auxA = float4(pbr.roughness, pbr.metallic, pbr.materialAO, pbr.materialClass);
+			output.material = float4(FO4PBR::EncodeDielectricF0(pbr.dielectricF0), pbr.auxRoughness, pbr.auxTint, 0.0);
+		}
+#		endif
+#	endif
+
 #	if PREPASS_MOTION_VECTOR
 #		if TESSELLATE_DISP_HEIGHT
 		float4 worldPosition = float4(input.curr_pos_u.xyz, 1.0);
@@ -1808,7 +1871,7 @@ struct PS_OUTPUT
 		output.motionVec = (currNDC - prevNDC) * float2(-0.5, 0.5);
 #		endif
 #	endif
-#	if defined(EXTENDED_MATERIALS)
+#	if defined(VANILLA_PBR)
 	// Every draw writes, so surfaces drawn over parallax never keep its shadow.
 #		if BLEND
 		output.parallaxShadow = float4(parallaxShadow, 0, 0, output.albedo.w);
@@ -1821,8 +1884,8 @@ struct PS_OUTPUT
 #		if LANDSCAPE
 		const float sssProfile = 0.0;
 #		else
-		// Skin uses positive lane codes (1.0/2.0); negative values belong to disjoint Foliage draws.
-		const float sssProfile = PrepassFeatureLane.w > 0.5 ? 1.0 : 0.0;
+		// Skin uses positive lane codes (1.0/2.0); negative belongs to Foliage and >=16 belongs to Unified PBR.
+		const float sssProfile = (PrepassFeatureLane.w > 0.5 && PrepassFeatureLane.w < 3.5) ? 1.0 : 0.0;
 #		endif
 	// Skin feature: geometric curvature (1 / game units) for the pre-integrated terminator, encoded as c / 2.
 #		if LANDSCAPE || TESSELLATE_DISP_HEIGHT
@@ -1847,7 +1910,7 @@ struct PS_OUTPUT
 #		if PREPASS_MOTION_VECTOR
 			output.motionVec.w = terrainBlendFactor;
 #		endif
-#		if defined(EXTENDED_MATERIALS)
+#		if defined(VANILLA_PBR)
 			output.parallaxShadow.w = terrainBlendFactor;
 #		endif
 #		if defined(SUBSURFACE_SCATTERING)

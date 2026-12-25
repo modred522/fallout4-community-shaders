@@ -74,8 +74,6 @@ namespace cs::features
 		ID3D11ShaderResourceView* GetEnvironmentSRV() const noexcept;
 		// The environment cube stands in while reflections are inactive.
 		ID3D11ShaderResourceView* GetReflectionsSRV() const noexcept;
-		// Null under the engine-cube view, so live envmaps fall back to stock.
-		ID3D11ShaderResourceView* GetSharpReflectionsSRV() const noexcept;
 		// Bumps when a reflections capture that restarted its history is published.
 		std::uint32_t GetReflectionsGeneration() const noexcept { return _reflectionsGeneration.load(std::memory_order_acquire); }
 
@@ -170,7 +168,7 @@ namespace cs::features
 		ID3D11ComputeShader* UpdateShader(bool a_reflections) const;
 		ID3D11ComputeShader* InferShader(bool a_reflections) const;
 		bool Operational() const noexcept;
-		ID3D11ShaderResourceView* PublishedSRV(bool a_reflections, bool a_sharp = false) const noexcept;
+		ID3D11ShaderResourceView* PublishedSRV(bool a_reflections) const noexcept;
 
 		std::atomic_bool _resourcesReady{ false };
 		std::atomic_bool _engineCubeLod{ true };
@@ -199,8 +197,6 @@ namespace cs::features
 		CubeTexture _filtered;
 		CubeTexture _environment;
 		CubeTexture _reflections;
-		CubeTexture _environmentSharp;
-		CubeTexture _reflectionsSharp;
 		CubeTexture _preparedPosition;
 		CubeTexture _preparedColor;
 		CubeTexture _preparedUV;

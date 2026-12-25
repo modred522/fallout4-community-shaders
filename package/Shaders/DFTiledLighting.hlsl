@@ -13,7 +13,7 @@
 #else
 
 #	if defined(VANILLA_PBR)
-#		include "FO4/VanillaPBR.hlsli"
+#		include "FO4/PBR.hlsli"
 #	endif
 #	if defined(SUBSURFACE_SCATTERING)
 #		include "FO4/Skin.hlsli"
@@ -159,6 +159,11 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 	FO4_AMBIENT_SKYLIGHTING_SET(float2(pixel), positionView, normalView);
 	diffuseAccum = FO4Ambient::Diffuse(EvaluateAmbientGradient(normalView), normalView);
 	FO4_HAIR_AMBIENT(hair, diffuseAccum, float2(pixel), positionView, EvaluateAmbientGradient);
+#		if defined(VANILLA_PBR)
+	const bool unifiedPbrAmbient = FO4PBR::IsPBRMaterial(material.w);
+	if (unifiedPbrAmbient)
+		diffuseAccum *= saturate(material.z);
+#		endif
 
 	float normalDotView = dot(normalView, viewDirection);
 	float3 reflectionDirection =
@@ -178,6 +183,20 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 	[branch] if (Skin::UseGGX(material.w))
 		ambientReflection = Skin::AmbientSpecular(normalDotView, material.x, material.y) *
 	                        FO4Ambient::Specular(EvaluateAmbientGradient(reflectionDirection));
+#		endif
+#		if defined(VANILLA_PBR)
+	[branch] if (unifiedPbrAmbient)
+	{
+		if (FO4PBR::HasDynamicCubemaps()) {
+			ambientReflection = 0.0;
+		} else {
+			const float3 pbrAmbBase = GBufferAlbedo.Load(uint3(pixel, 0)).rgb;
+			const float pbrAmbF0 = FO4PBR::DecodeDielectricF0(FO4PBR::EnvironmentGBufferTexture.Load(uint3(pixel, 0)).x);
+			const float3 F0 = lerp(pbrAmbF0.xxx, pbrAmbBase, saturate(material.y));
+			ambientReflection = FO4PBR::EvaluateEnvBRDF(material.x, saturate(normalDotView), F0) *
+			                    FO4Ambient::Specular(EvaluateAmbientGradient(reflectionDirection)) * saturate(material.z);
+		}
+	}
 #		endif
 	specularAccum = ambientReflection;
 #	endif
@@ -234,9 +253,12 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 		float specularScale = material.y * 3.1415927;
 		bool materialOne = abs(material.w * 255.0 - 1.0) < 0.25;
 #	endif
-		float albedoAlpha = GBufferAlbedo.Load(uint3(pixel, 0)).w;
+		float4 albedoFull = GBufferAlbedo.Load(uint3(pixel, 0));
+		float albedoAlpha = albedoFull.w;
 #	if defined(VANILLA_PBR)
-		float3 metalHue = VanillaPBR::MetalHue(pixel);
+		const bool isUnifiedPbr = FO4PBR::IsPBRMaterial(material.w);
+		float3 pbrBaseColor = albedoFull.rgb;
+		float pbrDielectricF0 = isUnifiedPbr ? FO4PBR::DecodeDielectricF0(FO4PBR::EnvironmentGBufferTexture.Load(uint3(pixel, 0)).x) : 0.04;
 #	endif
 		float specularExponent = exp2(material.x * 10.0 + 1.0);
 		lightCount = min(lightCount, 127u);
@@ -399,6 +421,10 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 						diffuseFactors = normalDotLightSaturated;
 					}
 					diffuse = light.Color * diffuseFactors;
+#	if defined(VANILLA_PBR)
+					[branch] if (isUnifiedPbr)
+						diffuse = light.Color * FO4PBR::EvaluateDirectDiffuse(normalView, viewDirection, lightDirection, material.x);
+#	endif
 
 					[branch] if ((light.Flags & 16u) != 0)
 					{
@@ -410,9 +436,11 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 						} else {
 #	endif
 #	if defined(VANILLA_PBR)
-						[branch] if (VanillaPBR::UseGGX(float2(pixel))) {
-						specular = light.Color * VanillaPBR::Evaluate(normalView, viewDirection, lightDirection,
-													 material.x, material.y, false, 0.0, material.w, metalHue);
+						[branch] if (isUnifiedPbr) {
+						specular = light.Color * FO4PBR::EvaluateDirectSpecular(normalView, viewDirection, lightDirection,
+													 material.x, material.y, pbrBaseColor, pbrDielectricF0);
+						} else if (FO4PBR::UseEyeSpecialHandling(material.w)) {
+						specular = light.Color * FO4PBR::EvaluateEyeSpecular(normalView, viewDirection, lightDirection);
 						} else {
 #	endif
 						float3 halfway =
@@ -511,6 +539,10 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 					rim *= roughness;
 #	if defined(SUBSURFACE_SCATTERING)
 					rim *= Skin::RimScale(material.w);
+#	endif
+#	if defined(VANILLA_PBR)
+					if (isUnifiedPbr)
+						rim = 0.0;
 #	endif
 					diffuse += light.Color * rim;
 				}

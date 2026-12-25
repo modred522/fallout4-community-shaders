@@ -39,7 +39,7 @@
 #		else
 #			define FO4_HAIR_UNSHADOWED_WORLD 1.0
 #		endif
-#		ifdef EXTENDED_MATERIALS
+#		ifdef VANILLA_PBR
 #			define FO4_HAIR_UNSHADOWED_PARALLAX parallaxShadowMult
 #		else
 #			define FO4_HAIR_UNSHADOWED_PARALLAX 1.0

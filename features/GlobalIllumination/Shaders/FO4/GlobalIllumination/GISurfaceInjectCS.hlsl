@@ -6,6 +6,7 @@
 #include "Common/PreExposure.hlsli"
 #include "Common/SharedData.hlsli"
 #include "FO4/GlobalIllumination/GIVoxelCommon.hlsli"
+#include "FO4/PBR.hlsli"
 #include "FO4/SphereMapNormal.hlsli"
 
 cbuffer SurfaceInjectCB : register(b0)
@@ -20,6 +21,7 @@ Texture2D<float4> GBufferAlbedo : register(t1);
 Texture2D<float4> GBufferNormal : register(t2);
 Texture2D<float4> GBufferEmissive : register(t3);
 Texture3D<uint> OccupancyMip0 : register(t4);
+Texture2D<float4> GBufferMaterial : register(t5);
 
 RWTexture3D<unorm float4> SurfaceAlbedo : register(u0);
 RWTexture3D<float3> SurfaceEmissive : register(u1);
@@ -69,6 +71,10 @@ void BlendAlbedoFace(int3 a_worldSurf, uint a_cascade, uint a_face, float3 a_alb
 	if (any(isnan(albedoLin)) || any(isinf(albedoLin)))
 		return;
 	albedoLin = clamp(albedoLin, 0.01, 0.95);
+	// Unified PBR energy conservation: conductors (Metallic -> 1) have zero diffuse albedo in DDGI bounce.
+	float4 matSample = GBufferMaterial.Load(int3(pixel, 0));
+	if (FO4PBR::IsPBRMaterial(matSample.w))
+		albedoLin *= (1.0 - saturate(matSample.y));
 
 	float3 emissiveLin = PreExposure::Decode(GBufferEmissive.Load(int3(pixel, 0)).rgb);
 	if (any(isnan(emissiveLin)) || any(isinf(emissiveLin)))

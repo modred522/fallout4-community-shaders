@@ -1,7 +1,6 @@
 #include "AtmosphereSettings.h"
 #include "Authoring/LightAuthoring.h"
 #include "DynamicCubemapsSettings.h"
-#include "ExtendedMaterialsSettings.h"
 #include "FoliageSettings.h"
 #include "FrameGenerationSettings.h"
 #include "GlobalIlluminationSettings.h"
@@ -87,7 +86,6 @@ namespace
 			std::pair{ "LODBlending", MakeSchemaView(lod_blending::kSchema) },
 			std::pair{ "TerrainVariation", MakeSchemaView(terrain_variation::kSchema) },
 			std::pair{ "TerrainBlending", SchemaView{} },
-			std::pair{ "ExtendedMaterials", MakeSchemaView(extended_materials::kSchema) },
 			std::pair{ "MotionVectorFixes", SchemaView{} },
 			std::pair{ "ShaderFixes", SchemaView{} },
 			std::pair{ "Upscaling", MakeSchemaView(cs::render::temporal::kSchema) },
@@ -106,7 +104,7 @@ namespace
 				if (a_key == optOut)
 					return std::nullopt;
 			}
-			if (a_key == "ExtendedMaterials" || a_key == "TerrainBlending")
+			if (a_key == "TerrainBlending")
 				return false;
 			return true;
 		};

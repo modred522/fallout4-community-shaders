@@ -10,7 +10,6 @@ namespace ScreenSpaceReflections
 
 	static const uint kBitDeferred = 1u << 0;
 	static const uint kBitWater = 1u << 1;
-	static const uint kBitExtendSmooth = 1u << 2;
 	static const uint kBitHalfRes = 1u << 3;
 	static const uint kBitDebugOutput = 1u << 4;
 
@@ -22,11 +21,6 @@ namespace ScreenSpaceReflections
 	bool IsWaterActive()
 	{
 		return (FO4SharedData::EnabledScreenSpaceReflections & kBitWater) != 0u;
-	}
-
-	bool IsExtendSmoothActive()
-	{
-		return (FO4SharedData::EnabledScreenSpaceReflections & kBitExtendSmooth) != 0u;
 	}
 
 	bool IsHalfRes()

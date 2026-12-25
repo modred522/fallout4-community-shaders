@@ -3,7 +3,7 @@
 #include "../features/Atmosphere/src/AtmosphereConstants.h"
 #include "../features/LightLimitFix/src/LightData.h"
 #include "../features/PostProcessing/src/PostProcessingConstants.h"
-#include "../features/VanillaPBR/src/BlurMatchConstants.h"
+#include "../features/VanillaPBR/src/PbrMaterialRegistry.h"
 #include "../features/VanillaPBR/src/ShaderDefines.h"
 #include "../features/WaterEffects/src/WaterEffectsConstants.h"
 #include "../features/WetnessEffects/src/WetnessEffectsConstants.h"
@@ -330,6 +330,7 @@ namespace
 			ABI(FO4SharedDataCB, FoliageBendOrigin), ABI(FO4SharedDataCB, FoliageBendParams),
 			ABI(FO4SharedDataCB, FoliageWindOrigin), ABI(FO4SharedDataCB, FoliageWindParams0),
 			ABI(FO4SharedDataCB, FoliageWindParams1),
+			ABI(FO4SharedDataCB, PBRParams0), ABI(FO4SharedDataCB, PBRParams1),
 			ABI(FO4SharedDataCB, EnabledDynamicCubemaps), ABI(FO4SharedDataCB, EnabledWaterEffects),
 			ABI(FO4SharedDataCB, EnabledTerrainVariation), ABI(FO4SharedDataCB, EnabledSkylighting),
 			ABI(FO4SharedDataCB, EnabledScreenSpaceGI), ABI(FO4SharedDataCB, EnabledUnifiedWater),
@@ -606,33 +607,44 @@ namespace
 	{
 		namespace vpbr = cs::features::vanilla_pbr;
 		std::string error;
-		// The host binds the LOD table and profiles the authored cubes.
 		const auto composite = Reflect(a_root, "DFComposite.hlsl", { { "FO4CS_SUBSTRATE", "1" }, { "BSDFCOMPOSITE_PS_AMBIENT_IBL_CB47_FAMILY", "1" }, { "VANILLA_PBR", "1" }, { "DYNAMIC_CUBEMAPS", "1" } }, "ps_5_0", error);
 		if (!composite)
 			return error;
-		if (BindPoint(composite.Get(), "VanillaPBR::EnvmapTableTexture") != cs::render::kVanillaPbrEnvmapTableSlot ||
+		if (BindPoint(composite.Get(), "FO4PBR::EnvironmentGBufferTexture") != cs::render::kVanillaPbrEnvironmentSlot ||
 			BindPoint(composite.Get(), "g_tIblProbeCube") != cs::render::kVanillaPbrAuthoredCubeSlot)
 			return "DFComposite: ABI slot mismatch";
-		// Direct light reads the table and the envmap slot the host binds.
 		const auto tiled = Reflect(a_root, "DFTiledLighting.hlsl", { { "FO4CS_SUBSTRATE", "1" }, { "DFTILEDLIGHTING_VARIANT", "1" }, { "VANILLA_PBR", "1" }, { "CSHADER", "1" } }, "cs_5_0", error);
 		if (!tiled)
 			return error;
-		if (BindPoint(tiled.Get(), "VanillaPBR::EnvmapTableTexture") != cs::render::kVanillaPbrEnvmapTableSlot ||
-			BindPoint(tiled.Get(), "VanillaPBR::EnvironmentGBufferTexture") != cs::render::kVanillaPbrEnvironmentSlot)
+		if (BindPoint(tiled.Get(), "FO4PBR::EnvironmentGBufferTexture") != cs::render::kVanillaPbrEnvironmentSlot)
 			return "DFTiledLighting: ABI slot mismatch";
-		const auto detail = Reflect(a_root, "FO4/VanillaPBR/BlurDetailCS.hlsl", vpbr::kBlurMatchShaderDefines, "cs_5_0", error);
-		if (!detail)
+		// Unified PBR: verify DFPrepass L2 Sidecar JSON StructuredBuffer slot & stride (64 B).
+		const auto prepass = Reflect(a_root, "DFPrepass.hlsl",
+			{ { "BSDFPREPASS_PS_SOURCE", "1" }, { "FO4CS_SUBSTRATE", "1" }, { "VANILLA_PBR", "1" }, { "TEXTURE", "1" } },
+			"ps_5_0", error);
+		if (!prepass)
 			return error;
-		const ABIField jobs[]{ ABI(vpbr::BlurDetailCB, Jobs) };
-		if (const auto mismatch = CheckConstantBuffer(detail.Get(), { "DetailCB", 0, sizeof(vpbr::BlurDetailCB), jobs }); !mismatch.empty())
-			return "BlurDetailCS: " + mismatch;
-		const auto match = Reflect(a_root, "FO4/VanillaPBR/BlurMatchCS.hlsl", vpbr::kBlurMatchShaderDefines, "cs_5_0", error);
-		if (!match)
+		const ABIField pbrFields[]{
+			ABI(vpbr::PbrMaterialOverride, Flags), ABI(vpbr::PbrMaterialOverride, ShadingModel),
+			ABI(vpbr::PbrMaterialOverride, RoughnessScale), ABI(vpbr::PbrMaterialOverride, MetallicScale),
+			ABI(vpbr::PbrMaterialOverride, DielectricF0), ABI(vpbr::PbrMaterialOverride, CoatStrength),
+			ABI(vpbr::PbrMaterialOverride, CoatRoughness), ABI(vpbr::PbrMaterialOverride, AuxWeight),
+			ABI(vpbr::PbrMaterialOverride, AuxColor), ABI(vpbr::PbrMaterialOverride, AuxRoughness),
+			ABI(vpbr::PbrMaterialOverride, AoStrength), ABI(vpbr::PbrMaterialOverride, ParallaxScale),
+			ABI(vpbr::PbrMaterialOverride, Pad)
+		};
+		if (const auto mismatch = CheckStructuredBuffer(prepass.Get(),
+				{ "PbrMaterialOverrides", cs::render::kPbrMaterialOverridesSlot, sizeof(vpbr::PbrMaterialOverride), pbrFields });
+			!mismatch.empty())
+			return "DFPrepass PbrMaterialOverrides: " + mismatch;
+		// Merged Parallax soft-shadow slot (t66) in directional DFLight under VANILLA_PBR.
+		const auto dirLight = Reflect(a_root, "DFLight.hlsl",
+			{ { "BSDFLIGHT_PS_DIRSPLITS3", "1" }, { "DIRECTIONAL", "1" }, { "SHADOW", "1" }, { "DIRSPLITS", "3" }, { "SPECULAR", "1" }, { "RGBSPEC", "1" }, { "AMBIENT", "1" }, { "FO4CS_SUBSTRATE", "1" }, { "VANILLA_PBR", "1" } },
+			"ps_5_0", error);
+		if (!dirLight)
 			return error;
-		const ABIField fields[]{ ABI(vpbr::BlurMatchCB, LiveTarget), ABI(vpbr::BlurMatchCB, LiveMips), ABI(vpbr::BlurMatchCB, AuthoredMips),
-			ABI(vpbr::BlurMatchCB, SlotCount), ABI(vpbr::BlurMatchCB, SlotReady), ABI(vpbr::BlurMatchCB, MatchPad) };
-		if (const auto mismatch = CheckConstantBuffer(match.Get(), { "MatchCB", 0, sizeof(vpbr::BlurMatchCB), fields }); !mismatch.empty())
-			return "BlurMatchCS: " + mismatch;
+		if (BindPoint(dirLight.Get(), "ExtendedMaterials::ParallaxShadowTexture") != cs::render::kParallaxShadowSlot)
+			return "DFLight ParallaxShadowTexture: ABI slot mismatch";
 		return {};
 	}
 

@@ -18,10 +18,4 @@
 #	define FO4_SPECULAR_LOBE(skylightingSpecular) skylightingSpecular
 #endif
 
-namespace DynamicCubemaps
-{
-	// FO4: box-mipped twin of the reflections cube for native envmaps.
-	TextureCube<float3> SharpReflectionsTexture : register(t41);
-}
-
 #endif

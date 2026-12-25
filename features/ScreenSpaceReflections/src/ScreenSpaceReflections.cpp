@@ -330,8 +330,6 @@ namespace cs::features
 		std::uint32_t flags = ssr::kSharedDeferredBit;
 		if (_settings.WaterSSR)
 			flags |= ssr::kSharedWaterBit;
-		if (_settings.ExtendToSmoothSurfaces)
-			flags |= ssr::kSharedExtendSmoothBit;
 		if (_allocHalfRes)
 			flags |= ssr::kSharedHalfResBit;
 		if (_debugView.load(std::memory_order_acquire) != 0u)
@@ -384,8 +382,6 @@ namespace cs::features
 			ctrl |= ssr::kCtrlPrevSceneValid;
 		if (_historyValid)
 			ctrl |= ssr::kCtrlHistoryValid;
-		if (_settings.ExtendToSmoothSurfaces)
-			ctrl |= ssr::kCtrlExtendSmooth;
 		if (_settings.SpatialDenoise)
 			ctrl |= ssr::kCtrlSpatialDenoise;
 		if (_allocHalfRes)
@@ -914,7 +910,6 @@ namespace cs::features
 				{ .label = "Trace resolution", .help = "Half resolution with depth-bilateral upsampling is recommended at 4K." });
 			field(&Settings::MaxSteps, { .label = "Max Hi-Z steps" });
 			field(&Settings::WaterSSR, { .label = "Forward water SSR" });
-			field(&Settings::ExtendToSmoothSurfaces, { .label = "Extend to unmarked smooth surfaces" });
 		}
 
 		if (const ui::Section section{ "ssr-raymarch", "Raymarch & Material" }; section) {

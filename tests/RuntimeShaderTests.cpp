@@ -1,4 +1,3 @@
-#include "../features/VanillaPBR/src/BlurMatchConstants.h"
 #include "ParallelFor.h"
 #include "Render/DirectionalShadowLightData.h"
 #include "ShaderTestCache.h"
@@ -171,9 +170,6 @@ namespace
 
 			{ "TerrainShadows/ShadowUpdate.cs.hlsl" },
 			{ "TerrainShadows/ShadowStatistics.cs.hlsl" },
-
-			{ "FO4/VanillaPBR/BlurDetailCS.hlsl", "cs_5_0", cs::features::vanilla_pbr::kBlurMatchShaderDefines },
-			{ "FO4/VanillaPBR/BlurMatchCS.hlsl", "cs_5_0", cs::features::vanilla_pbr::kBlurMatchShaderDefines },
 
 			{ "FO4/Upscaling/EncodeTexturesCS.hlsl", "cs_5_0", { { "DEPTH_OUTPUT", "1" } }, { { {}, { { "DLSS", "" } }, { { "FSR", "" } } } } },
 			{ "FO4/Upscaling/ReactiveMaskCS.hlsl" },

@@ -4,41 +4,38 @@
 
 namespace cs::features::vanilla_pbr
 {
-	enum class SplitMode : std::uint32_t
-	{
-		kDirect,
-		kReflections,
-		kCombined
-	};
-	inline constexpr std::array kSplitModes{
-		settings::Choice{ "Direct", SplitMode::kDirect },
-		settings::Choice{ "Reflections", SplitMode::kReflections },
-		settings::Choice{ "Combined", SplitMode::kCombined }
-	};
 	struct Settings
 	{
-		bool EnableGGX = true;
-		bool EnableEyeSpecialHandling = true;
+		// Estimate: global metalness transition scale for L0 vanilla assets canonicalized into Metallic-Roughness.
+		float VanillaMetalnessScale = 1.0f;
+		// Global roughness multiplier for Unified PBR surfaces (1.0 = physical baseline).
 		float RoughnessMultiplier = 1.0f;
-		float SpecularRoughnessBlend = 0.0f;
-		float BaseF0Multiplier = 0.2f;
-		float MinF0 = 0.02f;
-		bool LiveEnvironment = true;
+		// Physical indirect specular IBL/SSR multiplier (1.0 = calibrated physical baseline).
+		float IndirectSpecularScale = 1.0f;
+		// Dedicated cornea shading (F0 = 0.027, roughness = 0.10) for character eyes (materialClass 254).
+		bool EnableEyeSpecialHandling = true;
+		// Parallax & Height Mapping (unified from legacy ExtendedMaterials; reads _s / *_orm.dds alpha height).
+		bool EnableParallax = true;
+		bool EnableTerrain = true;
+		bool EnableHeightBlending = true;
+		bool EnableShadows = true;
+		bool EnableParallaxWarpingFix = true;
+		// Split-screen A/B compare: Stock Fallout 4 on the left, Unified PBR & Parallax on the right.
 		bool SplitScreen = false;
-		SplitMode splitMode = SplitMode::kDirect;
 		float SplitPosition = 0.5f;
 	};
 	inline constexpr settings::Schema kSchema{
 		std::tuple{
-			settings::Field{ "EnableGGX", "Enable Phong to GGX", &Settings::EnableGGX },
+			settings::Field{ "VanillaMetalnessScale", "Vanilla Metalness Scale", &Settings::VanillaMetalnessScale, settings::Range{ 0.0f, 2.0f } },
+			settings::Field{ "RoughnessMultiplier", "Roughness Multiplier", &Settings::RoughnessMultiplier, settings::Range{ 0.25f, 2.0f } },
+			settings::Field{ "IndirectSpecularScale", "Indirect Specular Scale", &Settings::IndirectSpecularScale, settings::Range{ 0.0f, 2.0f } },
 			settings::Field{ "EnableEyeSpecialHandling", "Enable Eye Special Handling", &Settings::EnableEyeSpecialHandling },
-			settings::Field{ "RoughnessMultiplier", "Roughness Multiplier", &Settings::RoughnessMultiplier, settings::Range{ 0.0f, 10.0f } },
-			settings::Field{ "SpecularRoughnessBlend", "Specular Roughness Blend", &Settings::SpecularRoughnessBlend, settings::Range{ 0.0f, 1.0f } },
-			settings::Field{ "BaseF0Multiplier", "Base F0 Multiplier", &Settings::BaseF0Multiplier, settings::Range{ 0.0f, 10.0f } },
-			settings::Field{ "MinF0", "Min F0", &Settings::MinF0, settings::Range{ 0.0f, 0.04f } },
-			settings::Field{ "LiveEnvironment", "Live Environment", &Settings::LiveEnvironment },
+			settings::Field{ "EnableParallax", "Enable Parallax", &Settings::EnableParallax }.Help("Enables parallax occlusion mapping on meshes whose _s / *_orm texture carries a height map in alpha."),
+			settings::Field{ "EnableTerrain", "Enable Terrain Parallax", &Settings::EnableTerrain }.Help("Enables terrain parallax using the alpha channel of each landscape specular (_s) texture. Layers without a height map stay flat."),
+			settings::Field{ "EnableHeightBlending", "Enable Terrain Height Blending", &Settings::EnableHeightBlending }.Help("Enables landscape texture blending based on parallax height."),
+			settings::Field{ "EnableShadows", "Enable Parallax Shadows", &Settings::EnableShadows }.Help("Enables approximate soft sunlight self-shadowing on parallax surfaces."),
+			settings::Field{ "EnableParallaxWarpingFix", "Enable Parallax Warping Fix", &Settings::EnableParallaxWarpingFix }.Help("Reduces parallax stretching on curved and smooth-normal triangles."),
 			settings::Field{ "SplitScreen", "Split-Screen A/B", &Settings::SplitScreen },
-			settings::ChoiceField{ "SplitMode", "Split Mode", &Settings::splitMode, kSplitModes },
 			settings::Field{ "SplitPosition", "Split Position", &Settings::SplitPosition, settings::Range{ 0.0f, 1.0f } } }
 	};
 }

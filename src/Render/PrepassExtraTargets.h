@@ -9,6 +9,7 @@
 
 #include <dxgiformat.h>
 
+struct ID3D11DeviceContext;
 struct ID3D11ShaderResourceView;
 
 namespace cs
@@ -37,6 +38,8 @@ namespace cs::engine
 	[[nodiscard]] std::optional<PrepassExtraTargetId> RegisterPrepassExtraTarget(Feature& a_owner, PrepassExtraTarget a_target);
 	// Plugs the target bind into a feature's kDeferredPrepass registration.
 	void AttachPrepassExtraTargets(ShaderReplacementRegistration& a_registration);
+	// Binds ready prepass extra RTVs directly for features whose kDeferredPrepass bind also binds SRVs.
+	void BindPrepassExtraTargets(ID3D11DeviceContext* a_context);
 	// The target's SRV for a compute consumer; null unless written this frame.
 	[[nodiscard]] ID3D11ShaderResourceView* GetPrepassExtraTargetSRV(PrepassExtraTargetId a_id) noexcept;
 }

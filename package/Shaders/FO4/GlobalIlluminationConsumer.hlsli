@@ -12,6 +12,7 @@
 #include "FO4/GBufferViews.hlsli"
 #include "FO4/GlobalIllumination/GIDDGICommon.hlsli"
 #include "FO4/LinearSampler.hlsli"
+#include "FO4/PBR.hlsli"
 
 namespace FO4GI
 {
@@ -68,7 +69,11 @@ namespace FO4GI
 		float3 normalWS = normalize(mul(a_viewToWorld, normalVS));
 		float3 worldPosAbs = FrameBuffer::ViewToWorld(a_viewPosition, true) + FrameBuffer::CameraPosAdjust.xyz;
 		float3 viewDirWS = normalize(FrameBuffer::ViewToWorld(a_viewPosition, false));
-		return a_color + SampleBounce(a_screenPosition, worldPosAbs, normalWS, viewDirWS) * a_albedo;
+		float matAO = 1.0;
+		const float4 matSample = FO4GBufferViews::Material.Load(texel);
+		if (FO4PBR::IsPBRMaterial(matSample.w))
+			matAO = saturate(matSample.z);
+		return a_color + SampleBounce(a_screenPosition, worldPosAbs, normalWS, viewDirWS) * (a_albedo * matAO);
 	}
 }
 #endif

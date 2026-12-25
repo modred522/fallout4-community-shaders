@@ -16,6 +16,7 @@
 #include "FO4/FO4ShaderData.hlsli"
 #include "FO4/ForwardPosition.hlsli"
 #include "FO4/GBuffer.hlsli"
+#include "FO4/PBR.hlsli"
 
 cbuffer SurfaceWetnessCB : register(b0)
 {
@@ -309,10 +310,12 @@ PSOutput PS_SurfaceWetnessImpl(VSOutput a_in)
 	if (rawOccVis <= 1e-4)
 		discard;
 
-	// 5. Material class isolation (skin=5, eye=254, hair=1, Pip-Boy=4 pass through untouched).
+	// 5. Material class isolation (skin=5, eye=254, hair=1, Pip-Boy=4, foliage=253 pass through untouched).
+	// Unified PBR surfaces (240..243) use metal-aware darkening and write clean WetPuddleMask (no slice=253 sentinel).
 	const float4 ambientIn = GBufferAmbientIn.Load(px);
 	const float matId = ambientIn.w * 255.0;
-	if (abs(matId - 255.0) > 0.5)
+	const bool isUnifiedPbr = FO4PBR::IsPBRMaterial(ambientIn.w);
+	if (!isUnifiedPbr && abs(matId - 255.0) > 0.5)
 		discard;
 
 	// 6. Unified World-Locked Macro Topography & Staged Spatial Wetting/Drying (Lagarde 2012 Water Drop 2a/3a):
@@ -350,11 +353,14 @@ PSOutput PS_SurfaceWetnessImpl(VSOutput a_in)
 	const float flatSlope = smoothstep(0.88, 0.985, normalWS.z);
 	const float invPuddleScale = 1.0 / max(PuddleParams.y, 0.25);
 	const float2 scaledM = worldM.xy * invPuddleScale;
-	const float dryGloss = ambientIn.x;
-	const float drySpec = ambientIn.y;
-	const float dryLinRough = saturate(1.0 - dryGloss);
-	const float chromeGuard = saturate(1.0 - max(drySpec - 0.55, 0.0) * 3.5);
-	const float metalGuard = saturate(1.0 - max(drySpec - 0.42, 0.0) * 2.8);
+	const float dryMetallic = isUnifiedPbr ? saturate(ambientIn.y) : 0.0;
+	const float dryMatAO = isUnifiedPbr ? saturate(ambientIn.z) : 1.0;
+	const float dryF0 = isUnifiedPbr ? FO4PBR::DecodeDielectricF0(envIn.x) : 0.04;
+	const float dryLinRough = isUnifiedPbr ? clamp(ambientIn.x, 0.04, 1.0) : saturate(1.0 - ambientIn.x);
+	const float dryGloss = isUnifiedPbr ? saturate(1.0 - dryLinRough) : ambientIn.x;
+	const float drySpec = isUnifiedPbr ? saturate(dryF0 * 5.0) : ambientIn.y;
+	const float chromeGuard = isUnifiedPbr ? saturate(1.0 - dryMetallic * 1.15) : saturate(1.0 - max(drySpec - 0.55, 0.0) * 3.5);
+	const float metalGuard = isUnifiedPbr ? saturate(1.0 - dryMetallic) : saturate(1.0 - max(drySpec - 0.42, 0.0) * 2.8);
 	// Lagarde 2012: Coarse porous soil/dirt/gravel (FO4 terrain writes dryGloss ~ 0.10-0.42 -> dryLinRough 0.58-0.90)
 	// absorbs water deeply and stays damp matte-satin; paved concrete/asphalt/wood/metal reach continuous wet sheen.
 	const float roughSubstrate = smoothstep(0.58, 0.90, dryLinRough) * metalGuard;
@@ -539,26 +545,46 @@ PSOutput PS_SurfaceWetnessImpl(VSOutput a_in)
 	finalAlbedo *= lerp(1.0, waterTransmission, max(filmBlend * 0.45, wetSheet));
 	o.Albedo.rgb = finalAlbedo;
 
-	// 10. Single Unified HDR Water Reflection Output (o.Environment.y = 254/255 everywhere on exposed non-chrome wet
-	//     surfaces -> zero sentinel discontinuity, zero 1px white outline, zero envIn.z authored-metal bleed).
-	const float glossFactor = max(wetSpec * 3.0 * sqrt(saturate(wetGloss - 0.3)), 0.08);
-	const float targetEnvScale = clamp(desiredReflect / glossFactor, 0.0, 3.2);
-	const float targetMatZ = sqrt(targetEnvScale * 0.02);
-
-	if (WindAndFlags.w > 0.5 && chromeGuard > 0.25 && max(filmBlend, wetSheet) > 0.01) {
-		o.Environment.y = 254.0 / 255.0;
-		o.Environment.w = 1.0;
-		o.Environment.z = targetMatZ;
+	// 10. Single Unified Reflection Output:
+	//     - Unified PBR (240..243): writes physical linear Roughness, attenuated Metallic under standing water,
+	//       preserved MaterialAO, water-blended DielectricF0, and clean WetPuddleMask in o.Environment.w (no sentinel!).
+	//     - Legacy 255: preserves Stage C1/C2 slice=253 sentinel until Phase P1 sign-off.
+	[branch] if (isUnifiedPbr)
+	{
+		o.Ambient.x = clamp(1.0 - wetGloss, 0.04, 1.0);
+		o.Ambient.y = dryMetallic * (1.0 - deepPool * 0.85);
+		o.Ambient.z = dryMatAO;
+		o.Ambient.w = ambientIn.w;
+		const float finalF0 = lerp(dryF0, 0.0204, saturate(max(filmBlend * 0.85, wetSheet)));
+		o.Environment.x = FO4PBR::EncodeDielectricF0(finalF0);
 #	ifdef SURFACE_WETNESS_PUDDLES_PS
-		// Progressive continuous HDR SSR: soft ~0.40 reflections flow across the whole wet sheet and ramp cleanly to
-		// 1.00 full mirror clarity inside sweeping deeper water bands (zero isolated SSR patches).
-		o.Environment.x = max(envIn.x, saturate(wetSheet * 0.72 + deepPool * 0.42));
+		const float puddleMask = saturate(max(wetSheet * 0.72 + deepPool * 0.42, filmBlend * 0.35));
+#	else
+		const float puddleMask = saturate(filmBlend * 0.35);
 #	endif
-	} else if (targetMatZ > envIn.z + 1e-4) {
-		o.Environment.z = targetMatZ;
-		if (envIn.y < 0.5 / 255.0) {
-			o.Environment.y = 1.0 / 255.0;
+		o.Environment.w = max(envIn.w, puddleMask);
+	}
+	else
+	{
+		const float glossFactor = max(wetSpec * 3.0 * sqrt(saturate(wetGloss - 0.3)), 0.08);
+		const float targetEnvScale = clamp(desiredReflect / glossFactor, 0.0, 3.2);
+		const float targetMatZ = sqrt(targetEnvScale * 0.02);
+
+		if (WindAndFlags.w > 0.5 && chromeGuard > 0.25 && max(filmBlend, wetSheet) > 0.01) {
+			o.Environment.y = 254.0 / 255.0;
 			o.Environment.w = 1.0;
+			o.Environment.z = targetMatZ;
+#	ifdef SURFACE_WETNESS_PUDDLES_PS
+			// Progressive continuous HDR SSR: soft ~0.40 reflections flow across the whole wet sheet and ramp cleanly to
+			// 1.00 full mirror clarity inside sweeping deeper water bands (zero isolated SSR patches).
+			o.Environment.x = max(envIn.x, saturate(wetSheet * 0.72 + deepPool * 0.42));
+#	endif
+		} else if (targetMatZ > envIn.z + 1e-4) {
+			o.Environment.z = targetMatZ;
+			if (envIn.y < 0.5 / 255.0) {
+				o.Environment.y = 1.0 / 255.0;
+				o.Environment.w = 1.0;
+			}
 		}
 	}
 

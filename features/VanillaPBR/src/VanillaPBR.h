@@ -1,11 +1,16 @@
 #pragma once
 
-#include "BlurMatch.h"
 #include "Feature.h"
 #include "ShaderDefines.h"
 #include "VanillaPBRSettings.h"
 
+#include <dxgiformat.h>
 #include <optional>
+#include <winrt/base.h>
+
+struct ID3D11DeviceContext;
+struct ID3D11ShaderResourceView;
+struct ID3D11Texture2D;
 
 namespace cs::features
 {
@@ -14,9 +19,9 @@ namespace cs::features
 	public:
 		static VanillaPBR* GetSingleton();
 		std::string_view GetName() const override { return "VanillaPBR"; }
-		std::string_view GetDisplayName() const override { return "Materials & PBR"; }
+		std::string_view GetDisplayName() const override { return "PBR & Parallax"; }
 		std::string GetCategory() const override { return FeatureCategories::kMaterials; }
-		std::string GetFeatureSummary() const override { return "GGX direct specular and live environment reflections for vanilla materials."; }
+		std::string GetFeatureSummary() const override { return "Unified Metallic-Roughness PBR, sidecar JSON overrides, and 3D parallax height mapping for objects and terrain."; }
 		bool Configure(const toml::table&, std::string&) override;
 		void Load() override;
 		void OnD3D11Ready(IDXGIAdapter*, ID3D11Device*) override;
@@ -35,18 +40,23 @@ namespace cs::features
 
 	private:
 		bool ValidateInjectionPrerequisites(std::string&) override;
+		[[nodiscard]] bool ParallaxShadowsActive() const noexcept;
+		void OnPreDeferredComposite();
+		void BindPrepassInputs(ID3D11DeviceContext* a_context) const;
 		void BindDirectInputs(ID3D11DeviceContext* a_context) const;
+		void BindCompositeInputs(ID3D11DeviceContext* a_context) const;
 		settings::LiveSettings<vanilla_pbr::kSchema> _live;
 		const vanilla_pbr::Settings& _settings = _live.Get();
-		std::atomic_uint32_t _debugMode{ 0 };
-		std::atomic_bool _directEnabled{ false }, _liveEnvironmentEnabled{ false }, _liveEnvironmentReady{ false };
-		vanilla_pbr::BlurMatch _blurMatch;
-		std::atomic_bool _blurMatchCreated{ false };
-		// Set off the render thread; Prepass releases the adopted cubes.
-		std::atomic_bool _releaseBlurMatch{ false };
-		// Render thread: composite draws capture the authored cubes while enabled.
-		bool _blurMatchActive = false;
-		// Render thread: this frame's table, or null before it is ready.
-		ID3D11ShaderResourceView* _table = nullptr;
+		std::atomic_uint32_t _pbrDebugMode{ 0 };
+		std::atomic_bool _liveEnvironmentReady{ false };
+		std::atomic_bool _releaseGpuResources{ false };
+		std::atomic<ID3D11ShaderResourceView*> _overrideSrv{ nullptr };
+		ID3D11Device* _device = nullptr;
+		winrt::com_ptr<ID3D11Texture2D> _albedoSnapshotTex;
+		winrt::com_ptr<ID3D11ShaderResourceView> _albedoSnapshotSRV;
+		UINT _albedoSnapW = 0u;
+		UINT _albedoSnapH = 0u;
+		DXGI_FORMAT _albedoSnapFmt = DXGI_FORMAT_UNKNOWN;
+		std::atomic_bool _reloadOverridesQueued{ false };
 	};
 }

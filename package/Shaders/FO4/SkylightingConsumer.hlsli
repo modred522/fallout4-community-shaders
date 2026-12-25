@@ -143,9 +143,12 @@ namespace Skylighting
 	static bool SoftSunOptIn = false;
 
 	// FO4: back-light power (MRT0.a) or rolloff (MRT3.z) stands in for the flags.
+	// Unified PBR (240..243) stores MaterialAO in MRT3.z and must not opt into foliage/skin soft-sun transmission.
 	void SetSoftSunOptIn(float4 albedoSample, float4 matSample)
 	{
-		SoftSunOptIn = albedoSample.w > 0.0 || matSample.z > 0.0;
+		const float id = matSample.w * 255.0;
+		const bool isUnifiedPbr = (id >= 239.5 && id <= 243.5);
+		SoftSunOptIn = !isUnifiedPbr && (albedoSample.w > 0.0 || matSample.z > 0.0);
 	}
 
 	bool SoftSunVisibilityApplies()

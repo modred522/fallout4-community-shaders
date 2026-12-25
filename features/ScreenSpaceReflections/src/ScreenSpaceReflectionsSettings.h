@@ -29,8 +29,6 @@ namespace cs::features::ssr_settings
 		bool SpatialDenoise = true;
 		// Unified conservative Hi-Z raymarch for forward water using PostForwardSky current-frame HDR kMain.
 		bool WaterSSR = true;
-		// Opt-in: extend SSR + live cubemap fallback to smooth surfaces lacking an authored .bgsm envmap.
-		bool ExtendToSmoothSurfaces = false;
 	};
 
 	inline constexpr settings::Schema kSchema{
@@ -45,7 +43,6 @@ namespace cs::features::ssr_settings
 			settings::Field{ "EdgeFadeY", "Vertical rectangular screen-edge vignette width.", &Settings::EdgeFadeY, settings::Range{ 0.02f, 0.35f } },
 			settings::Field{ "TemporalStability", "Temporal reprojection history blend cap (0 disables temporal accumulation).", &Settings::TemporalStability, settings::Range{ 0.0f, 0.95f } },
 			settings::Field{ "SpatialDenoise", "Enable roughness-adaptive A-Trous bilateral spatial denoising.", &Settings::SpatialDenoise },
-			settings::Field{ "WaterSSR", "Enable unified conservative Hi-Z reflections on forward water surfaces.", &Settings::WaterSSR },
-			settings::Field{ "ExtendToSmoothSurfaces", "Extend reflections to smooth surfaces without authored environment maps.", &Settings::ExtendToSmoothSurfaces } }
+			settings::Field{ "WaterSSR", "Enable unified conservative Hi-Z reflections on forward water surfaces.", &Settings::WaterSSR } }
 	};
 }

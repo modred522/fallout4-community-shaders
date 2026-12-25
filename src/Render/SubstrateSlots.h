@@ -102,9 +102,9 @@ namespace cs::render
 	// Reflections, environment, then the cube water and SSLR name themselves.
 	inline constexpr SlotBlock kDynamicCubemapsSlot{ SlotKind::kTexture, kSlotPixel, true, 30,
 		{ "EnvReflectionsTexture", "EnvTexture", "" } };
-	// Environment, reflections, then the box-mipped sharp twin.
+	// Environment and reflections cubemaps for DFComposite Stage 2.
 	inline constexpr SlotBlock kDynamicCubemapsCompositionSlot{ SlotKind::kTexture, kSlotPixel, true, 39,
-		{ "EnvTexture", "EnvReflectionsTexture", "SharpReflectionsTexture" } };
+		{ "EnvTexture", "EnvReflectionsTexture" } };
 	inline constexpr SlotBlock kParallaxShadowSlot{ SlotKind::kTexture, kSlotPixel, true, 66, { "ParallaxShadowTexture" } };
 	inline constexpr SlotBlock kLlfStrictSlot{ SlotKind::kConstantBuffer, kSlotPixel, false, 3, { "StrictLightData" } };
 	inline constexpr SlotBlock kLlfRasterSlot{ SlotKind::kConstantBuffer, kSlotPixel, false, 11, { "LightLimitFixDraw" } };
@@ -199,10 +199,12 @@ namespace cs::render
 		{ "SkylightingProbeCoverage", "SkylightingZenithDepth" } };
 	inline constexpr SlotBlock kTerrainShadowsHeightSlot{ SlotKind::kTexture, kSlotPixel | kSlotCompute, true, 60,
 		{ "ShadowHeightTexture" } };
-	inline constexpr SlotBlock kVanillaPbrEnvmapTableSlot{ SlotKind::kTexture, kSlotPixel | kSlotCompute, true, 42, { "EnvmapTableTexture" } };
-	// The prepass MRT2 envmap slot, for the light passes only.
+	// The prepass MRT2 slot (DielectricF0, AuxRoughness, AuxTint, WetPuddleMask) for light & composite passes.
 	inline constexpr SlotBlock kVanillaPbrEnvironmentSlot{ SlotKind::kTexture, kSlotPixel | kSlotCompute, true, 43,
 		{ "EnvironmentGBufferTexture" } };
+	// Phase P1 Unified PBR: optional L2 Sidecar JSON material overrides (StructuredBuffer<PbrMaterialOverride>).
+	inline constexpr SlotBlock kPbrMaterialOverridesSlot{ SlotKind::kTexture, kSlotPixel, true, 44,
+		{ "PbrMaterialOverrides" } };
 	// Phase 3-4 Real-Time GI: 3-cascade DDGI probe bounce atlas, Chebyshev visibility atlas, relocation/state, and Phase 4A near-field trace.
 	inline constexpr SlotBlock kGlobalIlluminationSlot{ SlotKind::kTexture, kSlotPixel | kSlotCompute, true, 120,
 		{ "GIBounceAtlas", "GIVisibilityAtlas", "GIProbeState", "GINearField" } };
@@ -230,11 +232,11 @@ namespace cs::render
 		&kParallaxShadowSlot, &kLlfStrictSlot, &kLlfRasterSlot, &kLlfForwardSlot, &kLlfLocalShadowSlot,
 		&kSsgiBentNormalSlot, &kSssConsumerSlot, &kSkinShadingSlot, &kSkinMicroSlot, &kSkinRegionSlot, &kScreenSpaceShadowsMaskSlot,
 		&kScreenSpaceReflectionsDeferredSlot, &kScreenSpaceReflectionsWaterSlot, &kPhysicalShadowsMaskSlot,
-		&kTerrainBlendingObjectDepthSlot, &kTerrainBlendingReplaySlot, &kVanillaPbrEnvmapTableSlot,
+		&kTerrainBlendingObjectDepthSlot, &kTerrainBlendingReplaySlot,
 		&kVanillaPbrAuthoredCubeSlot, &kSunCascadeMirrorSlot, &kSunShadowLightsSlot,
 		&kWaterCausticsSlot, &kWaterWaveSlot, &kWaterSurfaceAssetsSlot, &kWaterFoamSlot, &kWaterHydroSlot, &kWaterRipplesSlot, &kWaterRiverAssetsSlot, &kWaterCausticsSamplerSlot, &kPostProcessTonemapSlot, &kPostProcessLocalExposureSlot, &kPostProcessGlareSlot, &kPostProcessSplitBaselineSlot, &kAtmosphereSkySlot, &kAtmosphereFroxelSlot, &kAtmosphereCloudSlot, &kAtmosphereShaftsSlot, &kPostProcessConstantsSlot,
 		&kGBufferViewSlot, &kIblSHSlot, &kSsgiConsumerSlot,
-		&kSkylightingProbeSlot, &kSkylightingShadowVisibilitySlot, &kSkylightingCoverageSlot, &kTerrainShadowsHeightSlot, &kVanillaPbrEnvironmentSlot,
+		&kSkylightingProbeSlot, &kSkylightingShadowVisibilitySlot, &kSkylightingCoverageSlot, &kTerrainShadowsHeightSlot, &kVanillaPbrEnvironmentSlot, &kPbrMaterialOverridesSlot,
 		&kGlobalIlluminationSlot, &kGlobalIlluminationVoxelDensitySlot, &kGlobalIlluminationVoxelWrapSamplerSlot,
 		&kLlfTiledSlot,
 		&kFoliageBendFieldSlot, &kFoliageWindFieldSlot, &kFoliageBendSamplerSlot

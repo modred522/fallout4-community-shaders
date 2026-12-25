@@ -202,7 +202,7 @@ namespace cs::engine
 
 		constexpr std::size_t kPrepassLaneComponents = 4;
 		constexpr std::size_t kPrepassBakePaths = 2;
-		constexpr std::size_t kMaxClassifiersPerComponent = 2;
+		constexpr std::size_t kMaxClassifiersPerComponent = 3;
 
 		struct ClassifierCounts
 		{

@@ -178,6 +178,12 @@ namespace cs::engine
 			a_registration.bind = &BindTargets;
 	}
 
+	void BindPrepassExtraTargets(ID3D11DeviceContext* a_context)
+	{
+		if (a_context)
+			BindTargets(a_context);
+	}
+
 	ID3D11ShaderResourceView* GetPrepassExtraTargetSRV(PrepassExtraTargetId a_id) noexcept
 	{
 		const auto& entry = g_entries[a_id];
