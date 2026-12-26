@@ -1,6 +1,6 @@
 # Translucency
 
-FO4-original extension, off by default: the translucent half of the unified PBR pipeline (`VanillaPBR`, `FO4/PBR.hlsli`).
+FO4-original extension: the translucent half of the unified PBR pipeline (`VanillaPBR`, `FO4/PBR.hlsli`).
 Upstream's Extended Translucency edits lit alpha-blended `Lighting` geometry. FO4 gives such a shape an empty pass list
 unless it is a decal, so its glass is `Effect` geometry with an environment cube, and those draws run
 `FO4/Translucency/TranslucentForward.hlsl` instead of the stock pixel shader. The stock shader's bytes stay as they are.

@@ -106,7 +106,7 @@ namespace
 				if (a_key == optOut)
 					return std::nullopt;
 			}
-			if (a_key == "TerrainBlending" || a_key == "Translucency")
+			if (a_key == "TerrainBlending")
 				return false;
 			return true;
 		};

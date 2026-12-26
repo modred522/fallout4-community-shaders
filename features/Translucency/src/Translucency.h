@@ -19,8 +19,7 @@ struct ID3D11DeviceContext;
 namespace cs::features
 {
 	// The translucent half of Unified PBR: glass, plastic, lenses and sheer cloth take their surface from the same three
-	// material entries as opaque objects, the same lighting, and one of three transmission models. Off by default; stock
-	// without it.
+	// material entries as opaque objects, the same lighting, and one of three transmission models.
 	class Translucency : public ShaderInjectionFeature
 	{
 	public:
@@ -29,7 +28,6 @@ namespace cs::features
 		std::string_view GetDisplayName() const override { return "Glass & Translucency"; }
 		std::string GetCategory() const override { return FeatureCategories::kMaterials; }
 		std::string GetFeatureSummary() const override { return "Glass, bottles, clear plastic and sheer cloth with PBR lighting, reflections, colored transmission and refraction."; }
-		bool DefaultEnabled() const override { return false; }
 		bool Configure(const toml::table& a_config, std::string& a_error) override;
 		void Load() override;
 		void OnD3D11Ready(IDXGIAdapter*, ID3D11Device* a_device) override;
