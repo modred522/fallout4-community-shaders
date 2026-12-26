@@ -11,6 +11,7 @@
 #include "Render/RenderHooks.h"
 #include "Render/ShaderCompileGate.h"
 #include "Render/ShaderVariantCompilation.h"
+#include "TacticalOptics.h"
 #include "UI/Panel.h"
 #include "UI/StyleGallery.h"
 #include "UI/Widgets.h"
@@ -686,8 +687,11 @@ namespace cs::ui
 			ToggleGlobalBypass();
 			return true;
 		}
-		if (!IsOpen())
+		if (!IsOpen()) {
+			if (auto* optics = cs::features::TacticalOptics::GetSingleton(); optics && optics->OnKeyDown(a_key))
+				return true;
 			return false;
+		}
 		if (a_key == VK_ESCAPE) {
 			// What is open inside the panel closes first; ImGui needs the key too, for a text field.
 			if (_escapeClosesItem.load(std::memory_order_acquire)) {

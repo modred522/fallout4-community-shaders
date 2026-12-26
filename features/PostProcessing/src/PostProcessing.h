@@ -80,6 +80,9 @@ namespace cs::features
 		bool SaveCurrentAsCustomStyle(const std::string& a_name, std::string& a_error);
 		bool DeleteCustomStyle(const std::string& a_id, std::string& a_error);
 		const Settings& CurrentSettings() const noexcept { return _settings; }
+		// Read-only accessors for downstream optical consumers (e.g. TacticalOptics NVG auto-gating & tube halo).
+		[[nodiscard]] ID3D11ShaderResourceView* GetAdaptationSRV() const noexcept { return _adaptation ? _adaptation->SRV() : nullptr; }
+		[[nodiscard]] ID3D11ShaderResourceView* GetBloomSRV() const noexcept { return (_frame.values.bloom && _bloom) ? _bloomMipSRVs[0].get() : nullptr; }
 
 	private:
 		using F4 = std::array<float, 4>;

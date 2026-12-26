@@ -27,6 +27,7 @@
 #include "SkySyncSettings.h"
 #include "SkylightingSettings.h"
 #include "SubsurfaceScatteringSettings.h"
+#include "TacticalOpticsSettings.h"
 #include "TerrainVariationSettings.h"
 #include "TranslucencySettings.h"
 #include "VanillaPBRSettings.h"
@@ -94,6 +95,7 @@ namespace
 			std::pair{ "FrameGeneration", MakeSchemaView(frame_generation::kSchema) },
 			std::pair{ "HDRDisplay", MakeSchemaView(hdr_display::kSchema) },
 			std::pair{ "PostProcessing", MakeSchemaView(post_processing::kSchema) },
+			std::pair{ "TacticalOptics", MakeSchemaView(tactical_optics::kSchema) },
 			std::pair{ "PerformanceOverlay", MakeSchemaView(performance_overlay::kSchema) },
 			std::pair{ "RenderDoc", MakeSchemaView(renderdoc_settings::kSchema) },
 			std::pair{ "Screenshot", MakeSchemaView(screenshot_settings::kSchema) },
@@ -106,7 +108,7 @@ namespace
 				if (a_key == optOut)
 					return std::nullopt;
 			}
-			if (a_key == "TerrainBlending")
+			if (a_key == "TerrainBlending" || a_key == "TacticalOptics")
 				return false;
 			return true;
 		};
@@ -1427,6 +1429,26 @@ int main()
 		TestLightningGeometry();
 		TestWetnessEffects();
 		TestPostProcessingStylesAndMenu(directory / "PostFXMenu");
+		{
+			namespace to = cs::features::tactical_optics;
+			to::Settings s{};
+			std::string err;
+			CHECK(ParseTable(to::kSchema, toml::parse("Mode = 'NVG P45 White'\nNvgGainEV = 6.5\nThermalContrast = 1.4\n"), s, err));
+			CHECK(s.mode == static_cast<std::uint32_t>(to::OpticsMode::kNvgWhite));
+			CHECK(s.nvgGainEV == 6.5f && s.thermalContrast == 1.4f);
+			CHECK(to::ModeNeedsNvg(to::OpticsMode::kNvgGreen) && !to::ModeNeedsThermal(to::OpticsMode::kNvgGreen));
+			CHECK(to::ModeNeedsThermal(to::OpticsMode::kThermalIronbow) && !to::ModeNeedsNvg(to::OpticsMode::kThermalIronbow));
+			CHECK(to::ModeNeedsNvg(to::OpticsMode::kEnvgFusion) && to::ModeNeedsThermal(to::OpticsMode::kEnvgFusion));
+			// Vanilla night vision IMAD interception must match NV scopes/perk and strictly ignore non-NV IMADs.
+			CHECK(to::ClassifyNightVisionImad(to::kFormIdScopeNightVision, "zd_ScopeNightVision") == to::ImadMatchKind::kScopeNightVision);
+			CHECK(to::ClassifyNightVisionImad(to::kFormIdNightPersonImod, "NightPersonperkImod") == to::ImadMatchKind::kFullScreenNightVision);
+			CHECK(to::ClassifyNightVisionImad(to::kFormIdNightPersonImodOn, "NightPersonperkImodOn") == to::ImadMatchKind::kTransitionSuppressOnly);
+			CHECK(to::ClassifyNightVisionImad(0x01001234u, "WestTek_NVG_White") == to::ImadMatchKind::kFullScreenNightVision);
+			CHECK(to::ClassifyNightVisionImad(0x01001235u, "MyMod_ThermalVisor", "ThermalVisor") == to::ImadMatchKind::kFullScreenNightVision);
+			CHECK(to::ClassifyNightVisionImad(0x00012345u, "VATSImageSpaceMod") == to::ImadMatchKind::kNone);
+			CHECK(to::ClassifyNightVisionImad(0x00012346u, "GetHitRedFlashImod") == to::ImadMatchKind::kNone);
+			CHECK(to::ClassifyNightVisionImad(0x00012347u, "FadeToBlackImod") == to::ImadMatchKind::kNone);
+		}
 	} catch (const std::exception& error) {
 		std::cerr << "Unexpected exception: " << error.what() << '\n';
 		++cs::tests::failures;

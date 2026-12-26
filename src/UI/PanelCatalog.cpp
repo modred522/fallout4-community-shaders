@@ -11,6 +11,8 @@ namespace cs::ui::catalog
 		constexpr std::array kModules{
 			Module{ "PostProcessing", { "Color Grading", "后期调色" }, "",
 				{ "Color styles, adjustments and the tone curve; the last step of every frame.", "调色风格、色彩微调与色调曲线，画面的最后一道工序。" } },
+			Module{ "TacticalOptics", { "Tactical Optics", "夜视与热成像" }, "NVG / IR",
+				{ "Gen 3+ low-light night vision and LWIR thermal imaging replacing vanilla night vision.", "物理三代微光夜视与红外热成像，无缝替换原版夜视仪并支持热键切换。" } },
 			Module{ "HDRDisplay", { "HDR Output", "HDR 输出" }, "HDR10",
 				{ "Sends high brightness and wide color to an HDR display.", "向 HDR 显示器输出高亮度与广色域画面。" } },
 			Module{ "Upscaling", { "Upscaling", "超分辨率" }, "DLSS / FSR",
@@ -82,7 +84,7 @@ namespace cs::ui::catalog
 		constexpr std::array kStorm{ SectionRef{ "atmosphere-storm-dynamics", true } };
 
 		constexpr std::array kColorBlocks{ Block{ "PostProcessing" } };
-		constexpr std::array kExposureBlocks{ Block{ "PostProcessing", kExposure } };
+		constexpr std::array kExposureBlocks{ Block{ "PostProcessing", kExposure }, Block{ "TacticalOptics" } };
 		constexpr std::array kDisplayBlocks{ Block{ "HDRDisplay" }, Block{ "Upscaling" }, Block{ "FrameGeneration" } };
 		constexpr std::array kGiBlocks{ Block{ "GlobalIllumination" }, Block{ "ScreenSpaceGI" }, Block{ "Skylighting" }, Block{ "ImageBasedLighting" } };
 		constexpr std::array kShadowBlocks{ Block{ "PhysicalShadows" }, Block{ "ScreenSpaceShadows" }, Block{ "TerrainShadows" } };
