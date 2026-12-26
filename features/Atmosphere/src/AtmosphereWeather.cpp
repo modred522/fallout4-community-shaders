@@ -38,6 +38,19 @@ namespace cs::features
 
 		// The full moon's illuminance over the sun's (about 0.25 lux against 100000 at the ground).
 		constexpr float kFullMoonShare = 1.0f / 400000.0f;
+		// Playable nocturnal dynamic-range ceiling for record-calibrated full moonlight relative to TOA noon sun
+		// (1/450 = -8.81 EV; matches UE 5.6 / Frostbite night-to-day dynamic range so point lights stay legible and
+		// luminance-driven night exposure / Purkinje engage cleanly, leaving dark-night climates (~1/500) untouched
+		// while clamping vanilla Fallout4.esm's legacy 1/57 (-5.8 EV) clearNightSunlight).
+		constexpr float kMaxFullMoonShare = 1.0f / 450.0f;
+
+		[[nodiscard]] float CalibrateFullMoonTop(float a_sunTop, float a_clearNightSunlight, float a_transmittance) noexcept
+		{
+			if (!(a_clearNightSunlight > 0.0f))
+				return 0.0f;
+			const float raw = a_clearNightSunlight / (std::max)(a_transmittance, 0.05f);
+			return a_sunTop > 0.0f ? (std::min)(raw, a_sunTop * kMaxFullMoonShare) : raw;
+		}
 
 		// A phase's share of the full moon's light: Allen's lunar phase law, -2.5 log10 = 0.026 a + 4e-9 a^4 for a phase
 		// angle a in degrees, 45 a step from full (the half moon gives about a tenth, a crescent about a hundredth).
@@ -140,7 +153,7 @@ namespace cs::features
 		const float transmittance = TransmittanceLuminance(0.0f, (std::max)(reading.noonZ, 0.08f), MakeMedium(_live.Get(), 1.0f));
 		reading.top = daylight.clearDaySunlight / (std::max)(transmittance, 0.05f);
 		// The full moon at midnight stands about where the sun stands at noon: the same transmittance.
-		reading.moonTop = (std::max)(daylight.clearNightSunlight, 0.0f) / (std::max)(transmittance, 0.05f);
+		reading.moonTop = CalibrateFullMoonTop(reading.top, daylight.clearNightSunlight, transmittance);
 		reading.moonEv = reading.moonTop > 0.0f ? std::log2(reading.moonTop / (reading.top * kFullMoonShare)) : 0.0f;
 		reading.illuminance = reading.top;
 		reading.valid = std::isfinite(reading.illuminance) && reading.illuminance > 0.0f;
@@ -428,7 +441,7 @@ namespace cs::features
 		float moonTop = _fixedSun.valid ? _fixedSun.moonTop : 0.0f;
 		if (!_fixedSun.valid && bridge.daylight.clearDaySunlight > 0.0f) {
 			sunTop = bridge.daylight.clearDaySunlight / clearNoonTransLuma;
-			moonTop = (std::max)(bridge.daylight.clearNightSunlight, 0.0f) / clearNoonTransLuma;
+			moonTop = CalibrateFullMoonTop(sunTop, bridge.daylight.clearNightSunlight, clearNoonTransLuma);
 		}
 		const float moonPhase = MoonPhaseShare(cs::engine::moon::GetPhase(*sky));
 		const float moonIllum = (moonTop > 0.0f ? moonTop : sunTop * kFullMoonShare) * moonPhase * userSettings.moonBrightness;
