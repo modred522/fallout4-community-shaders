@@ -450,19 +450,20 @@ namespace FO4PBR
 
 	// Phase P3 Terrain PBR: decodes a single landscape layer (L0 vanilla BC5, L1 *_orm.dds, or L2 JSON sidecar)
 	// before weighted blending so L0 and L1/L2 layers on the same terrain quad never corrupt each other's roughness/metallic/AO.
+	// Note: FO4 vanilla landscape _s.dds stores .x = SpecularMask and .y = Gloss (see DFPrepass.hlsl auxRoughness = landMaterial.y).
 	Surface EvaluateTerrainLayer(float a_layerCode, float3 a_baseColor, float4 a_matSample)
 	{
 		[branch] if (a_layerCode >= kLaneCodeJsonBase - 0.5)
 		{
 			const bool isJsonOrm = (a_layerCode >= kLaneCodeJsonOrmBase - 0.5);
 			const uint ovSlot = isJsonOrm ? uint(round(a_layerCode - kLaneCodeJsonOrmBase)) : uint(round(a_layerCode - kLaneCodeJsonBase));
-			return ApplyPbrOverride(ovSlot, isJsonOrm, a_baseColor, a_matSample.xyz, a_matSample.x, a_matSample.y, false, 0.0);
+			return ApplyPbrOverride(ovSlot, isJsonOrm, a_baseColor, a_matSample.xyz, a_matSample.y, a_matSample.x, false, 0.0);
 		}
 		[branch] if (a_layerCode >= kLaneCodeTruePbrOrm - 0.5)
 		{
 			return DirectTruePBR(a_baseColor, a_matSample.xyz, 0.0);
 		}
-		return CanonicalizeVanilla(a_baseColor, a_matSample.x, a_matSample.y, false, 0.0, false);
+		return CanonicalizeVanilla(a_baseColor, a_matSample.y, a_matSample.x, false, 0.0, false);
 	}
 #endif
 

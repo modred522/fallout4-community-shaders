@@ -883,6 +883,7 @@ struct PS_OUTPUT
 		EMLandscapeInput landInput;
 		landInput.LandBlendWeights1 = landWeightSum > 0.0 ? input.layerWeights / landWeightSum : input.layerWeights;
 		landInput.LandBlendWeights2 = 0.0;
+		bool4 landLayerHasRealHeight = false;
 		[branch] if (SharedData::extendedMaterialSettings.EnableTerrainParallax)
 		{
 			float mipLevels[6];
@@ -895,8 +896,12 @@ struct PS_OUTPUT
 			displacementParams[4] = displacementParams[0];
 			displacementParams[5] = displacementParams[0];
 			[unroll] for (uint heightLayer = 0; heightLayer < 4; ++heightLayer)
+			{
+				const float layerHScale = HeightScaleOf(g_tLandMaterial[heightLayer], g_sLandMaterial[heightLayer]);
+				landLayerHasRealHeight[heightLayer] = layerHScale > 0.0;
 				displacementParams[heightLayer]
-					.HeightScale *= HeightScaleOf(g_tLandMaterial[heightLayer], g_sLandMaterial[heightLayer]) * FO4PBR::GetParallaxScale(TerrainPbrLayerCodes[heightLayer]);
+					.HeightScale *= layerHScale * FO4PBR::GetParallaxScale(TerrainPbrLayerCodes[heightLayer]);
+			}
 
 			float weights[6];
 			weights[0] = weights[1] = weights[2] = weights[3] = weights[4] = weights[5] = 0.0;
@@ -993,7 +998,10 @@ struct PS_OUTPUT
 #		if defined(FO4_TERRAIN_BLENDING)
 				const float layerPerceptualLuma = sqrt(max(dot(layerAlbedo, float3(0.2126, 0.7152, 0.0722)), 0.0));
 				const float layerProxyH = saturate((layerPerceptualLuma - 0.16) * 2.8 + (landNormalZ - 0.85) * 1.4);
-#			if defined(VANILLA_PBR) && !INSTANCED
+#			if defined(EMAT_LANDSCAPE)
+				const bool useRealLayerH = (TerrainPbrLayerHeight[landLayer] > 0.5) && landLayerHasRealHeight[landLayer];
+				float layerH = useRealLayerH ? layerMatSample.w : layerProxyH;
+#			elif defined(VANILLA_PBR) && !INSTANCED
 				float layerH = (TerrainPbrLayerHeight[landLayer] > 0.5) ? layerMatSample.w : layerProxyH;
 #			else
 				float layerH = layerProxyH;
@@ -1079,8 +1087,9 @@ struct PS_OUTPUT
 #			if defined(VANILLA_PBR) && !INSTANCED
 		[branch] if (landUseUnifiedPbr && input.lodBlend.z > 0.0)
 		{
+			// LandLODParamsPS.yx maps into landMaterial (.x = specMask, .y = gloss), so gloss = .x and specMask = .y.
 			const FO4PBR::Surface lodPbr = FO4PBR::CanonicalizeVanilla(
-				landLodAlbedo * landColorNoise, LandLODParamsPS.y, LandLODParamsPS.x, false, 0.0, false);
+				landLodAlbedo * landColorNoise, LandLODParamsPS.x, LandLODParamsPS.y, false, 0.0, false);
 			landPbrBaseColor = lerp(landPbrBaseColor, lodPbr.baseColor, input.lodBlend.z);
 			landPbrRoughness = lerp(landPbrRoughness, lodPbr.roughness, input.lodBlend.z);
 			landPbrMetallic = lerp(landPbrMetallic, lodPbr.metallic, input.lodBlend.z);

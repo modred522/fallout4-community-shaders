@@ -13,8 +13,8 @@
 | 层级 | 适用对象 | 是否需要 JSON | 触发条件 | 能力范围 |
 | :--- | :--- | :--- | :--- | :--- |
 | **L0 原版兼容层** | 原版与传统 SpecGloss Mod | 不需要 | 任意常规 `.bgsm` / `.bgem` | 自动将 `_d` / `_n` / BC5 `_s`（SpecMask+Gloss）与 Envmap 规范化为统一 PBR；自动识别原版绝缘体立方体贴图防误判金属；玻璃自动解耦污垢哑光粗糙度 |
-| **L1 真 PBR 直读层** | 绝大多数新做 PBR 资产 | **不需要** | `.bgsm` 的 Specular 槽（或 `.bgem` 的 EnvMask 槽）使用 3/4 通道 `*_orm.dds` 或 `*_pbr.dds` | 零 JSON 直读 `Roughness / Metallic / AO` + `A` 通道视差高度（不透明）或玻璃厚度（半透）；`.bgsm` 开 `SubsurfaceLighting` 时自动升级次表面模型 |
-| **L2 Sidecar JSON 层** | 特殊材质、非标准通道排列或精细玻璃光学 | 需要（`Data\PBRMaterials\**\*.json`） | 路径匹配 `.bgsm`/`.bgem`、材质贴图或漫反射贴图 | 启用 `ClearCoat` / `Fuzz` / `Subsurface`；直接读取 glTF/UE/ARM/MRO 通道排列；覆盖 `ior`/`dielectricF0`/乘数/逐材质 `parallaxScale`；定义 `thin`/`solid`/`fabric`/`none` 玻璃光学与双 Pass |
+| **L1 真 PBR 直读层** | 绝大多数新做 PBR 资产（物体 / 地形 / 半透） | **不需要** | `.bgsm` Specular 槽、地形 `TXST` Specular 槽或 `.bgem` EnvMask 槽使用 3/4 通道 `*_orm.dds` 或 `*_pbr.dds` | 零 JSON 直读 `Roughness / Metallic / AO` + `A` 通道视差高度（不透明物体与地形 4 层）或玻璃厚度（半透）；`.bgsm` 开 `SubsurfaceLighting` 时自动升级次表面模型 |
+| **L2 Sidecar JSON 层** | 特殊材质、纯贴图替换地形、非标准通道排列或精细玻璃光学 | 需要（`Data\PBRMaterials\**\*.json`） | 路径匹配 `.bgsm`/`.bgem`、材质贴图（`_orm`/`_s`）或漫反射贴图（`_d`） | 启用 `ClearCoat` / `Fuzz` / `Subsurface`；直接读取 glTF/UE/ARM/MRO 通道排列；覆盖 `ior`/`dielectricF0`/乘数/逐材质与逐地形层 `parallaxScale`；定义 `thin`/`solid`/`fabric`/`none` 玻璃光学与双 Pass |
 
 > [!TIP]
 > **L1 + L2 自动组合规则**：当材质已经绑定合法的 3/4 通道 `*_orm.dds` / `*_pbr.dds` 时，如果只想额外加清漆、绒毛、视差倍率或玻璃参数，**JSON 中无需重复填写 `"packing": "orm"`**——系统会自动继承 L1 ORM 解包，除非 JSON 显式写 `"packing": "vanilla"` 强制回退。
@@ -73,9 +73,9 @@
 
 ### 3.2 地形视差（Terrain Parallax & Height Blending）
 
-- 地形最多 4 层地表混合，每层读取对应地形 `_s.dds` 的 **Alpha (`A`) 通道** 作为高度图（同样须支持 Alpha 的格式 + 完整 Mipmap 链 + 均值 `< 254.5 / 255`）。
-- 只要某层带有有效高度图，即可自动参与地形 3D 视差（`EnableTerrain`）、基于高度图的自然层间混合（`EnableHeightBlending`）与视差软阴影（`EnableShadows`）。
-- *当前限制*：地形着色器（`LANDSCAPE`）走 L0 规范化 + `_s.A` 视差，暂不读取 L1 `*_orm.dds` 与 L2 JSON。
+- 地形最多 4 层地表混合，每层读取对应地形 `TXST` Specular 槽贴图（`*_orm.dds`、`*_pbr.dds` 或带 Alpha 的 `*_s.dds`）的 **Alpha (`A`) 通道** 作为高度图（同样须满足带 Alpha 格式 + 完整 Mipmap 链至 `<= 4×4` + 最粗 Mip 均值 `< 254.5 / 255`）。
+- 同一张高度图会同时驱动 **地形 3D 视差（`EnableTerrain`）**、**4 层基于高度的自然层间混合（`EnableHeightBlending`）**、**视差软阴影（`EnableShadows`）** 以及 **次世代岩石/石墙地形接触融合（`TerrainBlending` 的 UE5 `MF_HeightLerp`）**。
+- 地形已全面支持**逐层独立 L0 / L1 / L2 统一 PBR 与逐层 `parallaxScale`**，完整制作规范见 **第 6 节（地形材质 `LANDSCAPE` 专项规范）**。
 
 ### 3.3 自动排除范围
 
@@ -128,7 +128,7 @@ JSON 根节点必须是一个合法的 JSON 对象（`{ ... }`）；不写某个
 | `subsurfaceWrap` | `number` | `0.05 ～ 1.0` | `0.5` | 次表面光照包绕度（控制漫反射向背光面渗透的柔和程度） |
 | `subsurfaceColor` | `[r, g, b]` | 每通道 `0.0 ～ 1.0` | `[1, 1, 1]` | 次表面透射线性 RGB 颜色（如暖白蜡 `[1.0, 0.78, 0.52]`、翡翠 `[0.25, 0.85, 0.45]`） |
 | `aoStrength` | `number` | `0.0 ～ 2.0` | `1.0` | Material AO 影响强度（`0.0` 忽略贴图 B 通道 AO，`1.0` 标准应用） |
-| `parallaxScale` | `number` | `0.0 ～ 4.0` | `1.0` | 物体 3D 视差深度倍率（`0.0` 单独禁用该材质视差） |
+| `parallaxScale` | `number` | `0.0 ～ 4.0` | `1.0` | 物体与地形（逐层）3D 视差深度倍率（`0.0` 单独禁用该材质/地形层的视差） |
 
 ---
 
@@ -174,7 +174,74 @@ Fallout 4 引擎中，`.bgsm`（Lighting Shader）除贴花外均走延迟 G-Buf
 
 ---
 
-## 6. 专用管线排除范围（请勿对以下材质配置 PBR JSON）
+## 6. 地形材质（`LANDSCAPE`）逐层 PBR、视差与边缘融合规范
+
+Fallout 4 的地表地形与普通静态模型不同——**地形不使用 `.bgsm` 文件**，每个地表图层由 ESP 中的 **`LTEX` → `TXST`** 记录定义（绑定 `Diffuse` / `Normal` / `Specular` 三张贴图），每个地形块（Quad）运行时最多混合 4 个图层。
+
+CS 的地形管线（Phase P3 + Phase TB1）采用**逐层先解码再物理混合**架构：C++ 在 `ObserveShaderGeometry(kDeferredPrepass)` 阶段读取 `BSLightingShaderMaterialLandscape` 全部 4 层贴图并独立判定 L0 / L1 / L2，着色器逐层调用 `FO4PBR::EvaluateTerrainLayer` 转为统一 Metallic-Roughness 表面后再按层权重混合，并无缝衔接 `LAND_LOD_BLEND` 远近过渡。**同一块地形上可任意混用原版 L0 图层与新做 L1/L2 PBR 图层，零互相污染。**
+
+### 6.1 两种接入方式（按是否制作 ESP 自由选择）
+
+| 接入方式 | 适用场景 | Specular 贴图命名与格式 | 是否需要 JSON | 触发机制 |
+| :--- | :--- | :--- | :--- | :--- |
+| **方式 A：L1 零 JSON 直读** | 带 ESP 修改 `TXST` 记录的新地形 / 完整地表重制 Mod | `TXST` Specular 槽指向 **`*_orm.dds`** 或 **`*_pbr.dds`**，**线性 `BC7_UNORM`**（3/4 通道） | **不需要** | 自动识别后缀与通道数，直读 `R=Roughness, G=Metallic, B=AO, A=Height` |
+| **方式 B：纯贴图替换 + L2 JSON（零 ESP 冲突）** | 直接替换原版 `*_s.dds` 不想做 ESP，或直接复用 UE / Fab Quixel / glTF 的 **ARM** 通道排列 | 保留原版路径与 `*_s.dds` 文件名（例如 `Textures\Landscape\Ground\SanctuaryDirt01_s.dds`），重压为**线性 `BC7_UNORM`** | **需要 1 份极简 JSON**（置于 `Data\PBRMaterials\`） | 匹配优先级：**1. Specular 贴图路径（`*_s` / `*_orm`）→ 2. Diffuse 贴图路径（`*_d`）**（因地形无 `.bgsm`） |
+
+> [!TIP]
+> **纯贴图替换零 ESP 范例（直接对接 UE / Fab Quixel `ARM` 导出的地形资产）**：
+> 替换原版 `Data\Textures\Landscape\Ground\SanctuaryDirt01_d.dds` / `_n.dds` / `_s.dds`（其中 `_s.dds` 存为线性 `BC7_UNORM`：`R=AO, G=Roughness, B=Metallic, A=Height`），仅需新增 1 份 `Data\PBRMaterials\Landscape\Ground\SanctuaryDirt01_s.json`：
+> ```json
+> {
+>   "packing": "gltf",
+>   "parallaxScale": 1.0
+> }
+> ```
+> （`"ue"` / `"arm"` / `"aorm"` 与 `"gltf"` 完全等效；若贴图按 `R=Roughness, G=Metallic, B=AO` 打包则写 `"packing": "orm"`；**完全无需修改任何 ESP！**）
+
+### 6.2 地形贴图三件套与 DXGI / 通道硬契约
+
+| `TXST` 槽位 | 命名 | 推荐 DXGI 格式 | 色彩空间 | 通道语义与物理标定要求 |
+| :--- | :--- | :--- | :--- | :--- |
+| `Diffuse` | `*_d.dds` | **`BC7_UNORM_SRGB`**（或 `BC1_UNORM_SRGB`） | **sRGB** | **物理 BaseColor**：自然干燥地表（泥土/砂砾/草皮/岩石）建议落在 **sRGB `55 ～ 170`（线性 `0.04 ～ 0.40`）**；切勿直接导入未降曝光的高亮扫描图（晴天过曝发白）或死黑贴图 |
+| `Normal` | `*_n.dds` | **`BC5_UNORM`** | 线性 | 切线空间法线，**DirectX Y-（绿通道朝下）**；从 Blender / OpenGL 导出务必翻转 G 通道 |
+| `Specular` | L1：`*_orm.dds` / `*_pbr.dds`<br>L2 替换：`*_s.dds` | **`BC7_UNORM`**（强制 4 通道线性，**严禁 `BC5_UNORM`、`BC1_UNORM` 或 `_SRGB`**） | **线性** | • **L1 / `"packing": "orm"`**：`R=Roughness`, `G=Metallic`, `B=MaterialAO`, `A=Height`<br>• **L2 `"packing": "gltf"` / `"ue"` / `"arm"`**：`R=MaterialAO`, `G=Roughness`, `B=Metallic`, `A=Height`<br>• **无烘焙 AO 时务必将 AO 通道填白 `255`**；天然土/石/草/砂/沥青的 **`Metallic` 必须严格为 `0`** |
+
+### 6.3 地形 `A` 通道高度图「一图三用」契约（POM + 层间高度混合 + TB1 岩石接触融合）
+
+同一张地形 `BC7_UNORM` 材质贴图的 **Alpha (`A`) 通道**同时驱动三套次世代系统：
+1. **地形 3D 视差（`EnableTerrain`）与视差软阴影（`EnableShadows`）**；
+2. **4 层地表高度混合（`EnableHeightBlending`）**：鹅卵石、石块、砖块凸起先露出，泥土、细沙、落叶优先填满低洼缝隙；
+3. **次世代地形边缘融合（`TerrainBlending` Phase TB1，UE5 `MF_HeightLerp`）**：当大岩石、石墙、地基、碎裂路板插入地表时，自动读取该层真实 `A` 通道高度驱动颗粒级咬合（无真高度图的层自动回退感知亮度 + 法线代理高度）。
+
+**导出自动化校验 4 条铁律（缺一不可）：**
+
+1. **格式带 Alpha**：`BC7_UNORM`（推荐）、`BC3_UNORM`、`BC2_UNORM` 或 `R8G8B8A8_UNORM`；
+2. **完整 Mipmap 链**：必须完整生成至最粗 Mip 边长 **`<= 4` 像素**（如 2048 贴图须含 12 级 Mip 至 `1×1`；未生成完整 Mip 会触发 `HeightScaleOf` 安全门禁直接归零）；
+3. **高度值语义与动态范围**：`0`（黑）= 最深凹陷/缝隙，`255`（白）= 最高凸起/石顶；**建议将有效高度拉伸至 `[15 .. 240]`、全图均值落在 `110 ～ 150`（`0.43 ～ 0.59`）**，既严格满足最粗 Mip Alpha 均值 `< 254.5 / 255.0` 的激活门禁，又为层间混合与 TB1 `HeightLerp` 提供饱满的颗粒层次；
+4. **不需要 POM 的平坦地表（如光滑柏油路 / 室内平整水泥）**：
+   - **最佳做法**：仍在 `A` 通道保留微颗粒高度图，同时在 L2 JSON 中写 `"parallaxScale": 0.0`（单独关闭该层 POM，同时保留 TB1 接缝的真实颗粒咬合）；
+   - 若确实没有高度图，将 `A` 通道统一填纯白 `255`（`1.0`）——系统会自动 0 开销跳过该层 POM，且 TB1 会自动检测并优雅回退到代理高度，绝不会出现硬边或断层。
+
+### 6.4 地形制作物理标定与防踩坑清单
+
+- **干燥粗糙度严禁偏低（避免与雨湿系统冲突）**：
+  - 干土 / 泥路 / 草地 / 落叶：`Roughness = 0.80 ～ 0.96`
+  - 干岩石 / 砾石 / 粗糙混凝土：`Roughness = 0.65 ～ 0.85`
+  - 潮湿反光与水洼由 `WetnessEffects` 在雨天实时物理覆盖，**切勿把湿滑反光烤死在干态地形粗糙度里**。
+- **地形高级模型（L2 JSON 可选）**：
+  - 全部第 4.2 节表层字段均支持逐地形层生效（如苔藓地表可配 `"model": "fuzz"`、薄冰/淤泥表面可配 `"model": "clearcoat"`，逐层 `"parallaxScale"` 控制 `0.0 ～ 4.0` 视差深度）；
+  - 同一地形块若存在高级模型层，当该层权重 `>= 0.45` 时由最大权重高级层主导该像素的 `materialClass`。
+- **无缝平铺与低频去重**：FO4 地形默认约每瓦 `3.5 ～ 4 m` 平铺一次，制作时务必去除明显大块亮暗斑点或单向斜纹，以便与 CS 内置 `TerrainVariation` 协同消除重复感。
+- **远景 LOD 对齐（`LAND_LOD_BLEND` & `LOD_LANDSCAPE`）**：
+  - 近景到远景的混合带（`LAND_LOD_BLEND`）会自动平滑插值 4 层 PBR 与远景 LOD PBR；
+  - 远景地形网格（`LOD_LANDSCAPE`）仍读取游戏烘焙的远景地形图集（`Textures\Terrain\<Worldspace>\...`），若新地形包大幅改变了整体色调（例如荒漠改绿地），请同步用 **xLODGen / FO4LODGen** 重烘对应 Worldspace 的地形漫反射 LOD 图集以消除远近色差。
+- **地形遥测与调试核验**：
+  - `VanillaPBR` 遥测提供 `pbr_l1_landscape_layers` 与 `pbr_l2_landscape_layers` 计数器；
+  - 实机按 `Shift+F2` 开启 `pbr-roughness` / `pbr-ao` / `pbr-model` / `pbr-f0` 调试视图即可逐层核验 4 层地表是否正确解码，无 `BC5` 误压、通道颠倒或 AO 漏白。
+
+---
+
+## 7. 专用管线排除范围（请勿对以下材质配置 PBR JSON）
 
 以下材质类型由专门的次世代子系统独立渲染，PBR 注册表会严格跳过，避免互相覆盖：
 
@@ -188,9 +255,9 @@ Fallout 4 引擎中，`.bgsm`（Lighting Shader）除贴花外均走延迟 G-Buf
 
 ---
 
-## 7. 常用场景 JSON 模板（即拷即用）
+## 8. 常用场景 JSON 模板（即拷即用）
 
-### 7.1 汽车烤漆 / 涂装动力甲（ClearCoat 双层清漆）
+### 8.1 汽车烤漆 / 涂装动力甲（ClearCoat 双层清漆）
 
 路径示例：`Data\PBRMaterials\Armor\PowerArmor\T60_HotRod.json`（搭配 `*_orm.dds` 自动继承 L1 ORM）
 
@@ -202,7 +269,7 @@ Fallout 4 引擎中，`.bgsm`（Lighting Shader）除贴花外均走延迟 G-Buf
 }
 ```
 
-### 7.2 丝绒 / 毛呢 / 苔藓布料（Fuzz 绒面边缘光）
+### 8.2 丝绒 / 毛呢 / 苔藓布料（Fuzz 绒面边缘光）
 
 路径示例：`Data\PBRMaterials\Clothes\VelvetDress.json`
 
@@ -215,7 +282,7 @@ Fallout 4 引擎中，`.bgsm`（Lighting Shader）除贴花外均走延迟 G-Buf
 }
 ```
 
-### 7.3 玉石 / 蜡烛 / 牛奶塑料（非皮肤 Subsurface）
+### 8.3 玉石 / 蜡烛 / 牛奶塑料（非皮肤 Subsurface）
 
 路径示例：`Data\PBRMaterials\Props\CandleWax.json`
 
@@ -229,7 +296,7 @@ Fallout 4 引擎中，`.bgsm`（Lighting Shader）除贴花外均走延迟 G-Buf
 }
 ```
 
-### 7.4 直接复用 UE / glTF / Blender 导出的 `ARM` 贴图（零重打包）
+### 8.4 直接复用 UE / glTF / Blender 导出的 `ARM` 贴图（零重打包）
 
 路径示例：`Data\PBRMaterials\MyMod\SciFiCrate.json`（贴图通道为 `R=AO, G=Roughness, B=Metallic, A=Height`）
 
@@ -241,7 +308,7 @@ Fallout 4 引擎中，`.bgsm`（Lighting Shader）除贴花外均走延迟 G-Buf
 }
 ```
 
-### 7.5 单独关闭某个带 Alpha 贴图的视差，或微调深度
+### 8.5 单独关闭某个带 Alpha 贴图的视差，或微调深度
 
 路径示例：`Data\PBRMaterials\Architecture\PaintedWood.json`
 
@@ -251,7 +318,7 @@ Fallout 4 引擎中，`.bgsm`（Lighting Shader）除贴花外均走延迟 G-Buf
 }
 ```
 
-### 7.6 单壳空心绿色啤酒瓶（Thin 双壁透明 + 哑光纸标签）
+### 8.6 单壳空心绿色啤酒瓶（Thin 双壁透明 + 哑光纸标签）
 
 路径示例：`Data\PBRMaterials\Props\BeerBottleGreen.json`（材质为 `.bgem`）
 
@@ -267,7 +334,7 @@ Fallout 4 引擎中，`.bgsm`（Lighting Shader）除贴花外均走延迟 G-Buf
 }
 ```
 
-### 7.7 实心色散水晶球 / 厚玻璃透镜（Solid 折射 + TIR 内反射）
+### 8.7 实心色散水晶球 / 厚玻璃透镜（Solid 折射 + TIR 内反射）
 
 路径示例：`Data\PBRMaterials\Props\CrystalLens.json`（材质为 `.bgem`）
 
@@ -284,7 +351,7 @@ Fallout 4 引擎中，`.bgsm`（Lighting Shader）除贴花外均走延迟 G-Buf
 }
 ```
 
-### 7.8 透光薄纱窗帘（Fabric 织物透射）
+### 8.8 透光薄纱窗帘（Fabric 织物透射）
 
 路径示例：`Data\PBRMaterials\SetDressing\SheerCurtain.json`（材质为 `.bgem`）
 
@@ -297,7 +364,7 @@ Fallout 4 引擎中，`.bgsm`（Lighting Shader）除贴花外均走延迟 G-Buf
 }
 ```
 
-### 7.9 强制某特效 `.bgem` 退出玻璃渲染（保持原版特效）
+### 8.9 强制某特效 `.bgem` 退出玻璃渲染（保持原版特效）
 
 路径示例：`Data\PBRMaterials\Effects\HologramBeam.json`
 
@@ -307,9 +374,32 @@ Fallout 4 引擎中，`.bgsm`（Lighting Shader）除贴花外均走延迟 G-Buf
 }
 ```
 
+### 8.10 地形纯贴图替换（直接复用 UE / Fab Quixel `ARM` + 视差高度图，零 ESP）
+
+路径示例：`Data\PBRMaterials\Landscape\Ground\SanctuaryDirt01_s.json`（对应 `Textures\Landscape\Ground\SanctuaryDirt01_s.dds` 为线性 `BC7_UNORM`：`R=AO, G=Roughness, B=Metallic, A=Height`）
+
+```json
+{
+  "packing": "gltf",
+  "aoStrength": 1.0,
+  "parallaxScale": 1.2
+}
+```
+
+### 8.11 地形光滑柏油路（关闭 POM，保留真实高度图驱动 TB1 路缘咬合）
+
+路径示例：`Data\PBRMaterials\Landscape\Ground\Asphalt01_s.json`
+
+```json
+{
+  "packing": "orm",
+  "parallaxScale": 0.0
+}
+```
+
 ---
 
-## 8. 游戏内验收与排错清单
+## 9. 游戏内验收与排错清单
 
 1. **检查 JSON 加载日志**：启动游戏后查看 `Documents\My Games\Fallout4\F4SE\FO4CommunityShaders.log`：
    - 正常：`Unified PBR: loaded N sidecar JSON material overrides from Data\PBRMaterials`
