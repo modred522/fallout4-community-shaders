@@ -58,7 +58,7 @@ namespace cs::ui::catalog
 			Module{ "TerrainVariation", { "Terrain Variation", "地表防重复" }, "",
 				{ "Hides the repeating pattern of ground and rock textures.", "消除地面与岩石贴图的重复平铺感。" } },
 			Module{ "TerrainBlending", { "Terrain Blending", "地形过渡" }, "",
-				{ "Softens the line where objects meet the ground.", "柔化物体与地面相接的边线。" } },
+				{ "Height-modulated PBR terrain-to-object blending with crevice contact shadows and smooth distance fade.", "按高度图将地表与岩石、墙基自然过渡，带接缝接触暗化与远距平滑淡出。" } },
 			Module{ "LODBlending", { "LOD Matching", "远景匹配" }, "",
 				{ "Matches the brightness of far terrain and objects to the near ones.", "让远景地形与物体的亮度和近处衔接。" } },
 			Module{ "Skin", { "Skin", "皮肤" }, "SSS",
@@ -84,7 +84,8 @@ namespace cs::ui::catalog
 		constexpr std::array kStorm{ SectionRef{ "atmosphere-storm-dynamics", true } };
 
 		constexpr std::array kColorBlocks{ Block{ "PostProcessing" } };
-		constexpr std::array kExposureBlocks{ Block{ "PostProcessing", kExposure }, Block{ "TacticalOptics" } };
+		constexpr std::array kExposureBlocks{ Block{ "PostProcessing", kExposure } };
+		constexpr std::array kOpticsBlocks{ Block{ "TacticalOptics" } };
 		constexpr std::array kDisplayBlocks{ Block{ "HDRDisplay" }, Block{ "Upscaling" }, Block{ "FrameGeneration" } };
 		constexpr std::array kGiBlocks{ Block{ "GlobalIllumination" }, Block{ "ScreenSpaceGI" }, Block{ "Skylighting" }, Block{ "ImageBasedLighting" } };
 		constexpr std::array kShadowBlocks{ Block{ "PhysicalShadows" }, Block{ "ScreenSpaceShadows" }, Block{ "TerrainShadows" } };
@@ -112,6 +113,8 @@ namespace cs::ui::catalog
 				{ "Pick a style, then fine-tune color and contrast.", "先选风格，再微调色彩与反差。" }, kColorBlocks },
 			Page{ "exposure", PageKind::kModules, Group::kPicture, { "Exposure & Lens", "曝光与镜头" },
 				{ "Brightness, metering, bloom and lens effects.", "画面亮度、测光、泛光与镜头效果。" }, kExposureBlocks },
+			Page{ "optics", PageKind::kModules, Group::kPicture, { "Tactical Optics", "夜视与热成像" },
+				{ "Gen 3+ low-light night vision, LWIR thermal imaging and vanilla night vision replacement.", "物理三代微光夜视、红外热成像与原版夜视仪自动替换。" }, kOpticsBlocks, "夜视 微光 热成像 红外 瞄准镜 战术光学 nvg ir thermal flir envg scope" },
 			Page{ "display", PageKind::kModules, Group::kPicture, { "Display", "显示与超分" },
 				{ "HDR output, upscaling and frame generation.", "HDR 输出、超分辨率与帧生成。" }, kDisplayBlocks },
 
@@ -167,6 +170,8 @@ namespace cs::ui::catalog
 			Alias{ "advanced", "settings" },
 			Alias{ "developer", "dev" },
 			Alias{ "profiling", "dev" },
+			Alias{ "nvg", "optics" },
+			Alias{ "thermal", "optics" },
 			Alias{ "SubsurfaceScattering", "characters" },
 		};
 	}

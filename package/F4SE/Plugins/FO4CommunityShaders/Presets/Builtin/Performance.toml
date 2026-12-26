@@ -92,3 +92,13 @@ TrunkBendStrength = 1.0
 BranchSwayStrength = 1.0
 LeafFlutterStrength = 1.0
 GrassWindStrength = 1.0
+
+[features.VanillaPBR]
+EnableParallax = true
+EnableTerrain = true
+EnableHeightBlending = true
+EnableShadows = false
+EnableParallaxWarpingFix = true
+
+[features.TerrainBlending]
+enabled = false

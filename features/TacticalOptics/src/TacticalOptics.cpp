@@ -968,6 +968,7 @@ namespace cs::features
 			if (_live.Draft().replaceVanillaNightVision) {
 				field.Choice(&Settings::vanillaNightVisionMode);
 				field.Choice(&Settings::scopeNightVisionMode);
+				field(&Settings::customImadTokens);
 			}
 			field(&Settings::toggleHotkey);
 			field(&Settings::cycleModeHotkey);

@@ -109,8 +109,6 @@ namespace
 				if (a_key == optOut)
 					return std::nullopt;
 			}
-			if (a_key == "TerrainBlending" || a_key == "TacticalOptics")
-				return false;
 			return true;
 		};
 		const cs::weather::Block iblWeather{ "ibl", image_based_lighting::kWeatherSchema, image_based_lighting::kWeatherVariables };

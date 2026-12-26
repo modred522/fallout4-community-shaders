@@ -1013,8 +1013,8 @@ namespace cs::ui::native_i18n
 				"为角色眼球保留专门的角膜物理高光反射曲线，保持眼神光自然通透。",
 				"Applies dedicated cornea shading (F0 = 0.027, roughness = 0.10) for character eyes." },
 			FieldEntry{ "EnableShadingModels", "进阶着色模型", "Advanced shading models",
-				"启用清漆双层反射（ClearCoat 241）、绒面微纤维（Fuzz 242）与非皮肤次表面透光（Subsurface 243）物理模型（Phase P2 预览）。",
-				"Enables ClearCoat (241), Fuzz/Cloth (242), and non-skin Subsurface (243) PBR shading models (Phase P2 preview)." },
+				"启用清漆双层反射（车漆/漆面）、绒面微纤维（布料/苔藓）与非皮肤次表面透光（玉石/蜡质）等进阶物理材质模型。",
+				"Enables ClearCoat (car paint/lacquer), Fuzz/Cloth (velvet/moss), and non-skin Subsurface (jade/wax) PBR shading models." },
 			FieldEntry{ "EnableParallax", "物体视差", "Object parallax",
 				"为 _s 或 *_orm.dds Alpha 通道带高度图的建筑、树干与 PBR 物体启用 3D 立体视差深度。",
 				"Enables 3D parallax occlusion mapping on meshes whose _s / *_orm texture carries a height map in alpha." },
@@ -1323,6 +1323,9 @@ namespace cs::ui::native_i18n
 			FieldEntry{ "frame_generation_interpolate_ui", "界面一起插帧", "Include the interface",
 				"随场景移动的界面更流畅，固定的 HUD 可能出现轻微拖影。",
 				"Interface parts that move with the scene stay smooth; the fixed HUD may smear slightly." },
+			FieldEntry{ "detailed_diagnostics", "详细阶段诊断日志", "Detailed phase diagnostics",
+				"在内存中保留有限长度的帧生成阶段追踪，用于排查失败日志。",
+				"Keeps a bounded in-memory phase trace for diagnosing frame-generation failures." },
 
 			// ===== Screenshot =====
 			FieldEntry{ "CaptureWithoutInterface", "不含游戏界面", "Leave out the interface",
@@ -1521,6 +1524,7 @@ namespace cs::ui::native_i18n
 			PairEntry{ "vanilla-pbr-unified", "统一 PBR（金属度-粗糙度）", "Unified PBR (Metallic-Roughness)" },
 			PairEntry{ "vanilla-pbr-parallax", "视差与高度贴图", "Parallax & height mapping" },
 			PairEntry{ "vanilla-pbr-comparison", "分屏对比", "Split compare" },
+			PairEntry{ "translucency-glass", "玻璃与折射", "Glass & refraction" },
 			PairEntry{ "skin-shading", "皮肤着色", "Skin shading" },
 			PairEntry{ "skin-shading-advanced", "高光与微孔细节", "Highlights & pores" },
 			PairEntry{ "skin-transmission", "薄处透光细节", "Thin skin details" },
