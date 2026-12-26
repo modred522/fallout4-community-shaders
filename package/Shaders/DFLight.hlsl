@@ -5465,14 +5465,14 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 			{
 				const bool skipVoxelShadow =
 #		ifdef LIGHT_LIMIT_FIX
-					((LightLimitFixLight.lightFlags & (FO4LightLimitFix::kLightFlagFakeFill | LightLimitFix::LightFlags::ShadowCaster)) != 0u);
+					((LightLimitFixLight.lightFlags & (FO4LightLimitFix::kLightFlagFakeFill | FO4LightLimitFix::kLightFlagNoVoxelShadow | LightLimitFix::LightFlags::ShadowCaster)) != 0u);
 #		else
 				false;
 #		endif
 				if (!skipVoxelShadow) {
 					attenuation *= FO4VoxelLocalShadow::Evaluate(
 						FO4VoxelLocalShadow::ViewToAbsWorld(posView),
-						FO4VoxelLocalShadow::ViewNormalToWorld(normalView),
+						FO4VoxelLocalShadow::ReconstructPSGeoNormalWS(posView, normalView),
 						FO4VoxelLocalShadow::ViewToAbsWorld(LightVector.xyz));
 				}
 			}
@@ -6748,14 +6748,14 @@ static const float FO4_SPECULAR_SCALE = 3.1415927;
 			{
 				const bool skipVoxelShadow =
 #		ifdef LIGHT_LIMIT_FIX
-					((LightLimitFixLight.lightFlags & (FO4LightLimitFix::kLightFlagFakeFill | LightLimitFix::LightFlags::ShadowCaster)) != 0u);
+					((LightLimitFixLight.lightFlags & (FO4LightLimitFix::kLightFlagFakeFill | FO4LightLimitFix::kLightFlagNoVoxelShadow | LightLimitFix::LightFlags::ShadowCaster)) != 0u);
 #		else
 				false;
 #		endif
 				if (!skipVoxelShadow) {
 					attenuation *= FO4VoxelLocalShadow::Evaluate(
 						FO4VoxelLocalShadow::ViewToAbsWorld(posView),
-						FO4VoxelLocalShadow::ViewNormalToWorld(normalView),
+						FO4VoxelLocalShadow::ReconstructPSGeoNormalWS(posView, normalView),
 						FO4VoxelLocalShadow::ViewToAbsWorld(LightVector.xyz));
 				}
 			}

@@ -301,7 +301,8 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 		[branch] if (giVoxelLocalShadowActive)
 		{
 			pixelPosWS = FO4VoxelLocalShadow::ViewToAbsWorld(positionView);
-			pixelNormalWS = FO4VoxelLocalShadow::ViewNormalToWorld(normalView);
+			pixelNormalWS = FO4VoxelLocalShadow::ReconstructTiledGeoNormalWS(
+				MainDepth, pixel, depth, positionView, normalView, ClipToView, TiledParams[3].xy);
 		}
 #	endif
 
@@ -592,7 +593,7 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 				const float contribLuma = dot(diffuse + specular, float3(0.2126, 0.7152, 0.0722)) * attenuation;
 				const bool skipVoxelShadow =
 #		ifdef LIGHT_LIMIT_FIX
-					((lightData.lightFlags & (FO4LightLimitFix::kLightFlagFakeFill | LightLimitFix::LightFlags::ShadowCaster)) != 0u) ||
+					((lightData.lightFlags & (FO4LightLimitFix::kLightFlagFakeFill | FO4LightLimitFix::kLightFlagNoVoxelShadow | LightLimitFix::LightFlags::ShadowCaster)) != 0u) ||
 #		endif
 					(contribLuma <= 1e-4);
 				if (!skipVoxelShadow) {

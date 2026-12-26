@@ -6,6 +6,7 @@
 #include "Deferred/DeferredLights.h"
 #include "LocalShadow/LocalShadows.h"
 #include "RE/B/BSDFTiledLighting.h"
+#include "RE/P/PlayerCharacter.h"
 #include "Sidecar/InverseSquareMath.h"
 #include "Sidecar/LightSidecar.h"
 
@@ -98,6 +99,19 @@ namespace cs::features
 		{
 			return (a_data.lightFlags & static_cast<std::uint32_t>(LightFlags::kInverseSquare)) != 0;
 		}
+		bool IsPlayerBodyLight(const RE::BSLight* a_light, const RE::NiLight* a_source) noexcept
+		{
+			const auto* player = RE::PlayerCharacter::GetSingleton();
+			if (!player)
+				return false;
+			if (a_light && (a_light == player->pipboyLight.get() ||
+							   a_light == player->firstPersonLight.get() ||
+							   a_light == player->thirdPersonLight.get()))
+				return true;
+			if (a_source && a_source == player->niPipboyLight.get())
+				return true;
+			return false;
+		}
 		LightData Snapshot(RE::BSLight* a_light, bool a_renderFade)
 		{
 			if (!a_light || !Enabled())
@@ -105,11 +119,19 @@ namespace cs::features
 			auto* light = a_light->GetSourceLight();
 			if (!light)
 				return {};
+			const bool noVoxelShadow = IsPlayerBodyLight(a_light, light);
 			std::scoped_lock lock(g_state.mutex);
 			const auto* data = g_state.sidecar.Refresh(*light, a_light->IsShadowLight());
-			if (!data)
-				return {};
+			if (!data) {
+				if (!noVoxelShadow)
+					return {};
+				LightData result{};
+				result.lightFlags = static_cast<std::uint32_t>(LightFlags::kFO4NoVoxelShadow);
+				return result;
+			}
 			auto result = data->shaderData;
+			if (noVoxelShadow)
+				result.lightFlags |= static_cast<std::uint32_t>(LightFlags::kFO4NoVoxelShadow);
 			if (a_renderFade)
 				result.fade *= a_light->currentFade;
 			return result;

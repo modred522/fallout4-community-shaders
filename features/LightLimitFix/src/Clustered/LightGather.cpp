@@ -13,6 +13,7 @@ namespace cs::features::light_limit_fix
 		constexpr auto kInitialised = static_cast<std::uint32_t>(LightFlags::kInitialised);
 		constexpr auto kShadowCaster = static_cast<std::uint32_t>(LightFlags::kShadowCaster);
 		constexpr auto kNoWater = static_cast<std::uint32_t>(LightFlags::kNoWater);
+		constexpr auto kFO4NoVoxelShadow = static_cast<std::uint32_t>(LightFlags::kFO4NoVoxelShadow);
 	}
 
 	LightGather::LightGather()
@@ -40,9 +41,11 @@ namespace cs::features::light_limit_fix
 				return;
 
 			LightData light = a_snapshot(a_light, true);
+			const auto extraFlags = light.lightFlags & kFO4NoVoxelShadow;
 			if ((light.lightFlags & kInitialised) == 0) {
 				light = NativeLightData(*niLight, niLight->GetRadius());
 				light.fade *= a_light->currentFade;
+				light.lightFlags |= extraFlags;
 			}
 			const auto& position = niLight->world.translate;
 			light.positionWS.data = { position.x - a_posAdjust.x, position.y - a_posAdjust.y, position.z - a_posAdjust.z };
@@ -117,8 +120,11 @@ namespace cs::features::light_limit_fix
 				return;
 
 			LightData light = a_snapshot(a_light, false);
-			if ((light.lightFlags & kInitialised) == 0)
+			const auto extraFlags = light.lightFlags & kFO4NoVoxelShadow;
+			if ((light.lightFlags & kInitialised) == 0) {
 				light = NativeLightData(*niLight, niLight->GetRadius());
+				light.lightFlags |= extraFlags;
+			}
 
 			const auto& position = niLight->world.translate;
 			const float rx = position.x - a_posAdjust.x;

@@ -32,6 +32,100 @@ namespace FO4VoxelLocalShadow
 		return normalize(mul((float3x3)FrameBuffer::CameraViewInverse, a_normalView));
 	}
 
+	float3 ReconstructTiledPosView(uint2 a_pixel, float a_depth, float4x4 a_clipToView, float2 a_invDims)
+	{
+		const float linDepth = a_depth * 1.01 - 0.01;
+		float2 uv = (float2)a_pixel * a_invDims;
+		uv.y = 1.0 - uv.y;
+		const float4 projected = float4(uv * 2.0 - 1.0, linDepth, 1.0);
+		float4 posH;
+		posH.x = dot(a_clipToView[0], projected);
+		posH.y = dot(a_clipToView[1], projected);
+		posH.z = dot(a_clipToView[2], projected);
+		posH.w = dot(a_clipToView[3], projected);
+		return posH.xyz / posH.w;
+	}
+
+	// Reconstructs smooth geometric face normal from 4-neighbor depth taps using minimum-depth-jump
+	// one-sided differences. Eliminates bumpy normal-map wobble in ray startWS (which otherwise carves
+	// jagged self-shadow cracks on rock/brick walls) while never straddling foreground silhouettes.
+	float3 ReconstructTiledGeoNormalWS(
+		Texture2D<float4> a_depthTex,
+		uint2 a_pixel,
+		float a_centerDepth,
+		float3 a_posView,
+		float3 a_shadingNormalView,
+		float4x4 a_clipToView,
+		float2 a_invDims)
+	{
+		uint texW, texH;
+		a_depthTex.GetDimensions(texW, texH);
+		const uint2 maxPx = uint2(max(texW, 1u) - 1u, max(texH, 1u) - 1u);
+
+		const uint2 pxL = uint2(a_pixel.x > 0u ? a_pixel.x - 1u : 0u, a_pixel.y);
+		const uint2 pxR = uint2(min(a_pixel.x + 1u, maxPx.x), a_pixel.y);
+		const uint2 pxU = uint2(a_pixel.x, a_pixel.y > 0u ? a_pixel.y - 1u : 0u);
+		const uint2 pxD = uint2(a_pixel.x, min(a_pixel.y + 1u, maxPx.y));
+
+		const float dL = a_depthTex.Load(uint3(pxL, 0)).x;
+		const float dR = a_depthTex.Load(uint3(pxR, 0)).x;
+		const float dU = a_depthTex.Load(uint3(pxU, 0)).x;
+		const float dD = a_depthTex.Load(uint3(pxD, 0)).x;
+
+		const bool vL = (a_pixel.x > 0u) && (dL > 0.01) && (dL < 0.99999);
+		const bool vR = (a_pixel.x < maxPx.x) && (dR > 0.01) && (dR < 0.99999);
+		const bool vU = (a_pixel.y > 0u) && (dU > 0.01) && (dU < 0.99999);
+		const bool vD = (a_pixel.y < maxPx.y) && (dD > 0.01) && (dD < 0.99999);
+
+		if ((vL || vR) && (vU || vD)) {
+			const bool useR = vR && (!vL || abs(dR - a_centerDepth) <= abs(a_centerDepth - dL));
+			const bool useD = vD && (!vU || abs(dD - a_centerDepth) <= abs(a_centerDepth - dU));
+
+			const float3 pX = ReconstructTiledPosView(useR ? pxR : pxL, useR ? dR : dL, a_clipToView, a_invDims);
+			const float3 pY = ReconstructTiledPosView(useD ? pxD : pxU, useD ? dD : dU, a_clipToView, a_invDims);
+			const float3 dPdx = useR ? (pX - a_posView) : (a_posView - pX);
+			const float3 dPdy = useD ? (pY - a_posView) : (a_posView - pY);
+
+			const float maxStep = max(25.0, abs(a_posView.z) * 0.06);
+			const float maxStepSq = maxStep * maxStep;
+			if (dot(dPdx, dPdx) < maxStepSq && dot(dPdy, dPdy) < maxStepSq) {
+				float3 geoN = cross(dPdy, dPdx);
+				const float lenSq = dot(geoN, geoN);
+				if (lenSq > 1e-8) {
+					geoN *= rsqrt(lenSq);
+					if (dot(geoN, a_shadingNormalView) < 0.0)
+						geoN = -geoN;
+					if (dot(geoN, a_shadingNormalView) > 0.25)
+						return ViewNormalToWorld(geoN);
+				}
+			}
+		}
+		return ViewNormalToWorld(a_shadingNormalView);
+	}
+
+#ifndef DFTILEDLIGHTING_VARIANT
+	// Pixel-shader geometric face normal via screen-space derivatives (used by DFLight raster path).
+	float3 ReconstructPSGeoNormalWS(float3 a_posView, float3 a_shadingNormalView)
+	{
+		const float3 dPdx = ddx_fine(a_posView);
+		const float3 dPdy = ddy_fine(a_posView);
+		const float maxStep = max(25.0, abs(a_posView.z) * 0.06);
+		const float maxStepSq = maxStep * maxStep;
+		if (dot(dPdx, dPdx) < maxStepSq && dot(dPdy, dPdy) < maxStepSq) {
+			float3 geoN = cross(dPdy, dPdx);
+			const float lenSq = dot(geoN, geoN);
+			if (lenSq > 1e-8) {
+				geoN *= rsqrt(lenSq);
+				if (dot(geoN, a_shadingNormalView) < 0.0)
+					geoN = -geoN;
+				if (dot(geoN, a_shadingNormalView) > 0.25)
+					return ViewNormalToWorld(geoN);
+			}
+		}
+		return ViewNormalToWorld(a_shadingNormalView);
+	}
+#endif
+
 	float ChebyshevDist(float3 a_delta)
 	{
 		const float3 a = abs(a_delta);
@@ -101,35 +195,43 @@ namespace FO4VoxelLocalShadow
 			}
 
 			const float vox = lerp(a_voxC1, a_voxC0, stepWC0);
-			const float diameter = max(vox, (t + vox) * (2.0 * a_coneTan));
-			const float rawStepLen = clamp(diameter * 0.55, 0.65 * vox, 2.5 * vox);
+			// Nyquist minimum aperture for conservative-rasterized binary voxels (2.0 * vox -> Mip >= 1.0):
+			// eliminates blocky 15 cm raw Mip-0 voxel silhouettes on close props while preserving 1-voxel wall
+			// light-tightness via CS_BuildDensityMips's 1.35x Mip1 wall opacity preservation.
+			const float diameter = max(2.0 * vox, (t + 2.0 * vox) * (2.0 * a_coneTan));
+			const float rawStepLen = clamp(diameter * 0.50, 0.85 * vox, 2.5 * vox);
 			// Clamp final step to exact remaining distance before bulbClearance so optical depth is C0-continuous
 			// as marchLimit -> 0+ and never overshoots into the lamp fixture housing.
 			const float stepLen = min(rawStepLen, rem);
-			const float3 pSample = startWS + a_dir * (t + 0.5 * stepLen);
+			const float tMid = t + 0.5 * stepLen;
+			const float3 pSample = startWS + a_dir * tMid;
 
 			float occ = 0.0;
 			if (stepWC0 >= 0.999) {
-				const float mip0 = clamp(log2(diameter / a_voxC0), 0.0, 2.0);
+				const float mip0 = clamp(log2(diameter / a_voxC0), 1.0, 2.0);
 				occ = GIVoxelDensityC0.SampleLevel(GIVoxelWrapSampler, pSample * a_invC0Extent, mip0);
 			} else if (stepWC0 <= 0.001) {
-				const float mip1 = clamp(log2(diameter / a_voxC1), 0.0, 2.0);
+				const float mip1 = clamp(log2(diameter / a_voxC1), 1.0, 2.0);
 				occ = GIVoxelDensityC1.SampleLevel(GIVoxelWrapSampler, pSample * a_invC1Extent, mip1);
 			} else {
-				const float mip0 = clamp(log2(diameter / a_voxC0), 0.0, 2.0);
-				const float mip1 = clamp(log2(diameter / a_voxC1), 0.0, 2.0);
+				const float mip0 = clamp(log2(diameter / a_voxC0), 1.0, 2.0);
+				const float mip1 = clamp(log2(diameter / a_voxC1), 1.0, 2.0);
 				const float occ0 = GIVoxelDensityC0.SampleLevel(GIVoxelWrapSampler, pSample * a_invC0Extent, mip0);
 				const float occ1 = GIVoxelDensityC1.SampleLevel(GIVoxelWrapSampler, pSample * a_invC1Extent, mip1);
 				occ = lerp(occ1, occ0, stepWC0);
 			}
 
-			// Front-to-back optical opacity accumulation (Crassin 2011): 1-voxel walls hit >=0.92 occlusion with zero tunneling.
-			const float alpha = saturate(occ * (1.60 * (stepLen / max(diameter, vox))));
+			// Near-surface contact handoff (< 2.5 * startVox ~= 0.38 m in C0): inside conservative voxelization
+			// uncertainty, hand fine crevices to pixel-accurate ScreenSpaceGI so touching props never carve
+			// pitch-black craters into adjacent walls; real walls/pillars beyond 0.38 m keep full occlusion.
+			const float contactRamp = smoothstep(0.0, 2.5 * startVox, tMid);
+			// Front-to-back optical opacity accumulation (Crassin 2011).
+			const float alpha = saturate(occ * contactRamp * (1.50 * (stepLen / max(diameter, vox))));
 			occlusion += (1.0 - occlusion) * alpha;
 			t += stepLen;
 		}
 
-		return saturate(1.0 - smoothstep(0.08, 0.92, occlusion));
+		return saturate(1.0 - smoothstep(0.10, 0.92, occlusion));
 	}
 
 	// Evaluates soft volumetric cone visibility [0..1] between a shaded surface point and an unshadowed local light.

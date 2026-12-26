@@ -449,7 +449,7 @@ namespace FO4Translucency
 			// Only spend a 3D voxel shadow raymarch when this lamp's actual weighted contribution to this glass pixel is visible.
 			const float3 visibleEnergy = weightedUnlit * color;
 			[branch] if (Max3(visibleEnergy) > 0.015 &&
-						 (light.lightFlags & (FO4LightLimitFix::kLightFlagFakeFill | LightLimitFix::LightFlags::ShadowCaster)) == 0u &&
+						 (light.lightFlags & (FO4LightLimitFix::kLightFlagFakeFill | FO4LightLimitFix::kLightFlagNoVoxelShadow | LightLimitFix::LightFlags::ShadowCaster)) == 0u &&
 						 FO4VoxelLocalShadow::IsActive())
 			{
 				color *= FO4VoxelLocalShadow::Evaluate(g.positionWS + FrameBuffer::CameraPosAdjust.xyz, dot(g.N, toLight) < 0.0 ? -g.N : g.N,
