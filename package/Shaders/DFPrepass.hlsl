@@ -1828,8 +1828,10 @@ struct PS_OUTPUT
 			}
 			else
 			{
+				const bool pbrIsDielectricEnv = abs(PrepassFeatureLane.w - FO4PBR::kLaneCodeVanillaDielectric) < 0.5;
+				const bool pbrAllowConductor = !pbrIsDielectricEnv && (output.albedo.w <= 0.01);
 				pbr = FO4PBR::CanonicalizeVanilla(
-					output.albedo.xyz, pbrGloss, pbrSpec, pbrHasEnv, pbrEnvScale);
+					output.albedo.xyz, pbrGloss, pbrSpec, pbrHasEnv, pbrEnvScale, pbrAllowConductor);
 			}
 #			endif
 			output.albedo.xyz = pbr.baseColor;

@@ -13,6 +13,7 @@
 #include <spdlog/logger.h>
 
 #include "RE/B/BSLightingShaderMaterialBase.h"
+#include "RE/B/BSLightingShaderMaterialEnvmap.h"
 #include "RE/B/BSLightingShaderProperty.h"
 #include "RE/B/BSRenderPass.h"
 #include "RE/B/BSShaderProperty.h"
@@ -41,6 +42,24 @@ namespace cs::features::vanilla_pbr
 					return false;
 			}
 			return true;
+		}
+
+		[[nodiscard]] bool ContainsInsensitive(std::string_view a_haystack, std::string_view a_needle) noexcept
+		{
+			if (a_needle.empty() || a_haystack.size() < a_needle.size())
+				return false;
+			for (std::size_t i = 0; i + a_needle.size() <= a_haystack.size(); ++i) {
+				bool match = true;
+				for (std::size_t j = 0; j < a_needle.size(); ++j) {
+					if (AsciiLower(a_haystack[i + j]) != AsciiLower(a_needle[j])) {
+						match = false;
+						break;
+					}
+				}
+				if (match)
+					return true;
+			}
+			return false;
 		}
 
 		[[nodiscard]] bool StartsWithInsensitive(std::string_view a_str, std::string_view a_prefix) noexcept
@@ -143,6 +162,34 @@ namespace cs::features::vanilla_pbr
 		return a_texture && HasTruePbrTextureSuffix(a_texture->GetName()) && HasThreeOrFourChannels(cs::engine::GetTextureFormat(a_texture));
 	}
 
+	// Grounded in full Fallout4 - Materials.ba2 audit (2,348 envmap BGSMs):
+	// Bethesda's renderer lacked a metallic channel, so artists authored explicit dielectric/organic/glass cubemaps
+	// (*_dielectric / *_dialectric = 349 BGSMs; eye/mud/blood/glass/reflect/window/museum = ~120 BGSMs) for glossy non-metals.
+	bool IsDielectricCubemapPath(std::string_view a_envPath) noexcept
+	{
+		if (a_envPath.empty())
+			return false;
+		static constexpr std::array<std::string_view, 12> kDielectricCubeTokens{
+			"_dielectric",
+			"_dialectric",
+			"eyecubemap",
+			"mipblur_eye",
+			"shinyglass",
+			"mudpond",
+			"mudground",
+			"bloodhighlight",
+			"bloatfly",
+			"outsideoldtownreflectcube",
+			"roomwindowhighlightscube",
+			"museumintcube"
+		};
+		for (const auto token : kDielectricCubeTokens) {
+			if (ContainsInsensitive(a_envPath, token))
+				return true;
+		}
+		return false;
+	}
+
 	bool ParsePbrSidecarJson(std::string_view a_jsonText, PbrSidecar& a_sidecar, std::string& a_error)
 	{
 		a_sidecar = {};
@@ -241,7 +288,9 @@ namespace cs::features::vanilla_pbr
 		if (const auto it = doc.find("translucent"); it != doc.end() && it->is_string()) {
 			const std::string t = NormalizePathSlashesLower(it->get<std::string>());
 			body.Model = t == "thin" ? TranslucentModel::kThin : t == "solid" ? TranslucentModel::kSolid :
-			             t == "fabric" ? TranslucentModel::kFabric : t == "none" ? TranslucentModel::kNone : TranslucentModel::kUnstated;
+			                                                 t == "fabric"    ? TranslucentModel::kFabric :
+			                                                 t == "none"      ? TranslucentModel::kNone :
+			                                                                    TranslucentModel::kUnstated;
 			if (body.Model == TranslucentModel::kUnstated) {
 				a_error = "\"translucent\" must be thin, solid, fabric or none";
 				return false;
@@ -260,6 +309,12 @@ namespace cs::features::vanilla_pbr
 		if (const auto it = doc.find("thickness"); it != doc.end() && it->is_number())
 			body.Thickness = ClampFinite(it->get<float>(), 0.01f, 1000.0f, 1.0f);
 		body.TransmittanceColor = readColor("transmittanceColor");
+		if (const auto it = doc.find("twoSided"); it != doc.end() && it->is_boolean())
+			body.TwoSided = it->get<bool>();
+		if (const auto it = doc.find("filmOpacity"); it != doc.end() && it->is_number())
+			body.FilmOpacity = ClampFinite(it->get<float>(), 0.0f, 4.0f, 1.0f);
+		if (const auto it = doc.find("filmRoughness"); it != doc.end() && it->is_number())
+			body.FilmRoughness = ClampFinite(it->get<float>(), 0.04f, 1.0f, 0.72f);
 		return true;
 	}
 
@@ -323,6 +378,10 @@ namespace cs::features::vanilla_pbr
 			_overrideCount.store(count, std::memory_order_release);
 			_gpuDirty.store(true, std::memory_order_release);
 		}
+		{
+			std::unique_lock cacheLock(_cacheMutex);
+			_slotCache.clear();
+		}
 		if (a_log && count > 0u)
 			a_log->info("Unified PBR: loaded {} sidecar JSON material overrides from {}", count, a_root.string());
 		return count;
@@ -338,11 +397,13 @@ namespace cs::features::vanilla_pbr
 	{
 		if (_overrideCount.load(std::memory_order_acquire) == 0u)
 			return std::nullopt;
-		std::shared_lock lock(_mutex);
-		const float lane = LookupOverrideSlotLocked(a_materialPath, a_mapPath, a_colorPath);
+		const float lane = LookupOverrideSlotCached(a_materialPath, a_mapPath, a_colorPath);
 		if (lane < kPbrLaneCodeJsonBase)
 			return std::nullopt;
+		std::shared_lock lock(_mutex);
 		const auto slot = static_cast<std::size_t>(lane - kPbrLaneCodeJsonBase);
+		if (slot >= _overrides.size() || slot >= _bodies.size())
+			return std::nullopt;
 		return PbrSidecar{ _overrides[slot], _bodies[slot] };
 	}
 
@@ -427,6 +488,48 @@ namespace cs::features::vanilla_pbr
 		return 0.0f;
 	}
 
+	float PbrMaterialRegistry::LookupOverrideSlotCached(
+		std::string_view a_bgsmPath,
+		std::string_view a_specTexPath,
+		std::string_view a_diffTexPath) const
+	{
+		const LookupKeyView view{ a_bgsmPath, a_specTexPath, a_diffTexPath };
+		{
+			std::shared_lock cacheLock(_cacheMutex);
+			if (const auto it = _slotCache.find(view); it != _slotCache.end())
+				return it->second;
+		}
+		float resolved = 0.0f;
+		{
+			std::shared_lock lock(_mutex);
+			resolved = LookupOverrideSlotLocked(a_bgsmPath, a_specTexPath, a_diffTexPath);
+		}
+		{
+			std::unique_lock cacheLock(_cacheMutex);
+			if (_slotCache.size() < 16384u)
+				_slotCache.emplace(LookupKey{ std::string(a_bgsmPath), std::string(a_specTexPath), std::string(a_diffTexPath) }, resolved);
+		}
+		return resolved;
+	}
+
+	bool PbrMaterialRegistry::IsDielectricCubemapCached(std::string_view a_envPath) const
+	{
+		if (a_envPath.empty())
+			return false;
+		{
+			std::shared_lock cacheLock(_cacheMutex);
+			if (const auto it = _dielectricCubeCache.find(a_envPath); it != _dielectricCubeCache.end())
+				return it->second;
+		}
+		const bool result = IsDielectricCubemapPath(a_envPath);
+		{
+			std::unique_lock cacheLock(_cacheMutex);
+			if (_dielectricCubeCache.size() < 2048u)
+				_dielectricCubeCache.emplace(std::string(a_envPath), result);
+		}
+		return result;
+	}
+
 	float PbrMaterialRegistry::ClassifyDraw(cs::engine::PrepassDrawContext& a_draw) noexcept
 	{
 		namespace pt = cs::engine::prepass_technique;
@@ -452,7 +555,7 @@ namespace cs::features::vanilla_pbr
 				Flag::kFace, Flag::kHairTint, Flag::kEyeReflect, Flag::kPipboyScreen, Flag::kMenuScreen))
 			return 0.0f;
 
-		const auto* material = static_cast<const RE::BSLightingShaderMaterialBase*>(property->material);
+		auto* material = static_cast<RE::BSLightingShaderMaterialBase*>(property->material);
 		if (!material)
 			return 0.0f;
 
@@ -469,13 +572,12 @@ namespace cs::features::vanilla_pbr
 		const bool isDirectOrm = IsTruePbrTexture(specTex);
 
 		auto* reg = GetSingleton();
-		// Fast lock-free path when no L2 Sidecar JSON overrides are loaded:
+		// Fast cached lookup when L2 Sidecar JSON overrides are loaded (zero heap alloc on cache hit):
 		if (reg->_overrideCount.load(std::memory_order_acquire) > 0u) {
 			const std::string_view bgsmName = !property->rootName.empty() ? std::string_view(property->rootName) : std::string_view(property->name);
 			const auto* diffTex = material->diffuseTexture.get();
 			const std::string_view diffName = diffTex ? diffTex->GetName() : std::string_view{};
-			std::shared_lock lock(reg->_mutex);
-			if (const float jsonLane = reg->LookupOverrideSlotLocked(bgsmName, specName, diffName); jsonLane >= kPbrLaneCodeJsonBase) {
+			if (const float jsonLane = reg->LookupOverrideSlotCached(bgsmName, specName, diffName); jsonLane >= kPbrLaneCodeJsonBase) {
 				reg->_l2JsonDraws.fetch_add(1u, std::memory_order_relaxed);
 				return isDirectOrm ? (kPbrLaneCodeJsonOrmBase + (jsonLane - kPbrLaneCodeJsonBase)) : jsonLane;
 			}
@@ -485,6 +587,14 @@ namespace cs::features::vanilla_pbr
 		if (isDirectOrm) {
 			reg->_l1OrmDraws.fetch_add(1u, std::memory_order_relaxed);
 			return kPbrLaneCodeTruePbrOrm;
+		}
+
+		// L0 dielectric envmap cubemap metadata: prevents CanonicalizeVanilla from turning glossy non-metals
+		// (Nuka-Cola, organic wet surfaces, X-01 white lacquer, eyes, lenses, glass windows) into metals.
+		if (material->GetFeature() == RE::BSShaderMaterial::Feature::kEnvmap) {
+			const auto* envMat = static_cast<const RE::BSLightingShaderMaterialEnvmap*>(material);
+			if (const auto* envTex = envMat->envTexture.get(); envTex && reg->IsDielectricCubemapCached(envTex->GetName()))
+				return kPbrLaneCodeVanillaDielectric;
 		}
 
 		return 0.0f;

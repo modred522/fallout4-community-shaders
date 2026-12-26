@@ -279,6 +279,37 @@ namespace cs::engine
 		return t_bindings ? t_bindings->GetTessellationInstancing() : InjectionTessellationInstancing{};
 	}
 
+	bool BindInjectionSecondPass(const InjectionSecondPass& a_pass) noexcept
+	{
+		if (!t_bindings || !a_pass.context)
+			return false;
+		return t_bindings->SetSecondPass(a_pass);
+	}
+
+	InjectionSecondPass GetActiveInjectionSecondPass() noexcept
+	{
+		return t_bindings ? t_bindings->GetSecondPass() : InjectionSecondPass{};
+	}
+
+	void ApplyInjectionSecondPass(const InjectionSecondPass& a_pass) noexcept
+	{
+		if (!a_pass.context)
+			return;
+		if (a_pass.rasterizer) {
+			CaptureShaderInjectionRasterizerState(a_pass.context);
+			a_pass.context->RSSetState(a_pass.rasterizer);
+			RecordShaderInjectionD3DBinds();
+		}
+		if (a_pass.setDepthStencil) {
+			CaptureShaderInjectionDepthStencilState(a_pass.context);
+			a_pass.context->OMSetDepthStencilState(a_pass.depthStencil, a_pass.stencilRef);
+			RecordShaderInjectionD3DBinds();
+		}
+		if (a_pass.psConstantBuffer) {
+			BindInjectionConstantBuffers(a_pass.context, a_pass.psConstantBufferSlot, 1u, &a_pass.psConstantBuffer);
+		}
+	}
+
 	void InvalidateShaderInjectionBindings() noexcept
 	{
 		InvalidateFrameBindings();

@@ -36,4 +36,62 @@ namespace cs::engine
 			cs::render::annotation::SetName(result.derived.get(), _name);
 		return result;
 	}
+
+	ID3D11RasterizerState* DerivedRasterizerStates::Get(ID3D11RasterizerState* a_source)
+	{
+		if (!a_source)
+			return nullptr;
+		const std::scoped_lock lock{ _lock };
+		auto found = _entries.find(a_source);
+		if (found == _entries.end())
+			found = _entries.emplace(a_source, Build(a_source)).first;
+		auto* derived = found->second.derived.get();
+		return derived ? derived : a_source;
+	}
+
+	DerivedRasterizerStates::Entry DerivedRasterizerStates::Build(ID3D11RasterizerState* a_source) const
+	{
+		Entry result;
+		result.source.copy_from(a_source);
+		D3D11_RASTERIZER_DESC desc{};
+		a_source->GetDesc(&desc);
+		if (!_mutate(desc))
+			return result;
+		winrt::com_ptr<ID3D11Device> device;
+		a_source->GetDevice(device.put());
+		if (FAILED(device->CreateRasterizerState(&desc, result.derived.put())))
+			L->error("{}: could not derive a rasterizer state from {}.", _name, static_cast<const void*>(a_source));
+		else
+			cs::render::annotation::SetName(result.derived.get(), _name);
+		return result;
+	}
+
+	ID3D11DepthStencilState* DerivedDepthStencilStates::Get(ID3D11DepthStencilState* a_source)
+	{
+		if (!a_source)
+			return nullptr;
+		const std::scoped_lock lock{ _lock };
+		auto found = _entries.find(a_source);
+		if (found == _entries.end())
+			found = _entries.emplace(a_source, Build(a_source)).first;
+		auto* derived = found->second.derived.get();
+		return derived ? derived : a_source;
+	}
+
+	DerivedDepthStencilStates::Entry DerivedDepthStencilStates::Build(ID3D11DepthStencilState* a_source) const
+	{
+		Entry result;
+		result.source.copy_from(a_source);
+		D3D11_DEPTH_STENCIL_DESC desc{};
+		a_source->GetDesc(&desc);
+		if (!_mutate(desc))
+			return result;
+		winrt::com_ptr<ID3D11Device> device;
+		a_source->GetDevice(device.put());
+		if (FAILED(device->CreateDepthStencilState(&desc, result.derived.put())))
+			L->error("{}: could not derive a depth-stencil state from {}.", _name, static_cast<const void*>(a_source));
+		else
+			cs::render::annotation::SetName(result.derived.get(), _name);
+		return result;
+	}
 }

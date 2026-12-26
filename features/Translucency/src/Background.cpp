@@ -37,21 +37,25 @@ namespace cs::features::translucency
 		_mipViews.clear();
 		_mipTargets.clear();
 		_texture.reset();
-		_width = _height = _levels = 0;
+		_width = _height = _levels = _builtLevels = 0;
 		_format = DXGI_FORMAT_UNKNOWN;
 		_frame = ~0u;
 		_valid = false;
 	}
 
-	ID3D11ShaderResourceView* Background::Capture(ID3D11DeviceContext* a_context)
+	ID3D11ShaderResourceView* Background::Capture(ID3D11DeviceContext* a_context, std::uint32_t a_minLevels)
 	{
 		if (const auto frame = engine::GetFrameCount(); frame != _frame) {
 			_valid = _firstMips && Copy(a_context);
 			_frame = frame;
-			if (_valid)
-				BuildMips(a_context);
+			_builtLevels = _valid ? 1u : 0u;
 		}
-		return _valid ? _texture->srv.get() : nullptr;
+		if (!_valid)
+			return nullptr;
+		const std::uint32_t targetLevels = std::clamp(a_minLevels, 1u, _levels);
+		if (_builtLevels < targetLevels)
+			BuildMips(a_context, targetLevels);
+		return _texture->srv.get();
 	}
 
 	bool Background::Copy(ID3D11DeviceContext* a_context)
@@ -106,7 +110,7 @@ namespace cs::features::translucency
 		return true;
 	}
 
-	void Background::BuildMips(ID3D11DeviceContext* a_context)
+	void Background::BuildMips(ID3D11DeviceContext* a_context, std::uint32_t a_targetLevels)
 	{
 		if (!_constants) {
 			_constants = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<ssr::Constants>());
@@ -119,16 +123,21 @@ namespace cs::features::translucency
 		ssr::Constants constants;
 		constants.RenderDim[0] = static_cast<float>(_width);
 		constants.RenderDim[1] = static_cast<float>(_height);
-		constants.PassDims[0] = _width;
-		constants.PassDims[1] = _height;
-		_constants->Update(constants);
-		// Mip 0 is the copy itself; the previous-frame outputs of the reflections' first pass stay unbound.
-		passes.Run(_firstMips.get(), { _mipViews[0].get(), nullptr }, { nullptr, target(1), target(2), target(3), nullptr, nullptr }, _width, _height, 8, "Translucency background mips 1-3");
-		for (std::uint32_t mip = 3; mip + 1 < _levels; mip += 2) {
-			constants.PassDims[0] = (std::max)(_width >> mip, 1u);
-			constants.PassDims[1] = (std::max)(_height >> mip, 1u);
+		if (_builtLevels < 4u && a_targetLevels > 1u) {
+			constants.PassDims[0] = _width;
+			constants.PassDims[1] = _height;
 			_constants->Update(constants);
-			passes.Run(_coarseMips.get(), { _mipViews[mip].get() }, { target(mip + 1), target(mip + 2) }, constants.PassDims[0], constants.PassDims[1], 8, "Translucency background coarse mips");
+			// Mip 0 is the copy itself; the previous-frame outputs of the reflections' first pass stay unbound.
+			passes.Run(_firstMips.get(), { _mipViews[0].get(), nullptr }, { nullptr, target(1), target(2), target(3), nullptr, nullptr }, _width, _height, 8, "Translucency background mips 1-3");
+			_builtLevels = (std::min)(_levels, 4u);
+		}
+		while (_builtLevels < a_targetLevels) {
+			const std::uint32_t srcMip = _builtLevels - 1u;
+			constants.PassDims[0] = (std::max)(_width >> srcMip, 1u);
+			constants.PassDims[1] = (std::max)(_height >> srcMip, 1u);
+			_constants->Update(constants);
+			passes.Run(_coarseMips.get(), { _mipViews[srcMip].get() }, { target(srcMip + 1u), target(srcMip + 2u) }, constants.PassDims[0], constants.PassDims[1], 8, "Translucency background coarse mips");
+			_builtLevels = (std::min)(_levels, srcMip + 3u);
 		}
 	}
 }

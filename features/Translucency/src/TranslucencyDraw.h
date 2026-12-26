@@ -40,7 +40,9 @@ namespace cs::features::translucency
 		kLit = 1u << 11,
 		kDebugModel = 1u << 12,
 		kDebugSource = 1u << 13,
-		kSeeThrough = 1u << 14  // the background is seen bent or blurred
+		kSeeThrough = 1u << 14,    // the background is seen bent or blurred
+		kBackPass = 1u << 15,      // back/inner wall pass of a two-pass hollow vessel or solid body
+		kSolidBackPass = 1u << 16  // second pass of kSolid: internal back-wall reflection & total internal reflection
 	};
 
 	inline constexpr const char* kForwardShader = "FO4/Translucency/TranslucentForward.hlsl";
@@ -80,7 +82,9 @@ namespace cs::features::translucency
 		float BackgroundLevels = 0.0f;
 
 		float Roughness = 0.05f;
-		float DrawPad[3]{};
+		float FilmOpacity = 1.0f;     // L2 multiplier on surface dirt/paint film opacity
+		float FilmRoughness = -1.0f;  // L2 explicit substrate film roughness [0.04..1]; < 0 uses auto
+		float DrawPad = 0.0f;
 
 		vanilla_pbr::PbrMaterialOverride Sidecar;
 	};

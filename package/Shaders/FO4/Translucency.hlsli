@@ -65,6 +65,10 @@ namespace FO4Translucency
 	static const uint kFlagDebugSource = 1u << 13;
 	// The background is seen bent or blurred.
 	static const uint kFlagSeeThrough = 1u << 14;
+	// Back/inner wall pass of a two-pass hollow vessel or solid body.
+	static const uint kFlagBackPass = 1u << 15;
+	// Second pass of kModelSolid: internal back-wall reflection and total internal reflection (TIR).
+	static const uint kFlagSolidBackPass = 1u << 16;
 
 	// Mirrors cs::features::translucency::DrawCB (ABI-checked in ShaderABIChecks.cpp).
 	cbuffer TranslucencyDraw : register(b11)
@@ -82,8 +86,10 @@ namespace FO4Translucency
 		float MaterialAlpha;
 		float BackgroundLevels;  // mips of the background copy; 0 without one
 
-		float Roughness;  // where no texture gives it
-		float3 DrawPad;
+		float Roughness;      // clear glass interface roughness where no texture gives it
+		float FilmOpacity;    // L2 multiplier on surface dirt/paint film opacity
+		float FilmRoughness;  // L2 explicit substrate film roughness [0.04..1]; < 0 uses auto
+		float DrawPad;
 
 		FO4PBR::PbrMaterialOverride Sidecar;
 	};
@@ -97,6 +103,7 @@ namespace FO4Translucency
 	struct Material
 	{
 		FO4PBR::Surface substrate;
+		float glassRoughness;  // clear glass interface / transmission roughness (decoupled from surface dirt film)
 		float opacity;         // share of the body the substrate hides at normal incidence
 		float3 transmittance;  // of the body at normal incidence
 		float thickness;       // of the body, over Thickness
@@ -189,14 +196,27 @@ namespace FO4Translucency
 		Material m;
 		const bool glass = Model == kModelThin || Model == kModelSolid;
 		// A clear body reflects by its index of refraction; a level of 0.2 is F0 = 0.04. Its specular map belongs to the opaque
-		// parts on the same sheet: the effect shader never reads the smoothness, and a third of the game's dirty glass
-		// carries values there that would frost it.
+		// parts on the same sheet: the effect shader never reads the smoothness, so clean glass uses Roughness while opaque dirt/paint
+		// films (m.opacity > 0) blend to realistic matte-to-satin film roughness instead of mirror-shiny 0.05 dirt.
 		const bool glossMap = HasFlag(kFlagGlossMap) && !glass;
 		const float filmLuminance = Color::RGBToLuminance(film);
 		const float share = filmLuminance / max(filmLuminance + Color::RGBToLuminance(painted), 1e-4);
-		m.opacity = glass && alpha < 0.999 ? 1.0 - pow(1.0 - alpha, share) : alpha;
-		const float3 pigment = film * (alpha / max(m.opacity, 1e-3));
+		const float baseOpacity = glass && alpha < 0.999 ? 1.0 - pow(1.0 - alpha, share) : alpha;
+		m.opacity = saturate(baseOpacity * FilmOpacity);
+		const float3 pigment = film * (alpha / max(baseOpacity, 1e-3));
 		m.substrate = FO4PBR::ApplyOverride(Sidecar, false, saturate(pigment), 0.0, glossMap ? mask.y : 1.0 - Roughness, glossMap ? mask.x : 0.2, false, 0.0);
+		m.glassRoughness = m.substrate.roughness;
+		if (glass) {
+			// Estimate: dry dust/grime/aged paint on glass has roughness ~0.72 (or authored gloss map clamped to [0.25, 0.92]);
+			// clean areas (m.opacity == 0) remain crisp glass at m.glassRoughness.
+			const float autoFilmRough = HasFlag(kFlagGlossMap) ? clamp(1.0 - mask.y, 0.25, 0.92) : 0.72;
+			const bool hasExplicitFilmRough = FilmRoughness >= 0.0;
+			const bool l2OverridesRough = (Sidecar.Flags & FO4PBR::kOverrideFlagOverrideRoughness) != 0u;
+			if (hasExplicitFilmRough || !l2OverridesRough) {
+				const float filmRough = hasExplicitFilmRough ? clamp(FilmRoughness, 0.04, 1.0) : autoFilmRough;
+				m.substrate.roughness = lerp(m.glassRoughness, filmRough, m.opacity);
+			}
+		}
 		// A cube in the color of a substance (copper, bronze) paints the body where no film does. Estimate from the cubes of the
 		// game's glass: rooms and skies stay below a saturation of 0.4, except the Memory Den's; substances begin at 0.53.
 		const float cubeMax = max(Max3(cube), 1e-3);
@@ -218,8 +238,11 @@ namespace FO4Translucency
 	{
 		Material m;
 		m.substrate = FO4PBR::ApplyOverride(Sidecar, true, baseColor, orm.xyz, 0.0, 0.0, false, 0.0);
-		m.opacity = opacity;
-		m.transmittance = pow(max(HasFlag(kFlagTransmittanceColor) ? TransmittanceColor : bodyColor, 1e-3), orm.w) * GetFilmTint(baseColor, opacity);
+		m.glassRoughness = m.substrate.roughness;
+		m.opacity = saturate(opacity * FilmOpacity);
+		if (FilmRoughness >= 0.0)
+			m.substrate.roughness = lerp(m.glassRoughness, clamp(FilmRoughness, 0.04, 1.0), m.opacity);
+		m.transmittance = pow(max(HasFlag(kFlagTransmittanceColor) ? TransmittanceColor : bodyColor, 1e-3), orm.w) * GetFilmTint(baseColor, m.opacity);
 		m.thickness = orm.w;
 		m.clean = 1.0;
 		m.coverage = smoothstep(0.0, 0.1, orm.w);
@@ -322,15 +345,13 @@ namespace FO4Translucency
 		// behind, a dense one none; both together stay below the light that falls in.
 		o.sides = float2(1.0, 1.0 - cover);
 		const float3 body = pow(max(m.transmittance, 1e-3), Model == kModelSolid ? cosT : 1.0 / cosT) * (1.0 - cover);
-		if (Model == kModelThin)
-		{
+		if (Model == kModelThin) {
 			// UE 5.7 PathTracingFresnel.ush, ComputeThinSlabWeights: two interfaces and every bounce between them.
 			const float3 once = (1.0 - R) * body;
 			const float3 bounces = 1.0 / max(1.0 - R * R * body * body, 1e-3);
 			o.transmittance = once * (1.0 - R) * bounces;
 			o.specular *= 1.0 + once * once * bounces;
-		}
-		else if (Model == kModelSolid)
+		} else if (Model == kModelSolid)
 			// The chord of the refraction sphere is its diameter times cosT.
 			o.transmittance = (1.0 - R) * (1.0 - R) * body;
 		else if (Model == kModelCoat)
@@ -396,12 +417,13 @@ namespace FO4Translucency
 	}
 
 #if defined(LIGHT_LIMIT_FIX)
-	void AddLamps(Geometry g, Texels t, float2 sides, float2 pixel, inout Lighting l)
+	void AddLamps(Geometry g, Optics o, Texels t, float2 sides, float2 pixel, inout Lighting l)
 	{
 		// An E27/A19 bulb is 60 mm across; 1 unit is 1.428 cm.
 		static const float kBulbRadius = 2.1;
 		uint lightOffset, lightCount;
 		FO4LightLimitFix::GetClusterLights(g.positionVS, lightOffset, lightCount);
+		const float specScale = Max3(o.specular);
 		[loop] for (uint i = 0; i < lightCount; ++i)
 		{
 			const uint lightIndex = LightLimitFix::lightList[lightOffset + i];
@@ -416,19 +438,23 @@ namespace FO4Translucency
 			// The surface before the shadows: clear glass mirrors few of the lamps around it.
 			// Bit 6: a fill light without highlights, as on water.
 			const Lighting lamp = GetLight(g, t, sides, toLight / distance, 1.0, kBulbRadius / distance, (light.lightFlags & (1u << 6)) == 0u);
-			[branch] if (Max3(abs(lamp.diffuse + lamp.scatter + lamp.specular)) <= 1e-4)
-				continue;
+			const float3 weightedUnlit = (lamp.diffuse + lamp.scatter) * o.opacity + lamp.specular * specScale;
+			[branch] if (Max3(abs(weightedUnlit)) <= 1e-4) continue;
 			float3 color = FO4LightLimitFix::GetEffectLightColor(lightIndex, light, g.positionVS, g.positionWS, pixel);
 			// The local BRDF of inverse-square lights carries the 1/pi of FO4LightLimitFix::GetColor.
 			if ((light.lightFlags & LightLimitFix::LightFlags::InverseSquare) != 0)
 				color *= Color::BRDFScale;
-			[branch] if (Max3(color) <= 1e-4)
-				continue;
+			[branch] if (Max3(color) <= 1e-4) continue;
 #	if defined(GLOBAL_ILLUMINATION)
-			// As in the deferred lights: lamps without a shadow map are shadowed by the voxels.
-			[branch] if ((light.lightFlags & (FO4LightLimitFix::kLightFlagFakeFill | LightLimitFix::LightFlags::ShadowCaster)) == 0u && FO4VoxelLocalShadow::IsActive())
+			// Only spend a 3D voxel shadow raymarch when this lamp's actual weighted contribution to this glass pixel is visible.
+			const float3 visibleEnergy = weightedUnlit * color;
+			[branch] if (Max3(visibleEnergy) > 0.015 &&
+						 (light.lightFlags & (FO4LightLimitFix::kLightFlagFakeFill | LightLimitFix::LightFlags::ShadowCaster)) == 0u &&
+						 FO4VoxelLocalShadow::IsActive())
+			{
 				color *= FO4VoxelLocalShadow::Evaluate(g.positionWS + FrameBuffer::CameraPosAdjust.xyz, dot(g.N, toLight) < 0.0 ? -g.N : g.N,
 					light.positionWS.xyz + FrameBuffer::CameraPosAdjust.xyz);
+			}
 #	endif
 			AddLighting(lamp, color, l);
 		}
@@ -436,7 +462,7 @@ namespace FO4Translucency
 #endif
 
 	// Ambient and bounce on both faces.
-	float3 GetAmbient(Geometry g, float2 sides, float3 albedo)
+	float3 GetAmbient(Geometry g, float2 sides, float3 albedo, float opacity)
 	{
 		float3 result = 0.0;
 		const uint faces = sides.y > 0.02 ? 2 : 1;
@@ -445,7 +471,7 @@ namespace FO4Translucency
 			const float3 normal = i == 0 ? g.N : -g.N;
 			float3 light = FO4Ambient::DiffuseAlbedo(g.positionVS, normal, albedo, 1.0);
 #if defined(GLOBAL_ILLUMINATION)
-			[branch] if (FO4GI::IsBounceActive())
+			[branch] if (FO4GI::IsBounceActive() && (i == 0 || opacity * sides.y > 0.05))
 				light += FO4GI::SampleForwardBounce(g.positionWS + FrameBuffer::CameraPosAdjust.xyz, normal, -g.V) * albedo;
 #endif
 			result += light * (i == 0 ? sides.x : sides.y);
@@ -456,20 +482,26 @@ namespace FO4Translucency
 	// What the reflected ray meets on the screen, traced by the pixel itself as in UE's translucent base pass
 	// (ForwardLightingCommon.ush, MATERIAL_SSR). UE reads last frame's color, which holds the glass and its own reflections;
 	// the picture before the glass does not repeat them. Premultiplied by its confidence.
-	float4 GetScreenReflection(Geometry g, float3 normalVS, float roughness)
+	float4 GetScreenReflection(Geometry g, float3 normalVS, float roughness, float reflectanceMax)
 	{
-		// The first-person projection is not the pyramid's.
-		[branch] if (RenderDim.x == 0.0 || BackgroundLevels == 0.0 || g.firstPerson)
-			return 0.0;
-		const SSR::RayHit hit = SSR::TraceHiZRay(ReflectionDepth, g.positionVS, normalVS, reflect(normalize(g.positionVS), normalVS), roughness, 0.5, false, false);
-		[branch] if (!hit.found)
-			return 0.0;
-		// The lobe's footprint at the hit, as in the opaque trace.
-		const float mip = clamp(log2(max(roughness * roughness * hit.screenTravelPx * 0.5, 1.0)), 0.0, 5.0);
-		return float4(SSR::SanitizeHDR(TranslucencyBackground.SampleLevel(LinearSampler, hit.hitUV, mip).xyz), 1.0) * hit.confidence;
+		// Skip first-person (different projection), inner/back walls (concave vessels use live cube, saving 50% SSR cost
+		// and avoiding interior self-hits), negligible reflection weight, and distant glass (>48 m, smoothly faded 28..48 m).
+		const float distUnits = length(g.positionVS);
+		const float distFade = 1.0 - smoothstep(28.0 * 70.0, 48.0 * 70.0, distUnits);
+		[branch] if (RenderDim.x == 0.0 || BackgroundLevels == 0.0 || g.firstPerson || HasFlag(kFlagBackPass) ||
+					 roughness >= RayParams.y || reflectanceMax < 0.03 || distFade <= 1e-3) return 0.0;
+		// Start hierarchical Hi-Z march at mip 1 (2x2) with a 16-step budget while refining to exact mip 0 on hit:
+		// keeps crisp 4K mirror hits while cutting multi-layer glass overdraw cost dramatically.
+		const uint glassSteps = min(max((uint)RayParams.x, 1u), 16u);
+		const SSR::RayHit hit = SSR::TraceHiZRay(ReflectionDepth, g.positionVS, normalVS, reflect(normalize(g.positionVS), normalVS), roughness, 0.5, false, false, glassSteps, 1);
+		[branch] if (!hit.found) return 0.0;
+		// The lobe's footprint at the hit, clamped to the lazily built mip count.
+		const float maxMip = min(5.0, max(BackgroundLevels - 1.0, 0.0));
+		const float mip = clamp(log2(max(roughness * roughness * hit.screenTravelPx * 0.5, 1.0)), 0.0, maxMip);
+		return float4(SSR::SanitizeHDR(TranslucencyBackground.SampleLevel(LinearSampler, hit.hitUV, mip).xyz), 1.0) * (hit.confidence * distFade);
 	}
 
-	float3 GetEnvironment(Geometry g, Texels t)
+	float3 GetEnvironment(Geometry g, Optics o, Texels t)
 	{
 		const float3 R = reflect(-g.V, g.N);
 		const float3 normalVS = FrameBuffer::WorldToView(g.N, false);
@@ -484,7 +516,7 @@ namespace FO4Translucency
 		}
 		else secondary = reflection = FO4SharedData::GetAmbientLinear(R);
 		return FO4PBR::EvaluateIndirectSpecular(t.albedo, t.material, t.environment, g.N, g.NdotV, reflection, secondary, 1.0, 1.0,
-			GetScreenReflection(g, normalVS, roughness));
+			GetScreenReflection(g, normalVS, roughness, Max3(o.reflectance)));
 	}
 
 	Lighting GetLighting(Material m, Geometry g, Optics o, Texels t, float2 pixel)
@@ -497,11 +529,11 @@ namespace FO4Translucency
 			AddSun(g, t, sides, pixel, l);
 #if defined(LIGHT_LIMIT_FIX)
 		[branch] if (FO4LightLimitFix::UseClusteredLights())
-			AddLamps(g, t, sides, pixel, l);
+			AddLamps(g, o, t, sides, pixel, l);
 #endif
 		[branch] if (substrate)
-			l.ambient = GetAmbient(g, sides, m.substrate.baseColor * (1.0 - m.substrate.metallic) * m.substrate.materialAO);
-		l.specular += GetEnvironment(g, t);
+			l.ambient = GetAmbient(g, sides, m.substrate.baseColor * (1.0 - m.substrate.metallic) * m.substrate.materialAO, o.opacity);
+		l.specular += GetEnvironment(g, o, t);
 		return l;
 	}
 
@@ -561,8 +593,7 @@ namespace FO4Translucency
 	float3 SampleBackground(float2 uv, float spread, float glassDistance)
 	{
 		// Half a pixel of blur is none.
-		[branch] if (spread * FrameBuffer::CameraProj[1][1] * SharedData::BufferDim.y * FrameBuffer::DynamicResolutionParams1.y < 1.0)
-			return TranslucencyBackground.SampleLevel(LinearSampler, uv, 0.0).xyz;
+		[branch] if (spread * FrameBuffer::CameraProj[1][1] * SharedData::BufferDim.y * FrameBuffer::DynamicResolutionParams1.y < 1.0) return TranslucencyBackground.SampleLevel(LinearSampler, uv, 0.0).xyz;
 		return SampleLobe(uv, spread, glassDistance);
 	}
 
@@ -600,10 +631,13 @@ namespace FO4Translucency
 	// alone cannot reach (a bright spot bent onto black). Factors keep whatever was drawn since the copy.
 	void SeeThrough(Material m, Geometry g, float4 position, out float3 factor, out float3 remainder)
 	{
-		static const float kMaxFactor = 4.0;
+		// Cap factor at 1.0 so overlapping glass layers (e.g. Pass 2 front wall over Pass 1 back wall)
+		// never amplify the earlier glass layer's specular highlight over dark backgrounds, while remaining
+		// mathematically exact for single layers (FB_old == own => (seen - own) + 1.0 * own == seen).
+		static const float kMaxFactor = 1.0;
 		const float2 uv = FO4Forward::ScreenUV(position.xyz);
 		const float glassDistance = max(length(g.positionVS), 1e-3);
-		const float spread = GetTransmissionSpread(m.substrate.roughness);
+		const float spread = GetTransmissionSpread(m.glassRoughness);
 		const bool solid = Model == kModelSolid;
 		// KHR_materials_dispersion: the index over the visible spectrum, red to blue.
 		const float halfSpread = (IndexOfRefraction - 1.0) * 0.025 * Dispersion;
@@ -633,6 +667,26 @@ namespace FO4Translucency
 	{
 		Texels t;
 		const Optics o = GetOptics(m, g, t);
+		// Second pass of kModelSolid (CullFront): internal reflection & total internal reflection (TIR) off the far inner wall,
+		// attenuated by front entry/exit Fresnel throughput and Beer-Lambert body transmittance. Added cleanly over Pass 1.
+		[branch] if (HasFlag(kFlagSolidBackPass))
+		{
+			const Lighting l = GetLighting(m, g, o, t, position.xy);
+			const float cosI = g.NdotV;
+			const float sin2T = (IndexOfRefraction * IndexOfRefraction) * max(1.0 - cosI * cosI, 0.0);
+			const float f0 = FO4PBR::DecodeDielectricF0(t.environment.x);
+			const float tirFactor = smoothstep(0.88, 1.02, sin2T);
+			// Internal bounce weight: base Fresnel already inside l.specular; amplify smoothly toward 1.0 in TIR ring,
+			// attenuated by front-surface entry+exit transmission (1 - F0)^2 and glass body absorption.
+			const float baseR = max(FO4PBR::EvaluateEnvBRDF(t.material.x, cosI, f0.xxx).x, 0.04);
+			const float internalBoost = lerp(1.0, min(1.0 / baseR, 8.0), tirFactor);
+			const float frontThroughput = (1.0 - f0) * (1.0 - f0);
+			const float3 bodyAtten = pow(max(m.transmittance, 1e-3), max(cosI, 0.25)) * (1.0 - o.opacity);
+			const float3 inner = l.specular * (internalBoost * frontThroughput * 0.65) * bodyAtten * (1.0 - fog.a);
+			color = float4(inner * m.coverage, 0.0);
+			transmittance = float4(1.0, 1.0, 1.0, 1.0);
+			return;
+		}
 		const Lighting l = GetLighting(m, g, o, t, position.xy);
 		const float3 surface = (GetSubstrateColor(m, l) * (1.0 - o.reflectance) + l.scatter) * o.opacity + l.specular * o.specular;
 		// The framebuffer already holds the fog in front of the surface for the share that passes.

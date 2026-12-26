@@ -79,7 +79,9 @@ namespace SSR
 		float roughness,
 		float jitter,
 		bool isWater,
-		bool fadeTravel = true)
+		bool fadeTravel = true,
+		uint maxStepsOverride = 0u,
+		int startMip = 0)
 	{
 		RayHit hit;
 		hit.found = false;
@@ -173,10 +175,10 @@ namespace SSR
 		// Deterministic single-ray water SSR traverses up to ~1200 px at 4K across shallow banks/foliage;
 		// give isWater 2x step budget (min 96) and resolution-proportional pass-through scaling while keeping
 		// non-water deferred SSR untouched (P1-8).
-		uint maxSteps = isWater ? max((uint)RayParams.x * 2u, 96u) : (uint)RayParams.x;
+		uint maxSteps = maxStepsOverride > 0u ? maxStepsOverride : (isWater ? max((uint)RayParams.x * 2u, 96u) : (uint)RayParams.x);
 		float resScale = isWater ? max(RenderDim.y / 1080.0, 1.0) : 1.0;
 		int maxMip = (int)HiZInfo.z;
-		int mip = 0;
+		int mip = clamp(startMip, 0, maxMip);
 		uint clearStreak = 0u;
 		uint passThruRun = 0u;
 		float tPrev = t;

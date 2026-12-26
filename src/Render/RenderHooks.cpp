@@ -319,8 +319,10 @@ namespace cs::engine
 					const DrawRouteScope scope(Route);
 					func(a_this, a_args...);
 					if constexpr (Route == DrawRoute::kTriShape || Route == DrawRoute::kTriShapeIndexed || Route == DrawRoute::kTriShapeLargeIndices) {
-						if (const auto inst = GetActiveInjectionTessellationInstancing();
-							inst.instanceCount > 1u && inst.restHull && inst.context) {
+						const auto inst = GetActiveInjectionTessellationInstancing();
+						const auto second = GetActiveInjectionSecondPass();
+						if ((inst.instanceCount > 1u && inst.restHull && inst.context) || second.context) {
+							auto* replayContext = second.context ? second.context : inst.context;
 							const auto argsTuple = std::forward_as_tuple(a_args...);
 							const auto* shape = std::get<0>(argsTuple);
 							RE::BSGraphics::IndexBuffer* ib = shape ? shape->indexBuffer : nullptr;
@@ -333,7 +335,7 @@ namespace cs::engine
 							ID3D11Buffer* boundIb = nullptr;
 							DXGI_FORMAT ibFormat = DXGI_FORMAT_UNKNOWN;
 							UINT boundIbOffset = 0u;
-							inst.context->IAGetIndexBuffer(&boundIb, &ibFormat, &boundIbOffset);
+							replayContext->IAGetIndexBuffer(&boundIb, &ibFormat, &boundIbOffset);
 							if (boundIb)
 								boundIb->Release();
 							if (ib && ib->dataOffset > boundIbOffset) {
@@ -345,7 +347,7 @@ namespace cs::engine
 								ID3D11Buffer* boundVb = nullptr;
 								UINT vbStride = 0u;
 								UINT boundVbOffset = 0u;
-								inst.context->IAGetVertexBuffers(0u, 1u, &boundVb, &vbStride, &boundVbOffset);
+								replayContext->IAGetVertexBuffers(0u, 1u, &boundVb, &vbStride, &boundVbOffset);
 								if (boundVb)
 									boundVb->Release();
 								if (vbStride > 0u && shape->vertexBuffer->dataOffset > boundVbOffset) {
@@ -353,14 +355,87 @@ namespace cs::engine
 								}
 							}
 							if (boundIb && numTriangles > 0u) {
-								static bool s_loggedTriShapeInst = false;
-								if (!s_loggedTriShapeInst) {
-									s_loggedTriShapeInst = true;
-									L->info("WaterEffects/Tess: immediate sub-patch instancing active (route={}, instances={}, tris={}, startIdx={}, baseVtx={}, ibDataOff={}, boundIbOff={}).",
-										static_cast<unsigned>(Route), inst.instanceCount, numTriangles, startIndex, baseVertex, ib ? ib->dataOffset : 0u, boundIbOffset);
+								if (inst.instanceCount > 1u && inst.restHull && inst.context) {
+									static bool s_loggedTriShapeInst = false;
+									if (!s_loggedTriShapeInst) {
+										s_loggedTriShapeInst = true;
+										L->info("WaterEffects/Tess: immediate sub-patch instancing active (route={}, instances={}, tris={}, startIdx={}, baseVtx={}, ibDataOff={}, boundIbOff={}).",
+											static_cast<unsigned>(Route), inst.instanceCount, numTriangles, startIndex, baseVertex, ib ? ib->dataOffset : 0u, boundIbOffset);
+									}
+									inst.context->HSSetShader(inst.restHull, nullptr, 0);
+									inst.context->DrawIndexedInstanced(numTriangles * 3u, inst.instanceCount - 1u, startIndex, baseVertex, 0u);
 								}
-								inst.context->HSSetShader(inst.restHull, nullptr, 0);
-								inst.context->DrawIndexedInstanced(numTriangles * 3u, inst.instanceCount - 1u, startIndex, baseVertex, 0u);
+								if (second.context) {
+									ApplyInjectionSecondPass(second);
+									second.context->DrawIndexed(numTriangles * 3u, startIndex, baseVertex);
+								}
+							}
+						}
+					} else if constexpr (Route == DrawRoute::kInstancedTriShape) {
+						if (const auto second = GetActiveInjectionSecondPass(); second.context) {
+							const auto argsTuple = std::forward_as_tuple(a_args...);
+							const auto* shape = std::get<0>(argsTuple);
+							const auto* ib = shape ? shape->indexBuffer : nullptr;
+							UINT startIndex = static_cast<UINT>(std::get<1>(argsTuple));
+							const auto numTriangles = static_cast<UINT>(std::get<2>(argsTuple));
+							const auto instanceCount = static_cast<UINT>(std::get<3>(argsTuple));
+							ID3D11Buffer* boundIb = nullptr;
+							DXGI_FORMAT ibFormat = DXGI_FORMAT_UNKNOWN;
+							UINT boundIbOffset = 0u;
+							second.context->IAGetIndexBuffer(&boundIb, &ibFormat, &boundIbOffset);
+							if (boundIb)
+								boundIb->Release();
+							if (ib && ib->dataOffset > boundIbOffset) {
+								const UINT indexSize = (ibFormat == DXGI_FORMAT_R32_UINT) ? 4u : 2u;
+								startIndex += (ib->dataOffset - boundIbOffset) / indexSize;
+							}
+							INT baseVertex = 0;
+							if (shape && shape->vertexBuffer) {
+								ID3D11Buffer* boundVb = nullptr;
+								UINT vbStride = 0u;
+								UINT boundVbOffset = 0u;
+								second.context->IAGetVertexBuffers(0u, 1u, &boundVb, &vbStride, &boundVbOffset);
+								if (boundVb)
+									boundVb->Release();
+								if (vbStride > 0u && shape->vertexBuffer->dataOffset > boundVbOffset) {
+									baseVertex = static_cast<INT>((shape->vertexBuffer->dataOffset - boundVbOffset) / vbStride);
+								}
+							}
+							if (boundIb && numTriangles > 0u && instanceCount > 0u) {
+								ApplyInjectionSecondPass(second);
+								second.context->DrawIndexedInstanced(numTriangles * 3u, instanceCount, startIndex, baseVertex, 0u);
+							}
+						}
+					} else if constexpr (Route == DrawRoute::kDynamicTriShape) {
+						if (const auto second = GetActiveInjectionSecondPass(); second.context) {
+							const auto argsTuple = std::forward_as_tuple(a_args...);
+							const auto& drawData = std::get<1>(argsTuple);
+							UINT startIndex = static_cast<UINT>(std::get<2>(argsTuple));
+							const auto numTriangles = static_cast<UINT>(std::get<3>(argsTuple));
+							const auto* ib = std::get<4>(argsTuple);
+							ID3D11Buffer* boundIb = nullptr;
+							DXGI_FORMAT ibFormat = DXGI_FORMAT_UNKNOWN;
+							UINT boundIbOffset = 0u;
+							second.context->IAGetIndexBuffer(&boundIb, &ibFormat, &boundIbOffset);
+							if (boundIb)
+								boundIb->Release();
+							if (ib && ib->dataOffset > boundIbOffset) {
+								const UINT indexSize = (ibFormat == DXGI_FORMAT_R32_UINT) ? 4u : 2u;
+								startIndex += (ib->dataOffset - boundIbOffset) / indexSize;
+							}
+							INT baseVertex = 0;
+							ID3D11Buffer* boundVb = nullptr;
+							UINT vbStride = 0u;
+							UINT boundVbOffset = 0u;
+							second.context->IAGetVertexBuffers(0u, 1u, &boundVb, &vbStride, &boundVbOffset);
+							if (boundVb)
+								boundVb->Release();
+							if (vbStride > 0u && drawData.offset > boundVbOffset) {
+								baseVertex = static_cast<INT>((drawData.offset - boundVbOffset) / vbStride);
+							}
+							if (boundIb && numTriangles > 0u) {
+								ApplyInjectionSecondPass(second);
+								second.context->DrawIndexed(numTriangles * 3u, startIndex, baseVertex);
 							}
 						}
 					}
@@ -394,6 +469,10 @@ namespace cs::engine
 				}
 			}
 			(a_context->*Draw)(a_args...);
+			if (const auto second = GetActiveInjectionSecondPass(); second.context == a_context) {
+				ApplyInjectionSecondPass(second);
+				(a_context->*Draw)(a_args...);
+			}
 		}
 
 		struct SetDirtyStates_Hook

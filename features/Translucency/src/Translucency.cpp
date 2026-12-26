@@ -65,6 +65,34 @@ namespace cs::features
 
 		engine::DerivedBlendStates g_dualSource{ &UseDualSource, "Translucency/DualSource" };
 
+		bool UseCullFront(D3D11_RASTERIZER_DESC& a_desc)
+		{
+			if (a_desc.CullMode == D3D11_CULL_FRONT)
+				return false;
+			a_desc.CullMode = D3D11_CULL_FRONT;
+			return true;
+		}
+
+		bool UseCullBack(D3D11_RASTERIZER_DESC& a_desc)
+		{
+			if (a_desc.CullMode == D3D11_CULL_BACK)
+				return false;
+			a_desc.CullMode = D3D11_CULL_BACK;
+			return true;
+		}
+
+		bool DisableDepthWrite(D3D11_DEPTH_STENCIL_DESC& a_desc)
+		{
+			if (a_desc.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ZERO)
+				return false;
+			a_desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+			return true;
+		}
+
+		engine::DerivedRasterizerStates g_cullFront{ &UseCullFront, "Translucency/CullFront" };
+		engine::DerivedRasterizerStates g_cullBack{ &UseCullBack, "Translucency/CullBack" };
+		engine::DerivedDepthStencilStates g_noDepthWrite{ &DisableDepthWrite, "Translucency/NoDepthWrite" };
+
 		[[nodiscard]] std::string_view FileName(std::string_view a_path) noexcept
 		{
 			const auto slash = a_path.find_last_of("\\/");
@@ -150,6 +178,7 @@ namespace cs::features
 		if (!a_device)
 			return;
 		_drawBuffer.Create("Translucency.Draw");
+		_secondPassBuffer.Create("Translucency.DrawPass2");
 		engine::ShaderInjectionDefines defines{ { "PSHADER", "1" } };
 		if (GlobalIllumination::GetSingleton()->IsLoaded())
 			defines.emplace("GLOBAL_ILLUMINATION", "1");
@@ -179,7 +208,7 @@ namespace cs::features
 			_shadersReady.store(std::ranges::all_of(_shaders, [](auto& a_shader) { return a_shader && a_shader->Prepare(); }), std::memory_order_relaxed);
 		for (auto& counter : _modelDraws)
 			counter.Roll();
-		for (auto* counter : { &_pbrTextureDraws, &_sidecarDraws, &_backgroundDraws })
+		for (auto* counter : { &_pbrTextureDraws, &_sidecarDraws, &_backgroundDraws, &_twoPassDraws })
 			counter->Roll();
 	}
 
@@ -195,23 +224,101 @@ namespace cs::features
 		a_context->OMGetBlendState(blend.put(), factor, &sampleMask);
 
 		auto& shader = _shaders[defines->contains(kVertexColorDefine) ? 1 : 0];
-		const auto draw = blend && shader && shader->Prepare() ? Describe(a_context, blend.get(), *variant) : DrawCB{};
+		const auto plan = blend && shader && shader->Prepare() ? Describe(a_context, blend.get(), *variant) : DrawPlan{};
+		const auto& draw = plan.draw;
 		_modelDraws[static_cast<std::size_t>(draw.Model)].Add();
 		if (draw.Model == Model::kStock || !shader->Bind(a_context))
 			return;
-		auto* constants = _drawBuffer.Update(draw);
-		engine::BindInjectionConstantBuffers(a_context, cs::render::kTranslucencyDrawSlot, 1, &constants);
 		if (auto* gi = GlobalIllumination::GetSingleton(); gi->IsLoaded())
 			gi->BindVoxelDensity(a_context);
-		if (draw.Model == Model::kOpaque)
+		if (draw.Model == Model::kOpaque) {
+			auto* constants = _drawBuffer.Update(draw);
+			engine::BindInjectionConstantBuffers(a_context, cs::render::kTranslucencyDrawSlot, 1, &constants);
 			return;
+		}
+
 		engine::CaptureShaderInjectionBlendState(a_context);
 		a_context->OMSetBlendState(g_dualSource.Get(blend.get()), factor, sampleMask);
+
+		// Translucent glass must never Z-write and self-cull its own back walls or glass behind it (e.g. DrinkingGlass ZW=1).
+		winrt::com_ptr<ID3D11DepthStencilState> dss;
+		UINT stencilRef = 0u;
+		a_context->OMGetDepthStencilState(dss.put(), &stencilRef);
+		if (dss) {
+			if (auto* noWrite = g_noDepthWrite.Get(dss.get()); noWrite != dss.get()) {
+				engine::CaptureShaderInjectionDepthStencilState(a_context);
+				a_context->OMSetDepthStencilState(noWrite, stencilRef);
+			}
+		}
+
+		winrt::com_ptr<ID3D11RasterizerState> rs;
+		a_context->RSGetState(rs.put());
+		D3D11_CULL_MODE origCull = D3D11_CULL_BACK;
+		if (rs) {
+			D3D11_RASTERIZER_DESC rsDesc{};
+			rs->GetDesc(&rsDesc);
+			origCull = rsDesc.CullMode;
+		}
+
+		// Split two-sided hollow thin glass / sheer fabric into Pass 1 (CullFront back wall) -> Pass 2 (CullBack front wall)
+		// so dual-source blending composes exact back-to-front transmittance & reflections without triangle-order pops.
+		if ((draw.Model == Model::kThin || draw.Model == Model::kFabric) && rs) {
+			const bool wantTwoPass = plan.twoSidedOverride ? *plan.twoSidedOverride : (origCull == D3D11_CULL_NONE);
+			if (wantTwoPass) {
+				engine::CaptureShaderInjectionRasterizerState(a_context);
+				a_context->RSSetState(g_cullFront.Get(rs.get()));
+				DrawCB pass1 = draw;
+				pass1.Flags |= kBackPass;
+				auto* pass1Cb = _drawBuffer.Update(pass1);
+				engine::BindInjectionConstantBuffers(a_context, cs::render::kTranslucencyDrawSlot, 1, &pass1Cb);
+
+				DrawCB pass2 = draw;
+				pass2.Flags &= ~kBackPass;
+				auto* pass2Cb = _secondPassBuffer.Update(pass2);
+				if (engine::BindInjectionSecondPass({ .context = a_context,
+						.rasterizer = g_cullBack.Get(rs.get()),
+						.psConstantBuffer = pass2Cb,
+						.psConstantBufferSlot = cs::render::kTranslucencyDrawSlot })) {
+					_twoPassDraws.Add();
+				}
+				return;
+			}
+			if (plan.twoSidedOverride && !*plan.twoSidedOverride && origCull == D3D11_CULL_NONE) {
+				engine::CaptureShaderInjectionRasterizerState(a_context);
+				a_context->RSSetState(g_cullBack.Get(rs.get()));
+			}
+		} else if (draw.Model == Model::kSolid && rs) {
+			// Solid refractive bodies: Pass 1 (CullBack) computes exact HDRP refraction over FB_0 == own;
+			// Pass 2 (CullFront) adds internal back-wall Fresnel & total internal reflection attenuated by body transmittance.
+			if (origCull != D3D11_CULL_BACK) {
+				engine::CaptureShaderInjectionRasterizerState(a_context);
+				a_context->RSSetState(g_cullBack.Get(rs.get()));
+			}
+			auto* pass1Cb = _drawBuffer.Update(draw);
+			engine::BindInjectionConstantBuffers(a_context, cs::render::kTranslucencyDrawSlot, 1, &pass1Cb);
+
+			const bool wantInternalBack = !plan.twoSidedOverride || *plan.twoSidedOverride;
+			if (wantInternalBack) {
+				DrawCB pass2 = draw;
+				pass2.Flags = (draw.Flags & ~kSeeThrough) | kBackPass | kSolidBackPass;
+				auto* pass2Cb = _secondPassBuffer.Update(pass2);
+				if (engine::BindInjectionSecondPass({ .context = a_context,
+						.rasterizer = g_cullFront.Get(rs.get()),
+						.psConstantBuffer = pass2Cb,
+						.psConstantBufferSlot = cs::render::kTranslucencyDrawSlot })) {
+					_twoPassDraws.Add();
+				}
+			}
+			return;
+		}
+
+		auto* constants = _drawBuffer.Update(draw);
+		engine::BindInjectionConstantBuffers(a_context, cs::render::kTranslucencyDrawSlot, 1, &constants);
 	}
 
-	DrawCB Translucency::Describe(ID3D11DeviceContext* a_context, ID3D11BlendState* a_blend, std::uint32_t a_variantFlags)
+	Translucency::DrawPlan Translucency::Describe(ID3D11DeviceContext* a_context, ID3D11BlendState* a_blend, std::uint32_t a_variantFlags)
 	{
-		const DrawCB stock;
+		const DrawPlan stock{};
 		const auto* current = render::forward_draw::Current();
 		// Glass is a part of Unified PBR and leaves with it.
 		if (!current || !current->pass || !current->inWorld || !VanillaPBR::GetSingleton()->IsActive() || !VanillaPBR::GetSingleton()->IsEnabled() || IsLeftOfSplit(*current))
@@ -247,7 +354,8 @@ namespace cs::features
 		if (sidecar && sidecar->Body.Model == vanilla_pbr::TranslucentModel::kNone)
 			return stock;
 
-		DrawCB draw;
+		DrawPlan plan;
+		auto& draw = plan.draw;
 		draw.Model = model;
 		draw.Roughness = _settings.GlassRoughness;
 		draw.MaterialAlpha = (std::max)(property->alpha, 1e-3f);
@@ -264,6 +372,11 @@ namespace cs::features
 				draw.Flags |= kTransmittanceColor;
 				std::ranges::copy(*body.TransmittanceColor, draw.TransmittanceColor);
 			}
+			plan.twoSidedOverride = body.TwoSided;
+			if (body.FilmOpacity)
+				draw.FilmOpacity = *body.FilmOpacity;
+			if (body.FilmRoughness)
+				draw.FilmRoughness = *body.FilmRoughness;
 			if (model != Model::kOpaque && body.Model != vanilla_pbr::TranslucentModel::kUnstated)
 				draw.Model = body.Model == vanilla_pbr::TranslucentModel::kSolid ? Model::kSolid : body.Model == vanilla_pbr::TranslucentModel::kFabric ? Model::kFabric :
 				                                                                                                                                          Model::kThin;
@@ -273,8 +386,9 @@ namespace cs::features
 			constexpr float kUnitsPerCm = 70.0f / 100.0f;
 			// Estimate: a body as thick as its bounding sphere is wide.
 			const auto* geometry = current->pass->GetGeometry();
-			draw.Thickness = sidecar->Body.Thickness ? *sidecar->Body.Thickness * kUnitsPerCm : geometry ? 2.0f * geometry->worldBound.fRadius :
-			                                                                                               1.0f;
+			const std::optional<float> authoredThickness = sidecar ? sidecar->Body.Thickness : std::nullopt;
+			draw.Thickness = authoredThickness ? *authoredThickness * kUnitsPerCm : geometry ? 2.0f * geometry->worldBound.fRadius :
+			                                                                                   1.0f;
 		}
 
 		// L1: the opaque materials' texture set, in the mask slot.
@@ -298,10 +412,16 @@ namespace cs::features
 
 		// Near reflections, and what rough or solid bodies blur and bend, come from the picture before the first glass. Clear
 		// sheets do not bend what lies behind them.
-		const bool rough = pbrTexture || ((draw.Sidecar.Flags & vanilla_pbr::kPbrOverrideFlagOverrideRoughness) != 0 && draw.Sidecar.RoughnessScale > 0.1f);
+		const float effectiveGlassRough =
+			(draw.Sidecar.Flags & vanilla_pbr::kPbrOverrideFlagOverrideRoughness) != 0 ? draw.Sidecar.RoughnessScale :
+																						 draw.Roughness * draw.Sidecar.RoughnessScale;
+		const bool rough = pbrTexture || effectiveGlassRough > 0.1f;
 		const bool seeThrough = _settings.GlassRefraction && (draw.Model == Model::kSolid || (draw.Model == Model::kThin && rough));
 		if (const bool traced = ScreenSpaceReflections::GetSingleton()->BindForwardTrace(a_context); traced || seeThrough) {
-			if (auto* background = _background.Capture(a_context)) {
+			// Demand-driven mip count: clear glass SSR only needs mips 0..3 (single CS_ColorMip03 dispatch);
+			// frosted/refractive glass lazily extends the pyramid to all 9 levels on demand.
+			const std::uint32_t neededLevels = seeThrough ? 9u : (rough ? 6u : 4u);
+			if (auto* background = _background.Capture(a_context, neededLevels)) {
 				draw.Flags |= seeThrough ? kSeeThrough : 0u;
 				draw.BackgroundLevels = static_cast<float>(_background.Levels());
 				engine::BindInjectionShaderResources(a_context, cs::render::kTranslucencyBackgroundSlot.first, 1, &background);
@@ -313,7 +433,7 @@ namespace cs::features
 				draw.Flags, property->alpha, material->baseColor.r, material->baseColor.g, material->baseColor.b, material->baseColor.a, material->baseColorScale,
 				material->environmentMaskScaleOrRefractionPower, material->falloffStartAngle, material->falloffStopAngle, material->falloffStartOpacity,
 				material->falloffStopOpacity, material->lightingInfluence);
-		return draw;
+		return plan;
 	}
 
 	void Translucency::DrawSettings()
@@ -348,6 +468,7 @@ namespace cs::features
 			.Field("draws_pbr_textures", _pbrTextureDraws.Last())
 			.Field("draws_sidecar", _sidecarDraws.Last())
 			.Field("draws_with_background", _backgroundDraws.Last())
+			.Field("draws_two_pass", _twoPassDraws.Last())
 			.Field("draws_with_second_target", _sharedTargetDraws.load(std::memory_order_relaxed))
 			.Field("shaders_ready", _shadersReady.load(std::memory_order_relaxed))
 			.Field("background_copies", _background.Copies())

@@ -52,17 +52,24 @@ namespace cs::features
 			[[nodiscard]] std::uint32_t Last() const noexcept { return last.load(std::memory_order_relaxed); }
 		};
 
+		struct DrawPlan
+		{
+			translucency::DrawCB draw;
+			std::optional<bool> twoSidedOverride;
+		};
+
 		Translucency() = default;
 		bool ValidateInjectionPrerequisites(std::string& a_error) override;
-		// Render thread, per effect draw: the forward shader, the material's constants and the blend state of its model.
+		// Render thread, per effect draw: the forward shader, the material's constants and the blend/cull/depth states.
 		void Bind(ID3D11DeviceContext* a_context);
-		[[nodiscard]] translucency::DrawCB Describe(ID3D11DeviceContext* a_context, ID3D11BlendState* a_blend, std::uint32_t a_variantFlags);
+		[[nodiscard]] DrawPlan Describe(ID3D11DeviceContext* a_context, ID3D11BlendState* a_blend, std::uint32_t a_variantFlags);
 
 		settings::LiveSettings<translucency::kSchema> _live;
 		const translucency::Settings& _settings = _live.Get();
 		// Without and with vertex colors.
 		std::array<std::optional<engine::SubstitutePixelShader>, 2> _shaders;
 		buffer::CachedConstantBuffer<translucency::DrawCB> _drawBuffer;
+		buffer::CachedConstantBuffer<translucency::DrawCB> _secondPassBuffer;
 		translucency::Background _background;
 		std::unordered_set<std::string> _seenMaterials;
 		std::atomic_bool _releaseGpuResources{ false };
@@ -71,6 +78,7 @@ namespace cs::features
 		Counter _pbrTextureDraws;
 		Counter _sidecarDraws;
 		Counter _backgroundDraws;
+		Counter _twoPassDraws;
 		std::atomic_uint32_t _sharedTargetDraws{ 0 };
 		std::atomic_bool _shadersReady{ false };
 	};

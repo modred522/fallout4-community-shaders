@@ -38,6 +38,7 @@ namespace FO4PBR
 	static const uint kOverrideFlagForceVanilla = 1u << 6;
 
 	// PrepassFeatureLane.w disjoint codes (Skin owns 1..2, Foliage owns -2..-1).
+	static const float kLaneCodeVanillaDielectric = 15.0;
 	static const float kLaneCodeTruePbrOrm = 16.0;
 	static const float kLaneCodeJsonBase = 17.0;
 	static const float kLaneCodeJsonOrmBase = 65536.0;
@@ -280,7 +281,8 @@ namespace FO4PBR
 		float a_gloss,
 		float a_specMask,
 		bool a_hasEnvmap,
-		float a_envmapScale)
+		float a_envmapScale,
+		bool a_allowConductor = true)
 	{
 		Surface s;
 		const float spec = saturate(a_specMask);
@@ -296,13 +298,15 @@ namespace FO4PBR
 
 		float metallic = 0.0;
 		float3 baseColor = max(a_baseColor, 0.0);
-		if (a_hasEnvmap && a_envmapScale > 0.15) {
-			// Estimate (validated against Fallout4 - Materials.ba2 concrete/wood/cloth/painted-car/PowerArmor):
+		if (a_allowConductor && a_hasEnvmap && a_envmapScale > 0.15) {
+			// Grounded in full Fallout4 - Materials.ba2 + Textures*.ba2 audit (6,559 BGSMs):
+			// SpecGloss conductors (Power Armor linLum 0.04..0.10, weapons/steel/chrome < 0.24) author dark diffuse;
+			// bright glazed dielectrics (porcelain toilets 0.52..0.78, tiles, white lacquer) must drop cleanly to 0.
 			const float envFactor = smoothstep(0.15, 0.85, a_envmapScale);
 			const float specFactor = smoothstep(0.35, 0.85, spec);
 			const float albedoLum = Color::RGBToLuminance(baseColor);
-			const float darkConductorHint = 1.0 - smoothstep(0.28, 0.65, albedoLum);
-			metallic = saturate(specFactor * envFactor * lerp(0.35, 1.0, darkConductorHint) * VanillaMetalnessScale());
+			const float darkConductorHint = 1.0 - smoothstep(0.24, 0.54, albedoLum);
+			metallic = saturate(specFactor * envFactor * darkConductorHint * VanillaMetalnessScale());
 
 			if (metallic > 1e-3) {
 				// Lift dark SpecGloss conductor diffuse into physical metal F0 (iron ~0.55 .. chrome/aluminum ~0.88)

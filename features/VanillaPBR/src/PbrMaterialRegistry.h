@@ -35,6 +35,9 @@ namespace spdlog
 namespace cs::features::vanilla_pbr
 {
 	// PrepassFeatureLane.w disjoint codes for Unified PBR (Skin uses 1..2, Foliage uses -2..-1).
+	// 15.0 marks vanilla BGSMs whose authored envmap cubemap is an explicit dielectric/organic/glass cube
+	// (e.g. *_dielectric.dds, *_dialectric.dds, eyecubemap, mudpond, outsideoldtownreflectcube, museumintcube).
+	inline constexpr float kPbrLaneCodeVanillaDielectric = 15.0f;
 	inline constexpr float kPbrLaneCodeTruePbrOrm = 16.0f;
 	inline constexpr float kPbrLaneCodeJsonBase = 17.0f;
 	// JSON override whose specular texture is also an auto-detected 3/4-channel *_orm.dds / *_pbr.dds:
@@ -88,6 +91,9 @@ namespace cs::features::vanilla_pbr
 		float Dispersion = 0.0f;                                 // "dispersion": 20 / Abbe number, as in KHR_materials_dispersion
 		std::optional<float> Thickness;                          // "thickness" of a solid body, in cm
 		std::optional<std::array<float, 3>> TransmittanceColor;  // "transmittanceColor" at normal incidence
+		std::optional<bool> TwoSided;                            // "twoSided": force 2-pass CullFront->CullBack (true) or 1-pass (false)
+		std::optional<float> FilmOpacity;                        // "filmOpacity": multiplier on L0/L1 surface film opacity [0..4]
+		std::optional<float> FilmRoughness;                      // "filmRoughness": substrate dirt/paint roughness [0.04..1], decoupled from glass interface
 	};
 
 	// One sidecar: the surface, shared by opaque and translucent materials, and the body under it.
@@ -105,6 +111,9 @@ namespace cs::features::vanilla_pbr
 
 	// True for a texture with that suffix and the channels of an ORM set (3 or 4).
 	[[nodiscard]] bool IsTruePbrTexture(const RE::NiTexture* a_texture) noexcept;
+
+	// True for Bethesda's authored dielectric/organic/glass envmap cubemaps (non-metal reflections).
+	[[nodiscard]] bool IsDielectricCubemapPath(std::string_view a_envPath) noexcept;
 
 	// Parses one sidecar JSON object.
 	[[nodiscard]] bool ParsePbrSidecarJson(std::string_view a_jsonText, PbrSidecar& a_out, std::string& a_error);
@@ -139,14 +148,73 @@ namespace cs::features::vanilla_pbr
 		static float ClassifyDraw(cs::engine::PrepassDrawContext& a_draw) noexcept;
 
 	private:
+		struct LookupKey
+		{
+			std::string a;
+			std::string b;
+			std::string c;
+		};
+		struct LookupKeyView
+		{
+			std::string_view a;
+			std::string_view b;
+			std::string_view c;
+		};
+		struct LookupKeyHash
+		{
+			using is_transparent = void;
+			[[nodiscard]] static std::size_t Combine(std::string_view a_a, std::string_view a_b, std::string_view a_c) noexcept
+			{
+				const std::hash<std::string_view> h{};
+				std::size_t seed = h(a_a);
+				seed ^= h(a_b) + 0x9e3779b97f4a7c15ull + (seed << 6) + (seed >> 2);
+				seed ^= h(a_c) + 0x9e3779b97f4a7c15ull + (seed << 6) + (seed >> 2);
+				return seed;
+			}
+			[[nodiscard]] std::size_t operator()(const LookupKey& a_k) const noexcept { return Combine(a_k.a, a_k.b, a_k.c); }
+			[[nodiscard]] std::size_t operator()(const LookupKeyView& a_k) const noexcept { return Combine(a_k.a, a_k.b, a_k.c); }
+		};
+		struct LookupKeyEqual
+		{
+			using is_transparent = void;
+			[[nodiscard]] bool operator()(const LookupKey& a_l, const LookupKey& a_r) const noexcept
+			{
+				return a_l.a == a_r.a && a_l.b == a_r.b && a_l.c == a_r.c;
+			}
+			[[nodiscard]] bool operator()(const LookupKey& a_l, const LookupKeyView& a_r) const noexcept
+			{
+				return a_l.a == a_r.a && a_l.b == a_r.b && a_l.c == a_r.c;
+			}
+			[[nodiscard]] bool operator()(const LookupKeyView& a_l, const LookupKey& a_r) const noexcept
+			{
+				return a_l.a == a_r.a && a_l.b == a_r.b && a_l.c == a_r.c;
+			}
+		};
+		struct TransparentStringHash
+		{
+			using is_transparent = void;
+			[[nodiscard]] std::size_t operator()(std::string_view a_s) const noexcept { return std::hash<std::string_view>{}(a_s); }
+		};
+		struct TransparentStringEqual
+		{
+			using is_transparent = void;
+			[[nodiscard]] bool operator()(std::string_view a_l, std::string_view a_r) const noexcept { return a_l == a_r; }
+		};
+
 		PbrMaterialRegistry() = default;
 
 		[[nodiscard]] float LookupOverrideSlotLocked(std::string_view a_bgsmPath, std::string_view a_specTexPath, std::string_view a_diffTexPath) const;
+		[[nodiscard]] float LookupOverrideSlotCached(std::string_view a_bgsmPath, std::string_view a_specTexPath, std::string_view a_diffTexPath) const;
+		[[nodiscard]] bool IsDielectricCubemapCached(std::string_view a_envPath) const;
 
 		mutable std::shared_mutex _mutex;
 		std::unordered_map<std::string, std::uint32_t> _keyToSlot;
 		std::vector<PbrMaterialOverride> _overrides;
 		std::vector<TranslucentBody> _bodies;  // by the same slots
+		// Zero-allocation transparent caches for hot render-thread draw classification; cleared on ScanDirectory().
+		mutable std::shared_mutex _cacheMutex;
+		mutable std::unordered_map<LookupKey, float, LookupKeyHash, LookupKeyEqual> _slotCache;
+		mutable std::unordered_map<std::string, bool, TransparentStringHash, TransparentStringEqual> _dielectricCubeCache;
 		std::atomic_bool _scanned{ false };
 		std::atomic_uint32_t _overrideCount{ 0u };
 		std::atomic_bool _gpuDirty{ true };

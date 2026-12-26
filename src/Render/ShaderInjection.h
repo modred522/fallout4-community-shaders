@@ -109,6 +109,18 @@ namespace cs::engine
 		UINT instanceCount = 1u;
 	};
 
+	// Optional second pass replayed immediately after the active draw (e.g. CullFront -> CullBack translucent walls).
+	struct InjectionSecondPass
+	{
+		ID3D11DeviceContext* context = nullptr;
+		ID3D11RasterizerState* rasterizer = nullptr;
+		ID3D11DepthStencilState* depthStencil = nullptr;
+		UINT stencilRef = 0u;
+		bool setDepthStencil = false;
+		ID3D11Buffer* psConstantBuffer = nullptr;
+		UINT psConstantBufferSlot = 0u;
+	};
+
 	// Attaches HS/DS tessellation (with optional VS override and sub-patch instancing) for one draw;
 	// the draw scope restores prior state and unbinds DS SRVs.
 	bool BindInjectionTessellation(
@@ -120,6 +132,10 @@ namespace cs::engine
 		ID3D11HullShader* a_restHull = nullptr,
 		UINT a_instanceCount = 1u) noexcept;
 	[[nodiscard]] InjectionTessellationInstancing GetActiveInjectionTessellationInstancing() noexcept;
+	// Schedules a second draw pass inside the active pixel-shader draw scope; the scope restores RS/DSS afterward.
+	bool BindInjectionSecondPass(const InjectionSecondPass& a_pass) noexcept;
+	[[nodiscard]] InjectionSecondPass GetActiveInjectionSecondPass() noexcept;
+	void ApplyInjectionSecondPass(const InjectionSecondPass& a_pass) noexcept;
 	// Plugin GPU work or engine resets may change bindings the caches trust.
 	void InvalidateShaderInjectionBindings() noexcept;
 	// For shaders set outside a technique bind; nothing resolved to dispatch.
@@ -167,6 +183,16 @@ namespace cs::engine
 		{
 			return { _context, _tessRestHull, _tessInstanceCount };
 		}
+		bool SetSecondPass(const InjectionSecondPass& a_pass) noexcept
+		{
+			if (!a_pass.context)
+				return false;
+			if (!_context)
+				_context = a_pass.context;
+			_secondPass = a_pass;
+			return true;
+		}
+		[[nodiscard]] InjectionSecondPass GetSecondPass() const noexcept { return _secondPass; }
 
 	private:
 		struct Resource
@@ -216,6 +242,7 @@ namespace cs::engine
 		UINT _tessInstanceCount = 1u;
 		D3D11_PRIMITIVE_TOPOLOGY _topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
 		bool _tessellationCaptured = false;
+		InjectionSecondPass _secondPass{};
 	};
 	using ScopedPixelShaderInjectionBindings = ScopedShaderInjectionBindings;
 

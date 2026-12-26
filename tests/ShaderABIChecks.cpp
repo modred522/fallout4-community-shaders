@@ -666,7 +666,7 @@ namespace
 		const ABIField fields[]{ ABI(DrawCB, Model), ABI(DrawCB, Flags), ABI(DrawCB, ReflectionWeight), ABI(DrawCB, FacingOpacity),
 			ABI(DrawCB, TransmittanceColor), ABI(DrawCB, IndexOfRefraction),
 			ABI(DrawCB, Thickness), ABI(DrawCB, Dispersion), ABI(DrawCB, MaterialAlpha), ABI(DrawCB, BackgroundLevels),
-			ABI(DrawCB, Roughness), ABI(DrawCB, DrawPad), ABI(DrawCB, Sidecar) };
+			ABI(DrawCB, Roughness), ABI(DrawCB, FilmOpacity), ABI(DrawCB, FilmRoughness), ABI(DrawCB, DrawPad), ABI(DrawCB, Sidecar) };
 		if (const auto mismatch = CheckConstantBuffer(forward.Get(), { "TranslucencyDraw", cs::render::kTranslucencyDrawSlot, sizeof(DrawCB), fields, "Sidecar", PbrOverrideFields() }); !mismatch.empty())
 			return mismatch;
 		if (BindPoint(forward.Get(), "FO4Translucency::TranslucencyBackground") != cs::render::kTranslucencyBackgroundSlot)
