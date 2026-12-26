@@ -106,6 +106,14 @@ RWTexture2D<float3> OutNFRadiance : register(u1);
 	if ((Flags.x & 4u) == 0u)
 		depthM = clamp(abs(viewPos.z) * kNfMetersPerUnit, 0.05, 50000.0);
 
+	// CS_NFTrace skips origins >= 160 m with max 5 m rays, so distant geometry >= 170 m can never be hit;
+	// preserve exact NFDepth for edge tests while skipping 5 GBuffer/Deferred loads + 8-probe DDGI lookup.
+	if (depthM >= 170.0) {
+		OutNFDepth[a_dtid] = depthM;
+		OutNFRadiance[a_dtid] = float3(0.0, 0.0, 0.0);
+		return;
+	}
+
 	float3 diff = max(0.0, DeferredDiffuse.Load(int3(fullPx, 0)));
 	if ((Flags.x & 1u) != 0u)
 		diff += max(0.0, DeferredDiffuseTiled.Load(int3(fullPx, 0)));
@@ -295,8 +303,12 @@ RWTexture2D<float4> OutNFHistory : register(u0);
 		return;
 
 	float curDepthM = NFDepth.Load(int3(a_dtid, 0));
+	if (curDepthM >= 160.0) {
+		OutNFHistory[a_dtid] = float4(0.0, 0.0, 0.0, 0.0);
+		return;
+	}
 	float4 raw = NFRaw.Load(int3(a_dtid, 0));
-	if (curDepthM >= 160.0 || (Flags.x & 2u) == 0u) {
+	if ((Flags.x & 2u) == 0u) {
 		OutNFHistory[a_dtid] = raw;
 		return;
 	}
@@ -366,11 +378,11 @@ RWTexture2D<float4> OutNFResolved : register(u0);
 		return;
 
 	float d0 = NFDepth.Load(int3(a_dtid, 0));
-	float4 c0 = NFHistoryIn.Load(int3(a_dtid, 0));
 	if (d0 >= 160.0) {
 		OutNFResolved[a_dtid] = float4(0.0, 0.0, 0.0, 0.0);
 		return;
 	}
+	float4 c0 = NFHistoryIn.Load(int3(a_dtid, 0));
 
 	float3 n0 = FO4GBuffer::DecodeViewNormal(GBufferNormal.Load(int3(NfToFullPixel(a_dtid), 0)).xy);
 	float depthSigma = max(0.08 * d0, 0.14);  // Physical-meter depth stopping scale

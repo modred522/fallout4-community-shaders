@@ -171,10 +171,20 @@ void SampleSkylightingVolume(float3 a_posMS, out float4 a_sh, out float a_fade)
 	float3 dists = min(uvw, 1.0 - uvw);
 	a_fade = saturate(min(dists.x, min(dists.y, dists.z)) / 0.05);
 
-	// Point-trilinear sample using 2x2x2 toroidal probe fetch.
+	// Hardware trilinear fast path (>96% of voxels): when the 2x2x2 footprint stays inside [0, arrayDim - 2]
+	// in both logical and toroidal physical coords, one SampleLevel(LinearClamp) matches the 8-tap loop exactly.
 	float3 cellCoord = uvw * float3(arrayDim);
 	int3 c000 = int3(floor(cellCoord - 0.5));
 	float3 f = cellCoord - 0.5 - float3(c000);
+	if (all(c000 >= 0) && all(uint3(c000) < (arrayDim - 1u))) {
+		uint3 t0 = (uint3(c000) + SharedData::skylightingSettings.ArrayOrigin.xyz) % arrayDim;
+		if (all(t0 < (arrayDim - 1u))) {
+			a_sh = SkylightingProbes.SampleLevel(LinearClamp, (float3(t0) + f + 0.5) / float3(arrayDim), 0);
+			return;
+		}
+	}
+
+	// Seam/border fallback: point-trilinear sample using 2x2x2 toroidal probe fetch.
 	float4 sum = 0.0;
 	float wSum = 0.0;
 	[unroll] for (int k = 0; k < 2; ++k)
@@ -219,28 +229,25 @@ float EvaluateSkyVis(float4 a_sh, float a_fade, float3 a_normalWS)
 	return lerp(hemiFallback, vis, a_fade);
 }
 
-// Evaluates physical Sky IBL SH (exact match to IBL.hlsli:40 & AmbientConsumer.hlsli:48 using -normalWS).
-float3 EvaluateSkyColor(float3 a_normalWS)
+// Evaluates physical Sky IBL SH using preloaded SH bands (6x fewer SkyIBLSH loads across 6 faces).
+float3 EvaluateSkyColorCached(float3 a_normalWS, bool a_useSkyIbl, float4 a_shR, float4 a_shG, float4 a_shB)
 {
 	const bool pureSky = (CascadeAndFlags.y & 32u) != 0u;
-	if ((CascadeAndFlags.y & 8u) != 0u && !SharedData::InInterior) {
+	if (a_useSkyIbl) {
 		float3 dir = -a_normalWS;
-		float4 shR = SkyIBLSH.Load(int3(0, 0, 0));
-		float4 shG = SkyIBLSH.Load(int3(1, 0, 0));
-		float4 shB = SkyIBLSH.Load(int3(2, 0, 0));
 		float3 sky;
 		if (pureSky) {
 			sh2 lobe = SphericalHarmonics::EvaluateCosineLobe(dir);
 			sky = float3(
-					  SphericalHarmonics::FuncProductIntegral(shR, lobe),
-					  SphericalHarmonics::FuncProductIntegral(shG, lobe),
-					  SphericalHarmonics::FuncProductIntegral(shB, lobe)) /
+					  SphericalHarmonics::FuncProductIntegral(a_shR, lobe),
+					  SphericalHarmonics::FuncProductIntegral(a_shG, lobe),
+					  SphericalHarmonics::FuncProductIntegral(a_shB, lobe)) /
 			      Math::PI;
 		} else {
 			sky = float3(
-					  SphericalHarmonics::SHHallucinateZH3Irradiance(shR, dir),
-					  SphericalHarmonics::SHHallucinateZH3Irradiance(shG, dir),
-					  SphericalHarmonics::SHHallucinateZH3Irradiance(shB, dir)) /
+					  SphericalHarmonics::SHHallucinateZH3Irradiance(a_shR, dir),
+					  SphericalHarmonics::SHHallucinateZH3Irradiance(a_shG, dir),
+					  SphericalHarmonics::SHHallucinateZH3Irradiance(a_shB, dir)) /
 			      Math::PI;
 		}
 		sky = max(0.0, sky);
@@ -250,6 +257,96 @@ float3 EvaluateSkyColor(float3 a_normalWS)
 	float3 amb = max(0.0, FO4SharedData::GetAmbientLinear(a_normalWS));
 	return pureSky ? (amb * saturate(0.5 + 0.5 * a_normalWS.z)) : amb;
 }
+
+// Exact zero-loss buried-face test for a 2x2x2 solid surface cell:
+// returns true iff EVERY solid voxel v in the 2x2x2 sub-cell has a solid neighbor at v + dir(a_face),
+// making it mathematically impossible for any axis-aligned DDA ray traveling along -dir to hit face a_face.
+bool IsSolidFaceBuried(
+	uint2 a_brickSolid64,
+	int3 a_worldBrick,
+	uint3 a_subCell,
+	uint a_cascade,
+	int3 a_minBrick,
+	uint a_face)
+{
+	const uint axis = a_face >> 1u;
+	const int signStep = ((a_face & 1u) == 0u) ? 1 : -1;
+	const uint3 baseLoc = a_subCell << 1u;
+	const uint backCoord = (signStep > 0) ? 0u : 1u;
+	const uint frontCoord = 1u - backCoord;
+
+	// Step 1 (zero texture fetches): check all 4 back-plane voxels against their in-cell front-plane neighbors.
+	uint frontNeedMask = 0u;
+	[unroll] for (uint v = 0u; v < 2u; ++v)
+	{
+		[unroll] for (uint u = 0u; u < 2u; ++u)
+		{
+			uint3 backLoc = baseLoc;
+			uint3 frontLoc = baseLoc;
+			if (axis == 0u) {
+				backLoc += uint3(backCoord, u, v);
+				frontLoc += uint3(frontCoord, u, v);
+			} else if (axis == 1u) {
+				backLoc += uint3(u, backCoord, v);
+				frontLoc += uint3(u, frontCoord, v);
+			} else {
+				backLoc += uint3(u, v, backCoord);
+				frontLoc += uint3(u, v, frontCoord);
+			}
+			const bool backSolid = GiTestBrick64(a_brickSolid64, backLoc);
+			const bool frontSolid = GiTestBrick64(a_brickSolid64, frontLoc);
+			if (backSolid && !frontSolid)
+				return false;
+			if (frontSolid)
+				frontNeedMask |= (1u << (u + (v << 1u)));
+		}
+	}
+	if (frontNeedMask == 0u)
+		return true;
+
+	// Step 2: check front-plane solid voxels against their neighbor in the adjacent sub-cell (same brick for half of all faces!).
+	const int nextAxisLoc = int((axis == 0u ? baseLoc.x : (axis == 1u ? baseLoc.y : baseLoc.z)) + frontCoord) + signStep;
+	uint2 neighborBrick64 = a_brickSolid64;
+	uint neighborAxisLoc = uint(nextAxisLoc);
+	if (nextAxisLoc < 0 || nextAxisLoc >= 4) {
+		int3 nWorldBrick = a_worldBrick + int3(axis == 0u ? signStep : 0, axis == 1u ? signStep : 0, axis == 2u ? signStep : 0);
+		if (any(nWorldBrick < a_minBrick) || any(nWorldBrick >= (a_minBrick + 32)))
+			return false;
+		uint3 nPhysBrick = GiWorldBrickToPhys(nWorldBrick, a_cascade);
+		if ((OccupancyMip0.Load(int4(nPhysBrick, 0)) & kGiOccSolidBit) == 0u)
+			return false;
+		neighborBrick64 = GiLoadBrick64(SolidBricks, nPhysBrick);
+		neighborAxisLoc = (signStep > 0) ? 0u : 3u;
+	}
+
+	[unroll] for (uint v = 0u; v < 2u; ++v)
+	{
+		[unroll] for (uint u = 0u; u < 2u; ++u)
+		{
+			if ((frontNeedMask & (1u << (u + (v << 1u)))) == 0u)
+				continue;
+			uint3 nLoc = baseLoc;
+			if (axis == 0u)
+				nLoc = uint3(neighborAxisLoc, baseLoc.y + u, baseLoc.z + v);
+			else if (axis == 1u)
+				nLoc = uint3(baseLoc.x + u, neighborAxisLoc, baseLoc.z + v);
+			else
+				nLoc = uint3(baseLoc.x + u, baseLoc.y + v, neighborAxisLoc);
+			if (!GiTestBrick64(neighborBrick64, nLoc))
+				return false;
+		}
+	}
+	return true;
+}
+
+static const uint kGiMaxCellLocalLights = 16u;
+struct GICellLocalLight
+{
+	float3 lightDir;
+	float dist;
+	float3 baseColor;
+	uint shadowInfo;  // bit 31 = useLocalShadow, bits 0..30 = localShadowIndex
+};
 
 [numthreads(4, 4, 4)] void CS_RelightSurfaceCache(
 	uint3 a_groupId : SV_GroupID,
@@ -312,7 +409,8 @@ float3 EvaluateSkyColor(float3 a_normalWS)
 	}
 
 	uint3 subCell = uint3(worldSurf & 1);
-	uint solidMask = ((m0 & kGiOccSolidBit) != 0u) ? GiExtractSubVoxelMask(GiLoadBrick64(SolidBricks, physBrick), subCell) : 0u;
+	uint2 brickSolid64 = ((m0 & kGiOccSolidBit) != 0u) ? GiLoadBrick64(SolidBricks, physBrick) : uint2(0u, 0u);
+	uint solidMask = ((m0 & kGiOccSolidBit) != 0u) ? GiExtractSubVoxelMask(brickSolid64, subCell) : 0u;
 	uint foliageMask = ((m0 & kGiOccFoliageBit) != 0u) ? GiExtractSubVoxelMask(GiLoadBrick64(FoliageBricks, physBrick), subCell) : 0u;
 	if ((solidMask | foliageMask) == 0u) {
 		for (uint f = 0u; f < faceCount; ++f)
@@ -336,8 +434,66 @@ float3 EvaluateSkyColor(float3 a_normalWS)
 
 	float4 skySH = float4(sqrt(4.0 * Math::PI), 0.0, 0.0, 0.0);
 	float skyFade = 0.0;
-	if (evalSky)
+	const bool useSkyIbl = evalSky && ((CascadeAndFlags.y & 8u) != 0u);
+	float4 shR = 0.0;
+	float4 shG = 0.0;
+	float4 shB = 0.0;
+	if (evalSky) {
 		SampleSkylightingVolume(cellPosMS, skySH, skyFade);
+		if (useSkyIbl) {
+			shR = SkyIBLSH.Load(int3(0, 0, 0));
+			shG = SkyIBLSH.Load(int3(1, 0, 0));
+			shB = SkyIBLSH.Load(int3(2, 0, 0));
+		}
+	}
+
+	// Hoist per-cell local-light setup (distance, sqrt, cone falloff, attenuation, gamma decode) ONCE per cell
+	// instead of repeating it 6x across all 6 directional faces.
+	GICellLocalLight cellLights[kGiMaxCellLocalLights];
+	uint cellLightCount = 0u;
+	if (groupLights > 0u) {
+		[loop] for (uint gi = 0u; gi < groupLights; ++gi)
+		{
+			uint li = gs_groupLights[gi];
+			LightLimitFix::Light l = LocalLights[li];
+			float3 toLight = l.positionWS.xyz - cellPosMS;
+			float distSq = dot(toLight, toLight);
+			if (distSq >= l.radius * l.radius)
+				continue;
+			float dist = sqrt(max(distSq, 1.0));
+			float3 lightDir = toLight / dist;
+			const bool useLocalShadow = hasLocalShadowMaps && ((l.lightFlags & LightLimitFix::LightFlags::LocalShadow) != 0u);
+			float coneAtten = 1.0;
+			if (!useLocalShadow) {
+				GILocalLightCone cone = LocalCones[li];
+				if (cone.exponent > 0.0) {
+					float cosAng = saturate(dot(-lightDir, cone.direction));
+					float t = saturate(1.0 - (1.0 - cosAng) / max(1.0 - cone.cosHalfAngle, 1e-4));
+					coneAtten = min(pow(t, cone.exponent), 1.0);
+					if (coneAtten <= 1e-4)
+						continue;
+				}
+			}
+			float x = saturate(dist * l.invRadius);
+			float nativeAtten = pow(max(0.0, 1.0 - x * x), 2.2);
+			float atten = ((l.lightFlags & LightLimitFix::LightFlags::InverseSquare) != 0u) ?
+			                  LightLimitFix::GetAttenuation(dist, l) :
+			                  nativeAtten;
+			float3 linColor = ((l.lightFlags & LightLimitFix::LightFlags::Linear) != 0u) ?
+			                      l.color :
+			                      TransferFunctions::SignedGamma22ToLinear(l.color);
+			float3 baseColor = max(0.0, linColor) * (l.fade * atten * coneAtten);
+			if (dot(baseColor, float3(0.2126, 0.7152, 0.0722)) <= 1e-4)
+				continue;
+			if (cellLightCount < kGiMaxCellLocalLights) {
+				cellLights[cellLightCount].lightDir = lightDir;
+				cellLights[cellLightCount].dist = dist;
+				cellLights[cellLightCount].baseColor = baseColor;
+				cellLights[cellLightCount].shadowInfo = useLocalShadow ? (0x80000000u | (l.localShadowIndex & 0x7FFFFFFFu)) : 0u;
+				++cellLightCount;
+			}
+		}
+	}
 
 	float3 emissive = (cascade < 2u) ? SurfaceEmissive.Load(int4(GiWorldSurfToEmissivePhys(worldSurf, cascade), 0)) : float3(0.0, 0.0, 0.0);
 	// Default albedo for unseen faces: Kodak 18% neutral gray for solid architecture, natural olive green for unseen kTreeAnim foliage.
@@ -345,6 +501,10 @@ float3 EvaluateSkyColor(float3 a_normalWS)
 
 	for (uint f = 0u; f < faceCount; ++f) {
 		uint3 physFace = GiWorldSurfToPhys(worldSurf, cascade, f);
+		if (cascade < 2u && !isFoliageOnly && foliageMask == 0u && IsSolidFaceBuried(brickSolid64, worldBrick, subCell, cascade, minBrick, f)) {
+			OutSurfaceRadiance[physFace] = float3(0.0, 0.0, 0.0);
+			continue;
+		}
 		float4 albTex = SurfaceAlbedo.Load(int4(physFace, 0));
 		float3 albedo = (albTex.a > 0.005) ? lerp(defaultAlbedo, GiDecodeAlbedo(albTex.rgb), saturate(albTex.a * 4.0)) : defaultAlbedo;
 		// Physical energy-conservation ceiling (spectral radius <= 0.80^2 = 0.64 guarantees stable infinite multi-bounce).
@@ -382,64 +542,37 @@ float3 EvaluateSkyColor(float3 a_normalWS)
 			direct = sunColor * (ndl * sunVis * cloudShadow);
 		}
 
-		// Phase 4B & Interior Phase 2: Active LightLimitFix local point & spot lights
-		// (exact FO4 attenuation, hardware LocalShadowMaps when present + waterproof 3D DDA voxel shadow fallback).
-		if (groupLights > 0u) {
+		// Phase 4B & Interior Phase 2: Active LightLimitFix local point & spot lights (consuming hoisted per-cell setup).
+		if (cellLightCount > 0u) {
 			float3 localDirect = float3(0.0, 0.0, 0.0);
 			float3 shadowBaseWS = cellCenterWS + faceN * (0.80 * surfSize);
 			float3 shadowBaseMS = shadowBaseWS - FrameBuffer::CameraPosAdjust.xyz;
 			const float shadowLumThresh = inInterior ? 0.006 : 0.015;
-			[loop] for (uint gi = 0u; gi < groupLights; ++gi)
+			[loop] for (uint ci = 0u; ci < cellLightCount; ++ci)
 			{
-				uint li = gs_groupLights[gi];
-				LightLimitFix::Light l = LocalLights[li];
-				float3 toLight = l.positionWS.xyz - cellPosMS;
-				float distSq = dot(toLight, toLight);
-				if (distSq >= l.radius * l.radius)
-					continue;
-				float dist = sqrt(max(distSq, 1.0));
-				float3 lightDir = toLight / dist;
-				float lNdlRaw = dot(faceN, lightDir);
+				const GICellLocalLight cl = cellLights[ci];
+				float lNdlRaw = dot(faceN, cl.lightDir);
 				float lNdl = isFoliageOnly ? (saturate(lNdlRaw) + 0.35 * saturate(-lNdlRaw)) : saturate(lNdlRaw);
 				if (lNdl <= 1e-4)
 					continue;
 
-				const bool useLocalShadow = hasLocalShadowMaps && ((l.lightFlags & LightLimitFix::LightFlags::LocalShadow) != 0u);
-				float coneAtten = 1.0;
-				if (!useLocalShadow) {
-					GILocalLightCone cone = LocalCones[li];
-					if (cone.exponent > 0.0) {
-						float cosAng = saturate(dot(-lightDir, cone.direction));
-						float t = saturate(1.0 - (1.0 - cosAng) / max(1.0 - cone.cosHalfAngle, 1e-4));
-						coneAtten = min(pow(t, cone.exponent), 1.0);
-						if (coneAtten <= 1e-4)
-							continue;
-					}
-				}
-
-				float x = saturate(dist * l.invRadius);
-				float nativeAtten = pow(max(0.0, 1.0 - x * x), 2.2);
-				float atten = ((l.lightFlags & LightLimitFix::LightFlags::InverseSquare) != 0u) ?
-				                  LightLimitFix::GetAttenuation(dist, l) :
-				                  nativeAtten;
-				float3 linColor = ((l.lightFlags & LightLimitFix::LightFlags::Linear) != 0u) ?
-				                      l.color :
-				                      TransferFunctions::SignedGamma22ToLinear(l.color);
-				float3 contrib = max(0.0, linColor) * (l.fade * atten * coneAtten * lNdl);
+				float3 contrib = cl.baseColor * lNdl;
 				float contribLum = dot(contrib, float3(0.2126, 0.7152, 0.0722));
 				if (contribLum <= 1e-4)
 					continue;
 
 				float vis = 1.0;
+				const bool useLocalShadow = (cl.shadowInfo & 0x80000000u) != 0u;
 				if (useLocalShadow) {
+					const uint shadowIdx = cl.shadowInfo & 0x7FFFFFFFu;
 					vis = LightLimitFix::GetLocalShadow(
 						LightLimitFix::LocalShadowMaps,
 						LinearClamp,
-						LightLimitFix::LocalShadows[l.localShadowIndex],
-						l.localShadowIndex,
+						LightLimitFix::LocalShadows[shadowIdx],
+						shadowIdx,
 						shadowBaseMS,
 						FrameBuffer::CameraPosAdjust.xyz,
-						lightDir,
+						cl.lightDir,
 						false,
 						0.5,
 						SharedData::lightLimitFixSettings.LocalShadowTexelSize,
@@ -447,8 +580,8 @@ float3 EvaluateSkyColor(float3 a_normalWS)
 						0.0,
 						0.0);
 				} else if (contribLum > shadowLumThresh) {
-					float3 shadowStartWS = shadowBaseWS + lightDir * (0.65 * voxSize);
-					vis = TraceLocalLightVisibility(shadowStartWS, lightDir, dist, cascade, voxSize);
+					float3 shadowStartWS = shadowBaseWS + cl.lightDir * (0.65 * voxSize);
+					vis = TraceLocalLightVisibility(shadowStartWS, cl.lightDir, cl.dist, cascade, voxSize);
 				}
 				localDirect += contrib * vis;
 			}
@@ -459,7 +592,7 @@ float3 EvaluateSkyColor(float3 a_normalWS)
 		float3 skyIncident = float3(0.0, 0.0, 0.0);
 		if (evalSky) {
 			float skyVis = EvaluateSkyVis(skySH, skyFade, faceN);
-			skyIncident = EvaluateSkyColor(faceN) * skyVis;
+			skyIncident = EvaluateSkyColorCached(faceN, useSkyIbl, shR, shG, shB) * skyVis;
 		}
 
 		// Phase 3 infinite multi-bounce loop: feed previous frame's converged DDGI probe bounce back into Surface Cache.

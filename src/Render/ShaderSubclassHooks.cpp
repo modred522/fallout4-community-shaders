@@ -274,6 +274,27 @@ namespace cs::engine
 			return found != shaders.end() ? *found : nullptr;
 		}
 
+		[[nodiscard]] std::int32_t CachedPrepassLaneOffset(
+			const RE::BSShader* a_shader,
+			std::uint32_t a_descriptor) noexcept
+		{
+			struct OffsetEntry
+			{
+				const RE::BSShader* shader = nullptr;
+				std::uint32_t descriptor = 0;
+				std::int32_t offset = -1;
+			};
+			constexpr std::size_t kCacheSize = 128;
+			thread_local std::array<OffsetEntry, kCacheSize> t_cache{};
+			const std::size_t slot = (a_descriptor ^ (a_descriptor >> 7) ^ (a_descriptor >> 14)) & (kCacheSize - 1);
+			auto& entry = t_cache[slot];
+			if (entry.shader == a_shader && entry.descriptor == a_descriptor)
+				return entry.offset;
+			const std::int32_t offset = PrepassLaneOffset(FindPrepassPixelShader(a_shader, a_descriptor));
+			entry = { a_shader, a_descriptor, offset };
+			return offset;
+		}
+
 		// Constants are not cleared between draws, so unused components are written 0.
 		[[nodiscard]] PrepassLaneRequest MakePrepassLaneRequest(
 			RE::BSShader* a_shader,
@@ -284,7 +305,7 @@ namespace cs::engine
 				.path = a_path,
 				.descriptor = a_pass->passEnum,
 				.lane = {},
-				.offset = PrepassLaneOffset(FindPrepassPixelShader(a_shader, a_pass->passEnum))
+				.offset = CachedPrepassLaneOffset(a_shader, a_pass->passEnum)
 			};
 			PrepassDrawContext draw(a_pass, a_path);
 			for (std::size_t component = 0; component < kPrepassLaneComponents; ++component) {

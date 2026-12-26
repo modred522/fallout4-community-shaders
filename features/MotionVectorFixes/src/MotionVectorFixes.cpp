@@ -5,6 +5,7 @@
 #include <unordered_map>
 
 #include "Log.h"
+#include "Render/Engine.h"
 #include "Render/EngineCallSite.h"
 #include "Render/FeatureShaderBindings.h"
 #include "Render/FrameState.h"
@@ -111,18 +112,26 @@ namespace cs::features
 
 		void CorrectPreviousWorld(const cs::engine::LightingRenderPassesCall& a_call) noexcept
 		{
-			if (!Enabled())
+			if (!Enabled() || !a_call.geometry)
 				return;
-			const bool frozen = cs::render::GetFrameState().worldFrozen;
-			const bool loading = cs::render::IsAnyMenuOpen({ cs::render::TrackedMenu::kLoading });
+			thread_local std::uint32_t t_cachedFrame = UINT32_MAX;
+			thread_local bool t_cachedFrozen = false;
+			thread_local bool t_cachedLoading = false;
+			const std::uint32_t frame = cs::engine::GetFrameCount();
+			if (t_cachedFrame != frame) {
+				t_cachedFrame = frame;
+				t_cachedFrozen = cs::render::GetFrameState().worldFrozen;
+				t_cachedLoading = cs::render::IsAnyMenuOpen({ cs::render::TrackedMenu::kLoading });
+			}
+			if (t_cachedLoading)
+				return;
 			const bool lod =
 				a_call.property && a_call.property->flags.any(
 									   ShaderFlag::kLODObjects,
 									   ShaderFlag::kLODLandscape,
 									   ShaderFlag::kLODLandBlend,
 									   ShaderFlag::kMultiTextureLandscape);
-			if (a_call.geometry && !loading &&
-				(frozen || lod)) {
+			if (t_cachedFrozen || lod) {
 				a_call.geometry->previousWorld = a_call.geometry->world;
 				g_corrections.fetch_add(1, std::memory_order_relaxed);
 			}

@@ -44,6 +44,7 @@
 #include "Render/EffectRenderPasses.h"
 #include "Render/Engine.h"
 #include "Render/FeatureShaderBindings.h"
+#include "Render/FrameProfiler.h"
 #include "Render/FrameState.h"
 #include "Render/FullscreenPass.h"
 #include "Render/RenderExtents.h"
@@ -2663,19 +2664,30 @@ namespace cs::features
 	{
 		if (auto* context = GetImmediateContext()) {
 			const bool active = CanBind();
-			const bool needWaves = active && (_settings.dynamicWaves || _settings.waterFlow || _settings.oceanDisplacement || _settings.waterFoam || _settings.shorelineWaves || _settings.fluidRiverSurface || _settings.fluidRiverOpticsFoam);
+			// Dry interior cells (e.g., ConcordMuseum01, Vaults, buildings without flag kHasWater) contain zero
+			// water surfaces; skip 512^2 FFT ocean/river waves, hydro updates, and interactive ripples completely.
+			bool dryInteriorCell = false;
+			if (const auto* tes = RE::TES::GetSingleton(); tes && tes->interiorCell) {
+				dryInteriorCell = !tes->interiorCell->HasWater();
+			}
+			const bool activeWithWater = active && !dryInteriorCell;
+			const bool needWaves = activeWithWater && (_settings.dynamicWaves || _settings.waterFlow || _settings.oceanDisplacement || _settings.waterFoam || _settings.shorelineWaves || _settings.fluidRiverSurface || _settings.fluidRiverOpticsFoam);
 			if (needWaves) {
 				UpdateWaves(context);
-			} else if (active) {
-				EnsureW3AssetResources(GetDevice());
-				EnsureRiverAssetResources(GetDevice());
+			} else {
+				cs::render::profiling::MarkPassSkipped("WaterEffects::FFT_Waves_512");
+				if (activeWithWater) {
+					EnsureW3AssetResources(GetDevice());
+					EnsureRiverAssetResources(GetDevice());
+				}
 			}
-			if (active) {
+			if (activeWithWater) {
 				UpdateHydroMap(context);
 			}
-			if (active && _settings.interactiveRipples) {
+			if (activeWithWater && _settings.interactiveRipples) {
 				UpdateRipples(context);
 			} else {
+				cs::render::profiling::MarkPassSkipped("WaterEffects::InteractiveRipples_512");
 				_rippleForceClear = true;
 				_rippleReady.store(false, std::memory_order_release);
 			}

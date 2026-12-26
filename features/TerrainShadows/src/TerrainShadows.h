@@ -179,6 +179,8 @@ namespace cs::features
 		std::uint32_t _shadowUpdateIndex = 0;
 		std::uint32_t _slicesSinceRebuild = 0;
 		bool _pendingFullRefresh = false;
+		bool _hasCompletedSunDir = false;
+		std::array<float, 3> _completedSunDir{};
 		bool _gameHourSeeded = false;
 		float _lastGameHour = 0.0f;
 		bool _resourceInitFailed = false;

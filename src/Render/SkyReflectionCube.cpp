@@ -212,7 +212,8 @@ namespace cs::engine
 
 		// Never destroyed: static teardown must not free into the game heap.
 		RE::NiPointer<CubeCamera>* g_camera = nullptr;
-		std::uint32_t g_polarNext = 0;
+		std::array<FaceStamp, 2> g_polarStamps{};
+		std::uint32_t g_polarPending = (1u << 0) | (1u << 1);
 		std::array<FaceStamp, std::popcount(kSideFaces)> g_sideStamps{};
 		std::uint32_t g_sidePending = kSideFaces;
 		bool g_lastLod = false;
@@ -245,7 +246,8 @@ namespace cs::engine
 			if (g_faceMask.exchange(0, std::memory_order_relaxed) != 0)
 				g_counters.invalidations.fetch_add(1, std::memory_order_relaxed);
 			g_valid.store(false, std::memory_order_release);
-			g_polarNext = 0;
+			g_polarStamps = {};
+			g_polarPending = (1u << 0) | (1u << 1);
 			g_sideStamps = {};
 			g_sidePending = kSideFaces;
 			g_lodEye.reset();
@@ -700,6 +702,7 @@ namespace cs::engine
 			if (!changed)
 				return;
 			g_sidePending = kSideFaces;
+			g_polarPending |= (1u << (kDownFace - kPolarFirstFace));
 			g_lastLod = a_lod;
 			g_lodEye = a_eye;
 			g_lodWorldSpace = worldSpace;
@@ -742,7 +745,22 @@ namespace cs::engine
 			g_counters.faces.fetch_add(1, std::memory_order_relaxed);
 		}
 
-		// One polar face and at most one side face per frame; returns the faces drawn.
+		// At most one polar face a frame, gated by the same FaceStamp staleness as side faces.
+		[[nodiscard]] std::optional<std::uint32_t> NextPolarFace(const SkyMoment& a_now) noexcept
+		{
+			std::optional<std::uint32_t> pick;
+			for (std::uint32_t i = 0; i < g_polarStamps.size(); ++i) {
+				if (g_polarStamps[i].Stale(a_now))
+					g_polarPending |= 1u << i;
+				if ((g_polarPending & (1u << i)) && (!pick || g_polarStamps[i].Before(g_polarStamps[*pick])))
+					pick = i;
+			}
+			if (pick)
+				g_polarPending &= ~(1u << *pick);
+			return pick;
+		}
+
+		// At most one polar face and at most one side face per frame; returns the faces drawn.
 		[[nodiscard]] std::uint32_t RenderFaces(
 			CubeCamera& a_camera,
 			RE::BSMultiBoundNode& a_skyRoot,
@@ -751,20 +769,28 @@ namespace cs::engine
 			const float (&a_clear)[4],
 			const SkyMoment& a_now)
 		{
+			const bool lod = AnyConsumerWantsLod();
+			QueueLodRefresh(a_now.eye, lod);
+			const auto polarPick = NextPolarFace(a_now);
+			const auto sidePick = NextSideFace(a_now);
+			if (!polarPick && !sidePick)
+				return 0u;
+
 			const ScopedSkyRootCubeFlag skyFlag(a_skyRoot);
 			const ScopedClearColor clearColor(a_state, a_clear);
 			const ScopedCubeModeExit cubeMode(a_manager);
-			const bool lod = AnyConsumerWantsLod();
-			QueueLodRefresh(a_now.eye, lod);
-			const auto polar = kPolarFirstFace + g_polarNext;
-			// Upstream draws LOD on every face; +Z stays sky only to bound the cost.
-			ClickFace(a_camera, a_skyRoot, polar, lod && polar == kDownFace);
-			g_polarNext ^= 1;
-			std::uint32_t faces = 1u << polar;
-			if (const auto side = NextSideFace(a_now)) {
-				ClickFace(a_camera, a_skyRoot, *side, lod);
-				g_sideStamps[*side] = { true, a_now };
-				faces |= 1u << *side;
+			std::uint32_t faces = 0u;
+			if (polarPick) {
+				const auto polar = kPolarFirstFace + *polarPick;
+				// Upstream draws LOD on every face; +Z stays sky only to bound the cost.
+				ClickFace(a_camera, a_skyRoot, polar, lod && polar == kDownFace);
+				g_polarStamps[*polarPick] = { true, a_now };
+				faces |= 1u << polar;
+			}
+			if (sidePick) {
+				ClickFace(a_camera, a_skyRoot, *sidePick, lod);
+				g_sideStamps[*sidePick] = { true, a_now };
+				faces |= 1u << *sidePick;
 			}
 			return faces;
 		}
@@ -846,9 +872,11 @@ namespace cs::engine
 				if (!(faces & (1u << face)))
 					render::profiling::MarkPassSkipped(kFaceEvents[face]);
 			}
-			{
+			if (faces != 0u) {
 				cs::render::annotation::ScopedEvent publish("SkyReflectionCube::Publish");
 				g_published.Update(faces);
+			} else {
+				render::profiling::MarkPassSkipped("SkyReflectionCube::Publish");
 			}
 
 			g_counters.renders.fetch_add(1, std::memory_order_relaxed);

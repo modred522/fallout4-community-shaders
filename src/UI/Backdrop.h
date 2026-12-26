@@ -25,6 +25,8 @@ namespace cs::ui
 		bool Initialize(ID3D11Device* a_device) noexcept;
 		void Shutdown() noexcept;
 		void ReleaseTargets() noexcept;
+		[[nodiscard]] bool HasTargets() const noexcept { return _scene.texture || _frame.texture || _pyramid; }
+		void ClearLive() noexcept { _live = false; }
 
 		// Keeps the scene from the bound target, which the game's tone mapping has just drawn it to.
 		void TakeScene(ID3D11Device* a_device, ID3D11DeviceContext* a_context) noexcept;

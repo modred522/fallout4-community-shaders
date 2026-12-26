@@ -25,6 +25,7 @@
 #include "Render/Annotation.h"
 #include "Render/Engine.h"
 #include "Render/FeatureShaderBindings.h"
+#include "Render/FrameProfiler.h"
 #include "Render/RenderHooks.h"
 #include "Render/RendererContext.h"
 #include "Render/ShaderInjection.h"
@@ -416,7 +417,10 @@ namespace cs::features
 	std::string TerrainShadows::ResolveWorldspaceEditorId()
 	{
 		auto* tes = RE::TES::GetSingleton();
-		auto* worldspace = tes ? tes->worldSpace : nullptr;
+		// Interior cells never render exterior TESObjectLAND heightmap terrain, even if tes->worldSpace stays cached.
+		if (!tes || tes->interiorCell != nullptr || cs::engine::IsInterior())
+			return {};
+		auto* worldspace = tes->worldSpace;
 		// Heightmaps follow inherited land data.
 		while (worldspace) {
 			auto* parent = worldspace->GetParentWorld(
@@ -608,6 +612,7 @@ namespace cs::features
 		_shadowUpdateIndex = 0;
 		_slicesSinceRebuild = 0;
 		_pendingFullRefresh = true;
+		_hasCompletedSunDir = false;
 		_plan = {};
 		_debugHeightRange = { percentileRange.p01, percentileRange.p99 };
 
@@ -720,8 +725,24 @@ namespace cs::features
 		}
 
 		std::array<float, 3> sunDirection{};
-		if (!TryGetDescendingSunDirection(sunDirection))
+		if (!TryGetDescendingSunDirection(sunDirection)) {
+			cs::render::profiling::MarkPassSkipped("TerrainShadows::Update");
 			return false;
+		}
+
+		// Once a full sweep has populated the heightmap shadow field, skip redundant slice dispatches while
+		// the sun direction has moved less than ~0.16 deg (far below 1 heightmap texel) until a refresh is needed.
+		if (!a_refreshImmediately && _shadowPopulated.load(std::memory_order_acquire) &&
+			_shadowUpdateIndex == 0 && _hasCompletedSunDir) {
+			const float dotSun =
+				sunDirection[0] * _completedSunDir[0] +
+				sunDirection[1] * _completedSunDir[1] +
+				sunDirection[2] * _completedSunDir[2];
+			if (dotSun >= 0.999996f) {
+				cs::render::profiling::MarkPassSkipped("TerrainShadows::Update");
+				return true;
+			}
+		}
 
 		const auto width = _heightTexture->desc.Width;
 		const auto height = _heightTexture->desc.Height;
@@ -796,6 +817,10 @@ namespace cs::features
 			_fullRefreshes.fetch_add(1, std::memory_order_relaxed);
 		if (_slicesSinceRebuild >= _plan.maxUpdates)
 			_shadowPopulated.store(true, std::memory_order_release);
+		if (_shadowUpdateIndex == 0 && _shadowPopulated.load(std::memory_order_acquire)) {
+			_completedSunDir = sunDirection;
+			_hasCompletedSunDir = true;
+		}
 		return true;
 	}
 
@@ -941,8 +966,10 @@ namespace cs::features
 				_handledRefreshGeneration = requestedRefresh;
 			} else
 				_pendingFullRefresh = _pendingFullRefresh || refresh;
-		} else if (timeJump) {
-			_pendingFullRefresh = true;
+		} else {
+			cs::render::profiling::MarkPassSkipped("TerrainShadows::Update");
+			if (timeJump)
+				_pendingFullRefresh = true;
 		}
 		UpdateShadowStatistics(context);
 	}

@@ -345,6 +345,20 @@ namespace cs::features
 		if (FAILED(a_device->CreateDepthStencilState(&ds, _depthDisabled.put())))
 			return;
 
+		// Read-only hardware depth + stencil rejection for SurfaceWetness:
+		//   - Depth: fullscreen quad at Z = 1 - 64/16777215 with GREATER rejects 100% of sky pixels via Hi-Z;
+		//   - Stencil: (stencil & 0x80) == 0 rejects 100% of character/NPC/robot pixels before PS execution.
+		D3D11_DEPTH_STENCIL_DESC reject{};
+		reject.DepthEnable = TRUE;
+		reject.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+		reject.DepthFunc = D3D11_COMPARISON_GREATER;
+		reject.StencilEnable = TRUE;
+		reject.StencilReadMask = 0x80u;
+		reject.StencilWriteMask = 0x00u;
+		reject.FrontFace = { D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_COMPARISON_EQUAL };
+		reject.BackFace = reject.FrontFace;
+		(void)a_device->CreateDepthStencilState(&reject, _depthSkyActorReject.put());
+
 		D3D11_SAMPLER_DESC samp{};
 		samp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
 		samp.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
@@ -718,6 +732,66 @@ namespace cs::features
 		return true;
 	}
 
+	void WetnessEffects::ReleaseWetnessGBufferCopies() noexcept
+	{
+		if (!_wetAlbedoCopy && !_wetAmbientCopy && !_wetEnvCopy && !_wetNormalCopy)
+			return;
+		_wetAlbedoCopy = nullptr;
+		_wetAlbedoSRV = nullptr;
+		_wetAmbientCopy = nullptr;
+		_wetAmbientSRV = nullptr;
+		_wetEnvCopy = nullptr;
+		_wetEnvSRV = nullptr;
+		_wetNormalCopy = nullptr;
+		_wetNormalSRV = nullptr;
+		_wetCopyW = 0;
+		_wetCopyH = 0;
+		_wetAlbedoFmt = DXGI_FORMAT_UNKNOWN;
+		_wetAmbientFmt = DXGI_FORMAT_UNKNOWN;
+		_wetEnvFmt = DXGI_FORMAT_UNKNOWN;
+		_wetNormalFmt = DXGI_FORMAT_UNKNOWN;
+		L->info("Rain & Wetness: released idle Stage C1/C2 GBuffer snapshot copies during dry/interior state");
+	}
+
+	ID3D11DepthStencilView* WetnessEffects::ResolveMainReadOnlyDSV(ID3D11Device* a_device)
+	{
+		auto* depthTex = cs::engine::GetDepthStencilTexture(RE::BSGraphics::DepthStencilTargetID::kMain);
+		if (!depthTex || !a_device)
+			return nullptr;
+		if (depthTex == _cachedMainDepthTex && _cachedMainReadOnlyDSV)
+			return _cachedMainReadOnlyDSV.get();
+
+		D3D11_TEXTURE2D_DESC td{};
+		depthTex->GetDesc(&td);
+		if (td.SampleDesc.Count != 1u || !(td.BindFlags & D3D11_BIND_DEPTH_STENCIL))
+			return nullptr;
+		DXGI_FORMAT dsvFmt = DXGI_FORMAT_UNKNOWN;
+		if (td.Format == DXGI_FORMAT_R24G8_TYPELESS)
+			dsvFmt = DXGI_FORMAT_D24_UNORM_S8_UINT;
+		else if (td.Format == DXGI_FORMAT_R32G8X24_TYPELESS)
+			dsvFmt = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+		else
+			return nullptr;
+
+		if (depthTex != _cachedMainDepthTex) {
+			_cachedMainDepthTex = depthTex;
+			_fallbackMainStencilSRV = nullptr;
+		}
+		_cachedMainReadOnlyDSV = nullptr;
+		_cachedMainDepthW = td.Width;
+		_cachedMainDepthH = td.Height;
+
+		D3D11_DEPTH_STENCIL_VIEW_DESC dsvDesc{};
+		dsvDesc.Format = dsvFmt;
+		dsvDesc.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+		dsvDesc.Flags = D3D11_DSV_READ_ONLY_DEPTH | D3D11_DSV_READ_ONLY_STENCIL;
+		dsvDesc.Texture2D.MipSlice = 0;
+		if (SUCCEEDED(a_device->CreateDepthStencilView(depthTex, &dsvDesc, _cachedMainReadOnlyDSV.put()))) {
+			cs::render::annotation::SetName(_cachedMainReadOnlyDSV.get(), "WetnessEffects/MainReadOnly.DSV");
+		}
+		return _cachedMainReadOnlyDSV.get();
+	}
+
 	ID3D11ShaderResourceView* WetnessEffects::ResolveMainStencilSRV(ID3D11Device* a_device)
 	{
 		if (auto* engineStencil = cs::engine::GetDepthStencilStencilSRV(RE::BSGraphics::DepthStencilTargetID::kMain)) {
@@ -735,6 +809,9 @@ namespace cs::features
 		if (depthTex != _cachedMainDepthTex) {
 			_cachedMainDepthTex = depthTex;
 			_fallbackMainStencilSRV = nullptr;
+			_cachedMainReadOnlyDSV = nullptr;
+			_cachedMainDepthW = 0;
+			_cachedMainDepthH = 0;
 			D3D11_TEXTURE2D_DESC td{};
 			depthTex->GetDesc(&td);
 			DXGI_FORMAT stencilFmt = DXGI_FORMAT_UNKNOWN;
@@ -782,8 +859,12 @@ namespace cs::features
 			return;
 		if (cs::engine::GetSkyReflectionCubeCapture().has_value() || cs::engine::IsInWaterUpdate())
 			return;
-		if (cs::weather::Current().interior)
+		if (cs::weather::Current().interior) {
+			cs::render::profiling::MarkPassSkipped("WetnessEffects::SurfaceWetness");
+			if (++_dryWetnessFrames >= 180u)
+				ReleaseWetnessGBufferCopies();
 			return;
+		}
 
 		const Settings frameSettings = cs::weather::Evaluate(_weather, _live.Get());
 		const auto dynamic = cs::weather::CurrentDynamicState();
@@ -797,6 +878,13 @@ namespace cs::features
 		                                  0.0f;
 		const bool doSurfaceWetness = _surfaceWetVS && _surfaceWetPS && _surfaceWetCB && _opaqueBlend &&
 		                              (effectiveWet > 0.0f || effectivePuddle > 0.0f);
+		if (!doSurfaceWetness) {
+			cs::render::profiling::MarkPassSkipped("WetnessEffects::SurfaceWetness");
+			if (++_dryWetnessFrames >= 180u)
+				ReleaseWetnessGBufferCopies();
+		} else {
+			_dryWetnessFrames = 0;
+		}
 		if (!doStencilCopy && !doSurfaceWetness)
 			return;
 
@@ -1003,18 +1091,30 @@ namespace cs::features
 				_surfaceWetCB->Update(wetData);
 
 				// Snapshot modified GBuffer targets (3 for C1 film only; 4 including kGBufferNormal when C2 puddles active).
-				context->CopyResource(_wetAlbedoCopy.get(), albedoTex);
-				context->CopyResource(_wetAmbientCopy.get(), ambientTex);
-				context->CopyResource(_wetEnvCopy.get(), envTex);
+				// Under dynamic resolution / upscaling, copy only the active viewport region to cut memory bandwidth.
+				const bool fullCopy = (wetVpW == _wetCopyW && wetVpH == _wetCopyH);
+				const D3D11_BOX activeBox{ 0u, 0u, 0u, wetVpW, wetVpH, 1u };
+				auto copyGBuffer = [&](ID3D11Texture2D* dst, ID3D11Texture2D* src) {
+					if (fullCopy)
+						context->CopyResource(dst, src);
+					else
+						context->CopySubresourceRegion(dst, 0u, 0u, 0u, 0u, src, 0u, &activeBox);
+				};
+				copyGBuffer(_wetAlbedoCopy.get(), albedoTex);
+				copyGBuffer(_wetAmbientCopy.get(), ambientTex);
+				copyGBuffer(_wetEnvCopy.get(), envTex);
 				if (needNormalCopy)
-					context->CopyResource(_wetNormalCopy.get(), normalTex);
+					copyGBuffer(_wetNormalCopy.get(), normalTex);
+
+				auto* roDSV = _depthSkyActorReject ? ResolveMainReadOnlyDSV(_device.get()) : nullptr;
+				const bool useHardwareReject = roDSV && _cachedMainDepthW == _wetCopyW && _cachedMainDepthH == _wetCopyH;
 
 				const D3D11_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(wetVpW), static_cast<float>(wetVpH), 0.0f, 1.0f };
 				context->RSSetViewports(1, &vp);
 				context->RSSetState(_rasterizer.get());
 				ID3D11RenderTargetView* rtvs[4]{ albedoRTV, ambientRTV, envRTV, normalRTV };
-				context->OMSetRenderTargets(needNormalCopy ? 4u : 3u, rtvs, nullptr);
-				context->OMSetDepthStencilState(_depthDisabled.get(), 0);
+				context->OMSetRenderTargets(needNormalCopy ? 4u : 3u, rtvs, useHardwareReject ? roDSV : nullptr);
+				context->OMSetDepthStencilState(useHardwareReject ? _depthSkyActorReject.get() : _depthDisabled.get(), 0u);
 				constexpr float kBlendFactor[4]{ 0.0f, 0.0f, 0.0f, 0.0f };
 				context->OMSetBlendState(_opaqueBlend.get(), kBlendFactor, 0xFFFFFFFFu);
 				context->IASetInputLayout(nullptr);

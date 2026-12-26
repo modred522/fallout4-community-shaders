@@ -91,6 +91,7 @@ namespace cs::features
 		winrt::com_ptr<ID3D11BlendState> _opaqueBlend;
 		winrt::com_ptr<ID3D11RasterizerState> _rasterizer;
 		winrt::com_ptr<ID3D11DepthStencilState> _depthDisabled;
+		winrt::com_ptr<ID3D11DepthStencilState> _depthSkyActorReject;
 		winrt::com_ptr<ID3D11SamplerState> _linearWrapSampler;
 		winrt::com_ptr<ID3D11SamplerState> _occCmpSampler;
 		std::unique_ptr<buffer::ConstantBuffer> _cb;
@@ -140,9 +141,12 @@ namespace cs::features
 		UINT _backlightW = 0;
 		UINT _backlightH = 0;
 
-		// Cached fallback stencil SRV if the engine did not populate kMain::srViewStencil directly.
+		// Cached fallback stencil SRV and read-only DSV for hardware Hi-Z sky/actor rejection in SurfaceWetness.
 		ID3D11Texture2D* _cachedMainDepthTex = nullptr;
 		winrt::com_ptr<ID3D11ShaderResourceView> _fallbackMainStencilSRV;
+		winrt::com_ptr<ID3D11DepthStencilView> _cachedMainReadOnlyDSV;
+		UINT _cachedMainDepthW = 0;
+		UINT _cachedMainDepthH = 0;
 		bool _loggedMainStencil = false;
 
 		// Lazily allocated 1/2-res R8_UINT snapshot of post-DeferredPrePass kMain stencil (before DeferredLights clears it).
@@ -168,6 +172,10 @@ namespace cs::features
 		DXGI_FORMAT _wetAmbientFmt = DXGI_FORMAT_UNKNOWN;
 		DXGI_FORMAT _wetEnvFmt = DXGI_FORMAT_UNKNOWN;
 		DXGI_FORMAT _wetNormalFmt = DXGI_FORMAT_UNKNOWN;
+		std::uint32_t _dryWetnessFrames = 0;
+
+		void ReleaseWetnessGBufferCopies() noexcept;
+		ID3D11DepthStencilView* ResolveMainReadOnlyDSV(ID3D11Device* a_device);
 
 		// Render-thread continuous toroidal & ripple integration state (double precision avoids float jitter).
 		double _fallTravelM[3]{ 0.0, 0.0, 0.0 };

@@ -46,7 +46,9 @@ VSOutput VS_SurfaceWetness(uint a_vertexId : SV_VertexID)
 	VSOutput o;
 	const float2 uv = float2((a_vertexId << 1u) & 2u, a_vertexId & 2u);
 	o.UV = uv;
-	o.Position = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+	// Quad placed at exact sky-rejection depth (1 - 64/16777215) so Read-Only DSV GREATER test rejects
+	// 100% of sky pixels in hardware Hi-Z before invoking the 4-MRT wetness pixel shader.
+	o.Position = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 1.0 - 64.0 / 16777215.0, 1.0);
 	return o;
 }
 #endif

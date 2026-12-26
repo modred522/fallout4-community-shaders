@@ -529,24 +529,27 @@ namespace cs::features
 			FillBaseConstants(data, *camera, renderW, renderH, traceW, traceH, state->frameCount);
 
 			// Pass 1: Conservative Min-Depth Hi-Z Pyramid (mip 0..6 in 2 TGSM dispatches).
-			data.PassDims[0] = _hizAllocWidth;
-			data.PassDims[1] = _hizAllocHeight;
+			// Under dynamic resolution / upscaling, clamp dispatch to active extent rounded up to 64px (Mip 6 block).
+			const UINT activeHizW = (std::min)((renderW + 63u) & ~63u, _hizAllocWidth);
+			const UINT activeHizH = (std::min)((renderH + 63u) & ~63u, _hizAllocHeight);
+			data.PassDims[0] = activeHizW;
+			data.PassDims[1] = activeHizH;
 			_constants->Update(data);
 			pass.Run(
 				_shaders.hizBuild03.get(),
 				{ canonicalDepth },
 				{ _hizDepth.uavs[0].get(), _hizDepth.uavs[1].get(), _hizDepth.uavs[2].get(),
 					_hizDepth.uavs[3].get(), _hizMip3Staging->uav.get() },
-				_hizAllocWidth, _hizAllocHeight, 8, "SSR::HiZBuild03");
+				activeHizW, activeHizH, 8, "SSR::HiZBuild03");
 
-			data.PassDims[0] = _hizAllocWidth >> 3u;
-			data.PassDims[1] = _hizAllocHeight >> 3u;
+			data.PassDims[0] = activeHizW >> 3u;
+			data.PassDims[1] = activeHizH >> 3u;
 			_constants->Update(data);
 			pass.Run(
 				_shaders.hizBuild46.get(),
 				{ _hizMip3Staging->srv.get() },
 				{ _hizDepth.uavs[4].get(), _hizDepth.uavs[5].get(), _hizDepth.uavs[6].get() },
-				_hizAllocWidth >> 3u, _hizAllocHeight >> 3u, 8, "SSR::HiZBuild46");
+				activeHizW >> 3u, activeHizH >> 3u, 8, "SSR::HiZBuild46");
 			_hizBuiltFrame = state->frameCount;
 
 			// Pass 2: Deferred & Wetness/Puddle Stochastic GGX VNDF Hi-Z Trace.
@@ -765,8 +768,10 @@ namespace cs::features
 			const UINT traceH = _allocHalfRes ? ((renderH + 1u) >> 1u) : renderH;
 			ssr::Constants data{};
 			FillBaseConstants(data, *camera, renderW, renderH, traceW, traceH, state->frameCount);
-			data.PassDims[0] = _colorAllocWidth;
-			data.PassDims[1] = _colorAllocHeight;
+			const UINT activeColorW = (std::min)((renderW + 63u) & ~63u, _colorAllocWidth);
+			const UINT activeColorH = (std::min)((renderH + 63u) & ~63u, _colorAllocHeight);
+			data.PassDims[0] = activeColorW;
+			data.PassDims[1] = activeColorH;
 			_constants->Update(data);
 
 			ComputePasses pass(context);
@@ -776,16 +781,16 @@ namespace cs::features
 				{ _prevSceneColor.uavs[0].get(), _prevSceneColor.uavs[1].get(),
 					_prevSceneColor.uavs[2].get(), _prevSceneColor.uavs[3].get(),
 					_prevColorMip3Staging->uav.get(), _prevLinearDepth->uav.get() },
-				_colorAllocWidth, _colorAllocHeight, 8, "SSR::ColorPyramid03");
+				activeColorW, activeColorH, 8, "SSR::ColorPyramid03");
 
-			data.PassDims[0] = _colorAllocWidth >> 3u;
-			data.PassDims[1] = _colorAllocHeight >> 3u;
+			data.PassDims[0] = activeColorW >> 3u;
+			data.PassDims[1] = activeColorH >> 3u;
 			_constants->Update(data);
 			pass.Run(
 				_shaders.colorMip45.get(),
 				{ _prevColorMip3Staging->srv.get() },
 				{ _prevSceneColor.uavs[4].get(), _prevSceneColor.uavs[5].get() },
-				_colorAllocWidth >> 3u, _colorAllocHeight >> 3u, 8, "SSR::ColorPyramid45");
+				activeColorW >> 3u, activeColorH >> 3u, 8, "SSR::ColorPyramid45");
 
 			// Snapshot Frame N matrices & active viewport for Frame N+1 disocclusion and virtual-hit reprojection.
 			TransposeMatrix(_prevView, camera->View);

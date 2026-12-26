@@ -60,6 +60,14 @@ namespace Atmosphere
 		return FroxelActive() && CurrentFrame().farShaftsValid;
 	}
 
+	// True when both legacy/keep-layers fog mix weights in AtmosphereData are 0 (clear/rain physical-sky
+	// weathers outdoors), allowing DFComposite to skip the 50-instruction vanilla fog stack with zero visual change.
+	bool IsPurePhysicalFog()
+	{
+		return FO4SharedData::AtmosphereData[ATMOSPHERE_ROW_AUTHORED].w <= 0.0 &&
+		       FO4SharedData::AtmosphereData[ATMOSPHERE_ROW_VEIL].w <= 0.0;
+	}
+
 	// The screen volumes follow the main camera; other views (the sky reflection cube, water reflections) read the
 	// analytic fog only. A pixel belongs to the main view when its ray matches the main camera's ray through its UV.
 	bool MainView(float3 a_dir, float2 a_uv)
@@ -356,7 +364,7 @@ namespace Atmosphere
 	// Fogged color of a surface: the haze, then the fog in front of it. a_authored is the stock fog color at the site
 	// (sunlit, without the gray modulation); a_stockColor and a_stockAmount are the stock fog's final color and amount
 	// there (StockShare).
-	float3 Apply(float3 a_color, float3 a_offset, float2 a_uv, float3 a_authored, float3 a_stockColor, float a_stockAmount)
+	float3 Apply(float3 a_color, float3 a_offset, float2 a_uv, float3 a_authored, float3 a_stockColor, float a_stockAmount, bool a_assumeMainView = false)
 	{
 		float3 uwColor;
 		float uwMask;
@@ -367,7 +375,7 @@ namespace Atmosphere
 		}
 		const float unitsToKm = CurrentFrame().unitsToKm;
 		const float distance = sqrt(dot(a_offset, a_offset));
-		const bool mainView = distance > 0.0 && MainView(a_offset / distance, a_uv);
+		const bool mainView = distance > 0.0 && (a_assumeMainView || MainView(a_offset / distance, a_uv));
 		const float4 aerial = mainView ? Aerial(a_uv, distance * unitsToKm) : float4(0.0, 0.0, 0.0, 1.0);
 		float3 authored = a_authored, stockColor = a_stockColor;
 		SkyMatch(a_offset, distance, a_color, true, authored, stockColor);
@@ -379,10 +387,11 @@ namespace Atmosphere
 		return lerp(airResult, uwColor, uwMask);
 	}
 
-	// Deferred composite sites: a view-space position.
+	// Deferred composite sites: a view-space position (always main camera view, so skip the redundant
+	// CameraProjInverse(CameraProj(viewPos)) roundtrip in MainView()).
 	float3 ApplyView(float3 a_color, float3 a_viewPosition, float3 a_authored, float3 a_stockColor, float a_stockAmount)
 	{
-		return Apply(a_color, FrameBuffer::ViewToWorld(a_viewPosition), FrameBuffer::ViewToUV(a_viewPosition), a_authored, a_stockColor, a_stockAmount);
+		return Apply(a_color, FrameBuffer::ViewToWorld(a_viewPosition), FrameBuffer::ViewToUV(a_viewPosition), a_authored, a_stockColor, a_stockAmount, a_viewPosition.z > 0.0);
 	}
 
 	// Hardware-blended fog (lerp(destination, color, amount)): the same result with the mean transmittance.

@@ -2085,7 +2085,6 @@ namespace cs::features
 		}
 		_nfHistoryIndex = nextHist;
 		_nfHistoryValid = true;
-		context->CopyResource(_nfPrevDepth.texture.get(), _nfDepth.texture.get());
 
 		// 4) Edge-preserving A-Trous bilateral spatial denoise -> _nfRaw (bound to t123 before DFComposite).
 		{
@@ -2098,6 +2097,8 @@ namespace cs::features
 			context->CSSetUnorderedAccessViews(0, 1, nullUavs, nullptr);
 			context->CSSetShaderResources(0, 3, nullSrvs);
 		}
+		// Zero-copy ping-pong: current frame's depth becomes next frame's previous depth (replaces CopyResource).
+		std::swap(_nfDepth, _nfPrevDepth);
 
 		_nfReady.store(true, std::memory_order_release);
 		BindCompositeResources(context, true);

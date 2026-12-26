@@ -1,11 +1,15 @@
 #include "Render/Occlusion/OccluderPasses.h"
 
+#include "RE/B/BSShadowDirectionalLight.h"
+#include "Render/Engine.h"
 #include "Render/Occlusion/OccluderBatch.h"
 #include "Render/Occlusion/OccluderClassify.h"
 #include "Render/Occlusion/OccluderWalk.h"
 #include "Render/RendererContext.h"
 #include "Telemetry/Telemetry.h"
 
+#include <atomic>
+#include <cmath>
 #include <cstdint>
 
 namespace cs::engine
@@ -20,6 +24,49 @@ namespace cs::engine
 		constexpr std::uint8_t kGeometryType15 = 15;
 		constexpr std::uint8_t kTreeAnimPassType = 11;
 		constexpr std::uint8_t kVatsPassType = 21;
+
+		// Zero-loss sub-texel shadow caster culling for vanilla far directional sun shadow cascades (Cascade 1 & 2):
+		// In 4096^2 cascades spanning 40-285 m, static props whose bounding sphere diameter is under 0.75 shadow texels
+		// (r < 0.375 * worldUnitsPerTexel) cannot reliably cover a single texel (they only shimmer and burn CPU draws).
+		std::atomic<std::uint64_t> g_vanillaFarSubTexelCulled{ 0 };
+
+		[[nodiscard]] bool ShouldCullVanillaFarSunShadowCaster(
+			const RE::BSLightingShaderProperty* a_property,
+			RE::BSGeometry* a_geometry,
+			const RE::BSShaderAccumulator* a_accumulator) noexcept
+		{
+			if (!a_accumulator || !a_geometry || !a_property || a_geometry->IsBSMergeInstancedTriShape())
+				return false;
+			const auto* scene = GetWorldShadowSceneNode();
+			const auto* sunLight = scene ? scene->directionalShadowLight : nullptr;
+			if (!sunLight || a_accumulator->shadowLight.get() != static_cast<const RE::BSLight*>(sunLight) ||
+				!sunLight->shadowMapData || sunLight->shadowMapCount <= 1u) {
+				return false;
+			}
+			// Never cull near Cascade 0; inspect far cascades 1..N-1 only.
+			float texelUnits = 0.0f;
+			for (std::uint32_t c = 1u; c < sunLight->shadowMapCount; ++c) {
+				if (sunLight->shadowMapData[c].accumulator == a_accumulator) {
+					texelUnits = sunLight->shadowMapData[c].worldUnitsPerTexel;
+					break;
+				}
+			}
+			if (!(texelUnits > 0.0f) || !std::isfinite(texelUnits))
+				return false;
+			if (a_property->flags.any(
+					ShaderFlag::kSkinned,
+					ShaderFlag::kMultiTextureLandscape,
+					ShaderFlag::kLODLandscape,
+					ShaderFlag::kLODObjects)) {
+				return false;
+			}
+			const float radius = a_geometry->worldBound.fRadius;
+			if (radius > 0.0f && radius < 0.375f * texelUnits) {
+				g_vanillaFarSubTexelCulled.fetch_add(1, std::memory_order_relaxed);
+				return true;
+			}
+			return false;
+		}
 
 		// Names the stock builder condition that upstream's predicate does not share.
 		[[nodiscard]] OwnBuildReason ClassifyStockRejection(
@@ -83,8 +130,11 @@ namespace cs::engine
 				RE::BSShaderAccumulator* a_accumulator)
 			{
 				const auto* capture = GetActiveCapture(a_accumulator);
-				if (!capture)
+				if (!capture) {
+					if (ShouldCullVanillaFarSunShadowCaster(a_property, a_geometry, a_accumulator))
+						return nullptr;
 					return func(a_property, a_geometry, a_renderMode, a_accumulator);
+				}
 
 				const ScopedCaptureTimer timer{ GetCaptureTimings().passes };
 				auto& stats = GetOccluderStats();

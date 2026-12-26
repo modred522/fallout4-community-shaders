@@ -72,6 +72,9 @@ namespace LiveReflections
 	static float LiveScreenVisibility = 1.0;
 	static float3 LiveNormalWS = float3(0.0, 0.0, 1.0);
 	static float3 LiveSecondaryCubemap = 0.0;
+#	ifdef VANILLA_PBR
+	static float4 LivePbrEnvSample = 0.0;
+#	endif
 
 	// Stock Blinn-Phong gloss -> GGX roughness fallback when WetnessEffects + DynamicCubemaps run without PBR.
 	float SafeRoughness(float gloss)
@@ -156,6 +159,7 @@ namespace LiveReflections
 		const bool isWaterSurface = !isUnifiedPbr && (FO4SharedData::EnabledWetnessEffects & 8u) != 0u && slice > 252.5;
 #	ifdef VANILLA_PBR
 		const float4 pbrEnvSample = isUnifiedPbr ? FO4PBR::EnvironmentGBufferTexture.Load(int3(int2(pixelPosition), 0)) : 0.0;
+		LivePbrEnvSample = pbrEnvSample;
 		const float wetPuddleMask = isUnifiedPbr ? saturate(pbrEnvSample.w) : (isWaterSurface ? 1.0 : 0.0);
 		const bool isClearCoat = isUnifiedPbr && FO4PBR::IsClearCoat(materialClass);
 		const bool isFuzz = isUnifiedPbr && FO4PBR::IsFuzz(materialClass);
@@ -248,12 +252,14 @@ namespace FO4PBRComposite
 #	if defined(DYNAMIC_CUBEMAPS)
 		const float3 secondaryCube = max(LiveReflections::LiveSecondaryCubemap, 0.0);
 		const float3 normalWS = LiveReflections::LiveNormalWS;
+		const float4 envSample = LiveReflections::LivePbrEnvSample;
 #	else
 		const float3 secondaryCube = max(a_farCubemap, 0.0);
 		const float3 normalWS = float3(0.0, 0.0, 1.0);
+		const float4 envSample = FO4PBR::EnvironmentGBufferTexture.Load(px);
 #	endif
 		return FO4PBR::EvaluateIndirectSpecular(FO4GBufferViews::Albedo.Load(px), FO4GBufferViews::Material.Load(px),
-			FO4PBR::EnvironmentGBufferTexture.Load(px), normalWS, a_ndotv, a_farCubemap, secondaryCube, a_nativeAO, a_ssgiVis, a_ssrSample);
+			envSample, normalWS, a_ndotv, a_farCubemap, secondaryCube, a_nativeAO, a_ssgiVis, a_ssrSample);
 	}
 
 	bool TryGetDebugColor(float2 a_pixelPos, float3 a_pbrIbl, out float4 a_outColor)
@@ -420,12 +426,27 @@ PS_OUTPUT main(PS_INPUT input)
 	PS_OUTPUT output;
 	float2 uv = input.position.xy * VPOSOffset_row0.xy;
 	float3 shadingData = g_tGbufferShadingData.SampleLevel(g_sGbufferShadingData, uv, 0).xyw;
+#	if defined(VANILLA_PBR)
+	const bool isUnifiedPbr = FO4PBR::IsPBRMaterial(shadingData.z);
+	float3 ambientPairSum = 0.0;
+	[branch] if (!isUnifiedPbr)
+	{
+		float3 ambientA = g_tAmbientDiffuseA.SampleLevel(g_sAmbientDiffuseA, uv, 0).xyz;
+#		if AMBIENT_DIFFUSE_SET_B
+		float3 ambientB = g_tAmbientDiffuseB.SampleLevel(g_sAmbientDiffuseB, uv, 0).xyz;
+		ambientPairSum = (ambientA + ambientB) * 3.0;
+#		else
+		ambientPairSum = ambientA * 3.0;
+#		endif
+	}
+#	else
 	float3 ambientA = g_tAmbientDiffuseA.SampleLevel(g_sAmbientDiffuseA, uv, 0).xyz;
-#	if AMBIENT_DIFFUSE_SET_B
+#		if AMBIENT_DIFFUSE_SET_B
 	float3 ambientB = g_tAmbientDiffuseB.SampleLevel(g_sAmbientDiffuseB, uv, 0).xyz;
 	float3 ambientPairSum = (ambientA + ambientB) * 3.0;
-#	else
+#		else
 	float3 ambientPairSum = ambientA * 3.0;
+#		endif
 #	endif
 	float depth = g_tMainDepth.SampleLevel(g_sMainDepth, uv, 0).x;
 #	if defined(OG) && AMBIENT_SUBSURFACE_BLUR
@@ -515,7 +536,6 @@ PS_OUTPUT main(PS_INPUT input)
 	float glossSquaredScaled = matGlossOrSpec * matGlossOrSpec * 50.0;
 	FO4_HAIR_NO_REFLECTION(shadingData.z, glossSquaredScaled);
 #	if defined(VANILLA_PBR)
-	const bool isUnifiedPbr = FO4PBR::IsPBRMaterial(shadingData.z);
 	bool hasIBL = (matSliceFloat > 0.5 / 255.0) || isUnifiedPbr;
 #	else
 	bool hasIBL = (matSliceFloat > 0.5 / 255.0);
@@ -561,17 +581,31 @@ PS_OUTPUT main(PS_INPUT input)
 #	else
 	float2 uvClamped = min(uv, VPOSOffset_row5.xy);
 #	endif
+#	if defined(VANILLA_PBR)
+	float4 litRaw = 0.0;
+	float3 iblLitBlend = iblColor;
+	[branch] if (!isUnifiedPbr)
+	{
+		litRaw = g_tLitScene.Sample(g_sLitScene, uvClamped);
+		float litAlpha = min(litRaw.w * SSLRParams1.z, 1.0);
+		iblLitBlend = lerp(iblColor, litRaw.xyz * SSLRParams0.x, litAlpha);
+	}
+#	else
 	float4 litRaw = g_tLitScene.Sample(g_sLitScene, uvClamped);
 	float litAlpha = min(litRaw.w * SSLRParams1.z, 1.0);
 	float3 iblLitBlend = lerp(iblColor,
 		litRaw.xyz * SSLRParams0.x,
 		litAlpha);
+#	endif
 #	ifdef SCREEN_SPACE_REFLECTIONS
 	float4 ssrDeferredSample = 0.0;
 	[branch] if (ScreenSpaceReflections::IsDeferredActive())
 	{
 		ssrDeferredSample = ScreenSpaceReflections::SampleDeferred(input.position.xy);
-		iblLitBlend = iblColor * (1.0 - saturate(ssrDeferredSample.w)) + max(0.0, ssrDeferredSample.rgb) * SSLRParams0.x;
+#		if defined(VANILLA_PBR)
+		if (!isUnifiedPbr)
+#		endif
+			iblLitBlend = iblColor * (1.0 - saturate(ssrDeferredSample.w)) + max(0.0, ssrDeferredSample.rgb) * SSLRParams0.x;
 	}
 #	endif
 	bool isSkin = (abs(shadingData.z * 255.0 - 5.0) < 0.25);
@@ -940,7 +974,9 @@ PS_OUTPUT main(PS_INPUT input)
 #	endif
 #	if defined(VANILLA_PBR)
 	const bool isUnifiedPbr = FO4PBR::IsPBRMaterial(shadingData.z);
-	bool hasIbl = (material.y > (0.5 / 255.0)) || isUnifiedPbr;
+	const float pbrMatIdPre = shadingData.z * 255.0;
+	const bool isExcludedPre = (abs(pbrMatIdPre - 2.0) < 0.25) || (abs(pbrMatIdPre - 3.0) < 0.25);
+	bool hasIbl = !isExcludedPre && ((material.y > (0.5 / 255.0)) || isUnifiedPbr);
 #	else
 	bool hasIbl = material.y > (0.5 / 255.0);
 #	endif
@@ -1062,91 +1098,166 @@ PS_OUTPUT main(PS_INPUT input)
 	float ao = g_tSsao.Sample(g_sSsao, litSceneUv).x;
 #	endif
 	if (!(isMaterial2 || isMaterial3)) {
+#	if defined(VANILLA_PBR)
+		float3 aoColor;
+		float3 pbrIblColor = 0.0;
+		[branch] if (isUnifiedPbr)
+		{
+#		if !FO4_SKIN_BLUR
+			ambientAccum = g_tBlurSource.SampleLevel(g_sBlurSource, uv, 0).xyz;
+#		endif
+#		if FO4_AMBIENT_OCCLUSION
+#			if !defined(OG)
+			float pbrAo = g_tSsao.Sample(g_sSsao, min(uv, SunColor_row3.xy)).x;
+#			else
+			float pbrAo = ao;
+#			endif
+#		else
+			const float pbrAo = 1.0;
+#		endif
+			float4 pbrSsr = 0.0;
+#		ifdef SCREEN_SPACE_REFLECTIONS
+			[branch] if (ScreenSpaceReflections::IsDeferredActive())
+				pbrSsr = ScreenSpaceReflections::SampleDeferred(input.position.xy);
+#		endif
+#		if defined(DYNAMIC_CUBEMAPS)
+			pbrIblColor = FO4PBRComposite::ComposeIndirectSpecular(
+				input.position.xy, iblColor, pbrAo, LiveReflections::LiveNdotV, LiveReflections::LiveScreenVisibility, pbrSsr);
+#		else
+			pbrIblColor = FO4PBRComposite::ComposeIndirectSpecular(
+				input.position.xy, iblColor, pbrAo, 0.5, 1.0, pbrSsr);
+#		endif
+			aoColor = ambientAccum * pbrAo + pbrIblColor;
+		}
+		else
+		{
+			float3 ambientPair =
+				g_tAmbientDiffuseA.SampleLevel(g_sAmbientDiffuseA, uv, 0).xyz;
+#		ifdef TILELIGHT
+			ambientPair +=
+				g_tAmbientDiffuseB.SampleLevel(g_sAmbientDiffuseB, uv, 0).xyz;
+#		endif
+			ambientPair *= 3.0;
+#		if !FO4_SKIN_BLUR
+			blurSourceCenter =
+				g_tBlurSource.SampleLevel(g_sBlurSource, uv, 0).xyz;
+			ambientAccum = blurSourceCenter;
+#		endif
+			float glossFactor =
+				shadingData.y * 3.0 *
+				min(1.0, 1.0 / rsqrt(saturate(shadingData.x - 0.3)));
+			float glossSquaredScaled = material.z * material.z * 50.0;
+			FO4_HAIR_NO_REFLECTION(shadingData.z, glossSquaredScaled);
+#		if !defined(OG)
+			float2 litSceneUv = min(uv, SunColor_row3.xy);
+			float4 litScene = g_tLitScene.Sample(g_sLitScene, litSceneUv);
+#		endif
+			float litAlpha = min(litScene.w * SSLRParams1.z, 1.0);
+			float3 iblLitBlend = lerp(
+				iblColor, litScene.xyz * SSLRParams0.x, litAlpha);
+#		ifdef SCREEN_SPACE_REFLECTIONS
+			[branch] if (ScreenSpaceReflections::IsDeferredActive())
+			{
+				float4 ssrDeferredSample = ScreenSpaceReflections::SampleDeferred(input.position.xy);
+				iblLitBlend = iblColor * (1.0 - saturate(ssrDeferredSample.w)) + max(0.0, ssrDeferredSample.rgb) * SSLRParams0.x;
+			}
+#		endif
+#		if defined(OG)
+			float3 modulated =
+				ambientAccum + iblLitBlend * glossFactor * glossSquaredScaled * ambientPair;
+#		else
+			float3 modulated =
+				ambientAccum + glossFactor * iblLitBlend * glossSquaredScaled * ambientPair;
+#		endif
+#		if FO4_AMBIENT_OCCLUSION
+#			if !defined(OG)
+			float ao = g_tSsao.Sample(g_sSsao, litSceneUv).x;
+#			endif
+#		else
+			const float ao = 1.0;
+#		endif
+			aoColor = modulated * ao;
+#		if defined(DYNAMIC_CUBEMAPS)
+			[branch] if (LiveReflections::WaterSurfaceUsed)
+			{
+				float3 reflection = LiveReflections::LiveReflection(iblColor, litScene, ao, material.x);
+				aoColor = ambientAccum * ao + glossFactor * glossSquaredScaled * reflection;
+			}
+#		endif
+		}
+#		ifdef VANILLA_PBR_FULLSCREEN_DEBUG
+		float4 pbrDebugColor;
+		if (FO4PBRComposite::TryGetDebugColor(input.position.xy, pbrIblColor, pbrDebugColor)) {
+			output.color = pbrDebugColor;
+			return output;
+		}
+#		endif
+#	else
 		float3 ambientPair =
 			g_tAmbientDiffuseA.SampleLevel(g_sAmbientDiffuseA, uv, 0).xyz;
-#	ifdef TILELIGHT
+#		ifdef TILELIGHT
 		ambientPair +=
 			g_tAmbientDiffuseB.SampleLevel(g_sAmbientDiffuseB, uv, 0).xyz;
-#	endif
+#		endif
 		ambientPair *= 3.0;
-#	if !FO4_SKIN_BLUR
+#		if !FO4_SKIN_BLUR
 		blurSourceCenter =
 			g_tBlurSource.SampleLevel(g_sBlurSource, uv, 0).xyz;
 		ambientAccum = blurSourceCenter;
-#	endif
+#		endif
 		float glossFactor =
 			shadingData.y * 3.0 *
 			min(1.0, 1.0 / rsqrt(saturate(shadingData.x - 0.3)));
 		float glossSquaredScaled = material.z * material.z * 50.0;
 		FO4_HAIR_NO_REFLECTION(shadingData.z, glossSquaredScaled);
-#	if !defined(OG)
+#		if !defined(OG)
 		float2 litSceneUv = min(uv, SunColor_row3.xy);
 		float4 litScene = g_tLitScene.Sample(g_sLitScene, litSceneUv);
-#	endif
+#		endif
 		float litAlpha = min(litScene.w * SSLRParams1.z, 1.0);
 		float3 iblLitBlend = lerp(
 			iblColor, litScene.xyz * SSLRParams0.x, litAlpha);
-#	ifdef SCREEN_SPACE_REFLECTIONS
+#		ifdef SCREEN_SPACE_REFLECTIONS
 		float4 ssrDeferredSample = 0.0;
 		[branch] if (ScreenSpaceReflections::IsDeferredActive())
 		{
 			ssrDeferredSample = ScreenSpaceReflections::SampleDeferred(input.position.xy);
 			iblLitBlend = iblColor * (1.0 - saturate(ssrDeferredSample.w)) + max(0.0, ssrDeferredSample.rgb) * SSLRParams0.x;
 		}
-#	endif
-#	if defined(OG)
+#		endif
+#		if defined(OG)
 		// OG keeps the leading factors in one register, preserving operand order.
 		float3 modulated =
 			ambientAccum + iblLitBlend * glossFactor * glossSquaredScaled * ambientPair;
-#	else
+#		else
 		float3 modulated =
 			ambientAccum + glossFactor * iblLitBlend * glossSquaredScaled * ambientPair;
-#	endif
-#	if FO4_AMBIENT_OCCLUSION
-#		if !defined(OG)
+#		endif
+#		if FO4_AMBIENT_OCCLUSION
+#			if !defined(OG)
 		float ao = g_tSsao.Sample(g_sSsao, litSceneUv).x;
-#		endif
-#	else
+#			endif
+#		else
 		const float ao = 1.0;
-#	endif
+#		endif
 		float3 aoColor = modulated * ao;
-#	if defined(VANILLA_PBR)
-		float3 pbrIblColor = 0.0;
-		[branch] if (isUnifiedPbr)
-		{
-#		ifdef SCREEN_SPACE_REFLECTIONS
-			const float4 pbrSsr = ssrDeferredSample;
-#		else
-			const float4 pbrSsr = 0.0;
-#		endif
 #		if defined(DYNAMIC_CUBEMAPS)
-			pbrIblColor = FO4PBRComposite::ComposeIndirectSpecular(
-				input.position.xy, iblColor, ao, LiveReflections::LiveNdotV, LiveReflections::LiveScreenVisibility, pbrSsr);
-#		else
-			pbrIblColor = FO4PBRComposite::ComposeIndirectSpecular(
-				input.position.xy, iblColor, ao, 0.5, 1.0, pbrSsr);
-#		endif
-			aoColor = ambientAccum * ao + pbrIblColor;
-		}
-#	endif
-#	if defined(DYNAMIC_CUBEMAPS)
-#		if defined(VANILLA_PBR)
-		else
-#		endif
-			[branch] if (LiveReflections::WaterSurfaceUsed)
+		[branch] if (LiveReflections::WaterSurfaceUsed)
 		{
 			float3 reflection = LiveReflections::LiveReflection(iblColor, litScene, ao, material.x);
 			aoColor = ambientAccum * ao + glossFactor * glossSquaredScaled * reflection;
 		}
-#	endif
-#	if defined(VANILLA_PBR) && defined(VANILLA_PBR_FULLSCREEN_DEBUG)
-		float4 pbrDebugColor;
-		if (FO4PBRComposite::TryGetDebugColor(input.position.xy, pbrIblColor, pbrDebugColor)) {
-			output.color = pbrDebugColor;
-			return output;
-		}
+#		endif
 #	endif
 
+#	ifdef FO4_ATMOSPHERE_FOG
+		float3 fogSunlit = 0.0;
+		float3 fogStack = 0.0;
+		float fogMix = 0.0;
+		const bool purePhysFog = Atmosphere::FogActive() && Atmosphere::IsPurePhysicalFog();
+		[branch] if (!purePhysFog)
+		{
+#	endif
 		float fogPlaneDistance =
 			dot(ViewToWorld_row2, float4(positionView, 1.0)) + PosAdjust.z;
 		float positionLengthSquared = dot(positionView, positionView);
@@ -1207,8 +1318,12 @@ PS_OUTPUT main(PS_INPUT input)
 
 		output.color.xyz = lerp(aoColor, colorStack, fogMixFactor);
 #	ifdef FO4_ATMOSPHERE_FOG
+			fogSunlit = sunlitFog;
+			fogStack = colorStack;
+			fogMix = fogMixFactor;
+		}
 		[branch] if (Atmosphere::FogActive())
-			output.color.xyz = Atmosphere::ApplyView(aoColor, positionView, sunlitFog, colorStack, fogMixFactor);
+			output.color.xyz = Atmosphere::ApplyView(aoColor, positionView, fogSunlit, fogStack, fogMix);
 #	endif
 		output.color.w = 1.0;
 	} else {
@@ -1418,8 +1533,14 @@ float4 main(float4 position : SV_POSITION) : SV_Target0
 	float2 coordinate = position.xy * screenSetup[0].xy;
 	float3 surface = surfaceTexture.SampleLevel(surfaceSampler, coordinate, 0.0).xyw;
 #	if !FOGSTACK
-
+#		if defined(VANILLA_PBR)
+	const bool isUnifiedPbr = FO4PBR::IsPBRMaterial(surface.z);
+	float3 directLighting = 0.0;
+	[branch] if (!isUnifiedPbr)
+		directLighting = sampleDirectLighting(coordinate);
+#		else
 	float3 directLighting = sampleDirectLighting(coordinate);
+#		endif
 #	endif
 
 	float deviceDepth = depthTexture.SampleLevel(depthSampler, coordinate, 0.0).x;
@@ -1501,8 +1622,13 @@ float4 main(float4 position : SV_POSITION) : SV_Target0
 
 	float3 environment = 0.0;
 #	if defined(VANILLA_PBR)
+#		if FOGSTACK
 	const bool isUnifiedPbr = FO4PBR::IsPBRMaterial(surface.z);
+	const bool isCompactExcludedPre = any(abs(surface.z * 255.0 - float2(2.0, 3.0)) < 0.25);
+	if (!isCompactExcludedPre && (material.x > 0.0019607844296842813 || isUnifiedPbr)) {
+#		else
 	if (material.x > 0.0019607844296842813 || isUnifiedPbr) {
+#		endif
 #	else
 	if (material.x > 0.0019607844296842813) {
 #	endif
@@ -1575,8 +1701,8 @@ float4 main(float4 position : SV_POSITION) : SV_Target0
 	}
 
 #	if !FOGSTACK
-	float3 compactOut = composeAmbient(coordinate, directLighting, glossFactor, gloss, environment, centerColor);
 #		if defined(VANILLA_PBR)
+	float3 compactOut;
 	float3 compactPbrIbl = 0.0;
 	[branch] if (isUnifiedPbr)
 	{
@@ -1603,11 +1729,17 @@ float4 main(float4 position : SV_POSITION) : SV_Target0
 #			endif
 		compactOut = centerColor * pbrMask + compactPbrIbl;
 	}
+	else
+	{
+		compactOut = composeAmbient(coordinate, directLighting, glossFactor, gloss, environment, centerColor);
+	}
 #			ifdef VANILLA_PBR_FULLSCREEN_DEBUG
 	float4 pbrDebugColor;
 	if (FO4PBRComposite::TryGetDebugColor(position.xy, compactPbrIbl, pbrDebugColor))
 		return pbrDebugColor;
 #			endif
+#		else
+	float3 compactOut = composeAmbient(coordinate, directLighting, glossFactor, gloss, environment, centerColor);
 #		endif
 	return float4(compactOut, 1.0);
 #	else
@@ -1617,20 +1749,8 @@ float4 main(float4 position : SV_POSITION) : SV_Target0
 #		endif
 	float4 output;
 	if (!(materialMatches.y || materialMatches.z)) {
-		float3 directLighting = sampleDirectLighting(coordinate);
-		float glossFactor = surface.y * 3.0;
-		float roughFactor = min(1.0 / rsqrt(saturate(surface.x - 0.3)), 1.0);
-		glossFactor *= roughFactor;
-		float gloss = material.y * material.y * 50.0;
-		FO4_HAIR_NO_REFLECTION(surface.z, gloss);
-		float3 color = composeAmbient(coordinate, directLighting, glossFactor, gloss, environment, centerColor
-#		if OUTPUTMASK && defined(OG)
-			// OG passes the output mask sampled before exclusion.
-			,
-			outputMask
-#		endif
-		);
 #		if defined(VANILLA_PBR)
+		float3 color;
 		float3 compactPbrIbl = 0.0;
 		[branch] if (isUnifiedPbr)
 		{
@@ -1657,13 +1777,51 @@ float4 main(float4 position : SV_POSITION) : SV_Target0
 #			endif
 			color = centerColor * pbrMask + compactPbrIbl;
 		}
+		else
+		{
+			float3 directLighting = sampleDirectLighting(coordinate);
+			float glossFactor = surface.y * 3.0;
+			float roughFactor = min(1.0 / rsqrt(saturate(surface.x - 0.3)), 1.0);
+			glossFactor *= roughFactor;
+			float gloss = material.y * material.y * 50.0;
+			FO4_HAIR_NO_REFLECTION(surface.z, gloss);
+			color = composeAmbient(coordinate, directLighting, glossFactor, gloss, environment, centerColor
+#			if OUTPUTMASK && defined(OG)
+				,
+				outputMask
+#			endif
+			);
+		}
 #			ifdef VANILLA_PBR_FULLSCREEN_DEBUG
 		float4 pbrDebugColor;
 		if (FO4PBRComposite::TryGetDebugColor(position.xy, compactPbrIbl, pbrDebugColor))
 			return pbrDebugColor;
 #			endif
+#		else
+		float3 directLighting = sampleDirectLighting(coordinate);
+		float glossFactor = surface.y * 3.0;
+		float roughFactor = min(1.0 / rsqrt(saturate(surface.x - 0.3)), 1.0);
+		glossFactor *= roughFactor;
+		float gloss = material.y * material.y * 50.0;
+		FO4_HAIR_NO_REFLECTION(surface.z, gloss);
+		float3 color = composeAmbient(coordinate, directLighting, glossFactor, gloss, environment, centerColor
+#			if OUTPUTMASK && defined(OG)
+			// OG passes the output mask sampled before exclusion.
+			,
+			outputMask
+#			endif
+		);
 #		endif
 
+#		ifdef FO4_ATMOSPHERE_FOG
+		float3 compactAtmFog = 0.0;
+		float3 compactStockFog = 0.0;
+		float compactFogAmt = 0.0;
+		output = float4(color, 1.0);
+		const bool purePhysFog = Atmosphere::FogActive() && Atmosphere::IsPurePhysicalFog();
+		[branch] if (!purePhysFog)
+		{
+#		endif
 		float height = dot(ViewToWorld[2], float4(viewPosition, 1.0)) + PosAdjust.z;
 		float distanceSquared = dot(viewPosition, viewPosition);
 		float distance = sqrt(distanceSquared);
@@ -1700,8 +1858,12 @@ float4 main(float4 position : SV_POSITION) : SV_Target0
 
 		output = float4(lerp(color, fogColor, fogAmount), 1.0);
 #		ifdef FO4_ATMOSPHERE_FOG
+			compactAtmFog = atmosphereFog;
+			compactStockFog = fogColor;
+			compactFogAmt = fogAmount;
+		}
 		[branch] if (Atmosphere::FogActive())
-			output.xyz = Atmosphere::ApplyView(color, viewPosition, atmosphereFog, fogColor, fogAmount);
+			output.xyz = Atmosphere::ApplyView(color, viewPosition, compactAtmFog, compactStockFog, compactFogAmt);
 #		endif
 	} else {
 		output = 0.0;
@@ -1856,7 +2018,8 @@ float4 main(float4 svpos : SV_POSITION) : SV_Target
 	float3 cube = 0.0;
 #	if defined(VANILLA_PBR)
 	const bool isUnifiedPbr = FO4PBR::IsPBRMaterial(surf.z);
-	if (prm.x > 0.5 / 255.0 || isUnifiedPbr) {
+	const bool isMinExcludedPre = any(abs(surf.z * 255.0 - float2(2.0, 3.0)) < 0.25);
+	if (!isMinExcludedPre && (prm.x > 0.5 / 255.0 || isUnifiedPbr)) {
 #	else
 	if (prm.x > 0.5 / 255.0) {
 #	endif
@@ -1969,6 +2132,15 @@ float4 main(float4 svpos : SV_POSITION) : SV_Target
 #		endif
 #	endif
 
+#	ifdef FO4_ATMOSPHERE_FOG
+		float3 minAtmFog = 0.0;
+		float3 minStockFog = 0.0;
+		float minFogAmt = 0.0;
+		result = float4(col, 0.5);
+		const bool purePhysFog = Atmosphere::FogActive() && Atmosphere::IsPurePhysicalFog();
+		[branch] if (!purePhysFog)
+		{
+#	endif
 		pos.w = 1.0;
 		float h = dot(ViewToWorld[2], pos) + PosAdjust.z;
 		float dd = dot(pos.xyz, pos.xyz);
@@ -2004,8 +2176,12 @@ float4 main(float4 svpos : SV_POSITION) : SV_Target
 
 		result = float4(lerp(col, fogC, amt), 0.5);
 #	ifdef FO4_ATMOSPHERE_FOG
+			minAtmFog = atmosphereFog;
+			minStockFog = fogC;
+			minFogAmt = amt;
+		}
 		[branch] if (Atmosphere::FogActive())
-			result.xyz = Atmosphere::ApplyView(col, pos.xyz, atmosphereFog, fogC, amt);
+			result.xyz = Atmosphere::ApplyView(col, pos.xyz, minAtmFog, minStockFog, minFogAmt);
 #	endif
 	} else {
 		result = float4(0.0, 0.0, 0.0, 0.0);
@@ -3111,7 +3287,8 @@ float4 main(PSInput input) : SV_Target0
 	float3 probeColor = 0.0;
 #		if defined(VANILLA_PBR)
 	const bool isUnifiedPbr = FO4PBR::IsPBRMaterial(typeData.z);
-	if (material.x > (0.5 / 255.0) || isUnifiedPbr) {
+	const bool isCubeExcludedPre = any(abs(typeData.z * 255.0 - float2(2.0, 3.0)) < 0.25);
+	if (!isCubeExcludedPre && (material.x > (0.5 / 255.0) || isUnifiedPbr)) {
 #		else
 	if (material.x > (0.5 / 255.0)) {
 #		endif
@@ -3286,6 +3463,10 @@ float4 main(PSInput input) : SV_Target0
 			ssrCubeSample = ScreenSpaceReflections::SampleDeferred(input.position.xy);
 #	endif
 #	ifdef SSGI
+#		if defined(VANILLA_PBR)
+		[branch] if (!isUnifiedPbr)
+		{
+#		endif
 		// FO4: compose native cube irradiance before material/probe weighting.
 		float3 ssgiSpecularColor = ScreenSpaceGI::ComposeSpecular(
 			input.position.xy,
@@ -3303,6 +3484,9 @@ float4 main(PSInput input) : SV_Target0
 		else
 #		endif
 			reflectionColor = ssgiSpecularColor;
+#		if defined(VANILLA_PBR)
+		}
+#		endif
 #	endif
 #	if defined(DYNAMIC_CUBEMAPS)
 		// FO4: the live reflection joins after native AO, with its own weight.
@@ -3384,6 +3568,14 @@ float4 main(PSInput input) : SV_Target0
 #	endif
 
 #	if COMPOSITE_FOG_STACK
+#		ifdef FO4_ATMOSPHERE_FOG
+		float3 cubeAtmFog = 0.0;
+		float3 cubeStockFog = 0.0;
+		float cubeFogAmt = 0.0;
+		const bool purePhysFog = Atmosphere::FogActive() && Atmosphere::IsPurePhysicalFog();
+		[branch] if (!purePhysFog)
+		{
+#		endif
 		float height =
 			dot(ViewToWorld[2], float4(worldPosition, 1.0)) + PosAdjust.z;
 		float distanceSquared = dot(worldPosition, worldPosition);
@@ -3430,11 +3622,17 @@ float4 main(PSInput input) : SV_Target0
 		}
 
 #		ifdef FO4_ATMOSPHERE_FOG
+			cubeAtmFog = atmosphereFog;
+			cubeStockFog = fogColor;
+			cubeFogAmt = fogAmount;
+		}
 		[branch] if (Atmosphere::FogActive())
-			color = Atmosphere::ApplyView(color, worldPosition, atmosphereFog, fogColor, fogAmount);
+			color = Atmosphere::ApplyView(color, worldPosition, cubeAtmFog, cubeStockFog, cubeFogAmt);
 		else
+			color = lerp(color, cubeStockFog, cubeFogAmt);
+#		else
+		color = lerp(color, fogColor, fogAmount);
 #		endif
-			color = lerp(color, fogColor, fogAmount);
 #	endif
 
 #	ifdef COMPOSITE_ALPHA_ONE

@@ -181,6 +181,9 @@ namespace cs::engine::injection
 		winrt::com_ptr<ID3D11DeviceChild> shader;
 	};
 
+	inline constexpr std::uint32_t kQuickDefineBlend = 1u << 0;
+	inline constexpr std::uint32_t kQuickDefineHair = 1u << 1;
+
 	struct NativeVariant
 	{
 		mutable std::mutex mutex;
@@ -188,6 +191,7 @@ namespace cs::engine::injection
 		// Keyed by native wrapper; freed only when the variant retires.
 		std::unordered_map<const void*, NativeReplacementWrapper> wrappers;
 		ShaderInjectionDefines effectiveDefines;
+		std::atomic<std::uint32_t> quickDefineFlags{ 0u };
 		ShaderInjectionTarget target = ShaderInjectionTarget::kCount;
 		ShaderStage stage = ShaderStage::kPixel;
 		std::atomic<bool> failureObserved{ false };

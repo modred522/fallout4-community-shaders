@@ -799,15 +799,26 @@ namespace cs::ui
 			badges |= !_toasts.empty();
 		}
 
-		// The backdrop needs the scene of the very frame it lies on, so what is asked for now appears with the next frame.
-		const bool wanted = shown || badges;
-		if (_sceneWanted.exchange(wanted, std::memory_order_acq_rel) && wanted) {
+		// The full-screen frosted backdrop is only visible while the panel itself is open or animating out;
+		// corner badges (FPS readout, toasts, split-screen divider) draw directly on a crisp dark plate
+		// without copying the 4K backbuffer twice or dispatching the 6-level BackdropCS blur pyramid.
+		const bool hadScene = _sceneWanted.exchange(shown, std::memory_order_acq_rel);
+		if (!shown && _backdrop.HasTargets()) {
+			std::scoped_lock lock(_renderMutex);
+			_backdrop.ReleaseTargets();
+		}
+		const bool drawOverlay = (shown && hadScene) || badges;
+		if (drawOverlay) {
 			std::scoped_lock lock(_renderMutex);
 			if (EnsureBackBuffer(a_swapChain)) {
 				const cs::render::annotation::ScopedEvent event("Interface::Panel");
-				winrt::com_ptr<ID3D11Texture2D> backBuffer;
-				if (SUCCEEDED(a_swapChain->GetBuffer(0, IID_PPV_ARGS(backBuffer.put()))) && backBuffer)
-					(void)_backdrop.Update(_device, _context, backBuffer.get());
+				if (shown) {
+					winrt::com_ptr<ID3D11Texture2D> backBuffer;
+					if (SUCCEEDED(a_swapChain->GetBuffer(0, IID_PPV_ARGS(backBuffer.put()))) && backBuffer)
+						(void)_backdrop.Update(_device, _context, backBuffer.get());
+				} else {
+					_backdrop.ClearLive();
+				}
 
 				if (open)
 					EnsureStyleAtlas();

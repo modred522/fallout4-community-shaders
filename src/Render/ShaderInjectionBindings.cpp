@@ -897,8 +897,14 @@ namespace cs::engine
 		ShaderInjectionTarget a_target,
 		std::string_view a_define) noexcept
 	{
-		const auto* defines = GetActiveShaderInjectionVariantDefines(a_target);
-		return defines && defines->contains(a_define);
+		const auto* variant = t_activeVariant;
+		if (!variant || variant->target != a_target)
+			return false;
+		if (a_define == "BLEND")
+			return (variant->quickDefineFlags.load(std::memory_order_relaxed) & kQuickDefineBlend) != 0u;
+		if (a_define == "HAIR")
+			return (variant->quickDefineFlags.load(std::memory_order_relaxed) & kQuickDefineHair) != 0u;
+		return variant->effectiveDefines.contains(a_define);
 	}
 
 	bool ActiveShaderInjectionVariantHasAnyDefine(

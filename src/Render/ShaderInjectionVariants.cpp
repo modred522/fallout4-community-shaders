@@ -230,10 +230,16 @@ namespace cs::engine
 			}
 
 			{
+				std::uint32_t quickFlags = 0u;
+				if (effective->defines.contains("BLEND"))
+					quickFlags |= kQuickDefineBlend;
+				if (effective->defines.contains("HAIR"))
+					quickFlags |= kQuickDefineHair;
 				std::scoped_lock lock(candidate->mutex);
 				candidate->compilation = std::move(compilation);
 				candidate->effectiveDefines =
 					std::move(effective->defines);
+				candidate->quickDefineFlags.store(quickFlags, std::memory_order_release);
 			}
 			return candidate;
 		}
