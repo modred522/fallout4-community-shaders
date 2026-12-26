@@ -1353,6 +1353,26 @@ namespace cs::ui::native_i18n
 				"两套设置每隔几秒自动切换一次。设为 0 即停止，并保留改动后的设置。",
 				"Seconds between the two sets of settings. 0 stops and keeps the changed ones." },
 
+			// ===== TerrainBlending =====
+			FieldEntry{ "BlendHeightMeters", "融合过渡深度", "Blend depth",
+				"地表向岩石、墙基、碎石等嵌入物体向上平滑过渡的物理深度（米）。",
+				"Physical depth in meters over which terrain blends into intersecting rocks, foundations, and debris." },
+			FieldEntry{ "HeightContrast", "高度调制锐度", "Height-Lerp contrast",
+				"控制土壤/砂砾按真实高度图与地表起伏优先填满缝隙的锐利程度（0 为平滑线性，0.65 为自然岩石缝隙过渡）。",
+				"Controls Height-Lerp sharpness so soil and gravel fill rock crevices first (0 = linear, 0.65 = natural crevices)." },
+			FieldEntry{ "ContactDarkening", "接缝接触暗化", "Contact crevice AO",
+				"在物体嵌入地面的根部接缝处补充柔和物理环境光遮蔽，增强贴地扎根感。",
+				"Adds subtle physical crevice ambient occlusion along the object-terrain seam for grounded contact." },
+			FieldEntry{ "SlopeGating", "陡坡收缩门控", "Slope gating",
+				"在陡峭崖壁或垂直斜坡上自动收紧过渡深度，防止地面材质沿立面拉丝。",
+				"Tightens blend depth on steep slopes and banks to prevent vertical smearing." },
+			FieldEntry{ "FadeStartMeters", "远距淡出起点", "Fade start",
+				"开始将地形融合平滑淡出的物理距离（米）。",
+				"Distance in meters where terrain blending begins fading out smoothly." },
+			FieldEntry{ "FadeEndMeters", "远距淡出终点", "Fade end",
+				"完全淡出地形融合的物理距离（米），消除旧版 14 米处的硬切跳变。",
+				"Distance in meters where terrain blending finishes fading out (eliminates legacy 14 m pop)." },
+
 			// ===== TacticalOptics =====
 			FieldEntry{ "TacticalOptics/Mode", "当前光学模式", "Active optics mode",
 				"手动选择微光夜视或红外热成像模式；设为关闭时仍可自动接管原版夜视镜与夜猫子技能。",
@@ -1426,6 +1446,8 @@ namespace cs::ui::native_i18n
 		};
 
 		constexpr std::array kSections{
+			// TerrainBlending
+			PairEntry{ "terrain-blending-physical", "次世代高度调制地形过渡", "Height-modulated terrain blending" },
 			// PostProcessing & TacticalOptics
 			PairEntry{ "tactical-optics-mode", "光学模式与原版夜视替换", "Mode & vanilla replacement" },
 			PairEntry{ "tactical-optics-nvg", "微光夜视参数（三代光电管）", "Low-light night vision (Gen 3+)" },

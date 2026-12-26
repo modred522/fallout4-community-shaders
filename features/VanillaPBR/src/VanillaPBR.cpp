@@ -4,6 +4,7 @@
 #include "Menu/Section.h"
 #include "Menu/SettingsEdit.h"
 #include "PbrMaterialRegistry.h"
+#include "Render/Annotation.h"
 #include "Render/Engine.h"
 #include "Render/FeatureShaderBindings.h"
 #include "Render/FrameBindings.h"
@@ -11,7 +12,10 @@
 #include "Render/ObjectLOD.h"
 #include "Render/OverlayShape.h"
 #include "Render/PrepassExtraTargets.h"
+#include "Render/PrepassTechnique.h"
 #include "Render/RenderHooks.h"
+#include "Render/RendererContext.h"
+#include "Render/ShaderObservers.h"
 #include "Render/ShaderSubclassHooks.h"
 #include "Render/SharedData.h"
 #include "Render/SharedDataLayout.h"
@@ -19,11 +23,13 @@
 #include "Telemetry/Telemetry.h"
 
 #include "RE/B/BSLightingShaderMaterialBase.h"
+#include "RE/B/BSLightingShaderMaterialLandscape.h"
 #include "RE/B/BSLightingShaderProperty.h"
 #include "RE/B/BSRenderPass.h"
 #include "RE/N/NiRTTI.h"
 
 #include <bit>
+#include <cstring>
 #include <filesystem>
 
 namespace cs::features
@@ -72,6 +78,16 @@ namespace cs::features
 			const auto* material = property ? static_cast<const RE::BSLightingShaderMaterialBase*>(property->material) : nullptr;
 			return material && HasAlphaChannel(engine::GetTextureFormat(material->smoothnessSpecMaskTexture.get()));
 		}
+
+		void PrepassSetupObserver(RE::BSShader* a_shader, RE::BSRenderPass* a_pass) noexcept
+		{
+			VanillaPBR::GetSingleton()->OnPrepassSetupGeometry(a_shader, a_pass);
+		}
+
+		void PrepassRestoreObserver(RE::BSShader* a_shader, RE::BSRenderPass* a_pass) noexcept
+		{
+			VanillaPBR::GetSingleton()->OnPrepassRestoreGeometry(a_shader, a_pass);
+		}
 	}
 
 	VanillaPBR* VanillaPBR::GetSingleton()
@@ -107,21 +123,122 @@ namespace cs::features
 			Log()->warn("Unified PBR prepass lane classifier unavailable; L1/L2 ORM/JSON classification disabled.");
 		if (!engine::RegisterPreDeferredComposite(*this, [this] { OnPreDeferredComposite(); }))
 			Log()->warn("Unified PBR pre-composite albedo snapshot hook unavailable.");
+		try {
+			engine::ObserveShaderGeometry(engine::ShaderInjectionTarget::kDeferredPrepass, { &PrepassSetupObserver, &PrepassRestoreObserver });
+		} catch (const std::exception& e) {
+			Log()->warn("Unified PBR landscape geometry observer unavailable ({}); terrain stays L0.", e.what());
+		}
 		vanilla_pbr::PbrMaterialRegistry::GetSingleton()->ScanDirectory(std::filesystem::path(kPbrOverridesDir), Log());
 		_registrationsReady.store(true, std::memory_order_release);
+	}
+
+	void VanillaPBR::EnsureTerrainLayerBuffers(ID3D11Device* a_device)
+	{
+		if (!a_device)
+			return;
+		if (!_terrainLayerZeroCB) {
+			const TerrainPbrLayerCB zero{};
+			const D3D11_BUFFER_DESC desc{
+				.ByteWidth = sizeof(TerrainPbrLayerCB),
+				.Usage = D3D11_USAGE_IMMUTABLE,
+				.BindFlags = D3D11_BIND_CONSTANT_BUFFER
+			};
+			const D3D11_SUBRESOURCE_DATA init{ .pSysMem = &zero };
+			if (SUCCEEDED(a_device->CreateBuffer(&desc, &init, _terrainLayerZeroCB.put())))
+				cs::render::annotation::SetName(_terrainLayerZeroCB.get(), "VanillaPBR/TerrainLayerZero.CB");
+		}
+		if (!_terrainLayerDynamicCB) {
+			const D3D11_BUFFER_DESC desc{
+				.ByteWidth = sizeof(TerrainPbrLayerCB),
+				.Usage = D3D11_USAGE_DYNAMIC,
+				.BindFlags = D3D11_BIND_CONSTANT_BUFFER,
+				.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE
+			};
+			if (SUCCEEDED(a_device->CreateBuffer(&desc, nullptr, _terrainLayerDynamicCB.put())))
+				cs::render::annotation::SetName(_terrainLayerDynamicCB.get(), "VanillaPBR/TerrainLayerDraw.CB");
+		}
 	}
 
 	void VanillaPBR::OnD3D11Ready(IDXGIAdapter*, ID3D11Device* a_device)
 	{
 		_device = a_device;
-		if (_registrationsReady.load(std::memory_order_acquire))
+		if (_registrationsReady.load(std::memory_order_acquire)) {
 			vanilla_pbr::PbrMaterialRegistry::GetSingleton()->EnsureGpuBuffer(a_device, Log());
+			EnsureTerrainLayerBuffers(a_device);
+		}
 	}
 
 	void VanillaPBR::OnEnabledChanged(bool a_enabled) noexcept
 	{
 		if (!a_enabled)
 			_releaseGpuResources.store(true, std::memory_order_release);
+	}
+
+	void VanillaPBR::OnPrepassSetupGeometry(RE::BSShader*, RE::BSRenderPass* a_pass) noexcept
+	{
+		_activeTerrainLayerCB = _terrainLayerZeroCB.get();
+		if (!a_pass || !IsEnabled() || !IsInjectionOperational() || !_terrainLayerDynamicCB)
+			return;
+		const std::uint32_t e = a_pass->passEnum;
+		if ((e & engine::prepass_technique::kLandscape) == 0u || (e & engine::prepass_technique::kLodLandscape) != 0u)
+			return;
+
+		const auto* property = netimmerse_cast<RE::BSLightingShaderProperty*>(a_pass->GetShaderProperty());
+		auto* baseMat = property ? static_cast<RE::BSLightingShaderMaterialBase*>(property->material) : nullptr;
+		if (!baseMat)
+			return;
+
+		const auto feature = baseMat->GetFeature();
+		const bool isLandscapeMat =
+			feature == RE::BSShaderMaterial::Feature::kLandscape ||
+			feature == RE::BSShaderMaterial::Feature::kLODLandscapeBlend;
+		if (!isLandscapeMat)
+			return;
+
+		const auto* landMat = static_cast<const RE::BSLightingShaderMaterialLandscape*>(baseMat);
+		TerrainPbrLayerCB cb{};
+		const RE::NiTexture* specTex[4]{
+			baseMat->smoothnessSpecMaskTexture.get(),
+			landMat->landscapeSpecularTexture[0].get(),
+			landMat->landscapeSpecularTexture[1].get(),
+			landMat->landscapeSpecularTexture[2].get()
+		};
+		const RE::NiTexture* diffTex[4]{
+			baseMat->diffuseTexture.get(),
+			landMat->landscapeDiffuseTexture[0].get(),
+			landMat->landscapeDiffuseTexture[1].get(),
+			landMat->landscapeDiffuseTexture[2].get()
+		};
+
+		bool anyNonZero = false;
+		for (std::size_t i = 0; i < 4; ++i) {
+			if (!specTex[i] && !diffTex[i])
+				continue;
+			const float code = vanilla_pbr::PbrMaterialRegistry::ClassifyLandscapeLayer(specTex[i], diffTex[i]);
+			const float hasHeight = (specTex[i] && HasAlphaChannel(engine::GetTextureFormat(specTex[i]))) ? 1.0f : 0.0f;
+			cb.LayerCodes[i] = code;
+			cb.LayerHasHeight[i] = hasHeight;
+			if (code != 0.0f || hasHeight != 0.0f)
+				anyNonZero = true;
+		}
+		if (!anyNonZero)
+			return;
+
+		auto* context = engine::GetImmediateContext();
+		if (!context)
+			return;
+		if (!_hasLastTerrainLayerCB || std::memcmp(&_lastTerrainLayerCB, &cb, sizeof(TerrainPbrLayerCB)) != 0) {
+			if (FAILED(engine::WriteDiscard(context, _terrainLayerDynamicCB.get(), cb)))
+				return;
+			_lastTerrainLayerCB = cb;
+			_hasLastTerrainLayerCB = true;
+		}
+		_activeTerrainLayerCB = _terrainLayerDynamicCB.get();
+	}
+
+	void VanillaPBR::OnPrepassRestoreGeometry(RE::BSShader*, RE::BSRenderPass*) noexcept
+	{
+		_activeTerrainLayerCB = _terrainLayerZeroCB.get();
 	}
 
 	void VanillaPBR::Prepass()
@@ -158,6 +275,9 @@ namespace cs::features
 		engine::BindPrepassExtraTargets(a_context);
 		auto* overrides = _overrideSrv.load(std::memory_order_acquire);
 		engine::BindInjectionShaderResources(a_context, cs::render::kPbrMaterialOverridesSlot.first, 1, &overrides);
+		ID3D11Buffer* layerCb = _activeTerrainLayerCB ? _activeTerrainLayerCB : _terrainLayerZeroCB.get();
+		if (layerCb)
+			engine::BindInjectionConstantBuffers(a_context, cs::render::kTerrainPbrLayerSlot.first, 1, &layerCb);
 	}
 
 	void VanillaPBR::BindDirectInputs(ID3D11DeviceContext* a_context) const
@@ -328,6 +448,8 @@ namespace cs::features
 			.Field("pbr_json_overrides", registry->OverrideCount())
 			.Field("pbr_l1_orm_draws", registry->L1OrmDraws())
 			.Field("pbr_l2_json_draws", registry->L2JsonDraws())
+			.Field("pbr_l1_landscape_layers", registry->L1LandscapeLayers())
+			.Field("pbr_l2_landscape_layers", registry->L2LandscapeLayers())
 			.Field("live_environment_ready", _liveEnvironmentReady.load())
 			.Field("injection_operational", IsInjectionOperational());
 		engine::WritePrepassLaneTelemetry(a_sink, engine::PrepassLaneComponent::kZ, "parallax_eligible");

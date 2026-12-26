@@ -599,4 +599,28 @@ namespace cs::features::vanilla_pbr
 
 		return 0.0f;
 	}
+
+	float PbrMaterialRegistry::ClassifyLandscapeLayer(const RE::NiTexture* a_specTex, const RE::NiTexture* a_diffTex) noexcept
+	{
+		if (!a_specTex && !a_diffTex)
+			return 0.0f;
+
+		const std::string_view specName = a_specTex ? a_specTex->GetName() : std::string_view{};
+		const bool isDirectOrm = IsTruePbrTexture(a_specTex);
+
+		auto* reg = GetSingleton();
+		if (reg->_overrideCount.load(std::memory_order_acquire) > 0u) {
+			const std::string_view diffName = a_diffTex ? a_diffTex->GetName() : std::string_view{};
+			if (const float jsonLane = reg->LookupOverrideSlotCached({}, specName, diffName); jsonLane >= kPbrLaneCodeJsonBase) {
+				reg->_l2LandscapeLayers.fetch_add(1u, std::memory_order_relaxed);
+				return isDirectOrm ? (kPbrLaneCodeJsonOrmBase + (jsonLane - kPbrLaneCodeJsonBase)) : jsonLane;
+			}
+		}
+
+		if (isDirectOrm) {
+			reg->_l1LandscapeLayers.fetch_add(1u, std::memory_order_relaxed);
+			return kPbrLaneCodeTruePbrOrm;
+		}
+		return 0.0f;
+	}
 }

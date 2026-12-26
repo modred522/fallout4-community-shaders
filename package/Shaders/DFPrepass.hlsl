@@ -167,15 +167,47 @@
 #		include "TerrainVariation/TerrainVariation.hlsli"
 #	endif
 
+#	if defined(VANILLA_PBR) && LANDSCAPE && !INSTANCED
+// Phase P3 Terrain PBR: per-draw 4-layer landscape classification (0=L0, 16=L1 ORM, >=17=L2 JSON) + alpha height flags.
+cbuffer TerrainPbrLayerDraw : register(b11)
+{
+	float4 TerrainPbrLayerCodes;
+	float4 TerrainPbrLayerHeight;
+};
+#	endif
+
 #	if defined(FO4_TERRAIN_BLENDING)
 #		include "FO4/Depth.hlsli"
 #		include "TerrainBlending/TerrainBlending.hlsli"
-// FO4: b8 is bound only during landscape replay; unbound reads zero.
+// FO4 Phase TB1: b8 is bound only during landscape replay; unbound reads zero.
 cbuffer TerrainBlendingDraw : register(b8)
 {
-	uint TerrainBlendingPass;  // 1 colour lerp, 2 data replace, 3 opaque
-	uint3 TerrainBlendingPad;
+	uint TerrainBlendingPass;       // 0 stock, 1 colour lerp, 2 data replace, 3 opaque
+	float TerrainBlendDepthUnits;   // BlendHeightMeters * 70.0
+	float TerrainHeightContrast;    // [0..1] Height-Lerp contrast
+	float TerrainContactDarkening;  // [0..0.8] Crevice AO darkening along object-terrain seam
+	float TerrainFadeStartUnits;    // FadeStartMeters * 70.0
+	float TerrainFadeEndUnits;      // FadeEndMeters * 70.0
+	float TerrainSlopeGating;       // [0..1] Tighten blend on steep vertical terrain
+	float TerrainBlendingPad;
 };
+
+float TerrainBlendHash2(float2 a_cell)
+{
+	return frac(sin(dot(a_cell, float2(127.1, 311.7))) * 43758.5453);
+}
+
+float TerrainBlendValueNoise(float2 a_p)
+{
+	const float2 i = floor(a_p);
+	const float2 f = frac(a_p);
+	const float2 u = f * f * (3.0 - 2.0 * f);
+	const float a = TerrainBlendHash2(i);
+	const float b = TerrainBlendHash2(i + float2(1.0, 0.0));
+	const float c = TerrainBlendHash2(i + float2(0.0, 1.0));
+	const float d = TerrainBlendHash2(i + float2(1.0, 1.0));
+	return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
 #	endif
 
 #	if defined(TERRAIN_VARIATION) && LANDSCAPE && !INSTANCED
@@ -625,19 +657,31 @@ struct PS_OUTPUT
 	PS_OUTPUT main(PS_INPUT input) {
 #	if defined(FO4_TERRAIN_BLENDING)
 		PS_OUTPUT output = (PS_OUTPUT)0;
+		float terrainBaseT = 1.0;
 		float terrainBlendFactor = 1.0;
 		[branch] if (TerrainBlendingPass != 0)
 		{
 			const float depthSampled = TerrainBlending::TerrainBlendingMaskTexture[uint2(input.position.xy)].x;
 			const float depthSampledLinear = SharedData::GetScreenDepth(FO4Depth::ProjectionDepth(depthSampled));
 			const float depthPixelLinear = SharedData::GetScreenDepth(FO4Depth::ProjectionDepth(input.position.z));
-			terrainBlendFactor = saturate((depthSampledLinear - depthPixelLinear) / 10.0);
-			if (input.position.z == depthSampled)
-				terrainBlendFactor = 1;
-			// Opaque owns fully-in terrain; colour and data own the ramp, data from half in.
-			const float lower = TerrainBlendingPass == 1 ? 1.0 / 255.0 : (TerrainBlendingPass == 2 ? 0.5 : 1.0);
-			// Returning after discard keeps rejected waves from shading the layers.
-			[branch] if (terrainBlendFactor < lower || (TerrainBlendingPass != 3 && terrainBlendFactor >= 1.0))
+			const float blendDepthUnits = TerrainBlendDepthUnits > 0.0 ? TerrainBlendDepthUnits : 21.0;
+			const float fadeStartUnits = TerrainFadeStartUnits > 0.0 ? TerrainFadeStartUnits : 2240.0;
+			const float fadeEndUnits = TerrainFadeEndUnits > fadeStartUnits ? TerrainFadeEndUnits : (fadeStartUnits + 1120.0);
+			const float distFade = 1.0 - smoothstep(fadeStartUnits, fadeEndUnits, depthPixelLinear);
+			// Geometric terrain normal in world space (columns of TBN are view-space vectors; see line 735/1296).
+			const float3 tbGeomNormalVS = normalize(float3(input.tangent.z, input.bitangent.z, input.normal.z));
+			const float3 tbGeomNormalWS = normalize(mul((float3x3)ViewToWorld, tbGeomNormalVS));
+			const float slopeGate = lerp(1.0, smoothstep(0.15, 0.72, saturate(tbGeomNormalWS.z)), saturate(TerrainSlopeGating));
+			const float effectiveDepth = blendDepthUnits * distFade * slopeGate;
+			if (input.position.z == depthSampled || effectiveDepth <= 0.5)
+				terrainBaseT = 1.0;
+			else
+				terrainBaseT = saturate((depthSampledLinear - depthPixelLinear) / effectiveDepth);
+			terrainBlendFactor = terrainBaseT;
+			// Early-discard on exact baseT bounds: Pass 3 owns terrainBaseT >= 1.0 (open terrain);
+			// Pass 1 & Pass 2 share the narrow (1/255, 1.0) intersection skirt and refine with Height-Lerp below.
+			const float lower = TerrainBlendingPass == 3 ? 1.0 : (1.0 / 255.0);
+			[branch] if (terrainBaseT < lower || (TerrainBlendingPass != 3 && terrainBaseT >= 1.0))
 			{
 				discard;
 				return output;
@@ -852,7 +896,7 @@ struct PS_OUTPUT
 			displacementParams[5] = displacementParams[0];
 			[unroll] for (uint heightLayer = 0; heightLayer < 4; ++heightLayer)
 				displacementParams[heightLayer]
-					.HeightScale *= HeightScaleOf(g_tLandMaterial[heightLayer], g_sLandMaterial[heightLayer]);
+					.HeightScale *= HeightScaleOf(g_tLandMaterial[heightLayer], g_sLandMaterial[heightLayer]) * FO4PBR::GetParallaxScale(TerrainPbrLayerCodes[heightLayer]);
 
 			float weights[6];
 			weights[0] = weights[1] = weights[2] = weights[3] = weights[4] = weights[5] = 0.0;
@@ -904,19 +948,35 @@ struct PS_OUTPUT
 		float3 landAlbedo = 0.0;
 		float2 landMaterial = 0.0;
 		float3 landNormal = 0.0;
+#		if defined(FO4_TERRAIN_BLENDING)
+		float landBlendHeight = 0.0;
+#		endif
+#		if defined(VANILLA_PBR) && !INSTANCED
+		const bool landUseUnifiedPbr = FO4PBR::UseUnifiedAtPixel(input.position.xy);
+		float3 landPbrBaseColor = 0.0;
+		float landPbrRoughness = 0.0;
+		float landPbrMetallic = 0.0;
+		float landPbrAO = 0.0;
+		float landPbrF0 = 0.0;
+		float landPbrLayerWeight = 0.0;
+		float landPbrAuxRoughness = 0.0;
+		float landPbrAuxTint = 0.0;
+		float landPbrClass = FO4PBR::kClassDefaultLit;
+		float landPbrMaxAdvWeight = 0.0;
+#		endif
 		[unroll] for (int landLayer = 0; landLayer < 4; ++landLayer)
 		{
 			if (landActive[landLayer]) {
 				float landWeight = input.layerWeights[landLayer];
 #		if INSTANCED
 				float3 landAlbedoUV = float3(uv, landSlices[landLayer * 3]);
-				landAlbedo += landWeight * SAMPLE_MATERIAL(g_tLandAlbedo, g_sLandAlbedo, landAlbedoUV)
-			                                   .xyz;
+				float3 layerAlbedo = SAMPLE_MATERIAL(g_tLandAlbedo, g_sLandAlbedo, landAlbedoUV).xyz;
+				landAlbedo += landWeight * layerAlbedo;
 				float3 landNormalUV = float3(uv, landSlices[landLayer * 3 + 1]);
-				float2 landNormalXY = SAMPLE_MATERIAL(g_tLandNormal, g_sLandNormal, landNormalUV)
-			                              .xy;
+				float2 landNormalXY = SAMPLE_MATERIAL(g_tLandNormal, g_sLandNormal, landNormalUV).xy;
 #		else
-				landAlbedo += landWeight * SampleTerrain(g_tLandAlbedo[landLayer], g_sLandAlbedo[landLayer], uv, sharedOffset).xyz;
+				float3 layerAlbedo = SampleTerrain(g_tLandAlbedo[landLayer], g_sLandAlbedo[landLayer], uv, sharedOffset).xyz;
+				landAlbedo += landWeight * layerAlbedo;
 				float2 landNormalXY = SampleTerrain(g_tLandNormal[landLayer], g_sLandNormal[landLayer], uv, sharedOffset).xy;
 #		endif
 				landNormalXY = landNormalXY * 2.0 - 1.0;
@@ -925,10 +985,38 @@ struct PS_OUTPUT
 				landNormal += landWeight * float3(landNormalXY, landNormalZ);
 #		if INSTANCED
 				float3 landMaterialUV = float3(uv, landSlices[landLayer * 3 + 2]);
-				landMaterial += landWeight * SAMPLE_MATERIAL(g_tLandMaterial, g_sLandMaterial, landMaterialUV)
-			                                     .xy;
+				float4 layerMatSample = SAMPLE_MATERIAL(g_tLandMaterial, g_sLandMaterial, landMaterialUV);
 #		else
-				landMaterial += landWeight * SampleTerrain(g_tLandMaterial[landLayer], g_sLandMaterial[landLayer], uv, sharedOffset).xy;
+				float4 layerMatSample = SampleTerrain(g_tLandMaterial[landLayer], g_sLandMaterial[landLayer], uv, sharedOffset);
+#		endif
+				landMaterial += landWeight * layerMatSample.xy;
+#		if defined(FO4_TERRAIN_BLENDING)
+				const float layerPerceptualLuma = sqrt(max(dot(layerAlbedo, float3(0.2126, 0.7152, 0.0722)), 0.0));
+				const float layerProxyH = saturate((layerPerceptualLuma - 0.16) * 2.8 + (landNormalZ - 0.85) * 1.4);
+#			if defined(VANILLA_PBR) && !INSTANCED
+				float layerH = (TerrainPbrLayerHeight[landLayer] > 0.5) ? layerMatSample.w : layerProxyH;
+#			else
+				float layerH = layerProxyH;
+#			endif
+				landBlendHeight += landWeight * layerH;
+#		endif
+#		if defined(VANILLA_PBR) && !INSTANCED
+				[branch] if (landUseUnifiedPbr)
+				{
+					const FO4PBR::Surface lp = FO4PBR::EvaluateTerrainLayer(TerrainPbrLayerCodes[landLayer], layerAlbedo, layerMatSample);
+					landPbrBaseColor += landWeight * lp.baseColor;
+					landPbrRoughness += landWeight * lp.roughness;
+					landPbrMetallic += landWeight * lp.metallic;
+					landPbrAO += landWeight * lp.materialAO;
+					landPbrF0 += landWeight * lp.dielectricF0;
+					if (lp.materialClass != FO4PBR::kClassDefaultLit && landWeight > landPbrMaxAdvWeight) {
+						landPbrMaxAdvWeight = landWeight;
+						landPbrClass = lp.materialClass;
+						landPbrLayerWeight = lp.layerWeight * landWeight;
+						landPbrAuxRoughness = lp.auxRoughness;
+						landPbrAuxTint = lp.auxTint;
+					}
+				}
 #		endif
 			}
 		}
@@ -988,6 +1076,19 @@ struct PS_OUTPUT
 			lerp(landNormal, landLodNormal, input.lodBlend.z));
 		landMaterial = lerp(
 			landMaterial, LandLODParamsPS.yx, input.lodBlend.z);
+#			if defined(VANILLA_PBR) && !INSTANCED
+		[branch] if (landUseUnifiedPbr && input.lodBlend.z > 0.0)
+		{
+			const FO4PBR::Surface lodPbr = FO4PBR::CanonicalizeVanilla(
+				landLodAlbedo * landColorNoise, LandLODParamsPS.y, LandLODParamsPS.x, false, 0.0, false);
+			landPbrBaseColor = lerp(landPbrBaseColor, lodPbr.baseColor, input.lodBlend.z);
+			landPbrRoughness = lerp(landPbrRoughness, lodPbr.roughness, input.lodBlend.z);
+			landPbrMetallic = lerp(landPbrMetallic, lodPbr.metallic, input.lodBlend.z);
+			landPbrAO = lerp(landPbrAO, lodPbr.materialAO, input.lodBlend.z);
+			landPbrF0 = lerp(landPbrF0, lodPbr.dielectricF0, input.lodBlend.z);
+			landPbrLayerWeight *= (1.0 - input.lodBlend.z);
+		}
+#			endif
 #		endif
 #	elif EYE && COMBINED
 	float4 albedoSample = SAMPLE_MATERIAL(g_tEyeAlbedo, g_sAlbedo, float3(uv, g_bEyeInstances[input.instanceIndex].textureSlices.x));
@@ -1122,6 +1223,10 @@ struct PS_OUTPUT
 #	if VC
 #		if LANDSCAPE
 		landAlbedo *= input.vertexColor.xyz;
+#			if defined(VANILLA_PBR) && !INSTANCED
+		if (landUseUnifiedPbr)
+			landPbrBaseColor *= input.vertexColor.xyz;
+#			endif
 #		elif TREE_ANIM && ALPHA_TEST
 #			ifdef FO4_FOLIAGE
 		if (FO4Foliage::ShouldDecoupleCanopyAO()) {
@@ -1803,8 +1908,21 @@ struct PS_OUTPUT
 			const float pbrGloss = output.auxA.x;
 			const float pbrSpec = output.auxA.y;
 #			if LANDSCAPE
+#				if !INSTANCED
+			FO4PBR::Surface pbr;
+			pbr.baseColor = landFadeApplies ? (landPbrBaseColor * alphaFade) : landPbrBaseColor;
+			pbr.roughness = clamp(landPbrRoughness, 0.04, 1.0);
+			pbr.metallic = saturate(landPbrMetallic);
+			pbr.materialAO = saturate(landPbrAO);
+			pbr.dielectricF0 = clamp(landPbrF0, 0.0, 0.16);
+			pbr.layerWeight = saturate(landPbrLayerWeight);
+			pbr.auxRoughness = landPbrAuxRoughness;
+			pbr.auxTint = landPbrAuxTint;
+			pbr.materialClass = (landPbrMaxAdvWeight >= 0.45) ? landPbrClass : FO4PBR::kClassDefaultLit;
+#				else
 			const FO4PBR::Surface pbr = FO4PBR::CanonicalizeVanilla(
-				output.albedo.xyz, pbrGloss, pbrSpec, false, 0.0);
+				output.albedo.xyz, pbrGloss, pbrSpec, false, 0.0, false);
+#				endif
 #			else
 			const float pbrSlot = cb2_material_id_and_smoothness.x;
 			const bool pbrHasEnv = pbrSlot > 0.5;
@@ -1903,22 +2021,58 @@ struct PS_OUTPUT
 #		endif
 #	endif
 #	if defined(FO4_TERRAIN_BLENDING)
-		// The colour draw reads every blended target's alpha as the lerp factor.
-		[branch] if (TerrainBlendingPass == 1)
+		// Phase TB1: Height-modulated blend (real terrain heightmap + camera-invariant world micro-relief)
+		// plus physical crevice contact AO and full PBR RT2.x F0 blending.
+		[branch] if (TerrainBlendingPass == 1 || TerrainBlendingPass == 2)
 		{
-			output.albedo.w = terrainBlendFactor;
-			output.normalOct.w = terrainBlendFactor;
-			output.auxA.w = terrainBlendFactor;
-			output.specTint.w = terrainBlendFactor;
+			const float3 absPosWS = input.curr_pos_u.xyz + PosAdjust.xyz;
+			// Two-octave physical-meter clod/gravel relief (~0.20 m and ~0.65 m wavelengths, zero camera swim).
+			const float worldReliefRaw = TerrainBlendValueNoise(absPosWS.xy * (1.0 / 14.0)) * 0.60 +
+			                             TerrainBlendValueNoise(absPosWS.xy * (1.0 / 45.5)) * 0.40;
+			const float worldRelief = smoothstep(0.22, 0.78, worldReliefRaw);
+			const float microHeight = saturate(landBlendHeight * 0.65 + worldRelief * 0.35);
+			const float contrast = saturate(TerrainHeightContrast);
+			// Exact UE5 MF_HeightLerp: preserves endpoints (0->0, 1->1) while concentrating the transition
+			// into a crisp pebble/clod-following contour of width 1/(1 + heightK) instead of a hazy blur band.
+			const float heightK = lerp(0.0, 4.0, contrast * contrast);
+			const float heightPhase = terrainBaseT * (1.0 + heightK) - heightK * (1.0 - microHeight);
+			const float heightBlended = saturate(heightPhase);
+			const float smoothEdge = heightBlended * heightBlended * (3.0 - 2.0 * heightBlended);
+			terrainBlendFactor = clamp(
+				lerp(heightBlended, smoothEdge, contrast * 0.5),
+				1.0 / 255.0,
+				254.0 / 255.0);
+
+			[branch] if (TerrainBlendingPass == 2 && terrainBlendFactor < 0.5)
+			{
+				discard;
+				return output;
+			}
+
+			[branch] if (TerrainBlendingPass == 1)
+			{
+				const float contactBand = 1.0 - smoothstep(0.0, 0.62, terrainBaseT);
+				const float contactAO = saturate(1.0 - saturate(TerrainContactDarkening) * contactBand * (1.0 - microHeight * 0.55));
+				output.albedo.xyz *= lerp(1.0, contactAO, 0.48);
+#		if defined(VANILLA_PBR)
+				if (FO4PBR::UseUnifiedAtPixel(input.position.xy))
+					output.auxA.z *= contactAO;
+#		endif
+				output.albedo.w = terrainBlendFactor;
+				output.normalOct.w = terrainBlendFactor;
+				output.material.w = terrainBlendFactor;
+				output.auxA.w = terrainBlendFactor;
+				output.specTint.w = terrainBlendFactor;
 #		if PREPASS_MOTION_VECTOR
-			output.motionVec.w = terrainBlendFactor;
+				output.motionVec.w = terrainBlendFactor;
 #		endif
 #		if defined(VANILLA_PBR)
-			output.parallaxShadow.w = terrainBlendFactor;
+				output.parallaxShadow.w = terrainBlendFactor;
 #		endif
 #		if defined(SUBSURFACE_SCATTERING)
-			output.sssProfile.w = terrainBlendFactor;
+				output.sssProfile.w = terrainBlendFactor;
 #		endif
+			}
 		}
 #	endif
 #	if defined(SUBSURFACE_SCATTERING) && defined(SUBSURFACE_SCATTERING_FULLSCREEN_DEBUG) && FACE && !BLEND

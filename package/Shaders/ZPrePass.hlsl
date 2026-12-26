@@ -68,6 +68,17 @@ uint LoadUShort(ByteAddressBuffer buffer, uint index)
 }
 #	endif
 
+#	ifdef OFFSET_DEPTH
+// Phase TB1: physical-meter view-ray radial depth push (bound only on offset landscape Z-prepass draws).
+cbuffer TerrainBlendingZOffset : register(b8)
+{
+	float PushUnits;
+	float PushFadeStart;
+	float PushFadeEnd;
+	float PushPad;
+};
+#	endif
+
 struct VS_INPUT
 {
 #	ifdef MERGE_INSTANCE
@@ -119,14 +130,20 @@ VS_OUTPUT main(VS_INPUT input)
 	worldPosition.z = dot(float4(World[2].xyz, World[2].w - PosAdjust.z), localPosition);
 	worldPosition.w = dot(World[3], localPosition);
 #	endif
+// FO4 Phase TB1: physical-meter radial push along the view ray keeps identical screen XY with zero
+// distant behind-hill bleed and smooth fade-out before the offset range boundary.
+#	ifdef OFFSET_DEPTH
+	float viewDist = length(worldPosition.xyz);
+	float maxPush = PushUnits > 0.0 ? PushUnits : 42.0;
+	float fadeStart = PushFadeStart > 0.0 ? PushFadeStart : 3360.0;
+	float fadeEnd = PushFadeEnd > fadeStart ? PushFadeEnd : (fadeStart + 560.0);
+	float radialPush = maxPush * smoothstep(fadeEnd, fadeStart, viewDist);
+	worldPosition.xyz += (worldPosition.xyz / max(viewDist, 1.0)) * radialPush;
+#	endif
 	output.Position.x = dot(WorldToClip[0], worldPosition);
 	output.Position.y = dot(WorldToClip[1], worldPosition);
 	output.Position.z = dot(WorldToClip[2], worldPosition);
 	output.Position.w = dot(WorldToClip[3], worldPosition);
-// FO4: terrain blending biases terrain depth; mirrors upstream Utility.hlsl.
-#	ifdef OFFSET_DEPTH
-	output.Position.z += 10.0;
-#	endif
 #	ifdef ALPHA_TEST
 #		ifdef MERGE_INSTANCE
 	uint packedTexCoord = Vertices.Load(vertex + AttributeOffsets.z);

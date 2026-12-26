@@ -3,6 +3,7 @@
 #include "../features/Atmosphere/src/AtmosphereConstants.h"
 #include "../features/LightLimitFix/src/LightData.h"
 #include "../features/PostProcessing/src/PostProcessingConstants.h"
+#include "../features/TerrainBlending/src/TerrainBlendingSettings.h"
 #include "../features/Translucency/src/TranslucencyDraw.h"
 #include "../features/VanillaPBR/src/PbrMaterialRegistry.h"
 #include "../features/VanillaPBR/src/ShaderDefines.h"
@@ -645,6 +646,40 @@ namespace
 				{ "PbrMaterialOverrides", cs::render::kPbrMaterialOverridesSlot, sizeof(vpbr::PbrMaterialOverride), PbrOverrideFields() });
 			!mismatch.empty())
 			return "DFPrepass PbrMaterialOverrides: " + mismatch;
+		// Phase P3 + TB1: verify DFPrepass LANDSCAPE per-layer PBR CB (b11, 32 B) & TerrainBlendingDraw CB (b8, 32 B).
+		const auto landPrepass = Reflect(a_root, "DFPrepass.hlsl",
+			{ { "BSDFPREPASS_PS_SOURCE", "1" }, { "FO4CS_SUBSTRATE", "1" }, { "VANILLA_PBR", "1" }, { "LANDSCAPE", "1" }, { "TERRAIN_BLENDING", "1" }, { "TEXTURE", "1" } },
+			"ps_5_0", error);
+		if (!landPrepass)
+			return error;
+		{
+			using vpbr::TerrainPbrLayerCB;
+			const ABIField landPbrFields[]{
+				ABI_AS(TerrainPbrLayerCB, LayerCodes, "TerrainPbrLayerCodes"),
+				ABI_AS(TerrainPbrLayerCB, LayerHasHeight, "TerrainPbrLayerHeight")
+			};
+			if (const auto mismatch = CheckConstantBuffer(landPrepass.Get(),
+					{ "TerrainPbrLayerDraw", cs::render::kTerrainPbrLayerSlot, sizeof(TerrainPbrLayerCB), landPbrFields });
+				!mismatch.empty())
+				return "DFPrepass TerrainPbrLayerDraw: " + mismatch;
+		}
+		{
+			using cs::features::terrain_blending::ReplayDrawCB;
+			const ABIField tbFields[]{
+				ABI(ReplayDrawCB, TerrainBlendingPass),
+				ABI(ReplayDrawCB, TerrainBlendDepthUnits),
+				ABI(ReplayDrawCB, TerrainHeightContrast),
+				ABI(ReplayDrawCB, TerrainContactDarkening),
+				ABI(ReplayDrawCB, TerrainFadeStartUnits),
+				ABI(ReplayDrawCB, TerrainFadeEndUnits),
+				ABI(ReplayDrawCB, TerrainSlopeGating),
+				ABI(ReplayDrawCB, TerrainBlendingPad)
+			};
+			if (const auto mismatch = CheckConstantBuffer(landPrepass.Get(),
+					{ "TerrainBlendingDraw", cs::render::kTerrainBlendingReplaySlot, sizeof(ReplayDrawCB), tbFields });
+				!mismatch.empty())
+				return "DFPrepass TerrainBlendingDraw: " + mismatch;
+		}
 		// Merged Parallax soft-shadow slot (t66) in directional DFLight under VANILLA_PBR.
 		const auto dirLight = Reflect(a_root, "DFLight.hlsl",
 			{ { "BSDFLIGHT_PS_DIRSPLITS3", "1" }, { "DIRECTIONAL", "1" }, { "SHADOW", "1" }, { "DIRSPLITS", "3" }, { "SPECULAR", "1" }, { "RGBSPEC", "1" }, { "AMBIENT", "1" }, { "FO4CS_SUBSTRATE", "1" }, { "VANILLA_PBR", "1" } },

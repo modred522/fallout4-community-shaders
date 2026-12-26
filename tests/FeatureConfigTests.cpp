@@ -28,6 +28,7 @@
 #include "SkylightingSettings.h"
 #include "SubsurfaceScatteringSettings.h"
 #include "TacticalOpticsSettings.h"
+#include "TerrainBlendingSettings.h"
 #include "TerrainVariationSettings.h"
 #include "TranslucencySettings.h"
 #include "VanillaPBRSettings.h"
@@ -88,7 +89,7 @@ namespace
 			std::pair{ "Atmosphere", MakeSchemaView(atmosphere::kSchema) },
 			std::pair{ "LODBlending", MakeSchemaView(lod_blending::kSchema) },
 			std::pair{ "TerrainVariation", MakeSchemaView(terrain_variation::kSchema) },
-			std::pair{ "TerrainBlending", SchemaView{} },
+			std::pair{ "TerrainBlending", MakeSchemaView(terrain_blending::kSchema) },
 			std::pair{ "MotionVectorFixes", SchemaView{} },
 			std::pair{ "ShaderFixes", SchemaView{} },
 			std::pair{ "Upscaling", MakeSchemaView(cs::render::temporal::kSchema) },
@@ -1448,6 +1449,15 @@ int main()
 			CHECK(to::ClassifyNightVisionImad(0x00012345u, "VATSImageSpaceMod") == to::ImadMatchKind::kNone);
 			CHECK(to::ClassifyNightVisionImad(0x00012346u, "GetHitRedFlashImod") == to::ImadMatchKind::kNone);
 			CHECK(to::ClassifyNightVisionImad(0x00012347u, "FadeToBlackImod") == to::ImadMatchKind::kNone);
+		}
+		{
+			namespace tb = cs::features::terrain_blending;
+			tb::Settings s{};
+			std::string err;
+			CHECK(ParseTable(tb::kSchema, toml::parse("BlendHeightMeters = 0.45\nHeightContrast = 0.8\nFadeStartMeters = 40.0\nFadeEndMeters = 35.0\n"), s, err));
+			tb::Normalize(s);
+			CHECK(s.blendHeightMeters == 0.45f && s.heightContrast == 0.8f);
+			CHECK(s.fadeEndMeters >= s.fadeStartMeters + 4.0f);
 		}
 	} catch (const std::exception& error) {
 		std::cerr << "Unexpected exception: " << error.what() << '\n';

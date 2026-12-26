@@ -1,16 +1,25 @@
 #pragma once
 
 #include "Feature.h"
+#include "PbrMaterialRegistry.h"
 #include "ShaderDefines.h"
 #include "VanillaPBRSettings.h"
 
+#include <array>
 #include <dxgiformat.h>
 #include <optional>
 #include <winrt/base.h>
 
+struct ID3D11Buffer;
 struct ID3D11DeviceContext;
 struct ID3D11ShaderResourceView;
 struct ID3D11Texture2D;
+
+namespace RE
+{
+	class BSRenderPass;
+	class BSShader;
+}
 
 namespace cs::features
 {
@@ -38,10 +47,17 @@ namespace cs::features
 		// Split-screen A/B divider position as a fraction of the screen width; empty while the split is off.
 		std::optional<float> SplitScreenPosition() const noexcept;
 
+		// Phase P3 Terrain PBR: 32-byte per-draw CB layout lives in PbrMaterialRegistry.h (ABI-checked).
+		using TerrainPbrLayerCB = vanilla_pbr::TerrainPbrLayerCB;
+
+		void OnPrepassSetupGeometry(RE::BSShader* a_shader, RE::BSRenderPass* a_pass) noexcept;
+		void OnPrepassRestoreGeometry(RE::BSShader* a_shader, RE::BSRenderPass* a_pass) noexcept;
+
 	private:
 		bool ValidateInjectionPrerequisites(std::string&) override;
 		[[nodiscard]] bool ParallaxShadowsActive() const noexcept;
 		void OnPreDeferredComposite();
+		void EnsureTerrainLayerBuffers(ID3D11Device* a_device);
 		void BindPrepassInputs(ID3D11DeviceContext* a_context) const;
 		void BindDirectInputs(ID3D11DeviceContext* a_context) const;
 		void BindCompositeInputs(ID3D11DeviceContext* a_context) const;
@@ -57,6 +73,11 @@ namespace cs::features
 		UINT _albedoSnapW = 0u;
 		UINT _albedoSnapH = 0u;
 		DXGI_FORMAT _albedoSnapFmt = DXGI_FORMAT_UNKNOWN;
+		winrt::com_ptr<ID3D11Buffer> _terrainLayerZeroCB;
+		winrt::com_ptr<ID3D11Buffer> _terrainLayerDynamicCB;
+		ID3D11Buffer* _activeTerrainLayerCB = nullptr;
+		TerrainPbrLayerCB _lastTerrainLayerCB{};
+		bool _hasLastTerrainLayerCB = false;
 		std::atomic_bool _reloadOverridesQueued{ false };
 	};
 }

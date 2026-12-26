@@ -74,6 +74,14 @@ namespace cs::features::vanilla_pbr
 	};
 	static_assert(sizeof(PbrMaterialOverride) == 64);
 
+	// Phase P3 Terrain PBR: matches DFPrepass TerrainPbrLayerDraw (register b11, 32 bytes, ABI-checked).
+	struct alignas(16) TerrainPbrLayerCB
+	{
+		std::array<float, 4> LayerCodes{};
+		std::array<float, 4> LayerHasHeight{};
+	};
+	static_assert(sizeof(TerrainPbrLayerCB) == 32);
+
 	// "translucent" in a sidecar: how the body under the override's surface passes light. The Translucency feature draws it.
 	enum class TranslucentModel : std::uint32_t
 	{
@@ -143,9 +151,14 @@ namespace cs::features::vanilla_pbr
 		[[nodiscard]] std::uint32_t OverrideCount() const noexcept { return _overrideCount.load(std::memory_order_acquire); }
 		[[nodiscard]] std::uint64_t L1OrmDraws() const noexcept { return _l1OrmDraws.load(std::memory_order_relaxed); }
 		[[nodiscard]] std::uint64_t L2JsonDraws() const noexcept { return _l2JsonDraws.load(std::memory_order_relaxed); }
+		[[nodiscard]] std::uint64_t L1LandscapeLayers() const noexcept { return _l1LandscapeLayers.load(std::memory_order_relaxed); }
+		[[nodiscard]] std::uint64_t L2LandscapeLayers() const noexcept { return _l2LandscapeLayers.load(std::memory_order_relaxed); }
 
 		// PrepassDrawValueClassifier callback registered on PrepassLaneComponent::kW (worker & render thread safe).
 		static float ClassifyDraw(cs::engine::PrepassDrawContext& a_draw) noexcept;
+
+		// Phase P3 Terrain PBR: classifies one landscape layer (0..3) into the exact same L0/L1/L2 lane codes.
+		[[nodiscard]] static float ClassifyLandscapeLayer(const RE::NiTexture* a_specTex, const RE::NiTexture* a_diffTex) noexcept;
 
 	private:
 		struct LookupKey
@@ -220,6 +233,8 @@ namespace cs::features::vanilla_pbr
 		std::atomic_bool _gpuDirty{ true };
 		std::atomic_uint64_t _l1OrmDraws{ 0u };
 		std::atomic_uint64_t _l2JsonDraws{ 0u };
+		std::atomic_uint64_t _l1LandscapeLayers{ 0u };
+		std::atomic_uint64_t _l2LandscapeLayers{ 0u };
 
 		winrt::com_ptr<ID3D11Buffer> _buffer;
 		winrt::com_ptr<ID3D11ShaderResourceView> _srv;

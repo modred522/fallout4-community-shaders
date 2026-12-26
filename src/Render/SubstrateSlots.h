@@ -210,6 +210,9 @@ namespace cs::render
 	// Phase P1 Unified PBR: optional L2 Sidecar JSON material overrides (StructuredBuffer<PbrMaterialOverride>).
 	inline constexpr SlotBlock kPbrMaterialOverridesSlot{ SlotKind::kTexture, kSlotPixel, true, 44,
 		{ "PbrMaterialOverrides" } };
+	// Phase P3 Terrain PBR: per-draw 4-layer landscape L0/L1/L2 classification + alpha-height flags (disjoint PS from DFLight/Effect b11).
+	inline constexpr SlotBlock kTerrainPbrLayerSlot{ SlotKind::kConstantBuffer, kSlotPixel, false, 11,
+		{ "TerrainPbrLayerDraw" } };
 	// Translucency: one effect draw's glass model and the picture behind the first refracting surface. b11 is the
 	// deferred light's LightLimitFixDraw in a disjoint PS.
 	inline constexpr SlotBlock kTranslucencyDrawSlot{ SlotKind::kConstantBuffer, kSlotPixel, false, 11, { "TranslucencyDraw" } };
@@ -245,7 +248,7 @@ namespace cs::render
 		&kVanillaPbrAuthoredCubeSlot, &kSunCascadeMirrorSlot, &kSunShadowLightsSlot,
 		&kWaterCausticsSlot, &kWaterWaveSlot, &kWaterSurfaceAssetsSlot, &kWaterFoamSlot, &kWaterHydroSlot, &kWaterRipplesSlot, &kWaterRiverAssetsSlot, &kWaterCausticsSamplerSlot, &kPostProcessTonemapSlot, &kPostProcessLocalExposureSlot, &kPostProcessGlareSlot, &kPostProcessSplitBaselineSlot, &kAtmosphereSkySlot, &kAtmosphereFroxelSlot, &kAtmosphereCloudSlot, &kAtmosphereShaftsSlot, &kPostProcessConstantsSlot,
 		&kGBufferViewSlot, &kIblSHSlot, &kSsgiConsumerSlot,
-		&kSkylightingProbeSlot, &kSkylightingShadowVisibilitySlot, &kSkylightingCoverageSlot, &kTerrainShadowsHeightSlot, &kVanillaPbrEnvironmentSlot, &kPbrMaterialOverridesSlot,
+		&kSkylightingProbeSlot, &kSkylightingShadowVisibilitySlot, &kSkylightingCoverageSlot, &kTerrainShadowsHeightSlot, &kVanillaPbrEnvironmentSlot, &kPbrMaterialOverridesSlot, &kTerrainPbrLayerSlot,
 		&kTranslucencyDrawSlot, &kTranslucencyBackgroundSlot,
 		&kGlobalIlluminationSlot, &kGlobalIlluminationVoxelDensitySlot, &kGlobalIlluminationVoxelWrapSamplerSlot,
 		&kLlfTiledSlot,

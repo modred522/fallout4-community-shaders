@@ -3,6 +3,9 @@
 #include "Render/SubstrateSlots.h"
 
 #include "Log.h"
+#include "Menu/I18n.h"
+#include "Menu/Section.h"
+#include "Menu/SettingsEdit.h"
 #include "Render/Annotation.h"
 #include "Render/Engine.h"
 #include "Render/FeatureShaderBindings.h"
@@ -21,7 +24,9 @@
 #include "RE/B/BSShaderProperty.h"
 #include <REX/TScopeExit.h>
 
+#include <algorithm>
 #include <array>
+#include <cstring>
 #include <d3d11.h>
 #include <winrt/base.h>
 
@@ -35,8 +40,7 @@ namespace cs::features
 
 		using namespace cs::engine::prepass_technique;
 
-		// Upstream offsets terrain whose bound is within this many units of the eye.
-		constexpr float kOffsetRange = 1024.0f;
+		constexpr float kUnitsPerMeter = 70.0f;
 
 		enum ReplayPass : std::uint32_t
 		{
@@ -53,6 +57,11 @@ namespace cs::features
 			D3D11_TEXTURE2D_DESC depthDesc{};
 			std::array<winrt::com_ptr<ID3D11BlendState>, 4> blend;
 			std::array<winrt::com_ptr<ID3D11Buffer>, 4> passBuffer;
+			winrt::com_ptr<ID3D11Buffer> zOffsetBuffer;
+			TerrainBlending::ReplayDrawCB lastReplayCB{};
+			TerrainBlending::ZOffsetCB lastZOffsetCB{};
+			bool replayConstantsValid = false;
+			bool zOffsetValid = false;
 			winrt::com_ptr<ID3D11VertexShader> offsetDepthVS;
 			ReplayPass replaying = kStock;
 		};
@@ -74,14 +83,16 @@ namespace cs::features
 			};
 		}
 
-		// Colour lerps by PS alpha; data channels belong to the data draw.
+		// Colour lerps by PS alpha across every continuous PBR/lighting channel (including RT2 F0/AuxRoughness/AuxTint).
 		D3D11_BLEND_DESC ColorBlendDesc()
 		{
 			D3D11_BLEND_DESC desc{};
 			desc.IndependentBlendEnable = TRUE;
 			SetBlendTarget(desc.RenderTarget[0], true, 0x7);
 			SetBlendTarget(desc.RenderTarget[1], true, 0x3);
-			SetBlendTarget(desc.RenderTarget[2], false, 0x0);
+			// Phase TB1: blend RT2.x (DielectricF0 in Unified PBR, wetness reflection weight in legacy) smoothly
+			// while keeping discrete RT2.yz (bit-packed AuxColor / legacy cubemap ID) and RT2.w in the data pass.
+			SetBlendTarget(desc.RenderTarget[2], true, 0x1);
 			SetBlendTarget(desc.RenderTarget[3], true, 0x7);
 			SetBlendTarget(desc.RenderTarget[4], true, 0x7);
 			SetBlendTarget(desc.RenderTarget[5], true, 0x3);
@@ -91,12 +102,12 @@ namespace cs::features
 			return desc;
 		}
 
-		// RT4 .w is vertex AO, which terrain owns outright where it wins.
+		// Discrete class / packed / mask channels belong to the height-modulated data pass (RT0.w, RT2.yzw, RT3.w, RT4.w).
 		D3D11_BLEND_DESC DataBlendDesc()
 		{
 			D3D11_BLEND_DESC desc{};
 			desc.IndependentBlendEnable = TRUE;
-			constexpr std::array<UINT8, 8> masks{ 0x8, 0x0, 0xF, 0x8, 0x8, 0x0, 0x0, 0x0 };
+			constexpr std::array<UINT8, 8> masks{ 0x8, 0x0, 0xE, 0x8, 0x8, 0x0, 0x0, 0x0 };
 			for (std::size_t slot = 0; slot < masks.size(); ++slot)
 				SetBlendTarget(desc.RenderTarget[slot], false, masks[slot]);
 			return desc;
@@ -119,16 +130,32 @@ namespace cs::features
 			static constexpr std::array<const char*, 4> kBlendNames{ "", "TerrainBlending/ColorBlend", "TerrainBlending/DataBlend", "TerrainBlending/OpaqueBlend" };
 			static constexpr std::array<const char*, 4> kBufferNames{ "", "TerrainBlending/ColorPass.CB", "TerrainBlending/DataPass.CB", "TerrainBlending/OpaquePass.CB" };
 			DX::ThrowIfFailed(a_device->CreateBlendState(&a_blend, g_replay.blend[a_pass].put()));
-			const std::array<std::uint32_t, 4> constants{ a_pass, 0, 0, 0 };
+			TerrainBlending::ReplayDrawCB initial{};
+			initial.TerrainBlendingPass = a_pass;
 			const D3D11_BUFFER_DESC bufferDesc{
-				.ByteWidth = sizeof(constants),
-				.Usage = D3D11_USAGE_IMMUTABLE,
-				.BindFlags = D3D11_BIND_CONSTANT_BUFFER
+				.ByteWidth = sizeof(TerrainBlending::ReplayDrawCB),
+				.Usage = D3D11_USAGE_DYNAMIC,
+				.BindFlags = D3D11_BIND_CONSTANT_BUFFER,
+				.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE
 			};
-			const D3D11_SUBRESOURCE_DATA data{ .pSysMem = constants.data() };
+			const D3D11_SUBRESOURCE_DATA data{ .pSysMem = &initial };
 			DX::ThrowIfFailed(a_device->CreateBuffer(&bufferDesc, &data, g_replay.passBuffer[a_pass].put()));
 			cs::render::annotation::SetName(g_replay.blend[a_pass].get(), kBlendNames[a_pass]);
 			cs::render::annotation::SetName(g_replay.passBuffer[a_pass].get(), kBufferNames[a_pass]);
+		}
+
+		void CreateZOffsetBuffer(ID3D11Device* a_device)
+		{
+			const TerrainBlending::ZOffsetCB initial{};
+			const D3D11_BUFFER_DESC bufferDesc{
+				.ByteWidth = sizeof(TerrainBlending::ZOffsetCB),
+				.Usage = D3D11_USAGE_DYNAMIC,
+				.BindFlags = D3D11_BIND_CONSTANT_BUFFER,
+				.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE
+			};
+			const D3D11_SUBRESOURCE_DATA data{ .pSysMem = &initial };
+			DX::ThrowIfFailed(a_device->CreateBuffer(&bufferDesc, &data, g_replay.zOffsetBuffer.put()));
+			cs::render::annotation::SetName(g_replay.zOffsetBuffer.get(), "TerrainBlending/ZOffset.CB");
 		}
 
 		bool Hold(std::uint32_t a_technique) noexcept
@@ -146,6 +173,11 @@ namespace cs::features
 	{
 		static TerrainBlending instance;
 		return &instance;
+	}
+
+	bool TerrainBlending::Configure(const toml::table& a_config, std::string& a_error)
+	{
+		return _live.Configure(a_config, a_error);
 	}
 
 	void TerrainBlending::Load()
@@ -177,12 +209,28 @@ namespace cs::features
 		CreateReplayState(a_device, kColor, ColorBlendDesc());
 		CreateReplayState(a_device, kData, DataBlendDesc());
 		CreateReplayState(a_device, kOpaque, OpaqueBlendDesc());
+		CreateZOffsetBuffer(a_device);
 		g_replay.offsetDepthVS = cs::util::CompileVertexShader("TerrainBlending/OffsetDepth.VS", L"Data\\Shaders\\ZPrePass.hlsl", { { "OFFSET_DEPTH", "" } });
 		if (!g_replay.offsetDepthVS) {
 			FailLoad("Terrain Blending could not compile the offset Z-prepass vertex shader.");
 			return;
 		}
 		_resourcesReady.store(true, std::memory_order_release);
+	}
+
+	void TerrainBlending::DrawSettings()
+	{
+		using namespace terrain_blending;
+		settings::SettingsEdit edit{ *this };
+		const auto field = edit.Bind(_live);
+		if (const ui::Section section{ "terrain-blending-physical", i18n::Tr("Height-Modulated Terrain Blending", "次世代高度调制地形过渡") }; section) {
+			field(&Settings::blendHeightMeters, { .format = "%.2f m" });
+			field(&Settings::heightContrast, { .format = "%.2f" });
+			field(&Settings::contactDarkening, { .format = "%.2f" });
+			field(&Settings::slopeGating, { .format = "%.2f" });
+			field(&Settings::fadeStartMeters, { .format = "%.0f m" });
+			field(&Settings::fadeEndMeters, { .format = "%.0f m" });
+		}
 	}
 
 	std::string_view TerrainBlending::GetRegistrationFailureMessage() const
@@ -226,10 +274,56 @@ namespace cs::features
 		const auto origin = cs::engine::CameraWorldOrigin(*camera);
 		const RE::NiPoint3 eye{ origin.x, origin.y, origin.z };
 		const auto& bound = a_geometry.worldBound;
-		if (bound.center.GetDistance(eye) - bound.fRadius > kOffsetRange)
+		const float fadeEndUnits = _settings.fadeEndMeters * kUnitsPerMeter;
+		const float offsetRangeUnits = fadeEndUnits + 10.0f * kUnitsPerMeter;
+		if (bound.center.GetDistance(eye) - bound.fRadius > offsetRangeUnits)
 			return nullptr;
+		if (auto* context = cs::engine::GetImmediateContext(); context && g_replay.zOffsetBuffer) {
+			const float blendUnits = _settings.blendHeightMeters * kUnitsPerMeter;
+			const ZOffsetCB zcb{
+				.PushUnits = (std::max)(blendUnits + 10.0f, 24.0f),
+				.PushFadeStart = fadeEndUnits,
+				.PushFadeEnd = fadeEndUnits + 8.0f * kUnitsPerMeter,
+				.Pad = 0.0f
+			};
+			if (!g_replay.zOffsetValid || std::memcmp(&g_replay.lastZOffsetCB, &zcb, sizeof(ZOffsetCB)) != 0) {
+				if (SUCCEEDED(cs::engine::WriteDiscard(context, g_replay.zOffsetBuffer.get(), zcb))) {
+					g_replay.lastZOffsetCB = zcb;
+					g_replay.zOffsetValid = true;
+				}
+			}
+			ID3D11Buffer* buf = g_replay.zOffsetBuffer.get();
+			context->VSSetConstantBuffers(8u, 1u, &buf);
+		}
 		_zPassesOffset.fetch_add(1, std::memory_order_relaxed);
 		return g_replay.offsetDepthVS.get();
+	}
+
+	void TerrainBlending::UpdateReplayConstants(ID3D11DeviceContext* a_context) noexcept
+	{
+		if (!a_context)
+			return;
+		const ReplayDrawCB base{
+			.TerrainBlendingPass = 0u,
+			.TerrainBlendDepthUnits = _settings.blendHeightMeters * kUnitsPerMeter,
+			.TerrainHeightContrast = _settings.heightContrast,
+			.TerrainContactDarkening = _settings.contactDarkening,
+			.TerrainFadeStartUnits = _settings.fadeStartMeters * kUnitsPerMeter,
+			.TerrainFadeEndUnits = _settings.fadeEndMeters * kUnitsPerMeter,
+			.TerrainSlopeGating = _settings.slopeGating,
+			.TerrainBlendingPad = 0.0f
+		};
+		if (g_replay.replayConstantsValid && std::memcmp(&g_replay.lastReplayCB, &base, sizeof(ReplayDrawCB)) == 0)
+			return;
+		for (std::uint32_t p = kColor; p <= kOpaque; ++p) {
+			if (!g_replay.passBuffer[p])
+				continue;
+			ReplayDrawCB passCB = base;
+			passCB.TerrainBlendingPass = p;
+			(void)cs::engine::WriteDiscard(a_context, g_replay.passBuffer[p].get(), passCB);
+		}
+		g_replay.lastReplayCB = base;
+		g_replay.replayConstantsValid = true;
 	}
 
 	bool TerrainBlending::CopyObjectDepth(ID3D11DeviceContext* a_context)
@@ -299,6 +393,7 @@ namespace cs::features
 			DrawHeld(a_buckets, kStock);
 			return;
 		}
+		UpdateReplayConstants(context);
 		const REX::TScopeExit clear{ [context]() noexcept {
 			ID3D11ShaderResourceView* noView = nullptr;
 			ID3D11Buffer* noBuffer = nullptr;
