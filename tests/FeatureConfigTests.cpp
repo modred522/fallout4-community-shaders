@@ -355,7 +355,8 @@ namespace
 		const auto saved = SerializeFull(pp::kSchema, value);
 		CHECK(saved["Look"].value<std::string>() == "ENB-style" && saved["Tonemapper"].value<std::string>() == "ACES");
 
-		// The frame matches the formulas before Resolve, and Custom entered from a look gives the same frame.
+		// The frame matches the formulas before Resolve; entering Custom transfers curve ownership only and
+		// switching Look -> Custom -> Look repeatedly is strictly idempotent (zero cumulative graying/exposure drift).
 		const pp::FrameInputs dusk{ .interior = false, .day = 0.3f };
 		for (std::uint32_t look = 0; look < pp::kLooks.size(); ++look) {
 			pp::Settings settings{};
@@ -367,13 +368,30 @@ namespace
 			CHECK(frame.compensationEV == pp::Exposure(settings) && frame.nightExposureCurveEV == settings.nightExposureOffset);
 			CHECK(frame.values.contrast == settings.contrast * pp::kLooks[look].contrast);
 			CHECK(frame.values.meteringLow == pp::Metering(settings)[0] && frame.values.meteringHigh == pp::Metering(settings)[1]);
-			const auto custom = pp::Resolve(pp::EnterCustom(settings), dusk);
-			CHECK(custom.values.look == pp::kCustomLook);
-			CHECK(custom.compensationEV == frame.compensationEV && custom.nightExposureCurveEV == frame.nightExposureCurveEV && custom.darkestEV == frame.darkestEV);
-			CHECK(custom.values.contrast == frame.values.contrast && custom.values.saturation == frame.values.saturation);
-			CHECK(custom.values.tonemapper == frame.values.tonemapper && custom.values.bloomIntensity == frame.values.bloomIntensity);
-			CHECK(custom.values.meteringLow == frame.values.meteringLow && custom.values.meteringHigh == frame.values.meteringHigh);
-			CHECK(pp::CurveParameters(custom.values, custom.values.tonemapper) == pp::CurveParameters(frame.values, frame.values.tonemapper));
+
+			const auto entered = pp::EnterCustom(settings);
+			CHECK(entered.look == pp::kCustomLook);
+			CHECK(entered.tonemapper == frame.values.tonemapper && entered.bloomIntensity == frame.values.bloomIntensity);
+			CHECK(pp::CurveParameters(entered, entered.tonemapper) == pp::CurveParameters(frame.values, frame.values.tonemapper));
+			// Independent user sliders must NEVER be silently mutated on Look -> Custom.
+			CHECK(entered.exposureCompensation == settings.exposureCompensation);
+			CHECK(entered.contrast == settings.contrast && entered.saturation == settings.saturation);
+			CHECK(entered.meteringLow == settings.meteringLow && entered.meteringHigh == settings.meteringHigh);
+
+			// Multi-cycle round-trip regression check: Look -> Custom -> Look x 5 must stay bit-identical.
+			pp::Settings cycled = settings;
+			for (int cycle = 0; cycle < 5; ++cycle) {
+				cycled = pp::EnterCustom(cycled);
+				pp::Normalize(cycled);
+				cycled.look = look;
+				pp::Normalize(cycled);
+			}
+			const auto cycledFrame = pp::Resolve(cycled, dusk);
+			CHECK(cycled.exposureCompensation == settings.exposureCompensation);
+			CHECK(cycled.contrast == settings.contrast && cycled.saturation == settings.saturation);
+			CHECK(cycled.meteringLow == settings.meteringLow && cycled.meteringHigh == settings.meteringHigh);
+			CHECK(cycledFrame.compensationEV == frame.compensationEV);
+			CHECK(cycledFrame.values.contrast == frame.values.contrast && cycledFrame.values.saturation == frame.values.saturation);
 		}
 		// Custom's parameters: all zero is the curve's defaults; set ones apply to their curve only.
 		pp::Settings custom{};

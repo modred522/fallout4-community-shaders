@@ -28,20 +28,7 @@ cbuffer BloomCB : register(b1)
 
 SamplerState SampColor : register(s0);
 
-float GlobalExposure()
-{
-	if (Exposure.w < 0.5)
-		return Exposure.x;
-	const float adapted = clamp(AdaptationBuffer[0], Exposure.y, Exposure.z);
-	float scale = Exposure.x / adapted;
-	if (LocalParams.y != 0.0) {
-		const float darkWeight = 1.0 - smoothstep(-9.5, -5.0, log2(max(adapted, 1e-6)));
-		scale *= exp2(LocalParams.y * darkWeight);
-	}
-	return scale;
-}
-
-float3 PrefilterSample(float3 a_col, float a_threshold, float a_localStrength, float a_globalExposure, float a_targetLuma)
+float3 PrefilterSample(float3 a_col, float a_threshold, float a_localScale)
 {
 	const bool3 bad = !(a_col < 0.0 || a_col > 0.0 || a_col == 0.0) || (a_col < 0.0);
 	float3 col = bad ? 0.0 : a_col;
@@ -50,13 +37,8 @@ float3 PrefilterSample(float3 a_col, float a_threshold, float a_localStrength, f
 		return 0.0;
 	// UE 5.6 PostProcessBloom.usf L43-53: attenuate scene radiance by Exposure Fusion LocalExposure before bloom
 	// thresholding so locally compressed night lamps do not emit unattenuated 50x-100x bloom halos over dark streets.
-	if (a_localStrength > 0.0) {
-		const float exposedLuma = max(PreExposure::Decode(luma) * a_globalExposure, 1e-6);
-		const float rawRatio = clamp(a_targetLuma / exposedLuma, exp2(-4.0), exp2(4.0));
-		const float local = exp2(log2(rawRatio) * a_localStrength);
-		col *= local;
-		luma *= local;
-	}
+	col *= a_localScale;
+	luma *= a_localScale;
 	return col * (max(0.0, luma - a_threshold) / max(luma, 1e-6));
 }
 
@@ -83,24 +65,21 @@ float4 UpsampleTent(Texture2D a_tex, float2 a_uv, float2 a_radius)
 	const float threshold = PreExposure::Encode(Threshold);
 
 	const float localStrength = LocalParams.x;
-	float globalExposure = 1.0;
-	float targetLuma = 0.18;
+	float localScale = 1.0;
 	[branch] if (localStrength > 0.0)
 	{
-		globalExposure = GlobalExposure();
-		const float fused = clamp(TexLocalFusion.Load(int3(tid, 0)), 1e-4, 0.985);
-		const float f2 = fused * fused;
-		targetLuma = f2 / max(1.0 - f2, 1e-4);
+		const float logGain = clamp(TexLocalFusion.Load(int3(tid, 0)), -4.0, 4.0);
+		localScale = exp2(logGain * localStrength);
 	}
 
 	float4 fetches2x2[4];
 	float4 fetches3x3[9];
 	[unroll] for (int x = 0; x < 2; ++x)
 		[unroll] for (int y = 0; y < 2; ++y)
-			fetches2x2[x * 2 + y] = float4(PrefilterSample(TexColor.SampleLevel(SampColor, clamp(uv + (float2(x, y) - 0.5) * outPx, 0.0, uvMax), 0).rgb, threshold, localStrength, globalExposure, targetLuma), 1.0);
+			fetches2x2[x * 2 + y] = float4(PrefilterSample(TexColor.SampleLevel(SampColor, clamp(uv + (float2(x, y) - 0.5) * outPx, 0.0, uvMax), 0).rgb, threshold, localScale), 1.0);
 	[unroll] for (int x = -1; x <= 1; ++x)
 		[unroll] for (int y = -1; y <= 1; ++y)
-			fetches3x3[(x + 1) * 3 + (y + 1)] = float4(PrefilterSample(TexColor.SampleLevel(SampColor, clamp(uv + float2(x, y) * outPx, 0.0, uvMax), 0).rgb, threshold, localStrength, globalExposure, targetLuma), 1.0);
+			fetches3x3[(x + 1) * 3 + (y + 1)] = float4(PrefilterSample(TexColor.SampleLevel(SampColor, clamp(uv + float2(x, y) * outPx, 0.0, uvMax), 0).rgb, threshold, localScale), 1.0);
 
 	float4 col = 0.5 * KarisAverage(fetches2x2[0], fetches2x2[1], fetches2x2[2], fetches2x2[3]);
 	[unroll] for (int qx = 0; qx < 2; ++qx)

@@ -150,7 +150,7 @@ namespace cs::features
 		winrt::com_ptr<ID3D11ComputeShader> _bloomPrefilterCS, _bloomDownsampleCS, _bloomUpsampleCS;
 		winrt::com_ptr<ID3D11ComputeShader> _lutCS;
 		winrt::com_ptr<ID3D11ComputeShader> _localSetupCS, _localDownsampleCS, _localBlurHCS, _localBlurVCS, _localGridCS;
-		winrt::com_ptr<ID3D11ComputeShader> _fusionSetupCS, _fusionDownsampleCS, _fusionBlendCoarseCS, _fusionBlendLaplacianCS;
+		winrt::com_ptr<ID3D11ComputeShader> _fusionSetupCS, _fusionDownsampleCS, _fusionBlendCoarseCS, _fusionBlendLaplacianCS, _fusionBlendFinalCS;
 		std::uint32_t _lutTonemapper = ~0u;
 
 		std::unique_ptr<buffer::ConstantBuffer> _autoExposureCB, _bloomCB, _colorCB, _localCB, _fusionCB;

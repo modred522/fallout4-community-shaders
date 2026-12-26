@@ -332,6 +332,7 @@ namespace cs::features
 		_fusionDownsampleCS = Compile("PostProcessing/ExposureFusionDownsample.CS", kExposureFusionPath, "CS_FusionDownsample");
 		_fusionBlendCoarseCS = Compile("PostProcessing/ExposureFusionBlendCoarse.CS", kExposureFusionPath, "CS_FusionBlendCoarse");
 		_fusionBlendLaplacianCS = Compile("PostProcessing/ExposureFusionBlendLaplacian.CS", kExposureFusionPath, "CS_FusionBlendLaplacian");
+		_fusionBlendFinalCS = Compile("PostProcessing/ExposureFusionBlendFinal.CS", kExposureFusionPath, "CS_FusionBlendFinal");
 		return _histogramCS && _averageCS && _bloomPrefilterCS && _bloomDownsampleCS && _bloomUpsampleCS && EnsureLutShader(_settings.tonemapper);
 	}
 
@@ -471,7 +472,7 @@ namespace cs::features
 			_localProduced = false;
 			_localFusionActive = false;
 			if (values.localExposure) {
-				if (values.localExposureFusion && _fusionSetupCS && _fusionDownsampleCS && _fusionBlendCoarseCS && _fusionBlendLaplacianCS &&
+				if (values.localExposureFusion && _fusionSetupCS && _fusionDownsampleCS && _fusionBlendCoarseCS && _fusionBlendLaplacianCS && _fusionBlendFinalCS &&
 					EnsureFusionResources(activeW, activeH)) {
 					ExposureFusion(context, scene, activeW, activeH, desc.Width, desc.Height);
 					_localProduced = true;
@@ -892,8 +893,7 @@ namespace cs::features
 			a_context->CSSetShaderResources(2, 2, noSRVs);
 			a_context->CSSetUnorderedAccessViews(2, 1, noUAVs, nullptr);
 		}
-		// 4. Laplacian reconstruction from coarsest-1 up to mip 0 -> fusionBlend mip 0 (u2).
-		a_context->CSSetShader(_fusionBlendLaplacianCS.get(), nullptr, 0);
+		// 4. Laplacian reconstruction from coarsest-1 up to mip 0 -> fusionBlend mip 0 (u2) stores signed log2 exposure gain.
 		for (int mip = static_cast<int>(kFusionMips) - 2; mip >= 0; --mip) {
 			const auto fine = static_cast<UINT>(mip);
 			const auto coarse = fine + 1u;
@@ -901,6 +901,7 @@ namespace cs::features
 			ID3D11UnorderedAccessView* uav = _fusionBlendUAVs[fine].get();
 			a_context->CSSetShaderResources(2, 4, srvs);
 			a_context->CSSetUnorderedAccessViews(2, 1, &uav, nullptr);
+			a_context->CSSetShader(fine == 0u ? _fusionBlendFinalCS.get() : _fusionBlendLaplacianCS.get(), nullptr, 0);
 			a_context->Dispatch(Groups(mipW(fine), 8), Groups(mipH(fine), 8), 1);
 			a_context->CSSetShaderResources(2, 4, noSRVs);
 			a_context->CSSetUnorderedAccessViews(2, 1, noUAVs, nullptr);
@@ -1432,7 +1433,7 @@ namespace cs::features
 				options[pp::kLooks.size()] = { pp::kCustomLook, "Custom", "custom" };
 				return options;
 			}();
-			// Custom starts from the look's effective values, so switching to it keeps the image.
+			// Custom starts from the look's tone curve and parameters without mutating global grading/exposure sliders.
 			if (const auto before = field.Values().look; field.Choice(&Settings::look, looks) && before < pp::kLooks.size() && field.Values().look == pp::kCustomLook) {
 				auto previous = field.Values();
 				previous.look = before;

@@ -36,6 +36,14 @@ float ExposureFusionTonemap(float a_lum)
 	return sqrt(l / (1.0 + l));
 }
 
+// UE 5.6 PostProcessHistogramCommon.ush L306-314: exact inverse L = T^2 / (1 - T^2).
+float ExposureFusionInverseTonemap(float a_v)
+{
+	const float v = clamp(a_v, 1e-4, 0.998);
+	const float v2 = v * v;
+	return v2 / max(1.0 - v2, 1e-4);
+}
+
 // UE 5.6 PostProcessLocalExposure.usf L60-68: Gaussian well-exposedness weight (sigma = 0.2).
 float ExposureWeight(float a_v, float a_target)
 {
@@ -144,4 +152,26 @@ float GlobalExposure()
 	weights /= max(dot(weights, 1.0), 1e-5);
 	const float prevBlend = TexPrevBlend.SampleLevel(LinearSampler, uv, 0);
 	OutBlend[a_tid] = prevBlend + dot(fineLums - coarseLums, weights);
+}
+
+// Final mip 0 Laplacian step: outputs signed half-res log2 exposure gain log2(targetLuma / baseLuma) in [-4, 4].
+// Comparing targetLuma against half-res fineLums.x (instead of full-res pixel luminance in ISHDR) preserves 100%
+// full-resolution micro-contrast and eliminates the half-res blur veil & dark-edge halos while keeping exact
+// Exposure Fusion highlight compression and shadow recovery (UE 5.7 PostProcessLocalExposure.usf).
+[numthreads(8, 8, 1)] void CS_FusionBlendFinal(uint2 a_tid : SV_DispatchThreadID) {
+	uint2 dims;
+	OutBlend.GetDimensions(dims.x, dims.y);
+	if (any(a_tid >= dims))
+		return;
+
+	const float2 uv = (a_tid + 0.5) / float2(dims);
+	const float3 fineLums = TexFineExposures.Load(int3(a_tid, 0)).rgb;
+	const float3 coarseLums = TexCoarseExposures.SampleLevel(LinearSampler, uv, 0).rgb;
+	float3 weights = TexFineWeights.Load(int3(a_tid, 0)).rgb;
+	weights /= max(dot(weights, 1.0), 1e-5);
+	const float prevBlend = TexPrevBlend.SampleLevel(LinearSampler, uv, 0);
+	const float fused = prevBlend + dot(fineLums - coarseLums, weights);
+	const float targetLuma = ExposureFusionInverseTonemap(fused);
+	const float baseLuma = ExposureFusionInverseTonemap(fineLums.x);
+	OutBlend[a_tid] = clamp(log2(max(targetLuma, 1e-6) / max(baseLuma, 1e-6)), -4.0, 4.0);
 }

@@ -143,18 +143,14 @@ namespace PostProcess
 	}
 
 	// Upstream ComputeLocalExposure: the multiplier on the globally exposed scene, pivoting on the metered middle grey.
-	// When PPLocal3.z > 0.5, samples the UE 5.6 Exposure Fusion Laplacian pyramid result in PostProcessLocalBlurred (t90)
-	// and applies ExposureFusionInverseTonemap(fused) / exposedLuma (PostProcessHistogramCommon.ush L306-322).
+	// When PPLocal3.z > 0.5, PostProcessLocalBlurred (t90) holds the half-res signed log2 Exposure Fusion gain
+	// log2(targetLuma_half / baseLuma_half) from CS_FusionBlendFinal so full-resolution pixel detail is preserved 1:1.
 	float LocalExposure(float3 a_scene, float2 a_uv, float a_globalExposure, float a_exposedMiddleGrey)
 	{
 		[branch] if (PPLocal3.z > 0.5)
 		{
-			const float exposedLuma = max(Color::RGBToLuminance(a_scene) * a_globalExposure, 1e-6);
-			const float fused = clamp(PostProcessLocalBlurred.SampleLevel(LinearSampler, a_uv, 0), 1e-4, 0.985);
-			const float f2 = fused * fused;
-			const float targetLuma = f2 / max(1.0 - f2, 1e-4);
-			const float rawRatio = clamp(targetLuma / exposedLuma, exp2(-4.0), exp2(4.0));
-			return exp2(log2(rawRatio) * PPLocal0.x);
+			const float logGain = clamp(PostProcessLocalBlurred.SampleLevel(LinearSampler, a_uv, 0), -4.0, 4.0);
+			return exp2(logGain * PPLocal0.x);
 		}
 		float sceneLog = SceneLogLuminance(a_scene);
 		float baseLog = ResolveBaseLuminance(sceneLog, a_uv);

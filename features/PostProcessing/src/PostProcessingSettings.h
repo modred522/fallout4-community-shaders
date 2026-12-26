@@ -573,15 +573,21 @@ namespace cs::features::post_processing
 		"CreativeLutStrength", "GameCinematic", "GameTint"
 	};
 
-	// The settings on switching from a look to Custom: the look folded in (FoldLook), within the settings' ranges, so
-	// the image stays as it was.
+	// The settings on switching from a look to Custom: carries over only the look's curve ownership (tonemapper,
+	// bloom mix, and curve parameters) without mutating the user's independent exposure, contrast, saturation, or
+	// metering sliders — keeping Look <-> Custom round-trips strictly idempotent with zero cumulative drift.
 	inline Settings EnterCustom(const Settings& a_settings)
 	{
-		Settings result = FoldLook(a_settings);
-		for (const auto member : { &Settings::exposureCompensation, &Settings::contrast, &Settings::saturation }) {
-			const auto& range = kSchema.Find(member).edit;
-			result.*member = std::clamp(result.*member, range.min, range.max);
-		}
+		if (a_settings.look >= kLooks.size())
+			return a_settings;
+		const auto& look = kLooks[a_settings.look];
+		Settings result = a_settings;
+		result.look = kCustomLook;
+		result.tonemapper = look.tonemapper;
+		result.bloomIntensity = look.bloomIntensity;
+		const auto& parameters = look.params[0] != 0.0f ? look.params : kTonemappers[look.tonemapper].defaults;
+		result.curveParameters = { parameters[0], parameters[1], parameters[2], parameters[3] };
+		result.curveParameters2 = { parameters[4], parameters[5], parameters[6], parameters[7] };
 		return result;
 	}
 }
