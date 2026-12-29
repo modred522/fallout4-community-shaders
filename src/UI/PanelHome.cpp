@@ -1,5 +1,6 @@
 #include "UI/Panel.h"
 
+#include "Diagnostics/BugReport.h"
 #include "Feature.h"
 #include "Menu/I18n.h"
 #include "Menu/Menu.h"
@@ -11,6 +12,7 @@
 #include "UI/NativeOverlay.h"
 #include "UI/StyleGallery.h"
 #include "UI/Widgets.h"
+#include "Utils/PathUtf8.h"
 
 #include <imgui.h>
 
@@ -257,6 +259,197 @@ namespace cs::ui
 		bool shown = NativeOverlay::Get().IsPerfHudVisible();
 		if (widgets::ToggleRow({ .id = "##readout", .label = i18n::Tr("Performance readout", "性能读数"), .tip = i18n::Tr("Frame rate, frame time and video memory in the corner of the screen. F10 also turns it on and off.", "在屏幕角落显示帧率、帧耗时与显存占用，按 F10 也可开关。"), .meta = "F10" }, shown).changed)
 			render::PostToFrame([shown] { Menu::Get().SetPerformanceReadout(shown); });
+	}
+
+	// ---- one-click bug report page ----
+
+	void Panel::DrawBugReport()
+	{
+		const auto& ctx = widgets::GetFrameContext();
+		const auto& m = ctx.metrics;
+		const float s = m.scale;
+		const bool zh = ctx.isChinese;
+		auto& menu = Menu::Get();
+		auto& reporter = diagnostics::BugReport::Get();
+
+		DrawTitle(_page->name.In(zh));
+
+		if (!_bugOutputDirLoaded) {
+			const auto& saved = menu.GetBugReportDirectory();
+			const std::string initial = saved.empty() ? util::PathToUtf8(diagnostics::BugReport::DefaultOutputDirectory()) : saved;
+			std::snprintf(_bugOutputDir, sizeof(_bugOutputDir), "%s", initial.c_str());
+			_bugOutputDirLoaded = true;
+		}
+
+		// 1. Compact live scene & hardware preview strip.
+		{
+			const auto live = diagnostics::BugReport::CaptureLiveSummary();
+			const auto* rtFeature = Find("RayTracing");
+			const bool rtOn = rtFeature && rtFeature->IsSwitchedOn();
+			std::string line1;
+			if (live.worldLoaded) {
+				line1 = std::format("{} ({})  ·  ({:.0f}, {:.0f}, {:.0f})  ·  Yaw {:.0f}° Pitch {:.0f}°",
+					live.cellName.empty() ? "Unknown" : live.cellName,
+					live.isInterior ? i18n::Tr("Interior", "室内") : i18n::Tr("Exterior", "室外"),
+					live.playerX, live.playerY, live.playerZ, live.yawDeg, live.pitchDeg);
+			} else {
+				line1 = i18n::Tr("Main menu / loading screen (no world loaded)", "主菜单或加载界面（未进入游戏世界）");
+			}
+			std::string line2 = std::format("{:.0f} FPS ({:.1f} ms)  ·  DXR RT: {}",
+				_status.fps, _status.frameMs, rtOn ? i18n::Tr("ON", "开") : i18n::Tr("OFF", "关"));
+			if (_status.vramKnown)
+				line2 += std::format("  ·  VRAM {:.2f} GB", _status.vramGB);
+			if (!live.weatherName.empty())
+				line2 += std::format("  ·  {}", live.weatherName);
+			if (live.hasGameHour) {
+				const int totalMin = static_cast<int>(std::lround(std::fmod(std::fmod(live.gameHour, 24.0f) + 24.0f, 24.0f) * 60.0f)) % (24 * 60);
+				line2 += std::format("  ·  {:02d}:{:02d}", totalMin / 60, totalMin % 60);
+			}
+
+			const float width = ImGui::GetContentRegionAvail().x;
+			const ImVec2 lo = ImGui::GetCursorScreenPos();
+			const float padX = 12.0f * s;
+			const float padY = 9.0f * s;
+			const float h1 = widgets::Paragraph(nullptr, m.FontSmall(), {}, 0, line1, width - padX * 2.0f);
+			const float h2 = widgets::Paragraph(nullptr, m.FontGroup(), {}, 0, line2, width - padX * 2.0f);
+			const float boxH = padY * 2.0f + h1 + 5.0f * s + h2;
+			auto* dl = ImGui::GetWindowDrawList();
+			widgets::Plate(dl, lo, ImVec2(lo.x + width, lo.y + boxH), 0.65f);
+			widgets::Fill(dl, lo.x, lo.y, lo.x + 2.5f * s, lo.y + boxH, theme::ToU32(Palette::Amber, 0.85f));
+			(void)widgets::Paragraph(dl, m.FontSmall(), ImVec2(lo.x + padX, lo.y + padY), theme::ToU32(Palette::Bright), line1, width - padX * 2.0f);
+			(void)widgets::Paragraph(dl, m.FontGroup(), ImVec2(lo.x + padX, lo.y + padY + h1 + 5.0f * s), theme::ToU32(Palette::TextSecondary), line2, width - padX * 2.0f);
+			ImGui::Dummy(ImVec2(width, boxH + 6.0f * s));
+		}
+
+		// 2. Quick issue category.
+		widgets::SectionHeader(i18n::Tr("Issue Category", "问题分类"));
+		static constexpr std::array<const char*, 7> kCatKeys{
+			"General", "Shadows", "GI / Lighting", "Reflections", "Water / Weather", "Flicker / Noise", "Performance"
+		};
+		const std::array<const char*, 7> catLabels{
+			i18n::Tr("General", "综合"),
+			i18n::Tr("Shadows", "阴影"),
+			i18n::Tr("GI / Light", "光照/GI"),
+			i18n::Tr("Reflections", "反射"),
+			i18n::Tr("Water/Sky", "水体/天气"),
+			i18n::Tr("Flicker", "闪烁/噪点"),
+			i18n::Tr("Perf", "性能"),
+		};
+		int cat = std::clamp(_bugCategory, 0, static_cast<int>(kCatKeys.size()) - 1);
+		if (widgets::ChoiceRow({ .id = "##bug_cat", .label = i18n::Tr("Category", "类型"), .tip = i18n::Tr("Tags the report so the issue is easy to group and triage.", "为报障包打上分类标签，便于定位与整理。") }, catLabels, cat).changed)
+			_bugCategory = cat;
+
+		// 3. Bug description input (supports Chinese IME & English).
+		widgets::SectionHeader(i18n::Tr("Bug Description", "问题描述"));
+		ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
+		const bool submitShortcut = widgets::MultilineInput(
+			"##bug_desc",
+			i18n::Tr("Describe what looks wrong here (e.g. black blocks on wood floor, shadow flicker, sudden FPS drop)...  Ctrl+Enter to submit.",
+				"请描述你看到的异常（例如：地板出现黑块、阴影边缘闪烁、某视角掉帧、发梢发白等）…… 按 Ctrl+Enter 可快捷提交。"),
+			_bugDescription,
+			sizeof(_bugDescription),
+			116.0f * s,
+			0.0f,
+			std::exchange(_bugFocusDescription, false));
+		ImGui::Dummy(ImVec2(0.0f, 6.0f * s));
+
+		// 4. Output folder configuration (persisted to CommonwealthShaders.toml).
+		widgets::SectionHeader(i18n::Tr("Output Folder", "输出路径"));
+		ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
+		const float availW = ImGui::GetContentRegionAvail().x;
+		const bool dirEntered = widgets::NameInput(
+			"##bug_dir",
+			i18n::Tr("Folder path (empty = default Documents\\My Games\\Fallout4\\F4SE\\CommonwealthShaders_BugReports)",
+				"输出目录路径（留空则使用默认 Documents\\My Games\\Fallout4\\F4SE\\CommonwealthShaders_BugReports）"),
+			_bugOutputDir,
+			sizeof(_bugOutputDir),
+			availW);
+		const bool dirDeactivated = ImGui::IsItemDeactivatedAfterEdit();
+		if (dirEntered || dirDeactivated) {
+			const std::string val(_bugOutputDir);
+			const std::string defStr = util::PathToUtf8(diagnostics::BugReport::DefaultOutputDirectory());
+			render::PostToFrame([saveVal = (val == defStr ? std::string{} : val)] {
+				Menu::Get().SetBugReportDirectory(saveVal);
+			});
+		}
+		ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
+		if (widgets::Link("##bug_open_root", i18n::Tr("Open output folder", "打开输出目录"))) {
+			const auto dir = diagnostics::BugReport::ResolveOutputDirectory(_bugOutputDir);
+			if (!diagnostics::BugReport::OpenDirectoryInExplorer(dir))
+				Toast(i18n::Tr("Could not open folder", "无法打开目录"), NativeOverlay::ToastTone::kError);
+		}
+		ImGui::SameLine(0.0f, 20.0f * s);
+		if (widgets::Link("##bug_reset_dir", i18n::Tr("Use default folder", "恢复默认路径"))) {
+			const std::string defStr = util::PathToUtf8(diagnostics::BugReport::DefaultOutputDirectory());
+			std::snprintf(_bugOutputDir, sizeof(_bugOutputDir), "%s", defStr.c_str());
+			render::PostToFrame([] { Menu::Get().SetBugReportDirectory({}); });
+			Toast(i18n::Tr("Restored default bug report folder", "已恢复默认报障输出目录"));
+		}
+
+		// 5. Bundle content switches.
+		widgets::SectionHeader(i18n::Tr("Bundle Contents", "导出内容"));
+		(void)widgets::ToggleRow({ .id = "##bug_shot",
+									 .label = i18n::Tr("Include clean screenshot (no panel)", "附带无面板干净 1:1 截图"),
+									 .tip = i18n::Tr("Captures the full-resolution game frame right before this panel is drawn, so the UI never covers the bug.", "在绘制本面板前直接截取当前全分辨率干净画面，面板不会遮挡异常区域。"),
+									 .meta = "screenshot.png" },
+			_bugIncludeScreenshot);
+		(void)widgets::ToggleRow({ .id = "##bug_cfglog",
+									 .label = i18n::Tr("Include settings & session log", "附带当前配置与运行日志"),
+									 .tip = i18n::Tr("Copies CommonwealthShaders.toml and the latest CommonwealthShaders.log (up to 2 MiB) into the bundle.", "自动打包当前 CommonwealthShaders.toml 与最新 CommonwealthShaders.log（最多 2 MiB）。"),
+									 .meta = ".toml + .log" },
+			_bugIncludeConfigLog);
+		(void)widgets::ToggleRow({ .id = "##bug_clip",
+									 .label = i18n::Tr("Copy report folder path to clipboard", "生成后自动复制路径到剪贴板"),
+									 .tip = i18n::Tr("Lets you paste the output path right into chat or GitHub.", "生成后可直接 Ctrl+V 粘贴报障路径发给开发者或贴到反馈页。"),
+									 .meta = "Ctrl+V" },
+			_bugCopyPath);
+
+		// 6. Primary one-click submit button.
+		ImGui::Dummy(ImVec2(0.0f, 12.0f * s));
+		const auto status = reporter.GetStatus();
+		const float btnW = ImGui::GetContentRegionAvail().x;
+		const float btnH = 40.0f * s;
+		const char* btnLabel = status.busy ?
+		                           i18n::Tr("Capturing & saving bug report...", "正在截图并打包报障信息…") :
+		                           i18n::Tr("Create Bug Report Bundle", "一键生成报障包");
+		const bool clicked = widgets::Button("##bug_submit", btnLabel, true, ImVec2(btnW, btnH));
+		if ((clicked || submitShortcut) && !status.busy) {
+			const std::string dirStr(_bugOutputDir);
+			const std::string defStr = util::PathToUtf8(diagnostics::BugReport::DefaultOutputDirectory());
+			render::PostToFrame([saveVal = (dirStr == defStr ? std::string{} : dirStr)] {
+				Menu::Get().SetBugReportDirectory(saveVal);
+			});
+			diagnostics::BugReportRequest req{
+				.category = kCatKeys[static_cast<std::size_t>(cat)],
+				.description = _bugDescription,
+				.outputDirectory = dirStr,
+				.includeScreenshot = _bugIncludeScreenshot,
+				.includeConfigAndLog = _bugIncludeConfigLog,
+				.copyPathToClipboard = _bugCopyPath,
+			};
+			if (!reporter.RequestReport(std::move(req))) {
+				Toast(i18n::Tr("A bug report is already being saved.", "已有报障包正在保存，请稍候。"), NativeOverlay::ToastTone::kWarning);
+			}
+		}
+
+		// 7. Last generated report result card.
+		if (!status.lastFolder.empty() || !status.lastError.empty()) {
+			ImGui::Dummy(ImVec2(0.0f, 10.0f * s));
+			if (!status.lastError.empty()) {
+				widgets::Note(std::format("{}{}", i18n::Tr("Last error: ", "上次失败："), status.lastError), true);
+			} else {
+				widgets::Note(std::format("{}{}", i18n::Tr("Saved to: ", "最近已生成："), status.lastFolder), false);
+				if (widgets::Link("##bug_open_last", i18n::Tr("Open this report folder", "打开本次报障目录"))) {
+					const auto dir = diagnostics::BugReport::ResolveOutputDirectory(status.lastFolder);
+					(void)diagnostics::BugReport::OpenDirectoryInExplorer(dir);
+				}
+				ImGui::SameLine(0.0f, 20.0f * s);
+				if (widgets::Link("##bug_copy_last", i18n::Tr("Copy path", "复制路径"))) {
+					if (diagnostics::BugReport::CopyUtf8ToClipboard(status.lastFolder))
+						Toast(i18n::Tr("Report folder path copied", "已复制报障路径"), NativeOverlay::ToastTone::kSuccess);
+				}
+			}
+		}
 	}
 
 	// ---- the panel's own settings ----

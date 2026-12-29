@@ -1,5 +1,6 @@
 #include "UI/NativeOverlay.h"
 
+#include "Diagnostics/BugReport.h"
 #include "Feature.h"
 #include "Log.h"
 #include "Menu/I18n.h"
@@ -807,6 +808,27 @@ namespace cs::ui
 			std::scoped_lock lock(_renderMutex);
 			_backdrop.ReleaseTargets();
 		}
+		const bool pendingBugReport = cs::diagnostics::BugReport::Get().HasPendingRequest();
+		if (pendingBugReport) {
+			std::scoped_lock lock(_renderMutex);
+			winrt::com_ptr<ID3D11Texture2D> backBuffer;
+			if (SUCCEEDED(a_swapChain->GetBuffer(0, IID_PPV_ARGS(backBuffer.put()))) && backBuffer) {
+				D3D11_TEXTURE2D_DESC bbDesc{};
+				backBuffer->GetDesc(&bbDesc);
+				QueryVramUsage(_vramUsedGB, _vramBudgetGB);
+				cs::diagnostics::BugReport::Get().CaptureOnPresent(
+					_device,
+					_context,
+					backBuffer.get(),
+					bbDesc.Width,
+					bbDesc.Height,
+					_smoothFps,
+					_smoothFrameMs,
+					_vramUsedGB,
+					_vramBudgetGB);
+			}
+		}
+
 		const bool drawOverlay = (shown && hadScene) || badges;
 		if (drawOverlay) {
 			std::scoped_lock lock(_renderMutex);
@@ -905,7 +927,7 @@ namespace cs::ui
 			_reveal = target;
 
 		const bool readout = _perfHudVisible.load(std::memory_order_acquire);
-		if (readout || (open && Panel::Get().ShowsDeveloperPage()))
+		if (readout || (open && (Panel::Get().ShowsDeveloperPage() || Panel::Get().ShowsBugReportPage())))
 			cs::render::profiling::KeepActive(4);
 
 		if (_escapePressed.exchange(false, std::memory_order_acq_rel)) {

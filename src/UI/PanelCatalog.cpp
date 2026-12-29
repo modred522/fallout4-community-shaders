@@ -169,6 +169,8 @@ namespace cs::ui::catalog
 
 			Page{ "tools", PageKind::kTools, Group::kTools, { "Capture & Stats", "截图与性能" },
 				{ "Screenshots, the performance readout and cost tests.", "截图、性能读数与开销测试。" }, kToolBlocks, "fps 帧率 读数 监控 显存 f10 ab hud readout overlay" },
+			Page{ "bug-report", PageKind::kBugReport, Group::kTools, { "Bug Report", "一键报障" },
+				{ "Capture a clean screenshot, scene coordinates, telemetry, settings and log into one shareable folder.", "一键截取无面板干净画面并打包坐标、天气、配置、遥测与日志，便于反馈与排障。" }, {}, "bug report issue feedback diagnostic log screenshot 报障 反馈 报错 问题 诊断 截图 日志" },
 			Page{ "settings", PageKind::kSettings, Group::kTools, { "Panel", "面板设置" },
 				{ "Language, position, size and hotkey of this panel.", "本面板的语言、位置、大小与快捷键。" }, {}, "界面 语言 快捷键 背景 停靠 开发者 language hotkey dock size interface" },
 			Page{ "dev", PageKind::kDeveloper, Group::kTools, { "Developer", "开发" },
@@ -197,6 +199,9 @@ namespace cs::ui::catalog
 			Alias{ "rt", "ray-tracing" },
 			Alias{ "dxr", "ray-tracing" },
 			Alias{ "raytracing", "ray-tracing" },
+			Alias{ "bug", "bug-report" },
+			Alias{ "report", "bug-report" },
+			Alias{ "feedback", "bug-report" },
 			Alias{ "SubsurfaceScattering", "characters" },
 		};
 	}

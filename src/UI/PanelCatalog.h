@@ -48,6 +48,7 @@ namespace cs::ui::catalog
 		kChanged,
 		kColor,
 		kTools,
+		kBugReport,
 		kSettings,
 		kDeveloper,
 		// Modules the catalogue does not know.

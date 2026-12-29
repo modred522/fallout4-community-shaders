@@ -25,6 +25,7 @@ namespace cs
 		[[nodiscard]] float GetBackdrop() const noexcept { return _backdrop; }
 		[[nodiscard]] bool FadesWhileDragging() const noexcept { return _fadeWhileDragging; }
 		[[nodiscard]] bool KeepsStyleOnPreset() const noexcept { return _keepStyleOnPreset; }
+		[[nodiscard]] const std::string& GetBugReportDirectory() const noexcept { return _bugReportDirectory; }
 		void SetDeveloperMode(bool a_enabled);
 		void SetLanguageMode(std::string a_mode);
 		void SetToggleKey(std::string a_key);
@@ -35,6 +36,7 @@ namespace cs
 		void SetFadeWhileDragging(bool a_enabled);
 		void SetKeepStyleOnPreset(bool a_enabled);
 		void SetPerformanceReadout(bool a_visible);
+		void SetBugReportDirectory(std::string a_directory);
 		void ApplyDebugViewSelections();
 		void SelectDebugView(const Feature& a_feature, std::string_view a_view);
 
@@ -57,5 +59,6 @@ namespace cs
 		bool _keepStyleOnPreset{ true };
 		bool _performanceReadout{ false };
 		bool _developerMode{ false };
+		std::string _bugReportDirectory;
 	};
 }

@@ -54,6 +54,7 @@ namespace cs::ui
 		void ClearSearch() noexcept { _search[0] = '\0'; }
 
 		[[nodiscard]] bool ShowsDeveloperPage() const noexcept { return _developerPage.load(std::memory_order_acquire); }
+		[[nodiscard]] bool ShowsBugReportPage() const noexcept { return _bugReportPage.load(std::memory_order_acquire); }
 
 		// Posts every module's unfinished edits; the overlay calls it when the panel closes.
 		static void CommitAllEdits() noexcept;
@@ -99,6 +100,7 @@ namespace cs::ui
 		void DrawModuleGrid();
 		void DrawColorHead();
 		void DrawReadoutSwitch();
+		void DrawBugReport();
 		void DrawPanelSettings();
 		void DrawDeveloper();
 
@@ -143,5 +145,16 @@ namespace cs::ui
 		std::optional<std::string> _requestedPage;
 		std::atomic_bool _focusRequested{ false };
 		std::atomic_bool _developerPage{ false };
+		std::atomic_bool _bugReportPage{ false };
+
+		// Bug Report page state.
+		int _bugCategory{ 0 };
+		char _bugDescription[2048]{};
+		char _bugOutputDir[512]{};
+		bool _bugOutputDirLoaded{ false };
+		bool _bugIncludeScreenshot{ true };
+		bool _bugIncludeConfigLog{ true };
+		bool _bugCopyPath{ true };
+		bool _bugFocusDescription{ false };
 	};
 }

@@ -52,6 +52,7 @@ namespace cs
 		_fadeWhileDragging = selection.fadeWhileDragging;
 		_keepStyleOnPreset = selection.keepStyleOnPreset;
 		_performanceReadout = selection.performanceReadout;
+		_bugReportDirectory = selection.bugReportDirectory;
 		i18n::Initialize(_languageMode);
 		ui::NativeOverlay::Get().SetToggleKey(_toggleKey);
 		ui::NativeOverlay::Get().SetDrawerRight(_drawerSide == "right");
@@ -94,7 +95,8 @@ namespace cs
 																	   .backdrop = _backdrop,
 																	   .fadeWhileDragging = _fadeWhileDragging,
 																	   .keepStyleOnPreset = _keepStyleOnPreset,
-																	   .performanceReadout = _performanceReadout });
+																	   .performanceReadout = _performanceReadout,
+																	   .bugReportDirectory = _bugReportDirectory });
 		toml::table previews;
 		for (const auto& [feature, view] : _debugViews.Previews())
 			previews.insert_or_assign(feature, view);
@@ -181,6 +183,14 @@ namespace cs
 		if (_performanceReadout == a_visible)
 			return;
 		_performanceReadout = a_visible;
+		(void)Save();
+	}
+
+	void Menu::SetBugReportDirectory(std::string a_directory)
+	{
+		if (_bugReportDirectory == a_directory)
+			return;
+		_bugReportDirectory = std::move(a_directory);
 		(void)Save();
 	}
 

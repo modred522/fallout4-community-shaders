@@ -131,6 +131,8 @@ namespace cs::ui::widgets
 	[[nodiscard]] bool SearchInput(const char* a_id, const char* a_placeholder, char* a_buf, std::size_t a_bufSize, float a_width = 0.0f, bool a_focus = false, std::string_view a_keys = {}) noexcept;
 	// Returns true when Enter confirms the text.
 	[[nodiscard]] bool NameInput(const char* a_id, const char* a_placeholder, char* a_buf, std::size_t a_bufSize, float a_width = 0.0f, bool a_focus = false) noexcept;
+	// Multi-line text area styled to match the panel; returns true on Ctrl+Enter submit.
+	[[nodiscard]] bool MultilineInput(const char* a_id, const char* a_placeholder, char* a_buf, std::size_t a_bufSize, float a_height, float a_width = 0.0f, bool a_focus = false) noexcept;
 
 	// The light behind a row under the pointer, or in the accent behind the chosen one, with its mark at the left.
 	void RowLight(ImDrawList* a_dl, const ImVec2& a_min, const ImVec2& a_max, float a_hover, float a_chosen = 0.0f) noexcept;

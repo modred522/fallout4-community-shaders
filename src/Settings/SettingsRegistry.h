@@ -75,6 +75,7 @@ namespace cs::settings
 			bool fadeWhileDragging = true;
 			bool keepStyleOnPreset = true;
 			bool performanceReadout = false;
+			std::string bugReportDirectory;
 		};
 
 		inline constexpr Schema kMenu{
@@ -89,7 +90,8 @@ namespace cs::settings
 				Field{ "backdrop", "Darkness of the panel's background.", &Menu::backdrop, Range{ 0.5f, 1.2f } },
 				Field{ "fade_while_dragging", "Hide the panel except the slider being dragged.", &Menu::fadeWhileDragging },
 				Field{ "keep_style_on_preset", "Keep the color style and its adjustments when a preset is loaded.", &Menu::keepStyleOnPreset },
-				Field{ "performance_readout", "Show frame rate, frame time and video memory on screen.", &Menu::performanceReadout } }
+				Field{ "performance_readout", "Show frame rate, frame time and video memory on screen.", &Menu::performanceReadout },
+				Field{ "bug_report_directory", "Output folder for one-click in-game bug report bundles; empty uses Documents\\My Games\\Fallout4\\F4SE\\CommonwealthShaders_BugReports.", &Menu::bugReportDirectory } }
 		};
 
 		struct Preset

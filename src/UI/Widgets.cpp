@@ -1373,6 +1373,44 @@ namespace cs::ui::widgets
 		return entered;
 	}
 
+	bool MultilineInput(const char* a_id, const char* a_placeholder, char* a_buf, std::size_t a_bufSize, float a_height, float a_width, bool a_focus) noexcept
+	{
+		const auto& ctx = GetFrameContext();
+		const auto& m = ctx.metrics;
+		const float s = m.scale;
+		const float width = a_width > 0.0f ? a_width : ImGui::GetContentRegionAvail().x;
+		const float height = (std::max)(a_height, 64.0f * s);
+		const ImVec2 lo = ImGui::GetCursorScreenPos();
+		const ImVec2 hi(lo.x + width, lo.y + height);
+		auto* dl = ImGui::GetWindowDrawList();
+
+		// Subtle dark field plate matching the panel's visual grammar.
+		Plate(dl, lo, hi, 0.72f);
+
+		ImGui::SetCursorScreenPos(lo);
+		ImGui::PushFont(ctx.sans, m.FontValue());
+		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f * s, 8.0f * s));
+		ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+		if (a_focus)
+			ImGui::SetKeyboardFocusHere();
+		(void)ImGui::InputTextMultiline(a_id, a_buf, a_bufSize, ImVec2(width, height), ImGuiInputTextFlags_None);
+		const Field field{ ImGui::IsItemActive(), ImGui::IsItemHovered() };
+		if (field.over)
+			ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput);
+		const bool ctrlEnter = field.active && ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Enter, false);
+		ImGui::PopStyleColor();
+		ImGui::PopStyleVar();
+		ImGui::PopFont();
+
+		if (a_buf && a_buf[0] == '\0' && a_placeholder && a_placeholder[0] != '\0') {
+			(void)Paragraph(dl, m.FontSmall(), ImVec2(lo.x + 11.0f * s, lo.y + 9.0f * s),
+				ToU32(Palette::TextMuted), a_placeholder, width - 22.0f * s);
+		}
+		Underline(dl, ImGui::GetID(a_id), lo.x, hi.x, hi.y, field);
+		Advance(lo, width, height);
+		return ctrlEnter;
+	}
+
 	// ---- navigation ----
 
 	bool NavItem(const char* a_id, std::string_view a_label, bool a_selected, std::string_view a_badge, float a_height) noexcept

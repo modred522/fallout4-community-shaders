@@ -239,6 +239,7 @@ namespace cs::ui
 		CommitAllEdits();
 		_page = &a_page;
 		_developerPage.store(a_page.kind == catalog::PageKind::kDeveloper, std::memory_order_release);
+		_bugReportPage.store(a_page.kind == catalog::PageKind::kBugReport, std::memory_order_release);
 	}
 
 	void Panel::Go(std::string_view a_feature, std::string_view a_section)
@@ -405,6 +406,9 @@ namespace cs::ui
 		case catalog::PageKind::kChanged:
 			DrawChanged();
 			break;
+		case catalog::PageKind::kBugReport:
+			DrawBugReport();
+			break;
 		case catalog::PageKind::kSettings:
 			DrawPanelSettings();
 			break;
@@ -486,6 +490,14 @@ namespace cs::ui
 		const bool bypassed = FeatureManager::Get().IsGlobalBypassActive();
 		if (hint("##vanilla", "Shift+F3", bypassed ? i18n::Tr("Showing vanilla", "正在显示原版") : i18n::Tr("Compare with vanilla", "对比原版"), bypassed))
 			overlay.ToggleGlobalBypass();
+		const bool onBugPage = _page && _page->kind == catalog::PageKind::kBugReport && !_search[0];
+		if (hint("##bug_quick", "BUG", i18n::Tr("Report", "报障"), onBugPage)) {
+			if (const auto* bugPage = catalog::FindPage("bug-report")) {
+				_search[0] = '\0';
+				Open(*bugPage);
+				_bugFocusDescription = true;
+			}
+		}
 	}
 
 	// ---- pages made of modules ----

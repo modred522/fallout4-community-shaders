@@ -1,5 +1,6 @@
 #include "RemoteControlTools.h"
 
+#include "Diagnostics/BugReport.h"
 #include "Feature.h"
 #include "Menu/I18n.h"
 #include "Menu/Menu.h"
@@ -64,14 +65,46 @@ namespace cs::features::remote_control
 			};
 		}
 
+		Json HandleBugReport(const Json& a_args)
+		{
+			auto& reporter = diagnostics::BugReport::Get();
+			if (a_args.value("statusOnly", false)) {
+				const auto st = reporter.GetStatus();
+				return {
+					{ "action", "bugReport" },
+					{ "busy", st.busy },
+					{ "succeeded", st.succeeded },
+					{ "lastFolder", st.lastFolder },
+					{ "lastScreenshot", st.lastScreenshot },
+					{ "lastError", st.lastError },
+					{ "lastTimestamp", st.lastTimestamp }
+				};
+			}
+			diagnostics::BugReportRequest req{
+				.category = a_args.value("category", std::string("General")),
+				.description = a_args.value("description", std::string{}),
+				.outputDirectory = a_args.value("outputDirectory", Menu::Get().GetBugReportDirectory()),
+				.includeScreenshot = a_args.value("includeScreenshot", true),
+				.includeConfigAndLog = a_args.value("includeConfigAndLog", true),
+				.copyPathToClipboard = a_args.value("copyPathToClipboard", false)
+			};
+			const bool queued = reporter.RequestReport(std::move(req));
+			return {
+				{ "action", "bugReport" },
+				{ "queued", queued }
+			};
+		}
+
 		Json Handle(const Json& a_args)
 		{
 			const auto action = a_args.value("action", std::string{});
 			if (action == "menu")
 				return OnFrame([args = a_args] { return ApplyMenu(args); });
+			if (action == "bugReport")
+				return HandleBugReport(a_args);
 			if (action != "save" && action != "load" && action != "reset") {
 				return action.empty() ? Error("missing required parameter 'action'") :
-				                        Error("unknown action (save|load|reset|menu)", { { "action", action } });
+				                        Error("unknown action (save|load|reset|menu|bugReport)", { { "action", action } });
 			}
 			return OnFrame([action] { return Apply(action); });
 		}
@@ -79,7 +112,7 @@ namespace cs::features::remote_control
 
 	const Tool kSettingsTool{
 		"communityshaders.settings",
-		R"({"description":"Save, load, or reset the GLOBAL Commonwealth Shaders user configuration (CommonwealthShaders.toml), or control the CS menu state (action=menu with optional open, page, mode, perfHud, language, developerMode, drawerSide, globalBypass) for isolated UI verification.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["save","load","reset","menu"]},"open":{"type":"boolean"},"page":{"type":"string"},"mode":{"type":"string"},"perfHud":{"type":"boolean"},"language":{"type":"string"},"developerMode":{"type":"boolean"},"drawerSide":{"type":"string","enum":["left","right"]},"globalBypass":{"type":"boolean"}},"required":["action"]}})",
+		R"({"description":"Save, load, or reset the GLOBAL Commonwealth Shaders user configuration (CommonwealthShaders.toml), control the CS menu state (action=menu), or trigger/query a one-click diagnostic bug report bundle (action=bugReport with optional description, category, outputDirectory, includeScreenshot, includeConfigAndLog, statusOnly).","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["save","load","reset","menu","bugReport"]},"open":{"type":"boolean"},"page":{"type":"string"},"mode":{"type":"string"},"perfHud":{"type":"boolean"},"language":{"type":"string"},"developerMode":{"type":"boolean"},"drawerSide":{"type":"string","enum":["left","right"]},"globalBypass":{"type":"boolean"},"description":{"type":"string"},"category":{"type":"string"},"outputDirectory":{"type":"string"},"includeScreenshot":{"type":"boolean"},"includeConfigAndLog":{"type":"boolean"},"copyPathToClipboard":{"type":"boolean"},"statusOnly":{"type":"boolean"}},"required":["action"]}})",
 		&Handle
 	};
 }
