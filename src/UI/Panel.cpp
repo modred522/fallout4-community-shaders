@@ -240,6 +240,8 @@ namespace cs::ui
 		_page = &a_page;
 		_developerPage.store(a_page.kind == catalog::PageKind::kDeveloper, std::memory_order_release);
 		_bugReportPage.store(a_page.kind == catalog::PageKind::kBugReport, std::memory_order_release);
+		if (a_page.kind == catalog::PageKind::kBugReport)
+			_bugFocusDescription = true;
 	}
 
 	void Panel::Go(std::string_view a_feature, std::string_view a_section)

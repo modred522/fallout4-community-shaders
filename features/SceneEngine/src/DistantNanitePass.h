@@ -44,8 +44,11 @@ namespace cs::features::scene_engine
 		bool childSkylineActive = false;
 		bool vanillaLodSuppressed = false;
 		bool autoBakeRunning = false;
+		bool usedGenericFallback = false;
+		bool bakerPresent = false;
 		std::uint32_t worldFormId = 0;
 		std::string worldEdid;
+		std::string loadedFileName;
 		std::uint32_t meshCount = 0;
 		std::uint32_t clusterCount = 0;
 		std::uint32_t instanceCount = 0;

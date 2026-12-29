@@ -51,6 +51,8 @@ namespace cs::ui
 		using ShowCursorFn = int(WINAPI*)(BOOL);
 		using SetCursorPosFn = BOOL(WINAPI*)(int, int);
 		using ClipCursorFn = BOOL(WINAPI*)(const RECT*);
+		using PeekMessageAFn = BOOL(WINAPI*)(LPMSG, HWND, UINT, UINT, UINT);
+		using DispatchMessageAFn = LRESULT(WINAPI*)(const MSG*);
 
 		constexpr UINT kMsgSyncCursor = WM_APP + 0x5C;
 
@@ -59,7 +61,61 @@ namespace cs::ui
 		ShowCursorFn g_origShowCursor = nullptr;
 		SetCursorPosFn g_origSetCursorPos = nullptr;
 		ClipCursorFn g_origClipCursor = nullptr;
+		PeekMessageAFn g_origPeekMessageA = nullptr;
+		DispatchMessageAFn g_origDispatchMessageA = nullptr;
+		thread_local bool t_lastPeekWasUnicode = false;
 		std::atomic_bool g_inPresent{ false };
+
+		BOOL WINAPI PeekMessageADetour(LPMSG a_msg, HWND a_hwnd, UINT a_min, UINT a_max, UINT a_remove)
+		{
+			const bool unicode = NativeOverlay::Get().ShouldUseUnicodePump(GetCurrentThreadId());
+			const BOOL ok = unicode ?
+			                    PeekMessageW(a_msg, a_hwnd, a_min, a_max, a_remove) :
+			                    (g_origPeekMessageA ? g_origPeekMessageA(a_msg, a_hwnd, a_min, a_max, a_remove) : FALSE);
+			if (ok && (a_remove & PM_REMOVE) != 0)
+				t_lastPeekWasUnicode = unicode;
+			return ok;
+		}
+
+		[[nodiscard]] bool IsUnicodeTextOrImeMessage(UINT a_msg) noexcept
+		{
+			switch (a_msg) {
+			case WM_CHAR:
+			case WM_UNICHAR:
+			case WM_IME_STARTCOMPOSITION:
+			case WM_IME_ENDCOMPOSITION:
+			case WM_IME_COMPOSITION:
+			case WM_IME_SETCONTEXT:
+			case WM_IME_NOTIFY:
+			case WM_IME_CONTROL:
+			case WM_IME_COMPOSITIONFULL:
+			case WM_IME_SELECT:
+			case WM_IME_CHAR:
+			case WM_IME_REQUEST:
+			case WM_IME_KEYDOWN:
+			case WM_IME_KEYUP:
+			case WM_INPUTLANGCHANGE:
+			case WM_INPUTLANGCHANGEREQUEST:
+				return true;
+			default:
+				return false;
+			}
+		}
+
+		LRESULT WINAPI DispatchMessageADetour(const MSG* a_msg)
+		{
+			if (t_lastPeekWasUnicode) {
+				t_lastPeekWasUnicode = false;
+				auto& overlay = NativeOverlay::Get();
+				if (a_msg && overlay.IsOpen() && a_msg->hwnd == overlay.GetHwnd() && IsUnicodeTextOrImeMessage(a_msg->message)) {
+					// Route UTF-16 text/IME messages straight into NativeOverlay, bypassing outer ANSI
+					// subclasses (e.g. Upscaling.dll PCL stats hook) that flip IsWindowUnicode() to FALSE.
+					return overlay.OnWndProc(a_msg->hwnd, a_msg->message, a_msg->wParam, a_msg->lParam);
+				}
+				return DispatchMessageW(a_msg);
+			}
+			return g_origDispatchMessageA ? g_origDispatchMessageA(a_msg) : 0;
+		}
 
 		[[nodiscard]] bool Held(int a_vk) noexcept { return ((GetKeyState(a_vk) | GetAsyncKeyState(a_vk)) & 0x8000) != 0; }
 
@@ -289,6 +345,7 @@ namespace cs::ui
 		_context = a_context;
 		_swapChain = a_swapChain;
 		_hwnd = a_hwnd;
+		_wndThreadId.store(GetWindowThreadProcessId(_hwnd, nullptr), std::memory_order_release);
 
 		IMGUI_CHECKVERSION();
 		_imguiCtx = ImGui::CreateContext();
@@ -307,6 +364,7 @@ namespace cs::ui
 			Shutdown();
 			return;
 		}
+		_ime.Initialize(_hwnd, _imguiCtx);
 
 		(void)_backdrop.Initialize(_device);
 		if (!std::exchange(_sceneHooked, true) && !cs::engine::RegisterPostTonemap([this] { OnTonemapped(); }, cs::engine::HookPriority::EnclosingPost))
@@ -386,6 +444,8 @@ namespace cs::ui
 		g_origShowCursor = &::ShowCursor;
 		g_origSetCursorPos = &::SetCursorPos;
 		g_origClipCursor = &::ClipCursor;
+		g_origPeekMessageA = &::PeekMessageA;
+		g_origDispatchMessageA = &::DispatchMessageA;
 
 		DetourTransactionBegin();
 		DetourUpdateThread(GetCurrentThread());
@@ -394,6 +454,8 @@ namespace cs::ui
 		DetourAttach(&reinterpret_cast<PVOID&>(g_origShowCursor), reinterpret_cast<PVOID>(&ShowCursorDetour));
 		DetourAttach(&reinterpret_cast<PVOID&>(g_origSetCursorPos), reinterpret_cast<PVOID>(&SetCursorPosDetour));
 		DetourAttach(&reinterpret_cast<PVOID&>(g_origClipCursor), reinterpret_cast<PVOID>(&ClipCursorDetour));
+		DetourAttach(&reinterpret_cast<PVOID&>(g_origPeekMessageA), reinterpret_cast<PVOID>(&PeekMessageADetour));
+		DetourAttach(&reinterpret_cast<PVOID&>(g_origDispatchMessageA), reinterpret_cast<PVOID>(&DispatchMessageADetour));
 		const LONG err = DetourTransactionCommit();
 		if (err != NO_ERROR) {
 			L->error("NativeOverlay Detours commit failed (error {}).", err);
@@ -402,6 +464,8 @@ namespace cs::ui
 			g_origShowCursor = nullptr;
 			g_origSetCursorPos = nullptr;
 			g_origClipCursor = nullptr;
+			g_origPeekMessageA = nullptr;
+			g_origDispatchMessageA = nullptr;
 			return false;
 		}
 
@@ -414,13 +478,14 @@ namespace cs::ui
 	{
 		_ready.store(false, std::memory_order_release);
 		_open.store(false, std::memory_order_release);
+		_ime.SetPanelOpen(false);
 		SyncInputIsolation(false);
 
 		if (_hwnd && _origWndProc) {
 			SetWindowLongPtrW(_hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(_origWndProc));
 			_origWndProc = nullptr;
 		}
-		if (g_origPresent || g_origResizeBuffers || g_origShowCursor || g_origSetCursorPos || g_origClipCursor) {
+		if (g_origPresent || g_origResizeBuffers || g_origShowCursor || g_origSetCursorPos || g_origClipCursor || g_origPeekMessageA || g_origDispatchMessageA) {
 			DetourTransactionBegin();
 			DetourUpdateThread(GetCurrentThread());
 			if (g_origPresent)
@@ -433,13 +498,20 @@ namespace cs::ui
 				DetourDetach(&reinterpret_cast<PVOID&>(g_origSetCursorPos), reinterpret_cast<PVOID>(&SetCursorPosDetour));
 			if (g_origClipCursor)
 				DetourDetach(&reinterpret_cast<PVOID&>(g_origClipCursor), reinterpret_cast<PVOID>(&ClipCursorDetour));
+			if (g_origPeekMessageA)
+				DetourDetach(&reinterpret_cast<PVOID&>(g_origPeekMessageA), reinterpret_cast<PVOID>(&PeekMessageADetour));
+			if (g_origDispatchMessageA)
+				DetourDetach(&reinterpret_cast<PVOID&>(g_origDispatchMessageA), reinterpret_cast<PVOID>(&DispatchMessageADetour));
 			DetourTransactionCommit();
 			g_origPresent = nullptr;
 			g_origResizeBuffers = nullptr;
 			g_origShowCursor = nullptr;
 			g_origSetCursorPos = nullptr;
 			g_origClipCursor = nullptr;
+			g_origPeekMessageA = nullptr;
+			g_origDispatchMessageA = nullptr;
 		}
+		_ime.Shutdown();
 		ReleaseBackBuffer();
 		_styleAtlasSRV = nullptr;
 		_backdrop.Shutdown();
@@ -582,6 +654,7 @@ namespace cs::ui
 		_peek.store(false, std::memory_order_release);
 		if (!a_open)
 			Panel::CommitAllEdits();
+		_ime.SetPanelOpen(a_open);
 		SyncInputIsolation(a_open);
 	}
 
@@ -694,6 +767,9 @@ namespace cs::ui
 			return false;
 		}
 		if (a_key == VK_ESCAPE) {
+			// While IME is composing, Escape cancels the IME composition instead of closing the panel.
+			if (_ime.IsComposing())
+				return false;
 			// What is open inside the panel closes first; ImGui needs the key too, for a text field.
 			if (_escapeClosesItem.load(std::memory_order_acquire)) {
 				_escapePressed.store(true, std::memory_order_release);
@@ -705,12 +781,12 @@ namespace cs::ui
 				SetOpen(false);
 			return true;
 		}
-		if (a_key == 'F' && Held(VK_CONTROL) && !Held(VK_MENU)) {
+		if (a_key == 'F' && Held(VK_CONTROL) && !Held(VK_MENU) && !_ime.IsComposing()) {
 			SetMode(Mode::kDrawer);
 			Panel::Get().FocusSearch();
 			return true;
 		}
-		if (a_key == VK_SPACE && !_typing.load(std::memory_order_acquire)) {
+		if (a_key == VK_SPACE && !_typing.load(std::memory_order_acquire) && !_ime.IsComposing()) {
 			_peek.store(true, std::memory_order_release);
 			return true;
 		}
@@ -724,13 +800,18 @@ namespace cs::ui
 				ApplyOsCursorOnWndThread(a_wParam != 0);
 				return 0;
 			}
+			const bool panelOpen = _open.load(std::memory_order_acquire);
+			LRESULT imeResult = 0;
+			if (_ime.HandleWndProc(a_hwnd, a_msg, a_wParam, a_lParam, panelOpen, imeResult))
+				return imeResult;
+
 			const bool isRepeat = (a_lParam & (1LL << 30)) != 0;
 			if ((a_msg == WM_KEYDOWN || a_msg == WM_SYSKEYDOWN) && !isRepeat && OnKeyDown(a_wParam))
 				return 0;
 			if (a_msg == WM_KEYUP && a_wParam == VK_SPACE && _peek.exchange(false, std::memory_order_acq_rel))
 				return 0;
 
-			if (_open.load(std::memory_order_acquire)) {
+			if (panelOpen) {
 				if (a_msg == WM_SETCURSOR && LOWORD(a_lParam) == HTCLIENT) {
 					SetCursor(nullptr);
 					return TRUE;
@@ -756,6 +837,10 @@ namespace cs::ui
 				case WM_KEYUP:
 				case WM_SYSKEYDOWN:
 				case WM_SYSKEYUP:
+					// Let Windows process Alt+Shift keyboard-layout switching via DefWindowProcW without reaching Fallout 4.
+					if (a_wParam == VK_SHIFT || a_wParam == VK_MENU || a_wParam == VK_CONTROL)
+						return DefWindowProcW(a_hwnd, a_msg, a_wParam, a_lParam);
+					return 0;
 				case WM_CHAR:
 				case WM_INPUT:
 					return 0;
@@ -863,6 +948,7 @@ namespace cs::ui
 				ImGui_ImplDX11_NewFrame();
 				ImGui_ImplWin32_NewFrame();
 				io.DisplaySize = ImVec2(static_cast<float>(_bbWidth), static_cast<float>(_bbHeight));
+				_ime.SetBackBufferSize(_bbWidth, _bbHeight);
 				// Read the pointer directly, so it is right on the first frame and across focus changes.
 				if (open && _hwnd) {
 					POINT pt{};
@@ -955,8 +1041,10 @@ namespace cs::ui
 			DrawStatusBadges(metrics, readout);
 			DrawToasts(metrics, a_dt);
 		}
-		if (open && !peek)
+		if (open && !peek) {
+			_ime.DrawOverlay(metrics);
 			DrawCursor(metrics);
+		}
 	}
 
 	std::pair<float, float> NativeOverlay::FreeSpan(const theme::Metrics& a_m) const noexcept

@@ -501,6 +501,10 @@ namespace cs::features::scene_engine
 		std::uint32_t attemptedWorldFormId = 0;
 		std::string loadedWorldEdid;
 		std::string loadedSnanFilePath;
+		std::string loadedSnanFileName;
+		bool usedGenericFallback = false;
+		bool autoBakeAttemptedForWorld = false;
+		bool reloadPendingAfterBake = false;
 		cs::nanite::SnanHeader header{};
 		winrt::com_ptr<ID3D11Buffer> meshesBuf;
 		winrt::com_ptr<ID3D11ShaderResourceView> meshesSRV;
@@ -554,8 +558,9 @@ namespace cs::features::scene_engine
 				bakerProcess = nullptr;
 				L->info("DistantNanitePass: background CWMeshBaker finished (exit={}).", exitCode);
 				if (exitCode == 0) {
-					// Allow reload on next frame now that fresh .snan + .sgrs exist.
+					// Force reload on next frame even when generic fallback was already loaded.
 					attemptedWorldFormId = 0;
+					reloadPendingAfterBake = true;
 					bakeFinishedPending = true;
 				}
 				return false;
@@ -568,6 +573,8 @@ namespace cs::features::scene_engine
 			loadedWorldFormId = 0;
 			loadedWorldEdid.clear();
 			loadedSnanFilePath.clear();
+			loadedSnanFileName.clear();
+			usedGenericFallback = false;
 			header = {};
 			meshesSRV = nullptr;
 			meshesBuf = nullptr;
@@ -970,6 +977,7 @@ namespace cs::features::scene_engine
 
 			std::error_code ec;
 			std::filesystem::path snanPath;
+			bool isGenericFallback = false;
 			if (loadOrderTag != 0u) {
 				const auto taggedPath = std::filesystem::path(kCacheRelativeDir) /
 				                        std::format(L"world_{:08X}_{:08X}.snan", a_worldFormId, loadOrderTag);
@@ -983,6 +991,9 @@ namespace cs::features::scene_engine
 				const bool bakerPresent = std::filesystem::is_regular_file(kBakerRelativeExe, ec);
 				if ((a_allowGenericFallback || !bakerPresent) && std::filesystem::is_regular_file(genericPath, ec)) {
 					snanPath = genericPath;
+					isGenericFallback = true;
+					L->warn("DistantNanitePass: load-order cache world_{:08X}_{:08X}.snan not found ({} active plugins); falling back to generic {} (enable DistantNaniteAutoBake or click Rebake in SceneEngine to include foliage/world mods).",
+						a_worldFormId, loadOrderTag, activePlugins.size(), snanPath.filename().string());
 				} else {
 					L->info("DistantNanitePass: load-order cache world_{:08X}_{:08X}.snan not found ({} active plugins; vanilla LOD remains active until baked).",
 						a_worldFormId, loadOrderTag, activePlugins.size());
@@ -1091,6 +1102,8 @@ namespace cs::features::scene_engine
 			loadedWorldFormId = a_worldFormId;
 			loadedWorldEdid = std::string(hdr.worldEdid, strnlen(hdr.worldEdid, sizeof(hdr.worldEdid)));
 			loadedSnanFilePath = snanPath.string();
+			loadedSnanFileName = snanPath.filename().string();
+			usedGenericFallback = isGenericFallback;
 			residentVramBytes = uploaded;
 			L->info("DistantNanitePass: loaded {} ({}, 0x{:08X}, {} meshes, {} clusters, {} instances, {:.1f} MiB VRAM).",
 				loadedWorldEdid, snanPath.filename().string(), loadedWorldFormId, hdr.meshCount, hdr.clusterCount, hdr.instanceCount,
@@ -1104,8 +1117,10 @@ namespace cs::features::scene_engine
 				return false;
 			std::error_code ec;
 			const std::filesystem::path exePath(kBakerRelativeExe);
-			if (!std::filesystem::is_regular_file(exePath, ec))
+			if (!std::filesystem::is_regular_file(exePath, ec)) {
+				L->warn("DistantNanitePass: cannot launch baker because {} is missing.", exePath.string());
 				return false;
+			}
 
 			const auto activePlugins = CollectActivePluginNames();
 			const std::uint32_t loadOrderTag = cs::nanite::ComputePluginListHash32(activePlugins);
@@ -1300,13 +1315,27 @@ namespace cs::features::scene_engine
 			impl.worldOffset = { 0.0f, 0.0f, 0.0f };
 		}
 
-		if (impl.loadedWorldFormId != targetFormId) {
+		if (impl.reloadPendingAfterBake) {
+			impl.reloadPendingAfterBake = false;
+			impl.autoBakeAttemptedForWorld = true;
+			(void)impl.TryLoadSnanForWorld(targetFormId, a_vramBudgetMiB, /*a_allowGenericFallback=*/true);
+		} else if (impl.loadedWorldFormId != targetFormId) {
 			if (impl.attemptedWorldFormId != targetFormId) {
-				if (!impl.TryLoadSnanForWorld(targetFormId, a_vramBudgetMiB, /*a_allowGenericFallback=*/!a_autoBakeIfMissing)) {
-					if (a_autoBakeIfMissing)
+				impl.autoBakeAttemptedForWorld = false;
+				if (!impl.TryLoadSnanForWorld(targetFormId, a_vramBudgetMiB, /*a_allowGenericFallback=*/true)) {
+					if (a_autoBakeIfMissing) {
+						impl.autoBakeAttemptedForWorld = true;
 						(void)impl.LaunchBackgroundBaker(targetFormId, /*a_force=*/false);
+					}
 				}
 			}
+		}
+
+		// When AutoBake is toggled on while a generic vanilla fallback is loaded, kick off a non-blocking
+		// background bake for the active mod list while keeping the fallback rendering smoothly until swap-in.
+		if (a_autoBakeIfMissing && impl.usedGenericFallback && !impl.bakerProcess && !impl.autoBakeAttemptedForWorld) {
+			impl.autoBakeAttemptedForWorld = true;
+			(void)impl.LaunchBackgroundBaker(targetFormId, /*a_force=*/false);
 		}
 
 		if (impl.loadedWorldFormId != targetFormId || !impl.EnsurePipelineResources()) {
@@ -2108,8 +2137,14 @@ namespace cs::features::scene_engine
 		s.childSkylineActive = _impl->childSkylineActive;
 		s.vanillaLodSuppressed = _impl->vanillaSuppressed;
 		s.autoBakeRunning = (_impl->bakerProcess != nullptr);
+		s.usedGenericFallback = _impl->usedGenericFallback;
+		{
+			std::error_code ec;
+			s.bakerPresent = std::filesystem::is_regular_file(kBakerRelativeExe, ec);
+		}
 		s.worldFormId = _impl->loadedWorldFormId;
 		s.worldEdid = _impl->loadedWorldEdid;
+		s.loadedFileName = _impl->loadedSnanFileName;
 		s.meshCount = _impl->header.meshCount;
 		s.clusterCount = _impl->header.clusterCount;
 		s.instanceCount = _impl->header.instanceCount;

@@ -860,8 +860,10 @@ namespace cs::features::scene_engine
 
 	void DistantGrassPass::InvalidateAttempt() noexcept
 	{
-		if (_impl)
+		if (_impl) {
+			_impl->UnloadSgrs();
 			_impl->attemptedWorldFormId = 0;
+		}
 	}
 
 	void DistantGrassPass::ReleaseGpuResources() noexcept

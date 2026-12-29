@@ -2,6 +2,7 @@
 
 #include "Host/ShaderCompileOverlay.h"
 #include "UI/Backdrop.h"
+#include "UI/ImeSupport.h"
 #include "UI/Theme.h"
 
 #include <atomic>
@@ -55,6 +56,14 @@ namespace cs::ui
 
 		[[nodiscard]] bool IsReady() const noexcept { return _ready.load(std::memory_order_acquire); }
 		[[nodiscard]] bool IsOpen() const noexcept { return _open.load(std::memory_order_acquire); }
+		[[nodiscard]] HWND GetHwnd() const noexcept { return _hwnd; }
+		[[nodiscard]] bool IsImeComposing() const noexcept { return _ime.IsComposing(); }
+		[[nodiscard]] bool ShouldUseUnicodePump(DWORD a_threadId) const noexcept
+		{
+			return _ready.load(std::memory_order_acquire) &&
+			       _open.load(std::memory_order_acquire) &&
+			       a_threadId == _wndThreadId.load(std::memory_order_acquire);
+		}
 		void SetOpen(bool a_open) noexcept;
 		void ToggleOpen() noexcept { SetOpen(!IsOpen()); }
 
@@ -140,6 +149,8 @@ namespace cs::ui
 		IDXGISwapChain* _swapChain{};
 		HWND _hwnd{};
 		WNDPROC _origWndProc{};
+		std::atomic<DWORD> _wndThreadId{ 0 };
+		ImeSupport _ime;
 
 		winrt::com_ptr<ID3D11RenderTargetView> _backBufferRTV;
 		winrt::com_ptr<ID3D11ShaderResourceView> _styleAtlasSRV;

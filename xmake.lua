@@ -302,6 +302,7 @@ target(plugin_name, function()
         "d3dcompiler",
         "d3d12",
         "dxgi",
+        "imm32",
         "ole32",
         "oleaut32",
         "version"

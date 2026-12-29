@@ -413,7 +413,7 @@ namespace cs::ui
 		                           i18n::Tr("Capturing & saving bug report...", "正在截图并打包报障信息…") :
 		                           i18n::Tr("Create Bug Report Bundle", "一键生成报障包");
 		const bool clicked = widgets::Button("##bug_submit", btnLabel, true, ImVec2(btnW, btnH));
-		if ((clicked || submitShortcut) && !status.busy) {
+		if ((clicked || (submitShortcut && !NativeOverlay::Get().IsImeComposing())) && !status.busy) {
 			const std::string dirStr(_bugOutputDir);
 			const std::string defStr = util::PathToUtf8(diagnostics::BugReport::DefaultOutputDirectory());
 			render::PostToFrame([saveVal = (dirStr == defStr ? std::string{} : dirStr)] {

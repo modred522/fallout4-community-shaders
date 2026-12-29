@@ -10,6 +10,7 @@
 #include "Render/Engine.h"
 #include "Render/FeatureShaderBindings.h"
 #include "Render/FrameBuffer.h"
+#include "Render/FrameDispatcher.h"
 #include "Render/FrameProfiler.h"
 #include "Render/LightingRenderPasses.h"
 #include "Render/Occlusion/OccluderBatch.h"
@@ -27,8 +28,12 @@
 #include "Render/SubstrateSlots.h"
 #include "StaticPhysicsCompound.h"
 #include "Telemetry/Telemetry.h"
+#include "UI/NativeOverlay.h"
+#include "UI/Widgets.h"
 
 #include <RE/B/BSPreCulledObjects.h>
+
+#include <format>
 
 namespace cs::features
 {
@@ -391,6 +396,10 @@ namespace cs::features
 				_settings.DistantNaniteAutoBake);
 			if (_distantNanitePass.ConsumeBackgroundBakeFinished()) {
 				_distantGrassPass.InvalidateAttempt();
+				ui::NativeOverlay::Get().AddToast(
+					i18n::Tr("Distant cache bake finished; hot-swapped new .snan / .sgrs", "远景缓存烘焙完成，已自动热切换为当前 Mod 列表远景"),
+					4.5,
+					ui::NativeOverlay::ToastTone::kSuccess);
 			}
 
 			// Phase G3b: Unified World Landscape + Infinite GPU Grass (.sgrs v2: terrain macro PBR + grass species + live 5x5 LAND).
@@ -402,7 +411,7 @@ namespace cs::features
 					_distantGrassPass.ReleaseGpuResources();
 				}
 			}
-			_distantGrassPass.PrepareFrame(ctx, needLandscapeCache, grassOn, /*a_allowGenericFallback=*/!_settings.DistantNaniteAutoBake);
+			_distantGrassPass.PrepareFrame(ctx, needLandscapeCache, grassOn, /*a_allowGenericFallback=*/true);
 			ID3D11ShaderResourceView* macroSrv = naniteOn ? _distantGrassPass.GetTerrainMacroAlbedoSRV() : nullptr;
 			engine::BindFrameShaderResources(ctx, engine::ShaderStage::kPixel, render::kDistantTerrainAlbedoSlot, 1u, &macroSrv);
 		}
@@ -647,8 +656,10 @@ namespace cs::features
 			return;
 
 		if (auto* context = engine::GetImmediateContext()) {
-			const bool allowStaticCache = _settings.StaticSunShadowCache && !_externalSuppressShadowCache.load(std::memory_order_acquire);
-			auto* distantPass = (_settings.DistantNanite && _settings.DistantNaniteShadows) ? &_distantNanitePass : nullptr;
+			const bool rtOwnsSunShadows = _externalSuppressShadowCache.load(std::memory_order_acquire);
+			const bool allowStaticCache = _settings.StaticSunShadowCache && !rtOwnsSunShadows;
+			// When DXR 1.1 RT Sun Shadows is active it traces 2 km .snan directly; skip D3D11 distant shadow cascades.
+			auto* distantPass = (!rtOwnsSunShadows && _settings.DistantNanite && _settings.DistantNaniteShadows) ? &_distantNanitePass : nullptr;
 			_shadowPass.Render(
 				context,
 				a_light,
@@ -740,6 +751,52 @@ namespace cs::features
 		if (const ui::Section section{ "scene-engine-distant", i18n::Tr("Distant Nanite Cluster DAG (.snan)", "远景 Nanite 几何 DAG（.snan）") }; section) {
 			field(&Settings::DistantNanite);
 			if (_live.Draft().DistantNanite) {
+				const auto nStats = _distantNanitePass.GetStats();
+				if (nStats.autoBakeRunning) {
+					ui::widgets::Note(
+						i18n::Tr("Baking distant .snan / .sgrs cache for the current load order in the background; it will hot-swap automatically when finished.",
+							"正在后台为当前 Mod 列表烘焙远景 .snan / .sgrs 缓存，完成后将自动热切换生效。"),
+						false);
+				} else if (nStats.loaded && nStats.usedGenericFallback) {
+					ui::widgets::Note(
+						std::format(
+							"{} ({})",
+							i18n::Tr("Using generic vanilla fallback cache; foliage/world mods in your load order are not baked into it yet.",
+								"当前正回退使用原版通用远景缓存，未包含当前 Mod 列表中的植被/地形改动；建议点击下方重新烘焙。"),
+							nStats.loadedFileName),
+						true);
+				} else if (nStats.loaded) {
+					ui::widgets::Note(
+						std::format(
+							"{}: {} ({} meshes, {:.0f} MiB)",
+							i18n::Tr("Active distant cache", "当前生效远景缓存"),
+							nStats.loadedFileName,
+							nStats.meshCount,
+							nStats.gpuVramMiB),
+						false);
+				}
+				if (nStats.bakerPresent && !nStats.autoBakeRunning) {
+					if (ui::widgets::Link("##nanite_rebake", i18n::Tr("Rebake distant cache for current load order", "为当前 Mod 列表重新烘焙远景缓存"))) {
+						render::PostToFrame([this] {
+							if (_distantNanitePass.TriggerBackgroundBake(/*a_force=*/true)) {
+								ui::NativeOverlay::Get().AddToast(
+									i18n::Tr("Started background distant cache bake (.snan + .sgrs)", "已启动后台远景缓存烘焙（.snan + .sgrs）"),
+									4.0,
+									ui::NativeOverlay::ToastTone::kInfo);
+							} else {
+								ui::NativeOverlay::Get().AddToast(
+									i18n::Tr("Could not start CWMeshBaker.exe (check log)", "无法启动 CWMeshBaker.exe（请查看日志）"),
+									4.0,
+									ui::NativeOverlay::ToastTone::kWarning);
+							}
+						});
+					}
+				} else if (!nStats.bakerPresent) {
+					ui::widgets::Note(
+						i18n::Tr("CWMeshBaker.exe not found under Data\\F4SE\\Plugins\\CommonwealthShaders\\; automatic/manual rebake is unavailable.",
+							"未在 Data\\F4SE\\Plugins\\CommonwealthShaders\\ 找到 CWMeshBaker.exe，无法执行自动或手动远景烘焙。"),
+						true);
+				}
 				field(&Settings::DistantNaniteShadows);
 				field(&Settings::DistantNaniteAutoBake);
 				field(&Settings::DistantNanitePixelError, { .format = "%.2f px" });
