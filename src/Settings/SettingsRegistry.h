@@ -66,12 +66,30 @@ namespace cs::settings
 		{
 			std::string debugViewFeature;
 			std::string debugView;
+			std::string language = "auto";
+			bool developerMode = false;
+			std::string toggleKey = "Shift+F2";
+			std::string drawerSide = "left";
+			float interfaceScale = 1.0f;
+			float backdrop = 1.0f;
+			bool fadeWhileDragging = true;
+			bool keepStyleOnPreset = true;
+			bool performanceReadout = false;
 		};
 
 		inline constexpr Schema kMenu{
 			std::tuple{
 				Field{ "debug_view_feature", "Feature owning the selected fullscreen debug view.", &Menu::debugViewFeature },
-				Field{ "debug_view", "Selected fullscreen debug view; empty disables it.", &Menu::debugView } }
+				Field{ "debug_view", "Selected fullscreen debug view; empty disables it.", &Menu::debugView },
+				Field{ "language", "Panel UI language: auto (follow game/OS), zh_CN, or en.", &Menu::language },
+				Field{ "developer_mode", "Show developer tools (GPU profiler, shader cache) and per-feature Debug controls.", &Menu::developerMode },
+				Field{ "toggle_key", "Hotkey to toggle the native UI overlay (default Shift+F2; conflict-free with common Fallout 4 mods).", &Menu::toggleKey },
+				Field{ "drawer_side", "Native UI drawer docking side: left or right.", &Menu::drawerSide },
+				Field{ "interface_scale", "Size of the panel's text and controls, on top of the screen resolution's.", &Menu::interfaceScale, Range{ 0.85f, 1.3f } },
+				Field{ "backdrop", "Darkness of the panel's background.", &Menu::backdrop, Range{ 0.5f, 1.2f } },
+				Field{ "fade_while_dragging", "Hide the panel except the slider being dragged.", &Menu::fadeWhileDragging },
+				Field{ "keep_style_on_preset", "Keep the color style and its adjustments when a preset is loaded.", &Menu::keepStyleOnPreset },
+				Field{ "performance_readout", "Show frame rate, frame time and video memory on screen.", &Menu::performanceReadout } }
 		};
 
 		struct Preset
@@ -105,17 +123,17 @@ namespace cs::settings
 		};
 	}
 
+	// The store root holds only readable values, so this cannot fail.
 	template <class... Fields>
 	typename Schema<Fields...>::SettingsType ParseCoreSection(
 		const Schema<Fields...>& a_schema,
 		const toml::table& a_root,
-		std::string_view a_section,
-		std::string& a_error)
+		std::string_view a_section)
 	{
 		typename Schema<Fields...>::SettingsType value{};
 		if (const auto* table = a_root[a_section].as_table()) {
-			if (!ParseTable(a_schema, *table, value, a_error))
-				a_error.insert(0, std::string(a_section) + ".");
+			std::string error;
+			ParseTable(a_schema, *table, value, error);
 		}
 		return value;
 	}
@@ -132,7 +150,9 @@ namespace cs::settings
 			{ { "diagnostics" }, MakeSchemaView(core::kDiagnostics) },
 			{ { "menu" }, MakeSchemaView(core::kMenu) },
 			{ { "menu", "debug_view_previews" }, {}, true },
-			{ { "preset" }, MakeSchemaView(core::kPreset) }
+			{ { "preset" }, MakeSchemaView(core::kPreset) },
+			{ { "weather", "description" }, {}, true,
+				"Your edits of the weather core's description (the Weather page's Per-Weather Overrides), keyed by weather ('0xLocalFormID~Plugin.ext') or '@template'." }
 		};
 		for (const auto& target : engine::GetShaderInjectionTargets()) {
 			auto fields = MakeSchemaView(core::ShaderTargetSchema(target.name));
@@ -141,23 +161,27 @@ namespace cs::settings
 		return registry;
 	}
 
+	inline FieldView EnabledField(bool a_default)
+	{
+		auto field = MakeSchemaView(core::kEnabled).front();
+		field.defaultValue = a_default;
+		return field;
+	}
+
 	inline void AddFeatureSections(
 		Registry& a_registry,
 		std::string_view a_key,
 		SchemaView a_schema,
-		bool a_weatherProfiles = false,
+		SchemaView a_weatherEntry = {},
 		std::optional<bool> a_enabledDefault = std::nullopt)
 	{
 		auto activation = MakeSchemaView(core::kActivation);
-		if (a_enabledDefault) {
-			auto enabled = MakeSchemaView(core::kEnabled);
-			enabled.front().defaultValue = *a_enabledDefault;
-			activation.push_back(std::move(enabled.front()));
-		}
+		if (a_enabledDefault)
+			activation.push_back(EnabledField(*a_enabledDefault));
 		a_registry.push_back({ { "features", std::string(a_key) }, std::move(activation) });
 		if (!a_schema.empty())
 			a_registry.push_back({ { "features", std::string(a_key), "settings" }, std::move(a_schema) });
-		if (a_weatherProfiles)
-			a_registry.push_back({ { "features", std::string(a_key), "weather" }, {}, true });
+		if (!a_weatherEntry.empty())
+			a_registry.push_back({ .path = { "features", std::string(a_key), "weather" }, .openMap = true, .entry = std::move(a_weatherEntry) });
 	}
 }

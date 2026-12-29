@@ -11,6 +11,7 @@
 #include "Render/RenderExtents.h"
 #include "Render/RenderHooks.h"
 #include "Render/RendererContext.h"
+#include "Render/Scene/SharedHiZ.h"
 #include "Render/ShaderInjection.h"
 #include "Render/SharedDataLayout.h"
 #include "Render/TemporalRenderer.h"
@@ -18,6 +19,7 @@
 #include "Utils/SphericalHarmonics.h"
 #include "World/Sky.h"
 #include "World/Water.h"
+#include "World/Weather/Core.h"
 
 #include <DirectXMath.h>
 #include <algorithm>
@@ -128,8 +130,18 @@ namespace cs::render
 			data.CameraData = engine::GetCameraDepthParameters(a_camera);
 			data.MipBias = GetSubstrateState().mipBias;
 			// FO4: heights and tile selection share b4's position-adjust anchor.
-			engine::FillWaterData(data.WaterData, data.WaterSystemHeight,
+			std::uint32_t waterOceanMask = 0u;
+			engine::FillWaterData(data.WaterData, data.WaterSystemHeight, waterOceanMask,
 				{ a_camera.PosAdjust.x, a_camera.PosAdjust.y, a_camera.PosAdjust.z });
+			// Preserve WaterEffects' hydro-derived 5x5 cell ocean mask when WaterHydroMap is active.
+			if (a_fo4.WaterHydroOriginAndExtent.w < 0.5f) {
+				a_fo4.WaterCellOceanMask = waterOceanMask;
+				a_fo4.WaterOpenSeaFetch = 0.0f;
+			}
+			a_fo4.WaterCameraSubmersionM =
+				(data.WaterSystemHeight > -1.0e6f && std::isfinite(data.WaterSystemHeight)) ?
+					(data.WaterSystemHeight * (1.0f / 70.0f)) :
+					-100.0f;
 
 			float sunX = 0.0f;
 			float sunY = 0.0f;
@@ -190,9 +202,15 @@ namespace cs::render
 				.DeltaTime = state.fo4.DeltaTime,
 				.DebugParams = state.fo4.DebugParams,
 				.SunDiscDirection = state.fo4.SunDiscDirection,
-				.SunGlareColor = state.fo4.SunGlareColor
+				.SunGlareColor = state.fo4.SunGlareColor,
+				.WaterCellOceanMask = state.fo4.WaterCellOceanMask,
+				.WaterCameraSubmersionM = state.fo4.WaterCameraSubmersionM,
+				.WaterOpenSeaFetch = state.fo4.WaterOpenSeaFetch
 			};
 			std::ranges::copy(state.fo4.DirectionalAmbient, a_data.fo4.DirectionalAmbient);
+			const auto weatherDynamic = cs::weather::CurrentDynamicState();
+			a_data.fo4.WeatherWindState = { weatherDynamic.windVelX, weatherDynamic.windVelY, weatherDynamic.gustFactor, weatherDynamic.rainIntensity };
+			a_data.fo4.WeatherWetnessState = { weatherDynamic.wetness, weatherDynamic.puddleWetness, weatherDynamic.rainRippleRate, 0.0f };
 			FeatureManager::Get().WriteSharedDataAll(a_data.feature, a_data.fo4);
 		}
 
@@ -232,8 +250,10 @@ namespace cs::render
 			state.lastAttemptFrame = frame;
 
 			try {
-				if (a_updateDepth)
+				if (a_updateDepth) {
 					UpdateCanonicalDepth(context, *camera);
+					SharedHiZ::UpdateFromCanonicalDepth(context, *camera);
+				}
 				SubstrateData data{};
 				PackFeatures(data);
 				if (current) {
@@ -247,14 +267,11 @@ namespace cs::render
 				data.shared = BuildSharedData(nextTimer, *camera, data.fo4);
 				FeatureManager::Get().WriteSharedFrameDataAll(data.shared);
 				const auto resolution = GetRenderResolution();
-				// OG deferred, water and tiled-lighting shaders carry no dynamic-resolution constants.
-				const bool fullScale = REX::FModule::IsRuntimeOG();
-				const DirectX::XMFLOAT2 ratio{ fullScale ? 1.0f : resolution.widthRatio, fullScale ? 1.0f : resolution.heightRatio };
-				const DirectX::XMFLOAT2 previousRatio{
-					fullScale ? 1.0f : resolution.previousWidthRatio, fullScale ? 1.0f : resolution.previousHeightRatio
-				};
+				const DirectX::XMFLOAT2 ratio{ resolution.widthRatio, resolution.heightRatio };
+				const DirectX::XMFLOAT2 previousRatio{ resolution.previousWidthRatio, resolution.previousHeightRatio };
 				const float size = static_cast<float>(resolution.output.width);
-				const float clamp = fullScale ? (size - 1.0f) / size : ratio.x - 0.5f / size;
+				// Native OG clamps to the last whole render texel, NG/AE half a texel in.
+				const float clamp = REX::FModule::IsRuntimeOG() ? (static_cast<float>(resolution.render.width) - 1.0f) / size : ratio.x - 0.5f / size;
 				data.frame = PackFrameData(*camera, ratio, previousRatio, ratio.x - clamp);
 				data.fo4.DeltaTime = delta;
 				data.shared.ResetHistory = GetFrameState().HasReset() ? 1u : 0u;
@@ -368,6 +385,7 @@ namespace cs::render
 			annotation::SetName(state.buffers[index].get(), names[index]);
 		}
 		InitializeCanonicalDepth(a_device);
+		SharedHiZ::Initialize(a_device);
 		forward_draw::Initialize(a_device);
 
 		D3D11_SAMPLER_DESC samplerDesc{};
@@ -413,6 +431,18 @@ namespace cs::render
 		state.shared.MipBias = a_bias;
 		if (FAILED(engine::WriteDiscard(context, state.buffers[kSharedDataSlot - kFrameDataSlot].get(), state.shared)))
 			CS_LOG_EVERY_MS(L, 2000, spdlog::level::err, "Shared mip bias constant-buffer map failed.");
+	}
+
+	void SetPhysicalShadowsFlags(ID3D11DeviceContext* a_context, std::uint32_t a_flags) noexcept
+	{
+		auto& state = GetSubstrateState();
+		if (state.fo4.EnabledPhysicalShadows == a_flags)
+			return;
+		state.fo4.EnabledPhysicalShadows = a_flags;
+		if (!a_context || !IsSharedDataReady())
+			return;
+		if (FAILED(engine::WriteDiscard(a_context, state.buffers[kFO4SharedDataSlot - kFrameDataSlot].get(), state.fo4)))
+			CS_LOG_EVERY_MS(L, 2000, spdlog::level::err, "PhysicalShadows shared flags constant-buffer map failed.");
 	}
 
 	ID3D11SamplerState* GetLinearClampSampler() noexcept

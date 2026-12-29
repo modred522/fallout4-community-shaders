@@ -26,6 +26,7 @@ __pycache__/
 extern/FidelityFX-SDK/
 features/Upscaling/Shaders/Upscaling/Streamline/
 features/Upscaling/Shaders/Upscaling/FidelityFX/
+features/Atmosphere/Shaders/FO4/Atmosphere/HighClouds/
 
 compile_commands.json
 

@@ -1,0 +1,127 @@
+# The physical sky's contract (weather framework W3; checked by scripts/sky-contract.py).
+#
+# The sky, its clouds and its fog are one physical model. Its parameters come from the weather core's description
+# (packs, the inferrer reading the weather records, your overrides), its light from the sun and moon above the
+# atmosphere (white, one calibration per climate), and art sits on top as named parameters that weathers may override.
+# So the renderer (this feature) does not read weather records, the game's own light or authored colours.
+#
+# Each rule names one such source by the identifiers that carry it (comments and strings do not count). Its "legacy"
+# table lists the uses still allowed, per file, until the W3 step in "until" replaces them; "keep" lists the few that
+# stay by design, with "why". The check fails on a use the ledger does not allow, and on a file that has fewer uses
+# than the ledger, until the ledger is lowered: the legacy list only shrinks.
+
+scope = ["features/Atmosphere/src", "features/Atmosphere/Shaders"]
+
+[[rule]]
+id = "record-colours"
+what = "A weather record's or the engine's authored colour (sky, fog, cloud layer colours and their scales)"
+pattern = '\b(colorData|fogColorScales|cloudColorData|cloudAlpha|skyColor)\b'
+until = "done (W3's switch-over): what is left is keep_layers'"
+why = "keep: the authored fog colour (the engine's near and far fog colours) that only the weathers keeping their layers (keep_layers) and interiors take, through the authored share; checked use by use after W3's switch-over"
+[rule.keep]
+"features/Atmosphere/src/AtmosphereWeather.cpp" = 2
+[rule.legacy]
+
+
+[[rule]]
+id = "record-data"
+what = "A weather record's fog (FNAM) or DATA fields read by the renderer instead of the description"
+pattern = '\bfogData\b|\bWeatherData::k\w+'
+until = "W3.3 (the fog's shape from FNAM; W3.1 moved the visibility and the wind into the description)"
+[rule.legacy]
+
+[[rule]]
+id = "game-light"
+what = "The game's own light (its sunlight colour, its ambient, DALC) used to light or scale the physical sky"
+pattern = '\b(TryGetSunLightColor|_ambientUp|_ambientMean|ambientSkyLuminance|gameAmbient|gameAmbientShare|fogGameAmbient|FogGameAmbient)\b'
+until = "W3.3 (fog and cloud ambient), W3.5 (brightness); the measured sun and moon went in W3.1"
+[rule.legacy]
+
+[[rule]]
+id = "authored-traits"
+what = "A weather classified at render time from its record (flags, authored sky saturation, tint, fog distance)"
+pattern = '->(tinted|foggy|covered|flags)\b|\b(tintedSkyBlend|skySaturation)\b'
+until = "done: precipitation's record flags went with CloudPrecipitation in W3's switch-over (74d0566e); the tint in W3.1, covered and saturation in W3.2"
+[rule.legacy]
+
+
+[[rule]]
+id = "authored-sky"
+what = "The weather's authored sky dome mixed into the physical sky, or retinted"
+pattern = '\b(weatherSkyBlend|WeatherSkyBlend|authoredBlend|AuthoredBlend|coveredSkyGrey|CoveredSkyGrey|authoredHue|AuthoredSky|authoredShare|skyAuthoredShare|skyAuthored|a_authored|authored)\b'
+until = "done (W3.2 and the switch-over): what is left is keep_layers'"
+why = "keep: the one authored share of the sky and the fog, which only the weathers that keep their layers set (keep_layers, the one explicit authored look) and interiors: its row, its computation, and every consumer weighting by it (the dome, the 2D layers, the fog, the froxels' physical share, the clouds' fog, the native godrays); the game's own star and sun-glare textures under the model's transmittance. Checked use by use after W3's switch-over"
+[rule.keep]
+"features/Atmosphere/Shaders/FO4/Atmosphere/Fog.hlsli" = 42
+"features/Atmosphere/Shaders/FO4/Atmosphere/FroxelCS.hlsl" = 1
+"features/Atmosphere/Shaders/FO4/Atmosphere/Model.hlsli" = 2
+"features/Atmosphere/Shaders/FO4/Atmosphere/Sky.hlsli" = 11
+"features/Atmosphere/src/AtmosphereFog.cpp" = 2
+"features/Atmosphere/src/AtmosphereSky.cpp" = 3
+[rule.legacy]
+
+
+[[rule]]
+id = "authored-fog"
+what = "The game's own fog colour and amount, or a fog colour matched to the sky behind it"
+pattern = '\b(authoredFog|stockFogShare|StockShare|stockColor|a_stockColor|a_stockAmount|coveredStockFog|CoveredStockFog|SkyMatch|skyMatchedFog|skyMatchedHaze|SkyMatchedFog|SkyMatchedHaze)\b'
+until = "done (W3.3 and the switch-over): what is left is keep_layers'"
+why = "keep: the weathers that keep their layers (keep_layers) keep their authored fog: the stock fog's colour and amount and the fog matched to their authored sky, each weighted by the authored share or the stock fog's share (0 elsewhere and indoors for the stock share); checked use by use after W3's switch-over"
+[rule.keep]
+"features/Atmosphere/Shaders/FO4/Atmosphere/Fog.hlsli" = 40
+"features/Atmosphere/Shaders/FO4/Atmosphere/Model.hlsli" = 6
+"features/Atmosphere/src/Atmosphere.cpp" = 3
+"features/Atmosphere/src/Atmosphere.h" = 1
+"features/Atmosphere/src/AtmosphereSky.cpp" = 3
+"features/Atmosphere/src/AtmosphereWeather.cpp" = 2
+[rule.legacy]
+
+
+[[rule]]
+id = "brightness-follow"
+what = "The sky's brightness pulled toward the game's ambient, and the fade that patches it at night"
+pattern = '\b(authoredBrightness|AuthoredBrightness|nightFollowFade|NightFollowFade|brightnessScale|kAmbientSkyShare)\b'
+until = "W3.5"
+[rule.legacy]
+
+[[rule]]
+id = "nac-constants"
+what = "A constant calibrated on NAC's look (its clear sky's fog distance)"
+pattern = '\bkReferenceFogHalf\b'
+until = "W3.1 (done; the rule stays so it does not come back)"
+
+[[rule]]
+id = "sun-stand-ins"
+what = "Stand-ins for the clouds' transmittance (the weather's grey factor and its switch) and the ground's cloud-lit gain"
+pattern = '\b(sunFromClearSky|SunFromClearSky|DayRatio|LinearRatio|groundSunGain|cloudLitSun|CloudLitSun)\b'
+until = "W3.4"
+[rule.legacy]
+
+[[rule]]
+id = "moon-models"
+what = "A second moonlight model: the sky's exposure factor on the moon, Sky Sync's phase table for the ground's"
+pattern = '\b(moonExposure|MoonExposure|NewMoonIntensity|CrescentMoonIntensity|FullMoonIntensity)\b'
+scope = ["features/Atmosphere/src", "features/Atmosphere/Shaders", "features/SkySync/src"]
+until = "W3.5"
+[rule.legacy]
+
+[[rule]]
+id = "two-suns"
+what = "The sky lit by a raised sun while the ground keeps the game's (the twilight lift)"
+pattern = '\b(twilightLift|RaiseElevation)\b'
+until = "done (W3.4 and the switch-over): one sun"
+why = "keep: one sun since W3's switch-over: the ground's sun is the model's at the sky sun's height, the twilight lift included (review item 13: the lift stays as one sun for sky and ground)"
+[rule.keep]
+"features/Atmosphere/src/Atmosphere.cpp" = 1
+"features/Atmosphere/src/Atmosphere.h" = 1
+"features/Atmosphere/src/AtmosphereSky.cpp" = 3
+"features/Atmosphere/src/AtmosphereWeather.cpp" = 3
+[rule.legacy]
+
+
+[[rule]]
+id = "authored-layer-relight"
+what = "The game's 2D cloud layers in their authored colours, partly relit"
+pattern = '\b(cloudRelight|CloudRelight)\b'
+until = "W3.6"
+[rule.legacy]

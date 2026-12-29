@@ -4,9 +4,11 @@
 #include "Feature.h"
 #include "FrameGeneration.h"
 #include "HDRDisplay.h"
+#include "HighFpsPhysicsFix.h"
 #include "ImageBasedLighting.h"
 #include "MotionVectorFixes.h"
 #include "RenderDoc.h"
+#include "SceneEngine.h"
 #include "Upscaling.h"
 
 #include <algorithm>
@@ -49,6 +51,8 @@ namespace cs::compat
 		// Image Based Lighting needs Dynamic Cubemaps.
 		constexpr std::array<FeatureRef, 2> kDynamicCubemaps{ Ref<DynamicCubemaps>, Ref<ImageBasedLighting> };
 		constexpr std::array<FeatureRef, 1> kHdrDisplay{ Ref<HDRDisplay> };
+		constexpr std::array<FeatureRef, 1> kHighFpsPhysicsFix{ Ref<HighFpsPhysicsFix> };
+		constexpr std::array<FeatureRef, 1> kSceneEngine{ Ref<SceneEngine> };
 		// These replace the game's device creation.
 		constexpr std::array<FeatureRef, 4> kDeviceCreation{ Ref<HDRDisplay>, Ref<Upscaling>, Ref<FrameGeneration>, Ref<RenderDoc> };
 
@@ -60,6 +64,9 @@ namespace cs::compat
 			// doodlum's Upscaling and jarari's Upscaling Custom share this plugin name.
 			Rule{ "Upscaling", { Source::kF4SEPlugin, "Upscaling" }, kDeviceCreation,
 				"Turned off HDR Display, Upscaling, Frame Generation and RenderDoc to avoid conflicting with the standalone Upscaling mod. Remove that mod to use them." },
+			// Standalone OG 1.10.163 Fallout4Upscaler (PureDark / doodlum) uses this plugin name and DLL stem.
+			Rule{ "Fallout 4 Upscaler (OG)", { Source::kF4SEPlugin, "Fallout4Upscaler" }, kDeviceCreation,
+				"Turned off HDR Display, Upscaling, Frame Generation and RenderDoc to avoid conflicting with the standalone Fallout4Upscaler mod. Remove that mod to use them." },
 			Rule{ "Frame Generation", { Source::kF4SEPlugin, "AAAFrameGeneration" }, kDeviceCreation,
 				"Turned off HDR Display, Upscaling, Frame Generation and RenderDoc to avoid conflicting with the standalone Frame Generation mod. Remove that mod to use them." },
 			// It patches stock shader bytecode, so no CS shader replacement can coexist.
@@ -70,6 +77,15 @@ namespace cs::compat
 				&IsotopeHostedPresentation },
 			Rule{ "RenoDX", { Source::kGameFile, "renodx-fallout4.addon64" }, kHdrDisplay,
 				"Turned off HDR Display to avoid conflicting with RenoDX's HDR. Remove RenoDX to use it." },
+			Rule{ "Draw Calls Reducer", { Source::kF4SEPlugin, "DrawCallsReducer" }, kSceneEngine,
+				"Turned off Scene Engine to avoid conflicting with Draw Calls Reducer's native draw-call hooks. Remove Draw Calls Reducer to use CS Scene Engine." },
+			Rule{ "High FPS Physics Fix", { Source::kF4SEPlugin, "HighFPSPhysicsFix" }, kHighFpsPhysicsFix,
+				"Turned off built-in High FPS Physics Fix to avoid conflicting with the standalone High FPS Physics Fix plugin. Remove that mod to use CS's built-in version." },
+			Rule{ "High FPS Physics Fix", { Source::kF4SEPlugin, "High FPS Physics Fix" }, kHighFpsPhysicsFix,
+				"Turned off built-in High FPS Physics Fix to avoid conflicting with the standalone High FPS Physics Fix plugin. Remove that mod to use CS's built-in version." },
+			// Official Fallout 4 Community Shaders hooks the same render/shader sites and cannot coexist.
+			Rule{ "Fallout 4 Community Shaders", { Source::kF4SEPlugin, "FO4CommunityShaders" }, {},
+				"Turned off all features because Fallout 4 Community Shaders (FO4CommunityShaders.dll) is also installed. Remove one of the two mods to avoid conflicts." },
 			Rule{ "ENB", { Source::kENB }, {},
 				"ENB detected. All features are off and your execution has been scheduled. Remove ENB to use them." },
 		};

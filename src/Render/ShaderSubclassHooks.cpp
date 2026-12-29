@@ -202,6 +202,7 @@ namespace cs::engine
 
 		constexpr std::size_t kPrepassLaneComponents = 4;
 		constexpr std::size_t kPrepassBakePaths = 2;
+		constexpr std::size_t kMaxClassifiersPerComponent = 3;
 
 		struct ClassifierCounts
 		{
@@ -213,10 +214,12 @@ namespace cs::engine
 		{
 			PrepassDrawClassifier classify = nullptr;
 			Feature* owner = nullptr;
+			PrepassDrawValueClassifier value = nullptr;
 		};
 
 		// Written only during Load, before rendering, so reads need no lock.
-		std::array<RegisteredClassifier, kPrepassLaneComponents> g_prepassClassifiers{};
+		// Up to two disjoint classifiers may share one lane component (first non-zero value wins, e.g. Skin > 0 and Foliage < 0 on kW).
+		std::array<std::array<RegisteredClassifier, kMaxClassifiersPerComponent>, kPrepassLaneComponents> g_prepassClassifiers{};
 		bool g_prepassLaneActive = false;
 		std::array<std::array<ClassifierCounts, kPrepassBakePaths>, kPrepassLaneComponents> g_classifierCounts;
 		std::atomic<std::uint64_t> g_laneBaked{ 0 };
@@ -271,6 +274,27 @@ namespace cs::engine
 			return found != shaders.end() ? *found : nullptr;
 		}
 
+		[[nodiscard]] std::int32_t CachedPrepassLaneOffset(
+			const RE::BSShader* a_shader,
+			std::uint32_t a_descriptor) noexcept
+		{
+			struct OffsetEntry
+			{
+				const RE::BSShader* shader = nullptr;
+				std::uint32_t descriptor = 0;
+				std::int32_t offset = -1;
+			};
+			constexpr std::size_t kCacheSize = 128;
+			thread_local std::array<OffsetEntry, kCacheSize> t_cache{};
+			const std::size_t slot = (a_descriptor ^ (a_descriptor >> 7) ^ (a_descriptor >> 14)) & (kCacheSize - 1);
+			auto& entry = t_cache[slot];
+			if (entry.shader == a_shader && entry.descriptor == a_descriptor)
+				return entry.offset;
+			const std::int32_t offset = PrepassLaneOffset(FindPrepassPixelShader(a_shader, a_descriptor));
+			entry = { a_shader, a_descriptor, offset };
+			return offset;
+		}
+
 		// Constants are not cleared between draws, so unused components are written 0.
 		[[nodiscard]] PrepassLaneRequest MakePrepassLaneRequest(
 			RE::BSShader* a_shader,
@@ -281,22 +305,33 @@ namespace cs::engine
 				.path = a_path,
 				.descriptor = a_pass->passEnum,
 				.lane = {},
-				.offset = PrepassLaneOffset(FindPrepassPixelShader(a_shader, a_pass->passEnum))
+				.offset = CachedPrepassLaneOffset(a_shader, a_pass->passEnum)
 			};
 			PrepassDrawContext draw(a_pass, a_path);
 			for (std::size_t component = 0; component < kPrepassLaneComponents; ++component) {
-				const auto& [classifier, owner] = g_prepassClassifiers[component];
-				if (!classifier)
+				float value = 0.0f;
+				bool anyActive = false;
+				for (const auto& entry : g_prepassClassifiers[component]) {
+					if (!entry.classify && !entry.value)
+						continue;
+					if (a_path == PrepassBakePath::kImmediate && !entry.owner->IsEnabled())
+						continue;
+					anyActive = true;
+					const float candidate = entry.value ? entry.value(draw) : (entry.classify(draw) ? 1.0f : 0.0f);
+					if (candidate != 0.0f) {
+						value = candidate;
+						break;
+					}
+				}
+				if (!anyActive)
 					continue;
-				if (a_path == PrepassBakePath::kImmediate && !owner->IsEnabled())
-					continue;
-				const bool flagged = classifier(draw);
+				const bool flagged = value != 0.0f;
 				if (telemetry::pump::Enabled()) {
 					auto& counts = g_classifierCounts[component][static_cast<std::size_t>(a_path)];
 					counts.classified.fetch_add(1, std::memory_order_relaxed);
 					counts.flagged.fetch_add(flagged ? 1u : 0u, std::memory_order_relaxed);
 				}
-				request.lane[component] = flagged ? 1.0f : 0.0f;
+				request.lane[component] = value;
 			}
 			return request;
 		}
@@ -440,32 +475,63 @@ namespace cs::engine
 		return t_skyPass;
 	}
 
+	namespace
+	{
+		bool InstallPrepassLane();
+	}
+
 	bool RegisterPrepassDrawClassifier(Feature& a_owner, PrepassLaneComponent a_component, PrepassDrawClassifier a_classifier)
 	{
-		static const bool installed =
-			TryPatch(
-				"BSDFPrePassShader SetupGeometry lane",
-				[] { stl::write_vfunc<RE::BSDFPrePassShader, PrepassSetupGeometryHook>(); }) &&
-			TryPatch(
-				"immediate pixel constants lane",
-				[] {
-					if (REX::FModule::IsRuntimeOG())
-						stl::detour_thunk<ConstantGroupFlushHook>(RE::ID::BSGraphics::Renderer::FlushConstantGroup);
-					else
-						stl::detour_thunk<PixelConstantMapHook>(RE::ID::BSGraphics::Renderer::GetShaderConstantGroupPS);
-				}) &&
-			TryPatch(
-				"BSDFPrePassShader command-buffer creator lane",
-				[] { stl::detour_thunk<PrepassCreateCommandBufferHook>(RE::ID::BSDFPrePassShader::CreateCommandBuffer); }) &&
-			TryPatch(
-				"command-buffer builder lane",
-				[] { stl::detour_thunk<BuildCommandBufferHook>(RE::ID::BSShader::BuildCommandBuffer); });
-		auto& slot = g_prepassClassifiers[static_cast<std::size_t>(a_component)];
-		if (!installed || !a_classifier || slot.classify)
+		if (!InstallPrepassLane() || !a_classifier)
 			return false;
-		slot = { a_classifier, &a_owner };
-		g_prepassLaneActive = true;
-		return true;
+		for (auto& slot : g_prepassClassifiers[static_cast<std::size_t>(a_component)]) {
+			if (!slot.classify && !slot.value) {
+				slot = { a_classifier, &a_owner, nullptr };
+				g_prepassLaneActive = true;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool RegisterPrepassDrawValueClassifier(Feature& a_owner, PrepassLaneComponent a_component, PrepassDrawValueClassifier a_classifier)
+	{
+		if (!InstallPrepassLane() || !a_classifier)
+			return false;
+		for (auto& slot : g_prepassClassifiers[static_cast<std::size_t>(a_component)]) {
+			if (!slot.classify && !slot.value) {
+				slot = { nullptr, &a_owner, a_classifier };
+				g_prepassLaneActive = true;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	namespace
+	{
+		bool InstallPrepassLane()
+		{
+			static const bool installed =
+				TryPatch(
+					"BSDFPrePassShader SetupGeometry lane",
+					[] { stl::write_vfunc<RE::BSDFPrePassShader, PrepassSetupGeometryHook>(); }) &&
+				TryPatch(
+					"immediate pixel constants lane",
+					[] {
+						if (REX::FModule::IsRuntimeOG())
+							stl::detour_thunk<ConstantGroupFlushHook>(RE::ID::BSGraphics::Renderer::FlushConstantGroup);
+						else
+							stl::detour_thunk<PixelConstantMapHook>(RE::ID::BSGraphics::Renderer::GetShaderConstantGroupPS);
+					}) &&
+				TryPatch(
+					"BSDFPrePassShader command-buffer creator lane",
+					[] { stl::detour_thunk<PrepassCreateCommandBufferHook>(RE::ID::BSDFPrePassShader::CreateCommandBuffer); }) &&
+				TryPatch(
+					"command-buffer builder lane",
+					[] { stl::detour_thunk<BuildCommandBufferHook>(RE::ID::BSShader::BuildCommandBuffer); });
+			return installed;
+		}
 	}
 
 	PrepassLaneStats GetPrepassLaneStats() noexcept

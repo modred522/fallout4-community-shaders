@@ -124,7 +124,7 @@ jobs:
         run: xmake f -m releasedbg -y "--release_identity=$env:RELEASE_IDENTITY"
 
       - name: Build
-        run: xmake -y FO4CommunityShaders
+        run: xmake -y CommonwealthShaders CWMeshBaker
 
       - name: Run unit tests
         run: xmake test -g unit
@@ -143,7 +143,7 @@ jobs:
 
       - name: Assemble package
         if: steps.release-info.outputs.publish == 'true'
-        run: xmake package FO4CommunityShaders
+        run: xmake package CommonwealthShaders
 
       - name: Prepare package metadata
         if: steps.release-info.outputs.publish == 'true'

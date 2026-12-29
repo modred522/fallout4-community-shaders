@@ -18,6 +18,7 @@ namespace RE
 	class BSGeometry;
 	class BSRenderPass;
 	class BSShadowLight;
+	class BSShadowDirectionalLight;
 }
 
 namespace cs::engine
@@ -60,6 +61,10 @@ namespace cs::engine
 	CS_DECLARE_RENDER_HOOK(RegisterPreSecondDeferredComposite);
 	// Right after the main sun's cascades render, before focus shadows reuse them.
 	CS_DECLARE_RENDER_HOOK(RegisterPostSunShadowRender);
+	// Right after DoZPrePass finishes the main-world camera Z-prepass, before G-Buffer DFPrepass starts.
+	CS_DECLARE_RENDER_HOOK(RegisterPostWorldZPrepass);
+	// Right after world BSShaderAccumulator::RenderBatches (opaque DFPrepass batch 4) and BEFORE WorldOpaqueDecals.
+	CS_DECLARE_RENDER_HOOK(RegisterPostWorldPrepassBatches);
 	// Before the stock precipitation occlusion pass.
 	CS_DECLARE_RENDER_HOOK(RegisterPrePrecipitationOcclusion);
 	// After the stock precipitation occlusion pass; it runs in clear weather too.
@@ -70,6 +75,8 @@ namespace cs::engine
 
 	// After the update-water callback returns.
 	CS_DECLARE_RENDER_HOOK(RegisterPostWaterUpdate);
+	// True while the engine's native UpdateWater pass (planar water reflections & displacement) is executing.
+	[[nodiscard]] bool IsInWaterUpdate() noexcept;
 
 	// Around each ProcessCommandBuffer replay (one technique bucket).
 	CS_DECLARE_RENDER_HOOK(RegisterPreCommandBufferReplay);
@@ -89,11 +96,46 @@ namespace cs::engine
 	// After a spot or parabolic Render; that light's map is still bound.
 	CS_DECLARE_HOOK(LocalShadowLightCallback, RegisterPostLocalShadowLightRender);
 
+	using DirectionalShadowLightCallback = std::function<void(RE::BSShadowDirectionalLight&, std::uint32_t)>;
+	// Runs right after the main sun's native Render(effectiveMask) and BEFORE PhysicalShadows::PostSunShadowRender
+	// and SunShadowLights::Publish, so GPU-driven static cascades compose seamlessly into cached & published slices.
+	CS_DECLARE_HOOK(DirectionalShadowLightCallback, RegisterSunShadowStaticPass);
+	// After every directional Render (the main sun and focus shadows) with its mask; that light's map is still bound.
+	CS_DECLARE_HOOK(DirectionalShadowLightCallback, RegisterPostDirectionalShadowLightRender);
+
+	// Optional main-sun cascade caching hooks:
+	// - a_preAccumulate runs at entry to main sun BSShadowDirectionalLight::AccumulateGeometry
+	//   (after UpdateCamerasI). Returning a reduced cascade count (e.g. 2) temporarily narrows
+	//   shadowMapCount only during AccumulateGeometry so skipped cascades incur zero CPU culling
+	//   and leave zero undrained BSRenderPasses in shadowMapData[i].accumulator.
+	// - a_preFilter / a_postRender wrap main sun BSShadowDirectionalLight::Render(7) before PostSunShadowRender.
+	using SunShadowAccumulateFilter = std::uint32_t (*)(RE::BSShadowDirectionalLight&) noexcept;
+	using SunShadowMaskFilter = std::uint32_t (*)(RE::BSShadowDirectionalLight&, std::uint32_t) noexcept;
+	using SunShadowPostRenderHook = void (*)(RE::BSShadowDirectionalLight&, std::uint32_t) noexcept;
+	bool SetSunShadowCascadeHooks(
+		SunShadowAccumulateFilter a_preAccumulate,
+		SunShadowMaskFilter a_preFilter,
+		SunShadowPostRenderHook a_postRender) noexcept;
+
 	// Start of Render_UI, before the ImageSpace chain.
 	CS_DECLARE_RENDER_HOOK(RegisterPreImagespace);
 
+	// Right before the engine's tone mapping (ImageSpaceEffectHDR::Render), after upscaling and in linear HDR space.
+	CS_DECLARE_RENDER_HOOK(RegisterPreTonemap);
+	// Logical RenderTargetID feeding ImageSpaceEffectHDR::Render during PreTonemap (kMain if unavailable).
+	[[nodiscard]] std::int32_t GetActiveTonemapSourceTarget() noexcept;
+	// True while executing inside ImageSpaceEffectHDR::Render on the render thread.
+	[[nodiscard]] bool IsInsideTonemap() noexcept;
+
+	// Right after the engine's tone mapping, on pause frames too. Its target is still bound and holds the scene alone;
+	// a separate upscaler may keep the interface in a layer of its own from here on, and then RT0 never has the scene.
+	CS_DECLARE_RENDER_HOOK(RegisterPostTonemap);
+
 	// Scene is final, before the post-AA interface draws; not on pause frames.
 	CS_DECLARE_RENDER_HOOK(RegisterPreInterface);
+
+	// Once per Render_UI: after pre-interface, else before post-imagespace on pause.
+	CS_DECLARE_RENDER_HOOK(RegisterSceneFinal);
 
 	// After Render_UI returns, which includes the post-AA interface draws.
 	CS_DECLARE_RENDER_HOOK(RegisterPostImagespace);
@@ -131,6 +173,12 @@ namespace cs::engine
 	// Draws a held bucket via the engine; valid only inside the replay callback.
 	void ReplayHeldPrepassBucket(const HeldPrepassBucket& a_bucket);
 
+	// Returns true to suppress one opaque world Z-prepass draw (replaced by GPU-driven Z-prepass).
+	using ZPrepassSuppressPredicate = bool (*)(const RE::BSGeometry& a_geometry) noexcept;
+	bool RegisterWorldZPrepassSuppress(
+		ZPrepassSuppressPredicate a_predicate,
+		HookPriority a_priority = HookPriority::Default);
+
 	// Vertex shader for one opaque world Z-prepass draw; null keeps the engine's.
 	using ZPrepassVertexShaderSelector = ID3D11VertexShader* (*)(const RE::BSGeometry& a_geometry) noexcept;
 	// The first non-null selection binds for that draw only.
@@ -147,4 +195,7 @@ namespace cs::engine
 
 	// Install the post-dirty-state deferred draw anchor.
 	bool EnsureDeferredDrawAnchorInstalled();
+
+	// Installs lightweight native engine CPU phase timing brackets (SunShadowAccumulate, PrePass, Lights, Composite, Render_UI).
+	bool EnsureEngineCpuPhaseHooksInstalled();
 }

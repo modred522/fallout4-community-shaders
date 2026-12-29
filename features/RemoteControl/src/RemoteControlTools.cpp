@@ -26,7 +26,9 @@ namespace cs::features::remote_control
 			&kCaptureTool,
 			&kPerfTool,
 			&kNvPerfTool,
-			&kDevFlagsTool
+			&kDevFlagsTool,
+			&kInputTool,
+			&kWeatherTool
 		};
 
 		// No exception may cross the DLL boundary; write the result once.

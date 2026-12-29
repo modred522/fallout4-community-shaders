@@ -55,6 +55,16 @@ namespace cs::render::renderer_detail
 {
 	using namespace cs::features;
 
+	// One extra texel keeps the bilinear footprint at the render edge in the copy.
+	inline void CopyRenderRegion(ID3D11DeviceContext* a_context, ID3D11Texture2D* a_destination,
+		ID3D11Texture2D* a_source, std::uint32_t a_width, std::uint32_t a_height)
+	{
+		D3D11_TEXTURE2D_DESC desc{};
+		a_source->GetDesc(&desc);
+		const D3D11_BOX box{ 0, 0, 0, (std::min)(a_width + 1, desc.Width), (std::min)(a_height + 1, desc.Height), 1 };
+		a_context->CopySubresourceRegion(a_destination, 0, 0, 0, 0, a_source, 0, &box);
+	}
+
 	inline auto* L = cs::log::Get("cs.feature.upscaling");
 
 	constexpr const wchar_t* kEncodeTexturesPath = L"Data\\Shaders\\FO4\\Upscaling\\EncodeTexturesCS.hlsl";
@@ -62,6 +72,7 @@ namespace cs::render::renderer_detail
 	constexpr const wchar_t* kSanitizeColorPath = L"Data\\Shaders\\FO4\\Upscaling\\SanitizeColorCS.hlsl";
 	constexpr const wchar_t* kDepthRefractionUpscalePath = L"Data\\Shaders\\FO4\\Upscaling\\DepthRefractionUpscalePS.hlsl";
 	constexpr const wchar_t* kChainInputsUpscalePath = L"Data\\Shaders\\FO4\\Upscaling\\ChainInputsUpscalePS.hlsl";
+	constexpr const wchar_t* kAboveWaterStencilUpscalePath = L"Data\\Shaders\\FO4\\Upscaling\\AboveWaterStencilUpscalePS.hlsl";
 	constexpr const wchar_t* kUpscaleVSPath = L"Data\\Shaders\\FO4\\Upscaling\\UpscaleVS.hlsl";
 	constexpr const wchar_t* kSpatialFallbackPath =
 		L"Data\\Shaders\\Upscaling\\SpatialFallbackPS.hlsl";
@@ -78,10 +89,10 @@ namespace cs::render::renderer_detail
 	constexpr auto kVatsMaskTarget = RE::BSGraphics::RenderTargetID::kMenuBackground;
 	constexpr auto kRefractionNormalTarget = RE::BSGraphics::RenderTargetID::kRefractionNormals;
 
-	inline std::string_view UpscaleMethodName(TemporalRenderer::UpscaleMethod a_method) noexcept
+	inline std::string_view UpscaleMethodName(temporal::SuperResolutionMethod a_method) noexcept
 	{
 		// Renderer telemetry historically names disabled super resolution "None".
-		return a_method == TemporalRenderer::UpscaleMethod::kNone ?
+		return a_method == temporal::SuperResolutionMethod::kNone ?
 		           "None" :
 		           temporal::presentation::Name(a_method);
 	}
@@ -261,25 +272,6 @@ namespace cs::render::renderer_detail
 			return false;
 		}
 		a_texture.copy_from(texture);
-		a_texture->GetDesc(&a_desc);
-		return true;
-	}
-
-	inline bool TryGetFrameBufferTexture(
-		winrt::com_ptr<ID3D11Texture2D>& a_texture,
-		D3D11_TEXTURE2D_DESC& a_desc) noexcept
-	{
-		auto* rtv = cs::engine::GetRenderTargetRTV(RE::BSGraphics::RenderTargetID::kFrameBuffer);
-		if (!rtv) {
-			return false;
-		}
-
-		winrt::com_ptr<ID3D11Resource> resource;
-		rtv->GetResource(resource.put());
-		if (!resource || FAILED(resource->QueryInterface(IID_PPV_ARGS(a_texture.put())))) {
-			return false;
-		}
-
 		a_texture->GetDesc(&a_desc);
 		return true;
 	}

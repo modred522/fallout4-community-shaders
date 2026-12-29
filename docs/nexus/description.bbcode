@@ -1,98 +1,80 @@
-[center][size=6][color=#42FA60][b]Fallout 4 Community Shaders[/b][/color][/size]
-[b]Modern rendering for Fallout 4.[/b]
-[color=#A8B5A8]Configured through Dear Modding UI[/color][/center]
+[center][size=6][color=#42FA60][b]Commonwealth Shaders[/b][/color][/size]
+[b]Next-generation physical rendering & GPU-driven scene engine for Fallout 4.[/b]
+[color=#A8B5A8]Built-in Shift+F2 in-game panel · Single DLL for OG / NG / AE[/color][/center]
 
-[b]Fallout 4 Community Shaders[/b] brings modern lighting, shadows, reflections, water, and upscaling to Fallout 4 as a single F4SE plugin. It is a port of [url=https://github.com/community-shaders/skyrim-community-shaders]Skyrim Community Shaders[/url], rebuilt on the game's own renderer. Every feature ships turned off, so you enable only what you want.
+[b]Commonwealth Shaders[/b] is an independent GPL-3.0 fork built on [url=https://github.com/northaxosky/fallout4-community-shaders]Fallout 4 Community Shaders[/url] and [url=https://github.com/community-shaders/skyrim-community-shaders]Skyrim Community Shaders[/url]. It delivers a unified physically based rendering pipeline, volumetric atmosphere & precipitation, physical ocean/river water, real-time GI, and GPU-driven scene rendering for Fallout 4 as a standalone F4SE plugin ([b]CommonwealthShaders.dll[/b]).
 
-[color=#FFB84D][b]⚠ Beta:[/b] Features are still being developed and tested. Please report what you find.[/color]
+[color=#FFB84D][b]⚠ Mutually Exclusive with official FO4CommunityShaders.dll:[/b] Do not install both mods at the same time — Commonwealth Shaders uses independent paths and automatically disables itself if official FO4CommunityShaders.dll is detected.[/color]
 
 [size=5][color=#42FA60][b]✦ FEATURES[/b][/color][/size]
-[b]● Lighting[/b]
+[b]● Sky, Atmosphere & Precipitation[/b]
 [list]
-[*][b]Screen Space GI:[/b] Ambient occlusion and indirect lighting.[/*]
-[*][b]Skylighting:[/b] Ambient light and reflections that respect how much sky a surface can see.[/*]
-[*][b]Image Based Lighting:[/b] Ambient light, reflections, and fog tint from the sky and environment. Requires Dynamic Cubemaps.[/*]
-[*][b]Light Limit Fix:[/b] Effects and water receive every nearby light, with inverse-square falloff for lights authored in Lights TOML files.[/*]
-[*][b]Screen Space Shadows:[/b] Contact shadows and finer shadow detail.[/*]
-[*][b]Sky Sync[/b] [color=#42FA60]NEW[/color][b]:[/b] Sun, moon and godrays follow the bodies in the sky.[/*]
-[*][b]Volumetric Shadows[/b] [color=#42FA60]NEW[/color][b]:[/b] Softer sun rim and back lighting, and sun shadows on water and effects.[/*]
-[*][b]Cloud Shadows[/b] [color=#42FA60]NEW[/color][b]:[/b] Moving clouds shade the landscape and water.[/*]
+[*][b]Atmosphere:[/b] Physical sky scattering, 3D volumetric low clouds + photographic upper cloud genera, 3D Beer Shadow Map crepuscular rays, physical height/froxel fog, cinematic room-scale interior volumetrics, and dynamic 3D branching storm lightning.[/*]
+[*][b]Rain & Wetness:[/b] GPU-instanced 3D rain streaks, world-locked impact splashes, distant volumetric rain curtains, deferred porous surface wetness, standing puddles, 4-layer raindrop/wind ripples, and all-weather roof occlusion.[/*]
+[*][b]Sky Sync & Volumetric Shadows:[/b] Celestial sun/moon/godray synchronization with Weather Core, plus soft sun shadows on surfaces, water, and effects.[/*]
 [/list]
-[b]● Materials[/b]
+[b]● Lighting & Reflections[/b]
 [list]
-[*][b]Subsurface Scattering[/b] [color=#42FA60]NEW[/color][b]:[/b] Realistic skin scattering, replacing the vanilla skin blur.[/*]
-[*][b]Dynamic Cubemaps:[/b] Reflections that respond to the surrounding scene.[/*]
-[*][b]Extended Materials:[/b] Parallax on objects and terrain, with sun self-shadows.[/*]
+[*][b]Global Illumination & Screen Space GI:[/b] Real-time 3-cascade DDGI indirect bounce with solid-voxel wall occlusion, VB-GTAO, and bent-normal indirect lighting.[/*]
+[*][b]Skylighting, Dynamic Cubemaps & IBL:[/b] GPU occluder skylighting, real-time environment reflections, and spherical-harmonics ambient lighting.[/*]
+[*][b]Screen Space Reflections:[/b] Multi-pass Hi-Z SSR with temporal resolve, spatial denoising, and separate deferred/water passes.[/*]
+[*][b]Light Limit Fix & Screen Space Shadows:[/b] Clustered forward lights and local shadows for effects, glass, rain, and water, plus fine contact shadows.[/*]
 [/list]
-[b]● Landscape & Water[/b]
+[b]● Materials, Foliage & Water[/b]
 [list]
-[*][b]Terrain Shadows:[/b] Long-range shadows cast by distant terrain.[/*]
-[*][b]Terrain Blending[/b] [color=#42FA60]NEW[/color][b]:[/b] Terrain blends into objects that sink into it.[/*]
-[*][b]Terrain Variation:[/b] Breaks up repeating terrain textures, including distant LOD.[/*]
-[*][b]LOD Blending:[/b] Matches distant terrain and object brightness to nearby areas.[/*]
-[*][b]Water Effects:[/b] Water parallax and sunlight caustics.[/*]
-[*][b]Unified Water:[/b] Distant water that matches nearby water.[/*]
+[*][b]Unified PBR & Parallax:[/b] Metallic-roughness multi-scattering GGX across L0 vanilla, L1 [b]*_orm.dds[/b], and L2 sidecar JSON materials, with object & terrain 3D POM.[/*]
+[*][b]Glass & Translucency:[/b] Dual-pass physical thin, solid, and fabric glass rendering.[/*]
+[*][b]Skin, Hair & Next-Gen Foliage:[/b] Burley skin scattering with micro-normals, anisotropic hair specular, TwoSidedBxDF backlit leaves, and native 256×256 grass/shrub bend & wind fields.[/*]
+[*][b]Water Effects & Unified Water:[/b] Single Layer Water optics, 512×512 GPU FFT ocean waves with 3D hardware tessellation, 3D Cnoidal surf, universal river flow, 3-phase river surface/optics/foam, 60 Hz interactive wading ripples, 3D water splashes, and wave-coupled caustics.[/*]
+[*][b]Terrain Shadows, Blending, Variation & LOD Blending:[/b] Long-range terrain shadows, height-driven contact blending, stochastic anti-tiling, and LOD matching.[/*]
 [/list]
-[b]● Display & Utility[/b]
+[b]● Scene Engine, Post Processing & Display[/b]
 [list]
-[*][b]Upscaling:[/b] TAA, FSR 3/4, and DLSS, with NVIDIA Reflex or experimental AMD Anti-Lag 2.[/*]
-[*][b]Frame Generation:[/b] FSR 3/4 and DLSS, including Multi Frame Generation.[/*]
-[*][b]Motion Vector Fixes, Performance Overlay, CS Editor:[/b] Motion-data fixes, frame and GPU timing graphs, and weather and time controls.[/*]
+[*][b]Scene Engine (CWMeshBaker):[/b] GPU-driven meshlet culling, distant grass, unified distant terrain PBR, and high-FPS physics decoupling.[/*]
+[*][b]Post Processing:[/b] Physical auto exposure, local exposure, fused half-res bloom, physical lens flare & DoF, ACES / GT7 tonemapping, and open-license film LUTs.[/*]
+[*][b]Upscaling, Frame Generation & HDR Display:[/b] TAA, FSR 3/4, DLSS, Multi Frame Generation, NVIDIA Reflex / AMD Anti-Lag 2, Motion Vector Fixes, and HDR10 output.[/*]
 [/list]
 
 [size=5][color=#42FA60][b]✦ INSTALLATION[/b][/color][/size]
 [list]
 [*][b]Required:[/b] [url=https://f4se.silverlock.org/]F4SE[/url], [url=https://www.nexusmods.com/fallout4/mods/47327]Address Library[/url].[/*]
 [*][b]Game versions:[/b] [b]1.11.240[/b] (AE), [b]1.10.984[/b] (NG), [b]1.10.163[/b] (OG).[/*]
-[*][b]Recommended:[/b] [url=https://github.com/Dear-Modding-FO4/DearModdingUI]Dear Modding UI[/url] 2.2+ for the in-game menu, [url=https://www.nexusmods.com/fallout4/mods/84214]Addictol[/url] for engine fixes.[/*]
+[*][b]Recommended:[/b] [url=https://www.nexusmods.com/fallout4/mods/84214]Addictol[/url] for engine fixes.[/*]
 [*][b]GPU:[/b] Upscaling and frame generation need DX12; DLSS needs NVIDIA RTX, FSR 4 a compatible Radeon.[/*]
 [/list]
-Install with your mod manager, launch through F4SE, open Community Shaders in Dear Modding UI, enable the features you want, and restart the game.
+Install the main package with your mod manager (and optionally the separate Upscaling Runtimes pack if you plan to enable DLSS, FSR 3/4, or Frame Generation), remove official FO4CommunityShaders.dll if installed, launch through F4SE, and press [b]Shift+F2[/b] in-game to configure Commonwealth Shaders (no external UI mod required).
 
 [size=5][color=#42FA60][b]✦ COMPATIBILITY[/b][/color][/size]
-When one of these mods is installed, Community Shaders turns off its own features that would conflict. Home > Compatibility in the menu lists what it detected.
+When a conflicting mod is installed, Commonwealth Shaders disables overlapping features and reports it under [b]Home > Compatibility[/b]:
 [list]
+[*][b]Fallout 4 Community Shaders (FO4CommunityShaders.dll)[/b] ► Mutually exclusive; all features off.[/*]
+[*][b]ENB[/b] and [b]Cloud Shadows (Asciim0v)[/b] ► Not supported; all features off.[/*]
 [*][b]Motion Vector Fixes[/b] ► Motion Vector Fixes off.[/*]
 [*][b]Dynamic Cubemaps F4[/b] ► Dynamic Cubemaps and Image Based Lighting off.[/*]
-[*][b]Upscaling[/b] and [b]Upscaling Custom[/b] ► HDR Display, Upscaling, Frame Generation and RenderDoc off.[/*]
-[*][b]Frame Generation[/b] ► HDR Display, Upscaling, Frame Generation and RenderDoc off.[/*]
+[*][b]Upscaling[/b], [b]Upscaling Custom[/b], [b]Frame Generation[/b] ► HDR Display, Upscaling, Frame Generation and RenderDoc off.[/*]
 [*][b]Isotope[/b] ► HDR Display, Upscaling, Frame Generation and RenderDoc off, unless Isotope 1.4.0+ has Hosted Presentation on.[/*]
 [*][b]RenoDX[/b] ► HDR Display off.[/*]
-[*][b]Cloud Shadows (Asciim0v)[/b] ► Not supported; all features off.[/*]
-[*][b]ENB[/b] ► Not supported; all features off.[/*]
 [/list]
 
 [size=5][color=#42FA60][b]✦ FAQ[/b][/color][/size]
-[b]Is this mod compatible with ENB?[/b]
-I will now have to publicly execute you.
-
-[b]I installed it and nothing changed.[/b]
-Every feature ships turned off. Enable them in Dear Modding UI, then restart.
-
 [b]Why is the first launch slow?[/b]
-Shaders compile once and are cached; the main menu holds loading until they finish. To play while they compile, set [b]background_compilation = true[/b] under [b][shader_cache][/b] in FO4CommunityShaders.toml.
+Shaders compile once and are cached in [b]Data\CommonwealthShadersCache\[/b]. To play while they compile, set [b]background_compilation = true[/b] under [b][shader_cache][/b] in [b]CommonwealthShaders.toml[/b].
 
 [b]DLSS/FSR or frame generation won't turn on.[/b]
 Use borderless windowed mode; exclusive fullscreen falls back to TAA.
 
-[b]HDR and ReShade?[/b]
-Windows Auto HDR, RTX HDR and ReShade (dxgi.dll) work. RenoDX and Special K HDR do not work with Upscaling or Frame Generation.
-
-[b]Linux / Steam Deck?[/b]
-Place a Windows 10 [b]d3dcompiler_47.dll[/b] next to Fallout4.exe; Proton's own compiler cannot build the shaders.
-
 [b]Safe to add or remove mid-playthrough?[/b]
-Yes. It has no plugin file and writes nothing to your saves.
+Yes. It has no ESP/ESM plugin file and writes nothing to your saves.
 
 [size=5][color=#42FA60][b]✦ LINKS & SUPPORT[/b][/color][/size]
-[url=https://github.com/northaxosky/fallout4-community-shaders][b]GitHub[/b][/url] ● [url=https://github.com/northaxosky/fallout4-community-shaders/issues/new/choose][b]Report an Issue[/b][/url] ● [url=https://github.com/northaxosky/fallout4-community-shaders/releases][b]Development Builds[/b][/url] ● [url=https://discord.com/invite/nkrQybAsyy][b]Discord[/b][/url] ([url=https://discord.com/channels/1080142797870485606/1553853859972124712]Fallout 4 channel[/url])
+[url=https://github.com/modred522/fallout4-community-shaders][b]GitHub[/b][/url] ● [url=https://github.com/modred522/fallout4-community-shaders/issues/new/choose][b]Report an Issue[/b][/url]
 
-When reporting a problem, attach [b]FO4CommunityShaders.log[/b] (in [b]Documents\My Games\Fallout4\F4SE\[/b]) and [b]FO4CommunityShaders.toml[/b] (in [b]Data\F4SE\Plugins\FO4CommunityShaders\[/b], or MO2's Overwrite), and list your GPU and enabled features.
+When reporting a problem, attach [b]CommonwealthShaders.log[/b] (in [b]Documents\My Games\Fallout4\F4SE\[/b]) and [b]CommonwealthShaders.toml[/b] (in [b]Data\F4SE\Plugins\CommonwealthShaders\[/b], or MO2's Overwrite), and list your GPU and enabled features.
 
-[size=5][color=#42FA60][b]✦ CREDITS[/b][/color][/size]
+[size=5][color=#42FA60][b]✦ CREDITS & LICENSE[/b][/color][/size]
 [list]
-[*][url=https://github.com/community-shaders/skyrim-community-shaders]Skyrim Community Shaders[/url] team ► the work this port is based on.[/*]
-[*][url=https://github.com/Dear-Modding-FO4]Dear Modding FO4[/url] ► CommonLibF4 and Dear Modding UI.[/*]
-[*]NVIDIA Streamline and AMD FidelityFX ► upscaling and frame generation.[/*]
+[*][url=https://github.com/northaxosky/fallout4-community-shaders]Fallout 4 Community Shaders[/url] and [url=https://github.com/community-shaders/skyrim-community-shaders]Skyrim Community Shaders[/url] teams ► upstream foundation.[/*]
+[*][url=https://github.com/Dear-Modding-FO4]Dear Modding FO4[/url] ► CommonLibF4.[/*]
+[*]See [b]ATTRIBUTION.md[/b] for full library, shader, and open-license asset attributions.[/*]
 [/list]
 Licensed under GPL-3.0-or-later with the project's modding and linking exceptions.

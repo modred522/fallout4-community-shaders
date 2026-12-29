@@ -36,13 +36,21 @@ namespace cs::compat
 						const auto found = std::ranges::find_if(plugins, [&](const ScannedPlugin& a_plugin) {
 							return cs::util::EqualsIgnoreCase(a_plugin.name, a_rule.identity.id);
 						});
-						if (found == plugins.end())
-							return std::nullopt;
-						if (a_rule.exempt && a_rule.exempt(*found)) {
-							L->info("{} detected ({} {}): it runs in a compatible mode, so nothing is turned off", a_rule.mod, found->name, found->version.string("."));
-							return std::nullopt;
+						if (found != plugins.end()) {
+							if (a_rule.exempt && a_rule.exempt(*found)) {
+								L->info("{} detected ({} {}): it runs in a compatible mode, so nothing is turned off", a_rule.mod, found->name, found->version.string("."));
+								return std::nullopt;
+							}
+							if (found->legacyQueryOnly)
+								return std::format("{} [legacy OG] ({})", found->name, found->file.filename().string());
+							return std::format("{} {} ({})", found->name, found->version.string("."), found->file.filename().string());
 						}
-						return std::format("{} {} ({})", found->name, found->version.string("."), found->file.filename().string());
+						// OG plugins whose DLL filename differs from their F4SEPlugin_Query name can still be queried via F4SE.
+						if (const auto* info = F4SE::GetPluginInfo(a_rule.identity.id)) {
+							const std::string name = (info->name && info->name[0] != '\0') ? info->name : std::string(a_rule.identity.id);
+							return std::format("{} (F4SE query version={:#x})", name, info->version);
+						}
+						return std::nullopt;
 					}
 				case Source::kGameFile:
 					{
@@ -74,8 +82,12 @@ namespace cs::compat
 
 		Detector detector;
 		detector.plugins = ScanF4SEPlugins(kF4SEPluginDirectory);
-		for (const auto& plugin : detector.plugins)
-			L->debug("{}: F4SE plugin {} {}", plugin.file.filename().string(), plugin.name, plugin.version.string("."));
+		for (const auto& plugin : detector.plugins) {
+			if (plugin.legacyQueryOnly)
+				L->debug("{}: F4SE plugin {} [legacy F4SEPlugin_Query]", plugin.file.filename().string(), plugin.name);
+			else
+				L->debug("{}: F4SE plugin {} {}", plugin.file.filename().string(), plugin.name, plugin.version.string("."));
+		}
 		L->info("Scanned {} F4SE plugins", detector.plugins.size());
 		detector.enb = ENB_API::RequestENBAPI() != nullptr;
 

@@ -11,6 +11,10 @@
 #include "RE/N/NiMatrix3.h"
 #include "RE/N/NiNode.h"
 #include "RE/N/NiUpdateData.h"
+#include "RE/T/TESWeather.h"
+
+#include <mutex>
+#include <vector>
 
 namespace cs::engine
 {
@@ -21,15 +25,15 @@ namespace cs::engine
 			return a_object.parent ? a_object.parent->world.rotate : RE::NiMatrix3::IDENTITY;
 		}
 
-		// FO4 maps child vectors as local * parent rotation.
+		// FO4 maps vectors as local * parent; M * v computes v * M.
 		RE::NiPoint3 ToParentFrame(const RE::NiMatrix3& a_rotate, const RE::NiPoint3& a_local)
 		{
-			return a_rotate.Transpose() * a_local;
+			return a_rotate * a_local;
 		}
 
 		RE::NiPoint3 ToChildFrame(const RE::NiMatrix3& a_rotate, const RE::NiPoint3& a_world)
 		{
-			return a_rotate * a_world;
+			return a_rotate.Transpose() * a_world;
 		}
 
 		void StoreGlobal(const REL::VariantID& a_id, float a_value)
@@ -73,10 +77,48 @@ namespace cs::engine
 		a_sun.sunGlareNode->SetAppCulled(true);
 	}
 
+	namespace
+	{
+		struct HeldLensFlare
+		{
+			RE::TESWeather* weather;
+			RE::BGSLensFlare* flare;
+		};
+		std::vector<HeldLensFlare> g_heldLensFlares;
+		std::mutex g_heldLensFlaresLock;
+	}
+
+	void SuppressSunLensFlare(bool a_suppress) noexcept
+	{
+		const std::scoped_lock lock(g_heldLensFlaresLock);
+		if (!a_suppress) {
+			for (const auto& held : g_heldLensFlares) {
+				if (!held.weather->sunGlareLensFlare)
+					held.weather->sunGlareLensFlare = held.flare;
+			}
+			g_heldLensFlares.clear();
+			return;
+		}
+		const auto* sky = RE::Sky::GetSingleton();
+		if (!sky)
+			return;
+		try {
+			// Each weather the sky may draw this frame: a weather change brings a new one in.
+			for (auto* weather : { sky->currentWeather, sky->lastWeather, sky->overrideWeather, sky->defaultWeather }) {
+				if (weather && weather->sunGlareLensFlare) {
+					g_heldLensFlares.push_back({ weather, weather->sunGlareLensFlare });
+					weather->sunGlareLensFlare = nullptr;
+				}
+			}
+		} catch (...) {
+			// Out of memory: the flare stays with its weather.
+		}
+	}
+
 	void SetSunLightDirection(const RE::Sky& a_sky, const RE::NiPoint3& a_towardsBody)
 	{
 		const auto& sun = *a_sky.sun;
-		// FO4: light row 0 holds the propagation direction; cloud light copies it.
+		// FO4: light row 0 is the propagation direction; cloud light copies it.
 		const auto propagation = -ToParentFrame(a_sky.root->world.rotate, a_towardsBody);
 		const RE::NiMatrix3 target{
 			propagation.x, propagation.y, propagation.z, 0.0f,
@@ -88,8 +130,8 @@ namespace cs::engine
 		for (RE::NiDirectionalLight* light : { sun.light.get(), sun.cloudLight.get() }) {
 			if (!light)
 				continue;
-			// World is local * parent, so undo the parent's rotation for row 0.
-			auto local = target * ParentWorldRotate(*light).Transpose();
+			// World is local * parent, and A * B computes B * A.
+			auto local = ParentWorldRotate(*light).Transpose() * target;
 			for (std::size_t row = 0; row < 3; ++row)
 				local.entry[row][3] = 0.0f;
 			light->local.rotate = local;

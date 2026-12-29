@@ -257,6 +257,16 @@ namespace cs::settings
 			const bool completed = std::exchange(editCompleted, false);
 			const bool flush = a_pageExit || completed;
 			std::scoped_lock lock(_mutex);
+			// If an external CommitLiveSettings (Overview quick slider, Filmstrip, Preset, RemoteControl)
+			// advanced live state since the page draft was last synced, resync _draft instead of overwriting
+			// live state with the stale draft when closing the overlay.
+			const auto version = _version.load(std::memory_order_acquire);
+			if (version != _draftVersion) {
+				_draft = Composed();
+				_draftVersion = version;
+				if (!(flush && (_posted || !_unsaved.empty())))
+					return false;
+			}
 			auto edits = SerializeDelta(kSchema, _draft, Composed());
 			// Text commits when the edit completes, not per keystroke.
 			if (!flush) {
@@ -316,11 +326,10 @@ namespace cs::settings
 
 		void ReloadNext(const toml::table* a_stored) override
 		{
+			// The store root holds only readable values.
 			Settings parsed{};
-			if (std::string error; a_stored && !Parse(kSchema, *a_stored, parsed, error)) {
-				Logger().warn("Stored settings left unchanged for the next launch: {}", error);
-				return;
-			}
+			if (std::string error; a_stored)
+				Parse(kSchema, *a_stored, parsed, error);
 			std::scoped_lock lock(_mutex);
 			RestartOnly([&](const auto& a_field) { _next.*a_field.member = parsed.*a_field.member; });
 			_version.fetch_add(1, std::memory_order_acq_rel);

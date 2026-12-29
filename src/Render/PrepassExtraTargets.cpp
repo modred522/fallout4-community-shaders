@@ -178,6 +178,24 @@ namespace cs::engine
 			a_registration.bind = &BindTargets;
 	}
 
+	void BindPrepassExtraTargets(ID3D11DeviceContext* a_context)
+	{
+		if (a_context)
+			BindTargets(a_context);
+	}
+
+	std::uint32_t PopulatePrepassExtraTargetRTVs(std::array<ID3D11RenderTargetView*, 8>& a_outRTVs) noexcept
+	{
+		std::uint32_t maxSlotPlusOne = 0u;
+		for (const auto& entry : g_entries) {
+			if (entry.ready && entry.texture && entry.target.rtvSlot < a_outRTVs.size()) {
+				a_outRTVs[entry.target.rtvSlot] = entry.texture->rtv.get();
+				maxSlotPlusOne = (std::max)(maxSlotPlusOne, entry.target.rtvSlot + 1u);
+			}
+		}
+		return maxSlotPlusOne;
+	}
+
 	ID3D11ShaderResourceView* GetPrepassExtraTargetSRV(PrepassExtraTargetId a_id) noexcept
 	{
 		const auto& entry = g_entries[a_id];

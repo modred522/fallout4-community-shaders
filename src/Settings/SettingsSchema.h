@@ -7,6 +7,7 @@
 #include <array>
 #include <concepts>
 #include <limits>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -159,7 +160,7 @@ namespace cs::settings
 		{
 			const auto& value = a_value.*member;
 			if constexpr (std::floating_point<T>)
-				a_table.insert_or_assign(key, static_cast<double>(value));
+				a_table.insert_or_assign(key, feature_config::TomlDouble(value));
 			else if constexpr ((std::integral<T> && !std::same_as<T, bool>) || std::is_enum_v<T>) {
 				if constexpr (std::is_unsigned_v<ScalarType>) {
 					if (static_cast<std::uint64_t>(value) > static_cast<std::uint64_t>(INT64_MAX))
@@ -187,11 +188,17 @@ namespace cs::settings
 		std::string_view key;
 		std::string_view description;
 		ValueType Settings::* member;
+		Range<float> accepted;
 		ApplyTiming timing;
 
 		constexpr FloatArrayField(std::string_view a_key, std::string_view a_description, ValueType Settings::* a_member,
 			ApplyTiming a_timing = ApplyTiming::kImmediate) :
-			key(a_key), description(a_description), member(a_member), timing(a_timing)
+			FloatArrayField(a_key, a_description, a_member, {}, a_timing)
+		{}
+
+		constexpr FloatArrayField(std::string_view a_key, std::string_view a_description, ValueType Settings::* a_member,
+			Range<float> a_accepted, ApplyTiming a_timing = ApplyTiming::kImmediate) :
+			key(a_key), description(a_description), member(a_member), accepted(a_accepted), timing(a_timing)
 		{}
 
 		bool Read(const toml::table& a_table, Settings& a_value, std::string& a_error) const
@@ -208,6 +215,7 @@ namespace cs::settings
 			for (std::size_t i = 0; i < candidate.size(); ++i) {
 				if (!AcceptSetting(feature_config::ReadFloat((*values)[i], candidate[i]), key, "number", a_error))
 					return false;
+				candidate[i] = std::clamp(candidate[i], accepted.min, accepted.max);
 			}
 			a_value.*member = candidate;
 			return true;
@@ -217,7 +225,7 @@ namespace cs::settings
 		{
 			toml::array values;
 			for (float value : a_value.*member)
-				values.push_back(static_cast<double>(value));
+				values.push_back(feature_config::TomlDouble(value));
 			a_table.insert_or_assign(key, std::move(values));
 		}
 	};
@@ -289,6 +297,9 @@ namespace cs::settings
 		T Settings::* member;
 		std::span<const Choice<T>> choices;
 		ApplyTiming timing;
+		// For a setting once saved as an integer index: the choice each index named then (out-of-range indices clamp,
+		// as the integer field did).
+		std::span<const std::string_view> indexedChoices{};
 
 		template <std::size_t N>
 		constexpr ChoiceField(
@@ -300,11 +311,21 @@ namespace cs::settings
 			key(a_key), description(a_description), member(a_member), choices(a_choices), timing(a_timing)
 		{}
 
+		template <std::size_t N>
+		constexpr ChoiceField ReadsIndices(const std::array<std::string_view, N>& a_indexed) const
+		{
+			ChoiceField copy = *this;
+			copy.indexedChoices = a_indexed;
+			return copy;
+		}
+
 		bool Read(const toml::table& a_table, Settings& a_value, std::string& a_error) const
 		{
 			std::string text;
-			const auto status = feature_config::ReadString(a_table, key, text);
-			if (status != feature_config::ScalarReadStatus::kValid)
+			if (const auto* node = a_table.get(key); node && node->is_integer() && !indexedChoices.empty()) {
+				const auto index = std::clamp<std::int64_t>(node->as_integer()->get(), 0, static_cast<std::int64_t>(indexedChoices.size() - 1));
+				text = indexedChoices[static_cast<std::size_t>(index)];
+			} else if (const auto status = feature_config::ReadString(a_table, key, text); status != feature_config::ScalarReadStatus::kValid)
 				return AcceptSetting(status, key, "string", a_error);
 			for (const auto& choice : choices) {
 				if (choice.text == text) {
@@ -312,7 +333,8 @@ namespace cs::settings
 					return true;
 				}
 			}
-			return AcceptSetting(feature_config::ScalarReadStatus::kInvalidValue, key, "string", a_error);
+			a_error = std::string(key) + ": not a valid choice";
+			return false;
 		}
 
 		void Write(toml::table& a_table, const Settings& a_value) const
@@ -345,6 +367,48 @@ namespace cs::settings
 			fields(std::move(a_fields))
 		{}
 
+		// Calls a_visitor with the field bound to a_member across all field wrappers whose ValueType matches T
+		// (e.g. both Field<Settings, uint32_t> and ChoiceField<Settings, uint32_t> in the same Schema).
+		template <class T, class Visitor>
+		constexpr auto Visit(T SettingsType::* a_member, Visitor&& a_visitor) const
+		{
+			using Result = std::invoke_result_t<Visitor&, const typename FieldFor<T, Fields...>::type&>;
+			if constexpr (std::is_void_v<Result>) {
+				bool found = false;
+				std::apply([&](const auto&... a_fields) {
+					const auto match = [&](const auto& a_field) {
+						using FieldType = std::remove_cvref_t<decltype(a_field)>;
+						if constexpr (std::same_as<T, typename FieldType::ValueType>) {
+							if (!found && a_field.member == a_member) {
+								found = true;
+								a_visitor(a_field);
+							}
+						}
+					};
+					(match(a_fields), ...);
+				},
+					fields);
+				if (!found)
+					throw std::invalid_argument("Settings member is not in the schema");
+			} else {
+				std::optional<Result> result;
+				std::apply([&](const auto&... a_fields) {
+					const auto match = [&](const auto& a_field) {
+						using FieldType = std::remove_cvref_t<decltype(a_field)>;
+						if constexpr (std::same_as<T, typename FieldType::ValueType>) {
+							if (!result && a_field.member == a_member)
+								result.emplace(a_visitor(a_field));
+						}
+					};
+					(match(a_fields), ...);
+				},
+					fields);
+				if (!result)
+					throw std::invalid_argument("Settings member is not in the schema");
+				return std::move(*result);
+			}
+		}
+
 		// The field bound to a settings member.
 		template <class T>
 		constexpr const typename FieldFor<T, Fields...>::type& Find(T SettingsType::* a_member) const
@@ -369,7 +433,12 @@ namespace cs::settings
 		template <class T>
 		constexpr Range<T> EditRange(T SettingsType::* a_member) const
 		{
-			return Find(a_member).edit;
+			return Visit(a_member, [](const auto& a_field) -> Range<T> {
+				if constexpr (requires { a_field.edit; })
+					return a_field.edit;
+				else
+					throw std::invalid_argument("Settings member has no edit range");
+			});
 		}
 	};
 
@@ -413,21 +482,25 @@ namespace cs::settings
 					.help = std::string(field.help),
 					.defaultValue = FieldValue(field, typename F::SettingsType{}),
 					.timing = field.timing,
-					.read = [field](const toml::node& node) -> std::optional<Value> {
+					.read = [field](const toml::node& node) -> std::expected<Value, std::string> {
 						toml::table table;
 						table.insert(field.key, node);
 						typename F::SettingsType value{};
 						std::string error;
 						if (!field.Read(table, value, error))
-							return std::nullopt;
+							return std::unexpected(std::move(error));
 						return FieldValue(field, value);
 					}
 				};
-				if constexpr (requires { field.accepted.min; }) {
+				if constexpr (requires { field.accepted.min; field.edit.min; }) {
 					view.minimum = EncodeValue(field.accepted.min);
 					view.maximum = EncodeValue(field.accepted.max);
 					view.editMinimum = EncodeValue(field.edit.min);
 					view.editMaximum = EncodeValue(field.edit.max);
+				}
+				if constexpr (requires { field.choices; }) {
+					for (const auto& choice : field.choices)
+						view.choices.emplace_back(choice.text);
 				}
 				result.push_back(std::move(view));
 			};

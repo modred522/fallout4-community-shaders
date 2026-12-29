@@ -15,10 +15,17 @@ namespace cs::features::light_limit_fix
 		kSimple = 1 << 2,
 		kShadowCaster = 1 << 3,
 		kLocalShadow = 1 << 4,
+		kNoWater = 1 << 6,
 		kInitialised = 1 << 8,
 		kDisabled = 1 << 9,
 		kInverseSquare = 1 << 10,
-		kLinear = 1 << 11
+		kLinear = 1 << 11,
+		// FO4-native bit 12 (outside upstream 0..11): marks vanilla NonSpecular, non-shadow,
+		// non-carryable, non-negative, non-XEMI interior fake bounce/fill bulbs.
+		kFO4FakeFill = 1 << 12,
+		// FO4-native bit 13: marks player-attached diffuse omni lights (Pip-Boy wrist glow & body lights)
+		// that sit inside the player silhouette and must not cast coarse 0.15 m voxel shadows onto nearby props.
+		kFO4NoVoxelShadow = 1 << 13
 	};
 
 	struct PositionOpt

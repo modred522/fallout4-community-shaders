@@ -1,28 +1,69 @@
 <div align="center">
 
-# Fallout 4 Community Shaders
+# Commonwealth Shaders
 
-**Modern rendering features for Fallout 4, built as an open
-[F4SE](https://f4se.silverlock.org/) plugin.**
+**Physically based rendering overhaul & GPU-driven scene engine for Fallout 4, built as a standalone open-source [F4SE](https://f4se.silverlock.org/) plugin.**
 
-Based on [Skyrim Community Shaders](https://github.com/community-shaders/skyrim-community-shaders).
+An independent GPL-3.0 fork built on [Fallout 4 Community Shaders](https://github.com/northaxosky/fallout4-community-shaders) and [Skyrim Community Shaders](https://github.com/community-shaders/skyrim-community-shaders).
 
 <br>
 
-[![CI](https://img.shields.io/github/actions/workflow/status/northaxosky/fallout4-community-shaders/pr.yml?branch=main&style=for-the-badge&label=CI&logo=githubactions&logoColor=white)](https://github.com/northaxosky/fallout4-community-shaders/actions/workflows/pr.yml)
-[![Version](https://img.shields.io/github/v/release/northaxosky/fallout4-community-shaders?include_prereleases&sort=semver&display_name=tag&style=for-the-badge&label=version)](https://github.com/northaxosky/fallout4-community-shaders/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/modred522/fallout4-community-shaders/pr.yml?branch=main&style=for-the-badge&label=CI&logo=githubactions&logoColor=white)](https://github.com/modred522/fallout4-community-shaders/actions/workflows/pr.yml)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=for-the-badge)](LICENSE)
 
 [![Fallout 4](https://img.shields.io/badge/Fallout%204-OG%20%7C%20NG%20%7C%20AE-3a7d44?style=for-the-badge)](https://www.nexusmods.com/fallout4)
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-00599C?style=for-the-badge&logo=cplusplus&logoColor=white)](xmake.lua)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D6?style=for-the-badge&logo=windows&logoColor=white)](#-building-from-source)
 
-<sub>[Install](#installation) · [Features](#features) · [Activation](#feature-activation) · [Shaders](#shader-compilation) · [In-game Menu](#in-game-menu) · [Building](#building-from-source) · [Compatibility](#compatibility-notes) · [License](#license)</sub>
+<sub>[Overview](#architecture--major-systems) · [Assets & Packs](#assets--optional-packs) · [Install](#installation) · [Features](#features) · [Configuration](#feature-activation) · [In-Game Menu](#in-game-menu) · [Building](#building-from-source) · [Compatibility](#compatibility-notes) · [License](#license--attribution)</sub>
 
 </div>
 
-> [!WARNING]
-> **Beta.** Features are still being developed and tested.
+> [!IMPORTANT]
+> **Standalone Plugin (`CommonwealthShaders.dll`)**
+> Commonwealth Shaders ships with independent paths so it never collides with other shader installations: plugin binary `CommonwealthShaders.dll`, offline mesh baker `CWMeshBaker.exe`, settings folder `Data\F4SE\Plugins\CommonwealthShaders\`, shader cache `Data\CommonwealthShadersCache\`, and log file `Documents\My Games\Fallout4\F4SE\CommonwealthShaders.log`.
+>
+> **Mutual Exclusion**: Do **not** run official `FO4CommunityShaders.dll` alongside `CommonwealthShaders.dll` — both hook the same Fallout 4 rendering sites. If both are detected, Commonwealth Shaders disables its features cleanly and reports the conflict under **Home > Compatibility**. Please report bugs exclusively in [this repository's Issues](https://github.com/modred522/fallout4-community-shaders/issues).
+
+---
+
+## Architecture & Major Systems
+
+Commonwealth Shaders builds upon the Fallout 4 D3D11 shader substrate (`northaxosky/fallout4-community-shaders`) and a pinned shared shader snapshot (`vendor/community-shaders-shared/`) to provide a unified, physically based rendering pipeline across all Fallout 4 editions:
+
+### 1. Physical Rendering & Atmospheric Subsystems
+- **Sky & Atmosphere**: Hillaire 2020 physical sky LUTs, single-layer 3D volumetric clouds with Jendersie & d'Eon droplet scattering + 4-octave multiple scattering, upper-altitude cloud genera, light-space Beer Shadow Map 3D crepuscular rays, physical height fog & froxel volumetrics (including room-scale interior volumetrics), Van Rhijn night airglow, volumetric in-cloud storm lightning, and procedural 3D branching lightning bolts.
+- **Unified PBR, Parallax & Translucency**: Metallic-roughness multi-scattering GGX pipeline (`VanillaPBR`) supporting L0 vanilla materials, L1 zero-JSON `*_orm.dds` / `*_pbr.dds` textures, and L2 `Data\PBRMaterials\*.json` overrides (ClearCoat, Fuzz, Subsurface, per-layer terrain PBR, 3D POM, and height-blended terrain contact), paired with dual-pass `Translucency` (`thin` / `solid` / `fabric` glass and sheer cloth). See [docs/PBR_ASSET_GUIDE.md](docs/PBR_ASSET_GUIDE.md).
+- **Real-Time Global Illumination & Reflections**: 3-cascade DDGI indirect lighting with solid-voxel anti-wall-leak occlusion and near-field trace, plus multi-pass Hi-Z `ScreenSpaceReflections` (scene color pyramid, temporal resolve, spatial denoising, and separate deferred/water passes).
+- **Physical Precipitation & Surface Wetness (`WetnessEffects`)**: GPU-instanced dual-shell 3D rain streaks, world-locked ground/roof/water impact splashes, distant volumetric rain curtains, physically based deferred surface wetness (Lagarde porosity darkening + water-film Fresnel sheen), standing puddles, 4-layer concentric raindrop ripples, wind ripples, and all-weather roof/eave occlusion.
+- **Physical Ocean, Rivers & 3D Splashes (`WaterEffects` & `UnifiedWater`)**: Single Layer Water optics, 512×512 full-spectrum GPU FFT ocean swells with D3D11 hardware tessellation and private self-depth Z-buffer, non-repetitive 3D Cnoidal shoreline surf, universal WHC2 watershed routing & 6-level GPU multigrid river flow, 3-phase flow-advected river surface/optics/foam, 512×512 60 Hz interactive wading ripples, chromatic caustics, and persistent GPU 3D water splashes.
+- **Skin, Hair & Foliage**: Pre-integrated terminator, Burley skin subsurface scattering, micro-normal relief, specular antialiasing, regional facial roughness, dual-lobe specular, anisotropic hair specular, TwoSidedBxDF backlit leaf transmission, hemisphere `GrassLighting`, and native 256×256 spring-damper 2D grass/shrub bend and wind fields.
+- **Post Processing & Camera Optics**: Physically calibrated auto exposure, Exposure Fusion local exposure, fused half-res bloom, physical lens flare & DoF, ACES / GT7 tonemapping, open-license creative film LUTs, `ISGamma` LUT decoupling (`GameLUT = 0`), and day/night weather grading.
+
+### 2. GPU-Driven Scene Engine & High-FPS Physics Uncap
+- **`SceneEngine` + `CWMeshBaker.exe`**: Load-order-aware offline meshlet, grass, and distant-terrain baker paired with GPU-driven visibility culling, unified PBR G-Buffer batching, distant foliage/grass, and unified distant terrain PBR.
+- **`HighFpsPhysicsFix`**: Built-in Havok/engine-timing decoupling removing Fallout 4's vanilla 60 FPS physics speed-up cap.
+
+### 3. Four-Layer Physical Weather Core
+- Driven by `src/World/Weather/*` and six modular weather packs (`Fallout4`, `DLCCoast`, `DLCNukaWorld`, `NAC`, `Review`, `Templates`) enforcing a strict one-way physical data flow (`Game Records -> Physical Weather Description -> Physical Rendering -> Artistic Overrides`) with full decoupling from third-party weather mods.
+
+### 4. Cross-Edition Single-DLL Support
+- One binary supports Fallout 4 **1.11.240 (AE)**, **1.10.984 (NG)**, and **1.10.163 (OG)**, backed by offline AE and OG stock-shader identity and feature-shader compile verification suites.
+
+---
+
+## Assets & Optional Packs
+
+All core shader assets are generated reproducibly by the open-source scripts in `scripts/assets/` and shipped directly in this repository under GPL-3.0-or-later / open licenses (see [ATTRIBUTION.md](ATTRIBUTION.md) for full provenance):
+
+| Asset Group | Path (relative to `Data\`) | Distribution |
+|---|---|---|
+| **3D Volumetric Cloud Volumes** | `Shaders\FO4\Atmosphere\CloudVolumes\` (4 DX10 `.dds` files) | Included in repository & main release (`scripts/assets/generate_cloud_volumes.py`) |
+| **Precipitation, Puddle & Ripple Maps** | `Shaders\FO4\WetnessEffects\Assets\` (11 DX10 `.dds` files) | Included in repository & main release (`scripts/assets/generate_rain_assets.py`) |
+| **Ocean, River, Caustics & Splash Maps** | `Shaders\FO4\WaterEffects\Assets\` (12 DX10 `.dds` files) | Included in repository & main release (`scripts/assets/generate_water_luts.py` & `scripts/assets/water/`) |
+| **Creative Film LUTs & Panel Fonts** | `F4SE\Plugins\CommonwealthShaders\{PostProcessing\LUTs,Fonts}\` | Included in repository & main release (MIT G'MIC LUTs; SIL OFL 1.1 Noto Sans/Serif SC subsets) |
+| **Upper-Altitude Cloud Sheets** *(optional)* | `Shaders\FO4\Atmosphere\HighClouds\` (12 `.png` + `CREDITS.md`) | Included in official release builds (CC0 / CC-BY 4.0 + AI-assisted zenith sheets; skipped cleanly when absent) |
+| **Upscaling & Frame Gen Runtimes** *(optional)* | `Shaders\Upscaling\Streamline\` (NVIDIA Streamline/DLSS/Reflex, AMD FidelityFX, DX12 Agility SDK) | Separate optional runtime pack (`CommonwealthShaders_UpscalingRuntimes_v*.zip`) or staged locally via `scripts/fetch-sdks.ps1` under vendor licenses |
 
 ---
 
@@ -30,111 +71,99 @@ Based on [Skyrim Community Shaders](https://github.com/community-shaders/skyrim-
 
 | | |
 |---|---|
-| **Game** | Fallout 4 **1.11.240** (AE), **1.10.984** (NG) or **1.10.163** (OG). |
+| **Game** | Fallout 4 **1.11.240** (AE), **1.10.984** (NG), or **1.10.163** (OG). |
 | **[Fallout 4 Script Extender (F4SE)](https://f4se.silverlock.org/)** | Required. |
 | **[Address Library for F4SE](https://www.nexusmods.com/fallout4/mods/47327)** | Required. |
-| **[Addictol](https://www.nexusmods.com/fallout4/mods/84214)** | Recommended. All-in-one engine patch (stability, performance, bug fixes) by Dear-Modding-FO4 (includes me), the maintainers of the CommonLibF4 fork this plugin builds on. |
-| **[DearModdingUI](https://github.com/Dear-Modding-FO4/DearModdingUI)** | Recommended. Provides the in-game menu, performance overlay, and shader compilation window. Use DearModdingUI plugin 0.2.2 (host ABI 2.2) or a later 2.x release; hosts that lack a feature do not show it, and other ABI majors are logged and ignored, leaving Community Shaders headless. |
+| **[Addictol](https://www.nexusmods.com/fallout4/mods/84214)** | Recommended engine stability & bug-fix patch. |
 
 ---
 
 ## Installation
 
-Download a package from [Releases](https://github.com/northaxosky/fallout4-community-shaders/releases) and install it with your mod manager. The **Latest** release is stable; the prerelease is the newest development build. Uninstall by removing the mod.
+1. Install the main release archive (`CommonwealthShaders_v*.zip`) via MO2 or Vortex (or build from source using [CONTRIBUTING.md](CONTRIBUTING.md)).
+2. *(Optional)* Install the separate `CommonwealthShaders_UpscalingRuntimes_v*.zip` pack if you plan to enable DLSS, FSR 3/4, or Frame Generation.
+3. Remove official `FO4CommunityShaders.dll` if previously installed (mutually exclusive).
+4. Launch Fallout 4 through F4SE and press **`Shift+F2`** in-game to open the built-in configuration panel.
+5. *(Optional)* Run `Data\F4SE\Plugins\CommonwealthShaders\CWMeshBaker.exe` against your load order to bake distant mesh/grass/terrain caches for `SceneEngine`.
 
-See the [changelog](CHANGELOG.md) for release history, also available in-game under **General > Changelog**.
-
-Report problems through [Issues](https://github.com/northaxosky/fallout4-community-shaders/issues/new/choose) with `Documents\My Games\Fallout4\F4SE\FO4CommunityShaders.log` attached. For questions, join the [Community Shaders Discord](https://discord.com/invite/nkrQybAsyy) and use its [Fallout 4 channel](https://discord.com/channels/1080142797870485606/1553853859972124712).
+Report issues through [this repository's Issues](https://github.com/modred522/fallout4-community-shaders/issues) with `Documents\My Games\Fallout4\F4SE\CommonwealthShaders.log` and `Data\F4SE\Plugins\CommonwealthShaders\CommonwealthShaders.toml` attached.
 
 ---
 
 ## Features
 
-> Features ship **inactive** and are not all fully validated. See
-> [activation](#feature-activation).
-
 | Feature | Purpose |
 |---|---|
-| **Screen Space Shadows** | Contact shadows and finer shadow detail. |
-| **Terrain Shadows** | Long-range shadows from terrain. |
-| **Sky Sync** | Sun, moon and godray lighting follow the bodies in the sky, with an optional alternate sun path. |
-| **Cloud Shadows** | Shadows from clouds that move across the landscape and water. |
-| **Volumetric Shadows** | Blurred sun shadow maps that soften the sun's soft, rim, and back lighting and shadow the sun on water and effects. |
-| **Terrain Variation** | Stochastic terrain texture sampling to reduce tiling, including LOD terrain and landscape-textured meshes. |
-| **Terrain Blending** | Terrain blends into objects that sink into it, removing the hard seam. |
-| **Extended Materials** | Parallax on objects and terrain, with sun parallax shadows; object parallax needs a height map in the specular texture's alpha. |
-| **LOD Blending** | LOD terrain and object brightness and gamma matching, optional terrain vertex-color removal. |
-| **Screen Space GI** | Ambient occlusion and indirect lighting. |
-| **Subsurface Scattering** | Separable or Burley scattering for skin, replacing the vanilla skin blur. |
-| **Skylighting** | Scales ambient light and reflections by how much sky a surface can see. |
-| **Light Limit Fix** | Smoke, fire, glow, rain and water receive every nearby light, with portal-strict lights bound to rooms and a clustered light count debug view; physically based inverse-square falloff for lights authored in [light TOML files](features/LightLimitFix/README.md), with converting unauthored lights opt-in. |
-| **Dynamic Cubemaps** | Reflections that respond to the surrounding scene. |
-| **Image Based Lighting** | Ambient light and fog tint from environment and sky cubemaps; requires Dynamic Cubemaps. |
-| **Water Effects** | Water parallax and sunlight caustics on submerged surfaces. |
-| **Unified Water** | Distant water matches near water; placed water keeps vanilla distance rendering. |
-| **Motion Vector Fixes** | Motion-data corrections for temporal rendering. |
-| **Upscaling** | TAA, FSR 3/4, and DLSS. |
-| **Frame Generation** | FSR 3/4, DLSS, and supported Multi Frame Generation modes. |
-| **HDR Display** | HDR10 output with configurable paper white and peak brightness; needs borderless windowed mode and Windows HDR on at launch. |
-| **Performance Overlay** | FPS, frame-time, and latency graphs, plus per-feature GPU timings. |
-| **CS Editor** | Weather picker, weather lock, time controls, and per-weather feature overrides. |
-| **RenderDoc** | In-game frame capture for debugging. |
-| **Remote Control** | Drives Community Shaders from AI assistants and scripts through the [DevBench](https://github.com/northaxosky/bethesda-devbench) plugin. |
+| **Atmosphere** | Physical sky & atmospheric scattering, 3D volumetric clouds & upper genera, 3D Beer Shadow Map crepuscular rays, physical height & froxel fog, interior volumetrics, and dynamic 3D storm lightning. |
+| **Post Processing** | Physically calibrated auto exposure, local exposure, fused half-res bloom, physical lens flare & DoF, ACES / GT7 tonemapping, open-license creative film LUTs, `ISGamma` decoupling, and day/night weather grading. |
+| **Global Illumination** | Real-time 3-cascade DDGI indirect lighting with solid-voxel wall occlusion and near-field trace. |
+| **Screen Space Reflections** | Multi-pass Hi-Z SSR with color pyramid, temporal resolve, two-pass spatial denoising, and separate water/deferred passes. |
+| **Wetness Effects** | Physical porous surface wetness, standing puddles, 4-layer raindrop & wind ripples, GPU-instanced 3D rain streaks/splashes/curtains, and all-weather roof occlusion. |
+| **Water Effects & Unified Water** | Single Layer Water optics, 512×512 GPU FFT ocean waves with 3D hardware tessellation, 3D Cnoidal shoreline surf, universal river flow, 3-phase river optics & foam, 60 Hz interactive wading ripples, 3D splashes, chromatic caustics, and distant unified water. |
+| **PBR, Parallax & Translucency** | Unified Metallic-Roughness multi-scattering GGX (`VanillaPBR`: L0 / L1 `*_orm.dds` / L2 sidecar JSON), object & terrain 3D POM, ClearCoat / Fuzz / Subsurface, and dual-pass `thin` / `solid` / `fabric` glass shading. |
+| **Skin, Hair & Foliage** | Burley skin SSS with micro-normals, anisotropic hair specular, TwoSidedBxDF backlit leaves, hemisphere `GrassLighting`, and native 256×256 spring-damper 2D grass/shrub bend & wind fields. |
+| **Scene Engine & High-FPS Physics** | GPU-driven meshlet rendering, distant grass & unified distant terrain PBR (`CWMeshBaker.exe`), and unlocked high-FPS physics timing. |
+| **Shadows & Terrain** | Contact shadows (`ScreenSpaceShadows`), long-range heightmap shadows (`TerrainShadows`), volumetric sun VSM (`VolumetricShadows`), stochastic `TerrainVariation`, height-driven `TerrainBlending`, and `LODBlending`. |
+| **Screen Space GI / Skylighting / Cubemaps / IBL** | VB-GTAO + bent-normal GI, GPU occluder skylighting, real-time environment cubemaps, and spherical-harmonics ambient lighting. |
+| **Light Limit Fix** | Clustered forward lighting & local shadows for smoke, fire, rain, glass, and water, plus inverse-square physical falloff for authored [light TOML files](features/LightLimitFix/README.md). |
+| **Sky Sync & Shader Fixes** | Celestial sun/moon/godray synchronization with Weather Core, plus always-active stock-shader fixes. |
+| **Upscaling, Frame Generation & HDR** | TAA, FSR 3/4, DLSS, Multi Frame Generation, NVIDIA Reflex / AMD Anti-Lag 2, Motion Vector Fixes, and HDR10 output (`HDRDisplay`). |
+| **Diagnostics & Tooling** | Real-time FPS & GPU pass profiler (`PerformanceOverlay`), in-game RenderDoc capture (`RenderDoc`), and optional [DevBench](https://github.com/northaxosky/bethesda-devbench) automation bridge (`RemoteControl`). |
 
 ---
 
 ## Feature activation
 
-Every feature starts inactive and is opt-in. Settings live in `Data\F4SE\Plugins\FO4CommunityShaders\FO4CommunityShaders.toml`, created on first launch (in MO2, under Overwrite) and kept across updates. Uncomment a line to change it, or use the in-game menu:
+Settings live in `Data\F4SE\Plugins\CommonwealthShaders\CommonwealthShaders.toml`, created on first launch (in MO2, under Overwrite) and preserved across updates:
 
 ```toml
 [features.ScreenSpaceShadows]
 load = true
 ```
 
-Feature loading is evaluated **at startup**—restart the game after enabling or disabling features. Settings for already-loaded features can be adjusted live in-game.
-
-The menu writes only changed values. Reset restores each setting's commented default.
+Feature loading is evaluated **at startup** — restart the game after toggling modules on or off. Parameters of already-loaded features update live in-game.
 
 ---
 
 ## Shader compilation
 
-Shaders compile at startup when they are not already cached, such as on first launch or after an update that changes them. When compilation takes over a second, Continue, Load, and New Game wait behind the main menu's loading spinner until it finishes, and DearModdingUI shows a progress window.
+Shaders compile once on first launch (or after a shader update) and are cached in `Data\CommonwealthShadersCache\`. When compilation takes longer than a second, Continue, Load, and New Game wait behind the main menu spinner with a progress badge.
 
-Set `background_compilation = true` under `[shader_cache]` to play while shaders compile instead. It applies at the next launch, and shaders not yet compiled render as stock. Loads that bypass the main menu, such as the console `load` command or autoload mods, are never held and render stock shaders until compilation finishes.
+Set `background_compilation = true` under `[shader_cache]` to enter the game while shaders compile in the background (uncompiled variants render as stock until ready).
 
 ---
 
 ## In-game Menu
 
-Settings, feature toggles, and the performance overlay use [DearModdingUI](https://github.com/Dear-Modding-FO4/dearmoddingui). Without it, edit the TOML file instead.
+Press `Shift+F2` in game to open the native built-in panel (rebindable on the **Panel** page; no external UI mod required).
+
+- Search settings by English or Chinese name, pinyin, or config key.
+- Click any numeric value to type directly, hold `Shift` while dragging for fine adjustments, and right-click a row to restore its default.
+- **Changed** lists every setting that differs from its default.
+- `Shift+F3` compares with vanilla, holding `Space` hides the panel, and `F10` toggles the performance readout.
 
 ---
 
 ## Building from source
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, building, testing, and deployment.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for prerequisites, vendored shared shader layout, building (`CommonwealthShaders` & `CWMeshBaker`), testing, and creating release packages (`scripts/build_release_package.py`).
 
 ---
 
 ## Compatibility notes
 
-- ENB and standalone Cloud Shadows (Asciim0v) are unsupported.
-- Conflicting mods turn off the CS features they overlap; Home > Compatibility lists them.
-- Native HDR mods (RenoDX, Special K HDR) are unsupported with Upscaling or Frame Generation and untested otherwise.
-- Linux/Proton needs a Windows 10 `d3dcompiler_47.dll` in the prefix's `system32` or next to `Fallout4.exe`; Proton's built-in compiler cannot build the shaders.
-- Upscaling requires a DX12-capable GPU. DLSS requires compatible NVIDIA RTX hardware.
-- FSR 4 requires compatible AMD Radeon hardware.
-- Upscaling (except TAA) and frame generation require borderless windowed mode.
-- ReShade (standard `dxgi.dll` install) works with Upscaling and Frame Generation: effects apply before the UI, appear in generated frames, and get non-reversed depth (`RESHADE_DEPTH_INPUT_IS_REVERSED=0`).
-- Upscaling methods can change while playing, and switching may briefly pause rendering; frame generation on/off and its method need a restart.
-- Terrain Shadows ships heightmaps for the base-game and DLC worldspaces; other worldspaces need an xLODGen height map export.
-- RenderDoc capture requires an installed RenderDoc, found automatically; `dll_path` overrides it.
-- Remote Control registers its tools only when the DevBench plugin is installed; it runs no server of its own.
+- **Official `FO4CommunityShaders.dll`**, **ENB**, and standalone **Cloud Shadows (Asciim0v)** are unsupported and mutually exclusive.
+- Conflicting mods automatically turn off overlapping features; **Home > Compatibility** lists everything detected.
+- Native HDR mods (RenoDX, Special K HDR) are unsupported with Upscaling or Frame Generation.
+- Linux/Proton requires a Windows 10 `d3dcompiler_47.dll` in the prefix's `system32` or next to `Fallout4.exe`.
+- **Fallout 4 OG (1.10.163) on Windows**: remove any legacy `d3dcompiler_47.dll` (`6.3.9600.16384`) left next to `Fallout4.exe` so Windows loads its modern system compiler. On NVIDIA RTX 20/30/40/50-series GPUs, disable vanilla NVIDIA Weapon Debris (`bNVFlexEnable=0`, `bNVFlexInstanceDebris=0`, `bNVFlexDrawDebris=0` in `Fallout4Prefs.ini`).
+- Upscaling (except TAA) and frame generation require a DX12-capable GPU and borderless windowed mode.
+- ReShade (standard `dxgi.dll` install) works with Upscaling and Frame Generation (`RESHADE_DEPTH_INPUT_IS_REVERSED=0`).
 
 ---
 
-## License
+## License & Attribution
 
-Licensed under **GPL-3.0-or-later** with the project [Modding and Linking Exceptions](EXCEPTIONS.md). See [LICENSE](LICENSE) for the full text.
+Licensed under **GPL-3.0-or-later** with the project [Modding and Linking Exceptions](EXCEPTIONS.md). See [LICENSE](LICENSE) for the full text and [ATTRIBUTION.md](ATTRIBUTION.md) for upstream credits, third-party library licenses, and bundled open-license asset provenance.
+
+The panel's fonts (`PanelSans` and `PanelSerif`) are subsetted from Noto Sans SC and Noto Serif SC by `scripts/make-panel-fonts.py` under the [SIL Open Font License 1.1](package/F4SE/Plugins/CommonwealthShaders/Fonts/OFL.txt).

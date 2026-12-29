@@ -5,8 +5,15 @@
 #		include "FO4/ForwardPosition.hlsli"
 #		include "FO4/LightLimitFixForward.hlsli"
 #	endif
+// FO4: only lit or shadowed variants move the test; stock keeps its clip order.
+#	if !defined(MEMBRANE) && (defined(FO4_EFFECT_LIGHTING) || (defined(LIGHTING) && defined(LIGHT_LIMIT_FIX)) || defined(FO4_EFFECT_FALLOFF_SHADOW))
+#		define FO4_EFFECT_EARLY_ALPHA_TEST
+#	endif
 #	if defined(ENVCUBE_RAIN) || defined(ENVCUBE_SNOW)
 #		define WEATHER
+#	endif
+#	if defined(ENVCUBE_RAIN) && defined(FO4CS_SUBSTRATE)
+#		include "FO4/FO4ShaderData.hlsli"
 #	endif
 
 Texture2D<float4> TexBaseSampler : register(t0);
@@ -200,6 +207,28 @@ float3 GetLightingColor(float3 msPosition
 }
 #	endif
 
+// FO4: macros keep the stock clip tokens, so stock bytes stay identical.
+#	if defined(GRAYSCALE_TO_ALPHA)
+#		define FO4_EFFECT_ALPHA_TEST_SCALE
+#	elif defined(PIPBOY_SCREEN) && defined(ENVMAP)
+#		define FO4_EFFECT_ALPHA_TEST_SCALE alphaTest *= PropertyColor.w;
+#	else
+#		define FO4_EFFECT_ALPHA_TEST_SCALE \
+			alphaTest = PropertyColor.w;    \
+			alphaTest *= baseColor.w;
+#	endif
+#	define FO4_EFFECT_ALPHA_TEST_REF                            \
+		float alphaTest = baseColor.w;                           \
+		FO4_EFFECT_ALPHA_TEST_SCALE alphaTest -= AlphaTestRef.x; \
+		clip(alphaTest);
+#	if defined(TEXTURE) && !defined(PARTICLE_DISTORTION)
+#		define FO4_EFFECT_BASE_TEXTURE_ALPHA baseTexColor.w
+#	else
+#		define FO4_EFFECT_BASE_TEXTURE_ALPHA TexBaseSampler.Sample(SampBaseSampler, input.TexCoord0.xy).w
+#	endif
+#	define FO4_EFFECT_ALPHA_TEST_TEXTURE \
+		[branch] if (AlphaTestRef.y < 1.0) { clip(AlphaTestRef.y - FO4_EFFECT_BASE_TEXTURE_ALPHA); }
+
 PSOutput main(PSInput input)
 {
 	PSOutput output;
@@ -266,6 +295,11 @@ PSOutput main(PSInput input)
 #		endif
 #	else
 #		if defined(WEATHER)
+#			if defined(ENVCUBE_RAIN) && defined(FO4CS_SUBSTRATE)
+	// WetnessEffects GPU-instanced rain replaces stock rain sheets cleanly (snow is untouched).
+	if ((FO4SharedData::EnabledWetnessEffects & 1u) != 0u)
+		discard;
+#			endif
 	float2 weatherPixel = input.WeatherCoord.xy + 1.0;
 	weatherPixel *= OcclusionMapSize.x;
 	weatherPixel *= 0.5;
@@ -756,6 +790,12 @@ PSOutput main(PSInput input)
 #			endif
 #		endif
 
+#		if defined(FO4_EFFECT_EARLY_ALPHA_TEST)
+	// Light only pixels that survive the alpha test.
+	FO4_EFFECT_ALPHA_TEST_REF
+	FO4_EFFECT_ALPHA_TEST_TEXTURE
+#		endif
+
 #		if defined(MEMBRANE)
 	float3 lightColor = baseColor.xyz;
 	float alpha = baseColor.w;
@@ -780,7 +820,7 @@ PSOutput main(PSInput input)
 	float3 propertyBaseColor = propertyColor;
 	propertyBaseColor *= baseColor.xyz;
 	float3 lightColor = lerp(
-		baseColor.xyz,
+		FO4_EFFECT_UNLIT(baseColor.xyz, propertyColor),
 		propertyBaseColor,
 		LightingInfluence.xxx);
 	float alpha = baseColor.w;
@@ -813,24 +853,28 @@ PSOutput main(PSInput input)
 		FO4_FOG_FORWARD_COLOR(input.FogParam.xyz, input.Position.xyz),
 		input.FogParam.www);
 #		endif
+#		if defined(FO4_ATMOSPHERE_FOG) && !defined(PIPBOY_SCREEN)
+	[branch] if (Atmosphere::FogActive())
+	{
+		const float4 fogLayer = Atmosphere::Layer(FO4Forward::WorldPosition(input.Position.xyz), FO4Forward::ScreenUV(input.Position.xyz), input.FogParam.xyz,
+			FO4_FOG_FORWARD_COLOR(input.FogParam.xyz, input.Position.xyz), input.FogParam.w);
+#			if defined(ADDBLEND)
+		blendedColor = lightColor * (1.0 - fogLayer.a);
+#			elif defined(MULTBLEND)
+		blendedColor = lerp(lerp(lightColor, 1.0.xxx, fogLayer.a), 1.0.xxx, 1.0 - alpha);
+#			else
+		blendedColor = lerp(lightColor, fogLayer.rgb, fogLayer.a);
+#			endif
+	}
+#		endif
 
 	float4 finalColor = float4(blendedColor, alpha);
 #		if !defined(PREMULTIPLY_ALPHA) && !defined(PIPBOY_SCREEN)
 	output.Color = finalColor;
 #		endif
 
-#		if !defined(MEMBRANE)
-	float alphaTest = baseColor.w;
-#			if !defined(GRAYSCALE_TO_ALPHA)
-#				if defined(PIPBOY_SCREEN) && defined(ENVMAP)
-	alphaTest *= PropertyColor.w;
-#				else
-	alphaTest = PropertyColor.w;
-	alphaTest *= baseColor.w;
-#				endif
-#			endif
-	alphaTest -= AlphaTestRef.x;
-	clip(alphaTest);
+#		if !defined(MEMBRANE) && !defined(FO4_EFFECT_EARLY_ALPHA_TEST)
+	FO4_EFFECT_ALPHA_TEST_REF
 #		endif
 #		if defined(PIPBOY_SCREEN)
 	float4 pipboyColor;
@@ -860,15 +904,9 @@ PSOutput main(PSInput input)
 		scalePipboyColor ? scaledPipboyColor : pipboyColor;
 	finalColor.w *= PipboyParams.z;
 #		endif
-	[branch] if (AlphaTestRef.y < 1.0)
-	{
-#		if defined(TEXTURE) && !defined(PARTICLE_DISTORTION)
-		clip(AlphaTestRef.y - baseTexColor.w);
-#		else
-		clip(AlphaTestRef.y -
-			 TexBaseSampler.Sample(SampBaseSampler, input.TexCoord0.xy).w);
+#		if !defined(FO4_EFFECT_EARLY_ALPHA_TEST)
+	FO4_EFFECT_ALPHA_TEST_TEXTURE
 #		endif
-	}
 #		if defined(PREMULTIPLY_ALPHA)
 #			if defined(PIPBOY_SCREEN)
 	finalColor.xyz *= finalColor.w;
@@ -881,13 +919,7 @@ PSOutput main(PSInput input)
 #		endif
 #		if defined(LIGHTING) && defined(LIGHT_LIMIT_FIX) && defined(LLFDEBUG) && !defined(MEMBRANE)
 	if (SharedData::lightLimitFixSettings.EnableLightsVisualisation) {
-		if (SharedData::lightLimitFixSettings.LightsVisualisationMode == 0) {
-			output.Color.xyz = Color::TurboColormap(0.0);
-		} else if (SharedData::lightLimitFixSettings.LightsVisualisationMode == 1) {
-			output.Color.xyz = Color::TurboColormap(0.0);
-		} else {
-			output.Color.xyz = Color::TurboColormap((float)lightCount / MAX_CLUSTER_LIGHTS);
-		}
+		output.Color.xyz = Color::TurboColormap((float)lightCount / MAX_CLUSTER_LIGHTS);
 	}
 #		endif
 #	endif

@@ -17,8 +17,8 @@ namespace FullscreenDebugOwner
 		WaterEffects = 4,
 		Skylighting = 5,
 		DynamicCubemaps = 6,
-		LightLimitFix = 7,
-		VanillaPBR = 8;
+		VanillaPBR = 8,
+		Skin = 9;
 }
 
 namespace DynamicCubemapsDebugMode

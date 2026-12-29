@@ -1,5 +1,8 @@
 #include "UnifiedWater.h"
+
+#include "Features/UnifiedWater/LoadWatchdog.h"
 #include "Render/SharedDataLayout.h"
+#include "UI/NativeWidgetsBridge.h"
 
 #include "Log.h"
 #include "RE/B/BSModelDB.h"
@@ -13,9 +16,6 @@
 #include "RE/B/BSShaderResourceManager.h"
 
 #include <bit>
-
-#include <DearModdingUI/Client.h>
-#include <DearModdingUI/UI.h>
 
 namespace cs::features
 {
@@ -99,7 +99,10 @@ namespace cs::features
 			throw std::runtime_error("Unified Water mesh has no valid water shape/property; terrain gates remain vanilla.");
 		}
 		_mesh = shape;
-		_cache.LoadOrGenerateCaches(unified_water::WaterCache::LoadOrderChanged());
+		{
+			const LoadWatchdog watchdog;
+			_cache.LoadOrGenerateCaches(unified_water::WaterCache::LoadOrderChanged());
+		}
 		if (!_cache.IsReady() || !engine::water::DisableVanillaWaterLOD()) {
 			throw std::runtime_error("Unified Water cache or native branch validation failed; terrain gates remain vanilla.");
 		}
@@ -115,10 +118,9 @@ namespace cs::features
 				a_parent->AttachChild(child.get(), true);
 	}
 
-	void UnifiedWater::AttachVanilla(Chunk* a_chunk, bool a_alreadyAttached)
+	void UnifiedWater::AttachVanilla(Chunk* a_chunk)
 	{
-		if (!a_alreadyAttached)
-			Attach::func(a_chunk);
+		Attach::func(a_chunk);
 		RegisterChunkWater(a_chunk);
 		_vanillaFallbacks.fetch_add(1);
 	}
@@ -448,9 +450,9 @@ namespace cs::features
 
 	void UnifiedWater::DrawSettings()
 	{
-		if (dmui::ui::Button("Regenerate Caches on Next Launch"))
+		if (ui::native::DrawActionButton("##uw_regen", "Regenerate Caches on Next Launch"))
 			_cache.ScheduleRegeneration();
-		dmui::ui::Text("%s", "Activation and shader ownership changes require a restart.");
+		ui::native::DrawNote("Activation changes require a restart.");
 	}
 
 	bool UnifiedWater::IsOverlayActive() const
@@ -463,12 +465,10 @@ namespace cs::features
 	{
 		const auto progress = _cache.GetProgress();
 		if (progress.active) {
-			dmui::ui::Text("%s", "Generating Water Cache:");
-			const auto text = std::format("{}/{} ({:.1f}%)", progress.completed, progress.total,
-				progress.total ? 100.0f * progress.completed / progress.total : 0.0f);
-			dmui::ui::ProgressBar(progress.total ? static_cast<float>(progress.completed) / progress.total : 0.0f, {}, text.c_str());
+			ui::native::DrawNote(std::format("Generating Water Cache: {}/{} ({:.1f}%)", progress.completed, progress.total,
+				progress.total ? 100.0f * progress.completed / progress.total : 0.0f));
 		} else if (progress.failed) {
-			dmui::ui::Text("ERROR: Water cache generation failed for %u WorldSpaces. Check FO4CommunityShaders.log", progress.failed);
+			ui::native::DrawNote(std::format("ERROR: Water cache generation failed for {} WorldSpaces. Check CommonwealthShaders.log", progress.failed));
 		}
 	}
 

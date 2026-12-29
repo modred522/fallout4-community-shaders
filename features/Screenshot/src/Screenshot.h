@@ -52,6 +52,7 @@ namespace cs::features
 		std::string_view GetName() const override { return "Screenshot"; }
 		std::string_view GetDisplayName() const override { return "Screenshot"; }
 		bool SupportsEnableToggle() const override { return false; }
+		bool ParticipatesInGlobalBypass() const noexcept override { return false; }
 		std::string GetCategory() const override { return FeatureCategories::kUtility; }
 		std::string GetFeatureSummary() const override
 		{
@@ -94,7 +95,7 @@ namespace cs::features
 		settings::LiveSettingsAccess* GetLiveSettings() override { return &_live; }
 
 		// Before the interface draws: keeps the scene when the capture excludes it.
-		void OnPreInterface();
+		void OnSceneFinal();
 		void OnFrameBoundary();
 		[[nodiscard]] bool Capture();
 		[[nodiscard]] ID3D11Texture2D* SelectSource(bool a_interface, bool& a_hdr);
@@ -105,7 +106,7 @@ namespace cs::features
 		void Complete(CaptureCompletion a_completion);
 		void DrainCompletions();
 
-		settings::LiveSettings<screenshot_settings::kSchema> _live;
+		settings::LiveSettings<screenshot_settings::kSchema> _live{ { .shared = false } };
 		const Settings& _settings = _live.Get();
 		// Render thread only.
 		bool _queuedThisFrame = false;

@@ -2,8 +2,6 @@
 
 #include "Render/ShaderCompileGate.h"
 
-#include <DearModdingUI/API.h>
-
 #include <chrono>
 #include <cstdint>
 #include <optional>
@@ -36,18 +34,5 @@ namespace cs::host
 		bool _revealed{};
 		std::optional<Clock::time_point> _readyUntil;
 		engine::ShaderCompileBatch _finished;
-	};
-
-	// Live shader-compile progress window; frame thread only.
-	class ShaderCompileOverlay
-	{
-	public:
-		[[nodiscard]] bool Observe() noexcept;
-		void Draw() const;
-		[[nodiscard]] static DMUI_ManagedOverlayOptions ManagedOverlayOptions() noexcept;
-
-	private:
-		ShaderCompileOverlayModel _model;
-		ShaderCompilePresentation _presentation;
 	};
 }

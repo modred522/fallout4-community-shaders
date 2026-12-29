@@ -1,0 +1,106 @@
+# Attribution & Third-Party Licenses
+
+**Commonwealth Shaders** is free and open-source software licensed under the
+**GNU General Public License v3.0 or later (GPL-3.0-or-later)** with the
+[Modding Exception and GPL-3.0 Linking Exception](EXCEPTIONS.md).
+See [LICENSE](LICENSE) for the full license text.
+
+---
+
+## 1. Upstream Projects (GPL-3.0-or-later)
+
+Commonwealth Shaders is an independent downstream fork and architectural overhaul
+built upon the following open-source projects:
+
+- **Fallout 4 Community Shaders** (`northaxosky/fallout4-community-shaders`)
+  - Repository: https://github.com/northaxosky/fallout4-community-shaders
+  - License: GPL-3.0-or-later with Modding & Linking Exceptions
+  - Contribution: Original Fallout 4 D3D11 shader injection substrate, stock shader
+    reconstructions, feature host architecture, and OG/NG/AE cross-edition foundation.
+- **Skyrim Community Shaders** (`community-shaders/skyrim-community-shaders`)
+  - Repository: https://github.com/community-shaders/skyrim-community-shaders
+  - Vendored snapshot: `vendor/community-shaders-shared/` (pinned upstream commit
+    `9bc9f948e549d88b3d8e58b15cd4192ae62a55a8`; see
+    `vendor/community-shaders-shared/UPSTREAM_SNAPSHOT.md`)
+  - License: GPL-3.0-or-later (`vendor/community-shaders-shared/COPYING.txt`)
+  - Contribution: Shared HLSL/C++ lighting, color grading, IBL, skylighting, upscaling,
+    SSGI, and shader utility modules.
+
+---
+
+## 2. Core C++ Libraries & Build Dependencies
+
+| Component | License | Usage |
+|---|---|---|
+| **CommonLibF4** (`Dear-Modding-FO4/CommonLibF4`) | MIT | Fallout 4 runtime reverse-engineering types & F4SE bindings (`extern/CommonLibF4`) |
+| **F4SE** (Fallout 4 Script Extender) | Custom / Freeware | Plugin loader interface (linked via Modding Exception) |
+| **Dear ImGui** | MIT | Native in-game overlay & configuration panel |
+| **Microsoft Detours** | MIT | Runtime function detouring |
+| **DirectXTex / DirectXTK / DirectX-Headers / DirectXMath** | MIT | DDS I/O, GPU resource helpers, SIMD linear algebra |
+| **toml++** (`marzer/tomlplusplus`) | MIT | Configuration & weather-pack TOML parsing/serialization |
+| **magic_enum** | MIT | Compile-time enum reflection |
+| **spdlog / fmt** | MIT | Structured logging |
+| **xbyak** | BSD-3-Clause | Runtime x64 trampoline assembly |
+| **nlohmann/json** | MIT | L2 PBR material sidecar JSON & tool metadata |
+| **lz4** | BSD-2-Clause | Fast decompression/compression for baked mesh caches (`CWMeshBaker`) |
+| **meshoptimizer** | MIT | Meshlet clustering, vertex cache & LOD optimization (`CWMeshBaker`) |
+| **miniz** | MIT | BA2 archive zlib inflation (`CWMeshBaker`) |
+| **xxHash** | BSD-2-Clause | Fast content hashing for shader & geometry caches |
+| **sk_hdr_png** | Unlicense | HDR PNG encoding (`vendor/community-shaders-shared/extern/sk_hdr_png/LICENSE`) |
+| **Bethesda DevBench API** (`northaxosky/bethesda-devbench`) | MIT / GPL-3.0 | Optional remote-control C-ABI bridge (`extern/bethesda-devbench`) |
+| **AMD Anti-Lag 2 SDK** | MIT | Low-latency frame pacing (`extern/AntiLag2-SDK/LICENSE-AMD-AntiLag2-MIT.txt`) |
+| **Tracy Profiler** *(optional dev build)* | BSD-3-Clause | Optional CPU/GPU frame profiling when enabled |
+
+---
+
+## 3. Shader Algorithms & Open-Source Rendering Modules
+
+- **Sebastien Hillaire — Sky & Atmosphere LUTs** (EGSR 2020)
+  - License: MIT (`vendor/community-shaders-shared/package/SKSE/Plugins/CommunityShaders/Licenses/LICENSE-SebH-MIT.txt`)
+- **RenoDX Color Grading & Tonemapping Utilities**
+  - License: MIT (`vendor/community-shaders-shared/features/Post Processing/Shaders/PostProcessing/ColorGrading/Include/RenoDX.MIT.LICENSE`)
+- **Bend Studio — Screen-Space Shadows**
+  - License: MIT (via `vendor/community-shaders-shared`)
+- **AMD FidelityFX / FidelityFX-CAS / SPD** *(shader headers)*
+  - License: MIT
+
+---
+
+## 4. Bundled Open-License Assets
+
+All texture, font, and LUT assets shipped in the Commonwealth Shaders repository and
+main release archive are generated procedurally or sourced under GPL-3.0-compatible
+open licenses:
+
+| Asset Path | Origin & License |
+|---|---|
+| `package/F4SE/Plugins/CommonwealthShaders/Fonts/PanelSans.ttf`<br>`package/F4SE/Plugins/CommonwealthShaders/Fonts/PanelSerif.ttf` | Subsetted from Google **Noto Sans SC** and **Noto Serif SC** via `scripts/make-panel-fonts.py` under the **SIL Open Font License 1.1** (`package/F4SE/Plugins/CommonwealthShaders/Fonts/OFL.txt`). |
+| `package/F4SE/Plugins/CommonwealthShaders/PostProcessing/LUTs/*.png` | Resampled 32³ creative film LUT strips from **G'MIC Film LUTs (`YahiaAngelo/Film-Luts`)** under the **MIT License** (`package/F4SE/Plugins/CommonwealthShaders/PostProcessing/LUTs/LICENSES.md`). |
+| `features/Atmosphere/Shaders/FO4/Atmosphere/CloudVolumes/*.dds` | Procedural 3D volumetric cloud volumes (`cloud_formation.dds`, `cloud_profile.dds`, `cloud_shape_128.dds`, `cloud_detail_32.dds`) generated by `scripts/assets/generate_cloud_volumes.py` (GPL-3.0-or-later). |
+| `features/WetnessEffects/Shaders/FO4/WetnessEffects/Assets/*.dds` | 11 procedural DX10 rain, splash, curtain, puddle & ripple textures generated by `scripts/assets/generate_rain_assets.py` (GPL-3.0-or-later). |
+| `features/WaterEffects/Shaders/FO4/WaterEffects/Assets/WaterCnoidalLut.dds`<br>`WaterVoronoiLut.dds`<br>`WaterSplashDrop.dds` | Procedural analytical lookup tables and droplet sprite generated by `scripts/assets/generate_water_luts.py` (GPL-3.0-or-later). |
+| `features/WaterEffects/Shaders/FO4/WaterEffects/Assets/WaterCausticsEW.dds`<br>`WaterDetailNormals.dds`<br>`WaterFoamTile.dds`<br>`WaterRiverDetailWave.dds`<br>`WaterSeaCurrentNoise.dds`<br>`WaterSplashFlipbook.dds`<br>`WaterSplashFoam.dds`<br>`WaterWindNoise.dds` | 8 procedural / physics-simulated water surface, foam, caustic, splash, and flow-noise DX10 `.dds` assets generated by `scripts/assets/water/` (GPL-3.0-or-later). |
+| `features/WaterEffects/Shaders/FO4/WaterEffects/Assets/WaterRiverFoamNSH.dds` | Seamless 2048² river whitewater foam & relief normal synthesized by `scripts/assets/water/gen_foams.py` via torus graph-cut quilting and procedural micro-bubbles from 4 verified **CC0 1.0 Public Domain** photographs (`rawpixel_5950285`, `rawpixel_6029985`, StockSnap `GNFPPHLJYC`, Wikimedia Commons `NeONBRAND_2017-05-30_(Unsplash).jpg`; full URLs in `scripts/assets/water/SOURCES.md`). |
+| `features/Atmosphere/Shaders/FO4/Atmosphere/HighClouds/` *(optional release pack)* | Photographic high-altitude cloud genera sheets under **CC0 1.0** and **CC-BY 4.0**, plus AI-assisted zenith cloud sheets (per-file credits and disclosure in `CREDITS.md`). |
+
+---
+
+## 5. Optional External Upscaling & Graphics Runtimes
+
+Proprietary vendor upscaling and frame-generation binaries are kept separate from the
+core GPL-3.0 repository and main archive. When staged locally via
+`scripts/fetch-sdks.ps1` or installed from the optional companion runtime pack, each
+binary remains subject to its original vendor license:
+
+- **NVIDIA Streamline / DLSS / Reflex** (`features/Upscaling/Shaders/Upscaling/Streamline/license.txt`, `nvngx_dlss.license.txt`, `reflex.license.txt`)
+- **AMD FidelityFX SDK / FSR** (`features/Upscaling/Shaders/Upscaling/Streamline/amd-fidelityfx-license.md`, `amd-fidelityfx-third-party-notices.md`)
+- **Microsoft DirectX 12 Agility SDK** (`features/Upscaling/Shaders/Upscaling/Streamline/D3D12/LICENSE.txt`)
+
+---
+
+## 6. Clean-Room Reverse-Engineering Reference
+
+Selected Fallout 4 v1.10.163 engine structure layouts and hook timings were cross-checked
+against the public-domain clean-room decompilation reference `momusdigital/f4_decomp`
+(CC0 1.0 Universal). No decompiled engine source files are vendored or redistributed
+in this repository.

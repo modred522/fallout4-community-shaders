@@ -48,6 +48,9 @@ namespace cs::render
 	// Render thread. The bias last published; 0 outside the scope.
 	[[nodiscard]] float GetMainViewMipBias() noexcept;
 
+	// Render thread. Updates FO4SharedDataCB::EnabledPhysicalShadows in b7 in place when it changes.
+	void SetPhysicalShadowsFlags(ID3D11DeviceContext* a_context, std::uint32_t a_flags) noexcept;
+
 	class ScopedMainViewMipBias
 	{
 	public:

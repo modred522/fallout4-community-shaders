@@ -1,8 +1,6 @@
 #include "LODBlending.h"
 #include "Render/SharedDataLayout.h"
 
-#include <DearModdingUI/Client.h>
-
 #include <string>
 #include <type_traits>
 #include <utility>

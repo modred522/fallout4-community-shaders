@@ -35,6 +35,7 @@ namespace cs::features
 
 		std::string_view GetName() const override { return "TerrainShadows"; }
 		std::string_view GetDisplayName() const override { return "Terrain Shadows"; }
+		std::string_view GetHostFeature() const override { return "TerrainVariation"; }
 		std::string GetConfigKey() const override { return "TerrainShadows"; }
 		std::string GetCategory() const override { return FeatureCategories::kLandscapeAndTextures; }
 		std::string GetFeatureSummary() const override
@@ -151,8 +152,6 @@ namespace cs::features
 		std::atomic_uint64_t _prepassRuns{ 0 };
 		std::atomic_size_t _discoveredMaps{ 0 };
 
-		std::atomic_uint64_t _debugDepthMissing{ 0 };
-
 		std::atomic_uint64_t _shadowStatSamples{ 0 };
 		std::atomic<double> _shadowStatBelow99Pct{ 0.0 };
 		std::atomic<double> _shadowStatBelow95Pct{ 0.0 };
@@ -180,6 +179,8 @@ namespace cs::features
 		std::uint32_t _shadowUpdateIndex = 0;
 		std::uint32_t _slicesSinceRebuild = 0;
 		bool _pendingFullRefresh = false;
+		bool _hasCompletedSunDir = false;
+		std::array<float, 3> _completedSunDir{};
 		bool _gameHourSeeded = false;
 		float _lastGameHour = 0.0f;
 		bool _resourceInitFailed = false;

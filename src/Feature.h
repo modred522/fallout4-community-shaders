@@ -125,6 +125,8 @@ namespace cs
 		// Takes part in presets, A/B comparison and Remote Control.
 		bool SharesLiveSettings() const
 		{
+			if (IsDeveloperTool() || IsCoreInfrastructure())
+				return false;
 			auto* live = GetLiveSettings();
 			return live ? live->shared : SupportsEnableToggle();
 		}
@@ -153,6 +155,14 @@ namespace cs
 
 		// Resets non-settings state before the defaults commit.
 		virtual void RestoreDefaultSettings() {}
+
+		// Recompiles the feature's own shaders from disk (a development aid: shader edits without a restart). On failure
+		// the previous shaders stay and a_error says why. Render thread only.
+		virtual bool ReloadShaders(std::string& a_error)
+		{
+			a_error = "this feature does not reload its shaders";
+			return false;
+		}
 
 		bool HasResettableSettings() const { return SupportsEnableToggle() || GetLiveSettings(); }
 		bool HasModifiedSettings() const
@@ -188,6 +198,18 @@ namespace cs
 
 		// False hides the feature's own page; its settings live on another page.
 		virtual bool IsInFeatureList() const { return true; }
+
+		// Non-empty embeds this feature as a collapsible subsection inside the named host feature's page.
+		virtual std::string_view GetHostFeature() const { return {}; }
+
+		// Developer tools stay under Advanced > Developer Tools and stay out of presets and the unloaded sidebar.
+		virtual bool IsDeveloperTool() const { return false; }
+
+		// Core infrastructure auto-loads unless blocked by compatibility rules or explicitly set load = false in TOML.
+		virtual bool IsCoreInfrastructure() const { return false; }
+
+		// True when live Vanilla Comparison (Global Bypass) should suspend this feature cleanly.
+		virtual bool ParticipatesInGlobalBypass() const noexcept { return !IsDeveloperTool() && !IsCoreInfrastructure(); }
 
 		// Show load failures instead of silently skipping.
 		virtual void DrawFailLoadMessage() {}
@@ -378,6 +400,8 @@ namespace cs
 			std::string_view a_phase,
 			std::string& a_error,
 			const settings::ComparisonKey* a_key = nullptr);
+		// Drops override values the feature cannot read; one warning each.
+		static void SanitizeOverrides(const Feature& a_feature, toml::table& a_overrides, std::vector<std::string>& a_warnings);
 		// Absent keys mean the default; `enabled` composes in.
 		std::optional<settings::PreparedLiveSettings> PrepareLiveSettingsFromOverrides(
 			Feature& a_feature,
@@ -413,6 +437,13 @@ namespace cs
 		// Sole route for ownership changes; refreshes every feature.
 		void ApplyShaderOwnership(const feature_config::ShaderOwnershipConfig& a_config);
 
+		// Live non-destructive vanilla comparison toggle (never persisted to TOML).
+		void SetGlobalBypass(bool a_bypass);
+		[[nodiscard]] bool IsGlobalBypassActive() const noexcept
+		{
+			return _globalBypass.load(std::memory_order_acquire);
+		}
+
 		void WriteSharedDataAll(render::SharedFeatureDataCB& a_feature, render::FO4SharedDataCB& a_fo4);
 		void WriteSharedFrameDataAll(render::SharedDataCB& a_shared);
 
@@ -436,6 +467,7 @@ namespace cs
 		std::vector<Feature*> _registeredFeatures;
 		std::vector<Feature*> _loadedFeatures;
 		std::atomic<Feature*> _fullscreenDebugFeature{ nullptr };
+		std::atomic_bool _globalBypass{ false };
 		bool _d3d11ReadyDone = false;
 		std::string _ownershipSummary;
 	};

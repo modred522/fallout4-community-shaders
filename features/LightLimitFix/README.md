@@ -3,7 +3,7 @@
 Enable `[features.LightLimitFix] load = true` and the `bsdf_light`,
 `df_tiled_lighting`, `effect` and `bswater` `[shader_ownership]` targets, then restart.
 
-Place authoring files in `Data\F4SE\Plugins\FO4CommunityShaders\Lights\*.toml`.
+Place authoring files in `Data\F4SE\Plugins\CommonwealthShaders\Lights\*.toml`.
 The FO4 format replaces Skyrim's LIGH extension bits and repurposed spot fields;
 see [deviations](../../docs/deviations/LightLimitFix.md).
 Native form flags and attenuation coefficients are not changed.

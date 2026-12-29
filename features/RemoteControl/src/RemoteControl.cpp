@@ -2,12 +2,12 @@
 
 #include "RemoteControlTools.h"
 
-#include "Host/HostClient.h"
 #include "Log.h"
+#include "Menu/I18n.h"
 #include "Render/Annotation.h"
 #include "Render/FrameBoundary.h"
+#include "UI/NativeWidgetsBridge.h"
 
-#include <DearModdingUI/Client.h>
 #include <DevBenchAPI.h>
 
 #ifdef NVPERF_ENABLED
@@ -42,6 +42,9 @@ namespace cs::features
 
 	void RemoteControl::Load()
 	{
+		remote_control::InstallTestIsolation();
+		if (!render::RegisterPostSwap(*this, [] { remote_control::EnforceInputIsolation(); }))
+			L->warn("Input isolation frame callback was not registered");
 #ifdef NVPERF_ENABLED
 		// Main::Swap renders and presents, so both Present edges sit after it.
 		if (!render::RegisterPostSwap(*this, [] {
@@ -103,37 +106,21 @@ namespace cs::features
 	void RemoteControl::DrawSettings()
 	{
 		DrawHostStatus();
-		// The Nsight Perf panel works without the DevBench host.
-		remote_control::DrawNvPerfPanel();
 	}
 
 	void RemoteControl::DrawHostStatus()
 	{
-		auto& client = host::HostClient::Get().Client();
-		const auto draw = [&](std::string_view a_text, dmui::TextTone a_tone) {
-			if (!dmui::DrawStyledText(client, a_text, { .tone = a_tone, .wrapped = true }))
-				L->warn("DearModdingUI draw failed: {}", DMUI_ResultToString(client.LastResult()));
-		};
-
 		if (!IsEnabled())
-			draw("Remote Control is disabled; every tool answers with an error.", dmui::TextTone::kStatusDisable);
+			ui::native::DrawNote("Remote Control is disabled; every tool answers with an error.");
 		if (!_host.load(std::memory_order_acquire)) {
-			draw("DevBench host not detected. Install the DevBench plugin and restart; the tools register automatically.",
-				dmui::TextTone::kStatusWarning);
+			ui::native::DrawNote("DevBench host not detected. Install the DevBench plugin and restart; the tools register automatically.");
 			return;
 		}
-
-		draw(std::format("DevBench host present (build {})", _hostBuild), dmui::TextTone::kStatusSuccess);
+		ui::native::DrawNote(std::vformat(i18n::Tr("DevBench is running (build {}).", "已连接 DevBench（版本 {}）。"), std::make_format_args(_hostBuild)));
 		if (const auto port = ReadHostPort(); port > 0)
-			draw(std::format("Host bound on port {}", port), dmui::TextTone::kInherit);
+			ui::native::DrawNote(std::vformat(i18n::Tr("It listens on port {}.", "监听端口 {}。"), std::make_format_args(port)));
 		else
-			draw("Port unknown; DevBench writes it to %LOCALAPPDATA%\\devbench\\fo4\\runtime.json once it binds.", dmui::TextTone::kMuted);
-
-		draw("Registered tools:", dmui::TextTone::kInherit);
-		for (const auto tool : _registeredTools) {
-			if (!client.DrawBulletText(std::string(tool).c_str()))
-				L->warn("DearModdingUI draw failed: {}", DMUI_ResultToString(client.LastResult()));
-		}
+			ui::native::DrawNote("Port unknown; DevBench writes it to %LOCALAPPDATA%\\devbench\\fo4\\runtime.json once it binds.");
 	}
 
 	namespace

@@ -11,6 +11,7 @@
 #include "Render/FrameDispatcher.h"
 #include "Render/FrameThread.h"
 #include "Render/RuntimeCallback.h"
+#include "Render/Scene/FrontEndSceneCuller.h"
 
 namespace cs::render
 {
@@ -58,7 +59,10 @@ namespace cs::render
 			{
 				frameStarted.store(true, std::memory_order_release);
 				RunAll(preSwap, "pre-swap");
+				const auto swapStart = engine::FrontEndSceneCuller::QpcNow();
 				func(a_main);
+				const auto swapElapsed = engine::FrontEndSceneCuller::QpcNow() - swapStart;
+				engine::FrontEndSceneCuller::MarkFrameBoundarySwap(swapElapsed);
 				// UI page callbacks run mid-pass and post their mutations here.
 				for (const auto& failure : GetFrameDispatcher().Drain())
 					L->error("Frame task failed: {}", failure);

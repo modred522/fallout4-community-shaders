@@ -37,6 +37,9 @@ namespace cs::render::profiling
 	// Nested passes pause their parent, so every row is self time.
 	bool BeginPass(std::string_view a_name);
 	void EndPass() noexcept;
+	// Render thread: a pass skipped on purpose this frame reads 0 for it, so an intermittent pass's average is its cost
+	// per frame. No-op while the profiler is inactive.
+	void MarkPassSkipped(std::string_view a_name) noexcept;
 	// Startup only: registration closes at the first render hook.
 	bool InstallDeferredCompositePass();
 

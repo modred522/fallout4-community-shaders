@@ -115,6 +115,13 @@ VS_OUTPUT main(VS_INPUT input)
 #	ifdef FO4CS_SUBSTRATE
 #		include "Common/Random.hlsli"
 #	endif
+// FO4CS: the Atmosphere feature draws the dome from its LUTs and lights the sun, moon, stars and clouds through it;
+// frames it did not produce keep the stock colors.
+#	if defined(ATMOSPHERE) && defined(FO4CS_SUBSTRATE)
+#		include "FO4/Atmosphere/Sky.hlsli"
+#		include "FO4/Permutation.hlsli"
+#		define FO4_ATMOSPHERE_SKY
+#	endif
 
 float2 DitherTexel(float2 position)
 {
@@ -161,30 +168,7 @@ struct PS_OUTPUT
 {
 	float4 color: SV_Target0;
 	float4 motion: SV_Target1;
-#	if defined(CLOUD_SHADOWS) && defined(CLOUDS)
-	// FO4: RT0 color, RT1 motion; upstream sits after its normal target.
-	float4 cloudShadows: SV_Target2;
-	float4 cloudLayer: SV_Target3;
-#	endif
 };
-
-#	if defined(CLOUD_SHADOWS) && defined(CLOUDS)
-Texture2D<float> TexDepthSampler : register(t17);
-
-void WriteCloudShadows(inout PS_OUTPUT output, float4 position)
-{
-	// A broadcast alpha would square coverage under SRC_ALPHA blending.
-	// FO4: no alphaTransmittance, the cloud alpha is the coverage.
-	output.cloudShadows = float4(1.0, 1.0, 1.0, output.color.w);
-	// Debug view: the blend factor colors this broadcast alpha.
-	output.cloudLayer = output.color.w;
-
-	// Keep sun behind scene depth to prevent halo leaks through geometry.
-	float depth = TexDepthSampler.Load(int3(position.xy, 0));
-	if (depth < position.z)
-		output.color.w = 0.0;
-}
-#	endif
 
 float4 motionVector(float4 currentPosition, float4 previousPosition)
 {
@@ -228,10 +212,20 @@ PS_OUTPUT main(PS_INPUT_SKY input)
 	if (PParams[0].y > 0.0) {
 		color *= PParams[0].y;
 	}
+#			ifdef FO4_ATMOSPHERE_SKY
+	if (Atmosphere::Active())
+		color = Atmosphere::Dome(normalize(input.currentPosition.xyz), FO4Forward::ScreenUV(input.screenPosition.xyz), color);
+#			endif
 
 	float occlusion = texture2.Sample(sampler2, DitherTexel(input.screenPosition.xy) * 0.125).x;
 	occlusion = occlusion * 0.0078125 - 0.001953125;
 	output.color = float4(color + occlusion, 1.0);
+#			ifdef FO4_ATMOSPHERE_SKY
+	// The stock 8-pixel dither fights 8-bit banding; the scene target is FP16, and on the smooth physical sky the
+	// upscaled tile shows as a grid, so the physical dome goes undithered.
+	if (Atmosphere::Active())
+		output.color.xyz = color;
+#			endif
 	output.motion = motionVector(input.currentPosition, input.previousPosition);
 	return output;
 }
@@ -282,6 +276,10 @@ PS_OUTPUT main(PS_INPUT_STARS input)
 		color.xyz *= PParams[0].y;
 	}
 	output.color.xyz = color.xyz * 1.5;
+#		ifdef FO4_ATMOSPHERE_SKY
+	if (Atmosphere::Active())
+		output.color.xyz = Atmosphere::Stars(normalize(input.currentPosition.xyz), FO4Forward::ScreenUV(input.screenPosition.xyz), output.color.xyz);
+#		endif
 	output.motion = motionVector(input.currentPosition, input.previousPosition);
 	return output;
 }
@@ -312,6 +310,25 @@ PS_OUTPUT main(PS_INPUT_TEXTURE input)
 	if (PParams[0].y > 0.0) {
 		color *= PParams[0].y;
 	}
+#					ifdef FO4_ATMOSPHERE_SKY
+	if (Atmosphere::Active()) {
+		const float3 dir = normalize(input.currentPosition.xyz);
+		const float2 uv = FO4Forward::ScreenUV(input.screenPosition.xyz);
+		// The sun's disc and the moons draw alike here; the per-draw descriptor tells them apart. The sky's own take
+		// keeps the billboard's alpha, the game's and Sky Sync's fades, and leaves out its texture's look.
+		const uint descriptor = Permutation::ExtraShaderDescriptor;
+		const bool reflection = (descriptor & Permutation::ExtraFlags::InReflection) != 0;
+		const bool own = Atmosphere::DrawsCelestialBodies();
+		if (own && (descriptor & Permutation::ExtraFlags::IsSun)) {
+			color = Atmosphere::Sun(dir, uv, reflection);
+			output.color.w = input.color.w;
+		} else if (own && (descriptor & Permutation::ExtraFlags::IsMoon)) {
+			color = Atmosphere::Moon(dir, uv, texel, reflection);
+			output.color.w = input.color.w;
+		} else
+			color = Atmosphere::CelestialBody(dir, uv, color);
+	}
+#					endif
 	output.color.xyz = color;
 	output.motion = motionVector(input.currentPosition, input.previousPosition);
 	return output;
@@ -345,11 +362,14 @@ PS_OUTPUT main(PS_INPUT_CLOUDS input)
 	if (PParams[0].y > 0.0) {
 		color *= PParams[0].y;
 	}
+#					ifdef FO4_ATMOSPHERE_SKY
+	if (Atmosphere::Active()) {
+		color = Atmosphere::Cloud(normalize(input.currentPosition.xyz), FO4Forward::ScreenUV(input.screenPosition.xyz), color);
+		output.color.w *= Atmosphere::CurrentFrame().layerVisibility;
+	}
+#					endif
 	output.color.xyz = color;
 	output.motion = motionVector(input.currentPosition, input.previousPosition);
-#					if defined(CLOUD_SHADOWS) && defined(CLOUDS)
-	WriteCloudShadows(output, input.screenPosition);
-#					endif
 	return output;
 }
 #				endif
@@ -381,11 +401,14 @@ PS_OUTPUT main(PS_INPUT_CLOUDS_LERP input)
 	if (PParams[0].y > 0.0) {
 		color *= PParams[0].y;
 	}
+#				ifdef FO4_ATMOSPHERE_SKY
+	if (Atmosphere::Active()) {
+		color = Atmosphere::Cloud(normalize(input.currentPosition.xyz), FO4Forward::ScreenUV(input.screenPosition.xyz), color);
+		output.color.w *= Atmosphere::CurrentFrame().layerVisibility;
+	}
+#				endif
 	output.color.xyz = color;
 	output.motion = motionVector(input.currentPosition, input.previousPosition);
-#				if defined(CLOUD_SHADOWS) && defined(CLOUDS)
-	WriteCloudShadows(output, input.screenPosition);
-#				endif
 	return output;
 }
 #			endif
@@ -414,11 +437,14 @@ PS_OUTPUT main(PS_INPUT_CLOUDS_FADE input)
 	if (PParams[0].y > 0.0) {
 		color *= PParams[0].y;
 	}
+#				ifdef FO4_ATMOSPHERE_SKY
+	if (Atmosphere::Active()) {
+		color = Atmosphere::Cloud(normalize(input.currentPosition.xyz), FO4Forward::ScreenUV(input.screenPosition.xyz), color);
+		output.color.w *= Atmosphere::CurrentFrame().layerVisibility;
+	}
+#				endif
 	output.color.xyz = color;
 	output.motion = motionVector(input.currentPosition, input.previousPosition);
-#				if defined(CLOUD_SHADOWS) && defined(CLOUDS)
-	WriteCloudShadows(output, input.screenPosition);
-#				endif
 	return output;
 }
 #			endif
@@ -443,10 +469,19 @@ PS_OUTPUT main(PS_INPUT_SUN_GLARE input)
 	if (PParams[0].y > 0.0) {
 		color *= PParams[0].y;
 	}
+#			ifdef FO4_ATMOSPHERE_SKY
+	if (Atmosphere::Active())
+		color = Atmosphere::SunGlare(normalize(input.currentPosition.xyz), FO4Forward::ScreenUV(input.screenPosition.xyz), color);
+#			endif
 
 	float occlusion = texture2.Sample(sampler2, DitherTexel(input.screenPosition.xy) * 0.125).x;
 	occlusion = occlusion * 0.0078125 - 0.001953125;
 	output.color = float4(color + occlusion, 1.0);
+#			ifdef FO4_ATMOSPHERE_SKY
+	// As on the dome: the absolute dither shows as a grid over the darker physical sky around the sun.
+	if (Atmosphere::Active())
+		output.color.xyz = color;
+#			endif
 	output.motion = motionVector(input.currentPosition, input.previousPosition);
 	return output;
 }

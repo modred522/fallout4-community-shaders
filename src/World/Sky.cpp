@@ -1,11 +1,14 @@
 #include "World/Sky.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 
 #include "RE/B/BSGeometry.h"
 #include "RE/B/BSSkyShaderProperty.h"
+#include "RE/B/BSTriShape.h"
 #include "RE/I/ImageSpaceManager.h"
+#include "RE/M/Moon.h"
 #include "RE/N/NiAVObject.h"
 #include "RE/N/NiLight.h"
 #include "RE/N/NiNode.h"
@@ -48,6 +51,30 @@ namespace cs::engine
 		return GetSkyShaderProperty(const_cast<RE::BSGeometry*>(a_geometry));
 	}
 
+	SkyObject ClassifySkyGeometry(const RE::BSGeometry* a_geometry) noexcept
+	{
+		const auto* sky = RE::Sky::GetSingleton();
+		if (!sky || !a_geometry)
+			return SkyObject::kOther;
+		if (const auto* sun = sky->sun) {
+			if (a_geometry == sun->sunBase.get())
+				return SkyObject::kSun;
+			if (a_geometry == sun->sunQuery.get())
+				return SkyObject::kSunQuery;
+			if (a_geometry == sun->sunGlare.get())
+				return SkyObject::kSunGlare;
+		}
+		for (const auto* moon : { sky->masser, sky->secunda }) {
+			if (!moon)
+				continue;
+			if (a_geometry == moon->moonMesh.get())
+				return SkyObject::kMoon;
+			if (a_geometry == moon->shadowMesh.get())
+				return SkyObject::kMoonShadow;
+		}
+		return SkyObject::kOther;
+	}
+
 	bool TryGetSunDiscDirectionWS(float& outX, float& outY, float& outZ) noexcept
 	{
 		const auto* sky = RE::Sky::GetSingleton();
@@ -80,6 +107,20 @@ namespace cs::engine
 			a_color = { linear(light->diff.r), linear(light->diff.g), linear(light->diff.b) };
 			return std::isfinite(a_color.x) && std::isfinite(a_color.y) && std::isfinite(a_color.z);
 		}
+	}
+
+	bool TryGetSunLightRaw(SunLightRaw& a_raw) noexcept
+	{
+		auto* sky = RE::Sky::GetSingleton();
+		if (!sky || !sky->sun || !sky->sun->light)
+			return false;
+		const auto* light = reinterpret_cast<const RE::NiLight*>(sky->sun->light.get());
+		a_raw.diffuse = { light->diff.r, light->diff.g, light->diff.b };
+		a_raw.dimmer = light->dimmer;
+		a_raw.hdrScale = 1.0f;
+		if (const auto* imageSpace = RE::ImageSpaceManager::GetSingleton())
+			a_raw.hdrScale = imageSpace->currentEOFData.baseData.hdrData.sunlightScale;
+		return std::isfinite(a_raw.dimmer) && std::isfinite(a_raw.hdrScale);
 	}
 
 	bool TryGetSunLightColor(DirectX::XMFLOAT3& a_color) noexcept
@@ -135,7 +176,7 @@ namespace cs::engine
 
 	bool InteriorRendersSunShadows(const RE::TESObjectCELL& a_cell) noexcept
 	{
-		return a_cell.cellFlags.all(RE::TESObjectCELL::Flag::kInteriorSunShadowsA, RE::TESObjectCELL::Flag::kInteriorSunShadowsB);
+		return a_cell.cellFlags.all(RE::TESObjectCELL::Flag::kUseSkyLighting, RE::TESObjectCELL::Flag::kSunlightShadows);
 	}
 
 	bool HasSunShadows() noexcept

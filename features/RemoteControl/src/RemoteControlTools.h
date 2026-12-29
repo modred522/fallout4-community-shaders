@@ -42,12 +42,18 @@ namespace cs::features::remote_control
 	extern const Tool kPerfTool;
 	extern const Tool kNvPerfTool;
 	extern const Tool kDevFlagsTool;
+	extern const Tool kInputTool;
+	extern const Tool kWeatherTool;
+
+	// Keeps the game's physical input polling off while test isolation is on (communityshaders.input); every frame.
+	void EnforceInputIsolation() noexcept;
+	// At plugin load, before the game opens its window: a test session (DevBench installed) starts isolated, and the
+	// game's window and cursor calls are wrapped so the window never takes the focus or the cursor while isolated.
+	void InstallTestIsolation() noexcept;
 
 	void SubscribeShaderCacheEvents();
 	void SubscribeCaptureEvents();
 	void SubscribeNvPerfEvents();
-
-	void DrawNvPerfPanel();
 
 	std::vector<std::string_view> RegisterTools(DevBenchAPI::IDevBenchInterface001& a_host);
 

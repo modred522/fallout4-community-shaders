@@ -3,11 +3,14 @@
 #include "Feature.h"
 #include "PCH.h"
 #include "Render/Engine.h"
+#include "Render/RenderHooks.h"
 #include "Render/RuntimeCallback.h"
 #include "Render/ShaderInjection.h"
 #include "Render/ShaderObservers.h"
+#include "Render/SkyReflectionCube.h"
 #include "Render/SubstrateSlots.h"
 #include "Utils/CSBuffer.h"
+#include "World/Sky.h"
 
 #include "RE/B/BSGeometry.h"
 #include "RE/B/BSRenderPass.h"
@@ -30,6 +33,8 @@ namespace cs::render::forward_draw
 		std::vector<Subscription> g_subscriptions;
 		thread_local Draw t_draw;
 		thread_local bool t_active = false;
+		// The sky draw's own flags (kInReflection, kIsSun, kIsMoon).
+		thread_local std::uint32_t t_skyFlags = 0;
 
 		buffer::CachedConstantBuffer<ForwardDrawCB> g_buffer;
 
@@ -43,10 +48,35 @@ namespace cs::render::forward_draw
 				RunRenderCallback(subscription.owner, subscription.label, [&] { subscription.observer(t_draw); });
 		}
 
+		// Sky draws carry what they show; the effect and water subscribers do not see them.
+		void SetupSkyGeometry(RE::BSShader*, RE::BSRenderPass* a_pass) noexcept
+		{
+			const auto* geometry = a_pass ? a_pass->geometry : nullptr;
+			t_draw = { a_pass, false, geometry ? geometry->worldBound.fRadius : 0.0f };
+			std::uint32_t flags = 0;
+			RunRenderCallback(nullptr, "forward draw sky object", [&] {
+				switch (engine::ClassifySkyGeometry(geometry)) {
+				case engine::SkyObject::kSun:
+					flags |= kIsSun;
+					break;
+				case engine::SkyObject::kMoon:
+					flags |= kIsMoon;
+					break;
+				default:
+					break;
+				}
+				if (engine::GetSkyReflectionCubeCapture() || engine::IsInWaterUpdate())
+					flags |= kInReflection;
+			});
+			t_skyFlags = flags;
+			t_active = true;
+		}
+
 		void RestoreGeometry(RE::BSShader*, RE::BSRenderPass*) noexcept
 		{
 			t_active = false;
 			t_draw = {};
+			t_skyFlags = 0;
 		}
 	}
 
@@ -55,10 +85,17 @@ namespace cs::render::forward_draw
 		g_subscriptions.push_back({ a_owner, a_label, a_observer });
 	}
 
+	const Draw* Current() noexcept
+	{
+		return t_active ? &t_draw : nullptr;
+	}
+
 	void Install()
 	{
-		for (const auto target : kTargets)
-			engine::ObserveShaderGeometry(target, { &SetupGeometry, &RestoreGeometry });
+		for (const auto target : kTargets) {
+			const bool sky = target == engine::ShaderInjectionTarget::kBsSky;
+			engine::ObserveShaderGeometry(target, { sky ? &SetupSkyGeometry : &SetupGeometry, &RestoreGeometry });
+		}
 	}
 
 	void Initialize(ID3D11Device* a_device)
@@ -76,6 +113,7 @@ namespace cs::render::forward_draw
 			if (t_active) {
 				if (t_draw.inWorld)
 					next.ExtraShaderDescriptor |= kInWorld;
+				next.ExtraShaderDescriptor |= t_skyFlags;
 				next.EffectRadius = t_draw.effectRadius;
 			}
 			bound = g_buffer.Update(next);

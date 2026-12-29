@@ -1,64 +1,27 @@
 # Changelog
 
-## Unreleased
-
-- Motion Vector Fixes: grass swaying in wind now has motion vectors.
-- Upscaling: FSR 3 ghosts less on fire, smoke and particles; DLSS and FSR ghost less on water.
-- Frame Generation: turning it on or off, or changing its method, now applies at the next launch.
-- Upscaling: lower input latency and less video memory without frame generation.
-- Upscaling: the DLSS preset defaults to K, which costs less at Performance and Ultra Performance; "NVIDIA default" restores NVIDIA's per-mode choice.
-- HDR Display: HDR output needs Windows HDR on at launch and turns off while Windows HDR is off.
-- Dynamic Cubemaps: `material_reflections` is removed; Vanilla PBR's Live Environment replaces it.
-- Vanilla PBR: new feature. GGX direct specular for vanilla materials; envmapped surfaces reflect the live world through vanilla's envmap formula, keeping authored strength, blur and metal tint, lit by ambient light only.
-- Sky Sync: a dark flat quad no longer covers the view when the sun is below eye level, e.g. at night with the alternate sun path.
-- Performance Overlay: profiler rows are self time, and A/B results read Frame-capped at the refresh rate or with frame generation.
-- Performance Overlay: "Measure CS cost" alternates custom shaders on and off and reports their frame-time cost.
-- Upscaling/Frame Generation: FSR and DLSS no longer turn off when video memory use exceeds the budget.
-- Skylighting: sky light no longer leaks under roofs, awnings and overpasses.
-- Skylighting: once its probes settle and the camera stays put, the sky occlusion capture runs every 8th frame instead of every frame (Still Capture Interval; 1 restores every frame).
-- Sky Sync: shadow caster swaps finish their fade when crossing exterior cells, and the alternate sun path stays continuous across midnight.
-- Profiling: the Profiling page holds the Performance Overlay settings; the overlay can hide chosen pass groups, and switched-off features' passes read 0.
-- Remote Control: `communityshaders.devflags` lists, sets and resets named runtime switches for candidate code paths.
-- Image Based Lighting: sky ambient no longer flickers when the player jumps, most visible on buildings at night.
-- Water: screen-space reflections now work on OG 1.10.163 with Dynamic Cubemaps.
-- Water: Skylighting applies with Dynamic Cubemaps on.
-- Dynamic Cubemaps: sky reflections and ambient no longer drop out for a few frames when a frame skips the sky update.
-- Lighting: meshes with broken normals no longer cause flickering black boxes, most visible with DLSS or FSR.
-- Settings: saving keeps hand edits to the TOML made while the game runs, and a broken TOML is never overwritten.
-- HDR Display: paper white stays below peak brightness when set by a preset or Remote Control.
-- Presets: preset keys must match feature config keys exactly; older presets with lowercase keys no longer load.
-- Light Limit Fix: lights return to their vanilla radius while its shaders are off.
-- Screen Space Shadows: stale contact shadows no longer show when the shadow mask cannot be bound.
-- Dynamic Cubemaps: screen-space reflections look vanilla again while the feature is switched off.
-- Water: reflection strength stays vanilla until Dynamic Cubemaps' cubes are ready.
-- Screen Space GI: changing Slices or Steps no longer resets the denoiser history.
-- Screen Space GI: half and quarter resolution upsampling is smooth in flat areas instead of blocky and cheaper, and normals line up at those resolutions.
-- Screen Space GI: stray over-dark ambient occlusion pixels are gone, and indirect lighting is slightly cheaper.
-- Screen Space GI: ambient occlusion strength no longer varies with Slices.
-- Screen Space GI: HQ Specular IL no longer over-brightens, and nearby geometry now occludes it.
-- Screen Space GI: indirect light and ambient occlusion trail less while turning or moving.
-- Compatibility: Isotope 1.4.0 and later runs alongside HDR Display, Upscaling, Frame Generation and RenderDoc when its Hosted Presentation setting is on; its HDR follows HDR Display's Enable HDR.
-
 ## 0.5.1
 
-- Compatibility: Community Shaders now disables itself and shows a message when doodlum's standalone Upscaling is installed; it crashes alongside CS, which includes it. jarari's Upscaling Custom is unaffected.
-- Menu: Home shows what's new in the latest major release; menu pages group their settings into panels, and each changelog release has its own panel.
-- Unified Water: the main menu is ready several seconds sooner on startup; Regenerate Caches now rebuilds on the next launch.
-- Upscaling/Frame Generation: no longer crash at startup and keep working when the game window is resized, e.g. with HighFPSPhysicsFix BorderlessUpscale.
-- Light Limit Fix: clustered light culling for effects and water is cheaper.
-- Subsurface Scattering: Burley mode skips non-skin pixels in its prepass, lowering its GPU cost.
-- Effects: smoke, fire and other effects keep their own color under view-ray shadows.
-- Sky Sync: turning it off restores the default sky rotation, including after loading a save.
-- Water: water forms with a zero specular, glare or fog power no longer produce black or white NaN pixels while a CS water feature is on.
-- Upscaling: DLSS motion dilation costs less GPU time.
-- Performance Overlay: FPS is smoothed every frame, Avg and 1% low use a 5-second window, Update Interval is now FPS Smoothing, and a Present row shows time blocked in Present.
-- Profiling: the Profiling page, feature Debug timings and the remote inspect tool show timings without the overlay open.
-- RenderDoc: shaders compile with debug info while RenderDoc is loaded.
-- Shader cache: with `background_compilation`, shaders compile when first drawn instead of at startup.
-- Frame Generation: saved frame generation no longer freezes at startup on GPUs without DLSS Frame Generation (e.g. RTX 30-series); it now starts right after the first frame.
-- Latency Reduction: no longer exits at loading screens with Anti-Lag 2.
-- Sun lighting: fixed a darker square around the player in third person; cloud, terrain and contact shadows were applied twice inside the focused shadow pass.
-- Image Based Lighting: with Fog Mix above 0, glass and other effects no longer show as a grey patch against the fog when looking toward the sun.
+### Highlights
+
+- Standalone Commonwealth Shaders release (`CommonwealthShaders.dll`, `CWMeshBaker.exe`, `Data\CommonwealthShadersCache\`) supporting Fallout 4 OG 1.10.163, NG 1.10.984, and AE 1.11.240 from a single binary.
+- Built-in bilingual `Shift+F2` native panel (`COMMONWEALTH SHADERS`) with pinyin/English search, presets, split-screen comparison, and automatic mutual-exclusion guard against `FO4CommunityShaders.dll`.
+- Unified physically based rendering pipeline across Sky & Atmosphere (3D volumetric clouds, 3D BSM crepuscular rays, froxel fog, dynamic 3D lightning), DDGI Global Illumination, Hi-Z SSR, Unified PBR (`VanillaPBR` L0/L1/L2 + POM + dual-pass `Translucency`), Physical Water (`WaterEffects` FFT ocean, Cnoidal surf, universal river flow, interactive wading ripples, 3D splashes, caustics), Physical Rain & Wetness (`WetnessEffects`), Reworked Skin & Foliage, and Post Processing (physical exposure, lens flare & DoF, open-license creative LUTs).
+- GPU-driven `SceneEngine` with offline load-order baker (`CWMeshBaker.exe`), distant foliage/terrain PBR, and built-in `HighFpsPhysicsFix` removing the vanilla 60 FPS physics speed-up limit.
+- Complete bundled open-source procedural DX10 `.dds` asset suite (cloud volumes, precipitation/puddles, ocean/river/caustics/splashes) with standalone Python generators under `scripts/assets/` and separate optional upscaling runtime packaging (`scripts/build_release_package.py`).
+
+### Changes
+
+- Motion Vector Fixes: grass swaying in wind now writes accurate motion vectors.
+- Upscaling & Frame Generation: reduced ghosting on fire, smoke, particles, and water; lower input latency and VRAM without frame generation; DLSS preset defaults to K; window-resize stability and automatic memory-budget handling.
+- HDR Display: HDR10 output tracks Windows HDR state cleanly and keeps paper white below peak brightness.
+- Vanilla PBR & Translucency: unified multi-scattering GGX metallic-roughness shading across vanilla, `*_orm.dds`, and sidecar JSON materials, plus dual-pass thin/solid/fabric glass.
+- Atmosphere & Weather Core: four-layer physical weather pipeline with 6 modular weather packs, 3D volumetric clouds, 3D Beer Shadow Map shafts, interior volumetrics, and procedural 3D branching lightning bolts.
+- Global Illumination & Screen Space GI: 3-cascade DDGI indirect lighting with solid-voxel wall occlusion alongside low-flicker half/quarter-res SSGI and VB-GTAO.
+- Water Effects & Unified Water: 512×512 GPU FFT ocean waves with D3D11 hardware tessellation, 3D Cnoidal shoreline surf, universal WHC2 river flow, 3-phase river optics/foam, 60 Hz interactive ripples, 3D splashes, and NaN-safe water forms.
+- Wetness Effects: GPU-instanced 3D rain streaks, ground/roof/water impact splashes, volumetric rain curtains, deferred porous wetness, standing puddles, 4-layer raindrop ripples, and all-weather roof occlusion.
+- Scene Engine & High-FPS Physics: GPU-driven cluster culling, unified PBR G-Buffer batching, distant grass & terrain PBR, and unlocked high-FPS physics/engine timing.
+- Settings & Compatibility: hand edits to `CommonwealthShaders.toml` are preserved on save; automatic mutual-exclusion guard detects `FO4CommunityShaders.dll`, ENB, standalone Cloud Shadows, and conflicting upscalers.
 
 ## 0.5.0
 
@@ -116,7 +79,7 @@
 - RenderDoc: the capture list, size and Clear All Captures only touch `.rdc` files in the capture directory.
 - CS Editor: unlocking the weather keeps the current weather instead of picking a new one.
 - Presets now save and apply every feature's settings.
-- Settings: unknown keys and sections in `FO4CommunityShaders.toml` are logged as warnings at startup and on reload, and still ignored.
+- Settings: unknown keys and sections in `CommonwealthShaders.toml` are logged as warnings at startup and on reload, and still ignored.
 - Feature shaders now receive their inputs on every engine draw route, including instanced, dynamic, particle and command-buffer draws, not only plain triangle-shape draws.
 - Disabling a feature's `enabled` toggle now skips its shader lookups for Skylighting, Screen Space Shadows, Terrain Shadows, Volumetric Shadows, Water Effects, Extended Materials parallax shadows and LOD Blending.
 - Lower CPU cost per injected draw: bindings are cached, Extended Materials skips unchanged target rebinds, draw counters run only with telemetry on, and per-shader timings run only while the Performance Overlay needs them.

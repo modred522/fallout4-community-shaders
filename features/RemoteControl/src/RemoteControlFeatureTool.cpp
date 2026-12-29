@@ -148,14 +148,25 @@ namespace cs::features::remote_control
 			return { { "action", "debugView" }, { "shortName", a_shortName }, { "view", a_view } };
 		}
 
+		Json ReloadShaders(const std::string& a_shortName)
+		{
+			auto* feature = FindFeature(a_shortName, true);
+			if (!feature)
+				return Error("feature not found or not loaded", { { "shortName", a_shortName } });
+			std::string error;
+			if (!feature->ReloadShaders(error))
+				return Error("shader reload failed", { { "shortName", a_shortName }, { "detail", error } });
+			return { { "action", "reloadShaders" }, { "shortName", a_shortName }, { "done", true } };
+		}
+
 		Json Handle(const Json& a_args)
 		{
 			const auto action = a_args.value("action", std::string("list"));
 			if (action == "list")
 				return OnFrame([] { return List(); });
 
-			if (action != "get" && action != "set" && action != "reset" && action != "toggle" && action != "debugView")
-				return Error("unknown action (list|get|set|reset|toggle|debugView)", { { "action", action } });
+			if (action != "get" && action != "set" && action != "reset" && action != "toggle" && action != "debugView" && action != "reloadShaders")
+				return Error("unknown action (list|get|set|reset|toggle|debugView|reloadShaders)", { { "action", action } });
 			const auto shortName = a_args.value("shortName", std::string{});
 			if (shortName.empty())
 				return Error("missing required parameter 'shortName'", { { "action", action } });
@@ -164,6 +175,8 @@ namespace cs::features::remote_control
 				return OnFrame([shortName] { return Get(shortName); });
 			if (action == "reset")
 				return OnFrame([shortName] { return Reset(shortName); });
+			if (action == "reloadShaders")
+				return OnFrame([shortName] { return ReloadShaders(shortName); });
 			if (action == "debugView") {
 				const auto view = a_args.value("view", Json());
 				if (!view.is_null() && !view.is_string())
@@ -209,7 +222,7 @@ namespace cs::features::remote_control
 
 	const Tool kFeatureTool{
 		"communityshaders.feature",
-		R"({"description":"Community Shaders feature operations. Action-dispatched. list (default): every registered feature as {name,shortName,loaded,enabled,toggleable,version,category,inMenu}; features with next-launch settings add restartFields:[{key,label,pending}]; features with debug views add debugViews:[id]. get: params shortName; returns the live settings and the framework 'enabled' switch of a loaded feature as an object (settings that apply only at restart are omitted). set: params shortName, settings (object); applies live to a loaded feature and does NOT persist (use communityshaders.settings save); unknown keys and restart-only keys are refused with restartOnly/unknown lists and nothing is applied. reset: params shortName; the framework restore-defaults including 'enabled', which also saves. toggle: params shortName, enabled (boolean, optional; omit to flip); flips the framework 'enabled' switch of a loaded feature that supports it, live and not persisted; emits communityshaders.feature.changed. debugView: params shortName, view (string, optional; empty or omitted clears); selects one of the debug view ids that list reports as debugViews for a loaded feature, live and not persisted; a fullscreen view replaces any other feature's fullscreen view; unknown ids are refused with validViews.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["list","get","set","reset","toggle","debugView"]},"shortName":{"type":"string"},"view":{"type":"string"},"settings":{"type":"object"},"enabled":{"type":"boolean"}}}})",
+		R"({"description":"Community Shaders feature operations. Action-dispatched. list (default): every registered feature as {name,shortName,loaded,enabled,toggleable,version,category,inMenu}; features with next-launch settings add restartFields:[{key,label,pending}]; features with debug views add debugViews:[id]. get: params shortName; returns the live settings and the framework 'enabled' switch of a loaded feature as an object (settings that apply only at restart are omitted). set: params shortName, settings (object); applies live to a loaded feature and does NOT persist (use communityshaders.settings save); unknown keys and restart-only keys are refused with restartOnly/unknown lists and nothing is applied. reset: params shortName; the framework restore-defaults including 'enabled', which also saves. toggle: params shortName, enabled (boolean, optional; omit to flip); flips the framework 'enabled' switch of a loaded feature that supports it, live and not persisted; emits communityshaders.feature.changed. debugView: params shortName, view (string, optional; empty or omitted clears); selects one of the debug view ids that list reports as debugViews for a loaded feature, live and not persisted; a fullscreen view replaces any other feature's fullscreen view; unknown ids are refused with validViews. reloadShaders: params shortName; recompiles the feature's own shaders from the deployed files at the next frame (a development aid; the previous shaders stay on a compile failure, whose detail is returned); engine shader edits reload through communityshaders.shadercache clear instead.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["list","get","set","reset","toggle","debugView","reloadShaders"]},"shortName":{"type":"string"},"view":{"type":"string"},"settings":{"type":"object"},"enabled":{"type":"boolean"}}}})",
 		&Handle
 	};
 }

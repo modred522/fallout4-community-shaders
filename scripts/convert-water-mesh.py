@@ -84,6 +84,6 @@ def convert(source: Path, destination: Path):
 if __name__ == "__main__":
     root = Path(__file__).resolve().parents[1]
     convert(
-        root / "extern/community-shaders-shared/features/Unified Water/meshes/water/WaterMesh.nif",
+        root / "vendor/community-shaders-shared/features/Unified Water/meshes/water/WaterMesh.nif",
         root / "package/Meshes/Water/FO4UnifiedWater.nif",
     )

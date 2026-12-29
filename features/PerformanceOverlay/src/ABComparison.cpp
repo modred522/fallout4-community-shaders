@@ -1,19 +1,23 @@
 #include "ABComparison.h"
 
 #include "Log.h"
+#include "Menu/I18n.h"
 #include "Menu/Menu.h"
 #include "Menu/Section.h"
 #include "Menu/SettingsEdit.h"
-#include "OverlayTable.h"
 #include "Render/FrameDispatcher.h"
 #include "Render/ShaderInjection.h"
 #include "Settings/LiveSettings.h"
+#include "UI/NativeWidgetsBridge.h"
+#include "UI/PanelCatalog.h"
 #include "Utils/PerfUtils.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <functional>
 #include <numeric>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 
@@ -22,6 +26,34 @@ namespace cs::features::performance_overlay
 	namespace
 	{
 		auto* L = cs::log::Get("cs.feature.performanceoverlay");
+
+		// The two sides as the panel names them; logs and tools keep the labels.
+		std::string SideName(std::string_view a_label)
+		{
+			if (a_label == "USER")
+				return i18n::Tr("Baseline", "基准设置");
+			if (a_label == "TEST")
+				return i18n::Tr("Changed", "改动后");
+			if (a_label == "CS off")
+				return i18n::Tr("Effects off", "关闭全部效果");
+			if (a_label == "CS on")
+				return i18n::Tr("Effects on", "开启全部效果");
+			return std::string(a_label);
+		}
+
+		const char* ValidityText(ABComparison::Validity a_validity)
+		{
+			switch (a_validity) {
+			case ABComparison::Validity::kValid:
+				return i18n::Tr("Reliable", "结果可靠");
+			case ABComparison::Validity::kMarginal:
+				return i18n::Tr("Rough", "结果仅供参考");
+			case ABComparison::Validity::kCapped:
+				return i18n::Tr("The frame rate is capped, so the result means little", "帧率被限制，结果没有意义");
+			default:
+				return i18n::Tr("Not enough data yet", "数据还不够");
+			}
+		}
 
 		// A switch recreates resources; sample only after both gates pass.
 		constexpr int kSettleFrames = 10;
@@ -38,6 +70,40 @@ namespace cs::features::performance_overlay
 				}
 			}
 			return count ? std::optional{ sum / count } : std::nullopt;
+		}
+
+		// ABBA from B: drift cancels within each pair of windows.
+		constexpr bool WindowIsB(int a_window) noexcept
+		{
+			return a_window % 4 == 0 || a_window % 4 == 3;
+		}
+
+		double Median(std::vector<double> a_values)
+		{
+			const auto middle = a_values.begin() + static_cast<std::ptrdiff_t>(a_values.size() / 2);
+			std::ranges::nth_element(a_values, middle);
+			if (a_values.size() % 2)
+				return *middle;
+			return (*middle + *std::ranges::max_element(a_values.begin(), middle)) / 2.0;
+		}
+
+		// Least-squares slope of y over x; none below two distinct x.
+		std::optional<double> Slope(std::span<const std::pair<double, double>> a_points)
+		{
+			if (a_points.size() < 2)
+				return std::nullopt;
+			const auto n = static_cast<double>(a_points.size());
+			double meanX = 0.0, meanY = 0.0;
+			for (const auto& [x, y] : a_points) {
+				meanX += x / n;
+				meanY += y / n;
+			}
+			double covariance = 0.0, variance = 0.0;
+			for (const auto& [x, y] : a_points) {
+				covariance += (x - meanX) * (y - meanY);
+				variance += (x - meanX) * (x - meanX);
+			}
+			return variance > 0.0 ? std::optional{ covariance / variance } : std::nullopt;
 		}
 
 		nlohmann::json SnapshotJson(const std::map<Feature*, toml::table>& a_snapshot)
@@ -82,53 +148,59 @@ namespace cs::features::performance_overlay
 		Summary summary;
 		summary.frames = _aggregator.GetTotalFrameCount();
 		summary.duration = _aggregator.GetTotalTestDuration();
-		bool hasSamplesA = false;
-		bool hasSamplesB = false;
+		const auto& intervals = _aggregator.GetIntervals();
 		std::vector<double> deltas;
-		std::optional<double> pendingB;
-		for (const auto& interval : _aggregator.GetIntervals()) {
+		std::vector<std::pair<double, double>> currentWindows;
+		for (std::size_t index = 0; index < intervals.size(); ++index) {
+			const auto& interval = intervals[index];
 			const auto mean = WindowMean(interval);
-			if (interval.variant == ABVariant::B) {
-				pendingB = mean;
-			} else {
-				if (pendingB && mean)
-					deltas.push_back(*pendingB - *mean);
-				pendingB.reset();
+			if (interval.variant == ABVariant::B && mean) {
+				const std::chrono::duration<double, std::ratio<60>> elapsed = interval.startTime - intervals.front().startTime;
+				currentWindows.emplace_back(elapsed.count(), *mean);
+			}
+			// Windows pair in order, (B, A) then (A, B).
+			if (index % 2) {
+				const auto& first = intervals[index - 1];
+				const auto firstMean = WindowMean(first);
+				if (mean && firstMean && first.variant != interval.variant)
+					deltas.push_back(interval.variant == ABVariant::B ? *mean - *firstMean : *firstMean - *mean);
 			}
 			++summary.windows;
 			summary.excluded += interval.excludedFrames;
-			hasSamplesA = hasSamplesA || (interval.variant == ABVariant::A && !interval.frameRows.empty());
-			hasSamplesB = hasSamplesB || (interval.variant == ABVariant::B && !interval.frameRows.empty());
 		}
-		const bool hasBothVariants = hasSamplesA && hasSamplesB;
 		summary.pairs = static_cast<int>(deltas.size());
-		if (deltas.size() >= 2) {
+		summary.comparable = !deltas.empty();
+		if (summary.comparable) {
 			const auto n = static_cast<double>(deltas.size());
 			const double average = std::accumulate(deltas.begin(), deltas.end(), 0.0) / n;
-			double squares = 0.0;
-			for (const auto delta : deltas)
-				squares += (delta - average) * (delta - average);
-			summary.deltaStdErr = static_cast<float>(std::sqrt(squares / (n - 1.0) / n));
+			summary.delta = static_cast<float>(average);
+			summary.deltaMedian = static_cast<float>(Median(deltas));
+			if (deltas.size() >= 2) {
+				double squares = 0.0;
+				for (const auto delta : deltas)
+					squares += (delta - average) * (delta - average);
+				summary.deltaStdErr = static_cast<float>(std::sqrt(squares / (n - 1.0) / n));
+			}
 		}
-		summary.comparable = hasBothVariants;
+		if (const auto slope = Slope(currentWindows))
+			summary.driftPerMinute = static_cast<float>(*slope);
 		for (const auto& row : _aggregator.GetAggregatedResults()) {
-			if (row.shaderType != -1 || !hasBothVariants)
+			if (row.shaderType != -1 || !summary.comparable)
 				continue;
 			summary.meanA = row.meanA;
 			summary.meanB = row.meanB;
 			summary.medianA = row.medianA;
 			summary.medianB = row.medianB;
-			summary.delta = row.delta;
 			summary.fpsA = Util::CalcFPS(row.meanA);
 			summary.fpsB = Util::CalcFPS(row.meanB);
 		}
 		summary.validPercent = summary.frames + summary.excluded > 0 ? 100.0f * static_cast<float>(summary.frames) / static_cast<float>(summary.frames + summary.excluded) : 0.0f;
 		const bool capped = _cappedFrames * 2 > _measuredFrames;
-		summary.validity = hasBothVariants && summary.frames >= kMinimumSamplesForValidity && summary.duration >= kMinimumTestDuration &&
+		summary.validity = summary.comparable && summary.frames >= kMinimumSamplesForValidity && summary.duration >= kMinimumTestDuration &&
 		                           summary.validPercent >= kMinimumValidFramesPercent ?
 		                       (capped ? Validity::kCapped : Validity::kValid) :
-		                   hasBothVariants && summary.frames >= kMinimumSamplesForMarginal && summary.duration >= kMinimumDurationForMarginal ? (capped ? Validity::kCapped : Validity::kMarginal) :
-		                                                                                                                                        Validity::kInsufficient;
+		                   summary.comparable && summary.frames >= kMinimumSamplesForMarginal && summary.duration >= kMinimumDurationForMarginal ? (capped ? Validity::kCapped : Validity::kMarginal) :
+		                                                                                                                                           Validity::kInsufficient;
 		return summary;
 	}
 
@@ -154,13 +226,13 @@ namespace cs::features::performance_overlay
 				// The stop path already recorded the failed restoration.
 			}
 		});
-		Menu::ShowToast(_testError, 8.0, DMUI_STATUS_SEVERITY_ERROR, std::string(_owner.GetDisplayName()));
+		Menu::ShowToast(_testError, 8.0, ui::ToastSeverity::kError, std::string(_owner.GetDisplayName()));
 	}
 
 	void ABComparison::Fail(std::string a_message)
 	{
 		_testError = std::move(a_message);
-		Menu::ShowToast(_testError, 6.0, DMUI_STATUS_SEVERITY_ERROR, std::string(_owner.GetDisplayName()));
+		Menu::ShowToast(_testError, 6.0, ui::ToastSeverity::kError, std::string(_owner.GetDisplayName()));
 	}
 
 	ABComparison::State ABComparison::Capture()
@@ -349,8 +421,10 @@ namespace cs::features::performance_overlay
 				SetInterval(0);
 				return;
 			}
-			Apply(_variantB ? _a : _b);
-			_variantB = !_variantB;
+			if (const bool variantB = WindowIsB(_windowsDone); variantB != _variantB) {
+				Apply(variantB ? _b : _a);
+				_variantB = variantB;
+			}
 			_aggregator.OnABSwitch(_variantB ? ABVariant::B : ABVariant::A);
 			_lastSwitch = a_now;
 			_framesSinceSwitch = 0;
@@ -366,10 +440,19 @@ namespace cs::features::performance_overlay
 			L->info("{} vs {}: not measured, {} windows, {}", _labelB, _labelA, summary.windows, ValidityName(summary.validity));
 			return;
 		}
-		L->info("{} vs {}: {} {:.2f} ms ({:.1f} FPS), {} {:.2f} ms ({:.1f} FPS), delta {:+.2f}{} ms, {} windows, {}",
-			_labelB, _labelA, _labelB, summary.meanB, summary.fpsB, _labelA, summary.meanA, summary.fpsA, summary.delta,
-			summary.deltaStdErr ? std::format(" \u00b1 {:.2f}", *summary.deltaStdErr) : std::string{},
+		L->info("{} vs {}: {} {:.2f} ms ({:.1f} FPS), {} {:.2f} ms ({:.1f} FPS), {}, {} windows, {}",
+			_labelB, _labelA, _labelB, summary.meanB, summary.fpsB, _labelA, summary.meanA, summary.fpsA, DescribeDelta(summary),
 			summary.windows, ValidityName(summary.validity));
+	}
+
+	std::string ABComparison::DescribeDelta(const Summary& a_summary)
+	{
+		auto text = std::format("delta {:+.2f}{} ms (median {:+.2f}, {} pairs)", a_summary.delta,
+			a_summary.deltaStdErr ? std::format(" \u00b1 {:.2f}", *a_summary.deltaStdErr) : std::string{},
+			a_summary.deltaMedian, a_summary.pairs);
+		if (a_summary.driftPerMinute)
+			text += std::format(", drift {:+.2f} ms/min", *a_summary.driftPerMinute);
+		return text;
 	}
 
 	std::string ABComparison::CostHelp() const
@@ -378,15 +461,19 @@ namespace cs::features::performance_overlay
 		for (auto* feature : FeatureManager::Get().GetAll()) {
 			if (!feature->IsActive())
 				continue;
-			if (!feature->FollowsShaderOwnership())
-				unaffected += std::format("{}{}", unaffected.empty() ? "" : ", ", feature->GetDisplayName());
+			if (feature->FollowsShaderOwnership() || !feature->IsInMenu())
+				continue;
+			const auto* module = ui::catalog::FindModule(feature->GetName());
+			unaffected += unaffected.empty() ? "" : i18n::Tr(", ", "、");
+			unaffected += module ? std::string_view(module->name.In(i18n::IsChinese())) : feature->GetDisplayName();
 		}
 		const RunOptions options;
-		return std::format(
-			"Alternates custom shaders on and off in {} second windows for {} cycles. Off still includes CS hooks and per-draw lookups{}, "
-			"so it reads lower than removing the plugin.",
-			options.windowSeconds, options.cycles,
-			unaffected.empty() ? "" : std::format(", and features that do not follow shader ownership ({})", unaffected));
+		auto text = std::vformat(i18n::Tr("Turns the effects off and on every {} seconds, {} times over. The plugin's own small overhead is not part of the result.",
+									 "每 {} 秒关闭再开启一次全部效果，共 {} 轮。本插件自身的少量固定开销不计入结果。"),
+			std::make_format_args(options.windowSeconds, options.cycles));
+		if (!unaffected.empty())
+			text += std::vformat(i18n::Tr(" These stay on: {}.", "以下模块始终开启，也不计入：{}。"), std::make_format_args(unaffected));
+		return text;
 	}
 
 	std::expected<void, std::string> ABComparison::Try(const std::function<void()>& a_action)
@@ -409,137 +496,54 @@ namespace cs::features::performance_overlay
 
 	void ABComparison::DrawControls()
 	{
-		dmui::ui::TextWrapped("Capture USER before editing TEST. Set the interval to 0 to restore TEST.");
-		if (const auto retry = std::format("Retry {} Restoration", _labelB); _restorePending && dmui::ui::Button(retry.c_str()))
+		ui::native::DrawNote("Capture USER before editing TEST. Set the interval to 0 to restore TEST.");
+		if (_restorePending && ui::native::DrawActionButton("##ab_retry", std::format("{}{}", i18n::Tr("Restore again: ", "重新恢复："), SideName(_labelB))))
 			Attempt([this] { SetInterval(0); });
+		if (ui::native::DrawActionButton("##ab_capture", "Capture USER Baseline", {}, _testing || _restorePending))
+			CaptureBaseline();
 		{
-			const dmui::DisabledScope disabled{ _testing || _restorePending };
-			if (dmui::ui::Button("Capture USER Baseline"))
-				CaptureBaseline();
+			const ui::native::DisabledScope disabled{ ScriptedRunning() };
+			int interval = _testInterval;
+			if (ui::EditSetting({ "overlay-ab-test-interval", { .label = "A/B Test Interval" } }, interval, 0, cs::settings::Range{ 0, 10 }).changed)
+				Attempt([this, interval] { SetInterval(interval); });
 		}
-		const dmui::DisabledScope disabled{ ScriptedRunning() };
-		int interval = _testInterval;
-		if (ui::EditSetting({ "overlay-ab-test-interval", { .label = "A/B Test Interval" } }, interval, 0, cs::settings::Range{ 0, 10 }).changed)
-			Attempt([this, interval] { SetInterval(interval); });
 	}
 
 	void ABComparison::DrawCostControls()
 	{
-		{
-			const dmui::DisabledScope disabled{ _testing || _restorePending };
-			if (dmui::ui::Button("Measure CS cost"))
-				Attempt([this] { StartCostRun(RunOptions{}); });
-		}
-		if (ScriptedRunning() && dmui::ui::Button("Stop Scripted Comparison"))
+		if (ui::native::DrawActionButton("##ab_cost", "Measure CS cost", {}, _testing || _restorePending))
+			Attempt([this] { StartCostRun(RunOptions{}); });
+		if (ScriptedRunning() && ui::native::DrawActionButton("##ab_stop", "Stop Scripted Comparison"))
 			Attempt([this] { SetInterval(0); });
-		dmui::ui::TextWrapped("%s", CostHelp().c_str());
+		ui::native::DrawNote(CostHelp());
 	}
 
 	void ABComparison::DrawResults()
 	{
 		if (_testing) {
 			const auto progress = GetProgress();
-			dmui::ui::Text("Variant %s (%s): %.1f seconds left",
-				_variantB ? "B" : "A", (_variantB ? _labelB : _labelA).c_str(), progress.windowSecondsLeft);
+			const auto side = SideName(_variantB ? _labelB : _labelA);
+			auto line = std::vformat(i18n::Tr("Measuring: {}, {:.0f} seconds left", "正在测量：{}，还剩 {:.0f} 秒"), std::make_format_args(side, progress.windowSecondsLeft));
 			if (progress.scripted)
-				dmui::ui::Text("Window %d of %d", progress.window, progress.windows);
-		}
-		std::vector<std::string> changes;
-		for (const auto& [feature, values] : _b.live) {
-			const auto baseline = _a.live.find(feature);
-			if (baseline == _a.live.end())
-				continue;
-			for (const auto& [key, value] : values) {
-				const auto* original = baseline->second.get(key);
-				if (original && toml::node_view<const toml::node>{ original } == toml::node_view<const toml::node>{ &value })
-					continue;
-				std::ostringstream text;
-				text << feature->GetName() << "." << key.str() << ": ";
-				if (original)
-					original->visit([&](const auto& node) { text << node; });
-				text << " -> ";
-				value.visit([&](const auto& node) { text << node; });
-				changes.push_back(text.str());
-			}
-		}
-		const auto& ownershipA = _a.ownership;
-		const auto& ownershipB = _b.ownership;
-		if (ownershipA.enableShaders != ownershipB.enableShaders)
-			changes.push_back(std::format("ShaderOwnership.enable_shaders: {} -> {}", ownershipA.enableShaders, ownershipB.enableShaders));
-		for (const auto& target : engine::GetShaderInjectionTargets()) {
-			if (ownershipA.targets[target.id] != ownershipB.targets[target.id])
-				changes.push_back(std::format("ShaderOwnership.targets.{}: {} -> {}", target.name, ownershipA.targets[target.id], ownershipB.targets[target.id]));
-		}
-		if (!changes.empty()) {
-			const auto title = std::format("Changes from {}", _labelA);
-			if (const ui::Section section{ "overlay-ab-changes", title.c_str(), ui::Collapsible{ .count = changes.size(), .framed = false } }; section) {
-				for (const auto& change : changes)
-					dmui::ui::TextUnformatted(change.c_str());
-			}
+				line += std::vformat(i18n::Tr(" (part {} of {})", "（第 {} 段，共 {} 段）"), std::make_format_args(progress.window, progress.windows));
+			ui::native::DrawNote(line);
 		}
 		if (!_testError.empty())
-			dmui::ui::Text("A/B error: %s", _testError.c_str());
+			ui::native::DrawNote(std::format("{}{}", i18n::Tr("The test stopped: ", "测试中止："), _testError));
 		const auto summary = Summarize();
 		if (!summary)
 			return;
-		if (_scripted && summary->comparable) {
-			const auto margin = summary->deltaStdErr ? std::format(" \u00b1 {:.2f}", *summary->deltaStdErr) : std::string{};
-			dmui::ui::Text("%s minus %s: %+.2f ms%s per frame (%.2f ms / %.1f FPS %s, %.2f ms / %.1f FPS %s)",
-				_labelB.c_str(), _labelA.c_str(), summary->delta, margin.c_str(),
-				summary->meanB, summary->fpsB, _labelB.c_str(), summary->meanA, summary->fpsA, _labelA.c_str());
+		if (summary->comparable) {
+			const auto line = [](std::string_view a_label, double a_ms, double a_fps) {
+				ui::native::DrawNote(std::format("{}{}{:.2f} ms · {:.0f} FPS", SideName(a_label), i18n::Tr(": ", "："), a_ms, a_fps));
+			};
+			line(_labelA, summary->meanA, summary->fpsA);
+			line(_labelB, summary->meanB, summary->fpsB);
+			ui::native::DrawNote(std::format("{}{:+.2f}{} ms", i18n::Tr("Difference per frame: ", "每帧相差："), summary->delta,
+				summary->deltaStdErr ? std::format(" ± {:.2f}", *summary->deltaStdErr) : std::string{}));
 		}
-		dmui::ui::Text("%s: %d frames, %.1f seconds, %d excluded, %.1f%% valid", ValidityName(summary->validity).data(),
-			summary->frames, summary->duration, summary->excluded, summary->validPercent);
-		if (_scripted)
-			return;
-		if (!dmui::ui::BeginTable("ABResults", 7, dmui::ui::TableFlags::kSortable))
-			return;
-		const char* labels[]{ "Shader Type", "A Avg", "B Avg", "Delta", "A Median", "B Median", "Median Delta" };
-		const auto sort = SortHeaders(labels, 3);
-		auto rows = _aggregator.GetAggregatedResults();
-		SortRows(rows, sort, [&sort](const auto& row) {
-			switch (sort.column) {
-			case 1:
-				return row.meanA;
-			case 2:
-				return row.meanB;
-			case 4:
-				return row.medianA;
-			case 5:
-				return row.medianB;
-			case 6:
-				return row.medianB - row.medianA;
-			default:
-				return row.delta;
-			}
-		});
-		for (const auto& row : rows) {
-			dmui::ui::TableNextRow();
-			(void)dmui::ui::TableSetColumnIndex(0);
-			dmui::ui::TextUnformatted(row.label.c_str());
-			const float values[]{ row.meanA, row.meanB, row.delta, row.medianA, row.medianB, row.medianB - row.medianA };
-			for (int i = 0; i < 6; ++i) {
-				(void)dmui::ui::TableSetColumnIndex(i + 1);
-				const bool available = (i == 0 || i == 3) ? row.frameCountA > 0 :
-				                       (i == 1 || i == 4) ? row.frameCountB > 0 :
-				                                            row.frameCountA > 0 && row.frameCountB > 0;
-				if (!available) {
-					dmui::ui::TextUnformatted("-");
-				} else if (i == 2 || i == 5) {
-					DrawDelta(i == 2 ? row.meanA : row.medianA, i == 2 ? row.meanB : row.medianB);
-				} else {
-					const float counterpart = i == 0 ? row.meanB : i == 1 ? row.meanA :
-					                                           i == 3     ? row.medianB :
-					                                                        row.medianA;
-					const auto tone = row.frameCountA > 0 && row.frameCountB > 0 ?
-					                      ComparisonTone(values[i], counterpart) :
-					                      dmui::TextTone::kInherit;
-					DrawMilliseconds(values[i], tone);
-				}
-				if (row.shaderType == -1 && row.frameCountA > 0 && row.frameCountB > 0)
-					ui::Tooltip("A (%s): %.2f FPS; B (%s): %.2f FPS", _labelA.c_str(), Util::CalcFPS(row.meanA), _labelB.c_str(), Util::CalcFPS(row.meanB));
-			}
-		}
-		dmui::ui::EndTable();
+		const char* validity = ValidityText(summary->validity);
+		ui::native::DrawNote(std::vformat(i18n::Tr("{}. {} frames in {:.0f} seconds, {} left out.", "{}。共 {} 帧、{:.0f} 秒，剔除 {} 帧。"),
+			std::make_format_args(validity, summary->frames, summary->duration, summary->excluded)));
 	}
 }

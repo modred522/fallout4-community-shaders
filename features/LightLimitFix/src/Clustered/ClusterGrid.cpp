@@ -4,8 +4,11 @@
 #include "Render/ComputeScope.h"
 #include "Render/Engine.h"
 #include "Render/RenderExtents.h"
+#include "Render/Scene/SharedHiZ.h"
+#include "Render/SharedData.h"
 #include "Utils/CSUtil.h"
 
+#include <atomic>
 #include <stdexcept>
 
 namespace cs::features::light_limit_fix
@@ -14,6 +17,21 @@ namespace cs::features::light_limit_fix
 	{
 		constexpr auto kBuildPath = L"Data\\Shaders\\LightLimitFix\\ClusterBuildingCS.hlsl";
 		constexpr auto kCullPath = L"Data\\Shaders\\LightLimitFix\\ClusterCullingCS.hlsl";
+		constexpr auto kCullHiZPath = L"Data\\Shaders\\FO4\\LightLimitFix\\ClusterCullingHiZCS.hlsl";
+
+		struct alignas(16) LightCullingHiZCB
+		{
+			std::uint32_t LightCount = 0;
+			std::uint32_t HiZEnabled = 0;
+			std::uint32_t HiZMip0Dim[2]{};
+			std::uint32_t ClusterSize[4]{};
+			std::uint32_t RenderDim[2]{};
+			float NearPlane = 1.0f;
+			float Pad0 = 0.0f;
+		};
+		static_assert(sizeof(LightCullingHiZCB) == 48);
+
+		std::atomic<bool> g_hizOcclusionEnabled{ false };
 
 		template <class T>
 		std::unique_ptr<buffer::StructuredBuffer> MakeBuffer(std::string_view a_name, std::uint32_t a_count,
@@ -49,10 +67,13 @@ namespace cs::features::light_limit_fix
 
 		_buildShader = util::RequireComputeShader("LightLimitFix/ClusterBuilding.CS", kBuildPath);
 		_cullShader = util::RequireComputeShader("LightLimitFix/ClusterCulling.CS", kCullPath);
+		_cullHiZShader = util::CompileComputeShader("LightLimitFix/ClusterCullingHiZ.CS", kCullHiZPath);
 		_buildCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<LightBuildingCB>());
 		_cullCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<LightCullingCB>());
+		_cullHiZCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<LightCullingHiZCB>());
 		_buildCB->SetName("LLF Cluster Building CB");
 		_cullCB->SetName("LLF Cluster Culling CB");
+		_cullHiZCB->SetName("LLF Cluster Culling HiZ CB");
 
 		_lights = MakeBuffer<LightData>("LLF Lights", kMaxLights, true);
 		_cones = MakeBuffer<ConeData>("LLF Cones", kMaxLights, true);
@@ -107,7 +128,12 @@ namespace cs::features::light_limit_fix
 			ID3D11UnorderedAccessView* none = nullptr;
 			context->CSSetUnorderedAccessViews(0, 1, &none, nullptr);
 		}
-		{
+		_lastLightCount = lightCount;
+		_lastClusterSize = clusterSize;
+		const bool deferToHiZ = g_hizOcclusionEnabled.load(std::memory_order_acquire) &&
+		                        render::SharedHiZ::IsEnabled() &&
+		                        _cullHiZShader != nullptr;
+		if (!deferToHiZ) {
 			render::annotation::ScopedEvent event("LightLimitFix::ClusterCull");
 			const UINT reset[4]{};
 			context->ClearUnorderedAccessViewUint(_lightIndexCounter->UAV(), reset);
@@ -120,6 +146,59 @@ namespace cs::features::light_limit_fix
 			context->CSSetShader(_cullShader.get(), nullptr, 0);
 			context->Dispatch((clusterSize[0] + 15) / 16, (clusterSize[1] + 15) / 16, (clusterSize[2] + 3) / 4);
 		}
+		return true;
+	}
+
+	void ClusterGrid::SetHiZOcclusionEnabled(bool a_enabled) noexcept
+	{
+		g_hizOcclusionEnabled.store(a_enabled, std::memory_order_release);
+	}
+
+	bool ClusterGrid::IsHiZOcclusionEnabled() noexcept
+	{
+		return g_hizOcclusionEnabled.load(std::memory_order_acquire);
+	}
+
+	bool ClusterGrid::RefineWithSharedHiZ(const engine::WorldCameraRecord& a_camera)
+	{
+		if (!g_hizOcclusionEnabled.load(std::memory_order_acquire) || !render::SharedHiZ::IsEnabled() || !_cullHiZShader)
+			return false;
+		auto* context = engine::GetImmediateContext();
+		const auto clusterCount = _lastClusterSize[0] * _lastClusterSize[1] * _lastClusterSize[2];
+		if (!context || clusterCount == 0 || !_clusters || !_lights || !_lightIndexCounter || !_lightIndexList || !_lightGrid)
+			return false;
+
+		auto* maxHiZ = render::SharedHiZ::GetCurrentMaxDepthSRV();
+		const auto hizInfo = render::SharedHiZ::GetInfo();
+		const auto depth = engine::GetCameraDepthParameters(a_camera);
+		const auto renderExt = render::GetRenderResolution().render;
+
+		LightCullingHiZCB cb{};
+		cb.LightCount = _lastLightCount;
+		cb.HiZEnabled = (maxHiZ && hizInfo.maxMip0Width > 0u && hizInfo.maxMip0Height > 0u) ? 1u : 0u;
+		cb.HiZMip0Dim[0] = hizInfo.maxMip0Width;
+		cb.HiZMip0Dim[1] = hizInfo.maxMip0Height;
+		cb.ClusterSize[0] = _lastClusterSize[0];
+		cb.ClusterSize[1] = _lastClusterSize[1];
+		cb.ClusterSize[2] = _lastClusterSize[2];
+		cb.RenderDim[0] = renderExt.width;
+		cb.RenderDim[1] = renderExt.height;
+		cb.NearPlane = depth.y;
+		_cullHiZCB->Update(cb);
+
+		ComputeScope scope(context, 3, 0, 3, 1);
+		render::ScopedComputeSharedDataBinding substrate(context);
+		render::annotation::ScopedEvent event("LightLimitFix::ClusterCullHiZ");
+		const UINT reset[4]{};
+		context->ClearUnorderedAccessViewUint(_lightIndexCounter->UAV(), reset);
+		auto* constants = _cullHiZCB->CB();
+		ID3D11ShaderResourceView* srvs[]{ _clusters->SRV(), _lights->SRV(), maxHiZ };
+		ID3D11UnorderedAccessView* uavs[]{ _lightIndexCounter->UAV(), _lightIndexList->UAV(), _lightGrid->UAV() };
+		context->CSSetConstantBuffers(0, 1, &constants);
+		context->CSSetShaderResources(0, 3, srvs);
+		context->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
+		context->CSSetShader(_cullHiZShader.get(), nullptr, 0);
+		context->Dispatch((_lastClusterSize[0] + 15) / 16, (_lastClusterSize[1] + 15) / 16, (_lastClusterSize[2] + 3) / 4);
 		return true;
 	}
 }

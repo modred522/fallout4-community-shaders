@@ -40,10 +40,13 @@ namespace cs::features::unified_water
 
 	struct CacheHeader
 	{
-		std::uint32_t label = 0x48435457;
+		// "WTC2": includes terrain LOD grid origin (originX/Y) and landless ocean cells.
+		std::uint32_t label = 0x32435457;
 		std::int32_t width{};
 		std::int32_t height{};
 		Bounds bounds{};
+		std::int32_t originX{};
+		std::int32_t originY{};
 		std::int32_t dataCount{};
 	};
 
@@ -53,32 +56,36 @@ namespace cs::features::unified_water
 		return a_header.label == CacheHeader{}.label && a_header.width > 0 && a_header.height > 0 &&
 		       a_header.width <= 512 && a_header.height <= 512 && b.minX >= -512 && b.minY >= -512 &&
 		       b.maxX <= 511 && b.maxY <= 511 &&
+		       a_header.originX >= -512 && a_header.originX <= 511 &&
+		       a_header.originY >= -512 && a_header.originY <= 511 &&
 		       static_cast<std::int64_t>(b.maxX) - b.minX + 1 == a_header.width &&
 		       static_cast<std::int64_t>(b.maxY) - b.minY + 1 == a_header.height &&
 		       a_header.dataCount >= 0 && a_length >= sizeof(CacheHeader) &&
 		       static_cast<std::uintmax_t>(a_header.dataCount) <= (a_length - sizeof(CacheHeader)) / sizeof(Instruction);
 	}
 
-	inline std::int32_t GetLODCoord(std::int32_t a_level, std::int32_t a_cell)
+	inline std::int32_t GetLODCoord(std::int32_t a_level, std::int32_t a_cell, std::int32_t a_origin = 0)
 	{
-		return a_cell >= 0 ? a_cell / a_level : (a_cell - (a_level - 1)) / a_level;
+		const auto rel = a_cell - a_origin;
+		return rel >= 0 ? rel / a_level : (rel - (a_level - 1)) / a_level;
 	}
 
 	inline void GenerateInstructions(std::int32_t lodLevel, Bounds bounds,
-		const std::vector<CellData>& cellData, std::vector<Instruction>& instructions)
+		const std::vector<CellData>& cellData, std::vector<Instruction>& instructions,
+		std::int32_t originX = 0, std::int32_t originY = 0)
 	{
 		const auto [minX, minY, maxX, maxY] = bounds;
 		const auto width = maxX - minX + 1;
 		const auto height = maxY - minY + 1;
-		const auto lodMinX = GetLODCoord(lodLevel, minX);
-		const auto lodMinY = GetLODCoord(lodLevel, minY);
-		const auto lodMaxX = GetLODCoord(lodLevel, maxX);
-		const auto lodMaxY = GetLODCoord(lodLevel, maxY);
+		const auto lodMinX = GetLODCoord(lodLevel, minX, originX);
+		const auto lodMinY = GetLODCoord(lodLevel, minY, originY);
+		const auto lodMaxX = GetLODCoord(lodLevel, maxX, originX);
+		const auto lodMaxY = GetLODCoord(lodLevel, maxY, originY);
 		std::vector<bool> processed(lodLevel * lodLevel);
 		for (auto lodY = lodMinY; lodY <= lodMaxY; ++lodY) {
 			for (auto lodX = lodMinX; lodX <= lodMaxX; ++lodX) {
-				const auto baseX = lodX * lodLevel - minX;
-				const auto baseY = lodY * lodLevel - minY;
+				const auto baseX = originX + lodX * lodLevel - minX;
+				const auto baseY = originY + lodY * lodLevel - minY;
 				std::ranges::fill(processed, false);
 				for (std::int32_t localY = 0; localY < lodLevel; ++localY) {
 					for (std::int32_t localX = 0; localX < lodLevel; ++localX) {

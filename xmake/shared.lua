@@ -1,6 +1,6 @@
 function main(target)
     local shared = {
-        root = "extern/community-shaders-shared",
+        root = "vendor/community-shaders-shared",
         shaders = {
             "package/Shaders/Common/DummyVSTexCoord.hlsl",
             "package/Shaders/Common/FrameBuffer.hlsli",
@@ -12,30 +12,48 @@ function main(target)
             "package/Shaders/Common/ColorSpaces.hlsli",
             "package/Shaders/Common/TransferFunctions.hlsli",
             "package/Shaders/Common/FastMath.hlsli",
+            "package/Shaders/Common/FlareOcclusion.hlsli",
             "package/Shaders/Common/SharedData.hlsli",
             "package/Shaders/Common/BRDF.hlsli",
             "package/Shaders/Common/GBuffer.hlsli",
+            "package/Shaders/Common/LightDisk.hlsli",
             "package/Shaders/Common/PreExposure.hlsli",
             "package/Shaders/Common/Random.hlsli",
             "package/Shaders/Common/Shading.hlsli",
             "package/Shaders/Common/ShadowSampling.hlsli",
             "package/Shaders/Common/Spherical Harmonics/SphericalHarmonics.hlsli",
             "features/Cloud Shadows/Shaders/CloudShadows/CloudShadows.hlsli",
-            "features/Dynamic Cubemaps/Shaders/DynamicCubemaps",
+            "features/Dynamic Cubemaps/Shaders/DynamicCubemaps/CaptureCommon.hlsli",
+            "features/Dynamic Cubemaps/Shaders/DynamicCubemaps/CubemapCommon.hlsli",
+            "features/Dynamic Cubemaps/Shaders/DynamicCubemaps/DetectCaptureLightingCS.hlsl",
+            "features/Dynamic Cubemaps/Shaders/DynamicCubemaps/DynamicCubemaps.hlsli",
+            "features/Dynamic Cubemaps/Shaders/DynamicCubemaps/InferCubemapCS.hlsl",
+            "features/Dynamic Cubemaps/Shaders/DynamicCubemaps/SpecularIrradianceCS.hlsl",
+            "features/Dynamic Cubemaps/Shaders/DynamicCubemaps/UpdateCubemapCS.hlsl",
+            "features/Dynamic Cubemaps/Shaders/DynamicCubemaps/defaultcubemap.dds",
             "features/Extended Materials/Shaders/ExtendedMaterials",
+            "features/Extended Translucency/Shaders/ExtendedTranslucency/ExtendedTranslucency.hlsli",
+            "features/Hair Specular/Shaders/Hair/HairShading.hlsli",
+            "features/Hair Specular/Shaders/Hair/TangentShift.dds",
             "features/HDR Display/Shaders/HDRDisplay/HDROutputCS.hlsl",
-            "features/HDR Display/Shaders/HDRDisplay/UIBrightnessCS.hlsl",
             "features/IBL/Shaders/IBL/DiffuseIBLCS.hlsl",
             "features/IBL/Shaders/IBL/IBL.hlsli",
             "features/Skylighting/Shaders/Skylighting/Skylighting.hlsli",
             "features/Skylighting/Shaders/Skylighting/UpdateProbesCS.hlsl",
-            "features/Screen Space GI/Shaders/ScreenSpaceGI",
-            "features/Subsurface Scattering/Shaders/SubsurfaceScattering",
+            "features/Post Processing/Shaders/PostProcessing/common.hlsli",
+            "features/Post Processing/Shaders/PostProcessing/fullscreen.hlsli",
+            "features/Post Processing/Shaders/PostProcessing/LocalExposure",
+            "features/Post Processing/Shaders/PostProcessing/ColorGrading",
+            "features/Subsurface Scattering/Shaders/SubsurfaceScattering/Burley.hlsli",
+            "features/Subsurface Scattering/Shaders/SubsurfaceScattering/DiffuseExtractionCS.hlsl",
+            "features/Subsurface Scattering/Shaders/SubsurfaceScattering/SSSCommon.hlsli",
             "features/Light Limit Fix/Shaders/LightLimitFix/Common.hlsli",
             "features/Light Limit Fix/Shaders/LightLimitFix/Attenuation.hlsli",
             "features/Light Limit Fix/Shaders/LightLimitFix/LightLimitFix.hlsli",
             "features/Light Limit Fix/Shaders/LightLimitFix/ClusterBuildingCS.hlsl",
             "features/Light Limit Fix/Shaders/LightLimitFix/ClusterCullingCS.hlsl",
+            -- STBN blue-noise texture shared by ScreenSpaceReflections (legacy XeGTAO shaders removed in Phase 1).
+            "features/Screen Space GI/Shaders/ScreenSpaceGI/fast_2uges.dds",
             "features/Screen-Space Shadows/Shaders/ScreenSpaceShadows/RaymarchCS.hlsl",
             "features/Screen-Space Shadows/Shaders/ScreenSpaceShadows/bend_sss_gpu.hlsli",
             "features/Screen-Space Shadows/Shaders/ScreenSpaceShadows/ScreenSpaceShadows.hlsli",
@@ -44,9 +62,6 @@ function main(target)
             "features/Terrain Shadows/Shaders/TerrainShadows/TerrainShadows.hlsli",
             "features/Terrain Variation/Shaders/TerrainVariation/TerrainVariation.hlsli",
             "features/Upscaling/Shaders/Upscaling/RCAS/RCAS.hlsl",
-            "features/Volumetric Shadows/Shaders/VolumetricShadows/BlurShadowCS.hlsl",
-            "features/Volumetric Shadows/Shaders/VolumetricShadows/DownsampleShadowCS.hlsl",
-            "features/Volumetric Shadows/Shaders/VolumetricShadows/VolumetricShadows.hlsli",
             "features/Water Effects/Shaders/WaterEffects/watercaustics.dds",
             "features/Water Effects/Shaders/WaterEffects/WaterCaustics.hlsli",
             "features/Water Effects/Shaders/WaterEffects/WaterParallax.hlsli"
@@ -63,6 +78,8 @@ function main(target)
             "src/Features/RemoteControl/NvPerf.h",
             "src/Features/RemoteControl/NvPerf.cpp",
             "src/Features/RemoteControl/NvPerfHost.h",
+            "src/Features/UnifiedWater/LoadWatchdog.h",
+            "src/Features/UnifiedWater/LoadWatchdog.cpp",
             "src/Utils/PerfUtils.h",
             "src/Utils/WinApi.h",
             "src/Utils/WinApi.cpp",
@@ -73,12 +90,23 @@ function main(target)
             "src/Features/ScreenSpaceShadows/bend_sss_cpu.h"
         },
         licenses = {
-            "package/SKSE/Plugins/CommunityShaders/Licenses/LICENSE-SebH-MIT.txt"
+            "package/SKSE/Plugins/CommunityShaders/Licenses/LICENSE-SebH-MIT.txt",
+            "features/Post Processing/Shaders/PostProcessing/ColorGrading/Include/RenoDX.MIT.LICENSE"
         },
         includedirs = {
             "src",
             "src/Features/ScreenSpaceShadows",
             "extern/sk_hdr_png/include"
+        },
+        -- Explicit local overrides that shadow files inside vendor/community-shaders-shared.
+        -- Each entry asserts that the local replacement exists AND the shadowed upstream file still matches
+        -- its recorded SHA-256 so submodule upgrades fail loudly until local diffs are re-audited (P1-9).
+        overrides = {
+            {
+                shadow = "features/Skylighting/Shaders/Skylighting/Skylighting.hlsli",
+                local_path = "features/Skylighting/Shaders/Skylighting/Skylighting.hlsli",
+                upstream_sha256 = "0a4681cf87eefd45a102ae87dbeab60eeeffcd23ae6c40b54ba505bc75b0f5f8"
+            }
         }
     }
     local root = path.join(os.projectdir(), shared.root)
@@ -94,6 +122,21 @@ function main(target)
         assert(not seen[key], "duplicate shared entry: " .. entry)
         seen[key] = true
         return source
+    end
+    shared.shadowed = {}
+    for _, ov in ipairs(shared.overrides) do
+        local upstream_file = path.join(root, ov.shadow)
+        local local_file = path.join(os.projectdir(), ov.local_path)
+        assert(os.isfile(local_file),
+            "local shader override missing: " .. ov.local_path)
+        assert(os.isfile(upstream_file),
+            "shadowed upstream shader missing: " .. ov.shadow)
+        local actual_sha = hash.sha256(upstream_file):lower()
+        assert(actual_sha == ov.upstream_sha256:lower(),
+            string.format(
+                "upstream shader '%s' changed (expected sha256 %s, got %s); re-diff '%s' and update xmake/shared.lua",
+                ov.shadow, ov.upstream_sha256, actual_sha, ov.local_path))
+        shared.shadowed[ov.shadow:gsub("\\", "/"):lower()] = true
     end
     for _, entry in ipairs(shared.shaders) do
         checked(entry, os.isdir(path.join(root, entry)))
@@ -111,7 +154,7 @@ function main(target)
         local source = checked(entry, false)
         if target then
             target:add("installfiles", source,
-                { prefixdir = "F4SE/Plugins/FO4CommunityShaders/Licenses" })
+                { prefixdir = "F4SE/Plugins/CommonwealthShaders/Licenses" })
         end
     end
     for _, entry in ipairs(shared.includedirs) do

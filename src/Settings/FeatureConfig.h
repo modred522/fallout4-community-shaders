@@ -4,19 +4,21 @@
 #include "Settings/SettingsMetadata.h"
 
 #include <array>
+#include <charconv>
 #include <cstdint>
 #include <filesystem>
 #include <limits>
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 #include <toml++/toml.hpp>
 
 namespace cs::feature_config
 {
 	inline constexpr char kConfigPath[] =
-		"Data\\F4SE\\Plugins\\FO4CommunityShaders\\FO4CommunityShaders.toml";
+		"Data\\F4SE\\Plugins\\CommonwealthShaders\\CommonwealthShaders.toml";
 
 	enum class FileLoadStatus
 	{
@@ -43,6 +45,9 @@ namespace cs::feature_config
 		std::vector<std::string> warnings;
 	};
 
+	// Erases values their field cannot read, warning for each; returns the count.
+	std::size_t Sanitize(const settings::SchemaView& a_schema, toml::table& a_table, std::string_view a_path,
+		std::vector<std::string>& a_warnings);
 	std::string RenderDocument(const settings::Registry& a_registry, const toml::table& a_root);
 	RefreshResult Initialize(settings::Registry a_registry);
 	RefreshResult InitializeAt(const std::filesystem::path& a_path, settings::Registry a_registry);
@@ -50,6 +55,8 @@ namespace cs::feature_config
 	RefreshResult Reload();
 	toml::table GetRoot();
 	std::optional<toml::table> GetFeature(std::string_view a_key);
+	// Values the last Initialize or Reload reset to their defaults.
+	std::size_t ResetValueCount();
 
 	struct ShaderOwnershipTargets
 	{
@@ -138,6 +145,19 @@ namespace cs::feature_config
 		std::uint64_t& a_value,
 		std::uint64_t a_min = std::numeric_limits<std::uint64_t>::min(),
 		std::uint64_t a_max = std::numeric_limits<std::uint64_t>::max());
+	// A float as the double of its shortest decimal (0.6f as 0.6, not 0.6000000238418579), so the file shows the value as
+	// it was set; the float's own double where that decimal would not read back as the same float.
+	[[nodiscard]] inline double TomlDouble(float a_value) noexcept
+	{
+		std::array<char, 32> buffer{};
+		const auto [end, error] = std::to_chars(buffer.data(), buffer.data() + buffer.size(), a_value);
+		double shortest = 0.0;
+		if (error == std::errc{} && std::from_chars(buffer.data(), end, shortest).ec == std::errc{} && static_cast<float>(shortest) == a_value)
+			return shortest;
+		return static_cast<double>(a_value);
+	}
+	[[nodiscard]] inline double TomlDouble(double a_value) noexcept { return a_value; }
+
 	ScalarReadStatus ReadFloat(
 		const toml::table& a_table,
 		std::string_view a_key,
@@ -157,11 +177,5 @@ namespace cs::feature_config
 		double a_max = std::numeric_limits<double>::max());
 	ScalarReadStatus ReadString(const toml::table& a_table, std::string_view a_key, std::string& a_value);
 
-	struct ActivationResult
-	{
-		bool load{ false };
-		bool valid{ true };
-	};
-
-	ActivationResult ParseActivation(const toml::table& a_table);
+	bool ParseActivation(const toml::table& a_table);
 }

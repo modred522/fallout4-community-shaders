@@ -41,6 +41,10 @@ namespace cs::features::light_limit_fix
 
 		void Gather(RE::ShadowSceneNode& a_scene, const DirectX::XMFLOAT4& a_posAdjust,
 			SidecarSnapshot a_snapshot, LocalShadowResolver a_localShadow = nullptr);
+		// World-space (non-frustum-culled) gather for view-invariant GI surface relighting.
+		void GatherWorld(RE::ShadowSceneNode& a_scene, const DirectX::XMFLOAT4& a_posAdjust,
+			float a_maxRangeUnits, std::size_t a_maxCount,
+			SidecarSnapshot a_snapshot, LocalShadowResolver a_localShadow = nullptr);
 		void Clear();
 
 		std::span<const LightData> Lights() const noexcept { return _lights; }

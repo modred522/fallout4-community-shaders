@@ -1,3 +1,4 @@
+#include "../features/Translucency/src/TranslucencyDraw.h"
 #include "CSSha1.h"
 #include "Check.h"
 #include "FeatureShaderDeclarations.h"
@@ -31,18 +32,26 @@ namespace cs::log
 	}
 }
 
+namespace cs::shader_test
+{
+	// Register, semantic name and index, mask.
+	using Signature = std::vector<std::tuple<UINT, std::string, UINT, BYTE>>;
+}
+
 namespace
 {
+	using cs::shader_test::IsHex;
+	using cs::shader_test::Require;
+
 	struct Row
 	{
 		cs::shader_test::StockShaderRow source;
 		std::string actual;
+		std::string digest;  // the features-on compile's code (FO4CS_SHADER_TEST_DIGESTS)
+		cs::shader_test::Signature inputs;  // of the glass variants TranslucentForward.hlsl stands in for
 		bool owned = false;
 		bool contributed = false;
 	};
-
-	using cs::shader_test::IsHex;
-	using cs::shader_test::Require;
 
 	std::filesystem::path ModulePath(HMODULE a_module)
 	{
@@ -131,21 +140,18 @@ namespace
 		return a_featuresOn ? Contributions(cs::shader_test::GetFeatureShaderContributions()) : Contributions{};
 	}
 
-	auto CompileStage(const cs::engine::ShaderFamilyDescriptor& a_descriptor, const std::filesystem::path& a_shaderRoot,
-		Contributions a_contributions, cs::engine::GameRuntime a_runtime, const cs::engine::ShaderDefineOptions& a_options = {})
+	auto CompileFor(cs::engine::ShaderInjectionTarget a_target, cs::engine::ShaderStage a_stage, const cs::engine::ShaderVariantCompilationDescriptor& a_shader,
+		const std::filesystem::path& a_shaderRoot, Contributions a_contributions, cs::engine::GameRuntime a_runtime, const cs::engine::ShaderDefineOptions& a_options = {})
 	{
-		const auto family = cs::engine::BuildShaderFamilyCompilationDescriptor(a_descriptor);
-		Require(family.has_value(), "unresolved");
 		std::string error;
-		const auto contributions = a_contributions;
 		const auto request = cs::engine::BuildEffectiveShaderCompileRequest(
-			*cs::engine::GetShaderInjectionTarget(a_descriptor.target), a_descriptor.stage, *family, contributions, a_runtime, &error);
+			*cs::engine::GetShaderInjectionTarget(a_target), a_stage, a_shader, a_contributions, a_runtime, &error);
 		Require(request.has_value(), "invalid-compile-request: " + error);
 		cs::engine::ShaderVariantCompilationRequest variant;
 		variant.sourcePath = a_shaderRoot / request->sourcePath;
 		variant.entryPoint = request->entryPoint;
 		variant.profile = request->profile;
-		variant.stage = a_descriptor.stage;
+		variant.stage = a_stage;
 		variant.defines.assign(request->defines.begin(), request->defines.end());
 		for (const auto& [name, value] : a_options)
 			variant.defines.emplace_back(std::string(name), std::string(value));
@@ -153,6 +159,14 @@ namespace
 		auto compiled = cs::shader_test::Compile(recipe);
 		Require(compiled.succeeded, "compile-error: " + FirstErrorLine(compiled.error));
 		return compiled;
+	}
+
+	auto CompileStage(const cs::engine::ShaderFamilyDescriptor& a_descriptor, const std::filesystem::path& a_shaderRoot,
+		Contributions a_contributions, cs::engine::GameRuntime a_runtime, const cs::engine::ShaderDefineOptions& a_options = {})
+	{
+		const auto family = cs::engine::BuildShaderFamilyCompilationDescriptor(a_descriptor);
+		Require(family.has_value(), "unresolved");
+		return CompileFor(a_descriptor.target, a_descriptor.stage, *family, a_shaderRoot, a_contributions, a_runtime, a_options);
 	}
 
 	bool ContributesTo(const cs::engine::ShaderReplacementRegistration& a_contribution, const cs::engine::ShaderFamilyDescriptor& a_family)
@@ -166,13 +180,25 @@ namespace
 		return declaration ? declaration->GetShaderDefineOptions(a_target, true) : cs::engine::ShaderDefineOptions{};
 	}
 
+	// A draw scope compiles these on top of the contributions.
+	std::vector<const cs::engine::ScopedShaderDefine*> ScopedDefines(const cs::engine::ShaderFamilyDescriptor& a_family)
+	{
+		std::vector<const cs::engine::ScopedShaderDefine*> result;
+		for (const auto* define : cs::engine::GetScopedShaderDefineRegistry()) {
+			if (define->target == a_family.target && define->stage == a_family.stage &&
+				define->source == cs::engine::ResolveShaderSourceName(a_family))
+				result.push_back(define);
+		}
+		return result;
+	}
+
 	auto ReflectSignature(const auto& a_bytecode, bool a_input)
 	{
 		winrt::com_ptr<ID3D11ShaderReflection> reflection;
 		Require(SUCCEEDED(D3DReflect(a_bytecode.data(), a_bytecode.size(), IID_PPV_ARGS(reflection.put()))), "D3DReflect failed");
 		D3D11_SHADER_DESC desc{};
 		Require(SUCCEEDED(reflection->GetDesc(&desc)), "Signature description failed");
-		std::vector<std::tuple<UINT, std::string, UINT, BYTE>> signature;
+		cs::shader_test::Signature signature;
 		for (UINT i = 0; i < (a_input ? desc.InputParameters : desc.OutputParameters); ++i) {
 			D3D11_SIGNATURE_PARAMETER_DESC parameter{};
 			Require(SUCCEEDED(a_input ? reflection->GetInputParameterDesc(i, &parameter) : reflection->GetOutputParameterDesc(i, &parameter)),
@@ -263,11 +289,73 @@ namespace
 		return selected;
 	}
 
-	std::string Compile(const Row& a_row, const std::filesystem::path& a_shaderRoot, bool a_featuresOn, bool a_debugViews,
-		cs::engine::GameRuntime a_runtime)
+	bool IsGlassVariant(const cs::engine::ShaderFamilyDescriptor& a_family)
+	{
+		return a_family.target == cs::engine::ShaderInjectionTarget::kEffect && a_family.stage == cs::engine::ShaderStage::kPixel &&
+		       cs::features::translucency::GetVariantFlags(cs::engine::BuildShaderFamilyCompilationDescriptor(a_family)->defines);
+	}
+
+	// One compile of the pixel shader that glass draws run in place of the effect shader (engine::SubstitutePixelShader).
+	struct TranslucentForward
+	{
+		bool vertexColor = false;
+		bool globalIllumination = true;
+		const cs::engine::ShaderReplacementRegistration* alone = nullptr;  // beside Light Limit Fix, which it needs
+		std::string error;
+		cs::shader_test::Signature inputs;
+
+		void Compile(const std::filesystem::path& a_shaderRoot, cs::engine::GameRuntime a_runtime)
+		{
+			using namespace cs::features::translucency;
+			cs::engine::ShaderVariantCompilationDescriptor shader{ .sourcePath = std::filesystem::path(kForwardShader).wstring(), .entryPoint = "main", .profile = "ps_5_0", .defines = { { "PSHADER", "1" } } };
+			if (vertexColor)
+				shader.defines.emplace(kVertexColorDefine, "1");
+			if (globalIllumination)
+				shader.defines.emplace("GLOBAL_ILLUMINATION", "1");
+			std::vector<cs::engine::ShaderReplacementRegistration> contributions;
+			std::ranges::copy_if(cs::shader_test::GetFeatureShaderContributions(), std::back_inserter(contributions), [&](const auto& contribution) {
+				return !alone || &contribution == alone || contribution.contributor == "LightLimitFix";
+			});
+			try {
+				const auto compiled = CompileFor(cs::engine::ShaderInjectionTarget::kEffect, cs::engine::ShaderStage::kPixel, shader, a_shaderRoot, contributions, a_runtime);
+				inputs = ReflectSignature(compiled.bytecode, true);
+			} catch (const std::exception& failure) {
+				error = failure.what();
+			}
+		}
+	};
+
+	// Every feature together for each input layout, or each feature alone, or none unless the run covers glass.
+	std::vector<TranslucentForward> SelectTranslucentForward(const std::vector<Row>& a_rows, bool a_featuresOn, bool a_isolated)
+	{
+		std::vector<TranslucentForward> result;
+		if (!a_featuresOn || std::ranges::none_of(a_rows, [](const Row& row) { return row.owned && row.contributed && IsGlassVariant(row.source.Family()); }))
+			return result;
+		if (!a_isolated)
+			return { { .vertexColor = false }, { .vertexColor = true } };
+		result.push_back({ .vertexColor = true, .globalIllumination = false });
+		for (const auto& contribution : cs::shader_test::GetFeatureShaderContributions()) {
+			if (contribution.targetId == cs::engine::ShaderInjectionTarget::kEffect)
+				result.push_back({ .vertexColor = true, .globalIllumination = false, .alone = &contribution });
+		}
+		return result;
+	}
+
+	std::string Compile(Row& a_row, const std::filesystem::path& a_shaderRoot, bool a_featuresOn, bool a_debugViews,
+		cs::engine::GameRuntime a_runtime, std::string* a_digest = nullptr)
 	{
 		const auto family = a_row.source.Family();
 		const auto compiled = CompileStage(family, a_shaderRoot, AllContributions(a_featuresOn), a_runtime);
+		if (a_digest)
+			*a_digest = cs::shader_test::CodeDigest(compiled.bytecode.data(), compiled.bytecode.size());
+		if (a_featuresOn && IsGlassVariant(family))
+			a_row.inputs = ReflectSignature(compiled.bytecode, true);
+		if (const auto folder = cs::shader_test::DisassemblyRoot()) {
+			char descriptor[16];
+			std::snprintf(descriptor, sizeof(descriptor), "0x%08x", a_row.source.descriptor);
+			cs::shader_test::WriteDisassembly(*folder / (a_row.source.targetName + "_" + cs::engine::ProfileForStage(a_row.source.stage) + "_" + descriptor + ".asm"),
+				compiled.bytecode.data(), compiled.bytecode.size());
+		}
 		if (a_featuresOn) {
 			// One fullscreen debug view is selected at a time, beside every other feature.
 			for (const auto& contribution : cs::shader_test::GetFeatureShaderContributions()) {
@@ -276,6 +364,8 @@ namespace
 				if (const auto options = FullscreenDebugOptions(contribution, family.target); !options.empty())
 					CompileStage(family, a_shaderRoot, AllContributions(true), a_runtime, options);
 			}
+			for (const auto* define : ScopedDefines(family))
+				CompileStage(family, a_shaderRoot, AllContributions(true), a_runtime, { { define->name, "1" } });
 			if (family.stage != cs::engine::ShaderStage::kCompute &&
 				std::ranges::any_of(cs::shader_test::GetFeatureShaderContributions(), [&](const auto& contribution) {
 					return contribution.targetId == family.target && contribution.requiresGraphicsPair;
@@ -310,6 +400,10 @@ namespace
 				CompileStage(family, a_shaderRoot, Contributions(&contribution, 1), a_runtime);
 				if (const auto options = FullscreenDebugOptions(contribution, family.target); !options.empty())
 					CompileStage(family, a_shaderRoot, Contributions(&contribution, 1), a_runtime, options);
+				for (const auto* define : ScopedDefines(family)) {
+					if (define->owner == contribution.feature->GetShaderDefineDeclaration())
+						CompileStage(family, a_shaderRoot, Contributions(&contribution, 1), a_runtime, { { define->name, "1" } });
+				}
 			} catch (const std::exception& error) {
 				return contribution.contributor + ": " + FirstErrorLine(error.what());
 			}
@@ -338,6 +432,13 @@ int main(int a_argc, char** a_argv)
 				return 1;
 		}
 		ResolveOwnership(rows, shaderRoot);
+		if (const auto only = cs::shader_test::OnlyRows(); !only.empty() && featuresOn) {
+			for (auto& row : rows) {
+				char key[96];
+				std::snprintf(key, sizeof(key), ",%s:0x%08x,", row.source.targetName.c_str(), row.source.descriptor);
+				row.contributed = row.contributed && only.find(key) != std::string::npos;
+			}
+		}
 		const auto total = featuresOn ?
 		                       static_cast<std::size_t>(std::ranges::count(rows, true, &Row::contributed)) :
 		                       rows.size();
@@ -345,18 +446,53 @@ int main(int a_argc, char** a_argv)
 		if (total == 0)
 			return 1;
 		const auto debugRows = featuresOn && !isolated ? SelectDebugRows(rows) : std::vector<bool>(rows.size());
+		auto translucent = SelectTranslucentForward(rows, featuresOn, isolated);
 		const auto start = std::chrono::steady_clock::now();
-		ParallelFor(rows.size(), [&](std::size_t index) {
+		ParallelFor(translucent.size() + rows.size(), [&](std::size_t index) {
+			if (index < translucent.size()) {
+				translucent[index].Compile(shaderRoot, table.runtime);
+				return;
+			}
+			index -= translucent.size();
 			if (!rows[index].owned || (featuresOn && !rows[index].contributed))
 				return;
 			try {
 				rows[index].actual = isolated ? CompileIsolated(rows[index], shaderRoot, table.runtime) :
-				                                Compile(rows[index], shaderRoot, featuresOn, debugRows[index], table.runtime);
+				                                Compile(rows[index], shaderRoot, featuresOn, debugRows[index], table.runtime, featuresOn ? &rows[index].digest : nullptr);
 			} catch (const std::exception& error) {
 				rows[index].actual = "error: " + FirstErrorLine(error.what());
 			}
 		});
 		const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+		for (const auto& shader : translucent)
+			CHECK_MSG(shader.error.empty(), "TranslucentForward (" + (shader.alone ? shader.alone->contributor : std::string(shader.vertexColor ? "vertex colors" : "plain")) + "): " + shader.error);
+		if (!isolated && !translucent.empty()) {
+			// It runs behind the vertex shaders of these variants, whose outputs the effect shader's inputs name.
+			std::size_t glass = 0;
+			for (const auto& row : rows) {
+				if (row.inputs.empty())
+					continue;
+				++glass;
+				const bool vertexColor = cs::engine::BuildShaderFamilyCompilationDescriptor(row.source.Family())->defines.contains(cs::features::translucency::kVertexColorDefine);
+				for (const auto& input : translucent[vertexColor ? 1 : 0].inputs)
+					CHECK_MSG(std::ranges::contains(row.inputs, input), "TranslucentForward reads " + std::get<1>(input) + std::to_string(std::get<2>(input)) + " at register " +
+																			std::to_string(std::get<0>(input)) + ", which an effect variant does not provide");
+			}
+			std::printf("TranslucentForward: %zu inputs fit %zu glass variants\n", translucent[1].inputs.size(), glass);
+		}
+		if (const auto folder = cs::shader_test::DigestRoot(); folder && featuresOn && !isolated) {
+			std::filesystem::create_directories(*folder);
+			const auto name = "features-on-" + std::filesystem::path(a_argv[2]).stem().string() + ".tsv";
+			std::ofstream file(*folder / name);
+			for (const auto& row : rows) {
+				if (!row.owned || !row.contributed)
+					continue;
+				char descriptor[16];
+				std::snprintf(descriptor, sizeof(descriptor), "0x%08x", row.source.descriptor);
+				file << row.source.targetName << '\t' << row.source.nativeName << '\t' << cs::engine::ProfileForStage(row.source.stage) << '\t'
+					 << descriptor << '\t' << row.source.ordinal << '\t' << (row.actual.empty() ? row.digest : "failed") << '\n';
+			}
+		}
 		std::size_t failed = 0;
 		std::size_t unowned = 0;
 		std::map<std::tuple<std::string, std::string, std::string>, std::pair<const Row*, std::size_t>> featureFailures;

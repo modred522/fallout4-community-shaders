@@ -29,8 +29,12 @@ namespace cs::engine
 	// Runs after the pass list is built or reused; a_passes may be null.
 	using PostLightingRenderPassesCallback = void (*)(const LightingRenderPassesCall&, const RE::BSShaderProperty::RenderPassArray* a_passes);
 
+	// Returns true to suppress building/returning native passes for a geometry (replaced by GPU-driven G-Buffer).
+	using SuppressLightingRenderPassesPredicate = bool (*)(const LightingRenderPassesCall&) noexcept;
+
 	// Register in Load/OnPostPostLoad; callbacks run on accumulation threads.
 	bool RegisterPreLightingRenderPasses(PreLightingRenderPassesCallback a_callback, HookPriority a_priority = HookPriority::Default);
 	bool RegisterPreLightingRenderPasses(Feature& a_owner, PreLightingRenderPassesCallback a_callback, HookPriority a_priority = HookPriority::Default);
 	bool RegisterPostLightingRenderPasses(Feature& a_owner, PostLightingRenderPassesCallback a_callback, HookPriority a_priority = HookPriority::Default);
+	bool RegisterSuppressLightingRenderPasses(SuppressLightingRenderPassesPredicate a_predicate, HookPriority a_priority = HookPriority::Default);
 }

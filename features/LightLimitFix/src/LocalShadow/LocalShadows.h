@@ -29,6 +29,8 @@ namespace cs::features::light_limit_fix
 		void Begin(const LocalShadowConfig& a_config, const DirectX::XMFLOAT4& a_eye);
 		// Gather: requests the light's copy and flags it once cached; assigns no slot.
 		void Resolve(RE::BSShadowLight& a_light, LightData& a_data);
+		// World-space GI gather: reads any already-cached shadow slot without requesting new engine copies.
+		void ResolveReadOnly(RE::BSShadowLight& a_light, LightData& a_data) const;
 		// Right after the light's Render, while its map is still bound.
 		void OnRendered(RE::BSShadowLight& a_light, engine::ShadowLightKind a_kind);
 		// After every light rendered, before forward draws.
@@ -85,7 +87,7 @@ namespace cs::features::light_limit_fix
 		std::optional<CopyJob> Capture(Slot& a_slot, RE::BSShadowLight& a_light, engine::ShadowLightKind a_kind);
 		bool Copy(const CopyJob& a_job, std::uint32_t a_slot);
 
-		std::mutex _mutex;
+		mutable std::mutex _mutex;
 		std::atomic<bool> _ready{ false };
 		std::atomic<std::uint32_t> _samples{ 0 };
 		std::atomic<float> _texelSize{ 0 }, _filterRadius{ 0 };

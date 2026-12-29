@@ -2,7 +2,7 @@
 
 #include <renderdoc_app.h>
 
-#include <DearModdingUI/Client.h>
+#include <shellapi.h>
 #include <toml++/toml.hpp>
 
 #include <algorithm>
@@ -13,8 +13,8 @@
 #include <memory>
 #include <system_error>
 
-#include "Host/HostClient.h"
 #include "Log.h"
+#include "Menu/I18n.h"
 #include "Menu/Menu.h"
 #include "Menu/Section.h"
 #include "Menu/SettingsEdit.h"
@@ -80,16 +80,15 @@ namespace cs::features
 			}
 		}
 
-		// FO4: the host owns native external opening, including failure reporting.
-		void OpenCaptureLocation(const std::filesystem::path& a_path, DMUI_ExternalTargetKind a_kind)
+		void OpenCaptureLocation(const std::filesystem::path& a_path)
 		{
-			const auto utf8 = util::PathToUtf8(std::filesystem::absolute(a_path));
-			auto& client = host::HostClient::Get().Client();
-			std::uint32_t nativeError{};
-			if (!client.OpenExternal({ .targetKind = a_kind, .target = utf8.c_str() }, &nativeError)) {
-				L->warn("Failed to open '{}': {} (native error {})",
-					utf8, DMUI_ResultToString(client.LastResult()), nativeError);
-				cs::Menu::ShowToast("Could not open the capture location; see log.", 4.0, DMUI_STATUS_SEVERITY_ERROR, "RenderDoc");
+			std::error_code ec;
+			const auto abs = std::filesystem::absolute(a_path, ec);
+			const auto target = ec ? a_path : abs;
+			const auto res = reinterpret_cast<std::intptr_t>(::ShellExecuteW(nullptr, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+			if (res <= 32) {
+				L->warn("Failed to open '{}' (ShellExecuteW={})", util::PathToUtf8(target), res);
+				cs::Menu::ShowToast("Could not open the capture location; see log.", 4.0, ui::ToastSeverity::kError, "RenderDoc");
 			}
 		}
 
@@ -165,7 +164,7 @@ namespace cs::features
 			if (path.empty()) {
 				return std::nullopt;
 			}
-			path /= "FO4CommunityShaders/captures";
+			path /= "CommonwealthShaders/captures";
 			return path;
 		}
 
@@ -230,8 +229,13 @@ namespace cs::features
 			return false;
 		}
 
-		if (getApi(eRENDERDOC_API_Version_1_7_0, reinterpret_cast<void**>(&_api)) != 1 || !_api) {
-			a_error = std::format("RenderDoc runtime load failed for '{}': RENDERDOC_GetAPI rejected API version 1.7.0", pathUtf8);
+		_apiSupports17 = false;
+		if (getApi(eRENDERDOC_API_Version_1_7_0, reinterpret_cast<void**>(&_api)) == 1 && _api) {
+			_apiSupports17 = true;
+		} else if (getApi(eRENDERDOC_API_Version_1_6_0, reinterpret_cast<void**>(&_api)) == 1 && _api) {
+			L->info("RenderDoc runtime '{}' provides API 1.6.0 (RenderDoc < 1.40); restricting calls to 1.6.0 ABI.", pathUtf8);
+		} else {
+			a_error = std::format("RenderDoc runtime load failed for '{}': RENDERDOC_GetAPI rejected API versions 1.7.0 and 1.6.0", pathUtf8);
 			_api = nullptr;
 			FreeLibrary(_module);
 			_module = nullptr;
@@ -249,7 +253,7 @@ namespace cs::features
 		ApplyCapturePath();
 		_captures.Attach(_api);
 		_captureCount.store(_captures.Count(), std::memory_order_relaxed);
-		shader_cache::SetDebugCompile(true);
+		shader_cache::SetDebugCompile(_settings.unoptimizedShaders ? shader_cache::DebugCompile::kUnoptimized : shader_cache::DebugCompile::kOptimized);
 		L->info("RenderDoc runtime loaded from '{}'", pathUtf8);
 		return true;
 	}
@@ -545,7 +549,7 @@ namespace cs::features
 			cs::Menu::ShowToast(
 				std::format("RenderDoc capture aborted: {}", request.error().message),
 				4.0,
-				DMUI_STATUS_SEVERITY_WARNING,
+				ui::ToastSeverity::kWarning,
 				"RenderDoc");
 			return;
 		}
@@ -647,7 +651,6 @@ namespace cs::features
 
 	void RenderDoc::DrawSettings()
 	{
-		// FO4: visible controls and native dialogs are owned by the forwarding host.
 		settings::SettingsEdit edit{ *this };
 		const auto field = edit.Bind(_live);
 
@@ -656,12 +659,12 @@ namespace cs::features
 		const bool d3d12Available =
 			_d3d12TargetAvailable.load(std::memory_order_acquire);
 		const std::array captureTargets{
-			dmui::ChoiceOption<CaptureTarget>{
+			ui::ChoiceOption<CaptureTarget>{
 				CaptureTarget::kEngineD3D11,
 				d3d11Available ? "Engine D3D11" : "Engine D3D11 - unavailable",
 				"engine-d3d11",
 				d3d11Available },
-			dmui::ChoiceOption<CaptureTarget>{
+			ui::ChoiceOption<CaptureTarget>{
 				CaptureTarget::kTemporalD3D12,
 				d3d12Available ? "Temporal D3D12" : "Temporal D3D12 - unavailable",
 				"temporal-d3d12",
@@ -669,112 +672,53 @@ namespace cs::features
 		};
 		if (const ui::Section section{ "renderdoc-settings", "Capture Settings" }; section) {
 			field.Choice(&Settings::captureTarget, captureTargets, { .label = "Capture target" });
-			if (!CaptureTargetAvailable()) {
-				dmui::ui::TextDisabled(
-					"Selected capture target is unavailable.");
-			}
+			if (!CaptureTargetAvailable())
+				ui::native::DrawNote("Selected capture target is unavailable.");
 
 			field(&Settings::dllPath, { .label = "DLL path" });
 			field(&Settings::captureFolder, { .label = "Capture folder" });
-
+			field(&Settings::unoptimizedShaders, { .label = "Unoptimized shaders" });
 			field(&Settings::captureFrameCount);
-			dmui::ui::TextDisabled("Required free space: %llu MiB.",
-				renderdoc::RequiredSpaceBytes(_live.Draft().captureFrameCount) / (1024 * 1024));
-
-			// Not persisted: the text is embedded in the next capture, then cleared.
-			ui::DrawField(
-				{ "renderdoc-comments", { .label = "Comments", .help = "Embedded in the next .rdc." } },
-				_commentsBuf[0] != 0,
-				[&](const char* a_label) {
-					const bool changed = dmui::ui::InputTextMultiline(a_label,
-						_commentsBuf.data(), _commentsBuf.size(),
-						dmui::ui::Vec2{ 0, dmui::ui::GetTextLineHeightWithSpacing() * 3 });
-					return ui::EditResult{ changed, dmui::ui::IsItemDeactivatedAfterEdit() };
-				},
-				[&] { _commentsBuf[0] = 0; });
+			const auto requiredMiB = renderdoc::RequiredSpaceBytes(_live.Draft().captureFrameCount) / (1024 * 1024);
+			ui::native::DrawNote(std::vformat(i18n::Tr("Needs {} MiB of free space.", "需要 {} MiB 可用空间。"), std::make_format_args(requiredMiB)));
 		}
 
 		if (const ui::Section section{ "renderdoc-capture", "Capture" }; section) {
-			dmui::ui::BeginDisabled(!_api || !CaptureTargetAvailable());
-			if (dmui::ui::Button("Trigger Capture"))
+			if (ui::native::DrawActionButton("##rd_trigger", "Trigger Capture", {}, !_api || !CaptureTargetAvailable()))
 				TriggerCapture();
-			dmui::ui::EndDisabled();
-			dmui::ui::TextWrapped(kPerformanceWarning);
-			dmui::ui::TextWrapped("Upscaling and frame generation may be incompatible with captures.");
-
+			ui::native::DrawNote(kPerformanceWarning);
+			ui::native::DrawNote("Upscaling and frame generation may be incompatible with captures.");
 			if (!_api)
-				dmui::ui::TextDisabled("Runtime load failed - install RenderDoc or fix the DLL path, then restart.");
+				ui::native::DrawNote("Runtime load failed - install RenderDoc or fix the DLL path, then restart.");
 		}
 
 		if (const ui::Section section{ "renderdoc-captures", "Captures" }; section) {
 			try {
-				if (dmui::ui::Button("Open Capture Directory"))
-					OpenCaptureLocation(_resolvedCaptureFolder, DMUI_EXTERNAL_TARGET_DIRECTORY);
-				dmui::ui::SameLine();
-				if (dmui::ui::Button("Copy Directory Path"))
-					dmui::ui::SetClipboardText(_resolvedCaptureFolderUtf8.c_str());
-				dmui::ui::TextDisabled("Capture Directory: %s", _resolvedCaptureFolderUtf8.c_str());
+				if (ui::native::DrawActionButton("##rd_open_dir", "Open Capture Directory"))
+					OpenCaptureLocation(_resolvedCaptureFolder);
+				ui::native::DrawNote(_resolvedCaptureFolderUtf8);
 				const auto usageMiB = _captures.DiskUsageBytes() / (1024 * 1024);
-				dmui::ui::Text("Capture Size: %.2f GiB", static_cast<double>(usageMiB) / 1024.0);
-				if (usageMiB > 0 && dmui::ui::Button("Clear All Captures"))
-					Menu::Get().RequestClearRenderDocCaptures();
+				const double usageGiB = static_cast<double>(usageMiB) / 1024.0;
+				ui::native::DrawNote(std::vformat(i18n::Tr("{:.2f} GiB used.", "已占用 {:.2f} GiB。"), std::make_format_args(usageGiB)));
+				if (usageMiB > 0 && ui::native::DrawActionButton("##rd_clear_all", "Clear All Captures"))
+					ClearCaptures();
 				DrawCaptureFiles();
 			} catch (const std::filesystem::filesystem_error& error) {
-				dmui::ui::TextWrapped("Capture directory unavailable: %s", error.what());
+				ui::native::DrawNote(std::format("{}{}", i18n::Tr("The capture folder is not available: ", "截帧文件夹不可用："), error.what()));
 			}
 		}
 	}
 
 	void RenderDoc::DrawCaptureFiles()
 	{
-		const bool refresh = dmui::ui::Button("Refresh List");
+		const bool refresh = ui::native::DrawActionButton("##rd_refresh", "Refresh List");
 		auto files = _captures.Inventory(refresh);
-		dmui::ui::SameLine();
-		dmui::ui::TextDisabled("(%zu files)", files.size());
 		if (files.empty()) {
-			dmui::ui::TextDisabled("No capture files found.");
+			ui::native::DrawNote("No capture files found.");
 			return;
 		}
-		// FO4: forwarded headers expose sort buttons instead of ImGui sort specs or double clicks.
-		if (!dmui::ui::BeginTable("renderdoc-captures", 3,
-				dmui::ui::TableFlags::kBorders | dmui::ui::TableFlags::kRowBg))
-			return;
-		dmui::ui::TableNextRow(dmui::ui::TableRowFlags::kHeaders);
-		const std::array headers{ "Filename", "Size", "Created" };
-		for (int column = 0; column < 3; ++column) {
-			(void)dmui::ui::TableSetColumnIndex(column);
-			if (dmui::ui::Button(headers[column])) {
-				_fileSortDescending = _fileSort == column ? !_fileSortDescending : column == 2;
-				_fileSort = column;
-			}
-		}
-		std::ranges::sort(files, [this](const auto& a, const auto& b) {
-			const auto comparison = _fileSort == 0 ? a.path.filename().compare(b.path.filename()) :
-			                        _fileSort == 1 ? (a.bytes > b.bytes) - (a.bytes < b.bytes) :
-			                                         (a.modified > b.modified) - (a.modified < b.modified);
-			return _fileSortDescending ? comparison > 0 : comparison < 0;
-		});
-		for (const auto& file : files) {
-			const auto filename = util::PathToUtf8(file.path.filename());
-			const auto path = util::PathToUtf8(file.path);
-			dmui::ui::PushID(path.c_str());
-			dmui::ui::TableNextRow();
-			(void)dmui::ui::TableSetColumnIndex(0);
-			if (dmui::ui::Button(filename.c_str()))
-				OpenCaptureLocation(file.path, DMUI_EXTERNAL_TARGET_VIRTUAL_FILE);
-			ui::Tooltip(path.c_str());
-			if (!file.deletionError.empty())
-				dmui::ui::TextWrapped("Deletion failed: %s", file.deletionError.c_str());
-			(void)dmui::ui::TableSetColumnIndex(1);
-			dmui::ui::Text("%.1f %s",
-				static_cast<float>(file.bytes) / (file.bytes >= 1024 * 1024 ? 1024 * 1024 : 1024),
-				file.bytes >= 1024 * 1024 ? "MB" : "KB");
-			(void)dmui::ui::TableSetColumnIndex(2);
-			const auto created = std::format("{:%F %R}", std::chrono::clock_cast<std::chrono::system_clock>(file.modified));
-			dmui::ui::TextUnformatted(created.c_str());
-			dmui::ui::PopID();
-		}
-		dmui::ui::EndTable();
+		const auto count = files.size();
+		ui::native::DrawNote(std::vformat(i18n::Tr("Captures in the folder: {}", "共 {} 个截帧文件。"), std::make_format_args(count)));
 	}
 
 	namespace

@@ -5,8 +5,10 @@
 #include "Log.h"
 #include "Utils/HookOwner.h"
 
+#include <algorithm>
 #include <cstring>
 #include <format>
+#include <iterator>
 #include <utility>
 #include <vector>
 
@@ -52,17 +54,16 @@ namespace cs::engine
 			       a_bytes[3] == 0xFF && a_bytes[4] == 0x50 && a_bytes[5] == a_vtableOffset;
 		}
 
-		constexpr std::size_t kIndirectCallLength = 7;
+		constexpr std::size_t kTailJumpLength = 7;
 
-		// call qword ptr [r10+disp32]: 41 FF 92 <disp32>.
-		[[nodiscard]] constexpr bool IsR10IndirectCall(
-			std::span<const std::uint8_t, kIndirectCallLength> a_bytes,
-			std::uint16_t a_vtableOffset) noexcept
+		// A 3-byte opcode then disp32, the vtable offset.
+		struct Disp32Indirect
 		{
-			return a_bytes[0] == 0x41 && a_bytes[1] == 0xFF && a_bytes[2] == 0x92 &&
-			       a_bytes[3] == (a_vtableOffset & 0xFF) && a_bytes[4] == (a_vtableOffset >> 8) &&
-			       a_bytes[5] == 0 && a_bytes[6] == 0;
-		}
+			std::array<std::uint8_t, 3> opcode;
+			std::string_view mnemonic;
+		};
+		// jmp qword ptr [rax+disp32]: 48 FF A0 <disp32>.
+		constexpr Disp32Indirect kRaxTailJump{ { 0x48, 0xFF, 0xA0 }, "jmp [rax" };
 
 		template <std::size_t SiteLength>
 		std::expected<void, std::string> RedirectCall(std::uintptr_t a_site, std::uintptr_t a_thunk) noexcept
@@ -115,6 +116,42 @@ namespace cs::engine
 			std::memcpy(read.bytes.data(), reinterpret_cast<const void*>(read.site), N);
 			return read;
 		}
+
+		template <class Target>
+		std::expected<std::uintptr_t, std::string> ResolveDisp32Site(
+			const SiteAnchor<Target>& a_anchor,
+			const Disp32Indirect& a_form) noexcept
+		{
+			const auto read = ReadSite<kTailJumpLength>(a_anchor);
+			if (!read)
+				return std::unexpected(read.error());
+			const auto& [site, bytes] = *read;
+			const auto offset = a_anchor.target.offset;
+			if (!std::ranges::equal(std::span(bytes).first<3>(), a_form.opcode) ||
+				bytes[3] != (offset & 0xFF) || bytes[4] != (offset >> 8) || bytes[5] != 0 || bytes[6] != 0) {
+				return std::unexpected(std::format(
+					"{}: {} has no {}+{:#x}] at {:#x} (bytes {:02X} {:02X} {:02X} {:02X} {:02X} {:02X} {:02X})",
+					a_anchor.name, RuntimeLabel(), a_form.mnemonic, offset, site,
+					bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6]));
+			}
+			return site;
+		}
+		std::string FormatBytes(std::span<const std::uint8_t> a_bytes)
+		{
+			std::string out;
+			out.reserve(a_bytes.size() * 3);
+			for (std::size_t i = 0; i < a_bytes.size(); ++i) {
+				if (i > 0)
+					out.push_back(' ');
+				std::format_to(std::back_inserter(out), "{:02X}", a_bytes[i]);
+			}
+			return out;
+		}
+	}
+
+	bool IsExecutableSite(std::uintptr_t a_site, std::size_t a_size) noexcept
+	{
+		return InsideText(a_site, a_size);
 	}
 
 	std::expected<std::uintptr_t, std::string> ResolveCallSite(
@@ -128,6 +165,7 @@ namespace cs::engine
 		const auto classification = ClassifyCallSite(bytes, site, expected);
 		switch (classification.kind) {
 		case CallSiteKind::kExpected:
+			cs::log::Get("cs.render.enginecallsite")->debug("{}: resolved {} call at {:#x} -> {:#x}", a_anchor.name, RuntimeLabel(), site, expected);
 			return site;
 		case CallSiteKind::kNotACall:
 			return std::unexpected(std::format(
@@ -137,8 +175,10 @@ namespace cs::engine
 		case CallSiteKind::kWrongTarget:
 			// A thunk call keeps the old target as its original, so it chains.
 			if (!InsideText(classification.target, 1) &&
-				cs::util::WarnIfForeignHook(a_anchor.name, classification.target))
+				cs::util::WarnIfForeignHook(a_anchor.name, classification.target)) {
+				cs::log::Get("cs.render.enginecallsite")->debug("{}: chained {} foreign call at {:#x} -> {:#x}", a_anchor.name, RuntimeLabel(), site, classification.target);
 				return site;
+			}
 			return std::unexpected(std::format(
 				"{}: {} call at {:#x} targets {:#x}, expected {:#x}",
 				a_anchor.name, RuntimeLabel(), site, classification.target, expected));
@@ -149,13 +189,10 @@ namespace cs::engine
 	std::expected<std::vector<std::uintptr_t>, std::string> ResolveSharedCallSites(
 		std::span<const CallSiteAnchor> a_anchors)
 	{
-		std::vector<std::uintptr_t> sites;
-		for (const auto& anchor : a_anchors) {
-			auto site = ResolveCallSite(anchor);
-			if (!site)
-				return std::unexpected(std::move(site.error()));
-			sites.push_back(*site);
-		}
+		auto resolved = ResolveAll(a_anchors);
+		if (!resolved)
+			return resolved;
+		const auto& sites = *resolved;
 		const auto target = &REL::ASM::CALL5::TARGET;
 		for (std::size_t i = 1; i < sites.size(); ++i) {
 			if (target(sites[i]) != target(sites[0])) {
@@ -164,7 +201,7 @@ namespace cs::engine
 					a_anchors[i].name, sites[i], target(sites[i]), a_anchors[0].name, target(sites[0])));
 			}
 		}
-		return sites;
+		return resolved;
 	}
 
 	std::expected<std::uintptr_t, std::string> ResolveCallSite(
@@ -180,23 +217,17 @@ namespace cs::engine
 				a_anchor.name, RuntimeLabel(), a_anchor.target.offset, site,
 				bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]));
 		}
+		cs::log::Get("cs.render.enginecallsite")->debug("{}: resolved {} context call [rax+{:#x}] at {:#x}", a_anchor.name, RuntimeLabel(), a_anchor.target.offset, site);
 		return site;
 	}
 
 	std::expected<std::uintptr_t, std::string> ResolveCallSite(
-		const ContextIndirectCallSiteAnchor& a_anchor) noexcept
+		const ContextTailJumpSiteAnchor& a_anchor) noexcept
 	{
-		const auto read = ReadSite<kIndirectCallLength>(a_anchor);
-		if (!read)
-			return std::unexpected(read.error());
-		const auto& [site, bytes] = *read;
-		if (!IsR10IndirectCall(bytes, a_anchor.target.offset)) {
-			return std::unexpected(std::format(
-				"{}: {} has no call [r10+{:#x}] at {:#x} (bytes {:02X} {:02X} {:02X} {:02X} {:02X} {:02X} {:02X})",
-				a_anchor.name, RuntimeLabel(), a_anchor.target.offset, site,
-				bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6]));
-		}
-		return site;
+		const auto resolved = ResolveDisp32Site(a_anchor, kRaxTailJump);
+		if (resolved)
+			cs::log::Get("cs.render.enginecallsite")->debug("{}: resolved {} tail jmp [rax+{:#x}] at {:#x}", a_anchor.name, RuntimeLabel(), a_anchor.target.offset, *resolved);
+		return resolved;
 	}
 
 	std::expected<void, std::string> WriteVerifiedPatch(
@@ -227,6 +258,38 @@ namespace cs::engine
 		return {};
 	}
 
+	std::expected<void, std::string> WritePatchGroup(
+		std::span<const PatchSiteAnchor> a_sites,
+		std::span<const std::uint8_t> a_patch) noexcept
+	{
+		const auto runtime = static_cast<std::size_t>(REX::FModule::GetRuntimeIndex());
+		std::vector<std::uintptr_t> sites;
+		for (const auto& anchor : a_sites) {
+			const auto site = RuntimeSite(anchor.function, anchor.offset);
+			const auto expected = anchor.target.runtime[runtime];
+			if (!InsideText(site, expected.size())) {
+				return std::unexpected(std::format(
+					"{}: patch site {:#x} is outside the {} executable code", anchor.name, site, RuntimeLabel()));
+			}
+			const std::span<const std::uint8_t> actual(reinterpret_cast<const std::uint8_t*>(site), expected.size());
+			if (std::memcmp(actual.data(), expected.data(), expected.size()) != 0) {
+				return std::unexpected(std::format(
+					"{}: {} bytes mismatch at {:#x} (actual [{}], expected [{}])",
+					anchor.name, RuntimeLabel(), site, FormatBytes(actual), FormatBytes(expected)));
+			}
+			sites.push_back(site);
+		}
+		for (std::size_t i = 0; i < sites.size(); ++i) {
+			if (auto written = WriteVerifiedPatch(sites[i], a_patch); !written) {
+				for (std::size_t j = 0; j < i; ++j)
+					(void)WriteVerifiedPatch(sites[j], a_sites[j].target.runtime[runtime].first(a_patch.size()));
+				return written;
+			}
+			cs::log::Get("cs.render.enginecallsite")->debug("{}: patched {} at {:#x} with [{}]", a_sites[i].name, RuntimeLabel(), sites[i], FormatBytes(a_patch));
+		}
+		return {};
+	}
+
 	std::expected<void, std::string> RedirectContextCall(
 		std::uintptr_t a_site,
 		std::uintptr_t a_thunk) noexcept
@@ -234,10 +297,16 @@ namespace cs::engine
 		return RedirectCall<6>(a_site, a_thunk);
 	}
 
-	std::expected<void, std::string> RedirectContextIndirectCall(
-		std::uintptr_t a_site,
-		std::uintptr_t a_thunk) noexcept
+	std::expected<void, std::string> RedirectContextCalls(
+		std::span<const ContextCallRedirect> a_redirects)
 	{
-		return RedirectCall<kIndirectCallLength>(a_site, a_thunk);
+		const auto sites = ResolveAll(a_redirects, &ContextCallRedirect::anchor);
+		if (!sites)
+			return std::unexpected(sites.error());
+		for (std::size_t i = 0; i < sites->size(); ++i) {
+			if (auto redirected = RedirectContextCall((*sites)[i], a_redirects[i].thunk); !redirected)
+				return redirected;
+		}
+		return {};
 	}
 }

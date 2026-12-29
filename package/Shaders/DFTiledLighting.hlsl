@@ -13,12 +13,23 @@
 #else
 
 #	if defined(VANILLA_PBR)
-#		include "FO4/VanillaPBR.hlsli"
+#		include "FO4/PBR.hlsli"
 #	endif
+#	if defined(SUBSURFACE_SCATTERING)
+#		include "FO4/Skin.hlsli"
+#	endif
+#	include "FO4/ShaderFixes.hlsli"
 #	include "FO4/SphereMapNormal.hlsli"
+#	include "FO4/HairSpecularConsumer.hlsli"
 #	ifdef LIGHT_LIMIT_FIX
 #		include "FO4/LightLimitFixConsumer.hlsli"
 StructuredBuffer<LightLimitFix::Light> LightLimitFixLights : register(t8);
+#	endif
+#	ifdef GLOBAL_ILLUMINATION
+#		include "FO4/VoxelLocalShadow.hlsli"
+#	endif
+#	ifdef FO4_FOLIAGE
+#		include "FO4/Foliage.hlsli"
 #	endif
 
 cbuffer TiledLightingParameters : register(b0)
@@ -89,7 +100,7 @@ float3 EvaluateAmbientGradient(float3 direction)
 	encoded.x = dot(TiledParams[4], directionH);
 	encoded.y = dot(TiledParams[5], directionH);
 	encoded.z = dot(TiledParams[6], directionH);
-	return exp2(log2(encoded) * 2.2);
+	return exp2(log2(ShaderFixes::LogInput(encoded)) * 2.2);
 }
 #	endif
 
@@ -139,12 +150,20 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 	viewData.yzw = -positionView * viewData.x;
 	float positionViewInverseLength = viewData.x;
 	float3 viewDirection = viewData.yzw;
-	float4 material = GBufferMaterial.Load(uint3(pixel, 0));
+	float4 materialStored = GBufferMaterial.Load(uint3(pixel, 0));
+	float4 material = ShaderFixes::VanillaMaterial(materialStored);
+	FO4_HAIR_DECODE(hair, float2(pixel), materialStored);
 
 	bool materialOne = abs(material.w * 255.0 - 1.0) < 0.25;
 	float materialSpecular = materialOne ? 0.0 : material.y;
 	FO4_AMBIENT_SKYLIGHTING_SET(float2(pixel), positionView, normalView);
 	diffuseAccum = FO4Ambient::Diffuse(EvaluateAmbientGradient(normalView), normalView);
+	FO4_HAIR_AMBIENT(hair, diffuseAccum, float2(pixel), positionView, EvaluateAmbientGradient);
+#		if defined(VANILLA_PBR)
+	const bool unifiedPbrAmbient = FO4PBR::IsPBRMaterial(material.w);
+	if (unifiedPbrAmbient)
+		diffuseAccum *= saturate(material.z);
+#		endif
 
 	float normalDotView = dot(normalView, viewDirection);
 	float3 reflectionDirection =
@@ -160,6 +179,25 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 		FO4Ambient::Specular(EvaluateAmbientGradient(reflectionDirection));
 	ambientReflection *= ambientSpecularFactor;
 	ambientReflection *= materialSpecular;
+#		if defined(SUBSURFACE_SCATTERING)
+	[branch] if (Skin::UseGGX(material.w))
+		ambientReflection = Skin::AmbientSpecular(normalDotView, material.x, material.y) *
+	                        FO4Ambient::Specular(EvaluateAmbientGradient(reflectionDirection));
+#		endif
+#		if defined(VANILLA_PBR)
+	[branch] if (unifiedPbrAmbient)
+	{
+		if (FO4PBR::HasDynamicCubemaps()) {
+			ambientReflection = 0.0;
+		} else {
+			const float3 pbrAmbBase = GBufferAlbedo.Load(uint3(pixel, 0)).rgb;
+			const float pbrAmbF0 = FO4PBR::DecodeDielectricF0(FO4PBR::EnvironmentGBufferTexture.Load(uint3(pixel, 0)).x);
+			const float3 F0 = lerp(pbrAmbF0.xxx, pbrAmbBase, saturate(material.y));
+			ambientReflection = FO4PBR::EvaluateEnvBRDF(material.x, saturate(normalDotView), F0) *
+			                    FO4Ambient::Specular(EvaluateAmbientGradient(reflectionDirection)) * saturate(material.z);
+		}
+	}
+#		endif
 	specularAccum = ambientReflection;
 #	endif
 
@@ -205,7 +243,9 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 			rsqrt(dot(-positionView, -positionView));
 		float3 viewDirection =
 			-positionView * positionViewInverseLength;
-		float4 material = GBufferMaterial.Load(uint3(pixel, 0));
+		float4 materialStored = GBufferMaterial.Load(uint3(pixel, 0));
+		float4 material = ShaderFixes::VanillaMaterial(materialStored);
+		FO4_HAIR_DECODE(hair, float2(pixel), materialStored);
 #	endif
 
 		float roughness = 1.0 - material.x;
@@ -213,11 +253,16 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 		float specularScale = material.y * 3.1415927;
 		bool materialOne = abs(material.w * 255.0 - 1.0) < 0.25;
 #	endif
-		float albedoAlpha = GBufferAlbedo.Load(uint3(pixel, 0)).w;
+		float4 albedoFull = GBufferAlbedo.Load(uint3(pixel, 0));
+		float albedoAlpha = albedoFull.w;
+#	if defined(VANILLA_PBR)
+		const bool isUnifiedPbr = FO4PBR::IsPBRMaterial(material.w);
+		float4 pbrEnvSample = isUnifiedPbr ? FO4PBR::EnvironmentGBufferTexture.Load(uint3(pixel, 0)) : float4(0.25, 0.0, 0.0, 0.0);
+#	endif
 		float specularExponent = exp2(material.x * 10.0 + 1.0);
 		lightCount = min(lightCount, 127u);
 
-		float materialNormalDotView = dot(material.xyz, viewDirection);
+		float materialNormalDotView = dot(ShaderFixes::HairDirection(materialStored), viewDirection);
 		float materialViewSine =
 			sqrt(1.0 - min(materialNormalDotView * materialNormalDotView, 1.0));
 		float normalDotView = dot(normalView, viewDirection);
@@ -249,6 +294,18 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 			exp2(log2(1.0 - normalDotViewSaturated) * 0.01);
 #	endif
 
+#	ifdef GLOBAL_ILLUMINATION
+		const bool giVoxelLocalShadowActive = !nearDepth && FO4VoxelLocalShadow::IsActive();
+		float3 pixelPosWS = 0.0;
+		float3 pixelNormalWS = 0.0;
+		[branch] if (giVoxelLocalShadowActive)
+		{
+			pixelPosWS = FO4VoxelLocalShadow::ViewToAbsWorld(positionView);
+			pixelNormalWS = FO4VoxelLocalShadow::ReconstructTiledGeoNormalWS(
+				MainDepth, pixel, depth, positionView, normalView, ClipToView, TiledParams[3].xy);
+		}
+#	endif
+
 		[loop] for (uint i = 0; i < lightCount; ++i)
 		{
 			TiledLight light = Lights[TileLists[tileIndex].Indices[i]];
@@ -276,7 +333,7 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 
 				if (materialOne) {
 					float materialNormalDotLight =
-						dot(material.xyz, lightDirection);
+						dot(ShaderFixes::HairDirection(materialStored), lightDirection);
 					float materialLightSine =
 						sqrt(1.0 - min(
 									   materialNormalDotLight * materialNormalDotLight,
@@ -356,22 +413,34 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 							visibilityB * max(tangentDot, 0.0) *
 								tangentRatio +
 							visibilityA;
-						diffuseFactors =
-							normalDotLightPositive * visibility;
+						diffuseFactors = ShaderFixes::LitOnly(
+							normalDotLight, normalDotLightPositive * visibility);
 					}
 					else
 					{
 						diffuseFactors = normalDotLightSaturated;
 					}
 					diffuse = light.Color * diffuseFactors;
+#	if defined(VANILLA_PBR)
+					[branch] if (isUnifiedPbr)
+						diffuse = light.Color * FO4PBR::EvaluateDirectDiffuseEx(normalView, viewDirection, lightDirection, material, albedoFull, pbrEnvSample);
+#	endif
 
 					[branch] if ((light.Flags & 16u) != 0)
 					{
 						// clang-format off
-#	if defined(VANILLA_PBR)
-						[branch] if (VanillaPBR::UseGGX(float2(pixel))) {
-						specular = light.Color * VanillaPBR::Evaluate(normalView, viewDirection, lightDirection,
+#	if defined(SUBSURFACE_SCATTERING)
+						[branch] if (Skin::UseGGX(material.w)) {
+						specular = light.Color * Skin::Specular(normalView, viewDirection, lightDirection,
 													 material.x, material.y, false, 0.0, material.w);
+						} else {
+#	endif
+#	if defined(VANILLA_PBR)
+						[branch] if (isUnifiedPbr) {
+						specular = light.Color * FO4PBR::EvaluateDirectSpecularEx(normalView, viewDirection, lightDirection,
+													 material, albedoFull, pbrEnvSample);
+						} else if (FO4PBR::UseEyeSpecialHandling(material.w)) {
+						specular = light.Color * FO4PBR::EvaluateEyeSpecular(normalView, viewDirection, lightDirection);
 						} else {
 #	endif
 						float3 halfway =
@@ -387,6 +456,9 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 							exp2(
 								log2(normalDotHalf) *
 								specularExponent);
+#	if defined(SUBSURFACE_SCATTERING)
+						distribution = Skin::NativeLobe(distribution, normalDotHalf, viewDotHalf, normalDotViewSaturated, specularExponent, material.w, specularScale * 0.31830989);
+#	endif
 
 						float viewDotHalfNonnegative =
 							max(viewDotHalf, 1.1920929e-07);
@@ -444,6 +516,12 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 #	if defined(VANILLA_PBR)
 						}
 #	endif
+#	if defined(SUBSURFACE_SCATTERING)
+						}
+#	endif
+#	if defined(SUBSURFACE_SCATTERING)
+						specular += light.Color * Skin::Sheen(normalView, viewDirection, lightDirection, material.w);
+#	endif
 						// clang-format on
 					}
 					else
@@ -459,8 +537,28 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 					rim *= rimView;
 					rim *= normalDotLightSaturated.z;
 					rim *= roughness;
+#	if defined(SUBSURFACE_SCATTERING)
+					rim *= Skin::RimScale(material.w);
+#	endif
+#	if defined(VANILLA_PBR)
+					if (isUnifiedPbr)
+						rim = 0.0;
+#	endif
 					diffuse += light.Color * rim;
 				}
+				FO4_HAIR_LIGHT(hair, diffuse, specular, float2(pixel), positionView, lightDirection, light.Color, (light.Flags & 16u) != 0);
+#	ifdef FO4_FOLIAGE
+				[branch] if (FO4Foliage::IsFoliageMaterial(material.w))
+				{
+					diffuse += FO4Foliage::EvaluateTransmission(light.Color, normalView, viewDirection, lightDirection, albedoAlpha);
+				}
+#	endif
+#	if defined(VANILLA_PBR)
+				[branch] if (FO4PBR::IsSubsurface(material.w))
+				{
+					specular += FO4PBR::EvaluateSubsurfaceTransmission(light.Color, normalView, viewDirection, lightDirection, material, albedoFull, pbrEnvSample);
+				}
+#	endif
 			} else {
 				specular = 0.0;
 			}
@@ -486,6 +584,25 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 			// FO4: t8 uses the same accepted-append index as native t6.
 			attenuation = FO4LightLimitFix::GetAttenuation(
 				lightData, sqrt(distanceSquared), attenuation);
+#	endif
+#	ifdef GLOBAL_ILLUMINATION
+			[branch] if (giVoxelLocalShadowActive)
+			{
+				// Sub-quantization early-out only (1e-4 linear stays <0.5/255 even at 10x interior exposure)
+				// with smooth fade over [1e-4, 4e-4] so dark rooms never show a hard iso-luminance contour ring.
+				const float contribLuma = dot(diffuse + specular, float3(0.2126, 0.7152, 0.0722)) * attenuation;
+				const bool skipVoxelShadow =
+#		ifdef LIGHT_LIMIT_FIX
+					((lightData.lightFlags & (FO4LightLimitFix::kLightFlagFakeFill | FO4LightLimitFix::kLightFlagNoVoxelShadow | LightLimitFix::LightFlags::ShadowCaster)) != 0u) ||
+#		endif
+					(contribLuma <= 1e-4);
+				if (!skipVoxelShadow) {
+					const float3 lightPosWS = FO4VoxelLocalShadow::ViewToAbsWorld(light.PositionRadius.xyz);
+					const float voxelVis = FO4VoxelLocalShadow::Evaluate(pixelPosWS, pixelNormalWS, lightPosWS);
+					const float fadeWeight = smoothstep(1e-4, 4e-4, contribLuma);
+					attenuation *= lerp(1.0, voxelVis, fadeWeight);
+				}
+			}
 #	endif
 
 			diffuseAccum += diffuse * attenuation;

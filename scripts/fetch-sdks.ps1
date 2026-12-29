@@ -11,7 +11,7 @@
 	directory, so concurrent runs can share one cache.
 
 .PARAMETER CacheDirectory
-	Where downloaded archives are kept. Defaults to %LOCALAPPDATA%\FO4CommunityShaders\sdk-cache,
+	Where downloaded archives are kept. Defaults to %LOCALAPPDATA%\CommonwealthShaders\sdk-cache,
 	shared across checkouts because every archive is digest-verified.
 
 .PARAMETER Force
@@ -37,7 +37,7 @@ if (-not (Test-Path -LiteralPath $manifestPath)) {
 }
 
 if (-not $CacheDirectory) {
-	$CacheDirectory = Join-Path $env:LOCALAPPDATA 'FO4CommunityShaders\sdk-cache'
+	$CacheDirectory = Join-Path $env:LOCALAPPDATA 'CommonwealthShaders\sdk-cache'
 }
 New-Item -ItemType Directory -Force -Path $CacheDirectory | Out-Null
 

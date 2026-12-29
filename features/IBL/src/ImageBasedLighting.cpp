@@ -2,7 +2,6 @@
 #include "Render/SharedDataLayout.h"
 #include "Render/SubstrateSlots.h"
 
-#include <DearModdingUI/Client.h>
 #include <d3d11.h>
 
 #include <span>
@@ -27,6 +26,7 @@
 #include "Telemetry/Telemetry.h"
 #include "Utils/CSUtil.h"
 #include "World/Sky.h"
+#include "World/Weather/Core.h"
 
 namespace cs::features
 {
@@ -50,7 +50,16 @@ namespace cs::features
 
 	bool ImageBasedLighting::Configure(const toml::table& a_config, std::string& a_error)
 	{
-		return _live.Configure(a_config, a_error) && _weather.Configure(a_config.get("weather"), a_error);
+		if (!_live.Configure(a_config, a_error) || !_weather.Configure(a_config.get("weather"), a_error))
+			return false;
+		for (const auto& warning : _weather.Warnings())
+			L->warn("Image-Based Lighting: {}", warning);
+		// The Weather page's base values and the IBL page's notes: these settings under the packs and your overrides.
+		weather::Attach(_weather, std::function<Settings()>([this] {
+			const std::lock_guard lock(_settingsMutex);
+			return _published;
+		}));
+		return true;
 	}
 
 	void ImageBasedLighting::PublishSettings()
@@ -62,11 +71,9 @@ namespace cs::features
 	void ImageBasedLighting::Load()
 	{
 		PublishSettings();
-		// FO4: Effect and DistantTree are not DC targets; require DC at load.
-		if (!DynamicCubemaps::GetSingleton()->IsLoaded()) {
-			FailLoad("Image Based Lighting requires Dynamic Cubemaps to be loaded.");
-			return;
-		}
+		// DALC modes >= 2 only need the sky reflection cube; warn rather than failing when Dynamic Cubemaps is not loaded.
+		if (!DynamicCubemaps::GetSingleton()->IsLoaded())
+			L->info("Image Based Lighting loaded without Dynamic Cubemaps: sky IBL remains active; Ratio modes (DALCMode < 2) need Dynamic Cubemaps.");
 		if (!engine::RegisterFeatureShaderBindings(*this, [this](engine::ShaderReplacementRegistration& registration) {
 				registration.bind = [this](ID3D11DeviceContext* a_context) { BindConsumer(a_context); };
 			})) {
@@ -88,7 +95,7 @@ namespace cs::features
 		if (!_registrationsReady.load(std::memory_order_acquire) || !a_device)
 			return;
 		const D3D11_TEXTURE2D_DESC texDesc{
-			.Width = 3,
+			.Width = 4,
 			.Height = 1,
 			.MipLevels = 1,
 			.ArraySize = 1,
@@ -122,8 +129,11 @@ namespace cs::features
 		create(_skySH, "IBL/SkySH");
 
 		_projectCompute = util::RequireComputeShader("IBL/DiffuseIBL.CS", L"Data\\Shaders\\IBL\\DiffuseIBLCS.hlsl");
+		_projectSkyUpperCompute = util::CompileShaderAs<ID3D11ComputeShader>(L"Data\\Shaders\\FO4\\IBL\\DiffuseSkyUpperIBLCS.hlsl");
+		if (_projectSkyUpperCompute)
+			render::annotation::SetName(_projectSkyUpperCompute.get(), "IBL/DiffuseSkyUpperIBL.CS");
 		_resourcesReady.store(true, std::memory_order_release);
-		L->info("SH textures ready: 2x 3x1 R16G16B16A16_FLOAT at t{}-t{}.", cs::render::kIblSHSlot.first, cs::render::kIblSHSlot.first + cs::render::kIblSHSlot.count - 1);
+		L->info("SH textures ready: 2x 4x1 R16G16B16A16_FLOAT at t{}-t{}.", cs::render::kIblSHSlot.first, cs::render::kIblSHSlot.first + cs::render::kIblSHSlot.count - 1);
 	}
 
 	std::string_view ImageBasedLighting::GetRegistrationFailureMessage() const
@@ -156,7 +166,7 @@ namespace cs::features
 			const std::lock_guard lock(_settingsMutex);
 			published = _published;
 		}
-		_frame.settings = _weather.EvaluateCurrentWeather(published);
+		_frame.settings = weather::Evaluate(_weather, published);
 		_frame.sceneDisabled = IsSceneDisabled(_frame.settings);
 		_frame.active = IsEnabled() && _frame.settings.EnableIBL && !_frame.sceneDisabled;
 		_frame.frame = frame;
@@ -193,6 +203,13 @@ namespace cs::features
 		const std::array<ID3D11ShaderResourceView*, cs::render::kIblSHSlot.count> views{ _envSH->srv.get(), _skySH->srv.get() };
 		engine::BindInjectionShaderResources(a_context, cs::render::kIblSHSlot.first, cs::render::kIblSHSlot.count, views.data());
 		_counters.consumerBinds.fetch_add(1, std::memory_order_relaxed);
+	}
+
+	ID3D11ShaderResourceView* ImageBasedLighting::GetSkyIBLSRV() const noexcept
+	{
+		if (!IsEnabled() || !_resourcesReady.load(std::memory_order_acquire) || !_skySH)
+			return nullptr;
+		return _skySH->srv.get();
 	}
 
 	void ImageBasedLighting::Project(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_source,
@@ -254,6 +271,8 @@ namespace cs::features
 			Project(context, environment, *_envSH, kEnvironmentPass);
 			_counters.envProjected.fetch_add(environment ? 1 : 0, std::memory_order_relaxed);
 		}
+		if (_pureUpperSky.load(std::memory_order_acquire) && _projectSkyUpperCompute)
+			context->CSSetShader(_projectSkyUpperCompute.get(), nullptr, 0);
 		Project(context, sky, *_skySH, kSkyPass);
 		_counters.skyProjected.fetch_add(sky ? 1 : 0, std::memory_order_relaxed);
 		_counters.projections.fetch_add(1, std::memory_order_relaxed);
@@ -286,18 +305,25 @@ namespace cs::features
 		if (const ui::Section section{ "ibl-general", "General" }; section)
 			field(&ibl::Settings::DisableInLoadingScreen);
 		if (const ui::Section section{ "ibl-sources", "Sources" }; section) {
-			field(&ibl::Settings::EnvIBLScale, { .format = "%.2f" });
+			const bool usesEnvSH = _settings.DALCMode < 2;
+			{
+				const ui::native::DisabledScope dis(!usesEnvSH);
+				field(&ibl::Settings::EnvIBLScale, { .format = "%.2f" });
+				field(&ibl::Settings::EnvIBLSaturation, { .format = "%.2f" });
+			}
 			field(&ibl::Settings::SkyIBLScale, { .format = "%.2f" });
-			field(&ibl::Settings::EnvIBLSaturation, { .format = "%.2f" });
 			field(&ibl::Settings::SkyIBLSaturation, { .format = "%.2f" });
+			if (!usesEnvSH) {
+				ui::native::DrawNote("Environment IBL scale & saturation only apply in Luminance/Color Ratio modes.");
+			}
 		}
 		if (const ui::Section section{ "ibl-ambient", "Ambient Matching" }; section) {
 			field(&ibl::Settings::DALCAmount, { .format = "%.2f" });
 			static const std::array modes{
-				dmui::ChoiceOption<std::uint32_t>{ 0, "Luminance Ratio", "luminance-ratio" },
-				dmui::ChoiceOption<std::uint32_t>{ 1, "Color Ratio", "color-ratio" },
-				dmui::ChoiceOption<std::uint32_t>{ 2, "DALC + Sky", "dalc-sky" },
-				dmui::ChoiceOption<std::uint32_t>{ 3, "DALC + Sky (Directional)", "dalc-sky-directional" }
+				ui::ChoiceOption<std::uint32_t>{ 0, "Luminance Ratio", "luminance-ratio" },
+				ui::ChoiceOption<std::uint32_t>{ 1, "Color Ratio", "color-ratio" },
+				ui::ChoiceOption<std::uint32_t>{ 2, "DALC + Sky", "dalc-sky" },
+				ui::ChoiceOption<std::uint32_t>{ 3, "DALC + Sky (Directional)", "dalc-sky-directional" }
 			};
 			field.Choice(&ibl::Settings::DALCMode, modes);
 		}

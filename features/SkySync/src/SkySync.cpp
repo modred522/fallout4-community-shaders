@@ -1,7 +1,5 @@
 #include "SkySync.h"
 
-#include <DearModdingUI/Client.h>
-
 #include "Log.h"
 #include "Menu/Section.h"
 #include "Menu/SettingsEdit.h"
@@ -12,19 +10,29 @@
 #include "World/Moon.h"
 #include "World/Sky.h"
 #include "World/SunPlacement.h"
+#include "World/Weather/Core.h"
 
 #include "RE/B/BGSGodRays.h"
+#include "RE/B/BSShaderManager.h"
 #include "RE/B/BSTimer.h"
 #include "RE/B/BSTriShape.h"
 #include "RE/C/Calendar.h"
+#include "RE/L/LOADED_CELL_DATA.h"
 #include "RE/M/Moon.h"
+#include "RE/N/NiLight.h"
 #include "RE/N/NiMatrix3.h"
 #include "RE/N/NiNode.h"
 #include "RE/N/NiUpdateData.h"
 #include "RE/P/PlayerCharacter.h"
 #include "RE/S/Setting.h"
 #include "RE/S/Sun.h"
+#include "RE/T/TES.h"
 #include "RE/T/TESClimate.h"
+#include "RE/T/TESDataHandler.h"
+#include "RE/T/TESObjectLIGH.h"
+#include "RE/T/TESObjectREFR.h"
+#include "RE/T/TESRegion.h"
+#include "RE/T/TESRegionList.h"
 #include "RE/T/TESWeather.h"
 
 #include <algorithm>
@@ -147,6 +155,7 @@ namespace cs::features
 			return;
 		}
 		engine::SetCelestialTransitionHandlerAvailable(true);
+		_godrayHook.store(true, std::memory_order_release);
 		L->info("Installed hooks");
 	}
 
@@ -175,7 +184,10 @@ namespace cs::features
 		if (!ran) {
 			// A quarantined feature must not strand requests or keep dimming
 			_active = false;
+			RestoreInteriorEmittance();
 			engine::SetCelestialTransitionHandlerAvailable(false);
+		} else {
+			ApplyInteriorEmittance(false);
 		}
 	}
 
@@ -210,25 +222,336 @@ namespace cs::features
 			.Field("completed_transitions", _telemetry.completedTransitions.load(std::memory_order_relaxed));
 	}
 
+	void SkySync::SetSunlightAdjust(const SunlightAdjust& a_adjust)
+	{
+		const std::scoped_lock lock(_adjustMutex);
+		_sunlightAdjust = a_adjust;
+	}
+
+	void SkySync::SetMoonlightAdjust(const SunlightAdjust& a_adjust)
+	{
+		const std::scoped_lock lock(_adjustMutex);
+		_moonlightAdjust = a_adjust;
+	}
+
+	void SkySync::SetAmbientAdjust(const AmbientAdjust& a_adjust)
+	{
+		const std::scoped_lock lock(_adjustMutex);
+		_ambientAdjust = a_adjust;
+	}
+
+	void SkySync::SetInteriorEmittanceAdjust(const InteriorEmittanceAdjust& a_adjust)
+	{
+		const std::scoped_lock lock(_adjustMutex);
+		_interiorEmittanceAdjust = a_adjust;
+	}
+
+	RE::NiPoint3 SkySync::GetSunDirectionForClimate(const engine::climate::Timing& a_timing, float a_hour) const
+	{
+		return GetSunDirectionAtHour(a_timing, a_hour);
+	}
+
+	namespace
+	{
+		RE::NiLight* FindNodeLight(RE::NiNode* a_node) noexcept
+		{
+			if (!a_node)
+				return nullptr;
+			if (auto* direct = netimmerse_cast<RE::NiLight*>(static_cast<RE::NiAVObject*>(a_node)))
+				return direct;
+			for (const auto& child : a_node->children) {
+				if (auto* light = netimmerse_cast<RE::NiLight*>(child.get()))
+					return light;
+			}
+			return nullptr;
+		}
+
+		RE::NiColor ReadBaseLightTint(const RE::ObjectRefHandle& a_handle) noexcept
+		{
+			RE::NiColor tint{ 1.0f, 1.0f, 1.0f };
+			if (auto ref = a_handle.get()) {
+				if (const auto* base = ref->GetObjectReference(); base && base->GetFormType() == RE::ENUM_FORM_ID::kLIGH) {
+					const auto packed = static_cast<const RE::TESObjectLIGH*>(base)->data.color;
+					tint = {
+						static_cast<float>(packed & 0xFFu) / 255.0f,
+						static_cast<float>((packed >> 8) & 0xFFu) / 255.0f,
+						static_cast<float>((packed >> 16) & 0xFFu) / 255.0f
+					};
+				}
+			}
+			return tint;
+		}
+
+		std::uint32_t SyncInteriorEmittanceLights(const std::unordered_map<RE::TESRegion*, RE::NiColor>& a_syncedRegions,
+			std::uint32_t* a_outSourceEntries = nullptr, std::uint32_t* a_outLightEntries = nullptr)
+		{
+			if (a_syncedRegions.empty())
+				return 0u;
+			const auto* tes = RE::TES::GetSingleton();
+			const auto* cell = tes ? tes->interiorCell : nullptr;
+			auto* loaded = cell ? cell->loadedData : nullptr;
+			if (!loaded)
+				return 0u;
+			if (a_outSourceEntries)
+				*a_outSourceEntries = loaded->emittanceSourceRefMap.size();
+			if (a_outLightEntries)
+				*a_outLightEntries = loaded->emittanceLightRefMap.size();
+			// Iterate emittanceSourceRefMap directly (CommonLibF4's BSCRC32<ObjectRefHandle> cannot instantiate find()).
+			std::unordered_map<std::uint32_t, RE::TESRegion*> handleToRegion;
+			for (const auto& [handle, form] : loaded->emittanceSourceRefMap) {
+				if (!form || form->GetFormType() != RE::ENUM_FORM_ID::kREGN)
+					continue;
+				auto* region = form->As<RE::TESRegion>();
+				if (region && a_syncedRegions.contains(region)) {
+					auto h = handle;
+					handleToRegion.emplace(h.get_handle(), region);
+				}
+			}
+			if (handleToRegion.empty())
+				return 0u;
+			std::uint32_t count = 0u;
+			for (const auto& [handle, node] : loaded->emittanceLightRefMap) {
+				if (!node)
+					continue;
+				auto h = handle;
+				const auto srcIt = handleToRegion.find(h.get_handle());
+				if (srcIt == handleToRegion.end())
+					continue;
+				auto* light = FindNodeLight(node);
+				if (!light)
+					continue;
+				const auto tint = ReadBaseLightTint(handle);
+				const auto& emit = srcIt->second->emittanceColor;
+				light->diff = {
+					tint.r * emit.r,
+					tint.g * emit.g,
+					tint.b * emit.b
+				};
+				++count;
+			}
+			return count;
+		}
+	}
+
+	void SkySync::ApplyInteriorEmittanceNow()
+	{
+		ApplyInteriorEmittance(false);
+	}
+
+	void SkySync::RestoreInteriorEmittance()
+	{
+		const std::scoped_lock emitLock(_emittanceMutex);
+		if (_savedRegionEmittance.empty()) {
+			_loggedEmittanceCell = nullptr;
+			return;
+		}
+		for (const auto& [region, saved] : _savedRegionEmittance) {
+			if (region)
+				region->emittanceColor = saved;
+		}
+		SyncInteriorEmittanceLights(_savedRegionEmittance);
+		_savedRegionEmittance.clear();
+		_loggedEmittanceCell = nullptr;
+	}
+
+	void SkySync::ApplyInteriorEmittance(bool a_fromColorUpdate)
+	{
+		InteriorEmittanceAdjust adjust;
+		{
+			const std::scoped_lock lock(_adjustMutex);
+			adjust = _interiorEmittanceAdjust;
+		}
+		const auto* tes = RE::TES::GetSingleton();
+		auto* cell = tes ? tes->interiorCell : nullptr;
+		if (!IsEnabled() || !adjust.active || !cell || !engine::IsInterior()) {
+			RestoreInteriorEmittance();
+			return;
+		}
+		auto* handler = RE::TESDataHandler::GetSingleton();
+		auto* regionList = handler ? handler->regionList : nullptr;
+		if (!regionList)
+			return;
+
+		const std::scoped_lock emitLock(_emittanceMutex);
+		const auto toGamma = [](float a_linear) noexcept {
+			return std::clamp(std::pow((std::max)(a_linear, 0.0f), 1.0f / 2.2f), 0.0f, 2.5f);
+		};
+		std::uint32_t syncedRegionCount = 0u;
+		for (auto* region : *regionList) {
+			if (!region)
+				continue;
+			const auto info = cs::weather::ClassifyEmittanceRegion(region);
+			if (!info.isDaylight)
+				continue;
+			// Refresh saved vanilla emittance immediately after Sky::UpdateColors (or on first touch) so toggling OFF
+			// restores the exact engine-computed value without stale lag.
+			if (a_fromColorUpdate || !_savedRegionEmittance.contains(region))
+				_savedRegionEmittance[region] = region->emittanceColor;
+			const float dayScaleLin = std::pow(info.dayLuma, 2.2f);
+			// Preserve each region's authored night-cutoff ratio relative to standard moonlight bounce (~0.22):
+			// OffAtNightBlack (0.000) stays dark at night, OffAtNightGlass (0.09) stays subtle, Bounce/White (0.17..0.34)
+			// receive full physical moonlight; thunderstorm lightning flashes through all daylight apertures.
+			const float nightScaleLin = info.nightRatio > 0.01f ? std::pow(info.nightRatio / 0.22f, 2.2f) : 0.0f;
+			const float flashScaleLin = info.nightRatio > 0.01f ? dayScaleLin : dayScaleLin * 0.65f;
+			region->emittanceColor = {
+				toGamma(adjust.dayColor.r * dayScaleLin + adjust.nightColor.r * nightScaleLin + adjust.lightningColor.r * flashScaleLin),
+				toGamma(adjust.dayColor.g * dayScaleLin + adjust.nightColor.g * nightScaleLin + adjust.lightningColor.g * flashScaleLin),
+				toGamma(adjust.dayColor.b * dayScaleLin + adjust.nightColor.b * nightScaleLin + adjust.lightningColor.b * flashScaleLin)
+			};
+			++syncedRegionCount;
+		}
+		std::uint32_t srcMapCount = 0u, lightMapCount = 0u;
+		const std::uint32_t syncedLightCount = SyncInteriorEmittanceLights(_savedRegionEmittance, &srcMapCount, &lightMapCount);
+		if (cell != _loggedEmittanceCell) {
+			_loggedEmittanceCell = cell;
+			L->info("SkySync: interior exterior-weather sync active in cell {:08X} ({} daylight XEMI regions, {}/{} emittance lights, srcMap={})",
+				cell->GetFormID(), syncedRegionCount, syncedLightCount, lightMapCount, srcMapCount);
+		}
+	}
+
 	void SkySync::OnSkyUpdateColors(RE::Sky* a_sky)
 	{
-		if (!IsEnabled() || !_active || !a_sky) {
-			_flashWeight = 0.0f;
+		if (!IsEnabled() || !a_sky) {
+			_directionalFlashActive = false;
+			RestoreInteriorEmittance();
+			return;
+		}
+		// Sync daylight XEMI regions even in non-skylight interiors where _active is false.
+		ApplyInteriorEmittance(true);
+		if (!_active) {
+			// Also sync kUseSkyLighting skylight halls (e.g. SuperDuperMart01, ConcordFactory, flags=0x1181) whose
+			// sun-shadow bit differs from kSunlightShadows so SkySync::Update() leaves _active false.
+			const auto* tes = RE::TES::GetSingleton();
+			const auto* intCell = tes ? tes->interiorCell : nullptr;
+			if (intCell && intCell->cellFlags.all(RE::TESObjectCELL::Flag::kUseSkyLighting)) {
+				SunlightAdjust sunAdj, moonAdj;
+				{
+					const std::scoped_lock lock(_adjustMutex);
+					sunAdj = _sunlightAdjust;
+					moonAdj = _moonlightAdjust;
+				}
+				const bool hasSun = sunAdj.absolute || moonAdj.absolute;
+				if (hasSun) {
+					const auto bridge = cs::weather::ExteriorBridge();
+					const bool sunDown = bridge.valid && bridge.climate ?
+					                         GetSunDirectionAtHour(engine::climate::GetTiming(*bridge.climate), a_sky->currentGameHour).z < 0.0f :
+					                         (a_sky->currentGameHour < 6.0f || a_sky->currentGameHour > 19.0f);
+					const SunlightAdjust& adj = (sunDown && moonAdj.absolute) ? moonAdj : sunAdj;
+					if (adj.absolute) {
+						engine::SunLightRaw raw;
+						const float divisor = engine::TryGetSunLightRaw(raw) ? (std::max)(raw.dimmer * raw.hdrScale, 1e-4f) : 1.0f;
+						const auto toGamma = [divisor](float a_lin) {
+							return std::clamp(std::pow((std::max)(a_lin / divisor, 0.0f), 1.0f / 2.2f), 0.0f, 3.0f);
+						};
+						const RE::NiColor synced{
+							toGamma(adj.light.r + adj.lightning.r),
+							toGamma(adj.light.g + adj.lightning.g),
+							toGamma(adj.light.b + adj.lightning.b)
+						};
+						a_sky->skyColor[RE::TESWeather::kSunlight] = synced;
+						if (a_sky->sun && a_sky->sun->light)
+							reinterpret_cast<RE::NiLight*>(a_sky->sun->light.get())->diff = synced;
+					}
+				}
+			}
+			_directionalFlashActive = false;
 			return;
 		}
 
 		ApplyMoonlightColors(*a_sky);
+
+		// Another feature's directional ambient (Sky & Atmosphere's ground ambient, W3.5), as the engine keeps it (gamma, per axis and sign), and the
+		// transform the lights and the shared data read (BSShaderManager::State; channel c is pow(dot((N, 1), M[c]), 2.2)): it is
+		// built from the colours before this hook and the next Sky::UpdateColors rebuilds them, so the colours alone never
+		// reach a surface (12-06). Per channel, half the difference along each axis and the mean of the axes' midpoints:
+		// exact at the six axes when the midpoints agree.
+		{
+			AmbientAdjust ambient;
+			{
+				const std::scoped_lock lock(_adjustMutex);
+				ambient = _ambientAdjust;
+			}
+			if (ambient.absolute) {
+				// Its share over the weather's colours as the engine computed them this update, in linear light.
+				const float share = std::clamp(ambient.share, 0.0f, 1.0f);
+				const auto mix = [share](float a_weather, float a_given) {
+					const float weather = std::pow((std::max)(a_weather, 0.0f), 2.2f);
+					return std::pow((std::max)(std::lerp(weather, a_given, share), 0.0f), 1.0f / 2.2f);
+				};
+				for (std::size_t axis = 0; axis < 3; ++axis) {
+					for (std::size_t sign = 0; sign < 2; ++sign) {
+						const auto& color = ambient.axes[axis * 2 + sign];
+						auto& weather = a_sky->directionalAmbientColorsA[axis][sign];
+						weather = RE::NiColor{ mix(weather.r, color.r), mix(weather.g, color.g), mix(weather.b, color.b) };
+					}
+				}
+				if (auto* state = RE::BSShaderManager::State::GetSingleton()) {
+					auto& transform = state->GetDirectionalAmbientTransform();
+					float translate[3]{};
+					for (std::size_t axis = 0; axis < 3; ++axis) {
+						const auto& plus = a_sky->directionalAmbientColorsA[axis][0];
+						const auto& minus = a_sky->directionalAmbientColorsA[axis][1];
+						transform.rotate.entry[axis].x = 0.5f * (plus.r - minus.r);
+						transform.rotate.entry[axis].y = 0.5f * (plus.g - minus.g);
+						transform.rotate.entry[axis].z = 0.5f * (plus.b - minus.b);
+						translate[0] += (plus.r + minus.r) / 6.0f;
+						translate[1] += (plus.g + minus.g) / 6.0f;
+						translate[2] += (plus.b + minus.b) / 6.0f;
+					}
+					transform.translate = { translate[0], translate[1], translate[2] };
+					transform.scale = 1.0f;
+				}
+			}
+		}
 
 		const float lightFactor = (_settings.DimSunlightUnderHorizon ? _shadowFader.intensityFactor * _currentDim : _shadowFader.intensityFactor) * _shadowFader.casterFade;
 		auto& dirLight = a_sky->skyColor[RE::TESWeather::kSunlight];
 		// Lightning strikes overhead, so only the light under the flash dims
 		const float flash = GetDirectionalFlash(*a_sky);
 		const RE::NiColor flashLight{ std::min(flash, dirLight.r), std::min(flash, dirLight.g), std::min(flash, dirLight.b) };
-		dirLight = { (dirLight.r - flashLight.r) * lightFactor + flashLight.r,
+		// Another feature's adjustment of the sun's light, or by night the moonlight it gives outright (not the lightning's).
+		SunlightAdjust adjust;
+		{
+			const std::scoped_lock lock(_adjustMutex);
+			if (!_sunBelowHorizon)
+				adjust = _sunlightAdjust;
+			else if (_moonlightAdjust.absolute)
+				adjust = _moonlightAdjust;
+		}
+		const RE::NiColor plain{ (dirLight.r - flashLight.r) * lightFactor + flashLight.r,
 			(dirLight.g - flashLight.g) * lightFactor + flashLight.g,
 			(dirLight.b - flashLight.b) * lightFactor + flashLight.b };
-		const float totalLight = dirLight.r + dirLight.g + dirLight.b;
-		_flashWeight = totalLight > 0.0f ? (flashLight.r + flashLight.g + flashLight.b) / totalLight : 0.0f;
+		RE::NiColor syncedFlash = flashLight;
+		if (adjust.absolute) {
+			// Back through the light's dimmer and the HDR sunlight scale (engine::TryGetSunLightColor) to the gamma color.
+			engine::SunLightRaw raw;
+			const float divisor = engine::TryGetSunLightRaw(raw) ? (std::max)(raw.dimmer * raw.hdrScale, 1e-4f) : 1.0f;
+			// Indoors in skylight halls (kUseSkyLighting + kSunlightShadows), FO4 culls the moon billboards so
+			// ShadowFader falls back to kZenith (casterFade=0) at night; let synced physical moonlight pass cleanly.
+			const float effectiveCasterFade = (_currentCellInterior && _sunBelowHorizon && _shadowFader.target == Caster::kZenith) ?
+			                                      1.0f :
+			                                      _shadowFader.casterFade;
+			const float factor = _shadowFader.intensityFactor * effectiveCasterFade / divisor;
+			// Its share over the game's light as it would be drawn (the flash apart), in linear light.
+			const float share = std::clamp(adjust.share, 0.0f, 1.0f);
+			const auto mix = [factor, share](float a_game, float a_given) {
+				const float game = std::pow((std::max)(a_game, 0.0f), 2.2f);
+				return std::pow((std::max)(std::lerp(game, a_given * factor, share), 0.0f), 1.0f / 2.2f);
+			};
+			if (adjust.lightning.r > 1e-5f || adjust.lightning.g > 1e-5f || adjust.lightning.b > 1e-5f) {
+				const auto flashGamma = [divisor](float a_lin) {
+					return std::pow((std::max)(a_lin / divisor, 0.0f), 1.0f / 2.2f);
+				};
+				syncedFlash.r = (std::max)(syncedFlash.r, flashGamma(adjust.lightning.r));
+				syncedFlash.g = (std::max)(syncedFlash.g, flashGamma(adjust.lightning.g));
+				syncedFlash.b = (std::max)(syncedFlash.b, flashGamma(adjust.lightning.b));
+			}
+			dirLight = { mix(plain.r - flashLight.r, adjust.light.r) + syncedFlash.r, mix(plain.g - flashLight.g, adjust.light.g) + syncedFlash.g,
+				mix(plain.b - flashLight.b, adjust.light.b) + syncedFlash.b };
+		} else {
+			dirLight = plain;
+		}
+		_directionalFlashActive = syncedFlash.r > 0.0f || syncedFlash.g > 0.0f || syncedFlash.b > 0.0f;
 	}
 
 	bool SkySync::CanRebuildNightColors(const RE::Sky& a_sky) const
@@ -269,11 +592,14 @@ namespace cs::features
 
 	void SkySync::OnGodraySettings(RE::Sky* a_sky, RE::NVGodrays::MediumSettings& a_medium, RE::NVGodrays::PostprocessSettings& a_postprocess)
 	{
-		if (!IsEnabled() || !_active || !a_sky)
+		// Sky & Atmosphere's froxel volume draws the shafts itself.
+		if (!IsEnabled() || !_active || !a_sky || !_settings.DimVolumetricLighting) {
+			a_postprocess.intensity *= _godrayScale.load(std::memory_order_relaxed);
 			return;
+		}
 
 		// FO4: godray medium and intensity stand in for volumetric lighting.
-		if (_settings.DimVolumetricLighting && CanRebuildNightColors(*a_sky)) {
+		if (CanRebuildNightColors(*a_sky)) {
 			const float currentWeight = a_sky->currentWeatherPct;
 			const float lastWeight = 1.0f - currentWeight;
 			a_medium = {};
@@ -284,7 +610,8 @@ namespace cs::features
 			AccumulateGodrays(a_sky->lastWeather ? a_sky->lastWeather->godRays[night] : nullptr, lastWeight, a_medium, a_postprocess);
 		}
 
-		a_postprocess.intensity *= (_settings.DimVolumetricLighting ? _shadowFader.intensityFactor * _currentDim : _shadowFader.intensityFactor) * _shadowFader.casterFade;
+		a_postprocess.intensity *= GetLightFactor(true);
+		a_postprocess.intensity *= _godrayScale.load(std::memory_order_relaxed);
 	}
 
 	float SkySync::GetDirectionalFlash(const RE::Sky& a_sky) const
@@ -301,6 +628,7 @@ namespace cs::features
 
 		if (request.gameLoad) {
 			_shadowFader.Reset();
+			RestoreInteriorEmittance();
 			_currentCell = nullptr;
 			_currentCellInterior = false;
 			_currentWorldspace.store(nullptr, std::memory_order_relaxed);
@@ -370,6 +698,7 @@ namespace cs::features
 		ProcessMoon(*a_sky, Caster::kSecunda, directions, intensities);
 
 		_sunBelowHorizon = sunHeight < 0.0f;
+		_lightsFromMoon.store(_sunBelowHorizon, std::memory_order_relaxed);
 		// A sun below the horizon never casts, so skip the search
 		if (!_sunBelowHorizon)
 			HoldLowSunDirection(timing, hour, sunDir, directions[static_cast<int>(Caster::kSun)]);
@@ -387,7 +716,7 @@ namespace cs::features
 		_lastGameHour = hour;
 
 		const bool transitionCompleted = std::exchange(_immediateTransitionReady, false);
-		const FadeContext context{ _sunBelowHorizon, _flashWeight, _settings.MinShadowElevation };
+		const FadeContext context{ _sunBelowHorizon, _directionalFlashActive, _settings.MinShadowElevation };
 		const bool wasTransitioning = _shadowFader.transitioning;
 		const Caster previousTarget = _shadowFader.target;
 		_shadowFader.Update(*a_sky, context, directions, intensities, _settings.ShadowTransitionDuration, fadeAdvance, transitionCompleted || resetTransition);
@@ -462,6 +791,12 @@ namespace cs::features
 		const auto [sunrise, sunset] = GetSunHorizonHours(a_timing);
 		const bool rising = a_hour < (sunrise + sunset) * 0.5f;
 		a_shadowDir = GetSunDirectionAtHour(a_timing, GetSunCrossingHour(a_timing, minElevation, rising));
+	}
+
+	float SkySync::GetNoonSunHeight(const engine::climate::Timing& a_timing) const
+	{
+		const auto [sunrise, sunset] = GetSunHorizonHours(a_timing);
+		return GetSunDirectionAtHour(a_timing, (sunrise + sunset) * 0.5f).z;
 	}
 
 	RE::NiPoint3 SkySync::GetSunDirectionAtHour(const engine::climate::Timing& a_timing, float a_hour) const
@@ -654,14 +989,8 @@ namespace cs::features
 		a_dirs[idx] = engine::moon::GetDirection(*moon);
 
 		const auto& baseColor = a_type == Caster::kMasser ? engine::moon::kMasserBaseColor : engine::moon::kSecundaBaseColor;
-		const auto color = engine::moon::GetLightColor(a_sky, moon, baseColor, _settings.NewMoonIntensity, _settings.CrescentMoonIntensity, _settings.FullMoonIntensity).GetColor();
+		const auto color = engine::moon::GetLightColor(moon, baseColor).GetColor();
 		_colors[idx] = color;
-
-		const bool isValidSource = _settings.MoonLightSource == sky_sync::MoonSource::kBrightest ||
-		                           (_settings.MoonLightSource == sky_sync::MoonSource::kMasser && a_type == Caster::kMasser) ||
-		                           (_settings.MoonLightSource == sky_sync::MoonSource::kSecunda && a_type == Caster::kSecunda);
-		if (!isValidSource)
-			return;
 
 		// A moon sinking toward the horizon loses out to one that is still up
 		a_intensities[idx] = color.w * GetHorizonDim(GetHeightAboveHorizon(a_dirs[idx]));
@@ -713,7 +1042,8 @@ namespace cs::features
 			source = target;
 			target = best;
 			startDir = currentDir;
-			startIntensityFactor = intensityFactor;
+			// The zenith casts no light, so there is nothing to fade out while leaving it
+			startIntensityFactor = source == Caster::kZenith ? 0.0f : intensityFactor;
 			startCasterFade = casterFade;
 			fadeTimer = 0.0f;
 			transitioning = true;
@@ -767,13 +1097,11 @@ namespace cs::features
 
 	void SkySync::ShadowFader::SetLighting(const RE::Sky& a_sky, const FadeContext& a_context, RE::NiPoint3 a_dir)
 	{
-		// Steer to the strike while the flash outshines the caster
-		if (a_context.flashWeight > 0.0f) {
-			a_dir = a_dir + (kZenithDirection - a_dir) * a_context.flashWeight;
-			if (a_dir.Unitize() <= FLT_EPSILON)
-				a_dir = kZenithDirection;
-		}
-		ClampDirection(a_dir, a_context.minShadowElevation);
+		// Lightning strikes from overhead: hold the light there for the whole visible flash, not just while it outshines the caster
+		if (a_context.directionalFlashActive)
+			a_dir = kZenithDirection;
+		else
+			ClampDirection(a_dir, a_context.minShadowElevation);
 		engine::SetSunLightDirection(a_sky, a_dir);
 	}
 
@@ -814,15 +1142,10 @@ namespace cs::features
 	void SkySync::DrawSettings()
 	{
 		static const std::array sunPaths{
-			dmui::ChoiceOption<sky_sync::SunPathMode>{ sky_sync::SunPathMode::kSouthern, "Southern Sky", "southern" },
-			dmui::ChoiceOption<sky_sync::SunPathMode>{ sky_sync::SunPathMode::kNorthern, "Northern Sky", "northern" },
-			dmui::ChoiceOption<sky_sync::SunPathMode>{ sky_sync::SunPathMode::kVanilla, "Vanilla", "vanilla" },
-			dmui::ChoiceOption<sky_sync::SunPathMode>{ sky_sync::SunPathMode::kCustom, "Custom", "custom" }
-		};
-		static const std::array moonSources{
-			dmui::ChoiceOption<sky_sync::MoonSource>{ sky_sync::MoonSource::kBrightest, "Brightest", "brightest" },
-			dmui::ChoiceOption<sky_sync::MoonSource>{ sky_sync::MoonSource::kMasser, "Masser", "masser" },
-			dmui::ChoiceOption<sky_sync::MoonSource>{ sky_sync::MoonSource::kSecunda, "Secunda", "secunda" }
+			ui::ChoiceOption<sky_sync::SunPathMode>{ sky_sync::SunPathMode::kSouthern, "Southern Sky", "southern" },
+			ui::ChoiceOption<sky_sync::SunPathMode>{ sky_sync::SunPathMode::kNorthern, "Northern Sky", "northern" },
+			ui::ChoiceOption<sky_sync::SunPathMode>{ sky_sync::SunPathMode::kVanilla, "Vanilla", "vanilla" },
+			ui::ChoiceOption<sky_sync::SunPathMode>{ sky_sync::SunPathMode::kCustom, "Custom", "custom" }
 		};
 
 		settings::SettingsEdit edit{ *this };
@@ -833,19 +1156,12 @@ namespace cs::features
 			if (_live.Draft().UseAlternateSunPath) {
 				field.Choice(&Settings::SunPath, sunPaths);
 				if (_live.Draft().SunPath == sky_sync::SunPathMode::kCustom)
-					field(&Settings::CustomAngle, { .format = "%.0f", .flags = dmui::ui::SliderFlags::kAlwaysClamp });
+					field(&Settings::CustomAngle, { .format = "%.0f", .flags = ui::SliderFlags::kAlwaysClamp });
 			}
 		}
 
-		if (const ui::Section section{ "sky-sync-moons", "Moons" }; section) {
-			field.Choice(&Settings::MoonLightSource, moonSources);
-			field(&Settings::NewMoonIntensity, { .format = "%.3f", .flags = dmui::ui::SliderFlags::kAlwaysClamp });
-			field(&Settings::CrescentMoonIntensity, { .format = "%.3f", .flags = dmui::ui::SliderFlags::kAlwaysClamp });
-			field(&Settings::FullMoonIntensity, { .format = "%.3f", .flags = dmui::ui::SliderFlags::kAlwaysClamp });
-		}
-
 		if (const ui::Section section{ "sky-sync-shadows", "Shadows and Light" }; section) {
-			constexpr auto clamped = dmui::ui::SliderFlags::kAlwaysClamp;
+			constexpr auto clamped = ui::SliderFlags::kAlwaysClamp;
 			field(&Settings::MinShadowElevation, { .format = "%.1f deg", .flags = clamped });
 			field(&Settings::ShadowTransitionDuration, { .format = "%.0f", .flags = clamped });
 			field(&Settings::HorizonElevation, { .format = "%.1f deg", .flags = clamped });
@@ -864,14 +1180,11 @@ namespace cs::features
 			const auto cell = player ? player->GetParentCell() : nullptr;
 			const std::string editorID(GetEditorID(GetCellWorldspace(cell)));
 			const bool listed = IsListed(field.Values().DisabledWorldspaces, editorID);
-			const dmui::DisabledScope disabled{ editorID.empty() || listed };
-			const auto add = ui::DrawActionField({ "AddCurrentWorldspace", { .label = "Current worldspace", .help = "Adds the player's current worldspace to the list." } },
-				[&](const char* a_label) {
-					const bool pressed = dmui::ui::Button(("Add " + (editorID.empty() ? std::string("-") : editorID) + a_label).c_str());
-					return ui::EditResult{ pressed, pressed };
-				});
-			if (edit.Apply(add))
+			const bool dis = editorID.empty() || listed;
+			if (ui::native::DrawActionButton("##skysync_add_ws", "Add current worldspace", "Adds the player's current worldspace to the list.", dis)) {
 				field.Values().DisabledWorldspaces.push_back(editorID);
+				edit.Apply({ true, true });
+			}
 		}
 	}
 
@@ -884,23 +1197,20 @@ namespace cs::features
 		const char* phase = sky ? phaseNames[static_cast<int>(engine::moon::GetPhase(*sky))] : "Unknown";
 		const auto drawMoon = [&](const char* a_label, Caster a_caster) {
 			const auto& color = _colors[static_cast<int>(a_caster)];
-			dmui::ui::Text("%s  [%s]  color (%.3f, %.3f, %.3f, %.3f)", a_label, phase, static_cast<double>(color.x), static_cast<double>(color.y), static_cast<double>(color.z), static_cast<double>(color.w));
+			ui::native::DrawNote(std::format("{} [{}] color ({:.3f}, {:.3f}, {:.3f}, {:.3f})", a_label, phase, color.x, color.y, color.z, color.w));
 		};
 		drawMoon("Masser", Caster::kMasser);
 		drawMoon("Secunda", Caster::kSecunda);
-
-		dmui::ui::Text("Dim: %.3f", static_cast<double>(_currentDim));
-		dmui::ui::Separator();
-		dmui::ui::Text("Shadow target: %s", casterNames[static_cast<int>(_shadowFader.target)]);
-		dmui::ui::Text("Shadow dir:    (%.2f, %.2f, %.2f)", static_cast<double>(_shadowFader.currentDir.x), static_cast<double>(_shadowFader.currentDir.y), static_cast<double>(_shadowFader.currentDir.z));
-		dmui::ui::Text("Transition intensity factor: %.3f", static_cast<double>(_shadowFader.intensityFactor));
-		dmui::ui::Text("Caster fade: %.3f", static_cast<double>(_shadowFader.casterFade));
+		ui::native::DrawNote(std::format("Dim: {:.3f} | Shadow target: {} | Dir: ({:.2f}, {:.2f}, {:.2f})",
+			_currentDim, casterNames[static_cast<int>(_shadowFader.target)],
+			_shadowFader.currentDir.x, _shadowFader.currentDir.y, _shadowFader.currentDir.z));
+		ui::native::DrawNote(std::format("Transition factor: {:.3f} | Caster fade: {:.3f}",
+			_shadowFader.intensityFactor, _shadowFader.casterFade));
 		if (_shadowFader.transitioning) {
 			const float t = _shadowFader.Progress(_settings.ShadowTransitionDuration);
-			dmui::ui::ProgressBar(t);
-			dmui::ui::Text("Transitioning %.0f%%", static_cast<double>(t * 100.0f));
+			ui::native::DrawNote(std::format("Transitioning {:.0f}%", t * 100.0f));
 		} else {
-			dmui::ui::TextDisabled("No transition");
+			ui::native::DrawNote("No transition");
 		}
 	}
 

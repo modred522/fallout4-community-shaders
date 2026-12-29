@@ -1,5 +1,6 @@
 #include "World/Water.h"
 
+#include "Log.h"
 #include "RE/E/EXTERIOR_DATA.h"
 #include "RE/G/GridCellArray.h"
 #include "RE/S/Sky.h"
@@ -39,6 +40,13 @@ namespace cs::engine
 		std::atomic_uint32_t waterCells{ 0 };
 		std::atomic<float> cameraCellHeight{ kNoWaterHeight };
 
+		bool IsOpenOceanWater(const RE::TESObjectCELL& a_cell) noexcept
+		{
+			if (a_cell.IsInterior())
+				return false;
+			return IsOpenOceanWaterForm(a_cell.GetWaterType());
+		}
+
 		DirectX::XMFLOAT4 CellWaterData(
 			const RE::TESObjectCELL& a_cell, const RE::Sky* a_sky, float a_originZ)
 		{
@@ -61,6 +69,13 @@ namespace cs::engine
 		}
 	}
 
+	bool IsOpenOceanWaterForm(const RE::TESWaterForm* a_water) noexcept
+	{
+		// Empirical Fallout4.esm WATR DNAM boundary (estimate; future WaterCore replaces with data-driven descriptions):
+		// ExtOceanWater has maxDepth=3007u (42.96 m) & silt=0.663; inland rivers/creeks/lakes/marshes have <= 1739u or silt >= 0.80.
+		return a_water && a_water->data.maxDepth > 1800.0f && a_water->data.siltAmount < 0.80f;
+	}
+
 	WaterDataStatus GetWaterDataStatus() noexcept
 	{
 		return { waterCells.load(std::memory_order_relaxed), cameraCellHeight.load(std::memory_order_relaxed) };
@@ -69,10 +84,12 @@ namespace cs::engine
 	void FillWaterData(
 		std::array<DirectX::XMFLOAT4, 25>& a_data,
 		float& a_systemHeight,
+		std::uint32_t& a_oceanMask,
 		const DirectX::XMFLOAT3& a_cameraOrigin)
 	{
 		a_data.fill({ 1, 1, 1, kNoWaterHeight });
 		a_systemHeight = kNoWaterHeight;
+		a_oceanMask = 0u;
 		waterCells.store(0, std::memory_order_relaxed);
 		cameraCellHeight.store(kNoWaterHeight, std::memory_order_relaxed);
 		const auto* tes = RE::TES::GetSingleton();
@@ -94,6 +111,7 @@ namespace cs::engine
 				const auto* coordinates = cell ? cell->GetCoordinates() : nullptr;
 				if (!coordinates)
 					continue;
+
 				const auto tile = WaterTileIndex(
 					coordinates->cellX, coordinates->cellY, a_cameraOrigin.x, a_cameraOrigin.y);
 				if (tile < 0)
@@ -102,6 +120,9 @@ namespace cs::engine
 				data = CellWaterData(*cell, tes->sky, a_cameraOrigin.z);
 				if (data.w != kNoWaterHeight) {
 					++count;
+					if (IsOpenOceanWater(*cell)) {
+						a_oceanMask |= (1u << static_cast<std::uint32_t>(tile));
+					}
 					if (tile == 12) {
 						// FO4: publish the camera cell plane without inventing mesh intersections.
 						a_systemHeight = data.w;
@@ -110,6 +131,7 @@ namespace cs::engine
 				}
 			}
 		}
+
 		waterCells.store(count, std::memory_order_relaxed);
 	}
 }

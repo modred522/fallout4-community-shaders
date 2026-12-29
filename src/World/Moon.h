@@ -19,13 +19,6 @@
 
 namespace cs::engine::moon
 {
-	// Intensity factor for a new (invisible) moon.
-	inline constexpr float kNewMoonIntensityFactor = 0.05f;
-	// Intensity factor for crescent moon phases.
-	inline constexpr float kCrescentMoonIntensityFactor = 0.25f;
-	// Intensity factor for a full moon.
-	inline constexpr float kFullMoonIntensityFactor = 1.0f;
-
 	struct LightColor
 	{
 		RE::NiColor color{};
@@ -44,15 +37,6 @@ namespace cs::engine::moon
 	inline constexpr LightColor kMasserBaseColor{ .color = { 142.0f / 255.0f, 96.0f / 255.0f, 90.0f / 255.0f }, .intensity = 0.5f };
 	// Base color of Secunda (the smaller, greyish moon).
 	inline constexpr LightColor kSecundaBaseColor{ .color = { 117.0f / 255.0f, 115.0f / 255.0f, 109.0f / 255.0f }, .intensity = 0.25f };
-
-	// Crescent to full intensity by distance from new moon.
-	inline float GetPhaseIntensityFactor(RE::Moon::Phase a_phase, float a_newMoon = kNewMoonIntensityFactor, float a_crescent = kCrescentMoonIntensityFactor, float a_full = kFullMoonIntensityFactor)
-	{
-		if (a_phase == RE::Moon::Phase::kNew)
-			return a_newMoon;
-		const float t = (std::abs(static_cast<float>(a_phase) - static_cast<float>(RE::Moon::Phase::kNew)) - 1.0f) / 3.0f;
-		return std::lerp(a_crescent, a_full, t);
-	}
 
 	// FO4: Moon::UpdatePhase derives one phase from the day count.
 	inline RE::Moon::Phase GetPhase(const RE::Sky& a_sky)
@@ -73,7 +57,30 @@ namespace cs::engine::moon
 		return dir;
 	}
 
-	inline LightColor GetLightColor(const RE::Sky& a_sky, const RE::Moon* a_moon, const LightColor& a_base, float a_newMoon = kNewMoonIntensityFactor, float a_crescent = kCrescentMoonIntensityFactor, float a_full = kFullMoonIntensityFactor)
+	// The billboard's fade, which Moon::Update keeps in the moon mesh's blend alpha (GetLightColor's alpha).
+	inline float GetFade(const RE::Moon& a_moon)
+	{
+		const auto* prop = a_moon.moonMesh ? GetSkyShaderProperty(a_moon.moonMesh.get()) : nullptr;
+		return prop ? prop->kBlendColor.a : 0.0f;
+	}
+
+	// The share of their width that the vanilla phase textures' disc spans (Textures\Sky\Secunda_*.dds).
+	inline constexpr float kDiscShareOfTexture = 0.161f;
+
+	// The angular radius (radians) of the moon's disc seen from a_camera (world): its billboard is a square quad facing
+	// the camera, half its bound's diagonal across. Zero without the mesh or its bound.
+	inline float GetDiscRadius(const RE::Moon& a_moon, const RE::NiPoint3& a_camera)
+	{
+		if (!a_moon.moonMesh)
+			return 0.0f;
+		const auto& bound = a_moon.moonMesh->worldBound;
+		const float distance = (bound.center - a_camera).Length();
+		if (!(distance > 0.0f) || !(bound.fRadius > 0.0f))
+			return 0.0f;
+		return std::atan(kDiscShareOfTexture * bound.fRadius * 0.70710678f / distance);
+	}
+
+	inline LightColor GetLightColor(const RE::Moon* a_moon, const LightColor& a_base)
 	{
 		if (!a_moon || !a_moon->moonMesh)
 			return {};
@@ -85,7 +92,7 @@ namespace cs::engine::moon
 		auto result = a_base;
 		result.tint = { prop->kBlendColor.r, prop->kBlendColor.g, prop->kBlendColor.b };
 		result.alpha = prop->kBlendColor.a;
-		result.intensity *= GetPhaseIntensityFactor(GetPhase(a_sky), a_newMoon, a_crescent, a_full) * result.alpha;
+		result.intensity *= result.alpha;
 		return result;
 	}
 }

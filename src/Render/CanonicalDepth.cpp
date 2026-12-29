@@ -31,6 +31,7 @@ namespace cs::render
 			std::string_view name;
 			std::unique_ptr<buffer::Texture2D> depth;
 			std::uint32_t publishedFrame = UINT32_MAX;
+			Extent lastActive{};
 		};
 		// The scene product is render-resolution; the output one follows upscaling.
 		Product scene{ "Render::CanonicalDepth" };
@@ -62,6 +63,7 @@ namespace cs::render
 			const std::string name(a_product.name);
 			texture->SetName(name, name + ".SRV", name + ".UAV");
 			depth = std::move(texture);
+			a_product.lastActive = {};
 		}
 
 		bool Update(Product& a_product, ID3D11DeviceContext* a_context, const engine::WorldCameraRecord& a_camera,
@@ -113,7 +115,16 @@ namespace cs::render
 				a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 				a_context->CSSetConstantBuffers(0, 1, &cb);
 				a_context->CSSetShader(shader.get(), nullptr, 0);
-				a_context->Dispatch((desc.Width + 7) / 8, (desc.Height + 7) / 8, 1);
+				// Full-allocation dispatch only when border pixels need clearing to 1.0 (resize or active shrink);
+				// steady-state frames only dispatch the active render extent for 100% bit-identical output.
+				const bool needsBorderClear =
+					!a_product.lastActive.IsValid() ||
+					data.active[0] < a_product.lastActive.width ||
+					data.active[1] < a_product.lastActive.height;
+				const std::uint32_t dispatchW = needsBorderClear ? desc.Width : data.active[0];
+				const std::uint32_t dispatchH = needsBorderClear ? desc.Height : data.active[1];
+				a_context->Dispatch((dispatchW + 7u) / 8u, (dispatchH + 7u) / 8u, 1u);
+				a_product.lastActive = { data.active[0], data.active[1] };
 			}
 			a_product.publishedFrame = a_camera.frameCount;
 			return true;

@@ -1,0 +1,2121 @@
+#include "DistantNanitePass.h"
+
+#include "Log.h"
+#include "Render/Annotation.h"
+#include "Render/Engine.h"
+#include "Render/PrepassExtraTargets.h"
+#include "Render/Scene/NaniteFormat.h"
+#include "Render/Scene/SharedHiZ.h"
+#include "Render/ScopedContextState.h"
+#include "Render/SharedData.h"
+#include "Render/SubstrateSlots.h"
+#include "Utils/CSBuffer.h"
+#include "Utils/CSUtil.h"
+#include "Utils/ShaderCompile.h"
+#include "Utils/ShaderDefines.h"
+#include "World/Sky.h"
+
+#include "lz4.h"
+
+#include <RE/B/BGSTerrainManager.h>
+#include <RE/E/EXTERIOR_DATA.h>
+#include <RE/G/GridCellArray.h>
+#include <RE/N/NiNode.h>
+#include <RE/P/PlayerCharacter.h>
+#include <RE/T/TES.h>
+#include <RE/T/TESDataHandler.h>
+#include <RE/T/TESFile.h>
+#include <RE/T/TESObjectCELL.h>
+#include <RE/T/TESWorldSpace.h>
+
+#include <DirectXMath.h>
+#include <dxgi1_4.h>
+#include <winrt/base.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <memory>
+#include <mutex>
+#include <vector>
+
+namespace cs::features::scene_engine
+{
+	namespace
+	{
+		auto* L = cs::log::Get("cs.feature.sceneengine.nanite");
+
+		constexpr const wchar_t* kCullCSPath = L"Data\\Shaders\\FO4\\SceneEngine\\NaniteDagCullCS.hlsl";
+		constexpr const wchar_t* kGBufferShaderPath = L"Data\\Shaders\\FO4\\SceneEngine\\NaniteDagGBuffer.hlsl";
+		constexpr const wchar_t* kGiInjectCSPath = L"Data\\Shaders\\FO4\\SceneEngine\\NaniteGiInjectCS.hlsl";
+		constexpr const wchar_t* kCubemapProxyPath = L"Data\\Shaders\\FO4\\SceneEngine\\NaniteCubemapProxy.hlsl";
+		constexpr const wchar_t* kCacheRelativeDir = L"Data\\F4SE\\Plugins\\CommonwealthShaders\\NaniteCache";
+		constexpr const wchar_t* kBakerRelativeExe = L"Data\\F4SE\\Plugins\\CommonwealthShaders\\CWMeshBaker.exe";
+
+		constexpr std::uint32_t kArgsHeaderWords = 4u;
+		constexpr std::uint32_t kBucketCount = 4u;
+		constexpr std::uint32_t kArgsWords = kArgsHeaderWords + kBucketCount * 4u;
+		constexpr std::uint32_t kMaxCandidates = 2097152u;
+		constexpr std::uint32_t kMaxVisiblePerBucket = 524288u;
+		constexpr std::uint32_t kCellMaskWords = (cs::nanite::kCellGridDim * cs::nanite::kCellGridDim) / 32u;
+
+		struct alignas(16) NaniteGiInjectCB
+		{
+			float regionMinAndVoxelSize[4]{};
+			float regionMaxAndInvSize[4]{};
+			std::int32_t regionMinVoxel[4]{};
+			std::int32_t regionMaxVoxel[4]{};
+			float worldOffsetAndCount[4]{};
+		};
+		static_assert(sizeof(NaniteGiInjectCB) == 80);
+
+		struct alignas(16) NaniteCubemapFaceCB
+		{
+			DirectX::XMFLOAT4X4 faceViewProjRevZ{};
+			float effectiveEyeWorld[4]{};
+			float fogColorAndSigma[4]{};
+			float ambientUpAndFlags[4]{};
+			float ambientDownAndPad[4]{};
+		};
+		static_assert(sizeof(NaniteCubemapFaceCB) == 128);
+
+		// Builds exact 90-degree Reverse-Z FaceViewProj matching DynamicCubemaps/CubemapCommon.hlsli GetCubemapSamplingVector
+		// (transposed for HLSL mul(M, float4(relPos, 1.0)); near -> 1.0, infinite far -> 0.0).
+		DirectX::XMFLOAT4X4 BuildCubemapFaceViewProjRevZ(std::uint32_t a_face, float a_nearClip) noexcept
+		{
+			// Exact face basis verified against CubemapCommon.hlsli:
+			//   0 (+X): right=(0,0,-1), up=(0,1,0), fwd=(+1,0,0)
+			//   1 (-X): right=(0,0,+1), up=(0,1,0), fwd=(-1,0,0)
+			//   2 (+Y): right=(1,0,0),  up=(0,0,-1), fwd=(0,+1,0)
+			//   3 (-Y): right=(1,0,0),  up=(0,0,+1), fwd=(0,-1,0)
+			//   4 (+Z): right=(1,0,0),  up=(0,1,0),  fwd=(0,0,+1)
+			//   5 (-Z): right=(-1,0,0), up=(0,1,0),  fwd=(0,0,-1)
+			static constexpr float kRight[6][3]{
+				{ 0.0f, 0.0f, -1.0f }, { 0.0f, 0.0f, 1.0f },
+				{ 1.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f },
+				{ 1.0f, 0.0f, 0.0f }, { -1.0f, 0.0f, 0.0f }
+			};
+			static constexpr float kUp[6][3]{
+				{ 0.0f, 1.0f, 0.0f }, { 0.0f, 1.0f, 0.0f },
+				{ 0.0f, 0.0f, -1.0f }, { 0.0f, 0.0f, 1.0f },
+				{ 0.0f, 1.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }
+			};
+			static constexpr float kFwd[6][3]{
+				{ 1.0f, 0.0f, 0.0f }, { -1.0f, 0.0f, 0.0f },
+				{ 0.0f, 1.0f, 0.0f }, { 0.0f, -1.0f, 0.0f },
+				{ 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, -1.0f }
+			};
+			const std::uint32_t f = a_face % 6u;
+			DirectX::XMFLOAT4X4 m{};
+			// Row 0 = X clip = dot(right, p)
+			m._11 = kRight[f][0];
+			m._12 = kRight[f][1];
+			m._13 = kRight[f][2];
+			m._14 = 0.0f;
+			// Row 1 = Y clip = dot(up, p)
+			m._21 = kUp[f][0];
+			m._22 = kUp[f][1];
+			m._23 = kUp[f][2];
+			m._24 = 0.0f;
+			// Row 2 = Z clip (reverse-Z infinite far: z_clip = nearClip, w_clip = dot(fwd, p) -> ndcZ = near/fwd in (0,1])
+			m._31 = 0.0f;
+			m._32 = 0.0f;
+			m._33 = 0.0f;
+			m._34 = a_nearClip;
+			// Row 3 = W clip = dot(fwd, p)
+			m._41 = kFwd[f][0];
+			m._42 = kFwd[f][1];
+			m._43 = kFwd[f][2];
+			m._44 = 0.0f;
+			return m;
+		}
+
+		struct alignas(16) NaniteCullCB
+		{
+			DirectX::XMFLOAT4X4 cullViewProj{};
+			DirectX::XMFLOAT4 frustumPlanes[6]{};
+			DirectX::XMFLOAT4 effectivePosAdjust{};
+			DirectX::XMFLOAT4 effectiveEyeWorld{};
+			DirectX::XMFLOAT4 worldOffsetAndError{};
+			DirectX::XMFLOAT4 hiZParams{};
+			std::uint32_t counts[4]{};
+			float shadowParams[4]{};
+		};
+		static_assert(sizeof(NaniteCullCB) == 256);
+
+		struct alignas(16) NaniteCameraCB
+		{
+			DirectX::XMFLOAT4X4 worldToClip{};
+			DirectX::XMFLOAT4X4 worldToClipRevZ{};
+			DirectX::XMFLOAT4X4 worldToView{};
+			DirectX::XMFLOAT4X4 unjitteredWorldToClip{};
+			DirectX::XMFLOAT4X4 previousWorldToClip{};
+			DirectX::XMFLOAT4 effectivePosAdjust{};
+			DirectX::XMFLOAT4 effectivePrevPosAdjust{};
+			DirectX::XMFLOAT4 worldOffsetAndFlags{};
+		};
+		static_assert(sizeof(NaniteCameraCB) == 368);
+
+		// Builds exact double-precision Reverse-Z WorldToClip (near->1.0, far->0.0) transposed for HLSL mul(M, v).
+		// Gives ~0.06 mm depth precision at 500 m and ~0.25 mm at 2 km in D32_FLOAT (vs 5-80 m in FO4 D24_UNORM!).
+		[[nodiscard]] DirectX::XMFLOAT4X4 BuildReverseZWorldToClipT(const engine::WorldCameraRecord& a_camera) noexcept
+		{
+			const auto dp = engine::GetCameraDepthParameters(a_camera);
+			const double f = static_cast<double>(dp.x);
+			const double n = static_cast<double>(dp.y);
+			const double invSpan = 1.0 / (std::max)(f - n, 1e-4);
+
+			double V[4][4]{};
+			double P[4][4]{};
+			for (int r = 0; r < 4; ++r) {
+				for (int c = 0; c < 4; ++c) {
+					V[r][c] = static_cast<double>(a_camera.View.m[r][c]);
+					P[r][c] = static_cast<double>(a_camera.Projection.m[r][c]);
+				}
+			}
+			// Replace row-vector Standard-Z column 2 (f/(f-n), -f*n/(f-n)) with exact Reverse-Z (-n/(f-n), +f*n/(f-n)).
+			P[2][2] = -n * invSpan;
+			P[3][2] = (f * n) * invSpan;
+
+			DirectX::XMFLOAT4X4 out{};
+			for (int r = 0; r < 4; ++r) {
+				for (int c = 0; c < 4; ++c) {
+					double sum = 0.0;
+					for (int k = 0; k < 4; ++k)
+						sum += V[r][k] * P[k][c];
+					// Transpose into HLSL column-vector row-major layout.
+					out.m[c][r] = static_cast<float>(sum);
+				}
+			}
+			return out;
+		}
+
+		void ExtractWorldFrustumPlanes(
+			const DirectX::XMFLOAT4X4& a_viewProjT,
+			const DirectX::XMFLOAT4& a_origin,
+			DirectX::XMFLOAT4 (&a_planes)[6]) noexcept
+		{
+			const auto& m = a_viewProjT.m;
+			auto makePlane = [&](float a, float b, float c, float d) -> DirectX::XMFLOAT4 {
+				const float len = std::sqrt(a * a + b * b + c * c);
+				const float inv = len > 1e-8f ? (1.0f / len) : 1.0f;
+				const float nx = a * inv;
+				const float ny = b * inv;
+				const float nz = c * inv;
+				const float nw = d * inv - (nx * a_origin.x + ny * a_origin.y + nz * a_origin.z);
+				return { nx, ny, nz, nw };
+			};
+			a_planes[0] = makePlane(m[3][0] + m[0][0], m[3][1] + m[0][1], m[3][2] + m[0][2], m[3][3] + m[0][3]);
+			a_planes[1] = makePlane(m[3][0] - m[0][0], m[3][1] - m[0][1], m[3][2] - m[0][2], m[3][3] - m[0][3]);
+			a_planes[2] = makePlane(m[3][0] + m[1][0], m[3][1] + m[1][1], m[3][2] + m[1][2], m[3][3] + m[1][3]);
+			a_planes[3] = makePlane(m[3][0] - m[1][0], m[3][1] - m[1][1], m[3][2] - m[1][2], m[3][3] - m[1][3]);
+			a_planes[4] = makePlane(m[2][0], m[2][1], m[2][2], m[2][3]);
+			a_planes[5] = makePlane(m[3][0] - m[2][0], m[3][1] - m[2][1], m[3][2] - m[2][2], m[3][3] - m[2][3]);
+		}
+
+		[[nodiscard]] bool ReadAndDecompressSection(
+			std::ifstream& a_ifs,
+			const cs::nanite::SnanSection& a_sec,
+			std::vector<std::uint8_t>& a_out)
+		{
+			a_out.clear();
+			if (a_sec.uncompressedBytes == 0)
+				return true;
+			if (a_sec.compressedBytes == 0 || a_sec.uncompressedBytes > 512ull * 1024ull * 1024ull)
+				return false;
+
+			std::vector<std::uint8_t> comp(static_cast<std::size_t>(a_sec.compressedBytes));
+			a_ifs.seekg(static_cast<std::streamoff>(a_sec.fileOffset), std::ios::beg);
+			if (!a_ifs.read(reinterpret_cast<char*>(comp.data()), static_cast<std::streamsize>(comp.size())))
+				return false;
+
+			a_out.resize(static_cast<std::size_t>(a_sec.uncompressedBytes));
+			const int decoded = LZ4_decompress_safe(
+				reinterpret_cast<const char*>(comp.data()),
+				reinterpret_cast<char*>(a_out.data()),
+				static_cast<int>(comp.size()),
+				static_cast<int>(a_out.size()));
+			return decoded == static_cast<int>(a_out.size());
+		}
+
+		[[nodiscard]] winrt::com_ptr<ID3D11ShaderResourceView> CreateImmutableStructuredSRV(
+			ID3D11Device* a_device,
+			const void* a_data,
+			std::uint32_t a_stride,
+			std::uint32_t a_count,
+			const char* a_name,
+			winrt::com_ptr<ID3D11Buffer>& a_outBuf)
+		{
+			if (!a_device || !a_data || a_count == 0u || a_stride == 0u)
+				return nullptr;
+			D3D11_BUFFER_DESC desc{};
+			desc.ByteWidth = a_stride * a_count;
+			desc.Usage = D3D11_USAGE_IMMUTABLE;
+			desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+			desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+			desc.StructureByteStride = a_stride;
+			D3D11_SUBRESOURCE_DATA init{ a_data, 0u, 0u };
+			if (FAILED(a_device->CreateBuffer(&desc, &init, a_outBuf.put())))
+				return nullptr;
+			render::annotation::SetName(a_outBuf.get(), a_name);
+
+			D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+			srvDesc.Format = DXGI_FORMAT_UNKNOWN;
+			srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+			srvDesc.Buffer.FirstElement = 0u;
+			srvDesc.Buffer.NumElements = a_count;
+			winrt::com_ptr<ID3D11ShaderResourceView> srv;
+			if (FAILED(a_device->CreateShaderResourceView(a_outBuf.get(), &srvDesc, srv.put())))
+				return nullptr;
+			return srv;
+		}
+
+		[[nodiscard]] winrt::com_ptr<ID3D11ShaderResourceView> CreateImmutableRawSRV(
+			ID3D11Device* a_device,
+			const void* a_data,
+			std::uint32_t a_byteWidth,
+			const char* a_name,
+			winrt::com_ptr<ID3D11Buffer>& a_outBuf)
+		{
+			if (!a_device || !a_data || a_byteWidth < 4u)
+				return nullptr;
+			const std::uint32_t aligned = (a_byteWidth + 3u) & ~3u;
+			D3D11_BUFFER_DESC desc{};
+			desc.ByteWidth = aligned;
+			desc.Usage = D3D11_USAGE_IMMUTABLE;
+			desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+			desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+			D3D11_SUBRESOURCE_DATA init{ a_data, 0u, 0u };
+			if (FAILED(a_device->CreateBuffer(&desc, &init, a_outBuf.put())))
+				return nullptr;
+			render::annotation::SetName(a_outBuf.get(), a_name);
+
+			D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+			srvDesc.Format = DXGI_FORMAT_R32_TYPELESS;
+			srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
+			srvDesc.BufferEx.FirstElement = 0u;
+			srvDesc.BufferEx.NumElements = aligned / 4u;
+			srvDesc.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
+			winrt::com_ptr<ID3D11ShaderResourceView> srv;
+			if (FAILED(a_device->CreateShaderResourceView(a_outBuf.get(), &srvDesc, srv.put())))
+				return nullptr;
+			return srv;
+		}
+
+		[[nodiscard]] winrt::com_ptr<ID3D11ShaderResourceView> CreateBc16Texture2DArray(
+			ID3D11Device* a_device,
+			const std::vector<std::uint8_t>& a_packed,
+			std::uint16_t a_dim,
+			std::uint16_t a_mips,
+			std::uint16_t a_slices,
+			DXGI_FORMAT a_format,
+			const char* a_name,
+			winrt::com_ptr<ID3D11Texture2D>& a_outTex)
+		{
+			if (!a_device || a_packed.empty() || a_dim == 0 || a_mips == 0 || a_slices == 0)
+				return nullptr;
+
+			std::vector<D3D11_SUBRESOURCE_DATA> subData(static_cast<std::size_t>(a_slices) * a_mips);
+			std::size_t off = 0;
+			for (std::uint16_t s = 0; s < a_slices; ++s) {
+				for (std::uint16_t m = 0; m < a_mips; ++m) {
+					const std::uint32_t d = (std::max)(1u, static_cast<std::uint32_t>(a_dim) >> m);
+					const std::uint32_t blocks = (std::max)(1u, (d + 3u) / 4u);
+					const std::uint32_t rowPitch = blocks * 16u;
+					const std::size_t sliceBytes = static_cast<std::size_t>(rowPitch) * blocks;
+					if (off + sliceBytes > a_packed.size())
+						return nullptr;
+					auto& sd = subData[static_cast<std::size_t>(s) * a_mips + m];
+					sd.pSysMem = a_packed.data() + off;
+					sd.SysMemPitch = rowPitch;
+					sd.SysMemSlicePitch = static_cast<UINT>(sliceBytes);
+					off += sliceBytes;
+				}
+			}
+
+			D3D11_TEXTURE2D_DESC desc{};
+			desc.Width = a_dim;
+			desc.Height = a_dim;
+			desc.MipLevels = a_mips;
+			desc.ArraySize = a_slices;
+			desc.Format = a_format;
+			desc.SampleDesc.Count = 1u;
+			desc.Usage = D3D11_USAGE_IMMUTABLE;
+			desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+			if (FAILED(a_device->CreateTexture2D(&desc, subData.data(), a_outTex.put())))
+				return nullptr;
+			render::annotation::SetName(a_outTex.get(), a_name);
+
+			D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+			srvDesc.Format = a_format;
+			srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+			srvDesc.Texture2DArray.MostDetailedMip = 0u;
+			srvDesc.Texture2DArray.MipLevels = a_mips;
+			srvDesc.Texture2DArray.FirstArraySlice = 0u;
+			srvDesc.Texture2DArray.ArraySize = a_slices;
+
+			winrt::com_ptr<ID3D11ShaderResourceView> srv;
+			if (FAILED(a_device->CreateShaderResourceView(a_outTex.get(), &srvDesc, srv.put())))
+				return nullptr;
+			return srv;
+		}
+
+		[[nodiscard]] std::vector<std::string> CollectActivePluginNames()
+		{
+			std::vector<std::string> out;
+			auto* dh = RE::TESDataHandler::GetSingleton();
+			if (!dh)
+				return out;
+			out.reserve(dh->compiledFileCollection.files.size() + dh->compiledFileCollection.smallFiles.size());
+			for (const auto* f : dh->compiledFileCollection.files) {
+				if (f && f->filename[0] != '\0')
+					out.emplace_back(f->filename);
+			}
+			for (const auto* f : dh->compiledFileCollection.smallFiles) {
+				if (f && f->filename[0] != '\0')
+					out.emplace_back(f->filename);
+			}
+			return out;
+		}
+
+		[[nodiscard]] bool QueryViewTextureDims(ID3D11View* a_view, std::uint32_t& a_w, std::uint32_t& a_h) noexcept
+		{
+			if (!a_view)
+				return false;
+			winrt::com_ptr<ID3D11Resource> res;
+			a_view->GetResource(res.put());
+			winrt::com_ptr<ID3D11Texture2D> tex;
+			if (!res || FAILED(res->QueryInterface(IID_PPV_ARGS(tex.put()))))
+				return false;
+			D3D11_TEXTURE2D_DESC desc{};
+			tex->GetDesc(&desc);
+			if (desc.Width == 0u || desc.Height == 0u)
+				return false;
+			a_w = desc.Width;
+			a_h = desc.Height;
+			return true;
+		}
+
+		[[nodiscard]] RE::TESWorldSpace* GetActiveExteriorWorldSpace() noexcept
+		{
+			auto* tes = RE::TES::GetSingleton();
+			if (!tes || tes->interiorCell != nullptr)
+				return nullptr;
+			if (auto* grid = tes->gridCells; grid && grid->gridCell && grid->dimension > 0u) {
+				const std::uint32_t dim = grid->dimension;
+				const std::uint32_t centerIdx = (dim / 2u) * dim + (dim / 2u);
+				if (auto* cell = grid->gridCell[centerIdx].cell; cell && cell->worldSpace)
+					return cell->worldSpace;
+				const std::uint32_t total = dim * dim;
+				for (std::uint32_t i = 0; i < total; ++i) {
+					if (auto* cell = grid->gridCell[i].cell; cell && cell->worldSpace)
+						return cell->worldSpace;
+				}
+			}
+			if (auto* pc = RE::PlayerCharacter::GetSingleton()) {
+				if (auto* cell = pc->parentCell; cell && cell->worldSpace)
+					return cell->worldSpace;
+			}
+			return nullptr;
+		}
+	}
+
+	struct DistantNanitePass::Impl
+	{
+		IDXGIAdapter* adapter = nullptr;
+		ID3D11Device* device = nullptr;
+		bool shadersReady = false;
+		bool shadersFailed = false;
+
+		winrt::com_ptr<ID3DDeviceContextState> state;
+		winrt::com_ptr<ID3D11ComputeShader> instanceCutCS;
+		winrt::com_ptr<ID3D11ComputeShader> finalizeDispatchCS;
+		winrt::com_ptr<ID3D11ComputeShader> clusterCullCS;
+		winrt::com_ptr<ID3D11ComputeShader> shadowCullCS;
+		winrt::com_ptr<ID3D11VertexShader> gbufferVS;
+		winrt::com_ptr<ID3D11PixelShader> gbufferPSOpaque;
+		winrt::com_ptr<ID3D11PixelShader> gbufferPSAlpha;
+		winrt::com_ptr<ID3D11VertexShader> shadowVS;
+		winrt::com_ptr<ID3D11PixelShader> shadowPSAlpha;
+		winrt::com_ptr<ID3D11VertexShader> depthMergeVS;
+		winrt::com_ptr<ID3D11PixelShader> depthSeedPS;
+		winrt::com_ptr<ID3D11PixelShader> depthMergePS;
+		// Phase G3b shaders & proxy cubemap targets (< 1 MiB VRAM).
+		winrt::com_ptr<ID3D11ComputeShader> giInjectCS;
+		winrt::com_ptr<ID3D11VertexShader> cubemapVS;
+		winrt::com_ptr<ID3D11PixelShader> cubemapPSOpaque;
+		winrt::com_ptr<ID3D11PixelShader> cubemapPSAlpha;
+		winrt::com_ptr<ID3D11ComputeShader> mergeCubemapCS;
+		std::unique_ptr<buffer::ConstantBuffer> giInjectCB;
+		std::unique_ptr<buffer::ConstantBuffer> cubemapFaceCB;
+		winrt::com_ptr<ID3D11Texture2D> proxyCubeTex;
+		winrt::com_ptr<ID3D11ShaderResourceView> proxyCubeSRV;
+		std::array<winrt::com_ptr<ID3D11RenderTargetView>, 6> proxyCubeFaceRTVs{};
+		winrt::com_ptr<ID3D11Texture2D> proxyDepthTex;
+		winrt::com_ptr<ID3D11DepthStencilView> proxyDepthDSV;
+		std::uint32_t proxyCubeSize = 0;
+		bool proxyCacheValid = false;
+		std::uint32_t proxyCacheWorldId = 0;
+		DirectX::XMFLOAT3 proxyCacheEye{ 0.0f, 0.0f, 0.0f };
+		DirectX::XMFLOAT3 proxyCacheSunDir{ 0.0f, 0.0f, 1.0f };
+		std::uint64_t giInjectionsTotal = 0;
+		std::uint64_t cubemapProxyRendersTotal = 0;
+		bool bakeFinishedPending = false;
+
+		winrt::com_ptr<ID3D11RasterizerState> cullBackRS;
+		winrt::com_ptr<ID3D11RasterizerState> cullNoneRS;
+		winrt::com_ptr<ID3D11RasterizerState> shadowRS;
+		winrt::com_ptr<ID3D11DepthStencilState> depthLessEqual;
+		winrt::com_ptr<ID3D11DepthStencilState> depthAlwaysWrite;
+		winrt::com_ptr<ID3D11DepthStencilState> depthReverseZGreater;
+		winrt::com_ptr<ID3D11DepthStencilState> depthMergeLess;
+		winrt::com_ptr<ID3D11SamplerState> anisoWrapSampler;
+
+		// Private D32_FLOAT Reverse-Z depth target for mathematically zero distant Z-fighting.
+		winrt::com_ptr<ID3D11Texture2D> revZTex;
+		winrt::com_ptr<ID3D11DepthStencilView> revZDSV;
+		winrt::com_ptr<ID3D11ShaderResourceView> revZSRV;
+		std::uint32_t revZWidth = 0;
+		std::uint32_t revZHeight = 0;
+
+		std::unique_ptr<buffer::ConstantBuffer> cullCB;
+		std::unique_ptr<buffer::ConstantBuffer> drawCB;
+		std::unique_ptr<buffer::ConstantBuffer> cameraCB;
+		std::unique_ptr<buffer::StructuredBuffer> loadedCellMaskBuf;
+		std::unique_ptr<buffer::StructuredBuffer> candidateBuf;
+		std::unique_ptr<buffer::StructuredBuffer> visibleBuf;
+
+		winrt::com_ptr<ID3D11Buffer> drawArgs;
+		winrt::com_ptr<ID3D11UnorderedAccessView> drawArgsUAV;
+		winrt::com_ptr<ID3D11Buffer> dispatchArgs;
+		winrt::com_ptr<ID3D11UnorderedAccessView> dispatchArgsUAV;
+
+		// Loaded .snan GPU asset set (zero VRAM when unloaded).
+		std::uint32_t loadedWorldFormId = 0;
+		std::uint32_t attemptedWorldFormId = 0;
+		std::string loadedWorldEdid;
+		cs::nanite::SnanHeader header{};
+		winrt::com_ptr<ID3D11Buffer> meshesBuf;
+		winrt::com_ptr<ID3D11ShaderResourceView> meshesSRV;
+		winrt::com_ptr<ID3D11Buffer> groupsBuf;
+		winrt::com_ptr<ID3D11ShaderResourceView> groupsSRV;
+		winrt::com_ptr<ID3D11Buffer> clustersBuf;
+		winrt::com_ptr<ID3D11ShaderResourceView> clustersSRV;
+		winrt::com_ptr<ID3D11Buffer> verticesBuf;
+		winrt::com_ptr<ID3D11ShaderResourceView> verticesSRV;
+		winrt::com_ptr<ID3D11Buffer> triIndicesBuf;
+		winrt::com_ptr<ID3D11ShaderResourceView> triIndicesSRV;
+		winrt::com_ptr<ID3D11Buffer> instancesBuf;
+		winrt::com_ptr<ID3D11ShaderResourceView> instancesSRV;
+		winrt::com_ptr<ID3D11Buffer> materialsBuf;
+		winrt::com_ptr<ID3D11ShaderResourceView> materialsSRV;
+		winrt::com_ptr<ID3D11Texture2D> albedoAtlasTex;
+		winrt::com_ptr<ID3D11ShaderResourceView> albedoAtlasSRV;
+		winrt::com_ptr<ID3D11Texture2D> normalAtlasTex;
+		winrt::com_ptr<ID3D11ShaderResourceView> normalAtlasSRV;
+		std::uint64_t residentVramBytes = 0;
+
+		// Per-frame active state
+		bool activeThisFrame = false;
+		bool childSkylineActive = false;
+		DirectX::XMFLOAT3 worldOffset{ 0.0f, 0.0f, 0.0f };
+		std::array<std::uint32_t, kCellMaskWords> cellMask{};
+		std::uint32_t maskedCellCount = 0;
+		std::uint32_t shadowDrawsFrame = 0;
+		std::uint64_t totalShadowDraws = 0;
+
+		// Surgical vanilla .bto/.btt suppression tracking
+		bool vanillaSuppressed = false;
+		RE::BGSTerrainManager* suppressedTerrainMgr = nullptr;
+		RE::BGSTerrainManager::CullState savedCullState{};
+		bool savedObjectsCulled = false;
+		bool savedTreesCulled = false;
+
+		// Optional background baker process handle
+		HANDLE bakerProcess = nullptr;
+		std::uint32_t bakingWorldFormId = 0;
+
+		bool IsBakerRunning() noexcept
+		{
+			if (!bakerProcess)
+				return false;
+			const DWORD wait = WaitForSingleObject(bakerProcess, 0);
+			if (wait == WAIT_OBJECT_0) {
+				DWORD exitCode = 0;
+				GetExitCodeProcess(bakerProcess, &exitCode);
+				CloseHandle(bakerProcess);
+				bakerProcess = nullptr;
+				L->info("DistantNanitePass: background CWMeshBaker finished (exit={}).", exitCode);
+				if (exitCode == 0) {
+					// Allow reload on next frame now that fresh .snan + .sgrs exist.
+					attemptedWorldFormId = 0;
+					bakeFinishedPending = true;
+				}
+				return false;
+			}
+			return true;
+		}
+
+		void ReleaseSnanAsset() noexcept
+		{
+			loadedWorldFormId = 0;
+			loadedWorldEdid.clear();
+			header = {};
+			meshesSRV = nullptr;
+			meshesBuf = nullptr;
+			groupsSRV = nullptr;
+			groupsBuf = nullptr;
+			clustersSRV = nullptr;
+			clustersBuf = nullptr;
+			verticesSRV = nullptr;
+			verticesBuf = nullptr;
+			triIndicesSRV = nullptr;
+			triIndicesBuf = nullptr;
+			instancesSRV = nullptr;
+			instancesBuf = nullptr;
+			materialsSRV = nullptr;
+			materialsBuf = nullptr;
+			albedoAtlasSRV = nullptr;
+			albedoAtlasTex = nullptr;
+			normalAtlasSRV = nullptr;
+			normalAtlasTex = nullptr;
+			residentVramBytes = 0;
+		}
+
+		void RestoreVanillaLodNow() noexcept
+		{
+			if (!vanillaSuppressed)
+				return;
+			if (auto* objNode = RE::BGSTerrainManager::GetObjectsNode())
+				objNode->SetAppCulled(savedObjectsCulled);
+			if (auto* treeNode = RE::BGSTerrainManager::GetTreesNode())
+				treeNode->SetAppCulled(savedTreesCulled);
+			if (suppressedTerrainMgr) {
+				suppressedTerrainMgr->activeCullState = savedCullState;
+				suppressedTerrainMgr->needsImmediateUpdate = true;
+			}
+			vanillaSuppressed = false;
+			suppressedTerrainMgr = nullptr;
+			L->info("DistantNanitePass: restored vanilla .bto/.btt LOD nodes.");
+		}
+
+		void SuppressVanillaLod(RE::TESWorldSpace* a_targetWorld) noexcept
+		{
+			auto* objNode = RE::BGSTerrainManager::GetObjectsNode();
+			auto* treeNode = RE::BGSTerrainManager::GetTreesNode();
+			auto* tm = a_targetWorld ? a_targetWorld->terrainManager : nullptr;
+
+			if (!vanillaSuppressed) {
+				savedObjectsCulled = objNode ? objNode->GetAppCulled() : false;
+				savedTreesCulled = treeNode ? treeNode->GetAppCulled() : false;
+				if (tm) {
+					savedCullState = tm->activeCullState;
+					suppressedTerrainMgr = tm;
+				}
+				vanillaSuppressed = true;
+				L->info("DistantNanitePass: suppressed vanilla .bto/.btt LOD (keeping GetLandNode & GetWaterNode intact).");
+			}
+			if (objNode)
+				objNode->SetAppCulled(true);
+			if (treeNode)
+				treeNode->SetAppCulled(true);
+			if (tm) {
+				const bool changed = !tm->activeCullState.cullObjects || !tm->activeCullState.cullTrees || !tm->activeCullState.cullInstanced;
+				tm->activeCullState.cullObjects = true;
+				tm->activeCullState.cullTrees = true;
+				tm->activeCullState.cullInstanced = true;
+				if (changed)
+					tm->needsImmediateUpdate = true;
+			}
+		}
+
+		[[nodiscard]] bool CompileShaders(std::string* a_error)
+		{
+			auto instCS = util::CompileShaderAs<ID3D11ComputeShader>(kCullCSPath, {}, "CS_NaniteInstanceCut");
+			auto finCS = util::CompileShaderAs<ID3D11ComputeShader>(kCullCSPath, {}, "CS_FinalizeClusterDispatch");
+			auto clCS = util::CompileShaderAs<ID3D11ComputeShader>(kCullCSPath, {}, "CS_NaniteClusterCull");
+			auto shCS = util::CompileShaderAs<ID3D11ComputeShader>(kCullCSPath, {}, "CS_NaniteShadowCull");
+			if (!instCS || !finCS || !clCS || !shCS) {
+				if (a_error)
+					*a_error = "NaniteDagCullCS compilation failed";
+				return false;
+			}
+
+			auto vsDefs = util::StandardShaderDefines("VS");
+			vsDefs.emplace_back("FO4_PBR_PREPASS", "1");
+			vsDefs.emplace_back("VANILLA_PBR", "1");
+			auto gbVsDefs = vsDefs;
+			gbVsDefs.emplace_back("NANITE_GBUFFER_VS", "1");
+			auto gbVS = util::CompileShaderAs<ID3D11VertexShader>(kGBufferShaderPath, gbVsDefs, "main");
+
+			auto shVsDefs = vsDefs;
+			shVsDefs.emplace_back("NANITE_SHADOW_VS", "1");
+			auto shVS = util::CompileShaderAs<ID3D11VertexShader>(kGBufferShaderPath, shVsDefs, "main");
+
+			auto psDefs = util::StandardShaderDefines("PS");
+			psDefs.emplace_back("FO4_PBR_PREPASS", "1");
+			psDefs.emplace_back("VANILLA_PBR", "1");
+			auto psOpaque = util::CompileShaderAs<ID3D11PixelShader>(kGBufferShaderPath, psDefs, "main");
+
+			auto psAlphaDefs = psDefs;
+			psAlphaDefs.emplace_back("ALPHA_TEST", "1");
+			auto psAlpha = util::CompileShaderAs<ID3D11PixelShader>(kGBufferShaderPath, psAlphaDefs, "main");
+
+			auto shPsDefs = psDefs;
+			shPsDefs.emplace_back("NANITE_SHADOW_PS", "1");
+			auto shPS = util::CompileShaderAs<ID3D11PixelShader>(kGBufferShaderPath, shPsDefs, "main");
+
+			auto dmVsDefs = vsDefs;
+			dmVsDefs.emplace_back("NANITE_DEPTH_MERGE_VS", "1");
+			auto dmVS = util::CompileShaderAs<ID3D11VertexShader>(kGBufferShaderPath, dmVsDefs, "main");
+
+			auto dsPsDefs = psDefs;
+			dsPsDefs.emplace_back("NANITE_DEPTH_SEED_PS", "1");
+			auto dsPS = util::CompileShaderAs<ID3D11PixelShader>(kGBufferShaderPath, dsPsDefs, "main");
+
+			auto dmPsDefs = psDefs;
+			dmPsDefs.emplace_back("NANITE_DEPTH_MERGE_PS", "1");
+			auto dmPS = util::CompileShaderAs<ID3D11PixelShader>(kGBufferShaderPath, dmPsDefs, "main");
+
+			auto giCS = util::CompileShaderAs<ID3D11ComputeShader>(kGiInjectCSPath, {}, "CS_NaniteGiInject");
+
+			auto cmVsDefs = util::StandardShaderDefines("VS");
+			cmVsDefs.emplace_back("NANITE_CUBEMAP_VS", "1");
+			auto cmVS = util::CompileShaderAs<ID3D11VertexShader>(kCubemapProxyPath, cmVsDefs, "main");
+
+			auto cmPsDefs = util::StandardShaderDefines("PS");
+			cmPsDefs.emplace_back("NANITE_CUBEMAP_PS", "1");
+			auto cmPSOp = util::CompileShaderAs<ID3D11PixelShader>(kCubemapProxyPath, cmPsDefs, "main");
+
+			auto cmPsAlDefs = cmPsDefs;
+			cmPsAlDefs.emplace_back("ALPHA_TEST", "1");
+			auto cmPSAl = util::CompileShaderAs<ID3D11PixelShader>(kCubemapProxyPath, cmPsAlDefs, "main");
+
+			auto cmMergeDefs = util::StandardShaderDefines("CS");
+			cmMergeDefs.emplace_back("CS_MERGE_CUBEMAP_PROXY", "1");
+			auto cmMergeCS = util::CompileShaderAs<ID3D11ComputeShader>(kCubemapProxyPath, cmMergeDefs, "CS_MergeCubemapProxy");
+
+			if (!gbVS || !shVS || !psOpaque || !psAlpha || !shPS || !dmVS || !dsPS || !dmPS ||
+				!giCS || !cmVS || !cmPSOp || !cmPSAl || !cmMergeCS) {
+				if (a_error)
+					*a_error = "NaniteDagGBuffer / Phase G3b shader compilation failed";
+				return false;
+			}
+
+			instanceCutCS = std::move(instCS);
+			finalizeDispatchCS = std::move(finCS);
+			clusterCullCS = std::move(clCS);
+			shadowCullCS = std::move(shCS);
+			gbufferVS = std::move(gbVS);
+			gbufferPSOpaque = std::move(psOpaque);
+			gbufferPSAlpha = std::move(psAlpha);
+			shadowVS = std::move(shVS);
+			shadowPSAlpha = std::move(shPS);
+			depthMergeVS = std::move(dmVS);
+			depthSeedPS = std::move(dsPS);
+			depthMergePS = std::move(dmPS);
+			giInjectCS = std::move(giCS);
+			cubemapVS = std::move(cmVS);
+			cubemapPSOpaque = std::move(cmPSOp);
+			cubemapPSAlpha = std::move(cmPSAl);
+			mergeCubemapCS = std::move(cmMergeCS);
+			return true;
+		}
+
+		[[nodiscard]] bool EnsureProxyCubemapTargets(std::uint32_t a_size) noexcept
+		{
+			if (proxyCubeTex && proxyCubeSRV && proxyDepthDSV && proxyCubeSize == a_size)
+				return true;
+			proxyCubeTex = nullptr;
+			proxyCubeSRV = nullptr;
+			for (auto& rtv : proxyCubeFaceRTVs)
+				rtv = nullptr;
+			proxyDepthTex = nullptr;
+			proxyDepthDSV = nullptr;
+			proxyCubeSize = 0;
+			proxyCacheValid = false;
+			if (!device || a_size == 0u)
+				return false;
+
+			D3D11_TEXTURE2D_DESC td{};
+			td.Width = a_size;
+			td.Height = a_size;
+			td.MipLevels = 1u;
+			td.ArraySize = 6u;
+			td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+			td.SampleDesc.Count = 1u;
+			td.Usage = D3D11_USAGE_DEFAULT;
+			td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+			if (FAILED(device->CreateTexture2D(&td, nullptr, proxyCubeTex.put())))
+				return false;
+			render::annotation::SetName(proxyCubeTex.get(), "Nanite/ProxyCubemap");
+
+			D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+			sd.Format = td.Format;
+			sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+			sd.Texture2DArray.MipLevels = 1u;
+			sd.Texture2DArray.ArraySize = 6u;
+			if (FAILED(device->CreateShaderResourceView(proxyCubeTex.get(), &sd, proxyCubeSRV.put())))
+				return false;
+
+			for (std::uint32_t f = 0; f < 6u; ++f) {
+				D3D11_RENDER_TARGET_VIEW_DESC rd{};
+				rd.Format = td.Format;
+				rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
+				rd.Texture2DArray.MipSlice = 0u;
+				rd.Texture2DArray.FirstArraySlice = f;
+				rd.Texture2DArray.ArraySize = 1u;
+				if (FAILED(device->CreateRenderTargetView(proxyCubeTex.get(), &rd, proxyCubeFaceRTVs[f].put())))
+					return false;
+			}
+
+			D3D11_TEXTURE2D_DESC dd{};
+			dd.Width = a_size;
+			dd.Height = a_size;
+			dd.MipLevels = 1u;
+			dd.ArraySize = 1u;
+			dd.Format = DXGI_FORMAT_D32_FLOAT;
+			dd.SampleDesc.Count = 1u;
+			dd.Usage = D3D11_USAGE_DEFAULT;
+			dd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+			if (FAILED(device->CreateTexture2D(&dd, nullptr, proxyDepthTex.put())) ||
+				FAILED(device->CreateDepthStencilView(proxyDepthTex.get(), nullptr, proxyDepthDSV.put())))
+				return false;
+			render::annotation::SetName(proxyDepthTex.get(), "Nanite/ProxyCubemapDepth");
+
+			proxyCubeSize = a_size;
+			return true;
+		}
+
+		[[nodiscard]] bool EnsureReverseZTarget(std::uint32_t a_w, std::uint32_t a_h) noexcept
+		{
+			if (revZDSV && revZSRV && revZWidth == a_w && revZHeight == a_h)
+				return true;
+			revZTex = nullptr;
+			revZDSV = nullptr;
+			revZSRV = nullptr;
+			revZWidth = 0;
+			revZHeight = 0;
+			if (!device || a_w == 0 || a_h == 0)
+				return false;
+
+			D3D11_TEXTURE2D_DESC td{};
+			td.Width = a_w;
+			td.Height = a_h;
+			td.MipLevels = 1u;
+			td.ArraySize = 1u;
+			td.Format = DXGI_FORMAT_R32_TYPELESS;
+			td.SampleDesc.Count = 1u;
+			td.Usage = D3D11_USAGE_DEFAULT;
+			td.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+			if (FAILED(device->CreateTexture2D(&td, nullptr, revZTex.put())))
+				return false;
+			render::annotation::SetName(revZTex.get(), "Nanite/DistantReverseZ");
+
+			D3D11_DEPTH_STENCIL_VIEW_DESC dsvd{};
+			dsvd.Format = DXGI_FORMAT_D32_FLOAT;
+			dsvd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+			if (FAILED(device->CreateDepthStencilView(revZTex.get(), &dsvd, revZDSV.put())))
+				return false;
+
+			D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
+			srvd.Format = DXGI_FORMAT_R32_FLOAT;
+			srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+			srvd.Texture2D.MipLevels = 1u;
+			if (FAILED(device->CreateShaderResourceView(revZTex.get(), &srvd, revZSRV.put())))
+				return false;
+
+			revZWidth = a_w;
+			revZHeight = a_h;
+			return true;
+		}
+
+		[[nodiscard]] bool EnsurePipelineResources()
+		{
+			if (shadersReady)
+				return true;
+			if (shadersFailed || !device)
+				return false;
+
+			std::string err;
+			if (!CompileShaders(&err)) {
+				shadersFailed = true;
+				L->error("DistantNanitePass shader init failed: {}", err);
+				return false;
+			}
+
+			try {
+				state = render::CreateContextState(device);
+
+				D3D11_RASTERIZER_DESC rs{};
+				rs.FillMode = D3D11_FILL_SOLID;
+				rs.FrontCounterClockwise = TRUE;
+				rs.DepthClipEnable = TRUE;
+				rs.CullMode = D3D11_CULL_BACK;
+				DX::ThrowIfFailed(device->CreateRasterizerState(&rs, cullBackRS.put()));
+				rs.CullMode = D3D11_CULL_NONE;
+				DX::ThrowIfFailed(device->CreateRasterizerState(&rs, cullNoneRS.put()));
+
+				// Sun shadow rasterizer: scissor enabled, cull none, slope bias matching FO4 shadow cascades.
+				rs.ScissorEnable = TRUE;
+				rs.DepthBias = 64;
+				rs.SlopeScaledDepthBias = 2.0f;
+				rs.DepthBiasClamp = 0.0f;
+				DX::ThrowIfFailed(device->CreateRasterizerState(&rs, shadowRS.put()));
+
+				D3D11_DEPTH_STENCIL_DESC ds{};
+				ds.DepthEnable = TRUE;
+				ds.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+				ds.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
+				ds.StencilEnable = FALSE;
+				DX::ThrowIfFailed(device->CreateDepthStencilState(&ds, depthLessEqual.put()));
+				ds.DepthFunc = D3D11_COMPARISON_ALWAYS;
+				DX::ThrowIfFailed(device->CreateDepthStencilState(&ds, depthAlwaysWrite.put()));
+				ds.DepthFunc = D3D11_COMPARISON_GREATER;
+				DX::ThrowIfFailed(device->CreateDepthStencilState(&ds, depthReverseZGreater.put()));
+				ds.DepthFunc = D3D11_COMPARISON_LESS;
+				DX::ThrowIfFailed(device->CreateDepthStencilState(&ds, depthMergeLess.put()));
+
+				D3D11_SAMPLER_DESC samp{};
+				samp.Filter = D3D11_FILTER_ANISOTROPIC;
+				samp.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
+				samp.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
+				samp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+				samp.MaxAnisotropy = 8u;
+				samp.MinLOD = 0.0f;
+				samp.MaxLOD = D3D11_FLOAT32_MAX;
+				DX::ThrowIfFailed(device->CreateSamplerState(&samp, anisoWrapSampler.put()));
+
+				cullCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<NaniteCullCB>(false));
+				giInjectCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<NaniteGiInjectCB>(false));
+				giInjectCB->SetName("Nanite/GiInjectCB");
+				cubemapFaceCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<NaniteCubemapFaceCB>(false));
+				cubemapFaceCB->SetName("Nanite/CubemapFaceCB");
+				drawCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc(16, false));
+				cameraCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<NaniteCameraCB>(false));
+
+				D3D11_BUFFER_DESC maskDesc{};
+				maskDesc.ByteWidth = kCellMaskWords * sizeof(std::uint32_t);
+				maskDesc.Usage = D3D11_USAGE_DEFAULT;
+				maskDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+				maskDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+				maskDesc.StructureByteStride = sizeof(std::uint32_t);
+				loadedCellMaskBuf = std::make_unique<buffer::StructuredBuffer>(maskDesc, kCellMaskWords);
+				loadedCellMaskBuf->CreateSRV();
+
+				D3D11_BUFFER_DESC candDesc{};
+				candDesc.ByteWidth = kMaxCandidates * sizeof(std::uint32_t) * 2u;
+				candDesc.Usage = D3D11_USAGE_DEFAULT;
+				candDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+				candDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+				candDesc.StructureByteStride = sizeof(std::uint32_t) * 2u;
+				candidateBuf = std::make_unique<buffer::StructuredBuffer>(candDesc, kMaxCandidates);
+				candidateBuf->CreateSRV();
+				candidateBuf->CreateUAV();
+
+				D3D11_BUFFER_DESC visDesc = candDesc;
+				visDesc.ByteWidth = (kBucketCount * kMaxVisiblePerBucket) * sizeof(std::uint32_t) * 2u;
+				visibleBuf = std::make_unique<buffer::StructuredBuffer>(visDesc, kBucketCount * kMaxVisiblePerBucket);
+				visibleBuf->CreateSRV();
+				visibleBuf->CreateUAV();
+
+				D3D11_BUFFER_DESC argsDesc{};
+				argsDesc.ByteWidth = kArgsWords * sizeof(std::uint32_t);
+				argsDesc.Usage = D3D11_USAGE_DEFAULT;
+				argsDesc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+				argsDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS | D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS;
+				DX::ThrowIfFailed(device->CreateBuffer(&argsDesc, nullptr, drawArgs.put()));
+				D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+				uavDesc.Format = DXGI_FORMAT_R32_TYPELESS;
+				uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+				uavDesc.Buffer = { .FirstElement = 0u, .NumElements = kArgsWords, .Flags = D3D11_BUFFER_UAV_FLAG_RAW };
+				DX::ThrowIfFailed(device->CreateUnorderedAccessView(drawArgs.get(), &uavDesc, drawArgsUAV.put()));
+
+				D3D11_BUFFER_DESC dispDesc{};
+				dispDesc.ByteWidth = 12u;
+				dispDesc.Usage = D3D11_USAGE_DEFAULT;
+				dispDesc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+				dispDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS | D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS;
+				DX::ThrowIfFailed(device->CreateBuffer(&dispDesc, nullptr, dispatchArgs.put()));
+				uavDesc.Buffer.NumElements = 3u;
+				DX::ThrowIfFailed(device->CreateUnorderedAccessView(dispatchArgs.get(), &uavDesc, dispatchArgsUAV.put()));
+
+				shadersReady = true;
+				L->info("DistantNanitePass GPU pipeline initialized (SM5.0 DAG cull + Unified PBR G-Buffer + Sun Shadows).");
+				return true;
+			} catch (const std::exception& e) {
+				L->error("DistantNanitePass GPU pipeline init failed: {}", e.what());
+				return false;
+			}
+		}
+
+		[[nodiscard]] bool TryLoadSnanForWorld(
+			std::uint32_t a_worldFormId,
+			std::uint32_t a_vramBudgetMiB,
+			bool a_allowGenericFallback)
+		{
+			ReleaseSnanAsset();
+			attemptedWorldFormId = a_worldFormId;
+
+			const auto activePlugins = CollectActivePluginNames();
+			const std::uint32_t loadOrderTag = cs::nanite::ComputePluginListHash32(activePlugins);
+
+			std::error_code ec;
+			std::filesystem::path snanPath;
+			if (loadOrderTag != 0u) {
+				const auto taggedPath = std::filesystem::path(kCacheRelativeDir) /
+				                        std::format(L"world_{:08X}_{:08X}.snan", a_worldFormId, loadOrderTag);
+				if (std::filesystem::is_regular_file(taggedPath, ec)) {
+					snanPath = taggedPath;
+				}
+			}
+			if (snanPath.empty()) {
+				const auto genericPath = std::filesystem::path(kCacheRelativeDir) /
+				                         std::format(L"world_{:08X}.snan", a_worldFormId);
+				const bool bakerPresent = std::filesystem::is_regular_file(kBakerRelativeExe, ec);
+				if ((a_allowGenericFallback || !bakerPresent) && std::filesystem::is_regular_file(genericPath, ec)) {
+					snanPath = genericPath;
+				} else {
+					L->info("DistantNanitePass: load-order cache world_{:08X}_{:08X}.snan not found ({} active plugins; vanilla LOD remains active until baked).",
+						a_worldFormId, loadOrderTag, activePlugins.size());
+					return false;
+				}
+			}
+
+			std::ifstream ifs(snanPath, std::ios::binary);
+			if (!ifs)
+				return false;
+
+			cs::nanite::SnanHeader hdr{};
+			if (!ifs.read(reinterpret_cast<char*>(&hdr), sizeof(hdr)))
+				return false;
+			if (hdr.magic != cs::nanite::kSnanMagic || hdr.version != cs::nanite::kSnanVersion ||
+				hdr.meshCount == 0 || hdr.clusterCount == 0 || hdr.instanceCount == 0) {
+				L->warn("DistantNanitePass: invalid or outdated .snan header in {}.", snanPath.string());
+				return false;
+			}
+
+			const std::uint64_t totalUncomp =
+				hdr.secMeshes.uncompressedBytes + hdr.secGroups.uncompressedBytes +
+				hdr.secClusters.uncompressedBytes + hdr.secVertices.uncompressedBytes +
+				hdr.secTriIndices.uncompressedBytes + hdr.secInstances.uncompressedBytes +
+				hdr.secMaterials.uncompressedBytes + hdr.secAlbedoAtlas.uncompressedBytes +
+				hdr.secNormalAtlas.uncompressedBytes;
+			const std::uint64_t budgetBytes = static_cast<std::uint64_t>(std::clamp(a_vramBudgetMiB, 64u, 768u)) * 1024ull * 1024ull;
+
+			// Also check live DXGI video memory headroom so we never trigger WDDM paging on 8 GB GPUs.
+			bool allowNormalAtlas = true;
+			if (totalUncomp > budgetBytes) {
+				allowNormalAtlas = false;
+				L->warn("DistantNanitePass: .snan ({:.1f} MiB) exceeds budget ({} MiB); omitting NormalAtlas to fit.",
+					static_cast<double>(totalUncomp) / (1024.0 * 1024.0), a_vramBudgetMiB);
+			}
+			if (adapter) {
+				winrt::com_ptr<IDXGIAdapter3> adapter3;
+				if (SUCCEEDED(adapter->QueryInterface(IID_PPV_ARGS(adapter3.put())))) {
+					DXGI_QUERY_VIDEO_MEMORY_INFO memInfo{};
+					if (SUCCEEDED(adapter3->QueryVideoMemoryInfo(0u, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &memInfo))) {
+						const std::uint64_t headroom = (memInfo.Budget > memInfo.CurrentUsage) ? (memInfo.Budget - memInfo.CurrentUsage) : 0ull;
+						if (headroom < totalUncomp + 192ull * 1024ull * 1024ull) {
+							allowNormalAtlas = false;
+						}
+					}
+				}
+			}
+
+			std::vector<std::uint8_t> secBuf;
+			if (!ReadAndDecompressSection(ifs, hdr.secMeshes, secBuf))
+				return false;
+			meshesSRV = CreateImmutableStructuredSRV(device, secBuf.data(), sizeof(cs::nanite::SnanMesh), hdr.meshCount, "Nanite/Meshes", meshesBuf);
+
+			if (!ReadAndDecompressSection(ifs, hdr.secGroups, secBuf))
+				return false;
+			groupsSRV = CreateImmutableStructuredSRV(device, secBuf.data(), sizeof(cs::nanite::SnanClusterGroup), hdr.groupCount, "Nanite/Groups", groupsBuf);
+
+			if (!ReadAndDecompressSection(ifs, hdr.secClusters, secBuf))
+				return false;
+			clustersSRV = CreateImmutableStructuredSRV(device, secBuf.data(), sizeof(cs::nanite::SnanCluster), hdr.clusterCount, "Nanite/Clusters", clustersBuf);
+
+			if (!ReadAndDecompressSection(ifs, hdr.secVertices, secBuf))
+				return false;
+			verticesSRV = CreateImmutableStructuredSRV(device, secBuf.data(), sizeof(cs::nanite::SnanVertex), hdr.vertexCount, "Nanite/Vertices", verticesBuf);
+
+			if (!ReadAndDecompressSection(ifs, hdr.secTriIndices, secBuf))
+				return false;
+			triIndicesSRV = CreateImmutableRawSRV(device, secBuf.data(), hdr.triIndexByteCount, "Nanite/TriIndices", triIndicesBuf);
+
+			if (!ReadAndDecompressSection(ifs, hdr.secInstances, secBuf))
+				return false;
+			instancesSRV = CreateImmutableStructuredSRV(device, secBuf.data(), sizeof(cs::nanite::SnanInstance), hdr.instanceCount, "Nanite/Instances", instancesBuf);
+
+			if (!ReadAndDecompressSection(ifs, hdr.secMaterials, secBuf))
+				return false;
+			materialsSRV = CreateImmutableStructuredSRV(device, secBuf.data(), sizeof(cs::nanite::SnanMaterial), hdr.materialCount, "Nanite/Materials", materialsBuf);
+
+			std::uint64_t uploaded =
+				hdr.secMeshes.uncompressedBytes + hdr.secGroups.uncompressedBytes +
+				hdr.secClusters.uncompressedBytes + hdr.secVertices.uncompressedBytes +
+				hdr.secTriIndices.uncompressedBytes + hdr.secInstances.uncompressedBytes +
+				hdr.secMaterials.uncompressedBytes;
+
+			if (hdr.albedoSliceCount > 0 && ReadAndDecompressSection(ifs, hdr.secAlbedoAtlas, secBuf)) {
+				albedoAtlasSRV = CreateBc16Texture2DArray(
+					device, secBuf, hdr.atlasSize, hdr.atlasMipCount, hdr.albedoSliceCount,
+					static_cast<DXGI_FORMAT>(hdr.albedoDxgiFormat), "Nanite/AlbedoAtlas", albedoAtlasTex);
+				if (albedoAtlasSRV)
+					uploaded += hdr.secAlbedoAtlas.uncompressedBytes;
+			}
+			if (allowNormalAtlas && hdr.normalSliceCount > 0 && ReadAndDecompressSection(ifs, hdr.secNormalAtlas, secBuf)) {
+				normalAtlasSRV = CreateBc16Texture2DArray(
+					device, secBuf, hdr.atlasSize, hdr.atlasMipCount, hdr.normalSliceCount,
+					static_cast<DXGI_FORMAT>(hdr.normalDxgiFormat), "Nanite/NormalAtlas", normalAtlasTex);
+				if (normalAtlasSRV)
+					uploaded += hdr.secNormalAtlas.uncompressedBytes;
+			}
+
+			if (!meshesSRV || !groupsSRV || !clustersSRV || !verticesSRV || !triIndicesSRV || !instancesSRV || !materialsSRV) {
+				ReleaseSnanAsset();
+				L->error("DistantNanitePass: GPU buffer creation failed for {}.", snanPath.string());
+				return false;
+			}
+
+			header = hdr;
+			loadedWorldFormId = a_worldFormId;
+			loadedWorldEdid = std::string(hdr.worldEdid, strnlen(hdr.worldEdid, sizeof(hdr.worldEdid)));
+			residentVramBytes = uploaded;
+			L->info("DistantNanitePass: loaded {} ({}, 0x{:08X}, {} meshes, {} clusters, {} instances, {:.1f} MiB VRAM).",
+				loadedWorldEdid, snanPath.filename().string(), loadedWorldFormId, hdr.meshCount, hdr.clusterCount, hdr.instanceCount,
+				static_cast<double>(residentVramBytes) / (1024.0 * 1024.0));
+			return true;
+		}
+
+		bool LaunchBackgroundBaker(std::uint32_t a_worldFormId, bool a_force) noexcept
+		{
+			if (IsBakerRunning())
+				return false;
+			std::error_code ec;
+			const std::filesystem::path exePath(kBakerRelativeExe);
+			if (!std::filesystem::is_regular_file(exePath, ec))
+				return false;
+
+			const auto activePlugins = CollectActivePluginNames();
+			const std::uint32_t loadOrderTag = cs::nanite::ComputePluginListHash32(activePlugins);
+			const std::filesystem::path cacheDir(kCacheRelativeDir);
+			std::filesystem::create_directories(cacheDir, ec);
+
+			std::wstring pluginsArg;
+			if (!activePlugins.empty()) {
+				const auto listPath = cacheDir / std::format(L"active_plugins_{:08X}.txt", loadOrderTag);
+				std::ofstream ofs(listPath, std::ios::binary | std::ios::trunc);
+				if (ofs) {
+					for (const auto& name : activePlugins) {
+						ofs << "*" << name << "\n";
+					}
+					ofs.close();
+					pluginsArg = std::format(L" --plugins \"{}\"", listPath.wstring());
+				}
+			}
+
+			std::wstring tagArg;
+			if (loadOrderTag != 0u) {
+				tagArg = std::format(L" --load-order-tag {:08X}", loadOrderTag);
+			}
+
+			std::wstring cmd = std::format(
+				L"\"{}\" --data \"Data\" --output \"{}\" --world {:08X}{}{}{}",
+				exePath.wstring(),
+				kCacheRelativeDir,
+				a_worldFormId,
+				pluginsArg,
+				tagArg,
+				a_force ? L" --force" : L" --incremental");
+
+			STARTUPINFOW si{};
+			si.cb = sizeof(si);
+			si.dwFlags = STARTF_USESHOWWINDOW;
+			si.wShowWindow = SW_HIDE;
+			PROCESS_INFORMATION pi{};
+			if (!CreateProcessW(
+					nullptr,
+					cmd.data(),
+					nullptr,
+					nullptr,
+					FALSE,
+					CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
+					nullptr,
+					nullptr,
+					&si,
+					&pi)) {
+				L->warn("DistantNanitePass: failed to launch CWMeshBaker.exe (err={}).", GetLastError());
+				return false;
+			}
+			CloseHandle(pi.hThread);
+			bakerProcess = pi.hProcess;
+			bakingWorldFormId = a_worldFormId;
+			L->info("DistantNanitePass: launched background CWMeshBaker for world 0x{:08X}.", a_worldFormId);
+			return true;
+		}
+	};
+
+	void DistantNanitePass::Initialize(IDXGIAdapter* a_adapter, ID3D11Device* a_device)
+	{
+		if (!_impl)
+			_impl = new Impl();
+		_impl->adapter = a_adapter;
+		_impl->device = a_device;
+	}
+
+	void DistantNanitePass::ReleaseGpuResources() noexcept
+	{
+		if (!_impl)
+			return;
+		_impl->RestoreVanillaLodNow();
+		_impl->ReleaseSnanAsset();
+		_impl->attemptedWorldFormId = 0;
+		_impl->activeThisFrame = false;
+		_impl->shadersReady = false;
+		_impl->shadersFailed = false;
+		_impl->state = nullptr;
+		_impl->instanceCutCS = nullptr;
+		_impl->finalizeDispatchCS = nullptr;
+		_impl->clusterCullCS = nullptr;
+		_impl->shadowCullCS = nullptr;
+		_impl->gbufferVS = nullptr;
+		_impl->gbufferPSOpaque = nullptr;
+		_impl->gbufferPSAlpha = nullptr;
+		_impl->shadowVS = nullptr;
+		_impl->shadowPSAlpha = nullptr;
+		_impl->depthMergeVS = nullptr;
+		_impl->depthSeedPS = nullptr;
+		_impl->depthMergePS = nullptr;
+		_impl->giInjectCS = nullptr;
+		_impl->cubemapVS = nullptr;
+		_impl->cubemapPSOpaque = nullptr;
+		_impl->cubemapPSAlpha = nullptr;
+		_impl->mergeCubemapCS = nullptr;
+		_impl->giInjectCB.reset();
+		_impl->cubemapFaceCB.reset();
+		_impl->proxyCubeSRV = nullptr;
+		for (auto& rtv : _impl->proxyCubeFaceRTVs)
+			rtv = nullptr;
+		_impl->proxyCubeTex = nullptr;
+		_impl->proxyDepthDSV = nullptr;
+		_impl->proxyDepthTex = nullptr;
+		_impl->proxyCubeSize = 0;
+		_impl->proxyCacheValid = false;
+		_impl->cullBackRS = nullptr;
+		_impl->cullNoneRS = nullptr;
+		_impl->shadowRS = nullptr;
+		_impl->depthLessEqual = nullptr;
+		_impl->depthAlwaysWrite = nullptr;
+		_impl->depthReverseZGreater = nullptr;
+		_impl->depthMergeLess = nullptr;
+		_impl->anisoWrapSampler = nullptr;
+		_impl->revZTex = nullptr;
+		_impl->revZDSV = nullptr;
+		_impl->revZSRV = nullptr;
+		_impl->revZWidth = 0;
+		_impl->revZHeight = 0;
+		_impl->cullCB.reset();
+		_impl->drawCB.reset();
+		_impl->cameraCB.reset();
+		_impl->loadedCellMaskBuf.reset();
+		_impl->candidateBuf.reset();
+		_impl->visibleBuf.reset();
+		_impl->drawArgs = nullptr;
+		_impl->drawArgsUAV = nullptr;
+		_impl->dispatchArgs = nullptr;
+		_impl->dispatchArgsUAV = nullptr;
+		if (_impl->bakerProcess) {
+			CloseHandle(_impl->bakerProcess);
+			_impl->bakerProcess = nullptr;
+		}
+	}
+
+	bool DistantNanitePass::ReloadShaders(std::string* a_error)
+	{
+		if (!_impl)
+			return false;
+		_impl->shadersFailed = false;
+		if (!_impl->shadersReady)
+			return _impl->EnsurePipelineResources();
+		return _impl->CompileShaders(a_error);
+	}
+
+	void DistantNanitePass::RestoreVanillaLod() noexcept
+	{
+		if (_impl)
+			_impl->RestoreVanillaLodNow();
+	}
+
+	void DistantNanitePass::PrepareFrame(
+		ID3D11DeviceContext* a_context,
+		bool a_enabled,
+		std::uint32_t a_vramBudgetMiB,
+		bool a_autoBakeIfMissing) noexcept
+	{
+		if (!_impl)
+			return;
+		auto& impl = *_impl;
+		impl.activeThisFrame = false;
+		impl.shadowDrawsFrame = 0;
+		(void)impl.IsBakerRunning();
+
+		if (!a_enabled || !a_context || !impl.device) {
+			impl.RestoreVanillaLodNow();
+			return;
+		}
+
+		RE::TESWorldSpace* activeWorld = GetActiveExteriorWorldSpace();
+		if (!activeWorld) {
+			// Interior cell or main menu: zero overhead, keep vanilla state clean.
+			impl.RestoreVanillaLodNow();
+			return;
+		}
+
+		// Zero-hardcode child-world skyline resolution (DiamondCity, Goodneighbor, or any mod child worldspace):
+		// Verified from f4_decomp BGSTerrainManager::Update (0x1407C1800:155-229).
+		RE::TESWorldSpace* parentLodWorld = activeWorld->GetParentWorld(RE::TESWorldSpace::PARENT_USE_FLAG::kLOD);
+		const bool isChildSkyline = (parentLodWorld != nullptr);
+		RE::TESWorldSpace* targetWorld = isChildSkyline ? parentLodWorld : activeWorld;
+		const std::uint32_t targetFormId = targetWorld->GetFormID();
+
+		impl.childSkylineActive = isChildSkyline;
+		if (isChildSkyline) {
+			impl.worldOffset = {
+				activeWorld->worldMapOffsetData.mapOffsetX,
+				activeWorld->worldMapOffsetData.mapOffsetY,
+				activeWorld->worldMapOffsetData.mapOffsetZ
+			};
+		} else {
+			impl.worldOffset = { 0.0f, 0.0f, 0.0f };
+		}
+
+		if (impl.loadedWorldFormId != targetFormId) {
+			if (impl.attemptedWorldFormId != targetFormId) {
+				if (!impl.TryLoadSnanForWorld(targetFormId, a_vramBudgetMiB, /*a_allowGenericFallback=*/!a_autoBakeIfMissing)) {
+					if (a_autoBakeIfMissing)
+						(void)impl.LaunchBackgroundBaker(targetFormId, /*a_force=*/false);
+				}
+			}
+		}
+
+		if (impl.loadedWorldFormId != targetFormId || !impl.EnsurePipelineResources()) {
+			// Graceful fallback: keep vanilla .bto/.btt active whenever .snan is absent or baking.
+			impl.RestoreVanillaLodNow();
+			return;
+		}
+
+		// Build exact 256x256 LoadedCellMask from TES::gridCells (skipping kDistantLODOnly cells in child worlds!).
+		impl.cellMask.fill(0u);
+		std::uint32_t maskedCount = 0u;
+		if (auto* tes = RE::TES::GetSingleton(); tes && tes->gridCells && tes->gridCells->gridCell) {
+			const auto* grid = tes->gridCells;
+			const std::uint32_t total = grid->dimension * grid->dimension;
+			for (std::uint32_t i = 0; i < total; ++i) {
+				auto* cell = grid->gridCell[i].cell;
+				if (!cell || cell->cellState != RE::TESObjectCELL::CELL_STATE::kAttached)
+					continue;
+				if (isChildSkyline && cell->cellFlags.all(RE::TESObjectCELL::Flag::kDistantLODOnly))
+					continue;
+				const auto* ext = cell->cellData.exterior;
+				if (!ext)
+					continue;
+				const double cxWorld = static_cast<double>(ext->cellX) * 4096.0 + 2048.0 + static_cast<double>(impl.worldOffset.x);
+				const double cyWorld = static_cast<double>(ext->cellY) * 4096.0 + 2048.0 + static_cast<double>(impl.worldOffset.y);
+				const auto px = static_cast<std::int32_t>(std::floor(cxWorld / 4096.0)) + static_cast<std::int32_t>(cs::nanite::kCellGridOrigin);
+				const auto py = static_cast<std::int32_t>(std::floor(cyWorld / 4096.0)) + static_cast<std::int32_t>(cs::nanite::kCellGridOrigin);
+				if (px >= 0 && px < static_cast<std::int32_t>(cs::nanite::kCellGridDim) &&
+					py >= 0 && py < static_cast<std::int32_t>(cs::nanite::kCellGridDim)) {
+					const std::uint32_t bitIdx = (static_cast<std::uint32_t>(py) << 8u) | static_cast<std::uint32_t>(px);
+					impl.cellMask[bitIdx >> 5u] |= (1u << (bitIdx & 31u));
+					++maskedCount;
+				}
+			}
+		}
+		impl.maskedCellCount = maskedCount;
+		a_context->UpdateSubresource(impl.loadedCellMaskBuf->Resource(), 0u, nullptr, impl.cellMask.data(), 0u, 0u);
+
+		// Surgically suppress vanilla .bto/.btt LOD roots while preserving distant terrain & distant water 100%.
+		impl.SuppressVanillaLod(activeWorld);
+		impl.activeThisFrame = true;
+	}
+
+	void DistantNanitePass::RenderGBuffer(
+		ID3D11DeviceContext* a_context,
+		const engine::WorldCameraRecord& a_camera,
+		std::uint32_t a_renderWidth,
+		std::uint32_t a_renderHeight,
+		float a_pixelErrorThreshold,
+		bool a_useHiZCull) noexcept
+	{
+		if (!_impl || !_impl->activeThisFrame || !a_context || !a_renderWidth || !a_renderHeight)
+			return;
+
+		auto& impl = *_impl;
+
+		using RT = RE::BSGraphics::RenderTargetID;
+		std::array<ID3D11RenderTargetView*, 8> rtvs{};
+		rtvs[0] = engine::GetRenderTargetRTV(RT::kGBufferAlbedoSpecular);
+		rtvs[1] = engine::GetRenderTargetRTV(RT::kGBufferNormal);
+		rtvs[2] = engine::GetRenderTargetRTV(RT::kGBufferEnvironment);
+		rtvs[3] = engine::GetRenderTargetRTV(RT::kGBufferAmbient);
+		rtvs[4] = engine::GetRenderTargetRTV(RT::kGBufferEmissive);
+		rtvs[5] = engine::GetRenderTargetRTV(RT::kGBufferMotionVectors);
+		auto* sceneDSV = engine::GetDepthStencilDSV(RE::BSGraphics::DepthStencilTargetID::kMain);
+		if (!rtvs[0] || !rtvs[1] || !rtvs[2] || !rtvs[3] || !rtvs[4] || !rtvs[5] || !sceneDSV)
+			return;
+		const std::uint32_t extraRtvCount = engine::PopulatePrepassExtraTargetRTVs(rtvs);
+		const UINT rtvCount = (std::max)(6u, extraRtvCount);
+
+		DirectX::XMFLOAT4X4 currVPT{};
+		DirectX::XMFLOAT4X4 viewT{};
+		DirectX::XMFLOAT4X4 unjitVPT{};
+		DirectX::XMFLOAT4X4 prevVPT{};
+		DirectX::XMStoreFloat4x4(&currVPT, DirectX::XMMatrixTranspose(DirectX::XMLoadFloat4x4(&a_camera.ViewProjection)));
+		DirectX::XMStoreFloat4x4(&viewT, DirectX::XMMatrixTranspose(DirectX::XMLoadFloat4x4(&a_camera.View)));
+		DirectX::XMStoreFloat4x4(&unjitVPT, DirectX::XMMatrixTranspose(DirectX::XMLoadFloat4x4(&a_camera.ViewProjectionUnjittered)));
+		DirectX::XMStoreFloat4x4(&prevVPT, DirectX::XMMatrixTranspose(DirectX::XMLoadFloat4x4(&a_camera.PreviousViewProjectionUnjittered)));
+
+		const DirectX::XMFLOAT4 effPosAdjust{
+			a_camera.PosAdjust.x + impl.worldOffset.x,
+			a_camera.PosAdjust.y + impl.worldOffset.y,
+			a_camera.PosAdjust.z + impl.worldOffset.z,
+			0.0f
+		};
+		const DirectX::XMFLOAT4 effPrevPosAdjust{
+			a_camera.PreviousPosAdjust.x + impl.worldOffset.x,
+			a_camera.PreviousPosAdjust.y + impl.worldOffset.y,
+			a_camera.PreviousPosAdjust.z + impl.worldOffset.z,
+			0.0f
+		};
+		const auto eyeOrigin = engine::CameraWorldOrigin(a_camera);
+		const auto depthParams = engine::GetCameraDepthParameters(a_camera);
+		const float projY = std::clamp(std::fabs(a_camera.ProjectionUnjittered._22), 0.25f, 12.0f);
+		const float projFactor = 0.5f * static_cast<float>(a_renderHeight) * projY;
+
+		DirectX::XMFLOAT4 frustumPlanes[6]{};
+		ExtractWorldFrustumPlanes(currVPT, effPosAdjust, frustumPlanes);
+
+		// Current-frame SharedHiZMax (built from near-field Z-prepass -> 0-latency occlusion behind near buildings/hills).
+		ID3D11ShaderResourceView* currHiZ = nullptr;
+		auto hizInfo = render::SharedHiZ::GetInfo();
+		if (a_useHiZCull && render::SharedHiZ::IsEnabled()) {
+			if (hizInfo.maxBuiltFrame != a_camera.frameCount) {
+				if (auto* rawDepthSRV = engine::GetSceneDepthSRV()) {
+					render::SharedHiZ::BuildMidFrameMaxFromSceneDepth(a_context, rawDepthSRV, a_renderWidth, a_renderHeight);
+					hizInfo = render::SharedHiZ::GetInfo();
+				}
+			}
+			if (hizInfo.maxBuiltFrame == a_camera.frameCount && hizInfo.maxMip0Width > 0u && hizInfo.maxMip0Height > 0u)
+				currHiZ = render::SharedHiZ::GetCurrentMaxDepthSRV();
+		}
+
+		// Reset DrawInstancedIndirect args (4 buckets x 4 uints: VertexCount=192, InstanceCount=0, StartVertex=0, StartInstance=0).
+		std::array<std::uint32_t, kArgsWords> initArgs{};
+		for (std::uint32_t b = 0u; b < kBucketCount; ++b)
+			initArgs[kArgsHeaderWords + b * 4u] = cs::nanite::kMaxClusterTris * 3u;
+		a_context->UpdateSubresource(impl.drawArgs.get(), 0u, nullptr, initArgs.data(), 0u, 0u);
+
+		NaniteCullCB cull{};
+		cull.cullViewProj = currVPT;
+		for (std::size_t i = 0; i < 6; ++i)
+			cull.frustumPlanes[i] = frustumPlanes[i];
+		cull.effectivePosAdjust = { effPosAdjust.x, effPosAdjust.y, effPosAdjust.z, depthParams.y };
+		cull.effectiveEyeWorld = {
+			eyeOrigin.x + impl.worldOffset.x,
+			eyeOrigin.y + impl.worldOffset.y,
+			eyeOrigin.z + impl.worldOffset.z,
+			projFactor
+		};
+		cull.worldOffsetAndError = {
+			impl.worldOffset.x, impl.worldOffset.y, impl.worldOffset.z,
+			std::clamp(a_pixelErrorThreshold, 0.5f, 8.0f)
+		};
+		cull.hiZParams = {
+			static_cast<float>(a_renderWidth) * 0.5f,
+			static_cast<float>(a_renderHeight) * 0.5f,
+			static_cast<float>(hizInfo.maxMip0Width),
+			static_cast<float>(hizInfo.maxMip0Height)
+		};
+		cull.counts[0] = impl.header.instanceCount;
+		cull.counts[1] = kMaxCandidates;
+		cull.counts[2] = kMaxVisiblePerBucket;
+		cull.counts[3] = (currHiZ ? 1u : 0u) | 2u;  // bit 0=HiZ, bit 1=normal cone cull
+		cull.shadowParams[0] = 0.0f;
+		cull.shadowParams[1] = 2e-4f;
+		cull.shadowParams[2] = 16.0f;
+		cull.shadowParams[3] = (std::max)(depthParams.x * 0.99f, 220000.0f);
+		impl.cullCB->Update(cull);
+
+		const render::annotation::ScopedEvent ev("SceneEngine::DistantNanite");
+		const render::ScopedContextState scope(a_context, impl.state.get());
+		if (!scope.IsActive())
+			return;
+
+		// --- Stage 1: Instance LOD Cut -> CandidateClusters ---
+		{
+			ID3D11Buffer* cbs[1]{ impl.cullCB->CB() };
+			ID3D11ShaderResourceView* srvs[6]{
+				impl.instancesSRV.get(), impl.meshesSRV.get(), impl.groupsSRV.get(),
+				impl.clustersSRV.get(), impl.loadedCellMaskBuf->SRV(), currHiZ
+			};
+			ID3D11UnorderedAccessView* uavs[2]{ impl.drawArgsUAV.get(), impl.candidateBuf->UAV() };
+			a_context->CSSetShader(impl.instanceCutCS.get(), nullptr, 0);
+			a_context->CSSetConstantBuffers(0, 1, cbs);
+			a_context->CSSetShaderResources(0, 6, srvs);
+			a_context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+			a_context->Dispatch((impl.header.instanceCount + 63u) / 64u, 1u, 1u);
+
+			// Stage 1b: Finalize DispatchIndirect dimensions
+			ID3D11UnorderedAccessView* finUavs[3]{ impl.drawArgsUAV.get(), nullptr, impl.dispatchArgsUAV.get() };
+			a_context->CSSetUnorderedAccessViews(0, 3, finUavs, nullptr);
+			a_context->CSSetShader(impl.finalizeDispatchCS.get(), nullptr, 0);
+			a_context->Dispatch(1u, 1u, 1u);
+
+			ID3D11UnorderedAccessView* const noneUav[3]{};
+			a_context->CSSetUnorderedAccessViews(0, 3, noneUav, nullptr);
+		}
+
+		// --- Stage 2: Tight Cluster Frustum + Cone + Hi-Z Cull -> 4 Buckets ---
+		{
+			ID3D11ShaderResourceView* srvs[7]{
+				impl.instancesSRV.get(), impl.meshesSRV.get(), impl.groupsSRV.get(),
+				impl.clustersSRV.get(), impl.loadedCellMaskBuf->SRV(), currHiZ, impl.candidateBuf->SRV()
+			};
+			ID3D11UnorderedAccessView* uavs[4]{
+				impl.drawArgsUAV.get(), nullptr, nullptr, impl.visibleBuf->UAV()
+			};
+			a_context->CSSetShader(impl.clusterCullCS.get(), nullptr, 0);
+			a_context->CSSetShaderResources(0, 7, srvs);
+			a_context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
+			a_context->DispatchIndirect(impl.dispatchArgs.get(), 0u);
+
+			ID3D11UnorderedAccessView* const noneUav[4]{};
+			a_context->CSSetUnorderedAccessViews(0, 4, noneUav, nullptr);
+			ID3D11ShaderResourceView* const noneSrv[7]{};
+			a_context->CSSetShaderResources(0, 7, noneSrv);
+		}
+
+		// --- Stage 2.5: Seed private D32_FLOAT Reverse-Z DSV from kMain (near-field 5x5 + 1st-person + .btr terrain) ---
+		// D3D11 contract: OMSetRenderTargets requires DSV dimensions >= RTV dimensions (exact match preferred).
+		// Under dynamic resolution (DLSS-SR / FSR / XeSS, e.g. render=2560x1440 inside 3840x2160 G-Buffer RTVs),
+		// revZTex MUST match the RTV/kMain texture allocation size (3840x2160) while the viewport stays at
+		// active render size (2560x1440); otherwise D3D11 silently rejects Stage 3's OMSetRenderTargets as a no-op!
+		auto* sceneDepthSRV = engine::GetSceneDepthSRV();
+		std::uint32_t targetAllocW = a_renderWidth;
+		std::uint32_t targetAllocH = a_renderHeight;
+		std::uint32_t queriedW = 0u;
+		std::uint32_t queriedH = 0u;
+		if (QueryViewTextureDims(rtvs[0], queriedW, queriedH)) {
+			targetAllocW = queriedW;
+			targetAllocH = queriedH;
+		} else if (QueryViewTextureDims(sceneDSV, queriedW, queriedH)) {
+			targetAllocW = queriedW;
+			targetAllocH = queriedH;
+		}
+		if (!sceneDepthSRV || !impl.EnsureReverseZTarget(targetAllocW, targetAllocH))
+			return;
+
+		const std::uint32_t vpW = (std::min)(a_renderWidth, targetAllocW);
+		const std::uint32_t vpH = (std::min)(a_renderHeight, targetAllocH);
+		const D3D11_VIEWPORT vpRev{
+			0.0f, 0.0f, static_cast<float>(vpW), static_cast<float>(vpH), 0.0f, 1.0f
+		};
+		a_context->OMSetRenderTargets(0u, nullptr, nullptr);
+		a_context->RSSetViewports(1u, &vpRev);
+		a_context->RSSetState(impl.cullNoneRS.get());
+		a_context->OMSetDepthStencilState(impl.depthAlwaysWrite.get(), 0u);
+		a_context->OMSetRenderTargets(0u, nullptr, impl.revZDSV.get());
+		a_context->IASetInputLayout(nullptr);
+		a_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		a_context->VSSetShader(impl.depthMergeVS.get(), nullptr, 0);
+		a_context->PSSetShader(impl.depthSeedPS.get(), nullptr, 0);
+		ID3D11ShaderResourceView* seedSrv[1]{ sceneDepthSRV };
+		a_context->PSSetShaderResources(0u, 1u, seedSrv);
+		a_context->Draw(3u, 0u);
+
+		// Unbind SceneDepthTex SRV immediately so kMain can be re-bound cleanly in Stage 4 with zero hazard.
+		ID3D11ShaderResourceView* const clearSeed[1]{};
+		a_context->PSSetShaderResources(0u, 1u, clearSeed);
+
+		// --- Stage 3: 4 Indirect Draws into FO4 Unified PBR G-Buffer + pre-seeded D32_FLOAT Reverse-Z DSV ---
+		NaniteCameraCB cam{};
+		cam.worldToClip = currVPT;
+		cam.worldToClipRevZ = BuildReverseZWorldToClipT(a_camera);
+		cam.worldToView = viewT;
+		cam.unjitteredWorldToClip = unjitVPT;
+		cam.previousWorldToClip = prevVPT;
+		cam.effectivePosAdjust = effPosAdjust;
+		cam.effectivePrevPosAdjust = effPrevPosAdjust;
+		cam.worldOffsetAndFlags = { impl.worldOffset.x, impl.worldOffset.y, impl.worldOffset.z, static_cast<float>(extraRtvCount) };
+		impl.cameraCB->Update(cam);
+
+		a_context->OMSetRenderTargets(rtvCount, rtvs.data(), impl.revZDSV.get());
+		a_context->OMSetDepthStencilState(impl.depthReverseZGreater.get(), 0u);
+		a_context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+
+		// Bind host shared CBs (b4-b7: FrameBuffer/SharedData/FeatureData/FO4SharedData) for FO4PBR::UseUnifiedAtPixel & MipBias.
+		render::BindSharedData(a_context, engine::ShaderStage::kPixel);
+
+		a_context->VSSetShader(impl.gbufferVS.get(), nullptr, 0);
+
+		ID3D11Buffer* vsCbs[2]{ impl.drawCB->CB(), impl.cameraCB->CB() };
+		a_context->VSSetConstantBuffers(0u, 2u, vsCbs);
+		a_context->PSSetConstantBuffers(1u, 1u, &vsCbs[1]);
+
+		ID3D11ShaderResourceView* vsSrvs[5]{
+			impl.visibleBuf->SRV(), impl.instancesSRV.get(), impl.clustersSRV.get(),
+			impl.verticesSRV.get(), impl.triIndicesSRV.get()
+		};
+		a_context->VSSetShaderResources(0u, 5u, vsSrvs);
+
+		ID3D11ShaderResourceView* psSrvs[3]{
+			impl.albedoAtlasSRV.get(), impl.normalAtlasSRV.get(), impl.materialsSRV.get()
+		};
+		a_context->PSSetShaderResources(0u, 3u, psSrvs);
+		ID3D11SamplerState* psSamp[1]{ impl.anisoWrapSampler.get() };
+		a_context->PSSetSamplers(0u, 1u, psSamp);
+
+		for (std::uint32_t b = 0u; b < kBucketCount; ++b) {
+			const bool twoSided = (b & 1u) != 0u;
+			const bool alphaTest = (b & 2u) != 0u;
+			const std::uint32_t drawData[4]{ b * kMaxVisiblePerBucket, 0u, 0u, 0u };
+			impl.drawCB->Update(drawData, sizeof(drawData));
+
+			a_context->RSSetState(twoSided ? impl.cullNoneRS.get() : impl.cullBackRS.get());
+			a_context->PSSetShader(alphaTest ? impl.gbufferPSAlpha.get() : impl.gbufferPSOpaque.get(), nullptr, 0);
+			a_context->DrawInstancedIndirect(impl.drawArgs.get(), (kArgsHeaderWords + b * 4u) * sizeof(std::uint32_t));
+		}
+
+		// --- Stage 4: Merge winning Reverse-Z distant depths into kMain DSV (for Atmosphere/Fog/Clouds/SSR/DoF) ---
+		a_context->OMSetRenderTargets(0u, nullptr, nullptr);
+		ID3D11ShaderResourceView* const clearPs[3]{};
+		a_context->PSSetShaderResources(0u, 3u, clearPs);
+
+		a_context->RSSetState(impl.cullNoneRS.get());
+		a_context->OMSetDepthStencilState(impl.depthMergeLess.get(), 0u);
+		a_context->OMSetRenderTargets(0u, nullptr, sceneDSV);
+		a_context->VSSetShader(impl.depthMergeVS.get(), nullptr, 0);
+		a_context->PSSetShader(impl.depthMergePS.get(), nullptr, 0);
+		ID3D11ShaderResourceView* mergeSrv[1]{ impl.revZSRV.get() };
+		a_context->PSSetShaderResources(0u, 1u, mergeSrv);
+		a_context->Draw(3u, 0u);
+
+		a_context->OMSetRenderTargets(0u, nullptr, nullptr);
+		ID3D11ShaderResourceView* const clearVs[5]{};
+		a_context->VSSetShaderResources(0u, 5u, clearVs);
+		ID3D11ShaderResourceView* const clearMerge[1]{};
+		a_context->PSSetShaderResources(0u, 1u, clearMerge);
+	}
+
+	void DistantNanitePass::RenderSunShadowCascade(
+		ID3D11DeviceContext* a_context,
+		ID3D11DepthStencilView* a_dsv,
+		std::uint32_t a_width,
+		std::uint32_t a_height,
+		const DirectX::XMFLOAT4X4& a_worldToShadow,
+		const std::array<std::int32_t, 4>& a_viewport,
+		float a_minRadius) noexcept
+	{
+		if (!_impl || !_impl->activeThisFrame || !a_context || !a_dsv || !a_width || !a_height)
+			return;
+
+		auto& impl = *_impl;
+
+		std::array<std::uint32_t, kArgsWords> initArgs{};
+		for (std::uint32_t b = 0u; b < kBucketCount; ++b)
+			initArgs[kArgsHeaderWords + b * 4u] = cs::nanite::kMaxClusterTris * 3u;
+		a_context->UpdateSubresource(impl.drawArgs.get(), 0u, nullptr, initArgs.data(), 0u, 0u);
+
+		NaniteCullCB cull{};
+		cull.cullViewProj = a_worldToShadow;
+		cull.worldOffsetAndError = { impl.worldOffset.x, impl.worldOffset.y, impl.worldOffset.z, 1.0f };
+		cull.counts[0] = impl.header.instanceCount;
+		cull.counts[1] = kMaxCandidates;
+		cull.counts[2] = kMaxVisiblePerBucket;
+		cull.counts[3] = 0u;
+		cull.shadowParams[0] = (std::max)(a_minRadius, 140.0f);
+		cull.shadowParams[1] = 0.0f;
+		cull.shadowParams[2] = 32.0f;
+		cull.shadowParams[3] = 0.0f;
+		impl.cullCB->Update(cull);
+
+		const render::annotation::ScopedEvent ev("SceneEngine::DistantNaniteShadow");
+		const render::ScopedContextState scope(a_context, impl.state.get());
+		if (!scope.IsActive())
+			return;
+
+		// Orthographic distant shadow cull -> bucket 0 (opaque) & bucket 2 (alpha-test)
+		{
+			ID3D11Buffer* cbs[1]{ impl.cullCB->CB() };
+			ID3D11ShaderResourceView* srvs[5]{
+				impl.instancesSRV.get(), impl.meshesSRV.get(), impl.groupsSRV.get(),
+				impl.clustersSRV.get(), impl.loadedCellMaskBuf->SRV()
+			};
+			ID3D11UnorderedAccessView* uavs[4]{
+				impl.drawArgsUAV.get(), nullptr, nullptr, impl.visibleBuf->UAV()
+			};
+			a_context->CSSetShader(impl.shadowCullCS.get(), nullptr, 0);
+			a_context->CSSetConstantBuffers(0, 1, cbs);
+			a_context->CSSetShaderResources(0, 5, srvs);
+			a_context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
+			a_context->Dispatch((impl.header.instanceCount + 63u) / 64u, 1u, 1u);
+
+			ID3D11UnorderedAccessView* const noneUav[4]{};
+			a_context->CSSetUnorderedAccessViews(0, 4, noneUav, nullptr);
+			ID3D11ShaderResourceView* const noneSrv[5]{};
+			a_context->CSSetShaderResources(0, 5, noneSrv);
+		}
+
+		NaniteCameraCB cam{};
+		cam.worldToClip = a_worldToShadow;
+		cam.worldOffsetAndFlags = { impl.worldOffset.x, impl.worldOffset.y, impl.worldOffset.z, 0.0f };
+		impl.cameraCB->Update(cam);
+
+		const D3D11_VIEWPORT vp{
+			0.0f, 0.0f, static_cast<float>(a_width), static_cast<float>(a_height), 0.0f, 1.0f
+		};
+		const auto targetW = static_cast<LONG>(a_width);
+		const auto targetH = static_cast<LONG>(a_height);
+		D3D11_RECT scissor{ 0, 0, targetW, targetH };
+		const auto [u0, u1] = std::minmax(a_viewport[0], a_viewport[1]);
+		const auto [y0, y1] = std::minmax(a_viewport[2], a_viewport[3]);
+		if (u1 > u0 && y1 > y0) {
+			scissor.left = std::clamp<LONG>(u0, 0, targetW);
+			scissor.right = std::clamp<LONG>(u1, scissor.left, targetW);
+			scissor.top = std::clamp<LONG>(targetH - y1, 0, targetH);
+			scissor.bottom = std::clamp<LONG>(targetH - y0, scissor.top, targetH);
+		}
+
+		a_context->IASetInputLayout(nullptr);
+		a_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		a_context->VSSetShader(impl.shadowVS.get(), nullptr, 0);
+		ID3D11Buffer* vsCbs[2]{ impl.drawCB->CB(), impl.cameraCB->CB() };
+		a_context->VSSetConstantBuffers(0u, 2u, vsCbs);
+		ID3D11ShaderResourceView* vsSrvs[5]{
+			impl.visibleBuf->SRV(), impl.instancesSRV.get(), impl.clustersSRV.get(),
+			impl.verticesSRV.get(), impl.triIndicesSRV.get()
+		};
+		a_context->VSSetShaderResources(0u, 5u, vsSrvs);
+
+		a_context->RSSetState(impl.shadowRS.get());
+		a_context->RSSetViewports(1u, &vp);
+		a_context->RSSetScissorRects(1u, &scissor);
+		a_context->OMSetDepthStencilState(impl.depthLessEqual.get(), 0u);
+		a_context->OMSetRenderTargets(0u, nullptr, a_dsv);
+
+		// Opaque distant shadow draw (bucket 0, null PS = pure hardware depth-only 2x rate!)
+		{
+			const std::uint32_t drawData[4]{ 0u, 0u, 0u, 0u };
+			impl.drawCB->Update(drawData, sizeof(drawData));
+			a_context->PSSetShader(nullptr, nullptr, 0);
+			a_context->DrawInstancedIndirect(impl.drawArgs.get(), (kArgsHeaderWords + 0u) * sizeof(std::uint32_t));
+		}
+
+		// Alpha-tested distant shadow draw (bucket 2, foliage/fences)
+		{
+			const std::uint32_t drawData[4]{ 2u * kMaxVisiblePerBucket, 0u, 0u, 0u };
+			impl.drawCB->Update(drawData, sizeof(drawData));
+			ID3D11ShaderResourceView* psSrvs[3]{ impl.albedoAtlasSRV.get(), nullptr, impl.materialsSRV.get() };
+			ID3D11SamplerState* psSamp[1]{ impl.anisoWrapSampler.get() };
+			a_context->PSSetShader(impl.shadowPSAlpha.get(), nullptr, 0);
+			a_context->PSSetShaderResources(0u, 3u, psSrvs);
+			a_context->PSSetSamplers(0u, 1u, psSamp);
+			a_context->DrawInstancedIndirect(impl.drawArgs.get(), (kArgsHeaderWords + 2u * 4u) * sizeof(std::uint32_t));
+		}
+
+		impl.shadowDrawsFrame += 2u;
+		impl.totalShadowDraws += 2u;
+		a_context->OMSetRenderTargets(0u, nullptr, nullptr);
+		ID3D11ShaderResourceView* const clearVs[5]{};
+		a_context->VSSetShaderResources(0u, 5u, clearVs);
+		ID3D11ShaderResourceView* const clearPs[3]{};
+		a_context->PSSetShaderResources(0u, 3u, clearPs);
+	}
+
+	void DistantNanitePass::InjectIntoGiBrickmap(
+		ID3D11DeviceContext* a_context,
+		const GiRegionInjectionDesc& a_desc,
+		ID3D11UnorderedAccessView* a_solidBricksUAV,
+		ID3D11UnorderedAccessView* a_foliageBricksUAV,
+		ID3D11UnorderedAccessView* a_surfaceAlbedoUAV) noexcept
+	{
+		if (!_impl || !_impl->activeThisFrame || !a_context || !_impl->giInjectCS || !_impl->giInjectCB ||
+			!a_solidBricksUAV || !a_foliageBricksUAV || !a_surfaceAlbedoUAV || _impl->header.instanceCount == 0u)
+			return;
+
+		auto& impl = *_impl;
+		NaniteGiInjectCB cb{};
+		cb.regionMinAndVoxelSize[0] = a_desc.boxMinWorld[0];
+		cb.regionMinAndVoxelSize[1] = a_desc.boxMinWorld[1];
+		cb.regionMinAndVoxelSize[2] = a_desc.boxMinWorld[2];
+		cb.regionMinAndVoxelSize[3] = a_desc.voxelSizeUnits;
+		cb.regionMaxAndInvSize[0] = a_desc.boxMaxWorld[0];
+		cb.regionMaxAndInvSize[1] = a_desc.boxMaxWorld[1];
+		cb.regionMaxAndInvSize[2] = a_desc.boxMaxWorld[2];
+		cb.regionMaxAndInvSize[3] = 1.0f / (std::max)(a_desc.voxelSizeUnits, 1.0f);
+		cb.regionMinVoxel[0] = a_desc.regionMinVoxel[0];
+		cb.regionMinVoxel[1] = a_desc.regionMinVoxel[1];
+		cb.regionMinVoxel[2] = a_desc.regionMinVoxel[2];
+		cb.regionMinVoxel[3] = static_cast<std::int32_t>(a_desc.cascadeIndex);
+		cb.regionMaxVoxel[0] = a_desc.regionMaxVoxel[0];
+		cb.regionMaxVoxel[1] = a_desc.regionMaxVoxel[1];
+		cb.regionMaxVoxel[2] = a_desc.regionMaxVoxel[2];
+		std::uint32_t flags = 0u;
+		if (impl.childSkylineActive)
+			flags |= 1u;
+		if (a_desc.writeOccupancy)
+			flags |= 2u;
+		if (a_desc.writeAlbedo)
+			flags |= 4u;
+		if (a_desc.includeFoliage)
+			flags |= 8u;
+		cb.regionMaxVoxel[3] = static_cast<std::int32_t>(flags);
+		cb.worldOffsetAndCount[0] = impl.worldOffset.x;
+		cb.worldOffsetAndCount[1] = impl.worldOffset.y;
+		cb.worldOffsetAndCount[2] = impl.worldOffset.z;
+		std::memcpy(&cb.worldOffsetAndCount[3], &impl.header.instanceCount, sizeof(std::uint32_t));
+		impl.giInjectCB->Update(cb);
+
+		const render::annotation::ScopedEvent ev("SceneEngine::DistantNaniteGiInject");
+		engine::ComputeOMScope scope(a_context, 8, 1, 3, 0);
+		ID3D11Buffer* cbs[1]{ impl.giInjectCB->CB() };
+		ID3D11ShaderResourceView* srvs[8]{
+			impl.instancesSRV.get(), impl.meshesSRV.get(), impl.groupsSRV.get(), impl.clustersSRV.get(),
+			impl.verticesSRV.get(), impl.triIndicesSRV.get(), impl.materialsSRV.get(), impl.loadedCellMaskBuf->SRV()
+		};
+		ID3D11UnorderedAccessView* uavs[3]{ a_solidBricksUAV, a_foliageBricksUAV, a_surfaceAlbedoUAV };
+		a_context->CSSetShader(impl.giInjectCS.get(), nullptr, 0u);
+		a_context->CSSetConstantBuffers(0u, 1u, cbs);
+		a_context->CSSetShaderResources(0u, 8u, srvs);
+		a_context->CSSetUnorderedAccessViews(0u, 3u, uavs, nullptr);
+		a_context->Dispatch((impl.header.instanceCount + 63u) / 64u, 1u, 1u);
+
+		ID3D11UnorderedAccessView* nullUavs[3]{};
+		ID3D11ShaderResourceView* nullSrvs[8]{};
+		a_context->CSSetUnorderedAccessViews(0u, 3u, nullUavs, nullptr);
+		a_context->CSSetShaderResources(0u, 8u, nullSrvs);
+		++impl.giInjectionsTotal;
+	}
+
+	void DistantNanitePass::RenderGiSunShadow(
+		ID3D11DeviceContext* a_context,
+		ID3D11DepthStencilView* a_dsv,
+		std::uint32_t a_resolution,
+		const std::array<float, 3>& a_sunOrigin,
+		const std::array<float, 3>& a_sunRight,
+		const std::array<float, 3>& a_sunUp,
+		const std::array<float, 3>& a_sunDepth,
+		float a_halfExtent,
+		float a_halfDepth) noexcept
+	{
+		if (!_impl || !_impl->activeThisFrame || !a_context || !a_dsv || a_resolution == 0u || a_halfExtent <= 1.0f || a_halfDepth <= 1.0f)
+			return;
+		// Build row-vector WorldToShadow mapping active world pos -> uvz in [0..1]^3 matching GISurfaceRelightCS.hlsl:135!
+		//   u = 0.5 * dot(p - origin, right)/halfExtent + 0.5
+		//   v = -0.5 * dot(p - origin, up)/halfExtent + 0.5
+		//   z = dot(p - origin, depth)/(2*halfDepth) + 0.5
+		const float sx = 0.5f / a_halfExtent;
+		const float sy = -0.5f / a_halfExtent;
+		const float sz = 0.5f / a_halfDepth;
+		const float ox = a_sunOrigin[0];
+		const float oy = a_sunOrigin[1];
+		const float oz = a_sunOrigin[2];
+
+		DirectX::XMFLOAT4X4 worldToShadow{};
+		worldToShadow._11 = a_sunRight[0] * sx;
+		worldToShadow._21 = a_sunRight[1] * sx;
+		worldToShadow._31 = a_sunRight[2] * sx;
+		worldToShadow._41 = -(ox * a_sunRight[0] + oy * a_sunRight[1] + oz * a_sunRight[2]) * sx + 0.5f;
+
+		worldToShadow._12 = a_sunUp[0] * sy;
+		worldToShadow._22 = a_sunUp[1] * sy;
+		worldToShadow._32 = a_sunUp[2] * sy;
+		worldToShadow._42 = -(ox * a_sunUp[0] + oy * a_sunUp[1] + oz * a_sunUp[2]) * sy + 0.5f;
+
+		worldToShadow._13 = a_sunDepth[0] * sz;
+		worldToShadow._23 = a_sunDepth[1] * sz;
+		worldToShadow._33 = a_sunDepth[2] * sz;
+		worldToShadow._43 = -(ox * a_sunDepth[0] + oy * a_sunDepth[1] + oz * a_sunDepth[2]) * sz + 0.5f;
+
+		worldToShadow._14 = 0.0f;
+		worldToShadow._24 = 0.0f;
+		worldToShadow._34 = 0.0f;
+		worldToShadow._44 = 1.0f;
+
+		const std::array<std::int32_t, 4> fullVp{ 0, static_cast<std::int32_t>(a_resolution), 0, static_cast<std::int32_t>(a_resolution) };
+		RenderSunShadowCascade(a_context, a_dsv, a_resolution, a_resolution, worldToShadow, fullVp, 320.0f);
+	}
+
+	void DistantNanitePass::RenderCubemapProxy(
+		ID3D11DeviceContext* a_context,
+		const engine::WorldCameraRecord& a_camera,
+		std::uint32_t a_cubemapSize,
+		bool a_forceRefresh,
+		ID3D11UnorderedAccessView* a_capturePosUAV,
+		ID3D11UnorderedAccessView* a_captureColUAV) noexcept
+	{
+		if (!_impl || !_impl->activeThisFrame || !a_context || !a_capturePosUAV || !a_captureColUAV ||
+			!_impl->cubemapVS || !_impl->cubemapPSOpaque || !_impl->cubemapPSAlpha || !_impl->mergeCubemapCS ||
+			a_cubemapSize == 0u || _impl->header.instanceCount == 0u)
+			return;
+
+		auto& impl = *_impl;
+		if (!impl.EnsureProxyCubemapTargets(a_cubemapSize))
+			return;
+
+		const auto eyeOrigin = engine::CameraWorldOrigin(a_camera);
+		const DirectX::XMFLOAT3 effEye{
+			eyeOrigin.x + impl.worldOffset.x,
+			eyeOrigin.y + impl.worldOffset.y,
+			eyeOrigin.z + impl.worldOffset.z
+		};
+
+		float sunX = 0.0f, sunY = 0.0f, sunZ = -1.0f;
+		(void)engine::TryGetSunDirectionWS(sunX, sunY, sunZ);
+		const float sLen = std::sqrt(sunX * sunX + sunY * sunY + sunZ * sunZ);
+		const DirectX::XMFLOAT3 curSun = (sLen > 1e-4f) ? DirectX::XMFLOAT3{ -sunX / sLen, -sunY / sLen, -sunZ / sLen } : DirectX::XMFLOAT3{ 0.0f, 0.0f, 1.0f };
+
+		const float dx = effEye.x - impl.proxyCacheEye.x;
+		const float dy = effEye.y - impl.proxyCacheEye.y;
+		const float dz = effEye.z - impl.proxyCacheEye.z;
+		const float moveSq = dx * dx + dy * dy + dz * dz;
+		const float sunDot = curSun.x * impl.proxyCacheSunDir.x + curSun.y * impl.proxyCacheSunDir.y + curSun.z * impl.proxyCacheSunDir.z;
+		constexpr float kRefreshMoveUnits = 210.0f;  // 3.0 m travel threshold
+
+		const bool needRenderFaces = a_forceRefresh || !impl.proxyCacheValid ||
+		                             impl.proxyCacheWorldId != impl.loadedWorldFormId ||
+		                             moveSq >= (kRefreshMoveUnits * kRefreshMoveUnits) ||
+		                             sunDot < 0.99985f;  // ~1 deg sun rotation
+
+		const render::annotation::ScopedEvent ev("SceneEngine::DistantCubemapProxy");
+
+		if (needRenderFaces) {
+			const render::ScopedContextState scope(a_context, impl.state.get());
+			if (scope.IsActive()) {
+				const D3D11_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(a_cubemapSize), static_cast<float>(a_cubemapSize), 0.0f, 1.0f };
+				constexpr float kNearClip = 120.0f;
+				const float projFactor = 0.5f * static_cast<float>(a_cubemapSize);
+				const DirectX::XMFLOAT4 effEye4{ effEye.x, effEye.y, effEye.z, 0.0f };
+				constexpr float kClearRgba[4]{ 0.0f, 0.0f, 0.0f, 0.0f };
+
+				// Approximate sky/fog horizon tint for distance aerial blend in reflections.
+				float fogR = 0.28f, fogG = 0.34f, fogB = 0.42f;
+				DirectX::XMFLOAT3 sunCol{};
+				if (engine::TryGetSunLightColor(sunCol)) {
+					const float sunLum = (std::max)(0.05f, 0.2126f * sunCol.x + 0.7152f * sunCol.y + 0.0722f * sunCol.z);
+					fogR = 0.16f * sunLum;
+					fogG = 0.20f * sunLum;
+					fogB = 0.26f * sunLum;
+				}
+
+				render::BindSharedData(a_context, engine::ShaderStage::kPixel);
+
+				for (std::uint32_t face = 0u; face < 6u; ++face) {
+					const auto faceVPT = BuildCubemapFaceViewProjRevZ(face, kNearClip);
+					DirectX::XMFLOAT4 frustumPlanes[6]{};
+					ExtractWorldFrustumPlanes(faceVPT, effEye4, frustumPlanes);
+
+					std::array<std::uint32_t, kArgsWords> initArgs{};
+					for (std::uint32_t b = 0u; b < kBucketCount; ++b)
+						initArgs[kArgsHeaderWords + b * 4u] = cs::nanite::kMaxClusterTris * 3u;
+					a_context->UpdateSubresource(impl.drawArgs.get(), 0u, nullptr, initArgs.data(), 0u, 0u);
+
+					NaniteCullCB cull{};
+					cull.cullViewProj = faceVPT;
+					for (std::size_t i = 0; i < 6; ++i)
+						cull.frustumPlanes[i] = frustumPlanes[i];
+					cull.effectivePosAdjust = { effEye.x, effEye.y, effEye.z, kNearClip };
+					cull.effectiveEyeWorld = { effEye.x, effEye.y, effEye.z, projFactor };
+					cull.worldOffsetAndError = { impl.worldOffset.x, impl.worldOffset.y, impl.worldOffset.z, 10.0f };  // coarse proxy LOD
+					cull.hiZParams = { 0.0f, 0.0f, 0.0f, 0.0f };
+					cull.counts[0] = impl.header.instanceCount;
+					cull.counts[1] = kMaxCandidates;
+					cull.counts[2] = kMaxVisiblePerBucket;
+					// bit 1 = normal cone cull, bit 2 = skip LoadedCellMask so behind-camera buildings in loaded cells reflect too!
+					cull.counts[3] = 2u | 4u;
+					cull.shadowParams[0] = 0.0f;
+					cull.shadowParams[1] = 0.0f;
+					cull.shadowParams[2] = 0.0f;
+					cull.shadowParams[3] = 240000.0f;
+					impl.cullCB->Update(cull);
+
+					// Stage 1: Instance LOD Cut (match exact NaniteDagCullCS register slots t0..t5, u0..u1)
+					{
+						ID3D11Buffer* cbs[1]{ impl.cullCB->CB() };
+						ID3D11ShaderResourceView* srvs[6]{
+							impl.instancesSRV.get(), impl.meshesSRV.get(), impl.groupsSRV.get(),
+							impl.clustersSRV.get(), impl.loadedCellMaskBuf->SRV(), nullptr
+						};
+						ID3D11UnorderedAccessView* uavs[2]{ impl.drawArgsUAV.get(), impl.candidateBuf->UAV() };
+						a_context->CSSetShader(impl.instanceCutCS.get(), nullptr, 0u);
+						a_context->CSSetConstantBuffers(0u, 1u, cbs);
+						a_context->CSSetShaderResources(0u, 6u, srvs);
+						a_context->CSSetUnorderedAccessViews(0u, 2u, uavs, nullptr);
+						a_context->Dispatch((impl.header.instanceCount + 63u) / 64u, 1u, 1u);
+						ID3D11UnorderedAccessView* noneU[2]{};
+						a_context->CSSetUnorderedAccessViews(0u, 2u, noneU, nullptr);
+					}
+					// Stage 1.5: Finalize Dispatch (u0=DrawArgs, u2=DispatchArgsOut)
+					{
+						ID3D11UnorderedAccessView* uavs[3]{ impl.drawArgsUAV.get(), nullptr, impl.dispatchArgsUAV.get() };
+						a_context->CSSetShader(impl.finalizeDispatchCS.get(), nullptr, 0u);
+						a_context->CSSetUnorderedAccessViews(0u, 3u, uavs, nullptr);
+						a_context->Dispatch(1u, 1u, 1u);
+						ID3D11UnorderedAccessView* noneU[3]{};
+						a_context->CSSetUnorderedAccessViews(0u, 3u, noneU, nullptr);
+					}
+					// Stage 2: Cluster Cull (t0..t6, u0=DrawArgs, u3=VisibleOut)
+					{
+						ID3D11Buffer* cbs[1]{ impl.cullCB->CB() };
+						ID3D11ShaderResourceView* srvs[7]{
+							impl.instancesSRV.get(), impl.meshesSRV.get(), impl.groupsSRV.get(),
+							impl.clustersSRV.get(), impl.loadedCellMaskBuf->SRV(), nullptr, impl.candidateBuf->SRV()
+						};
+						ID3D11UnorderedAccessView* uavs[4]{ impl.drawArgsUAV.get(), nullptr, nullptr, impl.visibleBuf->UAV() };
+						a_context->CSSetShader(impl.clusterCullCS.get(), nullptr, 0u);
+						a_context->CSSetConstantBuffers(0u, 1u, cbs);
+						a_context->CSSetShaderResources(0u, 7u, srvs);
+						a_context->CSSetUnorderedAccessViews(0u, 4u, uavs, nullptr);
+						a_context->DispatchIndirect(impl.dispatchArgs.get(), 0u);
+						ID3D11UnorderedAccessView* noneU[4]{};
+						ID3D11ShaderResourceView* noneS[7]{};
+						a_context->CSSetUnorderedAccessViews(0u, 4u, noneU, nullptr);
+						a_context->CSSetShaderResources(0u, 7u, noneS);
+						a_context->CSSetShader(nullptr, nullptr, 0u);
+					}
+
+					// Stage 3: Rasterize face into 128x128 FP16 ProxyCube[face] + D32F Reverse-Z
+					NaniteCubemapFaceCB fcb{};
+					fcb.faceViewProjRevZ = faceVPT;
+					fcb.effectiveEyeWorld[0] = effEye.x;
+					fcb.effectiveEyeWorld[1] = effEye.y;
+					fcb.effectiveEyeWorld[2] = effEye.z;
+					fcb.effectiveEyeWorld[3] = 280.0f;  // >= 4 m clearance around camera eye
+					fcb.fogColorAndSigma[0] = fogR;
+					fcb.fogColorAndSigma[1] = fogG;
+					fcb.fogColorAndSigma[2] = fogB;
+					fcb.fogColorAndSigma[3] = 0.25f;
+					fcb.ambientUpAndFlags[0] = fogR * 0.85f;
+					fcb.ambientUpAndFlags[1] = fogG * 0.90f;
+					fcb.ambientUpAndFlags[2] = fogB * 1.05f;
+					fcb.ambientDownAndPad[0] = fogR * 0.45f;
+					fcb.ambientDownAndPad[1] = fogG * 0.42f;
+					fcb.ambientDownAndPad[2] = fogB * 0.38f;
+					impl.cubemapFaceCB->Update(fcb);
+
+					ID3D11RenderTargetView* rtv = impl.proxyCubeFaceRTVs[face].get();
+					a_context->ClearRenderTargetView(rtv, kClearRgba);
+					a_context->ClearDepthStencilView(impl.proxyDepthDSV.get(), D3D11_CLEAR_DEPTH, 0.0f, 0u);
+					a_context->RSSetViewports(1u, &vp);
+					a_context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+					a_context->OMSetDepthStencilState(impl.depthReverseZGreater.get(), 0u);
+					a_context->OMSetRenderTargets(1u, &rtv, impl.proxyDepthDSV.get());
+					a_context->IASetInputLayout(nullptr);
+					a_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+
+					a_context->VSSetShader(impl.cubemapVS.get(), nullptr, 0u);
+					ID3D11Buffer* vsCbs[2]{ impl.drawCB->CB(), impl.cubemapFaceCB->CB() };
+					a_context->VSSetConstantBuffers(0u, 2u, vsCbs);
+					ID3D11ShaderResourceView* vsSrvs[5]{
+						impl.visibleBuf->SRV(), impl.instancesSRV.get(), impl.clustersSRV.get(),
+						impl.verticesSRV.get(), impl.triIndicesSRV.get()
+					};
+					a_context->VSSetShaderResources(0u, 5u, vsSrvs);
+
+					ID3D11Buffer* psCb = impl.cubemapFaceCB->CB();
+					a_context->PSSetConstantBuffers(1u, 1u, &psCb);
+					ID3D11ShaderResourceView* psSrvs[2]{ impl.albedoAtlasSRV.get(), impl.materialsSRV.get() };
+					ID3D11SamplerState* psSamp[1]{ impl.anisoWrapSampler.get() };
+					a_context->PSSetShaderResources(0u, 2u, psSrvs);
+					a_context->PSSetSamplers(0u, 1u, psSamp);
+
+					for (std::uint32_t b = 0u; b < kBucketCount; ++b) {
+						const std::uint32_t drawData[4]{ b * kMaxVisiblePerBucket, 0u, 0u, 0u };
+						impl.drawCB->Update(drawData, sizeof(drawData));
+						a_context->RSSetState((b & 1u) ? impl.cullNoneRS.get() : impl.cullBackRS.get());
+						a_context->PSSetShader((b >= 2u) ? impl.cubemapPSAlpha.get() : impl.cubemapPSOpaque.get(), nullptr, 0u);
+						a_context->DrawInstancedIndirect(impl.drawArgs.get(), (kArgsHeaderWords + b * 4u) * sizeof(std::uint32_t));
+					}
+
+					ID3D11RenderTargetView* nullRtv = nullptr;
+					a_context->OMSetRenderTargets(1u, &nullRtv, nullptr);
+				}
+
+				impl.proxyCacheValid = true;
+				impl.proxyCacheWorldId = impl.loadedWorldFormId;
+				impl.proxyCacheEye = effEye;
+				impl.proxyCacheSunDir = curSun;
+				++impl.cubemapProxyRendersTotal;
+			}
+		}
+
+		// Stage 4: Merge cached 128x128x6 ProxyCube strictly into out-of-frustum CapturePosition/CaptureColor texels!
+		if (impl.proxyCacheValid && impl.proxyCubeSRV) {
+			engine::ComputeOMScope scope(a_context, 1, 0, 2, 0);
+			ID3D11ShaderResourceView* src = impl.proxyCubeSRV.get();
+			ID3D11UnorderedAccessView* uavs[2]{ a_capturePosUAV, a_captureColUAV };
+			a_context->CSSetShader(impl.mergeCubemapCS.get(), nullptr, 0u);
+			a_context->CSSetShaderResources(0u, 1u, &src);
+			a_context->CSSetUnorderedAccessViews(0u, 2u, uavs, nullptr);
+			const std::uint32_t gxy = (a_cubemapSize + 7u) / 8u;
+			a_context->Dispatch(gxy, gxy, 6u);
+			ID3D11UnorderedAccessView* nullU[2]{};
+			ID3D11ShaderResourceView* nullS = nullptr;
+			a_context->CSSetUnorderedAccessViews(0u, 2u, nullU, nullptr);
+			a_context->CSSetShaderResources(0u, 1u, &nullS);
+		}
+	}
+
+	bool DistantNanitePass::ConsumeBackgroundBakeFinished() noexcept
+	{
+		if (!_impl || !_impl->bakeFinishedPending)
+			return false;
+		_impl->bakeFinishedPending = false;
+		return true;
+	}
+
+	bool DistantNanitePass::TriggerBackgroundBake(bool a_force) noexcept
+	{
+		if (!_impl)
+			return false;
+		auto* active = GetActiveExteriorWorldSpace();
+		std::uint32_t targetId = 0x0000003Cu;  // Commonwealth default
+		if (active) {
+			auto* parent = active->GetParentWorld(RE::TESWorldSpace::PARENT_USE_FLAG::kLOD);
+			targetId = (parent ? parent : active)->GetFormID();
+		}
+		return _impl->LaunchBackgroundBaker(targetId, a_force);
+	}
+
+	DistantNaniteStats DistantNanitePass::GetStats() const noexcept
+	{
+		DistantNaniteStats s{};
+		if (!_impl)
+			return s;
+		s.loaded = (_impl->loadedWorldFormId != 0u);
+		s.activeThisFrame = _impl->activeThisFrame;
+		s.childSkylineActive = _impl->childSkylineActive;
+		s.vanillaLodSuppressed = _impl->vanillaSuppressed;
+		s.autoBakeRunning = (_impl->bakerProcess != nullptr);
+		s.worldFormId = _impl->loadedWorldFormId;
+		s.worldEdid = _impl->loadedWorldEdid;
+		s.meshCount = _impl->header.meshCount;
+		s.clusterCount = _impl->header.clusterCount;
+		s.instanceCount = _impl->header.instanceCount;
+		s.loadedCellsMasked = _impl->maskedCellCount;
+		s.shadowDraws = _impl->shadowDrawsFrame;
+		s.totalShadowDraws = _impl->totalShadowDraws;
+		s.giInjectionsTotal = _impl->giInjectionsTotal;
+		s.cubemapProxyRendersTotal = _impl->cubemapProxyRendersTotal;
+		s.gpuVramMiB = static_cast<double>(_impl->residentVramBytes) / (1024.0 * 1024.0);
+		return s;
+	}
+}

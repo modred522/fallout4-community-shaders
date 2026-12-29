@@ -21,6 +21,8 @@ namespace cs::features::unified_water
 		struct RuntimeCache
 		{
 			Bounds bounds;
+			std::int32_t originX{};
+			std::int32_t originY{};
 			std::vector<std::vector<std::vector<Instruction>>> instructions;
 			const std::vector<Instruction>* GetInstructions(std::uint32_t a_level, std::int32_t a_x, std::int32_t a_y) const;
 		};

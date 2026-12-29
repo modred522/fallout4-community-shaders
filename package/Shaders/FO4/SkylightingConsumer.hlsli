@@ -2,6 +2,7 @@
 #define FO4_SKYLIGHTING_CONSUMER
 
 #include "FO4/FO4ShaderData.hlsli"
+#include "FO4/GBufferViews.hlsli"
 #include "FO4/SunShadowFamilies.hlsli"
 
 #ifdef SKYLIGHTING
@@ -11,9 +12,9 @@
 #	endif
 // FO4: pixel and compute lighting read the probe array at the same slot.
 #	define SKYLIGHTING_PROBE_REGISTER t50
-// FO4: t51/t52 hold albedo and vertex AO, so probe coverage moves to t56/t57.
-#	define SKYLIGHTING_COVERAGE_REGISTER t56
-#	define SKYLIGHTING_ZENITH_REGISTER t57
+// FO4: compute lighting reads coverage too; upstream names only PS slots.
+#	define SKYLIGHTING_COVERAGE_REGISTER t51
+#	define SKYLIGHTING_ZENITH_REGISTER t52
 #	include "Common/Color.hlsli"
 #	include "Skylighting/Skylighting.hlsli"
 #endif
@@ -43,33 +44,58 @@ namespace Skylighting
 #endif
 
 #ifdef SKYLIGHTING
-	Texture2D<float4> AlbedoTexture : register(t51);
-	// FO4: MRT4 alpha stores 1 - vertexAO, upstream's Masks2.x.
-	Texture2D<float4> VertexAOTexture : register(t52);
-
 	// FO4: shadow visibility of the last SampleShadowVisibility; lobes share it.
 	static float ShadowVisibility = 1.0;
 
+	// FO4: one receiver per invocation; later calls reuse its sample.
+	static bool ProbesSampled = false;
+	static sh2 ProbesSH = 0;
+
 	sh2 SampleProbes(float3 positionMS, float3 normalWS)
 	{
+		[branch] if (!ProbesSampled)
+		{
 #	ifdef SKYLIGHTING_SHADOW_VIS
-		// Upstream samples shadow visibility separately, height clamped.
-		float unusedVisibility;
-		return Sample(positionMS, normalWS, unusedVisibility, false);
+			// FO4: SampleShadowVisibility runs first and fills this cache when unclamped.
+			float unusedVisibility;
+			ProbesSH = Sample(positionMS, normalWS, unusedVisibility, false);
 #	else
-		return Sample(positionMS, normalWS);
+			ProbesSH = Sample(positionMS, normalWS);
 #	endif
+			ProbesSampled = true;
+		}
+		return ProbesSH;
+	}
+
+	// Pure 0-bounce upper-hemisphere sky visibility (no straight-down +Z flip, zero underground sky on ceilings).
+	// Keeps a small sub-texel porous-canopy floor on non-downward surfaces (vanishes to 0 for normalWS.z <= -0.25)
+	// so coarse 512x512 top-down zenith depth behind porous hanging vines never snaps open-air walls to exact 0.0.
+	float GetPureSkyVisibility(sh2 skylightingSH, float3 positionMS, float3 normalWS)
+	{
+		if (SharedData::InInterior)
+			return 1.0;
+		const float3 cand = float3(normalWS.xy, max(0.0, normalWS.z));
+		const float lenSq = dot(cand, cand);
+		if (lenSq <= 1e-6)
+			return 0.0;
+		const float rawVis = CosineLobeVisibility(skylightingSH, cand * rsqrt(lenSq), GetFadeOutFactor(positionMS));
+		const float porousFloor = 0.08 * saturate(normalWS.z * 2.0 + 0.6);
+		return lerp(porousFloor, 1.0, rawVis);
 	}
 
 	// Upstream's composite takes the faded cosine lobe, without vertex AO.
 	float GetCompositeDiffuse(sh2 skylightingSH, float3 positionMS, float3 normalWS)
 	{
+		[branch] if (((asuint(FO4SharedData::GIParams.w) & 4u) != 0u) && !SharedData::InInterior) return GetPureSkyVisibility(skylightingSH, positionMS, normalWS);
 		return EvaluateDiffuse(skylightingSH, normalWS, GetFadeOutFactor(positionMS));
 	}
 
 	// FO4: ambient is a linear addend and gamma is the identity, so scale it.
+	// MultiBounceAO(albedo, 0) == 0 so downward ceilings remain strictly 0-bounce while porous recesses retain
+	// realistic sub-probe micro-cavity sky interreflection (Jimenez 2016).
 	float3 GetAmbientScale(sh2 skylightingSH, float3 positionMS, float3 normalWS, float3 albedo, float vertexAO)
 	{
+		[branch] if (((asuint(FO4SharedData::GIParams.w) & 4u) != 0u) && !SharedData::InInterior) return MultiBounceAO(albedo, saturate(GetPureSkyVisibility(skylightingSH, positionMS, normalWS) / max(vertexAO, EPSILON_DIVISION)));
 		return MultiBounceAO(albedo, GetSkylightingDiffuse(skylightingSH, positionMS, normalWS, vertexAO));
 	}
 
@@ -85,15 +111,8 @@ namespace Skylighting
 	{
 		[branch] if (FO4SharedData::EnabledSkylighting == 0) return 1.0;
 		int3 texel = int3(int2(pixelPosition), 0);
-		return GetAmbientScale(viewPosition, normalView, AlbedoTexture.Load(texel).xyz, 1.0 - VertexAOTexture.Load(texel).w);
-	}
-
-	float3 GetViewPosition(float2 pixelPosition)
-	{
-		float2 uv = FrameBuffer::GetDynamicResolutionUnadjustedScreenPosition(pixelPosition * SharedData::BufferDim.zw);
-		float4 view = mul(FrameBuffer::CameraProjInverse,
-			float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), SharedData::GetDepth(uv), 1.0));
-		return view.xyz / view.w;
+		// FO4: MRT4 alpha stores 1 - vertexAO, upstream's Masks2.x.
+		return GetAmbientScale(viewPosition, normalView, FO4GBufferViews::Albedo.Load(texel).xyz, 1.0 - FO4GBufferViews::Emissive.Load(texel).w);
 	}
 
 	// FO4: composite reflections share upstream's lobe; positions are view space.
@@ -124,9 +143,12 @@ namespace Skylighting
 	static bool SoftSunOptIn = false;
 
 	// FO4: back-light power (MRT0.a) or rolloff (MRT3.z) stands in for the flags.
+	// Unified PBR (240..243) stores MaterialAO in MRT3.z and must not opt into foliage/skin soft-sun transmission.
 	void SetSoftSunOptIn(float4 albedoSample, float4 matSample)
 	{
-		SoftSunOptIn = albedoSample.w > 0.0 || matSample.z > 0.0;
+		const float id = matSample.w * 255.0;
+		const bool isUnifiedPbr = (id >= 239.5 && id <= 243.5);
+		SoftSunOptIn = !isUnifiedPbr && (albedoSample.w > 0.0 || matSample.z > 0.0);
 	}
 
 	bool SoftSunVisibilityApplies()
@@ -140,7 +162,14 @@ namespace Skylighting
 		float3 positionMS = FrameBuffer::ViewToWorld(viewPosition);
 		float3 normalWS = normalize(FrameBuffer::ViewToWorld(normalView, false));
 		// Height clamped so visibility stays valid above the volume, unlike the diffuse fade.
-		Sample(ClampToArrayHeight(positionMS), normalWS, ShadowVisibility);
+		const float3 positionVisibility = ClampToArrayHeight(positionMS);
+		const sh2 sh = Sample(positionVisibility, normalWS, ShadowVisibility);
+		// One probe pass serves both lookups when the height clamp leaves the position unchanged.
+		[branch] if (positionVisibility.z == positionMS.z)
+		{
+			ProbesSH = sh;
+			ProbesSampled = true;
+		}
 	}
 
 #	endif

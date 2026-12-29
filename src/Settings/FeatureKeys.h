@@ -6,34 +6,43 @@
 
 namespace cs::feature_config
 {
-	inline constexpr std::array<std::string_view, 27> kAllFeatureKeys{
+	inline constexpr std::array<std::string_view, 36> kAllFeatureKeys{
 		"ScreenSpaceGI",
-		"SubsurfaceScattering",
+		"GlobalIllumination",
+		"Skin",
+		"HairSpecular",
+		"Foliage",
 		"Skylighting",
 		"LightLimitFix",
 		"VanillaPBR",
+		"Translucency",
 		"DynamicCubemaps",
 		"ImageBasedLighting",
 		"WaterEffects",
 		"UnifiedWater",
+		"WetnessEffects",
+		"ScreenSpaceReflections",
 		"ScreenSpaceShadows",
+		"PhysicalShadows",
 		"TerrainShadows",
 		"SkySync",
-		"VolumetricShadows",
-		"CloudShadows",
+		"Atmosphere",
 		"LODBlending",
 		"TerrainVariation",
 		"TerrainBlending",
-		"ExtendedMaterials",
 		"MotionVectorFixes",
+		"ShaderFixes",
 		"Upscaling",
 		"FrameGeneration",
 		"HDRDisplay",
+		"HighFpsPhysicsFix",
+		"PostProcessing",
+		"TacticalOptics",
+		"SceneEngine",
 		"PerformanceOverlay",
 		"RenderDoc",
 		"Screenshot",
-		"RemoteControl",
-		"CSEditor"
+		"RemoteControl"
 	};
 
 	// Activation follows this order, and IBL fails to load before Dynamic Cubemaps.

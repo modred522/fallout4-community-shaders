@@ -22,7 +22,7 @@ namespace cs::shader_cache
 	namespace
 	{
 		constexpr std::string_view kIdentitySchema =
-			"FO4CS.compiler-identity.v1";
+			"CWShaders.compiler-identity.v1";
 		constexpr std::uint64_t kMaxIdentityBytes = 256ull * 1024ull;
 
 		class ScopedHandle
@@ -295,16 +295,16 @@ namespace cs::shader_cache
 	{
 		static const std::filesystem::path root = [] {
 			if (const auto executable = util::ModulePath(nullptr)) {
-				return (executable->parent_path() / L"Data" / L"ShaderCache")
+				return (executable->parent_path() / L"Data" / L"CommonwealthShadersCache")
 				    .lexically_normal();
 			}
 
 			std::error_code error;
 			auto fallback = std::filesystem::absolute(
-				std::filesystem::path(L"Data") / L"ShaderCache",
+				std::filesystem::path(L"Data") / L"CommonwealthShadersCache",
 				error);
 			if (error)
-				fallback = std::filesystem::path(L"Data") / L"ShaderCache";
+				fallback = std::filesystem::path(L"Data") / L"CommonwealthShadersCache";
 			return fallback.lexically_normal();
 		}();
 		return root;

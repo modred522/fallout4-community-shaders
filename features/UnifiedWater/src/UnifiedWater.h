@@ -19,7 +19,8 @@ namespace cs::features
 	public:
 		static UnifiedWater* GetSingleton();
 		std::string_view GetName() const override { return "UnifiedWater"; }
-		std::string_view GetDisplayName() const override { return "Unified Water"; }
+		std::string_view GetDisplayName() const override { return "Unified Distant Water"; }
+		std::string_view GetHostFeature() const override { return "WaterEffects"; }
 		std::string GetCategory() const override { return FeatureCategories::kWater; }
 		std::string GetFeatureSummary() const override
 		{
@@ -86,7 +87,7 @@ namespace cs::features
 		RE::NiPointer<RE::BSTriShape> CreateMergedTile(const Node* a_node, RE::NiProperty* a_prepared, const unified_water::TileGroup& a_group) const;
 		void CountShapes(const ManagedWater& a_water, std::int64_t a_sign);
 		bool CreateTiles(const Node* a_node, RE::NiProperty* a_prepared, const std::vector<unified_water::Instruction>& a_instructions, std::vector<BuiltTile>& a_built);
-		void AttachVanilla(Chunk* a_chunk, bool a_alreadyAttached = false);
+		void AttachVanilla(Chunk* a_chunk);
 
 		RE::NiPointer<RE::BSTriShape> _mesh;
 		unified_water::WaterCache _cache;

@@ -123,9 +123,10 @@
 #		define PREPASS_MOTION_VECTOR (!BLEND || TESSELLATE_DISP_HEIGHT || DISMEMBERMENT_MEATCUFF)
 #	endif
 
-// FO4: PARALLAX/LANDSCAPE map to prepass variants that carry world position.
-#	if defined(EXTENDED_MATERIALS) && !TESSELLATE_DISP_HEIGHT && !(defined(OG) && BLEND)
-#		if TEXTURE && !LANDSCAPE && !MODELSPACENORMALS && !(LOD_LANDSCAPE || SKIN_TINT || HAIR || EYE || FACE || TREE_ANIM || GRASS || DISMEMBERMENT_MEATCUFF || PIPBOY_SCREEN || MENU_SCREEN)
+// FO4: PARALLAX/LANDSCAPE map to prepass variants that carry world position (unified into VANILLA_PBR).
+// Phase F3: permit opaque TREE_ANIM trunks (!ALPHA_TEST) to keep 3D BC7 POM bark relief while swaying in lockstep with canopies.
+#	if defined(VANILLA_PBR) && !TESSELLATE_DISP_HEIGHT && !(defined(OG) && BLEND)
+#		if TEXTURE && !LANDSCAPE && !MODELSPACENORMALS && !(LOD_LANDSCAPE || SKIN_TINT || HAIR || EYE || FACE || (TREE_ANIM && ALPHA_TEST) || GRASS || DISMEMBERMENT_MEATCUFF || PIPBOY_SCREEN || MENU_SCREEN)
 #			define EMAT
 #			define EMAT_OBJECT
 #		elif LANDSCAPE && !INSTANCED
@@ -135,6 +136,21 @@
 #	endif
 
 #	include "FO4/FO4ShaderData.hlsli"
+#	include "FO4/ShaderFixes.hlsli"
+#	include "FO4/HairSpecularConsumer.hlsli"
+#	ifdef VANILLA_PBR
+#		define FO4_PBR_PREPASS 1
+#		include "FO4/PBR.hlsli"
+#	endif
+#	ifdef FO4_FOLIAGE
+#		include "FO4/Foliage.hlsli"
+#	endif
+#	if defined(SUBSURFACE_SCATTERING) && (FACE || SKIN_TINT) && !BLEND
+#		include "FO4/SkinMicro.hlsli"
+#	endif
+#	if defined(SUBSURFACE_SCATTERING) && FACE && !BLEND
+#		include "FO4/SkinRegions.hlsli"
+#	endif
 
 // FO4: Skyrim mesh exclusions as prepass variants; host rejects object LOD.
 #	if defined(TERRAIN_VARIATION) && TEXTURE && !LANDSCAPE && !(LOD_LANDSCAPE || SKIN_TINT || HAIR || EYE || TREE_ANIM || DISMEMBERMENT_MEATCUFF)
@@ -142,7 +158,7 @@
 #	endif
 
 // FO4: the engine never draws instanced terrain, so it stays stock.
-#	if defined(TERRAIN_VARIATION) && ((LANDSCAPE && LAND_LOD_BLEND && !INSTANCED) || (defined(LOD_BLENDING) && LOD_LANDSCAPE && !BONE_TINTING))
+#	if defined(TERRAIN_VARIATION) && ((LANDSCAPE && LAND_LOD_BLEND && !INSTANCED) || (LOD_LANDSCAPE && !BONE_TINTING))
 #		define TERRAIN_VARIATION_LOD
 #	endif
 
@@ -151,15 +167,47 @@
 #		include "TerrainVariation/TerrainVariation.hlsli"
 #	endif
 
+#	if defined(VANILLA_PBR) && LANDSCAPE && !INSTANCED
+// Phase P3 Terrain PBR: per-draw 4-layer landscape classification (0=L0, 16=L1 ORM, >=17=L2 JSON) + alpha height flags.
+cbuffer TerrainPbrLayerDraw : register(b11)
+{
+	float4 TerrainPbrLayerCodes;
+	float4 TerrainPbrLayerHeight;
+};
+#	endif
+
 #	if defined(FO4_TERRAIN_BLENDING)
 #		include "FO4/Depth.hlsli"
 #		include "TerrainBlending/TerrainBlending.hlsli"
-// FO4: b8 is bound only during landscape replay; unbound reads zero.
+// FO4 Phase TB1: b8 is bound only during landscape replay; unbound reads zero.
 cbuffer TerrainBlendingDraw : register(b8)
 {
-	uint TerrainBlendingPass;  // 1 colour lerp, 2 data replace, 3 opaque
-	uint3 TerrainBlendingPad;
+	uint TerrainBlendingPass;       // 0 stock, 1 colour lerp, 2 data replace, 3 opaque
+	float TerrainBlendDepthUnits;   // BlendHeightMeters * 70.0
+	float TerrainHeightContrast;    // [0..1] Height-Lerp contrast
+	float TerrainContactDarkening;  // [0..0.8] Crevice AO darkening along object-terrain seam
+	float TerrainFadeStartUnits;    // FadeStartMeters * 70.0
+	float TerrainFadeEndUnits;      // FadeEndMeters * 70.0
+	float TerrainSlopeGating;       // [0..1] Tighten blend on steep vertical terrain
+	float TerrainBlendingPad;
 };
+
+float TerrainBlendHash2(float2 a_cell)
+{
+	return frac(sin(dot(a_cell, float2(127.1, 311.7))) * 43758.5453);
+}
+
+float TerrainBlendValueNoise(float2 a_p)
+{
+	const float2 i = floor(a_p);
+	const float2 f = frac(a_p);
+	const float2 u = f * f * (3.0 - 2.0 * f);
+	const float a = TerrainBlendHash2(i);
+	const float b = TerrainBlendHash2(i + float2(1.0, 0.0));
+	const float c = TerrainBlendHash2(i + float2(0.0, 1.0));
+	const float d = TerrainBlendHash2(i + float2(1.0, 1.0));
+	return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
 #	endif
 
 #	if defined(TERRAIN_VARIATION) && LANDSCAPE && !INSTANCED
@@ -430,6 +478,10 @@ SamplerState g_sLandColorNoise : register(s13);
 Texture2D<float4> g_tLandNormalNoise : register(t15);
 SamplerState g_sLandNormalNoise : register(s15);
 #	endif
+#	if defined(VANILLA_PBR) && !TESSELLATE_DISP_HEIGHT && ((LANDSCAPE && LAND_LOD_BLEND && !INSTANCED) || (LOD_LANDSCAPE && !BONE_TINTING))
+// Phase G3b Unified Distant Terrain PBR: Load-Order-baked 16x16/cell BC3_SRGB macro albedo (RGB) + PBR roughness (A).
+Texture2D<float4> DistantTerrainMacroAlbedo : register(t58);
+#	endif
 
 #	if defined(EMAT)
 #		include "Common/Random.hlsli"
@@ -584,6 +636,7 @@ struct PS_OUTPUT
 #	else
 	float3 specTint: SV_Target4;
 #	endif
+
 #	if PREPASS_MOTION_VECTOR
 #		if defined(FO4_TERRAIN_BLENDING)
 	float4 motionVec: SV_Target5;
@@ -591,7 +644,7 @@ struct PS_OUTPUT
 	float2 motionVec: SV_Target5;
 #		endif
 #	endif
-#	if defined(EXTENDED_MATERIALS)
+#	if defined(VANILLA_PBR)
 	// FO4: upstream shades parallax shadows forward; DFLight reads them from here.
 	float4 parallaxShadow: SV_Target6;
 #	endif
@@ -608,19 +661,31 @@ struct PS_OUTPUT
 	PS_OUTPUT main(PS_INPUT input) {
 #	if defined(FO4_TERRAIN_BLENDING)
 		PS_OUTPUT output = (PS_OUTPUT)0;
+		float terrainBaseT = 1.0;
 		float terrainBlendFactor = 1.0;
 		[branch] if (TerrainBlendingPass != 0)
 		{
 			const float depthSampled = TerrainBlending::TerrainBlendingMaskTexture[uint2(input.position.xy)].x;
 			const float depthSampledLinear = SharedData::GetScreenDepth(FO4Depth::ProjectionDepth(depthSampled));
 			const float depthPixelLinear = SharedData::GetScreenDepth(FO4Depth::ProjectionDepth(input.position.z));
-			terrainBlendFactor = saturate((depthSampledLinear - depthPixelLinear) / 10.0);
-			if (input.position.z == depthSampled)
-				terrainBlendFactor = 1;
-			// Opaque owns fully-in terrain; colour and data own the ramp, data from half in.
-			const float lower = TerrainBlendingPass == 1 ? 1.0 / 255.0 : (TerrainBlendingPass == 2 ? 0.5 : 1.0);
-			// Returning after discard keeps rejected waves from shading the layers.
-			[branch] if (terrainBlendFactor < lower || (TerrainBlendingPass != 3 && terrainBlendFactor >= 1.0))
+			const float blendDepthUnits = TerrainBlendDepthUnits > 0.0 ? TerrainBlendDepthUnits : 21.0;
+			const float fadeStartUnits = TerrainFadeStartUnits > 0.0 ? TerrainFadeStartUnits : 2240.0;
+			const float fadeEndUnits = TerrainFadeEndUnits > fadeStartUnits ? TerrainFadeEndUnits : (fadeStartUnits + 1120.0);
+			const float distFade = 1.0 - smoothstep(fadeStartUnits, fadeEndUnits, depthPixelLinear);
+			// Geometric terrain normal in world space (columns of TBN are view-space vectors; see line 735/1296).
+			const float3 tbGeomNormalVS = normalize(float3(input.tangent.z, input.bitangent.z, input.normal.z));
+			const float3 tbGeomNormalWS = normalize(mul((float3x3)ViewToWorld, tbGeomNormalVS));
+			const float slopeGate = lerp(1.0, smoothstep(0.15, 0.72, saturate(tbGeomNormalWS.z)), saturate(TerrainSlopeGating));
+			const float effectiveDepth = blendDepthUnits * distFade * slopeGate;
+			if (input.position.z == depthSampled || effectiveDepth <= 0.5)
+				terrainBaseT = 1.0;
+			else
+				terrainBaseT = saturate((depthSampledLinear - depthPixelLinear) / effectiveDepth);
+			terrainBlendFactor = terrainBaseT;
+			// Early-discard on exact baseT bounds: Pass 3 owns terrainBaseT >= 1.0 (open terrain);
+			// Pass 1 & Pass 2 share the narrow (1/255, 1.0) intersection skirt and refine with Height-Lerp below.
+			const float lower = TerrainBlendingPass == 3 ? 1.0 : (1.0 / 255.0);
+			[branch] if (terrainBaseT < lower || (TerrainBlendingPass != 3 && terrainBaseT >= 1.0))
 			{
 				discard;
 				return output;
@@ -629,7 +694,7 @@ struct PS_OUTPUT
 #	else
 	PS_OUTPUT output;
 #	endif
-#	if defined(EXTENDED_MATERIALS)
+#	if defined(VANILLA_PBR)
 		float parallaxShadow = 1.0;
 #	endif
 #	if defined(TERRAIN_VARIATION_LOD) || defined(EMAT)
@@ -779,10 +844,10 @@ struct PS_OUTPUT
 #	endif
 
 #	if defined(EMAT_OBJECT)
-		// FO4: PrepassFeatureLane.z marks non-LOD meshes whose _s format stores alpha.
+		// FO4: PrepassFeatureLane.z marks non-LOD meshes whose _s / *_orm format stores alpha.
 		[branch] if (SharedData::extendedMaterialSettings.EnableParallax && PrepassFeatureLane.z != 0.0)
 		{
-			displacementParams.HeightScale *= HeightScaleOf(g_tMaterial, g_sMaterial);
+			displacementParams.HeightScale *= HeightScaleOf(g_tMaterial, g_sMaterial) * FO4PBR::GetParallaxScale(PrepassFeatureLane.w);
 			[branch] if (displacementParams.HeightScale > 0.0)
 			{
 				mipLevel = ExtendedMaterials::GetMipLevel(uv, g_tMaterial);
@@ -822,6 +887,7 @@ struct PS_OUTPUT
 		EMLandscapeInput landInput;
 		landInput.LandBlendWeights1 = landWeightSum > 0.0 ? input.layerWeights / landWeightSum : input.layerWeights;
 		landInput.LandBlendWeights2 = 0.0;
+		bool4 landLayerHasRealHeight = false;
 		[branch] if (SharedData::extendedMaterialSettings.EnableTerrainParallax)
 		{
 			float mipLevels[6];
@@ -834,25 +900,30 @@ struct PS_OUTPUT
 			displacementParams[4] = displacementParams[0];
 			displacementParams[5] = displacementParams[0];
 			[unroll] for (uint heightLayer = 0; heightLayer < 4; ++heightLayer)
+			{
+				const float layerHScale = HeightScaleOf(g_tLandMaterial[heightLayer], g_sLandMaterial[heightLayer]);
+				landLayerHasRealHeight[heightLayer] = layerHScale > 0.0;
 				displacementParams[heightLayer]
-					.HeightScale *= HeightScaleOf(g_tLandMaterial[heightLayer], g_sLandMaterial[heightLayer]);
+					.HeightScale *= layerHScale * FO4PBR::GetParallaxScale(TerrainPbrLayerCodes[heightLayer]);
+			}
 
 			float weights[6];
 			weights[0] = weights[1] = weights[2] = weights[3] = weights[4] = weights[5] = 0.0;
 
-			const bool doTerrainPom = ExtendedMaterials::TerrainHasAnyDisplacement() &&
-		                              ExtendedMaterials::TerrainMaxWeightedHeightScale(landInput, displacementParams) > 0.01;
+			const float terrainMaxHeightScale = ExtendedMaterials::TerrainMaxWeightedHeightScale(landInput, displacementParams);
+			const bool hasTerrainHeight = terrainMaxHeightScale > 0.01;
+			const bool doTerrainPom = ExtendedMaterials::TerrainHasAnyDisplacement() && hasTerrainHeight;
 			[branch] if (doTerrainPom)
 			{
 				uv = ExtendedMaterials::GetParallaxCoords(landInput, viewPosition.z, uv, mipLevels, terrainMaxTexDim, viewDirection, tbnTr, screenNoise, displacementParams, sharedOffset, surfaceHeight, weights);
 			}
-			else if (SharedData::extendedMaterialSettings.EnableHeightBlending)
+			else if (SharedData::extendedMaterialSettings.EnableHeightBlending && hasTerrainHeight)
 			{
 				float unusedHeight;
 				unusedHeight = ExtendedMaterials::GetTerrainHeight(screenNoise, landInput, uv, mipLevels, displacementParams, 1.0, landInput.LandBlendWeights1, landInput.LandBlendWeights2.xy, sharedOffset, weights);
 			}
 
-			if (SharedData::extendedMaterialSettings.EnableHeightBlending) {
+			if (SharedData::extendedMaterialSettings.EnableHeightBlending && hasTerrainHeight) {
 				input.layerWeights = float4(weights[0], weights[1], weights[2], weights[3]);
 				landInput.LandBlendWeights1 = input.layerWeights;
 			}
@@ -861,7 +932,7 @@ struct PS_OUTPUT
 			const bool hasTerrainParallaxShadow =
 				viewPosition.z < ExtendedMaterials::ParallaxCheapDistance &&
 				ExtendedMaterials::TerrainHasAnyDisplacement() &&
-				ExtendedMaterials::TerrainMaxWeightedHeightScale(landInput, displacementParams) > 0.01;
+				hasTerrainHeight;
 			// FO4: no G-buffer normal yet, so the geometric normal gates the sun angle.
 			const bool sunFacing = dot(tbnTr[2], SharedData::DirLightDirection.xyz) > 0.0;
 			[branch] if ((doTerrainPom || hasTerrainParallaxShadow) && sunFacing && SharedData::extendedMaterialSettings.EnableShadows && terrainDirectionalShadowQuality > 0.0)
@@ -886,19 +957,35 @@ struct PS_OUTPUT
 		float3 landAlbedo = 0.0;
 		float2 landMaterial = 0.0;
 		float3 landNormal = 0.0;
+#		if defined(FO4_TERRAIN_BLENDING)
+		float landBlendHeight = 0.0;
+#		endif
+#		if defined(VANILLA_PBR) && !INSTANCED
+		const bool landUseUnifiedPbr = FO4PBR::UseUnifiedAtPixel(input.position.xy);
+		float3 landPbrBaseColor = 0.0;
+		float landPbrRoughness = 0.0;
+		float landPbrMetallic = 0.0;
+		float landPbrAO = 0.0;
+		float landPbrF0 = 0.0;
+		float landPbrLayerWeight = 0.0;
+		float landPbrAuxRoughness = 0.0;
+		float landPbrAuxTint = 0.0;
+		float landPbrClass = FO4PBR::kClassDefaultLit;
+		float landPbrMaxAdvWeight = 0.0;
+#		endif
 		[unroll] for (int landLayer = 0; landLayer < 4; ++landLayer)
 		{
 			if (landActive[landLayer]) {
 				float landWeight = input.layerWeights[landLayer];
 #		if INSTANCED
 				float3 landAlbedoUV = float3(uv, landSlices[landLayer * 3]);
-				landAlbedo += landWeight * SAMPLE_MATERIAL(g_tLandAlbedo, g_sLandAlbedo, landAlbedoUV)
-			                                   .xyz;
+				float3 layerAlbedo = SAMPLE_MATERIAL(g_tLandAlbedo, g_sLandAlbedo, landAlbedoUV).xyz;
+				landAlbedo += landWeight * layerAlbedo;
 				float3 landNormalUV = float3(uv, landSlices[landLayer * 3 + 1]);
-				float2 landNormalXY = SAMPLE_MATERIAL(g_tLandNormal, g_sLandNormal, landNormalUV)
-			                              .xy;
+				float2 landNormalXY = SAMPLE_MATERIAL(g_tLandNormal, g_sLandNormal, landNormalUV).xy;
 #		else
-				landAlbedo += landWeight * SampleTerrain(g_tLandAlbedo[landLayer], g_sLandAlbedo[landLayer], uv, sharedOffset).xyz;
+				float3 layerAlbedo = SampleTerrain(g_tLandAlbedo[landLayer], g_sLandAlbedo[landLayer], uv, sharedOffset).xyz;
+				landAlbedo += landWeight * layerAlbedo;
 				float2 landNormalXY = SampleTerrain(g_tLandNormal[landLayer], g_sLandNormal[landLayer], uv, sharedOffset).xy;
 #		endif
 				landNormalXY = landNormalXY * 2.0 - 1.0;
@@ -907,10 +994,41 @@ struct PS_OUTPUT
 				landNormal += landWeight * float3(landNormalXY, landNormalZ);
 #		if INSTANCED
 				float3 landMaterialUV = float3(uv, landSlices[landLayer * 3 + 2]);
-				landMaterial += landWeight * SAMPLE_MATERIAL(g_tLandMaterial, g_sLandMaterial, landMaterialUV)
-			                                     .xy;
+				float4 layerMatSample = SAMPLE_MATERIAL(g_tLandMaterial, g_sLandMaterial, landMaterialUV);
 #		else
-				landMaterial += landWeight * SampleTerrain(g_tLandMaterial[landLayer], g_sLandMaterial[landLayer], uv, sharedOffset).xy;
+				float4 layerMatSample = SampleTerrain(g_tLandMaterial[landLayer], g_sLandMaterial[landLayer], uv, sharedOffset);
+#		endif
+				landMaterial += landWeight * layerMatSample.xy;
+#		if defined(FO4_TERRAIN_BLENDING)
+				const float layerPerceptualLuma = sqrt(max(dot(layerAlbedo, float3(0.2126, 0.7152, 0.0722)), 0.0));
+				const float layerProxyH = saturate((layerPerceptualLuma - 0.16) * 2.8 + (landNormalZ - 0.85) * 1.4);
+#			if defined(EMAT_LANDSCAPE)
+				const bool useRealLayerH = (TerrainPbrLayerHeight[landLayer] > 0.5) && landLayerHasRealHeight[landLayer];
+				float layerH = useRealLayerH ? layerMatSample.w : layerProxyH;
+#			elif defined(VANILLA_PBR) && !INSTANCED
+				float layerH = (TerrainPbrLayerHeight[landLayer] > 0.5) ? layerMatSample.w : layerProxyH;
+#			else
+				float layerH = layerProxyH;
+#			endif
+				landBlendHeight += landWeight * layerH;
+#		endif
+#		if defined(VANILLA_PBR) && !INSTANCED
+				[branch] if (landUseUnifiedPbr)
+				{
+					const FO4PBR::Surface lp = FO4PBR::EvaluateTerrainLayer(TerrainPbrLayerCodes[landLayer], layerAlbedo, layerMatSample);
+					landPbrBaseColor += landWeight * lp.baseColor;
+					landPbrRoughness += landWeight * lp.roughness;
+					landPbrMetallic += landWeight * lp.metallic;
+					landPbrAO += landWeight * lp.materialAO;
+					landPbrF0 += landWeight * lp.dielectricF0;
+					if (lp.materialClass != FO4PBR::kClassDefaultLit && landWeight > landPbrMaxAdvWeight) {
+						landPbrMaxAdvWeight = landWeight;
+						landPbrClass = lp.materialClass;
+						landPbrLayerWeight = lp.layerWeight * landWeight;
+						landPbrAuxRoughness = lp.auxRoughness;
+						landPbrAuxTint = lp.auxTint;
+					}
+				}
 #		endif
 			}
 		}
@@ -942,6 +1060,24 @@ struct PS_OUTPUT
 			landLodAlbedo = pow(abs(landLodAlbedo), SharedData::lodBlendingSettings.LODTerrainGamma) * SharedData::lodBlendingSettings.LODTerrainBrightness;
 #		endif
 #		if LAND_LOD_BLEND
+#			if defined(VANILLA_PBR) && !INSTANCED && !TESSELLATE_DISP_HEIGHT
+		float landLodBakedRoughness = -1.0;
+		[branch] if (FO4SharedData::DistantTerrainMacroBounds.z > 0.0)
+		{
+			const float2 macroUV = (input.curr_pos_u.xy + PosAdjust.xy - FO4SharedData::DistantTerrainMacroBounds.xy) * FO4SharedData::DistantTerrainMacroBounds.zw;
+			if (all(macroUV > 0.001) && all(macroUV < 0.999))
+			{
+				const float4 macroPbr = DistantTerrainMacroAlbedo.Sample(g_sLandLodAlbedo, macroUV);
+#				if VC
+				// DistantTerrainMacroAlbedo already bakes LAND VCLR (for .btr LOD_LANDSCAPE); cancel line-1244 VC multiply in LAND_LOD_BLEND.
+				landLodAlbedo = macroPbr.rgb / max(input.vertexColor.xyz, 0.08);
+#				else
+				landLodAlbedo = macroPbr.rgb;
+#				endif
+				landLodBakedRoughness = clamp(macroPbr.a, 0.35, 0.98);
+			}
+		}
+#			endif
 		float4 landNoiseUV = (input.lodBlend.xyxy + LandLODParamsPS.zwzw) * float4(0.000250, 0.000250, 0.000350, 0.000350);
 		float3 landColorNoise = g_tLandColorNoise.Sample(
 													 g_sLandColorNoise, landNoiseUV.xy)
@@ -970,6 +1106,21 @@ struct PS_OUTPUT
 			lerp(landNormal, landLodNormal, input.lodBlend.z));
 		landMaterial = lerp(
 			landMaterial, LandLODParamsPS.yx, input.lodBlend.z);
+#			if defined(VANILLA_PBR) && !INSTANCED
+		[branch] if (landUseUnifiedPbr && input.lodBlend.z > 0.0)
+		{
+			// LandLODParamsPS.yx maps into landMaterial (.x = specMask, .y = gloss), so gloss = .x and specMask = .y.
+			const FO4PBR::Surface lodPbr = FO4PBR::CanonicalizeVanilla(
+				landLodAlbedo * landColorNoise, LandLODParamsPS.x, LandLODParamsPS.y, false, 0.0, false);
+			landPbrBaseColor = lerp(landPbrBaseColor, lodPbr.baseColor, input.lodBlend.z);
+			const float effLodRough = (landLodBakedRoughness > 0.0) ? landLodBakedRoughness : lodPbr.roughness;
+			landPbrRoughness = lerp(landPbrRoughness, effLodRough, input.lodBlend.z);
+			landPbrMetallic = lerp(landPbrMetallic, lodPbr.metallic, input.lodBlend.z);
+			landPbrAO = lerp(landPbrAO, lodPbr.materialAO, input.lodBlend.z);
+			landPbrF0 = lerp(landPbrF0, lodPbr.dielectricF0, input.lodBlend.z);
+			landPbrLayerWeight *= (1.0 - input.lodBlend.z);
+		}
+#			endif
 #		endif
 #	elif EYE && COMBINED
 	float4 albedoSample = SAMPLE_MATERIAL(g_tEyeAlbedo, g_sAlbedo, float3(uv, g_bEyeInstances[input.instanceIndex].textureSlices.x));
@@ -980,9 +1131,8 @@ struct PS_OUTPUT
 #	else
 	float4 albedoSample = 1.0;
 #	endif
-#	if defined(LOD_BLENDING)
-#		if LOD_LANDSCAPE && !BONE_TINTING
-#			if defined(TERRAIN_VARIATION)
+#	if LOD_LANDSCAPE && !BONE_TINTING
+#		if defined(TERRAIN_VARIATION)
 		// FO4: prepass albedo is raw, so the DiffuseToWorking result is unused.
 		[branch] if (FO4SharedData::EnabledTerrainVariation != 0 && SharedData::terrainVariationSettings.enableLODTerrainTilingFix)
 		{
@@ -990,17 +1140,31 @@ struct PS_OUTPUT
 			StochasticSampleLOD(screenNoise, g_tAlbedo, g_sAlbedo, uv, sampledLodColor);
 			albedoSample.xyz = sampledLodColor.rgb;
 		}
-#			endif
+#		endif
+#		if defined(LOD_BLENDING)
 		// FO4: maps Skyrim's LODLANDSCAPE onto the prepass LOD terrain variant.
 		if (FO4SharedData::EnabledLODBlending != 0)
 			albedoSample.xyz = pow(abs(albedoSample.xyz), SharedData::lodBlendingSettings.LODTerrainGamma) * SharedData::lodBlendingSettings.LODTerrainBrightness;
-#		elif !LANDSCAPE && !GRASS
-		// FO4: object LOD has no technique define; the host bakes the BTO flag into PrepassFeatureLane, which stock never reads.
-		if (PrepassFeatureLane.x != 0.0 && FO4SharedData::EnabledLODBlending != 0)
-			albedoSample.xyz = pow(abs(albedoSample.xyz), SharedData::lodBlendingSettings.LODObjectGamma) * SharedData::lodBlendingSettings.LODObjectBrightness;
 #		endif
+#	elif defined(LOD_BLENDING) && !LANDSCAPE && !GRASS
+	// FO4: object LOD has no technique define; the host bakes the BTO flag into PrepassFeatureLane, which stock never reads.
+	if (PrepassFeatureLane.x != 0.0 && FO4SharedData::EnabledLODBlending != 0)
+		albedoSample.xyz = pow(abs(albedoSample.xyz), SharedData::lodBlendingSettings.LODObjectGamma) * SharedData::lodBlendingSettings.LODObjectBrightness;
 #	endif
 #	if LOD_LANDSCAPE && !BONE_TINTING
+#		if defined(VANILLA_PBR) && !TESSELLATE_DISP_HEIGHT
+		float lodLandBakedRoughness = -1.0;
+		[branch] if (FO4SharedData::DistantTerrainMacroBounds.z > 0.0)
+		{
+			const float2 macroUV = (input.curr_pos_u.xy + PosAdjust.xy - FO4SharedData::DistantTerrainMacroBounds.xy) * FO4SharedData::DistantTerrainMacroBounds.zw;
+			if (all(macroUV > 0.001) && all(macroUV < 0.999))
+			{
+				const float4 macroPbr = DistantTerrainMacroAlbedo.Sample(g_sAlbedo, macroUV);
+				albedoSample.xyz = macroPbr.rgb;
+				lodLandBakedRoughness = clamp(macroPbr.a, 0.35, 0.98);
+			}
+		}
+#		endif
 		albedoSample.xyz *= lodColorNoise;
 #	endif
 #	if GRADIENT_REMAP && (!HAIR || ADDITIONAL_ALPHA_MASK)
@@ -1104,8 +1268,27 @@ struct PS_OUTPUT
 #	if VC
 #		if LANDSCAPE
 		landAlbedo *= input.vertexColor.xyz;
+#			if defined(VANILLA_PBR) && !INSTANCED
+		if (landUseUnifiedPbr)
+			landPbrBaseColor *= input.vertexColor.xyz;
+#			endif
 #		elif TREE_ANIM && ALPHA_TEST
+#			ifdef FO4_FOLIAGE
+		if (FO4Foliage::ShouldDecoupleCanopyAO()) {
+			// Preserve any chromatic vertex tint while moving grayscale cavity AO solely to specTint.w
+			// (indirect Skylighting/SSGI) so canopies never suffer AO^2 double darkening.
+			const float vcMax = max(max(input.vertexColor.x, input.vertexColor.y), input.vertexColor.z);
+#				ifdef FO4_PREPASS_VERTEX_AO
+			albedoSample.xyz *= input.vertexColor.xyz / max(vcMax, 0.05);
+#				else
+			albedoSample.xyz *= (input.vertexColor.xyz / max(vcMax, 0.05)) * lerp(1.0, vcMax, 0.65);
+#				endif
+		} else {
+			albedoSample.xyz *= input.vertexColor.xyz;
+		}
+#			else
 		albedoSample.xyz *= input.vertexColor.xyz;
+#			endif
 #		elif EYE && DISMEMBERMENT && BLEND
 		albedoSample.a *= input.vertexColor.a;
 #		elif EYE && DISMEMBERMENT_MEATCUFF && GRADIENT_REMAP
@@ -1178,6 +1361,8 @@ struct PS_OUTPUT
 #	if ALPHA_TEST && !SKIN_TINT
 #		if EYE && COMBINED
 		clip(albedoSample.a - eyeParams.x);
+#		elif defined(FO4_FOLIAGE) && (TREE_ANIM || GRASS)
+		FO4Foliage::ClipLeafAlpha(albedoSample.a, EmissiveColor_row0.w, input.position.xy);
 #		else
 		clip(albedoSample.a - EmissiveColor_row0.w);
 #		endif
@@ -1324,13 +1509,19 @@ struct PS_OUTPUT
 			axisZ = dot(WetnessControl_Spec3_row0.xyz, cutNts);
 		}
 #	endif
+#	if defined(FO4CS_SUBSTRATE) && !SKIN_TINT && !FACE && !EYE && !HAIR && !PIPBOY_SCREEN
+		// Suppress unoccluded stock wetness on world geometry when Stage C1 deferred SurfaceWetness is active (single model).
+		const float worldWetnessX = ((FO4SharedData::EnabledWetnessEffects & 8u) != 0u) ? 0.0 : WorldWetnessAndRainTransition.x;
+#	else
+	const float worldWetnessX = WorldWetnessAndRainTransition.x;
+#	endif
 #	if LANDSCAPE
 		float4 landFlags = max(WetnessControl_Spec, 0.0) * input.layerWeights.x + max(WetnessControl_Spec1, 0.0) * input.layerWeights.y;
 		landFlags += max(WetnessControl_Spec2, 0.0) * input.layerWeights.z;
 		landFlags += max(WetnessControl_Spec3, 0.0) * input.layerWeights.w;
-		float fadeScale = WorldWetnessAndRainTransition.x * landFlags.w;
+		float fadeScale = worldWetnessX * landFlags.w;
 #	elif !(EYE && COMBINED)
-	float fadeScale = WetnessControl_Spec.w * WorldWetnessAndRainTransition.x;
+	float fadeScale = WetnessControl_Spec.w * worldWetnessX;
 #	endif
 
 #	if !HAIR || BLEND
@@ -1341,30 +1532,30 @@ struct PS_OUTPUT
 		float2 target = SpecularParam2_row0.xy;
 		bool2 svScrolls = (target >= 0.0);
 		float2 delta = target - anchor;
-		float2 svRaw = WorldWetnessAndRainTransition.xx * delta + anchor;
+		float2 svRaw = worldWetnessX.xx * delta + anchor;
 		float2 sval = svScrolls ? (svRaw * anchor) : anchor;
 #		endif
 
 #		if LANDSCAPE
 		float landZ = saturate(landFlags.z);
-		float matZxFade = landZ * WorldWetnessAndRainTransition.x;
+		float matZxFade = landZ * worldWetnessX;
 		float2 landAux = float2(landFlags.y, landFlags.x);
 		bool2 landAuxPinned = (landAux == -1.0);
-		float2 landAuxGate = landAuxPinned ? 0.0 : WorldWetnessAndRainTransition.xx;
+		float2 landAuxGate = landAuxPinned ? 0.0 : worldWetnessX.xx;
 		float matZxComp = mad(
-			-WorldWetnessAndRainTransition.x,
+			-worldWetnessX,
 			landZ,
 			1.0);
 		float lerpedMatX = landMaterial.x * matZxComp + matZxFade;
 		float2 landSval = lerp(sval, landAux, landAuxGate);
 #		elif EYE && COMBINED
 		float eyeZ = saturate(eyeParams.w);
-		float matZxFade = eyeZ * WorldWetnessAndRainTransition.x;
+		float matZxFade = eyeZ * worldWetnessX;
 		float2 eyeAux = float2(eyeParams.z, eyeParams.y);
 		bool2 eyeAuxPinned = (eyeAux == -1.0);
-		float2 eyeAuxGate = eyeAuxPinned ? 0.0 : WorldWetnessAndRainTransition.xx;
+		float2 eyeAuxGate = eyeAuxPinned ? 0.0 : worldWetnessX.xx;
 		float matZxComp = mad(
-			-WorldWetnessAndRainTransition.x,
+			-worldWetnessX,
 			eyeZ,
 			1.0);
 #			if DISMEMBERMENT_MEATCUFF
@@ -1375,10 +1566,10 @@ struct PS_OUTPUT
 		float4 eyeScroll = g_bEyeInstances[input.instanceIndex].scroll;
 		float2 eyeSval = lerp(eyeScroll.xy, eyeAux, eyeAuxGate);
 #		else
-		float matZxFade = WorldWetnessAndRainTransition.x * WetnessControl_Spec.z;
+		float matZxFade = worldWetnessX * WetnessControl_Spec.z;
 		float matZxComp = mad(
 			-WetnessControl_Spec.z,
-			WorldWetnessAndRainTransition.x,
+			worldWetnessX,
 			1.0);
 #			if DISMEMBERMENT_MEATCUFF
 		float lerpedMatX = materialX * matZxComp + matZxFade;
@@ -1403,6 +1594,56 @@ struct PS_OUTPUT
 #	endif
 
 		float3 nWorldFromTBN = normalize(float3(axisX, axisY, min(axisZ, 0.0)));
+#	if defined(FO4_FOLIAGE) && GRASS && !BLEND
+		// Phase F2 GrassLighting: soften cross-card normal seams toward world-up (in view space)
+		// and enforce grass roughness floor to eliminate harsh grazing plastic specular glare.
+		[branch] if (FO4Foliage::IsGrassLightingActive())
+		{
+			const float3 upVS = normalize(mul(float3(0.0, 0.0, 1.0), (float3x3)ViewToWorld));
+#		if VC && defined(FO4_PREPASS_VERTEX_AO)
+			const float grassTip = saturate(grassVertexAO);
+#		else
+			const float grassTip = 1.0;
+#		endif
+			const float upWeight = FO4Foliage::GrassNormalUpBlend() * (0.35 + 0.65 * grassTip);
+			const float3 softN = normalize(lerp(nWorldFromTBN, upVS, upWeight));
+			// Preserve FO4 Sphere-Map camera-facing hemisphere (z <= 0) at every camera pitch.
+			nWorldFromTBN = normalize(float3(softN.xy, min(softN.z, -0.01)));
+			output.auxA.x = min(output.auxA.x, 1.0 - FO4Foliage::GrassRoughnessFloor());
+		}
+#	endif
+#	if defined(SUBSURFACE_SCATTERING) && (FACE || SKIN_TINT) && !BLEND
+		// Skin micro relief (face, hands, body): pores and furrows over the final view-space normal; the gloss takes the
+		// slope variance the filter averaged away. b12 holds view-to-world, as for parallax.
+		const float3 skinBaseNormal = nWorldFromTBN;
+#		if FACE
+		// Regional roughness and lip specular on vanilla-UV heads (the classifier writes 2 for those face draws).
+		[branch] if (PrepassFeatureLane.w > 1.5 && PrepassFeatureLane.w < 3.5 && SkinRegions::Strength() > 0.0)
+		{
+			float regionGloss = output.auxA.x, regionSpecular = output.auxA.y;
+			SkinRegions::Apply(uv, g_sNormalMap, regionGloss, regionSpecular);
+			output.auxA.x = regionGloss;
+			output.auxA.y = regionSpecular;
+		}
+#		endif
+		[branch] if (SkinMicro::Strength() > 0.0)
+		{
+			const float3 microPositionView = mul(input.curr_pos_u.xyz - ViewToWorld._14_24_34, (float3x3)ViewToWorld);
+#		if FACE
+			const float microTiling = FO4SharedData::SkinParams4.y;
+#		else
+			const float microTiling = FO4SharedData::SkinParams5.x;
+#		endif
+			float microGloss = output.auxA.x;
+			const float3 microNormal = SkinMicro::Apply(nWorldFromTBN, microPositionView, uv, microTiling, g_sNormalMap, microGloss);
+			nWorldFromTBN = normalize(float3(microNormal.xy, min(microNormal.z, 0.0)));
+			output.auxA.x = microGloss;
+		}
+		// Then the normal before the relief (geometry and normal map) widens the lobe where it varies inside a pixel;
+		// the relief already moved its own filtered variance into the gloss.
+		[branch] if (FO4SharedData::SkinParams5.y > 0.0)
+			output.auxA.x = SkinMicro::SpecularAA(skinBaseNormal, output.auxA.x);
+#	endif
 #	if BLEND
 		output.normalOct.z = -nWorldFromTBN.z;
 #	endif
@@ -1423,7 +1664,7 @@ struct PS_OUTPUT
 		output.material.z = sqrt(
 			g_bEyeInstances[input.instanceIndex].smoothness * 0.02);
 #	else
-	float matGate = (cb2_material_id_and_smoothness.w < 0.0) ? 0.0 : WorldWetnessAndRainTransition.x;
+	float matGate = (cb2_material_id_and_smoothness.w < 0.0) ? 0.0 : worldWetnessX;
 	bool matUseSpan = cb2_material_id_and_smoothness.y;
 	float matSpan = cb2_material_id_and_smoothness.w - cb2_material_id_and_smoothness.z;
 	float matVal = matUseSpan ? (matGate * matSpan + cb2_material_id_and_smoothness.z) : (matGate * cb2_material_id_and_smoothness.w);
@@ -1431,10 +1672,10 @@ struct PS_OUTPUT
 #	endif
 
 #	if LANDSCAPE
-		output.material.x = (WorldWetnessAndRainTransition.x != 0.0) ? WetnessControl_Reflect.x : 0.0;
+		output.material.x = (worldWetnessX != 0.0) ? WetnessControl_Reflect.x : 0.0;
 #	else
 	bool bitB = WetnessControl_Spec.x;
-	bool bitA = WetnessControl_Spec.y && WorldWetnessAndRainTransition.x;
+	bool bitA = WetnessControl_Spec.y && worldWetnessX;
 	output.material.x = (bitB || bitA) ? 1.0 : 0.0;
 #	endif
 
@@ -1452,9 +1693,9 @@ struct PS_OUTPUT
 	                                    2.0 -
 	                                1.0;
 		float3 hairVector = normalize(hairMaterialVector);
-		output.auxA.x = dot(tNorm, hairVector);
-		output.auxA.y = dot(bNorm, hairVector);
-		output.auxA.z = dot(nGeom, hairVector);
+		float3 hairDirection = float3(dot(tNorm, hairVector), dot(bNorm, hairVector), dot(nGeom, hairVector));
+		FO4_HAIR_ORIENT_STRAND(hairDirection, nWorldFromTBN, uv, g_sAlbedo);
+		output.auxA.xyz = ShaderFixes::EncodeHairDirection(hairDirection);
 #	endif
 
 #	if PIPBOY_SCREEN && ADDITIONAL_ALPHA_MASK
@@ -1519,6 +1760,13 @@ struct PS_OUTPUT
 	// 1 - vertexAO as upstream's Masks2; SSGI composite and Skylighting read it.
 #			if GRASS && VC
 	output.specTint.w = 1.0 - grassVertexAO;
+#				ifdef FO4_FOLIAGE
+	[branch] if (FO4Foliage::IsGrassLightingActive())
+	{
+		const float rootFactor = 1.0 - smoothstep(0.0, 0.72, grassVertexAO);
+		output.specTint.w = saturate(output.specTint.w + rootFactor * FO4Foliage::GrassRootAO());
+	}
+#				endif
 #			elif VC && !LANDSCAPE && !HAIR && !EYE && !SKIN_TINT && !GRADIENT_REMAP
 	// FO4: gradient remap reads COLOR0.x as a row index, not baked AO.
 	// Albedo is already linear here, so unlike upstream the max needs no ColorToLinear.
@@ -1532,6 +1780,7 @@ struct PS_OUTPUT
 	output.albedo.w = albedoSample.y;
 #			else
 	output.albedo.w = 0.0;
+	FO4_HAIR_UNMASKED_STRAND(output.albedo.w);
 #			endif
 #		elif INSTANCED && !LANDSCAPE
 	output.albedo.w = instanceRecord.rows[7].z;
@@ -1555,7 +1804,7 @@ struct PS_OUTPUT
 	float eyeFadeFlag = g_bEyeInstances[input.instanceIndex].fadeFlag;
 	bool eyeFadeApplies = (eyeFadeFlag != -1.0);
 	float alphaFade = saturate(
-		1.0 - WorldWetnessAndRainTransition.x * eyeFadeFlag);
+		1.0 - worldWetnessX * eyeFadeFlag);
 #	elif !PIPBOY_SCREEN || !ADDITIONAL_ALPHA_MASK
 	bool bypassFade = (WetnessControl_Spec.w == -1.0);
 	float alphaFade = bypassFade ? 1.0 : (1.0 - fadeScale);
@@ -1657,6 +1906,108 @@ struct PS_OUTPUT
 		// FO4: eyes share the default class; a spare class lets Vanilla PBR find them.
 		output.auxA.w = 254.0 / 255.0;
 #	endif
+#	if defined(FO4_FOLIAGE) && !BLEND && !LANDSCAPE && !LOD_LANDSCAPE && !PIPBOY_SCREEN && !SKIN_TINT && !HAIR && !FACE && !EYE && !MENU_SCREEN && !DISMEMBERMENT_MEATCUFF && !TESSELLATE_DISP_HEIGHT
+		// Phase F1 Next-Gen Foliage: PrepassFeatureLane.w < -0.5 flags foliage draws (disjoint from Skin > 0.5).
+		//   w < -1.5 : Next-Gen BC7/RGBA _s.dds -> pixel-exact _s.B LeafTranslucencyMask (0 on woody twigs).
+		//   w < -0.5 : Vanilla 2-channel BC5 _s.dds -> graceful chromatic/material fallback leaf mask.
+		[branch] if (FO4Foliage::IsActive() && PrepassFeatureLane.w < -0.5)
+		{
+			float foliageLeafMask = 0.0;
+#		if TEXTURE
+			if (PrepassFeatureLane.w < -1.5) {
+				foliageLeafMask = saturate(materialSample.z);
+			} else {
+				foliageLeafMask = FO4Foliage::VanillaFallbackLeafMask(output.albedo.xyz, output.albedo.w, output.auxA.z * 100.0);
+			}
+#		else
+			foliageLeafMask = FO4Foliage::VanillaFallbackLeafMask(output.albedo.xyz, output.albedo.w, output.auxA.z * 100.0);
+#		endif
+			if (foliageLeafMask > 0.004) {
+				const float3 absPosWS = input.curr_pos_u.xyz + FrameBuffer::CameraPosAdjust.xyz;
+				output.albedo.xyz = FO4Foliage::ApplyWorldAutumnTint(output.albedo.xyz, absPosWS, foliageLeafMask);
+				output.albedo.w = foliageLeafMask;
+				output.auxA.w = FO4Foliage::kMaterialClassFoliage;
+			}
+		}
+#	endif
+
+#	if defined(VANILLA_PBR) && !PIPBOY_SCREEN && !SKIN_TINT && !HAIR && !FACE && !EYE && !MENU_SCREEN && !DISMEMBERMENT_MEATCUFF
+	// Unified Metallic-Roughness PBR:
+	// Canonicalizes L0 vanilla assets, reads L1 *_orm.dds/*_pbr.dds directly (lane w == 16), and applies
+	// L2 Data\PBRMaterials\*.json overrides (lane w >= 17) into one single physical G-Buffer layout.
+#		if BLEND
+		[branch] if (FO4PBR::UseUnifiedAtPixel(input.position.xy))
+		{
+			const float pbrSlot = cb2_material_id_and_smoothness.x;
+			const bool pbrHasEnv = pbrSlot > 0.5;
+			const float pbrEnvScale = pbrHasEnv ? max(matVal, 0.0) : 0.0;
+			const FO4PBR::Surface pbr = FO4PBR::CanonicalizeVanilla(
+				output.albedo.xyz, output.auxA.x, output.auxA.y, pbrHasEnv, pbrEnvScale);
+			output.albedo.xyz = pbr.baseColor;
+			output.auxA.xyz = float3(pbr.roughness, pbr.metallic, pbr.materialAO);
+			output.material.x = FO4PBR::EncodeDielectricF0(pbr.dielectricF0);
+		}
+#		else
+		[branch] if (FO4PBR::UseUnifiedAtPixel(input.position.xy) && abs(output.auxA.w * 255.0 - 255.0) < 0.25)
+		{
+			const float pbrGloss = output.auxA.x;
+			const float pbrSpec = output.auxA.y;
+#			if LANDSCAPE
+#				if !INSTANCED
+			FO4PBR::Surface pbr;
+			pbr.baseColor = landFadeApplies ? (landPbrBaseColor * alphaFade) : landPbrBaseColor;
+			pbr.roughness = clamp(landPbrRoughness, 0.04, 1.0);
+			pbr.metallic = saturate(landPbrMetallic);
+			pbr.materialAO = saturate(landPbrAO);
+			pbr.dielectricF0 = clamp(landPbrF0, 0.0, 0.16);
+			pbr.layerWeight = saturate(landPbrLayerWeight);
+			pbr.auxRoughness = landPbrAuxRoughness;
+			pbr.auxTint = landPbrAuxTint;
+			pbr.materialClass = (landPbrMaxAdvWeight >= 0.45) ? landPbrClass : FO4PBR::kClassDefaultLit;
+#				else
+			const FO4PBR::Surface pbr = FO4PBR::CanonicalizeVanilla(
+				output.albedo.xyz, pbrGloss, pbrSpec, false, 0.0, false);
+#				endif
+#			else
+			const float pbrSlot = cb2_material_id_and_smoothness.x;
+			const bool pbrHasEnv = pbrSlot > 0.5;
+			const float pbrEnvScale = pbrHasEnv ? max(matVal, 0.0) : 0.0;
+#				if TEXTURE
+			const float3 pbrMatSample = materialSample.xyz;
+#				else
+			const float3 pbrMatSample = float3(0.5, 0.0, 1.0);
+#				endif
+			FO4PBR::Surface pbr;
+			[branch] if (PrepassFeatureLane.w >= FO4PBR::kLaneCodeJsonBase - 0.5)
+			{
+				const bool isJsonOrm = (PrepassFeatureLane.w >= FO4PBR::kLaneCodeJsonOrmBase - 0.5);
+				const uint ovSlot = isJsonOrm ? uint(round(PrepassFeatureLane.w - FO4PBR::kLaneCodeJsonOrmBase)) : uint(round(PrepassFeatureLane.w - FO4PBR::kLaneCodeJsonBase));
+				pbr = FO4PBR::ApplyPbrOverride(
+					ovSlot, isJsonOrm, output.albedo.xyz, pbrMatSample, pbrGloss, pbrSpec, pbrHasEnv, pbrEnvScale);
+			}
+			else if (PrepassFeatureLane.w >= FO4PBR::kLaneCodeTruePbrOrm - 0.5)
+			{
+				pbr = FO4PBR::DirectTruePBR(output.albedo.xyz, pbrMatSample, output.albedo.w);
+			}
+			else
+			{
+				const bool pbrIsDielectricEnv = abs(PrepassFeatureLane.w - FO4PBR::kLaneCodeVanillaDielectric) < 0.5;
+				const bool pbrAllowConductor = !pbrIsDielectricEnv && (output.albedo.w <= 0.01);
+				pbr = FO4PBR::CanonicalizeVanilla(
+					output.albedo.xyz, pbrGloss, pbrSpec, pbrHasEnv, pbrEnvScale, pbrAllowConductor);
+			}
+#				if LOD_LANDSCAPE && !BONE_TINTING && !TESSELLATE_DISP_HEIGHT
+			if (lodLandBakedRoughness > 0.0)
+				pbr.roughness = lodLandBakedRoughness;
+#				endif
+#			endif
+			output.albedo.xyz = pbr.baseColor;
+			output.albedo.w = pbr.layerWeight;
+			output.auxA = float4(pbr.roughness, pbr.metallic, pbr.materialAO, pbr.materialClass);
+			output.material = float4(FO4PBR::EncodeDielectricF0(pbr.dielectricF0), pbr.auxRoughness, pbr.auxTint, 0.0);
+		}
+#		endif
+#	endif
 
 #	if PREPASS_MOTION_VECTOR
 #		if TESSELLATE_DISP_HEIGHT
@@ -1690,7 +2041,7 @@ struct PS_OUTPUT
 		output.motionVec = (currNDC - prevNDC) * float2(-0.5, 0.5);
 #		endif
 #	endif
-#	if defined(EXTENDED_MATERIALS)
+#	if defined(VANILLA_PBR)
 	// Every draw writes, so surfaces drawn over parallax never keep its shadow.
 #		if BLEND
 		output.parallaxShadow = float4(parallaxShadow, 0, 0, output.albedo.w);
@@ -1703,32 +2054,79 @@ struct PS_OUTPUT
 #		if LANDSCAPE
 		const float sssProfile = 0.0;
 #		else
-		const float sssProfile = PrepassFeatureLane.w != 0.0 ? 1.0 : 0.0;
+		// Skin uses positive lane codes (1.0/2.0); negative belongs to Foliage and >=16 belongs to Unified PBR.
+		const float sssProfile = (PrepassFeatureLane.w > 0.5 && PrepassFeatureLane.w < 3.5) ? 1.0 : 0.0;
+#		endif
+	// Skin feature: geometric curvature (1 / game units) for the pre-integrated terminator, encoded as c / 2.
+#		if LANDSCAPE || TESSELLATE_DISP_HEIGHT
+		const float skinCurvature = 0.0;
+#		else
+		const float skinCurvature = saturate(length(fwidth(normalize(input.normal))) / max(length(fwidth(input.curr_pos_u.xyz)), 1e-4) * 0.5);
 #		endif
 #		if BLEND
-		output.sssProfile = float4(sssProfile, 0, 0, output.albedo.w);
+		output.sssProfile = float4(sssProfile, skinCurvature, 0, output.albedo.w);
 #		else
-		output.sssProfile = float4(sssProfile, 0, 0, 1);
+		output.sssProfile = float4(sssProfile, skinCurvature, 0, 1);
 #		endif
 #	endif
 #	if defined(FO4_TERRAIN_BLENDING)
-		// The colour draw reads every blended target's alpha as the lerp factor.
-		[branch] if (TerrainBlendingPass == 1)
+		// Phase TB1: Height-modulated blend (real terrain heightmap + camera-invariant world micro-relief)
+		// plus physical crevice contact AO and full PBR RT2.x F0 blending.
+		[branch] if (TerrainBlendingPass == 1 || TerrainBlendingPass == 2)
 		{
-			output.albedo.w = terrainBlendFactor;
-			output.normalOct.w = terrainBlendFactor;
-			output.auxA.w = terrainBlendFactor;
-			output.specTint.w = terrainBlendFactor;
-#		if PREPASS_MOTION_VECTOR
-			output.motionVec.w = terrainBlendFactor;
+			const float3 absPosWS = input.curr_pos_u.xyz + PosAdjust.xyz;
+			// Two-octave physical-meter clod/gravel relief (~0.20 m and ~0.65 m wavelengths, zero camera swim).
+			const float worldReliefRaw = TerrainBlendValueNoise(absPosWS.xy * (1.0 / 14.0)) * 0.60 +
+			                             TerrainBlendValueNoise(absPosWS.xy * (1.0 / 45.5)) * 0.40;
+			const float worldRelief = smoothstep(0.22, 0.78, worldReliefRaw);
+			const float microHeight = saturate(landBlendHeight * 0.65 + worldRelief * 0.35);
+			const float contrast = saturate(TerrainHeightContrast);
+			// Exact UE5 MF_HeightLerp: preserves endpoints (0->0, 1->1) while concentrating the transition
+			// into a crisp pebble/clod-following contour of width 1/(1 + heightK) instead of a hazy blur band.
+			const float heightK = lerp(0.0, 4.0, contrast * contrast);
+			const float heightPhase = terrainBaseT * (1.0 + heightK) - heightK * (1.0 - microHeight);
+			const float heightBlended = saturate(heightPhase);
+			const float smoothEdge = heightBlended * heightBlended * (3.0 - 2.0 * heightBlended);
+			terrainBlendFactor = clamp(
+				lerp(heightBlended, smoothEdge, contrast * 0.5),
+				1.0 / 255.0,
+				254.0 / 255.0);
+
+			[branch] if (TerrainBlendingPass == 2 && terrainBlendFactor < 0.5)
+			{
+				discard;
+				return output;
+			}
+
+			[branch] if (TerrainBlendingPass == 1)
+			{
+				const float contactBand = 1.0 - smoothstep(0.0, 0.62, terrainBaseT);
+				const float contactAO = saturate(1.0 - saturate(TerrainContactDarkening) * contactBand * (1.0 - microHeight * 0.55));
+				output.albedo.xyz *= lerp(1.0, contactAO, 0.48);
+#		if defined(VANILLA_PBR)
+				if (FO4PBR::UseUnifiedAtPixel(input.position.xy))
+					output.auxA.z *= contactAO;
 #		endif
-#		if defined(EXTENDED_MATERIALS)
-			output.parallaxShadow.w = terrainBlendFactor;
+				output.albedo.w = terrainBlendFactor;
+				output.normalOct.w = terrainBlendFactor;
+				output.material.w = terrainBlendFactor;
+				output.auxA.w = terrainBlendFactor;
+				output.specTint.w = terrainBlendFactor;
+#		if PREPASS_MOTION_VECTOR
+				output.motionVec.w = terrainBlendFactor;
+#		endif
+#		if defined(VANILLA_PBR)
+				output.parallaxShadow.w = terrainBlendFactor;
 #		endif
 #		if defined(SUBSURFACE_SCATTERING)
-			output.sssProfile.w = terrainBlendFactor;
+				output.sssProfile.w = terrainBlendFactor;
 #		endif
+			}
 		}
+#	endif
+#	if defined(SUBSURFACE_SCATTERING) && defined(SUBSURFACE_SCATTERING_FULLSCREEN_DEBUG) && FACE && !BLEND
+		if (SkinRegions::DebugAlbedo.w > 0.0)
+			output.albedo.xyz = SkinRegions::DebugAlbedo.xyz;
 #	endif
 		return output;
 	}
@@ -1746,6 +2144,10 @@ struct PS_OUTPUT
 #	else
 #		define SPLINE_PREVIOUS_POSITION position
 #		define TREE_PREVIOUS_DISTANCE treeDistance
+#	endif
+
+#	if defined(FO4_FOLIAGE_VS) && (GRASS || (TREE_ANIM && !SKINNED))
+#		include "FO4/Foliage.hlsli"
 #	endif
 
 cbuffer PerFrame_CB12 : register(b12)
@@ -2557,6 +2959,30 @@ VertexOutput main(VertexInput input)
 	binormal = ProjectRows(input.grass_row0.xyz, input.grass_row1.xyz, grassRow2, binormal);
 	tangent = ProjectRows(input.grass_row0.xyz, input.grass_row1.xyz, grassRow2, tangent);
 #		if VC
+	float3 grassGust = float3(0.0, 0.0, 0.0);
+	float3 grassNormalTilt = float3(0.0, 0.0, 0.0);
+#			if defined(FO4_FOLIAGE_VS)
+	[branch] if (FO4Foliage::IsNextGenWindActive())
+	{
+		const float4 grassRootLocal = float4(input.grass_origin.xyz, 1.0);
+		const float2 absGrassRootXY = float2(dot(World_row0, grassRootLocal), dot(World_row1, grassRootLocal));
+		grassGust = FO4Foliage::EvaluateGrassWindUnits(
+			absGrassRootXY, grassPlaced, VERTEX_COLOR.a,
+			FO4Foliage::FoliageWindCurr, FO4Foliage::WindClockCurr(), grassNormalTilt);
+	}
+	else
+	{
+		float2 grassAngle = float2(WindVector.w, WindVector.z) - (input.grass_origin.x + input.grass_origin.y) * 0.0078125;
+		float grassSpan = (WindVectorEx.y - WindVectorEx.x) * 0.5;
+		grassAngle *= WindVectorEx.z;
+		float grassSweep = GrassGust(grassAngle.x, grassSpan) * (VERTEX_COLOR.a * VERTEX_COLOR.a * 0.5);
+		float3 grassLean;
+		sincos(WindVector.x, grassLean.y, grassLean.x);
+		grassLean.z = 0.0;
+		grassGust = grassLean * grassSweep;
+		grassNormalTilt = grassGust;
+	}
+#			else
 	float2 grassAngle = float2(WindVector.w, WindVector.z) - (input.grass_origin.x + input.grass_origin.y) * 0.0078125;
 	float grassSpan = (WindVectorEx.y - WindVectorEx.x) * 0.5;
 	grassAngle *= WindVectorEx.z;
@@ -2564,17 +2990,43 @@ VertexOutput main(VertexInput input)
 	float3 grassLean;
 	sincos(WindVector.x, grassLean.y, grassLean.x);
 	grassLean.z = 0.0;
-	float3 grassGust = grassLean * grassSweep;
+	grassGust = grassLean * grassSweep;
+	grassNormalTilt = grassGust;
+#			endif
 #		else
 	float3 grassGust = float3(0.0, 0.0, 0.0);
+	float3 grassNormalTilt = float3(0.0, 0.0, 0.0);
 #		endif
-	normal = normalize(normal + grassGust);
-	binormal = normalize(binormal + grassGust);
-	tangent = normalize(tangent + grassGust);
+	normal = normalize(normal + grassNormalTilt);
+	binormal = normalize(binormal + grassNormalTilt);
+	tangent = normalize(tangent + grassNormalTilt);
 	position.xyz = grassPlaced + grassGust + input.grass_origin.xyz;
 #		if VC && (!(TREE_ANIM || SPLINE) || defined(FO4_GRASS_PREVIOUS_GUST))
 	// The previous gust only shapes the previous frame, so it is taken after the blade lands.
-	float3 grassPreviousGust = grassLean * (GrassGust(grassAngle.y, grassSpan) * (VERTEX_COLOR.a * VERTEX_COLOR.a * 0.5));
+	float3 grassPreviousGust = float3(0.0, 0.0, 0.0);
+#			if defined(FO4_FOLIAGE_VS)
+	[branch] if (FO4Foliage::IsNextGenWindActive())
+	{
+		const float4 prevGrassRootLocal = float4(input.grass_origin.xyz, 1.0);
+		const float2 prevAbsGrassRootXY = float2(dot(PreviousWorld_row0, prevGrassRootLocal), dot(PreviousWorld_row1, prevGrassRootLocal));
+		float3 unusedPrevTilt;
+		grassPreviousGust = FO4Foliage::EvaluateGrassWindUnits(
+			prevAbsGrassRootXY, grassPlaced, VERTEX_COLOR.a,
+			FO4Foliage::FoliageWindPrev, FO4Foliage::WindClockPrev(), unusedPrevTilt);
+	}
+	else
+	{
+		float2 prevGrassAngle = float2(WindVector.w, WindVector.z) - (input.grass_origin.x + input.grass_origin.y) * 0.0078125;
+		float prevGrassSpan = (WindVectorEx.y - WindVectorEx.x) * 0.5;
+		prevGrassAngle *= WindVectorEx.z;
+		float3 prevGrassLean;
+		sincos(WindVector.x, prevGrassLean.y, prevGrassLean.x);
+		prevGrassLean.z = 0.0;
+		grassPreviousGust = prevGrassLean * (GrassGust(prevGrassAngle.y, prevGrassSpan) * (VERTEX_COLOR.a * VERTEX_COLOR.a * 0.5));
+	}
+#			else
+	grassPreviousGust = grassLean * (GrassGust(grassAngle.y, grassSpan) * (VERTEX_COLOR.a * VERTEX_COLOR.a * 0.5));
+#			endif
 #		elif !(TREE_ANIM || SPLINE)
 	float3 grassPreviousGust = float3(0.0, 0.0, 0.0);
 #		endif
@@ -2611,6 +3063,10 @@ VertexOutput main(VertexInput input)
 #	endif
 
 #	if TREE_ANIM
+#		if defined(FO4_FOLIAGE_VS) && !SKINNED && !GRASS
+	const float3 foliageLocalRestPos = position.xyz;
+	const float3 foliageLocalRestNormal = normal;
+#		endif
 #		if GRASS
 	// A blade already scales its own wind rows, so a grassy trunk takes the shape lane raw.
 	float windStrength = TreeParams.w;
@@ -2644,7 +3100,13 @@ VertexOutput main(VertexInput input)
 	// A bare trunk keeps its previous frame where the leaf found it, so the sway lands later.
 	float4 previousPosition = float4(position.xyz, 1.0);
 #		endif
+#		if defined(FO4_FOLIAGE_VS) && !SKINNED && !GRASS
+	// Phase F3: suppress stock isotropic normal inflation when Next-Gen 4-layer hierarchical wind is active.
+	if (!FO4Foliage::IsNextGenWindActive())
+		position.xyz = normal * leafSway.x * windWeight + position.xyz;
+#		else
 	position.xyz = normal * leafSway.x * windWeight + position.xyz;
+#		endif
 #		if SKINNED
 	// The palette blends an already bent vertex, so the trunk leans about the model origin.
 	float treeRatio = (position.x + position.y + position.z) / TreeParams.x;
@@ -2762,6 +3224,30 @@ VertexOutput main(VertexInput input)
 	float treeDepth = dot(worldRow3, position);
 	float3 treeDelta = treePlaced - treeOrigin;
 	float treeDistance = length(treeDelta);
+#		if defined(FO4_FOLIAGE_VS) && !SKINNED && !GRASS
+	float4 world;
+	[branch] if (FO4Foliage::IsNextGenWindActive())
+	{
+		const float3 absTreeOrigin = treeOrigin + PosAdjust.xyz;
+		const float3 absVertPos = treePlaced + PosAdjust.xyz;
+		const float3 windDisp = FO4Foliage::EvaluateTreeWindUnits(
+			absTreeOrigin, absVertPos, foliageLocalRestPos, foliageLocalRestNormal,
+			VERTEX_COLOR.a, FO4Foliage::FoliageWindCurr, FO4Foliage::WindClockCurr());
+		world = float4(treePlaced + windDisp, treeDepth);
+	}
+	else
+	{
+		float treeRatio = (treeDelta.x + treeDelta.y + treeDelta.z) / TreeParams.x;
+		float2 windTime = windBeat * WindVectorEx.z;
+		// The flat lane keeps the lean a triple, so the sway never leaves the ground plane.
+		float3 windLean;
+		sincos(WindVector.x, windLean.y, windLean.x);
+		windLean.z = 0.0;
+		world = float4(BendTree(treeOrigin, treeDelta, treeDistance,
+						   (TreeThrow(treeRatio, windSeed, windTime.x * windStrength) * windLean) * windWeight),
+			treeDepth);
+	}
+#		else
 	float treeRatio = (treeDelta.x + treeDelta.y + treeDelta.z) / TreeParams.x;
 	float2 windTime = windBeat * WindVectorEx.z;
 	// The flat lane keeps the lean a triple, so the sway never leaves the ground plane.
@@ -2771,6 +3257,7 @@ VertexOutput main(VertexInput input)
 	float4 world = float4(BendTree(treeOrigin, treeDelta, treeDistance,
 							  (TreeThrow(treeRatio, windSeed, windTime.x * windStrength) * windLean) * windWeight),
 		treeDepth);
+#		endif
 #	elif SPLINE
 	float4 worldRow0 = World_row0;
 	float4 worldRow1 = World_row1;
@@ -2821,6 +3308,38 @@ VertexOutput main(VertexInput input)
 #	elif STRUCTURED_TERRAIN
 	float3 previous = OffsetPosition(position, PreviousPosAdjust.xyz);
 #	elif TREE_ANIM
+#		if defined(FO4_FOLIAGE_VS) && !SKINNED && !GRASS
+	float3 previous;
+	[branch] if (FO4Foliage::IsNextGenWindActive())
+	{
+		const float3 prevPlaced = TransformPosition(PreviousWorld_row0,
+			PreviousWorld_row1, PreviousWorld_row2,
+			PreviousPosAdjust.xyz, previousPosition);
+		const float3 prevAbsOrigin = previousOrigin + PreviousPosAdjust.xyz;
+		const float3 prevAbsVertPos = prevPlaced + PreviousPosAdjust.xyz;
+		const float3 prevWindDisp = FO4Foliage::EvaluateTreeWindUnits(
+			prevAbsOrigin, prevAbsVertPos, foliageLocalRestPos, foliageLocalRestNormal,
+			VERTEX_COLOR.a, FO4Foliage::FoliageWindPrev, FO4Foliage::WindClockPrev());
+		previous = prevPlaced + prevWindDisp;
+	}
+	else
+	{
+		// The previous frame sways only where it is projected, so the leaf lane is taken here.
+		previousPosition.xyz = normal * leafSway.y * windWeight + previousPosition.xyz;
+		float3 previousDelta = TransformPosition(PreviousWorld_row0,
+								   PreviousWorld_row1, PreviousWorld_row2,
+								   PreviousPosAdjust.xyz, previousPosition) -
+		                       previousOrigin;
+		float previousRatio =
+			(previousDelta.x + previousDelta.y + previousDelta.z) / TreeParams.x;
+		float2 prevWindTime = windBeat * WindVectorEx.z;
+		float3 prevWindLean;
+		sincos(WindVector.x, prevWindLean.y, prevWindLean.x);
+		prevWindLean.z = 0.0;
+		previous = BendTree(previousOrigin, previousDelta, TREE_PREVIOUS_DISTANCE,
+			(prevWindLean * TreeThrow(previousRatio, windSeed, prevWindTime.y * windStrength)) * windWeight);
+	}
+#		else
 	// The previous frame sways only where it is projected, so the leaf lane is taken here.
 	previousPosition.xyz = normal * leafSway.y * windWeight + previousPosition.xyz;
 	float3 previousDelta = TransformPosition(PreviousWorld_row0,
@@ -2831,6 +3350,7 @@ VertexOutput main(VertexInput input)
 		(previousDelta.x + previousDelta.y + previousDelta.z) / TreeParams.x;
 	float3 previous = BendTree(previousOrigin, previousDelta, TREE_PREVIOUS_DISTANCE,
 		(windLean * TreeThrow(previousRatio, windSeed, windTime.y * windStrength)) * windWeight);
+#		endif
 #	elif SPLINE
 	float3 previous = ProjectRows(
 		float4(PreviousWorld_row0.xyz, previousSway.x),
@@ -2889,10 +3409,41 @@ VertexOutput main(VertexInput input)
 	output.position1 = world;
 	output.position2 = float4(previous, 1.0);
 #	else
-#		if GRASS && VC
+#		if GRASS && VC && defined(FO4_FOLIAGE_VS)
+	float4 projected = world;
+	// Phase F2: native spring-damper 2D vector bend field (single physical model; bypasses stock CollideGrass when active).
+	[branch] if (FO4Foliage::IsInteractionActive())
+	{
+		const float grassFlex = saturate(VERTEX_COLOR.a * 3.0);
+		FO4Foliage::ApplyBendField(
+			world.xyz + PosAdjust.xyz,
+			previous + PreviousPosAdjust.xyz,
+			grassFlex, 0.55, world.xyz, previous);
+		projected = world;
+	}
+	else
+	{
+		projected.xyz = CollideGrass(world.xyz, saturate(ceil(VERTEX_COLOR.a)));
+	}
+#		elif GRASS && VC
 	// The colliders only push the blade in clip space, so the world lane keeps its own place.
 	float4 projected =
 		float4(CollideGrass(world.xyz, saturate(ceil(VERTEX_COLOR.a))), world.w);
+#		elif TREE_ANIM && VC && !SKINNED && defined(FO4_FOLIAGE_VS)
+	// Phase F2/F3: whole-shrub cantilever interaction for bushes & low shrubs (zero intra-leaf stretching).
+	// Solid tree trunks (vc.a ~ 0) stay pinned; tall canopies > ShrubMaxHeightM stay 0.
+	[branch] if (FO4Foliage::IsInteractionActive())
+	{
+		FO4Foliage::ApplyShrubBendField(
+			treeOrigin + PosAdjust.xyz,
+			world.xyz + PosAdjust.xyz,
+			previousOrigin + PreviousPosAdjust.xyz,
+			previous + PreviousPosAdjust.xyz,
+			foliageLocalRestPos.z,
+			VERTEX_COLOR.a,
+			world.xyz, previous);
+	}
+	float4 projected = world;
 #		else
 	float4 projected = world;
 #		endif

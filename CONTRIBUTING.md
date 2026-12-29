@@ -19,24 +19,21 @@ validation as well as a successful build.
 
 ```powershell
 git lfs install
-git clone https://github.com/northaxosky/fallout4-community-shaders.git
+git clone https://github.com/modred522/fallout4-community-shaders.git
 cd fallout4-community-shaders
 pwsh scripts\fetch-submodules.ps1
 ```
 
-Use this script instead of `--recursive`: it keeps `community-shaders-shared` shallow without its unused
-Skyrim dependencies, fetches `bethesda-devbench` shallow and non-recursively (only its `include/` API is
+Use this script instead of `--recursive`: it fetches `bethesda-devbench` shallow and non-recursively (only its `include/` API is
 used), fetches CommonLibF4 recursively and Streamline without its unused nested FidelityFX-SDK, and pulls
 LFS assets.
 
-## Upstream sync
+## Vendored shared shaders
 
-Fetch in `extern\community-shaders-shared`, merge the desired upstream tag/SHA into its
-`main`, and push that shared repository. Bump the FO4 CS submodule pin and validate the
-DLL build, all tests, formatting, and package. Review changes to consumed manifest paths with
-`git -C extern\community-shaders-shared log <old>..<new> -- <paths>`.
-FO4 never replaces an upstream shader path: consume unchanged files through `xmake\shared.lua`;
-host translations belong under `Shaders\FO4\` or in a minimal shared seam commit.
+A read-only pinned snapshot of the consumed `community-shaders-shared` files lives directly in
+`vendor\community-shaders-shared` (with its upstream commit recorded in `vendor\community-shaders-shared\UPSTREAM_SNAPSHOT.md`).
+Consume unchanged shared files through `xmake\shared.lua`;
+FO4-specific host translations belong under `Shaders\FO4\` or `features\`.
 
 ## Stage SDK runtimes
 
@@ -60,13 +57,13 @@ Builds may install automatically. Use an isolated destination for development:
 Remove-Item Env:\XSE_FO4_MODS_PATH, Env:\XSE_FO4_GAME_PATH -ErrorAction SilentlyContinue
 $env:INSTALLDIR = Join-Path $PWD 'build\isolated-install'
 xmake f -m releasedbg -y
-xmake
+xmake build -y CommonwealthShaders CWMeshBaker
 ```
 
-The DLL is written to `build\windows\x64\releasedbg\`.
+The DLL (`CommonwealthShaders.dll`) and offline baker (`CWMeshBaker.exe`) are written to `build\windows\x64\releasedbg\`.
 To build the Nsight Perf GPU counter profiler (NVIDIA only), download the login-gated Nsight Perf SDK
 and pass `--nvperf_sdk=<folder holding include\nvperf_host.h>` to `xmake f`. Its DLL is delay-loaded
-and installed to `F4SE\Plugins\FO4CommunityShaders\NvPerf`; leave the option unset for CI.
+and installed to `F4SE\Plugins\CommonwealthShaders\NvPerf`; leave the option unset for CI.
 For clangd, generate a compile database with `pwsh scripts\gen-compile-commands.ps1`.
 
 ## Test
@@ -89,7 +86,7 @@ The stock shader identity tables in `tests\data\` are generated; don't edit them
 pwsh scripts\format.ps1
 ```
 
-Format only your changes with `-Path <files>` or `-Changed` (a full run takes ~30 minutes).
+Format only your changes with `-Path <files>` (a full run takes ~30 minutes; avoid running clang-format on `tests/WeatherCoreTests.inl` or the large deferred shaders `DFPrepass.hlsl`, `DFLight.hlsl`, `DFComposite.hlsl`).
 CI runs `scripts\format.ps1 -Check` on C++ and HLSL. Run
 `git config blame.ignoreRevsFile .git-blame-ignore-revs` once to skip the bulk reformat in blame.
 
@@ -106,21 +103,21 @@ Builds embed the file directly in the DLL.
 ## Install or deploy
 
 ```powershell
-xmake package FO4CommunityShaders
+python scripts\build_release_package.py
 ```
 
-Packages are written to `build\packages\`.
+Release archives (`CommonwealthShaders_v*.zip` and optional `CommonwealthShaders_UpscalingRuntimes_v*.zip`) are written to `build\packages\` (override with `--out-dir`). Alternatively, run `xmake package CommonwealthShaders` for a minimal plugin package.
 
 To deploy, set one destination before running `xmake install`:
 
 - `XSE_FO4_MODS_PATH` installs to
-  `%XSE_FO4_MODS_PATH%\FO4CommunityShaders`.
+  `%XSE_FO4_MODS_PATH%\CommonwealthShaders`.
 - `XSE_FO4_GAME_PATH` installs to `%XSE_FO4_GAME_PATH%\Data`.
 
 ```powershell
 xmake install
 ```
 
-For development, `pwsh scripts\deploy-dev.ps1 [-Mod <folder>] [-Toml <file> | -Preset taa-all|dlss-all] [-NoRenderDoc] [-WhatIf]` builds, mirrors the isolated install into an MO2 mod folder, overwrites its settings TOML with the dev tools (RenderDoc, RemoteControl, CSEditor) always loaded, and verifies the DLL and PDB hashes.
+For development, `pwsh scripts\deploy-dev.ps1 [-Mod <folder>] [-Toml <file> | -Preset taa-all|dlss-all] [-NoRenderDoc] [-WhatIf]` builds, mirrors the isolated install into an MO2 mod folder, overwrites its settings TOML with the dev tools (RenderDoc, RemoteControl) always loaded, and verifies the DLL and PDB hashes.
 
-Launch through MO2/F4SE. Enable only the features being tested in `Data\F4SE\Plugins\FO4CommunityShaders\FO4CommunityShaders.toml`, created on first launch.
+Launch through MO2/F4SE. Enable only the features being tested in `Data\F4SE\Plugins\CommonwealthShaders\CommonwealthShaders.toml`, created on first launch.

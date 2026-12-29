@@ -4,7 +4,7 @@ set -euo pipefail
 : "${GH_REPO:?}" "${TAG:?}" "${CHANNEL:?}" "${ASSET:?}" "${GITHUB_SHA:?}"
 [[ "$CHANNEL" == stable || "$CHANNEL" == dev ]]
 [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-dev\.[0-9]+)?$ ]]
-[[ "$ASSET" == "FO4CommunityShaders-$TAG.zip" ]]
+[[ "$ASSET" == "CommonwealthShaders-$TAG.zip" ]]
 shopt -s nullglob
 archives=(dist/*.zip)
 [[ ${#archives[@]} -eq 1 && -f "dist/$ASSET" ]]
@@ -51,7 +51,7 @@ if [[ -n "$existing" ]]; then
     cmp "$temporary/existing.zip" "dist/$ASSET"
     echo "Matching published release already exists."
 else
-    args=(--target "$GITHUB_SHA" --title "FO4 Community Shaders $TAG"
+    args=(--target "$GITHUB_SHA" --title "Commonwealth Shaders $TAG"
         --notes "$notes")
     if [[ "$tag_exists" == true ]]; then
         args+=(--verify-tag)

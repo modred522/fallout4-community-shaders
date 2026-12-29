@@ -38,8 +38,7 @@ namespace cs::render
 	{
 		std::uint32_t engineFrame = 0;  // BSGraphics frameCount: counts presents
 		std::uint64_t worldFrame = 0;   // world prepasses begun so far
-		bool shellOpen = false;
-		bool paused = false;  // game paused, or no UI exists
+		bool paused = false;            // game paused, or no UI exists
 		bool mainOrLoading = false;
 		bool worldFrozen = false;  // active game in a menu or frozen time
 		ResetMask resets = 0;      // ResetReason bits applied to this world frame
@@ -54,7 +53,8 @@ namespace cs::render
 		kMain = 1 << 0,
 		kLoading = 1 << 1,
 		kSleepWait = 1 << 2,
-		kPipboy = 1 << 3
+		kPipboy = 1 << 3,
+		kWorkshop = 1 << 4
 	};
 
 	// Runs on the UI thread after the tracked state updated; ignores other menus.

@@ -3,17 +3,43 @@
 
 // Call sites compile away without the feature.
 #ifdef IBL
+#	include "Common/Color.hlsli"
 #	include "FO4/FO4ShaderData.hlsli"
 #	include "FO4/ForwardPosition.hlsli"
 #	include "IBL/IBL.hlsli"
 
 namespace FO4IBL
 {
+	// Pure 0-bounce upper-hemisphere sky irradiance / PI (UE 5.6 SkyLight bLowerHemisphereIsBlack = true).
+	// Evaluates exact linear SH cosine convolution so downward ceilings receive 0 underground sky (no ZH3 back-lobe).
+	float3 PureUpperSky(float3 normalWS)
+	{
+		if (SharedData::InInterior)
+			return 0.0;
+		const float3 rayDir = -normalWS;
+		const sh2 shR = ImageBasedLighting::SkyIBLTexture.Load(int3(0, 0, 0));
+		const sh2 shG = ImageBasedLighting::SkyIBLTexture.Load(int3(1, 0, 0));
+		const sh2 shB = ImageBasedLighting::SkyIBLTexture.Load(int3(2, 0, 0));
+		const sh2 lobe = SphericalHarmonics::EvaluateCosineLobe(rayDir);
+		const float3 sky = max(0.0, float3(
+										SphericalHarmonics::FuncProductIntegral(shR, lobe),
+										SphericalHarmonics::FuncProductIntegral(shG, lobe),
+										SphericalHarmonics::FuncProductIntegral(shB, lobe)) /
+										Math::PI);
+		// Legacy DALCMode >= 2 sums vanillaDALC_up + SkyIBL_up (~(1 + DALCAmount) * SkyIBL) for 0-bounce upper sky,
+		// matching FO4 PostProcessing AutoExposure & NightExposureOffset (-1.8). Keeping the upper-sky total while
+		// stripping fake -Z ground bounce preserves exposure balance day & night and keeps downward ceilings strictly 0.0.
+		const float upperSkyTotal = (SharedData::iblSettings.DALCMode >= 2u) ? (1.0 + SharedData::iblSettings.DALCAmount) : 1.0;
+		return Color::Saturation(sky, SharedData::iblSettings.SkyIBLSaturation) * (SharedData::iblSettings.SkyIBLScale * upperSkyTotal);
+	}
+
 	// FO4: lighting carries view-space normals; IBL samples along the world one.
 	float3 Diffuse(float3 vanillaAmbient, float3 normalView)
 	{
-		[branch] if (!SharedData::iblSettings.EnableIBL) return vanillaAmbient;
-		float3 normalWS = normalize(FrameBuffer::ViewToWorld(normalView, false));
+		const float3 normalWS = normalize(FrameBuffer::ViewToWorld(normalView, false));
+		const bool purePhysicalSky = ((asuint(FO4SharedData::GIParams.w) & 4u) != 0u) && !SharedData::InInterior;
+		[branch] if (!SharedData::iblSettings.EnableIBL) return purePhysicalSky ? (vanillaAmbient * saturate(0.5 + 0.5 * normalWS.z)) : vanillaAmbient;
+		[branch] if (purePhysicalSky) return PureUpperSky(normalWS);
 		return ImageBasedLighting::GetDiffuseIBL(vanillaAmbient, -normalWS);
 	}
 

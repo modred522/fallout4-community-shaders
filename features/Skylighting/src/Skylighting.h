@@ -2,7 +2,8 @@
 
 #include "Feature.h"
 #include "FeatureCategories.h"
-#include "Render/PrecipitationOcclusion.h"
+#include "Render/FrameState.h"
+#include "Render/Occlusion/PrecipitationOcclusion.h"
 #include "Render/ShadowCascades.h"
 #include "Render/SharedFeatureData.h"
 #include "Render/SunShadowLights.h"
@@ -36,6 +37,7 @@ namespace cs::features
 
 		std::string_view GetName() const override { return "Skylighting"; }
 		std::string_view GetDisplayName() const override { return "Skylighting"; }
+		std::string_view GetHostFeature() const override { return "ImageBasedLighting"; }
 		std::string GetCategory() const override { return FeatureCategories::kLighting; }
 		std::string GetFeatureSummary() const override
 		{
@@ -44,8 +46,16 @@ namespace cs::features
 
 		bool Configure(const toml::table& a_config, std::string& a_error) override;
 		void Load() override;
+		void OnDataLoaded() override;
+		void OnRuntimeQuarantined(std::string_view a_phase, std::string_view a_reason) noexcept override;
 		void OnD3D11Ready(IDXGIAdapter* a_adapter, ID3D11Device* a_device) override;
 		void Prepass() override;
+		// A disabled stretch leaves stale history to reset.
+		void OnEnabledChanged(bool a_enabled) noexcept override
+		{
+			if (a_enabled)
+				QueueReset(kResetEnable);
+		}
 		void DrawSettings() override;
 		bool HasDebugUI() const override { return true; }
 		void DrawDebug() override;
@@ -58,6 +68,18 @@ namespace cs::features
 
 		// Packs b6; repeated packs within a frame must not advance the grid again.
 		void WriteSharedData(render::SharedFeatureDataCB& a_feature, render::FO4SharedDataCB& a_fo4) override;
+
+		// Read-only view of the active 512x512 top-down zenith occlusion depth map (4096-unit box, PosAdjust-anchored,
+		// updated across all exterior weathers including post-rain clear). Render-thread only.
+		struct ZenithOcclusionData
+		{
+			ID3D11ShaderResourceView* depthSRV = nullptr;
+			DirectX::XMFLOAT4X4 viewProj{};
+			DirectX::XMFLOAT3 anchorPosAdjust{};
+		};
+		[[nodiscard]] std::optional<ZenithOcclusionData> GetZenithOcclusion() const noexcept;
+		// Healthy read-only view of the 256x256x128 Skylighting SH probe volume (render-thread only; nullptr if inactive).
+		[[nodiscard]] ID3D11ShaderResourceView* GetBindableProbeArraySRV() const noexcept;
 
 	private:
 		bool ValidateInjectionPrerequisites(std::string& a_error) override;
@@ -83,15 +105,10 @@ namespace cs::features
 		FeatureDebugTexture GetOcclusionDebugTexture() const;
 		void LogCaptureSummary(CaptureState a_state, spdlog::level::level_enum a_level = spdlog::level::info);
 
-		// Reasons accumulate until render-thread reset handling consumes them.
-		enum ResetReason : std::uint8_t
-		{
-			kResetLoad = 1,
-			kResetRebuild = 2,
-			kResetEnable = 4,
-			kResetTeleport = 8
-		};
-		void QueueReset(ResetReason a_reason) noexcept { _queuedReset.fetch_or(a_reason, std::memory_order_acq_rel); }
+		// Host reset bits accumulate with feature-local reasons above them.
+		static constexpr cs::render::ResetMask kResetRebuild = 1 << 6;
+		static constexpr cs::render::ResetMask kResetEnable = 1 << 7;
+		void QueueReset(cs::render::ResetMask a_reasons) noexcept { _queuedReset.fetch_or(a_reasons, std::memory_order_acq_rel); }
 
 		// Full rate until each quadrant settles, then every Nth frame in one cell.
 		class CaptureCadence
@@ -151,8 +168,6 @@ namespace cs::features
 		void OnSunShadowRender();
 		CascadeSkip AcquireSunCascades(ProbeCascades& a_cascades);
 		void RenderDebug(ID3D11DeviceContext* a_context);
-		// Healthy with probes created, whether or not the feature is enabled.
-		ID3D11ShaderResourceView* GetBindableProbeArraySRV() const noexcept;
 		enum class Consumer : std::uint8_t
 		{
 			kWater,
@@ -178,8 +193,6 @@ namespace cs::features
 		// Top-down depth: which probes share a receiver's side of a roof.
 		cs::engine::OcclusionDepthMap _zenithMap;
 		std::atomic_bool _debugPreviewEnabled{ false };
-		// Debug only: every Nth capture diffs the batch against the engine; 0 is off.
-		std::atomic<std::uint32_t> _batchValidationInterval{ 0 };
 		std::atomic<DebugVisualization> _debugVisualization{ DebugVisualization::kOff };
 
 		static constexpr std::array<std::uint32_t, 3> kProbeArrayDims{ 256, 256, 128 };
@@ -195,10 +208,8 @@ namespace cs::features
 		std::array<winrt::com_ptr<ID3D11ComputeShader>, 2> _debugCompute;
 		bool _debugFrameReady = false;
 
-		std::atomic<std::uint8_t> _queuedReset{ 0 };
+		std::atomic<cs::render::ResetMask> _queuedReset{ 0 };
 		bool _summaryPending = false;
-		// Render thread only; a disabled stretch leaves stale history to reset.
-		bool _wasEnabled = true;
 
 		// misc parameters
 		float occlusionDistance = 10000.f;
@@ -238,6 +249,26 @@ namespace cs::features
 			render::SkylightingSettings block{};
 		} _grid;
 
+		// A CaptureTimings slot, reported as ms per capture over a summary window.
+		struct CaptureTimer
+		{
+			std::string_view key;
+			std::atomic<cs::engine::CaptureClock::rep> cs::engine::CaptureTimings::* slot;
+		};
+		using Timings = cs::engine::CaptureTimings;
+		static constexpr std::array kCaptureTimers{
+			CaptureTimer{ "ms_capture", &Timings::capture },
+			CaptureTimer{ "ms_gather", &Timings::gather },
+			CaptureTimer{ "ms_accumulate", &Timings::accumulate },
+			CaptureTimer{ "ms_render", &Timings::render },
+			CaptureTimer{ "ms_passes", &Timings::passes },
+			CaptureTimer{ "ms_batch", &Timings::batch },
+			CaptureTimer{ "ms_cull", &Timings::cull },
+			CaptureTimer{ "ms_feed", &Timings::feed },
+			// Syncs run every frame; the window divides their total by its captures.
+			CaptureTimer{ "ms_sync", &Timings::sync }
+		};
+
 		// Counters are atomic for telemetry; the window state is render-thread only.
 		struct CaptureCounters
 		{
@@ -254,13 +285,8 @@ namespace cs::features
 			std::atomic<std::uint64_t> failed{ 0 };
 			std::atomic<float> cpuMsAverage{ 0.0f };
 			std::atomic<float> cpuMsMax{ 0.0f };
-			std::atomic<float> captureMs{ 0 };
-			std::atomic<float> gatherMs{ 0 };
-			std::atomic<float> accumulateMs{ 0 };
-			std::atomic<float> renderMs{ 0 };
+			std::array<std::atomic<float>, kCaptureTimers.size()> timerMs{};
 			std::atomic<float> setupTeardownMs{ 0 };
-			std::atomic<float> passesMs{ 0 };
-			std::atomic<float> batchMs{ 0 };
 			std::atomic_bool stockTargetRestored{ true };
 		} _counters;
 		struct ProbeCounters
@@ -303,12 +329,7 @@ namespace cs::features
 		double _windowCpuMsSum = 0.0;
 		float _windowCpuMsMax = 0.0f;
 		std::uint32_t _windowCaptures = 0;
-		cs::engine::CaptureClock::rep _timingSnapshot = 0;
-		cs::engine::CaptureClock::rep _gatherSnapshot = 0;
-		cs::engine::CaptureClock::rep _accumulateSnapshot = 0;
-		cs::engine::CaptureClock::rep _renderSnapshot = 0;
-		cs::engine::CaptureClock::rep _passesSnapshot = 0;
-		cs::engine::CaptureClock::rep _batchSnapshot = 0;
+		std::array<cs::engine::CaptureClock::rep, kCaptureTimers.size()> _timerSnapshots{};
 		std::uint64_t _anchorFrames = 0;
 		CaptureState _loggedState = CaptureState::kDisabled;
 		ProbeState _probeState = ProbeState::kPending;

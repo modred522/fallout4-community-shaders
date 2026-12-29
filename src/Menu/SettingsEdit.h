@@ -3,8 +3,6 @@
 #include "Feature.h"
 #include "Menu/SettingWidgets.h"
 
-#include <DearModdingUI/UI.h>
-
 #include <span>
 #include <string>
 
@@ -13,7 +11,7 @@ namespace cs::settings
 	template <class Schema, class Settings>
 	class SchemaEdit;
 
-	// Records edit completion; HostClient commits the draft.
+	// Records edit completion; NativeOverlay commits the draft.
 	class SettingsEdit
 	{
 	public:
@@ -60,23 +58,32 @@ namespace cs::settings
 		template <class T>
 		ui::EditResult Edit(T Settings::* a_member, const ui::FieldOptions& a_options = {}) const
 		{
-			const auto result = ui::EditSetting(_schema.Find(a_member), _settings, _defaults, a_options);
+			const auto result = _schema.Visit(a_member, [&](const auto& a_field) {
+				return ui::EditSetting(a_field, _settings, _defaults, a_options);
+			});
 			_edit.Apply(result);
 			return result;
 		}
 
 		template <class T>
-		bool Choice(T Settings::* a_member, std::span<const dmui::ChoiceOption<std::type_identity_t<T>>> a_choices,
+		bool Choice(T Settings::* a_member, std::span<const ui::ChoiceOption<std::type_identity_t<T>>> a_choices,
 			const ui::FieldOptions& a_options = {}) const
 		{
-			return _edit.Apply(ui::EditChoice(_schema.Find(a_member), _settings, _defaults, a_choices, a_options));
+			return _edit.Apply(_schema.Visit(a_member, [&](const auto& a_field) {
+				return ui::EditChoice(a_field, _settings, _defaults, a_choices, a_options);
+			}));
 		}
 
 		// Offers the schema field's own choices.
 		template <class T>
 		bool Choice(T Settings::* a_member, const ui::FieldOptions& a_options = {}) const
 		{
-			return _edit.Apply(ui::EditChoice(_schema.Find(a_member), _settings, _defaults, a_options));
+			return _edit.Apply(_schema.Visit(a_member, [&](const auto& a_field) -> ui::EditResult {
+				if constexpr (requires { a_field.choices; })
+					return ui::EditChoice(a_field, _settings, _defaults, a_options);
+				else
+					throw std::invalid_argument("Settings member is not a choice field");
+			}));
 		}
 
 	private:

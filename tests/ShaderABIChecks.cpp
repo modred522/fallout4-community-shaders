@@ -1,18 +1,23 @@
 #include "ShaderABIChecks.h"
 
-#include "../features/CloudShadows/src/ShaderDefines.h"
+#include "../features/Atmosphere/src/AtmosphereConstants.h"
 #include "../features/LightLimitFix/src/LightData.h"
-#include "../features/VanillaPBR/src/BlurMatchConstants.h"
+#include "../features/PostProcessing/src/PostProcessingConstants.h"
+#include "../features/TerrainBlending/src/TerrainBlendingSettings.h"
+#include "../features/Translucency/src/TranslucencyDraw.h"
+#include "../features/VanillaPBR/src/PbrMaterialRegistry.h"
 #include "../features/VanillaPBR/src/ShaderDefines.h"
-#include "../features/VolumetricShadows/src/ShaderDefines.h"
+#include "../features/WaterEffects/src/WaterEffectsConstants.h"
+#include "../features/WetnessEffects/src/WetnessEffectsConstants.h"
 #include "Render/DirectionalShadowLightData.h"
 #include "Render/ForwardDraw.h"
 #include "Render/SharedDataLayout.h"
 #include "Render/SubstrateSlots.h"
-#include "ScreenSpaceGIConstants.h"
+#include "ScreenSpaceReflectionsConstants.h"
 #include "ShaderTestCache.h"
 #include "SubsurfaceScatteringConstants.h"
 #include "Utils/ShaderSamplerBindings.h"
+#include "VBAOConstants.h"
 
 #include <algorithm>
 #include <array>
@@ -42,6 +47,9 @@ namespace
 
 #define ABI(type, member) \
 	ABIField { #member, offsetof(type, member), sizeof(type::member) }
+// A member whose HLSL name differs from the C++ one.
+#define ABI_AS(type, member, name) \
+	ABIField { name, offsetof(type, member), sizeof(type::member) }
 
 	std::string CheckStructLayout(ID3D11ShaderReflectionType* a_type, std::span<const ABIField> a_fields)
 	{
@@ -302,14 +310,37 @@ namespace
 			ABI(FO4SharedDataCB, VanillaPBRBaseF0Multiplier), ABI(FO4SharedDataCB, VanillaPBRMinF0),
 			ABI(FO4SharedDataCB, VanillaPBRSplitScreen), ABI(FO4SharedDataCB, VanillaPBRSplitPosition),
 			ABI(FO4SharedDataCB, VanillaPBREnableEyeSpecialHandling), ABI(FO4SharedDataCB, VanillaPBRSplitMode),
-			ABI(FO4SharedDataCB, VanillaPBRLiveEnvironment), ABI(FO4SharedDataCB, pad2),
+			ABI(FO4SharedDataCB, VanillaPBRLiveEnvironment), ABI(FO4SharedDataCB, EnabledScreenSpaceReflections),
+			ABI(FO4SharedDataCB, SkinParams0), ABI(FO4SharedDataCB, SkinParams1),
+			ABI(FO4SharedDataCB, SkinParams2), ABI(FO4SharedDataCB, SkinParams3),
+			ABI(FO4SharedDataCB, SkinParams4), ABI(FO4SharedDataCB, SkinParams5), ABI(FO4SharedDataCB, SkinParams6), ABI(FO4SharedDataCB, SkinParams7), ABI(FO4SharedDataCB, SkinParams8), ABI(FO4SharedDataCB, SkinParams9), ABI(FO4SharedDataCB, SkinParams10),
+			ABI(FO4SharedDataCB, AtmosphereData),
+			ABI(FO4SharedDataCB, WeatherLightningPos), ABI(FO4SharedDataCB, WeatherLightningLight),
+			ABI(FO4SharedDataCB, WeatherWindState), ABI(FO4SharedDataCB, WeatherWetnessState),
+			ABI(FO4SharedDataCB, WaterNormalMipBias), ABI(FO4SharedDataCB, ShaderFixesFlags),
+			ABI(FO4SharedDataCB, FO4Reserved1), ABI(FO4SharedDataCB, WaterEffectsFlags),
+			ABI(FO4SharedDataCB, WaterCellOceanMask), ABI(FO4SharedDataCB, WaterCameraSubmersionM),
+			ABI(FO4SharedDataCB, WaterOpenSeaFetch), ABI(FO4SharedDataCB, WaterReserved1),
+			ABI(FO4SharedDataCB, WaterHydroOriginAndExtent), ABI(FO4SharedDataCB, WaterWeatherState),
+			ABI(FO4SharedDataCB, WaterRippleOriginAndInvSize),
+			ABI(FO4SharedDataCB, EnabledPhysicalShadows), ABI(FO4SharedDataCB, PhysicalShadowsReserved0),
+			ABI(FO4SharedDataCB, PhysicalShadowsReserved1), ABI(FO4SharedDataCB, PhysicalShadowsReserved2),
+			ABI(FO4SharedDataCB, GIProbeOrigin), ABI(FO4SharedDataCB, GIProbeSpacingAndIntensity),
+			ABI(FO4SharedDataCB, GIParams), ABI(FO4SharedDataCB, GIInteriorParams),
+			ABI(FO4SharedDataCB, GIVoxelC0OriginAndSize), ABI(FO4SharedDataCB, GIVoxelC1OriginAndSize),
+			ABI(FO4SharedDataCB, FoliageParams0), ABI(FO4SharedDataCB, FoliageParams1),
+			ABI(FO4SharedDataCB, FoliageBendOrigin), ABI(FO4SharedDataCB, FoliageBendParams),
+			ABI(FO4SharedDataCB, FoliageWindOrigin), ABI(FO4SharedDataCB, FoliageWindParams0),
+			ABI(FO4SharedDataCB, FoliageWindParams1),
+			ABI(FO4SharedDataCB, PBRParams0), ABI(FO4SharedDataCB, PBRParams1),
+			ABI(FO4SharedDataCB, DistantTerrainMacroBounds),
 			ABI(FO4SharedDataCB, EnabledDynamicCubemaps), ABI(FO4SharedDataCB, EnabledWaterEffects),
 			ABI(FO4SharedDataCB, EnabledTerrainVariation), ABI(FO4SharedDataCB, EnabledSkylighting),
 			ABI(FO4SharedDataCB, EnabledScreenSpaceGI), ABI(FO4SharedDataCB, EnabledUnifiedWater),
-			ABI(FO4SharedDataCB, EnabledScreenSpaceShadows), ABI(FO4SharedDataCB, EnabledVolumetricShadows),
+			ABI(FO4SharedDataCB, EnabledScreenSpaceShadows), ABI(FO4SharedDataCB, FO4Reserved0),
 			ABI(FO4SharedDataCB, DirectionalAmbient), ABI(FO4SharedDataCB, EnabledLODBlending),
 			ABI(FO4SharedDataCB, EnabledLightLimitFix), ABI(FO4SharedDataCB, EnabledMotionVectorFixes),
-			ABI(FO4SharedDataCB, pad1), ABI(FO4SharedDataCB, SunDiscDirection),
+			ABI(FO4SharedDataCB, EnabledWetnessEffects), ABI(FO4SharedDataCB, SunDiscDirection),
 			ABI(FO4SharedDataCB, SunGlareColor)
 		};
 		const ConstantBufferABI buffers[]{
@@ -339,42 +370,23 @@ namespace
 	}
 	std::string VerifySSGIABI(const std::filesystem::path& a_root)
 	{
-		using Constants = cs::features::ssgi::Constants;
-		const ABIField fields[]{
-			ABI(Constants, PrevInvViewMat), ABI(Constants, NDCToViewMul), ABI(Constants, NDCToViewAdd),
-			ABI(Constants, TexDim), ABI(Constants, RcpTexDim), ABI(Constants, FrameDim), ABI(Constants, RcpFrameDim),
-			ABI(Constants, pad0), ABI(Constants, NumSlices), ABI(Constants, NumSteps), ABI(Constants, MinScreenRadius),
-			ABI(Constants, AORadius), ABI(Constants, GIRadius), ABI(Constants, EffectRadius), ABI(Constants, Thickness),
-			ABI(Constants, DepthFadeRange), ABI(Constants, DepthFadeScaleConst), ABI(Constants, GISaturation),
-			ABI(Constants, GIDistanceCompensation), ABI(Constants, GICompensationMaxDist), ABI(Constants, pad1),
-			ABI(Constants, AOPower), ABI(Constants, GIStrength), ABI(Constants, DepthDisocclusion), ABI(Constants, NormalDisocclusion),
-			ABI(Constants, MaxAccumFrames), ABI(Constants, BlurRadius), ABI(Constants, DistanceNormalisation), ABI(Constants, pad)
-		};
 		std::string error;
-		auto blob = cs::shader_test::CompileToBlob(a_root / "ScreenSpaceGI/gi.cs.hlsl",
-			{ { "GI", "1" }, { "GI_SPECULAR", "1" }, { "TEMPORAL_DENOISER", "1" }, { "HALF_RES", "1" } },
-			"cs_5_0", &error, a_root);
-		if (!blob)
-			return error;
-		Microsoft::WRL::ComPtr<ID3D11ShaderReflection> reflection;
-		if (FAILED(D3DReflect(blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(reflection.GetAddressOf()))))
-			return "SSGI ABI reflection failed";
-		D3D11_SHADER_INPUT_BIND_DESC binding{};
-		if (FAILED(reflection->GetResourceBindingDescByName("SSGICB", &binding)) || binding.BindPoint != 1)
-			return "SSGICB: ABI slot mismatch";
-		auto* cb = reflection->GetConstantBufferByName("SSGICB");
-		D3D11_SHADER_BUFFER_DESC desc{};
-		if (FAILED(cb->GetDesc(&desc)) || desc.Size != sizeof(Constants) || desc.Variables != std::size(fields))
-			return "SSGICB: ABI buffer size/member count mismatch";
-		for (const auto& field : fields) {
-			auto* variable = cb->GetVariableByName(field.name);
-			D3D11_SHADER_VARIABLE_DESC value{};
-			if (FAILED(variable->GetDesc(&value)) || value.StartOffset != field.offset || value.Size != field.size)
-				return std::string("SSGICB.") + field.name + ": ABI offset/size mismatch";
-		}
-		D3D11_SHADER_TYPE_DESC matrix{};
-		if (FAILED(cb->GetVariableByName("PrevInvViewMat")->GetType()->GetDesc(&matrix)) || matrix.Class != D3D_SVC_MATRIX_COLUMNS)
-			return "SSGICB.PrevInvViewMat: expected column-major storage";
+		using VBAO = cs::features::ssgi::VBAOConstants;
+		const ABIField vbaoFields[]{
+			ABI(VBAO, RenderAndHalfDim), ABI(VBAO, WorkDimAndFlags), ABI(VBAO, InvRenderAndWorkDim),
+			ABI(VBAO, RadiusThicknessPowerBent), ABI(VBAO, SampleTemporalFade), ABI(VBAO, DisocclusionParams)
+		};
+		auto vbaoBlob = cs::shader_test::CompileToBlob(a_root / "FO4/ScreenSpaceGI/VBAO.hlsl",
+			{ { "FO4CS_SUBSTRATE", "1" }, { "CS_VBAO_TRACE", "1" } },
+			"cs_5_0", &error, a_root, "CS_VBAOTrace");
+		if (!vbaoBlob)
+			return "VBAOCB compile failed: " + error;
+		Microsoft::WRL::ComPtr<ID3D11ShaderReflection> vbaoRefl;
+		if (FAILED(D3DReflect(vbaoBlob->GetBufferPointer(), vbaoBlob->GetBufferSize(), IID_PPV_ARGS(vbaoRefl.GetAddressOf()))))
+			return "VBAOCB ABI reflection failed";
+		const ConstantBufferABI vbaoCB{ "VBAOCB", 0, sizeof(VBAO), vbaoFields };
+		if (auto err = CheckConstantBuffer(vbaoRefl.Get(), vbaoCB); !err.empty())
+			return err;
 		return {};
 	}
 	std::string VerifySubsurfaceScatteringABI(const std::filesystem::path& a_root)
@@ -386,7 +398,7 @@ namespace
 			ABI(Constants, MeanFreePathBase), ABI(Constants, MeanFreePathHuman), ABI(Constants, DispatchOrigin)
 		};
 		std::string error;
-		auto blob = cs::shader_test::CompileToBlob(a_root / "SubsurfaceScattering/SeparableSSSCS.hlsl",
+		auto blob = cs::shader_test::CompileToBlob(a_root / "FO4/SubsurfaceScattering/SeparableSSSCS.hlsl",
 			{ { "BURLEY", "1" } }, "cs_5_0", &error, a_root);
 		if (!blob)
 			return error;
@@ -429,10 +441,10 @@ namespace
 		}
 		return {};
 	}
-	Microsoft::WRL::ComPtr<ID3D11ShaderReflection> Reflect(const std::filesystem::path& a_root, const std::filesystem::path& a_path, const std::vector<std::pair<const char*, const char*>>& a_defines, const char* a_profile, std::string& a_error, Microsoft::WRL::ComPtr<ID3DBlob>* a_blob = nullptr)
+	Microsoft::WRL::ComPtr<ID3D11ShaderReflection> Reflect(const std::filesystem::path& a_root, const std::filesystem::path& a_path, const std::vector<std::pair<const char*, const char*>>& a_defines, const char* a_profile, std::string& a_error, Microsoft::WRL::ComPtr<ID3DBlob>* a_blob = nullptr, const char* a_entry = "main")
 	{
 		Microsoft::WRL::ComPtr<ID3D11ShaderReflection> reflection;
-		if (auto blob = cs::shader_test::CompileToBlob(a_root / a_path, a_defines, a_profile, &a_error, a_root);
+		if (auto blob = cs::shader_test::CompileToBlob(a_root / a_path, a_defines, a_profile, &a_error, a_root, a_entry);
 			blob && SUCCEEDED(D3DReflect(blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(reflection.GetAddressOf())))) {
 			if (a_blob)
 				*a_blob = std::move(blob);
@@ -492,31 +504,15 @@ namespace
 			return "DiffuseIBLCS: ABI slot mismatch";
 		return {};
 	}
-	std::string VerifyVolumetricShadowsABI(const std::filesystem::path& a_root)
+	std::string VerifySunCascadeMirrorABI(const std::filesystem::path& a_root)
 	{
 		std::string error;
-		// Host binds cascades at t0/t1, the map mip at u0, a clamp sampler at s0.
-		for (const char* define : { "DOWNSAMPLE_SHADOW_MIP0", "DOWNSAMPLE_SHADOW_MIP1" }) {
-			const auto downsample = Reflect(a_root, "VolumetricShadows/DownsampleShadowCS.hlsl", { { define, "1" } }, "cs_5_0", error);
-			if (!downsample)
-				return error;
-			if (BindPoint(downsample.Get(), "InputTexture") != 0 || BindPoint(downsample.Get(), "ESRAMShadow") != 1 ||
-				BindPoint(downsample.Get(), "OutputTexture") != 0 || BindPoint(downsample.Get(), "LinearSampler") != 0)
-				return "DownsampleShadowCS: ABI slot mismatch";
-		}
-		for (const char* define : { "BLUR_HORIZONTAL", "BLUR_VERTICAL" }) {
-			const auto blur = Reflect(a_root, "VolumetricShadows/BlurShadowCS.hlsl", { { define, "1" } }, "cs_5_0", error);
-			if (!blur)
-				return error;
-			if (BindPoint(blur.Get(), "InputTexture") != 0 || BindPoint(blur.Get(), "OutputTexture") != 0)
-				return "BlurShadowCS: ABI slot mismatch";
-		}
 		Microsoft::WRL::ComPtr<ID3DBlob> consumerBlob;
-		const auto consumer = Reflect(a_root, ProbeShader(), { { "FO4CS_SUBSTRATE", "1" }, { "VOLUMETRIC_SHADOWS", "1" } }, "ps_5_0", error, &consumerBlob);
+		const auto consumer = Reflect(a_root, ProbeShader(), { { "FO4CS_SUBSTRATE", "1" }, { "PHYSICAL_SHADOWS", "1" } }, "ps_5_0", error, &consumerBlob);
 		if (!consumer)
 			return error;
-		if (BindPoint(consumer.Get(), "VolumetricShadows::SharedShadowMap") != cs::render::kVolumetricShadowsMapSlot ||
-			BindPoint(consumer.Get(), "DirectionalShadowLights") != cs::render::kVolumetricShadowsLightsSlot)
+		if (BindPoint(consumer.Get(), "FO4SunCascadeShadow::SunCascadeMirror") != cs::render::kSunCascadeMirrorSlot ||
+			BindPoint(consumer.Get(), "DirectionalShadowLights") != cs::render::kSunShadowLightsSlot)
 			return "consumer: ABI slot mismatch";
 		// Injection binds the host sampler only for shaders declaring it by name.
 		const auto use = cs::util::ReflectShaderSamplers(consumerBlob->GetBufferPointer(), consumerBlob->GetBufferSize());
@@ -602,14 +598,7 @@ namespace
 	std::string VerifyCloudShadowsABI(const std::filesystem::path& a_root)
 	{
 		std::string error;
-		// The host binds the face depth, the cube output and the layer output.
-		const auto sky = Reflect(a_root, "Sky.hlsl", { { "BSSKY_PIXEL_SHADER", "1" }, { "PSHADER", "1" }, { "TEX", "1" }, { "CLOUDS", "1" }, { "CLOUD_SHADOWS", "1" } }, "ps_5_0", error);
-		if (!sky)
-			return error;
-		D3D11_SHADER_DESC desc{};
-		sky->GetDesc(&desc);
-		if (BindPoint(sky.Get(), "TexDepthSampler") != cs::render::kSkyDepthSlot || desc.OutputParameters != 4)
-			return "Sky: ABI depth slot or output count mismatch";
+		// Volumetric clouds in Atmosphere populate t25 directly for DFLight and Water consumers.
 		const auto consumer = Reflect(a_root, ProbeShader(), { { "FO4CS_SUBSTRATE", "1" }, { "CLOUD_SHADOWS", "1" } }, "ps_5_0", error);
 		if (!consumer)
 			return error;
@@ -617,33 +606,559 @@ namespace
 			return "consumer: ABI slot mismatch";
 		return {};
 	}
+	// FO4PBR::PbrMaterialOverride, in the prepass's buffer and in a translucent draw's constants.
+	std::span<const ABIField> PbrOverrideFields()
+	{
+		using cs::features::vanilla_pbr::PbrMaterialOverride;
+		static constexpr ABIField kFields[]{
+			ABI(PbrMaterialOverride, Flags), ABI(PbrMaterialOverride, ShadingModel),
+			ABI(PbrMaterialOverride, RoughnessScale), ABI(PbrMaterialOverride, MetallicScale),
+			ABI(PbrMaterialOverride, DielectricF0), ABI(PbrMaterialOverride, CoatStrength),
+			ABI(PbrMaterialOverride, CoatRoughness), ABI(PbrMaterialOverride, AuxWeight),
+			ABI(PbrMaterialOverride, AuxColor), ABI(PbrMaterialOverride, AuxRoughness),
+			ABI(PbrMaterialOverride, AoStrength), ABI(PbrMaterialOverride, ParallaxScale),
+			ABI(PbrMaterialOverride, Pad)
+		};
+		return kFields;
+	}
+
 	std::string VerifyVanillaPBRABI(const std::filesystem::path& a_root)
 	{
 		namespace vpbr = cs::features::vanilla_pbr;
 		std::string error;
-		// The host binds the LOD table and profiles the authored cubes.
 		const auto composite = Reflect(a_root, "DFComposite.hlsl", { { "FO4CS_SUBSTRATE", "1" }, { "BSDFCOMPOSITE_PS_AMBIENT_IBL_CB47_FAMILY", "1" }, { "VANILLA_PBR", "1" }, { "DYNAMIC_CUBEMAPS", "1" } }, "ps_5_0", error);
 		if (!composite)
 			return error;
-		if (BindPoint(composite.Get(), "VanillaPBR::LiveLODTexture") != cs::render::kVanillaPbrLiveLODSlot ||
+		if (BindPoint(composite.Get(), "FO4PBR::EnvironmentGBufferTexture") != cs::render::kVanillaPbrEnvironmentSlot ||
 			BindPoint(composite.Get(), "g_tIblProbeCube") != cs::render::kVanillaPbrAuthoredCubeSlot)
 			return "DFComposite: ABI slot mismatch";
-		const auto detail = Reflect(a_root, "FO4/VanillaPBR/BlurDetailCS.hlsl", vpbr::kBlurMatchShaderDefines, "cs_5_0", error);
-		if (!detail)
+		const auto tiled = Reflect(a_root, "DFTiledLighting.hlsl", { { "FO4CS_SUBSTRATE", "1" }, { "DFTILEDLIGHTING_VARIANT", "1" }, { "VANILLA_PBR", "1" }, { "CSHADER", "1" } }, "cs_5_0", error);
+		if (!tiled)
 			return error;
-		const ABIField jobs[]{ ABI(vpbr::BlurDetailCB, Jobs) };
-		if (const auto mismatch = CheckConstantBuffer(detail.Get(), { "DetailCB", 0, sizeof(vpbr::BlurDetailCB), jobs }); !mismatch.empty())
-			return "BlurDetailCS: " + mismatch;
-		const auto match = Reflect(a_root, "FO4/VanillaPBR/BlurMatchCS.hlsl", vpbr::kBlurMatchShaderDefines, "cs_5_0", error);
-		if (!match)
+		if (BindPoint(tiled.Get(), "FO4PBR::EnvironmentGBufferTexture") != cs::render::kVanillaPbrEnvironmentSlot)
+			return "DFTiledLighting: ABI slot mismatch";
+		// Unified PBR: verify DFPrepass L2 Sidecar JSON StructuredBuffer slot & stride (64 B).
+		const auto prepass = Reflect(a_root, "DFPrepass.hlsl",
+			{ { "BSDFPREPASS_PS_SOURCE", "1" }, { "FO4CS_SUBSTRATE", "1" }, { "VANILLA_PBR", "1" }, { "TEXTURE", "1" } },
+			"ps_5_0", error);
+		if (!prepass)
 			return error;
-		const ABIField fields[]{ ABI(vpbr::BlurMatchCB, LiveTarget), ABI(vpbr::BlurMatchCB, LiveMips), ABI(vpbr::BlurMatchCB, AuthoredMips),
-			ABI(vpbr::BlurMatchCB, SlotCount), ABI(vpbr::BlurMatchCB, SlotReady), ABI(vpbr::BlurMatchCB, MatchPad) };
-		if (const auto mismatch = CheckConstantBuffer(match.Get(), { "MatchCB", 0, sizeof(vpbr::BlurMatchCB), fields }); !mismatch.empty())
-			return "BlurMatchCS: " + mismatch;
+		if (const auto mismatch = CheckStructuredBuffer(prepass.Get(),
+				{ "PbrMaterialOverrides", cs::render::kPbrMaterialOverridesSlot, sizeof(vpbr::PbrMaterialOverride), PbrOverrideFields() });
+			!mismatch.empty())
+			return "DFPrepass PbrMaterialOverrides: " + mismatch;
+		// Phase P3 + TB1: verify DFPrepass LANDSCAPE per-layer PBR CB (b11, 32 B) & TerrainBlendingDraw CB (b8, 32 B).
+		const auto landPrepass = Reflect(a_root, "DFPrepass.hlsl",
+			{ { "BSDFPREPASS_PS_SOURCE", "1" }, { "FO4CS_SUBSTRATE", "1" }, { "VANILLA_PBR", "1" }, { "LANDSCAPE", "1" }, { "TERRAIN_BLENDING", "1" }, { "TEXTURE", "1" } },
+			"ps_5_0", error);
+		if (!landPrepass)
+			return error;
+		{
+			using vpbr::TerrainPbrLayerCB;
+			const ABIField landPbrFields[]{
+				ABI_AS(TerrainPbrLayerCB, LayerCodes, "TerrainPbrLayerCodes"),
+				ABI_AS(TerrainPbrLayerCB, LayerHasHeight, "TerrainPbrLayerHeight")
+			};
+			if (const auto mismatch = CheckConstantBuffer(landPrepass.Get(),
+					{ "TerrainPbrLayerDraw", cs::render::kTerrainPbrLayerSlot, sizeof(TerrainPbrLayerCB), landPbrFields });
+				!mismatch.empty())
+				return "DFPrepass TerrainPbrLayerDraw: " + mismatch;
+		}
+		{
+			using cs::features::terrain_blending::ReplayDrawCB;
+			const ABIField tbFields[]{
+				ABI(ReplayDrawCB, TerrainBlendingPass),
+				ABI(ReplayDrawCB, TerrainBlendDepthUnits),
+				ABI(ReplayDrawCB, TerrainHeightContrast),
+				ABI(ReplayDrawCB, TerrainContactDarkening),
+				ABI(ReplayDrawCB, TerrainFadeStartUnits),
+				ABI(ReplayDrawCB, TerrainFadeEndUnits),
+				ABI(ReplayDrawCB, TerrainSlopeGating),
+				ABI(ReplayDrawCB, TerrainBlendingPad)
+			};
+			if (const auto mismatch = CheckConstantBuffer(landPrepass.Get(),
+					{ "TerrainBlendingDraw", cs::render::kTerrainBlendingReplaySlot, sizeof(ReplayDrawCB), tbFields });
+				!mismatch.empty())
+				return "DFPrepass TerrainBlendingDraw: " + mismatch;
+		}
+		// Merged Parallax soft-shadow slot (t66) in directional DFLight under VANILLA_PBR.
+		const auto dirLight = Reflect(a_root, "DFLight.hlsl",
+			{ { "BSDFLIGHT_PS_DIRSPLITS3", "1" }, { "DIRECTIONAL", "1" }, { "SHADOW", "1" }, { "DIRSPLITS", "3" }, { "SPECULAR", "1" }, { "RGBSPEC", "1" }, { "AMBIENT", "1" }, { "FO4CS_SUBSTRATE", "1" }, { "VANILLA_PBR", "1" } },
+			"ps_5_0", error);
+		if (!dirLight)
+			return error;
+		if (BindPoint(dirLight.Get(), "ExtendedMaterials::ParallaxShadowTexture") != cs::render::kParallaxShadowSlot)
+			return "DFLight ParallaxShadowTexture: ABI slot mismatch";
+		return {};
+	}
+
+	std::string VerifyTranslucencyABI(const std::filesystem::path& a_root)
+	{
+		std::string error;
+		using cs::features::translucency::DrawCB;
+		const auto forward = Reflect(a_root, cs::features::translucency::kForwardShader, { { "PSHADER", "1" }, { "FO4CS_SUBSTRATE", "1" }, { "FRAMEBUFFER_REGISTER", "b4" } }, "ps_5_0", error);
+		if (!forward)
+			return error;
+		const ABIField fields[]{ ABI(DrawCB, Model), ABI(DrawCB, Flags), ABI(DrawCB, ReflectionWeight), ABI(DrawCB, FacingOpacity),
+			ABI(DrawCB, TransmittanceColor), ABI(DrawCB, IndexOfRefraction),
+			ABI(DrawCB, Thickness), ABI(DrawCB, Dispersion), ABI(DrawCB, MaterialAlpha), ABI(DrawCB, BackgroundLevels),
+			ABI(DrawCB, Roughness), ABI(DrawCB, FilmOpacity), ABI(DrawCB, FilmRoughness), ABI(DrawCB, DrawPad), ABI(DrawCB, Sidecar) };
+		if (const auto mismatch = CheckConstantBuffer(forward.Get(), { "TranslucencyDraw", cs::render::kTranslucencyDrawSlot, sizeof(DrawCB), fields, "Sidecar", PbrOverrideFields() }); !mismatch.empty())
+			return mismatch;
+		if (BindPoint(forward.Get(), "FO4Translucency::TranslucencyBackground") != cs::render::kTranslucencyBackgroundSlot)
+			return "TranslucencyBackground: ABI slot mismatch";
+		if (BindPoint(forward.Get(), "FO4Translucency::ReflectionDepth") != cs::render::kScreenSpaceReflectionsForwardSlot ||
+			BindPoint(forward.Get(), "SSRConstants") != cs::render::kScreenSpaceReflectionsForwardConstantsSlot)
+			return "ScreenSpaceReflections in the glass draw: ABI slot mismatch";
+		return {};
+	}
+
+	// A pass's constant buffer against its C++ mirror: the slot, the size, the member count and every member's offset and
+	// size, by the HLSL names.
+	std::string CheckPassBuffer(const std::filesystem::path& a_file, const std::filesystem::path& a_root, const char* a_profile, const char* a_entry,
+		const std::vector<std::pair<const char*, const char*>>& a_defines, const char* a_buffer, UINT a_slot, std::size_t a_size,
+		std::span<const ABIField> a_fields)
+	{
+		std::string error;
+		auto blob = cs::shader_test::CompileToBlob(a_file, a_defines, a_profile, &error, a_root, a_entry);
+		if (!blob)
+			return std::string(a_buffer) + ": " + error.substr(0, error.find('\n'));
+		Microsoft::WRL::ComPtr<ID3D11ShaderReflection> reflection;
+		if (FAILED(D3DReflect(blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(reflection.GetAddressOf()))))
+			return std::string(a_buffer) + ": ABI reflection failed";
+		D3D11_SHADER_INPUT_BIND_DESC binding{};
+		if (FAILED(reflection->GetResourceBindingDescByName(a_buffer, &binding)) || binding.BindPoint != a_slot)
+			return std::string(a_buffer) + ": ABI slot mismatch";
+		auto* cb = reflection->GetConstantBufferByName(a_buffer);
+		D3D11_SHADER_BUFFER_DESC desc{};
+		if (FAILED(cb->GetDesc(&desc)) || desc.Size != a_size || desc.Variables != a_fields.size())
+			return std::string(a_buffer) + ": ABI buffer size/member count mismatch (" + std::to_string(desc.Size) + " bytes, " +
+			       std::to_string(desc.Variables) + " members in HLSL)";
+		for (const auto& field : a_fields) {
+			D3D11_SHADER_VARIABLE_DESC value{};
+			if (FAILED(cb->GetVariableByName(field.name)->GetDesc(&value)) || value.StartOffset != field.offset || value.Size != field.size)
+				return std::string(a_buffer) + "." + field.name + ": ABI offset/size mismatch";
+		}
+		return {};
+	}
+
+	// Sky & Atmosphere's own passes (features/Atmosphere/src/AtmosphereConstants.h).
+	std::string VerifyAtmosphereABI(const std::filesystem::path& a_root)
+	{
+		using namespace cs::features::atmosphere;
+		const ABIField lut[]{ ABI_AS(LutConstants, atmosphere, "AtmosphereData"), ABI_AS(LutConstants, lutSize, "LutSize"), ABI_AS(LutConstants, skyViewInfo, "SkyViewInfo") };
+		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/LutCS.hlsl", a_root, "cs_5_0", "CS_SkyView", {}, "AtmosphereLut", 0, sizeof(LutConstants), lut); !error.empty())
+			return error;
+		const ABIField froxel[]{ ABI_AS(FroxelConstants, dims, "Dims"), ABI_AS(FroxelConstants, placement, "Placement"), ABI_AS(FroxelConstants, temporal, "Temporal"),
+			ABI_AS(FroxelConstants, wind, "Wind"), ABI_AS(FroxelConstants, localLights, "LocalLights"), ABI_AS(FroxelConstants, interiorParams, "InteriorParams"),
+			ABI_AS(FroxelConstants, giBrickOrigin, "GiBrickOrigin"), ABI_AS(FroxelConstants, giVoxelSizes, "GiVoxelSizes") };
+		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/FroxelCS.hlsl", a_root, "cs_5_0", "CS_FroxelInject", { { "FO4CS_SUBSTRATE", "" } },
+				"Froxel", 0, sizeof(FroxelConstants), froxel);
+			!error.empty())
+			return error;
+		const ABIField skyFog[]{ ABI_AS(SkyFogConstants, params, "Params") };
+		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/SkyFogCS.hlsl", a_root, "cs_5_0", "CS_SkyFogCube", {}, "SkyFogCube", 0, sizeof(SkyFogConstants), skyFog); !error.empty())
+			return error;
+		const ABIField noise[]{ ABI_AS(CloudNoiseConstants, params, "Params") };
+		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/CloudNoiseCS.hlsl", a_root, "cs_5_0", "CS_CloudWeatherMap", {}, "CloudNoise", 0, sizeof(CloudNoiseConstants), noise);
+			!error.empty())
+			return error;
+		using Trace = CloudTraceConstants;
+		const ABIField trace[]{ ABI_AS(Trace, viewport, "CloudViewport"), ABI_AS(Trace, shell, "CloudShell"), ABI_AS(Trace, weather, "CloudWeather"),
+			ABI_AS(Trace, wind, "CloudWind"), ABI_AS(Trace, volume, "CloudVolume"), ABI_AS(Trace, volumeShape, "CloudVolumeShape"), ABI_AS(Trace, march, "CloudMarch"), ABI_AS(Trace, camera, "CloudCamera"),
+			ABI_AS(Trace, phase, "CloudPhase"), ABI_AS(Trace, lighting, "CloudLighting"), ABI_AS(Trace, shade, "CloudShade"), ABI_AS(Trace, temporal, "CloudTemporal"),
+			ABI_AS(Trace, shadowMap, "CloudShadowMapView"), ABI_AS(Trace, options, "CloudOptions"), ABI_AS(Trace, sheets, "CloudSheets"),
+			ABI_AS(Trace, middleGenera, "CloudMiddleGenera"), ABI_AS(Trace, highGenera, "CloudHighGenera"), ABI_AS(Trace, upperGenera, "CloudUpperGenera"), ABI_AS(Trace, iceGenera, "CloudIceGenera") };
+		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/CloudTraceCS.hlsl", a_root, "cs_5_0", "CS_CloudTrace", { { "FO4CS_SUBSTRATE", "" } }, "VolumetricClouds", 0, sizeof(Trace), trace);
+			!error.empty())
+			return error;
+		const ABIField bsm[]{ ABI_AS(BeerShadowConstants, anchor, "BsmAnchor"), ABI_AS(BeerShadowConstants, right, "BsmRight"),
+			ABI_AS(BeerShadowConstants, up, "BsmUp"), ABI_AS(BeerShadowConstants, light, "BsmLight") };
+		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/CloudTraceCS.hlsl", a_root, "cs_5_0", "CS_BeerShadowMap", { { "FO4CS_SUBSTRATE", "" } }, "BeerShadow", 1,
+				sizeof(BeerShadowConstants), bsm);
+			!error.empty())
+			return error;
+		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/AerialCS.hlsl", a_root, "cs_5_0", "CS_AerialPerspectiveShafts", { { "FO4CS_SUBSTRATE", "" } }, "BeerShadow", 1,
+				sizeof(BeerShadowConstants), bsm);
+			!error.empty())
+			return error;
+		const ABIField celestial[]{ ABI_AS(CelestialSourceConstants, source, "Source"), ABI_AS(CelestialSourceConstants, sourceLight, "SourceLight"),
+			ABI_AS(CelestialSourceConstants, options, "Options") };
+		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/CelestialCS.hlsl", a_root, "cs_5_0", "CS_CelestialSources", { { "FO4CS_SUBSTRATE", "" } },
+				"CelestialSources", 0, sizeof(CelestialSourceConstants), celestial);
+			!error.empty())
+			return error;
+		const ABIField bolt[]{ ABI_AS(LightningBoltConstants, light, "BoltLight"), ABI_AS(LightningBoltConstants, anim, "BoltAnim"),
+			ABI_AS(LightningBoltConstants, viewport, "BoltViewport"), ABI_AS(LightningBoltConstants, motion, "BoltMotion") };
+		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/LightningBolt.hlsl", a_root, "vs_5_0", "VS_LightningBolt",
+				{ { "FO4CS_SUBSTRATE", "1" }, { "LIGHTNING_BOLT_VS", "1" } }, "LightningBoltCB", 0, sizeof(LightningBoltConstants), bolt);
+			!error.empty())
+			return error;
+		return CheckPassBuffer(a_root / "FO4/Atmosphere/LightningBolt.hlsl", a_root, "ps_5_0", "PS_LightningBolt",
+			{ { "FO4CS_SUBSTRATE", "1" }, { "LIGHTNING_BOLT_PS", "1" } }, "LightningBoltCB", 0, sizeof(LightningBoltConstants), bolt);
+	}
+
+	// Post Processing's passes and its ISHDR tonemap (features/PostProcessing/src/PostProcessingConstants.h).
+	std::string VerifyPostProcessingABI(const std::filesystem::path& a_root)
+	{
+		using namespace cs::features::post_processing;
+		using Exposure = AutoExposureConstants;
+		const ABIField exposure[]{ ABI_AS(Exposure, adaptArea, "AdaptArea"), ABI_AS(Exposure, adaptationRange, "AdaptationRange"), ABI_AS(Exposure, adaptLerp, "AdaptLerp"),
+			ABI_AS(Exposure, exposureCompensation, "ExposureCompensation"), ABI_AS(Exposure, purkinjeStartEV, "PurkinjeStartEV"),
+			ABI_AS(Exposure, purkinjeMaxEV, "PurkinjeMaxEV"), ABI_AS(Exposure, purkinjeStrength, "PurkinjeStrength"), ABI_AS(Exposure, exposureTarget, "ExposureTarget"),
+			ABI_AS(Exposure, lowPercent, "LowPercent"), ABI_AS(Exposure, highPercent, "HighPercent"), ABI_AS(Exposure, skyWeight, "SkyWeight"),
+			ABI_AS(Exposure, adaptLerpDarker, "AdaptLerpDarker"), ABI_AS(Exposure, reserved, "Reserved") };
+		if (auto error = CheckPassBuffer(a_root / "FO4/PostProcessing/HistogramCS.hlsl", a_root, "cs_5_0", "CS_Histogram", {}, "AutoExposureCB", 1, sizeof(Exposure), exposure);
+			!error.empty())
+			return error;
+		using Local = LocalExposureConstants;
+		const ABIField local[]{ ABI_AS(Local, manualExposure, "ManualExposure"), ABI_AS(Local, strength, "Strength"), ABI_AS(Local, highlightContrast, "HighlightContrast"),
+			ABI_AS(Local, shadowContrast, "ShadowContrast"), ABI_AS(Local, detailStrength, "DetailStrength"), ABI_AS(Local, baseBlend, "BaseBlend"),
+			ABI_AS(Local, blurRadius, "BlurRadius"), ABI_AS(Local, middleGreyBias, "MiddleGreyBias"), ABI_AS(Local, highlightThreshold, "HighlightThreshold"),
+			ABI_AS(Local, shadowThreshold, "ShadowThreshold"), ABI_AS(Local, highlightThresholdStrength, "HighlightThresholdStrength"),
+			ABI_AS(Local, shadowThresholdStrength, "ShadowThresholdStrength"), ABI_AS(Local, inputWidth, "InputWidth"), ABI_AS(Local, inputHeight, "InputHeight"),
+			ABI_AS(Local, blurredWidth, "BlurredWidth"), ABI_AS(Local, blurredHeight, "BlurredHeight"), ABI_AS(Local, logLuminanceMin, "LogLuminanceMin"),
+			ABI_AS(Local, logLuminanceMax, "LogLuminanceMax"), ABI_AS(Local, padding, "Padding1") };
+		if (auto error = CheckPassBuffer(a_root / "PostProcessing/LocalExposure/localexposure.cs.hlsl", a_root, "cs_5_0", "CSSetupLogLuminance", {}, "LocalExposureCB", 1,
+				sizeof(Local), local);
+			!error.empty())
+			return error;
+		const ABIField bloom[]{ ABI_AS(BloomConstants, threshold, "Threshold"), ABI_AS(BloomConstants, upsampleRadius, "UpsampleRadius"),
+			ABI_AS(BloomConstants, upsampleMult, "UpsampleMult"), ABI_AS(BloomConstants, currentMipMult, "CurrentMipMult"),
+			ABI_AS(BloomConstants, sourceUvScale, "SourceUvScale"), ABI_AS(BloomConstants, exposure, "Exposure"),
+			ABI_AS(BloomConstants, localParams, "LocalParams") };
+		if (auto error = CheckPassBuffer(a_root / "FO4/PostProcessing/BloomCS.hlsl", a_root, "cs_5_0", "CS_Prefilter", {}, "BloomCB", 1, sizeof(BloomConstants), bloom);
+			!error.empty())
+			return error;
+		const ABIField fusion[]{ ABI_AS(ExposureFusionConstants, exposure, "Exposure"),
+			ABI_AS(ExposureFusionConstants, fusionParams, "FusionParams"),
+			ABI_AS(ExposureFusionConstants, sourceUvScale, "SourceUvScale") };
+		if (auto error = CheckPassBuffer(a_root / "FO4/PostProcessing/ExposureFusionCS.hlsl", a_root, "cs_5_0", "CS_FusionSetup", {}, "ExposureFusionCB", 1, sizeof(ExposureFusionConstants), fusion);
+			!error.empty())
+			return error;
+		const ABIField lensFlare[]{ ABI_AS(LensFlareConstants, dims, "Dims"), ABI_AS(LensFlareConstants, threshold, "Threshold"),
+			ABI_AS(LensFlareConstants, halo, "Halo"), ABI_AS(LensFlareConstants, starburst, "Starburst"),
+			ABI_AS(LensFlareConstants, anamorphic, "Anamorphic"), ABI_AS(LensFlareConstants, anamorphicTint, "AnamorphicTint"),
+			ABI_AS(LensFlareConstants, passParam, "PassParam"), ABI_AS(LensFlareConstants, exposure, "Exposure"),
+			ABI_AS(LensFlareConstants, extras, "Extras") };
+		if (auto error = CheckPassBuffer(a_root / "FO4/PostProcessing/LensFlareCS.hlsl", a_root, "cs_5_0", "CS_FlareCompose", {}, "LensFlareCB", 1, sizeof(LensFlareConstants), lensFlare);
+			!error.empty())
+			return error;
+		const ABIField dof[]{ ABI_AS(DepthOfFieldConstants, fullDims, "FullDims"), ABI_AS(DepthOfFieldConstants, halfDims, "HalfDims"),
+			ABI_AS(DepthOfFieldConstants, tileAndAllocDims, "TileAndAllocDims"), ABI_AS(DepthOfFieldConstants, optics, "Optics"),
+			ABI_AS(DepthOfFieldConstants, focus, "Focus"), ABI_AS(DepthOfFieldConstants, target, "Target"),
+			ABI_AS(DepthOfFieldConstants, blur, "Blur"), ABI_AS(DepthOfFieldConstants, bokeh, "Bokeh"),
+			ABI_AS(DepthOfFieldConstants, depthParams, "DepthParams"), ABI_AS(DepthOfFieldConstants, control, "Control"),
+			ABI_AS(DepthOfFieldConstants, uvClamp, "UvClamp") };
+		if (auto error = CheckPassBuffer(a_root / "FO4/PostProcessing/DepthOfFieldCS.hlsl", a_root, "cs_5_0", "CS_CalculateCoC", {}, "DepthOfFieldCB", 1, sizeof(DepthOfFieldConstants), dof);
+			!error.empty())
+			return error;
+		const ABIField motionBlur[]{ ABI_AS(MotionBlurConstants, dims, "Dims"), ABI_AS(MotionBlurConstants, tileAndAllocDims, "TileAndAllocDims"),
+			ABI_AS(MotionBlurConstants, params, "Params"), ABI_AS(MotionBlurConstants, depthParams, "DepthParams"),
+			ABI_AS(MotionBlurConstants, control, "Control"), ABI_AS(MotionBlurConstants, depthUvClamp, "DepthUvClamp") };
+		if (auto error = CheckPassBuffer(a_root / "FO4/PostProcessing/MotionBlurCS.hlsl", a_root, "cs_5_0", "CS_MotionBlur", {}, "MotionBlurCB", 1, sizeof(MotionBlurConstants), motionBlur);
+			!error.empty())
+			return error;
+		using Color = ColorConstants;
+		const ABIField color[]{ ABI(Color, asccdl), ABI(Color, liftgammagain), ABI(Color, inOutGamma), ABI(Color, oklchSaturation), ABI(Color, oklchColorMixer),
+			ABI(Color, contrast), ABI(Color, pivot), ABI(Color, exposureTemperatureTint), ABI(Color, shadows), ABI(Color, midtones), ABI(Color, highlights),
+			ABI(Color, shadowsHighlightsRange), ABI(Color, tonemapParams), ABI(Color, inputToWorking), ABI(Color, workingToTonemap), ABI(Color, tonemapToOutput),
+			ABI(Color, workingToXYZ), ABI(Color, xyzToWorking), ABI(Color, workingWhitePoint), ABI(Color, shadowsOffset), ABI(Color, midtonesOffset),
+			ABI(Color, highlightsOffset), ABI(Color, cinematic), ABI(Color, fade), ABI(Color, tint), ABI(Color, logType), ABI(Color, skipLDR), ABI(Color, skipLUT),
+			ABI(Color, enableTonemap), ABI(Color, enableColorSpaceTransform), ABI(Color, enableHDR), ABI(Color, hdrPeakNits), ABI(Color, hdrPaperWhiteNits),
+			ABI(Color, odrtConfig) };
+		if (auto error = CheckPassBuffer(a_root / "PostProcessing/ColorGrading/colorgrading.hlsl", a_root, "cs_5_0", "CSLUTGen", { { "TONEMAP_FUNC", "ACESTonemap" } }, "ColorCB", 1,
+				sizeof(Color), color);
+			!error.empty())
+			return error;
+		using Tonemap = TonemapConstants;
+		const ABIField tonemap[]{ ABI_AS(Tonemap, exposure, "PPExposure"), ABI_AS(Tonemap, bloom, "PPBloom"), ABI_AS(Tonemap, game, "PPGame"),
+			ABI_AS(Tonemap, creative, "PPCreative"), ABI_AS(Tonemap, night, "PPNight"), ABI_AS(Tonemap, nightTint, "PPNightTint"), ABI_AS(Tonemap, local0, "PPLocal0"),
+			ABI_AS(Tonemap, local1, "PPLocal1"), ABI_AS(Tonemap, local2, "PPLocal2"), ABI_AS(Tonemap, local3, "PPLocal3"),
+			ABI_AS(Tonemap, glare, "PPGlare"), ABI_AS(Tonemap, glareView, "PPGlareView"), ABI_AS(Tonemap, glareSource, "PPGlareSource"),
+			ABI_AS(Tonemap, camera0, "PPCamera0"), ABI_AS(Tonemap, camera1, "PPCamera1"), ABI_AS(Tonemap, camera2, "PPCamera2"),
+			ABI_AS(Tonemap, camera3, "PPCamera3"), ABI_AS(Tonemap, split, "PPSplit") };
+		return CheckPassBuffer(std::filesystem::path(FO4CS_TEST_SHADER_DIR) / "TonemapProbe.hlsl", a_root, "ps_5_0", "main", {}, "PostProcessTonemap", 8, sizeof(Tonemap),
+			tonemap);
+	}
+
+	std::string VerifyWetnessEffectsABI(const std::filesystem::path& a_root)
+	{
+		using namespace cs::features::wetness;
+		const ABIField rain[]{
+			ABI_AS(RainStreaksConstants, shell0Phase, "Shell0Phase"),
+			ABI_AS(RainStreaksConstants, shell1Phase, "Shell1Phase"),
+			ABI_AS(RainStreaksConstants, shell2Phase, "Shell2Phase"),
+			ABI_AS(RainStreaksConstants, shellHeights, "ShellHeights"),
+			ABI_AS(RainStreaksConstants, shellCounts, "ShellCounts"),
+			ABI_AS(RainStreaksConstants, shellBiases, "ShellBiases"),
+			ABI_AS(RainStreaksConstants, rainVel, "RainVel"),
+			ABI_AS(RainStreaksConstants, camVel, "CamVel"),
+			ABI_AS(RainStreaksConstants, streakParams, "StreakParams"),
+			ABI_AS(RainStreaksConstants, opticalParams, "OpticalParams"),
+			ABI_AS(RainStreaksConstants, viewport, "Viewport"),
+			ABI_AS(RainStreaksConstants, camPosM, "CamPosM"),
+			ABI_AS(RainStreaksConstants, occRow0, "OccRow0"),
+			ABI_AS(RainStreaksConstants, occRow1, "OccRow1"),
+			ABI_AS(RainStreaksConstants, occRow2, "OccRow2"),
+			ABI_AS(RainStreaksConstants, blurAndAtmo, "BlurAndAtmo")
+		};
+		const auto path = a_root / "FO4/WetnessEffects/RainStreaks.hlsl";
+		if (auto error = CheckPassBuffer(path, a_root, "cs_5_0", "CS_SceneBacklight",
+				{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_BACKLIGHT_CS", "1" } }, "RainStreaksCB", 0, sizeof(RainStreaksConstants), rain);
+			!error.empty())
+			return error;
+		if (auto error = CheckPassBuffer(path, a_root, "vs_5_0", "VS_RainStreak",
+				{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_STREAK_VS", "1" } }, "RainStreaksCB", 0, sizeof(RainStreaksConstants), rain);
+			!error.empty())
+			return error;
+		if (auto error = CheckPassBuffer(path, a_root, "ps_5_0", "PS_RainStreak",
+				{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_STREAK_PS", "1" } }, "RainStreaksCB", 0, sizeof(RainStreaksConstants), rain);
+			!error.empty())
+			return error;
+
+		const ABIField splash[]{
+			ABI_AS(RainSplashesConstants, viewport, "Viewport"),
+			ABI_AS(RainSplashesConstants, gridDims, "GridDims"),
+			ABI_AS(RainSplashesConstants, camCellBase, "CamCellBase"),
+			ABI_AS(RainSplashesConstants, camCellFrac, "CamCellFrac"),
+			ABI_AS(RainSplashesConstants, camPosMod100, "CamPosMod100"),
+			ABI_AS(RainSplashesConstants, rainVel, "RainVel"),
+			ABI_AS(RainSplashesConstants, splashParams, "SplashParams"),
+			ABI_AS(RainSplashesConstants, opticalParams, "OpticalParams"),
+			ABI_AS(RainSplashesConstants, atmoFlags, "AtmoFlags"),
+			ABI_AS(RainSplashesConstants, occRow0, "OccRow0"),
+			ABI_AS(RainSplashesConstants, occRow1, "OccRow1"),
+			ABI_AS(RainSplashesConstants, occRow2, "OccRow2"),
+			ABI_AS(RainSplashesConstants, splashRanges, "SplashRanges"),
+			ABI_AS(RainSplashesConstants, splashTuning, "SplashTuning")
+		};
+		const auto splashPath = a_root / "FO4/WetnessEffects/RainSplashes.hlsl";
+		if (auto error = CheckPassBuffer(splashPath, a_root, "cs_5_0", "CS_BuildSplashes",
+				{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_SPLASH_BUILD_CS", "1" } }, "RainSplashesCB", 0, sizeof(RainSplashesConstants), splash);
+			!error.empty())
+			return error;
+		if (auto error = CheckPassBuffer(splashPath, a_root, "cs_5_0", "CS_FinalizeSplashArgs",
+				{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_SPLASH_ARGS_CS", "1" } }, "RainSplashesCB", 0, sizeof(RainSplashesConstants), splash);
+			!error.empty())
+			return error;
+		if (auto error = CheckPassBuffer(splashPath, a_root, "vs_5_0", "VS_RainSplash",
+				{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_SPLASH_VS", "1" } }, "RainSplashesCB", 0, sizeof(RainSplashesConstants), splash);
+			!error.empty())
+			return error;
+		if (auto error = CheckPassBuffer(splashPath, a_root, "ps_5_0", "PS_RainSplash",
+				{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_SPLASH_PS", "1" } }, "RainSplashesCB", 0, sizeof(RainSplashesConstants), splash);
+			!error.empty())
+			return error;
+
+		const ABIField curtain[]{
+			ABI_AS(RainCurtainsConstants, farShellPhase, "FarShellPhase"),
+			ABI_AS(RainCurtainsConstants, midShellPhase, "MidShellPhase"),
+			ABI_AS(RainCurtainsConstants, shellDims, "ShellDims"),
+			ABI_AS(RainCurtainsConstants, shellCounts, "ShellCounts"),
+			ABI_AS(RainCurtainsConstants, shellBiases, "ShellBiases"),
+			ABI_AS(RainCurtainsConstants, windAndSlant, "WindAndSlant"),
+			ABI_AS(RainCurtainsConstants, noiseScroll, "NoiseScroll"),
+			ABI_AS(RainCurtainsConstants, curtainParams, "CurtainParams"),
+			ABI_AS(RainCurtainsConstants, viewport, "Viewport"),
+			ABI_AS(RainCurtainsConstants, camPosM, "CamPosM"),
+			ABI_AS(RainCurtainsConstants, occRow0, "OccRow0"),
+			ABI_AS(RainCurtainsConstants, occRow1, "OccRow1"),
+			ABI_AS(RainCurtainsConstants, occRow2, "OccRow2"),
+			ABI_AS(RainCurtainsConstants, atmoFlags, "AtmoFlags")
+		};
+		const auto curtainPath = a_root / "FO4/WetnessEffects/RainCurtains.hlsl";
+		if (auto error = CheckPassBuffer(curtainPath, a_root, "vs_5_0", "VS_RainCurtain",
+				{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_CURTAIN_VS", "1" } }, "RainCurtainsCB", 0, sizeof(RainCurtainsConstants), curtain);
+			!error.empty())
+			return error;
+		if (auto error = CheckPassBuffer(curtainPath, a_root, "ps_5_0", "PS_RainCurtain",
+				{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_CURTAIN_PS", "1" } }, "RainCurtainsCB", 0, sizeof(RainCurtainsConstants), curtain);
+			!error.empty())
+			return error;
+
+		const ABIField surfaceWet[]{
+			ABI_AS(SurfaceWetnessConstants, viewport, "Viewport"),
+			ABI_AS(SurfaceWetnessConstants, wetnessState, "WetnessState"),
+			ABI_AS(SurfaceWetnessConstants, wetnessTuning, "WetnessTuning"),
+			ABI_AS(SurfaceWetnessConstants, windAndFlags, "WindAndFlags"),
+			ABI_AS(SurfaceWetnessConstants, camPosMod, "CamPosMod"),
+			ABI_AS(SurfaceWetnessConstants, occCamDeltaUnits, "OccCamDeltaUnits"),
+			ABI_AS(SurfaceWetnessConstants, occRow0, "OccRow0"),
+			ABI_AS(SurfaceWetnessConstants, occRow1, "OccRow1"),
+			ABI_AS(SurfaceWetnessConstants, occRow2, "OccRow2"),
+			ABI_AS(SurfaceWetnessConstants, puddleParams, "PuddleParams"),
+			ABI_AS(SurfaceWetnessConstants, puddleTiming, "PuddleTiming"),
+			ABI_AS(SurfaceWetnessConstants, puddleWindScroll, "PuddleWindScroll")
+		};
+		const auto surfaceWetPath = a_root / "FO4/WetnessEffects/SurfaceWetness.hlsl";
+		return CheckPassBuffer(surfaceWetPath, a_root, "ps_5_0", "PS_SurfaceWetness",
+			{ { "FO4CS_SUBSTRATE", "1" }, { "SURFACE_WETNESS_PS", "1" } }, "SurfaceWetnessCB", 0, sizeof(SurfaceWetnessConstants), surfaceWet);
+	}
+
+	std::string VerifyScreenSpaceReflectionsABI(const std::filesystem::path& a_root)
+	{
+		using namespace cs::features::ssr;
+		const ABIField fields[]{
+			ABI(Constants, RenderDim),
+			ABI(Constants, TraceDim),
+			ABI(Constants, HiZInfo),
+			ABI(Constants, PrevColorInfo),
+			ABI(Constants, RayParams),
+			ABI(Constants, FilterParams),
+			ABI(Constants, Control),
+			ABI(Constants, PrevView),
+			ABI(Constants, PrevViewProj),
+			ABI(Constants, CameraDelta),
+			ABI(Constants, PassDims)
+		};
+		if (auto error = CheckPassBuffer(a_root / "FO4/ScreenSpaceReflections/TraceCS.hlsl", a_root, "cs_5_0", "main",
+				{ { "FO4CS_SUBSTRATE", "1" } }, "SSRConstants", 0, sizeof(Constants), fields);
+			!error.empty())
+			return "TraceCS: " + error;
+		if (auto error = CheckPassBuffer(a_root / "FO4/ScreenSpaceReflections/WaterTraceCS.hlsl", a_root, "cs_5_0", "CS_WaterTrace",
+				{ { "FO4CS_SUBSTRATE", "1" } }, "SSRConstants", 0, sizeof(Constants), fields);
+			!error.empty())
+			return "WaterTraceCS: " + error;
+
+		std::string error;
+		const auto composite = Reflect(a_root, "DFComposite.hlsl",
+			{ { "FO4CS_SUBSTRATE", "1" }, { "BSDFCOMPOSITE_PS_AMBIENT_IBL_CB47_FAMILY", "1" }, { "SCREEN_SPACE_REFLECTIONS", "1" } },
+			"ps_5_0", error);
+		if (!composite)
+			return error;
+		if (BindPoint(composite.Get(), "ScreenSpaceReflections::SSRDeferredTexture") != cs::render::kScreenSpaceReflectionsDeferredSlot)
+			return "DFComposite: SSRDeferredTexture ABI slot mismatch";
+
+		const auto water = Reflect(a_root, "Water.hlsl",
+			{ { "FO4CS_SUBSTRATE", "1" }, { "BSWATER_PIXEL_SHADER", "1" }, { "PSHADER", "1" }, { "WATER", "1" },
+				{ "REFLECTIONS", "1" }, { "SSLR", "1" }, { "SCREEN_SPACE_REFLECTIONS", "1" } },
+			"ps_5_0", error);
+		if (!water)
+			return error;
+		if (BindPoint(water.Get(), "ScreenSpaceReflections::SSRWaterTexture") != cs::render::kScreenSpaceReflectionsWaterSlot)
+			return "Water: SSRWaterTexture ABI slot mismatch";
+		return {};
+	}
+	std::string VerifyWaterEffectsABI(const std::filesystem::path& a_root)
+	{
+		using namespace cs::features::water_effects;
+		const ABIField waveFields[]{
+			ABI_AS(WaterWaveCBData, windAndTime, "WindAndTime"),
+			ABI_AS(WaterWaveCBData, domainLengthsAndChop, "DomainLengthsAndChop"),
+			ABI_AS(WaterWaveCBData, cascadeKMinAndDepth, "CascadeKMinAndDepth"),
+			ABI_AS(WaterWaveCBData, cascadeKMaxAndNormalStrength, "CascadeKMaxAndNormalStrength"),
+			ABI_AS(WaterWaveCBData, foamParams, "FoamParams")
+		};
+		if (auto error = CheckPassBuffer(a_root / "FO4/WaterEffects/WaterWaveCS.hlsl", a_root, "cs_5_0", "CS_InitSpectrum",
+				{}, "WaterWaveCB", 0, sizeof(WaterWaveCBData), waveFields);
+			!error.empty())
+			return "WaterWaveCS: " + error;
+
+		const ABIField hydroFields[]{
+			ABI_AS(WaterHydroCBData, gridSize, "gGridSize"),
+			ABI_AS(WaterHydroCBData, jfaStep, "gJfaStep"),
+			ABI_AS(WaterHydroCBData, texelMeters, "gTexelMeters"),
+			ABI_AS(WaterHydroCBData, pad0, "gPad0")
+		};
+		if (auto error = CheckPassBuffer(a_root / "FO4/WaterEffects/WaterHydroCS.hlsl", a_root, "cs_5_0", "main",
+				{ { "CS_HYDRO_JFA", "1" } }, "HydroParams", 0, sizeof(WaterHydroCBData), hydroFields);
+			!error.empty())
+			return "WaterHydroCS: " + error;
+
+		const ABIField rippleFields[]{
+			ABI_AS(WaterRippleCBData, simParams, "SimParams"),
+			ABI_AS(WaterRippleCBData, originAndShift, "OriginAndShift"),
+			ABI_AS(WaterRippleCBData, hydroOriginAndFlow, "HydroOriginAndFlow"),
+			ABI_AS(WaterRippleCBData, controlParams, "ControlParams"),
+			ABI_AS(WaterRippleCBData, emitterPosRadius, "EmitterPosRadius"),
+			ABI_AS(WaterRippleCBData, emitterVelMisc, "EmitterVelMisc")
+		};
+		if (auto error = CheckPassBuffer(a_root / "FO4/WaterEffects/WaterRipplesCS.hlsl", a_root, "cs_5_0", "CS_RippleStep",
+				{}, "RippleParams", 0, sizeof(WaterRippleCBData), rippleFields);
+			!error.empty())
+			return "WaterRipplesCS: " + error;
+
+		const ABIField splashFields[]{
+			ABI_AS(WaterSplashCBData, viewport, "Viewport"),
+			ABI_AS(WaterSplashCBData, camOriginM, "CamOriginM"),
+			ABI_AS(WaterSplashCBData, gridAnchor, "GridAnchor"),
+			ABI_AS(WaterSplashCBData, hydroOriginAndExtent, "HydroOriginAndExtent"),
+			ABI_AS(WaterSplashCBData, simAndWeather, "SimAndWeather"),
+			ABI_AS(WaterSplashCBData, flagsAndCounts, "FlagsAndCounts"),
+			ABI_AS(WaterSplashCBData, assetAndEventMeta, "AssetAndEventMeta"),
+			ABI_AS(WaterSplashCBData, playerPosAndMask, "PlayerPosAndMask"),
+			ABI_AS(WaterSplashCBData, simStepParams, "SimStepParams"),
+			ABI_AS(WaterSplashCBData, cellWaterZ, "CellWaterZ"),
+			ABI_AS(WaterSplashCBData, actorEventPosBirth, "ActorEventPosBirth"),
+			ABI_AS(WaterSplashCBData, actorEventVelPower, "ActorEventVelPower")
+		};
+		if (auto error = CheckPassBuffer(a_root / "FO4/WaterEffects/WaterSplashes.hlsl", a_root, "cs_5_0", "CS_EmitSurfaceSplashes",
+				{ { "FO4CS_SUBSTRATE", "1" }, { "WATER_SPLASH_SURFACE_CS", "1" } }, "WaterSplashCB", 0, sizeof(WaterSplashCBData), splashFields);
+			!error.empty())
+			return "WaterSplashes: " + error;
+
+		std::string error;
+		const auto waterPs = Reflect(a_root, "Water.hlsl",
+			{ { "FO4CS_SUBSTRATE", "1" }, { "BSWATER_PIXEL_SHADER", "1" }, { "PSHADER", "1" },
+				{ "WATER", "1" }, { "WATER_EFFECTS", "1" }, { "DEPTH", "1" } },
+			"ps_5_0", error);
+		if (!waterPs)
+			return error;
+		if (BindPoint(waterPs.Get(), "WaterWaveDisplacement") != cs::render::kWaterWaveSlot.first ||
+			BindPoint(waterPs.Get(), "WaterWaveDerivatives") != cs::render::kWaterWaveSlot.first + 1u ||
+			BindPoint(waterPs.Get(), "WaterDetailNormals") != cs::render::kWaterSurfaceAssetsSlot.first ||
+			BindPoint(waterPs.Get(), "WaterVoronoiLut") != cs::render::kWaterSurfaceAssetsSlot.first + 1u ||
+			BindPoint(waterPs.Get(), "WaterSeaCurrentNoise") != cs::render::kWaterSurfaceAssetsSlot.first + 2u ||
+			BindPoint(waterPs.Get(), "WaterWindNoise") != cs::render::kWaterSurfaceAssetsSlot.first + 3u ||
+			BindPoint(waterPs.Get(), "WaterFoamState") != cs::render::kWaterFoamSlot.first ||
+			BindPoint(waterPs.Get(), "WaterFoamTile") != cs::render::kWaterFoamSlot.first + 1u ||
+			BindPoint(waterPs.Get(), "WaterCnoidalLut") != cs::render::kWaterFoamSlot.first + 2u ||
+			BindPoint(waterPs.Get(), "WaterHydroMap") != cs::render::kWaterHydroSlot.first ||
+			BindPoint(waterPs.Get(), "WaterFlowMap") != cs::render::kWaterHydroSlot.first + 1u ||
+			BindPoint(waterPs.Get(), "WaterHydroInput") != cs::render::kWaterHydroSlot.first + 2u ||
+			BindPoint(waterPs.Get(), "WaterInteractionMap") != cs::render::kWaterRipplesSlot.first ||
+			BindPoint(waterPs.Get(), "WaterRiverDetailWave") != cs::render::kWaterRiverAssetsSlot.first ||
+			BindPoint(waterPs.Get(), "WaterRiverFoamNSH") != cs::render::kWaterRiverAssetsSlot.first + 1u) {
+			return "Water PS: water texture slot ABI mismatch";
+		}
+
+		const auto waterHs = Reflect(a_root, "Water.hlsl",
+			{ { "FO4CS_SUBSTRATE", "1" }, { "HSHADER", "1" }, { "BSWATER_HULL_SHADER", "1" },
+				{ "WATER", "1" }, { "WATER_EFFECTS", "1" }, { "BSWATER_SUBPATCH_INSTANCING", "1" }, { "SUBPATCH_ID_OFFSET", "0" } },
+			"hs_5_0", error, nullptr, "HS_Main");
+		if (!waterHs)
+			return error;
+		if (BindPoint(waterHs.Get(), "WaterHydroMap") != cs::render::kWaterHydroSlot.first)
+			return "Water HS: WaterHydroMap slot ABI mismatch";
+
+		const auto waterDs = Reflect(a_root, "Water.hlsl",
+			{ { "FO4CS_SUBSTRATE", "1" }, { "DSHADER", "1" }, { "BSWATER_DOMAIN_SHADER", "1" },
+				{ "WATER", "1" }, { "WATER_EFFECTS", "1" } },
+			"ds_5_0", error, nullptr, "DS_Main");
+		if (!waterDs)
+			return error;
+		if (BindPoint(waterDs.Get(), "WaterWaveDisplacement") != cs::render::kWaterWaveSlot.first ||
+			BindPoint(waterDs.Get(), "WaterVoronoiLut") != cs::render::kWaterSurfaceAssetsSlot.first + 1u ||
+			BindPoint(waterDs.Get(), "WaterWindNoise") != cs::render::kWaterSurfaceAssetsSlot.first + 3u ||
+			BindPoint(waterDs.Get(), "WaterCnoidalLut") != cs::render::kWaterFoamSlot.first + 2u ||
+			BindPoint(waterDs.Get(), "WaterHydroMap") != cs::render::kWaterHydroSlot.first ||
+			BindPoint(waterDs.Get(), "WaterHydroInput") != cs::render::kWaterHydroSlot.first + 2u) {
+			return "Water DS: water texture slot ABI mismatch";
+		}
+
+		const auto causticsDebug = Reflect(a_root, "FO4/WaterEffects/Debug.hlsl",
+			{ { "FO4CS_SUBSTRATE", "1" }, { "PSHADER", "1" } }, "ps_5_0", error);
+		if (!causticsDebug)
+			return error;
+		if (BindPoint(causticsDebug.Get(), "WaterCaustics") != cs::render::kWaterCausticsSlot.first ||
+			BindPoint(causticsDebug.Get(), "SampColorSampler") != cs::render::kWaterCausticsSamplerSlot.first) {
+			return "WaterEffects/Debug: caustics slot ABI mismatch";
+		}
 		return {};
 	}
 #undef ABI
+#undef ABI_AS
 }
 
 std::string VerifyShaderABI(const std::filesystem::path& a_root)
@@ -652,6 +1167,8 @@ std::string VerifyShaderABI(const std::filesystem::path& a_root)
 		return "substrate ABI: " + error;
 	if (auto error = VerifySSGIABI(a_root); !error.empty())
 		return "SSGI ABI: " + error;
+	if (auto error = VerifyScreenSpaceReflectionsABI(a_root); !error.empty())
+		return "Screen Space Reflections ABI: " + error;
 	if (auto error = VerifySubsurfaceScatteringABI(a_root); !error.empty())
 		return "Subsurface Scattering ABI: " + error;
 	if (auto error = VerifyLightLimitFixABI(a_root); !error.empty())
@@ -660,11 +1177,21 @@ std::string VerifyShaderABI(const std::filesystem::path& a_root)
 		return "Skylighting ABI: " + error;
 	if (auto error = VerifyIBLABI(a_root); !error.empty())
 		return "IBL ABI: " + error;
-	if (auto error = VerifyVolumetricShadowsABI(a_root); !error.empty())
-		return "Volumetric Shadows ABI: " + error;
+	if (auto error = VerifySunCascadeMirrorABI(a_root); !error.empty())
+		return "Sun Cascade Mirror ABI: " + error;
 	if (auto error = VerifyCloudShadowsABI(a_root); !error.empty())
 		return "Cloud Shadows ABI: " + error;
 	if (auto error = VerifyVanillaPBRABI(a_root); !error.empty())
 		return "Vanilla PBR ABI: " + error;
+	if (auto error = VerifyTranslucencyABI(a_root); !error.empty())
+		return "Translucency ABI: " + error;
+	if (auto error = VerifyAtmosphereABI(a_root); !error.empty())
+		return "Sky & Atmosphere ABI: " + error;
+	if (auto error = VerifyPostProcessingABI(a_root); !error.empty())
+		return "Post Processing ABI: " + error;
+	if (auto error = VerifyWetnessEffectsABI(a_root); !error.empty())
+		return "Rain & Wetness ABI: " + error;
+	if (auto error = VerifyWaterEffectsABI(a_root); !error.empty())
+		return "Water Effects ABI: " + error;
 	return {};
 }

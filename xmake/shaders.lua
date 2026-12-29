@@ -64,10 +64,13 @@ local function stage_shaders()
         local source = path.join(shared_root, entry)
         local files = os.isdir(source) and os.files(path.join(source, "**")) or { source }
         for _, file in ipairs(files) do
-            local relative = shared_destination(path.relative(file, shared_root))
-            assert(relative,
-                "shared shader must be under package/Shaders or features/*/Shaders: " .. entry)
-            register(file, relative, true)
+            local rel_from_shared = path.relative(file, shared_root):gsub("\\", "/")
+            if not (shared.shadowed and shared.shadowed[rel_from_shared:lower()]) then
+                local relative = shared_destination(rel_from_shared)
+                assert(relative,
+                    "shared shader must be under package/Shaders or features/*/Shaders: " .. entry)
+                register(file, relative, true)
+            end
         end
     end
 

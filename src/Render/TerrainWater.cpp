@@ -5,6 +5,8 @@
 #include "RE/B/BSGeometry.h"
 #include "RE/B/BSGeometrySegmentData.h"
 #include "RE/B/BSPrecomputedVisibility.h"
+#include "RE/B/BSResource.h"
+#include "RE/B/BSResource_Stream.h"
 #include "RE/B/BSSpinLock.h"
 #include "RE/B/BSWaterShaderMaterial.h"
 #include "RE/B/BSWaterShaderProperty.h"
@@ -18,6 +20,7 @@
 #include <array>
 #include <atomic>
 #include <cfloat>
+#include <format>
 #include <limits>
 #include <mutex>
 #include <string_view>
@@ -96,13 +99,14 @@ namespace cs::engine::water
 	{
 		// Vanilla CRC omits normal texture names, so forms could share normals.
 		thread_local std::uint32_t t_textureHash = 0;
-		thread_local bool t_hasTextureHash = false;
+		// Unique registrations skip the CRC, so only this material may consume it.
+		thread_local const RE::BSWaterShaderMaterial* t_hashMaterial = nullptr;
 
 		struct AddWaterUpdateMaterial
 		{
 			static void thunk(RE::TESWaterForm* a_form, RE::BSWaterShaderMaterial* a_material)
 			{
-				t_hasTextureHash = false;
+				t_hashMaterial = nullptr;
 				func(a_form, a_material);
 				std::uint32_t hash = 2166136261u;
 				// FO4: WATR carries three noise textures, Skyrim four.
@@ -113,7 +117,7 @@ namespace cs::engine::water
 					}
 				}
 				t_textureHash = hash;
-				t_hasTextureHash = true;
+				t_hashMaterial = a_material;
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
@@ -122,9 +126,9 @@ namespace cs::engine::water
 		{
 			static std::uint32_t thunk(RE::BSWaterShaderMaterial* a_this, std::uint32_t a_srcHash, bool a_arg)
 			{
-				if (t_hasTextureHash) {
+				if (t_hashMaterial == a_this) {
 					a_srcHash ^= t_textureHash + (a_srcHash << 6) + (a_srcHash >> 2);
-					t_hasTextureHash = false;
+					t_hashMaterial = nullptr;
 				}
 				return func(a_this, a_srcHash, a_arg);
 			}
@@ -135,9 +139,20 @@ namespace cs::engine::water
 	bool InstallWaterMaterialIdentity()
 	{
 		static REL::Relocation<std::uintptr_t> addWater{ RE::ID::TESWaterSystem::AddWater };
-		const auto site = addWater.address() + (REX::FModule::IsRuntimeOG() ? 0x377 : 0x433);
-		if (*reinterpret_cast<const std::uint8_t*>(site) != 0xE8)
+		const auto offset = REX::FModule::IsRuntimeOG() ? std::ptrdiff_t{ 0x377 } : std::ptrdiff_t{ 0x433 };
+		const auto site = addWater.address() + offset;
+		auto* log = cs::log::Get("cs.render.terrainwater");
+		if (!IsExecutableSite(site, 5)) {
+			log->error("InstallWaterMaterialIdentity: site {:#x} (AddWater+{:#x}) is outside executable code", site, offset);
 			return false;
+		}
+		const auto* bytes = reinterpret_cast<const std::uint8_t*>(site);
+		if (bytes[0] != 0xE8) {
+			log->error("InstallWaterMaterialIdentity: expected rel32 call (0xE8) at {:#x} (AddWater+{:#x}), got {:02X} {:02X} {:02X} {:02X} {:02X}",
+				site, offset, bytes[0], bytes[1], bytes[2], bytes[3], bytes[4]);
+			return false;
+		}
+		log->debug("InstallWaterMaterialIdentity: hooked AddWater+{:#x} at {:#x}", offset, site);
 		stl::write_thunk_call<AddWaterUpdateMaterial>(site);
 		// FO4: ComputeCRC32 is vtable slot 3, Skyrim slot 4.
 		stl::write_vfunc<3, WaterMaterialCRC>(RE::VTABLE::BSWaterShaderMaterial[0]);
@@ -192,24 +207,27 @@ namespace cs::engine::water
 	bool DisableVanillaWaterLOD()
 	{
 		// Attach owns terrain water registration.
-		static REL::Relocation<std::uintptr_t> attach{ RE::ID::BGSTerrainChunk::Attach };
-		static REL::Relocation<std::uintptr_t> registration{ RE::ID::BGSBtrDB::WaterRegistration };
-		const std::array addresses{ attach.address() + 0x103, registration.address() + (REX::FModule::IsRuntimeOG() ? 0x67 : 0x10B) };
-		const std::array<std::array<std::uint8_t, 6>, 2> expected = REX::FModule::IsRuntimeOG() ?
-		                                                                std::array{ std::array<std::uint8_t, 6>{ 0x0F, 0x83, 0xC0, 0, 0, 0 }, std::array<std::uint8_t, 6>{ 0x0F, 0x83, 0x91, 0, 0, 0 } } :
-		                                                                std::array{ std::array<std::uint8_t, 6>{ 0x0F, 0x83, 0xBC, 0, 0, 0 }, std::array<std::uint8_t, 6>{ 0x0F, 0x86, 0xA6, 0, 0, 0 } };
-		for (std::size_t i = 0; i < addresses.size(); ++i)
-			if (std::memcmp(reinterpret_cast<const void*>(addresses[i]), expected[i].data(), 6) != 0)
-				return false;
-		for (std::size_t i = 0; i < addresses.size(); ++i) {
-			constexpr std::uint8_t patch[]{ 0x90, 0xE9 };
-			if (!WriteVerifiedPatch(addresses[i], patch)) {
-				for (std::size_t j = 0; j <= i; ++j)
-					(void)WriteVerifiedPatch(addresses[j], std::span(expected[j]).first(sizeof(patch)));
-				return false;
-			}
-		}
-		return true;
+		static constexpr std::array<std::uint8_t, 6> kAttachExpectedOG{ 0x0F, 0x83, 0xC0, 0, 0, 0 };
+		static constexpr std::array<std::uint8_t, 6> kAttachExpectedNew{ 0x0F, 0x83, 0xBC, 0, 0, 0 };
+		static constexpr std::array<std::uint8_t, 6> kRegExpectedOG{ 0x0F, 0x83, 0x91, 0, 0, 0 };
+		static constexpr std::array<std::uint8_t, 6> kRegExpectedNew{ 0x0F, 0x86, 0xA6, 0, 0, 0 };
+		const std::array anchors{
+			PatchSiteAnchor{
+				"BGSTerrainChunk::Attach water LOD",
+				RE::ID::BGSTerrainChunk::Attach,
+				{ 0x103, 0x103, 0x103 },
+				{ { kAttachExpectedOG, kAttachExpectedNew, kAttachExpectedNew } } },
+			PatchSiteAnchor{
+				"BGSBtrDB::WaterRegistration water LOD",
+				RE::ID::BGSBtrDB::WaterRegistration,
+				{ 0x67, 0x10B, 0x10B },
+				{ { kRegExpectedOG, kRegExpectedNew, kRegExpectedNew } } }
+		};
+		static constexpr std::array<std::uint8_t, 2> kPatch{ 0x90, 0xE9 };
+		const auto patched = WritePatchGroup(anchors, kPatch);
+		if (!patched)
+			cs::log::Get("cs.render.terrainwater")->error("DisableVanillaWaterLOD: {}", patched.error());
+		return patched.has_value();
 	}
 
 	void Prepare(TerrainChunk* a_chunk)
@@ -292,6 +310,38 @@ namespace cs::engine::water
 												 index >= 0 && static_cast<std::size_t>(index) < cells.size() && ActiveCell(cells[static_cast<std::uint32_t>(index)]) && cells[static_cast<std::uint32_t>(index)]->HasWater());
 			child->SetAppCulled(hide);
 		}
+	}
+
+	bool ReadTerrainLODOrigin(const RE::TESWorldSpace* a_world, std::int32_t& a_originX, std::int32_t& a_originY)
+	{
+		a_originX = 0;
+		a_originY = 0;
+		if (!a_world)
+			return false;
+		if (a_world->terrainManager) {
+			a_originX = a_world->terrainManager->minCellX;
+			a_originY = a_world->terrainManager->minCellY;
+			return true;
+		}
+		if (!a_world->editorID.c_str() || !*a_world->editorID.c_str())
+			return false;
+		// FO4: BGSTerrainManager aligns LOD chunks to LODSettings\<World>.LOD (minCellX, minCellY),
+		// which need not be divisible by 4..32 (e.g. DLC03FarHarbor starts at (-73, -59)).
+		const auto path = std::format("LODSettings\\{}.LOD", a_world->editorID.c_str());
+		RE::BSTSmartPointer<RE::BSResource::Stream> stream;
+		if (RE::BSResource::GetOrCreateStream(path.c_str(), stream, false) != RE::BSResource::ErrorCode::kNone || !stream)
+			return false;
+		if (stream->DoOpen() != RE::BSResource::ErrorCode::kNone)
+			return false;
+		std::int16_t origin[2]{};
+		std::uint64_t read = 0;
+		const auto err = stream->DoRead(origin, sizeof(origin), read);
+		stream->DoClose();
+		if (err != RE::BSResource::ErrorCode::kNone || read != sizeof(origin))
+			return false;
+		a_originX = origin[0];
+		a_originY = origin[1];
+		return true;
 	}
 
 	namespace
@@ -395,15 +445,14 @@ namespace cs::engine::water
 			if (a_form)
 				RE::TESForm::AddCompileIndex(a_form, file);
 		}
-		// Continue from that file to the original record, which has the LAND
+		// Continue from that file to the original record for LAND; ocean cells (e.g. DLC03FarHarbor) may omit LAND
+		// and rely on world->defaultLandHeight.
 		for (; index >= 0; --index) {
 			file = (*files)[index]->GetThreadSafeFile(16 * 1024);
 			if (file && Seek(file, a_world, a_x, a_y) && RE::TESObjectCELL::FindLandDataInFile(file))
 				break;
 		}
-		if (index < 0)
-			return false;
-		if (SeekChunk(file, 0x54474856u)) {
+		if (index >= 0 && SeekChunk(file, 0x54474856u)) {
 			struct VHGT
 			{
 				float offset;
@@ -428,6 +477,82 @@ namespace cs::engine::water
 			a_water = a_world->defaultWaterHeight;
 		if (a_land == FLT_MAX)
 			a_land = a_world->defaultLandHeight;
+		return true;
+	}
+
+	bool CellReader::ReadWaterHydro(RE::TESWorldSpace* a_world, std::int32_t a_x, std::int32_t a_y,
+		RE::TESFormID& a_form, float& a_water, float& a_minLand, float& a_meanLand, float& a_wetFraction)
+	{
+		static std::mutex cursorMutex;
+		const std::scoped_lock lock(cursorMutex);
+		a_form = 0;
+		a_water = FLT_MAX;
+		a_minLand = FLT_MAX;
+		a_meanLand = FLT_MAX;
+		a_wetFraction = 0.0f;
+		const auto files = a_world->sourceFiles.array;
+		if (!files || files->empty())
+			return false;
+		std::int32_t index = static_cast<std::int32_t>(files->size()) - 1;
+		RE::TESFile* file = nullptr;
+		for (; index >= 0; --index) {
+			file = (*files)[index]->GetThreadSafeFile(16 * 1024);
+			if (file && Seek(file, a_world, a_x, a_y))
+				break;
+		}
+		if (index < 0)
+			return false;
+		constexpr auto xclw = 0x574C4358u;
+		constexpr auto xcwt = 0x54574358u;
+		if (SeekChunk(file, xclw) && !ReadChunk(file, &a_water, 4))
+			return false;
+		if (SeekChunk(file, xcwt)) {
+			if (!ReadChunk(file, &a_form, 4))
+				return false;
+			if (a_form)
+				RE::TESForm::AddCompileIndex(a_form, file);
+		}
+		if (a_water == FLT_MAX)
+			a_water = a_world->defaultWaterHeight;
+
+		for (; index >= 0; --index) {
+			file = (*files)[index]->GetThreadSafeFile(16 * 1024);
+			if (file && Seek(file, a_world, a_x, a_y) && RE::TESObjectCELL::FindLandDataInFile(file))
+				break;
+		}
+		if (index >= 0 && SeekChunk(file, 0x54474856u)) {
+			struct VHGT
+			{
+				float offset;
+				std::int8_t deltas[1089];
+				std::byte padding[3];
+			} data{};
+			static_assert(sizeof(data) == 1096);
+			if (!ReadChunk(file, &data, sizeof(data)))
+				return false;
+			float offset = data.offset;
+			double sumLand = 0.0;
+			std::uint32_t wetCount = 0u;
+			for (std::size_t y = 0; y < 33; ++y) {
+				float rowOffset = 0.0f;
+				offset += static_cast<float>(data.deltas[y * 33]);
+				for (std::size_t x = 0; x < 33; ++x) {
+					if (x != 0)
+						rowOffset += static_cast<float>(data.deltas[y * 33 + x]);
+					const float z = (rowOffset + offset) * 8.0f;
+					a_minLand = std::min(a_minLand, z);
+					sumLand += static_cast<double>(z);
+					if (a_water < 50000.0f && a_water > -50000.0f && z < a_water)
+						++wetCount;
+				}
+			}
+			a_meanLand = static_cast<float>(sumLand / 1089.0);
+			a_wetFraction = static_cast<float>(wetCount) / 1089.0f;
+		} else {
+			a_minLand = a_world->defaultLandHeight;
+			a_meanLand = a_world->defaultLandHeight;
+			a_wetFraction = (a_water < 50000.0f && a_water > -50000.0f && a_minLand < a_water) ? 1.0f : 0.0f;
+		}
 		return true;
 	}
 }

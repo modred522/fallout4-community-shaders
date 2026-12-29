@@ -17,7 +17,7 @@ namespace cs::features
 		static TerrainVariation* GetSingleton();
 
 		std::string_view GetName() const override { return "TerrainVariation"; }
-		std::string_view GetDisplayName() const override { return "Terrain Variation"; }
+		std::string_view GetDisplayName() const override { return "Terrain & LOD"; }
 		std::string GetCategory() const override { return FeatureCategories::kLandscapeAndTextures; }
 		std::string GetFeatureSummary() const override
 		{
@@ -26,6 +26,7 @@ namespace cs::features
 
 		bool Configure(const toml::table& a_config, std::string& a_error) override;
 		void Load() override;
+		void OnDataLoaded() override;
 		void DrawSettings() override;
 		bool ProducesTelemetry() const override { return true; }
 		void CollectTelemetry(cs::telemetry::Sink& a_sink) const override;

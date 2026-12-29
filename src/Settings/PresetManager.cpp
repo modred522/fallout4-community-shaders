@@ -26,8 +26,8 @@ namespace
 {
 	auto* L = cs::log::Get("cs.presets");
 
-	constexpr std::string_view kPresetsRoot = "Data\\F4SE\\Plugins\\FO4CommunityShaders\\Presets";
-	constexpr std::string_view kPresetsBuiltin = "Data\\F4SE\\Plugins\\FO4CommunityShaders\\Presets\\Builtin";
+	constexpr std::string_view kPresetsRoot = "Data\\F4SE\\Plugins\\CommonwealthShaders\\Presets";
+	constexpr std::string_view kPresetsBuiltin = "Data\\F4SE\\Plugins\\CommonwealthShaders\\Presets\\Builtin";
 
 	struct PresetParticipant
 	{
@@ -229,7 +229,7 @@ namespace cs
 		return userHit ? userHit : builtinHit;
 	}
 
-	bool PresetManager::Apply(const PresetMeta& a_meta, std::string& a_err)
+	bool PresetManager::Apply(const PresetMeta& a_meta, std::string& a_err, bool a_preservePostProcessing)
 	{
 		toml::table table;
 		try {
@@ -265,13 +265,16 @@ namespace cs
 		struct StageEntry
 		{
 			Feature* feature;
-			const toml::table* subtable;
+			toml::table subtable;
 			std::string key;
 		};
 		std::vector<StageEntry> staged;
 		staged.reserve(participants.size());
+		std::vector<std::string> skipped;
 
 		for (const auto& [key, node] : *featuresTbl) {
+			if (a_preservePostProcessing && key.str() == "PostProcessing")
+				continue;
 			const auto* sub = node.as_table();
 			if (!sub)
 				continue;
@@ -285,9 +288,14 @@ namespace cs
 					a_meta.name, key.str());
 				continue;
 			}
-			if (std::ranges::find(staged, match->feature, &StageEntry::feature) == staged.end())
-				staged.push_back({ match->feature, sub, match->key });
+			if (std::ranges::find(staged, match->feature, &StageEntry::feature) == staged.end()) {
+				auto subtable = *sub;
+				FeatureManager::SanitizeOverrides(*match->feature, subtable, skipped);
+				staged.push_back({ match->feature, std::move(subtable), match->key });
+			}
 		}
+		for (const auto& warning : skipped)
+			L->warn("preset '{}': {}", a_meta.name, warning);
 		if (staged.empty()) {
 			a_err = "preset has no matching healthy active participants";
 			return false;
@@ -297,7 +305,7 @@ namespace cs
 		for (const auto& entry : staged) {
 			try {
 				auto value = featureManager.PrepareLiveSettingsFromOverrides(
-					*entry.feature, entry.subtable, nullptr, settings::Persist::kNow, "PresetManager::Finalize", a_err);
+					*entry.feature, &entry.subtable, nullptr, settings::Persist::kNow, "PresetManager::Finalize", a_err);
 				if (!value) {
 					a_err = "feature '" + entry.key + "' failed to stage: " + a_err;
 					return false;
@@ -323,7 +331,7 @@ namespace cs
 			if (!settings::ApplyPreparedLiveSettings(prepared)) {
 				a_err = "live preset state was swapped, but feature files could not be saved; active preset identity was not persisted; see log";
 				Menu::ShowToast("Applied '" + a_meta.name + "' but active preset could not be saved",
-					5.0, DMUI_STATUS_SEVERITY_ERROR, a_meta.name);
+					5.0, ui::ToastSeverity::kError, a_meta.name);
 				return false;
 			}
 		} catch (const std::exception& e) {
@@ -341,13 +349,16 @@ namespace cs
 			a_err = "live preset state was swapped, but active preset identity could not be saved";
 			L->error("{}", a_err);
 			Menu::ShowToast("Applied '" + a_meta.name + "' but active preset could not be saved",
-				5.0, DMUI_STATUS_SEVERITY_ERROR, a_meta.name);
+				5.0, ui::ToastSeverity::kError, a_meta.name);
 			return false;
 		}
 
 		L->info("Applied preset: {} ({}, {} feature(s))", a_meta.name,
 			a_meta.builtin ? "builtin" : "user", staged.size());
-		Menu::ShowToast("Applied preset '" + a_meta.name + "'", 2.5, DMUI_STATUS_SEVERITY_INFO, a_meta.name);
+		auto toast = "Applied preset '" + a_meta.name + "'";
+		if (!skipped.empty())
+			toast += std::format("; {} value{} skipped", skipped.size(), skipped.size() == 1 ? "" : "s");
+		Menu::ShowToast(std::move(toast), 2.5, skipped.empty() ? ui::ToastSeverity::kInfo : ui::ToastSeverity::kWarning, a_meta.name);
 		return true;
 	}
 
@@ -423,7 +434,7 @@ namespace cs
 		auto& meta = *table["meta"].as_table();
 		meta.insert_or_assign("name", std::string(a_presetName));
 		meta.insert_or_assign("schema_version", static_cast<std::int64_t>(1));
-		meta.insert_or_assign("created_by", std::string("FO4CommunityShaders"));
+		meta.insert_or_assign("created_by", std::string("CommonwealthShaders"));
 		meta.insert_or_assign("created_at", Iso8601UtcNow());
 
 		std::error_code ec;
@@ -477,16 +488,7 @@ namespace cs
 		activeName.clear();
 		autoLoadOnBoot = defaults.autoLoadOnBoot;
 
-		const auto table = cs::feature_config::GetRoot();
-		const auto* presetTbl = table["preset"].as_table();
-		if (!presetTbl)
-			return;
-
-		settings::core::Preset preset;
-		if (std::string error; !settings::ParseTable(settings::core::kPreset, *presetTbl, preset, error)) {
-			L->warn("preset.{}; using preset defaults", error);
-			return;
-		}
+		const auto preset = settings::ParseCoreSection(settings::core::kPreset, cs::feature_config::GetRoot(), "preset");
 		activeIdentity = cs::util::ToLowerAscii(preset.active);
 		autoLoadOnBoot = preset.autoLoadOnBoot;
 	}

@@ -31,7 +31,8 @@ namespace cs
 		const PresetMeta* FindByName(std::string_view a_name) const;
 
 		// Failures preserve live state and prevent preset persistence.
-		bool Apply(const PresetMeta& a_meta, std::string& a_err);
+		// When a_preservePostProcessing is true, [features.PostProcessing] is skipped so the active Color Style is preserved.
+		bool Apply(const PresetMeta& a_meta, std::string& a_err, bool a_preservePostProcessing = false);
 
 		// Recheck existence when overwrites are disabled.
 		bool Save(const std::filesystem::path& a_path,

@@ -28,6 +28,7 @@ namespace cs::engine
 
 		std::vector<Entry<PreLightingRenderPassesCallback>> g_pre;
 		std::vector<Entry<PostLightingRenderPassesCallback>> g_post;
+		std::vector<Entry<SuppressLightingRenderPassesPredicate>> g_suppress;
 		bool g_installed = false;
 
 		struct BSLightingShaderProperty_GetRenderPasses
@@ -39,6 +40,10 @@ namespace cs::engine
 				RE::BSShaderAccumulator* a_accumulator)
 			{
 				const LightingRenderPassesCall call{ a_property, a_geometry, a_renderMode, a_accumulator };
+				for (const auto& entry : g_suppress) {
+					if (entry.callback(call))
+						return nullptr;
+				}
 				for (const auto& entry : g_pre)
 					render::RunRenderCallback(entry.owner, "PreLightingRenderPasses", [&] { entry.callback(call); });
 				auto* passes = func(a_property, a_geometry, a_renderMode, a_accumulator);
@@ -88,5 +93,10 @@ namespace cs::engine
 	bool RegisterPostLightingRenderPasses(Feature& a_owner, PostLightingRenderPassesCallback a_callback, HookPriority a_priority)
 	{
 		return RegisterLightingRenderPasses(g_post, "PostLightingRenderPasses", a_callback, a_priority, &a_owner);
+	}
+
+	bool RegisterSuppressLightingRenderPasses(SuppressLightingRenderPassesPredicate a_predicate, HookPriority a_priority)
+	{
+		return RegisterLightingRenderPasses(g_suppress, "SuppressLightingRenderPasses", a_predicate, a_priority, nullptr);
 	}
 }

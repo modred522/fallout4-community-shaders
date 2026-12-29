@@ -232,6 +232,21 @@ namespace cs::features::light_limit_fix
 			a_data.fade *= FadeIn(slot);
 	}
 
+	void LocalShadows::ResolveReadOnly(RE::BSShadowLight& a_light, LightData& a_data) const
+	{
+		std::scoped_lock lock(_mutex);
+		if (!_ready.load(std::memory_order_acquire))
+			return;
+		const auto index = Find(&a_light);
+		if (index >= _slots.size())
+			return;
+		const auto& slot = _slots[index];
+		a_data.lightFlags |= static_cast<std::uint32_t>(LightFlags::kLocalShadow);
+		a_data.localShadowIndex = index;
+		if (slot.type == LocalShadowType::kSpot)
+			a_data.fade *= FadeIn(slot);
+	}
+
 	void LocalShadows::Release(const RE::BSLight& a_light)
 	{
 		std::scoped_lock lock(_mutex);

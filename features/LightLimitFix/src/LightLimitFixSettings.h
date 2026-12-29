@@ -28,8 +28,8 @@ namespace cs::features::light_limit_fix
 
 	struct Settings
 	{
-		bool deriveUnauthoredLights = false;
-		bool enableLocalShadows = false;
+		bool deriveUnauthoredLights = true;
+		bool enableLocalShadows = true;
 		std::uint32_t localShadowSlots = 16;
 		LocalShadowResolution localShadowResolution = LocalShadowResolution::k1024;
 		LocalShadowSamples localShadowSamples = LocalShadowSamples::k8;

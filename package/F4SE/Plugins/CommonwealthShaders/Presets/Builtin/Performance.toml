@@ -1,0 +1,104 @@
+# Built-in Graphics Preset: Performance (High-FPS Optimized)
+# Deliberately omits [features.PostProcessing] so switching graphics tiers preserves your active Color Style.
+
+[meta]
+schema_version = 1
+name = "Performance"
+
+[features.Atmosphere]
+Volumetric = true
+VolumetricQuality = 0
+VolumetricCheckerboard = true
+VolumetricClouds = true
+CloudSteps = 32
+CloudResolution = 0
+CloudShadows = true
+SyncExteriorWeatherIndoors = true
+VolumetricInteriors = true
+InteriorVolumetricOverhaul = true
+
+[features.PhysicalShadows]
+QualityPreset = 0
+BilateralDenoise = true
+LocalAndFocusShadows = true
+CachedCascade2 = true
+CachedCascade2Interval = 2
+
+[features.GlobalIllumination]
+EnableSurfaceCache = true
+EnableDDGI = true
+PurePhysicalSkyAmbient = true
+EnableLocalLightGI = true
+EnableNearFieldTrace = false
+RaysPerProbe = 32
+EnableInteriorGI = true
+DecoupleInteriorAmbient = true
+InteriorAmbientFloor = 0.22
+InteriorLightOverhaul = true
+InteriorFakeFillFloor = 0.18
+InteriorVoxelLocalShadows = true
+InteriorVoxelShadowSoftness = 0.12
+
+[features.LightLimitFix]
+enable_local_shadows = false
+
+[features.ScreenSpaceGI]
+VBHalfResolution = true
+VBShortRangeWithGI = true
+VBSlices = 2
+VBStepsPerSide = 4
+EnableTemporalDenoiser = true
+EnableBlur = true
+
+[features.WaterEffects]
+DynamicWaves = true
+WaterFlow = true
+OceanDisplacement = true
+WaterFoam = true
+ShorelineWaves = true
+InteractiveRipples = true
+FluidRiverSurface = true
+FluidRiverOpticsFoam = true
+WaterSplashes = false
+
+[features.WetnessEffects]
+RainStreaks = true
+RainSplashes = true
+RainCurtains = true
+SurfaceWetness = true
+Puddles = true
+
+[features.Foliage]
+EnableFoliageOverhaul = true
+EnableTranslucency = true
+TranslucencyStrength = 1.0
+TranslucencyWrap = 0.50
+DecoupleCanopyVertexAO = true
+EnableAntiFlickerAlpha = true
+AlphaSharpenStrength = 0.75
+InstanceColorVariation = 0.45
+EnableGrassLighting = true
+GrassNormalUpBlend = 0.55
+GrassRootAmbientOcclusion = 0.35
+GrassRoughnessFloor = 0.65
+EnableFoliageInteraction = true
+InteractionStrength = 1.0
+InteractionStiffness = 3.80
+InteractionDamping = 0.72
+ShrubMaxHeightM = 2.20
+EnableNextGenWind = true
+WindStrength = 1.0
+TrunkBendStrength = 1.0
+BranchSwayStrength = 1.0
+LeafFlutterStrength = 1.0
+GrassWindStrength = 1.0
+
+[features.VanillaPBR]
+EnableParallax = true
+EnableTerrain = true
+EnableHeightBlending = true
+EnableShadows = false
+EnableParallaxWarpingFix = true
+
+[features.TerrainBlending]
+enabled = false

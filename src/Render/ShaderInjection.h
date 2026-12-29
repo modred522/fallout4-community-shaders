@@ -5,6 +5,7 @@
 #include "Render/ShaderDefineProvider.h"
 #include "Render/ShaderInjectionTargets.h"
 #include "Render/SharedData.h"
+#include "Utils/CSUtil.h"
 #include "Utils/ShaderSamplerBindings.h"
 
 #include <chrono>
@@ -12,6 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -29,6 +31,8 @@ struct ID3D11SamplerState;
 struct ID3D11Buffer;
 struct ID3D11RenderTargetView;
 struct ID3D11DepthStencilView;
+struct ID3D11DepthStencilState;
+struct ID3D11RasterizerState;
 struct ID3D11BlendState;
 namespace RE
 {
@@ -51,6 +55,7 @@ namespace cs::feature_config
 namespace cs::engine
 {
 	struct ShaderFamilyDescriptor;
+	class ShaderVariantCompilationHandle;
 	// Startup barrier for features that mutate inputs consumed by required replacements.
 	bool PrepareShaderInjectionVariants(std::span<const ShaderFamilyDescriptor> a_variants,
 		std::string& a_error);
@@ -61,7 +66,10 @@ namespace cs::engine
 		kShaderResource,
 		kUnorderedAccess,
 		kBlendState,
-		kRenderTarget
+		kRenderTarget,
+		kDepthStencilState,
+		kRasterizerState,
+		kPixelShader
 	};
 
 	struct ShaderInjectionDrawMetrics
@@ -88,8 +96,46 @@ namespace cs::engine
 	void CaptureShaderInjectionBlendState(ID3D11DeviceContext*) noexcept;
 	// The active draw scope restores the render targets and depth view.
 	void CaptureShaderInjectionRenderTargets(ID3D11DeviceContext*) noexcept;
+	// The active draw scope restores the depth-stencil state and stencil ref.
+	void CaptureShaderInjectionDepthStencilState(ID3D11DeviceContext*) noexcept;
+	// The active draw scope restores the rasterizer state.
+	void CaptureShaderInjectionRasterizerState(ID3D11DeviceContext*) noexcept;
 	// Overrides a frame-bound PS slot for one draw; the draw scope restores it.
 	void OverrideInjectionFrameShaderResource(ID3D11DeviceContext*, UINT, ID3D11ShaderResourceView*) noexcept;
+	struct InjectionTessellationInstancing
+	{
+		ID3D11DeviceContext* context = nullptr;
+		ID3D11HullShader* restHull = nullptr;
+		UINT instanceCount = 1u;
+	};
+
+	// Optional second pass replayed immediately after the active draw (e.g. CullFront -> CullBack translucent walls).
+	struct InjectionSecondPass
+	{
+		ID3D11DeviceContext* context = nullptr;
+		ID3D11RasterizerState* rasterizer = nullptr;
+		ID3D11DepthStencilState* depthStencil = nullptr;
+		UINT stencilRef = 0u;
+		bool setDepthStencil = false;
+		ID3D11Buffer* psConstantBuffer = nullptr;
+		UINT psConstantBufferSlot = 0u;
+	};
+
+	// Attaches HS/DS tessellation (with optional VS override and sub-patch instancing) for one draw;
+	// the draw scope restores prior state and unbinds DS SRVs.
+	bool BindInjectionTessellation(
+		ID3D11DeviceContext* a_context,
+		ID3D11HullShader* a_hull,
+		ID3D11DomainShader* a_domain,
+		D3D11_PRIMITIVE_TOPOLOGY a_topology,
+		ID3D11VertexShader* a_vertexOverride = nullptr,
+		ID3D11HullShader* a_restHull = nullptr,
+		UINT a_instanceCount = 1u) noexcept;
+	[[nodiscard]] InjectionTessellationInstancing GetActiveInjectionTessellationInstancing() noexcept;
+	// Schedules a second draw pass inside the active pixel-shader draw scope; the scope restores RS/DSS afterward.
+	bool BindInjectionSecondPass(const InjectionSecondPass& a_pass) noexcept;
+	[[nodiscard]] InjectionSecondPass GetActiveInjectionSecondPass() noexcept;
+	void ApplyInjectionSecondPass(const InjectionSecondPass& a_pass) noexcept;
 	// Plugin GPU work or engine resets may change bindings the caches trust.
 	void InvalidateShaderInjectionBindings() noexcept;
 	// For shaders set outside a technique bind; nothing resolved to dispatch.
@@ -111,6 +157,9 @@ namespace cs::engine
 		bool _active = false;
 	};
 
+	// Render thread: replacements bound meanwhile compile with a_define too.
+	[[nodiscard]] util::ScopedValue<const ScopedShaderDefine*> ScopeShaderVariantDefine(const ScopedShaderDefine& a_define) noexcept;
+
 	class ScopedShaderInjectionBindings
 	{
 	public:
@@ -122,6 +171,28 @@ namespace cs::engine
 		// a_frameOwned captures a per-frame host slot above the engine range.
 		void Capture(ID3D11DeviceContext* a_context, ShaderResourceType a_type, std::uint32_t a_slot, bool a_frameOwned = false) noexcept;
 		void BindSampler(ID3D11DeviceContext* a_context, std::uint32_t a_slot, ID3D11SamplerState* a_sampler) noexcept;
+		bool BindTessellation(
+			ID3D11DeviceContext* a_context,
+			ID3D11HullShader* a_hull,
+			ID3D11DomainShader* a_domain,
+			D3D11_PRIMITIVE_TOPOLOGY a_topology,
+			ID3D11VertexShader* a_vertexOverride = nullptr,
+			ID3D11HullShader* a_restHull = nullptr,
+			UINT a_instanceCount = 1u) noexcept;
+		[[nodiscard]] InjectionTessellationInstancing GetTessellationInstancing() const noexcept
+		{
+			return { _context, _tessRestHull, _tessInstanceCount };
+		}
+		bool SetSecondPass(const InjectionSecondPass& a_pass) noexcept
+		{
+			if (!a_pass.context)
+				return false;
+			if (!_context)
+				_context = a_pass.context;
+			_secondPass = a_pass;
+			return true;
+		}
+		[[nodiscard]] InjectionSecondPass GetSecondPass() const noexcept { return _secondPass; }
 
 	private:
 		struct Resource
@@ -156,22 +227,63 @@ namespace cs::engine
 		ID3D11RenderTargetView* _targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
 		ID3D11DepthStencilView* _depth = nullptr;
 		bool _targetsCaptured = false;
+		ID3D11DepthStencilState* _depthStencil = nullptr;
+		UINT _stencilRef = 0u;
+		bool _depthStencilCaptured = false;
+		ID3D11RasterizerState* _rasterizer = nullptr;
+		bool _rasterizerCaptured = false;
+		ID3D11PixelShader* _pixel = nullptr;
+		bool _pixelCaptured = false;
+		ID3D11VertexShader* _vertex = nullptr;
+		bool _vertexCaptured = false;
+		ID3D11HullShader* _hull = nullptr;
+		ID3D11DomainShader* _domain = nullptr;
+		ID3D11HullShader* _tessRestHull = nullptr;
+		UINT _tessInstanceCount = 1u;
+		D3D11_PRIMITIVE_TOPOLOGY _topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+		bool _tessellationCaptured = false;
+		InjectionSecondPass _secondPass{};
 	};
 	using ScopedPixelShaderInjectionBindings = ScopedShaderInjectionBindings;
 
 	using ShaderInjectionDefines = std::map<std::string, std::string, std::less<>>;
 	using ShaderInjectionBindCallback = std::function<void(ID3D11DeviceContext*)>;
 
+	// A feature's own pixel shader for chosen draws of a target, in place of the target's. It compiles with the defines the
+	// target's loaded features contribute, on the replacements' workers and through their disk cache; the target's own
+	// shaders stay as they are.
+	class SubstitutePixelShader
+	{
+	public:
+		SubstitutePixelShader(ShaderInjectionTarget a_target, std::string a_source, ShaderInjectionDefines a_defines);
+		// Render thread. Queues the compile when the sources or the published features changed; true once the shader can draw.
+		bool Prepare();
+		// Inside a draw's binding callback: the draw runs this shader, and its scope restores the engine's.
+		bool Bind(ID3D11DeviceContext* a_context) noexcept;
+
+	private:
+		ShaderInjectionTarget _target;
+		std::string _source;
+		ShaderInjectionDefines _defines;
+		std::uint64_t _epoch = UINT64_MAX;
+		std::shared_ptr<ShaderVariantCompilationHandle> _compilation;
+		winrt::com_ptr<ID3D11DeviceChild> _shader;
+		util::ShaderSamplerUse _samplers;
+	};
+
 	struct ShaderReplacementRegistration
 	{
 		ShaderInjectionTarget targetId = ShaderInjectionTarget::kCount;
 		ShaderStageMask stages = ShaderStageBit(ShaderStage::kPixel);
 		std::string contributor;
+		// Its define for the target joins the compile; without one only bind takes part.
 		const ShaderDefineProvider* feature = nullptr;
 		ShaderInjectionBindCallback bind;
 		// For binds the shader needs while off (declared RTs, depth reads).
 		bool bindWhileDisabled = false;
 		bool requiresGraphicsPair = false;
+		// Allow bind callbacks to fire for stock native shaders without an HLSL replacement (e.g. BSLightingShader 2-pass RS split).
+		bool allowNativeBind = false;
 	};
 
 	struct ShaderVariantCompilationDescriptor
@@ -259,6 +371,9 @@ namespace cs::engine
 	// Call only via FeatureManager::ApplyShaderOwnership.
 	void ApplyShaderOwnershipConfig(const feature_config::ShaderOwnershipConfig& a_config);
 	bool IsShaderInjectionEnabled() noexcept;
+	// Live non-destructive vanilla comparison bypass; call only via FeatureManager::SetGlobalBypass.
+	void SetShaderInjectionBypass(bool a_bypass) noexcept;
+	bool IsShaderInjectionBypassed() noexcept;
 	// The ownership last applied, not the saved configuration.
 	feature_config::ShaderOwnershipConfig GetShaderOwnershipConfig() noexcept;
 	std::vector<ShaderInjectionTarget> GetUnownedShaderTargets(std::string_view a_contributor);
@@ -318,6 +433,9 @@ namespace cs::engine
 
 	const ShaderInjectionDefines* GetActiveShaderInjectionVariantDefines(
 		ShaderInjectionTarget a_target) noexcept;
+	const ShaderInjectionDefines* GetActiveShaderInjectionVertexDefines(
+		ShaderInjectionTarget a_target,
+		std::uint32_t* a_outVertexId = nullptr) noexcept;
 	bool ActiveShaderInjectionVariantHasDefine(
 		ShaderInjectionTarget a_target,
 		std::string_view a_define) noexcept;

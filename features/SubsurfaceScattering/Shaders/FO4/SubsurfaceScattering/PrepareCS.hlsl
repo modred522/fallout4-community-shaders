@@ -1,3 +1,4 @@
+#include "Common/Color.hlsli"
 #include "FO4/Depth.hlsli"
 #include "FO4/GBuffer.hlsli"
 #include "SubsurfaceScattering/SSSCommon.hlsli"
@@ -24,6 +25,9 @@ RWTexture2D<float4> AlbedoOut : register(u2);
 	Mask[pixel] = float2(1.0, Profile[pixel]);
 	// FO4: spherical native normals become upstream's negated octahedral one.
 	ViewNormal[pixel] = GBuffer::EncodeNormal(FO4GBuffer::DecodeViewNormal(Normal[pixel]));
-	// FO4: native alpha is a material scalar; upstream's is opaque alpha.
-	AlbedoOut[pixel] = float4(Albedo[pixel].rgb, 1.0);
+	// FO4: native alpha is a material scalar. Burley scales its sampling distance by this alpha
+	// (Christensen-Burley s(A)); an opaque 1 gives the largest s and samples far too close, so it
+	// gets the widest channel's linear albedo instead.
+	float3 linearAlbedo = SSSDecodeAlbedo(Albedo[pixel].rgb);
+	AlbedoOut[pixel] = float4(Albedo[pixel].rgb, max(linearAlbedo.r, max(linearAlbedo.g, linearAlbedo.b)));
 }

@@ -26,7 +26,7 @@
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
-	[string]$Mod = 'Community Shaders - Dev',
+	[string]$Mod = 'Commonwealth Shaders - Dev',
 	[string]$Toml,
 	[string]$Preset = 'taa-all',
 	[string]$ModsRoot = 'C:\Games\Modding\Nucleus\mods',
@@ -35,7 +35,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$plugin = 'F4SE\Plugins\FO4CommunityShaders'
+$plugin = 'F4SE\Plugins\CommonwealthShaders'
 $install = Join-Path $root 'build\isolated-install'
 
 if (-not $Toml) { $Toml = Join-Path $PSScriptRoot "dev-presets\$Preset.toml" }
@@ -48,11 +48,11 @@ if (Get-Process Fallout4, f4se_loader -ErrorAction SilentlyContinue) { throw 'Cl
 
 if ($PSCmdlet.ShouldProcess($modPath, "build, install and deploy with $Toml")) {
 	if (Test-Path -LiteralPath $install) { Remove-Item -LiteralPath $install -Recurse -Force }
-	foreach ($step in @(@('f', '-P', $root, '-m', 'releasedbg', '-y'), @('build', '-P', $root, '-y', 'FO4CommunityShaders'), @('install', '-P', $root, '-o', $install, 'FO4CommunityShaders'))) {
+	foreach ($step in @(@('f', '-P', $root, '-m', 'releasedbg', '-y'), @('build', '-P', $root, '-y', 'CommonwealthShaders'), @('install', '-P', $root, '-o', $install, 'CommonwealthShaders'))) {
 		& xmake @step
 		if ($LASTEXITCODE -ne 0) { throw "xmake $($step -join ' ') failed (exit $LASTEXITCODE)." }
 	}
-	robocopy $install $modPath /MIR /NJH /NJS /NP /NDL /XF FO4CommunityShaders.toml meta.ini /XD ShaderCache Presets | Out-Null
+	robocopy $install $modPath /MIR /NJH /NJS /NP /NDL /XF CommonwealthShaders.toml meta.ini /XD CommonwealthShadersCache ShaderCache Presets | Out-Null
 	if ($LASTEXITCODE -ge 8) { throw "robocopy failed (exit $LASTEXITCODE)." }
 	New-Item -ItemType Directory -Force (Join-Path $modPath $plugin) | Out-Null
 	$settings = Get-Content -LiteralPath $Toml -Raw
@@ -62,7 +62,7 @@ if ($PSCmdlet.ShouldProcess($modPath, "build, install and deploy with $Toml")) {
 		ForEach-Object { $_.Matches[0].Groups[1].Value } | Sort-Object -Unique
 	if (-not $features) { throw 'No feature names found under features\.' }
 	# Pin dev tool loading so every deployed build can be inspected.
-	$tools = @{ RemoteControl = $true; CSEditor = $true; RenderDoc = -not $NoRenderDoc.IsPresent }
+	$tools = @{ RemoteControl = $true; RenderDoc = -not $NoRenderDoc.IsPresent }
 	foreach ($feature in $features) {
 		$pinned = $tools.ContainsKey($feature)
 		$load = "load = $(($pinned ? $tools[$feature] : $true).ToString().ToLower())"
@@ -79,9 +79,9 @@ if ($PSCmdlet.ShouldProcess($modPath, "build, install and deploy with $Toml")) {
 			$settings = $settings.TrimEnd() + "`n`n[features.$feature]`n$load`n"
 		}
 	}
-	Set-Content -LiteralPath (Join-Path $modPath "$plugin\FO4CommunityShaders.toml") -Value $settings -NoNewline
+	Set-Content -LiteralPath (Join-Path $modPath "$plugin\CommonwealthShaders.toml") -Value $settings -NoNewline
 
-	foreach ($name in 'FO4CommunityShaders.dll', 'FO4CommunityShaders.pdb') {
+	foreach ($name in 'CommonwealthShaders.dll', 'CommonwealthShaders.pdb') {
 		$built = (Get-FileHash (Join-Path $install "F4SE\Plugins\$name") -Algorithm SHA256).Hash
 		$deployed = (Get-FileHash (Join-Path $modPath "F4SE\Plugins\$name") -Algorithm SHA256).Hash
 		if ($built -ne $deployed) { throw "$name hash mismatch after deploy." }

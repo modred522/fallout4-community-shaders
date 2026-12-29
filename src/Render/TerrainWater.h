@@ -46,6 +46,7 @@ namespace cs::engine::water
 	void UnregisterVanillaWater(TerrainChunk* a_chunk);
 	void RemoveWater(RE::NiAVObject* a_shape);
 	void UpdateVisibility(TerrainNode* a_node, RE::NiNode* a_parent, std::span<const TileCell> a_tiles, bool a_hideTiles);
+	bool ReadTerrainLODOrigin(const RE::TESWorldSpace* a_world, std::int32_t& a_originX, std::int32_t& a_originY);
 
 	// FO4: read engine-owned cursors at DataLoaded, before terrain streaming.
 	class CellReader
@@ -53,6 +54,8 @@ namespace cs::engine::water
 	public:
 		bool Read(RE::TESWorldSpace* a_world, std::int32_t a_x, std::int32_t a_y,
 			RE::TESFormID& a_form, float& a_water, float& a_land);
+		bool ReadWaterHydro(RE::TESWorldSpace* a_world, std::int32_t a_x, std::int32_t a_y,
+			RE::TESFormID& a_form, float& a_water, float& a_minLand, float& a_meanLand, float& a_wetFraction);
 
 	private:
 		using WorldCells = std::unordered_map<std::uint64_t, std::uint32_t>;

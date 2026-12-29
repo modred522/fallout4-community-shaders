@@ -1,0 +1,114 @@
+# Built-in Graphics Preset: High (Recommended Balanced Defaults)
+# Deliberately omits [features.PostProcessing] so switching graphics tiers preserves your active Color Style.
+
+[meta]
+schema_version = 1
+name = "High"
+
+[features.Atmosphere]
+Volumetric = true
+VolumetricQuality = 1
+VolumetricCheckerboard = false
+VolumetricClouds = true
+CloudSteps = 48
+CloudResolution = 0
+CloudShadows = true
+SyncExteriorWeatherIndoors = true
+VolumetricInteriors = true
+InteriorVolumetricOverhaul = true
+
+[features.PhysicalShadows]
+QualityPreset = 1
+BilateralDenoise = true
+LocalAndFocusShadows = true
+CachedCascade2 = false
+
+[features.GlobalIllumination]
+EnableSurfaceCache = true
+EnableDDGI = true
+PurePhysicalSkyAmbient = true
+EnableLocalLightGI = true
+EnableNearFieldTrace = true
+NearFieldRangeM = 2.5
+RaysPerProbe = 64
+EnableInteriorGI = true
+DecoupleInteriorAmbient = true
+InteriorAmbientFloor = 0.22
+InteriorLightOverhaul = true
+InteriorFakeFillFloor = 0.18
+InteriorVoxelLocalShadows = true
+InteriorVoxelShadowSoftness = 0.12
+
+[features.LightLimitFix]
+enable_local_shadows = true
+local_shadow_slots = 16
+local_shadow_resolution = "1024"
+local_shadow_samples = "4"
+local_shadow_filter_scale = 1.0
+
+[features.ScreenSpaceGI]
+VBHalfResolution = true
+VBShortRangeWithGI = true
+VBSlices = 3
+VBStepsPerSide = 6
+EnableTemporalDenoiser = true
+EnableBlur = true
+
+[features.WaterEffects]
+DynamicWaves = true
+WaterFlow = true
+OceanDisplacement = true
+WaterFoam = true
+ShorelineWaves = true
+InteractiveRipples = true
+FluidRiverSurface = true
+FluidRiverOpticsFoam = true
+WaterSplashes = true
+
+[features.WetnessEffects]
+RainStreaks = true
+RainSplashes = true
+RainCurtains = true
+SurfaceWetness = true
+Puddles = true
+
+[features.Foliage]
+EnableFoliageOverhaul = true
+EnableTranslucency = true
+TranslucencyStrength = 1.0
+TranslucencyWrap = 0.50
+DecoupleCanopyVertexAO = true
+EnableAntiFlickerAlpha = true
+AlphaSharpenStrength = 0.75
+InstanceColorVariation = 0.45
+EnableGrassLighting = true
+GrassNormalUpBlend = 0.55
+GrassRootAmbientOcclusion = 0.35
+GrassRoughnessFloor = 0.65
+EnableFoliageInteraction = true
+InteractionStrength = 1.0
+InteractionStiffness = 3.80
+InteractionDamping = 0.72
+ShrubMaxHeightM = 2.20
+EnableNextGenWind = true
+WindStrength = 1.0
+TrunkBendStrength = 1.0
+BranchSwayStrength = 1.0
+LeafFlutterStrength = 1.0
+GrassWindStrength = 1.0
+
+[features.VanillaPBR]
+EnableParallax = true
+EnableTerrain = true
+EnableHeightBlending = true
+EnableShadows = true
+EnableParallaxWarpingFix = true
+
+[features.TerrainBlending]
+enabled = true
+BlendHeightMeters = 0.22
+HeightContrast = 0.80
+ContactDarkening = 0.35
+SlopeGating = 0.75
+FadeStartMeters = 32.0
+FadeEndMeters = 48.0

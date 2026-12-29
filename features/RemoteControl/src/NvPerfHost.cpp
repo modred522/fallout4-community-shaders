@@ -50,7 +50,7 @@ namespace NvPerf::Host
 
 	std::filesystem::path DataDirectory()
 	{
-		return std::filesystem::path("Data") / "F4SE" / "Plugins" / "FO4CommunityShaders";
+		return std::filesystem::path("Data") / "F4SE" / "Plugins" / "CommonwealthShaders";
 	}
 
 	const char* BuildHint()

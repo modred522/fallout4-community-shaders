@@ -5,7 +5,7 @@ set_config("commonlib_xbyak", true)
 -- CommonLibF4 owns the plugin, install, and package rules.
 includes("extern/CommonLibF4")
 
-local plugin_name = "FO4CommunityShaders"
+local plugin_name = "CommonwealthShaders"
 local plugin_version = "0.5.1"
 local plugin_version_major, plugin_version_minor, plugin_version_patch =
     plugin_version:match("^(%d+)%.(%d+)%.(%d+)$")
@@ -108,6 +108,9 @@ add_requires("vcpkg::directx-headers")
 add_requires("vcpkg::directxmath")
 add_requires("vcpkg::directxtex")
 add_requires("vcpkg::directxtk")
+add_requires("vcpkg::imgui", {
+    configs = { features = { "dx11-binding", "win32-binding" } }
+})
 add_requires("vcpkg::magic-enum")
 add_requires("vcpkg::tomlplusplus")
 
@@ -230,39 +233,21 @@ target(plugin_name, function()
 
     add_rules("commonlibf4.plugin", {
         name = plugin_name,
-        author = "northaxosky",
-        description = "Community Shaders for Fallout 4",
+        author = "Commonwealth Shaders",
+        description = "Commonwealth Shaders for Fallout 4",
         plugin_template = "xmake/commonlibf4-plugin.cpp.in"
     })
     add_rules("fo4cs.directxtk", "fo4cs.sdk-assets", "fo4cs.release-package")
-    add_deps(plugin_name .. "Version")
+    add_deps(plugin_name .. "Version", "NaniteLz4")
 
     add_files(
         "src/**.cpp",
         "features/*/src/**.cpp",
         "extern/bethesda-devbench/include/DevBenchAPI.cpp"
     )
-    local resources = {
-        ["src/Menu/Changelog.rc"] = { "CHANGELOG.md" }
-    }
-    for resource in pairs(resources) do
-        add_files(resource, { includedirs = os.projectdir() })
-    end
-
-    before_build(function(target)
-        -- The resource rule does not track RCDATA payload files.
-        for resource, payloads in pairs(resources) do
-            local resource_object = target:objectfile(resource)
-            for _, payload in ipairs(payloads) do
-                if os.isfile(resource_object) and os.mtime(path.join(os.projectdir(), payload)) > os.mtime(resource_object) then
-                    os.rm(resource_object)
-                end
-            end
-        end
-    end)
 
     add_headerfiles("src/**.h", "features/*/src/**.h")
-    add_includedirs(generated_include, "src", "extern")
+    add_includedirs(generated_include, "src", "extern", "tools/NaniteBaker/third_party/lz4")
     on_load(function(target)
         import("xmake.shared", { rootdir = os.projectdir() }).main(target)
         local sdk = get_config("nvperf_sdk")
@@ -280,7 +265,7 @@ target(plugin_name, function()
         target:add("links", "nvperf_grfx_host")
         target:add("syslinks", "delayimp")
         target:add("shflags", "/DELAYLOAD:nvperf_grfx_host.dll", { force = true })
-        target:add("installfiles", runtime, { prefixdir = "F4SE/Plugins/FO4CommunityShaders/NvPerf" })
+        target:add("installfiles", runtime, { prefixdir = "F4SE/Plugins/CommonwealthShaders/NvPerf" })
     end)
     for _, feature in ipairs(features) do
         add_includedirs(path.join("features", feature, "src"))
@@ -300,6 +285,7 @@ target(plugin_name, function()
         "vcpkg::directxmath",
         "vcpkg::directxtex",
         "vcpkg::directxtk",
+        "vcpkg::imgui",
         "vcpkg::magic-enum",
         "vcpkg::tomlplusplus"
     )
@@ -329,10 +315,18 @@ target(plugin_name, function()
         "COMMONLIB_RUNTIMECOUNT=3"
     )
     if is_mode("release", "releasedbg") then
-        -- The LTO policy appends a full -LTCG that overrides incremental codegen.
-        add_cxflags("/GL", { force = true })
-        add_shflags("/LTCG:INCREMENTAL", { force = true })
+        -- Never /LTCG:INCREMENTAL: once a constant table gains entries, it crashes (C1001) or keeps the old table.
+        set_policy("build.optimization.lto", true)
     end
+
+    -- A failed link leaves a broken DLL newer than every input, which xmake would take as up to date. A completed
+    -- link writes its dependency file last, so a DLL newer than that file is a leftover.
+    before_link(function(target)
+        local dll = target:targetfile()
+        if os.isfile(dll) and os.mtime(dll) > os.mtime(target:dependfile()) then
+            os.rm(dll)
+        end
+    end)
 
     set_pcxxheader("src/PCH.h")
 
@@ -341,16 +335,13 @@ target(plugin_name, function()
     add_installfiles("build/ShaderStage/(Shaders/**)", { prefixdir = "." })
     add_installfiles("features/Upscaling/(Shaders/Upscaling/Streamline/**)",
         { prefixdir = "." })
-    add_installfiles("LICENSE", "EXCEPTIONS.md", { prefixdir = "." })
+    add_installfiles("LICENSE", "EXCEPTIONS.md", "ATTRIBUTION.md", { prefixdir = "." })
     add_installfiles("extern/AntiLag2-SDK/LICENSE-AMD-AntiLag2-MIT.txt",
-        { prefixdir = "F4SE/Plugins/FO4CommunityShaders/Licenses" })
+        { prefixdir = "F4SE/Plugins/CommonwealthShaders/Licenses" })
 end)
 
 -- Host tests remain ordinary, non-default C++ executable targets.
-add_includedirs(
-    "src",
-    "extern/CommonLibF4/lib/dearmoddingui-api/include"
-)
+add_includedirs("src")
 
 target("FeatureConfigTests", function()
     set_kind("binary")
@@ -359,7 +350,8 @@ target("FeatureConfigTests", function()
     add_files(
         "tests/FeatureConfigTests.cpp",
         "features/LightLimitFix/src/Authoring/LightAuthoring.cpp",
-        "src/Settings/FeatureConfig.cpp"
+        "src/Settings/FeatureConfig.cpp",
+        "src/World/Weather/Catalog.cpp"
     )
     add_headerfiles(
         "src/Settings/FeatureConfig.h",
@@ -369,6 +361,21 @@ target("FeatureConfigTests", function()
         add_includedirs("features/" .. feature .. "/src")
     end
     add_packages("spdlog", "vcpkg::tomlplusplus")
+end)
+
+-- The physical sky's contract (features/Atmosphere/SkyContract.toml): the renderer reads no weather records, game light
+-- or authored colours beyond the ledger's legacy list, which only shrinks.
+target("SkyContract", function()
+    set_kind("phony")
+    set_default(false)
+    set_group("unit")
+    add_tests("SkyContract")
+    on_test(function(target, opt)
+        return try { function()
+            os.vrunv("python", { path.join(os.projectdir(), "scripts", "sky-contract.py") })
+            return true
+        end } == true
+    end)
 end)
 
 target("AgilityBootstrapTests", function()
@@ -449,7 +456,7 @@ local function stock_shader_identity_target(name, compiler, tests)
         )
         add_files(shader_cache_sources)
         add_defines("NOMINMAX", 'FO4CS_TEST_SHADER_DIR="' .. (path.join(os.projectdir(), "tests", "shaders"):gsub("\\", "/")) .. '"')
-        add_includedirs(generated_defines, "features/ScreenSpaceGI/src", "features/SubsurfaceScattering/src")
+        add_includedirs(generated_defines, "features/ScreenSpaceGI/src", "features/ScreenSpaceReflections/src", "features/SubsurfaceScattering/src", "features/VanillaPBR/src")
         add_packages("spdlog", "vcpkg::directxmath", "vcpkg::tomlplusplus")
         add_syslinks("bcrypt", "d3dcompiler", "version")
         set_values("fo4cs.identity_compiler", compiler)
@@ -531,4 +538,60 @@ end)
 
 target("ShaderCacheTests", function()
     add_tests("ShaderCache")
+end)
+
+-- Shared BSD-2 LZ4 static library used by both runtime .snan streaming and CWMeshBaker.
+target("NaniteLz4", function()
+    set_kind("static")
+    set_default(false)
+    set_warnings("none")
+    add_files("tools/NaniteBaker/third_party/lz4/lz4.c")
+    add_includedirs("tools/NaniteBaker/third_party/lz4", { public = true })
+end)
+
+-- MIT/BSD third-party baker dependencies (meshoptimizer + miniz) compiled without -Werror.
+target("NaniteBakerThirdParty", function()
+    set_kind("static")
+    set_default(false)
+    set_warnings("none")
+    add_defines("_CRT_SECURE_NO_WARNINGS")
+    add_files(
+        "tools/NaniteBaker/third_party/miniz/miniz.c",
+        "tools/NaniteBaker/third_party/meshoptimizer/allocator.cpp",
+        "tools/NaniteBaker/third_party/meshoptimizer/clusterizer.cpp",
+        "tools/NaniteBaker/third_party/meshoptimizer/indexgenerator.cpp",
+        "tools/NaniteBaker/third_party/meshoptimizer/simplifier.cpp",
+        "tools/NaniteBaker/third_party/meshoptimizer/spatialorder.cpp",
+        "tools/NaniteBaker/third_party/meshoptimizer/vcacheoptimizer.cpp"
+    )
+    add_includedirs(
+        "tools/NaniteBaker/third_party/miniz",
+        "tools/NaniteBaker/third_party/meshoptimizer",
+        "tools/NaniteBaker/third_party/xxhash",
+        { public = true }
+    )
+end)
+
+-- Standalone offline/incremental Fallout 4 Distant Nanite Cluster DAG baker (outputs to MO2-friendly NaniteCache).
+target("CWMeshBaker", function()
+    set_kind("binary")
+    set_default(false)
+    set_group("tools")
+    add_deps("NaniteLz4", "NaniteBakerThirdParty")
+    add_defines("NOMINMAX", "WIN32_LEAN_AND_MEAN", "_CRT_SECURE_NO_WARNINGS", "XXH_INLINE_ALL")
+    add_files(
+        "tools/NaniteBaker/src/Ba2Reader.cpp",
+        "tools/NaniteBaker/src/EsmReader.cpp",
+        "tools/NaniteBaker/src/NifBgsmLoader.cpp",
+        "tools/NaniteBaker/src/DagBaker.cpp",
+        "tools/NaniteBaker/src/GrassBaker.cpp",
+        "tools/NaniteBaker/src/main.cpp"
+    )
+    add_headerfiles(
+        "src/Render/Scene/NaniteFormat.h",
+        "tools/NaniteBaker/src/*.h"
+    )
+    add_includedirs("src", "tools/NaniteBaker/src")
+    add_packages("vcpkg::directxmath", "vcpkg::directxtex")
+    add_syslinks("ole32")
 end)

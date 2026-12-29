@@ -6,7 +6,6 @@
 #include "RE/C/Calendar.h"
 #include "RE/T/TESGlobal.h"
 
-#include <algorithm>
 #include <mutex>
 
 namespace cs::engine
@@ -21,7 +20,6 @@ namespace cs::engine
 			float savedTimeScale = kVanillaTimeScale;
 			bool paused = false;
 			bool restoredForMenu = false;
-			bool wasPausedBeforeMenu = false;
 		};
 
 		State& GetState()
@@ -52,6 +50,10 @@ namespace cs::engine
 			auto* timeScale = TimeScaleGlobal();
 			if (!a_state.paused || !timeScale)
 				return;
+			// Paused while the timescale was already 0 (a console "set timescale to 0"): resuming means time runs, so the
+			// vanilla scale, as the menu guard does.
+			if (a_state.savedTimeScale <= 0.0f)
+				a_state.savedTimeScale = kVanillaTimeScale;
 			timeScale->value = a_state.savedTimeScale;
 			a_state.paused = false;
 			L->info("Time resumed (timescale: {})", a_state.savedTimeScale);
@@ -64,6 +66,8 @@ namespace cs::engine
 			return render::IsAnyMenuOpen({ TrackedMenu::kLoading, TrackedMenu::kSleepWait, TrackedMenu::kPipboy });
 		}
 
+		// Our pause only: the guard runs for every user, so a zero timescale set elsewhere (the console, another mod)
+		// is left as it is.
 		void SetTimeRunningForMenu(bool a_needsRunningTime)
 		{
 			auto& state = GetState();
@@ -72,23 +76,16 @@ namespace cs::engine
 			if (!timeScale)
 				return;
 			if (a_needsRunningTime) {
-				if (state.restoredForMenu || timeScale->value != 0.0f)
+				if (state.restoredForMenu || !state.paused || timeScale->value != 0.0f)
 					return;
-				// Re-pause only our own pause; a foreign zero timescale stays restored.
-				state.wasPausedBeforeMenu = state.paused;
 				// A non-positive snapshot would restore straight back to frozen time.
 				if (state.savedTimeScale <= 0.0f)
 					state.savedTimeScale = kVanillaTimeScale;
-				if (state.paused)
-					ResumeLocked(state);
-				else
-					timeScale->value = std::max(state.savedTimeScale, kVanillaTimeScale);
+				ResumeLocked(state);
 				state.restoredForMenu = true;
 			} else if (state.restoredForMenu) {
-				if (state.wasPausedBeforeMenu)
-					PauseLocked(state);
+				PauseLocked(state);
 				state.restoredForMenu = false;
-				state.wasPausedBeforeMenu = false;
 			}
 		}
 
@@ -117,6 +114,14 @@ namespace cs::engine
 	{
 		auto& state = GetState();
 		const std::scoped_lock lock(state.mutex);
+		if (!state.paused) {
+			// Stopped elsewhere (a console "set timescale to 0", as the survey scripts leave it): resuming means time runs.
+			if (auto* timeScale = TimeScaleGlobal(); timeScale && timeScale->value <= 0.0f) {
+				timeScale->value = kVanillaTimeScale;
+				L->info("Time resumed from a zero timescale set elsewhere (timescale: {})", kVanillaTimeScale);
+			}
+			return;
+		}
 		ResumeLocked(state);
 	}
 
