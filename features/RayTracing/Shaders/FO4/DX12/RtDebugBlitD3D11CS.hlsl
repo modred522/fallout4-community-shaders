@@ -87,3 +87,36 @@ float3 ReinhardMap(float3 hdr)
 
 	DstTex[a_dtid.xy] = float4(outCol, 1.0);
 }
+
+	// =========================================================================
+	// Entry 2: Half-res HDR PrevSceneColor downsample (RT::kMain -> shared D3D12)
+	// Enables crisp textured on-screen reflection hits in RtReflectionsCS with
+	// zero extra cross-API sync fences (piggybacks on next frame's JoinD3D11).
+	// =========================================================================
+	[numthreads(8, 8, 1)] void CS_DownsamplePrevSceneColor(uint3 a_dtid : SV_DispatchThreadID)
+{
+	// DstAndSrcDims: xy = dstHalfActiveW/H, zw = srcRenderW/H
+	if (a_dtid.x >= DstAndSrcDims.x || a_dtid.y >= DstAndSrcDims.y)
+		return;
+
+	int2 srcMax = max(int2(DstAndSrcDims.zw) - 1, int2(0, 0));
+	int2 base = int2(a_dtid.xy * 2u);
+	float3 s0 = SrcFloatTex.Load(int3(min(base + int2(0, 0), srcMax), 0)).rgb;
+	float3 s1 = SrcFloatTex.Load(int3(min(base + int2(1, 0), srcMax), 0)).rgb;
+	float3 s2 = SrcFloatTex.Load(int3(min(base + int2(0, 1), srcMax), 0)).rgb;
+	float3 s3 = SrcFloatTex.Load(int3(min(base + int2(1, 1), srcMax), 0)).rgb;
+
+	// Karis-weighted 2x2 average prevents bright emissive sub-pixels from flickering in reflections!
+	s0 = (any(isnan(s0)) || any(isinf(s0))) ? 0.0 : clamp(s0, 0.0, 16.0);
+	s1 = (any(isnan(s1)) || any(isinf(s1))) ? 0.0 : clamp(s1, 0.0, 16.0);
+	s2 = (any(isnan(s2)) || any(isinf(s2))) ? 0.0 : clamp(s2, 0.0, 16.0);
+	s3 = (any(isnan(s3)) || any(isinf(s3))) ? 0.0 : clamp(s3, 0.0, 16.0);
+
+	float w0 = 1.0 / (1.0 + dot(s0, float3(0.2126, 0.7152, 0.0722)));
+	float w1 = 1.0 / (1.0 + dot(s1, float3(0.2126, 0.7152, 0.0722)));
+	float w2 = 1.0 / (1.0 + dot(s2, float3(0.2126, 0.7152, 0.0722)));
+	float w3 = 1.0 / (1.0 + dot(s3, float3(0.2126, 0.7152, 0.0722)));
+	float3 avg = (s0 * w0 + s1 * w1 + s2 * w2 + s3 * w3) / max(w0 + w1 + w2 + w3, 1e-4);
+
+	DstTex[a_dtid.xy] = float4(avg, 1.0);
+}

@@ -24,8 +24,8 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 
 	RWTexture2D<float2> outRaw = ResourceDescriptorHeap[g_rc.outRawUav];
 
-	// Skip in interiors or when sun radiance is negligible
-	if (g_cam.SkyZenithAndInInt.w > 0.5 || g_cam.SceneSrvs.w == kInvalidDescriptor) {
+	// Skip in closed interiors or when sun radiance is negligible (ShowSky interiors with sun stay active!)
+	if (!HasActiveSun(g_cam) || g_cam.SceneSrvs.w == kInvalidDescriptor) {
 		outRaw[a_dtid.xy] = float2(1.0, 0.0);
 		return;
 	}
@@ -63,7 +63,7 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 	float3 rayDir = normalize(sunDir + (sunT * disk.x + sunB * disk.y) * sunTanR);
 
 	float3 rayOrigin = OffsetRayOrigin(worldPos, geoN, abs(viewPos.z));
-	uint instMask = (g_cam.FrameAndCounts.z != 0u) ? g_cam.FrameAndCounts.z : 0xFFu;
+	uint shadowMask = GetShadowInstanceMask(g_cam);
 
 	StructuredBuffer<RtInstanceMeta> instances = ResourceDescriptorHeap[g_cam.SceneSrvs.x];
 	StructuredBuffer<RtMaterialSummary> materials = ResourceDescriptorHeap[g_cam.SceneSrvs.y];
@@ -72,7 +72,7 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 	RayQuery<RAY_FLAG_NONE> q;
 	float tMin = ComputeRayTMin(abs(viewPos.z));
 	float hitT = TraceVisibilityDist(q, g_sceneTlas, g_cam, instances, materials,
-		rayOrigin, rayDir, tMin, maxDist, instMask, /*anyHitFast=*/false);
+		rayOrigin, rayDir, tMin, maxDist, shadowMask, /*anyHitFast=*/false);
 
 	float vis = (hitT < 0.0) ? 1.0 : 0.0;
 	float penumbraUnits = (hitT > 0.0) ? (hitT * sunTanR) : 0.0;

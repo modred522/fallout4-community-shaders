@@ -330,27 +330,36 @@ void ResolveGeometrySource(
 // =========================================================================
 Texture2D<float4> SrcDiffuseTex : register(t0);
 SamplerState LinearWrapSampler : register(s0);
-RWTexture2D<float4> OutAlbedoRow : register(u0);       // 1024x1 R16G16B16A16_FLOAT
-RWTexture2D<unorm float> OutAlphaTile : register(u1);  // 128x128 R8_UNORM (when AuxParam != 0)
+RWTexture2D<float4> OutAlbedoRow : register(u0);             // 1024x1 R16G16B16A16_FLOAT
+RWTexture2DArray<unorm float> OutAlphaTiles : register(u1);  // 128x128x16 R8_UNORM (when AuxParam bit 0 != 0)
 
 [numthreads(8, 8, 1)] void CS_SampleMaterialThumb(uint3 dtid : SV_DispatchThreadID) {
-	// AuxParam: bit 0 = write 128x128 alpha tile, JobIndex = destination slot in OutAlbedoRow.x
+	// AuxParam:
+	//   bit 0     = write 128x128 alpha tile into OutAlphaTiles slice ((AuxParam >> 8) & 0xFF)
+	//   bit 1     = decode non-SRGB diffuse texture via pow(2.2) to physical linear albedo
+	//   JobIndex  = destination slot in OutAlbedoRow.x
 	if ((AuxParam & 1u) != 0u && dtid.x < 128u && dtid.y < 128u) {
+		uint sliceIdx = (AuxParam >> 8u) & 0xFFu;
 		float2 uv = (float2(dtid.xy) + 0.5) / 128.0;
 		float a = SrcDiffuseTex.SampleLevel(LinearWrapSampler, uv, 0.0).a;
-		OutAlphaTile[dtid.xy] = a;
+		OutAlphaTiles[uint3(dtid.xy, sliceIdx)] = a;
 	}
 	if (dtid.x == 0u && dtid.y == 0u) {
-		float4 sum = float4(0.0, 0.0, 0.0, 0.0);
+		bool decodeSrgb = (AuxParam & 2u) != 0u;
+		float3 sum = float3(0.0, 0.0, 0.0);
 		[unroll] for (uint y = 0u; y < 4u; ++y)
 		{
 			[unroll] for (uint x = 0u; x < 4u; ++x)
 			{
 				float2 uv = (float2(x, y) + 0.5) * 0.25;
-				sum += SrcDiffuseTex.SampleLevel(LinearWrapSampler, uv, 6.0);
+				float3 s = saturate(SrcDiffuseTex.SampleLevel(LinearWrapSampler, uv, 6.0).rgb);
+				if (decodeSrgb) {
+					s = pow(s, 2.2);
+				}
+				sum += s;
 			}
 		}
-		OutAlbedoRow[int2(JobIndex & 1023u, 0)] = sum * (1.0 / 16.0);
+		OutAlbedoRow[int2(JobIndex & 1023u, 0)] = float4(sum * (1.0 / 16.0), 1.0);
 	}
 }
 

@@ -772,32 +772,37 @@ namespace cs::render::d3d12
 		ID3D11DeviceContext* a_context11,
 		ID3D11ShaderResourceView* a_diffuseSRV,
 		ID3D11UnorderedAccessView* a_albedoRowUAV,
-		ID3D11UnorderedAccessView* a_alphaTileUAV,
+		ID3D11UnorderedAccessView* a_alphaTilesUAV,
 		std::uint32_t a_albedoSlot,
-		bool a_writeAlphaTile) noexcept
+		bool a_writeAlphaTile,
+		std::uint32_t a_alphaStagingSlice,
+		bool a_decodeSrgb) noexcept
 	{
 		if (!IsReady() || !a_context11 || !a_diffuseSRV || !a_albedoRowUAV) {
 			return;
 		}
+		const bool doAlpha = a_writeAlphaTile && a_alphaTilesUAV != nullptr;
 		D3D11_MAPPED_SUBRESOURCE cm{};
 		if (SUCCEEDED(a_context11->Map(_packParamsCB.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &cm))) {
 			auto* p = static_cast<PackParamsCB*>(cm.pData);
 			p->jobIndex = a_albedoSlot;
 			p->elementOffset = 0;
 			p->elementCount = 0;
-			p->auxParam = (a_writeAlphaTile && a_alphaTileUAV) ? 1u : 0u;
+			p->auxParam = (doAlpha ? 1u : 0u) |
+			              (a_decodeSrgb ? 2u : 0u) |
+			              ((a_alphaStagingSlice & 0xFFu) << 8u);
 			a_context11->Unmap(_packParamsCB.get(), 0);
 		}
 		engine::ComputeOMScope scope(a_context11, 1, 1, 2, 1);
 		ID3D11Buffer* cb = _packParamsCB.get();
 		ID3D11SamplerState* samp = _linearWrapSampler.get();
-		ID3D11UnorderedAccessView* uavs[2]{ a_albedoRowUAV, a_writeAlphaTile ? a_alphaTileUAV : nullptr };
+		ID3D11UnorderedAccessView* uavs[2]{ a_albedoRowUAV, doAlpha ? a_alphaTilesUAV : nullptr };
 		a_context11->CSSetConstantBuffers(0, 1, &cb);
 		a_context11->CSSetSamplers(0, 1, &samp);
 		a_context11->CSSetShaderResources(0, 1, &a_diffuseSRV);
 		a_context11->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
 		a_context11->CSSetShader(_csSampleMatThumb.get(), nullptr, 0);
-		if (a_writeAlphaTile && a_alphaTileUAV) {
+		if (doAlpha) {
 			a_context11->Dispatch(16, 16, 1);  // 128x128
 		} else {
 			a_context11->Dispatch(1, 1, 1);

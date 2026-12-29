@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "RtDenoiser.h"
 
+#include "ImageBasedLighting.h"
 #include "Log.h"
 #include "LogThrottle.h"
 #include "Render/Annotation.h"
@@ -10,6 +11,7 @@
 #include "Render/D3D12/D3D12Descriptors.h"
 #include "Render/D3D12/D3D12ShaderPipeline.h"
 #include "Render/D3D12/RayTracingScene.h"
+#include "Render/ScopedContextState.h"
 #include "Utils/CSUtil.h"
 
 #include <RE/P/PlayerCamera.h>
@@ -51,8 +53,9 @@ namespace cs::features::ray_tracing
 			std::uint32_t SceneSrvs[4];
 			std::uint32_t GBufferSrvs[4];
 			std::uint32_t ExtraSrvs[4];
+			std::uint32_t ExtraSrvs2[4];  // x = skyIblSrv, y = prevSceneColorSrv, z = prevSceneColorActiveW, w = prevSceneColorActiveH
 		};
-		static_assert(sizeof(RtFrameCBGpu) == 368);
+		static_assert(sizeof(RtFrameCBGpu) == 384);
 
 		struct SunShadowRC
 		{
@@ -66,7 +69,7 @@ namespace cs::features::ray_tracing
 
 		struct LocalShadowRC
 		{
-			std::uint32_t mode = 0;
+			std::uint32_t mode = 0;  // 0 = trace raw, 1 = tag-matched temporal + 3x3 variance clamp, 2 = geo-normal A-Trous
 			std::uint32_t width = 0;
 			std::uint32_t height = 0;
 			std::uint32_t rawTagsSrvOrUav = kInvalidDescriptorIndex;
@@ -75,7 +78,7 @@ namespace cs::features::ray_tracing
 			std::uint32_t prevVisSrv = kInvalidDescriptorIndex;
 			std::uint32_t outTagsUav = kInvalidDescriptorIndex;
 			std::uint32_t outVisUav = kInvalidDescriptorIndex;
-			std::uint32_t reserved0 = 0;
+			std::uint32_t stepSize = 1u;
 			std::uint32_t reserved1 = 0;
 			std::uint32_t flags = 0;
 			float lightRadiusUnits = 8.4f;
@@ -281,13 +284,16 @@ namespace cs::features::ray_tracing
 	bool RtDenoiser::CompileDebugBlitD3D11(std::string* a_error) noexcept
 	{
 		auto cs = cs::util::CompileShaderAs<ID3D11ComputeShader>(kDebugBlitCSPath, {}, "main");
-		if (!cs) {
+		auto ds = cs::util::CompileShaderAs<ID3D11ComputeShader>(kDebugBlitCSPath, {}, "CS_DownsamplePrevSceneColor");
+		if (!cs || !ds) {
 			if (a_error)
 				*a_error = "RtDebugBlitD3D11CS compilation failed";
 			return false;
 		}
 		cs::render::annotation::SetName(cs.get(), "RayTracing/DebugBlitD3D11.CS");
+		cs::render::annotation::SetName(ds.get(), "RayTracing/DownsamplePrevSceneColor.CS");
 		_debugBlitCS = std::move(cs);
+		_downsamplePrevColorCS = std::move(ds);
 		return true;
 	}
 
@@ -483,6 +489,14 @@ namespace cs::features::ray_tracing
 		for (auto& v : _sharedLocalVis) RetireSharedTexture(v, a_abandonOnFault);
 		RetirePrivateTexture(_localRawTags, a_abandonOnFault);
 		RetirePrivateTexture(_localRawVis, a_abandonOnFault);
+		RetirePrivateTexture(_localPingVis, a_abandonOnFault);
+
+		RetireSharedTexture(_sharedSkyIbl, a_abandonOnFault);
+		RetireSharedTexture(_sharedPrevSceneColor, a_abandonOnFault);
+		_skyIblValid = false;
+		_prevSceneColorValid = false;
+		_prevSceneColorW = 0;
+		_prevSceneColorH = 0;
 
 		RetirePrivateBuffer(_cacheSlots, a_abandonOnFault);
 		RetirePrivateBuffer(_cacheActiveList, a_abandonOnFault);
@@ -544,6 +558,7 @@ namespace cs::features::ray_tracing
 
 		_cachedCanonDepthRes = nullptr;
 		_debugBlitCS = nullptr;
+		_downsamplePrevColorCS = nullptr;
 		_debugBlitCB = nullptr;
 		_debugTempUav = nullptr;
 		_debugTempTex = nullptr;
@@ -751,6 +766,7 @@ namespace cs::features::ray_tracing
 			for (auto& v : _sharedLocalVis) RetireSharedTexture(v, false);
 			RetirePrivateTexture(_localRawTags, false);
 			RetirePrivateTexture(_localRawVis, false);
+			RetirePrivateTexture(_localPingVis, false);
 			return;
 		}
 		for (std::uint32_t i = 0; i < 2u; ++i) {
@@ -785,6 +801,7 @@ namespace cs::features::ray_tracing
 		}
 		(void)CreatePrivateTexture(_localRawTags, a_w, a_h, DXGI_FORMAT_R16G16B16A16_UINT, "RT/LocalRawTags");
 		(void)CreatePrivateTexture(_localRawVis, a_w, a_h, DXGI_FORMAT_R8G8B8A8_UNORM, "RT/LocalRawVis");
+		(void)CreatePrivateTexture(_localPingVis, a_w, a_h, DXGI_FORMAT_R8G8B8A8_UNORM, "RT/LocalPingVis");
 	}
 
 	void RtDenoiser::EnsureCacheResources(bool a_needed) noexcept
@@ -879,6 +896,130 @@ namespace cs::features::ray_tracing
 		(void)CreatePrivateTexture(_radianceMomPing, a_w, a_h, DXGI_FORMAT_R16G16_FLOAT, "RT/RadianceMomPing");
 	}
 
+	void RtDenoiser::EnsurePrevSceneColorResources(bool a_needed, std::uint32_t a_halfAllocW, std::uint32_t a_halfAllocH) noexcept
+	{
+		if (!a_needed || a_halfAllocW == 0u || a_halfAllocH == 0u) {
+			RetireSharedTexture(_sharedPrevSceneColor, false);
+			_prevSceneColorValid = false;
+			_prevSceneColorW = 0;
+			_prevSceneColorH = 0;
+			return;
+		}
+		if (!_sharedPrevSceneColor ||
+			_sharedPrevSceneColor->desc11.Width != a_halfAllocW ||
+			_sharedPrevSceneColor->desc11.Height != a_halfAllocH) {
+			RetireSharedTexture(_sharedPrevSceneColor, false);
+			D3D11_TEXTURE2D_DESC d{};
+			d.Width = a_halfAllocW;
+			d.Height = a_halfAllocH;
+			d.MipLevels = 1;
+			d.ArraySize = 1;
+			d.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+			d.SampleDesc.Count = 1;
+			d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+			_sharedPrevSceneColor = _backend->CreateSharedChannelTexture(
+				d, "RT/SharedPrevSceneColor", SharedOrigin::kD3D11, true);
+			_prevSceneColorValid = false;
+			_prevSceneColorW = 0;
+			_prevSceneColorH = 0;
+		}
+	}
+
+	void RtDenoiser::PrepareD3D11Inputs(ID3D11DeviceContext* a_context11, bool a_needSkyIbl) noexcept
+	{
+		_skyIblValid = false;
+		if (!_initialized || !_backend || !a_context11 || !a_needSkyIbl) {
+			if (!a_needSkyIbl && _sharedSkyIbl) {
+				RetireSharedTexture(_sharedSkyIbl, false);
+			}
+			return;
+		}
+		auto* ibl = ImageBasedLighting::GetSingleton();
+		ID3D11ShaderResourceView* skySrv = ibl ? ibl->GetSkyIBLSRV() : nullptr;
+		if (!skySrv) {
+			return;
+		}
+		winrt::com_ptr<ID3D11Resource> srcRes;
+		skySrv->GetResource(srcRes.put());
+		auto srcTex = srcRes.try_as<ID3D11Texture2D>();
+		if (!srcTex) {
+			return;
+		}
+		D3D11_TEXTURE2D_DESC srcDesc{};
+		srcTex->GetDesc(&srcDesc);
+		if (srcDesc.Width != 4u || srcDesc.Height != 1u || srcDesc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT) {
+			return;
+		}
+		if (!_sharedSkyIbl) {
+			D3D11_TEXTURE2D_DESC d{};
+			d.Width = 4u;
+			d.Height = 1u;
+			d.MipLevels = 1u;
+			d.ArraySize = 1u;
+			d.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+			d.SampleDesc.Count = 1u;
+			d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+			_sharedSkyIbl = _backend->CreateSharedChannelTexture(d, "RT/SharedSkyIBL", SharedOrigin::kD3D11, true);
+		}
+		if (_sharedSkyIbl && _sharedSkyIbl->texture11 && _sharedSkyIbl->srvIndex12 != kInvalidDescriptorIndex) {
+			a_context11->CopyResource(_sharedSkyIbl->texture11.get(), srcTex.get());
+			_skyIblValid = true;
+		}
+	}
+
+	void RtDenoiser::CapturePrevSceneColorD3D11(
+		ID3D11DeviceContext* a_context11,
+		ID3D11ShaderResourceView* a_mainColorSrv,
+		std::uint32_t a_allocWidth,
+		std::uint32_t a_allocHeight,
+		std::uint32_t a_renderWidth,
+		std::uint32_t a_renderHeight) noexcept
+	{
+		if (!_initialized || !_backend || !a_context11 || !a_mainColorSrv ||
+			!_downsamplePrevColorCS || !_debugBlitCB ||
+			a_allocWidth == 0u || a_allocHeight == 0u || a_renderWidth == 0u || a_renderHeight == 0u) {
+			return;
+		}
+		const std::uint32_t halfAllocW = (a_allocWidth + 1u) >> 1u;
+		const std::uint32_t halfAllocH = (a_allocHeight + 1u) >> 1u;
+		const std::uint32_t halfActW = (a_renderWidth + 1u) >> 1u;
+		const std::uint32_t halfActH = (a_renderHeight + 1u) >> 1u;
+		EnsurePrevSceneColorResources(true, halfAllocW, halfAllocH);
+		if (!_sharedPrevSceneColor || !_sharedPrevSceneColor->uav11) {
+			return;
+		}
+
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		if (SUCCEEDED(a_context11->Map(_debugBlitCB.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+			DebugBlitCB cb{};
+			cb.DstAndSrcDims[0] = halfActW;
+			cb.DstAndSrcDims[1] = halfActH;
+			cb.DstAndSrcDims[2] = a_renderWidth;
+			cb.DstAndSrcDims[3] = a_renderHeight;
+			std::memcpy(mapped.pData, &cb, sizeof(cb));
+			a_context11->Unmap(_debugBlitCB.get(), 0);
+		}
+
+		cs::engine::ComputeOMScope scope(a_context11, 1, 1, 1, 0);
+		ID3D11Buffer* cbs[1]{ _debugBlitCB.get() };
+		ID3D11UnorderedAccessView* uavs[1]{ _sharedPrevSceneColor->uav11.get() };
+		a_context11->CSSetShader(_downsamplePrevColorCS.get(), nullptr, 0);
+		a_context11->CSSetConstantBuffers(0, 1, cbs);
+		a_context11->CSSetShaderResources(0, 1, &a_mainColorSrv);
+		a_context11->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+		a_context11->Dispatch((halfActW + 7u) / 8u, (halfActH + 7u) / 8u, 1);
+
+		ID3D11UnorderedAccessView* nullUav[1]{ nullptr };
+		ID3D11ShaderResourceView* nullSrv[1]{ nullptr };
+		a_context11->CSSetUnorderedAccessViews(0, 1, nullUav, nullptr);
+		a_context11->CSSetShaderResources(0, 1, nullSrv);
+		a_context11->CSSetShader(nullptr, nullptr, 0);
+
+		_prevSceneColorW = halfActW;
+		_prevSceneColorH = halfActH;
+		_prevSceneColorValid = true;
+	}
+
 	RtPassOutputs RtDenoiser::RecordPasses(
 		ID3D12GraphicsCommandList4* a_list4,
 		std::uint32_t a_frameSlot,
@@ -948,6 +1089,9 @@ namespace cs::features::ray_tracing
 		EnsureCacheResources(doGi || doRefl);
 		EnsureGiResources(doGi, giAllocW, giAllocH);
 		EnsureReflResources(doRefl, reflAllocW, reflAllocH);
+		if (!doRefl) {
+			EnsurePrevSceneColorResources(false, 0, 0);
+		}
 		const std::uint32_t scratchW = (std::max)(doGi ? giAllocW : 0u, doRefl ? reflAllocW : 0u);
 		const std::uint32_t scratchH = (std::max)(doGi ? giAllocH : 0u, doRefl ? reflAllocH : 0u);
 		EnsureHalfScratchResources(doGi || doRefl, scratchW, scratchH);
@@ -976,14 +1120,48 @@ namespace cs::features::ray_tracing
 			}
 		}
 
-		// Upload current frame's world lights & cones into mapped per-frame buffer (zero stalls).
-		const std::uint32_t lightCount = static_cast<std::uint32_t>(
-			(std::min<std::size_t>)((std::min)(a_worldLights.size(), a_worldCones.size()), kMaxUploadedLights));
+		// Prioritize & upload up to 512 nearest/brightest world lights (zero truncation of nearby room lamps in 280-light interiors!).
+		const std::size_t rawLightCount = (std::min)(a_worldLights.size(), a_worldCones.size());
+		const std::uint32_t lightCount = static_cast<std::uint32_t>((std::min<std::size_t>)(rawLightCount, kMaxUploadedLights));
 		_lastLightCount = lightCount;
 		constexpr std::uint32_t kConeOffset = ((kMaxUploadedLights * sizeof(light_limit_fix::LightData) + 255u) & ~255u);
 		if (lightCount > 0u && _lightUploadPtr[a_frameSlot]) {
-			std::memcpy(_lightUploadPtr[a_frameSlot], a_worldLights.data(), lightCount * sizeof(light_limit_fix::LightData));
-			std::memcpy(_lightUploadPtr[a_frameSlot] + kConeOffset, a_worldCones.data(), lightCount * sizeof(light_limit_fix::ConeData));
+			const float camRelX = a_camera.ViewToWorld[0].w;
+			const float camRelY = a_camera.ViewToWorld[1].w;
+			const float camRelZ = a_camera.ViewToWorld[2].w;
+			_lightOrder.clear();
+			_lightOrder.reserve(rawLightCount);
+			for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(rawLightCount); ++i) {
+				const auto& lt = a_worldLights[i];
+				const float dx = lt.positionWS.data.x - camRelX;
+				const float dy = lt.positionWS.data.y - camRelY;
+				const float dz = lt.positionWS.data.z - camRelZ;
+				const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+				// Score by inverse distance outside radius + brightness so nearby room lights ALWAYS land in slots 0..N!
+				const float effDist = (std::max)(dist - lt.radius * 0.5f, 35.0f);
+				const float luma = (std::max)(lt.color.x, 0.0f) * 0.2126f +
+				                   (std::max)(lt.color.y, 0.0f) * 0.7152f +
+				                   (std::max)(lt.color.z, 0.0f) * 0.0722f;
+				const float disabledMul = ((lt.lightFlags & static_cast<std::uint32_t>(light_limit_fix::LightFlags::kDisabled)) != 0u) ? 0.0f : 1.0f;
+				const float score = disabledMul * (luma * (std::max)(lt.fade, 0.0f) + 0.05f) * (std::max)(lt.radius, 1.0f) / (effDist * effDist);
+				_lightOrder.emplace_back(score, i);
+			}
+			if (rawLightCount > kMaxUploadedLights) {
+				std::nth_element(_lightOrder.begin(), _lightOrder.begin() + lightCount, _lightOrder.end(),
+					[](const auto& a, const auto& b) { return a.first > b.first; });
+			}
+			std::sort(_lightOrder.begin(), _lightOrder.begin() + lightCount,
+				[](const auto& a, const auto& b) { return a.first > b.first; });
+
+			_sortedLights.resize(lightCount);
+			_sortedCones.resize(lightCount);
+			for (std::uint32_t i = 0; i < lightCount; ++i) {
+				const std::uint32_t srcIdx = _lightOrder[i].second;
+				_sortedLights[i] = a_worldLights[srcIdx];
+				_sortedCones[i] = a_worldCones[srcIdx];
+			}
+			std::memcpy(_lightUploadPtr[a_frameSlot], _sortedLights.data(), lightCount * sizeof(light_limit_fix::LightData));
+			std::memcpy(_lightUploadPtr[a_frameSlot] + kConeOffset, _sortedCones.data(), lightCount * sizeof(light_limit_fix::ConeData));
 		}
 
 		// Build RtFrameCB (368 bytes, b1 space0).
@@ -1049,6 +1227,20 @@ namespace cs::features::ray_tracing
 		const bool resetNow = _resetPending || (a_sharedData.ResetHistory != 0u) || !_prevDepthValid;
 		const auto* pcam = RE::PlayerCamera::GetSingleton();
 		const bool isFirstPerson = pcam && pcam->currentState && pcam->currentState->id == RE::CameraState::kFirstPerson;
+		const bool inInterior = a_sharedData.InInterior != 0u;
+		const bool interiorHasSun = inInterior && (a_sharedData.HasDirectionalShadows != 0u);
+
+		std::uint32_t skyIblSrv = kInvalidDescriptorIndex;
+		if (_skyIblValid && _sharedSkyIbl && _sharedSkyIbl->resource12 && _sharedSkyIbl->srvIndex12 != kInvalidDescriptorIndex) {
+			a_batch.Use(*_sharedSkyIbl, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			skyIblSrv = _sharedSkyIbl->srvIndex12;
+		}
+		std::uint32_t prevSceneColorSrv = kInvalidDescriptorIndex;
+		if (doRefl && !resetNow && _prevSceneColorValid && _sharedPrevSceneColor &&
+			_sharedPrevSceneColor->resource12 && _sharedPrevSceneColor->srvIndex12 != kInvalidDescriptorIndex) {
+			a_batch.Use(*_sharedPrevSceneColor, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			prevSceneColorSrv = _sharedPrevSceneColor->srvIndex12;
+		}
 
 		std::uint32_t frameFlags = 0u;
 		if (a_scene.HasAlphaAtlas())
@@ -1067,6 +1259,12 @@ namespace cs::features::ray_tracing
 			frameFlags |= 64u;
 		if (_cacheSlots.Valid())
 			frameFlags |= 128u;
+		if (interiorHasSun)
+			frameFlags |= 256u;  // ShowSky interior with directional sunlight (e.g. broken skylight roof)
+		if (skyIblSrv != kInvalidDescriptorIndex)
+			frameFlags |= 512u;  // Real physical SkyIBL 4x1 SH available outdoors
+		if (prevSceneColorSrv != kInvalidDescriptorIndex)
+			frameFlags |= 1024u;  // Half-res HDR PrevSceneColor available for textured reflection hits
 
 		camCb.RenderAndPrevDims[0] = a_renderWidth;
 		camCb.RenderAndPrevDims[1] = a_renderHeight;
@@ -1074,7 +1272,7 @@ namespace cs::features::ray_tracing
 		camCb.RenderAndPrevDims[3] = _prevRenderH ? _prevRenderH : a_renderHeight;
 		camCb.FrameAndCounts[0] = _frameCounter;
 		camCb.FrameAndCounts[1] = lightCount;
-		camCb.FrameAndCounts[2] = isFirstPerson ? 0x1Fu : 0xFFu;
+		camCb.FrameAndCounts[2] = isFirstPerson ? 0xDFu : 0xFFu;  // Skip bit 5 (1st-person body), keep bit 6 (non-shadow-caster) for GI/refl
 		camCb.FrameAndCounts[3] = frameFlags;
 		camCb.SceneSrvs[0] = a_scene.ActiveInstanceMetaSrv();
 		camCb.SceneSrvs[1] = a_scene.MaterialBufferSrv();
@@ -1088,6 +1286,10 @@ namespace cs::features::ray_tracing
 		camCb.ExtraSrvs[1] = (lightCount > 0u) ? _lightUploadSrv[a_frameSlot] : kInvalidDescriptorIndex;
 		camCb.ExtraSrvs[2] = (lightCount > 0u) ? _coneUploadSrv[a_frameSlot] : kInvalidDescriptorIndex;
 		camCb.ExtraSrvs[3] = (_prevDepthValid && _prevCanonDepth.Valid()) ? _prevCanonDepth.srv : kInvalidDescriptorIndex;
+		camCb.ExtraSrvs2[0] = skyIblSrv;
+		camCb.ExtraSrvs2[1] = prevSceneColorSrv;
+		camCb.ExtraSrvs2[2] = _prevSceneColorW;
+		camCb.ExtraSrvs2[3] = _prevSceneColorH;
 
 		if (_prevCanonDepth.Valid()) {
 			_prevCanonDepth.Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -1205,9 +1407,11 @@ namespace cs::features::ray_tracing
 
 		// =========================================================================
 		// 2. D2a: DXR 1.1 Per-Light Local Soft Shadows -> Shared t62/t63
+		//    Mode 0 (1-spp area-light trace) -> Mode 1 (tag-matched temporal + 3x3 variance clamp)
+		//    -> Mode 2 x 2 passes (resolution-independent geo-normal + plane-distance A-Trous)
 		// =========================================================================
 		if (doLocal && _sharedLocalTags[0] && _sharedLocalTags[1] && _sharedLocalVis[0] && _sharedLocalVis[1] &&
-			_localRawTags.Valid() && _localRawVis.Valid()) {
+			_localRawTags.Valid() && _localRawVis.Valid() && _localPingVis.Valid()) {
 			a_timer.BeginScope(a_list4, a_timing, "D3D12::RT/LocalShadows");
 
 			const std::uint32_t currIdx = _localHistIdx & 1u;
@@ -1215,6 +1419,7 @@ namespace cs::features::ray_tracing
 			const std::uint32_t gx = (localActW + 7u) / 8u;
 			const std::uint32_t gy = (localActH + 7u) / 8u;
 
+			// 2a. Mode 0: Trace raw 1-spp area-light rays -> _localRawTags / _localRawVis
 			_localRawTags.Transition(a_list4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			_localRawVis.Transition(a_list4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
@@ -1231,22 +1436,48 @@ namespace cs::features::ray_tracing
 			a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &lrc, 0);
 			a_list4->Dispatch(gx, gy, 1);
 
+			// 2b. Mode 1: Tag-matched temporal accumulation + 3x3 moment clamp -> _sharedLocalTags[curr] & _localPingVis
 			_localRawTags.Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			_localRawVis.Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			_localPingVis.Transition(a_list4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			a_batch.Use(*_sharedLocalTags[prevIdx], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			a_batch.Use(*_sharedLocalVis[prevIdx], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			a_batch.Use(*_sharedLocalTags[currIdx], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
+			LocalShadowRC trc = lrc;
+			trc.mode = 1u;
+			trc.rawTagsSrvOrUav = _localRawTags.srv;
+			trc.rawVisSrvOrUav = _localRawVis.srv;
+			trc.prevTagsSrv = resetNow ? kInvalidDescriptorIndex : _sharedLocalTags[prevIdx]->srvIndex12;
+			trc.prevVisSrv = resetNow ? kInvalidDescriptorIndex : _sharedLocalVis[prevIdx]->srvIndex12;
+			trc.outTagsUav = _sharedLocalTags[currIdx]->uavIndex12;
+			trc.outVisUav = _localPingVis.uav;
+			a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &trc, 0);
+			a_list4->Dispatch(gx, gy, 1);
+
+			// 2c. Mode 2 Pass 0 (step=1): geo-normal + plane-distance tag-matched A-Trous (_localPingVis -> _localRawVis)
+			_sharedLocalTags[currIdx]->Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			_localPingVis.Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			_localRawVis.Transition(a_list4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
+			LocalShadowRC a0 = lrc;
+			a0.mode = 2u;
+			a0.rawTagsSrvOrUav = _sharedLocalTags[currIdx]->srvIndex12;
+			a0.rawVisSrvOrUav = _localPingVis.srv;
+			a0.outVisUav = _localRawVis.uav;
+			a0.stepSize = 1u;
+			a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &a0, 0);
+			a_list4->Dispatch(gx, gy, 1);
+
+			// 2d. Mode 2 Pass 1 (step=2): second A-Trous pass (_localRawVis -> _sharedLocalVis[curr])
+			_localRawVis.Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			a_batch.Use(*_sharedLocalVis[currIdx], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
-			LocalShadowRC drc = lrc;
-			drc.mode = 1u;
-			drc.rawTagsSrvOrUav = _localRawTags.srv;
-			drc.rawVisSrvOrUav = _localRawVis.srv;
-			drc.prevTagsSrv = resetNow ? kInvalidDescriptorIndex : _sharedLocalTags[prevIdx]->srvIndex12;
-			drc.prevVisSrv = resetNow ? kInvalidDescriptorIndex : _sharedLocalVis[prevIdx]->srvIndex12;
-			drc.outTagsUav = _sharedLocalTags[currIdx]->uavIndex12;
-			drc.outVisUav = _sharedLocalVis[currIdx]->uavIndex12;
-			a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &drc, 0);
+			LocalShadowRC a1 = a0;
+			a1.rawVisSrvOrUav = _localRawVis.srv;
+			a1.outVisUav = _sharedLocalVis[currIdx]->uavIndex12;
+			a1.stepSize = 2u;
+			a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &a1, 0);
 			a_list4->Dispatch(gx, gy, 1);
 
 			_localHistIdx = prevIdx;
@@ -1709,11 +1940,13 @@ namespace cs::features::ray_tracing
 			SharedTextureBytes(_sharedLocalTags[0]) + SharedTextureBytes(_sharedLocalTags[1]) +
 			SharedTextureBytes(_sharedLocalVis[0]) + SharedTextureBytes(_sharedLocalVis[1]) +
 			SharedTextureBytes(_sharedGiOut) +
-			SharedTextureBytes(_sharedReflOut);
+			SharedTextureBytes(_sharedReflOut) +
+			SharedTextureBytes(_sharedSkyIbl) +
+			SharedTextureBytes(_sharedPrevSceneColor);
 		const std::uint64_t privateBytes =
 			_prevCanonDepth.bytes +
 			_sunRaw.bytes + _sunHist[0].bytes + _sunHist[1].bytes + _sunPing.bytes + _sunTileMask.bytes +
-			_localRawTags.bytes + _localRawVis.bytes +
+			_localRawTags.bytes + _localRawVis.bytes + _localPingVis.bytes +
 			_giRaw.bytes + _giHist[0].bytes + _giHist[1].bytes + _giMom[0].bytes + _giMom[1].bytes +
 			_reflRaw.bytes + _reflHit.bytes + _reflHist[0].bytes + _reflHist[1].bytes + _reflMom[0].bytes + _reflMom[1].bytes +
 			_radiancePing.bytes + _radianceMomPing.bytes;

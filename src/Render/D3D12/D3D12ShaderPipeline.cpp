@@ -412,6 +412,7 @@ namespace cs::render::d3d12
 		const std::wstring entryW = Utf8ToWide(a_entryPoint);
 		const std::wstring targetW = Utf8ToWide(a_targetProfile);
 		const std::wstring includeW = _shaderRoot.wstring();
+		const std::wstring parentIncludeW = a_hlslPath.parent_path().wstring();
 		const std::wstring fileW = a_hlslPath.wstring();
 		std::vector<LPCWSTR> args{
 			fileW.c_str(),
@@ -420,7 +421,8 @@ namespace cs::render::d3d12
 			L"-O3",
 			L"-HV", L"2021",
 			L"-enable-16bit-types",
-			L"-I", includeW.c_str()
+			L"-I", includeW.c_str(),
+			L"-I", parentIncludeW.c_str()
 		};
 
 		const MinDxcBuffer srcBuf{

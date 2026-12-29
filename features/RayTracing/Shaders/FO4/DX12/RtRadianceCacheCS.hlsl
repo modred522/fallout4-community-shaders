@@ -82,14 +82,15 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 
 	StructuredBuffer<RtInstanceMeta> instances = ResourceDescriptorHeap[g_cam.SceneSrvs.x];
 	StructuredBuffer<RtMaterialSummary> materials = ResourceDescriptorHeap[g_cam.SceneSrvs.y];
-	uint instMask = (g_cam.FrameAndCounts.z != 0u) ? g_cam.FrameAndCounts.z : 0xFFu;
+	uint primaryMask = GetPrimaryInstanceMask(g_cam);
+	uint shadowMask = GetShadowInstanceMask(g_cam);
 	float maxGiDist = max(g_cam.SkyHorizonAndGiDist.w, 2800.0);
 
 	uint rng = PcgHash(slotIdx ^ PcgHash(g_cam.FrameAndCounts.x * 747796405u + 31u));
 	float3 sunDir = normalize(g_cam.SunDirAndTanRadius.xyz);
 	float3 sunCol = g_cam.SunColorAndMaxDist.rgb;
-	bool hasSun = (g_cam.SkyZenithAndInInt.w < 0.5) && (dot(sunCol, float3(1, 1, 1)) > 1e-4);
-	uint lightCount = min(g_cam.FrameAndCounts.y, 128u);
+	bool hasSun = HasActiveSun(g_cam);
+	uint lightCount = min(g_cam.FrameAndCounts.y, 512u);
 	bool hasLights = (lightCount > 0u) && (g_cam.ExtraSrvs.y != kInvalidDescriptor) && (g_cam.ExtraSrvs.z != kInvalidDescriptor);
 
 	// ONE single RayQuery local reused for primary bounce + shadow + recursive cache visibility!
@@ -101,7 +102,7 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 		float3 dir = SampleCosineHemisphere(cellN, u);
 
 		RtHitSurface h;
-		TraceSurface(q, g_sceneTlas, g_cam, instances, materials, origin, dir, 1.0, maxGiDist, instMask, h);
+		TraceSurface(q, g_sceneTlas, g_cam, instances, materials, origin, dir, 1.0, maxGiDist, primaryMask, h);
 		if (!h.hit) {
 			accumRad += EvaluateSkyMissRadiance(g_cam, dir);
 			continue;
@@ -116,30 +117,35 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 			float ndl = dot(h.worldNormal, sunDir);
 			if (ndl > 0.005) {
 				float shT = TraceVisibilityDist(q, g_sceneTlas, g_cam, instances, materials,
-					hOrigin, sunDir, 1.0, min(g_cam.SunColorAndMaxDist.w, 60000.0), instMask, true);
+					hOrigin, sunDir, 1.0, min(g_cam.SunColorAndMaxDist.w, 60000.0), shadowMask, true);
 				if (shT < 0.0) {
 					directLit += hitAlbedo * sunCol * ndl;
 				}
 			}
 		}
 
-		// Direct top local light at hit (stochastically checks nearest bright light -> illuminates indoor multi-bounce!)
+		// Direct top local light at hit across ALL sorted lights (fast sphere reject -> covers all 280+ interior lamps!)
 		if (hasLights) {
 			StructuredBuffer<RtWorldLight> lights = ResourceDescriptorHeap[g_cam.ExtraSrvs.y];
 			StructuredBuffer<RtWorldCone> cones = ResourceDescriptorHeap[g_cam.ExtraSrvs.z];
+			float3 hitCamRel = h.worldPos - g_cam.PosAdjust.xyz;
 			uint bestI = 0xFFFFFFFFu;
 			float bestScore = 0.0;
 			float3 bestPos = 0.0;
 			float3 bestCol = 0.0;
-			float bestDist = 0.0;
 			float bestAtt = 0.0;
 			for (uint li = 0u; li < lightCount; ++li) {
 				RtWorldLight lt = lights[li];
-				if ((lt.LightFlags & (kLightFlagDisabled | kLightFlagFO4FakeFill)) != 0u)
+				if ((lt.LightFlags & (kLightFlagDisabled | kLightFlagFO4FakeFill)) != 0u || lt.Radius <= 1.0)
+					continue;
+				float3 dVec = lt.PositionCamRel - hitCamRel;
+				if (dot(dVec, dVec) >= lt.Radius * lt.Radius)
 					continue;
 				float3 lp;
 				float ld;
 				float att = EvaluateWorldLightContribution(g_cam, lt, cones[li], h.worldPos, h.worldNormal, lp, ld);
+				if (att <= 1e-4)
+					continue;
 				float3 lCol = DecodeWorldLightColor(lt);
 				float sc = Luminance(lCol) * att;
 				if (sc > bestScore) {
@@ -147,17 +153,16 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 					bestI = li;
 					bestPos = lp;
 					bestCol = lCol;
-					bestDist = ld;
 					bestAtt = att;
 				}
 			}
-			if (bestI != 0xFFFFFFFFu && bestScore > 1e-3) {
+			if (bestI != 0xFFFFFFFFu && bestScore > 1e-4) {
 				float3 toL = bestPos - hOrigin;
 				float d = length(toL);
 				bool lit = true;
-				if (d > 24.0) {
+				if (d > 38.0) {
 					float shT = TraceVisibilityDist(q, g_sceneTlas, g_cam, instances, materials,
-						hOrigin, toL / d, 1.0, d - 20.0, instMask, true);
+						hOrigin, toL / d, 1.0, d - 36.0, shadowMask, true);
 					lit = (shT < 0.0);
 				}
 				if (lit) {

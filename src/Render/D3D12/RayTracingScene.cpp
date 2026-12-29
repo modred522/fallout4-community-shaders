@@ -394,25 +394,44 @@ namespace cs::render::d3d12
 			}
 		}
 
-		// Exclude transparent overlays, ground leaf/debris decals, refraction glass, and non-Z-writing sheets
-		// that FO4 draws over opaque terrain without writing opaque depth (matches OccluderScene.cpp:996).
-		// Without this filter, flat alpha-blended ground decals become opaque floating slabs in the TLAS!
+		[[nodiscard]] bool IsAncestorAppCulled(const RE::NiAVObject& a_obj) noexcept
+		{
+			for (const RE::NiAVObject* n = &a_obj; n; n = n->parent) {
+				if (n->GetAppCulled()) {
+					return true;
+				}
+			}
+			return false;
+		}
+
+		// Exclude transparent overlays, ground leaf/debris decals, refraction/falloff glass, stencil portals,
+		// and non-Z-writing sheets that FO4 draws without writing opaque G-Buffer depth (matches OccluderScene.cpp:872).
+		// Without this filter, invisible/translucent helper planes become opaque ghost slabs in the TLAS!
 		[[nodiscard]] bool IsGeometryEligibleForRayTracing(const RE::BSGeometry& a_geom) noexcept
 		{
+			if (IsAncestorAppCulled(a_geom)) {
+				return false;
+			}
 			const auto* lighting = netimmerse_cast<const RE::BSLightingShaderProperty*>(a_geom.properties[1].get());
-			if (!lighting) {
+			if (!lighting || !lighting->material) {
 				return false;
 			}
 			using SF = RE::BSShaderProperty::EShaderPropertyFlag;
-			if (!lighting->flags.any(SF::kZBufferWrite) || lighting->alpha < 0.999f) {
+			if (!lighting->flags.all(SF::kZBufferWrite, SF::kZBufferTest) ||
+				lighting->alpha < 0.999f ||
+				lighting->stencilRef != 0u ||
+				lighting->effectData != nullptr) {
 				return false;
 			}
 			if (lighting->flags.any(
 					SF::kDecal, SF::kDynamicDecal,
-					SF::kRefraction, SF::kTempRefraction,
+					SF::kRefraction, SF::kTempRefraction, SF::kRefractionFalloff,
+					SF::kRefractionClamp, SF::kRefractionWritesDepth,
 					SF::kSoftEffect, SF::kEffectLighting, SF::kBillboard,
+					SF::kFalloff, SF::kRGBFalloff, SF::kScreendoorAlphaFade,
+					SF::kGrayscaleToPaletteAlpha, SF::kUIMaskRects,
 					SF::kMenuScreen, SF::kPipboyScreen,
-					SF::kMultiTextureLandscape, SF::kLODLandscape, SF::kLODObjects,
+					SF::kMultiTextureLandscape, SF::kLODLandscape, SF::kLODObjects, SF::kLODLandBlend,
 					SF::kPremultAlpha)) {
 				return false;
 			}
@@ -734,6 +753,8 @@ namespace cs::render::d3d12
 		                     (alphaProp && alphaProp->GetAlphaTesting());
 		const bool isTwoSided = (a_info.flags & engine::kStaticFlagTwoSided) != 0u ||
 		                        (lightingProp && lightingProp->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kTwoSided));
+		const bool castsShadows = (a_info.flags & engine::kStaticFlagCastShadows) != 0u ||
+		                          (lightingProp && lightingProp->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kCastShadows));
 
 		const std::uint32_t vCount = isMerge ? ((rec->indexCount / 3u) * 3u) : ResolvePlainVertexCount(*a_info.geometry, rec->stride);
 		const std::uint32_t iCount = isMerge ? 0u : rec->indexCount;
@@ -763,6 +784,7 @@ namespace cs::render::d3d12
 		++asset.refCount;
 		asset.zeroRefSinceFrame = 0;
 
+		slotEntry.geometry = a_info.geometry;
 		slotEntry.assetKey = assetKey;
 		slotEntry.materialId = _materials.AcquireFromGeometry(*a_info.geometry, isAlpha, isTwoSided);
 		// Exact world 3x4 affine matrix from BatchRecord.world
@@ -774,6 +796,7 @@ namespace cs::render::d3d12
 		slotEntry.active = true;
 		slotEntry.isAlphaTest = isAlpha;
 		slotEntry.isTwoSided = isTwoSided;
+		slotEntry.castsShadows = castsShadows;
 		slotEntry.bound = a_info.worldBound;
 	}
 
@@ -787,6 +810,7 @@ namespace cs::render::d3d12
 			return;
 		}
 		slotEntry.active = false;
+		slotEntry.geometry = nullptr;
 		if (slotEntry.assetKey != 0ull) {
 			if (const auto it = _assets.find(slotEntry.assetKey); it != _assets.end() && it->second.refCount > 0u) {
 				--it->second.refCount;
@@ -917,6 +941,8 @@ namespace cs::render::d3d12
 			entry.isTreeAnim = a_info.isTreeAnim;
 			entry.isAlphaTest = a_info.isAlphaTest;
 			entry.isTwoSided = a_info.isTwoSided;
+			const auto* extraLighting = netimmerse_cast<const RE::BSLightingShaderProperty*>(a_info.geometry->properties[1].get());
+			entry.castsShadows = extraLighting && extraLighting->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kCastShadows);
 			entry.materialId = _materials.AcquireFromGeometry(*a_info.geometry, a_info.isAlphaTest, a_info.isTwoSided);
 		});
 
@@ -1174,6 +1200,7 @@ namespace cs::render::d3d12
 				const bool isAlpha = alphaProp != nullptr && alphaProp->GetAlphaTesting() && !alphaProp->GetAlphaBlending();
 				const auto* lighting = netimmerse_cast<const RE::BSLightingShaderProperty*>(geom->properties[1].get());
 				const bool isTwoSided = lighting && lighting->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kTwoSided);
+				const bool castsShadows = lighting && lighting->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kCastShadows);
 
 				const std::uint64_t restKey = HashStaticAssetKey(
 					heaps, tri->vertexBuffer->dataOffset, tri->indexBuffer->dataOffset,
@@ -1214,6 +1241,7 @@ namespace cs::render::d3d12
 					shape.isPlayer = cand.isPlayer;
 					shape.isAlphaTest = isAlpha;
 					shape.isTwoSided = isTwoSided;
+					shape.castsShadows = castsShadows;
 					shape.materialId = _materials.AcquireFromGeometry(*geom, isAlpha, isTwoSided);
 					shape.blasBuiltOnce = false;
 					++restAsset.refCount;
@@ -2096,6 +2124,13 @@ namespace cs::render::d3d12
 			if (a_isTwoSided) {
 				d.Flags |= D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
 			}
+			// Keep hardware RayQuery 100% inline on RT cores whenever an instance has no baked alpha-cutout slice
+			// (opaque meshes, atlas-overflow meshes, or slices still pending extraction), preventing thousands of
+			// useless software TestAlphaCutoutHit() breakouts in dense Boston scenes!
+			const bool activeAlphaCutout = a_isAlpha && _materials.HasValidAlphaSlice(a_materialId);
+			if (!activeAlphaCutout) {
+				d.Flags |= D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE;
+			}
 			// FO4 maps right-handed world space (East, North, Up) to left-handed view space via a reflection
 			// (det(View) = -1). Consequently, FO4 meshes and TESObjectLAND triangles with outward normal
 			// cross_RH(v1-v0, v2-v0) facing the camera satisfy dot(Ng, rayDir) < 0 in world space, which
@@ -2110,7 +2145,7 @@ namespace cs::render::d3d12
 			m.flagsAndKind =
 				(static_cast<std::uint32_t>(a_kind) & 0xFu) |
 				(a_isTwoSided ? (1u << 4) : 0u) |
-				(a_isAlpha ? (1u << 5) : 0u) |
+				(activeAlphaCutout ? (1u << 5) : 0u) |
 				(a_isIndexed ? (1u << 6) : 0u) |
 				(a_worldSpaceVerts ? (1u << 7) : 0u);
 			m.posBufSrv = posChunk->posSrv;
@@ -2125,15 +2160,21 @@ namespace cs::render::d3d12
 			if (!s.active || s.assetKey == 0ull) {
 				continue;
 			}
+			if (s.geometry && IsAncestorAppCulled(*s.geometry)) {
+				continue;
+			}
 			const auto it = _assets.find(s.assetKey);
 			if (it == _assets.end() || !it->second.built || !it->second.blasBuffer) {
 				continue;
 			}
 			const auto& a = it->second;
+			const std::uint8_t instMask = s.castsShadows ?
+			                                  (s.isAlphaTest ? kRtMaskAlphaTest : kRtMaskStatic) :
+			                                  kRtMaskNonShadowCaster;
 			pushInstance(
 				s.transform3x4,
 				a.blasBuffer->GetGPUVirtualAddress(),
-				s.isAlphaTest ? kRtMaskAlphaTest : kRtMaskStatic,
+				instMask,
 				s.isAlphaTest ? RtLayerKind::kAlphaTest : RtLayerKind::kStatic,
 				s.isTwoSided, s.isAlphaTest, a.isIndexed, false,
 				s.materialId, a.geoAlloc, a.geoAlloc);
@@ -2141,7 +2182,7 @@ namespace cs::render::d3d12
 
 		// Layer 1b & 2: Extra kTreeAnim foliage & kMoving doors/elevators (live 3x4 transform every frame!)
 		for (const auto& [geom, leaf] : _extraLeaves) {
-			if (!leaf.geometry || leaf.geometry->GetAppCulled()) {
+			if (!leaf.geometry || IsAncestorAppCulled(*leaf.geometry)) {
 				continue;
 			}
 			const auto it = _assets.find(leaf.assetKey);
@@ -2151,10 +2192,13 @@ namespace cs::render::d3d12
 			const auto& a = it->second;
 			float liveXform[3][4]{};
 			FillTransform3x4FromNiTransform(liveXform, leaf.geometry->world);
+			const std::uint8_t instMask = leaf.castsShadows ?
+			                                  (leaf.isMoving ? kRtMaskMoving : kRtMaskAlphaTest) :
+			                                  kRtMaskNonShadowCaster;
 			pushInstance(
 				liveXform,
 				a.blasBuffer->GetGPUVirtualAddress(),
-				leaf.isMoving ? kRtMaskMoving : kRtMaskAlphaTest,
+				instMask,
 				leaf.isMoving ? RtLayerKind::kMoving : RtLayerKind::kAlphaTest,
 				leaf.isTwoSided, leaf.isAlphaTest, a.isIndexed, false,
 				leaf.materialId, a.geoAlloc, a.geoAlloc);
@@ -2169,7 +2213,9 @@ namespace cs::render::d3d12
 			if (ait == _assets.end()) {
 				continue;
 			}
-			const std::uint8_t mask = (shape.isPlayer && isFirstPerson) ? kRtMaskFirstPersonPlayer : kRtMaskDynamicActor;
+			const std::uint8_t mask = (shape.isPlayer && isFirstPerson) ? kRtMaskFirstPersonPlayer :
+			                          shape.castsShadows                ? kRtMaskDynamicActor :
+			                                                              kRtMaskNonShadowCaster;
 			if (shape.isSkinned) {
 				if (!shape.blasBuiltOnce || !shape.blasBuffer || !shape.dynAlloc.Valid()) {
 					continue;
@@ -2615,7 +2661,7 @@ namespace cs::render::d3d12
 			const auto* pcam = RE::PlayerCamera::GetSingleton();
 			const bool isFirstPerson = pcam && pcam->currentState && pcam->currentState->id == RE::CameraState::kFirstPerson;
 			rc.flags = (_materials.HasAlphaAtlas() ? 1u : 0u) | (useCanonDepth ? 2u : 0u);
-			rc.pad0 = isFirstPerson ? 0x1Fu : 0xFFu;
+			rc.pad0 = isFirstPerson ? 0xDFu : 0xFFu;
 
 			a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &rc, 0);
 			a_list4->SetComputeRootConstantBufferView(D3D12ShaderPipeline::kFrameCbv, upCam.gpuAddress);

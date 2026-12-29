@@ -37,12 +37,21 @@ namespace cs::render::d3d12
 			LogSink a_log) noexcept
 		{
 			const auto& desc = a_tex.desc11;
+			const bool isArray = desc.ArraySize > 1u;
 			if (desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) {
 				D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
 				srvDesc.Format = desc.Format;
-				srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-				srvDesc.Texture2D.MostDetailedMip = 0;
-				srvDesc.Texture2D.MipLevels = desc.MipLevels ? desc.MipLevels : 1;
+				if (isArray) {
+					srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+					srvDesc.Texture2DArray.MostDetailedMip = 0;
+					srvDesc.Texture2DArray.MipLevels = desc.MipLevels ? desc.MipLevels : 1;
+					srvDesc.Texture2DArray.FirstArraySlice = 0;
+					srvDesc.Texture2DArray.ArraySize = desc.ArraySize;
+				} else {
+					srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+					srvDesc.Texture2D.MostDetailedMip = 0;
+					srvDesc.Texture2D.MipLevels = desc.MipLevels ? desc.MipLevels : 1;
+				}
 				const HRESULT hr = a_device11->CreateShaderResourceView(a_tex.texture11.get(), &srvDesc, a_tex.srv11.put());
 				if (FAILED(hr)) {
 					Emit(a_log, LogLevel::kError, std::format("SharedChannelTexture '{}' CreateSRV failed (fmt={}, hr={:#010x})", a_name, static_cast<unsigned>(desc.Format), static_cast<std::uint32_t>(hr)));
@@ -53,8 +62,15 @@ namespace cs::render::d3d12
 			if (desc.BindFlags & D3D11_BIND_UNORDERED_ACCESS) {
 				D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
 				uavDesc.Format = desc.Format;
-				uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-				uavDesc.Texture2D.MipSlice = 0;
+				if (isArray) {
+					uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY;
+					uavDesc.Texture2DArray.MipSlice = 0;
+					uavDesc.Texture2DArray.FirstArraySlice = 0;
+					uavDesc.Texture2DArray.ArraySize = desc.ArraySize;
+				} else {
+					uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+					uavDesc.Texture2D.MipSlice = 0;
+				}
 				const HRESULT hr = a_device11->CreateUnorderedAccessView(a_tex.texture11.get(), &uavDesc, a_tex.uav11.put());
 				if (FAILED(hr)) {
 					Emit(a_log, LogLevel::kError, std::format("SharedChannelTexture '{}' CreateUAV failed (fmt={}, hr={:#010x})", a_name, static_cast<unsigned>(desc.Format), static_cast<std::uint32_t>(hr)));
@@ -249,16 +265,25 @@ namespace cs::render::d3d12
 			return false;
 		}
 		const auto resDesc = resource12->GetDesc();
+		const bool isArray = resDesc.DepthOrArraySize > 1u;
 		if (srvIndex12 == kInvalidDescriptorIndex &&
 			(resDesc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) == 0) {
 			const auto alloc = a_descriptors.AllocatePersistent();
 			if (alloc.Valid()) {
 				D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc{};
 				srvDesc.Format = desc11.Format != DXGI_FORMAT_UNKNOWN ? desc11.Format : resDesc.Format;
-				srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
 				srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-				srvDesc.Texture2D.MostDetailedMip = 0;
-				srvDesc.Texture2D.MipLevels = resDesc.MipLevels;
+				if (isArray) {
+					srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+					srvDesc.Texture2DArray.MostDetailedMip = 0;
+					srvDesc.Texture2DArray.MipLevels = resDesc.MipLevels;
+					srvDesc.Texture2DArray.FirstArraySlice = 0;
+					srvDesc.Texture2DArray.ArraySize = resDesc.DepthOrArraySize;
+				} else {
+					srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+					srvDesc.Texture2D.MostDetailedMip = 0;
+					srvDesc.Texture2D.MipLevels = resDesc.MipLevels;
+				}
 				a_device12->CreateShaderResourceView(resource12.get(), &srvDesc, alloc.cpu);
 				srvIndex12 = alloc.index;
 			}
@@ -269,8 +294,15 @@ namespace cs::render::d3d12
 			if (alloc.Valid()) {
 				D3D12_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
 				uavDesc.Format = desc11.Format != DXGI_FORMAT_UNKNOWN ? desc11.Format : resDesc.Format;
-				uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-				uavDesc.Texture2D.MipSlice = 0;
+				if (isArray) {
+					uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
+					uavDesc.Texture2DArray.MipSlice = 0;
+					uavDesc.Texture2DArray.FirstArraySlice = 0;
+					uavDesc.Texture2DArray.ArraySize = resDesc.DepthOrArraySize;
+				} else {
+					uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+					uavDesc.Texture2D.MipSlice = 0;
+				}
 				a_device12->CreateUnorderedAccessView(resource12.get(), nullptr, &uavDesc, alloc.cpu);
 				uavIndex12 = alloc.index;
 			}

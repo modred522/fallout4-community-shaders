@@ -45,7 +45,7 @@ namespace cs::render::d3d12
 		kRtMaskDynamicActor = 1u << 3,
 		kRtMaskDistantSnan = 1u << 4,
 		kRtMaskFirstPersonPlayer = 1u << 5,
-		kRtMaskGlass = 1u << 6  // Reserved for Phase D2 translucent glass (skipped by sun/GI, hit by reflections)
+		kRtMaskNonShadowCaster = 1u << 6  // Non-shadow-casting visible geometry (lamp globes, glass shades, emissives): skipped by shadow rays, hit by GI/reflections
 	};
 
 	enum class RtDebugViewMode : std::uint32_t
@@ -217,12 +217,14 @@ namespace cs::render::d3d12
 
 		struct StaticSlotEntry
 		{
+			const RE::BSGeometry* geometry = nullptr;
 			std::uint64_t assetKey = 0;
 			std::uint32_t materialId = 0;
 			float transform3x4[3][4]{};
 			bool active = false;
 			bool isAlphaTest = false;
 			bool isTwoSided = false;
+			bool castsShadows = true;
 			RE::NiBound bound{};
 		};
 
@@ -236,6 +238,7 @@ namespace cs::render::d3d12
 			bool isTreeAnim = false;
 			bool isAlphaTest = false;
 			bool isTwoSided = false;
+			bool castsShadows = true;
 			std::uint64_t lastSeenFrame = 0;
 		};
 
@@ -254,6 +257,7 @@ namespace cs::render::d3d12
 			bool isPlayer = false;
 			bool isAlphaTest = false;
 			bool isTwoSided = false;
+			bool castsShadows = true;
 			DirectX::XMFLOAT3 skinOrigin{ 0.0f, 0.0f, 0.0f };
 			float rigidTransform3x4[3][4]{};
 			std::uint64_t lastSeenFrame = 0;

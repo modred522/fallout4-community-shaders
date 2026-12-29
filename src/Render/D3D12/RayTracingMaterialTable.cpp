@@ -42,6 +42,42 @@ namespace cs::render::d3d12
 			return std::bit_cast<float>(fBits);
 		}
 
+		[[nodiscard]] bool IsSrgbFormat(DXGI_FORMAT a_fmt) noexcept
+		{
+			switch (a_fmt) {
+			case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+			case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+			case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
+			case DXGI_FORMAT_BC1_UNORM_SRGB:
+			case DXGI_FORMAT_BC2_UNORM_SRGB:
+			case DXGI_FORMAT_BC3_UNORM_SRGB:
+			case DXGI_FORMAT_BC7_UNORM_SRGB:
+				return true;
+			default:
+				return false;
+			}
+		}
+
+		[[nodiscard]] bool FormatHasAlphaChannel(DXGI_FORMAT a_fmt) noexcept
+		{
+			switch (a_fmt) {
+			case DXGI_FORMAT_BC4_UNORM:
+			case DXGI_FORMAT_BC4_SNORM:
+			case DXGI_FORMAT_BC5_UNORM:
+			case DXGI_FORMAT_BC5_SNORM:
+			case DXGI_FORMAT_BC6H_UF16:
+			case DXGI_FORMAT_BC6H_SF16:
+			case DXGI_FORMAT_R8_UNORM:
+			case DXGI_FORMAT_R8G8_UNORM:
+			case DXGI_FORMAT_B8G8R8X8_UNORM:
+			case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
+			case DXGI_FORMAT_R11G11B10_FLOAT:
+				return false;
+			default:
+				return true;
+			}
+		}
+
 		[[nodiscard]] std::uint64_t HashMaterialKey(
 			const void* a_diffuse,
 			float a_alphaRef,
@@ -142,35 +178,40 @@ namespace cs::render::d3d12
 			}
 		}
 
-		// 3. Shared 128x128 R8_UNORM single-tile staging texture for alpha cutout extraction
+		// 3. Shared 128x128x16 R8_UNORM multi-tile staging array (256 KiB) for batched alpha cutout extraction
 		D3D11_TEXTURE2D_DESC tileDesc{};
 		tileDesc.Width = kAlphaTileSize;
 		tileDesc.Height = kAlphaTileSize;
 		tileDesc.MipLevels = 1;
-		tileDesc.ArraySize = 1;
+		tileDesc.ArraySize = kAlphaStagingSlices;
 		tileDesc.Format = DXGI_FORMAT_R8_UNORM;
 		tileDesc.SampleDesc.Count = 1;
 		tileDesc.Usage = D3D11_USAGE_DEFAULT;
 		tileDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
 		_alphaTileStaging = _backend->CreateSharedChannelTexture(tileDesc, "RT/AlphaTileStaging", SharedOrigin::kD3D11, false);
 
-		// 4. Tiny 1024x1 R16G16B16A16_FLOAT D3D11 texture + CPU staging for async diffuse average albedo extraction
-		D3D11_TEXTURE2D_DESC rowDesc{};
-		rowDesc.Width = 1024;
-		rowDesc.Height = 1;
-		rowDesc.MipLevels = 1;
-		rowDesc.ArraySize = 1;
-		rowDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-		rowDesc.SampleDesc.Count = 1;
-		rowDesc.Usage = D3D11_USAGE_DEFAULT;
-		rowDesc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
-		if (SUCCEEDED(dev11->CreateTexture2D(&rowDesc, nullptr, _albedoRowTex.put()))) {
-			(void)dev11->CreateUnorderedAccessView(_albedoRowTex.get(), nullptr, _albedoRowUAV.put());
+		// 4. Double-buffered 1024x1 R16G16B16A16_FLOAT D3D11 texture + CPU staging for zero-stall async diffuse albedo extraction
+		for (auto& slot : _albedoSlots) {
+			D3D11_TEXTURE2D_DESC rowDesc{};
+			rowDesc.Width = 1024;
+			rowDesc.Height = 1;
+			rowDesc.MipLevels = 1;
+			rowDesc.ArraySize = 1;
+			rowDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+			rowDesc.SampleDesc.Count = 1;
+			rowDesc.Usage = D3D11_USAGE_DEFAULT;
+			rowDesc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+			if (SUCCEEDED(dev11->CreateTexture2D(&rowDesc, nullptr, slot.tex.put()))) {
+				(void)dev11->CreateUnorderedAccessView(slot.tex.get(), nullptr, slot.uav.put());
+			}
+			rowDesc.Usage = D3D11_USAGE_STAGING;
+			rowDesc.BindFlags = 0;
+			rowDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			(void)dev11->CreateTexture2D(&rowDesc, nullptr, slot.staging.put());
+			slot.matIds.clear();
+			slot.pending = false;
 		}
-		rowDesc.Usage = D3D11_USAGE_STAGING;
-		rowDesc.BindFlags = 0;
-		rowDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-		(void)dev11->CreateTexture2D(&rowDesc, nullptr, _albedoRowStaging.put());
+		_alphaSliceReady.fill(0u);
 
 		// Reserve slot 0 as neutral default fallback material.
 		_materials.clear();
@@ -214,17 +255,20 @@ namespace cs::render::d3d12
 				_alphaTileStaging.reset();
 			}
 		}
-		_albedoRowTex = nullptr;
-		_albedoRowUAV = nullptr;
-		_albedoRowStaging = nullptr;
+		for (auto& slot : _albedoSlots) {
+			slot.tex = nullptr;
+			slot.uav = nullptr;
+			slot.staging = nullptr;
+			slot.matIds.clear();
+			slot.pending = false;
+		}
 		_materials.clear();
 		_matKeyToId.clear();
 		_alphaTexToSlice.clear();
+		_alphaSliceReady.fill(0u);
 		_pendingThumbs.clear();
 		_pendingAlphaCopies12.clear();
-		_inFlightAlbedoMatIds.clear();
 		_nextAlphaSlice = 0;
-		_albedoReadbackPending = false;
 		_materialsDirty = false;
 		_initialized = false;
 	}
@@ -235,12 +279,24 @@ namespace cs::render::d3d12
 		_materials.emplace_back();
 		_matKeyToId.clear();
 		_alphaTexToSlice.clear();
+		_alphaSliceReady.fill(0u);
 		_pendingThumbs.clear();
 		_pendingAlphaCopies12.clear();
-		_inFlightAlbedoMatIds.clear();
+		for (auto& slot : _albedoSlots) {
+			slot.matIds.clear();
+			slot.pending = false;
+		}
 		_nextAlphaSlice = 0;
-		_albedoReadbackPending = false;
 		_materialsDirty = true;
+	}
+
+	bool RayTracingMaterialTable::HasValidAlphaSlice(std::uint32_t a_materialId) const noexcept
+	{
+		if (a_materialId >= _materials.size()) {
+			return false;
+		}
+		const std::uint32_t slice = _materials[a_materialId].flagsAndSlice[0];
+		return slice < kMaxAlphaSlices && _alphaSliceReady[slice] != 0u;
 	}
 
 	std::uint32_t RayTracingMaterialTable::AcquireFromGeometry(
@@ -307,9 +363,18 @@ namespace cs::render::d3d12
 			}
 		}
 
+		bool decodeSrgb = true;
+		bool srvHasAlpha = true;
+		if (diffSrv) {
+			D3D11_SHADER_RESOURCE_VIEW_DESC sDesc{};
+			diffSrv->GetDesc(&sDesc);
+			decodeSrgb = !IsSrgbFormat(sDesc.Format);
+			srvHasAlpha = FormatHasAlphaChannel(sDesc.Format);
+		}
+
 		std::uint32_t alphaSlice = 0xFFFFu;
 		bool needAlphaExtract = false;
-		if (a_isAlphaTest && diffTex && diffSrv && _alphaAtlas) {
+		if (a_isAlphaTest && srvHasAlpha && diffTex && diffSrv && _alphaAtlas) {
 			if (const auto ait = _alphaTexToSlice.find(diffTex); ait != _alphaTexToSlice.end()) {
 				alphaSlice = ait->second;
 			} else if (_nextAlphaSlice < kMaxAlphaSlices) {
@@ -320,15 +385,15 @@ namespace cs::render::d3d12
 		}
 
 		RtMaterialSummary summary{};
-		// Seed initial albedo before async GPU mip-tail sample completes (foliage green / neutral grey).
+		// Seed physically plausible Kodak 18% linear fallback before async GPU mip-tail sample completes (~2 frames).
 		if ((rtFlags & kRtMatFoliage) != 0u) {
-			summary.albedoRoughness[0] = 0.14f;
-			summary.albedoRoughness[1] = 0.24f;
-			summary.albedoRoughness[2] = 0.08f;
+			summary.albedoRoughness[0] = 0.08f;
+			summary.albedoRoughness[1] = 0.14f;
+			summary.albedoRoughness[2] = 0.05f;
 		} else {
-			summary.albedoRoughness[0] = 0.35f;
-			summary.albedoRoughness[1] = 0.35f;
-			summary.albedoRoughness[2] = 0.35f;
+			summary.albedoRoughness[0] = 0.18f;
+			summary.albedoRoughness[1] = 0.18f;
+			summary.albedoRoughness[2] = 0.18f;
 		}
 		summary.albedoRoughness[3] = roughness;
 
@@ -356,6 +421,7 @@ namespace cs::render::d3d12
 			PendingThumbJob job{};
 			job.materialId = id;
 			job.alphaSlice = needAlphaExtract ? alphaSlice : 0xFFFFu;
+			job.decodeSrgb = decodeSrgb;
 			job.diffuseSRV.copy_from(diffSrv);
 			_pendingThumbs.push_back(std::move(job));
 		}
@@ -440,76 +506,88 @@ namespace cs::render::d3d12
 		ID3D11DeviceContext* a_context11,
 		SharedGeometryRing& a_ring) noexcept
 	{
-		if (!_initialized || !a_context11 || !_albedoRowUAV || !_albedoRowStaging) {
+		if (!_initialized || !a_context11) {
 			return;
 		}
 
-		// 1. Harvest previous frame's async mip-tail average albedo readback (non-blocking DO_NOT_WAIT -> zero GPU stall!).
-		if (_albedoReadbackPending && !_inFlightAlbedoMatIds.empty()) {
-			D3D11_MAPPED_SUBRESOURCE mapped{};
-			if (SUCCEEDED(a_context11->Map(_albedoRowStaging.get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped))) {
-				const auto* row = static_cast<const std::uint16_t*>(mapped.pData);
-				for (std::uint32_t i = 0; i < _inFlightAlbedoMatIds.size() && i < 1024u; ++i) {
-					const std::uint32_t matId = _inFlightAlbedoMatIds[i];
-					if (matId >= _materials.size()) {
-						continue;
+		// 1. Harvest all ready async mip-tail linear albedo readback slots (non-blocking DO_NOT_WAIT -> zero GPU stall!).
+		AlbedoReadbackSlot* freeSlot = nullptr;
+		for (auto& slot : _albedoSlots) {
+			if (!slot.uav || !slot.staging) {
+				continue;
+			}
+			if (slot.pending && !slot.matIds.empty()) {
+				D3D11_MAPPED_SUBRESOURCE mapped{};
+				if (SUCCEEDED(a_context11->Map(slot.staging.get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped))) {
+					const auto* row = static_cast<const std::uint16_t*>(mapped.pData);
+					for (std::uint32_t i = 0; i < slot.matIds.size() && i < 1024u; ++i) {
+						const std::uint32_t matId = slot.matIds[i];
+						if (matId >= _materials.size()) {
+							continue;
+						}
+						const float r = std::clamp(HalfToFloat(row[i * 4u + 0u]), 0.01f, 0.90f);
+						const float g = std::clamp(HalfToFloat(row[i * 4u + 1u]), 0.01f, 0.90f);
+						const float b = std::clamp(HalfToFloat(row[i * 4u + 2u]), 0.01f, 0.90f);
+						if (std::isfinite(r) && std::isfinite(g) && std::isfinite(b)) {
+							_materials[matId].albedoRoughness[0] = r;
+							_materials[matId].albedoRoughness[1] = g;
+							_materials[matId].albedoRoughness[2] = b;
+							_materialsDirty = true;
+						}
 					}
-					const float r = std::clamp(HalfToFloat(row[i * 4u + 0u]), 0.01f, 1.0f);
-					const float g = std::clamp(HalfToFloat(row[i * 4u + 1u]), 0.01f, 1.0f);
-					const float b = std::clamp(HalfToFloat(row[i * 4u + 2u]), 0.01f, 1.0f);
-					if (std::isfinite(r) && std::isfinite(g) && std::isfinite(b)) {
-						_materials[matId].albedoRoughness[0] = r;
-						_materials[matId].albedoRoughness[1] = g;
-						_materials[matId].albedoRoughness[2] = b;
-						_materialsDirty = true;
-					}
+					a_context11->Unmap(slot.staging.get(), 0);
+					slot.matIds.clear();
+					slot.pending = false;
 				}
-				a_context11->Unmap(_albedoRowStaging.get(), 0);
-				_inFlightAlbedoMatIds.clear();
-				_albedoReadbackPending = false;
+			}
+			if (!slot.pending && !freeSlot) {
+				freeSlot = &slot;
 			}
 		}
 
-		if (_pendingThumbs.empty() || _albedoReadbackPending) {
+		if (_pendingThumbs.empty() || !freeSlot) {
 			return;
 		}
 
-		// 2. Sample up to 32 new diffuse textures per frame (and at most 1 alpha cutout tile per frame since staging is 1 tile).
-		constexpr std::uint32_t kMaxPerFrame = 32u;
+		// 2. Process up to 256 diffuse linear albedos + 16 alpha cutout tiles per frame (~0.1s convergence in Boston!).
+		constexpr std::uint32_t kMaxPerFrame = 256u;
 		std::uint32_t processed = 0;
-		bool wroteAlphaTile = false;
+		std::uint32_t alphaStagingUsed = 0;
 		std::vector<PendingThumbJob> deferred;
 
 		for (auto& job : _pendingThumbs) {
 			const bool wantsAlpha = (job.alphaSlice != 0xFFFFu);
-			if (processed >= kMaxPerFrame || (wantsAlpha && wroteAlphaTile)) {
+			if (processed >= kMaxPerFrame || (wantsAlpha && alphaStagingUsed >= kAlphaStagingSlices)) {
 				deferred.push_back(std::move(job));
 				continue;
 			}
-			const std::uint32_t rowSlot = static_cast<std::uint32_t>(_inFlightAlbedoMatIds.size());
+			const std::uint32_t rowSlot = static_cast<std::uint32_t>(freeSlot->matIds.size());
 			if (rowSlot >= 1024u) {
 				deferred.push_back(std::move(job));
 				continue;
 			}
+			const std::uint32_t stagingSlice = wantsAlpha ? alphaStagingUsed : 0u;
 			a_ring.SampleMaterialThumbD3D11(
 				a_context11,
 				job.diffuseSRV.get(),
-				_albedoRowUAV.get(),
+				freeSlot->uav.get(),
 				(wantsAlpha && _alphaTileStaging) ? _alphaTileStaging->uav11.get() : nullptr,
 				rowSlot,
-				wantsAlpha);
-			_inFlightAlbedoMatIds.push_back(job.materialId);
+				wantsAlpha,
+				stagingSlice,
+				job.decodeSrgb);
+			freeSlot->matIds.push_back(job.materialId);
 			if (wantsAlpha && _alphaTileStaging) {
-				_pendingAlphaCopies12.push_back({ .dstSlice = job.alphaSlice });
-				wroteAlphaTile = true;
+				_pendingAlphaCopies12.push_back({ .srcSlice = stagingSlice, .dstSlice = job.alphaSlice });
+				++alphaStagingUsed;
 			}
 			++processed;
 		}
 		_pendingThumbs.swap(deferred);
 
-		if (!_inFlightAlbedoMatIds.empty()) {
-			a_context11->CopyResource(_albedoRowStaging.get(), _albedoRowTex.get());
-			_albedoReadbackPending = true;
+		if (!freeSlot->matIds.empty()) {
+			a_context11->CopyResource(freeSlot->staging.get(), freeSlot->tex.get());
+			freeSlot->pending = true;
 		}
 	}
 
@@ -522,7 +600,7 @@ namespace cs::render::d3d12
 			return;
 		}
 
-		// 1. Copy newly extracted 128x128 alpha cutout tile into D3D12 alpha atlas slice.
+		// 1. Copy newly extracted 128x128 alpha cutout tiles into D3D12 alpha atlas slices.
 		if (!_pendingAlphaCopies12.empty() && _alphaTileStaging && _alphaTileStaging->resource12 && _alphaAtlas) {
 			a_batch.Use(*_alphaTileStaging, D3D12_RESOURCE_STATE_COPY_SOURCE);
 			if (_alphaAtlasState != D3D12_RESOURCE_STATE_COPY_DEST) {
@@ -539,7 +617,7 @@ namespace cs::render::d3d12
 				D3D12_TEXTURE_COPY_LOCATION src{};
 				src.pResource = _alphaTileStaging->resource12.get();
 				src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-				src.SubresourceIndex = 0;
+				src.SubresourceIndex = cp.srcSlice;
 
 				D3D12_TEXTURE_COPY_LOCATION dst{};
 				dst.pResource = _alphaAtlas.get();
@@ -547,6 +625,9 @@ namespace cs::render::d3d12
 				dst.SubresourceIndex = cp.dstSlice;
 
 				a_list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+				if (cp.dstSlice < kMaxAlphaSlices) {
+					_alphaSliceReady[cp.dstSlice] = 1u;
+				}
 			}
 			_pendingAlphaCopies12.clear();
 		}
@@ -623,7 +704,7 @@ namespace cs::render::d3d12
 			bytes += static_cast<std::uint64_t>(kAlphaTileSize) * kAlphaTileSize * kMaxAlphaSlices;
 		}
 		if (_alphaTileStaging) {
-			bytes += static_cast<std::uint64_t>(kAlphaTileSize) * kAlphaTileSize;
+			bytes += static_cast<std::uint64_t>(kAlphaTileSize) * kAlphaTileSize * kAlphaStagingSlices;
 		}
 		return bytes;
 	}

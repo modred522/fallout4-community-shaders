@@ -175,14 +175,16 @@ namespace cs::render::d3d12
 			D3D12_RESOURCE_STATES a_targetPosAttrState,
 			D3D12_RESOURCE_STATES a_targetIdxState) noexcept;
 
-		// Helper for RayTracingMaterialTable: samples 1 diffuse texture's mip-tail albedo & optional 128x128 alpha tile on D3D11.
+		// Helper for RayTracingMaterialTable: samples 1 diffuse texture's mip-tail linear albedo & optional 128x128 alpha tile slice on D3D11.
 		void SampleMaterialThumbD3D11(
 			ID3D11DeviceContext* a_context11,
 			ID3D11ShaderResourceView* a_diffuseSRV,
 			ID3D11UnorderedAccessView* a_albedoRowUAV,
-			ID3D11UnorderedAccessView* a_alphaTileUAV,
+			ID3D11UnorderedAccessView* a_alphaTilesUAV,
 			std::uint32_t a_albedoSlot,
-			bool a_writeAlphaTile) noexcept;
+			bool a_writeAlphaTile,
+			std::uint32_t a_alphaStagingSlice,
+			bool a_decodeSrgb) noexcept;
 
 		// Helper for Phase D1 debug overlay: blits shared D3D12 RGBA8 debug output onto active PostTonemap UAV target.
 		void BlitDebugOverlayD3D11(

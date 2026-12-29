@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <unordered_map>
@@ -41,7 +42,7 @@ namespace cs::render::d3d12
 	// Mirrors RayTracingDebugCS.hlsl RtMaterialSummary (64 bytes).
 	struct alignas(16) RtMaterialSummary
 	{
-		float albedoRoughness[4]{ 0.45f, 0.45f, 0.45f, 0.75f };  // rgb = linear albedo, a = roughness
+		float albedoRoughness[4]{ 0.18f, 0.18f, 0.18f, 0.75f };  // rgb = linear albedo (Kodak 18% neutral fallback), a = roughness
 		float emissiveMetallic[4]{ 0.0f, 0.0f, 0.0f, 0.0f };     // rgb = linear emissive, a = metallic
 		float uvTransform[4]{ 0.0f, 0.0f, 1.0f, 1.0f };          // xy = offset, zw = scale
 		std::uint32_t flagsAndSlice[4]{ 0xFFFFu, 0x3F000000u, 0u, 0u };
@@ -50,13 +51,15 @@ namespace cs::render::d3d12
 	static_assert(sizeof(RtMaterialSummary) == 64);
 
 	// Compact DXR material summary table (64 B/entry) + on-demand 128x128 R8_UNORM alpha cutout atlas
-	// (256 slices max = 4 MiB total; NEVER hooks or copies opaque IMMUTABLE DDS textures).
+	// (512 slices max = 8 MiB total; batched 256 diffuse thumbs + 16 alpha tiles/frame; NEVER copies opaque DDS textures).
 	class RayTracingMaterialTable
 	{
 	public:
 		static constexpr std::uint32_t kMaxMaterials = 8192u;
 		static constexpr std::uint32_t kAlphaTileSize = 128u;
-		static constexpr std::uint32_t kMaxAlphaSlices = 256u;
+		static constexpr std::uint32_t kMaxAlphaSlices = 512u;
+		static constexpr std::uint32_t kAlphaStagingSlices = 16u;
+		static constexpr std::uint32_t kAlbedoReadbackSlots = 2u;
 
 		RayTracingMaterialTable() = default;
 		~RayTracingMaterialTable();
@@ -70,7 +73,7 @@ namespace cs::render::d3d12
 
 		[[nodiscard]] bool IsReady() const noexcept { return _initialized && _materialBuffer != nullptr; }
 
-		// Registers (or deduplicates) a FO4 BSGeometry material and queues async mip-tail albedo + optional alpha cutout extraction.
+		// Registers (or deduplicates) a FO4 BSGeometry material and queues async mip-tail linear albedo + optional alpha cutout extraction.
 		[[nodiscard]] std::uint32_t AcquireFromGeometry(
 			const RE::BSGeometry& a_geometry,
 			bool a_isAlphaTest,
@@ -87,15 +90,19 @@ namespace cs::render::d3d12
 			float a_roughness,
 			std::uint32_t a_flags = kRtMatNone) noexcept;
 
-		// D3D11 side (before JoinD3D11): processes up to kMaxThumbsPerFrame newly registered textures on GPU (0 ms steady-state).
+		// D3D11 side (before JoinD3D11): processes up to 256 diffuse thumbs + 16 alpha cutouts per frame (0 ms steady-state).
 		void FlushPendingThumbsD3D11(ID3D11DeviceContext* a_context11, SharedGeometryRing& a_ring) noexcept;
 
-		// D3D12 side (inside InteropBatchScope): copies any newly baked 128x128 alpha tiles into D3D12 alpha atlas
+		// D3D12 side (inside InteropBatchScope): copies newly baked 128x128 alpha tiles into D3D12 alpha atlas
 		// and uploads dirty RtMaterialSummary entries to the DEFAULT buffer.
 		void FlushD3D12(
 			ID3D12GraphicsCommandList* a_list,
 			std::uint32_t a_frameSlot,
 			InteropBatchScope& a_batch) noexcept;
+
+		// Returns true ONLY when a_materialId has an alpha slice already baked & copied into _alphaAtlas.
+		// Allows TLAS pushInstance() to set FORCE_OPAQUE on all non-alpha / overflow / pending slices (zero RT-core stalls!).
+		[[nodiscard]] bool HasValidAlphaSlice(std::uint32_t a_materialId) const noexcept;
 
 		[[nodiscard]] std::uint32_t MaterialBufferSrv() const noexcept { return _materialSrv; }
 		[[nodiscard]] std::uint32_t AlphaAtlasSrv() const noexcept { return _alphaAtlasSrv; }
@@ -109,12 +116,23 @@ namespace cs::render::d3d12
 		{
 			std::uint32_t materialId = 0;
 			std::uint32_t alphaSlice = 0xFFFFu;
+			bool decodeSrgb = true;
 			winrt::com_ptr<ID3D11ShaderResourceView> diffuseSRV;
 		};
 
 		struct PendingAlphaCopy12
 		{
+			std::uint32_t srcSlice = 0;
 			std::uint32_t dstSlice = 0;
+		};
+
+		struct AlbedoReadbackSlot
+		{
+			winrt::com_ptr<ID3D11Texture2D> tex;
+			winrt::com_ptr<ID3D11UnorderedAccessView> uav;
+			winrt::com_ptr<ID3D11Texture2D> staging;
+			std::vector<std::uint32_t> matIds;
+			bool pending = false;
 		};
 
 		D3D12Backend* _backend = nullptr;
@@ -123,22 +141,19 @@ namespace cs::render::d3d12
 		std::vector<RtMaterialSummary> _materials;
 		std::unordered_map<std::uint64_t, std::uint32_t> _matKeyToId;
 		std::unordered_map<const void*, std::uint32_t> _alphaTexToSlice;
+		std::array<std::uint8_t, kMaxAlphaSlices> _alphaSliceReady{};
 		std::uint32_t _nextAlphaSlice = 0;
 		bool _materialsDirty = true;
 
-		// D3D11->CPU async mip-tail average albedo sampler (1024x1 R16G16B16A16_FLOAT)
-		winrt::com_ptr<ID3D11Texture2D> _albedoRowTex;
-		winrt::com_ptr<ID3D11UnorderedAccessView> _albedoRowUAV;
-		winrt::com_ptr<ID3D11Texture2D> _albedoRowStaging;
-		std::vector<std::uint32_t> _inFlightAlbedoMatIds;
-		bool _albedoReadbackPending = false;
+		// Double-buffered D3D11->CPU async mip-tail linear albedo sampler (2x 1024x1 RGBA16F = 16 KiB total)
+		std::array<AlbedoReadbackSlot, kAlbedoReadbackSlots> _albedoSlots;
 
-		// Shared 128x128 R8_UNORM single-tile staging for copying new alpha cutouts D3D11 -> D3D12 alpha atlas
+		// Shared 128x128x16 R8_UNORM multi-tile staging array (256 KiB) for copying up to 16 alpha cutouts/frame D3D11 -> D3D12
 		std::unique_ptr<SharedChannelTexture> _alphaTileStaging;
 		std::vector<PendingThumbJob> _pendingThumbs;
 		std::vector<PendingAlphaCopy12> _pendingAlphaCopies12;
 
-		// D3D12 DEFAULT material buffer + 128x128x256 R8_UNORM alpha cutout atlas
+		// D3D12 DEFAULT material buffer + 128x128x512 R8_UNORM alpha cutout atlas (8.0 MiB)
 		winrt::com_ptr<ID3D12Resource> _materialBuffer;
 		D3D12_RESOURCE_STATES _materialBufferState = D3D12_RESOURCE_STATE_COMMON;
 		std::uint32_t _materialSrv = kInvalidDescriptorIndex;

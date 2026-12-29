@@ -103,6 +103,8 @@ namespace cs::features
 				*this, [this] { OnPreDeferredLights(); }, cs::engine::HookPriority::Late) ||
 			!cs::engine::RegisterPreDeferredComposite(
 				*this, [this] { OnPreDeferredComposite(); }, cs::engine::HookPriority::Late) ||
+			!cs::engine::RegisterPreImagespace(
+				*this, [this] { OnPreImagespace(); }, cs::engine::HookPriority::Late) ||
 			!cs::engine::RegisterPostTonemap(
 				*this, [this] { OnPostTonemap(); }, cs::engine::HookPriority::Late)) {
 			FailLoad("Failed to register RayTracing render hooks.");
@@ -171,6 +173,7 @@ namespace cs::features
 		_denoiser.Shutdown(false);
 		_lastOutputs = {};
 		_lastRtParams0 = { 0.0f, 0.0f, 0.0f, 0.0f };
+		_lastEffReflections = false;
 		_activeLastFrame.store(false, std::memory_order_relaxed);
 		_vramGuardLevel.store(0u, std::memory_order_relaxed);
 		if (auto* ctx = cs::engine::GetImmediateContext()) {
@@ -365,8 +368,10 @@ namespace cs::features
 		const bool hasSnan = sceneEngine->TryGetSnanSceneDescriptor(snanDesc);
 		const render::d3d12::SnanSceneDescriptor* snanPtr = hasSnan ? &snanDesc : nullptr;
 
-		// 1. D3D11 prep (geometry packing + material thumbs) BEFORE the single JoinD3D11 fence!
+		// 1. D3D11 prep (geometry packing + material thumbs + 32-byte SkyIBL copy) BEFORE the single JoinD3D11 fence!
 		rtScene.PrepareD3D11Sync(ctx, *camera, snanPtr);
+		_denoiser.PrepareD3D11Inputs(ctx, eff.EnableRtGi || eff.EnableRtReflections);
+		_lastEffReflections = eff.EnableRtReflections;
 
 		// Snapshot world lights & current SharedData for D3D12 CB upload.
 		std::span<const light_limit_fix::LightData> worldLights;
@@ -513,6 +518,27 @@ namespace cs::features
 				_lastOutputs.reflectionsProduced,
 				_lastSsrFlags);
 		}
+	}
+
+	void RayTracing::OnPreImagespace()
+	{
+		if (!_activeLastFrame.load(std::memory_order_relaxed) || !_lastEffReflections || !_denoiser.IsReady())
+			return;
+		// Keep PrevSceneColor frozen while a debug view overwrites kMain so debug overlays never feed back!
+		const std::uint32_t uiMode = _uiDebugView.load(std::memory_order_acquire);
+		if (uiMode != 0u || _settings.DebugView != 0u)
+			return;
+		auto* ctx = cs::engine::GetImmediateContext();
+		auto* mainSrv = cs::engine::GetRenderTargetSRV(RE::BSGraphics::RenderTargetID::kMain);
+		const auto res = render::GetRenderResolution();
+		if (!ctx || !mainSrv || res.output.width == 0u || res.output.height == 0u ||
+			res.render.width == 0u || res.render.height == 0u) {
+			return;
+		}
+		_denoiser.CapturePrevSceneColorD3D11(
+			ctx, mainSrv,
+			res.output.width, res.output.height,
+			res.render.width, res.render.height);
 	}
 
 	void RayTracing::OnPostTonemap()

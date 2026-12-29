@@ -12,6 +12,7 @@ static const uint kInvalidDescriptor = 0xFFFFFFFFu;
 static const uint kInvalidAlphaSlice = 0xFFFFu;
 static const uint kLinearWrapSampler = 3u;
 static const uint kLinearClampSampler = 1u;
+static const uint kRtMaskNonShadowCaster = 1u << 6;  // Matches RayTracingScene.h kRtMaskNonShadowCaster
 
 // LightLimitFix LightFlags bits (matches LightData.h)
 static const uint kLightFlagShadowCaster = 1u << 3;
@@ -28,7 +29,7 @@ static const uint kCacheProbeSteps = 4u;
 static const float kCacheBaseCellUnits = 16.0;   // ~0.23 m near camera (matches FO4 interior walls)
 static const float kCacheLevel0Radius = 1024.0;  // ~14.6 m before doubling cell size
 
-// Mirrors RtFrameCB (368 bytes, b1 space0).
+// Mirrors RtFrameCB (384 bytes, b1 space0).
 struct RtFrameCB
 {
 	float4 ViewToWorld[3];       // rows 0..2: xyz = basis rows, w = local camera pos
@@ -47,7 +48,25 @@ struct RtFrameCB
 	uint4 SceneSrvs;             // x = instanceMetaSrv, y = materialSrv, z = alphaAtlasSrv, w = canonDepthSrv
 	uint4 GBufferSrvs;           // x = albedoSrv, y = normalSrv, z = envSrv, w = motionSrv
 	uint4 ExtraSrvs;             // x = matAmbientSrv, y = worldLightsSrv, z = worldConesSrv, w = prevCanonDepthSrv
+	uint4 ExtraSrvs2;            // x = skyIblSrv, y = prevSceneColorSrv, z = prevSceneColorW, w = prevSceneColorH
 };
+
+uint GetPrimaryInstanceMask(RtFrameCB cam)
+{
+	return (cam.FrameAndCounts.z != 0u) ? cam.FrameAndCounts.z : 0xFFu;
+}
+
+uint GetShadowInstanceMask(RtFrameCB cam)
+{
+	return GetPrimaryInstanceMask(cam) & ~kRtMaskNonShadowCaster;
+}
+
+bool HasActiveSun(RtFrameCB cam)
+{
+	bool inInt = cam.SkyZenithAndInInt.w > 0.5;
+	bool intHasSun = (cam.FrameAndCounts.w & 256u) != 0u;
+	return (!inInt || intHasSun) && (dot(cam.SunColorAndMaxDist.rgb, float3(1.0, 1.0, 1.0)) > 1e-4);
+}
 
 // Mirrors RayTracingScene.h RtInstanceMeta (32 bytes).
 struct RtInstanceMeta
@@ -151,7 +170,7 @@ float3 ToneCompress(float3 hdr)
 float3 ToneDecompress(float3 comp)
 {
 	float l = Luminance(comp);
-	return max(comp, 0.0) / max(1.0 - l, 0.02);
+	return max(comp, 0.0) / max(1.0 - l, 0.08);
 }
 
 float3 RGBToYCoCg(float3 rgb)
@@ -327,9 +346,9 @@ float3 LoadShadingNormalWS(RtFrameCB cam, int2 fullPx)
 	return ViewDirToWorld(cam, nVS);
 }
 
-// Reconstructs smooth geometric face normal from 4-neighbor CanonicalDepth taps (one-sided min-jump).
-// Eliminates normal-map self-shadow acne and 10x DLSS/TAA denoiser jitter flicker!
-float3 ReconstructGeoNormalWS(RtFrameCB cam, Texture2D<float> depthTex, int2 fullPx, float centerDepth, float3 centerViewPos, float3 shadingNormalWS)
+// Reconstructs smooth geometric face normal in VIEW SPACE from 4-neighbor CanonicalDepth taps (one-sided min-jump).
+// Used both for ray-origin biasing and 5x-faster plane-distance A-Trous denoising (1 depth load per neighbor!).
+float3 ReconstructGeoNormalVS(RtFrameCB cam, Texture2D<float> depthTex, int2 fullPx, float centerDepth, float3 centerViewPos, float3 shadingNormalVS)
 {
 	int2 maxPx = max(int2(cam.RenderAndPrevDims.xy) - 1, int2(0, 0));
 	int2 pxL = int2(max(fullPx.x - 1, 0), fullPx.y);
@@ -360,15 +379,34 @@ float3 ReconstructGeoNormalWS(RtFrameCB cam, Texture2D<float> depthTex, int2 ful
 			float3 geoVS = cross(dPdy, dPdx);
 			float lenSq = dot(geoVS, geoVS);
 			if (lenSq > 1e-8) {
-				float3 geoWS = ViewDirToWorld(cam, geoVS * rsqrt(lenSq));
-				if (dot(geoWS, shadingNormalWS) < 0.0)
-					geoWS = -geoWS;
-				if (dot(geoWS, shadingNormalWS) > 0.20)
-					return geoWS;
+				geoVS *= rsqrt(lenSq);
+				if (dot(geoVS, shadingNormalVS) < 0.0)
+					geoVS = -geoVS;
+				if (dot(geoVS, shadingNormalVS) > 0.20)
+					return geoVS;
 			}
 		}
 	}
-	return shadingNormalWS;
+	return shadingNormalVS;
+}
+
+float3 LoadShadingNormalVS(RtFrameCB cam, int2 fullPx)
+{
+	if ((cam.FrameAndCounts.w & 2u) == 0u || cam.GBufferSrvs.y == kInvalidDescriptor)
+		return float3(0.0, 0.0, -1.0);
+	Texture2D<float4> normalTex = ResourceDescriptorHeap[cam.GBufferSrvs.y];
+	return DecodeFO4ViewNormal(normalTex.Load(int3(fullPx, 0)).xy);
+}
+
+// Reconstructs smooth geometric face normal in WORLD SPACE from 4-neighbor CanonicalDepth taps (one-sided min-jump).
+float3 ReconstructGeoNormalWS(RtFrameCB cam, Texture2D<float> depthTex, int2 fullPx, float centerDepth, float3 centerViewPos, float3 shadingNormalWS)
+{
+	float3 shadingVS = LoadShadingNormalVS(cam, fullPx);
+	float3 geoVS = ReconstructGeoNormalVS(cam, depthTex, fullPx, centerDepth, centerViewPos, shadingVS);
+	float3 geoWS = ViewDirToWorld(cam, geoVS);
+	if (dot(geoWS, shadingNormalWS) < 0.0)
+		geoWS = -geoWS;
+	return (dot(geoWS, shadingNormalWS) > 0.20) ? geoWS : shadingNormalWS;
 }
 
 // Exact 1:1 match with FO4 ScreenSpaceReflections TraceCS.hlsl & WetnessEffects SurfaceWetness.hlsl:
@@ -407,17 +445,22 @@ bool LoadSurfaceReflectionMaterial(RtFrameCB cam, int2 fullPx, out float outRoug
 		return true;
 	}
 
-	// Non-PBR legacy materials: match TraceCS.hlsl lines 49-68 exactly!
+	// Non-PBR legacy materials: match HairSpecularConsumer.hlsli:79, SurfaceWetness.hlsl:12 & TraceCS.hlsl!
+	// Hair (1), Pip-Boy screen (4), Skin/Face (5), Foliage (253), and Eye (254) never receive deferred RT reflections.
+	bool isHair = abs(cls - 1.0) < 0.5;
+	bool isPipBoy = abs(cls - 4.0) < 0.5;
+	bool isSkin = abs(cls - 5.0) < 0.5;
 	bool isFoliage = abs(cls - 253.0) < 0.5;
 	bool isEye = abs(cls - 254.0) < 0.5;
+	if (isHair || isPipBoy || isSkin || isFoliage || isEye)
+		return false;
+
 	bool isWaterSurface = (env.y > 253.5 / 255.0) && (env.x > 0.01);
 	if (isWaterSurface) {
 		outRoughness = clamp(pow(saturate(1.0 - mat.x), 1.5), 0.04, 1.0);
 		outWetPuddle = saturate(env.x);
 		return true;
 	}
-	if (isFoliage || isEye)
-		return false;
 
 	bool hasAuthoredEnv = (env.y > 0.5 / 255.0);
 	bool hasSSRMask = (env.x > 0.01);
@@ -659,23 +702,98 @@ float3 EvaluateDalcLinear(RtFrameCB cam, float3 normalWS)
 	return pow(c, 2.2);
 }
 
+// Evaluates ImageBasedLighting's physical 4x1 SkyIBL L1 SH at -rayDir (fo4-skyrim-shared-pitfalls Rule 3!).
+float3 EvaluateSkyIBLRadiance(RtFrameCB cam, float3 rayDir)
+{
+	Texture2D<float4> skyIbl = ResourceDescriptorHeap[cam.ExtraSrvs2.x];
+	float4 shR = skyIbl.Load(int3(0, 0, 0));
+	float4 shG = skyIbl.Load(int3(1, 0, 0));
+	float4 shB = skyIbl.Load(int3(2, 0, 0));
+	// DiffuseIBLCS projects Sample(-d), so evaluate SH basis at -rayDir!
+	float3 d = -rayDir;
+	float4 basis = float4(
+		0.28209479177,
+		-0.48860251190 * d.y,
+		0.48860251190 * d.z,
+		-0.48860251190 * d.x);
+	float3 sky = max(float3(dot(shR, basis), dot(shG, basis), dot(shB, basis)), 0.0);
+	if (rayDir.z < 0.0) {
+		// Soft physical ground floor when exterior rays escape beyond .snan range
+		float3 hCol = max(cam.SkyHorizonAndGiDist.rgb, 0.0);
+		sky = max(sky, hCol * (0.22 + 0.10 * saturate(1.0 + rayDir.z)));
+	}
+	return sky;
+}
+
 float3 EvaluateSkyMissRadiance(RtFrameCB cam, float3 rayDir)
 {
-	if (cam.SkyZenithAndInInt.w > 0.5) {
-		// Interiors have no sky dome; keep dark ambient floor so closed rooms do not leak sky light.
-		return EvaluateDalcLinear(cam, rayDir) * 0.20;
+	bool inInt = cam.SkyZenithAndInInt.w > 0.5;
+	bool intHasSun = (cam.FrameAndCounts.w & 256u) != 0u;
+	if (inInt && !intHasSun) {
+		// Closed interiors have zero sky dome; never inject flat gray DALC fog (matches GISurfaceRelightCS.hlsl:579!).
+		return float3(0.0, 0.0, 0.0);
+	}
+	if ((cam.FrameAndCounts.w & 512u) != 0u && cam.ExtraSrvs2.x != kInvalidDescriptor) {
+		float3 sky = EvaluateSkyIBLRadiance(cam, rayDir);
+		if (dot(sky, float3(1.0, 1.0, 1.0)) > 1e-4)
+			return sky;
 	}
 	float up = saturate(rayDir.z);
 	float horizonFactor = pow(1.0 - up, 3.0);
 	float3 sky = lerp(cam.SkyZenithAndInInt.rgb, cam.SkyHorizonAndGiDist.rgb, horizonFactor);
-	// Soft ground bounce below horizon when exterior rays escape beyond .snan range
 	if (rayDir.z < 0.0) {
-		sky = cam.SkyHorizonAndGiDist.rgb * (0.28 + 0.12 * saturate(1.0 + rayDir.z));
+		sky = cam.SkyHorizonAndGiDist.rgb * (0.22 + 0.10 * saturate(1.0 + rayDir.z));
 	}
 	return max(sky, 0.0);
 }
 
-// Exact FO4 local light attenuation matching LightLimitFixConsumer.hlsli (inverse-square / linear / vanilla).
+// Exact 1:1 FO4 local light distance + spotlight cone attenuation matching LightLimitFix/Attenuation.hlsli
+// (SCALE=0.8, SCALED_UNITS_SQ = 0.8 * 70^2 = 3920.0, SizeBias in FO4 units^2, exact fadeZone smoothstep, pow(1-d^2, 2.2)!).
+float EvaluateWorldLightAttenuationNoNdotL(
+	RtFrameCB cam,
+	RtWorldLight light,
+	RtWorldCone cone,
+	float3 surfPosAbs,
+	out float3 outLightPosAbs,
+	out float3 outLightDir,
+	out float outDist)
+{
+	outLightPosAbs = light.PositionCamRel + cam.PosAdjust.xyz;
+	float3 toLight = outLightPosAbs - surfPosAbs;
+	float distSq = dot(toLight, toLight);
+	float maxR = max(light.Radius, 1.0);
+	if (distSq >= maxR * maxR || distSq < 1e-4) {
+		outDist = maxR;
+		outLightDir = float3(0.0, 0.0, 1.0);
+		return 0.0;
+	}
+	outDist = sqrt(distSq);
+	outLightDir = toLight / outDist;
+
+	float atten = 0.0;
+	if ((light.LightFlags & kLightFlagInverseSquare) != 0u) {
+		// Exact LightLimitFix::GetAttenuation (SCALED_UNITS_SQ = 0.8 * 70 * 70 = 3920.0; SizeBias is in FO4 units^2!)
+		float invSq = 3920.0 * rcp(distSq + max(light.SizeBias, 1.0));
+		float t = saturate((maxR - outDist) * light.FadeZone);
+		float smoothWin = t * t * (3.0 - 2.0 * t);
+		atten = invSq * smoothWin;
+	} else {
+		float dNorm = saturate(outDist * light.InvRadius);
+		atten = pow(max(0.0, 1.0 - dNorm * dNorm), 2.2);
+	}
+
+	// Optional spotlight cone attenuation (exact match to LightLimitFix ConeData & GISurfaceRelightCS.hlsl:470)
+	if (cone.Exponent > 0.0) {
+		float cosAngle = saturate(dot(-outLightDir, normalize(cone.Direction)));
+		if (cosAngle <= cone.CosHalfAngle)
+			return 0.0;
+		float spot = saturate((cosAngle - cone.CosHalfAngle) / max(1.0 - cone.CosHalfAngle, 1e-4));
+		atten *= min(pow(spot, cone.Exponent), 1.0);
+	}
+
+	return atten * max(light.Fade, 0.0);
+}
+
 float EvaluateWorldLightContribution(
 	RtFrameCB cam,
 	RtWorldLight light,
@@ -685,43 +803,14 @@ float EvaluateWorldLightContribution(
 	out float3 outLightPosAbs,
 	out float outDist)
 {
-	outLightPosAbs = light.PositionCamRel + cam.PosAdjust.xyz;
-	float3 toLight = outLightPosAbs - surfPosAbs;
-	float distSq = dot(toLight, toLight);
-	float maxR = max(light.Radius, 1.0);
-	if (distSq >= maxR * maxR || distSq < 1e-4) {
-		outDist = maxR;
+	float3 L;
+	float atten = EvaluateWorldLightAttenuationNoNdotL(cam, light, cone, surfPosAbs, outLightPosAbs, L, outDist);
+	if (atten <= 1e-5)
 		return 0.0;
-	}
-	outDist = sqrt(distSq);
-	float3 L = toLight / outDist;
 	float NdotL = dot(surfNormalWS, L);
 	if (NdotL <= 0.001)
 		return 0.0;
-
-	float atten = 0.0;
-	if ((light.LightFlags & kLightFlagInverseSquare) != 0u) {
-		float distNorm = saturate(outDist * light.InvRadius);
-		float smoothWindow = saturate(1.0 - distNorm * distNorm * distNorm * distNorm);
-		smoothWindow *= smoothWindow;
-		float dM = outDist * (1.0 / kUnitsPerMeter);
-		atten = smoothWindow / max(dM * dM + max(light.SizeBias, 0.04), 0.04);
-	} else {
-		float dNorm = saturate(outDist * light.InvRadius);
-		atten = saturate(1.0 - dNorm);
-		atten = atten * atten;
-	}
-
-	// Optional spotlight cone attenuation (exact match to LightLimitFix ConeData)
-	if (cone.Exponent > 0.0) {
-		float cosAngle = dot(-L, normalize(cone.Direction));
-		if (cosAngle <= cone.CosHalfAngle)
-			return 0.0;
-		float spot = saturate((cosAngle - cone.CosHalfAngle) / max(1.0 - cone.CosHalfAngle, 1e-4));
-		atten *= pow(spot, cone.Exponent);
-	}
-
-	return atten * max(light.Fade, 0.0) * NdotL;
+	return atten * NdotL;
 }
 
 // -------------------------------------------------------------------------
@@ -780,14 +869,25 @@ float3 LookupRadianceCache(
 	if ((cam.FrameAndCounts.w & 128u) == 0u)
 		return 0.0;
 
-	uint instMask = (cam.FrameAndCounts.z != 0u) ? cam.FrameAndCounts.z : 0xFFu;
+	uint level = ComputeCacheLevel(hitPosAbs, camPosAbs);
+	float cellSize = kCacheBaseCellUnits * exp2(float(level));
+	float maxPlaneOffset = max(cellSize * 0.40, 12.0);
 	float3 liftedHit = hitPosAbs + hitNormalWS * 2.0;
 
-	// Try tenant 0 first, then tenant 1 (separates opposite sides of 8-16 unit FO4 thin interior walls!).
+	// Stochastic tangential cell jitter (+/-0.40 * cellSize along the hit surface plane) turns quantized
+	// world-space hash cubes into continuous Monte Carlo bilinear filtering with zero visible grid seams!
+	// AnchorPos / SamplePos always store the true unjittered hitPosAbs so cells never drift off surfaces.
+	float3 tVec, bVec;
+	BuildOrthonormalBasis(hitNormalWS, tVec, bVec);
+	float2 jitter = (float2(NextFloat01(rng), NextFloat01(rng)) - 0.5) * (cellSize * 0.80);
+	float3 queryPos = hitPosAbs + tVec * jitter.x + bVec * jitter.y;
+
+	// Try tenant 0 first, then tenant 1 (separates parallel co-facing surfaces inside the same cell;
+	// opposite sides of thin interior walls are already separated by 6-face normal quantization).
 	[unroll] for (uint tenant = 0u; tenant < 2u; ++tenant)
 	{
 		uint keyLo, keyHi, baseSlot, faceIdx;
-		ComputeCacheKey(hitPosAbs, hitNormalWS, camPosAbs, tenant, keyLo, keyHi, baseSlot, faceIdx);
+		ComputeCacheKey(queryPos, hitNormalWS, camPosAbs, tenant, keyLo, keyHi, baseSlot, faceIdx);
 
 		int emptySlot = -1;
 		[unroll] for (uint p = 0u; p < kCacheProbeSteps; ++p)
@@ -795,29 +895,16 @@ float3 LookupRadianceCache(
 			uint slotIdx = (baseSlot + p) & kCacheSlotMask;
 			RtCacheSlot s = cacheSlots[slotIdx];
 			if (s.KeyLo == keyLo && s.KeyHi == keyHi) {
-				// Visibility anchor check: prevents thin-wall leakage across opposite rooms!
-				uint openStreak = (s.FlagsAndHist >> 16u) & 0xFFu;
-				bool closed = ((s.FlagsAndHist >> 24u) & 1u) != 0u;
-				bool needVisCheck = closed || (openStreak < 15u) || ((PcgHash(rng++) & 7u) == 0u);
-				bool visible = true;
-				if (needVisCheck) {
-					float3 toAnchor = s.AnchorPosAndPad.xyz - liftedHit;
-					float dist = length(toAnchor);
-					if (dist > 3.0) {
-						float hitT = TraceVisibilityDist(q, tlas, cam, instances, materials,
-							liftedHit, toAnchor / dist, 1.0, max(dist - 2.0, 1.5), instMask, true);
-						visible = (hitT < 0.0);
-					}
-				}
+				float planeOffset = abs(dot(liftedHit - s.AnchorPosAndPad.xyz, hitNormalWS));
+				bool visible = (planeOffset <= maxPlaneOffset);
 				if (visible) {
-					cacheSlots[slotIdx].LastUsedFrame = cam.FrameAndCounts.x;
-					cacheSlots[slotIdx].SamplePosAndPad = float4(hitPosAbs, 1.0);
+					// Keep LastUsedFrame within <= 2 frames of curFrame so RtRadianceCacheCS mode 0 never drops active cells!
+					if (cam.FrameAndCounts.x > s.LastUsedFrame + 1u) {
+						cacheSlots[slotIdx].LastUsedFrame = cam.FrameAndCounts.x;
+						cacheSlots[slotIdx].SamplePosAndPad = float4(hitPosAbs, 1.0);
+					}
 					uint hist = s.FlagsAndHist & 0xFFFFu;
 					return (hist > 0u) ? s.RadianceAndPad.rgb : 0.0;
-				}
-				// Failed visibility test -> mark tenant 0 closed and try tenant 1!
-				if (tenant == 0u) {
-					cacheSlots[slotIdx].FlagsAndHist |= (1u << 24u);
 				}
 				break;
 			}

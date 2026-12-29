@@ -6,6 +6,8 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <DirectXMath.h>
 #include <d3d11_4.h>
@@ -105,6 +107,18 @@ namespace cs::features::ray_tracing
 
 		[[nodiscard]] bool IsReady() const noexcept { return _initialized; }
 
+		// D3D11 side (before JoinD3D11): copies ImageBasedLighting's 4x1 SkyIBL SH texture into a tiny 32-byte shared texture.
+		void PrepareD3D11Inputs(ID3D11DeviceContext* a_context11, bool a_needSkyIbl) noexcept;
+
+		// D3D11 side (OnPreImagespace): captures half-res linear HDR PrevSceneColor from RT::kMain for textured RT reflections.
+		void CapturePrevSceneColorD3D11(
+			ID3D11DeviceContext* a_context11,
+			ID3D11ShaderResourceView* a_mainColorSrv,
+			std::uint32_t a_allocWidth,
+			std::uint32_t a_allocHeight,
+			std::uint32_t a_renderWidth,
+			std::uint32_t a_renderHeight) noexcept;
+
 		// Records all active D2a/D2b/D2c trace & denoise passes into the caller's single D3D12 command list.
 		[[nodiscard]] RtPassOutputs RecordPasses(
 			ID3D12GraphicsCommandList4* a_list4,
@@ -189,6 +203,7 @@ namespace cs::features::ray_tracing
 		void EnsureGiResources(bool a_needed, std::uint32_t a_w, std::uint32_t a_h) noexcept;
 		void EnsureReflResources(bool a_needed, std::uint32_t a_w, std::uint32_t a_h) noexcept;
 		void EnsureHalfScratchResources(bool a_needed, std::uint32_t a_w, std::uint32_t a_h) noexcept;
+		void EnsurePrevSceneColorResources(bool a_needed, std::uint32_t a_halfAllocW, std::uint32_t a_halfAllocH) noexcept;
 		void RefreshCanonicalDepthSrv12() noexcept;
 
 		render::D3D12Backend* _backend = nullptr;
@@ -227,11 +242,22 @@ namespace cs::features::ray_tracing
 		PrivateTexture _sunPing;                                              // R8G8B8A8_UNORM
 		PrivateTexture _sunTileMask;                                          // R8_UINT
 
-		// D2a Local Shadow buffers (ping-pong shared textures directly -> zero redundant history copies!)
+		// D2a Local Shadow buffers (ping-pong shared textures directly + 1 small ping-pong vis for 2-pass A-Trous!)
 		std::array<std::unique_ptr<render::d3d12::SharedChannelTexture>, 2> _sharedLocalTags;  // t62 RGBA16_UINT
 		std::array<std::unique_ptr<render::d3d12::SharedChannelTexture>, 2> _sharedLocalVis;   // t63 RGBA8_UNORM
 		PrivateTexture _localRawTags;
 		PrivateTexture _localRawVis;
+		PrivateTexture _localPingVis;
+
+		// Tiny 4x1 RGBA16F (32 bytes) shared SkyIBL SH from ImageBasedLighting (zero dual-model outdoors!)
+		std::unique_ptr<render::d3d12::SharedChannelTexture> _sharedSkyIbl;
+		bool _skyIblValid = false;
+
+		// Half-res linear HDR PrevSceneColor from RT::kMain (allocated ONLY when RT Reflections enabled -> textured hits!)
+		std::unique_ptr<render::d3d12::SharedChannelTexture> _sharedPrevSceneColor;
+		bool _prevSceneColorValid = false;
+		std::uint32_t _prevSceneColorW = 0;
+		std::uint32_t _prevSceneColorH = 0;
 
 		// D2b Surface-Anchored World-Space Spatial Hash Radiance Cache (17 MiB)
 		PrivateBuffer _cacheSlots;
@@ -267,11 +293,17 @@ namespace cs::features::ray_tracing
 			render::d3d12::kInvalidDescriptorIndex, render::d3d12::kInvalidDescriptorIndex, render::d3d12::kInvalidDescriptorIndex
 		};
 
-		// D3D11 Debug Blit pass
+		// D3D11 Debug Blit & Half-Res PrevSceneColor Downsample passes
 		winrt::com_ptr<ID3D11ComputeShader> _debugBlitCS;
+		winrt::com_ptr<ID3D11ComputeShader> _downsamplePrevColorCS;
 		winrt::com_ptr<ID3D11Buffer> _debugBlitCB;
 		winrt::com_ptr<ID3D11Texture2D> _debugTempTex;
 		winrt::com_ptr<ID3D11UnorderedAccessView> _debugTempUav;
+
+		// Reusable CPU sort scratch for prioritizing nearest/brightest world lights (0 heap allocs steady-state!)
+		std::vector<std::pair<float, std::uint32_t>> _lightOrder;
+		std::vector<light_limit_fix::LightData> _sortedLights;
+		std::vector<light_limit_fix::ConeData> _sortedCones;
 
 		// GPU timings
 		double _lastSunMs = 0.0;

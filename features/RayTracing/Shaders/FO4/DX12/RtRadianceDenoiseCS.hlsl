@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Phase D2b/D2c Pure GPL-3.0 SM6.6 Variance-Guided Spatio-Temporal Radiance Denoiser (SVGF / ReBLUR / FFX DNSR).
 // Handles BOTH Diffuse RTGI (isSpecular == 0 -> t123 GINearField) and Specular RT Reflections (isSpecular == 1 -> t46 SSRDeferredTexture):
-//   mode 0: Temporal accumulation with Karis tone compression, Salvi 2016 YCoCg variance clamping,
-//           Diffuse surface-MV vs Specular Stachowiak 2015 virtual-hit-point parallax reprojection, and DLSS-safe UV clamping.
-//   mode 1: Variance-guided roughness-adaptive A-Trous bilateral wavelet pass (depth + geo-normal + luma edge-stopping).
+//   mode 0: Temporal accumulation with Karis tone compression, 1-spp firefly pre-clamping (eliminates dark-room running white dots!),
+//           exact energy-conserving premultiplied specular blending (zero conf^2 double-darkening!), Salvi 2016 YCoCg variance clamping,
+//           and Specular Stachowiak 2015 virtual-hit-point parallax reprojection.
+//   mode 1: Fast geometric-plane + variance-guided A-Trous bilateral wavelet pass (uses smooth center geoN_VS, NEVER breaks on normal maps!).
 //   mode 2: Final pack to shared D3D11/D3D12 consumer texture (t123 GINearField or premultiplied t46 SSRDeferredTexture).
 
 #include "RtCommon.hlsli"
@@ -57,7 +58,7 @@ ConstantBuffer<RtFrameCB> g_cam : register(b1, space0);
 	}
 
 	// ---------------------------------------------------------------------
-	// Mode 0: Temporal Accumulation + Variance Clamping
+	// Mode 0: Temporal Accumulation + 1-spp Firefly Suppression + Variance Clamping
 	// ---------------------------------------------------------------------
 	if (g_rc.mode == 0u) {
 		Texture2D<float4> rawTex = ResourceDescriptorHeap[g_rc.src0Srv];
@@ -95,14 +96,17 @@ ConstantBuffer<RtFrameCB> g_cam : register(b1, space0);
 			roughness = hd.y;
 		}
 
-		// 3x3 depth-weighted neighborhood moments in Karis-compressed YCoCg space (Salvi 2016)
-		float3 currStraight = isSpec ? ((rawAlpha > 1e-4) ? (rawRgb / rawAlpha) : 0.0) : rawRgb;
-		float3 currComp = ToneCompress(currStraight);
+		// Operate directly on premultiplied rawRgb for BOTH diffuse (a=1) and specular (rad * conf):
+		// Blending premultiplied radiance + alpha linearly is 100% energy-conserving (fixes specular conf^2 double-darkening!).
+		float3 currComp = ToneCompress(rawRgb);
 		float3 m1 = 0.0;
 		float3 m2 = 0.0;
 		float aMin = rawAlpha;
 		float aMax = rawAlpha;
 		float wSum = 0.0;
+		float neighborMaxLuma = 0.0;
+		float neighborSumLuma = 0.0;
+		float neighborW = 0.0;
 
 		[unroll] for (int dy = -1; dy <= 1; ++dy)
 		{
@@ -115,13 +119,19 @@ ConstantBuffer<RtFrameCB> g_cam : register(b1, space0);
 				float dw = (dx == 0 && dy == 0) ? 1.0 : exp(-abs(nZ - centerZ) / max(centerZ * 0.05, 6.0));
 				float4 ns = rawTex.Load(int3(nPx, 0));
 				float na = isSpec ? saturate(ns.a) : 1.0;
-				float3 nStraight = isSpec ? ((na > 1e-4) ? (SanitizeHdr(ns.rgb) / na) : 0.0) : SanitizeHdr(ns.rgb);
-				float3 ycocg = RGBToYCoCg(ToneCompress(nStraight));
+				float3 nComp = ToneCompress(SanitizeHdr(ns.rgb));
+				float3 ycocg = RGBToYCoCg(nComp);
 				m1 += ycocg * dw;
 				m2 += ycocg * ycocg * dw;
 				if (dw > 0.35) {
 					aMin = min(aMin, na);
 					aMax = max(aMax, na);
+					if (!(dx == 0 && dy == 0)) {
+						float nl = Luminance(nComp);
+						neighborMaxLuma = max(neighborMaxLuma, nl);
+						neighborSumLuma += nl * dw;
+						neighborW += dw;
+					}
 				}
 				wSum += dw;
 			}
@@ -130,6 +140,18 @@ ConstantBuffer<RtFrameCB> g_cam : register(b1, space0);
 		float3 mean = m1 * invW;
 		float3 sigma = sqrt(max(0.0, m2 * invW - mean * mean));
 		float spatialVar = max(sigma.x * sigma.x, 1e-4);
+
+		// 1-spp isolated firefly suppressor (for diffuse GI & rough specular; mirror < 0.08 stays untouched!):
+		// Prevents isolated 1-spp spikes from flashing as bright white dots when moving/disoccluding in dark interiors!
+		if ((!isSpec || roughness > 0.10) && neighborW > 1.5) {
+			float currL = Luminance(currComp);
+			float avgNL = neighborSumLuma / neighborW;
+			float fireflyCeil = max(neighborMaxLuma * 1.15, avgNL * 2.25 + 0.04);
+			if (currL > fireflyCeil && currL > 1e-4) {
+				currComp *= fireflyCeil / currL;
+				rawRgb = SanitizeHdr(ToneDecompress(currComp));
+			}
+		}
 
 		bool reset = (g_cam.FrameAndCounts.w & 64u) != 0u;
 		bool canReproj = !reset &&
@@ -158,7 +180,6 @@ ConstantBuffer<RtFrameCB> g_cam : register(b1, space0);
 					float virtSurfHw = prevDepthTex.Load(int3(virtFull, 0));
 					if (IsValidWorldDepth(virtSurfHw)) {
 						float virtSurfZ = HwDepthToViewZ(g_cam, virtSurfHw);
-						// Accept virtual UV only if it stays on the same coplanar reflector!
 						if (abs(virtSurfZ - centerZ) <= max(centerZ * 0.08, 12.0)) {
 							prevUV = uvVirt;
 						}
@@ -188,11 +209,9 @@ ConstantBuffer<RtFrameCB> g_cam : register(b1, space0);
 					float2 prevMom = prevMomTex.SampleLevel(samp, histUV, 0.0);
 
 					float prevA = isSpec ? saturate(prevSample.a) : 1.0;
-					float3 prevStraight = isSpec ? ((prevA > 1e-4) ? (SanitizeHdr(prevSample.rgb) / prevA) : 0.0) : SanitizeHdr(prevSample.rgb);
-					float3 prevYCoCg = RGBToYCoCg(ToneCompress(prevStraight));
+					float3 prevYCoCg = RGBToYCoCg(ToneCompress(SanitizeHdr(prevSample.rgb)));
 
-					// Tighter variance box for mirror reflections (1.35 sigma) vs diffuse GI (2.0 sigma).
-					float gamma = isSpec ? lerp(1.30, 1.85, saturate(roughness * 2.0)) : 2.0;
+					float gamma = isSpec ? lerp(1.35, 1.90, saturate(roughness * 2.0)) : 2.0;
 					float3 clampedPrevComp = max(0.0, YCoCgToRGB(clamp(prevYCoCg, mean - gamma * sigma, mean + gamma * sigma)));
 					float clampedPrevA = isSpec ? clamp(prevA, aMin, aMax) : 1.0;
 
@@ -206,20 +225,22 @@ ConstantBuffer<RtFrameCB> g_cam : register(b1, space0);
 					float blendedA = isSpec ? lerp(clampedPrevA, rawAlpha, alpha) : 1.0;
 					float blendedVar = lerp(prevMom.x, spatialVar, max(alpha, 0.15));
 
-					outHist[a_dtid.xy] = isSpec ? float4(blendedHdr * blendedA, blendedA) : float4(blendedHdr, 1.0);
+					outHist[a_dtid.xy] = float4(blendedHdr, blendedA);
 					outMom[a_dtid.xy] = float2(blendedVar, newHist);
 					return;
 				}
 			}
 		}
 
-		outHist[a_dtid.xy] = isSpec ? float4(rawRgb, rawAlpha) : float4(rawRgb, 1.0);
+		outHist[a_dtid.xy] = float4(rawRgb, rawAlpha);
 		outMom[a_dtid.xy] = float2(spatialVar, 1.0);
 		return;
 	}
 
 	// ---------------------------------------------------------------------
-	// Mode 1: Variance-Guided A-Trous Bilateral Wavelet Pass
+	// Mode 1: Fast Smooth Geo-Plane + Variance-Guided A-Trous Bilateral Pass
+	// Uses smooth center geometric plane normal (never bumpy wood/brick normal map!)
+	// -> eliminates dark-area flashing white dots & checkerboard waffle patterns!
 	// ---------------------------------------------------------------------
 	Texture2D<float4> srcTex = ResourceDescriptorHeap[g_rc.src0Srv];
 	Texture2D<float2> momTex = ResourceDescriptorHeap[g_rc.src1Srv];
@@ -257,14 +278,19 @@ ConstantBuffer<RtFrameCB> g_cam : register(b1, space0);
 
 	float3 centerView = ReconstructViewPos(g_cam, float2(fullPx) + 0.5, centerHw);
 	float centerZ = abs(centerView.z);
-	float3 centerN = LoadShadingNormalWS(g_cam, fullPx);
-	float centerLuma = Luminance(ToneCompress(SanitizeHdr(center.rgb)));
-	float sigmaL = max(sqrt(max(centerMom.x, 1e-5)) * (isSpec ? 2.5 : 3.5), 0.04);
+	float3 centerShadingVS = LoadShadingNormalVS(g_cam, fullPx);
+	float3 centerGeoN_VS = ReconstructGeoNormalVS(g_cam, depthTex, fullPx, centerHw, centerView, centerShadingVS);
+	float invPlaneTol = 1.0 / max(centerZ * 0.018, 2.5);
 
-	// Resolution-independent step scaling + roughness-adaptive lobe width for specular.
-	float resScale = clamp(float(g_rc.width) / 1280.0, 0.75, 2.0);
-	float roughStepScale = isSpec ? lerp(0.45, 1.25, saturate(roughness * 2.0)) : 1.0;
-	int stepPx = max(1, int(round(float(g_rc.stepSize) * resScale * roughStepScale)));
+	float centerLuma = Luminance(ToneCompress(SanitizeHdr(center.rgb)));
+	// Wider luminance sigma when temporal history is fresh (< 4 frames, e.g. while running/turning) -> wipes 1-spp noise immediately!
+	float freshBoost = lerp(2.0, 1.0, saturate((centerMom.y - 1.0) / 4.0));
+	float sigmaL = max(sqrt(max(centerMom.x, 1e-5)) * (isSpec ? 2.5 : 4.0) * freshBoost, 0.06);
+
+	// Keep Pass 0 (stepSize == 1) at stepPx == 1 so every 1-spp isolated spike is dissolved BEFORE widening!
+	float resScale = clamp(float(g_rc.width) / 1920.0, 0.75, 1.5);
+	float roughStepScale = isSpec ? lerp(0.50, 1.20, saturate(roughness * 2.0)) : 1.0;
+	int stepPx = (g_rc.stepSize <= 1u) ? 1 : max(2, int(round(float(g_rc.stepSize) * resScale * roughStepScale)));
 
 	static const float kAtrous[3] = { 1.0, 2.0 / 3.0, 1.0 / 6.0 };
 	float4 sumVal = center;
@@ -283,21 +309,24 @@ ConstantBuffer<RtFrameCB> g_cam : register(b1, space0);
 			if (!IsValidWorldDepth(nHw))
 				continue;
 
-			float nZ = HwDepthToViewZ(g_cam, nHw);
-			float dz = abs(nZ - centerZ) / max(centerZ * 0.025, 4.0);
-			if (dz > 3.0)
+			float3 nView = ReconstructViewPos(g_cam, float2(nFull) + 0.5, nHw);
+			float planeDist = abs(dot(nView - centerView, centerGeoN_VS)) * invPlaneTol;
+			if (planeDist > 3.0)
 				continue;
 
-			float3 nN = LoadShadingNormalWS(g_cam, nFull);
-			float normalExp = isSpec ? 64.0 : 32.0;
-			float wn = pow(saturate(dot(centerN, nN)), normalExp);
-			if (wn < 1e-3)
-				continue;
+			float wn = 1.0;
+			if (isSpec) {
+				// Specular reflections on curved metal respect gentle shading-normal alignment (exp 12 instead of 64)
+				float3 nShadingVS = LoadShadingNormalVS(g_cam, nFull);
+				wn = pow(saturate(dot(centerShadingVS, nShadingVS)), 12.0);
+				if (wn < 1e-3)
+					continue;
+			}
 
 			float4 s = srcTex.Load(int3(nCoord, 0));
 			float sLuma = Luminance(ToneCompress(SanitizeHdr(s.rgb)));
 			float wl = exp(-abs(sLuma - centerLuma) / sigmaL);
-			float wd = exp(-dz * dz);
+			float wd = exp(-planeDist * planeDist);
 			float wk = kAtrous[abs(dx)] * kAtrous[abs(dy)];
 			float w = wk * wd * wn * wl;
 
