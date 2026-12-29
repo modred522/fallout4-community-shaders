@@ -7,8 +7,8 @@
 #include <dxgi1_6.h>
 #include <winrt/base.h>
 
+#include "Render/D3D12/D3D12Channel.h"
 #include "Render/HdrCompose.h"
-#include "Render/InteropBridge.h"
 
 namespace cs::render
 {
@@ -18,17 +18,17 @@ namespace cs::render
 		ID3D11DeviceContext4* context = nullptr;
 		hdr::Compose* compose = nullptr;
 		// What the game drew.
-		SharedD3D11D3D12Texture* proxy = nullptr;
-		SharedD3D11D3D12Texture* output = nullptr;
+		d3d12::SharedChannelTexture* proxy = nullptr;
+		d3d12::SharedChannelTexture* output = nullptr;
 		// Set when the chain is fp16 scRGB: the signal is converted into it.
-		SharedD3D11D3D12Texture* scRgbOutput = nullptr;
+		d3d12::SharedChannelTexture* scRgbOutput = nullptr;
 		UINT width = 0;
 		UINT height = 0;
 		hdr::OutputSettings hdr;
 		bool hdrContainer = false;
 
 		// The signal on screen; null when the container has nothing to show.
-		[[nodiscard]] const SharedD3D11D3D12Texture* ComposeDisplay() const noexcept;
+		[[nodiscard]] const d3d12::SharedChannelTexture* ComposeDisplay() const noexcept;
 	};
 
 	// The swap chain a presenter creates for the facade.
@@ -89,7 +89,7 @@ namespace cs::render
 
 		[[nodiscard]] HRESULT Present(const PresentArgs& a_args) const noexcept;
 		// False, and logged, when the source cannot be copied into the back buffer.
-		[[nodiscard]] bool AcceptsSource(const SharedD3D11D3D12Texture& a_source) const noexcept;
+		[[nodiscard]] bool AcceptsSource(const d3d12::SharedChannelTexture& a_source) const noexcept;
 		// Applied once per change; a rejection is not retried every frame.
 		void ApplyHdrColorSpace(const hdr::OutputSettings& a_settings) noexcept;
 	};

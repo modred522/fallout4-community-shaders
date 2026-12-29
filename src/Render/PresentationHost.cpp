@@ -44,7 +44,7 @@ namespace cs::render
 		(void)Rollback();
 	}
 
-	temporal::ProviderResult PresentationHost::Initialize(InteropBridge& a_bridge,
+	temporal::ProviderResult PresentationHost::Initialize(D3D12Backend& a_bridge,
 		ID3D11Device* a_device, ID3D11DeviceContext* a_context,
 		const DXGI_SWAP_CHAIN_DESC& a_desc, temporal::IFrameGenerationProvider* a_provider,
 		TemporalPresentationCallbacks a_callbacks)
@@ -193,8 +193,8 @@ namespace cs::render
 		const bool quarantined = FrameGenerationQuarantined();
 		if (quarantined) {
 			// The GPU may still read these; the presenter retains its own.
-			InteropBridge::Retain(_proxyBuffer);
-			InteropBridge::Retain(_hdrOutput);
+			D3D12Backend::AbandonOnFault(_proxyBuffer);
+			D3D12Backend::AbandonOnFault(_hdrOutput);
 		}
 		_frameGeneration = nullptr;
 		_presenter.reset();
@@ -230,15 +230,15 @@ namespace cs::render
 		desc.BindFlags = swap_chain_facade::BackBufferBindFlags(_proxyDesc.BufferUsage);
 		auto* device12 = _presenter->NeedsBridgeTextures() ? _bridge->GetD3D12Device() : nullptr;
 		Surfaces surfaces;
-		surfaces.proxy = SharedD3D11D3D12Texture::Create(
+		surfaces.proxy = d3d12::SharedChannelTexture::Create(
 			_device11.get(), device12, desc, "Upscaling/FrameGenerationProxy");
 		if (_hdrContainer) {
 			desc.Format = _presenter->Desc().Format;
 			desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-			surfaces.hdrOutput = SharedD3D11D3D12Texture::Create(
+			surfaces.hdrOutput = d3d12::SharedChannelTexture::Create(
 				_device11.get(), device12, desc, "Present/HdrOutput");
 			if (IsScRgbChain()) {
-				surfaces.scRgbOutput = SharedD3D11D3D12Texture::Create(
+				surfaces.scRgbOutput = d3d12::SharedChannelTexture::Create(
 					_device11.get(), device12, desc, "Present/ScRgbOutput");
 			}
 		}
@@ -306,17 +306,17 @@ namespace cs::render
 
 	UINT PresentationHost::GetFrameSlot() const noexcept { return _frameGeneration ? _frameGeneration->GetFrameSlot() : 0; }
 
-	SharedD3D11D3D12Texture* PresentationHost::GetHudlessTexture() const noexcept
+	d3d12::SharedChannelTexture* PresentationHost::GetHudlessTexture() const noexcept
 	{
 		return _frameGeneration ? _frameGeneration->GetHudlessTexture() : nullptr;
 	}
 
-	SharedD3D11D3D12Texture* PresentationHost::GetDepthTexture() const noexcept
+	d3d12::SharedChannelTexture* PresentationHost::GetDepthTexture() const noexcept
 	{
 		return _frameGeneration ? _frameGeneration->GetDepthTexture() : nullptr;
 	}
 
-	SharedD3D11D3D12Texture* PresentationHost::GetMotionTexture() const noexcept
+	d3d12::SharedChannelTexture* PresentationHost::GetMotionTexture() const noexcept
 	{
 		return _frameGeneration ? _frameGeneration->GetMotionTexture() : nullptr;
 	}
@@ -360,7 +360,7 @@ namespace cs::render
 	}
 
 	std::optional<features::ScRgbProxy> PresentationHost::ScRgbFor(
-		const SharedD3D11D3D12Texture* a_color, float a_whiteNits, bool a_enabled) const noexcept
+		const d3d12::SharedChannelTexture* a_color, float a_whiteNits, bool a_enabled) const noexcept
 	{
 		if (!_hdrContainer || !a_enabled || !a_color)
 			return std::nullopt;

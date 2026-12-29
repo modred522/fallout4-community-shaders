@@ -18,11 +18,11 @@
 #include "NvapiReflexLatency.h"
 #include "PresentationProviders.h"
 #include "Render/Annotation.h"
+#include "Render/D3D12/D3D12Backend.h"
 #include "Render/Engine.h"
 #include "Render/EngineCallSite.h"
 #include "Render/FrameBoundary.h"
 #include "Render/FrameBuffer.h"
-#include "Render/InteropBridge.h"
 #include "Render/PresentationHost.h"
 #include "Render/RendererContext.h"
 #include "Render/TemporalPresentation.h"
@@ -274,8 +274,7 @@ namespace cs::render
 		temporal::IFrameGenerationProvider* activePresentation = nullptr;
 		std::string frameGenerationFallback;
 		features::StreamlineInterop interop{ streamline };
-		// The host's presenter borrows the bridge, so the host is destroyed first.
-		InteropBridge bridge;
+		// The host's presenter borrows the process-wide D3D12Backend singleton.
 		PresentationHost host;
 
 		temporal::ISuperResolutionProvider*
@@ -306,8 +305,8 @@ namespace cs::render
 				presentation.emplace(streamline, method);
 			}
 			auto* provider = &*presentation;
-			if (!bridge.IsReady()) {
-				a_reason = "The interop bridge is unavailable, so " + name + " frame generation cannot run.";
+			if (!D3D12Backend::Get().IsReady()) {
+				a_reason = "The D3D12 backend is unavailable, so " + name + " frame generation cannot run.";
 			} else if (method == temporal::FrameGenerationMethod::kDLSSG &&
 					   !latencyHooksInstalled.load(std::memory_order_acquire)) {
 				a_reason = "DLSS frame generation needs the latency hooks, which failed to install.";
@@ -508,7 +507,7 @@ namespace cs::render
 		}
 		const auto revision =
 			_impl->configurationRevision.fetch_add(1, std::memory_order_acq_rel);
-		_impl->bridge.SuperResolutionPolicy().Retry();
+		D3D12Backend::Get().SuperResolutionPolicy().Retry();
 		_impl->host.RetryFrameGeneration();
 		std::scoped_lock lock(_impl->mutex);
 		// The retried latch makes the last frame failure moot.
@@ -970,15 +969,15 @@ namespace cs::render
 
 		temporal::ProviderResult hostResult;
 		try {
-			// A failed bridge leaves D3D11 presentation intact.
-			const HRESULT bridgeResult = !request.NeedsBridge() ? S_OK : _impl->bridge.Initialize(a_context.adapter, device, immediateContext, _impl->interop, [this] {
+			// A failed D3D12 backend leaves D3D11 presentation intact.
+			const HRESULT bridgeResult = !request.NeedsBridge() ? S_OK : D3D12Backend::Get().Initialize(a_context.adapter, device, immediateContext, &_impl->interop, [this] {
 				if (_impl->host.GetPresentationProvider()) {
 					_impl->latencyRouter.QuarantinePresentation();
 				}
 			});
 			if (FAILED(bridgeResult)) {
 				PostFailure(temporal::FailureDomain::kTransport,
-					std::format("The interop bridge could not be created ({:#010x}); "
+					std::format("The D3D12 backend could not be created ({:#010x}); "
 								"super resolution is unavailable.",
 						static_cast<std::uint32_t>(bridgeResult)));
 			}
@@ -986,7 +985,7 @@ namespace cs::render
 			auto* presentation = _impl->StartupFrameGeneration(request, refusal);
 			_impl->frameGenerationFallback = refusal;
 			hostResult = _impl->host.Initialize(
-				_impl->bridge, device, immediateContext, *a_context.swapChainDesc,
+				D3D12Backend::Get(), device, immediateContext, *a_context.swapChainDesc,
 				presentation,
 				TemporalPresentationCallbacks{
 					.clearCapture =
@@ -1101,7 +1100,7 @@ namespace cs::render
 		}
 		if (!hostResult.Succeeded()) {
 			// Native presentation: no bridge, no external super resolution.
-			(void)_impl->bridge.Rollback();
+			(void)D3D12Backend::Get().Rollback();
 			immediateContext->Release();
 			device->Release();
 			_impl->creationState.store(TemporalCreationState::kNative,
@@ -1169,13 +1168,13 @@ namespace cs::render
 		auto srAdmission = temporal::AdmitSuperResolution(
 			request,
 			[&](temporal::SuperResolutionMethod a_method) -> temporal::ProviderResult {
-				if (!_impl->bridge.IsReady()) {
+				if (!D3D12Backend::Get().IsReady()) {
 					return {
 						.code = temporal::ProviderResultCode::kUnavailable,
 						.message = "Native super resolution has no usable D3D12 transport after presentation initialization."
 					};
 				}
-				return _impl->SuperResolutionProvider(a_method)->Initialize({ .device = _impl->bridge.GetD3D12Device() });
+				return _impl->SuperResolutionProvider(a_method)->Initialize({ .device = D3D12Backend::Get().GetD3D12Device() });
 			});
 		if (!srAdmission.detail.empty())
 			L->warn("{}", srAdmission.detail);
@@ -1370,7 +1369,7 @@ namespace cs::render
 		_impl->resetEpochs.RequestFrameGeneration();
 		_impl->topology.RetrySuperResolution(
 			_impl->configurationRevision.fetch_add(1, std::memory_order_acq_rel) + 1);
-		_impl->bridge.SuperResolutionPolicy().Retry();
+		D3D12Backend::Get().SuperResolutionPolicy().Retry();
 		_impl->frameFailure = {};
 	}
 
@@ -1382,7 +1381,7 @@ namespace cs::render
 
 	temporal::FailurePolicy& TemporalPipeline::SuperResolutionPolicy() noexcept
 	{
-		return _impl->bridge.SuperResolutionPolicy();
+		return D3D12Backend::Get().SuperResolutionPolicy();
 	}
 
 	bool TemporalPipeline::ClaimWorldFrame(std::uint64_t a_engineFrame) noexcept
@@ -1903,15 +1902,15 @@ namespace cs::render
 			return { .code = temporal::ProviderResultCode::kUnavailable,
 				.message = "No external super-resolution provider is active." };
 		}
-		return _impl->bridge.EvaluateD3D12SuperResolution(
+		return D3D12Backend::Get().EvaluateD3D12SuperResolution(
 			*provider, a_request);
 	}
 
 	bool TemporalPipeline::WaitForSuperResolutionOutput(
 		std::uint64_t a_fence) noexcept
 	{
-		if (FAILED(_impl->bridge.D3D11WaitsForQueue(a_fence))) {
-			_impl->bridge.Quarantine(
+		if (FAILED(D3D12Backend::Get().D3D11WaitsForQueue(a_fence))) {
+			D3D12Backend::Get().Quarantine(
 				"The D3D11 context could not wait on the super-resolution output.");
 			return false;
 		}
@@ -1953,8 +1952,8 @@ namespace cs::render
 		const D3D11_TEXTURE2D_DESC& a_desc,
 		std::string_view a_name)
 	{
-		if (_impl->bridge.IsReady()) {
-			return _impl->bridge.CreateSharedTexture(a_desc, a_name);
+		if (D3D12Backend::Get().IsReady()) {
+			return D3D12Backend::Get().CreateSharedTexture2D(a_desc, a_name);
 		}
 		return std::make_unique<cs::buffer::Texture2D>(a_desc);
 	}
@@ -1963,7 +1962,7 @@ namespace cs::render
 		temporal::SuperResolutionMethod a_method) noexcept
 	{
 		if (auto* provider = _impl->SuperResolutionProvider(a_method)) {
-			const HRESULT drainResult = _impl->bridge.Drain();
+			const HRESULT drainResult = D3D12Backend::Get().Drain();
 			if (FAILED(drainResult)) {
 				return {
 					.code = temporal::ProviderResultCode::kFailure,
@@ -1988,7 +1987,7 @@ namespace cs::render
 	FrameGenerationDebugTexture TemporalPipeline::GetFrameGenerationDebugTexture(
 		FrameGenerationDebugResource a_resource) const noexcept
 	{
-		const SharedD3D11D3D12Texture* resource = nullptr;
+		const d3d12::SharedChannelTexture* resource = nullptr;
 		switch (a_resource) {
 		case FrameGenerationDebugResource::kHudless:
 			resource = _impl->host.GetHudlessTexture();

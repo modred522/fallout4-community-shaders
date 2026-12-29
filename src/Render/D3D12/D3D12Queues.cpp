@@ -1,0 +1,581 @@
+#include "Render/D3D12/D3D12Queues.h"
+
+#include <format>
+#include <utility>
+
+#include <windows.h>
+
+#include "Render/D3D12/D3D12Device.h"
+
+namespace cs::render::d3d12
+{
+	namespace
+	{
+		D3D12_COMMAND_LIST_TYPE ToD3D12ListType(QueueType a_type) noexcept
+		{
+			switch (a_type) {
+			case QueueType::kDirect:
+				return D3D12_COMMAND_LIST_TYPE_DIRECT;
+			case QueueType::kAsyncCompute:
+				return D3D12_COMMAND_LIST_TYPE_COMPUTE;
+			case QueueType::kCopy:
+				return D3D12_COMMAND_LIST_TYPE_COPY;
+			}
+			return D3D12_COMMAND_LIST_TYPE_DIRECT;
+		}
+
+		HRESULT CreateSharedFencePair(
+			ID3D12Device* a_device12,
+			ID3D11Device5* a_device11,
+			std::string_view a_name,
+			winrt::com_ptr<ID3D12Fence>& a_outFence12,
+			winrt::com_ptr<ID3D11Fence>& a_outFence11) noexcept
+		{
+			HRESULT hr = a_device12->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(a_outFence12.put()));
+			if (FAILED(hr)) {
+				return hr;
+			}
+			SetD3D12ObjectName(a_outFence12.get(), std::string(a_name) + ".Fence12");
+
+			HANDLE sharedHandle = nullptr;
+			hr = a_device12->CreateSharedHandle(a_outFence12.get(), nullptr, GENERIC_ALL, nullptr, &sharedHandle);
+			if (FAILED(hr) || !sharedHandle) {
+				a_outFence12 = nullptr;
+				return FAILED(hr) ? hr : E_FAIL;
+			}
+			hr = a_device11->OpenSharedFence(sharedHandle, IID_PPV_ARGS(a_outFence11.put()));
+			CloseHandle(sharedHandle);
+			if (FAILED(hr)) {
+				a_outFence12 = nullptr;
+				a_outFence11 = nullptr;
+				return hr;
+			}
+			return S_OK;
+		}
+	}  // namespace
+
+	D3D12Queues::~D3D12Queues()
+	{
+		(void)Shutdown();
+	}
+
+	void D3D12Queues::EmitLog(LogLevel a_level, std::string_view a_message) const noexcept
+	{
+		if (_log) {
+			_log(a_level, a_message);
+		}
+	}
+
+	HRESULT D3D12Queues::WaitFenceBounded(
+		ID3D12Fence* a_fence, std::uint64_t a_value, std::uint32_t a_timeoutMs) noexcept
+	{
+		if (!a_fence) {
+			return E_INVALIDARG;
+		}
+		const std::uint64_t completed = a_fence->GetCompletedValue();
+		if (completed == UINT64_MAX) {
+			return DXGI_ERROR_DEVICE_REMOVED;
+		}
+		if (completed >= a_value) {
+			return S_OK;
+		}
+		// Per-wait event guarantees complete thread-safety across Direct/Compute/Copy threads.
+		const HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+		if (!ev) {
+			return HRESULT_FROM_WIN32(GetLastError());
+		}
+		const HRESULT setHr = a_fence->SetEventOnCompletion(a_value, ev);
+		if (FAILED(setHr)) {
+			CloseHandle(ev);
+			return setHr;
+		}
+		const DWORD waitRes = WaitForSingleObject(ev, a_timeoutMs);
+		CloseHandle(ev);
+		if (waitRes == WAIT_OBJECT_0) {
+			return a_fence->GetCompletedValue() == UINT64_MAX ? DXGI_ERROR_DEVICE_REMOVED : S_OK;
+		}
+		if (waitRes == WAIT_TIMEOUT) {
+			return HRESULT_FROM_WIN32(WAIT_TIMEOUT);
+		}
+		return HRESULT_FROM_WIN32(GetLastError());
+	}
+
+	HRESULT D3D12Queues::Initialize(
+		D3D12Device& a_device,
+		ID3D11Device5* a_device11,
+		ID3D11DeviceContext4* a_context11,
+		void* a_timerSinkUser,
+		TimingActiveQuery a_timerIsActive,
+		TimingReportSink a_timerReport,
+		LogSink a_log) noexcept
+	{
+		(void)Shutdown();
+		if (!a_device.IsReady() || !a_device11 || !a_context11) {
+			return E_INVALIDARG;
+		}
+		_device = &a_device;
+		_device11.copy_from(a_device11);
+		_context11.copy_from(a_context11);
+		_log = a_log;
+
+		ID3D12Device* dev = _device->Get();
+		auto makeQueue = [&](D3D12_COMMAND_LIST_TYPE a_type, std::string_view a_name, winrt::com_ptr<ID3D12CommandQueue>& a_out) -> HRESULT {
+			D3D12_COMMAND_QUEUE_DESC desc{};
+			desc.Type = a_type;
+			desc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
+			desc.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE;
+			const HRESULT hr = dev->CreateCommandQueue(&desc, IID_PPV_ARGS(a_out.put()));
+			if (SUCCEEDED(hr)) {
+				SetD3D12ObjectName(a_out.get(), a_name);
+			}
+			return hr;
+		};
+
+		HRESULT hr = makeQueue(D3D12_COMMAND_LIST_TYPE_DIRECT, "D3D12/DirectQueue", _directQueue);
+		if (FAILED(hr)) {
+			(void)Shutdown();
+			return hr;
+		}
+		// AsyncCompute and Copy queues are core infrastructure; log if a software adapter lacks one.
+		if (FAILED(makeQueue(D3D12_COMMAND_LIST_TYPE_COMPUTE, "D3D12/AsyncComputeQueue", _computeQueue))) {
+			EmitLog(LogLevel::kWarn, "D3D12 AsyncCompute queue unavailable; async compute passes will fall back to Direct queue");
+		}
+		if (FAILED(makeQueue(D3D12_COMMAND_LIST_TYPE_COPY, "D3D12/CopyQueue", _copyQueue))) {
+			EmitLog(LogLevel::kWarn, "D3D12 Copy queue unavailable; copy passes will fall back to Direct queue");
+		}
+		hr = makeQueue(D3D12_COMMAND_LIST_TYPE_DIRECT, "D3D12/InputRetirementQueue", _retirementQueue);
+		if (FAILED(hr)) {
+			(void)Shutdown();
+			return hr;
+		}
+
+		// Create 3 strict directional fences + isolated FG retirement fences.
+		hr = CreateSharedFencePair(dev, _device11.get(), "D3D12/Fence_11to12", _fence11To12_12, _fence11To12_11);
+		if (SUCCEEDED(hr)) {
+			hr = CreateSharedFencePair(dev, _device11.get(), "D3D12/Fence_12to11", _fence12To11_12, _fence12To11_11);
+		}
+		if (SUCCEEDED(hr)) {
+			hr = dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(_fenceInternal.put()));
+			if (SUCCEEDED(hr)) {
+				SetD3D12ObjectName(_fenceInternal.get(), "D3D12/Fence_Internal");
+			}
+		}
+		if (SUCCEEDED(hr)) {
+			hr = dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(_presentingCompletionFence.put()));
+			if (SUCCEEDED(hr)) {
+				SetD3D12ObjectName(_presentingCompletionFence.get(), "D3D12/PresentingCompletionFence");
+			}
+		}
+		if (SUCCEEDED(hr)) {
+			hr = CreateSharedFencePair(dev, _device11.get(), "D3D12/InputRetirementFence", _inputRetirementFence12, _inputRetirementFence11);
+		}
+		if (FAILED(hr)) {
+			EmitLog(LogLevel::kError, std::format("D3D12Queues fence creation failed (hr={:#010x})", static_cast<std::uint32_t>(hr)));
+			(void)Shutdown();
+			return hr;
+		}
+
+		// Reserve 12 records per queue (3 frame slots + 3 SR + 3 Present + 3 headroom for benchmarks/extra passes).
+		(void)_gpuTimer.Initialize(
+			dev, _directQueue.get(), _computeQueue.get(), 12,
+			a_timerSinkUser, a_timerIsActive, a_timerReport);
+
+		// Create 3-frame-in-flight command allocators & lists.
+		for (std::uint32_t i = 0; i < kFramesInFlight; ++i) {
+			auto& f = _frames[i];
+			f.slot = i;
+			hr = dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(f.directAllocator.put()));
+			if (SUCCEEDED(hr)) {
+				hr = dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, f.directAllocator.get(), nullptr, IID_PPV_ARGS(f.directList.put()));
+			}
+			if (SUCCEEDED(hr)) {
+				(void)f.directList->Close();
+				(void)f.directList->QueryInterface(IID_PPV_ARGS(f.directList4.put()));
+				SetD3D12ObjectName(f.directAllocator.get(), std::format("D3D12/Frame[{}].DirectAllocator", i));
+				SetD3D12ObjectName(f.directList.get(), std::format("D3D12/Frame[{}].DirectList", i));
+				f.directTiming = _gpuTimer.Reserve(TimerQueueKind::kDirect);
+			}
+			if (FAILED(hr)) {
+				(void)Shutdown();
+				return hr;
+			}
+
+			if (_computeQueue) {
+				if (SUCCEEDED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COMPUTE, IID_PPV_ARGS(f.computeAllocator.put()))) &&
+					SUCCEEDED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, f.computeAllocator.get(), nullptr, IID_PPV_ARGS(f.computeList.put())))) {
+					(void)f.computeList->Close();
+					(void)f.computeList->QueryInterface(IID_PPV_ARGS(f.computeList4.put()));
+					SetD3D12ObjectName(f.computeAllocator.get(), std::format("D3D12/Frame[{}].ComputeAllocator", i));
+					SetD3D12ObjectName(f.computeList.get(), std::format("D3D12/Frame[{}].ComputeList", i));
+					f.computeTiming = _gpuTimer.Reserve(TimerQueueKind::kAsyncCompute);
+				}
+			}
+
+			if (_copyQueue) {
+				if (SUCCEEDED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY, IID_PPV_ARGS(f.copyAllocator.put()))) &&
+					SUCCEEDED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COPY, f.copyAllocator.get(), nullptr, IID_PPV_ARGS(f.copyList.put())))) {
+					(void)f.copyList->Close();
+					SetD3D12ObjectName(f.copyAllocator.get(), std::format("D3D12/Frame[{}].CopyAllocator", i));
+					SetD3D12ObjectName(f.copyList.get(), std::format("D3D12/Frame[{}].CopyList", i));
+				}
+			}
+		}
+
+		_next11To12Value.store(1, std::memory_order_relaxed);
+		_next12To11Value.store(1, std::memory_order_relaxed);
+		_nextInternalValue.store(1, std::memory_order_relaxed);
+		_nextInputRetirementValue.store(1, std::memory_order_relaxed);
+		_nextFrameSlot = 0;
+		return S_OK;
+	}
+
+	bool D3D12Queues::IsReady() const noexcept
+	{
+		return _device && _device->IsReady() && _device11 && _context11 &&
+		       _directQueue && _retirementQueue &&
+		       _fence11To12_12 && _fence11To12_11 &&
+		       _fence12To11_12 && _fence12To11_11 &&
+		       _fenceInternal && _presentingCompletionFence &&
+		       _inputRetirementFence12 && _inputRetirementFence11 &&
+		       _frames[0].directAllocator && _frames[0].directList;
+	}
+
+	ID3D12CommandQueue* D3D12Queues::Queue(QueueType a_type) const noexcept
+	{
+		switch (a_type) {
+		case QueueType::kDirect:
+			return _directQueue.get();
+		case QueueType::kAsyncCompute:
+			return _computeQueue ? _computeQueue.get() : _directQueue.get();
+		case QueueType::kCopy:
+			return _copyQueue ? _copyQueue.get() : _directQueue.get();
+		}
+		return _directQueue.get();
+	}
+
+	HRESULT D3D12Queues::JoinD3D11On(QueueType a_queue, std::uint64_t* a_outFenceValue) noexcept
+	{
+		ID3D12CommandQueue* queue = Queue(a_queue);
+		if (!queue || !_context11 || !_fence11To12_11 || !_fence11To12_12) {
+			return E_UNEXPECTED;
+		}
+		const std::uint64_t val = _next11To12Value.fetch_add(1, std::memory_order_acq_rel);
+		HRESULT hr = _context11->Signal(_fence11To12_11.get(), val);
+		if (FAILED(hr)) {
+			return hr;
+		}
+		// Flush D3D11 command batch so the GPU actually sees the signal before D3D12 waits.
+		_context11->Flush();
+		hr = queue->Wait(_fence11To12_12.get(), val);
+		if (SUCCEEDED(hr) && a_outFenceValue) {
+			*a_outFenceValue = val;
+		}
+		return hr;
+	}
+
+	HRESULT D3D12Queues::Signal12To11(QueueType a_queue, std::uint64_t& a_outFenceValue) noexcept
+	{
+		ID3D12CommandQueue* queue = Queue(a_queue);
+		if (!queue || !_fence12To11_12) {
+			return E_UNEXPECTED;
+		}
+		const std::uint64_t val = _next12To11Value.fetch_add(1, std::memory_order_acq_rel);
+		const HRESULT hr = queue->Signal(_fence12To11_12.get(), val);
+		if (SUCCEEDED(hr)) {
+			a_outFenceValue = val;
+		}
+		return hr;
+	}
+
+	HRESULT D3D12Queues::D3D11WaitFor12(std::uint64_t a_fenceValue) noexcept
+	{
+		if (!_context11 || !_fence12To11_11) {
+			return E_UNEXPECTED;
+		}
+		if (a_fenceValue == 0) {
+			return S_OK;
+		}
+		return _context11->Wait(_fence12To11_11.get(), a_fenceValue);
+	}
+
+	HRESULT D3D12Queues::SignalInternal(QueueType a_queue, std::uint64_t& a_outFenceValue) noexcept
+	{
+		ID3D12CommandQueue* queue = Queue(a_queue);
+		if (!queue || !_fenceInternal) {
+			return E_UNEXPECTED;
+		}
+		const std::uint64_t val = _nextInternalValue.fetch_add(1, std::memory_order_acq_rel);
+		const HRESULT hr = queue->Signal(_fenceInternal.get(), val);
+		if (SUCCEEDED(hr)) {
+			a_outFenceValue = val;
+		}
+		return hr;
+	}
+
+	HRESULT D3D12Queues::QueueWaitInternal(QueueType a_waitingQueue, std::uint64_t a_fenceValue) noexcept
+	{
+		ID3D12CommandQueue* queue = Queue(a_waitingQueue);
+		if (!queue || !_fenceInternal) {
+			return E_UNEXPECTED;
+		}
+		if (a_fenceValue == 0) {
+			return S_OK;
+		}
+		return queue->Wait(_fenceInternal.get(), a_fenceValue);
+	}
+
+	std::uint64_t D3D12Queues::CompletedInternalFence() const noexcept
+	{
+		return _fenceInternal ? _fenceInternal->GetCompletedValue() : 0;
+	}
+
+	HRESULT D3D12Queues::WaitInternalBounded(std::uint64_t a_fenceValue, std::uint32_t a_timeoutMs) const noexcept
+	{
+		if (a_fenceValue == 0) {
+			return S_OK;
+		}
+		return WaitFenceBounded(_fenceInternal.get(), a_fenceValue, a_timeoutMs);
+	}
+
+	void D3D12Queues::ReclaimDeferred() noexcept
+	{
+		if (!_fenceInternal) {
+			return;
+		}
+		const std::uint64_t completed = _fenceInternal->GetCompletedValue();
+		if (completed != UINT64_MAX) {
+			(void)_deferredRelease.Reclaim(completed);
+		}
+	}
+
+	HRESULT D3D12Queues::BeginFrameSlot(FrameCommandContext*& a_outContext, std::uint32_t a_timeoutMs) noexcept
+	{
+		a_outContext = nullptr;
+		if (!IsReady()) {
+			return E_UNEXPECTED;
+		}
+		const std::uint32_t slot = _nextFrameSlot;
+		auto& ctx = _frames[slot];
+		if (ctx.completionInternalFence != 0) {
+			const HRESULT waitHr = WaitInternalBounded(ctx.completionInternalFence, a_timeoutMs);
+			if (FAILED(waitHr)) {
+				if (_device) {
+					_device->LogDeviceRemovedDiagnostics("D3D12Queues::BeginFrameSlot");
+				}
+				return waitHr;
+			}
+		}
+		_gpuTimer.Collect(ctx.directTiming);
+		_gpuTimer.Collect(ctx.computeTiming);
+		ReclaimDeferred();
+		_nextFrameSlot = (slot + 1) % kFramesInFlight;
+		a_outContext = &ctx;
+		return S_OK;
+	}
+
+	HRESULT D3D12Queues::CreateSubmissions(
+		SubmissionRing& a_ring, std::string_view a_phase, QueueType a_queue) noexcept
+	{
+		if (!_device || !_device->IsReady()) {
+			return E_UNEXPECTED;
+		}
+		ID3D12Device* dev = _device->Get();
+		const auto listType = ToD3D12ListType(a_queue);
+		const auto timerKind = a_queue == QueueType::kAsyncCompute ?
+		                           TimerQueueKind::kAsyncCompute :
+		                           TimerQueueKind::kDirect;
+
+		for (std::uint32_t i = 0; i < a_ring.size(); ++i) {
+			auto& rec = a_ring[i];
+			rec = {};
+			HRESULT hr = dev->CreateCommandAllocator(listType, IID_PPV_ARGS(rec.allocator.put()));
+			if (FAILED(hr)) {
+				return hr;
+			}
+			hr = dev->CreateCommandList(0, listType, rec.allocator.get(), nullptr, IID_PPV_ARGS(rec.commandList.put()));
+			if (FAILED(hr)) {
+				return hr;
+			}
+			hr = rec.commandList->Close();
+			if (FAILED(hr)) {
+				return hr;
+			}
+			(void)rec.commandList->QueryInterface(IID_PPV_ARGS(rec.commandList4.put()));
+			rec.timing = _gpuTimer.Reserve(timerKind);
+			SetD3D12ObjectName(rec.allocator.get(), std::format("D3D12/{}Allocator[{}]", a_phase, i));
+			SetD3D12ObjectName(rec.commandList.get(), std::format("D3D12/{}CommandList[{}]", a_phase, i));
+		}
+		return S_OK;
+	}
+
+	HRESULT D3D12Queues::AcquireSubmission(
+		SubmissionRing& a_ring, std::uint32_t& a_cursor, SubmissionRecord*& a_outRecord,
+		std::uint32_t a_timeoutMs) noexcept
+	{
+		a_outRecord = nullptr;
+		if (!_fenceInternal) {
+			return E_UNEXPECTED;
+		}
+		const std::uint64_t completed = _fenceInternal->GetCompletedValue();
+		if (completed == UINT64_MAX) {
+			if (_device) {
+				_device->LogDeviceRemovedDiagnostics("D3D12Queues::AcquireSubmission(device removed)");
+			}
+			return DXGI_ERROR_DEVICE_REMOVED;
+		}
+		for (std::uint32_t offset = 0; offset < a_ring.size(); ++offset) {
+			const std::uint32_t idx = (a_cursor + offset) % static_cast<std::uint32_t>(a_ring.size());
+			auto& candidate = a_ring[idx];
+			if (candidate.completionInternalFence == 0 || completed >= candidate.completionInternalFence) {
+				_gpuTimer.Collect(candidate.timing);
+				a_cursor = (idx + 1) % static_cast<std::uint32_t>(a_ring.size());
+				a_outRecord = &candidate;
+				return S_OK;
+			}
+		}
+
+		auto& oldest = a_ring[a_cursor];
+		const HRESULT waitHr = WaitInternalBounded(oldest.completionInternalFence, a_timeoutMs);
+		if (FAILED(waitHr)) {
+			if (_device) {
+				_device->LogDeviceRemovedDiagnostics("D3D12Queues::AcquireSubmission(timeout/fault)");
+			}
+			return waitHr;
+		}
+		_gpuTimer.Collect(oldest.timing);
+		a_outRecord = &oldest;
+		a_cursor = (a_cursor + 1) % static_cast<std::uint32_t>(a_ring.size());
+		return S_OK;
+	}
+
+	HRESULT D3D12Queues::Drain(std::uint32_t a_timeoutMs) noexcept
+	{
+		if (!_directQueue && !_computeQueue && !_copyQueue && !_retirementQueue) {
+			return S_OK;
+		}
+		if (_retirementQueue && _inputRetirementFence12) {
+			const std::uint64_t retVal = NextInputRetirementValue();
+			HRESULT hr = _retirementQueue->Signal(_inputRetirementFence12.get(), retVal);
+			if (SUCCEEDED(hr)) {
+				hr = WaitFenceBounded(_inputRetirementFence12.get(), retVal, a_timeoutMs);
+			}
+			if (FAILED(hr)) {
+				if (_device) {
+					_device->LogDeviceRemovedDiagnostics("D3D12Queues::Drain(retirementQueue)");
+				}
+				return hr;
+			}
+		}
+
+		// Ensure all recorded D3D11 work that may reference shared resources finishes before waiting on D3D12.
+		if (_directQueue && _context11 && _fence11To12_11 && _fence11To12_12) {
+			const HRESULT joinHr = JoinD3D11On(QueueType::kDirect);
+			if (FAILED(joinHr)) {
+				return joinHr;
+			}
+		}
+
+		auto drainQueue = [&](ID3D12CommandQueue* a_q, std::string_view a_name) -> HRESULT {
+			if (!a_q || !_fenceInternal) {
+				return S_OK;
+			}
+			const std::uint64_t val = _nextInternalValue.fetch_add(1, std::memory_order_acq_rel);
+			HRESULT hr = a_q->Signal(_fenceInternal.get(), val);
+			if (SUCCEEDED(hr)) {
+				hr = WaitFenceBounded(_fenceInternal.get(), val, a_timeoutMs);
+			}
+			if (FAILED(hr) && _device) {
+				_device->LogDeviceRemovedDiagnostics(a_name);
+			}
+			return hr;
+		};
+
+		HRESULT hr = drainQueue(_directQueue.get(), "D3D12Queues::Drain(Direct)");
+		if (SUCCEEDED(hr)) {
+			hr = drainQueue(_computeQueue.get(), "D3D12Queues::Drain(AsyncCompute)");
+		}
+		if (SUCCEEDED(hr)) {
+			hr = drainQueue(_copyQueue.get(), "D3D12Queues::Drain(Copy)");
+		}
+		if (SUCCEEDED(hr)) {
+			for (auto& f : _frames) {
+				_gpuTimer.Collect(f.directTiming);
+				_gpuTimer.Collect(f.computeTiming);
+				f.completionInternalFence = 0;
+			}
+			_deferredRelease.ReleaseAll();
+		}
+		return hr;
+	}
+
+	void D3D12Queues::AbandonAllOnFault() noexcept
+	{
+		_deferredRelease.AbandonOnFault();
+		for (auto& f : _frames) {
+			(void)f.directAllocator.detach();
+			(void)f.directList.detach();
+			(void)f.directList4.detach();
+			(void)f.computeAllocator.detach();
+			(void)f.computeList.detach();
+			(void)f.computeList4.detach();
+			(void)f.copyAllocator.detach();
+			(void)f.copyList.detach();
+			f.directTiming.Discard();
+			f.computeTiming.Discard();
+		}
+		for (auto* res : _gpuTimer.Resources()) {
+			if (res) {
+				res->AddRef();
+			}
+		}
+		_gpuTimer.Release();
+		(void)_inputRetirementFence11.detach();
+		(void)_inputRetirementFence12.detach();
+		(void)_presentingCompletionFence.detach();
+		(void)_fenceInternal.detach();
+		(void)_fence12To11_11.detach();
+		(void)_fence12To11_12.detach();
+		(void)_fence11To12_11.detach();
+		(void)_fence11To12_12.detach();
+		(void)_retirementQueue.detach();
+		(void)_copyQueue.detach();
+		(void)_computeQueue.detach();
+		(void)_directQueue.detach();
+		(void)_context11.detach();
+		(void)_device11.detach();
+		_device = nullptr;
+	}
+
+	HRESULT D3D12Queues::Shutdown(std::uint32_t a_timeoutMs) noexcept
+	{
+		const HRESULT drainHr = Drain(a_timeoutMs);
+		if (FAILED(drainHr)) {
+			EmitLog(LogLevel::kCritical, std::format(
+											 "D3D12Queues::Shutdown drain failed (hr={:#010x}); abandoning in-flight GPU objects safely",
+											 static_cast<std::uint32_t>(drainHr)));
+			AbandonAllOnFault();
+			return drainHr;
+		}
+		_deferredRelease.ReleaseAll();
+		for (auto& f : _frames) {
+			f = {};
+		}
+		_gpuTimer.Release();
+		_inputRetirementFence11 = nullptr;
+		_inputRetirementFence12 = nullptr;
+		_presentingCompletionFence = nullptr;
+		_fenceInternal = nullptr;
+		_fence12To11_11 = nullptr;
+		_fence12To11_12 = nullptr;
+		_fence11To12_11 = nullptr;
+		_fence11To12_12 = nullptr;
+		_retirementQueue = nullptr;
+		_copyQueue = nullptr;
+		_computeQueue = nullptr;
+		_directQueue = nullptr;
+		_context11 = nullptr;
+		_device11 = nullptr;
+		_device = nullptr;
+		return S_OK;
+	}
+}  // namespace cs::render::d3d12

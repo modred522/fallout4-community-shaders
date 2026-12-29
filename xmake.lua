@@ -384,16 +384,43 @@ target("AgilityBootstrapTests", function()
     set_group("unit")
     add_files(
         "tests/AgilityBootstrapTests.cpp",
-        "features/Upscaling/src/AgilityBootstrap.cpp"
+        "src/Render/D3D12/AgilityBootstrap.cpp"
     )
-    add_headerfiles("features/Upscaling/src/AgilityBootstrap.h")
-    add_includedirs("features/Upscaling/src")
+    add_headerfiles("src/Render/D3D12/AgilityBootstrap.h", "src/Render/D3D12/D3D12Capabilities.h")
+    add_includedirs("src")
     add_packages("vcpkg::directx-headers")
     add_syslinks("d3d12", "dxgi", "ole32", "version")
     add_tests("AgilityBootstrap", {
         runargs = {
             "--agility",
             path.join(os.projectdir(), "features/Upscaling/Shaders/Upscaling/Streamline/D3D12")
+        }
+    })
+end)
+
+target("D3D12ChannelTests", function()
+    set_kind("binary")
+    set_default(false)
+    set_group("unit")
+    add_deps("ShaderStage")
+    add_files(
+        "tests/D3D12ChannelTests.cpp",
+        "src/Render/D3D12/AgilityBootstrap.cpp",
+        "src/Render/D3D12/D3D12Device.cpp",
+        "src/Render/D3D12/D3D12DeferredRelease.cpp",
+        "src/Render/D3D12/D3D12MultiQueueTimer.cpp",
+        "src/Render/D3D12/D3D12Queues.cpp",
+        "src/Render/D3D12/D3D12Descriptors.cpp",
+        "src/Render/D3D12/D3D12Channel.cpp",
+        "src/Render/D3D12/D3D12ShaderPipeline.cpp"
+    )
+    add_includedirs("src")
+    add_packages("vcpkg::directx-headers")
+    add_syslinks("d3d11", "d3d12", "dxgi", "dxguid", "ole32", "version")
+    add_tests("D3D12Channel", {
+        runargs = {
+            "--shaders",
+            path.join(os.projectdir(), "build/ShaderStage/Shaders/FO4/DX12")
         }
     })
 end)

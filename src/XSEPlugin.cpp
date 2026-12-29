@@ -4,11 +4,13 @@
 #include "Log.h"
 #include "Menu/Menu.h"
 #include "Render/CameraCutWatch.h"
+#include "Render/D3D12/D3D12Backend.h"
 #include "Render/ForwardDraw.h"
 #include "Render/FrameAnnotations.h"
 #include "Render/FrameBoundary.h"
 #include "Render/FrameBuffer.h"
 #include "Render/FrameProfiler.h"
+#include "Render/RenderTargetFormats.h"
 #include "Render/ShaderCompileGate.h"
 #include "Render/ShaderInjection.h"
 #include "Render/ShaderSubclassHooks.h"
@@ -149,10 +151,15 @@ extern "C" DLLEXPORT bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadInterface* a_f
 		L->error("DeferredComposite profiler pass registration failed");
 	cs::render::forward_draw::Install();
 	cs::render::frame_annotations::Install();
+	// Arm selective SHARED_NTHANDLE zero-copy probe on FO4's 4 color G-Buffer MRTs before renderer creation.
+	cs::engine::RequestSharedGBufferColorTargets();
+
 	// Registration closes once the boundary installs.
 	cs::render::RegisterPostSwap(&cs::engine::StopShaderCompileOnQuit);
 	if (!cs::render::RegisterPostSwap(&cs::engine::MaintainWeatherLock))
 		L->error("Weather lock upkeep registration failed; a lock is not re-applied each frame");
+	if (!cs::render::RegisterPostSwap([] { cs::render::D3D12Backend::Get().OnFrameEnd(); }))
+		L->error("D3D12Backend deferred-release pump registration failed");
 	cs::render::InstallFrameBoundary();
 	if (!cs::render::InstallSwapChainHook()) {
 		L->error("D3D11 swap-chain hook installation failed");

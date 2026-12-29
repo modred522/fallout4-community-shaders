@@ -52,7 +52,7 @@ namespace cs::features
 		return _runtime.GetNativeD3D12Device(a_device, a_native);
 	}
 
-	render::temporal::ProviderResult StreamlineInterop::DisablePresentationHooks()
+	HRESULT StreamlineInterop::OnDeviceInitialized(std::string& a_errorOut)
 	{
 		auto result = render::temporal::ProviderResult::Ok();
 		if (_runtime.featureDLSSG) {
@@ -61,7 +61,11 @@ namespace cs::features
 		if (result.Succeeded() && _runtime.featureFSRG) {
 			result = _runtime.SetFSRGPresentationActive(false);
 		}
-		return result;
+		if (!result.Succeeded()) {
+			a_errorOut = render::temporal::FormatProviderFailure("Inactive presentation hook disable", result);
+			return FAILED(result.hresult) ? result.hresult : E_FAIL;
+		}
+		return S_OK;
 	}
 
 	bool StreamlineInterop::SharpensSuperResolution() const noexcept

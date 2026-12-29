@@ -10,7 +10,7 @@ namespace cs::render
 		auto* L = cs::log::Get("cs.render.presenter");
 	}
 
-	const SharedD3D11D3D12Texture* PresentFrame::ComposeDisplay() const noexcept
+	const d3d12::SharedChannelTexture* PresentFrame::ComposeDisplay() const noexcept
 	{
 		if (!hdrContainer) {
 			return proxy;
@@ -44,7 +44,7 @@ namespace cs::render
 		return a_args.present1 ? chain->Present1(a_args.syncInterval, flags, a_args.parameters) : chain->Present(a_args.syncInterval, flags);
 	}
 
-	bool PresenterChain::AcceptsSource(const SharedD3D11D3D12Texture& a_source) const noexcept
+	bool PresenterChain::AcceptsSource(const d3d12::SharedChannelTexture& a_source) const noexcept
 	{
 		D3D11_TEXTURE2D_DESC sourceDesc{};
 		a_source.texture11->GetDesc(&sourceDesc);

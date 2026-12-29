@@ -8,7 +8,9 @@
 #include <dxgi.h>
 #include <winrt/base.h>
 
-namespace cs::features
+#include "Render/D3D12/D3D12Capabilities.h"
+
+namespace cs::render::d3d12
 {
 	inline constexpr UINT kPrivateD3D12SdkVersion = 620;
 
@@ -25,24 +27,25 @@ namespace cs::features
 		kFactoryDeviceCreationFailed
 	};
 
-	struct D3D12CoreVersion
+	struct AgilityBootstrapOptions
 	{
-		std::uint32_t major = 0;
-		std::uint32_t minor = 0;
-		std::uint32_t patch = 0;
-		std::uint32_t revision = 0;
+		bool enableDebugLayer = false;
+		bool enableGpuBasedValidation = false;
+		bool enableDred = true;
 	};
 
 	struct AgilityBootstrapDiagnostics
 	{
-		AgilityBootstrapStatus status =
-			AgilityBootstrapStatus::kNotAttempted;
+		AgilityBootstrapStatus status = AgilityBootstrapStatus::kNotAttempted;
 		HRESULT activationResult = S_OK;
 		HRESULT finalResult = E_FAIL;
 		std::filesystem::path sdkDirectory;
 		std::filesystem::path loadedD3D12Core;
-		D3D12CoreVersion packagedVersion;
-		D3D12CoreVersion loadedVersion;
+		D3D12CoreVersion packagedVersion{};
+		D3D12CoreVersion loadedVersion{};
+		bool debugLayerEnabled = false;
+		bool gpuBasedValidationEnabled = false;
+		bool dredEnabled = false;
 
 		[[nodiscard]] bool UsedSdkFactory() const noexcept
 		{
@@ -52,13 +55,15 @@ namespace cs::features
 		[[nodiscard]] bool LoadedPackagedCore() const noexcept;
 	};
 
-	[[nodiscard]] std::string_view
-	AgilityBootstrapStatusName(AgilityBootstrapStatus a_status) noexcept;
+	[[nodiscard]] std::string_view AgilityBootstrapStatusName(AgilityBootstrapStatus a_status) noexcept;
 
+	// Creates a private D3D12 device: activates packaged Agility SDK when present,
+	// and transparently falls back to the OS system d3d12.dll when absent (pure GPL-3.0 main pack).
 	[[nodiscard]] HRESULT CreatePrivateD3D12Device(
 		IDXGIAdapter* a_adapter,
 		const std::filesystem::path& a_sdkDirectory,
 		winrt::com_ptr<ID3D12DeviceFactory>& a_factory,
 		ID3D12Device** a_device,
-		AgilityBootstrapDiagnostics* a_diagnostics = nullptr) noexcept;
-}
+		AgilityBootstrapDiagnostics* a_diagnostics = nullptr,
+		const AgilityBootstrapOptions& a_options = {}) noexcept;
+}  // namespace cs::render::d3d12

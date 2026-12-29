@@ -1,6 +1,7 @@
 #include "Render/CanonicalDepth.h"
 
 #include "Render/Annotation.h"
+#include "Render/D3D12/D3D12Backend.h"
 #include "Render/Engine.h"
 #include "Render/RenderExtents.h"
 #include "Render/RendererContext.h"
@@ -12,6 +13,8 @@
 #include <REX/TScopeExit.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <filesystem>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -39,7 +42,7 @@ namespace cs::render
 		std::unique_ptr<buffer::ConstantBuffer> constants;
 		winrt::com_ptr<ID3D11ComputeShader> shader;
 
-		void Resize(Product& a_product, std::uint32_t a_width, std::uint32_t a_height)
+		void Resize(Product& a_product, std::uint32_t a_width, std::uint32_t a_height, bool a_shareWithD3D12)
 		{
 			auto& depth = a_product.depth;
 			if (depth && depth->desc.Width == a_width && depth->desc.Height == a_height)
@@ -48,20 +51,33 @@ namespace cs::render
 			desc.Width = a_width;
 			desc.Height = a_height;
 			desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+			desc.Usage = D3D11_USAGE_DEFAULT;
 			desc.Format = DXGI_FORMAT_R32_FLOAT;
 			desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-			auto texture = std::make_unique<buffer::Texture2D>(desc);
-			D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
-			srv.Format = desc.Format;
-			srv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-			srv.Texture2D.MipLevels = 1;
-			texture->CreateSRV(srv);
-			D3D11_UNORDERED_ACCESS_VIEW_DESC uav{};
-			uav.Format = desc.Format;
-			uav.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-			texture->CreateUAV(uav);
+
+			std::unique_ptr<buffer::Texture2D> texture;
+			bool sharedWith12 = false;
+			if (a_shareWithD3D12 && D3D12Backend::Get().IsReady()) {
+				texture = D3D12Backend::Get().CreateSharedTexture2D(desc, a_product.name);
+				sharedWith12 = (texture != nullptr && texture->resource12 != nullptr);
+			}
+			if (!texture) {
+				texture = std::make_unique<buffer::Texture2D>(desc);
+				D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+				srv.Format = desc.Format;
+				srv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+				srv.Texture2D.MipLevels = 1;
+				texture->CreateSRV(srv);
+				D3D11_UNORDERED_ACCESS_VIEW_DESC uav{};
+				uav.Format = desc.Format;
+				uav.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+				texture->CreateUAV(uav);
+			}
 			const std::string name(a_product.name);
 			texture->SetName(name, name + ".SRV", name + ".UAV");
+			if (a_shareWithD3D12) {
+				D3D12Backend::Get().SetCanonicalDepthShared(sharedWith12);
+			}
 			depth = std::move(texture);
 			a_product.lastActive = {};
 		}
@@ -85,7 +101,7 @@ namespace cs::render
 			texture->GetDesc(&desc);
 			if (desc.SampleDesc.Count != 1 || !a_active.IsValid())
 				return false;
-			Resize(a_product, desc.Width, desc.Height);
+			Resize(a_product, desc.Width, desc.Height, &a_product == &scene);
 			CanonicalDepthData data{};
 			data.nearInverse = *nearInverse;
 			DirectX::XMStoreFloat4x4(&data.worldProjection, DirectX::XMMatrixTranspose(DirectX::XMLoadFloat4x4(&a_projection)));
@@ -144,6 +160,24 @@ namespace cs::render
 	{
 		// The jittered world projection rasterizes the g-buffer.
 		Update(scene, a_context, a_camera, a_camera.Projection, GetRenderResolution().render);
+		// One-shot Phase D0 micro-benchmark when CW_D3D12_BENCH=1 or .d0_bench sentinel exists (zero steady-state cost).
+		static std::atomic<bool> benchTriggered{ false };
+		if (!benchTriggered.load(std::memory_order_relaxed) && D3D12Backend::Get().IsReady()) {
+			char envBuf[8]{};
+			std::size_t envLen = 0;
+			bool wantBench = (getenv_s(&envLen, envBuf, "CW_D3D12_BENCH") == 0 && envLen > 1 && envBuf[0] == '1');
+			if (!wantBench) {
+				std::error_code ec;
+				wantBench = std::filesystem::exists(L"Data\\F4SE\\Plugins\\CommonwealthShaders\\.d0_bench", ec);
+			}
+			if (wantBench) {
+				if (!benchTriggered.exchange(true, std::memory_order_acq_rel)) {
+					(void)D3D12Backend::Get().RunChannelMicroBenchmark();
+				}
+			} else {
+				benchTriggered.store(true, std::memory_order_relaxed);
+			}
+		}
 	}
 
 	ID3D11ShaderResourceView* UpdateOutputCanonicalDepth(ID3D11DeviceContext* a_context, const engine::WorldCameraRecord& a_camera)
@@ -156,5 +190,11 @@ namespace cs::render
 	{
 		const auto* state = engine::GetGraphicsState();
 		return state && scene.publishedFrame == state->frameCount && scene.depth ? scene.depth->srv.get() : nullptr;
+	}
+
+	ID3D12Resource* GetCanonicalSceneDepthResource12() noexcept
+	{
+		const auto* state = engine::GetGraphicsState();
+		return state && scene.publishedFrame == state->frameCount && scene.depth ? scene.depth->resource12.get() : nullptr;
 	}
 }

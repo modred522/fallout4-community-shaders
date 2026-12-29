@@ -250,6 +250,7 @@ namespace
 			{ "Upscaling/RCAS/RCAS.hlsl", "cs_5_1" },
 
 			{ "FO4/FullscreenVS.hlsl", "vs_5_0" },
+			{ "FO4/DX12/ChannelInputPackCS.hlsl", "cs_5_0" },
 			{ "ZPrePass.hlsl", "vs_5_0", { { "OFFSET_DEPTH", "" } } },
 			{ "FO4/OccluderBatchVS.hlsl", "vs_5_0", {}, { Toggle("MERGE_INSTANCED"), Toggle("ALPHA_TEST") } },
 			{ "FO4/OccluderBatchAlphaPS.hlsl", "ps_5_0" },
@@ -339,6 +340,19 @@ namespace
 	}
 
 	// Root-level files are injection targets owned by StockShaderIdentityTests.
+	// SM6.6 D3D12 shaders under */DX12/*.hlsl are compiled offline by DXC into sibling .dxil containers.
+	bool HasValidOfflineDxil(const fs::path& a_hlslPath)
+	{
+		auto dxilPath = a_hlslPath;
+		dxilPath.replace_extension(".dxil");
+		std::ifstream in(dxilPath, std::ios::binary);
+		if (!in.is_open())
+			return false;
+		char magic[4]{};
+		in.read(magic, 4);
+		return in.gcount() == 4 && magic[0] == 'D' && magic[1] == 'X' && magic[2] == 'B' && magic[3] == 'C';
+	}
+
 	std::vector<std::string> UncoveredSources(const fs::path& a_root)
 	{
 		std::set<std::string> listed;
@@ -354,8 +368,14 @@ namespace
 				continue;
 			if (std::ranges::any_of(kCoveredElsewhere, [&](std::string_view a_prefix) { return relative.generic_string().starts_with(a_prefix); }))
 				continue;
-			if (!listed.contains(Key(relative.generic_string())))
+			const auto relKey = Key(relative.generic_string());
+			if (!listed.contains(relKey)) {
+				if ((relKey.find("/dx12/") != std::string::npos || relKey.starts_with("dx12/")) &&
+					HasValidOfflineDxil(entry.path())) {
+					continue;
+				}
 				uncovered.push_back(relative.generic_string());
+			}
 		}
 		return uncovered;
 	}

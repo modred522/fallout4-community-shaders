@@ -51,23 +51,26 @@ namespace cs::render
 				return static_cast<cs::buffer::Texture2D*>(nullptr);
 			}
 
-			D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-			srvDesc.Format = a_desc.Format;
-			srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-			srvDesc.Texture2D.MostDetailedMip = 0;
-			srvDesc.Texture2D.MipLevels = 1;
-			texture->CreateSRV(srvDesc);
-
-			D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
-			uavDesc.Format = a_desc.Format;
-			uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-			uavDesc.Texture2D.MipSlice = 0;
-			texture->CreateUAV(uavDesc);
-			if ((a_desc.BindFlags & D3D11_BIND_RENDER_TARGET) != 0) {
+			// D3D12Backend::CreateSharedTexture2D already populates SRV/UAV/RTV cleanly once;
+			// only create missing views (plain D3D11 fallback) to prevent COM reference leaks.
+			if (!texture->srv && (a_desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0) {
+				D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+				srvDesc.Format = a_desc.Format;
+				srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+				srvDesc.Texture2D.MostDetailedMip = 0;
+				srvDesc.Texture2D.MipLevels = 1;
+				texture->CreateSRV(srvDesc);
+			}
+			if (!texture->uav && (a_desc.BindFlags & D3D11_BIND_UNORDERED_ACCESS) != 0) {
+				D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+				uavDesc.Format = a_desc.Format;
+				uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+				uavDesc.Texture2D.MipSlice = 0;
+				texture->CreateUAV(uavDesc);
+			}
+			if (!texture->rtv && (a_desc.BindFlags & D3D11_BIND_RENDER_TARGET) != 0) {
 				DX::ThrowIfFailed(device->CreateRenderTargetView(
 					texture->resource.get(), nullptr, texture->rtv.put()));
-				cs::render::annotation::SetName(
-					texture->rtv.get(), std::string(a_name) + ".RTV");
 			}
 			texture->SetName(
 				std::string(a_name) + ".Texture",

@@ -36,7 +36,7 @@ namespace cs::render
 		constexpr UINT kBufferCount = 2;
 	}  // namespace
 
-	D3D12FrameGenPresenter::D3D12FrameGenPresenter(InteropBridge& a_bridge,
+	D3D12FrameGenPresenter::D3D12FrameGenPresenter(D3D12Backend& a_bridge,
 		temporal::IFrameGenerationProvider& a_provider,
 		const TemporalPresentationCallbacks& a_callbacks, temporal::PresentInputRetirementDiagnostics& a_retirement,
 		bool a_hdrContainer) noexcept :
@@ -49,22 +49,22 @@ namespace cs::render
 		if (FAILED(Release()) && _bridge.IsQuarantined()) {
 			// A failed drain means the GPU or SDK may still own these objects.
 			for (const auto& backBuffer : _backBuffers) {
-				InteropBridge::Retain(backBuffer.get());
+				D3D12Backend::AbandonOnFault(backBuffer.get());
 			}
 			for (const auto& submission : _presentSubmissions) {
-				InteropBridge::Retain(submission.allocator.get());
-				InteropBridge::Retain(submission.commandList.get());
+				D3D12Backend::AbandonOnFault(submission.allocator.get());
+				D3D12Backend::AbandonOnFault(submission.commandList.get());
 			}
-			InteropBridge::Retain(_chain.chain.get());
+			D3D12Backend::AbandonOnFault(_chain.chain.get());
 			for (const auto* textures : { &_buffers.hudless, &_buffers.depth, &_buffers.motion }) {
 				for (const auto& texture : *textures) {
-					InteropBridge::Retain(texture);
+					D3D12Backend::AbandonOnFault(texture);
 				}
 			}
 		}
 	}
 
-	temporal::ProviderResult D3D12FrameGenPresenter::Create(InteropBridge& a_bridge,
+	temporal::ProviderResult D3D12FrameGenPresenter::Create(D3D12Backend& a_bridge,
 		temporal::IFrameGenerationProvider& a_provider,
 		const TemporalPresentationCallbacks& a_callbacks, temporal::PresentInputRetirementDiagnostics& a_retirement,
 		const ChainRequest& a_request, bool a_hdrContainer, std::unique_ptr<D3D12FrameGenPresenter>& a_presenter) noexcept
@@ -159,9 +159,15 @@ namespace cs::render
 
 	bool D3D12FrameGenPresenter::IsReady() const noexcept
 	{
-		return !_faulted && _bridge.IsReady() && _chain.chain && _backBuffers[0] && _backBuffers[1] &&
-		       _presentSubmissions[0].allocator && _presentSubmissions[1].allocator &&
-		       _presentSubmissions[0].commandList && _presentSubmissions[1].commandList;
+		if (_faulted || !_bridge.IsReady() || !_chain.chain || !_backBuffers[0] || !_backBuffers[1]) {
+			return false;
+		}
+		for (const auto& submission : _presentSubmissions) {
+			if (!submission.allocator || !submission.commandList) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	bool D3D12FrameGenPresenter::IsFrameGenerationReady() const noexcept
@@ -194,8 +200,7 @@ namespace cs::render
 	{
 		SlotTextures buffers;
 		for (UINT slot = 0; slot < buffers.size(); ++slot) {
-			buffers[slot] = SharedD3D11D3D12Texture::Create(
-				_bridge.GetD3D11Device(), _bridge.GetD3D12Device(), a_desc, std::format("{}[{}]", a_name, slot));
+			buffers[slot] = _bridge.CreateSharedChannelTexture(a_desc, std::format("{}[{}]", a_name, slot));
 		}
 		return buffers;
 	}
@@ -218,13 +223,11 @@ namespace cs::render
 		buffers.hudless = CreateSlotBuffers(desc, "Upscaling/HUDLess");
 		for (UINT slot = 0; slot < 2; ++slot) {
 			desc.Format = DXGI_FORMAT_R32_FLOAT;
-			buffers.depth[slot] = SharedD3D11D3D12Texture::Create(
-				_bridge.GetD3D11Device(), _bridge.GetD3D12Device(), desc,
-				std::format("Upscaling/FrameGenerationDepth[{}]", slot));
+			buffers.depth[slot] = _bridge.CreateSharedChannelTexture(
+				desc, std::format("Upscaling/FrameGenerationDepth[{}]", slot));
 			desc.Format = DXGI_FORMAT_R16G16_FLOAT;
-			buffers.motion[slot] = SharedD3D11D3D12Texture::Create(
-				_bridge.GetD3D11Device(), _bridge.GetD3D12Device(), desc,
-				std::format("Upscaling/FrameGenerationMotion[{}]", slot));
+			buffers.motion[slot] = _bridge.CreateSharedChannelTexture(
+				desc, std::format("Upscaling/FrameGenerationMotion[{}]", slot));
 		}
 		const bool complete = buffers.hudless[0] && buffers.hudless[1] &&
 		                      buffers.depth[0] && buffers.depth[1] && buffers.motion[0] && buffers.motion[1];
@@ -288,7 +291,7 @@ namespace cs::render
 		_preparedTransaction = false;
 		_presentSubmissionMayBeInFlight = false;
 		for (auto& submission : _presentSubmissions) {
-			submission.completionValue = 0;
+			submission.completionInternalFence = 0;
 			submission.timing.Discard();
 		}
 		_nextPresentSubmission = 0;
@@ -511,7 +514,7 @@ namespace cs::render
 			if (frameGenerationRequested) {
 				pipeline.Renderer().CaptureFrameGenerationDebugSnapshot({ FrameGenerationDebugResource::kFinal });
 			}
-			SubmissionRecord* submission = nullptr;
+			d3d12::SubmissionRecord* submission = nullptr;
 			{
 				auto timing =
 					pipeline.MeasureFrameGenerationCpuPhase(
@@ -526,7 +529,7 @@ namespace cs::render
 			                 !_failures.Latched() &&
 			                 request.enabled;
 			// An R8 proxy copied into the R10 chain would be reinterpreted bit for bit.
-			const SharedD3D11D3D12Texture* copySource = a_frame.proxy;
+			const d3d12::SharedChannelTexture* copySource = a_frame.proxy;
 			if (_hdrContainer) {
 				ApplyHdrColorSpace(a_frame.hdr);
 				copySource = a_frame.ComposeDisplay();
@@ -674,8 +677,9 @@ namespace cs::render
 			ID3D12CommandList* lists[] = { commandList };
 			queue->ExecuteCommandLists(1, lists);
 			_presentSubmissionMayBeInFlight = true;
-			const UINT64 d3d12Done = _bridge.SignalQueue();
-			submission->completionValue = d3d12Done;
+			std::uint64_t internalFence = 0;
+			const UINT64 d3d12Done = _bridge.SignalQueue12To11(&internalFence);
+			submission->completionInternalFence = internalFence;
 			timer.Commit(submission->timing);
 			const HRESULT producerWait = _bridge.D3D11WaitsForQueue(d3d12Done);
 			handoff.End();
@@ -797,7 +801,7 @@ namespace cs::render
 		if (SUCCEEDED(presentResult)) {
 			_frameSlot =
 				(_frameSlot + 1) %
-				static_cast<UINT>(_presentSubmissions.size());
+				static_cast<UINT>(_buffers.hudless.size());
 			_frameIndex = _chain.chain->GetCurrentBackBufferIndex();
 		} else {
 			render::TemporalPipeline::Get().RequestFrameGenerationReset();

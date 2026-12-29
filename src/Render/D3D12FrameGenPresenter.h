@@ -4,6 +4,7 @@
 #include <memory>
 #include <string_view>
 
+#include "Render/D3D12/D3D12Backend.h"
 #include "Render/FailurePolicy.h"
 #include "Render/FrameGenerationOrchestration.h"
 #include "Render/IPresenter.h"
@@ -18,7 +19,7 @@ namespace cs::render
 		~D3D12FrameGenPresenter() override;
 
 		// The provider's presentation hooks stay armed only while this lives.
-		[[nodiscard]] static temporal::ProviderResult Create(InteropBridge& a_bridge,
+		[[nodiscard]] static temporal::ProviderResult Create(D3D12Backend& a_backend,
 			temporal::IFrameGenerationProvider& a_provider,
 			const TemporalPresentationCallbacks& a_callbacks, temporal::PresentInputRetirementDiagnostics& a_retirement,
 			const ChainRequest& a_request, bool a_hdrContainer, std::unique_ptr<D3D12FrameGenPresenter>& a_presenter) noexcept;
@@ -37,9 +38,9 @@ namespace cs::render
 		[[nodiscard]] temporal::IFrameGenerationProvider& Provider() const noexcept { return _provider; }
 		[[nodiscard]] bool IsFrameGenerationReady() const noexcept;
 		[[nodiscard]] UINT GetFrameSlot() const noexcept { return _frameSlot; }
-		[[nodiscard]] SharedD3D11D3D12Texture* GetHudlessTexture() const noexcept { return Slot(_buffers.hudless); }
-		[[nodiscard]] SharedD3D11D3D12Texture* GetDepthTexture() const noexcept { return Slot(_buffers.depth); }
-		[[nodiscard]] SharedD3D11D3D12Texture* GetMotionTexture() const noexcept { return Slot(_buffers.motion); }
+		[[nodiscard]] d3d12::SharedChannelTexture* GetHudlessTexture() const noexcept { return Slot(_buffers.hudless); }
+		[[nodiscard]] d3d12::SharedChannelTexture* GetDepthTexture() const noexcept { return Slot(_buffers.depth); }
+		[[nodiscard]] d3d12::SharedChannelTexture* GetMotionTexture() const noexcept { return Slot(_buffers.motion); }
 		// A DXGI_PRESENT_TEST attempt belongs to the frame the transaction prepared.
 		void RecordTestPresent(UINT a_flags, HRESULT a_result) noexcept;
 		[[nodiscard]] bool AcquireFrameGenerationInputWrite() noexcept;
@@ -50,7 +51,7 @@ namespace cs::render
 			const temporal::ProviderResult& a_result) noexcept;
 
 	private:
-		using SlotTextures = std::array<std::unique_ptr<SharedD3D11D3D12Texture>, 2>;
+		using SlotTextures = std::array<std::unique_ptr<d3d12::SharedChannelTexture>, 2>;
 		struct FrameGenerationBuffers
 		{
 			SlotTextures hudless;
@@ -58,11 +59,11 @@ namespace cs::render
 			SlotTextures motion;
 		};
 
-		D3D12FrameGenPresenter(InteropBridge& a_bridge, temporal::IFrameGenerationProvider& a_provider,
+		D3D12FrameGenPresenter(D3D12Backend& a_backend, temporal::IFrameGenerationProvider& a_provider,
 			const TemporalPresentationCallbacks& a_callbacks, temporal::PresentInputRetirementDiagnostics& a_retirement,
 			bool a_hdrContainer) noexcept;
 
-		[[nodiscard]] SharedD3D11D3D12Texture* Slot(const SlotTextures& a_textures) const noexcept
+		[[nodiscard]] d3d12::SharedChannelTexture* Slot(const SlotTextures& a_textures) const noexcept
 		{
 			return _frameSlot < a_textures.size() ? a_textures[_frameSlot].get() : nullptr;
 		}
@@ -85,12 +86,12 @@ namespace cs::render
 		// False when the drain failed and the list is closed.
 		[[nodiscard]] bool ProveIdle(ID3D12GraphicsCommandList* a_list) noexcept;
 
-		InteropBridge& _bridge;
+		D3D12Backend& _bridge;
 		temporal::IFrameGenerationProvider& _provider;
 		const TemporalPresentationCallbacks& _callbacks;
 		PresenterChain _chain;
 		winrt::com_ptr<ID3D12Resource> _backBuffers[2];
-		SubmissionRing _presentSubmissions;
+		d3d12::SubmissionRing _presentSubmissions;
 		FrameGenerationBuffers _buffers;
 		temporal::PresentInputReuseGate _inputReuseGate;
 		temporal::PresentInputRetirementDiagnostics& _retirementDiagnostics;
@@ -98,7 +99,7 @@ namespace cs::render
 		std::uint64_t _inputResourceGeneration = 0;
 		UINT _frameIndex = 0;
 		UINT _frameSlot = 0;
-		UINT _nextPresentSubmission = 0;
+		std::uint32_t _nextPresentSubmission = 0;
 		bool _hdrContainer = false;
 		bool _faulted = false;
 		temporal::FailurePolicy _failures{ temporal::kFrameGenerationFailureLimit };

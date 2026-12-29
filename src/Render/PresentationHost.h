@@ -10,11 +10,11 @@
 #include <winrt/base.h>
 
 #include "ReShade/ReShadeRuntime.h"
+#include "Render/D3D12/D3D12Backend.h"
 #include "Render/D3D12FrameGenPresenter.h"
 #include "Render/DXGISwapChainProxy.h"
 #include "Render/HdrCompose.h"
 #include "Render/IPresenter.h"
-#include "Render/InteropBridge.h"
 #include "Render/PresentationCallbacks.h"
 #include "Render/TemporalProvider.h"
 
@@ -28,7 +28,7 @@ namespace cs::render
 		~PresentationHost();
 
 		// a_provider: the admitted FG provider, or null for the D3D11 presenter.
-		[[nodiscard]] temporal::ProviderResult Initialize(InteropBridge& a_bridge,
+		[[nodiscard]] temporal::ProviderResult Initialize(D3D12Backend& a_bridge,
 			ID3D11Device* a_device, ID3D11DeviceContext* a_context,
 			const DXGI_SWAP_CHAIN_DESC& a_desc, temporal::IFrameGenerationProvider* a_provider,
 			TemporalPresentationCallbacks a_callbacks);
@@ -50,10 +50,10 @@ namespace cs::render
 		[[nodiscard]] UINT GetHeight() const noexcept;
 		[[nodiscard]] UINT GetFrameSlot() const noexcept;
 
-		[[nodiscard]] SharedD3D11D3D12Texture* GetHudlessTexture() const noexcept;
-		[[nodiscard]] SharedD3D11D3D12Texture* GetProxyTexture() const noexcept { return _proxyBuffer.get(); }
-		[[nodiscard]] SharedD3D11D3D12Texture* GetDepthTexture() const noexcept;
-		[[nodiscard]] SharedD3D11D3D12Texture* GetMotionTexture() const noexcept;
+		[[nodiscard]] d3d12::SharedChannelTexture* GetHudlessTexture() const noexcept;
+		[[nodiscard]] d3d12::SharedChannelTexture* GetProxyTexture() const noexcept { return _proxyBuffer.get(); }
+		[[nodiscard]] d3d12::SharedChannelTexture* GetDepthTexture() const noexcept;
+		[[nodiscard]] d3d12::SharedChannelTexture* GetMotionTexture() const noexcept;
 		// Encodes with the compose pass; false unless the HDR container is active.
 		[[nodiscard]] bool ComposeToTarget(ID3D11ShaderResourceView& a_frame, ID3D11UnorderedAccessView& a_output,
 			UINT a_width, UINT a_height, const hdr::OutputSettings& a_settings) noexcept;
@@ -103,11 +103,11 @@ namespace cs::render
 	private:
 		struct Surfaces
 		{
-			std::unique_ptr<SharedD3D11D3D12Texture> proxy;
+			std::unique_ptr<d3d12::SharedChannelTexture> proxy;
 			// HDR container only: the composed signal presented in place of the proxy.
-			std::unique_ptr<SharedD3D11D3D12Texture> hdrOutput;
+			std::unique_ptr<d3d12::SharedChannelTexture> hdrOutput;
 			// fp16 scRGB chains only: the signal converted for the chain.
-			std::unique_ptr<SharedD3D11D3D12Texture> scRgbOutput;
+			std::unique_ptr<d3d12::SharedChannelTexture> scRgbOutput;
 
 			[[nodiscard]] bool Complete(bool a_hdr, bool a_scRgb) const noexcept { return proxy && (!a_hdr || hdrOutput) && (!a_scRgb || scRgbOutput); }
 		};
@@ -116,7 +116,7 @@ namespace cs::render
 		[[nodiscard]] bool IsScRgbChain() const noexcept { return _hdrContainer && _presenter && _presenter->Desc().Format == DXGI_FORMAT_R16G16B16A16_FLOAT; }
 		[[nodiscard]] IDXGISwapChain4* Inner() const noexcept { return _presenter ? _presenter->Chain() : nullptr; }
 		[[nodiscard]] std::optional<features::ScRgbProxy> ScRgbFor(
-			const SharedD3D11D3D12Texture* a_color, float a_whiteNits, bool a_enabled) const noexcept;
+			const d3d12::SharedChannelTexture* a_color, float a_whiteNits, bool a_enabled) const noexcept;
 		[[nodiscard]] HRESULT ResizeBuffersImpl(UINT a_bufferCount, UINT a_width, UINT a_height,
 			DXGI_FORMAT a_format, UINT a_flags);
 		[[nodiscard]] HRESULT PresentInternal(UINT a_syncInterval, UINT a_flags,
@@ -127,7 +127,7 @@ namespace cs::render
 		[[nodiscard]] bool FrameGenerationQuarantined() const noexcept;
 		void NotifyPresentationBinding() noexcept;
 
-		InteropBridge* _bridge = nullptr;
+		D3D12Backend* _bridge = nullptr;
 		winrt::com_ptr<ID3D11Device5> _device11;
 		winrt::com_ptr<ID3D11Device> _outwardDevice11;
 		winrt::com_ptr<ID3D11DeviceContext4> _context11;
@@ -139,9 +139,9 @@ namespace cs::render
 		// Non-owning: the presenter above, when it is the frame-generation one.
 		D3D12FrameGenPresenter* _frameGeneration = nullptr;
 		std::optional<temporal::ProviderResult> _presenterFallback;
-		std::unique_ptr<SharedD3D11D3D12Texture> _proxyBuffer;
-		std::unique_ptr<SharedD3D11D3D12Texture> _hdrOutput;
-		std::unique_ptr<SharedD3D11D3D12Texture> _scRgbOutput;
+		std::unique_ptr<d3d12::SharedChannelTexture> _proxyBuffer;
+		std::unique_ptr<d3d12::SharedChannelTexture> _hdrOutput;
+		std::unique_ptr<d3d12::SharedChannelTexture> _scRgbOutput;
 		hdr::Compose _hdrCompose;
 		winrt::com_ptr<DXGISwapChainProxy> _proxy;
 		features::ReShadeRuntime _reshade;

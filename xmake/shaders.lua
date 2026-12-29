@@ -80,6 +80,63 @@ local function stage_shaders()
         os.mkdir(path.directory(output))
         os.cp(entry.source, output)
     end
+
+    -- Offline DXC SM6.6 compilation for D3D12 shaders staged under .../DX12/*.hlsl
+    -- Ships tiny precompiled .dxil blobs in the pure GPL-3.0 main pack (zero runtime dxcompiler.dll required).
+    local dxc_sources = {}
+    for _, entry in pairs(staged) do
+        local rel = entry.relative
+        if rel:lower():endswith(".hlsl") and (rel:lower():find("/dx12/", 1, true) or rel:lower():startswith("dx12/")) then
+            local src_text = io.readfile(entry.source) or ""
+            if not src_text:find("@dxc-skip", 1, true) then
+                table.insert(dxc_sources, {
+                    relative = rel,
+                    source = path.join(destination, rel),
+                    target = src_text:match("@dxc%-target:%s*([%w_]+)") or "cs_6_6",
+                    entry = src_text:match("@dxc%-entry:%s*([%w_]+)") or "main"
+                })
+            end
+        end
+    end
+    if #dxc_sources > 0 then
+        table.sort(dxc_sources, function(a, b) return a.relative < b.relative end)
+        local dxc = nil
+        local sdkdir = os.getenv("WindowsSdkDir")
+        local candidates = {}
+        if sdkdir then
+            table.insert(candidates, path.join(sdkdir, "bin", "10.0.26100.0", "x64", "dxc.exe"))
+        end
+        table.insert(candidates, "C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64/dxc.exe")
+        for _, cand in ipairs(candidates) do
+            if os.isfile(cand) then
+                dxc = cand
+                break
+            end
+        end
+        if not dxc then
+            local found = os.files("C:/Program Files (x86)/Windows Kits/10/bin/*/x64/dxc.exe")
+            if found and #found > 0 then
+                table.sort(found)
+                dxc = found[#found]
+            end
+        end
+        assert(dxc, "Offline D3D12 SM6.6 shader staging requires Windows SDK dxc.exe")
+        for _, item in ipairs(dxc_sources) do
+            local dxil_out = item.source:gsub("%.[Hh][Ll][Ss][Ll]$", ".dxil")
+            local args = {
+                "-T", item.target,
+                "-E", item.entry,
+                "-O3",
+                "-HV", "2021",
+                "-enable-16bit-types",
+                "-I", destination,
+                "-I", path.directory(item.source),
+                "-Fo", dxil_out,
+                item.source
+            }
+            os.vrunv(dxc, args)
+        end
+    end
 end
 
 target("ShaderStage", function()
