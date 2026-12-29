@@ -323,10 +323,10 @@ namespace cs::ui::native
 			widgets::DescribeItem({}, native_i18n::ResolveMisc(a_text, Chinese()));
 	}
 
-	void DrawNote(std::string_view a_text) noexcept
+	void DrawNote(std::string_view a_text, bool a_warn) noexcept
 	{
 		if (!a_text.empty() && OnPage())
-			widgets::Note(native_i18n::ResolveMisc(a_text, Chinese()));
+			widgets::Note(native_i18n::ResolveMisc(a_text, Chinese()), a_warn);
 	}
 
 	bool DrawActionButton(const char* a_id, std::string_view a_label, std::string_view a_help, bool a_disabled) noexcept

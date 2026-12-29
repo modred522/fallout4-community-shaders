@@ -90,7 +90,7 @@ namespace cs::ui::native
 	void EndSection() noexcept;
 
 	void DrawTooltip(const char* a_text) noexcept;
-	void DrawNote(std::string_view a_text) noexcept;
+	void DrawNote(std::string_view a_text, bool a_warn = false) noexcept;
 	[[nodiscard]] bool DrawActionButton(
 		const char* a_id,
 		std::string_view a_label,

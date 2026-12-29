@@ -147,18 +147,45 @@ namespace cs::diagnostics
 			return "Unknown GPU";
 		}
 
-		[[nodiscard]] bool ReadBackBufferToScratchImage(
+		[[nodiscard]] DXGI_FORMAT NormalizeCaptureFormat(DXGI_FORMAT a_format) noexcept
+		{
+			switch (a_format) {
+			case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+			case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+				return DXGI_FORMAT_R8G8B8A8_UNORM;
+			case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+			case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+				return DXGI_FORMAT_B8G8R8A8_UNORM;
+			case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
+			case DXGI_FORMAT_B8G8R8X8_TYPELESS:
+				return DXGI_FORMAT_B8G8R8X8_UNORM;
+			case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+				return DXGI_FORMAT_R10G10B10A2_UNORM;
+			case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+				return DXGI_FORMAT_R16G16B16A16_FLOAT;
+			default:
+				return a_format;
+			}
+		}
+
+		[[nodiscard]] bool ReadTextureToScratchImage(
 			ID3D11Device* a_device,
 			ID3D11DeviceContext* a_context,
-			ID3D11Texture2D* a_backBuffer,
+			ID3D11Texture2D* a_texture,
+			DXGI_FORMAT a_formatOverride,
 			DirectX::ScratchImage& a_outImage) noexcept
 		{
-			if (!a_device || !a_context || !a_backBuffer)
+			if (!a_device || !a_context || !a_texture)
 				return false;
 
 			D3D11_TEXTURE2D_DESC srcDesc{};
-			a_backBuffer->GetDesc(&srcDesc);
+			a_texture->GetDesc(&srcDesc);
 			if (srcDesc.Width == 0 || srcDesc.Height == 0)
+				return false;
+
+			const DXGI_FORMAT imageFormat = NormalizeCaptureFormat(
+				a_formatOverride != DXGI_FORMAT_UNKNOWN ? a_formatOverride : srcDesc.Format);
+			if (DirectX::IsTypeless(imageFormat) || DirectX::IsCompressed(imageFormat))
 				return false;
 
 			D3D11_TEXTURE2D_DESC stgDesc{};
@@ -185,10 +212,10 @@ namespace cs::diagnostics
 				winrt::com_ptr<ID3D11Texture2D> resolved;
 				if (FAILED(a_device->CreateTexture2D(&resolvedDesc, nullptr, resolved.put())) || !resolved)
 					return false;
-				a_context->ResolveSubresource(resolved.get(), 0, a_backBuffer, 0, srcDesc.Format);
+				a_context->ResolveSubresource(resolved.get(), 0, a_texture, 0, imageFormat);
 				a_context->CopyResource(staging.get(), resolved.get());
 			} else {
-				a_context->CopyResource(staging.get(), a_backBuffer);
+				a_context->CopyResource(staging.get(), a_texture);
 			}
 
 			D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -197,7 +224,7 @@ namespace cs::diagnostics
 
 			bool ok = false;
 			if (mapped.pData && mapped.RowPitch > 0 &&
-				SUCCEEDED(a_outImage.Initialize2D(srcDesc.Format, srcDesc.Width, srcDesc.Height, 1, 1))) {
+				SUCCEEDED(a_outImage.Initialize2D(imageFormat, srcDesc.Width, srcDesc.Height, 1, 1))) {
 				if (const auto* dst = a_outImage.GetImage(0, 0, 0)) {
 					const std::size_t rowBytes = (std::min)(dst->rowPitch, static_cast<std::size_t>(mapped.RowPitch));
 					const std::size_t mappedRows = mapped.DepthPitch != 0 ? (mapped.DepthPitch / mapped.RowPitch) : dst->height;
@@ -218,17 +245,86 @@ namespace cs::diagnostics
 
 		[[nodiscard]] bool SaveScratchImageAsPng(
 			const DirectX::ScratchImage& a_image,
+			const DirectX::ScratchImage* a_sceneFallback,
 			const std::filesystem::path& a_pngPath) noexcept
 		{
 			const auto* source = a_image.GetImage(0, 0, 0);
 			if (!source)
 				return false;
 
+			DirectX::ScratchImage composited;
+			const DirectX::Image* toEncode = source;
+
+			if (a_sceneFallback) {
+				if (const auto* sceneSrc = a_sceneFallback->GetImage(0, 0, 0)) {
+					DirectX::ScratchImage bbRgba;
+					DirectX::ScratchImage sceneRgba;
+					const DirectX::Image* bbImg = source;
+					if (source->format != DXGI_FORMAT_R8G8B8A8_UNORM) {
+						if (SUCCEEDED(DirectX::Convert(
+								*source, DXGI_FORMAT_R8G8B8A8_UNORM, DirectX::TEX_FILTER_DEFAULT, 0.0f, bbRgba))) {
+							bbImg = bbRgba.GetImage(0, 0, 0);
+						} else {
+							bbImg = nullptr;
+						}
+					}
+					const DirectX::Image* sceneImg = sceneSrc;
+					if (sceneSrc->format != DXGI_FORMAT_R8G8B8A8_UNORM) {
+						if (SUCCEEDED(DirectX::Convert(
+								*sceneSrc, DXGI_FORMAT_R8G8B8A8_UNORM, DirectX::TEX_FILTER_DEFAULT, 0.0f, sceneRgba))) {
+							sceneImg = sceneRgba.GetImage(0, 0, 0);
+						} else {
+							sceneImg = nullptr;
+						}
+					}
+					DirectX::ScratchImage sceneResized;
+					if (bbImg && sceneImg && (sceneImg->width != bbImg->width || sceneImg->height != bbImg->height)) {
+						if (SUCCEEDED(DirectX::Resize(
+								*sceneImg, bbImg->width, bbImg->height, DirectX::TEX_FILTER_LINEAR, sceneResized))) {
+							sceneImg = sceneResized.GetImage(0, 0, 0);
+						} else {
+							sceneImg = nullptr;
+						}
+					}
+					if (bbImg && sceneImg &&
+						SUCCEEDED(composited.Initialize2D(DXGI_FORMAT_R8G8B8A8_UNORM, bbImg->width, bbImg->height, 1, 1))) {
+						if (const auto* dst = composited.GetImage(0, 0, 0)) {
+							for (std::size_t y = 0; y < dst->height; ++y) {
+								const auto* srcRow = bbImg->pixels + y * bbImg->rowPitch;
+								const auto* scnRow = sceneImg->pixels + y * sceneImg->rowPitch;
+								auto* dstRow = dst->pixels + y * dst->rowPitch;
+								for (std::size_t x = 0; x < dst->width; ++x) {
+									const std::uint32_t r = srcRow[x * 4 + 0];
+									const std::uint32_t g = srcRow[x * 4 + 1];
+									const std::uint32_t b = srcRow[x * 4 + 2];
+									const std::uint32_t a = srcRow[x * 4 + 3];
+									// Match BackdropCS.hlsl::Seen: an external upscaler (Upscaling.dll) leaves the
+									// D3D11 backbuffer cleared to transparent black with premultiplied HUD (RGB <= A),
+									// whereas a native opaque frame has A == 255 or RGB > A.
+									if (a < 255u && r <= a + 2u && g <= a + 2u && b <= a + 2u) {
+										const std::uint32_t invA = 255u - a;
+										dstRow[x * 4 + 0] = static_cast<std::uint8_t>((std::min)(255u, r + (static_cast<std::uint32_t>(scnRow[x * 4 + 0]) * invA + 127u) / 255u));
+										dstRow[x * 4 + 1] = static_cast<std::uint8_t>((std::min)(255u, g + (static_cast<std::uint32_t>(scnRow[x * 4 + 1]) * invA + 127u) / 255u));
+										dstRow[x * 4 + 2] = static_cast<std::uint8_t>((std::min)(255u, b + (static_cast<std::uint32_t>(scnRow[x * 4 + 2]) * invA + 127u) / 255u));
+									} else {
+										dstRow[x * 4 + 0] = static_cast<std::uint8_t>(r);
+										dstRow[x * 4 + 1] = static_cast<std::uint8_t>(g);
+										dstRow[x * 4 + 2] = static_cast<std::uint8_t>(b);
+									}
+									dstRow[x * 4 + 3] = 255u;
+								}
+							}
+							toEncode = dst;
+						}
+					}
+				}
+			}
+
 			DirectX::ScratchImage converted;
-			const DirectX::Image* imageToSave = source;
-			if (source->format != DXGI_FORMAT_B8G8R8X8_UNORM) {
+			const DirectX::Image* imageToSave = toEncode;
+			if (toEncode->format != DXGI_FORMAT_B8G8R8X8_UNORM) {
 				if (FAILED(DirectX::Convert(
-						*source, DXGI_FORMAT_B8G8R8X8_UNORM, DirectX::TEX_FILTER_DEFAULT, 0.0f, converted))) {
+						*toEncode, DXGI_FORMAT_B8G8R8X8_UNORM, DirectX::TEX_FILTER_DEFAULT, 0.0f, converted))) {
 					return false;
 				}
 				imageToSave = converted.GetImage(0, 0, 0);
@@ -311,6 +407,8 @@ namespace cs::diagnostics
 			// Screenshot pixels (empty if skipped or capture failed)
 			DirectX::ScratchImage screenshot;
 			bool hasScreenshot{ false };
+			DirectX::ScratchImage sceneFallback;
+			bool hasSceneFallback{ false };
 		};
 
 		[[nodiscard]] std::string BuildConsoleReproCommand(const BugReportSceneSummary& a_scene)
@@ -777,6 +875,8 @@ namespace cs::diagnostics
 		ID3D11Texture2D* a_backBuffer,
 		std::uint32_t a_bbWidth,
 		std::uint32_t a_bbHeight,
+		ID3D11Texture2D* a_sceneFallback,
+		DXGI_FORMAT a_sceneFormat,
 		float a_fps,
 		float a_frameMs,
 		float a_vramUsedGB,
@@ -810,8 +910,15 @@ namespace cs::diagnostics
 			job->reportDir = baseDir / Utf8ToPath(std::format("CS_BugReport_{}", stamp));
 
 			// 1. Clean pre-panel backbuffer readback (zero Shift+F2 overlay!).
+			//    Also read this frame's post-tonemap scene when available so Upscaling.dll HUD-only
+			//    backbuffers composite cleanly over the world scene on the worker thread.
 			if (job->request.includeScreenshot && a_device && a_context && a_backBuffer) {
-				job->hasScreenshot = ReadBackBufferToScratchImage(a_device, a_context, a_backBuffer, job->screenshot);
+				job->hasScreenshot = ReadTextureToScratchImage(
+					a_device, a_context, a_backBuffer, DXGI_FORMAT_UNKNOWN, job->screenshot);
+				if (job->hasScreenshot && a_sceneFallback) {
+					job->hasSceneFallback = ReadTextureToScratchImage(
+						a_device, a_context, a_sceneFallback, a_sceneFormat, job->sceneFallback);
+				}
 			}
 
 			// 2. Build, hardware & resolution metadata.
@@ -948,7 +1055,10 @@ namespace cs::diagnostics
 				} else {
 					if (job->hasScreenshot) {
 						pngPath = job->reportDir / L"screenshot.png";
-						screenshotSaved = SaveScratchImageAsPng(job->screenshot, pngPath);
+						screenshotSaved = SaveScratchImageAsPng(
+							job->screenshot,
+							job->hasSceneFallback ? &job->sceneFallback : nullptr,
+							pngPath);
 						if (!screenshotSaved)
 							L->warn("BugReport PNG encode failed for '{}'", util::PathToUtf8(pngPath));
 					}

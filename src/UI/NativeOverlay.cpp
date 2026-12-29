@@ -888,30 +888,36 @@ namespace cs::ui
 		// The full-screen frosted backdrop is only visible while the panel itself is open or animating out;
 		// corner badges (FPS readout, toasts, split-screen divider) draw directly on a crisp dark plate
 		// without copying the 4K backbuffer twice or dispatching the 6-level BackdropCS blur pyramid.
-		const bool hadScene = _sceneWanted.exchange(shown, std::memory_order_acq_rel);
-		if (!shown && _backdrop.HasTargets()) {
-			std::scoped_lock lock(_renderMutex);
-			_backdrop.ReleaseTargets();
-		}
+		// One-shot bug reports also request the tonemapped scene for 1 frame so Upscaling.dll HUD-only
+		// backbuffers can be composited cleanly over the rendered world scene.
 		const bool pendingBugReport = cs::diagnostics::BugReport::Get().HasPendingRequest();
-		if (pendingBugReport) {
+		const bool needScene = shown || pendingBugReport;
+		const bool hadScene = _sceneWanted.exchange(needScene, std::memory_order_acq_rel);
+		if (pendingBugReport && hadScene) {
 			std::scoped_lock lock(_renderMutex);
 			winrt::com_ptr<ID3D11Texture2D> backBuffer;
 			if (SUCCEEDED(a_swapChain->GetBuffer(0, IID_PPV_ARGS(backBuffer.put()))) && backBuffer) {
 				D3D11_TEXTURE2D_DESC bbDesc{};
 				backBuffer->GetDesc(&bbDesc);
 				QueryVramUsage(_vramUsedGB, _vramBudgetGB);
+				const auto sceneSnap = _backdrop.FreshScene();
 				cs::diagnostics::BugReport::Get().CaptureOnPresent(
 					_device,
 					_context,
 					backBuffer.get(),
 					bbDesc.Width,
 					bbDesc.Height,
+					sceneSnap.texture,
+					sceneSnap.format,
 					_smoothFps,
 					_smoothFrameMs,
 					_vramUsedGB,
 					_vramBudgetGB);
 			}
+		}
+		if (!shown && !cs::diagnostics::BugReport::Get().HasPendingRequest() && _backdrop.HasTargets()) {
+			std::scoped_lock lock(_renderMutex);
+			_backdrop.ReleaseTargets();
 		}
 
 		const bool drawOverlay = (shown && hadScene) || badges;

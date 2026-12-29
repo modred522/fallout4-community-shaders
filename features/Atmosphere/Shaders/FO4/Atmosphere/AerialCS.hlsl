@@ -37,7 +37,7 @@ RWTexture2D<float4> OutSkyShadow : register(u2);
 
 	// The column's camera-relative world ray, through the same unprojection the consumers' screen UVs use.
 	const float2 uv = (a_id + 0.5) / float2(width, height);
-	const float4 viewPoint = mul(FrameBuffer::CameraProjInverse, float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.5, 1.0));
+	const float4 viewPoint = mul(FrameBuffer::CameraProjUnjitteredInverse, float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.5, 1.0));
 	const float3 view = normalize(FrameBuffer::ViewToWorld(viewPoint.xyz / viewPoint.w, false));
 
 	const float3 origin = float3(0.0, 0.0, Atmosphere::CameraRadius(p));
@@ -108,7 +108,7 @@ RWTexture2D<float4> OutSkyShadow : register(u2);
 	const Atmosphere::Frame f = Atmosphere::MakeFrame(FO4SharedData::AtmosphereData);
 
 	const float2 uv = (a_id + 0.5) / float2(width, height);
-	const float4 viewPoint = mul(FrameBuffer::CameraProjInverse, float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.5, 1.0));
+	const float4 viewPoint = mul(FrameBuffer::CameraProjUnjitteredInverse, float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.5, 1.0));
 	const float3 view = normalize(FrameBuffer::ViewToWorld(viewPoint.xyz / viewPoint.w, false));
 
 	const float3 origin = float3(0.0, 0.0, Atmosphere::CameraRadius(p));
@@ -145,11 +145,19 @@ RWTexture2D<float4> OutSkyShadow : register(u2);
 	// aerialDistance; cf. UE 5.6 SkyAtmosphere.usf AerialPerspectiveViewDistanceScale). Integrating heightFog along
 	// s = fogStart + hazeScale * (d - fogStart) preserves exact optical depth tau = sigma * d (bit-identical in clear or
 	// overcast skies) while letting far fog traverse the true 1:1 3D cloud shadow volume instead of saturating within 1 km.
-	const float hazeScale = f.fogSkyDistance > 0.0 ? clamp(maxDistance / max(f.fogSkyDistance, 0.5), 1.0, 12.0) : 1.0;
+	const float maxHazeScale = f.fogSkyDistance > 0.0 ? clamp(maxDistance / max(f.fogSkyDistance, 0.5), 1.0, 12.0) : 1.0;
 	const float groundMaxT = view.z < -1e-4 ? max(f.cameraZ, 0.05) / (-view.z) : maxDistance;
-	// Just as downward rays clamp world-compressed haze above the ground, upward rays must not stretch haze
-	// past the 1:1 cloud layer base (otherwise air physically under an overcast deck samples above the cloud tops).
-	const float cloudMaxT = view.z > 1e-4 ? max(f.deckBottom - 0.02 - f.cameraZ, 0.0) / view.z : maxDistance;
+	// True spherical intersection with the 1:1 cloud base (continuous across view.z == 0, no flat-earth overshoot).
+	const float cloudBaseHeight = max(f.deckBottom - 0.05, max(f.cameraZ, 0.0) + 0.05);
+	const float cloudHitT = Atmosphere::RaySphere(origin, view, p.bottomRadius + cloudBaseHeight);
+	const float cloudMaxT = cloudHitT > 0.0 ? cloudHitT : maxDistance;
+	// Scale each ray's compressed fog reach [fogStart, fogReach] monotonically onto [fogStart, physMaxT] instead
+	// of hard-clamping stretched slices onto a single groundMaxT/cloudMaxT point (which collapsed remaining fog
+	// optical depth onto one BSM sample and flashed bright white horizontal bars whenever that point crossed a gap).
+	const float physMaxT = min(maxDistance, min(groundMaxT, cloudMaxT));
+	const float fogReach = max(Atmosphere::SkyFogDistance(f, view), fogStart + 0.5);
+	const float rayHazeScale = f.fogSkyDistance > 0.0 ? clamp((physMaxT - fogStart) / max(fogReach - fogStart, 0.5), 1.0, maxHazeScale) : 1.0;
+	const float sReach = fogStart + rayHazeScale * (fogReach - fogStart);
 
 	float3 throughput = 1.0;
 	float3 luminance = 0.0;
@@ -240,7 +248,7 @@ RWTexture2D<float4> OutSkyShadow : register(u2);
 						// Uncompressed water-droplet fog layer (layer.droplets -> 1) samples at 1:1 world distance dMid;
 						// world-compressed heightFog haze maps onto the 1:1 cloud shadow field via hazeScale, clamped above ground
 						// and below the 1:1 cloud base so upward rays never punch through overcast cloud tops into unshadowed sky.
-						const float sHaze = min(fogStart + hazeScale * (dMid - fogStart), min(maxDistance, min(groundMaxT, max(dMid, cloudMaxT))));
+						const float sHaze = dMid <= fogReach ? (fogStart + rayHazeScale * (dMid - fogStart)) : min(sReach + (dMid - fogReach), maxDistance);
 						const float sCloud = lerp(sHaze, dMid, layer.droplets);
 						float fogCloudTau = 0.0;
 						const float fogClouds = Atmosphere::BeerCloudShadow(BeerShadowMap, LutSampler, BsmAnchor, BsmRight, BsmUp, BsmLight,

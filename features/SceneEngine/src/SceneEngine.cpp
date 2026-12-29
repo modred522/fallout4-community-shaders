@@ -29,7 +29,7 @@
 #include "StaticPhysicsCompound.h"
 #include "Telemetry/Telemetry.h"
 #include "UI/NativeOverlay.h"
-#include "UI/Widgets.h"
+#include "UI/NativeWidgetsBridge.h"
 
 #include <RE/B/BSPreCulledObjects.h>
 
@@ -753,12 +753,12 @@ namespace cs::features
 			if (_live.Draft().DistantNanite) {
 				const auto nStats = _distantNanitePass.GetStats();
 				if (nStats.autoBakeRunning) {
-					ui::widgets::Note(
+					ui::native::DrawNote(
 						i18n::Tr("Baking distant .snan / .sgrs cache for the current load order in the background; it will hot-swap automatically when finished.",
 							"正在后台为当前 Mod 列表烘焙远景 .snan / .sgrs 缓存，完成后将自动热切换生效。"),
 						false);
 				} else if (nStats.loaded && nStats.usedGenericFallback) {
-					ui::widgets::Note(
+					ui::native::DrawNote(
 						std::format(
 							"{} ({})",
 							i18n::Tr("Using generic vanilla fallback cache; foliage/world mods in your load order are not baked into it yet.",
@@ -766,7 +766,7 @@ namespace cs::features
 							nStats.loadedFileName),
 						true);
 				} else if (nStats.loaded) {
-					ui::widgets::Note(
+					ui::native::DrawNote(
 						std::format(
 							"{}: {} ({} meshes, {:.0f} MiB)",
 							i18n::Tr("Active distant cache", "当前生效远景缓存"),
@@ -776,7 +776,11 @@ namespace cs::features
 						false);
 				}
 				if (nStats.bakerPresent && !nStats.autoBakeRunning) {
-					if (ui::widgets::Link("##nanite_rebake", i18n::Tr("Rebake distant cache for current load order", "为当前 Mod 列表重新烘焙远景缓存"))) {
+					if (ui::native::DrawActionButton(
+							"##nanite_rebake",
+							i18n::Tr("Rebake distant cache", "重新烘焙远景缓存"),
+							i18n::Tr("Rebake distant .snan / .sgrs cache for the current load order in the background.",
+								"在后台为当前 Mod 列表重新烘焙远景 .snan / .sgrs 缓存。"))) {
 						render::PostToFrame([this] {
 							if (_distantNanitePass.TriggerBackgroundBake(/*a_force=*/true)) {
 								ui::NativeOverlay::Get().AddToast(
@@ -792,7 +796,7 @@ namespace cs::features
 						});
 					}
 				} else if (!nStats.bakerPresent) {
-					ui::widgets::Note(
+					ui::native::DrawNote(
 						i18n::Tr("CWMeshBaker.exe not found under Data\\F4SE\\Plugins\\CommonwealthShaders\\; automatic/manual rebake is unavailable.",
 							"未在 Data\\F4SE\\Plugins\\CommonwealthShaders\\ 找到 CWMeshBaker.exe，无法执行自动或手动远景烘焙。"),
 						true);

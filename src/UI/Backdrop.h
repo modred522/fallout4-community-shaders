@@ -22,10 +22,20 @@ namespace cs::ui
 			kBottom,
 		};
 
+		struct SceneSnapshot
+		{
+			ID3D11Texture2D* texture{};
+			DXGI_FORMAT format{ DXGI_FORMAT_UNKNOWN };
+		};
+
 		bool Initialize(ID3D11Device* a_device) noexcept;
 		void Shutdown() noexcept;
 		void ReleaseTargets() noexcept;
 		[[nodiscard]] bool HasTargets() const noexcept { return _scene.texture || _frame.texture || _pyramid; }
+		[[nodiscard]] SceneSnapshot FreshScene() const noexcept
+		{
+			return (_sceneTaken && _scene.texture) ? SceneSnapshot{ _scene.texture.get(), _scene.format } : SceneSnapshot{};
+		}
 		void ClearLive() noexcept { _live = false; }
 
 		// Keeps the scene from the bound target, which the game's tone mapping has just drawn it to.

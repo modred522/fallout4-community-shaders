@@ -80,13 +80,17 @@ namespace cs::diagnostics
 		}
 
 		// Invoked from NativeOverlay::OnPresent right BEFORE ImGui draws the panel so the screenshot
-		// is 100% unobstructed by the UI drawer.
+		// is 100% unobstructed by the UI drawer. When an external upscaler (e.g. Upscaling.dll) leaves
+		// the backbuffer with premultiplied HUD only, a_sceneFallback supplies this frame's tonemapped
+		// world scene to composite underneath.
 		void CaptureOnPresent(
 			ID3D11Device* a_device,
 			ID3D11DeviceContext* a_context,
 			ID3D11Texture2D* a_backBuffer,
 			std::uint32_t a_bbWidth,
 			std::uint32_t a_bbHeight,
+			ID3D11Texture2D* a_sceneFallback,
+			DXGI_FORMAT a_sceneFormat,
 			float a_fps,
 			float a_frameMs,
 			float a_vramUsedGB,
