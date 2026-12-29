@@ -96,6 +96,9 @@ namespace cs::render
 		[[nodiscard]] d3d12::D3D12Descriptors& Descriptors() noexcept { return _descriptors; }
 		[[nodiscard]] d3d12::D3D12ShaderPipeline& ShaderPipeline() noexcept { return _shaderPipeline; }
 		[[nodiscard]] d3d12::D3D12DeferredReleaseQueue& DeferredRelease() noexcept { return _queues.DeferredRelease(); }
+		[[nodiscard]] d3d12::D3D12Queues& Queues() noexcept { return _queues; }
+		[[nodiscard]] std::uint64_t NextRetireFenceValue() const noexcept { return _queues.LatestInternalFence() + d3d12::kFramesInFlight + 1ull; }
+		[[nodiscard]] IDXGIAdapter* Adapter() const noexcept { return _device.Adapter(); }
 		[[nodiscard]] const d3d12::D3D12Capabilities& Capabilities() const noexcept { return _device.Capabilities(); }
 		[[nodiscard]] const d3d12::D3D12ChannelBenchmarks& Benchmarks() const noexcept { return _benchmarks; }
 		void SetCanonicalDepthShared(bool a_shared) noexcept { _benchmarks.canonicalDepthShared = a_shared; }

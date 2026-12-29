@@ -1679,6 +1679,9 @@ namespace cs::ui::native_i18n
 			FieldEntry{ "DistantCubemapProxy", "动态立方体贴图 360° 远景代理", "DynamicCubemaps 360-degree skyline proxy",
 				"将 128×128×6 粗阶 .snan 远景建筑代理合成至 DynamicCubemaps 相机视野外方向，令水面与玻璃即刻反射身后摩天楼与天际线。",
 				"Renders a 128x128x6 coarse .snan distant skyline proxy into out-of-frustum DynamicCubemaps directions so water and glass reflect skyscrapers behind the camera." },
+			FieldEntry{ "DxrSceneSync", "DXR 1.1 分层光追场景同步", "DXR 1.1 layered ray-tracing scene",
+				"将静态世界、镂空植被、动门电梯、主角/近距可见 NPC 与远景 .snan 天际线增量同步至 D3D12 DXR 1.1 BLAS/TLAS 加速结构（默认关闭，关闭时零开销、零显存）。",
+				"Synchronizes static world geometry, alpha-test foliage, moving doors, nearby dynamic actors, and distant .snan skylines into the D3D12 DXR 1.1 BLAS/TLAS acceleration structure (default OFF; 0 ms / 0 MiB when disabled)." },
 
 			// ===== HighFpsPhysicsFix =====
 			FieldEntry{ "UntieSpeedFromFPS", "游戏速度与帧率解耦", "Untie game speed from FPS",
@@ -1734,6 +1737,7 @@ namespace cs::ui::native_i18n
 			PairEntry{ "scene-engine-hiz", "共享 Hi-Z 与光源遮挡剔除", "Shared Hi-Z & light culling" },
 			PairEntry{ "scene-engine-havok", "Havok 物理合批与动态节流", "Havok physics & dynamic throttle" },
 			PairEntry{ "scene-engine-distant", "远景 Nanite 几何 DAG（.snan）", "Distant Nanite Cluster DAG (.snan)" },
+			PairEntry{ "scene-engine-dxr", "D3D12 DXR 1.1 光追场景底座", "D3D12 DXR 1.1 ray-tracing scene" },
 			// HighFpsPhysicsFix
 			PairEntry{ "high-fps-physics-timing", "时间解耦与 Havok 物理", "Timing & Havok physics" },
 			PairEntry{ "high-fps-physics-present", "帧率解锁与快速读图", "Framerate unlock & fast loading" },

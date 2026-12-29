@@ -28,6 +28,15 @@ namespace cs::features::scene_engine
 		bool writeAlbedo = true;
 	};
 
+	struct SnanRayTracingInfo
+	{
+		std::string snanFilePath;
+		std::uint32_t worldFormId = 0;
+		bool activeThisFrame = false;
+		DirectX::XMFLOAT3 worldOffset{ 0.0f, 0.0f, 0.0f };
+		std::array<std::uint32_t, 2048u> loadedCellMask{};
+	};
+
 	struct DistantNaniteStats
 	{
 		bool loaded = false;
@@ -130,6 +139,7 @@ namespace cs::features::scene_engine
 		[[nodiscard]] bool ConsumeBackgroundBakeFinished() noexcept;
 
 		[[nodiscard]] DistantNaniteStats GetStats() const noexcept;
+		[[nodiscard]] bool TryGetLoadedSnanInfo(SnanRayTracingInfo& a_out) const noexcept;
 
 	private:
 		struct Impl;

@@ -80,6 +80,8 @@ namespace cs::engine
 		{
 			const RE::BSGeometry* geometry = nullptr;
 			std::uint32_t slot = 0;
+			std::uint32_t group = 0;
+			std::uint32_t indexCount = 0;
 			std::uint8_t flags = 0;
 			RE::NiTransform bakedWorld{};
 			RE::NiBound worldBound{};
@@ -99,6 +101,9 @@ namespace cs::engine
 			StaticSceneRegistry::GBufferUpsertCallback onGBufferUpsert;
 			StaticSceneRegistry::SlotReleaseCallback onGBufferRelease;
 			StaticSceneRegistry::SceneClearCallback onGBufferClear;
+			StaticSceneRegistry::SlotUpsertCallback onRayTracingUpsert;
+			StaticSceneRegistry::SlotReleaseCallback onRayTracingRelease;
+			StaticSceneRegistry::SceneClearCallback onRayTracingClear;
 
 			// Render-thread owned canonical slot table.
 			std::vector<SlotRecord> slots;
@@ -235,6 +240,36 @@ namespace cs::engine
 		st.onGBufferClear = std::move(a_onClear);
 	}
 
+	void StaticSceneRegistry::SetRayTracingCallbacks(
+		SlotUpsertCallback a_onUpsert,
+		SlotReleaseCallback a_onRelease,
+		SceneClearCallback a_onClear)
+	{
+		auto& st = GetState();
+		st.onRayTracingUpsert = std::move(a_onUpsert);
+		st.onRayTracingRelease = std::move(a_onRelease);
+		st.onRayTracingClear = std::move(a_onClear);
+	}
+
+	void StaticSceneRegistry::ForEachResidentSlot(const std::function<void(const StaticSlotNotification&)>& a_fn)
+	{
+		if (!a_fn)
+			return;
+		const auto& st = GetState();
+		for (const auto& rec : st.slots) {
+			if (!rec.geometry)
+				continue;
+			a_fn(StaticSlotNotification{
+				.geometry = rec.geometry,
+				.slot = rec.slot,
+				.group = rec.group,
+				.indexCount = rec.indexCount,
+				.flags = rec.flags,
+				.bakedWorld = rec.bakedWorld,
+				.worldBound = rec.worldBound });
+		}
+	}
+
 	void StaticSceneRegistry::SetSuppressZPrepass(bool a_enabled) noexcept
 	{
 		GetState().suppressZPrepass.store(a_enabled, std::memory_order_release);
@@ -288,6 +323,8 @@ namespace cs::engine
 		const RE::NiBound prevBound = rec.worldBound;
 		rec.geometry = resolved.geometry;
 		rec.slot = resolved.slot;
+		rec.group = resolved.group;
+		rec.indexCount = resolved.indexCount;
 		rec.flags = resolved.flags;
 		rec.bakedWorld = resolved.bakedWorld;
 		rec.worldBound = resolved.worldBound;
@@ -301,6 +338,8 @@ namespace cs::engine
 		}
 		if (st.onUpsert)
 			st.onUpsert(resolved);
+		if (st.onRayTracingUpsert)
+			st.onRayTracingUpsert(resolved);
 	}
 
 	void StaticSceneRegistry::OnSlotRelease(std::uint32_t a_slot, const RE::NiBound& a_prevBound)
@@ -319,6 +358,8 @@ namespace cs::engine
 			st.onGBufferRelease(a_slot);
 		if (st.onRelease)
 			st.onRelease(a_slot);
+		if (st.onRayTracingRelease)
+			st.onRayTracingRelease(a_slot);
 	}
 
 	void StaticSceneRegistry::OnSceneClear()
@@ -340,6 +381,8 @@ namespace cs::engine
 			st.onGBufferClear();
 		if (st.onClear)
 			st.onClear();
+		if (st.onRayTracingClear)
+			st.onRayTracingClear();
 	}
 
 	bool StaticSceneRegistry::PublishSnapshot()
@@ -361,6 +404,8 @@ namespace cs::engine
 					st.onGBufferRelease(slot);
 				if (st.onRelease)
 					st.onRelease(slot);
+				if (st.onRayTracingRelease)
+					st.onRayTracingRelease(slot);
 			}
 		}
 
@@ -578,6 +623,8 @@ namespace cs::engine
 					st.onGBufferRelease(slot);
 				if (st.onRelease)
 					st.onRelease(slot);
+				if (st.onRayTracingRelease)
+					st.onRayTracingRelease(slot);
 			}
 		}
 

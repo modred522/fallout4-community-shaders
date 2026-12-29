@@ -50,6 +50,18 @@ namespace cs::engine
 		[[nodiscard]] std::uint32_t Used() const noexcept { return static_cast<std::uint32_t>(_records.size() - _free.size()); }
 		// Chunks of each group's resident records: the most a cull can append.
 		[[nodiscard]] std::span<const std::uint32_t> GroupChunks() const noexcept { return _groupChunks; }
+		[[nodiscard]] const BatchRecord* RecordAt(std::uint32_t a_slot) const noexcept
+		{
+			return a_slot < _records.size() ? &_records[a_slot] : nullptr;
+		}
+		[[nodiscard]] const BatchAlphaRecord* AlphaAt(std::uint32_t a_slot) const noexcept
+		{
+			return a_slot < _alpha.size() ? &_alpha[a_slot] : nullptr;
+		}
+		[[nodiscard]] bool SlotActive(std::uint32_t a_slot) const noexcept
+		{
+			return a_slot < _cull.size() && _cull[a_slot].packed != 0u;
+		}
 
 	private:
 		void Store(std::uint32_t a_slot, const BatchRecord& a_record, const BatchAlphaRecord* a_alpha, const RE::NiBound& a_bound, std::uint32_t a_group);

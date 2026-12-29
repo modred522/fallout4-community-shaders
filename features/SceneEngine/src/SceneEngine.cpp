@@ -5,6 +5,8 @@
 #include "Menu/I18n.h"
 #include "Menu/Section.h"
 #include "Menu/SettingsEdit.h"
+#include "Render/Annotation.h"
+#include "Render/D3D12/D3D12Backend.h"
 #include "Render/Engine.h"
 #include "Render/FeatureShaderBindings.h"
 #include "Render/FrameBuffer.h"
@@ -36,6 +38,13 @@ namespace cs::features
 
 		// SceneEngine batches static architecture and mid/small props down to ~11 cm radius (8 game units).
 		constexpr float kSceneEngineMinRadius = 8.0f;
+
+		constexpr std::array kDxrDebugViews{
+			FeatureDebugView{ "dxr-normal", "DXR 1.1: World Hit Normal", FeatureDebugViewKind::kFullscreen },
+			FeatureDebugView{ "dxr-albedo", "DXR 1.1: Material Summary Albedo", FeatureDebugViewKind::kFullscreen },
+			FeatureDebugView{ "dxr-kind", "DXR 1.1: 5-Layer TLAS Classification", FeatureDebugViewKind::kFullscreen },
+			FeatureDebugView{ "dxr-depth-diff", "DXR 1.1: 1:1 Depth Alignment vs CanonicalDepth", FeatureDebugViewKind::kFullscreen }
+		};
 
 		[[nodiscard]] bool SuppressGBufferRenderPass(const engine::LightingRenderPassesCall& a_call) noexcept
 		{
@@ -107,6 +116,14 @@ namespace cs::features
 			*this,
 			[this] { OnPostWorldPrepassBatches(); },
 			engine::HookPriority::Default);
+		const bool postPrepassOk = engine::RegisterPostDeferredPrePass(
+			*this,
+			[this] { OnPostDeferredPrePass(); },
+			engine::HookPriority::Late);
+		const bool postTonemapOk = engine::RegisterPostTonemap(
+			*this,
+			[this] { OnPostTonemap(); },
+			engine::HookPriority::Late);
 
 		// Phase G5-0 & G5-1 hooks (native engine CPU phase profiler + BuildSceneLists/BSCullingGroup front-end pruning; non-fatal).
 		(void)engine::EnsureEngineCpuPhaseHooksInstalled();
@@ -122,7 +139,7 @@ namespace cs::features
 		}
 		engine::StaticSceneRegistry::SetActorFarShadowSuppressor(&SuppressDistantActorFarShadow);
 
-		if (!preOk || !suppressOk || !postZOk || !shadowOk || !gbufSuppressOk || !gbufDrawOk) {
+		if (!preOk || !suppressOk || !postZOk || !shadowOk || !gbufSuppressOk || !gbufDrawOk || !postPrepassOk || !postTonemapOk) {
 			FailLoad("SceneEngine render hook registration failed.");
 			return;
 		}
@@ -150,6 +167,22 @@ namespace cs::features
 			},
 			[this](std::uint32_t a_slot) { _materialBuckets.OnSlotRelease(a_slot); },
 			[this]() { _materialBuckets.OnSceneClear(); });
+		engine::StaticSceneRegistry::SetRayTracingCallbacks(
+			[this](const engine::StaticSlotNotification& a_info) {
+				if (_rtScene.IsReady()) {
+					_rtScene.OnStaticSlotUpsert(a_info);
+				}
+			},
+			[this](std::uint32_t a_slot) {
+				if (_rtScene.IsReady()) {
+					_rtScene.OnStaticSlotRelease(a_slot);
+				}
+			},
+			[this]() {
+				if (_rtScene.IsReady()) {
+					_rtScene.OnSceneClear();
+				}
+			});
 	}
 
 	void SceneEngine::WriteSharedData(render::SharedFeatureDataCB&, render::FO4SharedDataCB& a_fo4)
@@ -214,6 +247,8 @@ namespace cs::features
 			_materialBuckets.ReleaseGpuResources();
 			_distantNanitePass.ReleaseGpuResources();
 			_distantGrassPass.ReleaseGpuResources();
+			_rtScene.Shutdown(false);
+			_lastDxrSceneActive = false;
 			_wasActive = false;
 			_lastGBufferActive = false;
 			_lastDistantNaniteActive = false;
@@ -442,6 +477,91 @@ namespace cs::features
 		}
 	}
 
+	void SceneEngine::OnPostDeferredPrePass()
+	{
+		if (!IsEnabled() || !IsHealthy()) {
+			return;
+		}
+		const auto debugMode = static_cast<render::d3d12::RtDebugViewMode>(_dxrDebugMode.load(std::memory_order_relaxed));
+		const bool wantDxr = _settings.DxrSceneSync || (debugMode != render::d3d12::RtDebugViewMode::kOff);
+		if (!wantDxr) {
+			if (_lastDxrSceneActive) {
+				_rtScene.Shutdown(false);
+				_lastDxrSceneActive = false;
+			}
+			return;
+		}
+
+		auto& backend = render::D3D12Backend::Get();
+		if (!backend.IsReady() || !backend.Capabilities().HasDxr11()) {
+			return;
+		}
+		if (!_rtScene.IsReady()) {
+			if (!_rtScene.Initialize(backend)) {
+				return;
+			}
+			_rtScene.BootstrapFromResidentScene();
+			_lastDxrSceneActive = true;
+		}
+
+		auto* context = engine::GetImmediateContext();
+		const auto frame = engine::GetFrameCount();
+		const auto camera = engine::GetCapturedWorldCameraRecord(frame);
+		const auto res = render::GetRenderResolution();
+		if (!context || !camera || !res.render.IsValid()) {
+			return;
+		}
+
+		scene_engine::SnanRayTracingInfo naniteInfo{};
+		render::d3d12::SnanSceneDescriptor snanDesc{};
+		const render::d3d12::SnanSceneDescriptor* snanPtr = nullptr;
+		if (_settings.DistantNanite && _distantNanitePass.TryGetLoadedSnanInfo(naniteInfo)) {
+			snanDesc.filePath = naniteInfo.snanFilePath;
+			snanDesc.worldFormId = naniteInfo.worldFormId;
+			snanDesc.activeThisFrame = naniteInfo.activeThisFrame;
+			snanDesc.worldOffset = naniteInfo.worldOffset;
+			snanDesc.loadedCellMask = &naniteInfo.loadedCellMask;
+			snanPtr = &snanDesc;
+		}
+
+		render::annotation::ScopedEvent eventScope("SceneEngine::DxrSceneSync");
+		_rtScene.UpdateAndTraceDebug(
+			context, *camera, res.render.width, res.render.height, snanPtr, debugMode);
+	}
+
+	void SceneEngine::OnPostTonemap()
+	{
+		const auto debugMode = static_cast<render::d3d12::RtDebugViewMode>(_dxrDebugMode.load(std::memory_order_relaxed));
+		if (debugMode == render::d3d12::RtDebugViewMode::kOff || !_rtScene.IsReady()) {
+			return;
+		}
+		auto* context = engine::GetImmediateContext();
+		if (!context) {
+			return;
+		}
+		winrt::com_ptr<ID3D11RenderTargetView> activeRtv;
+		context->OMGetRenderTargets(1, activeRtv.put(), nullptr);
+		if (activeRtv) {
+			_rtScene.BlitDebugOverlayToCurrentTarget(context, activeRtv.get(), debugMode);
+		}
+	}
+
+	std::span<const FeatureDebugView> SceneEngine::GetDebugViews() const noexcept
+	{
+		return kDxrDebugViews;
+	}
+
+	void SceneEngine::SetDebugView(std::string_view a_view) noexcept
+	{
+		const std::uint32_t mode =
+			a_view == "dxr-normal"     ? 1u :
+			a_view == "dxr-albedo"     ? 2u :
+			a_view == "dxr-kind"       ? 3u :
+			a_view == "dxr-depth-diff" ? 4u :
+										 0u;
+		_dxrDebugMode.store(mode, std::memory_order_relaxed);
+	}
+
 	void SceneEngine::InjectDistantGiRegion(
 		ID3D11DeviceContext* a_context,
 		const scene_engine::GiRegionInjectionDesc& a_desc,
@@ -528,6 +648,10 @@ namespace cs::features
 			a_error = err.empty() ? "DistantGrassPass shader reload failed" : err;
 			return false;
 		}
+		if (_rtScene.IsReady() && !_rtScene.ReloadShaders(&err)) {
+			a_error = err.empty() ? "RayTracingScene shader reload failed" : err;
+			return false;
+		}
 		return true;
 	}
 
@@ -591,6 +715,10 @@ namespace cs::features
 				field(&Settings::DistantGrassDensity, { .format = "%.2fx" });
 			}
 		}
+
+		if (const ui::Section section{ "scene-engine-dxr", i18n::Tr("D3D12 DXR 1.1 Ray-Tracing Scene", "D3D12 DXR 1.1 光追场景底座") }; section) {
+			field(&Settings::DxrSceneSync);
+		}
 	}
 
 	void SceneEngine::CollectTelemetry(telemetry::Sink& a_sink) const
@@ -608,6 +736,7 @@ namespace cs::features
 		const auto grass = _distantGrassPass.GetStats();
 		const auto cpuTimings = engine::FrontEndSceneCuller::GetCpuTimings();
 		const auto frontEnd = engine::FrontEndSceneCuller::GetStats();
+		const auto dxr = _rtScene.GetStats();
 
 		a_sink
 			.Field("enabled", IsEnabled())
@@ -731,7 +860,26 @@ namespace cs::features
 			.Field("frontend_fade_protected", frontEnd.fadeProtected)
 			.Field("frontend_drift_evictions", frontEnd.runtimeDriftEvictions)
 			.Field("frontend_appculled_evictions", frontEnd.appCulledEvictions)
-			.Field("frontend_active_spotlights", frontEnd.activeSpotlights);
+			.Field("frontend_active_spotlights", frontEnd.activeSpotlights)
+			.Field("dxr_ready", dxr.ready)
+			.Field("dxr_active", dxr.active)
+			.Field("dxr_static_blas", dxr.staticBlasCount)
+			.Field("dxr_alpha_blas", dxr.alphaBlasCount)
+			.Field("dxr_moving_blas", dxr.movingBlasCount)
+			.Field("dxr_actor_blas", dxr.actorBlasCount)
+			.Field("dxr_snan_blas", dxr.snanBlasCount)
+			.Field("dxr_compacted_blas", dxr.compactedBlasCount)
+			.Field("dxr_tlas_instances", dxr.tlasInstanceCount)
+			.Field("dxr_materials", dxr.materialCount)
+			.Field("dxr_alpha_slices", dxr.alphaSliceCount)
+			.Field("dxr_ring_bytes_frame", dxr.ringBytesLastFrame)
+			.Field("dxr_blas_uncompacted_mib", dxr.blasUncompactedMiB)
+			.Field("dxr_blas_compacted_mib", dxr.blasCompactedMiB)
+			.Field("dxr_geometry_pool_mib", dxr.geometryPoolMiB)
+			.Field("dxr_total_vram_mib", dxr.totalVramMiB)
+			.Field("dxr_tlas_ms", dxr.lastTlasGpuMs)
+			.Field("dxr_skin_refit_ms", dxr.lastSkinRefitGpuMs)
+			.Field("dxr_debug_trace_ms", dxr.lastDebugTraceGpuMs);
 		render::profiling::CollectPassTimings(a_sink, *this);
 	}
 }

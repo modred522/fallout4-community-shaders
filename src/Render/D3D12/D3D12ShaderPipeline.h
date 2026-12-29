@@ -28,7 +28,8 @@ namespace cs::render::d3d12
 		{
 			kRootConstants = 0,  // b0, space0: 16 x uint32 (bindless indices + params)
 			kFrameCbv = 1,       // b1, space0: per-frame constants
-			kPassCbv = 2         // b2, space0: per-pass constants
+			kPassCbv = 2,        // b2, space0: per-pass constants
+			kSceneTlasSrv = 3    // t0, space0: DXR 1.1 top-level acceleration structure root SRV
 		};
 
 		D3D12ShaderPipeline() = default;

@@ -64,6 +64,11 @@ namespace cs::render::d3d12
 		bool meshShaderAvailable = false;
 		bool bindlessTier3 = false;
 
+		[[nodiscard]] bool HasDxr11() const noexcept
+		{
+			return dxr11Available && device5Available && commandList4Available;
+		}
+
 		std::string adapterName;
 		std::uint32_t vendorId = 0;
 		std::uint32_t deviceId = 0;

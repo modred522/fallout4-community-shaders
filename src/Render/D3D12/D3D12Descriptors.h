@@ -41,7 +41,7 @@ namespace cs::render::d3d12
 		static constexpr std::uint32_t kTransientPerFrame = 2048;
 		static constexpr std::uint32_t kTotalCbvSrvUav = kPersistentCapacity + kTransientPerFrame * kFramesInFlight;
 		static constexpr std::uint32_t kSamplerCount = 8;
-		static constexpr std::uint32_t kUploadSliceBytes = 2u * 1024u * 1024u;  // 2 MiB / frame-in-flight (6 MiB total)
+		static constexpr std::uint32_t kUploadSliceBytes = 4u * 1024u * 1024u;  // 4 MiB / frame-in-flight (12 MiB total)
 
 		enum StandardSampler : std::uint32_t
 		{

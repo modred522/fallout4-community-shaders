@@ -165,7 +165,7 @@ namespace cs::render::d3d12
 
 	HRESULT D3D12ShaderPipeline::CreateStandardRootSignature(bool a_bindlessTier3) noexcept
 	{
-		D3D12_ROOT_PARAMETER1 params[3]{};
+		D3D12_ROOT_PARAMETER1 params[4]{};
 		// b0, space0: 16 x uint32 root constants (bindless indices + dispatch dims)
 		params[kRootConstants].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		params[kRootConstants].Constants.ShaderRegister = 0;
@@ -186,6 +186,13 @@ namespace cs::render::d3d12
 		params[kPassCbv].Descriptor.RegisterSpace = 0;
 		params[kPassCbv].Descriptor.Flags = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE;
 		params[kPassCbv].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+		// t0, space0: DXR 1.1 scene TLAS root SRV (unused by non-RT shaders)
+		params[kSceneTlasSrv].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+		params[kSceneTlasSrv].Descriptor.ShaderRegister = 0;
+		params[kSceneTlasSrv].Descriptor.RegisterSpace = 0;
+		params[kSceneTlasSrv].Descriptor.Flags = D3D12_ROOT_DESCRIPTOR_FLAG_NONE;
+		params[kSceneTlasSrv].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
 		D3D12_VERSIONED_ROOT_SIGNATURE_DESC rootDesc{};
 		rootDesc.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;

@@ -120,4 +120,21 @@ namespace cs::engine
 	// Shared render-thread accessors for ClusterGeometryPool (single record table, zero duplication).
 	[[nodiscard]] OccluderRecordTable* GetOccluderSceneRecordTable() noexcept;
 	[[nodiscard]] std::span<const BatchAlphaGroup> GetOccluderSceneAlphaGroups() noexcept;
+
+	// Phase D1: Read-only accessors for RayTracingScene (kTreeAnim foliage & kMoving doors/elevators).
+	struct OccluderExtraLeafInfo
+	{
+		const RE::BSGeometry* geometry = nullptr;
+		std::uint32_t extraSlot = 0;
+		std::uint32_t group = 0;
+		std::uint32_t indexCount = 0;
+		bool isMoving = false;
+		bool isTreeAnim = false;
+		bool isAlphaTest = false;
+		bool isTwoSided = false;
+		bool isMergeInstanced = false;
+		RE::NiBound bound{};
+	};
+	[[nodiscard]] OccluderRecordTable* GetOccluderSceneExtraTable() noexcept;
+	void ForEachOccluderSceneExtraLeaf(const std::function<void(const OccluderExtraLeafInfo&)>& a_fn);
 }

@@ -349,6 +349,244 @@ int main(int a_argc, char** a_argv)
 		}
 	}
 
+	// 4b. Phase D1 real-hardware DXR 1.1 BLAS + COMPACT + TLAS + RayTracingDebugCS.dxil Inline RayQuery verification!
+	if (pipeline.HasBindlessRootSignature() && device12.Capabilities().HasDxr11() && device12.Get5()) {
+		auto* unpackPso = pipeline.LoadComputePSO("GeometryUnpackD3D12CS");
+		auto* debugPso = pipeline.LoadComputePSO("RayTracingDebugCS");
+		CHECK(unpackPso != nullptr);
+		CHECK(debugPso != nullptr);
+		if (unpackPso && debugPso) {
+			auto* dev5 = device12.Get5();
+			// Large triangle at z = +50 in front of camera at origin looking along +Z (CCW facing camera).
+			const float triPos[9]{ -200.0f, -200.0f, 50.0f, 200.0f, -200.0f, 50.0f, 0.0f, 200.0f, 50.0f };
+			// Normal = (0, 0, -1) -> oct16x2 = (0, 0)? Wait: oct(0, 0, -1) = (1, 1) -> (32767, 32767); use (0, 0, 1) = 0x00000000u.
+			const std::uint32_t triAttr[6]{ 0u, 0u, 0u, 0u, 0u, 0u };
+			const std::uint16_t triIdx[3]{ 0u, 1u, 2u };
+
+			auto makeUpload = [&](const void* a_data, std::uint64_t a_bytes) {
+				D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_UPLOAD };
+				D3D12_RESOURCE_DESC rd{};
+				rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+				rd.Width = (std::max<std::uint64_t>)(a_bytes, 256u);
+				rd.Height = 1;
+				rd.DepthOrArraySize = 1;
+				rd.MipLevels = 1;
+				rd.SampleDesc.Count = 1;
+				rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+				winrt::com_ptr<ID3D12Resource> r;
+				CHECK_HR(dev5->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(r.put())));
+				void* p = nullptr;
+				if (r && SUCCEEDED(r->Map(0, nullptr, &p)) && p) {
+					std::memcpy(p, a_data, static_cast<std::size_t>(a_bytes));
+					r->Unmap(0, nullptr);
+				}
+				return r;
+			};
+
+			auto posBuf = makeUpload(triPos, sizeof(triPos));
+			auto attrBuf = makeUpload(triAttr, sizeof(triAttr));
+			auto idxBuf = makeUpload(triIdx, sizeof(triIdx));
+
+			// Create bindless raw SRVs for attr/idx and structured SRVs for 1 RtInstanceMeta + 1 RtMaterialSummary.
+			auto makeRawSrv = [&](ID3D12Resource* a_res, std::uint32_t a_bytes) {
+				auto a = descriptors.AllocatePersistent();
+				D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+				sd.Format = DXGI_FORMAT_R32_TYPELESS;
+				sd.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+				sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+				sd.Buffer.NumElements = (a_bytes + 3u) / 4u;
+				sd.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+				dev5->CreateShaderResourceView(a_res, &sd, a.cpu);
+				return a.index;
+			};
+			const auto attrSrv = makeRawSrv(attrBuf.get(), sizeof(triAttr));
+			const auto idxSrv = makeRawSrv(idxBuf.get(), sizeof(triIdx));
+
+			struct TestMeta
+			{
+				std::uint32_t vBase, iBase, matId, flagsAndKind, posSrv, attrSrv, idxSrv, triCount;
+			} meta{ 0u, 0u, 0u, (1u << 6) | 3u, 0u, attrSrv, idxSrv, 1u };  // LayerKind=3 (Actor magenta)
+			struct TestMat
+			{
+				float alb[4]{ 0.8f, 0.2f, 0.1f, 0.5f };
+				float emi[4]{ 0.0f, 0.0f, 0.0f, 0.0f };
+				float uv[4]{ 0.0f, 0.0f, 1.0f, 1.0f };
+				std::uint32_t fl[4]{ 0xFFFFu, 0x3F000000u, 0u, 0u };
+			} mat{};
+			auto metaBuf = makeUpload(&meta, sizeof(meta));
+			auto matBuf = makeUpload(&mat, sizeof(mat));
+
+			auto makeStructSrv = [&](ID3D12Resource* a_res, std::uint32_t a_stride) {
+				auto a = descriptors.AllocatePersistent();
+				D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+				sd.Format = DXGI_FORMAT_UNKNOWN;
+				sd.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+				sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+				sd.Buffer.NumElements = 1;
+				sd.Buffer.StructureByteStride = a_stride;
+				dev5->CreateShaderResourceView(a_res, &sd, a.cpu);
+				return a.index;
+			};
+			const auto metaSrv = makeStructSrv(metaBuf.get(), sizeof(meta));
+			const auto matSrv = makeStructSrv(matBuf.get(), sizeof(mat));
+
+			auto makeAsBuf = [&](std::uint64_t a_bytes, D3D12_RESOURCE_STATES a_st) {
+				D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_DEFAULT };
+				D3D12_RESOURCE_DESC rd{};
+				rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+				rd.Width = (a_bytes + 255ull) & ~255ull;
+				rd.Height = 1;
+				rd.DepthOrArraySize = 1;
+				rd.MipLevels = 1;
+				rd.SampleDesc.Count = 1;
+				rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+				rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+				winrt::com_ptr<ID3D12Resource> r;
+				CHECK_HR(dev5->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, a_st, nullptr, IID_PPV_ARGS(r.put())));
+				return r;
+			};
+
+			D3D12_RAYTRACING_GEOMETRY_DESC gDesc{};
+			gDesc.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
+			gDesc.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+			gDesc.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
+			gDesc.Triangles.VertexCount = 3;
+			gDesc.Triangles.VertexBuffer = { posBuf->GetGPUVirtualAddress(), 12 };
+			gDesc.Triangles.IndexFormat = DXGI_FORMAT_R16_UINT;
+			gDesc.Triangles.IndexCount = 3;
+			gDesc.Triangles.IndexBuffer = idxBuf->GetGPUVirtualAddress();
+
+			D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS blasIn{};
+			blasIn.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
+			blasIn.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+			blasIn.NumDescs = 1;
+			blasIn.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+			blasIn.pGeometryDescs = &gDesc;
+			D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO blasPre{};
+			dev5->GetRaytracingAccelerationStructurePrebuildInfo(&blasIn, &blasPre);
+			auto blasBuf = makeAsBuf(blasPre.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+			auto blasScratch = makeAsBuf(blasPre.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_COMMON);
+
+			D3D12_RAYTRACING_INSTANCE_DESC inst{};
+			inst.Transform[0][0] = inst.Transform[1][1] = inst.Transform[2][2] = 1.0f;
+			inst.InstanceID = 0;
+			inst.InstanceMask = 0xFF;
+			inst.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
+			inst.AccelerationStructure = blasBuf->GetGPUVirtualAddress();
+			auto instBuf = makeUpload(&inst, sizeof(inst));
+
+			D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS tlasIn{};
+			tlasIn.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+			tlasIn.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+			tlasIn.NumDescs = 1;
+			tlasIn.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+			tlasIn.InstanceDescs = instBuf->GetGPUVirtualAddress();
+			D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO tlasPre{};
+			dev5->GetRaytracingAccelerationStructurePrebuildInfo(&tlasIn, &tlasPre);
+			auto tlasBuf = makeAsBuf(tlasPre.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+			auto tlasScratch = makeAsBuf(tlasPre.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_COMMON);
+
+			D3D11_TEXTURE2D_DESC dbgTd{};
+			dbgTd.Width = 16;
+			dbgTd.Height = 16;
+			dbgTd.MipLevels = 1;
+			dbgTd.ArraySize = 1;
+			dbgTd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+			dbgTd.SampleDesc.Count = 1;
+			dbgTd.Usage = D3D11_USAGE_DEFAULT;
+			dbgTd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+			auto dbgOut = SharedChannelTexture::Create(dev11.get(), dev5, dbgTd, "DxrDbgOut", SharedOrigin::kD3D11, &descriptors, &ConsoleLog);
+			CHECK(dbgOut != nullptr);
+
+			FrameCommandContext* frame = nullptr;
+			CHECK_HR(queues.BeginFrameSlot(frame));
+			descriptors.BeginFrameSlot(frame->slot);
+			CHECK_HR(frame->directAllocator->Reset());
+			CHECK_HR(frame->directList->Reset(frame->directAllocator.get(), nullptr));
+			auto* list4 = frame->directList4.get();
+			CHECK(list4 != nullptr);
+
+			D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC blasDesc{};
+			blasDesc.DestAccelerationStructureData = blasBuf->GetGPUVirtualAddress();
+			blasDesc.Inputs = blasIn;
+			blasDesc.ScratchAccelerationStructureData = blasScratch->GetGPUVirtualAddress();
+			list4->BuildRaytracingAccelerationStructure(&blasDesc, 0, nullptr);
+			D3D12_RESOURCE_BARRIER uavB{};
+			uavB.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+			list4->ResourceBarrier(1, &uavB);
+
+			D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC tlasDesc{};
+			tlasDesc.DestAccelerationStructureData = tlasBuf->GetGPUVirtualAddress();
+			tlasDesc.Inputs = tlasIn;
+			tlasDesc.ScratchAccelerationStructureData = tlasScratch->GetGPUVirtualAddress();
+			list4->BuildRaytracingAccelerationStructure(&tlasDesc, 0, nullptr);
+			list4->ResourceBarrier(1, &uavB);
+
+			struct TestCamCb
+			{
+				float v2w[3][4]{ { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } };
+				float posAdj[4]{ 0, 0, 0, 0 };
+				float projMulAdd[4]{ 2.0f, -2.0f, -1.0f, 1.0f };
+				float depthParams[4]{ 1000.0f, 1.0f, 999.0f, 1000.0f };
+			} camCb{};
+			auto upCam = descriptors.AllocateUpload(frame->slot, sizeof(camCb), 256);
+			std::memcpy(upCam.cpuPtr, &camCb, sizeof(camCb));
+
+			{
+				InteropBatchScope batch(list4);
+				batch.Use(*dbgOut, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				descriptors.BindGlobalHeaps(list4);
+				list4->SetComputeRootSignature(pipeline.BindlessComputeRootSignature());
+				list4->SetPipelineState(debugPso);
+				const std::uint32_t rc[16]{
+					3u, 16u, 16u, metaSrv, matSrv, 0u, 0u, dbgOut->uavIndex12,
+					16u, 16u, 16u, 16u, 0u, 0xFFu, 0u, 0u
+				};
+				list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, rc, 0);
+				list4->SetComputeRootConstantBufferView(D3D12ShaderPipeline::kFrameCbv, upCam.gpuAddress);
+				list4->SetComputeRootShaderResourceView(D3D12ShaderPipeline::kSceneTlasSrv, tlasBuf->GetGPUVirtualAddress());
+				list4->Dispatch(2, 2, 1);
+				batch.End();
+			}
+			CHECK_HR(list4->Close());
+			ID3D12CommandList* lists[]{ list4 };
+			queues.DirectQueue()->ExecuteCommandLists(1, lists);
+			std::uint64_t f12 = 0, fInt = 0;
+			CHECK_HR(queues.Signal12To11(QueueType::kDirect, f12));
+			CHECK_HR(queues.SignalInternal(QueueType::kDirect, fInt));
+			frame->completionInternalFence = fInt;
+			CHECK_HR(queues.D3D11WaitFor12(f12));
+
+			D3D11_TEXTURE2D_DESC st = dbgTd;
+			st.Usage = D3D11_USAGE_STAGING;
+			st.BindFlags = 0;
+			st.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			st.MiscFlags = 0;
+			winrt::com_ptr<ID3D11Texture2D> staging;
+			CHECK_HR(dev11->CreateTexture2D(&st, nullptr, staging.put()));
+			ctx11->CopyResource(staging.get(), dbgOut->texture11.get());
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			CHECK_HR(ctx11->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped));
+			if (mapped.pData) {
+				// Center pixel (8,8) must hit our LayerKind=3 (magenta: R > 200, B > 140, G < 80)!
+				const auto* row = static_cast<const std::uint8_t*>(mapped.pData) + 8u * mapped.RowPitch;
+				const std::uint8_t r = row[8u * 4u + 0u];
+				const std::uint8_t g = row[8u * 4u + 1u];
+				const std::uint8_t b = row[8u * 4u + 2u];
+				std::cout << "[D3D12Test] DXR 1.1 RayQuery center hit RGB=(" << int(r) << "," << int(g) << "," << int(b) << ")\n";
+				CHECK(r > 180u && b > 120u && g < 90u);
+				ctx11->Unmap(staging.get(), 0);
+			}
+			CHECK_HR(queues.WaitInternalBounded(fInt));
+
+			dbgOut->RetireDeferred(queues.DeferredRelease(), &descriptors, fInt);
+			descriptors.FreePersistentDeferred(attrSrv, queues.DeferredRelease(), fInt);
+			descriptors.FreePersistentDeferred(idxSrv, queues.DeferredRelease(), fInt);
+			descriptors.FreePersistentDeferred(metaSrv, queues.DeferredRelease(), fInt);
+			descriptors.FreePersistentDeferred(matSrv, queues.DeferredRelease(), fInt);
+		}
+	}
+
 	// 5. Verify PSO cache persistence + disk reload cache hit + clean drain + zero Debug Layer errors/warnings.
 	CHECK(pipeline.SavePipelineCache());
 	if (pipeline.HasBindlessRootSignature()) {

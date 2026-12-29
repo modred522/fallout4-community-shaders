@@ -68,6 +68,9 @@ namespace cs::features::scene_engine
 		bool DistantGiFeedback = true;
 		// Renders a 128x128x6 coarse .snan skyline proxy into out-of-frustum DynamicCubemaps texels.
 		bool DistantCubemapProxy = true;
+
+		// Phase D1: D3D12 SharedGeometryRing + 5-Layer DXR 1.1 BLAS/TLAS scene synchronization (default OFF -> 0.000 ms / 0 MiB).
+		bool DxrSceneSync = false;
 	};
 
 	inline constexpr settings::Schema kSchema{
@@ -125,6 +128,8 @@ namespace cs::features::scene_engine
 			settings::Field{ "DistantGiFeedback", "GI 360-degree distant geometry & albedo", &Settings::DistantGiFeedback }
 				.Help("Feeds event-driven 360-degree .snan occupancy, unseen wall albedo, and macro skyline sun shadows into GlobalIllumination (0.00 ms steady state)."),
 			settings::Field{ "DistantCubemapProxy", "DynamicCubemaps 360-degree skyline proxy", &Settings::DistantCubemapProxy }
-				.Help("Renders a 128x128x6 coarse .snan distant skyline proxy into out-of-frustum DynamicCubemaps directions so water and glass reflect skyscrapers behind the camera.") }
+				.Help("Renders a 128x128x6 coarse .snan distant skyline proxy into out-of-frustum DynamicCubemaps directions so water and glass reflect skyscrapers behind the camera."),
+			settings::Field{ "DxrSceneSync", "DXR 1.1 layered ray-tracing scene", &Settings::DxrSceneSync }
+				.Help("Synchronizes static world geometry, alpha-test foliage, moving doors, nearby dynamic actors, and distant .snan skylines into the D3D12 DXR 1.1 BLAS/TLAS acceleration structure (default OFF; 0 ms / 0 MiB when disabled).") }
 	};
 }

@@ -855,6 +855,11 @@ namespace cs::engine
 		}
 	}
 
+	int ResolveOccluderHeapSlot(RE::BSGraphics::Buffer& a_buffer)
+	{
+		return g_heaps.Slot(a_buffer);
+	}
+
 	ID3D11ShaderResourceView* GetOccluderInstancePoolSRV() noexcept
 	{
 		return g_resources ? g_pool.View() : nullptr;

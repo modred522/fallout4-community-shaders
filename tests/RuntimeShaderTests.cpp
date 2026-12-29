@@ -251,6 +251,12 @@ namespace
 
 			{ "FO4/FullscreenVS.hlsl", "vs_5_0" },
 			{ "FO4/DX12/ChannelInputPackCS.hlsl", "cs_5_0" },
+			{ "FO4/DX12/GeometryPackD3D11CS.hlsl", "cs_5_0", {}, {}, "CS_PackPosNormal" },
+			{ "FO4/DX12/GeometryPackD3D11CS.hlsl", "cs_5_0", {}, {}, "CS_PackUVs" },
+			{ "FO4/DX12/GeometryPackD3D11CS.hlsl", "cs_5_0", {}, {}, "CS_PackIndices" },
+			{ "FO4/DX12/GeometryPackD3D11CS.hlsl", "cs_5_0", {}, {}, "CS_PackSkinWeights" },
+			{ "FO4/DX12/GeometryPackD3D11CS.hlsl", "cs_5_0", {}, {}, "CS_SampleMaterialThumb" },
+			{ "FO4/DX12/GeometryPackD3D11CS.hlsl", "cs_5_0", {}, {}, "CS_BlitDebugOverlay" },
 			{ "ZPrePass.hlsl", "vs_5_0", { { "OFFSET_DEPTH", "" } } },
 			{ "FO4/OccluderBatchVS.hlsl", "vs_5_0", {}, { Toggle("MERGE_INSTANCED"), Toggle("ALPHA_TEST") } },
 			{ "FO4/OccluderBatchAlphaPS.hlsl", "ps_5_0" },

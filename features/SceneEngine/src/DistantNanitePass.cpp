@@ -500,6 +500,7 @@ namespace cs::features::scene_engine
 		std::uint32_t loadedWorldFormId = 0;
 		std::uint32_t attemptedWorldFormId = 0;
 		std::string loadedWorldEdid;
+		std::string loadedSnanFilePath;
 		cs::nanite::SnanHeader header{};
 		winrt::com_ptr<ID3D11Buffer> meshesBuf;
 		winrt::com_ptr<ID3D11ShaderResourceView> meshesSRV;
@@ -566,6 +567,7 @@ namespace cs::features::scene_engine
 		{
 			loadedWorldFormId = 0;
 			loadedWorldEdid.clear();
+			loadedSnanFilePath.clear();
 			header = {};
 			meshesSRV = nullptr;
 			meshesBuf = nullptr;
@@ -1088,6 +1090,7 @@ namespace cs::features::scene_engine
 			header = hdr;
 			loadedWorldFormId = a_worldFormId;
 			loadedWorldEdid = std::string(hdr.worldEdid, strnlen(hdr.worldEdid, sizeof(hdr.worldEdid)));
+			loadedSnanFilePath = snanPath.string();
 			residentVramBytes = uploaded;
 			L->info("DistantNanitePass: loaded {} ({}, 0x{:08X}, {} meshes, {} clusters, {} instances, {:.1f} MiB VRAM).",
 				loadedWorldEdid, snanPath.filename().string(), loadedWorldFormId, hdr.meshCount, hdr.clusterCount, hdr.instanceCount,
@@ -2117,5 +2120,18 @@ namespace cs::features::scene_engine
 		s.cubemapProxyRendersTotal = _impl->cubemapProxyRendersTotal;
 		s.gpuVramMiB = static_cast<double>(_impl->residentVramBytes) / (1024.0 * 1024.0);
 		return s;
+	}
+
+	bool DistantNanitePass::TryGetLoadedSnanInfo(SnanRayTracingInfo& a_out) const noexcept
+	{
+		if (!_impl || _impl->loadedWorldFormId == 0u || _impl->loadedSnanFilePath.empty()) {
+			return false;
+		}
+		a_out.snanFilePath = _impl->loadedSnanFilePath;
+		a_out.worldFormId = _impl->loadedWorldFormId;
+		a_out.activeThisFrame = _impl->activeThisFrame;
+		a_out.worldOffset = _impl->worldOffset;
+		a_out.loadedCellMask = _impl->cellMask;
+		return true;
 	}
 }

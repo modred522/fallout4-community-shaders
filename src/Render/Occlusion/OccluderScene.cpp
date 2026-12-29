@@ -414,7 +414,34 @@ namespace cs::engine
 			}
 
 			[[nodiscard]] OccluderRecordTable& RecordTable() noexcept { return _table; }
+			[[nodiscard]] OccluderRecordTable& ExtraTable() noexcept { return _giExtraTable; }
 			[[nodiscard]] std::span<const BatchAlphaGroup> ActiveAlphaGroups() { return _alphaGroups.Active(); }
+
+			void ForEachExtraLeaf(const std::function<void(const OccluderExtraLeafInfo&)>& a_fn) const
+			{
+				if (!a_fn)
+					return;
+				for (const auto& [geom, leaf] : _leaves) {
+					if (leaf.giExtraSlot == kNoSlot || !leaf.geometry)
+						continue;
+					const bool isMoving = (leaf.outcome.fallback == BatchFallback::kMoving);
+					const bool isTree = (leaf.outcome.fallback == BatchFallback::kTreeAnim);
+					if (!isMoving && !isTree)
+						continue;
+					a_fn(OccluderExtraLeafInfo{
+						.geometry = leaf.geometry.get(),
+						.extraSlot = leaf.giExtraSlot,
+						.group = leaf.giExtraGroup,
+						.indexCount = leaf.giExtraOutcome.record.indexCount,
+						.isMoving = isMoving,
+						.isTreeAnim = isTree,
+						.isAlphaTest = leaf.giExtraOutcome.alpha.has_value(),
+						.isTwoSided = leaf.giExtraOutcome.twoSided,
+						.isMergeInstanced = leaf.giExtraOutcome.batchClass == BatchClass::kMergeInstanced ||
+					                        (leaf.giExtraOutcome.alpha.has_value() && leaf.giExtraOutcome.alpha->key.merge),
+						.bound = leaf.bound });
+				}
+			}
 
 			void ConsumeDirty(bool& a_fullRebuild, std::vector<RE::NiBound>& a_dirtyBounds)
 			{
@@ -1457,5 +1484,17 @@ namespace cs::engine
 	std::span<const BatchAlphaGroup> GetOccluderSceneAlphaGroups() noexcept
 	{
 		return OccluderSceneActive() ? GetScene().ActiveAlphaGroups() : std::span<const BatchAlphaGroup>{};
+	}
+
+	OccluderRecordTable* GetOccluderSceneExtraTable() noexcept
+	{
+		return OccluderSceneActive() ? &GetScene().ExtraTable() : nullptr;
+	}
+
+	void ForEachOccluderSceneExtraLeaf(const std::function<void(const OccluderExtraLeafInfo&)>& a_fn)
+	{
+		if (OccluderSceneActive()) {
+			GetScene().ForEachExtraLeaf(a_fn);
+		}
 	}
 }

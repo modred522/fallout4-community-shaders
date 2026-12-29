@@ -8,6 +8,7 @@
 #include "GBufferBatchPass.h"
 #include "HavokBatchOptimizer.h"
 #include "MaterialBucketPool.h"
+#include "Render/D3D12/RayTracingScene.h"
 #include "SceneEngineSettings.h"
 #include "ShadowBatchPass.h"
 
@@ -48,6 +49,11 @@ namespace cs::features
 		void OnRuntimeQuarantined(std::string_view a_stage, std::string_view a_detail) noexcept override;
 		void DrawSettings() override;
 		bool ReloadShaders(std::string& a_error) override;
+		std::span<const FeatureDebugView> GetDebugViews() const noexcept override;
+		void SetDebugView(std::string_view a_view) noexcept override;
+
+		[[nodiscard]] render::d3d12::RayTracingScene& GetRayTracingScene() noexcept { return _rtScene; }
+		[[nodiscard]] const render::d3d12::RayTracingScene& GetRayTracingScene() const noexcept { return _rtScene; }
 
 		bool ProducesTelemetry() const override { return true; }
 		void CollectTelemetry(cs::telemetry::Sink& a_sink) const override;
@@ -87,6 +93,8 @@ namespace cs::features
 		void OnPreDeferredPrePass();
 		void OnPostWorldZPrepass();
 		void OnPostWorldPrepassBatches();
+		void OnPostDeferredPrePass();
+		void OnPostTonemap();
 		void OnSunShadowStaticPass(RE::BSShadowDirectionalLight& a_light, std::uint32_t a_effectiveMask);
 		void ApplyPrevisBypass(bool a_enable) noexcept;
 		void DisableAllSubsystems(bool a_releaseGpu) noexcept;
@@ -99,8 +107,11 @@ namespace cs::features
 		scene_engine::GBufferBatchPass _gbufferPass;
 		scene_engine::DistantNanitePass _distantNanitePass;
 		scene_engine::DistantGrassPass _distantGrassPass;
+		render::d3d12::RayTracingScene _rtScene;
+		std::atomic<std::uint32_t> _dxrDebugMode{ 0u };
 
 		bool _wasActive = false;
+		bool _lastDxrSceneActive = false;
 		bool _lastGBufferActive = false;
 		bool _lastDistantNaniteActive = false;
 		bool _lastDistantShadowsActive = false;

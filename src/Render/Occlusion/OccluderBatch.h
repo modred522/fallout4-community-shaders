@@ -173,6 +173,7 @@ namespace cs::engine
 	void BindOccluderHeaps(
 		ID3D11ShaderResourceView* (&a_rawHeaps)[8],
 		ID3D11ShaderResourceView* (&a_colorHeaps)[8]) noexcept;
+	[[nodiscard]] int ResolveOccluderHeapSlot(RE::BSGraphics::Buffer& a_buffer);
 	[[nodiscard]] ID3D11ShaderResourceView* GetOccluderInstancePoolSRV() noexcept;
 	void FlushOccluderInstancePool(ID3D11DeviceContext* a_context);
 

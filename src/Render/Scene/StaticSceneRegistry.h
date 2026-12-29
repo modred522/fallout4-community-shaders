@@ -86,6 +86,15 @@ namespace cs::engine
 			SlotReleaseCallback a_onRelease,
 			SceneClearCallback a_onClear);
 
+		// Phase D1: Secondary listener for D3D12 RayTracingScene (zero coupling to ClusterGeometryPool/GBuffer).
+		static void SetRayTracingCallbacks(
+			SlotUpsertCallback a_onUpsert,
+			SlotReleaseCallback a_onRelease,
+			SceneClearCallback a_onClear);
+
+		// Render thread: enumerates currently resident static slots (used when enabling DXR scene mid-game).
+		static void ForEachResidentSlot(const std::function<void(const StaticSlotNotification&)>& a_fn);
+
 		// Render-thread activation toggles (controlled by SceneEngine; default false -> 0.000 ms).
 		static void SetSuppressZPrepass(bool a_enabled) noexcept;
 		static void SetSuppressSunShadows(bool a_enabled) noexcept;
