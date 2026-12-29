@@ -477,15 +477,47 @@ namespace cs::features
 		}
 	}
 
+	void SceneEngine::SetExternalDxrDemand(bool a_needScene, bool a_driveSingleBatch, bool a_suppressStaticShadowCache) noexcept
+	{
+		_externalDxrNeedScene.store(a_needScene, std::memory_order_release);
+		_externalDxrSingleBatch.store(a_driveSingleBatch, std::memory_order_release);
+		const bool prevSuppress = _externalSuppressShadowCache.exchange(a_suppressStaticShadowCache, std::memory_order_acq_rel);
+		if (a_suppressStaticShadowCache && !prevSuppress) {
+			_shadowPass.ReleaseGpuResources();
+		}
+	}
+
+	bool SceneEngine::TryGetSnanSceneDescriptor(render::d3d12::SnanSceneDescriptor& a_out) const noexcept
+	{
+		if (!_settings.DistantNanite) {
+			return false;
+		}
+		scene_engine::SnanRayTracingInfo naniteInfo{};
+		if (!_distantNanitePass.TryGetLoadedSnanInfo(naniteInfo)) {
+			return false;
+		}
+		a_out.filePath = naniteInfo.snanFilePath;
+		a_out.worldFormId = naniteInfo.worldFormId;
+		a_out.activeThisFrame = naniteInfo.activeThisFrame;
+		a_out.worldOffset = naniteInfo.worldOffset;
+		// Keep a thread-local copy of loadedCellMask alive for the duration of the frame call.
+		static thread_local std::array<std::uint32_t, 2048u> s_maskCopy{};
+		s_maskCopy = naniteInfo.loadedCellMask;
+		a_out.loadedCellMask = &s_maskCopy;
+		return true;
+	}
+
 	void SceneEngine::OnPostDeferredPrePass()
 	{
 		if (!IsEnabled() || !IsHealthy()) {
 			return;
 		}
 		const auto debugMode = static_cast<render::d3d12::RtDebugViewMode>(_dxrDebugMode.load(std::memory_order_relaxed));
-		const bool wantDxr = _settings.DxrSceneSync || (debugMode != render::d3d12::RtDebugViewMode::kOff);
+		const bool extNeed = _externalDxrNeedScene.load(std::memory_order_acquire);
+		const bool extSingleBatch = _externalDxrSingleBatch.load(std::memory_order_acquire);
+		const bool wantDxr = _settings.DxrSceneSync || extNeed || (debugMode != render::d3d12::RtDebugViewMode::kOff);
 		if (!wantDxr) {
-			if (_lastDxrSceneActive) {
+			if (_lastDxrSceneActive || _rtScene.IsReady()) {
 				_rtScene.Shutdown(false);
 				_lastDxrSceneActive = false;
 			}
@@ -501,7 +533,12 @@ namespace cs::features
 				return;
 			}
 			_rtScene.BootstrapFromResidentScene();
-			_lastDxrSceneActive = true;
+		}
+		_lastDxrSceneActive = true;
+
+		// When RayTracing drives the merged single-batch D3D12 submission in PreDeferredLights, defer update there!
+		if (extSingleBatch) {
+			return;
 		}
 
 		auto* context = engine::GetImmediateContext();
@@ -610,13 +647,14 @@ namespace cs::features
 			return;
 
 		if (auto* context = engine::GetImmediateContext()) {
+			const bool allowStaticCache = _settings.StaticSunShadowCache && !_externalSuppressShadowCache.load(std::memory_order_acquire);
 			auto* distantPass = (_settings.DistantNanite && _settings.DistantNaniteShadows) ? &_distantNanitePass : nullptr;
 			_shadowPass.Render(
 				context,
 				a_light,
 				a_effectiveMask,
 				_settings.SubTexelShadowThreshold,
-				_settings.StaticSunShadowCache,
+				allowStaticCache,
 				distantPass);
 		}
 	}

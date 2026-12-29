@@ -1,0 +1,847 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Phase D2 SM6.6 Bindless DXR 1.1 shared helpers, FO4 G-Buffer decoding,
+// single-RayQuery inline traversal, local-light shading, and surface-anchored spatial hash cache.
+
+#ifndef FO4_DX12_RT_COMMON_HLSLI
+#define FO4_DX12_RT_COMMON_HLSLI
+
+static const float kPi = 3.14159265359;
+static const float kTwoPi = 6.28318530718;
+static const float kUnitsPerMeter = 70.0;
+static const uint kInvalidDescriptor = 0xFFFFFFFFu;
+static const uint kInvalidAlphaSlice = 0xFFFFu;
+static const uint kLinearWrapSampler = 3u;
+static const uint kLinearClampSampler = 1u;
+
+// LightLimitFix LightFlags bits (matches LightData.h)
+static const uint kLightFlagShadowCaster = 1u << 3;
+static const uint kLightFlagDisabled = 1u << 9;
+static const uint kLightFlagInverseSquare = 1u << 10;
+static const uint kLightFlagLinear = 1u << 11;
+static const uint kLightFlagFO4FakeFill = 1u << 12;
+static const uint kLightFlagFO4NoVoxelShadow = 1u << 13;
+
+// Spatial hash radiance cache constants (16-unit near cube, 8 LOD rings, 6 normal faces, 2 tenants)
+static const uint kCacheNumSlots = 262144u;  // 2^18 entries -> ~18 MiB total
+static const uint kCacheSlotMask = kCacheNumSlots - 1u;
+static const uint kCacheProbeSteps = 4u;
+static const float kCacheBaseCellUnits = 16.0;   // ~0.23 m near camera (matches FO4 interior walls)
+static const float kCacheLevel0Radius = 1024.0;  // ~14.6 m before doubling cell size
+
+// Mirrors RtFrameCB (368 bytes, b1 space0).
+struct RtFrameCB
+{
+	float4 ViewToWorld[3];       // rows 0..2: xyz = basis rows, w = local camera pos
+	float4 PrevViewProj[4];      // row-major CameraPreviousViewProjUnjittered (camera-relative world -> prev clip)
+	float4 PosAdjust;            // xyz = FO4 PosAdjust
+	float4 PrevPosAdjust;        // xyz = previous frame PosAdjust
+	float4 ProjMulAdd;           // xy = projMul, zw = projAdd
+	float4 DepthParams;          // x = farZ, y = nearZ, z = farZ - nearZ, w = farZ * nearZ
+	float4 SunDirAndTanRadius;   // xyz = unit dir toward sun/moon, w = tan(angularHalfAngle)
+	float4 SunColorAndMaxDist;   // rgb = linear DirLightColor (already pi-scaled), w = sunShadowMaxDistUnits
+	float4 SkyZenithAndInInt;    // rgb = upper sky linear color, w = inInterior (0/1)
+	float4 SkyHorizonAndGiDist;  // rgb = horizon linear color, w = giMaxDistUnits
+	float4 Dalc[3];              // FO4 DirectionalAmbient[3] rows
+	uint4 RenderAndPrevDims;     // xy = renderW/H, zw = prevRenderW/H
+	uint4 FrameAndCounts;        // x = frameIdx, y = lightCount, z = rayInstanceMask, w = flags
+	uint4 SceneSrvs;             // x = instanceMetaSrv, y = materialSrv, z = alphaAtlasSrv, w = canonDepthSrv
+	uint4 GBufferSrvs;           // x = albedoSrv, y = normalSrv, z = envSrv, w = motionSrv
+	uint4 ExtraSrvs;             // x = matAmbientSrv, y = worldLightsSrv, z = worldConesSrv, w = prevCanonDepthSrv
+};
+
+// Mirrors RayTracingScene.h RtInstanceMeta (32 bytes).
+struct RtInstanceMeta
+{
+	uint VertexBase;
+	uint IndexBase;  // 0xFFFFFFFF if non-indexed
+	uint MaterialId;
+	uint FlagsAndKind;  // [0..3]=layerKind, [4]=twoSided, [5]=alphaTest, [6]=indexed, [7]=worldSpaceVerts
+	uint PosBufSrv;
+	uint AttrBufSrv;
+	uint IdxBufSrv;
+	uint TriCount;
+};
+
+// Mirrors RayTracingMaterialTable.h RtMaterialSummary (64 bytes).
+struct RtMaterialSummary
+{
+	float4 AlbedoRoughness;   // rgb = linear albedo, a = roughness
+	float4 EmissiveMetallic;  // rgb = linear emissive, a = metallic
+	float4 UvTransform;       // xy = offset, zw = scale
+	uint4 FlagsAndSlice;      // x = alphaSlice (0xFFFF=none), y = asuint(alphaRef), z = matFlags, w = shadingModel
+};
+
+// Mirrors LightLimitFix LightData (80 bytes).
+struct RtWorldLight
+{
+	float3 Color;
+	float Fade;
+	float Radius;
+	float InvRadius;
+	float FadeZone;
+	float SizeBias;
+	float3 PositionCamRel;
+	uint PadPos;
+	uint4 RoomFlags;
+	uint LightFlags;
+	uint ShadowMaskIndex;
+	uint LocalShadowIndex;
+	uint RtLightId;  // Deterministic non-zero 16-bit ID per RE::BSLight* (LightData::pad1)
+};
+
+// Mirrors LightLimitFix ConeData (32 bytes, exact byte-for-byte layout).
+struct RtWorldCone
+{
+	float3 Direction;
+	float CosHalfAngle;
+	float Exponent;  // 0.0 means omnidirectional point light (no spotlight cone)
+	uint3 Pad;
+};
+
+// Surface-anchored world-space spatial hash radiance cache slot (64 bytes, 2 visibility-anchored tenants per cube+face).
+struct RtCacheSlot
+{
+	uint KeyLo;
+	uint KeyHi;
+	uint LastUsedFrame;
+	uint FlagsAndHist;       // [0..15]=historyCount, [16..23]=openStreak, [24]=closedFlag
+	float4 AnchorPosAndPad;  // xyz = absolute world anchor pos, w = normalFaceIdx
+	float4 SamplePosAndPad;  // xyz = latest surface pos offered by hit, w = valid (0/1)
+	float4 RadianceAndPad;   // rgb = cosine-weighted incoming indirect irradiance, w = variance
+};
+
+// -------------------------------------------------------------------------
+// Color-space, Karis Tone Compression, & DLSS Dynamic-Resolution UV Helpers
+// -------------------------------------------------------------------------
+float Luminance(float3 c)
+{
+	return dot(max(c, 0.0), float3(0.2126, 0.7152, 0.0722));
+}
+
+float3 SanitizeHdr(float3 c)
+{
+	return (any(isnan(c)) || any(isinf(c))) ? float3(0.0, 0.0, 0.0) : clamp(c, 0.0, 32.0);
+}
+
+float3 ApplySoftFireflyClamp(float3 rad, float knee, float ceiling)
+{
+	float3 c = SanitizeHdr(rad);
+	float luma = Luminance(c);
+	if (luma > knee) {
+		float span = max(ceiling - knee, 1e-3);
+		float compressed = knee + span * ((luma - knee) / (luma - knee + span));
+		c *= compressed / max(luma, 1e-5);
+	}
+	return c;
+}
+
+// Matches GISurfaceRelightCS.hlsl linear decode for FO4 LightLimitFix local lights.
+float3 DecodeWorldLightColor(RtWorldLight light)
+{
+	float3 c = max(light.Color, 0.0);
+	return ((light.LightFlags & kLightFlagLinear) != 0u) ? c : pow(c, 2.2);
+}
+
+float3 ToneCompress(float3 hdr)
+{
+	float l = Luminance(hdr);
+	return max(hdr, 0.0) / (1.0 + l);
+}
+
+float3 ToneDecompress(float3 comp)
+{
+	float l = Luminance(comp);
+	return max(comp, 0.0) / max(1.0 - l, 0.02);
+}
+
+float3 RGBToYCoCg(float3 rgb)
+{
+	float y = 0.25 * rgb.r + 0.50 * rgb.g + 0.25 * rgb.b;
+	float co = 0.50 * rgb.r - 0.50 * rgb.b;
+	float cg = -0.25 * rgb.r + 0.50 * rgb.g - 0.25 * rgb.b;
+	return float3(y, co, cg);
+}
+
+float3 YCoCgToRGB(float3 ycocg)
+{
+	float y = ycocg.x;
+	float co = ycocg.y;
+	float cg = ycocg.z;
+	return float3(y + co - cg, y + cg, y - co - cg);
+}
+
+// Maps normalized previous-frame render UV [0..1] into allocated texture UV (DLSS renderSize < allocSize safe!).
+float2 PrevRenderUVToTexUV(float2 prevUV, uint2 prevRenderDim, uint scale, uint2 texAllocDim)
+{
+	float2 prevActive = max(ceil(float2(prevRenderDim) / float(max(scale, 1u))), float2(1.0, 1.0));
+	float2 clampedPx = clamp(prevUV * prevActive, float2(0.5, 0.5), prevActive - 0.5);
+	return clampedPx / max(float2(texAllocDim), float2(1.0, 1.0));
+}
+
+int2 PrevRenderUVToTexCoord(float2 prevUV, uint2 prevRenderDim, uint scale, uint2 texAllocDim)
+{
+	int2 prevActive = max(int2(ceil(float2(prevRenderDim) / float(max(scale, 1u)))), int2(1, 1));
+	int2 maxValid = min(prevActive, int2(texAllocDim)) - 1;
+	return clamp(int2(prevUV * float2(prevActive)), int2(0, 0), max(maxValid, int2(0, 0)));
+}
+
+// -------------------------------------------------------------------------
+// Deterministic R2 / PCG spatiotemporal low-discrepancy noise
+// -------------------------------------------------------------------------
+uint PcgHash(uint v)
+{
+	uint state = v * 747796405u + 2891336453u;
+	uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+	return (word >> 22u) ^ word;
+}
+
+uint InitPixelRng(uint2 px, uint frameIdx, uint salt)
+{
+	return PcgHash(px.x + PcgHash(px.y + PcgHash(frameIdx * 1664525u + salt * 1013904223u)));
+}
+
+float NextFloat01(inout uint rng)
+{
+	rng = PcgHash(rng);
+	return float(rng >> 8u) * (1.0 / 16777216.0);
+}
+
+float2 VogelDiskSample(uint sampleIdx, uint numSamples, float phiOffset)
+{
+	float r = sqrt((float(sampleIdx) + 0.5) / max(float(numSamples), 1.0));
+	float theta = float(sampleIdx) * 2.399963229728653 + phiOffset;
+	float s, c;
+	sincos(theta, s, c);
+	return float2(c, s) * r;
+}
+
+void BuildOrthonormalBasis(float3 n, out float3 t, out float3 b)
+{
+	// Duff et al. 2017 branchless ONB
+	float s = (n.z >= 0.0) ? 1.0 : -1.0;
+	float a = -1.0 / (s + n.z);
+	float c = n.x * n.y * a;
+	t = float3(1.0 + s * n.x * n.x * a, s * c, -s * n.x);
+	b = float3(c, s + n.y * n.y * a, -n.y);
+}
+
+float3 SampleCosineHemisphere(float3 n, float2 u)
+{
+	float r = sqrt(saturate(u.x));
+	float phi = kTwoPi * u.y;
+	float s, c;
+	sincos(phi, s, c);
+	float3 localDir = float3(r * c, r * s, sqrt(max(0.0, 1.0 - u.x)));
+	float3 t, b;
+	BuildOrthonormalBasis(n, t, b);
+	return normalize(t * localDir.x + b * localDir.y + n * localDir.z);
+}
+
+// Heitz 2018 "Sampling the GGX Distribution of Visible Normals"
+float3 SampleGgxVndf(float3 V_ws, float3 N_ws, float roughness, float2 u)
+{
+	float alpha = max(roughness * roughness, 0.002);
+	float3 T, B;
+	BuildOrthonormalBasis(N_ws, T, B);
+	float3 Ve = float3(dot(V_ws, T), dot(V_ws, B), max(dot(V_ws, N_ws), 1e-4));
+
+	float3 Vh = normalize(float3(alpha * Ve.x, alpha * Ve.y, Ve.z));
+	float lensq = Vh.x * Vh.x + Vh.y * Vh.y;
+	float3 T1 = lensq > 1e-7 ? float3(-Vh.y, Vh.x, 0.0) * rsqrt(lensq) : float3(1.0, 0.0, 0.0);
+	float3 T2 = cross(Vh, T1);
+
+	float r = sqrt(saturate(u.x));
+	float phi = kTwoPi * u.y;
+	float t1 = r * cos(phi);
+	float t2 = r * sin(phi);
+	float s = 0.5 * (1.0 + Vh.z);
+	t2 = (1.0 - s) * sqrt(max(0.0, 1.0 - t1 * t1)) + s * t2;
+
+	float3 Nh = t1 * T1 + t2 * T2 + sqrt(max(0.0, 1.0 - t1 * t1 - t2 * t2)) * Vh;
+	float3 Ne = normalize(float3(alpha * Nh.x, alpha * Nh.y, max(0.0, Nh.z)));
+	float3 H_ws = normalize(T * Ne.x + B * Ne.y + N_ws * Ne.z);
+	return reflect(-V_ws, H_ws);
+}
+
+// -------------------------------------------------------------------------
+// FO4 G-Buffer & Camera Reconstruction (fo4-skyrim-shared-pitfalls compliant!)
+// -------------------------------------------------------------------------
+float HwDepthToViewZ(RtFrameCB cam, float hwDepth)
+{
+	return cam.DepthParams.w / max(cam.DepthParams.x - hwDepth * cam.DepthParams.z, 1e-4);
+}
+
+bool IsValidWorldDepth(float hwDepth)
+{
+	return hwDepth > 0.01 && hwDepth < 0.99995;
+}
+
+float3 ReconstructViewPos(RtFrameCB cam, float2 fullPixelCenter, float hwDepth)
+{
+	float2 uv = fullPixelCenter / max(float2(cam.RenderAndPrevDims.xy), float2(1.0, 1.0));
+	float3 viewRay = float3(uv * cam.ProjMulAdd.xy + cam.ProjMulAdd.zw, 1.0);
+	return viewRay * HwDepthToViewZ(cam, hwDepth);
+}
+
+float3 ViewPosToAbsWorld(RtFrameCB cam, float3 viewPos)
+{
+	float3 camRel = float3(
+		dot(cam.ViewToWorld[0], float4(viewPos, 1.0)),
+		dot(cam.ViewToWorld[1], float4(viewPos, 1.0)),
+		dot(cam.ViewToWorld[2], float4(viewPos, 1.0)));
+	return camRel + cam.PosAdjust.xyz;
+}
+
+float3 ViewDirToWorld(RtFrameCB cam, float3 viewDir)
+{
+	return normalize(float3(
+		dot(cam.ViewToWorld[0].xyz, viewDir),
+		dot(cam.ViewToWorld[1].xyz, viewDir),
+		dot(cam.ViewToWorld[2].xyz, viewDir)));
+}
+
+float3 CameraWorldOrigin(RtFrameCB cam)
+{
+	return float3(
+		cam.ViewToWorld[0].w + cam.PosAdjust.x,
+		cam.ViewToWorld[1].w + cam.PosAdjust.y,
+		cam.ViewToWorld[2].w + cam.PosAdjust.z);
+}
+
+// Exact FO4 Sphere-Map view normal decode (package/Shaders/FO4/GBuffer.hlsli — NEVER Skyrim octahedral!).
+float3 DecodeFO4ViewNormal(float2 encoded)
+{
+	float2 f = encoded * 4.0 - 2.0;
+	float l2 = dot(f, f);
+	if (l2 > 4.0)
+		return float3(0.0, 0.0, -1.0);
+	return normalize(float3(f * sqrt(max(1.0 - l2 * 0.25, 0.0)), l2 * 0.5 - 1.0));
+}
+
+float3 LoadShadingNormalWS(RtFrameCB cam, int2 fullPx)
+{
+	if ((cam.FrameAndCounts.w & 2u) == 0u || cam.GBufferSrvs.y == kInvalidDescriptor)
+		return float3(0.0, 0.0, 1.0);
+	Texture2D<float4> normalTex = ResourceDescriptorHeap[cam.GBufferSrvs.y];
+	float3 nVS = DecodeFO4ViewNormal(normalTex.Load(int3(fullPx, 0)).xy);
+	return ViewDirToWorld(cam, nVS);
+}
+
+// Reconstructs smooth geometric face normal from 4-neighbor CanonicalDepth taps (one-sided min-jump).
+// Eliminates normal-map self-shadow acne and 10x DLSS/TAA denoiser jitter flicker!
+float3 ReconstructGeoNormalWS(RtFrameCB cam, Texture2D<float> depthTex, int2 fullPx, float centerDepth, float3 centerViewPos, float3 shadingNormalWS)
+{
+	int2 maxPx = max(int2(cam.RenderAndPrevDims.xy) - 1, int2(0, 0));
+	int2 pxL = int2(max(fullPx.x - 1, 0), fullPx.y);
+	int2 pxR = int2(min(fullPx.x + 1, maxPx.x), fullPx.y);
+	int2 pxU = int2(fullPx.x, max(fullPx.y - 1, 0));
+	int2 pxD = int2(fullPx.x, min(fullPx.y + 1, maxPx.y));
+
+	float dL = depthTex.Load(int3(pxL, 0));
+	float dR = depthTex.Load(int3(pxR, 0));
+	float dU = depthTex.Load(int3(pxU, 0));
+	float dD = depthTex.Load(int3(pxD, 0));
+
+	bool vL = (fullPx.x > 0) && IsValidWorldDepth(dL);
+	bool vR = (fullPx.x < maxPx.x) && IsValidWorldDepth(dR);
+	bool vU = (fullPx.y > 0) && IsValidWorldDepth(dU);
+	bool vD = (fullPx.y < maxPx.y) && IsValidWorldDepth(dD);
+
+	if ((vL || vR) && (vU || vD)) {
+		bool useR = vR && (!vL || abs(dR - centerDepth) <= abs(centerDepth - dL));
+		bool useD = vD && (!vU || abs(dD - centerDepth) <= abs(centerDepth - dU));
+		float3 pX = ReconstructViewPos(cam, float2(useR ? pxR : pxL) + 0.5, useR ? dR : dL);
+		float3 pY = ReconstructViewPos(cam, float2(useD ? pxD : pxU) + 0.5, useD ? dD : dU);
+		float3 dPdx = useR ? (pX - centerViewPos) : (centerViewPos - pX);
+		float3 dPdy = useD ? (pY - centerViewPos) : (centerViewPos - pY);
+		float maxStep = max(28.0, abs(centerViewPos.z) * 0.06);
+		float maxStepSq = maxStep * maxStep;
+		if (dot(dPdx, dPdx) < maxStepSq && dot(dPdy, dPdy) < maxStepSq) {
+			float3 geoVS = cross(dPdy, dPdx);
+			float lenSq = dot(geoVS, geoVS);
+			if (lenSq > 1e-8) {
+				float3 geoWS = ViewDirToWorld(cam, geoVS * rsqrt(lenSq));
+				if (dot(geoWS, shadingNormalWS) < 0.0)
+					geoWS = -geoWS;
+				if (dot(geoWS, shadingNormalWS) > 0.20)
+					return geoWS;
+			}
+		}
+	}
+	return shadingNormalWS;
+}
+
+// Exact 1:1 match with FO4 ScreenSpaceReflections TraceCS.hlsl & WetnessEffects SurfaceWetness.hlsl:
+//   - Unified PBR (240..243): mat.x = linear roughness, mat.y = metallic, env.y = clearcoat roughness (241), env.w = WetPuddleMask
+//   - Legacy / Wetness water surface: env.y > 253.5/255 && env.x > 0.01 -> waterRough = pow(1 - gloss, 1.5)
+//   - Legacy specular/envmap: gloss -> Blinn-Phong GGX roughness; excludes dry foliage (253) & eye (254)!
+bool LoadSurfaceReflectionMaterial(RtFrameCB cam, int2 fullPx, out float outRoughness, out float outMetallic, out float outWetPuddle)
+{
+	outRoughness = 0.85;
+	outMetallic = 0.0;
+	outWetPuddle = 0.0;
+	if ((cam.FrameAndCounts.w & 4u) == 0u || cam.ExtraSrvs.x == kInvalidDescriptor)
+		return false;
+
+	Texture2D<float4> matTex = ResourceDescriptorHeap[cam.ExtraSrvs.x];
+	float4 mat = matTex.Load(int3(fullPx, 0));
+	float4 env = float4(0.0, 0.0, 0.0, 0.0);
+	if ((cam.FrameAndCounts.w & 16u) != 0u && cam.GBufferSrvs.z != kInvalidDescriptor) {
+		Texture2D<float4> envTex = ResourceDescriptorHeap[cam.GBufferSrvs.z];
+		env = envTex.Load(int3(fullPx, 0));
+	}
+
+	float cls = mat.w * 255.0;
+	bool isUnifiedPbr = (cls >= 239.5 && cls <= 243.5);
+	if (isUnifiedPbr) {
+		outRoughness = clamp(mat.x, 0.04, 1.0);
+		outMetallic = saturate(mat.y);
+		// ClearCoat (241): env.y stores coat roughness (e.g., glossy car paint / wet varnish)
+		if (abs(cls - 241.0) < 0.5) {
+			outRoughness = min(outRoughness, clamp(env.y, 0.04, 1.0));
+		}
+		outWetPuddle = saturate(env.w);
+		if (outWetPuddle > 0.02) {
+			outRoughness = lerp(outRoughness, min(outRoughness, 0.05), smoothstep(0.02, 0.45, outWetPuddle));
+		}
+		return true;
+	}
+
+	// Non-PBR legacy materials: match TraceCS.hlsl lines 49-68 exactly!
+	bool isFoliage = abs(cls - 253.0) < 0.5;
+	bool isEye = abs(cls - 254.0) < 0.5;
+	bool isWaterSurface = (env.y > 253.5 / 255.0) && (env.x > 0.01);
+	if (isWaterSurface) {
+		outRoughness = clamp(pow(saturate(1.0 - mat.x), 1.5), 0.04, 1.0);
+		outWetPuddle = saturate(env.x);
+		return true;
+	}
+	if (isFoliage || isEye)
+		return false;
+
+	bool hasAuthoredEnv = (env.y > 0.5 / 255.0);
+	bool hasSSRMask = (env.x > 0.01);
+	if (!hasAuthoredEnv && !hasSSRMask)
+		return false;
+
+	float exponent = exp2(10.0 * mat.x + 1.0);
+	outRoughness = clamp(pow(2.0 / (exponent + 2.0), 0.25), 0.04, 1.0);
+	return true;
+}
+
+// Physical normal ray-origin offset scaled with view distance in FO4 units (70 units = 1 m):
+// stays razor-sharp (5 mm) up close and clears coarse distant .snan LOD triangles cleanly at 300-2000 m.
+float3 OffsetRayOrigin(float3 worldPosAbs, float3 geoNormalWS, float viewZ)
+{
+	float distBias = clamp(viewZ * 0.0028, 0.35, 56.0);
+	return worldPosAbs + geoNormalWS * distBias;
+}
+
+float ComputeRayTMin(float viewZ)
+{
+	return clamp(viewZ * 0.0012, 0.5, 24.0);
+}
+
+float2 ProjectWorldToPrevUV(RtFrameCB cam, float3 worldPosAbs, out float outPrevDepth)
+{
+	float3 rel = worldPosAbs - cam.PrevPosAdjust.xyz;
+	float4 clip = float4(
+		dot(cam.PrevViewProj[0], float4(rel, 1.0)),
+		dot(cam.PrevViewProj[1], float4(rel, 1.0)),
+		dot(cam.PrevViewProj[2], float4(rel, 1.0)),
+		dot(cam.PrevViewProj[3], float4(rel, 1.0)));
+	float invW = 1.0 / max(abs(clip.w), 1e-5);
+	outPrevDepth = clip.z * invW;
+	float2 ndc = clip.xy * invW;
+	return float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+}
+
+// -------------------------------------------------------------------------
+// DXR 1.1 Inline Geometry & Material Helpers (matches RayTracingDebugCS.hlsl)
+// -------------------------------------------------------------------------
+uint3 LoadTriIndices(RtInstanceMeta meta, uint primIdx)
+{
+	bool isIndexed = (meta.FlagsAndKind & (1u << 6)) != 0u;
+	if (!isIndexed || meta.IndexBase == 0xFFFFFFFFu) {
+		uint base = meta.VertexBase + primIdx * 3u;
+		return uint3(base, base + 1u, base + 2u);
+	}
+	ByteAddressBuffer idxBuf = ResourceDescriptorHeap[meta.IdxBufSrv];
+	uint i0 = meta.IndexBase + primIdx * 3u;
+	uint byteOff0 = i0 * 2u;
+	uint aligned0 = byteOff0 & ~3u;
+	uint w0 = idxBuf.Load(aligned0);
+	uint w1 = idxBuf.Load(aligned0 + 4u);
+	uint v0, v1, v2;
+	if ((byteOff0 & 2u) == 0u) {
+		v0 = w0 & 0xFFFFu;
+		v1 = w0 >> 16u;
+		v2 = w1 & 0xFFFFu;
+	} else {
+		v0 = w0 >> 16u;
+		v1 = w1 & 0xFFFFu;
+		v2 = w1 >> 16u;
+	}
+	return uint3(meta.VertexBase + v0, meta.VertexBase + v1, meta.VertexBase + v2);
+}
+
+float3 UnpackOctNormal16x2(uint packed)
+{
+	int ix = (int)(packed << 16u) >> 16;
+	int iy = (int)packed >> 16;
+	float2 e = float2(ix, iy) * (1.0 / 32767.0);
+	float3 n = float3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
+	if (n.z < 0.0) {
+		float2 sgn = float2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+		n.xy = (1.0 - abs(n.yx)) * sgn;
+	}
+	return normalize(n);
+}
+
+float2 UnpackHalf2(uint packed)
+{
+	return float2(f16tof32(packed), f16tof32(packed >> 16u));
+}
+
+bool TestAlphaCutoutHit(
+	RtFrameCB cam,
+	StructuredBuffer<RtInstanceMeta> instances,
+	StructuredBuffer<RtMaterialSummary> materials,
+	uint instId,
+	uint primIdx,
+	float2 bary)
+{
+	if ((cam.FrameAndCounts.w & 1u) == 0u || cam.SceneSrvs.z == kInvalidDescriptor)
+		return true;
+	RtInstanceMeta meta = instances[instId];
+	RtMaterialSummary mat = materials[meta.MaterialId];
+	uint slice = mat.FlagsAndSlice.x;
+	if (slice == kInvalidAlphaSlice)
+		return true;
+
+	uint3 vIdx = LoadTriIndices(meta, primIdx);
+	ByteAddressBuffer attrBuf = ResourceDescriptorHeap[meta.AttrBufSrv];
+	float2 uv0 = UnpackHalf2(attrBuf.Load2(vIdx.x * 8u).y);
+	float2 uv1 = UnpackHalf2(attrBuf.Load2(vIdx.y * 8u).y);
+	float2 uv2 = UnpackHalf2(attrBuf.Load2(vIdx.z * 8u).y);
+	float b0 = 1.0 - bary.x - bary.y;
+	float2 uv = (uv0 * b0 + uv1 * bary.x + uv2 * bary.y) * mat.UvTransform.zw + mat.UvTransform.xy;
+
+	Texture2DArray<float> alphaAtlas = ResourceDescriptorHeap[cam.SceneSrvs.z];
+	SamplerState samp = SamplerDescriptorHeap[kLinearWrapSampler];
+	float alpha = alphaAtlas.SampleLevel(samp, float3(uv, float(slice)), 0.0);
+	float alphaRef = asfloat(mat.FlagsAndSlice.y);
+	return alpha >= alphaRef;
+}
+
+struct RtHitSurface
+{
+	bool hit;
+	float t;
+	float3 worldPos;
+	float3 worldNormal;
+	float3 albedo;
+	float3 emissive;
+	float roughness;
+	float metallic;
+};
+
+// Reuses ONE caller-provided RayQuery<RAY_FLAG_NONE> local variable (optimal on both RTX and AMD RDNA).
+void TraceSurface(
+	inout RayQuery<RAY_FLAG_NONE> q,
+	RaytracingAccelerationStructure tlas,
+	RtFrameCB cam,
+	StructuredBuffer<RtInstanceMeta> instances,
+	StructuredBuffer<RtMaterialSummary> materials,
+	float3 origin,
+	float3 dir,
+	float tMin,
+	float tMax,
+	uint instMask,
+	out RtHitSurface outHit)
+{
+	outHit = (RtHitSurface)0;
+	RayDesc ray;
+	ray.Origin = origin;
+	ray.Direction = dir;
+	ray.TMin = tMin;
+	ray.TMax = tMax;
+
+	q.TraceRayInline(tlas, RAY_FLAG_NONE, instMask, ray);
+	while (q.Proceed()) {
+		if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
+			if (TestAlphaCutoutHit(cam, instances, materials, q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics())) {
+				q.CommitNonOpaqueTriangleHit();
+			}
+		}
+	}
+
+	if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
+		outHit.hit = false;
+		outHit.t = tMax;
+		return;
+	}
+
+	outHit.hit = true;
+	outHit.t = q.CommittedRayT();
+	outHit.worldPos = origin + dir * outHit.t;
+
+	RtInstanceMeta meta = instances[q.CommittedInstanceID()];
+	RtMaterialSummary mat = materials[meta.MaterialId];
+	uint3 vIdx = LoadTriIndices(meta, q.CommittedPrimitiveIndex());
+	ByteAddressBuffer attrBuf = ResourceDescriptorHeap[meta.AttrBufSrv];
+
+	float2 bary = q.CommittedTriangleBarycentrics();
+	float b0 = 1.0 - bary.x - bary.y;
+	float3 n0 = UnpackOctNormal16x2(attrBuf.Load2(vIdx.x * 8u).x);
+	float3 n1 = UnpackOctNormal16x2(attrBuf.Load2(vIdx.y * 8u).x);
+	float3 n2 = UnpackOctNormal16x2(attrBuf.Load2(vIdx.z * 8u).x);
+	float3 objN = normalize(n0 * b0 + n1 * bary.x + n2 * bary.y);
+
+	float3x4 o2w = q.CommittedObjectToWorld3x4();
+	float3 worldN = normalize(float3(
+		dot(objN, float3(o2w[0].x, o2w[0].y, o2w[0].z)),
+		dot(objN, float3(o2w[1].x, o2w[1].y, o2w[1].z)),
+		dot(objN, float3(o2w[2].x, o2w[2].y, o2w[2].z))));
+	if (!q.CommittedTriangleFrontFace()) {
+		worldN = -worldN;
+	}
+	outHit.worldNormal = worldN;
+	outHit.albedo = mat.AlbedoRoughness.rgb;
+	outHit.roughness = mat.AlbedoRoughness.a;
+	outHit.emissive = mat.EmissiveMetallic.rgb;
+	outHit.metallic = mat.EmissiveMetallic.a;
+}
+
+// Visibility ray returning hitT (-1.0 if completely unoccluded). Reuses caller's single RayQuery!
+float TraceVisibilityDist(
+	inout RayQuery<RAY_FLAG_NONE> q,
+	RaytracingAccelerationStructure tlas,
+	RtFrameCB cam,
+	StructuredBuffer<RtInstanceMeta> instances,
+	StructuredBuffer<RtMaterialSummary> materials,
+	float3 origin,
+	float3 dir,
+	float tMin,
+	float tMax,
+	uint instMask,
+	bool anyHitFast)
+{
+	RayDesc ray;
+	ray.Origin = origin;
+	ray.Direction = dir;
+	ray.TMin = tMin;
+	ray.TMax = tMax;
+
+	uint flags = anyHitFast ? RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH : RAY_FLAG_NONE;
+	q.TraceRayInline(tlas, flags, instMask, ray);
+	while (q.Proceed()) {
+		if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
+			if (TestAlphaCutoutHit(cam, instances, materials, q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics())) {
+				q.CommitNonOpaqueTriangleHit();
+				if (anyHitFast)
+					break;
+			}
+		}
+	}
+	return (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? q.CommittedRayT() : -1.0;
+}
+
+// -------------------------------------------------------------------------
+// FO4 Physical Sky Miss & Local-Light Evaluation
+// -------------------------------------------------------------------------
+float3 EvaluateDalcLinear(RtFrameCB cam, float3 normalWS)
+{
+	float3 c = float3(
+		max(0.0, dot(cam.Dalc[0], float4(normalWS, 1.0))),
+		max(0.0, dot(cam.Dalc[1], float4(normalWS, 1.0))),
+		max(0.0, dot(cam.Dalc[2], float4(normalWS, 1.0))));
+	return pow(c, 2.2);
+}
+
+float3 EvaluateSkyMissRadiance(RtFrameCB cam, float3 rayDir)
+{
+	if (cam.SkyZenithAndInInt.w > 0.5) {
+		// Interiors have no sky dome; keep dark ambient floor so closed rooms do not leak sky light.
+		return EvaluateDalcLinear(cam, rayDir) * 0.20;
+	}
+	float up = saturate(rayDir.z);
+	float horizonFactor = pow(1.0 - up, 3.0);
+	float3 sky = lerp(cam.SkyZenithAndInInt.rgb, cam.SkyHorizonAndGiDist.rgb, horizonFactor);
+	// Soft ground bounce below horizon when exterior rays escape beyond .snan range
+	if (rayDir.z < 0.0) {
+		sky = cam.SkyHorizonAndGiDist.rgb * (0.28 + 0.12 * saturate(1.0 + rayDir.z));
+	}
+	return max(sky, 0.0);
+}
+
+// Exact FO4 local light attenuation matching LightLimitFixConsumer.hlsli (inverse-square / linear / vanilla).
+float EvaluateWorldLightContribution(
+	RtFrameCB cam,
+	RtWorldLight light,
+	RtWorldCone cone,
+	float3 surfPosAbs,
+	float3 surfNormalWS,
+	out float3 outLightPosAbs,
+	out float outDist)
+{
+	outLightPosAbs = light.PositionCamRel + cam.PosAdjust.xyz;
+	float3 toLight = outLightPosAbs - surfPosAbs;
+	float distSq = dot(toLight, toLight);
+	float maxR = max(light.Radius, 1.0);
+	if (distSq >= maxR * maxR || distSq < 1e-4) {
+		outDist = maxR;
+		return 0.0;
+	}
+	outDist = sqrt(distSq);
+	float3 L = toLight / outDist;
+	float NdotL = dot(surfNormalWS, L);
+	if (NdotL <= 0.001)
+		return 0.0;
+
+	float atten = 0.0;
+	if ((light.LightFlags & kLightFlagInverseSquare) != 0u) {
+		float distNorm = saturate(outDist * light.InvRadius);
+		float smoothWindow = saturate(1.0 - distNorm * distNorm * distNorm * distNorm);
+		smoothWindow *= smoothWindow;
+		float dM = outDist * (1.0 / kUnitsPerMeter);
+		atten = smoothWindow / max(dM * dM + max(light.SizeBias, 0.04), 0.04);
+	} else {
+		float dNorm = saturate(outDist * light.InvRadius);
+		atten = saturate(1.0 - dNorm);
+		atten = atten * atten;
+	}
+
+	// Optional spotlight cone attenuation (exact match to LightLimitFix ConeData)
+	if (cone.Exponent > 0.0) {
+		float cosAngle = dot(-L, normalize(cone.Direction));
+		if (cosAngle <= cone.CosHalfAngle)
+			return 0.0;
+		float spot = saturate((cosAngle - cone.CosHalfAngle) / max(1.0 - cone.CosHalfAngle, 1e-4));
+		atten *= pow(spot, cone.Exponent);
+	}
+
+	return atten * max(light.Fade, 0.0) * NdotL;
+}
+
+// -------------------------------------------------------------------------
+// Surface-Anchored World-Space Spatial Hash Radiance Cache Lookup
+// -------------------------------------------------------------------------
+uint DominantNormalFace(float3 n)
+{
+	float3 a = abs(n);
+	if (a.x >= a.y && a.x >= a.z)
+		return (n.x >= 0.0) ? 0u : 1u;
+	if (a.y >= a.z)
+		return (n.y >= 0.0) ? 2u : 3u;
+	return (n.z >= 0.0) ? 4u : 5u;
+}
+
+uint ComputeCacheLevel(float3 worldPosAbs, float3 camPosAbs)
+{
+	float dist = length(worldPosAbs - camPosAbs);
+	if (dist <= kCacheLevel0Radius)
+		return 0u;
+	return min(uint(floor(log2(dist / kCacheLevel0Radius))) + 1u, 7u);
+}
+
+void ComputeCacheKey(float3 worldPosAbs, float3 normalWS, float3 camPosAbs, uint tenant, out uint keyLo, out uint keyHi, out uint hashSlot, out uint faceIdx)
+{
+	uint level = ComputeCacheLevel(worldPosAbs, camPosAbs);
+	float cellSize = kCacheBaseCellUnits * exp2(float(level));
+	int3 q = int3(floor(worldPosAbs / cellSize));
+	faceIdx = DominantNormalFace(normalWS);
+
+	uint ux = asuint(q.x) & 0x1FFFFFu;
+	uint uy = asuint(q.y) & 0x1FFFFFu;
+	uint uz = asuint(q.z) & 0x1FFFFFu;
+	keyLo = ux | ((uy & 0x7FFu) << 21u);
+	keyHi = (uy >> 11u) | ((uz & 0x3FFFFu) << 10u) | ((faceIdx & 7u) << 28u) | ((tenant & 1u) << 31u);
+	// Mix level cleanly into hash (and keep nonzero keyLo/keyHi)
+	uint h = PcgHash(keyLo ^ PcgHash(keyHi ^ (level * 2654435761u + 1u)));
+	if (keyLo == 0u && keyHi == 0u)
+		keyLo = 1u;
+	hashSlot = h & kCacheSlotMask;
+}
+
+float3 LookupRadianceCache(
+	inout RayQuery<RAY_FLAG_NONE> q,
+	RaytracingAccelerationStructure tlas,
+	RtFrameCB cam,
+	StructuredBuffer<RtInstanceMeta> instances,
+	StructuredBuffer<RtMaterialSummary> materials,
+	RWStructuredBuffer<RtCacheSlot> cacheSlots,
+	float3 hitPosAbs,
+	float3 hitNormalWS,
+	float3 camPosAbs,
+	inout uint rng,
+	bool allowAllocate)
+{
+	if ((cam.FrameAndCounts.w & 128u) == 0u)
+		return 0.0;
+
+	uint instMask = (cam.FrameAndCounts.z != 0u) ? cam.FrameAndCounts.z : 0xFFu;
+	float3 liftedHit = hitPosAbs + hitNormalWS * 2.0;
+
+	// Try tenant 0 first, then tenant 1 (separates opposite sides of 8-16 unit FO4 thin interior walls!).
+	[unroll] for (uint tenant = 0u; tenant < 2u; ++tenant)
+	{
+		uint keyLo, keyHi, baseSlot, faceIdx;
+		ComputeCacheKey(hitPosAbs, hitNormalWS, camPosAbs, tenant, keyLo, keyHi, baseSlot, faceIdx);
+
+		int emptySlot = -1;
+		[unroll] for (uint p = 0u; p < kCacheProbeSteps; ++p)
+		{
+			uint slotIdx = (baseSlot + p) & kCacheSlotMask;
+			RtCacheSlot s = cacheSlots[slotIdx];
+			if (s.KeyLo == keyLo && s.KeyHi == keyHi) {
+				// Visibility anchor check: prevents thin-wall leakage across opposite rooms!
+				uint openStreak = (s.FlagsAndHist >> 16u) & 0xFFu;
+				bool closed = ((s.FlagsAndHist >> 24u) & 1u) != 0u;
+				bool needVisCheck = closed || (openStreak < 15u) || ((PcgHash(rng++) & 7u) == 0u);
+				bool visible = true;
+				if (needVisCheck) {
+					float3 toAnchor = s.AnchorPosAndPad.xyz - liftedHit;
+					float dist = length(toAnchor);
+					if (dist > 3.0) {
+						float hitT = TraceVisibilityDist(q, tlas, cam, instances, materials,
+							liftedHit, toAnchor / dist, 1.0, max(dist - 2.0, 1.5), instMask, true);
+						visible = (hitT < 0.0);
+					}
+				}
+				if (visible) {
+					cacheSlots[slotIdx].LastUsedFrame = cam.FrameAndCounts.x;
+					cacheSlots[slotIdx].SamplePosAndPad = float4(hitPosAbs, 1.0);
+					uint hist = s.FlagsAndHist & 0xFFFFu;
+					return (hist > 0u) ? s.RadianceAndPad.rgb : 0.0;
+				}
+				// Failed visibility test -> mark tenant 0 closed and try tenant 1!
+				if (tenant == 0u) {
+					cacheSlots[slotIdx].FlagsAndHist |= (1u << 24u);
+				}
+				break;
+			}
+			if (s.KeyLo == 0u && s.KeyHi == 0u && emptySlot < 0) {
+				emptySlot = int(slotIdx);
+			}
+		}
+
+		if (allowAllocate && emptySlot >= 0) {
+			uint orig = 0u;
+			InterlockedCompareExchange(cacheSlots[uint(emptySlot)].KeyLo, 0u, keyLo, orig);
+			if (orig == 0u) {
+				cacheSlots[uint(emptySlot)].KeyHi = keyHi;
+				cacheSlots[uint(emptySlot)].LastUsedFrame = cam.FrameAndCounts.x;
+				cacheSlots[uint(emptySlot)].FlagsAndHist = 0u;
+				cacheSlots[uint(emptySlot)].AnchorPosAndPad = float4(liftedHit, float(faceIdx));
+				cacheSlots[uint(emptySlot)].SamplePosAndPad = float4(hitPosAbs, 1.0);
+				cacheSlots[uint(emptySlot)].RadianceAndPad = float4(0.0, 0.0, 0.0, 0.0);
+			}
+			return 0.0;
+		}
+	}
+
+	return 0.0;
+}
+
+#endif

@@ -52,6 +52,8 @@ namespace cs::features
 		void CollectTelemetry(cs::telemetry::Sink& a_sink) const override;
 		std::span<const FeatureDebugView> GetDebugViews() const noexcept override;
 		void SetDebugView(std::string_view a_view) noexcept override;
+		// Phase D2a: When DXR RT Sun Shadows takes ownership of t48 PhysicalShadowMask, skip D3D11 PCSS and free targets.
+		void SetExternalSunShadowOverride(bool a_active) noexcept;
 
 		using Settings = physical_shadows::Settings;
 
@@ -110,6 +112,7 @@ namespace cs::features
 		std::atomic_bool _resourcesReady{ false };
 		std::atomic_bool _shadersReady{ false };
 		std::atomic_bool _activeLastFrame{ false };
+		std::atomic_bool _externalRtOverride{ false };
 		std::atomic_bool _previewEnabled{ false };
 		std::atomic_uint32_t _lastCascadeCount{ 0 };
 		std::atomic_uint32_t _lastMapSize{ 0 };

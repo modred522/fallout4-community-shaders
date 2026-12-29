@@ -24,7 +24,7 @@
 #include "FO4/SphereMapNormal.hlsli"
 
 #include "FO4/LightLimitFixRaster.hlsli"
-#if defined(GLOBAL_ILLUMINATION) && !defined(SHADOW) && !defined(DIRECTIONAL) && !defined(AMBIENT)
+#if (defined(GLOBAL_ILLUMINATION) || defined(RAY_TRACING)) && !defined(SHADOW) && !defined(DIRECTIONAL) && !defined(AMBIENT)
 #	include "FO4/VoxelLocalShadow.hlsli"
 #endif
 #ifdef FO4_FOLIAGE
@@ -1025,7 +1025,7 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float3 normalView = DecodeOctahedralNormal(normalEnc);
 
-#		if defined(GLOBAL_ILLUMINATION) && !defined(SHADOW) && !defined(DIRECTIONAL) && !defined(AMBIENT)
+#		if (defined(GLOBAL_ILLUMINATION) || defined(RAY_TRACING)) && !defined(SHADOW) && !defined(DIRECTIONAL) && !defined(AMBIENT)
 	[branch] if (!isNearPath && FO4VoxelLocalShadow::IsActive())
 	{
 		const bool skipVoxelShadow =
@@ -1035,7 +1035,15 @@ PS_OUTPUT main(PS_INPUT input)
 			false;
 #			endif
 		if (!skipVoxelShadow) {
-			attenuation *= FO4VoxelLocalShadow::Evaluate(
+			const uint rtLightId =
+#			ifdef LIGHT_LIMIT_FIX
+				LightLimitFixLight.pad1;
+#			else
+				0u;
+#			endif
+			attenuation *= FO4VoxelLocalShadow::EvaluateWithRt(
+				input.position.xy,
+				rtLightId,
 				FO4VoxelLocalShadow::ViewToAbsWorld(posView),
 				FO4VoxelLocalShadow::ViewNormalToWorld(normalView),
 				FO4VoxelLocalShadow::ViewToAbsWorld(LightVector.xyz));
@@ -1477,7 +1485,7 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float3 normalView = DecodeOctahedralNormal(normalEnc);
 
-#			if defined(GLOBAL_ILLUMINATION) && !defined(SHADOW) && !defined(DIRECTIONAL) && !defined(AMBIENT)
+#			if (defined(GLOBAL_ILLUMINATION) || defined(RAY_TRACING)) && !defined(SHADOW) && !defined(DIRECTIONAL) && !defined(AMBIENT)
 	[branch] if (depth > 0.01 && FO4VoxelLocalShadow::IsActive())
 	{
 		const bool skipVoxelShadow =
@@ -1487,7 +1495,15 @@ PS_OUTPUT main(PS_INPUT input)
 			false;
 #				endif
 		if (!skipVoxelShadow) {
-			attenuation *= FO4VoxelLocalShadow::Evaluate(
+			const uint rtLightId =
+#				ifdef LIGHT_LIMIT_FIX
+				LightLimitFixLight.pad1;
+#				else
+				0u;
+#				endif
+			attenuation *= FO4VoxelLocalShadow::EvaluateWithRt(
+				input.position.xy,
+				rtLightId,
 				FO4VoxelLocalShadow::ViewToAbsWorld(posView),
 				FO4VoxelLocalShadow::ViewNormalToWorld(normalView),
 				FO4VoxelLocalShadow::ViewToAbsWorld(LightVector.xyz));
@@ -5460,7 +5476,7 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 #	endif
 			float2 normalEnc = g_tGbufferNormal.Sample(g_sGbufferNormal, uv).xy;
 			float3 normalView = DecodeOctahedralNormal(normalEnc);
-#	if defined(GLOBAL_ILLUMINATION) && !defined(SHADOW) && !defined(DIRECTIONAL) && !defined(AMBIENT)
+#	if (defined(GLOBAL_ILLUMINATION) || defined(RAY_TRACING)) && !defined(SHADOW) && !defined(DIRECTIONAL) && !defined(AMBIENT)
 			[branch] if (depth > 0.01 && FO4VoxelLocalShadow::IsActive())
 			{
 				const bool skipVoxelShadow =
@@ -5470,7 +5486,15 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 				false;
 #		endif
 				if (!skipVoxelShadow) {
-					attenuation *= FO4VoxelLocalShadow::Evaluate(
+					const uint rtLightId =
+#		ifdef LIGHT_LIMIT_FIX
+						LightLimitFixLight.pad1;
+#		else
+						0u;
+#		endif
+					attenuation *= FO4VoxelLocalShadow::EvaluateWithRt(
+						input.position.xy,
+						rtLightId,
 						FO4VoxelLocalShadow::ViewToAbsWorld(posView),
 						FO4VoxelLocalShadow::ReconstructPSGeoNormalWS(posView, normalView),
 						FO4VoxelLocalShadow::ViewToAbsWorld(LightVector.xyz));
@@ -6743,7 +6767,7 @@ static const float FO4_SPECULAR_SCALE = 3.1415927;
 
 			float3 normalView = DecodeOctahedralNormal(normalEnc);
 
-#	if defined(GLOBAL_ILLUMINATION) && defined(POINTOMNI) && !defined(SHADOW) && !defined(DIRECTIONAL) && !defined(AMBIENT)
+#	if (defined(GLOBAL_ILLUMINATION) || defined(RAY_TRACING)) && defined(POINTOMNI) && !defined(SHADOW) && !defined(DIRECTIONAL) && !defined(AMBIENT)
 			[branch] if (depth > 0.01 && FO4VoxelLocalShadow::IsActive())
 			{
 				const bool skipVoxelShadow =
@@ -6753,7 +6777,15 @@ static const float FO4_SPECULAR_SCALE = 3.1415927;
 				false;
 #		endif
 				if (!skipVoxelShadow) {
-					attenuation *= FO4VoxelLocalShadow::Evaluate(
+					const uint rtLightId =
+#		ifdef LIGHT_LIMIT_FIX
+						LightLimitFixLight.pad1;
+#		else
+						0u;
+#		endif
+					attenuation *= FO4VoxelLocalShadow::EvaluateWithRt(
+						input.position.xy,
+						rtLightId,
 						FO4VoxelLocalShadow::ViewToAbsWorld(posView),
 						FO4VoxelLocalShadow::ReconstructPSGeoNormalWS(posView, normalView),
 						FO4VoxelLocalShadow::ViewToAbsWorld(LightVector.xyz));

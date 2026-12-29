@@ -1,0 +1,666 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "RayTracing.h"
+
+#include "GlobalIllumination.h"
+#include "LightLimitFix.h"
+#include "Log.h"
+#include "LogThrottle.h"
+#include "Menu/I18n.h"
+#include "Menu/Menu.h"
+#include "Menu/Section.h"
+#include "Menu/SettingsEdit.h"
+#include "PhysicalShadows.h"
+#include "Render/D3D12/D3D12Backend.h"
+#include "Render/Engine.h"
+#include "Render/FeatureShaderBindings.h"
+#include "Render/FrameBuffer.h"
+#include "Render/RenderExtents.h"
+#include "Render/RenderHooks.h"
+#include "Render/RendererContext.h"
+#include "Render/SharedData.h"
+#include "Render/SubstrateSlots.h"
+#include "SceneEngine.h"
+#include "ScreenSpaceReflections.h"
+#include "Telemetry/Telemetry.h"
+
+#include <RE/T/TES.h>
+#include <RE/T/TESObjectCELL.h>
+#include <RE/T/TESWorldSpace.h>
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <dxgi1_4.h>
+#include <format>
+
+namespace cs::features
+{
+	namespace
+	{
+		auto* L = cs::log::Get("cs.feature.raytracing");
+
+		struct AutoRegister
+		{
+			AutoRegister() { cs::FeatureManager::Get().Register(RayTracing::GetSingleton()); }
+		} autoRegister;
+
+		// DXGI VRAM usage / budget / dedicated capacity query for the 12 GB VRAM guard (Rule 6 / D2 Plan).
+		void QueryLocalVramMiB(
+			IDXGIAdapter* a_adapter,
+			double& a_usageMiB,
+			double& a_budgetMiB,
+			double& a_dedicatedMiB) noexcept
+		{
+			a_usageMiB = 0.0;
+			a_budgetMiB = 0.0;
+			a_dedicatedMiB = 0.0;
+			if (!a_adapter)
+				return;
+			constexpr double kInvMiB = 1.0 / (1024.0 * 1024.0);
+			winrt::com_ptr<IDXGIAdapter1> adapter1;
+			if (SUCCEEDED(a_adapter->QueryInterface(IID_PPV_ARGS(adapter1.put()))) && adapter1) {
+				DXGI_ADAPTER_DESC1 desc{};
+				if (SUCCEEDED(adapter1->GetDesc1(&desc))) {
+					a_dedicatedMiB = static_cast<double>(desc.DedicatedVideoMemory) * kInvMiB;
+				}
+			}
+			winrt::com_ptr<IDXGIAdapter3> adapter3;
+			if (FAILED(a_adapter->QueryInterface(IID_PPV_ARGS(adapter3.put()))) || !adapter3)
+				return;
+			DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+			if (SUCCEEDED(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) {
+				a_usageMiB = static_cast<double>(info.CurrentUsage) * kInvMiB;
+				a_budgetMiB = static_cast<double>(info.Budget) * kInvMiB;
+			}
+		}
+	}  // namespace
+
+	RayTracing* RayTracing::GetSingleton()
+	{
+		static RayTracing instance;
+		return &instance;
+	}
+
+	bool RayTracing::Configure(const toml::table& a_config, std::string& a_error)
+	{
+		return _live.Configure(a_config, a_error);
+	}
+
+	void RayTracing::Load()
+	{
+		if (!cs::engine::RegisterFeatureShaderBindings(*this, [this](cs::engine::ShaderReplacementRegistration& a_reg) {
+				using Target = cs::engine::ShaderInjectionTarget;
+				if (a_reg.targetId == Target::kBsWater || a_reg.targetId == Target::kEffect) {
+					a_reg.bind = [this](ID3D11DeviceContext* a_ctx) { BindForwardConsumer(a_ctx); };
+				}
+			})) {
+			FailLoad("Failed to register RayTracing shader bindings.");
+			return;
+		}
+
+		// Late priority runs AFTER PhysicalShadows::OnPreDeferredLights (Default) and BEFORE DFLight / DFTiledLighting!
+		if (!cs::engine::RegisterPreDeferredLightsImpl(
+				*this, [this] { OnPreDeferredLights(); }, cs::engine::HookPriority::Late) ||
+			!cs::engine::RegisterPreDeferredComposite(
+				*this, [this] { OnPreDeferredComposite(); }, cs::engine::HookPriority::Late) ||
+			!cs::engine::RegisterPostTonemap(
+				*this, [this] { OnPostTonemap(); }, cs::engine::HookPriority::Late)) {
+			FailLoad("Failed to register RayTracing render hooks.");
+			return;
+		}
+
+		_registrationsReady.store(true, std::memory_order_release);
+		L->info("Registered RayTracing (DXR 1.1) hooks (default enabled={}).", IsEnabled());
+	}
+
+	void RayTracing::OnD3D11Ready(IDXGIAdapter*, ID3D11Device*)
+	{
+		auto& backend = render::D3D12Backend::Get();
+		_dxrSupported = backend.IsReady() && backend.Capabilities().HasDxr11();
+		L->info("RayTracing D3D11Ready: D3D12Backend ready={}, DXR1.1 supported={}.",
+			backend.IsReady(), _dxrSupported);
+	}
+
+	void RayTracing::OnEnabledChanged(bool a_enabled) noexcept
+	{
+		// Never mutate GPU resources on the UI/REST thread; OnPreDeferredLights handles render-thread teardown/resume.
+		if (a_enabled) {
+			_denoiser.ResetHistory();
+		}
+	}
+
+	void RayTracing::OnRuntimeQuarantined(std::string_view, std::string_view) noexcept
+	{
+		DisableAndReleaseGpu();
+	}
+
+	void RayTracing::SyncMutualExclusion(bool a_sun, bool a_local, bool a_gi, bool a_refl, bool a_needScene) noexcept
+	{
+		(void)a_local;
+		if (a_sun != _lastSunOverride) {
+			_lastSunOverride = a_sun;
+			if (auto* ps = PhysicalShadows::GetSingleton()) {
+				ps->SetExternalSunShadowOverride(a_sun);
+			}
+		}
+		if (a_gi != _lastGiOverride) {
+			_lastGiOverride = a_gi;
+			if (auto* gi = GlobalIllumination::GetSingleton()) {
+				gi->SetExternalRtGiOverride(a_gi);
+			}
+		}
+		if (a_refl != _lastReflOverride) {
+			_lastReflOverride = a_refl;
+			if (auto* ssr = ScreenSpaceReflections::GetSingleton()) {
+				ssr->SetExternalRtReflectionsOverride(a_refl);
+			}
+		}
+		const bool suppressShadowCache = a_sun;
+		if (a_needScene != _lastSceneDemand || suppressShadowCache != _overridesApplied) {
+			_lastSceneDemand = a_needScene;
+			_overridesApplied = suppressShadowCache;
+			if (auto* se = SceneEngine::GetSingleton()) {
+				se->SetExternalDxrDemand(a_needScene, a_needScene, suppressShadowCache);
+			}
+		}
+	}
+
+	void RayTracing::DisableAndReleaseGpu() noexcept
+	{
+		SyncMutualExclusion(false, false, false, false, false);
+		_denoiser.Shutdown(false);
+		_lastOutputs = {};
+		_lastRtParams0 = { 0.0f, 0.0f, 0.0f, 0.0f };
+		_activeLastFrame.store(false, std::memory_order_relaxed);
+		_vramGuardLevel.store(0u, std::memory_order_relaxed);
+		if (auto* ctx = cs::engine::GetImmediateContext()) {
+			ID3D11ShaderResourceView* null2[2]{ nullptr, nullptr };
+			cs::engine::BindFrameShaderResources(ctx, cs::engine::ShaderStage::kPixel, cs::render::kRtLocalShadowsSlot.first, 2, null2);
+			cs::engine::BindFrameShaderResources(ctx, cs::engine::ShaderStage::kCompute, cs::render::kRtLocalShadowsSlot.first, 2, null2);
+			cs::render::SetRayTracingSharedState(ctx, _lastRtParams0, false, 0u, false, 0u);
+		}
+	}
+
+	void RayTracing::EvaluateVramGuard(Settings& a_eff) noexcept
+	{
+		auto& backend = render::D3D12Backend::Get();
+		double dedicatedMiB = 0.0;
+		QueryLocalVramMiB(backend.Adapter(), _lastVramUsageMiB, _lastVramBudgetMiB, dedicatedMiB);
+		if (_lastVramBudgetMiB <= 100.0 && dedicatedMiB <= 100.0) {
+			_vramGuardLevel.store(0u, std::memory_order_relaxed);
+			return;
+		}
+		// Guard against WDDM transient budget shrinkage while desktop apps are idle: keep full-res Sun Shadows
+		// whenever >= 1.4 GiB of physical local VRAM remains free, and step down cleanly before approaching PCIe spill.
+		const double effectiveCapMiB = (dedicatedMiB > 100.0) ? (std::min)(dedicatedMiB - 384.0, (std::max)(_lastVramBudgetMiB, dedicatedMiB * 0.90)) : _lastVramBudgetMiB;
+		const double ratio = _lastVramUsageMiB / (std::max)(effectiveCapMiB, 100.0);
+		const std::uint32_t prevLevel = _vramGuardLevel.load(std::memory_order_relaxed);
+		std::uint32_t level = prevLevel;
+
+		// Hysteresis prevents rapid oscillation near 12 GB VRAM budget boundaries.
+		if (ratio > 0.96) {
+			level = 2u;
+		} else if (ratio > 0.91) {
+			level = (std::max)(level, 1u);
+		} else if (ratio < 0.84) {
+			level = 0u;
+		} else if (ratio < 0.89 && level == 2u) {
+			level = 1u;
+		}
+		_vramGuardLevel.store(level, std::memory_order_relaxed);
+
+		if (level >= 1u) {
+			a_eff.HalfResSunShadows = true;
+			a_eff.HalfResLocalShadows = true;
+			a_eff.HalfResGi = true;
+			a_eff.HalfResReflections = true;
+		}
+		if (level >= 2u) {
+			a_eff.EnableRtReflections = false;
+			CS_LOG_EVERY_MS(L, 5000, spdlog::level::warn,
+				"RayTracing VRAM Guard L2 ({:.0f}/{:.0f} MiB, {:.0f}%): enforcing half-res & pausing RT Reflections to prevent PCIe spill.",
+				_lastVramUsageMiB, _lastVramBudgetMiB, ratio * 100.0);
+		}
+	}
+
+	void RayTracing::WriteSharedData(render::SharedFeatureDataCB&, render::FO4SharedDataCB& a_fo4)
+	{
+		if (!IsEnabled() || !IsHealthy() || !_activeLastFrame.load(std::memory_order_relaxed)) {
+			a_fo4.RTParams0 = { 0.0f, 0.0f, 0.0f, 0.0f };
+			return;
+		}
+		a_fo4.RTParams0 = _lastRtParams0;
+	}
+
+	void RayTracing::BindForwardConsumer(ID3D11DeviceContext* a_context) const noexcept
+	{
+		if (!a_context || !_activeLastFrame.load(std::memory_order_relaxed))
+			return;
+		if (_lastOutputs.sunProduced && _lastOutputs.sunShadowSrv) {
+			cs::engine::BindInjectionShaderResources(
+				a_context, cs::render::kPhysicalShadowsMaskSlot.first, 1, &_lastOutputs.sunShadowSrv);
+		}
+	}
+
+	void RayTracing::BindDeferredOutputs(ID3D11DeviceContext* a_context, bool a_forComposite) const noexcept
+	{
+		if (!a_context)
+			return;
+
+		if (!a_forComposite) {
+			if (_lastOutputs.sunProduced && _lastOutputs.sunShadowSrv) {
+				cs::engine::BindFrameShaderResources(
+					a_context, cs::engine::ShaderStage::kPixel,
+					cs::render::kPhysicalShadowsMaskSlot.first, 1, &_lastOutputs.sunShadowSrv);
+			}
+			if (_lastOutputs.localProduced && _lastOutputs.localTagsSrv && _lastOutputs.localVisSrv) {
+				ID3D11ShaderResourceView* srvs[2]{ _lastOutputs.localTagsSrv, _lastOutputs.localVisSrv };
+				cs::engine::BindFrameShaderResources(
+					a_context, cs::engine::ShaderStage::kPixel,
+					cs::render::kRtLocalShadowsSlot.first, 2, srvs);
+				cs::engine::BindFrameShaderResources(
+					a_context, cs::engine::ShaderStage::kCompute,
+					cs::render::kRtLocalShadowsSlot.first, 2, srvs);
+			}
+		}
+
+		if (_lastOutputs.giProduced && _lastOutputs.giSrv) {
+			// t123 = kGlobalIlluminationSlot.first + 3 (GINearField)
+			cs::engine::BindFrameShaderResources(
+				a_context, cs::engine::ShaderStage::kPixel,
+				cs::render::kGlobalIlluminationSlot.first + 3u, 1, &_lastOutputs.giSrv);
+		}
+		if (_lastOutputs.reflectionsProduced && _lastOutputs.reflectionsSrv) {
+			cs::engine::BindFrameShaderResources(
+				a_context, cs::engine::ShaderStage::kPixel,
+				cs::render::kScreenSpaceReflectionsDeferredSlot.first, 1, &_lastOutputs.reflectionsSrv);
+		}
+	}
+
+	void RayTracing::OnPreDeferredLights()
+	{
+		if (!_registrationsReady.load(std::memory_order_acquire))
+			return;
+
+		auto& backend = render::D3D12Backend::Get();
+		const bool wantActive =
+			IsEnabled() && IsHealthy() &&
+			backend.IsReady() && backend.Capabilities().HasDxr11() &&
+			render::IsSharedDataReady();
+
+		if (!wantActive) {
+			if (_denoiser.IsReady() || _lastSceneDemand || _lastSunOverride || _lastGiOverride || _lastReflOverride) {
+				DisableAndReleaseGpu();
+			}
+			return;
+		}
+
+		Settings eff = _settings;
+		EvaluateVramGuard(eff);
+
+		const bool anyRtSub = eff.EnableRtSunShadows || eff.EnableRtLocalShadows || eff.EnableRtGi || eff.EnableRtReflections;
+		if (!anyRtSub) {
+			DisableAndReleaseGpu();
+			return;
+		}
+
+		// Engage mutual exclusion BEFORE running passes so D3D11 PCSS / DDGI / SSR / ShadowBatchPass stay quiet & free VRAM!
+		SyncMutualExclusion(
+			eff.EnableRtSunShadows,
+			eff.EnableRtLocalShadows,
+			eff.EnableRtGi,
+			eff.EnableRtReflections,
+			true);
+
+		auto* sceneEngine = SceneEngine::GetSingleton();
+		if (!sceneEngine) {
+			return;
+		}
+
+		auto* ctx = cs::engine::GetImmediateContext();
+		const auto camera = cs::engine::GetCapturedWorldCameraRecord();
+		if (!ctx || !camera) {
+			return;
+		}
+
+		// Detect interior/exterior cell switches to immediately reset temporal history & radiance cache.
+		if (const auto* tes = RE::TES::GetSingleton()) {
+			const bool inInt = tes->interiorCell != nullptr;
+			const std::uint32_t id = inInt ? tes->interiorCell->GetFormID() : (tes->worldSpace ? tes->worldSpace->GetFormID() : 0u);
+			if (inInt != _lastInInterior || id != _lastCellOrWorldId) {
+				_lastInInterior = inInt;
+				_lastCellOrWorldId = id;
+				_denoiser.ResetHistory();
+			}
+		}
+
+		auto& rtScene = sceneEngine->GetRayTracingScene();
+		if (!rtScene.IsReady()) {
+			if (!rtScene.Initialize(backend)) {
+				CS_LOG_EVERY_MS(L, 5000, spdlog::level::warn, "RayTracing: RayTracingScene initialization failed.");
+				return;
+			}
+			rtScene.BootstrapFromResidentScene();
+		}
+		if (!_denoiser.IsReady()) {
+			if (!_denoiser.Initialize(backend)) {
+				CS_LOG_EVERY_MS(L, 5000, spdlog::level::warn, "RayTracing: RtDenoiser initialization failed.");
+				return;
+			}
+		}
+
+		// Refresh all 5 zero-copy G-Buffer MRTs (Albedo, Normal, Environment, MotionVectors, AmbientMaterial).
+		(void)backend.RefreshAdoptedGBufferTargets();
+
+		const auto res = render::GetRenderResolution();
+		const std::uint32_t allocW = res.output.width;
+		const std::uint32_t allocH = res.output.height;
+		const std::uint32_t renderW = res.render.width;
+		const std::uint32_t renderH = res.render.height;
+		if (allocW == 0u || allocH == 0u || renderW == 0u || renderH == 0u) {
+			return;
+		}
+
+		render::d3d12::SnanSceneDescriptor snanDesc{};
+		const bool hasSnan = sceneEngine->TryGetSnanSceneDescriptor(snanDesc);
+		const render::d3d12::SnanSceneDescriptor* snanPtr = hasSnan ? &snanDesc : nullptr;
+
+		// 1. D3D11 prep (geometry packing + material thumbs) BEFORE the single JoinD3D11 fence!
+		rtScene.PrepareD3D11Sync(ctx, *camera, snanPtr);
+
+		// Snapshot world lights & current SharedData for D3D12 CB upload.
+		std::span<const light_limit_fix::LightData> worldLights;
+		std::span<const light_limit_fix::ConeData> worldCones;
+		if (auto* llf = LightLimitFix::GetSingleton()) {
+			(void)llf->GetWorldLightsCpu(worldLights, worldCones);
+		}
+		render::FrameDataCB frameData{};
+		render::SharedDataCB sharedData{};
+		render::FO4SharedDataCB fo4Data{};
+		render::GetLatestSharedDataSnapshot(frameData, sharedData, fo4Data);
+
+		// 2. SINGLE D3D12 COMMAND LIST BATCH: BLAS/SkinRefit/TLAS + Optional D1 Debug + All D2 RT & Denoise Passes!
+		render::d3d12::FrameCommandContext* frame = nullptr;
+		if (FAILED(backend.Queues().BeginFrameSlot(frame)) || !frame || !frame->directList4) {
+			return;
+		}
+		backend.Descriptors().BeginFrameSlot(frame->slot);
+
+		if (FAILED(backend.JoinD3D11(render::d3d12::QueueType::kDirect)) ||
+			FAILED(frame->directAllocator->Reset()) ||
+			FAILED(frame->directList->Reset(frame->directAllocator.get(), nullptr))) {
+			return;
+		}
+
+		auto* list4 = frame->directList4.get();
+		auto& timer = backend.GetGpuTimer();
+		timer.Begin(frame->directTiming, true);
+		timer.BeginScope(list4, frame->directTiming, "D3D12::RT/Frame");
+
+		ray_tracing::RtPassOutputs outputs{};
+		{
+			render::d3d12::InteropBatchScope batch(list4);
+			rtScene.RecordD3D12SceneUpdate(list4, frame->slot, *camera, snanPtr, batch, timer, frame->directTiming);
+			const auto d1Debug = sceneEngine->GetDxrDebugMode();
+			if (d1Debug != render::d3d12::RtDebugViewMode::kOff) {
+				rtScene.RecordD3D12DebugTrace(
+					list4, frame->slot, *camera, renderW, renderH, d1Debug, batch, timer, frame->directTiming);
+			}
+			outputs = _denoiser.RecordPasses(
+				list4,
+				frame->slot,
+				rtScene,
+				*camera,
+				frameData,
+				sharedData,
+				fo4Data,
+				allocW,
+				allocH,
+				renderW,
+				renderH,
+				worldLights,
+				worldCones,
+				eff,
+				batch,
+				timer,
+				frame->directTiming);
+			batch.End();
+		}
+
+		timer.EndScope(list4, frame->directTiming, "D3D12::RT/Frame");
+		timer.Resolve(list4, frame->directTiming);
+
+		if (FAILED(list4->Close())) {
+			return;
+		}
+		ID3D12CommandList* lists[]{ list4 };
+		backend.GetCommandQueue()->ExecuteCommandLists(1, lists);
+
+		std::uint64_t internalFence = 0;
+		const std::uint64_t fence12To11 = backend.SignalQueue12To11(&internalFence);
+		frame->completionInternalFence = internalFence;
+		timer.Commit(frame->directTiming);
+
+		// ONE D3D11 GPU wait on D3D12 before DFLight / DFTiledLighting / DFComposite consume t48/t62/t63/t123/t46!
+		(void)backend.D3D11WaitsForQueue(fence12To11);
+
+		std::vector<render::d3d12::GpuTimingSample> samples;
+		timer.Collect(frame->directTiming, &samples);
+		rtScene.HarvestTimings(samples);
+		_denoiser.HarvestTimings(samples);
+
+		_lastOutputs = outputs;
+
+		// Publish RTParams0 + PhysicalShadows / SSR shared flags in b7 in place!
+		std::uint32_t rtFlags = 0u;
+		if (outputs.sunProduced)
+			rtFlags |= (1u << 0);
+		if (outputs.localProduced)
+			rtFlags |= (1u << 1);
+		if (outputs.giProduced)
+			rtFlags |= (1u << 2);
+		if (outputs.reflectionsProduced)
+			rtFlags |= (1u << 3);
+		if (outputs.giHalfRes)
+			rtFlags |= (1u << 4);
+		if (outputs.localHalfRes)
+			rtFlags |= (1u << 5);
+
+		_lastRtParams0 = {
+			outputs.sunProduced ? 1.0f : 0.0f,
+			outputs.localProduced ? std::clamp(eff.LocalShadowStrength, 0.0f, 1.0f) : 0.0f,
+			outputs.giProduced ? std::clamp(eff.GiIntensity, 0.0f, 2.5f) : 0.0f,
+			std::bit_cast<float>(rtFlags)
+		};
+
+		// Preserve PhysicalShadows bit 1 (LocalAndFocusShadows) & contact blend;
+		// set bit 0 (active) + bit 2 (4u = 2 km RT sun shadow) + bit 3 (8u = half-res bilateral upsample).
+		std::uint32_t sunFlags = fo4Data.EnabledPhysicalShadows;
+		if (outputs.sunProduced) {
+			sunFlags = (sunFlags & 0xFFFFFFF2u) | 1u | 4u | (outputs.sunHalfRes ? 8u : 0u) | (166u << 8u);
+		}
+		_lastSunShadowFlags = sunFlags;
+
+		// Preserve WaterSSR bit 1 when ScreenSpaceReflections WaterSSR is active; set bit 0 (deferred active) + optional bit 3 (half-res).
+		std::uint32_t ssrFlags = fo4Data.EnabledScreenSpaceReflections;
+		if (outputs.reflectionsProduced) {
+			ssrFlags = (ssrFlags & ~(1u | 8u | 16u)) | 1u | (outputs.reflectionsHalfRes ? 8u : 0u);
+		}
+		_lastSsrFlags = ssrFlags;
+
+		_activeLastFrame.store(rtFlags != 0u, std::memory_order_relaxed);
+		BindDeferredOutputs(ctx, /*a_forComposite=*/false);
+		render::SetRayTracingSharedState(
+			ctx,
+			_lastRtParams0,
+			outputs.sunProduced,
+			_lastSunShadowFlags,
+			outputs.reflectionsProduced,
+			_lastSsrFlags);
+	}
+
+	void RayTracing::OnPreDeferredComposite()
+	{
+		if (!_activeLastFrame.load(std::memory_order_relaxed))
+			return;
+		if (auto* ctx = cs::engine::GetImmediateContext()) {
+			BindDeferredOutputs(ctx, /*a_forComposite=*/true);
+			render::SetRayTracingSharedState(
+				ctx,
+				_lastRtParams0,
+				_lastOutputs.sunProduced,
+				_lastSunShadowFlags,
+				_lastOutputs.reflectionsProduced,
+				_lastSsrFlags);
+		}
+	}
+
+	void RayTracing::OnPostTonemap()
+	{
+		if (!_activeLastFrame.load(std::memory_order_relaxed))
+			return;
+		const std::uint32_t uiMode = _uiDebugView.load(std::memory_order_acquire);
+		const std::uint32_t mode = uiMode != 0u ? uiMode : _settings.DebugView;
+		if (mode == 0u)
+			return;
+		auto* ctx = cs::engine::GetImmediateContext();
+		if (!ctx)
+			return;
+		ID3D11RenderTargetView* rtv = nullptr;
+		ctx->OMGetRenderTargets(1, &rtv, nullptr);
+		if (!rtv)
+			return;
+		_denoiser.BlitDebugOverlayD3D11(
+			ctx,
+			rtv,
+			static_cast<ray_tracing::RtOutputDebugMode>(mode),
+			_lastOutputs);
+		rtv->Release();
+	}
+
+	bool RayTracing::ReloadShaders(std::string& a_error)
+	{
+		if (!_denoiser.IsReady()) {
+			return true;
+		}
+		if (!_denoiser.ReloadShaders(&a_error)) {
+			L->error("RayTracing ReloadShaders failed: {}", a_error);
+			return false;
+		}
+		return true;
+	}
+
+	std::span<const FeatureDebugView> RayTracing::GetDebugViews() const noexcept
+	{
+		static constexpr std::array views{
+			FeatureDebugView{ .id = "rt-sun-shadow", .label = "DXR Sun Shadow & Penumbra", .kind = FeatureDebugViewKind::kFullscreen },
+			FeatureDebugView{ .id = "rt-local-shadow", .label = "DXR Per-Light Local Shadows", .kind = FeatureDebugViewKind::kFullscreen },
+			FeatureDebugView{ .id = "rt-gi", .label = "DXR Multi-Bounce RTGI Irradiance", .kind = FeatureDebugViewKind::kFullscreen },
+			FeatureDebugView{ .id = "rt-reflections", .label = "DXR GGX Specular Reflections", .kind = FeatureDebugViewKind::kFullscreen },
+			FeatureDebugView{ .id = "rt-radiance-cache", .label = "DXR Radiance Cache Feed", .kind = FeatureDebugViewKind::kFullscreen }
+		};
+		return views;
+	}
+
+	void RayTracing::SetDebugView(std::string_view a_view) noexcept
+	{
+		std::uint32_t mode = 0u;
+		if (a_view == "rt-sun-shadow")
+			mode = 1u;
+		else if (a_view == "rt-local-shadow")
+			mode = 2u;
+		else if (a_view == "rt-gi")
+			mode = 3u;
+		else if (a_view == "rt-reflections")
+			mode = 4u;
+		else if (a_view == "rt-radiance-cache")
+			mode = 5u;
+		_uiDebugView.store(mode, std::memory_order_release);
+	}
+
+	void RayTracing::CollectTelemetry(cs::telemetry::Sink& a_sink) const
+	{
+		const auto ds = _denoiser.GetStats();
+		a_sink
+			.Field("dxr_supported", _dxrSupported)
+			.Field("active", _activeLastFrame.load(std::memory_order_relaxed))
+			.Field("sun_produced", _lastOutputs.sunProduced)
+			.Field("local_produced", _lastOutputs.localProduced)
+			.Field("gi_produced", _lastOutputs.giProduced)
+			.Field("reflections_produced", _lastOutputs.reflectionsProduced)
+			.Field("vram_guard_level", static_cast<std::int64_t>(_vramGuardLevel.load(std::memory_order_relaxed)))
+			.Field("vram_usage_mib", _lastVramUsageMiB)
+			.Field("vram_budget_mib", _lastVramBudgetMiB)
+			.Field("rt_denoiser_vram_mib", ds.denoiserVramMiB)
+			.Field("rt_cache_vram_mib", ds.cacheVramMiB)
+			.Field("rt_shared_out_vram_mib", ds.sharedOutVramMiB)
+			.Field("rt_total_vram_mib", ds.totalVramMiB)
+			.Field("rt_sun_ms", ds.lastSunGpuMs)
+			.Field("rt_local_ms", ds.lastLocalGpuMs)
+			.Field("rt_cache_ms", ds.lastCacheGpuMs)
+			.Field("rt_gi_ms", ds.lastGiGpuMs)
+			.Field("rt_reflections_ms", ds.lastReflGpuMs)
+			.Field("rt_world_lights", static_cast<std::int64_t>(ds.activeWorldLights));
+	}
+
+	void RayTracing::DrawSettings()
+	{
+		settings::SettingsEdit edit{ *this };
+		const auto field = edit.Bind(_live);
+		const bool dis = !IsSwitchedOn();
+
+		if (!_dxrSupported) {
+			ui::native::DrawNote(i18n::Tr(
+				"Hardware DXR 1.1 is unavailable on this GPU/driver; Ray Tracing stays dormant (0 ms / 0 MiB).",
+				"当前 GPU/驱动不支持硬件 DXR 1.1，光线追踪模块保持休眠（0 ms / 0 MiB）。"));
+		}
+
+		if (const ui::Section section{ "rt-modules", i18n::Tr("Ray Tracing Modules (DXR 1.1)", "硬件光线追踪模块 (DXR 1.1)") }; section) {
+			const ui::native::DisabledScope guard(dis || !_dxrSupported);
+			field(&Settings::EnableRtSunShadows, { .label = i18n::Tr("RT Sun/Moon soft shadows (2 km)", "RT 太阳/月亮物理软阴影 (2 km)") });
+			field(&Settings::EnableRtLocalShadows, { .label = i18n::Tr("RT Per-light local shadows", "RT 逐灯局部光源软阴影") });
+			field(&Settings::EnableRtGi, { .label = i18n::Tr("RT Multi-bounce Global Illumination", "RT 多重反弹全局光照 (RTGI)") });
+			field(&Settings::EnableRtReflections, { .label = i18n::Tr("RT Specular reflections (GGX)", "RT 镜面硬件反射 (GGX)") });
+		}
+
+		if (const ui::Section section{ "rt-resolution", i18n::Tr("Resolution & VRAM Guard", "分辨率与显存保护") }; section) {
+			const ui::native::DisabledScope guard(dis || !_dxrSupported);
+			field(&Settings::HalfResSunShadows, { .label = i18n::Tr("Half-res sun shadows", "半分辨率太阳阴影") });
+			field(&Settings::HalfResLocalShadows, { .label = i18n::Tr("Half-res local shadows", "半分辨率局部阴影") });
+			field(&Settings::HalfResGi, { .label = i18n::Tr("Half-res RTGI (bilateral upsample)", "半分辨率 RTGI (双边升采)") });
+			field(&Settings::HalfResReflections, { .label = i18n::Tr("Half-res reflections (bilateral upsample)", "半分辨率反射 (双边升采)") });
+		}
+
+		if (const ui::Section section{ "rt-tuning", i18n::Tr("Lighting, Cache & Denoiser", "光照、辐射缓存与降噪") }; section) {
+			const ui::native::DisabledScope guard(dis || !_dxrSupported);
+			field(&Settings::SunPenumbraScale, { .label = i18n::Tr("Sun penumbra scale", "太阳半影倍率"), .format = "%.2f" });
+			field(&Settings::SunShadowMaxDistM, { .label = i18n::Tr("Sun shadow distance (m)", "太阳阴影距离 (m)"), .format = "%.0f m" });
+			field(&Settings::LocalShadowStrength, { .label = i18n::Tr("Local shadow strength", "局部阴影强度"), .format = "%.2f" });
+			field(&Settings::LocalLightRadiusCm, { .label = i18n::Tr("Local lamp bulb radius (cm)", "局部光源灯泡半径 (cm)"), .format = "%.0f cm" });
+			field(&Settings::GiIntensity, { .label = i18n::Tr("RTGI bounce intensity", "RTGI 间接反弹强度"), .format = "%.2f" });
+			field(&Settings::GiMaxDistM, { .label = i18n::Tr("RTGI max trace distance (m)", "RTGI 最大追踪距离 (m)"), .format = "%.0f m" });
+			field(&Settings::CacheMaxRaysPerFrame, { .label = i18n::Tr("Radiance cache rays / frame", "辐射缓存每帧光线预算") });
+			field(&Settings::ReflectionMaxRoughness, { .label = i18n::Tr("Reflection max roughness", "反射最大粗糙度"), .format = "%.2f" });
+			field(&Settings::ReflectionMaxDistM, { .label = i18n::Tr("Reflection max distance (m)", "反射最大距离 (m)"), .format = "%.0f m" });
+			field(&Settings::TemporalStability, { .label = i18n::Tr("Denoiser temporal stability", "降噪时域稳定度"), .format = "%.2f" });
+			field(&Settings::DenoiserPasses, { .label = i18n::Tr("A-Trous spatial passes", "A-Trous 空域降噪遍数") });
+			field(&Settings::UseDlssRayReconstruction, { .label = i18n::Tr("Prefer DLSS Ray Reconstruction (optional)", "优先使用 DLSS 光线重建 (可选)") });
+			if (cs::Menu::Get().IsDeveloperMode()) {
+				field(&Settings::DebugView, { .label = i18n::Tr("RT Debug view (0-5)", "RT 调试视图 (0–5)") });
+			}
+		}
+
+		if (const ui::Section section{ "rt-status", i18n::Tr("Live DXR Telemetry", "实时 DXR 遥测") }; section) {
+			const auto ds = _denoiser.GetStats();
+			const auto guardLvl = _vramGuardLevel.load(std::memory_order_relaxed);
+			ui::native::DrawNote(std::format(
+				"RT VRAM: {:.1f} MiB (Denoiser {:.1f} + Cache {:.1f} + Shared {:.1f}) | Adapter {:.0f}/{:.0f} MiB (Guard L{})",
+				ds.totalVramMiB, ds.denoiserVramMiB, ds.cacheVramMiB, ds.sharedOutVramMiB,
+				_lastVramUsageMiB, _lastVramBudgetMiB, guardLvl));
+			ui::native::DrawNote(std::format(
+				"GPU ms: Sun {:.2f} | Local {:.2f} ({} lights) | Cache {:.2f} | GI {:.2f} | Refl {:.2f}",
+				ds.lastSunGpuMs, ds.lastLocalGpuMs, ds.activeWorldLights,
+				ds.lastCacheGpuMs, ds.lastGiGpuMs, ds.lastReflGpuMs));
+		}
+	}
+}  // namespace cs::features

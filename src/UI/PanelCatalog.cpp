@@ -69,6 +69,8 @@ namespace cs::ui::catalog
 				{ "Highlights that follow the strands, and self-shadowing.", "顺着发丝方向的高光与自阴影。" } },
 			Module{ "SceneEngine", { "Scene Engine", "场景引擎" }, "GPU-Driven",
 				{ "GPU-driven 64-triangle cluster Z-prepass, Unified PBR G-Buffer, 3-cascade sun shadows, shared Hi-Z, and Havok physics batching.", "GPU 驱动 64 三角形 Cluster 预深度、统一 PBR G-Buffer、太阳三联级联阴影、共享 Hi-Z 与 Havok 物理合批。" } },
+			Module{ "RayTracing", { "Ray Tracing", "硬件光线追踪" }, "DXR 1.1",
+				{ "Hardware DXR 1.1 sun and per-light shadows, multi-bounce RTGI radiance cache, and GGX specular reflections.", "基于 D3D12 DXR 1.1 的 2 km 太阳软阴影、逐灯局部阴影、多重反弹 RTGI 辐射缓存与 GGX 硬件反射。" } },
 			Module{ "Screenshot", { "Screenshots", "截图" }, "",
 				{ "Lossless captures saved in the background, with or without the game's interface.", "无损截图，在后台保存，可以去掉游戏界面。" } },
 			Module{ "PerformanceOverlay", { "Cost Test", "性能对比" }, "",
@@ -101,6 +103,7 @@ namespace cs::ui::catalog
 		constexpr std::array kExposureBlocks{ Block{ "PostProcessing", kExposure } };
 		constexpr std::array kOpticsBlocks{ Block{ "TacticalOptics" } };
 		constexpr std::array kDisplayBlocks{ Block{ "HDRDisplay" }, Block{ "Upscaling" }, Block{ "FrameGeneration" }, Block{ "HighFpsPhysicsFix" } };
+		constexpr std::array kRayTracingBlocks{ Block{ "RayTracing" } };
 		constexpr std::array kGiBlocks{ Block{ "GlobalIllumination" }, Block{ "ScreenSpaceGI" }, Block{ "Skylighting" }, Block{ "ImageBasedLighting" } };
 		constexpr std::array kShadowBlocks{ Block{ "PhysicalShadows" }, Block{ "ScreenSpaceShadows" }, Block{ "TerrainShadows" } };
 		constexpr std::array kReflectionBlocks{ Block{ "ScreenSpaceReflections" }, Block{ "DynamicCubemaps" } };
@@ -133,6 +136,8 @@ namespace cs::ui::catalog
 			Page{ "display", PageKind::kModules, Group::kPicture, { "Display", "显示与超分" },
 				{ "HDR output, upscaling, frame generation and high-FPS physics uncap.", "HDR 输出、超分辨率、帧生成与高帧率物理及读图解锁。" }, kDisplayBlocks, "hdr dlss fsr fg fps vsync physics loading speed 帧率 物理 读图 垂直同步 解锁 高刷 60" },
 
+			Page{ "ray-tracing", PageKind::kModules, Group::kLight, { "Ray Tracing", "硬件光线追踪" },
+				{ "Hardware DXR 1.1 sun/local soft shadows, multi-bounce RTGI, and GGX reflections.", "基于 D3D12 DXR 1.1 的太阳与逐灯软阴影、多重反弹 RTGI 与 GGX 硬件反射。" }, kRayTracingBlocks, "rt rtgi dxr ray tracing shadow reflection denoise cache 光追 光线追踪 硬件光追 阴影 反射 全局光照 降噪" },
 			Page{ "gi", PageKind::kModules, Group::kLight, { "Indirect Light", "间接光照" },
 				{ "Bounced light, occlusion and light from the surroundings.", "光线反弹、遮蔽与来自周围环境的光。" }, kGiBlocks },
 			Page{ "shadows", PageKind::kModules, Group::kLight, { "Shadows", "阴影" },
@@ -189,6 +194,9 @@ namespace cs::ui::catalog
 			Alias{ "profiling", "dev" },
 			Alias{ "nvg", "optics" },
 			Alias{ "thermal", "optics" },
+			Alias{ "rt", "ray-tracing" },
+			Alias{ "dxr", "ray-tracing" },
+			Alias{ "raytracing", "ray-tracing" },
 			Alias{ "SubsurfaceScattering", "characters" },
 		};
 	}

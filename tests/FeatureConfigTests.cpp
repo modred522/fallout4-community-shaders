@@ -16,6 +16,7 @@
 #include "PhysicalShadowsSettings.h"
 #include "PostProcessingSettings.h"
 #include "PostProcessingStyles.h"
+#include "RayTracingSettings.h"
 #include "Render/TemporalRenderSettings.h"
 #include "RenderDocSettings.h"
 #include "SceneEngineSettings.h"
@@ -102,6 +103,7 @@ namespace
 			std::pair{ "PostProcessing", MakeSchemaView(post_processing::kSchema) },
 			std::pair{ "TacticalOptics", MakeSchemaView(tactical_optics::kSchema) },
 			std::pair{ "SceneEngine", MakeSchemaView(scene_engine::kSchema) },
+			std::pair{ "RayTracing", MakeSchemaView(ray_tracing::kSchema) },
 			std::pair{ "PerformanceOverlay", MakeSchemaView(performance_overlay::kSchema) },
 			std::pair{ "RenderDoc", MakeSchemaView(renderdoc_settings::kSchema) },
 			std::pair{ "Screenshot", MakeSchemaView(screenshot_settings::kSchema) },
@@ -114,6 +116,8 @@ namespace
 				if (a_key == optOut)
 					return std::nullopt;
 			}
+			if (a_key == "RayTracing")
+				return false;
 			return true;
 		};
 		const cs::weather::Block iblWeather{ "ibl", image_based_lighting::kWeatherSchema, image_based_lighting::kWeatherVariables };

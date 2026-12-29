@@ -6,7 +6,7 @@
 
 namespace cs::feature_config
 {
-	inline constexpr std::array<std::string_view, 36> kAllFeatureKeys{
+	inline constexpr std::array<std::string_view, 37> kAllFeatureKeys{
 		"ScreenSpaceGI",
 		"GlobalIllumination",
 		"Skin",
@@ -39,6 +39,7 @@ namespace cs::feature_config
 		"PostProcessing",
 		"TacticalOptics",
 		"SceneEngine",
+		"RayTracing",
 		"PerformanceOverlay",
 		"RenderDoc",
 		"Screenshot",

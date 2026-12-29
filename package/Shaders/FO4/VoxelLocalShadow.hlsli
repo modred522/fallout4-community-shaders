@@ -16,10 +16,25 @@ namespace FO4VoxelLocalShadow
 	Texture3D<float> GIVoxelDensityC0 : register(t124);
 	Texture3D<float> GIVoxelDensityC1 : register(t125);
 	SamplerState GIVoxelWrapSampler : register(s12);
+#ifdef RAY_TRACING
+	// Phase D2a DXR 1.1 Per-Light Local Shadows: 4-slot exact integer light-ID tag map + denoised visibility.
+	Texture2D<uint4> RtLocalShadowTags : register(t62);
+	Texture2D<unorm float4> RtLocalShadowVis : register(t63);
+#endif
+
+	bool IsRtLocalShadowActive()
+	{
+#ifdef RAY_TRACING
+		return (asuint(FO4SharedData::RTParams0.w) & 2u) != 0u && FO4SharedData::RTParams0.y > 1e-4;
+#else
+		return false;
+#endif
+	}
 
 	bool IsActive()
 	{
-		return (asuint(FO4SharedData::GIParams.w) & 128u) != 0u && FO4SharedData::GIInteriorParams.z > 1e-4;
+		return IsRtLocalShadowActive() ||
+		       ((asuint(FO4SharedData::GIParams.w) & 128u) != 0u && FO4SharedData::GIInteriorParams.z > 1e-4);
 	}
 
 	float3 ViewToAbsWorld(float3 a_posView)
@@ -310,6 +325,70 @@ namespace FO4VoxelLocalShadow
 		}
 
 		return lerp(1.0, vis, strength * fadeC1);
+	}
+
+	// Phase D2a: Exact per-light hardware RT local shadow lookup via 16-bit integer light ID (LightData::pad1),
+	// seamlessly falling back to D3D11 3D voxel cones whenever DXR local shadows are disabled.
+	float EvaluateWithRt(float2 a_pixelPos, uint a_rtLightId, float3 a_posWS, float3 a_normalWS, float3 a_lightPosWS)
+	{
+#ifdef RAY_TRACING
+		[branch] if (IsRtLocalShadowActive())
+		{
+			if (a_rtLightId == 0u)
+				return 1.0;
+			uint2 dims;
+			RtLocalShadowTags.GetDimensions(dims.x, dims.y);
+			if (any(dims == 0u))
+				return 1.0;
+			const bool halfRes = (asuint(FO4SharedData::RTParams0.w) & 32u) != 0u;
+			const float2 samplePos = halfRes ? ((a_pixelPos - 0.5) * 0.5) : a_pixelPos;
+			const int2 baseCoord = clamp(int2(floor(samplePos)), int2(0, 0), int2(dims) - 1);
+			if (!halfRes) {
+				const uint4 tags = RtLocalShadowTags.Load(int3(baseCoord, 0));
+				const float4 vis = RtLocalShadowVis.Load(int3(baseCoord, 0));
+				if (tags.x == a_rtLightId)
+					return lerp(1.0, vis.x, FO4SharedData::RTParams0.y);
+				if (tags.y == a_rtLightId)
+					return lerp(1.0, vis.y, FO4SharedData::RTParams0.y);
+				if (tags.z == a_rtLightId)
+					return lerp(1.0, vis.z, FO4SharedData::RTParams0.y);
+				if (tags.w == a_rtLightId)
+					return lerp(1.0, vis.w, FO4SharedData::RTParams0.y);
+				return 1.0;
+			}
+			// Half-res: bilinear match across the 2x2 neighborhood so edges stay crisp with zero cross-light bleed.
+			const float2 f = saturate(samplePos - float2(baseCoord));
+			float visSum = 0.0;
+			float wSum = 0.0;
+			[unroll] for (int dy = 0; dy <= 1; ++dy)
+			{
+				[unroll] for (int dx = 0; dx <= 1; ++dx)
+				{
+					const int2 c = clamp(baseCoord + int2(dx, dy), int2(0, 0), int2(dims) - 1);
+					const uint4 tags = RtLocalShadowTags.Load(int3(c, 0));
+					const float4 vis = RtLocalShadowVis.Load(int3(c, 0));
+					float mv = -1.0;
+					if (tags.x == a_rtLightId)
+						mv = vis.x;
+					else if (tags.y == a_rtLightId)
+						mv = vis.y;
+					else if (tags.z == a_rtLightId)
+						mv = vis.z;
+					else if (tags.w == a_rtLightId)
+						mv = vis.w;
+					if (mv >= 0.0) {
+						const float wb = ((dx == 0) ? (1.0 - f.x) : f.x) * ((dy == 0) ? (1.0 - f.y) : f.y);
+						visSum += mv * wb;
+						wSum += wb;
+					}
+				}
+			}
+			if (wSum > 1e-4)
+				return lerp(1.0, visSum / wSum, FO4SharedData::RTParams0.y);
+			return 1.0;
+		}
+#endif
+		return Evaluate(a_posWS, a_normalWS, a_lightPosWS);
 	}
 }
 #endif

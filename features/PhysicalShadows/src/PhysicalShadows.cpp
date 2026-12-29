@@ -457,6 +457,11 @@ namespace cs::features
 			savedDSV->Release();
 	}
 
+	void PhysicalShadows::SetExternalSunShadowOverride(bool a_active) noexcept
+	{
+		_externalRtOverride.store(a_active, std::memory_order_release);
+	}
+
 	void PhysicalShadows::OnPreDeferredLights()
 	{
 		_producedThisFrame = false;
@@ -495,9 +500,18 @@ namespace cs::features
 
 		if (!_registrationsReady.load(std::memory_order_acquire) ||
 			!IsEnabled() || !IsHealthy() ||
+			_externalRtOverride.load(std::memory_order_acquire) ||
 			!_resourcesReady.load(std::memory_order_acquire) ||
 			!_shadersReady.load(std::memory_order_acquire) ||
 			!cs::render::IsSharedDataReady()) {
+			if (_externalRtOverride.load(std::memory_order_acquire) && (_shadowMask || _shadowMaskTemp || _tileFlags)) {
+				_shadowMask.reset();
+				_shadowMaskTemp.reset();
+				_tileFlags.reset();
+				_allocWidth = 0;
+				_allocHeight = 0;
+				InvalidateCascade2Cache();
+			}
 			markSkipped();
 			return;
 		}

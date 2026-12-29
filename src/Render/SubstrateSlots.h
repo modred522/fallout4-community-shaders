@@ -228,6 +228,9 @@ namespace cs::render
 		{ "GIVoxelDensityC0", "GIVoxelDensityC1" } };
 	inline constexpr SlotBlock kGlobalIlluminationVoxelWrapSamplerSlot{ SlotKind::kSampler, kSlotPixel | kSlotCompute, false, 12,
 		{ "GIVoxelWrapSampler" } };
+	// Phase D2a DXR 1.1 Per-Light Local Shadows: 4-slot integer light-ID tag map (t62) + denoised 4-channel visibility (t63).
+	inline constexpr SlotBlock kRtLocalShadowsSlot{ SlotKind::kTexture, kSlotPixel | kSlotCompute, true, 62,
+		{ "RtLocalShadowTags", "RtLocalShadowVis" } };
 
 	// Compute, by owner.
 	inline constexpr SlotBlock kLlfTiledSlot{ SlotKind::kTexture, kSlotCompute, false, 8, { "LightLimitFixLights" } };
@@ -254,6 +257,7 @@ namespace cs::render
 		&kSkylightingProbeSlot, &kSkylightingShadowVisibilitySlot, &kSkylightingCoverageSlot, &kTerrainShadowsHeightSlot, &kVanillaPbrEnvironmentSlot, &kPbrMaterialOverridesSlot, &kTerrainPbrLayerSlot,
 		&kTranslucencyDrawSlot, &kTranslucencyBackgroundSlot, &kDistantTerrainAlbedoSlot,
 		&kGlobalIlluminationSlot, &kGlobalIlluminationVoxelDensitySlot, &kGlobalIlluminationVoxelWrapSamplerSlot,
+		&kRtLocalShadowsSlot,
 		&kLlfTiledSlot,
 		&kFoliageBendFieldSlot, &kFoliageWindFieldSlot, &kFoliageBendSamplerSlot
 	};

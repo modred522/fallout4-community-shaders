@@ -115,6 +115,8 @@ namespace cs::features
 		// True while real-time GI bounce is active in the current domain (outdoors, or indoors with EnableInteriorGI).
 		// Used by Phase 6 AO Stage 2 to seamlessly hand VB-GTAO off to 0.02-0.60 m micro-contact mode.
 		[[nodiscard]] bool IsBounceActiveThisDomain() const noexcept;
+		// Phase D2b: When DXR Hardware RTGI is active, suspend D3D11 128^3 voxel/DDGI passes and release GPU memory (~80-100 MiB).
+		void SetExternalRtGiOverride(bool a_active) noexcept;
 
 	private:
 		struct alignas(16) MaintenanceCB
@@ -268,6 +270,7 @@ namespace cs::features
 
 		bool CompileShaders(std::string* a_error = nullptr);
 		bool CreateResources(ID3D11Device* a_device);
+		void ReleaseVoxelAndDdgiResources() noexcept;
 		bool EnsureNearFieldResources(ID3D11Device* a_device, std::uint32_t a_renderW, std::uint32_t a_renderH);
 		void UpdateTerrainHeightmap(ID3D11DeviceContext* a_context);
 		bool UpdateSunShadowMap(ID3D11DeviceContext* a_context, const float (&a_camPos)[3], bool a_interior, bool a_hasSunShadows, bool a_forceRefresh);
@@ -301,6 +304,7 @@ namespace cs::features
 		std::atomic_uint64_t _sunShadowUpdatesTotal{ 0u };
 		std::atomic_uint64_t _ddgiUpdatesTotal{ 0u };
 		std::atomic_bool _interiorActive{ false };
+		std::atomic_bool _externalRtGiOverride{ false };
 
 		// Render thread only.
 		bool _activeLastFrame = false;

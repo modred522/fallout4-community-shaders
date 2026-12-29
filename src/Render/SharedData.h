@@ -1,4 +1,5 @@
 #pragma once
+#include "Render/SharedDataLayout.h"
 #include "Render/SubstrateSlots.h"
 
 #include <d3d11.h>
@@ -50,6 +51,18 @@ namespace cs::render
 
 	// Render thread. Updates FO4SharedDataCB::EnabledPhysicalShadows in b7 in place when it changes.
 	void SetPhysicalShadowsFlags(ID3D11DeviceContext* a_context, std::uint32_t a_flags) noexcept;
+
+	// Render thread. Snapshot of the latest frame/shared/fo4 constant buffer data for D3D12 consumers.
+	void GetLatestSharedDataSnapshot(FrameDataCB& a_frame, SharedDataCB& a_shared, FO4SharedDataCB& a_fo4) noexcept;
+
+	// Render thread. Updates FO4SharedDataCB::RTParams0 (and optional RT sun/SSR override bits) in b7 in place.
+	void SetRayTracingSharedState(
+		ID3D11DeviceContext* a_context,
+		const DirectX::XMFLOAT4& a_rtParams0,
+		bool a_overrideSunShadow,
+		std::uint32_t a_sunShadowFlags,
+		bool a_overrideSsr,
+		std::uint32_t a_ssrFlags) noexcept;
 
 	class ScopedMainViewMipBias
 	{

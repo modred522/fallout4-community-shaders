@@ -54,6 +54,13 @@ namespace cs::features
 
 		[[nodiscard]] render::d3d12::RayTracingScene& GetRayTracingScene() noexcept { return _rtScene; }
 		[[nodiscard]] const render::d3d12::RayTracingScene& GetRayTracingScene() const noexcept { return _rtScene; }
+		// Phase D2: RayTracing demands active BLAS/TLAS + single-batch driving + static shadow cache release (64 MiB saved).
+		void SetExternalDxrDemand(bool a_needScene, bool a_driveSingleBatch, bool a_suppressStaticShadowCache) noexcept;
+		[[nodiscard]] bool TryGetSnanSceneDescriptor(render::d3d12::SnanSceneDescriptor& a_out) const noexcept;
+		[[nodiscard]] render::d3d12::RtDebugViewMode GetDxrDebugMode() const noexcept
+		{
+			return static_cast<render::d3d12::RtDebugViewMode>(_dxrDebugMode.load(std::memory_order_relaxed));
+		}
 
 		bool ProducesTelemetry() const override { return true; }
 		void CollectTelemetry(cs::telemetry::Sink& a_sink) const override;
@@ -112,6 +119,9 @@ namespace cs::features
 
 		bool _wasActive = false;
 		bool _lastDxrSceneActive = false;
+		std::atomic_bool _externalDxrNeedScene{ false };
+		std::atomic_bool _externalDxrSingleBatch{ false };
+		std::atomic_bool _externalSuppressShadowCache{ false };
 		bool _lastGBufferActive = false;
 		bool _lastDistantNaniteActive = false;
 		bool _lastDistantShadowsActive = false;

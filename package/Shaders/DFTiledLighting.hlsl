@@ -25,7 +25,7 @@
 #		include "FO4/LightLimitFixConsumer.hlsli"
 StructuredBuffer<LightLimitFix::Light> LightLimitFixLights : register(t8);
 #	endif
-#	ifdef GLOBAL_ILLUMINATION
+#	if defined(GLOBAL_ILLUMINATION) || defined(RAY_TRACING)
 #		include "FO4/VoxelLocalShadow.hlsli"
 #	endif
 #	ifdef FO4_FOLIAGE
@@ -294,7 +294,7 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 			exp2(log2(1.0 - normalDotViewSaturated) * 0.01);
 #	endif
 
-#	ifdef GLOBAL_ILLUMINATION
+#	if defined(GLOBAL_ILLUMINATION) || defined(RAY_TRACING)
 		const bool giVoxelLocalShadowActive = !nearDepth && FO4VoxelLocalShadow::IsActive();
 		float3 pixelPosWS = 0.0;
 		float3 pixelNormalWS = 0.0;
@@ -585,7 +585,7 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 			attenuation = FO4LightLimitFix::GetAttenuation(
 				lightData, sqrt(distanceSquared), attenuation);
 #	endif
-#	ifdef GLOBAL_ILLUMINATION
+#	if defined(GLOBAL_ILLUMINATION) || defined(RAY_TRACING)
 			[branch] if (giVoxelLocalShadowActive)
 			{
 				// Sub-quantization early-out only (1e-4 linear stays <0.5/255 even at 10x interior exposure)
@@ -598,7 +598,13 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 					(contribLuma <= 1e-4);
 				if (!skipVoxelShadow) {
 					const float3 lightPosWS = FO4VoxelLocalShadow::ViewToAbsWorld(light.PositionRadius.xyz);
-					const float voxelVis = FO4VoxelLocalShadow::Evaluate(pixelPosWS, pixelNormalWS, lightPosWS);
+					const uint rtLightId =
+#		ifdef LIGHT_LIMIT_FIX
+						lightData.pad1;
+#		else
+						0u;
+#		endif
+					const float voxelVis = FO4VoxelLocalShadow::EvaluateWithRt(float2(pixel), rtLightId, pixelPosWS, pixelNormalWS, lightPosWS);
 					const float fadeWeight = smoothstep(1e-4, 4e-4, contribLuma);
 					attenuation *= lerp(1.0, voxelVis, fadeWeight);
 				}

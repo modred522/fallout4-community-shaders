@@ -54,7 +54,8 @@ namespace cs::render
 			std::atomic_uint32_t lastFrame{ UINT32_MAX };
 			std::uint32_t lastAttemptFrame = UINT32_MAX;
 			FO4SharedDataCB fo4{};
-			// Last full b5 upload, patched in place when the mip bias scope changes.
+			// Last full b4/b5 upload, cached for in-place updates and D3D12 RT snapshots.
+			FrameDataCB frame{};
 			SharedDataCB shared{};
 			bool sharedWritten = false;
 			float mipBias = 0.0f;
@@ -311,6 +312,7 @@ namespace cs::render
 					return false;
 			state.fo4 = a_data.fo4;
 			if (a_firstBuffer == 0) {
+				state.frame = a_data.frame;
 				state.shared = a_data.shared;
 				state.sharedWritten = true;
 			}
@@ -443,6 +445,39 @@ namespace cs::render
 			return;
 		if (FAILED(engine::WriteDiscard(a_context, state.buffers[kFO4SharedDataSlot - kFrameDataSlot].get(), state.fo4)))
 			CS_LOG_EVERY_MS(L, 2000, spdlog::level::err, "PhysicalShadows shared flags constant-buffer map failed.");
+	}
+
+	void GetLatestSharedDataSnapshot(FrameDataCB& a_frame, SharedDataCB& a_shared, FO4SharedDataCB& a_fo4) noexcept
+	{
+		const auto& state = GetSubstrateState();
+		a_frame = state.frame;
+		a_shared = state.shared;
+		a_fo4 = state.fo4;
+	}
+
+	void SetRayTracingSharedState(
+		ID3D11DeviceContext* a_context,
+		const DirectX::XMFLOAT4& a_rtParams0,
+		bool a_overrideSunShadow,
+		std::uint32_t a_sunShadowFlags,
+		bool a_overrideSsr,
+		std::uint32_t a_ssrFlags) noexcept
+	{
+		auto& state = GetSubstrateState();
+		bool changed = std::memcmp(&state.fo4.RTParams0, &a_rtParams0, sizeof(a_rtParams0)) != 0;
+		state.fo4.RTParams0 = a_rtParams0;
+		if (a_overrideSunShadow && state.fo4.EnabledPhysicalShadows != a_sunShadowFlags) {
+			state.fo4.EnabledPhysicalShadows = a_sunShadowFlags;
+			changed = true;
+		}
+		if (a_overrideSsr && state.fo4.EnabledScreenSpaceReflections != a_ssrFlags) {
+			state.fo4.EnabledScreenSpaceReflections = a_ssrFlags;
+			changed = true;
+		}
+		if (!changed || !a_context || !IsSharedDataReady())
+			return;
+		if (FAILED(engine::WriteDiscard(a_context, state.buffers[kFO4SharedDataSlot - kFrameDataSlot].get(), state.fo4)))
+			CS_LOG_EVERY_MS(L, 2000, spdlog::level::err, "RayTracing shared state constant-buffer map failed.");
 	}
 
 	ID3D11SamplerState* GetLinearClampSampler() noexcept

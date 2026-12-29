@@ -112,6 +112,20 @@ namespace cs::features
 				return true;
 			return false;
 		}
+		// Deterministic non-zero 16-bit ID per RE::BSLight* so DXR local shadows match lights identically
+		// across frames and between D3D12 tracing and DFLight/DFTiledLighting pixel lookup (stored in LightData::pad1).
+		[[nodiscard]] std::uint32_t HashLightPointer16(const RE::BSLight* a_light) noexcept
+		{
+			auto v = reinterpret_cast<std::uintptr_t>(a_light);
+			v ^= v >> 33;
+			v *= 0xff51afd7ed558ccdULL;
+			v ^= v >> 33;
+			v *= 0xc4ceb9fe1a85ec53ULL;
+			v ^= v >> 33;
+			const auto id = static_cast<std::uint32_t>(v & 0xFFFFu);
+			return id != 0u ? id : 1u;
+		}
+
 		LightData Snapshot(RE::BSLight* a_light, bool a_renderFade)
 		{
 			if (!a_light || !Enabled())
@@ -119,14 +133,15 @@ namespace cs::features
 			auto* light = a_light->GetSourceLight();
 			if (!light)
 				return {};
+			const std::uint32_t rtId = HashLightPointer16(a_light);
 			const bool noVoxelShadow = IsPlayerBodyLight(a_light, light);
 			std::scoped_lock lock(g_state.mutex);
 			const auto* data = g_state.sidecar.Refresh(*light, a_light->IsShadowLight());
 			if (!data) {
-				if (!noVoxelShadow)
-					return {};
 				LightData result{};
-				result.lightFlags = static_cast<std::uint32_t>(LightFlags::kFO4NoVoxelShadow);
+				if (noVoxelShadow)
+					result.lightFlags = static_cast<std::uint32_t>(LightFlags::kFO4NoVoxelShadow);
+				result.pad1 = rtId;
 				return result;
 			}
 			auto result = data->shaderData;
@@ -134,6 +149,7 @@ namespace cs::features
 				result.lightFlags |= static_cast<std::uint32_t>(LightFlags::kFO4NoVoxelShadow);
 			if (a_renderFade)
 				result.fade *= a_light->currentFade;
+			result.pad1 = rtId;
 			return result;
 		}
 
@@ -709,6 +725,35 @@ namespace cs::features
 		a_shadows[1] = g_state.localShadows.CacheView();
 		a_count = g_state.worldLightCount;
 		return true;
+	}
+	bool LightLimitFix::GetWorldLightsCpu(
+		std::span<const light_limit_fix::LightData>& a_lights,
+		std::span<const light_limit_fix::ConeData>& a_cones) const noexcept
+	{
+		a_lights = {};
+		a_cones = {};
+		if (!Enabled() || !g_state.resources.load())
+			return false;
+
+		const auto* graphics = engine::GetGraphicsState();
+		auto* scene = engine::GetWorldShadowSceneNode();
+		const auto camera = graphics ? engine::GetCapturedWorldCameraRecord(graphics->frameCount) : std::nullopt;
+		if (!graphics || !scene || !camera)
+			return false;
+
+		constexpr std::uint32_t kMaxWorldLights = 512u;
+		constexpr float kMaxWorldRangeUnits = 64.0f * 70.0f;
+		// Track CPU gather independently from GPU StructuredBuffer upload so GetWorldLightViews still uploads if called later.
+		static thread_local std::uint32_t s_cpuGatherFrame = UINT32_MAX;
+		if (g_state.worldLightFrame != graphics->frameCount && s_cpuGatherFrame != graphics->frameCount) {
+			g_state.worldGather.GatherWorld(*scene, camera->PosAdjust, kMaxWorldRangeUnits, kMaxWorldLights,
+				&Snapshot, &ResolveLocalShadowReadOnly);
+			g_state.worldLightCount = static_cast<std::uint32_t>(g_state.worldGather.Lights().size());
+			s_cpuGatherFrame = graphics->frameCount;
+		}
+		a_lights = g_state.worldGather.Lights();
+		a_cones = g_state.worldGather.Cones();
+		return !a_lights.empty();
 	}
 	std::uint32_t LightLimitFix::GetGatheredLightCount() const noexcept
 	{

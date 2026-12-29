@@ -154,9 +154,9 @@ namespace cs::render
 		std::function<void()> _onFault;
 		temporal::FailurePolicy _superResolution{ temporal::kSuperResolutionFailureLimit };
 
-		// Adopted engine G-Buffer color MRTs: [0]=AlbedoSpec, [1]=Normal, [2]=Env, [3]=MotionVectors.
-		std::array<std::unique_ptr<d3d12::SharedChannelTexture>, 4> _adoptedGBuffer;
-		std::array<ID3D11Texture2D*, 4> _adoptedGBufferSrc{};
+		// Adopted engine G-Buffer color MRTs: [0]=AlbedoSpec, [1]=Normal, [2]=Env, [3]=MotionVectors, [4]=Ambient(Rough/Metal/AO/Class).
+		std::array<std::unique_ptr<d3d12::SharedChannelTexture>, 5> _adoptedGBuffer;
+		std::array<ID3D11Texture2D*, 5> _adoptedGBufferSrc{};
 
 		d3d12::D3D12ChannelBenchmarks _benchmarks{};
 		std::atomic<bool> _faulted{ false };

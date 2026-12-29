@@ -235,7 +235,9 @@ namespace cs::features
 
 		if (_resourcesReady.load(std::memory_order_acquire) &&
 			outputW == _outputWidth && outputH == _outputHeight &&
-			halfRes == _allocHalfRes) {
+			halfRes == _allocHalfRes &&
+			_traceRaw && _hitData && _temporalHistory[0] && _temporalHistory[1] &&
+			_temporalMeta[0] && _temporalMeta[1] && _spatialTemp && _deferredOut) {
 			return true;
 		}
 
@@ -441,11 +443,21 @@ namespace cs::features
 		return ready;
 	}
 
+	void ScreenSpaceReflections::SetExternalRtReflectionsOverride(bool a_active) noexcept
+	{
+		_externalRtOverride.store(a_active, std::memory_order_release);
+	}
+
 	void ScreenSpaceReflections::Prepass()
 	{
 		auto* context = cs::engine::GetImmediateContext();
 		if (!context)
 			return;
+		if (_externalRtOverride.load(std::memory_order_acquire)) {
+			// DXR RT Reflections owns t46 deferred reflections; keep water SSR bound if active.
+			BindWaterOutput(context, _lastWaterSRV);
+			return;
+		}
 		if (!IsEnabled() || !IsInjectionOperational() || !_resourcesReady.load(std::memory_order_acquire)) {
 			BindDeferredOutput(context, nullptr);
 			BindWaterOutput(context, nullptr);
@@ -458,6 +470,24 @@ namespace cs::features
 	void ScreenSpaceReflections::OnPreDeferredComposite()
 	{
 		_deferredProduced.store(false, std::memory_order_relaxed);
+		if (_externalRtOverride.load(std::memory_order_acquire)) {
+			// Release deferred SSR targets strictly on the render thread (~55 MiB reclaimed while RT Reflections runs).
+			if (_traceRaw || _deferredOut) {
+				_traceRaw.reset();
+				_hitData.reset();
+				_temporalHistory[0].reset();
+				_temporalHistory[1].reset();
+				_temporalMeta[0].reset();
+				_temporalMeta[1].reset();
+				_spatialTemp.reset();
+				_deferredOut.reset();
+				_traceAllocWidth = 0;
+				_traceAllocHeight = 0;
+				_historyValid = false;
+				_lastDeferredSRV = nullptr;
+			}
+			return;
+		}
 		auto* context = cs::engine::GetImmediateContext();
 		auto* state = cs::engine::GetGraphicsState();
 		if (!_registrationsReady.load(std::memory_order_acquire) || !context || !state)

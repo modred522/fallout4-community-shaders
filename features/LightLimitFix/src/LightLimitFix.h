@@ -1,10 +1,12 @@
 #pragma once
 
 #include "Feature.h"
+#include "LightData.h"
 #include "LightLimitFixSettings.h"
 #include "ShaderDefines.h"
 
 #include <atomic>
+#include <span>
 
 struct ID3D11Buffer;
 struct ID3D11ShaderResourceView;
@@ -44,6 +46,10 @@ namespace cs::features
 		bool GetClusterViews(ID3D11ShaderResourceView* (&a_grid)[4], ID3D11ShaderResourceView* (&a_shadows)[2], ID3D11Buffer*& a_strict) const noexcept;
 		// View-invariant (non-frustum-culled) world-space local lights for GI surface relighting: cones [0], lights [1].
 		bool GetWorldLightViews(ID3D11ShaderResourceView* (&a_views)[2], ID3D11ShaderResourceView* (&a_shadows)[2], std::uint32_t& a_count) const noexcept;
+		// Phase D2: Zero-copy CPU snapshot of the current frame's world-space local lights & cones for DXR 1.1 upload.
+		bool GetWorldLightsCpu(
+			std::span<const light_limit_fix::LightData>& a_lights,
+			std::span<const light_limit_fix::ConeData>& a_cones) const noexcept;
 		std::uint32_t GetGatheredLightCount() const noexcept;
 		light_limit_fix::LocalShadowConfig GetLocalShadowConfig() const noexcept;
 		void DrawFailLoadMessage() override { DrawSettings(); }

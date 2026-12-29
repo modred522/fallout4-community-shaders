@@ -371,15 +371,57 @@ namespace cs::render::d3d12
 					const auto v10 = static_cast<std::uint16_t>(v00 + 1);
 					const auto v01 = static_cast<std::uint16_t>(v00 + kGrid);
 					const auto v11 = static_cast<std::uint16_t>(v01 + 1);
-					// CCW front face looking from +Z upward normal (matches FO4 Rasterizer FrontCounterClockwise = TRUE).
-					a_outIdx.push_back(v00);
-					a_outIdx.push_back(v10);
-					a_outIdx.push_back(v11);
-					a_outIdx.push_back(v00);
-					a_outIdx.push_back(v11);
-					a_outIdx.push_back(v01);
+					// Exact FO4 alternating quad diagonal verified in f4_decomp TESObjectLAND::GetCoordData (0x1403a2390):
+					//   even (ix + iy) % 2 == 0 -> diagonal v00--v11
+					//   odd  (ix + iy) % 2 == 1 -> opposite diagonal v10--v01
+					// Prevents 5-10 cm terrain-tent self-shadowing across all odd-parity quads (50% of Commonwealth terrain!).
+					if (((ix + iy) & 1) == 0) {
+						a_outIdx.push_back(v00);
+						a_outIdx.push_back(v10);
+						a_outIdx.push_back(v11);
+						a_outIdx.push_back(v00);
+						a_outIdx.push_back(v11);
+						a_outIdx.push_back(v01);
+					} else {
+						a_outIdx.push_back(v00);
+						a_outIdx.push_back(v10);
+						a_outIdx.push_back(v01);
+						a_outIdx.push_back(v10);
+						a_outIdx.push_back(v11);
+						a_outIdx.push_back(v01);
+					}
 				}
 			}
+		}
+
+		// Exclude transparent overlays, ground leaf/debris decals, refraction glass, and non-Z-writing sheets
+		// that FO4 draws over opaque terrain without writing opaque depth (matches OccluderScene.cpp:996).
+		// Without this filter, flat alpha-blended ground decals become opaque floating slabs in the TLAS!
+		[[nodiscard]] bool IsGeometryEligibleForRayTracing(const RE::BSGeometry& a_geom) noexcept
+		{
+			const auto* lighting = netimmerse_cast<const RE::BSLightingShaderProperty*>(a_geom.properties[1].get());
+			if (!lighting) {
+				return false;
+			}
+			using SF = RE::BSShaderProperty::EShaderPropertyFlag;
+			if (!lighting->flags.any(SF::kZBufferWrite) || lighting->alpha < 0.999f) {
+				return false;
+			}
+			if (lighting->flags.any(
+					SF::kDecal, SF::kDynamicDecal,
+					SF::kRefraction, SF::kTempRefraction,
+					SF::kSoftEffect, SF::kEffectLighting, SF::kBillboard,
+					SF::kMenuScreen, SF::kPipboyScreen,
+					SF::kMultiTextureLandscape, SF::kLODLandscape, SF::kLODObjects,
+					SF::kPremultAlpha)) {
+				return false;
+			}
+			if (const auto* alphaProp = a_geom.GetAlphaProperty()) {
+				if (alphaProp->GetAlphaBlending()) {
+					return false;
+				}
+			}
+			return true;
 		}
 
 		void CollectActorGeometries(RE::NiAVObject* a_node, std::vector<RE::BSGeometry*>& a_out) noexcept
@@ -388,7 +430,7 @@ namespace cs::render::d3d12
 				return;
 			}
 			if (auto* geom = a_node->IsGeometry()) {
-				if (geom->rendererData && geom->properties[1]) {
+				if (geom->rendererData && IsGeometryEligibleForRayTracing(*geom)) {
 					a_out.push_back(geom);
 				}
 				return;
@@ -661,6 +703,10 @@ namespace cs::render::d3d12
 		if (!_initialized || !a_info.geometry || a_info.indexCount < 3u) {
 			return;
 		}
+		if (!IsGeometryEligibleForRayTracing(*a_info.geometry)) {
+			OnStaticSlotRelease(a_info.slot);
+			return;
+		}
 		const auto* table = engine::GetOccluderSceneRecordTable();
 		const auto* rec = table ? table->RecordAt(a_info.slot) : nullptr;
 		if (!rec || rec->indexCount < 3u) {
@@ -680,9 +726,14 @@ namespace cs::render::d3d12
 			}
 		}
 
+		const auto* lightingProp = netimmerse_cast<const RE::BSLightingShaderProperty*>(a_info.geometry->properties[1].get());
+		const auto* alphaProp = a_info.geometry->GetAlphaProperty();
 		const bool isMerge = (a_info.flags & engine::kStaticFlagMergeInstanced) != 0u;
-		const bool isAlpha = (a_info.flags & engine::kStaticFlagAlphaTest) != 0u;
-		const bool isTwoSided = (a_info.flags & engine::kStaticFlagTwoSided) != 0u;
+		const bool isAlpha = (a_info.flags & engine::kStaticFlagAlphaTest) != 0u ||
+		                     (lightingProp && lightingProp->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kAlphaTest)) ||
+		                     (alphaProp && alphaProp->GetAlphaTesting());
+		const bool isTwoSided = (a_info.flags & engine::kStaticFlagTwoSided) != 0u ||
+		                        (lightingProp && lightingProp->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kTwoSided));
 
 		const std::uint32_t vCount = isMerge ? ((rec->indexCount / 3u) * 3u) : ResolvePlainVertexCount(*a_info.geometry, rec->stride);
 		const std::uint32_t iCount = isMerge ? 0u : rec->indexCount;
@@ -820,7 +871,7 @@ namespace cs::render::d3d12
 			return;
 		}
 		engine::ForEachOccluderSceneExtraLeaf([&](const engine::OccluderExtraLeafInfo& a_info) {
-			if (!a_info.geometry || a_info.indexCount < 3u) {
+			if (!a_info.geometry || a_info.indexCount < 3u || !IsGeometryEligibleForRayTracing(*a_info.geometry)) {
 				return;
 			}
 			const auto* rec = extraTable->RecordAt(a_info.extraSlot);
@@ -2352,13 +2403,10 @@ namespace cs::render::d3d12
 		}
 	}
 
-	void RayTracingScene::UpdateAndTraceDebug(
+	void RayTracingScene::PrepareD3D11Sync(
 		ID3D11DeviceContext* a_context11,
 		const engine::WorldCameraRecord& a_camera,
-		std::uint32_t a_renderWidth,
-		std::uint32_t a_renderHeight,
-		const SnanSceneDescriptor* a_snanInfo,
-		RtDebugViewMode a_debugMode) noexcept
+		const SnanSceneDescriptor* a_snanInfo) noexcept
 	{
 		if (!_initialized || !_backend || !_backend->IsReady() || !a_context11) {
 			return;
@@ -2378,7 +2426,6 @@ namespace cs::render::d3d12
 		}
 
 		// 0. Guard interior <-> exterior / worldspace transitions & fast-travel jumps (>6 cells).
-		// Performs full VRAM reclamation (old cell BLAS + geometry chunks + materials) and re-bootstraps ONLY the new cell!
 		const auto camPos = engine::CameraWorldOrigin(a_camera);
 		bool needFullReset = false;
 		if (const auto* tes = RE::TES::GetSingleton()) {
@@ -2440,7 +2487,7 @@ namespace cs::render::d3d12
 				}
 			}
 			if (!_ring.StageTransfer(asset.pendingPackJob, asset.geoAlloc, asset.pendingExtraTable)) {
-				break;  // Ring budget full for this frame; remaining assets stream seamlessly next frame!
+				break;
 			}
 			newlyStaged.push_back(&asset);
 		}
@@ -2465,6 +2512,155 @@ namespace cs::render::d3d12
 			}
 		}
 		_materials.FlushPendingThumbsD3D11(a_context11, _ring);
+	}
+
+	void RayTracingScene::RecordD3D12SceneUpdate(
+		ID3D12GraphicsCommandList4* a_list4,
+		std::uint32_t a_frameSlot,
+		const engine::WorldCameraRecord& a_camera,
+		const SnanSceneDescriptor* a_snanInfo,
+		InteropBatchScope& a_batch,
+		D3D12MultiQueueTimer& a_timer,
+		D3D12MultiQueueTimer::Record& a_timing) noexcept
+	{
+		if (!_initialized || !a_list4) {
+			return;
+		}
+		if (_ring.HasPendingTransfers()) {
+			a_timer.BeginScope(a_list4, a_timing, "D3D12::RT/GeometrySync");
+			_ring.ExecuteUnpackD3D12(a_list4, a_batch);
+			a_timer.EndScope(a_list4, a_timing, "D3D12::RT/GeometrySync");
+		}
+		_materials.FlushD3D12(a_list4, a_frameSlot, a_batch);
+		ProcessCompactionsD3D12(a_list4);
+
+		a_timer.BeginScope(a_list4, a_timing, "D3D12::RT/BlasAndSkin");
+		BuildPendingBlasD3D12(a_list4, a_frameSlot);
+		UpdateDynamicActorsD3D12(a_list4, a_frameSlot);
+		a_timer.EndScope(a_list4, a_timing, "D3D12::RT/BlasAndSkin");
+
+		a_timer.BeginScope(a_list4, a_timing, "D3D12::RT/TlasBuild");
+		BuildTlasD3D12(a_list4, a_frameSlot, a_camera, a_snanInfo);
+		a_timer.EndScope(a_list4, a_timing, "D3D12::RT/TlasBuild");
+	}
+
+	void RayTracingScene::RecordD3D12DebugTrace(
+		ID3D12GraphicsCommandList4* a_list4,
+		std::uint32_t a_frameSlot,
+		const engine::WorldCameraRecord& a_camera,
+		std::uint32_t a_renderWidth,
+		std::uint32_t a_renderHeight,
+		RtDebugViewMode a_debugMode,
+		InteropBatchScope& a_batch,
+		D3D12MultiQueueTimer& a_timer,
+		D3D12MultiQueueTimer::Record& a_timing) noexcept
+	{
+		if (a_debugMode == RtDebugViewMode::kOff || !HasValidTlas() || !_debugPso ||
+			!EnsureDebugTarget(a_renderWidth, a_renderHeight)) {
+			return;
+		}
+		a_timer.BeginScope(a_list4, a_timing, "D3D12::RT/DebugTrace");
+
+		RefreshCanonicalDepthSrv12();
+		const bool useCanonDepth =
+			(a_debugMode == RtDebugViewMode::kDepthDiff) &&
+			(_cachedCanonDepthRes != nullptr) &&
+			(_canonDepthSrv != kInvalidDescriptorIndex);
+
+		if (useCanonDepth) {
+			D3D12_RESOURCE_BARRIER toSrv{};
+			toSrv.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+			toSrv.Transition.pResource = _cachedCanonDepthRes;
+			toSrv.Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
+			toSrv.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+			toSrv.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+			a_list4->ResourceBarrier(1, &toSrv);
+		}
+
+		a_batch.Use(*_debugOutTex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
+		DirectX::XMFLOAT4X4 proj{}, projInv{};
+		DirectX::XMFLOAT4 projMul{}, projAdd{};
+		engine::GetWorldSceneProjection(a_camera, proj, projInv, projMul, projAdd);
+
+		DebugCameraCB camCb{};
+		camCb.viewToWorld[0] = a_camera.ViewToWorld[0];
+		camCb.viewToWorld[1] = a_camera.ViewToWorld[1];
+		camCb.viewToWorld[2] = a_camera.ViewToWorld[2];
+		camCb.posAdjust = a_camera.PosAdjust;
+		camCb.projMulAdd = { projMul.x, projMul.y, projAdd.x, projAdd.y };
+		camCb.depthParams = engine::GetCameraDepthParameters(a_camera);
+
+		const auto upCam = _backend->Descriptors().AllocateUpload(a_frameSlot, sizeof(DebugCameraCB), 256);
+		if (upCam.Valid()) {
+			std::memcpy(upCam.cpuPtr, &camCb, sizeof(DebugCameraCB));
+
+			_backend->Descriptors().BindGlobalHeaps(a_list4);
+			a_list4->SetComputeRootSignature(_backend->ShaderPipeline().BindlessComputeRootSignature());
+			a_list4->SetPipelineState(_debugPso);
+
+			DebugRootConstants rc{};
+			rc.debugMode = static_cast<std::uint32_t>(a_debugMode);
+			rc.width = a_renderWidth;
+			rc.height = a_renderHeight;
+			rc.instanceMetaSrv = _activeInstanceMetaSrv;
+			rc.materialSrv = _materials.MaterialBufferSrv();
+			rc.alphaAtlasSrv = _materials.AlphaAtlasSrv();
+			rc.canonicalDepthSrv = _canonDepthSrv;
+			rc.outUav = _debugOutTex->uavIndex12;
+			rc.renderActiveW = a_renderWidth;
+			rc.renderActiveH = a_renderHeight;
+			rc.canonicalAllocW = a_renderWidth;
+			rc.canonicalAllocH = a_renderHeight;
+			const auto* pcam = RE::PlayerCamera::GetSingleton();
+			const bool isFirstPerson = pcam && pcam->currentState && pcam->currentState->id == RE::CameraState::kFirstPerson;
+			rc.flags = (_materials.HasAlphaAtlas() ? 1u : 0u) | (useCanonDepth ? 2u : 0u);
+			rc.pad0 = isFirstPerson ? 0x1Fu : 0xFFu;
+
+			a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &rc, 0);
+			a_list4->SetComputeRootConstantBufferView(D3D12ShaderPipeline::kFrameCbv, upCam.gpuAddress);
+			a_list4->SetComputeRootShaderResourceView(D3D12ShaderPipeline::kSceneTlasSrv, TlasGpuAddress());
+			a_list4->Dispatch((a_renderWidth + 7u) / 8u, (a_renderHeight + 7u) / 8u, 1);
+		}
+
+		if (useCanonDepth) {
+			D3D12_RESOURCE_BARRIER toCommon{};
+			toCommon.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+			toCommon.Transition.pResource = _cachedCanonDepthRes;
+			toCommon.Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+			toCommon.Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
+			toCommon.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+			a_list4->ResourceBarrier(1, &toCommon);
+		}
+
+		a_timer.EndScope(a_list4, a_timing, "D3D12::RT/DebugTrace");
+	}
+
+	void RayTracingScene::HarvestTimings(const std::vector<GpuTimingSample>& a_samples) noexcept
+	{
+		for (const auto& s : a_samples) {
+			if (s.name == "D3D12::RT/TlasBuild") {
+				_lastTlasMs = s.milliseconds;
+			} else if (s.name == "D3D12::RT/BlasAndSkin") {
+				_lastSkinRefitMs = s.milliseconds;
+			} else if (s.name == "D3D12::RT/DebugTrace") {
+				_lastDebugTraceMs = s.milliseconds;
+			}
+		}
+	}
+
+	void RayTracingScene::UpdateAndTraceDebug(
+		ID3D11DeviceContext* a_context11,
+		const engine::WorldCameraRecord& a_camera,
+		std::uint32_t a_renderWidth,
+		std::uint32_t a_renderHeight,
+		const SnanSceneDescriptor* a_snanInfo,
+		RtDebugViewMode a_debugMode) noexcept
+	{
+		if (!_initialized || !_backend || !_backend->IsReady() || !a_context11) {
+			return;
+		}
+		PrepareD3D11Sync(a_context11, a_camera, a_snanInfo);
 
 		// 4. Single D3D12 command list batch: Unpack -> Materials -> Compaction -> BLAS Build -> Actor Refit -> TLAS -> Optional Debug Trace.
 		FrameCommandContext* frame = nullptr;
@@ -2479,124 +2675,25 @@ namespace cs::render::d3d12
 			return;
 		}
 
-		auto* list = frame->directList.get();
 		auto* list4 = frame->directList4.get();
 		auto& timer = _backend->GetGpuTimer();
 		timer.Begin(frame->directTiming, true);
-		timer.BeginScope(list, frame->directTiming, "D3D12::RT/Frame");
+		timer.BeginScope(list4, frame->directTiming, "D3D12::RT/Frame");
 
 		{
-			InteropBatchScope batch(list);
-
-			if (_ring.HasPendingTransfers()) {
-				timer.BeginScope(list, frame->directTiming, "D3D12::RT/GeometrySync");
-				_ring.ExecuteUnpackD3D12(list, batch);
-				timer.EndScope(list, frame->directTiming, "D3D12::RT/GeometrySync");
-			}
-
-			_materials.FlushD3D12(list, frame->slot, batch);
-
-			ProcessCompactionsD3D12(list4);
-
-			timer.BeginScope(list, frame->directTiming, "D3D12::RT/BlasAndSkin");
-			BuildPendingBlasD3D12(list4, frame->slot);
-			UpdateDynamicActorsD3D12(list4, frame->slot);
-			timer.EndScope(list, frame->directTiming, "D3D12::RT/BlasAndSkin");
-
-			timer.BeginScope(list, frame->directTiming, "D3D12::RT/TlasBuild");
-			BuildTlasD3D12(list4, frame->slot, a_camera, a_snanInfo);
-			timer.EndScope(list, frame->directTiming, "D3D12::RT/TlasBuild");
-
-			// Optional Phase D1 1:1 DXR Debug View ray trace (0.000 ms when debugMode == Off).
-			if (a_debugMode != RtDebugViewMode::kOff && HasValidTlas() && _debugPso &&
-				EnsureDebugTarget(a_renderWidth, a_renderHeight)) {
-				timer.BeginScope(list, frame->directTiming, "D3D12::RT/DebugTrace");
-
-				RefreshCanonicalDepthSrv12();
-				const bool useCanonDepth =
-					(a_debugMode == RtDebugViewMode::kDepthDiff) &&
-					(_cachedCanonDepthRes != nullptr) &&
-					(_canonDepthSrv != kInvalidDescriptorIndex);
-
-				if (useCanonDepth) {
-					D3D12_RESOURCE_BARRIER toSrv{};
-					toSrv.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-					toSrv.Transition.pResource = _cachedCanonDepthRes;
-					toSrv.Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
-					toSrv.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-					toSrv.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-					list->ResourceBarrier(1, &toSrv);
-				}
-
-				batch.Use(*_debugOutTex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-
-				DirectX::XMFLOAT4X4 proj{}, projInv{};
-				DirectX::XMFLOAT4 projMul{}, projAdd{};
-				engine::GetWorldSceneProjection(a_camera, proj, projInv, projMul, projAdd);
-
-				DebugCameraCB camCb{};
-				camCb.viewToWorld[0] = a_camera.ViewToWorld[0];
-				camCb.viewToWorld[1] = a_camera.ViewToWorld[1];
-				camCb.viewToWorld[2] = a_camera.ViewToWorld[2];
-				camCb.posAdjust = a_camera.PosAdjust;
-				camCb.projMulAdd = { projMul.x, projMul.y, projAdd.x, projAdd.y };
-				camCb.depthParams = engine::GetCameraDepthParameters(a_camera);
-
-				const auto upCam = _backend->Descriptors().AllocateUpload(frame->slot, sizeof(DebugCameraCB), 256);
-				if (upCam.Valid()) {
-					std::memcpy(upCam.cpuPtr, &camCb, sizeof(DebugCameraCB));
-
-					_backend->Descriptors().BindGlobalHeaps(list);
-					list->SetComputeRootSignature(_backend->ShaderPipeline().BindlessComputeRootSignature());
-					list->SetPipelineState(_debugPso);
-
-					DebugRootConstants rc{};
-					rc.debugMode = static_cast<std::uint32_t>(a_debugMode);
-					rc.width = a_renderWidth;
-					rc.height = a_renderHeight;
-					rc.instanceMetaSrv = _activeInstanceMetaSrv;
-					rc.materialSrv = _materials.MaterialBufferSrv();
-					rc.alphaAtlasSrv = _materials.AlphaAtlasSrv();
-					rc.canonicalDepthSrv = _canonDepthSrv;
-					rc.outUav = _debugOutTex->uavIndex12;
-					rc.renderActiveW = a_renderWidth;
-					rc.renderActiveH = a_renderHeight;
-					rc.canonicalAllocW = a_renderWidth;
-					rc.canonicalAllocH = a_renderHeight;
-					const auto* pcam = RE::PlayerCamera::GetSingleton();
-					const bool isFirstPerson = pcam && pcam->currentState && pcam->currentState->id == RE::CameraState::kFirstPerson;
-					rc.flags = (_materials.HasAlphaAtlas() ? 1u : 0u) | (useCanonDepth ? 2u : 0u);
-					rc.pad0 = isFirstPerson ? 0x1Fu : 0xFFu;
-
-					list->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &rc, 0);
-					list->SetComputeRootConstantBufferView(D3D12ShaderPipeline::kFrameCbv, upCam.gpuAddress);
-					list->SetComputeRootShaderResourceView(D3D12ShaderPipeline::kSceneTlasSrv, TlasGpuAddress());
-					list->Dispatch((a_renderWidth + 7u) / 8u, (a_renderHeight + 7u) / 8u, 1);
-				}
-
-				if (useCanonDepth) {
-					D3D12_RESOURCE_BARRIER toCommon{};
-					toCommon.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-					toCommon.Transition.pResource = _cachedCanonDepthRes;
-					toCommon.Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-					toCommon.Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
-					toCommon.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-					list->ResourceBarrier(1, &toCommon);
-				}
-
-				timer.EndScope(list, frame->directTiming, "D3D12::RT/DebugTrace");
-			}
-
+			InteropBatchScope batch(list4);
+			RecordD3D12SceneUpdate(list4, frame->slot, a_camera, a_snanInfo, batch, timer, frame->directTiming);
+			RecordD3D12DebugTrace(list4, frame->slot, a_camera, a_renderWidth, a_renderHeight, a_debugMode, batch, timer, frame->directTiming);
 			batch.End();
 		}
 
-		timer.EndScope(list, frame->directTiming, "D3D12::RT/Frame");
-		timer.Resolve(list, frame->directTiming);
+		timer.EndScope(list4, frame->directTiming, "D3D12::RT/Frame");
+		timer.Resolve(list4, frame->directTiming);
 
-		if (FAILED(list->Close())) {
+		if (FAILED(list4->Close())) {
 			return;
 		}
-		ID3D12CommandList* lists[]{ list };
+		ID3D12CommandList* lists[]{ list4 };
 		_backend->GetCommandQueue()->ExecuteCommandLists(1, lists);
 
 		std::uint64_t internalFence = 0;
@@ -2609,18 +2706,9 @@ namespace cs::render::d3d12
 			(void)_backend->D3D11WaitsForQueue(fence12To11);
 		}
 
-		// Harvest completed GPU timing samples without stalling CPU.
 		std::vector<GpuTimingSample> samples;
 		timer.Collect(frame->directTiming, &samples);
-		for (const auto& s : samples) {
-			if (s.name == "D3D12::RT/TlasBuild") {
-				_lastTlasMs = s.milliseconds;
-			} else if (s.name == "D3D12::RT/BlasAndSkin") {
-				_lastSkinRefitMs = s.milliseconds;
-			} else if (s.name == "D3D12::RT/DebugTrace") {
-				_lastDebugTraceMs = s.milliseconds;
-			}
-		}
+		HarvestTimings(samples);
 	}
 
 	void RayTracingScene::BlitDebugOverlayToCurrentTarget(

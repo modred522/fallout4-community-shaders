@@ -333,7 +333,7 @@ namespace
 			ABI(FO4SharedDataCB, FoliageWindOrigin), ABI(FO4SharedDataCB, FoliageWindParams0),
 			ABI(FO4SharedDataCB, FoliageWindParams1),
 			ABI(FO4SharedDataCB, PBRParams0), ABI(FO4SharedDataCB, PBRParams1),
-			ABI(FO4SharedDataCB, DistantTerrainMacroBounds),
+			ABI(FO4SharedDataCB, DistantTerrainMacroBounds), ABI(FO4SharedDataCB, RTParams0),
 			ABI(FO4SharedDataCB, EnabledDynamicCubemaps), ABI(FO4SharedDataCB, EnabledWaterEffects),
 			ABI(FO4SharedDataCB, EnabledTerrainVariation), ABI(FO4SharedDataCB, EnabledSkylighting),
 			ABI(FO4SharedDataCB, EnabledScreenSpaceGI), ABI(FO4SharedDataCB, EnabledUnifiedWater),

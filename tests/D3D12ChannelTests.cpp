@@ -585,6 +585,19 @@ int main(int a_argc, char** a_argv)
 			descriptors.FreePersistentDeferred(metaSrv, queues.DeferredRelease(), fInt);
 			descriptors.FreePersistentDeferred(matSrv, queues.DeferredRelease(), fInt);
 		}
+
+		// 4c. Phase D2 SM6.6 DXR 1.1 + Pure GPL-3.0 Denoiser PSO load verification (7 offline .dxil blobs).
+		for (const auto* d2Shader : {
+				 "RtSunShadowsCS",
+				 "RtLocalShadowsCS",
+				 "RtShadowDenoiseCS",
+				 "RtRadianceCacheCS",
+				 "RtGiTraceCS",
+				 "RtReflectionsCS",
+				 "RtRadianceDenoiseCS" }) {
+			auto* d2Pso = pipeline.LoadComputePSO(d2Shader);
+			CHECK(d2Pso != nullptr);
+		}
 	}
 
 	// 5. Verify PSO cache persistence + disk reload cache hit + clean drain + zero Debug Layer errors/warnings.

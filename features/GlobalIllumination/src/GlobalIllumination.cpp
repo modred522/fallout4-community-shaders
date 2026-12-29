@@ -348,11 +348,12 @@ namespace cs::features
 			return;
 		bool inInterior = false;
 		const bool domainActive = ResolveGiDomain(inInterior);
-		const bool ready = IsEnabled() && domainActive && _settings.EnableSurfaceCache && _settings.EnableDDGI &&
+		const bool rtOverride = _externalRtGiOverride.load(std::memory_order_acquire);
+		const bool ready = !rtOverride && IsEnabled() && domainActive && _settings.EnableSurfaceCache && _settings.EnableDDGI &&
 		                   _resourcesReady.load(std::memory_order_acquire) &&
 		                   _probesInitialized.load(std::memory_order_acquire);
 		if (auto* ibl = ImageBasedLighting::GetSingleton())
-			ibl->SetPureUpperHemisphereSky(!inInterior && ready && _settings.PurePhysicalSkyAmbient);
+			ibl->SetPureUpperHemisphereSky(!inInterior && (rtOverride || (ready && _settings.PurePhysicalSkyAmbient)));
 		ID3D11ShaderResourceView* views[cs::render::kGlobalIlluminationSlot.count]{};
 		if (ready) {
 			views[0] = _ddgiBounceAtlas.srv.get();
@@ -382,7 +383,8 @@ namespace cs::features
 		};
 
 		const auto cam = cs::engine::GetCapturedWorldCameraRecord(cs::engine::GetFrameCount());
-		const bool bounceActive = IsEnabled() && domainActive && cam.has_value() &&
+		const bool rtOverride = _externalRtGiOverride.load(std::memory_order_acquire);
+		const bool bounceActive = !rtOverride && IsEnabled() && domainActive && cam.has_value() &&
 		                          _settings.EnableSurfaceCache && _settings.EnableDDGI &&
 		                          _resourcesReady.load(std::memory_order_acquire) &&
 		                          _shadersReady.load(std::memory_order_acquire) &&
@@ -398,7 +400,25 @@ namespace cs::features
 		const float voxC1Units = voxSizesM[1] * kUnitsPerMeter;
 		DirectX::XMFLOAT4 c0OriginAndSize{ 0.0f, 0.0f, 0.0f, voxC0Units };
 		DirectX::XMFLOAT4 c1OriginAndSize{ 0.0f, 0.0f, 0.0f, voxC1Units };
-		if (bounceActive) {
+		if (rtOverride) {
+			// Hardware RTGI owns indirect bounce; preserve pure 0-bounce sky & interior ambient decoupling
+			// so SkyIBL/DALC never double-count lower-hemisphere ground bounce on top of RTGI.
+			if (!inInterior) {
+				flags |= 4u;
+			} else {
+				flags |= 16u;
+				if (_settings.DecoupleInteriorAmbient) {
+					flags |= 32u;
+					interiorFloor = std::clamp(_settings.InteriorAmbientFloor, 0.0f, 1.0f);
+				}
+				if (_settings.InteriorLightOverhaul) {
+					flags |= 64u;
+					interiorFakeFillScale = std::clamp(_settings.InteriorFakeFillFloor, 0.0f, 1.0f);
+				}
+			}
+			for (std::uint32_t c = 0; c < kProbeCascadeCount; ++c)
+				a_fo4.GIProbeOrigin[c] = { 0, 0, 0, 0 };
+		} else if (bounceActive) {
 			flags |= 1u;
 			if (_settings.MultiBounceStrength > 1e-4f)
 				flags |= 2u;
@@ -495,6 +515,54 @@ namespace cs::features
 		       _resourcesReady.load(std::memory_order_acquire) &&
 		       _shadersReady.load(std::memory_order_acquire) &&
 		       _probesInitialized.load(std::memory_order_acquire);
+	}
+
+	void GlobalIllumination::SetExternalRtGiOverride(bool a_active) noexcept
+	{
+		const bool prev = _externalRtGiOverride.exchange(a_active, std::memory_order_acq_rel);
+		if (!a_active && prev) {
+			_forceRebuild.store(true, std::memory_order_release);
+		}
+	}
+
+	void GlobalIllumination::ReleaseVoxelAndDdgiResources() noexcept
+	{
+		_solidBricks = {};
+		_foliageBricks = {};
+		_occMip0 = {};
+		_occMip1 = {};
+		_occMip2 = {};
+		_terrainHeight = {};
+		for (auto& vd : _voxelDensity)
+			vd = {};
+		_sunShadowMap = {};
+		_surfaceAlbedo = {};
+		_surfaceRadiance = {};
+		_surfaceEmissive = {};
+		_ddgiBounceAtlas = {};
+		_ddgiVisibilityAtlas = {};
+		_ddgiProbeState = {};
+		_ddgiRayBuffer = {};
+		_nfDepth = {};
+		_nfPrevDepth = {};
+		_nfRadiance = {};
+		_nfRaw = {};
+		_nfHistory[0] = {};
+		_nfHistory[1] = {};
+		_nfWidth = 0;
+		_nfHeight = 0;
+		_nfHistoryValid = false;
+		_resourcesReady.store(false, std::memory_order_release);
+		_gridInitialized.store(false, std::memory_order_release);
+		_voxelDensityReady.store(false, std::memory_order_release);
+		_probesInitialized.store(false, std::memory_order_release);
+		_nfReady.store(false, std::memory_order_release);
+		_terrainHasData = false;
+		_sunShadowValid = false;
+		if (_activeLastFrame) {
+			cs::engine::SetOccluderSceneConsumer(cs::engine::OccluderSceneConsumer::kGlobalIllumination, false);
+			_activeLastFrame = false;
+		}
 	}
 
 	void GlobalIllumination::OnEnabledChanged(bool a_enabled) noexcept
@@ -1575,6 +1643,28 @@ namespace cs::features
 
 	void GlobalIllumination::OnPreDeferredLights()
 	{
+		if (_externalRtGiOverride.load(std::memory_order_acquire)) {
+			// Release D3D11 voxel/DDGI buffers strictly on the render thread (~96 MB reclaimed while RTGI runs).
+			if (_resourcesReady.load(std::memory_order_acquire) || _nfReady.load(std::memory_order_acquire)) {
+				ReleaseVoxelAndDdgiResources();
+			}
+			// Hardware RTGI owns t123 GINearField and frees D3D11 voxel/DDGI memory (~96 MB).
+			cs::render::profiling::MarkPassSkipped("GlobalIllumination::VoxelUpdate");
+			cs::render::profiling::MarkPassSkipped("GlobalIllumination::OccupancyMips");
+			cs::render::profiling::MarkPassSkipped("GlobalIllumination::VoxelDensityMips");
+			cs::render::profiling::MarkPassSkipped("GlobalIllumination::SunShadow");
+			cs::render::profiling::MarkPassSkipped("GlobalIllumination::SurfaceInject");
+			cs::render::profiling::MarkPassSkipped("GlobalIllumination::SurfaceRelight");
+			cs::render::profiling::MarkPassSkipped("GlobalIllumination::DDGITrace");
+			cs::render::profiling::MarkPassSkipped("GlobalIllumination::DDGIUpdate");
+			cs::render::profiling::MarkPassSkipped("GlobalIllumination::DDGIRelocate");
+			return;
+		}
+		if (!_resourcesReady.load(std::memory_order_acquire) && IsEnabled()) {
+			if (auto* dev = cs::engine::GetDevice()) {
+				(void)CreateResources(dev);
+			}
+		}
 		bool inInterior = false;
 		const bool domainActive = ResolveGiDomain(inInterior);
 		if (!IsEnabled() || !domainActive || !_resourcesReady.load(std::memory_order_acquire) || !_shadersReady.load(std::memory_order_acquire)) {

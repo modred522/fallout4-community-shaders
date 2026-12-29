@@ -14,6 +14,7 @@
 
 #include "Render/D3D12/D3D12Capabilities.h"
 #include "Render/D3D12/D3D12Channel.h"
+#include "Render/D3D12/D3D12MultiQueueTimer.h"
 #include "Render/D3D12/RayTracingMaterialTable.h"
 #include "Render/D3D12/SharedGeometryRing.h"
 #include "Render/FrameBuffer.h"
@@ -139,7 +140,7 @@ namespace cs::render::d3d12
 		// Bootstraps from currently resident StaticSceneRegistry slots (e.g. when toggled ON mid-game).
 		void BootstrapFromResidentScene() noexcept;
 
-		// Main per-frame update & optional DXR 1.1 debug ray-trace (called once per frame post-G-Buffer / pre-composite).
+		// Main per-frame update & optional DXR 1.1 debug ray-trace (standalone mode when SceneEngine drives DXR directly).
 		void UpdateAndTraceDebug(
 			ID3D11DeviceContext* a_context11,
 			const engine::WorldCameraRecord& a_camera,
@@ -147,6 +148,34 @@ namespace cs::render::d3d12
 			std::uint32_t a_renderHeight,
 			const SnanSceneDescriptor* a_snanInfo,
 			RtDebugViewMode a_debugMode) noexcept;
+
+		// Phase D2 single-batch helpers: allow RayTracing to merge BLAS/TLAS + D2 RT passes into ONE D3D12 submission.
+		void PrepareD3D11Sync(
+			ID3D11DeviceContext* a_context11,
+			const engine::WorldCameraRecord& a_camera,
+			const SnanSceneDescriptor* a_snanInfo) noexcept;
+		void RecordD3D12SceneUpdate(
+			ID3D12GraphicsCommandList4* a_list4,
+			std::uint32_t a_frameSlot,
+			const engine::WorldCameraRecord& a_camera,
+			const SnanSceneDescriptor* a_snanInfo,
+			InteropBatchScope& a_batch,
+			D3D12MultiQueueTimer& a_timer,
+			D3D12MultiQueueTimer::Record& a_timing) noexcept;
+		void RecordD3D12DebugTrace(
+			ID3D12GraphicsCommandList4* a_list4,
+			std::uint32_t a_frameSlot,
+			const engine::WorldCameraRecord& a_camera,
+			std::uint32_t a_renderWidth,
+			std::uint32_t a_renderHeight,
+			RtDebugViewMode a_debugMode,
+			InteropBatchScope& a_batch,
+			D3D12MultiQueueTimer& a_timer,
+			D3D12MultiQueueTimer::Record& a_timing) noexcept;
+		void HarvestTimings(const std::vector<GpuTimingSample>& a_samples) noexcept;
+		[[nodiscard]] bool HasPendingGeometryTransfers() const noexcept { return _ring.HasPendingTransfers(); }
+		[[nodiscard]] bool HasAlphaAtlas() const noexcept { return _materials.HasAlphaAtlas(); }
+		[[nodiscard]] bool IsVramBudgetTight() const noexcept { return _vramBudgetTight; }
 
 		// Blits the latest DXR debug output onto the active PostTonemap target when debugMode != Off.
 		void BlitDebugOverlayToCurrentTarget(

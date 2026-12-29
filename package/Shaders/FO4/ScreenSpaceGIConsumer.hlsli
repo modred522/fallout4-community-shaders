@@ -9,7 +9,7 @@
 #include "FO4/GBufferViews.hlsli"
 #include "FO4/HairSpecularConsumer.hlsli"
 #include "FO4/ScreenSpaceGI/Contracts.hlsli"
-#ifdef GLOBAL_ILLUMINATION
+#if defined(GLOBAL_ILLUMINATION) || defined(RAY_TRACING)
 #	include "FO4/GlobalIlluminationConsumer.hlsli"
 #endif
 
@@ -63,7 +63,7 @@ namespace ScreenSpaceGI
 	{
 		[branch] if (!Enabled)
 		{
-#ifdef GLOBAL_ILLUMINATION
+#if defined(GLOBAL_ILLUMINATION) || defined(RAY_TRACING)
 			diffuseColor = FO4GI::ComposeDiffuseStandalone(screenPosition, viewPosition, viewToWorld, albedo, diffuseColor);
 #endif
 			return diffuseColor + specularColor;
@@ -85,13 +85,13 @@ namespace ScreenSpaceGI
 		float3 linAlbedo = albedo;
 		float3 multiBounceSSGIAo = MultiBounceAO(linAlbedo, ssgiAo);
 		float3 indirectBounce = 0.0;
-#ifdef GLOBAL_ILLUMINATION
-		// Real-Time GI (world-space DDGI + Near-Field) coupled with short-range VB-GTAO contact.
+#if defined(GLOBAL_ILLUMINATION) || defined(RAY_TRACING)
+		// Real-Time GI (Hardware RTGI or world-space DDGI + Near-Field) coupled with short-range VB-GTAO contact.
 		[branch] if (FO4GI::IsBounceActive())
 		{
 			float3 worldPosAbs = FrameBuffer::ViewToWorld(viewPosition, true) + FrameBuffer::CameraPosAdjust.xyz;
 			float3 viewDirWS = normalize(FrameBuffer::ViewToWorld(viewPosition, false));
-			const float microContactStrength = ((asuint(FO4SharedData::GIParams.w) & 8u) != 0u) ? 0.15 : 0.25;
+			const float microContactStrength = FO4GI::IsHardwareRtActive() ? 0.10 : (((asuint(FO4SharedData::GIParams.w) & 8u) != 0u) ? 0.15 : 0.25);
 			indirectBounce = FO4GI::SampleBounce(screenPosition, worldPosAbs, normalWS, viewDirWS) * lerp(1.0, multiBounceSSGIAo, microContactStrength);
 		}
 #endif

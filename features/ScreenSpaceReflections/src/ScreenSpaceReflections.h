@@ -52,6 +52,8 @@ namespace cs::features
 		// This frame's depth pyramid and the constants for one forward draw that traces for itself. The shader reads zero
 		// constants as "no reflections"; false says the same.
 		bool BindForwardTrace(ID3D11DeviceContext* a_context) const;
+		// Phase D2c: When DXR RT Reflections takes ownership of t46 SSRDeferredTexture, skip D3D11 Hi-Z deferred tracing and release targets.
+		void SetExternalRtReflectionsOverride(bool a_active) noexcept;
 
 	private:
 		enum class PreviewMode : std::uint8_t
@@ -168,6 +170,7 @@ namespace cs::features
 		std::atomic_bool _failed{ false };
 		std::atomic_bool _deferredProduced{ false };
 		std::atomic_bool _waterProduced{ false };
+		std::atomic_bool _externalRtOverride{ false };
 		std::atomic_uint32_t _resetCount{ 0 };
 		std::atomic_uint32_t _debugView{ 0 };
 		std::atomic<PreviewMode> _previewMode{ PreviewMode::kOff };

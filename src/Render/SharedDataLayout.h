@@ -221,8 +221,12 @@ namespace cs::render
 		DirectX::XMFLOAT4 PBRParams1{ 0.5f, 0.04f, 0.0f, 0.0f };
 		// Phase G3b Unified Distant Terrain PBR: xy = world grid min XY (FO4 units), zw = 1 / world grid span XY (0 when inactive).
 		DirectX::XMFLOAT4 DistantTerrainMacroBounds{ 0.0f, 0.0f, 0.0f, 0.0f };
+		// Phase D2 DXR 1.1 RayTracing: x = sunShadowStrength, y = localShadowStrength, z = giIntensity,
+		// w = asfloat(flags: bit0=sunShadows, bit1=localShadows, bit2=hardwareGI, bit3=reflections, bit4=halfResGI, bit5=halfResLocalShadows).
+		DirectX::XMFLOAT4 RTParams0{ 0.0f, 0.0f, 1.0f, 0.0f };
 	};
-	static_assert(sizeof(FO4SharedDataCB) == 1280);
+	static_assert(sizeof(FO4SharedDataCB) == 1296);
+	static_assert(offsetof(FO4SharedDataCB, RTParams0) == 1280);
 	static_assert(offsetof(FO4SharedDataCB, DistantTerrainMacroBounds) == 1264);
 	static_assert(offsetof(FO4SharedDataCB, PBRParams1) == 1248);
 	static_assert(offsetof(FO4SharedDataCB, PBRParams0) == 1232);

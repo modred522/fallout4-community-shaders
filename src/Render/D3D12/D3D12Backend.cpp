@@ -429,10 +429,11 @@ namespace cs::render
 			return 0;
 		}
 		using RT = RE::BSGraphics::RenderTargetID;
-		constexpr std::array<std::pair<RT, std::string_view>, 4> kTargets{ { { RT::kGBufferAlbedoSpecular, "GBuffer/AlbedoSpecular" },
+		constexpr std::array<std::pair<RT, std::string_view>, 5> kTargets{ { { RT::kGBufferAlbedoSpecular, "GBuffer/AlbedoSpecular" },
 			{ RT::kGBufferNormal, "GBuffer/Normal" },
 			{ RT::kGBufferEnvironment, "GBuffer/Environment" },
-			{ RT::kGBufferMotionVectors, "GBuffer/MotionVectors" } } };
+			{ RT::kGBufferMotionVectors, "GBuffer/MotionVectors" },
+			{ RT::kGBufferAmbient, "GBuffer/AmbientMaterial" } } };
 
 		std::uint32_t mask = 0;
 		std::uint32_t count = 0;

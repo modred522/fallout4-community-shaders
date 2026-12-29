@@ -21,9 +21,14 @@ namespace FO4GI
 	Texture2D<float4> GIProbeState : register(t122);
 	Texture2D<float4> GINearField : register(t123);
 
+	bool IsHardwareRtActive()
+	{
+		return (asuint(FO4SharedData::RTParams0.w) & 4u) != 0u;
+	}
+
 	bool IsBounceActive()
 	{
-		return (asuint(FO4SharedData::GIParams.w) & 1u) != 0u;
+		return IsHardwareRtActive() || ((asuint(FO4SharedData::GIParams.w) & 1u) != 0u);
 	}
 
 	float3 SampleProbes(float3 a_worldPosAbs, float3 a_normalWS, float3 a_viewDirWS)
@@ -53,6 +58,49 @@ namespace FO4GI
 
 	float3 SampleBounce(float2 a_screenPosition, float3 a_worldPosAbs, float3 a_normalWS, float3 a_viewDirWS)
 	{
+		// Phase D2b: Full multi-bounce Hardware RTGI bound on t123 (GINearField) with depth-aware bilateral upsample.
+		[branch] if (IsHardwareRtActive())
+		{
+			uint2 texDim;
+			GINearField.GetDimensions(texDim.x, texDim.y);
+			if (any(texDim == 0u))
+				return 0.0;
+			const float2 renderDim = max(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy, float2(1.0, 1.0));
+			const int2 maxRenderPx = max(int2(renderDim) - 1, int2(0, 0));
+			const bool halfRes = (asuint(FO4SharedData::RTParams0.w) & 16u) != 0u;
+			if (!halfRes) {
+				const int2 px = clamp(int2(a_screenPosition), int2(0, 0), min(int2(texDim) - 1, maxRenderPx));
+				return max(0.0, GINearField.Load(int3(px, 0)).rgb) * FO4SharedData::RTParams0.z;
+			}
+			const int2 activeHalf = min(int2(texDim), max(int2(ceil(renderDim * 0.5)), int2(1, 1)));
+			const int2 maxHalfPx = activeHalf - 1;
+			const int2 centerFullPx = clamp(int2(a_screenPosition), int2(0, 0), maxRenderPx);
+			const float centerLin = SharedData::GetScreenDepth(SharedData::DepthTexture.Load(int3(centerFullPx, 0)).x);
+			const float2 halfCoord = (a_screenPosition - 0.5) * 0.5;
+			const int2 baseH = int2(floor(halfCoord));
+			const float2 f = saturate(halfCoord - float2(baseH));
+			float3 sum = 0.0;
+			float wSum = 0.0;
+			float3 fallbackSum = 0.0;
+			[unroll] for (int dy = 0; dy <= 1; ++dy)
+			{
+				[unroll] for (int dx = 0; dx <= 1; ++dx)
+				{
+					const int2 hPx = clamp(baseH + int2(dx, dy), int2(0, 0), maxHalfPx);
+					const float wb = ((dx == 0) ? (1.0 - f.x) : f.x) * ((dy == 0) ? (1.0 - f.y) : f.y);
+					const float3 s = max(0.0, GINearField.Load(int3(hPx, 0)).rgb);
+					fallbackSum += s * wb;
+					const int2 tapFullPx = min(hPx * 2, maxRenderPx);
+					const float tapLin = SharedData::GetScreenDepth(SharedData::DepthTexture.Load(int3(tapFullPx, 0)).x);
+					const float wd = exp(-abs(tapLin - centerLin) / max(0.05 * centerLin, 4.0));
+					const float w = wb * wd;
+					sum += s * w;
+					wSum += w;
+				}
+			}
+			const float3 irr = (wSum > 1e-4) ? (sum / wSum) : fallbackSum;
+			return irr * FO4SharedData::RTParams0.z;
+		}
 		float3 bounce = SampleProbes(a_worldPosAbs, a_normalWS, a_viewDirWS);
 		// Phase 4A: Energy-conserving Lumen-style near-field (0.12-2.5 m) screen-space first-hit + seamless DDGI fallback.
 		// nf.rgb is premultiplied (hitConf * avgScreenHitRadiance), so nf.rgb + (1 - nf.a) * ddgi sums strictly to 1.0!

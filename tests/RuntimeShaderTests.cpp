@@ -257,6 +257,7 @@ namespace
 			{ "FO4/DX12/GeometryPackD3D11CS.hlsl", "cs_5_0", {}, {}, "CS_PackSkinWeights" },
 			{ "FO4/DX12/GeometryPackD3D11CS.hlsl", "cs_5_0", {}, {}, "CS_SampleMaterialThumb" },
 			{ "FO4/DX12/GeometryPackD3D11CS.hlsl", "cs_5_0", {}, {}, "CS_BlitDebugOverlay" },
+			{ "FO4/DX12/RtDebugBlitD3D11CS.hlsl", "cs_5_0" },
 			{ "ZPrePass.hlsl", "vs_5_0", { { "OFFSET_DEPTH", "" } } },
 			{ "FO4/OccluderBatchVS.hlsl", "vs_5_0", {}, { Toggle("MERGE_INSTANCED"), Toggle("ALPHA_TEST") } },
 			{ "FO4/OccluderBatchAlphaPS.hlsl", "ps_5_0" },

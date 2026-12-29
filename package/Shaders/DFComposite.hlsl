@@ -2193,7 +2193,7 @@ float4 main(float4 svpos : SV_POSITION) : SV_Target
 
 #ifdef BSDFCOMPOSITE_PS_2D_ACCUMULATOR
 
-#	if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG) || defined(SSGI) || defined(GLOBAL_ILLUMINATION)
+#	if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG) || defined(SSGI) || defined(GLOBAL_ILLUMINATION) || defined(RAY_TRACING)
 cbuffer PerFrame_CB12 : register(b12)
 {
 	DEFERRED_PERFRAME_CB12_SHARED_BLOCK;
@@ -2210,7 +2210,7 @@ cbuffer PerFrame_CB12 : register(b12)
 #	ifdef SSGI
 #		include "FO4/ForwardPosition.hlsli"
 #		include "FO4/ScreenSpaceGIConsumer.hlsli"
-#	elif defined(GLOBAL_ILLUMINATION)
+#	elif defined(GLOBAL_ILLUMINATION) || defined(RAY_TRACING)
 #		include "FO4/ForwardPosition.hlsli"
 #		include "FO4/GlobalIlluminationConsumer.hlsli"
 #	endif
@@ -2289,7 +2289,7 @@ float4 main(float4 position : SV_POSITION) : SV_Target0
 #	if defined(VANILLA_PBR)
 	base.xyz = FO4PBRComposite::DiffuseAlbedo(position.xy, base.xyz);
 #	endif
-#	if defined(SSGI) || defined(GLOBAL_ILLUMINATION)
+#	if defined(SSGI) || defined(GLOBAL_ILLUMINATION) || defined(RAY_TRACING)
 	float3 ssgiAlbedo = base.xyz;
 #	endif
 #	if COMPOSITE_MATERIAL_5
@@ -2380,7 +2380,7 @@ float4 main(float4 position : SV_POSITION) : SV_Target0
 		secondaryTexture.Sample(secondarySampler, uv).w
 #		endif
 	);
-#	elif defined(GLOBAL_ILLUMINATION)
+#	elif defined(GLOBAL_ILLUMINATION) || defined(RAY_TRACING)
 	color = FO4GI::ComposeDiffuseStandalone(
 		position.xy,
 		FO4Forward::SceneViewPosition(position.xy),
@@ -2406,7 +2406,7 @@ float4 main(float4 position : SV_POSITION) : SV_Target0
 
 #	ifdef SSGI
 #		include "FO4/ScreenSpaceGIConsumer.hlsli"
-#	elif defined(GLOBAL_ILLUMINATION)
+#	elif defined(GLOBAL_ILLUMINATION) || defined(RAY_TRACING)
 #		include "FO4/GlobalIlluminationConsumer.hlsli"
 #	endif
 
@@ -2658,7 +2658,7 @@ PS_OUTPUT main(PS_INPUT input)
 #		endif
 		ambientWeighted = mad(litColor, 3.0, materialSecondary);
 	}
-#		if defined(SSGI) || defined(GLOBAL_ILLUMINATION)
+#		if defined(SSGI) || defined(GLOBAL_ILLUMINATION) || defined(RAY_TRACING)
 #			if defined(OG)
 	float2 ssgiNDC = float2(uv.x, 1.0 - uv.y) * 2.0 - 1.0;
 #			else
@@ -2777,7 +2777,7 @@ PS_OUTPUT main(PS_INPUT input)
 			g_tSecondaryColor.Sample(g_sSecondaryColor, uv).w
 #			endif
 		);
-#		elif defined(GLOBAL_ILLUMINATION)
+#		elif defined(GLOBAL_ILLUMINATION) || defined(RAY_TRACING)
 		ambientWeighted = FO4GI::ComposeDiffuseStandalone(
 			input.position.xy,
 			posView,
@@ -2865,7 +2865,7 @@ PS_OUTPUT main(PS_INPUT input)
 			g_tSecondaryColor.Sample(g_sSecondaryColor, uv).w
 #			endif
 		);
-#		elif defined(GLOBAL_ILLUMINATION) && COMPOSITE_SCENE_BLEND
+#		elif (defined(GLOBAL_ILLUMINATION) || defined(RAY_TRACING)) && COMPOSITE_SCENE_BLEND
 		ambientWeighted = FO4GI::ComposeDiffuseStandalone(
 			input.position.xy,
 			posView,
@@ -3064,7 +3064,7 @@ PS_OUTPUT main(PS_INPUT input)
 
 #	ifdef SSGI
 #		include "FO4/ScreenSpaceGIConsumer.hlsli"
-#	elif defined(GLOBAL_ILLUMINATION)
+#	elif defined(GLOBAL_ILLUMINATION) || defined(RAY_TRACING)
 #		include "FO4/GlobalIlluminationConsumer.hlsli"
 #	endif
 
@@ -3255,7 +3255,7 @@ float4 main(PSInput input) : SV_Target0
 	}
 #	endif
 
-#	if COMPOSITE_MATERIAL_EXCLUSION || COMPOSITE_FOG_STACK || defined(SSGI) || defined(VANILLA_PBR) || defined(GLOBAL_ILLUMINATION)
+#	if COMPOSITE_MATERIAL_EXCLUSION || COMPOSITE_FOG_STACK || defined(SSGI) || defined(VANILLA_PBR) || defined(GLOBAL_ILLUMINATION) || defined(RAY_TRACING)
 #		if defined(OG)
 	// OG has no cb2[0].zw screen-UV rescale.
 	float2 projectedXY = float2(uv.x, 1.0 - uv.y) * 2.0 - 1.0;
@@ -3383,7 +3383,7 @@ float4 main(PSInput input) : SV_Target0
 			ambientTexture.Sample(ambientSampler, uv).w
 #		endif
 		);
-#	elif defined(GLOBAL_ILLUMINATION)
+#	elif defined(GLOBAL_ILLUMINATION) || defined(RAY_TRACING)
 	color = FO4GI::ComposeDiffuseStandalone(
 		input.position.xy,
 		worldPosition,

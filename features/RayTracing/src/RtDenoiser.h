@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+
+#include <DirectXMath.h>
+#include <d3d11_4.h>
+#include <d3d12.h>
+#include <winrt/base.h>
+
+#include "LightData.h"
+#include "RayTracingSettings.h"
+#include "Render/D3D12/D3D12Channel.h"
+#include "Render/D3D12/D3D12MultiQueueTimer.h"
+#include "Render/FrameBuffer.h"
+#include "Render/SharedDataLayout.h"
+
+namespace cs::render
+{
+	class D3D12Backend;
+}
+
+namespace cs::render::d3d12
+{
+	class RayTracingScene;
+}
+
+namespace cs::features::ray_tracing
+{
+	enum class RtOutputDebugMode : std::uint32_t
+	{
+		kOff = 0,
+		kSunShadow = 1,
+		kLocalShadow = 2,
+		kGi = 3,
+		kReflections = 4,
+		kRadianceCache = 5
+	};
+
+	struct RtPassOutputs
+	{
+		ID3D11ShaderResourceView* sunShadowSrv = nullptr;    // t48 PhysicalShadowMask (R8G8_UNORM)
+		ID3D11ShaderResourceView* localTagsSrv = nullptr;    // t62 RtLocalShadowTags (R16G16B16A16_UINT)
+		ID3D11ShaderResourceView* localVisSrv = nullptr;     // t63 RtLocalShadowVis (R8G8B8A8_UNORM)
+		ID3D11ShaderResourceView* giSrv = nullptr;           // t123 GINearField (R16G16B16A16_FLOAT)
+		ID3D11ShaderResourceView* reflectionsSrv = nullptr;  // t46 SSRDeferredTexture (R16G16B16A16_FLOAT)
+		bool sunProduced = false;
+		bool localProduced = false;
+		bool giProduced = false;
+		bool reflectionsProduced = false;
+		bool sunHalfRes = false;
+		bool localHalfRes = false;
+		bool giHalfRes = false;
+		bool reflectionsHalfRes = false;
+		std::uint32_t sunActiveW = 0;
+		std::uint32_t sunActiveH = 0;
+		std::uint32_t localActiveW = 0;
+		std::uint32_t localActiveH = 0;
+		std::uint32_t giActiveW = 0;
+		std::uint32_t giActiveH = 0;
+		std::uint32_t reflActiveW = 0;
+		std::uint32_t reflActiveH = 0;
+	};
+
+	struct RtDenoiserStats
+	{
+		bool ready = false;
+		double denoiserVramMiB = 0.0;
+		double cacheVramMiB = 0.0;
+		double sharedOutVramMiB = 0.0;
+		double totalVramMiB = 0.0;
+		double lastSunGpuMs = 0.0;
+		double lastLocalGpuMs = 0.0;
+		double lastCacheGpuMs = 0.0;
+		double lastGiGpuMs = 0.0;
+		double lastReflGpuMs = 0.0;
+		std::uint32_t activeWorldLights = 0;
+	};
+
+	// Pure GPL-3.0 SM6.6 Bindless DXR 1.1 Trace + Denoiser Suite.
+	// Runs all active Phase D2 passes inside RayTracing's SINGLE D3D12 command list batch:
+	//   1. D2a Sun/Moon Soft Shadows -> Tile-classified penumbra A-Trous -> shared t48
+	//   2. D2a Per-Light Local Shadows -> Integer Light-ID tag-matched filter -> shared t62/t63
+	//   3. D2b Surface-Anchored Spatial Hash Radiance Cache (16-bounce, 0 thin-wall leaks)
+	//   4. D2b 1-spp RTGI -> Variance-guided SVGF/ReBLUR denoiser -> shared t123
+	//   5. D2c 1-spp GGX VNDF RT Reflections -> Virtual-hit parallax denoiser -> shared t46
+	// Strictly allocates 0 MiB when disabled; releases unused sub-feature buffers immediately via DeferredRelease.
+	class RtDenoiser
+	{
+	public:
+		RtDenoiser() = default;
+		~RtDenoiser();
+
+		RtDenoiser(const RtDenoiser&) = delete;
+		RtDenoiser& operator=(const RtDenoiser&) = delete;
+
+		[[nodiscard]] bool Initialize(render::D3D12Backend& a_backend) noexcept;
+		void Shutdown(bool a_abandonOnFault = false) noexcept;
+		[[nodiscard]] bool ReloadShaders(std::string* a_error = nullptr) noexcept;
+		void ResetHistory() noexcept { _resetPending = true; }
+
+		[[nodiscard]] bool IsReady() const noexcept { return _initialized; }
+
+		// Records all active D2a/D2b/D2c trace & denoise passes into the caller's single D3D12 command list.
+		[[nodiscard]] RtPassOutputs RecordPasses(
+			ID3D12GraphicsCommandList4* a_list4,
+			std::uint32_t a_frameSlot,
+			render::d3d12::RayTracingScene& a_scene,
+			const engine::WorldCameraRecord& a_camera,
+			const render::FrameDataCB& a_frameData,
+			const render::SharedDataCB& a_sharedData,
+			const render::FO4SharedDataCB& a_fo4Data,
+			std::uint32_t a_allocWidth,
+			std::uint32_t a_allocHeight,
+			std::uint32_t a_renderWidth,
+			std::uint32_t a_renderHeight,
+			std::span<const light_limit_fix::LightData> a_worldLights,
+			std::span<const light_limit_fix::ConeData> a_worldCones,
+			const Settings& a_effectiveSettings,
+			render::d3d12::InteropBatchScope& a_batch,
+			render::d3d12::D3D12MultiQueueTimer& a_timer,
+			render::d3d12::D3D12MultiQueueTimer::Record& a_timing) noexcept;
+
+		void HarvestTimings(const std::vector<render::d3d12::GpuTimingSample>& a_samples) noexcept;
+
+		// Blits a live 1:1 D2 debug view onto the active PostTonemap render target.
+		void BlitDebugOverlayD3D11(
+			ID3D11DeviceContext* a_context11,
+			ID3D11RenderTargetView* a_activeRtv,
+			RtOutputDebugMode a_mode,
+			const RtPassOutputs& a_outputs) noexcept;
+
+		[[nodiscard]] RtDenoiserStats GetStats() const noexcept;
+
+	private:
+		struct PrivateTexture
+		{
+			winrt::com_ptr<ID3D12Resource> resource;
+			D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
+			std::uint32_t srv = render::d3d12::kInvalidDescriptorIndex;
+			std::uint32_t uav = render::d3d12::kInvalidDescriptorIndex;
+			std::uint32_t width = 0;
+			std::uint32_t height = 0;
+			DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+			std::uint64_t bytes = 0;
+
+			[[nodiscard]] bool Valid() const noexcept { return resource != nullptr; }
+			void Transition(ID3D12GraphicsCommandList* a_list, D3D12_RESOURCE_STATES a_target) noexcept;
+		};
+
+		struct PrivateBuffer
+		{
+			winrt::com_ptr<ID3D12Resource> resource;
+			D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
+			std::uint32_t srv = render::d3d12::kInvalidDescriptorIndex;
+			std::uint32_t uav = render::d3d12::kInvalidDescriptorIndex;
+			std::uint64_t bytes = 0;
+
+			[[nodiscard]] bool Valid() const noexcept { return resource != nullptr; }
+			void Transition(ID3D12GraphicsCommandList* a_list, D3D12_RESOURCE_STATES a_target) noexcept;
+		};
+
+		bool LoadPipelines(bool a_preferRuntimeDxc, std::string* a_error) noexcept;
+		bool CompileDebugBlitD3D11(std::string* a_error) noexcept;
+
+		bool CreatePrivateTexture(
+			PrivateTexture& a_out,
+			std::uint32_t a_w,
+			std::uint32_t a_h,
+			DXGI_FORMAT a_format,
+			std::string_view a_name) noexcept;
+		void RetirePrivateTexture(PrivateTexture& a_tex, bool a_abandonOnFault) noexcept;
+		void RetireSharedTexture(std::unique_ptr<render::d3d12::SharedChannelTexture>& a_tex, bool a_abandonOnFault) noexcept;
+		bool CreatePrivateBuffer(
+			PrivateBuffer& a_out,
+			std::uint64_t a_bytes,
+			std::uint32_t a_structStride,
+			std::string_view a_name) noexcept;
+		void RetirePrivateBuffer(PrivateBuffer& a_buf, bool a_abandonOnFault) noexcept;
+
+		void EnsurePrevDepthResources(std::uint32_t a_allocW, std::uint32_t a_allocH) noexcept;
+		void EnsureSunResources(bool a_needed, std::uint32_t a_w, std::uint32_t a_h) noexcept;
+		void EnsureLocalResources(bool a_needed, std::uint32_t a_w, std::uint32_t a_h) noexcept;
+		void EnsureCacheResources(bool a_needed) noexcept;
+		void EnsureGiResources(bool a_needed, std::uint32_t a_w, std::uint32_t a_h) noexcept;
+		void EnsureReflResources(bool a_needed, std::uint32_t a_w, std::uint32_t a_h) noexcept;
+		void EnsureHalfScratchResources(bool a_needed, std::uint32_t a_w, std::uint32_t a_h) noexcept;
+		void RefreshCanonicalDepthSrv12() noexcept;
+
+		render::D3D12Backend* _backend = nullptr;
+		bool _initialized = false;
+		bool _resetPending = true;
+		bool _prevDepthValid = false;
+		std::uint32_t _frameCounter = 0;
+		std::uint32_t _prevRenderW = 0;
+		std::uint32_t _prevRenderH = 0;
+		std::uint32_t _sunHistIdx = 0;
+		std::uint32_t _localHistIdx = 0;
+		std::uint32_t _giHistIdx = 0;
+		std::uint32_t _reflHistIdx = 0;
+		std::uint32_t _lastLightCount = 0;
+
+		// SM6.6 Compute PSOs
+		ID3D12PipelineState* _sunTracePso = nullptr;
+		ID3D12PipelineState* _localTracePso = nullptr;
+		ID3D12PipelineState* _shadowDenoisePso = nullptr;
+		ID3D12PipelineState* _radianceCachePso = nullptr;
+		ID3D12PipelineState* _giTracePso = nullptr;
+		ID3D12PipelineState* _reflTracePso = nullptr;
+		ID3D12PipelineState* _radianceDenoisePso = nullptr;
+
+		// Cached zero-copy CanonicalDepth SRV12
+		ID3D12Resource* _cachedCanonDepthRes = nullptr;
+		std::uint32_t _canonDepthSrv = render::d3d12::kInvalidDescriptorIndex;
+
+		// Previous frame CanonicalDepth copy for exact temporal disocclusion
+		PrivateTexture _prevCanonDepth;
+
+		// D2a Sun Shadow buffers
+		std::unique_ptr<render::d3d12::SharedChannelTexture> _sharedSunMask;  // t48 R8G8_UNORM
+		PrivateTexture _sunRaw;                                               // R16G16_FLOAT
+		std::array<PrivateTexture, 2> _sunHist;                               // R8G8B8A8_UNORM
+		PrivateTexture _sunPing;                                              // R8G8B8A8_UNORM
+		PrivateTexture _sunTileMask;                                          // R8_UINT
+
+		// D2a Local Shadow buffers (ping-pong shared textures directly -> zero redundant history copies!)
+		std::array<std::unique_ptr<render::d3d12::SharedChannelTexture>, 2> _sharedLocalTags;  // t62 RGBA16_UINT
+		std::array<std::unique_ptr<render::d3d12::SharedChannelTexture>, 2> _sharedLocalVis;   // t63 RGBA8_UNORM
+		PrivateTexture _localRawTags;
+		PrivateTexture _localRawVis;
+
+		// D2b Surface-Anchored World-Space Spatial Hash Radiance Cache (17 MiB)
+		PrivateBuffer _cacheSlots;
+		PrivateBuffer _cacheActiveList;
+		PrivateBuffer _cacheCounter;
+		winrt::com_ptr<ID3D12Resource> _zeroCounterUpload;
+
+		// D2b RTGI buffers
+		std::unique_ptr<render::d3d12::SharedChannelTexture> _sharedGiOut;  // t123 RGBA16F
+		PrivateTexture _giRaw;                                              // RGBA16F
+		std::array<PrivateTexture, 2> _giHist;                              // RGBA16F
+		std::array<PrivateTexture, 2> _giMom;                               // RG16F
+
+		// D2c RT Reflections buffers
+		std::unique_ptr<render::d3d12::SharedChannelTexture> _sharedReflOut;  // t46 RGBA16F
+		PrivateTexture _reflRaw;                                              // RGBA16F
+		PrivateTexture _reflHit;                                              // RG16F
+		std::array<PrivateTexture, 2> _reflHist;                              // RGBA16F
+		std::array<PrivateTexture, 2> _reflMom;                               // RG16F
+
+		// Shared sequential A-Trous scratch (reused by GI then Reflections -> saves 24 MiB at 4K!)
+		PrivateTexture _radiancePing;     // RGBA16F
+		PrivateTexture _radianceMomPing;  // RG16F
+
+		// Per-frame mapped world light & cone upload buffers (3 frames in flight x 56 KiB = 168 KiB total)
+		static constexpr std::uint32_t kMaxUploadedLights = 512u;
+		std::array<winrt::com_ptr<ID3D12Resource>, render::d3d12::kFramesInFlight> _lightUploadBuf;
+		std::array<std::uint8_t*, render::d3d12::kFramesInFlight> _lightUploadPtr{};
+		std::array<std::uint32_t, render::d3d12::kFramesInFlight> _lightUploadSrv{
+			render::d3d12::kInvalidDescriptorIndex, render::d3d12::kInvalidDescriptorIndex, render::d3d12::kInvalidDescriptorIndex
+		};
+		std::array<std::uint32_t, render::d3d12::kFramesInFlight> _coneUploadSrv{
+			render::d3d12::kInvalidDescriptorIndex, render::d3d12::kInvalidDescriptorIndex, render::d3d12::kInvalidDescriptorIndex
+		};
+
+		// D3D11 Debug Blit pass
+		winrt::com_ptr<ID3D11ComputeShader> _debugBlitCS;
+		winrt::com_ptr<ID3D11Buffer> _debugBlitCB;
+		winrt::com_ptr<ID3D11Texture2D> _debugTempTex;
+		winrt::com_ptr<ID3D11UnorderedAccessView> _debugTempUav;
+
+		// GPU timings
+		double _lastSunMs = 0.0;
+		double _lastLocalMs = 0.0;
+		double _lastCacheMs = 0.0;
+		double _lastGiMs = 0.0;
+		double _lastReflMs = 0.0;
+	};
+}  // namespace cs::features::ray_tracing

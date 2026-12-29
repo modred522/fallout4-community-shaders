@@ -40,6 +40,7 @@ namespace cs::engine
 			case RenderTargetID::kGBufferAlbedoSpecular:
 			case RenderTargetID::kGBufferNormal:
 			case RenderTargetID::kGBufferEnvironment:
+			case RenderTargetID::kGBufferAmbient:
 			case RenderTargetID::kGBufferMotionVectors:
 				return true;
 			default:
