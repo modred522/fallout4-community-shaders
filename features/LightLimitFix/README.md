@@ -1,5 +1,7 @@
 # Light Limit Fix
 
+**English** | [简体中文](README.zh-CN.md)
+
 Enable `[features.LightLimitFix] load = true` and the `bsdf_light`,
 `df_tiled_lighting`, `effect` and `bswater` `[shader_ownership]` targets, then restart.
 

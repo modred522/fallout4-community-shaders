@@ -1,5 +1,7 @@
 # Contributing
 
+**English** | [简体中文](CONTRIBUTING.zh-CN.md)
+
 Keep changes focused and preserve existing behavior. Rendering changes need in-game
 validation as well as a successful build.
 

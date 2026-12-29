@@ -2,6 +2,8 @@
 
 # Commonwealth Shaders
 
+**English** | [简体中文](README.zh-CN.md)
+
 **Physically based rendering overhaul & GPU-driven scene engine for Fallout 4, built as a standalone open-source [F4SE](https://f4se.silverlock.org/) plugin.**
 
 An independent GPL-3.0 fork built on [Fallout 4 Community Shaders](https://github.com/northaxosky/fallout4-community-shaders) and [Skyrim Community Shaders](https://github.com/community-shaders/skyrim-community-shaders).
