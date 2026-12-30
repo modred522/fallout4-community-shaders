@@ -7,6 +7,7 @@
 
 #include "Common/FrameBuffer.hlsli"
 #include "Common/SharedData.hlsli"
+#include "FO4/AmbientConsumer.hlsli"
 #include "FO4/FO4SharedData.hlsli"
 #include "FO4/GBuffer.hlsli"
 #include "FO4/GBufferViews.hlsli"
@@ -122,17 +123,30 @@ namespace FO4GI
 		float3 a_albedo,
 		float3 a_color)
 	{
-		[branch] if (!IsBounceActive()) return a_color;
 		int3 texel = int3(int2(a_screenPosition), 0);
+		const float4 matSample = FO4GBufferViews::Material.Load(texel);
+		const float foliageLeafMask = FO4GBufferViews::Albedo.Load(texel).w;
+		const bool isFoliage = ((asuint(FO4SharedData::FoliageParams0.w) & 3u) == 3u) &&
+		                       (abs(matSample.w * 255.0 - 253.0) < 0.25) &&
+		                       (foliageLeafMask > 0.004);
+		[branch] if (!IsBounceActive() && !isFoliage) return a_color;
 		float3 normalVS = FO4GBuffer::DecodeViewNormal(FO4GBufferViews::Normal.Load(texel).xy);
 		float3 normalWS = normalize(mul(a_viewToWorld, normalVS));
-		float3 worldPosAbs = FrameBuffer::ViewToWorld(a_viewPosition, true) + FrameBuffer::CameraPosAdjust.xyz;
-		float3 viewDirWS = normalize(FrameBuffer::ViewToWorld(a_viewPosition, false));
-		float matAO = 1.0;
-		const float4 matSample = FO4GBufferViews::Material.Load(texel);
-		if (FO4PBR::IsPBRMaterial(matSample.w))
-			matAO = saturate(matSample.z);
-		return a_color + SampleBounce(a_screenPosition, worldPosAbs, normalWS, viewDirWS) * (a_albedo * matAO);
+		float3 result = a_color;
+		[branch] if (isFoliage)
+		{
+			const float3 backSkyDir = normalize(-normalWS + float3(0.0, 0.0, 0.35));
+			const float3 backSkyAmbient = FO4Ambient::DiffuseAlbedo(a_viewPosition, backSkyDir, a_albedo, 1.0);
+			result += backSkyAmbient * (0.55 * saturate(foliageLeafMask)) * float3(1.06, 1.04, 0.84);
+		}
+		[branch] if (IsBounceActive())
+		{
+			float3 worldPosAbs = FrameBuffer::ViewToWorld(a_viewPosition, true) + FrameBuffer::CameraPosAdjust.xyz;
+			float3 viewDirWS = normalize(FrameBuffer::ViewToWorld(a_viewPosition, false));
+			float matAO = FO4PBR::IsPBRMaterial(matSample.w) ? saturate(matSample.z) : 1.0;
+			result += SampleBounce(a_screenPosition, worldPosAbs, normalWS, viewDirWS) * (a_albedo * matAO);
+		}
+		return result;
 	}
 }
 #endif

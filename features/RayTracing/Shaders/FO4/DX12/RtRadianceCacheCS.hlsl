@@ -120,10 +120,22 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 		float3 hOrigin = h.worldPos + h.worldNormal * 2.0;
 
 		// Direct Sun contribution at secondary hit (DirLightColor is already pi-scaled in FO4)
+		// Phase FL2-3: Foliage secondary hits use Beer-Lambert porous canopy visibility + backlit leaf transmission!
 		float3 hitAlbedo = min(h.albedo, 0.80);
 		if (hasSun) {
 			float ndl = dot(h.worldNormal, sunDir);
-			if (ndl > 0.005) {
+			if (h.isFoliage) {
+				float3 leafSunOrigin = h.worldPos + ((ndl >= 0.0) ? h.worldNormal : -h.worldNormal) * 2.0 + sunDir * 2.0;
+				float leafHitT = -1.0;
+				float leafVis = TraceFoliageSunVisibility(q, g_sceneTlas, g_cam, instances, materials,
+					leafSunOrigin, sunDir, 1.0, min(g_cam.SunColorAndMaxDist.w, 60000.0), shadowMask, leafHitT);
+				if (leafVis > 0.0) {
+					float3 leafSunTerm = (ndl >= 0.0) ?
+					                         (ndl * 1.0).xxx :
+					                         ((-ndl) * 0.55) * float3(1.12, 1.08, 0.68);
+					directLit += hitAlbedo * sunCol * (leafVis * leafSunTerm);
+				}
+			} else if (ndl > 0.005) {
 				float shT = TraceVisibilityDist(q, g_sceneTlas, g_cam, instances, materials,
 					hOrigin, sunDir, 1.0, min(g_cam.SunColorAndMaxDist.w, 60000.0), shadowMask, true);
 				if (shT < 0.0) {

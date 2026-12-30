@@ -405,9 +405,10 @@ float3 EvaluateCascadePCSS(
 		const float3 normalWS = normalize(FrameBuffer::ViewToWorld(normalView, false));
 
 		const float matClassCode = GBufferMaterial.Load(int3(pixel, 0)).w * 255.0;
-		const bool isHairOrFoliage = abs(matClassCode - 1.0) < 0.25;
+		const bool isHair = abs(matClassCode - 1.0) < 0.25;
+		const bool isFoliage = abs(matClassCode - 253.0) < 0.25;
 		const bool isSkin = abs(matClassCode - 5.0) < 0.25;
-		const float materialBiasScale = isHairOrFoliage ? 0.35 : (isSkin ? 0.65 : 1.0);
+		const float materialBiasScale = (isHair || isFoliage) ? 0.35 : (isSkin ? 0.65 : 1.0);
 
 		const float3 lightDirWS = LightDirAndMap.xyz;
 		const float NdotL = dot(normalWS, lightDirWS);
@@ -462,6 +463,15 @@ float3 EvaluateCascadePCSS(
 					pixelClass = max(pixelClass, (uint)nextResult.z);
 				}
 			}
+		}
+
+		// Phase FL2-2: Thin porous foliage canopy self-transmittance (RT=OFF parity with DXR Beer-Lambert transmission).
+		// Converts penumbraMeters back into physical blocker distance (independent of sun angular radius & resolution):
+		// shallow intra-crown leaf-on-leaf self-occlusion (< 4.5 m) transmits dappled sunlight; distant solid buildings/hills keep 0.0 umbra!
+		if (isFoliage && shadowVis < 0.40) {
+			float blockerMeters = penumbraMeters / max(tanHalfAngle, 0.002);
+			float canopyTrans = 0.36 * (1.0 - smoothstep(0.3, 4.5, blockerMeters));
+			shadowVis = max(shadowVis, canopyTrans);
 		}
 	}
 

@@ -169,16 +169,33 @@ float GiSortableUintToFloat(uint u)
 	float3 hOrigin = h.worldPos + h.worldNormal * 2.0;
 
 	// 1. Direct Sun bounce (supports both exteriors and ShowSky interiors with broken roofs/windows!)
+	// Phase FL2-3: Foliage secondary hits use Beer-Lambert porous canopy visibility + backlit leaf transmission
+	// + short-range thin-leaf diffuse sky transmittance so dense tree crowns and bushes bounce lush green sunlight!
 	if (HasActiveSun(g_cam)) {
 		float3 sunDir = normalize(g_cam.SunDirAndTanRadius.xyz);
 		float ndl = dot(h.worldNormal, sunDir);
-		if (ndl > 0.005) {
+		if (h.isFoliage) {
+			float3 leafSunOrigin = h.worldPos + ((ndl >= 0.0) ? h.worldNormal : -h.worldNormal) * 2.0 + sunDir * 2.0;
+			float leafHitT = -1.0;
+			float leafVis = TraceFoliageSunVisibility(q, g_sceneTlas, g_cam, instances, materials,
+				leafSunOrigin, sunDir, 1.0, min(g_cam.SunColorAndMaxDist.w, 60000.0), shadowMask, leafHitT);
+			if (leafVis > 0.0) {
+				float3 leafSunTerm = (ndl >= 0.0) ?
+				                         (ndl * 1.0).xxx :
+				                         ((-ndl) * 0.55) * float3(1.12, 1.08, 0.68);
+				radiance += hitAlbedo * g_cam.SunColorAndMaxDist.rgb * (leafVis * leafSunTerm);
+			}
+		} else if (ndl > 0.005) {
 			float shT = TraceVisibilityDist(q, g_sceneTlas, g_cam, instances, materials,
 				hOrigin, sunDir, 1.0, min(g_cam.SunColorAndMaxDist.w, 60000.0), shadowMask, true);
 			if (shT < 0.0) {
 				radiance += hitAlbedo * g_cam.SunColorAndMaxDist.rgb * ndl;
 			}
 		}
+	}
+	if (h.isFoliage && h.t < 420.0) {
+		// Thin translucent leaf cards transmit ~18% of diffuse sky radiance into dense canopies (0 in closed interiors).
+		radiance += hitAlbedo * EvaluateSkyMissRadiance(g_cam, rayDir) * 0.18;
 	}
 
 	// 2. RIS 1-light local light importance sampling over tile-culled lights (covers ALL 512 sorted world lights!)

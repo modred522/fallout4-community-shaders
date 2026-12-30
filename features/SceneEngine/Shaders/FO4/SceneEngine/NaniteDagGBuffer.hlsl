@@ -486,19 +486,25 @@ VIS_PS_OUTPUT main(float4 pos : SV_POSITION)
 	uint albedoSlice = mat.SlicesPacked & 0xFFFFu;
 	uint normalSlice = (mat.SlicesPacked >> 16u) & 0xFFFFu;
 	uint matFlags = mat.FlagsAndPad & 0xFFFFu;
+	bool isFoliage = (matFlags & kMatFoliage) != 0u;
 
 	float4 albedoSample = float4(mat.BaseColor.rgb, 1.0);
 	[branch] if (albedoSlice != kInvalidSlice)
 	{
 		albedoSample = AlbedoAtlas.SampleGrad(AnisoWrapSampler, float3(uv, float(albedoSlice)), gradX, gradY);
 	}
-	albedoSample.rgb *= vertexColor.rgb;
+	// Phase FL1-3: Decouple distant foliage Canopy VertexAO (mirrors DFPrepass.hlsl:1296) to prevent AO^2 double darkening!
+	float vcMax = max(max(vertexColor.r, vertexColor.g), vertexColor.b);
+	if (isFoliage) {
+		albedoSample.rgb *= vertexColor.rgb / max(vcMax, 0.05);
+	} else {
+		albedoSample.rgb *= vertexColor.rgb;
+	}
 
 	float3 nView = normalize(l0 * vn[0] + l1 * vn[1] + l2 * vn[2]);
 	if (!isFrontFace)
 		nView = -nView;
 
-	bool isFoliage = (matFlags & kMatFoliage) != 0u;
 	float stdClipW = mul(WorldToClip, float4(currWorldPos, 1.0)).w;
 	[branch] if (!isFoliage && normalSlice != kInvalidSlice && (matFlags & kMatHasNormalMap) != 0u && stdClipW < 42000.0)
 	{
@@ -520,23 +526,29 @@ VIS_PS_OUTPUT main(float4 pos : SV_POSITION)
 	float metallic = saturate(mat.Metallic);
 	float ao = saturate(mat.AO);
 
-	[branch] if (FO4PBR::UseUnifiedAtPixel(pos.xy))
+	[branch] if (isFoliage)
 	{
-		float matClass = isFoliage ? (253.0 / 255.0) : (240.0 / 255.0);
-		float layerWeight = isFoliage ? saturate(mat.FoliageSubsurface) : 0.0;
-		output.Albedo = float4(albedoSample.rgb, layerWeight);
+		// Phase FL2-1: kMaterialClassFoliage (253/255) is consumed by DFLight in FO4 (gloss, spec, rolloff, 253/255) layout!
+		float foliageRough = max(roughness, 0.70);
+		output.Albedo = float4(albedoSample.rgb, max(saturate(mat.FoliageSubsurface), 0.50));
+		output.Material = float4(0.0, 0.0, 0.0, 0.0);
+		output.AuxA = float4(saturate(1.0 - foliageRough), 0.14, 0.0, 253.0 / 255.0);
+	}
+	else if (FO4PBR::UseUnifiedAtPixel(pos.xy))
+	{
+		output.Albedo = float4(albedoSample.rgb, 0.0);
 		output.Material = float4(FO4PBR::EncodeDielectricF0(0.04), 0.0, 0.0, 0.0);
-		output.AuxA = float4(roughness, metallic, ao, matClass);
+		output.AuxA = float4(roughness, metallic, ao, 240.0 / 255.0);
 	}
 	else
 	{
 		float gloss = saturate(1.0 - roughness);
-		output.Albedo = float4(albedoSample.rgb, isFoliage ? saturate(mat.FoliageSubsurface) : 0.0);
+		output.Albedo = float4(albedoSample.rgb, 0.0);
 		output.Material = float4(0.0, 0.0, 0.0, 0.0);
 		output.AuxA = float4(gloss, 0.15, 0.0, 1.0);
 	}
 
-	float vAoStore = 1.0 - max(max(vertexColor.r, vertexColor.g), vertexColor.b);
+	float vAoStore = 1.0 - vcMax;
 	output.SpecTint = float4(0.0, 0.0, 0.0, saturate(vAoStore));
 
 	// Exact static camera Motion Vectors for TAA / DLSS-SR / DLSS-G.
@@ -602,22 +614,31 @@ float3 PerturbViewNormal(float3 nView, float3 viewPos, float2 uv, float3 nts)
 		float2 uv = float2(input.CurrPosAndU.w, input.PrevPosAndV.w);
 
 		// AlbedoAtlas uses DXGI_FORMAT_BC3_UNORM_SRGB -> hardware sRGB-to-linear decode; BaseColor.rgb is already linear.
+		bool isFoliage = (matFlags & kMatFoliage) != 0u;
 		float4 albedoSample = float4(mat.BaseColor.rgb, 1.0);
 		[branch] if (albedoSlice != kInvalidSlice)
 		{
 			albedoSample = AlbedoAtlas.SampleBias(AnisoWrapSampler, float3(uv, float(albedoSlice)), SharedData::MipBias);
 		}
-		albedoSample.rgb *= input.VertexColor.rgb;
+		float vcMax = max(max(input.VertexColor.r, input.VertexColor.g), input.VertexColor.b);
+		if (isFoliage) {
+			albedoSample.rgb *= input.VertexColor.rgb / max(vcMax, 0.05);
+		} else {
+			albedoSample.rgb *= input.VertexColor.rgb;
+		}
 
 #	if ALPHA_TEST
-		clip(albedoSample.a - mat.BaseColor.w);
+		// Phase FL1-3: Coverage-preserving derivative anti-erosion & 1-px Jimenez IGN edge dither.
+		float alphaFw = max(fwidth(albedoSample.a), 1e-4);
+		float effAlphaRef = max(mat.BaseColor.w - min(alphaFw * 0.24, 0.16), 0.08);
+		float alphaIgn = frac(52.9829189 * frac(dot(input.Position.xy, float2(0.06711056, 0.00583715))));
+		float alphaDither = (alphaIgn - 0.5) * min(alphaFw * 0.55, 0.10);
+		clip(albedoSample.a - effAlphaRef + alphaDither);
 #	endif
 
 		float3 nView = normalize(input.ViewNormal);
 		if (isFrontFace == 0u)
 			nView = -nView;
-
-		bool isFoliage = (matFlags & kMatFoliage) != 0u;
 
 		// Phase G7-2: Distant (>200 m) foliage leaf cards are 2-6 px wide; skipping derivative cotangent TBN
 		// on distant foliage & capping opaque normal maps at 600 m (42000 u) eliminates sub-pixel normal aliasing and ALU stalls.
@@ -638,24 +659,29 @@ float3 PerturbViewNormal(float3 nView, float3 viewPos, float2 uv, float3 nts)
 		float metallic = saturate(mat.Metallic);
 		float ao = saturate(mat.AO);
 
-		[branch] if (FO4PBR::UseUnifiedAtPixel(input.Position.xy))
+		[branch] if (isFoliage)
 		{
-			float matClass = isFoliage ? (253.0 / 255.0) : (240.0 / 255.0);
-			float layerWeight = isFoliage ? saturate(mat.FoliageSubsurface) : 0.0;
-			output.Albedo = float4(albedoSample.rgb, layerWeight);
+			float foliageRough = max(roughness, 0.70);
+			output.Albedo = float4(albedoSample.rgb, max(saturate(mat.FoliageSubsurface), 0.50));
+			output.Material = float4(0.0, 0.0, 0.0, 0.0);
+			output.AuxA = float4(saturate(1.0 - foliageRough), 0.14, 0.0, 253.0 / 255.0);
+		}
+		else if (FO4PBR::UseUnifiedAtPixel(input.Position.xy))
+		{
+			output.Albedo = float4(albedoSample.rgb, 0.0);
 			output.Material = float4(FO4PBR::EncodeDielectricF0(0.04), 0.0, 0.0, 0.0);
-			output.AuxA = float4(roughness, metallic, ao, matClass);
+			output.AuxA = float4(roughness, metallic, ao, 240.0 / 255.0);
 		}
 		else
 		{
 			float gloss = saturate(1.0 - roughness);
-			output.Albedo = float4(albedoSample.rgb, isFoliage ? saturate(mat.FoliageSubsurface) : 0.0);
+			output.Albedo = float4(albedoSample.rgb, 0.0);
 			output.Material = float4(0.0, 0.0, 0.0, 0.0);
 			output.AuxA = float4(gloss, 0.15, 0.0, 1.0);
 		}
 
 		// Emissive + VertexAO store (1.0 - vertexAO in MRT4.w for SSGI/Skylighting).
-		float vAoStore = 1.0 - max(max(input.VertexColor.r, input.VertexColor.g), input.VertexColor.b);
+		float vAoStore = 1.0 - vcMax;
 		output.SpecTint = float4(0.0, 0.0, 0.0, saturate(vAoStore));
 
 		// Exact static camera Motion Vectors for TAA / DLSS-SR / DLSS-G.

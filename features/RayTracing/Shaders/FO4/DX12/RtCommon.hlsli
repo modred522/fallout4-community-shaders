@@ -13,6 +13,7 @@ static const uint kInvalidAlphaSlice = 0xFFFFu;
 static const uint kLinearWrapSampler = 3u;
 static const uint kLinearClampSampler = 1u;
 static const uint kRtMaskNonShadowCaster = 1u << 6;  // Matches RayTracingScene.h kRtMaskNonShadowCaster
+static const uint kRtMatFoliage = 1u << 2;           // Matches RayTracingMaterialTable.h kRtMatFoliage
 
 // LightLimitFix LightFlags bits (matches LightData.h)
 static const uint kLightFlagShadowCaster = 1u << 3;
@@ -599,6 +600,7 @@ bool TestAlphaCutoutHit(
 struct RtHitSurface
 {
 	bool hit;
+	bool isFoliage;
 	float t;
 	float3 worldPos;
 	float3 worldNormal;
@@ -669,10 +671,69 @@ void TraceSurface(
 		worldN = -worldN;
 	}
 	outHit.worldNormal = worldN;
+	outHit.isFoliage = (mat.FlagsAndSlice.z & kRtMatFoliage) != 0u;
 	outHit.albedo = mat.AlbedoRoughness.rgb;
 	outHit.roughness = mat.AlbedoRoughness.a;
 	outHit.emissive = mat.EmissiveMetallic.rgb;
 	outHit.metallic = mat.EmissiveMetallic.a;
+}
+
+// Phase FL2-2: Physical Beer-Lambert porous canopy transmittance for foliage sun shadow rays.
+// Solid occluders (buildings, hills, rocks, tree trunks) commit immediately -> 0.0 umbra;
+// thin alpha-tested foliage leaf cards attenuate continuously via Beer-Lambert exp(-0.36 * n) down to
+// a 0.14 multi-scattered canopy floor so dense sunlit tree crowns never snap to pitch black!
+float TraceFoliageSunVisibility(
+	inout RayQuery<RAY_FLAG_NONE> q,
+	RaytracingAccelerationStructure tlas,
+	RtFrameCB cam,
+	StructuredBuffer<RtInstanceMeta> instances,
+	StructuredBuffer<RtMaterialSummary> materials,
+	float3 origin,
+	float3 dir,
+	float tMin,
+	float tMax,
+	uint instMask,
+	out float outHitT)
+{
+	RayDesc ray;
+	ray.Origin = origin;
+	ray.Direction = dir;
+	ray.TMin = tMin;
+	ray.TMax = tMax;
+
+	uint foliageHits = 0u;
+	float nearestLeafT = -1.0;
+	q.TraceRayInline(tlas, RAY_FLAG_NONE, instMask, ray);
+	while (q.Proceed()) {
+		if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
+			uint instId = q.CandidateInstanceID();
+			if (TestAlphaCutoutHit(cam, instances, materials, instId, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics())) {
+				RtInstanceMeta meta = instances[instId];
+				RtMaterialSummary mat = materials[meta.MaterialId];
+				bool hitLeaf = (mat.FlagsAndSlice.z & kRtMatFoliage) != 0u;
+				if (hitLeaf) {
+					foliageHits = min(foliageHits + 1u, 8u);
+					float candT = q.CandidateTriangleRayT();
+					nearestLeafT = (nearestLeafT < 0.0) ? candT : min(nearestLeafT, candT);
+					// Thin porous leaf cards never commit as solid brick walls; any solid house/hill/trunk behind still shadows 0.0!
+				} else {
+					q.CommitNonOpaqueTriangleHit();
+				}
+			}
+		}
+	}
+
+	if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+		outHitT = q.CommittedRayT();
+		return 0.0;
+	}
+	if (foliageHits == 0u) {
+		outHitT = -1.0;
+		return 1.0;
+	}
+	outHitT = nearestLeafT;
+	// Beer-Lambert canopy transmittance (1: 0.70, 2: 0.49, 3: 0.34, 4: 0.24, 5: 0.17, 6+: 0.14 sunlit multi-scatter floor).
+	return max(exp(-0.36 * float(foliageHits)), 0.14);
 }
 
 // Visibility ray returning hitT (-1.0 if completely unoccluded). Reuses caller's single RayQuery!

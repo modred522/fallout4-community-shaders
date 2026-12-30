@@ -174,7 +174,24 @@ namespace FO4Foliage
 		return a_albedoLinear * lerp(1.0.xxx, hueMult * lumaMult, strength);
 	}
 
+	// Phase FL2-3: Steve McAuley (2011) energy-conserving soft front wrapped diffuse delta for thin foliage/grass.
+	// Eliminates abrupt dark crease at 90 deg grazing sun angles on thin leaf cards while remaining strictly energy-conserving.
+	float3 EvaluateFrontWrap(
+		float3 a_lightColor,
+		float a_NdotL_raw,
+		float a_leafMask)
+	{
+		if (!IsTranslucencyActive() || a_leafMask <= 0.004)
+			return 0.0.xxx;
+
+		const float w = 0.45;
+		const float wrapped = saturate((a_NdotL_raw + w) / ((1.0 + w) * (1.0 + w)));
+		const float delta = max(wrapped - saturate(a_NdotL_raw), 0.0);
+		return a_lightColor * (delta * saturate(a_leafMask));
+	}
+
 	// UE 5.7 ShadingModels.ush TwoSidedBxDF transmission lobe (energy-conserving wrapped diffuse + GGX forward scatter).
+	// Calibrated to PROSPECT broad-leaf optical model (T/R ~ 1.0 at default strength = 1.0).
 	// Returns linear diffuse radiance to add to finalDiffuse BEFORE FO4's / 3.0 & DFComposite's * 3.0 * Albedo
 	// (so foliage albedo multiplies once, avoiding vanilla FO4's albedo^2 oversaturation).
 	float3 EvaluateTransmission(
@@ -196,14 +213,16 @@ namespace FO4Foliage
 
 		const float VdotL = dot(a_viewDirVS, a_lightDirVS);
 		const float backCos = saturate(-VdotL);
-		// UE 5.7 TwoSidedBxDF Scatter = D_GGX(0.6^2, saturate(-VoL)) * PI (FO4 linear lights omit 1/PI).
+		// UE 5.7 TwoSidedBxDF Scatter = D_GGX(0.6^2, saturate(-VoL)) * PI (FO4 linear lights omit 1/PI),
+		// blended with isotropic diffuse leaf transmission (0.35) so side-lit thin leaves stay softly translucent.
 		const float a2 = 0.36;
 		const float denom = backCos * backCos * (a2 - 1.0) + 1.0;
-		const float scatter = a2 / max(denom * denom, 1e-4);
+		const float ggxScatter = a2 / max(denom * denom, 1e-4);
+		const float scatter = 0.35 + 0.65 * ggxScatter;
 
-		// Normalized warm chlorophyll transmission tint (0.50, 0.49, 0.32).
+		// Normalized warm chlorophyll transmission tint (0.50, 0.49, 0.32), scaled 1.45x to match PROSPECT broad-leaf T/R ~ 1.0.
 		const float3 chlorophyllTint = float3(1.12, 1.08, 0.68);
-		return a_lightColor * (wrapNoL * scatter * a_leafMask * strength) * chlorophyllTint;
+		return a_lightColor * (wrapNoL * scatter * a_leafMask * strength * 1.45) * chlorophyllTint;
 	}
 
 #if defined(BSDFPREPASS_VS_SOURCE) || defined(BSUTILITY_TREE_VS_SOURCE)

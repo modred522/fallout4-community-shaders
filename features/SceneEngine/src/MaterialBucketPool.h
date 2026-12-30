@@ -31,6 +31,8 @@ namespace cs::features::scene_engine
 		kMatFlagHasOwnEmit = 1u << 9,
 		kMatFlagUseTexArray = 1u << 10,
 		kMatFlagGradientRemap = 1u << 11,
+		kMatFlagFoliage = 1u << 12,          // Phase FL2-1: static two-sided backlit/subsurface alpha-tested foliage (hedges/shrubs/vines)
+		kMatFlagFoliageLeafMask = 1u << 13,  // BC7/RGBA _s.dds carrying pixel-exact _s.B LeafTranslucencyMask
 	};
 
 	// Mirrors ClusterGBuffer.hlsl GBufferSlotRecord (112 bytes).

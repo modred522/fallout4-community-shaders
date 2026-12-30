@@ -38,6 +38,8 @@ static const uint kMatFlagMergeInstanced = 1u << 8;
 static const uint kMatFlagHasOwnEmit = 1u << 9;
 static const uint kMatFlagUseTexArray = 1u << 10;
 static const uint kMatFlagGradientRemap = 1u << 11;
+static const uint kMatFlagFoliage = 1u << 12;
+static const uint kMatFlagFoliageLeafMask = 1u << 13;
 
 // Mirrors MaterialBucketPool.h GBufferSlotRecord (112 bytes).
 struct GBufferSlotRecord
@@ -359,6 +361,7 @@ VS_OUTPUT main(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
 
 #else  // CLUSTER_GBUFFER_PS
 
+#	include "FO4/Foliage.hlsli"
 #	include "FO4/PBR.hlsli"
 
 #	if !USE_TEX_ARRAY
@@ -511,14 +514,26 @@ struct PS_OUTPUT
 		albedoSample.xyz = gradientSample.xyz;
 #	else
 	float auxRoughness = materialSample.y;
-	if ((matFlags & kMatFlagHasVertexColor) != 0u)
-		albedoSample *= input.VertexColor;
-	else if ((matFlags & kMatFlagVertexAlpha) != 0u)
+	const bool isStaticFoliage = ((matFlags & kMatFlagFoliage) != 0u) && FO4Foliage::IsActive();
+	if ((matFlags & kMatFlagHasVertexColor) != 0u) {
+		if (isStaticFoliage && FO4Foliage::ShouldDecoupleCanopyAO()) {
+			const float vcMax = max(max(input.VertexColor.x, input.VertexColor.y), input.VertexColor.z);
+			albedoSample.xyz *= input.VertexColor.xyz / max(vcMax, 0.05);
+			albedoSample.a *= input.VertexColor.a;
+		} else {
+			albedoSample *= input.VertexColor;
+		}
+	} else if ((matFlags & kMatFlagVertexAlpha) != 0u) {
 		albedoSample.a *= input.VertexColor.a;
+	}
 #	endif
 
 #	if ALPHA_TEST
-		clip(albedoSample.a - slotRec.EmitAndAlpha.w);
+		if ((matFlags & kMatFlagFoliage) != 0u) {
+			FO4Foliage::ClipLeafAlpha(albedoSample.a, slotRec.EmitAndAlpha.w, input.Position.xy);
+		} else {
+			clip(albedoSample.a - slotRec.EmitAndAlpha.w);
+		}
 #	endif
 
 		// Exact FO4 tangent-space normal decode & view-space sphere-map packing (DFPrepass.hlsl:1449-1610).
@@ -571,8 +586,27 @@ struct PS_OUTPUT
 	                        0.0;
 #	endif
 
-		// Unified Metallic-Roughness PBR (100% shared FO4PBR kernel across L0/L1/L2).
-		[branch] if (FO4PBR::UseUnifiedAtPixel(input.Position.xy))
+		// Phase FL2-1: Tag static non-TREE_ANIM two-sided backlit foliage (hedges, shrubs, vines)
+		// with unified kMaterialClassFoliage (253/255) & LeafTranslucencyMask (matching DFPrepass.hlsl:1935).
+		bool wroteFoliageClass = false;
+#	if !GRADIENT_REMAP
+		if (isStaticFoliage) {
+			float leafMask = ((matFlags & kMatFlagFoliageLeafMask) != 0u) ?
+		                         saturate(materialSample.z) :
+		                         FO4Foliage::VanillaFallbackLeafMask(output.Albedo.xyz, output.Albedo.w, slotRec.SpecParams.z * 100.0);
+			if (leafMask > 0.004) {
+				const float3 absPosWS = input.CurrPosAndU.xyz + PosAdjust.xyz;
+				output.Albedo.xyz = FO4Foliage::ApplyWorldAutumnTint(output.Albedo.xyz, absPosWS, leafMask);
+				output.Albedo.w = leafMask;
+				output.AuxA = float4(min(gloss, 0.35), min(specMask, 0.25), 0.0, FO4Foliage::kMaterialClassFoliage);
+				output.Material = float4(0.0, 0.0, 0.0, 0.0);
+				wroteFoliageClass = true;
+			}
+		}
+#	endif
+
+		// Unified Metallic-Roughness PBR (100% shared FO4PBR kernel across L0/L1/L2; skips 253/255 foliage matching DFPrepass).
+		[branch] if (!wroteFoliageClass && FO4PBR::UseUnifiedAtPixel(input.Position.xy))
 		{
 			const float pbrLane = slotRec.WetnessAndPbr.z;
 			const float3 pbrMatSample = materialSample.xyz;

@@ -240,18 +240,11 @@ PS_OUTPUT main(VS_OUTPUT input, uint isFrontFace : SV_IsFrontFace)
 	float rootAo = float((input.SpeciesAndAo >> 16u) & 0xFFu) * (1.0 / 255.0);
 	float roughness = max(0.76, FO4Foliage::IsGrassLightingActive() ? FO4Foliage::GrassRoughnessFloor() : 0.76);
 
-	[branch] if (FO4PBR::UseUnifiedAtPixel(input.Position.xy))
-	{
-		output.Albedo = float4(baseColor, 0.52);  // LayerWeight = foliage subsurface transmission
-		output.Material = float4(FO4PBR::EncodeDielectricF0(0.04), 0.0, 0.0, 0.0);
-		output.AuxA = float4(roughness, 0.0, rootAo, FO4Foliage::kMaterialClassFoliage);
-	}
-	else
-	{
-		output.Albedo = float4(baseColor, 0.52);
-		output.Material = float4(0.0, 0.0, 0.0, 0.0);
-		output.AuxA = float4(1.0 - roughness, 0.08, 0.0, FO4Foliage::kMaterialClassFoliage);
-	}
+	// Phase FL2-1: kMaterialClassFoliage (253/255) is consumed by DFLight in FO4 (gloss, spec, rolloff, 253/255) layout!
+	// Writing (1 - roughness, 0.08, 0.0, 253/255) fixes the inverted gloss=0.76 bug under Unified PBR.
+	output.Albedo = float4(baseColor, 0.62);  // LayerWeight = thin grass blade subsurface transmission
+	output.Material = float4(0.0, 0.0, 0.0, 0.0);
+	output.AuxA = float4(saturate(1.0 - roughness), 0.08, 0.0, FO4Foliage::kMaterialClassFoliage);
 
 	output.SpecTint = float4(0.0, 0.0, 0.0, saturate(1.0 - rootAo));
 

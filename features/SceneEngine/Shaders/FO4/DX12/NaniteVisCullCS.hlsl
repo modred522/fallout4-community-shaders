@@ -356,11 +356,13 @@ uint4 MakeMeshArgs(uint count)
 			float worldRadius = cl.BoundSphere.w * inst.UniformScale;
 			uint cFlags = (cl.TriCountMatFlags >> 8u) & 0xFFu;
 
-			// O2-2: Resolution-independent per-cluster sub-pixel culling beyond 350 m.
+			// O2-2 + FL1-3: Resolution-independent per-cluster sub-pixel culling beyond 350 m.
+			// Use a more conservative floor on foliage clusters (bit 2 = kClusterFoliage) to prevent distant crown pop/speckling.
 			float clDist = max(1.0, length(worldCenter - EffectiveEyeWorld.xyz) - worldRadius);
 			float clDistM = clDist * (1.0 / 70.0);
 			float clFarBlend = smoothstep(350.0, 1800.0, clDistM);
-			float minClDiamPx = clFarBlend * 1.15;
+			bool isFoliageCl = (cFlags & (1u << 2)) != 0u;
+			float minClDiamPx = clFarBlend * (isFoliageCl ? 0.45 : 1.15);
 			float clDiamPx = (worldRadius * 2.0 * EffectiveEyeWorld.w) / clDist;
 			bool subPixel = (minClDiamPx > 0.0) && (clDiamPx < minClDiamPx);
 

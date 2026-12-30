@@ -832,6 +832,7 @@ PS_OUTPUT main(PS_INPUT input)
 	forwardBlend = max(forwardBlend - NdotL_clamped, 0.0);
 	[branch] if (FO4Foliage::IsFoliageMaterial(matSample.w) && FO4Foliage::IsTranslucencyActive())
 	{
+		finalDiffuse += FO4Foliage::EvaluateFrontWrap(LightColor_row0.xyz, dot(normalView, LightVector.xyz), albedoSample.w);
 		finalDiffuse += FO4Foliage::EvaluateTransmission(LightColor_row0.xyz, normalView, viewDirNeg, LightVector.xyz, albedoSample.w);
 	}
 	else
@@ -1194,6 +1195,7 @@ PS_OUTPUT main(PS_INPUT input)
 	[branch] if (FO4Foliage::IsFoliageMaterial(matSample.w) && FO4Foliage::IsTranslucencyActive())
 	{
 		const float leafMask = g_tGbufferAlbedo.SampleLevel(g_sGbufferAlbedo, uv, 0.0).w;
+		diffuseAccum += FO4Foliage::EvaluateFrontWrap(FO4LocalLightColor(LightColor_row0.xyz), dot(normalView, lightDir), leafMask);
 		diffuseAccum += FO4Foliage::EvaluateTransmission(FO4LocalLightColor(LightColor_row0.xyz), normalView, viewDirNeg, lightDir, leafMask);
 	}
 #		endif
@@ -2095,6 +2097,7 @@ diffuseAccum = FO4LocalLightColor(LightColor_row0.xyz) * ambientTerm + diffuseAc
 		[branch] if (FO4Foliage::IsFoliageMaterial(matSample.w) && FO4Foliage::IsTranslucencyActive())
 		{
 			const float leafMask = g_tGbufferAlbedo.SampleLevel(g_sGbufferAlbedo, uv, 0.0).w;
+			diffuseAccum += FO4Foliage::EvaluateFrontWrap(FO4LocalLightColor(LightColor_row0.xyz), dot(normalView, lightDir), leafMask);
 			diffuseAccum += FO4Foliage::EvaluateTransmission(
 				FO4LocalLightColor(LightColor_row0.xyz), normalView, normalize(-posView), lightDir, leafMask);
 		}
@@ -2734,12 +2737,17 @@ float2 goboUV = float2(omniUV.x,
 		FO4_SOFT_SHADOW_MAP_CAP(softShadow, shadow);
 #	if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
 #		if defined(FO4_SUN_SHADOWED_FAMILY) && defined(PHYSICAL_SHADOWS)
-		shadow *= FO4PhysicalShadows::CoordinateContactShadow(
+		float sssDirVis = FO4PhysicalShadows::CoordinateContactShadow(
 			FO4DirectionalScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz)),
 			input.position.xy);
 #		else
-	shadow *= FO4DirectionalScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz));
+		float sssDirVis = FO4DirectionalScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz));
 #		endif
+#		ifdef FO4_FOLIAGE
+		if (FO4Foliage::IsFoliageMaterial(matSample.w))
+			sssDirVis = lerp(1.0, sssDirVis, 0.20);
+#		endif
+		shadow *= sssDirVis;
 		float transmissionContactShadow = FO4BackTransmissionScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz));
 #	endif
 #	if defined(DIRECTIONAL) && defined(VANILLA_PBR)
@@ -2964,10 +2972,11 @@ float2 goboUV = float2(omniUV.x,
 		{
 			backfaceWrap = 0.0;
 			forwardBlend = 0.0;
+			finalDiffuse += FO4Foliage::EvaluateFrontWrap(LightColor_row0.xyz, dot(normalView, LightVector.xyz), albedoSample.w);
 			float3 foliageTrans = FO4Foliage::EvaluateTransmission(
 				LightColor_row0.xyz, normalView, normalize(-posView), LightVector.xyz, albedoSample.w);
 #		if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
-			foliageTrans *= transmissionContactShadow;
+			foliageTrans *= lerp(1.0, transmissionContactShadow, 0.15);
 #		endif
 			finalDiffuse += foliageTrans;
 		}
@@ -3669,12 +3678,17 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 			FO4_SOFT_SHADOW_MAP_CAP(softShadow, shadow);
 #	if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
 #		if defined(FO4_SUN_SHADOWED_FAMILY) && defined(PHYSICAL_SHADOWS)
-			shadow *= FO4PhysicalShadows::CoordinateContactShadow(
+			float sssDirVis = FO4PhysicalShadows::CoordinateContactShadow(
 				FO4DirectionalScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz)),
 				input.position.xy);
 #		else
-		shadow *= FO4DirectionalScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz));
+			float sssDirVis = FO4DirectionalScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz));
 #		endif
+#		ifdef FO4_FOLIAGE
+			if (FO4Foliage::IsFoliageMaterial(matSample.w))
+				sssDirVis = lerp(1.0, sssDirVis, 0.20);
+#		endif
+			shadow *= sssDirVis;
 			float transmissionContactShadow = FO4BackTransmissionScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz));
 #	endif
 #	if defined(DIRECTIONAL) && defined(VANILLA_PBR)
@@ -3990,10 +4004,11 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 			{
 				backfaceWrap = 0.0;
 				forwardBlend = 0.0;
+				finalDiffuse += FO4Foliage::EvaluateFrontWrap(LightColor_row0.xyz, dot(normalView, LightVector.xyz), albedoSample.w);
 				float3 foliageTrans = FO4Foliage::EvaluateTransmission(
 					LightColor_row0.xyz, normalView, normalize(-posView), LightVector.xyz, albedoSample.w);
 #		if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
-				foliageTrans *= transmissionContactShadow;
+				foliageTrans *= lerp(1.0, transmissionContactShadow, 0.15);
 #		endif
 				finalDiffuse += foliageTrans;
 			}
@@ -4809,12 +4824,17 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 			FO4_SOFT_SHADOW_MAP_CAP(softShadow, shadow);
 #	if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
 #		if defined(FO4_SUN_SHADOWED_FAMILY) && defined(PHYSICAL_SHADOWS)
-			shadow *= FO4PhysicalShadows::CoordinateContactShadow(
+			float sssDirVis = FO4PhysicalShadows::CoordinateContactShadow(
 				FO4DirectionalScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz)),
 				input.position.xy);
 #		else
-		shadow *= FO4DirectionalScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz));
+			float sssDirVis = FO4DirectionalScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz));
 #		endif
+#		ifdef FO4_FOLIAGE
+			if (FO4Foliage::IsFoliageMaterial(matSample.w))
+				sssDirVis = lerp(1.0, sssDirVis, 0.20);
+#		endif
+			shadow *= sssDirVis;
 			float transmissionContactShadow = FO4BackTransmissionScreenSpaceShadow(input.position.xyz, depth, dot(normalView, LightVector.xyz));
 #	endif
 #	if defined(DIRECTIONAL) && defined(VANILLA_PBR)
@@ -5141,10 +5161,11 @@ static const float FO4_DIRECTIONAL_SPECULAR_SCALE = 3.141593;
 			{
 				backfaceWrap = 0.0;
 				forwardBlend = 0.0;
+				finalDiffuse += FO4Foliage::EvaluateFrontWrap(LightColor_row0.xyz, dot(normalView, LightVector.xyz), albedoSample.w);
 				float3 foliageTrans = FO4Foliage::EvaluateTransmission(
 					LightColor_row0.xyz, normalView, normalize(-posView), LightVector.xyz, albedoSample.w);
 #		if defined(DIRECTIONAL) && defined(SCREEN_SPACE_SHADOWS)
-				foliageTrans *= transmissionContactShadow;
+				foliageTrans *= lerp(1.0, transmissionContactShadow, 0.15);
 #		endif
 				finalDiffuse += foliageTrans;
 			}
@@ -7233,6 +7254,10 @@ static const float FO4_SPECULAR_SCALE = 3.1415927;
 			float2 contactVisibility = FO4ScreenSpaceShadowVisibility(input.position.xyz, depth);
 			float directContactShadow = NdotL_raw >= 0.0 ? contactVisibility.x : 1.0;
 			float transmissionContactShadow = NdotL_raw >= 0.0 ? contactVisibility.x : contactVisibility.y;
+#			ifdef FO4_FOLIAGE
+			if (FO4Foliage::IsFoliageMaterial(matSample.w))
+				directContactShadow = lerp(1.0, directContactShadow, 0.20);
+#			endif
 			finalDiffuse *= directContactShadow;
 			FO4_SOFT_LOBE_SCALE_UNLOADED(softDiffuse, directContactShadow);
 #			ifdef SPECULAR
@@ -7252,10 +7277,11 @@ static const float FO4_SPECULAR_SCALE = 3.1415927;
 #			endif
 			[branch] if (FO4Foliage::IsFoliageMaterial(matSample.w) && FO4Foliage::IsTranslucencyActive())
 			{
+				finalDiffuse += FO4Foliage::EvaluateFrontWrap(FO4LocalLightColor(LightColor_row0.xyz), dot(normalView, lightDir), albedoSample.w);
 				float3 foliageTrans = FO4Foliage::EvaluateTransmission(
 					FO4LocalLightColor(LightColor_row0.xyz), normalView, normalize(-posView), lightDir, albedoSample.w);
 #			ifdef SCREEN_SPACE_SHADOWS
-				foliageTrans *= transmissionContactShadow;
+				foliageTrans *= lerp(1.0, transmissionContactShadow, 0.15);
 #			endif
 				FO4_SOFT_LOBE(finalDiffuse, softDiffuse) += foliageTrans;
 			}
@@ -7283,6 +7309,7 @@ static const float FO4_SPECULAR_SCALE = 3.1415927;
 	[branch] if (FO4Foliage::IsFoliageMaterial(matSample.w) && FO4Foliage::IsTranslucencyActive())
 	{
 		const float leafMask = g_tGbufferAlbedo.SampleLevel(g_sGbufferAlbedo, uv, 0.0).w;
+		finalDiffuse += FO4Foliage::EvaluateFrontWrap(FO4LocalLightColor(LightColor_row0.xyz), dot(normalView, lightDir), leafMask);
 		finalDiffuse += FO4Foliage::EvaluateTransmission(
 			FO4LocalLightColor(LightColor_row0.xyz), normalView, normalize(-posView), lightDir, leafMask);
 	}

@@ -227,6 +227,340 @@ namespace cs::baker
 			}
 		}
 
+		struct SubMeshCrownInfo
+		{
+			bool valid = false;
+			float minP[3]{ 0.0f, 0.0f, 0.0f };
+			float maxP[3]{ 0.0f, 0.0f, 0.0f };
+			float center[3]{ 0.0f, 0.0f, 0.0f };
+			float extent[3]{ 1.0f, 1.0f, 1.0f };
+		};
+
+		SubMeshCrownInfo ComputeCrownInfo(const std::vector<MeshVertex>& a_verts, const std::vector<std::uint32_t>& a_indices)
+		{
+			SubMeshCrownInfo info{};
+			if (a_verts.empty() || a_indices.size() < 3u) {
+				return info;
+			}
+			info.minP[0] = info.minP[1] = info.minP[2] = 1e30f;
+			info.maxP[0] = info.maxP[1] = info.maxP[2] = -1e30f;
+			for (std::uint32_t idx : a_indices) {
+				if (idx >= a_verts.size()) {
+					continue;
+				}
+				const auto& p = a_verts[idx].pos;
+				for (int k = 0; k < 3; ++k) {
+					info.minP[k] = std::min(info.minP[k], p[k]);
+					info.maxP[k] = std::max(info.maxP[k], p[k]);
+				}
+			}
+			if (info.minP[0] > info.maxP[0]) {
+				return info;
+			}
+			for (int k = 0; k < 3; ++k) {
+				info.center[k] = 0.5f * (info.minP[k] + info.maxP[k]);
+				info.extent[k] = std::max(0.5f * (info.maxP[k] - info.minP[k]), 4.0f);
+			}
+			info.valid = true;
+			return info;
+		}
+
+		// Phase FL1-2: Connected leaf-card island decimation with 3D spatial crown stratification and
+		// UE5 Nanite Foliage Preserve-Area card inflation (clamped strictly inside the original crown hull).
+		// Keeps whole leaf cards intact instead of tearing quads into diagonal splinters or dropping 80%+ area.
+		bool DecimateLeafCardIslands(
+			std::vector<MeshVertex>& a_verts,
+			std::vector<std::array<float, 3>>& a_origNormals,
+			std::vector<std::uint32_t>& a_indices,
+			const SubMeshCrownInfo& a_crown,
+			std::size_t a_targetTris,
+			float& a_cumScale,
+			float& a_outRelErr)
+		{
+			const std::size_t curTris = a_indices.size() / 3u;
+			if (!a_crown.valid || curTris <= a_targetTris || curTris < 12u || a_verts.empty()) {
+				return false;
+			}
+
+			const std::size_t vCount = a_verts.size();
+			std::vector<std::uint32_t> parent(vCount);
+			for (std::size_t i = 0; i < vCount; ++i) {
+				parent[i] = static_cast<std::uint32_t>(i);
+			}
+			auto findRoot = [&](std::uint32_t x) {
+				while (parent[x] != x) {
+					parent[x] = parent[parent[x]];
+					x = parent[x];
+				}
+				return x;
+			};
+			auto unite = [&](std::uint32_t a, std::uint32_t b) {
+				a = findRoot(a);
+				b = findRoot(b);
+				if (a != b) {
+					parent[b] = a;
+				}
+			};
+
+			// Weld coincident vertex positions (~0.9 mm tolerance) so split-normal vertices on the same leaf card stay in 1 island.
+			struct PosKey
+			{
+				std::int32_t x, y, z;
+				bool operator==(const PosKey& o) const noexcept { return x == o.x && y == o.y && z == o.z; }
+			};
+			struct PosKeyHash
+			{
+				std::size_t operator()(const PosKey& k) const noexcept
+				{
+					std::size_t h = static_cast<std::size_t>(static_cast<std::uint32_t>(k.x)) * 73856093u;
+					h ^= static_cast<std::size_t>(static_cast<std::uint32_t>(k.y)) * 19349663u;
+					h ^= static_cast<std::size_t>(static_cast<std::uint32_t>(k.z)) * 83492791u;
+					return h;
+				}
+			};
+			std::unordered_map<PosKey, std::uint32_t, PosKeyHash> posWelder;
+			posWelder.reserve(vCount);
+			for (std::size_t i = 0; i < vCount; ++i) {
+				const auto& p = a_verts[i].pos;
+				const PosKey pk{
+					static_cast<std::int32_t>(std::llround(p[0] * 16.0f)),
+					static_cast<std::int32_t>(std::llround(p[1] * 16.0f)),
+					static_cast<std::int32_t>(std::llround(p[2] * 16.0f)),
+				};
+				auto [it, inserted] = posWelder.emplace(pk, static_cast<std::uint32_t>(i));
+				if (!inserted) {
+					unite(it->second, static_cast<std::uint32_t>(i));
+				}
+			}
+
+			for (std::size_t t = 0; t < curTris; ++t) {
+				const std::uint32_t i0 = a_indices[t * 3u + 0u];
+				const std::uint32_t i1 = a_indices[t * 3u + 1u];
+				const std::uint32_t i2 = a_indices[t * 3u + 2u];
+				if (i0 < vCount && i1 < vCount && i2 < vCount) {
+					unite(i0, i1);
+					unite(i1, i2);
+				}
+			}
+
+			struct Island
+			{
+				std::vector<std::uint32_t> tris;
+				double areaSum = 0.0;
+				double cxSum = 0.0;
+				double cySum = 0.0;
+				double czSum = 0.0;
+				float centroid[3]{ 0.0f, 0.0f, 0.0f };
+				float score = 0.0f;
+			};
+			std::unordered_map<std::uint32_t, std::size_t> rootToIsland;
+			std::vector<Island> islands;
+			islands.reserve(curTris / 2u + 1u);
+
+			double totalArea = 0.0;
+			for (std::size_t t = 0; t < curTris; ++t) {
+				const std::uint32_t i0 = a_indices[t * 3u + 0u];
+				const std::uint32_t i1 = a_indices[t * 3u + 1u];
+				const std::uint32_t i2 = a_indices[t * 3u + 2u];
+				if (i0 >= vCount || i1 >= vCount || i2 >= vCount) {
+					continue;
+				}
+				const auto& p0 = a_verts[i0].pos;
+				const auto& p1 = a_verts[i1].pos;
+				const auto& p2 = a_verts[i2].pos;
+				const float e1x = p1[0] - p0[0], e1y = p1[1] - p0[1], e1z = p1[2] - p0[2];
+				const float e2x = p2[0] - p0[0], e2y = p2[1] - p0[1], e2z = p2[2] - p0[2];
+				const float nx = e1y * e2z - e1z * e2y;
+				const float ny = e1z * e2x - e1x * e2z;
+				const float nz = e1x * e2y - e1y * e2x;
+				const double triArea = 0.5 * std::sqrt(static_cast<double>(nx) * nx + static_cast<double>(ny) * ny + static_cast<double>(nz) * nz);
+				if (triArea <= 1e-6) {
+					continue;
+				}
+				const std::uint32_t r = findRoot(i0);
+				auto [it, inserted] = rootToIsland.emplace(r, islands.size());
+				if (inserted) {
+					islands.emplace_back();
+				}
+				Island& isl = islands[it->second];
+				isl.tris.push_back(static_cast<std::uint32_t>(t));
+				isl.areaSum += triArea;
+				isl.cxSum += triArea * (static_cast<double>(p0[0]) + p1[0] + p2[0]) * (1.0 / 3.0);
+				isl.cySum += triArea * (static_cast<double>(p0[1]) + p1[1] + p2[1]) * (1.0 / 3.0);
+				isl.czSum += triArea * (static_cast<double>(p0[2]) + p1[2] + p2[2]) * (1.0 / 3.0);
+				totalArea += triArea;
+			}
+
+			// Require >= 4 discrete leaf-card islands; continuously welded foliage falls back to QEM safely.
+			if (islands.size() < 4u || totalArea <= 1e-4) {
+				return false;
+			}
+
+			for (auto& isl : islands) {
+				const double invA = 1.0 / std::max(isl.areaSum, 1e-6);
+				isl.centroid[0] = static_cast<float>(isl.cxSum * invA);
+				isl.centroid[1] = static_cast<float>(isl.cySum * invA);
+				isl.centroid[2] = static_cast<float>(isl.czSum * invA);
+				const float dx = (isl.centroid[0] - a_crown.center[0]) / a_crown.extent[0];
+				const float dy = (isl.centroid[1] - a_crown.center[1]) / a_crown.extent[1];
+				const float dz = (isl.centroid[2] - a_crown.center[2]) / a_crown.extent[2];
+				const float normRadial = std::sqrt(dx * dx + dy * dy + dz * dz);
+				// Favor outer-crown silhouette support cards + larger leaf clusters so the tree silhouette stays solid.
+				isl.score = static_cast<float>(isl.areaSum) * (0.60f + 0.65f * std::clamp(normRadial, 0.0f, 1.35f));
+			}
+
+			// 3D spatial voxel stratification: guarantees uniform coverage across every sector of the tree crown.
+			const double estTargetIslands = std::max(4.0, static_cast<double>(islands.size()) * (static_cast<double>(a_targetTris) / static_cast<double>(curTris)));
+			const int gridDim = std::clamp(static_cast<int>(std::round(std::cbrt(estTargetIslands * 1.35))), 2, 10);
+			struct VoxelCell
+			{
+				std::vector<std::size_t> islandIds;
+				double totalArea = 0.0;
+			};
+			std::unordered_map<std::uint32_t, std::size_t> cellMap;
+			std::vector<VoxelCell> cells;
+			for (std::size_t ii = 0; ii < islands.size(); ++ii) {
+				int gx[3]{};
+				for (int k = 0; k < 3; ++k) {
+					const float span = std::max(a_crown.maxP[k] - a_crown.minP[k], 1.0f);
+					const float u = std::clamp((islands[ii].centroid[k] - a_crown.minP[k]) / span, 0.0f, 0.9999f);
+					gx[k] = std::clamp(static_cast<int>(u * static_cast<float>(gridDim)), 0, gridDim - 1);
+				}
+				const std::uint32_t cellKey = static_cast<std::uint32_t>((gx[2] * gridDim + gx[1]) * gridDim + gx[0]);
+				auto [it, inserted] = cellMap.emplace(cellKey, cells.size());
+				if (inserted) {
+					cells.emplace_back();
+				}
+				cells[it->second].islandIds.push_back(ii);
+				cells[it->second].totalArea += islands[ii].areaSum;
+			}
+
+			for (auto& c : cells) {
+				std::sort(c.islandIds.begin(), c.islandIds.end(), [&](std::size_t a, std::size_t b) {
+					return islands[a].score > islands[b].score;
+				});
+			}
+			std::sort(cells.begin(), cells.end(), [](const VoxelCell& a, const VoxelCell& b) {
+				return a.totalArea > b.totalArea;
+			});
+
+			std::vector<std::size_t> selectedIslands;
+			selectedIslands.reserve(islands.size());
+			std::size_t keptTris = 0;
+			double keptArea = 0.0;
+			std::size_t round = 0;
+			bool anyLeft = true;
+			while (anyLeft && keptTris < a_targetTris) {
+				anyLeft = false;
+				for (const auto& c : cells) {
+					if (round < c.islandIds.size()) {
+						anyLeft = true;
+						const std::size_t ii = c.islandIds[round];
+						selectedIslands.push_back(ii);
+						keptTris += islands[ii].tris.size();
+						keptArea += islands[ii].areaSum;
+						if (keptTris >= a_targetTris) {
+							break;
+						}
+					}
+				}
+				++round;
+			}
+
+			if (selectedIslands.empty() || keptTris >= curTris) {
+				return false;
+			}
+
+			// UE5 Nanite Foliage Preserve-Area inflation: scale each retained leaf card around its own centroid,
+			// compensating Beer-Lambert projected crown area (exponent 0.42), capped cumulatively at 2.15x,
+			// and strictly clamped inside the original crown hull so distant trees stay airy and cohesive without chunkiness.
+			const float keepAreaFrac = std::clamp(static_cast<float>(keptArea / std::max(totalArea, 1e-4)), 0.08f, 1.0f);
+			const float desiredStep = std::pow(1.0f / keepAreaFrac, 0.42f);
+			const float maxAllowedStep = std::max(1.0f, 2.15f / std::max(a_cumScale, 1.0f));
+			const float stepScale = std::clamp(desiredStep, 1.0f, std::min(1.55f, maxAllowedStep));
+			a_cumScale *= stepScale;
+
+			float clampMin[3]{}, clampMax[3]{};
+			for (int k = 0; k < 3; ++k) {
+				const float pad = a_crown.extent[k] * 0.03f;
+				clampMin[k] = a_crown.minP[k] - pad;
+				clampMax[k] = a_crown.maxP[k] + pad;
+			}
+
+			std::vector<MeshVertex> newVerts;
+			std::vector<std::array<float, 3>> newOrigNormals;
+			std::vector<std::uint32_t> newIndices;
+			newVerts.reserve(keptTris * 2u);
+			newOrigNormals.reserve(keptTris * 2u);
+			newIndices.reserve(keptTris * 3u);
+
+			std::unordered_map<std::uint32_t, std::uint32_t> localVertMap;
+			for (std::size_t ii : selectedIslands) {
+				const Island& isl = islands[ii];
+				localVertMap.clear();
+				for (std::uint32_t t : isl.tris) {
+					for (std::uint32_t k = 0; k < 3u; ++k) {
+						const std::uint32_t oldIdx = a_indices[t * 3u + k];
+						auto [it, inserted] = localVertMap.emplace(oldIdx, static_cast<std::uint32_t>(newVerts.size()));
+						if (inserted) {
+							MeshVertex mv = a_verts[oldIdx];
+							for (int axis = 0; axis < 3; ++axis) {
+								const float inflated = isl.centroid[axis] + (mv.pos[axis] - isl.centroid[axis]) * stepScale;
+								mv.pos[axis] = std::clamp(inflated, clampMin[axis], clampMax[axis]);
+							}
+							newVerts.push_back(mv);
+							newOrigNormals.push_back(a_origNormals[oldIdx]);
+						}
+						newIndices.push_back(it->second);
+					}
+				}
+			}
+
+			a_verts = std::move(newVerts);
+			a_origNormals = std::move(newOrigNormals);
+			a_indices = std::move(newIndices);
+			a_outRelErr = (1.0f - keepAreaFrac) * 0.22f;
+			return true;
+		}
+
+		// Smooths distant leaf-card vertex normals toward outward canopy ellipsoid normals (with gentle sky lift)
+		// so distant tree crowns read as cohesive 3D volumes instead of salt-and-pepper shattered cards.
+		void ApplyCanopySphericalNormals(
+			std::vector<MeshVertex>& a_verts,
+			const std::vector<std::array<float, 3>>& a_origNormals,
+			const SubMeshCrownInfo& a_crown,
+			float a_blend)
+		{
+			if (!a_crown.valid || a_blend <= 1e-4f || a_verts.size() != a_origNormals.size()) {
+				return;
+			}
+			for (std::size_t i = 0; i < a_verts.size(); ++i) {
+				float ox = (a_verts[i].pos[0] - a_crown.center[0]) / a_crown.extent[0];
+				float oy = (a_verts[i].pos[1] - a_crown.center[1]) / a_crown.extent[1];
+				float oz = (a_verts[i].pos[2] - a_crown.center[2]) / a_crown.extent[2] + 0.28f;
+				const float olen = std::sqrt(ox * ox + oy * oy + oz * oz);
+				if (olen > 1e-4f) {
+					ox /= olen;
+					oy /= olen;
+					oz /= olen;
+				} else {
+					ox = 0.0f;
+					oy = 0.0f;
+					oz = 1.0f;
+				}
+				const auto& on = a_origNormals[i];
+				float nx = on[0] * (1.0f - a_blend) + ox * a_blend;
+				float ny = on[1] * (1.0f - a_blend) + oy * a_blend;
+				float nz = on[2] * (1.0f - a_blend) + oz * a_blend;
+				const float nlen = std::sqrt(nx * nx + ny * ny + nz * nz);
+				if (nlen > 1e-5f) {
+					a_verts[i].normal[0] = nx / nlen;
+					a_verts[i].normal[1] = ny / nlen;
+					a_verts[i].normal[2] = nz / nlen;
+				}
+			}
+		}
+
 		// Builds a monotonic multi-level Cluster DAG for one unique NIF mesh.
 		BakedMeshResult BakeSingleMeshDag(
 			const VirtualFileSystem& a_vfs,
@@ -256,11 +590,24 @@ namespace cs::baker
 			struct SubState
 			{
 				std::vector<MeshVertex> verts;
+				std::vector<std::array<float, 3>> origNormals;
 				std::vector<float> attribs;  // 5 floats per vert: nx, ny, nz, u, v
 				std::vector<std::uint32_t> indices;
 				ResolvedMaterialDesc mat;
+				SubMeshCrownInfo crown;
+				float leafCumScale = 1.0f;
 			};
 			static constexpr float kAttrWeights[5]{ 0.35f, 0.35f, 0.35f, 0.25f, 0.25f };
+			auto rebuildAttribs = [](SubState& st) {
+				st.attribs.resize(st.verts.size() * 5u);
+				for (std::size_t i = 0; i < st.verts.size(); ++i) {
+					st.attribs[i * 5 + 0] = st.verts[i].normal[0];
+					st.attribs[i * 5 + 1] = st.verts[i].normal[1];
+					st.attribs[i * 5 + 2] = st.verts[i].normal[2];
+					st.attribs[i * 5 + 3] = st.verts[i].uv[0];
+					st.attribs[i * 5 + 4] = st.verts[i].uv[1];
+				}
+			};
 
 			std::vector<SubState> subs;
 			subs.reserve(loaded.subMeshes.size());
@@ -270,18 +617,18 @@ namespace cs::baker
 					remap.data(), sm.indices.data(), sm.indices.size(), sm.vertices.data(), sm.vertices.size(), sizeof(MeshVertex));
 				SubState st{};
 				st.verts.resize(uniqueV);
+				st.origNormals.resize(uniqueV);
 				st.indices.resize(sm.indices.size());
 				meshopt_remapVertexBuffer(st.verts.data(), sm.vertices.data(), sm.vertices.size(), sizeof(MeshVertex), remap.data());
 				meshopt_remapIndexBuffer(st.indices.data(), sm.indices.data(), sm.indices.size(), remap.data());
-				st.attribs.resize(uniqueV * 5u);
 				for (std::size_t i = 0; i < uniqueV; ++i) {
-					st.attribs[i * 5 + 0] = st.verts[i].normal[0];
-					st.attribs[i * 5 + 1] = st.verts[i].normal[1];
-					st.attribs[i * 5 + 2] = st.verts[i].normal[2];
-					st.attribs[i * 5 + 3] = st.verts[i].uv[0];
-					st.attribs[i * 5 + 4] = st.verts[i].uv[1];
+					st.origNormals[i] = { st.verts[i].normal[0], st.verts[i].normal[1], st.verts[i].normal[2] };
 				}
+				rebuildAttribs(st);
 				st.mat = std::move(sm.material);
+				if (st.mat.alphaTest && (st.mat.isFoliage || a_hintFoliage)) {
+					st.crown = ComputeCrownInfo(st.verts, st.indices);
+				}
 				res.localMaterials.push_back(st.mat);
 				res.localMaterialArea.push_back(std::max(1.0f, sm.surfaceArea));
 				subs.push_back(std::move(st));
@@ -299,22 +646,56 @@ namespace cs::baker
 						break;
 					}
 				}
-				const std::size_t maxCap = anyFoliage ? std::min<std::size_t>(a_maxL0Tris, 2400u) : std::min<std::size_t>(a_maxL0Tris, 4096u);
-				const std::size_t minFloor = anyFoliage ? 1400u : 128u;
-				const float radMul = anyFoliage ? 1.50f : 0.85f;
+				const std::size_t maxCap = anyFoliage ? std::min<std::size_t>(a_maxL0Tris, 2800u) : std::min<std::size_t>(a_maxL0Tris, 4096u);
+				const std::size_t minFloor = anyFoliage ? 1600u : 128u;
+				const float radMul = anyFoliage ? 1.80f : 0.85f;
 				const std::size_t budgetTris = std::min<std::size_t>(
 					maxCap,
 					std::max<std::size_t>(minFloor, static_cast<std::size_t>(loaded.boundRadius * radMul)));
 				if (totalSrcTris > budgetTris) {
+					// On foliage trees that combine solid bark trunks + alpha-tested crowns, reserve <= 320 tris
+					// for the distant trunk cylinder so 75-85% of the L0 budget preserves lush crown leaf cards!
+					std::size_t crownSrcTris = 0;
+					std::size_t nonCrownBudget = 0;
+					if (anyFoliage) {
+						for (const auto& st : subs) {
+							const std::size_t t = st.indices.size() / 3u;
+							if (st.mat.alphaTest && (st.mat.isFoliage || a_hintFoliage)) {
+								crownSrcTris += t;
+							} else {
+								nonCrownBudget += std::min<std::size_t>(t, 320u);
+							}
+						}
+					}
+					const std::size_t crownBudget = (crownSrcTris > 0 && budgetTris > nonCrownBudget + 400u) ? (budgetTris - nonCrownBudget) : 0u;
 					const float ratio = static_cast<float>(budgetTris) / static_cast<float>(totalSrcTris);
 					for (auto& st : subs) {
 						const std::size_t curTris = st.indices.size() / 3u;
 						if (curTris <= 24u) {
 							continue;
 						}
+						const bool isFoliageLeafCard = st.mat.alphaTest && (st.mat.isFoliage || a_hintFoliage);
 						const bool isLeafCard = st.mat.alphaTest;
 						const bool isFoliageSub = st.mat.isFoliage || isLeafCard;
-						const std::size_t targetIdx = std::max<std::size_t>(12u, static_cast<std::size_t>(curTris * ratio) * 3u);
+						std::size_t targetTris = std::max<std::size_t>(16u, static_cast<std::size_t>(curTris * ratio));
+						if (anyFoliage && crownBudget > 0u) {
+							if (isFoliageLeafCard) {
+								const float cRatio = static_cast<float>(crownBudget) / static_cast<float>(std::max<std::size_t>(crownSrcTris, 1u));
+								targetTris = std::min<std::size_t>(curTris, std::max<std::size_t>(32u, static_cast<std::size_t>(curTris * cRatio)));
+							} else {
+								targetTris = std::min<std::size_t>(curTris, 320u);
+							}
+						}
+						if (isFoliageLeafCard && st.crown.valid) {
+							if (targetTris < curTris) {
+								float l0Err = 0.0f;
+								if (DecimateLeafCardIslands(st.verts, st.origNormals, st.indices, st.crown, targetTris, st.leafCumScale, l0Err)) {
+									rebuildAttribs(st);
+								}
+							}
+							continue;
+						}
+						const std::size_t targetIdx = std::max<std::size_t>(12u, targetTris * 3u);
 						std::vector<std::uint32_t> simp(st.indices.size());
 						float err = 0.0f;
 						const unsigned int opts = isFoliageSub ? 0u : meshopt_SimplifyLockBorder;
@@ -394,6 +775,7 @@ namespace cs::baker
 					}
 				}
 
+				const float canopyNormalBlend = (lvl == 0) ? 0.25f : ((lvl == 1) ? 0.40f : 0.55f);
 				const std::uint32_t firstCluster = static_cast<std::uint32_t>(res.clusters.size());
 				std::size_t levelTris = 0;
 				for (std::size_t si = 0; si < subs.size(); ++si) {
@@ -403,6 +785,9 @@ namespace cs::baker
 					if (minSubAreaFrac > 0.0 && si != largestSubIdx &&
 						(static_cast<double>(res.localMaterialArea[si]) / totalMeshArea) < minSubAreaFrac) {
 						continue;
+					}
+					if (subs[si].crown.valid) {
+						ApplyCanopySphericalNormals(subs[si].verts, subs[si].origNormals, subs[si].crown, canopyNormalBlend);
 					}
 					EmitMeshletsForLevel(subs[si].verts, subs[si].indices, static_cast<std::uint32_t>(si), subs[si].mat, res);
 					levelTris += subs[si].indices.size() / 3u;
@@ -443,6 +828,20 @@ namespace cs::baker
 						nextTotalTris += curTris;
 						continue;
 					}
+					const bool isFoliageLeafCard = st.mat.alphaTest && (st.mat.isFoliage || a_hintFoliage);
+					// Phase FL1-2: Tree/shrub leaf-card submeshes use spatial-stratified whole-island decimation +
+					// Preserve-Area inflation instead of tearing quads into splinters.
+					if (isFoliageLeafCard && st.crown.valid && curTris > 40u) {
+						const std::size_t targetTris = std::max<std::size_t>(36u, curTris * 52u / 100u);
+						float islErr = 0.0f;
+						if (DecimateLeafCardIslands(st.verts, st.origNormals, st.indices, st.crown, targetTris, st.leafCumScale, islErr)) {
+							rebuildAttribs(st);
+							maxRelError = std::max(maxRelError, std::max(islErr, levelMaxErr * 0.42f));
+							nextTotalTris += st.indices.size() / 3u;
+							continue;
+						}
+					}
+
 					// Distinguish disconnected alpha-tested leaf cards from solid bark tree trunks so solid trunks
 					// stay watertight connected cylinders instead of getting shredded into disconnected triangles.
 					const bool isLeafCard = st.mat.alphaTest;
@@ -525,9 +924,7 @@ namespace cs::baker
 						st.indices = std::move(simp);
 						maxRelError = std::max(maxRelError, relErr);
 					} else if (isLeafCard && curTris > 48u) {
-						// Disconnected leaf-card islands cannot edge-collapse further; uniformly subsample
-						// representative full-size leaf triangles for far-range coarse LODs (lvl >= 1) while
-						// keeping L0 100% lush and preventing 20-38 clusters/tree explosions at 1-5 km!
+						// Non-foliage alpha-tested islands fallback (fences/grates).
 						const std::size_t keepTris = std::max<std::size_t>(32u, curTris * 42u / 100u);
 						std::vector<std::uint32_t> sub;
 						sub.reserve(keepTris * 3u);
@@ -715,48 +1112,64 @@ namespace cs::baker
 			return 1;
 		}
 
-		// Preserves opaque alpha coverage across mip chain for alpha-tested foliage cards
-		// (Ignacio Castano "Computing Alpha Mipmaps" / UE5 Preserve-Area mip alpha scaling).
-		void PreserveAlphaMipCoverage(DirectX::ScratchImage& a_mipped, float a_alphaRef)
+		// Measures fraction of texels passing alpha >= a_alphaRef after scaling alpha by a_scale.
+		float MeasureAlphaCoverage(const DirectX::Image* a_im, float a_alphaRef, float a_scale)
+		{
+			if (!a_im) {
+				return 0.0f;
+			}
+			const std::size_t total = a_im->width * a_im->height;
+			if (total == 0) {
+				return 0.0f;
+			}
+			const float refByte = std::clamp(a_alphaRef, 0.05f, 0.95f) * 255.0f;
+			std::size_t pass = 0;
+			for (std::size_t y = 0; y < a_im->height; ++y) {
+				const std::uint8_t* row = a_im->pixels + y * a_im->rowPitch;
+				for (std::size_t x = 0; x < a_im->width; ++x) {
+					if (static_cast<float>(row[x * 4 + 3]) * a_scale >= refByte) {
+						++pass;
+					}
+				}
+			}
+			return static_cast<float>(pass) / static_cast<float>(total);
+		}
+
+		// Preserves original-resolution opaque alpha coverage across ALL mips (0..N, including resized mip 0!)
+		// for alpha-tested foliage cards (Ignacio Castano "Computing Alpha Mipmaps" / UE5 Preserve-Area mip scaling).
+		void PreserveAlphaMipCoverage(DirectX::ScratchImage& a_mipped, float a_alphaRef, float a_srcTargetCov)
 		{
 			const std::size_t mipCount = a_mipped.GetMetadata().mipLevels;
 			const DirectX::Image* mip0 = a_mipped.GetImage(0, 0, 0);
-			if (!mip0 || mipCount <= 1) {
+			if (!mip0 || mipCount == 0) {
 				return;
 			}
-			const float refByte = std::clamp(a_alphaRef, 0.05f, 0.95f) * 255.0f;
-			auto measureCov = [&](const DirectX::Image* a_im, float a_scale) -> float {
-				std::size_t pass = 0;
-				const std::size_t total = a_im->width * a_im->height;
-				if (total == 0) {
-					return 0.0f;
-				}
-				for (std::size_t y = 0; y < a_im->height; ++y) {
-					const std::uint8_t* row = a_im->pixels + y * a_im->rowPitch;
-					for (std::size_t x = 0; x < a_im->width; ++x) {
-						if (static_cast<float>(row[x * 4 + 3]) * a_scale >= refByte) {
-							++pass;
-						}
-					}
-				}
-				return static_cast<float>(pass) / static_cast<float>(total);
-			};
-
-			const float targetCov = measureCov(mip0, 1.0f);
+			const float targetCov = (a_srcTargetCov > 0.01f && a_srcTargetCov < 0.99f) ?
+			                            a_srcTargetCov :
+			                            MeasureAlphaCoverage(mip0, a_alphaRef, 1.0f);
 			if (targetCov <= 0.01f || targetCov >= 0.99f) {
 				return;
 			}
 
-			for (std::size_t m = 1; m < mipCount; ++m) {
+			for (std::size_t m = 0; m < mipCount; ++m) {
 				const DirectX::Image* im = a_mipped.GetImage(m, 0, 0);
 				if (!im) {
 					continue;
 				}
-				float lo = 0.5f;
-				float hi = 4.0f;
-				for (int iter = 0; iter < 8; ++iter) {
+				// Phase FL1-1 Beer-Lambert Multi-Layer Optical Depth Closure for far mips:
+				// Single branchlet cards (~35% opaque) stack 4-6 layers deep in a real tree crown.
+				// Progressive closure across coarse mips (capped at 0.76 to preserve ~24% lacy sky-peeking airiness)
+				// eliminates salt-and-pepper confetti without turning near-border trees into solid chunks.
+				const float effectiveLayers = 1.05f + 0.34f * static_cast<float>(m);
+				const float mipTargetCov = std::clamp(
+					1.0f - std::pow(std::max(1.0f - targetCov, 0.02f), effectiveLayers),
+					targetCov,
+					0.76f);
+				float lo = 0.35f;
+				float hi = (im->width <= 4u) ? 4.0f : 10.0f;
+				for (int iter = 0; iter < 10; ++iter) {
 					const float mid = 0.5f * (lo + hi);
-					if (measureCov(im, mid) < targetCov) {
+					if (MeasureAlphaCoverage(im, a_alphaRef, mid) < mipTargetCov) {
 						lo = mid;
 					} else {
 						hi = mid;
@@ -811,19 +1224,34 @@ namespace cs::baker
 			const DXGI_FORMAT targetFmt = a_isNormal ? DXGI_FORMAT_BC5_UNORM : DXGI_FORMAT_BC3_UNORM_SRGB;
 			const bool applyPalette = !a_isNormal && a_usePalette && !a_greyscaleTex.empty();
 
-			auto computeAvgLinear = [](const DirectX::Image* a_im, float a_out[3]) {
+			auto computeAvgLinear = [&](const DirectX::Image* a_im, float a_out[3], bool a_filterOpaque) {
 				if (!a_im) {
 					return;
 				}
+				const std::uint8_t refByte = static_cast<std::uint8_t>(std::clamp(a_alphaTestRef, 0.05f, 0.95f) * 255.0f);
 				double sr = 0, sg = 0, sb = 0;
 				std::size_t cnt = 0;
 				for (std::size_t y = 0; y < a_im->height; ++y) {
 					const std::uint8_t* row = a_im->pixels + y * a_im->rowPitch;
 					for (std::size_t x = 0; x < a_im->width; ++x) {
+						if (a_filterOpaque && row[x * 4 + 3] < refByte) {
+							continue;
+						}
 						sr += SrgbToLinear(row[x * 4 + 0] / 255.0f);
 						sg += SrgbToLinear(row[x * 4 + 1] / 255.0f);
 						sb += SrgbToLinear(row[x * 4 + 2] / 255.0f);
 						++cnt;
+					}
+				}
+				if (cnt == 0 && a_filterOpaque) {
+					for (std::size_t y = 0; y < a_im->height; ++y) {
+						const std::uint8_t* row = a_im->pixels + y * a_im->rowPitch;
+						for (std::size_t x = 0; x < a_im->width; ++x) {
+							sr += SrgbToLinear(row[x * 4 + 0] / 255.0f);
+							sg += SrgbToLinear(row[x * 4 + 1] / 255.0f);
+							sb += SrgbToLinear(row[x * 4 + 2] / 255.0f);
+							++cnt;
+						}
 					}
 				}
 				if (cnt > 0) {
@@ -856,7 +1284,7 @@ namespace cs::baker
 							                       DirectX::Decompress(single.GetImages(), 1, single.GetMetadata(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, rgba) :
 							                       DirectX::Convert(single.GetImages(), 1, single.GetMetadata(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DirectX::TEX_FILTER_DEFAULT, 0.5f, rgba);
 							if (SUCCEEDED(hr)) {
-								computeAvgLinear(rgba.GetImage(0, 0, 0), a_outAvgLinearRgb);
+								computeAvgLinear(rgba.GetImage(0, 0, 0), a_outAvgLinearRgb, false);
 							}
 						}
 					}
@@ -913,6 +1341,14 @@ namespace cs::baker
 					}
 				}
 
+				// Phase FL1-1: Measure TRUE opaque leaf coverage & opaque leaf linear albedo on the ORIGINAL
+				// full-resolution source texture BEFORE resizing down to 256x256 (eliminates 40-60% mip 0 leaf loss!).
+				float srcAlphaCov = 0.0f;
+				if (!a_isNormal && a_alphaTest) {
+					srcAlphaCov = MeasureAlphaCoverage(rgba.GetImage(0, 0, 0), a_alphaTestRef, 1.0f);
+					computeAvgLinear(rgba.GetImage(0, 0, 0), a_outAvgLinearRgb, true);
+				}
+
 				DirectX::ScratchImage resized;
 				const DirectX::ScratchImage* baseForMips = &rgba;
 				if (rgba.GetMetadata().width != a_size || rgba.GetMetadata().height != a_size) {
@@ -928,10 +1364,10 @@ namespace cs::baker
 					return false;
 				}
 				if (!a_isNormal && a_alphaTest) {
-					PreserveAlphaMipCoverage(mipped, a_alphaTestRef);
+					PreserveAlphaMipCoverage(mipped, a_alphaTestRef, srcAlphaCov);
 				}
-				if (!a_isNormal) {
-					computeAvgLinear(mipped.GetImage(mipped.GetMetadata().mipLevels - 1, 0, 0), a_outAvgLinearRgb);
+				if (!a_isNormal && !a_alphaTest) {
+					computeAvgLinear(mipped.GetImage(mipped.GetMetadata().mipLevels - 1, 0, 0), a_outAvgLinearRgb, false);
 				}
 
 				if (FAILED(DirectX::Compress(

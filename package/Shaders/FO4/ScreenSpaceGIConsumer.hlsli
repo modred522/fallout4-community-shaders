@@ -110,7 +110,29 @@ namespace ScreenSpaceGI
 		// Energy-monotone directional ambient steering: occluded visible subset never exceeds unoccluded geometric ambient.
 		float3 bentAmbient = FO4Ambient::DiffuseAlbedo(viewPosition, bentNormalWS, albedo, vertexAO) * maxScale;
 		float3 occludedAmbient = min(bentAmbient * multiBounceSSGIAo, removedAmbient);
-		diffuseColor *= sqrt(multiBounceSSGIAo);
+
+		// Phase FL2-3: Porous thin-leaf foliage & grass (kMaterialClassFoliage = 253/255):
+		// 1) Prevent downward-tilted leaf cards from clamping upward-sky bentAmbient down to dark ground ambient.
+		// 2) Upward-biased back-hemisphere sky/IBL diffuse transmission -> fixes dark canopy undersides & bushes!
+		// 3) Protect direct sun + backlit transmission from porous-depth VB-GTAO over-darkening.
+		const float4 gMatSample = FO4GBufferViews::Material.Load(texel);
+		const float foliageLeafMask = FO4GBufferViews::Albedo.Load(texel).w;
+		const bool isFoliage = ((asuint(FO4SharedData::FoliageParams0.w) & 3u) == 3u) &&
+		                       (abs(gMatSample.w * 255.0 - 253.0) < 0.25) &&
+		                       (foliageLeafMask > 0.004);
+		[branch] if (isFoliage)
+		{
+			const float3 foliageAo = lerp(float3(0.58, 0.58, 0.58), multiBounceSSGIAo, 0.45);
+			occludedAmbient = min(bentAmbient * foliageAo, max(removedAmbient, bentAmbient * 0.72));
+			const float3 backSkyDir = normalize(-normalWS + float3(0.0, 0.0, 0.35));
+			const float3 backSkyAmbient = FO4Ambient::DiffuseAlbedo(viewPosition, backSkyDir, albedo, 1.0) * maxScale;
+			occludedAmbient += backSkyAmbient * (0.55 * saturate(foliageLeafMask)) * float3(1.06, 1.04, 0.84) * lerp(0.70, 1.0, foliageAo);
+			diffuseColor *= lerp(float3(1.0, 1.0, 1.0), sqrt(multiBounceSSGIAo), 0.18);
+		}
+		else
+		{
+			diffuseColor *= sqrt(multiBounceSSGIAo);
+		}
 		diffuseColor += occludedAmbient;
 		diffuseColor += indirectBounce * linAlbedo;
 		return diffuseColor + specularColor;

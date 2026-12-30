@@ -49,8 +49,18 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 	float3 shadingN = LoadShadingNormalWS(g_cam, fullPx);
 	float3 geoN = ReconstructGeoNormalWS(g_cam, depthTex, fullPx, hwDepth, viewPos, shadingN);
 
-	// Back-facing pixels are strictly shadowed with 0 penumbra (zero wasted rays!)
-	if (dot(geoN, sunDir) <= 0.002 && dot(shadingN, sunDir) <= 0.002) {
+	// Phase FL2-2: Detect kMaterialClassFoliage (253/255) from bound GBufferMaterial (ExtraSrvs.x).
+	// Back-facing solid pixels skip rays (0.0); thin translucent foliage MUST trace toward the sun so
+	// UE 5.7 backlit leaf/grass transmission is never killed to 0.0!
+	bool isFoliage = false;
+	if ((g_cam.FrameAndCounts.w & 4u) != 0u && g_cam.ExtraSrvs.x != kInvalidDescriptor) {
+		Texture2D<float4> matTex = ResourceDescriptorHeap[g_cam.ExtraSrvs.x];
+		float cls = matTex.Load(int3(fullPx, 0)).w * 255.0;
+		isFoliage = abs(cls - 253.0) < 0.5;
+	}
+
+	// Back-facing opaque pixels are strictly shadowed with 0 penumbra (zero wasted rays!)
+	if (!isFoliage && dot(geoN, sunDir) <= 0.002 && dot(shadingN, sunDir) <= 0.002) {
 		outRaw[a_dtid.xy] = float2(0.0, 0.0);
 		return;
 	}
@@ -62,7 +72,15 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 	BuildOrthonormalBasis(sunDir, sunT, sunB);
 	float3 rayDir = normalize(sunDir + (sunT * disk.x + sunB * disk.y) * sunTanR);
 
-	float3 rayOrigin = OffsetRayOrigin(worldPos, geoN, abs(viewPos.z));
+	float viewZ = abs(viewPos.z);
+	float3 rayOrigin;
+	if (isFoliage) {
+		// Orient offset toward the sun-facing side of the thin leaf card so backlit leaves never self-intersect!
+		float3 sunSideN = (dot(geoN, sunDir) >= 0.0) ? geoN : -geoN;
+		rayOrigin = worldPos + sunSideN * clamp(viewZ * 0.0020, 0.35, 32.0) + sunDir * clamp(viewZ * 0.0028, 1.5, 40.0);
+	} else {
+		rayOrigin = OffsetRayOrigin(worldPos, geoN, viewZ);
+	}
 	uint shadowMask = GetShadowInstanceMask(g_cam);
 
 	StructuredBuffer<RtInstanceMeta> instances = ResourceDescriptorHeap[g_cam.SceneSrvs.x];
@@ -70,11 +88,18 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 
 	// Single RayQuery local finding nearest occluder distance for physically accurate distance-dependent penumbra!
 	RayQuery<RAY_FLAG_NONE> q;
-	float tMin = ComputeRayTMin(abs(viewPos.z));
-	float hitT = TraceVisibilityDist(q, g_sceneTlas, g_cam, instances, materials,
-		rayOrigin, rayDir, tMin, maxDist, shadowMask, /*anyHitFast=*/false);
+	float tMin = ComputeRayTMin(viewZ);
+	float vis = 1.0;
+	float hitT = -1.0;
+	if (isFoliage) {
+		vis = TraceFoliageSunVisibility(q, g_sceneTlas, g_cam, instances, materials,
+			rayOrigin, rayDir, tMin, maxDist, shadowMask, hitT);
+	} else {
+		hitT = TraceVisibilityDist(q, g_sceneTlas, g_cam, instances, materials,
+			rayOrigin, rayDir, tMin, maxDist, shadowMask, /*anyHitFast=*/false);
+		vis = (hitT < 0.0) ? 1.0 : 0.0;
+	}
 
-	float vis = (hitT < 0.0) ? 1.0 : 0.0;
 	float penumbraUnits = (hitT > 0.0) ? (hitT * sunTanR) : 0.0;
 	outRaw[a_dtid.xy] = float2(vis, penumbraUnits);
 }

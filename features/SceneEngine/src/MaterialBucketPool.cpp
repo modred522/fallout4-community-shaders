@@ -824,6 +824,23 @@ namespace cs::features::scene_engine
 		if (isGradient)
 			matFlags |= kMatFlagGradientRemap;
 
+		// Phase FL2-1: Match Foliage.cpp ClassifyFoliageDraw for static non-TREE_ANIM two-sided alpha-tested
+		// foliage (hedges, shrubs, vines) so they receive unified kMaterialClassFoliage (253) optics & transmission.
+		const bool isStaticFoliage =
+			isAlphaTest && isTwoSided && !isGlow && !isGradient &&
+			(mat->subSurfaceLightRolloff > 0.01f || mat->backLightPower > 0.01f);
+		if (isStaticFoliage) {
+			matFlags |= kMatFlagFoliage;
+			if (specNiTex != nullptr) {
+				const DXGI_FORMAT sFmt = engine::GetTextureFormat(specNiTex);
+				if (sFmt == DXGI_FORMAT_BC7_UNORM || sFmt == DXGI_FORMAT_BC7_UNORM_SRGB ||
+					sFmt == DXGI_FORMAT_R8G8B8A8_UNORM || sFmt == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
+					sFmt == DXGI_FORMAT_B8G8R8A8_UNORM || sFmt == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) {
+					matFlags |= kMatFlagFoliageLeafMask;
+				}
+			}
+		}
+
 		const std::uint32_t clusterCount =
 			(a_info.indexCount + engine::ClusterGeometryPool::kIndicesPerCluster - 1u) /
 			engine::ClusterGeometryPool::kIndicesPerCluster;
