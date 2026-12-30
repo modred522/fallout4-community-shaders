@@ -11,6 +11,7 @@
 #include "Render/D3D12/RayTracingScene.h"
 #include "SceneEngineSettings.h"
 #include "ShadowBatchPass.h"
+#include "VanillaVramGovernor.h"
 
 #include <atomic>
 #include <cstdint>
@@ -114,6 +115,7 @@ namespace cs::features
 		scene_engine::GBufferBatchPass _gbufferPass;
 		scene_engine::DistantNanitePass _distantNanitePass;
 		scene_engine::DistantGrassPass _distantGrassPass;
+		scene_engine::VanillaVramGovernor _vramGovernor;
 		render::d3d12::RayTracingScene _rtScene;
 		std::atomic<std::uint32_t> _dxrDebugMode{ 0u };
 

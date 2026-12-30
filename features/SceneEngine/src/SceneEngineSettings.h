@@ -71,6 +71,10 @@ namespace cs::features::scene_engine
 		// Renders a 128x128x6 coarse .snan skyline proxy into out-of-frustum DynamicCubemaps texels.
 		bool DistantCubemapProxy = true;
 
+		// Phase V2: Dynamic DXGI VRAM budget governor for Fallout 4's native BSTextureStreamer.
+		// Keeps vanilla streaming upgrades inside live DXGI Budget alongside CS/DXR/DLSS without blurring near textures.
+		bool DynamicVramGovernor = true;
+
 		// Phase D1: D3D12 SharedGeometryRing + 5-Layer DXR 1.1 BLAS/TLAS scene synchronization (default OFF -> 0.000 ms / 0 MiB).
 		bool DxrSceneSync = false;
 	};
@@ -133,6 +137,8 @@ namespace cs::features::scene_engine
 				.Help("Feeds event-driven 360-degree .snan occupancy, unseen wall albedo, and macro skyline sun shadows into GlobalIllumination (0.00 ms steady state)."),
 			settings::Field{ "DistantCubemapProxy", "DynamicCubemaps 360-degree skyline proxy", &Settings::DistantCubemapProxy }
 				.Help("Renders a 128x128x6 coarse .snan distant skyline proxy into out-of-frustum DynamicCubemaps directions so water and glass reflect skyscrapers behind the camera."),
+			settings::Field{ "DynamicVramGovernor", "Dynamic vanilla VRAM budget governor", &Settings::DynamicVramGovernor }
+				.Help("Dynamically aligns Fallout 4's native BSTextureStreamer upgrade cap with live DXGI VRAM budget (cooperating strictly downward with upscalers and preserving near-field texture sharpness)."),
 			settings::Field{ "DxrSceneSync", "DXR 1.1 layered ray-tracing scene", &Settings::DxrSceneSync }
 				.Help("Synchronizes static world geometry, alpha-test foliage, moving doors, nearby dynamic actors, and distant .snan skylines into the D3D12 DXR 1.1 BLAS/TLAS acceleration structure (default OFF; 0 ms / 0 MiB when disabled).") }
 	};

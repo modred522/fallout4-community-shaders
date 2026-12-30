@@ -166,6 +166,7 @@ namespace cs::features
 		_gbufferPass.Initialize(a_device);
 		_distantNanitePass.Initialize(a_adapter, a_device);
 		_distantGrassPass.Initialize(a_adapter, a_device);
+		_vramGovernor.Initialize(a_adapter);
 		engine::StaticSceneRegistry::SetGBufferCallbacks(
 			[this](const engine::StaticSlotNotification& a_info) {
 				return IsEnabled() && IsHealthy() && _settings.GpuGBuffer && _materialBuckets.OnSlotUpsert(a_info);
@@ -233,6 +234,7 @@ namespace cs::features
 		scene_engine::HavokBatchOptimizer::GetSingleton()->SetEnabled(false, false);
 		scene_engine::StaticPhysicsCompound::GetSingleton()->SetEnabled(false);
 		scene_engine::DynamicVisibilityThrottle::GetSingleton()->SetEnabled(false);
+		_vramGovernor.Restore();
 		_distantNanitePass.RestoreVanillaLod();
 		ApplyPrevisBypass(false);
 		if (auto* ctx = engine::GetImmediateContext()) {
@@ -289,6 +291,8 @@ namespace cs::features
 		}
 
 		// Lazily initialize shared OccluderBatch 8-heap resources if neither Skylighting nor GI already created them.
+		_vramGovernor.Update(_settings.DynamicVramGovernor);
+
 		if (!engine::OccluderBatchReady()) {
 			engine::CreateOccluderBatchResources();
 		}
@@ -742,6 +746,22 @@ namespace cs::features
 			}
 			field(&Settings::BypassVanillaPrecombine);
 			field(&Settings::FrontEndScenePruning);
+			field(&Settings::DynamicVramGovernor);
+			if (_live.Draft().DynamicVramGovernor) {
+				const auto vram = _vramGovernor.GetStats();
+				if (vram.supported && vram.active) {
+					ui::native::DrawNote(
+						std::format(
+							"{}: {:.0f}/{:.0f} MiB ({} {:.0f}/{:.0f} MiB)",
+							i18n::Tr("Vanilla texture budget", "原版流式贴图预算"),
+							vram.vanillaTexUsedMiB,
+							vram.vanillaTexCapMiB,
+							i18n::Tr("DXGI", "总显存"),
+							vram.dxgiUsageMiB,
+							vram.dxgiBudgetMiB),
+						false);
+				}
+			}
 		}
 
 		if (const ui::Section section{ "scene-engine-hiz", i18n::Tr("Shared Hi-Z & Light Culling", "共享 Hi-Z 与光源遮挡剔除") }; section) {
@@ -853,6 +873,7 @@ namespace cs::features
 		const auto cpuTimings = engine::FrontEndSceneCuller::GetCpuTimings();
 		const auto frontEnd = engine::FrontEndSceneCuller::GetStats();
 		const auto dxr = _rtScene.GetStats();
+		const auto vramGov = _vramGovernor.GetStats();
 
 		a_sink
 			.Field("enabled", IsEnabled())
@@ -997,7 +1018,15 @@ namespace cs::features
 			.Field("dxr_total_vram_mib", dxr.totalVramMiB)
 			.Field("dxr_tlas_ms", dxr.lastTlasGpuMs)
 			.Field("dxr_skin_refit_ms", dxr.lastSkinRefitGpuMs)
-			.Field("dxr_debug_trace_ms", dxr.lastDebugTraceGpuMs);
+			.Field("dxr_debug_trace_ms", dxr.lastDebugTraceGpuMs)
+			.Field("vram_gov_supported", vramGov.supported)
+			.Field("vram_gov_active", vramGov.active)
+			.Field("vram_gov_far_tightened", vramGov.farDegradeTightened)
+			.Field("vram_gov_vanilla_used_mib", vramGov.vanillaTexUsedMiB)
+			.Field("vram_gov_vanilla_cap_mib", vramGov.vanillaTexCapMiB)
+			.Field("vram_gov_vanilla_ceiling_mib", vramGov.vanillaTexCeilingMiB)
+			.Field("vram_gov_other_mib", vramGov.otherProcessMiB)
+			.Field("vram_gov_adjustments", vramGov.capAdjustments);
 		render::profiling::CollectPassTimings(a_sink, *this);
 	}
 }
