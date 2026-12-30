@@ -688,9 +688,6 @@ namespace cs::features
 		constexpr auto clamped = ui::SliderFlags::kAlwaysClamp;
 
 		if (const ui::Section section{ "high-fps-physics-timing", "Timing & Havok Physics" }; section) {
-			if (_externalConflict.load(std::memory_order_acquire)) {
-				ui::native::DrawNote("External HighFPSPhysicsFix.dll is installed; built-in hooks yielded automatically.");
-			}
 			field(&Settings::UntieSpeedFromFPS);
 			field(&Settings::DynamicPhysicsStep);
 			if (_live.Draft().DynamicPhysicsStep) {

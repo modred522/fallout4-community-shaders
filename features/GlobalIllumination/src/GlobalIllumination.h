@@ -118,6 +118,21 @@ namespace cs::features
 		// Phase D2b: When DXR Hardware RTGI is active, suspend D3D11 128^3 voxel/DDGI passes and release GPU memory (~80-100 MiB).
 		void SetExternalRtGiOverride(bool a_active) noexcept;
 
+		ExternalOverrideInfo GetExternalOverride() const noexcept override
+		{
+			if (!_externalRtGiOverride.load(std::memory_order_acquire))
+				return {};
+			return {
+				.scope = ExternalOverrideScope::kFull,
+				.ownerFeature = "RayTracing",
+				.shortTag = "RT",
+				.badgeEn = "RT Active",
+				.badgeZh = "由光追接管",
+				.reasonEn = "Ray Tracing (RTGI) is currently handling global illumination, so DDGI is paused automatically at zero cost. Settings below remain editable and resume immediately if RTGI is turned off.",
+				.reasonZh = "当前已开启硬件光追全局光照（RTGI），DDGI 已自动休眠（零开销）。下方参数仍可随时预览和调整，关闭 RTGI 后立即恢复生效。",
+			};
+		}
+
 	private:
 		struct alignas(16) MaintenanceCB
 		{

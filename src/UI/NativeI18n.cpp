@@ -1691,8 +1691,8 @@ namespace cs::ui::native_i18n
 
 			// ===== RayTracing =====
 			FieldEntry{ "EnableRtSunShadows", "RT 太阳/月亮物理软阴影 (2 km)", "RT Sun/Moon soft shadows (2 km)",
-				"以 DXR 1.1 硬件射线追踪物理太阳/月亮半影软阴影（覆盖 2 km .snan 远景天际线与 Alpha 镂空植被），自动取代 D3D11 PCSS 并回收静态阴影缓存显存。",
-				"Hardware DXR 1.1 physical sun/moon soft shadows covering 2 km .snan skyline and alpha-cutout foliage; automatically replaces D3D11 PCSS and reclaims shadow cache VRAM." },
+				"以 DXR 1.1 硬件射线追踪物理太阳/月亮半影软阴影（覆盖 2 km .snan 远景天际线与 Alpha 镂空植被），自动接管物理阴影(太阳)、接触阴影与静态太阳阴影缓存（无需手动关闭）。",
+				"Hardware DXR 1.1 physical sun/moon soft shadows covering 2 km .snan skyline and alpha-cutout foliage; automatically handles Physical Shadows (sun), Contact Shadows, and static sun shadow cache (no manual toggle needed)." },
 			FieldEntry{ "EnableRtLocalShadows", "RT 逐灯局部光源软阴影", "RT Per-light local shadows",
 				"为每像素最亮的 4 盏非投影点光/聚光追踪物理面光源软阴影（以精确 16 位光源 ID 标签隔离，突破引擎 16 槽阴影上限且零串灯）。",
 				"Traces area-light soft shadows for the top 4 nearby local lights per pixel via exact 16-bit light-ID tags, breaking the 16-slot shadow cap with zero bleed." },

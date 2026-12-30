@@ -55,6 +55,32 @@ namespace cs::features
 		// Phase D2c: When DXR RT Reflections takes ownership of t46 SSRDeferredTexture, skip D3D11 Hi-Z deferred tracing and release targets.
 		void SetExternalRtReflectionsOverride(bool a_active) noexcept;
 
+		ExternalOverrideInfo GetExternalOverride() const noexcept override
+		{
+			if (!_externalRtOverride.load(std::memory_order_acquire))
+				return {};
+			if (_settings.WaterSSR) {
+				return {
+					.scope = ExternalOverrideScope::kPartial,
+					.ownerFeature = "RayTracing",
+					.shortTag = "RT",
+					.badgeEn = "Water Only · RT",
+					.badgeZh = "延迟由光追接管",
+					.reasonEn = "Ray Tracing is handling deferred reflections (freeing deferred SSR VRAM); forward water SSR stays active here. Settings below remain editable and deferred SSR resumes if RT reflections are turned off.",
+					.reasonZh = "硬件光追已接管地面与金属延迟反射并释放对应显存，本模块的前向水面 SSR 仍继续工作。下方参数仍可自由调整，关闭光追反射后立即恢复。",
+				};
+			}
+			return {
+				.scope = ExternalOverrideScope::kFull,
+				.ownerFeature = "RayTracing",
+				.shortTag = "RT",
+				.badgeEn = "RT Active",
+				.badgeZh = "由光追接管",
+				.reasonEn = "Ray Tracing reflections are active, so Screen Space Reflections are paused automatically at zero cost. Settings below remain editable and resume if RT reflections are turned off.",
+				.reasonZh = "当前已开启硬件光追反射，屏幕反射（SSR）已自动休眠（零开销）。下方参数仍可自由调整，关闭光追反射后立即恢复生效。",
+			};
+		}
+
 	private:
 		enum class PreviewMode : std::uint8_t
 		{

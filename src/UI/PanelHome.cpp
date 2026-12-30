@@ -227,22 +227,42 @@ namespace cs::ui
 			const bool overName = ImGui::IsItemHovered();
 			ImGui::SetCursorScreenPos(ImVec2(at.x + width - lamp, at.y));
 			const bool on = feature->IsSwitchedOn();
+			const auto extOverride = on ? feature->GetExternalOverride() : Feature::ExternalOverrideInfo{};
+			const bool overridden = extOverride.scope != Feature::ExternalOverrideScope::kNone;
 			if (ImGui::InvisibleButton("##switch", ImVec2(lamp + 8.0f * s, height)))
 				SetEnabled(*feature, !on);
 			const bool overLamp = ImGui::IsItemHovered();
 			if (overName || overLamp) {
 				ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-				widgets::ReportHover(name, module->description.In(ctx.isChinese), overName ? i18n::Tr("Click to open its settings", "点击打开设置") : on ? i18n::Tr("Click to turn off", "点击关闭") :
-																																						   i18n::Tr("Click to turn on", "点击开启"));
+				if (overridden) {
+					const std::string_view reason = ctx.isChinese ? extOverride.reasonZh : extOverride.reasonEn;
+					const std::string_view badge = ctx.isChinese ? extOverride.badgeZh : extOverride.badgeEn;
+					widgets::ReportHover(name,
+						overName ? std::format("{} {}", module->description.In(ctx.isChinese), reason) : std::string(reason),
+						overName ? badge : i18n::Tr("Click to turn off (still editable)", "点击关闭（仍可随时开关）"));
+				} else {
+					widgets::ReportHover(name, module->description.In(ctx.isChinese), overName ? i18n::Tr("Click to open its settings", "点击打开设置") : on ? i18n::Tr("Click to turn off", "点击关闭") :
+																																							   i18n::Tr("Click to turn on", "点击开启"));
+				}
 			}
 			const auto id = ImGui::GetID("##cell");
 			const float hover = widgets::Animate(id, overName || overLamp ? 1.0f : 0.0f, 20.0f);
-			const float lit = widgets::Animate(id + 1, on ? 1.0f : 0.0f, 14.0f);
+			const float lampTarget = !on ? 0.0f : (extOverride.scope == Feature::ExternalOverrideScope::kFull ? 0.45f : (extOverride.scope == Feature::ExternalOverrideScope::kPartial ? 0.85f : 1.0f));
+			const float lit = widgets::Animate(id + 1, lampTarget, 14.0f);
 			const ImVec2 hi(at.x + width, at.y + height);
 			widgets::RowLight(dl, ImVec2(at.x - 10.0f * s, at.y), hi, hover);
 			widgets::Fill(dl, at.x, hi.y - widgets::Hair(), hi.x, hi.y, theme::ToU32(Palette::Line));
+			float rightReserve = lamp;
+			if (overridden && !extOverride.shortTag.empty()) {
+				const float tagSize = m.FontMicro() * 0.90f;
+				const float tagW = widgets::Tracked(nullptr, ctx.digits, tagSize, {}, Palette::Amber, extOverride.shortTag, 0.10f);
+				const float tagX = hi.x - 18.0f * s - tagW;
+				const ImVec4 tagInk = theme::LerpColor(ImVec4(Palette::Amber.x, Palette::Amber.y, Palette::Amber.z, 0.78f), Palette::Bright, hover * 0.45f);
+				(void)widgets::Tracked(dl, ctx.digits, tagSize, ImVec2(tagX, at.y + (height - tagSize) * 0.5f), tagInk, extOverride.shortTag, 0.10f);
+				rightReserve = (std::max)(lamp, hi.x - tagX + 8.0f * s);
+			}
 			widgets::Text(dl, ctx.sans, m.FontValue(), ImVec2(at.x + 3.0f * s * hover, at.y + (height - m.FontValue()) * 0.5f),
-				theme::LerpColor(theme::LerpColor(Palette::TextMuted, Palette::TextBody, lit), Palette::Bright, hover), name, width - lamp);
+				theme::LerpColor(theme::LerpColor(Palette::TextMuted, Palette::TextBody, lit), Palette::Bright, hover), name, width - rightReserve);
 			widgets::Lamp(dl, ImVec2(hi.x - 6.0f * s, at.y + height * 0.5f), lit, widgets::Animate(id + 2, overLamp ? 1.0f : 0.0f, 20.0f));
 			ImGui::PopID();
 		}

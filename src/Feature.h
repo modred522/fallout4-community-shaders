@@ -180,6 +180,28 @@ namespace cs
 		// Warning toast posted once when the host UI is ready; empty posts none.
 		virtual std::string GetStartupNotice() const { return {}; }
 
+		// Non-blocking UI hint when a higher-priority module (or external mod) temporarily supersedes part or all of
+		// this feature's work at runtime. Settings remain unlocked and editable; disabling the owner restores this module.
+		enum class ExternalOverrideScope : std::uint8_t
+		{
+			kNone = 0,
+			kFull,
+			kPartial,
+		};
+
+		struct ExternalOverrideInfo
+		{
+			ExternalOverrideScope scope = ExternalOverrideScope::kNone;
+			std::string_view ownerFeature;
+			std::string_view shortTag;
+			std::string_view badgeEn;
+			std::string_view badgeZh;
+			std::string_view reasonEn;
+			std::string_view reasonZh;
+		};
+
+		virtual ExternalOverrideInfo GetExternalOverride() const noexcept { return {}; }
+
 		// Fires after D3D11 device creation.
 		virtual void OnD3D11Ready(IDXGIAdapter*, ID3D11Device*) {}
 

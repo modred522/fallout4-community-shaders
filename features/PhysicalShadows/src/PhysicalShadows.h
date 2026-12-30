@@ -57,6 +57,32 @@ namespace cs::features
 		// Phase O3-4: When DXR ortho sun cascades own SunCascadeMirror/Array, bypass vanilla BSShadowDirectionalLight 100%.
 		void SetExternalSunCascadeBypass(bool a_active) noexcept;
 
+		ExternalOverrideInfo GetExternalOverride() const noexcept override
+		{
+			if (!_externalRtOverride.load(std::memory_order_acquire))
+				return {};
+			if (_settings.LocalAndFocusShadows) {
+				return {
+					.scope = ExternalOverrideScope::kPartial,
+					.ownerFeature = "RayTracing",
+					.shortTag = "RT",
+					.badgeEn = "Local Only · RT",
+					.badgeZh = "太阳由光追接管",
+					.reasonEn = "Ray Tracing is handling sun/moon shadows and cascades; Physical Shadows keeps softening local lamp and character focus shadows. Sun shadow settings stay editable and resume if RT sun shadows are turned off.",
+					.reasonZh = "太阳/月亮阴影与级联当前已由硬件光追接管，本模块的局部灯光与人物特写软阴影仍在生效。太阳阴影参数仍可调整，关闭光追太阳阴影后立即恢复。",
+				};
+			}
+			return {
+				.scope = ExternalOverrideScope::kFull,
+				.ownerFeature = "RayTracing",
+				.shortTag = "RT",
+				.badgeEn = "RT Active",
+				.badgeZh = "由光追接管",
+				.reasonEn = "Ray Tracing sun shadows are active, so Physical Shadows is paused automatically at zero cost. Settings below remain editable and resume if RT sun shadows are turned off.",
+				.reasonZh = "太阳/月亮阴影与级联当前已由硬件光追接管，本模块已自动休眠（零开销）。参数仍可自由调整，关闭光追太阳阴影后立即恢复生效。",
+			};
+		}
+
 		using Settings = physical_shadows::Settings;
 
 	private:

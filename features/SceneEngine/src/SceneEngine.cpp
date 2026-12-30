@@ -722,6 +722,12 @@ namespace cs::features
 			field(&Settings::GpuSunShadows);
 			if (_live.Draft().GpuSunShadows) {
 				field(&Settings::StaticSunShadowCache);
+				if (_externalSuppressShadowCache.load(std::memory_order_acquire)) {
+					ui::native::DrawNote(
+						i18n::Tr("Sun shadow cascades and static cache are currently handled by Ray Tracing (0 CPU/GPU cost here); no need to turn them off manually.",
+							"太阳阴影级联与静态缓存当前已由硬件光追接管（此处零开销），无需手动关闭。"),
+						false);
+				}
 				field(&Settings::SubTexelShadowThreshold, { .format = "%.2f px" });
 			}
 		}
@@ -822,6 +828,12 @@ namespace cs::features
 
 		if (const ui::Section section{ "scene-engine-dxr", i18n::Tr("D3D12 DXR 1.1 Ray-Tracing Scene", "D3D12 DXR 1.1 光追场景底座") }; section) {
 			field(&Settings::DxrSceneSync);
+			if (!_live.Draft().DxrSceneSync && _externalDxrNeedScene.load(std::memory_order_acquire)) {
+				ui::native::DrawNote(
+					i18n::Tr("Hardware Ray Tracing is already driving the DXR scene automatically; leave this off unless debugging BLAS/TLAS with Ray Tracing disabled.",
+						"硬件光线追踪已自动启用光追场景底座，无需手动开启此项；仅用于关闭光追时单独调试加速结构。"),
+					false);
+			}
 		}
 	}
 

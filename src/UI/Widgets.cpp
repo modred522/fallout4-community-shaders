@@ -667,7 +667,19 @@ namespace cs::ui::widgets
 				ReportHover(a_text.state, a_text.stateTip, a_text.stateKey);
 			else if (over)
 				ReportHover(a_text.name, a_text.description, *a_enabled ? (zh ? "点击关闭此模块" : "Click to turn this module off") : (zh ? "点击开启此模块" : "Click to turn this module on"));
-			right = LampState(dl, right, cy, *a_enabled, Animate(id + 1, *a_enabled ? 1.0f : 0.0f, 14.0f), Animate(id + 2, over ? 1.0f : 0.0f, 20.0f), a_text.state) - 14.0f * s;
+			const float lampAnim = Animate(id + 1, *a_enabled ? a_text.stateLampLevel : 0.0f, 14.0f);
+			const float hoverAnim = Animate(id + 2, over ? 1.0f : 0.0f, 20.0f);
+			if (a_text.stateSubdued && !a_text.state.empty()) {
+				const float stateWidth = Measure(ctx.sans, m.FontValue(), a_text.state).x;
+				const float left = right - stateWidth;
+				const ImVec4 ink = LerpColor(LerpColor(Palette::Amber, Palette::TextSecondary, 0.35f), Palette::Bright, hoverAnim);
+				Text(dl, ctx.sans, m.FontValue(), ImVec2(left, cy - m.FontValue() * 0.5f), ink, a_text.state);
+				const float lampX = left - 16.0f * s;
+				Lamp(dl, ImVec2(lampX, cy), lampAnim, hoverAnim);
+				right = lampX - 22.0f * s;
+			} else {
+				right = LampState(dl, right, cy, *a_enabled, lampAnim, hoverAnim, a_text.state) - 14.0f * s;
+			}
 		}
 		if (a_canReset) {
 			const char* label = zh ? "恢复默认" : "Reset";

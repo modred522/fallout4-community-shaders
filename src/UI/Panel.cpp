@@ -566,11 +566,29 @@ namespace cs::ui
 		bool on = feature->IsSwitchedOn();
 		ImGui::PushID(a_block.feature.data(), a_block.feature.data() + a_block.feature.size());
 
+		const auto extOverride = on ? feature->GetExternalOverride() : Feature::ExternalOverrideInfo{};
+		const bool overridden = extOverride.scope != Feature::ExternalOverrideScope::kNone;
+		const auto drawOverrideHint = [&]() {
+			if (!overridden)
+				return;
+			widgets::Note(zh ? extOverride.reasonZh : extOverride.reasonEn, false);
+			if (!extOverride.ownerFeature.empty()) {
+				if (const auto* owner = Find(extOverride.ownerFeature)) {
+					const std::string jump = std::format("{} {}  \xE2\x80\xBA", i18n::Tr("Open", "前往"), NameOf(*owner));
+					if (widgets::Link("##override_owner", jump))
+						Go(extOverride.ownerFeature);
+					ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
+				}
+			}
+		};
+
 		if (!a_block.sections.empty()) {
 			if (!on) {
 				widgets::Note(std::vformat(i18n::Tr("{} is off, so the settings below have no effect.", "「{}」已关闭，下面的设置暂不生效。"), std::make_format_args(name)), true);
 				if (widgets::Link("##parent", i18n::Tr("Open its page", "前往开启")))
 					Go(a_block.feature);
+			} else {
+				drawOverrideHint();
 			}
 			for (const auto& section : a_block.sections)
 				Run(*feature, { .feature = a_block.feature, .sections = std::span(&section.id, 1), .home = false, .expanded = section.open });
@@ -580,10 +598,21 @@ namespace cs::ui
 
 		if (!a_isPage)
 			ImGui::Dummy(ImVec2(0.0f, 24.0f * s));
+		widgets::ModuleHeaderText headerText{
+			.name = name,
+			.caption = a_isPage ? Caption(*_page) : module ? module->tag :
+			                                                 "",
+			.description = module && !a_isPage ? module->description.In(zh) : "",
+		};
+		if (overridden) {
+			headerText.state = zh ? extOverride.badgeZh : extOverride.badgeEn;
+			headerText.stateTip = zh ? extOverride.reasonZh : extOverride.reasonEn;
+			headerText.stateKey = i18n::Tr("Click to toggle this module", "点击仍可开关此模块");
+			headerText.stateSubdued = true;
+			headerText.stateLampLevel = extOverride.scope == Feature::ExternalOverrideScope::kFull ? 0.45f : 0.85f;
+		}
 		const auto header = widgets::ModuleHeader("##module",
-			{ .name = name, .caption = a_isPage ? Caption(*_page) : module ? module->tag :
-		                                                                     "",
-				.description = module && !a_isPage ? module->description.In(zh) : "" },
+			headerText,
 			feature->SupportsEnableToggle() ? &on : nullptr, Changed(a_block.feature) > 0, a_isPage);
 		if (_scrollToModule == a_block.feature) {
 			ImGui::SetScrollHereY(0.0f);
@@ -594,6 +623,7 @@ namespace cs::ui
 		if (header.reset)
 			RestoreDefaults(*feature);
 		if (on) {
+			drawOverrideHint();
 			const bool color = _page->kind == catalog::PageKind::kColor;
 			if (color)
 				DrawColorHead();

@@ -58,6 +58,9 @@ namespace cs::ui::widgets
 		std::string_view state;
 		std::string_view stateTip;
 		std::string_view stateKey;
+		// Softens the state label and lamp when the user's switch is still on but another module is currently handling its work.
+		bool stateSubdued = false;
+		float stateLampLevel = 1.0f;
 	};
 	// A name with its lamp at the right; a_enabled is null for modules without a switch. a_page sets it as a page title.
 	[[nodiscard]] ModuleHeaderResult ModuleHeader(const char* a_id, const ModuleHeaderText& a_text, bool* a_enabled, bool a_canReset, bool a_page = false) noexcept;

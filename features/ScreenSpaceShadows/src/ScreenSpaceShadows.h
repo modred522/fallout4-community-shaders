@@ -42,6 +42,21 @@ namespace cs::features
 		// Phase O1-2: When DXR 1.1 RT Sun Shadows owns directional shadows, skip Bend SSS raymarch & free mask VRAM.
 		void SetExternalSunShadowOverride(bool a_active) noexcept;
 
+		ExternalOverrideInfo GetExternalOverride() const noexcept override
+		{
+			if (!_externalRtOverride.load(std::memory_order_acquire))
+				return {};
+			return {
+				.scope = ExternalOverrideScope::kFull,
+				.ownerFeature = "RayTracing",
+				.shortTag = "RT",
+				.badgeEn = "RT Active",
+				.badgeZh = "由光追接管",
+				.reasonEn = "Ray Tracing sun shadows are active, so Contact Shadows are paused automatically at zero cost. Settings below remain editable and resume if RT sun shadows are turned off.",
+				.reasonZh = "当前已开启硬件光追太阳阴影，接触阴影已自动休眠（零开销）。下方参数仍可自由调整，关闭光追太阳阴影后立即恢复生效。",
+			};
+		}
+
 		using Settings = sss_settings::Settings;
 
 	private:

@@ -44,6 +44,20 @@ namespace cs::features
 		{
 			return IsEnabled() && IsHealthy() && !_externalConflict.load(std::memory_order_acquire);
 		}
+		ExternalOverrideInfo GetExternalOverride() const noexcept override
+		{
+			if (!_externalConflict.load(std::memory_order_acquire))
+				return {};
+			return {
+				.scope = ExternalOverrideScope::kFull,
+				.ownerFeature = {},
+				.shortTag = "MOD",
+				.badgeEn = "External Mod",
+				.badgeZh = "由外部 Mod 接管",
+				.reasonEn = "Standalone HighFPSPhysicsFix.dll is installed, so this built-in module yields automatically to avoid double-hooking.",
+				.reasonZh = "检测到已安装独立版 HighFPSPhysicsFix.dll，本内置模块已自动避让以防止重复 Hook。",
+			};
+		}
 		[[nodiscard]] const Settings& GetSettings() const noexcept { return _settings; }
 		void ApplyPowerThrottlingPolicy(bool a_disableThrottling) noexcept;
 

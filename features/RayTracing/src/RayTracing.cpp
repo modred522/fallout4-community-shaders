@@ -703,6 +703,39 @@ namespace cs::features
 			field(&Settings::EnableRtLocalShadows, { .label = i18n::Tr("RT Per-light local shadows", "RT 逐灯局部光源软阴影") });
 			field(&Settings::EnableRtGi, { .label = i18n::Tr("RT Multi-bounce Global Illumination", "RT 多重反弹全局光照 (RTGI)") });
 			field(&Settings::EnableRtReflections, { .label = i18n::Tr("RT Specular reflections (GGX)", "RT 镜面硬件反射 (GGX)") });
+			if (!dis && _dxrSupported) {
+				const auto& draft = _live.Draft();
+				const auto guardLvl = _vramGuardLevel.load(std::memory_order_relaxed);
+				const bool reflShedByGuard = draft.EnableRtReflections && guardLvl >= 2u;
+				const bool zh = i18n::IsChinese();
+				std::string handled;
+				const auto append = [&](std::string_view a_item) {
+					if (!handled.empty())
+						handled += zh ? "、" : ", ";
+					handled += a_item;
+				};
+				if (draft.EnableRtSunShadows) {
+					append(zh ? "物理阴影（太阳）" : "Physical Shadows (sun)");
+					append(zh ? "接触阴影" : "Contact Shadows");
+					append(zh ? "太阳静态阴影缓存" : "Static Sun Shadow Cache");
+				}
+				if (draft.EnableRtGi)
+					append(zh ? "全局光照（DDGI）" : "Global Illumination (DDGI)");
+				if (draft.EnableRtReflections && !reflShedByGuard)
+					append(zh ? "屏幕延迟反射（SSR）" : "Deferred Screen Reflections (SSR)");
+				if (!handled.empty()) {
+					ui::native::DrawNote(zh ?
+											 std::format("自动接管（无需手动关闭，关闭对应光追项即自动恢复）：{}。", handled) :
+											 std::format("Auto-handles (no manual toggle needed; disabling an RT option restores them): {}.", handled),
+						false);
+				}
+				if (reflShedByGuard) {
+					ui::native::DrawNote(
+						i18n::Tr("VRAM Guard (L2): RT reflections temporarily yielded back to Screen Reflections (SSR) to avoid VRAM paging, and will resume automatically once VRAM clears.",
+							"显存保护生效（L2）：RT 镜面反射已暂时自动回退至屏幕反射（SSR）以避免爆显存掉帧，显存回落后自动恢复。"),
+						false);
+				}
+			}
 		}
 
 		if (const ui::Section section{ "rt-resolution", i18n::Tr("Resolution & VRAM Guard", "分辨率与显存保护") }; section) {
