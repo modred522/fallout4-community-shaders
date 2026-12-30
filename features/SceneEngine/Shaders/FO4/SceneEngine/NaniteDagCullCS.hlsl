@@ -297,6 +297,16 @@ bool IsClusterBackfacing(SnanInstance inst, float3 worldCenter, float worldRadiu
 		dot(inst.Row2.xyz, cl.BoundSphere.xyz) + inst.Row2.w);
 	float worldRadius = cl.BoundSphere.w * inst.UniformScale;
 
+	// O2-2: Resolution-independent per-cluster sub-pixel culling beyond 350 m.
+	// Filters tiny interior/ornament clusters of large buildings/trees whose bounding sphere
+	// projects smaller than 0.75-1.15 px in distant aerial haze (zero effect < 350 m).
+	float clDist = max(1.0, length(worldCenter - EffectiveEyeWorld.xyz) - worldRadius);
+	float clDistM = clDist * (1.0 / 70.0);
+	float clFarBlend = smoothstep(350.0, 1800.0, clDistM);
+	float minClDiamPx = clFarBlend * 1.15;
+	if (minClDiamPx > 0.0 && (worldRadius * 2.0 * EffectiveEyeWorld.w) / clDist < minClDiamPx)
+		return;
+
 	if (SphereOutsideFrustum(worldCenter, worldRadius))
 		return;
 

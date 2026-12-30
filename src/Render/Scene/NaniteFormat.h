@@ -11,7 +11,7 @@ namespace cs::nanite
 	inline constexpr std::uint32_t kSnanMagic = 0x4E414E53u;  // 'SNAN'
 	inline constexpr std::uint32_t kSnanVersion = 1u;
 	inline constexpr std::uint32_t kMaxClusterTris = 64u;
-	inline constexpr std::uint32_t kMaxClusterVerts = 64u;
+	inline constexpr std::uint32_t kMaxClusterVerts = 128u;  // Fits uint8 TriIndices (0..255) & SM6.6 Mesh Shader 128v/64t payload (3.5 KB); avoids premature splits on hard-normal/leaf-card meshes
 	inline constexpr std::uint32_t kInvalidAtlasSlice = 0xFFFFu;
 	inline constexpr std::uint32_t kCellGridOrigin = 128u;  // biases int16 cell coords [-128..+127] into [0..255]
 	inline constexpr std::uint32_t kCellGridDim = 256u;     // 256x256 bitset = 8 KiB on GPU

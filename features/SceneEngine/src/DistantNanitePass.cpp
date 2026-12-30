@@ -535,6 +535,7 @@ namespace cs::features::scene_engine
 		winrt::com_ptr<ID3D11ShaderResourceView> materialsSRV;
 		winrt::com_ptr<ID3D11Texture2D> albedoAtlasTex;
 		winrt::com_ptr<ID3D11ShaderResourceView> albedoAtlasSRV;
+		std::unique_ptr<render::d3d12::SharedChannelTexture> albedoAtlasShared;  // O2-4: zero-copy D3D11<->D3D12 shared BC3 Texture2DArray
 		winrt::com_ptr<ID3D11Texture2D> normalAtlasTex;
 		winrt::com_ptr<ID3D11ShaderResourceView> normalAtlasSRV;
 		std::uint64_t residentVramBytes = 0;
@@ -661,11 +662,14 @@ namespace cs::features::scene_engine
 				d3d12UploadFailed = true;
 				return false;
 			}
-			if (hdr.albedoSliceCount > 0) {
+			const bool hasSharedAlbedo = albedoAtlasShared && albedoAtlasShared->resource12 &&
+			                             albedoAtlasShared->srvIndex12 != render::d3d12::kInvalidDescriptorIndex;
+			if (!hasSharedAlbedo && hdr.albedoSliceCount > 0) {
 				(void)ReadAndDecompressSection(ifs, hdr.secAlbedoAtlas, albedoAtlas);
 			}
 			if (!d3d12Vis.UploadSnanAsset(
-					hdr, meshes, groups, clusters, vertices, triIndices, instances, materials, albedoAtlas)) {
+					hdr, meshes, groups, clusters, vertices, triIndices, instances, materials, albedoAtlas,
+					hasSharedAlbedo ? albedoAtlasShared.get() : nullptr)) {
 				d3d12UploadFailed = true;
 				return false;
 			}
@@ -699,6 +703,15 @@ namespace cs::features::scene_engine
 			materialsBuf = nullptr;
 			albedoAtlasSRV = nullptr;
 			albedoAtlasTex = nullptr;
+			if (albedoAtlasShared) {
+				auto& backend = render::D3D12Backend::Get();
+				if (backend.IsReady() && !backend.IsFaulted()) {
+					albedoAtlasShared->RetireDeferred(backend.DeferredRelease(), &backend.Descriptors(), backend.NextRetireFenceValue());
+				} else {
+					albedoAtlasShared->AbandonOnFault();
+				}
+				albedoAtlasShared.reset();
+			}
 			normalAtlasSRV = nullptr;
 			normalAtlasTex = nullptr;
 			residentVramBytes = 0;
@@ -919,6 +932,47 @@ namespace cs::features::scene_engine
 			return true;
 		}
 
+		void ReleaseReverseZTarget() noexcept
+		{
+			revZTex = nullptr;
+			revZDSV = nullptr;
+			revZSRV = nullptr;
+			revZWidth = 0;
+			revZHeight = 0;
+		}
+
+		[[nodiscard]] bool EnsureD3D11CullBuffers(bool a_needCandidates) noexcept
+		{
+			try {
+				if (a_needCandidates && !candidateBuf) {
+					D3D11_BUFFER_DESC candDesc{};
+					candDesc.ByteWidth = kMaxCandidates * sizeof(std::uint32_t) * 2u;
+					candDesc.Usage = D3D11_USAGE_DEFAULT;
+					candDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+					candDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+					candDesc.StructureByteStride = sizeof(std::uint32_t) * 2u;
+					candidateBuf = std::make_unique<buffer::StructuredBuffer>(candDesc, kMaxCandidates);
+					candidateBuf->CreateSRV();
+					candidateBuf->CreateUAV();
+				}
+				if (!visibleBuf) {
+					D3D11_BUFFER_DESC visDesc{};
+					visDesc.ByteWidth = (kBucketCount * kMaxVisiblePerBucket) * sizeof(std::uint32_t) * 2u;
+					visDesc.Usage = D3D11_USAGE_DEFAULT;
+					visDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+					visDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+					visDesc.StructureByteStride = sizeof(std::uint32_t) * 2u;
+					visibleBuf = std::make_unique<buffer::StructuredBuffer>(visDesc, kBucketCount * kMaxVisiblePerBucket);
+					visibleBuf->CreateSRV();
+					visibleBuf->CreateUAV();
+				}
+				return (!a_needCandidates || candidateBuf != nullptr) && visibleBuf != nullptr;
+			} catch (const std::exception& e) {
+				L->error("DistantNanitePass lazy cull buffer init failed: {}", e.what());
+				return false;
+			}
+		}
+
 		[[nodiscard]] bool EnsureReverseZTarget(std::uint32_t a_w, std::uint32_t a_h) noexcept
 		{
 			if (revZDSV && revZSRV && revZWidth == a_w && revZHeight == a_h)
@@ -1035,22 +1089,6 @@ namespace cs::features::scene_engine
 				loadedCellMaskBuf = std::make_unique<buffer::StructuredBuffer>(maskDesc, kCellMaskWords);
 				loadedCellMaskBuf->CreateSRV();
 
-				D3D11_BUFFER_DESC candDesc{};
-				candDesc.ByteWidth = kMaxCandidates * sizeof(std::uint32_t) * 2u;
-				candDesc.Usage = D3D11_USAGE_DEFAULT;
-				candDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-				candDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-				candDesc.StructureByteStride = sizeof(std::uint32_t) * 2u;
-				candidateBuf = std::make_unique<buffer::StructuredBuffer>(candDesc, kMaxCandidates);
-				candidateBuf->CreateSRV();
-				candidateBuf->CreateUAV();
-
-				D3D11_BUFFER_DESC visDesc = candDesc;
-				visDesc.ByteWidth = (kBucketCount * kMaxVisiblePerBucket) * sizeof(std::uint32_t) * 2u;
-				visibleBuf = std::make_unique<buffer::StructuredBuffer>(visDesc, kBucketCount * kMaxVisiblePerBucket);
-				visibleBuf->CreateSRV();
-				visibleBuf->CreateUAV();
-
 				D3D11_BUFFER_DESC argsDesc{};
 				argsDesc.ByteWidth = kArgsWords * sizeof(std::uint32_t);
 				argsDesc.Usage = D3D11_USAGE_DEFAULT;
@@ -1082,7 +1120,7 @@ namespace cs::features::scene_engine
 		}
 
 		[[nodiscard]] bool TryLoadSnanForWorld(
-			ID3D11DeviceContext*,
+			ID3D11DeviceContext* a_context,
 			std::uint32_t a_worldFormId,
 			std::uint32_t a_vramBudgetMiB,
 			bool a_allowGenericFallback)
@@ -1196,11 +1234,64 @@ namespace cs::features::scene_engine
 				hdr.secMaterials.uncompressedBytes;
 
 			if (hdr.albedoSliceCount > 0 && ReadAndDecompressSection(ifs, hdr.secAlbedoAtlas, secBuf)) {
-				albedoAtlasSRV = CreateBc16Texture2DArray(
-					device, secBuf, hdr.atlasSize, hdr.atlasMipCount, hdr.albedoSliceCount,
-					static_cast<DXGI_FORMAT>(hdr.albedoDxgiFormat), "Nanite/AlbedoAtlas", albedoAtlasTex);
-				if (albedoAtlasSRV)
-					uploaded += hdr.secAlbedoAtlas.uncompressedBytes;
+				// O2-4: Try zero-copy D3D11<->D3D12 shared BC3 Texture2DArray first so DistantNaniteD3D12
+				// consumes the exact same GPU texture without duplicating 60-160 MiB of AlbedoAtlas VRAM.
+				auto& backend = render::D3D12Backend::Get();
+				if (a_context && backend.IsReady() && !backend.IsFaulted() && hdr.atlasSize > 0 && hdr.atlasMipCount > 0) {
+					D3D11_TEXTURE2D_DESC sharedDesc{};
+					sharedDesc.Width = hdr.atlasSize;
+					sharedDesc.Height = hdr.atlasSize;
+					sharedDesc.MipLevels = hdr.atlasMipCount;
+					sharedDesc.ArraySize = hdr.albedoSliceCount;
+					sharedDesc.Format = static_cast<DXGI_FORMAT>(hdr.albedoDxgiFormat);
+					sharedDesc.SampleDesc.Count = 1u;
+					sharedDesc.Usage = D3D11_USAGE_DEFAULT;
+					sharedDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+					auto sharedTex = backend.CreateSharedChannelTexture(
+						sharedDesc, "Nanite/SharedAlbedoAtlas", render::d3d12::SharedOrigin::kD3D11, true);
+					if (sharedTex && sharedTex->texture11 && sharedTex->srv11 && sharedTex->resource12 &&
+						sharedTex->srvIndex12 != render::d3d12::kInvalidDescriptorIndex) {
+						bool copyOk = true;
+						std::size_t off = 0;
+						for (std::uint16_t s = 0; s < hdr.albedoSliceCount && copyOk; ++s) {
+							for (std::uint16_t m = 0; m < hdr.atlasMipCount; ++m) {
+								const std::uint32_t d = (std::max)(1u, static_cast<std::uint32_t>(hdr.atlasSize) >> m);
+								const std::uint32_t blocks = (std::max)(1u, (d + 3u) / 4u);
+								const std::uint32_t rowPitch = blocks * 16u;
+								const std::size_t sliceBytes = static_cast<std::size_t>(rowPitch) * blocks;
+								if (off + sliceBytes > secBuf.size()) {
+									copyOk = false;
+									break;
+								}
+								a_context->UpdateSubresource(
+									sharedTex->texture11.get(),
+									D3D11CalcSubresource(m, s, hdr.atlasMipCount),
+									nullptr,
+									secBuf.data() + off,
+									rowPitch,
+									static_cast<UINT>(sliceBytes));
+								off += sliceBytes;
+							}
+						}
+						if (copyOk) {
+							albedoAtlasShared = std::move(sharedTex);
+							albedoAtlasTex = albedoAtlasShared->texture11;
+							albedoAtlasSRV = albedoAtlasShared->srv11;
+							uploaded += hdr.secAlbedoAtlas.uncompressedBytes;
+							L->info("DistantNanitePass: AlbedoAtlas shared zero-copy D3D11<->D3D12 ({:.1f} MiB deduplicated).",
+								static_cast<double>(hdr.secAlbedoAtlas.uncompressedBytes) / (1024.0 * 1024.0));
+						} else {
+							sharedTex->RetireDeferred(backend.DeferredRelease(), &backend.Descriptors(), backend.NextRetireFenceValue());
+						}
+					}
+				}
+				if (!albedoAtlasSRV) {
+					albedoAtlasSRV = CreateBc16Texture2DArray(
+						device, secBuf, hdr.atlasSize, hdr.atlasMipCount, hdr.albedoSliceCount,
+						static_cast<DXGI_FORMAT>(hdr.albedoDxgiFormat), "Nanite/AlbedoAtlas", albedoAtlasTex);
+					if (albedoAtlasSRV)
+						uploaded += hdr.secAlbedoAtlas.uncompressedBytes;
+				}
 			}
 			if (allowNormalAtlas && hdr.normalSliceCount > 0 && ReadAndDecompressSection(ifs, hdr.secNormalAtlas, secBuf)) {
 				normalAtlasSRV = CreateBc16Texture2DArray(
@@ -1667,9 +1758,14 @@ namespace cs::features::scene_engine
 			vp.cellMaskData = impl.cellMask.data();
 			vp.nearRevZ = impl.nearRevZShared.get();
 			vp.hiZMax = currHiZ ? render::SharedHiZ::GetCurrentMaxDepthChannel() : nullptr;
+			vp.sharedAlbedoAtlas = impl.albedoAtlasShared.get();
 
 			const NaniteVisOutputs visOut = impl.d3d12Vis.Execute(vp);
 			if (visOut.valid) {
+				// O2-4: Release unused D3D11 private Reverse-Z target (~32 MiB at 4K) while D3D12 VisBuffer is active.
+				if (impl.revZTex) {
+					impl.ReleaseReverseZTarget();
+				}
 				// Stage 3 (D3D11 Single-Pass): Shade ONLY winning pixels into RT0..RT7 + kMain SV_Depth!
 				const render::annotation::ScopedEvent resolveEv("SceneEngine::DistantNaniteResolve");
 				NaniteCameraCB cam{};
@@ -1727,7 +1823,9 @@ namespace cs::features::scene_engine
 			}
 		}
 
-		// D3D11 SM5.0 fallback path: reset DrawInstancedIndirect args & upload CullCB only when D3D12 is inactive.
+		// D3D11 SM5.0 fallback path: allocate D3D11 cull buffers lazily only when D3D12 is inactive.
+		if (!impl.EnsureD3D11CullBuffers(/*a_needCandidates=*/true))
+			return;
 		{
 			std::array<std::uint32_t, kArgsWords> initArgs{};
 			for (std::uint32_t b = 0u; b < kBucketCount; ++b)
@@ -1913,6 +2011,8 @@ namespace cs::features::scene_engine
 			return;
 
 		auto& impl = *_impl;
+		if (!impl.EnsureD3D11CullBuffers(/*a_needCandidates=*/false))
+			return;
 
 		std::array<std::uint32_t, kArgsWords> initArgs{};
 		for (std::uint32_t b = 0u; b < kBucketCount; ++b)
@@ -2183,6 +2283,8 @@ namespace cs::features::scene_engine
 		const render::annotation::ScopedEvent ev("SceneEngine::DistantCubemapProxy");
 
 		if (needRenderFaces) {
+			if (!impl.EnsureD3D11CullBuffers(/*a_needCandidates=*/true))
+				return;
 			const render::ScopedContextState scope(a_context, impl.state.get());
 			if (scope.IsActive()) {
 				const D3D11_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(a_cubemapSize), static_cast<float>(a_cubemapSize), 0.0f, 1.0f };

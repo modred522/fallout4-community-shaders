@@ -25,6 +25,33 @@ namespace cs::features::scene_engine
 		constexpr std::uint64_t kOffClusterCullArgs = 32ull;
 		constexpr std::uint64_t kOffDrawArgsBase = 48ull;
 		constexpr std::uint64_t kOffPackDispatchArgs = 128ull;
+		constexpr std::uint64_t kOffMeshArgsBase = 144ull;
+		constexpr std::uint64_t kOffSwArgsBase = 208ull;
+
+		// Standard-layout PSO stream subobject matching CD3DX12_PIPELINE_STATE_STREAM_SUBOBJECT (zero IA subobjects for MS).
+#pragma warning(push)
+#pragma warning(disable: 4324)
+		template <D3D12_PIPELINE_STATE_SUBOBJECT_TYPE Type, typename Inner>
+		struct alignas(void*) PsoStreamSubobject
+		{
+			D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type = Type;
+			Inner value{};
+		};
+#pragma warning(pop)
+
+		struct MeshPsoStream
+		{
+			PsoStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE, ID3D12RootSignature*> rootSignature;
+			PsoStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS, D3D12_SHADER_BYTECODE> ms;
+			PsoStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, D3D12_SHADER_BYTECODE> ps;
+			PsoStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, D3D12_BLEND_DESC> blend;
+			PsoStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, UINT> sampleMask;
+			PsoStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, D3D12_RASTERIZER_DESC> rasterizer;
+			PsoStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL, D3D12_DEPTH_STENCIL_DESC> depthStencil;
+			PsoStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS, D3D12_RT_FORMAT_ARRAY> rtFormats;
+			PsoStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, DXGI_FORMAT> dsvFormat;
+			PsoStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC, DXGI_SAMPLE_DESC> sampleDesc;
+		};
 
 		// Mirrors NaniteVisFrameCB in features/SceneEngine/Shaders/FO4/DX12/NaniteVisCommon.hlsli.
 		struct alignas(16) NaniteVisFrameCB
@@ -115,6 +142,10 @@ namespace cs::features::scene_engine
 
 		auto* cullPso = pipe.LoadComputePSO("NaniteVisCullCS", a_preferRuntimeDxc);
 		auto* exportPso = pipe.LoadComputePSO("NaniteVisExportCS", a_preferRuntimeDxc);
+		ID3D12PipelineState* swRasterPso = nullptr;
+		if (backend.Capabilities().HasSm66Int64Atomics()) {
+			swRasterPso = pipe.LoadComputePSO("NaniteVisSwRasterCS", a_preferRuntimeDxc);
+		}
 		std::vector<std::uint8_t> vsBytes;
 		std::vector<std::uint8_t> seedPsBytes;
 		std::vector<std::uint8_t> opaquePsBytes;
@@ -175,6 +206,73 @@ namespace cs::features::scene_engine
 			!buildGfxPso(alphaPsBytes, false, D3D12_CULL_MODE_NONE, D3D12_COMPARISON_FUNC_GREATER, "NaniteVis/PSO.Alpha2S", newHwPsos[3])) {
 			_pipelinesFailed = true;
 			return false;
+		}
+
+		// Phase O2-3: Build SM6.6 Hardware Mesh Shader PSOs (ms_6_6 + ps_6_6) when GPU supports Mesh Shader Tier 1.0.
+		// Automatically falls back to _hwPsos (vs_6_6) on older hardware or if bytecode fails to load.
+		std::array<winrt::com_ptr<ID3D12PipelineState>, 4> newMeshPsos;
+		bool meshReady = false;
+		if (backend.Capabilities().HasMeshShaders()) {
+			winrt::com_ptr<ID3D12Device2> dev2;
+			std::vector<std::uint8_t> msBytes;
+			std::vector<std::uint8_t> msOpaquePsBytes;
+			std::vector<std::uint8_t> msAlphaPsBytes;
+			if (SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(dev2.put()))) && dev2 &&
+				pipe.LoadShaderBytecode("NaniteVisMeshMS", msBytes, a_preferRuntimeDxc, "main", "ms_6_6") &&
+				pipe.LoadShaderBytecode("NaniteVisMeshOpaquePS", msOpaquePsBytes, a_preferRuntimeDxc, "main", "ps_6_6") &&
+				pipe.LoadShaderBytecode("NaniteVisMeshAlphaPS", msAlphaPsBytes, a_preferRuntimeDxc, "main", "ps_6_6")) {
+				auto buildMeshPso = [&](const std::vector<std::uint8_t>& a_ps, D3D12_CULL_MODE a_cull,
+										std::string_view a_name, winrt::com_ptr<ID3D12PipelineState>& a_out) -> bool {
+					MeshPsoStream stream{};
+					stream.rootSignature.value = rootSig;
+					stream.ms.value = { msBytes.data(), msBytes.size() };
+					stream.ps.value = { a_ps.data(), a_ps.size() };
+					stream.blend.value.AlphaToCoverageEnable = FALSE;
+					stream.blend.value.IndependentBlendEnable = FALSE;
+					stream.blend.value.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+					stream.sampleMask.value = UINT_MAX;
+					stream.rasterizer.value.FillMode = D3D12_FILL_MODE_SOLID;
+					stream.rasterizer.value.CullMode = a_cull;
+					stream.rasterizer.value.FrontCounterClockwise = TRUE;
+					stream.rasterizer.value.DepthClipEnable = TRUE;
+					stream.depthStencil.value.DepthEnable = TRUE;
+					stream.depthStencil.value.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+					stream.depthStencil.value.DepthFunc = D3D12_COMPARISON_FUNC_GREATER;
+					stream.depthStencil.value.StencilEnable = FALSE;
+					stream.rtFormats.value.NumRenderTargets = 1u;
+					stream.rtFormats.value.RTFormats[0] = DXGI_FORMAT_R32_UINT;
+					stream.dsvFormat.value = DXGI_FORMAT_D32_FLOAT;
+					stream.sampleDesc.value = { 1u, 0u };
+
+					D3D12_PIPELINE_STATE_STREAM_DESC desc{ sizeof(stream), &stream };
+					const HRESULT hr = dev2->CreatePipelineState(&desc, IID_PPV_ARGS(a_out.put()));
+					if (FAILED(hr) || !a_out) {
+						L->warn("DistantNaniteD3D12: Mesh Shader PSO '{}' failed (hr={:#010x}); using VS fallback.",
+							a_name, static_cast<std::uint32_t>(hr));
+						return false;
+					}
+					render::d3d12::SetD3D12ObjectName(a_out.get(), a_name);
+					return true;
+				};
+
+				if (buildMeshPso(msOpaquePsBytes, D3D12_CULL_MODE_BACK, "NaniteVis/MeshPSO.Opaque1S", newMeshPsos[0]) &&
+					buildMeshPso(msOpaquePsBytes, D3D12_CULL_MODE_NONE, "NaniteVis/MeshPSO.Opaque2S", newMeshPsos[1]) &&
+					buildMeshPso(msAlphaPsBytes, D3D12_CULL_MODE_BACK, "NaniteVis/MeshPSO.Alpha1S", newMeshPsos[2]) &&
+					buildMeshPso(msAlphaPsBytes, D3D12_CULL_MODE_NONE, "NaniteVis/MeshPSO.Alpha2S", newMeshPsos[3])) {
+					if (!_dispatchMeshSig) {
+						D3D12_INDIRECT_ARGUMENT_DESC arg{};
+						arg.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH;
+						D3D12_COMMAND_SIGNATURE_DESC sigDesc{};
+						sigDesc.ByteStride = 16u;  // 16-byte aligned uint4(gx, gy, 1, count)
+						sigDesc.NumArgumentDescs = 1;
+						sigDesc.pArgumentDescs = &arg;
+						if (SUCCEEDED(dev->CreateCommandSignature(&sigDesc, nullptr, IID_PPV_ARGS(_dispatchMeshSig.put()))) && _dispatchMeshSig) {
+							render::d3d12::SetD3D12ObjectName(_dispatchMeshSig.get(), "NaniteVis/DispatchMeshSignature");
+						}
+					}
+					meshReady = (_dispatchMeshSig != nullptr);
+				}
+			}
 		}
 
 		if (!_dispatchSig) {
@@ -245,11 +343,28 @@ namespace cs::features::scene_engine
 			if (p)
 				backend.DeferredRelease().EnqueueObject(std::move(p), retireFence);
 		}
+		for (auto& p : _meshPsos) {
+			if (p)
+				backend.DeferredRelease().EnqueueObject(std::move(p), retireFence);
+		}
 
 		_cullPso = cullPso;
+		_swRasterPso = swRasterPso;
 		_exportPso = exportPso;
 		_depthSeedPso = std::move(newSeedPso);
 		_hwPsos = std::move(newHwPsos);
+		if (meshReady) {
+			_meshPsos = std::move(newMeshPsos);
+			if (!_meshShadersActive) {
+				L->info("DistantNaniteD3D12: SM6.6 Hardware Mesh Shader pipeline active (Zero-LDS 32t + 2D Indirect DispatchMesh).");
+			}
+		}
+		_meshShadersActive = meshReady;
+		const bool swNowActive = (swRasterPso != nullptr);
+		if (swNowActive && !_swRasterActive) {
+			L->info("DistantNaniteD3D12: O2-5 Hybrid SW Raster (SM6.6 Int64 InterlockedMax) active for <36px opaque micro-clusters.");
+		}
+		_swRasterActive = swNowActive;
 		_pipelinesReady = true;
 		_pipelinesFailed = false;
 		return true;
@@ -591,7 +706,8 @@ namespace cs::features::scene_engine
 		const std::vector<std::uint8_t>& a_triIndices,
 		const std::vector<std::uint8_t>& a_instances,
 		const std::vector<std::uint8_t>& a_materials,
-		const std::vector<std::uint8_t>& a_albedoAtlas) noexcept
+		const std::vector<std::uint8_t>& a_albedoAtlas,
+		const render::d3d12::SharedChannelTexture* a_sharedAlbedoAtlas) noexcept
 	{
 		ReleaseSnanAsset();
 		if (!IsSupported() || !EnsurePipelines())
@@ -602,7 +718,7 @@ namespace cs::features::scene_engine
 		if (!CreateDefaultBufferAndUpload(a_meshes.data(), a_meshes.size(), sizeof(cs::nanite::SnanMesh), false, "NaniteVis/Meshes", _meshes) ||
 			!CreateDefaultBufferAndUpload(a_groups.data(), a_groups.size(), sizeof(cs::nanite::SnanClusterGroup), false, "NaniteVis/Groups", _groups) ||
 			!CreateDefaultBufferAndUpload(a_clusters.data(), a_clusters.size(), sizeof(cs::nanite::SnanCluster), false, "NaniteVis/Clusters", _clusters) ||
-			!CreateDefaultBufferAndUpload(a_vertices.data(), a_vertices.size(), sizeof(cs::nanite::SnanVertex), false, "NaniteVis/Vertices", _vertices, 64ull * sizeof(cs::nanite::SnanVertex)) ||
+			!CreateDefaultBufferAndUpload(a_vertices.data(), a_vertices.size(), sizeof(cs::nanite::SnanVertex), false, "NaniteVis/Vertices", _vertices, static_cast<std::uint64_t>(cs::nanite::kMaxClusterVerts) * sizeof(cs::nanite::SnanVertex)) ||
 			!CreateDefaultBufferAndUpload(a_triIndices.data(), a_triIndices.size(), 4u, true, "NaniteVis/TriIndices", _triIndices, 16ull) ||
 			!CreateDefaultBufferAndUpload(a_instances.data(), a_instances.size(), sizeof(cs::nanite::SnanInstance), false, "NaniteVis/Instances", _instances) ||
 			!CreateDefaultBufferAndUpload(a_materials.data(), a_materials.size(), sizeof(cs::nanite::SnanMaterial), false, "NaniteVis/Materials", _materials)) {
@@ -611,7 +727,9 @@ namespace cs::features::scene_engine
 			return false;
 		}
 
-		if (a_header.albedoSliceCount > 0 && !a_albedoAtlas.empty()) {
+		const bool hasSharedAlbedo = a_sharedAlbedoAtlas && a_sharedAlbedoAtlas->resource12 &&
+		                             a_sharedAlbedoAtlas->srvIndex12 != render::d3d12::kInvalidDescriptorIndex;
+		if (!hasSharedAlbedo && a_header.albedoSliceCount > 0 && !a_albedoAtlas.empty()) {
 			if (!UploadBc16AtlasArray(
 					a_albedoAtlas,
 					a_header.atlasSize,
@@ -660,7 +778,7 @@ namespace cs::features::scene_engine
 		}
 
 		if (!_counters.resource &&
-			(!CreateUavBuffer(kCountersBytes, 4u, true, false, "NaniteVis/Counters", _counters) ||
+			(!CreateUavBuffer(kCountersBytes, 4u, true, true, "NaniteVis/Counters", _counters) ||
 				!CreateUavBuffer(static_cast<std::uint64_t>(kMaxCandidates) * 8ull, 8u, false, false, "NaniteVis/Candidates", _candidates) ||
 				!CreateUavBuffer(static_cast<std::uint64_t>(kMaxVisibleClusters) * 8ull, 8u, false, true, "NaniteVis/VisibleClusters", _visibleClusters))) {
 			ReleaseSnanAsset();
@@ -712,11 +830,13 @@ namespace cs::features::scene_engine
 		                  _albedoAtlas.byteSize + _cellMask.byteSize + _counters.byteSize + _indirectArgs.byteSize +
 		                  _candidates.byteSize + _visibleClusters.byteSize +
 		                  (1024ull * 1024ull * 16ull);
-		_vramBytes = _assetVramBytes + _revZTex.byteSize + _payloadTex.byteSize +
+		_vramBytes = _assetVramBytes + _revZTex.byteSize + _payloadTex.byteSize + _swVisBuf.byteSize +
 		             (_sharedVisTex ? (static_cast<std::uint64_t>((_visWidth + 1u) / 2u) * _visHeight * 16ull) : 0ull);
-		L->info("DistantNaniteD3D12: uploaded .snan SM6.6 HW VisBuffer assets ({:.1f} MiB, AlbedoAtlas={:.1f} MiB).",
+		L->info("DistantNaniteD3D12: uploaded .snan SM6.6 Hybrid VisBuffer assets ({:.1f} MiB, AlbedoAtlas={}, MeshShader={}, SwRaster={}).",
 			static_cast<double>(_assetVramBytes) / (1024.0 * 1024.0),
-			static_cast<double>(_albedoAtlas.byteSize) / (1024.0 * 1024.0));
+			hasSharedAlbedo ? "shared-zero-copy" : std::format("{:.1f} MiB", static_cast<double>(_albedoAtlas.byteSize) / (1024.0 * 1024.0)),
+			_meshShadersActive ? "ON" : "VS-fallback",
+			_swRasterActive ? "ON" : "OFF");
 		return true;
 	}
 
@@ -724,7 +844,9 @@ namespace cs::features::scene_engine
 	{
 		if (a_width == 0 || a_height == 0 || !_dsvHeap || !_rtvHeap)
 			return false;
-		if (_revZTex.resource && _payloadTex.resource && _sharedVisTex && _visWidth == a_width && _visHeight == a_height)
+		if (_revZTex.resource && _payloadTex.resource && _sharedVisTex &&
+			(!_swRasterActive || _swVisBuf.resource) &&
+			_visWidth == a_width && _visHeight == a_height)
 			return true;
 
 		auto& backend = render::D3D12Backend::Get();
@@ -735,12 +857,14 @@ namespace cs::features::scene_engine
 		const std::uint64_t retireFence = backend.NextRetireFenceValue();
 		_revZTex.Retire(backend.DeferredRelease(), backend.Descriptors(), retireFence);
 		_payloadTex.Retire(backend.DeferredRelease(), backend.Descriptors(), retireFence);
+		_swVisBuf.Retire(backend.DeferredRelease(), backend.Descriptors(), retireFence);
 		if (_sharedVisTex) {
 			_sharedVisTex->RetireDeferred(backend.DeferredRelease(), &backend.Descriptors(), retireFence);
 			_sharedVisTex.reset();
 		}
 		_visWidth = 0;
 		_visHeight = 0;
+		_swVisNeedsClear = false;
 
 		const D3D12_HEAP_PROPERTIES defaultHeap{ .Type = D3D12_HEAP_TYPE_DEFAULT, .CreationNodeMask = 1, .VisibleNodeMask = 1 };
 
@@ -844,9 +968,20 @@ namespace cs::features::scene_engine
 			return false;
 		}
 
+		// 4. O2-5: 64-bit Software Rasterizer VisBuffer (RWStructuredBuffer<uint64_t>, self-cleaning in ExportCS).
+		if (_swRasterActive) {
+			const std::uint64_t swBytes = static_cast<std::uint64_t>(a_width) * a_height * sizeof(std::uint64_t);
+			if (!CreateUavBuffer(swBytes, sizeof(std::uint64_t), false, false, "NaniteVis/SwVis64", _swVisBuf)) {
+				L->warn("DistantNaniteD3D12: SwVis64 allocation failed; disabling O2-5 SW Raster.");
+				_swRasterActive = false;
+			} else {
+				_swVisNeedsClear = true;
+			}
+		}
+
 		_visWidth = a_width;
 		_visHeight = a_height;
-		_vramBytes = _assetVramBytes + _revZTex.byteSize + _payloadTex.byteSize +
+		_vramBytes = _assetVramBytes + _revZTex.byteSize + _payloadTex.byteSize + _swVisBuf.byteSize +
 		             static_cast<std::uint64_t>(packedTexW) * a_height * 16ull;
 		return true;
 	}
@@ -905,6 +1040,8 @@ namespace cs::features::scene_engine
 		retireBuf(_visibleClusters);
 		retireBuf(_revZTex);
 		retireBuf(_payloadTex);
+		retireBuf(_swVisBuf);
+		_swVisNeedsClear = false;
 
 		if (_sharedVisClustersTex) {
 			if (canDefer)
@@ -949,14 +1086,21 @@ namespace cs::features::scene_engine
 		retireObj(_depthSeedPso);
 		for (auto& p : _hwPsos)
 			retireObj(p);
+		for (auto& p : _meshPsos)
+			retireObj(p);
 		retireObj(_dispatchSig);
 		retireObj(_drawSig);
+		retireObj(_dispatchMeshSig);
 		retireObj(_dsvHeap);
 		retireObj(_rtvHeap);
 
 		_visWidth = 0;
 		_visHeight = 0;
 		_vramBytes = 0;
+		_meshShadersActive = false;
+		_swRasterActive = false;
+		_swVisNeedsClear = false;
+		_swRasterPso = nullptr;
 		_pipelinesReady = false;
 		_pipelinesFailed = false;
 	}
@@ -989,6 +1133,8 @@ namespace cs::features::scene_engine
 
 		const bool hasHiZ = a_params.useHiZ && a_params.hiZMax &&
 		                    a_params.hiZMax->srvIndex12 != render::d3d12::kInvalidDescriptorIndex;
+		const bool useSharedAlbedo = a_params.sharedAlbedoAtlas && a_params.sharedAlbedoAtlas->resource12 &&
+		                             a_params.sharedAlbedoAtlas->srvIndex12 != render::d3d12::kInvalidDescriptorIndex;
 		NaniteVisFrameCB cb{};
 		cb.cullViewProj = a_params.cullViewProj;
 		cb.worldToClipRevZ = a_params.worldToClipRevZ;
@@ -998,17 +1144,22 @@ namespace cs::features::scene_engine
 		cb.effectiveEyeWorld = a_params.effectiveEyeWorld;
 		cb.worldOffsetAndError = a_params.worldOffsetAndError;
 		cb.hiZParams = a_params.hiZParams;
+		const bool useSwRaster = _swRasterActive && _swRasterPso != nullptr &&
+		                         _swVisBuf.resource != nullptr &&
+		                         _swVisBuf.uavIndex != render::d3d12::kInvalidDescriptorIndex;
 		cb.counts[0] = _header.instanceCount;
 		cb.counts[1] = kMaxCandidates;
 		cb.counts[2] = kMaxClustersPerBucket;
-		cb.counts[3] = (hasHiZ ? 1u : 0u) | (a_params.coneCull ? 2u : 0u) | (a_params.disableCellMask ? 4u : 0u);
+		cb.counts[3] = (hasHiZ ? 1u : 0u) | (a_params.coneCull ? 2u : 0u) | (a_params.disableCellMask ? 4u : 0u) |
+		               (useSwRaster ? 8u : 0u);
 		cb.renderParams[0] = static_cast<float>(a_params.renderWidth);
 		cb.renderParams[1] = static_cast<float>(a_params.renderHeight);
 		cb.renderParams[2] = a_params.hizDepthEps;
 		cb.renderParams[3] = a_params.maxDrawDistance;
 		cb.atlasParams[0] = static_cast<float>((std::max)(_header.atlasSize, static_cast<std::uint16_t>(1)));
 		cb.atlasParams[1] = a_params.mipBias;
-		cb.atlasParams[2] = 0.0f;
+		const std::uint32_t swUavIdx = useSwRaster ? _swVisBuf.uavIndex : render::d3d12::kInvalidDescriptorIndex;
+		std::memcpy(&cb.atlasParams[2], &swUavIdx, sizeof(std::uint32_t));
 		cb.atlasParams[3] = a_params.spherePad;
 		cb.srvIndices0[0] = _instances.srvIndex;
 		cb.srvIndices0[1] = _meshes.srvIndex;
@@ -1020,7 +1171,7 @@ namespace cs::features::scene_engine
 		cb.srvIndices1[3] = _cellMask.srvIndex;
 		cb.srvIndices2[0] = hasHiZ ? a_params.hiZMax->srvIndex12 : render::d3d12::kInvalidDescriptorIndex;
 		cb.srvIndices2[1] = a_params.nearRevZ->srvIndex12;
-		cb.srvIndices2[2] = _albedoAtlas.srvIndex;
+		cb.srvIndices2[2] = useSharedAlbedo ? a_params.sharedAlbedoAtlas->srvIndex12 : _albedoAtlas.srvIndex;
 		cb.srvIndices2[3] = _visibleClusters.srvIndex;
 		cb.uavIndices0[0] = _counters.uavIndex;
 		cb.uavIndices0[1] = _candidates.uavIndex;
@@ -1029,7 +1180,7 @@ namespace cs::features::scene_engine
 		cb.uavIndices1[0] = _revZTex.srvIndex;
 		cb.uavIndices1[1] = _payloadTex.srvIndex;
 		cb.uavIndices1[2] = _sharedVisTex->uavIndex12;
-		cb.uavIndices1[3] = render::d3d12::kInvalidDescriptorIndex;
+		cb.uavIndices1[3] = _counters.srvIndex;
 		std::memcpy(cbUpload.cpuPtr, &cb, sizeof(cb));
 
 		if (FAILED(backend.JoinD3D11(render::d3d12::QueueType::kDirect))) {
@@ -1046,10 +1197,13 @@ namespace cs::features::scene_engine
 
 		{
 			render::d3d12::InteropBatchScope batch(list);
-			// NearRevZ is read by NaniteVisDepthSeedPS (Pixel Shader); HiZMax by NaniteVisCullCS (Compute Shader).
-			batch.Use(*a_params.nearRevZ, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+			// NearRevZ is read by NaniteVisDepthSeedPS (PS) and NaniteVisSwRasterCS (CS); HiZMax by NaniteVisCullCS (CS).
+			batch.Use(*a_params.nearRevZ,
+				D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			if (hasHiZ)
 				batch.Use(*a_params.hiZMax, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			if (useSharedAlbedo)
+				batch.Use(*a_params.sharedAlbedoAtlas, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 			batch.Use(*_sharedVisClustersTex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			batch.Use(*_sharedVisTex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
@@ -1127,8 +1281,8 @@ namespace cs::features::scene_engine
 			const std::uint32_t mode3[4]{ 3u, 0u, 0u, 0u };
 			list->SetComputeRoot32BitConstants(render::d3d12::D3D12ShaderPipeline::kRootConstants, 4, mode3, 0);
 			list->Dispatch(1u, 1u, 1u);
-			// Copy 4x D3D12_DRAW_ARGUMENTS (48..111) + PackMeta (112..127) + Mode 5 DispatchIndirect args (128..143) in one copy.
-			copyArgsToIndirect(kOffDrawArgsBase, (kOffPackDispatchArgs - kOffDrawArgsBase) + 16ull);
+			// Copy DrawArgs (48..111) + PackMeta (112..127) + PackDispatchArgs (128..143) + 4x MeshArgs (144..207) + 2x SwArgs (208..239).
+			copyArgsToIndirect(kOffDrawArgsBase, (kOffSwArgsBase + 2ull * 16ull) - kOffDrawArgsBase);
 
 			// Coalesced 2-pair pack of ONLY live visible clusters -> 1024x1024 SharedVisClustersTex (zero write race).
 			const std::uint32_t mode5[4]{ 5u, 0u, 0u, 0u };
@@ -1136,15 +1290,27 @@ namespace cs::features::scene_engine
 			list->ExecuteIndirect(_dispatchSig.get(), 1u, _indirectArgs.resource.get(), kOffPackDispatchArgs, nullptr, 0u);
 			timer.EndScope(list, sub->timing, "D3D12::Nanite/Cull");
 
-			// 2. Hardware Visibility Buffer Pass (Seed D32_FLOAT Hi-Z + 4-Bucket ExecuteIndirect writing 4 B/px R32_UINT!)
+			// 2. Hardware Visibility Buffer Pass (Seed D32_FLOAT Hi-Z + 4-Bucket Mesh Shader or VS ExecuteIndirect!)
 			timer.BeginScope(list, sub->timing, "D3D12::Nanite/RasterHW");
+			D3D12_RESOURCE_STATES countersState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+			const bool needCountersSrv = _meshShadersActive || useSwRaster;
 			{
-				const D3D12_RESOURCE_BARRIER preGfx[3]{
+				D3D12_RESOURCE_BARRIER preGfx[5]{
 					MakeTransition(_revZTex.resource.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_DEPTH_WRITE),
 					MakeTransition(_payloadTex.resource.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET),
-					MakeTransition(_visibleClusters.resource.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
+					MakeTransition(_visibleClusters.resource.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+					MakeTransition(_counters.resource.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+					useSwRaster ? MakeTransition(_swVisBuf.resource.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS) : D3D12_RESOURCE_BARRIER{}
 				};
-				list->ResourceBarrier(3, preGfx);
+				UINT barCount = 3u;
+				if (needCountersSrv) {
+					++barCount;
+					countersState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+				}
+				if (useSwRaster) {
+					preGfx[barCount++] = MakeTransition(_swVisBuf.resource.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				}
+				list->ResourceBarrier(barCount, preGfx);
 			}
 
 			const D3D12_VIEWPORT vp{
@@ -1171,45 +1337,88 @@ namespace cs::features::scene_engine
 			list->SetGraphicsRoot32BitConstants(render::d3d12::D3D12ShaderPipeline::kRootConstants, 4, seedRc, 0);
 			list->DrawInstanced(3u, 1u, 0u, 0u);
 
-			// 2b. 4-Bucket Hardware Visibility Buffer Draw (Opaque1S, Opaque2S, Alpha1S, Alpha2S).
+			// 2b. 4-Bucket Hardware Visibility Buffer Draw (Large Opaque >= 36 px + All Alpha-Test Foliage).
 			list->OMSetRenderTargets(1, &rtvCpu, FALSE, &dsvCpu);
-			for (std::uint32_t b = 0u; b < kBucketCount; ++b) {
-				list->SetPipelineState(_hwPsos[b].get());
-				const std::uint32_t drawRc[4]{ 1u, b * kMaxClustersPerBucket, 0u, 0u };
-				list->SetGraphicsRoot32BitConstants(render::d3d12::D3D12ShaderPipeline::kRootConstants, 4, drawRc, 0);
-				list->ExecuteIndirect(
-					_drawSig.get(), 1u, _indirectArgs.resource.get(),
-					kOffDrawArgsBase + static_cast<std::uint64_t>(b) * sizeof(D3D12_DRAW_ARGUMENTS), nullptr, 0u);
+			if (_meshShadersActive) {
+				for (std::uint32_t b = 0u; b < kBucketCount; ++b) {
+					list->SetPipelineState(_meshPsos[b].get());
+					const std::uint32_t meshRc[4]{ b, b * kMaxClustersPerBucket, b, 0u };
+					list->SetGraphicsRoot32BitConstants(render::d3d12::D3D12ShaderPipeline::kRootConstants, 4, meshRc, 0);
+					list->ExecuteIndirect(
+						_dispatchMeshSig.get(), 1u, _indirectArgs.resource.get(),
+						kOffMeshArgsBase + static_cast<std::uint64_t>(b) * 16ull, nullptr, 0u);
+				}
+			} else {
+				for (std::uint32_t b = 0u; b < kBucketCount; ++b) {
+					list->SetPipelineState(_hwPsos[b].get());
+					const std::uint32_t drawRc[4]{ 1u, b * kMaxClustersPerBucket, 0u, 0u };
+					list->SetGraphicsRoot32BitConstants(render::d3d12::D3D12ShaderPipeline::kRootConstants, 4, drawRc, 0);
+					list->ExecuteIndirect(
+						_drawSig.get(), 1u, _indirectArgs.resource.get(),
+						kOffDrawArgsBase + static_cast<std::uint64_t>(b) * sizeof(D3D12_DRAW_ARGUMENTS), nullptr, 0u);
+				}
 			}
 			timer.EndScope(list, sub->timing, "D3D12::Nanite/RasterHW");
 
-			// 3. Export Hardware VisBuffer (D32_FLOAT + R32_UINT) -> 2-pixel-packed SharedVisTex (R32G32B32A32_UINT)
+			const std::uint32_t packedTexW = (a_params.renderWidth + 1u) / 2u;
+
+			// 2c. O2-5: SM6.6 64-bit InterlockedMax Compute Software Rasterizer for <36px Pure Opaque Micro-Clusters.
+			if (useSwRaster) {
+				timer.BeginScope(list, sub->timing, "D3D12::Nanite/RasterSW");
+				list->SetComputeRootSignature(rootSig);
+				list->SetComputeRootConstantBufferView(render::d3d12::D3D12ShaderPipeline::kFrameCbv, cbUpload.gpuAddress);
+
+				if (_swVisNeedsClear) {
+					list->SetPipelineState(_exportPso);
+					const std::uint32_t clrRc[4]{ 1u, 0u, 0u, 0u };
+					list->SetComputeRoot32BitConstants(render::d3d12::D3D12ShaderPipeline::kRootConstants, 4, clrRc, 0);
+					list->Dispatch((packedTexW + 7u) / 8u, (a_params.renderHeight + 7u) / 8u, 1u);
+					const auto swClrBar = MakeUavBarrier(_swVisBuf.resource.get());
+					list->ResourceBarrier(1, &swClrBar);
+					_swVisNeedsClear = false;
+				}
+
+				list->SetPipelineState(_swRasterPso);
+				for (std::uint32_t sb = 0u; sb < 2u; ++sb) {
+					const std::uint32_t swRc[4]{ sb, sb * kMaxClustersPerBucket, sb, 0u };
+					list->SetComputeRoot32BitConstants(render::d3d12::D3D12ShaderPipeline::kRootConstants, 4, swRc, 0);
+					list->ExecuteIndirect(
+						_dispatchSig.get(), 1u, _indirectArgs.resource.get(),
+						kOffSwArgsBase + static_cast<std::uint64_t>(sb) * 16ull, nullptr, 0u);
+				}
+				timer.EndScope(list, sub->timing, "D3D12::Nanite/RasterSW");
+			}
+
+			// 3. Export & Merge HW + SW VisBuffers (self-cleaning SwVis64) -> 2-pixel-packed SharedVisTex
 			timer.BeginScope(list, sub->timing, "D3D12::Nanite/Export");
 			{
-				const D3D12_RESOURCE_BARRIER toExp[2]{
+				D3D12_RESOURCE_BARRIER toExp[3]{
 					MakeTransition(_revZTex.resource.get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
-					MakeTransition(_payloadTex.resource.get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
+					MakeTransition(_payloadTex.resource.get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+					useSwRaster ? MakeUavBarrier(_swVisBuf.resource.get()) : D3D12_RESOURCE_BARRIER{}
 				};
-				list->ResourceBarrier(2, toExp);
+				list->ResourceBarrier(useSwRaster ? 3u : 2u, toExp);
 			}
 			list->SetComputeRootSignature(rootSig);
 			list->SetComputeRootConstantBufferView(render::d3d12::D3D12ShaderPipeline::kFrameCbv, cbUpload.gpuAddress);
 			list->SetPipelineState(_exportPso);
-			const std::uint32_t packedTexW = (a_params.renderWidth + 1u) / 2u;
+			const std::uint32_t expRc[4]{ 0u, 0u, 0u, 0u };
+			list->SetComputeRoot32BitConstants(render::d3d12::D3D12ShaderPipeline::kRootConstants, 4, expRc, 0);
 			list->Dispatch((packedTexW + 7u) / 8u, (a_params.renderHeight + 7u) / 8u, 1u);
 			timer.EndScope(list, sub->timing, "D3D12::Nanite/Export");
 
 			// Return all non-shared per-frame resources to deterministic COMMON baseline state.
-			const D3D12_RESOURCE_BARRIER cleanup[7]{
+			D3D12_RESOURCE_BARRIER cleanup[8]{
 				MakeTransition(_revZTex.resource.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON),
 				MakeTransition(_payloadTex.resource.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON),
 				MakeTransition(_visibleClusters.resource.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON),
 				MakeTransition(_candidates.resource.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
 				MakeTransition(_cellMask.resource.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON),
 				MakeTransition(_indirectArgs.resource.get(), indirectState, D3D12_RESOURCE_STATE_COMMON),
-				MakeTransition(_counters.resource.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON)
+				MakeTransition(_counters.resource.get(), countersState, D3D12_RESOURCE_STATE_COMMON),
+				useSwRaster ? MakeTransition(_swVisBuf.resource.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON) : D3D12_RESOURCE_BARRIER{}
 			};
-			list->ResourceBarrier(7, cleanup);
+			list->ResourceBarrier(useSwRaster ? 8u : 7u, cleanup);
 			batch.End();
 		}
 

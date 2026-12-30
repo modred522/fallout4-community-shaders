@@ -140,6 +140,9 @@ namespace cs::baker
 			std::vector<unsigned int> mlVerts(maxMeshlets * cs::nanite::kMaxClusterVerts);
 			std::vector<unsigned char> mlTris(maxMeshlets * cs::nanite::kMaxClusterTris * 3u);
 
+			// Disable normal-cone split weight on two-sided / alpha-tested foliage where cone culling is inactive,
+			// maximizing spatial packing density (tighter bounding spheres & fewer half-empty leaf clusters).
+			const float coneWeight = (a_mat.twoSided || a_mat.alphaTest) ? 0.0f : 0.25f;
 			const std::size_t mlCount = meshopt_buildMeshlets(
 				meshlets.data(),
 				mlVerts.data(),
@@ -151,7 +154,7 @@ namespace cs::baker
 				sizeof(MeshVertex),
 				cs::nanite::kMaxClusterVerts,
 				cs::nanite::kMaxClusterTris,
-				0.25f);
+				coneWeight);
 
 			std::uint8_t cFlags = cs::nanite::kClusterNone;
 			if (a_mat.twoSided) {
@@ -309,14 +312,15 @@ namespace cs::baker
 						if (curTris <= 24u) {
 							continue;
 						}
-						const bool isFoliageSub = st.mat.isFoliage || st.mat.alphaTest;
+						const bool isLeafCard = st.mat.alphaTest;
+						const bool isFoliageSub = st.mat.isFoliage || isLeafCard;
 						const std::size_t targetIdx = std::max<std::size_t>(12u, static_cast<std::size_t>(curTris * ratio) * 3u);
 						std::vector<std::uint32_t> simp(st.indices.size());
 						float err = 0.0f;
 						const unsigned int opts = isFoliageSub ? 0u : meshopt_SimplifyLockBorder;
 						const float* weights = isFoliageSub ? kFoliageAttrWeights : kAttrWeights;
 						const float maxErr = isFoliageSub ? 0.08f : 0.018f;
-						const std::size_t newCount = meshopt_simplifyWithAttributes(
+						std::size_t newCount = meshopt_simplifyWithAttributes(
 							simp.data(),
 							st.indices.data(),
 							st.indices.size(),
@@ -332,6 +336,33 @@ namespace cs::baker
 							maxErr,
 							opts,
 							&err);
+						// Unblock massive modular architectural NIFs (hundreds of tiny disconnected railings/bolts)
+						// that stall under LockBorder at L0 (>= 140 m): allow error-bounded SimplifyPrune while
+						// keeping all main walls, roofs, and silhouettes 100% intact.
+						if (!isFoliageSub && newCount > std::max<std::size_t>(targetIdx * 2u, 4500u)) {
+							std::vector<std::uint32_t> pruneSimp(st.indices.size());
+							float pruneErr = 0.0f;
+							const std::size_t pruneCount = meshopt_simplifyWithAttributes(
+								pruneSimp.data(),
+								st.indices.data(),
+								st.indices.size(),
+								&st.verts[0].pos[0],
+								st.verts.size(),
+								sizeof(MeshVertex),
+								st.attribs.data(),
+								sizeof(float) * 5u,
+								kAttrWeights,
+								5u,
+								nullptr,
+								targetIdx,
+								0.025f,
+								meshopt_SimplifyPrune,
+								&pruneErr);
+							if (pruneCount >= 3u && pruneCount < newCount) {
+								simp = std::move(pruneSimp);
+								newCount = pruneCount;
+							}
+						}
 						if (newCount >= 3u) {
 							simp.resize(newCount);
 							st.indices = std::move(simp);
@@ -349,7 +380,7 @@ namespace cs::baker
 			}
 			totalMeshArea = std::max(1.0, totalMeshArea);
 
-			constexpr int kMaxLevels = 5;
+			constexpr int kMaxLevels = 6;
 			float prevLevelError = 0.0f;
 
 			for (int lvl = 0; lvl < kMaxLevels; ++lvl) {
@@ -400,7 +431,7 @@ namespace cs::baker
 				// Topology & UV-preserving edge-collapse simplification (strictly NO meshopt_simplifySloppy,
 				// which voxel-scrambles curved silhouettes like water towers and destroys UVs!).
 				static constexpr float kSoftAttrWeights[5]{ 0.25f, 0.25f, 0.25f, 0.04f, 0.04f };
-				static constexpr float kLevelTargetErr[kMaxLevels]{ 0.06f, 0.12f, 0.20f, 0.28f, 0.35f };
+				static constexpr float kLevelTargetErr[kMaxLevels]{ 0.06f, 0.14f, 0.26f, 0.40f, 0.58f, 0.75f };
 				const float levelMaxErr = kLevelTargetErr[std::min(lvl, kMaxLevels - 1)];
 
 				std::size_t nextTotalTris = 0;
@@ -412,11 +443,16 @@ namespace cs::baker
 						nextTotalTris += curTris;
 						continue;
 					}
-					const bool isFoliageSub = st.mat.isFoliage || st.mat.alphaTest;
+					// Distinguish disconnected alpha-tested leaf cards from solid bark tree trunks so solid trunks
+					// stay watertight connected cylinders instead of getting shredded into disconnected triangles.
+					const bool isLeafCard = st.mat.alphaTest;
+					const bool isFoliageSub = st.mat.isFoliage || isLeafCard;
 					const std::size_t targetIdx = std::max<std::size_t>(12u, (curTris * 36u / 100u) * 3u);
 					std::vector<std::uint32_t> simp(st.indices.size());
 					float relErr = 0.0f;
-					const unsigned int opts = (lvl == 0 && !isFoliageSub) ? meshopt_SimplifyLockBorder : 0u;
+					const unsigned int opts =
+						(lvl == 0 && !isFoliageSub) ? meshopt_SimplifyLockBorder :
+													  ((!isLeafCard && lvl >= 1) ? meshopt_SimplifyPrune : 0u);
 					const float* weights = isFoliageSub ? kSoftAttrWeights : kAttrWeights;
 					std::size_t newCount = meshopt_simplifyWithAttributes(
 						simp.data(),
@@ -434,11 +470,11 @@ namespace cs::baker
 						levelMaxErr,
 						opts,
 						&relErr);
-					// If strict UV weight stalled on seam-heavy coarse geometry, relax UV weight slightly while staying
-					// 100% topology-preserving edge collapse (zero sloppy voxel distortion).
+					// Fallback 1: relax UV weight + enable error-bounded SimplifyPrune on seam/component-heavy geometry.
 					if (newCount >= st.indices.size() * 82u / 100u && curTris > 24u) {
 						float softErr = 0.0f;
 						std::vector<std::uint32_t> softSimp(st.indices.size());
+						const unsigned int softOpts = isLeafCard ? 0u : meshopt_SimplifyPrune;
 						const std::size_t softCount = meshopt_simplifyWithAttributes(
 							softSimp.data(),
 							st.indices.data(),
@@ -453,7 +489,7 @@ namespace cs::baker
 							nullptr,
 							targetIdx,
 							levelMaxErr,
-							0u,
+							softOpts,
 							&softErr);
 						if (softCount >= 3u && softCount < newCount) {
 							simp = std::move(softSimp);
@@ -461,11 +497,34 @@ namespace cs::baker
 							relErr = std::max(relErr, softErr);
 						}
 					}
-					if (newCount >= 3u && (!isFoliageSub ? (newCount < st.indices.size()) : (newCount <= st.indices.size() * 78u / 100u))) {
+					// Fallback 2 (coarse solid meshes lvl >= 1): pure topology-preserving meshopt_simplify with
+					// error-bounded SimplifyPrune (zero UV-seam lock, preserves original vertices & curved silhouettes,
+					// strictly NO sloppy voxel distortion). Unblocks complex buildings & dense tree trunks.
+					if (!isLeafCard && lvl >= 1 && newCount >= st.indices.size() * 82u / 100u && curTris > 32u) {
+						float topoErr = 0.0f;
+						std::vector<std::uint32_t> topoSimp(st.indices.size());
+						const std::size_t topoCount = meshopt_simplify(
+							topoSimp.data(),
+							st.indices.data(),
+							st.indices.size(),
+							&st.verts[0].pos[0],
+							st.verts.size(),
+							sizeof(MeshVertex),
+							targetIdx,
+							levelMaxErr,
+							meshopt_SimplifyPrune,
+							&topoErr);
+						if (topoCount >= 3u && topoCount < newCount) {
+							simp = std::move(topoSimp);
+							newCount = topoCount;
+							relErr = std::max(relErr, topoErr);
+						}
+					}
+					if (newCount >= 3u && (!isLeafCard ? (newCount < st.indices.size()) : (newCount <= st.indices.size() * 78u / 100u))) {
 						simp.resize(newCount);
 						st.indices = std::move(simp);
 						maxRelError = std::max(maxRelError, relErr);
-					} else if (isFoliageSub && curTris > 64u) {
+					} else if (isLeafCard && curTris > 48u) {
 						// Disconnected leaf-card islands cannot edge-collapse further; uniformly subsample
 						// representative full-size leaf triangles for far-range coarse LODs (lvl >= 1) while
 						// keeping L0 100% lush and preventing 20-38 clusters/tree explosions at 1-5 km!
@@ -484,7 +543,8 @@ namespace cs::baker
 					nextTotalTris += st.indices.size() / 3u;
 				}
 
-				if (nextTotalTris >= levelTris * 85u / 100u && lvl >= 1) {
+				// Prevent redundant duplicate LOD levels that waste VRAM without meaningful cluster reduction.
+				if (nextTotalTris >= levelTris * 85u / 100u) {
 					break;
 				}
 

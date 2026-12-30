@@ -10,7 +10,9 @@ static const uint kClusterAlphaTest = 1u << 1;
 static const uint kInvalidSlice = 0xFFFFu;
 static const uint kInvalidDescriptor = 0xFFFFFFFFu;
 static const uint kMaxClustersPerBucket = 524288u;  // 4 buckets x 524288 = 2097152 (matches D3D11 1:1; 2 pairs/texel in 1024x1024 SharedVisClustersTex)
-static const uint kMaxClusterVertsDraw = 192u;      // 64 tris x 3 verts
+static const uint kMaxClusterVertsDraw = 192u;      // 64 tris x 3 verts (VS fallback path)
+static const uint kMaxClusterVertsMesh = 128u;      // Matches cs::nanite::kMaxClusterVerts (SM6.6 Mesh Shader payload = 3.5 KB)
+static const uint kMaxClusterTrisMesh = 64u;        // Matches cs::nanite::kMaxClusterTris
 
 // Standard sampler indices matching D3D12Descriptors::StandardSampler.
 static const uint kSamplerPointClamp = 0u;
@@ -21,17 +23,25 @@ static const uint kSamplerAnisoWrap = 4u;
 
 // Counters buffer byte offsets (256 bytes total, RWByteAddressBuffer):
 //   0:        candidateCount
-//   4..19:    bucketCount[0..3] (0=Opaque1S, 1=Opaque2S, 2=Alpha1S, 3=Alpha2S)
+//   4..19:    hwBucketCount[0..3] (0=Opaque1S, 1=Opaque2S, 2=Alpha1S, 3=Alpha2S)
+//   20..27:   swBucketCount[0..1] (0=Opaque1S_SW top of bucket 0, 1=Opaque2S_SW top of bucket 1)
 //   32..43:   DispatchIndirect args for ClusterCull (groupsX, 1, 1)
 //   48..111:  4 x D3D12_DRAW_ARGUMENTS (16 bytes each: VertexCount=192, InstanceCount, StartVertex=0, StartInstance=0)
-//   112..127: PackMeta uint4(endPair0, endPair1, endPair2, totalPairs) for coalesced 2-pair SharedVisClustersTex packing
-//   128..139: DispatchIndirect args for Mode 5 PackSharedVisClusters ((totalPairs+63)/64, 1, 1)
+//   112..127: PackMeta0 uint4(eHw0, eHw1, eHw2, eHw3) for coalesced 2-pair SharedVisClustersTex packing
+//   128..143: DispatchIndirect args for Mode 5 PackSharedVisClusters ((totalPairs+63)/64, 1, 1, totalPairs)
+//   144..207: 4 x uint4(groupsX, groupsY, 1, clusterCount) for 2D Indirect DispatchMesh (groupsX <= 32768 < 65535 limit)
+//   208..239: 2 x uint4(groupsX, groupsY, 1, swCount) for 2D Indirect SW Raster Dispatch (Opaque1S_SW, Opaque2S_SW)
+//   240..255: PackMeta1 uint4(eSw0, eSw1, totalPairs, 0)
 static const uint kOffCandidateCount = 0u;
 static const uint kOffBucketCountBase = 4u;
+static const uint kOffSwBucketCountBase = 20u;
 static const uint kOffClusterCullArgs = 32u;
 static const uint kOffDrawArgsBase = 48u;
 static const uint kOffPackMeta = 112u;
 static const uint kOffPackDispatchArgs = 128u;
+static const uint kOffMeshArgsBase = 144u;
+static const uint kOffSwArgsBase = 208u;
+static const uint kOffPackMetaSw = 240u;
 
 struct SnanMesh
 {
@@ -101,6 +111,18 @@ struct VisVSOut
 	nointerpolation float AlphaRef: ALPHAREF;
 };
 
+struct VisMeshVertOut
+{
+	float4 Position: SV_Position;
+	float2 UV: TEXCOORD0;
+};
+
+struct VisMeshPrimOut
+{
+	nointerpolation uint Payload: PAYLOAD;
+	nointerpolation uint MatPacked: MATPACKED;  // low16 = albedoSlice, high16 = f32tof16(alphaRef)
+};
+
 // Constant buffer bound at b1 (kFrameCbv) — 416 bytes, 16-byte aligned.
 cbuffer NaniteVisFrameCB : register(b1)
 {
@@ -111,14 +133,14 @@ cbuffer NaniteVisFrameCB : register(b1)
 	float4 EffectiveEyeWorld;    // xyz = EyeWorldOrigin + WorldOffset, w = projFactor
 	float4 WorldOffsetAndError;  // xyz = WorldOffset, w = pixelErrorThreshold
 	float4 HiZParams;            // xy = halfRenderDim, zw = HiZMaxMip0Dim
-	uint4 Counts;                // x = instanceCount, y = maxCandidates, z = maxClustersPerBucket, w = options (bit0=hasHiZ, bit1=coneCull, bit2=disableCellMask)
+	uint4 Counts;                // x = instanceCount, y = maxCandidates, z = maxClustersPerBucket, w = options (bit0=hasHiZ, bit1=coneCull, bit2=disableCellMask, bit3=enableSwRaster)
 	float4 RenderParams;         // x = renderW, y = renderH, z = hizDepthEps, w = maxDrawDistance
-	float4 AtlasParams;          // x = atlasSize, y = mipBias, z = reserved, w = spherePad
+	float4 AtlasParams;          // x = atlasSize, y = mipBias, z = asfloat(swVisBufUavIdx), w = spherePad
 	uint4 SrvIndices0;           // x = Instances, y = Meshes, z = Groups, w = Clusters
 	uint4 SrvIndices1;           // x = Vertices, y = TriIndices, z = Materials, w = LoadedCellMask
 	uint4 SrvIndices2;           // x = HiZMax, y = NearRevZ, z = AlbedoAtlas, w = VisibleClustersSRV
 	uint4 UavIndices0;           // x = Counters (RWByteAddress), y = Candidates, z = VisibleClustersUAV, w = SharedVisClustersTex
-	uint4 UavIndices1;           // x = RevZTexSRV (R32_FLOAT), y = PayloadTexSRV (R32_UINT), z = SharedVisTex (R32G32B32A32_UINT UAV), w = Reserved
+	uint4 UavIndices1;           // x = RevZTexSRV (R32_FLOAT), y = PayloadTexSRV (R32_UINT), z = SharedVisTex (R32G32B32A32_UINT UAV), w = CountersSRV (ByteAddress)
 };
 
 float3 UnpackLocalPosition(SnanCluster cl, SnanVertex v)
@@ -141,6 +163,17 @@ uint LoadTriVertexIndex(ByteAddressBuffer triIndices, uint firstTriByte, uint ve
 	uint byteAddr = firstTriByte + vertexId;
 	uint word = triIndices.Load(byteAddr & ~3u);
 	return (word >> ((byteAddr & 3u) * 8u)) & 0xFFu;
+}
+
+uint3 LoadTriIndices3(ByteAddressBuffer triIndices, uint firstTriByte, uint triIdx)
+{
+	uint baseAddr = firstTriByte + triIdx * 3u;
+	uint aligned = baseAddr & ~3u;
+	uint shift = (baseAddr & 3u) * 8u;
+	uint w0 = triIndices.Load(aligned);
+	uint w1 = (shift >= 16u) ? triIndices.Load(aligned + 4u) : 0u;
+	uint packed = (shift == 0u) ? w0 : ((w0 >> shift) | (w1 << (32u - shift)));
+	return uint3(packed & 0xFFu, (packed >> 8u) & 0xFFu, (packed >> 16u) & 0xFFu);
 }
 
 uint MakePayload(uint visSlot, uint triIdx)

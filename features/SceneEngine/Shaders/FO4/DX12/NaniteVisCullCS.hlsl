@@ -137,6 +137,16 @@ bool IsClusterBackfacing(SnanInstance inst, float3 worldCenter, float worldRadiu
 	return dot(toCluster, worldAxis) >= cutoff * dist + worldRadius * 1.06 + 4.0;
 }
 
+uint4 MakeMeshArgs(uint count)
+{
+	if (count == 0u)
+		return uint4(0u, 0u, 1u, 0u);
+	// D3D12 guarantees ThreadGroupCountX <= 65535; split counts > 32768 into compact 2D grids (<= 16 rows for 524288).
+	uint gy = (count <= 32768u) ? 1u : ((count + 32767u) >> 15u);
+	uint gx = (count + gy - 1u) / gy;
+	return uint4(gx, gy, 1u, count);
+}
+
 [numthreads(64, 1, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
 	RWByteAddressBuffer counters = ResourceDescriptorHeap[UavIndices0.x];
 
@@ -163,53 +173,83 @@ bool IsClusterBackfacing(SnanInstance inst, float3 worldCenter, float worldRadiu
 			uint c1 = min(counters.Load(kOffBucketCountBase + 4u), Counts.z);
 			uint c2 = min(counters.Load(kOffBucketCountBase + 8u), Counts.z);
 			uint c3 = min(counters.Load(kOffBucketCountBase + 12u), Counts.z);
-			// D3D12_DRAW_ARGUMENTS: VertexCountPerInstance=192, InstanceCount=count, StartVertex=0, StartInstance=0
+			// SW micro-cluster counts grow downward from the top of Buckets 0 & 1 (zero extra SharedVisClustersTex VRAM!).
+			uint sw0 = min(counters.Load(kOffSwBucketCountBase + 0u), Counts.z - c0);
+			uint sw1 = min(counters.Load(kOffSwBucketCountBase + 4u), Counts.z - c1);
+
+			// D3D12_DRAW_ARGUMENTS (VS fallback)
 			counters.Store4(kOffDrawArgsBase + 0u, uint4(kMaxClusterVertsDraw, c0, 0u, 0u));
 			counters.Store4(kOffDrawArgsBase + 16u, uint4(kMaxClusterVertsDraw, c1, 0u, 0u));
 			counters.Store4(kOffDrawArgsBase + 32u, uint4(kMaxClusterVertsDraw, c2, 0u, 0u));
 			counters.Store4(kOffDrawArgsBase + 48u, uint4(kMaxClusterVertsDraw, c3, 0u, 0u));
 
+			// Coalesced 2-pair pack metadata for all 4 HW ranges + 2 SW top-of-bucket ranges.
 			uint e0 = (c0 + 1u) >> 1u;
 			uint e1 = e0 + ((c1 + 1u) >> 1u);
 			uint e2 = e1 + ((c2 + 1u) >> 1u);
-			uint totalPairs = e2 + ((c3 + 1u) >> 1u);
-			counters.Store4(kOffPackMeta, uint4(e0, e1, e2, totalPairs));
-			counters.Store3(kOffPackDispatchArgs, uint3((totalPairs + 63u) / 64u, 1u, 1u));
+			uint e3 = e2 + ((c3 + 1u) >> 1u);
+			// SW range [Counts.z - sw .. Counts.z - 1] spans texels [firstTex .. (Counts.z/2) - 1].
+			uint sw0Pairs = (sw0 > 0u) ? ((Counts.z >> 1u) - ((Counts.z - sw0) >> 1u)) : 0u;
+			uint sw1Pairs = (sw1 > 0u) ? ((Counts.z >> 1u) - ((Counts.z - sw1) >> 1u)) : 0u;
+			uint eSw0 = e3 + sw0Pairs;
+			uint totalPairs = eSw0 + sw1Pairs;
+
+			counters.Store4(kOffPackMeta, uint4(e0, e1, e2, e3));
+			counters.Store4(kOffPackDispatchArgs, uint4((totalPairs + 63u) / 64u, 1u, 1u, totalPairs));
+			counters.Store4(kOffPackMetaSw, uint4(eSw0, totalPairs, sw0, sw1));
+
+			// 4 x D3D12_DISPATCH_MESH_ARGUMENTS + exact cluster count in .w (2D grid obeying X <= 65535).
+			counters.Store4(kOffMeshArgsBase + 0u, MakeMeshArgs(c0));
+			counters.Store4(kOffMeshArgsBase + 16u, MakeMeshArgs(c1));
+			counters.Store4(kOffMeshArgsBase + 32u, MakeMeshArgs(c2));
+			counters.Store4(kOffMeshArgsBase + 48u, MakeMeshArgs(c3));
+
+			// 2 x D3D12_DISPATCH_ARGUMENTS for O2-5 SW Raster (Opaque1S_SW, Opaque2S_SW; 2D grid obeying X <= 65535).
+			counters.Store4(kOffSwArgsBase + 0u, MakeMeshArgs(sw0));
+			counters.Store4(kOffSwArgsBase + 16u, MakeMeshArgs(sw1));
 		}
 		return;
 	}
 
 	if (Mode == 5u) {
 		uint4 meta = counters.Load4(kOffPackMeta);
+		uint4 metaSw = counters.Load4(kOffPackMetaSw);
 		uint tid = dtid.x;
-		if (tid >= meta.w)
+		if (tid >= metaSw.y)
 			return;
 
-		uint b = 0u;
-		uint localPair = tid;
-		if (tid < meta.x) {
-			b = 0u;
-			localPair = tid;
-		} else if (tid < meta.y) {
-			b = 1u;
-			localPair = tid - meta.x;
-		} else if (tid < meta.z) {
-			b = 2u;
-			localPair = tid - meta.y;
+		uint globalSlot0 = 0u;
+		if (tid < meta.w) {
+			uint b = 0u;
+			uint localPair = tid;
+			if (tid < meta.x) {
+				b = 0u;
+				localPair = tid;
+			} else if (tid < meta.y) {
+				b = 1u;
+				localPair = tid - meta.x;
+			} else if (tid < meta.z) {
+				b = 2u;
+				localPair = tid - meta.y;
+			} else {
+				b = 3u;
+				localPair = tid - meta.z;
+			}
+			globalSlot0 = b * kMaxClustersPerBucket + (localPair << 1u);
 		} else {
-			b = 3u;
-			localPair = tid - meta.z;
+			uint swB = (tid < metaSw.x) ? 0u : 1u;
+			uint swCount = (swB == 0u) ? metaSw.z : metaSw.w;
+			uint swPairIdx = (swB == 0u) ? (tid - meta.w) : (tid - metaSw.x);
+			uint firstEvenSlot = (Counts.z - swCount) & ~1u;
+			globalSlot0 = swB * kMaxClustersPerBucket + firstEvenSlot + (swPairIdx << 1u);
 		}
 
-		uint bCount = min(counters.Load(kOffBucketCountBase + b * 4u), Counts.z);
-		uint slot0 = localPair << 1u;
-		uint globalSlot0 = b * kMaxClustersPerBucket + slot0;
 		RWStructuredBuffer<uint2> visIn = ResourceDescriptorHeap[UavIndices0.z];
 		RWTexture2D<uint4> sharedVisClusters = ResourceDescriptorHeap[UavIndices0.w];
 
 		uint2 pair0 = visIn[globalSlot0];
-		uint2 pair1 = (slot0 + 1u < bCount) ? visIn[globalSlot0 + 1u] : uint2(0u, 0u);
-		uint texIdx = globalSlot0 >> 1u;  // 0..1048575 -> 1024x1024 R32G32B32A32_UINT (2 pairs/texel, zero race)
+		uint2 pair1 = visIn[globalSlot0 + 1u];
+		uint texIdx = globalSlot0 >> 1u;  // 0..1048575 -> 1024x1024 R32G32B32A32_UINT (2 pairs/texel)
 		sharedVisClusters[uint2(texIdx & 1023u, texIdx >> 10u)] = uint4(pair0.x, pair0.y, pair1.x, pair1.y);
 		return;
 	}
@@ -294,10 +334,11 @@ bool IsClusterBackfacing(SnanInstance inst, float3 worldCenter, float worldRadiu
 		return;
 	}
 
-	// Mode 2: Tight cluster culling -> 4-bucket linear VisibleClusters (524288/bucket, 1:1 parity with D3D11).
+	// Mode 2: Tight cluster culling -> 4 HW buckets + 2 O2-5 SW micro-cluster buckets (top of Buckets 0 & 1).
 	uint candCount = min(counters.Load(kOffCandidateCount), Counts.y);
 	uint tid = dtid.x;
-	bool keep = false;
+	bool keepHw = false;
+	bool keepSw = false;
 	uint bucket = 0u;
 	uint2 pair = uint2(0u, 0u);
 
@@ -314,12 +355,32 @@ bool IsClusterBackfacing(SnanInstance inst, float3 worldCenter, float worldRadiu
 				dot(inst.Row2.xyz, cl.BoundSphere.xyz) + inst.Row2.w);
 			float worldRadius = cl.BoundSphere.w * inst.UniformScale;
 			uint cFlags = (cl.TriCountMatFlags >> 8u) & 0xFFu;
-			if (!SphereOutsideFrustum(worldCenter, worldRadius) &&
+
+			// O2-2: Resolution-independent per-cluster sub-pixel culling beyond 350 m.
+			float clDist = max(1.0, length(worldCenter - EffectiveEyeWorld.xyz) - worldRadius);
+			float clDistM = clDist * (1.0 / 70.0);
+			float clFarBlend = smoothstep(350.0, 1800.0, clDistM);
+			float minClDiamPx = clFarBlend * 1.15;
+			float clDiamPx = (worldRadius * 2.0 * EffectiveEyeWorld.w) / clDist;
+			bool subPixel = (minClDiamPx > 0.0) && (clDiamPx < minClDiamPx);
+
+			if (!subPixel &&
+				!SphereOutsideFrustum(worldCenter, worldRadius) &&
 				!IsClusterBackfacing(inst, worldCenter, worldRadius, cl.PackedCone, cFlags) &&
 				!IsSphereOccludedByHiZ(worldCenter, worldRadius)) {
-				keep = true;
-				bucket = (((cFlags & kClusterAlphaTest) != 0u) ? 2u : 0u) |
-				         (((cFlags & kClusterTwoSided) != 0u) ? 1u : 0u);
+				bool isAlpha = (cFlags & kClusterAlphaTest) != 0u;
+				bool isTwoSided = (cFlags & kClusterTwoSided) != 0u;
+				// O2-5: Route pure opaque micro-clusters (< 36 px sphere diameter, strictly in front of near plane)
+				// to SM6.6 Int64 CS software rasterizer (eliminates 2x2 quad helper waste on 76%+ of distant clusters!).
+				bool routeSw = ((Counts.w & 8u) != 0u) && !isAlpha &&
+				               (clDist > worldRadius * 1.5 + 128.0) && (clDiamPx < 36.0);
+				if (routeSw) {
+					keepSw = true;
+					bucket = isTwoSided ? 1u : 0u;
+				} else {
+					keepHw = true;
+					bucket = (isAlpha ? 2u : 0u) | (isTwoSided ? 1u : 0u);
+				}
 			}
 		}
 	}
@@ -328,7 +389,7 @@ bool IsClusterBackfacing(SnanInstance inst, float3 worldCenter, float worldRadiu
 
 	[unroll] for (uint b = 0u; b < 4u; ++b)
 	{
-		bool inB = keep && (bucket == b);
+		bool inB = keepHw && (bucket == b);
 		uint wCount = WaveActiveCountBits(inB);
 		uint wBase = 0u;
 		if (wCount > 0u && WaveIsFirstLane()) {
@@ -340,6 +401,28 @@ bool IsClusterBackfacing(SnanInstance inst, float3 worldCenter, float worldRadiu
 			if (localSlot < Counts.z) {
 				uint globalSlot = b * kMaxClustersPerBucket + localSlot;
 				visOut[globalSlot] = pair;
+			}
+		}
+	}
+
+	if ((Counts.w & 8u) != 0u) {
+		[unroll] for (uint sb = 0u; sb < 2u; ++sb)
+		{
+			bool inSw = keepSw && (bucket == sb);
+			uint wCount = WaveActiveCountBits(inSw);
+			uint wBase = 0u;
+			if (wCount > 0u && WaveIsFirstLane()) {
+				counters.InterlockedAdd(kOffSwBucketCountBase + sb * 4u, wCount, wBase);
+			}
+			wBase = WaveReadLaneFirst(wBase);
+			if (inSw) {
+				uint swIdx = wBase + WavePrefixCountBits(inSw);
+				if (swIdx < Counts.z) {
+					// Grow downward from top of Bucket 0/1 so HW & SW share VisibleClusters with zero extra VRAM!
+					uint localSlot = (Counts.z - 1u) - swIdx;
+					uint globalSlot = sb * kMaxClustersPerBucket + localSlot;
+					visOut[globalSlot] = pair;
+				}
 			}
 		}
 	}

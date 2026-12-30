@@ -80,6 +80,11 @@ namespace cs::render::d3d12
 			return HasSm66Compute() && int64Ops;
 		}
 
+		[[nodiscard]] bool HasMeshShaders() const noexcept
+		{
+			return meshShaderAvailable && HasSm66Compute() && device5Available;
+		}
+
 		std::string adapterName;
 		std::uint32_t vendorId = 0;
 		std::uint32_t deviceId = 0;
