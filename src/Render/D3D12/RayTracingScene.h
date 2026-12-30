@@ -219,9 +219,13 @@ namespace cs::render::d3d12
 		{
 			const RE::BSGeometry* geometry = nullptr;
 			std::uint64_t assetKey = 0;
+			BlasAsset* cachedAsset = nullptr;
 			std::uint32_t materialId = 0;
+			std::uint32_t savedIndexCount = 0;
 			float transform3x4[3][4]{};
 			bool active = false;
+			bool deferred = false;
+			std::uint8_t savedFlags = 0;
 			bool isAlphaTest = false;
 			bool isTwoSided = false;
 			bool castsShadows = true;
@@ -232,6 +236,7 @@ namespace cs::render::d3d12
 		{
 			const RE::BSGeometry* geometry = nullptr;
 			std::uint64_t assetKey = 0;
+			BlasAsset* cachedAsset = nullptr;
 			std::uint32_t materialId = 0;
 			std::uint32_t extraSlot = 0;
 			bool isMoving = false;
@@ -239,7 +244,7 @@ namespace cs::render::d3d12
 			bool isAlphaTest = false;
 			bool isTwoSided = false;
 			bool castsShadows = true;
-			std::uint64_t lastSeenFrame = 0;
+			std::uint64_t lastSeenEpoch = 0;
 		};
 
 		struct DynamicActorShape
@@ -333,6 +338,8 @@ namespace cs::render::d3d12
 		[[nodiscard]] bool EnsureDebugTarget(std::uint32_t a_width, std::uint32_t a_height) noexcept;
 		void RefreshCanonicalDepthSrv12() noexcept;
 
+		[[nodiscard]] bool ShouldAdmitBound(const RE::NiBound& a_bound) const noexcept;
+		void PromoteDeferredSlots() noexcept;
 		void SyncExtraLeaves() noexcept;
 		void SyncTerrainCells() noexcept;
 		void SyncDynamicActors(const engine::WorldCameraRecord& a_camera) noexcept;
@@ -374,6 +381,15 @@ namespace cs::render::d3d12
 		std::uint32_t _lastWorldId = 0;
 		bool _hasLastCameraPos = false;
 		DirectX::XMFLOAT3 _lastCameraPos{ 0.0f, 0.0f, 0.0f };
+		bool _hasLastAdmissionPos = false;
+		DirectX::XMFLOAT3 _lastAdmissionPos{ 0.0f, 0.0f, 0.0f };
+		std::uint64_t _extraSyncEpoch = 0;
+
+		// Phase O4-2: Zero-scan steady-state queues + reusable TLAS staging vectors (0 heap allocs/frame!).
+		std::vector<std::uint64_t> _pendingPackKeys;
+		std::vector<std::uint64_t> _pendingBlasKeys;
+		std::vector<D3D12_RAYTRACING_INSTANCE_DESC> _tlasDescs;
+		std::vector<RtInstanceMeta> _tlasMetas;
 
 		// Layer 3: Player & nearby NPCs
 		std::unordered_map<const RE::BSGeometry*, DynamicActorShape> _actorShapes;

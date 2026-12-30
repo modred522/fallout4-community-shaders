@@ -299,7 +299,7 @@ namespace cs::render::d3d12
 		_lastBatchBytes = 0;
 	}
 
-	std::uint32_t SharedGeometryRing::CreateChunk(bool a_skinned) noexcept
+	std::uint32_t SharedGeometryRing::CreateChunk(bool a_skinned, bool a_indexed) noexcept
 	{
 		if (!_backend || !_backend->IsReady()) {
 			return UINT32_MAX;
@@ -309,38 +309,43 @@ namespace cs::render::d3d12
 
 		auto chunk = std::make_unique<GeometryPoolChunk>();
 		chunk->maxVertices = kChunkMaxVertices;
-		chunk->maxIndices = kChunkMaxIndices;
+		chunk->maxIndices = a_indexed ? kChunkMaxIndices : 0u;
 		chunk->hasSkin = a_skinned;
+		chunk->hasIndex = a_indexed;
 
 		const std::uint32_t posBytes = chunk->maxVertices * 12u;
 		const std::uint32_t attrBytes = chunk->maxVertices * 8u;
-		const std::uint32_t idxBytes = chunk->maxIndices * 2u;
+		const std::uint32_t idxBytes = a_indexed ? (chunk->maxIndices * 2u) : 0u;
 		const std::uint32_t skinBytes = a_skinned ? (chunk->maxVertices * 12u) : 0u;
 
 		chunk->posBuf = CreateDefaultBuffer(
 			dev12, posBytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON, "RT/GeoChunkPos");
 		chunk->attrBuf = CreateDefaultBuffer(
 			dev12, attrBytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON, "RT/GeoChunkAttr");
-		chunk->idxBuf = CreateDefaultBuffer(
-			dev12, idxBytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON, "RT/GeoChunkIdx");
+		if (a_indexed) {
+			chunk->idxBuf = CreateDefaultBuffer(
+				dev12, idxBytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON, "RT/GeoChunkIdx");
+		}
 		if (a_skinned) {
 			chunk->skinBuf = CreateDefaultBuffer(
 				dev12, skinBytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON, "RT/GeoChunkSkin");
 		}
-		if (!chunk->posBuf || !chunk->attrBuf || !chunk->idxBuf || (a_skinned && !chunk->skinBuf)) {
-			L->error("SharedGeometryRing failed to allocate D3D12 DEFAULT geometry chunk (skinned={})", a_skinned);
+		if (!chunk->posBuf || !chunk->attrBuf || (a_indexed && !chunk->idxBuf) || (a_skinned && !chunk->skinBuf)) {
+			L->error("SharedGeometryRing failed to allocate D3D12 DEFAULT geometry chunk (skinned={}, indexed={})", a_skinned, a_indexed);
 			return UINT32_MAX;
 		}
 
 		CreateRawBufferDescriptors(dev12, desc, chunk->posBuf.get(), posBytes, chunk->posSrv, chunk->posUav);
 		CreateRawBufferDescriptors(dev12, desc, chunk->attrBuf.get(), attrBytes, chunk->attrSrv, chunk->attrUav);
-		CreateRawBufferDescriptors(dev12, desc, chunk->idxBuf.get(), idxBytes, chunk->idxSrv, chunk->idxUav);
+		if (a_indexed) {
+			CreateRawBufferDescriptors(dev12, desc, chunk->idxBuf.get(), idxBytes, chunk->idxSrv, chunk->idxUav);
+		}
 		if (a_skinned) {
 			CreateRawBufferDescriptors(dev12, desc, chunk->skinBuf.get(), skinBytes, chunk->skinSrv, chunk->skinUav);
 		}
 		if (chunk->posSrv == kInvalidDescriptorIndex || chunk->posUav == kInvalidDescriptorIndex ||
 			chunk->attrSrv == kInvalidDescriptorIndex || chunk->attrUav == kInvalidDescriptorIndex ||
-			chunk->idxSrv == kInvalidDescriptorIndex || chunk->idxUav == kInvalidDescriptorIndex) {
+			(a_indexed && (chunk->idxSrv == kInvalidDescriptorIndex || chunk->idxUav == kInvalidDescriptorIndex))) {
 			ReleaseChunkDeferred(*chunk, 0);
 			return UINT32_MAX;
 		}
@@ -359,22 +364,25 @@ namespace cs::render::d3d12
 		if (a_vertexCount == 0u || a_vertexCount > kChunkMaxVertices || a_indexCount > kChunkMaxIndices) {
 			return {};
 		}
+		// Phase O4-2: Separate indexed vs non-indexed (BSMergeInstancedTriShape) chunks so non-indexed chunks
+		// allocate 0 bytes of idxBuf (saves 2.0 MiB/chunk = ~100-130 MiB VRAM in Boston!).
+		const bool needIdx = (a_indexCount > 0u);
 		// Align index base to 8 indices (16 bytes) so uint4 unpack writes cleanly without overlapping neighbors!
-		const std::uint32_t alignedIdxCount = (a_indexCount + 7u) & ~7u;
+		const std::uint32_t alignedIdxCount = needIdx ? ((a_indexCount + 7u) & ~7u) : 0u;
 
 		for (std::uint32_t i = 0; i < _chunks.size(); ++i) {
 			auto& c = *_chunks[i];
-			if (c.hasSkin != a_skinned) {
+			if (c.hasSkin != a_skinned || c.hasIndex != needIdx) {
 				continue;
 			}
 			if (c.usedVertices + a_vertexCount <= c.maxVertices &&
-				c.usedIndices + alignedIdxCount <= c.maxIndices) {
+				(!needIdx || c.usedIndices + alignedIdxCount <= c.maxIndices)) {
 				GeometryPoolAllocation alloc{};
 				alloc.chunkIndex = i;
 				alloc.vertexBase = c.usedVertices;
 				alloc.vertexCount = a_vertexCount;
 				c.usedVertices += a_vertexCount;
-				if (a_indexCount > 0u) {
+				if (needIdx) {
 					alloc.indexBase = c.usedIndices;
 					alloc.indexCount = a_indexCount;
 					c.usedIndices += alignedIdxCount;
@@ -383,7 +391,7 @@ namespace cs::render::d3d12
 			}
 		}
 
-		const std::uint32_t newId = CreateChunk(a_skinned);
+		const std::uint32_t newId = CreateChunk(a_skinned, needIdx);
 		if (newId == UINT32_MAX) {
 			return {};
 		}
@@ -393,7 +401,7 @@ namespace cs::render::d3d12
 		alloc.vertexBase = 0;
 		alloc.vertexCount = a_vertexCount;
 		c.usedVertices = a_vertexCount;
-		if (a_indexCount > 0u) {
+		if (needIdx) {
 			alloc.indexBase = 0;
 			alloc.indexCount = a_indexCount;
 			c.usedIndices = alignedIdxCount;
@@ -584,7 +592,7 @@ namespace cs::render::d3d12
 			barriers[count++] = MakeTransitionBarrier(c.attrBuf.get(), c.attrState, a_targetPosAttrState);
 			c.attrState = a_targetPosAttrState;
 		}
-		if (c.idxState != a_targetIdxState) {
+		if (c.hasIndex && c.idxBuf && c.idxState != a_targetIdxState) {
 			barriers[count++] = MakeTransitionBarrier(c.idxBuf.get(), c.idxState, a_targetIdxState);
 			c.idxState = a_targetIdxState;
 		}

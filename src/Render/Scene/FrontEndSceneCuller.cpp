@@ -730,8 +730,10 @@ namespace cs::engine
 					if (camStable) {
 						auto hizSnap = cs::render::SharedHiZ::GetCpuHiZSnapshot();
 						const std::uint32_t curFrame = GetFrameCount();
+						// Phase O4-1: Allow up to 5-frame readback age (matches 4-slot async ring under DXGI Flip & DLSS-G;
+						// still strictly guarded by snapMove < 256 & conservative sphere dilation camMovePad).
 						if (hizSnap && hizSnap->valid &&
-							curFrame >= hizSnap->frameCount && (curFrame - hizSnap->frameCount) <= 3u) {
+							curFrame >= hizSnap->frameCount && (curFrame - hizSnap->frameCount) <= 5u) {
 							const float sdx = curPos.x - hizSnap->camOrigin.x;
 							const float sdy = curPos.y - hizSnap->camOrigin.y;
 							const float sdz = curPos.z - hizSnap->camOrigin.z;

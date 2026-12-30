@@ -74,6 +74,7 @@ namespace cs::render::d3d12
 		std::uint32_t usedIndices = 0;
 		std::uint64_t bytesAllocated = 0;
 		bool hasSkin = false;
+		bool hasIndex = true;
 	};
 
 	struct GeometryPoolAllocation
@@ -207,7 +208,7 @@ namespace cs::render::d3d12
 
 	private:
 		[[nodiscard]] bool CompileD3D11Shaders(std::string* a_error) noexcept;
-		[[nodiscard]] std::uint32_t CreateChunk(bool a_skinned) noexcept;
+		[[nodiscard]] std::uint32_t CreateChunk(bool a_skinned, bool a_indexed) noexcept;
 		void ReleaseChunkDeferred(GeometryPoolChunk& a_chunk, std::uint64_t a_retireFence) noexcept;
 
 		D3D12Backend* _backend = nullptr;

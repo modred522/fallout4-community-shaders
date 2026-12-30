@@ -113,9 +113,12 @@ namespace cs::render
 			std::unique_ptr<buffer::Texture2D> maxMip2Staging;
 			std::uint32_t currMaxIdx = 0;
 
-			// Phase G5-3c: 2-slot async CPU staging ring (~10 KB/slot, DO_NOT_WAIT -> 0.000 ms GPU stall).
-			std::array<winrt::com_ptr<ID3D11Texture2D>, 2> cpuStaging;
-			std::array<StagingMeta, 2> cpuStagingMeta{};
+			// Phase O4-1: 4-slot async CPU staging ring (~40 KB total, DO_NOT_WAIT -> 0.000 ms GPU stall).
+			// Fixes the 2-slot ping-pong deadlock where DXGI Flip (2-3 frames) and DLSS-G (3-4 frames)
+			// always returned DXGI_ERROR_WAS_STILL_DRAWING on the 1-frame-old slot!
+			static constexpr std::uint32_t kCpuStagingSlots = 4u;
+			std::array<winrt::com_ptr<ID3D11Texture2D>, kCpuStagingSlots> cpuStaging;
+			std::array<StagingMeta, kCpuStagingSlots> cpuStagingMeta{};
 			std::uint32_t cpuStagingWriteIdx = 0;
 			std::uint32_t cpuStagingW = 0;
 			std::uint32_t cpuStagingH = 0;
@@ -223,14 +226,15 @@ namespace cs::render
 		void ClearCpuReadbackState(bool a_releaseTextures) noexcept
 		{
 			if (a_releaseTextures) {
-				g_state.cpuStaging[0] = nullptr;
-				g_state.cpuStaging[1] = nullptr;
+				for (auto& st : g_state.cpuStaging)
+					st = nullptr;
 				g_state.cpuStagingW = 0;
 				g_state.cpuStagingH = 0;
 				g_state.cpuStagingMip = 0;
 			}
-			g_state.cpuStagingMeta[0].hasData = false;
-			g_state.cpuStagingMeta[1].hasData = false;
+			for (auto& meta : g_state.cpuStagingMeta)
+				meta.hasData = false;
+			g_state.cpuStagingWriteIdx = 0u;
 			std::scoped_lock lock(g_state.cpuSnapshotMutex);
 			g_state.publishedCpuSnapshot.reset();
 		}
@@ -246,8 +250,12 @@ namespace cs::render
 			}
 			const std::uint32_t w = (std::max)(1u, a_max0W >> mip);
 			const std::uint32_t h = (std::max)(1u, a_max0H >> mip);
-			if (g_state.cpuStaging[0] && g_state.cpuStaging[1] &&
-				g_state.cpuStagingW == w && g_state.cpuStagingH == h && g_state.cpuStagingMip == mip) {
+			bool allReady = (g_state.cpuStagingW == w && g_state.cpuStagingH == h && g_state.cpuStagingMip == mip);
+			for (std::uint32_t i = 0u; allReady && i < State::kCpuStagingSlots; ++i) {
+				if (!g_state.cpuStaging[i])
+					allReady = false;
+			}
+			if (allReady) {
 				return true;
 			}
 			ClearCpuReadbackState(/*a_releaseTextures=*/true);
@@ -260,7 +268,7 @@ namespace cs::render
 			desc.SampleDesc.Count = 1u;
 			desc.Usage = D3D11_USAGE_STAGING;
 			desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-			for (std::uint32_t i = 0u; i < 2u; ++i) {
+			for (std::uint32_t i = 0u; i < State::kCpuStagingSlots; ++i) {
 				if (FAILED(g_state.device->CreateTexture2D(&desc, nullptr, g_state.cpuStaging[i].put()))) {
 					ClearCpuReadbackState(/*a_releaseTextures=*/true);
 					return false;
@@ -293,66 +301,75 @@ namespace cs::render
 			if (!EnsureCpuStaging(a_max0W, a_max0H))
 				return;
 
-			// Step 1: Non-blocking Map(DO_NOT_WAIT) of the previous frame's staging slot -> 0.000 ms GPU stall.
-			const std::uint32_t readIdx = 1u - g_state.cpuStagingWriteIdx;
-			auto& readMeta = g_state.cpuStagingMeta[readIdx];
-			if (readMeta.hasData && g_state.cpuStaging[readIdx]) {
+			// Step 1: Non-blocking Map(DO_NOT_WAIT) newest-to-oldest across the 4-slot ring -> 0.000 ms GPU stall!
+			// Always publishes the freshest GPU-completed Hi-Z frame (age 1 on low-latency, age 2-3 on Flip/DLSS-G).
+			constexpr std::uint32_t kSlots = State::kCpuStagingSlots;
+			const std::uint32_t writeIdx = g_state.cpuStagingWriteIdx;
+			for (std::uint32_t age = 1u; age < kSlots; ++age) {
+				const std::uint32_t readIdx = (writeIdx + kSlots - age) % kSlots;
+				auto& readMeta = g_state.cpuStagingMeta[readIdx];
+				if (!readMeta.hasData || !g_state.cpuStaging[readIdx])
+					continue;
 				D3D11_MAPPED_SUBRESOURCE mapped{};
 				const HRESULT hr = a_context->Map(g_state.cpuStaging[readIdx].get(), 0u, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
-				if (SUCCEEDED(hr)) {
-					auto snap = std::make_shared<CpuHiZSnapshot>();
-					const std::uint32_t w0 = g_state.cpuStagingW;
-					const std::uint32_t h0 = g_state.cpuStagingH;
-					snap->width = w0;
-					snap->height = h0;
-					snap->mipShift = readMeta.mipShift;
-					snap->activeHalfW = readMeta.activeHalfW;
-					snap->activeHalfH = readMeta.activeHalfH;
-					snap->viewProj = readMeta.viewProj;
-					snap->posAdjust = readMeta.posAdjust;
-					snap->camOrigin = readMeta.camOrigin;
-					snap->frameCount = readMeta.frameCount;
-					snap->level0.resize(static_cast<std::size_t>(w0) * h0);
-					const auto* srcBytes = static_cast<const std::uint8_t*>(mapped.pData);
-					for (std::uint32_t y = 0u; y < h0; ++y) {
-						std::memcpy(
-							snap->level0.data() + static_cast<std::size_t>(y) * w0,
-							srcBytes + static_cast<std::size_t>(y) * mapped.RowPitch,
-							static_cast<std::size_t>(w0) * sizeof(float));
-					}
-					a_context->Unmap(g_state.cpuStaging[readIdx].get(), 0u);
-					readMeta.hasData = false;
+				if (FAILED(hr))
+					continue;
 
-					const auto buildMaxLevel = [](const std::vector<float>& a_src, std::uint32_t a_sw, std::uint32_t a_sh,
-												   std::vector<float>& a_dst, std::uint32_t& a_dw, std::uint32_t& a_dh) {
-						a_dw = (a_sw + 1u) >> 1u;
-						a_dh = (a_sh + 1u) >> 1u;
-						a_dst.resize(static_cast<std::size_t>(a_dw) * a_dh);
-						for (std::uint32_t y = 0u; y < a_dh; ++y) {
-							const std::uint32_t sy0 = y << 1u;
-							const std::uint32_t sy1 = (std::min)(sy0 + 1u, a_sh - 1u);
-							for (std::uint32_t x = 0u; x < a_dw; ++x) {
-								const std::uint32_t sx0 = x << 1u;
-								const std::uint32_t sx1 = (std::min)(sx0 + 1u, a_sw - 1u);
-								const float v00 = a_src[static_cast<std::size_t>(sy0) * a_sw + sx0];
-								const float v10 = a_src[static_cast<std::size_t>(sy0) * a_sw + sx1];
-								const float v01 = a_src[static_cast<std::size_t>(sy1) * a_sw + sx0];
-								const float v11 = a_src[static_cast<std::size_t>(sy1) * a_sw + sx1];
-								a_dst[static_cast<std::size_t>(y) * a_dw + x] = (std::max)({ v00, v10, v01, v11 });
-							}
-						}
-					};
-					buildMaxLevel(snap->level0, w0, h0, snap->level1, snap->w1, snap->h1);
-					buildMaxLevel(snap->level1, snap->w1, snap->h1, snap->level2, snap->w2, snap->h2);
-					snap->valid = true;
-
-					std::scoped_lock lock(g_state.cpuSnapshotMutex);
-					g_state.publishedCpuSnapshot = std::move(snap);
+				auto snap = std::make_shared<CpuHiZSnapshot>();
+				const std::uint32_t w0 = g_state.cpuStagingW;
+				const std::uint32_t h0 = g_state.cpuStagingH;
+				snap->width = w0;
+				snap->height = h0;
+				snap->mipShift = readMeta.mipShift;
+				snap->activeHalfW = readMeta.activeHalfW;
+				snap->activeHalfH = readMeta.activeHalfH;
+				snap->viewProj = readMeta.viewProj;
+				snap->posAdjust = readMeta.posAdjust;
+				snap->camOrigin = readMeta.camOrigin;
+				snap->frameCount = readMeta.frameCount;
+				snap->level0.resize(static_cast<std::size_t>(w0) * h0);
+				const auto* srcBytes = static_cast<const std::uint8_t*>(mapped.pData);
+				for (std::uint32_t y = 0u; y < h0; ++y) {
+					std::memcpy(
+						snap->level0.data() + static_cast<std::size_t>(y) * w0,
+						srcBytes + static_cast<std::size_t>(y) * mapped.RowPitch,
+						static_cast<std::size_t>(w0) * sizeof(float));
 				}
+				a_context->Unmap(g_state.cpuStaging[readIdx].get(), 0u);
+				// Mark this slot and all strictly older slots consumed so older frames never overwrite newer ones.
+				for (std::uint32_t clearAge = age; clearAge < kSlots; ++clearAge) {
+					g_state.cpuStagingMeta[(writeIdx + kSlots - clearAge) % kSlots].hasData = false;
+				}
+
+				const auto buildMaxLevel = [](const std::vector<float>& a_src, std::uint32_t a_sw, std::uint32_t a_sh,
+											   std::vector<float>& a_dst, std::uint32_t& a_dw, std::uint32_t& a_dh) {
+					a_dw = (a_sw + 1u) >> 1u;
+					a_dh = (a_sh + 1u) >> 1u;
+					a_dst.resize(static_cast<std::size_t>(a_dw) * a_dh);
+					for (std::uint32_t y = 0u; y < a_dh; ++y) {
+						const std::uint32_t sy0 = y << 1u;
+						const std::uint32_t sy1 = (std::min)(sy0 + 1u, a_sh - 1u);
+						for (std::uint32_t x = 0u; x < a_dw; ++x) {
+							const std::uint32_t sx0 = x << 1u;
+							const std::uint32_t sx1 = (std::min)(sx0 + 1u, a_sw - 1u);
+							const float v00 = a_src[static_cast<std::size_t>(sy0) * a_sw + sx0];
+							const float v10 = a_src[static_cast<std::size_t>(sy0) * a_sw + sx1];
+							const float v01 = a_src[static_cast<std::size_t>(sy1) * a_sw + sx0];
+							const float v11 = a_src[static_cast<std::size_t>(sy1) * a_sw + sx1];
+							a_dst[static_cast<std::size_t>(y) * a_dw + x] = (std::max)({ v00, v10, v01, v11 });
+						}
+					}
+				};
+				buildMaxLevel(snap->level0, w0, h0, snap->level1, snap->w1, snap->h1);
+				buildMaxLevel(snap->level1, snap->w1, snap->h1, snap->level2, snap->w2, snap->h2);
+				snap->valid = true;
+
+				std::scoped_lock lock(g_state.cpuSnapshotMutex);
+				g_state.publishedCpuSnapshot = std::move(snap);
+				break;
 			}
 
-			// Step 2: Queue async copy of current frame's coarse MaxDepth mip (~10 KB) into writeSlot.
-			const std::uint32_t writeIdx = g_state.cpuStagingWriteIdx;
+			// Step 2: Queue async copy of current frame's coarse MaxDepth mip (~10 KB) into oldest slot writeIdx.
 			a_context->CopySubresourceRegion(
 				g_state.cpuStaging[writeIdx].get(), 0u, 0u, 0u, 0u,
 				a_currMaxTex, g_state.cpuStagingMip, nullptr);
@@ -365,7 +382,7 @@ namespace cs::render
 			wm.frameCount = a_camera.frameCount;
 			wm.mipShift = g_state.cpuStagingMip;
 			wm.hasData = true;
-			g_state.cpuStagingWriteIdx = 1u - writeIdx;
+			g_state.cpuStagingWriteIdx = (writeIdx + 1u) % kSlots;
 		}
 
 		void ReleaseTextures() noexcept

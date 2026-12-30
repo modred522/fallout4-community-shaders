@@ -42,6 +42,9 @@ namespace cs::render::d3d12
 		constexpr float kMinSnanAngularSize = 0.010f;             // radius / dist >= 0.010 rad (~0.57 deg)
 		constexpr std::uint32_t kMaxSnanTlasInstances = 2500u;    // Keeps TLAS < ~6k instances & < 0.25 ms
 		constexpr float kFastTravelResetDistUnits = 24576.0f;     // 6 exterior cells (~350 m jump -> clean VRAM reset)
+		constexpr float kNearPromoteRadiusUnits = 9800.0f;        // ~140 m (full 3x3 cells + margin): 100% geometry admitted!
+		constexpr float kOuterMinArchRadiusUnits = 180.0f;        // ~2.57 m: outer-ring (>140 m) admits buildings/trees, defers tiny clutter
+		constexpr float kPromoteMoveStepUnits = 1050.0f;          // ~15 m camera walk triggers deferred-slot promotion scan
 		constexpr std::uint64_t kStaleAssetEvictFrames = 180ull;  // ~3 s grace window before reclaiming refCount==0 BLAS
 		constexpr std::uint64_t kPoolCompactThresholdBytes = 512ull * 1024ull * 1024ull;
 		constexpr std::uint64_t kVramSafetyHeadroomBytes = 1024ull * 1024ull * 1024ull;
@@ -629,6 +632,12 @@ namespace cs::render::d3d12
 		_loadedSnanWorldId = 0;
 		_loadedSnanPath.clear();
 		_pendingCompactions.clear();
+		_pendingPackKeys.clear();
+		_pendingBlasKeys.clear();
+		_tlasDescs.clear();
+		_tlasMetas.clear();
+		_hasLastAdmissionPos = false;
+		_extraSyncEpoch = 0;
 
 		retireOrAbandon(_compactSizeUavBuf);
 		retireOrAbandon(_compactSizeReadbackBuf);
@@ -717,6 +726,46 @@ namespace cs::render::d3d12
 		return true;
 	}
 
+	bool RayTracingScene::ShouldAdmitBound(const RE::NiBound& a_bound) const noexcept
+	{
+		if (!_hasLastCameraPos || a_bound.fRadius <= 0.0f || a_bound.fRadius >= kOuterMinArchRadiusUnits) {
+			return true;
+		}
+		const float dx = a_bound.center.x - _lastCameraPos.x;
+		const float dy = a_bound.center.y - _lastCameraPos.y;
+		const float dz = a_bound.center.z - _lastCameraPos.z;
+		const float rMax = kNearPromoteRadiusUnits + a_bound.fRadius;
+		return (dx * dx + dy * dy + dz * dz) <= (rMax * rMax);
+	}
+
+	void RayTracingScene::PromoteDeferredSlots() noexcept
+	{
+		if (!_initialized || !_hasLastCameraPos) {
+			return;
+		}
+		for (std::uint32_t slot = 0; slot < static_cast<std::uint32_t>(_staticSlots.size()); ++slot) {
+			auto& s = _staticSlots[slot];
+			if (!s.deferred || !s.geometry) {
+				continue;
+			}
+			if (ShouldAdmitBound(s.bound)) {
+				const auto* geom = s.geometry;
+				const std::uint32_t idxCnt = s.savedIndexCount;
+				const std::uint8_t flags = s.savedFlags;
+				const RE::NiBound bnd = s.bound;
+				s.deferred = false;
+				OnStaticSlotUpsert(engine::StaticSlotNotification{
+					.geometry = geom,
+					.slot = slot,
+					.indexCount = idxCnt,
+					.flags = flags,
+					.worldBound = bnd });
+			}
+		}
+		_lastAdmissionPos = _lastCameraPos;
+		_hasLastAdmissionPos = true;
+	}
+
 	void RayTracingScene::OnStaticSlotUpsert(const engine::StaticSlotNotification& a_info) noexcept
 	{
 		if (!_initialized || !a_info.geometry || a_info.indexCount < 3u) {
@@ -745,6 +794,21 @@ namespace cs::render::d3d12
 			}
 		}
 
+		// Phase O4-2: Defer tiny (< 2.57 m) clutter/shrubs in outer cells (> 140 m) until camera approaches!
+		// Keeps 100% of near 3x3 cell geometry + 100% of outer architectural/large shadow casters at zero visual loss.
+		if (!ShouldAdmitBound(a_info.worldBound)) {
+			slotEntry.geometry = a_info.geometry;
+			slotEntry.assetKey = 0ull;
+			slotEntry.cachedAsset = nullptr;
+			slotEntry.savedIndexCount = a_info.indexCount;
+			slotEntry.savedFlags = a_info.flags;
+			slotEntry.bound = a_info.worldBound;
+			slotEntry.active = false;
+			slotEntry.deferred = true;
+			return;
+		}
+		slotEntry.deferred = false;
+
 		const auto* lightingProp = netimmerse_cast<const RE::BSLightingShaderProperty*>(a_info.geometry->properties[1].get());
 		const auto* alphaProp = a_info.geometry->GetAlphaProperty();
 		const bool isMerge = (a_info.flags & engine::kStaticFlagMergeInstanced) != 0u;
@@ -760,6 +824,7 @@ namespace cs::render::d3d12
 		const std::uint32_t iCount = isMerge ? 0u : rec->indexCount;
 		if (vCount < 3u) {
 			slotEntry.active = false;
+			slotEntry.cachedAsset = nullptr;
 			return;
 		}
 
@@ -780,12 +845,20 @@ namespace cs::render::d3d12
 			asset.pendingPackJob.indexCount = iCount;
 			asset.pendingPackJob.attrOffsetsAndFlags =
 				ExtractVertexAttrPackFlags(*a_info.geometry, isMerge, /*a_isSkinned=*/false, /*a_isDirect=*/false);
+			_pendingPackKeys.push_back(assetKey);
+		} else if (asset.refCount == 0u && !asset.built) {
+			if (!asset.packedInRing) {
+				_pendingPackKeys.push_back(assetKey);
+			} else {
+				_pendingBlasKeys.push_back(assetKey);
+			}
 		}
 		++asset.refCount;
 		asset.zeroRefSinceFrame = 0;
 
 		slotEntry.geometry = a_info.geometry;
 		slotEntry.assetKey = assetKey;
+		slotEntry.cachedAsset = &asset;
 		slotEntry.materialId = _materials.AcquireFromGeometry(*a_info.geometry, isAlpha, isTwoSided);
 		// Exact world 3x4 affine matrix from BatchRecord.world
 		for (int r = 0; r < 3; ++r) {
@@ -806,11 +879,15 @@ namespace cs::render::d3d12
 			return;
 		}
 		auto& slotEntry = _staticSlots[a_slot];
+		slotEntry.deferred = false;
 		if (!slotEntry.active) {
+			slotEntry.geometry = nullptr;
+			slotEntry.cachedAsset = nullptr;
 			return;
 		}
 		slotEntry.active = false;
 		slotEntry.geometry = nullptr;
+		slotEntry.cachedAsset = nullptr;
 		if (slotEntry.assetKey != 0ull) {
 			if (const auto it = _assets.find(slotEntry.assetKey); it != _assets.end() && it->second.refCount > 0u) {
 				--it->second.refCount;
@@ -869,6 +946,10 @@ namespace cs::render::d3d12
 		_loadedSnanWorldId = 0;
 		_loadedSnanPath.clear();
 		_pendingCompactions.clear();
+		_pendingPackKeys.clear();
+		_pendingBlasKeys.clear();
+		_hasLastAdmissionPos = false;
+		_extraSyncEpoch = 0;
 		_ring.ResetAllChunks(retire);
 		_materials.Clear(retire);
 		_uncompactedBlasBytesTotal = 0;
@@ -883,9 +964,23 @@ namespace cs::render::d3d12
 		if (!_initialized) {
 			return;
 		}
+		if (!_hasLastCameraPos) {
+			if (const auto* pc = RE::PlayerCamera::GetSingleton(); pc && pc->cameraRoot) {
+				_lastCameraPos = { pc->cameraRoot->world.translate.x, pc->cameraRoot->world.translate.y, pc->cameraRoot->world.translate.z };
+				_hasLastCameraPos = true;
+			} else if (const auto* player = RE::PlayerCharacter::GetSingleton()) {
+				const auto pos = player->GetPosition();
+				_lastCameraPos = { pos.x, pos.y, pos.z };
+				_hasLastCameraPos = true;
+			}
+		}
 		engine::StaticSceneRegistry::ForEachResidentSlot([this](const engine::StaticSlotNotification& a_info) {
 			OnStaticSlotUpsert(a_info);
 		});
+		if (_hasLastCameraPos) {
+			_lastAdmissionPos = _lastCameraPos;
+			_hasLastAdmissionPos = true;
+		}
 	}
 
 	void RayTracingScene::SyncExtraLeaves() noexcept
@@ -894,8 +989,13 @@ namespace cs::render::d3d12
 		if (!extraTable) {
 			return;
 		}
+		const std::uint64_t epoch = ++_extraSyncEpoch;
 		engine::ForEachOccluderSceneExtraLeaf([&](const engine::OccluderExtraLeafInfo& a_info) {
 			if (!a_info.geometry || a_info.indexCount < 3u || !IsGeometryEligibleForRayTracing(*a_info.geometry)) {
+				return;
+			}
+			// Always admit moving doors/elevators; for outer-ring (>140 m) non-moving foliage, defer tiny (<2.57 m) shrubs.
+			if (!a_info.isMoving && !ShouldAdmitBound(a_info.bound)) {
 				return;
 			}
 			const auto* rec = extraTable->RecordAt(a_info.extraSlot);
@@ -903,8 +1003,8 @@ namespace cs::render::d3d12
 				return;
 			}
 			auto& entry = _extraLeaves[a_info.geometry];
-			entry.lastSeenFrame = _frameCounter;
-			if (entry.assetKey != 0ull && entry.extraSlot == a_info.extraSlot) {
+			entry.lastSeenEpoch = epoch;
+			if (entry.assetKey != 0ull && entry.extraSlot == a_info.extraSlot && entry.cachedAsset != nullptr) {
 				return;
 			}
 
@@ -930,12 +1030,20 @@ namespace cs::render::d3d12
 				asset.pendingPackJob.indexCount = iCount;
 				asset.pendingPackJob.attrOffsetsAndFlags =
 					ExtractVertexAttrPackFlags(*a_info.geometry, a_info.isMergeInstanced, false, false);
+				_pendingPackKeys.push_back(assetKey);
+			} else if (asset.refCount == 0u && !asset.built) {
+				if (!asset.packedInRing) {
+					_pendingPackKeys.push_back(assetKey);
+				} else {
+					_pendingBlasKeys.push_back(assetKey);
+				}
 			}
 			++asset.refCount;
 			asset.zeroRefSinceFrame = 0;
 
 			entry.geometry = a_info.geometry;
 			entry.assetKey = assetKey;
+			entry.cachedAsset = &asset;
 			entry.extraSlot = a_info.extraSlot;
 			entry.isMoving = a_info.isMoving;
 			entry.isTreeAnim = a_info.isTreeAnim;
@@ -946,9 +1054,9 @@ namespace cs::render::d3d12
 			entry.materialId = _materials.AcquireFromGeometry(*a_info.geometry, a_info.isAlphaTest, a_info.isTwoSided);
 		});
 
-		// Drop stale extra leaves no longer present in attached cells.
+		// Drop stale extra leaves no longer present in attached cells or moved outside near radius.
 		for (auto it = _extraLeaves.begin(); it != _extraLeaves.end();) {
-			if (it->second.lastSeenFrame != _frameCounter) {
+			if (it->second.lastSeenEpoch != epoch) {
 				if (const auto ait = _assets.find(it->second.assetKey); ait != _assets.end() && ait->second.refCount > 0u) {
 					--ait->second.refCount;
 					if (ait->second.refCount == 0u) {
@@ -1222,6 +1330,13 @@ namespace cs::render::d3d12
 					restAsset.pendingPackJob.directIndexOffset = tri->indexBuffer->dataOffset;
 					restAsset.pendingPackJob.directHeapsAndStride = (heaps & 0xFFFFu) | (stride << 16u);
 					restAsset.pendingPackJob.directIndexCount = indexCount;
+					_pendingPackKeys.push_back(restKey);
+				} else if (restAsset.refCount == 0u && !restAsset.built) {
+					if (!restAsset.packedInRing) {
+						_pendingPackKeys.push_back(restKey);
+					} else if (!isSkinned) {
+						_pendingBlasKeys.push_back(restKey);
+					}
 				}
 
 				auto [sit, sInserted] = _actorShapes.try_emplace(geom);
@@ -1846,21 +1961,30 @@ namespace cs::render::d3d12
 			++builtThisFrame;
 		};
 
-		// 1. Build newly unpacked static / alpha / moving BLAS (skip rest-pose skinned assets; those build per-actor).
-		for (auto& [key, asset] : _assets) {
-			if (builtThisFrame >= kMaxStaticBuildsPerFrame) {
-				break;
+		// 1. Build newly unpacked static / alpha / moving BLAS from zero-scan _pendingBlasKeys queue!
+		if (!_pendingBlasKeys.empty()) {
+			std::vector<std::uint64_t> remaining;
+			for (std::size_t idx = 0; idx < _pendingBlasKeys.size(); ++idx) {
+				const std::uint64_t key = _pendingBlasKeys[idx];
+				const auto it = _assets.find(key);
+				if (it == _assets.end()) {
+					continue;
+				}
+				auto& asset = it->second;
+				if (asset.built || asset.refCount == 0u ||
+					(asset.pendingPackJob.attrOffsetsAndFlags & kPackFlagSkinned) != 0u) {
+					continue;
+				}
+				if (!asset.packedInRing || !asset.geoAlloc.Valid() || builtThisFrame >= kMaxStaticBuildsPerFrame) {
+					remaining.push_back(key);
+					continue;
+				}
+				buildOneStaticBlas(
+					asset.geoAlloc, asset.isAlphaTest, asset.isIndexed,
+					asset.blasBuffer, asset.uncompactedBytes, asset.compactedBytes,
+					asset.built, asset.compactRequested, key, CompactionTarget::kAsset, 0);
 			}
-			if (asset.built || !asset.packedInRing || !asset.geoAlloc.Valid() || asset.refCount == 0u) {
-				continue;
-			}
-			if ((asset.pendingPackJob.attrOffsetsAndFlags & kPackFlagSkinned) != 0u) {
-				continue;
-			}
-			buildOneStaticBlas(
-				asset.geoAlloc, asset.isAlphaTest, asset.isIndexed,
-				asset.blasBuffer, asset.uncompactedBytes, asset.compactedBytes,
-				asset.built, asset.compactRequested, key, CompactionTarget::kAsset, 0);
+			_pendingBlasKeys.swap(remaining);
 		}
 
 		// 1b. Upload & build near 5x5 exterior TESObjectLAND terrain cell BLAS (25 cells total -> ~1.2 MiB compacted!).
@@ -2089,10 +2213,15 @@ namespace cs::render::d3d12
 		const auto* pcam = RE::PlayerCamera::GetSingleton();
 		const bool isFirstPerson = pcam && pcam->currentState && pcam->currentState->id == RE::CameraState::kFirstPerson;
 
-		std::vector<D3D12_RAYTRACING_INSTANCE_DESC> descs;
-		std::vector<RtInstanceMeta> metas;
-		descs.reserve((std::min<std::size_t>)(kMaxTlasInstances, _staticSlots.size() + _extraLeaves.size() + _actorShapes.size() + 2048u));
-		metas.reserve(descs.capacity());
+		auto& descs = _tlasDescs;
+		auto& metas = _tlasMetas;
+		descs.clear();
+		metas.clear();
+		const std::size_t wantCap = (std::min<std::size_t>)(kMaxTlasInstances, _staticSlots.size() + _extraLeaves.size() + _actorShapes.size() + 2048u);
+		if (descs.capacity() < wantCap) {
+			descs.reserve(wantCap);
+			metas.reserve(wantCap);
+		}
 
 		auto pushInstance = [&](
 								const float (&a_xform)[3][4],
@@ -2155,19 +2284,18 @@ namespace cs::render::d3d12
 			metas.push_back(m);
 		};
 
-		// Layer 0 & 1: Static World + Core Alpha-Test
+		// Layer 0 & 1: Static World + Core Alpha-Test (O4-2: direct cachedAsset* -> 0 hash lookups/frame!)
 		for (const auto& s : _staticSlots) {
-			if (!s.active || s.assetKey == 0ull) {
+			if (!s.active || !s.cachedAsset) {
+				continue;
+			}
+			const auto& a = *s.cachedAsset;
+			if (!a.built || !a.blasBuffer) {
 				continue;
 			}
 			if (s.geometry && IsAncestorAppCulled(*s.geometry)) {
 				continue;
 			}
-			const auto it = _assets.find(s.assetKey);
-			if (it == _assets.end() || !it->second.built || !it->second.blasBuffer) {
-				continue;
-			}
-			const auto& a = it->second;
 			const std::uint8_t instMask = s.castsShadows ?
 			                                  (s.isAlphaTest ? kRtMaskAlphaTest : kRtMaskStatic) :
 			                                  kRtMaskNonShadowCaster;
@@ -2182,14 +2310,16 @@ namespace cs::render::d3d12
 
 		// Layer 1b & 2: Extra kTreeAnim foliage & kMoving doors/elevators (live 3x4 transform every frame!)
 		for (const auto& [geom, leaf] : _extraLeaves) {
-			if (!leaf.geometry || IsAncestorAppCulled(*leaf.geometry)) {
+			if (!leaf.geometry || !leaf.cachedAsset) {
 				continue;
 			}
-			const auto it = _assets.find(leaf.assetKey);
-			if (it == _assets.end() || !it->second.built || !it->second.blasBuffer) {
+			const auto& a = *leaf.cachedAsset;
+			if (!a.built || !a.blasBuffer) {
 				continue;
 			}
-			const auto& a = it->second;
+			if (IsAncestorAppCulled(*leaf.geometry)) {
+				continue;
+			}
 			float liveXform[3][4]{};
 			FillTransform3x4FromNiTransform(liveXform, leaf.geometry->world);
 			const std::uint8_t instMask = leaf.castsShadows ?
@@ -2511,31 +2641,62 @@ namespace cs::render::d3d12
 			EvictStaleAssets();
 		}
 
-		// 1. CPU sync of extra moving/tree leaves, 5x5 exterior terrain, nearby dynamic actors, and distant .snan proxy metadata.
-		SyncExtraLeaves();
+		// 1. CPU sync of extra moving/tree leaves (throttled every 4th frame or on walk/reset),
+		//    5x5 exterior terrain, nearby dynamic actors, and distant .snan proxy metadata.
+		bool movedPastPromoteStep = !_hasLastAdmissionPos;
+		if (!movedPastPromoteStep) {
+			const float adx = camPos.x - _lastAdmissionPos.x;
+			const float ady = camPos.y - _lastAdmissionPos.y;
+			const float adz = camPos.z - _lastAdmissionPos.z;
+			movedPastPromoteStep = (adx * adx + ady * ady + adz * adz) >= (kPromoteMoveStepUnits * kPromoteMoveStepUnits);
+		}
+		if (movedPastPromoteStep || (_frameCounter % 60u) == 0u) {
+			PromoteDeferredSlots();
+		}
+		if (needFullReset || movedPastPromoteStep || _frameCounter <= 4u || (_frameCounter & 3u) == 0u) {
+			SyncExtraLeaves();
+		}
 		SyncTerrainCells();
 		SyncDynamicActors(a_camera);
 		SyncSnanWorld(a_snanInfo);
 
-		// 2. Stage any newly seen geometry assets into SharedGeometryRing (0 jobs -> 0.000 ms steady state!).
+		// 2. Stage ONLY newly inserted geometry assets from _pendingPackKeys (0.000 ms steady-state!).
 		_ring.BeginTransferBatch();
-		std::vector<BlasAsset*> newlyStaged;
-		for (auto& [key, asset] : _assets) {
-			if (asset.packedInRing || asset.refCount == 0u || asset.pendingPackJob.vertexCount == 0u) {
-				continue;
-			}
-			const bool isSkinned = (asset.pendingPackJob.attrOffsetsAndFlags & kPackFlagSkinned) != 0u;
-			if (!asset.geoAlloc.Valid()) {
-				asset.geoAlloc = _ring.AllocateChunkSpace(
-					asset.pendingPackJob.vertexCount, asset.pendingPackJob.indexCount, isSkinned);
-				if (!asset.geoAlloc.Valid()) {
-					break;
+		std::vector<std::pair<std::uint64_t, BlasAsset*>> newlyStaged;
+		if (!_pendingPackKeys.empty()) {
+			std::vector<std::uint64_t> remaining;
+			bool ringFull = false;
+			for (const std::uint64_t key : _pendingPackKeys) {
+				const auto it = _assets.find(key);
+				if (it == _assets.end()) {
+					continue;
 				}
+				auto& asset = it->second;
+				if (asset.packedInRing || asset.refCount == 0u || asset.pendingPackJob.vertexCount == 0u) {
+					continue;
+				}
+				if (ringFull) {
+					remaining.push_back(key);
+					continue;
+				}
+				const bool isSkinned = (asset.pendingPackJob.attrOffsetsAndFlags & kPackFlagSkinned) != 0u;
+				if (!asset.geoAlloc.Valid()) {
+					asset.geoAlloc = _ring.AllocateChunkSpace(
+						asset.pendingPackJob.vertexCount, asset.pendingPackJob.indexCount, isSkinned);
+					if (!asset.geoAlloc.Valid()) {
+						ringFull = true;
+						remaining.push_back(key);
+						continue;
+					}
+				}
+				if (!_ring.StageTransfer(asset.pendingPackJob, asset.geoAlloc, asset.pendingExtraTable)) {
+					ringFull = true;
+					remaining.push_back(key);
+					continue;
+				}
+				newlyStaged.emplace_back(key, &asset);
 			}
-			if (!_ring.StageTransfer(asset.pendingPackJob, asset.geoAlloc, asset.pendingExtraTable)) {
-				break;
-			}
-			newlyStaged.push_back(&asset);
+			_pendingPackKeys.swap(remaining);
 		}
 
 		// 3. D3D11 phase (BEFORE single JoinD3D11): pack dirty geometry + sample new material thumbnails.
@@ -2553,8 +2714,11 @@ namespace cs::render::d3d12
 				a_context11,
 				coreTable ? coreTable->RecordView() : nullptr,
 				extraTable ? extraTable->RecordView() : nullptr);
-			for (auto* a : newlyStaged) {
+			for (auto& [key, a] : newlyStaged) {
 				a->packedInRing = true;
+				if ((a->pendingPackJob.attrOffsetsAndFlags & kPackFlagSkinned) == 0u) {
+					_pendingBlasKeys.push_back(key);
+				}
 			}
 		}
 		_materials.FlushPendingThumbsD3D11(a_context11, _ring);

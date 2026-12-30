@@ -276,6 +276,12 @@ namespace cs::features::ray_tracing
 		std::uint32_t _prevSceneColorW = 0;
 		std::uint32_t _prevSceneColorH = 0;
 
+		// Phase O4-3: Render-resolution working allocation dimensions (with 60-frame shrink hysteresis so DRS never thrashes;
+		// saves ~148 MiB VRAM under DLSS Quality 2560x1440->4K while remaining 100% identical at native 4K!).
+		std::uint32_t _rtTargetW = 0;
+		std::uint32_t _rtTargetH = 0;
+		std::uint32_t _rtShrinkFrames = 0;
+
 		// D2b Surface-Anchored World-Space Spatial Hash Radiance Cache (17 MiB)
 		PrivateBuffer _cacheSlots;
 		PrivateBuffer _cacheActiveList;

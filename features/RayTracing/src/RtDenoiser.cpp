@@ -582,6 +582,9 @@ namespace cs::features::ray_tracing
 		_prevSceneColorValid = false;
 		_prevSceneColorW = 0;
 		_prevSceneColorH = 0;
+		_rtTargetW = 0;
+		_rtTargetH = 0;
+		_rtShrinkFrames = 0;
 
 		RetirePrivateBuffer(_cacheSlots, a_abandonOnFault);
 		RetirePrivateBuffer(_cacheActiveList, a_abandonOnFault);
@@ -1127,10 +1130,14 @@ namespace cs::features::ray_tracing
 			a_allocWidth == 0u || a_allocHeight == 0u || a_renderWidth == 0u || a_renderHeight == 0u) {
 			return;
 		}
-		const std::uint32_t halfAllocW = (a_allocWidth + 1u) >> 1u;
-		const std::uint32_t halfAllocH = (a_allocHeight + 1u) >> 1u;
 		const std::uint32_t halfActW = (a_renderWidth + 1u) >> 1u;
 		const std::uint32_t halfActH = (a_renderHeight + 1u) >> 1u;
+		const std::uint32_t targetBaseW = (_rtTargetW >= a_renderWidth) ? _rtTargetW : a_renderWidth;
+		const std::uint32_t targetBaseH = (_rtTargetH >= a_renderHeight) ? _rtTargetH : a_renderHeight;
+		const std::uint32_t halfAllocW = (targetBaseW + 1u) >> 1u;
+		const std::uint32_t halfAllocH = (targetBaseH + 1u) >> 1u;
+		(void)a_allocWidth;
+		(void)a_allocHeight;
 		EnsurePrevSceneColorResources(true, halfAllocW, halfAllocH);
 		if (!_sharedPrevSceneColor || !_sharedPrevSceneColor->uav11) {
 			return;
@@ -1207,31 +1214,49 @@ namespace cs::features::ray_tracing
 			return out;
 		}
 
-		// Allocate outputs at allocWidth/allocHeight (or ceil(alloc/2) for half-res) so DLSS dynamic-res matches D3D11 consumers!
+		// Phase O4-3: Allocate RT denoiser & shared outputs at active renderWidth/renderHeight (with 60-frame shrink
+		// hysteresis so dynamic resolution scaling never thrashes). All D3D12 denoisers (GetDimensions + PrevRenderUVToTexUV)
+		// and all 4 D3D11 consumers (t48/t62/t63/t123/t46) use GetDimensions + Load(int3(px,0)), saving ~148 MiB VRAM under DLSS Quality!
+		if (_rtTargetW == 0u || _rtTargetH == 0u || a_renderWidth > _rtTargetW || a_renderHeight > _rtTargetH) {
+			_rtTargetW = a_renderWidth;
+			_rtTargetH = a_renderHeight;
+			_rtShrinkFrames = 0u;
+		} else if (a_renderWidth < _rtTargetW || a_renderHeight < _rtTargetH) {
+			if (++_rtShrinkFrames >= 60u) {
+				_rtTargetW = a_renderWidth;
+				_rtTargetH = a_renderHeight;
+				_rtShrinkFrames = 0u;
+			}
+		} else {
+			_rtShrinkFrames = 0u;
+		}
+		const std::uint32_t effAllocW = (std::min)(_rtTargetW, a_allocWidth);
+		const std::uint32_t effAllocH = (std::min)(_rtTargetH, a_allocHeight);
+
 		const auto calcDim = [](std::uint32_t a_v, bool a_half) noexcept -> std::uint32_t {
 			return a_half ? ((a_v + 1u) >> 1u) : a_v;
 		};
-		const std::uint32_t sunAllocW = calcDim(a_allocWidth, a_s.HalfResSunShadows);
-		const std::uint32_t sunAllocH = calcDim(a_allocHeight, a_s.HalfResSunShadows);
+		const std::uint32_t sunAllocW = calcDim(effAllocW, a_s.HalfResSunShadows);
+		const std::uint32_t sunAllocH = calcDim(effAllocH, a_s.HalfResSunShadows);
 		const std::uint32_t sunActW = calcDim(a_renderWidth, a_s.HalfResSunShadows);
 		const std::uint32_t sunActH = calcDim(a_renderHeight, a_s.HalfResSunShadows);
 
-		const std::uint32_t localAllocW = calcDim(a_allocWidth, a_s.HalfResLocalShadows);
-		const std::uint32_t localAllocH = calcDim(a_allocHeight, a_s.HalfResLocalShadows);
+		const std::uint32_t localAllocW = calcDim(effAllocW, a_s.HalfResLocalShadows);
+		const std::uint32_t localAllocH = calcDim(effAllocH, a_s.HalfResLocalShadows);
 		const std::uint32_t localActW = calcDim(a_renderWidth, a_s.HalfResLocalShadows);
 		const std::uint32_t localActH = calcDim(a_renderHeight, a_s.HalfResLocalShadows);
 
-		const std::uint32_t giAllocW = calcDim(a_allocWidth, a_s.HalfResGi);
-		const std::uint32_t giAllocH = calcDim(a_allocHeight, a_s.HalfResGi);
+		const std::uint32_t giAllocW = calcDim(effAllocW, a_s.HalfResGi);
+		const std::uint32_t giAllocH = calcDim(effAllocH, a_s.HalfResGi);
 		const std::uint32_t giActW = calcDim(a_renderWidth, a_s.HalfResGi);
 		const std::uint32_t giActH = calcDim(a_renderHeight, a_s.HalfResGi);
 
-		const std::uint32_t reflAllocW = calcDim(a_allocWidth, a_s.HalfResReflections);
-		const std::uint32_t reflAllocH = calcDim(a_allocHeight, a_s.HalfResReflections);
+		const std::uint32_t reflAllocW = calcDim(effAllocW, a_s.HalfResReflections);
+		const std::uint32_t reflAllocH = calcDim(effAllocH, a_s.HalfResReflections);
 		const std::uint32_t reflActW = calcDim(a_renderWidth, a_s.HalfResReflections);
 		const std::uint32_t reflActH = calcDim(a_renderHeight, a_s.HalfResReflections);
 
-		EnsurePrevDepthResources(a_allocWidth, a_allocHeight);
+		EnsurePrevDepthResources(effAllocW, effAllocH);
 		EnsureSunResources(doSun, sunAllocW, sunAllocH);
 		EnsureSunCascadeResources(doSun && _sunCascadeDepthPso != nullptr);
 		EnsureLocalResources(doLocal, localAllocW, localAllocH);
