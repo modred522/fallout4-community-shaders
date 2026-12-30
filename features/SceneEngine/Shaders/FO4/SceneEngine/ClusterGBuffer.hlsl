@@ -627,7 +627,7 @@ struct PS_OUTPUT
 				const bool pbrIsDielectricEnv = abs(pbrLane - FO4PBR::kLaneCodeVanillaDielectric) < 0.5;
 				const bool pbrAllowConductor = !pbrIsDielectricEnv && (slotRec.SpecParams.z <= 0.01);
 				pbr = FO4PBR::CanonicalizeVanilla(
-					output.Albedo.xyz, gloss, specMask, hasEnv, envScale, pbrAllowConductor);
+					output.Albedo.xyz, gloss, specMask, hasEnv, envScale, pbrAllowConductor, pbrMatSample.x);
 			}
 			output.Albedo = float4(pbr.baseColor, pbr.layerWeight);
 			output.AuxA = float4(pbr.roughness, pbr.metallic, pbr.materialAO, pbr.materialClass);

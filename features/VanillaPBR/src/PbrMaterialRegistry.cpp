@@ -551,13 +551,13 @@ namespace cs::features::vanilla_pbr
 
 		const auto* specTex = material->smoothnessSpecMaskTexture.get();
 		const std::string_view specName = specTex ? specTex->GetName() : std::string_view{};
+		const auto* diffTex = material->diffuseTexture.get();
+		const std::string_view diffName = diffTex ? diffTex->GetName() : std::string_view{};
 		const bool isDirectOrm = IsTruePbrTexture(specTex);
 
 		auto* reg = GetSingleton();
 		if (reg->_overrideCount.load(std::memory_order_acquire) > 0u) {
 			const std::string_view bgsmName = !a_property.rootName.empty() ? std::string_view(a_property.rootName) : std::string_view(a_property.name);
-			const auto* diffTex = material->diffuseTexture.get();
-			const std::string_view diffName = diffTex ? diffTex->GetName() : std::string_view{};
 			if (const float jsonLane = reg->LookupOverrideSlotCached(bgsmName, specName, diffName); jsonLane >= kPbrLaneCodeJsonBase) {
 				reg->_l2JsonDraws.fetch_add(1u, std::memory_order_relaxed);
 				return isDirectOrm ? (kPbrLaneCodeJsonOrmBase + (jsonLane - kPbrLaneCodeJsonBase)) : jsonLane;
@@ -572,6 +572,11 @@ namespace cs::features::vanilla_pbr
 		if (material->GetFeature() == RE::BSShaderMaterial::Feature::kEnvmap) {
 			const auto* envMat = static_cast<const RE::BSLightingShaderMaterialEnvmap*>(material);
 			if (const auto* envTex = envMat->envTexture.get(); envTex && reg->IsDielectricCubemapCached(envTex->GetName()))
+				return kPbrLaneCodeVanillaDielectric;
+			// Phase PBR-L0b: Protect opaque glass/lens/terminal screen materials (SolidGlass01, HitTechGlass_01,
+			// PipScreenTerminals, ReflexGlass, etc., envScale=2..5) from high-envScale chrome conductor lift.
+			if ((!specName.empty() && ContainsInsensitive(specName, "glass")) ||
+				(!diffName.empty() && ContainsInsensitive(diffName, "pipboyscreen")))
 				return kPbrLaneCodeVanillaDielectric;
 		}
 

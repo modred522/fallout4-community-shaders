@@ -282,7 +282,8 @@ namespace FO4PBR
 		float a_specMask,
 		bool a_hasEnvmap,
 		float a_envmapScale,
-		bool a_allowConductor = true)
+		bool a_allowConductor = true,
+		float a_rawSpecMask = -1.0)
 	{
 		Surface s;
 		const float spec = saturate(a_specMask);
@@ -299,11 +300,18 @@ namespace FO4PBR
 		float metallic = 0.0;
 		float3 baseColor = max(a_baseColor, 0.0);
 		if (a_allowConductor && a_hasEnvmap && a_envmapScale > 0.15) {
-			// Grounded in full Fallout4 - Materials.ba2 + Textures*.ba2 audit (6,559 BGSMs):
+			// Grounded in full Fallout4 - Materials.ba2 + Textures*.ba2 audit (6,616 BGSMs):
 			// SpecGloss conductors (Power Armor linLum 0.04..0.10, weapons/steel/chrome < 0.24) author dark diffuse;
 			// bright glazed dielectrics (porcelain toilets 0.52..0.78, tiles, white lacquer) must drop cleanly to 0.
+			// Phase PBR-L0b: Bethesda's chrome/copper/brass metals (HandyArmorPrewar, MetalTemplate_Chrome,
+			// MetalArmorAlloyed, Laser/Cryo copper & brass) author high envScale (2.0..10.0) with low specMult (0.10..0.35)
+			// to prevent needle-sharp Blinn-Phong hotspots while keeping metalness in raw _s.R; recover it when envScale > 1.5.
 			const float envFactor = smoothstep(0.15, 0.85, a_envmapScale);
-			const float specFactor = smoothstep(0.35, 0.85, spec);
+			const float highEnvLift = smoothstep(1.5, 2.8, a_envmapScale);
+			const float envChromeBoost = lerp(1.0, 1.35, smoothstep(2.5, 6.0, a_envmapScale));
+			const float rawSpec = (a_rawSpecMask >= 0.0) ? saturate(a_rawSpecMask) : spec;
+			const float conductorSpec = max(spec, saturate(rawSpec * envChromeBoost) * highEnvLift);
+			const float specFactor = smoothstep(0.35, 0.85, conductorSpec);
 			const float albedoLum = Color::RGBToLuminance(baseColor);
 			const float darkConductorHint = 1.0 - smoothstep(0.24, 0.54, albedoLum);
 			metallic = saturate(specFactor * envFactor * darkConductorHint * VanillaMetalnessScale());
@@ -312,7 +320,7 @@ namespace FO4PBR
 				// Lift dark SpecGloss conductor diffuse into physical metal F0 (iron ~0.55 .. chrome/aluminum ~0.88)
 				// while preserving authored texture chroma (bronze/brass/copper/gold).
 				const float targetMetalF0 = clamp(
-					lerp(0.45, 0.88, saturate((spec - 0.35) * (1.0 / 0.65))) *
+					lerp(0.45, 0.88, saturate((conductorSpec - 0.35) * (1.0 / 0.65))) *
 						lerp(0.85, 1.05, saturate((a_envmapScale - 0.5) * 0.5)),
 					0.42, 0.92);
 				const float3 baseChroma = baseColor / max(albedoLum, 0.04);
@@ -376,7 +384,7 @@ namespace FO4PBR
 				packed = float3(a_materialSample.g, a_materialSample.r, a_materialSample.b);
 			s = DirectTruePBR(a_baseColor, packed);
 		} else {
-			s = CanonicalizeVanilla(a_baseColor, a_gloss, a_specMask, a_hasEnvmap, a_envmapScale);
+			s = CanonicalizeVanilla(a_baseColor, a_gloss, a_specMask, a_hasEnvmap, a_envmapScale, true, a_hasEnvmap ? a_materialSample.x : -1.0);
 		}
 
 		if ((ov.Flags & kOverrideFlagOverrideRoughness) != 0u)
@@ -443,7 +451,7 @@ namespace FO4PBR
 		if (!HasJsonOverrides() || count == 0u || a_slot >= count) {
 			if (a_isDirectOrm)
 				return DirectTruePBR(a_baseColor, a_materialSample);
-			return CanonicalizeVanilla(a_baseColor, a_gloss, a_specMask, a_hasEnvmap, a_envmapScale);
+			return CanonicalizeVanilla(a_baseColor, a_gloss, a_specMask, a_hasEnvmap, a_envmapScale, true, a_hasEnvmap ? a_materialSample.x : -1.0);
 		}
 		return ApplyOverride(PbrMaterialOverrides[a_slot], a_isDirectOrm, a_baseColor, a_materialSample, a_gloss, a_specMask, a_hasEnvmap, a_envmapScale);
 	}

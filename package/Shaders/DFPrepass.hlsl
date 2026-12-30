@@ -1993,8 +1993,10 @@ struct PS_OUTPUT
 			const float pbrEnvScale = pbrHasEnv ? max(matVal, 0.0) : 0.0;
 #				if TEXTURE
 			const float3 pbrMatSample = materialSample.xyz;
+			const float pbrRawSpec = materialSample.x;
 #				else
 			const float3 pbrMatSample = float3(0.5, 0.0, 1.0);
+			const float pbrRawSpec = -1.0;
 #				endif
 			FO4PBR::Surface pbr;
 			[branch] if (PrepassFeatureLane.w >= FO4PBR::kLaneCodeJsonBase - 0.5)
@@ -2013,7 +2015,7 @@ struct PS_OUTPUT
 				const bool pbrIsDielectricEnv = abs(PrepassFeatureLane.w - FO4PBR::kLaneCodeVanillaDielectric) < 0.5;
 				const bool pbrAllowConductor = !pbrIsDielectricEnv && (output.albedo.w <= 0.01);
 				pbr = FO4PBR::CanonicalizeVanilla(
-					output.albedo.xyz, pbrGloss, pbrSpec, pbrHasEnv, pbrEnvScale, pbrAllowConductor);
+					output.albedo.xyz, pbrGloss, pbrSpec, pbrHasEnv, pbrEnvScale, pbrAllowConductor, pbrRawSpec);
 			}
 #				if LOD_LANDSCAPE && !BONE_TINTING && !TESSELLATE_DISP_HEIGHT
 			if (lodLandBakedRoughness > 0.0)
