@@ -9,7 +9,7 @@ static const uint kClusterTwoSided = 1u << 0;
 static const uint kClusterAlphaTest = 1u << 1;
 static const uint kInvalidSlice = 0xFFFFu;
 static const uint kInvalidDescriptor = 0xFFFFFFFFu;
-static const uint kMaxClustersPerBucket = 131072u;  // 4 buckets x 131072 = 524288 (1024x512 SharedVisClustersTex)
+static const uint kMaxClustersPerBucket = 524288u;  // 4 buckets x 524288 = 2097152 (matches D3D11 1:1; 2 pairs/texel in 1024x1024 SharedVisClustersTex)
 static const uint kMaxClusterVertsDraw = 192u;      // 64 tris x 3 verts
 
 // Standard sampler indices matching D3D12Descriptors::StandardSampler.
@@ -19,15 +19,19 @@ static const uint kSamplerPointWrap = 2u;
 static const uint kSamplerLinearWrap = 3u;
 static const uint kSamplerAnisoWrap = 4u;
 
-// Counters buffer byte offsets (128 bytes total, RWByteAddressBuffer):
-//   0:       candidateCount
-//   4..16:   bucketCount[0..3] (0=Opaque1S, 1=Opaque2S, 2=Alpha1S, 3=Alpha2S)
-//   32..43:  DispatchIndirect args for ClusterCull (groupsX, 1, 1)
-//   48..111: 4 x D3D12_DRAW_ARGUMENTS (16 bytes each: VertexCount=192, InstanceCount, StartVertex=0, StartInstance=0)
+// Counters buffer byte offsets (256 bytes total, RWByteAddressBuffer):
+//   0:        candidateCount
+//   4..19:    bucketCount[0..3] (0=Opaque1S, 1=Opaque2S, 2=Alpha1S, 3=Alpha2S)
+//   32..43:   DispatchIndirect args for ClusterCull (groupsX, 1, 1)
+//   48..111:  4 x D3D12_DRAW_ARGUMENTS (16 bytes each: VertexCount=192, InstanceCount, StartVertex=0, StartInstance=0)
+//   112..127: PackMeta uint4(endPair0, endPair1, endPair2, totalPairs) for coalesced 2-pair SharedVisClustersTex packing
+//   128..139: DispatchIndirect args for Mode 5 PackSharedVisClusters ((totalPairs+63)/64, 1, 1)
 static const uint kOffCandidateCount = 0u;
 static const uint kOffBucketCountBase = 4u;
 static const uint kOffClusterCullArgs = 32u;
 static const uint kOffDrawArgsBase = 48u;
+static const uint kOffPackMeta = 112u;
+static const uint kOffPackDispatchArgs = 128u;
 
 struct SnanMesh
 {

@@ -16,14 +16,15 @@ namespace cs::features::scene_engine
 		auto* L = cs::log::Get("cs.feature.sceneengine.nanite.d3d12");
 
 		constexpr std::uint32_t kMaxCandidates = 2097152u;
-		constexpr std::uint32_t kMaxClustersPerBucket = 131072u;
+		constexpr std::uint32_t kMaxClustersPerBucket = 524288u;  // 1:1 parity with D3D11 kMaxVisiblePerBucket (prevents bucket overflow with dense foliage mods)
 		constexpr std::uint32_t kBucketCount = 4u;
-		constexpr std::uint32_t kMaxVisibleClusters = kMaxClustersPerBucket * kBucketCount;  // 524288 = 1024x512
+		constexpr std::uint32_t kMaxVisibleClusters = kMaxClustersPerBucket * kBucketCount;  // 2097152 = 2 pairs/texel in 1024x1024 SharedVisClustersTex
 		constexpr std::uint32_t kCellMaskWords = (cs::nanite::kCellGridDim * cs::nanite::kCellGridDim) / 32u;
-		constexpr std::uint32_t kCountersBytes = 128u;
+		constexpr std::uint32_t kCountersBytes = 256u;
 
 		constexpr std::uint64_t kOffClusterCullArgs = 32ull;
 		constexpr std::uint64_t kOffDrawArgsBase = 48ull;
+		constexpr std::uint64_t kOffPackDispatchArgs = 128ull;
 
 		// Mirrors NaniteVisFrameCB in features/SceneEngine/Shaders/FO4/DX12/NaniteVisCommon.hlsli.
 		struct alignas(16) NaniteVisFrameCB
@@ -686,9 +687,10 @@ namespace cs::features::scene_engine
 		}
 
 		if (!_sharedVisClustersTex) {
+			// 1024x1024 R32G32B32A32_UINT (16 MiB): packs 2 (instanceId, clusterId) pairs per texel (.xy=even, .zw=odd) -> 2,097,152 clusters.
 			D3D11_TEXTURE2D_DESC vcDesc{};
 			vcDesc.Width = 1024u;
-			vcDesc.Height = 512u;
+			vcDesc.Height = 1024u;
 			vcDesc.MipLevels = 1u;
 			vcDesc.ArraySize = 1u;
 			vcDesc.Format = DXGI_FORMAT_R32G32B32A32_UINT;
@@ -709,7 +711,7 @@ namespace cs::features::scene_engine
 		                  _vertices.byteSize + _triIndices.byteSize + _instances.byteSize + _materials.byteSize +
 		                  _albedoAtlas.byteSize + _cellMask.byteSize + _counters.byteSize + _indirectArgs.byteSize +
 		                  _candidates.byteSize + _visibleClusters.byteSize +
-		                  (1024ull * 512ull * 16ull);
+		                  (1024ull * 1024ull * 16ull);
 		_vramBytes = _assetVramBytes + _revZTex.byteSize + _payloadTex.byteSize +
 		             (_sharedVisTex ? (static_cast<std::uint64_t>((_visWidth + 1u) / 2u) * _visHeight * 16ull) : 0ull);
 		L->info("DistantNaniteD3D12: uploaded .snan SM6.6 HW VisBuffer assets ({:.1f} MiB, AlbedoAtlas={:.1f} MiB).",
@@ -1054,12 +1056,13 @@ namespace cs::features::scene_engine
 			// Upload 8 KiB LoadedCellMask & prepare per-frame working buffers.
 			const std::uint64_t cmOffset = cmUpload.gpuAddress - backend.Descriptors().UploadBufferGpuBase();
 			{
-				const D3D12_RESOURCE_BARRIER initB[3]{
+				const D3D12_RESOURCE_BARRIER initB[4]{
 					MakeTransition(_cellMask.resource.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST),
 					MakeTransition(_counters.resource.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+					MakeTransition(_candidates.resource.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
 					MakeTransition(_visibleClusters.resource.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
 				};
-				list->ResourceBarrier(3, initB);
+				list->ResourceBarrier(4, initB);
 			}
 			list->CopyBufferRegion(_cellMask.resource.get(), 0, backend.Descriptors().UploadBuffer(), cmOffset, kCellMaskWords * sizeof(std::uint32_t));
 			const auto cmToSrv = MakeTransition(_cellMask.resource.get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -1115,17 +1118,22 @@ namespace cs::features::scene_engine
 			list->SetComputeRoot32BitConstants(render::d3d12::D3D12ShaderPipeline::kRootConstants, 4, mode2, 0);
 			list->ExecuteIndirect(_dispatchSig.get(), 1u, _indirectArgs.resource.get(), kOffClusterCullArgs, nullptr, 0u);
 			{
-				const D3D12_RESOURCE_BARRIER uavs[3]{
+				const D3D12_RESOURCE_BARRIER uavs[2]{
 					MakeUavBarrier(_counters.resource.get()),
-					MakeUavBarrier(_visibleClusters.resource.get()),
-					MakeUavBarrier(_sharedVisClustersTex->resource12.get())
+					MakeUavBarrier(_visibleClusters.resource.get())
 				};
-				list->ResourceBarrier(3, uavs);
+				list->ResourceBarrier(2, uavs);
 			}
 			const std::uint32_t mode3[4]{ 3u, 0u, 0u, 0u };
 			list->SetComputeRoot32BitConstants(render::d3d12::D3D12ShaderPipeline::kRootConstants, 4, mode3, 0);
 			list->Dispatch(1u, 1u, 1u);
-			copyArgsToIndirect(kOffDrawArgsBase, kBucketCount * sizeof(D3D12_DRAW_ARGUMENTS));
+			// Copy 4x D3D12_DRAW_ARGUMENTS (48..111) + PackMeta (112..127) + Mode 5 DispatchIndirect args (128..143) in one copy.
+			copyArgsToIndirect(kOffDrawArgsBase, (kOffPackDispatchArgs - kOffDrawArgsBase) + 16ull);
+
+			// Coalesced 2-pair pack of ONLY live visible clusters -> 1024x1024 SharedVisClustersTex (zero write race).
+			const std::uint32_t mode5[4]{ 5u, 0u, 0u, 0u };
+			list->SetComputeRoot32BitConstants(render::d3d12::D3D12ShaderPipeline::kRootConstants, 4, mode5, 0);
+			list->ExecuteIndirect(_dispatchSig.get(), 1u, _indirectArgs.resource.get(), kOffPackDispatchArgs, nullptr, 0u);
 			timer.EndScope(list, sub->timing, "D3D12::Nanite/Cull");
 
 			// 2. Hardware Visibility Buffer Pass (Seed D32_FLOAT Hi-Z + 4-Bucket ExecuteIndirect writing 4 B/px R32_UINT!)
@@ -1192,15 +1200,16 @@ namespace cs::features::scene_engine
 			timer.EndScope(list, sub->timing, "D3D12::Nanite/Export");
 
 			// Return all non-shared per-frame resources to deterministic COMMON baseline state.
-			const D3D12_RESOURCE_BARRIER cleanup[6]{
+			const D3D12_RESOURCE_BARRIER cleanup[7]{
 				MakeTransition(_revZTex.resource.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON),
 				MakeTransition(_payloadTex.resource.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON),
 				MakeTransition(_visibleClusters.resource.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON),
+				MakeTransition(_candidates.resource.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
 				MakeTransition(_cellMask.resource.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON),
 				MakeTransition(_indirectArgs.resource.get(), indirectState, D3D12_RESOURCE_STATE_COMMON),
 				MakeTransition(_counters.resource.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON)
 			};
-			list->ResourceBarrier(6, cleanup);
+			list->ResourceBarrier(7, cleanup);
 			batch.End();
 		}
 

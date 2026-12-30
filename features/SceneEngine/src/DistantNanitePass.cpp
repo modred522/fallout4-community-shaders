@@ -1692,7 +1692,9 @@ namespace cs::features::scene_engine
 				a_context->OMSetRenderTargets(rtvCount, rtvs.data(), sceneDSV);
 				a_context->RSSetViewports(1u, &vpRev);
 				a_context->RSSetState(impl.cullNoneRS.get());
-				a_context->OMSetDepthStencilState(impl.depthMergeLess.get(), 0u);
+				// Every non-discarded pixel already passed D32_FLOAT Reverse-Z GREATER against NearRevZ in D3D12;
+				// LESS_EQUAL prevents 1-ULP D24_UNORM round-trip quantization rejection against distant .btr terrain.
+				a_context->OMSetDepthStencilState(impl.depthLessEqual.get(), 0u);
 				a_context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
 
 				render::BindSharedData(a_context, engine::ShaderStage::kPixel);

@@ -176,6 +176,7 @@ namespace cs::features
 		_lastEffReflections = false;
 		_activeLastFrame.store(false, std::memory_order_relaxed);
 		_vramGuardLevel.store(0u, std::memory_order_relaxed);
+		_sustainedBudgetPressureFrames = 0u;
 		if (auto* ctx = cs::engine::GetImmediateContext()) {
 			ID3D11ShaderResourceView* null2[2]{ nullptr, nullptr };
 			cs::engine::BindFrameShaderResources(ctx, cs::engine::ShaderStage::kPixel, cs::render::kRtLocalShadowsSlot.first, 2, null2);
@@ -193,9 +194,23 @@ namespace cs::features
 			_vramGuardLevel.store(0u, std::memory_order_relaxed);
 			return;
 		}
-		// Guard against WDDM transient budget shrinkage while desktop apps are idle: keep full-res Sun Shadows
-		// whenever >= 1.4 GiB of physical local VRAM remains free, and step down cleanly before approaching PCIe spill.
-		const double effectiveCapMiB = (dedicatedMiB > 100.0) ? (std::min)(dedicatedMiB - 384.0, (std::max)(_lastVramBudgetMiB, dedicatedMiB * 0.90)) : _lastVramBudgetMiB;
+		// Guard against transient 1-frame WDDM budget dips (e.g., Alt-Tab / overlay focus blips), while
+		// strictly honoring sustained real DXGI budget pressure (when external apps genuinely occupy VRAM
+		// and drive CurrentUsage > 94% of real Budget for >= 45 consecutive frames) to prevent PCIe thrashing.
+		if (_lastVramBudgetMiB > 100.0 && _lastVramUsageMiB > _lastVramBudgetMiB * 0.94) {
+			if (_sustainedBudgetPressureFrames < 120u) {
+				++_sustainedBudgetPressureFrames;
+			}
+		} else if (_lastVramBudgetMiB <= 100.0 || _lastVramUsageMiB < _lastVramBudgetMiB * 0.86) {
+			if (_sustainedBudgetPressureFrames > 0u) {
+				--_sustainedBudgetPressureFrames;
+			}
+		}
+		const bool sustainedBudgetTight = (_sustainedBudgetPressureFrames >= 45u) && (_lastVramBudgetMiB > 100.0);
+		double effectiveCapMiB = _lastVramBudgetMiB;
+		if (dedicatedMiB > 100.0) {
+			effectiveCapMiB = sustainedBudgetTight ? (std::min)(dedicatedMiB - 384.0, _lastVramBudgetMiB) : (std::min)(dedicatedMiB - 384.0, (std::max)(_lastVramBudgetMiB, dedicatedMiB * 0.90));
+		}
 		const double ratio = _lastVramUsageMiB / (std::max)(effectiveCapMiB, 100.0);
 		const std::uint32_t prevLevel = _vramGuardLevel.load(std::memory_order_relaxed);
 		std::uint32_t level = prevLevel;

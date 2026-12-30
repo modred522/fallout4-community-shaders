@@ -44,7 +44,7 @@ namespace cs::features::scene_engine
 	struct NaniteVisOutputs
 	{
 		ID3D11ShaderResourceView* visTexSRV = nullptr;              // (W+1)/2 x H R32G32B32A32_UINT (2 px/texel)
-		ID3D11ShaderResourceView* visibleClustersTexSRV = nullptr;  // 1024x512 R32G32B32A32_UINT
+		ID3D11ShaderResourceView* visibleClustersTexSRV = nullptr;  // 1024x1024 R32G32B32A32_UINT (2 pairs/texel = 2,097,152 clusters)
 		bool valid = false;
 	};
 
@@ -158,7 +158,7 @@ namespace cs::features::scene_engine
 		BufferSlot _indirectArgs;
 		BufferSlot _candidates;
 		BufferSlot _visibleClusters;
-		std::unique_ptr<render::d3d12::SharedChannelTexture> _sharedVisClustersTex;  // 1024x512 R32G32B32A32_UINT
+		std::unique_ptr<render::d3d12::SharedChannelTexture> _sharedVisClustersTex;  // 1024x1024 R32G32B32A32_UINT (2 pairs/texel)
 
 		// Resolution-dependent Hardware Visibility Buffer targets
 		std::uint32_t _visWidth = 0;

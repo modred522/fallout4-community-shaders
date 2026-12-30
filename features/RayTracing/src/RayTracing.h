@@ -89,5 +89,6 @@ namespace cs::features
 		std::uint32_t _lastSsrFlags = 0;
 		double _lastVramUsageMiB = 0.0;
 		double _lastVramBudgetMiB = 0.0;
+		std::uint32_t _sustainedBudgetPressureFrames = 0u;
 	};
 }  // namespace cs::features

@@ -371,7 +371,9 @@ VIS_PS_OUTPUT main(float4 pos : SV_POSITION)
 
 	uint visSlot = (payload >> 6u) - 1u;
 	uint triIdx = payload & 0x3Fu;
-	uint2 pair = SharedVisClustersTex.Load(int3(int(visSlot & 1023u), int(visSlot >> 10u), 0)).xy;
+	uint texIdx = visSlot >> 1u;
+	uint4 packedPair = SharedVisClustersTex.Load(int3(int(texIdx & 1023u), int(texIdx >> 10u), 0));
+	uint2 pair = ((visSlot & 1u) == 0u) ? packedPair.xy : packedPair.zw;
 
 	SnanInstance inst = Instances[pair.x];
 	SnanCluster cl = Clusters[pair.y];
@@ -427,31 +429,48 @@ VIS_PS_OUTPUT main(float4 pos : SV_POSITION)
 		vcol[k] = float4(pow(max(rawCol.rgb, 0.0), 2.2), rawCol.a);
 	}
 
-	// Projective-invariant homogeneous clip-space barycentrics (exact even for near-plane-clipped triangles).
-	float3 r0 = cross(cp[1].xyw, cp[2].xyw);
-	float3 r1 = cross(cp[2].xyw, cp[0].xyw);
-	float3 r2 = cross(cp[0].xyw, cp[1].xyw);
-	float detM = dot(cp[0].xyw, r0);
-	bool isFrontFace = (detM > 0.0);
-
+	// Pixel-shifted projective-invariant barycentrics (UE5 Nanite formulation):
+	// Shifting clip coordinates to the pixel center BEFORE 2D cross products eliminates catastrophic FP32 cancellation
+	// on thin distant sub-pixel slivers (power pylons, girders, twigs at w = 35,000..150,000).
 	float2 ndc = float2((pos.x * RenderDim.z) * 2.0 - 1.0, 1.0 - (pos.y * RenderDim.w) * 2.0);
-	float3 pNdc = float3(ndc, 1.0);
-	float b0 = dot(r0, pNdc);
-	float b1 = dot(r1, pNdc);
-	float b2 = dot(r2, pNdc);
+	float2 q0 = cp[0].xy - ndc * cp[0].w;
+	float2 q1 = cp[1].xy - ndc * cp[1].w;
+	float2 q2 = cp[2].xy - ndc * cp[2].w;
+	float b0 = q1.x * q2.y - q1.y * q2.x;
+	float b1 = q2.x * q0.y - q2.y * q0.x;
+	float b2 = q0.x * q1.y - q0.y * q1.x;
 	float s = b0 + b1 + b2;
-	float invS = (abs(s) > 1e-12) ? rcp(s) : 0.0;
-	float l0 = b0 * invS;
-	float l1 = b1 * invS;
-	float l2 = b2 * invS;
+	bool isFrontFace = (s > 0.0);
 
-	// Exact analytic screen-space derivatives of perspective-correct barycentrics (zero 2x2 quad discontinuities!).
-	float dNdcDx = 2.0 * RenderDim.z;
-	float dNdcDy = -2.0 * RenderDim.w;
-	float dsDx = (r0.x + r1.x + r2.x) * dNdcDx;
-	float dsDy = (r0.y + r1.y + r2.y) * dNdcDy;
-	float3 dlDx = (float3(r0.x, r1.x, r2.x) * dNdcDx - float3(l0, l1, l2) * dsDx) * invS;
-	float3 dlDy = (float3(r0.y, r1.y, r2.y) * dNdcDy - float3(l0, l1, l2) * dsDy) * invS;
+	float l0 = 1.0 / 3.0;
+	float l1 = 1.0 / 3.0;
+	float l2 = 1.0 / 3.0;
+	float3 dlDx = float3(0.0, 0.0, 0.0);
+	float3 dlDy = float3(0.0, 0.0, 0.0);
+	if (abs(s) > 1e-12) {
+		float invS = rcp(s);
+		l0 = b0 * invS;
+		l1 = b1 * invS;
+		l2 = b2 * invS;
+
+		// Exact cancellation-free analytic screen-space derivatives of perspective-correct barycentrics.
+		float dNdcDx = 2.0 * RenderDim.z;
+		float dNdcDy = -2.0 * RenderDim.w;
+		float3 dbDx = float3(
+						  cp[2].w * q1.y - cp[1].w * q2.y,
+						  cp[0].w * q2.y - cp[2].w * q0.y,
+						  cp[1].w * q0.y - cp[0].w * q1.y) *
+		              dNdcDx;
+		float3 dbDy = float3(
+						  cp[1].w * q2.x - cp[2].w * q1.x,
+						  cp[2].w * q0.x - cp[0].w * q2.x,
+						  cp[0].w * q1.x - cp[1].w * q0.x) *
+		              dNdcDy;
+		float dsDx = dbDx.x + dbDx.y + dbDx.z;
+		float dsDy = dbDy.x + dbDy.y + dbDy.z;
+		dlDx = (dbDx - float3(l0, l1, l2) * dsDx) * invS;
+		dlDy = (dbDy - float3(l0, l1, l2) * dsDy) * invS;
+	}
 
 	float2 uv = l0 * uvs[0] + l1 * uvs[1] + l2 * uvs[2];
 	float2 duvDx = dlDx.x * uvs[0] + dlDx.y * uvs[1] + dlDx.z * uvs[2];

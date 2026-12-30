@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Phase D3-A: SM6.6 Wave-Compacted Distant Nanite Instance LOD Cut & 4-Bucket Tight Cluster Culling.
 //   Mode 4: CS_ResetCounters          (zeros 32 bytes of counters in 1 thread -> 0.001 ms)
-//   Mode 0: CS_InstanceCut            (216k instances -> CandidateClusters)
+//   Mode 0: CS_InstanceCut            (216k+ instances -> CandidateClusters)
 //   Mode 1: CS_FinalizeClusterCull    (writes DispatchIndirect args for Mode 2)
-//   Mode 2: CS_ClusterCull            (Frustum + Cone + SharedHiZMax -> 4-bucket VisibleClusters + SharedVisClustersTex)
-//   Mode 3: CS_FinalizeDrawArgs       (writes 4x D3D12_DRAW_ARGUMENTS for HW VisBuffer ExecuteIndirect)
+//   Mode 2: CS_ClusterCull            (Frustum + Cone + SharedHiZMax -> 4-bucket linear VisibleClusters)
+//   Mode 3: CS_FinalizeDrawArgs       (writes 4x D3D12_DRAW_ARGUMENTS + Mode 5 pack dispatch args)
+//   Mode 5: CS_PackSharedVisClusters  (coalesced 2-pair pack of live clusters -> 1024x1024 SharedVisClustersTex)
 
 #include "NaniteVisCommon.hlsli"
 
@@ -157,12 +158,59 @@ bool IsClusterBackfacing(SnanInstance inst, float3 worldCenter, float worldRadiu
 	}
 
 	if (Mode == 3u) {
-		if (dtid.x < 4u) {
-			uint b = dtid.x;
-			uint count = min(counters.Load(kOffBucketCountBase + b * 4u), Counts.z);
+		if (dtid.x == 0u) {
+			uint c0 = min(counters.Load(kOffBucketCountBase + 0u), Counts.z);
+			uint c1 = min(counters.Load(kOffBucketCountBase + 4u), Counts.z);
+			uint c2 = min(counters.Load(kOffBucketCountBase + 8u), Counts.z);
+			uint c3 = min(counters.Load(kOffBucketCountBase + 12u), Counts.z);
 			// D3D12_DRAW_ARGUMENTS: VertexCountPerInstance=192, InstanceCount=count, StartVertex=0, StartInstance=0
-			counters.Store4(kOffDrawArgsBase + b * 16u, uint4(kMaxClusterVertsDraw, count, 0u, 0u));
+			counters.Store4(kOffDrawArgsBase + 0u, uint4(kMaxClusterVertsDraw, c0, 0u, 0u));
+			counters.Store4(kOffDrawArgsBase + 16u, uint4(kMaxClusterVertsDraw, c1, 0u, 0u));
+			counters.Store4(kOffDrawArgsBase + 32u, uint4(kMaxClusterVertsDraw, c2, 0u, 0u));
+			counters.Store4(kOffDrawArgsBase + 48u, uint4(kMaxClusterVertsDraw, c3, 0u, 0u));
+
+			uint e0 = (c0 + 1u) >> 1u;
+			uint e1 = e0 + ((c1 + 1u) >> 1u);
+			uint e2 = e1 + ((c2 + 1u) >> 1u);
+			uint totalPairs = e2 + ((c3 + 1u) >> 1u);
+			counters.Store4(kOffPackMeta, uint4(e0, e1, e2, totalPairs));
+			counters.Store3(kOffPackDispatchArgs, uint3((totalPairs + 63u) / 64u, 1u, 1u));
 		}
+		return;
+	}
+
+	if (Mode == 5u) {
+		uint4 meta = counters.Load4(kOffPackMeta);
+		uint tid = dtid.x;
+		if (tid >= meta.w)
+			return;
+
+		uint b = 0u;
+		uint localPair = tid;
+		if (tid < meta.x) {
+			b = 0u;
+			localPair = tid;
+		} else if (tid < meta.y) {
+			b = 1u;
+			localPair = tid - meta.x;
+		} else if (tid < meta.z) {
+			b = 2u;
+			localPair = tid - meta.y;
+		} else {
+			b = 3u;
+			localPair = tid - meta.z;
+		}
+
+		uint bCount = min(counters.Load(kOffBucketCountBase + b * 4u), Counts.z);
+		uint slot0 = localPair << 1u;
+		uint globalSlot0 = b * kMaxClustersPerBucket + slot0;
+		RWStructuredBuffer<uint2> visIn = ResourceDescriptorHeap[UavIndices0.z];
+		RWTexture2D<uint4> sharedVisClusters = ResourceDescriptorHeap[UavIndices0.w];
+
+		uint2 pair0 = visIn[globalSlot0];
+		uint2 pair1 = (slot0 + 1u < bCount) ? visIn[globalSlot0 + 1u] : uint2(0u, 0u);
+		uint texIdx = globalSlot0 >> 1u;  // 0..1048575 -> 1024x1024 R32G32B32A32_UINT (2 pairs/texel, zero race)
+		sharedVisClusters[uint2(texIdx & 1023u, texIdx >> 10u)] = uint4(pair0.x, pair0.y, pair1.x, pair1.y);
 		return;
 	}
 
@@ -246,7 +294,7 @@ bool IsClusterBackfacing(SnanInstance inst, float3 worldCenter, float worldRadiu
 		return;
 	}
 
-	// Mode 2: Tight cluster culling -> 4-bucket VisibleClusters + SharedVisClustersTex (1024x512 R32G32B32A32_UINT).
+	// Mode 2: Tight cluster culling -> 4-bucket linear VisibleClusters (524288/bucket, 1:1 parity with D3D11).
 	uint candCount = min(counters.Load(kOffCandidateCount), Counts.y);
 	uint tid = dtid.x;
 	bool keep = false;
@@ -277,7 +325,6 @@ bool IsClusterBackfacing(SnanInstance inst, float3 worldCenter, float worldRadiu
 	}
 
 	RWStructuredBuffer<uint2> visOut = ResourceDescriptorHeap[UavIndices0.z];
-	RWTexture2D<uint4> sharedVisClusters = ResourceDescriptorHeap[UavIndices0.w];
 
 	[unroll] for (uint b = 0u; b < 4u; ++b)
 	{
@@ -293,7 +340,6 @@ bool IsClusterBackfacing(SnanInstance inst, float3 worldCenter, float worldRadiu
 			if (localSlot < Counts.z) {
 				uint globalSlot = b * kMaxClustersPerBucket + localSlot;
 				visOut[globalSlot] = pair;
-				sharedVisClusters[uint2(globalSlot & 1023u, globalSlot >> 10u)] = uint4(pair.x, pair.y, 0u, 0u);
 			}
 		}
 	}
