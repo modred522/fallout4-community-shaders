@@ -11,6 +11,19 @@ namespace cs::render::d3d12
 {
 	namespace
 	{
+		constexpr std::size_t QueueIndex(QueueType a_type) noexcept
+		{
+			switch (a_type) {
+			case QueueType::kDirect:
+				return 0;
+			case QueueType::kAsyncCompute:
+				return 1;
+			case QueueType::kCopy:
+				return 2;
+			}
+			return 0;
+		}
+
 		D3D12_COMMAND_LIST_TYPE ToD3D12ListType(QueueType a_type) noexcept
 		{
 			switch (a_type) {
@@ -149,15 +162,47 @@ namespace cs::render::d3d12
 			return hr;
 		}
 
-		// Create 3 strict directional fences + isolated FG retirement fences.
+		// Create strict per-queue directional fences + isolated FG retirement fences.
 		hr = CreateSharedFencePair(dev, _device11.get(), "D3D12/Fence_11to12", _fence11To12_12, _fence11To12_11);
 		if (SUCCEEDED(hr)) {
-			hr = CreateSharedFencePair(dev, _device11.get(), "D3D12/Fence_12to11", _fence12To11_12, _fence12To11_11);
+			hr = CreateSharedFencePair(
+				dev, _device11.get(), "D3D12/Fence_12to11_Direct",
+				_fence12To11_12[QueueIndex(QueueType::kDirect)], _fence12To11_11[QueueIndex(QueueType::kDirect)]);
 		}
 		if (SUCCEEDED(hr)) {
-			hr = dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(_fenceInternal.put()));
+			hr = dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(_fenceInternal[QueueIndex(QueueType::kDirect)].put()));
 			if (SUCCEEDED(hr)) {
-				SetD3D12ObjectName(_fenceInternal.get(), "D3D12/Fence_Internal");
+				SetD3D12ObjectName(_fenceInternal[QueueIndex(QueueType::kDirect)].get(), "D3D12/Fence_Internal_Direct");
+			}
+		}
+		if (SUCCEEDED(hr) && _computeQueue) {
+			const auto idx = QueueIndex(QueueType::kAsyncCompute);
+			const HRESULT c1 = CreateSharedFencePair(
+				dev, _device11.get(), "D3D12/Fence_12to11_Compute", _fence12To11_12[idx], _fence12To11_11[idx]);
+			const HRESULT c2 = SUCCEEDED(c1) ? dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(_fenceInternal[idx].put())) : c1;
+			if (SUCCEEDED(c2)) {
+				SetD3D12ObjectName(_fenceInternal[idx].get(), "D3D12/Fence_Internal_Compute");
+			} else {
+				EmitLog(LogLevel::kWarn, "D3D12 AsyncCompute isolated fence creation failed; falling back to Direct queue");
+				_fence12To11_11[idx] = nullptr;
+				_fence12To11_12[idx] = nullptr;
+				_fenceInternal[idx] = nullptr;
+				_computeQueue = nullptr;
+			}
+		}
+		if (SUCCEEDED(hr) && _copyQueue) {
+			const auto idx = QueueIndex(QueueType::kCopy);
+			const HRESULT c1 = CreateSharedFencePair(
+				dev, _device11.get(), "D3D12/Fence_12to11_Copy", _fence12To11_12[idx], _fence12To11_11[idx]);
+			const HRESULT c2 = SUCCEEDED(c1) ? dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(_fenceInternal[idx].put())) : c1;
+			if (SUCCEEDED(c2)) {
+				SetD3D12ObjectName(_fenceInternal[idx].get(), "D3D12/Fence_Internal_Copy");
+			} else {
+				EmitLog(LogLevel::kWarn, "D3D12 Copy isolated fence creation failed; falling back to Direct queue");
+				_fence12To11_11[idx] = nullptr;
+				_fence12To11_12[idx] = nullptr;
+				_fenceInternal[idx] = nullptr;
+				_copyQueue = nullptr;
 			}
 		}
 		if (SUCCEEDED(hr)) {
@@ -175,9 +220,9 @@ namespace cs::render::d3d12
 			return hr;
 		}
 
-		// Reserve 12 records per queue (3 frame slots + 3 SR + 3 Present + 3 headroom for benchmarks/extra passes).
+		// Reserve 32 records per queue (Frame + SR + Present + RT + Nanite + WaterFFT + headroom).
 		(void)_gpuTimer.Initialize(
-			dev, _directQueue.get(), _computeQueue.get(), 12,
+			dev, _directQueue.get(), _computeQueue.get(), 32,
 			a_timerSinkUser, a_timerIsActive, a_timerReport);
 
 		// Create 3-frame-in-flight command allocators & lists.
@@ -222,8 +267,10 @@ namespace cs::render::d3d12
 		}
 
 		_next11To12Value.store(1, std::memory_order_relaxed);
-		_next12To11Value.store(1, std::memory_order_relaxed);
-		_nextInternalValue.store(1, std::memory_order_relaxed);
+		for (std::size_t q = 0; q < kQueueCount; ++q) {
+			_next12To11Value[q].store(1, std::memory_order_relaxed);
+			_nextInternalValue[q].store(1, std::memory_order_relaxed);
+		}
 		_nextInputRetirementValue.store(1, std::memory_order_relaxed);
 		_nextFrameSlot = 0;
 		return S_OK;
@@ -231,24 +278,44 @@ namespace cs::render::d3d12
 
 	bool D3D12Queues::IsReady() const noexcept
 	{
+		constexpr auto kDir = QueueIndex(QueueType::kDirect);
 		return _device && _device->IsReady() && _device11 && _context11 &&
 		       _directQueue && _retirementQueue &&
 		       _fence11To12_12 && _fence11To12_11 &&
-		       _fence12To11_12 && _fence12To11_11 &&
-		       _fenceInternal && _presentingCompletionFence &&
+		       _fence12To11_12[kDir] && _fence12To11_11[kDir] &&
+		       _fenceInternal[kDir] && _presentingCompletionFence &&
 		       _inputRetirementFence12 && _inputRetirementFence11 &&
 		       _frames[0].directAllocator && _frames[0].directList;
 	}
 
-	ID3D12CommandQueue* D3D12Queues::Queue(QueueType a_type) const noexcept
+	QueueType D3D12Queues::EffectiveQueueType(QueueType a_type) const noexcept
 	{
 		switch (a_type) {
 		case QueueType::kDirect:
+			return QueueType::kDirect;
+		case QueueType::kAsyncCompute:
+			return (_computeQueue && _fenceInternal[QueueIndex(QueueType::kAsyncCompute)] &&
+					   _fence12To11_12[QueueIndex(QueueType::kAsyncCompute)]) ?
+			           QueueType::kAsyncCompute :
+			           QueueType::kDirect;
+		case QueueType::kCopy:
+			return (_copyQueue && _fenceInternal[QueueIndex(QueueType::kCopy)] &&
+					   _fence12To11_12[QueueIndex(QueueType::kCopy)]) ?
+			           QueueType::kCopy :
+			           QueueType::kDirect;
+		}
+		return QueueType::kDirect;
+	}
+
+	ID3D12CommandQueue* D3D12Queues::Queue(QueueType a_type) const noexcept
+	{
+		switch (EffectiveQueueType(a_type)) {
+		case QueueType::kDirect:
 			return _directQueue.get();
 		case QueueType::kAsyncCompute:
-			return _computeQueue ? _computeQueue.get() : _directQueue.get();
+			return _computeQueue.get();
 		case QueueType::kCopy:
-			return _copyQueue ? _copyQueue.get() : _directQueue.get();
+			return _copyQueue.get();
 		}
 		return _directQueue.get();
 	}
@@ -275,74 +342,96 @@ namespace cs::render::d3d12
 
 	HRESULT D3D12Queues::Signal12To11(QueueType a_queue, std::uint64_t& a_outFenceValue) noexcept
 	{
-		ID3D12CommandQueue* queue = Queue(a_queue);
-		if (!queue || !_fence12To11_12) {
+		const QueueType eff = EffectiveQueueType(a_queue);
+		const std::size_t idx = QueueIndex(eff);
+		ID3D12CommandQueue* queue = Queue(eff);
+		auto* fence = _fence12To11_12[idx].get();
+		if (!queue || !fence) {
 			return E_UNEXPECTED;
 		}
-		const std::uint64_t val = _next12To11Value.fetch_add(1, std::memory_order_acq_rel);
-		const HRESULT hr = queue->Signal(_fence12To11_12.get(), val);
+		const std::uint64_t val = _next12To11Value[idx].fetch_add(1, std::memory_order_acq_rel);
+		const HRESULT hr = queue->Signal(fence, val);
 		if (SUCCEEDED(hr)) {
 			a_outFenceValue = val;
 		}
 		return hr;
 	}
 
-	HRESULT D3D12Queues::D3D11WaitFor12(std::uint64_t a_fenceValue) noexcept
+	HRESULT D3D12Queues::D3D11WaitFor12(std::uint64_t a_fenceValue, QueueType a_queue) noexcept
 	{
-		if (!_context11 || !_fence12To11_11) {
+		const QueueType eff = EffectiveQueueType(a_queue);
+		auto* fence11 = _fence12To11_11[QueueIndex(eff)].get();
+		if (!_context11 || !fence11) {
 			return E_UNEXPECTED;
 		}
 		if (a_fenceValue == 0) {
 			return S_OK;
 		}
-		return _context11->Wait(_fence12To11_11.get(), a_fenceValue);
+		return _context11->Wait(fence11, a_fenceValue);
 	}
 
 	HRESULT D3D12Queues::SignalInternal(QueueType a_queue, std::uint64_t& a_outFenceValue) noexcept
 	{
-		ID3D12CommandQueue* queue = Queue(a_queue);
-		if (!queue || !_fenceInternal) {
+		const QueueType eff = EffectiveQueueType(a_queue);
+		const std::size_t idx = QueueIndex(eff);
+		ID3D12CommandQueue* queue = Queue(eff);
+		auto* fence = _fenceInternal[idx].get();
+		if (!queue || !fence) {
 			return E_UNEXPECTED;
 		}
-		const std::uint64_t val = _nextInternalValue.fetch_add(1, std::memory_order_acq_rel);
-		const HRESULT hr = queue->Signal(_fenceInternal.get(), val);
+		const std::uint64_t val = _nextInternalValue[idx].fetch_add(1, std::memory_order_acq_rel);
+		const HRESULT hr = queue->Signal(fence, val);
 		if (SUCCEEDED(hr)) {
 			a_outFenceValue = val;
 		}
 		return hr;
 	}
 
-	HRESULT D3D12Queues::QueueWaitInternal(QueueType a_waitingQueue, std::uint64_t a_fenceValue) noexcept
+	HRESULT D3D12Queues::QueueWaitInternal(
+		QueueType a_waitingQueue, std::uint64_t a_fenceValue, QueueType a_signalingQueue) noexcept
 	{
 		ID3D12CommandQueue* queue = Queue(a_waitingQueue);
-		if (!queue || !_fenceInternal) {
+		const QueueType sigEff = EffectiveQueueType(a_signalingQueue);
+		auto* fence = _fenceInternal[QueueIndex(sigEff)].get();
+		if (!queue || !fence) {
 			return E_UNEXPECTED;
 		}
 		if (a_fenceValue == 0) {
 			return S_OK;
 		}
-		return queue->Wait(_fenceInternal.get(), a_fenceValue);
+		return queue->Wait(fence, a_fenceValue);
 	}
 
-	std::uint64_t D3D12Queues::CompletedInternalFence() const noexcept
+	std::uint64_t D3D12Queues::CompletedInternalFence(QueueType a_queue) const noexcept
 	{
-		return _fenceInternal ? _fenceInternal->GetCompletedValue() : 0;
+		const QueueType eff = EffectiveQueueType(a_queue);
+		auto* fence = _fenceInternal[QueueIndex(eff)].get();
+		return fence ? fence->GetCompletedValue() : 0;
 	}
 
-	HRESULT D3D12Queues::WaitInternalBounded(std::uint64_t a_fenceValue, std::uint32_t a_timeoutMs) const noexcept
+	std::uint64_t D3D12Queues::LatestInternalFence(QueueType a_queue) const noexcept
+	{
+		const QueueType eff = EffectiveQueueType(a_queue);
+		return _nextInternalValue[QueueIndex(eff)].load(std::memory_order_acquire) - 1;
+	}
+
+	HRESULT D3D12Queues::WaitInternalBounded(
+		std::uint64_t a_fenceValue, std::uint32_t a_timeoutMs, QueueType a_queue) const noexcept
 	{
 		if (a_fenceValue == 0) {
 			return S_OK;
 		}
-		return WaitFenceBounded(_fenceInternal.get(), a_fenceValue, a_timeoutMs);
+		const QueueType eff = EffectiveQueueType(a_queue);
+		return WaitFenceBounded(_fenceInternal[QueueIndex(eff)].get(), a_fenceValue, a_timeoutMs);
 	}
 
 	void D3D12Queues::ReclaimDeferred() noexcept
 	{
-		if (!_fenceInternal) {
+		auto* directFence = _fenceInternal[QueueIndex(QueueType::kDirect)].get();
+		if (!directFence) {
 			return;
 		}
-		const std::uint64_t completed = _fenceInternal->GetCompletedValue();
+		const std::uint64_t completed = directFence->GetCompletedValue();
 		if (completed != UINT64_MAX) {
 			(void)_deferredRelease.Reclaim(completed);
 		}
@@ -357,7 +446,7 @@ namespace cs::render::d3d12
 		const std::uint32_t slot = _nextFrameSlot;
 		auto& ctx = _frames[slot];
 		if (ctx.completionInternalFence != 0) {
-			const HRESULT waitHr = WaitInternalBounded(ctx.completionInternalFence, a_timeoutMs);
+			const HRESULT waitHr = WaitInternalBounded(ctx.completionInternalFence, a_timeoutMs, QueueType::kDirect);
 			if (FAILED(waitHr)) {
 				if (_device) {
 					_device->LogDeviceRemovedDiagnostics("D3D12Queues::BeginFrameSlot");
@@ -380,14 +469,16 @@ namespace cs::render::d3d12
 			return E_UNEXPECTED;
 		}
 		ID3D12Device* dev = _device->Get();
-		const auto listType = ToD3D12ListType(a_queue);
-		const auto timerKind = a_queue == QueueType::kAsyncCompute ?
+		const QueueType eff = EffectiveQueueType(a_queue);
+		const auto listType = ToD3D12ListType(eff);
+		const auto timerKind = eff == QueueType::kAsyncCompute ?
 		                           TimerQueueKind::kAsyncCompute :
 		                           TimerQueueKind::kDirect;
 
 		for (std::uint32_t i = 0; i < a_ring.size(); ++i) {
 			auto& rec = a_ring[i];
 			rec = {};
+			rec.queue = eff;
 			HRESULT hr = dev->CreateCommandAllocator(listType, IID_PPV_ARGS(rec.allocator.put()));
 			if (FAILED(hr)) {
 				return hr;
@@ -413,10 +504,12 @@ namespace cs::render::d3d12
 		std::uint32_t a_timeoutMs) noexcept
 	{
 		a_outRecord = nullptr;
-		if (!_fenceInternal) {
+		const QueueType eff = EffectiveQueueType(a_ring[0].queue);
+		auto* fence = _fenceInternal[QueueIndex(eff)].get();
+		if (!fence) {
 			return E_UNEXPECTED;
 		}
-		const std::uint64_t completed = _fenceInternal->GetCompletedValue();
+		const std::uint64_t completed = fence->GetCompletedValue();
 		if (completed == UINT64_MAX) {
 			if (_device) {
 				_device->LogDeviceRemovedDiagnostics("D3D12Queues::AcquireSubmission(device removed)");
@@ -435,7 +528,7 @@ namespace cs::render::d3d12
 		}
 
 		auto& oldest = a_ring[a_cursor];
-		const HRESULT waitHr = WaitInternalBounded(oldest.completionInternalFence, a_timeoutMs);
+		const HRESULT waitHr = WaitInternalBounded(oldest.completionInternalFence, a_timeoutMs, eff);
 		if (FAILED(waitHr)) {
 			if (_device) {
 				_device->LogDeviceRemovedDiagnostics("D3D12Queues::AcquireSubmission(timeout/fault)");
@@ -475,14 +568,16 @@ namespace cs::render::d3d12
 			}
 		}
 
-		auto drainQueue = [&](ID3D12CommandQueue* a_q, std::string_view a_name) -> HRESULT {
-			if (!a_q || !_fenceInternal) {
+		auto drainQueue = [&](ID3D12CommandQueue* a_q, QueueType a_type, std::string_view a_name) -> HRESULT {
+			const std::size_t idx = QueueIndex(a_type);
+			auto* fence = _fenceInternal[idx].get();
+			if (!a_q || !fence) {
 				return S_OK;
 			}
-			const std::uint64_t val = _nextInternalValue.fetch_add(1, std::memory_order_acq_rel);
-			HRESULT hr = a_q->Signal(_fenceInternal.get(), val);
+			const std::uint64_t val = _nextInternalValue[idx].fetch_add(1, std::memory_order_acq_rel);
+			HRESULT hr = a_q->Signal(fence, val);
 			if (SUCCEEDED(hr)) {
-				hr = WaitFenceBounded(_fenceInternal.get(), val, a_timeoutMs);
+				hr = WaitFenceBounded(fence, val, a_timeoutMs);
 			}
 			if (FAILED(hr) && _device) {
 				_device->LogDeviceRemovedDiagnostics(a_name);
@@ -490,12 +585,12 @@ namespace cs::render::d3d12
 			return hr;
 		};
 
-		HRESULT hr = drainQueue(_directQueue.get(), "D3D12Queues::Drain(Direct)");
+		HRESULT hr = drainQueue(_directQueue.get(), QueueType::kDirect, "D3D12Queues::Drain(Direct)");
 		if (SUCCEEDED(hr)) {
-			hr = drainQueue(_computeQueue.get(), "D3D12Queues::Drain(AsyncCompute)");
+			hr = drainQueue(_computeQueue.get(), QueueType::kAsyncCompute, "D3D12Queues::Drain(AsyncCompute)");
 		}
 		if (SUCCEEDED(hr)) {
-			hr = drainQueue(_copyQueue.get(), "D3D12Queues::Drain(Copy)");
+			hr = drainQueue(_copyQueue.get(), QueueType::kCopy, "D3D12Queues::Drain(Copy)");
 		}
 		if (SUCCEEDED(hr)) {
 			for (auto& f : _frames) {
@@ -532,9 +627,11 @@ namespace cs::render::d3d12
 		(void)_inputRetirementFence11.detach();
 		(void)_inputRetirementFence12.detach();
 		(void)_presentingCompletionFence.detach();
-		(void)_fenceInternal.detach();
-		(void)_fence12To11_11.detach();
-		(void)_fence12To11_12.detach();
+		for (std::size_t q = 0; q < kQueueCount; ++q) {
+			(void)_fenceInternal[q].detach();
+			(void)_fence12To11_11[q].detach();
+			(void)_fence12To11_12[q].detach();
+		}
 		(void)_fence11To12_11.detach();
 		(void)_fence11To12_12.detach();
 		(void)_retirementQueue.detach();
@@ -564,9 +661,11 @@ namespace cs::render::d3d12
 		_inputRetirementFence11 = nullptr;
 		_inputRetirementFence12 = nullptr;
 		_presentingCompletionFence = nullptr;
-		_fenceInternal = nullptr;
-		_fence12To11_11 = nullptr;
-		_fence12To11_12 = nullptr;
+		for (std::size_t q = 0; q < kQueueCount; ++q) {
+			_fenceInternal[q] = nullptr;
+			_fence12To11_11[q] = nullptr;
+			_fence12To11_12[q] = nullptr;
+		}
 		_fence11To12_11 = nullptr;
 		_fence11To12_12 = nullptr;
 		_retirementQueue = nullptr;

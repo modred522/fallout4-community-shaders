@@ -276,6 +276,7 @@ namespace cs::render::d3d12
 			_caps.waveOps = opts1.WaveOps != FALSE;
 			_caps.waveLaneCountMin = opts1.WaveLaneCountMin;
 			_caps.waveLaneCountMax = opts1.WaveLaneCountMax;
+			_caps.int64Ops = opts1.Int64ShaderOps != FALSE;
 		}
 
 		D3D12_FEATURE_DATA_D3D12_OPTIONS4 opts4{};
@@ -384,7 +385,7 @@ namespace cs::render::d3d12
 	{
 		return std::format(
 			"D3D12 capabilities: adapter='{}' ({:04X}:{:04X}) SM={} DXR={} Mesh={} BindTier={} HeapTier={} "
-			"FP16={} Wave={}({}-{}) Dev5={}/native={} CL4={} Streamline={}",
+			"FP16={} Int64={} Wave={}({}-{}) Dev5={}/native={} CL4={} Streamline={}",
 			_caps.adapterName,
 			_caps.vendorId,
 			_caps.deviceId,
@@ -394,6 +395,7 @@ namespace cs::render::d3d12
 			static_cast<int>(_caps.resourceBindingTier),
 			static_cast<int>(_caps.resourceHeapTier),
 			_caps.native16BitOps,
+			_caps.int64Ops,
 			_caps.waveOps,
 			_caps.waveLaneCountMin,
 			_caps.waveLaneCountMax,

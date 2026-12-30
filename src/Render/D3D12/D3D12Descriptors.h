@@ -85,8 +85,10 @@ namespace cs::render::d3d12
 		[[nodiscard]] ID3D12DescriptorHeap* CbvSrvUavHeap() const noexcept { return _cbvSrvUavHeap.get(); }
 		[[nodiscard]] ID3D12DescriptorHeap* SamplerHeap() const noexcept { return _samplerHeap.get(); }
 		[[nodiscard]] std::uint32_t CbvSrvUavStride() const noexcept { return _cbvSrvUavStride; }
+		[[nodiscard]] ID3D12Resource* UploadBuffer() const noexcept { return _uploadBuffer.get(); }
+		[[nodiscard]] D3D12_GPU_VIRTUAL_ADDRESS UploadBufferGpuBase() const noexcept { return _uploadGpuStart; }
 
-		// 256-byte-aligned linear upload allocation inside the active frame slot.
+		// 256-byte-aligned linear upload allocation inside the 12 MiB thread-safe rolling UploadRing.
 		[[nodiscard]] UploadAllocation AllocateUpload(
 			std::uint32_t a_frameSlot, std::uint32_t a_bytes, std::uint32_t a_alignment = 256) noexcept;
 
@@ -111,6 +113,7 @@ namespace cs::render::d3d12
 		std::vector<std::uint32_t> _persistentFreeList;
 
 		std::array<std::uint32_t, kFramesInFlight> _transientCursor{};
-		std::array<std::uint32_t, kFramesInFlight> _uploadCursor{};
+		mutable std::mutex _uploadMutex;
+		std::uint32_t _uploadRollingCursor = 0;
 	};
 }  // namespace cs::render::d3d12

@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+
+#include "Render/D3D12/D3D12Channel.h"
+#include "Render/D3D12/D3D12Queues.h"
+#include "Render/Scene/NaniteFormat.h"
+
+#include <DirectXMath.h>
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <d3d11.h>
+#include <d3d12.h>
+#include <winrt/base.h>
+
+namespace cs::features::scene_engine
+{
+	struct NaniteVisDispatchParams
+	{
+		DirectX::XMFLOAT4X4 cullViewProj{};
+		DirectX::XMFLOAT4X4 worldToClipRevZ{};
+		DirectX::XMFLOAT4 frustumPlanes[6]{};
+		DirectX::XMFLOAT4 effectivePosAdjust{};
+		DirectX::XMFLOAT4 effectiveEyeWorld{};
+		DirectX::XMFLOAT4 worldOffsetAndError{};
+		DirectX::XMFLOAT4 hiZParams{};
+		std::uint32_t renderWidth = 0;
+		std::uint32_t renderHeight = 0;
+		float hizDepthEps = 2e-4f;
+		float maxDrawDistance = 220000.0f;
+		float spherePad = 16.0f;
+		float mipBias = 0.0f;
+		bool useHiZ = true;
+		bool coneCull = true;
+		bool disableCellMask = false;
+		const std::uint32_t* cellMaskData = nullptr;  // 2048 uints
+		render::d3d12::SharedChannelTexture* nearRevZ = nullptr;
+		render::d3d12::SharedChannelTexture* hiZMax = nullptr;
+	};
+
+	struct NaniteVisOutputs
+	{
+		ID3D11ShaderResourceView* visTexSRV = nullptr;              // (W+1)/2 x H R32G32B32A32_UINT (2 px/texel)
+		ID3D11ShaderResourceView* visibleClustersTexSRV = nullptr;  // 1024x512 R32G32B32A32_UINT
+		bool valid = false;
+	};
+
+	// Phase D3-A: D3D12 SM6.6 Wave-Compacted 4-Bucket Culling + Hardware Visibility Buffer for DistantNanite.
+	// - Strictly 0.000 ms / 0 MiB when disabled (lazy initialization & immediate release on toggle-off).
+	// - Uses fixed-function D3D12 hardware rasterization writing ONLY D32_FLOAT Reverse-Z + single R32_UINT
+	//   Payload RTV (4 B/px vs 56 B/px 8-MRT in D3D11 = 14x less ROP bandwidth + full hardware Hi-Z/Early-Z),
+	//   followed by single-pass D3D11 deferred material resolve (zero overdraw shading).
+	class DistantNaniteD3D12
+	{
+	public:
+		DistantNaniteD3D12() = default;
+		~DistantNaniteD3D12() { ReleaseAll(); }
+
+		DistantNaniteD3D12(const DistantNaniteD3D12&) = delete;
+		DistantNaniteD3D12& operator=(const DistantNaniteD3D12&) = delete;
+
+		[[nodiscard]] static bool IsSupported() noexcept;
+
+		// Uploads decompressed .snan static buffers + optional AlbedoAtlas to D3D12 DEFAULT heap.
+		bool UploadSnanAsset(
+			const cs::nanite::SnanHeader& a_header,
+			const std::vector<std::uint8_t>& a_meshes,
+			const std::vector<std::uint8_t>& a_groups,
+			const std::vector<std::uint8_t>& a_clusters,
+			const std::vector<std::uint8_t>& a_vertices,
+			const std::vector<std::uint8_t>& a_triIndices,
+			const std::vector<std::uint8_t>& a_instances,
+			const std::vector<std::uint8_t>& a_materials,
+			const std::vector<std::uint8_t>& a_albedoAtlas) noexcept;
+
+		void ReleaseSnanAsset() noexcept;
+		void ReleaseAll() noexcept;
+		bool ReloadShaders(std::string* a_error = nullptr) noexcept;
+
+		[[nodiscard]] bool HasAsset() const noexcept { return _hasAsset; }
+		[[nodiscard]] double GetExtraVramMiB() const noexcept { return static_cast<double>(_vramBytes) / (1024.0 * 1024.0); }
+
+		// Executes full D3D12 4-Bucket Cull + Hardware VisBuffer Raster + Export inside one cross-API batch.
+		// On return, D3D11 immediate context has GPU-waited on Fence_12to11 and outputs are in COMMON state.
+		[[nodiscard]] NaniteVisOutputs Execute(const NaniteVisDispatchParams& a_params) noexcept;
+
+	private:
+		struct BufferSlot
+		{
+			winrt::com_ptr<ID3D12Resource> resource;
+			std::uint32_t srvIndex = render::d3d12::kInvalidDescriptorIndex;
+			std::uint32_t uavIndex = render::d3d12::kInvalidDescriptorIndex;
+			std::uint64_t byteSize = 0;
+
+			void Retire(render::d3d12::D3D12DeferredReleaseQueue& a_deferred, render::d3d12::D3D12Descriptors& a_desc, std::uint64_t a_fence) noexcept;
+		};
+
+		bool EnsurePipelines(bool a_preferRuntimeDxc = false, std::string* a_error = nullptr) noexcept;
+		bool EnsureWorkingTargets(std::uint32_t a_width, std::uint32_t a_height) noexcept;
+		bool CreateDefaultBufferAndUpload(
+			const void* a_data,
+			std::uint64_t a_bytes,
+			std::uint32_t a_stride,
+			bool a_isRaw,
+			std::string_view a_name,
+			BufferSlot& a_out,
+			std::uint64_t a_trailingPadBytes = 0) noexcept;
+		bool CreateUavBuffer(
+			std::uint64_t a_bytes,
+			std::uint32_t a_stride,
+			bool a_isRaw,
+			bool a_alsoCreateSrv,
+			std::string_view a_name,
+			BufferSlot& a_out) noexcept;
+		bool UploadBc16AtlasArray(
+			const std::vector<std::uint8_t>& a_packed,
+			std::uint16_t a_dim,
+			std::uint16_t a_mips,
+			std::uint16_t a_slices,
+			DXGI_FORMAT a_format,
+			std::string_view a_name,
+			BufferSlot& a_out) noexcept;
+
+		bool _pipelinesReady = false;
+		bool _pipelinesFailed = false;
+		bool _hasAsset = false;
+
+		ID3D12PipelineState* _cullPso = nullptr;
+		ID3D12PipelineState* _exportPso = nullptr;
+		winrt::com_ptr<ID3D12PipelineState> _depthSeedPso;
+		std::array<winrt::com_ptr<ID3D12PipelineState>, 4> _hwPsos;  // 0=Opaque1S, 1=Opaque2S, 2=Alpha1S, 3=Alpha2S
+		winrt::com_ptr<ID3D12CommandSignature> _dispatchSig;
+		winrt::com_ptr<ID3D12CommandSignature> _drawSig;
+		winrt::com_ptr<ID3D12DescriptorHeap> _dsvHeap;
+		winrt::com_ptr<ID3D12DescriptorHeap> _rtvHeap;
+
+		render::d3d12::SubmissionRing _submissions;
+		std::uint32_t _submissionCursor = 0;
+		bool _submissionsReady = false;
+
+		// .snan resident D3D12 buffers (uploaded once on .snan load)
+		cs::nanite::SnanHeader _header{};
+		BufferSlot _meshes;
+		BufferSlot _groups;
+		BufferSlot _clusters;
+		BufferSlot _vertices;
+		BufferSlot _triIndices;
+		BufferSlot _instances;
+		BufferSlot _materials;
+		BufferSlot _albedoAtlas;
+
+		// Persistent per-frame working buffers
+		BufferSlot _cellMask;
+		BufferSlot _counters;
+		BufferSlot _indirectArgs;
+		BufferSlot _candidates;
+		BufferSlot _visibleClusters;
+		std::unique_ptr<render::d3d12::SharedChannelTexture> _sharedVisClustersTex;  // 1024x512 R32G32B32A32_UINT
+
+		// Resolution-dependent Hardware Visibility Buffer targets
+		std::uint32_t _visWidth = 0;
+		std::uint32_t _visHeight = 0;
+		BufferSlot _revZTex;                                                 // renderW x renderH R32_TYPELESS (D32 DSV + R32F SRV)
+		BufferSlot _payloadTex;                                              // renderW x renderH R32_UINT (RTV + SRV)
+		std::unique_ptr<render::d3d12::SharedChannelTexture> _sharedVisTex;  // (renderW+1)/2 x renderH R32G32B32A32_UINT
+
+		std::uint64_t _assetVramBytes = 0;
+		std::uint64_t _vramBytes = 0;
+	};
+}  // namespace cs::features::scene_engine

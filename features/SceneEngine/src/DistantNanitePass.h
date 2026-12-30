@@ -58,6 +58,8 @@ namespace cs::features::scene_engine
 		std::uint64_t giInjectionsTotal = 0;
 		std::uint64_t cubemapProxyRendersTotal = 0;
 		double gpuVramMiB = 0.0;
+		bool d3d12Active = false;
+		double d3d12ExtraVramMiB = 0.0;
 	};
 
 	// Phase G3a: Runtime Distant Nanite Cluster DAG streaming, GPU culling, Unified PBR G-Buffer rendering,
@@ -93,7 +95,8 @@ namespace cs::features::scene_engine
 			std::uint32_t a_renderWidth,
 			std::uint32_t a_renderHeight,
 			float a_pixelErrorThreshold,
-			bool a_useHiZCull) noexcept;
+			bool a_useHiZCull,
+			bool a_useD3D12VisBuffer = false) noexcept;
 
 		// Renders distant Nanite shadow casters into Sun Shadow Cascade 1/2 (or static cache slice DSV).
 		void RenderSunShadowCascade(

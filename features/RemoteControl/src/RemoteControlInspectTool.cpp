@@ -29,11 +29,20 @@ namespace cs::features::remote_control
 			auto& profiler = render::profiling::GetProfiler();
 			auto passes = Json::array();
 			auto d3d12Passes = Json::array();
+			float d3d12DirectGpuMs = 0.0f;
+			float d3d12AsyncGpuMs = 0.0f;
 			for (const auto& pass : profiler.GetStatistics()) {
 				if (!pass.valid || (!a_filter.empty() && !pass.name.contains(a_filter)))
 					continue;
 				if (pass.external) {
-					d3d12Passes.push_back({ { "name", pass.name }, { "gpuMs", pass.gpuTimeMs }, { "gpuAvgMs", pass.avgMs }, { "gpuP95Ms", pass.p95Ms } });
+					const bool isAsync = pass.name.contains("Async/");
+					const char* queueLabel = isAsync ? "async_compute" : "direct";
+					if (isAsync) {
+						d3d12AsyncGpuMs += pass.avgMs;
+					} else if (!pass.name.ends_with("/Frame")) {
+						d3d12DirectGpuMs += pass.avgMs;
+					}
+					d3d12Passes.push_back({ { "name", pass.name }, { "queue", queueLabel }, { "gpuMs", pass.gpuTimeMs }, { "gpuAvgMs", pass.avgMs }, { "gpuP95Ms", pass.p95Ms } });
 					continue;
 				}
 				auto history = Json::array();
@@ -58,6 +67,8 @@ namespace cs::features::remote_control
 			Json result{
 				{ "totalGpuMs", profiler.GetTotalTimeMs() },
 				{ "totalCpuMs", profiler.GetCpuTotalTimeMs() },
+				{ "d3d12DirectGpuMs", d3d12DirectGpuMs },
+				{ "d3d12AsyncGpuMs", d3d12AsyncGpuMs },
 				{ "frame_count", render::profiling::FrameSequence() },
 				{ "frame", { { "ms", frame.lastMs }, { "avgMs", frame.avgMs }, { "p95Ms", frame.p95Ms }, { "p99Ms", frame.p99Ms }, { "samples", frame.count }, { "frameGeneration", render::TemporalPipeline::Get().GetFrameGenerationDiagnostics(false).active } } },
 				{ "passes", std::move(passes) },

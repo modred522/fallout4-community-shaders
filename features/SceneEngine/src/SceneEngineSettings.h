@@ -49,6 +49,8 @@ namespace cs::features::scene_engine
 
 		// Phase G3a: Distant Nanite Cluster DAG (.snan), distant sun shadows & parent-world skyline (DiamondCity/Goodneighbor).
 		bool DistantNanite = true;
+		// Phase D3-A: Optional D3D12 SM6.6 64-bit Visibility Buffer software rasterizer + wave-compacted culling (default OFF -> 0 ms / 0 MiB).
+		bool DistantNaniteD3D12 = false;
 		// Casts distant Nanite skyscraper/landmark sun shadows into Cascades 1 & 2 (cached automatically by StaticSunShadowCache).
 		bool DistantNaniteShadows = true;
 		// Automatically launches CWMeshBaker.exe --incremental in background when world .snan cache is absent.
@@ -111,6 +113,8 @@ namespace cs::features::scene_engine
 				.Help("Sleeps distant dead ragdolls and skips far sun-shadow passes for distant (>60 m) non-combat NPCs strictly behind the camera."),
 			settings::Field{ "DistantNanite", "Distant Nanite Cluster DAG (.snan)", &Settings::DistantNanite }
 				.Help("Replaces vanilla .bto/.btt object & tree LODs with GPU-driven 64-triangle Cluster DAGs written directly into Unified PBR G-Buffer (keeps terrain heightfield & water intact, supports DiamondCity/Goodneighbor skylines)."),
+			settings::Field{ "DistantNaniteD3D12", "D3D12 SM6.6 Visibility Buffer rasterizer", &Settings::DistantNaniteD3D12 }
+				.Help("Offloads Distant Nanite culling and micro-triangle / alpha-test foliage rasterization to D3D12 SM6.6 Wave-Compacted Culling + 64-bit atomic Visibility Buffer with software Early-Z and single-pass deferred G-Buffer resolve (default OFF; 0 ms / 0 MiB when disabled)."),
 			settings::Field{ "DistantNaniteShadows", "Distant Nanite sun shadows (C1/C2)", &Settings::DistantNaniteShadows }
 				.Help("Renders distant Nanite landmarks and buildings into sun shadow Cascades 1 & 2 (cached cleanly with StaticSunShadowCache)."),
 			settings::Field{ "DistantNaniteAutoBake", "Auto-bake missing .snan cache", &Settings::DistantNaniteAutoBake }

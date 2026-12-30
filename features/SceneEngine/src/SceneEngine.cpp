@@ -471,7 +471,8 @@ namespace cs::features
 				res.render.width,
 				res.render.height,
 				_settings.DistantNanitePixelError,
-				_settings.SharedHiZ);
+				_settings.SharedHiZ,
+				_settings.DistantNaniteD3D12);
 		}
 
 		if (_settings.DistantGrass) {
@@ -801,6 +802,7 @@ namespace cs::features
 							"未在 Data\\F4SE\\Plugins\\CommonwealthShaders\\ 找到 CWMeshBaker.exe，无法执行自动或手动远景烘焙。"),
 						true);
 				}
+				field(&Settings::DistantNaniteD3D12);
 				field(&Settings::DistantNaniteShadows);
 				field(&Settings::DistantNaniteAutoBake);
 				field(&Settings::DistantNanitePixelError, { .format = "%.2f px" });
@@ -911,6 +913,8 @@ namespace cs::features
 			.Field("distant_nanite_gi_injections", nanite.giInjectionsTotal)
 			.Field("distant_nanite_cubemap_proxy_renders", nanite.cubemapProxyRendersTotal)
 			.Field("distant_nanite_vram_mib", nanite.gpuVramMiB)
+			.Field("distant_nanite_d3d12_active", nanite.d3d12Active)
+			.Field("distant_nanite_d3d12_vram_mib", nanite.d3d12ExtraVramMiB)
 			.Field("distant_grass_loaded", grass.loaded)
 			.Field("distant_grass_active", grass.activeThisFrame)
 			.Field("distant_terrain_macro_active", grass.terrainMacroActive)

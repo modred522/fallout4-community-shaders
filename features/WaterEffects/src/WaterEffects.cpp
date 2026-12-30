@@ -255,6 +255,7 @@ namespace cs::features
 		constexpr ui::Collapsible closed{};
 		if (const ui::Section section{ "water-ocean-waves", i18n::Tr("Ocean, Waves & Interaction", "海洋、浪花与水体交互") }; section) {
 			field(&Settings::dynamicWaves, { .label = i18n::Tr("Dynamic waves", "动态水面波浪") });
+			field(&Settings::asyncComputeWaves, { .label = i18n::Tr("D3D12 AsyncCompute FFT waves", "D3D12 异步计算海浪 FFT") });
 			field(&Settings::oceanDisplacement, { .label = i18n::Tr("3D ocean wave displacement", "3D 海洋立体起伏") });
 			field(&Settings::waterFoam, { .label = i18n::Tr("Wave & obstacle foam", "浪尖与礁石泡沫") });
 			field(&Settings::shorelineWaves, { .label = i18n::Tr("3D shoreline breaking waves", "3D 海岸碎浪") });
@@ -398,6 +399,10 @@ namespace cs::features
 
 	void WaterEffects::RenderDebug(ID3D11DeviceContext* a_context)
 	{
+		if (a_context) {
+			_waveFftD3D12.PublishToD3D11(
+				a_context, _waveDisplacement.texture.get(), _waveDerivatives.texture.get(), _waveFoam[_waveFoamIndex].texture.get());
+		}
 		_debugFrameReady = false;
 		cs::render::InvalidateFullscreenDebugData();
 		const auto mode = _debugVisualization.load(std::memory_order_acquire);
@@ -546,6 +551,9 @@ namespace cs::features
 			if (!CompileWaveShaders()) {
 				a_error = "WaterWaveCS.hlsl compile failed";
 				return false;
+			}
+			if (_waveFftD3D12.IsAllocated()) {
+				(void)_waveFftD3D12.ReloadShaders(&a_error);
 			}
 			if (!CompileHydroShaders()) {
 				a_error = "WaterHydroCS.hlsl compile failed";
@@ -866,7 +874,17 @@ namespace cs::features
 
 	void WaterEffects::UpdateWaves(ID3D11DeviceContext* a_context)
 	{
-		if (!a_context || !EnsureWaveResources(GetDevice()))
+		_asyncWaveActiveThisFrame = false;
+		if (!_settings.asyncComputeWaves && _waveFftD3D12.IsAllocated()) {
+			_waveFftD3D12.ReleaseAll();
+			_waveSpectrumDirty = true;
+			_waveFoamNeedsClear = true;
+		}
+		if (!a_context)
+			return;
+
+		const bool tryAsyncD3D12 = _settings.asyncComputeWaves && we::WaterFftD3D12::IsSupported();
+		if (!EnsureWaveResources(GetDevice()))
 			return;
 
 		UpdateWeatherState();
@@ -925,6 +943,21 @@ namespace cs::features
 		cbData.foamParams[1] = sea;
 		cbData.foamParams[2] = std::lerp(0.938f, 0.976f, sea);
 		cbData.foamParams[3] = 0.0f;
+
+		// Phase D3-B: True D3D12 AsyncComputeQueue SM6.6 FP16-LDS FFT (zero JoinD3D11 flush, overlapped with deferred frame).
+		if (tryAsyncD3D12) {
+			if (_waveFftD3D12.DispatchAsync(
+					cbData, _waveSpectrumDirty, _settings.waterFoam, _waveFoamNeedsClear)) {
+				_waveSpectrumDirty = false;
+				_waveFoamNeedsClear = !_settings.waterFoam;
+				_activeWaveDispSrv = _waveDisplacement.srv.get();
+				_activeWaveDerivSrv = _waveDerivatives.srv.get();
+				_activeWaveFoamSrv = (_settings.waterFoam && _waveFoam[_waveFoamIndex].srv) ? _waveFoam[_waveFoamIndex].srv.get() : nullptr;
+				_asyncWaveActiveThisFrame = true;
+				cs::render::profiling::MarkPassSkipped("WaterEffects::FFT_Waves_512");
+				return;
+			}
+		}
 
 		D3D11_MAPPED_SUBRESOURCE mapped{};
 		if (FAILED(a_context->Map(_waveCB.get(), 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped)))
@@ -1034,6 +1067,9 @@ namespace cs::features
 		if (_settings.waterFoam && _waveFoam[_waveFoamIndex].srv) {
 			a_context->GenerateMips(_waveFoam[_waveFoamIndex].srv.get());
 		}
+		_activeWaveDispSrv = _waveDisplacement.srv.get();
+		_activeWaveDerivSrv = _waveDerivatives.srv.get();
+		_activeWaveFoamSrv = (_settings.waterFoam && _waveFoam[_waveFoamIndex].srv) ? _waveFoam[_waveFoamIndex].srv.get() : nullptr;
 	}
 
 	bool WaterEffects::CompileHydroShaders()
@@ -2681,6 +2717,10 @@ namespace cs::features
 			if (needWaves) {
 				UpdateWaves(context);
 			} else {
+				_asyncWaveActiveThisFrame = false;
+				if ((!active || !_settings.asyncComputeWaves) && _waveFftD3D12.IsAllocated()) {
+					_waveFftD3D12.ReleaseAll();
+				}
 				cs::render::profiling::MarkPassSkipped("WaterEffects::FFT_Waves_512");
 				if (activeWithWater) {
 					EnsureW3AssetResources(GetDevice());
@@ -2701,10 +2741,11 @@ namespace cs::features
 			auto* causticsSrv = useEwCaustics ? _causticsEWSrv.get() : nullptr;
 			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterCausticsSlot.first, 1, &causticsSrv);
 
-			const bool wavesLive = needWaves && _waveResourcesReady.load(std::memory_order_acquire);
+			const bool wavesLive = needWaves && _waveResourcesReady.load(std::memory_order_acquire) &&
+			                       _activeWaveDispSrv != nullptr && _activeWaveDerivSrv != nullptr;
 			ID3D11ShaderResourceView* waveSrvs[2]{
-				wavesLive ? _waveDisplacement.srv.get() : nullptr,
-				wavesLive ? _waveDerivatives.srv.get() : nullptr
+				wavesLive ? _activeWaveDispSrv : nullptr,
+				wavesLive ? _activeWaveDerivSrv : nullptr
 			};
 			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterWaveSlot.first, 2, waveSrvs);
 
@@ -2717,10 +2758,10 @@ namespace cs::features
 			};
 			cs::engine::BindFrameShaderResources(context, cs::engine::ShaderStage::kPixel, cs::render::kWaterSurfaceAssetsSlot.first, 4, assetSrvs);
 
-			const bool foamLive = wavesLive && _settings.waterFoam && _waveFoam[_waveFoamIndex].srv;
+			const bool foamLive = wavesLive && _settings.waterFoam && _activeWaveFoamSrv != nullptr;
 			const bool cnoidalLive = wavesLive && _settings.shorelineWaves && _cnoidalLutReady.load(std::memory_order_acquire) && _cnoidalLutSrv;
 			ID3D11ShaderResourceView* foamSrvs[3]{
-				foamLive ? _waveFoam[_waveFoamIndex].srv.get() : nullptr,
+				foamLive ? _activeWaveFoamSrv : nullptr,
 				(foamLive && _foamTileReady.load(std::memory_order_acquire)) ? _foamTileSrv.get() : nullptr,
 				cnoidalLive ? _cnoidalLutSrv.get() : nullptr
 			};
@@ -2754,6 +2795,8 @@ namespace cs::features
 	{
 		if (!a_context || !CanBind())
 			return;
+		_waveFftD3D12.PublishToD3D11(
+			a_context, _waveDisplacement.texture.get(), _waveDerivatives.texture.get(), _waveFoam[_waveFoamIndex].texture.get());
 		ID3D11SamplerState* sampler = _causticsSampler.get();
 		cs::engine::BindInjectionSamplers(a_context, cs::render::kWaterCausticsSamplerSlot.first, 1, &sampler);
 		_binds.fetch_add(1, std::memory_order_relaxed);
@@ -2966,8 +3009,12 @@ namespace cs::features
 
 	void WaterEffects::BindWaterTessellation(ID3D11DeviceContext* a_context)
 	{
+		if (a_context) {
+			_waveFftD3D12.PublishToD3D11(
+				a_context, _waveDisplacement.texture.get(), _waveDerivatives.texture.get(), _waveFoam[_waveFoamIndex].texture.get());
+		}
 		if (!a_context || !CanBind() || !_settings.oceanDisplacement ||
-			!_waveResourcesReady.load(std::memory_order_acquire) || !_waveDisplacement.srv ||
+			!_waveResourcesReady.load(std::memory_order_acquire) || !_activeWaveDispSrv ||
 			cs::engine::IsInWaterUpdate() || cs::engine::GetSkyReflectionCubeCapture()) {
 			return;
 		}
@@ -3141,7 +3188,7 @@ namespace cs::features
 		}
 
 		ID3D11ShaderResourceView* depthSrv = cs::render::GetCanonicalSceneDepthSRV();
-		ID3D11ShaderResourceView* dispSrv = _waveDisplacement.srv.get();
+		ID3D11ShaderResourceView* dispSrv = _activeWaveDispSrv;
 		ID3D11ShaderResourceView* voronoiSrv = _surfaceAssetsReady.load(std::memory_order_acquire) ? _voronoiLutSrv.get() : nullptr;
 		ID3D11ShaderResourceView* windNoiseSrv = _surfaceAssetsReady.load(std::memory_order_acquire) ? _windNoiseSrv.get() : nullptr;
 		ID3D11ShaderResourceView* cnoidalSrv = (_settings.shorelineWaves && _cnoidalLutReady.load(std::memory_order_acquire)) ? _cnoidalLutSrv.get() : nullptr;
@@ -3318,6 +3365,8 @@ namespace cs::features
 			.Field("rain_impact", static_cast<double>(_rainImpact))
 			.Field("ripples_ready", _rippleReady.load(std::memory_order_relaxed))
 			.Field("ripple_emitters", static_cast<std::int64_t>(_rippleActiveEmitters))
+			.Field("async_wave_fft_active", _asyncWaveActiveThisFrame)
+			.Field("async_wave_fft_vram_mib", _waveFftD3D12.GetVramMiB())
 			.Field(
 				"validation_detail",
 				detail.empty() ? "operational" : detail);

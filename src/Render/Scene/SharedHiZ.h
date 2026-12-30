@@ -12,6 +12,11 @@ struct ID3D11ShaderResourceView;
 
 namespace cs::render
 {
+	namespace d3d12
+	{
+		struct SharedChannelTexture;
+	}
+
 	// Compact CPU-readable 3-level MaxDepth pyramid (~10 KB async staging readback, zero GPU stall)
 	// used by FrontEndSceneCuller (BSCullingProcess::Process1) for camera-only software Hi-Z occlusion.
 	struct CpuHiZSnapshot
@@ -74,6 +79,8 @@ namespace cs::render
 
 		// Current-frame MaxDepth (valid after BuildMidFrameMaxFromSceneDepth or UpdateFromCanonicalDepth).
 		[[nodiscard]] static ID3D11ShaderResourceView* GetCurrentMaxDepthSRV() noexcept;
+		// Zero-copy D3D12 shared alias of Current-frame MaxDepth (null when D3D12Backend is inactive).
+		[[nodiscard]] static d3d12::SharedChannelTexture* GetCurrentMaxDepthChannel() noexcept;
 
 		// Previous-frame MaxDepth (valid for Phase 1 two-phase occlusion culling; null on first frame or after reset).
 		[[nodiscard]] static ID3D11ShaderResourceView* GetPreviousMaxDepthSRV() noexcept;

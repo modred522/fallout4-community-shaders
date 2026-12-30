@@ -79,6 +79,7 @@ namespace cs::render::d3d12
 
 		[[nodiscard]] bool IsReady(TimerQueueKind a_queue = TimerQueueKind::kDirect) const noexcept;
 		[[nodiscard]] Record Reserve(TimerQueueKind a_queue = TimerQueueKind::kDirect) noexcept;
+		void ReleaseRecord(Record& a_record) noexcept;
 
 		// Begins recording; pass a_forceRecord=true for benchmarks even if overlay profiler is inactive.
 		void Begin(Record& a_record, bool a_forceRecord = false) const noexcept;
@@ -101,6 +102,7 @@ namespace cs::render::d3d12
 			std::uint64_t frequency = 0;
 			std::uint32_t capacityRecords = 0;
 			std::uint32_t nextRecord = 0;
+			std::vector<std::uint32_t> freeRecords;
 		};
 
 		bool InitializeQueuePool(

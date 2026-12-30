@@ -55,6 +55,7 @@ namespace cs::render::d3d12
 		D3D12_RESOURCE_HEAP_TIER resourceHeapTier = D3D12_RESOURCE_HEAP_TIER_1;
 
 		bool native16BitOps = false;
+		bool int64Ops = false;
 		bool waveOps = false;
 		std::uint32_t waveLaneCountMin = 0;
 		std::uint32_t waveLaneCountMax = 0;
@@ -67,6 +68,16 @@ namespace cs::render::d3d12
 		[[nodiscard]] bool HasDxr11() const noexcept
 		{
 			return dxr11Available && device5Available && commandList4Available;
+		}
+
+		[[nodiscard]] bool HasSm66Compute() const noexcept
+		{
+			return sm66Available && bindlessTier3 && waveOps;
+		}
+
+		[[nodiscard]] bool HasSm66Int64Atomics() const noexcept
+		{
+			return HasSm66Compute() && int64Ops;
 		}
 
 		std::string adapterName;

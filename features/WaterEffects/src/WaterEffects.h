@@ -6,6 +6,7 @@
 #include "Render/ScopedContextState.h"
 #include "ShaderDefines.h"
 #include "WaterEffectsSettings.h"
+#include "WaterFftD3D12.h"
 #include "WaterHydroCache.h"
 
 #include <array>
@@ -191,6 +192,12 @@ namespace cs::features
 		winrt::com_ptr<ID3D11ComputeShader> _waveIfftVCS;
 		winrt::com_ptr<ID3D11ComputeShader> _waveAssembleCS;
 		winrt::com_ptr<ID3D11ComputeShader> _waveFoamCS;
+		// Phase D3-B: Lazy D3D12 AsyncComputeQueue SM6.6 FP16-LDS FFT wave simulator (0 ms / 0 MiB when disabled).
+		water_effects::WaterFftD3D12 _waveFftD3D12;
+		ID3D11ShaderResourceView* _activeWaveDispSrv = nullptr;
+		ID3D11ShaderResourceView* _activeWaveDerivSrv = nullptr;
+		ID3D11ShaderResourceView* _activeWaveFoamSrv = nullptr;
+		bool _asyncWaveActiveThisFrame = false;
 
 		// Stage W2.5: Lazy-loaded local ocean surface-detail DDS assets (Data\Shaders\FO4\WaterEffects\Assets\).
 		std::atomic_bool _surfaceAssetsReady{ false };

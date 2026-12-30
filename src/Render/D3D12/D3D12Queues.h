@@ -31,6 +31,7 @@ namespace cs::render::d3d12
 		winrt::com_ptr<ID3D12GraphicsCommandList4> commandList4;
 		// Optional legacy scratch descriptor heap slot for RCAS/external providers.
 		winrt::com_ptr<ID3D12DescriptorHeap> postProcessDescriptors;
+		QueueType queue = QueueType::kDirect;
 		std::uint64_t completionInternalFence = 0;
 		D3D12MultiQueueTimer::Record timing;
 	};
@@ -77,27 +78,34 @@ namespace cs::render::d3d12
 		[[nodiscard]] HRESULT Shutdown(std::uint32_t a_timeoutMs = kDefaultGpuWaitTimeoutMs) noexcept;
 		[[nodiscard]] HRESULT Drain(std::uint32_t a_timeoutMs = kDefaultGpuWaitTimeoutMs) noexcept;
 
+		static constexpr std::size_t kQueueCount = 3;
+
 		[[nodiscard]] bool IsReady() const noexcept;
+		[[nodiscard]] QueueType EffectiveQueueType(QueueType a_type) const noexcept;
 		[[nodiscard]] ID3D12CommandQueue* DirectQueue() const noexcept { return _directQueue.get(); }
 		[[nodiscard]] ID3D12CommandQueue* AsyncComputeQueue() const noexcept { return _computeQueue.get(); }
 		[[nodiscard]] ID3D12CommandQueue* CopyQueue() const noexcept { return _copyQueue.get(); }
 		[[nodiscard]] ID3D12CommandQueue* RetirementQueue() const noexcept { return _retirementQueue.get(); }
 		[[nodiscard]] ID3D12CommandQueue* Queue(QueueType a_type) const noexcept;
 
-		// Directional cross-API synchronization (atomic counters, strict unidirectional fences).
+		// Directional cross-API synchronization (atomic counters, strict per-queue unidirectional fences).
 		// Signals Fence_11to12 on D3D11, flushes D3D11, and queues a GPU wait on the target D3D12 queue.
 		[[nodiscard]] HRESULT JoinD3D11On(QueueType a_queue = QueueType::kDirect, std::uint64_t* a_outFenceValue = nullptr) noexcept;
-		// Signals Fence_12to11 on the D3D12 queue and returns the value for D3D11WaitFor12().
+		// Signals the target queue's isolated Fence_12to11 and returns the value for D3D11WaitFor12(..., a_queue).
 		[[nodiscard]] HRESULT Signal12To11(QueueType a_queue, std::uint64_t& a_outFenceValue) noexcept;
-		// Enqueues GPU-side wait on D3D11 immediate context for a value from Signal12To11().
-		[[nodiscard]] HRESULT D3D11WaitFor12(std::uint64_t a_fenceValue) noexcept;
+		// Enqueues GPU-side wait on D3D11 immediate context for a value from Signal12To11(a_queue, ...).
+		[[nodiscard]] HRESULT D3D11WaitFor12(std::uint64_t a_fenceValue, QueueType a_queue = QueueType::kDirect) noexcept;
 
-		// Intra-D3D12 synchronization & CPU frame retirement (pure non-shared fence).
+		// Intra-D3D12 synchronization & CPU frame retirement (per-queue isolated non-shared fences).
 		[[nodiscard]] HRESULT SignalInternal(QueueType a_queue, std::uint64_t& a_outFenceValue) noexcept;
-		[[nodiscard]] HRESULT QueueWaitInternal(QueueType a_waitingQueue, std::uint64_t a_fenceValue) noexcept;
-		[[nodiscard]] std::uint64_t CompletedInternalFence() const noexcept;
-		[[nodiscard]] std::uint64_t LatestInternalFence() const noexcept { return _nextInternalValue.load(std::memory_order_acquire) - 1; }
-		[[nodiscard]] HRESULT WaitInternalBounded(std::uint64_t a_fenceValue, std::uint32_t a_timeoutMs = kDefaultGpuWaitTimeoutMs) const noexcept;
+		[[nodiscard]] HRESULT QueueWaitInternal(
+			QueueType a_waitingQueue, std::uint64_t a_fenceValue, QueueType a_signalingQueue = QueueType::kDirect) noexcept;
+		[[nodiscard]] std::uint64_t CompletedInternalFence(QueueType a_queue = QueueType::kDirect) const noexcept;
+		[[nodiscard]] std::uint64_t LatestInternalFence(QueueType a_queue = QueueType::kDirect) const noexcept;
+		[[nodiscard]] HRESULT WaitInternalBounded(
+			std::uint64_t a_fenceValue,
+			std::uint32_t a_timeoutMs = kDefaultGpuWaitTimeoutMs,
+			QueueType a_queue = QueueType::kDirect) const noexcept;
 
 		// Dedicated Frame Generation retirement primitives (isolated from main interop fences).
 		[[nodiscard]] ID3D12Fence* PresentingCompletionFence() const noexcept { return _presentingCompletionFence.get(); }
@@ -132,12 +140,15 @@ namespace cs::render::d3d12
 		winrt::com_ptr<ID3D12CommandQueue> _copyQueue;
 		winrt::com_ptr<ID3D12CommandQueue> _retirementQueue;
 
-		// 3 strict directional fences
+		// Strict directional fences:
+		// - 11->12 has a single producer (D3D11 ImmediateContext) so one fence is strictly monotonic.
+		// - 12->11 and 12-internal MUST be isolated per hardware queue so fast AsyncCompute/Copy work
+		//   can never prematurely advance a DirectQueue fence (preventing premature allocator reset / BLAS compaction / TDR).
 		winrt::com_ptr<ID3D12Fence> _fence11To12_12;
 		winrt::com_ptr<ID3D11Fence> _fence11To12_11;
-		winrt::com_ptr<ID3D12Fence> _fence12To11_12;
-		winrt::com_ptr<ID3D11Fence> _fence12To11_11;
-		winrt::com_ptr<ID3D12Fence> _fenceInternal;
+		std::array<winrt::com_ptr<ID3D12Fence>, kQueueCount> _fence12To11_12;
+		std::array<winrt::com_ptr<ID3D11Fence>, kQueueCount> _fence12To11_11;
+		std::array<winrt::com_ptr<ID3D12Fence>, kQueueCount> _fenceInternal;
 
 		// Dedicated FG retirement fences
 		winrt::com_ptr<ID3D12Fence> _presentingCompletionFence;
@@ -145,8 +156,8 @@ namespace cs::render::d3d12
 		winrt::com_ptr<ID3D11Fence> _inputRetirementFence11;
 
 		std::atomic<std::uint64_t> _next11To12Value{ 1 };
-		std::atomic<std::uint64_t> _next12To11Value{ 1 };
-		std::atomic<std::uint64_t> _nextInternalValue{ 1 };
+		std::array<std::atomic<std::uint64_t>, kQueueCount> _next12To11Value{ { { 1 }, { 1 }, { 1 } } };
+		std::array<std::atomic<std::uint64_t>, kQueueCount> _nextInternalValue{ { { 1 }, { 1 }, { 1 } } };
 		std::atomic<std::uint64_t> _nextInputRetirementValue{ 1 };
 
 		std::array<FrameCommandContext, kFramesInFlight> _frames;

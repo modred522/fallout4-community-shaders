@@ -1,7 +1,9 @@
 #include "DistantNanitePass.h"
 
+#include "DistantNaniteD3D12.h"
 #include "Log.h"
 #include "Render/Annotation.h"
+#include "Render/D3D12/D3D12Backend.h"
 #include "Render/Engine.h"
 #include "Render/PrepassExtraTargets.h"
 #include "Render/Scene/NaniteFormat.h"
@@ -158,8 +160,9 @@ namespace cs::features::scene_engine
 			DirectX::XMFLOAT4 effectivePosAdjust{};
 			DirectX::XMFLOAT4 effectivePrevPosAdjust{};
 			DirectX::XMFLOAT4 worldOffsetAndFlags{};
+			DirectX::XMFLOAT4 renderDim{};
 		};
-		static_assert(sizeof(NaniteCameraCB) == 368);
+		static_assert(sizeof(NaniteCameraCB) == 384);
 
 		// Builds exact double-precision Reverse-Z WorldToClip (near->1.0, far->0.0) transposed for HLSL mul(M, v).
 		// Gives ~0.06 mm depth precision at 500 m and ~0.25 mm at 2 km in D32_FLOAT (vs 5-80 m in FO4 D24_UNORM!).
@@ -445,7 +448,17 @@ namespace cs::features::scene_engine
 		winrt::com_ptr<ID3D11PixelShader> shadowPSAlpha;
 		winrt::com_ptr<ID3D11VertexShader> depthMergeVS;
 		winrt::com_ptr<ID3D11PixelShader> depthSeedPS;
+		winrt::com_ptr<ID3D11PixelShader> depthSeedColorPS;
 		winrt::com_ptr<ID3D11PixelShader> depthMergePS;
+		winrt::com_ptr<ID3D11PixelShader> visResolvePS;
+
+		// Phase D3-A: Lazy D3D12 SM6.6 Visibility Buffer path (0.000 ms / 0 MiB when disabled).
+		DistantNaniteD3D12 d3d12Vis;
+		std::unique_ptr<render::d3d12::SharedChannelTexture> nearRevZShared;
+		std::uint32_t nearRevZSharedW = 0;
+		std::uint32_t nearRevZSharedH = 0;
+		bool d3d12ActiveThisFrame = false;
+		bool d3d12UploadFailed = false;
 		// Phase G3b shaders & proxy cubemap targets (< 1 MiB VRAM).
 		winrt::com_ptr<ID3D11ComputeShader> giInjectCS;
 		winrt::com_ptr<ID3D11VertexShader> cubemapVS;
@@ -568,8 +581,102 @@ namespace cs::features::scene_engine
 			return true;
 		}
 
+		void ReleaseD3D12VisResources() noexcept
+		{
+			d3d12ActiveThisFrame = false;
+			d3d12UploadFailed = false;
+			d3d12Vis.ReleaseAll();
+			if (nearRevZShared) {
+				auto& backend = render::D3D12Backend::Get();
+				if (backend.IsReady() && !backend.IsFaulted()) {
+					nearRevZShared->RetireDeferred(backend.DeferredRelease(), &backend.Descriptors(), backend.NextRetireFenceValue());
+				} else {
+					nearRevZShared->AbandonOnFault();
+				}
+				nearRevZShared.reset();
+			}
+			nearRevZSharedW = 0;
+			nearRevZSharedH = 0;
+		}
+
+		[[nodiscard]] bool EnsureNearRevZShared(std::uint32_t a_w, std::uint32_t a_h) noexcept
+		{
+			if (nearRevZShared && nearRevZSharedW == a_w && nearRevZSharedH == a_h)
+				return true;
+			auto& backend = render::D3D12Backend::Get();
+			if (!backend.IsReady() || backend.IsFaulted() || a_w == 0 || a_h == 0)
+				return false;
+			if (nearRevZShared) {
+				nearRevZShared->RetireDeferred(backend.DeferredRelease(), &backend.Descriptors(), backend.NextRetireFenceValue());
+				nearRevZShared.reset();
+			}
+			nearRevZSharedW = 0;
+			nearRevZSharedH = 0;
+
+			D3D11_TEXTURE2D_DESC desc{};
+			desc.Width = a_w;
+			desc.Height = a_h;
+			desc.MipLevels = 1u;
+			desc.ArraySize = 1u;
+			desc.Format = DXGI_FORMAT_R32_FLOAT;
+			desc.SampleDesc.Count = 1u;
+			desc.Usage = D3D11_USAGE_DEFAULT;
+			desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+			nearRevZShared = backend.CreateSharedChannelTexture(
+				desc, "NaniteVis/NearRevZ", render::d3d12::SharedOrigin::kD3D11, true);
+			if (!nearRevZShared || !nearRevZShared->rtv11) {
+				nearRevZShared.reset();
+				return false;
+			}
+			nearRevZSharedW = a_w;
+			nearRevZSharedH = a_h;
+			return true;
+		}
+
+		[[nodiscard]] bool EnsureD3D12SnanUploaded() noexcept
+		{
+			if (d3d12Vis.HasAsset())
+				return true;
+			if (d3d12UploadFailed || loadedSnanFilePath.empty() || !DistantNaniteD3D12::IsSupported())
+				return false;
+
+			std::ifstream ifs(loadedSnanFilePath, std::ios::binary);
+			if (!ifs) {
+				d3d12UploadFailed = true;
+				return false;
+			}
+			cs::nanite::SnanHeader hdr{};
+			if (!ifs.read(reinterpret_cast<char*>(&hdr), sizeof(hdr)) || hdr.magic != cs::nanite::kSnanMagic) {
+				d3d12UploadFailed = true;
+				return false;
+			}
+			std::vector<std::uint8_t> meshes, groups, clusters, vertices, triIndices, instances, materials, albedoAtlas;
+			if (!ReadAndDecompressSection(ifs, hdr.secMeshes, meshes) ||
+				!ReadAndDecompressSection(ifs, hdr.secGroups, groups) ||
+				!ReadAndDecompressSection(ifs, hdr.secClusters, clusters) ||
+				!ReadAndDecompressSection(ifs, hdr.secVertices, vertices) ||
+				!ReadAndDecompressSection(ifs, hdr.secTriIndices, triIndices) ||
+				!ReadAndDecompressSection(ifs, hdr.secInstances, instances) ||
+				!ReadAndDecompressSection(ifs, hdr.secMaterials, materials)) {
+				d3d12UploadFailed = true;
+				return false;
+			}
+			if (hdr.albedoSliceCount > 0) {
+				(void)ReadAndDecompressSection(ifs, hdr.secAlbedoAtlas, albedoAtlas);
+			}
+			if (!d3d12Vis.UploadSnanAsset(
+					hdr, meshes, groups, clusters, vertices, triIndices, instances, materials, albedoAtlas)) {
+				d3d12UploadFailed = true;
+				return false;
+			}
+			return true;
+		}
+
 		void ReleaseSnanAsset() noexcept
 		{
+			d3d12Vis.ReleaseSnanAsset();
+			d3d12UploadFailed = false;
+			d3d12ActiveThisFrame = false;
 			loadedWorldFormId = 0;
 			loadedWorldEdid.clear();
 			loadedSnanFilePath.clear();
@@ -688,9 +795,17 @@ namespace cs::features::scene_engine
 			dsPsDefs.emplace_back("NANITE_DEPTH_SEED_PS", "1");
 			auto dsPS = util::CompileShaderAs<ID3D11PixelShader>(kGBufferShaderPath, dsPsDefs, "main");
 
+			auto dscPsDefs = psDefs;
+			dscPsDefs.emplace_back("NANITE_DEPTH_SEED_COLOR_PS", "1");
+			auto dscPS = util::CompileShaderAs<ID3D11PixelShader>(kGBufferShaderPath, dscPsDefs, "main");
+
 			auto dmPsDefs = psDefs;
 			dmPsDefs.emplace_back("NANITE_DEPTH_MERGE_PS", "1");
 			auto dmPS = util::CompileShaderAs<ID3D11PixelShader>(kGBufferShaderPath, dmPsDefs, "main");
+
+			auto vrPsDefs = psDefs;
+			vrPsDefs.emplace_back("NANITE_VIS_RESOLVE_PS", "1");
+			auto vrPS = util::CompileShaderAs<ID3D11PixelShader>(kGBufferShaderPath, vrPsDefs, "main");
 
 			auto giCS = util::CompileShaderAs<ID3D11ComputeShader>(kGiInjectCSPath, {}, "CS_NaniteGiInject");
 
@@ -710,7 +825,7 @@ namespace cs::features::scene_engine
 			cmMergeDefs.emplace_back("CS_MERGE_CUBEMAP_PROXY", "1");
 			auto cmMergeCS = util::CompileShaderAs<ID3D11ComputeShader>(kCubemapProxyPath, cmMergeDefs, "CS_MergeCubemapProxy");
 
-			if (!gbVS || !shVS || !psOpaque || !psAlpha || !shPS || !dmVS || !dsPS || !dmPS ||
+			if (!gbVS || !shVS || !psOpaque || !psAlpha || !shPS || !dmVS || !dsPS || !dscPS || !dmPS || !vrPS ||
 				!giCS || !cmVS || !cmPSOp || !cmPSAl || !cmMergeCS) {
 				if (a_error)
 					*a_error = "NaniteDagGBuffer / Phase G3b shader compilation failed";
@@ -728,7 +843,9 @@ namespace cs::features::scene_engine
 			shadowPSAlpha = std::move(shPS);
 			depthMergeVS = std::move(dmVS);
 			depthSeedPS = std::move(dsPS);
+			depthSeedColorPS = std::move(dscPS);
 			depthMergePS = std::move(dmPS);
+			visResolvePS = std::move(vrPS);
 			giInjectCS = std::move(giCS);
 			cubemapVS = std::move(cmVS);
 			cubemapPSOpaque = std::move(cmPSOp);
@@ -965,6 +1082,7 @@ namespace cs::features::scene_engine
 		}
 
 		[[nodiscard]] bool TryLoadSnanForWorld(
+			ID3D11DeviceContext*,
 			std::uint32_t a_worldFormId,
 			std::uint32_t a_vramBudgetMiB,
 			bool a_allowGenericFallback)
@@ -1194,6 +1312,7 @@ namespace cs::features::scene_engine
 		if (!_impl)
 			return;
 		_impl->RestoreVanillaLodNow();
+		_impl->ReleaseD3D12VisResources();
 		_impl->ReleaseSnanAsset();
 		_impl->attemptedWorldFormId = 0;
 		_impl->activeThisFrame = false;
@@ -1211,7 +1330,9 @@ namespace cs::features::scene_engine
 		_impl->shadowPSAlpha = nullptr;
 		_impl->depthMergeVS = nullptr;
 		_impl->depthSeedPS = nullptr;
+		_impl->depthSeedColorPS = nullptr;
 		_impl->depthMergePS = nullptr;
+		_impl->visResolvePS = nullptr;
 		_impl->giInjectCS = nullptr;
 		_impl->cubemapVS = nullptr;
 		_impl->cubemapPSOpaque = nullptr;
@@ -1261,6 +1382,9 @@ namespace cs::features::scene_engine
 		if (!_impl)
 			return false;
 		_impl->shadersFailed = false;
+		if (_impl->d3d12Vis.HasAsset()) {
+			(void)_impl->d3d12Vis.ReloadShaders(a_error);
+		}
 		if (!_impl->shadersReady)
 			return _impl->EnsurePipelineResources();
 		return _impl->CompileShaders(a_error);
@@ -1318,11 +1442,11 @@ namespace cs::features::scene_engine
 		if (impl.reloadPendingAfterBake) {
 			impl.reloadPendingAfterBake = false;
 			impl.autoBakeAttemptedForWorld = true;
-			(void)impl.TryLoadSnanForWorld(targetFormId, a_vramBudgetMiB, /*a_allowGenericFallback=*/true);
+			(void)impl.TryLoadSnanForWorld(a_context, targetFormId, a_vramBudgetMiB, /*a_allowGenericFallback=*/true);
 		} else if (impl.loadedWorldFormId != targetFormId) {
 			if (impl.attemptedWorldFormId != targetFormId) {
 				impl.autoBakeAttemptedForWorld = false;
-				if (!impl.TryLoadSnanForWorld(targetFormId, a_vramBudgetMiB, /*a_allowGenericFallback=*/true)) {
+				if (!impl.TryLoadSnanForWorld(a_context, targetFormId, a_vramBudgetMiB, /*a_allowGenericFallback=*/true)) {
 					if (a_autoBakeIfMissing) {
 						impl.autoBakeAttemptedForWorld = true;
 						(void)impl.LaunchBackgroundBaker(targetFormId, /*a_force=*/false);
@@ -1385,12 +1509,17 @@ namespace cs::features::scene_engine
 		std::uint32_t a_renderWidth,
 		std::uint32_t a_renderHeight,
 		float a_pixelErrorThreshold,
-		bool a_useHiZCull) noexcept
+		bool a_useHiZCull,
+		bool a_useD3D12VisBuffer) noexcept
 	{
 		if (!_impl || !_impl->activeThisFrame || !a_context || !a_renderWidth || !a_renderHeight)
 			return;
 
 		auto& impl = *_impl;
+		impl.d3d12ActiveThisFrame = false;
+		if (!a_useD3D12VisBuffer && (impl.d3d12Vis.HasAsset() || impl.nearRevZShared)) {
+			impl.ReleaseD3D12VisResources();
+		}
 
 		using RT = RE::BSGraphics::RenderTargetID;
 		std::array<ID3D11RenderTargetView*, 8> rtvs{};
@@ -1449,47 +1578,186 @@ namespace cs::features::scene_engine
 				currHiZ = render::SharedHiZ::GetCurrentMaxDepthSRV();
 		}
 
-		// Reset DrawInstancedIndirect args (4 buckets x 4 uints: VertexCount=192, InstanceCount=0, StartVertex=0, StartInstance=0).
-		std::array<std::uint32_t, kArgsWords> initArgs{};
-		for (std::uint32_t b = 0u; b < kBucketCount; ++b)
-			initArgs[kArgsHeaderWords + b * 4u] = cs::nanite::kMaxClusterTris * 3u;
-		a_context->UpdateSubresource(impl.drawArgs.get(), 0u, nullptr, initArgs.data(), 0u, 0u);
+		const render::annotation::ScopedEvent ev("SceneEngine::DistantNanite");
+		const render::ScopedContextState scope(a_context, impl.state.get());
+		if (!scope.IsActive())
+			return;
 
-		NaniteCullCB cull{};
-		cull.cullViewProj = currVPT;
-		for (std::size_t i = 0; i < 6; ++i)
-			cull.frustumPlanes[i] = frustumPlanes[i];
-		cull.effectivePosAdjust = { effPosAdjust.x, effPosAdjust.y, effPosAdjust.z, depthParams.y };
-		cull.effectiveEyeWorld = {
-			eyeOrigin.x + impl.worldOffset.x,
-			eyeOrigin.y + impl.worldOffset.y,
-			eyeOrigin.z + impl.worldOffset.z,
-			projFactor
-		};
-		cull.worldOffsetAndError = {
-			impl.worldOffset.x, impl.worldOffset.y, impl.worldOffset.z,
-			std::clamp(a_pixelErrorThreshold, 0.5f, 8.0f)
-		};
-		cull.hiZParams = {
+		// =========================================================================
+		// Phase D3-A: Optional D3D12 SM6.6 Hardware Visibility Buffer path
+		// (default OFF -> 0.000 ms / 0 MiB; falls back transparently to D3D11 SM5.0)
+		// =========================================================================
+		const DirectX::XMFLOAT4 hiZParamsVec{
 			static_cast<float>(a_renderWidth) * 0.5f,
 			static_cast<float>(a_renderHeight) * 0.5f,
 			static_cast<float>(hizInfo.maxMip0Width),
 			static_cast<float>(hizInfo.maxMip0Height)
 		};
-		cull.counts[0] = impl.header.instanceCount;
-		cull.counts[1] = kMaxCandidates;
-		cull.counts[2] = kMaxVisiblePerBucket;
-		cull.counts[3] = (currHiZ ? 1u : 0u) | 2u;  // bit 0=HiZ, bit 1=normal cone cull
-		cull.shadowParams[0] = 0.0f;
-		cull.shadowParams[1] = 2e-4f;
-		cull.shadowParams[2] = 16.0f;
-		cull.shadowParams[3] = (std::max)(depthParams.x * 0.99f, 220000.0f);
-		impl.cullCB->Update(cull);
+		auto* sceneDepthSRV = engine::GetSceneDepthSRV();
+		std::uint32_t targetAllocW = a_renderWidth;
+		std::uint32_t targetAllocH = a_renderHeight;
+		{
+			std::uint32_t queriedW = 0u;
+			std::uint32_t queriedH = 0u;
+			if (QueryViewTextureDims(rtvs[0], queriedW, queriedH)) {
+				targetAllocW = queriedW;
+				targetAllocH = queriedH;
+			} else if (QueryViewTextureDims(sceneDSV, queriedW, queriedH)) {
+				targetAllocW = queriedW;
+				targetAllocH = queriedH;
+			}
+		}
+		const std::uint32_t vpW = (std::min)(a_renderWidth, targetAllocW);
+		const std::uint32_t vpH = (std::min)(a_renderHeight, targetAllocH);
+		const D3D11_VIEWPORT vpRev{
+			0.0f, 0.0f, static_cast<float>(vpW), static_cast<float>(vpH), 0.0f, 1.0f
+		};
 
-		const render::annotation::ScopedEvent ev("SceneEngine::DistantNanite");
-		const render::ScopedContextState scope(a_context, impl.state.get());
-		if (!scope.IsActive())
-			return;
+		if (a_useD3D12VisBuffer && sceneDepthSRV && DistantNaniteD3D12::IsSupported() &&
+			impl.depthSeedColorPS && impl.visResolvePS &&
+			impl.EnsureD3D12SnanUploaded() && impl.EnsureNearRevZShared(vpW, vpH)) {
+			// Stage 1 (D3D11): Seed shared R32_FLOAT NearRevZ color texture from kMain.
+			ID3D11RenderTargetView* seedRtv[1]{ impl.nearRevZShared->rtv11.get() };
+			a_context->OMSetRenderTargets(1u, seedRtv, nullptr);
+			a_context->RSSetViewports(1u, &vpRev);
+			a_context->RSSetState(impl.cullNoneRS.get());
+			a_context->OMSetDepthStencilState(nullptr, 0u);
+			a_context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+			a_context->IASetInputLayout(nullptr);
+			a_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+			a_context->VSSetShader(impl.depthMergeVS.get(), nullptr, 0);
+			a_context->PSSetShader(impl.depthSeedColorPS.get(), nullptr, 0);
+			ID3D11ShaderResourceView* seedSrv[1]{ sceneDepthSRV };
+			a_context->PSSetShaderResources(0u, 1u, seedSrv);
+			a_context->Draw(3u, 0u);
+
+			// Unbind NearRevZ RTV & SceneDepthTex SRV cleanly BEFORE cross-API JoinD3D11.
+			a_context->OMSetRenderTargets(0u, nullptr, nullptr);
+			ID3D11ShaderResourceView* const clearSeed[1]{};
+			a_context->PSSetShaderResources(0u, 1u, clearSeed);
+
+			// Stage 2 (D3D12 Single-Batch): Wave-Compacted 4-Bucket Cull + Hardware VisBuffer Raster + Export.
+			const auto revZVPT = BuildReverseZWorldToClipT(a_camera);
+			NaniteVisDispatchParams vp{};
+			vp.cullViewProj = currVPT;
+			vp.worldToClipRevZ = revZVPT;
+			for (std::size_t i = 0; i < 6; ++i)
+				vp.frustumPlanes[i] = frustumPlanes[i];
+			vp.effectivePosAdjust = { effPosAdjust.x, effPosAdjust.y, effPosAdjust.z, depthParams.y };
+			vp.effectiveEyeWorld = {
+				eyeOrigin.x + impl.worldOffset.x,
+				eyeOrigin.y + impl.worldOffset.y,
+				eyeOrigin.z + impl.worldOffset.z,
+				projFactor
+			};
+			vp.worldOffsetAndError = {
+				impl.worldOffset.x, impl.worldOffset.y, impl.worldOffset.z,
+				std::clamp(a_pixelErrorThreshold, 0.5f, 8.0f)
+			};
+			vp.hiZParams = hiZParamsVec;
+			vp.renderWidth = vpW;
+			vp.renderHeight = vpH;
+			vp.hizDepthEps = 2e-4f;
+			vp.maxDrawDistance = (std::max)(depthParams.x * 0.99f, 220000.0f);
+			vp.spherePad = 16.0f;
+			vp.mipBias = render::GetMainViewMipBias();
+			vp.useHiZ = (currHiZ != nullptr);
+			vp.coneCull = true;
+			vp.disableCellMask = false;
+			vp.cellMaskData = impl.cellMask.data();
+			vp.nearRevZ = impl.nearRevZShared.get();
+			vp.hiZMax = currHiZ ? render::SharedHiZ::GetCurrentMaxDepthChannel() : nullptr;
+
+			const NaniteVisOutputs visOut = impl.d3d12Vis.Execute(vp);
+			if (visOut.valid) {
+				// Stage 3 (D3D11 Single-Pass): Shade ONLY winning pixels into RT0..RT7 + kMain SV_Depth!
+				const render::annotation::ScopedEvent resolveEv("SceneEngine::DistantNaniteResolve");
+				NaniteCameraCB cam{};
+				cam.worldToClip = currVPT;
+				cam.worldToClipRevZ = revZVPT;
+				cam.worldToView = viewT;
+				cam.unjitteredWorldToClip = unjitVPT;
+				cam.previousWorldToClip = prevVPT;
+				cam.effectivePosAdjust = effPosAdjust;
+				cam.effectivePrevPosAdjust = effPrevPosAdjust;
+				cam.worldOffsetAndFlags = { impl.worldOffset.x, impl.worldOffset.y, impl.worldOffset.z, static_cast<float>(extraRtvCount) };
+				cam.renderDim = {
+					static_cast<float>(vpW),
+					static_cast<float>(vpH),
+					1.0f / static_cast<float>(vpW),
+					1.0f / static_cast<float>(vpH)
+				};
+				impl.cameraCB->Update(cam);
+
+				a_context->OMSetRenderTargets(rtvCount, rtvs.data(), sceneDSV);
+				a_context->RSSetViewports(1u, &vpRev);
+				a_context->RSSetState(impl.cullNoneRS.get());
+				a_context->OMSetDepthStencilState(impl.depthMergeLess.get(), 0u);
+				a_context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+
+				render::BindSharedData(a_context, engine::ShaderStage::kPixel);
+				ID3D11Buffer* psCb[1]{ impl.cameraCB->CB() };
+				a_context->PSSetConstantBuffers(1u, 1u, psCb);
+				a_context->VSSetShader(impl.depthMergeVS.get(), nullptr, 0);
+				a_context->PSSetShader(impl.visResolvePS.get(), nullptr, 0);
+
+				ID3D11ShaderResourceView* resolveSrvs[9]{
+					impl.albedoAtlasSRV.get(),
+					impl.normalAtlasSRV.get(),
+					impl.materialsSRV.get(),
+					visOut.visTexSRV,
+					visOut.visibleClustersTexSRV,
+					impl.instancesSRV.get(),
+					impl.clustersSRV.get(),
+					impl.verticesSRV.get(),
+					impl.triIndicesSRV.get()
+				};
+				a_context->PSSetShaderResources(0u, 9u, resolveSrvs);
+				ID3D11SamplerState* psSamp[1]{ impl.anisoWrapSampler.get() };
+				a_context->PSSetSamplers(0u, 1u, psSamp);
+				a_context->Draw(3u, 0u);
+
+				a_context->OMSetRenderTargets(0u, nullptr, nullptr);
+				ID3D11ShaderResourceView* const clearResolve[9]{};
+				a_context->PSSetShaderResources(0u, 9u, clearResolve);
+				impl.d3d12ActiveThisFrame = true;
+				return;
+			}
+		}
+
+		// D3D11 SM5.0 fallback path: reset DrawInstancedIndirect args & upload CullCB only when D3D12 is inactive.
+		{
+			std::array<std::uint32_t, kArgsWords> initArgs{};
+			for (std::uint32_t b = 0u; b < kBucketCount; ++b)
+				initArgs[kArgsHeaderWords + b * 4u] = cs::nanite::kMaxClusterTris * 3u;
+			a_context->UpdateSubresource(impl.drawArgs.get(), 0u, nullptr, initArgs.data(), 0u, 0u);
+
+			NaniteCullCB cull{};
+			cull.cullViewProj = currVPT;
+			for (std::size_t i = 0; i < 6; ++i)
+				cull.frustumPlanes[i] = frustumPlanes[i];
+			cull.effectivePosAdjust = { effPosAdjust.x, effPosAdjust.y, effPosAdjust.z, depthParams.y };
+			cull.effectiveEyeWorld = {
+				eyeOrigin.x + impl.worldOffset.x,
+				eyeOrigin.y + impl.worldOffset.y,
+				eyeOrigin.z + impl.worldOffset.z,
+				projFactor
+			};
+			cull.worldOffsetAndError = {
+				impl.worldOffset.x, impl.worldOffset.y, impl.worldOffset.z,
+				std::clamp(a_pixelErrorThreshold, 0.5f, 8.0f)
+			};
+			cull.hiZParams = hiZParamsVec;
+			cull.counts[0] = impl.header.instanceCount;
+			cull.counts[1] = kMaxCandidates;
+			cull.counts[2] = kMaxVisiblePerBucket;
+			cull.counts[3] = (currHiZ ? 1u : 0u) | 2u;  // bit 0=HiZ, bit 1=normal cone cull
+			cull.shadowParams[0] = 0.0f;
+			cull.shadowParams[1] = 2e-4f;
+			cull.shadowParams[2] = 16.0f;
+			cull.shadowParams[3] = (std::max)(depthParams.x * 0.99f, 220000.0f);
+			impl.cullCB->Update(cull);
+		}
 
 		// --- Stage 1: Instance LOD Cut -> CandidateClusters ---
 		{
@@ -1540,26 +1808,9 @@ namespace cs::features::scene_engine
 		// Under dynamic resolution (DLSS-SR / FSR / XeSS, e.g. render=2560x1440 inside 3840x2160 G-Buffer RTVs),
 		// revZTex MUST match the RTV/kMain texture allocation size (3840x2160) while the viewport stays at
 		// active render size (2560x1440); otherwise D3D11 silently rejects Stage 3's OMSetRenderTargets as a no-op!
-		auto* sceneDepthSRV = engine::GetSceneDepthSRV();
-		std::uint32_t targetAllocW = a_renderWidth;
-		std::uint32_t targetAllocH = a_renderHeight;
-		std::uint32_t queriedW = 0u;
-		std::uint32_t queriedH = 0u;
-		if (QueryViewTextureDims(rtvs[0], queriedW, queriedH)) {
-			targetAllocW = queriedW;
-			targetAllocH = queriedH;
-		} else if (QueryViewTextureDims(sceneDSV, queriedW, queriedH)) {
-			targetAllocW = queriedW;
-			targetAllocH = queriedH;
-		}
 		if (!sceneDepthSRV || !impl.EnsureReverseZTarget(targetAllocW, targetAllocH))
 			return;
 
-		const std::uint32_t vpW = (std::min)(a_renderWidth, targetAllocW);
-		const std::uint32_t vpH = (std::min)(a_renderHeight, targetAllocH);
-		const D3D11_VIEWPORT vpRev{
-			0.0f, 0.0f, static_cast<float>(vpW), static_cast<float>(vpH), 0.0f, 1.0f
-		};
 		a_context->OMSetRenderTargets(0u, nullptr, nullptr);
 		a_context->RSSetViewports(1u, &vpRev);
 		a_context->RSSetState(impl.cullNoneRS.get());
@@ -2154,6 +2405,11 @@ namespace cs::features::scene_engine
 		s.giInjectionsTotal = _impl->giInjectionsTotal;
 		s.cubemapProxyRendersTotal = _impl->cubemapProxyRendersTotal;
 		s.gpuVramMiB = static_cast<double>(_impl->residentVramBytes) / (1024.0 * 1024.0);
+		s.d3d12Active = _impl->d3d12ActiveThisFrame;
+		const double nearRevZMiB = _impl->nearRevZShared ?
+		                               (static_cast<double>(_impl->nearRevZSharedW) * _impl->nearRevZSharedH * 4.0) / (1024.0 * 1024.0) :
+		                               0.0;
+		s.d3d12ExtraVramMiB = _impl->d3d12Vis.GetExtraVramMiB() + nearRevZMiB;
 		return s;
 	}
 

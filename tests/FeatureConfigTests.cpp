@@ -1538,23 +1538,28 @@ int main()
 			CHECK(s.FixStaticClassification && s.SharedHiZ && s.GpuZPrepass && s.TwoPhaseHiZ && s.GpuSunShadows && s.StaticSunShadowCache && s.LlfHiZLightCull);
 			CHECK(s.GpuGBuffer && s.TextureArrayHotPool && s.TextureArrayBudgetMiB == 256 && s.BypassVanillaPrecombine && s.FrontEndScenePruning);
 			CHECK(s.HavokBatchOptimize && s.StaticPhysicsCompound && s.OuterCellLazyPhysics && s.DynamicVisibilityThrottle);
-			CHECK(s.DistantNanite && s.DistantNaniteShadows && !s.DistantNaniteAutoBake && s.DistantNaniteVramBudgetMiB == 256);
+			CHECK(s.DistantNanite && !s.DistantNaniteD3D12 && s.DistantNaniteShadows && !s.DistantNaniteAutoBake && s.DistantNaniteVramBudgetMiB == 256);
 			CHECK(s.DistantGrass && s.DistantGiFeedback && s.DistantCubemapProxy && !s.DxrSceneSync);
 			CHECK(std::abs(s.DistantGrassMaxDistanceM - 280.0f) < 1e-6f);
 			CHECK(std::abs(s.DistantGrassDensity - 1.0f) < 1e-6f);
 			CHECK(std::abs(s.DistantNanitePixelError - 1.5f) < 1e-6f);
 			CHECK(std::abs(s.SubTexelShadowThreshold - 0.75f) < 1e-6f);
 			std::string err;
-			CHECK(ParseTable(se::kSchema, toml::parse("FixStaticClassification = false\nGpuZPrepass = false\nTwoPhaseHiZ = false\nGpuSunShadows = true\nStaticSunShadowCache = false\nLlfHiZLightCull = false\nSubTexelShadowThreshold = 1.25\nGpuGBuffer = false\nTextureArrayHotPool = false\nTextureArrayBudgetMiB = 128\nBypassVanillaPrecombine = false\nFrontEndScenePruning = false\nHavokBatchOptimize = false\nStaticPhysicsCompound = false\nOuterCellLazyPhysics = false\nDynamicVisibilityThrottle = false\nDistantNanite = false\nDistantNaniteShadows = false\nDistantNaniteAutoBake = true\nDistantNanitePixelError = 2.5\nDistantNaniteVramBudgetMiB = 192\nDistantGrass = false\nDistantGrassMaxDistanceM = 350.0\nDistantGrassDensity = 1.5\nDistantGiFeedback = false\nDistantCubemapProxy = false\nDxrSceneSync = true\n"), s, err));
+			CHECK(ParseTable(se::kSchema, toml::parse("FixStaticClassification = false\nGpuZPrepass = false\nTwoPhaseHiZ = false\nGpuSunShadows = true\nStaticSunShadowCache = false\nLlfHiZLightCull = false\nSubTexelShadowThreshold = 1.25\nGpuGBuffer = false\nTextureArrayHotPool = false\nTextureArrayBudgetMiB = 128\nBypassVanillaPrecombine = false\nFrontEndScenePruning = false\nHavokBatchOptimize = false\nStaticPhysicsCompound = false\nOuterCellLazyPhysics = false\nDynamicVisibilityThrottle = false\nDistantNanite = false\nDistantNaniteD3D12 = true\nDistantNaniteShadows = false\nDistantNaniteAutoBake = true\nDistantNanitePixelError = 2.5\nDistantNaniteVramBudgetMiB = 192\nDistantGrass = false\nDistantGrassMaxDistanceM = 350.0\nDistantGrassDensity = 1.5\nDistantGiFeedback = false\nDistantCubemapProxy = false\nDxrSceneSync = true\n"), s, err));
 			CHECK(!s.FixStaticClassification && !s.GpuZPrepass && !s.TwoPhaseHiZ && s.GpuSunShadows && !s.StaticSunShadowCache && !s.LlfHiZLightCull);
 			CHECK(!s.GpuGBuffer && !s.TextureArrayHotPool && s.TextureArrayBudgetMiB == 128 && !s.BypassVanillaPrecombine && !s.FrontEndScenePruning);
 			CHECK(!s.HavokBatchOptimize && !s.StaticPhysicsCompound && !s.OuterCellLazyPhysics && !s.DynamicVisibilityThrottle);
-			CHECK(!s.DistantNanite && !s.DistantNaniteShadows && s.DistantNaniteAutoBake && s.DistantNaniteVramBudgetMiB == 192);
+			CHECK(!s.DistantNanite && s.DistantNaniteD3D12 && !s.DistantNaniteShadows && s.DistantNaniteAutoBake && s.DistantNaniteVramBudgetMiB == 192);
 			CHECK(!s.DistantGrass && !s.DistantGiFeedback && !s.DistantCubemapProxy && s.DxrSceneSync);
 			CHECK(std::abs(s.DistantGrassMaxDistanceM - 350.0f) < 1e-6f);
 			CHECK(std::abs(s.DistantGrassDensity - 1.5f) < 1e-6f);
 			CHECK(std::abs(s.DistantNanitePixelError - 2.5f) < 1e-6f);
 			CHECK(std::abs(s.SubTexelShadowThreshold - 1.25f) < 1e-6f);
+
+			cs::features::water_effects::Settings ws{};
+			CHECK(!ws.asyncComputeWaves);
+			CHECK(ParseTable(cs::features::water_effects::kSchema, toml::parse("AsyncComputeWaves = true\n"), ws, err));
+			CHECK(ws.asyncComputeWaves);
 		}
 		{
 			namespace hf = cs::features::high_fps_physics;

@@ -93,7 +93,10 @@ namespace cs::render::d3d12
 			_persistentFreeList.clear();
 		}
 		_transientCursor.fill(0);
-		_uploadCursor.fill(0);
+		{
+			std::scoped_lock uploadLock(_uploadMutex);
+			_uploadRollingCursor = 0;
+		}
 		return S_OK;
 	}
 
@@ -156,14 +159,16 @@ namespace cs::render::d3d12
 			_persistentFreeList.clear();
 		}
 		_transientCursor.fill(0);
-		_uploadCursor.fill(0);
+		{
+			std::scoped_lock uploadLock(_uploadMutex);
+			_uploadRollingCursor = 0;
+		}
 	}
 
 	void D3D12Descriptors::BeginFrameSlot(std::uint32_t a_frameSlot) noexcept
 	{
 		if (a_frameSlot < kFramesInFlight) {
 			_transientCursor[a_frameSlot] = 0;
-			_uploadCursor[a_frameSlot] = 0;
 		}
 	}
 
@@ -252,21 +257,22 @@ namespace cs::render::d3d12
 	}
 
 	UploadAllocation D3D12Descriptors::AllocateUpload(
-		std::uint32_t a_frameSlot, std::uint32_t a_bytes, std::uint32_t a_alignment) noexcept
+		std::uint32_t, std::uint32_t a_bytes, std::uint32_t a_alignment) noexcept
 	{
-		if (!_uploadMapped || a_frameSlot >= kFramesInFlight || a_bytes == 0) {
+		constexpr std::uint32_t kTotalUploadBytes = kUploadSliceBytes * kFramesInFlight;
+		if (!_uploadMapped || a_bytes == 0 || a_bytes > kTotalUploadBytes) {
 			return {};
 		}
 		const std::uint32_t align = (std::max)(a_alignment, 16u);
-		const std::uint32_t alignedCursor = (_uploadCursor[a_frameSlot] + align - 1u) & ~(align - 1u);
-		if (alignedCursor + a_bytes > kUploadSliceBytes) {
-			return {};
+		std::scoped_lock lock(_uploadMutex);
+		std::uint32_t offset = (_uploadRollingCursor + align - 1u) & ~(align - 1u);
+		if (offset + a_bytes > kTotalUploadBytes) {
+			offset = 0;
 		}
-		const std::uint32_t globalOffset = a_frameSlot * kUploadSliceBytes + alignedCursor;
-		_uploadCursor[a_frameSlot] = alignedCursor + a_bytes;
+		_uploadRollingCursor = offset + a_bytes;
 		return {
-			.cpuPtr = _uploadMapped + globalOffset,
-			.gpuAddress = _uploadGpuStart + globalOffset,
+			.cpuPtr = _uploadMapped + offset,
+			.gpuAddress = _uploadGpuStart + offset,
 			.sizeBytes = a_bytes
 		};
 	}

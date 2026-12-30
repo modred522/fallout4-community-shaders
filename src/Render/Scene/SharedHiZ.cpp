@@ -5,6 +5,7 @@
 #include "Render/Annotation.h"
 #include "Render/CanonicalDepth.h"
 #include "Render/ComputePasses.h"
+#include "Render/D3D12/D3D12Backend.h"
 #include "Render/Engine.h"
 #include "Render/FrameState.h"
 #include "Render/RenderExtents.h"
@@ -45,14 +46,35 @@ namespace cs::render
 		struct MipChain
 		{
 			std::unique_ptr<buffer::Texture2D> texture;
+			std::unique_ptr<d3d12::SharedChannelTexture> sharedChannel;
 			std::vector<winrt::com_ptr<ID3D11UnorderedAccessView>> uavs;
 			std::uint32_t width = 0;
 			std::uint32_t height = 0;
 			std::uint32_t mipCount = 0;
 
+			[[nodiscard]] ID3D11Texture2D* Resource() const noexcept
+			{
+				return sharedChannel ? sharedChannel->texture11.get() : (texture ? texture->resource.get() : nullptr);
+			}
+
+			[[nodiscard]] ID3D11ShaderResourceView* SRV() const noexcept
+			{
+				return sharedChannel ? sharedChannel->srv11.get() : (texture ? texture->srv.get() : nullptr);
+			}
+
 			void Reset() noexcept
 			{
 				uavs.clear();
+				if (sharedChannel) {
+					auto& backend = D3D12Backend::Get();
+					if (backend.IsReady() && !backend.IsFaulted()) {
+						sharedChannel->RetireDeferred(
+							backend.DeferredRelease(), &backend.Descriptors(), backend.NextRetireFenceValue());
+					} else {
+						sharedChannel->AbandonOnFault();
+					}
+					sharedChannel.reset();
+				}
 				texture.reset();
 				width = 0;
 				height = 0;
@@ -155,10 +177,34 @@ namespace cs::render
 			std::uint32_t a_height,
 			std::uint32_t a_mipCount,
 			std::string_view a_name,
-			MipChain& a_out)
+			MipChain& a_out,
+			bool a_shareWithD3D12 = false)
 		{
 			a_out.Reset();
-			a_out.texture = CreateComputeTexture(a_width, a_height, DXGI_FORMAT_R32_FLOAT, a_name, a_mipCount);
+			ID3D11Texture2D* rawTex = nullptr;
+			if (a_shareWithD3D12) {
+				auto& backend = D3D12Backend::Get();
+				if (backend.IsReady() && !backend.IsFaulted()) {
+					D3D11_TEXTURE2D_DESC desc{};
+					desc.Width = a_width;
+					desc.Height = a_height;
+					desc.MipLevels = a_mipCount;
+					desc.ArraySize = 1u;
+					desc.Format = DXGI_FORMAT_R32_FLOAT;
+					desc.SampleDesc.Count = 1u;
+					desc.Usage = D3D11_USAGE_DEFAULT;
+					desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+					a_out.sharedChannel = backend.CreateSharedChannelTexture(
+						desc, a_name, d3d12::SharedOrigin::kD3D11, /*a_allocateBindlessDescriptors=*/true);
+					if (a_out.sharedChannel && a_out.sharedChannel->texture11) {
+						rawTex = a_out.sharedChannel->texture11.get();
+					}
+				}
+			}
+			if (!rawTex) {
+				a_out.texture = CreateComputeTexture(a_width, a_height, DXGI_FORMAT_R32_FLOAT, a_name, a_mipCount);
+				rawTex = a_out.texture->resource.get();
+			}
 			a_out.uavs.resize(a_mipCount);
 			for (std::uint32_t mip = 0; mip < a_mipCount; ++mip) {
 				D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
@@ -166,7 +212,7 @@ namespace cs::render
 				uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
 				uavDesc.Texture2D.MipSlice = mip;
 				DX::ThrowIfFailed(a_device->CreateUnorderedAccessView(
-					a_out.texture->resource.get(), &uavDesc, a_out.uavs[mip].put()));
+					rawTex, &uavDesc, a_out.uavs[mip].put()));
 				annotation::SetName(a_out.uavs[mip].get(), std::format("{}[{}].UAV", a_name, mip));
 			}
 			a_out.width = a_width;
@@ -373,8 +419,8 @@ namespace cs::render
 				CreateMipChain(g_state.device, allocW, allocH, SharedHiZ::kMinMipCount, "SharedHiZ/MinDepth", g_state.minDepth);
 				g_state.minMip3Staging = CreateComputeTexture(allocW >> 3u, allocH >> 3u, DXGI_FORMAT_R32_FLOAT, "SharedHiZ/MinMip3Staging");
 
-				CreateMipChain(g_state.device, maxAllocW, maxAllocH, SharedHiZ::kMaxMipCount, "SharedHiZ/MaxDepth0", g_state.maxDepth[0]);
-				CreateMipChain(g_state.device, maxAllocW, maxAllocH, SharedHiZ::kMaxMipCount, "SharedHiZ/MaxDepth1", g_state.maxDepth[1]);
+				CreateMipChain(g_state.device, maxAllocW, maxAllocH, SharedHiZ::kMaxMipCount, "SharedHiZ/MaxDepth0", g_state.maxDepth[0], /*a_shareWithD3D12=*/true);
+				CreateMipChain(g_state.device, maxAllocW, maxAllocH, SharedHiZ::kMaxMipCount, "SharedHiZ/MaxDepth1", g_state.maxDepth[1], /*a_shareWithD3D12=*/true);
 				g_state.maxMip2Staging = CreateComputeTexture(maxAllocW >> 2u, maxAllocH >> 2u, DXGI_FORMAT_R32_FLOAT, "SharedHiZ/MaxMip2Staging");
 
 				g_state.allocWidth = allocW;
@@ -518,7 +564,7 @@ namespace cs::render
 			// Copy MaxDepth mip 2 to staging so Max37 reads cleanly with zero D3D11 SRV/UAV hazard.
 			a_context->CopySubresourceRegion(
 				g_state.maxMip2Staging->resource.get(), 0, 0, 0, 0,
-				currMax.texture->resource.get(), 2, nullptr);
+				currMax.Resource(), 2, nullptr);
 
 			// Dispatch 2: MinDepth mip 4..6 (for SSR 1:1 reuse).
 			data.passDim[0] = activeMinW >> 3u;
@@ -550,7 +596,7 @@ namespace cs::render
 
 			UpdateCpuReadback(
 				a_context,
-				currMax.texture->resource.get(),
+				currMax.Resource(),
 				currMax.width,
 				currMax.height,
 				renderW,
@@ -649,9 +695,16 @@ namespace cs::render
 
 	ID3D11ShaderResourceView* SharedHiZ::GetCurrentMaxDepthSRV() noexcept
 	{
-		if (!IsEnabled() || !g_state.maxDepth[g_state.currMaxIdx].texture || g_state.maxBuiltFrame == UINT32_MAX)
+		if (!IsEnabled() || g_state.maxBuiltFrame == UINT32_MAX)
 			return nullptr;
-		return g_state.maxDepth[g_state.currMaxIdx].texture->srv.get();
+		return g_state.maxDepth[g_state.currMaxIdx].SRV();
+	}
+
+	d3d12::SharedChannelTexture* SharedHiZ::GetCurrentMaxDepthChannel() noexcept
+	{
+		if (!IsEnabled() || g_state.maxBuiltFrame == UINT32_MAX)
+			return nullptr;
+		return g_state.maxDepth[g_state.currMaxIdx].sharedChannel.get();
 	}
 
 	ID3D11ShaderResourceView* SharedHiZ::GetPreviousMaxDepthSRV() noexcept
@@ -659,9 +712,7 @@ namespace cs::render
 		if (!IsEnabled() || !g_state.hasPrevMax)
 			return nullptr;
 		const std::uint32_t prevIdx = 1u - g_state.currMaxIdx;
-		if (!g_state.maxDepth[prevIdx].texture)
-			return nullptr;
-		return g_state.maxDepth[prevIdx].texture->srv.get();
+		return g_state.maxDepth[prevIdx].SRV();
 	}
 
 	bool SharedHiZ::HasPreviousMaxDepth() noexcept

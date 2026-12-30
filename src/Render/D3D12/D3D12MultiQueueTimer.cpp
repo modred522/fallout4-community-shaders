@@ -117,13 +117,41 @@ namespace cs::render::d3d12
 			return record;
 		}
 		auto& pool = _pools[idx];
-		if (!pool.heap || pool.nextRecord >= pool.capacityRecords) {
+		if (!pool.heap) {
+			return record;
+		}
+		std::uint32_t slot = UINT32_MAX;
+		if (!pool.freeRecords.empty()) {
+			slot = pool.freeRecords.back();
+			pool.freeRecords.pop_back();
+		} else if (pool.nextRecord < pool.capacityRecords) {
+			slot = pool.nextRecord++;
+		} else {
 			return record;
 		}
 		record.queue = a_queue;
-		record.base = pool.nextRecord++ * kMarksPerRecord;
+		record.base = slot * kMarksPerRecord;
 		record.valid = true;
 		return record;
+	}
+
+	void D3D12MultiQueueTimer::ReleaseRecord(Record& a_record) noexcept
+	{
+		if (!a_record.valid) {
+			a_record.Discard();
+			return;
+		}
+		const auto idx = static_cast<std::size_t>(a_record.queue);
+		const std::uint32_t slot = a_record.base / kMarksPerRecord;
+		a_record.Discard();
+		a_record.valid = false;
+		a_record.base = 0;
+		if (idx < _pools.size() && slot < _pools[idx].capacityRecords) {
+			try {
+				_pools[idx].freeRecords.push_back(slot);
+			} catch (...) {
+			}
+		}
 	}
 
 	void D3D12MultiQueueTimer::Begin(Record& a_record, bool a_forceRecord) const noexcept

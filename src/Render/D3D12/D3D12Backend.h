@@ -104,14 +104,21 @@ namespace cs::render
 		void SetCanonicalDepthShared(bool a_shared) noexcept { _benchmarks.canonicalDepthShared = a_shared; }
 
 		// 3-slot submission helpers (upgraded from 2 slots to eliminate flip-model CPU stalls).
-		void CreateSubmissions(d3d12::SubmissionRing& a_ring, std::string_view a_phase);
+		void CreateSubmissions(
+			d3d12::SubmissionRing& a_ring,
+			std::string_view a_phase,
+			d3d12::QueueType a_queue = d3d12::QueueType::kDirect);
 		[[nodiscard]] HRESULT AcquireSubmission(
 			d3d12::SubmissionRing& a_ring, std::uint32_t& a_cursor, d3d12::SubmissionRecord*& a_record) noexcept;
 
 		// Directional cross-API sync helpers.
 		[[nodiscard]] HRESULT JoinD3D11(d3d12::QueueType a_queue = d3d12::QueueType::kDirect) noexcept;
-		[[nodiscard]] std::uint64_t SignalQueue12To11(std::uint64_t* a_outInternalFence = nullptr);
-		[[nodiscard]] HRESULT D3D11WaitsForQueue(std::uint64_t a_fence12To11Value) noexcept;
+		[[nodiscard]] std::uint64_t SignalQueue12To11(
+			std::uint64_t* a_outInternalFence = nullptr,
+			d3d12::QueueType a_queue = d3d12::QueueType::kDirect);
+		[[nodiscard]] HRESULT D3D11WaitsForQueue(
+			std::uint64_t a_fence12To11Value,
+			d3d12::QueueType a_queue = d3d12::QueueType::kDirect) noexcept;
 
 		// Unified shared texture factories (creates D3D11 views ONCE — zero COM leaks).
 		[[nodiscard]] std::unique_ptr<d3d12::SharedChannelTexture> CreateSharedChannelTexture(

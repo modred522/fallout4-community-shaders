@@ -8,7 +8,8 @@
 // Compile defines:
 //   Always: StandardShaderDefines() (FRAMEBUFFER_REGISTER=b4, ENABLE_LL), FO4_PBR_PREPASS=1, VANILLA_PBR=1
 //   Variants: NANITE_GBUFFER_VS, NANITE_GBUFFER_PS (ALPHA_TEST=0/1), NANITE_SHADOW_VS, NANITE_SHADOW_PS,
-//             NANITE_DEPTH_MERGE_VS, NANITE_DEPTH_SEED_PS, NANITE_DEPTH_MERGE_PS
+//             NANITE_DEPTH_MERGE_VS, NANITE_DEPTH_SEED_PS, NANITE_DEPTH_SEED_COLOR_PS, NANITE_DEPTH_MERGE_PS,
+//             NANITE_VIS_RESOLVE_PS
 
 #ifndef ALPHA_TEST
 #	define ALPHA_TEST 0
@@ -76,6 +77,7 @@ cbuffer NaniteCameraCB : register(b1)
 	float4 EffectivePosAdjust;      // xyz = PosAdjust + WorldOffset
 	float4 EffectivePrevPosAdjust;  // xyz = PreviousPosAdjust + WorldOffset
 	float4 WorldOffsetAndFlags;     // xyz = WorldOffset, w = extraRtvCount
+	float4 RenderDim;               // xy = renderW, renderH; zw = 1/renderW, 1/renderH
 };
 
 struct VS_OUTPUT
@@ -96,13 +98,7 @@ struct SHADOW_VS_OUTPUT
 	nointerpolation uint MaterialId: COLOR0;
 };
 
-#if defined(NANITE_GBUFFER_VS) || defined(NANITE_SHADOW_VS)
-
-StructuredBuffer<uint2> VisibleClusters : register(t0);
-StructuredBuffer<SnanInstance> Instances : register(t1);
-StructuredBuffer<SnanCluster> Clusters : register(t2);
-StructuredBuffer<SnanVertex> Vertices : register(t3);
-ByteAddressBuffer TriIndices : register(t4);
+#if defined(NANITE_GBUFFER_VS) || defined(NANITE_SHADOW_VS) || defined(NANITE_VIS_RESOLVE_PS)
 
 float3 UnpackOctNormal8(uint posZAndNormal)
 {
@@ -125,6 +121,16 @@ float3 UnpackLocalPosition(SnanCluster cl, SnanVertex v)
 	           (1.0 / 65535.0);
 	return (cl.BoundSphere.xyz - cl.BoundSphere.w) + q * (2.0 * cl.BoundSphere.w);
 }
+
+#endif
+
+#if defined(NANITE_GBUFFER_VS) || defined(NANITE_SHADOW_VS)
+
+StructuredBuffer<uint2> VisibleClusters : register(t0);
+StructuredBuffer<SnanInstance> Instances : register(t1);
+StructuredBuffer<SnanCluster> Clusters : register(t2);
+StructuredBuffer<SnanVertex> Vertices : register(t3);
+ByteAddressBuffer TriIndices : register(t4);
 
 uint LoadLocalVertexIndex(uint firstTriByte, uint vertexId)
 {
@@ -271,6 +277,22 @@ float main(float4 pos : SV_POSITION) : SV_Depth
 	return saturate((1.0 - nearDepth) / 0.99);
 }
 
+#elif defined(NANITE_DEPTH_SEED_COLOR_PS)
+
+Texture2D<float> SceneDepthTex : register(t0);
+
+float main(float4 pos : SV_POSITION) : SV_Target0
+{
+	// Phase D3-A: Seeds shared R32_FLOAT NearRevZ color target from kMain so D3D12 Visibility Buffer
+	// software rasterizer rejects 100% of near-field-occluded distant clusters with zero copy overhead.
+	float nearDepth = SceneDepthTex.Load(int3(int2(pos.xy), 0));
+	if (nearDepth >= 0.999999)
+		return 0.0;
+	if (nearDepth <= 0.01)
+		return 1.0;
+	return saturate((1.0 - nearDepth) / 0.99);
+}
+
 #elif defined(NANITE_DEPTH_MERGE_PS)
 
 Texture2D<float> RevZTex : register(t0);
@@ -283,6 +305,232 @@ float main(float4 pos : SV_POSITION) : SV_Depth
 	// Exact algebraic identity: z_std = 1.0 - z_rev; FO4 kMain world viewport maps [0.01..1.0] -> mainDepth = 1.0 - 0.99 * z_rev.
 	// Clamp slightly below 1.0 (17 ULPs in D24_UNORM) so horizon buildings always pass DepthFunc=LESS against sky=1.0.
 	return min(saturate(1.0 - 0.99 * revZ), 0.999999);
+}
+
+#elif defined(NANITE_VIS_RESOLVE_PS)
+
+#	include "FO4/PBR.hlsli"
+
+Texture2DArray<float4> AlbedoAtlas : register(t0);
+Texture2DArray<float4> NormalAtlas : register(t1);
+StructuredBuffer<SnanMaterial> Materials : register(t2);
+Texture2D<uint4> VisTex : register(t3);
+Texture2D<uint4> SharedVisClustersTex : register(t4);
+StructuredBuffer<SnanInstance> Instances : register(t5);
+StructuredBuffer<SnanCluster> Clusters : register(t6);
+StructuredBuffer<SnanVertex> Vertices : register(t7);
+ByteAddressBuffer TriIndices : register(t8);
+SamplerState AnisoWrapSampler : register(s0);
+
+struct VIS_PS_OUTPUT
+{
+	float4 Albedo: SV_Target0;
+	float2 NormalOct: SV_Target1;
+	float4 Material: SV_Target2;
+	float4 AuxA: SV_Target3;
+	float4 SpecTint: SV_Target4;
+	float2 MotionVec: SV_Target5;
+	float4 ParallaxShadow: SV_Target6;
+	float4 SssProfile: SV_Target7;
+	float Depth: SV_Depth;
+};
+
+uint LoadLocalVertexIndexResolve(uint firstTriByte, uint vertexId)
+{
+	uint byteAddr = firstTriByte + vertexId;
+	uint word = TriIndices.Load(byteAddr & ~3u);
+	return (word >> ((byteAddr & 3u) * 8u)) & 0xFFu;
+}
+
+float3 PerturbViewNormalGrad(float3 nView, float3 dp1, float3 dp2, float2 duv1, float2 duv2, float3 nts)
+{
+	float3 dp2perp = cross(dp2, nView);
+	float3 dp1perp = cross(nView, dp1);
+	float3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+	float3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+	float invMax = rsqrt(max(dot(T, T), dot(B, B)) + 1e-8);
+	return normalize(T * (nts.x * invMax) + B * (nts.y * invMax) + nView * nts.z);
+}
+
+// Phase D3-A: Single-pass Deferred Visibility Buffer Material & Depth Resolve.
+// Shades ONLY the single winning distant Nanite triangle per pixel (zero 2x2 quad overdraw, zero occluded foliage shading)
+// using projective-invariant homogeneous clip-space barycentrics + exact analytic SampleGrad + single-pass kMain SV_Depth!
+VIS_PS_OUTPUT main(float4 pos : SV_POSITION)
+{
+	VIS_PS_OUTPUT output = (VIS_PS_OUTPUT)0;
+	int2 px = int2(pos.xy);
+	uint4 visPacked = VisTex.Load(int3(px.x >> 1, px.y, 0));
+	uint2 vis = ((px.x & 1) == 0) ? visPacked.xy : visPacked.zw;
+	uint payload = vis.y;
+	if (payload == 0u)
+		discard;
+
+	float revZ = asfloat(vis.x);
+	if (revZ <= 0.0)
+		discard;
+
+	uint visSlot = (payload >> 6u) - 1u;
+	uint triIdx = payload & 0x3Fu;
+	uint2 pair = SharedVisClustersTex.Load(int3(int(visSlot & 1023u), int(visSlot >> 10u), 0)).xy;
+
+	SnanInstance inst = Instances[pair.x];
+	SnanCluster cl = Clusters[pair.y];
+	uint matId = (cl.TriCountMatFlags >> 16u) & 0xFFFFu;
+	SnanMaterial mat = Materials[matId];
+
+	float3 currTrans = float3(
+		inst.Row0.w - EffectivePosAdjust.x,
+		inst.Row1.w - EffectivePosAdjust.y,
+		inst.Row2.w - EffectivePosAdjust.z);
+	float3 prevTrans = float3(
+		inst.Row0.w - EffectivePrevPosAdjust.x,
+		inst.Row1.w - EffectivePrevPosAdjust.y,
+		inst.Row2.w - EffectivePrevPosAdjust.z);
+
+	float3 wp[3];
+	float3 pwp[3];
+	float4 cp[3];
+	float3 vn[3];
+	float2 uvs[3];
+	float4 vcol[3];
+
+	[unroll] for (uint k = 0u; k < 3u; ++k)
+	{
+		uint li = LoadLocalVertexIndexResolve(cl.FirstTriByte, triIdx * 3u + k);
+		SnanVertex v = Vertices[cl.FirstVertex + li];
+		float3 lp = UnpackLocalPosition(cl, v);
+		float3 ln = UnpackOctNormal8(v.PosZAndNormal);
+
+		wp[k] = float3(
+			dot(inst.Row0.xyz, lp) + currTrans.x,
+			dot(inst.Row1.xyz, lp) + currTrans.y,
+			dot(inst.Row2.xyz, lp) + currTrans.z);
+		pwp[k] = float3(
+			dot(inst.Row0.xyz, lp) + prevTrans.x,
+			dot(inst.Row1.xyz, lp) + prevTrans.y,
+			dot(inst.Row2.xyz, lp) + prevTrans.z);
+		cp[k] = mul(WorldToClipRevZ, float4(wp[k], 1.0));
+
+		float3 wn = normalize(float3(
+			dot(inst.Row0.xyz, ln),
+			dot(inst.Row1.xyz, ln),
+			dot(inst.Row2.xyz, ln)));
+		vn[k] = normalize(mul((float3x3)WorldToView, wn));
+		uvs[k] = float2(f16tof32(v.PackedUV), f16tof32(v.PackedUV >> 16u));
+
+		float4 rawCol = float4(
+							float(v.ColorAndFlags & 0xFFu),
+							float((v.ColorAndFlags >> 8u) & 0xFFu),
+							float((v.ColorAndFlags >> 16u) & 0xFFu),
+							float((v.ColorAndFlags >> 24u) & 0xFFu)) *
+		                (1.0 / 255.0);
+		vcol[k] = float4(pow(max(rawCol.rgb, 0.0), 2.2), rawCol.a);
+	}
+
+	// Projective-invariant homogeneous clip-space barycentrics (exact even for near-plane-clipped triangles).
+	float3 r0 = cross(cp[1].xyw, cp[2].xyw);
+	float3 r1 = cross(cp[2].xyw, cp[0].xyw);
+	float3 r2 = cross(cp[0].xyw, cp[1].xyw);
+	float detM = dot(cp[0].xyw, r0);
+	bool isFrontFace = (detM > 0.0);
+
+	float2 ndc = float2((pos.x * RenderDim.z) * 2.0 - 1.0, 1.0 - (pos.y * RenderDim.w) * 2.0);
+	float3 pNdc = float3(ndc, 1.0);
+	float b0 = dot(r0, pNdc);
+	float b1 = dot(r1, pNdc);
+	float b2 = dot(r2, pNdc);
+	float s = b0 + b1 + b2;
+	float invS = (abs(s) > 1e-12) ? rcp(s) : 0.0;
+	float l0 = b0 * invS;
+	float l1 = b1 * invS;
+	float l2 = b2 * invS;
+
+	// Exact analytic screen-space derivatives of perspective-correct barycentrics (zero 2x2 quad discontinuities!).
+	float dNdcDx = 2.0 * RenderDim.z;
+	float dNdcDy = -2.0 * RenderDim.w;
+	float dsDx = (r0.x + r1.x + r2.x) * dNdcDx;
+	float dsDy = (r0.y + r1.y + r2.y) * dNdcDy;
+	float3 dlDx = (float3(r0.x, r1.x, r2.x) * dNdcDx - float3(l0, l1, l2) * dsDx) * invS;
+	float3 dlDy = (float3(r0.y, r1.y, r2.y) * dNdcDy - float3(l0, l1, l2) * dsDy) * invS;
+
+	float2 uv = l0 * uvs[0] + l1 * uvs[1] + l2 * uvs[2];
+	float2 duvDx = dlDx.x * uvs[0] + dlDx.y * uvs[1] + dlDx.z * uvs[2];
+	float2 duvDy = dlDy.x * uvs[0] + dlDy.y * uvs[1] + dlDy.z * uvs[2];
+	float mipScale = exp2(SharedData::MipBias);
+	float2 gradX = duvDx * mipScale;
+	float2 gradY = duvDy * mipScale;
+
+	float3 currWorldPos = l0 * wp[0] + l1 * wp[1] + l2 * wp[2];
+	float3 prevWorldPos = l0 * pwp[0] + l1 * pwp[1] + l2 * pwp[2];
+	float4 vertexColor = l0 * vcol[0] + l1 * vcol[1] + l2 * vcol[2];
+
+	uint albedoSlice = mat.SlicesPacked & 0xFFFFu;
+	uint normalSlice = (mat.SlicesPacked >> 16u) & 0xFFFFu;
+	uint matFlags = mat.FlagsAndPad & 0xFFFFu;
+
+	float4 albedoSample = float4(mat.BaseColor.rgb, 1.0);
+	[branch] if (albedoSlice != kInvalidSlice)
+	{
+		albedoSample = AlbedoAtlas.SampleGrad(AnisoWrapSampler, float3(uv, float(albedoSlice)), gradX, gradY);
+	}
+	albedoSample.rgb *= vertexColor.rgb;
+
+	float3 nView = normalize(l0 * vn[0] + l1 * vn[1] + l2 * vn[2]);
+	if (!isFrontFace)
+		nView = -nView;
+
+	bool isFoliage = (matFlags & kMatFoliage) != 0u;
+	float stdClipW = mul(WorldToClip, float4(currWorldPos, 1.0)).w;
+	[branch] if (!isFoliage && normalSlice != kInvalidSlice && (matFlags & kMatHasNormalMap) != 0u && stdClipW < 42000.0)
+	{
+		float2 nxy = NormalAtlas.SampleGrad(AnisoWrapSampler, float3(uv, float(normalSlice)), gradX, gradY).xy * 2.0 - 1.0;
+		float nz = sqrt(1.0 - saturate(dot(nxy, nxy)));
+		float3 dWorldDx = dlDx.x * wp[0] + dlDx.y * wp[1] + dlDx.z * wp[2];
+		float3 dWorldDy = dlDy.x * wp[0] + dlDy.y * wp[1] + dlDy.z * wp[2];
+		float3 dViewDx = mul((float3x3)WorldToView, dWorldDx);
+		float3 dViewDy = mul((float3x3)WorldToView, dWorldDy);
+		nView = PerturbViewNormalGrad(nView, dViewDx, dViewDy, duvDx, duvDy, float3(nxy, nz));
+	}
+
+	// Exact FO4 Sphere-Map view normal packing (DFPrepass.hlsl / ClusterGBuffer.hlsl:545).
+	float3 nHemisphere = normalize(float3(nView.x, nView.y, min(nView.z, 0.0)));
+	float octZ = sqrt(nHemisphere.z * -8.0 + 8.0);
+	output.NormalOct = nHemisphere.xy / octZ.xx + 0.5;
+
+	float roughness = clamp(mat.Roughness, 0.08, 0.98);
+	float metallic = saturate(mat.Metallic);
+	float ao = saturate(mat.AO);
+
+	[branch] if (FO4PBR::UseUnifiedAtPixel(pos.xy))
+	{
+		float matClass = isFoliage ? (253.0 / 255.0) : (240.0 / 255.0);
+		float layerWeight = isFoliage ? saturate(mat.FoliageSubsurface) : 0.0;
+		output.Albedo = float4(albedoSample.rgb, layerWeight);
+		output.Material = float4(FO4PBR::EncodeDielectricF0(0.04), 0.0, 0.0, 0.0);
+		output.AuxA = float4(roughness, metallic, ao, matClass);
+	}
+	else
+	{
+		float gloss = saturate(1.0 - roughness);
+		output.Albedo = float4(albedoSample.rgb, isFoliage ? saturate(mat.FoliageSubsurface) : 0.0);
+		output.Material = float4(0.0, 0.0, 0.0, 0.0);
+		output.AuxA = float4(gloss, 0.15, 0.0, 1.0);
+	}
+
+	float vAoStore = 1.0 - max(max(vertexColor.r, vertexColor.g), vertexColor.b);
+	output.SpecTint = float4(0.0, 0.0, 0.0, saturate(vAoStore));
+
+	// Exact static camera Motion Vectors for TAA / DLSS-SR / DLSS-G.
+	float4 currClip = mul(UnjitteredWorldToClip, float4(currWorldPos, 1.0));
+	float4 prevClip = mul(PreviousWorldToClip, float4(prevWorldPos, 1.0));
+	float2 currNDC = currClip.xy / currClip.w;
+	float2 prevNDC = prevClip.xy / prevClip.w;
+	output.MotionVec = (currNDC - prevNDC) * float2(-0.5, 0.5);
+
+	output.ParallaxShadow = float4(1.0, 0.0, 0.0, 1.0);
+	output.SssProfile = float4(0.0, 0.0, 0.0, 1.0);
+	output.Depth = min(saturate(1.0 - 0.99 * revZ), 0.999999);
+	return output;
 }
 
 #else  // NANITE_GBUFFER_PS

@@ -600,6 +600,611 @@ int main(int a_argc, char** a_argv)
 		}
 	}
 
+	// 4d. Phase D3-A & D3-B real-hardware SM6.6 verification:
+	//   - NaniteVis* (HW Visibility Buffer VS/PS + Wave Cull CS + Export CS offline .dxil blobs)
+	//   - WaterFft* (2 offline .dxil blobs + AsyncComputeQueue FP16-LDS 512x512x2 FFT + finite readback + Async timer)
+	if (pipeline.HasBindlessRootSignature() && device12.Capabilities().HasSm66Compute()) {
+		for (const auto* d3Shader : {
+				 "NaniteVisCullCS",
+				 "NaniteVisExportCS",
+				 "WaterFftSimCS",
+				 "WaterFftButterflyCS" }) {
+			CHECK(pipeline.LoadComputePSO(d3Shader) != nullptr);
+		}
+		for (const auto& [name, profile] : std::array<std::pair<const char*, const char*>, 4>{ { { "NaniteVisHwVS", "vs_6_6" },
+				 { "NaniteVisDepthSeedPS", "ps_6_6" },
+				 { "NaniteVisHwOpaquePS", "ps_6_6" },
+				 { "NaniteVisHwAlphaPS", "ps_6_6" } } }) {
+			std::vector<std::uint8_t> bc;
+			CHECK(pipeline.LoadShaderBytecode(name, bc, false, "main", profile) && !bc.empty());
+		}
+
+		// Execute WaterFftSimCS + WaterFftButterflyCS on AsyncComputeQueue (0 JoinD3D11 flush).
+		auto* waterSimPso = pipeline.LoadComputePSO("WaterFftSimCS");
+		auto* waterBflyPso = pipeline.LoadComputePSO("WaterFftButterflyCS");
+		if (waterSimPso && waterBflyPso && queues.AsyncComputeQueue()) {
+			auto* dev = device12.Get();
+			const D3D12_HEAP_PROPERTIES defHp{ D3D12_HEAP_TYPE_DEFAULT };
+			auto makeTex2DArr = [&](DXGI_FORMAT a_fmt, winrt::com_ptr<ID3D12Resource>& a_res, std::uint32_t& a_srv, std::uint32_t& a_uav) {
+				D3D12_RESOURCE_DESC rd{};
+				rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+				rd.Width = 512;
+				rd.Height = 512;
+				rd.DepthOrArraySize = 2;
+				rd.MipLevels = 1;
+				rd.Format = a_fmt;
+				rd.SampleDesc.Count = 1;
+				rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+				CHECK_HR(dev->CreateCommittedResource(&defHp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(a_res.put())));
+				auto sa = descriptors.AllocatePersistent();
+				auto ua = descriptors.AllocatePersistent();
+				D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+				sd.Format = a_fmt;
+				sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+				sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+				sd.Texture2DArray.MipLevels = 1;
+				sd.Texture2DArray.ArraySize = 2;
+				dev->CreateShaderResourceView(a_res.get(), &sd, sa.cpu);
+				D3D12_UNORDERED_ACCESS_VIEW_DESC ud{};
+				ud.Format = a_fmt;
+				ud.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
+				ud.Texture2DArray.ArraySize = 2;
+				dev->CreateUnorderedAccessView(a_res.get(), nullptr, &ud, ua.cpu);
+				a_srv = sa.index;
+				a_uav = ua.index;
+			};
+
+			winrt::com_ptr<ID3D12Resource> wH0, wSpec, wPing;
+			std::uint32_t h0S = 0, h0U = 0, spS = 0, spU = 0, pgS = 0, pgU = 0;
+			makeTex2DArr(DXGI_FORMAT_R16G16B16A16_FLOAT, wH0, h0S, h0U);
+			makeTex2DArr(DXGI_FORMAT_R16G16B16A16_FLOAT, wSpec, spS, spU);
+			makeTex2DArr(DXGI_FORMAT_R16G16B16A16_FLOAT, wPing, pgS, pgU);
+
+			D3D11_TEXTURE2D_DESC wd{};
+			wd.Width = 512;
+			wd.Height = 512;
+			wd.MipLevels = 10;
+			wd.ArraySize = 1;
+			wd.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+			wd.SampleDesc.Count = 1;
+			wd.Usage = D3D11_USAGE_DEFAULT;
+			wd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+			auto wDisp0 = SharedChannelTexture::Create(dev11.get(), dev, wd, "TestWaterDisp0", SharedOrigin::kD3D11, &descriptors, &ConsoleLog);
+			auto wDisp1 = SharedChannelTexture::Create(dev11.get(), dev, wd, "TestWaterDisp1", SharedOrigin::kD3D11, &descriptors, &ConsoleLog);
+			auto wDeriv0 = SharedChannelTexture::Create(dev11.get(), dev, wd, "TestWaterDeriv0", SharedOrigin::kD3D11, &descriptors, &ConsoleLog);
+			auto wDeriv1 = SharedChannelTexture::Create(dev11.get(), dev, wd, "TestWaterDeriv1", SharedOrigin::kD3D11, &descriptors, &ConsoleLog);
+			CHECK(wDisp0 && wDisp1 && wDeriv0 && wDeriv1);
+
+			if (wDisp0 && wDisp1 && wDeriv0 && wDeriv1) {
+				struct TestWaterCb
+				{
+					float windAndTime[4]{ 10.0f, 0.8660254f, 0.5f, 1.25f };
+					float domainAndChop[4]{ 64.0f, 11.3f, 0.5f, 1.15f };
+					float kMinDepth[4]{ 0.0001f, 2.60f, 0.0f, 28.0f };
+					float kMaxNorm[4]{ 14.5f, 85.0f, 0.0f, 1.0f };
+					float foam[4]{ 0.016f, 0.5f, 0.96f, 0.0f };
+					std::uint32_t srvs[4]{};
+					std::uint32_t uavs[4]{};
+					std::uint32_t extra[4]{};
+					std::uint32_t foamIdx[4]{};
+				} wcb{};
+				wcb.srvs[0] = h0S;
+				wcb.srvs[1] = spS;
+				wcb.srvs[2] = pgS;
+				wcb.srvs[3] = wDisp0->srvIndex12;
+				wcb.uavs[0] = h0U;
+				wcb.uavs[1] = spU;
+				wcb.uavs[2] = pgU;
+				wcb.uavs[3] = wDisp0->uavIndex12;
+				wcb.extra[0] = wDisp1->uavIndex12;
+				wcb.extra[1] = wDeriv0->uavIndex12;
+				wcb.extra[2] = wDeriv1->uavIndex12;
+				wcb.extra[3] = 1u;
+
+				SubmissionRing asyncRing;
+				CHECK_HR(queues.CreateSubmissions(asyncRing, "TestWaterAsync", QueueType::kAsyncCompute));
+				std::uint32_t asyncCur = 0;
+				SubmissionRecord* asub = nullptr;
+				CHECK_HR(queues.AcquireSubmission(asyncRing, asyncCur, asub));
+				auto upWcb = descriptors.AllocateUpload(0, sizeof(wcb), 256);
+				std::memcpy(upWcb.cpuPtr, &wcb, sizeof(wcb));
+
+				CHECK_HR(asub->allocator->Reset());
+				CHECK_HR(asub->commandList->Reset(asub->allocator.get(), waterSimPso));
+				auto* cl = asub->commandList.get();
+				auto& timer = queues.GpuTimer();
+				timer.Begin(asub->timing, true);
+				timer.BeginScope(cl, asub->timing, "D3D12::Async/WaterFFT");
+				descriptors.BindGlobalHeaps(cl);
+				cl->SetComputeRootSignature(pipeline.BindlessComputeRootSignature());
+				cl->SetComputeRootConstantBufferView(D3D12ShaderPipeline::kFrameCbv, upWcb.gpuAddress);
+
+				auto tr = [&](ID3D12Resource* r, UINT sub, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
+					D3D12_RESOURCE_BARRIER bar{};
+					bar.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+					bar.Transition.pResource = r;
+					bar.Transition.Subresource = sub;
+					bar.Transition.StateBefore = a;
+					bar.Transition.StateAfter = b;
+					cl->ResourceBarrier(1, &bar);
+				};
+
+				tr(wH0.get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				std::uint32_t rc[4]{ 0u, 0u, 0u, 0u };
+				cl->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 4, rc, 0);
+				cl->Dispatch(64, 64, 2);
+
+				tr(wH0.get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				tr(wSpec.get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				rc[0] = 1u;
+				cl->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 4, rc, 0);
+				cl->Dispatch(64, 64, 2);
+
+				tr(wSpec.get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				tr(wPing.get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				cl->SetPipelineState(waterBflyPso);
+				rc[0] = 0u;
+				cl->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 4, rc, 0);
+				cl->Dispatch(1, 512, 2);
+
+				tr(wPing.get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				tr(wSpec.get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				rc[0] = 1u;
+				cl->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 4, rc, 0);
+				cl->Dispatch(512, 1, 2);
+
+				tr(wSpec.get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				tr(wDisp0->resource12.get(), 0u, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				tr(wDisp1->resource12.get(), 0u, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				tr(wDeriv0->resource12.get(), 0u, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				tr(wDeriv1->resource12.get(), 0u, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				cl->SetPipelineState(waterSimPso);
+				rc[0] = 2u;
+				cl->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 4, rc, 0);
+				cl->Dispatch(64, 64, 2);
+
+				tr(wDisp0->resource12.get(), 0u, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+				tr(wDisp1->resource12.get(), 0u, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+				tr(wDeriv0->resource12.get(), 0u, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+				tr(wDeriv1->resource12.get(), 0u, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+
+				timer.EndScope(cl, asub->timing, "D3D12::Async/WaterFFT");
+				timer.Resolve(cl, asub->timing);
+				CHECK_HR(cl->Close());
+
+				ID3D12CommandList* aLists[]{ cl };
+				const std::uint64_t directBefore = queues.LatestInternalFence(QueueType::kDirect);
+				queues.AsyncComputeQueue()->ExecuteCommandLists(1, aLists);
+				std::uint64_t f12 = 0, fInt = 0;
+				CHECK_HR(queues.Signal12To11(QueueType::kAsyncCompute, f12));
+				CHECK_HR(queues.SignalInternal(QueueType::kAsyncCompute, fInt));
+				asub->completionInternalFence = fInt;
+				timer.Commit(asub->timing);
+				CHECK_HR(queues.D3D11WaitFor12(f12, QueueType::kAsyncCompute));
+				CHECK_HR(queues.WaitInternalBounded(fInt, kDefaultGpuWaitTimeoutMs, QueueType::kAsyncCompute));
+				// Verify strict per-queue fence isolation: AsyncCompute never mutates DirectQueue's monotonic fence!
+				CHECK(queues.LatestInternalFence(QueueType::kDirect) == directBefore);
+				CHECK(queues.CompletedInternalFence(QueueType::kAsyncCompute) >= fInt);
+
+				std::vector<GpuTimingSample> asyncSamples;
+				timer.Collect(asub->timing, &asyncSamples);
+				CHECK(!asyncSamples.empty() && asyncSamples[0].queue == TimerQueueKind::kAsyncCompute && asyncSamples[0].milliseconds >= 0.0f);
+				if (!asyncSamples.empty()) {
+					std::cout << "[D3D12Test] AsyncCompute WaterFFT 512x512x2 FP16-LDS GPU time: " << asyncSamples[0].milliseconds << " ms\n";
+				}
+
+				D3D11_TEXTURE2D_DESC wst = wd;
+				wst.Usage = D3D11_USAGE_STAGING;
+				wst.BindFlags = 0;
+				wst.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+				wst.MiscFlags = 0;
+				winrt::com_ptr<ID3D11Texture2D> wStage;
+				CHECK_HR(dev11->CreateTexture2D(&wst, nullptr, wStage.put()));
+				ctx11->CopyResource(wStage.get(), wDisp0->texture11.get());
+				D3D11_MAPPED_SUBRESOURCE wMap{};
+				CHECK_HR(ctx11->Map(wStage.get(), 0, D3D11_MAP_READ, 0, &wMap));
+				if (wMap.pData) {
+					std::uint32_t nonZero = 0;
+					const auto* row0 = static_cast<const std::uint16_t*>(wMap.pData);
+					for (std::uint32_t x = 0; x < 512; ++x) {
+						const std::uint16_t hz = row0[x * 4u + 2u];
+						CHECK(((hz >> 10u) & 0x1Fu) != 0x1Fu);
+						if ((hz & 0x7FFFu) != 0u) {
+							++nonZero;
+						}
+					}
+					std::cout << "[D3D12Test] AsyncCompute WaterFFT row0 non-zero wave height texels: " << nonZero << "/512\n";
+					CHECK(nonZero > 400u);
+					ctx11->Unmap(wStage.get(), 0);
+				}
+
+				for (auto& rec : asyncRing) {
+					timer.ReleaseRecord(rec.timing);
+				}
+				const auto directRetire = queues.LatestInternalFence(QueueType::kDirect);
+				wDisp0->RetireDeferred(queues.DeferredRelease(), &descriptors, directRetire);
+				wDisp1->RetireDeferred(queues.DeferredRelease(), &descriptors, directRetire);
+				wDeriv0->RetireDeferred(queues.DeferredRelease(), &descriptors, directRetire);
+				wDeriv1->RetireDeferred(queues.DeferredRelease(), &descriptors, directRetire);
+			}
+			const auto fin = queues.LatestInternalFence(QueueType::kDirect);
+			descriptors.FreePersistentDeferred(h0S, queues.DeferredRelease(), fin);
+			descriptors.FreePersistentDeferred(h0U, queues.DeferredRelease(), fin);
+			descriptors.FreePersistentDeferred(spS, queues.DeferredRelease(), fin);
+			descriptors.FreePersistentDeferred(spU, queues.DeferredRelease(), fin);
+			descriptors.FreePersistentDeferred(pgS, queues.DeferredRelease(), fin);
+			descriptors.FreePersistentDeferred(pgU, queues.DeferredRelease(), fin);
+		}
+
+		// 4e. End-to-end Phase D3-A D3D12 Hardware Visibility Buffer (DepthSeed + Opaque1S + 2px-packed Export) GPU proof.
+		auto* nExportPso = pipeline.LoadComputePSO("NaniteVisExportCS");
+		std::vector<std::uint8_t> hwVsBc, hwSeedBc, hwOpBc;
+		if (nExportPso &&
+			pipeline.LoadShaderBytecode("NaniteVisHwVS", hwVsBc, false, "main", "vs_6_6") &&
+			pipeline.LoadShaderBytecode("NaniteVisDepthSeedPS", hwSeedBc, false, "main", "ps_6_6") &&
+			pipeline.LoadShaderBytecode("NaniteVisHwOpaquePS", hwOpBc, false, "main", "ps_6_6")) {
+			auto* dev = device12.Get();
+			const D3D12_HEAP_PROPERTIES upHp{ D3D12_HEAP_TYPE_UPLOAD };
+			const D3D12_HEAP_PROPERTIES defHp{ D3D12_HEAP_TYPE_DEFAULT };
+
+			constexpr std::uint32_t kTestW = 64u;
+			constexpr std::uint32_t kTestH = 64u;
+			constexpr std::uint32_t kPackedW = (kTestW + 1u) / 2u;
+
+			winrt::com_ptr<ID3D12PipelineState> psoSeed, psoOpaque;
+			auto makeGfx = [&](const std::vector<std::uint8_t>& ps, bool depthOnly, D3D12_CULL_MODE cull, D3D12_COMPARISON_FUNC df,
+							   winrt::com_ptr<ID3D12PipelineState>& out) {
+				D3D12_GRAPHICS_PIPELINE_STATE_DESC pd{};
+				pd.pRootSignature = pipeline.BindlessComputeRootSignature();
+				pd.VS = { hwVsBc.data(), hwVsBc.size() };
+				pd.PS = { ps.data(), ps.size() };
+				pd.BlendState.RenderTarget[0].RenderTargetWriteMask = depthOnly ? 0u : D3D12_COLOR_WRITE_ENABLE_ALL;
+				pd.SampleMask = UINT_MAX;
+				pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+				pd.RasterizerState.CullMode = cull;
+				pd.RasterizerState.FrontCounterClockwise = TRUE;
+				pd.RasterizerState.DepthClipEnable = TRUE;
+				pd.DepthStencilState.DepthEnable = TRUE;
+				pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+				pd.DepthStencilState.DepthFunc = df;
+				pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+				pd.NumRenderTargets = depthOnly ? 0u : 1u;
+				pd.RTVFormats[0] = depthOnly ? DXGI_FORMAT_UNKNOWN : DXGI_FORMAT_R32_UINT;
+				pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+				pd.SampleDesc.Count = 1u;
+				CHECK_HR(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(out.put())));
+			};
+			makeGfx(hwSeedBc, true, D3D12_CULL_MODE_NONE, D3D12_COMPARISON_FUNC_ALWAYS, psoSeed);
+			makeGfx(hwOpBc, false, D3D12_CULL_MODE_BACK, D3D12_COMPARISON_FUNC_GREATER, psoOpaque);
+
+			winrt::com_ptr<ID3D12DescriptorHeap> testDsvHeap, testRtvHeap;
+			{
+				D3D12_DESCRIPTOR_HEAP_DESC hd{ D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0 };
+				CHECK_HR(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(testDsvHeap.put())));
+				hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+				CHECK_HR(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(testRtvHeap.put())));
+			}
+
+			winrt::com_ptr<ID3D12Resource> hwRevZ, hwPayload;
+			std::uint32_t sRevZ = 0, sPayload = 0;
+			{
+				D3D12_RESOURCE_DESC dd{};
+				dd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+				dd.Width = kTestW;
+				dd.Height = kTestH;
+				dd.DepthOrArraySize = 1;
+				dd.MipLevels = 1;
+				dd.Format = DXGI_FORMAT_R32_TYPELESS;
+				dd.SampleDesc.Count = 1;
+				dd.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+				D3D12_CLEAR_VALUE cv{};
+				cv.Format = DXGI_FORMAT_D32_FLOAT;
+				CHECK_HR(dev->CreateCommittedResource(&defHp, D3D12_HEAP_FLAG_NONE, &dd, D3D12_RESOURCE_STATE_COMMON, &cv, IID_PPV_ARGS(hwRevZ.put())));
+				D3D12_DEPTH_STENCIL_VIEW_DESC dsvd{ DXGI_FORMAT_D32_FLOAT, D3D12_DSV_DIMENSION_TEXTURE2D, D3D12_DSV_FLAG_NONE };
+				dev->CreateDepthStencilView(hwRevZ.get(), &dsvd, testDsvHeap->GetCPUDescriptorHandleForHeapStart());
+				auto sa = descriptors.AllocatePersistent();
+				D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+				sd.Format = DXGI_FORMAT_R32_FLOAT;
+				sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+				sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+				sd.Texture2D.MipLevels = 1;
+				dev->CreateShaderResourceView(hwRevZ.get(), &sd, sa.cpu);
+				sRevZ = sa.index;
+
+				dd.Format = DXGI_FORMAT_R32_UINT;
+				dd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+				cv.Format = DXGI_FORMAT_R32_UINT;
+				CHECK_HR(dev->CreateCommittedResource(&defHp, D3D12_HEAP_FLAG_NONE, &dd, D3D12_RESOURCE_STATE_COMMON, &cv, IID_PPV_ARGS(hwPayload.put())));
+				D3D12_RENDER_TARGET_VIEW_DESC rtvd{ DXGI_FORMAT_R32_UINT, D3D12_RTV_DIMENSION_TEXTURE2D };
+				dev->CreateRenderTargetView(hwPayload.get(), &rtvd, testRtvHeap->GetCPUDescriptorHandleForHeapStart());
+				auto pa = descriptors.AllocatePersistent();
+				sd.Format = DXGI_FORMAT_R32_UINT;
+				dev->CreateShaderResourceView(hwPayload.get(), &sd, pa.cpu);
+				sPayload = pa.index;
+			}
+
+			D3D11_TEXTURE2D_DESC nzDesc{};
+			nzDesc.Width = kTestW;
+			nzDesc.Height = kTestH;
+			nzDesc.MipLevels = 1;
+			nzDesc.ArraySize = 1;
+			nzDesc.Format = DXGI_FORMAT_R32_FLOAT;
+			nzDesc.SampleDesc.Count = 1;
+			nzDesc.Usage = D3D11_USAGE_DEFAULT;
+			nzDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+			auto nearRevZ = SharedChannelTexture::Create(dev11.get(), dev, nzDesc, "TestNaniteNearRevZ", SharedOrigin::kD3D11, &descriptors, &ConsoleLog);
+
+			D3D11_TEXTURE2D_DESC vcDesc{};
+			vcDesc.Width = 1024u;
+			vcDesc.Height = 512u;
+			vcDesc.MipLevels = 1;
+			vcDesc.ArraySize = 1;
+			vcDesc.Format = DXGI_FORMAT_R32G32B32A32_UINT;
+			vcDesc.SampleDesc.Count = 1;
+			vcDesc.Usage = D3D11_USAGE_DEFAULT;
+			vcDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+			auto sharedVisClusters = SharedChannelTexture::Create(dev11.get(), dev, vcDesc, "TestNaniteVisClusters", SharedOrigin::kD3D11, &descriptors, &ConsoleLog);
+
+			D3D11_TEXTURE2D_DESC vtDesc = vcDesc;
+			vtDesc.Width = kPackedW;
+			vtDesc.Height = kTestH;
+			auto sharedVisTex = SharedChannelTexture::Create(dev11.get(), dev, vtDesc, "TestNaniteVisTex", SharedOrigin::kD3D11, &descriptors, &ConsoleLog);
+			CHECK(nearRevZ && sharedVisClusters && sharedVisTex && psoSeed && psoOpaque);
+
+			if (nearRevZ && sharedVisClusters && sharedVisTex && psoSeed && psoOpaque) {
+				const float zeroColor[4]{ 0.0f, 0.0f, 0.0f, 0.0f };
+				ctx11->ClearRenderTargetView(nearRevZ->rtv11.get(), zeroColor);
+
+				struct TestSnanInstance
+				{
+					float r0[4]{ 1, 0, 0, 0 };
+					float r1[4]{ 0, 1, 0, 0 };
+					float r2[4]{ 0, 0, 1, 0 };
+					float sph[4]{ 0, 0, 0, 1 };
+					std::uint32_t meshId = 0;
+					std::uint32_t cellPacked = 0;
+					float uniformScale = 1.0f;
+					std::uint32_t flags = 0;
+				};
+				struct TestSnanCluster
+				{
+					float sph[4]{ 0, 0, 0, 1 };
+					std::uint32_t cone = 0xFF000000u;
+					std::uint32_t firstVertex = 0;
+					std::uint32_t firstTriByte = 0;
+					std::uint32_t triCountMatFlags = 2u;  // 2 tris, opaque, mat 0
+				};
+				struct TestSnanVertex
+				{
+					std::uint32_t posXY = 0;
+					std::uint32_t posZNorm = 0;
+					std::uint32_t uv = 0;
+					std::uint32_t col = 0xFFFFFFFFu;
+				};
+				struct TestSnanMaterial
+				{
+					float baseColor[4]{ 1, 1, 1, 0.5f };
+					float roughness = 0.5f;
+					float metallic = 0.0f;
+					float ao = 1.0f;
+					float sss = 0.0f;
+					std::uint32_t slicesPacked = 0xFFFFFFFFu;
+					std::uint32_t flagsAndPad = 0u;
+					float uvScale[2]{ 1, 1 };
+				};
+				auto packV = [](float a_x, float a_y, float a_z) -> TestSnanVertex {
+					auto q16 = [](float v) -> std::uint32_t {
+						const float t = (std::clamp)(v * 0.5f + 0.5f, 0.0f, 1.0f);
+						return static_cast<std::uint32_t>(t * 65535.0f + 0.5f);
+					};
+					TestSnanVertex v{};
+					v.posXY = q16(a_x) | (q16(a_y) << 16u);
+					v.posZNorm = q16(a_z);
+					return v;
+				};
+
+				TestSnanInstance inst{};
+				TestSnanCluster cl{};
+				std::array<TestSnanVertex, 64> verts{};
+				// Tri 0 (far, revZ=0.25): screen (16,16), (16,36), (36,16) => CCW front-facing
+				verts[0] = packV(-0.5f, 0.5f, 0.25f);
+				verts[1] = packV(-0.5f, -0.125f, 0.25f);
+				verts[2] = packV(0.125f, 0.5f, 0.25f);
+				// Tri 1 (near, revZ=0.75): screen (18,18), (18,28), (28,18) => CCW front-facing, beats Tri 0 via HW GREATER
+				verts[3] = packV(-0.4375f, 0.4375f, 0.75f);
+				verts[4] = packV(-0.4375f, 0.125f, 0.75f);
+				verts[5] = packV(-0.125f, 0.4375f, 0.75f);
+				const std::uint8_t triBytes[16]{ 0, 1, 2, 3, 4, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+				TestSnanMaterial mat{};
+				const std::uint32_t visPair[2]{ 0u, 0u };
+
+				auto makeUpSrv = [&](const void* a_data, std::uint64_t a_bytes, std::uint32_t a_stride, bool a_raw,
+									 winrt::com_ptr<ID3D12Resource>& a_res, std::uint32_t& a_srv) {
+					D3D12_RESOURCE_DESC bd{};
+					bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+					bd.Width = (a_bytes + 15ull) & ~15ull;
+					bd.Height = 1;
+					bd.DepthOrArraySize = 1;
+					bd.MipLevels = 1;
+					bd.SampleDesc.Count = 1;
+					bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+					CHECK_HR(dev->CreateCommittedResource(&upHp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(a_res.put())));
+					void* m = nullptr;
+					CHECK_HR(a_res->Map(0, nullptr, &m));
+					std::memcpy(m, a_data, static_cast<std::size_t>(a_bytes));
+					a_res->Unmap(0, nullptr);
+					auto sa = descriptors.AllocatePersistent();
+					D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+					sd.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+					sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+					if (a_raw) {
+						sd.Format = DXGI_FORMAT_R32_TYPELESS;
+						sd.Buffer.NumElements = static_cast<UINT>(bd.Width / 4ull);
+						sd.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+					} else {
+						sd.Format = DXGI_FORMAT_UNKNOWN;
+						sd.Buffer.NumElements = static_cast<UINT>(bd.Width / a_stride);
+						sd.Buffer.StructureByteStride = a_stride;
+					}
+					dev->CreateShaderResourceView(a_res.get(), &sd, sa.cpu);
+					a_srv = sa.index;
+				};
+
+				winrt::com_ptr<ID3D12Resource> rInst, rCl, rVert, rIdx, rMat, rVisCl;
+				std::uint32_t sInst = 0, sCl = 0, sVert = 0, sIdx = 0, sMat = 0, sVisCl = 0;
+				makeUpSrv(&inst, sizeof(inst), sizeof(inst), false, rInst, sInst);
+				makeUpSrv(&cl, sizeof(cl), sizeof(cl), false, rCl, sCl);
+				makeUpSrv(verts.data(), sizeof(verts), sizeof(TestSnanVertex), false, rVert, sVert);
+				makeUpSrv(triBytes, sizeof(triBytes), 4u, true, rIdx, sIdx);
+				makeUpSrv(&mat, sizeof(mat), sizeof(mat), false, rMat, sMat);
+				makeUpSrv(visPair, sizeof(visPair), 8u, false, rVisCl, sVisCl);
+
+				struct alignas(16) TestNaniteCb
+				{
+					float cullVP[16]{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+					float revZVP[16]{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+					float frustum[24]{};
+					float effPos[4]{};
+					float effEye[4]{};
+					float worldOff[4]{};
+					float hiz[4]{};
+					std::uint32_t counts[4]{ 1u, 16u, 16u, 0u };
+					float renderParams[4]{ static_cast<float>(kTestW), static_cast<float>(kTestH), 0.0f, 0.0f };
+					float atlasParams[4]{ 512.0f, 0.0f, 0.0f, 0.0f };
+					std::uint32_t srv0[4]{};
+					std::uint32_t srv1[4]{};
+					std::uint32_t srv2[4]{};
+					std::uint32_t uav0[4]{};
+					std::uint32_t uav1[4]{};
+				} ncb{};
+				static_assert(sizeof(TestNaniteCb) == 416);
+				ncb.srv0[0] = sInst;
+				ncb.srv0[3] = sCl;
+				ncb.srv1[0] = sVert;
+				ncb.srv1[1] = sIdx;
+				ncb.srv1[2] = sMat;
+				ncb.srv2[0] = kInvalidDescriptorIndex;
+				ncb.srv2[1] = nearRevZ->srvIndex12;
+				ncb.srv2[2] = kInvalidDescriptorIndex;
+				ncb.srv2[3] = sVisCl;
+				ncb.uav0[3] = sharedVisClusters->uavIndex12;
+				ncb.uav1[0] = sRevZ;
+				ncb.uav1[1] = sPayload;
+				ncb.uav1[2] = sharedVisTex->uavIndex12;
+				ncb.uav1[3] = kInvalidDescriptorIndex;
+
+				FrameCommandContext* nframe = nullptr;
+				CHECK_HR(queues.BeginFrameSlot(nframe));
+				auto upNcb = descriptors.AllocateUpload(nframe->slot, sizeof(ncb), 256);
+				std::memcpy(upNcb.cpuPtr, &ncb, sizeof(ncb));
+
+				CHECK_HR(queues.JoinD3D11On(QueueType::kDirect));
+				CHECK_HR(nframe->directAllocator->Reset());
+				CHECK_HR(nframe->directList->Reset(nframe->directAllocator.get(), psoSeed.get()));
+				auto* nl = nframe->directList.get();
+				{
+					InteropBatchScope batch(nl);
+					batch.Use(*nearRevZ, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+					batch.Use(*sharedVisTex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
+					auto tr = [&](ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
+						D3D12_RESOURCE_BARRIER bar{};
+						bar.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+						bar.Transition = { r, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, a, b };
+						nl->ResourceBarrier(1, &bar);
+					};
+					tr(hwRevZ.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+					tr(hwPayload.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
+
+					const D3D12_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(kTestW), static_cast<float>(kTestH), 0.0f, 1.0f };
+					const D3D12_RECT sc{ 0, 0, static_cast<LONG>(kTestW), static_cast<LONG>(kTestH) };
+					const auto dsvCpu = testDsvHeap->GetCPUDescriptorHandleForHeapStart();
+					const auto rtvCpu = testRtvHeap->GetCPUDescriptorHandleForHeapStart();
+					descriptors.BindGlobalHeaps(nl);
+					nl->RSSetViewports(1, &vp);
+					nl->RSSetScissorRects(1, &sc);
+					nl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+					nl->SetGraphicsRootSignature(pipeline.BindlessComputeRootSignature());
+					nl->SetGraphicsRootConstantBufferView(D3D12ShaderPipeline::kFrameCbv, upNcb.gpuAddress);
+
+					const float zero4[4]{ 0, 0, 0, 0 };
+					nl->ClearRenderTargetView(rtvCpu, zero4, 0, nullptr);
+					nl->OMSetRenderTargets(0, nullptr, FALSE, &dsvCpu);
+					const std::uint32_t m0[4]{ 0, 0, 0, 0 };
+					nl->SetGraphicsRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 4, m0, 0);
+					nl->DrawInstanced(3u, 1u, 0u, 0u);
+
+					nl->OMSetRenderTargets(1, &rtvCpu, FALSE, &dsvCpu);
+					nl->SetPipelineState(psoOpaque.get());
+					const std::uint32_t m1[4]{ 1, 0, 0, 0 };
+					nl->SetGraphicsRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 4, m1, 0);
+					nl->DrawInstanced(192u, 1u, 0u, 0u);
+
+					tr(hwRevZ.get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+					tr(hwPayload.get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+					nl->SetComputeRootSignature(pipeline.BindlessComputeRootSignature());
+					nl->SetComputeRootConstantBufferView(D3D12ShaderPipeline::kFrameCbv, upNcb.gpuAddress);
+					nl->SetPipelineState(nExportPso);
+					nl->Dispatch((kPackedW + 7u) / 8u, (kTestH + 7u) / 8u, 1u);
+
+					tr(hwRevZ.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+					tr(hwPayload.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+					batch.End();
+				}
+				CHECK_HR(nl->Close());
+				ID3D12CommandList* nLists[]{ nl };
+				queues.DirectQueue()->ExecuteCommandLists(1, nLists);
+				std::uint64_t nf12 = 0, nfInt = 0;
+				CHECK_HR(queues.Signal12To11(QueueType::kDirect, nf12));
+				CHECK_HR(queues.SignalInternal(QueueType::kDirect, nfInt));
+				nframe->completionInternalFence = nfInt;
+				CHECK_HR(queues.D3D11WaitFor12(nf12, QueueType::kDirect));
+				CHECK_HR(queues.WaitInternalBounded(nfInt, kDefaultGpuWaitTimeoutMs, QueueType::kDirect));
+
+				D3D11_TEXTURE2D_DESC vStgDesc = vtDesc;
+				vStgDesc.Usage = D3D11_USAGE_STAGING;
+				vStgDesc.BindFlags = 0;
+				vStgDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+				vStgDesc.MiscFlags = 0;
+				winrt::com_ptr<ID3D11Texture2D> vStage;
+				CHECK_HR(dev11->CreateTexture2D(&vStgDesc, nullptr, vStage.put()));
+				ctx11->CopyResource(vStage.get(), sharedVisTex->texture11.get());
+				D3D11_MAPPED_SUBRESOURCE vMap{};
+				CHECK_HR(ctx11->Map(vStage.get(), 0, D3D11_MAP_READ, 0, &vMap));
+				if (vMap.pData) {
+					auto readPx = [&](std::uint32_t a_x, std::uint32_t a_y) -> std::pair<float, std::uint32_t> {
+						const auto* row = reinterpret_cast<const std::uint32_t*>(
+							static_cast<const std::uint8_t*>(vMap.pData) + static_cast<std::size_t>(a_y) * vMap.RowPitch);
+						const std::uint32_t base = (a_x >> 1u) * 4u + ((a_x & 1u) ? 2u : 0u);
+						float z = 0.0f;
+						std::memcpy(&z, &row[base], sizeof(float));
+						return { z, row[base + 1u] };
+					};
+					const auto [zOut0, pOut0] = readPx(0, 0);
+					const auto [zOut1, pOut1] = readPx(1, 0);
+					CHECK(pOut0 == 0u && pOut1 == 0u && zOut0 == 0.0f && zOut1 == 0.0f);
+					const auto [zFar0, pFar0] = readPx(16, 17);
+					const auto [zFar1, pFar1] = readPx(17, 17);
+					CHECK(pFar0 == 64u && pFar1 == 64u && std::abs(zFar0 - 0.25f) < 0.002f && std::abs(zFar1 - 0.25f) < 0.002f);
+					const auto [zNear0, pNear0] = readPx(20, 20);
+					const auto [zNear1, pNear1] = readPx(21, 20);
+					CHECK(pNear0 == 65u && pNear1 == 65u && std::abs(zNear0 - 0.75f) < 0.002f && std::abs(zNear1 - 0.75f) < 0.002f);
+					std::cout << "[D3D12Test] NaniteVis HW VisBuffer + 2pxPack verified: far=(" << pFar0 << ",z=" << zFar0
+							  << ") near=(" << pNear0 << ",z=" << zNear0 << ") oddNear=(" << pNear1 << ",z=" << zNear1 << ")\n";
+					ctx11->Unmap(vStage.get(), 0);
+				}
+
+				nearRevZ->RetireDeferred(queues.DeferredRelease(), &descriptors, nfInt);
+				sharedVisClusters->RetireDeferred(queues.DeferredRelease(), &descriptors, nfInt);
+				sharedVisTex->RetireDeferred(queues.DeferredRelease(), &descriptors, nfInt);
+				for (std::uint32_t idx : { sInst, sCl, sVert, sIdx, sMat, sVisCl, sRevZ, sPayload }) {
+					descriptors.FreePersistentDeferred(idx, queues.DeferredRelease(), nfInt);
+				}
+			}
+		}
+	}
+
 	// 5. Verify PSO cache persistence + disk reload cache hit + clean drain + zero Debug Layer errors/warnings.
 	CHECK(pipeline.SavePipelineCache());
 	if (pipeline.HasBindlessRootSignature()) {

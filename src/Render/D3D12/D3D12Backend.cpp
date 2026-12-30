@@ -348,9 +348,10 @@ namespace cs::render
 		}
 	}
 
-	void D3D12Backend::CreateSubmissions(d3d12::SubmissionRing& a_ring, std::string_view a_phase)
+	void D3D12Backend::CreateSubmissions(
+		d3d12::SubmissionRing& a_ring, std::string_view a_phase, d3d12::QueueType a_queue)
 	{
-		DX::ThrowIfFailed(_queues.CreateSubmissions(a_ring, a_phase, d3d12::QueueType::kDirect));
+		DX::ThrowIfFailed(_queues.CreateSubmissions(a_ring, a_phase, a_queue));
 	}
 
 	HRESULT D3D12Backend::AcquireSubmission(
@@ -370,21 +371,23 @@ namespace cs::render
 		return _queues.JoinD3D11On(a_queue);
 	}
 
-	std::uint64_t D3D12Backend::SignalQueue12To11(std::uint64_t* a_outInternalFence)
+	std::uint64_t D3D12Backend::SignalQueue12To11(
+		std::uint64_t* a_outInternalFence, d3d12::QueueType a_queue)
 	{
 		std::uint64_t fence12To11 = 0;
-		DX::ThrowIfFailed(_queues.Signal12To11(d3d12::QueueType::kDirect, fence12To11));
+		DX::ThrowIfFailed(_queues.Signal12To11(a_queue, fence12To11));
 		std::uint64_t internalFence = 0;
-		DX::ThrowIfFailed(_queues.SignalInternal(d3d12::QueueType::kDirect, internalFence));
+		DX::ThrowIfFailed(_queues.SignalInternal(a_queue, internalFence));
 		if (a_outInternalFence) {
 			*a_outInternalFence = internalFence;
 		}
 		return fence12To11;
 	}
 
-	HRESULT D3D12Backend::D3D11WaitsForQueue(std::uint64_t a_fence12To11Value) noexcept
+	HRESULT D3D12Backend::D3D11WaitsForQueue(
+		std::uint64_t a_fence12To11Value, d3d12::QueueType a_queue) noexcept
 	{
-		return _queues.D3D11WaitFor12(a_fence12To11Value);
+		return _queues.D3D11WaitFor12(a_fence12To11Value, a_queue);
 	}
 
 	std::unique_ptr<d3d12::SharedChannelTexture> D3D12Backend::CreateSharedChannelTexture(
