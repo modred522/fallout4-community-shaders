@@ -19,6 +19,7 @@
 #include "Render/D3D12/D3D12Channel.h"
 #include "Render/D3D12/D3D12MultiQueueTimer.h"
 #include "Render/FrameBuffer.h"
+#include "Render/ShadowCascades.h"
 #include "Render/SharedDataLayout.h"
 
 namespace cs::render
@@ -46,11 +47,14 @@ namespace cs::features::ray_tracing
 	struct RtPassOutputs
 	{
 		ID3D11ShaderResourceView* sunShadowSrv = nullptr;    // t48 PhysicalShadowMask (R8G8_UNORM)
+		ID3D11ShaderResourceView* sunCascadeSrv = nullptr;   // t18 SunCascadeMirror & Skylighting/SSS (512x512x3 R16_UNORM)
 		ID3D11ShaderResourceView* localTagsSrv = nullptr;    // t62 RtLocalShadowTags (R16G16B16A16_UINT)
 		ID3D11ShaderResourceView* localVisSrv = nullptr;     // t63 RtLocalShadowVis (R8G8B8A8_UNORM)
 		ID3D11ShaderResourceView* giSrv = nullptr;           // t123 GINearField (R16G16B16A16_FLOAT)
 		ID3D11ShaderResourceView* reflectionsSrv = nullptr;  // t46 SSRDeferredTexture (R16G16B16A16_FLOAT)
+		engine::SunCascadeSnapshot sunCascadeSnapshot{};
 		bool sunProduced = false;
+		bool sunCascadeProduced = false;
 		bool localProduced = false;
 		bool giProduced = false;
 		bool reflectionsProduced = false;
@@ -76,6 +80,7 @@ namespace cs::features::ray_tracing
 		double sharedOutVramMiB = 0.0;
 		double totalVramMiB = 0.0;
 		double lastSunGpuMs = 0.0;
+		double lastSunCascadeGpuMs = 0.0;
 		double lastLocalGpuMs = 0.0;
 		double lastCacheGpuMs = 0.0;
 		double lastGiGpuMs = 0.0;
@@ -198,6 +203,7 @@ namespace cs::features::ray_tracing
 
 		void EnsurePrevDepthResources(std::uint32_t a_allocW, std::uint32_t a_allocH) noexcept;
 		void EnsureSunResources(bool a_needed, std::uint32_t a_w, std::uint32_t a_h) noexcept;
+		void EnsureSunCascadeResources(bool a_needed) noexcept;
 		void EnsureLocalResources(bool a_needed, std::uint32_t a_w, std::uint32_t a_h) noexcept;
 		void EnsureCacheResources(bool a_needed) noexcept;
 		void EnsureGiResources(bool a_needed, std::uint32_t a_w, std::uint32_t a_h) noexcept;
@@ -205,6 +211,7 @@ namespace cs::features::ray_tracing
 		void EnsureHalfScratchResources(bool a_needed, std::uint32_t a_w, std::uint32_t a_h) noexcept;
 		void EnsurePrevSceneColorResources(bool a_needed, std::uint32_t a_halfAllocW, std::uint32_t a_halfAllocH) noexcept;
 		void RefreshCanonicalDepthSrv12() noexcept;
+		void RefreshTerrainShadowAdoption() noexcept;
 
 		render::D3D12Backend* _backend = nullptr;
 		bool _initialized = false;
@@ -221,6 +228,7 @@ namespace cs::features::ray_tracing
 
 		// SM6.6 Compute PSOs
 		ID3D12PipelineState* _sunTracePso = nullptr;
+		ID3D12PipelineState* _sunCascadeDepthPso = nullptr;
 		ID3D12PipelineState* _localTracePso = nullptr;
 		ID3D12PipelineState* _shadowDenoisePso = nullptr;
 		ID3D12PipelineState* _radianceCachePso = nullptr;
@@ -232,15 +240,24 @@ namespace cs::features::ray_tracing
 		ID3D12Resource* _cachedCanonDepthRes = nullptr;
 		std::uint32_t _canonDepthSrv = render::d3d12::kInvalidDescriptorIndex;
 
+		// Phase O3-2: Zero-copy adopted TerrainShadows R16G16_UNORM heightmap for RtSunShadowsCS full-shadow early-out
+		ID3D11Texture2D* _adoptedTerraShadowRes11 = nullptr;
+		std::unique_ptr<render::d3d12::SharedChannelTexture> _adoptedTerraShadow;
+
 		// Previous frame CanonicalDepth copy for exact temporal disocclusion
 		PrivateTexture _prevCanonDepth;
 
-		// D2a Sun Shadow buffers
-		std::unique_ptr<render::d3d12::SharedChannelTexture> _sharedSunMask;  // t48 R8G8_UNORM
-		PrivateTexture _sunRaw;                                               // R16G16_FLOAT
-		std::array<PrivateTexture, 2> _sunHist;                               // R8G8B8A8_UNORM
-		PrivateTexture _sunPing;                                              // R8G8B8A8_UNORM
-		PrivateTexture _sunTileMask;                                          // R8_UINT
+		// D2a Sun Shadow buffers + O3-4 DXR 1.1 Orthographic Sun Cascade Depth (384x384x3 R16_UNORM = 0.84 MiB)
+		std::unique_ptr<render::d3d12::SharedChannelTexture> _sharedSunMask;      // t48 R8G8_UNORM
+		std::unique_ptr<render::d3d12::SharedChannelTexture> _sharedSunCascades;  // t18 + Skylighting/SSS R16_UNORM x3
+		std::array<DirectX::XMFLOAT4X4, 3> _sunCascMat{};                         // Per-slice cached ortho matrices (staggered C1/C2)
+		std::array<DirectX::XMFLOAT3, 3> _sunCascCamPos{};                        // Camera position when each slice was last traced
+		DirectX::XMFLOAT3 _sunCascDir{};                                          // Sun direction when cached slices were traced
+		bool _sunCascValid = false;
+		PrivateTexture _sunRaw;                  // R16G16_FLOAT
+		std::array<PrivateTexture, 2> _sunHist;  // R8G8B8A8_UNORM
+		PrivateTexture _sunPing;                 // R8G8B8A8_UNORM
+		PrivateTexture _sunTileMask;             // R8_UINT
 
 		// D2a Local Shadow buffers (ping-pong shared textures directly + 1 small ping-pong vis for 2-pass A-Trous!)
 		std::array<std::unique_ptr<render::d3d12::SharedChannelTexture>, 2> _sharedLocalTags;  // t62 RGBA16_UINT
@@ -282,14 +299,21 @@ namespace cs::features::ray_tracing
 		PrivateTexture _radiancePing;     // RGBA16F
 		PrivateTexture _radianceMomPing;  // RG16F
 
-		// Per-frame mapped world light & cone upload buffers (3 frames in flight x 56 KiB = 168 KiB total)
+		// Per-frame mapped world light, cone & O3-2 16x16x8 3D light-grid upload buffers (3 frames x 120 KiB = 360 KiB)
 		static constexpr std::uint32_t kMaxUploadedLights = 512u;
+		static constexpr std::uint32_t kLightGridDimX = 16u;
+		static constexpr std::uint32_t kLightGridDimY = 16u;
+		static constexpr std::uint32_t kLightGridDimZ = 8u;
+		static constexpr std::uint32_t kLightGridCellCount = kLightGridDimX * kLightGridDimY * kLightGridDimZ;
 		std::array<winrt::com_ptr<ID3D12Resource>, render::d3d12::kFramesInFlight> _lightUploadBuf;
 		std::array<std::uint8_t*, render::d3d12::kFramesInFlight> _lightUploadPtr{};
 		std::array<std::uint32_t, render::d3d12::kFramesInFlight> _lightUploadSrv{
 			render::d3d12::kInvalidDescriptorIndex, render::d3d12::kInvalidDescriptorIndex, render::d3d12::kInvalidDescriptorIndex
 		};
 		std::array<std::uint32_t, render::d3d12::kFramesInFlight> _coneUploadSrv{
+			render::d3d12::kInvalidDescriptorIndex, render::d3d12::kInvalidDescriptorIndex, render::d3d12::kInvalidDescriptorIndex
+		};
+		std::array<std::uint32_t, render::d3d12::kFramesInFlight> _lightGridSrv{
 			render::d3d12::kInvalidDescriptorIndex, render::d3d12::kInvalidDescriptorIndex, render::d3d12::kInvalidDescriptorIndex
 		};
 
@@ -307,6 +331,7 @@ namespace cs::features::ray_tracing
 
 		// GPU timings
 		double _lastSunMs = 0.0;
+		double _lastSunCascadeMs = 0.0;
 		double _lastLocalMs = 0.0;
 		double _lastCacheMs = 0.0;
 		double _lastGiMs = 0.0;

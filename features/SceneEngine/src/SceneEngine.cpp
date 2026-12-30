@@ -519,6 +519,10 @@ namespace cs::features
 		if (!IsEnabled() || !IsHealthy()) {
 			return;
 		}
+		if (_externalSuppressShadowCache.load(std::memory_order_acquire)) {
+			// Phase O3-4: Free StaticSunShadowCache (up to 64 MiB) when DXR RT Sun Shadows owns shadows!
+			_shadowPass.ReleaseStaticCache();
+		}
 		const auto debugMode = static_cast<render::d3d12::RtDebugViewMode>(_dxrDebugMode.load(std::memory_order_relaxed));
 		const bool extNeed = _externalDxrNeedScene.load(std::memory_order_acquire);
 		const bool extSingleBatch = _externalDxrSingleBatch.load(std::memory_order_acquire);

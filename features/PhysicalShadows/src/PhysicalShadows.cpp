@@ -353,9 +353,18 @@ namespace cs::features
 
 	std::uint32_t PhysicalShadows::PreSunShadowAccumulate(RE::BSShadowDirectionalLight& a_light) noexcept
 	{
-		// Phase O1-4: When DXR 1.1 RT Sun Shadows owns deferred shadows, no shader reads Cascade 2
-		// (SunCascadeMirror only copies C0 & C1 for forward water/effects/volumetrics). Once C2 metadata
-		// is populated by the engine, skip Cascade 2 CPU culling & draw 100% of frames.
+		// Phase O3-4: When DXR ortho sun cascades own SunCascadeMirror/Array + DirectionalShadowLights,
+		// skip 100% of vanilla BSShadowDirectionalLight CPU culling (accumulators stay cleanly empty!).
+		if (_externalRtOverride.load(std::memory_order_acquire) &&
+			_externalCascadeBypass.load(std::memory_order_acquire)) {
+			_c2Cache.bypassedAllAccumulate = true;
+			_c2Cache.skippedAccumulate = false;
+			return 0u;
+		}
+		_c2Cache.bypassedAllAccumulate = false;
+
+		// Phase O1-4 fallback: When DXR 1.1 RT Sun Shadows owns deferred shadows without full ortho cascade bypass,
+		// skip Cascade 2 CPU culling & draw 100% of frames.
 		if (_externalRtOverride.load(std::memory_order_acquire) &&
 			a_light.shadowMapCount >= 3u &&
 			a_light.shadowMapData &&
@@ -379,7 +388,12 @@ namespace cs::features
 
 	std::uint32_t PhysicalShadows::FilterSunShadowMask(RE::BSShadowDirectionalLight&, std::uint32_t a_mask) noexcept
 	{
+		const bool bypassedAll = std::exchange(_c2Cache.bypassedAllAccumulate, false);
 		const bool skippedAccum = std::exchange(_c2Cache.skippedAccumulate, false);
+		if (bypassedAll && a_mask == 7u) {
+			// All cascades skipped in AccumulateGeometry -> zero undrained passes; bypass Render(7) & ShadowBatchPass!
+			return 0u;
+		}
 		if (skippedAccum && a_mask == 7u) {
 			// Cascade 2 was not accumulated this frame; skip RenderShadowMapData(2) and restore cached slice 2 in PostSunShadowRender.
 			return 3u;
@@ -482,6 +496,14 @@ namespace cs::features
 	void PhysicalShadows::SetExternalSunShadowOverride(bool a_active) noexcept
 	{
 		_externalRtOverride.store(a_active, std::memory_order_release);
+		if (!a_active) {
+			_externalCascadeBypass.store(false, std::memory_order_release);
+		}
+	}
+
+	void PhysicalShadows::SetExternalSunCascadeBypass(bool a_active) noexcept
+	{
+		_externalCascadeBypass.store(a_active, std::memory_order_release);
 	}
 
 	void PhysicalShadows::OnPreDeferredLights()

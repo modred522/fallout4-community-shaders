@@ -54,6 +54,8 @@ namespace cs::engine
 
 		bool g_hooked = false;
 		bool g_mirrorAcquired = false;
+		bool g_externalOverrideActive = false;
+		winrt::com_ptr<ID3D11ShaderResourceView> g_externalCascadeSrv;
 		SunShadowLightState g_state;
 		CascadeView g_cascadeView;
 		CascadeMirror g_cascadeMirror;
@@ -201,6 +203,8 @@ namespace cs::engine
 		void Retire()
 		{
 			g_cascadeMirror.valid = false;
+			g_externalOverrideActive = false;
+			g_externalCascadeSrv = nullptr;
 			if (!g_state.published)
 				return;
 			g_state.published = false;
@@ -234,6 +238,9 @@ namespace cs::engine
 
 		void Publish()
 		{
+			if (g_externalOverrideActive && g_state.published) {
+				return;
+			}
 			SunCascadeSnapshot snapshot;
 			auto* context = GetImmediateContext();
 			auto status = TryGetSunCascades(snapshot);
@@ -275,7 +282,11 @@ namespace cs::engine
 
 	ID3D11ShaderResourceView* GetSunCascadeArraySRV() noexcept
 	{
-		if (!g_state.published || !g_state.snapshot.texture || !EnsureCascadeView(g_state.snapshot))
+		if (!g_state.published)
+			return nullptr;
+		if (g_externalOverrideActive && g_externalCascadeSrv)
+			return g_externalCascadeSrv.get();
+		if (!g_state.snapshot.texture || !EnsureCascadeView(g_state.snapshot))
 			return nullptr;
 		return g_cascadeView.srv.get();
 	}
@@ -290,7 +301,40 @@ namespace cs::engine
 
 	ID3D11ShaderResourceView* GetSunCascadeMirrorSRV() noexcept
 	{
-		return (g_state.published && g_cascadeMirror.valid) ? g_cascadeMirror.srv.get() : nullptr;
+		if (!g_state.published)
+			return nullptr;
+		if (g_externalOverrideActive && g_externalCascadeSrv)
+			return g_externalCascadeSrv.get();
+		return g_cascadeMirror.valid ? g_cascadeMirror.srv.get() : nullptr;
+	}
+
+	bool PublishExternalSunCascades(
+		ID3D11DeviceContext* a_context,
+		const SunCascadeSnapshot& a_snapshot,
+		ID3D11ShaderResourceView* a_externalArraySrv) noexcept
+	{
+		if (!a_context || !a_externalArraySrv || a_snapshot.count == 0u || a_snapshot.count > kMaxSunCascades) {
+			ClearExternalSunCascades();
+			return false;
+		}
+		if (!WriteAll(a_context, a_snapshot)) {
+			ClearExternalSunCascades();
+			return false;
+		}
+		g_externalCascadeSrv.copy_from(a_externalArraySrv);
+		g_externalOverrideActive = true;
+		g_cascadeMirror.valid = false;
+		g_state.status = SunCascadeStatus::kOk;
+		g_state.published = true;
+		++g_state.generation;
+		g_state.snapshot = a_snapshot;
+		return true;
+	}
+
+	void ClearExternalSunCascades() noexcept
+	{
+		g_externalOverrideActive = false;
+		g_externalCascadeSrv = nullptr;
 	}
 
 	ID3D11ShaderResourceView* GetSunShadowLightsSRV(const SunShadowLightLayout& a_layout) noexcept

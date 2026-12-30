@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "RayTracing.h"
 
+#include "Atmosphere.h"
 #include "GlobalIllumination.h"
 #include "LightLimitFix.h"
 #include "Log.h"
@@ -19,6 +20,7 @@
 #include "Render/RendererContext.h"
 #include "Render/SharedData.h"
 #include "Render/SubstrateSlots.h"
+#include "Render/SunShadowLights.h"
 #include "SceneEngine.h"
 #include "ScreenSpaceReflections.h"
 #include "ScreenSpaceShadows.h"
@@ -99,6 +101,10 @@ namespace cs::features
 			return;
 		}
 
+		if (!cs::engine::AcquireSunShadowLights<3>() || !cs::engine::AcquireSunCascadeMirror()) {
+			L->warn("RayTracing: sun shadow light substrate unavailable; O3-4 ortho cascade bypass inactive.");
+		}
+
 		// Late priority runs AFTER PhysicalShadows::OnPreDeferredLights (Default) and BEFORE DFLight / DFTiledLighting!
 		if (!cs::engine::RegisterPreDeferredLightsImpl(
 				*this, [this] { OnPreDeferredLights(); }, cs::engine::HookPriority::Late) ||
@@ -174,6 +180,10 @@ namespace cs::features
 	void RayTracing::DisableAndReleaseGpu() noexcept
 	{
 		SyncMutualExclusion(false, false, false, false, false);
+		if (auto* ps = PhysicalShadows::GetSingleton()) {
+			ps->SetExternalSunCascadeBypass(false);
+		}
+		cs::engine::ClearExternalSunCascades();
 		_denoiser.Shutdown(false);
 		_lastOutputs = {};
 		_lastRtParams0 = { 0.0f, 0.0f, 0.0f, 0.0f };
@@ -261,6 +271,14 @@ namespace cs::features
 		if (_lastOutputs.sunProduced && _lastOutputs.sunShadowSrv) {
 			cs::engine::BindInjectionShaderResources(
 				a_context, cs::render::kPhysicalShadowsMaskSlot.first, 1, &_lastOutputs.sunShadowSrv);
+		}
+		if (_lastOutputs.sunCascadeProduced) {
+			if (auto* mirror = cs::engine::GetSunCascadeMirrorSRV()) {
+				if (auto* lights = cs::engine::GetSunShadowLightsSRV<2>()) {
+					cs::engine::BindInjectionShaderResources(a_context, cs::render::kSunCascadeMirrorSlot, 1, &mirror);
+					cs::engine::BindInjectionShaderResources(a_context, cs::render::kSunShadowLightsSlot, 1, &lights);
+				}
+			}
 		}
 	}
 
@@ -475,6 +493,24 @@ namespace cs::features
 
 		_lastOutputs = outputs;
 
+		// Phase O3-4: Publish DXR 1.1 orthographic sun cascades (512x512x3 R16_UNORM) directly into
+		// DirectionalShadowLights<2/3>, SunCascadeMirror (t18), and SunCascadeArray (Skylighting/SSS),
+		// bypassing 100% of vanilla BSShadowDirectionalLight CPU/GPU rendering whenever Atmosphere owns godrays.
+		const auto* atmo = Atmosphere::GetSingleton();
+		const bool allowFullCascadeBypass =
+			outputs.sunCascadeProduced && outputs.sunCascadeSrv &&
+			atmo && atmo->IsEnabled() && atmo->IsHealthy();
+		bool publishedExternalCascades = false;
+		if (allowFullCascadeBypass) {
+			publishedExternalCascades = cs::engine::PublishExternalSunCascades(
+				ctx, outputs.sunCascadeSnapshot, outputs.sunCascadeSrv);
+		} else {
+			cs::engine::ClearExternalSunCascades();
+		}
+		if (auto* ps = PhysicalShadows::GetSingleton()) {
+			ps->SetExternalSunCascadeBypass(publishedExternalCascades);
+		}
+
 		// Publish RTParams0 + PhysicalShadows / SSR shared flags in b7 in place!
 		std::uint32_t rtFlags = 0u;
 		if (outputs.sunProduced)
@@ -641,6 +677,7 @@ namespace cs::features
 			.Field("rt_shared_out_vram_mib", ds.sharedOutVramMiB)
 			.Field("rt_total_vram_mib", ds.totalVramMiB)
 			.Field("rt_sun_ms", ds.lastSunGpuMs)
+			.Field("rt_sun_cascade_ms", ds.lastSunCascadeGpuMs)
 			.Field("rt_local_ms", ds.lastLocalGpuMs)
 			.Field("rt_cache_ms", ds.lastCacheGpuMs)
 			.Field("rt_gi_ms", ds.lastGiGpuMs)
@@ -703,8 +740,8 @@ namespace cs::features
 				ds.totalVramMiB, ds.denoiserVramMiB, ds.cacheVramMiB, ds.sharedOutVramMiB,
 				_lastVramUsageMiB, _lastVramBudgetMiB, guardLvl));
 			ui::native::DrawNote(std::format(
-				"GPU ms: Sun {:.2f} | Local {:.2f} ({} lights) | Cache {:.2f} | GI {:.2f} | Refl {:.2f}",
-				ds.lastSunGpuMs, ds.lastLocalGpuMs, ds.activeWorldLights,
+				"GPU ms: Sun {:.2f} (Casc {:.2f}) | Local {:.2f} ({} lights) | Cache {:.2f} | GI {:.2f} | Refl {:.2f}",
+				ds.lastSunGpuMs, ds.lastSunCascadeGpuMs, ds.lastLocalGpuMs, ds.activeWorldLights,
 				ds.lastCacheGpuMs, ds.lastGiGpuMs, ds.lastReflGpuMs));
 		}
 	}

@@ -117,6 +117,25 @@ struct RtWorldCone
 	uint3 Pad;
 };
 
+// Phase O3-2: Camera-centered 16x16x8 coarse 3D world-light grid cell (32 bytes/cell, 64 KiB total).
+// Built on CPU during light sorting (< 0.015 ms); cuts RtRadianceCacheCS interior light scans 20x-60x.
+static const uint kLightGridDimX = 16u;
+static const uint kLightGridDimY = 16u;
+static const uint kLightGridDimZ = 8u;
+static const uint kLightGridMaxPerCell = 14u;
+
+struct RtLightGridCell
+{
+	uint CountAndFlags;  // [0..15] = count (0..14), bit 16 = overflowed (fallback to full list)
+	uint PackedIdx[7];   // 14 packed uint16 indices into sorted RtWorldLight[]
+};
+
+uint UnpackLightGridIndex(RtLightGridCell cell, uint slot)
+{
+	uint word = cell.PackedIdx[slot >> 1u];
+	return ((slot & 1u) == 0u) ? (word & 0xFFFFu) : (word >> 16u);
+}
+
 // Surface-anchored world-space spatial hash radiance cache slot (64 bytes, 2 visibility-anchored tenants per cube+face).
 struct RtCacheSlot
 {

@@ -54,6 +54,8 @@ namespace cs::features
 		void SetDebugView(std::string_view a_view) noexcept override;
 		// Phase D2a: When DXR RT Sun Shadows takes ownership of t48 PhysicalShadowMask, skip D3D11 PCSS and free targets.
 		void SetExternalSunShadowOverride(bool a_active) noexcept;
+		// Phase O3-4: When DXR ortho sun cascades own SunCascadeMirror/Array, bypass vanilla BSShadowDirectionalLight 100%.
+		void SetExternalSunCascadeBypass(bool a_active) noexcept;
 
 		using Settings = physical_shadows::Settings;
 
@@ -113,6 +115,7 @@ namespace cs::features
 		std::atomic_bool _shadersReady{ false };
 		std::atomic_bool _activeLastFrame{ false };
 		std::atomic_bool _externalRtOverride{ false };
+		std::atomic_bool _externalCascadeBypass{ false };
 		std::atomic_bool _previewEnabled{ false };
 		std::atomic_uint32_t _lastCascadeCount{ 0 };
 		std::atomic_uint32_t _lastMapSize{ 0 };
@@ -126,6 +129,7 @@ namespace cs::features
 		{
 			bool valid = false;
 			bool skippedAccumulate = false;
+			bool bypassedAllAccumulate = false;
 			bool pendingAccumulateDrain = false;
 			ID3D11Texture2D* sourceTex = nullptr;
 			std::uint32_t width = 0;

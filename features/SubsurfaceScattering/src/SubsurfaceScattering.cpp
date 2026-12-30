@@ -28,6 +28,7 @@
 #include "Render/SharedData.h"
 #include "Render/SharedDataLayout.h"
 #include "Render/SubstrateSlots.h"
+#include "Render/SunShadowLights.h"
 #include "Render/TemporalRenderer.h"
 #include "SkinProfile.h"
 #include "SubsurfaceScatteringKernel.h"
@@ -859,16 +860,28 @@ namespace cs::features
 		if (!TransmissionOn() || !_envCopyCS || !_envCopyCB)
 			return;
 		cs::engine::SunCascadeSnapshot snapshot;
-		if (cs::engine::TryGetSunCascades(snapshot) != cs::engine::SunCascadeStatus::kOk || snapshot.count == 0 || !snapshot.texture)
+		ID3D11ShaderResourceView* source = nullptr;
+		const auto& sunState = cs::engine::GetSunShadowLightState();
+		if (sunState.published && sunState.status == cs::engine::SunCascadeStatus::kOk && sunState.snapshot.count > 0) {
+			snapshot = sunState.snapshot;
+			source = cs::engine::GetSunCascadeArraySRV();
+		} else if (cs::engine::TryGetSunCascades(snapshot) == cs::engine::SunCascadeStatus::kOk && snapshot.count > 0 && snapshot.texture) {
+			source = FocusShadowView(snapshot.texture);
+		} else {
 			return;
+		}
 		auto* context = cs::engine::GetImmediateContext();
 		const auto frame = cs::engine::GetFrameCount();
 		const auto camera = cs::engine::GetCapturedWorldCameraRecord(frame);
-		auto* source = FocusShadowView(snapshot.texture);
 		if (!context || !camera || !source)
 			return;
+		winrt::com_ptr<ID3D11Resource> srcRes;
+		source->GetResource(srcRes.put());
+		auto srcTex = srcRes.try_as<ID3D11Texture2D>();
+		if (!srcTex)
+			return;
 		D3D11_TEXTURE2D_DESC desc{};
-		snapshot.texture->GetDesc(&desc);
+		srcTex->GetDesc(&desc);
 		const auto& m = snapshot.worldToShadow[0];
 		const float uGradient = std::sqrt(m._11 * m._11 + m._21 * m._21 + m._31 * m._31);
 		const float zGradient = std::sqrt(m._13 * m._13 + m._23 * m._23 + m._33 * m._33);

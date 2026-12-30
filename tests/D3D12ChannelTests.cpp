@@ -1594,6 +1594,144 @@ int main(int a_argc, char** a_argv)
 		}
 	}
 
+	// 4e. Phase O3-1..O3-4 real-GPU verification:
+	//   - All 8 SM6.6 DXR/Denoise PSOs (incl. FP16 LDS denoisers, 3D Light Grid cache, RtSunCascadeDepthCS)
+	//   - 3-slice R16_UNORM SharedChannelTexture Texture2DArray UAV write in D3D12 -> D3D11 readback
+	//   - Zero-copy AdoptD3D11 for TerrainShadows R16G16_UNORM SHARED_NTHANDLE texture
+	if (pipeline.HasBindlessRootSignature() && device12.Capabilities().HasDxr11()) {
+		auto* psoSun = pipeline.LoadComputePSO("RtSunShadowsCS");
+		auto* psoSunCasc = pipeline.LoadComputePSO("RtSunCascadeDepthCS");
+		auto* psoLocal = pipeline.LoadComputePSO("RtLocalShadowsCS");
+		auto* psoShDen = pipeline.LoadComputePSO("RtShadowDenoiseCS");
+		auto* psoCache = pipeline.LoadComputePSO("RtRadianceCacheCS");
+		auto* psoGi = pipeline.LoadComputePSO("RtGiTraceCS");
+		auto* psoRefl = pipeline.LoadComputePSO("RtReflectionsCS");
+		auto* psoRadDen = pipeline.LoadComputePSO("RtRadianceDenoiseCS");
+		CHECK(psoSun != nullptr);
+		CHECK(psoSunCasc != nullptr);
+		CHECK(psoLocal != nullptr);
+		CHECK(psoShDen != nullptr);
+		CHECK(psoCache != nullptr);
+		CHECK(psoGi != nullptr);
+		CHECK(psoRefl != nullptr);
+		CHECK(psoRadDen != nullptr);
+
+		// Verify TerrainShadows zero-copy R16G16_UNORM adoption
+		D3D11_TEXTURE2D_DESC tsDesc{};
+		tsDesc.Width = 32;
+		tsDesc.Height = 32;
+		tsDesc.MipLevels = 1;
+		tsDesc.ArraySize = 1;
+		tsDesc.Format = DXGI_FORMAT_R16G16_UNORM;
+		tsDesc.SampleDesc.Count = 1;
+		tsDesc.Usage = D3D11_USAGE_DEFAULT;
+		tsDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+		tsDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
+		winrt::com_ptr<ID3D11Texture2D> tsTex11;
+		CHECK_HR(dev11->CreateTexture2D(&tsDesc, nullptr, tsTex11.put()));
+		auto adoptedTs = SharedChannelTexture::AdoptD3D11(
+			dev11.get(), device12.Get(), tsTex11.get(), "Test/AdoptedTerraShadow", &descriptors, &ConsoleLog);
+		CHECK(adoptedTs != nullptr && adoptedTs->resource12 != nullptr && adoptedTs->srvIndex12 != kInvalidDescriptorIndex);
+
+		// Verify 3-slice R16_UNORM Texture2DArray SharedChannelTexture UAV write in D3D12 -> exact 0xFFFF readback in D3D11
+		constexpr std::uint32_t kCascDim = 32u;
+		constexpr std::uint32_t kCascSlices = 3u;
+		D3D11_TEXTURE2D_DESC cascDesc{};
+		cascDesc.Width = kCascDim;
+		cascDesc.Height = kCascDim;
+		cascDesc.MipLevels = 1;
+		cascDesc.ArraySize = kCascSlices;
+		cascDesc.Format = DXGI_FORMAT_R16_UNORM;
+		cascDesc.SampleDesc.Count = 1;
+		cascDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+		auto sharedCasc = SharedChannelTexture::Create(
+			dev11.get(), device12.Get(), cascDesc, "Test/SharedSunCascades", SharedOrigin::kD3D11, &descriptors, &ConsoleLog);
+		CHECK(sharedCasc != nullptr && sharedCasc->resource12 != nullptr && sharedCasc->srv11 != nullptr &&
+			  sharedCasc->uavIndex12 != kInvalidDescriptorIndex);
+
+		if (psoSunCasc && sharedCasc && sharedCasc->resource12) {
+			// Clear all 3 slices to 0 in D3D11 first, then run RtSunCascadeDepthCS (inactive sun -> writes 1.0 = 0xFFFF).
+			const float zero4[4]{ 0.0f, 0.0f, 0.0f, 0.0f };
+			ctx11->ClearUnorderedAccessViewFloat(sharedCasc->uav11.get(), zero4);
+
+			struct TestRtFrameCb
+			{
+				float data[96]{};  // 384 bytes (all zero -> HasActiveSun == false -> clean unoccluded 1.0 write!)
+			} rtCb{};
+			static_assert(sizeof(TestRtFrameCb) == 384);
+
+			FrameCommandContext* o3Frame = nullptr;
+			CHECK_HR(queues.BeginFrameSlot(o3Frame));
+			auto upRtCb = descriptors.AllocateUpload(o3Frame->slot, sizeof(rtCb), 256);
+			std::memcpy(upRtCb.cpuPtr, &rtCb, sizeof(rtCb));
+
+			// Build a minimal valid empty TLAS address? RtSunCascadeDepthCS returns before touching g_sceneTlas when HasActiveSun==false,
+			// pass the CB GPU address as a valid aligned GPU VA for root SRV slot t0 so Debug Layer sees a non-null VA.
+			CHECK_HR(queues.JoinD3D11On(QueueType::kDirect));
+			CHECK_HR(o3Frame->directAllocator->Reset());
+			CHECK_HR(o3Frame->directList->Reset(o3Frame->directAllocator.get(), psoSunCasc));
+			auto* cl = o3Frame->directList.get();
+			{
+				InteropBatchScope batch(cl);
+				batch.Use(*sharedCasc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				if (adoptedTs) {
+					batch.Use(*adoptedTs, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				}
+				descriptors.BindGlobalHeaps(cl);
+				cl->SetComputeRootSignature(pipeline.BindlessComputeRootSignature());
+				cl->SetComputeRootConstantBufferView(D3D12ShaderPipeline::kFrameCbv, upRtCb.gpuAddress);
+				cl->SetComputeRootShaderResourceView(D3D12ShaderPipeline::kSceneTlasSrv, upRtCb.gpuAddress);
+				std::uint32_t rc[16]{};
+				rc[0] = kCascDim | (0u << 16u) | (1u << 20u) | (2u << 24u) | (kCascSlices << 28u);
+				rc[1] = sharedCasc->uavIndex12;
+				cl->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, rc, 0);
+				cl->Dispatch((kCascDim + 7u) / 8u, (kCascDim + 7u) / 8u, kCascSlices);
+				batch.End();
+			}
+			CHECK_HR(cl->Close());
+			ID3D12CommandList* o3Lists[]{ cl };
+			queues.DirectQueue()->ExecuteCommandLists(1, o3Lists);
+			std::uint64_t o3Fence12To11 = 0;
+			std::uint64_t o3Int = 0;
+			CHECK_HR(queues.Signal12To11(QueueType::kDirect, o3Fence12To11));
+			CHECK_HR(queues.SignalInternal(QueueType::kDirect, o3Int));
+			o3Frame->completionInternalFence = o3Int;
+			CHECK_HR(queues.D3D11WaitFor12(o3Fence12To11, QueueType::kDirect));
+
+			D3D11_TEXTURE2D_DESC cStageDesc = cascDesc;
+			cStageDesc.Usage = D3D11_USAGE_STAGING;
+			cStageDesc.BindFlags = 0;
+			cStageDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			cStageDesc.MiscFlags = 0;
+			winrt::com_ptr<ID3D11Texture2D> cStage;
+			CHECK_HR(dev11->CreateTexture2D(&cStageDesc, nullptr, cStage.put()));
+			ctx11->CopyResource(cStage.get(), sharedCasc->texture11.get());
+			for (UINT s = 0; s < kCascSlices; ++s) {
+				D3D11_MAPPED_SUBRESOURCE cm{};
+				CHECK_HR(ctx11->Map(cStage.get(), s, D3D11_MAP_READ, 0, &cm));
+				if (cm.pData) {
+					const auto* row0 = reinterpret_cast<const std::uint16_t*>(cm.pData);
+					CHECK(row0[0] == 0xFFFFu);
+					CHECK(row0[kCascDim - 1] == 0xFFFFu);
+					ctx11->Unmap(cStage.get(), s);
+				}
+			}
+			std::cout << "[D3D12Test] Phase O3 8-PSO + R16_UNORM 3-Slice SunCascade + TerrainShadows Zero-Copy PASS\n";
+			if (adoptedTs) {
+				adoptedTs->RetireDeferred(queues.DeferredRelease(), &descriptors, o3Int);
+			}
+			sharedCasc->RetireDeferred(queues.DeferredRelease(), &descriptors, o3Int);
+		} else {
+			const auto curF = queues.LatestInternalFence(QueueType::kDirect);
+			if (adoptedTs) {
+				adoptedTs->RetireDeferred(queues.DeferredRelease(), &descriptors, curF);
+			}
+			if (sharedCasc) {
+				sharedCasc->RetireDeferred(queues.DeferredRelease(), &descriptors, curF);
+			}
+		}
+	}
+
 	// 5. Verify PSO cache persistence + disk reload cache hit + clean drain + zero Debug Layer errors/warnings.
 	CHECK(pipeline.SavePipelineCache());
 	if (pipeline.HasBindlessRootSignature()) {

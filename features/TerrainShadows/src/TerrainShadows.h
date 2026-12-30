@@ -58,6 +58,7 @@ namespace cs::features
 
 		void WriteSharedData(render::SharedFeatureDataCB& a_feature, render::FO4SharedDataCB&) override;
 		ID3D11ShaderResourceView* GetShadowHeightSRV() const;
+		[[nodiscard]] bool TryGetActiveTerraOccSettings(render::TerraOccSettings& a_out) const noexcept;
 
 	private:
 		bool ValidateInjectionPrerequisites(std::string& a_error) override;

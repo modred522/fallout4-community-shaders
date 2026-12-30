@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 
+struct ID3D11DeviceContext;
 struct ID3D11ShaderResourceView;
 
 namespace cs::engine
@@ -57,6 +58,15 @@ namespace cs::engine
 	// before Focus Shadows overwrite the engine's cascade array. Call AcquireSunCascadeMirror in Load().
 	[[nodiscard]] bool AcquireSunCascadeMirror();
 	[[nodiscard]] ID3D11ShaderResourceView* GetSunCascadeMirrorSRV() noexcept;
+
+	// Phase O3-4: Publishes DXR 1.1 orthographic sun cascades (R16_UNORM Texture2DArray) directly into
+	// DirectionalShadowLights<N>, SunCascadeMirror (t18), and SunCascadeArray (Skylighting/SSS),
+	// allowing vanilla BSShadowDirectionalLight CPU/GPU shadow rendering to be bypassed 100%.
+	[[nodiscard]] bool PublishExternalSunCascades(
+		ID3D11DeviceContext* a_context,
+		const SunCascadeSnapshot& a_snapshot,
+		ID3D11ShaderResourceView* a_externalArraySrv) noexcept;
+	void ClearExternalSunCascades() noexcept;
 
 	// Zeroed while unpublished; null before D3D is ready or when not acquired.
 	template <std::size_t N>

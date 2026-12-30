@@ -645,7 +645,12 @@ namespace cs::engine
 				if (isMainSun && g_sunShadowAccumulateFilter) {
 					const std::uint32_t originalCount = a_this->shadowMapCount;
 					const std::uint32_t effectiveCount = g_sunShadowAccumulateFilter(*a_this);
-					if (effectiveCount > 0u && effectiveCount < originalCount) {
+					if (effectiveCount == 0u) {
+						// Phase O3-4: DXR ortho sun cascades own forward/froxel/skylighting/SSS -> skip 100% vanilla sun CPU culling!
+						FrontEndSceneCuller::RecordPhaseTicks(EngineCpuPhase::kSunShadowAccum, FrontEndSceneCuller::QpcNow() - startTicks);
+						return;
+					}
+					if (effectiveCount < originalCount) {
 						const util::ScopedValue scopedCount{ a_this->shadowMapCount, effectiveCount };
 						func(a_this, a_cullingProcess);
 						FrontEndSceneCuller::RecordPhaseTicks(EngineCpuPhase::kSunShadowAccum, FrontEndSceneCuller::QpcNow() - startTicks);
@@ -672,9 +677,11 @@ namespace cs::engine
 				std::uint32_t effectiveMask = a_mask;
 				if (isMainSun && g_sunShadowMaskFilter)
 					effectiveMask = g_sunShadowMaskFilter(*a_this, a_mask);
-				func(a_this, effectiveMask);
+				if (!isMainSun || effectiveMask != 0u) {
+					func(a_this, effectiveMask);
+				}
 				if (isMainSun) {
-					if (!g_sunShadowStaticPass.callbacks.empty()) {
+					if (effectiveMask != 0u && !g_sunShadowStaticPass.callbacks.empty()) {
 						RE::BSShadowDirectionalLight& light = *a_this;
 						auto mask = effectiveMask;
 						Dispatch(g_sunShadowStaticPass, "Sun shadow static pass", light, mask);

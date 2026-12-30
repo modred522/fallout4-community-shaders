@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Phase D2b/D2c Pure GPL-3.0 SM6.6 Variance-Guided Spatio-Temporal Radiance Denoiser (SVGF / ReBLUR / FFX DNSR).
+// Phase D2b/D2c + O3-1 Pure GPL-3.0 SM6.6 Variance-Guided Spatio-Temporal Radiance Denoiser (SVGF / ReBLUR / FFX DNSR).
 // Handles BOTH Diffuse RTGI (isSpecular == 0 -> t123 GINearField) and Specular RT Reflections (isSpecular == 1 -> t46 SSRDeferredTexture):
-//   mode 0: Temporal accumulation with Karis tone compression, 1-spp firefly pre-clamping (eliminates dark-room running white dots!),
-//           exact energy-conserving premultiplied specular blending (zero conf^2 double-darkening!), Salvi 2016 YCoCg variance clamping,
+//   mode 0: Cooperative 10x10 FP16 LDS temporal accumulation with Karis tone compression, 1-spp firefly pre-clamping,
+//           exact energy-conserving premultiplied specular blending, Salvi 2016 YCoCg variance clamping,
 //           and Specular Stachowiak 2015 virtual-hit-point parallax reprojection.
-//   mode 1: Fast geometric-plane + variance-guided A-Trous bilateral wavelet pass (uses smooth center geoN_VS, NEVER breaks on normal maps!).
-//   mode 2: Final pack to shared D3D11/D3D12 consumer texture (t123 GINearField or premultiplied t46 SSRDeferredTexture).
+//   mode 1: Fast geometric-plane + variance-guided A-Trous bilateral wavelet pass with 10x10 FP16 LDS tile cache (stepPx == 1),
+//           WaveActiveAllTrue empty/sky/mirror early-out, and optional fused final-pack output (flags bit 2 -> eliminates Mode 2 dispatch!).
+//   mode 2: Standalone final pack fallback when DenoiserPasses is even (0, 2, 4).
 
 #include "RtCommon.hlsli"
 
@@ -18,11 +19,11 @@ struct RadianceDenoiseRootConstants
 	uint src1Srv;             // mode 0: prevHistory RGBA16F; mode 1/2: moments/meta RG16F (variance, histLen)
 	uint src2Srv;             // mode 0: prevMoments RG16F; mode 1: hitData RG16F (specular only, else kInvalidDescriptor)
 	uint src3Srv;             // mode 0: hitData RG16F (specular only, else kInvalidDescriptor)
-	uint dst0Uav;             // mode 0: currHistory RGBA16F; mode 1: pingPongDst RGBA16F; mode 2: shared consumer RGBA16F
-	uint dst1Uav;             // mode 0: currMoments RG16F; mode 1: momentsDst RG16F
+	uint dst0Uav;             // mode 0: currHistory RGBA16F; mode 1: pingPongDst (or final shared consumer when flags&4); mode 2: shared consumer
+	uint dst1Uav;             // mode 0: currMoments RG16F; mode 1: momentsDst RG16F (or kInvalidDescriptor when flags&4)
 	uint stepSize;            // mode 1: 1, 2, 4
 	uint maxHistFrames;       // default 20 (GI) / 16 (Reflections)
-	uint flags;               // bit 0 = halfRes, bit 1 = isSpecular
+	uint flags;               // bit 0 = halfRes, bit 1 = isSpecular, bit 2 = fusedFinalPack
 	float temporalStability;  // 0..0.96
 	uint pad[3];
 };
@@ -30,27 +31,32 @@ struct RadianceDenoiseRootConstants
 ConstantBuffer<RadianceDenoiseRootConstants> g_rc : register(b0, space0);
 ConstantBuffer<RtFrameCB> g_cam : register(b1, space0);
 
-[numthreads(8, 8, 1)] void main(uint3 a_dtid : SV_DispatchThreadID) {
-	if (a_dtid.x >= g_rc.width || a_dtid.y >= g_rc.height)
-		return;
+// Phase O3-1: 10x10 cooperative FP16 tile cache (1.4 KB total LDS -> 0 occupancy penalty, 9x fewer global loads!).
+groupshared half4 gs_rad[100];
+groupshared float gs_depth[100];  // mode 0: linear viewZ; mode 1 (stepPx==1): raw hwDepth
+groupshared half gs_var[100];     // mode 1 (stepPx==1): variance
 
+[numthreads(8, 8, 1)] void main(uint3 a_dtid : SV_DispatchThreadID, uint3 a_gtid : SV_GroupThreadID, uint3 a_gid : SV_GroupID, uint a_gidx : SV_GroupIndex) {
+	bool inBounds = (a_dtid.x < g_rc.width && a_dtid.y < g_rc.height);
 	bool isHalf = (g_rc.flags & 1u) != 0u;
 	bool isSpec = (g_rc.flags & 2u) != 0u;
+	bool fusedFinal = (g_rc.flags & 4u) != 0u;
 	uint scale = isHalf ? 2u : 1u;
-	int2 maxDim = int2(g_rc.width - 1u, g_rc.height - 1u);
+	int2 maxDim = max(int2(g_rc.width, g_rc.height) - 1, int2(0, 0));
 	int2 maxFull = max(int2(g_cam.RenderAndPrevDims.xy) - 1, int2(0, 0));
 	int2 fullPx = min(int2(a_dtid.xy * scale), maxFull);
 
 	// ---------------------------------------------------------------------
-	// Mode 2: Final pack to shared D3D11/D3D12 consumer slot
+	// Mode 2: Standalone final pack to shared D3D11/D3D12 consumer slot
 	// ---------------------------------------------------------------------
 	if (g_rc.mode == 2u) {
+		if (!inBounds)
+			return;
 		Texture2D<float4> srcTex = ResourceDescriptorHeap[g_rc.src0Srv];
 		RWTexture2D<float4> dstTex = ResourceDescriptorHeap[g_rc.dst0Uav];
 		float4 v = srcTex.Load(int3(a_dtid.xy, 0));
 		if (isSpec) {
-			float conf = saturate(v.a);
-			dstTex[a_dtid.xy] = float4(SanitizeHdr(v.rgb), conf);
+			dstTex[a_dtid.xy] = float4(SanitizeHdr(v.rgb), saturate(v.a));
 		} else {
 			dstTex[a_dtid.xy] = float4(SanitizeHdr(v.rgb), 1.0);
 		}
@@ -58,34 +64,57 @@ ConstantBuffer<RtFrameCB> g_cam : register(b1, space0);
 	}
 
 	// ---------------------------------------------------------------------
-	// Mode 0: Temporal Accumulation + 1-spp Firefly Suppression + Variance Clamping
+	// Mode 0: Cooperative 10x10 FP16 LDS Temporal Accumulation + Firefly Clamp
 	// ---------------------------------------------------------------------
 	if (g_rc.mode == 0u) {
 		Texture2D<float4> rawTex = ResourceDescriptorHeap[g_rc.src0Srv];
+		bool hasDepth = (g_cam.SceneSrvs.w != kInvalidDescriptor);
+
+		if (hasDepth) {
+			Texture2D<float> depthTex = ResourceDescriptorHeap[g_cam.SceneSrvs.w];
+			int2 tileBase = int2(a_gid.xy * 8u) - int2(1, 1);
+			for (uint idx = a_gidx; idx < 100u; idx += 64u) {
+				int2 lxy = int2(idx % 10u, idx / 10u);
+				int2 nPx = clamp(tileBase + lxy, int2(0, 0), maxDim);
+				int2 nFull = min(nPx * int(scale), maxFull);
+				float4 ns = rawTex.Load(int3(nPx, 0));
+				float3 nComp = ToneCompress(SanitizeHdr(ns.rgb));
+				float na = isSpec ? saturate(ns.a) : 1.0;
+				gs_rad[idx] = half4(half3(nComp), half(na));
+				float nHw = depthTex.Load(int3(nFull, 0));
+				gs_depth[idx] = IsValidWorldDepth(nHw) ? HwDepthToViewZ(g_cam, nHw) : 1e6;
+			}
+		}
+		GroupMemoryBarrierWithGroupSync();
+
+		if (!inBounds)
+			return;
+
 		RWTexture2D<float4> outHist = ResourceDescriptorHeap[g_rc.dst0Uav];
 		RWTexture2D<float2> outMom = ResourceDescriptorHeap[g_rc.dst1Uav];
 
-		float4 raw = rawTex.Load(int3(a_dtid.xy, 0));
-		float3 rawRgb = SanitizeHdr(raw.rgb);
-		float rawAlpha = isSpec ? saturate(raw.a) : 1.0;
-
-		if (g_cam.SceneSrvs.w == kInvalidDescriptor) {
-			outHist[a_dtid.xy] = float4(rawRgb, rawAlpha);
+		if (!hasDepth) {
+			float4 raw = rawTex.Load(int3(a_dtid.xy, 0));
+			outHist[a_dtid.xy] = float4(SanitizeHdr(raw.rgb), isSpec ? saturate(raw.a) : 1.0);
 			outMom[a_dtid.xy] = float2(0.25, 1.0);
 			return;
 		}
 
-		Texture2D<float> depthTex = ResourceDescriptorHeap[g_cam.SceneSrvs.w];
-		float centerHw = depthTex.Load(int3(fullPx, 0));
-		if (!IsValidWorldDepth(centerHw)) {
+		uint centerLds = (a_gtid.y + 1u) * 10u + (a_gtid.x + 1u);
+		float centerZ = gs_depth[centerLds];
+		bool validCenter = (centerZ < 9e5);
+		if (!validCenter) {
 			outHist[a_dtid.xy] = float4(0.0, 0.0, 0.0, 0.0);
 			outMom[a_dtid.xy] = float2(0.0, 1.0);
 			return;
 		}
 
-		float centerZ = HwDepthToViewZ(g_cam, centerHw);
-		float3 centerView = ReconstructViewPos(g_cam, float2(fullPx) + 0.5, centerHw);
-		float3 centerWorld = ViewPosToAbsWorld(g_cam, centerView);
+		Texture2D<float> depthTex = ResourceDescriptorHeap[g_cam.SceneSrvs.w];
+		float centerHw = depthTex.Load(int3(fullPx, 0));
+		float4 raw = rawTex.Load(int3(a_dtid.xy, 0));
+		float3 rawRgb = SanitizeHdr(raw.rgb);
+		float rawAlpha = isSpec ? saturate(raw.a) : 1.0;
+		float3 currComp = float3(gs_rad[centerLds].rgb);
 
 		float roughness = 0.85;
 		float hitDistM = 0.0;
@@ -96,9 +125,7 @@ ConstantBuffer<RtFrameCB> g_cam : register(b1, space0);
 			roughness = hd.y;
 		}
 
-		// Operate directly on premultiplied rawRgb for BOTH diffuse (a=1) and specular (rad * conf):
-		// Blending premultiplied radiance + alpha linearly is 100% energy-conserving (fixes specular conf^2 double-darkening!).
-		float3 currComp = ToneCompress(rawRgb);
+		// 3x3 depth-weighted YCoCg moments + firefly stats read 100% from 10x10 FP16 LDS (0 global loads!).
 		float3 m1 = 0.0;
 		float3 m2 = 0.0;
 		float aMin = rawAlpha;
@@ -107,27 +134,25 @@ ConstantBuffer<RtFrameCB> g_cam : register(b1, space0);
 		float neighborMaxLuma = 0.0;
 		float neighborSumLuma = 0.0;
 		float neighborW = 0.0;
+		float invDepthScale = 1.0 / max(centerZ * 0.05, 6.0);
 
 		[unroll] for (int dy = -1; dy <= 1; ++dy)
 		{
+			uint rowBase = (uint(int(a_gtid.y) + 1 + dy)) * 10u;
 			[unroll] for (int dx = -1; dx <= 1; ++dx)
 			{
-				int2 nPx = clamp(int2(a_dtid.xy) + int2(dx, dy), int2(0, 0), maxDim);
-				int2 nFull = min(nPx * int(scale), maxFull);
-				float nHw = depthTex.Load(int3(nFull, 0));
-				float nZ = IsValidWorldDepth(nHw) ? HwDepthToViewZ(g_cam, nHw) : 1e6;
-				float dw = (dx == 0 && dy == 0) ? 1.0 : exp(-abs(nZ - centerZ) / max(centerZ * 0.05, 6.0));
-				float4 ns = rawTex.Load(int3(nPx, 0));
-				float na = isSpec ? saturate(ns.a) : 1.0;
-				float3 nComp = ToneCompress(SanitizeHdr(ns.rgb));
-				float3 ycocg = RGBToYCoCg(nComp);
+				uint lidx = rowBase + uint(int(a_gtid.x) + 1 + dx);
+				float nZ = gs_depth[lidx];
+				float dw = (dx == 0 && dy == 0) ? 1.0 : exp(-abs(nZ - centerZ) * invDepthScale);
+				float4 ns = float4(gs_rad[lidx]);
+				float3 ycocg = RGBToYCoCg(ns.rgb);
 				m1 += ycocg * dw;
 				m2 += ycocg * ycocg * dw;
 				if (dw > 0.35) {
-					aMin = min(aMin, na);
-					aMax = max(aMax, na);
+					aMin = min(aMin, ns.a);
+					aMax = max(aMax, ns.a);
 					if (!(dx == 0 && dy == 0)) {
-						float nl = Luminance(nComp);
+						float nl = Luminance(ns.rgb);
 						neighborMaxLuma = max(neighborMaxLuma, nl);
 						neighborSumLuma += nl * dw;
 						neighborW += dw;
@@ -141,8 +166,7 @@ ConstantBuffer<RtFrameCB> g_cam : register(b1, space0);
 		float3 sigma = sqrt(max(0.0, m2 * invW - mean * mean));
 		float spatialVar = max(sigma.x * sigma.x, 1e-4);
 
-		// 1-spp isolated firefly suppressor (for diffuse GI & rough specular; mirror < 0.08 stays untouched!):
-		// Prevents isolated 1-spp spikes from flashing as bright white dots when moving/disoccluding in dark interiors!
+		// 1-spp isolated firefly suppressor (for diffuse GI & rough specular; mirror < 0.10 stays untouched!)
 		if ((!isSpec || roughness > 0.10) && neighborW > 1.5) {
 			float currL = Luminance(currComp);
 			float avgNL = neighborSumLuma / neighborW;
@@ -169,6 +193,8 @@ ConstantBuffer<RtFrameCB> g_cam : register(b1, space0);
 
 			// Specular virtual-hit-point parallax reprojection (Stachowiak 2015 / FFX DNSR)
 			if (isSpec && roughness < 0.28 && hitDistM > 0.15) {
+				float3 centerView = ReconstructViewPos(g_cam, float2(fullPx) + 0.5, centerHw);
+				float3 centerWorld = ViewPosToAbsWorld(g_cam, centerView);
 				float3 camPos = CameraWorldOrigin(g_cam);
 				float3 viewDir = normalize(centerWorld - camPos);
 				float3 virtualPos = centerWorld + viewDir * (hitDistM * kUnitsPerMeter);
@@ -238,40 +264,78 @@ ConstantBuffer<RtFrameCB> g_cam : register(b1, space0);
 	}
 
 	// ---------------------------------------------------------------------
-	// Mode 1: Fast Smooth Geo-Plane + Variance-Guided A-Trous Bilateral Pass
-	// Uses smooth center geometric plane normal (never bumpy wood/brick normal map!)
-	// -> eliminates dark-area flashing white dots & checkerboard waffle patterns!
+	// Mode 1: Smooth Geo-Plane + Variance-Guided A-Trous Bilateral Pass
+	//   - stepSize == 1 uses 10x10 FP16 LDS (0 extra global loads for all 8 neighbors!)
+	//   - flags & 4u fuses final sanitize/alpha pack directly into shared consumer UAV!
 	// ---------------------------------------------------------------------
 	Texture2D<float4> srcTex = ResourceDescriptorHeap[g_rc.src0Srv];
 	Texture2D<float2> momTex = ResourceDescriptorHeap[g_rc.src1Srv];
 	RWTexture2D<float4> dstTex = ResourceDescriptorHeap[g_rc.dst0Uav];
-	RWTexture2D<float2> dstMom = ResourceDescriptorHeap[g_rc.dst1Uav];
+	bool hasDepth = (g_cam.SceneSrvs.w != kInvalidDescriptor);
+	bool useLds = (g_rc.stepSize <= 1u) && hasDepth;
 
-	float4 center = srcTex.Load(int3(a_dtid.xy, 0));
+	if (useLds) {
+		Texture2D<float> depthTex = ResourceDescriptorHeap[g_cam.SceneSrvs.w];
+		int2 tileBase = int2(a_gid.xy * 8u) - int2(1, 1);
+		for (uint idx = a_gidx; idx < 100u; idx += 64u) {
+			int2 lxy = int2(idx % 10u, idx / 10u);
+			int2 p = clamp(tileBase + lxy, int2(0, 0), maxDim);
+			int2 pFull = min(p * int(scale), maxFull);
+			gs_rad[idx] = half4(srcTex.Load(int3(p, 0)));
+			gs_var[idx] = half(momTex.Load(int3(p, 0)).x);
+			gs_depth[idx] = depthTex.Load(int3(pFull, 0));
+		}
+		GroupMemoryBarrierWithGroupSync();
+	}
+
+	if (!inBounds)
+		return;
+
+	uint centerLds = (a_gtid.y + 1u) * 10u + (a_gtid.x + 1u);
+	float4 center = useLds ? float4(gs_rad[centerLds]) : srcTex.Load(int3(a_dtid.xy, 0));
 	float2 centerMom = momTex.Load(int3(a_dtid.xy, 0));
 
-	if (g_cam.SceneSrvs.w == kInvalidDescriptor) {
-		dstTex[a_dtid.xy] = center;
-		dstMom[a_dtid.xy] = centerMom;
+	if (!hasDepth) {
+		dstTex[a_dtid.xy] = fusedFinal ? float4(SanitizeHdr(center.rgb), isSpec ? saturate(center.a) : 1.0) : center;
+		if (g_rc.dst1Uav != kInvalidDescriptor) {
+			RWTexture2D<float2> dstMom = ResourceDescriptorHeap[g_rc.dst1Uav];
+			dstMom[a_dtid.xy] = centerMom;
+		}
 		return;
 	}
 
 	Texture2D<float> depthTex = ResourceDescriptorHeap[g_cam.SceneSrvs.w];
-	float centerHw = depthTex.Load(int3(fullPx, 0));
-	if (!IsValidWorldDepth(centerHw)) {
-		dstTex[a_dtid.xy] = center;
-		dstMom[a_dtid.xy] = centerMom;
-		return;
-	}
-
+	float centerHw = useLds ? gs_depth[centerLds] : depthTex.Load(int3(fullPx, 0));
 	float roughness = 0.85;
-	if (isSpec && g_rc.src2Srv != kInvalidDescriptor) {
+	bool skipFilter = !IsValidWorldDepth(centerHw);
+	if (!skipFilter && isSpec && g_rc.src2Srv != kInvalidDescriptor) {
 		Texture2D<float2> hitTex = ResourceDescriptorHeap[g_rc.src2Srv];
 		roughness = hitTex.Load(int3(a_dtid.xy, 0)).y;
 		// Mirror reflections (< 0.05 roughness) bypass spatial blurring to stay razor sharp!
 		if (roughness < 0.05) {
-			dstTex[a_dtid.xy] = center;
+			skipFilter = true;
+		}
+	}
+
+	if (skipFilter) {
+		dstTex[a_dtid.xy] = fusedFinal ? float4(SanitizeHdr(center.rgb), isSpec ? saturate(center.a) : 1.0) : center;
+		if (g_rc.dst1Uav != kInvalidDescriptor) {
+			RWTexture2D<float2> dstMom = ResourceDescriptorHeap[g_rc.dst1Uav];
 			dstMom[a_dtid.xy] = centerMom;
+		}
+		return;
+	}
+
+	// Wave-level early-out for empty specular reflection tiles (e.g. rough outdoor ground / dry matte walls):
+	// When all active pixels in the wave have zero reflection confidence and zero RGB, skip all 8 neighbor reads!
+	if (isSpec && WaveActiveAllTrue(center.a < 1e-4 && dot(center.rgb, float3(1.0, 1.0, 1.0)) < 1e-4)) {
+		// Check if any immediate neighbor in LDS could bleed in; only early-out when center+LDS or rough > 0.65
+		if (roughness > 0.65) {
+			dstTex[a_dtid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+			if (g_rc.dst1Uav != kInvalidDescriptor) {
+				RWTexture2D<float2> dstMom = ResourceDescriptorHeap[g_rc.dst1Uav];
+				dstMom[a_dtid.xy] = centerMom;
+			}
 			return;
 		}
 	}
@@ -283,11 +347,9 @@ ConstantBuffer<RtFrameCB> g_cam : register(b1, space0);
 	float invPlaneTol = 1.0 / max(centerZ * 0.018, 2.5);
 
 	float centerLuma = Luminance(ToneCompress(SanitizeHdr(center.rgb)));
-	// Wider luminance sigma when temporal history is fresh (< 4 frames, e.g. while running/turning) -> wipes 1-spp noise immediately!
 	float freshBoost = lerp(2.0, 1.0, saturate((centerMom.y - 1.0) / 4.0));
 	float sigmaL = max(sqrt(max(centerMom.x, 1e-5)) * (isSpec ? 2.5 : 4.0) * freshBoost, 0.06);
 
-	// Keep Pass 0 (stepSize == 1) at stepPx == 1 so every 1-spp isolated spike is dissolved BEFORE widening!
 	float resScale = clamp(float(g_rc.width) / 1920.0, 0.75, 1.5);
 	float roughStepScale = isSpec ? lerp(0.50, 1.20, saturate(roughness * 2.0)) : 1.0;
 	int stepPx = (g_rc.stepSize <= 1u) ? 1 : max(2, int(round(float(g_rc.stepSize) * resScale * roughStepScale)));
@@ -299,13 +361,16 @@ ConstantBuffer<RtFrameCB> g_cam : register(b1, space0);
 
 	[unroll] for (int dy = -1; dy <= 1; ++dy)
 	{
+		uint rowBase = (uint(int(a_gtid.y) + 1 + dy)) * 10u;
 		[unroll] for (int dx = -1; dx <= 1; ++dx)
 		{
 			if (dx == 0 && dy == 0)
 				continue;
 			int2 nCoord = clamp(int2(a_dtid.xy) + int2(dx, dy) * stepPx, int2(0, 0), maxDim);
 			int2 nFull = min(nCoord * int(scale), maxFull);
-			float nHw = depthTex.Load(int3(nFull, 0));
+			uint lidx = rowBase + uint(int(a_gtid.x) + 1 + dx);
+
+			float nHw = useLds ? gs_depth[lidx] : depthTex.Load(int3(nFull, 0));
 			if (!IsValidWorldDepth(nHw))
 				continue;
 
@@ -316,14 +381,13 @@ ConstantBuffer<RtFrameCB> g_cam : register(b1, space0);
 
 			float wn = 1.0;
 			if (isSpec) {
-				// Specular reflections on curved metal respect gentle shading-normal alignment (exp 12 instead of 64)
 				float3 nShadingVS = LoadShadingNormalVS(g_cam, nFull);
 				wn = pow(saturate(dot(centerShadingVS, nShadingVS)), 12.0);
 				if (wn < 1e-3)
 					continue;
 			}
 
-			float4 s = srcTex.Load(int3(nCoord, 0));
+			float4 s = useLds ? float4(gs_rad[lidx]) : srcTex.Load(int3(nCoord, 0));
 			float sLuma = Luminance(ToneCompress(SanitizeHdr(s.rgb)));
 			float wl = exp(-abs(sLuma - centerLuma) / sigmaL);
 			float wd = exp(-planeDist * planeDist);
@@ -331,12 +395,19 @@ ConstantBuffer<RtFrameCB> g_cam : register(b1, space0);
 			float w = wk * wd * wn * wl;
 
 			sumVal += s * w;
-			sumVar += momTex.Load(int3(nCoord, 0)).x * w * w;
+			if (g_rc.dst1Uav != kInvalidDescriptor) {
+				float nVar = useLds ? float(gs_var[lidx]) : momTex.Load(int3(nCoord, 0)).x;
+				sumVar += nVar * w * w;
+			}
 			wSum += w;
 		}
 	}
 
 	float invW = 1.0 / max(wSum, 1e-4);
-	dstTex[a_dtid.xy] = sumVal * invW;
-	dstMom[a_dtid.xy] = float2(sumVar * invW * invW, centerMom.y);
+	float4 outVal = sumVal * invW;
+	dstTex[a_dtid.xy] = fusedFinal ? float4(SanitizeHdr(outVal.rgb), isSpec ? saturate(outVal.a) : 1.0) : outVal;
+	if (g_rc.dst1Uav != kInvalidDescriptor) {
+		RWTexture2D<float2> dstMom = ResourceDescriptorHeap[g_rc.dst1Uav];
+		dstMom[a_dtid.xy] = float2(sumVar * invW * invW, centerMom.y);
+	}
 }

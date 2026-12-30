@@ -53,6 +53,7 @@ namespace cs::features::scene_engine
 
 		bool ReloadShaders(std::string* a_error = nullptr) noexcept;
 		void InvalidateStaticCache() noexcept;
+		void ReleaseStaticCache() noexcept { ReleaseStaticCacheResources(); }
 		void ReleaseGpuResources() noexcept;
 
 		[[nodiscard]] ShadowCacheStats GetStats() const noexcept;

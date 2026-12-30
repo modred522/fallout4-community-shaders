@@ -23,6 +23,7 @@
 #include "Log.h"
 #include "LogThrottle.h"
 #include "Render/Annotation.h"
+#include "Render/D3D12/D3D12Backend.h"
 #include "Render/Engine.h"
 #include "Render/FeatureShaderBindings.h"
 #include "Render/FrameProfiler.h"
@@ -581,6 +582,10 @@ namespace cs::features
 		shadowDesc.Usage = D3D11_USAGE_DEFAULT;
 		shadowDesc.BindFlags =
 			D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+		if (cs::render::D3D12Backend::Get().IsReady()) {
+			// Phase O3-2: Enable zero-copy D3D12 adoption so RtSunShadowsCS can early-out inside mountain shadows (0 extra VRAM).
+			shadowDesc.MiscFlags |= D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
+		}
 		auto shadow = std::make_unique<cs::buffer::Texture2D>(shadowDesc);
 		D3D11_SHADER_RESOURCE_VIEW_DESC shadowSrv{};
 		shadowSrv.Format = shadowDesc.Format;
@@ -1024,6 +1029,14 @@ namespace cs::features
 	{
 		// FO4: volumetric scattering consumes the same validated terrain field as materials.
 		return IsShadowFieldReady() ? _shadowTexture->srv.get() : nullptr;
+	}
+
+	bool TerrainShadows::TryGetActiveTerraOccSettings(render::TerraOccSettings& a_out) const noexcept
+	{
+		if (!IsShadowFieldReady())
+			return false;
+		a_out = BuildActiveFeatureBlock();
+		return a_out.EnableTerrainShadow != 0u;
 	}
 
 	void TerrainShadows::PublishStatus(
