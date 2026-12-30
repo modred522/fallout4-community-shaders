@@ -53,6 +53,10 @@ namespace cs::compat
 	// One-shot detection. Call from F4SEPlugin_Load after the logger is attached.
 	void Detect();
 
+	// Loads the private non-F4SE FO4CommunityShaders.dll compatibility marker when active so
+	// third-party plugins probing GetModuleHandleW(L"FO4CommunityShaders.dll") detect CS.
+	void LoadLegacyModuleMarker();
+
 	std::span<const Finding> Findings() noexcept;
 
 	// First finding that deactivates the feature; null if none.

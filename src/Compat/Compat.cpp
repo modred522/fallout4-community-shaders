@@ -8,6 +8,7 @@
 #include "Utils/CSUtil.h"
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <format>
 #include <ranges>
@@ -97,6 +98,45 @@ namespace cs::compat
 				continue;
 			auto& finding = g_findings.emplace_back(Finding{ rule, std::move(*source) });
 			L->warn("{} detected ({}): {}", rule.mod, finding.source, rule.reason);
+		}
+	}
+
+	void LoadLegacyModuleMarker()
+	{
+		const bool allDisabled = std::ranges::any_of(g_findings, [](const Finding& a_finding) {
+			return a_finding.rule.features.empty();
+		});
+		if (allDisabled || ::GetModuleHandleW(L"FO4CommunityShaders.dll") != nullptr)
+			return;
+
+		HMODULE self = nullptr;
+		if (!::GetModuleHandleExW(
+				GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+				reinterpret_cast<LPCWSTR>(&LoadLegacyModuleMarker),
+				&self) ||
+			!self) {
+			return;
+		}
+
+		std::array<wchar_t, 4096> modulePath{};
+		const DWORD length = ::GetModuleFileNameW(self, modulePath.data(), static_cast<DWORD>(modulePath.size()));
+		if (length == 0 || length >= modulePath.size())
+			return;
+
+		const auto markerPath =
+			std::filesystem::path(std::wstring_view(modulePath.data(), length)).parent_path() /
+			L"CommonwealthShaders" / L"FO4CommunityShaders.dll";
+		std::error_code ec;
+		if (!std::filesystem::is_regular_file(markerPath, ec)) {
+			L->info("Legacy CS compatibility module not present at {}; third-party plugins checking FO4CommunityShaders.dll will use fallback paths",
+				markerPath.string());
+			return;
+		}
+
+		if (::LoadLibraryW(markerPath.c_str()) != nullptr) {
+			L->info("Loaded legacy CS compatibility module ({}) for third-party F4SE plugin detection", markerPath.string());
+		} else {
+			L->warn("Failed to load legacy CS compatibility module ({}): Win32 error {}", markerPath.string(), ::GetLastError());
 		}
 	}
 

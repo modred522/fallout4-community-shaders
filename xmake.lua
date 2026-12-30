@@ -238,10 +238,10 @@ target(plugin_name, function()
         plugin_template = "xmake/commonlibf4-plugin.cpp.in"
     })
     add_rules("fo4cs.directxtk", "fo4cs.sdk-assets", "fo4cs.release-package")
-    add_deps(plugin_name .. "Version", "NaniteLz4")
+    add_deps(plugin_name .. "Version", "NaniteLz4", "FO4CommunityShadersCompat")
 
     add_files(
-        "src/**.cpp",
+        "src/**.cpp|Compat/LegacyModuleMarker.cpp",
         "features/*/src/**.cpp",
         "extern/bethesda-devbench/include/DevBenchAPI.cpp"
     )
@@ -339,6 +339,21 @@ target(plugin_name, function()
     add_installfiles("LICENSE", "EXCEPTIONS.md", "ATTRIBUTION.md", { prefixdir = "." })
     add_installfiles("extern/AntiLag2-SDK/LICENSE-AMD-AntiLag2-MIT.txt",
         { prefixdir = "F4SE/Plugins/CommonwealthShaders/Licenses" })
+    add_installfiles("$(builddir)/$(plat)/$(arch)/$(mode)/CompatMarker/FO4CommunityShaders.dll",
+        { prefixdir = "F4SE/Plugins/CommonwealthShaders" })
+end)
+
+-- Legacy module-name compatibility marker loaded by CommonwealthShaders.dll from its private
+-- subfolder so third-party F4SE plugins probing GetModuleHandleW(L"FO4CommunityShaders.dll")
+-- (e.g. TrueThroughScope, FakeThroughScope) activate their Community Shaders compatibility paths.
+target("FO4CommunityShadersCompat", function()
+    set_kind("shared")
+    set_default(false)
+    set_basename("FO4CommunityShaders")
+    set_targetdir("$(builddir)/$(plat)/$(arch)/$(mode)/CompatMarker")
+    add_files("src/Compat/LegacyModuleMarker.cpp")
+    add_defines("WIN32_LEAN_AND_MEAN", "NOMINMAX")
+    add_ldflags("/OPT:REF", "/OPT:ICF", { force = true })
 end)
 
 -- Host tests remain ordinary, non-default C++ executable targets.

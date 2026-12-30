@@ -274,10 +274,14 @@ namespace FO4Translucency
 		g.firstPerson = FO4Depth::IsFirstPerson(position.z);
 		[branch] if (g.firstPerson)
 		{
-			// The first-person projection is not the world camera's, but clip w is the view depth in both.
-			g.V = normalize(eyeVector);
-			const float3 ray = FrameBuffer::WorldToView(-g.V, false);
-			g.positionVS = ray * (position.w / max(ray.z, 1e-3));
+			// FO4 BSEffectShader::SetupGeometry transforms world-space kEyePosition by the camera-local first-person
+			// inverse world matrix, so eyeVector points along the player's world coordinates instead of toward the
+			// first-person camera. Reconstruct the view ray directly from the screen pixel and clamp clip w to the
+			// first-person arm-length envelope so Fresnel and atmospheric fog stay exact on optics and visors.
+			const float3 ray = FO4Forward::ViewDirection(position.xyz);
+			g.V = normalize(FrameBuffer::ViewToWorld(-ray, false));
+			const float fpDepth = clamp(position.w, 1.0, 140.0);
+			g.positionVS = ray * (fpDepth / max(ray.z, 0.1));
 			g.positionWS = FrameBuffer::ViewToWorld(g.positionVS);
 		}
 		else
@@ -692,7 +696,9 @@ namespace FO4Translucency
 		// The framebuffer already holds the fog in front of the surface for the share that passes.
 		float3 through = o.transmittance;
 		color = float4(surface * (1.0 - fog.a) + fog.rgb * fog.a * (1.0 - through), o.opacity);
-		[branch] if (HasFlag(kFlagSeeThrough))
+		// TranslucencyBackground is captured before the first-person pass renders, so opaque first-person weapon
+		// housings behind a lens are absent from it; skip SeeThrough on first-person draws to prevent world bleed-through.
+		[branch] if (HasFlag(kFlagSeeThrough) && !g.firstPerson)
 		{
 			float3 factor, remainder;
 			SeeThrough(m, g, position, factor, remainder);

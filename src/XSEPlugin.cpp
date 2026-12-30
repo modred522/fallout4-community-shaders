@@ -108,6 +108,7 @@ extern "C" DLLEXPORT bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadInterface* a_f
 		REX::FModule::IsRuntimeNG() ? cs::engine::GameRuntime::kNG :
 									  cs::engine::GameRuntime::kAE);
 	cs::compat::Detect();
+	cs::compat::LoadLegacyModuleMarker();
 
 	L->info("CommonwealthShaders v{}.{}.{} loaded (build {}, commit {})",
 		Plugin::VERSION[0], Plugin::VERSION[1], Plugin::VERSION[2],
