@@ -49,7 +49,7 @@ groupshared uint gsWaveMax[2];  // Only touched when WaveGetLaneCount() < 32 (In
 			cl = clusters[pair.y];
 			triCount = min(cl.TriCountMatFlags & 0xFFu, kMaxClusterTrisMesh);
 			if (triCount > 0u) {
-				ByteAddressBuffer triIndices = ResourceDescriptorHeap[SrvIndices1.y];
+				Texture2D<uint4> triIndices = ResourceDescriptorHeap[SrvIndices1.y];
 				uint localMaxV = 0u;
 				if (t0 < triCount) {
 					triIdx0 = LoadTriIndices3(triIndices, cl.FirstTriByte, t0);
@@ -83,7 +83,7 @@ groupshared uint gsWaveMax[2];  // Only touched when WaveGetLaneCount() < 32 (In
 
 		// Transform each unique vertex ONCE and write directly to hardware Mesh Output Buffer (0 B vertex LDS!).
 		StructuredBuffer<SnanInstance> instances = ResourceDescriptorHeap[SrvIndices0.x];
-		StructuredBuffer<SnanVertex> vertices = ResourceDescriptorHeap[SrvIndices1.x];
+		Texture2D<uint4> vertices = ResourceDescriptorHeap[SrvIndices1.x];
 		uint instIdx = pair.x & kInstIdxMask;
 		uint ditherCode = pair.x >> 24u;
 		SnanInstance inst = instances[instIdx];
@@ -95,7 +95,7 @@ groupshared uint gsWaveMax[2];  // Only touched when WaveGetLaneCount() < 32 (In
 		uint cFlags = (cl.TriCountMatFlags >> 8u) & 0xFFu;
 		bool clusterHasAlpha = (cFlags & kClusterAlphaTest) != 0u;
 		for (uint vi = gtid; vi < vertCount; vi += 32u) {
-			SnanVertex v = vertices[cl.FirstVertex + vi];
+			SnanVertex v = LoadSnanVertex(vertices, cl.FirstVertex + vi);
 			float3 lp = UnpackLocalPosition(cl, v);
 			float3 wp = float3(
 				dot(inst.Row0.xyz, lp) + instTrans.x,

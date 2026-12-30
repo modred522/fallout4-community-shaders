@@ -41,6 +41,8 @@ namespace cs::features::scene_engine
 		render::d3d12::SharedChannelTexture* nearRevZ = nullptr;
 		render::d3d12::SharedChannelTexture* hiZMax = nullptr;
 		render::d3d12::SharedChannelTexture* sharedAlbedoAtlas = nullptr;  // O2-4: optional zero-copy shared AlbedoAtlas
+		render::d3d12::SharedChannelTexture* sharedVertices = nullptr;     // V1-2: optional zero-copy shared SnanVertex R32G32B32A32_UINT
+		render::d3d12::SharedChannelTexture* sharedTriIndices = nullptr;   // V1-2: optional zero-copy shared TriIndices R32G32B32A32_UINT
 	};
 
 	struct NaniteVisOutputs
@@ -78,7 +80,9 @@ namespace cs::features::scene_engine
 			const std::vector<std::uint8_t>& a_instances,
 			const std::vector<std::uint8_t>& a_materials,
 			const std::vector<std::uint8_t>& a_albedoAtlas,
-			const render::d3d12::SharedChannelTexture* a_sharedAlbedoAtlas = nullptr) noexcept;
+			const render::d3d12::SharedChannelTexture* a_sharedAlbedoAtlas = nullptr,
+			const render::d3d12::SharedChannelTexture* a_sharedVertices = nullptr,
+			const render::d3d12::SharedChannelTexture* a_sharedTriIndices = nullptr) noexcept;
 
 		void ReleaseSnanAsset() noexcept;
 		void ReleaseAll() noexcept;
@@ -119,6 +123,13 @@ namespace cs::features::scene_engine
 			std::uint32_t a_stride,
 			bool a_isRaw,
 			bool a_alsoCreateSrv,
+			std::string_view a_name,
+			BufferSlot& a_out) noexcept;
+		bool UploadUint4Texture2D(
+			const void* a_data,
+			std::uint64_t a_bytes,
+			std::uint32_t a_width,
+			std::uint64_t a_trailingPadBytes,
 			std::string_view a_name,
 			BufferSlot& a_out) noexcept;
 		bool UploadBc16AtlasArray(

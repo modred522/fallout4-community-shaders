@@ -37,7 +37,7 @@ namespace cs::features::performance_overlay
 		float BackgroundOpacity = 0.5f;
 		bool ShowBorder = true;
 		settings::StringList HiddenProfilerGroups;
-		std::string toggleHotkey = "F10";
+		std::string toggleHotkey;
 
 		void NormalizeHiddenGroups()
 		{
@@ -61,6 +61,6 @@ namespace cs::features::performance_overlay
 			settings::Field{ "BackgroundOpacity", "Background Opacity", &Settings::BackgroundOpacity, settings::Range{ 0.0f, 1.0f } },
 			settings::Field{ "ShowBorder", "Show Border", &Settings::ShowBorder },
 			settings::StringListField<Settings>{ "HiddenProfilerGroups", "Hidden Profiler Groups", &Settings::HiddenProfilerGroups }.Help("Profiler groups left out of the overlay's pass graph."),
-			settings::Field{ "toggle_hotkey", "Suggested overlay toggle binding; the host's saved override takes precedence.", &Settings::toggleHotkey } }
+			settings::Field{ "toggle_hotkey", "Legacy optional overlay toggle binding (disabled by default; toggle in the panel).", &Settings::toggleHotkey } }
 	};
 }

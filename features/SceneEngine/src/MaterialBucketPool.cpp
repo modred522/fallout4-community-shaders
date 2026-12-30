@@ -42,6 +42,14 @@ namespace cs::features::scene_engine
 		constexpr std::uint32_t kLazyPromoteSlotsPerTick = 4096u;
 		constexpr std::uint64_t kAutoDisableVramBudgetBytes = 8704ull * 1024ull * 1024ull;  // 8.5 GiB -> disables L2 on 8 GB GPUs
 		constexpr std::uint64_t kVramSafetyHeadroomBytes = 1280ull * 1024ull * 1024ull;     // Keep >= 1.25 GiB free to avoid WDDM paging
+		// Phase V1-3: Dynamic DXGI VRAM pressure eviction for L2 Texture2DArray copies (~251 MiB):
+		// freeze new promotions >= 85%, actively demote all L2 slots back to zero-copy L1 >= 88% (or < 768 MiB headroom),
+		// and only re-enable after usage drops < 78% with 15s hysteresis to prevent thrashing.
+		constexpr double kL2FreezeUsageRatio = 0.85;
+		constexpr double kL2EvictUsageRatio = 0.88;
+		constexpr double kL2ResumeUsageRatio = 0.78;
+		constexpr std::uint64_t kL2EvictMinHeadroomBytes = 768ull * 1024ull * 1024ull;
+		constexpr std::int64_t kL2EvictCooldownSec = 15;
 
 		[[nodiscard]] std::uint32_t SlicesForSpec(std::uint16_t a_w, std::uint16_t a_h) noexcept
 		{
@@ -286,6 +294,20 @@ namespace cs::features::scene_engine
 			std::uint32_t l2LastFailTick = 0;
 		};
 
+		struct L1RestoreInfo
+		{
+			L1BucketKey key{};
+			RE::NiPointer<RE::NiTexture> albedoTex;
+			RE::NiPointer<RE::NiTexture> normalTex;
+			RE::NiPointer<RE::NiTexture> matTex;
+			winrt::com_ptr<ID3D11ShaderResourceView> albedoSRV;
+			winrt::com_ptr<ID3D11ShaderResourceView> normalSRV;
+			winrt::com_ptr<ID3D11ShaderResourceView> matSRV;
+			std::uint8_t albedoMinLOD = 0;
+			std::uint8_t normalMinLOD = 0;
+			std::uint8_t matMinLOD = 0;
+		};
+
 		struct SlotState
 		{
 			bool active = false;
@@ -308,9 +330,12 @@ namespace cs::features::scene_engine
 		bool texArrayEnabled = true;
 		std::uint32_t texArrayBudgetMiB = 256u;
 		bool l2AutoDisabledForVram = false;
+		bool l2VramPressureFrozen = false;
+		bool l2NeedsEvict = false;
 		std::uint64_t vramBudgetBytes = 0;
 		std::uint64_t vramUsageBytes = 0;
 		std::chrono::steady_clock::time_point lastVramPoll{};
+		std::chrono::steady_clock::time_point lastL2EvictTime{};
 
 		std::vector<SlotState> slots;
 		std::vector<GBufferSlotRecord> cpuRecords;
@@ -321,6 +346,7 @@ namespace cs::features::scene_engine
 		std::vector<std::uint32_t> freeBuckets;
 		std::unordered_map<L1BucketKey, std::uint32_t, L1BucketKeyHash> l1Map;
 		std::unordered_map<L2MegaKey, std::uint32_t, L2MegaKeyHash> l2Map;
+		std::unordered_map<std::uint32_t, L1RestoreInfo> l2RestoreMap;
 		std::unordered_map<TexSpec, std::unique_ptr<SharedTextureArray>, TexSpecHash> texArrays;
 		std::unique_ptr<SharedTextureArray> fallbackWhiteMatArray;
 		std::vector<PendingSliceCopy> pendingCopies;
@@ -353,8 +379,119 @@ namespace cs::features::scene_engine
 			if (SUCCEEDED(adapter3->QueryVideoMemoryInfo(0u, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) {
 				vramBudgetBytes = info.Budget;
 				vramUsageBytes = info.CurrentUsage;
-				l2AutoDisabledForVram = (info.Budget > 0 && info.Budget <= kAutoDisableVramBudgetBytes);
+				const bool lowTotalBudget = (info.Budget > 0 && info.Budget <= kAutoDisableVramBudgetBytes);
+				if (info.Budget > 0) {
+					const double ratio = static_cast<double>(info.CurrentUsage) / static_cast<double>(info.Budget);
+					const std::uint64_t headroom = (info.Budget > info.CurrentUsage) ? (info.Budget - info.CurrentUsage) : 0ull;
+					if (ratio >= kL2EvictUsageRatio || headroom < kL2EvictMinHeadroomBytes) {
+						l2VramPressureFrozen = true;
+						if (l2BytesUsed > 0u) {
+							l2NeedsEvict = true;
+						}
+					} else if (ratio >= kL2FreezeUsageRatio) {
+						l2VramPressureFrozen = true;
+					} else if (l2VramPressureFrozen && ratio < kL2ResumeUsageRatio) {
+						const auto sinceEvict = std::chrono::duration_cast<std::chrono::seconds>(now - lastL2EvictTime).count();
+						if (lastL2EvictTime.time_since_epoch().count() == 0 || sinceEvict >= kL2EvictCooldownSec) {
+							l2VramPressureFrozen = false;
+						}
+					}
+				}
+				l2AutoDisabledForVram = lowTotalBudget || l2VramPressureFrozen;
 			}
+		}
+
+		void DemoteAllL2ToL1()
+		{
+			l2NeedsEvict = false;
+			if (l2BytesUsed == 0u && l2PromotedSlots == 0u && texArrays.empty())
+				return;
+
+			const double freedMiB = static_cast<double>(l2BytesUsed) / (1024.0 * 1024.0);
+			std::uint32_t demoted = 0u;
+			pendingCopies.clear();
+
+			for (std::uint32_t slot = 0u; slot < static_cast<std::uint32_t>(slots.size()); ++slot) {
+				auto& st = slots[slot];
+				if (!st.active || !st.isL2)
+					continue;
+				auto rIt = l2RestoreMap.find(slot);
+				if (rIt == l2RestoreMap.end()) {
+					// Should never happen; drop slot cleanly rather than leaving dangling L2 bucket.
+					ReleaseSlotLocked(slot);
+					continue;
+				}
+				const L1RestoreInfo restore = rIt->second;
+				std::uint32_t newBucketId = MaterialBucketPool::kInvalidBucket;
+				if (auto l1It = l1Map.find(restore.key); l1It != l1Map.end()) {
+					newBucketId = l1It->second;
+				} else {
+					newBucketId = AllocateBucketId();
+					if (newBucketId != MaterialBucketPool::kInvalidBucket) {
+						auto& nb = buckets[newBucketId];
+						nb.active = true;
+						nb.isL2 = false;
+						nb.l1Key = restore.key;
+						nb.l1AlbedoTex = restore.albedoTex;
+						nb.l1NormalTex = restore.normalTex;
+						nb.l1MatTex = restore.matTex;
+						nb.l1AlbedoSRV = restore.albedoSRV;
+						nb.l1NormalSRV = restore.normalSRV;
+						nb.l1MatSRV = restore.matSRV;
+						nb.l1AlbedoMinLOD = restore.albedoMinLOD;
+						nb.l1NormalMinLOD = restore.normalMinLOD;
+						nb.l1MatMinLOD = restore.matMinLOD;
+						l1Map.emplace(restore.key, newBucketId);
+					}
+				}
+				if (newBucketId == MaterialBucketPool::kInvalidBucket) {
+					ReleaseSlotLocked(slot);
+					continue;
+				}
+
+				auto& nb = buckets[newBucketId];
+				++nb.slotRefs;
+				nb.clusterCount += st.clusterCount;
+
+				st.isL2 = false;
+				if (!st.l2Candidate) {
+					st.l2Candidate = true;
+					++l2CandidateSlots;
+				}
+				st.bucketId = newBucketId;
+				st.l2Slices[0] = UINT32_MAX;
+				st.l2Slices[1] = UINT32_MAX;
+				st.l2Slices[2] = UINT32_MAX;
+				st.record.slicesAndFlags[0] = 0u;
+				st.record.slicesAndFlags[1] = 0u;
+				st.record.slicesAndFlags[2] = 0u;
+				st.record.slicesAndFlags[3] &= ~kMatFlagUseTexArray;
+				cpuRecords[slot] = st.record;
+				cpuSlotToBucket[slot] = newBucketId;
+				if (st.leafBoundIdx < leafBounds.size())
+					leafBounds[st.leafBoundIdx].bucketId = newBucketId;
+				++demoted;
+			}
+
+			for (std::uint32_t bid = 0u; bid < static_cast<std::uint32_t>(buckets.size()); ++bid) {
+				if (buckets[bid].active && buckets[bid].isL2) {
+					buckets[bid] = {};
+					freeBuckets.push_back(bid);
+				}
+			}
+			l2Map.clear();
+			l2RestoreMap.clear();
+			texArrays.clear();
+			fallbackWhiteMatArray.reset();
+			l2BytesUsed = 0u;
+			l2PromotedSlots = 0u;
+			bucketsDirty = true;
+			recordsDirty = true;
+			lutDirty = true;
+			lastL2EvictTime = std::chrono::steady_clock::now();
+
+			L->info("MaterialBucketPool: evicted {:.1f} MiB L2 Texture2DArrays back to zero-copy L1 ({} slots demoted; DXGI VRAM {}/{} MiB).",
+				freedMiB, demoted, vramUsageBytes >> 20, vramBudgetBytes >> 20);
 		}
 
 		[[nodiscard]] bool CanAllocateL2Bytes(std::uint64_t a_addBytes) const noexcept
@@ -571,6 +708,7 @@ namespace cs::features::scene_engine
 				bucketsDirty = true;
 			}
 			st = {};
+			l2RestoreMap.erase(a_slot);
 			if (a_slot < cpuSlotToBucket.size()) {
 				cpuSlotToBucket[a_slot] = MaterialBucketPool::kInvalidBucket;
 				lutDirty = true;
@@ -642,6 +780,7 @@ namespace cs::features::scene_engine
 		_impl->l2CandidateSlots = 0;
 		_impl->lazyPromoteCursor = 0;
 		_impl->l2Map.clear();
+		_impl->l2RestoreMap.clear();
 		_impl->l1Map.clear();
 		_impl->buckets.clear();
 		_impl->freeBuckets.clear();
@@ -665,8 +804,7 @@ namespace cs::features::scene_engine
 		_impl->texArrayEnabled = a_enabled;
 		_impl->texArrayBudgetMiB = clamped;
 		if (wasEnabled && (!a_enabled || clamped == 0u) && _impl->l2BytesUsed > 0u) {
-			// SceneEngine triggers a clean OccluderScene rebuild when L2 array config changes.
-			_impl->pendingCopies.clear();
+			_impl->DemoteAllL2ToL1();
 		}
 	}
 
@@ -1003,6 +1141,30 @@ namespace cs::features::scene_engine
 		slotSt.isL2 = promotedL2;
 		slotSt.l2Candidate = l2Eligible && !promotedL2;
 		slotSt.hasMaterialTex = (specTex != nullptr);
+		if (promotedL2) {
+			L1RestoreInfo restore{};
+			restore.key = {
+				.albedo = diffNiTex,
+				.normal = normNiTex,
+				.material = boundMatNiTex,
+				.glow = nullptr,
+				.gradient = nullptr,
+				.address = mat->textureClampMode,
+				.merge = isMerge,
+				.alphaTest = isAlphaTest,
+				.twoSided = isTwoSided
+			};
+			restore.albedoTex.reset(diffNiTex);
+			restore.normalTex.reset(normNiTex);
+			restore.matTex.reset(boundMatNiTex);
+			restore.albedoSRV.copy_from(reinterpret_cast<ID3D11ShaderResourceView*>(diffTex->srView));
+			restore.normalSRV.copy_from(reinterpret_cast<ID3D11ShaderResourceView*>(normTex->srView));
+			restore.matSRV.copy_from(reinterpret_cast<ID3D11ShaderResourceView*>(boundMatTex->srView));
+			restore.albedoMinLOD = diffTex->minLOD;
+			restore.normalMinLOD = normTex->minLOD;
+			restore.matMinLOD = boundMatTex->minLOD;
+			impl.l2RestoreMap[a_info.slot] = std::move(restore);
+		}
 		if (slotSt.l2Candidate)
 			++impl.l2CandidateSlots;
 		slotSt.bucketId = bucketId;
@@ -1051,6 +1213,7 @@ namespace cs::features::scene_engine
 		impl.freeBuckets.clear();
 		impl.l1Map.clear();
 		impl.l2Map.clear();
+		impl.l2RestoreMap.clear();
 		impl.activeBucketDescs.clear();
 		impl.activeSlotCount = 0;
 		impl.l2PromotedSlots = 0;
@@ -1068,6 +1231,9 @@ namespace cs::features::scene_engine
 
 		auto& impl = *_impl;
 		impl.PollVramBudget(/*a_force=*/false);
+		if (impl.l2NeedsEvict) {
+			impl.DemoteAllL2ToL1();
+		}
 
 		// Phase G6-1: Lazy post-streaming L1 -> L2 promotion. Textures initially registered while
 		// BSTextureStreamer had minLOD > 0 or partial mips automatically promote into L2 Texture2DArray
@@ -1166,9 +1332,23 @@ namespace cs::features::scene_engine
 					continue;
 				}
 
-				// Note: AllocateBucketId() may have reallocated impl.buckets; re-fetch oldBucket by index.
+				// Save L1 restore info before potentially releasing oldBucket so DemoteAllL2ToL1 can cleanly restore L1.
 				const std::uint32_t oldBucketId = st.bucketId;
 				auto& ob = impl.buckets[oldBucketId];
+				{
+					L1RestoreInfo restore{};
+					restore.key = ob.l1Key;
+					restore.albedoTex = ob.l1AlbedoTex;
+					restore.normalTex = ob.l1NormalTex;
+					restore.matTex = ob.l1MatTex;
+					restore.albedoSRV = ob.l1AlbedoSRV;
+					restore.normalSRV = ob.l1NormalSRV;
+					restore.matSRV = ob.l1MatSRV;
+					restore.albedoMinLOD = ob.l1AlbedoMinLOD;
+					restore.normalMinLOD = ob.l1NormalMinLOD;
+					restore.matMinLOD = ob.l1MatMinLOD;
+					impl.l2RestoreMap[slot] = std::move(restore);
+				}
 				ob.clusterCount = (ob.clusterCount >= st.clusterCount) ? (ob.clusterCount - st.clusterCount) : 0u;
 				if (ob.slotRefs > 0u && --ob.slotRefs == 0u) {
 					impl.l1Map.erase(ob.l1Key);

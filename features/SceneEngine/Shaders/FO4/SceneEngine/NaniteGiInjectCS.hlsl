@@ -85,8 +85,8 @@ StructuredBuffer<SnanInstance> Instances : register(t0);
 StructuredBuffer<SnanMesh> Meshes : register(t1);
 StructuredBuffer<SnanClusterGroup> Groups : register(t2);
 StructuredBuffer<SnanCluster> Clusters : register(t3);
-StructuredBuffer<SnanVertex> Vertices : register(t4);
-ByteAddressBuffer TriIndices : register(t5);
+Texture2D<uint4> Vertices : register(t4);
+Texture2D<uint4> TriIndices : register(t5);
 StructuredBuffer<SnanMaterial> Materials : register(t6);
 StructuredBuffer<uint> LoadedCellMask : register(t7);
 
@@ -112,10 +112,25 @@ float3 UnpackLocalPos(SnanCluster a_cl, SnanVertex a_v)
 	return (a_cl.BoundSphere.xyz - a_cl.BoundSphere.w) + q * (2.0 * a_cl.BoundSphere.w);
 }
 
+SnanVertex LoadSnanVertex(uint a_idx)
+{
+	uint4 raw = Vertices.Load(int3(int(a_idx & 4095u), int(a_idx >> 12u), 0));
+	SnanVertex v;
+	v.PosXY = raw.x;
+	v.PosZAndNormal = raw.y;
+	v.PackedUV = raw.z;
+	v.ColorAndFlags = raw.w;
+	return v;
+}
+
 uint LoadLocalVertexIndex(uint a_firstTriByte, uint a_vertIdx)
 {
 	uint byteAddr = a_firstTriByte + a_vertIdx;
-	uint word = TriIndices.Load(byteAddr & ~3u);
+	uint wordIdx = byteAddr >> 2u;
+	uint texIdx = wordIdx >> 2u;
+	uint4 q = TriIndices.Load(int3(int(texIdx & 2047u), int(texIdx >> 11u), 0));
+	uint lane = wordIdx & 3u;
+	uint word = (lane == 0u) ? q.x : ((lane == 1u) ? q.y : ((lane == 2u) ? q.z : q.w));
 	return (word >> ((byteAddr & 3u) * 8u)) & 0xFFu;
 }
 
@@ -219,9 +234,9 @@ void StampPoint(float3 a_activeWorldPos, float3 a_normalWS, float3 a_albedoLin, 
 			uint i1 = LoadLocalVertexIndex(cl.FirstTriByte, t * 3u + 1u);
 			uint i2 = LoadLocalVertexIndex(cl.FirstTriByte, t * 3u + 2u);
 
-			float3 lp0 = UnpackLocalPos(cl, Vertices[cl.FirstVertex + i0]);
-			float3 lp1 = UnpackLocalPos(cl, Vertices[cl.FirstVertex + i1]);
-			float3 lp2 = UnpackLocalPos(cl, Vertices[cl.FirstVertex + i2]);
+			float3 lp0 = UnpackLocalPos(cl, LoadSnanVertex(cl.FirstVertex + i0));
+			float3 lp1 = UnpackLocalPos(cl, LoadSnanVertex(cl.FirstVertex + i1));
+			float3 lp2 = UnpackLocalPos(cl, LoadSnanVertex(cl.FirstVertex + i2));
 
 			float3 wp0 = float3(dot(inst.Row0.xyz, lp0) + inst.Row0.w, dot(inst.Row1.xyz, lp0) + inst.Row1.w, dot(inst.Row2.xyz, lp0) + inst.Row2.w) - WorldOffsetAndCount.xyz;
 			float3 wp1 = float3(dot(inst.Row0.xyz, lp1) + inst.Row0.w, dot(inst.Row1.xyz, lp1) + inst.Row1.w, dot(inst.Row2.xyz, lp1) + inst.Row2.w) - WorldOffsetAndCount.xyz;

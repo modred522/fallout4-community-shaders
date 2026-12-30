@@ -103,7 +103,7 @@ namespace ScreenSpaceReflections
 	}
 
 	// Sample denoised premultiplied HDR forward water reflection at pixel screen UV (already DR-scaled).
-	// SSRWaterTexture is always produced by D3D11 SSR at output BufferDim (or half of BufferDim), independent of DXR deferred halfRes.
+	// SSRWaterTexture is produced by D3D11 SSR at active renderDim (or half of renderDim), independent of DXR deferred halfRes.
 	float4 SampleWater(float2 screenUv, SamplerState linearClamp)
 	{
 		uint2 texDim;
@@ -113,7 +113,7 @@ namespace ScreenSpaceReflections
 
 		float2 pixelPos = screenUv * SharedData::BufferDim.xy;
 		float2 renderDim = max(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy, float2(1.0, 1.0));
-		float scale = (texDim.x < uint(SharedData::BufferDim.x * 0.75)) ? 0.5 : 1.0;
+		float scale = (texDim.x < uint(renderDim.x * 0.75)) ? 0.5 : 1.0;
 		float2 activeWater = min(float2(texDim), max(ceil(renderDim * scale), float2(1.0, 1.0)));
 		float2 waterPx = clamp(pixelPos * scale, float2(0.5, 0.5), activeWater - 0.5);
 		float2 uv = waterPx / float2(texDim);

@@ -142,7 +142,7 @@ Press `Shift+F2` in game to open the native built-in panel (rebindable on the **
 - Search settings by English or Chinese name, pinyin, or config key.
 - Click any numeric value to type directly, hold `Shift` while dragging for fine adjustments, and right-click a row to restore its default.
 - **Changed** lists every setting that differs from its default.
-- `Shift+F3` compares with vanilla, holding `Space` hides the panel, and `F10` toggles the performance readout.
+- Only `Shift+F2` is bound globally by default; toggling the performance readout and comparing with vanilla are right inside the panel (hold `Space` while the panel is open to peek at the scene).
 
 ---
 

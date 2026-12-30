@@ -122,6 +122,28 @@ float3 UnpackLocalPosition(SnanCluster cl, SnanVertex v)
 	return (cl.BoundSphere.xyz - cl.BoundSphere.w) + q * (2.0 * cl.BoundSphere.w);
 }
 
+SnanVertex LoadSnanVertex(Texture2D<uint4> vertsTex, uint idx)
+{
+	uint4 raw = vertsTex.Load(int3(int(idx & 4095u), int(idx >> 12u), 0));
+	SnanVertex v;
+	v.PosXY = raw.x;
+	v.PosZAndNormal = raw.y;
+	v.PackedUV = raw.z;
+	v.ColorAndFlags = raw.w;
+	return v;
+}
+
+uint LoadTriVertexIndex2D(Texture2D<uint4> triTex, uint firstTriByte, uint vertexId)
+{
+	uint byteAddr = firstTriByte + vertexId;
+	uint wordIdx = byteAddr >> 2u;
+	uint texIdx = wordIdx >> 2u;
+	uint4 q = triTex.Load(int3(int(texIdx & 2047u), int(texIdx >> 11u), 0));
+	uint lane = wordIdx & 3u;
+	uint word = (lane == 0u) ? q.x : ((lane == 1u) ? q.y : ((lane == 2u) ? q.z : q.w));
+	return (word >> ((byteAddr & 3u) * 8u)) & 0xFFu;
+}
+
 #endif
 
 #if defined(NANITE_GBUFFER_VS) || defined(NANITE_SHADOW_VS)
@@ -129,14 +151,12 @@ float3 UnpackLocalPosition(SnanCluster cl, SnanVertex v)
 StructuredBuffer<uint2> VisibleClusters : register(t0);
 StructuredBuffer<SnanInstance> Instances : register(t1);
 StructuredBuffer<SnanCluster> Clusters : register(t2);
-StructuredBuffer<SnanVertex> Vertices : register(t3);
-ByteAddressBuffer TriIndices : register(t4);
+Texture2D<uint4> Vertices : register(t3);
+Texture2D<uint4> TriIndices : register(t4);
 
 uint LoadLocalVertexIndex(uint firstTriByte, uint vertexId)
 {
-	uint byteAddr = firstTriByte + vertexId;
-	uint word = TriIndices.Load(byteAddr & ~3u);
-	return (word >> ((byteAddr & 3u) * 8u)) & 0xFFu;
+	return LoadTriVertexIndex2D(TriIndices, firstTriByte, vertexId);
 }
 
 #endif
@@ -158,7 +178,7 @@ VS_OUTPUT main(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
 	}
 
 	uint localIdx = LoadLocalVertexIndex(cl.FirstTriByte, vertexId);
-	SnanVertex v = Vertices[cl.FirstVertex + localIdx];
+	SnanVertex v = LoadSnanVertex(Vertices, cl.FirstVertex + localIdx);
 	float3 localPos = UnpackLocalPosition(cl, v);
 	float3 localNormal = UnpackOctNormal8(v.PosZAndNormal);
 
@@ -222,7 +242,7 @@ SHADOW_VS_OUTPUT main(uint vertexId : SV_VertexID, uint instanceId : SV_Instance
 	}
 
 	uint localIdx = LoadLocalVertexIndex(cl.FirstTriByte, vertexId);
-	SnanVertex v = Vertices[cl.FirstVertex + localIdx];
+	SnanVertex v = LoadSnanVertex(Vertices, cl.FirstVertex + localIdx);
 	float3 localPos = UnpackLocalPosition(cl, v);
 
 	// Transform to active world space (subtracting WorldOffset for child skyline worlds) then row-vector WorldToShadow.
@@ -320,8 +340,8 @@ Texture2D<uint4> VisTex : register(t3);
 Texture2D<uint4> SharedVisClustersTex : register(t4);
 StructuredBuffer<SnanInstance> Instances : register(t5);
 StructuredBuffer<SnanCluster> Clusters : register(t6);
-StructuredBuffer<SnanVertex> Vertices : register(t7);
-ByteAddressBuffer TriIndices : register(t8);
+Texture2D<uint4> Vertices : register(t7);
+Texture2D<uint4> TriIndices : register(t8);
 SamplerState AnisoWrapSampler : register(s0);
 
 struct VIS_PS_OUTPUT
@@ -339,9 +359,7 @@ struct VIS_PS_OUTPUT
 
 uint LoadLocalVertexIndexResolve(uint firstTriByte, uint vertexId)
 {
-	uint byteAddr = firstTriByte + vertexId;
-	uint word = TriIndices.Load(byteAddr & ~3u);
-	return (word >> ((byteAddr & 3u) * 8u)) & 0xFFu;
+	return LoadTriVertexIndex2D(TriIndices, firstTriByte, vertexId);
 }
 
 float3 PerturbViewNormalGrad(float3 nView, float3 dp1, float3 dp2, float2 duv1, float2 duv2, float3 nts)
@@ -401,7 +419,7 @@ VIS_PS_OUTPUT main(float4 pos : SV_POSITION)
 	[unroll] for (uint k = 0u; k < 3u; ++k)
 	{
 		uint li = LoadLocalVertexIndexResolve(cl.FirstTriByte, triIdx * 3u + k);
-		SnanVertex v = Vertices[cl.FirstVertex + li];
+		SnanVertex v = LoadSnanVertex(Vertices, cl.FirstVertex + li);
 		float3 lp = UnpackLocalPosition(cl, v);
 		float3 ln = UnpackOctNormal8(v.PosZAndNormal);
 

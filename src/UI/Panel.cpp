@@ -490,7 +490,7 @@ namespace cs::ui
 		if (ImGui::IsItemActive())
 			overlay.HoldPeek();
 		const bool bypassed = FeatureManager::Get().IsGlobalBypassActive();
-		if (hint("##vanilla", "Shift+F3", bypassed ? i18n::Tr("Showing vanilla", "正在显示原版") : i18n::Tr("Compare with vanilla", "对比原版"), bypassed))
+		if (hint("##vanilla", bypassed ? "OFF" : "A/B", bypassed ? i18n::Tr("Showing vanilla", "正在显示原版") : i18n::Tr("Compare with vanilla", "对比原版"), bypassed))
 			overlay.ToggleGlobalBypass();
 		const bool onBugPage = _page && _page->kind == catalog::PageKind::kBugReport && !_search[0];
 		if (hint("##bug_quick", "BUG", i18n::Tr("Report", "报障"), onBugPage)) {

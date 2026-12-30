@@ -28,6 +28,14 @@ namespace cs::ui
 			DXGI_FORMAT format{ DXGI_FORMAT_UNKNOWN };
 		};
 
+		struct CropRect
+		{
+			std::uint32_t x{};
+			std::uint32_t y{};
+			std::uint32_t width{};
+			std::uint32_t height{};
+		};
+
 		bool Initialize(ID3D11Device* a_device) noexcept;
 		void Shutdown() noexcept;
 		void ReleaseTargets() noexcept;
@@ -40,8 +48,8 @@ namespace cs::ui
 
 		// Keeps the scene from the bound target, which the game's tone mapping has just drawn it to.
 		void TakeScene(ID3D11Device* a_device, ID3D11DeviceContext* a_context) noexcept;
-		// Blurs what is on screen for this pass; false when the interface has to do without.
-		bool Update(ID3D11Device* a_device, ID3D11DeviceContext* a_context, ID3D11Texture2D* a_backBuffer) noexcept;
+		// Blurs the cropped region (or full frame if a_crop is empty) for this pass; false when the interface has to do without.
+		bool Update(ID3D11Device* a_device, ID3D11DeviceContext* a_context, ID3D11Texture2D* a_backBuffer, CropRect a_crop = {}) noexcept;
 
 		// The dark along one screen edge, solid as far as the content reaches and dissolving into the scene after that.
 		void DrawEdge(ImDrawList* a_dl, Edge a_edge, float a_reach, float a_scale, float a_depth, float a_alpha) const noexcept;
@@ -70,6 +78,8 @@ namespace cs::ui
 		{
 			float invOutputSize[2];
 			float tapStep[2];
+			float sceneUvOrigin[2];
+			float sceneUvScale[2];
 		};
 
 		struct alignas(16) LookCB
@@ -82,7 +92,7 @@ namespace cs::ui
 			float focus{};
 			float reach{};
 			float key{};
-			float pad[2]{};
+			float cropOrigin[2]{};
 		};
 
 		struct Look
@@ -122,6 +132,8 @@ namespace cs::ui
 
 		std::uint32_t _width{};
 		std::uint32_t _height{};
+		std::uint32_t _cropX{};
+		std::uint32_t _cropY{};
 		std::uint32_t _levels{};
 		bool _ready{};
 		// Whether _scene is this frame's.

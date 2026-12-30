@@ -583,7 +583,7 @@ namespace cs::features
 			markSkipped();
 			return;
 		}
-		if (!EnsureTargets(resolution.output.width, resolution.output.height)) {
+		if (!EnsureTargets(resolution.render.width, resolution.render.height)) {
 			markSkipped();
 			return;
 		}

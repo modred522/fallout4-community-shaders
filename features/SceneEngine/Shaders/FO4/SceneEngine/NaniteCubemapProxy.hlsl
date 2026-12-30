@@ -89,8 +89,8 @@ struct CM_VS_OUTPUT
 StructuredBuffer<uint2> VisibleClusters : register(t0);
 StructuredBuffer<SnanInstance> Instances : register(t1);
 StructuredBuffer<SnanCluster> Clusters : register(t2);
-StructuredBuffer<SnanVertex> Vertices : register(t3);
-ByteAddressBuffer TriIndices : register(t4);
+Texture2D<uint4> Vertices : register(t3);
+Texture2D<uint4> TriIndices : register(t4);
 
 float3 UnpackOctNormal8(uint a_posZAndNormal)
 {
@@ -114,10 +114,25 @@ float3 UnpackLocalPosition(SnanCluster a_cl, SnanVertex a_v)
 	return (a_cl.BoundSphere.xyz - a_cl.BoundSphere.w) + q * (2.0 * a_cl.BoundSphere.w);
 }
 
+SnanVertex LoadSnanVertex(uint a_idx)
+{
+	uint4 raw = Vertices.Load(int3(int(a_idx & 4095u), int(a_idx >> 12u), 0));
+	SnanVertex v;
+	v.PosXY = raw.x;
+	v.PosZAndNormal = raw.y;
+	v.PackedUV = raw.z;
+	v.ColorAndFlags = raw.w;
+	return v;
+}
+
 uint LoadLocalVertexIndex(uint a_firstTriByte, uint a_vertexId)
 {
 	uint byteAddr = a_firstTriByte + a_vertexId;
-	uint word = TriIndices.Load(byteAddr & ~3u);
+	uint wordIdx = byteAddr >> 2u;
+	uint texIdx = wordIdx >> 2u;
+	uint4 q = TriIndices.Load(int3(int(texIdx & 2047u), int(texIdx >> 11u), 0));
+	uint lane = wordIdx & 3u;
+	uint word = (lane == 0u) ? q.x : ((lane == 1u) ? q.y : ((lane == 2u) ? q.z : q.w));
 	return (word >> ((byteAddr & 3u) * 8u)) & 0xFFu;
 }
 
@@ -135,7 +150,7 @@ CM_VS_OUTPUT main(uint a_vertexId : SV_VertexID, uint a_instanceId : SV_Instance
 	}
 
 	uint localIdx = LoadLocalVertexIndex(cl.FirstTriByte, a_vertexId);
-	SnanVertex v = Vertices[cl.FirstVertex + localIdx];
+	SnanVertex v = LoadSnanVertex(cl.FirstVertex + localIdx);
 	float3 localPos = UnpackLocalPosition(cl, v);
 	float3 localNormal = UnpackOctNormal8(v.PosZAndNormal);
 

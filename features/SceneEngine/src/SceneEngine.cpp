@@ -659,9 +659,9 @@ namespace cs::features
 
 		if (auto* context = engine::GetImmediateContext()) {
 			const bool rtOwnsSunShadows = _externalSuppressShadowCache.load(std::memory_order_acquire);
-			// Phase O1-4: When DXR 1.1 RT Sun Shadows is active it traces 2 km .snan directly and skips Cascade 2;
-			// keep a compact 1-slice StaticSunShadowCache for Cascade 1 (~8 MiB) so forward/froxel shadows don't redraw C1 every frame.
-			const bool allowStaticCache = _settings.StaticSunShadowCache;
+			// Phase V1-4: Never allocate the 32 MiB StaticSunShadowCache while DXR RT Sun Shadows owns shadows
+			// (matches OnPostDeferredPrePass release so we never thrash alloc/free or waste 32 MiB VRAM).
+			const bool allowStaticCache = _settings.StaticSunShadowCache && !rtOwnsSunShadows;
 			auto* distantPass = (!rtOwnsSunShadows && _settings.DistantNanite && _settings.DistantNaniteShadows) ? &_distantNanitePass : nullptr;
 			_shadowPass.Render(
 				context,

@@ -70,6 +70,8 @@ namespace cs::features::scene_engine
 		constexpr std::uint32_t kCellMaskWords = (cs::nanite::kCellGridDim * cs::nanite::kCellGridDim) / 32u;
 		constexpr std::uint32_t kCellTransitionTailWords = 16u;  // word0 = count (0..15), words1..15 = packed transitioning cells
 		constexpr std::uint32_t kCellMaskGpuWords = kCellMaskWords + kCellTransitionTailWords;
+		constexpr std::uint32_t kSharedVertTexWidth = 4096u;
+		constexpr std::uint32_t kSharedTriTexWidth = 2048u;
 
 		struct alignas(16) NaniteGiInjectCB
 		{
@@ -283,34 +285,75 @@ namespace cs::features::scene_engine
 			return srv;
 		}
 
-		[[nodiscard]] winrt::com_ptr<ID3D11ShaderResourceView> CreateImmutableRawSRV(
+		[[nodiscard]] winrt::com_ptr<ID3D11ShaderResourceView> CreatePackedUint4Texture2D(
 			ID3D11Device* a_device,
-			const void* a_data,
-			std::uint32_t a_byteWidth,
+			ID3D11DeviceContext* a_context,
+			std::vector<std::uint8_t>& a_data,
+			std::uint32_t a_width,
+			std::uint64_t a_trailingPadBytes,
 			const char* a_name,
-			winrt::com_ptr<ID3D11Buffer>& a_outBuf)
+			winrt::com_ptr<ID3D11Texture2D>& a_outTex,
+			std::unique_ptr<render::d3d12::SharedChannelTexture>& a_outShared)
 		{
-			if (!a_device || !a_data || a_byteWidth < 4u)
+			if (!a_device || a_data.empty() || a_width == 0u)
 				return nullptr;
-			const std::uint32_t aligned = (a_byteWidth + 3u) & ~3u;
-			D3D11_BUFFER_DESC desc{};
-			desc.ByteWidth = aligned;
+			const std::uint64_t totalTexels = ((a_data.size() + a_trailingPadBytes) + 15ull) / 16ull;
+			const std::uint32_t height = static_cast<std::uint32_t>((totalTexels + a_width - 1ull) / a_width);
+			if (height == 0u || height > 16384u)
+				return nullptr;
+
+			const std::uint32_t rowPitch = a_width * 16u;
+			const std::size_t paddedBytes = static_cast<std::size_t>(rowPitch) * height;
+			if (a_data.size() < paddedBytes)
+				a_data.resize(paddedBytes, 0u);
+
+			// V1-2: Share immutable .snan geometry zero-copy D3D11<->D3D12 (saves ~118 MiB on Commonwealth).
+			auto& backend = render::D3D12Backend::Get();
+			if (a_context && backend.IsReady() && !backend.IsFaulted()) {
+				D3D11_TEXTURE2D_DESC sharedDesc{};
+				sharedDesc.Width = a_width;
+				sharedDesc.Height = height;
+				sharedDesc.MipLevels = 1u;
+				sharedDesc.ArraySize = 1u;
+				sharedDesc.Format = DXGI_FORMAT_R32G32B32A32_UINT;
+				sharedDesc.SampleDesc.Count = 1u;
+				sharedDesc.Usage = D3D11_USAGE_DEFAULT;
+				sharedDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+				auto sharedTex = backend.CreateSharedChannelTexture(
+					sharedDesc, a_name, render::d3d12::SharedOrigin::kD3D11, true);
+				if (sharedTex && sharedTex->texture11 && sharedTex->srv11 && sharedTex->resource12 &&
+					sharedTex->srvIndex12 != render::d3d12::kInvalidDescriptorIndex) {
+					a_context->UpdateSubresource(sharedTex->texture11.get(), 0u, nullptr, a_data.data(), rowPitch, 0u);
+					a_outShared = std::move(sharedTex);
+					a_outTex = a_outShared->texture11;
+					return a_outShared->srv11;
+				}
+				if (sharedTex) {
+					sharedTex->RetireDeferred(backend.DeferredRelease(), &backend.Descriptors(), backend.NextRetireFenceValue());
+				}
+			}
+
+			D3D11_TEXTURE2D_DESC desc{};
+			desc.Width = a_width;
+			desc.Height = height;
+			desc.MipLevels = 1u;
+			desc.ArraySize = 1u;
+			desc.Format = DXGI_FORMAT_R32G32B32A32_UINT;
+			desc.SampleDesc.Count = 1u;
 			desc.Usage = D3D11_USAGE_IMMUTABLE;
 			desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-			desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
-			D3D11_SUBRESOURCE_DATA init{ a_data, 0u, 0u };
-			if (FAILED(a_device->CreateBuffer(&desc, &init, a_outBuf.put())))
+			D3D11_SUBRESOURCE_DATA init{ a_data.data(), rowPitch, 0u };
+			if (FAILED(a_device->CreateTexture2D(&desc, &init, a_outTex.put())))
 				return nullptr;
-			render::annotation::SetName(a_outBuf.get(), a_name);
+			render::annotation::SetName(a_outTex.get(), a_name);
 
 			D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-			srvDesc.Format = DXGI_FORMAT_R32_TYPELESS;
-			srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
-			srvDesc.BufferEx.FirstElement = 0u;
-			srvDesc.BufferEx.NumElements = aligned / 4u;
-			srvDesc.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
+			srvDesc.Format = DXGI_FORMAT_R32G32B32A32_UINT;
+			srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+			srvDesc.Texture2D.MostDetailedMip = 0u;
+			srvDesc.Texture2D.MipLevels = 1u;
 			winrt::com_ptr<ID3D11ShaderResourceView> srv;
-			if (FAILED(a_device->CreateShaderResourceView(a_outBuf.get(), &srvDesc, srv.put())))
+			if (FAILED(a_device->CreateShaderResourceView(a_outTex.get(), &srvDesc, srv.put())))
 				return nullptr;
 			return srv;
 		}
@@ -530,10 +573,12 @@ namespace cs::features::scene_engine
 		winrt::com_ptr<ID3D11ShaderResourceView> groupsSRV;
 		winrt::com_ptr<ID3D11Buffer> clustersBuf;
 		winrt::com_ptr<ID3D11ShaderResourceView> clustersSRV;
-		winrt::com_ptr<ID3D11Buffer> verticesBuf;
+		winrt::com_ptr<ID3D11Texture2D> verticesTex;
 		winrt::com_ptr<ID3D11ShaderResourceView> verticesSRV;
-		winrt::com_ptr<ID3D11Buffer> triIndicesBuf;
+		std::unique_ptr<render::d3d12::SharedChannelTexture> verticesShared;  // V1-2: zero-copy D3D11<->D3D12 SnanVertex R32G32B32A32_UINT
+		winrt::com_ptr<ID3D11Texture2D> triIndicesTex;
 		winrt::com_ptr<ID3D11ShaderResourceView> triIndicesSRV;
+		std::unique_ptr<render::d3d12::SharedChannelTexture> triIndicesShared;  // V1-2: zero-copy D3D11<->D3D12 TriIndices R32G32B32A32_UINT
 		winrt::com_ptr<ID3D11Buffer> instancesBuf;
 		winrt::com_ptr<ID3D11ShaderResourceView> instancesSRV;
 		winrt::com_ptr<ID3D11Buffer> materialsBuf;
@@ -669,12 +714,16 @@ namespace cs::features::scene_engine
 				d3d12UploadFailed = true;
 				return false;
 			}
+			const bool hasSharedVerts = verticesShared && verticesShared->resource12 &&
+			                            verticesShared->srvIndex12 != render::d3d12::kInvalidDescriptorIndex;
+			const bool hasSharedTris = triIndicesShared && triIndicesShared->resource12 &&
+			                           triIndicesShared->srvIndex12 != render::d3d12::kInvalidDescriptorIndex;
 			std::vector<std::uint8_t> meshes, groups, clusters, vertices, triIndices, instances, materials, albedoAtlas;
 			if (!ReadAndDecompressSection(ifs, hdr.secMeshes, meshes) ||
 				!ReadAndDecompressSection(ifs, hdr.secGroups, groups) ||
 				!ReadAndDecompressSection(ifs, hdr.secClusters, clusters) ||
-				!ReadAndDecompressSection(ifs, hdr.secVertices, vertices) ||
-				!ReadAndDecompressSection(ifs, hdr.secTriIndices, triIndices) ||
+				(!hasSharedVerts && !ReadAndDecompressSection(ifs, hdr.secVertices, vertices)) ||
+				(!hasSharedTris && !ReadAndDecompressSection(ifs, hdr.secTriIndices, triIndices)) ||
 				!ReadAndDecompressSection(ifs, hdr.secInstances, instances) ||
 				!ReadAndDecompressSection(ifs, hdr.secMaterials, materials)) {
 				d3d12UploadFailed = true;
@@ -687,7 +736,9 @@ namespace cs::features::scene_engine
 			}
 			if (!d3d12Vis.UploadSnanAsset(
 					hdr, meshes, groups, clusters, vertices, triIndices, instances, materials, albedoAtlas,
-					hasSharedAlbedo ? albedoAtlasShared.get() : nullptr)) {
+					hasSharedAlbedo ? albedoAtlasShared.get() : nullptr,
+					hasSharedVerts ? verticesShared.get() : nullptr,
+					hasSharedTris ? triIndicesShared.get() : nullptr)) {
 				d3d12UploadFailed = true;
 				return false;
 			}
@@ -712,24 +763,29 @@ namespace cs::features::scene_engine
 			clustersSRV = nullptr;
 			clustersBuf = nullptr;
 			verticesSRV = nullptr;
-			verticesBuf = nullptr;
+			verticesTex = nullptr;
 			triIndicesSRV = nullptr;
-			triIndicesBuf = nullptr;
+			triIndicesTex = nullptr;
+			auto retireShared = [](std::unique_ptr<render::d3d12::SharedChannelTexture>& a_tex) {
+				if (!a_tex)
+					return;
+				auto& backend = render::D3D12Backend::Get();
+				if (backend.IsReady() && !backend.IsFaulted()) {
+					a_tex->RetireDeferred(backend.DeferredRelease(), &backend.Descriptors(), backend.NextRetireFenceValue());
+				} else {
+					a_tex->AbandonOnFault();
+				}
+				a_tex.reset();
+			};
+			retireShared(verticesShared);
+			retireShared(triIndicesShared);
 			instancesSRV = nullptr;
 			instancesBuf = nullptr;
 			materialsSRV = nullptr;
 			materialsBuf = nullptr;
 			albedoAtlasSRV = nullptr;
 			albedoAtlasTex = nullptr;
-			if (albedoAtlasShared) {
-				auto& backend = render::D3D12Backend::Get();
-				if (backend.IsReady() && !backend.IsFaulted()) {
-					albedoAtlasShared->RetireDeferred(backend.DeferredRelease(), &backend.Descriptors(), backend.NextRetireFenceValue());
-				} else {
-					albedoAtlasShared->AbandonOnFault();
-				}
-				albedoAtlasShared.reset();
-			}
+			retireShared(albedoAtlasShared);
 			normalAtlasSRV = nullptr;
 			normalAtlasTex = nullptr;
 			residentVramBytes = 0;
@@ -1231,11 +1287,21 @@ namespace cs::features::scene_engine
 
 			if (!ReadAndDecompressSection(ifs, hdr.secVertices, secBuf))
 				return false;
-			verticesSRV = CreateImmutableStructuredSRV(device, secBuf.data(), sizeof(cs::nanite::SnanVertex), hdr.vertexCount, "Nanite/Vertices", verticesBuf);
+			verticesSRV = CreatePackedUint4Texture2D(
+				device, a_context, secBuf, kSharedVertTexWidth,
+				static_cast<std::uint64_t>(cs::nanite::kMaxClusterVerts) * sizeof(cs::nanite::SnanVertex),
+				"Nanite/SharedVertices", verticesTex, verticesShared);
 
 			if (!ReadAndDecompressSection(ifs, hdr.secTriIndices, secBuf))
 				return false;
-			triIndicesSRV = CreateImmutableRawSRV(device, secBuf.data(), hdr.triIndexByteCount, "Nanite/TriIndices", triIndicesBuf);
+			triIndicesSRV = CreatePackedUint4Texture2D(
+				device, a_context, secBuf, kSharedTriTexWidth, 16ull,
+				"Nanite/SharedTriIndices", triIndicesTex, triIndicesShared);
+			if (verticesShared || triIndicesShared) {
+				L->info("DistantNanitePass: .snan geometry shared zero-copy D3D11<->D3D12 (Vertices={:.1f} MiB, TriIndices={:.1f} MiB deduplicated).",
+					verticesShared ? static_cast<double>(hdr.secVertices.uncompressedBytes) / (1024.0 * 1024.0) : 0.0,
+					triIndicesShared ? static_cast<double>(hdr.secTriIndices.uncompressedBytes) / (1024.0 * 1024.0) : 0.0);
+			}
 
 			if (!ReadAndDecompressSection(ifs, hdr.secInstances, secBuf))
 				return false;
@@ -1865,6 +1931,8 @@ namespace cs::features::scene_engine
 			vp.nearRevZ = impl.nearRevZShared.get();
 			vp.hiZMax = currHiZ ? render::SharedHiZ::GetCurrentMaxDepthChannel() : nullptr;
 			vp.sharedAlbedoAtlas = impl.albedoAtlasShared.get();
+			vp.sharedVertices = impl.verticesShared.get();
+			vp.sharedTriIndices = impl.triIndicesShared.get();
 
 			const NaniteVisOutputs visOut = impl.d3d12Vis.Execute(vp);
 			if (visOut.valid) {

@@ -13,7 +13,7 @@ cbuffer LookCB : register(b0)
 	float Focus;          // the blur's standard deviation behind the text, in panel units
 	float Reach;          // where the content ends; 0 for a plate, which is even throughout
 	float Key;            // the soft light from above
-	float2 Pad;
+	float2 CropOrigin;    // top-left pixel origin of the cropped blur pyramid
 };
 
 Texture2D<float3> Blurred : register(t0);
@@ -92,9 +92,10 @@ float4 main(Input input) : SV_Target
 		Blurred.GetDimensions(0, size.x, size.y, levels);
 		const float level = clamp(log2(sigma / kFirstLevel), 0.0, levels - 1.0);
 		const uint lower = uint(level);
-		float3 soft = SampleLevel(pixel * InvScreen, lower);
+		const float2 blurUv = saturate((pixel - CropOrigin) * InvScreen);
+		float3 soft = SampleLevel(blurUv, lower);
 		if (level > lower)
-			soft = lerp(soft, SampleLevel(pixel * InvScreen, lower + 1), level - lower);
+			soft = lerp(soft, SampleLevel(blurUv, lower + 1), level - lower);
 		// The dark takes the color out of what is left of the scene; this gives some back.
 		soft = max(lerp(dot(soft, float3(0.2126, 0.7152, 0.0722)).xxx, soft, 1.3), 0.0);
 		color = soft * blurred;

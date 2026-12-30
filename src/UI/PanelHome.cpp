@@ -55,7 +55,6 @@ namespace cs::ui
 			.caption = zh ? _page->name.en : "",
 			.state = i18n::Tr("All effects", "全部效果"),
 			.stateTip = i18n::Tr("Turns every Commonwealth Shaders effect off to compare with the original game. Settings are kept.", "一次关闭所有 Commonwealth Shaders 效果，与原版画面对比，设置不会丢失。"),
-			.stateKey = "Shift+F3",
 		};
 		if (widgets::ModuleHeader("##title", title, &on, false, true).toggled)
 			NativeOverlay::Get().ToggleGlobalBypass();
@@ -277,7 +276,7 @@ namespace cs::ui
 	void Panel::DrawReadoutSwitch()
 	{
 		bool shown = NativeOverlay::Get().IsPerfHudVisible();
-		if (widgets::ToggleRow({ .id = "##readout", .label = i18n::Tr("Performance readout", "性能读数"), .tip = i18n::Tr("Frame rate, frame time and video memory in the corner of the screen. F10 also turns it on and off.", "在屏幕角落显示帧率、帧耗时与显存占用，按 F10 也可开关。"), .meta = "F10" }, shown).changed)
+		if (widgets::ToggleRow({ .id = "##readout", .label = i18n::Tr("Performance readout", "性能读数"), .tip = i18n::Tr("Frame rate, frame time and video memory in the corner of the screen.", "在屏幕角落显示帧率、帧耗时与显存占用。") }, shown).changed)
 			render::PostToFrame([shown] { Menu::Get().SetPerformanceReadout(shown); });
 	}
 

@@ -1245,6 +1245,10 @@ size = nan
 			CHECK(defaults.language == "auto");
 			CHECK(defaults.developerMode == false);
 			CHECK(defaults.toggleKey == "Shift+F2");
+			// Only the panel toggle hotkey (Shift+F2) is occupied globally by default.
+			CHECK(cs::features::performance_overlay::Settings{}.toggleHotkey.empty());
+			CHECK(cs::features::tactical_optics::Settings{}.toggleHotkey.empty());
+			CHECK(cs::features::tactical_optics::Settings{}.cycleModeHotkey.empty());
 			CHECK(defaults.drawerSide == "left");
 			CHECK(defaults.interfaceScale == 1.0f);
 			CHECK(defaults.backdrop == 1.0f);

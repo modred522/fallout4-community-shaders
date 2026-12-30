@@ -160,20 +160,55 @@ float2 UnpackVertexUV(SnanVertex v)
 	return float2(f16tof32(v.PackedUV), f16tof32(v.PackedUV >> 16u));
 }
 
-uint LoadTriVertexIndex(ByteAddressBuffer triIndices, uint firstTriByte, uint vertexId)
+static const uint kSharedVertTexMask = 4095u;  // 4096-wide R32G32B32A32_UINT (1 SnanVertex / texel)
+static const uint kSharedVertTexShift = 12u;
+static const uint kSharedTriTexMask = 2047u;  // 2048-wide R32G32B32A32_UINT (16 index bytes = 4 uint words / texel)
+static const uint kSharedTriTexShift = 11u;
+
+SnanVertex LoadSnanVertex(Texture2D<uint4> vertsTex, uint idx)
+{
+	uint4 raw = vertsTex.Load(int3(int(idx & kSharedVertTexMask), int(idx >> kSharedVertTexShift), 0));
+	SnanVertex v;
+	v.PosXY = raw.x;
+	v.PosZAndNormal = raw.y;
+	v.PackedUV = raw.z;
+	v.ColorAndFlags = raw.w;
+	return v;
+}
+
+uint LoadTriWord(Texture2D<uint4> triTex, uint wordIdx)
+{
+	uint texIdx = wordIdx >> 2u;
+	uint4 q = triTex.Load(int3(int(texIdx & kSharedTriTexMask), int(texIdx >> kSharedTriTexShift), 0));
+	uint lane = wordIdx & 3u;
+	return (lane == 0u) ? q.x : ((lane == 1u) ? q.y : ((lane == 2u) ? q.z : q.w));
+}
+
+uint LoadTriVertexIndex(Texture2D<uint4> triIndices, uint firstTriByte, uint vertexId)
 {
 	uint byteAddr = firstTriByte + vertexId;
-	uint word = triIndices.Load(byteAddr & ~3u);
+	uint word = LoadTriWord(triIndices, byteAddr >> 2u);
 	return (word >> ((byteAddr & 3u) * 8u)) & 0xFFu;
 }
 
-uint3 LoadTriIndices3(ByteAddressBuffer triIndices, uint firstTriByte, uint triIdx)
+uint3 LoadTriIndices3(Texture2D<uint4> triIndices, uint firstTriByte, uint triIdx)
 {
 	uint baseAddr = firstTriByte + triIdx * 3u;
-	uint aligned = baseAddr & ~3u;
+	uint wordIdx = baseAddr >> 2u;
 	uint shift = (baseAddr & 3u) * 8u;
-	uint w0 = triIndices.Load(aligned);
-	uint w1 = (shift >= 16u) ? triIndices.Load(aligned + 4u) : 0u;
+	uint texIdx = wordIdx >> 2u;
+	uint lane = wordIdx & 3u;
+	uint4 q0 = triIndices.Load(int3(int(texIdx & kSharedTriTexMask), int(texIdx >> kSharedTriTexShift), 0));
+	uint w0 = (lane == 0u) ? q0.x : ((lane == 1u) ? q0.y : ((lane == 2u) ? q0.z : q0.w));
+	uint w1 = 0u;
+	if (shift >= 16u) {
+		if (lane < 3u) {
+			w1 = (lane == 0u) ? q0.y : ((lane == 1u) ? q0.z : q0.w);
+		} else {
+			uint nextTexIdx = texIdx + 1u;
+			w1 = triIndices.Load(int3(int(nextTexIdx & kSharedTriTexMask), int(nextTexIdx >> kSharedTriTexShift), 0)).x;
+		}
+	}
 	uint packed = (shift == 0u) ? w0 : ((w0 >> shift) | (w1 << (32u - shift)));
 	return uint3(packed & 0xFFu, (packed >> 8u) & 0xFFu, (packed >> 16u) & 0xFFu);
 }

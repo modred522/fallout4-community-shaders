@@ -63,7 +63,7 @@ float3 SmoothedViewNormal(int2 a_pixel, float a_distance)
 {
 	const float pixelsPerUnit = 0.5 * SharedData::BufferDim.y * FrameBuffer::DynamicResolutionParams1.y * abs(FrameBuffer::CameraProj[1][1]) / max(a_distance, 1.0);
 	const int stride = clamp((int)round(ScatterDistance.w * pixelsPerUnit), 1, 24);
-	const int2 limit = int2(SharedData::BufferDim.xy) - 1;
+	const int2 limit = max(int2(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy), int2(1, 1)) - 1;
 	float3 sum = 0.0;
 	[unroll] for (int y = -1; y <= 1; ++y)
 	{
@@ -168,7 +168,8 @@ float SelfShadow(float3 a_surface, int2 a_lo, int2 a_hi, float a_slopeScale)
 
 [numthreads(8, 8, 1)] void main(uint2 id : SV_DispatchThreadID) {
 	const int2 pixel = int2(id + Origin);
-	if (any(pixel >= int2(SharedData::BufferDim.xy)) || !IsSkinPixel(pixel) || FO4Depth::IsFirstPerson(RawDepth[pixel]))
+	const int2 renderDim = max(int2(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy), int2(1, 1));
+	if (any(pixel >= renderDim) || !IsSkinPixel(pixel) || FO4Depth::IsFirstPerson(RawDepth[pixel]))
 		return;
 	// FO4: pixels are dynamic-resolution texels; shared depth takes unadjusted UVs.
 	const float2 uv = FrameBuffer::GetDynamicResolutionUnadjustedScreenPosition((pixel + 0.5) * SharedData::BufferDim.zw);

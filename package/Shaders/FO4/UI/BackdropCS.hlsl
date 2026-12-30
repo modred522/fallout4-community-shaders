@@ -6,6 +6,8 @@ cbuffer StepCB : register(b0)
 {
 	float2 InvOutputSize;
 	float2 TapStep;  // two input texels for the first step, one after that; in uv
+	float2 SceneUvOrigin;
+	float2 SceneUvScale;
 };
 
 Texture2D<float4> InputTex : register(t0);
@@ -21,7 +23,7 @@ float3 Seen(float2 uv)
 	const float4 drawn = InputTex.SampleLevel(LinearClamp, uv, 0);
 	if (drawn.a >= 1.0 || any(drawn.rgb > drawn.a + 1.5 / 255.0))
 		return drawn.rgb;
-	return drawn.rgb + SceneTex.SampleLevel(LinearClamp, uv, 0) * (1.0 - drawn.a);
+	return drawn.rgb + SceneTex.SampleLevel(LinearClamp, uv * SceneUvScale + SceneUvOrigin, 0) * (1.0 - drawn.a);
 }
 
 [numthreads(8, 8, 1)] void main(uint3 dispatchID : SV_DispatchThreadID) {

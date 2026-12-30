@@ -378,7 +378,7 @@ namespace cs::ui
 
 		_lastTick = std::chrono::steady_clock::now();
 		_ready.store(true, std::memory_order_release);
-		L->info("NativeOverlay ready (press {} to open the panel, F10 for the performance readout).", GetToggleKeyLabel());
+		L->info("NativeOverlay ready (press {} to open the panel).", GetToggleKeyLabel());
 	}
 
 	void NativeOverlay::LoadFonts() noexcept
@@ -752,15 +752,6 @@ namespace cs::ui
 			ToggleOpen();
 			return true;
 		}
-		if (a_key == VK_F10) {
-			cs::render::PostToFrame([visible = !IsPerfHudVisible()] { cs::Menu::Get().SetPerformanceReadout(visible); });
-			return true;
-		}
-		// The original game against ours, with the panel open or closed.
-		if (a_key == VK_F3 && Held(VK_SHIFT) && !Held(VK_CONTROL) && !Held(VK_MENU)) {
-			ToggleGlobalBypass();
-			return true;
-		}
 		if (!IsOpen()) {
 			if (auto* optics = cs::features::TacticalOptics::GetSingleton(); optics && optics->OnKeyDown(a_key))
 				return true;
@@ -927,8 +918,19 @@ namespace cs::ui
 				const cs::render::annotation::ScopedEvent event("Interface::Panel");
 				if (shown) {
 					winrt::com_ptr<ID3D11Texture2D> backBuffer;
-					if (SUCCEEDED(a_swapChain->GetBuffer(0, IID_PPV_ARGS(backBuffer.put()))) && backBuffer)
-						(void)_backdrop.Update(_device, _context, backBuffer.get());
+					if (SUCCEEDED(a_swapChain->GetBuffer(0, IID_PPV_ARGS(backBuffer.put()))) && backBuffer) {
+						const auto& menu = cs::Menu::Get();
+						const theme::Metrics m{ .scale = std::clamp(static_cast<float>(_bbHeight) / 1080.0f, 0.88f, 2.0f) * menu.GetInterfaceScale() };
+						Backdrop::CropRect crop{};
+						if (GetMode() == Mode::kFilmstrip) {
+							const auto stripH = (std::min)(_bbHeight, static_cast<std::uint32_t>(std::ceil(330.0f * m.scale * 1.55f)) + 32u);
+							crop = { 0u, _bbHeight > stripH ? (_bbHeight - stripH) : 0u, _bbWidth, stripH };
+						} else {
+							const auto stripW = (std::min)(_bbWidth, static_cast<std::uint32_t>(std::ceil(m.PanelWidth() * 1.55f)) + 32u);
+							crop = IsDrawerRight() ? Backdrop::CropRect{ _bbWidth > stripW ? (_bbWidth - stripW) : 0u, 0u, stripW, _bbHeight } : Backdrop::CropRect{ 0u, 0u, stripW, _bbHeight };
+						}
+						(void)_backdrop.Update(_device, _context, backBuffer.get(), crop);
+					}
 				} else {
 					_backdrop.ClearLive();
 				}
@@ -1093,7 +1095,10 @@ namespace cs::ui
 		}
 		// The open panel says so itself.
 		if (cs::FeatureManager::Get().IsGlobalBypassActive() && (_reveal <= 0.0f || strip)) {
-			const Badge badge{ .text = i18n::Tr("Showing the original game      Shift+F3 to return", "正在显示原版画面      Shift+F3 恢复"), .mark = Palette::Amber };
+			const Badge badge{
+				.text = i18n::IsChinese() ? std::format("正在显示原版画面      按 {} 打开面板恢复", GetToggleKeyLabel()) : std::format("Showing the original game      Press {} to return", GetToggleKeyLabel()),
+				.mark = Palette::Amber
+			};
 			DrawBadge(dl, ImVec2((left + right - BadgeSize(badge).x) * 0.5f, 24.0f * s), badge);
 		}
 		if (_compileState.phase != host::ShaderCompilePhase::kHidden) {

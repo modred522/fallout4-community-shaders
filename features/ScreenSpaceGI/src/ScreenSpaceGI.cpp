@@ -249,7 +249,7 @@ namespace cs::features
 			res.prevDepth = CreateComputeTexture(halfW, halfH, DXGI_FORMAT_R16_FLOAT, "SSGI/VBAOPrevDepth");
 			for (UINT i = 0; i < 2; ++i)
 				res.history[i] = CreateComputeTexture(workW, workH, DXGI_FORMAT_R16G16B16A16_FLOAT, std::format("SSGI/VBAOHistory[{}]", i));
-			res.output = CreateComputeTexture(a_screenW, a_screenH, DXGI_FORMAT_R8G8B8A8_UNORM, "SSGI/VBAOBentNormalAO");
+			res.output = CreateComputeTexture(a_renderW, a_renderH, DXGI_FORMAT_R8G8B8A8_UNORM, "SSGI/VBAOBentNormalAO");
 
 			const float clearDepth[4]{ 60000.0f, 0.0f, 0.0f, 0.0f };
 			const float clearHist[4]{ 0.0f, 0.0f, 1.0f, 1.0f };

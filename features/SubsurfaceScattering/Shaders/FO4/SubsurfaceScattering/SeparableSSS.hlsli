@@ -53,9 +53,10 @@ float4 SSSSBlurCS(
 	// addresses the rendered sub-rectangle of the texture. Non-DR UVs are derived for
 	// eye-half detection during clamping.
 	float2 texcoordNonDR = texcoord * FrameBuffer::DynamicResolutionParams2.xy;
+	uint2 renderMax = max(uint2(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy), uint2(1u, 1u)) - 1u;
 
-	// Input is already linear and albedo-free from the pre-pass
-	float4 colorM = ColorTexture.SampleLevel(PointSampler, texcoord, 0);
+	// Input is already linear and albedo-free from the pre-pass (allocated at active render resolution).
+	float4 colorM = ColorTexture[min(uint2(texcoord * SharedData::BufferDim.xy), renderMax)];
 
 	if (sssAmount == 0)
 		return colorM;
@@ -93,14 +94,15 @@ float4 SSSSBlurCS(
 		// Clamp to the DR-rendered region to avoid sampling outside it.
 		sampleCoord = FrameBuffer::ClampDynamicResolutionAdjustedScreenPosition(sampleCoord, texcoordNonDR);
 
-		float3 color = ColorTexture.SampleLevel(PointSampler, sampleCoord, 0).rgb;
+		uint2 samplePx = min(uint2(sampleCoord * SharedData::BufferDim.xy), renderMax);
+		float3 color = ColorTexture[samplePx].rgb;
 
 		float depth = DepthTexture.SampleLevel(PointSampler, sampleCoord, 0).r;
 		depth = SharedData::GetScreenDepth(depth);
 
 		// If the difference in depth is huge, or the tap is off skin, we lerp color back to "colorM":
 		float s = saturate(profile.y * distanceToProjectionWindow * abs(depthM - depth));
-		float offSkin = MaskTexture.SampleLevel(PointSampler, sampleCoord, 0).x > 0.0 ? 0.0 : 1.0;
+		float offSkin = MaskTexture[samplePx].x > 0.0 ? 0.0 : 1.0;
 		color = lerp(color, colorM.rgb, max(s * s, offSkin));
 
 		// Accumulate:

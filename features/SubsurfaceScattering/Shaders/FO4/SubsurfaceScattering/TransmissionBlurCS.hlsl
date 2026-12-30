@@ -18,7 +18,7 @@ RWTexture2D<float4> Output : register(u0);
 
 [numthreads(8, 8, 1)] void main(uint2 id : SV_DispatchThreadID) {
 	const int2 pixel = int2(id + Origin);
-	const int2 size = int2(SharedData::BufferDim.xy);
+	const int2 size = max(int2(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy), int2(1, 1));
 	if (any(pixel >= size))
 		return;
 	const float4 centre = Source[pixel];

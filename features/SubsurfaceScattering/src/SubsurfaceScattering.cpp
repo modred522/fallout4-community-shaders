@@ -187,7 +187,10 @@ namespace cs::features
 	{
 		D3D11_TEXTURE2D_DESC target{};
 		a_target->GetDesc(&target);
-		if (_resourcesReady && target.Width == _textures.width && target.Height == _textures.height && target.Format == _textures.format)
+		const auto renderExt = cs::render::GetRenderResolution().render;
+		const UINT allocW = renderExt.IsValid() ? (std::min)(renderExt.width, target.Width) : target.Width;
+		const UINT allocH = renderExt.IsValid() ? (std::min)(renderExt.height, target.Height) : target.Height;
+		if (_resourcesReady && allocW == _textures.width && allocH == _textures.height && target.Format == _textures.format)
 			return true;
 		_resourcesReady = false;
 		if (!SupportsTypedUAV(cs::engine::GetDevice(), target.Format)) {
@@ -197,13 +200,13 @@ namespace cs::features
 		}
 		try {
 			Resources resources;
-			resources.width = target.Width;
-			resources.height = target.Height;
+			resources.width = allocW;
+			resources.height = allocH;
 			resources.format = target.Format;
-			resources.mask = CreateComputeTexture(target.Width, target.Height, DXGI_FORMAT_R8G8_UNORM, "SubsurfaceScattering/Mask");
-			resources.normal = CreateComputeTexture(target.Width, target.Height, DXGI_FORMAT_R16G16_FLOAT, "SubsurfaceScattering/Normal");
-			resources.albedo = CreateComputeTexture(target.Width, target.Height, DXGI_FORMAT_R16G16B16A16_FLOAT, "SubsurfaceScattering/Albedo");
-			resources.diffuseNoAlbedo = CreateComputeTexture(target.Width, target.Height, target.Format, "SubsurfaceScattering/DiffuseNoAlbedo");
+			resources.mask = CreateComputeTexture(allocW, allocH, DXGI_FORMAT_R8G8_UNORM, "SubsurfaceScattering/Mask");
+			resources.normal = CreateComputeTexture(allocW, allocH, DXGI_FORMAT_R16G16_FLOAT, "SubsurfaceScattering/Normal");
+			resources.albedo = CreateComputeTexture(allocW, allocH, DXGI_FORMAT_R16G16B16A16_FLOAT, "SubsurfaceScattering/Albedo");
+			resources.diffuseNoAlbedo = CreateComputeTexture(allocW, allocH, target.Format, "SubsurfaceScattering/DiffuseNoAlbedo");
 			_textures = std::move(resources);
 			_resourcesReady = true;
 			return true;
@@ -796,8 +799,11 @@ namespace cs::features
 		data.EnvLift = { 2.0f, _fullscreenView.load() == 5u ? 1.0f : 0.0f, 0.0f, 0.0f };
 		data.ShadowSize[0] = shadowDesc.Width;
 		data.ShadowSize[1] = shadowDesc.Height;
-		// Only the casters' screen rect: each focus map follows one actor.
-		const cs::render::Extent extent{ normalDesc.Width, normalDesc.Height };
+		// Only the casters' screen rect: each focus map follows one actor (sized to active render resolution).
+		const auto renderExt = cs::render::GetRenderResolution().render;
+		const UINT thickW = renderExt.IsValid() ? (std::min)(renderExt.width, normalDesc.Width) : normalDesc.Width;
+		const UINT thickH = renderExt.IsValid() ? (std::min)(renderExt.height, normalDesc.Height) : normalDesc.Height;
+		const cs::render::Extent extent{ thickW, thickH };
 		cs::render::PixelRect rect;
 		bool full = light.shadowCasters.empty();
 		for (const auto& caster : light.shadowCasters) {
@@ -822,8 +828,8 @@ namespace cs::features
 		if (rect.IsEmpty())
 			return;
 		try {
-			if (!_thickness || _thickness->desc.Width != normalDesc.Width || _thickness->desc.Height != normalDesc.Height)
-				_thickness = CreateComputeTexture(normalDesc.Width, normalDesc.Height, DXGI_FORMAT_R16G16B16A16_FLOAT, "SubsurfaceScattering/Transmittance");
+			if (!_thickness || _thickness->desc.Width != thickW || _thickness->desc.Height != thickH)
+				_thickness = CreateComputeTexture(thickW, thickH, DXGI_FORMAT_R16G16B16A16_FLOAT, "SubsurfaceScattering/Transmittance");
 		} catch (const std::exception& e) {
 			CS_LOG_EVERY_MS(L, 5000, spdlog::level::err, "Skin transmission: thickness texture failed: {}", e.what());
 			return;

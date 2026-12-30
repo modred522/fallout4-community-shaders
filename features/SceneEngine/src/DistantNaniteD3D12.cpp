@@ -23,6 +23,8 @@ namespace cs::features::scene_engine
 		constexpr std::uint32_t kCellTransitionTailWords = 16u;  // word0 = count (0..15), words1..15 = packed transitioning cells
 		constexpr std::uint32_t kCellMaskGpuWords = kCellMaskWords + kCellTransitionTailWords;
 		constexpr std::uint32_t kCountersBytes = 256u;
+		constexpr std::uint32_t kSharedVertTexWidth = 4096u;
+		constexpr std::uint32_t kSharedTriTexWidth = 2048u;
 
 		constexpr std::uint64_t kOffClusterCullArgs = 32ull;
 		constexpr std::uint64_t kOffDrawArgsBase = 48ull;
@@ -558,6 +560,132 @@ namespace cs::features::scene_engine
 		return true;
 	}
 
+	bool DistantNaniteD3D12::UploadUint4Texture2D(
+		const void* a_data,
+		std::uint64_t a_bytes,
+		std::uint32_t a_width,
+		std::uint64_t a_trailingPadBytes,
+		std::string_view a_name,
+		BufferSlot& a_out) noexcept
+	{
+		auto& backend = render::D3D12Backend::Get();
+		auto* dev = backend.GetD3D12Device();
+		if (!dev || !a_data || a_bytes == 0 || a_width == 0)
+			return false;
+
+		const std::uint64_t totalTexels = ((a_bytes + a_trailingPadBytes) + 15ull) / 16ull;
+		const std::uint32_t height = static_cast<std::uint32_t>((totalTexels + a_width - 1ull) / a_width);
+		if (height == 0 || height > 16384u)
+			return false;
+
+		const D3D12_HEAP_PROPERTIES defaultHeap{ .Type = D3D12_HEAP_TYPE_DEFAULT, .CreationNodeMask = 1, .VisibleNodeMask = 1 };
+		const D3D12_HEAP_PROPERTIES uploadHeap{ .Type = D3D12_HEAP_TYPE_UPLOAD, .CreationNodeMask = 1, .VisibleNodeMask = 1 };
+
+		D3D12_RESOURCE_DESC texDesc{};
+		texDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+		texDesc.Width = a_width;
+		texDesc.Height = height;
+		texDesc.DepthOrArraySize = 1;
+		texDesc.MipLevels = 1;
+		texDesc.Format = DXGI_FORMAT_R32G32B32A32_UINT;
+		texDesc.SampleDesc.Count = 1;
+		texDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+
+		winrt::com_ptr<ID3D12Resource> dst;
+		if (FAILED(dev->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &texDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(dst.put()))))
+			return false;
+		render::d3d12::SetD3D12ObjectName(dst.get(), a_name);
+
+		D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+		UINT numRows = 0;
+		UINT64 rowSize = 0;
+		UINT64 totalUploadBytes = 0;
+		dev->GetCopyableFootprints(&texDesc, 0, 1, 0, &footprint, &numRows, &rowSize, &totalUploadBytes);
+		if (totalUploadBytes == 0)
+			return false;
+
+		D3D12_RESOURCE_DESC upDesc{};
+		upDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+		upDesc.Width = totalUploadBytes;
+		upDesc.Height = 1;
+		upDesc.DepthOrArraySize = 1;
+		upDesc.MipLevels = 1;
+		upDesc.SampleDesc.Count = 1;
+		upDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+
+		winrt::com_ptr<ID3D12Resource> upload;
+		if (FAILED(dev->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &upDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(upload.put()))))
+			return false;
+
+		void* mapped = nullptr;
+		const D3D12_RANGE readRange{ 0, 0 };
+		if (FAILED(upload->Map(0, &readRange, &mapped)) || !mapped)
+			return false;
+
+		const std::uint64_t srcRowBytes = static_cast<std::uint64_t>(a_width) * 16ull;
+		const auto* srcBase = static_cast<const std::uint8_t*>(a_data);
+		auto* dstBase = static_cast<std::uint8_t*>(mapped);
+		for (UINT r = 0; r < numRows; ++r) {
+			auto* dstRow = dstBase + footprint.Offset + static_cast<std::size_t>(r) * footprint.Footprint.RowPitch;
+			const std::uint64_t srcOff = static_cast<std::uint64_t>(r) * srcRowBytes;
+			if (srcOff < a_bytes) {
+				const std::size_t copyBytes = static_cast<std::size_t>((std::min)(srcRowBytes, a_bytes - srcOff));
+				std::memcpy(dstRow, srcBase + srcOff, copyBytes);
+				if (copyBytes < srcRowBytes)
+					std::memset(dstRow + copyBytes, 0, static_cast<std::size_t>(srcRowBytes - copyBytes));
+			} else {
+				std::memset(dstRow, 0, static_cast<std::size_t>(srcRowBytes));
+			}
+		}
+		upload->Unmap(0, nullptr);
+
+		winrt::com_ptr<ID3D12CommandAllocator> alloc;
+		winrt::com_ptr<ID3D12GraphicsCommandList> list;
+		if (FAILED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(alloc.put()))) ||
+			FAILED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc.get(), nullptr, IID_PPV_ARGS(list.put()))))
+			return false;
+
+		D3D12_TEXTURE_COPY_LOCATION dstLoc{};
+		dstLoc.pResource = dst.get();
+		dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+		dstLoc.SubresourceIndex = 0;
+
+		D3D12_TEXTURE_COPY_LOCATION srcLoc{};
+		srcLoc.pResource = upload.get();
+		srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+		srcLoc.PlacedFootprint = footprint;
+
+		list->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, nullptr);
+		const auto toRead = MakeTransition(dst.get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		list->ResourceBarrier(1, &toRead);
+		if (FAILED(list->Close()))
+			return false;
+
+		ID3D12CommandList* lists[]{ list.get() };
+		backend.GetCommandQueue()->ExecuteCommandLists(1, lists);
+		std::uint64_t fence = 0;
+		if (FAILED(backend.Queues().SignalInternal(render::d3d12::QueueType::kDirect, fence)) ||
+			FAILED(backend.Queues().WaitInternalBounded(fence)))
+			return false;
+
+		const auto srvAlloc = backend.Descriptors().AllocatePersistent();
+		if (!srvAlloc.Valid())
+			return false;
+
+		D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+		srvDesc.Format = DXGI_FORMAT_R32G32B32A32_UINT;
+		srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+		srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		srvDesc.Texture2D.MostDetailedMip = 0;
+		srvDesc.Texture2D.MipLevels = 1;
+		dev->CreateShaderResourceView(dst.get(), &srvDesc, srvAlloc.cpu);
+
+		a_out.resource = std::move(dst);
+		a_out.srvIndex = srvAlloc.index;
+		a_out.byteSize = static_cast<std::uint64_t>(a_width) * height * 16ull;
+		return true;
+	}
+
 	bool DistantNaniteD3D12::UploadBc16AtlasArray(
 		const std::vector<std::uint8_t>& a_packed,
 		std::uint16_t a_dim,
@@ -709,7 +837,9 @@ namespace cs::features::scene_engine
 		const std::vector<std::uint8_t>& a_instances,
 		const std::vector<std::uint8_t>& a_materials,
 		const std::vector<std::uint8_t>& a_albedoAtlas,
-		const render::d3d12::SharedChannelTexture* a_sharedAlbedoAtlas) noexcept
+		const render::d3d12::SharedChannelTexture* a_sharedAlbedoAtlas,
+		const render::d3d12::SharedChannelTexture* a_sharedVertices,
+		const render::d3d12::SharedChannelTexture* a_sharedTriIndices) noexcept
 	{
 		ReleaseSnanAsset();
 		if (!IsSupported() || !EnsurePipelines())
@@ -717,11 +847,16 @@ namespace cs::features::scene_engine
 
 		auto& backend = render::D3D12Backend::Get();
 
+		const bool hasSharedVerts = a_sharedVertices && a_sharedVertices->resource12 &&
+		                            a_sharedVertices->srvIndex12 != render::d3d12::kInvalidDescriptorIndex;
+		const bool hasSharedTris = a_sharedTriIndices && a_sharedTriIndices->resource12 &&
+		                           a_sharedTriIndices->srvIndex12 != render::d3d12::kInvalidDescriptorIndex;
+
 		if (!CreateDefaultBufferAndUpload(a_meshes.data(), a_meshes.size(), sizeof(cs::nanite::SnanMesh), false, "NaniteVis/Meshes", _meshes) ||
 			!CreateDefaultBufferAndUpload(a_groups.data(), a_groups.size(), sizeof(cs::nanite::SnanClusterGroup), false, "NaniteVis/Groups", _groups) ||
 			!CreateDefaultBufferAndUpload(a_clusters.data(), a_clusters.size(), sizeof(cs::nanite::SnanCluster), false, "NaniteVis/Clusters", _clusters) ||
-			!CreateDefaultBufferAndUpload(a_vertices.data(), a_vertices.size(), sizeof(cs::nanite::SnanVertex), false, "NaniteVis/Vertices", _vertices, static_cast<std::uint64_t>(cs::nanite::kMaxClusterVerts) * sizeof(cs::nanite::SnanVertex)) ||
-			!CreateDefaultBufferAndUpload(a_triIndices.data(), a_triIndices.size(), 4u, true, "NaniteVis/TriIndices", _triIndices, 16ull) ||
+			(!hasSharedVerts && !UploadUint4Texture2D(a_vertices.data(), a_vertices.size(), kSharedVertTexWidth, static_cast<std::uint64_t>(cs::nanite::kMaxClusterVerts) * sizeof(cs::nanite::SnanVertex), "NaniteVis/Vertices", _vertices)) ||
+			(!hasSharedTris && !UploadUint4Texture2D(a_triIndices.data(), a_triIndices.size(), kSharedTriTexWidth, 16ull, "NaniteVis/TriIndices", _triIndices)) ||
 			!CreateDefaultBufferAndUpload(a_instances.data(), a_instances.size(), sizeof(cs::nanite::SnanInstance), false, "NaniteVis/Instances", _instances) ||
 			!CreateDefaultBufferAndUpload(a_materials.data(), a_materials.size(), sizeof(cs::nanite::SnanMaterial), false, "NaniteVis/Materials", _materials)) {
 			ReleaseSnanAsset();
@@ -834,8 +969,10 @@ namespace cs::features::scene_engine
 		                  (1024ull * 1024ull * 16ull);
 		_vramBytes = _assetVramBytes + _revZTex.byteSize + _payloadTex.byteSize + _swVisBuf.byteSize +
 		             (_sharedVisTex ? (static_cast<std::uint64_t>((_visWidth + 1u) / 2u) * _visHeight * 16ull) : 0ull);
-		L->info("DistantNaniteD3D12: uploaded .snan SM6.6 Hybrid VisBuffer assets ({:.1f} MiB, AlbedoAtlas={}, MeshShader={}, SwRaster={}).",
+		L->info("DistantNaniteD3D12: uploaded .snan SM6.6 Hybrid VisBuffer assets ({:.1f} MiB extra, Vertices={}, TriIndices={}, AlbedoAtlas={}, MeshShader={}, SwRaster={}).",
 			static_cast<double>(_assetVramBytes) / (1024.0 * 1024.0),
+			hasSharedVerts ? "shared-zero-copy" : std::format("{:.1f} MiB", static_cast<double>(_vertices.byteSize) / (1024.0 * 1024.0)),
+			hasSharedTris ? "shared-zero-copy" : std::format("{:.1f} MiB", static_cast<double>(_triIndices.byteSize) / (1024.0 * 1024.0)),
 			hasSharedAlbedo ? "shared-zero-copy" : std::format("{:.1f} MiB", static_cast<double>(_albedoAtlas.byteSize) / (1024.0 * 1024.0)),
 			_meshShadersActive ? "ON" : "VS-fallback",
 			_swRasterActive ? "ON" : "OFF");
@@ -1141,6 +1278,15 @@ namespace cs::features::scene_engine
 		                    a_params.hiZMax->srvIndex12 != render::d3d12::kInvalidDescriptorIndex;
 		const bool useSharedAlbedo = a_params.sharedAlbedoAtlas && a_params.sharedAlbedoAtlas->resource12 &&
 		                             a_params.sharedAlbedoAtlas->srvIndex12 != render::d3d12::kInvalidDescriptorIndex;
+		const bool useSharedVerts = a_params.sharedVertices && a_params.sharedVertices->resource12 &&
+		                            a_params.sharedVertices->srvIndex12 != render::d3d12::kInvalidDescriptorIndex;
+		const bool useSharedTris = a_params.sharedTriIndices && a_params.sharedTriIndices->resource12 &&
+		                           a_params.sharedTriIndices->srvIndex12 != render::d3d12::kInvalidDescriptorIndex;
+		const std::uint32_t vertsSrvIdx = useSharedVerts ? a_params.sharedVertices->srvIndex12 : _vertices.srvIndex;
+		const std::uint32_t trisSrvIdx = useSharedTris ? a_params.sharedTriIndices->srvIndex12 : _triIndices.srvIndex;
+		if (vertsSrvIdx == render::d3d12::kInvalidDescriptorIndex || trisSrvIdx == render::d3d12::kInvalidDescriptorIndex) {
+			return out;
+		}
 		NaniteVisFrameCB cb{};
 		cb.cullViewProj = a_params.cullViewProj;
 		cb.worldToClipRevZ = a_params.worldToClipRevZ;
@@ -1171,8 +1317,8 @@ namespace cs::features::scene_engine
 		cb.srvIndices0[1] = _meshes.srvIndex;
 		cb.srvIndices0[2] = _groups.srvIndex;
 		cb.srvIndices0[3] = _clusters.srvIndex;
-		cb.srvIndices1[0] = _vertices.srvIndex;
-		cb.srvIndices1[1] = _triIndices.srvIndex;
+		cb.srvIndices1[0] = vertsSrvIdx;
+		cb.srvIndices1[1] = trisSrvIdx;
 		cb.srvIndices1[2] = _materials.srvIndex;
 		cb.srvIndices1[3] = _cellMask.srvIndex;
 		cb.srvIndices2[0] = hasHiZ ? a_params.hiZMax->srvIndex12 : render::d3d12::kInvalidDescriptorIndex;
@@ -1210,6 +1356,10 @@ namespace cs::features::scene_engine
 				batch.Use(*a_params.hiZMax, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			if (useSharedAlbedo)
 				batch.Use(*a_params.sharedAlbedoAtlas, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+			if (useSharedVerts)
+				batch.Use(*a_params.sharedVertices, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			if (useSharedTris)
+				batch.Use(*a_params.sharedTriIndices, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			batch.Use(*_sharedVisClustersTex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			batch.Use(*_sharedVisTex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 

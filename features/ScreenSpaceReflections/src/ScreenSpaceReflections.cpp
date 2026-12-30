@@ -214,11 +214,74 @@ namespace cs::features
 				L->error("ScreenSpaceReflections shader compilation failed: {}", error);
 				return;
 			}
-			(void)EnsureResources();
+			// Defer target allocation to the first active render frame so active render resolution (DLSS/DR)
+			// is known and DXR RT Reflections override pays 0 MiB VRAM.
 		} catch (const std::exception& e) {
 			_failed.store(true, std::memory_order_release);
 			L->error("ScreenSpaceReflections initialization failed: {}", e.what());
 		}
+	}
+
+	void ScreenSpaceReflections::ReleaseLocalHiZ() noexcept
+	{
+		_hizDepth.uavs = {};
+		_hizDepth.texture.reset();
+		_hizDepth.mipCount = 0;
+		_hizMip3Staging.reset();
+	}
+
+	bool ScreenSpaceReflections::EnsureLocalHiZ()
+	{
+		auto* device = cs::engine::GetDevice();
+		if (!device || !_hizAllocWidth || !_hizAllocHeight)
+			return false;
+		if (_hizDepth.texture && _hizMip3Staging &&
+			_hizDepth.texture->desc.Width == _hizAllocWidth &&
+			_hizDepth.texture->desc.Height == _hizAllocHeight) {
+			return true;
+		}
+		CreateMipChain(device, _hizAllocWidth, _hizAllocHeight, DXGI_FORMAT_R32_FLOAT, ssr::kHiZMipCount,
+			"SSR/HiZDepth", _hizDepth.texture, _hizDepth.uavs);
+		_hizDepth.mipCount = ssr::kHiZMipCount;
+		_hizMip3Staging = CreateComputeTexture(_hizAllocWidth >> 3u, _hizAllocHeight >> 3u, DXGI_FORMAT_R32_FLOAT, "SSR/HiZMip3Staging");
+		return true;
+	}
+
+	void ScreenSpaceReflections::ReleaseAllTargets() noexcept
+	{
+		_resourcesReady.store(false, std::memory_order_release);
+		ReleaseLocalHiZ();
+		_prevSceneColor.uavs = {};
+		_prevSceneColor.texture.reset();
+		_prevSceneColor.mipCount = 0;
+		_prevColorMip3Staging.reset();
+		_prevLinearDepth.reset();
+		_traceRaw.reset();
+		_hitData.reset();
+		_temporalHistory[0].reset();
+		_temporalHistory[1].reset();
+		_temporalMeta[0].reset();
+		_temporalMeta[1].reset();
+		_spatialTemp.reset();
+		_deferredOut.reset();
+		_waterRaw.reset();
+		_waterHistory[0].reset();
+		_waterHistory[1].reset();
+		_debugOut.reset();
+		_outputWidth = 0;
+		_outputHeight = 0;
+		_hizAllocWidth = 0;
+		_hizAllocHeight = 0;
+		_colorAllocWidth = 0;
+		_colorAllocHeight = 0;
+		_traceAllocWidth = 0;
+		_traceAllocHeight = 0;
+		_historyIndex = 0;
+		_waterHistoryIndex = 0;
+		_lastDeferredSRV = nullptr;
+		_lastWaterSRV = nullptr;
+		_lastHiZSRV = nullptr;
+		InvalidateHistory();
 	}
 
 	bool ScreenSpaceReflections::EnsureResources()
@@ -229,13 +292,15 @@ namespace cs::features
 		if (!state || !device || !context || !state->screenWidth || !state->screenHeight)
 			return false;
 
-		const UINT outputW = state->screenWidth;
-		const UINT outputH = state->screenHeight;
+		const auto res = cs::render::GetRenderResolution();
+		const UINT allocW = res.render.IsValid() ? (std::min)(res.render.width, state->screenWidth) : state->screenWidth;
+		const UINT allocH = res.render.IsValid() ? (std::min)(res.render.height, state->screenHeight) : state->screenHeight;
 		const bool halfRes = (_settings.Resolution == 0u);
 
 		if (_resourcesReady.load(std::memory_order_acquire) &&
-			outputW == _outputWidth && outputH == _outputHeight &&
+			allocW == _outputWidth && allocH == _outputHeight &&
 			halfRes == _allocHalfRes &&
+			_prevSceneColor.texture && _prevColorMip3Staging && _prevLinearDepth &&
 			_traceRaw && _hitData && _temporalHistory[0] && _temporalHistory[1] &&
 			_temporalMeta[0] && _temporalMeta[1] && _spatialTemp && _deferredOut) {
 			return true;
@@ -244,18 +309,17 @@ namespace cs::features
 		try {
 			_resourcesReady.store(false, std::memory_order_release);
 
-			const bool outputChanged = (outputW != _outputWidth || outputH != _outputHeight || !_hizDepth.texture);
-			if (outputChanged) {
-				const UINT hizW = AlignUp(outputW, ssr::kHiZAlignment);
-				const UINT hizH = AlignUp(outputH, ssr::kHiZAlignment);
+			const bool extentChanged = (allocW != _outputWidth || allocH != _outputHeight || !_prevSceneColor.texture);
+			if (extentChanged) {
+				const UINT hizW = AlignUp(allocW, ssr::kHiZAlignment);
+				const UINT hizH = AlignUp(allocH, ssr::kHiZAlignment);
 				// Color pyramid has 6 mips (0..5) -> align to 32 (2^5) for exact power-of-two downsampling.
-				const UINT colorW = AlignUp(outputW, 32u);
-				const UINT colorH = AlignUp(outputH, 32u);
+				const UINT colorW = AlignUp(allocW, 32u);
+				const UINT colorH = AlignUp(allocH, 32u);
 
-				CreateMipChain(device, hizW, hizH, DXGI_FORMAT_R32_FLOAT, ssr::kHiZMipCount,
-					"SSR/HiZDepth", _hizDepth.texture, _hizDepth.uavs);
-				_hizDepth.mipCount = ssr::kHiZMipCount;
-				_hizMip3Staging = CreateComputeTexture(hizW >> 3u, hizH >> 3u, DXGI_FORMAT_R32_FLOAT, "SSR/HiZMip3Staging");
+				// Local Hi-Z allocates lazily only when SharedHiZ MinDepth is unavailable (saves ~19-42 MiB).
+				ReleaseLocalHiZ();
+				_lastHiZSRV = nullptr;
 
 				CreateMipChain(device, colorW, colorH, DXGI_FORMAT_R11G11B10_FLOAT, ssr::kColorMipCount,
 					"SSR/PrevSceneColor", _prevSceneColor.texture, _prevSceneColor.uavs);
@@ -263,16 +327,16 @@ namespace cs::features
 				_prevColorMip3Staging = CreateComputeTexture(colorW >> 3u, colorH >> 3u, DXGI_FORMAT_R11G11B10_FLOAT, "SSR/PrevColorMip3Staging");
 				_prevLinearDepth = CreateComputeTexture(colorW, colorH, DXGI_FORMAT_R16_FLOAT, "SSR/PrevLinearDepth");
 
-				_outputWidth = outputW;
-				_outputHeight = outputH;
+				_outputWidth = allocW;
+				_outputHeight = allocH;
 				_hizAllocWidth = hizW;
 				_hizAllocHeight = hizH;
 				_colorAllocWidth = colorW;
 				_colorAllocHeight = colorH;
 			}
 
-			const UINT traceW = halfRes ? ((outputW + 1u) >> 1u) : outputW;
-			const UINT traceH = halfRes ? ((outputH + 1u) >> 1u) : outputH;
+			const UINT traceW = halfRes ? ((allocW + 1u) >> 1u) : allocW;
+			const UINT traceH = halfRes ? ((allocH + 1u) >> 1u) : allocH;
 
 			_traceRaw = CreateComputeTexture(traceW, traceH, DXGI_FORMAT_R16G16B16A16_FLOAT, "SSR/TraceRaw");
 			_hitData = CreateComputeTexture(traceW, traceH, DXGI_FORMAT_R16G16_FLOAT, "SSR/HitData");
@@ -309,7 +373,7 @@ namespace cs::features
 
 			_resourcesReady.store(true, std::memory_order_release);
 			_failed.store(false, std::memory_order_release);
-			L->info("Resources ready (output={}x{}, trace={}x{}, hiz={}x{}, halfRes={}).",
+			L->info("Resources ready (render={}x{}, trace={}x{}, hiz={}x{}, halfRes={}).",
 				_outputWidth, _outputHeight, _traceAllocWidth, _traceAllocHeight,
 				_hizAllocWidth, _hizAllocHeight, _allocHalfRes);
 			return true;
@@ -435,8 +499,12 @@ namespace cs::features
 	bool ScreenSpaceReflections::BindForwardTrace(ID3D11DeviceContext* a_context) const
 	{
 		const auto* state = cs::engine::GetGraphicsState();
-		const bool ready = state && IsEnabled() && IsInjectionOperational() && _hizBuiltFrame == state->frameCount;
-		auto* depth = ready ? _hizDepth.texture->srv.get() : nullptr;
+		ID3D11ShaderResourceView* hiz = nullptr;
+		if (state && IsEnabled() && IsInjectionOperational() && _hizBuiltFrame == state->frameCount) {
+			hiz = _lastHiZSRV ? _lastHiZSRV : (_hizDepth.texture ? _hizDepth.texture->srv.get() : nullptr);
+		}
+		const bool ready = (hiz != nullptr) && (_constants != nullptr);
+		auto* depth = ready ? hiz : nullptr;
 		auto* constants = ready ? _constants->CB() : nullptr;
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kScreenSpaceReflectionsForwardSlot, 1, &depth);
 		cs::engine::BindInjectionConstantBuffers(a_context, cs::render::kScreenSpaceReflectionsForwardConstantsSlot, 1, &constants);
@@ -471,20 +539,9 @@ namespace cs::features
 	{
 		_deferredProduced.store(false, std::memory_order_relaxed);
 		if (_externalRtOverride.load(std::memory_order_acquire)) {
-			// Release deferred SSR targets strictly on the render thread (~55 MiB reclaimed while RT Reflections runs).
-			if (_traceRaw || _deferredOut) {
-				_traceRaw.reset();
-				_hitData.reset();
-				_temporalHistory[0].reset();
-				_temporalHistory[1].reset();
-				_temporalMeta[0].reset();
-				_temporalMeta[1].reset();
-				_spatialTemp.reset();
-				_deferredOut.reset();
-				_traceAllocWidth = 0;
-				_traceAllocHeight = 0;
-				_historyValid = false;
-				_lastDeferredSRV = nullptr;
+			// Release all idle SSR targets strictly on the render thread (~106-250 MiB reclaimed while RT Reflections runs).
+			if (_traceRaw || _deferredOut || _prevSceneColor.texture || _hizDepth.texture || _waterRaw || _debugOut) {
+				ReleaseAllTargets();
 			}
 			return;
 		}
@@ -560,15 +617,19 @@ namespace cs::features
 			FillBaseConstants(data, *camera, renderW, renderH, traceW, traceH, state->frameCount);
 
 			// Pass 1: Conservative Min-Depth Hi-Z Pyramid (mip 0..6 in 2 TGSM dispatches).
-			// Reuse SharedHiZ MinDepth directly when available (zero duplicate Hi-Z build).
+			// Reuse SharedHiZ MinDepth directly when available (zero duplicate Hi-Z build & zero local Hi-Z VRAM).
 			ID3D11ShaderResourceView* hizSRV = nullptr;
 			if (auto* sharedMin = cs::render::SharedHiZ::GetMinDepthSRV(state->frameCount)) {
 				const auto info = cs::render::SharedHiZ::GetInfo();
 				if (info.allocWidth == _hizAllocWidth && info.allocHeight == _hizAllocHeight) {
 					hizSRV = sharedMin;
+					if (_hizDepth.texture)
+						ReleaseLocalHiZ();
 				}
 			}
 			if (!hizSRV) {
+				if (!EnsureLocalHiZ())
+					return;
 				// Under dynamic resolution / upscaling, clamp dispatch to active extent rounded up to 64px (Mip 6 block).
 				const UINT activeHizW = (std::min)((renderW + 63u) & ~63u, _hizAllocWidth);
 				const UINT activeHizH = (std::min)((renderH + 63u) & ~63u, _hizAllocHeight);
@@ -594,6 +655,7 @@ namespace cs::features
 			} else {
 				_constants->Update(data);
 			}
+			_lastHiZSRV = hizSRV;
 			_hizBuiltFrame = state->frameCount;
 
 			// Pass 2: Deferred & Wetness/Puddle Stochastic GGX VNDF Hi-Z Trace.
@@ -740,12 +802,17 @@ namespace cs::features
 			data.Control[3] = waterTemporalReady ? 1u : 0u;
 			_constants->Update(data);
 
-			ID3D11ShaderResourceView* waterHizSRV = _hizDepth.texture->srv.get();
+			ID3D11ShaderResourceView* waterHizSRV = _hizDepth.texture ? _hizDepth.texture->srv.get() : nullptr;
 			if (auto* sharedMin = cs::render::SharedHiZ::GetMinDepthSRV(state->frameCount)) {
 				const auto info = cs::render::SharedHiZ::GetInfo();
 				if (info.allocWidth == _hizAllocWidth && info.allocHeight == _hizAllocHeight) {
 					waterHizSRV = sharedMin;
 				}
+			}
+			if (!waterHizSRV) {
+				_waterHistoryValid = false;
+				BindWaterOutput(context, nullptr);
+				return;
 			}
 
 			ComputePasses pass(context);
@@ -934,8 +1001,8 @@ namespace cs::features
 			}
 			break;
 		case PreviewMode::kHiZ:
-			if (_hizDepth.texture && _hizDepth.texture->srv) {
-				result.texture = _hizDepth.texture->srv.get();
+			if (auto* hiz = _lastHiZSRV ? _lastHiZSRV : (_hizDepth.texture ? _hizDepth.texture->srv.get() : nullptr)) {
+				result.texture = hiz;
 				result.width = _hizAllocWidth;
 				result.height = _hizAllocHeight;
 			}

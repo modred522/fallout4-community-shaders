@@ -733,6 +733,8 @@ namespace cs::features::scene_engine
 		DistantNanitePass* a_distantNanite,
 		bool a_cacheOnlyC1) noexcept
 	{
+		if (!a_enableStaticCache && _cacheTex)
+			ReleaseStaticCacheResources();
 		if (!a_context || !a_light.shadowMapData || a_light.shadowMapCount == 0u || a_effectiveMask == 0u)
 			return;
 

@@ -526,7 +526,7 @@ namespace cs::render
 		if (!renderW || !renderH)
 			return;
 
-		if (!EnsureResources(graphicsState->screenWidth, graphicsState->screenHeight))
+		if (!EnsureResources(renderW, renderH))
 			return;
 
 		// Rotate MaxDepth ping-pong ring once per frame so previous-frame MaxDepth stays intact until next frame's Phase 1.
@@ -635,7 +635,7 @@ namespace cs::render
 		auto* graphicsState = engine::GetGraphicsState();
 		if (!graphicsState || !graphicsState->screenWidth || !graphicsState->screenHeight)
 			return false;
-		if (!EnsureResources(graphicsState->screenWidth, graphicsState->screenHeight))
+		if (!EnsureResources(a_renderWidth, a_renderHeight))
 			return false;
 
 		// Rotate MaxDepth ring on the first build of this frame so previous-frame MaxDepth stays untouched for Phase 1.

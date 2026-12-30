@@ -45,7 +45,7 @@ groupshared float3 gsScreenPos[kMaxClusterVertsMesh];  // xy = viewport pixel co
 		return;
 
 	// Step 1: Load 1 triangle per lane & reduce exact cluster vertex count.
-	ByteAddressBuffer triIndices = ResourceDescriptorHeap[SrvIndices1.y];
+	Texture2D<uint4> triIndices = ResourceDescriptorHeap[SrvIndices1.y];
 	uint3 triIdx = uint3(0u, 0u, 0u);
 	uint localMaxV = 0u;
 	if (gtid < triCount) {
@@ -75,7 +75,7 @@ groupshared float3 gsScreenPos[kMaxClusterVertsMesh];  // xy = viewport pixel co
 
 	// Step 2: Transform unique vertices ONCE into 1.5 KB shared screen-space buffer (1/256 subpixel snapped).
 	StructuredBuffer<SnanInstance> instances = ResourceDescriptorHeap[SrvIndices0.x];
-	StructuredBuffer<SnanVertex> vertices = ResourceDescriptorHeap[SrvIndices1.x];
+	Texture2D<uint4> vertices = ResourceDescriptorHeap[SrvIndices1.x];
 	SnanInstance inst = instances[pair.x & kInstIdxMask];
 	float3 instTrans = float3(
 		inst.Row0.w - EffectivePosAdjust.x,
@@ -84,7 +84,7 @@ groupshared float3 gsScreenPos[kMaxClusterVertsMesh];  // xy = viewport pixel co
 
 	float2 renderDim = RenderParams.xy;
 	for (uint vi = gtid; vi < vertCount; vi += 64u) {
-		SnanVertex v = vertices[cl.FirstVertex + vi];
+		SnanVertex v = LoadSnanVertex(vertices, cl.FirstVertex + vi);
 		float3 lp = UnpackLocalPosition(cl, v);
 		float3 wp = float3(
 			dot(inst.Row0.xyz, lp) + instTrans.x,

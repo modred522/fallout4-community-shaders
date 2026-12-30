@@ -112,34 +112,49 @@ namespace cs::features::atmosphere
 
 	namespace
 	{
-		// A high cloud texture (Data/Shaders/FO4/Atmosphere/HighClouds), R and G as two channels with its mips.
-		bool LoadCloudTexture(const wchar_t* a_file, DirectX::ScratchImage& a_mips)
+		// A high cloud texture (Data/Shaders/FO4/Atmosphere/HighClouds), R and G as two channels with its mips,
+		// compressed to BC5_UNORM at full resolution (Phase V1-5: 128 MiB -> 64 MiB with identical 2-channel RG sampling).
+		bool LoadCloudTexture(const wchar_t* a_file, DirectX::ScratchImage& a_out)
 		{
 			const std::wstring path = std::wstring(L"Data\\Shaders\\FO4\\Atmosphere\\HighClouds\\") + a_file;
-			DirectX::ScratchImage loaded, converted;
+			DirectX::ScratchImage loaded, converted, mips;
 			// WIC needs COM on this thread (PostProcessing's LUT loader does the same).
 			const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 			const HRESULT read = DirectX::LoadFromWICFile(path.c_str(), DirectX::WIC_FLAGS_IGNORE_SRGB, nullptr, loaded);
 			if (SUCCEEDED(com))
 				CoUninitialize();
-			return SUCCEEDED(read) &&
-			       SUCCEEDED(DirectX::Convert(*loaded.GetImage(0, 0, 0), DXGI_FORMAT_R8G8_UNORM, DirectX::TEX_FILTER_DEFAULT, DirectX::TEX_THRESHOLD_DEFAULT, converted)) &&
-			       SUCCEEDED(DirectX::GenerateMipMaps(*converted.GetImage(0, 0, 0), DirectX::TEX_FILTER_BOX, 0, a_mips));
+			if (FAILED(read) ||
+				FAILED(DirectX::Convert(*loaded.GetImage(0, 0, 0), DXGI_FORMAT_R8G8_UNORM, DirectX::TEX_FILTER_DEFAULT, DirectX::TEX_THRESHOLD_DEFAULT, converted)) ||
+				FAILED(DirectX::GenerateMipMaps(*converted.GetImage(0, 0, 0), DirectX::TEX_FILTER_BOX, 0, mips)))
+				return false;
+			const auto& meta = mips.GetMetadata();
+			if ((meta.width % 4u) == 0u && (meta.height % 4u) == 0u &&
+				SUCCEEDED(DirectX::Compress(
+					mips.GetImages(), mips.GetImageCount(), meta,
+					DXGI_FORMAT_BC5_UNORM,
+					DirectX::TEX_COMPRESS_DEFAULT | DirectX::TEX_COMPRESS_PARALLEL,
+					DirectX::TEX_THRESHOLD_DEFAULT,
+					a_out))) {
+				return true;
+			}
+			a_out = std::move(mips);
+			return true;
 		}
 
-		// The slices as one immutable array, every slice the first's size.
+		// The slices as one immutable array, every slice the first's size and format.
 		winrt::com_ptr<ID3D11ShaderResourceView> MakeCloudArray(ID3D11Device* a_device, const std::vector<DirectX::ScratchImage>& a_slices)
 		{
 			const auto& meta = a_slices[0].GetMetadata();
 			for (const auto& slice : a_slices)
-				if (slice.GetMetadata().width != meta.width || slice.GetMetadata().height != meta.height || slice.GetMetadata().mipLevels != meta.mipLevels)
+				if (slice.GetMetadata().width != meta.width || slice.GetMetadata().height != meta.height ||
+					slice.GetMetadata().mipLevels != meta.mipLevels || slice.GetMetadata().format != meta.format)
 					return nullptr;
 			const D3D11_TEXTURE2D_DESC desc{
 				.Width = static_cast<UINT>(meta.width),
 				.Height = static_cast<UINT>(meta.height),
 				.MipLevels = static_cast<UINT>(meta.mipLevels),
 				.ArraySize = static_cast<UINT>(a_slices.size()),
-				.Format = DXGI_FORMAT_R8G8_UNORM,
+				.Format = meta.format,
 				.SampleDesc = { 1, 0 },
 				.Usage = D3D11_USAGE_IMMUTABLE,
 				.BindFlags = D3D11_BIND_SHADER_RESOURCE,
@@ -256,7 +271,9 @@ namespace cs::features::atmosphere
 			DirectX::ScratchImage mips;
 			if (!LoadCloudTexture(file, mips))
 				return false;
-			if (!slices.empty() && (mips.GetMetadata().width != slices[0].GetMetadata().width || mips.GetMetadata().height != slices[0].GetMetadata().height))
+			if (!slices.empty() && (mips.GetMetadata().width != slices[0].GetMetadata().width ||
+									   mips.GetMetadata().height != slices[0].GetMetadata().height ||
+									   mips.GetMetadata().format != slices[0].GetMetadata().format))
 				return false;
 			slices.push_back(std::move(mips));
 		}
@@ -267,7 +284,7 @@ namespace cs::features::atmosphere
 			.Height = static_cast<UINT>(meta.height),
 			.MipLevels = static_cast<UINT>(meta.mipLevels),
 			.ArraySize = kHighCloudSlices,
-			.Format = DXGI_FORMAT_R8G8_UNORM,
+			.Format = meta.format,
 			.SampleDesc = { 1, 0 },
 			.Usage = D3D11_USAGE_IMMUTABLE,
 			.BindFlags = D3D11_BIND_SHADER_RESOURCE,

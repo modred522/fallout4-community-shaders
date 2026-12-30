@@ -265,12 +265,16 @@ namespace cs::features
 			cs::render::annotation::SetName(
 				_pointBorderSampler.get(), "ScreenSpaceShadows/PointBorder.Sampler");
 
-			render::Extent required;
-			render::Extent allocation;
-			if (!TryGetMaskExtents(required, allocation)) {
-				throw std::runtime_error("graphics state has no screen dimensions");
+			// Phase V1-4: Defer _maskTexture allocation while DXR RT Sun Shadows owns shadows;
+			// OnPreDeferredLights allocates/resizes it on demand when ScreenSpaceShadows actually runs.
+			if (!_externalRtOverride.load(std::memory_order_acquire)) {
+				render::Extent required;
+				render::Extent allocation;
+				if (!TryGetMaskExtents(required, allocation)) {
+					throw std::runtime_error("graphics state has no screen dimensions");
+				}
+				CreateMaskTexture(allocation.width, allocation.height);
 			}
-			CreateMaskTexture(allocation.width, allocation.height);
 			_resourcesReady.store(true, std::memory_order_release);
 			L->info("Resources ready ({}x{}).", _allocWidth, _allocHeight);
 			return true;

@@ -150,9 +150,9 @@ namespace cs::features::tactical_optics
 		// Optional comma-separated EditorID tokens to also intercept third-party NVG mod IMADs.
 		std::string customImadTokens;
 
-		// Independent hotkeys (conflict-free defaults; empty disables hotkey).
-		std::string toggleHotkey = "Alt+N";
-		std::string cycleModeHotkey = "Alt+M";
+		// Optional hotkeys (disabled by default so only the panel hotkey is occupied).
+		std::string toggleHotkey;
+		std::string cycleModeHotkey;
 
 		// NV1: Gen 3+ Low-Light Image Intensifier parameters.
 		// Gain in EV stops applied to unclipped linear HDR scene luminance (default +5.2 EV = ~37x).
@@ -206,8 +206,8 @@ namespace cs::features::tactical_optics
 			settings::ChoiceField{ "VanillaNightVisionMode", "Perk / NVG replacement mode", &Settings::vanillaNightVisionMode, kActiveModeChoices }.Help("Optics mode activated when Night Person perk or a third-party NVG IMAD triggers."),
 			settings::ChoiceField{ "ScopeNightVisionMode", "Scope replacement mode", &Settings::scopeNightVisionMode, kActiveModeChoices }.Help("Optics mode activated when aiming through a night vision weapon scope."),
 			settings::Field{ "CustomImadTokens", "Extra IMAD keywords", &Settings::customImadTokens }.Help("Optional comma-separated EditorID substrings to intercept third-party NVG/thermal mod ImageSpaceModifiers."),
-			settings::Field{ "ToggleHotkey", "Toggle hotkey", &Settings::toggleHotkey }.Help("Hotkey to toggle tactical optics on/off (default Alt+N; empty disables)."),
-			settings::Field{ "CycleModeHotkey", "Cycle mode hotkey", &Settings::cycleModeHotkey }.Help("Hotkey to cycle through NVG and Thermal modes (default Alt+M; empty disables)."),
+			settings::Field{ "ToggleHotkey", "Toggle hotkey", &Settings::toggleHotkey }.Help("Optional hotkey to toggle tactical optics on/off (empty by default; disabled when empty)."),
+			settings::Field{ "CycleModeHotkey", "Cycle mode hotkey", &Settings::cycleModeHotkey }.Help("Optional hotkey to cycle through NVG and Thermal modes (empty by default; disabled when empty)."),
 			settings::Field{ "NvgGainEV", "NVG gain (EV)", &Settings::nvgGainEV, settings::Range{ 1.0f, 8.0f }, settings::Range{ 1.0f, 8.0f } }.Help("Photocathode amplification in stops applied to linear HDR scene radiance."),
 			settings::Field{ "NvgAutoGate", "Auto-gating", &Settings::nvgAutoGate, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("Automatic Brightness Control that gates down tube gain in bright daylight or near lamps."),
 			settings::Field{ "NvgNoise", "Shot noise", &Settings::nvgNoise, settings::Range{ 0.0f, 1.0f }, settings::Range{ 0.0f, 1.0f } }.Help("Luminance-dependent photon shot noise and micro-channel-plate scintillation."),

@@ -13,6 +13,7 @@
 #include "Render/OverlayShape.h"
 #include "Render/PrepassExtraTargets.h"
 #include "Render/PrepassTechnique.h"
+#include "Render/RenderExtents.h"
 #include "Render/RenderHooks.h"
 #include "Render/RendererContext.h"
 #include "Render/ShaderObservers.h"
@@ -28,6 +29,7 @@
 #include "RE/B/BSRenderPass.h"
 #include "RE/N/NiRTTI.h"
 
+#include <algorithm>
 #include <bit>
 #include <cstring>
 #include <filesystem>
@@ -304,10 +306,17 @@ namespace cs::features
 		D3D11_SHADER_RESOURCE_VIEW_DESC srcSrvDesc{};
 		albedoSrv->GetDesc(&srcSrvDesc);
 
-		if (!_albedoSnapshotTex || _albedoSnapW != srcDesc.Width || _albedoSnapH != srcDesc.Height || _albedoSnapFmt != srcDesc.Format) {
+		const auto renderExt = render::GetRenderResolution().render;
+		const UINT snapW = (srcDesc.SampleDesc.Count == 1u && renderExt.IsValid()) ? (std::min)(renderExt.width, srcDesc.Width) : srcDesc.Width;
+		const UINT snapH = (srcDesc.SampleDesc.Count == 1u && renderExt.IsValid()) ? (std::min)(renderExt.height, srcDesc.Height) : srcDesc.Height;
+
+		if (!_albedoSnapshotTex || _albedoSnapW != snapW || _albedoSnapH != snapH || _albedoSnapFmt != srcDesc.Format) {
 			_albedoSnapshotSRV = nullptr;
 			_albedoSnapshotTex = nullptr;
 			D3D11_TEXTURE2D_DESC dstDesc = srcDesc;
+			dstDesc.Width = snapW;
+			dstDesc.Height = snapH;
+			dstDesc.MipLevels = 1u;
 			dstDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 			dstDesc.MiscFlags = 0u;
 			dstDesc.CPUAccessFlags = 0u;
@@ -318,11 +327,16 @@ namespace cs::features
 				_albedoSnapshotTex = nullptr;
 				return;
 			}
-			_albedoSnapW = srcDesc.Width;
-			_albedoSnapH = srcDesc.Height;
+			_albedoSnapW = snapW;
+			_albedoSnapH = snapH;
 			_albedoSnapFmt = srcDesc.Format;
 		}
-		context->CopyResource(_albedoSnapshotTex.get(), albedoTex);
+		if (snapW == srcDesc.Width && snapH == srcDesc.Height) {
+			context->CopyResource(_albedoSnapshotTex.get(), albedoTex);
+		} else {
+			const D3D11_BOX box{ 0u, 0u, 0u, snapW, snapH, 1u };
+			context->CopySubresourceRegion(_albedoSnapshotTex.get(), 0u, 0u, 0u, 0u, albedoTex, 0u, &box);
+		}
 	}
 
 	void VanillaPBR::BindCompositeInputs(ID3D11DeviceContext* a_context) const

@@ -119,6 +119,9 @@ namespace cs::features
 		bool ValidateInjectionPrerequisites(std::string& a_error) override { return RequireSharedData(a_error); }
 		bool CompileShaders(Shaders& a_out, std::string* a_error = nullptr) const;
 		bool EnsureResources();
+		bool EnsureLocalHiZ();
+		void ReleaseLocalHiZ() noexcept;
+		void ReleaseAllTargets() noexcept;
 		void InvalidateHistory() noexcept;
 		void FillBaseConstants(
 			ssr::Constants& a_out,
@@ -162,6 +165,7 @@ namespace cs::features
 
 		ID3D11ShaderResourceView* _lastDeferredSRV = nullptr;
 		ID3D11ShaderResourceView* _lastWaterSRV = nullptr;
+		ID3D11ShaderResourceView* _lastHiZSRV = nullptr;
 
 		// Cached Frame N-1 camera & viewport state for disocclusion & virtual-hit reprojection.
 		DirectX::XMFLOAT4X4 _prevView{};

@@ -1101,12 +1101,36 @@ int main(int a_argc, char** a_argv)
 					a_srv = sa.index;
 				};
 
-				winrt::com_ptr<ID3D12Resource> rInst, rCl, rVert, rIdx, rMat, rVisCl;
-				std::uint32_t sInst = 0, sCl = 0, sVert = 0, sIdx = 0, sMat = 0, sVisCl = 0;
+				auto makeSharedUint4Tex = [&](const void* a_data, std::size_t a_bytes, std::uint32_t a_width, const char* a_name) {
+					const std::size_t rowBytes = static_cast<std::size_t>(a_width) * 16u;
+					const std::uint32_t h = static_cast<std::uint32_t>(((a_bytes + rowBytes - 1u) / rowBytes));
+					std::vector<std::uint8_t> padded(rowBytes * h, 0u);
+					std::memcpy(padded.data(), a_data, a_bytes);
+					D3D11_TEXTURE2D_DESC td{};
+					td.Width = a_width;
+					td.Height = h;
+					td.MipLevels = 1;
+					td.ArraySize = 1;
+					td.Format = DXGI_FORMAT_R32G32B32A32_UINT;
+					td.SampleDesc.Count = 1;
+					td.Usage = D3D11_USAGE_DEFAULT;
+					td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+					auto tex = SharedChannelTexture::Create(dev11.get(), dev, td, a_name, SharedOrigin::kD3D11, &descriptors, &ConsoleLog);
+					if (tex && tex->texture11) {
+						ctx11->UpdateSubresource(tex->texture11.get(), 0u, nullptr, padded.data(), static_cast<UINT>(rowBytes), 0u);
+					}
+					return tex;
+				};
+
+				winrt::com_ptr<ID3D12Resource> rInst, rCl, rMat, rVisCl;
+				std::uint32_t sInst = 0, sCl = 0, sMat = 0, sVisCl = 0;
 				makeUpSrv(&inst, sizeof(inst), sizeof(inst), false, rInst, sInst);
 				makeUpSrv(&cl, sizeof(cl), sizeof(cl), false, rCl, sCl);
-				makeUpSrv(verts.data(), sizeof(verts), sizeof(TestSnanVertex), false, rVert, sVert);
-				makeUpSrv(triBytes, sizeof(triBytes), 4u, true, rIdx, sIdx);
+				auto sharedVert = makeSharedUint4Tex(verts.data(), sizeof(verts), 4096u, "TestNaniteSharedVerts");
+				auto sharedIdx = makeSharedUint4Tex(triBytes, sizeof(triBytes), 2048u, "TestNaniteSharedTriIdx");
+				CHECK(sharedVert && sharedIdx);
+				const std::uint32_t sVert = sharedVert ? sharedVert->srvIndex12 : kInvalidDescriptorIndex;
+				const std::uint32_t sIdx = sharedIdx ? sharedIdx->srvIndex12 : kInvalidDescriptorIndex;
 				makeUpSrv(&mat, sizeof(mat), sizeof(mat), false, rMat, sMat);
 				makeUpSrv(visPair, sizeof(visPair), 8u, false, rVisCl, sVisCl);
 
@@ -1156,6 +1180,8 @@ int main(int a_argc, char** a_argv)
 				{
 					InteropBatchScope batch(nl);
 					batch.Use(*nearRevZ, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+					batch.Use(*sharedVert, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+					batch.Use(*sharedIdx, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 					batch.Use(*sharedVisTex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
 					auto tr = [&](ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
@@ -1309,11 +1335,14 @@ int main(int a_argc, char** a_argv)
 						meshArgsWords[144u / 4u + 2u] = 1u;  // gz
 						meshArgsWords[144u / 4u + 3u] = 1u;  // exact cluster count
 
-						winrt::com_ptr<ID3D12Resource> rMCl, rMVert, rMIdx, rMArgs;
-						std::uint32_t sMCl = 0, sMVert = 0, sMIdx = 0, sMArgs = 0;
+						winrt::com_ptr<ID3D12Resource> rMCl, rMArgs;
+						std::uint32_t sMCl = 0, sMArgs = 0;
 						makeUpSrv(&mCl, sizeof(mCl), sizeof(mCl), false, rMCl, sMCl);
-						makeUpSrv(mVerts.data(), sizeof(mVerts), sizeof(TestSnanVertex), false, rMVert, sMVert);
-						makeUpSrv(mTriBytes, sizeof(mTriBytes), 4u, true, rMIdx, sMIdx);
+						auto sharedMVert = makeSharedUint4Tex(mVerts.data(), sizeof(mVerts), 4096u, "TestNaniteSharedMVerts");
+						auto sharedMIdx = makeSharedUint4Tex(mTriBytes, sizeof(mTriBytes), 2048u, "TestNaniteSharedMTriIdx");
+						CHECK(sharedMVert && sharedMIdx);
+						const std::uint32_t sMVert = sharedMVert ? sharedMVert->srvIndex12 : kInvalidDescriptorIndex;
+						const std::uint32_t sMIdx = sharedMIdx ? sharedMIdx->srvIndex12 : kInvalidDescriptorIndex;
 						makeUpSrv(meshArgsWords.data(), sizeof(meshArgsWords), 4u, true, rMArgs, sMArgs);
 
 						TestNaniteCb mcb = ncb;
@@ -1334,6 +1363,8 @@ int main(int a_argc, char** a_argv)
 						{
 							InteropBatchScope batch(ml);
 							batch.Use(*nearRevZ, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+							batch.Use(*sharedMVert, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+							batch.Use(*sharedMIdx, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 							batch.Use(*sharedVisTex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
 							auto tr = [&](ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
@@ -1472,6 +1503,8 @@ int main(int a_argc, char** a_argv)
 							{
 								InteropBatchScope batch(sl);
 								batch.Use(*nearRevZ, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+								batch.Use(*sharedMVert, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+								batch.Use(*sharedMIdx, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 								batch.Use(*sharedVisTex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
 								auto tr = [&](ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
@@ -1577,7 +1610,11 @@ int main(int a_argc, char** a_argv)
 							mfInt = sfInt;
 						}
 
-						for (std::uint32_t idx : { sMCl, sMVert, sMIdx, sMArgs }) {
+						if (sharedMVert)
+							sharedMVert->RetireDeferred(queues.DeferredRelease(), &descriptors, mfInt);
+						if (sharedMIdx)
+							sharedMIdx->RetireDeferred(queues.DeferredRelease(), &descriptors, mfInt);
+						for (std::uint32_t idx : { sMCl, sMArgs }) {
 							descriptors.FreePersistentDeferred(idx, queues.DeferredRelease(), mfInt);
 						}
 						nfInt = mfInt;
@@ -1587,7 +1624,11 @@ int main(int a_argc, char** a_argv)
 				nearRevZ->RetireDeferred(queues.DeferredRelease(), &descriptors, nfInt);
 				sharedVisClusters->RetireDeferred(queues.DeferredRelease(), &descriptors, nfInt);
 				sharedVisTex->RetireDeferred(queues.DeferredRelease(), &descriptors, nfInt);
-				for (std::uint32_t idx : { sInst, sCl, sVert, sIdx, sMat, sVisCl, sRevZ, sPayload }) {
+				if (sharedVert)
+					sharedVert->RetireDeferred(queues.DeferredRelease(), &descriptors, nfInt);
+				if (sharedIdx)
+					sharedIdx->RetireDeferred(queues.DeferredRelease(), &descriptors, nfInt);
+				for (std::uint32_t idx : { sInst, sCl, sMat, sVisCl, sRevZ, sPayload }) {
 					descriptors.FreePersistentDeferred(idx, queues.DeferredRelease(), nfInt);
 				}
 			}

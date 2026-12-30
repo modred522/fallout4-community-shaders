@@ -41,14 +41,14 @@ VisVSOut main(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
 	}
 
 	StructuredBuffer<SnanInstance> instances = ResourceDescriptorHeap[SrvIndices0.x];
-	StructuredBuffer<SnanVertex> vertices = ResourceDescriptorHeap[SrvIndices1.x];
-	ByteAddressBuffer triIndices = ResourceDescriptorHeap[SrvIndices1.y];
+	Texture2D<uint4> vertices = ResourceDescriptorHeap[SrvIndices1.x];
+	Texture2D<uint4> triIndices = ResourceDescriptorHeap[SrvIndices1.y];
 
 	uint instIdx = pair.x & kInstIdxMask;
 	uint ditherCode = pair.x >> 24u;
 	SnanInstance inst = instances[instIdx];
 	uint localV = LoadTriVertexIndex(triIndices, cl.FirstTriByte, vertexId);
-	SnanVertex v = vertices[cl.FirstVertex + localV];
+	SnanVertex v = LoadSnanVertex(vertices, cl.FirstVertex + localV);
 	float3 lp = UnpackLocalPosition(cl, v);
 
 	float3 currWorldPos = float3(
