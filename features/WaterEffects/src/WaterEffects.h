@@ -305,6 +305,8 @@ namespace cs::features
 		bool _rippleInitFailed = false;
 		bool _rippleInitialized = false;
 		bool _rippleForceClear = true;
+		bool _rippleHasEnergy = false;
+		std::uint32_t _rippleQuietSteps = 0u;
 		std::uint32_t _rippleLastFrame = UINT32_MAX;
 		std::uint64_t _rippleLastSpaceId = 0u;
 		std::int64_t _rippleOriginTexX = 0;

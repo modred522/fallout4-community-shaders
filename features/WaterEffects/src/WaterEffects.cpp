@@ -1806,6 +1806,7 @@ namespace cs::features
 		// On alternate high-FPS (>60 fps) or paused frames with 0 substeps and no reset, keep the existing
 		// WaterInteractionMap and integer-texel world origin pinned in place (zero scroll jitter, 0.00 ms GPU cost).
 		if (!needReset && substeps == 0u) {
+			cs::render::profiling::MarkPassSkipped("WaterEffects::InteractiveRipples_512");
 			return;
 		}
 
@@ -2035,6 +2036,55 @@ namespace cs::features
 		cbData.controlParams[0] = static_cast<float>(emitterCount);
 		cbData.controlParams[1] = needReset ? 1.0f : 0.0f;
 		cbData.controlParams[3] = 0.962f;  // 60 Hz wakeFoam decay (~1.2 s wispy trailing bubble mist)
+
+		// Phase O1-1: Quiescent auto-sleep (bit-exact zero-loss).
+		// When buffers are already exact zero and no actor is wading (emitterCount == 0), skip all 512^2 PDE
+		// dispatches (0.000 ms GPU). After the last wader exits water, let waves decay 600 substeps (10 s @ 60 Hz:
+		// 0.990^600 = 0.0024 amplitude, 0.962^600 < 1e-10 foam), then cleanly zero UAVs and enter sleep.
+		constexpr std::uint32_t kRippleQuiescentSteps = 600u;
+		auto clearRippleBuffersToZero = [&]() {
+			const float zero4[4]{ 0.0f, 0.0f, 0.0f, 0.0f };
+			ID3D11ShaderResourceView* nullSrv1[1]{ nullptr };
+			cs::engine::BindFrameShaderResources(a_context, cs::engine::ShaderStage::kPixel, cs::render::kWaterRipplesSlot.first, 1u, nullSrv1);
+			if (_rippleState[0].uav)
+				a_context->ClearUnorderedAccessViewFloat(_rippleState[0].uav.get(), zero4);
+			if (_rippleState[1].uav)
+				a_context->ClearUnorderedAccessViewFloat(_rippleState[1].uav.get(), zero4);
+			if (_rippleOutput.uav)
+				a_context->ClearUnorderedAccessViewFloat(_rippleOutput.uav.get(), zero4);
+			_rippleHasEnergy = false;
+			_rippleQuietSteps = 0u;
+			_rippleInitialized = true;
+			_rippleForceClear = false;
+			_rippleReady.store(true, std::memory_order_release);
+		};
+
+		if (emitterCount > 0u) {
+			_rippleHasEnergy = true;
+			_rippleQuietSteps = 0u;
+		} else {
+			if (!_rippleInitialized || _rippleForceClear || needReset) {
+				if (!_rippleInitialized || _rippleForceClear || _rippleHasEnergy) {
+					clearRippleBuffersToZero();
+				} else {
+					_rippleInitialized = true;
+					_rippleForceClear = false;
+					_rippleReady.store(true, std::memory_order_release);
+				}
+				cs::render::profiling::MarkPassSkipped("WaterEffects::InteractiveRipples_512");
+				return;
+			}
+			if (!_rippleHasEnergy) {
+				cs::render::profiling::MarkPassSkipped("WaterEffects::InteractiveRipples_512");
+				return;
+			}
+			_rippleQuietSteps += substeps;
+			if (_rippleQuietSteps >= kRippleQuiescentSteps) {
+				clearRippleBuffersToZero();
+				cs::render::profiling::MarkPassSkipped("WaterEffects::InteractiveRipples_512");
+				return;
+			}
+		}
 
 		cs::render::annotation::ScopedEvent annotation("WaterEffects::InteractiveRipples_512");
 
@@ -2735,6 +2785,8 @@ namespace cs::features
 			} else {
 				cs::render::profiling::MarkPassSkipped("WaterEffects::InteractiveRipples_512");
 				_rippleForceClear = true;
+				_rippleHasEnergy = false;
+				_rippleQuietSteps = 0u;
 				_rippleReady.store(false, std::memory_order_release);
 			}
 			const bool useEwCaustics = active && _causticsEWReady.load(std::memory_order_acquire) && _causticsEWSrv;

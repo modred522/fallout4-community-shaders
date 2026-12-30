@@ -491,10 +491,7 @@ namespace cs::features
 	{
 		_externalDxrNeedScene.store(a_needScene, std::memory_order_release);
 		_externalDxrSingleBatch.store(a_driveSingleBatch, std::memory_order_release);
-		const bool prevSuppress = _externalSuppressShadowCache.exchange(a_suppressStaticShadowCache, std::memory_order_acq_rel);
-		if (a_suppressStaticShadowCache && !prevSuppress) {
-			_shadowPass.ReleaseGpuResources();
-		}
+		_externalSuppressShadowCache.store(a_suppressStaticShadowCache, std::memory_order_release);
 	}
 
 	bool SceneEngine::TryGetSnanSceneDescriptor(render::d3d12::SnanSceneDescriptor& a_out) const noexcept
@@ -658,8 +655,9 @@ namespace cs::features
 
 		if (auto* context = engine::GetImmediateContext()) {
 			const bool rtOwnsSunShadows = _externalSuppressShadowCache.load(std::memory_order_acquire);
-			const bool allowStaticCache = _settings.StaticSunShadowCache && !rtOwnsSunShadows;
-			// When DXR 1.1 RT Sun Shadows is active it traces 2 km .snan directly; skip D3D11 distant shadow cascades.
+			// Phase O1-4: When DXR 1.1 RT Sun Shadows is active it traces 2 km .snan directly and skips Cascade 2;
+			// keep a compact 1-slice StaticSunShadowCache for Cascade 1 (~8 MiB) so forward/froxel shadows don't redraw C1 every frame.
+			const bool allowStaticCache = _settings.StaticSunShadowCache;
 			auto* distantPass = (!rtOwnsSunShadows && _settings.DistantNanite && _settings.DistantNaniteShadows) ? &_distantNanitePass : nullptr;
 			_shadowPass.Render(
 				context,
@@ -667,7 +665,8 @@ namespace cs::features
 				a_effectiveMask,
 				_settings.SubTexelShadowThreshold,
 				allowStaticCache,
-				distantPass);
+				distantPass,
+				rtOwnsSunShadows);
 		}
 	}
 

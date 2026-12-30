@@ -48,7 +48,8 @@ namespace cs::features::scene_engine
 			std::uint32_t a_effectiveMask,
 			float a_subTexelThreshold,
 			bool a_enableStaticCache,
-			DistantNanitePass* a_distantNanite = nullptr) noexcept;
+			DistantNanitePass* a_distantNanite = nullptr,
+			bool a_cacheOnlyC1 = false) noexcept;
 
 		bool ReloadShaders(std::string* a_error = nullptr) noexcept;
 		void InvalidateStaticCache() noexcept;
@@ -69,7 +70,7 @@ namespace cs::features::scene_engine
 		};
 
 		bool EnsureCascadeDSVs(ID3D11Texture2D* a_texture, std::uint32_t a_count) noexcept;
-		bool EnsureStaticCacheResources(DXGI_FORMAT a_engineFormat, std::uint32_t a_width, std::uint32_t a_height) noexcept;
+		bool EnsureStaticCacheResources(DXGI_FORMAT a_engineFormat, std::uint32_t a_width, std::uint32_t a_height, bool a_cacheOnlyC1) noexcept;
 		bool CompileCompositeShaders(std::string* a_error) noexcept;
 		void ReleaseStaticCacheResources() noexcept;
 		void PollVramBudget() noexcept;
@@ -117,7 +118,8 @@ namespace cs::features::scene_engine
 		std::array<winrt::com_ptr<ID3D11DepthStencilView>, kCachedCascadeCount> _cacheDSVs{};
 		std::uint32_t _cacheWidth = 0;
 		std::uint32_t _cacheHeight = 0;
-		std::uint32_t _cacheSliceCount = 0;  // 0 = disabled, 1 = Cascade 2 only, 2 = Cascades 1 & 2
+		std::uint32_t _cacheSliceCount = 0;  // 0 = disabled, 1 = C1-only (when _cacheOnlyC1) or C2-only, 2 = Cascades 1 & 2
+		bool _cacheOnlyC1 = false;
 		DXGI_FORMAT _cacheTexFormat = DXGI_FORMAT_UNKNOWN;
 		std::uint64_t _cacheBytesUsed = 0;
 

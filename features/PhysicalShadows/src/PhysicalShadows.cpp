@@ -353,6 +353,18 @@ namespace cs::features
 
 	std::uint32_t PhysicalShadows::PreSunShadowAccumulate(RE::BSShadowDirectionalLight& a_light) noexcept
 	{
+		// Phase O1-4: When DXR 1.1 RT Sun Shadows owns deferred shadows, no shader reads Cascade 2
+		// (SunCascadeMirror only copies C0 & C1 for forward water/effects/volumetrics). Once C2 metadata
+		// is populated by the engine, skip Cascade 2 CPU culling & draw 100% of frames.
+		if (_externalRtOverride.load(std::memory_order_acquire) &&
+			a_light.shadowMapCount >= 3u &&
+			a_light.shadowMapData &&
+			a_light.shadowMapData[2].worldUnitsPerTexel > 0.0f &&
+			std::isfinite(a_light.splitDistances[2]) &&
+			a_light.splitDistances[2] > a_light.splitDistances[1]) {
+			_c2Cache.skippedAccumulate = true;
+			return 2u;
+		}
 		if (ShouldSkipCascade2(a_light)) {
 			// Skip Cascade 2 CPU culling & BSRenderPass accumulation at the source so shadowMapData[2].accumulator stays empty.
 			_c2Cache.skippedAccumulate = true;
@@ -379,6 +391,16 @@ namespace cs::features
 	{
 		if ((a_effectiveMask & 4u) != 0u) {
 			_c2Cache.pendingAccumulateDrain = false;
+		}
+		if (_externalRtOverride.load(std::memory_order_acquire)) {
+			if (_c2Cache.texture) {
+				_c2Cache.texture = nullptr;
+				_c2Cache.width = 0;
+				_c2Cache.height = 0;
+				_c2Cache.format = DXGI_FORMAT_UNKNOWN;
+			}
+			InvalidateCascade2Cache();
+			return;
 		}
 		const bool cacheEnabled = IsEnabled() && IsHealthy() && _settings.CachedCascade2 && _settings.CachedCascade2Interval >= 2u;
 		if (!cacheEnabled && a_effectiveMask != 3u) {

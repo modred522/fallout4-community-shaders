@@ -26,6 +26,7 @@
 #include "Render/CanonicalDepth.h"
 #include "Render/Engine.h"
 #include "Render/FeatureShaderBindings.h"
+#include "Render/FrameProfiler.h"
 #include "Render/RenderExtents.h"
 #include "Render/RenderHooks.h"
 #include "Render/RendererContext.h"
@@ -105,6 +106,11 @@ namespace cs::features
 		_debugPreviewEnabled.store(
 			a_view == "shadow_mask",
 			std::memory_order_release);
+	}
+
+	void ScreenSpaceShadows::SetExternalSunShadowOverride(bool a_active) noexcept
+	{
+		_externalRtOverride.store(a_active, std::memory_order_release);
 	}
 
 	FeatureDebugTexture
@@ -215,8 +221,13 @@ namespace cs::features
 
 	void ScreenSpaceShadows::WriteSharedData(render::SharedFeatureDataCB&, render::FO4SharedDataCB& a_fo4)
 	{
-		// Refreshed before DeferredLights; gating on IsEnabled && IsFullSky avoids 1-frame stale shadows on interior cuts.
-		a_fo4.EnabledScreenSpaceShadows = (IsEnabled() && cs::engine::IsFullSky() && _maskBound.load(std::memory_order_relaxed)) ? 1u : 0u;
+		// Refreshed before DeferredLights; gating on IsEnabled && IsFullSky && !RT override avoids stale or doubled shadows.
+		a_fo4.EnabledScreenSpaceShadows = (IsEnabled() &&
+											  !_externalRtOverride.load(std::memory_order_acquire) &&
+											  cs::engine::IsFullSky() &&
+											  _maskBound.load(std::memory_order_relaxed)) ?
+		                                      1u :
+		                                      0u;
 	}
 
 	bool ScreenSpaceShadows::EnsureResources()
@@ -326,8 +337,20 @@ namespace cs::features
 	{
 		_realMaskReadyForDraw = false;
 		_dispatchedLastFrame.store(0, std::memory_order_relaxed);
-		if (!_registrationsReady.load(std::memory_order_acquire) || !IsEnabled() || !cs::engine::IsFullSky())
+		auto markSkipped = []() {
+			cs::render::profiling::MarkPassSkipped("ScreenSpaceShadows::ClearMask");
+			cs::render::profiling::MarkPassSkipped("ScreenSpaceShadows::Raymarch");
+		};
+		const bool rtOverride = _externalRtOverride.load(std::memory_order_acquire);
+		if (!_registrationsReady.load(std::memory_order_acquire) || !IsEnabled() || rtOverride || !cs::engine::IsFullSky()) {
+			if (rtOverride && _maskTexture && !_debugPreviewEnabled.load(std::memory_order_acquire)) {
+				_maskTexture.reset();
+				_allocWidth = 0;
+				_allocHeight = 0;
+			}
+			markSkipped();
 			return;
+		}
 
 		render::Extent required;
 		render::Extent allocation;

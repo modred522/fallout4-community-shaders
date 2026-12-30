@@ -32,8 +32,10 @@ namespace cs::features::atmosphere
 		float interiorParams[4];           // InteriorParams: x flags (asfloat), y airBounce, z skylightGain, w reserved
 		std::int32_t giBrickOrigin[2][4];  // GiBrickOrigin: C0 & C1 voxel brick origins for anti-wall-leak occlusion
 		float giVoxelSizes[4];             // GiVoxelSizes: x C0 voxel units, y C1 voxel units, zw unused
+		float hizParams[4];                // HiZParams: x flags (asfloat: bit0=curr, bit1=prev), y mip, zw maxMipTexel
+		float hizViewport[4];              // HiZViewport: xy activeRenderDim, z cellPx, w halfCellPx
 	};
-	static_assert(sizeof(FroxelConstants) == 144);
+	static_assert(sizeof(FroxelConstants) == 176);
 
 	// SkyFogCube (b0), FO4/Atmosphere/SkyFogCS.hlsl.
 	struct alignas(16) SkyFogConstants

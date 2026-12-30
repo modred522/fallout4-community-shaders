@@ -21,6 +21,7 @@
 #include "Render/SubstrateSlots.h"
 #include "SceneEngine.h"
 #include "ScreenSpaceReflections.h"
+#include "ScreenSpaceShadows.h"
 #include "Telemetry/Telemetry.h"
 
 #include <RE/T/TES.h>
@@ -143,6 +144,9 @@ namespace cs::features
 			_lastSunOverride = a_sun;
 			if (auto* ps = PhysicalShadows::GetSingleton()) {
 				ps->SetExternalSunShadowOverride(a_sun);
+			}
+			if (auto* sss = ScreenSpaceShadows::GetSingleton()) {
+				sss->SetExternalSunShadowOverride(a_sun);
 			}
 		}
 		if (a_gi != _lastGiOverride) {

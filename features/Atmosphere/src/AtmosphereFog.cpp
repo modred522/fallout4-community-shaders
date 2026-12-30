@@ -13,6 +13,7 @@
 #include "Render/FrameProfiler.h"
 #include "Render/RenderExtents.h"
 #include "Render/RendererContext.h"
+#include "Render/Scene/SharedHiZ.h"
 #include "Render/SharedData.h"
 #include "Render/SkyReflectionCube.h"
 #include "Render/SubstrateSlots.h"
@@ -342,6 +343,29 @@ namespace cs::features
 			}
 		}
 
+		// Phase O1-3: Conservative SharedHiZMax depth-bounds culling (current frame skip + previous frame disocclusion reject).
+		const auto hizInfo = cs::render::SharedHiZ::GetInfo();
+		const std::uint32_t curFrame = cs::engine::GetFrameCount();
+		ID3D11ShaderResourceView* currHiZ =
+			(hizInfo.maxBuiltFrame == curFrame && hizInfo.activeWidth == a_width && hizInfo.activeHeight == a_height &&
+				hizInfo.maxMip0Width > 0u && hizInfo.maxMip0Height > 0u) ?
+				cs::render::SharedHiZ::GetCurrentMaxDepthSRV() :
+				nullptr;
+		ID3D11ShaderResourceView* prevHiZ =
+			(currHiZ && hizInfo.hasPrevMax) ? cs::render::SharedHiZ::GetPreviousMaxDepthSRV() : nullptr;
+		const std::uint32_t hizMip = (_froxelTile <= 16u) ? 4u : 5u;
+		const std::uint32_t mipW = (std::max)(hizInfo.maxMip0Width >> hizMip, 1u);
+		const std::uint32_t mipH = (std::max)(hizInfo.maxMip0Height >> hizMip, 1u);
+		const std::uint32_t activeMipW = (std::min)((a_width + ((2u << hizMip) - 1u)) >> (hizMip + 1u), mipW);
+		const std::uint32_t activeMipH = (std::min)((a_height + ((2u << hizMip) - 1u)) >> (hizMip + 1u), mipH);
+		std::uint32_t hizFlags = 0u;
+		if (currHiZ && activeMipW > 0u && activeMipH > 0u) {
+			hizFlags |= 1u;
+			if (prevHiZ)
+				hizFlags |= 2u;
+		}
+		const float cellPx = static_cast<float>(2u << hizMip);
+
 		FroxelCB data{
 			.dims = { _froxelDims[0], _froxelDims[1], _froxelDims[2], _froxelFrame },
 			.placement = { activeRangeKm, Halton(_froxelFrame % 64 + 1, 2), Halton(_froxelFrame % 64 + 1, 3) - 0.5f,
@@ -354,13 +378,15 @@ namespace cs::features
 			.giBrickOrigin = {
 				{ giBindings.brickOrigin[0][0], giBindings.brickOrigin[0][1], giBindings.brickOrigin[0][2], giBindings.brickOrigin[0][3] },
 				{ giBindings.brickOrigin[1][0], giBindings.brickOrigin[1][1], giBindings.brickOrigin[1][2], giBindings.brickOrigin[1][3] } },
-			.giVoxelSizes = { giBindings.voxelSizes[0], giBindings.voxelSizes[1], 0.0f, 0.0f }
+			.giVoxelSizes = { giBindings.voxelSizes[0], giBindings.voxelSizes[1], 0.0f, 0.0f },
+			.hizParams = { std::bit_cast<float>(hizFlags), static_cast<float>(hizMip), static_cast<float>(activeMipW > 0u ? activeMipW - 1u : 0u), static_cast<float>(activeMipH > 0u ? activeMipH - 1u : 0u) },
+			.hizViewport = { static_cast<float>(a_width), static_cast<float>(a_height), cellPx, cellPx * 0.5f }
 		};
 		_froxelCB->Update(data);
 
 		const std::uint32_t current = _scatteringIndex ^ 1u;
 		// The scope clears the low slots; the cascades (t18, t98), clusters (t34-t37, t102-t103) and b3 are unbound below.
-		cs::engine::ComputeOMScope scope(a_context, 12, 1, 2, 4);
+		cs::engine::ComputeOMScope scope(a_context, 14, 1, 2, 4);
 		cs::render::ScopedComputeSharedDataBinding substrate(a_context);
 		ID3D11Buffer* cbs[2]{ _froxelCB->CB(), _bsmValid && _beerShadowCB ? _beerShadowCB->CB() : nullptr };
 		a_context->CSSetConstantBuffers(0, 2, cbs);
@@ -369,7 +395,7 @@ namespace cs::features
 		a_context->CSSetSamplers(cs::render::kLinearClampSamplerSlot.first, 1, &sampler);
 		{
 			cs::render::annotation::ScopedEvent event("Atmosphere::FroxelInject");
-			ID3D11ShaderResourceView* srvs[12]{ _transmittance->srv.get(), _ambient->srv.get(), _scatteringSRV[_scatteringIndex].get(), nullptr,
+			ID3D11ShaderResourceView* srvs[14]{ _transmittance->srv.get(), _ambient->srv.get(), _scatteringSRV[_scatteringIndex].get(), nullptr,
 				nullptr,
 				nullptr,
 				_bsmValid && _beerShadowMap ? _beerShadowMap->srv.get() : nullptr,
@@ -377,8 +403,10 @@ namespace cs::features
 				giBindings.occMip0,
 				giBindings.ddgiBounce,
 				giBindings.ddgiVisibility,
-				giBindings.ddgiProbeState };
-			a_context->CSSetShaderResources(0, 12, srvs);
+				giBindings.ddgiProbeState,
+				currHiZ,
+				prevHiZ };
+			a_context->CSSetShaderResources(0, 14, srvs);
 			a_context->CSSetShaderResources(cs::render::kSunCascadeMirrorSlot.first, 1, &shadowMap);
 			a_context->CSSetShaderResources(cs::render::kSunShadowLightsSlot.first, 1, &shadowLights);
 			if (localLights) {
@@ -392,8 +420,8 @@ namespace cs::features
 			a_context->Dispatch(Groups(_froxelDims[0], 8), Groups(_froxelDims[1], 8), _froxelDims[2]);
 			uav = nullptr;
 			a_context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-			ID3D11ShaderResourceView* none[12]{};
-			a_context->CSSetShaderResources(0, 12, none);
+			ID3D11ShaderResourceView* none[14]{};
+			a_context->CSSetShaderResources(0, 14, none);
 			a_context->CSSetShaderResources(cs::render::kSunCascadeMirrorSlot.first, 1, none);
 			a_context->CSSetShaderResources(cs::render::kSunShadowLightsSlot.first, 1, none);
 			if (localLights) {

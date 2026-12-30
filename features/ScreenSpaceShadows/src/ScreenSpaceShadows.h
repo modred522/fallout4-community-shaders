@@ -39,6 +39,8 @@ namespace cs::features
 		void CollectTelemetry(cs::telemetry::Sink& a_sink) const override;
 		std::span<const FeatureDebugView> GetDebugViews() const noexcept override;
 		void SetDebugView(std::string_view a_view) noexcept override;
+		// Phase O1-2: When DXR 1.1 RT Sun Shadows owns directional shadows, skip Bend SSS raymarch & free mask VRAM.
+		void SetExternalSunShadowOverride(bool a_active) noexcept;
 
 		using Settings = sss_settings::Settings;
 
@@ -76,6 +78,7 @@ namespace cs::features
 		std::atomic_bool _resourcesReady{ false };
 		std::atomic_uint32_t _dispatchedLastFrame{ 0 };
 		std::atomic_bool _maskBound{ false };
+		std::atomic_bool _externalRtOverride{ false };
 		std::atomic_bool _debugPreviewEnabled{ false };
 		std::atomic<float> _sunX{ 0.0f };
 		std::atomic<float> _sunY{ 0.0f };

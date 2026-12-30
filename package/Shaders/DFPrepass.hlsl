@@ -666,6 +666,13 @@ struct PS_OUTPUT
 		[branch] if (TerrainBlendingPass != 0)
 		{
 			const float depthSampled = TerrainBlending::TerrainBlendingMaskTexture[uint2(input.position.xy)].x;
+			// Phase O1-5: Immediate reject for pixels strictly behind closer opaque objects/hills before linear depth,
+			// ViewToWorld normal, EMAT parallax, and 36-tap TerrainVariation sampling (with +1e-6 D24_UNORM quantization guard).
+			[branch] if (input.position.z > depthSampled + 1e-6)
+			{
+				discard;
+				return output;
+			}
 			const float depthSampledLinear = SharedData::GetScreenDepth(FO4Depth::ProjectionDepth(depthSampled));
 			const float depthPixelLinear = SharedData::GetScreenDepth(FO4Depth::ProjectionDepth(input.position.z));
 			const float blendDepthUnits = TerrainBlendDepthUnits > 0.0 ? TerrainBlendDepthUnits : 21.0;
@@ -934,8 +941,14 @@ struct PS_OUTPUT
 				ExtendedMaterials::TerrainHasAnyDisplacement() &&
 				hasTerrainHeight;
 			// FO4: no G-buffer normal yet, so the geometric normal gates the sun angle.
+			// Phase O1-5: TerrainBlending DataReplay (pass 2) masks RT6 (parallaxShadow) to 0x0; skip redundant shadow raymarch.
 			const bool sunFacing = dot(tbnTr[2], SharedData::DirLightDirection.xyz) > 0.0;
-			[branch] if ((doTerrainPom || hasTerrainParallaxShadow) && sunFacing && SharedData::extendedMaterialSettings.EnableShadows && terrainDirectionalShadowQuality > 0.0)
+#		if defined(FO4_TERRAIN_BLENDING)
+			const bool writeParallaxShadow = (TerrainBlendingPass != 2);
+#		else
+			const bool writeParallaxShadow = true;
+#		endif
+			[branch] if (writeParallaxShadow && (doTerrainPom || hasTerrainParallaxShadow) && sunFacing && SharedData::extendedMaterialSettings.EnableShadows && terrainDirectionalShadowQuality > 0.0)
 			{
 				float terrainShadowMipLevels[6];
 				[unroll] for (uint terrainMipIndex = 0; terrainMipIndex < 6; terrainMipIndex++)
@@ -953,7 +966,13 @@ struct PS_OUTPUT
 #		else
 #			define SampleTerrain(TEX, SAMP, UV, OFFSET) SAMPLE_MATERIAL(TEX, SAMP, UV)
 #		endif
+#		if defined(TERRAIN_VARIATION) || defined(VANILLA_PBR) || defined(FO4_TERRAIN_BLENDING)
+		// Phase O1-5: Skip sub-8-bit (<0.3%) negligible landscape layers to avoid wasted 9-tap stochastic fetches at cell borders.
+		const float landActiveThresh = max(dot(input.layerWeights, 1.0) * 0.0025, 0.0);
+		bool4 landActive = (input.layerWeights > landActiveThresh);
+#		else
 		bool4 landActive = (input.layerWeights > 0.0);
+#		endif
 		float3 landAlbedo = 0.0;
 		float2 landMaterial = 0.0;
 		float3 landNormal = 0.0;

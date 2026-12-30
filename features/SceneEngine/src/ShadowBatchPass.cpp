@@ -376,7 +376,8 @@ namespace cs::features::scene_engine
 	bool ShadowBatchPass::EnsureStaticCacheResources(
 		DXGI_FORMAT a_engineFormat,
 		std::uint32_t a_width,
-		std::uint32_t a_height) noexcept
+		std::uint32_t a_height,
+		bool a_cacheOnlyC1) noexcept
 	{
 		auto* device = _device ? _device : engine::GetDevice();
 		if (!device || a_width == 0u || a_height == 0u)
@@ -388,7 +389,8 @@ namespace cs::features::scene_engine
 			return false;
 
 		if (_cacheTex && _cacheSRV && _compositeShadersReady &&
-			_cacheWidth == a_width && _cacheHeight == a_height && _cacheTexFormat == texFmt) {
+			_cacheWidth == a_width && _cacheHeight == a_height &&
+			_cacheTexFormat == texFmt && _cacheOnlyC1 == a_cacheOnlyC1) {
 			return true;
 		}
 
@@ -397,13 +399,13 @@ namespace cs::features::scene_engine
 		// Check DXGI local VRAM headroom before allocating static shadow cache slices.
 		PollVramBudget();
 		const std::uint64_t oneSliceBytes = static_cast<std::uint64_t>(a_width) * a_height * bpp;
-		std::uint32_t desiredSlices = kCachedCascadeCount;  // C1 + C2
+		std::uint32_t desiredSlices = a_cacheOnlyC1 ? 1u : kCachedCascadeCount;  // C1-only under RT Sun Shadows, else C1 + C2
 		if (_vramBudgetBytes > 0u) {
 			const std::uint64_t freeBytes = (_vramBudgetBytes > _vramUsageBytes) ? (_vramBudgetBytes - _vramUsageBytes) : 0u;
 			if (freeBytes < oneSliceBytes + kHeadroomSingleSliceBytes) {
 				return false;
 			}
-			if (freeBytes < 2u * oneSliceBytes + kHeadroomBothSlicesBytes) {
+			if (desiredSlices > 1u && freeBytes < 2u * oneSliceBytes + kHeadroomBothSlicesBytes) {
 				desiredSlices = 1u;  // Cascade 2 only under tight VRAM
 			}
 		}
@@ -507,6 +509,7 @@ namespace cs::features::scene_engine
 		_cacheWidth = a_width;
 		_cacheHeight = a_height;
 		_cacheSliceCount = desiredSlices;
+		_cacheOnlyC1 = a_cacheOnlyC1;
 		_cacheTexFormat = texFmt;
 		_cacheBytesUsed = oneSliceBytes * desiredSlices;
 		InvalidateStaticCache();
@@ -727,7 +730,8 @@ namespace cs::features::scene_engine
 		std::uint32_t a_effectiveMask,
 		float a_subTexelThreshold,
 		bool a_enableStaticCache,
-		DistantNanitePass* a_distantNanite) noexcept
+		DistantNanitePass* a_distantNanite,
+		bool a_cacheOnlyC1) noexcept
 	{
 		if (!a_context || !a_light.shadowMapData || a_light.shadowMapCount == 0u || a_effectiveMask == 0u)
 			return;
@@ -775,7 +779,7 @@ namespace cs::features::scene_engine
 			}
 
 			if (NormalizeSunDir(a_light.acceptedDirection, liveSunDir) &&
-				EnsureStaticCacheResources(_engineFormat, _width, _height)) {
+				EnsureStaticCacheResources(_engineFormat, _width, _height, a_cacheOnlyC1)) {
 				useCache = true;
 			}
 		} else if (_cacheTex) {
@@ -802,8 +806,12 @@ namespace cs::features::scene_engine
 			if (useCache && c >= 1u && c <= 2u) {
 				if (_cacheSliceCount == 2u) {
 					cacheSlot = static_cast<int>(c - 1u);
-				} else if (_cacheSliceCount == 1u && c == 2u) {
-					cacheSlot = 0;
+				} else if (_cacheSliceCount == 1u) {
+					if (_cacheOnlyC1 && c == 1u) {
+						cacheSlot = 0;
+					} else if (!_cacheOnlyC1 && c == 2u) {
+						cacheSlot = 0;
+					}
 				}
 			}
 

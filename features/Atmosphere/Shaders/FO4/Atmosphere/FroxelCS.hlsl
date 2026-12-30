@@ -34,6 +34,10 @@ cbuffer Froxel : register(b0)
 	int4 GiBrickOrigin[2];
 	// x C0 voxel size (FO4 units), y C1 voxel size (FO4 units), zw unused.
 	float4 GiVoxelSizes;
+	// Phase O1-3: SharedHiZMax depth-bounds culling (x asfloat(flags: bit0=curr, bit1=prev), y mip, zw maxMipTexel).
+	float4 HiZParams;
+	// xy activeRenderDim, z cellPx (2 << mip), w halfCellPx.
+	float4 HiZViewport;
 };
 
 cbuffer BeerShadow : register(b1)
@@ -57,6 +61,8 @@ Texture3D<uint> GiOccupancyMip0 : register(t8);
 Texture2D<float3> GiBounceAtlas : register(t9);
 Texture2D<float2> GiVisibilityAtlas : register(t10);
 Texture2D<float4> GiProbeState : register(t11);
+Texture2D<float> CurrHiZMax : register(t12);
+Texture2D<float> PrevHiZMax : register(t13);
 SamplerState LutSampler : register(s0);
 RWTexture3D<float4> OutScattering : register(u0);
 RWTexture3D<float4> OutIntegrated : register(u1);
@@ -71,6 +77,21 @@ float3 ViewRay(float2 a_uv)
 {
 	const float4 viewPoint = mul(FrameBuffer::CameraProjInverse, float4(a_uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.5, 1.0));
 	return normalize(FrameBuffer::ViewToWorld(viewPoint.xyz / viewPoint.w, false));
+}
+
+// Conservative 2x2 integer max-depth tap over SharedHiZMax covering [a_pixelCenter - halfCell, a_pixelCenter + halfCell],
+// strictly enclosing the froxel tile and its 1-froxel bilinear neighborhood (works identically under DLSS dynamic res).
+float SampleHiZMax2x2(Texture2D<float> a_hiz, float2 a_pixelCenter)
+{
+	const int mip = int(HiZParams.y + 0.5);
+	const int2 maxTexel = int2(HiZParams.zw + 0.5);
+	const int2 t0 = clamp(int2(floor((a_pixelCenter - HiZViewport.w) / HiZViewport.z)), int2(0, 0), maxTexel);
+	const int2 t1 = min(t0 + int2(1, 1), maxTexel);
+	const float d00 = a_hiz.Load(int3(t0.x, t0.y, mip));
+	const float d10 = a_hiz.Load(int3(t1.x, t0.y, mip));
+	const float d01 = a_hiz.Load(int3(t0.x, t1.y, mip));
+	const float d11 = a_hiz.Load(int3(t1.x, t1.y, mip));
+	return max(max(d00, d10), max(d01, d11));
 }
 
 float Hash(float3 a_p)
@@ -164,8 +185,29 @@ float TraceFroxelVoxelVisibility(float3 a_startAbs, float3 a_toLightDir, float a
 
 	// The froxel's center (unjittered) for the history, and the jittered sample for the new estimate.
 	const float2 centerUV = (a_id.xy + 0.5) / float2(Dims.xy);
+	const float4 centerViewPt = mul(FrameBuffer::CameraProjInverse, float4(centerUV * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.5, 1.0));
+	const float3 centerViewDirVS = normalize(centerViewPt.xyz / centerViewPt.w);
+	const float3 centerViewDirWS = normalize(FrameBuffer::ViewToWorld(centerViewDirVS, false));
+	const float invCosView = rcp(max(abs(centerViewDirVS.z) * 0.90, 0.25));
+
+	// Phase O1-3: Depth-bounds early-out via SharedHiZMax (strictly 1 slice behind farthest visible surface in bilinear footprint).
+	const uint hizFlags = asuint(HiZParams.x);
+	const bool hasCurrHiZ = (hizFlags & 1u) != 0u;
+	const bool hasPrevHiZ = (hizFlags & 2u) != 0u;
+	[branch] if (hasCurrHiZ && a_id.z >= 2u)
+	{
+		const float maxDepthNdc = SampleHiZMax2x2(CurrHiZMax, centerUV * HiZViewport.xy);
+		if (maxDepthNdc < 0.9999) {
+			const float maxRayKm = SharedData::GetScreenDepth(maxDepthNdc) * unitsToKm * invCosView;
+			if (SliceDistance(float(a_id.z) - 1.0) > maxRayKm) {
+				OutScattering[a_id] = 0.0;
+				return;
+			}
+		}
+	}
+
 	const float centerDistance = SliceDistance(a_id.z + 0.5);
-	const float3 centerOffsetKm = ViewRay(centerUV) * centerDistance;
+	const float3 centerOffsetKm = centerViewDirWS * centerDistance;
 
 	float4 history = 0.0;
 	bool historyValid = false;
@@ -175,11 +217,24 @@ float TraceFroxelVoxelVisibility(float3 a_startAbs, float3 a_toLightDir, float a
 		const float4 clip = mul(FrameBuffer::CameraPreviousViewProjUnjittered, float4(previousOffset, 1.0));
 		if (clip.w > 0.0) {
 			const float2 previousUV = clip.xy / clip.w * float2(0.5, -0.5) + 0.5;
-			const float w = sqrt(sqrt(dot(previousOffset, previousOffset)) * unitsToKm / Placement.x);
+			const float prevRayKm = sqrt(dot(previousOffset, previousOffset)) * unitsToKm;
+			const float w = sqrt(prevRayKm / Placement.x);
 			const float3 coord = float3(previousUV, w);
 			if (all(coord >= 0.0) && all(coord <= 1.0)) {
-				history = History.SampleLevel(LutSampler, coord, 0);
-				historyValid = true;
+				bool prevOccluded = false;
+				[branch] if (hasPrevHiZ)
+				{
+					const float prevMaxNdc = SampleHiZMax2x2(PrevHiZMax, previousUV * HiZViewport.xy);
+					if (prevMaxNdc < 0.9999) {
+						const float prevMaxKm = SharedData::GetScreenDepth(prevMaxNdc) * unitsToKm * invCosView;
+						if (prevRayKm > prevMaxKm)
+							prevOccluded = true;
+					}
+				}
+				if (!prevOccluded) {
+					history = History.SampleLevel(LutSampler, coord, 0);
+					historyValid = true;
+				}
 			}
 		}
 	}
@@ -346,6 +401,10 @@ float TraceFroxelVoxelVisibility(float3 a_startAbs, float3 a_toLightDir, float a
 		const float dMid = 0.5 * (previous + next);
 		previous = next;
 		const float4 scattering = Scattering.Load(int4(a_id, k, 0));
+		if (scattering.a <= 1e-6 && !hasLightning) {
+			OutIntegrated[uint3(a_id, k)] = float4(luminance, transmittance);
+			continue;
+		}
 		float3 scatRgb = scattering.rgb;
 		[branch] if (hasLightning && scattering.a > 1e-5)
 		{

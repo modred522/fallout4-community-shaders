@@ -751,7 +751,8 @@ namespace
 			return error;
 		const ABIField froxel[]{ ABI_AS(FroxelConstants, dims, "Dims"), ABI_AS(FroxelConstants, placement, "Placement"), ABI_AS(FroxelConstants, temporal, "Temporal"),
 			ABI_AS(FroxelConstants, wind, "Wind"), ABI_AS(FroxelConstants, localLights, "LocalLights"), ABI_AS(FroxelConstants, interiorParams, "InteriorParams"),
-			ABI_AS(FroxelConstants, giBrickOrigin, "GiBrickOrigin"), ABI_AS(FroxelConstants, giVoxelSizes, "GiVoxelSizes") };
+			ABI_AS(FroxelConstants, giBrickOrigin, "GiBrickOrigin"), ABI_AS(FroxelConstants, giVoxelSizes, "GiVoxelSizes"),
+			ABI_AS(FroxelConstants, hizParams, "HiZParams"), ABI_AS(FroxelConstants, hizViewport, "HiZViewport") };
 		if (auto error = CheckPassBuffer(a_root / "FO4/Atmosphere/FroxelCS.hlsl", a_root, "cs_5_0", "CS_FroxelInject", { { "FO4CS_SUBSTRATE", "" } },
 				"Froxel", 0, sizeof(FroxelConstants), froxel);
 			!error.empty())
