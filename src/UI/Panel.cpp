@@ -62,7 +62,13 @@ namespace cs::ui
 
 	std::vector<widgets::Figure> PanelStatus::Figures() const
 	{
-		std::vector<widgets::Figure> figures{ { std::format("{:.0f}", fps), "FPS" }, { std::format("{:.1f}", frameMs), "MS" } };
+		const bool fgActive = fgMultiplier >= 1.15f;
+		const float shownFps = fgActive ? (fps * fgMultiplier) : fps;
+		const float shownMs = fgActive ? (frameMs / fgMultiplier) : frameMs;
+		std::vector<widgets::Figure> figures{ { std::format("{:.0f}", shownFps), "FPS" } };
+		if (fgActive)
+			figures.push_back({ std::format("{:.1f}x", fgMultiplier), "FG" });
+		figures.push_back({ std::format("{:.1f}", shownMs), "MS" });
 		if (vramKnown)
 			figures.push_back({ std::format("{:.1f}", vramGB), "GB" });
 		return figures;

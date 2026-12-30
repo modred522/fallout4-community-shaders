@@ -27,6 +27,7 @@ namespace cs::ui
 	{
 		float fps{};
 		float frameMs{};
+		float fgMultiplier{ 1.0f };
 		float vramGB{};
 		bool vramKnown{};
 		bool right{};

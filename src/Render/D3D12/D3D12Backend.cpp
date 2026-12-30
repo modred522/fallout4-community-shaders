@@ -155,7 +155,8 @@ namespace cs::render
 			d3d12::AgilityBootstrapOptions bootOpts{};
 			bootOpts.enableDebugLayer = EnvFlagEnabled("CW_D3D12_DEBUG");
 			bootOpts.enableGpuBasedValidation = EnvFlagEnabled("CW_D3D12_GBV");
-			bootOpts.enableDred = !EnvFlagEnabled("CW_D3D12_DISABLE_DRED");
+			// Keep DRED opt-in so production gameplay (and external D3D12 FG proxies) avoid global command-list breadcrumb overhead.
+			bootOpts.enableDred = EnvFlagEnabled("CW_D3D12_DRED");
 
 			const d3d12::D3D12DeviceCreateParams devParams{
 				.adapter = actualAdapter.get(),

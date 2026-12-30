@@ -84,6 +84,10 @@ namespace cs::ui
 		void SetToggleKey(std::string_view a_spec) noexcept;
 		[[nodiscard]] std::string GetToggleKeyLabel() const noexcept;
 
+		[[nodiscard]] float GetBaseFps() const noexcept { return _smoothFps; }
+		[[nodiscard]] float GetFgMultiplier() const noexcept { return _publishedFgMultiplier.load(std::memory_order_relaxed); }
+		[[nodiscard]] float GetOutputFps() const noexcept { return _publishedOutputFps.load(std::memory_order_relaxed); }
+
 		void AddToast(std::string a_text, double a_durationSec = 3.0, ToastTone a_tone = ToastTone::kInfo) noexcept;
 
 		// Hooks invoked from Detours trampolines.
@@ -120,6 +124,8 @@ namespace cs::ui
 		[[nodiscard]] bool MatchesToggleHotkey(WPARAM a_vk) const noexcept;
 		void QueryVramUsage(float& a_usedGB, float& a_budgetGB) noexcept;
 		void UpdateFramerate(float a_dt) noexcept;
+		void ObservePresentedFrames(IDXGISwapChain* a_swapChain, float a_dt, UINT a_flags, HRESULT a_presentResult) noexcept;
+		void ResetPresentMultiplier() noexcept;
 
 		// Returns whether the key was ours alone.
 		[[nodiscard]] bool OnKeyDown(WPARAM a_key) noexcept;
@@ -172,6 +178,18 @@ namespace cs::ui
 		std::chrono::steady_clock::time_point _lastTick{};
 		float _smoothFps{ 60.0f };
 		float _smoothFrameMs{ 16.67f };
+		float _smoothFgMultiplier{ 1.0f };
+		bool _hasLastPresentCount{ false };
+		UINT _lastPresentCount{ 0 };
+		double _smoothDxgiPresented{ 0.0 };
+		double _smoothDxgiBasePresents{ 0.0 };
+		bool _hasInternalFgBaseline{ false };
+		std::uint64_t _lastInternalPresented{ 0 };
+		std::uint64_t _lastInternalDispatches{ 0 };
+		double _smoothInternalPresented{ 0.0 };
+		double _smoothInternalDispatches{ 0.0 };
+		std::atomic<float> _publishedFgMultiplier{ 1.0f };
+		std::atomic<float> _publishedOutputFps{ 60.0f };
 		float _vramUsedGB{};
 		float _vramBudgetGB{};
 		double _vramPollAccum{ 10.0 };

@@ -12,6 +12,7 @@
 #include "Render/RenderHooks.h"
 #include "Render/ShaderCompileGate.h"
 #include "Render/ShaderVariantCompilation.h"
+#include "Render/TemporalPipeline.h"
 #include "TacticalOptics.h"
 #include "UI/Panel.h"
 #include "UI/StyleGallery.h"
@@ -715,12 +716,111 @@ namespace cs::ui
 		}
 	}
 
+	void NativeOverlay::ResetPresentMultiplier() noexcept
+	{
+		_hasLastPresentCount = false;
+		_lastPresentCount = 0;
+		_smoothDxgiPresented = 0.0;
+		_smoothDxgiBasePresents = 0.0;
+		_hasInternalFgBaseline = false;
+		_lastInternalPresented = 0;
+		_lastInternalDispatches = 0;
+		_smoothInternalPresented = 0.0;
+		_smoothInternalDispatches = 0.0;
+		_smoothFgMultiplier = 1.0f;
+		_publishedFgMultiplier.store(1.0f, std::memory_order_relaxed);
+	}
+
+	void NativeOverlay::ObservePresentedFrames(
+		IDXGISwapChain* a_swapChain,
+		float a_dt,
+		UINT a_flags,
+		HRESULT a_presentResult) noexcept
+	{
+		if ((a_flags & DXGI_PRESENT_TEST) != 0 || FAILED(a_presentResult) || a_presentResult == DXGI_STATUS_OCCLUDED) {
+			return;
+		}
+		const float clamped = std::clamp(a_dt, 0.001f, 0.25f);
+		const double decay = std::exp(-static_cast<double>(clamped) / 0.6);
+
+		// 1. Generic DXGI hardware present count (covers external Upscaling.dll / FSR3 / XeSS-FG and CS built-in D3D12 FG proxies).
+		float dxgiMultiplier = 1.0f;
+		if (a_swapChain) {
+			UINT count = 0;
+			if (SUCCEEDED(a_swapChain->GetLastPresentCount(&count))) {
+				if (_hasLastPresentCount) {
+					const UINT delta = count - _lastPresentCount;
+					if (delta >= 1u && delta <= 8u) {
+						_smoothDxgiPresented = _smoothDxgiPresented * decay + static_cast<double>(delta);
+						_smoothDxgiBasePresents = _smoothDxgiBasePresents * decay + 1.0;
+					} else if (delta > 8u) {
+						_smoothDxgiPresented = 0.0;
+						_smoothDxgiBasePresents = 0.0;
+					}
+				}
+				_lastPresentCount = count;
+				_hasLastPresentCount = true;
+				if (_smoothDxgiBasePresents > 1.0) {
+					dxgiMultiplier = std::clamp(
+						static_cast<float>(_smoothDxgiPresented / _smoothDxgiBasePresents),
+						1.0f,
+						8.0f);
+				}
+			}
+		}
+
+		// 2. Authoritative provider count when CS's own built-in FrameGeneration is active.
+		float internalMultiplier = 1.0f;
+		const auto fgDiag = cs::render::TemporalPipeline::Get().GetFrameGenerationDiagnostics(false);
+		const bool internalMeasured = fgDiag.active && fgDiag.providerPresentedFrameCountAvailable;
+		if (internalMeasured) {
+			if (_hasInternalFgBaseline &&
+				fgDiag.providerPresentedFrames >= _lastInternalPresented &&
+				fgDiag.dispatches >= _lastInternalDispatches) {
+				const auto presDelta = fgDiag.providerPresentedFrames - _lastInternalPresented;
+				const auto dispDelta = fgDiag.dispatches - _lastInternalDispatches;
+				if (dispDelta > 0u && presDelta <= dispDelta * 8u) {
+					_smoothInternalPresented = _smoothInternalPresented * decay + static_cast<double>(presDelta);
+					_smoothInternalDispatches = _smoothInternalDispatches * decay + static_cast<double>(dispDelta);
+				}
+			} else {
+				_smoothInternalPresented = 0.0;
+				_smoothInternalDispatches = 0.0;
+			}
+			_lastInternalPresented = fgDiag.providerPresentedFrames;
+			_lastInternalDispatches = fgDiag.dispatches;
+			_hasInternalFgBaseline = true;
+			if (_smoothInternalDispatches > 1.0) {
+				internalMultiplier = std::clamp(
+					static_cast<float>(_smoothInternalPresented / _smoothInternalDispatches),
+					1.0f,
+					8.0f);
+			}
+		} else {
+			_hasInternalFgBaseline = false;
+			_smoothInternalPresented = 0.0;
+			_smoothInternalDispatches = 0.0;
+		}
+
+		const float targetMult = internalMeasured ? (std::max)(internalMultiplier, dxgiMultiplier) : dxgiMultiplier;
+		const float alpha = 1.0f - std::exp(-5.0f * clamped);
+		_smoothFgMultiplier += (targetMult - _smoothFgMultiplier) * alpha;
+		if (_smoothFgMultiplier < 1.02f) {
+			_smoothFgMultiplier = 1.0f;
+		}
+		const float effectiveMult = _smoothFgMultiplier >= 1.15f ? _smoothFgMultiplier : 1.0f;
+		_publishedFgMultiplier.store(_smoothFgMultiplier, std::memory_order_relaxed);
+		_publishedOutputFps.store(_smoothFps * effectiveMult, std::memory_order_relaxed);
+	}
+
 	void NativeOverlay::UpdateFramerate(float a_dt) noexcept
 	{
 		const float clamped = std::clamp(a_dt, 0.001f, 0.25f);
 		const float alpha = 1.0f - std::exp(-6.0f * clamped);
 		_smoothFrameMs += (clamped * 1000.0f - _smoothFrameMs) * alpha;
 		_smoothFps = (_smoothFrameMs > 0.01f) ? (1000.0f / _smoothFrameMs) : 0.0f;
+		const float effectiveMult = _smoothFgMultiplier >= 1.15f ? _smoothFgMultiplier : 1.0f;
+		_publishedOutputFps.store(_smoothFps * effectiveMult, std::memory_order_relaxed);
 
 		_vramPollAccum += clamped;
 		if (_vramPollAccum >= 0.75) {
@@ -740,6 +840,7 @@ namespace cs::ui
 		if (a_swapChain == _swapChain) {
 			std::scoped_lock lock(_renderMutex);
 			ReleaseBackBuffer();
+			ResetPresentMultiplier();
 		}
 		return g_origResizeBuffers ? g_origResizeBuffers(a_swapChain, a_bufferCount, a_width, a_height, a_newFormat, a_flags) : E_FAIL;
 	}
@@ -992,7 +1093,9 @@ namespace cs::ui
 		}
 
 		g_inPresent.store(false, std::memory_order_release);
-		return g_origPresent ? g_origPresent(a_swapChain, a_syncInterval, a_flags) : E_FAIL;
+		const HRESULT presentResult = g_origPresent ? g_origPresent(a_swapChain, a_syncInterval, a_flags) : E_FAIL;
+		ObservePresentedFrames(a_swapChain, dt, a_flags, presentResult);
+		return presentResult;
 	}
 
 	void NativeOverlay::DrawFrame(float a_dt) noexcept
@@ -1038,7 +1141,7 @@ namespace cs::ui
 				if (!StyleGallery::Get().DrawStrip(_styleAtlasSRV.get()))
 					SetMode(Mode::kDrawer);
 			} else {
-				Panel::Get().Draw({ .fps = _smoothFps, .frameMs = _smoothFrameMs, .vramGB = _vramUsedGB, .vramKnown = _vramBudgetGB > 0.1f, .right = IsDrawerRight(), .reveal = _reveal, .styleAtlas = _styleAtlasSRV.get() });
+				Panel::Get().Draw({ .fps = _smoothFps, .frameMs = _smoothFrameMs, .fgMultiplier = _smoothFgMultiplier, .vramGB = _vramUsedGB, .vramKnown = _vramBudgetGB > 0.1f, .right = IsDrawerRight(), .reveal = _reveal, .styleAtlas = _styleAtlasSRV.get() });
 			}
 		}
 		const bool typing = ImGui::GetIO().WantTextInput;
@@ -1087,10 +1190,11 @@ namespace cs::ui
 		const auto [left, right] = FreeSpan(a_m);
 		const bool strip = _reveal > 0.0f && GetMode() == Mode::kFilmstrip;
 		if (a_readout) {
-			const auto figures = PanelStatus{ .fps = _smoothFps, .frameMs = _smoothFrameMs, .vramGB = _vramUsedGB, .vramKnown = _vramBudgetGB > 0.1f }.Figures();
+			const float outputFps = _smoothFgMultiplier >= 1.15f ? (_smoothFps * _smoothFgMultiplier) : _smoothFps;
+			const auto figures = PanelStatus{ .fps = _smoothFps, .frameMs = _smoothFrameMs, .fgMultiplier = _smoothFgMultiplier, .vramGB = _vramUsedGB, .vramKnown = _vramBudgetGB > 0.1f }.Figures();
 			const Badge badge{ .figures = figures,
-				.mark = _smoothFps >= 55.0f ? Palette::StatusOk : _smoothFps >= 35.0f ? Palette::StatusWarn :
-				                                                                        Palette::StatusErr };
+				.mark = outputFps >= 55.0f ? Palette::StatusOk : outputFps >= 35.0f ? Palette::StatusWarn :
+				                                                                      Palette::StatusErr };
 			DrawBadge(dl, ImVec2(IsDrawerRight() && _reveal > 0.0f ? left + margin : right - margin - BadgeSize(badge).x, margin), badge);
 		}
 		// The open panel says so itself.

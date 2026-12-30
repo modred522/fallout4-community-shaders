@@ -164,8 +164,9 @@ namespace cs::features
 			return options;
 		}
 
-		// The evaluate ran and its commands are recorded; only warn.
-		bool EvaluateSucceeded(
+		// Streamline's eWarnOutOfVRAM is a non-fatal warning after completing the call;
+		// treating it as fatal permanently latches DLSS-G off during transient cell-load spikes.
+		[[nodiscard]] bool StreamlineCallSucceeded(
 			sl::Result a_result, std::string_view a_feature) noexcept
 		{
 			if (a_result == sl::Result::eOk) {
@@ -957,7 +958,8 @@ namespace cs::features
 		slConstants.motionVectorsDilated = sl::Boolean::eFalse;
 		slConstants.motionVectorsJittered = sl::Boolean::eFalse;
 
-		if (SL_FAILED(res, slSetConstants(slConstants, *frameToken, p_viewport))) {
+		if (const auto res = slSetConstants(slConstants, *frameToken, p_viewport);
+			!StreamlineCallSucceeded(res, "Streamline constants")) {
 			L->error("Could not set constants: {}", magic_enum::enum_name(res));
 			return render::temporal::ProviderResultCode::kFailure;
 		}
@@ -1021,7 +1023,8 @@ namespace cs::features
 		dlssOptions.sharpness = 0.0f;
 #pragma warning(pop)
 
-		if (SL_FAILED(result, slDLSSSetOptions(p_viewport, dlssOptions))) {
+		if (const auto result = slDLSSSetOptions(p_viewport, dlssOptions);
+			!StreamlineCallSucceeded(result, "DLSS-SR")) {
 			L->critical("Could not enable DLSS: {}", magic_enum::enum_name(result));
 			return false;
 		}
@@ -1102,7 +1105,8 @@ namespace cs::features
 		sl::FSRAlgorithmOptions algorithmOptions{};
 		SelectAlgorithm(
 			options, algorithmOptions, a_algorithm);
-		if (SL_FAILED(result, slFSRSetOptions(p_viewport, options))) {
+		if (const auto result = slFSRSetOptions(p_viewport, options);
+			!StreamlineCallSucceeded(result, a_algorithm == sl::FSRAlgorithm::eFSR4 ? "FSR 4" : "FSR 3")) {
 			L->error("Could not enable {}: {}",
 				a_algorithm == sl::FSRAlgorithm::eFSR4 ? "FSR 4" : "FSR 3",
 				magic_enum::enum_name(result));
@@ -1302,12 +1306,13 @@ namespace cs::features
 			{ &reactiveResource, reactiveType, sl::ResourceLifecycle::eValidUntilEvaluate, &inputExtent },
 			{ &transparencyResource, transparencyType, sl::ResourceLifecycle::eValidUntilEvaluate, &inputExtent }
 		};
-		if (SL_FAILED(result, slSetTagForFrame(
-								  *frameToken,
-								  viewport,
-								  tags,
-								  _countof(tags),
-								  recording->commandList))) {
+		if (const auto result = slSetTagForFrame(
+				*frameToken,
+				viewport,
+				tags,
+				_countof(tags),
+				recording->commandList);
+			!StreamlineCallSucceeded(result, fsr ? "FSR" : "DLSS-SR")) {
 			L->error(
 				"Could not tag D3D12 {} inputs: {}",
 				fsr ? "FSR" : "DLSS-SR",
@@ -1330,7 +1335,7 @@ namespace cs::features
 			_countof(inputs),
 			recording->commandList);
 		const std::string_view provider = fsr ? "FSR" : "DLSS-SR";
-		if (!EvaluateSucceeded(result, provider)) {
+		if (!StreamlineCallSucceeded(result, provider)) {
 			L->error(
 				"D3D12 {} evaluation failed: {}",
 				provider,
@@ -1379,7 +1384,8 @@ namespace cs::features
 			a_enabled, a_configuration, a_renderWidth, a_renderHeight,
 			a_outputWidth, a_outputHeight, a_backBufferCount,
 			a_color, a_retainResources);
-		if (SL_FAILED(result, slDLSSGSetOptions(viewport, options))) {
+		if (const auto result = slDLSSGSetOptions(viewport, options);
+			!StreamlineCallSucceeded(result, "DLSS-G")) {
 			L->error(
 				"Could not configure DLSS-G: {}",
 				magic_enum::enum_name(result));
@@ -1435,7 +1441,8 @@ namespace cs::features
 		if (a_enabled) {
 			(void)SetLatencyConstraint(_fsrGForcesLatencyOff, true);
 		}
-		if (SL_FAILED(result, slFSRGSetOptions(viewport, options))) {
+		if (const auto result = slFSRGSetOptions(viewport, options);
+			!StreamlineCallSucceeded(result, a_algorithm == sl::FSRGAlgorithm::eFSR4 ? "FSR 4 ML frame generation" : "FSR 3 frame generation")) {
 			L->error(
 				"Could not configure {}: {}",
 				a_algorithm == sl::FSRGAlgorithm::eFSR4 ? "FSR 4 ML frame generation" : "FSR 3 frame generation",
@@ -1524,16 +1531,18 @@ namespace cs::features
 		};
 		// Tags are ordered so each mode sends a prefix of the array.
 		const std::uint32_t tagCount = 2u + tagHudless;
-		if (SL_FAILED(result, slSetTagForFrame(
-								  *frameToken,
-								  viewport,
-								  tags,
-								  tagCount,
-								  reinterpret_cast<sl::CommandBuffer*>(
-									  a_request.recording.commandList)))) {
+		const std::string_view fgProvider = a_feature == sl::kFeatureDLSS_G ? "DLSS-G" : "FSR-G";
+		if (const auto result = slSetTagForFrame(
+				*frameToken,
+				viewport,
+				tags,
+				tagCount,
+				reinterpret_cast<sl::CommandBuffer*>(
+					a_request.recording.commandList));
+			!StreamlineCallSucceeded(result, fgProvider)) {
 			L->error(
 				"Could not tag {} inputs: {}",
-				a_feature == sl::kFeatureDLSS_G ? "DLSS-G" : "FSR-G",
+				fgProvider,
 				magic_enum::enum_name(result));
 			return false;
 		}
@@ -1547,7 +1556,7 @@ namespace cs::features
 				_countof(inputs),
 				reinterpret_cast<sl::CommandBuffer*>(
 					a_request.recording.commandList));
-			if (!EvaluateSucceeded(result, "FSR-G")) {
+			if (!StreamlineCallSucceeded(result, "FSR-G")) {
 				L->error(
 					"Could not evaluate FSR-G preparation: {}",
 					magic_enum::enum_name(result));
@@ -1586,7 +1595,7 @@ namespace cs::features
 			tags,
 			_countof(tags),
 			reinterpret_cast<sl::CommandBuffer*>(a_commandList));
-		if (result != sl::Result::eOk) {
+		if (!StreamlineCallSucceeded(result, "frame-generation tags")) {
 			L->error(
 				"Could not invalidate frame-generation inputs: {}",
 				magic_enum::enum_name(result));
@@ -1603,7 +1612,7 @@ namespace cs::features
 		}
 		sl::DLSSGState state{};
 		const auto result = slDLSSGGetState(viewport, state, nullptr);
-		if (result != sl::Result::eOk) {
+		if (!StreamlineCallSucceeded(result, "DLSS-G")) {
 			_dlssGLastStateQuerySucceeded = false;
 			_dlssGConfigurationQueryFailed.store(
 				true, std::memory_order_release);
@@ -1612,8 +1621,10 @@ namespace cs::features
 				magic_enum::enum_name(result));
 			return false;
 		}
-		_dlssGGeneratedFrames.Add(state.numFramesActuallyPresented);
-		_dlssGPresentedFrames.Add(state.numFramesActuallyPresented);
+		const std::uint32_t presented = state.numFramesActuallyPresented;
+		const std::uint32_t generated = presented > 1u ? (presented - 1u) : 0u;
+		_dlssGGeneratedFrames.Add(generated);
+		_dlssGPresentedFrames.Add(presented);
 		_dlssGStatus = state.status;
 		_dlssGMaxGeneratedFrames.store(
 			state.numFramesToGenerateMax,
@@ -1898,7 +1909,7 @@ namespace cs::features
 		}
 		sl::FSRGState state{};
 		const auto result = slFSRGGetState(viewport, state);
-		if (result != sl::Result::eOk) {
+		if (!StreamlineCallSucceeded(result, "FSR-G")) {
 			L->error(
 				"Could not query FSR-G state: {}",
 				magic_enum::enum_name(result));
@@ -1992,13 +2003,13 @@ namespace cs::features
 				.message = std::format("Streamline could not {}.", a_operation)
 			};
 		};
-		if (const auto result = ClearCurrentFrameGenerationTagsChecked(); result != sl::Result::eOk)
+		if (const auto result = ClearCurrentFrameGenerationTagsChecked(); !StreamlineCallSucceeded(result, "DLSS-G"))
 			return fail(result, "clear frame tags");
 		sl::DLSSGOptions options{};
 		options.mode = sl::DLSSGMode::eOff;
-		if (const auto result = slDLSSGSetOptions(viewport, options); result != sl::Result::eOk)
+		if (const auto result = slDLSSGSetOptions(viewport, options); !StreamlineCallSucceeded(result, "DLSS-G"))
 			return fail(result, "disable DLSS-G");
-		if (const auto result = slFreeResources(sl::kFeatureDLSS_G, viewport); result != sl::Result::eOk)
+		if (const auto result = slFreeResources(sl::kFeatureDLSS_G, viewport); !StreamlineCallSucceeded(result, "DLSS-G"))
 			return fail(result, "free DLSS-G resources");
 		(void)_dlssGPresentedFrames.Consume();
 		(void)_dlssGGeneratedFrames.Consume();
@@ -2045,16 +2056,16 @@ namespace cs::features
 		sl::FSRGOptions options{};
 		options.mode = sl::FSRGMode::eOff;
 		auto result = ClearCurrentFrameGenerationTagsChecked();
-		if (result == sl::Result::eOk) {
+		if (StreamlineCallSucceeded(result, "FSR-G")) {
 			result = slFSRGSetOptions(viewport, options);
 		}
-		if (result == sl::Result::eOk) {
+		if (StreamlineCallSucceeded(result, "FSR-G")) {
 			result = slFSRGQuiesce();
 		}
-		if (result == sl::Result::eOk) {
+		if (StreamlineCallSucceeded(result, "FSR-G")) {
 			result = slFreeResources(sl::kFeatureFSR_G, viewport);
 		}
-		if (result != sl::Result::eOk) {
+		if (!StreamlineCallSucceeded(result, "FSR-G")) {
 			return {
 				.code =
 					render::temporal::ProviderResultCode::kFailure,
@@ -2137,7 +2148,7 @@ namespace cs::features
 		dlssOptions.mode = sl::DLSSMode::eOff;
 
 		const auto disable = slDLSSSetOptions(viewport, dlssOptions);
-		if (disable != sl::Result::eOk) {
+		if (!StreamlineCallSucceeded(disable, "DLSS-SR")) {
 			return {
 				.code = render::temporal::ProviderResultCode::kFailure,
 				.sdkResult = static_cast<std::int64_t>(disable),
@@ -2146,7 +2157,7 @@ namespace cs::features
 			};
 		}
 		const auto release = slFreeResources(sl::kFeatureDLSS, viewport);
-		if (release != sl::Result::eOk) {
+		if (!StreamlineCallSucceeded(release, "DLSS-SR")) {
 			return {
 				.code = render::temporal::ProviderResultCode::kFailure,
 				.sdkResult = static_cast<std::int64_t>(release),
@@ -2187,7 +2198,7 @@ namespace cs::features
 		SelectAlgorithm(
 			options, algorithmOptions, a_algorithm);
 		const auto disable = slFSRSetOptions(viewport, options);
-		if (disable != sl::Result::eOk) {
+		if (!StreamlineCallSucceeded(disable, "FSR")) {
 			return {
 				.code = render::temporal::ProviderResultCode::kFailure,
 				.sdkResult = static_cast<std::int64_t>(disable),
@@ -2197,7 +2208,7 @@ namespace cs::features
 			};
 		}
 		const auto release = slFreeResources(sl::kFeatureFSR, viewport);
-		if (release != sl::Result::eOk) {
+		if (!StreamlineCallSucceeded(release, "FSR")) {
 			return {
 				.code = render::temporal::ProviderResultCode::kFailure,
 				.sdkResult = static_cast<std::int64_t>(release),

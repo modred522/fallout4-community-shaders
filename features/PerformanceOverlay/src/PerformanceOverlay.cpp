@@ -367,6 +367,7 @@ namespace cs::features
 
 	void PerformanceOverlay::CollectTelemetry(cs::telemetry::Sink& a_sink) const
 	{
+		const auto& overlay = ui::NativeOverlay::Get();
 		a_sink.Field("enabled", settings.ShowInOverlay)
 			.Field("fps", static_cast<double>(_displayFps))
 			.Field("frame_ms", static_cast<double>(_frameMs))
@@ -380,6 +381,8 @@ namespace cs::features
 			.Field("post_fg_shown", _frameGeneration)
 			.Field("post_fg_measured", _postMeasured)
 			.Field("post_fg_multiplier", static_cast<double>(_postMultiplier))
+			.Field("overlay_fg_multiplier", static_cast<double>(overlay.GetFgMultiplier()))
+			.Field("overlay_output_fps", static_cast<double>(overlay.GetOutputFps()))
 			.Field("vram_available", _vramBudget > 0)
 			.Field("vram_used_mb", static_cast<std::int64_t>(_vramUsed / (1024 * 1024)))
 			.Field("vram_budget_mb", static_cast<std::int64_t>(_vramBudget / (1024 * 1024)));
