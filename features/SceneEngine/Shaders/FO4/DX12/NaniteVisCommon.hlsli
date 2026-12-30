@@ -7,6 +7,8 @@
 
 static const uint kClusterTwoSided = 1u << 0;
 static const uint kClusterAlphaTest = 1u << 1;
+static const uint kInstIdxMask = 0x00FFFFFFu;  // low 24 bits of pair.x = instIdx; top 8 bits = IGN dither fade code
+static const uint kCellMaskWords = 2048u;      // 256x256 loaded cell bitset; words [2048..2063] hold active cell transitions
 static const uint kInvalidSlice = 0xFFFFu;
 static const uint kInvalidDescriptor = 0xFFFFFFFFu;
 static const uint kMaxClustersPerBucket = 524288u;  // 4 buckets x 524288 = 2097152 (matches D3D11 1:1; 2 pairs/texel in 1024x1024 SharedVisClustersTex)

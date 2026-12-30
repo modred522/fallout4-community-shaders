@@ -28,6 +28,24 @@ bool IsCellLoaded(StructuredBuffer<uint> cellMask, uint cellPacked)
 	return ((word >> (bitIndex & 31u)) & 1u) != 0u;
 }
 
+// Phase FL1b: Returns IGN dither fadeCode (1..127) if cellPacked is currently cross-fading across the 5x5 cell border, else 0.
+uint FindCellTransitionFadeCode(StructuredBuffer<uint> cellMask, uint cellPacked)
+{
+	if ((Counts.w & 16u) == 0u || (Counts.w & 4u) != 0u)
+		return 0u;
+	uint count = min(cellMask[kCellMaskWords], 15u);
+	if (count == 0u)
+		return 0u;
+	uint key = (cellPacked & 0xFFu) | (((cellPacked >> 16u) & 0xFFu) << 8u);
+	[loop] for (uint i = 0u; i < count; ++i)
+	{
+		uint entry = cellMask[kCellMaskWords + 1u + i];
+		if ((entry & 0xFFFFu) == key)
+			return (entry >> 16u) & 0x7Fu;
+	}
+	return 0u;
+}
+
 bool SphereOutsideFrustum(float3 center, float radius)
 {
 	float r = radius * 1.02 + AtlasParams.w;
@@ -261,14 +279,19 @@ uint4 MakeMeshArgs(uint count)
 
 	if (Mode == 0u) {
 		uint instIdx = dtid.x;
-		uint emitCount = 0u;
-		uint firstCluster = 0u;
+		uint emitCount0 = 0u;
+		uint firstCluster0 = 0u;
+		uint ditherCode0 = 0u;
+		uint emitCount1 = 0u;
+		uint firstCluster1 = 0u;
+		uint ditherCode1 = 0u;
 
 		if (instIdx < Counts.x) {
 			SnanInstance inst = instances[instIdx];
 			StructuredBuffer<uint> cellMask = ResourceDescriptorHeap[SrvIndices1.w];
-			bool alive = (inst.WorldSphere.w > 0.0) &&
-			             ((Counts.w & 4u) != 0u || !IsCellLoaded(cellMask, inst.CellPacked));
+			uint cellFadeCode = FindCellTransitionFadeCode(cellMask, inst.CellPacked);
+			bool cellLoaded = ((Counts.w & 4u) == 0u) && IsCellLoaded(cellMask, inst.CellPacked);
+			bool alive = (inst.WorldSphere.w > 0.0) && (!cellLoaded || cellFadeCode != 0u);
 			if (alive) {
 				float3 delta = inst.WorldSphere.xyz - EffectiveEyeWorld.xyz;
 				float dist = max(1.0, length(delta) - inst.WorldSphere.w);
@@ -294,20 +317,45 @@ uint4 MakeMeshArgs(uint count)
 						if (mesh.GroupCount > 0u) {
 							float baseErr = max(0.25, WorldOffsetAndError.w);
 							float errThresh = baseErr * (1.0 + 3.0 * midBlend + 2.0 * farBlend);
-							uint chosenGroup = mesh.FirstGroup + mesh.GroupCount - 1u;
+							uint chosenLocal = mesh.GroupCount - 1u;
 							[loop] for (uint g = 0u; g < mesh.GroupCount; ++g)
 							{
 								SnanClusterGroup grp = groups[mesh.FirstGroup + g];
 								float errPx = grp.ClusterError * inst.UniformScale * projScale;
 								float parentErrPx = grp.ParentError * inst.UniformScale * projScale;
 								if (errPx <= errThresh && parentErrPx > errThresh) {
-									chosenGroup = mesh.FirstGroup + g;
+									chosenLocal = g;
 									break;
 								}
 							}
-							SnanClusterGroup sel = groups[chosenGroup];
-							emitCount = sel.ClusterCount;
-							firstCluster = sel.FirstCluster;
+							SnanClusterGroup sel = groups[mesh.FirstGroup + chosenLocal];
+							emitCount0 = sel.ClusterCount;
+							firstCluster0 = sel.FirstCluster;
+							ditherCode0 = cellFadeCode;
+
+							// Phase FL1b: UE5 complementary IGN DitheredLODTransition across [0.80 .. 1.20] * errThresh!
+							// Smoothly morphs L0 <-> L1 <-> L2 pixel-by-pixel with zero 1-frame snap and zero overlap.
+							if (cellFadeCode == 0u && mesh.GroupCount > 1u) {
+								float selErrPx = sel.ClusterError * inst.UniformScale * projScale;
+								float selParentPx = sel.ParentError * inst.UniformScale * projScale;
+								if (chosenLocal + 1u < mesh.GroupCount && selParentPx < errThresh * 1.20) {
+									float u = saturate((selParentPx / errThresh - 0.80) * 2.5);
+									uint fc = clamp((uint)round(u * 128.0), 1u, 127u);
+									SnanClusterGroup coarse = groups[mesh.FirstGroup + chosenLocal + 1u];
+									ditherCode0 = fc;
+									emitCount1 = coarse.ClusterCount;
+									firstCluster1 = coarse.FirstCluster;
+									ditherCode1 = fc | 0x80u;
+								} else if (chosenLocal > 0u && selErrPx > errThresh * 0.80) {
+									float u = saturate((selErrPx / errThresh - 0.80) * 2.5);
+									uint fc = clamp((uint)round(u * 128.0), 1u, 127u);
+									SnanClusterGroup fine = groups[mesh.FirstGroup + chosenLocal - 1u];
+									ditherCode0 = fc | 0x80u;
+									emitCount1 = fine.ClusterCount;
+									firstCluster1 = fine.FirstCluster;
+									ditherCode1 = fc;
+								}
+							}
 						}
 					}
 				}
@@ -315,20 +363,31 @@ uint4 MakeMeshArgs(uint count)
 		}
 
 		// Wave-level single-atomic compaction (32x fewer global InterlockedAdds than D3D11 SM5.0).
-		uint waveTotal = WaveActiveSum(emitCount);
+		uint emitTotal = emitCount0 + emitCount1;
+		uint waveTotal = WaveActiveSum(emitTotal);
 		uint waveBase = 0u;
 		if (waveTotal > 0u && WaveIsFirstLane()) {
 			counters.InterlockedAdd(kOffCandidateCount, waveTotal, waveBase);
 		}
 		waveBase = WaveReadLaneFirst(waveBase);
-		uint laneBase = waveBase + WavePrefixSum(emitCount);
+		uint laneBase = waveBase + WavePrefixSum(emitTotal);
 
-		if (emitCount > 0u && laneBase < Counts.y) {
+		if (emitTotal > 0u && laneBase < Counts.y) {
 			RWStructuredBuffer<uint2> candOut = ResourceDescriptorHeap[UavIndices0.y];
-			uint clamped = min(emitCount, Counts.y - laneBase);
-			[loop] for (uint c = 0u; c < clamped; ++c)
+			uint packed0 = (instIdx & kInstIdxMask) | (ditherCode0 << 24u);
+			uint c0 = min(emitCount0, Counts.y - laneBase);
+			[loop] for (uint c = 0u; c < c0; ++c)
 			{
-				candOut[laneBase + c] = uint2(instIdx, firstCluster + c);
+				candOut[laneBase + c] = uint2(packed0, firstCluster0 + c);
+			}
+			uint base1 = laneBase + c0;
+			if (emitCount1 > 0u && base1 < Counts.y) {
+				uint packed1 = (instIdx & kInstIdxMask) | (ditherCode1 << 24u);
+				uint c1 = min(emitCount1, Counts.y - base1);
+				[loop] for (uint c = 0u; c < c1; ++c)
+				{
+					candOut[base1 + c] = uint2(packed1, firstCluster1 + c);
+				}
 			}
 		}
 		return;
@@ -345,7 +404,9 @@ uint4 MakeMeshArgs(uint count)
 	if (tid < candCount) {
 		RWStructuredBuffer<uint2> candIn = ResourceDescriptorHeap[UavIndices0.y];
 		pair = candIn[tid];
-		SnanInstance inst = instances[pair.x];
+		uint instIdx = pair.x & kInstIdxMask;
+		uint ditherCode = pair.x >> 24u;
+		SnanInstance inst = instances[instIdx];
 		SnanCluster cl = clusters[pair.y];
 		uint triCount = cl.TriCountMatFlags & 0xFFu;
 		if (triCount > 0u) {
@@ -372,16 +433,16 @@ uint4 MakeMeshArgs(uint count)
 				!IsSphereOccludedByHiZ(worldCenter, worldRadius)) {
 				bool isAlpha = (cFlags & kClusterAlphaTest) != 0u;
 				bool isTwoSided = (cFlags & kClusterTwoSided) != 0u;
-				// O2-5: Route pure opaque micro-clusters (< 36 px sphere diameter, strictly in front of near plane)
-				// to SM6.6 Int64 CS software rasterizer (eliminates 2x2 quad helper waste on 76%+ of distant clusters!).
-				bool routeSw = ((Counts.w & 8u) != 0u) && !isAlpha &&
+				bool needsAlphaPs = isAlpha || (ditherCode != 0u);
+				// O2-5: Route pure opaque non-transitioning micro-clusters (< 36 px) to SM6.6 SW rasterizer.
+				bool routeSw = ((Counts.w & 8u) != 0u) && !needsAlphaPs &&
 				               (clDist > worldRadius * 1.5 + 128.0) && (clDiamPx < 36.0);
 				if (routeSw) {
 					keepSw = true;
 					bucket = isTwoSided ? 1u : 0u;
 				} else {
 					keepHw = true;
-					bucket = (isAlpha ? 2u : 0u) | (isTwoSided ? 1u : 0u);
+					bucket = (needsAlphaPs ? 2u : 0u) | (isTwoSided ? 1u : 0u);
 				}
 			}
 		}

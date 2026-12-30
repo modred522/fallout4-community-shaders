@@ -7,15 +7,24 @@
 
 uint main(VisVSOut input) : SV_Target0
 {
-	if (input.AlbedoSlice != kInvalidSlice && SrvIndices2.z != kInvalidDescriptor) {
+	uint ditherCode = (input.AlbedoSlice >> 16u) & 0xFFu;
+	if (ditherCode != 0u) {
+		float ignLod = frac(52.9829189 * frac(dot(floor(input.Position.xy), float2(0.06711056, 0.00583715))));
+		float fadeT = float(ditherCode & 0x7Fu) * (1.0 / 128.0);
+		bool isCoarse = (ditherCode & 0x80u) != 0u;
+		if (isCoarse ? (ignLod < fadeT) : (ignLod >= fadeT))
+			discard;
+	}
+	uint albedoSlice = input.AlbedoSlice & 0xFFFFu;
+	if (albedoSlice != kInvalidSlice && SrvIndices2.z != kInvalidDescriptor) {
 		Texture2DArray<float4> albedoAtlas = ResourceDescriptorHeap[SrvIndices2.z];
 		SamplerState linearWrap = SamplerDescriptorHeap[kSamplerLinearWrap];
-		float alpha = albedoAtlas.SampleBias(linearWrap, float3(input.UV, float(input.AlbedoSlice)), AtlasParams.y).a;
-		// Phase FL1-3: Coverage-preserving derivative anti-erosion & 1-px Jimenez IGN edge dither (mirrors FO4Foliage::ClipLeafAlpha).
+		float alpha = albedoAtlas.SampleBias(linearWrap, float3(input.UV, float(albedoSlice)), AtlasParams.y).a;
+		// Phase FL1b: Match Near LOD0 alpha thickness 1:1 (gentle anti-erosion <= 0.04 + decorrelated 1-px IGN edge dither).
 		float fw = max(fwidth(alpha), 1e-4);
-		float effRef = max(input.AlphaRef - min(fw * 0.24, 0.16), 0.08);
-		float ign = frac(52.9829189 * frac(dot(input.Position.xy, float2(0.06711056, 0.00583715))));
-		float dither = (ign - 0.5) * min(fw * 0.55, 0.10);
+		float effRef = max(input.AlphaRef - min(fw * 0.08, 0.04), 0.12);
+		float ignEdge = frac(52.9829189 * frac(dot(floor(input.Position.xy) + float2(7.0, 13.0), float2(0.06711056, 0.00583715))));
+		float dither = (ignEdge - 0.5) * min(fw * 0.45, 0.08);
 		clip(alpha - effRef + dither);
 	}
 	return input.Payload;

@@ -59,6 +59,8 @@ struct SnanInstance
 static const uint kClusterTwoSided = 1u << 0;
 static const uint kClusterAlphaTest = 1u << 1;
 static const uint kClusterCastShadow = 1u << 3;
+static const uint kInstIdxMask = 0x00FFFFFFu;
+static const uint kCellMaskWords = 2048u;
 
 static const uint kArgsHeaderWords = 4u;  // word0 = candidateCount, word1 = visibleClusters, word2 = culledCell, word3 = culledHiZ
 static const uint kBucketCount = 4u;      // 0: opaque back, 1: opaque none, 2: alpha back, 3: alpha none
@@ -85,6 +87,23 @@ bool IsCellLoaded(uint cellPacked)
 	uint bitIndex = (cy << 8u) | cx;
 	uint word = LoadedCellMask[bitIndex >> 5u];
 	return ((word >> (bitIndex & 31u)) & 1u) != 0u;
+}
+
+uint FindCellTransitionFadeCode(uint cellPacked)
+{
+	if ((Counts.w & 16u) == 0u || (Counts.w & 4u) != 0u)
+		return 0u;
+	uint count = min(LoadedCellMask[kCellMaskWords], 15u);
+	if (count == 0u)
+		return 0u;
+	uint key = (cellPacked & 0xFFu) | (((cellPacked >> 16u) & 0xFFu) << 8u);
+	[loop] for (uint i = 0u; i < count; ++i)
+	{
+		uint entry = LoadedCellMask[kCellMaskWords + 1u + i];
+		if ((entry & 0xFFFFu) == key)
+			return (entry >> 16u) & 0x7Fu;
+	}
+	return 0u;
 }
 
 bool SphereOutsideFrustum(float3 center, float radius)
@@ -204,7 +223,8 @@ bool IsClusterBackfacing(SnanInstance inst, float3 worldCenter, float worldRadiu
 	if (inst.WorldSphere.w <= 0.0)
 		return;
 
-	if ((Counts.w & 4u) == 0u && IsCellLoaded(inst.CellPacked)) {
+	uint cellFadeCode = FindCellTransitionFadeCode(inst.CellPacked);
+	if ((Counts.w & 4u) == 0u && IsCellLoaded(inst.CellPacked) && cellFadeCode == 0u) {
 		uint ignored;
 		DrawArgs.InterlockedAdd(8u, 1u, ignored);
 		return;
@@ -244,30 +264,67 @@ bool IsClusterBackfacing(SnanInstance inst, float3 worldCenter, float worldRadiu
 
 	float baseErr = max(0.25, WorldOffsetAndError.w);
 	float errThresh = baseErr * (1.0 + 3.0 * midBlend + 2.0 * farBlend);
-	uint chosenGroup = mesh.FirstGroup + mesh.GroupCount - 1u;  // fallback to coarsest root
+	uint chosenLocal = mesh.GroupCount - 1u;  // fallback to coarsest root
 	[loop] for (uint g = 0u; g < mesh.GroupCount; ++g)
 	{
 		SnanClusterGroup grp = Groups[mesh.FirstGroup + g];
 		float errPx = grp.ClusterError * inst.UniformScale * projScale;
 		float parentErrPx = grp.ParentError * inst.UniformScale * projScale;
 		if (errPx <= errThresh && parentErrPx > errThresh) {
-			chosenGroup = mesh.FirstGroup + g;
+			chosenLocal = g;
 			break;
 		}
 	}
 
-	SnanClusterGroup sel = Groups[chosenGroup];
+	SnanClusterGroup sel = Groups[mesh.FirstGroup + chosenLocal];
 	if (sel.ClusterCount == 0u)
 		return;
 
+	uint ditherCode0 = cellFadeCode;
+	uint emitCount1 = 0u;
+	uint firstCluster1 = 0u;
+	uint ditherCode1 = 0u;
+	if (cellFadeCode == 0u && mesh.GroupCount > 1u) {
+		float selErrPx = sel.ClusterError * inst.UniformScale * projScale;
+		float selParentPx = sel.ParentError * inst.UniformScale * projScale;
+		if (chosenLocal + 1u < mesh.GroupCount && selParentPx < errThresh * 1.20) {
+			float u = saturate((selParentPx / errThresh - 0.80) * 2.5);
+			uint fc = clamp((uint)round(u * 128.0), 1u, 127u);
+			SnanClusterGroup coarse = Groups[mesh.FirstGroup + chosenLocal + 1u];
+			ditherCode0 = fc;
+			emitCount1 = coarse.ClusterCount;
+			firstCluster1 = coarse.FirstCluster;
+			ditherCode1 = fc | 0x80u;
+		} else if (chosenLocal > 0u && selErrPx > errThresh * 0.80) {
+			float u = saturate((selErrPx / errThresh - 0.80) * 2.5);
+			uint fc = clamp((uint)round(u * 128.0), 1u, 127u);
+			SnanClusterGroup fine = Groups[mesh.FirstGroup + chosenLocal - 1u];
+			ditherCode0 = fc | 0x80u;
+			emitCount1 = fine.ClusterCount;
+			firstCluster1 = fine.FirstCluster;
+			ditherCode1 = fc;
+		}
+	}
+
+	uint totalEmit = sel.ClusterCount + emitCount1;
 	uint baseSlot;
-	DrawArgs.InterlockedAdd(0u, sel.ClusterCount, baseSlot);
+	DrawArgs.InterlockedAdd(0u, totalEmit, baseSlot);
 	if (baseSlot >= Counts.y)
 		return;
-	uint emitCount = min(sel.ClusterCount, Counts.y - baseSlot);
-	[loop] for (uint c = 0u; c < emitCount; ++c)
+	uint packed0 = (instIdx & kInstIdxMask) | (ditherCode0 << 24u);
+	uint emit0 = min(sel.ClusterCount, Counts.y - baseSlot);
+	[loop] for (uint c = 0u; c < emit0; ++c)
 	{
-		CandidateOut[baseSlot + c] = uint2(instIdx, sel.FirstCluster + c);
+		CandidateOut[baseSlot + c] = uint2(packed0, sel.FirstCluster + c);
+	}
+	uint base1 = baseSlot + emit0;
+	if (emitCount1 > 0u && base1 < Counts.y) {
+		uint packed1 = (instIdx & kInstIdxMask) | (ditherCode1 << 24u);
+		uint emit1 = min(emitCount1, Counts.y - base1);
+		[loop] for (uint c = 0u; c < emit1; ++c)
+		{
+			CandidateOut[base1 + c] = uint2(packed1, firstCluster1 + c);
+		}
 	}
 }
 
@@ -284,7 +341,9 @@ bool IsClusterBackfacing(SnanInstance inst, float3 worldCenter, float worldRadiu
 		return;
 
 	uint2 pair = CandidateIn[tid];
-	SnanInstance inst = Instances[pair.x];
+	uint instIdx = pair.x & kInstIdxMask;
+	uint ditherCode = pair.x >> 24u;
+	SnanInstance inst = Instances[instIdx];
 	SnanCluster cl = Clusters[pair.y];
 
 	uint triCount = cl.TriCountMatFlags & 0xFFu;
@@ -321,7 +380,7 @@ bool IsClusterBackfacing(SnanInstance inst, float3 worldCenter, float worldRadiu
 	}
 
 	uint bucket = ((cFlags & kClusterTwoSided) != 0u ? 1u : 0u) |
-	              ((cFlags & kClusterAlphaTest) != 0u ? 2u : 0u);
+	              (((cFlags & kClusterAlphaTest) != 0u || ditherCode != 0u) ? 2u : 0u);
 	uint localSlot;
 	uint argOff = (kArgsHeaderWords * 4u) + bucket * 16u + 4u;
 	DrawArgs.InterlockedAdd(argOff, 1u, localSlot);

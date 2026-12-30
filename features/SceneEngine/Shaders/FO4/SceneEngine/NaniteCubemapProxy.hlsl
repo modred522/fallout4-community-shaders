@@ -125,7 +125,7 @@ CM_VS_OUTPUT main(uint a_vertexId : SV_VertexID, uint a_instanceId : SV_Instance
 {
 	CM_VS_OUTPUT output = (CM_VS_OUTPUT)0;
 	uint2 pair = VisibleClusters[BucketBase + a_instanceId];
-	SnanInstance inst = Instances[pair.x];
+	SnanInstance inst = Instances[pair.x & 0x00FFFFFFu];
 	SnanCluster cl = Clusters[pair.y];
 
 	uint triCount = cl.TriCountMatFlags & 0xFFu;

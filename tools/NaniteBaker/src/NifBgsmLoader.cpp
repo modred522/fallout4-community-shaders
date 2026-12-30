@@ -737,7 +737,12 @@ namespace cs::baker
 				return;
 			}
 			ApplyOptionalPbrJsonOverride(a_vfs, resolvedBgsm, mat);
-			if (mat.isFoliage) {
+			// Phase FL1b: Solid opaque bark trunks & major branches (!alphaTest) must stay true solid PBR wood
+			// (matching near-field Foliage.cpp:150), never misclassified as translucent leaf foliage!
+			if (!mat.alphaTest) {
+				mat.isFoliage = false;
+				mat.foliageSubsurface = 0.0f;
+			} else if (mat.isFoliage) {
 				mat.foliageSubsurface = std::max(mat.foliageSubsurface, 0.45f);
 			}
 			const bool useVertexColorTint = hasColor && shaderUsesVertexColors && !mat.grayscaleToPaletteColor;

@@ -36,7 +36,8 @@ namespace cs::features::scene_engine
 		bool useHiZ = true;
 		bool coneCull = true;
 		bool disableCellMask = false;
-		const std::uint32_t* cellMaskData = nullptr;  // 2048 uints
+		bool hasCellTransitions = false;
+		const std::uint32_t* cellMaskData = nullptr;  // 2048 uints (+ 16 tail uints when hasCellTransitions)
 		render::d3d12::SharedChannelTexture* nearRevZ = nullptr;
 		render::d3d12::SharedChannelTexture* hiZMax = nullptr;
 		render::d3d12::SharedChannelTexture* sharedAlbedoAtlas = nullptr;  // O2-4: optional zero-copy shared AlbedoAtlas

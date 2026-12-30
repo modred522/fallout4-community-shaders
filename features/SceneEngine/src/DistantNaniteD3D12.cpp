@@ -20,6 +20,8 @@ namespace cs::features::scene_engine
 		constexpr std::uint32_t kBucketCount = 4u;
 		constexpr std::uint32_t kMaxVisibleClusters = kMaxClustersPerBucket * kBucketCount;  // 2097152 = 2 pairs/texel in 1024x1024 SharedVisClustersTex
 		constexpr std::uint32_t kCellMaskWords = (cs::nanite::kCellGridDim * cs::nanite::kCellGridDim) / 32u;
+		constexpr std::uint32_t kCellTransitionTailWords = 16u;  // word0 = count (0..15), words1..15 = packed transitioning cells
+		constexpr std::uint32_t kCellMaskGpuWords = kCellMaskWords + kCellTransitionTailWords;
 		constexpr std::uint32_t kCountersBytes = 256u;
 
 		constexpr std::uint64_t kOffClusterCullArgs = 32ull;
@@ -748,7 +750,7 @@ namespace cs::features::scene_engine
 			const D3D12_HEAP_PROPERTIES defaultHeap{ .Type = D3D12_HEAP_TYPE_DEFAULT, .CreationNodeMask = 1, .VisibleNodeMask = 1 };
 			D3D12_RESOURCE_DESC cmDesc{};
 			cmDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-			cmDesc.Width = kCellMaskWords * sizeof(std::uint32_t);
+			cmDesc.Width = kCellMaskGpuWords * sizeof(std::uint32_t);
 			cmDesc.Height = 1;
 			cmDesc.DepthOrArraySize = 1;
 			cmDesc.MipLevels = 1;
@@ -770,7 +772,7 @@ namespace cs::features::scene_engine
 			srvDesc.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
 			srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 			srvDesc.Buffer.FirstElement = 0;
-			srvDesc.Buffer.NumElements = kCellMaskWords;
+			srvDesc.Buffer.NumElements = kCellMaskGpuWords;
 			srvDesc.Buffer.StructureByteStride = sizeof(std::uint32_t);
 			backend.GetD3D12Device()->CreateShaderResourceView(_cellMask.resource.get(), &srvDesc, alloc.cpu);
 			_cellMask.srvIndex = alloc.index;
@@ -1123,13 +1125,17 @@ namespace cs::features::scene_engine
 			return out;
 		}
 
+		const std::uint32_t copyWords = a_params.hasCellTransitions ? kCellMaskGpuWords : kCellMaskWords;
 		auto cbUpload = backend.Descriptors().AllocateUpload(frameSlot, sizeof(NaniteVisFrameCB), 256);
-		auto cmUpload = backend.Descriptors().AllocateUpload(frameSlot, kCellMaskWords * sizeof(std::uint32_t), 256);
+		auto cmUpload = backend.Descriptors().AllocateUpload(frameSlot, kCellMaskGpuWords * sizeof(std::uint32_t), 256);
 		if (!cbUpload.Valid() || !cmUpload.Valid()) {
 			return out;
 		}
 
-		std::memcpy(cmUpload.cpuPtr, a_params.cellMaskData, kCellMaskWords * sizeof(std::uint32_t));
+		std::memcpy(cmUpload.cpuPtr, a_params.cellMaskData, copyWords * sizeof(std::uint32_t));
+		if (copyWords < kCellMaskGpuWords) {
+			std::memset(static_cast<std::uint8_t*>(cmUpload.cpuPtr) + copyWords * sizeof(std::uint32_t), 0, (kCellMaskGpuWords - copyWords) * sizeof(std::uint32_t));
+		}
 
 		const bool hasHiZ = a_params.useHiZ && a_params.hiZMax &&
 		                    a_params.hiZMax->srvIndex12 != render::d3d12::kInvalidDescriptorIndex;
@@ -1151,7 +1157,7 @@ namespace cs::features::scene_engine
 		cb.counts[1] = kMaxCandidates;
 		cb.counts[2] = kMaxClustersPerBucket;
 		cb.counts[3] = (hasHiZ ? 1u : 0u) | (a_params.coneCull ? 2u : 0u) | (a_params.disableCellMask ? 4u : 0u) |
-		               (useSwRaster ? 8u : 0u);
+		               (useSwRaster ? 8u : 0u) | (a_params.hasCellTransitions ? 16u : 0u);
 		cb.renderParams[0] = static_cast<float>(a_params.renderWidth);
 		cb.renderParams[1] = static_cast<float>(a_params.renderHeight);
 		cb.renderParams[2] = a_params.hizDepthEps;
@@ -1218,7 +1224,7 @@ namespace cs::features::scene_engine
 				};
 				list->ResourceBarrier(4, initB);
 			}
-			list->CopyBufferRegion(_cellMask.resource.get(), 0, backend.Descriptors().UploadBuffer(), cmOffset, kCellMaskWords * sizeof(std::uint32_t));
+			list->CopyBufferRegion(_cellMask.resource.get(), 0, backend.Descriptors().UploadBuffer(), cmOffset, kCellMaskGpuWords * sizeof(std::uint32_t));
 			const auto cmToSrv = MakeTransition(_cellMask.resource.get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			list->ResourceBarrier(1, &cmToSrv);
 

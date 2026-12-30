@@ -37,6 +37,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -44,6 +46,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 namespace cs::features::scene_engine
@@ -65,6 +68,8 @@ namespace cs::features::scene_engine
 		constexpr std::uint32_t kMaxCandidates = 2097152u;
 		constexpr std::uint32_t kMaxVisiblePerBucket = 524288u;
 		constexpr std::uint32_t kCellMaskWords = (cs::nanite::kCellGridDim * cs::nanite::kCellGridDim) / 32u;
+		constexpr std::uint32_t kCellTransitionTailWords = 16u;  // word0 = count (0..15), words1..15 = packed transitioning cells
+		constexpr std::uint32_t kCellMaskGpuWords = kCellMaskWords + kCellTransitionTailWords;
 
 		struct alignas(16) NaniteGiInjectCB
 		{
@@ -545,6 +550,19 @@ namespace cs::features::scene_engine
 		bool childSkylineActive = false;
 		DirectX::XMFLOAT3 worldOffset{ 0.0f, 0.0f, 0.0f };
 		std::array<std::uint32_t, kCellMaskWords> cellMask{};
+		std::array<std::uint32_t, kCellMaskGpuWords> cellMaskGpu{};
+		std::array<std::uint32_t, kCellMaskWords> prevCellMask{};
+		bool hasPrevCellMask = false;
+		std::uint32_t prevCellMaskWorldId = 0;
+		std::chrono::steady_clock::time_point lastCellMaskTime{};
+		struct CellTransitionState
+		{
+			float elapsed = 0.0f;
+			float startFade = 1.0f;
+			bool fadingOut = true;  // true = newly attached (1->0), false = newly detached (0->1)
+		};
+		std::unordered_map<std::uint32_t, CellTransitionState> cellTransitions;
+		std::uint32_t transitionCellCount = 0;
 		std::uint32_t maskedCellCount = 0;
 		std::uint32_t shadowDrawsFrame = 0;
 		std::uint64_t totalShadowDraws = 0;
@@ -1081,12 +1099,12 @@ namespace cs::features::scene_engine
 				cameraCB = std::make_unique<buffer::ConstantBuffer>(buffer::ConstantBufferDesc<NaniteCameraCB>(false));
 
 				D3D11_BUFFER_DESC maskDesc{};
-				maskDesc.ByteWidth = kCellMaskWords * sizeof(std::uint32_t);
+				maskDesc.ByteWidth = kCellMaskGpuWords * sizeof(std::uint32_t);
 				maskDesc.Usage = D3D11_USAGE_DEFAULT;
 				maskDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 				maskDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
 				maskDesc.StructureByteStride = sizeof(std::uint32_t);
-				loadedCellMaskBuf = std::make_unique<buffer::StructuredBuffer>(maskDesc, kCellMaskWords);
+				loadedCellMaskBuf = std::make_unique<buffer::StructuredBuffer>(maskDesc, kCellMaskGpuWords);
 				loadedCellMaskBuf->CreateSRV();
 
 				D3D11_BUFFER_DESC argsDesc{};
@@ -1587,7 +1605,94 @@ namespace cs::features::scene_engine
 			}
 		}
 		impl.maskedCellCount = maskedCount;
-		a_context->UpdateSubresource(impl.loadedCellMaskBuf->Resource(), 0u, nullptr, impl.cellMask.data(), 0u, 0u);
+
+		// Phase FL1b: Smooth IGN screen-door cross-fade across 5x5 cell-loading boundaries during normal walking
+		// (0.14s attach settlement hold + 0.42s fade-out on cell attach; 0.38s fade-in on cell detach).
+		// Instantly clears on fast-travel / coc / worldspace switch (> 12 cells changed) for zero teleport ghosting!
+		const auto nowTp = std::chrono::steady_clock::now();
+		float dtSec = 0.016f;
+		if (impl.hasPrevCellMask) {
+			dtSec = std::clamp(std::chrono::duration<float>(nowTp - impl.lastCellMaskTime).count(), 0.001f, 0.10f);
+		}
+		impl.lastCellMaskTime = nowTp;
+
+		constexpr float kAttachHoldSec = 0.14f;
+		constexpr float kAttachFadeSec = 0.42f;
+		constexpr float kDetachFadeSec = 0.38f;
+		auto evalTransitionFade = [&](const Impl::CellTransitionState& s) noexcept -> float {
+			if (s.fadingOut) {
+				if (s.elapsed <= kAttachHoldSec)
+					return s.startFade;
+				const float u = std::clamp((s.elapsed - kAttachHoldSec) / kAttachFadeSec, 0.0f, 1.0f);
+				return s.startFade * (1.0f - u);
+			}
+			const float u = std::clamp(s.elapsed / kDetachFadeSec, 0.0f, 1.0f);
+			return s.startFade + (1.0f - s.startFade) * u;
+		};
+
+		if (!impl.hasPrevCellMask || impl.prevCellMaskWorldId != targetFormId) {
+			impl.cellTransitions.clear();
+			impl.prevCellMask = impl.cellMask;
+			impl.prevCellMaskWorldId = targetFormId;
+			impl.hasPrevCellMask = true;
+		} else {
+			std::uint32_t changedCount = 0u;
+			for (std::uint32_t w = 0u; w < kCellMaskWords; ++w) {
+				std::uint32_t diff = impl.cellMask[w] ^ impl.prevCellMask[w];
+				while (diff != 0u) {
+					diff &= (diff - 1u);
+					++changedCount;
+				}
+			}
+			if (changedCount > 12u) {
+				impl.cellTransitions.clear();
+			} else if (changedCount > 0u) {
+				for (std::uint32_t w = 0u; w < kCellMaskWords; ++w) {
+					std::uint32_t diff = impl.cellMask[w] ^ impl.prevCellMask[w];
+					while (diff != 0u) {
+						const unsigned long bit = static_cast<unsigned long>(std::countr_zero(diff));
+						diff &= (diff - 1u);
+						const std::uint32_t bitIdx = (w << 5u) | static_cast<std::uint32_t>(bit);
+						const bool nowLoaded = ((impl.cellMask[w] >> bit) & 1u) != 0u;
+						float curFade = nowLoaded ? 1.0f : 0.0f;
+						if (auto it = impl.cellTransitions.find(bitIdx); it != impl.cellTransitions.end()) {
+							curFade = evalTransitionFade(it->second);
+						}
+						impl.cellTransitions[bitIdx] = Impl::CellTransitionState{
+							.elapsed = 0.0f,
+							.startFade = curFade,
+							.fadingOut = nowLoaded
+						};
+					}
+				}
+			}
+			impl.prevCellMask = impl.cellMask;
+		}
+
+		std::memcpy(impl.cellMaskGpu.data(), impl.cellMask.data(), kCellMaskWords * sizeof(std::uint32_t));
+		std::fill(impl.cellMaskGpu.begin() + kCellMaskWords, impl.cellMaskGpu.end(), 0u);
+		std::uint32_t activeTrans = 0u;
+		for (auto it = impl.cellTransitions.begin(); it != impl.cellTransitions.end();) {
+			it->second.elapsed += dtSec;
+			const float fade = evalTransitionFade(it->second);
+			const bool done = it->second.fadingOut ? (fade <= 0.004f) : (fade >= 0.996f);
+			if (done) {
+				it = impl.cellTransitions.erase(it);
+				continue;
+			}
+			if (activeTrans < (kCellTransitionTailWords - 1u)) {
+				const std::uint32_t bitIdx = it->first;
+				const std::uint32_t px = bitIdx & 0xFFu;
+				const std::uint32_t py = (bitIdx >> 8u) & 0xFFu;
+				const std::uint32_t fadeCode = std::clamp(static_cast<std::uint32_t>(std::lround(fade * 128.0f)), 1u, 127u);
+				impl.cellMaskGpu[kCellMaskWords + 1u + activeTrans] = px | (py << 8u) | (fadeCode << 16u);
+				++activeTrans;
+			}
+			++it;
+		}
+		impl.cellMaskGpu[kCellMaskWords] = activeTrans;
+		impl.transitionCellCount = activeTrans;
+		a_context->UpdateSubresource(impl.loadedCellMaskBuf->Resource(), 0u, nullptr, impl.cellMaskGpu.data(), 0u, 0u);
 
 		// Surgically suppress vanilla .bto/.btt LOD roots while preserving distant terrain & distant water 100%.
 		impl.SuppressVanillaLod(activeWorld);
@@ -1755,7 +1860,8 @@ namespace cs::features::scene_engine
 			vp.useHiZ = (currHiZ != nullptr);
 			vp.coneCull = true;
 			vp.disableCellMask = false;
-			vp.cellMaskData = impl.cellMask.data();
+			vp.hasCellTransitions = (impl.transitionCellCount > 0u);
+			vp.cellMaskData = impl.cellMaskGpu.data();
 			vp.nearRevZ = impl.nearRevZShared.get();
 			vp.hiZMax = currHiZ ? render::SharedHiZ::GetCurrentMaxDepthChannel() : nullptr;
 			vp.sharedAlbedoAtlas = impl.albedoAtlasShared.get();
@@ -1851,7 +1957,7 @@ namespace cs::features::scene_engine
 			cull.counts[0] = impl.header.instanceCount;
 			cull.counts[1] = kMaxCandidates;
 			cull.counts[2] = kMaxVisiblePerBucket;
-			cull.counts[3] = (currHiZ ? 1u : 0u) | 2u;  // bit 0=HiZ, bit 1=normal cone cull
+			cull.counts[3] = (currHiZ ? 1u : 0u) | 2u | (impl.transitionCellCount > 0u ? 16u : 0u);  // bit 0=HiZ, bit 1=normal cone cull, bit 4=cell transitions
 			cull.shadowParams[0] = 0.0f;
 			cull.shadowParams[1] = 2e-4f;
 			cull.shadowParams[2] = 16.0f;

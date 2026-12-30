@@ -76,7 +76,7 @@ groupshared float3 gsScreenPos[kMaxClusterVertsMesh];  // xy = viewport pixel co
 	// Step 2: Transform unique vertices ONCE into 1.5 KB shared screen-space buffer (1/256 subpixel snapped).
 	StructuredBuffer<SnanInstance> instances = ResourceDescriptorHeap[SrvIndices0.x];
 	StructuredBuffer<SnanVertex> vertices = ResourceDescriptorHeap[SrvIndices1.x];
-	SnanInstance inst = instances[pair.x];
+	SnanInstance inst = instances[pair.x & kInstIdxMask];
 	float3 instTrans = float3(
 		inst.Row0.w - EffectivePosAdjust.x,
 		inst.Row1.w - EffectivePosAdjust.y,

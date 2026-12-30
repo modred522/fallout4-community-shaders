@@ -229,11 +229,18 @@ namespace cs::baker
 
 		struct SubMeshCrownInfo
 		{
+			static constexpr int kSlices = 16;
+			static constexpr int kSectors = 8;
 			bool valid = false;
 			float minP[3]{ 0.0f, 0.0f, 0.0f };
 			float maxP[3]{ 0.0f, 0.0f, 0.0f };
 			float center[3]{ 0.0f, 0.0f, 0.0f };
 			float extent[3]{ 1.0f, 1.0f, 1.0f };
+			// Phase FL1b: 16-height-slice x 8-azimuth-sector radial profile of the exact original LOD0 crown.
+			// Guarantees conical conifers, leaning alders, and asymmetric crowns NEVER expand wider or taller than LOD0!
+			float sliceCx[kSlices]{};
+			float sliceCy[kSlices]{};
+			float sliceMaxR[kSlices][kSectors]{};
 		};
 
 		SubMeshCrownInfo ComputeCrownInfo(const std::vector<MeshVertex>& a_verts, const std::vector<std::uint32_t>& a_indices)
@@ -261,19 +268,118 @@ namespace cs::baker
 				info.center[k] = 0.5f * (info.minP[k] + info.maxP[k]);
 				info.extent[k] = std::max(0.5f * (info.maxP[k] - info.minP[k]), 4.0f);
 			}
+
+			const float zSpan = std::max(info.maxP[2] - info.minP[2], 1.0f);
+			std::array<double, SubMeshCrownInfo::kSlices> sumX{};
+			std::array<double, SubMeshCrownInfo::kSlices> sumY{};
+			std::array<std::uint32_t, SubMeshCrownInfo::kSlices> cnt{};
+			for (std::uint32_t idx : a_indices) {
+				if (idx >= a_verts.size()) {
+					continue;
+				}
+				const auto& p = a_verts[idx].pos;
+				const int s = std::clamp(
+					static_cast<int>(((p[2] - info.minP[2]) / zSpan) * static_cast<float>(SubMeshCrownInfo::kSlices)),
+					0, SubMeshCrownInfo::kSlices - 1);
+				sumX[s] += p[0];
+				sumY[s] += p[1];
+				++cnt[s];
+			}
+			for (int s = 0; s < SubMeshCrownInfo::kSlices; ++s) {
+				if (cnt[s] > 0u) {
+					info.sliceCx[s] = static_cast<float>(sumX[s] / static_cast<double>(cnt[s]));
+					info.sliceCy[s] = static_cast<float>(sumY[s] / static_cast<double>(cnt[s]));
+				} else {
+					info.sliceCx[s] = info.center[0];
+					info.sliceCy[s] = info.center[1];
+				}
+			}
+
+			constexpr float kInvTwoPi = 1.0f / 6.283185307f;
+			for (std::uint32_t idx : a_indices) {
+				if (idx >= a_verts.size()) {
+					continue;
+				}
+				const auto& p = a_verts[idx].pos;
+				const int s = std::clamp(
+					static_cast<int>(((p[2] - info.minP[2]) / zSpan) * static_cast<float>(SubMeshCrownInfo::kSlices)),
+					0, SubMeshCrownInfo::kSlices - 1);
+				const float dx = p[0] - info.sliceCx[s];
+				const float dy = p[1] - info.sliceCy[s];
+				const float r = std::sqrt(dx * dx + dy * dy);
+				float ang = std::atan2(dy, dx);
+				if (ang < 0.0f) {
+					ang += 6.283185307f;
+				}
+				const int sec = std::clamp(
+					static_cast<int>(ang * kInvTwoPi * static_cast<float>(SubMeshCrownInfo::kSectors)),
+					0, SubMeshCrownInfo::kSectors - 1);
+				info.sliceMaxR[s][sec] = std::max(info.sliceMaxR[s][sec], r);
+			}
+			// Fill any sparse sector gracefully from its immediate horizontal neighbors (never inflating outward).
+			for (int s = 0; s < SubMeshCrownInfo::kSlices; ++s) {
+				for (int sec = 0; sec < SubMeshCrownInfo::kSectors; ++sec) {
+					if (info.sliceMaxR[s][sec] <= 1e-3f) {
+						const float prevR = info.sliceMaxR[s][(sec + SubMeshCrownInfo::kSectors - 1) % SubMeshCrownInfo::kSectors];
+						const float nextR = info.sliceMaxR[s][(sec + 1) % SubMeshCrownInfo::kSectors];
+						info.sliceMaxR[s][sec] = 0.5f * (prevR + nextR);
+					}
+				}
+			}
 			info.valid = true;
 			return info;
 		}
 
-		// Phase FL1-2: Connected leaf-card island decimation with 3D spatial crown stratification and
-		// UE5 Nanite Foliage Preserve-Area card inflation (clamped strictly inside the original crown hull).
-		// Keeps whole leaf cards intact instead of tearing quads into diagonal splinters or dropping 80%+ area.
+		// Strictly clamps a vertex inside the original LOD0 16x8 height-azimuth crown envelope (0.00 m oversize).
+		void ClampVertexToCrownProfile(const SubMeshCrownInfo& a_crown, float a_pos[3])
+		{
+			a_pos[2] = std::clamp(a_pos[2], a_crown.minP[2], a_crown.maxP[2]);
+			const float zSpan = std::max(a_crown.maxP[2] - a_crown.minP[2], 1.0f);
+			const float sf = std::clamp(((a_pos[2] - a_crown.minP[2]) / zSpan) * static_cast<float>(SubMeshCrownInfo::kSlices) - 0.5f,
+				0.0f, static_cast<float>(SubMeshCrownInfo::kSlices - 1));
+			const int s0 = static_cast<int>(std::floor(sf));
+			const int s1 = std::min(s0 + 1, SubMeshCrownInfo::kSlices - 1);
+			const float st = sf - static_cast<float>(s0);
+
+			const float cx = a_crown.sliceCx[s0] + (a_crown.sliceCx[s1] - a_crown.sliceCx[s0]) * st;
+			const float cy = a_crown.sliceCy[s0] + (a_crown.sliceCy[s1] - a_crown.sliceCy[s0]) * st;
+			const float dx = a_pos[0] - cx;
+			const float dy = a_pos[1] - cy;
+			const float r = std::sqrt(dx * dx + dy * dy);
+			if (r <= 1e-4f) {
+				return;
+			}
+			float ang = std::atan2(dy, dx);
+			if (ang < 0.0f) {
+				ang += 6.283185307f;
+			}
+			constexpr float kInvTwoPi = 1.0f / 6.283185307f;
+			const float secF = ang * kInvTwoPi * static_cast<float>(SubMeshCrownInfo::kSectors);
+			const int sec0 = static_cast<int>(std::floor(secF)) % SubMeshCrownInfo::kSectors;
+			const int sec1 = (sec0 + 1) % SubMeshCrownInfo::kSectors;
+			const float secT = secF - std::floor(secF);
+
+			const float r0 = a_crown.sliceMaxR[s0][sec0] + (a_crown.sliceMaxR[s0][sec1] - a_crown.sliceMaxR[s0][sec0]) * secT;
+			const float r1 = a_crown.sliceMaxR[s1][sec0] + (a_crown.sliceMaxR[s1][sec1] - a_crown.sliceMaxR[s1][sec0]) * secT;
+			const float maxR = r0 + (r1 - r0) * st;
+			if (maxR > 1e-3f && r > maxR) {
+				const float k = maxR / r;
+				a_pos[0] = cx + dx * k;
+				a_pos[1] = cy + dy * k;
+			}
+		}
+
+		// Phase FL1b: Connected leaf-card island decimation with uniform 3D spatial crown stratification,
+		// displacement-capped micro-fill, and strict 16x8 original LOD0 silhouette clamping (zero oversize!).
 		bool DecimateLeafCardIslands(
 			std::vector<MeshVertex>& a_verts,
 			std::vector<std::array<float, 3>>& a_origNormals,
 			std::vector<std::uint32_t>& a_indices,
 			const SubMeshCrownInfo& a_crown,
 			std::size_t a_targetTris,
+			float a_maxStepScale,
+			float a_maxCumScale,
+			float a_maxVertShiftUnits,
 			float& a_cumScale,
 			float& a_outRelErr)
 		{
@@ -405,13 +511,15 @@ namespace cs::baker
 				const float dy = (isl.centroid[1] - a_crown.center[1]) / a_crown.extent[1];
 				const float dz = (isl.centroid[2] - a_crown.center[2]) / a_crown.extent[2];
 				const float normRadial = std::sqrt(dx * dx + dy * dy + dz * dz);
-				// Favor outer-crown silhouette support cards + larger leaf clusters so the tree silhouette stays solid.
-				isl.score = static_cast<float>(isl.areaSum) * (0.60f + 0.65f * std::clamp(normRadial, 0.0f, 1.35f));
+				// Balanced representative scoring: preserves both delicate outer branch tips and inner branch scaffolding
+				// instead of greedily amplifying giant outer fronds.
+				isl.score = std::pow(static_cast<float>(std::max(isl.areaSum, 1.0)), 0.35f) *
+				            (0.85f + 0.25f * std::clamp(normRadial, 0.0f, 1.0f));
 			}
 
 			// 3D spatial voxel stratification: guarantees uniform coverage across every sector of the tree crown.
 			const double estTargetIslands = std::max(4.0, static_cast<double>(islands.size()) * (static_cast<double>(a_targetTris) / static_cast<double>(curTris)));
-			const int gridDim = std::clamp(static_cast<int>(std::round(std::cbrt(estTargetIslands * 1.35))), 2, 10);
+			const int gridDim = std::clamp(static_cast<int>(std::round(std::cbrt(estTargetIslands * 1.65))), 2, 12);
 			struct VoxelCell
 			{
 				std::vector<std::size_t> islandIds;
@@ -471,21 +579,13 @@ namespace cs::baker
 				return false;
 			}
 
-			// UE5 Nanite Foliage Preserve-Area inflation: scale each retained leaf card around its own centroid,
-			// compensating Beer-Lambert projected crown area (exponent 0.42), capped cumulatively at 2.15x,
-			// and strictly clamped inside the original crown hull so distant trees stay airy and cohesive without chunkiness.
-			const float keepAreaFrac = std::clamp(static_cast<float>(keptArea / std::max(totalArea, 1e-4)), 0.08f, 1.0f);
-			const float desiredStep = std::pow(1.0f / keepAreaFrac, 0.42f);
-			const float maxAllowedStep = std::max(1.0f, 2.15f / std::max(a_cumScale, 1.0f));
-			const float stepScale = std::clamp(desiredStep, 1.0f, std::min(1.55f, maxAllowedStep));
+			// Phase FL1b: Ultra-restrained, displacement-capped optical fill strictly clamped inside the 16x8 LOD0 profile.
+			// Prevents 1.5-3.8 m branch fronds in UE trees from puffing outward beyond the real LOD0 silhouette!
+			const float keepAreaFrac = std::clamp(static_cast<float>(keptArea / std::max(totalArea, 1e-4)), 0.12f, 1.0f);
+			const float desiredStep = std::pow(1.0f / keepAreaFrac, 0.24f);
+			const float maxAllowedStep = std::max(1.0f, a_maxCumScale / std::max(a_cumScale, 1.0f));
+			const float stepScale = std::clamp(desiredStep, 1.0f, std::min(a_maxStepScale, maxAllowedStep));
 			a_cumScale *= stepScale;
-
-			float clampMin[3]{}, clampMax[3]{};
-			for (int k = 0; k < 3; ++k) {
-				const float pad = a_crown.extent[k] * 0.03f;
-				clampMin[k] = a_crown.minP[k] - pad;
-				clampMax[k] = a_crown.maxP[k] + pad;
-			}
 
 			std::vector<MeshVertex> newVerts;
 			std::vector<std::array<float, 3>> newOrigNormals;
@@ -504,9 +604,25 @@ namespace cs::baker
 						auto [it, inserted] = localVertMap.emplace(oldIdx, static_cast<std::uint32_t>(newVerts.size()));
 						if (inserted) {
 							MeshVertex mv = a_verts[oldIdx];
-							for (int axis = 0; axis < 3; ++axis) {
-								const float inflated = isl.centroid[axis] + (mv.pos[axis] - isl.centroid[axis]) * stepScale;
-								mv.pos[axis] = std::clamp(inflated, clampMin[axis], clampMax[axis]);
+							if (stepScale > 1.001f && a_maxVertShiftUnits > 0.01f) {
+								float dx = mv.pos[0] - isl.centroid[0];
+								float dy = mv.pos[1] - isl.centroid[1];
+								float dz = mv.pos[2] - isl.centroid[2];
+								const float deltaScale = stepScale - 1.0f;
+								float sx = dx * deltaScale;
+								float sy = dy * deltaScale;
+								float sz = dz * deltaScale;
+								const float sLen = std::sqrt(sx * sx + sy * sy + sz * sz);
+								if (sLen > a_maxVertShiftUnits) {
+									const float clampK = a_maxVertShiftUnits / sLen;
+									sx *= clampK;
+									sy *= clampK;
+									sz *= clampK;
+								}
+								mv.pos[0] += sx;
+								mv.pos[1] += sy;
+								mv.pos[2] += sz;
+								ClampVertexToCrownProfile(a_crown, mv.pos);
 							}
 							newVerts.push_back(mv);
 							newOrigNormals.push_back(a_origNormals[oldIdx]);
@@ -646,15 +762,15 @@ namespace cs::baker
 						break;
 					}
 				}
-				const std::size_t maxCap = anyFoliage ? std::min<std::size_t>(a_maxL0Tris, 2800u) : std::min<std::size_t>(a_maxL0Tris, 4096u);
-				const std::size_t minFloor = anyFoliage ? 1600u : 128u;
-				const float radMul = anyFoliage ? 1.80f : 0.85f;
+				const std::size_t maxCap = anyFoliage ? std::min<std::size_t>(a_maxL0Tris, 3200u) : std::min<std::size_t>(a_maxL0Tris, 4096u);
+				const std::size_t minFloor = anyFoliage ? 2200u : 128u;
+				const float radMul = anyFoliage ? 2.20f : 0.85f;
 				const std::size_t budgetTris = std::min<std::size_t>(
 					maxCap,
 					std::max<std::size_t>(minFloor, static_cast<std::size_t>(loaded.boundRadius * radMul)));
 				if (totalSrcTris > budgetTris) {
-					// On foliage trees that combine solid bark trunks + alpha-tested crowns, reserve <= 320 tris
-					// for the distant trunk cylinder so 75-85% of the L0 budget preserves lush crown leaf cards!
+					// On foliage trees that combine solid bark trunks + alpha-tested crowns, reserve <= 380 tris
+					// for the distant trunk skeleton so ~82-88% of the L0 budget preserves exact LOD0 branch/leaf form!
 					std::size_t crownSrcTris = 0;
 					std::size_t nonCrownBudget = 0;
 					if (anyFoliage) {
@@ -663,7 +779,7 @@ namespace cs::baker
 							if (st.mat.alphaTest && (st.mat.isFoliage || a_hintFoliage)) {
 								crownSrcTris += t;
 							} else {
-								nonCrownBudget += std::min<std::size_t>(t, 320u);
+								nonCrownBudget += std::min<std::size_t>(t, 380u);
 							}
 						}
 					}
@@ -683,13 +799,14 @@ namespace cs::baker
 								const float cRatio = static_cast<float>(crownBudget) / static_cast<float>(std::max<std::size_t>(crownSrcTris, 1u));
 								targetTris = std::min<std::size_t>(curTris, std::max<std::size_t>(32u, static_cast<std::size_t>(curTris * cRatio)));
 							} else {
-								targetTris = std::min<std::size_t>(curTris, 320u);
+								targetTris = std::min<std::size_t>(curTris, 380u);
 							}
 						}
 						if (isFoliageLeafCard && st.crown.valid) {
 							if (targetTris < curTris) {
 								float l0Err = 0.0f;
-								if (DecimateLeafCardIslands(st.verts, st.origNormals, st.indices, st.crown, targetTris, st.leafCumScale, l0Err)) {
+								// L0 (145m..450m): exact 1:1 LOD0 size & silhouette! Max 1.08x & <= 6u (8.5 cm) shift, clamped inside 16x8 profile.
+								if (DecimateLeafCardIslands(st.verts, st.origNormals, st.indices, st.crown, targetTris, 1.08f, 1.08f, 6.0f, st.leafCumScale, l0Err)) {
 									rebuildAttribs(st);
 								}
 							}
@@ -775,7 +892,7 @@ namespace cs::baker
 					}
 				}
 
-				const float canopyNormalBlend = (lvl == 0) ? 0.25f : ((lvl == 1) ? 0.40f : 0.55f);
+				const float canopyNormalBlend = (lvl == 0) ? 0.08f : ((lvl == 1) ? 0.16f : 0.28f);
 				const std::uint32_t firstCluster = static_cast<std::uint32_t>(res.clusters.size());
 				std::size_t levelTris = 0;
 				for (std::size_t si = 0; si < subs.size(); ++si) {
@@ -829,12 +946,15 @@ namespace cs::baker
 						continue;
 					}
 					const bool isFoliageLeafCard = st.mat.alphaTest && (st.mat.isFoliage || a_hintFoliage);
-					// Phase FL1-2: Tree/shrub leaf-card submeshes use spatial-stratified whole-island decimation +
-					// Preserve-Area inflation instead of tearing quads into splinters.
+					// Phase FL1b: Tree/shrub leaf-card submeshes use spatial-stratified whole-island decimation +
+					// strictly bounded micro-fill (L1 <= 1.18x / 10u, L2+ <= 1.32x / 16u, clamped inside 16x8 LOD0 hull).
 					if (isFoliageLeafCard && st.crown.valid && curTris > 40u) {
 						const std::size_t targetTris = std::max<std::size_t>(36u, curTris * 52u / 100u);
+						const float lvlStepCap = (lvl == 0) ? 1.12f : 1.15f;
+						const float lvlCumCap = (lvl == 0) ? 1.18f : 1.32f;
+						const float lvlShiftCap = (lvl == 0) ? 10.0f : 16.0f;
 						float islErr = 0.0f;
-						if (DecimateLeafCardIslands(st.verts, st.origNormals, st.indices, st.crown, targetTris, st.leafCumScale, islErr)) {
+						if (DecimateLeafCardIslands(st.verts, st.origNormals, st.indices, st.crown, targetTris, lvlStepCap, lvlCumCap, lvlShiftCap, st.leafCumScale, islErr)) {
 							rebuildAttribs(st);
 							maxRelError = std::max(maxRelError, std::max(islErr, levelMaxErr * 0.42f));
 							nextTotalTris += st.indices.size() / 3u;
@@ -1156,15 +1276,13 @@ namespace cs::baker
 				if (!im) {
 					continue;
 				}
-				// Phase FL1-1 Beer-Lambert Multi-Layer Optical Depth Closure for far mips:
-				// Single branchlet cards (~35% opaque) stack 4-6 layers deep in a real tree crown.
-				// Progressive closure across coarse mips (capped at 0.76 to preserve ~24% lacy sky-peeking airiness)
-				// eliminates salt-and-pepper confetti without turning near-border trees into solid chunks.
-				const float effectiveLayers = 1.05f + 0.34f * static_cast<float>(m);
+				// Phase FL1b: Exact 1.00x original-resolution alpha coverage on mip 0 & mip 1 (145m..500m matches Near LOD0
+				// laciness & branch negative space 1:1!), with only restrained sub-pixel compensation on far mips >= 2.
+				const float farBoost = (m <= 1u) ? 1.0f : (1.0f + 0.06f * static_cast<float>(m - 1u));
 				const float mipTargetCov = std::clamp(
-					1.0f - std::pow(std::max(1.0f - targetCov, 0.02f), effectiveLayers),
+					targetCov * farBoost,
 					targetCov,
-					0.76f);
+					std::min(targetCov * 1.32f, 0.56f));
 				float lo = 0.35f;
 				float hi = (im->width <= 4u) ? 4.0f : 10.0f;
 				for (int iter = 0; iter < 10; ++iter) {

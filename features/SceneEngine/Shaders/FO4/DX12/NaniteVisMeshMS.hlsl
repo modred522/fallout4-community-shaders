@@ -84,12 +84,16 @@ groupshared uint gsWaveMax[2];  // Only touched when WaveGetLaneCount() < 32 (In
 		// Transform each unique vertex ONCE and write directly to hardware Mesh Output Buffer (0 B vertex LDS!).
 		StructuredBuffer<SnanInstance> instances = ResourceDescriptorHeap[SrvIndices0.x];
 		StructuredBuffer<SnanVertex> vertices = ResourceDescriptorHeap[SrvIndices1.x];
-		SnanInstance inst = instances[pair.x];
+		uint instIdx = pair.x & kInstIdxMask;
+		uint ditherCode = pair.x >> 24u;
+		SnanInstance inst = instances[instIdx];
 		float3 instTrans = float3(
 			inst.Row0.w - EffectivePosAdjust.x,
 			inst.Row1.w - EffectivePosAdjust.y,
 			inst.Row2.w - EffectivePosAdjust.z);
 
+		uint cFlags = (cl.TriCountMatFlags >> 8u) & 0xFFu;
+		bool clusterHasAlpha = (cFlags & kClusterAlphaTest) != 0u;
 		for (uint vi = gtid; vi < vertCount; vi += 32u) {
 			SnanVertex v = vertices[cl.FirstVertex + vi];
 			float3 lp = UnpackLocalPosition(cl, v);
@@ -99,15 +103,17 @@ groupshared uint gsWaveMax[2];  // Only touched when WaveGetLaneCount() < 32 (In
 				dot(inst.Row2.xyz, lp) + instTrans.z);
 			VisMeshVertOut vo;
 			vo.Position = mul(WorldToClipRevZ, float4(wp, 1.0));
-			vo.UV = isAlpha ? UnpackVertexUV(v) : float2(0.0, 0.0);
+			vo.UV = (isAlpha && clusterHasAlpha) ? UnpackVertexUV(v) : float2(0.0, 0.0);
 			verts[vi] = vo;
 		}
 
-		uint matPacked = kInvalidSlice;
-		if (isAlpha) {
+		// MatPacked: [0..15] = albedoSlice (kInvalidSlice for transitioning opaque), [16..23] = alphaRef8, [24..31] = ditherCode.
+		uint matPacked = kInvalidSlice | (ditherCode << 24u);
+		if (isAlpha && clusterHasAlpha) {
 			StructuredBuffer<SnanMaterial> materials = ResourceDescriptorHeap[SrvIndices1.z];
 			SnanMaterial mat = materials[(cl.TriCountMatFlags >> 16u) & 0xFFFFu];
-			matPacked = (mat.SlicesPacked & 0xFFFFu) | (f32tof16(mat.BaseColor.w) << 16u);
+			uint alphaRef8 = clamp((uint)round(saturate(mat.BaseColor.w) * 255.0), 1u, 254u);
+			matPacked = (mat.SlicesPacked & 0xFFFFu) | (alphaRef8 << 16u) | (ditherCode << 24u);
 		}
 
 		uint maxV = vertCount - 1u;

@@ -147,7 +147,8 @@ VS_OUTPUT main(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
 {
 	VS_OUTPUT output = (VS_OUTPUT)0;
 	uint2 pair = VisibleClusters[BucketBase + instanceId];
-	SnanInstance inst = Instances[pair.x];
+	uint ditherCode = pair.x >> 24u;
+	SnanInstance inst = Instances[pair.x & 0x00FFFFFFu];
 	SnanCluster cl = Clusters[pair.y];
 
 	uint triCount = cl.TriCountMatFlags & 0xFFu;
@@ -201,7 +202,7 @@ VS_OUTPUT main(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
 						float((v.ColorAndFlags >> 24u) & 0xFFu)) *
 	                (1.0 / 255.0);
 	output.VertexColor = float4(pow(max(rawCol.rgb, 0.0), 2.2), rawCol.a);
-	output.MaterialId = (cl.TriCountMatFlags >> 16u) & 0xFFFFu;
+	output.MaterialId = ((cl.TriCountMatFlags >> 16u) & 0xFFFFu) | (ditherCode << 16u);
 	return output;
 }
 
@@ -211,7 +212,7 @@ SHADOW_VS_OUTPUT main(uint vertexId : SV_VertexID, uint instanceId : SV_Instance
 {
 	SHADOW_VS_OUTPUT output = (SHADOW_VS_OUTPUT)0;
 	uint2 pair = VisibleClusters[BucketBase + instanceId];
-	SnanInstance inst = Instances[pair.x];
+	SnanInstance inst = Instances[pair.x & 0x00FFFFFFu];
 	SnanCluster cl = Clusters[pair.y];
 
 	uint triCount = cl.TriCountMatFlags & 0xFFu;
@@ -309,6 +310,7 @@ float main(float4 pos : SV_POSITION) : SV_Depth
 
 #elif defined(NANITE_VIS_RESOLVE_PS)
 
+#	include "FO4/Foliage.hlsli"
 #	include "FO4/PBR.hlsli"
 
 Texture2DArray<float4> AlbedoAtlas : register(t0);
@@ -375,7 +377,7 @@ VIS_PS_OUTPUT main(float4 pos : SV_POSITION)
 	uint4 packedPair = SharedVisClustersTex.Load(int3(int(texIdx & 1023u), int(texIdx >> 10u), 0));
 	uint2 pair = ((visSlot & 1u) == 0u) ? packedPair.xy : packedPair.zw;
 
-	SnanInstance inst = Instances[pair.x];
+	SnanInstance inst = Instances[pair.x & 0x00FFFFFFu];
 	SnanCluster cl = Clusters[pair.y];
 	uint matId = (cl.TriCountMatFlags >> 16u) & 0xFFFFu;
 	SnanMaterial mat = Materials[matId];
@@ -528,11 +530,18 @@ VIS_PS_OUTPUT main(float4 pos : SV_POSITION)
 
 	[branch] if (isFoliage)
 	{
-		// Phase FL2-1: kMaterialClassFoliage (253/255) is consumed by DFLight in FO4 (gloss, spec, rolloff, 253/255) layout!
+		// Phase FL1b/FL2: Unified single-model FO4Foliage leaf translucency & world-space autumn tinting
+		// (matches near-field DFPrepass.hlsl:1932-1949 pixel-for-pixel across the 5x5 cell border).
+		float foliageLeafMask = max(saturate(mat.FoliageSubsurface), 0.50);
+		if (FO4Foliage::IsActive()) {
+			foliageLeafMask = FO4Foliage::VanillaFallbackLeafMask(albedoSample.rgb, 1.0, saturate(mat.FoliageSubsurface) * 100.0);
+			const float3 absPosWS = currWorldPos + (EffectivePosAdjust.xyz - WorldOffsetAndFlags.xyz);
+			albedoSample.rgb = FO4Foliage::ApplyWorldAutumnTint(albedoSample.rgb, absPosWS, foliageLeafMask);
+		}
 		float foliageRough = max(roughness, 0.70);
-		output.Albedo = float4(albedoSample.rgb, max(saturate(mat.FoliageSubsurface), 0.50));
+		output.Albedo = float4(albedoSample.rgb, foliageLeafMask);
 		output.Material = float4(0.0, 0.0, 0.0, 0.0);
-		output.AuxA = float4(saturate(1.0 - foliageRough), 0.14, 0.0, 253.0 / 255.0);
+		output.AuxA = float4(saturate(1.0 - foliageRough), 0.14, 0.0, FO4Foliage::kMaterialClassFoliage);
 	}
 	else if (FO4PBR::UseUnifiedAtPixel(pos.xy))
 	{
@@ -566,6 +575,7 @@ VIS_PS_OUTPUT main(float4 pos : SV_POSITION)
 
 #else  // NANITE_GBUFFER_PS
 
+#	include "FO4/Foliage.hlsli"
 #	include "FO4/PBR.hlsli"
 
 Texture2DArray<float4> AlbedoAtlas : register(t0);
@@ -607,7 +617,18 @@ float3 PerturbViewNormal(float3 nView, float3 viewPos, float2 uv, float3 nts)
 #	endif
 	PS_OUTPUT main(VS_OUTPUT input, uint isFrontFace : SV_IsFrontFace) {
 		PS_OUTPUT output = (PS_OUTPUT)0;
-		SnanMaterial mat = Materials[input.MaterialId];
+		uint matId = input.MaterialId & 0xFFFFu;
+		uint ditherCode = (input.MaterialId >> 16u) & 0xFFu;
+#	if ALPHA_TEST
+		if (ditherCode != 0u) {
+			float ignLod = frac(52.9829189 * frac(dot(floor(input.Position.xy), float2(0.06711056, 0.00583715))));
+			float fadeT = float(ditherCode & 0x7Fu) * (1.0 / 128.0);
+			bool isCoarse = (ditherCode & 0x80u) != 0u;
+			if (isCoarse ? (ignLod < fadeT) : (ignLod >= fadeT))
+				discard;
+		}
+#	endif
+		SnanMaterial mat = Materials[matId];
 		uint albedoSlice = mat.SlicesPacked & 0xFFFFu;
 		uint normalSlice = (mat.SlicesPacked >> 16u) & 0xFFFFu;
 		uint matFlags = mat.FlagsAndPad & 0xFFFFu;
@@ -628,12 +649,14 @@ float3 PerturbViewNormal(float3 nView, float3 viewPos, float2 uv, float3 nts)
 		}
 
 #	if ALPHA_TEST
-		// Phase FL1-3: Coverage-preserving derivative anti-erosion & 1-px Jimenez IGN edge dither.
-		float alphaFw = max(fwidth(albedoSample.a), 1e-4);
-		float effAlphaRef = max(mat.BaseColor.w - min(alphaFw * 0.24, 0.16), 0.08);
-		float alphaIgn = frac(52.9829189 * frac(dot(input.Position.xy, float2(0.06711056, 0.00583715))));
-		float alphaDither = (alphaIgn - 0.5) * min(alphaFw * 0.55, 0.10);
-		clip(albedoSample.a - effAlphaRef + alphaDither);
+		if ((matFlags & kMatAlphaTest) != 0u) {
+			// Phase FL1b: Match Near LOD0 alpha thickness 1:1 (gentle anti-erosion <= 0.04 + decorrelated 1-px IGN edge dither).
+			float alphaFw = max(fwidth(albedoSample.a), 1e-4);
+			float effAlphaRef = max(mat.BaseColor.w - min(alphaFw * 0.08, 0.04), 0.12);
+			float alphaIgn = frac(52.9829189 * frac(dot(floor(input.Position.xy) + float2(7.0, 13.0), float2(0.06711056, 0.00583715))));
+			float alphaDither = (alphaIgn - 0.5) * min(alphaFw * 0.45, 0.08);
+			clip(albedoSample.a - effAlphaRef + alphaDither);
+		}
 #	endif
 
 		float3 nView = normalize(input.ViewNormal);
@@ -661,10 +684,17 @@ float3 PerturbViewNormal(float3 nView, float3 viewPos, float2 uv, float3 nts)
 
 		[branch] if (isFoliage)
 		{
+			// Phase FL1b/FL2: Unified single-model FO4Foliage leaf translucency & world-space autumn tinting.
+			float foliageLeafMask = max(saturate(mat.FoliageSubsurface), 0.50);
+			if (FO4Foliage::IsActive()) {
+				foliageLeafMask = FO4Foliage::VanillaFallbackLeafMask(albedoSample.rgb, 1.0, saturate(mat.FoliageSubsurface) * 100.0);
+				const float3 absPosWS = input.CurrPosAndU.xyz + (EffectivePosAdjust.xyz - WorldOffsetAndFlags.xyz);
+				albedoSample.rgb = FO4Foliage::ApplyWorldAutumnTint(albedoSample.rgb, absPosWS, foliageLeafMask);
+			}
 			float foliageRough = max(roughness, 0.70);
-			output.Albedo = float4(albedoSample.rgb, max(saturate(mat.FoliageSubsurface), 0.50));
+			output.Albedo = float4(albedoSample.rgb, foliageLeafMask);
 			output.Material = float4(0.0, 0.0, 0.0, 0.0);
-			output.AuxA = float4(saturate(1.0 - foliageRough), 0.14, 0.0, 253.0 / 255.0);
+			output.AuxA = float4(saturate(1.0 - foliageRough), 0.14, 0.0, FO4Foliage::kMaterialClassFoliage);
 		}
 		else if (FO4PBR::UseUnifiedAtPixel(input.Position.xy))
 		{

@@ -44,7 +44,9 @@ VisVSOut main(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
 	StructuredBuffer<SnanVertex> vertices = ResourceDescriptorHeap[SrvIndices1.x];
 	ByteAddressBuffer triIndices = ResourceDescriptorHeap[SrvIndices1.y];
 
-	SnanInstance inst = instances[pair.x];
+	uint instIdx = pair.x & kInstIdxMask;
+	uint ditherCode = pair.x >> 24u;
+	SnanInstance inst = instances[instIdx];
 	uint localV = LoadTriVertexIndex(triIndices, cl.FirstTriByte, vertexId);
 	SnanVertex v = vertices[cl.FirstVertex + localV];
 	float3 lp = UnpackLocalPosition(cl, v);
@@ -57,16 +59,17 @@ VisVSOut main(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
 	output.Position = mul(WorldToClipRevZ, float4(currWorldPos, 1.0));
 	output.Payload = MakePayload(visSlot, triIdx);
 
-	// Skip 64-byte random SnanMaterial fetch & UV decode on Opaque buckets (buckets 0..1)!
-	if (BaseVisSlot >= 2u * kMaxClustersPerBucket) {
+	// Skip 64-byte random SnanMaterial fetch & UV decode on Opaque buckets (buckets 0..1) or transitioning opaque clusters!
+	uint cFlags = (cl.TriCountMatFlags >> 8u) & 0xFFu;
+	if (BaseVisSlot >= 2u * kMaxClustersPerBucket && (cFlags & kClusterAlphaTest) != 0u) {
 		StructuredBuffer<SnanMaterial> materials = ResourceDescriptorHeap[SrvIndices1.z];
 		uint matId = (cl.TriCountMatFlags >> 16u) & 0xFFFFu;
 		SnanMaterial mat = materials[matId];
 		output.UV = UnpackVertexUV(v);
-		output.AlbedoSlice = mat.SlicesPacked & 0xFFFFu;
+		output.AlbedoSlice = (mat.SlicesPacked & 0xFFFFu) | (ditherCode << 16u);
 		output.AlphaRef = mat.BaseColor.w;
 	} else {
-		output.AlbedoSlice = kInvalidSlice;
+		output.AlbedoSlice = kInvalidSlice | (ditherCode << 16u);
 	}
 	return output;
 }
