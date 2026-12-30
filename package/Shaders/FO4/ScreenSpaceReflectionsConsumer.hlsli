@@ -55,7 +55,9 @@ namespace ScreenSpaceReflections
 
 		float2 renderDim = max(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy, float2(1.0, 1.0));
 		int2 maxRenderPx = max(int2(renderDim) - 1, int2(0, 0));
-		bool halfRes = (texDim.x < uint(SharedData::BufferDim.x * 0.75));
+		// Honor explicit kBitHalfRes (set by both D3D11 SSR and DXR RT Reflections) plus renderDim fallback so O4-3
+		// render-res full-resolution RT reflections under DLSS/DR (e.g. 2560x1440 -> 4K) are never misclassified as half-res!
+		bool halfRes = IsHalfRes() || (texDim.x < uint(renderDim.x * 0.75));
 
 		if (!halfRes) {
 			int2 px = clamp(int2(pixelPos), int2(0, 0), min(int2(texDim) - 1, maxRenderPx));
@@ -101,6 +103,7 @@ namespace ScreenSpaceReflections
 	}
 
 	// Sample denoised premultiplied HDR forward water reflection at pixel screen UV (already DR-scaled).
+	// SSRWaterTexture is always produced by D3D11 SSR at output BufferDim (or half of BufferDim), independent of DXR deferred halfRes.
 	float4 SampleWater(float2 screenUv, SamplerState linearClamp)
 	{
 		uint2 texDim;
@@ -127,7 +130,7 @@ namespace ScreenSpaceReflections
 		if (any(texDim == 0u))
 			return false;
 		float2 renderDim = max(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy, float2(1.0, 1.0));
-		float scale = (texDim.x < uint(SharedData::BufferDim.x * 0.75)) ? 0.5 : 1.0;
+		float scale = (IsHalfRes() || (texDim.x < uint(renderDim.x * 0.75))) ? 0.5 : 1.0;
 		int2 maxPx = min(int2(texDim), max(int2(ceil(renderDim * scale)), int2(1, 1))) - 1;
 		int2 px = clamp(int2(pixelPos * scale), int2(0, 0), max(maxPx, int2(0, 0)));
 		color = float4(SSRDeferredTexture.Load(int3(px, 0)).rgb, 1.0);

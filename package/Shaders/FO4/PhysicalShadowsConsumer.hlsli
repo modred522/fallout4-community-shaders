@@ -27,7 +27,9 @@ namespace FO4PhysicalShadows
 		const float2 renderDim = max(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy, float2(1.0, 1.0));
 		const int2 maxRenderPx = max(int2(renderDim) - 1, int2(0, 0));
 		// Bit 3 (8u) signals half-resolution DXR sun shadow mask -> depth-aware 2x2 bilateral upsample (zero clamping stripes!).
-		const bool halfRes = ((FO4SharedData::EnabledPhysicalShadows & 8u) != 0u) || (dims.x < uint(SharedData::BufferDim.x * 0.75));
+		// Compare dims against active renderDim (not full output BufferDim) so O4-3 render-res allocation under DLSS/DR
+		// (e.g. 2560x1440 for 4K output with HalfResSunShadows=false) is never misclassified as half-res!
+		const bool halfRes = ((FO4SharedData::EnabledPhysicalShadows & 8u) != 0u) || (dims.x < uint(renderDim.x * 0.75));
 		if (!halfRes) {
 			int2 coord = clamp(int2(pixelPos), int2(0, 0), min(int2(dims) - 1, maxRenderPx));
 			return PhysicalShadowMask.Load(int3(coord, 0));
