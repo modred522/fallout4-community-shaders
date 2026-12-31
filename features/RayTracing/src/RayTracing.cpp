@@ -287,10 +287,21 @@ namespace cs::features
 			if (_reflGuardWeight <= 0.01f) {
 				a_eff.EnableRtReflections = false;
 			}
-			CS_LOG_EVERY_MS(L, 5000, spdlog::level::warn,
-				"RayTracing VRAM Guard L2 ({:.0f}/{:.0f} MiB, {:.0f}%, blend={:.2f}): enforcing half-res & fading out RT Reflections to prevent PCIe spill.",
-				_lastVramUsageMiB, _lastVramBudgetMiB, ratio * 100.0, _reflGuardWeight);
+			if (prevLevel < 2u) {
+				L->warn(
+					"RayTracing VRAM Guard L2 entered ({:.0f}/{:.0f} MiB, {:.0f}%): enforcing half-res & fading out RT Reflections to prevent PCIe spill.",
+					_lastVramUsageMiB, _lastVramBudgetMiB, ratio * 100.0);
+			} else {
+				CS_LOG_EVERY_MS(L, 60000, spdlog::level::info,
+					"RayTracing VRAM Guard L2 sustained ({:.0f}/{:.0f} MiB, {:.0f}%, blend={:.2f}).",
+					_lastVramUsageMiB, _lastVramBudgetMiB, ratio * 100.0, _reflGuardWeight);
+			}
 		} else {
+			if (prevLevel >= 2u) {
+				L->info(
+					"RayTracing VRAM Guard recovered to L{} ({:.0f}/{:.0f} MiB, {:.0f}%): restoring RT Reflections.",
+					level, _lastVramUsageMiB, _lastVramBudgetMiB, ratio * 100.0);
+			}
 			_reflGuardWeight = (std::min)(1.0f, _reflGuardWeight + dtSec * 2.0f);
 		}
 	}

@@ -102,9 +102,10 @@ namespace cs::ui
 			std::snprintf(_search, sizeof(_search), "%s", wanted->c_str() + 7);
 		} else if (wanted) {
 			_search[0] = '\0';
-			if (const auto* page = catalog::FindPage(*wanted))
+			const auto* page = catalog::FindPage(*wanted);
+			if (page)
 				Open(*page);
-			if (catalog::FindModule(*wanted))
+			if (catalog::FindModule(*wanted) && (!page || page->blocks.size() > 1 && page->blocks.front().feature != *wanted))
 				_scrollToModule = *wanted;
 		}
 		if (!_page || !Available(*_page))
@@ -257,10 +258,12 @@ namespace cs::ui
 			return;
 		Open(*page);
 		_search[0] = '\0';
-		if (a_section.empty())
-			_scrollToModule = a_feature;
-		else
+		if (a_section.empty()) {
+			if (page->blocks.size() > 1 && page->blocks.front().feature != a_feature)
+				_scrollToModule = a_feature;
+		} else {
 			native::JumpTo(a_feature, a_section);
+		}
 	}
 
 	// ---- the frame ----
@@ -617,13 +620,13 @@ namespace cs::ui
 			headerText.stateSubdued = true;
 			headerText.stateLampLevel = extOverride.scope == Feature::ExternalOverrideScope::kFull ? 0.45f : 0.85f;
 		}
-		const auto header = widgets::ModuleHeader("##module",
-			headerText,
-			feature->SupportsEnableToggle() ? &on : nullptr, Changed(a_block.feature) > 0, a_isPage);
 		if (_scrollToModule == a_block.feature) {
 			ImGui::SetScrollHereY(0.0f);
 			_scrollToModule.clear();
 		}
+		const auto header = widgets::ModuleHeader("##module",
+			headerText,
+			feature->SupportsEnableToggle() ? &on : nullptr, Changed(a_block.feature) > 0, a_isPage);
 		if (header.toggled)
 			SetEnabled(*feature, on);
 		if (header.reset)
@@ -658,13 +661,13 @@ namespace cs::ui
 				continue;
 			const auto* module = catalog::FindModule(block.feature);
 			ImGui::PushID(block.feature.data(), block.feature.data() + block.feature.size());
-			if (a_page.blocks.size() > 1) {
-				ImGui::Dummy(ImVec2(0.0f, 24.0f * s));
-				(void)widgets::ModuleHeader("##module", { .name = NameOf(*feature), .caption = module->tag, .description = module->description.In(zh) }, nullptr, false);
-			}
 			if (_scrollToModule == block.feature) {
 				ImGui::SetScrollHereY(0.0f);
 				_scrollToModule.clear();
+			}
+			if (a_page.blocks.size() > 1) {
+				ImGui::Dummy(ImVec2(0.0f, 24.0f * s));
+				(void)widgets::ModuleHeader("##module", { .name = NameOf(*feature), .caption = module->tag, .description = module->description.In(zh) }, nullptr, false);
 			}
 			const auto key = feature->GetConfigKey();
 			const auto stored = feature_config::GetFeature(key);

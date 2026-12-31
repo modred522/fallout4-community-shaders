@@ -253,11 +253,14 @@ float3 ReconstructViewPos(float2 a_uvNorm, float a_canonicalDepth)
 					const float d = DistToSegment(worldPosRel, cap.P0, cap.P1, closestAxis);
 					const float outerR = cap.Radius * 1.14;
 					if (d < outerR) {
-						// Geometric ground-exclusion invariant: flat upward-facing ground/road/floor pixels
-						// cutting beneath a capsule's spine cannot be the capsule's own exterior surface
-						// (the underside of a limb/torso faces downward, never normalWS.z > 0.80).
-						const float belowAxisFrac = (closestAxis.z - worldPosRel.z) / max(cap.Radius, 1.0);
-						const float groundReject = 1.0 - smoothstep(0.76, 0.90, normalWS.z) * smoothstep(0.05, 0.35, belowAxisFrac);
+						// Geometric ground-exclusion invariant: flat horizontal ground/road/floor pixels
+						// cutting strictly below a capsule's lowest bone endpoint cannot be the capsule's own
+						// exterior surface. Measuring below min(P0.z, P1.z) (instead of closestAxis.z) preserves
+						// upward-facing body contours (upper chest, shoulders, lower lip) while still rejecting
+						// flat pavement beneath foot/shin capsules 100%.
+						const float minCapZ = min(cap.P0.z, cap.P1.z);
+						const float belowBottomFrac = (minCapZ - worldPosRel.z) / max(cap.Radius, 1.0);
+						const float groundReject = 1.0 - smoothstep(0.86, 0.95, normalWS.z) * smoothstep(0.12, 0.42, belowBottomFrac);
 						const float hit = smoothstep(outerR, cap.Radius * 0.86, d) * groundReject;
 						if (hit <= 1e-4)
 							continue;

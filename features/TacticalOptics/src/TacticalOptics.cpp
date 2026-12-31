@@ -274,10 +274,10 @@ namespace cs::features
 		// Tight anatomical segments (including neck/clavicle/shoulder and pelvis/hip bridges) prevent both
 		// joint cold gaps and background proximity bleed.
 		constexpr std::array<BoneSegmentDef, 18> kBipedSegments{ {
-			{ "HEAD", "Neck", 8.5f, 0.05f },
-			{ "Neck", "Chest", 9.0f, 0.03f },
-			{ "Chest", "SPINE2", 13.5f, 0.02f },
-			{ "SPINE2", "Pelvis", 13.0f, 0.01f },
+			{ "HEAD", "Neck", 9.5f, 0.05f },
+			{ "Neck", "Chest", 9.5f, 0.03f },
+			{ "Chest", "SPINE2", 15.5f, 0.02f },
+			{ "SPINE2", "Pelvis", 13.5f, 0.01f },
 			{ "Neck", "LArm_UpperArm", 8.2f, 0.01f },
 			{ "Neck", "RArm_UpperArm", 8.2f, 0.01f },
 			{ "Chest", "LArm_UpperArm", 9.2f, 0.00f },
