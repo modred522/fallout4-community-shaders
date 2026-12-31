@@ -132,7 +132,10 @@ groupshared half2 gs_raw[100];   // Phase O3-1: 10x10 FP16 LDS tile cache (400 B
 				bits |= 2u;
 			if (penumbra > 0.05 || (vis > 0.005 && vis < 0.995))
 				bits |= 4u;
-			InterlockedOr(gs_tileMinMax, bits);
+			// Phase P5-D (C-7): Wave-level OR cuts 64 LDS atomics/tile down to 2!
+			uint waveBits = WaveActiveBitOr(bits);
+			if (WaveIsFirstLane() && waveBits != 0u)
+				InterlockedOr(gs_tileMinMax, waveBits);
 		}
 
 		GroupMemoryBarrierWithGroupSync();

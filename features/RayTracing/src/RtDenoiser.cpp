@@ -258,6 +258,44 @@ namespace cs::features::ray_tracing
 			}
 		}
 
+		// Phase P5-D (C-7): Stack-allocated transition barrier batch collapses ~35 single ResourceBarrier(1) calls into ~10 batched calls!
+		struct BarrierBatch
+		{
+			static constexpr UINT kCap = 12u;
+			D3D12_RESOURCE_BARRIER barriers[kCap]{};
+			UINT count = 0u;
+
+			void AddRaw(ID3D12Resource* a_res, D3D12_RESOURCE_STATES a_before, D3D12_RESOURCE_STATES a_after) noexcept
+			{
+				if (!a_res || a_before == a_after || count >= kCap)
+					return;
+				auto& b = barriers[count++];
+				b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+				b.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
+				b.Transition.pResource = a_res;
+				b.Transition.StateBefore = a_before;
+				b.Transition.StateAfter = a_after;
+				b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+			}
+
+			template <typename TTracked>
+			void Add(TTracked& a_tracked, D3D12_RESOURCE_STATES a_target) noexcept
+			{
+				if (!a_tracked.resource || a_tracked.state == a_target)
+					return;
+				AddRaw(a_tracked.resource.get(), a_tracked.state, a_target);
+				a_tracked.state = a_target;
+			}
+
+			void Flush(ID3D12GraphicsCommandList* a_list) noexcept
+			{
+				if (count > 0u) {
+					a_list->ResourceBarrier(count, barriers);
+					count = 0u;
+				}
+			}
+		};
+
 		DirectX::XMFLOAT3 EvaluateDalcLinearCpu(const DirectX::XMFLOAT4 (&a_dalc)[3], float a_nx, float a_ny, float a_nz) noexcept
 		{
 			auto evalRow = [&](const DirectX::XMFLOAT4& row) noexcept -> float {
@@ -1719,11 +1757,13 @@ namespace cs::features::ray_tracing
 			}
 
 			// 1a. Trace raw 1-spp sun cone ray (with TerrainShadows early-out & prevTileMask deep-shadow fast any-hit!)
-			_sunRaw.Transition(a_list4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			BarrierBatch bb;
+			bb.Add(_sunRaw, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			if (!resetNow) {
-				_sunHist[prevIdx].Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-				_sunTileMask.Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				bb.Add(_sunHist[prevIdx], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				bb.Add(_sunTileMask, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			}
+			bb.Flush(a_list4);
 			SunShadowRC trc{};
 			trc.width = sunActW;
 			trc.height = sunActH;
@@ -1745,10 +1785,11 @@ namespace cs::features::ray_tracing
 			a_list4->Dispatch(gx, gy, 1);
 
 			// 1b. Cooperative 10x10 FP16 LDS temporal variance stabilization + 8x8 tile classification
-			_sunRaw.Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-			_sunHist[prevIdx].Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-			_sunHist[currIdx].Transition(a_list4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-			_sunTileMask.Transition(a_list4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			bb.Add(_sunRaw, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			bb.Add(_sunHist[prevIdx], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			bb.Add(_sunHist[currIdx], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			bb.Add(_sunTileMask, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			bb.Flush(a_list4);
 
 			ShadowDenoiseRC drc{};
 			drc.mode = 0u;
@@ -1764,19 +1805,28 @@ namespace cs::features::ray_tracing
 			a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &drc, 0);
 			a_list4->Dispatch(gx, gy, 1);
 
-			// 1c. Penumbra-guided A-Trous passes (tile-culled + O3-1 fused final pack into shared t48 on odd pass counts!)
-			_sunTileMask.Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			// 1c. Penumbra-guided A-Trous passes (Phase P5-D: fused final pack into shared t48 for ALL pass counts > 0,
+			//     even & odd! For default DenoiserPasses=2, Pass 1 writes _sharedSunMask directly, keeping _sunHist[curr]
+			//     clean Mode 0 temporal history and eliminating the extra full-screen Mode 2 copy dispatch!)
 			PrivateTexture* curSrc = &_sunHist[currIdx];
 			PrivateTexture* curDst = &_sunPing;
 			const std::uint32_t sunAtrous = (std::min)(atrousPasses, 3u);
-			const bool fuseSunPack = (sunAtrous > 0u) && ((sunAtrous & 1u) != 0u);
+			const bool fuseSunPack = (sunAtrous > 0u);
+			if (sunAtrous == 0u) {
+				bb.Add(_sunTileMask, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			}
 			for (std::uint32_t p = 0; p < sunAtrous; ++p) {
 				const bool isFusedLast = fuseSunPack && (p + 1u == sunAtrous);
-				curSrc->Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				if (p == 0u) {
+					bb.Add(_sunTileMask, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				}
+				bb.Add(*curSrc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				if (!isFusedLast) {
+					bb.Add(*curDst, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				}
+				bb.Flush(a_list4);
 				if (isFusedLast) {
 					a_batch.Use(*_sharedSunMask, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-				} else {
-					curDst->Transition(a_list4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 				}
 				ShadowDenoiseRC arc{};
 				arc.mode = 1u;
@@ -1794,9 +1844,10 @@ namespace cs::features::ray_tracing
 				}
 			}
 
-			// 1d. Standalone final pack fallback ONLY when sunAtrous is even (0 or 2).
+			// 1d. Standalone final pack fallback ONLY when sunAtrous == 0.
 			if (!fuseSunPack) {
-				curSrc->Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				bb.Add(*curSrc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				bb.Flush(a_list4);
 				a_batch.Use(*_sharedSunMask, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 				ShadowDenoiseRC prc{};
 				prc.mode = 2u;
@@ -1834,8 +1885,10 @@ namespace cs::features::ray_tracing
 			const std::uint32_t gy = (localActH + 7u) / 8u;
 
 			// 2a. Mode 0: Trace raw 1-spp area-light rays -> _localRawTags / _localRawVis
-			_localRawTags.Transition(a_list4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-			_localRawVis.Transition(a_list4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			BarrierBatch bb;
+			bb.Add(_localRawTags, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			bb.Add(_localRawVis, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			bb.Flush(a_list4);
 
 			LocalShadowRC lrc{};
 			lrc.mode = 0u;
@@ -1851,9 +1904,10 @@ namespace cs::features::ray_tracing
 			a_list4->Dispatch(gx, gy, 1);
 
 			// 2b. Mode 1: Tag-matched temporal accumulation + 3x3 moment clamp -> _sharedLocalTags[curr] & _localPingVis
-			_localRawTags.Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-			_localRawVis.Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-			_localPingVis.Transition(a_list4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			bb.Add(_localRawTags, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			bb.Add(_localRawVis, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			bb.Add(_localPingVis, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			bb.Flush(a_list4);
 			a_batch.Use(*_sharedLocalTags[prevIdx], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			a_batch.Use(*_sharedLocalVis[prevIdx], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			a_batch.Use(*_sharedLocalTags[currIdx], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -1871,8 +1925,9 @@ namespace cs::features::ray_tracing
 
 			// 2c. Mode 2 Pass 0 (step=1): geo-normal + plane-distance tag-matched A-Trous (_localPingVis -> _localRawVis)
 			_sharedLocalTags[currIdx]->Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-			_localPingVis.Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-			_localRawVis.Transition(a_list4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			bb.Add(_localPingVis, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			bb.Add(_localRawVis, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			bb.Flush(a_list4);
 
 			LocalShadowRC a0 = lrc;
 			a0.mode = 2u;
@@ -1912,9 +1967,11 @@ namespace cs::features::ray_tracing
 
 			_cacheCounter.Transition(a_list4, D3D12_RESOURCE_STATE_COPY_DEST);
 			a_list4->CopyBufferRegion(_cacheCounter.resource.get(), 0, _zeroCounterUpload.get(), 0, 16);
-			_cacheCounter.Transition(a_list4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-			_cacheSlots.Transition(a_list4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-			_cacheActiveList.Transition(a_list4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			BarrierBatch bb;
+			bb.Add(_cacheCounter, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			bb.Add(_cacheSlots, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			bb.Add(_cacheActiveList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			bb.Flush(a_list4);
 
 			const std::uint32_t maxRays = std::clamp(a_s.CacheMaxRaysPerFrame, 8192u, 131072u);
 			constexpr std::uint32_t kRaysPerCell = 4u;
@@ -1961,8 +2018,10 @@ namespace cs::features::ray_tracing
 			const std::uint32_t gy = (giActH + 7u) / 8u;
 
 			// 4a. Primary cosine-hemisphere 1-spp GI trace (allocates cache cells on hit)
-			_giRaw.Transition(a_list4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-			_cacheSlots.Transition(a_list4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			BarrierBatch bb;
+			bb.Add(_giRaw, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			bb.Add(_cacheSlots, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			bb.Flush(a_list4);
 			GiTraceRC grc{};
 			grc.width = giActW;
 			grc.height = giActH;
@@ -1974,11 +2033,12 @@ namespace cs::features::ray_tracing
 			a_list4->Dispatch(gx, gy, 1);
 
 			// 4b. Temporal accumulation + YCoCg variance clamping
-			_giRaw.Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-			_giHist[prevIdx].Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-			_giMom[prevIdx].Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-			_giHist[currIdx].Transition(a_list4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-			_giMom[currIdx].Transition(a_list4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			bb.Add(_giRaw, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			bb.Add(_giHist[prevIdx], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			bb.Add(_giMom[prevIdx], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			bb.Add(_giHist[currIdx], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			bb.Add(_giMom[currIdx], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			bb.Flush(a_list4);
 
 			RadianceDenoiseRC rdc{};
 			rdc.mode = 0u;
@@ -1997,21 +2057,23 @@ namespace cs::features::ray_tracing
 			a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &rdc, 0);
 			a_list4->Dispatch(gx, gy, 1);
 
-			// 4c. Variance-guided A-Trous bilateral wavelet passes (O3-1: FP16 LDS + fused final pack on odd pass counts!)
+			// 4c. Variance-guided A-Trous bilateral wavelet passes (Phase P5-D: fused final pack for ALL pass counts > 0!)
 			PrivateTexture* curVal = &_giHist[currIdx];
 			PrivateTexture* dstVal = &_radiancePing;
 			PrivateTexture* curMom = &_giMom[currIdx];
 			PrivateTexture* dstMom = &_radianceMomPing;
-			const bool fuseGiPack = (atrousPasses > 0u) && ((atrousPasses & 1u) != 0u);
+			const bool fuseGiPack = (atrousPasses > 0u);
 			for (std::uint32_t p = 0; p < atrousPasses; ++p) {
 				const bool isFusedLast = fuseGiPack && (p + 1u == atrousPasses);
-				curVal->Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-				curMom->Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				bb.Add(*curVal, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				bb.Add(*curMom, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				if (!isFusedLast) {
+					bb.Add(*dstVal, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+					bb.Add(*dstMom, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				}
+				bb.Flush(a_list4);
 				if (isFusedLast) {
 					a_batch.Use(*_sharedGiOut, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-				} else {
-					dstVal->Transition(a_list4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-					dstMom->Transition(a_list4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 				}
 				RadianceDenoiseRC arc{};
 				arc.mode = 1u;
@@ -2032,7 +2094,7 @@ namespace cs::features::ray_tracing
 				}
 			}
 
-			// 4d. Standalone final pack fallback ONLY when atrousPasses is even (0, 2, 4).
+			// 4d. Standalone final pack fallback ONLY when atrousPasses == 0.
 			if (!fuseGiPack) {
 				curVal->Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 				a_batch.Use(*_sharedGiOut, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -2069,9 +2131,11 @@ namespace cs::features::ray_tracing
 			const std::uint32_t gx = (reflActW + 7u) / 8u;
 			const std::uint32_t gy = (reflActH + 7u) / 8u;
 
-			_reflRaw.Transition(a_list4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-			_reflHit.Transition(a_list4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-			_cacheSlots.Transition(a_list4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			BarrierBatch bb;
+			bb.Add(_reflRaw, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			bb.Add(_reflHit, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			bb.Add(_cacheSlots, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			bb.Flush(a_list4);
 
 			ReflTraceRC rrc{};
 			rrc.width = reflActW;
@@ -2087,12 +2151,13 @@ namespace cs::features::ray_tracing
 			a_list4->Dispatch(gx, gy, 1);
 
 			// Temporal accumulation with virtual-hit-point parallax reprojection
-			_reflRaw.Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-			_reflHit.Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-			_reflHist[prevIdx].Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-			_reflMom[prevIdx].Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-			_reflHist[currIdx].Transition(a_list4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-			_reflMom[currIdx].Transition(a_list4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			bb.Add(_reflRaw, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			bb.Add(_reflHit, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			bb.Add(_reflHist[prevIdx], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			bb.Add(_reflMom[prevIdx], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			bb.Add(_reflHist[currIdx], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			bb.Add(_reflMom[currIdx], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			bb.Flush(a_list4);
 
 			const std::uint32_t specFlags = (a_s.HalfResReflections ? 1u : 0u) | 2u;
 			RadianceDenoiseRC rdc{};
@@ -2112,22 +2177,24 @@ namespace cs::features::ray_tracing
 			a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &rdc, 0);
 			a_list4->Dispatch(gx, gy, 1);
 
-			// Roughness-adaptive A-Trous passes (O3-1: FP16 LDS + fused final pack into shared t46 on odd pass counts!)
+			// Roughness-adaptive A-Trous passes (Phase P5-D: fused final pack into shared t46 for ALL pass counts > 0!)
 			PrivateTexture* curVal = &_reflHist[currIdx];
 			PrivateTexture* dstVal = &_radiancePing;
 			PrivateTexture* curMom = &_reflMom[currIdx];
 			PrivateTexture* dstMom = &_radianceMomPing;
 			const std::uint32_t reflAtrous = (std::min)(atrousPasses, 3u);
-			const bool fuseReflPack = (reflAtrous > 0u) && ((reflAtrous & 1u) != 0u);
+			const bool fuseReflPack = (reflAtrous > 0u);
 			for (std::uint32_t p = 0; p < reflAtrous; ++p) {
 				const bool isFusedLast = fuseReflPack && (p + 1u == reflAtrous);
-				curVal->Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-				curMom->Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				bb.Add(*curVal, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				bb.Add(*curMom, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				if (!isFusedLast) {
+					bb.Add(*dstVal, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+					bb.Add(*dstMom, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				}
+				bb.Flush(a_list4);
 				if (isFusedLast) {
 					a_batch.Use(*_sharedReflOut, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-				} else {
-					dstVal->Transition(a_list4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-					dstMom->Transition(a_list4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 				}
 				RadianceDenoiseRC arc{};
 				arc.mode = 1u;
@@ -2148,7 +2215,7 @@ namespace cs::features::ray_tracing
 				}
 			}
 
-			// Standalone final pack fallback ONLY when reflAtrous is even (0, 2).
+			// Standalone final pack fallback ONLY when reflAtrous == 0.
 			if (!fuseReflPack) {
 				curVal->Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 				a_batch.Use(*_sharedReflOut, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -2177,15 +2244,10 @@ namespace cs::features::ray_tracing
 		// =========================================================================
 		if (hasCanonDepth) {
 			if (_prevCanonDepth.Valid()) {
-				D3D12_RESOURCE_BARRIER b0{};
-				b0.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-				b0.Transition.pResource = _cachedCanonDepthRes;
-				b0.Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-				b0.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
-				b0.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-				a_list4->ResourceBarrier(1, &b0);
-
-				_prevCanonDepth.Transition(a_list4, D3D12_RESOURCE_STATE_COPY_DEST);
+				BarrierBatch bb;
+				bb.AddRaw(_cachedCanonDepthRes, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+				bb.Add(_prevCanonDepth, D3D12_RESOURCE_STATE_COPY_DEST);
+				bb.Flush(a_list4);
 
 				D3D12_TEXTURE_COPY_LOCATION srcLoc{};
 				srcLoc.pResource = _cachedCanonDepthRes;

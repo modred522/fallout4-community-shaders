@@ -947,6 +947,16 @@ namespace cs::features
 			_lastWaveWindDirY = windDirY;
 		}
 
+		// Phase P5-D (C-8): When paused/frozen (dt == 0) with clean spectrum & valid wave outputs, reuse existing
+		// displacement/derivatives/foam buffers with zero FFT compute & GenerateMips cost!
+		const bool foamUpToDate = (!_settings.waterFoam && _waveFoamNeedsClear) ||
+		                          (_settings.waterFoam && !_waveFoamNeedsClear && _activeWaveFoamSrv != nullptr);
+		if (_lastWaveDt <= 0.0f && !_waveSpectrumDirty && foamUpToDate &&
+			_activeWaveDispSrv != nullptr && _activeWaveDerivSrv != nullptr) {
+			cs::render::profiling::MarkPassSkipped("WaterEffects::FFT_Waves_512");
+			return;
+		}
+
 		// Stage W3A + W4A: 2-slice 512x512 FFT (Slice 0 = 64.0 m ocean, Slice 1 = 11.3 m glitter/river).
 		const float chop = InterpSeaState4(sea, 0.80f, 1.15f, 1.21f, 1.26f);
 		const float normalStrength = std::lerp(0.76f, 1.08f, sea);

@@ -108,6 +108,7 @@ namespace cs::features
 			winrt::com_ptr<ID3D11ComputeShader> traceDeferred;
 			winrt::com_ptr<ID3D11ComputeShader> temporalResolve;
 			winrt::com_ptr<ID3D11ComputeShader> spatialDenoise;
+			winrt::com_ptr<ID3D11ComputeShader> spatialDenoiseStep1;
 			winrt::com_ptr<ID3D11ComputeShader> waterTrace;
 			winrt::com_ptr<ID3D11ComputeShader> waterDenoise;
 			winrt::com_ptr<ID3D11ComputeShader> debugView;

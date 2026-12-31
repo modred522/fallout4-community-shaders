@@ -161,13 +161,12 @@ float ProceduralCoatingModulation(float2 a_uv)
 				continue;
 
 			// Sample strictly from thresholded TexInput0 (never unthresholded Bloom mip 2, which would fog the whole sky).
-			// Combine a crisp chromatic core with a 4-tap soft radial halo for smooth, alias-free optical discs.
+			// Phase P5-D (C-8): Combine crisp 3-tap chromatic core with 2 symmetric perpendicular RGB disc halo taps
+			// (123 -> 43 taps; CS_FlareCompose runs the final 5-tap tent filter) for smooth alias-free optical discs.
 			const float3 sharpGhost = SampleChromaticBorder(TexInput0, sampleUV, dispDir, Threshold.w);
-			const float2 blurPx = Dims.zw * 2.5;
-			const float3 softGhost = 0.25 * (SampleChromaticBorder(TexInput0, sampleUV + float2(-blurPx.x, -blurPx.y), dispDir, Threshold.w * 1.25) +
-												SampleChromaticBorder(TexInput0, sampleUV + float2(blurPx.x, -blurPx.y), dispDir, Threshold.w * 1.25) +
-												SampleChromaticBorder(TexInput0, sampleUV + float2(-blurPx.x, blurPx.y), dispDir, Threshold.w * 1.25) +
-												SampleChromaticBorder(TexInput0, sampleUV + float2(blurPx.x, blurPx.y), dispDir, Threshold.w * 1.25));
+			const float2 orthoBlur = float2(-dispDir.y, dispDir.x) * (Dims.zw * 2.5);
+			const float3 softGhost = 0.5 * (max(TexInput0.SampleLevel(LinearBorderSampler, sampleUV + orthoBlur, 0).rgb, 0.0) +
+											   max(TexInput0.SampleLevel(LinearBorderSampler, sampleUV - orthoBlur, 0).rgb, 0.0));
 			ghostSum += lerp(sharpGhost, softGhost, 0.45) * kGhostTints[i] * weight;
 		}
 		accum += ghostSum * (Threshold.z * edgeFade * 0.055);

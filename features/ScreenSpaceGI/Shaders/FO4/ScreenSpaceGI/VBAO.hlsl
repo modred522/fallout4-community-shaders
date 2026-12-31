@@ -534,66 +534,96 @@ Texture2D<float4> GBufferMaterial : register(t5);
 
 RWTexture2D<unorm float4> OutBentNormalAO : register(u0);
 
-[numthreads(8, 8, 1)] void CS_VBAOUpsample(uint2 a_dtid : SV_DispatchThreadID) {
+// Phase P5-D (C-8): 5x5 half-res cooperative TGSM tile cache (800 B).
+// Each 8x8 full-res threadgroup touches only a 5x5 = 25 half-res work footprint,
+// cutting 1,024 global loads + 256 DecodeViewNormal ops per tile down to 100 loads + 25 decodes (10.2x!).
+groupshared float4 gsWorkVal[25];
+groupshared float gsWorkDepthM[25];
+groupshared float3 gsWorkNormalVS[25];
+
+[numthreads(8, 8, 1)] void CS_VBAOUpsample(uint2 a_dtid : SV_DispatchThreadID, uint2 a_gtid : SV_GroupThreadID, uint2 a_gid : SV_GroupID, uint a_gidx : SV_GroupIndex) {
 	const uint2 renderDim = RenderAndHalfDim.xy;
+	const uint flags = WorkDimAndFlags.w;
+	const bool halfRes = (flags & 2u) != 0u;
+	const bool enableSpatial = (flags & 8u) != 0u;
+	const int2 maxWork = int2(WorkDimAndFlags.xy) - 1;
+
+	if (halfRes) {
+		if (a_gidx < 25u) {
+			int2 lxy = int2(a_gidx % 5u, a_gidx / 5u);
+			int2 wp = clamp(int2(a_gid * 4u) + lxy, int2(0, 0), maxWork);
+			uint2 sampleFullPx = min(uint2(wp) * 2u, renderDim - 1u);
+
+			gsWorkVal[a_gidx] = WorkHistory.Load(int3(wp, 0));
+			float sRawD = RawDepth.Load(int3(sampleFullPx, 0));
+			float sCanD = CanonicalDepth.Load(int3(sampleFullPx, 0));
+			if (sCanD >= 0.999995 || FO4Depth::IsFirstPerson(sRawD)) {
+				gsWorkDepthM[a_gidx] = -1.0;
+				gsWorkNormalVS[a_gidx] = float3(0.0, 0.0, -1.0);
+			} else {
+				gsWorkDepthM[a_gidx] = clamp(abs(SharedData::GetScreenDepth(sCanD)) * kVbaoMetersPerUnit, 0.05, 50000.0);
+				gsWorkNormalVS[a_gidx] = FO4GBuffer::DecodeViewNormal(GBufferNormal.Load(int3(sampleFullPx, 0)));
+			}
+		}
+		GroupMemoryBarrierWithGroupSync();
+	}
+
 	if (any(a_dtid >= renderDim))
 		return;
 
-	float rawD = RawDepth.Load(int3(a_dtid, 0));
 	float canD = CanonicalDepth.Load(int3(a_dtid, 0));
+	// Pure sky early-out before ReconstructViewPosUnits / GBufferNormal / GBufferMaterial loads.
+	if (canD >= 0.999995) {
+		OutBentNormalAO[a_dtid] = float4(0.5, 0.5, 1.0, 1.0);
+		return;
+	}
+
+	float rawD = RawDepth.Load(int3(a_dtid, 0));
 	float2 uv = PixelToViewportUV(a_dtid);
 	float3 viewPosUnits = ReconstructViewPosUnits(uv, canD);
 	float3 normalVS = DecodeNativeViewNormal(GBufferNormal, GBufferMaterial, a_dtid, viewPosUnits);
 	float3 normalWS = normalize(FrameBuffer::ViewToWorld(normalVS, false));
 
-	// Sky and first-person weapon/hands remain completely unoccluded (prevents weapon black shadows/halos).
-	if (canD >= 0.999995 || FO4Depth::IsFirstPerson(rawD)) {
+	// First-person weapon/hands remain completely unoccluded (prevents weapon black shadows/halos).
+	if (FO4Depth::IsFirstPerson(rawD)) {
 		OutBentNormalAO[a_dtid] = float4(normalWS * 0.5 + 0.5, 1.0);
 		return;
 	}
 
 	float currDepthM = clamp(abs(SharedData::GetScreenDepth(canD)) * kVbaoMetersPerUnit, 0.05, 50000.0);
-	float depthSigma = max(0.05 * currDepthM, 0.06);
-	const uint flags = WorkDimAndFlags.w;
-	const bool halfRes = (flags & 2u) != 0u;
-	const bool enableSpatial = (flags & 8u) != 0u;
-	const int2 maxWork = int2(WorkDimAndFlags.xy) - 1;
+	float invDepthSigma = rcp(max(0.05 * currDepthM, 0.06));
 
 	float3 sumBent = float3(0.0, 0.0, 0.0);
 	float sumVis = 0.0;
 	float sumW = 0.0;
 
 	if (halfRes) {
-		int2 baseW = int2(a_dtid) >> 1;
+		uint2 localBase = a_gtid >> 1u;
 		float2 fracW = frac(float2(a_dtid) * 0.5);
-		// Tight 2x2 bilinear footprint or slightly softer spatial kernel (both strictly 4 taps at full-res -> <0.08 ms @ 4K).
+		// Tight 2x2 bilinear footprint or slightly softer spatial kernel (100% from 5x5 TGSM!).
 		float wX[2] = { enableSpatial ? lerp(1.0 - fracW.x, 0.5, 0.35) : (1.0 - fracW.x),
 			enableSpatial ? lerp(fracW.x, 0.5, 0.35) : fracW.x };
 		float wY[2] = { enableSpatial ? lerp(1.0 - fracW.y, 0.5, 0.35) : (1.0 - fracW.y),
 			enableSpatial ? lerp(fracW.y, 0.5, 0.35) : fracW.y };
 
-		[unroll] for (int oy = 0; oy <= 1; ++oy)
+		[unroll] for (uint oy = 0u; oy <= 1u; ++oy)
 		{
-			[unroll] for (int ox = 0; ox <= 1; ++ox)
+			uint rowBase = (localBase.y + oy) * 5u;
+			[unroll] for (uint ox = 0u; ox <= 1u; ++ox)
 			{
-				int2 wp = clamp(baseW + int2(ox, oy), int2(0, 0), maxWork);
-				uint2 sampleFullPx = min(uint2(wp) * 2u, renderDim - 1u);
-
-				float sRawD = RawDepth.Load(int3(sampleFullPx, 0));
-				float sCanD = CanonicalDepth.Load(int3(sampleFullPx, 0));
-				if (sCanD >= 0.999995 || FO4Depth::IsFirstPerson(sRawD))
+				uint lidx = rowBase + (localBase.x + ox);
+				float sDepthM = gsWorkDepthM[lidx];
+				if (sDepthM < 0.0)
 					continue;
 
-				float sDepthM = clamp(abs(SharedData::GetScreenDepth(sCanD)) * kVbaoMetersPerUnit, 0.05, 50000.0);
-				float3 sNormalVS = FO4GBuffer::DecodeViewNormal(GBufferNormal.Load(int3(sampleFullPx, 0)));
-
+				float3 sNormalVS = gsWorkNormalVS[lidx];
 				float wSpatial = wX[ox] * wY[oy];
-				float wDepth = exp(-abs(sDepthM - currDepthM) / depthSigma);
+				float wDepth = exp(-abs(sDepthM - currDepthM) * invDepthSigma);
 				float wNorm = pow(saturate(dot(normalVS, sNormalVS)), 8.0);
 				float w = wSpatial * wDepth * wNorm;
 
 				if (w > 1e-5) {
-					float4 sampleVal = WorkHistory.Load(int3(wp, 0));
+					float4 sampleVal = gsWorkVal[lidx];
 					sumBent += sampleVal.xyz * w;
 					sumVis += sampleVal.w * w;
 					sumW += w;
@@ -619,7 +649,7 @@ RWTexture2D<unorm float4> OutBentNormalAO : register(u0);
 				float sDepthM = clamp(abs(SharedData::GetScreenDepth(sCanD)) * kVbaoMetersPerUnit, 0.05, 50000.0);
 				float3 sNormalVS = FO4GBuffer::DecodeViewNormal(GBufferNormal.Load(int3(sp, 0)));
 
-				float wDepth = exp(-abs(sDepthM - currDepthM) / depthSigma);
+				float wDepth = exp(-abs(sDepthM - currDepthM) * invDepthSigma);
 				float wNorm = pow(saturate(dot(normalVS, sNormalVS)), 8.0);
 				float w = 0.5 * wDepth * wNorm;
 				if (w > 1e-5) {
@@ -640,8 +670,9 @@ RWTexture2D<unorm float4> OutBentNormalAO : register(u0);
 		outVis = saturate(sumVis / sumW);
 	} else {
 		// Graceful fallback to nearest work pixel when bilateral weights vanish on 1px edges.
-		int2 nearW = clamp(halfRes ? (int2(a_dtid) >> 1) : int2(a_dtid), int2(0, 0), maxWork);
-		float4 fallback = WorkHistory.Load(int3(nearW, 0));
+		float4 fallback = halfRes ?
+		                      gsWorkVal[(a_gtid.y >> 1u) * 5u + (a_gtid.x >> 1u)] :
+		                      WorkHistory.Load(int3(clamp(int2(a_dtid), int2(0, 0), maxWork), 0));
 		float bLenSq = dot(fallback.xyz, fallback.xyz);
 		outBentWS = (bLenSq > 1e-6) ? (fallback.xyz * rsqrt(bLenSq)) : normalWS;
 		outVis = saturate(fallback.w);

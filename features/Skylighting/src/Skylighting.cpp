@@ -869,7 +869,9 @@ namespace cs::features
 		auto state = ProbeState::kDispatched;
 		if (!IsEnabled()) {
 			state = ProbeState::kDisabled;
-		} else if (!cs::engine::IsFullSky()) {
+		} else if (cs::engine::IsInterior() || !cs::engine::IsFullSky()) {
+			// Phase P5-D (C-8): Skylighting.hlsli unconditionally returns UNIT_SH when SharedData::InInterior != 0,
+			// including ShowSky interiors (e.g. ConcordMuseum01), and CaptureFrame skips interior captures.
 			_probeCounters.skippedNotFullSky.fetch_add(1, std::memory_order_relaxed);
 			state = ProbeState::kNotFullSky;
 		} else if (!_hasOcclusion) {
@@ -884,6 +886,9 @@ namespace cs::features
 		} else {
 			state = ProbeState::kPending;
 		}
+		if (state != ProbeState::kDispatched) {
+			cs::render::profiling::MarkPassSkipped(kProbeUpdatePass);
+		}
 		// Any outcome counts as this frame's update; the fallback won't repeat it.
 		if (graphics && state != ProbeState::kPending)
 			_probeUpdateFrame = graphics->frameCount;
@@ -897,7 +902,7 @@ namespace cs::features
 			return CascadeSkip::kUnavailable;
 		if (!IsEnabled())
 			return CascadeSkip::kDisabled;
-		if (!cs::engine::IsFullSky())
+		if (cs::engine::IsInterior() || !cs::engine::IsFullSky())
 			return CascadeSkip::kNotFullSky;
 
 		const auto& lights = cs::engine::GetSunShadowLightState();

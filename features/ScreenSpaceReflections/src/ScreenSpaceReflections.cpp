@@ -8,6 +8,7 @@
 #include "Render/CanonicalDepth.h"
 #include "Render/ComputePasses.h"
 #include "Render/FeatureShaderBindings.h"
+#include "Render/FrameProfiler.h"
 #include "Render/FrameState.h"
 #include "Render/RenderExtents.h"
 #include "Render/RenderHooks.h"
@@ -19,6 +20,9 @@
 #include "Render/SubstrateSlots.h"
 #include "Telemetry/Telemetry.h"
 #include "Utils/CSUtil.h"
+
+#include <RE/T/TES.h>
+#include <RE/T/TESObjectCELL.h>
 
 #include <DirectXTex.h>
 #include <algorithm>
@@ -163,6 +167,7 @@ namespace cs::features
 		compiled.traceDeferred = CompileEntry("SSR/TraceDeferred.CS", kTracePath, "main", a_error);
 		compiled.temporalResolve = CompileEntry("SSR/TemporalResolve.CS", kTemporalPath, "main", a_error);
 		compiled.spatialDenoise = CompileEntry("SSR/SpatialDenoise.CS", kSpatialPath, "main", a_error);
+		compiled.spatialDenoiseStep1 = CompileEntry("SSR/SpatialDenoiseStep1.CS", kSpatialPath, "CS_Step1LDS", a_error);
 		compiled.waterTrace = CompileEntry("SSR/WaterTrace.CS", kWaterTracePath, "CS_WaterTrace", a_error);
 		compiled.waterDenoise = CompileEntry("SSR/WaterDenoise.CS", kWaterTracePath, "CS_WaterDenoise", a_error);
 		compiled.debugView = CompileEntry("SSR/DebugView.CS", kDebugPath, "main", a_error);
@@ -170,7 +175,7 @@ namespace cs::features
 		const bool ok = compiled.hizBuild03 && compiled.hizBuild46 &&
 		                compiled.colorMip03 && compiled.colorMip45 &&
 		                compiled.traceDeferred && compiled.temporalResolve &&
-		                compiled.spatialDenoise && compiled.waterTrace &&
+		                compiled.spatialDenoise && compiled.spatialDenoiseStep1 && compiled.waterTrace &&
 		                compiled.waterDenoise && compiled.debugView;
 		if (ok) {
 			a_out = std::move(compiled);
@@ -693,7 +698,7 @@ namespace cs::features
 				data.Control[3] = 1u;
 				_constants->Update(data);
 				pass.Run(
-					_shaders.spatialDenoise.get(),
+					_shaders.spatialDenoiseStep1.get(),
 					{ _temporalHistory[_historyIndex]->srv.get(), _hitData->srv.get(),
 						normals, hizSRV },
 					{ _spatialTemp->uav.get() },
@@ -750,6 +755,15 @@ namespace cs::features
 			_hizBuiltFrame != state->frameCount) {
 			_waterHistoryValid = false;
 			BindWaterOutput(context, nullptr);
+			return;
+		}
+
+		// Phase P5-D (C-8): Skip forward WaterSSR trace + denoise in dry interior cells (zero water surfaces!).
+		if (const auto* tes = RE::TES::GetSingleton(); tes && tes->interiorCell && !tes->interiorCell->HasWater()) {
+			_waterHistoryValid = false;
+			BindWaterOutput(context, nullptr);
+			cs::render::profiling::MarkPassSkipped("SSR::WaterTrace");
+			cs::render::profiling::MarkPassSkipped("SSR::WaterDenoise");
 			return;
 		}
 

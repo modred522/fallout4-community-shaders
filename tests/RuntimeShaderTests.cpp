@@ -227,6 +227,7 @@ namespace
 			{ "FO4/ScreenSpaceReflections/TraceCS.hlsl" },
 			{ "FO4/ScreenSpaceReflections/TemporalResolveCS.hlsl" },
 			{ "FO4/ScreenSpaceReflections/SpatialDenoiseCS.hlsl" },
+			{ "FO4/ScreenSpaceReflections/SpatialDenoiseCS.hlsl", "cs_5_0", {}, {}, "CS_Step1LDS" },
 			{ "FO4/ScreenSpaceReflections/WaterTraceCS.hlsl", "cs_5_0", {}, {}, "CS_WaterTrace" },
 			{ "FO4/ScreenSpaceReflections/WaterTraceCS.hlsl", "cs_5_0", {}, {}, "CS_WaterDenoise" },
 			{ "FO4/ScreenSpaceReflections/DebugCS.hlsl" },

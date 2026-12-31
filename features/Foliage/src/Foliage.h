@@ -162,6 +162,8 @@ namespace cs::features
 		float _bendFieldRefZ = 0.0f;
 		bool _bendInitialized = false;
 		bool _bendWasActive = false;
+		bool _bendPausedMirrored = false;
+		bool _bendInteriorIdle = false;
 		std::unordered_map<std::uint32_t, TrackedActor> _trackedActors;
 
 		std::uint32_t _windCurrIndex = 0u;
@@ -177,5 +179,7 @@ namespace cs::features
 		float _windLastDirY = 0.5f;
 		bool _windInitialized = false;
 		bool _windWasActive = false;
+		bool _windPausedMirrored = false;
+		bool _windInteriorIdle = false;
 	};
 }

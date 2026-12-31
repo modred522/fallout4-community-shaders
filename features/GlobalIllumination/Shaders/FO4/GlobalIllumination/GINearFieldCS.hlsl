@@ -203,6 +203,8 @@ RWTexture2D<float4> OutNFRaw : register(u0);
 	float nearZUnits = max(SharedData::CameraData.y, 1.0);
 	float biasM = 0.045 + 0.0025 * depthM;
 	float3 startVS = originVS + normalVS * (biasM * kNfUnitsPerMeter);
+	// Phase P5-D (C-8): Pre-project ray origin & ray directions in clip space (48 -> 7 matrix muls/pixel!).
+	float4 startClip = mul(FrameBuffer::CameraProj, float4(startVS, 1.0));
 
 	// 6 stratified cosine-weighted hemisphere rays with spatiotemporal IGN + R2 sequence.
 	static const uint kNumRays = 6u;
@@ -224,6 +226,7 @@ RWTexture2D<float4> OutNFRaw : register(u0);
 		float sPhi, cPhi;
 		sincos(phi, sPhi, cPhi);
 		float3 rayDirVS = normalize(T * (sinTheta * cPhi) + B * (sinTheta * sPhi) + normalVS * cosTheta);
+		float4 dirClip = mul(FrameBuffer::CameraProj, float4(rayDirVS, 0.0));
 
 		float stepJitter = frac(ign + float(r) * 0.41421356237);
 		[loop] for (uint s = 0u; s < kNumSteps; ++s)
@@ -231,11 +234,12 @@ RWTexture2D<float4> OutNFRaw : register(u0);
 			float fracStep = (float(s) + stepJitter) / float(kNumSteps);
 			// Exponential spacing packs dense steps near 0.12-0.8 m contact while reaching rangeM cleanly.
 			float distM = 0.10 + (rangeM - 0.10) * pow(fracStep, 1.55);
-			float3 sampleVS = startVS + rayDirVS * (distM * kNfUnitsPerMeter);
-			if (sampleVS.z <= nearZUnits * 1.05)
+			float distUnits = distM * kNfUnitsPerMeter;
+			float sampleZ = startVS.z + rayDirVS.z * distUnits;
+			if (sampleZ <= nearZUnits * 1.05)
 				break;
 
-			float4 clip = mul(FrameBuffer::CameraProj, float4(sampleVS, 1.0));
+			float4 clip = startClip + dirClip * distUnits;
 			if (clip.w <= 1e-5)
 				break;
 			float2 ndc = clip.xy / clip.w;
@@ -252,7 +256,7 @@ RWTexture2D<float4> OutNFRaw : register(u0);
 			if (hitDepthM >= 50000.0)
 				continue;
 
-			float rayDepthM = sampleVS.z * kNfMetersPerUnit;
+			float rayDepthM = sampleZ * kNfMetersPerUnit;
 			float deltaM = rayDepthM - hitDepthM;
 			// Physical-meter depth thickness prevents thin foreground silhouettes from falsely trapping distant rays.
 			float thicknessM = 0.22 + 0.14 * distM;
@@ -317,6 +321,7 @@ RWTexture2D<float4> OutNFHistory : register(u0);
 	float4 m1 = raw;
 	float4 m2 = raw * raw;
 	float wSum = 1.0;
+	float invCurDepth = rcp(max(curDepthM, 0.5));
 	int2 maxPx = int2(Dims.xy) - 1;
 	[unroll] for (int oy = -1; oy <= 1; ++oy)
 	{
@@ -326,9 +331,8 @@ RWTexture2D<float4> OutNFHistory : register(u0);
 				continue;
 			int2 np = clamp(int2(a_dtid) + int2(ox, oy), int2(0, 0), maxPx);
 			float nd = NFDepth.Load(int3(np, 0));
-			float relD = abs(nd - curDepthM) / max(curDepthM, 0.5);
-			float w = (relD < 0.12) ? 1.0 : 0.0;
-			if (w > 0.0) {
+			float relD = abs(nd - curDepthM) * invCurDepth;
+			if (relD < 0.12) {
 				float4 v = NFRaw.Load(int3(np, 0));
 				m1 += v;
 				m2 += v * v;

@@ -58,6 +58,8 @@ namespace cs::features
 		// stay safely vc.a-gated on L0, while articulated Next-Gen tree rigs (whose opaque bark + leaf shapes
 		// share TREE_ANIM) automatically activate full whole-tree L0 cantilever bend per worldspace.
 		std::array<std::atomic<std::uint32_t>, 8> g_animatedBarkSpaces{};
+		// Phase P5-D (C-8): Tracks latest frame that actually drew foliage geometry (used to sleep interior Wind/Bend cleanly).
+		std::atomic<std::uint32_t> g_lastFoliageDrawFrame{ 0u };
 
 		[[nodiscard]] std::uint32_t QueryCurrentSpaceId() noexcept
 		{
@@ -156,6 +158,7 @@ namespace cs::features
 			if (!(isGrass || (isTreeAnim && isAlphaTest) || isTwoSidedBacklitLeaf))
 				return 0.0f;
 
+			g_lastFoliageDrawFrame.store(cs::engine::GetFrameCount(), std::memory_order_relaxed);
 			const bool hasLeafMask = material && HasLeafMaskChannel(cs::engine::GetTextureFormat(material->smoothnessSpecMaskTexture.get()));
 			return hasLeafMask ? -2.0f : -1.0f;
 		}
@@ -422,6 +425,35 @@ namespace cs::features
 			_windResetQueued.exchange(false, std::memory_order_acquire) ||
 			(a_spaceId != 0u && a_spaceId != _windLastSpaceId);
 
+		// Phase P5-D (C-8): Sleep WindField in foliage-free interiors (once initialized) and while paused (after 1 freeze frame
+		// so Curr == Prev guarantees zero vertex motion vectors!).
+		const auto* windTes = RE::TES::GetSingleton();
+		const bool inInterior = (windTes && windTes->interiorCell != nullptr);
+		const std::uint32_t lastFoliageFrame = g_lastFoliageDrawFrame.load(std::memory_order_relaxed);
+		const bool noRecentFoliage = (a_frameNum > lastFoliageFrame) && ((a_frameNum - lastFoliageFrame) > 8u);
+		if (!needReset && _windInitialized && inInterior && noRecentFoliage) {
+			if (!_windInteriorIdle) {
+				_windClockPrevSec = _windClockSec;
+				a_context->CopyResource(_windField[(_windCurrIndex ^ 1u) & 1u]->resource.get(), _windField[_windCurrIndex & 1u]->resource.get());
+				_windInteriorIdle = true;
+			}
+			render::profiling::MarkPassSkipped("Foliage::WindField");
+			return;
+		}
+		_windInteriorIdle = false;
+
+		if (!needReset && _windInitialized && a_dt <= 0.0f &&
+			nextOriginX == _windOriginCellX && nextOriginY == _windOriginCellY) {
+			if (!_windPausedMirrored) {
+				_windClockPrevSec = _windClockSec;
+				a_context->CopyResource(_windField[(_windCurrIndex ^ 1u) & 1u]->resource.get(), _windField[_windCurrIndex & 1u]->resource.get());
+				_windPausedMirrored = true;
+			}
+			render::profiling::MarkPassSkipped("Foliage::WindField");
+			return;
+		}
+		_windPausedMirrored = false;
+
 		_windWasActive = true;
 		_windLastSpaceId = a_spaceId;
 		_windOriginCellX = nextOriginX;
@@ -570,6 +602,42 @@ namespace cs::features
 				_bendResetQueued.exchange(false, std::memory_order_acquire) ||
 				(spaceId != 0u && spaceId != _bendLastSpaceId) ||
 				jumpedCells;
+
+			// Phase P5-D (C-8): Sleep BendField in foliage-free interiors and when paused (after mirroring Curr -> Prev for 0 MV).
+			const auto* bendTes = RE::TES::GetSingleton();
+			const bool inInterior = (bendTes && bendTes->interiorCell != nullptr);
+			const std::uint32_t lastFoliageFrame = g_lastFoliageDrawFrame.load(std::memory_order_relaxed);
+			const bool noRecentFoliage = (frameNum > lastFoliageFrame) && ((frameNum - lastFoliageFrame) > 8u);
+			if (!needReset && _bendInitialized && inInterior && noRecentFoliage) {
+				if (!_bendInteriorIdle) {
+					ID3D11ShaderResourceView* nullVsSrvs[2] = { nullptr, nullptr };
+					engine::BindFrameShaderResources(context, engine::ShaderStage::kVertex, render::kFoliageBendFieldSlot, 2, nullVsSrvs);
+					const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+					context->ClearUnorderedAccessViewFloat(_bendDisp[0]->uav.get(), zero);
+					context->ClearUnorderedAccessViewFloat(_bendDisp[1]->uav.get(), zero);
+					context->ClearUnorderedAccessViewFloat(_bendVel->uav.get(), zero);
+					_bendActiveCapsules.store(0u, std::memory_order_relaxed);
+					_bendInteriorIdle = true;
+				}
+				render::profiling::MarkPassSkipped("Foliage::BendField");
+				BindBendField(context);
+				BindWindField(context);
+				return;
+			}
+			_bendInteriorIdle = false;
+
+			if (!needReset && _bendInitialized && dt <= 0.0f &&
+				nextOriginX == _bendOriginCellX && nextOriginY == _bendOriginCellY) {
+				if (!_bendPausedMirrored) {
+					context->CopyResource(_bendDisp[(_bendCurrIndex ^ 1u) & 1u]->resource.get(), _bendDisp[_bendCurrIndex & 1u]->resource.get());
+					_bendPausedMirrored = true;
+				}
+				render::profiling::MarkPassSkipped("Foliage::BendField");
+				BindBendField(context);
+				BindWindField(context);
+				return;
+			}
+			_bendPausedMirrored = false;
 
 			_bendWasActive = true;
 			_bendLastSpaceId = spaceId;

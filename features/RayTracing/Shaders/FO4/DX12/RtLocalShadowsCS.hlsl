@@ -40,6 +40,33 @@ groupshared uint gs_tileMinMaxZ[2];
 groupshared uint gs_tileLightCount;
 groupshared uint gs_tileLights[kMaxTileLights];
 
+// Phase P5-D (C-7): Cooperative 10x10 LDS tile cache for Mode 1 (3x3 moments) & Mode 2 (stepPx == 1 A-Trous).
+// Total 2.0 KB -> 0 occupancy penalty, 5.8x fewer global tag/vis/depth loads on active tiles!
+groupshared uint2 gs_locTags[100];
+groupshared half4 gs_locVis[100];
+groupshared float gs_locDepth[100];
+
+uint2 PackTags(uint4 t)
+{
+	return uint2((t.x & 0xFFFFu) | ((t.y & 0xFFFFu) << 16u), (t.z & 0xFFFFu) | ((t.w & 0xFFFFu) << 16u));
+}
+
+uint4 UnpackTags(uint2 p)
+{
+	return uint4(p.x & 0xFFFFu, p.x >> 16u, p.y & 0xFFFFu, p.y >> 16u);
+}
+
+int2 BorderHaloCoord10x10(uint b)
+{
+	if (b < 10u)
+		return int2(int(b), 0);
+	if (b < 20u)
+		return int2(int(b - 10u), 9);
+	if (b < 28u)
+		return int2(0, int(b - 19u));
+	return int2(9, int(b - 27u));
+}
+
 uint FloatToSortableUint(float f)
 {
 	uint u = asuint(f);
@@ -64,11 +91,12 @@ float MatchTagVis(uint4 tags, float4 vis, uint targetId)
 	return -1.0;
 }
 
-[numthreads(8, 8, 1)] void main(uint3 a_dtid : SV_DispatchThreadID, uint a_gidx : SV_GroupIndex) {
+[numthreads(8, 8, 1)] void main(uint3 a_dtid : SV_DispatchThreadID, uint3 a_gtid : SV_GroupThreadID, uint3 a_gid : SV_GroupID, uint a_gidx : SV_GroupIndex) {
 	bool inBounds = (a_dtid.x < g_rc.width && a_dtid.y < g_rc.height);
 	uint scale = ((g_rc.flags & 1u) != 0u) ? 2u : 1u;
 	int2 maxFull = max(int2(g_cam.RenderAndPrevDims.xy) - 1, int2(0, 0));
 	int2 fullPx = min(int2(a_dtid.xy * scale), maxFull);
+	uint lightCount = min(g_cam.FrameAndCounts.y, 512u);
 
 	// =========================================================================
 	// Mode 0: Tile-Culled Top-4 Area-Light Trace
@@ -76,6 +104,18 @@ float MatchTagVis(uint4 tags, float4 vis, uint targetId)
 	if (g_rc.mode == 0u) {
 		RWTexture2D<uint4> outTags = ResourceDescriptorHeap[g_rc.rawTagsSrvOrUav];
 		RWTexture2D<unorm float4> outVis = ResourceDescriptorHeap[g_rc.rawVisSrvOrUav];
+
+		// Phase P5-D (C-7): Uniform zero-light / invalid-input instant skip (0 LDS barriers, 0 depth loads!).
+		if (lightCount == 0u ||
+			g_cam.SceneSrvs.w == kInvalidDescriptor ||
+			g_cam.ExtraSrvs.y == kInvalidDescriptor ||
+			g_cam.ExtraSrvs.z == kInvalidDescriptor) {
+			if (inBounds) {
+				outTags[a_dtid.xy] = uint4(0u, 0u, 0u, 0u);
+				outVis[a_dtid.xy] = float4(1.0, 1.0, 1.0, 1.0);
+			}
+			return;
+		}
 
 		if (a_gidx == 0u) {
 			gs_tileMinMaxX[0] = 0xFFFFFFFFu;
@@ -88,31 +128,42 @@ float MatchTagVis(uint4 tags, float4 vis, uint targetId)
 		}
 		GroupMemoryBarrierWithGroupSync();
 
-		uint lightCount = min(g_cam.FrameAndCounts.y, 512u);
-		bool hasInputs = inBounds && (lightCount > 0u) &&
-		                 (g_cam.SceneSrvs.w != kInvalidDescriptor) &&
-		                 (g_cam.ExtraSrvs.y != kInvalidDescriptor) &&
-		                 (g_cam.ExtraSrvs.z != kInvalidDescriptor);
-
 		float hwDepth = 1.0;
 		float3 viewPos = 0.0;
 		float3 worldPos = 0.0;
+		float3 camRel = 0.0;
 		bool validPixel = false;
-		if (hasInputs) {
+		if (inBounds) {
 			Texture2D<float> depthTex = ResourceDescriptorHeap[g_cam.SceneSrvs.w];
 			hwDepth = depthTex.Load(int3(fullPx, 0));
 			if (IsValidWorldDepth(hwDepth)) {
 				validPixel = true;
 				viewPos = ReconstructViewPos(g_cam, float2(fullPx) + 0.5, hwDepth);
 				worldPos = ViewPosToAbsWorld(g_cam, viewPos);
-				float3 camRel = worldPos - g_cam.PosAdjust.xyz;
-				InterlockedMin(gs_tileMinMaxX[0], FloatToSortableUint(camRel.x));
-				InterlockedMax(gs_tileMinMaxX[1], FloatToSortableUint(camRel.x));
-				InterlockedMin(gs_tileMinMaxY[0], FloatToSortableUint(camRel.y));
-				InterlockedMax(gs_tileMinMaxY[1], FloatToSortableUint(camRel.y));
-				InterlockedMin(gs_tileMinMaxZ[0], FloatToSortableUint(camRel.z));
-				InterlockedMax(gs_tileMinMaxZ[1], FloatToSortableUint(camRel.z));
+				camRel = worldPos - g_cam.PosAdjust.xyz;
 			}
+		}
+
+		// Phase P5-D (C-7): Wave-level AABB min/max reduction cuts 384 serialized LDS atomics/tile down to 12!
+		uint ux = validPixel ? FloatToSortableUint(camRel.x) : 0xFFFFFFFFu;
+		uint uy = validPixel ? FloatToSortableUint(camRel.y) : 0xFFFFFFFFu;
+		uint uz = validPixel ? FloatToSortableUint(camRel.z) : 0xFFFFFFFFu;
+		uint vx = validPixel ? ux : 0u;
+		uint vy = validPixel ? uy : 0u;
+		uint vz = validPixel ? uz : 0u;
+		uint wMinX = WaveActiveMin(ux);
+		uint wMaxX = WaveActiveMax(vx);
+		uint wMinY = WaveActiveMin(uy);
+		uint wMaxY = WaveActiveMax(vy);
+		uint wMinZ = WaveActiveMin(uz);
+		uint wMaxZ = WaveActiveMax(vz);
+		if (WaveIsFirstLane() && wMinX <= wMaxX) {
+			InterlockedMin(gs_tileMinMaxX[0], wMinX);
+			InterlockedMax(gs_tileMinMaxX[1], wMaxX);
+			InterlockedMin(gs_tileMinMaxY[0], wMinY);
+			InterlockedMax(gs_tileMinMaxY[1], wMaxY);
+			InterlockedMin(gs_tileMinMaxZ[0], wMinZ);
+			InterlockedMax(gs_tileMinMaxZ[1], wMaxZ);
 		}
 		GroupMemoryBarrierWithGroupSync();
 
@@ -284,30 +335,73 @@ float MatchTagVis(uint4 tags, float4 vis, uint targetId)
 		return;
 	}
 
-	if (!inBounds)
-		return;
-
-	int2 maxDim = int2(g_rc.width - 1u, g_rc.height - 1u);
+	int2 maxDim = max(int2(g_rc.width, g_rc.height) - 1, int2(0, 0));
+	int2 tileBase = int2(a_gid.xy * 8u) - int2(1, 1);
 
 	// =========================================================================
-	// Mode 1: Tag-Matched Temporal Accumulation + 3x3 Moment Variance Clamp
+	// Mode 1: Tag-Matched Temporal Accumulation + Cooperative 10x10 LDS 3x3 Clamp
 	// =========================================================================
 	if (g_rc.mode == 1u) {
-		Texture2D<uint4> rawTagsTex = ResourceDescriptorHeap[g_rc.rawTagsSrvOrUav];
-		Texture2D<unorm float4> rawVisTex = ResourceDescriptorHeap[g_rc.rawVisSrvOrUav];
 		RWTexture2D<uint4> outTags = ResourceDescriptorHeap[g_rc.outTagsUav];
 		RWTexture2D<unorm float4> outVis = ResourceDescriptorHeap[g_rc.outVisUav];
 
-		uint4 cTags = rawTagsTex.Load(int3(a_dtid.xy, 0));
-		float4 cVis = rawVisTex.Load(int3(a_dtid.xy, 0));
+		if (lightCount == 0u) {
+			if (inBounds) {
+				outTags[a_dtid.xy] = uint4(0u, 0u, 0u, 0u);
+				outVis[a_dtid.xy] = float4(1.0, 1.0, 1.0, 1.0);
+			}
+			return;
+		}
 
-		if (all(cTags == 0u) || g_cam.SceneSrvs.w == kInvalidDescriptor) {
+		Texture2D<uint4> rawTagsTex = ResourceDescriptorHeap[g_rc.rawTagsSrvOrUav];
+		Texture2D<unorm float4> rawVisTex = ResourceDescriptorHeap[g_rc.rawVisSrvOrUav];
+
+		int2 clampedPx = clamp(int2(a_dtid.xy), int2(0, 0), maxDim);
+		uint4 cTags = inBounds ? rawTagsTex.Load(int3(clampedPx, 0)) : uint4(0u, 0u, 0u, 0u);
+		float4 cVis = inBounds ? rawVisTex.Load(int3(clampedPx, 0)) : float4(1.0, 1.0, 1.0, 1.0);
+
+		// Threadgroup-uniform empty-tile check: skips 36 halo loads + depth/MV loads on zero-light tiles!
+		if (a_gidx == 0u) {
+			gs_tileLightCount = 0u;
+		}
+		GroupMemoryBarrierWithGroupSync();
+		bool waveHasTag = WaveActiveAnyTrue(any(cTags != 0u));
+		if (WaveIsFirstLane() && waveHasTag) {
+			InterlockedOr(gs_tileLightCount, 1u);
+		}
+		GroupMemoryBarrierWithGroupSync();
+
+		if (gs_tileLightCount == 0u || g_cam.SceneSrvs.w == kInvalidDescriptor) {
+			if (inBounds) {
+				outTags[a_dtid.xy] = cTags;
+				outVis[a_dtid.xy] = cVis;
+			}
+			return;
+		}
+
+		// Populate 10x10 LDS: reuse already-loaded inner 8x8 + 36 cooperative border halo loads!
+		uint innerIdx = (a_gtid.y + 1u) * 10u + (a_gtid.x + 1u);
+		gs_locTags[innerIdx] = PackTags(cTags);
+		gs_locVis[innerIdx] = half4(cVis);
+		if (a_gidx < 36u) {
+			int2 lxy = BorderHaloCoord10x10(a_gidx);
+			int2 nCoord = clamp(tileBase + lxy, int2(0, 0), maxDim);
+			uint bIdx = uint(lxy.y) * 10u + uint(lxy.x);
+			gs_locTags[bIdx] = PackTags(rawTagsTex.Load(int3(nCoord, 0)));
+			gs_locVis[bIdx] = half4(rawVisTex.Load(int3(nCoord, 0)));
+		}
+		GroupMemoryBarrierWithGroupSync();
+
+		if (!inBounds)
+			return;
+
+		if (all(cTags == 0u)) {
 			outTags[a_dtid.xy] = cTags;
 			outVis[a_dtid.xy] = cVis;
 			return;
 		}
 
-		// Compute 3x3 tag-matched neighborhood moments on raw visibility (clears moving actor shadows in 1-2 frames!)
+		// Compute 3x3 tag-matched neighborhood moments 100% from 10x10 LDS (0 extra global loads!)
 		uint tagArr[4] = { cTags.x, cTags.y, cTags.z, cTags.w };
 		float m1[4] = { 0.0, 0.0, 0.0, 0.0 };
 		float m2[4] = { 0.0, 0.0, 0.0, 0.0 };
@@ -315,11 +409,12 @@ float MatchTagVis(uint4 tags, float4 vis, uint targetId)
 
 		[unroll] for (int dy = -1; dy <= 1; ++dy)
 		{
+			uint rowBase = uint(int(a_gtid.y) + 1 + dy) * 10u;
 			[unroll] for (int dx = -1; dx <= 1; ++dx)
 			{
-				int2 nCoord = clamp(int2(a_dtid.xy) + int2(dx, dy), int2(0, 0), maxDim);
-				uint4 nTags = rawTagsTex.Load(int3(nCoord, 0));
-				float4 nVis = rawVisTex.Load(int3(nCoord, 0));
+				uint lidx = rowBase + uint(int(a_gtid.x) + 1 + dx);
+				uint4 nTags = UnpackTags(gs_locTags[lidx]);
+				float4 nVis = float4(gs_locVis[lidx]);
 				[unroll] for (uint k = 0u; k < 4u; ++k)
 				{
 					if (tagArr[k] == 0u)
@@ -393,22 +488,68 @@ float MatchTagVis(uint4 tags, float4 vis, uint targetId)
 	// Mode 2: Resolution-Independent Geo-Plane Tag-Matched A-Trous Pass (step=1, 2)
 	// Uses smooth center geometric plane normal (never normal map!) -> 100% eliminates
 	// wood-grain/brick 2x2 black pixel blocks while preserving razor-sharp corners!
+	// Phase P5-D (C-7): Uniform empty-tile skip + 10x10 LDS tile cache when stepPx == 1.
 	// =========================================================================
-	Texture2D<uint4> tagsTex = ResourceDescriptorHeap[g_rc.rawTagsSrvOrUav];
-	Texture2D<unorm float4> srcVisTex = ResourceDescriptorHeap[g_rc.rawVisSrvOrUav];
 	RWTexture2D<unorm float4> dstVis = ResourceDescriptorHeap[g_rc.outVisUav];
-
-	uint4 cTags = tagsTex.Load(int3(a_dtid.xy, 0));
-	float4 cVis = srcVisTex.Load(int3(a_dtid.xy, 0));
-
-	if (all(cTags == 0u) || g_cam.SceneSrvs.w == kInvalidDescriptor) {
-		dstVis[a_dtid.xy] = cVis;
+	if (lightCount == 0u) {
+		if (inBounds) {
+			dstVis[a_dtid.xy] = float4(1.0, 1.0, 1.0, 1.0);
+		}
 		return;
 	}
 
+	Texture2D<uint4> tagsTex = ResourceDescriptorHeap[g_rc.rawTagsSrvOrUav];
+	Texture2D<unorm float4> srcVisTex = ResourceDescriptorHeap[g_rc.rawVisSrvOrUav];
+
+	int2 clampedPx = clamp(int2(a_dtid.xy), int2(0, 0), maxDim);
+	uint4 cTags = inBounds ? tagsTex.Load(int3(clampedPx, 0)) : uint4(0u, 0u, 0u, 0u);
+	float4 cVis = inBounds ? srcVisTex.Load(int3(clampedPx, 0)) : float4(1.0, 1.0, 1.0, 1.0);
+
+	if (a_gidx == 0u) {
+		gs_tileLightCount = 0u;
+	}
+	GroupMemoryBarrierWithGroupSync();
+	bool waveHasTag = WaveActiveAnyTrue(any(cTags != 0u));
+	if (WaveIsFirstLane() && waveHasTag) {
+		InterlockedOr(gs_tileLightCount, 1u);
+	}
+	GroupMemoryBarrierWithGroupSync();
+
+	if (gs_tileLightCount == 0u || g_cam.SceneSrvs.w == kInvalidDescriptor) {
+		if (inBounds) {
+			dstVis[a_dtid.xy] = cVis;
+		}
+		return;
+	}
+
+	float resScale = clamp(float(g_rc.width) / 1280.0, 0.75, 2.0);
+	int stepPx = max(1, int(round(float(max(g_rc.stepSize, 1u)) * resScale)));
+	bool useLds = (stepPx == 1);
+
 	Texture2D<float> depthTex = ResourceDescriptorHeap[g_cam.SceneSrvs.w];
-	float centerHw = depthTex.Load(int3(fullPx, 0));
-	if (!IsValidWorldDepth(centerHw)) {
+	float centerHw = inBounds ? depthTex.Load(int3(fullPx, 0)) : 1.0;
+
+	if (useLds) {
+		uint innerIdx = (a_gtid.y + 1u) * 10u + (a_gtid.x + 1u);
+		gs_locTags[innerIdx] = PackTags(cTags);
+		gs_locVis[innerIdx] = half4(cVis);
+		gs_locDepth[innerIdx] = centerHw;
+		if (a_gidx < 36u) {
+			int2 lxy = BorderHaloCoord10x10(a_gidx);
+			int2 nCoord = clamp(tileBase + lxy, int2(0, 0), maxDim);
+			int2 nFull = min(nCoord * int(scale), maxFull);
+			uint bIdx = uint(lxy.y) * 10u + uint(lxy.x);
+			gs_locTags[bIdx] = PackTags(tagsTex.Load(int3(nCoord, 0)));
+			gs_locVis[bIdx] = half4(srcVisTex.Load(int3(nCoord, 0)));
+			gs_locDepth[bIdx] = depthTex.Load(int3(nFull, 0));
+		}
+		GroupMemoryBarrierWithGroupSync();
+	}
+
+	if (!inBounds)
+		return;
+
+	if (all(cTags == 0u) || !IsValidWorldDepth(centerHw)) {
 		dstVis[a_dtid.xy] = cVis;
 		return;
 	}
@@ -418,9 +559,6 @@ float MatchTagVis(uint4 tags, float4 vis, uint targetId)
 	float3 centerGeoN_VS = ReconstructGeoNormalVS(g_cam, depthTex, fullPx, centerHw, centerView, LoadShadingNormalVS(g_cam, fullPx));
 	float invPlaneTol = 1.0 / max(centerZ * 0.018, 2.5);
 
-	float resScale = clamp(float(g_rc.width) / 1280.0, 0.75, 2.0);
-	int stepPx = max(1, int(round(float(max(g_rc.stepSize, 1u)) * resScale)));
-
 	static const float kAtrous[3] = { 1.0, 0.6666667, 0.25 };
 	uint tagArr[4] = { cTags.x, cTags.y, cTags.z, cTags.w };
 	float sumVis[4] = { cVis.x, cVis.y, cVis.z, cVis.w };
@@ -428,13 +566,15 @@ float MatchTagVis(uint4 tags, float4 vis, uint targetId)
 
 	[unroll] for (int dy = -1; dy <= 1; ++dy)
 	{
+		uint rowBase = uint(int(a_gtid.y) + 1 + dy) * 10u;
 		[unroll] for (int dx = -1; dx <= 1; ++dx)
 		{
 			if (dx == 0 && dy == 0)
 				continue;
 			int2 nCoord = clamp(int2(a_dtid.xy) + int2(dx, dy) * stepPx, int2(0, 0), maxDim);
 			int2 nFull = min(nCoord * int(scale), maxFull);
-			float nHw = depthTex.Load(int3(nFull, 0));
+			uint lidx = rowBase + uint(int(a_gtid.x) + 1 + dx);
+			float nHw = useLds ? gs_locDepth[lidx] : depthTex.Load(int3(nFull, 0));
 			if (!IsValidWorldDepth(nHw))
 				continue;
 
@@ -447,8 +587,8 @@ float MatchTagVis(uint4 tags, float4 vis, uint targetId)
 			if (w < 1e-3)
 				continue;
 
-			uint4 nTags = tagsTex.Load(int3(nCoord, 0));
-			float4 nVis = srcVisTex.Load(int3(nCoord, 0));
+			uint4 nTags = useLds ? UnpackTags(gs_locTags[lidx]) : tagsTex.Load(int3(nCoord, 0));
+			float4 nVis = useLds ? float4(gs_locVis[lidx]) : srcVisTex.Load(int3(nCoord, 0));
 			[unroll] for (uint k = 0u; k < 4u; ++k)
 			{
 				if (tagArr[k] == 0u)

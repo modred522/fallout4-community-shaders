@@ -457,12 +457,14 @@ namespace cs::features
 		createCube(_filtered, DXGI_FORMAT_R11G11B10_FLOAT, true, true, "DynamicCubemaps/Filtered");
 		createCube(_environment, DXGI_FORMAT_R11G11B10_FLOAT, true, false, "DynamicCubemaps/Environment");
 		createCube(_reflections, DXGI_FORMAT_R11G11B10_FLOAT, true, false, "DynamicCubemaps/Reflections");
-		createCube(_preparedPosition, DXGI_FORMAT_R32G32B32A32_FLOAT, false, false, "DynamicCubemaps/PreparedPosition", 1);
-		createCube(_preparedColor, DXGI_FORMAT_R32G32B32A32_FLOAT, false, false, "DynamicCubemaps/PreparedColor", 1);
-		createCube(_preparedUV, DXGI_FORMAT_R32G32_FLOAT, false, false, "DynamicCubemaps/PreparedUV", 1);
+		// Phase P5-D (C-8): PrepareCaptureCS scales position * 0.001, clamps radiance to [0..65504], and writes UV [0..1]
+		// (matching stream.* which are already R16G16B16A16_FLOAT) -> FP16 halves VRAM and Prepare/Update bandwidth!
+		createCube(_preparedPosition, DXGI_FORMAT_R16G16B16A16_FLOAT, false, false, "DynamicCubemaps/PreparedPosition", 1);
+		createCube(_preparedColor, DXGI_FORMAT_R16G16B16A16_FLOAT, false, false, "DynamicCubemaps/PreparedColor", 1);
+		createCube(_preparedUV, DXGI_FORMAT_R16G16_FLOAT, false, false, "DynamicCubemaps/PreparedUV", 1);
 
 		D3D11_SHADER_RESOURCE_VIEW_DESC preparedSrvDesc{};
-		preparedSrvDesc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+		preparedSrvDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
 		preparedSrvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
 		preparedSrvDesc.Texture2DArray.MipLevels = 1;
 		preparedSrvDesc.Texture2DArray.ArraySize = 6;
@@ -472,7 +474,7 @@ namespace cs::features
 			_preparedColor.texture.get(), &preparedSrvDesc, _preparedColorArraySRV.put()));
 		cs::render::annotation::SetName(_preparedPositionArraySRV.get(), "DynamicCubemaps/PreparedPosition.ArraySRV");
 		cs::render::annotation::SetName(_preparedColorArraySRV.get(), "DynamicCubemaps/PreparedColor.ArraySRV");
-		preparedSrvDesc.Format = DXGI_FORMAT_R32G32_FLOAT;
+		preparedSrvDesc.Format = DXGI_FORMAT_R16G16_FLOAT;
 		DX::ThrowIfFailed(a_device->CreateShaderResourceView(
 			_preparedUV.texture.get(), &preparedSrvDesc, _preparedUVArraySRV.put()));
 		cs::render::annotation::SetName(_preparedUVArraySRV.get(), "DynamicCubemaps/PreparedUV.ArraySRV");

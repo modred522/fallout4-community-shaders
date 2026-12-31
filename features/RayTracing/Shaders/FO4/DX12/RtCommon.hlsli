@@ -339,6 +339,15 @@ float3 ViewDirToWorld(RtFrameCB cam, float3 viewDir)
 		dot(cam.ViewToWorld[2].xyz, viewDir)));
 }
 
+// Orthonormal inverse of ViewDirToWorld (ViewToWorld[0..2].xyz rows form an orthonormal 3x3 basis).
+float3 WorldDirToView(RtFrameCB cam, float3 worldDir)
+{
+	return normalize(
+		cam.ViewToWorld[0].xyz * worldDir.x +
+		cam.ViewToWorld[1].xyz * worldDir.y +
+		cam.ViewToWorld[2].xyz * worldDir.z);
+}
+
 float3 CameraWorldOrigin(RtFrameCB cam)
 {
 	return float3(
@@ -419,9 +428,10 @@ float3 LoadShadingNormalVS(RtFrameCB cam, int2 fullPx)
 }
 
 // Reconstructs smooth geometric face normal in WORLD SPACE from 4-neighbor CanonicalDepth taps (one-sided min-jump).
+// Phase P5-D (C-7): Transforms already-loaded shadingNormalWS via orthonormal transpose (0 extra GBufferNormal loads!).
 float3 ReconstructGeoNormalWS(RtFrameCB cam, Texture2D<float> depthTex, int2 fullPx, float centerDepth, float3 centerViewPos, float3 shadingNormalWS)
 {
-	float3 shadingVS = LoadShadingNormalVS(cam, fullPx);
+	float3 shadingVS = WorldDirToView(cam, shadingNormalWS);
 	float3 geoVS = ReconstructGeoNormalVS(cam, depthTex, fullPx, centerDepth, centerViewPos, shadingVS);
 	float3 geoWS = ViewDirToWorld(cam, geoVS);
 	if (dot(geoWS, shadingNormalWS) < 0.0)
