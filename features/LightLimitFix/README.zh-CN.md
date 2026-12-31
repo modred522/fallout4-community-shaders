@@ -10,7 +10,7 @@
 
 ### 未配置光源自动推导（`derive_unauthored_lights`）
 
-- `[features.LightLimitFix.settings] derive_unauthored_lights`（默认 `false`，下次启动生效）设为 `true` 时，会在光源创建时将所有未写入 TOML 的光源由原版衰减曲线自动转换为平方反比物理衰减；设为 `false` 则仅对 TOML 显式配置的光源启用平方反比衰减。
+- `[features.LightLimitFix.settings] derive_unauthored_lights`（默认 `true`，下次启动生效）设为 `true` 时，会在光源创建时将所有未写入 TOML 的光源由原版衰减曲线自动转换为平方反比物理衰减；设为 `false` 则仅对 TOML 显式配置的光源启用平方反比衰减。
 - 凡匹配到 TOML 条目（基础表单 `[[lights]]` 或放置引用 `[[references]]`）的光源均以 TOML 为准：省略字段取默认值（强度倍率 `1.0`），不会与自动推导结果混用。
 - 自动推导仅填充 `inverse_square`、`size`（使半强度距离匹配原版曲线，钳制在 `[0.01, 50)` 内）与强度倍率（匹配原版曲线在半径内的 $d^2$ 加权总能量），并保持原版半径。径向标量为 `0`、原版能量非正或半径 $\le 0.1$ 的光源维持原版行为。
 
@@ -45,7 +45,7 @@ inverse_square = false
 
 ## 局部阴影（特效与水体受光）
 
-`[features.LightLimitFix.settings] enable_local_shadows`（默认 `false`，实时生效）允许投射阴影的本地光源将自身阴影应用于烟雾、火焰、降雨与水体等前向物体：
+`[features.LightLimitFix.settings] enable_local_shadows`（默认 `true`，实时生效）允许投射阴影的本地光源将自身阴影应用于烟雾、火焰、降雨与水体等前向物体：
 
 - 每盏阴影光源的阴影贴图在引擎渲染完成后自动复制至缓存切片，于首次复制后的下一帧开始投射阴影；
 - `local_shadow_slots`（`4–64`，默认 `16`）限制同时缓存的阴影光源数；超出上限的阴影光源将被跳过；

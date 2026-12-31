@@ -75,7 +75,7 @@ CI 会在 C++ 与 HLSL 文件上运行 `scripts\format.ps1 -Check`。可运行�
 
 ## 更新日志（`CHANGELOG.md`）
 
-`CHANGELOG.md` 是唯一维护的发布历史，同时驱动游戏内 **概览 > 更新日志（General > Changelog）** 页面与发布说明，请保持最新版本置顶。游戏内解析器仅读取 `## MAJOR.MINOR.PATCH` 标题、单行 `- ` 列表以及 `### Highlights` / `### Changes` 小节，编译时会直接嵌入 DLL。
+`CHANGELOG.md` 是项目维护的发布历史，用于 GitHub 与 Nexus 发布说明，请保持最新版本置顶并按 `### Highlights` / `### Changes` 清晰分节。
 
 ## 打包与开发部署
 

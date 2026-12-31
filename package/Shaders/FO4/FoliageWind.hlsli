@@ -108,7 +108,7 @@ namespace FO4Foliage
 
 		const float edgeDist = min(min(winUV.x, 1.0 - winUV.x), min(winUV.y, 1.0 - winUV.y));
 		const float winWeight = smoothstep(0.0, 0.08, edgeDist);
-		const float2 toroidalUV = winUV + FO4SharedData::FoliageWindOrigin.zw;
+		const float2 toroidalUV = frac(winUV + FO4SharedData::FoliageWindOrigin.zw);
 		const float4 fieldWind = a_windTex.SampleLevel(FoliageBendWrapSampler, toroidalUV, 0.0);
 		return lerp(fallbackWind, fieldWind, winWeight);
 	}

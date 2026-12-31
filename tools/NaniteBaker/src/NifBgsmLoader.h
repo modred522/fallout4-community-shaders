@@ -63,5 +63,6 @@ namespace cs::baker
 		const std::string& a_nifPath,
 		const MaterialSwapTable* a_mswp,
 		bool a_hintFoliage,
-		LoadedNifMesh& a_out);
+		LoadedNifMesh& a_out,
+		float a_colorRemapIndex = -1.0f);
 }

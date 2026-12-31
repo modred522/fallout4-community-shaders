@@ -131,6 +131,8 @@ namespace cs::features::atmosphere
 		// Recompiles every shader from disk and rebuilds the noise; false (the previous shaders stay) on a compile failure.
 		bool ReloadShaders();
 
+		[[nodiscard]] bool HasCloudVolumes() const noexcept { return _cloudVolumesLoaded; }
+
 	private:
 		bool CompileShaders();
 
@@ -188,7 +190,7 @@ namespace cs::features::atmosphere
 		bool _capturing = false;
 
 		winrt::com_ptr<ID3D11ComputeShader> _weatherCS, _traceCS, _reprojectCS, _shadowCubeCS, _beerShadowMapCS;
-		static constexpr UINT kCloudCubeSize = 64;
+		static constexpr UINT kCloudCubeSize = 256;
 		winrt::com_ptr<ID3D11ComputeShader> _cloudCubeCS;
 		winrt::com_ptr<ID3D11Texture2D> _cloudCube;
 		winrt::com_ptr<ID3D11ShaderResourceView> _cloudCubeSRV;

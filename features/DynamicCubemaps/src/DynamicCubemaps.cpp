@@ -102,7 +102,7 @@ namespace cs::features
 
 		void UnbindCompute(ID3D11DeviceContext* a_context)
 		{
-			constexpr std::array<ID3D11ShaderResourceView*, 6> nullSrvs{};
+			constexpr std::array<ID3D11ShaderResourceView*, 7> nullSrvs{};
 			constexpr std::array<ID3D11UnorderedAccessView*, 4> nullUavs{};
 			ID3D11Buffer* nullBuffer = nullptr;
 			ID3D11SamplerState* nullSampler = nullptr;
@@ -791,7 +791,7 @@ namespace cs::features
 
 		auto& stream = Stream(a_reflections);
 		const bool tiledLighting = RE::DrawWorld::QTiledLighting();
-		std::array<ID3D11ShaderResourceView*, 6> srvs{
+		std::array<ID3D11ShaderResourceView*, 7> srvs{
 			depthSRV,
 			colorSRV,
 			cs::engine::GetRenderTargetSRV(RE::BSGraphics::RenderTargetID::kGBufferAlbedoSpecular),
@@ -799,7 +799,8 @@ namespace cs::features
 			tiledLighting ?
 				cs::engine::GetRenderTargetSRV(RE::BSGraphics::RenderTargetID::kDiffuseLightTiled) :
 				nullptr,
-			cs::engine::GetRenderTargetSRV(RE::BSGraphics::RenderTargetID::kGBufferEmissive)
+			cs::engine::GetRenderTargetSRV(RE::BSGraphics::RenderTargetID::kGBufferEmissive),
+			cs::engine::GetRenderTargetSRV(RE::BSGraphics::RenderTargetID::kGBufferAmbient)
 		};
 		std::array<ID3D11UnorderedAccessView*, 4> uavs{
 			stream.color.mip0Uav.get(),

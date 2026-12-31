@@ -9,6 +9,7 @@ Texture2D<float4> AlbedoTexture : register(t2);
 Texture2D<float4> DiffuseTexture : register(t3);
 Texture2D<float4> TiledDiffuseTexture : register(t4);
 Texture2D<float4> EmissiveTexture : register(t5);
+Texture2D<float4> MaterialTexture : register(t6);
 RWTexture2DArray<float4> CapturePosition : register(u0);
 RWTexture2DArray<float4> CaptureColor : register(u1);
 RWTexture2DArray<float2> CaptureUV : register(u2);
@@ -61,7 +62,13 @@ cbuffer PrepareData : register(b0)
 	// FO4 has no diffuse-only main target; the composite's inputs exclude reflected light.
 	if (depth < 1.0) {
 		float3 diffuse = DiffuseTexture.Load(sampleTexel).rgb + TiledDiffuseTexture.Load(sampleTexel).rgb;
-		radiance = 3.0 * AlbedoTexture.Load(sampleTexel).rgb * diffuse + EmissiveTexture.Load(sampleTexel).rgb;
+		float3 albedo = AlbedoTexture.Load(sampleTexel).rgb;
+		float4 mat = MaterialTexture.Load(sampleTexel);
+		float matClassId = mat.w * 255.0;
+		if (matClassId >= 239.5 && matClassId <= 243.5) {
+			albedo *= (1.0 - saturate(mat.y));
+		}
+		radiance = 3.0 * albedo * diffuse + EmissiveTexture.Load(sampleTexel).rgb;
 	}
 	if (!all(isfinite(position)) || !all(isfinite(radiance)))
 		return;

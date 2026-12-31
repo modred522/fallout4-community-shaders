@@ -176,6 +176,7 @@ namespace cs::engine
 			std::atomic<std::uint32_t> sunShadowDraws{ 0 };
 			std::atomic<std::uint32_t> lastZPrepassDraws{ 0 };
 			std::atomic<std::uint32_t> lastSunShadowDraws{ 0 };
+			bool acceptingUpdates = false;
 			bool shadersFailed = false;
 		};
 
@@ -544,11 +545,18 @@ namespace cs::engine
 		GetState().device = nullptr;
 	}
 
+	void ClusterGeometryPool::SetAcceptingUpdates(bool a_accept) noexcept
+	{
+		GetState().acceptingUpdates = a_accept;
+	}
+
 	void ClusterGeometryPool::ReleaseGpuResources() noexcept
 	{
 		auto& st = GetState();
+		st.acceptingUpdates = false;
 		st.gpu.reset();
 		st.shadersFailed = false;
+		OnSceneClear();
 	}
 
 	bool ClusterGeometryPool::ReloadShaders(std::string* a_error)
@@ -563,6 +571,8 @@ namespace cs::engine
 	void ClusterGeometryPool::OnSlotUpsert(const StaticSlotNotification& a_info)
 	{
 		auto& st = GetState();
+		if (!st.acceptingUpdates)
+			return;
 		if (a_info.slot >= st.slotSpans.size())
 			st.slotSpans.resize(static_cast<std::size_t>(a_info.slot) + 1u);
 
@@ -631,6 +641,8 @@ namespace cs::engine
 	void ClusterGeometryPool::OnSlotRelease(std::uint32_t a_slot)
 	{
 		auto& st = GetState();
+		if (!st.acceptingUpdates)
+			return;
 		if (a_slot >= st.slotSpans.size())
 			return;
 		auto& span = st.slotSpans[a_slot];

@@ -29,6 +29,7 @@
 #include <RE/T/TESWeather.h>
 #include <RE/T/TESWorldSpace.h>
 #include <dxgi1_4.h>
+#include <objbase.h>
 #include <shellapi.h>
 #include <winrt/base.h>
 
@@ -70,6 +71,103 @@ namespace cs::diagnostics
 		[[nodiscard]] std::filesystem::path Utf8ToPath(std::string_view a_utf8)
 		{
 			return std::filesystem::path(Utf8ToWide(a_utf8));
+		}
+
+		[[nodiscard]] std::string FormatWin32ErrorUtf8(DWORD a_errorCode)
+		{
+			wchar_t* msgBuf = nullptr;
+			const DWORD len = FormatMessageW(
+				FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+				nullptr,
+				a_errorCode,
+				0,
+				reinterpret_cast<LPWSTR>(&msgBuf),
+				0,
+				nullptr);
+			std::string result;
+			if (len > 0 && msgBuf) {
+				const int needed = WideCharToMultiByte(CP_UTF8, 0, msgBuf, static_cast<int>(len), nullptr, 0, nullptr, nullptr);
+				if (needed > 0) {
+					result.resize(static_cast<std::size_t>(needed));
+					WideCharToMultiByte(CP_UTF8, 0, msgBuf, static_cast<int>(len), result.data(), needed, nullptr, nullptr);
+				}
+				LocalFree(msgBuf);
+			}
+			while (!result.empty() && (result.back() == '\r' || result.back() == '\n' || result.back() == ' '))
+				result.pop_back();
+			if (result.empty())
+				return std::format("Win32 error {}", a_errorCode);
+			return result;
+		}
+
+		[[nodiscard]] std::string RedactUserProfilePaths(std::string_view a_text)
+		{
+			static const std::pair<std::string, std::string> kProfilePrefixes = [] {
+				wchar_t envBuf[4096]{};
+				const DWORD got = GetEnvironmentVariableW(L"USERPROFILE", envBuf, static_cast<DWORD>(std::size(envBuf)));
+				if (got == 0 || got >= std::size(envBuf))
+					return std::pair<std::string, std::string>{};
+				std::string back = util::PathToUtf8(std::filesystem::path(std::wstring_view(envBuf, got)));
+				while (back.size() > 3 && (back.back() == '\\' || back.back() == '/'))
+					back.pop_back();
+				std::string fwd = back;
+				std::replace(fwd.begin(), fwd.end(), '\\', '/');
+				return std::pair{ std::move(back), std::move(fwd) };
+			}();
+
+			if (a_text.empty() || kProfilePrefixes.first.empty())
+				return std::string(a_text);
+
+			auto replaceAllCaseInsensitive = [](std::string& a_str, std::string_view a_needle, std::string_view a_repl) {
+				if (a_needle.empty() || a_str.size() < a_needle.size())
+					return;
+				auto lowerAscii = [](char c) noexcept -> char {
+					return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+				};
+				std::string out;
+				out.reserve(a_str.size());
+				std::size_t i = 0;
+				while (i < a_str.size()) {
+					bool match = false;
+					if (i + a_needle.size() <= a_str.size()) {
+						match = true;
+						for (std::size_t j = 0; j < a_needle.size(); ++j) {
+							if (lowerAscii(a_str[i + j]) != lowerAscii(a_needle[j])) {
+								match = false;
+								break;
+							}
+						}
+					}
+					if (match) {
+						out.append(a_repl);
+						i += a_needle.size();
+					} else {
+						out.push_back(a_str[i++]);
+					}
+				}
+				a_str = std::move(out);
+			};
+
+			std::string redacted(a_text);
+			replaceAllCaseInsensitive(redacted, kProfilePrefixes.first, "<USERPROFILE>");
+			if (kProfilePrefixes.second != kProfilePrefixes.first)
+				replaceAllCaseInsensitive(redacted, kProfilePrefixes.second, "<USERPROFILE>");
+			return redacted;
+		}
+
+		[[nodiscard]] bool WriteTextFileChecked(const std::filesystem::path& a_path, std::string_view a_content) noexcept
+		{
+			try {
+				std::ofstream out(a_path, std::ios::binary | std::ios::trunc);
+				if (!out.is_open())
+					return false;
+				out.write(a_content.data(), static_cast<std::streamsize>(a_content.size()));
+				out.flush();
+				out.close();
+				return !out.fail();
+			} catch (...) {
+				return false;
+			}
 		}
 
 		[[nodiscard]] std::string TrimUtf8(std::string_view a_in)
@@ -468,20 +566,18 @@ namespace cs::diagnostics
 			std::string tail(static_cast<std::size_t>(fileSize - readOffset), '\0');
 			in.read(tail.data(), static_cast<std::streamsize>(tail.size()));
 			tail.resize(static_cast<std::size_t>(in.gcount()));
+			tail = RedactUserProfilePaths(tail);
 
 			if (a_copyFile) {
-				std::ofstream out(a_dstLogPath, std::ios::binary | std::ios::trunc);
-				if (out) {
-					if (readOffset > 0) {
-						const std::string banner = std::format(
-							"--- [Truncated: copied tail {:.2f} MiB of {:.2f} MiB total] ---\n",
-							static_cast<double>(tail.size()) / (1024.0 * 1024.0),
-							static_cast<double>(fileSize) / (1024.0 * 1024.0));
-						out.write(banner.data(), static_cast<std::streamsize>(banner.size()));
-					}
-					out.write(tail.data(), static_cast<std::streamsize>(tail.size()));
-					summary.copied = static_cast<bool>(out);
+				std::string outContent;
+				if (readOffset > 0) {
+					outContent = std::format(
+						"--- [Truncated: copied tail {:.2f} MiB of {:.2f} MiB total] ---\n",
+						static_cast<double>(tail.size()) / (1024.0 * 1024.0),
+						static_cast<double>(fileSize) / (1024.0 * 1024.0));
 				}
+				outContent.append(tail);
+				summary.copied = WriteTextFileChecked(a_dstLogPath, outContent);
 			}
 
 			// Scan lines for [E]/[C]/[W] summary (keep last 30 warnings/errors).
@@ -521,7 +617,7 @@ namespace cs::diagnostics
 			md << "# Commonwealth Shaders Bug Report\n\n";
 			md << "- **Timestamp**: `" << a_job.timestamp << "`\n";
 			md << "- **Category / 分类**: `" << (a_job.request.category.empty() ? "General" : a_job.request.category) << "`\n";
-			md << "- **Bundle Folder / 报障目录**: `" << util::PathToUtf8(a_job.reportDir) << "`\n";
+			md << "- **Bundle Folder / 报障目录**: `" << RedactUserProfilePaths(util::PathToUtf8(a_job.reportDir)) << "`\n";
 			md << "- **Attachments / 附件**: "
 			   << (a_screenshotSaved ? "`screenshot.png` " : "(no screenshot) ")
 			   << "`report.json` "
@@ -623,7 +719,7 @@ namespace cs::diagnostics
 			md << "### Key Telemetry Snapshot / 核心实时遥测\n\n```text\n";
 			for (const auto& f : a_job.features) {
 				if (!f.telemetryLine.empty()) {
-					md << f.name << ": " << f.telemetryLine << "\n";
+					md << f.name << ": " << RedactUserProfilePaths(f.telemetryLine) << "\n";
 				}
 			}
 			md << "```\n\n";
@@ -631,7 +727,7 @@ namespace cs::diagnostics
 			if (!a_logSummary.recentIssues.empty()) {
 				md << "## 5. Recent Warnings & Errors / 近期日志告警与错误\n\n```text\n";
 				for (const auto& line : a_logSummary.recentIssues) {
-					md << line << "\n";
+					md << RedactUserProfilePaths(line) << "\n";
 				}
 				md << "```\n";
 			}
@@ -650,7 +746,7 @@ namespace cs::diagnostics
 			root.insert_or_assign("timestamp", a_job.timestamp);
 			root.insert_or_assign("category", a_job.request.category.empty() ? std::string("General") : a_job.request.category);
 			root.insert_or_assign("description", TrimUtf8(a_job.request.description));
-			root.insert_or_assign("bundle_dir", util::PathToUtf8(a_job.reportDir));
+			root.insert_or_assign("bundle_dir", RedactUserProfilePaths(util::PathToUtf8(a_job.reportDir)));
 			root.insert_or_assign("screenshot_saved", a_screenshotSaved);
 			root.insert_or_assign("toml_copied", a_tomlCopied);
 			root.insert_or_assign("log_copied", a_logSummary.copied);
@@ -1042,16 +1138,35 @@ namespace cs::diagnostics
 			return;
 		}
 
-		// 6. Write PNG + Markdown + JSON + TOML + Log asynchronously off the render thread!
-		std::thread([this, job = std::move(job)]() mutable {
+		// 6. Write PNG + Markdown + JSON + TOML + Log asynchronously on a managed worker thread.
+		std::scoped_lock workerLock(_workerMutex);
+		if (_worker.joinable())
+			_worker.join();
+		_worker = std::jthread([this, job = std::move(job)]() mutable {
+			// WIC PNG encoding requires COM on this worker thread (matching Screenshot.cpp).
+			const HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+			const bool comInitialized = SUCCEEDED(comHr);
+			struct ComGuard
+			{
+				bool active;
+				~ComGuard()
+				{
+					if (active)
+						CoUninitialize();
+				}
+			} comGuard{ comInitialized };
+
 			std::string error;
 			bool screenshotSaved = false;
+			bool tomlCopied = false;
+			bool logCopied = false;
 			std::filesystem::path pngPath;
 			try {
 				std::error_code ec;
 				std::filesystem::create_directories(job->reportDir, ec);
 				if (ec) {
-					error = std::format("Cannot create directory '{}': {}", util::PathToUtf8(job->reportDir), ec.message());
+					error = std::format("Cannot create directory '{}': {}",
+						util::PathToUtf8(job->reportDir), FormatWin32ErrorUtf8(static_cast<DWORD>(ec.value())));
 				} else {
 					if (job->hasScreenshot) {
 						pngPath = job->reportDir / L"screenshot.png";
@@ -1063,35 +1178,32 @@ namespace cs::diagnostics
 							L->warn("BugReport PNG encode failed for '{}'", util::PathToUtf8(pngPath));
 					}
 
-					bool tomlCopied = false;
 					if (job->request.includeConfigAndLog) {
 						const auto srcToml = GameRootDirectory() / Utf8ToPath(feature_config::kConfigPath);
 						const auto dstToml = job->reportDir / L"CommonwealthShaders.toml";
-						std::error_code copyEc;
-						tomlCopied = std::filesystem::copy_file(
-							srcToml, dstToml, std::filesystem::copy_options::overwrite_existing, copyEc);
+						std::ifstream tomlIn(srcToml, std::ios::binary);
+						if (tomlIn) {
+							std::string tomlText{ std::istreambuf_iterator<char>{ tomlIn }, {} };
+							if (!tomlIn.bad()) {
+								tomlCopied = WriteTextFileChecked(dstToml, RedactUserProfilePaths(tomlText));
+							}
+						}
 					}
 
 					const auto logSummary = CopyAndSummarizeLog(
 						job->reportDir / L"CommonwealthShaders.log",
 						job->request.includeConfigAndLog);
+					logCopied = logSummary.copied;
 
 					const std::string consoleRepro = BuildConsoleReproCommand(job->scene);
 					const std::string mdText = BuildMarkdownReport(*job, consoleRepro, logSummary, screenshotSaved, tomlCopied);
-					const std::string jsonText = BuildJsonReport(*job, consoleRepro, logSummary, screenshotSaved, tomlCopied);
+					const std::string jsonText = RedactUserProfilePaths(
+						BuildJsonReport(*job, consoleRepro, logSummary, screenshotSaved, tomlCopied));
 
-					{
-						std::ofstream mdOut(job->reportDir / L"report.md", std::ios::binary | std::ios::trunc);
-						mdOut.write(mdText.data(), static_cast<std::streamsize>(mdText.size()));
-						if (!mdOut)
-							error = "Failed to write report.md";
-					}
-					if (error.empty()) {
-						std::ofstream jsonOut(job->reportDir / L"report.json", std::ios::binary | std::ios::trunc);
-						jsonOut.write(jsonText.data(), static_cast<std::streamsize>(jsonText.size()));
-						if (!jsonOut)
-							error = "Failed to write report.json";
-					}
+					if (!WriteTextFileChecked(job->reportDir / L"report.md", mdText))
+						error = "Failed to write report.md";
+					if (error.empty() && !WriteTextFileChecked(job->reportDir / L"report.json", jsonText))
+						error = "Failed to write report.json";
 				}
 			} catch (const std::exception& e) {
 				error = e.what();
@@ -1102,26 +1214,56 @@ namespace cs::diagnostics
 			const std::string folderUtf8 = util::PathToUtf8(job->reportDir);
 			const std::string pngUtf8 = screenshotSaved ? util::PathToUtf8(pngPath) : std::string{};
 			if (error.empty()) {
-				L->info("BugReport saved: {} (screenshot={})", folderUtf8, screenshotSaved);
-				if (job->request.copyPathToClipboard) {
-					(void)CopyUtf8ToClipboard(folderUtf8);
-				}
+				const bool copiedToClipboard = job->request.copyPathToClipboard && CopyUtf8ToClipboard(folderUtf8);
+				std::string missingParts;
+				auto appendMissing = [&](std::string_view a_part) {
+					if (!missingParts.empty())
+						missingParts += ", ";
+					missingParts.append(a_part);
+				};
+				if (job->request.includeScreenshot && !screenshotSaved)
+					appendMissing("screenshot.png");
+				if (job->request.includeConfigAndLog && !tomlCopied)
+					appendMissing("CommonwealthShaders.toml");
+				if (job->request.includeConfigAndLog && !logCopied)
+					appendMissing("CommonwealthShaders.log");
+
+				L->info("BugReport saved: {} (screenshot={}, toml={}, log={}, clipboard={})",
+					folderUtf8, screenshotSaved, tomlCopied, logCopied, copiedToClipboard);
 				{
 					std::scoped_lock lock(_mutex);
 					_status.busy = false;
 					_status.succeeded = true;
 					_status.lastFolder = folderUtf8;
 					_status.lastScreenshot = pngUtf8;
-					_status.lastError.clear();
+					_status.lastError = missingParts.empty() ? std::string{} : ("Omitted attachments: " + missingParts);
 					_status.lastTimestamp = job->timestamp;
 				}
 				const std::string folderName = util::PathToUtf8(job->reportDir.filename());
-				ui::NativeOverlay::Get().AddToast(
-					std::format("{}{}",
-						i18n::Tr("Bug report saved (path copied): ", "报障包已生成（路径已复制）："),
-						folderName),
-					4.5,
-					ui::NativeOverlay::ToastTone::kSuccess);
+				if (!missingParts.empty()) {
+					ui::NativeOverlay::Get().AddToast(
+						std::format("{}{} ({}: {})",
+							i18n::Tr("Bug report saved with missing attachments: ", "报障包已生成但缺少部分附件："),
+							folderName,
+							i18n::Tr("missing", "缺失"),
+							missingParts),
+						5.0,
+						ui::NativeOverlay::ToastTone::kWarning);
+				} else if (copiedToClipboard) {
+					ui::NativeOverlay::Get().AddToast(
+						std::format("{}{}",
+							i18n::Tr("Bug report saved (path copied): ", "报障包已生成（路径已复制）："),
+							folderName),
+						4.5,
+						ui::NativeOverlay::ToastTone::kSuccess);
+				} else {
+					ui::NativeOverlay::Get().AddToast(
+						std::format("{}{}",
+							i18n::Tr("Bug report saved: ", "报障包已生成："),
+							folderName),
+						4.5,
+						ui::NativeOverlay::ToastTone::kSuccess);
+				}
 			} else {
 				L->error("BugReport write failed: {}", error);
 				{
@@ -1136,7 +1278,22 @@ namespace cs::diagnostics
 					ui::NativeOverlay::ToastTone::kError);
 			}
 			_saving.store(false, std::memory_order_release);
-		}).detach();
+		});
+	}
+
+	BugReport::~BugReport()
+	{
+		Shutdown();
+	}
+
+	void BugReport::Shutdown() noexcept
+	{
+		try {
+			std::scoped_lock workerLock(_workerMutex);
+			if (_worker.joinable())
+				_worker.join();
+		} catch (...) {
+		}
 	}
 
 	BugReportStatus BugReport::GetStatus() const

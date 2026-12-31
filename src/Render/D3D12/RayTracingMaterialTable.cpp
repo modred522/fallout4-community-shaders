@@ -8,6 +8,7 @@
 #include <RE/B/BSGeometry.h>
 #include <RE/B/BSLightingShaderMaterialBase.h>
 #include <RE/B/BSLightingShaderMaterialEnvmap.h>
+#include <RE/B/BSLightingShaderMaterialGlowmap.h>
 #include <RE/B/BSLightingShaderProperty.h>
 #include <RE/N/NiAlphaProperty.h>
 #include <RE/N/NiRTTI.h>
@@ -80,12 +81,16 @@ namespace cs::render::d3d12
 
 		[[nodiscard]] std::uint64_t HashMaterialKey(
 			const void* a_diffuse,
+			const void* a_glow,
 			float a_alphaRef,
 			std::uint32_t a_flags,
 			float a_uvOffX,
 			float a_uvOffY,
 			float a_uvSclX,
-			float a_uvSclY) noexcept
+			float a_uvSclY,
+			float a_emitR = 0.0f,
+			float a_emitG = 0.0f,
+			float a_emitB = 0.0f) noexcept
 		{
 			std::uint64_t h = 14695981039346656037ull;
 			auto mix = [&](std::uint64_t v) {
@@ -93,12 +98,16 @@ namespace cs::render::d3d12
 				h *= 1099511628211ull;
 			};
 			mix(reinterpret_cast<std::uintptr_t>(a_diffuse));
+			mix(reinterpret_cast<std::uintptr_t>(a_glow));
 			mix(std::bit_cast<std::uint32_t>(a_alphaRef));
 			mix(a_flags);
 			mix(std::bit_cast<std::uint32_t>(a_uvOffX));
 			mix(std::bit_cast<std::uint32_t>(a_uvOffY));
 			mix(std::bit_cast<std::uint32_t>(a_uvSclX));
 			mix(std::bit_cast<std::uint32_t>(a_uvSclY));
+			mix(std::bit_cast<std::uint32_t>(a_emitR));
+			mix(std::bit_cast<std::uint32_t>(a_emitG));
+			mix(std::bit_cast<std::uint32_t>(a_emitB));
 			return h;
 		}
 	}  // namespace
@@ -208,7 +217,7 @@ namespace cs::render::d3d12
 			rowDesc.BindFlags = 0;
 			rowDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
 			(void)dev11->CreateTexture2D(&rowDesc, nullptr, slot.staging.put());
-			slot.matIds.clear();
+			slot.entries.clear();
 			slot.pending = false;
 		}
 		_alphaSliceReady.fill(0u);
@@ -260,7 +269,7 @@ namespace cs::render::d3d12
 			slot.tex = nullptr;
 			slot.uav = nullptr;
 			slot.staging = nullptr;
-			slot.matIds.clear();
+			slot.entries.clear();
 			slot.pending = false;
 		}
 		_materials.clear();
@@ -284,7 +293,7 @@ namespace cs::render::d3d12
 		_pendingThumbs.clear();
 		_pendingAlphaCopies12.clear();
 		for (auto& slot : _albedoSlots) {
-			slot.matIds.clear();
+			slot.entries.clear();
 			slot.pending = false;
 		}
 		_nextAlphaSlice = 0;
@@ -334,7 +343,44 @@ namespace cs::render::d3d12
 			(a_isAlphaTest && a_isTwoSided && (mat->subSurfaceLightRolloff > 0.01f || mat->backLightPower > 0.01f))) {
 			rtFlags |= kRtMatFoliage;
 		}
-		if (lighting->emitColor && lighting->emitColorScale > 0.01f) {
+		// Match FO4 f4_decomp (f4g_142863c20.cpp:1661-1664) & DFPrepass.hlsl emissive contract strictly:
+		// 1) Require kOwnEmit or kExternalEmittance with valid emitColor & scale > 0.01.
+		// 2) Linearize via pow(max(0, emitColor * emitColorScale), 2.2f) just like FO4's native prepass
+		//    (without pow(2.2), dim BGSMs like ExplodedMeatTile emitMult=0.05 became 36x too bright!).
+		// 3) When kGlowMap / Feature::kGlowmap is set (e.g. creature eyes/veins where _g.dds is 99% black),
+		//    attenuate linear emit by the async mip-tail average linear RGB of glowTexture instead of
+		//    turning the entire mesh into a solid neon light bulb in RTGI.
+		const bool hasOwnEmit =
+			lighting->flags.any(
+				RE::BSShaderProperty::EShaderPropertyFlag::kOwnEmit,
+				RE::BSShaderProperty::EShaderPropertyFlag::kExternalEmittance) &&
+			lighting->emitColor != nullptr &&
+			std::isfinite(lighting->emitColorScale) &&
+			lighting->emitColorScale > 0.01f;
+		const bool hasGlowMap =
+			lighting->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kGlowMap) ||
+			(mat->GetFeature() == RE::BSShaderMaterial::Feature::kGlowmap);
+		const RE::NiTexture* glowTex = nullptr;
+		ID3D11ShaderResourceView* glowSrv = nullptr;
+		if (hasGlowMap && mat->GetFeature() == RE::BSShaderMaterial::Feature::kGlowmap) {
+			const auto* glowMat = static_cast<const RE::BSLightingShaderMaterialGlowmap*>(mat);
+			glowTex = glowMat->glowTexture.get();
+			if (glowTex && glowTex->rendererTexture) {
+				glowSrv = reinterpret_cast<ID3D11ShaderResourceView*>(glowTex->rendererTexture->srView);
+			}
+		}
+		auto linearizeEmit = [&](float a_ch) noexcept -> float {
+			if (!hasOwnEmit || !std::isfinite(a_ch) || a_ch <= 0.0f) {
+				return 0.0f;
+			}
+			const float scaled = std::clamp(a_ch * lighting->emitColorScale, 0.0f, 16.0f);
+			return std::clamp(std::pow(scaled, 2.2f), 0.0f, 32.0f);
+		};
+		const float emitR = hasOwnEmit ? linearizeEmit(lighting->emitColor->r) : 0.0f;
+		const float emitG = hasOwnEmit ? linearizeEmit(lighting->emitColor->g) : 0.0f;
+		const float emitB = hasOwnEmit ? linearizeEmit(lighting->emitColor->b) : 0.0f;
+		const bool hasSignificantEmit = (std::max)({ emitR, emitG, emitB }) > 0.002f;
+		if (hasSignificantEmit && !hasGlowMap) {
 			rtFlags |= kRtMatEmissive;
 		}
 
@@ -343,7 +389,9 @@ namespace cs::render::d3d12
 		const float uvSclX = mat->texCoordScale[0].x != 0.0f ? mat->texCoordScale[0].x : 1.0f;
 		const float uvSclY = mat->texCoordScale[0].y != 0.0f ? mat->texCoordScale[0].y : 1.0f;
 
-		const std::uint64_t key = HashMaterialKey(diffTex, alphaRef, rtFlags, uvOffX, uvOffY, uvSclX, uvSclY);
+		const std::uint64_t key = HashMaterialKey(
+			diffTex, glowTex, alphaRef, rtFlags | (hasGlowMap ? (1u << 30) : 0u),
+			uvOffX, uvOffY, uvSclX, uvSclY, emitR, emitG, emitB);
 		if (const auto it = _matKeyToId.find(key); it != _matKeyToId.end()) {
 			return it->second;
 		}
@@ -398,10 +446,10 @@ namespace cs::render::d3d12
 		}
 		summary.albedoRoughness[3] = roughness;
 
-		if (lighting->emitColor && lighting->emitColorScale > 0.01f) {
-			summary.emissiveMetallic[0] = lighting->emitColor->r * lighting->emitColorScale;
-			summary.emissiveMetallic[1] = lighting->emitColor->g * lighting->emitColorScale;
-			summary.emissiveMetallic[2] = lighting->emitColor->b * lighting->emitColorScale;
+		if (hasSignificantEmit && !hasGlowMap) {
+			summary.emissiveMetallic[0] = emitR;
+			summary.emissiveMetallic[1] = emitG;
+			summary.emissiveMetallic[2] = emitB;
 		}
 		summary.emissiveMetallic[3] = metallic;
 		summary.uvTransform[0] = uvOffX;
@@ -425,6 +473,20 @@ namespace cs::render::d3d12
 			job.decodeSrgb = decodeSrgb;
 			job.diffuseSRV.copy_from(diffSrv);
 			_pendingThumbs.push_back(std::move(job));
+		}
+		if (hasSignificantEmit && hasGlowMap && glowSrv) {
+			D3D11_SHADER_RESOURCE_VIEW_DESC gDesc{};
+			glowSrv->GetDesc(&gDesc);
+			PendingThumbJob glowJob{};
+			glowJob.materialId = id;
+			glowJob.alphaSlice = 0xFFFFu;
+			glowJob.decodeSrgb = !IsSrgbFormat(gDesc.Format);
+			glowJob.isGlowMap = true;
+			glowJob.emitBase[0] = emitR;
+			glowJob.emitBase[1] = emitG;
+			glowJob.emitBase[2] = emitB;
+			glowJob.diffuseSRV.copy_from(glowSrv);
+			_pendingThumbs.push_back(std::move(glowJob));
 		}
 		return id;
 	}
@@ -480,7 +542,7 @@ namespace cs::render::d3d12
 		const float rough = std::clamp(a_roughness, 0.08f, 0.98f);
 		const std::uint64_t key = HashMaterialKey(
 			reinterpret_cast<const void*>(static_cast<std::uintptr_t>(0x5011D000ull)),
-			rough, a_flags, r, g, b, 1.0f);
+			nullptr, rough, a_flags, r, g, b, 1.0f);
 		if (const auto it = _matKeyToId.find(key); it != _matKeyToId.end()) {
 			return it->second;
 		}
@@ -517,27 +579,43 @@ namespace cs::render::d3d12
 			if (!slot.uav || !slot.staging) {
 				continue;
 			}
-			if (slot.pending && !slot.matIds.empty()) {
+			if (slot.pending && !slot.entries.empty()) {
 				D3D11_MAPPED_SUBRESOURCE mapped{};
 				if (SUCCEEDED(a_context11->Map(slot.staging.get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped))) {
 					const auto* row = static_cast<const std::uint16_t*>(mapped.pData);
-					for (std::uint32_t i = 0; i < slot.matIds.size() && i < 1024u; ++i) {
-						const std::uint32_t matId = slot.matIds[i];
-						if (matId >= _materials.size()) {
+					for (std::uint32_t i = 0; i < slot.entries.size() && i < 1024u; ++i) {
+						const auto& entry = slot.entries[i];
+						if (entry.materialId >= _materials.size()) {
 							continue;
 						}
-						const float r = std::clamp(HalfToFloat(row[i * 4u + 0u]), 0.01f, 0.90f);
-						const float g = std::clamp(HalfToFloat(row[i * 4u + 1u]), 0.01f, 0.90f);
-						const float b = std::clamp(HalfToFloat(row[i * 4u + 2u]), 0.01f, 0.90f);
-						if (std::isfinite(r) && std::isfinite(g) && std::isfinite(b)) {
-							_materials[matId].albedoRoughness[0] = r;
-							_materials[matId].albedoRoughness[1] = g;
-							_materials[matId].albedoRoughness[2] = b;
+						const float rawR = HalfToFloat(row[i * 4u + 0u]);
+						const float rawG = HalfToFloat(row[i * 4u + 1u]);
+						const float rawB = HalfToFloat(row[i * 4u + 2u]);
+						if (!std::isfinite(rawR) || !std::isfinite(rawG) || !std::isfinite(rawB)) {
+							continue;
+						}
+						if (entry.isGlowMap) {
+							const float er = (std::max)(0.0f, rawR) * entry.emitBase[0];
+							const float eg = (std::max)(0.0f, rawG) * entry.emitBase[1];
+							const float eb = (std::max)(0.0f, rawB) * entry.emitBase[2];
+							_materials[entry.materialId].emissiveMetallic[0] = er;
+							_materials[entry.materialId].emissiveMetallic[1] = eg;
+							_materials[entry.materialId].emissiveMetallic[2] = eb;
+							if ((std::max)({ er, eg, eb }) > 0.01f) {
+								_materials[entry.materialId].flagsAndSlice[2] |= kRtMatEmissive;
+							} else {
+								_materials[entry.materialId].flagsAndSlice[2] &= ~kRtMatEmissive;
+							}
+							_materialsDirty = true;
+						} else {
+							_materials[entry.materialId].albedoRoughness[0] = std::clamp(rawR, 0.01f, 0.90f);
+							_materials[entry.materialId].albedoRoughness[1] = std::clamp(rawG, 0.01f, 0.90f);
+							_materials[entry.materialId].albedoRoughness[2] = std::clamp(rawB, 0.01f, 0.90f);
 							_materialsDirty = true;
 						}
 					}
 					a_context11->Unmap(slot.staging.get(), 0);
-					slot.matIds.clear();
+					slot.entries.clear();
 					slot.pending = false;
 				}
 			}
@@ -550,7 +628,7 @@ namespace cs::render::d3d12
 			return;
 		}
 
-		// 2. Process up to 256 diffuse linear albedos + 16 alpha cutout tiles per frame (~0.1s convergence in Boston!).
+		// 2. Process up to 256 diffuse/glow linear averages + 16 alpha cutout tiles per frame (~0.1s convergence in Boston!).
 		constexpr std::uint32_t kMaxPerFrame = 256u;
 		std::uint32_t processed = 0;
 		std::uint32_t alphaStagingUsed = 0;
@@ -562,7 +640,7 @@ namespace cs::render::d3d12
 				deferred.push_back(std::move(job));
 				continue;
 			}
-			const std::uint32_t rowSlot = static_cast<std::uint32_t>(freeSlot->matIds.size());
+			const std::uint32_t rowSlot = static_cast<std::uint32_t>(freeSlot->entries.size());
 			if (rowSlot >= 1024u) {
 				deferred.push_back(std::move(job));
 				continue;
@@ -577,7 +655,11 @@ namespace cs::render::d3d12
 				wantsAlpha,
 				stagingSlice,
 				job.decodeSrgb);
-			freeSlot->matIds.push_back(job.materialId);
+			freeSlot->entries.push_back({
+				.materialId = job.materialId,
+				.isGlowMap = job.isGlowMap,
+				.emitBase = { job.emitBase[0], job.emitBase[1], job.emitBase[2] },
+			});
 			if (wantsAlpha && _alphaTileStaging) {
 				_pendingAlphaCopies12.push_back({ .srcSlice = stagingSlice, .dstSlice = job.alphaSlice });
 				++alphaStagingUsed;
@@ -586,7 +668,7 @@ namespace cs::render::d3d12
 		}
 		_pendingThumbs.swap(deferred);
 
-		if (!freeSlot->matIds.empty()) {
+		if (!freeSlot->entries.empty()) {
 			a_context11->CopyResource(freeSlot->staging.get(), freeSlot->tex.get());
 			freeSlot->pending = true;
 		}

@@ -89,8 +89,10 @@ namespace cs::ui
 		std::atomic_uint32_t _bbWidth{ 0 };
 		std::atomic_uint32_t _bbHeight{ 0 };
 		std::atomic_bool _panelOpen{ false };
+		std::atomic_bool _wantTextInput{ false };
 		std::atomic_bool _composing{ false };
 		std::atomic_bool _imeActive{ false };
+		bool _imeAttached{ false };
 		bool _resultCommittedInComposition{ false };
 
 		mutable std::mutex _mutex;

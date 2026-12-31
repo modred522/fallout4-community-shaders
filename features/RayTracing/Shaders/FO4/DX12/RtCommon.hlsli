@@ -690,13 +690,17 @@ void TraceSurface(
 	float3 n0 = UnpackOctNormal16x2(attrBuf.Load2(vIdx.x * 8u).x);
 	float3 n1 = UnpackOctNormal16x2(attrBuf.Load2(vIdx.y * 8u).x);
 	float3 n2 = UnpackOctNormal16x2(attrBuf.Load2(vIdx.z * 8u).x);
-	float3 objN = normalize(n0 * b0 + n1 * bary.x + n2 * bary.y);
+	float3 rawObjN = n0 * b0 + n1 * bary.x + n2 * bary.y;
+	float objLenSq = dot(rawObjN, rawObjN);
+	float3 objN = (objLenSq > 1e-10) ? (rawObjN * rsqrt(objLenSq)) : float3(0.0, 0.0, 1.0);
 
 	float3x4 o2w = q.CommittedObjectToWorld3x4();
-	float3 worldN = normalize(float3(
+	float3 rawWorldN = float3(
 		dot(objN, float3(o2w[0].x, o2w[0].y, o2w[0].z)),
 		dot(objN, float3(o2w[1].x, o2w[1].y, o2w[1].z)),
-		dot(objN, float3(o2w[2].x, o2w[2].y, o2w[2].z))));
+		dot(objN, float3(o2w[2].x, o2w[2].y, o2w[2].z)));
+	float worldLenSq = dot(rawWorldN, rawWorldN);
+	float3 worldN = (worldLenSq > 1e-10) ? (rawWorldN * rsqrt(worldLenSq)) : float3(0.0, 0.0, 1.0);
 	if (!q.CommittedTriangleFrontFace()) {
 		worldN = -worldN;
 	}
@@ -956,9 +960,9 @@ void ComputeCacheKey(float3 worldPosAbs, float3 normalWS, float3 camPosAbs, uint
 	uint uz = asuint(q.z) & 0x1FFFFFu;
 	keyLo = ux | ((uy & 0x7FFu) << 21u);
 	keyHi = (uy >> 11u) | ((uz & 0x3FFFFu) << 10u) | ((faceIdx & 7u) << 28u) | ((tenant & 1u) << 31u);
-	// Mix level cleanly into hash (and keep nonzero keyLo/keyHi)
+	// Mix level cleanly into hash and guarantee keyLo != 0 (0 is the InterlockedCompareExchange empty-slot sentinel!).
 	uint h = PcgHash(keyLo ^ PcgHash(keyHi ^ (level * 2654435761u + 1u)));
-	if (keyLo == 0u && keyHi == 0u)
+	if (keyLo == 0u)
 		keyLo = 1u;
 	hashSlot = h & kCacheSlotMask;
 }
@@ -1018,7 +1022,7 @@ float3 LookupRadianceCache(
 				}
 				break;
 			}
-			if (s.KeyLo == 0u && s.KeyHi == 0u && emptySlot < 0) {
+			if (s.KeyLo == 0u && emptySlot < 0) {
 				emptySlot = int(slotIdx);
 			}
 		}

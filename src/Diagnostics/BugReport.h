@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 
 namespace cs::diagnostics
 {
@@ -96,6 +97,9 @@ namespace cs::diagnostics
 			float a_vramUsedGB,
 			float a_vramBudgetGB) noexcept;
 
+		// Joins any in-flight background worker cleanly during plugin/overlay teardown.
+		void Shutdown() noexcept;
+
 		[[nodiscard]] BugReportStatus GetStatus() const;
 
 		// Helpers for UI action buttons.
@@ -104,8 +108,11 @@ namespace cs::diagnostics
 
 	private:
 		BugReport() = default;
+		~BugReport();
 
 		mutable std::mutex _mutex;
+		std::mutex _workerMutex;
+		std::jthread _worker;
 		std::atomic_bool _pending{ false };
 		std::atomic_bool _saving{ false };
 		std::optional<BugReportRequest> _pendingRequest;

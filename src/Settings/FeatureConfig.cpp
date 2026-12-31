@@ -1,4 +1,14 @@
 #include "Settings/FeatureConfig.h"
+
+#ifdef _WIN32
+#	ifndef WIN32_LEAN_AND_MEAN
+#		define WIN32_LEAN_AND_MEAN
+#	endif
+#	ifndef NOMINMAX
+#		define NOMINMAX
+#	endif
+#	include <Windows.h>
+#endif
 #include "Settings/SettingsRegistry.h"
 
 #include <algorithm>
@@ -205,10 +215,37 @@ namespace cs::feature_config
 				if (ec)
 					return WriteError(a_path, ec.message());
 			}
+			// Write to a sibling temp file and atomically replace so a crash/power-loss/full-disk
+			// never truncates CommonwealthShaders.toml in place. Fall back to direct write if MO2
+			// USVFS rejects MoveFileExW on a virtualized directory.
+			auto tmpPath = a_path;
+			tmpPath += L".tmp";
+			{
+				std::ofstream tmpOut(tmpPath, std::ios::binary | std::ios::trunc);
+				if (tmpOut.is_open()) {
+					tmpOut.write(a_text.data(), static_cast<std::streamsize>(a_text.size()));
+					tmpOut.flush();
+					tmpOut.close();
+					if (!tmpOut.fail()) {
+#ifdef _WIN32
+						if (MoveFileExW(tmpPath.c_str(), a_path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE)
+							return { .success = true };
+#else
+						std::error_code renameEc;
+						std::filesystem::rename(tmpPath, a_path, renameEc);
+						if (!renameEc)
+							return { .success = true };
+#endif
+					}
+				}
+				std::error_code rmEc;
+				std::filesystem::remove(tmpPath, rmEc);
+			}
 			std::ofstream output(a_path, std::ios::binary | std::ios::trunc);
 			if (!output.is_open())
 				return WriteError(a_path, "unable to open file");
-			output << a_text;
+			output.write(a_text.data(), static_cast<std::streamsize>(a_text.size()));
+			output.flush();
 			output.close();
 			if (output.fail())
 				return WriteError(a_path, "file write failed");

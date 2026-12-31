@@ -94,13 +94,7 @@ CI runs `scripts\format.ps1 -Check` on C++ and HLSL. Run
 
 ## Changelog
 
-`CHANGELOG.md` is the only maintained release history. It feeds the in-game
-**General > Changelog** page and stable release notes. Keep versions newest first.
-The in-game parser reads only `## MAJOR.MINOR.PATCH` headings, single-line `- `
-bullets, and `### Highlights` / `### Changes` (bullets before either belong to
-Changes); everything else is ignored. A release that leads with 3-5 highlight
-bullets puts them under `### Highlights`; Home shows the newest such release.
-Builds embed the file directly in the DLL.
+`CHANGELOG.md` is the maintained release history used for GitHub and Nexus release notes. Keep versions newest first with clear `### Highlights` and `### Changes` sections.
 
 ## Install or deploy
 

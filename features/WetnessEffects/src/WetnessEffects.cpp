@@ -1307,7 +1307,7 @@ namespace cs::features
 		if (hasAtmo)
 			atmoViews = atmo->GetConsumerViews(false);
 		const bool hasAtmoSky = hasAtmo && atmoViews.sky[0] && atmoViews.sky[3];
-		const bool hasAtmoFog = hasAtmoSky && atmoViews.sky[2] && atmoViews.froxel[1];
+		const bool hasAtmoFog = hasAtmoSky && atmoViews.sky[2] && atmoViews.froxel[0];
 
 		ID3D11ShaderResourceView* clusterViews[4]{};
 		ID3D11ShaderResourceView* localShadowViews[2]{};

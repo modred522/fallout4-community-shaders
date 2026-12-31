@@ -12,7 +12,7 @@ Native form flags and attenuation coefficients are not changed.
 Explicit opt-outs retain native attenuation and color.
 
 `[features.LightLimitFix.settings] derive_unauthored_lights` (default
-`false`, applies at next launch) set to `true` converts every light with no
+`true`, applies at next launch) set to `true` converts every light with no
 TOML entry from its native falloff when it is created; `false` leaves unlisted
 lights native, so only authored lights are inverse-square.
 A matching TOML entry, base form or reference, is authoritative:
@@ -55,7 +55,7 @@ Missing or wrong-type forms are logged and ignored. Changes require restart.
 | `cutoff` | `1.0` | Clamped to 0.01-1; exactly 1 selects 0.05 for nonshadow lights or 0.022 for shadow lights |
 | `size` | sqrt(2) | Source size in meters; values >= 50 select sqrt(2), then clamp to 0.01-50 |
 
-`[features.LightLimitFix.settings] enable_local_shadows` (default `false`, applies live) lets
+`[features.LightLimitFix.settings] enable_local_shadows` (default `true`, applies live) lets
 shadow-casting lights light effects and water with their own shadow. Each light's map is copied into
 a cache slice after the engine renders it; a light is shadowed one frame after its first copy.
 `local_shadow_slots` (4-64, default 16) caps cached lights, `local_shadow_resolution` is `"512"`,

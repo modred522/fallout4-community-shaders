@@ -120,8 +120,10 @@ namespace cs::features
 		bool ValidateInjectionPrerequisites(std::string& a_error) override { return RequireSharedData(a_error); }
 		bool CompileShaders(Shaders& a_out, std::string* a_error = nullptr) const;
 		bool EnsureResources();
+		bool EnsureWaterOnlyResources();
 		bool EnsureLocalHiZ();
 		void ReleaseLocalHiZ() noexcept;
+		void ReleaseDeferredTargets() noexcept;
 		void ReleaseAllTargets() noexcept;
 		void InvalidateHistory() noexcept;
 		void FillBaseConstants(

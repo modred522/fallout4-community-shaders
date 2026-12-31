@@ -38,6 +38,7 @@ namespace cs::engine
 
 		static void Initialize(ID3D11Device* a_device);
 		static void Shutdown() noexcept;
+		static void SetAcceptingUpdates(bool a_accept) noexcept;
 		static void ReleaseGpuResources() noexcept;
 		static bool ReloadShaders(std::string* a_error = nullptr);
 

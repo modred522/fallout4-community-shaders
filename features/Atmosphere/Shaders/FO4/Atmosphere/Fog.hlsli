@@ -143,6 +143,8 @@ namespace Atmosphere
 	{
 		uint width, height, depth;
 		a_volume.GetDimensions(width, height, depth);
+		if (width == 0u || height == 0u || depth == 0u)
+			return float4(0.0, 0.0, 0.0, 1.0);
 		const float w = sqrt(saturate(a_distanceKm / a_rangeKm));
 		const float slice = w * depth - 1.0;
 		const float4 sample = a_volume.SampleLevel(LinearSampler, float3(a_uv, (max(slice, 0.0) + 0.5) / depth), 0);

@@ -11,6 +11,7 @@
 
 #include <RE/A/Actor.h>
 #include <RE/B/BSGeometry.h>
+#include <RE/B/BSGeometrySegmentData.h>
 #include <RE/B/BSMergeInstancedTriShape.h>
 #include <RE/B/BSSkinInstance.h>
 #include <RE/B/BSTriShape.h>
@@ -414,6 +415,16 @@ namespace cs::render::d3d12
 		{
 			if (IsAncestorAppCulled(a_geom)) {
 				return false;
+			}
+			// Match FO4 BSSubIndexTriShape::GetDrawCount() (f4_decomp f4g_1401ea3c0.cpp:71):
+			// Intact dismemberable creatures/NPCs keep hidden gore stump caps (e.g. DeathclawCrippleCaps,
+			// DeathclawBodyCap) un-culled in the scene graph with all segments disabled (numDraws == 0).
+			// Skip any segmented geometry with zero active draw segments so invisible internal gore caps
+			// never leak into the DXR TLAS or emit ghost bounce radiance!
+			if (const auto* seg = const_cast<RE::BSGeometry&>(a_geom).GetSegmentData()) {
+				if ((!seg->singleSegment && seg->numDraws == 0u) || seg->totalNumPrimitives == 0u) {
+					return false;
+				}
 			}
 			const auto* lighting = netimmerse_cast<const RE::BSLightingShaderProperty*>(a_geom.properties[1].get());
 			if (!lighting || !lighting->material) {

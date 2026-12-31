@@ -59,6 +59,9 @@ namespace cs::compat
 
 	std::span<const Finding> Findings() noexcept;
 
+	// True when a detected conflict (e.g. ENB or official FO4CommunityShaders.dll) disables every feature.
+	bool AllFeaturesDisabled() noexcept;
+
 	// First finding that deactivates the feature; null if none.
 	const Finding* Find(const Feature& a_feature) noexcept;
 }

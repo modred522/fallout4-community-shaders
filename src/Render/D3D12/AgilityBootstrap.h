@@ -31,7 +31,7 @@ namespace cs::render::d3d12
 	{
 		bool enableDebugLayer = false;
 		bool enableGpuBasedValidation = false;
-		bool enableDred = true;
+		bool enableDred = false;
 	};
 
 	struct AgilityBootstrapDiagnostics

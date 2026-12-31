@@ -1393,7 +1393,7 @@ namespace cs::ui::widgets
 		return changed;
 	}
 
-	bool NameInput(const char* a_id, const char* a_placeholder, char* a_buf, std::size_t a_bufSize, float a_width, bool a_focus) noexcept
+	bool NameInput(const char* a_id, const char* a_placeholder, char* a_buf, std::size_t a_bufSize, float a_width, bool a_focus, bool* a_deactivatedAfterEdit) noexcept
 	{
 		const auto& m = GetFrameContext().metrics;
 		const float s = m.scale;
@@ -1402,11 +1402,15 @@ namespace cs::ui::widgets
 		const ImVec2 lo = ImGui::GetCursorScreenPos();
 		const ImVec2 hi(lo.x + width, lo.y + height);
 		bool entered = false;
+		bool deactivatedAfterEdit = false;
 		const auto field = TextField(lo, hi, m.FontValue(), 2.0f * s, a_focus, [&] {
 			entered = ImGui::InputTextWithHint(a_id, a_placeholder, a_buf, a_bufSize, ImGuiInputTextFlags_EnterReturnsTrue);
+			deactivatedAfterEdit = ImGui::IsItemDeactivatedAfterEdit();
 		});
 		Underline(ImGui::GetWindowDrawList(), ImGui::GetID(a_id), lo.x, hi.x, hi.y, field);
 		Advance(lo, width, height);
+		if (a_deactivatedAfterEdit)
+			*a_deactivatedAfterEdit = deactivatedAfterEdit;
 		return entered;
 	}
 

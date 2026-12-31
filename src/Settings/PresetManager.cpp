@@ -444,6 +444,34 @@ namespace cs
 			return false;
 		}
 
+		if (!a_allowOverwrite && std::filesystem::exists(a_path, ec)) {
+			std::ostringstream oss;
+			oss << "preset already exists at " << a_path.string();
+			a_err = oss.str();
+			return false;
+		}
+
+		std::ostringstream serialized;
+		serialized << table;
+		const std::string text = serialized.str();
+
+		auto tmpPath = a_path;
+		tmpPath += L".tmp";
+		{
+			std::ofstream tmpOut(tmpPath, std::ios::binary | std::ios::trunc);
+			if (tmpOut) {
+				tmpOut.write(text.data(), static_cast<std::streamsize>(text.size()));
+				tmpOut.flush();
+				tmpOut.close();
+				if (tmpOut) {
+					if (MoveFileExW(tmpPath.c_str(), a_path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE)
+						return true;
+				}
+			}
+			std::error_code rmEc;
+			std::filesystem::remove(tmpPath, rmEc);
+		}
+
 		std::ofstream out(a_path, std::ios::binary |
 									  (a_allowOverwrite ? std::ios::trunc : std::ios::noreplace));
 		if (!out) {
@@ -452,7 +480,8 @@ namespace cs
 			a_err = oss.str();
 			return false;
 		}
-		out << table;
+		out.write(text.data(), static_cast<std::streamsize>(text.size()));
+		out.flush();
 		out.close();
 		if (!out) {
 			std::ostringstream oss;

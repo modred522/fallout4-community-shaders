@@ -195,6 +195,15 @@ VisibilityNight = 1.0
 [weathers."0x12A18E~Fallout4.esm".atmosphere]
 FogDensity = 0.34
 
+[weathers."0x0FF98F~Fallout4.esm"] # PrewarPlayerHouseInteriorWeather (Prologue Sanctuary clear sunlit morning)
+inherit = "clear"
+
+[weathers."0x0FF98F~Fallout4.esm".description]
+VisibilityNight = 1.0
+
+[weathers."0x0FF98F~Fallout4.esm".atmosphere]
+FogDensity = 0.34
+
 [weathers."0x225922~Fallout4.esm"] # CommonwealthSanctuaryClearNoAttach
 inherit = "clear"
 

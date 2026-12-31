@@ -33,8 +33,12 @@ namespace FO4LightLimitFix
 	{
 		Cone cone = Cones[lightIndex];
 		[branch] if (cone.exponent == 0) return 1.0;
-		float cosine = saturate(dot(normalize(fragmentPosition - lightPosition), cone.direction));
-		float t = saturate(1.0 - (1.0 - cosine) / (1.0 - cone.cosHalfAngle));
+		float3 fromLight = fragmentPosition - lightPosition;
+		float fromLightLenSq = dot(fromLight, fromLight);
+		if (fromLightLenSq <= 1e-10)
+			return 1.0;
+		float cosine = saturate(dot(fromLight * rsqrt(fromLightLenSq), cone.direction));
+		float t = saturate(1.0 - (1.0 - cosine) / max(1.0 - cone.cosHalfAngle, 1e-4));
 		return min(pow(t, cone.exponent), 1.0);
 	}
 
@@ -113,7 +117,8 @@ namespace FO4LightLimitFix
 	// FO4: native water specular lane; the caller applies Fresnel.
 	float3 GetWaterSpecularLighting(float3 viewPosition, float3 worldPosition, float3 normal, float specularPower, float2 screenPosition)
 	{
-		float3 viewDirection = normalize(worldPosition);
+		float viewLenSq = dot(worldPosition, worldPosition);
+		float3 viewDirection = (viewLenSq > 1e-10) ? (worldPosition * rsqrt(viewLenSq)) : float3(0.0, 0.0, 1.0);
 		float3 result = 0.0;
 		uint lightOffset, lightCount;
 		GetClusterLights(viewPosition, lightOffset, lightCount);
@@ -126,8 +131,10 @@ namespace FO4LightLimitFix
 			float distance = length(lightDirection);
 			float x = saturate(distance * light.invRadius);
 			float attenuation = GetAttenuation(light, distance, 1.0 - x * x);
-			float3 towardLight = normalize(lightDirection);
-			float3 H = normalize(towardLight - viewDirection);
+			float3 towardLight = lightDirection / max(distance, 1e-5);
+			float3 halfVec = towardLight - viewDirection;
+			float halfLenSq = dot(halfVec, halfVec);
+			float3 H = (halfLenSq > 1e-12) ? (halfVec * rsqrt(halfLenSq)) : normal;
 			float3 lightColor = GetLinearColor(light.color, light.lightFlags) * GuardedPow(saturate(dot(H, normal)), specularPower) * (light.fade * GetInteriorFakeFillScale(light.lightFlags)) * attenuation;
 			[branch] if (HasLocalShadow(light)) lightColor = ApplyLocalShadow(light, lightColor, viewPosition, worldPosition, towardLight, screenPosition);
 			result += lightColor;

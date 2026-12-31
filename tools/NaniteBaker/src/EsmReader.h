@@ -8,10 +8,16 @@
 
 namespace cs::baker
 {
+	struct MaterialSwapEntry
+	{
+		std::string replacementPath;
+		float colorRemapIndex = -1.0f;  // optional CNAM override in [0..1]; < 0 means unset
+	};
+
 	struct MaterialSwapTable
 	{
-		// Normalized original .bgsm/.bgem path -> normalized replacement path.
-		std::unordered_map<std::string, std::string> replacements;
+		// Normalized original .bgsm/.bgem path -> replacement path & optional CNAM color remap index.
+		std::unordered_map<std::string, MaterialSwapEntry> replacements;
 	};
 
 	struct StaticPartPlacement
@@ -29,6 +35,7 @@ namespace cs::baker
 		std::uint32_t flags = 0;
 		std::string modelPath;
 		std::uint32_t materialSwapId = 0;
+		float colorRemapIndex = -1.0f;  // optional MODC float in [0..1]; < 0 means unset
 		bool hasMnamLod = false;
 		bool isVisibleWhenDistant = false;
 		float obndMin[3]{};
@@ -42,7 +49,8 @@ namespace cs::baker
 	{
 		std::uint32_t refrFormId = 0;
 		std::uint32_t baseFormId = 0;
-		std::uint32_t materialSwapId = 0;  // REFR XMSW override or base MODS
+		std::uint32_t materialSwapId = 0;  // REFR XMSP override or base MODS
+		float colorRemapIndex = -1.0f;     // base MODC grayscale-to-palette index override
 		std::int16_t cellX = 0;
 		std::int16_t cellY = 0;
 		float row0[4]{};

@@ -239,7 +239,9 @@ namespace cs::features
 		// the composite the surfaces alone (the copy costs 0.07 ms at 4K).
 		if (traced && _inputs.moonVisible && MoonInView(_inputs.moonDir, _inputs.moonRadius))
 			_volumetricClouds->SnapshotDepth(context);
-		_cloudLayersReplaced.store(traced && _settings.cloudReplaceLayers ? inputs->opacity : 0.0f, std::memory_order_relaxed);
+		// Only hide vanilla 2D cloud layers when volumetric cloud volume assets actually loaded (graceful fallback!).
+		const bool volumesReady = _volumetricClouds->HasCloudVolumes();
+		_cloudLayersReplaced.store(traced && volumesReady && _settings.cloudReplaceLayers ? inputs->opacity : 0.0f, std::memory_order_relaxed);
 	}
 
 	// Builds the light-space orthographic 3-channel Beer Shadow Map (UE 5.6 VolumetricCloud.usf) snapped to integer

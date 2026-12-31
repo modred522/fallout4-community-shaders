@@ -136,6 +136,10 @@ namespace cs::features
 	{
 		// Never mutate GPU resources on the UI/REST thread; OnPreDeferredLights handles render-thread teardown/resume.
 		if (a_enabled) {
+			_initFailed = false;
+			_lastCellSwitchTime = std::chrono::steady_clock::now();
+			_l2PressureSec = 0.0f;
+			_reflGuardWeight = 1.0f;
 			_denoiser.ResetHistory();
 		}
 	}
@@ -194,6 +198,9 @@ namespace cs::features
 		_activeLastFrame.store(false, std::memory_order_relaxed);
 		_vramGuardLevel.store(0u, std::memory_order_relaxed);
 		_sustainedBudgetPressureFrames = 0u;
+		_l2PressureSec = 0.0f;
+		_reflGuardWeight = 1.0f;
+		_hasVramTickTime = false;
 		if (auto* ctx = cs::engine::GetImmediateContext()) {
 			ID3D11ShaderResourceView* null2[2]{ nullptr, nullptr };
 			cs::engine::BindFrameShaderResources(ctx, cs::engine::ShaderStage::kPixel, cs::render::kRtLocalShadowsSlot.first, 2, null2);
@@ -204,11 +211,25 @@ namespace cs::features
 
 	void RayTracing::EvaluateVramGuard(Settings& a_eff) noexcept
 	{
+		const auto now = std::chrono::steady_clock::now();
+		float dtSec = 0.016f;
+		if (_hasVramTickTime) {
+			dtSec = std::clamp(std::chrono::duration<float>(now - _lastVramTickTime).count(), 0.001f, 0.25f);
+		} else {
+			_hasVramTickTime = true;
+			if (_lastCellSwitchTime.time_since_epoch().count() == 0) {
+				_lastCellSwitchTime = now;
+			}
+		}
+		_lastVramTickTime = now;
+
 		auto& backend = render::D3D12Backend::Get();
 		double dedicatedMiB = 0.0;
 		QueryLocalVramMiB(backend.Adapter(), _lastVramUsageMiB, _lastVramBudgetMiB, dedicatedMiB);
 		if (_lastVramBudgetMiB <= 100.0 && dedicatedMiB <= 100.0) {
 			_vramGuardLevel.store(0u, std::memory_order_relaxed);
+			_l2PressureSec = 0.0f;
+			_reflGuardWeight = (std::min)(1.0f, _reflGuardWeight + dtSec * 2.0f);
 			return;
 		}
 		// Guard against transient 1-frame WDDM budget dips (e.g., Alt-Tab / overlay focus blips), while
@@ -232,8 +253,18 @@ namespace cs::features
 		const std::uint32_t prevLevel = _vramGuardLevel.load(std::memory_order_relaxed);
 		std::uint32_t level = prevLevel;
 
+		// 5.0 s post-load / cell-transition grace window + 3.0 s sustained-pressure debounce before tripping L2:
+		// prevents transient 4K cell streaming spikes on 12 GB GPUs from snapping RT Reflections off mid-shot!
+		const float sinceCellSwitchSec = std::chrono::duration<float>(now - _lastCellSwitchTime).count();
+		const bool inGraceWindow = (sinceCellSwitchSec < 5.0f);
+		if (ratio > 0.96 && !inGraceWindow) {
+			_l2PressureSec = (std::min)(_l2PressureSec + dtSec, 10.0f);
+		} else if (ratio < 0.93) {
+			_l2PressureSec = (std::max)(0.0f, _l2PressureSec - dtSec * 2.0f);
+		}
+
 		// Hysteresis prevents rapid oscillation near 12 GB VRAM budget boundaries.
-		if (ratio > 0.96) {
+		if (ratio > 0.96 && _l2PressureSec >= 3.0f) {
 			level = 2u;
 		} else if (ratio > 0.91) {
 			level = (std::max)(level, 1u);
@@ -250,11 +281,17 @@ namespace cs::features
 			a_eff.HalfResGi = true;
 			a_eff.HalfResReflections = true;
 		}
+		// Smooth 0.5 s ramp when entering/exiting L2 so RT Reflections dissolves gently into cubemaps instead of 1-frame snapping.
 		if (level >= 2u) {
-			a_eff.EnableRtReflections = false;
+			_reflGuardWeight = (std::max)(0.0f, _reflGuardWeight - dtSec * 2.0f);
+			if (_reflGuardWeight <= 0.01f) {
+				a_eff.EnableRtReflections = false;
+			}
 			CS_LOG_EVERY_MS(L, 5000, spdlog::level::warn,
-				"RayTracing VRAM Guard L2 ({:.0f}/{:.0f} MiB, {:.0f}%): enforcing half-res & pausing RT Reflections to prevent PCIe spill.",
-				_lastVramUsageMiB, _lastVramBudgetMiB, ratio * 100.0);
+				"RayTracing VRAM Guard L2 ({:.0f}/{:.0f} MiB, {:.0f}%, blend={:.2f}): enforcing half-res & fading out RT Reflections to prevent PCIe spill.",
+				_lastVramUsageMiB, _lastVramBudgetMiB, ratio * 100.0, _reflGuardWeight);
+		} else {
+			_reflGuardWeight = (std::min)(1.0f, _reflGuardWeight + dtSec * 2.0f);
 		}
 	}
 
@@ -327,6 +364,7 @@ namespace cs::features
 
 		auto& backend = render::D3D12Backend::Get();
 		const bool wantActive =
+			!_initFailed &&
 			IsEnabled() && IsHealthy() &&
 			backend.IsReady() && backend.Capabilities().HasDxr11() &&
 			render::IsSharedDataReady();
@@ -338,6 +376,19 @@ namespace cs::features
 			return;
 		}
 
+		// Detect interior/exterior cell switches BEFORE evaluating VRAM Guard so post-load grace engages immediately.
+		if (const auto* tes = RE::TES::GetSingleton()) {
+			const bool inInt = tes->interiorCell != nullptr;
+			const std::uint32_t id = inInt ? tes->interiorCell->GetFormID() : (tes->worldSpace ? tes->worldSpace->GetFormID() : 0u);
+			if (inInt != _lastInInterior || id != _lastCellOrWorldId) {
+				_lastInInterior = inInt;
+				_lastCellOrWorldId = id;
+				_lastCellSwitchTime = std::chrono::steady_clock::now();
+				_l2PressureSec = 0.0f;
+				_denoiser.ResetHistory();
+			}
+		}
+
 		Settings eff = _settings;
 		EvaluateVramGuard(eff);
 
@@ -346,14 +397,6 @@ namespace cs::features
 			DisableAndReleaseGpu();
 			return;
 		}
-
-		// Engage mutual exclusion BEFORE running passes so D3D11 PCSS / DDGI / SSR / ShadowBatchPass stay quiet & free VRAM!
-		SyncMutualExclusion(
-			eff.EnableRtSunShadows,
-			eff.EnableRtLocalShadows,
-			eff.EnableRtGi,
-			eff.EnableRtReflections,
-			true);
 
 		auto* sceneEngine = SceneEngine::GetSingleton();
 		if (!sceneEngine) {
@@ -366,31 +409,33 @@ namespace cs::features
 			return;
 		}
 
-		// Detect interior/exterior cell switches to immediately reset temporal history & radiance cache.
-		if (const auto* tes = RE::TES::GetSingleton()) {
-			const bool inInt = tes->interiorCell != nullptr;
-			const std::uint32_t id = inInt ? tes->interiorCell->GetFormID() : (tes->worldSpace ? tes->worldSpace->GetFormID() : 0u);
-			if (inInt != _lastInInterior || id != _lastCellOrWorldId) {
-				_lastInInterior = inInt;
-				_lastCellOrWorldId = id;
-				_denoiser.ResetHistory();
-			}
-		}
-
+		// Initialize DXR scene & denoiser BEFORE engaging mutual exclusion so init failure never locks out
+		// vanilla/D3D11 PhysicalShadows, GlobalIllumination, or ScreenSpaceReflections!
 		auto& rtScene = sceneEngine->GetRayTracingScene();
 		if (!rtScene.IsReady()) {
 			if (!rtScene.Initialize(backend)) {
-				CS_LOG_EVERY_MS(L, 5000, spdlog::level::warn, "RayTracing: RayTracingScene initialization failed.");
+				_initFailed = true;
+				L->error("RayTracing: RayTracingScene initialization failed; restoring D3D11 lighting/shadows/SSR.");
+				DisableAndReleaseGpu();
 				return;
 			}
 			rtScene.BootstrapFromResidentScene();
 		}
 		if (!_denoiser.IsReady()) {
 			if (!_denoiser.Initialize(backend)) {
-				CS_LOG_EVERY_MS(L, 5000, spdlog::level::warn, "RayTracing: RtDenoiser initialization failed.");
+				_initFailed = true;
+				L->error("RayTracing: RtDenoiser initialization failed; restoring D3D11 lighting/shadows/SSR.");
+				DisableAndReleaseGpu();
 				return;
 			}
 		}
+
+		SyncMutualExclusion(
+			eff.EnableRtSunShadows,
+			eff.EnableRtLocalShadows,
+			eff.EnableRtGi,
+			eff.EnableRtReflections,
+			true);
 
 		// Refresh all 5 zero-copy G-Buffer MRTs (Albedo, Normal, Environment, MotionVectors, AmbientMaterial).
 		(void)backend.RefreshAdoptedGBufferTargets();
@@ -468,7 +513,8 @@ namespace cs::features
 				eff,
 				batch,
 				timer,
-				frame->directTiming);
+				frame->directTiming,
+				_reflGuardWeight);
 			batch.End();
 		}
 
@@ -628,6 +674,7 @@ namespace cs::features
 
 	bool RayTracing::ReloadShaders(std::string& a_error)
 	{
+		_initFailed = false;
 		if (!_denoiser.IsReady()) {
 			return true;
 		}

@@ -132,8 +132,8 @@ namespace cs::ui::widgets
 	[[nodiscard]] bool ConfirmLink(const char* a_id, std::string_view a_label, std::string_view a_confirm, float a_fontSize = 0.0f) noexcept;
 	// A width of 0 fills the line; a_keys shows at the right while the field is empty.
 	[[nodiscard]] bool SearchInput(const char* a_id, const char* a_placeholder, char* a_buf, std::size_t a_bufSize, float a_width = 0.0f, bool a_focus = false, std::string_view a_keys = {}) noexcept;
-	// Returns true when Enter confirms the text.
-	[[nodiscard]] bool NameInput(const char* a_id, const char* a_placeholder, char* a_buf, std::size_t a_bufSize, float a_width = 0.0f, bool a_focus = false) noexcept;
+	// Returns true when Enter confirms the text; optionally reports deactivation after editing before trailing layout Dummy.
+	[[nodiscard]] bool NameInput(const char* a_id, const char* a_placeholder, char* a_buf, std::size_t a_bufSize, float a_width = 0.0f, bool a_focus = false, bool* a_deactivatedAfterEdit = nullptr) noexcept;
 	// Multi-line text area styled to match the panel; returns true on Ctrl+Enter submit.
 	[[nodiscard]] bool MultilineInput(const char* a_id, const char* a_placeholder, char* a_buf, std::size_t a_bufSize, float a_height, float a_width = 0.0f, bool a_focus = false) noexcept;
 

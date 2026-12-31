@@ -196,13 +196,13 @@ namespace PhysicalCaustics
 		const float2 dispDir = normalize(liveSlope * 1.4 + advectDir * 0.6 + float2(1e-5, 0.0));
 		const float2 dispOffset = dispDir * (0.0085 * smoothstep(0.15, 2.20, submersionM));
 
-		// Ocean & coastlines use opposing counter-drift (+v vs -v, zero mean
-		// conveyor-belt translation -> calm in-place liquid shimmer); flowing inland rivers smoothly blend to gentle
-		// downstream advection along WaterFlowMap.
-		const float2 oceanDriftA = (windDir * 0.018 + perpDir * 0.013) * t;
-		const float2 oceanDriftB = (-windDir * 0.015 - perpDir * 0.014) * t;
-		const float2 riverDriftA = (flowDir * (0.044 * advectSpeed) + perpDir * 0.014) * t;
-		const float2 riverDriftB = (flowDir * (0.022 * advectSpeed) - perpDir * 0.016) * t;
+		// Ocean & coastlines use slow opposing counter-drift (+v vs -v, zero mean conveyor-belt translation)
+		// so Snell wave-slope refraction drives organic in-place shimmering instead of linear texture sliding;
+		// flowing inland rivers smoothly blend to restrained downstream advection along WaterFlowMap.
+		const float2 oceanDriftA = (windDir * 0.0050 + perpDir * 0.0036) * t;
+		const float2 oceanDriftB = (-windDir * 0.0042 - perpDir * 0.0038) * t;
+		const float2 riverDriftA = (flowDir * (0.017 * advectSpeed) + perpDir * 0.0055) * t;
+		const float2 riverDriftB = (flowDir * (0.0085 * advectSpeed) - perpDir * 0.0062) * t;
 		const float2 driftA = lerp(oceanDriftA, riverDriftA, flowBlend);
 		const float2 driftB = lerp(oceanDriftB, riverDriftB, flowBlend);
 		const float2 uvA = wrappedUvA + refractUvShift - driftA;

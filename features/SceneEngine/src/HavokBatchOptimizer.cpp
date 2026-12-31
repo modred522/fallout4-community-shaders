@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cmath>
 #include <mutex>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -50,6 +51,10 @@ namespace cs::features::scene_engine
 
 			std::uint32_t frameCounter = 0u;
 			std::unordered_set<RE::TESFormID> sleptCellIds;
+
+			// Synchronizes concurrent/recursive bhkWorld::m_additionMode batching across streaming & main threads.
+			std::mutex addModeMutex;
+			std::unordered_map<RE::bhkWorld*, std::uint32_t> activeBatchDepth;
 		};
 
 		OptimizerState& GetState() noexcept
@@ -112,11 +117,38 @@ namespace cs::features::scene_engine
 				auto& st = GetState();
 				// Only batch multi-body recursive tree insertions (cell/object attach bursts);
 				// keep single-body non-recursive adds immediate (bullets, grabs, traps).
-				if (a_this && a_recurse && st.batchInsertEnabled.load(std::memory_order_acquire) &&
-					a_this->m_additionMode == RE::hknpWorld::AdditionMode::kAddBodyNow) {
-					a_this->m_additionMode = RE::hknpWorld::AdditionMode::kAddBodyInNextStep;
+				bool enteredBatch = false;
+				if (a_this && a_recurse && st.batchInsertEnabled.load(std::memory_order_acquire)) {
+					std::scoped_lock lock(st.addModeMutex);
+					auto& depth = st.activeBatchDepth[a_this];
+					if (depth > 0u) {
+						++depth;
+						enteredBatch = true;
+					} else if (a_this->m_additionMode == RE::hknpWorld::AdditionMode::kAddBodyNow) {
+						a_this->m_additionMode = RE::hknpWorld::AdditionMode::kAddBodyInNextStep;
+						depth = 1u;
+						enteredBatch = true;
+					}
+				}
+				if (enteredBatch) {
+					struct BatchScopeGuard
+					{
+						OptimizerState& st;
+						RE::bhkWorld* world;
+						~BatchScopeGuard()
+						{
+							std::scoped_lock lock(st.addModeMutex);
+							if (auto it = st.activeBatchDepth.find(world); it != st.activeBatchDepth.end()) {
+								if (it->second <= 1u) {
+									world->m_additionMode = RE::hknpWorld::AdditionMode::kAddBodyNow;
+									st.activeBatchDepth.erase(it);
+								} else {
+									--it->second;
+								}
+							}
+						}
+					} guard{ st, a_this };
 					const bool result = func(a_this, a_object, a_recurse, a_notify, a_group, a_force, a_addToWorld);
-					a_this->m_additionMode = RE::hknpWorld::AdditionMode::kAddBodyNow;
 					st.batchedAddCalls.fetch_add(1u, std::memory_order_relaxed);
 					return result;
 				}

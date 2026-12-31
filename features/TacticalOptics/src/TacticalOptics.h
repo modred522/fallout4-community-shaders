@@ -125,6 +125,7 @@ namespace cs::features
 
 		void InstallImadHooks();
 		void ResolveThermalKeywords();
+		void SyncCachedHotkeys(const Settings& a_settings) noexcept;
 		bool CompileShaders();
 		bool EnsureAnalyzeResources(UINT a_activeWidth, UINT a_activeHeight);
 		bool EnsureSceneCopy(ID3D11Device* a_device, UINT a_width, UINT a_height, DXGI_FORMAT a_format);
@@ -135,9 +136,16 @@ namespace cs::features
 		void OnPostTonemap();
 
 		settings::LiveSettings<tactical_optics::kSchema> _live{
-			{ .normalize = [](Settings& a_settings) { tactical_optics::Normalize(a_settings); } }
+			{ .normalize = [this](Settings& a_settings) {
+				tactical_optics::Normalize(a_settings);
+				SyncCachedHotkeys(a_settings);
+			} }
 		};
 		const Settings& _settings = _live.Get();
+
+		// Lock-free packed hotkeys read on WndProc thread (bits 0..15 = VK, 16=Ctrl, 17=Shift, 18=Alt).
+		std::atomic<std::uint32_t> _toggleHotkeyPacked{ 0u };
+		std::atomic<std::uint32_t> _cycleModeHotkeyPacked{ 0u };
 
 		ID3D11Device* _device = nullptr;
 		bool _shadersReady = false;

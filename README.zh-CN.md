@@ -25,7 +25,7 @@
 > **独立插件标识（`CommonwealthShaders.dll`）**
 > Commonwealth Shaders 采用完全独立的路径与文件名，不与其他着色器模组冲突：主插件 `CommonwealthShaders.dll`、离线网格烘焙器 `CWMeshBaker.exe`、配置目录 `Data\F4SE\Plugins\CommonwealthShaders\`、着色器缓存 `Data\CommonwealthShadersCache\` 与日志文件 `Documents\My Games\Fallout4\F4SE\CommonwealthShaders.log`。
 >
-> **互斥说明**：请**勿**同时安装官方版 `FO4CommunityShaders.dll` 与 `CommonwealthShaders.dll`——两者挂载同一套《辐射 4》渲染钩子。若同时检测到官方插件，Commonwealth Shaders 会自动安全停用并在面板 **概览 > 兼容性（Home > Compatibility）** 中提示冲突。问题反馈请统一提交至[本仓库 Issues](https://github.com/modred522/fallout4-community-shaders/issues)。
+> **互斥说明**：请**勿**同时安装官方版 `FO4CommunityShaders.dll` 与 `CommonwealthShaders.dll`——两者挂载同一套《辐射 4》渲染钩子。若同时检测到官方插件，Commonwealth Shaders 会自动跳过全部渲染钩子并在 `CommonwealthShaders.log` 中记录冲突（单模块冲突会在对应模块页与日志中提示）。问题反馈请统一提交至[本仓库 Issues](https://github.com/modred522/fallout4-community-shaders/issues)。
 
 ---
 
@@ -36,7 +36,8 @@ Commonwealth Shaders 在《辐射 4》D3D11 着色器注入基座（`northaxosky
 ### 1. 物理渲染与大气子系统
 - **天空与大气（`Atmosphere`）**：Hillaire 2020 物理大气散射 LUT、单层 3D 体积云（Jendersie & d'Eon 水滴相函数 + 4 阶前向多散射）与高层云属贴图、光空间 Beer Shadow Map 3D 体积丁达尔光束、物理高度雾与视锥体素雾（含室内大空间体积光）、Van Rhijn 夜间气辉、云内体积闪电以及程序化 3D 分叉雷暴闪电。
 - **统一 PBR、视差与半透玻璃（`VanillaPBR` & `Translucency`）**：统一金属度-粗糙度多散射 GGX 管线，支持 L0 原版材质自动升级、L1 零 JSON `*_orm.dds` / `*_pbr.dds` 直读、L2 `Data\PBRMaterials\*.json` 覆盖（清漆 `ClearCoat`、绒毛 `Fuzz`、非皮肤次表面 `Subsurface`、地形逐层 PBR / 3D POM 与高度咬合混合），并配套双 Pass 物理半透玻璃与薄纱（`thin` / `solid` / `fabric`）。详见[《统一 PBR、视差与半透材质资产制作规范》](docs/PBR_ASSET_GUIDE.zh-CN.md)。
-- **实时全局光照与反射（`GlobalIllumination` & `ScreenSpaceReflections`）**：3 级级联 DDGI 间接光探针与实心体素防漏光遮蔽、近场光线追踪，配合多 Pass Hi-Z 屏幕空间反射（场景颜色金字塔、时序融合、双 Pass 空间降噪及延迟/水体独立通道）。
+- **实时全局光照、反射与可选 DXR 1.1 硬件光追（`GlobalIllumination`、`ScreenSpaceReflections`、`RayTracing`）**：3 级级联 DDGI 间接光探针与实心体素防漏光遮蔽、近场光线追踪，多 Pass Hi-Z 屏幕空间反射，以及可选 D3D12 DXR 1.1 硬件光追（太阳/局部软阴影、多反弹 RTGI、GGX 镜面反射与世界空间辐射缓存）。
+- **战术光学（`TacticalOptics`）**：物理 Gen 3+ 微光夜视仪（P43 绿磷 / P45 白磷）与 LWIR 长波热成像（白热、黑热、铁红、ENVG-B 融合），无缝接管原版夜视效果。
 - **物理降雨与表面潮湿（`WetnessEffects`）**：GPU 实例化双层 3D 雨丝、世界锁定地面/屋顶/水面溅射水花、远景风吹体积雨幕、基于物理多孔模型的延迟表面浸湿（Lagarde 孔隙压暗 + 水膜菲涅尔光泽）、地面积水洼、4 层同心雨点涟漪、微风波纹与全天气屋檐遮蔽。
 - **物理海洋、全图河流与 3D 水花（`WaterEffects` & `UnifiedWater`）**：单层水体光学、512×512 全频谱 GPU FFT 海浪与 D3D11 硬件曲面细分及私有深度缓冲、非重复 3D 椭圆余弦海岸碎浪、全图 WHC2 流域路由与 6 级 GPU 多重网格河道流场、3 相流场平流河面/光学/急流白水泡沫、512×512 60 Hz 涉水交互涟漪、色散焦散以及持久化 GPU 3D 急流水花飞溅。
 - **重制皮肤、头发与次世代植被**：预积分明暗交界线、Burley 皮肤次表面散射、微孔法线浮雕、高光抗锯齿、面部区域粗糙度与双瓣高光；各向异性头发高光；TwoSidedBxDF 叶片背光透射、半球 `GrassLighting` 以及原生 256×256 弹簧阻尼 2D 矢量草地/灌木弯曲与风场。
@@ -65,7 +66,7 @@ Commonwealth Shaders 在《辐射 4》D3D11 着色器注入基座（`northaxosky
 | **海洋、河流、焦散与水花贴图** | `Shaders\FO4\WaterEffects\Assets\`（12 个 DX10 `.dds`） | 仓库与主发布包直接内置（`scripts/assets/generate_water_luts.py` 与 `scripts/assets/water/`） |
 | **创意胶片 LUT 与面板字体** | `F4SE\Plugins\CommonwealthShaders\{PostProcessing\LUTs,Fonts}\` | 仓库与主发布包直接内置（MIT G'MIC LUT；SIL OFL 1.1 Noto Sans/Serif SC 字体子集） |
 | **高层云属贴图** *（可选）* | `Shaders\FO4\Atmosphere\HighClouds\`（12 个 `.png` + `CREDITS.md`） | 随官方正式发布包提供（CC0 / CC-BY 4.0 + AI 辅助天顶云图；缺失时自动优雅跳过） |
-| **超分与帧生成运行库** *（可选）* | `Shaders\Upscaling\Streamline\`（NVIDIA Streamline/DLSS/Reflex、AMD FidelityFX、DX12 Agility SDK） | 独立可选运行库包（`CommonwealthShaders_UpscalingRuntimes_v*.zip`）或通过 `scripts/fetch-sdks.ps1` 本地拉取（遵循各原厂许可） |
+| **超分与帧生成运行库** *（可选）* | `Shaders\Upscaling\Streamline\`（NVIDIA Streamline/DLSS/Reflex、AMD FidelityFX、可选 DX12 Agility SDK） | 独立可选运行库包（`CommonwealthShaders_UpscalingRuntimes_v*.zip`）或通过 `scripts/fetch-sdks.ps1` 本地拉取（遵循各原厂许可）。**纯主包、DXR 1.1 光追与场景引擎均不依赖此包**：全部 23 个 SM6.6 `.dxil` 着色器已随主包离线预编译（`dxcompiler.dll` 仅开发热重载可选），缺失 `D3D12Core.dll` 时自动无缝回退至 Win10 20H1+ / Win11 系统 `d3d12.dll`。 |
 
 ---
 
@@ -105,7 +106,9 @@ Commonwealth Shaders 在《辐射 4》D3D11 着色器注入基座（`northaxosky
 | **PBR, Parallax & Translucency（PBR、视差与半透）** | 统一金属度-粗糙度多散射 GGX（`VanillaPBR`：L0 / L1 `*_orm.dds` / L2 JSON）、物体与地形 3D 视差（POM）、清漆/绒毛/次表面及双 Pass `thin` / `solid` / `fabric` 玻璃与薄纱。 |
 | **Skin, Hair & Foliage（皮肤、头发与植被）** | Burley 皮肤 SSS 与微孔法线、各向异性头发高光、TwoSidedBxDF 叶片背光透射、半球草地光照以及原生 256×256 弹簧阻尼 2D 草灌交互弯曲与风场。 |
 | **Scene Engine & High-FPS Physics（场景引擎与高帧物理）** | GPU 驱动网格簇渲染、远景草地与统一远景地形 PBR（`CWMeshBaker.exe`），以及高帧率 Havok 物理步长解锁。 |
-| **Shadows & Terrain（阴影与地形）** | 接触阴影（`ScreenSpaceShadows`）、远距地形高度图阴影（`TerrainShadows`）、太阳体积 VSM（`VolumetricShadows`）、随机防平铺（`TerrainVariation`）、高度接触融合（`TerrainBlending`）与 `LODBlending`。 |
+| **Ray Tracing（硬件光追，可选）** | 基于 D3D12 DXR 1.1 的太阳与逐灯软阴影、多重反弹 RTGI、GGX 硬件反射与表面锚定辐射缓存（默认 `load = false`）。 |
+| **Tactical Optics（战术光学）** | 物理 Gen 3+ 夜视仪（P43/P45）与 LWIR 热成像 / ENVG-B 融合光学，无缝替代原版夜视滤镜。 |
+| **Shadows & Terrain（阴影与地形）** | 接触阴影（`ScreenSpaceShadows`）、远距地形高度图阴影（`TerrainShadows`）、物理太阳软阴影（`PhysicalShadows`）、随机防平铺（`TerrainVariation`）、高度接触融合（`TerrainBlending`）与 `LODBlending`。 |
 | **Screen Space GI / Skylighting / Cubemaps / IBL** | VB-GTAO + 法线偏移间接光、GPU 遮蔽体天光、实时环境立方体贴图与球谐环境照明。 |
 | **Light Limit Fix（光源上限突破）** | 针对烟雾、火焰、降雨、玻璃与水体的集群前向照明及局部阴影，支持自定义[光源 TOML 规则](features/LightLimitFix/README.zh-CN.md)的平方反比物理衰减。 |
 | **Sky Sync & Shader Fixes（天体同步与底修）** | 太阳/月亮/光柱与天气核心同步，外加常驻原版着色器缺陷修复。 |
@@ -142,7 +145,7 @@ load = true
 - 支持按中文名、英文名、拼音首字母或配置键名实时检索设置项；
 - 点击数字可直接键盘输入，按住 `Shift` 拖动滑块微调，右键任意行即可恢复默认值；
 - **已改动（Changed）** 页集中列出所有偏离默认值的设置；
-- `Shift+F3` 一键对比原版画面，按住 `Space` 临时隐藏面板查看场景，`F10` 开关性能统计叠层。
+- 默认全局仅绑定 **`Shift+F2`** 一个热键；对比原版画面与性能统计叠层开关均位于面板内部（面板打开时按住 `Space` 可临时隐去面板查看场景）。
 
 ---
 
@@ -154,8 +157,11 @@ load = true
 
 ## 兼容性说明
 
-- 不支持并与以下组件互斥：**官方 `FO4CommunityShaders.dll`**、**ENB**、独立版 **Cloud Shadows（Asciim0v）**。
-- 检测到冲突模组时会自动关闭重叠功能，并在 **概览 > 兼容性** 中列出详情。
+- 不支持并与以下组件互斥：**官方 `FO4CommunityShaders.dll`**、**ENB**、独立版 **Cloud Shadows（Asciim0v）**（检测到时自动跳过全部渲染钩子）。
+- 检测到功能重叠的独立插件（`MotionVectorFixes`、`DynamicCubemapF4`、`Upscaling`、OG 版 `Fallout4Upscaler`、`AAAFrameGeneration`、`FO4Isotope`、`RenoDX`、`DrawCallsReducer`、`HighFPSPhysicsFix`）时，会自动避让重叠模块并在对应模块页与 `CommonwealthShaders.log` 中提示原因。
+- **NAC X 兼容**：内置 `Weather/NAC.toml` 自动适配 NAC X 天气；对第三方后处理的清理请使用独立伴生 ESP，与本体严格解耦。
+- **TrueThroughScope (TTS) / FakeThroughScope (FTS)**：运行时通过私有目录 `F4SE\Plugins\CommonwealthShaders\FO4CommunityShaders.dll` 兼容标记自动激活兼容路径。
+- **DX12 Agility SDK 与 `dxcompiler.dll` 均为可选**：全部 SM6.6 `.dxil` 已随主包预编译分发（运行期无需 `dxcompiler.dll`），缺失 `D3D12Core.dll` 时自动回退至 Windows 系统 `d3d12.dll`。
 - 原生 HDR 模组（RenoDX、Special K HDR）暂不支持与超分或帧生成同时启用。
 - **Linux / Proton**：需在 Wine 前缀的 `system32` 或 `Fallout4.exe` 同目录放置 Windows 10 版 `d3dcompiler_47.dll`。
 - **Windows 版 OG（1.10.163）**：请移除 `Fallout4.exe` 同目录可能遗留的旧版 `d3dcompiler_47.dll`（`6.3.9600.16384`）以使用系统新版编译器；使用 NVIDIA RTX 20/30/40/50 系显卡时，务必在 `Fallout4Prefs.ini` 中关闭原版武器碎片（`bNVFlexEnable=0`、`bNVFlexInstanceDebris=0`、`bNVFlexDrawDebris=0`）。

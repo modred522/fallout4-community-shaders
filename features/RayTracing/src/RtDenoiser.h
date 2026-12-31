@@ -142,7 +142,8 @@ namespace cs::features::ray_tracing
 			const Settings& a_effectiveSettings,
 			render::d3d12::InteropBatchScope& a_batch,
 			render::d3d12::D3D12MultiQueueTimer& a_timer,
-			render::d3d12::D3D12MultiQueueTimer::Record& a_timing) noexcept;
+			render::d3d12::D3D12MultiQueueTimer::Record& a_timing,
+			float a_reflBlendWeight = 1.0f) noexcept;
 
 		void HarvestTimings(const std::vector<render::d3d12::GpuTimingSample>& a_samples) noexcept;
 

@@ -2011,7 +2011,7 @@ struct PS_OUTPUT
 			const float aaRough = FO4PBR::ApplySpecularAA(pbr.roughness, pbrSpecAA);
 			output.albedo.xyz = pbr.baseColor;
 			output.auxA.xyz = float3(aaRough, pbr.metallic, pbr.materialAO);
-			output.material.x = FO4PBR::EncodeDielectricF0(pbr.dielectricF0);
+			output.material = float4(FO4PBR::EncodeDielectricF0(pbr.dielectricF0), pbr.auxRoughness, pbr.auxTint, blendAlpha);
 		}
 #		else
 		[branch] if (FO4PBR::UseUnifiedAtPixel(input.position.xy) && abs(output.auxA.w * 255.0 - 255.0) < 0.25)

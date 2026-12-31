@@ -17,7 +17,8 @@ namespace Atmosphere
 	float2 CloudHistoryUV(float3 a_dir)
 	{
 		const float4 clip = mul(FrameBuffer::CameraViewProjUnjittered, float4(a_dir, 0.0));
-		return clip.xy / clip.w * float2(0.5, -0.5) + 0.5;
+		const float invW = (abs(clip.w) > 1e-5) ? rcp(clip.w) : 0.0;
+		return clip.xy * invW * float2(0.5, -0.5) + 0.5;
 	}
 
 	// The cubic B-spline over a texture of a_size texels as four bilinear taps: xy the taps' uv along x (left, right), zw
@@ -41,9 +42,11 @@ namespace Atmosphere
 
 	float4 SampleCloudHistory(Texture2D<float4> a_texture, SamplerState a_sampler, float3 a_dir)
 	{
-		const float2 uv = CloudHistoryUV(a_dir);
 		uint width, height;
 		a_texture.GetDimensions(width, height);
+		if (width == 0u || height == 0u)
+			return 0.0;
+		const float2 uv = CloudHistoryUV(a_dir);
 		float4 t, w;
 		CloudBSplineTaps(uv, float2(width, height), t, w);
 		return (a_texture.SampleLevel(a_sampler, t.xz, 0) * w.x + a_texture.SampleLevel(a_sampler, t.yz, 0) * w.y) * w.z +
@@ -52,9 +55,11 @@ namespace Atmosphere
 
 	float2 SampleCloudHistory(Texture2D<float2> a_texture, SamplerState a_sampler, float3 a_dir)
 	{
-		const float2 uv = CloudHistoryUV(a_dir);
 		uint width, height;
 		a_texture.GetDimensions(width, height);
+		if (width == 0u || height == 0u)
+			return 0.0;
+		const float2 uv = CloudHistoryUV(a_dir);
 		float4 t, w;
 		CloudBSplineTaps(uv, float2(width, height), t, w);
 		return (a_texture.SampleLevel(a_sampler, t.xz, 0) * w.x + a_texture.SampleLevel(a_sampler, t.yz, 0) * w.y) * w.z +
@@ -63,9 +68,11 @@ namespace Atmosphere
 
 	float SampleCloudHistory(Texture2D<float> a_texture, SamplerState a_sampler, float3 a_dir)
 	{
-		const float2 uv = CloudHistoryUV(a_dir);
 		uint width, height;
 		a_texture.GetDimensions(width, height);
+		if (width == 0u || height == 0u)
+			return 0.0;
+		const float2 uv = CloudHistoryUV(a_dir);
 		float4 t, w;
 		CloudBSplineTaps(uv, float2(width, height), t, w);
 		return (a_texture.SampleLevel(a_sampler, t.xz, 0) * w.x + a_texture.SampleLevel(a_sampler, t.yz, 0) * w.y) * w.z +

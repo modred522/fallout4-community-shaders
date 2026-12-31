@@ -334,12 +334,13 @@ target(plugin_name, function()
     add_deps("ShaderStage")
     add_installfiles("package/(**)|Shaders/**", { prefixdir = "." })
     add_installfiles("build/ShaderStage/(Shaders/**)", { prefixdir = "." })
-    add_installfiles("features/Upscaling/(Shaders/Upscaling/Streamline/**)",
-        { prefixdir = "." })
+    -- Proprietary Streamline/DLSS/FFX/Agility runtimes are packaged separately via scripts/build_release_package.py.
     add_installfiles("LICENSE", "EXCEPTIONS.md", "ATTRIBUTION.md", { prefixdir = "." })
     add_installfiles("extern/AntiLag2-SDK/LICENSE-AMD-AntiLag2-MIT.txt",
         { prefixdir = "F4SE/Plugins/CommonwealthShaders/Licenses" })
     add_installfiles("$(builddir)/$(plat)/$(arch)/$(mode)/CompatMarker/FO4CommunityShaders.dll",
+        { prefixdir = "F4SE/Plugins/CommonwealthShaders" })
+    add_installfiles("$(builddir)/$(plat)/$(arch)/$(mode)/CWMeshBaker.exe",
         { prefixdir = "F4SE/Plugins/CommonwealthShaders" })
 end)
 

@@ -303,6 +303,21 @@ namespace cs::render
 			}
 		}
 
+		void RefreshFeatureSharedData() noexcept
+		{
+			auto& state = GetSubstrateState();
+			if (!state.ready.load(std::memory_order_acquire))
+				return;
+			auto* rendererData = RE::BSGraphics::GetRendererData();
+			auto* context = rendererData ? reinterpret_cast<ID3D11DeviceContext*>(rendererData->context) : nullptr;
+			if (!context)
+				return;
+			SubstrateData data{};
+			PackFeatures(data);
+			if (!WriteSubstrate(context, data, kFeatureDataSlot - kFrameDataSlot))
+				CS_LOG_EVERY_MS(L, 2000, spdlog::level::err, "Shared feature constant-buffer refresh failed.");
+		}
+
 		bool WriteSubstrate(ID3D11DeviceContext* a_context, const SubstrateData& a_data, std::size_t a_firstBuffer) noexcept
 		{
 			const void* sources[]{ &a_data.frame, &a_data.shared, &a_data.feature, &a_data.fo4 };
@@ -512,9 +527,16 @@ namespace cs::render
 				[bind] {
 					if (const auto* graphics = engine::GetGraphicsState())
 						engine::BeginShaderInjectionFrame(graphics->frameCount);
+					// Always drop shadow-cached stage bindings at PreDeferredPrePass entry (even if an earlier
+					// PrecipitationOcclusion capture already started this frame's injection counter).
+					engine::InvalidateShaderInjectionBindings();
 					UpdateSharedData(false);
 					bind();
 					FeatureManager::Get().PrepassAll();
+					// Refresh b6/b7 after PrepassAll() so Foliage::Prepass() WindOrigin/BendOrigin/WindClock
+					// stay strictly same-frame synchronized with newly written t101..102 / t126..127!
+					RefreshFeatureSharedData();
+					bind();
 				},
 				engine::HookPriority::Late) ||
 			!engine::RegisterPostDeferredPrePass(

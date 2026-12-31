@@ -197,7 +197,8 @@ namespace cs::features::ray_tracing
 			float gridOriginY = 0.0f;
 			float gridOriginZ = 0.0f;
 			float gridInvCellSize = 0.0f;
-			std::uint32_t pad[3]{};
+			float blendWeight = 1.0f;
+			std::uint32_t pad[2]{};
 		};
 		static_assert(sizeof(ReflTraceRC) == 64);
 
@@ -1253,7 +1254,8 @@ namespace cs::features::ray_tracing
 		const Settings& a_s,
 		InteropBatchScope& a_batch,
 		D3D12MultiQueueTimer& a_timer,
-		D3D12MultiQueueTimer::Record& a_timing) noexcept
+		D3D12MultiQueueTimer::Record& a_timing,
+		float a_reflBlendWeight) noexcept
 	{
 		RtPassOutputs out{};
 		if (!_initialized || !_backend || !a_list4 || !a_scene.HasValidTlas() ||
@@ -2172,6 +2174,10 @@ namespace cs::features::ray_tracing
 			bb.Add(_reflHit, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			bb.Add(_cacheSlots, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			bb.Flush(a_list4);
+			if (doGi && _cacheSlots.Valid()) {
+				// Ensure RtGiTraceCS cache slot insertions (KeyLo/KeyHi/AnchorPos) are globally visible before RtReflectionsCS probes!
+				EmitTargetedUavBarriers(a_list4, { _cacheSlots.resource.get() });
+			}
 
 			ReflTraceRC rrc{};
 			rrc.width = reflActW;
@@ -2187,6 +2193,7 @@ namespace cs::features::ray_tracing
 			rrc.gridOriginY = gridOriginY;
 			rrc.gridOriginZ = gridOriginZ;
 			rrc.gridInvCellSize = lightGridBuilt ? gridInvCell : 0.0f;
+			rrc.blendWeight = std::clamp(a_reflBlendWeight, 0.0f, 1.0f);
 			a_list4->SetPipelineState(_reflTracePso);
 			a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &rrc, 0);
 			a_list4->Dispatch(gx, gy, 1);

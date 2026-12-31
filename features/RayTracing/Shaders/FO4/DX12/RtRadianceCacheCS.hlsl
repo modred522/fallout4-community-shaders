@@ -239,13 +239,14 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 		accumRad += directLit + hitAlbedo * multiBounce;
 	}
 
-	float3 sampleIrr = min(accumRad * (1.0 / float(raysPerCell)), 12.0);
+	float3 sampleIrr = min(SanitizeHdr(accumRad * (1.0 / float(raysPerCell))), 12.0);
 	uint hist = s.FlagsAndHist & 0xFFFFu;
 	uint openStreak = min(((s.FlagsAndHist >> 16u) & 0xFFu) + 1u, 31u);
 	uint closedBit = s.FlagsAndHist & (1u << 24u);
 	uint newHist = min(hist + 1u, max(g_rc.maxHistory, 2u));
 	float alpha = 1.0 / float(newHist);
-	float3 blended = (hist == 0u) ? sampleIrr : lerp(s.RadianceAndPad.rgb, sampleIrr, alpha);
+	float3 prevIrr = SanitizeHdr(s.RadianceAndPad.rgb);
+	float3 blended = SanitizeHdr((hist == 0u) ? sampleIrr : lerp(prevIrr, sampleIrr, alpha));
 
 	cacheSlots[slotIdx].RadianceAndPad = float4(blended, 0.0);
 	cacheSlots[slotIdx].FlagsAndHist = (newHist & 0xFFFFu) | ((openStreak & 0xFFu) << 16u) | closedBit;

@@ -329,6 +329,12 @@ namespace cs::shader_cache
 			if (a_error)
 				break;
 		}
+		if (!a_error) {
+			const auto psoPath = a_cacheRoot / L"d3d12_pso.bin";
+			std::error_code psoEc;
+			if (std::filesystem::is_regular_file(psoPath, psoEc) && std::filesystem::remove(psoPath, psoEc))
+				++removed;
+		}
 		return removed;
 	}
 

@@ -231,6 +231,7 @@ namespace cs::features
 		engine::StaticSceneRegistry::SetSuppressZPrepass(false);
 		engine::StaticSceneRegistry::SetSuppressSunShadows(false);
 		engine::StaticSceneRegistry::SetSuppressGBuffer(false);
+		engine::ClusterGeometryPool::SetAcceptingUpdates(false);
 		engine::FrontEndSceneCuller::SetPruningEnabled(false);
 		render::SharedHiZ::SetCpuReadbackEnabled(false);
 		render::SharedHiZ::SetEnabled(false);
@@ -305,6 +306,11 @@ namespace cs::features
 		const bool batchReady = engine::OccluderBatchReady();
 
 		bool needRebuild = false;
+		engine::ClusterGeometryPool::SetAcceptingUpdates(true);
+		if (!_wasActive && engine::StaticSceneRegistry::GetStats().residentSlots > 0u &&
+			engine::ClusterGeometryPool::GetClusterHighWater() == 0u) {
+			needRebuild = true;
+		}
 		const bool promoteStatics = _settings.FixStaticClassification;
 		if (promoteStatics != _lastStaticPromotion) {
 			_lastStaticPromotion = promoteStatics;

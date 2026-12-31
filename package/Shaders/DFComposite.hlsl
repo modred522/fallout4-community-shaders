@@ -249,17 +249,38 @@ namespace FO4PBRComposite
 		float4 a_ssrSample)
 	{
 		const int3 px = int3(int2(a_pixelPos), 0);
+		const bool hasDynCube = FO4PBR::HasDynamicCubemaps();
+		// When DynamicCubemaps is absent or disabled, DFLight::UnifiedPBRAmbientSpecular already added
+		// the fallback diffuse-ambient specular. Skip far-field cubemaps here and only add independent SSR.
+		if (!hasDynCube && a_ssrSample.w <= 1e-4)
+			return 0.0;
 #	if defined(DYNAMIC_CUBEMAPS)
-		const float3 secondaryCube = max(LiveReflections::LiveSecondaryCubemap, 0.0);
-		const float3 normalWS = LiveReflections::LiveNormalWS;
-		const float4 envSample = LiveReflections::LivePbrEnvSample;
+		const float3 farCube = hasDynCube ? a_farCubemap : 0.0;
+		const float3 secondaryCube = hasDynCube ? max(LiveReflections::LiveSecondaryCubemap, 0.0) : 0.0;
+		float3 normalWS = LiveReflections::LiveNormalWS;
+		float ndotv = a_ndotv;
+		float4 envSample = LiveReflections::LivePbrEnvSample;
+		[branch] if (!hasDynCube)
+		{
+			const float2 encN = FO4GBuffer::UnpackSphereMapXY(FO4GBufferViews::Normal.Load(px).xy);
+			const float encDot = dot(encN, encN);
+			const float3 normalView = float3(encN * sqrt(max(1.0 - encDot * 0.25, 0.0)), -(1.0 - encDot * 0.5));
+			normalWS = normalize(FrameBuffer::ViewToWorld(normalView, false));
+			ndotv = saturate(-normalView.z);
+			envSample = FO4PBR::EnvironmentGBufferTexture.Load(px);
+		}
 #	else
-		const float3 secondaryCube = max(a_farCubemap, 0.0);
-		const float3 normalWS = float3(0.0, 0.0, 1.0);
+		const float3 farCube = 0.0;
+		const float3 secondaryCube = 0.0;
+		const float2 encN = FO4GBuffer::UnpackSphereMapXY(FO4GBufferViews::Normal.Load(px).xy);
+		const float encDot = dot(encN, encN);
+		const float3 normalView = float3(encN * sqrt(max(1.0 - encDot * 0.25, 0.0)), -(1.0 - encDot * 0.5));
+		const float3 normalWS = normalize(FrameBuffer::ViewToWorld(normalView, false));
+		const float ndotv = saturate(-normalView.z);
 		const float4 envSample = FO4PBR::EnvironmentGBufferTexture.Load(px);
 #	endif
 		return FO4PBR::EvaluateIndirectSpecular(FO4GBufferViews::Albedo.Load(px), FO4GBufferViews::Material.Load(px),
-			envSample, normalWS, a_ndotv, a_farCubemap, secondaryCube, a_nativeAO, a_ssgiVis, a_ssrSample);
+			envSample, normalWS, ndotv, farCube, secondaryCube, a_nativeAO, a_ssgiVis, a_ssrSample);
 	}
 
 	bool TryGetDebugColor(float2 a_pixelPos, float3 a_pbrIbl, out float4 a_outColor)
@@ -535,8 +556,10 @@ PS_OUTPUT main(PS_INPUT input)
 	float matGlossOrSpec = matRaw.z;
 	float glossSquaredScaled = matGlossOrSpec * matGlossOrSpec * 50.0;
 	FO4_HAIR_NO_REFLECTION(shadingData.z, glossSquaredScaled);
-#	if defined(VANILLA_PBR)
-	bool hasIBL = (matSliceFloat > 0.5 / 255.0) || isUnifiedPbr;
+#	if defined(VANILLA_PBR) && defined(DYNAMIC_CUBEMAPS)
+	bool hasIBL = (isUnifiedPbr && FO4PBR::HasDynamicCubemaps()) || (!isUnifiedPbr && matSliceFloat > 0.5 / 255.0);
+#	elif defined(VANILLA_PBR)
+	bool hasIBL = !isUnifiedPbr && (matSliceFloat > 0.5 / 255.0);
 #	else
 	bool hasIBL = (matSliceFloat > 0.5 / 255.0);
 #	endif
@@ -980,7 +1003,11 @@ PS_OUTPUT main(PS_INPUT input)
 	const bool isUnifiedPbr = FO4PBR::IsPBRMaterial(shadingData.z);
 	const float pbrMatIdPre = shadingData.z * 255.0;
 	const bool isExcludedPre = (abs(pbrMatIdPre - 2.0) < 0.25) || (abs(pbrMatIdPre - 3.0) < 0.25);
-	bool hasIbl = !isExcludedPre && ((material.y > (0.5 / 255.0)) || isUnifiedPbr);
+#		if defined(DYNAMIC_CUBEMAPS)
+	bool hasIbl = !isExcludedPre && ((isUnifiedPbr && FO4PBR::HasDynamicCubemaps()) || (!isUnifiedPbr && material.y > (0.5 / 255.0)));
+#		else
+	bool hasIbl = !isExcludedPre && !isUnifiedPbr && (material.y > (0.5 / 255.0));
+#		endif
 #	else
 	bool hasIbl = material.y > (0.5 / 255.0);
 #	endif
@@ -1624,7 +1651,11 @@ float4 main(float4 position : SV_POSITION) : SV_Target0
 	float roughFactor = min(1.0 / rsqrt(saturate(surface.x - 0.3)), 1.0);
 	glossFactor *= roughFactor;
 #	endif
+#	if defined(DYNAMIC_CUBEMAPS)
+	float2 material = materialTexture.Load(int3(position.xy, 0)).yz;
+#	else
 	float2 material = materialTexture.SampleLevel(materialSampler, coordinate, 0.0).yz;
+#	endif
 #	if !FOGSTACK
 	float gloss = material.y * material.y * 50.0;
 	FO4_HAIR_NO_REFLECTION(surface.z, gloss);
@@ -1635,9 +1666,17 @@ float4 main(float4 position : SV_POSITION) : SV_Target0
 #		if FOGSTACK
 	const bool isUnifiedPbr = FO4PBR::IsPBRMaterial(surface.z);
 	const bool isCompactExcludedPre = any(abs(surface.z * 255.0 - float2(2.0, 3.0)) < 0.25);
-	if (!isCompactExcludedPre && (material.x > 0.0019607844296842813 || isUnifiedPbr)) {
+#			if defined(DYNAMIC_CUBEMAPS)
+	if (!isCompactExcludedPre && ((isUnifiedPbr && FO4PBR::HasDynamicCubemaps()) || (!isUnifiedPbr && material.x > 0.0019607844296842813))) {
+#			else
+	if (!isCompactExcludedPre && !isUnifiedPbr && material.x > 0.0019607844296842813) {
+#			endif
 #		else
-	if (material.x > 0.0019607844296842813 || isUnifiedPbr) {
+#			if defined(DYNAMIC_CUBEMAPS)
+	if ((isUnifiedPbr && FO4PBR::HasDynamicCubemaps()) || (!isUnifiedPbr && material.x > 0.0019607844296842813)) {
+#			else
+	if (!isUnifiedPbr && material.x > 0.0019607844296842813) {
+#			endif
 #		endif
 #	else
 	if (material.x > 0.0019607844296842813) {
@@ -2029,7 +2068,11 @@ float4 main(float4 svpos : SV_POSITION) : SV_Target
 #	if defined(VANILLA_PBR)
 	const bool isUnifiedPbr = FO4PBR::IsPBRMaterial(surf.z);
 	const bool isMinExcludedPre = any(abs(surf.z * 255.0 - float2(2.0, 3.0)) < 0.25);
-	if (!isMinExcludedPre && (prm.x > 0.5 / 255.0 || isUnifiedPbr)) {
+#		if defined(DYNAMIC_CUBEMAPS)
+	if (!isMinExcludedPre && ((isUnifiedPbr && FO4PBR::HasDynamicCubemaps()) || (!isUnifiedPbr && prm.x > 0.5 / 255.0))) {
+#		else
+	if (!isMinExcludedPre && !isUnifiedPbr && prm.x > 0.5 / 255.0) {
+#		endif
 #	else
 	if (prm.x > 0.5 / 255.0) {
 #	endif
@@ -3298,7 +3341,11 @@ float4 main(PSInput input) : SV_Target0
 #		if defined(VANILLA_PBR)
 	const bool isUnifiedPbr = FO4PBR::IsPBRMaterial(typeData.z);
 	const bool isCubeExcludedPre = any(abs(typeData.z * 255.0 - float2(2.0, 3.0)) < 0.25);
-	if (!isCubeExcludedPre && (material.x > (0.5 / 255.0) || isUnifiedPbr)) {
+#			if defined(DYNAMIC_CUBEMAPS)
+	if (!isCubeExcludedPre && ((isUnifiedPbr && FO4PBR::HasDynamicCubemaps()) || (!isUnifiedPbr && material.x > (0.5 / 255.0)))) {
+#			else
+	if (!isCubeExcludedPre && !isUnifiedPbr && material.x > (0.5 / 255.0)) {
+#			endif
 #		else
 	if (material.x > (0.5 / 255.0)) {
 #		endif
@@ -3424,7 +3471,11 @@ float4 main(PSInput input) : SV_Target0
 	FO4_HAIR_NO_REFLECTION(typeData.z, specularScale);
 #		if defined(VANILLA_PBR)
 	const bool isUnifiedPbr = FO4PBR::IsPBRMaterial(typeData.z);
-	if (material.x > (0.5 / 255.0) || isUnifiedPbr) {
+#			if defined(DYNAMIC_CUBEMAPS)
+	if ((isUnifiedPbr && FO4PBR::HasDynamicCubemaps()) || (!isUnifiedPbr && material.x > (0.5 / 255.0))) {
+#			else
+	if (!isUnifiedPbr && material.x > (0.5 / 255.0)) {
+#			endif
 #		else
 	if (material.x > (0.5 / 255.0)) {
 #		endif
@@ -4604,7 +4655,7 @@ PS_OUTPUT main(PS_INPUT input)
 		const FO4PBR::Surface pbr = FO4PBR::CanonicalizeVanilla(
 			output.color.xyz, auxiliary.x, auxiliary.y, false, 0.0);
 		output.auxiliary.xyz = float3(pbr.roughness, pbr.metallic, pbr.materialAO);
-		output.material = float4(FO4PBR::EncodeDielectricF0(pbr.dielectricF0), pbr.auxRoughness, pbr.auxTint, 0.0);
+		output.material = float4(FO4PBR::EncodeDielectricF0(pbr.dielectricF0), pbr.auxRoughness, pbr.auxTint, alpha);
 	}
 #	endif
 	return output;
@@ -4971,7 +5022,7 @@ PS_OUTPUT main(PS_INPUT input)
 		const FO4PBR::Surface pbr = FO4PBR::CanonicalizeVanilla(
 			output.color.xyz, auxiliary.x, auxiliary.y, false, 0.0);
 		output.auxiliary.xyz = float3(pbr.roughness, pbr.metallic, pbr.materialAO);
-		output.material = float4(FO4PBR::EncodeDielectricF0(pbr.dielectricF0), pbr.auxRoughness, pbr.auxTint, 0.0);
+		output.material = float4(FO4PBR::EncodeDielectricF0(pbr.dielectricF0), pbr.auxRoughness, pbr.auxTint, alpha);
 	}
 #	endif
 	return output;

@@ -56,6 +56,7 @@ namespace cs::ui
 
 		[[nodiscard]] bool IsReady() const noexcept { return _ready.load(std::memory_order_acquire); }
 		[[nodiscard]] bool IsOpen() const noexcept { return _open.load(std::memory_order_acquire); }
+		[[nodiscard]] bool IsTyping() const noexcept { return _typing.load(std::memory_order_acquire); }
 		[[nodiscard]] HWND GetHwnd() const noexcept { return _hwnd; }
 		[[nodiscard]] bool IsImeComposing() const noexcept { return _ime.IsComposing(); }
 		[[nodiscard]] bool ShouldUseUnicodePump(DWORD a_threadId) const noexcept

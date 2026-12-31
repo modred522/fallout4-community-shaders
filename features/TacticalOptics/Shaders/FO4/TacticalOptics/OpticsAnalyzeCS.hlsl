@@ -68,12 +68,13 @@ static const uint kModeEnvgFusion = 6u;
 
 static const float kUnitsPerMeter = 70.0;
 
-float DistToSegment(float3 a_p, float3 a_a, float3 a_b)
+float DistToSegment(float3 a_p, float3 a_a, float3 a_b, out float3 a_closest)
 {
 	const float3 ab = a_b - a_a;
 	const float abLenSq = dot(ab, ab);
 	const float t = abLenSq > 1e-4 ? saturate(dot(a_p - a_a, ab) / abLenSq) : 0.0;
-	return length(a_p - (a_a + ab * t));
+	a_closest = a_a + ab * t;
+	return length(a_p - a_closest);
 }
 
 float3 ReconstructViewPos(float2 a_uvNorm, float a_canonicalDepth)
@@ -244,14 +245,22 @@ float3 ReconstructViewPos(float2 a_uvNorm, float a_canonicalDepth)
 				if (isSkin) {
 					entityHeat = 0.88;
 				}
-			} else if (CapsuleCount > 0u) {
+			} else if (CapsuleCount > 0u && !isFoliage && !isWater) {
 				const uint count = min(CapsuleCount, 256u);
 				for (uint i = 0u; i < count; ++i) {
 					const ThermalCapsule cap = ThermalCapsules[i];
-					const float d = DistToSegment(worldPosRel, cap.P0, cap.P1);
+					float3 closestAxis = cap.P0;
+					const float d = DistToSegment(worldPosRel, cap.P0, cap.P1, closestAxis);
 					const float outerR = cap.Radius * 1.14;
 					if (d < outerR) {
-						const float hit = smoothstep(outerR, cap.Radius * 0.86, d);
+						// Geometric ground-exclusion invariant: flat upward-facing ground/road/floor pixels
+						// cutting beneath a capsule's spine cannot be the capsule's own exterior surface
+						// (the underside of a limb/torso faces downward, never normalWS.z > 0.80).
+						const float belowAxisFrac = (closestAxis.z - worldPosRel.z) / max(cap.Radius, 1.0);
+						const float groundReject = 1.0 - smoothstep(0.76, 0.90, normalWS.z) * smoothstep(0.05, 0.35, belowAxisFrac);
+						const float hit = smoothstep(outerR, cap.Radius * 0.86, d) * groundReject;
+						if (hit <= 1e-4)
+							continue;
 						const bool insulatedShell = cap.Temperature < 0.0;
 						const float capTemp = abs(cap.Temperature);
 

@@ -42,10 +42,12 @@ namespace cs::features::light_limit_fix
 
 			LightData light = a_snapshot(a_light, true);
 			const auto extraFlags = light.lightFlags & kFO4NoVoxelShadow;
+			const auto rtLightId = light.pad1;
 			if ((light.lightFlags & kInitialised) == 0) {
 				light = NativeLightData(*niLight, niLight->GetRadius());
 				light.fade *= a_light->currentFade;
 				light.lightFlags |= extraFlags;
+				light.pad1 = rtLightId;
 			}
 			const auto& position = niLight->world.translate;
 			light.positionWS.data = { position.x - a_posAdjust.x, position.y - a_posAdjust.y, position.z - a_posAdjust.z };
@@ -121,9 +123,11 @@ namespace cs::features::light_limit_fix
 
 			LightData light = a_snapshot(a_light, false);
 			const auto extraFlags = light.lightFlags & kFO4NoVoxelShadow;
+			const auto rtLightId = light.pad1;
 			if ((light.lightFlags & kInitialised) == 0) {
 				light = NativeLightData(*niLight, niLight->GetRadius());
 				light.lightFlags |= extraFlags;
+				light.pad1 = rtLightId;
 			}
 
 			const auto& position = niLight->world.translate;

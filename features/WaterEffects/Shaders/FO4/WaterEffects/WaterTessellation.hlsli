@@ -39,6 +39,29 @@ namespace WaterTessellation
 		{ float3(0.5, 0.5, 0.0), float3(0.0, 0.5, 0.5), float3(0.5, 0.0, 0.5) }
 	};
 
+	// Smooth bilinear lookup of the 5x5 camera-centered WaterCellOceanMask bitfield (C0-continuous across
+	// cell boundaries, avoiding hard binary step cliffs when sampling outside the loaded 5x5 WaterHydroMap).
+	float SampleCellOceanMaskSmooth(float2 a_relWorldXY, float2 a_posAdjustXY)
+	{
+		if (SharedData::InInterior)
+			return 0.0;
+		const float2 absPos = a_relWorldXY + a_posAdjustXY;
+		const float2 relCell = absPos / 4096.0 - floor(a_posAdjustXY / 4096.0) + 2.0;
+		const float2 g = relCell - 0.5;
+		if (any(g < -0.5) || any(g > 4.5))
+			return saturate(FO4SharedData::WaterOpenSeaFetch);
+		const float2 gc = clamp(g, 0.0, 4.0);
+		const int2 c0 = int2(floor(gc));
+		const int2 c1 = min(c0 + 1, int2(4, 4));
+		const float2 f = gc - float2(c0);
+		const uint mask = FO4SharedData::WaterCellOceanMask;
+		const float b00 = ((mask & (1u << uint(c0.x + c0.y * 5))) != 0u) ? 1.0 : 0.0;
+		const float b10 = ((mask & (1u << uint(c1.x + c0.y * 5))) != 0u) ? 1.0 : 0.0;
+		const float b01 = ((mask & (1u << uint(c0.x + c1.y * 5))) != 0u) ? 1.0 : 0.0;
+		const float b11 = ((mask & (1u << uint(c1.x + c1.y * 5))) != 0u) ? 1.0 : 0.0;
+		return lerp(lerp(b00, b10, f.x), lerp(b01, b11, f.x), f.y);
+	}
+
 	bool IsEnabled()
 	{
 		return SharedData::InInterior == 0 && WaterFlags::HasFlag(WaterFlags::kFlagOceanDisplacement);
@@ -80,15 +103,18 @@ namespace WaterTessellation
 				return 1.0;
 		}
 
-		// Adaptive near-camera spacing (0.23 m floor on coastal/T-junction edges; 0.457 m ceiling on 29.25 m
-		// ocean sub-patches at D3D11 maxtessfactor=64) ramping smoothly to 1.0 across 88..152 m so Bethesda's
-		// coastal/ocean cell boundaries remain crack-free without oversubdividing distant water.
+		// Adaptive FOV-aware screen-space triangle spacing: WorldToClip[1].xyz norm equals cot(vFov / 2)
+		// (~2.12 at standard 80 deg hFov 16:9, ~5.12 at 38.2 deg telephoto). Normalizing by fovZoom keeps
+		// projected edge width constant across wide and narrow FOVs, preventing grazing telephoto sub-patch
+		// silhouette saw-teeth while preserving fast wide-angle tessellation costs.
+		const float projScaleY = max(length(WorldToClip[1].xyz), 1.0);
+		const float fovZoom = clamp(projScaleY / 2.12, 0.75, 3.5);
 #ifdef BSWATER_TESS_HALF_RES
-		const float targetEdgeUnits = max(28.0, dist * 0.044);
+		const float targetEdgeUnits = max(18.0, (dist * 0.030) / fovZoom);
 		const float rawFactor = clamp(edgeLen / targetEdgeUnits, 1.0, 48.0);
 		const float lodFade = 1.0 - smoothstep(68.0, 120.0, distM);
 #else
-		const float targetEdgeUnits = max(16.0, dist * 0.022);
+		const float targetEdgeUnits = max(10.0, (dist * 0.016) / fovZoom);
 		const float rawFactor = clamp(edgeLen / targetEdgeUnits, 1.0, 64.0);
 		const float lodFade = 1.0 - smoothstep(88.0, 152.0, distM);
 #endif
@@ -231,17 +257,19 @@ HS_CONSTANT_DATA_OUTPUT HS_PatchConstants(
 	}
 
 	// D3D11 convention: Edges[i] is opposite control point i.
+	// Use max(Edges) for Inside so interior rings adjacent to a highly tessellated edge remain isotropic
+	// rather than fanning coarse diagonal triangles along shared 2x2 sub-patch boundaries.
 	output.Edges[0] = WaterTessellation::ComputeEdgeFactor(p1, p2, WaterTessHsClampSampler);
 	output.Edges[1] = WaterTessellation::ComputeEdgeFactor(p2, p0, WaterTessHsClampSampler);
 	output.Edges[2] = WaterTessellation::ComputeEdgeFactor(p0, p1, WaterTessHsClampSampler);
-	output.Inside = (output.Edges[0] + output.Edges[1] + output.Edges[2]) * (1.0 / 3.0);
+	output.Inside = max(output.Edges[0], max(output.Edges[1], output.Edges[2]));
 	return output;
 }
 
 #	define HS_BARY_LERP(field) (b.x * patch[0].field + b.y * patch[1].field + b.z * patch[2].field)
 
 [domain("tri")]
-	[partitioning("fractional_odd")]
+	[partitioning("fractional_even")]
 	[outputtopology("triangle_cw")]
 	[outputcontrolpoints(3)]
 	[patchconstantfunc("HS_PatchConstants")]
@@ -339,9 +367,20 @@ SamplerState WaterTessClampSampler : register(s1);
 	const float distFade = 1.0 - smoothstep(85.0, 148.0, distM);
 
 	float3 displacedWorld = baseWorld;
-	if (WaterTessellation::IsEnabled() && distFade > 1e-4 && WaterWaves::IsCellOcean(baseWorld.xy, PosAdjust.xy)) {
-		// Stage W3B: pixel-exact 256x256 world-space open-sea fetch (decouples ocean vs Charles River / inland creeks).
-		const float4 hydro = WaterWaves::SampleHydroMap(WaterTessClampSampler, baseWorld.xy, PosAdjust.xy);
+	if (WaterTessellation::IsEnabled() && distFade > 1e-4) {
+		// Stage W3B: pixel-exact 512x512 world-space open-sea fetch inside WaterHydroMap, falling back
+		// smoothly to bilinearly-filtered 5x5 WaterCellOceanMask outside the loaded grid (zero binary
+		// cell-boundary step cliffs at harbor mouths or during long-range freecam).
+		const float2 absWorldXY = baseWorld.xy + PosAdjust.xy;
+		const bool hasHydro = WaterWaves::HasHydroMap();
+		const float2 huv = hasHydro ?
+		                       (absWorldXY - FO4SharedData::WaterHydroOriginAndExtent.xy) *
+		                           FO4SharedData::WaterHydroOriginAndExtent.z :
+		                       float2(-1.0, -1.0);
+		const bool inHydro = hasHydro && all(huv >= 0.0) && all(huv <= 1.0);
+		const float4 hydro = inHydro ?
+		                         WaterHydroMap.SampleLevel(WaterTessClampSampler, clamp(huv, 0.004, 0.996), 0.0) :
+		                         float4(50.0, 0.0, 1.0, WaterTessellation::SampleCellOceanMaskSmooth(baseWorld.xy, PosAdjust.xy));
 		const float openFetch = saturate(hydro.a);
 		if (openFetch > 1e-3) {
 			// View-independent world-space TESObjectLAND water depth from dedicated WaterHydroInput slot (t115.r),

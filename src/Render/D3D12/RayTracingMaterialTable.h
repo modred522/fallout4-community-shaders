@@ -117,6 +117,8 @@ namespace cs::render::d3d12
 			std::uint32_t materialId = 0;
 			std::uint32_t alphaSlice = 0xFFFFu;
 			bool decodeSrgb = true;
+			bool isGlowMap = false;
+			float emitBase[3]{ 0.0f, 0.0f, 0.0f };
 			winrt::com_ptr<ID3D11ShaderResourceView> diffuseSRV;
 		};
 
@@ -126,12 +128,19 @@ namespace cs::render::d3d12
 			std::uint32_t dstSlice = 0;
 		};
 
+		struct AlbedoReadbackEntry
+		{
+			std::uint32_t materialId = 0;
+			bool isGlowMap = false;
+			float emitBase[3]{ 0.0f, 0.0f, 0.0f };
+		};
+
 		struct AlbedoReadbackSlot
 		{
 			winrt::com_ptr<ID3D11Texture2D> tex;
 			winrt::com_ptr<ID3D11UnorderedAccessView> uav;
 			winrt::com_ptr<ID3D11Texture2D> staging;
-			std::vector<std::uint32_t> matIds;
+			std::vector<AlbedoReadbackEntry> entries;
 			bool pending = false;
 		};
 

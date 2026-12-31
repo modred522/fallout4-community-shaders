@@ -120,6 +120,13 @@ namespace cs::render
 			return;
 		}
 		_queues.ReclaimDeferred();
+		// When all D3D12 workloads (RT / DistantNaniteD3D12) turn off, nothing submits to DirectQueue,
+		// so items retired at Latest + kFramesInFlight + 1 would otherwise stay pinned forever (300-800 MiB leak).
+		// Advance DirectQueue's internal fence once per frame while deferred items remain pending (zero CPU stall).
+		if (_queues.DeferredRelease().PendingCount() > 0u) {
+			std::uint64_t advanced = 0;
+			(void)_queues.SignalInternal(d3d12::QueueType::kDirect, advanced);
+		}
 	}
 
 	HRESULT D3D12Backend::Initialize(
@@ -181,7 +188,7 @@ namespace cs::render
 			DX::ThrowIfFailed(_descriptors.Initialize(_device.Get()));
 
 			const auto psoCacheFile = std::filesystem::path(
-				L"Data\\F4SE\\Plugins\\CommonwealthShaders\\ShaderCache\\d3d12_pso.bin");
+				L"Data\\CommonwealthShadersCache\\d3d12_pso.bin");
 			DX::ThrowIfFailed(_shaderPipeline.Initialize(
 				_device.Get(),
 				_device.Capabilities(),

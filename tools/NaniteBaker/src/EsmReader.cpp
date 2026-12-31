@@ -46,6 +46,8 @@ namespace cs::baker
 		constexpr std::uint32_t kMAST = MakeFourCC('M', 'A', 'S', 'T');
 		constexpr std::uint32_t kMODL = MakeFourCC('M', 'O', 'D', 'L');
 		constexpr std::uint32_t kMODS = MakeFourCC('M', 'O', 'D', 'S');
+		constexpr std::uint32_t kMODC = MakeFourCC('M', 'O', 'D', 'C');
+		constexpr std::uint32_t kCNAM = MakeFourCC('C', 'N', 'A', 'M');
 		constexpr std::uint32_t kMNAM = MakeFourCC('M', 'N', 'A', 'M');
 		constexpr std::uint32_t kTNAM = MakeFourCC('T', 'N', 'A', 'M');
 		constexpr std::uint32_t kTX00 = MakeFourCC('T', 'X', '0', '0');
@@ -68,7 +70,7 @@ namespace cs::baker
 		constexpr std::uint32_t kVTXT = MakeFourCC('V', 'T', 'X', 'T');
 		constexpr std::uint32_t kNAME = MakeFourCC('N', 'A', 'M', 'E');
 		constexpr std::uint32_t kXSCL = MakeFourCC('X', 'S', 'C', 'L');
-		constexpr std::uint32_t kXMSW = MakeFourCC('X', 'M', 'S', 'W');
+		constexpr std::uint32_t kXMSP = MakeFourCC('X', 'M', 'S', 'P');
 		constexpr std::uint32_t kXESP = MakeFourCC('X', 'E', 'S', 'P');
 		constexpr std::uint32_t kXXXX = MakeFourCC('X', 'X', 'X', 'X');
 
@@ -663,7 +665,7 @@ namespace cs::baker
 										if (std::isfinite(sc) && sc > 0.01f && sc < 100.0f) {
 											r.scale = sc;
 										}
-									} else if (a_sub == kXMSW && a_l >= 4) {
+									} else if (a_sub == kXMSP && a_l >= 4) {
 										r.materialSwapId = a_mapper.Resolve(ReadU32(a_d));
 									} else if (a_sub == kXESP && a_l >= 8) {
 										r.enableParentId = a_mapper.Resolve(ReadU32(a_d + 0));
@@ -971,7 +973,12 @@ namespace cs::baker
 										std::string repl = VirtualFileSystem::NormalizeAssetPath(
 											std::string_view(reinterpret_cast<const char*>(a_d), a_l), "materials");
 										if (!repl.empty()) {
-											tbl.replacements[curOrig] = std::move(repl);
+											tbl.replacements[curOrig].replacementPath = std::move(repl);
+										}
+									} else if (a_sub == kCNAM && a_l >= 4 && !curOrig.empty()) {
+										const float remap = ReadF32(a_d);
+										if (std::isfinite(remap) && remap >= 0.0f && remap <= 1.0f) {
+											tbl.replacements[curOrig].colorRemapIndex = remap;
 										}
 									}
 								});
@@ -1008,6 +1015,11 @@ namespace cs::baker
 											std::string_view(reinterpret_cast<const char*>(a_d), a_l), "meshes");
 									} else if (a_sub == kMODS && a_l >= 4) {
 										rec.materialSwapId = mapper.Resolve(ReadU32(a_d));
+									} else if (a_sub == kMODC && a_l >= 4) {
+										const float remap = ReadF32(a_d);
+										if (std::isfinite(remap) && remap >= 0.0f && remap <= 1.0f) {
+											rec.colorRemapIndex = remap;
+										}
 									} else if (a_sub == kMNAM && a_l > 0) {
 										// MNAM carries 4x260B LOD model filenames; non-empty first slot indicates LOD asset.
 										if (a_d[0] != '\0') {
@@ -1303,6 +1315,7 @@ namespace cs::baker
 				wp.refrFormId = refr.refrFormId;
 				wp.baseFormId = a_targetBaseId;
 				wp.materialSwapId = a_mswpId != 0 ? a_mswpId : tIt->second.materialSwapId;
+				wp.colorRemapIndex = (tIt->second.colorRemapIndex >= 0.0f) ? tIt->second.colorRemapIndex : base.colorRemapIndex;
 				wp.cellX = refr.cellX;
 				wp.cellY = refr.cellY;
 				StoreAffineRows(a_worldMat, wp.row0, wp.row1, wp.row2);

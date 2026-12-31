@@ -108,6 +108,11 @@ extern "C" DLLEXPORT bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadInterface* a_f
 		REX::FModule::IsRuntimeNG() ? cs::engine::GameRuntime::kNG :
 									  cs::engine::GameRuntime::kAE);
 	cs::compat::Detect();
+	if (cs::compat::AllFeaturesDisabled()) {
+		L->warn("CommonwealthShaders v{}.{}.{} disabled by an incompatible plugin/overlay (see warnings above); skipping render, shader, swap-chain, and D3D12 hooks.",
+			Plugin::VERSION[0], Plugin::VERSION[1], Plugin::VERSION[2]);
+		return true;
+	}
 	cs::compat::LoadLegacyModuleMarker();
 
 	L->info("CommonwealthShaders v{}.{}.{} loaded (build {}, commit {})",

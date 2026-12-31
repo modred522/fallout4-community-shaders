@@ -322,7 +322,16 @@ namespace FO4PBR
 			const float specFactor = smoothstep(0.35, 0.85, conductorSpec);
 			const float albedoLum = Color::RGBToLuminance(baseColor);
 			const float darkConductorHint = 1.0 - smoothstep(0.24, 0.54, albedoLum);
-			metallic = saturate(specFactor * envFactor * darkConductorHint * VanillaMetalnessScale());
+			// Physical bare-metal chromaticity gate (Real-Time Rendering 4th Ed. §9.5 / Palik):
+			// Real bare conductors (Fe/Cr/Al/steel/Cu/brass/bronze/Au) are achromatic or warm (R >= G >= B);
+			// glossy surfaces with strong cool/green/cyan/blue paint chroma (e.g. Pre-war Lustron mint-enamel
+			// house panels, painted cars, Vault-Tec blue trim, glazed tiles) are coated dielectrics, not raw metal.
+			// Dark blued gunmetal stays unaffected because coolExcess < 0.04.
+			const float maxChannel = max(baseColor.r, max(baseColor.g, baseColor.b));
+			const float coolExcess = max(baseColor.g, baseColor.b) - baseColor.r;
+			const float coolRatio = coolExcess / max(maxChannel, 0.04);
+			const float bareMetalChromaGate = 1.0 - smoothstep(0.14, 0.32, coolRatio) * smoothstep(0.04, 0.11, coolExcess);
+			metallic = saturate(specFactor * envFactor * darkConductorHint * bareMetalChromaGate * VanillaMetalnessScale());
 
 			if (metallic > 1e-3) {
 				// Lift dark SpecGloss conductor diffuse into physical metal F0 (iron ~0.55 .. chrome/aluminum ~0.88)

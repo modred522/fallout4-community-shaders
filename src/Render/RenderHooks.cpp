@@ -782,6 +782,9 @@ namespace cs::engine
 				Dispatch(g_prePrecipitationOcclusion, "Precipitation occlusion pre");
 				func();
 				Dispatch(g_postPrecipitationOcclusion, "Precipitation occlusion post");
+				// Occlusion capture runs BSUtilityShader / custom render passes before DeferredPrePass;
+				// invalidate frame-binding shadow state so PreDeferredPrePass & DFPrepass always rebind VS/PS slots cleanly.
+				InvalidateShaderInjectionBindings();
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
 		};

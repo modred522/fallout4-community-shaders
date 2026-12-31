@@ -80,7 +80,16 @@ namespace cs::ui
 			if (pio.Platform_SetImeDataFn == &ImeSupport::SetImeDataCallback)
 				pio.Platform_SetImeDataFn = nullptr;
 		}
+		if (_hwnd && _imeAttached) {
+			if (HIMC himc = ImmGetContext(_hwnd)) {
+				ImmNotifyIME(himc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+				ImmReleaseContext(_hwnd, himc);
+			}
+			ImmAssociateContextEx(_hwnd, nullptr, 0);
+			_imeAttached = false;
+		}
 		ClearCompositionState();
+		_wantTextInput.store(false, std::memory_order_release);
 		_hwnd = nullptr;
 		_imguiCtx = nullptr;
 	}
@@ -95,13 +104,16 @@ namespace cs::ui
 	{
 		if (_panelOpen.exchange(a_open, std::memory_order_acq_rel) == a_open)
 			return;
-		if (!a_open)
+		if (!a_open) {
+			_wantTextInput.store(false, std::memory_order_release);
 			ClearCompositionState();
+		}
 		if (_hwnd) {
+			const bool shouldEnable = a_open && _wantTextInput.load(std::memory_order_acquire);
 			if (GetCurrentThreadId() == GetWindowThreadProcessId(_hwnd, nullptr)) {
-				SyncContextOnWindowThread(a_open);
+				SyncContextOnWindowThread(shouldEnable);
 			} else {
-				PostMessageW(_hwnd, kMsgSyncIme, a_open ? 1u : 0u, 0);
+				PostMessageW(_hwnd, kMsgSyncIme, shouldEnable ? 1u : 0u, 0);
 			}
 		}
 	}
@@ -115,6 +127,7 @@ namespace cs::ui
 	void ImeSupport::OnImGuiImeData(const ImGuiPlatformImeData& a_data) noexcept
 	{
 		const bool wantVisible = a_data.WantVisible || a_data.WantTextInput;
+		const bool prevWant = _wantTextInput.exchange(wantVisible, std::memory_order_acq_rel);
 		bool needSync = false;
 		{
 			std::scoped_lock lock(_mutex);
@@ -122,14 +135,14 @@ namespace cs::ui
 				std::fabs(_state.caretDisplayPos.x - a_data.InputPos.x) >= 2.0f ||
 				std::fabs(_state.caretDisplayPos.y - a_data.InputPos.y) >= 2.0f ||
 				std::fabs(_state.caretLineHeight - a_data.InputLineHeight) >= 2.0f;
-			needSync = (wantVisible != _state.wantVisible) || (wantVisible && posMoved);
+			needSync = (wantVisible != prevWant) || (wantVisible != _state.wantVisible) || (wantVisible && posMoved);
 			_state.wantVisible = wantVisible;
 			_state.caretDisplayPos = a_data.InputPos;
 			_state.caretLineHeight = a_data.InputLineHeight > 1.0f ? a_data.InputLineHeight : 20.0f;
 		}
 		if (needSync && _hwnd && _panelOpen.load(std::memory_order_acquire)) {
-			// lParam=1 means caret position / focus refresh while panel is open.
-			PostMessageW(_hwnd, kMsgSyncIme, 1u, 1);
+			// lParam=1 refreshes attachment (when focus changes) and caret coordinates while panel is open.
+			PostMessageW(_hwnd, kMsgSyncIme, wantVisible ? 1u : 0u, 1);
 		}
 	}
 
@@ -139,13 +152,15 @@ namespace cs::ui
 			return;
 
 		if (a_enable) {
-			// Re-associate the default IME context in case Fallout 4 or another overlay detached it,
-			// and cycle WM_IME_SETCONTEXT FALSE -> TRUE so Windows 10/11 TSF (msctf.dll) re-applies
-			// ISC_SHOWUICANDIDATEWINDOW after Fallout 4's WinProc previously zeroed lParam at startup.
-			ImmAssociateContextEx(_hwnd, nullptr, IACE_DEFAULT);
-			const LPARAM showUi = static_cast<LPARAM>(ISC_SHOWUIALL & ~ISC_SHOWUICOMPOSITIONWINDOW);
-			DefWindowProcW(_hwnd, WM_IME_SETCONTEXT, FALSE, 0);
-			DefWindowProcW(_hwnd, WM_IME_SETCONTEXT, TRUE, showUi);
+			if (!_imeAttached) {
+				// Re-associate the default IME context only when a text input is focused inside the open panel,
+				// and cycle WM_IME_SETCONTEXT FALSE -> TRUE so Windows 10/11 TSF re-applies candidate UI.
+				ImmAssociateContextEx(_hwnd, nullptr, IACE_DEFAULT);
+				const LPARAM showUi = static_cast<LPARAM>(ISC_SHOWUIALL & ~ISC_SHOWUICOMPOSITIONWINDOW);
+				DefWindowProcW(_hwnd, WM_IME_SETCONTEXT, FALSE, 0);
+				DefWindowProcW(_hwnd, WM_IME_SETCONTEXT, TRUE, showUi);
+				_imeAttached = true;
+			}
 			UpdateImmWindowPositionOnWindowThread();
 			if (HIMC himc = ImmGetContext(_hwnd)) {
 				RefreshImeStatus(himc);
@@ -157,8 +172,13 @@ namespace cs::ui
 				ImmReleaseContext(_hwnd, himc);
 			}
 			ClearCompositionState();
-			// Restore Fallout 4's exact gameplay IME suppression so WASD never triggers pinyin while playing.
+			_imeActive.store(false, std::memory_order_release);
+			_lastSyncedWantVisible = false;
+			// Detach IME from Fallout 4's HWND whenever the panel closes or no text field is focused
+			// so CJK IME never intercepts `~` console, WASD, or gameplay hotkeys via VK_PROCESSKEY.
+			ImmAssociateContextEx(_hwnd, nullptr, 0);
 			DefWindowProcW(_hwnd, WM_IME_SETCONTEXT, TRUE, 0);
+			_imeAttached = false;
 		}
 	}
 
@@ -309,14 +329,29 @@ namespace cs::ui
 		LRESULT& a_outResult) noexcept
 	{
 		if (a_msg == kMsgSyncIme) {
+			const bool shouldEnable = a_panelOpen && (a_wParam != 0) && _wantTextInput.load(std::memory_order_acquire);
 			if (a_lParam == 1) {
-				if (a_panelOpen)
+				if (shouldEnable != _imeAttached) {
+					SyncContextOnWindowThread(shouldEnable);
+				} else if (shouldEnable) {
 					UpdateImmWindowPositionOnWindowThread();
+				}
 			} else {
-				SyncContextOnWindowThread(a_wParam != 0);
+				SyncContextOnWindowThread(shouldEnable);
 			}
 			a_outResult = 0;
 			return true;
+		}
+
+		if (a_msg == WM_KILLFOCUS || (a_msg == WM_ACTIVATE && LOWORD(a_wParam) == WA_INACTIVE)) {
+			if (_composing.load(std::memory_order_acquire) || _imeAttached) {
+				if (HIMC himc = ImmGetContext(a_hwnd)) {
+					ImmNotifyIME(himc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+					ImmReleaseContext(a_hwnd, himc);
+				}
+				ClearCompositionState();
+			}
+			return false;
 		}
 
 		if (!a_panelOpen)
@@ -325,9 +360,10 @@ namespace cs::ui
 		switch (a_msg) {
 		case WM_IME_SETCONTEXT:
 			{
-				// Preserve candidate UI for Windows 10/11 TSF Microsoft Pinyin while hiding the legacy
-				// OS floating composition box (we draw a clean dark-plate inline pre-edit pill ourselves).
-				const LPARAM filtered = a_lParam & ~static_cast<LPARAM>(ISC_SHOWUICOMPOSITIONWINDOW);
+				// Preserve candidate UI only while an overlay text input is focused; hide legacy OS composition box.
+				const LPARAM filtered = _wantTextInput.load(std::memory_order_acquire) ?
+				                            (a_lParam & ~static_cast<LPARAM>(ISC_SHOWUICOMPOSITIONWINDOW)) :
+				                            0;
 				a_outResult = DefWindowProcW(a_hwnd, a_msg, a_wParam, filtered);
 				return true;
 			}

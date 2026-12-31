@@ -223,6 +223,25 @@ namespace cs::features
 				t_boundEpoch = epoch;
 				self->BindShadowVertexResources(ctx);
 			} });
+		// Guarantee DFPrepass always sees VS s12 (_bendWrapSampler), t101..102 (BendField), and t126..127 (WindField)
+		// even if engine ResetState or an upstream occlusion pass overwrote s12 (SubstrateSlots: engine owns s0-s15).
+		engine::ObserveShaderGeometry(
+			engine::ShaderInjectionTarget::kDeferredPrepass,
+			{ .setup = [](RE::BSShader*, RE::BSRenderPass*) noexcept {
+				auto* self = GetSingleton();
+				if (!self->IsEnabled() || !self->_injectionsOperational.load(std::memory_order_acquire))
+					return;
+				auto* ctx = engine::GetImmediateContext();
+				if (!ctx)
+					return;
+				thread_local std::uint64_t t_prepassBoundEpoch = UINT64_MAX;
+				const std::uint64_t epoch = engine::GetFrameBindingEpoch();
+				if (t_prepassBoundEpoch == epoch)
+					return;
+				t_prepassBoundEpoch = epoch;
+				self->BindBendField(ctx);
+				self->BindWindField(ctx);
+			} });
 		_registrationsReady.store(true, std::memory_order_release);
 	}
 

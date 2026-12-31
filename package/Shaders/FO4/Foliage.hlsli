@@ -250,7 +250,7 @@ namespace FO4Foliage
 		if (winFade <= 1e-4)
 			return 0.0.xxx;
 
-		const float2 toroidalUV = winUV + FO4SharedData::FoliageBendOrigin.zw;
+		const float2 toroidalUV = frac(winUV + FO4SharedData::FoliageBendOrigin.zw);
 		const float4 s = a_fieldTex.SampleLevel(FoliageBendWrapSampler, toroidalUV, 0.0);
 		const float activeW = s.w;
 		if (activeW <= 1e-3)
@@ -323,7 +323,7 @@ namespace FO4Foliage
 		if (winFade <= 1e-4)
 			return 0.0.xxx;
 
-		const float2 toroidalUV = winUV + FO4SharedData::FoliageBendOrigin.zw;
+		const float2 toroidalUV = frac(winUV + FO4SharedData::FoliageBendOrigin.zw);
 		const float4 s = a_fieldTex.SampleLevel(FoliageBendWrapSampler, toroidalUV, 0.0);
 		const float activeW = s.w;
 		if (activeW <= 1e-3)

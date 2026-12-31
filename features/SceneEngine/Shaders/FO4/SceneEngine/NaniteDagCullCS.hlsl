@@ -440,9 +440,12 @@ bool IsClusterBackfacing(SnanInstance inst, float3 worldCenter, float worldRadiu
 
 		uint bucket = ((cFlags & kClusterAlphaTest) != 0u) ? 2u : 0u;
 		uint localSlot;
-		DrawArgs.InterlockedAdd((kArgsHeaderWords * 4u) + bucket * 16u + 4u, 1u, localSlot);
-		if (localSlot < Counts.z) {
-			VisibleClustersOut[bucket * Counts.z + localSlot] = uint2(instIdx, clIdx);
+		uint argOff = (kArgsHeaderWords * 4u) + bucket * 16u + 4u;
+		DrawArgs.InterlockedAdd(argOff, 1u, localSlot);
+		if (localSlot >= Counts.z) {
+			DrawArgs.InterlockedMin(argOff, Counts.z);
+			continue;
 		}
+		VisibleClustersOut[bucket * Counts.z + localSlot] = uint2(instIdx, clIdx);
 	}
 }

@@ -26,7 +26,8 @@ struct ReflectionsRootConstants
 	float gridOriginY;      // camera-relative grid min Y
 	float gridOriginZ;      // camera-relative grid min Z
 	float gridInvCellSize;  // 1.0 / cellSizeUnits (e.g. 1 / 560 = 8 m cells)
-	uint pad[3];
+	float blendWeight;      // Smooth VRAM Guard L2 fade weight [0..1]
+	uint pad[2];
 };
 
 ConstantBuffer<ReflectionsRootConstants> g_rc : register(b0, space0);
@@ -371,7 +372,7 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 		roughFade = max(roughFade, smoothstep(0.05, 0.35, wetPuddle));
 	}
 	float distFade = 1.0 - smoothstep(maxDist * 0.80, maxDist, h.t);
-	float conf = saturate(roughFade * distFade);
+	float conf = saturate(roughFade * distFade) * saturate(g_rc.blendWeight);
 	float3 cleanRad = ApplySoftFireflyClamp(radiance, 6.0, 12.0);
 
 	outRaw[a_dtid.xy] = float4(cleanRad * conf, conf);

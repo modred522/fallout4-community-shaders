@@ -108,9 +108,10 @@ namespace cs::ui
 			if (t_lastPeekWasUnicode) {
 				t_lastPeekWasUnicode = false;
 				auto& overlay = NativeOverlay::Get();
-				if (a_msg && overlay.IsOpen() && a_msg->hwnd == overlay.GetHwnd() && IsUnicodeTextOrImeMessage(a_msg->message)) {
-					// Route UTF-16 text/IME messages straight into NativeOverlay, bypassing outer ANSI
-					// subclasses (e.g. Upscaling.dll PCL stats hook) that flip IsWindowUnicode() to FALSE.
+				if (a_msg && overlay.IsOpen() && (overlay.IsTyping() || overlay.IsImeComposing()) &&
+					a_msg->hwnd == overlay.GetHwnd() && IsUnicodeTextOrImeMessage(a_msg->message)) {
+					// Route UTF-16 text/IME messages straight into NativeOverlay only while actively typing
+					// inside our panel, bypassing outer ANSI subclasses without hijacking external overlays.
 					return overlay.OnWndProc(a_msg->hwnd, a_msg->message, a_msg->wParam, a_msg->lParam);
 				}
 				return DispatchMessageW(a_msg);
@@ -481,10 +482,13 @@ namespace cs::ui
 		_open.store(false, std::memory_order_release);
 		_ime.SetPanelOpen(false);
 		SyncInputIsolation(false);
+		cs::diagnostics::BugReport::Get().Shutdown();
 
 		if (_hwnd && _origWndProc) {
-			SetWindowLongPtrW(_hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(_origWndProc));
-			_origWndProc = nullptr;
+			if (GetWindowLongPtrW(_hwnd, GWLP_WNDPROC) == reinterpret_cast<LONG_PTR>(&WndProcThunk)) {
+				SetWindowLongPtrW(_hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(_origWndProc));
+				_origWndProc = nullptr;
+			}
 		}
 		if (g_origPresent || g_origResizeBuffers || g_origShowCursor || g_origSetCursorPos || g_origClipCursor || g_origPeekMessageA || g_origDispatchMessageA) {
 			DetourTransactionBegin();
@@ -970,12 +974,14 @@ namespace cs::ui
 				case WM_MOUSEHWHEEL:
 				case WM_KEYDOWN:
 				case WM_KEYUP:
-				case WM_SYSKEYDOWN:
-				case WM_SYSKEYUP:
 					// Let Windows process Alt+Shift keyboard-layout switching via DefWindowProcW without reaching Fallout 4.
 					if (a_wParam == VK_SHIFT || a_wParam == VK_MENU || a_wParam == VK_CONTROL)
 						return DefWindowProcW(a_hwnd, a_msg, a_wParam, a_lParam);
 					return 0;
+				case WM_SYSKEYDOWN:
+				case WM_SYSKEYUP:
+					// Never swallow system shortcuts (Alt+F4, Alt+Space, Alt+Enter, Alt+Shift).
+					return DefWindowProcW(a_hwnd, a_msg, a_wParam, a_lParam);
 				case WM_CHAR:
 				case WM_INPUT:
 					return 0;

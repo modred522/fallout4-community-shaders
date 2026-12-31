@@ -376,14 +376,16 @@ namespace cs::ui
 		widgets::SectionHeader(i18n::Tr("Output Folder", "输出路径"));
 		ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
 		const float availW = ImGui::GetContentRegionAvail().x;
+		bool dirDeactivated = false;
 		const bool dirEntered = widgets::NameInput(
 			"##bug_dir",
 			i18n::Tr("Folder path (empty = default Documents\\My Games\\Fallout4\\F4SE\\CommonwealthShaders_BugReports)",
 				"输出目录路径（留空则使用默认 Documents\\My Games\\Fallout4\\F4SE\\CommonwealthShaders_BugReports）"),
 			_bugOutputDir,
 			sizeof(_bugOutputDir),
-			availW);
-		const bool dirDeactivated = ImGui::IsItemDeactivatedAfterEdit();
+			availW,
+			false,
+			&dirDeactivated);
 		if (dirEntered || dirDeactivated) {
 			const std::string val(_bugOutputDir);
 			const std::string defStr = util::PathToUtf8(diagnostics::BugReport::DefaultOutputDirectory());

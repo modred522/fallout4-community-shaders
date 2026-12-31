@@ -8,6 +8,7 @@
 #include "ShaderDefines.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -76,6 +77,7 @@ namespace cs::features
 		std::atomic<std::uint32_t> _vramGuardLevel{ 0u };  // 0 = Normal, 1 = Auto-HalfRes (>88%), 2 = Shed Refl/GI (>94%)
 
 		bool _dxrSupported = false;
+		bool _initFailed = false;
 		bool _overridesApplied = false;
 		bool _lastSunOverride = false;
 		bool _lastGiOverride = false;
@@ -90,5 +92,10 @@ namespace cs::features
 		double _lastVramUsageMiB = 0.0;
 		double _lastVramBudgetMiB = 0.0;
 		std::uint32_t _sustainedBudgetPressureFrames = 0u;
+		bool _hasVramTickTime = false;
+		std::chrono::steady_clock::time_point _lastVramTickTime{};
+		std::chrono::steady_clock::time_point _lastCellSwitchTime{};
+		float _l2PressureSec = 0.0f;
+		float _reflGuardWeight = 1.0f;
 	};
 }  // namespace cs::features

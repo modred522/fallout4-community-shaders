@@ -95,9 +95,10 @@ namespace cs::baker
 		{
 			std::uint32_t baseFormId = 0;
 			std::uint32_t mswpId = 0;
+			std::int16_t colorRemapQ = -1;
 			bool operator==(const MeshKey& a_o) const noexcept
 			{
-				return baseFormId == a_o.baseFormId && mswpId == a_o.mswpId;
+				return baseFormId == a_o.baseFormId && mswpId == a_o.mswpId && colorRemapQ == a_o.colorRemapQ;
 			}
 		};
 
@@ -105,7 +106,9 @@ namespace cs::baker
 		{
 			std::size_t operator()(const MeshKey& a_k) const noexcept
 			{
-				return (static_cast<std::size_t>(a_k.baseFormId) << 32) ^ static_cast<std::size_t>(a_k.mswpId);
+				std::size_t h = (static_cast<std::size_t>(a_k.baseFormId) << 32) ^ static_cast<std::size_t>(a_k.mswpId);
+				h ^= static_cast<std::size_t>(static_cast<std::uint16_t>(a_k.colorRemapQ)) * 0x9E3779B97F4A7C15ull;
+				return h;
 			}
 		};
 
@@ -683,11 +686,12 @@ namespace cs::baker
 			const std::string& a_nifPath,
 			const MaterialSwapTable* a_mswp,
 			bool a_hintFoliage,
-			std::uint32_t a_maxL0Tris)
+			std::uint32_t a_maxL0Tris,
+			float a_colorRemapIndex)
 		{
 			BakedMeshResult res{};
 			LoadedNifMesh loaded;
-			if (!LoadFo4NifMesh(a_vfs, a_nifPath, a_mswp, a_hintFoliage, loaded)) {
+			if (!LoadFo4NifMesh(a_vfs, a_nifPath, a_mswp, a_hintFoliage, loaded, a_colorRemapIndex)) {
 				return res;
 			}
 
@@ -755,9 +759,9 @@ namespace cs::baker
 			// the entire Commonwealth (including high-poly UE foliage mods) cleanly inside the <= 256 MiB VRAM budget.
 			static constexpr float kFoliageAttrWeights[5]{ 0.25f, 0.25f, 0.25f, 0.05f, 0.05f };
 			if (totalSrcTris > 128u) {
-				bool anyFoliage = false;
+				bool anyFoliage = a_hintFoliage;
 				for (const auto& st : subs) {
-					if (st.mat.isFoliage || st.mat.alphaTest) {
+					if (st.mat.isFoliage) {
 						anyFoliage = true;
 						break;
 					}
@@ -791,8 +795,7 @@ namespace cs::baker
 							continue;
 						}
 						const bool isFoliageLeafCard = st.mat.alphaTest && (st.mat.isFoliage || a_hintFoliage);
-						const bool isLeafCard = st.mat.alphaTest;
-						const bool isFoliageSub = st.mat.isFoliage || isLeafCard;
+						const bool isFoliageSub = st.mat.isFoliage || isFoliageLeafCard;
 						std::size_t targetTris = std::max<std::size_t>(16u, static_cast<std::size_t>(curTris * ratio));
 						if (anyFoliage && crownBudget > 0u) {
 							if (isFoliageLeafCard) {
@@ -962,10 +965,9 @@ namespace cs::baker
 						}
 					}
 
-					// Distinguish disconnected alpha-tested leaf cards from solid bark tree trunks so solid trunks
-					// stay watertight connected cylinders instead of getting shredded into disconnected triangles.
-					const bool isLeafCard = st.mat.alphaTest;
-					const bool isFoliageSub = st.mat.isFoliage || isLeafCard;
+					// Distinguish disconnected alpha-tested leaf cards from solid bark tree trunks & architectural cutout decals.
+					const bool isLeafCard = isFoliageLeafCard;
+					const bool isFoliageSub = st.mat.isFoliage || isFoliageLeafCard;
 					const std::size_t targetIdx = std::max<std::size_t>(12u, (curTris * 36u / 100u) * 3u);
 					std::vector<std::uint32_t> simp(st.indices.size());
 					float relErr = 0.0f;
@@ -1279,10 +1281,11 @@ namespace cs::baker
 				// Phase FL1b: Exact 1.00x original-resolution alpha coverage on mip 0 & mip 1 (145m..500m matches Near LOD0
 				// laciness & branch negative space 1:1!), with only restrained sub-pixel compensation on far mips >= 2.
 				const float farBoost = (m <= 1u) ? 1.0f : (1.0f + 0.06f * static_cast<float>(m - 1u));
+				const float covUpper = std::max(targetCov, std::min(targetCov * 1.32f, 0.92f));
 				const float mipTargetCov = std::clamp(
 					targetCov * farBoost,
 					targetCov,
-					std::min(targetCov * 1.32f, 0.56f));
+					(targetCov <= 0.56f) ? std::min(covUpper, 0.56f) : covUpper);
 				float lo = 0.35f;
 				float hi = (im->width <= 4u) ? 4.0f : 10.0f;
 				for (int iter = 0; iter < 10; ++iter) {
@@ -1612,13 +1615,17 @@ namespace cs::baker
 		a_report = {};
 		const auto tMeshStart = Clock::now();
 
-		// 1. Collect unique (baseFormId, mswpId) pairs referenced by world placements.
+		// 1. Collect unique (baseFormId, mswpId, colorRemapQ) keys referenced by world placements.
+		auto quantizeRemap = [](float a_v) noexcept -> std::int16_t {
+			return (a_v >= 0.0f) ? static_cast<std::int16_t>(std::lround(std::clamp(a_v, 0.0f, 1.0f) * 1000.0f)) : static_cast<std::int16_t>(-1);
+		};
 		std::unordered_map<MeshKey, std::uint32_t, MeshKeyHash> uniqueMap;
 		struct MeshJob
 		{
 			MeshKey key;
 			std::string nifPath;
 			const MaterialSwapTable* mswp = nullptr;
+			float colorRemapIndex = -1.0f;
 			bool hintFoliage = false;
 			std::uint32_t instanceCount = 0;
 		};
@@ -1626,7 +1633,7 @@ namespace cs::baker
 		jobs.reserve(4096);
 
 		for (const auto& wp : a_scene.placements) {
-			const MeshKey k{ wp.baseFormId, wp.materialSwapId };
+			const MeshKey k{ wp.baseFormId, wp.materialSwapId, quantizeRemap(wp.colorRemapIndex) };
 			auto [it, inserted] = uniqueMap.emplace(k, static_cast<std::uint32_t>(jobs.size()));
 			if (inserted) {
 				const auto bit = a_scene.baseObjects.find(wp.baseFormId);
@@ -1641,6 +1648,7 @@ namespace cs::baker
 						j.mswp = &mit->second;
 					}
 				}
+				j.colorRemapIndex = wp.colorRemapIndex;
 				j.hintFoliage = wp.isTree;
 				j.instanceCount = 1;
 				jobs.push_back(std::move(j));
@@ -1666,7 +1674,8 @@ namespace cs::baker
 						break;
 					}
 					const MeshJob& j = jobs[idx];
-					meshResults[idx] = BakeSingleMeshDag(a_vfs, j.nifPath, j.mswp, j.hintFoliage, a_options.maxL0TrisPerMesh);
+					meshResults[idx] = BakeSingleMeshDag(
+						a_vfs, j.nifPath, j.mswp, j.hintFoliage, a_options.maxL0TrisPerMesh, j.colorRemapIndex);
 				}
 			});
 		}
@@ -1758,7 +1767,7 @@ namespace cs::baker
 		std::vector<cs::nanite::SnanInstance> globalInstances;
 		globalInstances.reserve(a_scene.placements.size());
 		for (const auto& wp : a_scene.placements) {
-			const MeshKey k{ wp.baseFormId, wp.materialSwapId };
+			const MeshKey k{ wp.baseFormId, wp.materialSwapId, quantizeRemap(wp.colorRemapIndex) };
 			const auto uit = uniqueMap.find(k);
 			if (uit == uniqueMap.end()) {
 				continue;

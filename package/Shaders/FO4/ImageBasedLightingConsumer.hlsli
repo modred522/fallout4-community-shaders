@@ -48,7 +48,9 @@ namespace FO4IBL
 	{
 		[branch] if (!SharedData::iblSettings.EnableIBL) return vanillaAmbient;
 		float3 position = FO4Forward::WorldPosition(screenPosition);
-		float3 normal = -normalize(cross(ddx_coarse(position), ddy_coarse(position)));
+		float3 geoCross = cross(ddx_coarse(position), ddy_coarse(position));
+		float geoLenSq = dot(geoCross, geoCross);
+		float3 normal = (geoLenSq > 1e-10) ? (-geoCross * rsqrt(geoLenSq)) : float3(0.0, 0.0, 1.0);
 		return ImageBasedLighting::GetDiffuseIBL(FO4SharedData::GetAmbientLinear(normal), -normal);
 	}
 

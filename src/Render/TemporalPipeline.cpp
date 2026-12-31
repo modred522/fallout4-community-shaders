@@ -430,9 +430,9 @@ namespace cs::render
 		requested.frameGenerationEligible =
 			frameGeneration && frameGeneration->GetState().IsActive();
 		requested.hdrDisplay = hdrDisplay->GetState().IsActive();
-		// Honor HighFpsPhysicsFix FlipModelBorderless only when no standalone device-creation mod (e.g. Upscaling.dll) is installed.
+		// Honor HighFpsPhysicsFix FlipModelBorderless only when enabled, healthy, and no standalone device-creation mod (e.g. Upscaling.dll) is installed.
 		requested.flipModelBorderless =
-			highFps && highFps->GetState().IsActive() && highFps->GetSettings().FlipModelBorderless &&
+			highFps && highFps->IsRuntimeActive() && highFps->GetSettings().FlipModelBorderless &&
 			(!upscaling || cs::compat::Find(*upscaling) == nullptr);
 		if (upscaling) {
 			_impl->requestedRenderSettings = upscaling->settings;

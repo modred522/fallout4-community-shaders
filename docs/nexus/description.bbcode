@@ -11,11 +11,11 @@
 [list]
 [*][b]Atmosphere:[/b] Physical sky scattering, 3D volumetric low clouds + photographic upper cloud genera, 3D Beer Shadow Map crepuscular rays, physical height/froxel fog, cinematic room-scale interior volumetrics, and dynamic 3D branching storm lightning.[/*]
 [*][b]Rain & Wetness:[/b] GPU-instanced 3D rain streaks, world-locked impact splashes, distant volumetric rain curtains, deferred porous surface wetness, standing puddles, 4-layer raindrop/wind ripples, and all-weather roof occlusion.[/*]
-[*][b]Sky Sync & Volumetric Shadows:[/b] Celestial sun/moon/godray synchronization with Weather Core, plus soft sun shadows on surfaces, water, and effects.[/*]
+[*][b]Sky Sync & Physical Shadows:[/b] Celestial sun/moon/godray synchronization with Weather Core, plus soft physical sun shadows on surfaces, water, and effects.[/*]
 [/list]
 [b]● Lighting & Reflections[/b]
 [list]
-[*][b]Global Illumination & Screen Space GI:[/b] Real-time 3-cascade DDGI indirect bounce with solid-voxel wall occlusion, VB-GTAO, and bent-normal indirect lighting.[/*]
+[*][b]Global Illumination, Screen Space GI & Optional DXR 1.1 Ray Tracing:[/b] Real-time 3-cascade DDGI indirect bounce with solid-voxel wall occlusion, VB-GTAO, bent-normal GI, and optional D3D12 DXR 1.1 hardware ray tracing (sun/local soft shadows, multi-bounce RTGI, GGX reflections, and radiance cache).[/*]
 [*][b]Skylighting, Dynamic Cubemaps & IBL:[/b] GPU occluder skylighting, real-time environment reflections, and spherical-harmonics ambient lighting.[/*]
 [*][b]Screen Space Reflections:[/b] Multi-pass Hi-Z SSR with temporal resolve, spatial denoising, and separate deferred/water passes.[/*]
 [*][b]Light Limit Fix & Screen Space Shadows:[/b] Clustered forward lights and local shadows for effects, glass, rain, and water, plus fine contact shadows.[/*]
@@ -32,6 +32,7 @@
 [list]
 [*][b]Scene Engine (CWMeshBaker):[/b] GPU-driven meshlet culling, distant grass, unified distant terrain PBR, and high-FPS physics decoupling.[/*]
 [*][b]Post Processing:[/b] Physical auto exposure, local exposure, fused half-res bloom, physical lens flare & DoF, ACES / GT7 tonemapping, and open-license film LUTs.[/*]
+[*][b]Tactical Optics:[/b] Physical Gen 3+ night vision (P43 Green / P45 White) and LWIR thermal / ENVG-B Fusion imaging with seamless vanilla night-vision replacement.[/*]
 [*][b]Upscaling, Frame Generation & HDR Display:[/b] TAA, FSR 3/4, DLSS, Multi Frame Generation, NVIDIA Reflex / AMD Anti-Lag 2, Motion Vector Fixes, and HDR10 output.[/*]
 [/list]
 
@@ -42,18 +43,21 @@
 [*][b]Recommended:[/b] [url=https://www.nexusmods.com/fallout4/mods/84214]Addictol[/url] for engine fixes.[/*]
 [*][b]GPU:[/b] Upscaling and frame generation need DX12; DLSS needs NVIDIA RTX, FSR 4 a compatible Radeon.[/*]
 [/list]
-Install the main package with your mod manager (and optionally the separate Upscaling Runtimes pack if you plan to enable DLSS, FSR 3/4, or Frame Generation), remove official FO4CommunityShaders.dll if installed, launch through F4SE, and press [b]Shift+F2[/b] in-game to configure Commonwealth Shaders (no external UI mod required).
+Install the main package with your mod manager (DX12 Agility SDK and dxcompiler.dll are optional — all SM6.6 shaders are precompiled in the main pack; install the separate Upscaling Runtimes pack only if you plan to enable DLSS, FSR 3/4, or Frame Generation), remove official FO4CommunityShaders.dll if installed, launch through F4SE, and press [b]Shift+F2[/b] in-game to configure Commonwealth Shaders (no external UI mod required).
 
 [size=5][color=#42FA60][b]✦ COMPATIBILITY[/b][/color][/size]
-When a conflicting mod is installed, Commonwealth Shaders disables overlapping features and reports it under [b]Home > Compatibility[/b]:
+When a conflicting mod is installed, Commonwealth Shaders yields overlapping features automatically and reports the notice on the affected module page and in [b]CommonwealthShaders.log[/b]:
 [list]
-[*][b]Fallout 4 Community Shaders (FO4CommunityShaders.dll)[/b] ► Mutually exclusive; all features off.[/*]
-[*][b]ENB[/b] and [b]Cloud Shadows (Asciim0v)[/b] ► Not supported; all features off.[/*]
+[*][b]Fallout 4 Community Shaders (FO4CommunityShaders.dll)[/b] ► Mutually exclusive; all hooks skipped.[/*]
+[*][b]ENB[/b] and [b]Cloud Shadows (Asciim0v)[/b] ► Not supported; all hooks skipped.[/*]
 [*][b]Motion Vector Fixes[/b] ► Motion Vector Fixes off.[/*]
 [*][b]Dynamic Cubemaps F4[/b] ► Dynamic Cubemaps and Image Based Lighting off.[/*]
-[*][b]Upscaling[/b], [b]Upscaling Custom[/b], [b]Frame Generation[/b] ► HDR Display, Upscaling, Frame Generation and RenderDoc off.[/*]
+[*][b]Upscaling[/b], [b]Upscaling Custom[/b], [b]Fallout4Upscaler (OG)[/b], [b]Frame Generation[/b] ► HDR Display, Upscaling, Frame Generation and RenderDoc off.[/*]
 [*][b]Isotope[/b] ► HDR Display, Upscaling, Frame Generation and RenderDoc off, unless Isotope 1.4.0+ has Hosted Presentation on.[/*]
+[*][b]Draw Calls Reducer[/b] ► Scene Engine off.[/*]
+[*][b]High FPS Physics Fix (standalone)[/b] ► Built-in High FPS Physics Fix off.[/*]
 [*][b]RenoDX[/b] ► HDR Display off.[/*]
+[*][b]NAC X / TrueThroughScope / FakeThroughScope[/b] ► Supported natively (built-in Weather/NAC.toml + private FO4CommunityShaders.dll compat marker).[/*]
 [/list]
 
 [size=5][color=#42FA60][b]✦ FAQ[/b][/color][/size]

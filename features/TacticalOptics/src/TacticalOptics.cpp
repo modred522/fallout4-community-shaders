@@ -26,6 +26,7 @@
 #include "RE/B/BGSKeyword.h"
 #include "RE/B/BSGeometry.h"
 #include "RE/B/BSTimer.h"
+#include "RE/C/ControlMap.h"
 #include "RE/I/ImageSpaceModifierInstanceForm.h"
 #include "RE/N/NiAVObject.h"
 #include "RE/N/NiNode.h"
@@ -172,16 +173,31 @@ namespace cs::features
 			return out;
 		}
 
-		[[nodiscard]] bool MatchesHotkey(std::string_view a_spec, WPARAM a_vk) noexcept
+		[[nodiscard]] std::uint32_t PackHotkey(const ParsedHotkey& a_hk) noexcept
 		{
-			if (a_spec.empty())
+			if (a_hk.vk == 0u || a_hk.vk > 0xFFFFu)
+				return 0u;
+			std::uint32_t packed = a_hk.vk & 0xFFFFu;
+			if (a_hk.ctrl)
+				packed |= (1u << 16u);
+			if (a_hk.shift)
+				packed |= (1u << 17u);
+			if (a_hk.alt)
+				packed |= (1u << 18u);
+			return packed;
+		}
+
+		[[nodiscard]] bool MatchesPackedHotkey(std::uint32_t a_packed, WPARAM a_vk) noexcept
+		{
+			const UINT vk = a_packed & 0xFFFFu;
+			if (vk == 0u || static_cast<UINT>(a_vk) != vk)
 				return false;
-			const auto hk = ParseHotkey(a_spec);
-			if (hk.vk == 0 || static_cast<UINT>(a_vk) != hk.vk)
-				return false;
-			return KeyHeld(VK_CONTROL) == hk.ctrl &&
-			       KeyHeld(VK_SHIFT) == hk.shift &&
-			       KeyHeld(VK_MENU) == hk.alt;
+			const bool ctrl = (a_packed & (1u << 16u)) != 0u;
+			const bool shift = (a_packed & (1u << 17u)) != 0u;
+			const bool alt = (a_packed & (1u << 18u)) != 0u;
+			return KeyHeld(VK_CONTROL) == ctrl &&
+			       KeyHeld(VK_SHIFT) == shift &&
+			       KeyHeld(VK_MENU) == alt;
 		}
 
 		// ---- Cross-version (OG/NG/AE) ImageSpaceModifierInstanceForm::Apply interception ----
@@ -282,6 +298,150 @@ namespace cs::features
 		{
 			return std::isfinite(a_p.x) && std::isfinite(a_p.y) && std::isfinite(a_p.z);
 		}
+
+		[[nodiscard]] bool EqualsInsensitive(std::string_view a_a, std::string_view a_b) noexcept
+		{
+			if (a_a.size() != a_b.size())
+				return false;
+			for (std::size_t i = 0; i < a_a.size(); ++i) {
+				if (to::AsciiLower(a_a[i]) != to::AsciiLower(a_b[i]))
+					return false;
+			}
+			return true;
+		}
+
+		[[nodiscard]] bool IsExcludedBoneSubtree(std::string_view a_name) noexcept
+		{
+			constexpr std::array<std::string_view, 15> kSkipSubtree{ {
+				"camera",
+				"weapon",
+				"attach",
+				"fx",
+				"emit",
+				"light",
+				"sound",
+				"audio",
+				"decal",
+				"marker",
+				"animobject",
+				"muzzle",
+				"projectile",
+				"holster",
+				"magic",
+			} };
+			for (auto tok : kSkipSubtree) {
+				if (to::ContainsInsensitive(a_name, tok))
+					return true;
+			}
+			return false;
+		}
+
+		[[nodiscard]] bool IsStructuralOrTinyBone(std::string_view a_name) noexcept
+		{
+			if (a_name.empty())
+				return true;
+			constexpr std::array<std::string_view, 14> kExactRoots{ {
+				"root",
+				"scene root",
+				"skeleton",
+				"skeletonexport",
+				"npc",
+				"npc root",
+				"npc root [root]",
+				"com",
+				"npc com",
+				"npc com [com]",
+				"bip01",
+				"origin",
+				"characterbumper",
+				"charactercontroller",
+			} };
+			for (auto exact : kExactRoots) {
+				if (EqualsInsensitive(a_name, exact))
+					return true;
+			}
+			constexpr std::array<std::string_view, 28> kTinyOrHelper{ {
+				"finger",
+				"thumb",
+				"index",
+				"middle",
+				"ring",
+				"pinky",
+				"claw",
+				"toe",
+				"ear",
+				"eyelid",
+				"brow",
+				"lip",
+				"tongue",
+				"nose",
+				"horn",
+				"spike",
+				"antenna",
+				"helper",
+				"constraint",
+				"ragdoll",
+				"collision",
+				"target",
+				"twist",
+				"control",
+				"lagbone",
+				"bumper",
+				"skin",
+				"spit",
+			} };
+			for (auto tok : kTinyOrHelper) {
+				if (to::ContainsInsensitive(a_name, tok))
+					return true;
+			}
+			return false;
+		}
+
+		[[nodiscard]] bool IsCoreBodyBone(std::string_view a_name) noexcept
+		{
+			constexpr std::array<std::string_view, 17> kCoreTokens{ {
+				"spine",
+				"chest",
+				"torso",
+				"pelvis",
+				"body",
+				"head",
+				"neck",
+				"jaw",
+				"clavicle",
+				"shoulder",
+				"abdomen",
+				"thorax",
+				"rib",
+				"hull",
+				"chassis",
+				"carapace",
+				"core",
+			} };
+			for (auto tok : kCoreTokens) {
+				if (to::ContainsInsensitive(a_name, tok))
+					return true;
+			}
+			return false;
+		}
+
+		[[nodiscard]] bool IsHeadBone(std::string_view a_name) noexcept
+		{
+			return to::ContainsInsensitive(a_name, "head") ||
+			       to::ContainsInsensitive(a_name, "jaw") ||
+			       to::ContainsInsensitive(a_name, "skull");
+		}
+
+		[[nodiscard]] bool IsTailBone(std::string_view a_name) noexcept
+		{
+			return to::ContainsInsensitive(a_name, "tail");
+		}
+	}
+
+	void TacticalOptics::SyncCachedHotkeys(const Settings& a_settings) noexcept
+	{
+		_toggleHotkeyPacked.store(PackHotkey(ParseHotkey(a_settings.toggleHotkey)), std::memory_order_relaxed);
+		_cycleModeHotkeyPacked.store(PackHotkey(ParseHotkey(a_settings.cycleModeHotkey)), std::memory_order_relaxed);
 	}
 
 	TacticalOptics* TacticalOptics::GetSingleton()
@@ -307,6 +467,7 @@ namespace cs::features
 
 	void TacticalOptics::Load()
 	{
+		SyncCachedHotkeys(_settings);
 		InstallImadHooks();
 		if (!cs::engine::RegisterPreImagespace(*this, [this] { OnPreImagespace(); }, cs::engine::HookPriority::Late)) {
 			FailLoad("Tactical Optics needs the PreImagespace hook.");
@@ -487,41 +648,47 @@ namespace cs::features
 		const auto fs = cs::render::GetFrameState();
 		if (fs.mainOrLoading)
 			return false;
+		if (const auto* ctrl = RE::ControlMap::GetSingleton(); ctrl && ctrl->byTextEntryCount > 0)
+			return false;
 		if (const auto* ui = RE::UI::GetSingleton()) {
 			if (ui->GetMenuOpen("Console") || ui->GetMenuOpen("TerminalMenu") || ui->GetMenuOpen("PipboyMenu") || ui->GetMenuOpen("PauseMenu"))
 				return false;
 		}
 
-		const bool isToggle = MatchesHotkey(_settings.toggleHotkey, a_vk);
-		const bool isCycle = !isToggle && MatchesHotkey(_settings.cycleModeHotkey, a_vk);
+		const bool isToggle = MatchesPackedHotkey(_toggleHotkeyPacked.load(std::memory_order_relaxed), a_vk);
+		const bool isCycle = !isToggle && MatchesPackedHotkey(_cycleModeHotkeyPacked.load(std::memory_order_relaxed), a_vk);
 		if (!isToggle && !isCycle)
 			return false;
 
-		cs::render::PostToFrame([this, isToggle] {
-			const auto current = static_cast<OpticsMode>(_settings.mode);
-			std::uint32_t nextMode = 0u;
-			if (isToggle) {
-				if (current == OpticsMode::kOff) {
-					nextMode = std::clamp(
-						_lastNonZeroMode.load(std::memory_order_relaxed),
-						static_cast<std::uint32_t>(OpticsMode::kNvgGreen),
-						static_cast<std::uint32_t>(OpticsMode::kEnvgFusion));
+		try {
+			cs::render::PostToFrame([this, isToggle] {
+				const auto current = static_cast<OpticsMode>(_settings.mode);
+				std::uint32_t nextMode = 0u;
+				if (isToggle) {
+					if (current == OpticsMode::kOff) {
+						nextMode = std::clamp(
+							_lastNonZeroMode.load(std::memory_order_relaxed),
+							static_cast<std::uint32_t>(OpticsMode::kNvgGreen),
+							static_cast<std::uint32_t>(OpticsMode::kEnvgFusion));
+					} else {
+						_lastNonZeroMode.store(static_cast<std::uint32_t>(current), std::memory_order_relaxed);
+						nextMode = static_cast<std::uint32_t>(OpticsMode::kOff);
+					}
 				} else {
-					_lastNonZeroMode.store(static_cast<std::uint32_t>(current), std::memory_order_relaxed);
-					nextMode = static_cast<std::uint32_t>(OpticsMode::kOff);
+					const std::uint32_t cur = static_cast<std::uint32_t>(current);
+					nextMode = (cur == 0u || cur >= static_cast<std::uint32_t>(OpticsMode::kEnvgFusion)) ?
+					               static_cast<std::uint32_t>(OpticsMode::kNvgGreen) :
+					               (cur + 1u);
+					_lastNonZeroMode.store(nextMode, std::memory_order_relaxed);
 				}
-			} else {
-				const std::uint32_t cur = static_cast<std::uint32_t>(current);
-				nextMode = (cur == 0u || cur >= static_cast<std::uint32_t>(OpticsMode::kEnvgFusion)) ?
-				               static_cast<std::uint32_t>(OpticsMode::kNvgGreen) :
-				               (cur + 1u);
-				_lastNonZeroMode.store(nextMode, std::memory_order_relaxed);
-			}
-			toml::table patch;
-			patch.insert("Mode", std::string(to::kModeChoices[nextMode].text));
-			std::string err;
-			(void)FeatureManager::Get().CommitLiveSettings(*this, patch, settings::Scope::kImmediate, settings::Persist::kNo, "TacticalOptics::Hotkey", err);
-		});
+				toml::table patch;
+				patch.insert("Mode", std::string(to::kModeChoices[nextMode].text));
+				std::string err;
+				(void)FeatureManager::Get().CommitLiveSettings(*this, patch, settings::Scope::kImmediate, settings::Persist::kNo, "TacticalOptics::Hotkey", err);
+			});
+		} catch (...) {
+			return false;
+		}
 		return true;
 	}
 
@@ -649,6 +816,9 @@ namespace cs::features
 			++a_outActors;
 
 			// Try tight anatomical skeletal bone capsules first (accurate humanoid/power-armor/mutant/ghoul silhouettes).
+			// Require a complete humanoid core (>= 8 matched segments); partial matches on non-humanoid rigs
+			// roll back cleanly to the generic creature skeletal traversal below.
+			const std::uint32_t actorStartCapsule = a_outCount;
 			std::uint32_t addedForActor = 0u;
 			const float scale = std::clamp(root->world.scale, 0.5f, 3.0f);
 			for (const auto& seg : kBipedSegments) {
@@ -661,21 +831,178 @@ namespace cs::features
 					++addedForActor;
 				}
 			}
+			if (addedForActor > 0u && addedForActor < 8u) {
+				a_outCount = actorStartCapsule;
+				addedForActor = 0u;
+			}
 
-			// Fallback for non-humanoid creatures, robots, turrets, dogs, deathclaws: walk child BSGeometry world bounds.
+			// Generic two-pass skeletal traversal for non-humanoid creatures and articulated robots (Deathclaws,
+			// dogs, Yao Guai, Mirelurks, Radscorpions, Assaultrons, Sentry Bots, Behemoths, modded rigs):
+			// measures actual skeletal span (world.scale is 1.0 even on 3.2 m Deathclaws!) so giant-creature
+			// torsos/heads/arms get full anatomical surface coverage while keeping feet/pavement cold.
 			if (addedForActor == 0u) {
+				const auto actorPos = actor->GetPosition();
+				struct BoneItem
+				{
+					RE::NiNode* node = nullptr;
+					RE::NiNode* validParent = nullptr;
+				};
+				struct RawBoneSeg
+				{
+					RE::NiPoint3 p0;
+					RE::NiPoint3 p1;
+					float len = 0.0f;
+					bool core = false;
+					bool head = false;
+					bool tail = false;
+				};
+				std::array<BoneItem, 160> queue{};
+				std::array<RawBoneSeg, 48> segs{};
+				std::size_t qHead = 0u;
+				std::size_t qTail = 0u;
+				std::size_t segCount = 0u;
+				float minX = 1e9f, maxX = -1e9f;
+				float minY = 1e9f, maxY = -1e9f;
+				float minZ = 1e9f, maxZ = -1e9f;
+				bool haveBounds = false;
+
+				if (auto* rootNode = netimmerse_cast<RE::NiNode*>(root)) {
+					queue[qTail++] = { rootNode, nullptr };
+				}
+				const float maxReach = 480.0f * scale;
+				const float maxReachSq = maxReach * maxReach;
+				while (qHead < qTail) {
+					const BoneItem item = queue[qHead++];
+					RE::NiNode* node = item.node;
+					if (!node || node->GetAppCulled())
+						continue;
+
+					const std::string_view name = node->name.c_str() ? std::string_view(node->name.c_str()) : std::string_view{};
+					if (node != root && !name.empty() && IsExcludedBoneSubtree(name))
+						continue;
+
+					const bool isBodyBone = (node != root) && !IsStructuralOrTinyBone(name);
+					if (isBodyBone) {
+						const auto p1 = node->world.translate;
+						if (ValidPoint(p1)) {
+							const float d1x = p1.x - actorPos.x;
+							const float d1y = p1.y - actorPos.y;
+							const float d1z = p1.z - actorPos.z;
+							if ((d1x * d1x + d1y * d1y + d1z * d1z) <= maxReachSq) {
+								minX = std::min(minX, p1.x);
+								maxX = std::max(maxX, p1.x);
+								minY = std::min(minY, p1.y);
+								maxY = std::max(maxY, p1.y);
+								minZ = std::min(minZ, p1.z);
+								maxZ = std::max(maxZ, p1.z);
+								haveBounds = true;
+
+								if (item.validParent && segCount < segs.size()) {
+									const auto p0 = item.validParent->world.translate;
+									if (ValidPoint(p0)) {
+										const float d0x = p0.x - actorPos.x;
+										const float d0y = p0.y - actorPos.y;
+										const float d0z = p0.z - actorPos.z;
+										const float dx = p1.x - p0.x;
+										const float dy = p1.y - p0.y;
+										const float dz = p1.z - p0.z;
+										const float segLen = std::sqrt(dx * dx + dy * dy + dz * dz);
+										if (segLen >= 4.0f * scale && segLen <= 170.0f * scale &&
+											(d0x * d0x + d0y * d0y + d0z * d0z) <= maxReachSq &&
+											std::max(p0.z, p1.z) > actorPos.z + 4.0f) {
+											const std::string_view parentName = item.validParent->name.c_str() ?
+											                                        std::string_view(item.validParent->name.c_str()) :
+											                                        std::string_view{};
+											const bool tail = IsTailBone(name) || IsTailBone(parentName);
+											const bool head = IsHeadBone(name) || IsHeadBone(parentName);
+											const bool core = !tail && (IsCoreBodyBone(name) || IsCoreBodyBone(parentName));
+											segs[segCount++] = { p0, p1, segLen, core, head, tail };
+										}
+									}
+								}
+							}
+						}
+					}
+
+					RE::NiNode* nextParent = isBodyBone ? node : item.validParent;
+					for (const auto& child : node->children) {
+						if (!child || qTail >= queue.size())
+							continue;
+						if (auto* childNode = netimmerse_cast<RE::NiNode*>(child.get())) {
+							queue[qTail++] = { childNode, nextParent };
+						}
+					}
+				}
+
+				if (segCount > 0u) {
+					const float skelHeight = haveBounds ? std::max(0.0f, maxZ - minZ) : (115.0f * scale);
+					const float skelHoriz = haveBounds ? std::hypot(maxX - minX, maxY - minY) : (80.0f * scale);
+					const float skelSpan = std::max(skelHeight, skelHoriz * 0.72f);
+					const float creatureScale = std::clamp(skelSpan / 115.0f, 0.55f * scale, 2.8f * scale);
+
+					constexpr std::uint32_t kMaxCreatureCapsules = 30u;
+					auto emitRawSeg = [&](const RawBoneSeg& s) {
+						if (a_outCount >= kMaxThermalCapsules || addedForActor >= kMaxCreatureCapsules)
+							return;
+						float radius = 0.0f;
+						float tempBias = -0.02f;
+						if (s.head) {
+							radius = std::clamp(std::max(s.len * 0.56f, 15.0f * creatureScale), 9.0f * creatureScale, 32.0f * creatureScale);
+							tempBias = 0.04f;
+						} else if (s.core) {
+							radius = std::clamp(std::max(s.len * 0.62f, 21.0f * creatureScale), 11.0f * creatureScale, 48.0f * creatureScale);
+							tempBias = 0.02f;
+						} else if (s.tail) {
+							radius = std::clamp(s.len * 0.30f, 5.0f * creatureScale, 14.0f * creatureScale);
+							tempBias = -0.04f;
+						} else {
+							radius = std::clamp(std::max(s.len * 0.34f, 11.5f * creatureScale), 6.0f * creatureScale, 26.0f * creatureScale);
+							tempBias = -0.02f;
+						}
+						RE::NiPoint3 p0 = s.p0;
+						RE::NiPoint3 p1 = s.p1;
+						const float minEndZ = std::min(p0.z, p1.z);
+						if (minEndZ < actorPos.z + 18.0f) {
+							radius = std::min(radius, 15.0f * std::min(creatureScale, 1.45f));
+							p0.z = std::max(p0.z, actorPos.z + 6.0f);
+							p1.z = std::max(p1.z, actorPos.z + 6.0f);
+						}
+						emitCapsule(p0, p1, radius, baseTemp + tempBias, insulated);
+						++addedForActor;
+					};
+
+					// Emit head/core/limbs first so long multi-segment tails never starve torso or limbs.
+					for (std::size_t sIdx = 0u; sIdx < segCount; ++sIdx) {
+						if (!segs[sIdx].tail)
+							emitRawSeg(segs[sIdx]);
+					}
+					for (std::size_t sIdx = 0u; sIdx < segCount; ++sIdx) {
+						if (segs[sIdx].tail)
+							emitRawSeg(segs[sIdx]);
+					}
+				}
+			}
+
+			// Last-resort fallback for unrigged mechanical actors (e.g., static turrets, Eyebots):
+			// use tight BSGeometry spheres kept cleanly above ground level to avoid pavement bleed.
+			if (addedForActor == 0u) {
+				const auto actorPos = actor->GetPosition();
 				std::array<RE::NiAVObject*, 32> stack{};
 				std::size_t sp = 0u;
 				stack[sp++] = root;
 				std::uint32_t geomAdded = 0u;
-				while (sp > 0u && a_outCount < kMaxThermalCapsules && geomAdded < 10u) {
+				while (sp > 0u && a_outCount < kMaxThermalCapsules && geomAdded < 8u) {
 					RE::NiAVObject* obj = stack[--sp];
 					if (!obj || obj->GetAppCulled())
 						continue;
 					if (auto* geom = netimmerse_cast<RE::BSGeometry*>(obj)) {
 						const float r = geom->worldBound.fRadius;
 						if (std::isfinite(r) && r > 3.0f && r < 240.0f) {
-							emitCapsule(geom->worldBound.center, geom->worldBound.center, r * 0.78f, baseTemp, insulated);
+							const float effR = std::clamp(r * 0.48f, 6.0f, 55.0f);
+							auto center = geom->worldBound.center;
+							if (center.z >= actorPos.z - 20.0f && center.z < actorPos.z + effR * 0.85f)
+								center.z = actorPos.z + effR * 0.85f;
+							emitCapsule(center, center, effR, baseTemp, insulated);
 							++geomAdded;
 							++addedForActor;
 						}
@@ -687,9 +1014,8 @@ namespace cs::features
 					}
 				}
 				if (addedForActor == 0u) {
-					const auto p = actor->GetPosition();
-					const float r = std::clamp(root->worldBound.fRadius * 0.65f, 16.0f, 120.0f);
-					emitCapsule({ p.x, p.y, p.z + r * 0.5f }, { p.x, p.y, p.z + r * 1.4f }, r * 0.55f, baseTemp, insulated);
+					const float r = std::clamp(root->worldBound.fRadius * 0.45f, 14.0f, 60.0f);
+					emitCapsule({ actorPos.x, actorPos.y, actorPos.z + r * 0.9f }, { actorPos.x, actorPos.y, actorPos.z + r * 1.5f }, r * 0.45f, baseTemp, insulated);
 				}
 			}
 		}

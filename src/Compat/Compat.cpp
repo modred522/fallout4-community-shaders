@@ -103,10 +103,7 @@ namespace cs::compat
 
 	void LoadLegacyModuleMarker()
 	{
-		const bool allDisabled = std::ranges::any_of(g_findings, [](const Finding& a_finding) {
-			return a_finding.rule.features.empty();
-		});
-		if (allDisabled || ::GetModuleHandleW(L"FO4CommunityShaders.dll") != nullptr)
+		if (AllFeaturesDisabled() || ::GetModuleHandleW(L"FO4CommunityShaders.dll") != nullptr)
 			return;
 
 		HMODULE self = nullptr;
@@ -143,6 +140,13 @@ namespace cs::compat
 	std::span<const Finding> Findings() noexcept
 	{
 		return g_findings;
+	}
+
+	bool AllFeaturesDisabled() noexcept
+	{
+		return std::ranges::any_of(g_findings, [](const Finding& a_finding) {
+			return a_finding.rule.features.empty();
+		});
 	}
 
 	const Finding* Find(const Feature& a_feature) noexcept

@@ -255,10 +255,9 @@ namespace cs::features
 		return true;
 	}
 
-	void ScreenSpaceReflections::ReleaseAllTargets() noexcept
+	void ScreenSpaceReflections::ReleaseDeferredTargets() noexcept
 	{
 		_resourcesReady.store(false, std::memory_order_release);
-		ReleaseLocalHiZ();
 		_prevSceneColor.uavs = {};
 		_prevSceneColor.texture.reset();
 		_prevSceneColor.mipCount = 0;
@@ -272,21 +271,70 @@ namespace cs::features
 		_temporalMeta[1].reset();
 		_spatialTemp.reset();
 		_deferredOut.reset();
+		_debugOut.reset();
+		_colorAllocWidth = 0;
+		_colorAllocHeight = 0;
+		_historyIndex = 0;
+		_historyValid = false;
+		_lastDeferredSRV = nullptr;
+	}
+
+	bool ScreenSpaceReflections::EnsureWaterOnlyResources()
+	{
+		auto* state = cs::engine::GetGraphicsState();
+		auto* device = cs::engine::GetDevice();
+		auto* context = cs::engine::GetImmediateContext();
+		if (!state || !device || !context || !state->screenWidth || !state->screenHeight)
+			return false;
+
+		const auto res = cs::render::GetRenderResolution();
+		const UINT allocW = res.render.IsValid() ? (std::min)(res.render.width, state->screenWidth) : state->screenWidth;
+		const UINT allocH = res.render.IsValid() ? (std::min)(res.render.height, state->screenHeight) : state->screenHeight;
+		const bool halfRes = (_settings.Resolution == 0u);
+		const UINT traceW = halfRes ? ((allocW + 1u) >> 1u) : allocW;
+		const UINT traceH = halfRes ? ((allocH + 1u) >> 1u) : allocH;
+		if (!allocW || !allocH || !traceW || !traceH)
+			return false;
+
+		const UINT hizW = AlignUp(allocW, ssr::kHiZAlignment);
+		const UINT hizH = AlignUp(allocH, ssr::kHiZAlignment);
+		if (allocW != _outputWidth || allocH != _outputHeight || hizW != _hizAllocWidth || hizH != _hizAllocHeight) {
+			ReleaseLocalHiZ();
+			_lastHiZSRV = nullptr;
+			_outputWidth = allocW;
+			_outputHeight = allocH;
+			_hizAllocWidth = hizW;
+			_hizAllocHeight = hizH;
+			_prevSceneValid = false;
+		}
+		if (traceW != _traceAllocWidth || traceH != _traceAllocHeight || halfRes != _allocHalfRes) {
+			_waterRaw.reset();
+			_waterHistory[0].reset();
+			_waterHistory[1].reset();
+			_waterHistoryIndex = 0;
+			_waterHistoryValid = false;
+			_lastWaterSRV = nullptr;
+			_traceAllocWidth = traceW;
+			_traceAllocHeight = traceH;
+			_allocHalfRes = halfRes;
+		}
+		return true;
+	}
+
+	void ScreenSpaceReflections::ReleaseAllTargets() noexcept
+	{
+		ReleaseDeferredTargets();
+		ReleaseLocalHiZ();
 		_waterRaw.reset();
 		_waterHistory[0].reset();
 		_waterHistory[1].reset();
-		_debugOut.reset();
 		_outputWidth = 0;
 		_outputHeight = 0;
 		_hizAllocWidth = 0;
 		_hizAllocHeight = 0;
-		_colorAllocWidth = 0;
-		_colorAllocHeight = 0;
 		_traceAllocWidth = 0;
 		_traceAllocHeight = 0;
-		_historyIndex = 0;
 		_waterHistoryIndex = 0;
-		_lastDeferredSRV = nullptr;
 		_lastWaterSRV = nullptr;
 		_lastHiZSRV = nullptr;
 		InvalidateHistory();
@@ -395,9 +443,17 @@ namespace cs::features
 
 	void ScreenSpaceReflections::WriteSharedData(render::SharedFeatureDataCB&, render::FO4SharedDataCB& a_fo4)
 	{
-		if (!IsEnabled() || !IsInjectionOperational() ||
-			!_shadersReady.load(std::memory_order_acquire) ||
-			!_resourcesReady.load(std::memory_order_acquire)) {
+		if (!IsEnabled() || !IsInjectionOperational() || !_shadersReady.load(std::memory_order_acquire)) {
+			a_fo4.EnabledScreenSpaceReflections = 0u;
+			return;
+		}
+		if (_externalRtOverride.load(std::memory_order_acquire)) {
+			// DXR RT Reflections owns deferred t46; keep forward water SSR flag alive when WaterSSR is enabled.
+			a_fo4.EnabledScreenSpaceReflections =
+				(_settings.WaterSSR && !_failed.load(std::memory_order_acquire)) ? ssr::kSharedWaterBit : 0u;
+			return;
+		}
+		if (!_resourcesReady.load(std::memory_order_acquire)) {
 			a_fo4.EnabledScreenSpaceReflections = 0u;
 			return;
 		}
@@ -548,9 +604,88 @@ namespace cs::features
 		_deferredProduced.store(false, std::memory_order_relaxed);
 		if (_externalRtOverride.load(std::memory_order_acquire)) {
 			cs::engine::SetVanillaDeferredSSLRSuppressed(true);
-			// Release all idle SSR targets strictly on the render thread (~106-250 MiB reclaimed while RT Reflections runs).
-			if (_traceRaw || _deferredOut || _prevSceneColor.texture || _hizDepth.texture || _waterRaw || _debugOut) {
-				ReleaseAllTargets();
+			auto* context = cs::engine::GetImmediateContext();
+			auto* state = cs::engine::GetGraphicsState();
+			const bool wantWater =
+				_registrationsReady.load(std::memory_order_acquire) && context && state &&
+				IsEnabled() && IsInjectionOperational() && _settings.WaterSSR &&
+				_shadersReady.load(std::memory_order_acquire) && _noise && _constants;
+			if (!wantWater) {
+				if (_traceRaw || _deferredOut || _prevSceneColor.texture || _hizDepth.texture || _waterRaw || _debugOut) {
+					ReleaseAllTargets();
+				}
+				if (context) {
+					BindWaterOutput(context, nullptr);
+				}
+				return;
+			}
+			// Release only deferred-only SSR targets (~100-220 MiB reclaimed) while keeping forward water SSR alive!
+			if (_traceRaw || _deferredOut || _prevSceneColor.texture || _debugOut) {
+				ReleaseDeferredTargets();
+			}
+			if (!EnsureWaterOnlyResources()) {
+				return;
+			}
+			if (_hizBuiltFrame == state->frameCount) {
+				return;
+			}
+			const auto resolution = cs::render::GetRenderResolution();
+			const UINT renderW = resolution.render.width;
+			const UINT renderH = resolution.render.height;
+			const UINT traceW = _allocHalfRes ? ((renderW + 1u) >> 1u) : renderW;
+			const UINT traceH = _allocHalfRes ? ((renderH + 1u) >> 1u) : renderH;
+			const auto camera = cs::engine::GetCapturedWorldCameraRecord(cs::engine::GetFrameCount());
+			auto* canonicalDepth = cs::render::GetCanonicalSceneDepthSRV();
+			if (!renderW || !renderH || !traceW || !traceH || !camera || !canonicalDepth || !cs::render::IsSharedDataReady()) {
+				return;
+			}
+			try {
+				ID3D11ShaderResourceView* hizSRV = nullptr;
+				if (auto* sharedMin = cs::render::SharedHiZ::GetMinDepthSRV(state->frameCount)) {
+					const auto info = cs::render::SharedHiZ::GetInfo();
+					if (info.allocWidth == _hizAllocWidth && info.allocHeight == _hizAllocHeight) {
+						hizSRV = sharedMin;
+						if (_hizDepth.texture)
+							ReleaseLocalHiZ();
+					}
+				}
+				if (!hizSRV) {
+					if (!EnsureLocalHiZ())
+						return;
+					cs::engine::ComputeOMScope scope(context, 1, 5, 1, 1);
+					cs::render::ScopedComputeSharedDataBinding substrate(context);
+					ID3D11SamplerState* linearClamp = cs::render::GetLinearClampSampler();
+					context->CSSetSamplers(0, 1, &linearClamp);
+					auto* cb = _constants->CB();
+					context->CSSetConstantBuffers(0, 1, &cb);
+					ComputePasses pass(context);
+					ssr::Constants data{};
+					FillBaseConstants(data, *camera, renderW, renderH, traceW, traceH, state->frameCount);
+					const UINT activeHizW = (std::min)((renderW + 63u) & ~63u, _hizAllocWidth);
+					const UINT activeHizH = (std::min)((renderH + 63u) & ~63u, _hizAllocHeight);
+					data.PassDims[0] = activeHizW;
+					data.PassDims[1] = activeHizH;
+					_constants->Update(data);
+					pass.Run(
+						_shaders.hizBuild03.get(),
+						{ canonicalDepth },
+						{ _hizDepth.uavs[0].get(), _hizDepth.uavs[1].get(), _hizDepth.uavs[2].get(),
+							_hizDepth.uavs[3].get(), _hizMip3Staging->uav.get() },
+						activeHizW, activeHizH, 8, "SSR::HiZBuild03");
+					data.PassDims[0] = activeHizW >> 3u;
+					data.PassDims[1] = activeHizH >> 3u;
+					_constants->Update(data);
+					pass.Run(
+						_shaders.hizBuild46.get(),
+						{ _hizMip3Staging->srv.get() },
+						{ _hizDepth.uavs[4].get(), _hizDepth.uavs[5].get(), _hizDepth.uavs[6].get() },
+						activeHizW >> 3u, activeHizH >> 3u, 8, "SSR::HiZBuild46");
+					hizSRV = _hizDepth.texture->srv.get();
+				}
+				_lastHiZSRV = hizSRV;
+				_hizBuiltFrame = state->frameCount;
+			} catch (const std::exception& e) {
+				CS_LOG_EVERY_MS(L, 2000, spdlog::level::err, "SSR water-only Hi-Z build failed: {}", e.what());
 			}
 			return;
 		}
@@ -750,8 +885,11 @@ namespace cs::features
 			return;
 		}
 
+		const bool rtWaterOnly = _externalRtOverride.load(std::memory_order_acquire) &&
+		                         (_traceAllocWidth > 0u && _traceAllocHeight > 0u);
 		if (!IsEnabled() || !IsInjectionOperational() || !_settings.WaterSSR ||
-			!_shadersReady.load(std::memory_order_acquire) || !_resourcesReady.load(std::memory_order_acquire) ||
+			!_shadersReady.load(std::memory_order_acquire) ||
+			(!_resourcesReady.load(std::memory_order_acquire) && !rtWaterOnly) ||
 			_hizBuiltFrame != state->frameCount) {
 			_waterHistoryValid = false;
 			BindWaterOutput(context, nullptr);
@@ -867,6 +1005,15 @@ namespace cs::features
 			_waterFrame = state->frameCount;
 			_waterProduced.store(true, std::memory_order_relaxed);
 			BindWaterOutput(context, waterSRV);
+			if (rtWaterOnly) {
+				// Keep water temporal reprojection matrices current while deferred SSR / OnPreImagespace is paused under RT Reflections.
+				TransposeMatrix(_prevView, camera->View);
+				TransposeMatrix(_prevViewProj, camera->ViewProjection);
+				_prevPosAdjust = camera->PosAdjust;
+				_prevRenderWidth = renderW;
+				_prevRenderHeight = renderH;
+				_prevSceneValid = true;
+			}
 		} catch (const std::exception& e) {
 			_waterHistoryValid = false;
 			CS_LOG_EVERY_MS(L, 2000, spdlog::level::err, "SSR water pass failed: {}", e.what());

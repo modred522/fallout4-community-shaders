@@ -627,9 +627,9 @@ namespace cs::features::scene_engine
 		std::uint32_t shadowDrawsFrame = 0;
 		std::uint64_t totalShadowDraws = 0;
 
-		// Surgical vanilla .bto/.btt suppression tracking
+		// Surgical vanilla .bto/.btt suppression tracking (FormID-based so cross-world unload/reload never UAFs).
 		bool vanillaSuppressed = false;
-		RE::BGSTerrainManager* suppressedTerrainMgr = nullptr;
+		std::uint32_t suppressedWorldFormId = 0;
 		RE::BGSTerrainManager::CullState savedCullState{};
 		bool savedObjectsCulled = false;
 		bool savedTreesCulled = false;
@@ -832,17 +832,25 @@ namespace cs::features::scene_engine
 				objNode->SetAppCulled(savedObjectsCulled);
 			if (auto* treeNode = RE::BGSTerrainManager::GetTreesNode())
 				treeNode->SetAppCulled(savedTreesCulled);
-			if (suppressedTerrainMgr) {
-				suppressedTerrainMgr->activeCullState = savedCullState;
-				suppressedTerrainMgr->needsImmediateUpdate = true;
+			if (suppressedWorldFormId != 0) {
+				if (auto* world = RE::TESForm::GetFormByID<RE::TESWorldSpace>(suppressedWorldFormId);
+					world && world->terrainManager) {
+					world->terrainManager->activeCullState = savedCullState;
+					world->terrainManager->needsImmediateUpdate = true;
+				}
 			}
 			vanillaSuppressed = false;
-			suppressedTerrainMgr = nullptr;
+			suppressedWorldFormId = 0;
 			L->info("DistantNanitePass: restored vanilla .bto/.btt LOD nodes.");
 		}
 
 		void SuppressVanillaLod(RE::TESWorldSpace* a_targetWorld) noexcept
 		{
+			const std::uint32_t targetId = a_targetWorld ? a_targetWorld->GetFormID() : 0u;
+			if (vanillaSuppressed && suppressedWorldFormId != 0 && suppressedWorldFormId != targetId) {
+				RestoreVanillaLodNow();
+			}
+
 			auto* objNode = RE::BGSTerrainManager::GetObjectsNode();
 			auto* treeNode = RE::BGSTerrainManager::GetTreesNode();
 			auto* tm = a_targetWorld ? a_targetWorld->terrainManager : nullptr;
@@ -852,7 +860,9 @@ namespace cs::features::scene_engine
 				savedTreesCulled = treeNode ? treeNode->GetAppCulled() : false;
 				if (tm) {
 					savedCullState = tm->activeCullState;
-					suppressedTerrainMgr = tm;
+					suppressedWorldFormId = targetId;
+				} else {
+					suppressedWorldFormId = 0;
 				}
 				vanillaSuppressed = true;
 				L->info("DistantNanitePass: suppressed vanilla .bto/.btt LOD (keeping GetLandNode & GetWaterNode intact).");

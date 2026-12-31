@@ -208,9 +208,11 @@ namespace cs::baker
 		bool ParseBgsmV2(
 			const std::vector<std::uint8_t>& a_bytes,
 			ResolvedMaterialDesc& a_mat,
-			bool& a_outPureAlphaBlend)
+			bool& a_outPureAlphaBlend,
+			bool& a_outIsDecal)
 		{
 			a_outPureAlphaBlend = false;
+			a_outIsDecal = false;
 			if (a_bytes.size() < 72 || std::memcmp(a_bytes.data(), "BGSM", 4) != 0) {
 				return false;
 			}
@@ -237,10 +239,13 @@ namespace cs::baker
 				return false;
 			}
 
-			// Skip pure translucent glass/decals/refractive materials from opaque distant G-Buffer.
-			if ((blend0 != 0 && alphaTest == 0) || refr != 0 || decal != 0 || alpha < 0.2f) {
+			// Skip pure translucent glass, refractive surfaces, non-zwrite overlays, and alpha-blended decals;
+			// keep opaque/alpha-tested zWrite architectural decals (e.g. WindowSheetDeco01/03, WindowFrameDecal01/02/03,
+			// HitTechGlass_01, brick edges, signage) so distant skyscrapers retain windows and facade trim!
+			if ((blend0 != 0 && alphaTest == 0) || (decal != 0 && blend0 != 0) || refr != 0 || zWrite == 0 || alpha < 0.2f) {
 				a_outPureAlphaBlend = true;
 			}
+			a_outIsDecal = (decal != 0);
 
 			a_mat.uvOffset[0] = uvOff[0];
 			a_mat.uvOffset[1] = uvOff[1];
@@ -454,7 +459,8 @@ namespace cs::baker
 		const std::string& a_nifPath,
 		const MaterialSwapTable* a_mswp,
 		bool a_hintFoliage,
-		LoadedNifMesh& a_out)
+		LoadedNifMesh& a_out,
+		float a_colorRemapIndex)
 	{
 		a_out = {};
 		std::vector<std::uint8_t> bytes;
@@ -663,6 +669,7 @@ namespace cs::baker
 			ResolvedMaterialDesc mat{};
 			mat.isFoliage = a_hintFoliage;
 			bool pureAlphaBlend = false;
+			bool isDecalShape = false;
 
 			if (const auto ait = alphas.find(a_sh.alphaRef); ait != alphas.end()) {
 				if (ait->second.alphaBlend && !ait->second.alphaTest) {
@@ -683,6 +690,7 @@ namespace cs::baker
 			const ParsedShaderProp& sp = sit->second;
 			const bool shaderUsesVertexColors = ((sp.sf2 & (1u << 5)) != 0);
 			std::string resolvedBgsm;
+			float mswpColorRemap = -1.0f;
 			{
 				if ((sp.sf2 & (1u << 4)) != 0) {
 					mat.twoSided = true;
@@ -706,7 +714,12 @@ namespace cs::baker
 					std::string normMat = VirtualFileSystem::NormalizeAssetPath(sp.materialPath, "materials");
 					if (a_mswp) {
 						if (const auto rIt = a_mswp->replacements.find(normMat); rIt != a_mswp->replacements.end()) {
-							normMat = rIt->second;
+							if (!rIt->second.replacementPath.empty()) {
+								normMat = rIt->second.replacementPath;
+							}
+							if (rIt->second.colorRemapIndex >= 0.0f) {
+								mswpColorRemap = rIt->second.colorRemapIndex;
+							}
 						}
 					}
 					resolvedBgsm = normMat;
@@ -717,11 +730,20 @@ namespace cs::baker
 					std::vector<std::uint8_t> bgsmBytes;
 					if (a_vfs.ReadFile(normMat, bgsmBytes)) {
 						bool bgsmBlend = false;
-						ParseBgsmV2(bgsmBytes, mat, bgsmBlend);
+						bool bgsmDecal = false;
+						ParseBgsmV2(bgsmBytes, mat, bgsmBlend, bgsmDecal);
 						if (bgsmBlend) {
 							pureAlphaBlend = true;
 						}
+						if (bgsmDecal) {
+							isDecalShape = true;
+						}
 					}
+				}
+				if (mswpColorRemap >= 0.0f) {
+					mat.grayscaleToPaletteScale = std::clamp(mswpColorRemap, 0.0f, 1.0f);
+				} else if (a_colorRemapIndex >= 0.0f) {
+					mat.grayscaleToPaletteScale = std::clamp(a_colorRemapIndex, 0.0f, 1.0f);
 				}
 				if (mat.diffuseTex.empty() && sp.texSetRef >= 0) {
 					if (const auto tit = texSets.find(sp.texSetRef); tit != texSets.end()) {
@@ -795,10 +817,6 @@ namespace cs::baker
 
 				MeshVertex mv{};
 				TransformPoint(a_worldMat, lp, mv.pos);
-				for (int k = 0; k < 3; ++k) {
-					minB[k] = std::min(minB[k], mv.pos[k]);
-					maxB[k] = std::max(maxB[k], mv.pos[k]);
-				}
 
 				if (hasNormal && normOff + 3 <= vertSize) {
 					const float ln[3]{
@@ -807,6 +825,20 @@ namespace cs::baker
 						(static_cast<float>(vp[normOff + 2]) / 255.0f) * 2.0f - 1.0f,
 					};
 					TransformNormal(a_worldMat, ln, mv.normal);
+					// Architectural cutout decals (e.g. WindowSheetDeco/WindowFrameDecal/HitTechGlass) sit coplanar with
+					// walls and rely on DFPrepass DepthBias; nudge 0.8 FO4 units (~1.1 cm) outward so distant Reverse-Z
+					// & UNORM16 cluster quantization never Z-fight the underlying wall.
+					if (isDecalShape) {
+						constexpr float kDecalNormalBiasUnits = 0.8f;
+						mv.pos[0] += mv.normal[0] * kDecalNormalBiasUnits;
+						mv.pos[1] += mv.normal[1] * kDecalNormalBiasUnits;
+						mv.pos[2] += mv.normal[2] * kDecalNormalBiasUnits;
+					}
+				}
+
+				for (int k = 0; k < 3; ++k) {
+					minB[k] = std::min(minB[k], mv.pos[k]);
+					maxB[k] = std::max(maxB[k], mv.pos[k]);
 				}
 
 				if (hasUv && uvOff + 4 <= vertSize) {
