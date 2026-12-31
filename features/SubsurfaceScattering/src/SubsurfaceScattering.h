@@ -44,6 +44,16 @@ namespace cs::features
 		std::span<const FeatureDebugView> GetDebugViews() const noexcept override;
 		void SetDebugView(std::string_view) noexcept override;
 		FullscreenDebugData GetFullscreenDebugData() const noexcept override;
+		// True when sunlit skin transmission is active and a skin mesh was drawn within the last 2 frames,
+		// so vanilla focus shadow maps are still needed by MeasureFocusMap even under DXR Sun Shadows.
+		[[nodiscard]] bool NeedsFocusShadows() const noexcept
+		{
+			if (!TransmissionOn())
+				return false;
+			const auto frame = cs::engine::GetFrameCount();
+			const auto skinFrame = _skinFrame.load(std::memory_order_relaxed);
+			return skinFrame != UINT32_MAX && frame >= skinFrame && (frame - skinFrame) <= 2u;
+		}
 		using Settings = subsurface_scattering::Settings;
 
 	private:

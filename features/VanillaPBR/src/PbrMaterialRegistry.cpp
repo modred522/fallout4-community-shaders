@@ -382,6 +382,7 @@ namespace cs::features::vanilla_pbr
 			std::unique_lock cacheLock(_cacheMutex);
 			_slotCache.clear();
 		}
+		_scanGeneration.fetch_add(1u, std::memory_order_release);
 		if (a_log && count > 0u)
 			a_log->info("Unified PBR: loaded {} sidecar JSON material overrides from {}", count, a_root.string());
 		return count;
@@ -549,38 +550,86 @@ namespace cs::features::vanilla_pbr
 		if ((isTreeAnim && isAlphaTest) || isTwoSidedBacklitLeaf)
 			return 0.0f;
 
+		auto* reg = GetSingleton();
 		const auto* specTex = material->smoothnessSpecMaskTexture.get();
-		const std::string_view specName = specTex ? specTex->GetName() : std::string_view{};
 		const auto* diffTex = material->diffuseTexture.get();
+		const auto feat = material->GetFeature();
+		const RE::NiTexture* envTex =
+			(feat == RE::BSShaderMaterial::Feature::kEnvmap) ?
+				static_cast<const RE::BSLightingShaderMaterialEnvmap*>(material)->envTexture.get() :
+				nullptr;
+
+		// Phase P5-B (C-9): Lock-free thread-local direct-mapped cache keyed by (material*, bgsm ptr, texture ptrs,
+		// scan generation) avoids per-draw mutexes, string hashing, ContainsInsensitive, and GetTextureFormat().
+		struct ClassifyCacheEntry
+		{
+			std::uint64_t generation = 0u;
+			const void* material = nullptr;
+			const char* bgsmPtr = nullptr;
+			const void* specTex = nullptr;
+			const void* diffTex = nullptr;
+			const void* envTex = nullptr;
+			float laneCode = 0.0f;
+			std::uint8_t counterKind = 0u;  // 0=none, 1=L1 ORM, 2=L2 JSON
+		};
+		constexpr std::size_t kClassifyCacheSize = 1024u;
+		thread_local std::array<ClassifyCacheEntry, kClassifyCacheSize> t_classifyCache{};
+
+		const std::uint64_t gen = reg->_scanGeneration.load(std::memory_order_acquire);
+		const char* bgsmPtr = !a_property.rootName.empty() ? a_property.rootName.c_str() : a_property.name.c_str();
+		const std::uintptr_t h =
+			(reinterpret_cast<std::uintptr_t>(material) >> 4) ^
+			(reinterpret_cast<std::uintptr_t>(specTex) >> 3) ^
+			(reinterpret_cast<std::uintptr_t>(diffTex) >> 5) ^
+			(reinterpret_cast<std::uintptr_t>(envTex) >> 4);
+		auto& slot = t_classifyCache[(h * 0x9e3779b97f4a7c15ULL >> 54) & (kClassifyCacheSize - 1u)];
+		if (slot.generation == gen &&
+			slot.material == material &&
+			slot.bgsmPtr == bgsmPtr &&
+			slot.specTex == specTex &&
+			slot.diffTex == diffTex &&
+			slot.envTex == envTex) {
+			if (slot.counterKind == 1u)
+				reg->_l1OrmDraws.fetch_add(1u, std::memory_order_relaxed);
+			else if (slot.counterKind == 2u)
+				reg->_l2JsonDraws.fetch_add(1u, std::memory_order_relaxed);
+			return slot.laneCode;
+		}
+
+		const std::string_view specName = specTex ? specTex->GetName() : std::string_view{};
 		const std::string_view diffName = diffTex ? diffTex->GetName() : std::string_view{};
 		const bool isDirectOrm = IsTruePbrTexture(specTex);
 
-		auto* reg = GetSingleton();
+		float resolvedLane = 0.0f;
+		std::uint8_t counterKind = 0u;
 		if (reg->_overrideCount.load(std::memory_order_acquire) > 0u) {
 			const std::string_view bgsmName = !a_property.rootName.empty() ? std::string_view(a_property.rootName) : std::string_view(a_property.name);
 			if (const float jsonLane = reg->LookupOverrideSlotCached(bgsmName, specName, diffName); jsonLane >= kPbrLaneCodeJsonBase) {
 				reg->_l2JsonDraws.fetch_add(1u, std::memory_order_relaxed);
-				return isDirectOrm ? (kPbrLaneCodeJsonOrmBase + (jsonLane - kPbrLaneCodeJsonBase)) : jsonLane;
+				resolvedLane = isDirectOrm ? (kPbrLaneCodeJsonOrmBase + (jsonLane - kPbrLaneCodeJsonBase)) : jsonLane;
+				counterKind = 2u;
 			}
 		}
 
-		if (isDirectOrm) {
+		if (counterKind == 0u && isDirectOrm) {
 			reg->_l1OrmDraws.fetch_add(1u, std::memory_order_relaxed);
-			return kPbrLaneCodeTruePbrOrm;
+			resolvedLane = kPbrLaneCodeTruePbrOrm;
+			counterKind = 1u;
 		}
 
-		if (material->GetFeature() == RE::BSShaderMaterial::Feature::kEnvmap) {
-			const auto* envMat = static_cast<const RE::BSLightingShaderMaterialEnvmap*>(material);
-			if (const auto* envTex = envMat->envTexture.get(); envTex && reg->IsDielectricCubemapCached(envTex->GetName()))
-				return kPbrLaneCodeVanillaDielectric;
-			// Phase PBR-L0b: Protect opaque glass/lens/terminal screen materials (SolidGlass01, HitTechGlass_01,
-			// PipScreenTerminals, ReflexGlass, etc., envScale=2..5) from high-envScale chrome conductor lift.
-			if ((!specName.empty() && ContainsInsensitive(specName, "glass")) ||
-				(!diffName.empty() && ContainsInsensitive(diffName, "pipboyscreen")))
-				return kPbrLaneCodeVanillaDielectric;
+		if (counterKind == 0u && feat == RE::BSShaderMaterial::Feature::kEnvmap) {
+			if (envTex && reg->IsDielectricCubemapCached(envTex->GetName())) {
+				resolvedLane = kPbrLaneCodeVanillaDielectric;
+			} else if ((!specName.empty() && ContainsInsensitive(specName, "glass")) ||
+					   (!diffName.empty() && ContainsInsensitive(diffName, "pipboyscreen"))) {
+				// Phase PBR-L0b: Protect opaque glass/lens/terminal screen materials (SolidGlass01, HitTechGlass_01,
+				// PipScreenTerminals, ReflexGlass, etc., envScale=2..5) from high-envScale chrome conductor lift.
+				resolvedLane = kPbrLaneCodeVanillaDielectric;
+			}
 		}
 
-		return 0.0f;
+		slot = { gen, material, bgsmPtr, specTex, diffTex, envTex, resolvedLane, counterKind };
+		return resolvedLane;
 	}
 
 	float PbrMaterialRegistry::ClassifyDraw(cs::engine::PrepassDrawContext& a_draw) noexcept

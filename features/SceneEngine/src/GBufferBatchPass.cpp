@@ -21,6 +21,7 @@
 #include "World/Weather/Core.h"
 
 #include <DirectXMath.h>
+#include <d3d11_1.h>
 #include <winrt/base.h>
 
 #include <algorithm>
@@ -107,6 +108,26 @@ namespace cs::features::scene_engine
 			}
 			return false;
 		}
+
+		[[nodiscard]] bool AabbOutsideFrustum(
+			const DirectX::XMFLOAT4 (&a_planes)[6],
+			const float (&a_min)[3],
+			const float (&a_max)[3]) noexcept
+		{
+			for (const auto& p : a_planes) {
+				const float px = p.x >= 0.0f ? a_max[0] : a_min[0];
+				const float py = p.y >= 0.0f ? a_max[1] : a_min[1];
+				const float pz = p.z >= 0.0f ? a_max[2] : a_min[2];
+				if (p.x * px + p.y * py + p.z * pz + p.w < 0.0f)
+					return true;
+			}
+			return false;
+		}
+
+		// 256-byte (16 float4) alignment required by ID3D11DeviceContext1::VSSetConstantBuffers1.
+		constexpr std::uint32_t kDrawRingStrideBytes = 256u;
+		constexpr std::uint32_t kDrawRingStrideWords = kDrawRingStrideBytes / sizeof(std::uint32_t);
+		constexpr UINT kDrawRingConstantsPerSlot = 16u;
 	}
 
 	struct GBufferBatchPass::Impl
@@ -131,6 +152,9 @@ namespace cs::features::scene_engine
 
 		std::unique_ptr<buffer::ConstantBuffer> cullCB;
 		std::unique_ptr<buffer::ConstantBuffer> drawCB;
+		winrt::com_ptr<ID3D11Buffer> drawRingCB;
+		ID3D11DeviceContext* cachedCtxRaw = nullptr;
+		winrt::com_ptr<ID3D11DeviceContext1> cachedCtx1;
 		std::unique_ptr<buffer::ConstantBuffer> cameraCB;
 		std::unique_ptr<buffer::StructuredBuffer> bucketBase;
 		std::unique_ptr<buffer::StructuredBuffer> visibleChunks;
@@ -138,6 +162,13 @@ namespace cs::features::scene_engine
 
 		winrt::com_ptr<ID3D11Buffer> drawArgs;
 		winrt::com_ptr<ID3D11UnorderedAccessView> drawArgsUAV;
+
+		// Persistent CPU scratch & dirty-tracking buffers (0 per-frame heap allocations & 0 steady-state CB uploads).
+		std::vector<std::uint32_t> baseTableScratch;
+		std::vector<std::uint32_t> uploadedBaseTable;
+		std::vector<std::uint32_t> drawRingStaging;
+		std::vector<std::uint32_t> argsScratch;
+		std::vector<std::uint8_t> bucketVisibleScratch;
 
 		std::atomic<std::uint32_t> gpuDraws{ 0 };
 		std::atomic<std::uint32_t> l2Draws{ 0 };
@@ -273,6 +304,16 @@ namespace cs::features::scene_engine
 				drawCB->SetName("SceneEngine/GBufferDraw.CB");
 				cameraCB->SetName("SceneEngine/GBufferCamera.CB");
 
+				// Static DEFAULT 256B-aligned ring CB updated ONLY when bucket topology changes (0 Map/UpdateSubresource per frame!).
+				D3D11_BUFFER_DESC ringDesc{};
+				ringDesc.ByteWidth = MaterialBucketPool::kMaxBuckets * kDrawRingStrideBytes;
+				ringDesc.Usage = D3D11_USAGE_DEFAULT;
+				ringDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+				if (SUCCEEDED(device->CreateBuffer(&ringDesc, nullptr, drawRingCB.put()))) {
+					render::annotation::SetName(drawRingCB.get(), "SceneEngine/GBufferDrawRing.CB");
+				}
+				uploadedBaseTable.clear();
+
 				D3D11_BUFFER_DESC baseDesc{};
 				baseDesc.ByteWidth = MaterialBucketPool::kMaxBuckets * sizeof(std::uint32_t);
 				baseDesc.Usage = D3D11_USAGE_DEFAULT;
@@ -354,6 +395,10 @@ namespace cs::features::scene_engine
 		_impl->depthReadOnlyLessEqual = nullptr;
 		_impl->cullCB.reset();
 		_impl->drawCB.reset();
+		_impl->drawRingCB = nullptr;
+		_impl->cachedCtxRaw = nullptr;
+		_impl->cachedCtx1 = nullptr;
+		_impl->uploadedBaseTable.clear();
 		_impl->cameraCB.reset();
 		_impl->bucketBase.reset();
 		_impl->visibleChunks.reset();
@@ -417,8 +462,12 @@ namespace cs::features::scene_engine
 		const std::uint32_t extraRtvCount = engine::PopulatePrepassExtraTargetRTVs(rtvs);
 		const UINT rtvCount = (std::max)(6u, extraRtvCount);
 
-		// Build compact per-bucket chunk base table & zero-latency CPU frustum pre-cull over resident leaves.
-		std::vector<std::uint32_t> baseTable(bucketHighWater, 0u);
+		auto& impl = *_impl;
+
+		// Build compact per-bucket chunk base table & zero-latency CPU frustum pre-cull over per-bucket AABBs
+		// (~600 AABBs instead of ~15,000 leaf spheres, zero per-frame heap allocations).
+		auto& baseTable = impl.baseTableScratch;
+		baseTable.assign(bucketHighWater, 0u);
 		std::uint32_t totalChunks = 0u;
 		for (const auto& d : activeBuckets) {
 			if (d.bucketId < bucketHighWater) {
@@ -441,21 +490,50 @@ namespace cs::features::scene_engine
 		DirectX::XMFLOAT4 frustumPlanes[6]{};
 		ExtractWorldFrustumPlanes(currVPT, a_camera.PosAdjust, frustumPlanes);
 
-		std::vector<std::uint8_t> bucketInFrustum(bucketHighWater, 0u);
-		for (const auto& leaf : a_buckets.GetLeafBounds()) {
-			if (leaf.bucketId >= bucketHighWater || bucketInFrustum[leaf.bucketId])
+		auto& bucketInFrustum = impl.bucketVisibleScratch;
+		bucketInFrustum.assign(bucketHighWater, 0u);
+		const auto& groupedLeaves = a_buckets.GetGroupedLeafBounds();
+		for (const auto& d : activeBuckets) {
+			if (d.bucketId >= bucketHighWater)
 				continue;
-			if (!SphereOutsideFrustum(frustumPlanes, leaf.bound))
-				bucketInFrustum[leaf.bucketId] = 1u;
+			if (!d.hasBounds) {
+				bucketInFrustum[d.bucketId] = 1u;
+				continue;
+			}
+			// Fast O(1) union AABB coarse reject skips out-of-frustum buckets immediately.
+			if (AabbOutsideFrustum(frustumPlanes, d.aabbMin, d.aabbMax))
+				continue;
+			// Exact per-bucket grouped leaf spheres (early-break on 1st visible leaf -> 0 false-positive GPU draws).
+			const std::uint32_t end = (std::min)(d.leafStart + d.leafCount, static_cast<std::uint32_t>(groupedLeaves.size()));
+			for (std::uint32_t i = d.leafStart; i < end; ++i) {
+				if (!SphereOutsideFrustum(frustumPlanes, groupedLeaves[i])) {
+					bucketInFrustum[d.bucketId] = 1u;
+					break;
+				}
+			}
 		}
 
-		auto& impl = *_impl;
 		impl.EnsureChunkCapacity(totalChunks);
 
-		const D3D11_BOX baseBox{ 0u, 0u, 0u, bucketHighWater * static_cast<UINT>(sizeof(std::uint32_t)), 1u, 1u };
-		a_context->UpdateSubresource(impl.bucketBase->Resource(), 0u, &baseBox, baseTable.data(), 0u, 0u);
+		// Upload bucketBase + static 256B-aligned drawRingCB ONLY when bucket topology actually changes (0 uploads in steady state).
+		if (baseTable != impl.uploadedBaseTable) {
+			const D3D11_BOX baseBox{ 0u, 0u, 0u, bucketHighWater * static_cast<UINT>(sizeof(std::uint32_t)), 1u, 1u };
+			a_context->UpdateSubresource(impl.bucketBase->Resource(), 0u, &baseBox, baseTable.data(), 0u, 0u);
+			if (impl.drawRingCB) {
+				const std::uint32_t uploadBuckets = (std::min)(bucketHighWater, MaterialBucketPool::kMaxBuckets);
+				// D3D11 forbids non-null pDstBox on D3D11_BIND_CONSTANT_BUFFER with UpdateSubresource (silently ignored!);
+				// always upload the full constant buffer with pDstBox=nullptr (only executes on topology changes -> 0 steady-state cost).
+				impl.drawRingStaging.assign(static_cast<std::size_t>(MaterialBucketPool::kMaxBuckets) * kDrawRingStrideWords, 0u);
+				for (std::uint32_t b = 0u; b < uploadBuckets; ++b) {
+					impl.drawRingStaging[static_cast<std::size_t>(b) * kDrawRingStrideWords] = baseTable[b];
+				}
+				a_context->UpdateSubresource(impl.drawRingCB.get(), 0u, nullptr, impl.drawRingStaging.data(), 0u, 0u);
+			}
+			impl.uploadedBaseTable = baseTable;
+		}
 
-		std::vector<std::uint32_t> args(kArgsHeaderWords + bucketHighWater * 4u, 0u);
+		auto& args = impl.argsScratch;
+		args.assign(kArgsHeaderWords + bucketHighWater * 4u, 0u);
 		for (std::uint32_t b = 0u; b < bucketHighWater; ++b)
 			args[kArgsHeaderWords + b * 4u] = engine::ClusterGeometryPool::kIndicesPerCluster;
 		const D3D11_BOX argsBox{ 0u, 0u, 0u, static_cast<UINT>(args.size() * sizeof(std::uint32_t)), 1u, 1u };
@@ -569,7 +647,16 @@ namespace cs::features::scene_engine
 		vsSrvs[kSlotRecordSlot] = slotRecordsSRV;
 		a_context->VSSetShaderResources(0u, static_cast<UINT>(vsSrvs.size()), vsSrvs.data());
 
-		ID3D11Buffer* vsCbs[2]{ impl.drawCB->CB(), impl.cameraCB->CB() };
+		// Cache ID3D11DeviceContext1 once per context so steady-state frames perform 0 QueryInterface & 0 CB uploads.
+		if (impl.cachedCtxRaw != a_context) {
+			impl.cachedCtxRaw = a_context;
+			impl.cachedCtx1 = nullptr;
+			(void)a_context->QueryInterface(IID_PPV_ARGS(impl.cachedCtx1.put()));
+		}
+		auto* ctx1 = impl.cachedCtx1.get();
+		const bool useDrawRing = (impl.drawRingCB != nullptr && ctx1 != nullptr);
+
+		ID3D11Buffer* vsCbs[2]{ useDrawRing ? impl.drawRingCB.get() : impl.drawCB->CB(), impl.cameraCB->CB() };
 		a_context->VSSetConstantBuffers(0u, 2u, vsCbs);
 		ID3D11Buffer* psCamCb = impl.cameraCB->CB();
 		a_context->PSSetConstantBuffers(1u, 1u, &psCamCb);
@@ -672,8 +759,15 @@ namespace cs::features::scene_engine
 				++l1DrawsThisFrame;
 			}
 
-			const std::uint32_t dc[4]{ baseTable[d.bucketId], 0u, 0u, 0u };
-			impl.drawCB->Update(dc, sizeof(dc));
+			if (useDrawRing) {
+				ID3D11Buffer* ringBuf = impl.drawRingCB.get();
+				const UINT firstConstant = d.bucketId * kDrawRingConstantsPerSlot;
+				const UINT numConstants = kDrawRingConstantsPerSlot;
+				ctx1->VSSetConstantBuffers1(0u, 1u, &ringBuf, &firstConstant, &numConstants);
+			} else {
+				const std::uint32_t dc[4]{ baseTable[d.bucketId], 0u, 0u, 0u };
+				impl.drawCB->Update(dc, sizeof(dc));
+			}
 			a_context->DrawInstancedIndirect(impl.drawArgs.get(), (kArgsHeaderWords + d.bucketId * 4u) * sizeof(std::uint32_t));
 			++drawsThisFrame;
 		}

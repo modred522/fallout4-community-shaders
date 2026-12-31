@@ -143,6 +143,10 @@ namespace cs::engine
 						return nullptr;
 					return func(a_property, a_geometry, a_renderMode, a_accumulator);
 				}
+				// V-7: Vanilla rain occlusion passes dynamic/fallback objects straight through to stock without
+				// Skylighting's minOccluderRadius filtering or depth-bias stripping.
+				if (capture->isVanillaRain)
+					return func(a_property, a_geometry, a_renderMode, a_accumulator);
 
 				const ScopedCaptureTimer timer{ GetCaptureTimings().passes };
 				auto& stats = GetOccluderStats();
@@ -193,12 +197,14 @@ namespace cs::engine
 			static bool thunk(RE::BSUtilityShader* a_shader, std::uint32_t a_currentPass)
 			{
 				const bool result = func(a_shader, a_currentPass);
-				if (result && GetActiveCaptureOnWalkThread()) {
-					if (auto* context = GetActiveContext()) {
-						auto& state = context->shadowState;
-						if (state.rasterStateDepthBiasMode.get() != RE::BSGraphics::RasterStateDepthBiasMode::kNone) {
-							state.rasterStateDepthBiasMode = RE::BSGraphics::RasterStateDepthBiasMode::kNone;
-							state.stateUpdateFlags |= static_cast<std::uint32_t>(RE::BSGraphics::ShaderFlags::DIRTY_RASTERIZER_STATE);
+				if (result) {
+					if (const auto* capture = GetActiveCaptureOnWalkThread(); capture && !capture->isVanillaRain) {
+						if (auto* context = GetActiveContext()) {
+							auto& state = context->shadowState;
+							if (state.rasterStateDepthBiasMode.get() != RE::BSGraphics::RasterStateDepthBiasMode::kNone) {
+								state.rasterStateDepthBiasMode = RE::BSGraphics::RasterStateDepthBiasMode::kNone;
+								state.stateUpdateFlags |= static_cast<std::uint32_t>(RE::BSGraphics::ShaderFlags::DIRTY_RASTERIZER_STATE);
+							}
 						}
 					}
 				}
@@ -213,7 +219,7 @@ namespace cs::engine
 			static bool thunk(RE::BSShaderAccumulator* a_accumulator, RE::BSGeometry* a_geometry, RE::BSShaderProperty* a_property)
 			{
 				const auto* capture = GetActiveCapture(a_accumulator);
-				if (!capture || !a_geometry || !a_property || !walk::gate::OcclusionRegisters(*a_property) ||
+				if (!capture || capture->isVanillaRain || !a_geometry || !a_property || !walk::gate::OcclusionRegisters(*a_property) ||
 					netimmerse_cast<RE::BSLightingShaderProperty*>(a_property))
 					return func(a_accumulator, a_geometry, a_property);
 				// The stock function always reports success.

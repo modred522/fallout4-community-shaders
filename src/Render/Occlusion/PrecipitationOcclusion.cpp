@@ -10,6 +10,10 @@
 #include "Render/Occlusion/OccluderScene.h"
 #include "Render/Occlusion/OrthoFrustum.h"
 
+#include <RE/B/BSCullingProcess.h>
+#include <RE/B/BSPreCulledObjects.h>
+#include <REX/TScopeExit.h>
+
 #include <d3d11.h>
 
 #include <array>
@@ -30,6 +34,11 @@ namespace cs::engine
 		OccluderStats g_stats;
 		GatherStats g_gather;
 		CaptureTimings g_timings;
+		std::atomic_bool g_vanillaRainBatchEnabled{ false };
+		std::atomic<std::uint64_t> g_vanillaRainBatchedFrames{ 0 };
+		thread_local bool t_vanillaRainBatched = false;
+
+		[[nodiscard]] bool StockTargetsMatch() noexcept;
 
 		[[nodiscard]] bool CaptureActive() noexcept
 		{
@@ -109,6 +118,27 @@ namespace cs::engine
 		{
 			static void thunk(RE::NiCamera* a_camera, RE::NiAVObject* a_scene, RE::NiCullingProcess& a_process, bool a_resetCamera)
 			{
+				// V-7: When vanilla rain occlusion runs with Previs disabled, route static world geometry through the
+				// existing GPU OccluderBatch + OccluderScene instead of walking 5,000+ uncombined scene nodes on the CPU.
+				if (!CaptureActive() &&
+					g_vanillaRainBatchEnabled.load(std::memory_order_relaxed) &&
+					OccluderBatchReady() && OccluderSceneActive() && StockTargetsMatch() &&
+					RE::BSPreCulledObjects::QTempDisabled() && a_camera) {
+					const auto* bsCull = static_cast<const RE::BSCullingProcess*>(&a_process);
+					if (const auto* accum = bsCull ? static_cast<const RE::BSShaderAccumulator*>(bsCull->accumulator.get()) : nullptr) {
+						g_active.quadrant = std::nullopt;
+						g_active.occluders = OccluderPolicy{ .minOccluderRadius = 0.0f, .belowGridMargin = 0.0f };
+						g_active.camera = a_camera;
+						g_active.walkThread = ::GetCurrentThreadId();
+						g_active.batchMode = OccluderBatchMode::kBatch;
+						g_active.isVanillaRain = true;
+						g_active.sceneFed = false;
+						g_active.accumulator.store(accum, std::memory_order_release);
+						t_vanillaRainBatched = true;
+						func(a_camera, a_scene, a_process, a_resetCamera);
+						return;
+					}
+				}
 				TimeOnCapture(g_timings.accumulate, [&] { func(a_camera, a_scene, a_process, a_resetCamera); });
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -118,6 +148,27 @@ namespace cs::engine
 		{
 			static void thunk(RE::NiCamera* a_camera, RE::BSShaderAccumulator* a_accumulator, bool a_jitter)
 			{
+				if (t_vanillaRainBatched) {
+					t_vanillaRainBatched = false;
+					const REX::TScopeExit disarm([] {
+						g_active.accumulator.store(nullptr, std::memory_order_release);
+						g_active.batchMode = OccluderBatchMode::kOff;
+						g_active.isVanillaRain = false;
+						g_active.camera = nullptr;
+						g_active.sceneFed = false;
+					});
+					auto* stockDsv = GetDepthStencilDSV(RE::BSGraphics::DepthStencilTargetID::kRainOcclusion);
+					if (auto* context = GetImmediateContext(); context && stockDsv) {
+						context->ClearDepthStencilView(stockDsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
+					}
+					func(a_camera, a_accumulator, a_jitter);
+					if (a_camera && stockDsv) {
+						const cs::render::annotation::ScopedEvent ev{ "SceneEngine::VanillaRainOccluderBatch" };
+						DrawOccluderScene(MakeFrustum(*a_camera), g_active.occluders, stockDsv, kOcclusionMapSize);
+						g_vanillaRainBatchedFrames.fetch_add(1u, std::memory_order_relaxed);
+					}
+					return;
+				}
 				TimeOnCapture(g_timings.render, [&] { func(a_camera, a_accumulator, a_jitter); });
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -201,6 +252,7 @@ namespace cs::engine
 				g_active.camera = a_precipitation.occlusionData.camera.get();
 				g_active.walkThread = ::GetCurrentThreadId();
 				g_active.batchMode = a_batchMode;
+				g_active.isVanillaRain = false;
 				g_active.sceneFed = false;
 				g_active.accumulator.store(a_precipitation.occlusionData.accumulator.get(), std::memory_order_release);
 			}
@@ -327,6 +379,16 @@ namespace cs::engine
 	CaptureTimings& GetCaptureTimings() noexcept
 	{
 		return g_timings;
+	}
+
+	void SetVanillaRainBatchEnabled(bool a_enabled) noexcept
+	{
+		g_vanillaRainBatchEnabled.store(a_enabled, std::memory_order_release);
+	}
+
+	std::uint64_t GetVanillaRainBatchedFrames() noexcept
+	{
+		return g_vanillaRainBatchedFrames.load(std::memory_order_relaxed);
 	}
 
 	std::vector<HookInstall> InstallOcclusionCaptureHooks()

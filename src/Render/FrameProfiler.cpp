@@ -7,6 +7,7 @@
 #include "Utils/PerfUtils.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <functional>
 #include <map>
@@ -41,8 +42,10 @@ namespace cs::render::profiling
 			Profiler profiler;
 			bool initialized{};
 			bool enabled{};
+			static constexpr std::size_t kInlineShaderSlots = 32u;
 			std::vector<std::string> passStack;
-			std::map<int, ShaderTiming> shaderFrame;
+			std::array<ShaderTiming, kInlineShaderSlots> shaderFrameInline{};
+			std::map<int, ShaderTiming> shaderFrameOverflow;
 			std::vector<ShaderTiming> shaderTimings;
 			int shaderType = -1;
 			double lastDraw{};
@@ -123,11 +126,23 @@ namespace cs::render::profiling
 		if (!state.enabled)
 			return;
 		for (auto& timing : state.shaderTimings) {
-			const auto& sample = state.shaderFrame[timing.type];
-			timing.calls = timing.calls * 0.95f + sample.calls * 0.05f;
-			timing.milliseconds = timing.milliseconds * 0.95f + sample.milliseconds * 0.05f;
+			const ShaderTiming* sample = nullptr;
+			if (timing.type >= 0 && static_cast<std::size_t>(timing.type) < ProfilerState::kInlineShaderSlots) {
+				sample = &state.shaderFrameInline[static_cast<std::size_t>(timing.type)];
+			} else if (const auto it = state.shaderFrameOverflow.find(timing.type); it != state.shaderFrameOverflow.end()) {
+				sample = &it->second;
+			}
+			const float calls = sample ? sample->calls : 0.0f;
+			const float ms = sample ? sample->milliseconds : 0.0f;
+			timing.calls = timing.calls * 0.95f + calls * 0.05f;
+			timing.milliseconds = timing.milliseconds * 0.95f + ms * 0.05f;
 		}
-		state.shaderFrame.clear();
+		for (auto& s : state.shaderFrameInline) {
+			s.calls = 0.0f;
+			s.milliseconds = 0.0f;
+		}
+		if (!state.shaderFrameOverflow.empty())
+			state.shaderFrameOverflow.clear();
 		state.lastDraw = Util::GetNowSecs();
 	}
 
@@ -147,7 +162,11 @@ namespace cs::render::profiling
 		if (state.enabled == a_enabled)
 			return;
 		state.enabled = a_enabled;
-		state.shaderFrame.clear();
+		for (auto& s : state.shaderFrameInline) {
+			s.calls = 0.0f;
+			s.milliseconds = 0.0f;
+		}
+		state.shaderFrameOverflow.clear();
 		state.shaderType = -1;
 		state.lastDraw = Util::GetNowSecs();
 	}
@@ -226,7 +245,10 @@ namespace cs::render::profiling
 			return;
 		const double now = Util::GetNowSecs();
 		if (state.shaderType >= 0) {
-			auto& timing = state.shaderFrame[state.shaderType];
+			ShaderTiming& timing =
+				(static_cast<std::size_t>(state.shaderType) < ProfilerState::kInlineShaderSlots) ?
+					state.shaderFrameInline[static_cast<std::size_t>(state.shaderType)] :
+					state.shaderFrameOverflow[state.shaderType];
 			timing.calls += 1.0f;
 			if (state.lastDraw > 0.0)
 				timing.milliseconds += static_cast<float>((now - state.lastDraw) * 1000.0);

@@ -25,6 +25,7 @@
 #include "ScreenSpaceReflections.h"
 #include "ScreenSpaceShadows.h"
 #include "Telemetry/Telemetry.h"
+#include "VanillaEnginePerfHooks.h"
 
 #include <RE/T/TES.h>
 #include <RE/T/TESObjectCELL.h>
@@ -183,6 +184,7 @@ namespace cs::features
 		if (auto* ps = PhysicalShadows::GetSingleton()) {
 			ps->SetExternalSunCascadeBypass(false);
 		}
+		scene_engine::VanillaEnginePerfHooks::SetDxrSunShadowActive(false);
 		cs::engine::ClearExternalSunCascades();
 		_denoiser.Shutdown(false);
 		_lastOutputs = {};
@@ -510,6 +512,7 @@ namespace cs::features
 		if (auto* ps = PhysicalShadows::GetSingleton()) {
 			ps->SetExternalSunCascadeBypass(publishedExternalCascades);
 		}
+		scene_engine::VanillaEnginePerfHooks::SetDxrSunShadowActive(publishedExternalCascades || outputs.sunProduced);
 
 		// Publish RTParams0 + PhysicalShadows / SSR shared flags in b7 in place!
 		std::uint32_t rtFlags = 0u;

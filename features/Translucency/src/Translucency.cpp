@@ -66,6 +66,53 @@ namespace cs::features
 			                                                        Model::kStock;
 		}
 
+		// Phase P5-B (C-9): Flat thread-local pointer caches avoid per-draw ID3D11BlendState::GetDesc /
+		// ID3D11RasterizerState::GetDesc virtual calls (FO4's stock blend/RS state objects live for process lifetime).
+		[[nodiscard]] Model GetCachedBlendModel(ID3D11BlendState* a_blend) noexcept
+		{
+			if (!a_blend)
+				return Model::kStock;
+			struct Entry
+			{
+				ID3D11BlendState* ptr = nullptr;
+				Model model = Model::kStock;
+			};
+			thread_local std::array<Entry, 32> t_cache{};
+			thread_local std::size_t t_next = 0u;
+			for (const auto& e : t_cache) {
+				if (e.ptr == a_blend)
+					return e.model;
+			}
+			D3D11_BLEND_DESC desc{};
+			a_blend->GetDesc(&desc);
+			const Model m = GetModel(desc.RenderTarget[0]);
+			t_cache[t_next & 31u] = { a_blend, m };
+			++t_next;
+			return m;
+		}
+
+		[[nodiscard]] D3D11_CULL_MODE GetCachedCullMode(ID3D11RasterizerState* a_rs) noexcept
+		{
+			if (!a_rs)
+				return D3D11_CULL_BACK;
+			struct Entry
+			{
+				ID3D11RasterizerState* ptr = nullptr;
+				D3D11_CULL_MODE cull = D3D11_CULL_BACK;
+			};
+			thread_local std::array<Entry, 32> t_cache{};
+			thread_local std::size_t t_next = 0u;
+			for (const auto& e : t_cache) {
+				if (e.ptr == a_rs)
+					return e.cull;
+			}
+			D3D11_RASTERIZER_DESC desc{};
+			a_rs->GetDesc(&desc);
+			t_cache[t_next & 31u] = { a_rs, desc.CullMode };
+			++t_next;
+			return desc.CullMode;
+		}
+
 		// framebuffer = Color + framebuffer * Transmittance, per channel.
 		bool UseDualSource(D3D11_BLEND_DESC& a_desc)
 		{
@@ -119,20 +166,17 @@ namespace cs::features
 		{
 			if (!a_context || !a_blend)
 				return false;
-			D3D11_BLEND_DESC blendDesc{};
-			a_blend->GetDesc(&blendDesc);
-			if (GetModel(blendDesc.RenderTarget[0]) != Model::kThin)
+			if (GetCachedBlendModel(a_blend) != Model::kThin)
 				return false;
 
 			winrt::com_ptr<ID3D11RasterizerState> rs;
 			a_context->RSGetState(rs.put());
 			if (!rs)
 				return false;
-			D3D11_RASTERIZER_DESC rsDesc{};
-			rs->GetDesc(&rsDesc);
-			const bool wantTwoPass = a_twoSidedOverride ? *a_twoSidedOverride : (rsDesc.CullMode == D3D11_CULL_NONE);
+			const D3D11_CULL_MODE cullMode = GetCachedCullMode(rs.get());
+			const bool wantTwoPass = a_twoSidedOverride ? *a_twoSidedOverride : (cullMode == D3D11_CULL_NONE);
 			if (!wantTwoPass) {
-				if (a_twoSidedOverride && !*a_twoSidedOverride && rsDesc.CullMode == D3D11_CULL_NONE) {
+				if (a_twoSidedOverride && !*a_twoSidedOverride && cullMode == D3D11_CULL_NONE) {
 					engine::CaptureShaderInjectionRasterizerState(a_context);
 					a_context->RSSetState(g_cullBack.Get(rs.get()));
 				}
@@ -342,12 +386,7 @@ namespace cs::features
 
 		winrt::com_ptr<ID3D11RasterizerState> rs;
 		a_context->RSGetState(rs.put());
-		D3D11_CULL_MODE origCull = D3D11_CULL_BACK;
-		if (rs) {
-			D3D11_RASTERIZER_DESC rsDesc{};
-			rs->GetDesc(&rsDesc);
-			origCull = rsDesc.CullMode;
-		}
+		const D3D11_CULL_MODE origCull = rs ? GetCachedCullMode(rs.get()) : D3D11_CULL_BACK;
 
 		// Split two-sided hollow thin glass / sheer fabric into Pass 1 (CullFront back wall) -> Pass 2 (CullBack front wall)
 		// so dual-source blending composes exact back-to-front transmittance & reflections without triangle-order pops.
@@ -458,9 +497,7 @@ namespace cs::features
 		// Glass is a part of Unified PBR and leaves with it.
 		if (!current || !current->pass || !current->inWorld || !VanillaPBR::GetSingleton()->IsActive() || !VanillaPBR::GetSingleton()->IsEnabled() || IsLeftOfSplit(*current))
 			return stock;
-		D3D11_BLEND_DESC desc{};
-		a_blend->GetDesc(&desc);
-		const auto model = GetModel(desc.RenderTarget[0]);
+		const auto model = GetCachedBlendModel(a_blend);
 		if (model == Model::kStock)
 			return stock;
 		// The live environment is the reflection; without it the authored cube keeps its look.

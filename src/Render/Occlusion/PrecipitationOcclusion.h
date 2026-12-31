@@ -129,11 +129,17 @@ namespace cs::engine
 		OccluderPolicy occluders;
 		const RE::NiCamera* camera = nullptr;
 		OccluderBatchMode batchMode = OccluderBatchMode::kOff;
+		// True when accelerating vanilla Precipitation::RenderOcclusionMapImpl via GPU OccluderBatch (V-7).
+		bool isVanillaRain = false;
 		// Walk thread: the batch capture already fed the scene's engine leaves.
 		mutable bool sceneFed = false;
 		// The thread that runs the capture's scene walk.
 		std::uint32_t walkThread = 0;
 	};
+
+	// Enables/disables V-7 GPU OccluderBatch acceleration for vanilla rain occlusion when Previs is OFF.
+	void SetVanillaRainBatchEnabled(bool a_enabled) noexcept;
+	[[nodiscard]] std::uint64_t GetVanillaRainBatchedFrames() noexcept;
 
 	// Null unless a capture runs and the accumulator is its occlusion one.
 	[[nodiscard]] const ActiveCapture* GetActiveCapture(const RE::BSShaderAccumulator* a_accumulator) noexcept;

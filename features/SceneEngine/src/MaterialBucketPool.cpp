@@ -358,6 +358,7 @@ namespace cs::features::scene_engine
 		std::uint32_t flushFrameCounter = 0;
 
 		std::vector<GBufferBucketDrawDesc> activeBucketDescs;
+		std::vector<RE::NiBound> groupedLeafBounds;
 		bool bucketsDirty = true;
 		bool recordsDirty = false;
 		bool lutDirty = false;
@@ -788,6 +789,7 @@ namespace cs::features::scene_engine
 		_impl->cpuRecords.clear();
 		_impl->cpuSlotToBucket.clear();
 		_impl->leafBounds.clear();
+		_impl->groupedLeafBounds.clear();
 		_impl->activeBucketDescs.clear();
 		_impl->activeSlotCount = 0;
 		_impl->bucketsDirty = true;
@@ -1209,6 +1211,7 @@ namespace cs::features::scene_engine
 		impl.cpuRecords.clear();
 		impl.cpuSlotToBucket.clear();
 		impl.leafBounds.clear();
+		impl.groupedLeafBounds.clear();
 		impl.buckets.clear();
 		impl.freeBuckets.clear();
 		impl.l1Map.clear();
@@ -1448,9 +1451,63 @@ namespace cs::features::scene_engine
 		}
 
 		if (impl.bucketsDirty) {
+			// Compute per-bucket union AABB (fast coarse reject) AND group leaf bounds contiguously per bucket
+			// so GBufferBatchPass rejects out-of-frustum buckets in 1 AABB test while testing exact leaf spheres
+			// only for overlapping buckets (0 false-positive GPU draws, early-break on 1st visible leaf).
+			struct BucketAabb
+			{
+				float minX = 1e30f, minY = 1e30f, minZ = 1e30f;
+				float maxX = -1e30f, maxY = -1e30f, maxZ = -1e30f;
+				std::uint32_t leafStart = 0u;
+				std::uint32_t leafCount = 0u;
+				bool valid = false;
+			};
+			const std::size_t bucketCount = impl.buckets.size();
+			std::vector<BucketAabb> bucketAabbs(bucketCount);
+			for (const auto& leaf : impl.leafBounds) {
+				if (leaf.bucketId >= bucketCount)
+					continue;
+				const float r = (std::max)(leaf.bound.fRadius, 0.0f) * 1.02f + 4.0f;
+				const float cx = leaf.bound.center.x;
+				const float cy = leaf.bound.center.y;
+				const float cz = leaf.bound.center.z;
+				auto& a = bucketAabbs[leaf.bucketId];
+				++a.leafCount;
+				if (!a.valid) {
+					a.minX = cx - r;
+					a.minY = cy - r;
+					a.minZ = cz - r;
+					a.maxX = cx + r;
+					a.maxY = cy + r;
+					a.maxZ = cz + r;
+					a.valid = true;
+				} else {
+					a.minX = (std::min)(a.minX, cx - r);
+					a.minY = (std::min)(a.minY, cy - r);
+					a.minZ = (std::min)(a.minZ, cz - r);
+					a.maxX = (std::max)(a.maxX, cx + r);
+					a.maxY = (std::max)(a.maxY, cy + r);
+					a.maxZ = (std::max)(a.maxZ, cz + r);
+				}
+			}
+
+			std::uint32_t totalGrouped = 0u;
+			std::vector<std::uint32_t> writeCursor(bucketCount, 0u);
+			for (std::size_t id = 0u; id < bucketCount; ++id) {
+				bucketAabbs[id].leafStart = totalGrouped;
+				writeCursor[id] = totalGrouped;
+				totalGrouped += bucketAabbs[id].leafCount;
+			}
+			impl.groupedLeafBounds.resize(totalGrouped);
+			for (const auto& leaf : impl.leafBounds) {
+				if (leaf.bucketId < bucketCount) {
+					impl.groupedLeafBounds[writeCursor[leaf.bucketId]++] = leaf.bound;
+				}
+			}
+
 			impl.activeBucketDescs.clear();
-			impl.activeBucketDescs.reserve(impl.buckets.size());
-			for (std::uint32_t id = 0u; id < static_cast<std::uint32_t>(impl.buckets.size()); ++id) {
+			impl.activeBucketDescs.reserve(bucketCount);
+			for (std::uint32_t id = 0u; id < static_cast<std::uint32_t>(bucketCount); ++id) {
 				const auto& b = impl.buckets[id];
 				if (!b.active || b.slotRefs == 0u || b.clusterCount == 0u)
 					continue;
@@ -1490,6 +1547,17 @@ namespace cs::features::scene_engine
 					d.materialMinLOD = b.l1MatMinLOD;
 					d.glowMinLOD = b.l1GlowMinLOD;
 					d.gradientMinLOD = b.l1GradientMinLOD;
+				}
+				if (const auto& a = bucketAabbs[id]; a.valid) {
+					d.aabbMin[0] = a.minX;
+					d.aabbMin[1] = a.minY;
+					d.aabbMin[2] = a.minZ;
+					d.aabbMax[0] = a.maxX;
+					d.aabbMax[1] = a.maxY;
+					d.aabbMax[2] = a.maxZ;
+					d.leafStart = a.leafStart;
+					d.leafCount = a.leafCount;
+					d.hasBounds = true;
 				}
 				if (d.albedoSRV && d.normalSRV && d.materialSRV)
 					impl.activeBucketDescs.push_back(std::move(d));
@@ -1537,6 +1605,12 @@ namespace cs::features::scene_engine
 	{
 		static const std::vector<GBufferLeafBound> kEmpty;
 		return _impl ? _impl->leafBounds : kEmpty;
+	}
+
+	const std::vector<RE::NiBound>& MaterialBucketPool::GetGroupedLeafBounds() const noexcept
+	{
+		static const std::vector<RE::NiBound> kEmpty;
+		return _impl ? _impl->groupedLeafBounds : kEmpty;
 	}
 
 	MaterialBucketStats MaterialBucketPool::GetStats() const noexcept

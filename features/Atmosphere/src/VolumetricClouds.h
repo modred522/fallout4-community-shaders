@@ -7,8 +7,10 @@
 #include <d3d11.h>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
+#include <thread>
 #include <winrt/base.h>
 
 namespace cs::features::atmosphere
@@ -83,6 +85,7 @@ namespace cs::features::atmosphere
 	public:
 		// False when a shader did not compile.
 		bool Create(ID3D11Device* a_device);
+		~VolumetricClouds();
 		// The high layers' photographic textures; false leaves the layers off.
 		bool LoadHighClouds(ID3D11Device* a_device);
 		// Traces a quarter of the main target per axis and accumulates a half-resolution history (one texel of every 2x2
@@ -147,7 +150,8 @@ namespace cs::features::atmosphere
 		static constexpr UINT kCloudShape128Slot = 19;
 		static constexpr UINT kCloudDetail32Slot = 20;
 		static constexpr UINT kCloudProfileSlot = 21;
-		// Preloads all 8 upper-genus texture variants once into a single Texture2DArray; false if assets are missing.
+		// Preloads all 8 upper-genus texture variants asynchronously into a single Texture2DArray (zero frame hitch).
+		void StartUpperGeneraAsync(ID3D11Device* a_device);
 		bool EnsureUpperGenera(ID3D11DeviceContext* a_context);
 		// The sheets' textures for a pass that reads them (bound: true; false unbinds).
 		void BindSheets(ID3D11DeviceContext* a_context, bool a_bind);
@@ -198,7 +202,9 @@ namespace cs::features::atmosphere
 		TraceCB _lastCB{};
 		UINT _highCloudsWidth = 0;
 		winrt::com_ptr<ID3D11ShaderResourceView> _upperGenera;
-		bool _upperGeneraFailed = false;
+		winrt::com_ptr<ID3D11ShaderResourceView> _upperGeneraStaged;
+		std::atomic<std::uint8_t> _upperGeneraState{ 0u };  // 0=idle, 1=loading, 2=ready, 3=failed
+		std::jthread _upperGeneraThread;
 		// The sheets in the sky ambient's 64 directions, texel 64 their opacity along the lights (CS_SheetSky; CloudTraceCS u6).
 		static constexpr UINT kSheetSkyTexels = 65;
 		static constexpr UINT kSheetSkySlot = 6;

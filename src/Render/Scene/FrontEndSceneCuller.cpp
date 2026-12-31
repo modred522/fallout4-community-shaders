@@ -282,41 +282,54 @@ namespace cs::engine
 			}
 			if (a_node.GetAppCulled())
 				return;
-			if (a_node.controllers != nullptr) {
-				a_unsafeStructure = true;
-				noteReject(RootRejectReason::kBsxOrCtrl);
-				return;
-			}
 
-			if (a_node.IsSwitchNode() ||
-				a_node.IsParticlesGeom() ||
-				a_node.IsParticleSystem() ||
-				a_node.IsLinesGeom() ||
-				a_node.IsLight()) {
-				a_unsafeStructure = true;
-				noteReject(RootRejectReason::kRttiOrType);
-				return;
-			}
-			// Nested multibound containers (rooms/portals/nested cells) are never pruned/forwarded as a unit.
-			if (a_depth > 0u && a_node.IsMultiBoundNode()) {
+			// Lights and nested multibound containers (rooms/portals) are never pruned or forwarded as a unit.
+			if (a_node.IsLight() || (a_depth > 0u && a_node.IsMultiBoundNode())) {
 				a_unsafeStructure = true;
 				noteReject(RootRejectReason::kRttiOrType);
 				return;
 			}
 
-			if (a_node.userData) {
-				const auto* ref = reinterpret_cast<const RE::TESObjectREFR*>(a_node.userData);
-				if (NeverOccludes(*ref) || BsxHasDisqualifyingFlag(a_node)) {
-					a_unsafeStructure = true;
-					noteReject(RootRejectReason::kBsxOrCtrl);
+			// Phase P5-B (C-6): When a rigid static root (a_depth == 0) contains a child subtree with controllers,
+			// switches, particles, lines, or dynamic BSX (e.g. a static building with a spinning fan/sign/steam),
+			// forward that child subtree intact to BSCullingGroup::Add instead of rejecting the entire static root!
+			// BSCullingGroup::Add traverses the forwarded child and all its descendants natively while all GPU-covered
+			// static wall siblings remain pruned.
+			const auto hasChildUnsafeTraits = [&]() noexcept {
+				if (a_node.controllers != nullptr ||
+					a_node.IsSwitchNode() ||
+					a_node.IsParticlesGeom() ||
+					a_node.IsParticleSystem() ||
+					a_node.IsLinesGeom()) {
+					return true;
+				}
+				if (a_node.userData) {
+					const auto* ref = reinterpret_cast<const RE::TESObjectREFR*>(a_node.userData);
+					if (NeverOccludes(*ref) || BsxHasDisqualifyingFlag(a_node))
+						return true;
+				}
+				return false;
+			};
+
+			if (hasChildUnsafeTraits()) {
+				const bool isBsxOrCtrl = a_node.controllers != nullptr || a_node.userData != 0;
+				noteReject(isBsxOrCtrl ? RootRejectReason::kBsxOrCtrl : RootRejectReason::kRttiOrType);
+				if (a_depth > 0u && a_uncoveredGeoms.size() < kMaxForwardedUncovered) {
+					a_uncoveredGeoms.push_back(&a_node);
 					return;
 				}
+				a_unsafeStructure = true;
+				return;
 			}
 
 			if (auto* geom = a_node.IsGeometry()) {
 				if (geom->skinInstance != nullptr) {
-					a_unsafeStructure = true;
 					noteReject(RootRejectReason::kBsxOrCtrl);
+					if (a_depth > 0u && a_uncoveredGeoms.size() < kMaxForwardedUncovered) {
+						a_uncoveredGeoms.push_back(geom);
+						return;
+					}
+					a_unsafeStructure = true;
 					return;
 				}
 				const auto* lighting = netimmerse_cast<const RE::BSLightingShaderProperty*>(walk::ShaderOf(*geom));
@@ -356,12 +369,17 @@ namespace cs::engine
 				return;
 			}
 
-			// Allow only plain NiNode / BSFadeNode / BSNiNode hierarchy (reject BSOrderedNode/NiBillboardNode/BSValueNode/BSLeafAnimNode by RTTI).
+			// Allow only plain NiNode / BSFadeNode / BSNiNode hierarchy at root; specialized child nodes
+			// (BSOrderedNode/NiBillboardNode/BSValueNode/BSLeafAnimNode) under a rigid root are forwarded intact.
 			if (const auto* rtti = a_node.GetRTTI(); rtti && rtti->name) {
 				const std::string_view name{ rtti->name };
 				if (name != "NiNode" && name != "BSFadeNode" && name != "BSNiNode" && name != "BSMultiBoundNode") {
-					a_unsafeStructure = true;
 					noteReject(RootRejectReason::kRttiOrType);
+					if (a_depth > 0u && a_uncoveredGeoms.size() < kMaxForwardedUncovered) {
+						a_uncoveredGeoms.push_back(&a_node);
+						return;
+					}
+					a_unsafeStructure = true;
 					return;
 				}
 			}

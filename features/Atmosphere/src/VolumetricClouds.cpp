@@ -194,28 +194,61 @@ namespace cs::features::atmosphere
 		};
 	}
 
+	VolumetricClouds::~VolumetricClouds()
+	{
+		if (_upperGeneraThread.joinable())
+			_upperGeneraThread.join();
+	}
+
+	void VolumetricClouds::StartUpperGeneraAsync(ID3D11Device* a_device)
+	{
+		if (!a_device || _highCloudsWidth == 0u)
+			return;
+		std::uint8_t expected = 0u;
+		if (!_upperGeneraState.compare_exchange_strong(expected, 1u, std::memory_order_acq_rel))
+			return;
+		winrt::com_ptr<ID3D11Device> deviceRef;
+		deviceRef.copy_from(a_device);
+		const UINT expectedWidth = _highCloudsWidth;
+		_upperGeneraThread = std::jthread([this, deviceRef = std::move(deviceRef), expectedWidth]() mutable {
+			std::vector<DirectX::ScratchImage> slices(kUpperGeneraSlices);
+			for (std::size_t i = 0; i < slices.size(); ++i) {
+				if (!LoadCloudTexture(kUpperGeneraFiles[i], slices[i])) {
+					L->warn("Sky & Atmosphere: missing high cloud genus texture slice {} (Data/Shaders/FO4/Atmosphere/HighClouds); only altocumulus is drawn.", i);
+					_upperGeneraState.store(3u, std::memory_order_release);
+					return;
+				}
+			}
+			// ID3D11Device is free-threaded: build the immutable BC5 Texture2DArray & SRV off the render thread.
+			winrt::com_ptr<ID3D11ShaderResourceView> srv;
+			if (slices[0].GetMetadata().width != expectedWidth || !(srv = MakeCloudArray(deviceRef.get(), slices))) {
+				L->warn("Sky & Atmosphere: the high cloud textures by genus are not {} square with mips; only altocumulus is drawn.", expectedWidth);
+				_upperGeneraState.store(3u, std::memory_order_release);
+				return;
+			}
+			_upperGeneraStaged = std::move(srv);
+			_upperGeneraState.store(2u, std::memory_order_release);
+			L->info("Sky & Atmosphere: asynchronously preloaded {} high cloud genus textures ({}x{})", kUpperGeneraSlices, expectedWidth, expectedWidth);
+		});
+	}
+
 	bool VolumetricClouds::EnsureUpperGenera(ID3D11DeviceContext* a_context)
 	{
-		if (_upperGenera || _upperGeneraFailed)
+		if (_upperGenera)
+			return true;
+		const std::uint8_t state = _upperGeneraState.load(std::memory_order_acquire);
+		if (state == 2u) {
+			_upperGenera = std::move(_upperGeneraStaged);
+			if (_upperGeneraThread.joinable())
+				_upperGeneraThread.join();
 			return _upperGenera != nullptr;
-		_upperGeneraFailed = true;
-		winrt::com_ptr<ID3D11Device> device;
-		a_context->GetDevice(device.put());
-		std::vector<DirectX::ScratchImage> slices(kUpperGeneraSlices);
-		for (std::size_t i = 0; i < slices.size(); ++i) {
-			if (!LoadCloudTexture(kUpperGeneraFiles[i], slices[i])) {
-				L->warn("Sky & Atmosphere: missing high cloud genus texture slice {} (Data/Shaders/FO4/Atmosphere/HighClouds); only altocumulus is drawn.", i);
-				return false;
-			}
 		}
-		// HighLayer takes one level of detail for both arrays.
-		if (slices[0].GetMetadata().width != _highCloudsWidth || !(_upperGenera = MakeCloudArray(device.get(), slices))) {
-			L->warn("Sky & Atmosphere: the high cloud textures by genus are not {} square with mips; only altocumulus is drawn.", _highCloudsWidth);
-			return false;
+		if (state == 0u && a_context) {
+			winrt::com_ptr<ID3D11Device> device;
+			a_context->GetDevice(device.put());
+			StartUpperGeneraAsync(device.get());
 		}
-		_upperGeneraFailed = false;
-		L->info("Sky & Atmosphere: preloaded {} high cloud genus textures ({}x{})", kUpperGeneraSlices, _highCloudsWidth, _highCloudsWidth);
-		return true;
+		return false;
 	}
 
 	void VolumetricClouds::BindSheets(ID3D11DeviceContext* a_context, bool a_bind)
@@ -346,6 +379,8 @@ namespace cs::features::atmosphere
 		}
 		if (!LoadHighClouds(a_device))
 			L->warn("Sky & Atmosphere: no high cloud textures (Data/Shaders/FO4/Atmosphere/HighClouds); the high layers stay off.");
+		else
+			StartUpperGeneraAsync(a_device);
 		{
 			const D3D11_TEXTURE2D_DESC cube{
 				.Width = kCloudCubeSize,

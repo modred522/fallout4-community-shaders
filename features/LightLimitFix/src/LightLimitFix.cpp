@@ -126,7 +126,13 @@ namespace cs::features
 			return id != 0u ? id : 1u;
 		}
 
-		LightData Snapshot(RE::BSLight* a_light, bool a_renderFade)
+		struct SnapshotMeta
+		{
+			RE::TESFormID referenceID = 0;
+			RE::TESFormID formID = 0;
+		};
+
+		LightData SnapshotWithMeta(RE::BSLight* a_light, bool a_renderFade, SnapshotMeta* a_meta)
 		{
 			if (!a_light || !Enabled())
 				return {};
@@ -144,6 +150,10 @@ namespace cs::features
 				result.pad1 = rtId;
 				return result;
 			}
+			if (a_meta) {
+				a_meta->referenceID = data->referenceID;
+				a_meta->formID = data->formID;
+			}
 			auto result = data->shaderData;
 			if (noVoxelShadow)
 				result.lightFlags |= static_cast<std::uint32_t>(LightFlags::kFO4NoVoxelShadow);
@@ -151,6 +161,11 @@ namespace cs::features
 				result.fade *= a_light->currentFade;
 			result.pad1 = rtId;
 			return result;
+		}
+
+		LightData Snapshot(RE::BSLight* a_light, bool a_renderFade)
+		{
+			return SnapshotWithMeta(a_light, a_renderFade, nullptr);
 		}
 
 		// FO4: GenDynamic and AddLight jointly identify the form, NiLight and shadow wrapper.
@@ -298,15 +313,29 @@ namespace cs::features
 		{
 			static std::uint32_t thunk(RE::BSLight* a_light, void* a_frustum)
 			{
-				const auto data = Snapshot(a_light, false);
-				if (IsInverseSquare(data)) {
-					auto* light = a_light->GetSourceLight();
-					light->SetRadius(data.radius);
-				}
-				if (auto* light = a_light->GetSourceLight()) {
-					std::scoped_lock lock(g_state.mutex);
-					if (g_state.sidecar.UpdateCullRadius(*light))
-						a_light->InvalidateSpotCone();
+				// Single lock acquisition combines Refresh + UpdateCullRadius (was 2 locks per light per frame).
+				if (a_light) {
+					if (auto* light = a_light->GetSourceLight()) {
+						const bool enabled = Enabled();
+						bool invalidateCone = false;
+						float newRadius = 0.0f;
+						bool applyRadius = false;
+						{
+							std::scoped_lock lock(g_state.mutex);
+							if (enabled) {
+								if (const auto* data = g_state.sidecar.Refresh(*light, a_light->IsShadowLight());
+									data && IsInverseSquare(data->shaderData)) {
+									newRadius = data->shaderData.radius;
+									applyRadius = true;
+								}
+							}
+							invalidateCone = g_state.sidecar.UpdateCullRadius(*light);
+						}
+						if (applyRadius)
+							light->SetRadius(newRadius);
+						if (invalidateCone)
+							a_light->InvalidateSpotCone();
+					}
 				}
 				return func(a_light, a_frustum);
 			}
@@ -320,10 +349,12 @@ namespace cs::features
 			{
 				if (*a_light) {
 					if (auto* light = (*a_light)->GetSourceLight()) {
-						std::scoped_lock lock(g_state.mutex);
-						// Native pruning requires the scene wrapper to be the sole NiLight owner.
-						if (std::atomic_ref(light->refCount).load() == 2 && g_state.sidecar.Remove(*light))
-							++g_state.orphaned;
+						// Check refCount == 2 BEFORE taking g_state.mutex so 99.9% of lights take 0 locks!
+						if (std::atomic_ref(light->refCount).load(std::memory_order_relaxed) == 2) {
+							std::scoped_lock lock(g_state.mutex);
+							if (std::atomic_ref(light->refCount).load() == 2 && g_state.sidecar.Remove(*light))
+								++g_state.orphaned;
+						}
 					}
 				}
 				const auto previous = std::exchange(g_appendingLight, *a_light);
@@ -341,20 +372,19 @@ namespace cs::features
 			{
 				const auto side = RE::BSDFTiledLighting::GetWriteSide();
 				const auto index = side < 2 ? RE::BSDFTiledLighting::GetLightCounts()[side] : static_cast<std::uint32_t>(RE::BSDFTiledLighting::MAX_LIGHTS);
-				const auto data = Snapshot(g_appendingLight, true);
+				SnapshotMeta meta{};
+				const auto data = SnapshotWithMeta(g_appendingLight, true, &meta);
 				if (side < 2 && index < RE::BSDFTiledLighting::MAX_LIGHTS) {
 					g_state.deferred.Record(side, index, data);
-					std::scoped_lock lock(g_state.mutex);
 					if (IsInverseSquare(data)) {
 						++g_state.appended;
 						const auto* light = g_appendingLight->GetSourceLight();
-						const auto* runtime = g_state.sidecar.Find(*light);
-						g_state.lastReference = runtime ? runtime->referenceID : 0;
-						g_state.lastForm = runtime ? runtime->formID : 0;
-						g_state.lastNiLight = reinterpret_cast<std::uintptr_t>(light);
-						g_state.lastBSLight = reinterpret_cast<std::uintptr_t>(g_appendingLight);
-						g_state.lastIndex = index;
-						g_state.lastSide = side;
+						g_state.lastReference.store(meta.referenceID, std::memory_order_relaxed);
+						g_state.lastForm.store(meta.formID, std::memory_order_relaxed);
+						g_state.lastNiLight.store(reinterpret_cast<std::uintptr_t>(light), std::memory_order_relaxed);
+						g_state.lastBSLight.store(reinterpret_cast<std::uintptr_t>(g_appendingLight), std::memory_order_relaxed);
+						g_state.lastIndex.store(index, std::memory_order_relaxed);
+						g_state.lastSide.store(side, std::memory_order_relaxed);
 					}
 				}
 				func(a_type, a_position, a_radius, a_color, a_attenuation,

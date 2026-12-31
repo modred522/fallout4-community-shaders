@@ -233,6 +233,7 @@ namespace cs::features::vanilla_pbr
 		mutable std::unordered_map<LookupKey, float, LookupKeyHash, LookupKeyEqual> _slotCache;
 		mutable std::unordered_map<std::string, bool, TransparentStringHash, TransparentStringEqual> _dielectricCubeCache;
 		std::atomic_bool _scanned{ false };
+		std::atomic_uint64_t _scanGeneration{ 1u };
 		std::atomic_uint32_t _overrideCount{ 0u };
 		std::atomic_bool _gpuDirty{ true };
 		std::atomic_uint64_t _l1OrmDraws{ 0u };

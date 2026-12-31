@@ -111,18 +111,29 @@ namespace cs::render
 			data.active[1] = (std::min)(desc.Height, a_active.height);
 			constants->Update(data);
 			annotation::ScopedEvent annotationScope(a_product.name);
-			constexpr engine::ShaderStage stages[]{ engine::ShaderStage::kVertex, engine::ShaderStage::kPixel, engine::ShaderStage::kCompute };
-			std::array<SubstrateBindingSnapshot, std::size(stages)> bindings;
-			for (std::size_t index = 0; index < std::size(stages); ++index)
-				bindings[index].Save(a_context, stages[index]);
+			// Save/restore ONLY the single kCanonicalDepthSlot SRV on VS/PS/CS (3 COM slots instead of 3x33 = 99).
+			winrt::com_ptr<ID3D11ShaderResourceView> savedVs, savedPs, savedCs;
+			a_context->VSGetShaderResources(kCanonicalDepthSlot, 1, savedVs.put());
+			a_context->PSGetShaderResources(kCanonicalDepthSlot, 1, savedPs.put());
+			a_context->CSGetShaderResources(kCanonicalDepthSlot, 1, savedCs.put());
 			REX::TScopeExit restore([&] {
-				for (std::size_t index = 0; index < std::size(stages); ++index)
-					bindings[index].Restore(a_context, stages[index]);
+				ID3D11ShaderResourceView* vs = savedVs.get();
+				ID3D11ShaderResourceView* ps = savedPs.get();
+				ID3D11ShaderResourceView* cs = savedCs.get();
+				if (vs)
+					a_context->VSSetShaderResources(kCanonicalDepthSlot, 1, &vs);
+				if (ps)
+					a_context->PSSetShaderResources(kCanonicalDepthSlot, 1, &ps);
+				if (cs)
+					a_context->CSSetShaderResources(kCanonicalDepthSlot, 1, &cs);
 			});
 			ID3D11ShaderResourceView* absent = nullptr;
-			a_context->VSSetShaderResources(kCanonicalDepthSlot, 1, &absent);
-			a_context->PSSetShaderResources(kCanonicalDepthSlot, 1, &absent);
-			a_context->CSSetShaderResources(kCanonicalDepthSlot, 1, &absent);
+			if (savedVs)
+				a_context->VSSetShaderResources(kCanonicalDepthSlot, 1, &absent);
+			if (savedPs)
+				a_context->PSSetShaderResources(kCanonicalDepthSlot, 1, &absent);
+			if (savedCs)
+				a_context->CSSetShaderResources(kCanonicalDepthSlot, 1, &absent);
 			{
 				engine::ComputeOMScope scope(a_context);
 				auto* uav = a_product.depth->uav.get();

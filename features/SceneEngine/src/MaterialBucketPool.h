@@ -77,6 +77,12 @@ namespace cs::features::scene_engine
 		std::uint8_t materialMinLOD = 0;
 		std::uint8_t glowMinLOD = 0;
 		std::uint8_t gradientMinLOD = 0;
+		// Cached union world-space AABB + contiguous slice into GetGroupedLeafBounds() (rebuilt only on bucketsDirty).
+		float aabbMin[3]{ 0.0f, 0.0f, 0.0f };
+		float aabbMax[3]{ 0.0f, 0.0f, 0.0f };
+		std::uint32_t leafStart = 0;
+		std::uint32_t leafCount = 0;
+		bool hasBounds = false;
 	};
 
 	struct GBufferLeafBound
@@ -126,6 +132,7 @@ namespace cs::features::scene_engine
 		[[nodiscard]] std::uint32_t GetBucketHighWater() const noexcept;
 		[[nodiscard]] const std::vector<GBufferBucketDrawDesc>& GetActiveBuckets() const noexcept;
 		[[nodiscard]] const std::vector<GBufferLeafBound>& GetLeafBounds() const noexcept;
+		[[nodiscard]] const std::vector<RE::NiBound>& GetGroupedLeafBounds() const noexcept;
 		[[nodiscard]] MaterialBucketStats GetStats() const noexcept;
 
 	private:

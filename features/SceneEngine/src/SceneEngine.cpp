@@ -30,6 +30,7 @@
 #include "Telemetry/Telemetry.h"
 #include "UI/NativeOverlay.h"
 #include "UI/NativeWidgetsBridge.h"
+#include "VanillaEnginePerfHooks.h"
 
 #include <RE/B/BSPreCulledObjects.h>
 
@@ -133,6 +134,8 @@ namespace cs::features
 		// Phase G5-0 & G5-1 hooks (native engine CPU phase profiler + BuildSceneLists/BSCullingGroup front-end pruning; non-fatal).
 		(void)engine::EnsureEngineCpuPhaseHooksInstalled();
 		(void)engine::FrontEndSceneCuller::InstallHooks();
+		// Phase P5-B: Zero-visual-loss vanilla engine CPU hooks (V-4/V-5/V-6/V-10; non-fatal).
+		scene_engine::VanillaEnginePerfHooks::InstallHooks();
 
 		// Phase G2a/G2b hooks (Havok deferred batch insertion, runtime static physics compounding & timing; non-fatal if unavailable).
 		auto* havokOpt = scene_engine::HavokBatchOptimizer::GetSingleton();
@@ -234,6 +237,8 @@ namespace cs::features
 		scene_engine::HavokBatchOptimizer::GetSingleton()->SetEnabled(false, false);
 		scene_engine::StaticPhysicsCompound::GetSingleton()->SetEnabled(false);
 		scene_engine::DynamicVisibilityThrottle::GetSingleton()->SetEnabled(false);
+		scene_engine::VanillaEnginePerfHooks::SetEnabled(false);
+		engine::SetVanillaRainBatchEnabled(false);
 		_vramGovernor.Restore();
 		_distantNanitePass.RestoreVanillaLod();
 		ApplyPrevisBypass(false);
@@ -380,6 +385,8 @@ namespace cs::features
 			_settings.GpuGBuffer && regStats.gBufferEligibleSlots > 0u;
 		engine::FrontEndSceneCuller::SetPruningEnabled(frontEndPruneActive);
 		render::SharedHiZ::SetCpuReadbackEnabled(frontEndPruneActive && _settings.SharedHiZ);
+		scene_engine::VanillaEnginePerfHooks::SetEnabled(true);
+		engine::SetVanillaRainBatchEnabled(hasResident);
 
 		// Phase G3a: Distant Nanite Cluster DAG (.snan) per-frame cell mask, parent skyline offset & surgical .bto/.btt suppression.
 		const bool naniteOn = _settings.DistantNanite;
@@ -874,6 +881,7 @@ namespace cs::features
 		const auto frontEnd = engine::FrontEndSceneCuller::GetStats();
 		const auto dxr = _rtScene.GetStats();
 		const auto vramGov = _vramGovernor.GetStats();
+		const auto vPerf = scene_engine::VanillaEnginePerfHooks::GetStats();
 
 		a_sink
 			.Field("enabled", IsEnabled())
@@ -1026,7 +1034,14 @@ namespace cs::features
 			.Field("vram_gov_vanilla_cap_mib", vramGov.vanillaTexCapMiB)
 			.Field("vram_gov_vanilla_ceiling_mib", vramGov.vanillaTexCeilingMiB)
 			.Field("vram_gov_other_mib", vramGov.otherProcessMiB)
-			.Field("vram_gov_adjustments", vramGov.capAdjustments);
+			.Field("vram_gov_adjustments", vramGov.capAdjustments)
+			.Field("p5b_v4_focus_shadow_skips", vPerf.v4FocusShadowSkips)
+			.Field("p5b_v5_deferred_fade_light_skips", vPerf.v5DeferredFadeLightSkips)
+			.Field("p5b_v6_shadow_accum_fast_paths", vPerf.v6ShadowAccumFastPaths)
+			.Field("p5b_v6_duplicate_casters_skipped", vPerf.v6DuplicateCastersSkipped)
+			.Field("p5b_v7_vanilla_rain_batched_frames", engine::GetVanillaRainBatchedFrames())
+			.Field("p5b_v10_precull_empty_plugin_skips", vPerf.v10PreCullEmptyPluginSkips)
+			.Field("p5b_v10_decal_fast_sorts", vPerf.v10DecalFastSorts);
 		render::profiling::CollectPassTimings(a_sink, *this);
 	}
 }

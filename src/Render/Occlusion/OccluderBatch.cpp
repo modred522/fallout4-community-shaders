@@ -377,6 +377,8 @@ namespace cs::engine
 			std::uint32_t chunkCapacity = 0;
 			// Each group's first chunk; the cull appends from there.
 			std::unique_ptr<cs::buffer::StructuredBuffer> groupBase;
+			std::vector<std::uint32_t> groupBaseScratch;
+			std::vector<std::uint32_t> argsScratch;
 			std::unique_ptr<VoxelResources> voxel;
 		};
 
@@ -909,7 +911,8 @@ namespace cs::engine
 		// Each group appends into its own range, sized for all its resident records.
 		const auto groupChunks = a_records.GroupChunks();
 		const auto groups = static_cast<std::uint32_t>(groupChunks.size());
-		std::vector<std::uint32_t> groupBase(groups);
+		auto& groupBase = resources.groupBaseScratch;
+		groupBase.resize(groups);
 		std::uint32_t chunks = 0;
 		for (std::uint32_t group = 0; group < groups; ++group) {
 			groupBase[group] = chunks;
@@ -935,7 +938,8 @@ namespace cs::engine
 		cull.counts[1] = BatchClassMask();
 		resources.cullConstants->Update(cull);
 
-		std::vector<std::uint32_t> args(kArgsHeaderWords + groups * 4, 0);
+		auto& args = resources.argsScratch;
+		args.assign(kArgsHeaderWords + groups * 4, 0);
 		for (std::uint32_t group = 0; group < groups; ++group)
 			args[kArgsHeaderWords + group * 4] = kBatchChunkIndices;
 		const D3D11_BOX argsBox{ 0, 0, 0, static_cast<UINT>(args.size() * sizeof(std::uint32_t)), 1, 1 };
@@ -1011,11 +1015,19 @@ namespace cs::engine
 		context->OMSetDepthStencilState(resources.depth.get(), 0);
 		context->OMSetRenderTargets(0, nullptr, a_target);
 
+		// Stock vanilla rain camera has a left-handed mirrored basis (det < 0); disable backface culling on
+		// mirrored ortho frustums so single-sided roofs & terrain never let rain leak through (V-7).
+		const float basisDet =
+			a_frustum.depthAxis[0] * (a_frustum.upAxis[1] * a_frustum.rightAxis[2] - a_frustum.upAxis[2] * a_frustum.rightAxis[1]) +
+			a_frustum.depthAxis[1] * (a_frustum.upAxis[2] * a_frustum.rightAxis[0] - a_frustum.upAxis[0] * a_frustum.rightAxis[2]) +
+			a_frustum.depthAxis[2] * (a_frustum.upAxis[0] * a_frustum.rightAxis[1] - a_frustum.upAxis[1] * a_frustum.rightAxis[0]);
+		const bool forceNoCull = (basisDet < 0.0f);
+
 		const auto draw = [&](std::uint32_t a_group, bool a_merge, bool a_alpha, bool a_twoSided) {
 			const std::uint32_t drawConstants[4]{ groupBase[a_group], 0, 0, 0 };
 			resources.drawConstants->Update(drawConstants, sizeof(drawConstants));
 			context->VSSetShader(resources.shaders[a_merge][a_alpha].get(), nullptr, 0);
-			context->RSSetState((a_twoSided ? resources.cullNone : resources.cullBack).get());
+			context->RSSetState(((a_twoSided || forceNoCull) ? resources.cullNone : resources.cullBack).get());
 			context->DrawInstancedIndirect(resources.args.get(), (kArgsHeaderWords + a_group * 4) * sizeof(std::uint32_t));
 			g_stats.draws.fetch_add(1, std::memory_order_relaxed);
 		};

@@ -92,24 +92,53 @@ namespace cs::render::d3d12
 		if (completed >= a_value) {
 			return S_OK;
 		}
-		// Per-wait event guarantees complete thread-safety across Direct/Compute/Copy threads.
-		const HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+		// Thread-local auto-reset Win32 Event eliminates kernel handle CreateEventW/CloseHandle per wait
+		// while preserving complete thread-safety across Direct/Compute/Copy threads.
+		struct ThreadLocalWaitEvent
+		{
+			HANDLE handle = nullptr;
+			~ThreadLocalWaitEvent() noexcept
+			{
+				if (handle) {
+					CloseHandle(handle);
+					handle = nullptr;
+				}
+			}
+			[[nodiscard]] HANDLE Acquire() noexcept
+			{
+				if (!handle) {
+					handle = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+				}
+				return handle;
+			}
+			void AbandonOnTimeout() noexcept
+			{
+				// On timeout a late fence signal could still fire this event handle; close and recreate next wait.
+				if (handle) {
+					CloseHandle(handle);
+					handle = nullptr;
+				}
+			}
+		};
+		thread_local ThreadLocalWaitEvent t_waitEvent;
+
+		const HANDLE ev = t_waitEvent.Acquire();
 		if (!ev) {
 			return HRESULT_FROM_WIN32(GetLastError());
 		}
 		const HRESULT setHr = a_fence->SetEventOnCompletion(a_value, ev);
 		if (FAILED(setHr)) {
-			CloseHandle(ev);
 			return setHr;
 		}
 		const DWORD waitRes = WaitForSingleObject(ev, a_timeoutMs);
-		CloseHandle(ev);
 		if (waitRes == WAIT_OBJECT_0) {
 			return a_fence->GetCompletedValue() == UINT64_MAX ? DXGI_ERROR_DEVICE_REMOVED : S_OK;
 		}
 		if (waitRes == WAIT_TIMEOUT) {
+			t_waitEvent.AbandonOnTimeout();
 			return HRESULT_FROM_WIN32(WAIT_TIMEOUT);
 		}
+		t_waitEvent.AbandonOnTimeout();
 		return HRESULT_FROM_WIN32(GetLastError());
 	}
 
