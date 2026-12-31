@@ -351,7 +351,7 @@ namespace cs::engine
 				if (!lighting) {
 					noteReject(RootRejectReason::kNonLighting);
 				} else if (lighting->alpha < 0.999f ||
-						   lighting->stencilRef != 0u ||
+						   GetLightingStencilRef(*lighting) != 0u ||
 						   lighting->effectData != nullptr ||
 						   lighting->controllers != nullptr ||
 						   (lighting->lodFade > 0.001f && lighting->lodFade < 0.999f)) {

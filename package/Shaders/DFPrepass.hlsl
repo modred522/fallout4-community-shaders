@@ -1627,7 +1627,13 @@ struct PS_OUTPUT
 #		endif
 #	endif
 
+#	if defined(FO4CS_SUBSTRATE) && !BLEND
+		// Preserve true view-space normal when camera pitches up over horizontal roads/floors (normalVS.z > 0);
+		// sphere-map octZ = sqrt(8*(1-z)) stays strictly inside [0.013, 0.987] up to z = 0.90.
+		float3 nWorldFromTBN = normalize(float3(axisX, axisY, min(axisZ, 0.90)));
+#	else
 		float3 nWorldFromTBN = normalize(float3(axisX, axisY, min(axisZ, 0.0)));
+#	endif
 #	if defined(FO4_FOLIAGE) && GRASS && !BLEND
 		// Phase F2 GrassLighting: soften cross-card normal seams toward world-up (in view space)
 		// and enforce grass roughness floor to eliminate harsh grazing plastic specular glare.

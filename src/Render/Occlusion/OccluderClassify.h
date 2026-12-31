@@ -2,6 +2,12 @@
 
 #include "Render/Occlusion/OccluderBatch.h"
 
+#include <RE/B/BSLightingShaderProperty.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
 namespace RE
 {
 	class BSGeometry;
@@ -52,6 +58,20 @@ namespace cs::engine
 	// Strictly gated off by default until SceneEngine activates it.
 	void SetSceneEngineStaticPromotion(bool a_enabled) noexcept;
 	[[nodiscard]] bool IsSceneEngineStaticPromotionEnabled() noexcept;
+
+	// Byte-verified against Fallout 4 binary (f4_decomp f4g_142863c20.cpp:539, 792, 1769):
+	// BSLightingShaderProperty stores uint16_t debugTintIndex at +0xE0 and uint16_t stencilRef at +0xE2,
+	// followed by 4 bytes of uninitialized tail padding [0xE4..0xE7]. CommonLibF4 erroneously declares
+	// std::uint32_t stencilRef at +0xE4, causing reads of random heap garbage that drop ~12-15% of static
+	// buildings from DXR TLAS, GBufferBatch, and FrontEndSceneCuller.
+	[[nodiscard]] inline std::uint16_t GetLightingStencilRef(const RE::BSLightingShaderProperty& a_property) noexcept
+	{
+		static_assert(offsetof(RE::BSLightingShaderProperty, debugTintIndex) == 0xE0);
+		static_assert(sizeof(RE::BSLightingShaderProperty) >= 0xE4);
+		std::uint16_t ref = 0u;
+		std::memcpy(&ref, reinterpret_cast<const std::byte*>(&a_property) + 0xE2, sizeof(ref));
+		return ref;
+	}
 
 	// The occluder rules for every property type a capture registers.
 	[[nodiscard]] OccluderVerdict ClassifyOccluder(

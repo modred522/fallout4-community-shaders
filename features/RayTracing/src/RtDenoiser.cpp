@@ -2364,6 +2364,15 @@ namespace cs::features::ray_tracing
 		dstTex->GetDesc(&dstDesc);
 		if (dstDesc.SampleDesc.Count != 1 || dstDesc.Width == 0u || dstDesc.Height == 0u)
 			return;
+		UINT dstW = dstDesc.Width;
+		UINT dstH = dstDesc.Height;
+		D3D11_VIEWPORT vp{};
+		UINT numVp = 1u;
+		a_context11->RSGetViewports(&numVp, &vp);
+		if (numVp > 0u && vp.Width >= 64.0f && vp.Height >= 64.0f) {
+			dstW = (std::min)(dstDesc.Width, static_cast<UINT>(vp.Width));
+			dstH = (std::min)(dstDesc.Height, static_cast<UINT>(vp.Height));
+		}
 
 		auto* dev11 = _backend->GetD3D11Device();
 		ID3D11UnorderedAccessView* targetUav = nullptr;
@@ -2403,8 +2412,8 @@ namespace cs::features::ray_tracing
 		D3D11_MAPPED_SUBRESOURCE mapped{};
 		if (SUCCEEDED(a_context11->Map(_debugBlitCB.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
 			DebugBlitCB cb{};
-			cb.DstAndSrcDims[0] = dstDesc.Width;
-			cb.DstAndSrcDims[1] = dstDesc.Height;
+			cb.DstAndSrcDims[0] = dstW;
+			cb.DstAndSrcDims[1] = dstH;
 			cb.DstAndSrcDims[2] = srcW;
 			cb.DstAndSrcDims[3] = srcH;
 			cb.ModeAndFlags[0] = static_cast<std::uint32_t>(a_mode);
@@ -2419,7 +2428,7 @@ namespace cs::features::ray_tracing
 		a_context11->CSSetConstantBuffers(0, 1, cbs);
 		a_context11->CSSetShaderResources(0, 2, srvs);
 		a_context11->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
-		a_context11->Dispatch((dstDesc.Width + 7u) / 8u, (dstDesc.Height + 7u) / 8u, 1);
+		a_context11->Dispatch((dstW + 7u) / 8u, (dstH + 7u) / 8u, 1);
 
 		ID3D11UnorderedAccessView* nullUav[1]{ nullptr };
 		ID3D11ShaderResourceView* nullSrv[2]{ nullptr, nullptr };
@@ -2428,7 +2437,8 @@ namespace cs::features::ray_tracing
 		a_context11->CSSetShader(nullptr, nullptr, 0);
 
 		if (needCopyBack && _debugTempTex) {
-			a_context11->CopyResource(dstTex.get(), _debugTempTex.get());
+			const D3D11_BOX copyBox{ 0u, 0u, 0u, dstW, dstH, 1u };
+			a_context11->CopySubresourceRegion(dstTex.get(), 0u, 0u, 0u, 0u, _debugTempTex.get(), 0u, &copyBox);
 		}
 	}
 

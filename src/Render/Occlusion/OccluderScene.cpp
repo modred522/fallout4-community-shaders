@@ -876,7 +876,7 @@ namespace cs::engine
 			{
 				using SF = RE::BSShaderProperty::EShaderPropertyFlag;
 				// Note: do NOT reject lodFade == 0.0f at build time (untouched default on out-of-frustum statics).
-				if (a_lighting.stencilRef != 0u || a_lighting.alpha < 0.999f ||
+				if (GetLightingStencilRef(a_lighting) != 0u || a_lighting.alpha < 0.999f ||
 					a_lighting.effectData != nullptr || a_lighting.controllers != nullptr)
 					return 1u;
 				if (!a_lighting.flags.all(SF::kZBufferWrite, SF::kZBufferTest))

@@ -103,7 +103,7 @@ namespace SSR
 
 		float nearZ = max(SharedData::CameraData.y, 1.0);
 		float farZ = max(SharedData::CameraData.x, nearZ + 1.0);
-		float maxRayDist = min(farZ * 0.5, max(originVS.z * 8.0, 4096.0));
+		float maxRayDist = min(farZ * 0.5, max(originVS.z * 12.0, 12000.0));
 
 		// Exact view-space near-plane clipping prevents clip.w <= 0 180-degree direction flips & division explosions.
 		float zClipNear = nearZ * 1.05;
@@ -172,11 +172,10 @@ namespace SSR
 		float2 stepSign = float2(rayDelta.x >= 0.0 ? 1.0 : 0.0, rayDelta.y >= 0.0 ? 1.0 : 0.0);
 		float2 boundaryPush = float2(rayDelta.x >= 0.0 ? 1e-3 : -1e-3, rayDelta.y >= 0.0 ? 1e-3 : -1e-3);
 
-		// Deterministic single-ray water SSR traverses up to ~1200 px at 4K across shallow banks/foliage;
-		// give isWater 2x step budget (min 96) and resolution-proportional pass-through scaling while keeping
-		// non-water deferred SSR untouched (P1-8).
-		uint maxSteps = maxStepsOverride > 0u ? maxStepsOverride : (isWater ? max((uint)RayParams.x * 2u, 96u) : (uint)RayParams.x);
-		float resScale = isWater ? max(RenderDim.y / 1080.0, 1.0) : 1.0;
+		// Resolution-proportional pass-through stride keeps 1440p/4K foreground crossing (3rd-person player,
+		// curbs, grass tufts, shoreline rocks) within the same step budget as 1080p.
+		uint maxSteps = maxStepsOverride > 0u ? maxStepsOverride : (isWater ? max((uint)RayParams.x * 2u, 96u) : max((uint)RayParams.x, 64u));
+		float resScale = max(RenderDim.y / 1080.0, 1.0);
 		int maxMip = (int)HiZInfo.z;
 		int mip = clamp(startMip, 0, maxMip);
 		uint clearStreak = 0u;
@@ -251,16 +250,13 @@ namespace SSR
 			float dSceneM = LinearDepthMeters(cellMinZ);
 			float deltaM = dRayM - dSceneM;
 			// Perspective-proportional thickness (meters): prevents near-field holes & far-field stretching.
-			// Water rays use a tighter empirical shell (estimate: 0.14 + 0.038 * d) so thin foreground
-			// occluders pass cleanly through via passThruRun while rippled reflections keep stable hit tolerance.
-			float thicknessM = RayParams.w + FilterParams.x * dSceneM;
-			if (isWater) {
-				thicknessM = min(thicknessM, 0.14 + 0.038 * dSceneM);
-			}
+			// Water rays keep their signed-off empirical shell (0.14 + 0.038 * d) so rippled water reflections
+			// stay completely unchanged regardless of tighter deferred SSR thickness defaults.
+			float thicknessM = isWater ? (0.14 + 0.038 * dSceneM) : (RayParams.w + FilterParams.x * dSceneM);
 
-			// Water-only binary refinement after coarse pass-through jumps so entry crossings land on the front face
-			// (gated on isWater so deferred SSR behavior remains unchanged, P1-8).
-			if (isWater && passThruRun > 0u && deltaM > thicknessM * 0.35 && deltaM <= thicknessM * 2.0 && tPrev < tCross) {
+			// 3-step binary refinement after coarse pass-through jumps so entry crossings land on the true front face
+			// (enabled for both water and full-budget deferred SSR; skipped on lightweight glass override rays).
+			if (maxStepsOverride == 0u && passThruRun > 0u && deltaM > thicknessM * 0.35 && deltaM <= thicknessM * 2.0 && tPrev < tCross) {
 				float lo = tPrev;
 				float hi = tCross;
 				uint2 maxRenderPx = max(uint2(RenderDim.xy), uint2(1u, 1u)) - 1u;
@@ -293,18 +289,21 @@ namespace SSR
 				// UE 5.6 ComputeHitVignetteFromScreenPos rectangular smooth vignette.
 				float edgeX = smoothstep(0.0, max(FilterParams.y, 1e-3), edgeDist.x);
 				float edgeY = smoothstep(0.0, max(FilterParams.z, 1e-3), edgeDist.y);
-				float travelFrac = saturate(tCross / max(tMax, 1e-5));
-				float travelFade = fadeTravel ? 1.0 - smoothstep(0.75, 1.0, travelFrac) : 1.0;
+				float3 hitVS = ReconstructViewPos(hitUV, cellMinZ);
+				float hitDistUnits = length(hitVS - originVS);
+				// Fade by physical 3D ray distance (pitch-invariant) rather than screen-clipped tMax;
+				// screen-edge transitions are already handled smoothly by edgeX/edgeY.
+				float distFrac = saturate(hitDistUnits / max(maxRayDist, 1.0));
+				float travelFade = fadeTravel ? 1.0 - smoothstep(0.75, 1.0, distFrac) : 1.0;
 				float thickStart = thicknessM * 0.65;
 				float thicknessConfidence = 1.0 - smoothstep(thickStart, thicknessM, max(deltaM, 0.0));
 				float conf = angleWeight * roughnessFade * edgeX * edgeY * travelFade * thicknessConfidence;
 
 				if (conf > 1e-4) {
-					float3 hitVS = ReconstructViewPos(hitUV, cellMinZ);
 					hit.found = true;
 					hit.hitUV = hitUV;
 					hit.hitDepth = cellMinZ;
-					hit.hitDistMeters = length(hitVS - originVS) * CameraDelta.w;
+					hit.hitDistMeters = hitDistUnits * CameraDelta.w;
 					hit.screenTravelPx = length(hitPos.xy - rayOrigin.xy);
 					hit.confidence = conf;
 					return hit;
@@ -312,13 +311,11 @@ namespace SSR
 			}
 
 			// Thin foreground pass-through: deltaM > thicknessM means the ray passed behind a foreground occluder
-			// (railing/dock/post/beach rock). Scale stride proportionally to render height (resScale) so 4K crosses
-			// foreground banks in the same step budget as 1080p without exhausting maxSteps mid-reflection.
+			// (player body/grass/curb/railing/post/rock). Scale stride proportionally to render height (resScale) so
+			// 1440p/4K crosses foreground occluders in the same step budget as 1080p without exhausting maxSteps.
 			tPrev = t;
 			if (deltaM > thicknessM) {
-				float stridePx = isWater ?
-				                     min(2.0 * resScale * exp2((float)min(passThruRun, 2u)), 12.0 * resScale) :
-				                     min(2.0 * exp2((float)min(passThruRun, 3u)), 12.0);
+				float stridePx = min(2.0 * resScale * exp2((float)min(passThruRun, 2u)), 12.0 * resScale);
 				passThruRun++;
 				t = min(max(tNext, t + tPixel * stridePx), tMax);
 			} else {

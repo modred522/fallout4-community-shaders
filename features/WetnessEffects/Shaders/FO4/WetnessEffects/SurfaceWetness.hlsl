@@ -241,12 +241,14 @@ float2 EvalPuddleRippleNormalXY(float2 a_worldM, float a_distM, float a_rainWeig
 	return clamp(totalXY, -0.56, 0.56);
 }
 
-// Exact FO4 SphereMap view-normal encoder (inverse of FO4GBuffer::DecodeViewNormal & matching DFPrepass.hlsl L1453).
+// Exact FO4 SphereMap view-normal encoder (inverse of FO4GBuffer::DecodeViewNormal & matching DFPrepass.hlsl).
+// Sphere-map encodes the full sphere up to n.z <= 0.90 inside [0.013, 0.987] without distortion; clamping only near
+// the +Z pole preserves true world normals on flat roads/floors when the camera pitches up (normalVS.z > 0).
 float2 EncodeFO4ViewNormal(float3 a_normalView)
 {
 	float3 n = normalize(a_normalView);
-	if (n.z > -0.05) {
-		n.z = -0.05;
+	if (n.z > 0.90) {
+		n.z = 0.90;
 		n = normalize(n);
 	}
 	const float octZ = sqrt(n.z * -8.0 + 8.0);

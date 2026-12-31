@@ -548,7 +548,7 @@ struct PS_OUTPUT
 		float axisY = dot(bNorm, nts);
 		float axisZ = dot(nGeom, nts);
 
-		float3 nView = normalize(float3(axisX, axisY, min(axisZ, 0.0)));
+		float3 nView = normalize(float3(axisX, axisY, min(axisZ, 0.90)));
 		float octZ = sqrt(nView.z * -8.0 + 8.0);
 		output.NormalOct = nView.xy / octZ.xx + 0.5;
 

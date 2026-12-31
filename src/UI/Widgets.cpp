@@ -732,7 +732,17 @@ namespace cs::ui::widgets
 
 	void ScrollHandle() noexcept
 	{
-		const float most = ImGui::GetScrollMaxY();
+		ImGuiWindow* window = ImGui::GetCurrentWindow();
+		if (!window)
+			return;
+		// Compute real scroll range from actual laid-out content (CursorMaxPos) before drawing the grip, and
+		// immediately clamp stale ScrollY whenever content shrinks (e.g. toggling RayTracing OFF while scrolled down).
+		const float realContentH = window->ContentSizeExplicit.y > 0.0f ? window->ContentSizeExplicit.y : (std::max)(0.0f, window->DC.CursorMaxPos.y - window->DC.CursorStartPos.y);
+		const float viewH = (std::max)(0.0f, window->InnerRect.GetHeight());
+		const float realMaxY = (std::max)(0.0f, realContentH + window->WindowPadding.y * 2.0f - viewH);
+		if (ImGui::GetScrollY() > realMaxY)
+			ImGui::SetScrollY(realMaxY);
+		const float most = (std::min)(ImGui::GetScrollMaxY(), realMaxY);
 		if (most <= 0.0f)
 			return;
 		const float s = GetFrameContext().metrics.scale;
@@ -753,23 +763,37 @@ namespace cs::ui::widgets
 			}
 		}
 		const ImVec2 at = ImGui::GetCursorPos();
+		const ImVec2 savedMax = window->DC.CursorMaxPos;
+		const ImVec2 savedIdeal = window->DC.IdealMaxPos;
 		const ImVec2 lo = ImGui::GetWindowPos();
 		const ImVec2 size = ImGui::GetWindowSize();
 		const float length = (std::max)(size.y * size.y / (size.y + most), 36.0f * s);
 		const float travel = size.y - length;
 		if (const float moved = Grip(ImVec2(lo.x + size.x - 5.0f * s, lo.y + travel * std::clamp(ImGui::GetScrollY() / most, 0.0f, 1.0f)), length, true); moved != 0.0f && travel > 0.0f)
 			ImGui::SetScrollY(std::clamp(ImGui::GetScrollY() + moved * most / travel, 0.0f, most));
+		// Restore CursorMaxPos/IdealMaxPos so the scrollbar grip itself never self-inflates ContentSize/ScrollMaxY.
 		ImGui::SetCursorPos(at);
-		ImGui::Dummy(ImVec2(0.0f, 0.0f));
+		window->DC.CursorMaxPos = savedMax;
+		window->DC.IdealMaxPos = savedIdeal;
 	}
 
 	void ScrollHandleAcross(float a_margin) noexcept
 	{
-		const float most = ImGui::GetScrollMaxX();
+		ImGuiWindow* window = ImGui::GetCurrentWindow();
+		if (!window)
+			return;
+		const float realContentW = window->ContentSizeExplicit.x > 0.0f ? window->ContentSizeExplicit.x : (std::max)(0.0f, window->DC.CursorMaxPos.x - window->DC.CursorStartPos.x);
+		const float viewW = (std::max)(0.0f, window->InnerRect.GetWidth());
+		const float realMaxX = (std::max)(0.0f, realContentW + window->WindowPadding.x * 2.0f - viewW);
+		if (ImGui::GetScrollX() > realMaxX)
+			ImGui::SetScrollX(realMaxX);
+		const float most = (std::min)(ImGui::GetScrollMaxX(), realMaxX);
 		if (most <= 0.0f)
 			return;
 		const float s = GetFrameContext().metrics.scale;
 		const ImVec2 at = ImGui::GetCursorPos();
+		const ImVec2 savedMax = window->DC.CursorMaxPos;
+		const ImVec2 savedIdeal = window->DC.IdealMaxPos;
 		const ImVec2 lo = ImGui::GetWindowPos();
 		const ImVec2 size = ImGui::GetWindowSize();
 		const float track = size.x - a_margin * 2.0f;
@@ -778,7 +802,8 @@ namespace cs::ui::widgets
 		if (const float moved = Grip(ImVec2(lo.x + a_margin + travel * std::clamp(ImGui::GetScrollX() / most, 0.0f, 1.0f), lo.y + size.y - 6.0f * s), length, false); moved != 0.0f && travel > 0.0f)
 			ImGui::SetScrollX(std::clamp(ImGui::GetScrollX() + moved * most / travel, 0.0f, most));
 		ImGui::SetCursorPos(at);
-		ImGui::Dummy(ImVec2(0.0f, 0.0f));
+		window->DC.CursorMaxPos = savedMax;
+		window->DC.IdealMaxPos = savedIdeal;
 	}
 
 	// ---- setting rows ----

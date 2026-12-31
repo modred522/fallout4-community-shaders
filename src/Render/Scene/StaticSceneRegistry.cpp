@@ -3,6 +3,7 @@
 #include "Log.h"
 #include "Render/Annotation.h"
 #include "Render/Engine.h"
+#include "Render/Occlusion/OccluderClassify.h"
 #include "Render/Occlusion/OccluderScene.h"
 #include "Utils/CSBuffer.h"
 
@@ -544,7 +545,7 @@ namespace cs::engine
 		if (a_geometry.GetAppCulled() ||
 			a_property.alpha < 0.999f ||
 			activeLodFade ||
-			a_property.stencilRef != 0u ||
+			GetLightingStencilRef(a_property) != 0u ||
 			a_property.effectData != nullptr ||
 			TransformDrifted(entry->bakedWorld, a_geometry.world)) {
 			RecordEviction(st, *entry);

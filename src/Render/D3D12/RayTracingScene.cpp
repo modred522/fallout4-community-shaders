@@ -420,9 +420,11 @@ namespace cs::render::d3d12
 				return false;
 			}
 			using SF = RE::BSShaderProperty::EShaderPropertyFlag;
+			// Note: Do NOT reject on BSLightingShaderProperty::stencilRef — CommonLibF4 places stencilRef at +0xE4
+			// (uninitialized tail padding instead of the real uint16_t at +0xE2), and even a real stencil tag only
+			// affects D3D11 G-Buffer stencil output, never solid geometry opacity/occlusion in the DXR TLAS.
 			if (!lighting->flags.all(SF::kZBufferWrite, SF::kZBufferTest) ||
 				lighting->alpha < 0.999f ||
-				lighting->stencilRef != 0u ||
 				lighting->effectData != nullptr) {
 				return false;
 			}
@@ -2941,6 +2943,15 @@ namespace cs::render::d3d12
 		if (dstDesc.SampleDesc.Count != 1 || dstDesc.Width == 0u || dstDesc.Height == 0u) {
 			return;
 		}
+		UINT dstW = dstDesc.Width;
+		UINT dstH = dstDesc.Height;
+		D3D11_VIEWPORT vp{};
+		UINT numVp = 1u;
+		a_context11->RSGetViewports(&numVp, &vp);
+		if (numVp > 0u && vp.Width >= 64.0f && vp.Height >= 64.0f) {
+			dstW = (std::min)(dstDesc.Width, static_cast<UINT>(vp.Width));
+			dstH = (std::min)(dstDesc.Height, static_cast<UINT>(vp.Height));
+		}
 
 		auto* dev11 = _backend->GetD3D11Device();
 		if ((dstDesc.BindFlags & D3D11_BIND_UNORDERED_ACCESS) != 0u) {
@@ -2948,12 +2959,12 @@ namespace cs::render::d3d12
 			if (SUCCEEDED(dev11->CreateUnorderedAccessView(dstTex.get(), nullptr, uav.put()))) {
 				_ring.BlitDebugOverlayD3D11(
 					a_context11, _debugOutTex->srv11.get(), uav.get(),
-					dstDesc.Width, dstDesc.Height, _debugOutTex->desc11.Width, _debugOutTex->desc11.Height);
+					dstW, dstH, _debugOutTex->desc11.Width, _debugOutTex->desc11.Height);
 			}
 			return;
 		}
 
-		// RTV-only target: blit into matching cached UAV staging texture, then GPU CopyResource.
+		// RTV-only target: blit into matching cached UAV staging texture, then GPU CopySubresourceRegion.
 		bool needTemp = !_debugBlitTempTex || !_debugBlitTempUAV;
 		if (!needTemp) {
 			D3D11_TEXTURE2D_DESC curDesc{};
@@ -2975,8 +2986,9 @@ namespace cs::render::d3d12
 		}
 		_ring.BlitDebugOverlayD3D11(
 			a_context11, _debugOutTex->srv11.get(), _debugBlitTempUAV.get(),
-			dstDesc.Width, dstDesc.Height, _debugOutTex->desc11.Width, _debugOutTex->desc11.Height);
-		a_context11->CopyResource(dstTex.get(), _debugBlitTempTex.get());
+			dstW, dstH, _debugOutTex->desc11.Width, _debugOutTex->desc11.Height);
+		const D3D11_BOX copyBox{ 0u, 0u, 0u, dstW, dstH, 1u };
+		a_context11->CopySubresourceRegion(dstTex.get(), 0u, 0u, 0u, 0u, _debugBlitTempTex.get(), 0u, &copyBox);
 	}
 
 	RayTracingSceneStats RayTracingScene::GetStats() const noexcept

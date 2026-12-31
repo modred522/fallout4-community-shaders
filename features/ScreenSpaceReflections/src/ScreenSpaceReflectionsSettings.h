@@ -17,9 +17,10 @@ namespace cs::features::ssr_settings
 		float MaxRoughness = 0.60f;
 		// Stachowiak 2015 / UE 5.6 GGX VNDF tail-truncation bias (reduces grazing variance and floor self-hits).
 		float RoughnessBias = 0.15f;
-		// Perspective-proportional linear depth thickness (meters): T(d) = ThicknessBase + ThicknessSlope * d (estimates).
-		float ThicknessBase = 0.12f;
-		float ThicknessSlope = 0.08f;
+		// Perspective-proportional linear depth thickness (meters): T(d) = ThicknessBase + ThicknessSlope * d
+		// (FidelityFX SSSR / UE 5.6 range: 0.175 m at 5 m, 0.30 m at 10 m, preventing 1-2.5 m foreground slab extrusion).
+		float ThicknessBase = 0.05f;
+		float ThicknessSlope = 0.025f;
 		// UE 5.6 ComputeHitVignetteFromScreenPos rectangular edge vignette widths (fraction of screen X/Y).
 		float EdgeFadeX = 0.08f;
 		float EdgeFadeY = 0.10f;
