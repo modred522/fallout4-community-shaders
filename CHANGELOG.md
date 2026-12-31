@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.6.0
+
+### Highlights
+
+- Native Direct3D 12 & DXR 1.1 Hardware Ray Tracing (`RayTracing` feature): unified cross-API D3D11↔D3D12 channel with hardware ray-traced sun/moon soft shadows, 3-cascade orthographic sun shadows, per-light local soft shadows, multi-bounce RTGI with world-space radiance cache, and GGX hardware reflections.
+- Broad CPU & VRAM performance overhaul across both Commonwealth Shaders and vanilla Fallout 4 rendering: zero-visual-loss engine hooks (shadow deduplication, O(N log N) deferred decal sort, D3D11.1 VS constant buffer ring & state cache), runtime Havok static physics compounding, zero-copy D3D11↔D3D12 G-Buffer/Depth/Nanite sharing, and dynamic VRAM budget management.
+- Improved native `Shift+F2` panel usability: built-in CJK IME text input, one-click Bug Report packager (screenshot + settings + logs), clear mutual-exclusion hints between competing render paths, and removed the secondary `F10` overlay shortcut.
+- Third-party scope compatibility: private `F4SE/Plugins/CommonwealthShaders/FO4CommunityShaders.dll` compatibility marker enables TrueThroughScope (TTS) and FakeThroughScope (FTS) integration without conflicting with standalone legacy installs.
+
+### Changes
+
+- Hardware Ray Tracing & D3D12 Backend: added SM 6.6 bindless D3D12 compute/DXR 1.1 pipeline with BLAS compaction, skinned dynamic actor BLAS refit, distant `.snan` proxy geometry, zero-copy `CanonicalDepth` and G-Buffer adoption, local light grid acceleration, and metallic/near-field reflection accuracy improvements.
+- Ray Tracing & D3D12 Stability: fixed BLAS compaction UAV barriers, dynamic actor mesh-change BLAS reallocation, `CanonicalDepth` resize deferred-release and descriptor slot recycling, bindless descriptor validation, extra-leaf geometry refcounting, and fault/exit shutdown safety.
+- Scene Engine & Vanilla Engine Performance: added `VanillaEnginePerfHooks` (focus shadow skip, fade light skip, shadow caster deduplication, active-plugin pre-cull bitmask, fast deferred decal sorting, and command-buffer D3D11.1 ring CB), per-world `StaticPhysicsCompound` tracking across interior/exterior transitions, OG 1.10.163 frustum plane ID alignment, and hardened `.snan`/`.sgrs` bounds validation.
+- Distant World & Foliage: improved distant tree meshlet silhouette fidelity, smooth cell-boundary cross-fading, and foliage/grass lighting balance.
+- Upscaling & Frame Generation: fixed frame-generation pacing conflicts and improved VRAM headroom on 8–16 GB GPUs.
+- Core Shaders: eliminated Sphere-Map `+Z` pole normal-encoding NaNs, skin Charlie sheen `L + V == 0` NaNs, and parallax warping/non-uniform derivative NaNs across `DFPrepass`, `SurfaceWetness`, `ClusterGBuffer`, and `NaniteDagGBuffer`.
+- Native Panel & Input: added full UTF-16/IME composition support, one-click Bug Report export, fixed `ShowCursor(FALSE)` spin-lock compatibility with external overlays, cleared held input state on panel open/close, preserved gamepad `ignoreKeyboardMouse` state, and re-asserted input isolation across Alt-Tab focus changes.
+
 ## 0.5.1
 
 ### Highlights

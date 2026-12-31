@@ -225,7 +225,8 @@ namespace cs::render::d3d12
 
 	void RayTracingMaterialTable::Shutdown(bool a_abandonOnFault) noexcept
 	{
-		if (a_abandonOnFault) {
+		const bool abandon = a_abandonOnFault || !_backend || !_backend->IsReady() || _backend->IsFaulted();
+		if (abandon) {
 			if (_materialBuffer)
 				_materialBuffer.detach();
 			if (_alphaAtlas)
@@ -234,7 +235,7 @@ namespace cs::render::d3d12
 				_alphaTileStaging->AbandonOnFault();
 				_alphaTileStaging.reset();
 			}
-		} else if (_backend) {
+		} else {
 			const std::uint64_t retireFence = _backend->NextRetireFenceValue();
 			auto& def = _backend->DeferredRelease();
 			auto& desc = _backend->Descriptors();

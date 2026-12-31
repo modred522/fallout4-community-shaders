@@ -429,55 +429,62 @@ struct PS_OUTPUT
 
 #	if !USE_TEX_ARRAY
 		// Exact DFPrepass.hlsl 3D POM + Parallax Soft Shadows for L1 Texture2D buckets with alpha height maps.
-		[branch] if (WetnessAndFlags.z > 0.5 && SharedData::extendedMaterialSettings.EnableParallax && (matFlags & kMatFlagParallaxEligible) != 0u)
+		// Hoist quad derivatives out of non-uniform per-slot/per-material branches to prevent cross-quad derivative NaNs.
+		[branch] if (WetnessAndFlags.z > 0.5 && SharedData::extendedMaterialSettings.EnableParallax)
 		{
-			float heightScale = HeightScaleOf(g_tMaterial, g_sMaterial) * FO4PBR::GetParallaxScale(slotRec.WetnessAndPbr.z);
-			[branch] if (heightScale > 0.0)
+			float3x3 viewToWorld = (float3x3)ViewToWorld;
+			float3 worldPosition = input.CurrPosAndU.xyz;
+			float3x3 tbnTr = transpose(mul(viewToWorld, float3x3(input.TangentRow0, input.TangentRow1, input.TangentRow2)));
+			tbnTr[0] = normalize(tbnTr[0]);
+			tbnTr[1] = normalize(tbnTr[1]);
+			tbnTr[2] = normalize(tbnTr[2]);
+			float3 vertexNormal = tbnTr[2];
+			float3 ndx = ddx(vertexNormal);
+			float3 ndy = ddy(vertexNormal);
+			float3 fdx = ddx(worldPosition);
+			float3 fdy = ddy(worldPosition);
+			float mipLevel = ExtendedMaterials::GetMipLevel(uv, g_tMaterial);
+
+			[branch] if ((matFlags & kMatFlagParallaxEligible) != 0u)
 			{
-				float3x3 viewToWorld = (float3x3)ViewToWorld;
-				float3 cameraPosition = ViewToWorld._14_24_34;
-				float3 worldPosition = input.CurrPosAndU.xyz;
-				float3 viewPosition = mul(worldPosition - cameraPosition, viewToWorld);
-				float3 viewDirection = normalize(cameraPosition - worldPosition);
-				float3x3 tbnTr = transpose(mul(viewToWorld, float3x3(input.TangentRow0, input.TangentRow1, input.TangentRow2)));
-				tbnTr[0] = normalize(tbnTr[0]);
-				tbnTr[1] = normalize(tbnTr[1]);
-				tbnTr[2] = normalize(tbnTr[2]);
-
-				DisplacementParams displacementParams;
-				displacementParams.DisplacementScale = 1.0;
-				displacementParams.DisplacementOffset = 0.0;
-				displacementParams.HeightScale = heightScale;
-				displacementParams.FlattenAmount = 0.0;
-
-				if (SharedData::extendedMaterialSettings.EnableParallaxWarpingFix) {
-					float3 vertexNormal = tbnTr[2];
-					float3 ndx = ddx(vertexNormal);
-					float3 ndy = ddy(vertexNormal);
-					float3 fdx = ddx(worldPosition);
-					float3 fdy = ddy(worldPosition);
-					float fragSize = rcp(max(length(max(abs(fdx), abs(fdy))), 1e-6));
-					float normalDelta = length(max(abs(ndx), abs(ndy))) * fragSize;
-					float3 flatWorldNormal = normalize(-cross(fdx, fdy));
-					float normalSmoothness = saturate(1.0 - dot(vertexNormal, flatWorldNormal));
-					float facing = saturate(dot(vertexNormal, viewDirection));
-					float grazing = 1.0 - facing;
-					float bend = saturate(normalSmoothness + normalDelta);
-					float silhouette = saturate(grazing - facing);
-					displacementParams.FlattenAmount = saturate(silhouette * bend * rcp(max(facing, 0.0625)));
-				}
-
-				float screenNoise = Random::InterleavedGradientNoise(input.Position.xy, SharedData::FrameCount);
-				float mipLevel = ExtendedMaterials::GetMipLevel(uv, g_tMaterial);
-				float2 surfaceHeight = 0.0;
-				StochasticOffsets meshOffset = (StochasticOffsets)0;
-				uv = ExtendedMaterials::GetParallaxCoords(viewPosition.z, uv, mipLevel, viewDirection, tbnTr, screenNoise, g_tMaterial, g_sMaterial, 3, displacementParams, false, meshOffset, surfaceHeight);
-				const float parallaxShadowQuality = viewPosition.z < ExtendedMaterials::ParallaxCheapDistance ? ExtendedMaterials::ParallaxNearShadowQuality : ExtendedMaterials::ParallaxFarShadowQuality;
-				[branch] if (SharedData::extendedMaterialSettings.EnableShadows && parallaxShadowQuality > 0.0)
+				float heightScale = HeightScaleOf(g_tMaterial, g_sMaterial) * FO4PBR::GetParallaxScale(slotRec.WetnessAndPbr.z);
+				[branch] if (heightScale > 0.0)
 				{
-					float sh0 = g_tMaterial.SampleLevel(g_sMaterial, uv, mipLevel).a;
-					const float3 dirLightDirectionTS = mul(tbnTr, SharedData::DirLightDirection.xyz);
-					parallaxShadow = ExtendedMaterials::GetParallaxSoftShadowMultiplier(uv, mipLevel, dirLightDirectionTS, sh0, g_tMaterial, g_sMaterial, 3, parallaxShadowQuality, screenNoise, displacementParams, false, meshOffset);
+					float3 cameraPosition = ViewToWorld._14_24_34;
+					float3 viewPosition = mul(worldPosition - cameraPosition, viewToWorld);
+					float3 viewDirection = normalize(cameraPosition - worldPosition);
+
+					DisplacementParams displacementParams;
+					displacementParams.DisplacementScale = 1.0;
+					displacementParams.DisplacementOffset = 0.0;
+					displacementParams.HeightScale = heightScale;
+					displacementParams.FlattenAmount = 0.0;
+
+					if (SharedData::extendedMaterialSettings.EnableParallaxWarpingFix) {
+						float fragSize = rcp(max(length(max(abs(fdx), abs(fdy))), 1e-6));
+						float normalDelta = length(max(abs(ndx), abs(ndy))) * fragSize;
+						float3 flatCross = -cross(fdx, fdy);
+						float flatLenSq = dot(flatCross, flatCross);
+						float3 flatWorldNormal = (flatLenSq > 1e-12) ? (flatCross * rsqrt(flatLenSq)) : vertexNormal;
+						float normalSmoothness = saturate(1.0 - dot(vertexNormal, flatWorldNormal));
+						float facing = saturate(dot(vertexNormal, viewDirection));
+						float grazing = 1.0 - facing;
+						float bend = saturate(normalSmoothness + normalDelta);
+						float silhouette = saturate(grazing - facing);
+						displacementParams.FlattenAmount = saturate(silhouette * bend * rcp(max(facing, 0.0625)));
+					}
+
+					float screenNoise = Random::InterleavedGradientNoise(input.Position.xy, SharedData::FrameCount);
+					float2 surfaceHeight = 0.0;
+					StochasticOffsets meshOffset = (StochasticOffsets)0;
+					uv = ExtendedMaterials::GetParallaxCoords(viewPosition.z, uv, mipLevel, viewDirection, tbnTr, screenNoise, g_tMaterial, g_sMaterial, 3, displacementParams, false, meshOffset, surfaceHeight);
+					const float parallaxShadowQuality = viewPosition.z < ExtendedMaterials::ParallaxCheapDistance ? ExtendedMaterials::ParallaxNearShadowQuality : ExtendedMaterials::ParallaxFarShadowQuality;
+					[branch] if (SharedData::extendedMaterialSettings.EnableShadows && parallaxShadowQuality > 0.0)
+					{
+						float sh0 = g_tMaterial.SampleLevel(g_sMaterial, uv, mipLevel).a;
+						const float3 dirLightDirectionTS = mul(tbnTr, SharedData::DirLightDirection.xyz);
+						parallaxShadow = ExtendedMaterials::GetParallaxSoftShadowMultiplier(uv, mipLevel, dirLightDirectionTS, sh0, g_tMaterial, g_sMaterial, 3, parallaxShadowQuality, screenNoise, displacementParams, false, meshOffset);
+					}
 				}
 			}
 		}
@@ -548,8 +555,15 @@ struct PS_OUTPUT
 		float axisY = dot(bNorm, nts);
 		float axisZ = dot(nGeom, nts);
 
-		float3 nView = normalize(float3(axisX, axisY, min(axisZ, 0.90)));
-		float octZ = sqrt(nView.z * -8.0 + 8.0);
+		float3 nRawView = float3(axisX, axisY, axisZ);
+		float nRawLenSq = dot(nRawView, nRawView);
+		float3 nView = (nRawLenSq > 1e-12) ? (nRawView * rsqrt(nRawLenSq)) : float3(0.0, 0.0, -1.0);
+		if (nView.z > 0.90) {
+			float xyLenSq = dot(nView.xy, nView.xy);
+			nView.xy = (xyLenSq > 1e-8) ? (nView.xy * (0.43588989 * rsqrt(xyLenSq))) : float2(0.43588989, 0.0);
+			nView.z = 0.90;
+		}
+		float octZ = sqrt(max(nView.z * -8.0 + 8.0, 1e-4));
 		output.NormalOct = nView.xy / octZ.xx + 0.5;
 
 		// Exact DFPrepass.hlsl:1493-1556 Specular-Gloss + wetness scroll contract (sval = svScrolls ? (svRaw * anchor) : anchor).

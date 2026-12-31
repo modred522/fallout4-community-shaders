@@ -78,6 +78,15 @@ namespace cs::render
 			if (a_shareWithD3D12) {
 				D3D12Backend::Get().SetCanonicalDepthShared(sharedWith12);
 			}
+			if (depth && depth->resource12) {
+				auto& backend = D3D12Backend::Get();
+				if (backend.IsFaulted()) {
+					D3D12Backend::AbandonOnFault(depth->resource12.detach());
+				} else if (backend.IsReady()) {
+					backend.DeferredRelease().EnqueueObject(
+						depth->resource12.get(), backend.NextRetireFenceValue());
+				}
+			}
 			depth = std::move(texture);
 			a_product.lastActive = {};
 		}

@@ -606,26 +606,27 @@ namespace cs::features::ray_tracing
 
 	void RtDenoiser::Shutdown(bool a_abandonOnFault) noexcept
 	{
-		RetirePrivateTexture(_prevCanonDepth, a_abandonOnFault);
-		RetireSharedTexture(_sharedSunMask, a_abandonOnFault);
-		RetireSharedTexture(_sharedSunCascades, a_abandonOnFault);
+		const bool abandon = a_abandonOnFault || !_backend || !_backend->IsReady() || _backend->IsFaulted();
+		RetirePrivateTexture(_prevCanonDepth, abandon);
+		RetireSharedTexture(_sharedSunMask, abandon);
+		RetireSharedTexture(_sharedSunCascades, abandon);
 		_sunCascValid = false;
-		RetireSharedTexture(_adoptedTerraShadow, a_abandonOnFault);
+		RetireSharedTexture(_adoptedTerraShadow, abandon);
 		_adoptedTerraShadowRes11 = nullptr;
-		RetirePrivateTexture(_sunRaw, a_abandonOnFault);
-		RetirePrivateTexture(_sunHist[0], a_abandonOnFault);
-		RetirePrivateTexture(_sunHist[1], a_abandonOnFault);
-		RetirePrivateTexture(_sunPing, a_abandonOnFault);
-		RetirePrivateTexture(_sunTileMask, a_abandonOnFault);
+		RetirePrivateTexture(_sunRaw, abandon);
+		RetirePrivateTexture(_sunHist[0], abandon);
+		RetirePrivateTexture(_sunHist[1], abandon);
+		RetirePrivateTexture(_sunPing, abandon);
+		RetirePrivateTexture(_sunTileMask, abandon);
 
-		for (auto& t : _sharedLocalTags) RetireSharedTexture(t, a_abandonOnFault);
-		for (auto& v : _sharedLocalVis) RetireSharedTexture(v, a_abandonOnFault);
-		RetirePrivateTexture(_localRawTags, a_abandonOnFault);
-		RetirePrivateTexture(_localRawVis, a_abandonOnFault);
-		RetirePrivateTexture(_localPingVis, a_abandonOnFault);
+		for (auto& t : _sharedLocalTags) RetireSharedTexture(t, abandon);
+		for (auto& v : _sharedLocalVis) RetireSharedTexture(v, abandon);
+		RetirePrivateTexture(_localRawTags, abandon);
+		RetirePrivateTexture(_localRawVis, abandon);
+		RetirePrivateTexture(_localPingVis, abandon);
 
-		RetireSharedTexture(_sharedSkyIbl, a_abandonOnFault);
-		RetireSharedTexture(_sharedPrevSceneColor, a_abandonOnFault);
+		RetireSharedTexture(_sharedSkyIbl, abandon);
+		RetireSharedTexture(_sharedPrevSceneColor, abandon);
 		_skyIblValid = false;
 		_prevSceneColorValid = false;
 		_prevSceneColorW = 0;
@@ -634,38 +635,38 @@ namespace cs::features::ray_tracing
 		_rtTargetH = 0;
 		_rtShrinkFrames = 0;
 
-		RetirePrivateBuffer(_cacheSlots, a_abandonOnFault);
-		RetirePrivateBuffer(_cacheActiveList, a_abandonOnFault);
-		RetirePrivateBuffer(_cacheCounter, a_abandonOnFault);
+		RetirePrivateBuffer(_cacheSlots, abandon);
+		RetirePrivateBuffer(_cacheActiveList, abandon);
+		RetirePrivateBuffer(_cacheCounter, abandon);
 
-		RetireSharedTexture(_sharedGiOut, a_abandonOnFault);
-		RetirePrivateTexture(_giRaw, a_abandonOnFault);
-		RetirePrivateTexture(_giHist[0], a_abandonOnFault);
-		RetirePrivateTexture(_giHist[1], a_abandonOnFault);
-		RetirePrivateTexture(_giMom[0], a_abandonOnFault);
-		RetirePrivateTexture(_giMom[1], a_abandonOnFault);
+		RetireSharedTexture(_sharedGiOut, abandon);
+		RetirePrivateTexture(_giRaw, abandon);
+		RetirePrivateTexture(_giHist[0], abandon);
+		RetirePrivateTexture(_giHist[1], abandon);
+		RetirePrivateTexture(_giMom[0], abandon);
+		RetirePrivateTexture(_giMom[1], abandon);
 
-		RetireSharedTexture(_sharedReflOut, a_abandonOnFault);
-		RetirePrivateTexture(_reflRaw, a_abandonOnFault);
-		RetirePrivateTexture(_reflHit, a_abandonOnFault);
-		RetirePrivateTexture(_reflHist[0], a_abandonOnFault);
-		RetirePrivateTexture(_reflHist[1], a_abandonOnFault);
-		RetirePrivateTexture(_reflMom[0], a_abandonOnFault);
-		RetirePrivateTexture(_reflMom[1], a_abandonOnFault);
+		RetireSharedTexture(_sharedReflOut, abandon);
+		RetirePrivateTexture(_reflRaw, abandon);
+		RetirePrivateTexture(_reflHit, abandon);
+		RetirePrivateTexture(_reflHist[0], abandon);
+		RetirePrivateTexture(_reflHist[1], abandon);
+		RetirePrivateTexture(_reflMom[0], abandon);
+		RetirePrivateTexture(_reflMom[1], abandon);
 
-		RetirePrivateTexture(_radiancePing, a_abandonOnFault);
-		RetirePrivateTexture(_radianceMomPing, a_abandonOnFault);
+		RetirePrivateTexture(_radiancePing, abandon);
+		RetirePrivateTexture(_radianceMomPing, abandon);
 
 		if (_backend) {
-			const auto fence = _backend->NextRetireFenceValue();
+			const auto fence = !abandon ? _backend->NextRetireFenceValue() : 0ull;
 			if (_canonDepthSrv != kInvalidDescriptorIndex) {
-				if (!a_abandonOnFault)
+				if (!abandon)
 					_backend->Descriptors().FreePersistentDeferred(_canonDepthSrv, _backend->DeferredRelease(), fence);
 				_canonDepthSrv = kInvalidDescriptorIndex;
 			}
 			for (std::uint32_t i = 0; i < kFramesInFlight; ++i) {
 				if (_lightUploadBuf[i]) {
-					if (a_abandonOnFault)
+					if (abandon)
 						render::D3D12Backend::AbandonOnFault(_lightUploadBuf[i].detach());
 					else
 						_backend->DeferredRelease().EnqueueObject(_lightUploadBuf[i].get(), fence);
@@ -673,23 +674,23 @@ namespace cs::features::ray_tracing
 				}
 				_lightUploadPtr[i] = nullptr;
 				if (_lightUploadSrv[i] != kInvalidDescriptorIndex) {
-					if (!a_abandonOnFault)
+					if (!abandon)
 						_backend->Descriptors().FreePersistentDeferred(_lightUploadSrv[i], _backend->DeferredRelease(), fence);
 					_lightUploadSrv[i] = kInvalidDescriptorIndex;
 				}
 				if (_coneUploadSrv[i] != kInvalidDescriptorIndex) {
-					if (!a_abandonOnFault)
+					if (!abandon)
 						_backend->Descriptors().FreePersistentDeferred(_coneUploadSrv[i], _backend->DeferredRelease(), fence);
 					_coneUploadSrv[i] = kInvalidDescriptorIndex;
 				}
 				if (_lightGridSrv[i] != kInvalidDescriptorIndex) {
-					if (!a_abandonOnFault)
+					if (!abandon)
 						_backend->Descriptors().FreePersistentDeferred(_lightGridSrv[i], _backend->DeferredRelease(), fence);
 					_lightGridSrv[i] = kInvalidDescriptorIndex;
 				}
 			}
 			if (_zeroCounterUpload) {
-				if (a_abandonOnFault)
+				if (abandon)
 					render::D3D12Backend::AbandonOnFault(_zeroCounterUpload.detach());
 				else
 					_backend->DeferredRelease().EnqueueObject(_zeroCounterUpload.get(), fence);
@@ -697,7 +698,13 @@ namespace cs::features::ray_tracing
 			}
 		}
 
-		_cachedCanonDepthRes = nullptr;
+		if (_cachedCanonDepthRes) {
+			if (abandon)
+				render::D3D12Backend::AbandonOnFault(_cachedCanonDepthRes.detach());
+			else if (_backend)
+				_backend->DeferredRelease().EnqueueObject(_cachedCanonDepthRes.get(), _backend->NextRetireFenceValue());
+			_cachedCanonDepthRes = nullptr;
+		}
 		_debugBlitCS = nullptr;
 		_downsamplePrevColorCS = nullptr;
 		_debugBlitCB = nullptr;
@@ -843,23 +850,30 @@ namespace cs::features::ray_tracing
 		if (!_backend)
 			return;
 		auto* res12 = render::GetCanonicalSceneDepthResource12();
-		if (res12 == _cachedCanonDepthRes)
+		if (res12 == _cachedCanonDepthRes.get())
 			return;
-		_cachedCanonDepthRes = res12;
+		const auto retire = _backend->NextRetireFenceValue();
+		if (_cachedCanonDepthRes) {
+			_backend->DeferredRelease().EnqueueObject(_cachedCanonDepthRes.get(), retire);
+			_cachedCanonDepthRes = nullptr;
+		}
+		if (_canonDepthSrv != kInvalidDescriptorIndex) {
+			_backend->Descriptors().FreePersistentDeferred(_canonDepthSrv, _backend->DeferredRelease(), retire);
+			_canonDepthSrv = kInvalidDescriptorIndex;
+		}
 		if (!res12)
 			return;
-		if (_canonDepthSrv == kInvalidDescriptorIndex) {
-			const auto alloc = _backend->Descriptors().AllocatePersistent();
-			if (!alloc.Valid())
-				return;
-			_canonDepthSrv = alloc.index;
-		}
+		const auto alloc = _backend->Descriptors().AllocatePersistent();
+		if (!alloc.Valid())
+			return;
 		D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
 		srv.Format = DXGI_FORMAT_R32_FLOAT;
 		srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
 		srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 		srv.Texture2D.MipLevels = 1;
-		_backend->GetD3D12Device()->CreateShaderResourceView(res12, &srv, _backend->Descriptors().CpuHandle(_canonDepthSrv));
+		_backend->GetD3D12Device()->CreateShaderResourceView(res12, &srv, alloc.cpu);
+		_cachedCanonDepthRes.copy_from(res12);
+		_canonDepthSrv = alloc.index;
 	}
 
 	void RtDenoiser::EnsurePrevDepthResources(std::uint32_t a_allocW, std::uint32_t a_allocH) noexcept
@@ -1324,7 +1338,7 @@ namespace cs::features::ray_tracing
 		if (hasCanonDepth) {
 			D3D12_RESOURCE_BARRIER toSrv{};
 			toSrv.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-			toSrv.Transition.pResource = _cachedCanonDepthRes;
+			toSrv.Transition.pResource = _cachedCanonDepthRes.get();
 			toSrv.Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
 			toSrv.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 			toSrv.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
@@ -1577,7 +1591,7 @@ namespace cs::features::ray_tracing
 			if (hasCanonDepth) {
 				D3D12_RESOURCE_BARRIER toCommon{};
 				toCommon.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-				toCommon.Transition.pResource = _cachedCanonDepthRes;
+				toCommon.Transition.pResource = _cachedCanonDepthRes.get();
 				toCommon.Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 				toCommon.Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
 				toCommon.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
@@ -1743,7 +1757,8 @@ namespace cs::features::ray_tracing
 			a_timer.EndScope(a_list4, a_timing, "D3D12::RT/SunCascadeDepth");
 		}
 
-		if (doSun && _sharedSunMask && _sunRaw.Valid() && _sunHist[0].Valid() && _sunHist[1].Valid() &&
+		if (doSun && _sharedSunMask && _sharedSunMask->uavIndex12 != kInvalidDescriptorIndex &&
+			_sunRaw.Valid() && _sunHist[0].Valid() && _sunHist[1].Valid() &&
 			_sunPing.Valid() && _sunTileMask.Valid()) {
 			a_timer.BeginScope(a_list4, a_timing, "D3D12::RT/SunShadows");
 
@@ -1885,7 +1900,11 @@ namespace cs::features::ray_tracing
 		//    Mode 0 (1-spp area-light trace) -> Mode 1 (tag-matched temporal + 3x3 variance clamp)
 		//    -> Mode 2 x 2 passes (resolution-independent geo-normal + plane-distance A-Trous)
 		// =========================================================================
-		if (doLocal && _sharedLocalTags[0] && _sharedLocalTags[1] && _sharedLocalVis[0] && _sharedLocalVis[1] &&
+		if (doLocal &&
+			_sharedLocalTags[0] && _sharedLocalTags[0]->srvIndex12 != kInvalidDescriptorIndex && _sharedLocalTags[0]->uavIndex12 != kInvalidDescriptorIndex &&
+			_sharedLocalTags[1] && _sharedLocalTags[1]->srvIndex12 != kInvalidDescriptorIndex && _sharedLocalTags[1]->uavIndex12 != kInvalidDescriptorIndex &&
+			_sharedLocalVis[0] && _sharedLocalVis[0]->srvIndex12 != kInvalidDescriptorIndex && _sharedLocalVis[0]->uavIndex12 != kInvalidDescriptorIndex &&
+			_sharedLocalVis[1] && _sharedLocalVis[1]->srvIndex12 != kInvalidDescriptorIndex && _sharedLocalVis[1]->uavIndex12 != kInvalidDescriptorIndex &&
 			_localRawTags.Valid() && _localRawVis.Valid() && _localPingVis.Valid()) {
 			a_timer.BeginScope(a_list4, a_timing, "D3D12::RT/LocalShadows");
 
@@ -2018,7 +2037,8 @@ namespace cs::features::ray_tracing
 		// =========================================================================
 		// 4. D2b: 1-spp Hardware RTGI -> Variance-Guided SVGF Denoiser -> Shared t123
 		// =========================================================================
-		if (doGi && _sharedGiOut && _giRaw.Valid() && _giHist[0].Valid() && _giHist[1].Valid() &&
+		if (doGi && _sharedGiOut && _sharedGiOut->uavIndex12 != kInvalidDescriptorIndex &&
+			_giRaw.Valid() && _giHist[0].Valid() && _giHist[1].Valid() &&
 			_giMom[0].Valid() && _giMom[1].Valid() && _radiancePing.Valid() && _radianceMomPing.Valid()) {
 			a_timer.BeginScope(a_list4, a_timing, "D3D12::RT/RTGI");
 
@@ -2136,7 +2156,8 @@ namespace cs::features::ray_tracing
 		// =========================================================================
 		// 5. D2c: 1-spp GGX VNDF Hardware RT Reflections -> Shared t46
 		// =========================================================================
-		if (doRefl && _sharedReflOut && _reflRaw.Valid() && _reflHit.Valid() && _reflHist[0].Valid() &&
+		if (doRefl && _sharedReflOut && _sharedReflOut->uavIndex12 != kInvalidDescriptorIndex &&
+			_reflRaw.Valid() && _reflHit.Valid() && _reflHist[0].Valid() &&
 			_reflHist[1].Valid() && _reflMom[0].Valid() && _reflMom[1].Valid() &&
 			_radiancePing.Valid() && _radianceMomPing.Valid()) {
 			a_timer.BeginScope(a_list4, a_timing, "D3D12::RT/Reflections");
@@ -2265,12 +2286,12 @@ namespace cs::features::ray_tracing
 		if (hasCanonDepth) {
 			if (_prevCanonDepth.Valid()) {
 				BarrierBatch bb;
-				bb.AddRaw(_cachedCanonDepthRes, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+				bb.AddRaw(_cachedCanonDepthRes.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
 				bb.Add(_prevCanonDepth, D3D12_RESOURCE_STATE_COPY_DEST);
 				bb.Flush(a_list4);
 
 				D3D12_TEXTURE_COPY_LOCATION srcLoc{};
-				srcLoc.pResource = _cachedCanonDepthRes;
+				srcLoc.pResource = _cachedCanonDepthRes.get();
 				srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
 				srcLoc.SubresourceIndex = 0;
 				D3D12_TEXTURE_COPY_LOCATION dstLoc{};
@@ -2289,7 +2310,7 @@ namespace cs::features::ray_tracing
 
 				D3D12_RESOURCE_BARRIER toCommon{};
 				toCommon.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-				toCommon.Transition.pResource = _cachedCanonDepthRes;
+				toCommon.Transition.pResource = _cachedCanonDepthRes.get();
 				toCommon.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
 				toCommon.Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
 				toCommon.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
@@ -2297,7 +2318,7 @@ namespace cs::features::ray_tracing
 			} else {
 				D3D12_RESOURCE_BARRIER toCommon{};
 				toCommon.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-				toCommon.Transition.pResource = _cachedCanonDepthRes;
+				toCommon.Transition.pResource = _cachedCanonDepthRes.get();
 				toCommon.Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 				toCommon.Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
 				toCommon.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;

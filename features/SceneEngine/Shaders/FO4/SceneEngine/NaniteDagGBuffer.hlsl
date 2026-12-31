@@ -370,7 +370,9 @@ float3 PerturbViewNormalGrad(float3 nView, float3 dp1, float3 dp2, float2 duv1, 
 	float3 T = dp2perp * duv1.x + dp1perp * duv2.x;
 	float3 B = dp2perp * duv1.y + dp1perp * duv2.y;
 	float invMax = rsqrt(max(dot(T, T), dot(B, B)) + 1e-8);
-	return normalize(T * (nts.x * invMax) + B * (nts.y * invMax) + nView * nts.z);
+	float3 perturbed = T * (nts.x * invMax) + B * (nts.y * invMax) + nView * nts.z;
+	float pLenSq = dot(perturbed, perturbed);
+	return (pLenSq > 1e-12) ? (perturbed * rsqrt(pLenSq)) : nView;
 }
 
 // Phase D3-A: Single-pass Deferred Visibility Buffer Material & Depth Resolve.
@@ -512,7 +514,9 @@ VIS_PS_OUTPUT main(float4 pos : SV_POSITION)
 		albedoSample.rgb *= vertexColor.rgb;
 	}
 
-	float3 nView = normalize(l0 * vn[0] + l1 * vn[1] + l2 * vn[2]);
+	float3 nViewRaw = l0 * vn[0] + l1 * vn[1] + l2 * vn[2];
+	float nViewLenSq = dot(nViewRaw, nViewRaw);
+	float3 nView = (nViewLenSq > 1e-12) ? (nViewRaw * rsqrt(nViewLenSq)) : float3(0.0, 0.0, -1.0);
 	if (!isFrontFace)
 		nView = -nView;
 
@@ -529,8 +533,13 @@ VIS_PS_OUTPUT main(float4 pos : SV_POSITION)
 	}
 
 	// Exact FO4 Sphere-Map view normal packing (DFPrepass.hlsl / ClusterGBuffer.hlsl:545).
-	float3 nHemisphere = normalize(float3(nView.x, nView.y, min(nView.z, 0.0)));
-	float octZ = sqrt(nHemisphere.z * -8.0 + 8.0);
+	float3 nHemisphere = nView;
+	if (nHemisphere.z > 0.0) {
+		float xyLenSq = dot(nHemisphere.xy, nHemisphere.xy);
+		nHemisphere.xy = (xyLenSq > 1e-8) ? (nHemisphere.xy * rsqrt(xyLenSq)) : float2(1.0, 0.0);
+		nHemisphere.z = 0.0;
+	}
+	float octZ = sqrt(max(nHemisphere.z * -8.0 + 8.0, 1e-4));
 	output.NormalOct = nHemisphere.xy / octZ.xx + 0.5;
 
 	float roughness = clamp(mat.Roughness, 0.08, 0.98);
@@ -605,19 +614,16 @@ struct PS_OUTPUT
 };
 
 // Cotangent-frame tangent-space normal perturbation in view space (Mikkelsen/Schuler derivative TBN).
-float3 PerturbViewNormal(float3 nView, float3 viewPos, float2 uv, float3 nts)
+float3 PerturbViewNormalGrad(float3 nView, float3 dp1, float3 dp2, float2 duv1, float2 duv2, float3 nts)
 {
-	float3 dp1 = ddx(viewPos);
-	float3 dp2 = ddy(viewPos);
-	float2 duv1 = ddx(uv);
-	float2 duv2 = ddy(uv);
-
 	float3 dp2perp = cross(dp2, nView);
 	float3 dp1perp = cross(nView, dp1);
 	float3 T = dp2perp * duv1.x + dp1perp * duv2.x;
 	float3 B = dp2perp * duv1.y + dp1perp * duv2.y;
 	float invMax = rsqrt(max(dot(T, T), dot(B, B)) + 1e-8);
-	return normalize(T * (nts.x * invMax) + B * (nts.y * invMax) + nView * nts.z);
+	float3 perturbed = T * (nts.x * invMax) + B * (nts.y * invMax) + nView * nts.z;
+	float pLenSq = dot(perturbed, perturbed);
+	return (pLenSq > 1e-12) ? (perturbed * rsqrt(pLenSq)) : nView;
 }
 
 // revZDSV is pre-seeded from kMain (near-field + 1st-person + .btr terrain) -> full hardware Early-Z / Hi-Z rejection!
@@ -626,6 +632,16 @@ float3 PerturbViewNormal(float3 nView, float3 viewPos, float2 uv, float3 nts)
 #	endif
 	PS_OUTPUT main(VS_OUTPUT input, uint isFrontFace : SV_IsFrontFace) {
 		PS_OUTPUT output = (PS_OUTPUT)0;
+		float2 uv = float2(input.CurrPosAndU.w, input.PrevPosAndV.w);
+		float2 duvDx = ddx(uv);
+		float2 duvDy = ddy(uv);
+		float mipScale = exp2(SharedData::MipBias);
+		float2 gradX = duvDx * mipScale;
+		float2 gradY = duvDy * mipScale;
+		float3 viewPos = mul((float3x3)WorldToView, input.CurrPosAndU.xyz);
+		float3 dViewDx = ddx(viewPos);
+		float3 dViewDy = ddy(viewPos);
+
 		uint matId = input.MaterialId & 0xFFFFu;
 		uint ditherCode = (input.MaterialId >> 16u) & 0xFFu;
 #	if ALPHA_TEST
@@ -641,14 +657,13 @@ float3 PerturbViewNormal(float3 nView, float3 viewPos, float2 uv, float3 nts)
 		uint albedoSlice = mat.SlicesPacked & 0xFFFFu;
 		uint normalSlice = (mat.SlicesPacked >> 16u) & 0xFFFFu;
 		uint matFlags = mat.FlagsAndPad & 0xFFFFu;
-		float2 uv = float2(input.CurrPosAndU.w, input.PrevPosAndV.w);
 
 		// AlbedoAtlas uses DXGI_FORMAT_BC3_UNORM_SRGB -> hardware sRGB-to-linear decode; BaseColor.rgb is already linear.
 		bool isFoliage = (matFlags & kMatFoliage) != 0u;
 		float4 albedoSample = float4(mat.BaseColor.rgb, 1.0);
 		[branch] if (albedoSlice != kInvalidSlice)
 		{
-			albedoSample = AlbedoAtlas.SampleBias(AnisoWrapSampler, float3(uv, float(albedoSlice)), SharedData::MipBias);
+			albedoSample = AlbedoAtlas.SampleGrad(AnisoWrapSampler, float3(uv, float(albedoSlice)), gradX, gradY);
 		}
 		float vcMax = max(max(input.VertexColor.r, input.VertexColor.g), input.VertexColor.b);
 		if (isFoliage) {
@@ -668,7 +683,8 @@ float3 PerturbViewNormal(float3 nView, float3 viewPos, float2 uv, float3 nts)
 		}
 #	endif
 
-		float3 nView = normalize(input.ViewNormal);
+		float nViewLenSq = dot(input.ViewNormal, input.ViewNormal);
+		float3 nView = (nViewLenSq > 1e-12) ? (input.ViewNormal * rsqrt(nViewLenSq)) : float3(0.0, 0.0, -1.0);
 		if (isFrontFace == 0u)
 			nView = -nView;
 
@@ -676,15 +692,19 @@ float3 PerturbViewNormal(float3 nView, float3 viewPos, float2 uv, float3 nts)
 		// on distant foliage & capping opaque normal maps at 600 m (42000 u) eliminates sub-pixel normal aliasing and ALU stalls.
 		[branch] if (!isFoliage && normalSlice != kInvalidSlice && (matFlags & kMatHasNormalMap) != 0u && input.StdClipZW.y < 42000.0)
 		{
-			float2 nxy = NormalAtlas.SampleBias(AnisoWrapSampler, float3(uv, float(normalSlice)), SharedData::MipBias).xy * 2.0 - 1.0;
+			float2 nxy = NormalAtlas.SampleGrad(AnisoWrapSampler, float3(uv, float(normalSlice)), gradX, gradY).xy * 2.0 - 1.0;
 			float nz = sqrt(1.0 - saturate(dot(nxy, nxy)));
-			float3 viewPos = mul((float3x3)WorldToView, input.CurrPosAndU.xyz);
-			nView = PerturbViewNormal(nView, viewPos, uv, float3(nxy, nz));
+			nView = PerturbViewNormalGrad(nView, dViewDx, dViewDy, duvDx, duvDy, float3(nxy, nz));
 		}
 
 		// Exact FO4 Sphere-Map view normal packing (DFPrepass.hlsl / ClusterGBuffer.hlsl:545).
-		float3 nHemisphere = normalize(float3(nView.x, nView.y, min(nView.z, 0.0)));
-		float octZ = sqrt(nHemisphere.z * -8.0 + 8.0);
+		float3 nHemisphere = nView;
+		if (nHemisphere.z > 0.0) {
+			float xyLenSq = dot(nHemisphere.xy, nHemisphere.xy);
+			nHemisphere.xy = (xyLenSq > 1e-8) ? (nHemisphere.xy * rsqrt(xyLenSq)) : float2(1.0, 0.0);
+			nHemisphere.z = 0.0;
+		}
+		float octZ = sqrt(max(nHemisphere.z * -8.0 + 8.0, 1e-4));
 		output.NormalOct = nHemisphere.xy / octZ.xx + 0.5;
 
 		float roughness = clamp(mat.Roughness, 0.08, 0.98);

@@ -836,14 +836,16 @@ struct PS_OUTPUT
 				float3 ndy = ddy(vertexNormal);
 				float3 fdx = ddx(worldPosition);
 				float3 fdy = ddy(worldPosition);
-				float fragSize = rcp(length(max(abs(fdx), abs(fdy))));
+				float fragSize = rcp(max(length(max(abs(fdx), abs(fdy))), 1e-6));
 				float normalDelta = length(max(abs(ndx), abs(ndy))) * fragSize;
-				float3 flatWorldNormal = normalize(-cross(fdx, fdy));
+				float3 flatCross = -cross(fdx, fdy);
+				float flatLenSq = dot(flatCross, flatCross);
+				float3 flatWorldNormal = (flatLenSq > 1e-12) ? (flatCross * rsqrt(flatLenSq)) : vertexNormal;
 				normalSmoothness = saturate(1.0 - dot(vertexNormal, flatWorldNormal));
 #		if defined(EMAT_LANDSCAPE)
 				curvature = sqrt(normalDelta);
 				displacementParams[0].HeightScale = saturate(1.0 - curvature);
-				displacementParams[0].FlattenAmount = (normalSmoothness + curvature);
+				displacementParams[0].FlattenAmount = saturate(normalSmoothness + curvature);
 #		else
 				// Objects: keep HeightScale; flatten only grazing, bent faces.
 				curvature = normalDelta;
@@ -1627,10 +1629,25 @@ struct PS_OUTPUT
 #		endif
 #	endif
 
-#	if defined(FO4CS_SUBSTRATE) && !BLEND
+#	if defined(FO4CS_SUBSTRATE)
+		float3 nRawFromTBN = float3(axisX, axisY, axisZ);
+		float nRawLenSq = dot(nRawFromTBN, nRawFromTBN);
+		float3 nWorldFromTBN = (nRawLenSq > 1e-12) ? (nRawFromTBN * rsqrt(nRawLenSq)) : float3(0.0, 0.0, -1.0);
+#		if !BLEND
 		// Preserve true view-space normal when camera pitches up over horizontal roads/floors (normalVS.z > 0);
-		// sphere-map octZ = sqrt(8*(1-z)) stays strictly inside [0.013, 0.987] up to z = 0.90.
-		float3 nWorldFromTBN = normalize(float3(axisX, axisY, min(axisZ, 0.90)));
+		// pin z <= 0.90 on the unit sphere (xy radius = sqrt(1 - 0.81) = 0.43588989) without re-normalizing back to +Z pole.
+		if (nWorldFromTBN.z > 0.90) {
+			float xyLenSq = dot(nWorldFromTBN.xy, nWorldFromTBN.xy);
+			nWorldFromTBN.xy = (xyLenSq > 1e-8) ? (nWorldFromTBN.xy * (0.43588989 * rsqrt(xyLenSq))) : float2(0.43588989, 0.0);
+			nWorldFromTBN.z = 0.90;
+		}
+#		else
+		if (nWorldFromTBN.z > 0.0) {
+			float xyLenSq = dot(nWorldFromTBN.xy, nWorldFromTBN.xy);
+			nWorldFromTBN.xy = (xyLenSq > 1e-8) ? (nWorldFromTBN.xy * rsqrt(xyLenSq)) : float2(1.0, 0.0);
+			nWorldFromTBN.z = 0.0;
+		}
+#		endif
 #	else
 		float3 nWorldFromTBN = normalize(float3(axisX, axisY, min(axisZ, 0.0)));
 #	endif
@@ -1676,7 +1693,9 @@ struct PS_OUTPUT
 #		endif
 			float microGloss = output.auxA.x;
 			const float3 microNormal = SkinMicro::Apply(nWorldFromTBN, microPositionView, uv, microTiling, g_sNormalMap, microGloss);
-			nWorldFromTBN = normalize(float3(microNormal.xy, min(microNormal.z, 0.0)));
+			float3 mn = float3(microNormal.xy, min(microNormal.z, 0.0));
+			float mnLenSq = dot(mn, mn);
+			nWorldFromTBN = (mnLenSq > 1e-12) ? (mn * rsqrt(mnLenSq)) : float3(0.0, 0.0, -1.0);
 			output.auxA.x = microGloss;
 		}
 		// Then the normal before the relief (geometry and normal map) widens the lobe where it varies inside a pixel;
@@ -1687,7 +1706,11 @@ struct PS_OUTPUT
 #	if BLEND
 		output.normalOct.z = -nWorldFromTBN.z;
 #	endif
+#	if defined(FO4CS_SUBSTRATE)
+		float octZ = sqrt(max(nWorldFromTBN.z * -8.0 + 8.0, 1e-4));
+#	else
 		float octZ = sqrt(nWorldFromTBN.z * -8.0 + 8.0);
+#	endif
 		output.normalOct.xy = nWorldFromTBN.xy / octZ.xx + 0.5;
 #	if !HAIR || BLEND
 #		if INSTANCED && !LANDSCAPE

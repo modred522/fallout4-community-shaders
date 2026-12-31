@@ -237,7 +237,7 @@ namespace cs::features::ray_tracing
 		ID3D12PipelineState* _radianceDenoisePso = nullptr;
 
 		// Cached zero-copy CanonicalDepth SRV12
-		ID3D12Resource* _cachedCanonDepthRes = nullptr;
+		winrt::com_ptr<ID3D12Resource> _cachedCanonDepthRes;
 		std::uint32_t _canonDepthSrv = render::d3d12::kInvalidDescriptorIndex;
 
 		// Phase O3-2: Zero-copy adopted TerrainShadows R16G16_UNORM heightmap for RtSunShadowsCS full-shadow early-out

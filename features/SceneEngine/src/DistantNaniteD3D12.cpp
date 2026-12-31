@@ -1605,7 +1605,9 @@ namespace cs::features::scene_engine
 		ID3D12CommandList* lists[]{ list };
 		backend.GetCommandQueue()->ExecuteCommandLists(1, lists);
 		std::uint64_t internalFence = 0;
-		const std::uint64_t fence12To11 = backend.SignalQueue12To11(&internalFence);
+		std::uint64_t fence12To11 = 0;
+		if (FAILED(backend.TrySignalQueue12To11(fence12To11, &internalFence)))
+			return out;
 		sub->completionInternalFence = internalFence;
 		timer.Commit(sub->timing);
 		if (FAILED(backend.D3D11WaitsForQueue(fence12To11)))

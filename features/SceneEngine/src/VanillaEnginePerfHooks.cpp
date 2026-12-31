@@ -54,7 +54,7 @@ namespace cs::features::scene_engine
 		// BSCullingGroup & arena helpers called inside BSShadowLight::AccumulateShadowMap.
 		constexpr REL::VariantID kIdCullingProcessSetAccumulator{ 236955, 2275930 };
 		constexpr REL::VariantID kIdArenaBSCullerAlloc{ 422418, 2208829 };
-		constexpr REL::VariantID kIdNiFrustumPlanesSet{ 1361032, 2270323 };
+		constexpr REL::VariantID kIdNiFrustumPlanesSet{ 656803, 2270323 };
 		constexpr REL::VariantID kIdCullingGroupSetClipPlanes{ 964413, 2275916 };
 		constexpr REL::VariantID kIdCullingGroupAdd{ 1175493, 2275917 };
 		constexpr REL::VariantID kIdCullingGroupProcess{ 1147875, 2275918 };
@@ -80,6 +80,7 @@ namespace cs::features::scene_engine
 			std::atomic_bool enabled{ false };
 			std::atomic_bool dxrSunActive{ false };
 			std::atomic_bool updateIdHooked{ false };
+			std::atomic_bool decalFastSortReady{ false };
 
 			// 256-bit monotonic bitmask of plugin high-bytes (id >> 24) observed in BSPreCulledObjects::UpdateIDto3DMap.
 			std::array<std::atomic<std::uint64_t>, 4> activePreCullPlugins{};
@@ -106,7 +107,6 @@ namespace cs::features::scene_engine
 			UINT v8RingOffset = 0u;
 			bool v8RingSupported = false;
 			bool v8RingSupportsNoOverwrite = false;
-			std::unordered_map<ID3D11Buffer*, UINT> v8CbByteWidthCache;
 		};
 
 		PerfHookState& GetState()
@@ -591,7 +591,8 @@ namespace cs::features::scene_engine
 			static void thunk()
 			{
 				auto& st = GetState();
-				if (!st.enabled.load(std::memory_order_relaxed)) {
+				if (!st.enabled.load(std::memory_order_relaxed) ||
+					!st.decalFastSortReady.load(std::memory_order_acquire)) {
 					func();
 					return;
 				}
@@ -809,14 +810,8 @@ namespace cs::features::scene_engine
 		{
 			if (!a_buf)
 				return 0u;
-			auto& cache = GetState().v8CbByteWidthCache;
-			if (const auto it = cache.find(a_buf); it != cache.end())
-				return it->second;
 			D3D11_BUFFER_DESC desc{};
 			a_buf->GetDesc(&desc);
-			if (cache.size() < 512u) {
-				cache.emplace(a_buf, desc.ByteWidth);
-			}
 			return desc.ByteWidth;
 		}
 
@@ -1112,6 +1107,14 @@ namespace cs::features::scene_engine
 				return false;
 			const UINT batchBytes = static_cast<UINT>(batchBytes64);
 
+			if (t_v8.dummySink.size() < slotBytes) {
+				try {
+					t_v8.dummySink.resize(slotBytes);
+				} catch (...) {
+					return false;
+				}
+			}
+
 			D3D11_MAP mapType = D3D11_MAP_WRITE_DISCARD;
 			UINT startOffset = 0u;
 			if (st.v8RingSupportsNoOverwrite && (st.v8RingOffset + batchBytes <= st.v8RingBytes)) {
@@ -1141,9 +1144,6 @@ namespace cs::features::scene_engine
 			Ctx_Unmap_Hook::func(a_ctx, st.v8RingCB.get(), 0u);
 			st.v8RingOffset = startOffset + batchBytes;
 
-			if (t_v8.dummySink.size() < slotBytes) {
-				t_v8.dummySink.resize(slotBytes);
-			}
 			t_v8.ringActive = true;
 			t_v8.ringTargetBuf = a_pvconstants;
 			t_v8.ringBaseConst = startOffset / 16u;
@@ -1422,7 +1422,9 @@ namespace cs::features::scene_engine
 		if (tryDetour(DrawWorld_DeferredDecals_Hook{}, kIdDeferredDecals, "V-10b DrawWorld::DeferredDecals")) {
 			const bool cOk = tryDetour(DecalVisibilityClosure_Hook{}, kIdDecalVisibilityClosure, "V-10b DecalVisibilityClosure");
 			const bool rOk = tryDetour(RenderDeferredDecals_Hook{}, kIdRenderDeferredDecals, "V-10b DrawWorld::RenderDeferredDecals");
-			if (!cOk || !rOk) {
+			if (cOk && rOk) {
+				st.decalFastSortReady.store(true, std::memory_order_release);
+			} else {
 				L->warn("VanillaEnginePerfHooks: V-10b incomplete hook pair; fast decal sort inactive.");
 			}
 		}

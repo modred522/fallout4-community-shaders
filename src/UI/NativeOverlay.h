@@ -120,6 +120,7 @@ namespace cs::ui
 		void LoadFonts() noexcept;
 		void EnsureStyleAtlas() noexcept;
 		void SyncInputIsolation(bool a_capture) noexcept;
+		void ReassertInputIsolationOnFrame() noexcept;
 		void ApplyOsCursorOnWndThread(bool a_visible) noexcept;
 		[[nodiscard]] bool MatchesToggleHotkey(WPARAM a_vk) const noexcept;
 		void QueryVramUsage(float& a_usedGB, float& a_budgetGB) noexcept;
@@ -193,8 +194,11 @@ namespace cs::ui
 		float _vramUsedGB{};
 		float _vramBudgetGB{};
 		double _vramPollAccum{ 10.0 };
-		bool _inputIsolated{};
+		std::atomic_bool _inputIsolated{ false };
+		std::atomic_bool _reassertQueued{ false };
+		bool _frameIsolationActive{ false };
 		bool _prevPollingEnabled{ true };
+		bool _prevIgnoreKeyboardMouse{ false };
 		// 0 hidden, 1 fully shown.
 		float _reveal{};
 		bool _wasOpen{};

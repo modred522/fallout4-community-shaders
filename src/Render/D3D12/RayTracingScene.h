@@ -12,6 +12,8 @@
 #include <d3d12.h>
 #include <winrt/base.h>
 
+#include <RE/N/NiPointer.h>
+
 #include "Render/D3D12/D3D12Capabilities.h"
 #include "Render/D3D12/D3D12Channel.h"
 #include "Render/D3D12/D3D12MultiQueueTimer.h"
@@ -234,7 +236,7 @@ namespace cs::render::d3d12
 
 		struct ExtraLeafEntry
 		{
-			const RE::BSGeometry* geometry = nullptr;
+			RE::NiPointer<RE::BSGeometry> geometry;
 			std::uint64_t assetKey = 0;
 			BlasAsset* cachedAsset = nullptr;
 			std::uint32_t materialId = 0;
@@ -435,7 +437,7 @@ namespace cs::render::d3d12
 		std::uint32_t _lastInstanceCount = 0;
 
 		// Zero-copy CanonicalDepth D3D12 SRV cache
-		ID3D12Resource* _cachedCanonDepthRes = nullptr;
+		winrt::com_ptr<ID3D12Resource> _cachedCanonDepthRes;
 		std::uint32_t _canonDepthSrv = kInvalidDescriptorIndex;
 
 		// Shared D3D12 -> D3D11 DXR Debug output target (allocated lazily ONLY when debugMode != Off)

@@ -123,7 +123,7 @@ namespace cs::ui
 		int WINAPI ShowCursorDetour(BOOL a_show)
 		{
 			if (!a_show && NativeOverlay::Get().IsOpen()) {
-				return 0;  // Keep cursor visible while Native UI is open.
+				return -1;  // Keep cursor visible while preventing while(ShowCursor(FALSE) >= 0) spin-locks.
 			}
 			return g_origShowCursor ? g_origShowCursor(a_show) : 0;
 		}
@@ -578,9 +578,8 @@ namespace cs::ui
 
 	void NativeOverlay::SyncInputIsolation(bool a_capture) noexcept
 	{
-		if (_inputIsolated == a_capture)
+		if (_inputIsolated.exchange(a_capture, std::memory_order_acq_rel) == a_capture)
 			return;
-		_inputIsolated = a_capture;
 		if (a_capture) {
 			if (g_origClipCursor)
 				g_origClipCursor(nullptr);
@@ -595,16 +594,60 @@ namespace cs::ui
 			}
 		}
 		cs::render::PostToFrame([this, capture = a_capture] {
+			auto clearDevices = [](RE::BSInputDeviceManager* a_dm) noexcept {
+				if (!a_dm)
+					return;
+				for (auto* dev : a_dm->devices) {
+					if (dev)
+						dev->ClearInputState();
+				}
+			};
+			auto* ctrl = RE::ControlMap::GetSingleton();
+			auto* dm = RE::BSInputDeviceManager::GetSingleton();
+			if (capture) {
+				if (!_frameIsolationActive) {
+					_frameIsolationActive = true;
+					if (ctrl)
+						_prevIgnoreKeyboardMouse = ctrl->ignoreKeyboardMouse;
+					if (dm)
+						_prevPollingEnabled = dm->pollingEnabled;
+				}
+				if (ctrl)
+					ctrl->SetIgnoreKeyboardMouse(true);
+				if (dm) {
+					clearDevices(dm);
+					dm->pollingEnabled = false;
+				}
+			} else {
+				if (dm) {
+					clearDevices(dm);
+					if (_frameIsolationActive)
+						dm->pollingEnabled = _prevPollingEnabled;
+				}
+				if (ctrl && _frameIsolationActive)
+					ctrl->SetIgnoreKeyboardMouse(_prevIgnoreKeyboardMouse);
+				_frameIsolationActive = false;
+			}
+		});
+	}
+
+	void NativeOverlay::ReassertInputIsolationOnFrame() noexcept
+	{
+		if (_reassertQueued.exchange(true, std::memory_order_acq_rel))
+			return;
+		cs::render::PostToFrame([this] {
+			_reassertQueued.store(false, std::memory_order_release);
+			if (!_open.load(std::memory_order_acquire))
+				return;
 			if (auto* ctrl = RE::ControlMap::GetSingleton()) {
-				ctrl->SetIgnoreKeyboardMouse(capture);
+				ctrl->SetIgnoreKeyboardMouse(true);
 			}
 			if (auto* dm = RE::BSInputDeviceManager::GetSingleton()) {
-				if (capture) {
-					_prevPollingEnabled = dm->pollingEnabled;
-					dm->pollingEnabled = false;
-				} else {
-					dm->pollingEnabled = _prevPollingEnabled;
+				for (auto* dev : dm->devices) {
+					if (dev)
+						dev->ClearInputState();
 				}
+				dm->pollingEnabled = false;
 			}
 		});
 	}
@@ -936,6 +979,17 @@ namespace cs::ui
 				case WM_CHAR:
 				case WM_INPUT:
 					return 0;
+				case WM_ACTIVATE:
+				case WM_ACTIVATEAPP:
+				case WM_SETFOCUS:
+					{
+						const LRESULT res = _origWndProc ? CallWindowProcW(_origWndProc, a_hwnd, a_msg, a_wParam, a_lParam) : DefWindowProcW(a_hwnd, a_msg, a_wParam, a_lParam);
+						// Fallout 4's Main::SetActive re-enables BSInputDeviceManager::pollingEnabled on Alt-Tab return;
+						// re-assert isolation on the main thread so gameplay/controller input cannot bleed behind the open panel.
+						if (_open.load(std::memory_order_acquire))
+							ReassertInputIsolationOnFrame();
+						return res;
+					}
 				default:
 					break;
 				}
@@ -968,6 +1022,11 @@ namespace cs::ui
 
 		_compileState = _compileModel.Update(cs::engine::GetShaderCompileBatch(), now);
 		const bool open = _open.load(std::memory_order_acquire);
+		if (open) {
+			if (const auto* dm = RE::BSInputDeviceManager::GetSingleton(); dm && dm->pollingEnabled) {
+				ReassertInputIsolationOnFrame();
+			}
+		}
 		const bool shown = open || _reveal > 0.0f;
 		bool badges = _perfHudVisible.load(std::memory_order_acquire) || cs::FeatureManager::Get().IsGlobalBypassActive() || _compileState.phase != host::ShaderCompilePhase::kHidden;
 		if (auto* post = cs::features::PostProcessing::GetSingleton(); post && post->IsEnabled())

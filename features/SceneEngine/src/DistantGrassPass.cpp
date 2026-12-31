@@ -140,14 +140,21 @@ namespace cs::features::scene_engine
 
 		[[nodiscard]] bool ReadDecompressedSection(
 			std::ifstream& a_ifs,
+			std::uint64_t a_fileSize,
 			const cs::nanite::SnanSection& a_sec,
 			std::vector<std::uint8_t>& a_out)
 		{
 			a_out.clear();
 			if (a_sec.uncompressedBytes == 0)
 				return true;
-			if (a_sec.compressedBytes == 0 || a_sec.uncompressedBytes > 256ull * 1024ull * 1024ull)
+			constexpr std::uint64_t kMaxSectionBytes = 256ull * 1024ull * 1024ull;
+			if (a_sec.compressedBytes == 0 ||
+				a_sec.compressedBytes > kMaxSectionBytes ||
+				a_sec.uncompressedBytes > kMaxSectionBytes ||
+				a_sec.fileOffset > a_fileSize ||
+				a_sec.compressedBytes > a_fileSize - a_sec.fileOffset) {
 				return false;
+			}
 			std::vector<char> comp(static_cast<std::size_t>(a_sec.compressedBytes));
 			a_ifs.seekg(static_cast<std::streamoff>(a_sec.fileOffset), std::ios::beg);
 			if (!a_ifs.read(comp.data(), static_cast<std::streamsize>(comp.size())))
@@ -218,8 +225,11 @@ namespace cs::features::scene_engine
 		{
 			if (!a_device || !a_data || a_stride == 0u || a_count == 0u)
 				return nullptr;
+			const std::uint64_t totalBytes = static_cast<std::uint64_t>(a_stride) * a_count;
+			if (totalBytes > 0xFFFFFFFFull)
+				return nullptr;
 			D3D11_BUFFER_DESC desc{};
-			desc.ByteWidth = a_stride * a_count;
+			desc.ByteWidth = static_cast<UINT>(totalBytes);
 			desc.Usage = D3D11_USAGE_IMMUTABLE;
 			desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 			desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
@@ -677,28 +687,45 @@ namespace cs::features::scene_engine
 				return false;
 			}
 
-			std::ifstream ifs(path, std::ios::binary);
+			std::ifstream ifs(path, std::ios::binary | std::ios::ate);
 			if (!ifs)
 				return false;
+			const auto fileEnd = ifs.tellg();
+			if (fileEnd < static_cast<std::streamoff>(sizeof(cs::nanite::SgrsHeader)))
+				return false;
+			const std::uint64_t fileSize = static_cast<std::uint64_t>(fileEnd);
+			ifs.seekg(0, std::ios::beg);
+
 			cs::nanite::SgrsHeader hdr{};
 			if (!ifs.read(reinterpret_cast<char*>(&hdr), sizeof(hdr)))
 				return false;
 			if (hdr.magic != cs::nanite::kSgrsMagic || hdr.version != cs::nanite::kSgrsVersion ||
-				hdr.speciesCount == 0 || hdr.gridWidth == 0 || hdr.gridHeight == 0) {
+				hdr.speciesCount == 0 || hdr.vertexCount == 0 || hdr.indexCount == 0 ||
+				hdr.gridWidth == 0 || hdr.gridHeight == 0 || hdr.gridWidth > 16384u || hdr.gridHeight > 16384u) {
 				L->warn("DistantGrassPass: invalid .sgrs header in {}.", path.filename().string());
 				return false;
 			}
 
 			std::vector<std::uint8_t> spRaw, vtxRaw, idxRaw, hRaw, bRaw, tsRaw, albRaw, terrRaw;
-			if (!ReadDecompressedSection(ifs, hdr.secSpecies, spRaw) ||
-				!ReadDecompressedSection(ifs, hdr.secVertices, vtxRaw) ||
-				!ReadDecompressedSection(ifs, hdr.secIndices, idxRaw) ||
-				!ReadDecompressedSection(ifs, hdr.secHeightMap, hRaw) ||
-				!ReadDecompressedSection(ifs, hdr.secBiomeMap, bRaw) ||
-				!ReadDecompressedSection(ifs, hdr.secTintSlopeMap, tsRaw) ||
-				!ReadDecompressedSection(ifs, hdr.secAlbedoAtlas, albRaw) ||
-				!ReadDecompressedSection(ifs, hdr.secTerrainMacroAlbedo, terrRaw)) {
+			if (!ReadDecompressedSection(ifs, fileSize, hdr.secSpecies, spRaw) ||
+				!ReadDecompressedSection(ifs, fileSize, hdr.secVertices, vtxRaw) ||
+				!ReadDecompressedSection(ifs, fileSize, hdr.secIndices, idxRaw) ||
+				!ReadDecompressedSection(ifs, fileSize, hdr.secHeightMap, hRaw) ||
+				!ReadDecompressedSection(ifs, fileSize, hdr.secBiomeMap, bRaw) ||
+				!ReadDecompressedSection(ifs, fileSize, hdr.secTintSlopeMap, tsRaw) ||
+				!ReadDecompressedSection(ifs, fileSize, hdr.secAlbedoAtlas, albRaw) ||
+				!ReadDecompressedSection(ifs, fileSize, hdr.secTerrainMacroAlbedo, terrRaw)) {
 				L->warn("DistantGrassPass: failed decompressing .sgrs sections from {}.", path.filename().string());
+				return false;
+			}
+
+			const std::uint64_t gridBytes = static_cast<std::uint64_t>(hdr.gridWidth) * hdr.gridHeight * 4ull;
+			if (spRaw.size() < static_cast<std::uint64_t>(sizeof(cs::nanite::SgrsSpecies)) * hdr.speciesCount ||
+				vtxRaw.size() < static_cast<std::uint64_t>(sizeof(cs::nanite::SgrsVertex)) * hdr.vertexCount ||
+				idxRaw.size() < static_cast<std::uint64_t>(sizeof(std::uint32_t)) * hdr.indexCount ||
+				hRaw.size() < gridBytes || bRaw.size() < gridBytes || tsRaw.size() < gridBytes) {
+				L->warn("DistantGrassPass: truncated .sgrs section payload in {}.", path.filename().string());
+				UnloadSgrs();
 				return false;
 			}
 
@@ -915,32 +942,42 @@ namespace cs::features::scene_engine
 	{
 		if (!_impl)
 			return;
-		auto& impl = *_impl;
-		impl.activeThisFrame = false;
-		impl.terrainMacroActiveThisFrame = false;
-		if (!a_needLandscapeCache || !a_context || !impl.device)
-			return;
+		try {
+			auto& impl = *_impl;
+			impl.activeThisFrame = false;
+			impl.terrainMacroActiveThisFrame = false;
+			if (!a_needLandscapeCache || !a_context || !impl.device)
+				return;
 
-		RE::TESWorldSpace* activeWorld = GetActiveExteriorWorldSpace();
-		if (!activeWorld)
-			return;
+			RE::TESWorldSpace* activeWorld = GetActiveExteriorWorldSpace();
+			if (!activeWorld)
+				return;
 
-		const std::uint32_t worldFormId = activeWorld->GetFormID();
-		if (impl.loadedWorldFormId != worldFormId) {
-			if (impl.attemptedWorldFormId != worldFormId) {
-				(void)impl.TryLoadSgrsForWorld(worldFormId, a_allowGenericFallback);
+			const std::uint32_t worldFormId = activeWorld->GetFormID();
+			if (impl.loadedWorldFormId != worldFormId) {
+				if (impl.attemptedWorldFormId != worldFormId) {
+					(void)impl.TryLoadSgrsForWorld(worldFormId, a_allowGenericFallback);
+				}
 			}
+			if (impl.loadedWorldFormId != worldFormId)
+				return;
+
+			impl.terrainMacroActiveThisFrame = (impl.terrainMacroSRV != nullptr);
+			if (!a_grassEnabled || !impl.EnsurePipelineResources())
+				return;
+
+			ReadVanillaGrassFadeSettings(impl.vanillaFadeStart, impl.vanillaFadeRange);
+			impl.UpdateLiveLandMaps(a_context);
+			impl.activeThisFrame = true;
+		} catch (const std::exception& e) {
+			L->error("DistantGrassPass::PrepareFrame failed with exception: {}", e.what());
+			_impl->activeThisFrame = false;
+			_impl->terrainMacroActiveThisFrame = false;
+		} catch (...) {
+			L->error("DistantGrassPass::PrepareFrame failed with unknown exception.");
+			_impl->activeThisFrame = false;
+			_impl->terrainMacroActiveThisFrame = false;
 		}
-		if (impl.loadedWorldFormId != worldFormId)
-			return;
-
-		impl.terrainMacroActiveThisFrame = (impl.terrainMacroSRV != nullptr);
-		if (!a_grassEnabled || !impl.EnsurePipelineResources())
-			return;
-
-		ReadVanillaGrassFadeSettings(impl.vanillaFadeStart, impl.vanillaFadeRange);
-		impl.UpdateLiveLandMaps(a_context);
-		impl.activeThisFrame = true;
 	}
 
 	void DistantGrassPass::RenderGBuffer(

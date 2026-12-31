@@ -116,6 +116,10 @@ namespace cs::render
 		[[nodiscard]] std::uint64_t SignalQueue12To11(
 			std::uint64_t* a_outInternalFence = nullptr,
 			d3d12::QueueType a_queue = d3d12::QueueType::kDirect);
+		[[nodiscard]] HRESULT TrySignalQueue12To11(
+			std::uint64_t& a_outFence12To11,
+			std::uint64_t* a_outInternalFence = nullptr,
+			d3d12::QueueType a_queue = d3d12::QueueType::kDirect) noexcept;
 		[[nodiscard]] HRESULT D3D11WaitsForQueue(
 			std::uint64_t a_fence12To11Value,
 			d3d12::QueueType a_queue = d3d12::QueueType::kDirect) noexcept;

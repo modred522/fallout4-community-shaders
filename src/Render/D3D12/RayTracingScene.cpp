@@ -581,12 +581,13 @@ namespace cs::render::d3d12
 
 	void RayTracingScene::Shutdown(bool a_abandonOnFault) noexcept
 	{
-		const std::uint64_t retire = _backend ? _backend->NextRetireFenceValue() : 0ull;
+		const bool abandon = a_abandonOnFault || !_backend || !_backend->IsReady() || _backend->IsFaulted();
+		const std::uint64_t retire = (!abandon && _backend) ? _backend->NextRetireFenceValue() : 0ull;
 		auto retireOrAbandon = [&](winrt::com_ptr<ID3D12Resource>& a_res) {
 			if (!a_res) {
 				return;
 			}
-			if (a_abandonOnFault) {
+			if (abandon) {
 				a_res.detach();
 			} else if (_backend) {
 				_backend->DeferredRelease().EnqueueObject(a_res.get(), retire);
@@ -648,41 +649,41 @@ namespace cs::render::d3d12
 		retireOrAbandon(_tlasBuffer);
 
 		for (std::uint32_t f = 0; f < kFramesInFlight; ++f) {
-			if (_bonePaletteUpload[f] && !a_abandonOnFault) {
+			if (_bonePaletteUpload[f] && !abandon) {
 				_bonePaletteUpload[f]->Unmap(0, nullptr);
 			}
 			_bonePaletteMapped[f] = nullptr;
 			retireOrAbandon(_bonePaletteUpload[f]);
-			if (_bonePaletteSrv[f] != kInvalidDescriptorIndex && _backend && !a_abandonOnFault) {
+			if (_bonePaletteSrv[f] != kInvalidDescriptorIndex && _backend && !abandon) {
 				_backend->Descriptors().FreePersistentDeferred(_bonePaletteSrv[f], _backend->DeferredRelease(), retire);
 			}
 			_bonePaletteSrv[f] = kInvalidDescriptorIndex;
 
-			if (_instanceDescsUpload[f] && !a_abandonOnFault) {
+			if (_instanceDescsUpload[f] && !abandon) {
 				_instanceDescsUpload[f]->Unmap(0, nullptr);
 			}
 			_instanceDescsMapped[f] = nullptr;
 			retireOrAbandon(_instanceDescsUpload[f]);
 
-			if (_instanceMetaUpload[f] && !a_abandonOnFault) {
+			if (_instanceMetaUpload[f] && !abandon) {
 				_instanceMetaUpload[f]->Unmap(0, nullptr);
 			}
 			_instanceMetaMapped[f] = nullptr;
 			retireOrAbandon(_instanceMetaUpload[f]);
-			if (_instanceMetaSrv[f] != kInvalidDescriptorIndex && _backend && !a_abandonOnFault) {
+			if (_instanceMetaSrv[f] != kInvalidDescriptorIndex && _backend && !abandon) {
 				_backend->Descriptors().FreePersistentDeferred(_instanceMetaSrv[f], _backend->DeferredRelease(), retire);
 			}
 			_instanceMetaSrv[f] = kInvalidDescriptorIndex;
 		}
 
-		if (_canonDepthSrv != kInvalidDescriptorIndex && _backend && !a_abandonOnFault) {
+		if (_canonDepthSrv != kInvalidDescriptorIndex && _backend && !abandon) {
 			_backend->Descriptors().FreePersistentDeferred(_canonDepthSrv, _backend->DeferredRelease(), retire);
 		}
 		_canonDepthSrv = kInvalidDescriptorIndex;
-		_cachedCanonDepthRes = nullptr;
+		retireOrAbandon(_cachedCanonDepthRes);
 
 		if (_debugOutTex) {
-			if (a_abandonOnFault) {
+			if (abandon) {
 				_debugOutTex->AbandonOnFault();
 			} else if (_backend) {
 				_debugOutTex->RetireDeferred(_backend->DeferredRelease(), &_backend->Descriptors(), retire);
@@ -692,8 +693,8 @@ namespace cs::render::d3d12
 		_debugBlitTempUAV = nullptr;
 		_debugBlitTempTex = nullptr;
 
-		_materials.Shutdown(a_abandonOnFault);
-		_ring.Shutdown(a_abandonOnFault);
+		_materials.Shutdown(abandon);
+		_ring.Shutdown(abandon);
 
 		_blasScratchBytes = 0;
 		_tlasScratchBytes = 0;
@@ -1040,10 +1041,20 @@ namespace cs::render::d3d12
 					_pendingBlasKeys.push_back(assetKey);
 				}
 			}
-			++asset.refCount;
-			asset.zeroRefSinceFrame = 0;
+			if (entry.assetKey != 0ull && entry.assetKey != assetKey) {
+				if (const auto oldIt = _assets.find(entry.assetKey); oldIt != _assets.end() && oldIt->second.refCount > 0u) {
+					--oldIt->second.refCount;
+					if (oldIt->second.refCount == 0u) {
+						oldIt->second.zeroRefSinceFrame = _frameCounter;
+					}
+				}
+			}
+			if (entry.assetKey != assetKey) {
+				++asset.refCount;
+				asset.zeroRefSinceFrame = 0;
+			}
 
-			entry.geometry = a_info.geometry;
+			entry.geometry.reset(const_cast<RE::BSGeometry*>(a_info.geometry));
 			entry.assetKey = assetKey;
 			entry.cachedAsset = &asset;
 			entry.extraSlot = a_info.extraSlot;
@@ -1350,6 +1361,19 @@ namespace cs::render::d3d12
 							if (oldIt->second.refCount == 0u) {
 								oldIt->second.zeroRefSinceFrame = _frameCounter;
 							}
+						}
+						shape.dynAlloc = {};
+						if (shape.blasBuffer) {
+							const std::uint64_t retire = _backend->NextRetireFenceValue();
+							_uncompactedBlasBytesTotal = (_uncompactedBlasBytesTotal >= shape.blasBytes) ?
+							                                 (_uncompactedBlasBytesTotal - shape.blasBytes) :
+							                                 0ull;
+							_compactedBlasBytesTotal = (_compactedBlasBytesTotal >= shape.blasBytes) ?
+							                               (_compactedBlasBytesTotal - shape.blasBytes) :
+							                               0ull;
+							_backend->DeferredRelease().EnqueueObject(shape.blasBuffer.get(), retire);
+							shape.blasBuffer = nullptr;
+							shape.blasBytes = 0;
 						}
 					}
 					shape.geometry = geom;
@@ -1733,15 +1757,19 @@ namespace cs::render::d3d12
 	void RayTracingScene::RefreshCanonicalDepthSrv12() noexcept
 	{
 		ID3D12Resource* res12 = GetCanonicalSceneDepthResource12();
-		if (res12 == _cachedCanonDepthRes) {
+		if (res12 == _cachedCanonDepthRes.get()) {
 			return;
+		}
+		const std::uint64_t retire = _backend->NextRetireFenceValue();
+		if (_cachedCanonDepthRes) {
+			_backend->DeferredRelease().EnqueueObject(_cachedCanonDepthRes.get(), retire);
+			_cachedCanonDepthRes = nullptr;
 		}
 		if (_canonDepthSrv != kInvalidDescriptorIndex) {
 			_backend->Descriptors().FreePersistentDeferred(
-				_canonDepthSrv, _backend->DeferredRelease(), _backend->NextRetireFenceValue());
+				_canonDepthSrv, _backend->DeferredRelease(), retire);
 			_canonDepthSrv = kInvalidDescriptorIndex;
 		}
-		_cachedCanonDepthRes = res12;
 		if (!res12) {
 			return;
 		}
@@ -1755,6 +1783,7 @@ namespace cs::render::d3d12
 		srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 		srv.Texture2D.MipLevels = 1;
 		_backend->GetD3D12Device()->CreateShaderResourceView(res12, &srv, srvAlloc.cpu);
+		_cachedCanonDepthRes.copy_from(res12);
 		_canonDepthSrv = srvAlloc.index;
 	}
 
@@ -1766,6 +1795,7 @@ namespace cs::render::d3d12
 		const std::uint64_t completed = _backend->Queues().CompletedInternalFence();
 		std::uint64_t* mapped = nullptr;
 		bool mappedOk = false;
+		bool anyCompacted = false;
 
 		auto* dev12 = _backend->GetD3D12Device();
 		const std::uint64_t retire = _backend->NextRetireFenceValue();
@@ -1849,8 +1879,12 @@ namespace cs::render::d3d12
 
 			_backend->DeferredRelease().EnqueueObject((*targetBuf).get(), retire);
 			*targetBuf = std::move(compactBuf);
+			anyCompacted = true;
 		}
 
+		if (anyCompacted) {
+			EmitGlobalUavBarrier(a_list4);
+		}
 		if (mappedOk) {
 			D3D12_RANGE emptyRange{ 0, 0 };
 			_compactSizeReadbackBuf->Unmap(0, &emptyRange);
@@ -2174,13 +2208,32 @@ namespace cs::render::d3d12
 
 			D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO prebuild{};
 			dev5->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &prebuild);
+			const std::uint64_t neededResultBytes = AlignUp(prebuild.ResultDataMaxSizeInBytes, kAlignAs);
+			const bool needRealloc = !shape->blasBuffer || shape->blasBytes < neededResultBytes;
+			if (needRealloc && shape->blasBuiltOnce) {
+				shape->blasBuiltOnce = false;
+				inputs.Flags &= ~D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
+				dev5->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &prebuild);
+			}
 			const std::uint64_t neededScratch = shape->blasBuiltOnce ?
 			                                        prebuild.UpdateScratchDataSizeInBytes :
 			                                        prebuild.ScratchDataSizeInBytes;
 			if (!EnsureScratchBuffer(_blasScratch, _blasScratchBytes, neededScratch, "RT/BlasScratch")) {
 				continue;
 			}
-			if (!shape->blasBuffer) {
+			if (needRealloc) {
+				if (shape->blasBuffer) {
+					const std::uint64_t retire = _backend->NextRetireFenceValue();
+					_uncompactedBlasBytesTotal = (_uncompactedBlasBytesTotal >= shape->blasBytes) ?
+					                                 (_uncompactedBlasBytesTotal - shape->blasBytes) :
+					                                 0ull;
+					_compactedBlasBytesTotal = (_compactedBlasBytesTotal >= shape->blasBytes) ?
+					                               (_compactedBlasBytesTotal - shape->blasBytes) :
+					                               0ull;
+					_backend->DeferredRelease().EnqueueObject(shape->blasBuffer.get(), retire);
+					shape->blasBuffer = nullptr;
+					shape->blasBytes = 0;
+				}
 				shape->blasBuffer = CreateAsBuffer(
 					dev5, prebuild.ResultDataMaxSizeInBytes,
 					D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, "RT/DynamicActorBlas");
@@ -2782,7 +2835,7 @@ namespace cs::render::d3d12
 		if (useCanonDepth) {
 			D3D12_RESOURCE_BARRIER toSrv{};
 			toSrv.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-			toSrv.Transition.pResource = _cachedCanonDepthRes;
+			toSrv.Transition.pResource = _cachedCanonDepthRes.get();
 			toSrv.Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
 			toSrv.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 			toSrv.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
@@ -2838,7 +2891,7 @@ namespace cs::render::d3d12
 		if (useCanonDepth) {
 			D3D12_RESOURCE_BARRIER toCommon{};
 			toCommon.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-			toCommon.Transition.pResource = _cachedCanonDepthRes;
+			toCommon.Transition.pResource = _cachedCanonDepthRes.get();
 			toCommon.Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 			toCommon.Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
 			toCommon.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
@@ -2909,7 +2962,10 @@ namespace cs::render::d3d12
 		_backend->GetCommandQueue()->ExecuteCommandLists(1, lists);
 
 		std::uint64_t internalFence = 0;
-		const std::uint64_t fence12To11 = _backend->SignalQueue12To11(&internalFence);
+		std::uint64_t fence12To11 = 0;
+		if (FAILED(_backend->TrySignalQueue12To11(fence12To11, &internalFence))) {
+			return;
+		}
 		frame->completionInternalFence = internalFence;
 		timer.Commit(frame->directTiming);
 

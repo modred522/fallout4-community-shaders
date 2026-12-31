@@ -6,6 +6,7 @@ Produces two standard Data-root archives ready for MO2 / Vortex:
   1. CommonwealthShaders_v<version>_<short_hash>.zip
      Pure open-license main release (GPL-3.0-or-later + EXCEPTIONS.md + MIT/OFL/CC0/CC-BY assets):
        - F4SE/Plugins/CommonwealthShaders.dll
+       - F4SE/Plugins/CommonwealthShaders/FO4CommunityShaders.dll (private legacy module-name compat marker for TTS/FTS)
        - F4SE/Plugins/CommonwealthShaders/CWMeshBaker.exe
        - F4SE/Plugins/CommonwealthShaders/CommonwealthShaders.toml (playable signed-off defaults)
        - package/** (fonts, creative LUTs, presets, 6 weather packs, translations, UnifiedWater NIF, heightmaps)
@@ -13,7 +14,7 @@ Produces two standard Data-root archives ready for MO2 / Vortex:
        - Optional HighClouds overlay (12 PNG + CREDITS.md; omit with --no-highclouds)
        - Full license & attribution suite (LICENSE, EXCEPTIONS.md, ATTRIBUTION.md, Licenses/*)
      Strictly excludes proprietary vendor DLLs (Streamline/DLSS/FSR/AgilitySDK), debug PDBs, DevBench,
-     third-party ESP/BA2 plugins, pre-baked geometry caches (.snan/.sgrs), ShaderCache, and conflicting FO4CommunityShaders files.
+     third-party ESP/BA2 plugins, pre-baked geometry caches (.snan/.sgrs), ShaderCache, and top-level conflicting FO4CommunityShaders files.
 
   2. CommonwealthShaders_UpscalingRuntimes_v<version>.zip (unless --skip-upscaling-pack)
      Separate optional runtime pack containing staged proprietary NVIDIA Streamline / DLSS / Reflex,
@@ -114,11 +115,18 @@ MAIN_FORBIDDEN_DLL_GLOBS = [
     "nvperf_*.dll",
 ]
 
+COMPAT_MARKER_ARC = "F4SE/Plugins/CommonwealthShaders/FO4CommunityShaders.dll"
+ALLOWED_MAIN_DLLS = {
+    "f4se/plugins/commonwealthshaders.dll",
+    COMPAT_MARKER_ARC.lower(),
+}
+
 REQUIRED_MAIN_FILES = [
     "LICENSE",
     "EXCEPTIONS.md",
     "ATTRIBUTION.md",
     "F4SE/Plugins/CommonwealthShaders.dll",
+    COMPAT_MARKER_ARC,
     "F4SE/Plugins/CommonwealthShaders/CWMeshBaker.exe",
     "F4SE/Plugins/CommonwealthShaders/CommonwealthShaders.toml",
     "F4SE/Plugins/CommonwealthShaders/Fonts/PanelSans.ttf",
@@ -255,7 +263,13 @@ def build_default_toml(version: str, short_hash: str) -> bytes:
     return ("\r\n".join(lines)).encode("utf-8")
 
 
-def audit_main_archive(zip_path: Path, dll_path: Path, baker_path: Path, include_highclouds: bool) -> dict:
+def audit_main_archive(
+    zip_path: Path,
+    dll_path: Path,
+    compat_marker_path: Path,
+    baker_path: Path,
+    include_highclouds: bool,
+) -> dict:
     violations: list[str] = []
     members: dict[str, zipfile.ZipInfo] = {}
     with zipfile.ZipFile(zip_path, "r") as zf:
@@ -279,13 +293,15 @@ def audit_main_archive(zip_path: Path, dll_path: Path, baker_path: Path, include
             if base in MAIN_FORBIDDEN_NAMES:
                 violations.append(f"FORBIDDEN filename: {arc}")
             for sub in MAIN_FORBIDDEN_SUBSTRINGS:
+                if sub == "fo4communityshaders" and low == COMPAT_MARKER_ARC.lower():
+                    continue
                 if sub in low:
                     violations.append(f"FORBIDDEN substring ({sub}): {arc}")
             for pat in MAIN_FORBIDDEN_DLL_GLOBS:
                 if fnmatch.fnmatch(base, pat):
                     violations.append(f"FORBIDDEN vendor DLL ({pat}): {arc}")
-            # Only CommonwealthShaders.dll is allowed as a .dll inside the main GPL package.
-            if ext == ".dll" and low != "f4se/plugins/commonwealthshaders.dll":
+            # Only CommonwealthShaders.dll and its private TTS/FTS compat marker are allowed inside the GPL main package.
+            if ext == ".dll" and low not in ALLOWED_MAIN_DLLS:
                 violations.append(f"UNEXPECTED DLL in GPL main package: {arc}")
 
         required = list(REQUIRED_MAIN_FILES)
@@ -306,6 +322,11 @@ def audit_main_archive(zip_path: Path, dll_path: Path, baker_path: Path, include
         dll_sha_zip = sha256_bytes(zf.read("F4SE/Plugins/CommonwealthShaders.dll"))
         if dll_sha_disk != dll_sha_zip:
             violations.append(f"DLL SHA-256 mismatch: disk={dll_sha_disk} zip={dll_sha_zip}")
+
+        compat_sha_disk = sha256_file(compat_marker_path)
+        compat_sha_zip = sha256_bytes(zf.read(COMPAT_MARKER_ARC))
+        if compat_sha_disk != compat_sha_zip:
+            violations.append(f"CompatMarker DLL SHA-256 mismatch: disk={compat_sha_disk} zip={compat_sha_zip}")
 
         baker_sha_disk = sha256_file(baker_path)
         baker_sha_zip = sha256_bytes(zf.read("F4SE/Plugins/CommonwealthShaders/CWMeshBaker.exe"))
@@ -334,6 +355,7 @@ def audit_main_archive(zip_path: Path, dll_path: Path, baker_path: Path, include
         "sha256": sha256_file(zip_path),
         "file_count": len(members),
         "dll_sha256": dll_sha_disk,
+        "compat_marker_sha256": compat_sha_disk,
         "baker_sha256": baker_sha_disk,
         "highclouds_included": include_highclouds,
     }
@@ -344,6 +366,7 @@ def build_main_archive(
     version: str,
     short_hash: str,
     dll_path: Path,
+    compat_marker_path: Path,
     baker_path: Path,
     include_highclouds: bool,
 ) -> dict:
@@ -366,6 +389,7 @@ def build_main_archive(
 
     # 1. Core binaries & playable release config
     add_file("F4SE/Plugins/CommonwealthShaders.dll", dll_path)
+    add_file(COMPAT_MARKER_ARC, compat_marker_path)
     add_file("F4SE/Plugins/CommonwealthShaders/CWMeshBaker.exe", baker_path)
     add_bytes("F4SE/Plugins/CommonwealthShaders/CommonwealthShaders.toml", build_default_toml(version, short_hash))
 
@@ -438,7 +462,7 @@ def build_main_archive(
     if out_path.exists():
         out_path.unlink()
     tmp_path.rename(out_path)
-    return audit_main_archive(out_path, dll_path, baker_path, include_highclouds)
+    return audit_main_archive(out_path, dll_path, compat_marker_path, baker_path, include_highclouds)
 
 
 def build_upscaling_pack(out_path: Path, version: str) -> dict:
@@ -504,9 +528,13 @@ def main() -> int:
 
     version, short_hash = parse_version_and_hash()
     dll_path = REPO_ROOT / "build/windows/x64/releasedbg/CommonwealthShaders.dll"
+    compat_marker_path = REPO_ROOT / "build/windows/x64/releasedbg/CompatMarker/FO4CommunityShaders.dll"
     baker_path = REPO_ROOT / "build/windows/x64/releasedbg/CWMeshBaker.exe"
-    if not dll_path.is_file() or not baker_path.is_file():
-        raise RuntimeError(f"Missing compiled binaries ({dll_path} / {baker_path}); run xmake build first.")
+    if not dll_path.is_file() or not compat_marker_path.is_file() or not baker_path.is_file():
+        raise RuntimeError(
+            f"Missing compiled binaries ({dll_path} / {compat_marker_path} / {baker_path}); "
+            "run `xmake build -y CommonwealthShaders FO4CommunityShadersCompat CWMeshBaker` first."
+        )
 
     if not args.no_stage:
         run_shader_stage()
@@ -518,6 +546,7 @@ def main() -> int:
         version=version,
         short_hash=short_hash,
         dll_path=dll_path,
+        compat_marker_path=compat_marker_path,
         baker_path=baker_path,
         include_highclouds=not args.no_highclouds,
     )

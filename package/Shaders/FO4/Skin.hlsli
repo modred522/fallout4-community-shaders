@@ -208,7 +208,8 @@ namespace Skin
 		if (NdotL <= 0.0)
 			return 0.0;
 		const float NdotV = saturate(abs(dot(N, V)) + 1e-5);
-		const float3 H = normalize(L + V);
+		const float3 HSum = L + V;
+		const float3 H = HSum * rsqrt(max(dot(HSum, HSum), 1e-12));
 		const float roughness = sqrt(clamp(FO4SharedData::SkinParams5.w, 0.07, 1.0));
 		const float lobe = BRDF::D_Charlie(roughness, saturate(dot(N, H))) * BRDF::Vis_Neubelt(NdotV, NdotL);
 		return FO4SharedData::SkinParams6.rgb * (strength * lobe * NdotL * Math::PI);

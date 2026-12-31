@@ -246,12 +246,15 @@ float2 EvalPuddleRippleNormalXY(float2 a_worldM, float a_distM, float a_rainWeig
 // the +Z pole preserves true world normals on flat roads/floors when the camera pitches up (normalVS.z > 0).
 float2 EncodeFO4ViewNormal(float3 a_normalView)
 {
-	float3 n = normalize(a_normalView);
+	const float nLenSq = dot(a_normalView, a_normalView);
+	float3 n = (nLenSq > 1e-12) ? (a_normalView * rsqrt(nLenSq)) : float3(0.0, 0.0, -1.0);
 	if (n.z > 0.90) {
+		// Pin z = 0.90 on the unit sphere (xy radius = sqrt(1 - 0.81) = 0.43588989) without re-normalizing back to +Z pole.
+		const float xyLenSq = dot(n.xy, n.xy);
+		n.xy = (xyLenSq > 1e-8) ? (n.xy * (0.43588989 * rsqrt(xyLenSq))) : float2(0.43588989, 0.0);
 		n.z = 0.90;
-		n = normalize(n);
 	}
-	const float octZ = sqrt(n.z * -8.0 + 8.0);
+	const float octZ = sqrt(max(n.z * -8.0 + 8.0, 1e-4));
 	return n.xy / octZ + 0.5;
 }
 #	endif

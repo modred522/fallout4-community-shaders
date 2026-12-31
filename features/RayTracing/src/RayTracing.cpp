@@ -81,8 +81,9 @@ namespace cs::features
 
 	RayTracing* RayTracing::GetSingleton()
 	{
-		static RayTracing instance;
-		return &instance;
+		// Immortal NoDestructor singleton so CRT exit under LdrpLoaderLock never invokes D3D12 COM Release/Unmap.
+		static auto* instance = new RayTracing();
+		return instance;
 	}
 
 	bool RayTracing::Configure(const toml::table& a_config, std::string& a_error)
@@ -481,7 +482,10 @@ namespace cs::features
 		backend.GetCommandQueue()->ExecuteCommandLists(1, lists);
 
 		std::uint64_t internalFence = 0;
-		const std::uint64_t fence12To11 = backend.SignalQueue12To11(&internalFence);
+		std::uint64_t fence12To11 = 0;
+		if (FAILED(backend.TrySignalQueue12To11(fence12To11, &internalFence))) {
+			return;
+		}
 		frame->completionInternalFence = internalFence;
 		timer.Commit(frame->directTiming);
 

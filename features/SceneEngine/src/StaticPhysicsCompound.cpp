@@ -63,6 +63,7 @@ namespace cs::features::scene_engine
 		constexpr std::uint32_t kInvalidBodyIdValue = 0x7FFFFFFFu;
 		constexpr std::uint32_t kDefaultShapeInstanceFlags = 0x3F000040u;
 		constexpr std::size_t kBhkNPCollisionRemoveFromWorldSlot = 0x2F;
+		constexpr std::size_t kBhkWorldDtorVtableSlot = 0x00;
 		constexpr std::uint32_t kScanIntervalSteps = 10u;
 
 		// Verified OG 1.10.163 (f4_decomp byte-matched + version-1-10-163-0.bin) & AE/NG (1.11.240 disassembly) IDs.
@@ -233,6 +234,18 @@ namespace cs::features::scene_engine
 			RE::hkTransformf transform{};
 		};
 
+		struct WorldBucket
+		{
+			RE::bhkWorld* bhkWorld = nullptr;
+			RE::hknpBSWorld* hknpWorld = nullptr;
+			std::unordered_map<std::uint32_t, std::unique_ptr<CompoundRecord>> byBodyId;
+			std::unordered_map<RE::TESFormID, std::vector<std::uint32_t>> byCellId;
+			std::unordered_map<RE::TESFormID, std::vector<MemberLocator>> byRefId;
+			std::unordered_map<const RE::bhkNPCollisionObject*, MemberLocator> byColObj;
+			std::unordered_set<RE::TESFormID> processedCells;
+			std::unordered_set<RE::TESFormID> evictedRefs;
+		};
+
 		struct CompoundState
 		{
 			HavokBuilderApi api;
@@ -255,15 +268,12 @@ namespace cs::features::scene_engine
 			std::atomic<float> lastBuildMs{ 0.0f };
 
 			// Guarded by mapLock for pick queries (shared_lock) and main-thread updates (unique_lock).
+			// Partitioned per live bhkWorld* so interior <-> exterior transitions never orphan still-live compounds.
 			std::shared_mutex mapLock;
 			RE::bhkWorld* activeBhkWorld = nullptr;
 			RE::hknpBSWorld* activeHknpWorld = nullptr;
-			std::unordered_map<std::uint32_t, std::unique_ptr<CompoundRecord>> byBodyId;
-			std::unordered_map<RE::TESFormID, std::vector<std::uint32_t>> byCellId;
-			std::unordered_map<RE::TESFormID, std::vector<MemberLocator>> byRefId;
-			std::unordered_map<const RE::bhkNPCollisionObject*, MemberLocator> byColObj;
-			std::unordered_set<RE::TESFormID> processedCells;
-			std::unordered_set<RE::TESFormID> evictedRefs;
+			std::unordered_map<RE::bhkWorld*, WorldBucket> worlds;
+			std::unordered_map<RE::hknpBSWorld*, RE::bhkWorld*> hknpToBhk;
 
 			std::mutex queueLock;
 			std::vector<QueuedSyncEvent> pendingEvents;
@@ -396,18 +406,23 @@ namespace cs::features::scene_engine
 
 		void RefreshStatsLocked(CompoundState& a_st, RE::hknpBSWorld* a_world) noexcept
 		{
-			a_st.compoundedCells.store(static_cast<std::uint32_t>(a_st.byCellId.size()), std::memory_order_relaxed);
-			a_st.compoundBodies.store(static_cast<std::uint32_t>(a_st.byBodyId.size()), std::memory_order_relaxed);
-
+			std::uint32_t totalCells = 0u;
+			std::uint32_t totalBodies = 0u;
 			std::uint32_t activeInstances = 0u;
-			for (const auto& [id, rec] : a_st.byBodyId) {
-				for (const auto& m : rec->members) {
-					if (!m.maskedOut)
-						++activeInstances;
+			for (const auto& [wPtr, wb] : a_st.worlds) {
+				totalCells += static_cast<std::uint32_t>(wb.byCellId.size());
+				totalBodies += static_cast<std::uint32_t>(wb.byBodyId.size());
+				for (const auto& [id, rec] : wb.byBodyId) {
+					for (const auto& m : rec->members) {
+						if (!m.maskedOut)
+							++activeInstances;
+					}
 				}
 			}
+			a_st.compoundedCells.store(totalCells, std::memory_order_relaxed);
+			a_st.compoundBodies.store(totalBodies, std::memory_order_relaxed);
 			a_st.compoundedInstances.store(activeInstances, std::memory_order_relaxed);
-			a_st.active.store(!a_st.byBodyId.empty(), std::memory_order_relaxed);
+			a_st.active.store(totalBodies > 0u, std::memory_order_relaxed);
 
 			if (a_world) {
 				RE::BSAutoReadLock rlock(a_world->m_worldLock);
@@ -462,12 +477,13 @@ namespace cs::features::scene_engine
 		// and dispatches dirty bounds to Render/Shadow/GI (4-end atomic sync).
 		bool MaskOutMemberLocked(
 			CompoundState& a_st,
+			WorldBucket& a_wb,
 			const MemberLocator& a_loc,
 			bool a_restoreIndividual,
 			const RE::hkTransformf* a_overrideTransform = nullptr) noexcept
 		{
-			auto it = a_st.byBodyId.find(a_loc.compoundBodyId);
-			if (it == a_st.byBodyId.end())
+			auto it = a_wb.byBodyId.find(a_loc.compoundBodyId);
+			if (it == a_wb.byBodyId.end())
 				return false;
 			auto& rec = *it->second;
 			if (a_loc.memberIndex >= rec.members.size())
@@ -516,11 +532,13 @@ namespace cs::features::scene_engine
 
 		void DestroyCompoundRecordLocked(
 			CompoundState& a_st,
+			WorldBucket& a_wb,
 			CompoundRecord& a_rec,
-			bool a_restoreOriginalBodies) noexcept
+			bool a_restoreOriginalBodies,
+			bool a_canTouchHknpWorld = true) noexcept
 		{
 			// 1. Destroy our compound body in hknpWorld (removes from broadphase & releases world's shape ref).
-			if (a_rec.hknpWorld && a_rec.bodyId.m_value != kInvalidBodyIdValue && a_st.api.destroyBodies) {
+			if (a_canTouchHknpWorld && a_rec.hknpWorld && a_rec.bodyId.m_value != kInvalidBodyIdValue && a_st.api.destroyBodies) {
 				RE::BSAutoWriteLock wlock(a_rec.hknpWorld->m_worldLock);
 				a_st.api.destroyBodies(a_rec.hknpWorld, &a_rec.bodyId, 1, 1);
 				a_rec.bodyId.m_value = kInvalidBodyIdValue;
@@ -532,7 +550,7 @@ namespace cs::features::scene_engine
 				a_rec.coreShape = nullptr;
 			}
 			// 3. Optionally restore non-evicted original individual bodies (e.g. when user toggles setting OFF).
-			if (a_restoreOriginalBodies && a_rec.bhkWorld) {
+			if (a_canTouchHknpWorld && a_restoreOriginalBodies && a_rec.bhkWorld) {
 				for (const auto& m : a_rec.members) {
 					if (!m.maskedOut) {
 						RestoreMemberBodyIfAlive(a_rec.bhkWorld, m);
@@ -541,37 +559,65 @@ namespace cs::features::scene_engine
 			}
 			// 4. Clean secondary lookup tables.
 			for (const auto& m : a_rec.members) {
-				a_st.byColObj.erase(m.colObj);
-				a_st.byRefId.erase(m.refFormId);
+				a_wb.byColObj.erase(m.colObj);
+				a_wb.byRefId.erase(m.refFormId);
 			}
 		}
 
-		void TeardownCellLocked(CompoundState& a_st, RE::TESFormID a_cellId, bool a_restoreOriginalBodies) noexcept
+		void TeardownCellLocked(CompoundState& a_st, WorldBucket& a_wb, RE::TESFormID a_cellId, bool a_restoreOriginalBodies) noexcept
 		{
-			a_st.processedCells.erase(a_cellId);
-			auto it = a_st.byCellId.find(a_cellId);
-			if (it == a_st.byCellId.end())
+			a_wb.processedCells.erase(a_cellId);
+			auto it = a_wb.byCellId.find(a_cellId);
+			if (it == a_wb.byCellId.end())
 				return;
 			for (const auto bodyIdVal : it->second) {
-				if (auto bit = a_st.byBodyId.find(bodyIdVal); bit != a_st.byBodyId.end()) {
-					DestroyCompoundRecordLocked(a_st, *bit->second, a_restoreOriginalBodies);
-					a_st.byBodyId.erase(bit);
+				if (auto bit = a_wb.byBodyId.find(bodyIdVal); bit != a_wb.byBodyId.end()) {
+					DestroyCompoundRecordLocked(a_st, a_wb, *bit->second, a_restoreOriginalBodies);
+					a_wb.byBodyId.erase(bit);
 				}
 			}
-			a_st.byCellId.erase(it);
+			a_wb.byCellId.erase(it);
+		}
+
+		void TeardownWorldLocked(
+			CompoundState& a_st,
+			RE::bhkWorld* a_bhkWorld,
+			bool a_restoreOriginalBodies,
+			bool a_worldStillAlive) noexcept
+		{
+			auto it = a_st.worlds.find(a_bhkWorld);
+			if (it == a_st.worlds.end())
+				return;
+			auto& wb = it->second;
+			const bool canTouchHknp = a_worldStillAlive && a_bhkWorld && wb.hknpWorld &&
+			                          (a_bhkWorld->GetWorld() == wb.hknpWorld);
+			for (auto& [bodyIdVal, rec] : wb.byBodyId) {
+				DestroyCompoundRecordLocked(a_st, wb, *rec, a_restoreOriginalBodies, canTouchHknp);
+			}
+			if (wb.hknpWorld) {
+				if (auto hit = a_st.hknpToBhk.find(wb.hknpWorld); hit != a_st.hknpToBhk.end() && hit->second == a_bhkWorld) {
+					a_st.hknpToBhk.erase(hit);
+				}
+			}
+			if (a_st.activeBhkWorld == a_bhkWorld) {
+				a_st.activeBhkWorld = nullptr;
+				a_st.activeHknpWorld = nullptr;
+			}
+			a_st.worlds.erase(it);
 		}
 
 		void TeardownAllLocked(CompoundState& a_st, bool a_restoreOriginalBodies) noexcept
 		{
-			for (auto& [bodyIdVal, rec] : a_st.byBodyId) {
-				DestroyCompoundRecordLocked(a_st, *rec, a_restoreOriginalBodies);
+			for (auto& [bhkWorld, wb] : a_st.worlds) {
+				const bool canTouchHknp = bhkWorld && wb.hknpWorld && (bhkWorld->GetWorld() == wb.hknpWorld);
+				for (auto& [bodyIdVal, rec] : wb.byBodyId) {
+					DestroyCompoundRecordLocked(a_st, wb, *rec, a_restoreOriginalBodies, canTouchHknp);
+				}
 			}
-			a_st.byBodyId.clear();
-			a_st.byCellId.clear();
-			a_st.byRefId.clear();
-			a_st.byColObj.clear();
-			a_st.processedCells.clear();
-			a_st.evictedRefs.clear();
+			a_st.worlds.clear();
+			a_st.hknpToBhk.clear();
+			a_st.activeBhkWorld = nullptr;
+			a_st.activeHknpWorld = nullptr;
 			a_st.compoundedCells.store(0u, std::memory_order_relaxed);
 			a_st.compoundBodies.store(0u, std::memory_order_relaxed);
 			a_st.compoundedInstances.store(0u, std::memory_order_relaxed);
@@ -581,6 +627,7 @@ namespace cs::features::scene_engine
 		// Builds one hknpStaticCompoundShape + hknpMaskedShape body for a homogeneous batch of <= 256 bodies.
 		bool BuildCompoundBatchLocked(
 			CompoundState& a_st,
+			WorldBucket& a_wb,
 			RE::TESFormID a_cellId,
 			RE::bhkWorld* a_bhkWorld,
 			RE::hknpBSWorld* a_hknpWorld,
@@ -730,12 +777,12 @@ namespace cs::features::scene_engine
 					rec->instanceIdToMember[static_cast<std::size_t>(instId)] = static_cast<std::int32_t>(memberIdx);
 				}
 				const MemberLocator loc{ .compoundBodyId = createdId.m_value, .memberIndex = memberIdx };
-				a_st.byRefId[c.refFormId].push_back(loc);
-				a_st.byColObj[c.colObj] = loc;
+				a_wb.byRefId[c.refFormId].push_back(loc);
+				a_wb.byColObj[c.colObj] = loc;
 			}
 
-			a_st.byCellId[a_cellId].push_back(createdId.m_value);
-			a_st.byBodyId.emplace(createdId.m_value, std::move(rec));
+			a_wb.byCellId[a_cellId].push_back(createdId.m_value);
+			a_wb.byBodyId.emplace(createdId.m_value, std::move(rec));
 			if (!a_st.firstBatchLogged.exchange(true, std::memory_order_relaxed)) {
 				L->info("StaticPhysicsCompound: first compound body active (cell=0x{:08X}, bodyId={}, instances={}, shapeKeyBits={}, filter=0x{:08X}).",
 					a_cellId, createdId.m_value, a_batch.size(), staticCompound->m_numShapeKeyBits, compoundFilterInfo);
@@ -746,12 +793,13 @@ namespace cs::features::scene_engine
 		// Scans one attached cell and compounds its eligible uncombined static rigid bodies.
 		std::uint32_t CompoundCellLocked(
 			CompoundState& a_st,
+			WorldBucket& a_wb,
 			RE::TESObjectCELL& a_cell,
 			RE::bhkWorld* a_bhkWorld,
 			RE::hknpBSWorld* a_hknpWorld)
 		{
 			const auto cellId = a_cell.GetFormID();
-			if (a_st.processedCells.contains(cellId))
+			if (a_wb.processedCells.contains(cellId))
 				return 0u;
 
 			std::unordered_map<GroupKey, std::vector<CandidateBody>, GroupKeyHash> groups;
@@ -771,7 +819,7 @@ namespace cs::features::scene_engine
 					return RE::BSContainer::ForEachResult::kContinue;
 				}
 				const auto refId = a_ref->GetFormID();
-				if (!refId || a_st.evictedRefs.contains(refId))
+				if (!refId || a_wb.evictedRefs.contains(refId))
 					return RE::BSContainer::ForEachResult::kContinue;
 
 				auto* root3D = a_ref->Get3D();
@@ -793,7 +841,7 @@ namespace cs::features::scene_engine
 
 				const auto refHandle = a_ref->GetHandle();
 				for (auto* colObj : colScratch) {
-					if (!colObj || a_st.byColObj.contains(colObj))
+					if (!colObj || a_wb.byColObj.contains(colObj))
 						continue;
 					auto* bhkSys = colObj->system.get();
 					if (!bhkSys || colObj->systemBodyIdx != 0u) {
@@ -889,7 +937,7 @@ namespace cs::features::scene_engine
 				return RE::BSContainer::ForEachResult::kContinue;
 			});
 
-			a_st.processedCells.insert(cellId);
+			a_wb.processedCells.insert(cellId);
 
 			std::uint32_t createdCount = 0u;
 			std::uint32_t compoundedNow = 0u;
@@ -906,7 +954,7 @@ namespace cs::features::scene_engine
 						break;
 					}
 					std::vector<CandidateBody> chunk(list.begin() + static_cast<std::ptrdiff_t>(off), list.begin() + static_cast<std::ptrdiff_t>(off + n));
-					if (BuildCompoundBatchLocked(a_st, cellId, a_bhkWorld, a_hknpWorld, key, chunk)) {
+					if (BuildCompoundBatchLocked(a_st, a_wb, cellId, a_bhkWorld, a_hknpWorld, key, chunk)) {
 						++createdCount;
 						compoundedNow += static_cast<std::uint32_t>(n);
 					}
@@ -972,18 +1020,26 @@ namespace cs::features::scene_engine
 						bool matched = false;
 						{
 							std::shared_lock rlock(st.mapLock);
-							if (auto it = st.byBodyId.find(bodyIdVal); it != st.byBodyId.end()) {
-								const auto& rec = *it->second;
-								if (rec.numShapeKeyBits > 0u) {
-									const std::uint32_t shapeKey = a_this->result.hitBodyInfo.shapeKey.val();
-									const std::uint32_t instId = shapeKey >> (32u - static_cast<std::uint32_t>(rec.numShapeKeyBits));
-									if (instId < rec.instanceIdToMember.size()) {
-										const std::int32_t memberIdx = rec.instanceIdToMember[instId];
-										if (memberIdx >= 0 && static_cast<std::size_t>(memberIdx) < rec.members.size()) {
-											const auto& m = rec.members[static_cast<std::size_t>(memberIdx)];
-											if (!m.maskedOut) {
-												hitHandle = m.refHandle;
-												matched = true;
+							RE::hknpBSWorld* pickWorld = a_this->castWorld.get();
+							if (!pickWorld)
+								pickWorld = st.activeHknpWorld;
+							if (auto hit = st.hknpToBhk.find(pickWorld); hit != st.hknpToBhk.end()) {
+								if (auto wit = st.worlds.find(hit->second); wit != st.worlds.end()) {
+									const auto& wb = wit->second;
+									if (auto it = wb.byBodyId.find(bodyIdVal); it != wb.byBodyId.end()) {
+										const auto& rec = *it->second;
+										if (rec.numShapeKeyBits > 0u) {
+											const std::uint32_t shapeKey = a_this->result.hitBodyInfo.shapeKey.val();
+											const std::uint32_t instId = shapeKey >> (32u - static_cast<std::uint32_t>(rec.numShapeKeyBits));
+											if (instId < rec.instanceIdToMember.size()) {
+												const std::int32_t memberIdx = rec.instanceIdToMember[instId];
+												if (memberIdx >= 0 && static_cast<std::size_t>(memberIdx) < rec.members.size()) {
+													const auto& m = rec.members[static_cast<std::size_t>(memberIdx)];
+													if (!m.maskedOut) {
+														hitHandle = m.refHandle;
+														matched = true;
+													}
+												}
 											}
 										}
 									}
@@ -1014,7 +1070,12 @@ namespace cs::features::scene_engine
 					bool tracked = false;
 					{
 						std::shared_lock rlock(st.mapLock);
-						tracked = st.byColObj.contains(a_this);
+						for (const auto& [wPtr, wb] : st.worlds) {
+							if (wb.byColObj.contains(a_this)) {
+								tracked = true;
+								break;
+							}
+						}
 					}
 					if (tracked) {
 						std::scoped_lock qlock(st.queueLock);
@@ -1040,7 +1101,12 @@ namespace cs::features::scene_engine
 					bool tracked = false;
 					{
 						std::shared_lock rlock(st.mapLock);
-						tracked = st.byColObj.contains(a_this);
+						for (const auto& [wPtr, wb] : st.worlds) {
+							if (wb.byColObj.contains(a_this)) {
+								tracked = true;
+								break;
+							}
+						}
 					}
 					if (tracked) {
 						std::scoped_lock qlock(st.queueLock);
@@ -1053,6 +1119,45 @@ namespace cs::features::scene_engine
 					}
 				}
 				return func(a_this, a_transform);
+			}
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+
+		// Hook 4: bhkWorld / bhkWorldM scalar deleting destructor -> cleanly tear down that world's compounds
+		// BEFORE m_worldNP is destroyed (save reload, new game, buffered interior eviction), while preserving
+		// still-live exterior/buffered worlds across interior <-> exterior transitions.
+		struct BhkWorld_Dtor_Hook
+		{
+			static void* thunk(RE::bhkWorld* a_this, std::uint32_t a_flags)
+			{
+				auto& st = GetState();
+				if (a_this && st.hooksInstalled.load(std::memory_order_acquire)) {
+					InternalMutationGuard mutGuard;
+					std::unique_lock wlock(st.mapLock);
+					if (st.worlds.contains(a_this)) {
+						TeardownWorldLocked(st, a_this, /*a_restoreOriginalBodies=*/false, /*a_worldStillAlive=*/true);
+						RefreshStatsLocked(st, nullptr);
+					}
+				}
+				return func(a_this, a_flags);
+			}
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+
+		struct BhkWorldM_Dtor_Hook
+		{
+			static void* thunk(RE::bhkWorld* a_this, std::uint32_t a_flags)
+			{
+				auto& st = GetState();
+				if (a_this && st.hooksInstalled.load(std::memory_order_acquire)) {
+					InternalMutationGuard mutGuard;
+					std::unique_lock wlock(st.mapLock);
+					if (st.worlds.contains(a_this)) {
+						TeardownWorldLocked(st, a_this, /*a_restoreOriginalBodies=*/false, /*a_worldStillAlive=*/true);
+						RefreshStatsLocked(st, nullptr);
+					}
+				}
+				return func(a_this, a_flags);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
@@ -1083,9 +1188,12 @@ namespace cs::features::scene_engine
 				RE::ID::bhkNPCollisionObject::SetTransform, "bhkNPCollisionObject::SetTransform");
 			stl::write_vfunc<kBhkNPCollisionRemoveFromWorldSlot, BhkNPCollisionObject_RemoveFromWorld_Hook>(
 				RE::VTABLE::bhkNPCollisionObject[0]);
+			stl::write_vfunc<kBhkWorldDtorVtableSlot, BhkWorld_Dtor_Hook>(RE::VTABLE::bhkWorld[0]);
+			stl::write_vfunc<kBhkWorldDtorVtableSlot, BhkWorldM_Dtor_Hook>(RE::VTABLE::bhkWorldM[0]);
 
 			const bool ok = pickHook.installed && setXformHook.installed &&
-			                BhkNPCollisionObject_RemoveFromWorld_Hook::func.address() != 0;
+			                BhkNPCollisionObject_RemoveFromWorld_Hook::func.address() != 0 &&
+			                (BhkWorld_Dtor_Hook::func.address() != 0 || BhkWorldM_Dtor_Hook::func.address() != 0);
 			st.hooksInstalled.store(ok, std::memory_order_release);
 			if (ok) {
 				engine::StaticSceneRegistry::SetPhysicsSceneEventSink(
@@ -1153,15 +1261,14 @@ namespace cs::features::scene_engine
 		const bool needTeardown = st.pendingTeardownAll.exchange(false, std::memory_order_acq_rel);
 
 		if (needTeardown || !wantEnabled) {
-			if (st.active.load(std::memory_order_acquire) || !st.processedCells.empty()) {
+			{
 				InternalMutationGuard mutGuard;
 				std::unique_lock wlock(st.mapLock);
-				const bool restore = st.pendingTeardownRestore.load(std::memory_order_acquire);
-				// Only restore bodies if we're still in the same hknpWorld instance.
-				TeardownAllLocked(st, restore && st.activeHknpWorld == hknpWorld);
-				st.activeBhkWorld = nullptr;
-				st.activeHknpWorld = nullptr;
-				RefreshStatsLocked(st, hknpWorld);
+				if (!st.worlds.empty() || st.active.load(std::memory_order_acquire)) {
+					const bool restore = st.pendingTeardownRestore.load(std::memory_order_acquire);
+					TeardownAllLocked(st, restore);
+					RefreshStatsLocked(st, hknpWorld);
+				}
 			}
 			// Drain queued events so they don't accumulate while disabled.
 			std::scoped_lock qlock(st.queueLock);
@@ -1170,25 +1277,19 @@ namespace cs::features::scene_engine
 			return;
 		}
 
-		// World instance changed (interior <-> exterior or save reload): drop stale cell trackers safely.
+		// Operate on the active world's dedicated bucket while keeping still-live exterior / buffered worlds intact.
 		{
 			InternalMutationGuard mutGuard;
 			std::unique_lock wlock(st.mapLock);
-			if (st.activeHknpWorld && st.activeHknpWorld != hknpWorld) {
-				// Old hknpWorld may already be destroyed or tearing down; clear maps without touching old world.
-				for (auto& [id, rec] : st.byBodyId) {
-					if (rec->maskedShape) {
-						rec->maskedShape->RemoveReference();
-						rec->maskedShape = nullptr;
-					}
-				}
-				st.byBodyId.clear();
-				st.byCellId.clear();
-				st.byRefId.clear();
-				st.byColObj.clear();
-				st.processedCells.clear();
-				st.evictedRefs.clear();
+			auto& wb = st.worlds[a_world];
+			if (wb.hknpWorld && wb.hknpWorld != hknpWorld) {
+				// Same bhkWorld* re-initialized with a fresh hknpBSWorld*: drop stale trackers without touching old hknpWorld.
+				TeardownWorldLocked(st, a_world, /*a_restoreOriginalBodies=*/false, /*a_worldStillAlive=*/false);
 			}
+			auto& curWb = st.worlds[a_world];
+			curWb.bhkWorld = a_world;
+			curWb.hknpWorld = hknpWorld;
+			st.hknpToBhk[hknpWorld] = a_world;
 			st.activeBhkWorld = a_world;
 			st.activeHknpWorld = hknpWorld;
 
@@ -1202,58 +1303,70 @@ namespace cs::features::scene_engine
 			}
 
 			for (const auto& ev : colEvictions) {
-				if (auto it = st.byColObj.find(ev.colObj); it != st.byColObj.end()) {
-					const auto loc = it->second;
-					if (auto bit = st.byBodyId.find(loc.compoundBodyId); bit != st.byBodyId.end() && loc.memberIndex < bit->second->members.size()) {
-						st.evictedRefs.insert(bit->second->members[loc.memberIndex].refFormId);
+				for (auto& [wPtr, bucket] : st.worlds) {
+					if (auto it = bucket.byColObj.find(ev.colObj); it != bucket.byColObj.end()) {
+						const auto loc = it->second;
+						if (auto bit = bucket.byBodyId.find(loc.compoundBodyId);
+							bit != bucket.byBodyId.end() && loc.memberIndex < bit->second->members.size()) {
+							bucket.evictedRefs.insert(bit->second->members[loc.memberIndex].refFormId);
+						}
+						MaskOutMemberLocked(st, bucket, loc, ev.restoreIndividual, ev.hasTransform ? &ev.transform : nullptr);
+						break;
 					}
-					MaskOutMemberLocked(st, loc, ev.restoreIndividual, ev.hasTransform ? &ev.transform : nullptr);
 				}
 			}
 
 			for (const auto& ev : events) {
 				if (ev.kind == engine::SceneEventKind::kCell) {
 					if (!ev.attach) {
-						TeardownCellLocked(st, ev.formId, /*a_restoreOriginalBodies=*/false);
+						for (auto& [wPtr, bucket] : st.worlds) {
+							TeardownCellLocked(st, bucket, ev.formId, /*a_restoreOriginalBodies=*/false);
+						}
 					} else {
 						// Cell freshly attached: allow rescan on next scan step.
-						st.processedCells.erase(ev.formId);
+						for (auto& [wPtr, bucket] : st.worlds) {
+							bucket.processedCells.erase(ev.formId);
+						}
 					}
 				} else {
 					// kRef detach or kMove (Workshop scrap/grab/move/disable).
 					if (!ev.attach || ev.kind == engine::SceneEventKind::kMove) {
-						st.evictedRefs.insert(ev.formId);
-						if (auto it = st.byRefId.find(ev.formId); it != st.byRefId.end()) {
-							for (const auto& loc : it->second) {
-								MaskOutMemberLocked(st, loc, ev.restoreIndividual);
+						curWb.evictedRefs.insert(ev.formId);
+						for (auto& [wPtr, bucket] : st.worlds) {
+							if (auto it = bucket.byRefId.find(ev.formId); it != bucket.byRefId.end()) {
+								bucket.evictedRefs.insert(ev.formId);
+								const auto locs = it->second;
+								for (const auto& loc : locs) {
+									MaskOutMemberLocked(st, bucket, loc, ev.restoreIndividual);
+								}
 							}
 						}
 					}
 				}
 			}
 
-			// 2. Evict any compounded cell that is no longer attached (safety net for fast travel / worldspace swap).
+			// 2. Evict any compounded cell in the active world that is no longer attached (safety net for fast travel / worldspace swap).
 			std::vector<RE::TESFormID> detachedCells;
-			for (const auto& [cellId, bodyIds] : st.byCellId) {
+			for (const auto& [cellId, bodyIds] : curWb.byCellId) {
 				const auto* cell = RE::TESForm::GetFormByID<RE::TESObjectCELL>(cellId);
 				if (!cell || !cell->IsAttached() || cell->GetbhkWorld() != a_world) {
 					detachedCells.push_back(cellId);
 				}
 			}
 			for (const auto cellId : detachedCells) {
-				TeardownCellLocked(st, cellId, /*a_restoreOriginalBodies=*/false);
+				TeardownCellLocked(st, curWb, cellId, /*a_restoreOriginalBodies=*/false);
 			}
 
 			// 3. Amortized scan: compound up to kMaxCellsToCompoundPerStep newly attached cells per scan tick.
-			const bool doScan = (st.stepCounter++ % kScanIntervalSteps) == 0u || st.byBodyId.empty();
+			const bool doScan = (st.stepCounter++ % kScanIntervalSteps) == 0u || curWb.byBodyId.empty();
 			if (doScan) {
 				const auto t0 = std::chrono::steady_clock::now();
 				std::uint32_t compoundedNow = 0u;
 				const auto* tes = RE::TES::GetSingleton();
 				if (tes) {
 					if (auto* interior = tes->interiorCell; interior && interior->IsAttached() && interior->GetbhkWorld() == a_world) {
-						if (!st.processedCells.contains(interior->GetFormID())) {
-							(void)CompoundCellLocked(st, *interior, a_world, hknpWorld);
+						if (!curWb.processedCells.contains(interior->GetFormID())) {
+							(void)CompoundCellLocked(st, curWb, *interior, a_world, hknpWorld);
 							++compoundedNow;
 						}
 					} else if (const auto* grid = tes->gridCells; grid && grid->dimension > 0u) {
@@ -1262,9 +1375,9 @@ namespace cs::features::scene_engine
 								auto* cell = grid->GetCell(x, y);
 								if (!cell || !cell->IsAttached() || cell->IsInterior() || cell->GetbhkWorld() != a_world)
 									continue;
-								if (st.processedCells.contains(cell->GetFormID()))
+								if (curWb.processedCells.contains(cell->GetFormID()))
 									continue;
-								(void)CompoundCellLocked(st, *cell, a_world, hknpWorld);
+								(void)CompoundCellLocked(st, curWb, *cell, a_world, hknpWorld);
 								++compoundedNow;
 							}
 						}

@@ -385,6 +385,36 @@ namespace cs::render
 		return fence12To11;
 	}
 
+	HRESULT D3D12Backend::TrySignalQueue12To11(
+		std::uint64_t& a_outFence12To11,
+		std::uint64_t* a_outInternalFence,
+		d3d12::QueueType a_queue) noexcept
+	{
+		a_outFence12To11 = 0;
+		if (a_outInternalFence) {
+			*a_outInternalFence = 0;
+		}
+		HRESULT hr = _queues.Signal12To11(a_queue, a_outFence12To11);
+		if (FAILED(hr)) {
+			char msg[96]{};
+			std::snprintf(msg, sizeof(msg), "D3D12 Signal12To11 failed (hr=0x%08X).", static_cast<unsigned>(hr));
+			Quarantine(msg);
+			return hr;
+		}
+		std::uint64_t internalFence = 0;
+		hr = _queues.SignalInternal(a_queue, internalFence);
+		if (FAILED(hr)) {
+			char msg[96]{};
+			std::snprintf(msg, sizeof(msg), "D3D12 SignalInternal failed (hr=0x%08X).", static_cast<unsigned>(hr));
+			Quarantine(msg);
+			return hr;
+		}
+		if (a_outInternalFence) {
+			*a_outInternalFence = internalFence;
+		}
+		return S_OK;
+	}
+
 	HRESULT D3D12Backend::D3D11WaitsForQueue(
 		std::uint64_t a_fence12To11Value, d3d12::QueueType a_queue) noexcept
 	{
@@ -629,217 +659,228 @@ namespace cs::render
 
 	bool D3D12Backend::RunChannelMicroBenchmark() noexcept
 	{
-		if (_benchmarkDone || !IsReady()) {
-			return _benchmarks.smokeVerified;
-		}
-		_benchmarkDone = true;
-		_benchmarks.executed = true;
-		_benchmarks.streamlineDevice5Verified =
-			_device.Capabilities().device5Available && _device.Capabilities().commandList4Available;
-		(void)RefreshAdoptedGBufferTargets();
-
-		auto* pso = _shaderPipeline.LoadComputePSO("ChannelSmokeCS");
-		if (!pso || !_shaderPipeline.HasBindlessRootSignature()) {
-			L->warn("D3D12 Phase D0 smoke shader unavailable (bindless={}); skipping live micro-benchmark",
-				_shaderPipeline.HasBindlessRootSignature());
-			return false;
-		}
-
-		// 1. Small 64x64 bit-accurate 11 -> 12 SM6.6 Bindless -> 11 verification + Fence round-trip timing.
-		D3D11_TEXTURE2D_DESC smokeDesc{};
-		smokeDesc.Width = 64;
-		smokeDesc.Height = 64;
-		smokeDesc.MipLevels = 1;
-		smokeDesc.ArraySize = 1;
-		smokeDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-		smokeDesc.SampleDesc.Count = 1;
-		smokeDesc.Usage = D3D11_USAGE_DEFAULT;
-		smokeDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET;
-
-		auto src11 = CreateSharedChannelTexture(smokeDesc, "D3D12Bench/SmokeSrc", d3d12::SharedOrigin::kD3D11, true);
-		auto dst12 = CreateSharedChannelTexture(smokeDesc, "D3D12Bench/SmokeDst", d3d12::SharedOrigin::kD3D12, true);
-		_benchmarks.d3d12OriginSupported = (dst12 != nullptr);
-		if (!dst12) {
-			dst12 = CreateSharedChannelTexture(smokeDesc, "D3D12Bench/SmokeDst11", d3d12::SharedOrigin::kD3D11, true);
-		}
-		if (!src11 || !dst12 || src11->srvIndex12 == d3d12::kInvalidDescriptorIndex ||
-			dst12->uavIndex12 == d3d12::kInvalidDescriptorIndex) {
-			L->error("D3D12 Phase D0 smoke benchmark failed to allocate shared textures");
-			return false;
-		}
-
-		const float clearVal[4]{ 0.5f, 0.25f, 0.75f, 1.0f };
-		constexpr int kWarmup = 2;
-		constexpr int kMeasure = 5;
-		std::vector<double> cpuSamples;
-		std::vector<double> gpuSamples;
-
-		for (int iter = 0; iter < kWarmup + kMeasure; ++iter) {
-			d3d12::FrameCommandContext* frame = nullptr;
-			if (FAILED(_queues.BeginFrameSlot(frame)) || !frame) {
-				break;
+		try {
+			if (_benchmarkDone || !IsReady()) {
+				return _benchmarks.smokeVerified;
 			}
-			_descriptors.BeginFrameSlot(frame->slot);
-			_context11->ClearRenderTargetView(src11->rtv11.get(), clearVal);
+			_benchmarkDone = true;
+			_benchmarks.executed = true;
+			_benchmarks.streamlineDevice5Verified =
+				_device.Capabilities().device5Available && _device.Capabilities().commandList4Available;
+			(void)RefreshAdoptedGBufferTargets();
 
-			const auto t0 = std::chrono::steady_clock::now();
-			if (FAILED(JoinD3D11(d3d12::QueueType::kDirect)) ||
-				FAILED(frame->directAllocator->Reset()) ||
-				FAILED(frame->directList->Reset(frame->directAllocator.get(), pso))) {
-				break;
+			auto* pso = _shaderPipeline.LoadComputePSO("ChannelSmokeCS");
+			if (!pso || !_shaderPipeline.HasBindlessRootSignature()) {
+				L->warn("D3D12 Phase D0 smoke shader unavailable (bindless={}); skipping live micro-benchmark",
+					_shaderPipeline.HasBindlessRootSignature());
+				return false;
 			}
 
-			auto* list = frame->directList.get();
-			auto& timer = _queues.GpuTimer();
-			timer.Begin(frame->directTiming, true);
-			timer.BeginScope(list, frame->directTiming, "D3D12::D0Smoke");
+			// 1. Small 64x64 bit-accurate 11 -> 12 SM6.6 Bindless -> 11 verification + Fence round-trip timing.
+			D3D11_TEXTURE2D_DESC smokeDesc{};
+			smokeDesc.Width = 64;
+			smokeDesc.Height = 64;
+			smokeDesc.MipLevels = 1;
+			smokeDesc.ArraySize = 1;
+			smokeDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+			smokeDesc.SampleDesc.Count = 1;
+			smokeDesc.Usage = D3D11_USAGE_DEFAULT;
+			smokeDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET;
 
-			{
-				d3d12::InteropBatchScope batch(list);
-				batch.Use(*src11, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-				batch.Use(*dst12, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-
-				_descriptors.BindGlobalHeaps(list);
-				list->SetComputeRootSignature(_shaderPipeline.BindlessComputeRootSignature());
-				const std::uint32_t rootConsts[4]{ src11->srvIndex12, dst12->uavIndex12, smokeDesc.Width, smokeDesc.Height };
-				list->SetComputeRoot32BitConstants(d3d12::D3D12ShaderPipeline::kRootConstants, 4, rootConsts, 0);
-				list->Dispatch((smokeDesc.Width + 7) / 8, (smokeDesc.Height + 7) / 8, 1);
-				batch.End();
+			auto src11 = CreateSharedChannelTexture(smokeDesc, "D3D12Bench/SmokeSrc", d3d12::SharedOrigin::kD3D11, true);
+			auto dst12 = CreateSharedChannelTexture(smokeDesc, "D3D12Bench/SmokeDst", d3d12::SharedOrigin::kD3D12, true);
+			_benchmarks.d3d12OriginSupported = (dst12 != nullptr);
+			if (!dst12) {
+				dst12 = CreateSharedChannelTexture(smokeDesc, "D3D12Bench/SmokeDst11", d3d12::SharedOrigin::kD3D11, true);
+			}
+			if (!src11 || !dst12 || src11->srvIndex12 == d3d12::kInvalidDescriptorIndex ||
+				dst12->uavIndex12 == d3d12::kInvalidDescriptorIndex) {
+				L->error("D3D12 Phase D0 smoke benchmark failed to allocate shared textures");
+				return false;
 			}
 
-			timer.EndScope(list, frame->directTiming, "D3D12::D0Smoke");
-			timer.Resolve(list, frame->directTiming);
-			if (FAILED(list->Close())) {
-				break;
-			}
+			const float clearVal[4]{ 0.5f, 0.25f, 0.75f, 1.0f };
+			constexpr int kWarmup = 2;
+			constexpr int kMeasure = 5;
+			std::vector<double> cpuSamples;
+			std::vector<double> gpuSamples;
 
-			ID3D12CommandList* lists[]{ list };
-			_queues.DirectQueue()->ExecuteCommandLists(1, lists);
-			std::uint64_t internalFence = 0;
-			const std::uint64_t fence12To11 = SignalQueue12To11(&internalFence);
-			frame->completionInternalFence = internalFence;
-			timer.Commit(frame->directTiming);
-			(void)D3D11WaitsForQueue(fence12To11);
-			const auto t1 = std::chrono::steady_clock::now();
-
-			if (FAILED(_queues.WaitInternalBounded(internalFence))) {
-				break;
-			}
-			std::vector<d3d12::GpuTimingSample> samples;
-			timer.Collect(frame->directTiming, &samples);
-			if (iter >= kWarmup) {
-				cpuSamples.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
-				for (const auto& s : samples) {
-					if (s.name == "D3D12::D0Smoke") {
-						gpuSamples.push_back(s.milliseconds);
-					}
-				}
-			}
-		}
-
-		// Read back pixel (0,0) via D3D11 staging to verify exact SM6.6 output:
-		// expected = (0.5*0.5+0.25=0.5, 0.25*0.25+0.5=0.5625, 0.75+0.125=0.875, 1.0)
-		D3D11_TEXTURE2D_DESC stageDesc = smokeDesc;
-		stageDesc.Usage = D3D11_USAGE_STAGING;
-		stageDesc.BindFlags = 0;
-		stageDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-		stageDesc.MiscFlags = 0;
-		winrt::com_ptr<ID3D11Texture2D> staging;
-		if (SUCCEEDED(_device11->CreateTexture2D(&stageDesc, nullptr, staging.put())) && staging) {
-			_context11->CopyResource(staging.get(), dst12->texture11.get());
-			D3D11_MAPPED_SUBRESOURCE mapped{};
-			if (SUCCEEDED(_context11->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped)) && mapped.pData) {
-				const auto* px = static_cast<const std::uint16_t*>(mapped.pData);
-				// IEEE 754 binary16 bit patterns: 0.5=0x3800, 0.5625=0x3880, 0.875=0x3B00, 1.0=0x3C00
-				_benchmarks.smokeVerified =
-					(px[0] == 0x3800u && px[1] == 0x3880u && px[2] == 0x3B00u && px[3] == 0x3C00u);
-				_context11->Unmap(staging.get(), 0);
-			}
-		}
-
-		// 2. Compare D3D11-created vs D3D12-created 1920x1080 copy bandwidth on D3D12.
-		auto benchCopyOrigin = [&](d3d12::SharedOrigin a_origin) -> double {
-			D3D11_TEXTURE2D_DESC hdDesc = smokeDesc;
-			hdDesc.Width = 1920;
-			hdDesc.Height = 1080;
-			hdDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-			auto a = CreateSharedChannelTexture(hdDesc, "D3D12Bench/CopyA", a_origin, false);
-			auto b = CreateSharedChannelTexture(hdDesc, "D3D12Bench/CopyB", a_origin, false);
-			if (!a || !b) {
-				return -1.0;
-			}
-			double bestMs = -1.0;
-			for (int i = 0; i < 3; ++i) {
+			for (int iter = 0; iter < kWarmup + kMeasure; ++iter) {
 				d3d12::FrameCommandContext* frame = nullptr;
-				if (FAILED(_queues.BeginFrameSlot(frame)) || !frame ||
-					FAILED(frame->directAllocator->Reset()) ||
-					FAILED(frame->directList->Reset(frame->directAllocator.get(), nullptr))) {
+				if (FAILED(_queues.BeginFrameSlot(frame)) || !frame) {
 					break;
 				}
+				_descriptors.BeginFrameSlot(frame->slot);
+				_context11->ClearRenderTargetView(src11->rtv11.get(), clearVal);
+
+				const auto t0 = std::chrono::steady_clock::now();
+				if (FAILED(JoinD3D11(d3d12::QueueType::kDirect)) ||
+					FAILED(frame->directAllocator->Reset()) ||
+					FAILED(frame->directList->Reset(frame->directAllocator.get(), pso))) {
+					break;
+				}
+
 				auto* list = frame->directList.get();
 				auto& timer = _queues.GpuTimer();
 				timer.Begin(frame->directTiming, true);
-				timer.BeginScope(list, frame->directTiming, "D3D12::D0CopyBench");
+				timer.BeginScope(list, frame->directTiming, "D3D12::D0Smoke");
+
 				{
 					d3d12::InteropBatchScope batch(list);
-					batch.Use(*a, D3D12_RESOURCE_STATE_COPY_SOURCE);
-					batch.Use(*b, D3D12_RESOURCE_STATE_COPY_DEST);
-					list->CopyResource(b->resource12.get(), a->resource12.get());
+					batch.Use(*src11, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+					batch.Use(*dst12, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
+					_descriptors.BindGlobalHeaps(list);
+					list->SetComputeRootSignature(_shaderPipeline.BindlessComputeRootSignature());
+					const std::uint32_t rootConsts[4]{ src11->srvIndex12, dst12->uavIndex12, smokeDesc.Width, smokeDesc.Height };
+					list->SetComputeRoot32BitConstants(d3d12::D3D12ShaderPipeline::kRootConstants, 4, rootConsts, 0);
+					list->Dispatch((smokeDesc.Width + 7) / 8, (smokeDesc.Height + 7) / 8, 1);
 					batch.End();
 				}
-				timer.EndScope(list, frame->directTiming, "D3D12::D0CopyBench");
+
+				timer.EndScope(list, frame->directTiming, "D3D12::D0Smoke");
 				timer.Resolve(list, frame->directTiming);
-				(void)list->Close();
+				if (FAILED(list->Close())) {
+					break;
+				}
+
 				ID3D12CommandList* lists[]{ list };
 				_queues.DirectQueue()->ExecuteCommandLists(1, lists);
-				std::uint64_t fence = 0;
-				(void)_queues.SignalInternal(d3d12::QueueType::kDirect, fence);
-				frame->completionInternalFence = fence;
+				std::uint64_t internalFence = 0;
+				std::uint64_t fence12To11 = 0;
+				if (FAILED(TrySignalQueue12To11(fence12To11, &internalFence))) {
+					break;
+				}
+				frame->completionInternalFence = internalFence;
 				timer.Commit(frame->directTiming);
-				(void)_queues.WaitInternalBounded(fence);
+				(void)D3D11WaitsForQueue(fence12To11);
+				const auto t1 = std::chrono::steady_clock::now();
+
+				if (FAILED(_queues.WaitInternalBounded(internalFence))) {
+					break;
+				}
 				std::vector<d3d12::GpuTimingSample> samples;
 				timer.Collect(frame->directTiming, &samples);
-				for (const auto& s : samples) {
-					if (s.name == "D3D12::D0CopyBench" && (bestMs < 0.0 || s.milliseconds < bestMs)) {
-						bestMs = s.milliseconds;
+				if (iter >= kWarmup) {
+					cpuSamples.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
+					for (const auto& s : samples) {
+						if (s.name == "D3D12::D0Smoke") {
+							gpuSamples.push_back(s.milliseconds);
+						}
 					}
 				}
 			}
-			a->RetireDeferred(_queues.DeferredRelease(), &_descriptors, _queues.LatestInternalFence());
-			b->RetireDeferred(_queues.DeferredRelease(), &_descriptors, _queues.LatestInternalFence());
-			return bestMs;
-		};
 
-		_benchmarks.d3d11CreatedCopyGpuMs = benchCopyOrigin(d3d12::SharedOrigin::kD3D11);
-		_benchmarks.d3d12CreatedCopyGpuMs = benchCopyOrigin(d3d12::SharedOrigin::kD3D12);
-
-		src11->RetireDeferred(_queues.DeferredRelease(), &_descriptors, _queues.LatestInternalFence());
-		dst12->RetireDeferred(_queues.DeferredRelease(), &_descriptors, _queues.LatestInternalFence());
-		_queues.ReclaimDeferred();
-
-		auto median = [](std::vector<double>& v) -> double {
-			if (v.empty()) {
-				return 0.0;
+			// Read back pixel (0,0) via D3D11 staging to verify exact SM6.6 output:
+			// expected = (0.5*0.5+0.25=0.5, 0.25*0.25+0.5=0.5625, 0.75+0.125=0.875, 1.0)
+			D3D11_TEXTURE2D_DESC stageDesc = smokeDesc;
+			stageDesc.Usage = D3D11_USAGE_STAGING;
+			stageDesc.BindFlags = 0;
+			stageDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			stageDesc.MiscFlags = 0;
+			winrt::com_ptr<ID3D11Texture2D> staging;
+			if (SUCCEEDED(_device11->CreateTexture2D(&stageDesc, nullptr, staging.put())) && staging) {
+				_context11->CopyResource(staging.get(), dst12->texture11.get());
+				D3D11_MAPPED_SUBRESOURCE mapped{};
+				if (SUCCEEDED(_context11->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped)) && mapped.pData) {
+					const auto* px = static_cast<const std::uint16_t*>(mapped.pData);
+					// IEEE 754 binary16 bit patterns: 0.5=0x3800, 0.5625=0x3880, 0.875=0x3B00, 1.0=0x3C00
+					_benchmarks.smokeVerified =
+						(px[0] == 0x3800u && px[1] == 0x3880u && px[2] == 0x3B00u && px[3] == 0x3C00u);
+					_context11->Unmap(staging.get(), 0);
+				}
 			}
-			std::sort(v.begin(), v.end());
-			return v[v.size() / 2];
-		};
-		_benchmarks.fenceRoundTripCpuMs = median(cpuSamples);
-		_benchmarks.smokeComputeGpuMs = median(gpuSamples);
-		_benchmarks.summary = std::format(
-			"D3D12 D0 MicroBench: smokeVerified={} fenceRoundTripCpu={:.3f}ms smokeGpu={:.3f}ms "
-			"copy1080p(D3D11Origin={:.3f}ms D3D12Origin={:.3f}ms) gbufferZeroCopy={}/4(mask={:#x}) "
-			"canonicalDepthShared={} dev5+cl4={}",
-			_benchmarks.smokeVerified,
-			_benchmarks.fenceRoundTripCpuMs,
-			_benchmarks.smokeComputeGpuMs,
-			_benchmarks.d3d11CreatedCopyGpuMs,
-			_benchmarks.d3d12CreatedCopyGpuMs,
-			_benchmarks.zeroCopyGbufferRtCount,
-			_benchmarks.zeroCopyGbufferRtMask,
-			_benchmarks.canonicalDepthShared,
-			_benchmarks.streamlineDevice5Verified);
-		L->info("{}", _benchmarks.summary);
-		return _benchmarks.smokeVerified;
+
+			// 2. Compare D3D11-created vs D3D12-created 1920x1080 copy bandwidth on D3D12.
+			auto benchCopyOrigin = [&](d3d12::SharedOrigin a_origin) -> double {
+				D3D11_TEXTURE2D_DESC hdDesc = smokeDesc;
+				hdDesc.Width = 1920;
+				hdDesc.Height = 1080;
+				hdDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+				auto a = CreateSharedChannelTexture(hdDesc, "D3D12Bench/CopyA", a_origin, false);
+				auto b = CreateSharedChannelTexture(hdDesc, "D3D12Bench/CopyB", a_origin, false);
+				if (!a || !b) {
+					return -1.0;
+				}
+				double bestMs = -1.0;
+				for (int i = 0; i < 3; ++i) {
+					d3d12::FrameCommandContext* frame = nullptr;
+					if (FAILED(_queues.BeginFrameSlot(frame)) || !frame ||
+						FAILED(frame->directAllocator->Reset()) ||
+						FAILED(frame->directList->Reset(frame->directAllocator.get(), nullptr))) {
+						break;
+					}
+					auto* list = frame->directList.get();
+					auto& timer = _queues.GpuTimer();
+					timer.Begin(frame->directTiming, true);
+					timer.BeginScope(list, frame->directTiming, "D3D12::D0CopyBench");
+					{
+						d3d12::InteropBatchScope batch(list);
+						batch.Use(*a, D3D12_RESOURCE_STATE_COPY_SOURCE);
+						batch.Use(*b, D3D12_RESOURCE_STATE_COPY_DEST);
+						list->CopyResource(b->resource12.get(), a->resource12.get());
+						batch.End();
+					}
+					timer.EndScope(list, frame->directTiming, "D3D12::D0CopyBench");
+					timer.Resolve(list, frame->directTiming);
+					(void)list->Close();
+					ID3D12CommandList* lists[]{ list };
+					_queues.DirectQueue()->ExecuteCommandLists(1, lists);
+					std::uint64_t fence = 0;
+					(void)_queues.SignalInternal(d3d12::QueueType::kDirect, fence);
+					frame->completionInternalFence = fence;
+					timer.Commit(frame->directTiming);
+					(void)_queues.WaitInternalBounded(fence);
+					std::vector<d3d12::GpuTimingSample> samples;
+					timer.Collect(frame->directTiming, &samples);
+					for (const auto& s : samples) {
+						if (s.name == "D3D12::D0CopyBench" && (bestMs < 0.0 || s.milliseconds < bestMs)) {
+							bestMs = s.milliseconds;
+						}
+					}
+				}
+				a->RetireDeferred(_queues.DeferredRelease(), &_descriptors, _queues.LatestInternalFence());
+				b->RetireDeferred(_queues.DeferredRelease(), &_descriptors, _queues.LatestInternalFence());
+				return bestMs;
+			};
+
+			_benchmarks.d3d11CreatedCopyGpuMs = benchCopyOrigin(d3d12::SharedOrigin::kD3D11);
+			_benchmarks.d3d12CreatedCopyGpuMs = benchCopyOrigin(d3d12::SharedOrigin::kD3D12);
+
+			src11->RetireDeferred(_queues.DeferredRelease(), &_descriptors, _queues.LatestInternalFence());
+			dst12->RetireDeferred(_queues.DeferredRelease(), &_descriptors, _queues.LatestInternalFence());
+			_queues.ReclaimDeferred();
+
+			auto median = [](std::vector<double>& v) -> double {
+				if (v.empty()) {
+					return 0.0;
+				}
+				std::sort(v.begin(), v.end());
+				return v[v.size() / 2];
+			};
+			_benchmarks.fenceRoundTripCpuMs = median(cpuSamples);
+			_benchmarks.smokeComputeGpuMs = median(gpuSamples);
+			_benchmarks.summary = std::format(
+				"D3D12 D0 MicroBench: smokeVerified={} fenceRoundTripCpu={:.3f}ms smokeGpu={:.3f}ms "
+				"copy1080p(D3D11Origin={:.3f}ms D3D12Origin={:.3f}ms) gbufferZeroCopy={}/4(mask={:#x}) "
+				"canonicalDepthShared={} dev5+cl4={}",
+				_benchmarks.smokeVerified,
+				_benchmarks.fenceRoundTripCpuMs,
+				_benchmarks.smokeComputeGpuMs,
+				_benchmarks.d3d11CreatedCopyGpuMs,
+				_benchmarks.d3d12CreatedCopyGpuMs,
+				_benchmarks.zeroCopyGbufferRtCount,
+				_benchmarks.zeroCopyGbufferRtMask,
+				_benchmarks.canonicalDepthShared,
+				_benchmarks.streamlineDevice5Verified);
+			L->info("{}", _benchmarks.summary);
+			return _benchmarks.smokeVerified;
+		} catch (const std::exception& e) {
+			L->error("D3D12Backend::RunChannelMicroBenchmark failed with exception: {}", e.what());
+			return false;
+		} catch (...) {
+			L->error("D3D12Backend::RunChannelMicroBenchmark failed with unknown exception.");
+			return false;
+		}
 	}
 }  // namespace cs::render

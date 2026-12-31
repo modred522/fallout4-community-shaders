@@ -79,8 +79,9 @@ namespace cs::features
 
 	SceneEngine* SceneEngine::GetSingleton()
 	{
-		static SceneEngine instance;
-		return &instance;
+		// Immortal NoDestructor singleton so CRT exit under LdrpLoaderLock never invokes D3D12/D3D11 COM Release/Unmap.
+		static auto* instance = new SceneEngine();
+		return instance;
 	}
 
 	bool SceneEngine::Configure(const toml::table& a_config, std::string& a_error)

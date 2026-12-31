@@ -230,14 +230,21 @@ namespace cs::features::scene_engine
 
 		[[nodiscard]] bool ReadAndDecompressSection(
 			std::ifstream& a_ifs,
+			std::uint64_t a_fileSize,
 			const cs::nanite::SnanSection& a_sec,
 			std::vector<std::uint8_t>& a_out)
 		{
 			a_out.clear();
 			if (a_sec.uncompressedBytes == 0)
 				return true;
-			if (a_sec.compressedBytes == 0 || a_sec.uncompressedBytes > 512ull * 1024ull * 1024ull)
+			constexpr std::uint64_t kMaxSectionBytes = 512ull * 1024ull * 1024ull;
+			if (a_sec.compressedBytes == 0 ||
+				a_sec.compressedBytes > kMaxSectionBytes ||
+				a_sec.uncompressedBytes > kMaxSectionBytes ||
+				a_sec.fileOffset > a_fileSize ||
+				a_sec.compressedBytes > a_fileSize - a_sec.fileOffset) {
 				return false;
+			}
 
 			std::vector<std::uint8_t> comp(static_cast<std::size_t>(a_sec.compressedBytes));
 			a_ifs.seekg(static_cast<std::streamoff>(a_sec.fileOffset), std::ios::beg);
@@ -263,8 +270,11 @@ namespace cs::features::scene_engine
 		{
 			if (!a_device || !a_data || a_count == 0u || a_stride == 0u)
 				return nullptr;
+			const std::uint64_t totalBytes = static_cast<std::uint64_t>(a_stride) * a_count;
+			if (totalBytes > 0xFFFFFFFFull)
+				return nullptr;
 			D3D11_BUFFER_DESC desc{};
-			desc.ByteWidth = a_stride * a_count;
+			desc.ByteWidth = static_cast<UINT>(totalBytes);
 			desc.Usage = D3D11_USAGE_IMMUTABLE;
 			desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 			desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
@@ -704,50 +714,68 @@ namespace cs::features::scene_engine
 
 		[[nodiscard]] bool EnsureD3D12SnanUploaded() noexcept
 		{
-			if (d3d12Vis.HasAsset())
-				return true;
-			if (d3d12UploadFailed || loadedSnanFilePath.empty() || !DistantNaniteD3D12::IsSupported())
-				return false;
+			try {
+				if (d3d12Vis.HasAsset())
+					return true;
+				if (d3d12UploadFailed || loadedSnanFilePath.empty() || !DistantNaniteD3D12::IsSupported())
+					return false;
 
-			std::ifstream ifs(loadedSnanFilePath, std::ios::binary);
-			if (!ifs) {
+				std::ifstream ifs(loadedSnanFilePath, std::ios::binary | std::ios::ate);
+				if (!ifs) {
+					d3d12UploadFailed = true;
+					return false;
+				}
+				const auto fileEnd = ifs.tellg();
+				if (fileEnd < static_cast<std::streamoff>(sizeof(cs::nanite::SnanHeader))) {
+					d3d12UploadFailed = true;
+					return false;
+				}
+				const std::uint64_t fileSize = static_cast<std::uint64_t>(fileEnd);
+				ifs.seekg(0, std::ios::beg);
+
+				cs::nanite::SnanHeader hdr{};
+				if (!ifs.read(reinterpret_cast<char*>(&hdr), sizeof(hdr)) || hdr.magic != cs::nanite::kSnanMagic) {
+					d3d12UploadFailed = true;
+					return false;
+				}
+				const bool hasSharedVerts = verticesShared && verticesShared->resource12 &&
+				                            verticesShared->srvIndex12 != render::d3d12::kInvalidDescriptorIndex;
+				const bool hasSharedTris = triIndicesShared && triIndicesShared->resource12 &&
+				                           triIndicesShared->srvIndex12 != render::d3d12::kInvalidDescriptorIndex;
+				std::vector<std::uint8_t> meshes, groups, clusters, vertices, triIndices, instances, materials, albedoAtlas;
+				if (!ReadAndDecompressSection(ifs, fileSize, hdr.secMeshes, meshes) ||
+					!ReadAndDecompressSection(ifs, fileSize, hdr.secGroups, groups) ||
+					!ReadAndDecompressSection(ifs, fileSize, hdr.secClusters, clusters) ||
+					(!hasSharedVerts && !ReadAndDecompressSection(ifs, fileSize, hdr.secVertices, vertices)) ||
+					(!hasSharedTris && !ReadAndDecompressSection(ifs, fileSize, hdr.secTriIndices, triIndices)) ||
+					!ReadAndDecompressSection(ifs, fileSize, hdr.secInstances, instances) ||
+					!ReadAndDecompressSection(ifs, fileSize, hdr.secMaterials, materials)) {
+					d3d12UploadFailed = true;
+					return false;
+				}
+				const bool hasSharedAlbedo = albedoAtlasShared && albedoAtlasShared->resource12 &&
+				                             albedoAtlasShared->srvIndex12 != render::d3d12::kInvalidDescriptorIndex;
+				if (!hasSharedAlbedo && hdr.albedoSliceCount > 0) {
+					(void)ReadAndDecompressSection(ifs, fileSize, hdr.secAlbedoAtlas, albedoAtlas);
+				}
+				if (!d3d12Vis.UploadSnanAsset(
+						hdr, meshes, groups, clusters, vertices, triIndices, instances, materials, albedoAtlas,
+						hasSharedAlbedo ? albedoAtlasShared.get() : nullptr,
+						hasSharedVerts ? verticesShared.get() : nullptr,
+						hasSharedTris ? triIndicesShared.get() : nullptr)) {
+					d3d12UploadFailed = true;
+					return false;
+				}
+				return true;
+			} catch (const std::exception& e) {
+				L->error("DistantNanitePass::EnsureD3D12SnanUploaded failed with exception: {}", e.what());
+				d3d12UploadFailed = true;
+				return false;
+			} catch (...) {
+				L->error("DistantNanitePass::EnsureD3D12SnanUploaded failed with unknown exception.");
 				d3d12UploadFailed = true;
 				return false;
 			}
-			cs::nanite::SnanHeader hdr{};
-			if (!ifs.read(reinterpret_cast<char*>(&hdr), sizeof(hdr)) || hdr.magic != cs::nanite::kSnanMagic) {
-				d3d12UploadFailed = true;
-				return false;
-			}
-			const bool hasSharedVerts = verticesShared && verticesShared->resource12 &&
-			                            verticesShared->srvIndex12 != render::d3d12::kInvalidDescriptorIndex;
-			const bool hasSharedTris = triIndicesShared && triIndicesShared->resource12 &&
-			                           triIndicesShared->srvIndex12 != render::d3d12::kInvalidDescriptorIndex;
-			std::vector<std::uint8_t> meshes, groups, clusters, vertices, triIndices, instances, materials, albedoAtlas;
-			if (!ReadAndDecompressSection(ifs, hdr.secMeshes, meshes) ||
-				!ReadAndDecompressSection(ifs, hdr.secGroups, groups) ||
-				!ReadAndDecompressSection(ifs, hdr.secClusters, clusters) ||
-				(!hasSharedVerts && !ReadAndDecompressSection(ifs, hdr.secVertices, vertices)) ||
-				(!hasSharedTris && !ReadAndDecompressSection(ifs, hdr.secTriIndices, triIndices)) ||
-				!ReadAndDecompressSection(ifs, hdr.secInstances, instances) ||
-				!ReadAndDecompressSection(ifs, hdr.secMaterials, materials)) {
-				d3d12UploadFailed = true;
-				return false;
-			}
-			const bool hasSharedAlbedo = albedoAtlasShared && albedoAtlasShared->resource12 &&
-			                             albedoAtlasShared->srvIndex12 != render::d3d12::kInvalidDescriptorIndex;
-			if (!hasSharedAlbedo && hdr.albedoSliceCount > 0) {
-				(void)ReadAndDecompressSection(ifs, hdr.secAlbedoAtlas, albedoAtlas);
-			}
-			if (!d3d12Vis.UploadSnanAsset(
-					hdr, meshes, groups, clusters, vertices, triIndices, instances, materials, albedoAtlas,
-					hasSharedAlbedo ? albedoAtlasShared.get() : nullptr,
-					hasSharedVerts ? verticesShared.get() : nullptr,
-					hasSharedTris ? triIndicesShared.get() : nullptr)) {
-				d3d12UploadFailed = true;
-				return false;
-			}
-			return true;
 		}
 
 		void ReleaseSnanAsset() noexcept
@@ -1236,15 +1264,21 @@ namespace cs::features::scene_engine
 				}
 			}
 
-			std::ifstream ifs(snanPath, std::ios::binary);
+			std::ifstream ifs(snanPath, std::ios::binary | std::ios::ate);
 			if (!ifs)
 				return false;
+			const auto fileEnd = ifs.tellg();
+			if (fileEnd < static_cast<std::streamoff>(sizeof(cs::nanite::SnanHeader)))
+				return false;
+			const std::uint64_t fileSize = static_cast<std::uint64_t>(fileEnd);
+			ifs.seekg(0, std::ios::beg);
 
 			cs::nanite::SnanHeader hdr{};
 			if (!ifs.read(reinterpret_cast<char*>(&hdr), sizeof(hdr)))
 				return false;
 			if (hdr.magic != cs::nanite::kSnanMagic || hdr.version != cs::nanite::kSnanVersion ||
-				hdr.meshCount == 0 || hdr.clusterCount == 0 || hdr.instanceCount == 0) {
+				hdr.meshCount == 0 || hdr.groupCount == 0 || hdr.clusterCount == 0 ||
+				hdr.instanceCount == 0 || hdr.materialCount == 0) {
 				L->warn("DistantNanitePass: invalid or outdated .snan header in {}.", snanPath.string());
 				return false;
 			}
@@ -1277,28 +1311,49 @@ namespace cs::features::scene_engine
 				}
 			}
 
-			std::vector<std::uint8_t> secBuf;
-			if (!ReadAndDecompressSection(ifs, hdr.secMeshes, secBuf))
+			auto failLoad = [&]() -> bool {
+				ReleaseSnanAsset();
 				return false;
+			};
+			auto hasEnoughBytes = [](const std::vector<std::uint8_t>& a_buf, std::uint64_t a_stride, std::uint32_t a_count) -> bool {
+				return a_count > 0u && a_stride <= (UINT64_MAX / a_count) && a_buf.size() >= a_stride * a_count;
+			};
+
+			std::vector<std::uint8_t> secBuf;
+			if (!ReadAndDecompressSection(ifs, fileSize, hdr.secMeshes, secBuf) ||
+				!hasEnoughBytes(secBuf, sizeof(cs::nanite::SnanMesh), hdr.meshCount)) {
+				L->warn("DistantNanitePass: corrupt Meshes section in {}.", snanPath.string());
+				return failLoad();
+			}
 			meshesSRV = CreateImmutableStructuredSRV(device, secBuf.data(), sizeof(cs::nanite::SnanMesh), hdr.meshCount, "Nanite/Meshes", meshesBuf);
 
-			if (!ReadAndDecompressSection(ifs, hdr.secGroups, secBuf))
-				return false;
+			if (!ReadAndDecompressSection(ifs, fileSize, hdr.secGroups, secBuf) ||
+				!hasEnoughBytes(secBuf, sizeof(cs::nanite::SnanClusterGroup), hdr.groupCount)) {
+				L->warn("DistantNanitePass: corrupt Groups section in {}.", snanPath.string());
+				return failLoad();
+			}
 			groupsSRV = CreateImmutableStructuredSRV(device, secBuf.data(), sizeof(cs::nanite::SnanClusterGroup), hdr.groupCount, "Nanite/Groups", groupsBuf);
 
-			if (!ReadAndDecompressSection(ifs, hdr.secClusters, secBuf))
-				return false;
+			if (!ReadAndDecompressSection(ifs, fileSize, hdr.secClusters, secBuf) ||
+				!hasEnoughBytes(secBuf, sizeof(cs::nanite::SnanCluster), hdr.clusterCount)) {
+				L->warn("DistantNanitePass: corrupt Clusters section in {}.", snanPath.string());
+				return failLoad();
+			}
 			clustersSRV = CreateImmutableStructuredSRV(device, secBuf.data(), sizeof(cs::nanite::SnanCluster), hdr.clusterCount, "Nanite/Clusters", clustersBuf);
 
-			if (!ReadAndDecompressSection(ifs, hdr.secVertices, secBuf))
-				return false;
+			if (!ReadAndDecompressSection(ifs, fileSize, hdr.secVertices, secBuf) || secBuf.empty()) {
+				L->warn("DistantNanitePass: corrupt Vertices section in {}.", snanPath.string());
+				return failLoad();
+			}
 			verticesSRV = CreatePackedUint4Texture2D(
 				device, a_context, secBuf, kSharedVertTexWidth,
 				static_cast<std::uint64_t>(cs::nanite::kMaxClusterVerts) * sizeof(cs::nanite::SnanVertex),
 				"Nanite/SharedVertices", verticesTex, verticesShared);
 
-			if (!ReadAndDecompressSection(ifs, hdr.secTriIndices, secBuf))
-				return false;
+			if (!ReadAndDecompressSection(ifs, fileSize, hdr.secTriIndices, secBuf) || secBuf.empty()) {
+				L->warn("DistantNanitePass: corrupt TriIndices section in {}.", snanPath.string());
+				return failLoad();
+			}
 			triIndicesSRV = CreatePackedUint4Texture2D(
 				device, a_context, secBuf, kSharedTriTexWidth, 16ull,
 				"Nanite/SharedTriIndices", triIndicesTex, triIndicesShared);
@@ -1308,12 +1363,18 @@ namespace cs::features::scene_engine
 					triIndicesShared ? static_cast<double>(hdr.secTriIndices.uncompressedBytes) / (1024.0 * 1024.0) : 0.0);
 			}
 
-			if (!ReadAndDecompressSection(ifs, hdr.secInstances, secBuf))
-				return false;
+			if (!ReadAndDecompressSection(ifs, fileSize, hdr.secInstances, secBuf) ||
+				!hasEnoughBytes(secBuf, sizeof(cs::nanite::SnanInstance), hdr.instanceCount)) {
+				L->warn("DistantNanitePass: corrupt Instances section in {}.", snanPath.string());
+				return failLoad();
+			}
 			instancesSRV = CreateImmutableStructuredSRV(device, secBuf.data(), sizeof(cs::nanite::SnanInstance), hdr.instanceCount, "Nanite/Instances", instancesBuf);
 
-			if (!ReadAndDecompressSection(ifs, hdr.secMaterials, secBuf))
-				return false;
+			if (!ReadAndDecompressSection(ifs, fileSize, hdr.secMaterials, secBuf) ||
+				!hasEnoughBytes(secBuf, sizeof(cs::nanite::SnanMaterial), hdr.materialCount)) {
+				L->warn("DistantNanitePass: corrupt Materials section in {}.", snanPath.string());
+				return failLoad();
+			}
 			materialsSRV = CreateImmutableStructuredSRV(device, secBuf.data(), sizeof(cs::nanite::SnanMaterial), hdr.materialCount, "Nanite/Materials", materialsBuf);
 
 			std::uint64_t uploaded =
@@ -1322,7 +1383,7 @@ namespace cs::features::scene_engine
 				hdr.secTriIndices.uncompressedBytes + hdr.secInstances.uncompressedBytes +
 				hdr.secMaterials.uncompressedBytes;
 
-			if (hdr.albedoSliceCount > 0 && ReadAndDecompressSection(ifs, hdr.secAlbedoAtlas, secBuf)) {
+			if (hdr.albedoSliceCount > 0 && ReadAndDecompressSection(ifs, fileSize, hdr.secAlbedoAtlas, secBuf)) {
 				// O2-4: Try zero-copy D3D11<->D3D12 shared BC3 Texture2DArray first so DistantNaniteD3D12
 				// consumes the exact same GPU texture without duplicating 60-160 MiB of AlbedoAtlas VRAM.
 				auto& backend = render::D3D12Backend::Get();
@@ -1382,7 +1443,7 @@ namespace cs::features::scene_engine
 						uploaded += hdr.secAlbedoAtlas.uncompressedBytes;
 				}
 			}
-			if (allowNormalAtlas && hdr.normalSliceCount > 0 && ReadAndDecompressSection(ifs, hdr.secNormalAtlas, secBuf)) {
+			if (allowNormalAtlas && hdr.normalSliceCount > 0 && ReadAndDecompressSection(ifs, fileSize, hdr.secNormalAtlas, secBuf)) {
 				normalAtlasSRV = CreateBc16Texture2DArray(
 					device, secBuf, hdr.atlasSize, hdr.atlasMipCount, hdr.normalSliceCount,
 					static_cast<DXGI_FORMAT>(hdr.normalDxgiFormat), "Nanite/NormalAtlas", normalAtlasTex);
@@ -1588,202 +1649,210 @@ namespace cs::features::scene_engine
 	{
 		if (!_impl)
 			return;
-		auto& impl = *_impl;
-		impl.activeThisFrame = false;
-		impl.shadowDrawsFrame = 0;
-		(void)impl.IsBakerRunning();
+		try {
+			auto& impl = *_impl;
+			impl.activeThisFrame = false;
+			impl.shadowDrawsFrame = 0;
+			(void)impl.IsBakerRunning();
 
-		if (!a_enabled || !a_context || !impl.device) {
-			impl.RestoreVanillaLodNow();
-			return;
-		}
+			if (!a_enabled || !a_context || !impl.device) {
+				impl.RestoreVanillaLodNow();
+				return;
+			}
 
-		RE::TESWorldSpace* activeWorld = GetActiveExteriorWorldSpace();
-		if (!activeWorld) {
-			// Interior cell or main menu: zero overhead, keep vanilla state clean.
-			impl.RestoreVanillaLodNow();
-			return;
-		}
+			RE::TESWorldSpace* activeWorld = GetActiveExteriorWorldSpace();
+			if (!activeWorld) {
+				// Interior cell or main menu: zero overhead, keep vanilla state clean.
+				impl.RestoreVanillaLodNow();
+				return;
+			}
 
-		// Zero-hardcode child-world skyline resolution (DiamondCity, Goodneighbor, or any mod child worldspace):
-		// Verified from f4_decomp BGSTerrainManager::Update (0x1407C1800:155-229).
-		RE::TESWorldSpace* parentLodWorld = activeWorld->GetParentWorld(RE::TESWorldSpace::PARENT_USE_FLAG::kLOD);
-		const bool isChildSkyline = (parentLodWorld != nullptr);
-		RE::TESWorldSpace* targetWorld = isChildSkyline ? parentLodWorld : activeWorld;
-		const std::uint32_t targetFormId = targetWorld->GetFormID();
+			// Zero-hardcode child-world skyline resolution (DiamondCity, Goodneighbor, or any mod child worldspace):
+			// Verified from f4_decomp BGSTerrainManager::Update (0x1407C1800:155-229).
+			RE::TESWorldSpace* parentLodWorld = activeWorld->GetParentWorld(RE::TESWorldSpace::PARENT_USE_FLAG::kLOD);
+			const bool isChildSkyline = (parentLodWorld != nullptr);
+			RE::TESWorldSpace* targetWorld = isChildSkyline ? parentLodWorld : activeWorld;
+			const std::uint32_t targetFormId = targetWorld->GetFormID();
 
-		impl.childSkylineActive = isChildSkyline;
-		if (isChildSkyline) {
-			impl.worldOffset = {
-				activeWorld->worldMapOffsetData.mapOffsetX,
-				activeWorld->worldMapOffsetData.mapOffsetY,
-				activeWorld->worldMapOffsetData.mapOffsetZ
-			};
-		} else {
-			impl.worldOffset = { 0.0f, 0.0f, 0.0f };
-		}
+			impl.childSkylineActive = isChildSkyline;
+			if (isChildSkyline) {
+				impl.worldOffset = {
+					activeWorld->worldMapOffsetData.mapOffsetX,
+					activeWorld->worldMapOffsetData.mapOffsetY,
+					activeWorld->worldMapOffsetData.mapOffsetZ
+				};
+			} else {
+				impl.worldOffset = { 0.0f, 0.0f, 0.0f };
+			}
 
-		if (impl.reloadPendingAfterBake) {
-			impl.reloadPendingAfterBake = false;
-			impl.autoBakeAttemptedForWorld = true;
-			(void)impl.TryLoadSnanForWorld(a_context, targetFormId, a_vramBudgetMiB, /*a_allowGenericFallback=*/true);
-		} else if (impl.loadedWorldFormId != targetFormId) {
-			if (impl.attemptedWorldFormId != targetFormId) {
-				impl.autoBakeAttemptedForWorld = false;
-				if (!impl.TryLoadSnanForWorld(a_context, targetFormId, a_vramBudgetMiB, /*a_allowGenericFallback=*/true)) {
-					if (a_autoBakeIfMissing) {
-						impl.autoBakeAttemptedForWorld = true;
-						(void)impl.LaunchBackgroundBaker(targetFormId, /*a_force=*/false);
+			if (impl.reloadPendingAfterBake) {
+				impl.reloadPendingAfterBake = false;
+				impl.autoBakeAttemptedForWorld = true;
+				(void)impl.TryLoadSnanForWorld(a_context, targetFormId, a_vramBudgetMiB, /*a_allowGenericFallback=*/true);
+			} else if (impl.loadedWorldFormId != targetFormId) {
+				if (impl.attemptedWorldFormId != targetFormId) {
+					impl.autoBakeAttemptedForWorld = false;
+					if (!impl.TryLoadSnanForWorld(a_context, targetFormId, a_vramBudgetMiB, /*a_allowGenericFallback=*/true)) {
+						if (a_autoBakeIfMissing) {
+							impl.autoBakeAttemptedForWorld = true;
+							(void)impl.LaunchBackgroundBaker(targetFormId, /*a_force=*/false);
+						}
 					}
 				}
 			}
-		}
 
-		// When AutoBake is toggled on while a generic vanilla fallback is loaded, kick off a non-blocking
-		// background bake for the active mod list while keeping the fallback rendering smoothly until swap-in.
-		if (a_autoBakeIfMissing && impl.usedGenericFallback && !impl.bakerProcess && !impl.autoBakeAttemptedForWorld) {
-			impl.autoBakeAttemptedForWorld = true;
-			(void)impl.LaunchBackgroundBaker(targetFormId, /*a_force=*/false);
-		}
+			// When AutoBake is toggled on while a generic vanilla fallback is loaded, kick off a non-blocking
+			// background bake for the active mod list while keeping the fallback rendering smoothly until swap-in.
+			if (a_autoBakeIfMissing && impl.usedGenericFallback && !impl.bakerProcess && !impl.autoBakeAttemptedForWorld) {
+				impl.autoBakeAttemptedForWorld = true;
+				(void)impl.LaunchBackgroundBaker(targetFormId, /*a_force=*/false);
+			}
 
-		if (impl.loadedWorldFormId != targetFormId || !impl.EnsurePipelineResources()) {
-			// Graceful fallback: keep vanilla .bto/.btt active whenever .snan is absent or baking.
-			impl.RestoreVanillaLodNow();
-			return;
-		}
+			if (impl.loadedWorldFormId != targetFormId || !impl.EnsurePipelineResources()) {
+				// Graceful fallback: keep vanilla .bto/.btt active whenever .snan is absent or baking.
+				impl.RestoreVanillaLodNow();
+				return;
+			}
 
-		// Build exact 256x256 LoadedCellMask from TES::gridCells (skipping kDistantLODOnly cells in child worlds!).
-		impl.cellMask.fill(0u);
-		std::uint32_t maskedCount = 0u;
-		if (auto* tes = RE::TES::GetSingleton(); tes && tes->gridCells && tes->gridCells->gridCell) {
-			const auto* grid = tes->gridCells;
-			const std::uint32_t total = grid->dimension * grid->dimension;
-			for (std::uint32_t i = 0; i < total; ++i) {
-				auto* cell = grid->gridCell[i].cell;
-				if (!cell || cell->cellState != RE::TESObjectCELL::CELL_STATE::kAttached)
-					continue;
-				if (isChildSkyline && cell->cellFlags.all(RE::TESObjectCELL::Flag::kDistantLODOnly))
-					continue;
-				const auto* ext = cell->cellData.exterior;
-				if (!ext)
-					continue;
-				const double cxWorld = static_cast<double>(ext->cellX) * 4096.0 + 2048.0 + static_cast<double>(impl.worldOffset.x);
-				const double cyWorld = static_cast<double>(ext->cellY) * 4096.0 + 2048.0 + static_cast<double>(impl.worldOffset.y);
-				const auto px = static_cast<std::int32_t>(std::floor(cxWorld / 4096.0)) + static_cast<std::int32_t>(cs::nanite::kCellGridOrigin);
-				const auto py = static_cast<std::int32_t>(std::floor(cyWorld / 4096.0)) + static_cast<std::int32_t>(cs::nanite::kCellGridOrigin);
-				if (px >= 0 && px < static_cast<std::int32_t>(cs::nanite::kCellGridDim) &&
-					py >= 0 && py < static_cast<std::int32_t>(cs::nanite::kCellGridDim)) {
-					const std::uint32_t bitIdx = (static_cast<std::uint32_t>(py) << 8u) | static_cast<std::uint32_t>(px);
-					impl.cellMask[bitIdx >> 5u] |= (1u << (bitIdx & 31u));
-					++maskedCount;
+			// Build exact 256x256 LoadedCellMask from TES::gridCells (skipping kDistantLODOnly cells in child worlds!).
+			impl.cellMask.fill(0u);
+			std::uint32_t maskedCount = 0u;
+			if (auto* tes = RE::TES::GetSingleton(); tes && tes->gridCells && tes->gridCells->gridCell) {
+				const auto* grid = tes->gridCells;
+				const std::uint32_t total = grid->dimension * grid->dimension;
+				for (std::uint32_t i = 0; i < total; ++i) {
+					auto* cell = grid->gridCell[i].cell;
+					if (!cell || cell->cellState != RE::TESObjectCELL::CELL_STATE::kAttached)
+						continue;
+					if (isChildSkyline && cell->cellFlags.all(RE::TESObjectCELL::Flag::kDistantLODOnly))
+						continue;
+					const auto* ext = cell->cellData.exterior;
+					if (!ext)
+						continue;
+					const double cxWorld = static_cast<double>(ext->cellX) * 4096.0 + 2048.0 + static_cast<double>(impl.worldOffset.x);
+					const double cyWorld = static_cast<double>(ext->cellY) * 4096.0 + 2048.0 + static_cast<double>(impl.worldOffset.y);
+					const auto px = static_cast<std::int32_t>(std::floor(cxWorld / 4096.0)) + static_cast<std::int32_t>(cs::nanite::kCellGridOrigin);
+					const auto py = static_cast<std::int32_t>(std::floor(cyWorld / 4096.0)) + static_cast<std::int32_t>(cs::nanite::kCellGridOrigin);
+					if (px >= 0 && px < static_cast<std::int32_t>(cs::nanite::kCellGridDim) &&
+						py >= 0 && py < static_cast<std::int32_t>(cs::nanite::kCellGridDim)) {
+						const std::uint32_t bitIdx = (static_cast<std::uint32_t>(py) << 8u) | static_cast<std::uint32_t>(px);
+						impl.cellMask[bitIdx >> 5u] |= (1u << (bitIdx & 31u));
+						++maskedCount;
+					}
 				}
 			}
-		}
-		impl.maskedCellCount = maskedCount;
+			impl.maskedCellCount = maskedCount;
 
-		// Phase FL1b: Smooth IGN screen-door cross-fade across 5x5 cell-loading boundaries during normal walking
-		// (0.14s attach settlement hold + 0.42s fade-out on cell attach; 0.38s fade-in on cell detach).
-		// Instantly clears on fast-travel / coc / worldspace switch (> 12 cells changed) for zero teleport ghosting!
-		const auto nowTp = std::chrono::steady_clock::now();
-		float dtSec = 0.016f;
-		if (impl.hasPrevCellMask) {
-			dtSec = std::clamp(std::chrono::duration<float>(nowTp - impl.lastCellMaskTime).count(), 0.001f, 0.10f);
-		}
-		impl.lastCellMaskTime = nowTp;
-
-		constexpr float kAttachHoldSec = 0.14f;
-		constexpr float kAttachFadeSec = 0.42f;
-		constexpr float kDetachFadeSec = 0.38f;
-		auto evalTransitionFade = [&](const Impl::CellTransitionState& s) noexcept -> float {
-			if (s.fadingOut) {
-				if (s.elapsed <= kAttachHoldSec)
-					return s.startFade;
-				const float u = std::clamp((s.elapsed - kAttachHoldSec) / kAttachFadeSec, 0.0f, 1.0f);
-				return s.startFade * (1.0f - u);
+			// Phase FL1b: Smooth IGN screen-door cross-fade across 5x5 cell-loading boundaries during normal walking
+			// (0.14s attach settlement hold + 0.42s fade-out on cell attach; 0.38s fade-in on cell detach).
+			// Instantly clears on fast-travel / coc / worldspace switch (> 12 cells changed) for zero teleport ghosting!
+			const auto nowTp = std::chrono::steady_clock::now();
+			float dtSec = 0.016f;
+			if (impl.hasPrevCellMask) {
+				dtSec = std::clamp(std::chrono::duration<float>(nowTp - impl.lastCellMaskTime).count(), 0.001f, 0.10f);
 			}
-			const float u = std::clamp(s.elapsed / kDetachFadeSec, 0.0f, 1.0f);
-			return s.startFade + (1.0f - s.startFade) * u;
-		};
+			impl.lastCellMaskTime = nowTp;
 
-		bool cellMaskDirty = !impl.cellMaskUploadedD3D11;
-		if (!impl.hasPrevCellMask || impl.prevCellMaskWorldId != targetFormId) {
-			impl.cellTransitions.clear();
-			impl.prevCellMask = impl.cellMask;
-			impl.prevCellMaskWorldId = targetFormId;
-			impl.hasPrevCellMask = true;
-			cellMaskDirty = true;
-		} else {
-			std::uint32_t changedCount = 0u;
-			for (std::uint32_t w = 0u; w < kCellMaskWords; ++w) {
-				std::uint32_t diff = impl.cellMask[w] ^ impl.prevCellMask[w];
-				while (diff != 0u) {
-					diff &= (diff - 1u);
-					++changedCount;
+			constexpr float kAttachHoldSec = 0.14f;
+			constexpr float kAttachFadeSec = 0.42f;
+			constexpr float kDetachFadeSec = 0.38f;
+			auto evalTransitionFade = [&](const Impl::CellTransitionState& s) noexcept -> float {
+				if (s.fadingOut) {
+					if (s.elapsed <= kAttachHoldSec)
+						return s.startFade;
+					const float u = std::clamp((s.elapsed - kAttachHoldSec) / kAttachFadeSec, 0.0f, 1.0f);
+					return s.startFade * (1.0f - u);
 				}
-			}
-			if (changedCount > 0u) {
-				cellMaskDirty = true;
-			}
-			if (changedCount > 12u) {
+				const float u = std::clamp(s.elapsed / kDetachFadeSec, 0.0f, 1.0f);
+				return s.startFade + (1.0f - s.startFade) * u;
+			};
+
+			bool cellMaskDirty = !impl.cellMaskUploadedD3D11;
+			if (!impl.hasPrevCellMask || impl.prevCellMaskWorldId != targetFormId) {
 				impl.cellTransitions.clear();
-			} else if (changedCount > 0u) {
+				impl.prevCellMask = impl.cellMask;
+				impl.prevCellMaskWorldId = targetFormId;
+				impl.hasPrevCellMask = true;
+				cellMaskDirty = true;
+			} else {
+				std::uint32_t changedCount = 0u;
 				for (std::uint32_t w = 0u; w < kCellMaskWords; ++w) {
 					std::uint32_t diff = impl.cellMask[w] ^ impl.prevCellMask[w];
 					while (diff != 0u) {
-						const unsigned long bit = static_cast<unsigned long>(std::countr_zero(diff));
 						diff &= (diff - 1u);
-						const std::uint32_t bitIdx = (w << 5u) | static_cast<std::uint32_t>(bit);
-						const bool nowLoaded = ((impl.cellMask[w] >> bit) & 1u) != 0u;
-						float curFade = nowLoaded ? 1.0f : 0.0f;
-						if (auto it = impl.cellTransitions.find(bitIdx); it != impl.cellTransitions.end()) {
-							curFade = evalTransitionFade(it->second);
-						}
-						impl.cellTransitions[bitIdx] = Impl::CellTransitionState{
-							.elapsed = 0.0f,
-							.startFade = curFade,
-							.fadingOut = nowLoaded
-						};
+						++changedCount;
 					}
 				}
-			}
-			impl.prevCellMask = impl.cellMask;
-		}
-
-		if (!impl.cellTransitions.empty() || impl.transitionCellCount > 0u) {
-			cellMaskDirty = true;
-		}
-		if (cellMaskDirty) {
-			std::memcpy(impl.cellMaskGpu.data(), impl.cellMask.data(), kCellMaskWords * sizeof(std::uint32_t));
-			std::fill(impl.cellMaskGpu.begin() + kCellMaskWords, impl.cellMaskGpu.end(), 0u);
-			std::uint32_t activeTrans = 0u;
-			for (auto it = impl.cellTransitions.begin(); it != impl.cellTransitions.end();) {
-				it->second.elapsed += dtSec;
-				const float fade = evalTransitionFade(it->second);
-				const bool done = it->second.fadingOut ? (fade <= 0.004f) : (fade >= 0.996f);
-				if (done) {
-					it = impl.cellTransitions.erase(it);
-					continue;
+				if (changedCount > 0u) {
+					cellMaskDirty = true;
 				}
-				if (activeTrans < (kCellTransitionTailWords - 1u)) {
-					const std::uint32_t bitIdx = it->first;
-					const std::uint32_t px = bitIdx & 0xFFu;
-					const std::uint32_t py = (bitIdx >> 8u) & 0xFFu;
-					const std::uint32_t fadeCode = std::clamp(static_cast<std::uint32_t>(std::lround(fade * 128.0f)), 1u, 127u);
-					impl.cellMaskGpu[kCellMaskWords + 1u + activeTrans] = px | (py << 8u) | (fadeCode << 16u);
-					++activeTrans;
+				if (changedCount > 12u) {
+					impl.cellTransitions.clear();
+				} else if (changedCount > 0u) {
+					for (std::uint32_t w = 0u; w < kCellMaskWords; ++w) {
+						std::uint32_t diff = impl.cellMask[w] ^ impl.prevCellMask[w];
+						while (diff != 0u) {
+							const unsigned long bit = static_cast<unsigned long>(std::countr_zero(diff));
+							diff &= (diff - 1u);
+							const std::uint32_t bitIdx = (w << 5u) | static_cast<std::uint32_t>(bit);
+							const bool nowLoaded = ((impl.cellMask[w] >> bit) & 1u) != 0u;
+							float curFade = nowLoaded ? 1.0f : 0.0f;
+							if (auto it = impl.cellTransitions.find(bitIdx); it != impl.cellTransitions.end()) {
+								curFade = evalTransitionFade(it->second);
+							}
+							impl.cellTransitions[bitIdx] = Impl::CellTransitionState{
+								.elapsed = 0.0f,
+								.startFade = curFade,
+								.fadingOut = nowLoaded
+							};
+						}
+					}
 				}
-				++it;
+				impl.prevCellMask = impl.cellMask;
 			}
-			impl.cellMaskGpu[kCellMaskWords] = activeTrans;
-			impl.transitionCellCount = activeTrans;
-			++impl.cellMaskGeneration;
-			a_context->UpdateSubresource(impl.loadedCellMaskBuf->Resource(), 0u, nullptr, impl.cellMaskGpu.data(), 0u, 0u);
-			impl.cellMaskUploadedD3D11 = true;
-		}
 
-		// Surgically suppress vanilla .bto/.btt LOD roots while preserving distant terrain & distant water 100%.
-		impl.SuppressVanillaLod(activeWorld);
-		impl.activeThisFrame = true;
+			if (!impl.cellTransitions.empty() || impl.transitionCellCount > 0u) {
+				cellMaskDirty = true;
+			}
+			if (cellMaskDirty) {
+				std::memcpy(impl.cellMaskGpu.data(), impl.cellMask.data(), kCellMaskWords * sizeof(std::uint32_t));
+				std::fill(impl.cellMaskGpu.begin() + kCellMaskWords, impl.cellMaskGpu.end(), 0u);
+				std::uint32_t activeTrans = 0u;
+				for (auto it = impl.cellTransitions.begin(); it != impl.cellTransitions.end();) {
+					it->second.elapsed += dtSec;
+					const float fade = evalTransitionFade(it->second);
+					const bool done = it->second.fadingOut ? (fade <= 0.004f) : (fade >= 0.996f);
+					if (done) {
+						it = impl.cellTransitions.erase(it);
+						continue;
+					}
+					if (activeTrans < (kCellTransitionTailWords - 1u)) {
+						const std::uint32_t bitIdx = it->first;
+						const std::uint32_t px = bitIdx & 0xFFu;
+						const std::uint32_t py = (bitIdx >> 8u) & 0xFFu;
+						const std::uint32_t fadeCode = std::clamp(static_cast<std::uint32_t>(std::lround(fade * 128.0f)), 1u, 127u);
+						impl.cellMaskGpu[kCellMaskWords + 1u + activeTrans] = px | (py << 8u) | (fadeCode << 16u);
+						++activeTrans;
+					}
+					++it;
+				}
+				impl.cellMaskGpu[kCellMaskWords] = activeTrans;
+				impl.transitionCellCount = activeTrans;
+				++impl.cellMaskGeneration;
+				a_context->UpdateSubresource(impl.loadedCellMaskBuf->Resource(), 0u, nullptr, impl.cellMaskGpu.data(), 0u, 0u);
+				impl.cellMaskUploadedD3D11 = true;
+			}
+
+			// Surgically suppress vanilla .bto/.btt LOD roots while preserving distant terrain & distant water 100%.
+			impl.SuppressVanillaLod(activeWorld);
+			impl.activeThisFrame = true;
+		} catch (const std::exception& e) {
+			L->error("DistantNanitePass::PrepareFrame failed with exception: {}", e.what());
+			_impl->RestoreVanillaLodNow();
+		} catch (...) {
+			L->error("DistantNanitePass::PrepareFrame failed with unknown exception.");
+			_impl->RestoreVanillaLodNow();
+		}
 	}
 
 	void DistantNanitePass::RenderGBuffer(

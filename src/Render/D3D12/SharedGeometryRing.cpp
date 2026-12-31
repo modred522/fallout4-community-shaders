@@ -224,7 +224,8 @@ namespace cs::render::d3d12
 
 	void SharedGeometryRing::Shutdown(bool a_abandonOnFault) noexcept
 	{
-		if (a_abandonOnFault) {
+		const bool abandon = a_abandonOnFault || !_backend || !_backend->IsReady() || _backend->IsFaulted();
+		if (abandon) {
 			if (_ringTex) {
 				_ringTex->AbandonOnFault();
 				_ringTex.reset();
@@ -243,13 +244,9 @@ namespace cs::render::d3d12
 			}
 			_chunks.clear();
 		} else {
-			const std::uint64_t retireFence = _backend ? _backend->NextRetireFenceValue() : 0ull;
-			if (_backend && _backend->IsReady()) {
-				ResetAllChunks(retireFence);
-			} else {
-				_chunks.clear();
-			}
-			if (_ringTex && _backend) {
+			const std::uint64_t retireFence = _backend->NextRetireFenceValue();
+			ResetAllChunks(retireFence);
+			if (_ringTex) {
 				_ringTex->RetireDeferred(_backend->DeferredRelease(), &_backend->Descriptors(), retireFence);
 				_ringTex.reset();
 			}
@@ -345,7 +342,8 @@ namespace cs::render::d3d12
 		}
 		if (chunk->posSrv == kInvalidDescriptorIndex || chunk->posUav == kInvalidDescriptorIndex ||
 			chunk->attrSrv == kInvalidDescriptorIndex || chunk->attrUav == kInvalidDescriptorIndex ||
-			(a_indexed && (chunk->idxSrv == kInvalidDescriptorIndex || chunk->idxUav == kInvalidDescriptorIndex))) {
+			(a_indexed && (chunk->idxSrv == kInvalidDescriptorIndex || chunk->idxUav == kInvalidDescriptorIndex)) ||
+			(a_skinned && (chunk->skinSrv == kInvalidDescriptorIndex || chunk->skinUav == kInvalidDescriptorIndex))) {
 			ReleaseChunkDeferred(*chunk, 0);
 			return UINT32_MAX;
 		}
