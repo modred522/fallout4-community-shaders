@@ -4,6 +4,7 @@
 #include "Menu/Section.h"
 #include "Menu/SettingsEdit.h"
 #include "Render/HookRegistry.h"
+#include "Render/RenderHooks.h"
 #include "Telemetry/Telemetry.h"
 #include "Utils/CSUtil.h"
 #include "World/CelestialTransition.h"
@@ -156,6 +157,32 @@ namespace cs::features
 		}
 		engine::SetCelestialTransitionHandlerAvailable(true);
 		_godrayHook.store(true, std::memory_order_release);
+		// Phase P5-A (V-2): When Atmosphere's froxel volume drives godrays (godrayScale <= 0.01), scope FO4's built-in
+		// BSShaderManager::State::forceDisableGodrays around DeferredLightsImpl so NVGodrays::BeginAccumulation,
+		// SetupDepthPass, and RenderGeometryGroup(0x16) are skipped cleanly with zero stale state.
+		cs::engine::RegisterPreDeferredLightsImpl(
+			*this,
+			[this] {
+				_savedForceDisableGodrays.reset();
+				if (_godrayScale.load(std::memory_order_relaxed) <= 0.01f) {
+					if (auto* state = RE::BSShaderManager::State::GetSingleton()) {
+						_savedForceDisableGodrays = state->GetForceDisableGodrays();
+						state->GetForceDisableGodrays() = true;
+					}
+				}
+			},
+			cs::engine::HookPriority::Early);
+		cs::engine::RegisterPostDeferredLightsImpl(
+			*this,
+			[this] {
+				if (_savedForceDisableGodrays) {
+					if (auto* state = RE::BSShaderManager::State::GetSingleton()) {
+						state->GetForceDisableGodrays() = *_savedForceDisableGodrays;
+					}
+					_savedForceDisableGodrays.reset();
+				}
+			},
+			cs::engine::HookPriority::Late);
 		L->info("Installed hooks");
 	}
 

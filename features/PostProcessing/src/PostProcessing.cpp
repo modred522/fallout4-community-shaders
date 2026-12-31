@@ -416,6 +416,7 @@ namespace cs::features
 
 	void PostProcessing::OnPreImagespace()
 	{
+		cs::engine::SetVanillaBloomSuppressed(false);
 		if (!CanRun() || !_lut || !_adaptation)
 			return;
 		auto* context = cs::engine::GetImmediateContext();
@@ -562,6 +563,8 @@ namespace cs::features
 		};
 		StoreGlare(_tonemapData);
 		_producedFrame.store(cs::engine::GetFrameCount(), std::memory_order_release);
+		// Phase P5-A (V-2): ISHDR.hlsl calls PostProcess::Expose() and discards vanilla BloomTexture completely.
+		cs::engine::SetVanillaBloomSuppressed(true);
 	}
 
 	ID3D11ShaderResourceView* PostProcessing::RunPreTonemapOpticalPasses(

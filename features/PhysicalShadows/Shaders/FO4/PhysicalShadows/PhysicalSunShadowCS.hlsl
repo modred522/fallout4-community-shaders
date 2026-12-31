@@ -408,70 +408,79 @@ float3 EvaluateCascadePCSS(
 		const bool isHair = abs(matClassCode - 1.0) < 0.25;
 		const bool isFoliage = abs(matClassCode - 253.0) < 0.25;
 		const bool isSkin = abs(matClassCode - 5.0) < 0.25;
+		const bool isPbrSubsurface = abs(matClassCode - 243.0) < 0.25;
 		const float materialBiasScale = (isHair || isFoliage) ? 0.35 : (isSkin ? 0.65 : 1.0);
 
 		const float3 lightDirWS = LightDirAndMap.xyz;
 		const float NdotL = dot(normalWS, lightDirWS);
 		const float tanHalfAngle = s_tanHalfAngle;
 
-		// Static per-pixel IGN rotation (zero temporal shimmer without temporal denoiser).
-		const float ignAngle = Random::InterleavedGradientNoise(float2(pixel), 0u) * Math::TAU;
+		// Phase P5-A (C-5): Strictly back-facing opaque non-SSS/non-foliage/non-hair/non-skin pixels receive zero
+		// direct sunlight in DFLight (saturate(NdotL) == 0) -> skip all 36 PCSS blocker/PCF taps and cascade blends!
+		if (!isFoliage && !isHair && !isSkin && !isPbrSubsurface && NdotL <= -0.02) {
+			shadowVis = 0.0;
+			penumbraMeters = 0.0;
+			pixelClass = 1u;
+		} else {
+			// Static per-pixel IGN rotation (zero temporal shimmer without temporal denoiser).
+			const float ignAngle = Random::InterleavedGradientNoise(float2(pixel), 0u) * Math::TAU;
 
-		// Select primary cascade.
-		uint primaryCascade = 0u;
-		if (cascadeCount > 1u && linearDepth >= SplitDistances.x)
-			primaryCascade = 1u;
-		if (cascadeCount > 2u && linearDepth >= SplitDistances.y)
-			primaryCascade = 2u;
+			// Select primary cascade.
+			uint primaryCascade = 0u;
+			if (cascadeCount > 1u && linearDepth >= SplitDistances.x)
+				primaryCascade = 1u;
+			if (cascadeCount > 2u && linearDepth >= SplitDistances.y)
+				primaryCascade = 2u;
 
-		float2 primaryUV;
-		float3 primaryResult = EvaluateCascadePCSS(
-			primaryCascade, posAbsWS, normalWS, NdotL, materialBiasScale,
-			hasTangent, deltaWSX, deltaWSY, tanHalfAngle, ignAngle, primaryUV);
+			float2 primaryUV;
+			float3 primaryResult = EvaluateCascadePCSS(
+				primaryCascade, posAbsWS, normalWS, NdotL, materialBiasScale,
+				hasTangent, deltaWSX, deltaWSY, tanHalfAngle, ignAngle, primaryUV);
 
-		shadowVis = primaryResult.x;
-		penumbraMeters = primaryResult.y;
-		pixelClass = (uint)primaryResult.z;
+			shadowVis = primaryResult.x;
+			penumbraMeters = primaryResult.y;
+			pixelClass = (uint)primaryResult.z;
 
-		// Smooth cross-cascade blend within valid next-cascade bounds (eliminates 0.68 m pop).
-		if (primaryCascade + 1u < cascadeCount) {
-			float splitEnd = (primaryCascade == 0u) ? SplitDistances.x : SplitDistances.y;
-			float blendWidth = max(SplitDistances.w, splitEnd * BiasAndBlend.y);
-			float blendStart = max(splitEnd - blendWidth, 0.0);
+			// Smooth cross-cascade blend within valid next-cascade bounds (eliminates 0.68 m pop).
+			if (primaryCascade + 1u < cascadeCount) {
+				float splitEnd = (primaryCascade == 0u) ? SplitDistances.x : SplitDistances.y;
+				float blendWidth = max(SplitDistances.w, splitEnd * BiasAndBlend.y);
+				float blendStart = max(splitEnd - blendWidth, 0.0);
 
-			float4 vpPrimary = CascadeViewportUV[primaryCascade];
-			float edgeDist = min(
-				min(primaryUV.x - vpPrimary.x, vpPrimary.y - primaryUV.x),
-				min(primaryUV.y - vpPrimary.z, vpPrimary.w - primaryUV.y));
-			float edgeBlend = 1.0 - smoothstep(0.002, 0.025, edgeDist);
-			float depthBlend = (blendWidth > 1e-3) ? smoothstep(blendStart, splitEnd, linearDepth) : 0.0;
-			float blendT = max(depthBlend, edgeBlend);
+				float4 vpPrimary = CascadeViewportUV[primaryCascade];
+				float edgeDist = min(
+					min(primaryUV.x - vpPrimary.x, vpPrimary.y - primaryUV.x),
+					min(primaryUV.y - vpPrimary.z, vpPrimary.w - primaryUV.y));
+				float edgeBlend = 1.0 - smoothstep(0.002, 0.025, edgeDist);
+				float depthBlend = (blendWidth > 1e-3) ? smoothstep(blendStart, splitEnd, linearDepth) : 0.0;
+				float blendT = max(depthBlend, edgeBlend);
 
-			if (blendT > 0.001) {
-				uint nextCascade = primaryCascade + 1u;
-				float3 nextCheck = mul(WorldToShadow[nextCascade], float4(posAbsWS, 1.0)).xyz;
-				float4 vpNext = CascadeViewportUV[nextCascade];
-				if (nextCheck.x > vpNext.x && nextCheck.x < vpNext.y &&
-					nextCheck.y > vpNext.z && nextCheck.y < vpNext.w) {
-					float2 nextUV;
-					float3 nextResult = EvaluateCascadePCSS(
-						nextCascade, posAbsWS, normalWS, NdotL, materialBiasScale,
-						hasTangent, deltaWSX, deltaWSY, tanHalfAngle, ignAngle, nextUV);
+				if (blendT > 0.001) {
+					uint nextCascade = primaryCascade + 1u;
+					float3 nextCheck = mul(WorldToShadow[nextCascade], float4(posAbsWS, 1.0)).xyz;
+					float4 vpNext = CascadeViewportUV[nextCascade];
+					if (nextCheck.x > vpNext.x && nextCheck.x < vpNext.y &&
+						nextCheck.y > vpNext.z && nextCheck.y < vpNext.w) {
+						float2 nextUV;
+						float3 nextResult = EvaluateCascadePCSS(
+							nextCascade, posAbsWS, normalWS, NdotL, materialBiasScale,
+							hasTangent, deltaWSX, deltaWSY, tanHalfAngle, ignAngle, nextUV);
 
-					shadowVis = lerp(shadowVis, nextResult.x, blendT);
-					penumbraMeters = lerp(penumbraMeters, nextResult.y, blendT);
-					pixelClass = max(pixelClass, (uint)nextResult.z);
+						shadowVis = lerp(shadowVis, nextResult.x, blendT);
+						penumbraMeters = lerp(penumbraMeters, nextResult.y, blendT);
+						pixelClass = max(pixelClass, (uint)nextResult.z);
+					}
 				}
 			}
-		}
 
-		// Phase FL2-2: Thin porous foliage canopy self-transmittance (RT=OFF parity with DXR Beer-Lambert transmission).
-		// Converts penumbraMeters back into physical blocker distance (independent of sun angular radius & resolution):
-		// shallow intra-crown leaf-on-leaf self-occlusion (< 4.5 m) transmits dappled sunlight; distant solid buildings/hills keep 0.0 umbra!
-		if (isFoliage && shadowVis < 0.40) {
-			float blockerMeters = penumbraMeters / max(tanHalfAngle, 0.002);
-			float canopyTrans = 0.36 * (1.0 - smoothstep(0.3, 4.5, blockerMeters));
-			shadowVis = max(shadowVis, canopyTrans);
+			// Phase FL2-2: Thin porous foliage canopy self-transmittance (RT=OFF parity with DXR Beer-Lambert transmission).
+			// Converts penumbraMeters back into physical blocker distance (independent of sun angular radius & resolution):
+			// shallow intra-crown leaf-on-leaf self-occlusion (< 4.5 m) transmits dappled sunlight; distant solid buildings/hills keep 0.0 umbra!
+			if (isFoliage && shadowVis < 0.40) {
+				float blockerMeters = penumbraMeters / max(tanHalfAngle, 0.002);
+				float canopyTrans = 0.36 * (1.0 - smoothstep(0.3, 4.5, blockerMeters));
+				shadowVis = max(shadowVis, canopyTrans);
+			}
 		}
 	}
 

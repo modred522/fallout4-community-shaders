@@ -29,6 +29,8 @@ Texture2D<float> CloudBlueNoise : register(t12);
 // Unit-intensity spatial cloud lightning glow (W6.1, lazily bound only during an active strike with CloudLightning on).
 Texture2D<float> TraceLightning : register(t14);
 Texture2D<float> HistoryLightning : register(t15);
+// Conservative SharedHiZMax depth pyramid for occluded-pixel early-out (bound in CS_CloudTrace only).
+Texture2D<float> CloudHiZMax : register(t16);
 // The atmosphere's lookups at t92-t97 (FO4/Atmosphere/Fog.hlsli: the transmittance, the sky view, the aerial perspective
 // volume, the ambient, the froxel volume and the sky-fog cube), bound for the trace and the cube as the fog consumers
 // bind them.
@@ -681,6 +683,33 @@ void March(float3 dir, float a_jitter, float a_lightJitter, float a_steps, float
 [numthreads(8, 8, 1)] void CS_CloudTrace(uint2 a_id : SV_DispatchThreadID) {
 	if (any(a_id >= (uint2)CloudViewport.xy))
 		return;
+	// Phase P5-A (C-4): Conservative 3x3 SharedHiZMax occlusion early-out. When the entire 3x3 trace-texel
+	// footprint is strictly opaque geometry (maxDepth < 0.99999), neither this texel nor any neighboring
+	// 3x3 CloudReproject / bilinear tap can ever composite sky here -> skip 100% of cloud raymarch!
+	if (CloudUpperGenera.w >= 0.0) {
+		const uint hizMip = (uint)(CloudUpperGenera.w + 0.5);
+		const uint packedDim = asuint(CloudIceGenera.w);
+		const int2 activeDim = int2(packedDim & 0xFFFFu, packedDim >> 16u);
+		if (activeDim.x > 0 && activeDim.y > 0) {
+			const int2 maxTap = activeDim - 1;
+			const int2 centerTap = clamp(int2(((float2(a_id) + 0.5) / CloudViewport.xy) * float2(activeDim)), int2(0, 0), maxTap);
+			float maxDepth = 0.0;
+			[unroll] for (int dy = -1; dy <= 1; ++dy)
+			{
+				[unroll] for (int dx = -1; dx <= 1; ++dx)
+				{
+					maxDepth = max(maxDepth, CloudHiZMax.Load(int3(clamp(centerTap + int2(dx, dy), int2(0, 0), maxTap), hizMip)));
+				}
+			}
+			if (maxDepth < 0.99999) {
+				OutCloud[a_id] = float4(0.0, 0.0, 0.0, 1.0);
+				OutDepth[a_id] = float2(CloudShell.w, 0.0);
+				[branch] if (FO4SharedData::WeatherLightningPos.w > 0.0)
+					OutLightning[a_id] = 0.0;
+				return;
+			}
+		}
+	}
 	// This frame's texel of the block (the history fills the other three by reprojection).
 	const float2 uv = (a_id * 2.0 + CloudTemporal.xy + 0.5) / CloudViewport.zw;
 	float4 cloud;

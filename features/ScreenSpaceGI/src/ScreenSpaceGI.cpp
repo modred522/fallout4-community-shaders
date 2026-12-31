@@ -139,8 +139,10 @@ namespace cs::features
 		const bool vanilla = !IsEnabled() || _settings.enableVanillaSSAO;
 		const bool applied = vanilla && *_vanillaSSAOSnapshot;
 		sao->saoToggleState = applied;
-		// Stays active: with applied clear, SAO_CS still builds the SSLR depth pyramid.
-		sao->isActive = sao->saoEnabled || applied;
+		// Phase P5-A (V-1): When CS SSR/RT Reflections suppresses vanilla ISSSLR (195..198), nothing consumes
+		// SAO_CS's 5-pass depth pyramid -> turn sao->isActive off cleanly when vanilla SSAO is disabled!
+		const bool needsSslrDepthPyramid = sao->saoEnabled && !cs::engine::IsVanillaDeferredSSLRSuppressed();
+		sao->isActive = applied || needsSslrDepthPyramid;
 		_vanillaSSAOApplied = applied;
 	}
 

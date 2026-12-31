@@ -293,5 +293,7 @@ namespace cs::features
 		static RE::NiPoint3 CalculateAlternateSunDirection(float a_hour, float a_sunrise, float a_sunset, float a_sunAngle);
 
 		void PublishTelemetry(bool a_completedTransition);
+
+		std::optional<bool> _savedForceDisableGodrays;
 	};
 }

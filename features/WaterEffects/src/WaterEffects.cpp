@@ -1,5 +1,6 @@
 #include "WaterEffects.h"
 #include "Atmosphere.h"
+#include "DynamicCubemaps.h"
 #include "LightLimitFix.h"
 #include "Menu/I18n.h"
 #include "Menu/Section.h"
@@ -32,6 +33,8 @@
 #include <RE/T/TESObjectCELL.h>
 #include <RE/T/TESObjectLAND.h>
 #include <RE/T/TESWaterForm.h>
+#include <RE/T/TESWaterReflections.h>
+#include <RE/T/TESWaterSystem.h>
 #include <RE/T/TESWorldSpace.h>
 #include <toml++/toml.hpp>
 
@@ -316,6 +319,32 @@ namespace cs::features
 			L->info("WaterEffects: registered PreImagespace hook for Stage R5B GPU 3D Water Splashes.");
 		} else {
 			L->warn("WaterEffects: failed to register PreImagespace hook; GPU 3D Water Splashes unavailable.");
+		}
+
+		// Phase P5-A (V-3): When PhysicalWater + DynamicCubemaps are active outdoors, Water.hlsl forces
+		// reflectionAmount = 0 and never reads vanilla TESWaterReflections cubemaps -> skip ClickCubeMap (2 faces/frame).
+		if (cs::engine::RegisterPreWaterUpdate(
+				*this,
+				[this] {
+					if (!IsEnabled())
+						return;
+					const auto* dc = DynamicCubemaps::GetSingleton();
+					if (!dc || !dc->IsEnabled() || !dc->GetReflectionsSRV())
+						return;
+					const auto* tes = RE::TES::GetSingleton();
+					if (!tes || tes->interiorCell)
+						return;
+					auto* waterSystem = RE::TESWaterSystem::GetSingleton();
+					if (!waterSystem)
+						return;
+					for (auto& reflection : waterSystem->reflections) {
+						if (reflection && reflection->flags.any(RE::TESWaterReflections::Flags::kDynamicCubemap)) {
+							reflection->flags.set(RE::TESWaterReflections::Flags::kDontUpdate);
+						}
+					}
+				},
+				cs::engine::HookPriority::Default)) {
+			L->info("WaterEffects: registered PreWaterUpdate hook to skip unused vanilla water cubemap faces (Phase P5-A V-3).");
 		}
 
 		L->info(

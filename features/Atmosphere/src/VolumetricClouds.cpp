@@ -9,6 +9,7 @@
 #include "Render/Engine.h"
 #include "Render/RenderExtents.h"
 #include "Render/RendererContext.h"
+#include "Render/Scene/SharedHiZ.h"
 #include "Render/SharedData.h"
 #include "Render/SubstrateSlots.h"
 #include "Utils/CSUtil.h"
@@ -18,6 +19,7 @@
 #include <DirectXTex.h>
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <filesystem>
 #include <format>
@@ -606,6 +608,30 @@ namespace cs::features::atmosphere
 			_lightningHistoryValid = false;
 			_lastLightningStrikeId = a_inputs.lightningStrikeId;
 		}
+		// Phase P5-A (C-4): Conservative SharedHiZMax occlusion culling for CS_CloudTrace (skip rays fully behind buildings/terrain).
+		ID3D11ShaderResourceView* cloudHiZ = nullptr;
+		float hizMipEncoded = -1.0f;
+		float hizActivePacked = 0.0f;
+		if (a_inputs.debugView == 0.0f && !_capturing && a_inputs.capture == 0u) {
+			const auto hizInfo = cs::render::SharedHiZ::GetInfo();
+			const std::uint32_t curFrame = cs::engine::GetFrameCount();
+			if (hizInfo.maxBuiltFrame == curFrame && hizInfo.activeWidth == a_width && hizInfo.activeHeight == a_height &&
+				hizInfo.maxMip0Width > 0u && hizInfo.maxMip0Height > 0u) {
+				if (auto* maxSrv = cs::render::SharedHiZ::GetCurrentMaxDepthSRV()) {
+					const std::uint32_t hizMip = a_inputs.fullResolution ? 0u : 1u;
+					const std::uint32_t mipW = (std::max)(hizInfo.maxMip0Width >> hizMip, 1u);
+					const std::uint32_t mipH = (std::max)(hizInfo.maxMip0Height >> hizMip, 1u);
+					const std::uint32_t activeMipW = (std::min)((a_width + ((2u << hizMip) - 1u)) >> (hizMip + 1u), mipW);
+					const std::uint32_t activeMipH = (std::min)((a_height + ((2u << hizMip) - 1u)) >> (hizMip + 1u), mipH);
+					if (activeMipW > 0u && activeMipH > 0u) {
+						cloudHiZ = maxSrv;
+						hizMipEncoded = static_cast<float>(hizMip);
+						hizActivePacked = std::bit_cast<float>((activeMipW & 0xFFFFu) | ((activeMipH & 0xFFFFu) << 16u));
+					}
+				}
+			}
+		}
+
 		const TraceCB data{
 			.viewport = { static_cast<float>(_width), static_cast<float>(_height), static_cast<float>(_historyWidth), static_cast<float>(_historyHeight) },
 			.shell = { a_inputs.bottom, a_inputs.top, a_inputs.planetRadius, a_inputs.maxDistance },
@@ -624,8 +650,8 @@ namespace cs::features::atmosphere
 			.sheets = { a_inputs.midTexture, a_inputs.highShading, sheets ? 1.0f : 0.0f, a_inputs.debugView },
 			.middleGenera = { genus(0), depth(0), genus(1), depth(1) },
 			.highGenera = { genus(2), depth(2), genus(3), depth(3) },
-			.upperGenera = { genus(4), depth(4), static_cast<float>(upperMask), 0.0f },
-			.iceGenera = { a_inputs.generaPristine[2], a_inputs.generaPristine[3], a_inputs.generaPristine[4], 0.0f }
+			.upperGenera = { genus(4), depth(4), static_cast<float>(upperMask), hizMipEncoded },
+			.iceGenera = { a_inputs.generaPristine[2], a_inputs.generaPristine[3], a_inputs.generaPristine[4], hizActivePacked }
 		};
 		_traceCB->Update(data);
 		_lastCB = data;
@@ -647,6 +673,7 @@ namespace cs::features::atmosphere
 			a_context->CSSetShaderResources(kUpperGeneraSlot, 1, &upper);
 			ID3D11ShaderResourceView* blueNoise = _blueNoise.get();
 			a_context->CSSetShaderResources(kBlueNoiseSlot, 1, &blueNoise);
+			a_context->CSSetShaderResources(16, 1, &cloudHiZ);
 			BindCloudVolumes(a_context, true);
 			ID3D11ShaderResourceView* sky[4]{ a_views.transmittance, a_views.skyView, a_views.aerial, a_views.ambient };
 			a_context->CSSetShaderResources(kSkySlot, 4, sky);
@@ -678,6 +705,7 @@ namespace cs::features::atmosphere
 			a_context->CSSetShaderResources(kHighCloudSlot, 1, noSRVs);
 			a_context->CSSetShaderResources(kUpperGeneraSlot, 1, noSRVs);
 			a_context->CSSetShaderResources(kBlueNoiseSlot, 1, noSRVs);
+			a_context->CSSetShaderResources(16, 1, noSRVs);
 			BindCloudVolumes(a_context, false);
 		}
 		{

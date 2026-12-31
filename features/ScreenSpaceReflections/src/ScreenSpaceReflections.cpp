@@ -134,12 +134,15 @@ namespace cs::features
 			return;
 		}
 
-		if (!cs::engine::RegisterPreDeferredComposite(
-				*this, [this] { OnPreDeferredComposite(); }, cs::engine::HookPriority::Default) ||
-			!cs::engine::RegisterPostForwardSky(
-				*this, [this] { OnPostForwardSky(); }, cs::engine::HookPriority::Late) ||
-			!cs::engine::RegisterPreImagespace(
-				*this, [this] { OnPreImagespace(); }, cs::engine::HookPriority::Default)) {
+		if (!cs::engine::RegisterPostDeferredPrePass(
+				*this, [this] {
+					const bool csOwnsDeferredSSR =
+						_externalRtOverride.load(std::memory_order_acquire) ||
+						(IsEnabled() && IsInjectionOperational() && _shadersReady.load(std::memory_order_acquire) && _noise && _constants);
+					cs::engine::SetVanillaDeferredSSLRSuppressed(csOwnsDeferredSSR);
+				},
+				cs::engine::HookPriority::Early) ||
+			!cs::engine::RegisterPreDeferredComposite(*this, [this] { OnPreDeferredComposite(); }, cs::engine::HookPriority::Default) || !cs::engine::RegisterPostForwardSky(*this, [this] { OnPostForwardSky(); }, cs::engine::HookPriority::Late) || !cs::engine::RegisterPreImagespace(*this, [this] { OnPreImagespace(); }, cs::engine::HookPriority::Default)) {
 			FailLoad("Failed to register ScreenSpaceReflections render hooks.");
 			return;
 		}
@@ -539,6 +542,7 @@ namespace cs::features
 	{
 		_deferredProduced.store(false, std::memory_order_relaxed);
 		if (_externalRtOverride.load(std::memory_order_acquire)) {
+			cs::engine::SetVanillaDeferredSSLRSuppressed(true);
 			// Release all idle SSR targets strictly on the render thread (~106-250 MiB reclaimed while RT Reflections runs).
 			if (_traceRaw || _deferredOut || _prevSceneColor.texture || _hizDepth.texture || _waterRaw || _debugOut) {
 				ReleaseAllTargets();
@@ -547,17 +551,21 @@ namespace cs::features
 		}
 		auto* context = cs::engine::GetImmediateContext();
 		auto* state = cs::engine::GetGraphicsState();
-		if (!_registrationsReady.load(std::memory_order_acquire) || !context || !state)
+		if (!_registrationsReady.load(std::memory_order_acquire) || !context || !state) {
+			cs::engine::SetVanillaDeferredSSLRSuppressed(false);
 			return;
+		}
 
 		if (cs::render::GetFrameState().HasReset())
 			InvalidateHistory();
 
 		if (!IsEnabled() || !IsInjectionOperational() || !_shadersReady.load(std::memory_order_acquire) || !_noise || !_constants) {
+			cs::engine::SetVanillaDeferredSSLRSuppressed(false);
 			BindDeferredOutput(context, nullptr);
 			return;
 		}
 		if (!EnsureResources()) {
+			cs::engine::SetVanillaDeferredSSLRSuppressed(false);
 			BindDeferredOutput(context, nullptr);
 			return;
 		}
@@ -718,8 +726,10 @@ namespace cs::features
 
 			_deferredFrame = state->frameCount;
 			_deferredProduced.store(true, std::memory_order_relaxed);
+			cs::engine::SetVanillaDeferredSSLRSuppressed(true);
 			BindDeferredOutput(context, boundSRV);
 		} catch (const std::exception& e) {
+			cs::engine::SetVanillaDeferredSSLRSuppressed(false);
 			InvalidateHistory();
 			CS_LOG_EVERY_MS(L, 2000, spdlog::level::err, "SSR deferred pass failed: {}", e.what());
 		}

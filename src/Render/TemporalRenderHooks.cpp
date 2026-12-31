@@ -331,6 +331,11 @@ namespace cs::render
 		});
 	}
 
+	namespace
+	{
+		bool g_sslrProxyPassActive = false;
+	}
+
 	void TemporalRenderer::DeferredCompositeSSLR_Begin::thunk(
 		RE::BSGraphics::RenderTargetManager* a_this,
 		std::int32_t a_slot,
@@ -338,6 +343,15 @@ namespace cs::render
 		RE::BSGraphics::SetRenderTargetMode a_mode)
 	{
 		auto* upscaling = GetSingleton();
+		// Phase P5-A (V-1): When CS SSR / DXR RT Reflections owns deferred reflections, vanilla ISSSLR (195..198)
+		// is skipped while group 11 (BSWATER_SSLR_RAY) writes directly to engine kSSRPrepass/kSSRDepth in DR layout;
+		// skip all 7 fullscreen SSLR proxy copies cleanly!
+		if (cs::engine::IsVanillaDeferredSSLRSuppressed()) {
+			g_sslrProxyPassActive = false;
+			func(a_this, a_slot, a_logicalID, a_mode);
+			return;
+		}
+		g_sslrProxyPassActive = false;
 		if (upscaling->IsDrivingFrameState()) {
 			GuardedThunkBody("Upscaling SSLR override", [&] {
 				using RE::BSGraphics::RenderTargetID;
@@ -346,6 +360,7 @@ namespace cs::render
 																RenderTargetID::kGBufferEnvironment,
 																RenderTargetID::kMainCopy },
 					cs::features::DynamicResolution::ProxyTriangle::kUnit);
+				g_sslrProxyPassActive = true;
 			});
 		}
 		func(a_this, a_slot, a_logicalID, a_mode);
@@ -356,6 +371,8 @@ namespace cs::render
 		RE::BSGraphics::RenderTargetID a_logicalID)
 	{
 		func(a_this, a_logicalID);
+		if (!g_sslrProxyPassActive)
+			return;
 		GuardedThunkBody("Upscaling SSLR BlurH override", [&] {
 			GetSingleton()->dynamicResolution.ProxyAcquiredRenderTarget(RE::BSGraphics::RenderTargetID::kSSRBlurred0);
 		});
@@ -365,13 +382,15 @@ namespace cs::render
 		RE::BSGraphics::RenderTargetManager* a_this,
 		RE::BSGraphics::RenderTargetID a_logicalID)
 	{
-		// BlurH must be restored while its platform slot is still mapped.
-		GuardedThunkBody("Upscaling SSLR reset", [&] {
-			using RE::BSGraphics::RenderTargetID;
-			GetSingleton()->dynamicResolution.ReleaseAcquiredRenderTarget(RenderTargetID::kSSRBlurred0);
-			// Water and ScreenSpaceReflections sample the SSLR targets in the engine's region layout.
-			GetSingleton()->dynamicResolution.EndProxyPass({ RenderTargetID::kSSRPrepass, RenderTargetID::kSSRDepth, RenderTargetID::kSSR, RenderTargetID::kSSRBlurred1 });
-		});
+		if (std::exchange(g_sslrProxyPassActive, false)) {
+			// BlurH must be restored while its platform slot is still mapped.
+			GuardedThunkBody("Upscaling SSLR reset", [&] {
+				using RE::BSGraphics::RenderTargetID;
+				GetSingleton()->dynamicResolution.ReleaseAcquiredRenderTarget(RenderTargetID::kSSRBlurred0);
+				// Water and ScreenSpaceReflections sample the SSLR targets in the engine's region layout.
+				GetSingleton()->dynamicResolution.EndProxyPass({ RenderTargetID::kSSRPrepass, RenderTargetID::kSSRDepth, RenderTargetID::kSSR, RenderTargetID::kSSRBlurred1 });
+			});
+		}
 		func(a_this, a_logicalID);
 	}
 

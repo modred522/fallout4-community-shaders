@@ -552,6 +552,9 @@ PS_OUTPUT main(PS_INPUT input)
 #	else
 		float2 sn = float2(uv.x * VPOSOffset_row0.z, 1.0 - uv.y * VPOSOffset_row0.w);
 #	endif
+#	if defined(TERRAIN_SHADOWS) || defined(WATER_EFFECTS_FULLSCREEN_DEBUG)
+		pos.xyz = positionView;
+#	else
 		pos.xy = sn * 2.0 - 1.0;
 		pos.w = 1.0;
 		float3 posViewXYZ = float3(dot(reprojRow0, pos),
@@ -559,6 +562,7 @@ PS_OUTPUT main(PS_INPUT input)
 			dot(reprojRow2, pos));
 		float posViewW = dot(reprojRow3, pos);
 		pos.xyz = posViewXYZ / posViewW;
+#	endif
 		float3 viewDirNeg = normalize(-pos.xyz);
 		float ndotv2 = dot(viewDirNeg, normalView);
 		ndotv2 = ndotv2 + ndotv2;
@@ -1150,7 +1154,13 @@ PS_OUTPUT main(PS_INPUT input)
 			FO4_HAIR_NO_REFLECTION(shadingData.z, glossSquaredScaled);
 #		if !defined(OG)
 			float2 litSceneUv = min(uv, SunColor_row3.xy);
+#			ifdef SCREEN_SPACE_REFLECTIONS
+			float4 litScene = 0.0;
+			[branch] if (!ScreenSpaceReflections::IsDeferredActive())
+				litScene = g_tLitScene.Sample(g_sLitScene, litSceneUv);
+#			else
 			float4 litScene = g_tLitScene.Sample(g_sLitScene, litSceneUv);
+#			endif
 #		endif
 			float litAlpha = min(litScene.w * SSLRParams1.z, 1.0);
 			float3 iblLitBlend = lerp(

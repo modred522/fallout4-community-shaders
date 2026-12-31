@@ -9,9 +9,14 @@ struct SunShadowRootConstants
 {
 	uint width;
 	uint height;
-	uint outRawUav;  // RG16F: x = vis (0 or 1), y = penumbraRadiusUnits (0 when unoccluded or backfacing)
-	uint flags;      // bit 0 = halfRes
-	uint pad[12];
+	uint outRawUav;        // RG16F: x = vis (0 or 1), y = penumbraRadiusUnits (0 when unoccluded or backfacing)
+	uint flags;            // bit 0 = halfRes
+	uint prevTileMaskSrv;  // R8_UINT (groupsX x groupsY): 0 = lit, 1 = deep umbra, 2 = active penumbra/edge
+	uint prevSunHistSrv;   // RGBA8_UNORM: .y = prevPenumbra / (2*70)
+	uint terraShadowSrv;   // RG16_UNORM TerrainShadows heightmap (world Z in [ZRange.x, ZRange.y])
+	uint pad0;
+	float4 terraScaleOffset;  // xy = Scale, zw = Offset
+	float4 terraZRangeBlur;   // x = ZRange.x, y = ZRange.y, z = min(ZBlur, 256.0), w = 0
 };
 
 ConstantBuffer<SunShadowRootConstants> g_rc : register(b0, space0);
@@ -65,6 +70,44 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 		return;
 	}
 
+	// Phase P5-A (C-1): Zero-ray early-out for solid pixels deep inside TerrainShadows mountain umbra
+	// (matches TerrainShadows.hlsli SelfShadowBias=256.0 + lowerHeight = shadowHeight.y - zBlur, plus 32 u safety margin).
+	if (!isFoliage && g_rc.terraShadowSrv != kInvalidDescriptor) {
+		float2 terraUV = worldPos.xy * g_rc.terraScaleOffset.xy + g_rc.terraScaleOffset.zw;
+		if (all(terraUV >= 0.0) && all(terraUV <= 1.0)) {
+			Texture2D<float2> terraTex = ResourceDescriptorHeap[g_rc.terraShadowSrv];
+			SamplerState linearClamp = SamplerDescriptorHeap[kLinearClampSampler];
+			float2 normZ = terraTex.SampleLevel(linearClamp, terraUV, 0.0);
+			float lowerHeight = lerp(g_rc.terraZRangeBlur.x, g_rc.terraZRangeBlur.y, normZ.y) - 256.0 - g_rc.terraZRangeBlur.z;
+			if (worldPos.z < lowerHeight - 32.0) {
+				outRaw[a_dtid.xy] = float2(0.0, 0.0);
+				return;
+			}
+		}
+	}
+
+	// Phase P5-A (C-1): Motion-compensated previous deep-umbra tile check (prevTileMask == 1 means all 64 pixels in
+	// that 8x8 tile had vis < 0.005 and penumbra <= 0.05). We still trace the exact ray (zero lag if uncovered!),
+	// but enable RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH to terminate TLAS traversal on the first occluder!
+	bool anyHitFast = false;
+	if (!isFoliage && g_rc.prevTileMaskSrv != kInvalidDescriptor && (g_cam.FrameAndCounts.w & 8u) != 0u &&
+		g_cam.GBufferSrvs.w != kInvalidDescriptor) {
+		Texture2D<float2> mvTex = ResourceDescriptorHeap[g_cam.GBufferSrvs.w];
+		float2 mv = mvTex.Load(int3(fullPx, 0));
+		float2 curUV = (float2(a_dtid.xy) + 0.5) / float2(max(g_rc.width, 1u), max(g_rc.height, 1u));
+		float2 prevUV = curUV + mv;
+		if (all(prevUV >= 0.0) && all(prevUV < 1.0)) {
+			Texture2D<uint> prevTileMaskTex = ResourceDescriptorHeap[g_rc.prevTileMaskSrv];
+			uint2 tileDim;
+			prevTileMaskTex.GetDimensions(tileDim.x, tileDim.y);
+			if (tileDim.x > 0u && tileDim.y > 0u) {
+				int2 prevPx = int2(prevUV * float2(g_cam.RenderAndPrevDims.zw) / float(scale));
+				int2 prevTile = clamp(prevPx >> 3, int2(0, 0), int2(tileDim) - 1);
+				anyHitFast = (prevTileMaskTex.Load(int3(prevTile, 0)) == 1u);
+			}
+		}
+	}
+
 	uint rng = InitPixelRng(a_dtid.xy, g_cam.FrameAndCounts.x, 17u);
 	float2 u = float2(NextFloat01(rng), NextFloat01(rng));
 	float2 disk = VogelDiskSample(0u, 1u, u.y * kTwoPi) * sqrt(u.x);
@@ -96,10 +139,10 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 			rayOrigin, rayDir, tMin, maxDist, shadowMask, hitT);
 	} else {
 		hitT = TraceVisibilityDist(q, g_sceneTlas, g_cam, instances, materials,
-			rayOrigin, rayDir, tMin, maxDist, shadowMask, /*anyHitFast=*/false);
+			rayOrigin, rayDir, tMin, maxDist, shadowMask, anyHitFast);
 		vis = (hitT < 0.0) ? 1.0 : 0.0;
 	}
 
-	float penumbraUnits = (hitT > 0.0) ? (hitT * sunTanR) : 0.0;
+	float penumbraUnits = (hitT > 0.0 && !anyHitFast) ? (hitT * sunTanR) : 0.0;
 	outRaw[a_dtid.xy] = float2(vis, penumbraUnits);
 }

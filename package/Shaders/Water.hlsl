@@ -858,11 +858,20 @@ float3 surfaceColor(
 	{
 #			if defined(REFLECTIONS)
 		// FO4: without a fresh engine cube the sky gradient stays the far reflection.
-		uint engineWidth, engineHeight;
-		CubeMapTex.GetDimensions(engineWidth, engineHeight);
-		bool hasCleanEngineCube = (engineWidth != 0);
-		if (hasCleanEngineCube)
-			color = CubeMapTex.SampleLevel(sampler3, reflectionDirection, 0).xyz;
+		// Phase P5-A (V-3): Skip unused CubeMapTex fetch when PhysicalWater or HideSky/InInterior zeroes reflectionAmount.
+		bool hasCleanEngineCube = false;
+#				if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
+		[branch] if (!PhysicalWater::IsEnabled() && !SharedData::HideSky && !SharedData::InInterior)
+#				else
+		[branch] if (!SharedData::HideSky && !SharedData::InInterior)
+#				endif
+		{
+			uint engineWidth, engineHeight;
+			CubeMapTex.GetDimensions(engineWidth, engineHeight);
+			hasCleanEngineCube = (engineWidth != 0);
+			if (hasCleanEngineCube)
+				color = CubeMapTex.SampleLevel(sampler3, reflectionDirection, 0).xyz;
+		}
 #			else
 		bool hasCleanEngineCube = false;
 #			endif

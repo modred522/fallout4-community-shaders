@@ -116,14 +116,22 @@ namespace cs::features
 		const bool useShafts = !_inputs.interior && _settings.volumetricClouds && _aerialShaftsCS && _beerShadowCB && device && EnsureShaftResources(device);
 		UpdateSkyFog(context);
 		if (useShafts) {
-			cs::engine::ComputeOMScope scope(context, 5, 1, 3, 2);
+			// Phase P5-A (C-4): Bind current-frame SharedHiZMax (t5) so CS_AerialPerspectiveShafts skips
+			// clear-sky skyShadow baseline & distant beyond-surface march on 100% occluded ground/building columns.
+			const auto hizInfo = cs::render::SharedHiZ::GetInfo();
+			const std::uint32_t curFrame = cs::engine::GetFrameCount();
+			ID3D11ShaderResourceView* aerialHiZ =
+				(hizInfo.maxBuiltFrame == curFrame && hizInfo.maxMip0Width > 0u && hizInfo.maxMip0Height > 0u) ?
+					cs::render::SharedHiZ::GetCurrentMaxDepthSRV() :
+					nullptr;
+			cs::engine::ComputeOMScope scope(context, 6, 1, 3, 2);
 			cs::render::ScopedComputeSharedDataBinding substrate(context);
 			cs::render::annotation::ScopedEvent event("Atmosphere::AerialShafts");
 			ID3D11Buffer* bsmCB = _beerShadowCB->CB();
 			context->CSSetConstantBuffers(1, 1, &bsmCB);
-			ID3D11ShaderResourceView* srvs[5]{ _transmittance->srv.get(), _multiScattering->srv.get(), nullptr, _ambient ? _ambient->srv.get() : nullptr,
-				_bsmValid && _beerShadowMap ? _beerShadowMap->srv.get() : nullptr };
-			context->CSSetShaderResources(0, 5, srvs);
+			ID3D11ShaderResourceView* srvs[6]{ _transmittance->srv.get(), _multiScattering->srv.get(), nullptr, _ambient ? _ambient->srv.get() : nullptr,
+				_bsmValid && _beerShadowMap ? _beerShadowMap->srv.get() : nullptr, aerialHiZ };
+			context->CSSetShaderResources(0, 6, srvs);
 			ID3D11SamplerState* sampler = cs::render::GetLinearClampSampler();
 			context->CSSetSamplers(0, 1, &sampler);
 			ID3D11UnorderedAccessView* uavs[3]{ _aerialShaftsUAV.get(), _farFogUAV.get(), _skyShadow->uav.get() };
@@ -132,8 +140,8 @@ namespace cs::features
 			context->Dispatch(Groups(kShaftsWidth, 8), Groups(kShaftsHeight, 8), 1);
 			ID3D11UnorderedAccessView* noUAVs[3]{};
 			context->CSSetUnorderedAccessViews(0, 3, noUAVs, nullptr);
-			ID3D11ShaderResourceView* noSRVs[5]{};
-			context->CSSetShaderResources(0, 5, noSRVs);
+			ID3D11ShaderResourceView* noSRVs[6]{};
+			context->CSSetShaderResources(0, 6, noSRVs);
 			ID3D11Buffer* noCB = nullptr;
 			context->CSSetConstantBuffers(1, 1, &noCB);
 			_aerialValid.store(true, std::memory_order_release);

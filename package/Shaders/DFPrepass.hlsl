@@ -787,17 +787,6 @@ struct PS_OUTPUT
 #	endif
 
 #	if defined(EMAT)
-		// FO4: tangent rows are view space; b12 c12-c14 hold view-to-world.
-		float3x3 viewToWorld = (float3x3)ViewToWorld;
-		float3 cameraPosition = ViewToWorld._14_24_34;
-		float3 worldPosition = input.curr_pos_u.xyz;
-		float3 viewPosition = mul(worldPosition - cameraPosition, viewToWorld);
-		float3 viewDirection = normalize(cameraPosition - worldPosition);
-		float3x3 tbnTr = transpose(mul(viewToWorld, float3x3(input.tangent, input.bitangent, input.normal)));
-		tbnTr[0] = normalize(tbnTr[0]);
-		tbnTr[1] = normalize(tbnTr[1]);
-		tbnTr[2] = normalize(tbnTr[2]);
-
 		float2 surfaceHeight = 0;
 #		if defined(EMAT_LANDSCAPE)
 		DisplacementParams displacementParams[6];
@@ -805,6 +794,13 @@ struct PS_OUTPUT
 		displacementParams[0].DisplacementOffset = 0.f;
 		displacementParams[0].HeightScale = 1;
 		displacementParams[0].FlattenAmount = 0;
+#			if defined(VANILLA_PBR) && !INSTANCED
+		// Phase P5-A (C-3): Skip landscape EMAT TBN, warping-fix, 6x GetDimensions, and 4x HeightScaleOf on vanilla BC5 terrain with zero height channels.
+		const bool hasAnyTerrainHeight = any(TerrainPbrLayerHeight > 0.5);
+#			else
+		const bool hasAnyTerrainHeight = true;
+#			endif
+		const bool ematActive = SharedData::extendedMaterialSettings.EnableTerrainParallax && hasAnyTerrainHeight;
 #		else
 		float mipLevel = 0;
 		DisplacementParams displacementParams;
@@ -812,47 +808,59 @@ struct PS_OUTPUT
 		displacementParams.DisplacementOffset = 0.f;
 		displacementParams.HeightScale = 1;
 		displacementParams.FlattenAmount = 0;
+		// Phase P5-A (C-3): Gate object EMAT TBN/world matrix & 3x normalize behind actual parallax eligibility (>95% of draws skip!).
+		const bool ematActive = SharedData::extendedMaterialSettings.EnableParallax && PrepassFeatureLane.z != 0.0;
 #		endif
 
-		float curvature = 0;
-		float normalSmoothness = 0;
-		float3 vertexNormal = tbnTr[2];
-		if (SharedData::extendedMaterialSettings.EnableParallaxWarpingFix
+		float3 viewPosition = 0;
+		float3 viewDirection = float3(0, 0, 1);
+		float3x3 tbnTr = (float3x3)0;
+		[branch] if (ematActive)
+		{
+			// FO4: tangent rows are view space; b12 c12-c14 hold view-to-world.
+			float3x3 viewToWorld = (float3x3)ViewToWorld;
+			float3 cameraPosition = ViewToWorld._14_24_34;
+			float3 worldPosition = input.curr_pos_u.xyz;
+			viewPosition = mul(worldPosition - cameraPosition, viewToWorld);
+			viewDirection = normalize(cameraPosition - worldPosition);
+			tbnTr = transpose(mul(viewToWorld, float3x3(input.tangent, input.bitangent, input.normal)));
+			tbnTr[0] = normalize(tbnTr[0]);
+			tbnTr[1] = normalize(tbnTr[1]);
+			tbnTr[2] = normalize(tbnTr[2]);
+
+			float curvature = 0;
+			float normalSmoothness = 0;
+			float3 vertexNormal = tbnTr[2];
+			if (SharedData::extendedMaterialSettings.EnableParallaxWarpingFix) {
+				float3 ndx = ddx(vertexNormal);
+				float3 ndy = ddy(vertexNormal);
+				float3 fdx = ddx(worldPosition);
+				float3 fdy = ddy(worldPosition);
+				float fragSize = rcp(length(max(abs(fdx), abs(fdy))));
+				float normalDelta = length(max(abs(ndx), abs(ndy))) * fragSize;
+				float3 flatWorldNormal = normalize(-cross(fdx, fdy));
+				normalSmoothness = saturate(1.0 - dot(vertexNormal, flatWorldNormal));
 #		if defined(EMAT_LANDSCAPE)
-			&& SharedData::extendedMaterialSettings.EnableTerrainParallax
+				curvature = sqrt(normalDelta);
+				displacementParams[0].HeightScale = saturate(1.0 - curvature);
+				displacementParams[0].FlattenAmount = (normalSmoothness + curvature);
 #		else
-			// FO4: only the marcher below reads this; upstream runs it on all EMAT draws.
-			&& SharedData::extendedMaterialSettings.EnableParallax && PrepassFeatureLane.z != 0.0
+				// Objects: keep HeightScale; flatten only grazing, bent faces.
+				curvature = normalDelta;
+				float facing = saturate(dot(vertexNormal, viewDirection));
+				float grazing = 1.0 - facing;
+				float bend = saturate(normalSmoothness + curvature);
+				float silhouette = saturate(grazing - facing);
+				// Cap FlattenAmount: 1/facing explodes at grazing angles.
+				displacementParams.FlattenAmount = saturate(silhouette * bend * rcp(max(facing, 0.0625)));
 #		endif
-		) {
-			float3 ndx = ddx(vertexNormal);
-			float3 ndy = ddy(vertexNormal);
-			float3 fdx = ddx(worldPosition);
-			float3 fdy = ddy(worldPosition);
-			float fragSize = rcp(length(max(abs(fdx), abs(fdy))));
-			float normalDelta = length(max(abs(ndx), abs(ndy))) * fragSize;
-			float3 flatWorldNormal = normalize(-cross(fdx, fdy));
-			normalSmoothness = saturate(1.0 - dot(vertexNormal, flatWorldNormal));
-#		if defined(EMAT_LANDSCAPE)
-			curvature = sqrt(normalDelta);
-			displacementParams[0].HeightScale = saturate(1.0 - curvature);
-			displacementParams[0].FlattenAmount = (normalSmoothness + curvature);
-#		else
-			// Objects: keep HeightScale; flatten only grazing, bent faces.
-			curvature = normalDelta;
-			float facing = saturate(dot(vertexNormal, viewDirection));
-			float grazing = 1.0 - facing;
-			float bend = saturate(normalSmoothness + curvature);
-			float silhouette = saturate(grazing - facing);
-			// Cap FlattenAmount: 1/facing explodes at grazing angles.
-			displacementParams.FlattenAmount = saturate(silhouette * bend * rcp(max(facing, 0.0625)));
-#		endif
+			}
 		}
 #	endif
 
 #	if defined(EMAT_OBJECT)
 		// FO4: PrepassFeatureLane.z marks non-LOD meshes whose _s / *_orm format stores alpha.
-		[branch] if (SharedData::extendedMaterialSettings.EnableParallax && PrepassFeatureLane.z != 0.0)
+		[branch] if (ematActive)
 		{
 			displacementParams.HeightScale *= HeightScaleOf(g_tMaterial, g_sMaterial) * FO4PBR::GetParallaxScale(PrepassFeatureLane.w);
 			[branch] if (displacementParams.HeightScale > 0.0)
@@ -895,7 +903,7 @@ struct PS_OUTPUT
 		landInput.LandBlendWeights1 = landWeightSum > 0.0 ? input.layerWeights / landWeightSum : input.layerWeights;
 		landInput.LandBlendWeights2 = 0.0;
 		bool4 landLayerHasRealHeight = false;
-		[branch] if (SharedData::extendedMaterialSettings.EnableTerrainParallax)
+		[branch] if (ematActive)
 		{
 			float mipLevels[6];
 			float terrainMaxTexDim = 0.0;
@@ -908,7 +916,14 @@ struct PS_OUTPUT
 			displacementParams[5] = displacementParams[0];
 			[unroll] for (uint heightLayer = 0; heightLayer < 4; ++heightLayer)
 			{
-				const float layerHScale = HeightScaleOf(g_tLandMaterial[heightLayer], g_sLandMaterial[heightLayer]);
+#			if defined(VANILLA_PBR) && !INSTANCED
+				const bool layerEligible = (TerrainPbrLayerHeight[heightLayer] > 0.5) && (landInput.LandBlendWeights1[heightLayer] > 0.0025);
+#			else
+				const bool layerEligible = (landInput.LandBlendWeights1[heightLayer] > 0.0025);
+#			endif
+				float layerHScale = 0.0;
+				[branch] if (layerEligible)
+					layerHScale = HeightScaleOf(g_tLandMaterial[heightLayer], g_sLandMaterial[heightLayer]);
 				landLayerHasRealHeight[heightLayer] = layerHScale > 0.0;
 				displacementParams[heightLayer]
 					.HeightScale *= layerHScale * FO4PBR::GetParallaxScale(TerrainPbrLayerCodes[heightLayer]);

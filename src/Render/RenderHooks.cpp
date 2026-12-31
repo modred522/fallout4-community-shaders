@@ -89,6 +89,10 @@ namespace cs::engine
 		HookPoint g_postTonemap{ "PostTonemap", {}, EnsureTonemapInstalled };
 		std::int32_t g_activeTonemapSourceTarget = static_cast<std::int32_t>(RE::BSGraphics::RenderTargetID::kMain);
 		bool g_insideTonemap = false;
+		std::atomic_bool g_suppressVanillaSSLR{ false };
+		std::atomic_bool g_suppressVanillaBloom{ false };
+		bool g_vanillaSSLRHooksInstalled = false;
+		bool g_vanillaBloomHooksInstalled = false;
 		HookPoint g_preInterface{ "PreInterface", {}, EnsurePreInterfaceInstalled };
 		HookPoint g_sceneFinal{ "SceneFinal", {}, [] { return EnsureImagespaceInstalled() && EnsurePreInterfaceInstalled(); } };
 		HookPoint g_postImagespace{ "PostImagespace", {}, EnsureImagespaceInstalled };
@@ -529,11 +533,166 @@ namespace cs::engine
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
 
+		constexpr std::size_t kImageSpaceRenderVtableSlot = 1;
+
+		std::atomic<std::uint64_t> g_sslrSkippedCount{ 0 };
+		std::atomic<std::uint64_t> g_bloomSkippedCount{ 0 };
+
+		template <std::size_t Slot>
+		struct SkipVanillaSSLR_Hook
+		{
+			static void thunk(RE::ImageSpaceEffect* a_this, RE::BSTriShape* a_geometry, RE::ImageSpaceEffectParam* a_param)
+			{
+				if (g_suppressVanillaSSLR.load(std::memory_order_acquire)) {
+					const auto n = g_sslrSkippedCount.fetch_add(1, std::memory_order_relaxed) + 1;
+					if (n == 4 || (n % 2400) == 0) {
+						L->info("Phase P5-A (V-1): skipped vanilla ISSSLR Render calls total={}.", n);
+					}
+					return;
+				}
+				func(a_this, a_geometry, a_param);
+			}
+			static inline std::uintptr_t vtable = 0;
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+
+		template <std::size_t Slot>
+		struct SkipVanillaBloom_Hook
+		{
+			static void thunk(RE::ImageSpaceEffect* a_this, RE::BSTriShape* a_geometry, RE::ImageSpaceEffectParam* a_param)
+			{
+				if (g_insideTonemap && g_suppressVanillaBloom.load(std::memory_order_acquire)) {
+					const auto n = g_bloomSkippedCount.fetch_add(1, std::memory_order_relaxed) + 1;
+					if (n == 1 || (n % 600) == 0) {
+						L->info("Phase P5-A (V-2): skipped vanilla ISHDR bloom Render calls total={}.", n);
+					}
+					return;
+				}
+				func(a_this, a_geometry, a_param);
+			}
+			static inline std::uintptr_t vtable = 0;
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+
+		struct TonemapCS_Hook
+		{
+			static void thunk(RE::ImageSpaceEffect* a_this, RE::BSTriShape* a_geometry, RE::ImageSpaceEffectParam* a_param)
+			{
+				std::int32_t sourceTarget = static_cast<std::int32_t>(RE::BSGraphics::RenderTargetID::kMain);
+				if (const auto* manager = RE::ImageSpaceManager::GetSingleton(); manager && manager->mainTarget >= 0) {
+					sourceTarget = manager->mainTarget;
+				}
+				const util::ScopedValue scopedSource{ g_activeTonemapSourceTarget, sourceTarget };
+				Dispatch(g_preTonemap, "TonemapCS pre");
+				{
+					const util::ScopedValue scopedInside{ g_insideTonemap, true };
+					func(a_this, a_geometry, a_param);
+				}
+				Dispatch(g_postTonemap, "TonemapCS post");
+			}
+			static inline std::uintptr_t vtable = 0;
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+
+		template <template <std::size_t> class HookTemplate, std::size_t... Is>
+		bool InstallUniqueRenderSkipSlot(std::uintptr_t a_vtable, std::index_sequence<Is...>)
+		{
+			bool installed = false;
+			(void)(([&]() {
+				if (installed)
+					return;
+				using H = HookTemplate<Is>;
+				if (H::vtable == a_vtable) {
+					installed = true;
+					return;
+				}
+				if (H::vtable == 0) {
+					H::vtable = a_vtable;
+					REL::Relocation<std::uintptr_t> vtbl{ a_vtable };
+					H::func = vtbl.write_vfunc(kImageSpaceRenderVtableSlot, H::thunk);
+					installed = true;
+				}
+			}()),
+				...);
+			return installed;
+		}
+
+		void EnsureVanillaSSLRSkipHooksInstalled()
+		{
+			if (g_vanillaSSLRHooksInstalled)
+				return;
+			auto* manager = RE::ImageSpaceManager::GetSingleton();
+			if (!manager || manager->effectList.empty())
+				return;
+			using E = RE::ImageSpaceManager::ImageSpaceEffectEnum;
+			constexpr std::array kEffects{
+				E::EFFECT_SHADER_SSR_PREPASS,
+				E::EFFECT_SHADER_SSR_RAYTRACING,
+				E::EFFECT_SHADER_SSR_BLURH,
+				E::EFFECT_SHADER_SSR_BLURV
+			};
+			std::size_t hooked = 0;
+			for (const auto id : kEffects) {
+				auto* effect = manager->GetEffect(id);
+				if (!effect)
+					continue;
+				const auto vtable = *reinterpret_cast<const std::uintptr_t*>(effect);
+				if (vtable && InstallUniqueRenderSkipSlot<SkipVanillaSSLR_Hook>(vtable, std::make_index_sequence<4>{}))
+					++hooked;
+			}
+			if (hooked > 0) {
+				g_vanillaSSLRHooksInstalled = true;
+				L->info("Phase P5-A (V-1): installed vanilla ISSSLR skip hooks ({} effect vtables; preserves group 11 water SSR).", hooked);
+			}
+		}
+
+		void EnsureVanillaBloomSkipHooksInstalled()
+		{
+			if (g_vanillaBloomHooksInstalled)
+				return;
+			auto* manager = RE::ImageSpaceManager::GetSingleton();
+			if (!manager || manager->effectList.empty())
+				return;
+			using E = RE::ImageSpaceManager::ImageSpaceEffectEnum;
+			// Ensure ImageSpaceEffectHDRCS (if active on this config) also brackets g_insideTonemap.
+			if (auto* hdrCs = manager->GetEffect(E::EFFECT_HDR_CS)) {
+				const auto hdrVtable = RE::VTABLE::ImageSpaceEffectHDR[0].address();
+				const auto hdrCsVtable = *reinterpret_cast<const std::uintptr_t*>(hdrCs);
+				if (hdrCsVtable && hdrCsVtable != hdrVtable && TonemapCS_Hook::vtable == 0) {
+					TonemapCS_Hook::vtable = hdrCsVtable;
+					REL::Relocation<std::uintptr_t> vtbl{ hdrCsVtable };
+					TonemapCS_Hook::func = vtbl.write_vfunc(kImageSpaceRenderVtableSlot, TonemapCS_Hook::thunk);
+					L->info("Phase P5-A (V-2): installed ImageSpaceEffectHDRCS::Render tonemap bracket.");
+				}
+			}
+			constexpr std::array kBloomEffects{
+				E::EFFECT_BRIGHTPASS_BLUR15,
+				E::EFFECT_BRIGHTPASS_BLUR15_480x270CS,
+				E::EFFECT_BRIGHTPASS_HDR_BLUR15_320x180CS,
+				E::EFFECT_BRIGHTPASS_HDR_BLUR15_480x270CS,
+				E::EFFECT_BRIGHTPASS_HDR_BLUR15_1024x1024CS
+			};
+			std::size_t hooked = 0;
+			for (const auto id : kBloomEffects) {
+				auto* effect = manager->GetEffect(id);
+				if (!effect)
+					continue;
+				const auto vtable = *reinterpret_cast<const std::uintptr_t*>(effect);
+				if (vtable && InstallUniqueRenderSkipSlot<SkipVanillaBloom_Hook>(vtable, std::make_index_sequence<6>{}))
+					++hooked;
+			}
+			if (hooked > 0) {
+				g_vanillaBloomHooksInstalled = true;
+				L->info("Phase P5-A (V-2): installed vanilla ISHDR bloom skip hooks ({} blur vtables, gated strictly to g_insideTonemap).", hooked);
+			}
+		}
+
 		struct DeferredComposite_Hook
 		{
 			static void thunk()
 			{
 				MarkRegistrationClosed();
+				EnsureVanillaSSLRSkipHooksInstalled();
 				const ScopedEngineCpuPhase cpuPhase{ EngineCpuPhase::kDeferredComposite };
 				Dispatch(g_preDeferredComposite, "Deferred composite pre");
 				func();
@@ -572,6 +731,7 @@ namespace cs::engine
 			static void thunk()
 			{
 				MarkRegistrationClosed();
+				EnsureVanillaBloomSkipHooksInstalled();
 				const ScopedEngineCpuPhase cpuPhase{ EngineCpuPhase::kRenderUI };
 				Dispatch(g_preImagespace, "Imagespace pre");
 				g_sceneFinalPending = true;
@@ -1331,6 +1491,26 @@ namespace cs::engine
 	bool IsInsideTonemap() noexcept
 	{
 		return g_insideTonemap;
+	}
+
+	void SetVanillaDeferredSSLRSuppressed(bool a_suppressed) noexcept
+	{
+		g_suppressVanillaSSLR.store(a_suppressed, std::memory_order_release);
+	}
+
+	bool IsVanillaDeferredSSLRSuppressed() noexcept
+	{
+		return g_suppressVanillaSSLR.load(std::memory_order_acquire);
+	}
+
+	void SetVanillaBloomSuppressed(bool a_suppressed) noexcept
+	{
+		g_suppressVanillaBloom.store(a_suppressed, std::memory_order_release);
+	}
+
+	bool IsVanillaBloomSuppressed() noexcept
+	{
+		return g_suppressVanillaBloom.load(std::memory_order_acquire);
 	}
 	CS_DEFINE_RENDER_HOOK(RegisterPreInterface, g_preInterface)
 	CS_DEFINE_RENDER_HOOK(RegisterSceneFinal, g_sceneFinal)

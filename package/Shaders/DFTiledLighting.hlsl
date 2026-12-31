@@ -111,6 +111,14 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 
 #	if DFTILEDLIGHTING_VARIANT == 2
 	float depth = MainDepth.Load(uint3(pixel, 0)).x;
+#		if defined(FO4CS_SUBSTRATE) || defined(VANILLA_PBR) || defined(LIGHT_LIMIT_FIX) || defined(SUBSURFACE_SCATTERING) || defined(GLOBAL_ILLUMINATION) || defined(RAY_TRACING) || defined(FO4_FOLIAGE)
+	// Phase P5-A (C-5): Sky pixels never consume tiled ambient or tiled point/spot lights.
+	if (depth >= 0.999999) {
+		DiffuseOutput[pixel] = 0.0;
+		SpecularOutput[pixel] = 0.0;
+		return;
+	}
+#		endif
 	bool nearDepth = depth <= 0.01;
 	float linearDepth;
 	float4 reprojection0;
@@ -296,14 +304,9 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 
 #	if defined(GLOBAL_ILLUMINATION) || defined(RAY_TRACING)
 		const bool giVoxelLocalShadowActive = !nearDepth && FO4VoxelLocalShadow::IsActive();
+		bool pixelGeoReady = false;
 		float3 pixelPosWS = 0.0;
 		float3 pixelNormalWS = 0.0;
-		[branch] if (giVoxelLocalShadowActive)
-		{
-			pixelPosWS = FO4VoxelLocalShadow::ViewToAbsWorld(positionView);
-			pixelNormalWS = FO4VoxelLocalShadow::ReconstructTiledGeoNormalWS(
-				MainDepth, pixel, depth, positionView, normalView, ClipToView, TiledParams[3].xy);
-		}
 #	endif
 
 		[loop] for (uint i = 0; i < lightCount; ++i)
@@ -319,6 +322,32 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 #	endif
 			float3 toLight = light.PositionRadius.xyz - positionView;
 			float distanceSquared = dot(toLight, toLight);
+#	if defined(FO4CS_SUBSTRATE) || defined(VANILLA_PBR) || defined(LIGHT_LIMIT_FIX) || defined(SUBSURFACE_SCATTERING) || defined(GLOBAL_ILLUMINATION) || defined(RAY_TRACING) || defined(FO4_FOLIAGE)
+			// Phase P5-A (C-5): Evaluate exact distance attenuation BEFORE full GGX/Skin/Hair/Foliage/SSS BRDF
+			// so out-of-range lights (zero attenuation) skip 100% of shading ALU with mathematically identical output!
+			float dist = sqrt(distanceSquared);
+			float normalizedDistance = saturate(dist / light.PositionRadius.w);
+			float falloffPower =
+				exp2(
+#		if DFTILEDLIGHTING_VARIANT == 2 || defined(OG)
+					light.Attenuation.z *
+					log2(normalizedDistance));
+#		else
+					log2(normalizedDistance) *
+					light.Attenuation.z);
+#		endif
+			float falloff = saturate(
+				light.Attenuation.y * falloffPower +
+				light.Attenuation.x);
+			float attenuation =
+				exp2(log2(1.0 - falloff) * 2.2);
+#		ifdef LIGHT_LIMIT_FIX
+			attenuation = FO4LightLimitFix::GetAttenuation(
+				lightData, dist, attenuation);
+#		endif
+			if (attenuation <= 1e-5)
+				continue;
+#	endif
 			float3 diffuse = light.Color;
 			float3 specular;
 
@@ -563,27 +592,29 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 				specular = 0.0;
 			}
 
+#	if !(defined(FO4CS_SUBSTRATE) || defined(VANILLA_PBR) || defined(LIGHT_LIMIT_FIX) || defined(SUBSURFACE_SCATTERING) || defined(GLOBAL_ILLUMINATION) || defined(RAY_TRACING) || defined(FO4_FOLIAGE))
 			float normalizedDistance = saturate(
 				sqrt(distanceSquared) / light.PositionRadius.w);
 			// OG key 1 multiplies in the key-2 operand order.
 			float falloffPower =
 				exp2(
-#	if DFTILEDLIGHTING_VARIANT == 2 || defined(OG)
+#		if DFTILEDLIGHTING_VARIANT == 2 || defined(OG)
 					light.Attenuation.z *
 					log2(normalizedDistance));
-#	else
+#		else
 					log2(normalizedDistance) *
 					light.Attenuation.z);
-#	endif
+#		endif
 			float falloff = saturate(
 				light.Attenuation.y * falloffPower +
 				light.Attenuation.x);
 			float attenuation =
 				exp2(log2(1.0 - falloff) * 2.2);
-#	ifdef LIGHT_LIMIT_FIX
+#		ifdef LIGHT_LIMIT_FIX
 			// FO4: t8 uses the same accepted-append index as native t6.
 			attenuation = FO4LightLimitFix::GetAttenuation(
 				lightData, sqrt(distanceSquared), attenuation);
+#		endif
 #	endif
 #	if defined(GLOBAL_ILLUMINATION) || defined(RAY_TRACING)
 			[branch] if (giVoxelLocalShadowActive)
@@ -597,6 +628,12 @@ void ShadeTiledPixel(uint tileIndex, uint2 pixel)
 #		endif
 					(contribLuma <= 1e-4);
 				if (!skipVoxelShadow) {
+					if (!pixelGeoReady) {
+						pixelPosWS = FO4VoxelLocalShadow::ViewToAbsWorld(positionView);
+						pixelNormalWS = FO4VoxelLocalShadow::ReconstructTiledGeoNormalWS(
+							MainDepth, pixel, depth, positionView, normalView, ClipToView, TiledParams[3].xy);
+						pixelGeoReady = true;
+					}
 					const float3 lightPosWS = FO4VoxelLocalShadow::ViewToAbsWorld(light.PositionRadius.xyz);
 					const uint rtLightId =
 #		ifdef LIGHT_LIMIT_FIX

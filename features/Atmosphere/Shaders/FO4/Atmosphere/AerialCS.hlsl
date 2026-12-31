@@ -22,6 +22,7 @@ Texture2D<float4> MultiScatteringLut : register(t1);
 Texture2D<float> CloudShadowMap : register(t2);
 Texture2D<float4> AmbientTexture : register(t3);
 Texture2D<float4> BeerShadowMap : register(t4);
+Texture2D<float> AerialHiZMax : register(t5);
 SamplerState LutSampler : register(s0);
 RWTexture3D<float4> OutAerial : register(u0);
 RWTexture3D<float4> OutFarFog : register(u1);
@@ -57,6 +58,8 @@ RWTexture2D<float4> OutSkyShadow : register(u2);
 	// night_overhaul sign-off 2026-12-18) so moonless/crescent distant hills and skylines retain natural aerial perspective.
 	const float3 airglowMultiple = 0.5 * (1.0 + p.groundAlbedo) * f.airglow / max(scale, 1e-6);
 	const float moonRayleigh = Atmosphere::RayleighPhase(moonCos), moonMie = Atmosphere::CornetteShanksPhase(p.mieG, moonCos);
+	const bool hasSun = (sunE.x + sunE.y + sunE.z) > 1e-6;
+	const bool hasMoon = (moonE.x + moonE.y + moonE.z) > 1e-6;
 
 	float3 throughput = 1.0;
 	float3 luminance = 0.0;
@@ -71,18 +74,24 @@ RWTexture2D<float4> OutSkyShadow : register(u2);
 		const Atmosphere::Medium m = Atmosphere::SampleMedium(p, radius - p.bottomRadius);
 		const float3 stepTransmittance = exp(-m.extinction * dt);
 		const float3 extinction = max(m.extinction, 1e-6);
-		const float sunMu = dot(up, sunDir);
-		const float moonMu = dot(up, moonDir);
-		// Cloud shadows on the haze: crepuscular rays through the gaps; past the map, the deck's mean.
 		const float height = radius - p.bottomRadius;
-		const float clouds = Atmosphere::CloudShadow(CloudShadowMap, LutSampler, f.cloudMap, f.cloudShadowStrength,
-			view * ((t - 0.5 * dt) / f.unitsToKm), FrameBuffer::CameraPosAdjust.xy, sunDir, Atmosphere::DeckShadow(f, height, f.deckSun.x));
-		const float3 sunLight = Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, radius, sunMu) * sunE * clouds;
-		const float3 moonLight = Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, radius, moonMu) * moonE * Atmosphere::DeckShadow(f, height, f.deckMoon.x);
-		float3 multiple = (Atmosphere::MultiScattering(MultiScatteringLut, LutSampler, p, radius, sunMu) * sunE +
-							  Atmosphere::MultiScattering(MultiScatteringLut, LutSampler, p, radius, moonMu) * moonE) *
-		                      p.multiScattering +
-		                  airglowMultiple;
+		float3 sunLight = 0.0;
+		float3 multiAccum = 0.0;
+		if (hasSun) {
+			const float sunMu = dot(up, sunDir);
+			// Cloud shadows on the haze: crepuscular rays through the gaps; past the map, the deck's mean.
+			const float clouds = Atmosphere::CloudShadow(CloudShadowMap, LutSampler, f.cloudMap, f.cloudShadowStrength,
+				view * ((t - 0.5 * dt) / f.unitsToKm), FrameBuffer::CameraPosAdjust.xy, sunDir, Atmosphere::DeckShadow(f, height, f.deckSun.x));
+			sunLight = Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, radius, sunMu) * sunE * clouds;
+			multiAccum += Atmosphere::MultiScattering(MultiScatteringLut, LutSampler, p, radius, sunMu) * sunE;
+		}
+		float3 moonLight = 0.0;
+		if (hasMoon) {
+			const float moonMu = dot(up, moonDir);
+			moonLight = Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, radius, moonMu) * moonE * Atmosphere::DeckShadow(f, height, f.deckMoon.x);
+			multiAccum += Atmosphere::MultiScattering(MultiScatteringLut, LutSampler, p, radius, moonMu) * moonE;
+		}
+		float3 multiple = multiAccum * p.multiScattering + airglowMultiple;
 		const float localDeckShare = Atmosphere::DeckShareAtHeight(f, height);
 		if (localDeckShare > 0.0)
 			multiple = lerp(multiple, deckMean, localDeckShare);
@@ -109,13 +118,46 @@ RWTexture2D<float4> OutSkyShadow : register(u2);
 
 	const float2 uv = (a_id + 0.5) / float2(width, height);
 	const float4 viewPoint = mul(FrameBuffer::CameraProjUnjitteredInverse, float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.5, 1.0));
-	const float3 view = normalize(FrameBuffer::ViewToWorld(viewPoint.xyz / viewPoint.w, false));
+	const float3 viewVS = normalize(viewPoint.xyz / viewPoint.w);
+	const float3 view = normalize(FrameBuffer::ViewToWorld(viewVS, false));
+
+	// Phase P5-A (C-4): Conservative 3x3 SharedHiZMax mip-3 (48x48 full-res footprint) occlusion check.
+	// Columns with zero sky pixels skip clearLuminance/OutSkyShadow and stop marching past the farthest visible surface (+20% margin).
+	bool columnHasSky = true;
+	float maxSurfaceKm = f.aerialDistance;
+	{
+		uint mipW = 0u, mipH = 0u, numLevels = 0u;
+		AerialHiZMax.GetDimensions(3u, mipW, mipH, numLevels);
+		if (mipW > 0u && mipH > 0u) {
+			const float2 renderDim = max(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy, float2(1.0, 1.0));
+			const int2 activeDim = min(int2(mipW, mipH), max(int2(ceil(renderDim / 16.0)), int2(1, 1)));
+			const int2 maxTap = activeDim - 1;
+			const int2 centerTap = clamp(int2(uv * float2(activeDim)), int2(0, 0), maxTap);
+			float maxDepth = 0.0;
+			[unroll] for (int dy = -1; dy <= 1; ++dy)
+			{
+				[unroll] for (int dx = -1; dx <= 1; ++dx)
+				{
+					maxDepth = max(maxDepth, AerialHiZMax.Load(int3(clamp(centerTap + int2(dx, dy), int2(0, 0), maxTap), 3u)));
+				}
+			}
+			if (maxDepth < 0.99999) {
+				columnHasSky = false;
+				const float4 maxViewH = mul(FrameBuffer::CameraProjInverse, float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), maxDepth, 1.0));
+				const float maxViewZ = abs(maxViewH.z / max(abs(maxViewH.w), 1e-6));
+				const float maxRayUnits = maxViewZ / max(abs(viewVS.z), 0.25);
+				maxSurfaceKm = min(f.aerialDistance, maxRayUnits * f.unitsToKm * 1.20 + 0.08);
+			}
+		}
+	}
 
 	const float3 origin = float3(0.0, 0.0, Atmosphere::CameraRadius(p));
 	const float3 sunDir = f.skySun;
 	const float3 moonDir = f.moonDirection;
 	const float3 sunE = f.sunIlluminance;
 	const float3 moonE = f.moonIlluminance;
+	const bool hasSun = (sunE.x + sunE.y + sunE.z) > 1e-6;
+	const bool hasMoon = (moonE.x + moonE.y + moonE.z) > 1e-6;
 	const float scale = f.skyRadianceScale;
 	const float maxDistance = f.aerialDistance;
 	const float sunCos = dot(view, sunDir);
@@ -168,6 +210,12 @@ RWTexture2D<float4> OutSkyShadow : register(u2);
 	float tSlice = 0.0;
 	for (uint k = 0; k < depth; ++k) {
 		const float nextSlice = maxDistance * ((k + 1.0) / depth) * ((k + 1.0) / depth);
+		if (!columnHasSky && k >= 1u && tSlice > maxSurfaceKm) {
+			OutAerial[uint3(a_id, k)] = float4(luminance * scale, dot(throughput, 1.0 / 3.0));
+			OutFarFog[uint3(a_id, k)] = float4(fogLuminance, fogTransmittance);
+			tSlice = nextSlice;
+			continue;
+		}
 		const float halfDt = 0.5 * (nextSlice - tSlice);
 		[unroll] for (uint sub = 0; sub < 2; ++sub)
 		{
@@ -187,36 +235,48 @@ RWTexture2D<float4> OutSkyShadow : register(u2);
 			const float3 totalExtinction = max(mBase.extinction + subMieE, 1e-6);
 			const float3 totalScattering = mBase.scattering + subMieS;
 			const float3 stepTransmittance = exp(-(mBase.extinction + subMieE) * halfDt);
-			const float3 clearExtinction = max(mBase.extinction, 1e-6);
-			const float3 clearStepTransmittance = exp(-mBase.extinction * halfDt);
-			const float sunMu = dot(up, sunDir);
-			const float moonMu = dot(up, moonDir);
-			const float clouds = Atmosphere::BeerCloudShadow(BeerShadowMap, LutSampler, BsmAnchor, BsmRight, BsmUp, BsmLight,
-				atmShadowStrength, view * tMid, Atmosphere::DeckShadow(f, atmHeight, f.deckSun.x));
-			const float3 sunTrans = Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, radius, sunMu);
-			const float3 moonTrans = Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, radius, moonMu);
-			const float3 sunUnshadowed = sunTrans * sunE;
-			const float3 moonUnshadowed = moonTrans * moonE;
-			const float3 moonLight = moonUnshadowed * Atmosphere::DeckShadow(f, atmHeight, f.deckMoon.x);
-			const float3 clearMultiple = (Atmosphere::MultiScattering(MultiScatteringLut, LutSampler, p, radius, sunMu) * sunE +
-											 Atmosphere::MultiScattering(MultiScatteringLut, LutSampler, p, radius, moonMu) * moonE) *
-			                                 p.multiScattering +
-			                             airglowMultiple;
+			float3 sunTrans = 0.0;
+			float3 moonTrans = 0.0;
+			float3 sunUnshadowed = 0.0;
+			float3 moonUnshadowed = 0.0;
+			float3 moonLight = 0.0;
+			float clouds = 1.0;
+			float3 multiAccum = 0.0;
+			if (hasSun) {
+				const float sunMu = dot(up, sunDir);
+				clouds = Atmosphere::BeerCloudShadow(BeerShadowMap, LutSampler, BsmAnchor, BsmRight, BsmUp, BsmLight,
+					atmShadowStrength, view * tMid, Atmosphere::DeckShadow(f, atmHeight, f.deckSun.x));
+				sunTrans = Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, radius, sunMu);
+				sunUnshadowed = sunTrans * sunE;
+				multiAccum += Atmosphere::MultiScattering(MultiScatteringLut, LutSampler, p, radius, sunMu) * sunE;
+			}
+			if (hasMoon) {
+				const float moonMu = dot(up, moonDir);
+				moonTrans = Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, radius, moonMu);
+				moonUnshadowed = moonTrans * moonE;
+				moonLight = moonUnshadowed * Atmosphere::DeckShadow(f, atmHeight, f.deckMoon.x);
+				multiAccum += Atmosphere::MultiScattering(MultiScatteringLut, LutSampler, p, radius, moonMu) * moonE;
+			}
+			const float3 clearMultiple = multiAccum * p.multiScattering + airglowMultiple;
 			float3 multiple = clearMultiple;
 			const float localDeckShare = Atmosphere::DeckShareAtHeight(f, atmHeight);
 			if (localDeckShare > 0.0)
 				multiple = lerp(multiple, deckMean, localDeckShare);
-			const float3 singleSun = (mBase.rayleigh * sunRayleigh + (mBase.mie + subMieS) * sunMie) * sunUnshadowed;
-			const float3 singleMoon = (mBase.rayleigh * moonRayleigh + (mBase.mie + subMieS) * moonMie) * moonLight;
+			const float3 singleSun = hasSun ? (mBase.rayleigh * sunRayleigh + (mBase.mie + subMieS) * sunMie) * sunUnshadowed : 0.0;
+			const float3 singleMoon = hasMoon ? (mBase.rayleigh * moonRayleigh + (mBase.mie + subMieS) * moonMie) * moonLight : 0.0;
 			const float3 scattered = singleSun * clouds + singleMoon + totalScattering * multiple;
 			luminance += throughput * (scattered - scattered * stepTransmittance) / totalExtinction;
 			throughput *= stepTransmittance;
-			// Unshadowed clear-sky baseline matching CS_SkyView over [0, aerialDistance] for exact Dome continuity.
-			const float3 clearScattered = (mBase.rayleigh * sunRayleigh + mBase.mie * sunMie) * sunUnshadowed +
-			                              (mBase.rayleigh * moonRayleigh + mBase.mie * moonMie) * moonUnshadowed +
-			                              mBase.scattering * clearMultiple;
-			clearLuminance += clearThroughput * (clearScattered - clearScattered * clearStepTransmittance) / clearExtinction;
-			clearThroughput *= clearStepTransmittance;
+			// Unshadowed clear-sky baseline matching CS_SkyView over [0, aerialDistance] for exact Dome continuity (sky columns only).
+			if (columnHasSky) {
+				const float3 clearExtinction = max(mBase.extinction, 1e-6);
+				const float3 clearStepTransmittance = exp(-mBase.extinction * halfDt);
+				const float3 clearScattered = (hasSun ? (mBase.rayleigh * sunRayleigh + mBase.mie * sunMie) * sunUnshadowed : 0.0) +
+				                              (hasMoon ? (mBase.rayleigh * moonRayleigh + mBase.mie * moonMie) * moonUnshadowed : 0.0) +
+				                              mBase.scattering * clearMultiple;
+				clearLuminance += clearThroughput * (clearScattered - clearScattered * clearStepTransmittance) / clearExtinction;
+				clearThroughput *= clearStepTransmittance;
+			}
 
 			// Weather height fog + droplet fog layer past the near Froxel volume's reach (same FogModel.hlsli formula as FroxelCS).
 			const float fogT0 = max(t0, fogStart);
@@ -272,6 +332,10 @@ RWTexture2D<float4> OutSkyShadow : register(u2);
 	//   L_clear(0..inf) * skyTransRatio + (L_act(0..maxD) - skyTransRatio * L_clear(0..maxD))
 	//   == L_act(0..maxD) + T_act(0..maxD) * L_clear(maxD..inf),
 	// bit-identical to (0, 0, 0, 1) on dry clear skies and seamless against AirOver at every cloud silhouette.
-	const float skyTransRatio = saturate(dot(throughput, 1.0 / 3.0) / max(dot(clearThroughput, 1.0 / 3.0), 1e-4));
-	OutSkyShadow[a_id] = float4((luminance - skyTransRatio * clearLuminance) * scale, skyTransRatio);
+	if (columnHasSky) {
+		const float skyTransRatio = saturate(dot(throughput, 1.0 / 3.0) / max(dot(clearThroughput, 1.0 / 3.0), 1e-4));
+		OutSkyShadow[a_id] = float4((luminance - skyTransRatio * clearLuminance) * scale, skyTransRatio);
+	} else {
+		OutSkyShadow[a_id] = float4(0.0, 0.0, 0.0, 1.0);
+	}
 }

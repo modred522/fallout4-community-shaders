@@ -124,8 +124,16 @@ namespace cs::engine
 	CS_DECLARE_RENDER_HOOK(RegisterPreTonemap);
 	// Logical RenderTargetID feeding ImageSpaceEffectHDR::Render during PreTonemap (kMain if unavailable).
 	[[nodiscard]] std::int32_t GetActiveTonemapSourceTarget() noexcept;
-	// True while executing inside ImageSpaceEffectHDR::Render on the render thread.
+	// True while executing inside ImageSpaceEffectHDR(CS)::Render on the render thread.
 	[[nodiscard]] bool IsInsideTonemap() noexcept;
+
+	// Phase P5-A (V-1 / V-2): When CS SSR/RT Reflections owns deferred reflections, skip the 4 vanilla
+	// ISSSLR passes (Prepass/Raytracing/BlurH/BlurV) while preserving group 11 (BSWATER_SSLR_RAY) & Split Composite.
+	void SetVanillaDeferredSSLRSuppressed(bool a_suppressed) noexcept;
+	[[nodiscard]] bool IsVanillaDeferredSSLRSuppressed() noexcept;
+	// When CS PostProcessing owns HDR exposure & bloom, skip the vanilla ImageSpaceEffectHDR(CS) bloom blur chain.
+	void SetVanillaBloomSuppressed(bool a_suppressed) noexcept;
+	[[nodiscard]] bool IsVanillaBloomSuppressed() noexcept;
 
 	// Right after the engine's tone mapping, on pause frames too. Its target is still bound and holds the scene alone;
 	// a separate upscaler may keep the interface in a layer of its own from here on, and then RT0 never has the scene.
