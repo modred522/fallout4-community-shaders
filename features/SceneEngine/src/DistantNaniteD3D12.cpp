@@ -118,6 +118,7 @@ namespace cs::features::scene_engine
 			a_deferred.EnqueueObject(std::move(resource), a_fence);
 		}
 		byteSize = 0;
+		state = D3D12_RESOURCE_STATE_COMMON;
 	}
 
 	bool DistantNaniteD3D12::IsSupported() noexcept
@@ -912,6 +913,8 @@ namespace cs::features::scene_engine
 			backend.GetD3D12Device()->CreateShaderResourceView(_cellMask.resource.get(), &srvDesc, alloc.cpu);
 			_cellMask.srvIndex = alloc.index;
 			_cellMask.byteSize = cmDesc.Width;
+			_cellMask.state = D3D12_RESOURCE_STATE_COMMON;
+			_uploadedCellMaskGen = 0;
 		}
 
 		if (!_counters.resource &&
@@ -1170,9 +1173,11 @@ namespace cs::features::scene_engine
 				b.srvIndex = render::d3d12::kInvalidDescriptorIndex;
 				b.uavIndex = render::d3d12::kInvalidDescriptorIndex;
 				b.byteSize = 0;
+				b.state = D3D12_RESOURCE_STATE_COMMON;
 			}
 		};
 		retireBuf(_cellMask);
+		_uploadedCellMaskGen = 0;
 		retireBuf(_counters);
 		retireBuf(_indirectArgs);
 		retireBuf(_candidates);
@@ -1262,16 +1267,25 @@ namespace cs::features::scene_engine
 			return out;
 		}
 
-		const std::uint32_t copyWords = a_params.hasCellTransitions ? kCellMaskGpuWords : kCellMaskWords;
+		const bool needCellMaskUpload =
+			(a_params.cellMaskGeneration == 0u) ||
+			(a_params.cellMaskGeneration != _uploadedCellMaskGen) ||
+			(_cellMask.state != D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 		auto cbUpload = backend.Descriptors().AllocateUpload(frameSlot, sizeof(NaniteVisFrameCB), 256);
-		auto cmUpload = backend.Descriptors().AllocateUpload(frameSlot, kCellMaskGpuWords * sizeof(std::uint32_t), 256);
-		if (!cbUpload.Valid() || !cmUpload.Valid()) {
-			return out;
+		decltype(cbUpload) cmUpload{};
+		if (needCellMaskUpload) {
+			const std::uint32_t copyWords = a_params.hasCellTransitions ? kCellMaskGpuWords : kCellMaskWords;
+			cmUpload = backend.Descriptors().AllocateUpload(frameSlot, kCellMaskGpuWords * sizeof(std::uint32_t), 256);
+			if (!cmUpload.Valid()) {
+				return out;
+			}
+			std::memcpy(cmUpload.cpuPtr, a_params.cellMaskData, copyWords * sizeof(std::uint32_t));
+			if (copyWords < kCellMaskGpuWords) {
+				std::memset(static_cast<std::uint8_t*>(cmUpload.cpuPtr) + copyWords * sizeof(std::uint32_t), 0, (kCellMaskGpuWords - copyWords) * sizeof(std::uint32_t));
+			}
 		}
-
-		std::memcpy(cmUpload.cpuPtr, a_params.cellMaskData, copyWords * sizeof(std::uint32_t));
-		if (copyWords < kCellMaskGpuWords) {
-			std::memset(static_cast<std::uint8_t*>(cmUpload.cpuPtr) + copyWords * sizeof(std::uint32_t), 0, (kCellMaskGpuWords - copyWords) * sizeof(std::uint32_t));
+		if (!cbUpload.Valid()) {
+			return out;
 		}
 
 		const bool hasHiZ = a_params.useHiZ && a_params.hiZMax &&
@@ -1363,31 +1377,48 @@ namespace cs::features::scene_engine
 			batch.Use(*_sharedVisClustersTex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			batch.Use(*_sharedVisTex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
-			// Upload 8 KiB LoadedCellMask & prepare per-frame working buffers.
-			const std::uint64_t cmOffset = cmUpload.gpuAddress - backend.Descriptors().UploadBufferGpuBase();
+			// Phase P5-C: Persistent D3D12 resource states across frames (eliminates 8 end-of-frame -> COMMON
+			// barriers + steady-state _cellMask upload/barriers + _candidates/_swVisBuf roundtrip transitions).
 			{
-				const D3D12_RESOURCE_BARRIER initB[4]{
-					MakeTransition(_cellMask.resource.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST),
-					MakeTransition(_counters.resource.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
-					MakeTransition(_candidates.resource.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
-					MakeTransition(_visibleClusters.resource.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+				D3D12_RESOURCE_BARRIER initB[5]{};
+				UINT initCount = 0u;
+				auto pushTrans = [&](BufferSlot& a_slot, D3D12_RESOURCE_STATES a_target) {
+					if (a_slot.state != a_target) {
+						initB[initCount++] = MakeTransition(a_slot.resource.get(), a_slot.state, a_target);
+						a_slot.state = a_target;
+					}
 				};
-				list->ResourceBarrier(4, initB);
+				if (needCellMaskUpload) {
+					pushTrans(_cellMask, D3D12_RESOURCE_STATE_COPY_DEST);
+				}
+				pushTrans(_counters, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				pushTrans(_candidates, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				pushTrans(_visibleClusters, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				if (useSwRaster) {
+					pushTrans(_swVisBuf, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				}
+				if (initCount > 0u) {
+					list->ResourceBarrier(initCount, initB);
+				}
 			}
-			list->CopyBufferRegion(_cellMask.resource.get(), 0, backend.Descriptors().UploadBuffer(), cmOffset, kCellMaskGpuWords * sizeof(std::uint32_t));
-			const auto cmToSrv = MakeTransition(_cellMask.resource.get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-			list->ResourceBarrier(1, &cmToSrv);
+			if (needCellMaskUpload) {
+				const std::uint64_t cmOffset = cmUpload.gpuAddress - backend.Descriptors().UploadBufferGpuBase();
+				list->CopyBufferRegion(_cellMask.resource.get(), 0, backend.Descriptors().UploadBuffer(), cmOffset, kCellMaskGpuWords * sizeof(std::uint32_t));
+				const auto cmToSrv = MakeTransition(_cellMask.resource.get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				list->ResourceBarrier(1, &cmToSrv);
+				_cellMask.state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+				_uploadedCellMaskGen = a_params.cellMaskGeneration;
+			}
 
 			backend.Descriptors().BindGlobalHeaps(list);
 			auto* rootSig = backend.ShaderPipeline().BindlessComputeRootSignature();
 			list->SetComputeRootSignature(rootSig);
 			list->SetComputeRootConstantBufferView(render::d3d12::D3D12ShaderPipeline::kFrameCbv, cbUpload.gpuAddress);
 
-			D3D12_RESOURCE_STATES indirectState = D3D12_RESOURCE_STATE_COMMON;
 			auto copyArgsToIndirect = [&](std::uint64_t a_byteOffset, std::uint64_t a_sizeBytes) {
 				const D3D12_RESOURCE_BARRIER pre[2]{
-					MakeTransition(_counters.resource.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
-					MakeTransition(_indirectArgs.resource.get(), indirectState, D3D12_RESOURCE_STATE_COPY_DEST)
+					MakeTransition(_counters.resource.get(), _counters.state, D3D12_RESOURCE_STATE_COPY_SOURCE),
+					MakeTransition(_indirectArgs.resource.get(), _indirectArgs.state, D3D12_RESOURCE_STATE_COPY_DEST)
 				};
 				list->ResourceBarrier(2, pre);
 				list->CopyBufferRegion(_indirectArgs.resource.get(), a_byteOffset, _counters.resource.get(), a_byteOffset, a_sizeBytes);
@@ -1396,7 +1427,8 @@ namespace cs::features::scene_engine
 					MakeTransition(_indirectArgs.resource.get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT)
 				};
 				list->ResourceBarrier(2, post);
-				indirectState = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
+				_counters.state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+				_indirectArgs.state = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
 			};
 
 			// 1. SM6.6 Wave-Compacted 4-Bucket Culling (Reset -> InstanceCut -> Finalize -> ClusterCull -> DrawArgs)
@@ -1448,25 +1480,21 @@ namespace cs::features::scene_engine
 
 			// 2. Hardware Visibility Buffer Pass (Seed D32_FLOAT Hi-Z + 4-Bucket Mesh Shader or VS ExecuteIndirect!)
 			timer.BeginScope(list, sub->timing, "D3D12::Nanite/RasterHW");
-			D3D12_RESOURCE_STATES countersState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 			const bool needCountersSrv = _meshShadersActive || useSwRaster;
 			{
-				D3D12_RESOURCE_BARRIER preGfx[5]{
-					MakeTransition(_revZTex.resource.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_DEPTH_WRITE),
-					MakeTransition(_payloadTex.resource.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET),
-					MakeTransition(_visibleClusters.resource.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
-					MakeTransition(_counters.resource.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
-					useSwRaster ? MakeTransition(_swVisBuf.resource.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS) : D3D12_RESOURCE_BARRIER{}
+				D3D12_RESOURCE_BARRIER preGfx[4]{
+					MakeTransition(_revZTex.resource.get(), _revZTex.state, D3D12_RESOURCE_STATE_DEPTH_WRITE),
+					MakeTransition(_payloadTex.resource.get(), _payloadTex.state, D3D12_RESOURCE_STATE_RENDER_TARGET),
+					MakeTransition(_visibleClusters.resource.get(), _visibleClusters.state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+					needCountersSrv ? MakeTransition(_counters.resource.get(), _counters.state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) : D3D12_RESOURCE_BARRIER{}
 				};
-				UINT barCount = 3u;
+				_revZTex.state = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+				_payloadTex.state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+				_visibleClusters.state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 				if (needCountersSrv) {
-					++barCount;
-					countersState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+					_counters.state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 				}
-				if (useSwRaster) {
-					preGfx[barCount++] = MakeTransition(_swVisBuf.resource.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-				}
-				list->ResourceBarrier(barCount, preGfx);
+				list->ResourceBarrier(needCountersSrv ? 4u : 3u, preGfx);
 			}
 
 			const D3D12_VIEWPORT vp{
@@ -1553,6 +1581,8 @@ namespace cs::features::scene_engine
 					MakeTransition(_payloadTex.resource.get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
 					useSwRaster ? MakeUavBarrier(_swVisBuf.resource.get()) : D3D12_RESOURCE_BARRIER{}
 				};
+				_revZTex.state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+				_payloadTex.state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 				list->ResourceBarrier(useSwRaster ? 3u : 2u, toExp);
 			}
 			list->SetComputeRootSignature(rootSig);
@@ -1563,18 +1593,7 @@ namespace cs::features::scene_engine
 			list->Dispatch((packedTexW + 7u) / 8u, (a_params.renderHeight + 7u) / 8u, 1u);
 			timer.EndScope(list, sub->timing, "D3D12::Nanite/Export");
 
-			// Return all non-shared per-frame resources to deterministic COMMON baseline state.
-			D3D12_RESOURCE_BARRIER cleanup[8]{
-				MakeTransition(_revZTex.resource.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON),
-				MakeTransition(_payloadTex.resource.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON),
-				MakeTransition(_visibleClusters.resource.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON),
-				MakeTransition(_candidates.resource.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
-				MakeTransition(_cellMask.resource.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON),
-				MakeTransition(_indirectArgs.resource.get(), indirectState, D3D12_RESOURCE_STATE_COMMON),
-				MakeTransition(_counters.resource.get(), countersState, D3D12_RESOURCE_STATE_COMMON),
-				useSwRaster ? MakeTransition(_swVisBuf.resource.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON) : D3D12_RESOURCE_BARRIER{}
-			};
-			list->ResourceBarrier(useSwRaster ? 8u : 7u, cleanup);
+			// Shared D3D11<->D3D12 textures return to COMMON via batch.End(); internal D3D12 buffers keep their persistent states.
 			batch.End();
 		}
 

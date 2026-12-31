@@ -38,6 +38,7 @@ namespace cs::features::scene_engine
 		bool disableCellMask = false;
 		bool hasCellTransitions = false;
 		const std::uint32_t* cellMaskData = nullptr;  // 2048 uints (+ 16 tail uints when hasCellTransitions)
+		std::uint64_t cellMaskGeneration = 0;         // Phase P5-C: skip upload + barriers when unchanged
 		render::d3d12::SharedChannelTexture* nearRevZ = nullptr;
 		render::d3d12::SharedChannelTexture* hiZMax = nullptr;
 		render::d3d12::SharedChannelTexture* sharedAlbedoAtlas = nullptr;  // O2-4: optional zero-copy shared AlbedoAtlas
@@ -104,6 +105,7 @@ namespace cs::features::scene_engine
 			std::uint32_t srvIndex = render::d3d12::kInvalidDescriptorIndex;
 			std::uint32_t uavIndex = render::d3d12::kInvalidDescriptorIndex;
 			std::uint64_t byteSize = 0;
+			D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
 
 			void Retire(render::d3d12::D3D12DeferredReleaseQueue& a_deferred, render::d3d12::D3D12Descriptors& a_desc, std::uint64_t a_fence) noexcept;
 		};
@@ -177,6 +179,7 @@ namespace cs::features::scene_engine
 
 		// Persistent per-frame working buffers
 		BufferSlot _cellMask;
+		std::uint64_t _uploadedCellMaskGen = 0;
 		BufferSlot _counters;
 		BufferSlot _indirectArgs;
 		BufferSlot _candidates;

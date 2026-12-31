@@ -144,6 +144,20 @@ uint LoadTriVertexIndex2D(Texture2D<uint4> triTex, uint firstTriByte, uint verte
 	return (word >> ((byteAddr & 3u) * 8u)) & 0xFFu;
 }
 
+// Phase P5-C: White vertex color (0xFFFFFFFF) fast-path skips 3x pow(2.2) = 6 transcendentals per vertex.
+float4 UnpackVertexColorLinear(uint colorAndFlags)
+{
+	if (colorAndFlags == 0xFFFFFFFFu)
+		return float4(1.0, 1.0, 1.0, 1.0);
+	float4 rawCol = float4(
+						float(colorAndFlags & 0xFFu),
+						float((colorAndFlags >> 8u) & 0xFFu),
+						float((colorAndFlags >> 16u) & 0xFFu),
+						float((colorAndFlags >> 24u) & 0xFFu)) *
+	                (1.0 / 255.0);
+	return float4(pow(max(rawCol.rgb, 0.0), 2.2), rawCol.a);
+}
+
 #endif
 
 #if defined(NANITE_GBUFFER_VS) || defined(NANITE_SHADOW_VS)
@@ -183,6 +197,7 @@ VS_OUTPUT main(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
 	float3 localNormal = UnpackOctNormal8(v.PosZAndNormal);
 
 	// Far-origin precision: subtract EffectivePosAdjust BEFORE affine dot (matches ClusterGBuffer.hlsl).
+	// Static Nanite instances satisfy prevWorldPos == currWorldPos + (EffectivePosAdjust - EffectivePrevPosAdjust).
 	float3 currTrans = float3(
 		inst.Row0.w - EffectivePosAdjust.x,
 		inst.Row1.w - EffectivePosAdjust.y,
@@ -191,15 +206,7 @@ VS_OUTPUT main(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
 		dot(inst.Row0.xyz, localPos) + currTrans.x,
 		dot(inst.Row1.xyz, localPos) + currTrans.y,
 		dot(inst.Row2.xyz, localPos) + currTrans.z);
-
-	float3 prevTrans = float3(
-		inst.Row0.w - EffectivePrevPosAdjust.x,
-		inst.Row1.w - EffectivePrevPosAdjust.y,
-		inst.Row2.w - EffectivePrevPosAdjust.z);
-	float3 prevWorldPos = float3(
-		dot(inst.Row0.xyz, localPos) + prevTrans.x,
-		dot(inst.Row1.xyz, localPos) + prevTrans.y,
-		dot(inst.Row2.xyz, localPos) + prevTrans.z);
+	float3 prevWorldPos = currWorldPos + (EffectivePosAdjust.xyz - EffectivePrevPosAdjust.xyz);
 
 	float4 stdClip = mul(WorldToClip, float4(currWorldPos, 1.0));
 	output.Position = mul(WorldToClipRevZ, float4(currWorldPos, 1.0));
@@ -215,13 +222,7 @@ VS_OUTPUT main(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
 	output.CurrPosAndU = float4(currWorldPos, uv.x);
 	output.PrevPosAndV = float4(prevWorldPos, uv.y);
 
-	float4 rawCol = float4(
-						float(v.ColorAndFlags & 0xFFu),
-						float((v.ColorAndFlags >> 8u) & 0xFFu),
-						float((v.ColorAndFlags >> 16u) & 0xFFu),
-						float((v.ColorAndFlags >> 24u) & 0xFFu)) *
-	                (1.0 / 255.0);
-	output.VertexColor = float4(pow(max(rawCol.rgb, 0.0), 2.2), rawCol.a);
+	output.VertexColor = UnpackVertexColorLinear(v.ColorAndFlags);
 	output.MaterialId = ((cl.TriCountMatFlags >> 16u) & 0xFFFFu) | (ditherCode << 16u);
 	return output;
 }
@@ -404,17 +405,12 @@ VIS_PS_OUTPUT main(float4 pos : SV_POSITION)
 		inst.Row0.w - EffectivePosAdjust.x,
 		inst.Row1.w - EffectivePosAdjust.y,
 		inst.Row2.w - EffectivePosAdjust.z);
-	float3 prevTrans = float3(
-		inst.Row0.w - EffectivePrevPosAdjust.x,
-		inst.Row1.w - EffectivePrevPosAdjust.y,
-		inst.Row2.w - EffectivePrevPosAdjust.z);
 
 	float3 wp[3];
-	float3 pwp[3];
 	float4 cp[3];
 	float3 vn[3];
 	float2 uvs[3];
-	float4 vcol[3];
+	uint vcolRaw[3];
 
 	[unroll] for (uint k = 0u; k < 3u; ++k)
 	{
@@ -427,10 +423,6 @@ VIS_PS_OUTPUT main(float4 pos : SV_POSITION)
 			dot(inst.Row0.xyz, lp) + currTrans.x,
 			dot(inst.Row1.xyz, lp) + currTrans.y,
 			dot(inst.Row2.xyz, lp) + currTrans.z);
-		pwp[k] = float3(
-			dot(inst.Row0.xyz, lp) + prevTrans.x,
-			dot(inst.Row1.xyz, lp) + prevTrans.y,
-			dot(inst.Row2.xyz, lp) + prevTrans.z);
 		cp[k] = mul(WorldToClipRevZ, float4(wp[k], 1.0));
 
 		float3 wn = normalize(float3(
@@ -439,14 +431,7 @@ VIS_PS_OUTPUT main(float4 pos : SV_POSITION)
 			dot(inst.Row2.xyz, ln)));
 		vn[k] = normalize(mul((float3x3)WorldToView, wn));
 		uvs[k] = float2(f16tof32(v.PackedUV), f16tof32(v.PackedUV >> 16u));
-
-		float4 rawCol = float4(
-							float(v.ColorAndFlags & 0xFFu),
-							float((v.ColorAndFlags >> 8u) & 0xFFu),
-							float((v.ColorAndFlags >> 16u) & 0xFFu),
-							float((v.ColorAndFlags >> 24u) & 0xFFu)) *
-		                (1.0 / 255.0);
-		vcol[k] = float4(pow(max(rawCol.rgb, 0.0), 2.2), rawCol.a);
+		vcolRaw[k] = v.ColorAndFlags;
 	}
 
 	// Pixel-shifted projective-invariant barycentrics (UE5 Nanite formulation):
@@ -500,8 +485,14 @@ VIS_PS_OUTPUT main(float4 pos : SV_POSITION)
 	float2 gradY = duvDy * mipScale;
 
 	float3 currWorldPos = l0 * wp[0] + l1 * wp[1] + l2 * wp[2];
-	float3 prevWorldPos = l0 * pwp[0] + l1 * pwp[1] + l2 * pwp[2];
-	float4 vertexColor = l0 * vcol[0] + l1 * vcol[1] + l2 * vcol[2];
+	float3 prevWorldPos = currWorldPos + (EffectivePosAdjust.xyz - EffectivePrevPosAdjust.xyz);
+	float4 vertexColor = float4(1.0, 1.0, 1.0, 1.0);
+	[branch] if ((vcolRaw[0] & vcolRaw[1] & vcolRaw[2]) != 0xFFFFFFFFu)
+	{
+		vertexColor = l0 * UnpackVertexColorLinear(vcolRaw[0]) +
+		              l1 * UnpackVertexColorLinear(vcolRaw[1]) +
+		              l2 * UnpackVertexColorLinear(vcolRaw[2]);
+	}
 
 	uint albedoSlice = mat.SlicesPacked & 0xFFFFu;
 	uint normalSlice = (mat.SlicesPacked >> 16u) & 0xFFFFu;

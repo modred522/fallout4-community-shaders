@@ -1041,7 +1041,11 @@ namespace cs::features
 			.Field("p5b_v6_duplicate_casters_skipped", vPerf.v6DuplicateCastersSkipped)
 			.Field("p5b_v7_vanilla_rain_batched_frames", engine::GetVanillaRainBatchedFrames())
 			.Field("p5b_v10_precull_empty_plugin_skips", vPerf.v10PreCullEmptyPluginSkips)
-			.Field("p5b_v10_decal_fast_sorts", vPerf.v10DecalFastSorts);
+			.Field("p5b_v10_decal_fast_sorts", vPerf.v10DecalFastSorts)
+			.Field("p5c_v8_shadow_cache_hits", vPerf.v8ShadowCacheHits)
+			.Field("p5c_v8_ring_batches", vPerf.v8RingBatches)
+			.Field("p5c_v8_ring_draws_packed", vPerf.v8RingDrawsPacked)
+			.Field("p5c_v8_zprepass_pscb_skips", vPerf.v8ZPrepassPsCbSkips);
 		render::profiling::CollectPassTimings(a_sink, *this);
 	}
 }
