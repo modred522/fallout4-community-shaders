@@ -289,7 +289,15 @@ namespace FO4PBR
 		const float spec = saturate(a_specMask);
 		const float gloss = saturate(a_gloss);
 
-		s.roughness = clamp((1.0 - gloss) * RoughnessScale(), 0.04, 1.0);
+		// FO4 vanilla _s.G authors Blinn-Phong gloss (n = exp2(10*g + 1), max n = 2048 -> GGX r = 0.177).
+		// Keep linear (1 - gloss) on matte surfaces (g <= 0.70) and smoothly respect the physical Blinn-Phong
+		// GGX equivalence floor at high gloss (matching DFComposite.hlsl & RtCommon.hlsli) so 8-bit BC5 normal
+		// maps on satin appliances/metals never collapse to an unphysical 0.04 mirror lobe.
+		const float rLin = 1.0 - gloss;
+		const float rBp = pow(2.0 / (exp2(10.0 * gloss + 1.0) + 2.0), 0.25);
+		const float rH = max(0.06 - abs(rLin - rBp), 0.0) * (1.0 / 0.06);
+		const float baseRoughness = max(rLin, rBp) + rH * rH * 0.015;
+		s.roughness = clamp(baseRoughness * RoughnessScale(), 0.04, 1.0);
 		s.dielectricF0 = clamp(0.20 * spec, 0.02, 0.08);
 		s.materialAO = 1.0;
 		s.layerWeight = 0.0;
@@ -426,6 +434,23 @@ namespace FO4PBR
 	}
 
 #ifdef FO4_PBR_PREPASS
+	// Geometric + normal-map specular antialiasing (Kaplanyan 2016 / Tokuyoshi & Kaplanyan 2019,
+	// matching UE 5.6 NormalCurvatureToRoughness & FO4 SkinMicro::SpecularAA).
+	// ComputeNormalVariance must be called in uniform pixel-shader control flow (outside [branch]).
+	float ComputeNormalVariance(float3 a_normalVS)
+	{
+		const float3 dndx = ddx(a_normalVS);
+		const float3 dndy = ddy(a_normalVS);
+		return min(0.5 * (dot(dndx, dndx) + dot(dndy, dndy)), 0.18);
+	}
+
+	float ApplySpecularAA(float a_roughness, float a_kernelRoughness2)
+	{
+		const float alpha = a_roughness * a_roughness;
+		const float filteredAlpha2 = saturate(alpha * alpha + a_kernelRoughness2);
+		return clamp(pow(filteredAlpha2, 0.25), 0.04, 1.0);
+	}
+
 	// Optional per-material POM height multiplier from L2 Sidecar JSON ("parallaxScale": 0 disables POM).
 	float GetParallaxScale(float a_laneW)
 	{

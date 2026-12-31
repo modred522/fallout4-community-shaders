@@ -356,6 +356,26 @@ float3 CameraWorldOrigin(RtFrameCB cam)
 		cam.ViewToWorld[2].w + cam.PosAdjust.z);
 }
 
+// Exact inverse of ViewPosToAbsWorld (ViewToWorld[0..2].xyz rows form an orthonormal 3x3 basis).
+float3 AbsWorldToViewPos(RtFrameCB cam, float3 worldPosAbs)
+{
+	float3 d = worldPosAbs - CameraWorldOrigin(cam);
+	return cam.ViewToWorld[0].xyz * d.x +
+	       cam.ViewToWorld[1].xyz * d.y +
+	       cam.ViewToWorld[2].xyz * d.z;
+}
+
+// Exact inverse of ReconstructViewPos: projects view-space position to current-frame normalized UV [0..1].
+bool ProjectViewPosToCurrUV(RtFrameCB cam, float3 viewPos, out float2 outUV)
+{
+	outUV = 0.0;
+	if (viewPos.z <= cam.DepthParams.y)
+		return false;
+	float2 rayXY = viewPos.xy / viewPos.z;
+	outUV = (rayXY - cam.ProjMulAdd.zw) / cam.ProjMulAdd.xy;
+	return all(outUV >= 0.002) && all(outUV <= 0.998);
+}
+
 // Exact FO4 Sphere-Map view normal decode (package/Shaders/FO4/GBuffer.hlsli — NEVER Skyrim octahedral!).
 float3 DecodeFO4ViewNormal(float2 encoded)
 {

@@ -173,7 +173,12 @@ namespace cs::features::ray_tracing
 			std::uint32_t cacheSlotsUav = kInvalidDescriptorIndex;
 			std::uint32_t outRawUav = kInvalidDescriptorIndex;
 			std::uint32_t flags = 0;
-			std::uint32_t pad[11]{};
+			std::uint32_t lightGridSrv = kInvalidDescriptorIndex;
+			float gridOriginX = 0.0f;
+			float gridOriginY = 0.0f;
+			float gridOriginZ = 0.0f;
+			float gridInvCellSize = 0.0f;
+			std::uint32_t pad[6]{};
 		};
 		static_assert(sizeof(GiTraceRC) == 64);
 
@@ -187,7 +192,12 @@ namespace cs::features::ray_tracing
 			std::uint32_t flags = 0;
 			float maxRoughness = 0.55f;
 			float maxDistUnits = 28000.0f;
-			std::uint32_t pad[8]{};
+			std::uint32_t lightGridSrv = kInvalidDescriptorIndex;
+			float gridOriginX = 0.0f;
+			float gridOriginY = 0.0f;
+			float gridOriginZ = 0.0f;
+			float gridInvCellSize = 0.0f;
+			std::uint32_t pad[3]{};
 		};
 		static_assert(sizeof(ReflTraceRC) == 64);
 
@@ -2028,6 +2038,11 @@ namespace cs::features::ray_tracing
 			grc.cacheSlotsUav = _cacheSlots.uav;
 			grc.outRawUav = _giRaw.uav;
 			grc.flags = a_s.HalfResGi ? 1u : 0u;
+			grc.lightGridSrv = lightGridBuilt ? _lightGridSrv[a_frameSlot] : kInvalidDescriptorIndex;
+			grc.gridOriginX = gridOriginX;
+			grc.gridOriginY = gridOriginY;
+			grc.gridOriginZ = gridOriginZ;
+			grc.gridInvCellSize = lightGridBuilt ? gridInvCell : 0.0f;
 			a_list4->SetPipelineState(_giTracePso);
 			a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &grc, 0);
 			a_list4->Dispatch(gx, gy, 1);
@@ -2146,6 +2161,11 @@ namespace cs::features::ray_tracing
 			rrc.flags = a_s.HalfResReflections ? 1u : 0u;
 			rrc.maxRoughness = std::clamp(a_s.ReflectionMaxRoughness, 0.15f, 0.85f);
 			rrc.maxDistUnits = std::clamp(a_s.ReflectionMaxDistM, 50.0f, 1500.0f) * kUnitsPerMeter;
+			rrc.lightGridSrv = lightGridBuilt ? _lightGridSrv[a_frameSlot] : kInvalidDescriptorIndex;
+			rrc.gridOriginX = gridOriginX;
+			rrc.gridOriginY = gridOriginY;
+			rrc.gridOriginZ = gridOriginZ;
+			rrc.gridInvCellSize = lightGridBuilt ? gridInvCell : 0.0f;
 			a_list4->SetPipelineState(_reflTracePso);
 			a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &rrc, 0);
 			a_list4->Dispatch(gx, gy, 1);

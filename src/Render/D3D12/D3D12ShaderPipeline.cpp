@@ -1,5 +1,6 @@
 #include "Render/D3D12/D3D12ShaderPipeline.h"
 
+#include <atomic>
 #include <cstring>
 #include <format>
 #include <fstream>
@@ -68,6 +69,7 @@ namespace cs::render::d3d12
 		constexpr GUID kIidDxcBlobUtf8{ 0x3da636c9, 0xba71, 0x4024, { 0xa3, 0x01, 0x30, 0xcb, 0xf1, 0x25, 0x30, 0x5b } };
 		constexpr GUID kIidDxcCompiler3{ 0x228b4687, 0x5a6a, 0x4730, { 0x90, 0x0c, 0x97, 0x02, 0xb2, 0x20, 0x3f, 0x54 } };
 		constexpr GUID kIidDxcUtils{ 0x4605c4cb, 0x2019, 0x492a, { 0xad, 0xa4, 0x65, 0xf2, 0x0b, 0xb7, 0xd6, 0x7f } };
+		constexpr GUID kIidDxcIncludeHandler{ 0x7f61fc7d, 0x950d, 0x467f, { 0xb3, 0xe3, 0x3c, 0x02, 0xbc, 0x1c, 0x5d, 0x80 } };
 
 		struct MinDxcBuffer
 		{
@@ -131,6 +133,83 @@ namespace cs::render::d3d12
 		};
 
 		using PFN_DxcCreateInstance = HRESULT(WINAPI*)(REFCLSID, REFIID, void**);
+
+		// USVFS-safe IDxcIncludeHandler: dxcompiler.dll's CreateDefaultIncludeHandler fails to resolve relative
+		// #include headers inside MO2 virtualized Data\Shaders\ directories; std::ifstream reads them reliably.
+		class LocalFileIncludeHandler final : public IMinDxcIncludeHandler
+		{
+		public:
+			LocalFileIncludeHandler(
+				IMinDxcUtils* a_utils,
+				std::filesystem::path a_parentDir,
+				std::filesystem::path a_shaderRoot) noexcept :
+				_parentDir(std::move(a_parentDir)),
+				_shaderRoot(std::move(a_shaderRoot))
+			{
+				_utils.copy_from(a_utils);
+			}
+
+			HRESULT STDMETHODCALLTYPE QueryInterface(REFIID a_riid, void** a_ppvObject) override
+			{
+				if (!a_ppvObject) {
+					return E_POINTER;
+				}
+				if (IsEqualGUID(a_riid, IID_IUnknown) || IsEqualGUID(a_riid, kIidDxcIncludeHandler)) {
+					*a_ppvObject = static_cast<IMinDxcIncludeHandler*>(this);
+					AddRef();
+					return S_OK;
+				}
+				*a_ppvObject = nullptr;
+				return E_NOINTERFACE;
+			}
+
+			ULONG STDMETHODCALLTYPE AddRef() override
+			{
+				return ++_refs;
+			}
+
+			ULONG STDMETHODCALLTYPE Release() override
+			{
+				const ULONG remaining = --_refs;
+				if (remaining == 0) {
+					delete this;
+				}
+				return remaining;
+			}
+
+			HRESULT STDMETHODCALLTYPE LoadSource(LPCWSTR a_filename, IMinDxcBlob** a_ppIncludeSource) override
+			{
+				if (!a_filename || !a_ppIncludeSource || !_utils) {
+					return E_INVALIDARG;
+				}
+				*a_ppIncludeSource = nullptr;
+				std::wstring rel(a_filename);
+				while (rel.starts_with(L"./") || rel.starts_with(L".\\")) {
+					rel.erase(0, 2);
+				}
+				const std::filesystem::path inc(rel);
+				const std::filesystem::path candidates[] = {
+					inc,
+					_parentDir / inc,
+					_shaderRoot / inc,
+					_parentDir / inc.filename()
+				};
+				std::vector<std::uint8_t> bytes;
+				for (const auto& candidate : candidates) {
+					if (!candidate.empty() && ReadFileBytes(candidate, bytes)) {
+						return _utils->CreateBlob(
+							bytes.data(), static_cast<UINT32>(bytes.size()), CP_UTF8, a_ppIncludeSource);
+					}
+				}
+				return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+			}
+
+		private:
+			std::atomic<ULONG> _refs{ 1 };
+			winrt::com_ptr<IMinDxcUtils> _utils;
+			std::filesystem::path _parentDir;
+			std::filesystem::path _shaderRoot;
+		};
 
 		HMODULE TryLoadOptionalDxcompiler() noexcept
 		{
@@ -407,7 +486,7 @@ namespace cs::render::d3d12
 			return false;
 		}
 		winrt::com_ptr<IMinDxcIncludeHandler> includeHandler;
-		(void)utils->CreateDefaultIncludeHandler(includeHandler.put());
+		includeHandler.attach(new LocalFileIncludeHandler(utils.get(), a_hlslPath.parent_path(), _shaderRoot));
 
 		const std::wstring entryW = Utf8ToWide(a_entryPoint);
 		const std::wstring targetW = Utf8ToWide(a_targetProfile);

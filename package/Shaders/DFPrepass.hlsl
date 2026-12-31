@@ -1975,6 +1975,8 @@ struct PS_OUTPUT
 	// Unified Metallic-Roughness PBR:
 	// Canonicalizes L0 vanilla assets, reads L1 *_orm.dds/*_pbr.dds directly (lane w == 16), and applies
 	// L2 Data\PBRMaterials\*.json overrides (lane w >= 17) into one single physical G-Buffer layout.
+	// Screen-space normal variance is evaluated in uniform control flow for Kaplanyan/Tokuyoshi Specular AA.
+	const float pbrSpecAA = FO4PBR::ComputeNormalVariance(nWorldFromTBN);
 #		if BLEND
 		[branch] if (FO4PBR::UseUnifiedAtPixel(input.position.xy))
 		{
@@ -1983,8 +1985,9 @@ struct PS_OUTPUT
 			const float pbrEnvScale = pbrHasEnv ? max(matVal, 0.0) : 0.0;
 			const FO4PBR::Surface pbr = FO4PBR::CanonicalizeVanilla(
 				output.albedo.xyz, output.auxA.x, output.auxA.y, pbrHasEnv, pbrEnvScale);
+			const float aaRough = FO4PBR::ApplySpecularAA(pbr.roughness, pbrSpecAA);
 			output.albedo.xyz = pbr.baseColor;
-			output.auxA.xyz = float3(pbr.roughness, pbr.metallic, pbr.materialAO);
+			output.auxA.xyz = float3(aaRough, pbr.metallic, pbr.materialAO);
 			output.material.x = FO4PBR::EncodeDielectricF0(pbr.dielectricF0);
 		}
 #		else
@@ -2005,7 +2008,7 @@ struct PS_OUTPUT
 			pbr.auxTint = landPbrAuxTint;
 			pbr.materialClass = (landPbrMaxAdvWeight >= 0.45) ? landPbrClass : FO4PBR::kClassDefaultLit;
 #				else
-			const FO4PBR::Surface pbr = FO4PBR::CanonicalizeVanilla(
+			FO4PBR::Surface pbr = FO4PBR::CanonicalizeVanilla(
 				output.albedo.xyz, pbrGloss, pbrSpec, false, 0.0, false);
 #				endif
 #			else
@@ -2043,6 +2046,9 @@ struct PS_OUTPUT
 				pbr.roughness = lodLandBakedRoughness;
 #				endif
 #			endif
+			pbr.roughness = FO4PBR::ApplySpecularAA(pbr.roughness, pbrSpecAA);
+			if (FO4PBR::IsClearCoat(pbr.materialClass))
+				pbr.auxRoughness = FO4PBR::ApplySpecularAA(pbr.auxRoughness, pbrSpecAA);
 			output.albedo.xyz = pbr.baseColor;
 			output.albedo.w = pbr.layerWeight;
 			output.auxA = float4(pbr.roughness, pbr.metallic, pbr.materialAO, pbr.materialClass);

@@ -606,6 +606,8 @@ struct PS_OUTPUT
 #	endif
 
 		// Unified Metallic-Roughness PBR (100% shared FO4PBR kernel across L0/L1/L2; skips 253/255 foliage matching DFPrepass).
+		// Screen-space normal variance is evaluated in uniform control flow for Kaplanyan/Tokuyoshi Specular AA.
+		const float pbrSpecAA = FO4PBR::ComputeNormalVariance(nView);
 		[branch] if (!wroteFoliageClass && FO4PBR::UseUnifiedAtPixel(input.Position.xy))
 		{
 			const float pbrLane = slotRec.WetnessAndPbr.z;
@@ -629,6 +631,9 @@ struct PS_OUTPUT
 				pbr = FO4PBR::CanonicalizeVanilla(
 					output.Albedo.xyz, gloss, specMask, hasEnv, envScale, pbrAllowConductor, pbrMatSample.x);
 			}
+			pbr.roughness = FO4PBR::ApplySpecularAA(pbr.roughness, pbrSpecAA);
+			if (FO4PBR::IsClearCoat(pbr.materialClass))
+				pbr.auxRoughness = FO4PBR::ApplySpecularAA(pbr.auxRoughness, pbrSpecAA);
 			output.Albedo = float4(pbr.baseColor, pbr.layerWeight);
 			output.AuxA = float4(pbr.roughness, pbr.metallic, pbr.materialAO, pbr.materialClass);
 			output.Material = float4(FO4PBR::EncodeDielectricF0(pbr.dielectricF0), pbr.auxRoughness, pbr.auxTint, 0.0);
