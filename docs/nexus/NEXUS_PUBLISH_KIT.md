@@ -15,7 +15,7 @@
   ```
 - **Recommended Tags（推荐标签）**：
   `Shaders`, `Graphics`, `Lighting`, `Ray Tracing`, `Performance`, `Optimization`, `Precombines`, `Previs`, `Water`, `Weather`, `Volumetric Clouds`, `PBR`, `F4SE`, `High FPS`, `Night Vision`, `Thermal Vision`, `English`, `Chinese`
-- **Description（正文）**：直接完整复制 [`docs/nexus/description.bbcode`](description.bbcode) 全部内容（上传完宣传片到 YouTube 后，把第 6 行替换成 `[youtube]你的视频ID[/youtube]`）。
+- **Description（正文）**：直接完整复制 [`docs/nexus/description.bbcode`](description.bbcode) 全部内容（顶部已嵌入官方宣传片 `[youtube]mMChs9gBpQo[/youtube]`）。
 
 ---
 
@@ -139,4 +139,4 @@ Before posting a bug report or question, please check these 6 quick points:
 
 ## 8. 封面图与图库
 
-宣传片与 N 网封面/图库截图由宣传片会话另行产出与整理；上传 YouTube 宣传片后，将 `docs/nexus/description.bbcode` 顶部的 `[youtube]YOUR_YOUTUBE_VIDEO_ID[/youtube]` 替换为实际视频 ID 即可。
+宣传片与 N 网封面/图库截图由宣传片会话另行产出与整理；官方宣传片已嵌入正文（`https://youtu.be/mMChs9gBpQo` → `[youtube]mMChs9gBpQo[/youtube]`）。
