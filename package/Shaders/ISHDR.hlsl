@@ -175,7 +175,9 @@ float4 main(PS_INPUT input) : SV_Target0
 #		ifdef POSTPROCESS
 	// Post Processing meters, blooms and grades instead; HDR output keeps the native curve on its exposure.
 	const bool postProcess = PostProcess::Active();
-	const float2 ppScreenUV = input.Position.xy / max(PPLocal3.xy, float2(1.0, 1.0));
+	// PPSplit.yz holds (1/outputW, 1/outputH); input.Position.xy is in output pixels, so this stays [0, 1]
+	// under both native rendering and DLSS/FSR upscaling (PPLocal3.xy holds render-res dims for the local grid).
+	const float2 ppScreenUV = input.Position.xy * PPSplit.yz;
 	if (postProcess)
 		exposed = PostProcess::Expose(scene, input.TexCoord * BloomUvScale, ppScreenUV.x);
 #		endif

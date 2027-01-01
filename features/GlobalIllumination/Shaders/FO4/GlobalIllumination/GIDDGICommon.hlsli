@@ -323,6 +323,8 @@ float4 GiSampleCascadeAir(
 
 	float3 sumIrradiance = 0.0;
 	float sumWeight = 0.0;
+	float sumVis = 0.0;
+	float sumTri = 0.0;
 
 	[loop] for (uint i = 0u; i < 8u; ++i)
 	{
@@ -355,6 +357,14 @@ float4 GiSampleCascadeAir(
 			chebyshev = variance / (variance + diff * diff + 1e-4);
 			chebyshev = max(chebyshev * chebyshev * chebyshev, 0.0);
 		}
+		// Majercik 2019 crush threshold: drive wall-occluded probes toward 0 instead of letting 1e-6/1e-6 cancel out.
+		const float kCrushThreshold = 0.2;
+		if (chebyshev < kCrushThreshold) {
+			chebyshev *= (chebyshev * chebyshev) / (kCrushThreshold * kCrushThreshold);
+		}
+
+		sumVis += trilinear * chebyshev;
+		sumTri += trilinear;
 
 		float weight = max(trilinear * chebyshev, 1e-6);
 		float2 bounceUV = GiProbeOctUV(atlasCoord, a_sampleDirWS, kGiBounceInner, kGiBounceTile, kInvBounceDims);
@@ -364,11 +374,13 @@ float4 GiSampleCascadeAir(
 		sumWeight += weight;
 	}
 
-	if (sumWeight <= 1e-5)
+	if (sumWeight <= 1e-5 || sumTri <= 1e-5)
 		return float4(0.0, 0.0, 0.0, 0.0);
 
+	// Attenuate by mean Chebyshev visibility so fully wall-occluded dark corners do not inherit adjacent hall radiance.
+	float visAtten = smoothstep(0.02, 0.35, saturate(sumVis / sumTri));
 	float3 blended = sumIrradiance / sumWeight;
-	return float4(blended * blended, sumWeight);
+	return float4((blended * blended) * visAtten, sumWeight);
 }
 
 float3 GiSampleAirIrradiance(

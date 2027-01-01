@@ -252,7 +252,7 @@ namespace cs::baker
 			a_mat.uvScale[0] = (std::fabs(uvScale[0]) > 1e-4f) ? uvScale[0] : 1.0f;
 			a_mat.uvScale[1] = (std::fabs(uvScale[1]) > 1e-4f) ? uvScale[1] : 1.0f;
 			a_mat.alphaTest = (alphaTest != 0);
-			a_mat.alphaTestRef = std::clamp(static_cast<float>(alphaTestRef) / 255.0f, 0.05f, 0.95f);
+			a_mat.alphaTestRef = std::clamp(static_cast<float>(alphaTestRef) / 255.0f, 1.0f / 255.0f, 0.98f);
 			a_mat.twoSided = (twoSided != 0);
 			a_mat.grayscaleToPaletteColor = (grayscaleToPaletteColor != 0);
 

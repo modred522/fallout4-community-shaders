@@ -933,15 +933,16 @@ namespace cs::weather
 		if (!weather)
 			return info;
 		const auto& w = *weather;
-		const auto readLuma = [&](std::size_t a_time) {
+		const auto readRgb = [&](std::size_t a_time, float (&a_rgb)[3]) {
 			const auto packed = w.colorData[RE::TESWeather::kEffectLighting][a_time];
-			const float r = static_cast<float>(packed & 0xFFu) / 255.0f;
-			const float g = static_cast<float>((packed >> 8) & 0xFFu) / 255.0f;
-			const float b = static_cast<float>((packed >> 16) & 0xFFu) / 255.0f;
-			return 0.2126f * r + 0.7152f * g + 0.0722f * b;
+			a_rgb[0] = static_cast<float>(packed & 0xFFu) / 255.0f;
+			a_rgb[1] = static_cast<float>((packed >> 8) & 0xFFu) / 255.0f;
+			a_rgb[2] = static_cast<float>((packed >> 16) & 0xFFu) / 255.0f;
+			return 0.2126f * a_rgb[0] + 0.7152f * a_rgb[1] + 0.0722f * a_rgb[2];
 		};
-		const float dayLuma = readLuma(static_cast<std::size_t>(RE::TESWeather::ColorTime::kDay));
-		const float nightLuma = readLuma(static_cast<std::size_t>(RE::TESWeather::ColorTime::kNight));
+		float dayRgb[3]{}, nightRgb[3]{};
+		const float dayLuma = readRgb(static_cast<std::size_t>(RE::TESWeather::ColorTime::kDay), dayRgb);
+		const float nightLuma = readRgb(static_cast<std::size_t>(RE::TESWeather::ColorTime::kNight), nightRgb);
 		// Captures 100% of daylight window/bounce regions (FXLightRegionSunlight*, FXConcordSky: day >= 0.77,
 		// night/day <= 0.35) while excluding inverted night lamps (day=0, night=1), underground Institute fake sky
 		// (ratio=0.62), and Glowing Sea audio regions (day=0.25).
@@ -949,6 +950,8 @@ namespace cs::weather
 			info.isDaylight = true;
 			info.dayLuma = dayLuma;
 			info.nightRatio = nightLuma / dayLuma;
+			for (int c = 0; c < 3; ++c)
+				info.dayChroma[c] = std::clamp(dayRgb[c] / dayLuma, 0.5f, 1.5f);
 		}
 		return info;
 	}

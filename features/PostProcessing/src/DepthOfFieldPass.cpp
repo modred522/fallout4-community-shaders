@@ -277,11 +277,11 @@ namespace cs::features::post_processing
 		_cb->Update(cbData);
 
 		{
-			cs::engine::ComputeOMScope omScope(a_context, 17, 2, 2, 1);
+			cs::engine::ComputeOMScope omScope(a_context, 17, 2, 2, 2);
 			ID3D11Buffer* cb = _cb->CB();
 			a_context->CSSetConstantBuffers(1, 1, &cb);
-			ID3D11SamplerState* sampler = cs::render::GetLinearClampSampler();
-			a_context->CSSetSamplers(0, 1, &sampler);
+			ID3D11SamplerState* samplers[2]{ cs::render::GetLinearClampSampler(), cs::render::GetPointClampSampler() };
+			a_context->CSSetSamplers(0, 2, samplers);
 
 			std::array<ID3D11ShaderResourceView*, 17> srvs{};
 			std::array<ID3D11UnorderedAccessView*, 2> uavs{};

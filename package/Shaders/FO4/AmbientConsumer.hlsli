@@ -15,13 +15,25 @@
 namespace FO4Ambient
 {
 	// Phase 4 Interior Ambient Decoupling: when real-time interior GI and DecoupleInteriorAmbient are active,
-	// scales Bethesda's static uniform DALC down to GIInteriorParams.x (Choice A default 0.22) so real DDGI +
-	// Near-Field bounce & synced Phase 3 windows own indirect light while preserving level hue & shadow readability.
+	// scales bright flat Bethesda DALC down to GIInteriorParams.x (default 0.22) so real DDGI/RTGI bounce owns
+	// indirect light, while preserving a higher share of dark, chromatic level-authored DALC (e.g. Cabot House
+	// cool teal DALC counterbalancing warm lamps) so signature room hues survive without lifting shadow floors.
 	// Strictly 1.0 outdoors or whenever the opt-in toggle is off.
-	float InteriorFloorScale()
+	float InteriorFloorScale(float3 a_ambient)
 	{
 #ifdef FO4CS_SUBSTRATE
-		[branch] if (SharedData::InInterior && ((asuint(FO4SharedData::GIParams.w) & 32u) != 0u)) return saturate(FO4SharedData::GIInteriorParams.x);
+		[branch] if (SharedData::InInterior && ((asuint(FO4SharedData::GIParams.w) & 32u) != 0u))
+		{
+			const float floorMin = saturate(FO4SharedData::GIInteriorParams.x);
+			const float maxC = max(a_ambient.r, max(a_ambient.g, a_ambient.b));
+			const float minC = min(a_ambient.r, min(a_ambient.g, a_ambient.b));
+			const float sat = (maxC > 1e-5) ? saturate((maxC - minC) / maxC) : 0.0;
+			const float luma = dot(a_ambient, float3(0.2126, 0.7152, 0.0722));
+			// Retain more of intentionally tinted dark DALCs (luma <= 0.025, high chroma) while still crushing
+			// neutral or bright washed-out vanilla ambient down to floorMin.
+			const float chromaProtect = sat * (1.0 - smoothstep(0.015, 0.06, luma));
+			return lerp(floorMin, min(floorMin + 0.33, 0.58), chromaProtect);
+		}
 #endif
 		return 1.0;
 	}
@@ -35,13 +47,13 @@ namespace FO4Ambient
 			vanillaAmbient *= saturate(0.5 + 0.5 * normalWS.z);
 		}
 #endif
-		return FO4_AMBIENT_SKYLIGHTING(FO4_AMBIENT_VANILLA_DIFFUSE(vanillaAmbient, normalView)) * InteriorFloorScale();
+		return FO4_AMBIENT_SKYLIGHTING(FO4_AMBIENT_VANILLA_DIFFUSE(vanillaAmbient, normalView)) * InteriorFloorScale(vanillaAmbient);
 	}
 
 	// Reflection-direction ambient keeps Skylighting outdoors and matches decoupled interior ambient floor indoors.
 	float3 Specular(float3 vanillaAmbient)
 	{
-		return FO4_AMBIENT_SKYLIGHTING(vanillaAmbient) * InteriorFloorScale();
+		return FO4_AMBIENT_SKYLIGHTING(vanillaAmbient) * InteriorFloorScale(vanillaAmbient);
 	}
 
 #ifdef FO4CS_SUBSTRATE
@@ -83,7 +95,7 @@ namespace FO4Ambient
 			}
 		}
 #	endif
-		return ambient * InteriorFloorScale();
+		return ambient * InteriorFloorScale(vanillaDALC);
 	}
 #endif
 }

@@ -1222,9 +1222,39 @@ namespace cs::features
 					a_context->PSGetShaderResources(sceneSlot, 1, sceneSRV.put());
 					_preTonemapFrame = frameCount;
 					_preTonemapOutputSRV = RunPreTonemapOpticalPasses(a_context, sceneSRV.get(), pipboySRV.get());
+
+					// Re-evaluate Local Exposure / Exposure Fusion on the post-DoF/post-MotionBlur scene so
+					// pre-DoF sharp silhouette luminance ratios are never stamped onto optically blurred pixels.
+					if (_preTonemapOutputSRV && _localProduced && _frame.values.localExposure) {
+						winrt::com_ptr<ID3D11Resource> outRes;
+						_preTonemapOutputSRV->GetResource(outRes.put());
+						if (const auto outTex = outRes.try_as<ID3D11Texture2D>()) {
+							D3D11_TEXTURE2D_DESC outDesc{};
+							outTex->GetDesc(&outDesc);
+							UINT numVP = 1u;
+							D3D11_VIEWPORT vp{};
+							a_context->RSGetViewports(&numVP, &vp);
+							const UINT outActiveW = (numVP > 0u && vp.Width >= 320.0f) ? (std::min)(static_cast<UINT>(vp.Width), outDesc.Width) : outDesc.Width;
+							const UINT outActiveH = (numVP > 0u && vp.Height >= 180.0f) ? (std::min)(static_cast<UINT>(vp.Height), outDesc.Height) : outDesc.Height;
+							cs::engine::ComputeOMScope omScope(a_context, 6, 3, 2, 2);
+							if (_localFusionActive && _fusionSetupCS && _fusionDownsampleCS && _fusionBlendCoarseCS && _fusionBlendLaplacianCS && _fusionBlendFinalCS && _fusionBlend) {
+								ExposureFusion(a_context, _preTonemapOutputSRV, outActiveW, outActiveH, outDesc.Width, outDesc.Height);
+							} else if (!_localFusionActive && _localSetupCS && _localDownsampleCS && _localBlurHCS && _localBlurVCS && _localGridCS && _localLog &&
+									   _localLog->desc.Width == outActiveW && _localLog->desc.Height == outActiveH) {
+								LocalExposure(a_context, _preTonemapOutputSRV, outActiveW, outActiveH);
+							}
+						}
+					}
 				}
 				if (_preTonemapOutputSRV) {
 					cs::engine::OverrideInjectionFrameShaderResource(a_context, sceneSlot, _preTonemapOutputSRV);
+					if (_localProduced) {
+						ID3D11ShaderResourceView* refreshedLocalViews[2]{
+							!_localFusionActive ? _localGridSRV.get() : nullptr,
+							_localFusionActive ? _fusionBlendSRVs[0].get() : _localBlurred->srv.get()
+						};
+						cs::engine::BindInjectionShaderResources(a_context, cs::render::kPostProcessLocalExposureSlot.first, 2, refreshedLocalViews);
+					}
 				}
 			}
 		}

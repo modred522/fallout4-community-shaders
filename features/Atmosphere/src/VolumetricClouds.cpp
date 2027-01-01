@@ -385,17 +385,17 @@ namespace cs::features::atmosphere
 			const D3D11_TEXTURE2D_DESC cube{
 				.Width = kCloudCubeSize,
 				.Height = kCloudCubeSize,
-				.MipLevels = 1,
+				.MipLevels = 0,
 				.ArraySize = 6,
 				.Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
 				.SampleDesc = { 1, 0 },
 				.Usage = D3D11_USAGE_DEFAULT,
-				.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
+				.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS,
 				.CPUAccessFlags = 0,
-				.MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE
+				.MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE | D3D11_RESOURCE_MISC_GENERATE_MIPS
 			};
 			D3D11_SHADER_RESOURCE_VIEW_DESC cubeSRV{ .Format = cube.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBE };
-			cubeSRV.TextureCube = { .MostDetailedMip = 0, .MipLevels = 1 };
+			cubeSRV.TextureCube = { .MostDetailedMip = 0, .MipLevels = static_cast<UINT>(-1) };
 			const D3D11_UNORDERED_ACCESS_VIEW_DESC cubeUAV{
 				.Format = cube.Format,
 				.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY,
@@ -407,9 +407,12 @@ namespace cs::features::atmosphere
 			cs::render::annotation::SetName(_cloudCube.get(), "Atmosphere/CloudCube");
 			D3D11_TEXTURE2D_DESC occlusion = cube;
 			occlusion.Width = occlusion.Height = kOcclusionCubeSize;
+			occlusion.MipLevels = 1;
 			occlusion.Format = DXGI_FORMAT_R16_FLOAT;
-			D3D11_SHADER_RESOURCE_VIEW_DESC occlusionSRV = cubeSRV;
-			occlusionSRV.Format = occlusion.Format;
+			occlusion.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+			occlusion.MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE;
+			D3D11_SHADER_RESOURCE_VIEW_DESC occlusionSRV{ .Format = occlusion.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBE };
+			occlusionSRV.TextureCube = { .MostDetailedMip = 0, .MipLevels = 1 };
 			D3D11_UNORDERED_ACCESS_VIEW_DESC occlusionUAV = cubeUAV;
 			occlusionUAV.Format = occlusion.Format;
 			DX::ThrowIfFailed(a_device->CreateTexture2D(&occlusion, nullptr, _occlusionCube.put()));
@@ -827,6 +830,7 @@ namespace cs::features::atmosphere
 			a_context->CSSetShaderResources(kHighCloudSlot, 1, noSRVs);
 			a_context->CSSetShaderResources(kUpperGeneraSlot, 1, noSRVs);
 			BindCloudVolumes(a_context, false);
+			a_context->GenerateMips(_cloudCubeSRV.get());
 			_traceCB->Update(data);
 			_cloudCubeFaces = 6;
 		}

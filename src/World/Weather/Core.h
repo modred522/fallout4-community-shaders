@@ -246,8 +246,9 @@ namespace cs::weather
 	struct DaylightRegionInfo
 	{
 		bool isDaylight = false;
-		float dayLuma = 0.0f;     // gamma luminance of kEffectLighting at day (e.g., 0.77..0.90)
-		float nightRatio = 0.0f;  // nightLuma / dayLuma (0.0 for OffAtNightBlack, 0.09 Glass, 0.17..0.34 Bounce/White)
+		float dayLuma = 0.0f;                    // gamma luminance of kEffectLighting at day (e.g., 0.77..0.90)
+		float nightRatio = 0.0f;                 // nightLuma / dayLuma (0.0 for OffAtNightBlack, 0.09 Glass, 0.17..0.34 Bounce/White)
+		float dayChroma[3]{ 1.0f, 1.0f, 1.0f };  // luma-normalized authored sRGB chromaticity at day (preserves cool/warm XEMI tint)
 	};
 	[[nodiscard]] DaylightRegionInfo ClassifyEmittanceRegion(const RE::TESRegion* a_region) noexcept;
 }

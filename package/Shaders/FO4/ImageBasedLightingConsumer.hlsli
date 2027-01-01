@@ -26,11 +26,10 @@ namespace FO4IBL
 										SphericalHarmonics::FuncProductIntegral(shG, lobe),
 										SphericalHarmonics::FuncProductIntegral(shB, lobe)) /
 										Math::PI);
-		// Legacy DALCMode >= 2 sums vanillaDALC_up + SkyIBL_up (~(1 + DALCAmount) * SkyIBL) for 0-bounce upper sky,
-		// matching FO4 PostProcessing AutoExposure & NightExposureOffset (-1.8). Keeping the upper-sky total while
-		// stripping fake -Z ground bounce preserves exposure balance day & night and keeps downward ceilings strictly 0.0.
-		const float upperSkyTotal = (SharedData::iblSettings.DALCMode >= 2u) ? (1.0 + SharedData::iblSettings.DALCAmount) : 1.0;
-		return Color::Saturation(sky, SharedData::iblSettings.SkyIBLSaturation) * (SharedData::iblSettings.SkyIBLScale * upperSkyTotal);
+		// Pure 1.0x physical upper-hemisphere sky irradiance / PI (no artificial 2.0x DALC doubling).
+		// Removing the legacy (1 + DALCAmount) multiplier restores true physical sun-to-sky contrast in low-sun
+		// morning/afternoon scenes while keeping downward ceilings strictly 0.0.
+		return Color::Saturation(sky, SharedData::iblSettings.SkyIBLSaturation) * SharedData::iblSettings.SkyIBLScale;
 	}
 
 	// FO4: lighting carries view-space normals; IBL samples along the world one.

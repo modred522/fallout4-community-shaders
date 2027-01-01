@@ -128,10 +128,13 @@ namespace cs::features
 		void SyncCachedHotkeys(const Settings& a_settings) noexcept;
 		bool CompileShaders();
 		bool EnsureAnalyzeResources(UINT a_activeWidth, UINT a_activeHeight);
+		bool EnsurePrepassStencilResources(UINT a_activeWidth, UINT a_activeHeight);
+		ID3D11ShaderResourceView* ResolveMainStencilSRV(ID3D11Device* a_device);
 		bool EnsureSceneCopy(ID3D11Device* a_device, UINT a_width, UINT a_height, DXGI_FORMAT a_format);
 		void ReleaseGpuResources() noexcept;
 
 		void BuildThermalCapsules(std::array<ThermalCapsule, kMaxThermalCapsules>& a_out, std::uint32_t& a_outCount, std::uint32_t& a_outActors);
+		void OnPostDeferredPrePass();
 		void OnPreImagespace();
 		void OnPostTonemap();
 
@@ -152,12 +155,17 @@ namespace cs::features
 		std::atomic_bool _releaseRequested{ false };
 
 		winrt::com_ptr<ID3D11ComputeShader> _analyzeCS;
+		winrt::com_ptr<ID3D11ComputeShader> _copyStencilCS;
 		winrt::com_ptr<ID3D11PixelShader> _compositePS;
 		cs::render::FullscreenPass _fullscreenPass;
 		std::unique_ptr<buffer::ConstantBuffer> _analyzeCB;
 		std::unique_ptr<buffer::ConstantBuffer> _compositeCB;
 		std::unique_ptr<buffer::StructuredBuffer> _capsuleBuffer;
 		std::unique_ptr<buffer::Texture2D> _signalTex;
+		std::unique_ptr<buffer::Texture2D> _prepassStencilTex;
+		ID3D11Texture2D* _cachedMainDepthTex = nullptr;
+		winrt::com_ptr<ID3D11ShaderResourceView> _fallbackMainStencilSRV;
+		std::uint64_t _prepassStencilFrame = ~0ull;
 
 		// Output-res copy of post-tonemap RT0 (same format handling as UI::Backdrop).
 		winrt::com_ptr<ID3D11Texture2D> _sceneCopyTex;

@@ -76,6 +76,7 @@ namespace cs::features
 		std::atomic_bool _powerThrottlingDisabled{ false };
 		bool _timerHooked = false;
 		bool _havokStepHooked = false;
+		bool _clothWindHooked = false;
 		bool _rendererEndHooked = false;
 		bool _lockpickHooked = false;
 		bool _inventory3DHooked = false;

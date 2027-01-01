@@ -17,6 +17,7 @@
 #include "Render/RenderExtents.h"
 #include "Render/RenderHooks.h"
 #include "Render/SharedData.h"
+#include "Render/SkyReflectionCube.h"
 #include "Telemetry/Telemetry.h"
 #include "UI/NativeWidgetsBridge.h"
 #include "Utils/CSUtil.h"
@@ -360,14 +361,13 @@ namespace cs::features
 				if (EqualsInsensitive(a_name, exact))
 					return true;
 			}
-			constexpr std::array<std::string_view, 28> kTinyOrHelper{ {
+			constexpr std::array<std::string_view, 24> kTinyOrHelper{ {
 				"finger",
 				"thumb",
 				"index",
 				"middle",
 				"ring",
 				"pinky",
-				"claw",
 				"toe",
 				"ear",
 				"eyelid",
@@ -375,8 +375,6 @@ namespace cs::features
 				"lip",
 				"tongue",
 				"nose",
-				"horn",
-				"spike",
 				"antenna",
 				"helper",
 				"constraint",
@@ -384,7 +382,6 @@ namespace cs::features
 				"collision",
 				"target",
 				"twist",
-				"control",
 				"lagbone",
 				"bumper",
 				"skin",
@@ -469,6 +466,8 @@ namespace cs::features
 	{
 		SyncCachedHotkeys(_settings);
 		InstallImadHooks();
+		// Capture FO4's hardware 0x80 actor/creature stencil right after DeferredPrePass (before DeferredLights clears it).
+		(void)cs::engine::RegisterPostDeferredPrePass(*this, [this] { OnPostDeferredPrePass(); }, cs::engine::HookPriority::Late);
 		if (!cs::engine::RegisterPreImagespace(*this, [this] { OnPreImagespace(); }, cs::engine::HookPriority::Late)) {
 			FailLoad("Tactical Optics needs the PreImagespace hook.");
 			return;
@@ -499,14 +498,18 @@ namespace cs::features
 	bool TacticalOptics::CompileShaders()
 	{
 		auto analyze = cs::util::CompileShaderAs<ID3D11ComputeShader>(kAnalyzeShaderPath, {}, "CS_OpticsAnalyze");
+		auto copyStencil = cs::util::CompileShaderAs<ID3D11ComputeShader>(kAnalyzeShaderPath, { { "COPY_STENCIL_CS", "1" } }, "CS_CopyStencil");
 		auto composite = cs::util::CompileShaderAs<ID3D11PixelShader>(kCompositeShaderPath, {}, "main");
-		if (!analyze || !composite) {
-			L->error("Tactical Optics: shader compilation failed (analyze={}, composite={}).", static_cast<bool>(analyze), static_cast<bool>(composite));
+		if (!analyze || !copyStencil || !composite) {
+			L->error("Tactical Optics: shader compilation failed (analyze={}, copyStencil={}, composite={}).",
+				static_cast<bool>(analyze), static_cast<bool>(copyStencil), static_cast<bool>(composite));
 			return false;
 		}
 		cs::util::detail::SetShaderName(analyze.get(), "TacticalOptics/Analyze.CS");
+		cs::util::detail::SetShaderName(copyStencil.get(), "TacticalOptics/CopyStencil.CS");
 		cs::util::detail::SetShaderName(composite.get(), "TacticalOptics/Composite.PS");
 		_analyzeCS = std::move(analyze);
+		_copyStencilCS = std::move(copyStencil);
 		_compositePS = std::move(composite);
 		return true;
 	}
@@ -551,6 +554,10 @@ namespace cs::features
 	void TacticalOptics::ReleaseGpuResources() noexcept
 	{
 		_signalTex.reset();
+		_prepassStencilTex.reset();
+		_fallbackMainStencilSRV = nullptr;
+		_cachedMainDepthTex = nullptr;
+		_prepassStencilFrame = ~0ull;
 		_capsuleBuffer.reset();
 		_sceneCopySRV = nullptr;
 		_sceneCopyTex = nullptr;
@@ -560,6 +567,47 @@ namespace cs::features
 		_signalW = 0u;
 		_signalH = 0u;
 		_analyzedFrame = ~0ull;
+	}
+
+	bool TacticalOptics::EnsurePrepassStencilResources(UINT a_activeWidth, UINT a_activeHeight)
+	{
+		if (a_activeWidth == 0u || a_activeHeight == 0u)
+			return false;
+		if (!_prepassStencilTex || _prepassStencilTex->desc.Width != a_activeWidth || _prepassStencilTex->desc.Height != a_activeHeight) {
+			_prepassStencilTex = cs::render::CreateComputeTexture(
+				a_activeWidth, a_activeHeight, DXGI_FORMAT_R8_UINT, "TacticalOptics/PrepassStencil");
+		}
+		return _prepassStencilTex != nullptr;
+	}
+
+	ID3D11ShaderResourceView* TacticalOptics::ResolveMainStencilSRV(ID3D11Device* a_device)
+	{
+		if (auto* engineStencil = cs::engine::GetDepthStencilStencilSRV(RE::BSGraphics::DepthStencilTargetID::kMain))
+			return engineStencil;
+		auto* depthTex = cs::engine::GetDepthStencilTexture(RE::BSGraphics::DepthStencilTargetID::kMain);
+		if (!depthTex || !a_device)
+			return nullptr;
+		if (depthTex != _cachedMainDepthTex) {
+			_cachedMainDepthTex = depthTex;
+			_fallbackMainStencilSRV = nullptr;
+			D3D11_TEXTURE2D_DESC td{};
+			depthTex->GetDesc(&td);
+			DXGI_FORMAT stencilFmt = DXGI_FORMAT_UNKNOWN;
+			if (td.Format == DXGI_FORMAT_R24G8_TYPELESS)
+				stencilFmt = DXGI_FORMAT_X24_TYPELESS_G8_UINT;
+			else if (td.Format == DXGI_FORMAT_R32G8X24_TYPELESS)
+				stencilFmt = DXGI_FORMAT_X32_TYPELESS_G8X24_UINT;
+			if (stencilFmt != DXGI_FORMAT_UNKNOWN) {
+				D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+				sd.Format = stencilFmt;
+				sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+				sd.Texture2D = { .MostDetailedMip = 0, .MipLevels = 1 };
+				if (SUCCEEDED(a_device->CreateShaderResourceView(depthTex, &sd, _fallbackMainStencilSRV.put()))) {
+					cs::render::annotation::SetName(_fallbackMainStencilSRV.get(), "TacticalOptics/MainStencil.SRV");
+				}
+			}
+		}
+		return _fallbackMainStencilSRV.get();
 	}
 
 	bool TacticalOptics::EnsureAnalyzeResources(UINT a_activeWidth, UINT a_activeHeight)
@@ -940,7 +988,7 @@ namespace cs::features
 					const float skelSpan = std::max(skelHeight, skelHoriz * 0.72f);
 					const float creatureScale = std::clamp(skelSpan / 115.0f, 0.55f * scale, 2.8f * scale);
 
-					constexpr std::uint32_t kMaxCreatureCapsules = 30u;
+					constexpr std::uint32_t kMaxCreatureCapsules = 40u;
 					auto emitRawSeg = [&](const RawBoneSeg& s) {
 						if (a_outCount >= kMaxThermalCapsules || addedForActor >= kMaxCreatureCapsules)
 							return;
@@ -1019,6 +1067,57 @@ namespace cs::features
 				}
 			}
 		}
+	}
+
+	void TacticalOptics::OnPostDeferredPrePass()
+	{
+		const auto fs = cs::render::GetFrameState();
+		if (!IsEnabled() || !_shadersReady || !_copyStencilCS || !_device || fs.mainOrLoading)
+			return;
+		if (cs::engine::GetSkyReflectionCubeCapture().has_value() || cs::engine::IsInWaterUpdate())
+			return;
+
+		// Zero overhead when thermal optics are not active or selected.
+		const auto manualMode = static_cast<OpticsMode>(_settings.mode);
+		const bool wantThermal = to::ModeNeedsThermal(_activeMode) ||
+		                         to::ModeNeedsThermal(_displayMode) ||
+		                         to::ModeNeedsThermal(manualMode);
+		if (!wantThermal) {
+			if (_prepassStencilTex) {
+				_prepassStencilTex.reset();
+				_prepassStencilFrame = ~0ull;
+			}
+			return;
+		}
+
+		auto* context = cs::engine::GetImmediateContext();
+		auto* depthTex = cs::engine::GetDepthStencilTexture(RE::BSGraphics::DepthStencilTargetID::kMain);
+		auto* rawStencilSRV = ResolveMainStencilSRV(_device);
+		if (!context || !depthTex || !rawStencilSRV)
+			return;
+
+		D3D11_TEXTURE2D_DESC dd{};
+		depthTex->GetDesc(&dd);
+		const auto renderRes = cs::render::GetRenderResolution().render;
+		const UINT activeW = renderRes.width > 0u ? (std::min)(renderRes.width, dd.Width) : dd.Width;
+		const UINT activeH = renderRes.height > 0u ? (std::min)(renderRes.height, dd.Height) : dd.Height;
+		if (!EnsurePrepassStencilResources(activeW, activeH))
+			return;
+
+		cs::render::annotation::ScopedEvent event("TacticalOptics::CopyPrepassStencil");
+		cs::engine::ComputeOMScope omScope(context, 1, 1, 0, 0);
+		ID3D11ShaderResourceView* srv = rawStencilSRV;
+		ID3D11UnorderedAccessView* uav = _prepassStencilTex->uav.get();
+		context->CSSetShaderResources(0, 1, &srv);
+		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+		context->CSSetShader(_copyStencilCS.get(), nullptr, 0);
+		context->Dispatch(Groups(activeW, 8u), Groups(activeH, 8u), 1u);
+
+		ID3D11ShaderResourceView* noSRV = nullptr;
+		ID3D11UnorderedAccessView* noUAV = nullptr;
+		context->CSSetShaderResources(0, 1, &noSRV);
+		context->CSSetUnorderedAccessViews(0, 1, &noUAV, nullptr);
+		_prepassStencilFrame = cs::engine::GetFrameCount();
 	}
 
 	void TacticalOptics::OnPreImagespace()
@@ -1174,7 +1273,7 @@ namespace cs::features
 
 		{
 			cs::render::annotation::ScopedEvent event("TacticalOptics::Analyze");
-			cs::engine::ComputeOMScope omScope(context);
+			cs::engine::ComputeOMScope omScope(context, 11, 1, 2, 1);
 			cs::render::BindSharedData(context, cs::engine::ShaderStage::kCompute);
 
 			ID3D11Buffer* cbs[1]{ _analyzeCB->CB() };
@@ -1182,7 +1281,9 @@ namespace cs::features
 			ID3D11SamplerState* sampler = cs::render::GetLinearClampSampler();
 			context->CSSetSamplers(0, 1, &sampler);
 
-			ID3D11ShaderResourceView* srvs[10]{
+			ID3D11ShaderResourceView* prepassStencilSRV =
+				(_prepassStencilTex && _prepassStencilFrame == frame) ? _prepassStencilTex->srv.get() : nullptr;
+			ID3D11ShaderResourceView* srvs[11]{
 				sceneSRV,
 				canonicalDepthSRV ? canonicalDepthSRV : rawDepthSRV,
 				rawDepthSRV,
@@ -1192,18 +1293,19 @@ namespace cs::features
 				emissiveSRV,
 				adaptSRV,
 				bloomSRV,
-				_capsuleBuffer->SRV()
+				_capsuleBuffer->SRV(),
+				prepassStencilSRV
 			};
-			context->CSSetShaderResources(0, 10, srvs);
+			context->CSSetShaderResources(0, 11, srvs);
 			ID3D11UnorderedAccessView* uav = _signalTex->uav.get();
 			context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 			context->CSSetShader(_analyzeCS.get(), nullptr, 0);
 			context->Dispatch(Groups(activeW, 8u), Groups(activeH, 8u), 1u);
 
-			ID3D11ShaderResourceView* noSRVs[10]{};
+			ID3D11ShaderResourceView* noSRVs[11]{};
 			ID3D11UnorderedAccessView* noUAV = nullptr;
 			ID3D11SamplerState* noSampler = nullptr;
-			context->CSSetShaderResources(0, 10, noSRVs);
+			context->CSSetShaderResources(0, 11, noSRVs);
 			context->CSSetUnorderedAccessViews(0, 1, &noUAV, nullptr);
 			context->CSSetSamplers(0, 1, &noSampler);
 		}

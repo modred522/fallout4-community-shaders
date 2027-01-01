@@ -80,17 +80,53 @@ namespace cs::features
 			float farDistance = 0.0f;  // world units
 		};
 
-		// An interior's fog (its XCLL, or its lighting template's when the cell has none) as the same height fog.
-		const RE::INTERIOR_DATA* InteriorLighting(const RE::TESObjectCELL& a_cell)
+		// Resolves an interior cell's effective fog data honoring TESObjectCELL::lightingTemplateInheritanceFlags
+		// bit-for-bit against vanilla FO4 (f4_decomp TESObjectCELL::GetDataFog*: 0x4 color/height, 0x8 near, 0x10 far,
+		// 0x100 power, 0x400 clamp).
+		std::optional<RE::INTERIOR_DATA> InteriorLighting(const RE::TESObjectCELL& a_cell)
 		{
 			// cellData is a union: an exterior cell holds EXTERIOR_DATA there (engine::IsInterior() is also true outdoors
 			// in worldspaces without a sky).
 			if (!a_cell.IsInterior())
-				return nullptr;
-			const auto* data = a_cell.cellData.interior;
-			if ((!data || data->fogFar <= data->fogNear) && a_cell.lightingTemplate)
-				data = &a_cell.lightingTemplate->data;
-			return data;
+				return std::nullopt;
+			const auto* cellData = a_cell.cellData.interior;
+			const auto* tmplData = a_cell.lightingTemplate ? &a_cell.lightingTemplate->data : nullptr;
+			if (!cellData) {
+				if (tmplData)
+					return *tmplData;
+				return std::nullopt;
+			}
+			RE::INTERIOR_DATA resolved = *cellData;
+			if (tmplData) {
+				const std::uint32_t inherit = cellData->lightingTemplateInheritanceFlags;
+				constexpr std::uint32_t kInheritFogColor = 0x004u;
+				constexpr std::uint32_t kInheritFogNear = 0x008u;
+				constexpr std::uint32_t kInheritFogFar = 0x010u;
+				constexpr std::uint32_t kInheritFogPower = 0x100u;
+				constexpr std::uint32_t kInheritFogClamp = 0x400u;
+				if ((inherit & kInheritFogColor) != 0u) {
+					resolved.fogColorNear = tmplData->fogColorNear;
+					resolved.fogColorFar = tmplData->fogColorFar;
+					resolved.fogNearColorScale = tmplData->fogNearColorScale;
+					resolved.fogFarColorScale = tmplData->fogFarColorScale;
+					resolved.fogHeightMid = tmplData->fogHeightMid;
+					resolved.fogHeightRange = tmplData->fogHeightRange;
+					resolved.fogHighDensityScale = tmplData->fogHighDensityScale;
+				}
+				if ((inherit & kInheritFogNear) != 0u)
+					resolved.fogNear = tmplData->fogNear;
+				if ((inherit & kInheritFogFar) != 0u)
+					resolved.fogFar = tmplData->fogFar;
+				if ((inherit & kInheritFogPower) != 0u)
+					resolved.fogPower = tmplData->fogPower;
+				if ((inherit & kInheritFogClamp) != 0u)
+					resolved.fogClamp = tmplData->fogClamp;
+				if (resolved.fogFar <= resolved.fogNear && tmplData->fogFar > tmplData->fogNear) {
+					resolved.fogNear = tmplData->fogNear;
+					resolved.fogFar = tmplData->fogFar;
+				}
+			}
+			return resolved;
 		}
 
 		FogShape InteriorFog(const RE::INTERIOR_DATA& a_data, DirectX::XMFLOAT3& a_color)
@@ -282,7 +318,7 @@ namespace cs::features
 				const auto* cell = tes ? tes->interiorCell : nullptr;
 				if (!cell && player)
 					cell = player->parentCell;
-				const auto* lighting = cell ? InteriorLighting(*cell) : nullptr;
+				const auto lighting = cell ? InteriorLighting(*cell) : std::nullopt;
 				if (lighting) {
 					DirectX::XMFLOAT3 color{};
 					const FogShape interiorFog = InteriorFog(*lighting, color);
@@ -297,18 +333,17 @@ namespace cs::features
 					_inputs.fogSkyDistance = 0.0f;
 					_inputs.authoredFog = color;
 					if (_settings.interiorVolumetricOverhaul) {
-						// Estimate (Phase 5): gentle suspended-dust floor (6.0/km = 0.006/m, ~5.8% over 10 m) so spotlights
-						// and skylight shafts scatter cleanly even in cells with minimal legacy XCLL fog distance.
-						constexpr float kMinInteriorDustSigma = 6.0f;
+						// Subtle physical suspended-dust floor (1.5/km = 0.0015/m, ~1.5% over 10 m) so spotlights and
+						// skylight shafts scatter cleanly without greying out unlit corners.
+						constexpr float kMinInteriorDustSigma = 1.5f;
 						_inputs.fogSigma = (std::max)(_inputs.fogSigma, kMinInteriorDustSigma * _settings.interiorFogDensity);
-						_inputs.fogMaxOpacity = (std::max)(_inputs.fogMaxOpacity, 0.35f);
 					}
 				} else {
-					_inputs.fogSigma = _settings.interiorVolumetricOverhaul ? (6.0f * _settings.interiorFogDensity) : 0.0f;
+					_inputs.fogSigma = _settings.interiorVolumetricOverhaul ? (1.5f * _settings.interiorFogDensity) : 0.0f;
 					_inputs.fogVeil = 0.0f;
 					if (_settings.interiorVolumetricOverhaul) {
 						_inputs.fogFloor = 1.0f;
-						_inputs.fogMaxOpacity = 0.35f;
+						_inputs.fogMaxOpacity = 0.25f;
 					}
 				}
 			}
@@ -544,15 +579,15 @@ namespace cs::features
 		const float fogDiffuse = 1.0f - fogLayerAtten(liftedSunZ);
 		const float overcastSkyRgb[3]{ 0.84f, 0.91f, 1.02f };
 
-		// Clear-sky daylight window composition: 58% direct solar beam + 42% diffuse horizon/sky dome (normalized
-		// against clear noon so clear noon evaluates to ~1.0 linear luminance). At low solar elevation (golden sunrise/
-		// sunset), forward Mie horizon scattering shifts the sky visible through vertical windows toward sunTrans warmth.
-		const float noonNormDirect = 0.58f / clearNoonTransLuma;
+		// Clear-sky daylight window composition: vertical architectural windows view predominantly the blue sky dome
+		// (62% sky dome + 38% direct solar beam, normalized against clear noon -> ~1.0 linear luminance), preserving
+		// natural cool-vs-warm contrast against interior warm lamps instead of turning window bounce orange-grey.
+		const float noonNormDirect = 0.38f / clearNoonTransLuma;
 		const float twilightSky = SmoothStep(-0.14f, 0.04f, liftedSunZ);
 		const float sunUpCos = std::clamp(liftedSunZ / noonZ, 0.0f, 1.0f);
 		const float sunTransLuma = (std::max)(Luminance(sunTrans[0], sunTrans[1], sunTrans[2]), 1e-3f);
 		const float horizonWarmth = (1.0f - SmoothStep(0.02f, 0.36f, liftedSunZ)) * SmoothStep(-0.04f, 0.05f, liftedSunZ) * (1.0f - cloudDeck.share);
-		const float skyEnergyClear = 0.42f * twilightSky * (0.18f + 0.82f * std::pow(sunUpCos, 0.55f));
+		const float skyEnergyClear = 0.62f * twilightSky * (0.20f + 0.80f * std::pow(sunUpCos, 0.55f));
 		// Overcast / rain deck replaces clear sky + direct sun with cloud-transmitted diffuse irradiance (~0.26-0.36x noon).
 		const float skyEnergyDeck = 0.88f * twilightSky * deckDiffuse * (0.20f + 0.80f * std::pow(sunUpCos, 0.65f));
 		const float skyEnergy = std::lerp(skyEnergyClear, skyEnergyDeck, cloudDeck.share);
@@ -562,7 +597,7 @@ namespace cs::features
 		for (int k = 0; k < 3; ++k) {
 			const float directTerm = sunTrans[k] * noonNormDirect * horizVis * elevScale * sunDirectAtten;
 			const float warmHorizonRgb = sunTrans[k] / sunTransLuma;
-			const float clearApertureSky = std::lerp(clearSkyRgb[k], warmHorizonRgb, 0.72f * horizonWarmth);
+			const float clearApertureSky = std::lerp(clearSkyRgb[k], warmHorizonRgb, 0.40f * horizonWarmth);
 			const float skyColorK = std::lerp(clearApertureSky, overcastSkyRgb[k], std::clamp(cloudDeck.share + 0.5f * fogDiffuse, 0.0f, 1.0f));
 			const float physDay = directTerm + (skyEnergy + fogHazeFill) * skyColorK;
 			// Keep-layers weathers (radstorms, dust storms): scale authored sky/effect linear color against clear noon

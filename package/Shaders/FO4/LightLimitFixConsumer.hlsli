@@ -14,6 +14,9 @@ namespace FO4LightLimitFix
 	// FO4-native flag (bit 13): marks player-attached diffuse omni lights (Pip-Boy wrist glow & body lights)
 	// that sit inside the player silhouette and must not project coarse 0.15 m voxel shadows onto nearby props.
 	static const uint kLightFlagNoVoxelShadow = (1u << 13);
+	// FO4-native flag (bit 14): marks any non-shadow, non-carryable, non-negative kNonSpecular bounce/fill bulb
+	// (including XEMI window bounce fillers) so interior volumetric fog excludes them cleanly.
+	static const uint kLightFlagNonSpecular = (1u << 14);
 
 	float GetInteriorFakeFillScale(uint lightFlags)
 	{

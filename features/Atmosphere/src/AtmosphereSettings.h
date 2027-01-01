@@ -78,8 +78,8 @@ namespace cs::features::atmosphere
 		float interiorDustNoise = 0.65f;        // estimate: room-scale 3D suspended dust density modulation
 		float interiorDustSize = 6.5f;          // m (estimate: 5-8 m room-scale 3D dust cell size)
 		float interiorDustPhaseG = 0.62f;       // estimate: forward-scattering indoor dust HG asymmetry (0.58-0.72)
-		float interiorFogVeilKeep = 0.18f;      // estimate: share of legacy XCLL flat fog color kept for subtle tint
-		float interiorAirBounce = 0.55f;        // estimate: DDGI low-frequency indirect air scattering weight
+		float interiorFogVeilKeep = 0.0f;       // 0.0 keeps dark interior corners clean (legacy flat XCLL veil off by default)
+		float interiorAirBounce = 0.18f;        // restrained DDGI room-air scattering so unlit corners retain deep contrast
 		// Cloud shadows in the fog and the aerial perspective (crepuscular rays), from the volumetric Beer Shadow Map or 2D cloud provider.
 		bool cloudShadows = true;
 		float cloudShadowStrength = 1.0f;

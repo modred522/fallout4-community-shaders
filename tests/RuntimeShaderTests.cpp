@@ -183,6 +183,7 @@ namespace
 			{ "FO4/PostProcessing/MotionBlurCS.hlsl", "cs_5_0", {}, {}, "CS_NeighborMax" },
 			{ "FO4/PostProcessing/MotionBlurCS.hlsl", "cs_5_0", {}, {}, "CS_MotionBlur" },
 			{ "FO4/TacticalOptics/OpticsAnalyzeCS.hlsl", "cs_5_0", {}, {}, "CS_OpticsAnalyze" },
+			{ "FO4/TacticalOptics/OpticsAnalyzeCS.hlsl", "cs_5_0", { { "COPY_STENCIL_CS", "1" } }, {}, "CS_CopyStencil" },
 			{ "FO4/TacticalOptics/OpticsCompositePS.hlsl", "ps_5_0", {}, {}, "main" },
 			{ "PostProcessing/ColorGrading/colorgrading.hlsl", "cs_5_0", {}, { { { { "TONEMAP_FUNC", "GT7ToneMapping" } }, { { "TONEMAP_FUNC", "AgxMinimal" } }, { { "TONEMAP_FUNC", "ACESTonemap" } }, { { "TONEMAP_FUNC", "FrostbiteTonemap" } }, { { "TONEMAP_FUNC", "NeutwoTonemap" } }, { { "TONEMAP_FUNC", "PsychoVTonemap" } }, { { "TONEMAP_FUNC", "HermiteSplineTonemap" } }, { { "TONEMAP_FUNC", "UchimuraFilmic" } }, { { "TONEMAP_FUNC", "LottesFilmic" } }, { { "TONEMAP_FUNC", "ReinhardExt" } }, { { "TONEMAP_FUNC", "OpenDRTTransform" } } } }, "CSLUTGen" },
 

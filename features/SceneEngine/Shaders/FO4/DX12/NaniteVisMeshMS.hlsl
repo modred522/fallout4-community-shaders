@@ -107,13 +107,15 @@ groupshared uint gsWaveMax[2];  // Only touched when WaveGetLaneCount() < 32 (In
 			verts[vi] = vo;
 		}
 
-		// MatPacked: [0..15] = albedoSlice (kInvalidSlice for transitioning opaque), [16..23] = alphaRef8, [24..31] = ditherCode.
+		// MatPacked: [0..14] = albedoSlice, [15] = isFoliage (0xFFFF = kInvalidSlice), [16..23] = alphaRef8, [24..31] = ditherCode.
 		uint matPacked = kInvalidSlice | (ditherCode << 24u);
 		if (isAlpha && clusterHasAlpha) {
 			StructuredBuffer<SnanMaterial> materials = ResourceDescriptorHeap[SrvIndices1.z];
 			SnanMaterial mat = materials[(cl.TriCountMatFlags >> 16u) & 0xFFFFu];
+			uint rawSlice = mat.SlicesPacked & 0xFFFFu;
 			uint alphaRef8 = clamp((uint)round(saturate(mat.BaseColor.w) * 255.0), 1u, 254u);
-			matPacked = (mat.SlicesPacked & 0xFFFFu) | (alphaRef8 << 16u) | (ditherCode << 24u);
+			uint isFolBit = ((mat.FlagsAndPad & 4u) != 0u && rawSlice != kInvalidSlice) ? 0x8000u : 0u;
+			matPacked = (rawSlice | isFolBit) | (alphaRef8 << 16u) | (ditherCode << 24u);
 		}
 
 		uint maxV = vertCount - 1u;

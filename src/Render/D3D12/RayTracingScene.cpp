@@ -16,12 +16,15 @@
 #include <RE/B/BSSkinInstance.h>
 #include <RE/B/BSTriShape.h>
 #include <RE/N/NiNode.h>
+#include <RE/N/NiSwitchNode.h>
 #include <RE/P/PlayerCamera.h>
 #include <RE/P/PlayerCharacter.h>
 #include <RE/P/ProcessLists.h>
 #include <RE/T/TES.h>
+#include <RE/T/TESBoundObject.h>
 #include <RE/T/TESObjectCELL.h>
 #include <RE/T/TESObjectLAND.h>
+#include <RE/T/TESObjectREFR.h>
 #include <RE/T/TESWorldSpace.h>
 
 #include <algorithm>
@@ -37,7 +40,10 @@ namespace cs::render::d3d12
 		auto* L = cs::log::Get("cs.render.d3d12.rtscene");
 
 		constexpr std::uint64_t kAlignAs = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT;
-		constexpr std::uint32_t kDefaultBonePaletteRows = 4096u;  // 1365 bones/frame (4096 * 16 B = 64 KiB)
+		constexpr std::uint32_t kDefaultBonePaletteRows = 8192u;  // 2730 bones/frame (8192 * 16 B = 128 KiB; fits actors + skinned Power Armor frames)
+		constexpr float kMaxDynamicCellObjDistUnits = 2450.0f;    // 35 m radius for nearby kFURN / Power Armor / dynamic props
+		constexpr std::uint32_t kMaxDynamicCellObjects = 64u;
+		constexpr float kDynamicObjRescanMoveUnits = 210.0f;      // 3 m camera move triggers nearby cell dynamic object rescan
 		constexpr float kMaxSnanInstanceDistUnits = 150000.0f;    // ~2.14 km skyline horizon
 		constexpr float kMinSnanSkylineRadiusUnits = 260.0f;      // ~3.7 m+ landmarks/buildings/towers
 		constexpr float kMinSnanAngularSize = 0.010f;             // radius / dist >= 0.010 rad (~0.57 deg)
@@ -470,6 +476,12 @@ namespace cs::render::d3d12
 				}
 				return;
 			}
+			if (const auto* switchNode = a_node->IsSwitchNode()) {
+				if (auto* active = switchNode->GetActiveChild()) {
+					CollectActorGeometries(active, a_out);
+				}
+				return;
+			}
 			if (auto* node = a_node->IsNode()) {
 				for (auto& child : node->children) {
 					if (child) {
@@ -613,7 +625,11 @@ namespace cs::render::d3d12
 		}
 		_assets.clear();
 		_staticSlots.clear();
+		_staticGeomRefCount.clear();
 		_extraLeaves.clear();
+		_nearbyDynamicObjects.clear();
+		_lastDynamicObjScanFrame = 0;
+		_hasLastDynamicObjScanPos = false;
 
 		for (auto& [k, tc] : _terrainCells) {
 			retireOrAbandon(tc.blasBuffer);
@@ -799,6 +815,13 @@ namespace cs::render::d3d12
 			_staticSlots.resize(static_cast<std::size_t>(a_info.slot) + 1u);
 		}
 		auto& slotEntry = _staticSlots[a_info.slot];
+		if (slotEntry.active && slotEntry.geometry) {
+			if (const auto git = _staticGeomRefCount.find(slotEntry.geometry); git != _staticGeomRefCount.end()) {
+				if (--git->second == 0u) {
+					_staticGeomRefCount.erase(git);
+				}
+			}
+		}
 		if (slotEntry.active && slotEntry.assetKey != 0ull) {
 			if (const auto it = _assets.find(slotEntry.assetKey); it != _assets.end() && it->second.refCount > 0u) {
 				--it->second.refCount;
@@ -881,6 +904,7 @@ namespace cs::render::d3d12
 			}
 		}
 		slotEntry.active = true;
+		++_staticGeomRefCount[a_info.geometry];
 		slotEntry.isAlphaTest = isAlpha;
 		slotEntry.isTwoSided = isTwoSided;
 		slotEntry.castsShadows = castsShadows;
@@ -898,6 +922,13 @@ namespace cs::render::d3d12
 			slotEntry.geometry = nullptr;
 			slotEntry.cachedAsset = nullptr;
 			return;
+		}
+		if (slotEntry.geometry) {
+			if (const auto git = _staticGeomRefCount.find(slotEntry.geometry); git != _staticGeomRefCount.end()) {
+				if (--git->second == 0u) {
+					_staticGeomRefCount.erase(git);
+				}
+			}
 		}
 		slotEntry.active = false;
 		slotEntry.geometry = nullptr;
@@ -927,7 +958,11 @@ namespace cs::render::d3d12
 		}
 		_assets.clear();
 		_staticSlots.clear();
+		_staticGeomRefCount.clear();
 		_extraLeaves.clear();
+		_nearbyDynamicObjects.clear();
+		_lastDynamicObjScanFrame = 0;
+		_hasLastDynamicObjScanPos = false;
 		for (auto& [k, tc] : _terrainCells) {
 			if (tc.blasBuffer) {
 				_backend->DeferredRelease().EnqueueObject(tc.blasBuffer.get(), retire);
@@ -1205,23 +1240,149 @@ namespace cs::render::d3d12
 		_terrainHasData = true;
 	}
 
+	void RayTracingScene::RefreshNearbyDynamicCellObjects(const DirectX::XMFLOAT3& a_camPos) noexcept
+	{
+		_nearbyDynamicObjects.clear();
+		const auto* tes = RE::TES::GetSingleton();
+		if (!tes) {
+			return;
+		}
+
+		std::array<RE::TESObjectCELL*, 9> cells{};
+		std::size_t cellCount = 0;
+		if (tes->interiorCell) {
+			cells[cellCount++] = tes->interiorCell;
+		} else if (const auto* grid = tes->gridCells) {
+			const std::int32_t cx0 = tes->currentGridX;
+			const std::int32_t cy0 = tes->currentGridY;
+			for (std::uint32_t gx = 0; gx < grid->dimension && cellCount < cells.size(); ++gx) {
+				for (std::uint32_t gy = 0; gy < grid->dimension && cellCount < cells.size(); ++gy) {
+					auto* cell = grid->GetCell(gx, gy);
+					const auto* coords = cell ? cell->GetCoordinates() : nullptr;
+					if (!coords || !cell->IsAttached()) {
+						continue;
+					}
+					if (std::abs(coords->cellX - cx0) <= 1 && std::abs(coords->cellY - cy0) <= 1) {
+						cells[cellCount++] = cell;
+					}
+				}
+			}
+		}
+		if (cellCount == 0u) {
+			return;
+		}
+
+		auto scanNode = [&](auto&& a_self, RE::NiAVObject* a_obj, std::uint32_t a_depth) -> void {
+			if (!a_obj || a_depth > 16u || a_obj->GetAppCulled()) {
+				return;
+			}
+			if (a_obj->userData) {
+				const auto* ref = reinterpret_cast<const RE::TESObjectREFR*>(a_obj->userData);
+				const auto* base = ref ? ref->GetObjectReference() : nullptr;
+				if (!base) {
+					return;
+				}
+				const auto ft = base->GetFormType();
+				const bool isRefActor = (ref->GetFormType() == RE::ENUM_FORM_ID::kACHR);
+				const bool isDynamicType =
+					isRefActor ||
+					ft == RE::ENUM_FORM_ID::kFURN ||
+					ft == RE::ENUM_FORM_ID::kARMO ||
+					ft == RE::ENUM_FORM_ID::kMSTT ||
+					ft == RE::ENUM_FORM_ID::kCONT ||
+					ft == RE::ENUM_FORM_ID::kACTI ||
+					ft == RE::ENUM_FORM_ID::kDOOR ||
+					ft == RE::ENUM_FORM_ID::kWEAP ||
+					ft == RE::ENUM_FORM_ID::kMISC;
+				if (!isDynamicType) {
+					return;
+				}
+				const float r = (a_obj->worldBound.fRadius > 0.0f && std::isfinite(a_obj->worldBound.fRadius)) ? a_obj->worldBound.fRadius : 0.0f;
+				const auto& pt = (r > 0.0f) ? a_obj->worldBound.center : a_obj->world.translate;
+				const float dx = pt.x - a_camPos.x;
+				const float dy = pt.y - a_camPos.y;
+				const float dz = pt.z - a_camPos.z;
+				const float d2 = dx * dx + dy * dy + dz * dz;
+				const float maxD = kMaxDynamicCellObjDistUnits + r;
+				if (d2 <= maxD * maxD) {
+					const bool forceShadow = (ft == RE::ENUM_FORM_ID::kFURN || ft == RE::ENUM_FORM_ID::kARMO);
+					_nearbyDynamicObjects.push_back({ RE::NiPointer<RE::NiAVObject>(a_obj), d2, forceShadow });
+				}
+				return;
+			}
+			if (const auto* switchNode = a_obj->IsSwitchNode()) {
+				if (auto* active = switchNode->GetActiveChild()) {
+					a_self(a_self, active, a_depth + 1u);
+				}
+				return;
+			}
+			if (auto* node = a_obj->IsNode()) {
+				for (auto& child : node->children) {
+					if (child) {
+						a_self(a_self, child.get(), a_depth + 1u);
+					}
+				}
+			}
+		};
+
+		for (std::size_t i = 0; i < cellCount; ++i) {
+			if (auto* cellRoot = cells[i] ? cells[i]->Get3D() : nullptr) {
+				for (auto& child : cellRoot->children) {
+					if (child) {
+						scanNode(scanNode, child.get(), 0u);
+					}
+				}
+			}
+		}
+
+		std::ranges::sort(_nearbyDynamicObjects, [](const DynamicCellObject& a, const DynamicCellObject& b) {
+			if (a.forceShadowIfOpaque != b.forceShadowIfOpaque)
+				return a.forceShadowIfOpaque;
+			return a.distSq < b.distSq;
+		});
+		if (_nearbyDynamicObjects.size() > kMaxDynamicCellObjects) {
+			_nearbyDynamicObjects.resize(kMaxDynamicCellObjects);
+		}
+		_lastDynamicObjScanFrame = _frameCounter;
+		_lastDynamicObjScanPos = a_camPos;
+		_hasLastDynamicObjScanPos = true;
+	}
+
 	void RayTracingScene::SyncDynamicActors(const engine::WorldCameraRecord& a_camera) noexcept
 	{
 		_frameBonePaletteFloat4s.clear();
 		const auto camPos = engine::CameraWorldOrigin(a_camera);
 
-		struct ActorCand
+		// Periodically refresh nearby non-actor dynamic cell refs (Power Armor kFURN frames, mannequins,
+		// armor racks, movable statics, doors/props skipped by OccluderWalk due to Flag::kSkinned or BSX flags).
+		bool needDynamicScan = !_hasLastDynamicObjScanPos || (_frameCounter >= _lastDynamicObjScanFrame + 15u);
+		if (!needDynamicScan) {
+			const float sdx = camPos.x - _lastDynamicObjScanPos.x;
+			const float sdy = camPos.y - _lastDynamicObjScanPos.y;
+			const float sdz = camPos.z - _lastDynamicObjScanPos.z;
+			needDynamicScan = (sdx * sdx + sdy * sdy + sdz * sdz) >= (kDynamicObjRescanMoveUnits * kDynamicObjRescanMoveUnits);
+		}
+		if (needDynamicScan) {
+			RefreshNearbyDynamicCellObjects({ camPos.x, camPos.y, camPos.z });
+		}
+
+		struct DynamicRootCand
 		{
-			RE::Actor* actor = nullptr;
+			RE::NiAVObject* root = nullptr;
 			float distSq = 0.0f;
 			bool isPlayer = false;
+			bool skipIfStaticCovered = false;
+			bool forceShadowIfOpaque = false;
 		};
-		std::vector<ActorCand> candidates;
-		candidates.reserve(24);
+		std::vector<DynamicRootCand> candidates;
+		candidates.reserve(24u + _nearbyDynamicObjects.size());
+		std::vector<const RE::NiAVObject*> actorRoots;
+		actorRoots.reserve(24u);
 
 		if (auto* player = RE::PlayerCharacter::GetSingleton()) {
-			if (player->Get3D(false)) {
-				candidates.push_back({ player, 0.0f, true });
+			if (auto* root = player->Get3D(false)) {
+				candidates.push_back({ root, 0.0f, true, false, false });
+				actorRoots.push_back(root);
 			}
 		}
 		if (auto* lists = RE::ProcessLists::GetSingleton()) {
@@ -1239,13 +1400,14 @@ namespace cs::render::d3d12
 				const float dz = root->worldBound.center.z - camPos.z;
 				const float d2 = dx * dx + dy * dy + dz * dz;
 				if (d2 <= maxDistSq) {
-					candidates.push_back({ a_actor, d2, false });
+					candidates.push_back({ root, d2, false, false, false });
+					actorRoots.push_back(root);
 				}
 				return RE::BSContainer::ForEachResult::kContinue;
 			});
 		}
 
-		std::ranges::sort(candidates, [](const ActorCand& a, const ActorCand& b) {
+		std::ranges::sort(candidates, [](const DynamicRootCand& a, const DynamicRootCand& b) {
 			if (a.isPlayer != b.isPlayer)
 				return a.isPlayer;
 			return a.distSq < b.distSq;
@@ -1254,11 +1416,23 @@ namespace cs::render::d3d12
 			candidates.resize(kMaxDynamicActors + 1u);
 		}
 
+		// Append nearby non-actor dynamic cell refs (e.g. Power Armor frames 0002079E, mannequins, containers),
+		// skipping any root already covered above by Player / HighActors.
+		for (const auto& obj : _nearbyDynamicObjects) {
+			if (!obj.root || obj.root->GetAppCulled()) {
+				continue;
+			}
+			if (std::ranges::find(actorRoots, obj.root.get()) != actorRoots.end()) {
+				continue;
+			}
+			candidates.push_back({ obj.root.get(), obj.distSq, false, /*skipIfStaticCovered=*/true, obj.forceShadowIfOpaque });
+		}
+
 		std::vector<RE::BSGeometry*> geoms;
 		geoms.reserve(32);
 
 		for (const auto& cand : candidates) {
-			auto* actorRoot = cand.actor->Get3D(false);
+			auto* actorRoot = cand.root;
 			if (!actorRoot) {
 				continue;
 			}
@@ -1271,6 +1445,10 @@ namespace cs::render::d3d12
 			CollectActorGeometries(actorRoot, geoms);
 			for (auto* geom : geoms) {
 				if (!geom || !geom->rendererData) {
+					continue;
+				}
+				if (cand.skipIfStaticCovered &&
+					(_staticGeomRefCount.contains(geom) || _extraLeaves.contains(geom))) {
 					continue;
 				}
 				// Verify Stream 0 POSITION (bit 44) is present in tri->vertexBuffer!
@@ -1332,7 +1510,15 @@ namespace cs::render::d3d12
 				const bool isAlpha = alphaProp != nullptr && alphaProp->GetAlphaTesting() && !alphaProp->GetAlphaBlending();
 				const auto* lighting = netimmerse_cast<const RE::BSLightingShaderProperty*>(geom->properties[1].get());
 				const bool isTwoSided = lighting && lighting->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kTwoSided);
-				const bool castsShadows = lighting && lighting->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kCastShadows);
+				// Vanilla Power Armor furniture frames (0002079E, PAFrame01:0) omit sf1.kCastShadows in their NIF
+				// even though they are opaque solid metal hulls; keep opaque non-emissive kFURN/kARMO casting RT shadows
+				// while preserving kRtMaskNonShadowCaster on emissive lamp globes/shades.
+				const bool isEmissiveProp = lighting && lighting->flags.any(
+															RE::BSShaderProperty::EShaderPropertyFlag::kOwnEmit,
+															RE::BSShaderProperty::EShaderPropertyFlag::kGlowMap);
+				const bool castsShadows =
+					(lighting && lighting->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kCastShadows)) ||
+					(cand.forceShadowIfOpaque && !isAlpha && !isEmissiveProp);
 
 				const std::uint64_t restKey = HashStaticAssetKey(
 					heaps, tri->vertexBuffer->dataOffset, tri->indexBuffer->dataOffset,

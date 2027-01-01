@@ -190,9 +190,11 @@ namespace cs::features
 					Flag::kShadowSpotlight, Flag::kShadowHemisphere, Flag::kShadowOmnidirectional);
 				// Vanilla Bethesda fake bounce/fill bulbs are marked kNonSpecular (40.6% of all interior lights,
 				// 0% of interior cells are NonSpec-only). Keep shadow casters, carryable lights, negative lights,
-				// and XEMI exterior-synced window lights intact.
-				const bool isFakeFill = a_form->data.flags.any(Flag::kNonSpecular) && !isShadowForm &&
-				                        !a_form->data.flags.any(Flag::kCanBeCarried, Flag::kNegative) && !hasEmittance;
+				// and XEMI exterior-synced window lights intact for direct diffuse, while flagging ALL non-shadow
+				// NonSpecular fill bulbs (including XEMI) so interior volumetric fog never glows around mid-air bounce bulbs.
+				const bool isNonSpecFill = a_form->data.flags.any(Flag::kNonSpecular) && !isShadowForm &&
+				                           !a_form->data.flags.any(Flag::kCanBeCarried, Flag::kNegative);
+				const bool isFakeFill = isNonSpecFill && !hasEmittance;
 				std::scoped_lock lock(g_state.mutex);
 				const auto referenceID = a_reference ? a_reference->GetFormID() : 0;
 				const auto* existing = g_state.sidecar.Find(*light);
@@ -231,7 +233,7 @@ namespace cs::features
 						++g_state.keptNative;
 					}
 				}
-				if (!found && !isFakeFill) {
+				if (!found && !isFakeFill && !isNonSpecFill) {
 					// A reused light may carry a stale entry from an earlier conversion.
 					if (existing) {
 						g_state.sidecar.Remove(*light);
@@ -240,7 +242,7 @@ namespace cs::features
 					return light;
 				}
 				const auto& data = g_state.sidecar.CaptureAuthoredLight(*light, *a_form,
-					referenceID, authored, radius, shadow, intensityScale, fromDerivation, isFakeFill);
+					referenceID, authored, radius, shadow, intensityScale, fromDerivation, isFakeFill, isNonSpecFill);
 				// While suspended, keep the native radius; CullLight applies ours on resume.
 				if (!Enabled())
 					g_state.sidecar.RestoreNativeRadius(*light);

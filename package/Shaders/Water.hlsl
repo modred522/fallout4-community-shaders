@@ -326,9 +326,11 @@ TextureCube<float3> CubeMapTex : register(t32);
 // with zero LOD buildings/trees/terrain cutouts.
 TextureCube<float4> AtmosphereCloudCube : register(t99);
 
-// Pure physical sky + overcast deck + analytic sky fog + volumetric cloud cube along world reflectionDirection
-// (single physical model shared with Atmosphere::Dome in Sky.hlsli).
-float3 evaluatePureAtmosphereSky(float3 reflectionDirection, out float authoredShare)
+// Pure physical sky + overcast deck + analytic sky fog + mip-filtered & tangent-smoothed volumetric cloud cube
+// along world reflectionDirection (single physical model shared with Atmosphere::Dome in Sky.hlsli).
+// Roughness-driven mip selection + 5-tap isotropic tangent-plane Gaussian filtering eliminates both EnvReflections
+// Mip 4.5 (16x16/8x8) soft blocks on distant ocean and bilinear texel grid seams at grazing horizon angles.
+float3 evaluatePureAtmosphereSky(float3 reflectionDirection, float envRoughness, out float authoredShare)
 {
 	float3 skyDir = normalize(float3(reflectionDirection.xy, max(reflectionDirection.z, 0.01)));
 	const Atmosphere::Frame atmoF = Atmosphere::CurrentFrame();
@@ -339,7 +341,31 @@ float3 evaluatePureAtmosphereSky(float3 reflectionDirection, out float authoredS
 	float3 atmoFogInscatter;
 	Atmosphere::SkyFogTo(skyDir, 0.0, false, 1e9, atmoFogT, atmoFogInscatter);
 	float3 pureSky = atmoPhysical * atmoFogT + atmoFogInscatter;
-	const float4 atmoCloud = AtmosphereCloudCube.SampleLevel(LinearSampler, skyDir, 0);
+
+	uint ccW = 0u, ccH = 0u, ccLevels = 1u;
+	AtmosphereCloudCube.GetDimensions(0u, ccW, ccH, ccLevels);
+	const float maxCloudMip = min(max(float(ccLevels) - 4.0, 0.0), 3.0);
+	const float r = saturate(envRoughness);
+	const float cloudMip = clamp(r * 4.8, 0.0, maxCloudMip);
+
+	// 5-tap isotropic tangent-plane filter across bilinear cubemap texel boundaries (zero square artifacts at grazing angles).
+	const float3 upRef = abs(skyDir.z) < 0.99 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0);
+	const float3 tX = normalize(cross(upRef, skyDir));
+	const float3 tY = cross(skyDir, tX);
+	const float baseTexelRad = (ccW > 0u) ? (1.5707963 / float(ccW)) : 0.00614;
+	const float grazingBoost = lerp(1.0, 1.65, saturate(1.0 - skyDir.z * 3.0));
+	const float spread = max(baseTexelRad * exp2(cloudMip) * 0.85 * grazingBoost, r * 0.055);
+	const float3 dA = normalize(skyDir + (tX * 0.7071068 + tY * 0.7071068) * spread);
+	const float3 dB = normalize(skyDir + (-tX * 0.7071068 + tY * 0.7071068) * spread);
+	const float3 dC = normalize(skyDir + (tX * 0.7071068 - tY * 0.7071068) * spread);
+	const float3 dD = normalize(skyDir + (-tX * 0.7071068 - tY * 0.7071068) * spread);
+
+	const float4 atmoCloud =
+		AtmosphereCloudCube.SampleLevel(LinearSampler, skyDir, cloudMip) * 0.36 +
+		AtmosphereCloudCube.SampleLevel(LinearSampler, dA, cloudMip) * 0.16 +
+		AtmosphereCloudCube.SampleLevel(LinearSampler, dB, cloudMip) * 0.16 +
+		AtmosphereCloudCube.SampleLevel(LinearSampler, dC, cloudMip) * 0.16 +
+		AtmosphereCloudCube.SampleLevel(LinearSampler, dD, cloudMip) * 0.16;
 	return pureSky * (1.0 - atmoCloud.a) + atmoCloud.rgb;
 }
 #		endif
@@ -847,7 +873,7 @@ float3 surfaceColor(
 	float pureSkyAuthoredShare = 1.0;
 	float3 pureAtmosphereSky = 0.0;
 	if (PhysicalWater::IsEnabled() && !SharedData::InInterior && !SharedData::HideSky && Atmosphere::Active()) {
-		pureAtmosphereSky = evaluatePureAtmosphereSky(reflectionDirection, pureSkyAuthoredShare);
+		pureAtmosphereSky = evaluatePureAtmosphereSky(reflectionDirection, envRoughness, pureSkyAuthoredShare);
 		hasPureAtmosphereSky = (pureSkyAuthoredShare < 0.99);
 		color = lerp(pureAtmosphereSky, color, pureSkyAuthoredShare);
 	}
@@ -906,7 +932,10 @@ float3 surfaceColor(
 #				if defined(FO4_ATMOSPHERE_FOG)
 				if (hasPureAtmosphereSky) {
 					usePureSkyReflection = true;
-					pureSkyRoughBlend = max(smoothstep(0.08, 0.36, envRoughness), pureSkyAuthoredShare);
+					// Keep physical outdoor water on mip-filtered + tangent-smoothed pureAtmosphereSky across all
+					// roughnesses (never falling back into 16x16/8x8 EnvReflectionsTexture Mip 4.5 soft squares on
+					// distant ocean); blend to EnvReflections only for authored-sky weather share.
+					pureSkyRoughBlend = pureSkyAuthoredShare;
 				}
 #				endif
 			}
@@ -1335,7 +1364,7 @@ float3 evaluatePhysicalUnderwaterSurface(
 #			if defined(FO4_ATMOSPHERE_FOG)
 		if (!isInterior && !SharedData::HideSky && Atmosphere::Active()) {
 			float authoredShare;
-			refractedSky = evaluatePureAtmosphereSky(toSkyDir, authoredShare);
+			refractedSky = evaluatePureAtmosphereSky(toSkyDir, 0.04, authoredShare);
 			float sunDot = saturate(dot(toSkyDir, wl.sunDir));
 			float sunDisc = smoothstep(0.9955, 0.9997, sunDot);
 			float sunHalo = pow(sunDot, 24.0) * 0.35;

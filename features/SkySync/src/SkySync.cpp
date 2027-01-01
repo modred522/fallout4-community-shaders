@@ -415,15 +415,21 @@ namespace cs::features
 			if (a_fromColorUpdate || !_savedRegionEmittance.contains(region))
 				_savedRegionEmittance[region] = region->emittanceColor;
 			const float dayScaleLin = std::pow(info.dayLuma, 2.2f);
-			// Preserve each region's authored night-cutoff ratio relative to standard moonlight bounce (~0.22):
+			// Preserve each region's authored daylight chromaticity (e.g. cool white/cyan FXLightRegionSunlightWhite)
+			// alongside its night-cutoff ratio relative to standard moonlight bounce (~0.22):
 			// OffAtNightBlack (0.000) stays dark at night, OffAtNightGlass (0.09) stays subtle, Bounce/White (0.17..0.34)
 			// receive full physical moonlight; thunderstorm lightning flashes through all daylight apertures.
+			const float chromaLin[3]{
+				std::pow(info.dayChroma[0], 2.2f),
+				std::pow(info.dayChroma[1], 2.2f),
+				std::pow(info.dayChroma[2], 2.2f)
+			};
 			const float nightScaleLin = info.nightRatio > 0.01f ? std::pow(info.nightRatio / 0.22f, 2.2f) : 0.0f;
 			const float flashScaleLin = info.nightRatio > 0.01f ? dayScaleLin : dayScaleLin * 0.65f;
 			region->emittanceColor = {
-				toGamma(adjust.dayColor.r * dayScaleLin + adjust.nightColor.r * nightScaleLin + adjust.lightningColor.r * flashScaleLin),
-				toGamma(adjust.dayColor.g * dayScaleLin + adjust.nightColor.g * nightScaleLin + adjust.lightningColor.g * flashScaleLin),
-				toGamma(adjust.dayColor.b * dayScaleLin + adjust.nightColor.b * nightScaleLin + adjust.lightningColor.b * flashScaleLin)
+				toGamma(adjust.dayColor.r * dayScaleLin * chromaLin[0] + adjust.nightColor.r * nightScaleLin + adjust.lightningColor.r * flashScaleLin),
+				toGamma(adjust.dayColor.g * dayScaleLin * chromaLin[1] + adjust.nightColor.g * nightScaleLin + adjust.lightningColor.g * flashScaleLin),
+				toGamma(adjust.dayColor.b * dayScaleLin * chromaLin[2] + adjust.nightColor.b * nightScaleLin + adjust.lightningColor.b * flashScaleLin)
 			};
 			++syncedRegionCount;
 		}

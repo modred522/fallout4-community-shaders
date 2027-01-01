@@ -421,7 +421,7 @@ namespace
 			const pp::Settings defaults{};
 			CHECK(defaults.look == 0 && defaults.exposureCompensation == 0.0f && defaults.purkinjeStrength == 0.35f && defaults.purkinjeStart == -7.5f && defaults.purkinjeFull == -11.0f);
 			CHECK(defaults.gameLut == 0.0f && defaults.weatherGradingNight == 0.0f);
-			CHECK(defaults.nightExposureOffset == -1.80f && defaults.interiorExposureOffset == -0.35f);
+			CHECK(defaults.nightExposureOffset == -1.80f && defaults.interiorExposureOffset == -0.15f);
 			CHECK(defaults.localExposureFusion && defaults.localStrength == 0.50f && defaults.localHighlightContrast == 0.15f && defaults.localShadowContrast == 0.75f && defaults.localMiddleGreyBias == 0.90f);
 			{
 				pp::Settings weather = defaults;

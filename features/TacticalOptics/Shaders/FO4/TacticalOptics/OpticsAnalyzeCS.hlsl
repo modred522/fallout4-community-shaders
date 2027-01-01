@@ -3,11 +3,25 @@
 // linear HDR kMain, CanonicalDepth, raw kMain depth, GBuffer Normal/Material/Env/Emissive, and PostProcessing
 // Adaptation/Bloom align 1:1 under native TAA, built-in DLSS/FSR, and Upscaling Custom.
 
-#include "Common/Color.hlsli"
-#include "Common/FrameBuffer.hlsli"
-#include "Common/SharedData.hlsli"
-#include "FO4/Depth.hlsli"
-#include "FO4/GBuffer.hlsli"
+#ifdef COPY_STENCIL_CS
+Texture2D<uint2> TexRawMainStencil : register(t0);
+RWTexture2D<uint> OutStencil : register(u0);
+
+// Full-resolution snapshot of FO4 DeferredPrePass kMain stencil (bit 7 = 0x80 marks dynamic actors/creatures/robots)
+// captured before DeferredLights clears kMain stencil.
+[numthreads(8, 8, 1)] void CS_CopyStencil(uint2 a_tid : SV_DispatchThreadID) {
+	uint dstW, dstH;
+	OutStencil.GetDimensions(dstW, dstH);
+	if (a_tid.x >= dstW || a_tid.y >= dstH)
+		return;
+	OutStencil[a_tid] = TexRawMainStencil.Load(int3(a_tid, 0)).y & 0xFFu;
+}
+#else
+#	include "Common/Color.hlsli"
+#	include "Common/FrameBuffer.hlsli"
+#	include "Common/SharedData.hlsli"
+#	include "FO4/Depth.hlsli"
+#	include "FO4/GBuffer.hlsli"
 
 struct ThermalCapsule
 {
@@ -49,6 +63,7 @@ Texture2D<float4> TexGBufferEmissive : register(t6);
 StructuredBuffer<float> AdaptationBuffer : register(t7);
 Texture2D<float4> TexBloom : register(t8);
 StructuredBuffer<ThermalCapsule> ThermalCapsules : register(t9);
+Texture2D<uint> TexPrepassStencil : register(t10);
 
 SamplerState LinearSampler : register(s0);
 
@@ -239,6 +254,14 @@ float3 ReconstructViewPos(float2 a_uvNorm, float a_canonicalDepth)
 			}
 
 			// 6. Live 3D depth-occluded actor / creature / robot / turret thermal signatures.
+			uint stencilW = 0u, stencilH = 0u;
+			TexPrepassStencil.GetDimensions(stencilW, stencilH);
+			const bool hasStencil = (stencilW > 0u && stencilH > 0u);
+			const uint prepassStencil = hasStencil ? TexPrepassStencil.Load(int3(a_tid, 0)) : 0u;
+			// Hardware FO4 DeferredPrePass bit 7 (0x80) tags every dynamic actor/creature/robot pixel exactly
+			// (skin, horns, claws, jaw, dorsal crest, tail, gear) and is strictly 0 on ground, roads, and buildings.
+			const bool isActorStencil = hasStencil && !isFirstPerson && !isWater && !isFoliage && ((prepassStencil & 0x80u) != 0u);
+
 			float entityHeat = 0.0;
 			if (isFirstPerson) {
 				// First-person player hands glow warm; weapon steel stays cool ambient unless emissive/muzzle-hot.
@@ -251,17 +274,30 @@ float3 ReconstructViewPos(float2 a_uvNorm, float a_canonicalDepth)
 					const ThermalCapsule cap = ThermalCapsules[i];
 					float3 closestAxis = cap.P0;
 					const float d = DistToSegment(worldPosRel, cap.P0, cap.P1, closestAxis);
-					const float outerR = cap.Radius * 1.14;
+					// For hardware-tagged actor pixels (0x80 stencil), use a generous association envelope with smooth
+					// asymptotic conduction cooling (never dropping to background cold!) so horns, claws, toes, jaws,
+					// and dorsal crests glow naturally warm without any circular cutoff; non-actor pixels keep tight
+					// 1.14x ground-rejected capsules so pavement stays 100% cold.
+					const float outerR = isActorStencil ? max(cap.Radius * 5.0, 140.0) : (cap.Radius * 1.14);
 					if (d < outerR) {
-						// Geometric ground-exclusion invariant: flat horizontal ground/road/floor pixels
-						// cutting strictly below a capsule's lowest bone endpoint cannot be the capsule's own
-						// exterior surface. Measuring below min(P0.z, P1.z) (instead of closestAxis.z) preserves
-						// upward-facing body contours (upper chest, shoulders, lower lip) while still rejecting
-						// flat pavement beneath foot/shin capsules 100%.
-						const float minCapZ = min(cap.P0.z, cap.P1.z);
-						const float belowBottomFrac = (minCapZ - worldPosRel.z) / max(cap.Radius, 1.0);
-						const float groundReject = 1.0 - smoothstep(0.86, 0.95, normalWS.z) * smoothstep(0.12, 0.42, belowBottomFrac);
-						const float hit = smoothstep(outerR, cap.Radius * 0.86, d) * groundReject;
+						float hit = 0.0;
+						float extCool = 1.0;
+						if (isActorStencil) {
+							// Physical thermal conduction decay from warm core toward keratin horns, claws, toes & crests:
+							// cools smoothly toward 62% of core body delta above ambient with zero circular step edge.
+							const float excessR = max(d - cap.Radius * 0.85, 0.0) / max(cap.Radius * 1.35, 14.0);
+							extCool = lerp(0.62, 1.0, exp(-excessR * 0.55));
+							// Gentle fade only near the far association horizon (never inside the creature's own silhouette).
+							hit = smoothstep(outerR, outerR * 0.78, d);
+						} else {
+							// Geometric ground-exclusion invariant: flat horizontal ground/road/floor pixels
+							// cutting strictly below a capsule's lowest bone endpoint cannot be the capsule's own
+							// exterior surface.
+							const float minCapZ = min(cap.P0.z, cap.P1.z);
+							const float belowBottomFrac = (minCapZ - worldPosRel.z) / max(cap.Radius, 1.0);
+							const float groundReject = 1.0 - smoothstep(0.86, 0.95, normalWS.z) * smoothstep(0.12, 0.42, belowBottomFrac);
+							hit = smoothstep(outerR, cap.Radius * 0.86, d) * groundReject;
+						}
 						if (hit <= 1e-4)
 							continue;
 						const bool insulatedShell = cap.Temperature < 0.0;
@@ -278,8 +314,8 @@ float3 ReconstructViewPos(float2 a_uvNorm, float a_canonicalDepth)
 
 						// Realistic 3D thermal limb-darkening / cloth fold shading so actors never look like flat paper cutouts.
 						const float volumeShade = lerp(0.86, 1.04, pow(NdotV, 0.50));
-						const float localTemp = AmbientTemp + (capTemp - AmbientTemp) * matScale * volumeShade;
-						entityHeat = max(entityHeat, localTemp * hit);
+						const float localTemp = AmbientTemp + (capTemp - AmbientTemp) * matScale * volumeShade * extCool;
+						entityHeat = max(entityHeat, isActorStencil ? lerp(AmbientTemp, localTemp, hit) : (localTemp * hit));
 					}
 				}
 			}
@@ -305,3 +341,4 @@ float3 ReconstructViewPos(float2 a_uvNorm, float a_canonicalDepth)
 
 	OutSignal[a_tid] = float4(nvgSignal, thermalTemp, saturate(hotTargetMask), 1.0);
 }
+#endif

@@ -340,10 +340,18 @@ namespace cs::render::d3d12
 		[[nodiscard]] bool EnsureDebugTarget(std::uint32_t a_width, std::uint32_t a_height) noexcept;
 		void RefreshCanonicalDepthSrv12() noexcept;
 
+		struct DynamicCellObject
+		{
+			RE::NiPointer<RE::NiAVObject> root;
+			float distSq = 0.0f;
+			bool forceShadowIfOpaque = false;
+		};
+
 		[[nodiscard]] bool ShouldAdmitBound(const RE::NiBound& a_bound) const noexcept;
 		void PromoteDeferredSlots() noexcept;
 		void SyncExtraLeaves() noexcept;
 		void SyncTerrainCells() noexcept;
+		void RefreshNearbyDynamicCellObjects(const DirectX::XMFLOAT3& a_camPos) noexcept;
 		void SyncDynamicActors(const engine::WorldCameraRecord& a_camera) noexcept;
 		void SyncSnanWorld(const SnanSceneDescriptor* a_snanInfo) noexcept;
 		void EvictStaleAssets() noexcept;
@@ -368,7 +376,12 @@ namespace cs::render::d3d12
 		// Layer 0 & 1 & 2 assets + instances + 5x5 exterior TESObjectLAND terrain BLAS
 		std::unordered_map<std::uint64_t, BlasAsset> _assets;
 		std::vector<StaticSlotEntry> _staticSlots;
+		std::unordered_map<const RE::BSGeometry*, std::uint32_t> _staticGeomRefCount;
 		std::unordered_map<const RE::BSGeometry*, ExtraLeafEntry> _extraLeaves;
+		std::vector<DynamicCellObject> _nearbyDynamicObjects;
+		std::uint64_t _lastDynamicObjScanFrame = 0;
+		bool _hasLastDynamicObjScanPos = false;
+		DirectX::XMFLOAT3 _lastDynamicObjScanPos{ 0.0f, 0.0f, 0.0f };
 		std::unordered_map<std::uint64_t, TerrainCellBlas> _terrainCells;
 		std::vector<std::uint64_t> _activeTerrainKeys;
 		std::uint32_t _terrainMaterialId = 0;

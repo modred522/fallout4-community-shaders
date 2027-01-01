@@ -41,6 +41,7 @@ RWTexture2D<float4> RWColorOut : register(u0);
 RWTexture2D<float> RWScalarOut : register(u1);
 
 SamplerState LinearClampSampler : register(s0);
+SamplerState PointClampSampler : register(s1);
 
 cbuffer DepthOfFieldCB : register(b1)
 {
@@ -104,11 +105,16 @@ float3 ExpandHDR(float3 a_compressed)
 	return c / max(1.0 - luma * knee, 1e-3);
 }
 
+float DofIGN(uint2 a_px)
+{
+	return frac(52.9829189 * frac(dot(float2(a_px), float2(0.06711056, 0.00583715))));
+}
+
 bool SampleAutofocusDepth(float2 a_uv, out float a_meters)
 {
 	const float2 allocUV = ActiveToAllocUV(a_uv);
-	const float rawD = TexRawDepth.SampleLevel(LinearClampSampler, allocUV, 0);
-	const float canonD = TexCanonicalDepth.SampleLevel(LinearClampSampler, allocUV, 0);
+	const float rawD = TexRawDepth.SampleLevel(PointClampSampler, allocUV, 0);
+	const float canonD = TexCanonicalDepth.SampleLevel(PointClampSampler, allocUV, 0);
 	// Reject first-person weapon (rawDepth <= 0.01) and sky far plane so focus never locks onto gun barrel or sky.
 	if (rawD <= 0.01 || canonD >= 0.9998) {
 		a_meters = 250.0;
@@ -204,11 +210,13 @@ bool SampleAutofocusDepth(float2 a_uv, out float a_meters)
 
 	const float2 activeUV = (float2(a_tid) + 0.5) * FullDims.zw;
 	const float2 allocUV = ActiveToAllocUV(activeUV);
-	const float rawD = TexRawDepth.SampleLevel(LinearClampSampler, allocUV, 0);
-	const float canonD = TexCanonicalDepth.SampleLevel(LinearClampSampler, allocUV, 0);
+	// Point-sample depth and material class to prevent bilinear interpolation across foreground silhouettes
+	// from synthesizing fake intermediate depths and CoC rings around sharp edges.
+	const float rawD = TexRawDepth.SampleLevel(PointClampSampler, allocUV, 0);
+	const float canonD = TexCanonicalDepth.SampleLevel(PointClampSampler, allocUV, 0);
 
 	// Protect Pip-Boy screen pixels cleanly.
-	const float matClass = TexMaterialClass.SampleLevel(LinearClampSampler, allocUV, 0).w;
+	const float matClass = TexMaterialClass.SampleLevel(PointClampSampler, allocUV, 0).w;
 	if (abs(matClass * 255.0 - kPipboyClass) < 0.25) {
 		RWScalarOut[a_tid] = 0.0;
 		return;
@@ -249,7 +257,9 @@ float3 ReduceColorCoC(float3 a_col[4], float a_coc[4], float a_refCoC, float a_s
 	[unroll] for (uint i = 0u; i < 4u; ++i)
 	{
 		const float cocDiff = abs(a_coc[i] - a_refCoC) * pxScale;
-		const float w = max(saturate(1.0 - cocDiff), 0.0625);
+		// Do not enforce a 0.0625 bleed floor: keeping mismatched foreground pixels near zero stops
+		// sharp foreground color from leaking into every coarse mip of the far gather pyramid.
+		const float w = max(saturate(1.0 - cocDiff), 1e-4);
 		sum += a_col[i] * w;
 		wSum += w;
 	}
@@ -458,8 +468,14 @@ float2 ShapeBokehOffset(float2 a_sampleXY, float2 a_uv, float2 a_rotSinCos, out 
 	const float kernelPx = centerCoC * Blur.x * FullDims.x;
 	const float mip = SelectGatherMip(kernelPx);
 	const float footprintPx = exp2(mip + 1.0);
+	// Per-pixel IGN rotational & radial dithering eliminates concentric-ring banding / vertical stripes
+	// near sharp silhouettes, then CS_PostFilter's 3x3 tent resolves it into smooth bokeh.
+	const float ign0 = DofIGN(a_tid);
+	const float ign1 = DofIGN(a_tid + uint2(17u, 31u));
+	const float jitterAngle = (ign0 - 0.5) * (6.2831853 / (float(DOF_RING_COUNT) * 4.0));
+	const float jitterRadius = lerp(0.90, 1.10, ign1);
 	float2 rotSC;
-	sincos(-Bokeh.w, rotSC.x, rotSC.y);
+	sincos(-Bokeh.w + jitterAngle, rotSC.x, rotSC.y);
 
 	float3 colSum = center.rgb * 0.5;
 	float wSum = 0.5;
@@ -467,10 +483,10 @@ float2 ShapeBokehOffset(float2 a_sampleXY, float2 a_uv, float2 a_rotSinCos, out 
 	for (uint i = 0u; i < DOF_SAMPLE_COUNT; ++i) {
 		const float4 s = BokehSamples[i];
 		float catEye = 1.0;
-		const float2 offset = ShapeBokehOffset(-s.xy * DOF_RING_SCALE, uv, rotSC, catEye);
+		const float2 offset = ShapeBokehOffset(-s.xy * (DOF_RING_SCALE * jitterRadius), uv, rotSC, catEye);
 		if (catEye <= 1e-3)
 			continue;
-		const float ringDistPx = s.w * DOF_RING_SCALE * kernelPx;
+		const float ringDistPx = s.w * DOF_RING_SCALE * jitterRadius * kernelPx;
 		const float2 tapUV = uv + offset * kernelPx * FullDims.zw;
 		const float tapCoC = SamplePyramidCoC(tapUV, mip);
 		if (tapCoC <= 0.0)
@@ -478,7 +494,10 @@ float2 ShapeBokehOffset(float2 a_sampleXY, float2 a_uv, float2 a_rotSinCos, out 
 		const float tapRadiusPx = tapCoC * Blur.x * FullDims.x;
 		// Smooth CoC intersection test prevents sharp foreground objects from bleeding into blurred background.
 		const float intersect = saturate((tapRadiusPx - ringDistPx) / footprintPx + 0.5);
-		const float depthBias = 1.0 + min(Blur.x, 2.5) * saturate((centerCoC - tapCoC) * FullDims.x);
+		// Attenuate taps with smaller CoC (closer to the sharp foreground plane) rather than amplifying them,
+		// eliminating silhouette ringing and bright/dark stripes along foreground boundaries.
+		const float cocRatio = tapCoC / max(centerCoC, 1e-4);
+		const float depthBias = smoothstep(0.15, 0.85, cocRatio);
 		const float w = intersect * s.z * DOF_RING_SCALE * catEye * depthBias;
 		if (w > 1e-4) {
 			colSum += SamplePyramidColor(tapUV, mip) * w;
@@ -515,8 +534,12 @@ float2 ShapeBokehOffset(float2 a_sampleXY, float2 a_uv, float2 a_rotSinCos, out 
 	}
 
 	const float mip = SelectGatherMip(kernelPx);
+	const float ign0 = DofIGN(a_tid + uint2(7u, 13u));
+	const float ign1 = DofIGN(a_tid + uint2(23u, 5u));
+	const float jitterAngle = (ign0 - 0.5) * (6.2831853 / (float(DOF_RING_COUNT) * 4.0));
+	const float jitterRadius = lerp(0.92, 1.08, ign1);
 	float2 rotSC;
-	sincos(-Bokeh.w, rotSC.x, rotSC.y);
+	sincos(-Bokeh.w + jitterAngle, rotSC.x, rotSC.y);
 
 	float3 colSum = center.rgb * 0.5;
 	float wSum = 0.5;
@@ -524,7 +547,7 @@ float2 ShapeBokehOffset(float2 a_sampleXY, float2 a_uv, float2 a_rotSinCos, out 
 	for (uint i = 0u; i < DOF_SAMPLE_COUNT; ++i) {
 		const float4 s = BokehSamples[i];
 		float catEye = 1.0;
-		const float2 offset = ShapeBokehOffset(-s.xy * DOF_RING_SCALE, uv, rotSC, catEye);
+		const float2 offset = ShapeBokehOffset(-s.xy * (DOF_RING_SCALE * jitterRadius), uv, rotSC, catEye);
 		if (catEye <= 1e-3)
 			continue;
 		const float2 tapUV = uv + offset * kernelPx * FullDims.zw;

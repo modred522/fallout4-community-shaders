@@ -66,7 +66,8 @@ VisVSOut main(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
 		uint matId = (cl.TriCountMatFlags >> 16u) & 0xFFFFu;
 		SnanMaterial mat = materials[matId];
 		output.UV = UnpackVertexUV(v);
-		output.AlbedoSlice = (mat.SlicesPacked & 0xFFFFu) | (ditherCode << 16u);
+		uint isFolBit = ((mat.FlagsAndPad & 4u) != 0u) ? (1u << 24u) : 0u;
+		output.AlbedoSlice = (mat.SlicesPacked & 0xFFFFu) | (ditherCode << 16u) | isFolBit;
 		output.AlphaRef = mat.BaseColor.w;
 	} else {
 		output.AlbedoSlice = kInvalidSlice | (ditherCode << 16u);

@@ -32,6 +32,7 @@ namespace cs::features
 		// Verified byte-exact across OG 1.10.163, NG 1.10.984, and AE 1.11.240 (f4_decomp + PE disassembly).
 		constexpr REL::VariantID kIdBsTimerUpdate{ 462873, 2267969 };
 		constexpr REL::VariantID kIdBhkWorldSetDeltaTime{ 12890, 2277709 };
+		constexpr REL::VariantID kIdBhkWorldSetGlobalWindActivated{ 639013, 2277758 };
 		constexpr REL::VariantID kIdFirstPersonUpdateSittingRotation{ 533372, 2248271 };
 		constexpr REL::VariantID kIdWorkshopRotateItem{ 1144472, 2195211 };
 
@@ -41,27 +42,42 @@ namespace cs::features
 		constexpr REL::VariantID kIdBhkStepDelta{ 505537, 2704758 };
 		constexpr REL::VariantID kIdBhkBaseStep{ 1406151, 2704759 };
 		constexpr REL::VariantID kIdBhkRemainder{ 725279, 2704760 };
+		constexpr REL::VariantID kIdBhkClothRemainder{ 262850, 2704763 };
 		constexpr REL::VariantID kIdBhkSteps{ 1163732, 2704764 };
+		// Global Havok cloth wind action array & count (verified byte-exact across OG 1.10.163, NG 1.10.984, and AE 1.11.240).
+		constexpr REL::VariantID kIdBhkGlobalWindCount{ 771727, 2704747 };
+		constexpr REL::VariantID kIdBhkGlobalWindArray{ 827774, 2704776 };
 
 		struct BhkWorldTimeState
 		{
-			bool* adaptiveUpdate = nullptr;  // +0x00
-			float* frameDelta = nullptr;     // +0x04
-			float* stepDelta = nullptr;      // +0x08
-			float* baseStep = nullptr;       // +0x0C
-			float* remainder = nullptr;      // +0x10
-			float* prevRemainder = nullptr;  // +0x14
-			float* totalTime = nullptr;      // +0x18
-			std::uint32_t* steps = nullptr;  // +0x20
+			bool* adaptiveUpdate = nullptr;   // +0x00
+			float* frameDelta = nullptr;      // +0x04
+			float* stepDelta = nullptr;       // +0x08
+			float* baseStep = nullptr;        // +0x0C
+			float* remainder = nullptr;       // +0x10
+			float* prevRemainder = nullptr;   // +0x14
+			float* totalTime = nullptr;       // +0x18
+			float* clothRemainder = nullptr;  // +0x1C
+			std::uint32_t* steps = nullptr;   // +0x20
 
 			[[nodiscard]] bool Valid() const noexcept
 			{
 				return adaptiveUpdate && frameDelta && stepDelta && baseStep &&
-				       remainder && prevRemainder && totalTime && steps;
+				       remainder && prevRemainder && totalTime && clothRemainder && steps;
 			}
 		};
 
+		struct BhkGlobalWindState
+		{
+			std::uint32_t* count = nullptr;
+			void*** actions = nullptr;
+
+			[[nodiscard]] bool Valid() const noexcept { return count && actions; }
+		};
+
 		BhkWorldTimeState g_havokTime{};
+		BhkGlobalWindState g_havokWind{};
+		float g_lastHavokTimeMult = 1.0f;
 
 		bool ResolveHavokTimeGlobals() noexcept
 		{
@@ -70,6 +86,7 @@ namespace cs::features
 			const auto stepAddr = REL::Relocation<std::uintptr_t>{ kIdBhkStepDelta }.address();
 			const auto baseAddr = REL::Relocation<std::uintptr_t>{ kIdBhkBaseStep }.address();
 			const auto remAddr = REL::Relocation<std::uintptr_t>{ kIdBhkRemainder }.address();
+			const auto clothRemAddr = REL::Relocation<std::uintptr_t>{ kIdBhkClothRemainder }.address();
 			const auto stepsAddr = REL::Relocation<std::uintptr_t>{ kIdBhkSteps }.address();
 
 			if (!adaptiveAddr ||
@@ -77,14 +94,16 @@ namespace cs::features
 				stepAddr != adaptiveAddr + 0x08 ||
 				baseAddr != adaptiveAddr + 0x0C ||
 				remAddr != adaptiveAddr + 0x10 ||
+				clothRemAddr != adaptiveAddr + 0x1C ||
 				stepsAddr != adaptiveAddr + 0x20) {
 				L->warn(
-					"Havok timing global layout mismatch (adaptive={:#x}, frame={:+#x}, step={:+#x}, base={:+#x}, rem={:+#x}, steps={:+#x}); dynamic Havok step disabled",
+					"Havok timing global layout mismatch (adaptive={:#x}, frame={:+#x}, step={:+#x}, base={:+#x}, rem={:+#x}, clothRem={:+#x}, steps={:+#x}); dynamic Havok step disabled",
 					adaptiveAddr,
 					static_cast<std::ptrdiff_t>(frameAddr - adaptiveAddr),
 					static_cast<std::ptrdiff_t>(stepAddr - adaptiveAddr),
 					static_cast<std::ptrdiff_t>(baseAddr - adaptiveAddr),
 					static_cast<std::ptrdiff_t>(remAddr - adaptiveAddr),
+					static_cast<std::ptrdiff_t>(clothRemAddr - adaptiveAddr),
 					static_cast<std::ptrdiff_t>(stepsAddr - adaptiveAddr));
 				g_havokTime = {};
 				return false;
@@ -97,7 +116,21 @@ namespace cs::features
 			g_havokTime.remainder = reinterpret_cast<float*>(remAddr);
 			g_havokTime.prevRemainder = reinterpret_cast<float*>(adaptiveAddr + 0x14);
 			g_havokTime.totalTime = reinterpret_cast<float*>(adaptiveAddr + 0x18);
+			g_havokTime.clothRemainder = reinterpret_cast<float*>(clothRemAddr);
 			g_havokTime.steps = reinterpret_cast<std::uint32_t*>(stepsAddr);
+			return true;
+		}
+
+		bool ResolveHavokWindGlobals() noexcept
+		{
+			const auto countAddr = REL::Relocation<std::uintptr_t>{ kIdBhkGlobalWindCount }.address();
+			const auto arrayAddr = REL::Relocation<std::uintptr_t>{ kIdBhkGlobalWindArray }.address();
+			if (!countAddr || !arrayAddr) {
+				g_havokWind = {};
+				return false;
+			}
+			g_havokWind.count = reinterpret_cast<std::uint32_t*>(countAddr);
+			g_havokWind.actions = reinterpret_cast<void***>(arrayAddr);
 			return true;
 		}
 
@@ -203,6 +236,7 @@ namespace cs::features
 			std::atomic<std::uint64_t> presentUnlocks{ 0 };
 			std::atomic<std::uint64_t> loadingFastPresents{ 0 };
 			std::atomic<std::uint64_t> rotationFixes{ 0 };
+			std::atomic<std::uint64_t> clothWindResets{ 0 };
 		};
 
 		TelemetryState g_telemetry{};
@@ -382,11 +416,54 @@ namespace cs::features
 				*g_havokTime.remainder = 0.0f;
 				*g_havokTime.prevRemainder = prevRemainder;
 				*g_havokTime.totalTime = step.totalTime;
+				// Clamp Havok clothRemainder (+0x1C) below the new stepDelta (and zero on VATS/Jet time-mult jumps)
+				// so BSTransformSet::notifyEndAccess never extrapolates cloth bones by 3.8x-35x after hitch/VATS frames.
+				float clothRem = *g_havokTime.clothRemainder;
+				if (!std::isfinite(clothRem) || std::abs(mult - g_lastHavokTimeMult) > 1e-3f) {
+					clothRem = 0.0f;
+				}
+				g_lastHavokTimeMult = mult;
+				*g_havokTime.clothRemainder = std::clamp(clothRem, 0.0f, step.stepDelta * 0.95f);
 				*g_havokTime.steps = step.steps;
 
 				g_telemetry.lastPhysicsStepMs.store(step.stepDelta * 1000.0f, std::memory_order_relaxed);
 				g_telemetry.lastPhysicsSteps.store(step.steps, std::memory_order_relaxed);
 				g_telemetry.havokUpdates.fetch_add(1, std::memory_order_relaxed);
+			}
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+
+		// 2b. bhkWorld::SetGlobalWindActivated detour — fixes vanilla FO4 indoor cloth-wind leak.
+		// Vanilla's SetGlobalWindActivated(false) short-circuits on `if (value == self->bGlobalWindActivated) return;`
+		// even after BSClothExtraData::CreateInstance unconditionally flips global wind action `enabled (+0x58) = 1`
+		// for newly loaded interior NPCs (re-applying frozen outdoor storm velocities indoors). Disarming any
+		// stray enabled global wind action on every interior BuildClothJobs call stops indoor coat/hair whipping.
+		struct BhkWorld_SetGlobalWindActivated
+		{
+			static void thunk(void* a_self, std::uint8_t a_activated)
+			{
+				func(a_self, a_activated);
+				auto* feat = HighFpsPhysicsFix::GetSingleton();
+				if (a_activated != 0u || !feat->IsRuntimeActive() || !g_havokWind.Valid()) {
+					return;
+				}
+				const std::uint32_t count = std::min(*g_havokWind.count, 64u);
+				void* const* actions = *g_havokWind.actions;
+				if (!actions || count == 0u) {
+					return;
+				}
+				std::uint64_t cleared = 0u;
+				for (std::uint32_t i = 0u; i < count; ++i) {
+					if (auto* entry = static_cast<std::uint8_t*>(actions[i])) {
+						if (entry[0x58] != 0u) {
+							entry[0x58] = 0u;
+							++cleared;
+						}
+					}
+				}
+				if (cleared > 0u) {
+					g_telemetry.clothWindResets.fetch_add(cleared, std::memory_order_relaxed);
+				}
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
@@ -429,8 +506,14 @@ namespace cs::features
 				rendererData->presentInterval = savedInterval;
 
 				// Pace gameplay presents on the render/present thread; never throttle LoadingMenu.
-				if (!inLoading && settings.InGameFpsLimit > 0) {
-					g_limiter.Pace(settings.InGameFpsLimit);
+				// When DynamicPhysicsStep is disabled, cap unlocked gameplay FPS at 60 so vanilla's fixed 1/60 s
+				// InitializeClothJobs floor cannot over-step cloth/wind at 2x-4x speed.
+				std::int32_t effectiveFpsLimit = settings.InGameFpsLimit;
+				if (!inLoading && !settings.DynamicPhysicsStep && settings.UnlockVSync) {
+					effectiveFpsLimit = effectiveFpsLimit > 0 ? std::min(effectiveFpsLimit, 60) : 60;
+				}
+				if (!inLoading && effectiveFpsLimit > 0) {
+					g_limiter.Pace(effectiveFpsLimit);
 				} else {
 					g_limiter.Reset();
 				}
@@ -566,6 +649,10 @@ namespace cs::features
 			_havokStepHooked = engine::EnsureDetourInstalled<BhkWorld_SetDeltaTime>(
 				_havokStepHooked, kIdBhkWorldSetDeltaTime, "bhkWorld::SetDeltaTime");
 		}
+		if (ResolveHavokWindGlobals()) {
+			_clothWindHooked = engine::EnsureDetourInstalled<BhkWorld_SetGlobalWindActivated>(
+				_clothWindHooked, kIdBhkWorldSetGlobalWindActivated, "bhkWorld::SetGlobalWindActivated");
+		}
 
 		_rendererEndHooked = engine::EnsureDetourInstalled<Renderer_End>(
 			_rendererEndHooked, RE::ID::BSGraphics::Renderer::End, "BSGraphics::Renderer::End");
@@ -590,8 +677,8 @@ namespace cs::features
 			_workshopHooked, kIdWorkshopRotateItem, "Workshop::RotateItem");
 
 		L->info(
-			"High FPS Physics Fix loaded (timer={}, havok={}, present={}, lockpick={}, inv3d={}, sitting={}, workshop={})",
-			_timerHooked, _havokStepHooked, _rendererEndHooked,
+			"High FPS Physics Fix loaded (timer={}, havok={}, clothWind={}, present={}, lockpick={}, inv3d={}, sitting={}, workshop={})",
+			_timerHooked, _havokStepHooked, _clothWindHooked, _rendererEndHooked,
 			_lockpickHooked, _inventory3DHooked, _sittingHooked, _workshopHooked);
 	}
 
@@ -666,6 +753,7 @@ namespace cs::features
 		ApplyPowerThrottlingPolicy(false);
 		if (g_havokTime.Valid()) {
 			*g_havokTime.baseStep = std::clamp(*g_havokTime.baseStep, 1.0f / 60.0f, 1.0f / 30.0f);
+			*g_havokTime.clothRemainder = 0.0f;
 		}
 	}
 
@@ -719,6 +807,7 @@ namespace cs::features
 			.Field("external_conflict", _externalConflict.load(std::memory_order_relaxed))
 			.Field("timer_hooked", _timerHooked)
 			.Field("havok_step_hooked", _havokStepHooked)
+			.Field("cloth_wind_hooked", _clothWindHooked)
 			.Field("renderer_end_hooked", _rendererEndHooked)
 			.Field("lockpick_hooked", _lockpickHooked)
 			.Field("inventory3d_hooked", _inventory3DHooked)
@@ -735,6 +824,7 @@ namespace cs::features
 			.Field("present_unlocks", g_telemetry.presentUnlocks.load(std::memory_order_relaxed))
 			.Field("loading_fast_presents", g_telemetry.loadingFastPresents.load(std::memory_order_relaxed))
 			.Field("rotation_fixes", g_telemetry.rotationFixes.load(std::memory_order_relaxed))
+			.Field("cloth_wind_resets", g_telemetry.clothWindResets.load(std::memory_order_relaxed))
 			.Field("power_throttling_disabled", _powerThrottlingDisabled.load(std::memory_order_relaxed));
 	}
 

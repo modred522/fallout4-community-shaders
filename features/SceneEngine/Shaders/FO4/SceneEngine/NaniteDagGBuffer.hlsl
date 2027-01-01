@@ -674,12 +674,17 @@ float3 PerturbViewNormalGrad(float3 nView, float3 dp1, float3 dp2, float2 duv1, 
 
 #	if ALPHA_TEST
 		if ((matFlags & kMatAlphaTest) != 0u) {
-			// Phase FL1b: Match Near LOD0 alpha thickness 1:1 (gentle anti-erosion <= 0.04 + decorrelated 1-px IGN edge dither).
-			float alphaFw = max(fwidth(albedoSample.a), 1e-4);
-			float effAlphaRef = max(mat.BaseColor.w - min(alphaFw * 0.08, 0.04), 0.12);
-			float alphaIgn = frac(52.9829189 * frac(dot(floor(input.Position.xy) + float2(7.0, 13.0), float2(0.06711056, 0.00583715))));
-			float alphaDither = (alphaIgn - 0.5) * min(alphaFw * 0.45, 0.08);
-			clip(albedoSample.a - effAlphaRef + alphaDither);
+			if (isFoliage) {
+				// Phase FL1b: Match Near LOD0 alpha thickness 1:1 (gentle anti-erosion <= 0.04 + decorrelated 1-px IGN edge dither).
+				float alphaFw = max(fwidth(albedoSample.a), 1e-4);
+				float effAlphaRef = max(mat.BaseColor.w - min(alphaFw * 0.08, 0.04), 0.12);
+				float alphaIgn = frac(52.9829189 * frac(dot(floor(input.Position.xy) + float2(7.0, 13.0), float2(0.06711056, 0.00583715))));
+				float alphaDither = (alphaIgn - 0.5) * min(alphaFw * 0.45, 0.08);
+				clip(albedoSample.a - effAlphaRef + alphaDither);
+			} else {
+				// Architectural cutout decals/windows (e.g. WindowFrameDecal01 ref=10, glass alpha=82/255): exact BGSM alphaTestRef.
+				clip(albedoSample.a - mat.BaseColor.w);
+			}
 		}
 #	endif
 

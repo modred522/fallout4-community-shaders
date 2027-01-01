@@ -44,7 +44,8 @@ namespace cs::features::light_limit_fix
 		const RuntimeLightData& CaptureAuthoredLight(RE::NiLight& a_light,
 			const RE::TESObjectLIGH& a_form, RE::TESFormID a_reference,
 			const AuthoredLight& a_authored, float a_nativeRadius, bool a_shadowCaster,
-			float a_intensityScale, bool a_derived = false, bool a_fakeFill = false);
+			float a_intensityScale, bool a_derived = false, bool a_fakeFill = false,
+			bool a_nonSpecFill = false);
 
 	private:
 		struct Entry

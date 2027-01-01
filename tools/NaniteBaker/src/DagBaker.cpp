@@ -902,7 +902,8 @@ namespace cs::baker
 					if (subs[si].indices.size() < 3) {
 						continue;
 					}
-					if (minSubAreaFrac > 0.0 && si != largestSubIdx &&
+					const bool isArchCutout = subs[si].mat.alphaTest && !subs[si].mat.isFoliage;
+					if (minSubAreaFrac > 0.0 && si != largestSubIdx && !isArchCutout &&
 						(static_cast<double>(res.localMaterialArea[si]) / totalMeshArea) < minSubAreaFrac) {
 						continue;
 					}
@@ -1103,14 +1104,16 @@ namespace cs::baker
 			float grayscaleScale = 0.5f;
 			bool usePalette = false;
 			bool alphaTest = false;
+			bool isFoliage = false;
 			float alphaTestRef = 0.5f;
 		};
 
 		std::string MakeAlbedoSliceKey(const ResolvedMaterialDesc& a_desc)
 		{
 			if (a_desc.grayscaleToPaletteColor && !a_desc.greyscaleTex.empty()) {
+				// Quantize palette row V into 32 perceptual steps (prevents 1000-bucket bloat from overflowing 768 AlbedoAtlas slices).
 				return a_desc.diffuseTex + "|GS|" + a_desc.greyscaleTex + "|" +
-				       std::to_string(static_cast<int>(std::round(std::clamp(a_desc.grayscaleToPaletteScale, 0.0f, 1.0f) * 1000.0f)));
+				       std::to_string(static_cast<int>(std::round(std::clamp(a_desc.grayscaleToPaletteScale, 0.0f, 1.0f) * 32.0f)));
 			}
 			return a_desc.diffuseTex;
 		}
@@ -1244,7 +1247,7 @@ namespace cs::baker
 			if (total == 0) {
 				return 0.0f;
 			}
-			const float refByte = std::clamp(a_alphaRef, 0.05f, 0.95f) * 255.0f;
+			const float refByte = std::clamp(a_alphaRef, 1.0f / 255.0f, 0.98f) * 255.0f;
 			std::size_t pass = 0;
 			for (std::size_t y = 0; y < a_im->height; ++y) {
 				const std::uint8_t* row = a_im->pixels + y * a_im->rowPitch;
@@ -1286,7 +1289,8 @@ namespace cs::baker
 					targetCov * farBoost,
 					targetCov,
 					(targetCov <= 0.56f) ? std::min(covUpper, 0.56f) : covUpper);
-				float lo = 0.35f;
+				// Never scale alpha below 1.0x (crushing alpha below 1.0 destroys low-alpha architectural glass panes).
+				float lo = 1.0f;
 				float hi = (im->width <= 4u) ? 4.0f : 10.0f;
 				for (int iter = 0; iter < 10; ++iter) {
 					const float mid = 0.5f * (lo + hi);
@@ -1318,6 +1322,7 @@ namespace cs::baker
 			float a_grayscaleScale,
 			bool a_usePalette,
 			bool a_alphaTest,
+			bool a_isFoliage,
 			float a_alphaTestRef,
 			std::uint8_t* a_dstSlice,
 			std::size_t a_expectedBytes,
@@ -1349,7 +1354,7 @@ namespace cs::baker
 				if (!a_im) {
 					return;
 				}
-				const std::uint8_t refByte = static_cast<std::uint8_t>(std::clamp(a_alphaTestRef, 0.05f, 0.95f) * 255.0f);
+				const std::uint8_t refByte = static_cast<std::uint8_t>(std::clamp(a_alphaTestRef, 1.0f / 255.0f, 0.98f) * 255.0f);
 				double sr = 0, sg = 0, sb = 0;
 				std::size_t cnt = 0;
 				for (std::size_t y = 0; y < a_im->height; ++y) {
@@ -1484,7 +1489,9 @@ namespace cs::baker
 				if (FAILED(DirectX::GenerateMipMaps(baseForMips->GetImages(), 1, baseForMips->GetMetadata(), DirectX::TEX_FILTER_BOX, expectedMips, mipped))) {
 					return false;
 				}
-				if (!a_isNormal && a_alphaTest) {
+				// Only preserve-area alpha-rescale foliage leaf cards; architectural cutout windows/decals
+				// (e.g. WindowFrameDecal01 / WindowSheetDeco01 with ref=10 and glass alpha=82) must keep exact alpha.
+				if (!a_isNormal && a_alphaTest && a_isFoliage) {
 					PreserveAlphaMipCoverage(mipped, a_alphaTestRef, srcAlphaCov);
 				}
 				if (!a_isNormal && !a_alphaTest) {
@@ -1702,6 +1709,33 @@ namespace cs::baker
 		std::vector<std::int32_t> jobToGlobalMesh(jobs.size(), -1);
 		std::uint32_t failedCount = 0;
 
+		// Deduplicate byte-identical vertex/index buffers across MSWP/MODC color variants of the same NIF
+		// (reclaims ~85-90 MiB of duplicate building geometry so .snan fits comfortably under 256 MiB with NormalAtlas intact).
+		struct GeomBufSlice
+		{
+			std::uint32_t baseVert = 0;
+			std::uint32_t vertCount = 0;
+			std::uint32_t baseTriByte = 0;
+			std::uint32_t triByteCount = 0;
+		};
+		auto hashGeomBuf = [](const std::vector<cs::nanite::SnanVertex>& a_v, const std::vector<std::uint8_t>& a_t) noexcept {
+			std::uint64_t h = 14695981039346656037ull;
+			const auto mixBytes = [&](const void* a_ptr, std::size_t a_bytes) {
+				const auto* p = static_cast<const std::uint8_t*>(a_ptr);
+				for (std::size_t i = 0; i < a_bytes; ++i) {
+					h ^= p[i];
+					h *= 1099511628211ull;
+				}
+			};
+			const std::uint64_t counts[2]{ a_v.size(), a_t.size() };
+			mixBytes(counts, sizeof(counts));
+			mixBytes(a_v.data(), a_v.size() * sizeof(cs::nanite::SnanVertex));
+			mixBytes(a_t.data(), a_t.size());
+			return h;
+		};
+		std::unordered_map<std::uint64_t, std::vector<GeomBufSlice>> geomDedupMap;
+		geomDedupMap.reserve(jobs.size());
+
 		for (std::size_t ji = 0; ji < jobs.size(); ++ji) {
 			BakedMeshResult& r = meshResults[ji];
 			if (!r.ok) {
@@ -1729,11 +1763,39 @@ namespace cs::baker
 
 			const std::uint32_t baseGroup = static_cast<std::uint32_t>(globalGroups.size());
 			const std::uint32_t baseCluster = static_cast<std::uint32_t>(globalClusters.size());
-			const std::uint32_t baseVert = static_cast<std::uint32_t>(globalVertices.size());
-			while ((globalTriIndices.size() & 3u) != 0) {
-				globalTriIndices.push_back(0u);
+
+			// Reuse byte-identical geometry buffer if already emitted by another MSWP/MODC variant.
+			std::uint32_t baseVert = 0;
+			std::uint32_t baseTriByte = 0;
+			bool reusedGeom = false;
+			const std::uint64_t gHash = hashGeomBuf(r.vertices, r.triIndices);
+			if (const auto git = geomDedupMap.find(gHash); git != geomDedupMap.end()) {
+				for (const auto& s : git->second) {
+					if (s.vertCount == r.vertices.size() && s.triByteCount == r.triIndices.size() &&
+						std::memcmp(globalVertices.data() + s.baseVert, r.vertices.data(), r.vertices.size() * sizeof(cs::nanite::SnanVertex)) == 0 &&
+						std::memcmp(globalTriIndices.data() + s.baseTriByte, r.triIndices.data(), r.triIndices.size()) == 0) {
+						baseVert = s.baseVert;
+						baseTriByte = s.baseTriByte;
+						reusedGeom = true;
+						break;
+					}
+				}
 			}
-			const std::uint32_t baseTriByte = static_cast<std::uint32_t>(globalTriIndices.size());
+			if (!reusedGeom) {
+				baseVert = static_cast<std::uint32_t>(globalVertices.size());
+				while ((globalTriIndices.size() & 3u) != 0) {
+					globalTriIndices.push_back(0u);
+				}
+				baseTriByte = static_cast<std::uint32_t>(globalTriIndices.size());
+				globalVertices.insert(globalVertices.end(), r.vertices.begin(), r.vertices.end());
+				globalTriIndices.insert(globalTriIndices.end(), r.triIndices.begin(), r.triIndices.end());
+				geomDedupMap[gHash].push_back(GeomBufSlice{
+					baseVert,
+					static_cast<std::uint32_t>(r.vertices.size()),
+					baseTriByte,
+					static_cast<std::uint32_t>(r.triIndices.size()),
+				});
+			}
 
 			cs::nanite::SnanMesh gm = r.meshHeader;
 			gm.firstGroup = baseGroup;
@@ -1753,8 +1815,6 @@ namespace cs::baker
 				cl.triCountMatFlags = (cl.triCountMatFlags & 0x0000FFFFu) | (static_cast<std::uint32_t>(gMat) << 16);
 				globalClusters.push_back(cl);
 			}
-			globalVertices.insert(globalVertices.end(), r.vertices.begin(), r.vertices.end());
-			globalTriIndices.insert(globalTriIndices.end(), r.triIndices.begin(), r.triIndices.end());
 
 			// Release per-job memory immediately.
 			r = {};
@@ -1835,11 +1895,13 @@ namespace cs::baker
 																		ma.desc.grayscaleToPaletteScale,
 																		ma.desc.grayscaleToPaletteColor && !ma.desc.greyscaleTex.empty(),
 																		ma.desc.alphaTest,
+																		ma.desc.isFoliage,
 																		ma.desc.alphaTestRef,
 																	});
 				if (!inserted && ma.desc.alphaTest) {
 					it->second.alphaTest = true;
-					it->second.alphaTestRef = ma.desc.alphaTestRef;
+					it->second.isFoliage = it->second.isFoliage || ma.desc.isFoliage;
+					it->second.alphaTestRef = std::min(it->second.alphaTestRef, ma.desc.alphaTestRef);
 				}
 			}
 			if (!ma.desc.normalTex.empty()) {
@@ -1895,6 +1957,7 @@ namespace cs::baker
 									spec.grayscaleScale,
 									spec.usePalette,
 									spec.alphaTest,
+									spec.isFoliage,
 									spec.alphaTestRef,
 									albedoAtlasRaw.data() + idx * sliceBytes,
 									sliceBytes,
@@ -1912,6 +1975,7 @@ namespace cs::baker
 									true,
 									{},
 									0.5f,
+									false,
 									false,
 									false,
 									0.5f,

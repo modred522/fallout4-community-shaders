@@ -152,10 +152,30 @@ float TraceFroxelVoxelVisibility(float3 a_startAbs, float3 a_toLightDir, float a
 	float tMaxVox = maxDist * invVox;
 	uint dummyAxis = 0u;
 
-	[loop] for (uint iter = 0u; iter < 14u; ++iter)
+	// Traverse up to 24 bricks, handing off from C0 (0.60 m bricks) to C1 (1.20 m bricks) if the ray exits C0
+	// before reaching the lamp so distant 15-30 m interior hall lamps never leak through walls into dark corners.
+	[loop] for (uint iter = 0u; iter < 24u; ++iter)
 	{
-		if (any(voxel < minVox) || any(voxel >= maxVox) || tVox >= tMaxVox)
+		if (tVox >= tMaxVox)
 			break;
+		if (any(voxel < minVox) || any(voxel >= maxVox)) {
+			if (cascade == 0u && GiVoxelSizes.y > 0.0) {
+				const float distSoFar = tVox * voxSize;
+				cascade = 1u;
+				voxSize = GiVoxelSizes.y;
+				minVox = GiBrickOrigin[1].xyz << 2;
+				maxVox = minVox + int3(128, 128, 128);
+				const float invVox1 = 1.0 / voxSize;
+				originVox = (a_startAbs + a_toLightDir * distSoFar) * invVox1;
+				voxel = int3(floor(originVox));
+				tVox = 0.0;
+				tMaxVox = max(maxDist - distSoFar, 0.0) * invVox1;
+				if (any(voxel < minVox) || any(voxel >= maxVox))
+					break;
+			} else {
+				break;
+			}
+		}
 		int3 worldBrick = voxel >> 2;
 		uint3 physBrick = GiWorldBrickToPhys(worldBrick, cascade);
 		if ((GiOccupancyMip0.Load(int4(physBrick, 0)) & kGiOccSolidBit) == 0u) {
@@ -165,7 +185,7 @@ float TraceFroxelVoxelVisibility(float3 a_startAbs, float3 a_toLightDir, float a
 		uint2 mask64 = GiLoadBrick64(GiSolidBricks, physBrick);
 		int3 brickMinVox = worldBrick << 2;
 		int3 brickMaxVox = brickMinVox + int3(4, 4, 4);
-		[loop] for (uint b = 0u; b < 6u; ++b)
+		[loop] for (uint b = 0u; b < 8u; ++b)
 		{
 			if (GiTestBrick64(mask64, uint3(voxel - brickMinVox)))
 				return 0.0;
@@ -252,10 +272,20 @@ float TraceFroxelVoxelVisibility(float3 a_startAbs, float3 a_toLightDir, float a
 	const float heightKm = f.cameraZ + offsetKm.z;
 
 	// The weather's height fog, broken up by drifting noise. The near veil is spread exactly over this slice's depth.
+	// Indoors with InteriorVolumetricOverhaul, respect cell fogNear (veil.y) so heavy cell distance fog ramps in past
+	// fogNear rather than washing out foreground corners at 0 m, while keeping a subtle 1.5/km dust floor for light cones.
+	const uint interiorFlags = asuint(InteriorParams.x);
+	const bool interiorOverhaul = (interiorFlags & 1u) != 0u;
 	const float4 veil = f.veil;
 	const float sliceStart = SliceDistance(a_id.z), sliceEnd = SliceDistance(a_id.z + 1.0);
 	const float veilDensity = veil.x * (saturate((sliceEnd - veil.y) * veil.z) - saturate((sliceStart - veil.y) * veil.z)) / max(sliceEnd - sliceStart, 1e-6);
-	const float hazeDensity = (f.heightFog.x + veilDensity) * Atmosphere::FogProfile(f, Atmosphere::FogLayer(f, heightKm));
+	float baseFogSigma = f.heightFog.x;
+	if (interiorOverhaul && veil.y > 0.001) {
+		const float dustFloor = min(baseFogSigma, 1.5);
+		const float nearRamp = smoothstep(veil.y * 0.5, veil.y * 1.15, distance);
+		baseFogSigma = lerp(dustFloor, baseFogSigma, nearRamp);
+	}
+	const float hazeDensity = (baseFogSigma + veilDensity) * Atmosphere::FogProfile(f, Atmosphere::FogLayer(f, heightKm));
 	// The fog layer's droplets (W3.3 step 4), and how much of them lies above the froxel.
 	float dropletDensity;
 	const Atmosphere::LayerPoint layer = Atmosphere::FogLayerAt(f, hazeDensity, heightKm, dropletDensity);
@@ -271,8 +301,6 @@ float TraceFroxelVoxelVisibility(float3 a_startAbs, float3 a_toLightDir, float a
 	float3 light = 0.0;
 	[branch] if (density > 0.0)
 	{
-		const uint interiorFlags = asuint(InteriorParams.x);
-		const bool interiorOverhaul = (interiorFlags & 1u) != 0u;
 		const float3 world = offsetKm / unitsToKm;
 		float shadow = 1.0;
 		[branch] if (Wind.w > 0.5)
@@ -350,8 +378,9 @@ float TraceFroxelVoxelVisibility(float3 a_startAbs, float3 a_toLightDir, float a
 					// Shadow casters without a local shadow still light the fog (unshadowed).
 					if (LightLimitFix::IsLightIgnored(lamp))
 						continue;
-					// Exclude decoupled vanilla NonSpec fake-bounce fill bulbs so mid-air fill lights never form glowing fog orbs.
-					if (excludeFakeFill && (lamp.lightFlags & FO4LightLimitFix::kLightFlagFakeFill) != 0u)
+					// Exclude decoupled vanilla NonSpec fake-bounce fill bulbs (including XEMI NonSpec bounce fillers)
+					// so mid-air fill lights never flood dark interior rooms with glowing volumetric fog orbs.
+					if (excludeFakeFill && (lamp.lightFlags & (FO4LightLimitFix::kLightFlagFakeFill | FO4LightLimitFix::kLightFlagNonSpecular)) != 0u)
 						continue;
 					const float3 deltaL = lamp.positionWS.xyz - world;
 					const float distL = length(deltaL);

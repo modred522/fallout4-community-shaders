@@ -37,7 +37,10 @@ namespace cs::features
 		constexpr float kOzoneCenter = 25.0f;
 		constexpr float kOzoneHalfWidth = 15.0f;
 		constexpr float kRayleigh[3]{ 5.802e-3f, 13.558e-3f, 33.1e-3f };
-		constexpr float kOzone[3]{ 0.650e-3f, 1.881e-3f, 0.085e-3f };
+		// CIE 1931 2 deg broadband linear-sRGB Chappuis ozone absorption (Brion et al. 1998 / Serdyuchenko et al. 2014, 300 DU):
+		// replaces Bruneton's 3-wavelength (680/550/440 nm) sampling which missed the 602 nm Chappuis peak on Red
+		// and over-absorbed Green (G/R = 2.89x), producing magenta low-sun / storm dusk skies and over-yellow morning sun.
+		constexpr float kOzone[3]{ 2.632e-3f, 1.722e-3f, 0.085e-3f };
 
 		// The constituents' relative densities at a height above the ground (km), as Model.hlsli's SampleMedium.
 		struct Densities

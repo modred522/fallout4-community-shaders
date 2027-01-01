@@ -25,7 +25,11 @@ namespace cs::features::light_limit_fix
 		kFO4FakeFill = 1 << 12,
 		// FO4-native bit 13: marks player-attached diffuse omni lights (Pip-Boy wrist glow & body lights)
 		// that sit inside the player silhouette and must not cast coarse 0.15 m voxel shadows onto nearby props.
-		kFO4NoVoxelShadow = 1 << 13
+		kFO4NoVoxelShadow = 1 << 13,
+		// FO4-native bit 14: marks ANY non-shadow, non-carryable, non-negative kNonSpecular bounce/fill bulb
+		// (including XEMI-synced window bounce fillers like MuseumBounceWarm05NSNonSpec) so interior froxels
+		// exclude mid-air diffuse fill bulbs without attenuating their direct wall bounce.
+		kFO4NonSpecular = 1 << 14
 	};
 
 	struct PositionOpt

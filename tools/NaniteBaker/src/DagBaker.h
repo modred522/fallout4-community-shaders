@@ -12,7 +12,7 @@ namespace cs::baker
 	struct BakeOptions
 	{
 		std::uint16_t atlasSize = 256;
-		std::uint16_t maxAlbedoSlices = 768;
+		std::uint16_t maxAlbedoSlices = 1024;
 		std::uint16_t maxNormalSlices = 384;
 		std::uint32_t maxL0TrisPerMesh = 2048;
 		std::uint32_t threadCount = 0;  // 0 = hardware_concurrency

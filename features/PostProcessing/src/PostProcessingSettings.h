@@ -185,9 +185,9 @@ namespace cs::features::post_processing
 		float meteringHigh = 0.9f;
 		// Night (by game hour or luminance curve) and interiors: offsets on top of the look's base exposure (+0.15 EV).
 		// Night -1.80 EV keeps dark wilderness nights atmospheric (net -1.65 EV vs old -2.0 EV) without washing out to day;
-		// Interior -0.35 EV keeps moody interior contrast (net -0.20 EV vs old -1.0 EV) with clear playable readability.
+		// Interior -0.15 EV preserves moody contrast without muddying clean rooms now that the legacy fog veil is gone.
 		float nightExposureOffset = -1.80f;
-		float interiorExposureOffset = -0.35f;
+		float interiorExposureOffset = -0.15f;
 		float adaptationMinNight = -10.0f;
 		float adaptationMinInterior = -7.0f;
 		// Day and night from the climate's sunrise and sunset windows as the game lights them, in place of ENB's fixed hours
