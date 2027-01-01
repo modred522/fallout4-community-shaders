@@ -136,24 +136,6 @@ Before posting a bug report or question, please check these 5 quick points:
 
 ---
 
-## 8. 封面图与图库推荐（已导出至 `D:\FO4Mod\Packages\Nexus_v1.0.0\gallery\`）
+## 8. 封面图与图库
 
-Nexus 推荐主封面尺寸 **1920×1080 / 3840×2160（16:9 横图，单张 ≤ 8–10 MB JPEG/PNG）**，所有候选 4K 精选图已从成片 `CommonwealthShaders_ReleaseFilm_EN.mp4` 与 `stills/final/` 自动导出并压缩至 Nexus 上传友好大小：
-
-| 顺序 | 文件名 | 展示主题 |
-|---|---|---|
-| **封面主图** | `00_cover_banner.jpg` | `COMMONWEALTH SHADERS — The Commonwealth, as you remember it.` 4K 宽屏主视觉 |
-| **01** | `01_sanctuary_morning.jpg` | 庇护山庄清晨物理大气与阴影 |
-| **02** | `02_forest_godrays.jpg` | 3D Beer Shadow Map 森林体积丁达尔光束 |
-| **03** | `03_storm_lightning.jpg` | 雷暴黄昏灯塔 + 3D 分叉实体闪电 |
-| **04** | `04_rain_puddles.jpg` | 雨后庇护山庄积水倒影与潮湿路面 |
-| **05** | `05_river_rapids.jpg` | 内陆河流 3 相流动光学与急流白沫 |
-| **06** | `06_ocean_sunset.jpg` | 波士顿港 512² GPU FFT 黄金日落海浪 |
-| **07** | `07_museum_rt_pa.jpg` | 自由博物馆室内体积光 + 动力甲 DXR 1.1 软阴影 |
-| **08** | `08_thirdrail_interior.jpg` | 第三铁轨室内深黑对比与门口光锥 |
-| **09** | `09_glass_pbr.jpg` | 双通道物理玻璃（核子可乐瓶与牛奶瓶折射） |
-| **10** | `10_skin_dof_piper.jpg` | Burley 皮肤 SSS + 物理焦外散景景深 |
-| **11** | `11_power_armor_pbr.jpg` | 统一多散射 GGX 金属 PBR（动力甲近景） |
-| **12** | `12_tactical_nvg_thermal.jpg` | 三代微光夜视 / LWIR 红外热成像（死亡爪） |
-| **13** | `13_boston_skyline_nanite.jpg` | CWMeshBaker 远景波士顿天际线与黄金日落 |
-| **14** | `14_ingame_panel_ui.jpg` | 内置 `Shift+F2` 面板与实时设置预览 |
+宣传片与 N 网封面/图库截图由宣传片会话另行产出与整理；上传 YouTube 宣传片后，将 `docs/nexus/description.bbcode` 顶部的 `[youtube]YOUR_YOUTUBE_VIDEO_ID[/youtube]` 替换为实际视频 ID 即可。
