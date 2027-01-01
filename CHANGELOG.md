@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.0.0
+
+### Highlights
+
+- Initial Nexus Mods public release supporting Fallout 4 OG (`1.10.163`), NG (`1.10.984`), and AE (`1.11.240`) from a single standalone binary (`CommonwealthShaders.dll`, zero ESP/ESM plugins, built-in `Shift+F2` bilingual panel).
+- Full physical rendering suite: Hillaire atmospheric sky with CIE 1931 broadband ozone twilight, 3D volumetric clouds & upper cloud genera, 3D Beer Shadow Map crepuscular rays, deep-contrast interior volumetrics with preserved room ambient hue, 3D branching storm lightning, 3-cascade DDGI, VB-GTAO, Hi-Z SSR, Unified GGX PBR (`VanillaPBR` L0/L1/L2 + 3D POM), dual-pass physical glass, Burley skin SSS, anisotropic hair, TwoSidedBxDF backlit foliage with 256×256 bend/wind fields, GPU FFT ocean + Cnoidal surf + universal river flow & foam, 3D rain/splashes/puddles, and Gen 3+ Night Vision / LWIR Thermal Tactical Optics.
+- Optional D3D12 DXR 1.1 Hardware Ray Tracing (soft sun & local shadows including dynamic actors and power armor/furniture props, multi-bounce RTGI with radiance cache, and GGX hardware reflections), GPU-driven `SceneEngine` (`CWMeshBaker.exe` v3), built-in High-FPS Physics Fix, and vanilla engine CPU/VRAM performance overhaul.
+
+### Changes since 0.6.0
+
+- **Interior Lighting & Volumetrics**: Reduced default `InteriorFogVeilKeep` (`0.18 → 0.0`), `InteriorAirBounce` (`0.55 → 0.18`), and `InteriorExposureOffset` (`-0.35 → -0.15`) to eliminate lifted gray shadows while preserving dramatic light shafts; restored full `lightingTemplateInheritanceFlags` propagation so tinted interior rooms (such as Cabot House) keep their authored ambient hue across DDGI, LLF, and Ambient consumers.
+- **High-FPS Physics Fix**: Managed `bhkWorld` `clothRemainder (+0x1C)`, hooked `SetGlobalWindActivated`, and enforced the 60 FPS cap when `DynamicPhysicsStep` is off to eliminate cloth and hair whipping during long sessions.
+- **Distant Nanite Baker (`CWMeshBaker.exe` v3)**: Raised albedo atlas capacity to 1024 slices, separated architectural cutouts (`isArchCutout`) from foliage mip coverage, and added byte-exact vertex/index deduplication so Commonwealth bakes cleanly under 256 MiB with full `NormalAtlas` and crisp distant window glass.
+- **Post Processing & Depth of Field**: Re-ran `ExposureFusion` / `LocalExposure` on post-DoF HDR in `BindTonemap`, aligned dynamic-resolution screen UVs (`Position.xy * PPSplit.yz`), fixed inverted CoC `depthBias`, removed the `0.0625` foreground bleed floor, and added per-pixel IGN radial/angle jitter to eliminate sharp background ghost lines and silhouette stripes.
+- **Hardware Ray Tracing (`RayTracingScene`)**: Added O(1) static geometry deduplication, nearby dynamic cell object scanning (`kFURN`/`kARMO`/`kCONT`/`kACTI`/`kDOOR` etc. within 35 m) with forced shadow casting on opaque furniture/power-armor frames, 8192-row bone palette capacity, and `NiSwitchNode` active-child traversal.
+- **Sky, Water & Morning Contrast**: Replaced 3-wavelength `kOzone` with CIE 1931 2° broadband linear-sRGB Chappuis absorption (`{2.632e-3, 1.722e-3, 0.085e-3}`) to remove purple storm-dusk tint; added full mip chain + 5-tap tangent Gaussian cloud-cube filtering in `Water.hlsl` to eliminate distant ocean reflection squares; removed artificial `2.0x` `PureUpperSky` doubling in `ImageBasedLightingConsumer.hlsli` while keeping `MinShadowElevation = 7.0°`.
+- **Tactical Optics (LWIR Thermal)**: Snapshotted Fallout 4's hardware `0x80` actor stencil in `PostDeferredPrePass` (on-demand allocation, 0 VRAM when off), restored extremity bones (`claw`/`horn`/`spike`/`control`, up to 40 capsules), and applied smooth asymptotic thermal conduction on `0x80` pixels while keeping ground surfaces cold.
+- **Nexus Release Kit**: Updated `docs/nexus/description.bbcode` and added `docs/nexus/NEXUS_PUBLISH_KIT.md` with full asset provenance and transparent HighClouds AI disclosure.
+
 ## 0.6.0
 
 ### Highlights
