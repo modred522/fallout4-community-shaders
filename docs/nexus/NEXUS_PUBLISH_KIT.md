@@ -11,7 +11,7 @@
 - **Version（版本号）**：`1.0.0`
 - **Brief Overview（简介，限 250 字符，当前 244 字符）**：
   ```text
-  Next-gen physical rendering overhaul, GPU-driven Scene Engine replacing broken Precombines/Previs in real time, optional DXR 1.1 ray tracing, volumetric sky/water/rain & Unified PBR for Fallout 4 (OG/NG/AE) — single F4SE DLL with Shift+F2 panel.
+  Next-gen physical rendering overhaul, GPU-driven Scene Engine replacing broken Precombines/Previs in real time, optional DXR 1.1 ray tracing, volumetric sky/water/rain & Unified PBR for Fallout 4 (AE/OG; NG experimental) — built-in Shift+F2 UI.
   ```
 - **Recommended Tags（推荐标签）**：
   `Shaders`, `Graphics`, `Lighting`, `Ray Tracing`, `Performance`, `Optimization`, `Precombines`, `Previs`, `Water`, `Weather`, `Volumetric Clouds`, `PBR`, `F4SE`, `High FPS`, `Night Vision`, `Thermal Vision`, `English`, `Chinese`
@@ -34,7 +34,7 @@ Only 7 optional upper-altitude zenith cloud mask textures (in Data\Shaders\FO4\A
 ### Nexus Requirements（必填 / 推荐）
 | Mod 名称 | 类型 | 链接 / 说明 |
 |---|---|---|
-| **Address Library for F4SE Plugins** | Required（必填） | https://www.nexusmods.com/fallout4/mods/47327 — Match your game version (OG 1.10.163 / NG 1.10.984 / AE 1.11.240) |
+| **Address Library for F4SE Plugins** | Required（必填） | https://www.nexusmods.com/fallout4/mods/47327 — Match your game version (AE 1.11.240 & OG 1.10.163 verified; NG 1.10.984 experimental/untested) |
 | **Addictol** | Optional / Recommended | https://www.nexusmods.com/fallout4/mods/84214 — Strongly recommended engine bug-fix patch |
 
 ### Off-Site Requirements（站外必填）
@@ -54,7 +54,7 @@ Only 7 optional upper-altitude zenith cloud mask textures (in Data\Shaders\FO4\A
 - **Archive**：`CommonwealthShaders_v1.0.0_<short_hash>.zip`
 - **File Description（可直接粘贴）**：
   ```text
-  Complete GPL-3.0 open-license release for Fallout 4 OG (1.10.163), NG (1.10.984), and AE (1.11.240) in a single DLL. Includes all 28 signed-off visual & engine modules — including the GPU-driven Scene Engine that replaces broken Precombines/Previs with live two-phase Hi-Z culling, GPU cluster batching & runtime Havok static compounding — plus CWMeshBaker.exe, precompiled SM6.6 DX12/DXR shaders, procedural cloud/rain/water/puddle assets, creative film LUTs, built-in Shift+F2 bilingual panel, HighClouds, and weather packs. No ESP/ESM file. Mutually exclusive with official FO4CommunityShaders.dll and ENB.
+  Complete GPL-3.0 open-license release in a single DLL (live-tested on Fallout 4 AE 1.11.240 and OG 1.10.163; NG 1.10.984 is experimental/untested via Address Library). Includes all 28 signed-off visual & engine modules — including the GPU-driven Scene Engine that replaces broken Precombines/Previs with live two-phase Hi-Z culling, GPU cluster batching & runtime Havok static compounding — plus CWMeshBaker.exe, precompiled SM6.6 DX12/DXR shaders, procedural cloud/rain/water/puddle assets, creative film LUTs, built-in Shift+F2 bilingual panel, HighClouds, and weather packs. No ESP/ESM file. Mutually exclusive with official FO4CommunityShaders.dll and ENB.
   ```
 
 ### Optional File 1（可选：内置超分与帧生成运行库）
@@ -105,7 +105,7 @@ Only 7 optional upper-altitude zenith cloud mask textures (in Data\Shaders\FO4\A
 ## 6. 更新日志栏（Changelogs Tab — `1.0.0`）
 
 ```text
-v1.0.0 — Initial Nexus Mods Release (OG 1.10.163 / NG 1.10.984 / AE 1.11.240)
+v1.0.0 — Initial Nexus Mods Release (AE 1.11.240 & OG 1.10.163 Verified; NG 1.10.984 Experimental/Untested)
 
 - Complete standalone physically based rendering pipeline (CommonwealthShaders.dll) with independent paths, automatic mutual-exclusion guard, and zero ESP/ESM plugins.
 - Sky & Atmosphere: Hillaire physical sky with CIE 1931 broadband ozone twilight, 3D volumetric clouds + upper cloud genera, 3D Beer Shadow Map crepuscular rays, physical height & froxel fog, balanced deep-contrast interior volumetrics with preserved room ambient hue, and 3D branching storm lightning.
@@ -123,8 +123,9 @@ v1.0.0 — Initial Nexus Mods Release (OG 1.10.163 / NG 1.10.984 / AE 1.11.240)
 ```bbcode
 [b][color=#42FA60]Welcome to Commonwealth Shaders v1.0.0 — Quick Start & Bug Reporting[/color][/b]
 
-Before posting a bug report or question, please check these 5 quick points:
+Before posting a bug report or question, please check these 6 quick points:
 [list=1]
+[*][b]Game Version Support:[/b] Tested and verified on [b]AE 1.11.240[/b] and [b]OG 1.10.163[/b]. [b]NG 1.10.984[/b] is wired via Address Library in the same DLL but has [b]not yet been live-tested[/b] — NG players are welcome to report results on GitHub Issues.[/*]
 [*][b]One-Click Bug Report → GitHub Issues:[/b] If you encounter any bug, visual issue, or crash, please press [b]Shift+F2[/b] → [b]Bug Report[/b] tab → write a short description and click Export. Then submit the exported bundle (clean screenshot + coordinates + [b]CommonwealthShaders.toml[/b] + [b]CommonwealthShaders.log[/b]) on [url=https://github.com/modred522/fallout4-community-shaders/issues/new/choose][b]GitHub Issues[/b][/url] — this is our primary and fastest bug-tracking channel![/*]
 [*][b]Distant World Baker (CWMeshBaker.exe):[/b] Offline baking is [b]NOT required[/b] — entering the world in-game automatically bakes and caches your load order in just ~5–10 seconds. Offline CLI instructions (including MO2 profile mode) are in the Description if you want to pre-bake manually.[/*]
 [*][b]No Double Shader Hooks:[/b] Make sure official [b]FO4CommunityShaders.dll[/b] and [b]ENB[/b] are uninstalled. Overlapping mods (like standalone Upscaling, High FPS Physics Fix, or Draw Calls Reducer) are yielded automatically — check the notice banner on the module's page in [b]Shift+F2[/b].[/*]

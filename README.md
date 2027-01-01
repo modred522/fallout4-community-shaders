@@ -51,7 +51,7 @@ Commonwealth Shaders builds upon the Fallout 4 D3D11 shader substrate (`northaxo
 - Driven by `src/World/Weather/*` and six modular weather packs (`Fallout4`, `DLCCoast`, `DLCNukaWorld`, `NAC`, `Review`, `Templates`) enforcing a strict one-way physical data flow (`Game Records -> Physical Weather Description -> Physical Rendering -> Artistic Overrides`) with full decoupling from third-party weather mods.
 
 ### 4. Cross-Edition Single-DLL Support
-- One binary supports Fallout 4 **1.11.240 (AE)**, **1.10.984 (NG)**, and **1.10.163 (OG)**, backed by offline AE and OG stock-shader identity and feature-shader compile verification suites.
+- One binary targets Fallout 4 **1.11.240 (AE)** and **1.10.163 (OG)** (live-tested and backed by offline AE & OG stock-shader identity and feature-shader compile verification suites), with **1.10.984 (NG)** wired via Address Library as experimental/untested.
 
 ---
 
@@ -74,7 +74,7 @@ All core shader assets are generated reproducibly by the open-source scripts in 
 
 | | |
 |---|---|
-| **Game** | Fallout 4 **1.11.240** (AE), **1.10.984** (NG), or **1.10.163** (OG). |
+| **Game** | Fallout 4 **1.11.240 (AE)** or **1.10.163 (OG)** (verified); **1.10.984 (NG)** experimental/untested. |
 | **[Fallout 4 Script Extender (F4SE)](https://f4se.silverlock.org/)** | Required. |
 | **[Address Library for F4SE](https://www.nexusmods.com/fallout4/mods/47327)** | Required. |
 | **[Addictol](https://www.nexusmods.com/fallout4/mods/84214)** | Recommended engine stability & bug-fix patch. |

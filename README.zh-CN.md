@@ -50,8 +50,8 @@ Commonwealth Shaders 在《辐射 4》D3D11 着色器注入基座（`northaxosky
 ### 3. 四层物理天气核心
 - 围绕 `src/World/Weather/*` 与 6 份模块化天气包（`Fallout4`、`DLCCoast`、`DLCNukaWorld`、`NAC`、`Review`、`Templates`）构建严格单向物理数据流（`游戏记录 → 物理天气描述 → 物理渲染 → 艺术覆盖`），与第三方天气 Mod 彻底解耦。
 
-### 4. 单 DLL 全版本支持（OG / NG / AE）
-- 单一二进制插件同时支持《辐射 4》**1.11.240（AE）**、**1.10.984（NG）** 与 **1.10.163（OG）**，配套 AE 与 OG 双端离线原版着色器字节一致性及全功能编译验证门禁。
+### 4. 单 DLL 跨版本支持（AE / OG 已实测，NG 实验性未实测）
+- 单一二进制插件已针对《辐射 4》**1.11.240（AE）** 与 **1.10.163（OG）** 完成实机验证及双端离线原版着色器字节一致性与全功能编译验证门禁；**1.10.984（NG）** 已通过 Address Library 接入同一 DLL，但尚未经实机测试（实验性支持）。
 
 ---
 
@@ -74,7 +74,7 @@ Commonwealth Shaders 在《辐射 4》D3D11 着色器注入基座（`northaxosky
 
 | 项目 | 要求 |
 |---|---|
-| **游戏版本** | 《辐射 4》**1.11.240**（AE）、**1.10.984**（NG）或 **1.10.163**（OG）。 |
+| **游戏版本** | 《辐射 4》**1.11.240（AE）** 或 **1.10.163（OG）**（已实测验证）；**1.10.984（NG）** 实验性支持（尚未实机测试）。 |
 | **[Fallout 4 Script Extender (F4SE)](https://f4se.silverlock.org/)** | 必需。 |
 | **[Address Library for F4SE](https://www.nexusmods.com/fallout4/mods/47327)** | 必需。 |
 | **[Addictol](https://www.nexusmods.com/fallout4/mods/84214)** | 推荐（综合引擎稳定性与缺陷修复）。 |

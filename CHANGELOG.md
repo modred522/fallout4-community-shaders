@@ -4,7 +4,7 @@
 
 ### Highlights
 
-- Initial Nexus Mods public release supporting Fallout 4 OG (`1.10.163`), NG (`1.10.984`), and AE (`1.11.240`) from a single standalone binary (`CommonwealthShaders.dll`, zero ESP/ESM plugins, built-in `Shift+F2` bilingual panel).
+- Initial Nexus Mods public release supporting Fallout 4 AE (`1.11.240`) and OG (`1.10.163`) (verified live & offline; NG `1.10.984` experimental/untested via Address Library) from a single standalone binary (`CommonwealthShaders.dll`, zero ESP/ESM plugins, built-in `Shift+F2` bilingual panel).
 - Full physical rendering suite: Hillaire atmospheric sky with CIE 1931 broadband ozone twilight, 3D volumetric clouds & upper cloud genera, 3D Beer Shadow Map crepuscular rays, deep-contrast interior volumetrics with preserved room ambient hue, 3D branching storm lightning, 3-cascade DDGI, VB-GTAO, Hi-Z SSR, Unified GGX PBR (`VanillaPBR` L0/L1/L2 + 3D POM), dual-pass physical glass, Burley skin SSS, anisotropic hair, TwoSidedBxDF backlit foliage with 256×256 bend/wind fields, GPU FFT ocean + Cnoidal surf + universal river flow & foam, 3D rain/splashes/puddles, and Gen 3+ Night Vision / LWIR Thermal Tactical Optics.
 - Optional D3D12 DXR 1.1 Hardware Ray Tracing (soft sun & local shadows including dynamic actors and power armor/furniture props, multi-bounce RTGI with radiance cache, and GGX hardware reflections), GPU-driven `SceneEngine` (`CWMeshBaker.exe` v3), built-in High-FPS Physics Fix, and vanilla engine CPU/VRAM performance overhaul.
 
