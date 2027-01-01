@@ -989,7 +989,8 @@ float3 surfaceColor(
 #				if defined(LOD)
 		return color;
 #				else
-		float4 ssrWater = ScreenSpaceReflections::SampleWater(screenUv, sampler10);
+		float ssrWaterViewZ = abs(dot(WorldToView[2].xyz, eyeDirection)) * cameraDistance;
+		float4 ssrWater = ScreenSpaceReflections::SampleWater(screenUv, sampler10, ssrWaterViewZ);
 		float ssrFactor = distanceFactor;
 #					if defined(WATER_EFFECTS) && defined(FO4CS_SUBSTRATE)
 		if (PhysicalWater::IsEnabled()) {
@@ -1742,7 +1743,10 @@ PS_OUTPUT_SSLR main(PS_INPUT input)
 #				endif
 		float4 surfaceClip = toClip(input.eyeToPosition);
 		marked.ray = float3(saturate(ssrNormal.xy * 0.5 + 0.5), 0.0);
-		marked.depth = -surfaceClip.z / surfaceClip.w;
+		// Store normalized negative linear view-space depth in [-1, 0) instead of non-linear forward NDC depth:
+		// FP16 kSSRDepth has 10-bit exponent-scaled mantissa (~1.4 cm at 20 m vs ~95 cm quantization steps with 0.99x NDC!).
+		static const float kWaterLinearDepthScale = 32768.0;
+		marked.depth = -clamp(surfaceClip.w * (1.0 / kWaterLinearDepthScale), 1e-4, 1.0);
 #			endif
 		return marked;
 	}
@@ -2167,8 +2171,11 @@ float4 main(PS_INPUT input) : SV_Target0
 
 		// Smooth C1 shoreline contact & alpha feather (matching vanilla Water.hlsl shoreBlend & UE5 soft waterline)
 		// over unrefracted contact depth so grazing-angle volume scatter & Fresnel never trace coarse 1.83 m terrain edges.
-		float shoreContact = smoothstep(0.0, 0.24, contactDepthM);
-		float shoreWaterAlpha = smoothstep(0.0, 0.16, contactDepthM);
+		// Fade out near-shore alpha blending beyond 85..175 m so distant harbor UnifiedWater tiles never drop back to
+		// coarse LOD4/8 seabed geometry when 24-bit depth precision collapses contactDepthM below 0.16 m.
+		float nearShoreFeather = 1.0 - smoothstep(85.0, 175.0, cameraDistance * PhysicalWater::kUnitsToMeters);
+		float shoreContact = lerp(1.0, smoothstep(0.0, 0.24, contactDepthM), nearShoreFeather);
+		float shoreWaterAlpha = lerp(1.0, smoothstep(0.0, 0.16, contactDepthM), nearShoreFeather);
 		float surfaceFresnel = envFresnel * shoreContact;
 		// Clear-creek Fresnel specular balance (0.07, 0.30, 12.0):
 		// strictly gated to outdoor non-ocean creeks (oceanMask <= 0.01 -> Boston Harbor 100% bit-identical).

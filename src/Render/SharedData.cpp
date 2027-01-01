@@ -495,6 +495,12 @@ namespace cs::render
 			CS_LOG_EVERY_MS(L, 2000, spdlog::level::err, "RayTracing shared state constant-buffer map failed.");
 	}
 
+	bool IsRtGiActive() noexcept
+	{
+		const auto& state = GetSubstrateState();
+		return (std::bit_cast<std::uint32_t>(state.fo4.RTParams0.w) & (1u << 2)) != 0u;
+	}
+
 	ID3D11SamplerState* GetLinearClampSampler() noexcept
 	{
 		return GetSubstrateState().linearClamp.get();

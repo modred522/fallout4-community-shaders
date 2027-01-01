@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "RtDenoiser.h"
 
+#include "Atmosphere.h"
+#include "AtmosphereConstants.h"
 #include "ImageBasedLighting.h"
 #include "Log.h"
 #include "LogThrottle.h"
@@ -17,6 +19,7 @@
 
 #include <RE/P/PlayerCamera.h>
 
+#include <DirectXPackedVector.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -54,9 +57,10 @@ namespace cs::features::ray_tracing
 			std::uint32_t SceneSrvs[4];
 			std::uint32_t GBufferSrvs[4];
 			std::uint32_t ExtraSrvs[4];
-			std::uint32_t ExtraSrvs2[4];  // x = skyIblSrv, y = prevSceneColorSrv, z = prevSceneColorActiveW, w = prevSceneColorActiveH
+			std::uint32_t ExtraSrvs2[4];           // x = skyIblSrv, y = prevSceneColorSrv, z = prevSceneColorActiveW, w = prevSceneColorActiveH
+			DirectX::XMFLOAT4 CloudTransmittance;  // x = directBeamTrans, y = skyTrans, z = deckShare, w = cloudShadowStrength
 		};
-		static_assert(sizeof(RtFrameCBGpu) == 384);
+		static_assert(sizeof(RtFrameCBGpu) == 400);
 
 		struct SunShadowRC
 		{
@@ -612,6 +616,10 @@ namespace cs::features::ray_tracing
 		RetireSharedTexture(_sharedSunMask, abandon);
 		RetireSharedTexture(_sharedSunCascades, abandon);
 		_sunCascValid = false;
+		_sunOvercastClean = false;
+		_sunOvercastW = 0;
+		_sunOvercastH = 0;
+		_sunOvercastHalf = false;
 		RetireSharedTexture(_adoptedTerraShadow, abandon);
 		_adoptedTerraShadowRes11 = nullptr;
 		RetirePrivateTexture(_sunRaw, abandon);
@@ -629,6 +637,13 @@ namespace cs::features::ray_tracing
 		RetireSharedTexture(_sharedSkyIbl, abandon);
 		RetireSharedTexture(_sharedPrevSceneColor, abandon);
 		_skyIblValid = false;
+		_cloudOccStaging[0] = nullptr;
+		_cloudOccStaging[1] = nullptr;
+		_cloudOccInFlight = { false, false };
+		_cloudOccWriteSlot = 0u;
+		_volCloudOccCenter = 0.0f;
+		_volCloudOccMin5x5 = 0.0f;
+		_volCloudOccValid = false;
 		_prevSceneColorValid = false;
 		_prevSceneColorW = 0;
 		_prevSceneColorH = 0;
@@ -1138,11 +1153,153 @@ namespace cs::features::ray_tracing
 		}
 	}
 
-	void RtDenoiser::PrepareD3D11Inputs(ID3D11DeviceContext* a_context11, bool a_needSkyIbl) noexcept
+	void RtDenoiser::PrepareD3D11Inputs(
+		ID3D11DeviceContext* a_context11,
+		bool a_needSkyIbl,
+		bool a_inInterior,
+		const DirectX::XMFLOAT3* a_sunDir) noexcept
 	{
 		_skyIblValid = false;
-		if (!_initialized || !_backend || !a_context11 || !a_needSkyIbl) {
-			if (!a_needSkyIbl && _sharedSkyIbl) {
+		if (!_initialized || !_backend || !a_context11) {
+			return;
+		}
+
+		// 1. Zero-stall 2-slot async 5x5 R16_FLOAT readback of Atmosphere's 64x64x6 3D CloudOcclusionCube along sunDir
+		//    (matches CloudTraceCS.hlsl CS_CloudShadowCube CubeDirection & 0.7 deg horizon clamp 1:1).
+		if (a_inInterior || !a_sunDir) {
+			_volCloudOccValid = false;
+			_volCloudOccCenter = 0.0f;
+			_volCloudOccMin5x5 = 0.0f;
+		} else if (auto* atmo = Atmosphere::GetSingleton()) {
+			ID3D11ShaderResourceView* cloudSrv = atmo->GetCloudShadowsSRV();
+			if (!cloudSrv) {
+				_volCloudOccValid = false;
+				_volCloudOccCenter = 0.0f;
+				_volCloudOccMin5x5 = 0.0f;
+			} else {
+				winrt::com_ptr<ID3D11Resource> occRes;
+				cloudSrv->GetResource(occRes.put());
+				auto occTex = occRes.try_as<ID3D11Texture2D>();
+				if (occTex) {
+					D3D11_TEXTURE2D_DESC occDesc{};
+					occTex->GetDesc(&occDesc);
+					if (occDesc.Width >= 8u && occDesc.Height >= 8u && occDesc.ArraySize >= 6u &&
+						occDesc.Format == DXGI_FORMAT_R16_FLOAT) {
+						auto* dev11 = _backend->GetD3D11Device();
+						if (dev11 && !_cloudOccStaging[0]) {
+							D3D11_TEXTURE2D_DESC sd{};
+							sd.Width = 5u;
+							sd.Height = 5u;
+							sd.MipLevels = 1u;
+							sd.ArraySize = 1u;
+							sd.Format = DXGI_FORMAT_R16_FLOAT;
+							sd.SampleDesc.Count = 1u;
+							sd.Usage = D3D11_USAGE_STAGING;
+							sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+							(void)dev11->CreateTexture2D(&sd, nullptr, _cloudOccStaging[0].put());
+							(void)dev11->CreateTexture2D(&sd, nullptr, _cloudOccStaging[1].put());
+						}
+
+						// Harvest previous slot without blocking the pipeline.
+						const std::uint32_t readSlot = _cloudOccWriteSlot ^ 1u;
+						if (_cloudOccInFlight[readSlot] && _cloudOccStaging[readSlot]) {
+							D3D11_MAPPED_SUBRESOURCE mapped{};
+							if (a_context11->Map(_cloudOccStaging[readSlot].get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped) == S_OK && mapped.pData) {
+								float sum3x3 = 0.0f;
+								float min5x5 = 1.0f;
+								const auto* base = static_cast<const std::uint8_t*>(mapped.pData);
+								for (int ry = 0; ry < 5; ++ry) {
+									const auto* row = reinterpret_cast<const DirectX::PackedVector::HALF*>(base + static_cast<std::size_t>(ry) * mapped.RowPitch);
+									for (int rx = 0; rx < 5; ++rx) {
+										const float v = std::clamp(DirectX::PackedVector::XMConvertHalfToFloat(row[rx]), 0.0f, 1.0f);
+										min5x5 = (std::min)(min5x5, v);
+										if (rx >= 1 && rx <= 3 && ry >= 1 && ry <= 3) {
+											sum3x3 += v;
+										}
+									}
+								}
+								a_context11->Unmap(_cloudOccStaging[readSlot].get(), 0);
+								_volCloudOccCenter = sum3x3 * (1.0f / 9.0f);
+								_volCloudOccMin5x5 = min5x5;
+								_volCloudOccValid = true;
+								_cloudOccInFlight[readSlot] = false;
+							}
+						}
+
+						// Schedule non-blocking 5x5 subresource copy around sunDir onto writeSlot.
+						const float sx = a_sunDir->x;
+						const float sy = a_sunDir->y;
+						const float sz = a_sunDir->z;
+						const float slen = std::sqrt(sx * sx + sy * sy + sz * sz);
+						if (slen > 0.25f && _cloudOccStaging[_cloudOccWriteSlot]) {
+							float dx = sx / slen;
+							float dy = sy / slen;
+							float dz = sz / slen;
+							if (dz <= 0.012f) {
+								const float hLen = (std::max)(std::sqrt(dx * dx + dy * dy), 1e-4f);
+								constexpr float kSinMin = 0.012f;
+								constexpr float kCosMin = 0.999928f;
+								dx = dx * (kCosMin / hLen);
+								dy = dy * (kCosMin / hLen);
+								dz = kSinMin;
+							}
+							const float ax = std::abs(dx);
+							const float ay = std::abs(dy);
+							const float az = std::abs(dz);
+							UINT face = 4u;
+							float u = 0.0f;
+							float v = 0.0f;
+							if (ax >= ay && ax >= az) {
+								if (dx >= 0.0f) {
+									face = 0u;
+									u = -dz / ax;
+									v = -dy / ax;
+								} else {
+									face = 1u;
+									u = dz / ax;
+									v = -dy / ax;
+								}
+							} else if (ay >= ax && ay >= az) {
+								if (dy >= 0.0f) {
+									face = 2u;
+									u = dx / ay;
+									v = dz / ay;
+								} else {
+									face = 3u;
+									u = dx / ay;
+									v = -dz / ay;
+								}
+							} else {
+								if (dz >= 0.0f) {
+									face = 4u;
+									u = dx / az;
+									v = -dy / az;
+								} else {
+									face = 5u;
+									u = -dx / az;
+									v = -dy / az;
+								}
+							}
+							const int dim = static_cast<int>(occDesc.Width);
+							const int tx = std::clamp(static_cast<int>((u * 0.5f + 0.5f) * static_cast<float>(dim)), 0, dim - 1);
+							const int ty = std::clamp(static_cast<int>((v * 0.5f + 0.5f) * static_cast<float>(dim)), 0, dim - 1);
+							const UINT x0 = static_cast<UINT>(std::clamp(tx - 2, 0, dim - 5));
+							const UINT y0 = static_cast<UINT>(std::clamp(ty - 2, 0, dim - 5));
+							const D3D11_BOX srcBox{ x0, y0, 0u, x0 + 5u, y0 + 5u, 1u };
+							const UINT srcSub = D3D11CalcSubresource(0u, face, occDesc.MipLevels);
+							a_context11->CopySubresourceRegion(
+								_cloudOccStaging[_cloudOccWriteSlot].get(), 0u, 0u, 0u, 0u, occTex.get(), srcSub, &srcBox);
+							_cloudOccInFlight[_cloudOccWriteSlot] = true;
+							_cloudOccWriteSlot ^= 1u;
+						}
+					}
+				}
+			}
+		}
+
+		// 2. Copy ImageBasedLighting's 4x1 SkyIBL SH texture into a tiny 32-byte shared texture.
+		if (!a_needSkyIbl) {
+			if (_sharedSkyIbl) {
 				RetireSharedTexture(_sharedSkyIbl, false);
 			}
 			return;
@@ -1446,9 +1603,9 @@ namespace cs::features::ray_tracing
 									else
 										cell.packedIdx[cnt >> 1u] |= ((li & 0xFFFFu) << 16u);
 									cell.countAndFlags = (cell.countAndFlags & 0xFFFF0000u) | (cnt + 1u);
-								} else {
-									cell.countAndFlags |= 0x10000u;
 								}
+								// _sortedLights is already sorted descending by (luma*fade*radius/effDist^2); keep top-16
+								// lights per cell instead of setting overflow bit 0x10000u which fell back to O(512) scan!
 							}
 						}
 					}
@@ -1584,6 +1741,38 @@ namespace cs::features::ray_tracing
 		camCb.ExtraSrvs2[2] = _prevSceneColorW;
 		camCb.ExtraSrvs2[3] = _prevSceneColorH;
 
+		// Unified Atmosphere physical cloud-deck + 3D volumetric cloud occlusion transmittance (single physical model!).
+		// Prevents overcast/thunderstorm RT reflections & RTGI from lighting off-screen geometry with clear-sky sunlight,
+		// and lets RtSunShadowsCS skip wasted rays only when screen-wide 5x5 solar transmittance < 1.5%.
+		float cloudBeamTrans = 1.0f;
+		float cloudSunSkipTrans = 1.0f;
+		float cloudSkyTrans = 1.0f;
+		float cloudDeckShare = 0.0f;
+		float cloudShadowStrength = 0.0f;
+		if (!inInterior &&
+			a_fo4Data.AtmosphereData[ATMOSPHERE_ROW_MOON].w > 1000.0f) {
+			cloudShadowStrength = std::clamp(a_fo4Data.AtmosphereData[ATMOSPHERE_ROW_SHARES].x, 0.0f, 1.0f);
+			if (a_fo4Data.AtmosphereData[ATMOSPHERE_ROW_LIGHT_SCALES].z > 0.5f) {
+				cloudDeckShare = std::clamp(a_fo4Data.AtmosphereData[ATMOSPHERE_ROW_DECK].x, 0.0f, 1.0f);
+				const bool isSunBeam = a_fo4Data.AtmosphereData[ATMOSPHERE_ROW_SUN_LIGHT].x >= a_fo4Data.AtmosphereData[ATMOSPHERE_ROW_MOON_LIGHT].x;
+				const float directPass = std::clamp(
+					isSunBeam ? a_fo4Data.AtmosphereData[ATMOSPHERE_ROW_DECK_LIGHT].x :
+								a_fo4Data.AtmosphereData[ATMOSPHERE_ROW_DECK_LIGHT].z,
+					0.0f, 1.0f);
+				const float deckShadow = 1.0f - cloudDeckShare * (1.0f - directPass);
+				cloudBeamTrans = std::lerp(1.0f, deckShadow, cloudShadowStrength);
+				cloudSunSkipTrans = cloudBeamTrans;
+				cloudSkyTrans = std::clamp(a_fo4Data.AtmosphereData[ATMOSPHERE_ROW_LIGHT_SCALES].y, 0.05f, 1.0f);
+			}
+			if (_volCloudOccValid && cloudShadowStrength > 1e-3f) {
+				const float volCenterTrans = std::clamp(1.0f - _volCloudOccCenter * cloudShadowStrength, 0.0f, 1.0f);
+				const float volWideTrans = std::clamp(1.0f - _volCloudOccMin5x5 * cloudShadowStrength, 0.0f, 1.0f);
+				cloudBeamTrans = (std::min)(cloudBeamTrans, volCenterTrans);
+				cloudSunSkipTrans = (std::min)(cloudSunSkipTrans, volWideTrans);
+			}
+		}
+		camCb.CloudTransmittance = { cloudBeamTrans, cloudSkyTrans, cloudDeckShare, cloudSunSkipTrans };
+
 		if (_prevCanonDepth.Valid()) {
 			_prevCanonDepth.Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 		}
@@ -1616,285 +1805,324 @@ namespace cs::features::ray_tracing
 		// =========================================================================
 		const bool hasActiveSun = (!inInterior || interiorHasSun) &&
 		                          ((camCb.SunColorAndMaxDist.x + camCb.SunColorAndMaxDist.y + camCb.SunColorAndMaxDist.z) > 1e-4f);
+		const bool solidOvercast = (!inInterior && cloudSunSkipTrans < 0.015f);
 
 		if (doSun && hasActiveSun && _sunCascadeDepthPso && _sharedSunCascades &&
 			_sharedSunCascades->resource12 && _sharedSunCascades->uavIndex12 != kInvalidDescriptorIndex &&
 			_sharedSunCascades->srv11) {
-			a_timer.BeginScope(a_list4, a_timing, "D3D12::RT/SunCascadeDepth");
-
-			const DirectX::XMFLOAT3 lightFwd{
-				-camCb.SunDirAndTanRadius.x,
-				-camCb.SunDirAndTanRadius.y,
-				-camCb.SunDirAndTanRadius.z
-			};
-			DirectX::XMFLOAT3 lightRight{}, lightUp{};
-			BuildDuffOrthonormalBasis(lightFwd, lightRight, lightUp);
-
-			const DirectX::XMFLOAT3 camAbs{
-				a_camera.ViewToWorld[0].w + a_camera.PosAdjust.x,
-				a_camera.ViewToWorld[1].w + a_camera.PosAdjust.y,
-				a_camera.ViewToWorld[2].w + a_camera.PosAdjust.z
-			};
-			const DirectX::XMFLOAT3 camFwd{
-				a_camera.ViewToWorld[0].z,
-				a_camera.ViewToWorld[1].z,
-				a_camera.ViewToWorld[2].z
-			};
-			const float centerZ = camAbs.x * lightFwd.x + camAbs.y * lightFwd.y + camAbs.z * lightFwd.z;
-			const float invSpan = 1.0f / (2.0f * kSunCascadeHalfDepth);
-
 			constexpr std::array<float, kSunCascadeSlices> kHalfExtents{ 1800.0f, 7000.0f, 18200.0f };
 			constexpr std::array<float, kSunCascadeSlices> kSplitEnds{ 1750.0f, 7000.0f, 18200.0f };
-			constexpr std::array<float, kSunCascadeSlices> kMoveRefreshSq{ 0.0f, 250.0f * 250.0f, 700.0f * 700.0f };
-
-			const DirectX::XMFLOAT3 curSunDir{
-				camCb.SunDirAndTanRadius.x,
-				camCb.SunDirAndTanRadius.y,
-				camCb.SunDirAndTanRadius.z
-			};
-			const float sunDot = curSunDir.x * _sunCascDir.x + curSunDir.y * _sunCascDir.y + curSunDir.z * _sunCascDir.z;
-			const bool refreshAll = resetNow || !_sunCascValid || (sunDot < 0.999995f);
-
-			std::uint32_t sliceMask = 1u;  // Slice 0 (25.7 m near Water/SSS) always updates every frame!
-			if (refreshAll) {
-				sliceMask = 0x7u;
-			} else {
-				// Non-overlapping stagger: even frames update C1 (200 m box), frame%4==1 updates C2 (520 m box), frame%4==3 is C0-only!
-				if ((_frameCounter & 1u) == 0u)
-					sliceMask |= (1u << 1u);
-				if ((_frameCounter & 3u) == 1u)
-					sliceMask |= (1u << 2u);
-				for (std::uint32_t i = 1u; i < kSunCascadeSlices; ++i) {
-					const float dx = camAbs.x - _sunCascCamPos[i].x;
-					const float dy = camAbs.y - _sunCascCamPos[i].y;
-					const float dz = camAbs.z - _sunCascCamPos[i].z;
-					if (dx * dx + dy * dy + dz * dz > kMoveRefreshSq[i])
-						sliceMask |= (1u << i);
-				}
-			}
-
-			SunCascadeDepthRC crc{};
-			crc.outDepthUav = _sharedSunCascades->uavIndex12;
-			crc.halfDepth = kSunCascadeHalfDepth;
-			crc.centerZ = centerZ;
-
-			engine::SunCascadeSnapshot snap{};
-			snap.count = kSunCascadeSlices;
-			snap.overlap = 180.0f;
-			snap.texture = _sharedSunCascades->texture11.get();
-
-			std::uint32_t activeCount = 0u;
-			std::uint32_t packedSlices = 0u;
-			float* const cascDst[3]{ crc.cascade0, crc.cascade1, crc.cascade2 };
-			for (std::uint32_t i = 0; i < kSunCascadeSlices; ++i) {
-				const float R = kHalfExtents[i];
-				const float texelSize = (2.0f * R) / static_cast<float>(kSunCascadeDim);
-				snap.splitEnd[i] = kSplitEnds[i];
-				snap.worldUnitsPerTexel[i] = texelSize;
-				snap.viewport[i] = { 0, static_cast<std::int32_t>(kSunCascadeDim), static_cast<std::int32_t>(kSunCascadeDim), 0 };
-
-				if ((sliceMask & (1u << i)) == 0u) {
-					// Publish the EXACT cached matrix from when slice i was last traced (zero drift/swimming!).
+			if (solidOvercast && _sunCascValid && !resetNow) {
+				// Solid screen-wide overcast cloud deck (<1.5% beam): reuse cached cascade matrices with 0 GPU dispatches!
+				engine::SunCascadeSnapshot snap{};
+				snap.count = kSunCascadeSlices;
+				snap.overlap = 180.0f;
+				snap.texture = _sharedSunCascades->texture11.get();
+				for (std::uint32_t i = 0; i < kSunCascadeSlices; ++i) {
+					snap.splitEnd[i] = kSplitEnds[i];
+					snap.worldUnitsPerTexel[i] = (2.0f * kHalfExtents[i]) / static_cast<float>(kSunCascadeDim);
+					snap.viewport[i] = { 0, static_cast<std::int32_t>(kSunCascadeDim), static_cast<std::int32_t>(kSunCascadeDim), 0 };
 					snap.worldToShadow[i] = _sunCascMat[i];
-					continue;
+				}
+				out.sunCascadeSrv = _sharedSunCascades->srv11.get();
+				out.sunCascadeSnapshot = snap;
+				out.sunCascadeProduced = true;
+			} else {
+				a_timer.BeginScope(a_list4, a_timing, "D3D12::RT/SunCascadeDepth");
+
+				const DirectX::XMFLOAT3 lightFwd{
+					-camCb.SunDirAndTanRadius.x,
+					-camCb.SunDirAndTanRadius.y,
+					-camCb.SunDirAndTanRadius.z
+				};
+				DirectX::XMFLOAT3 lightRight{}, lightUp{};
+				BuildDuffOrthonormalBasis(lightFwd, lightRight, lightUp);
+
+				const DirectX::XMFLOAT3 camAbs{
+					a_camera.ViewToWorld[0].w + a_camera.PosAdjust.x,
+					a_camera.ViewToWorld[1].w + a_camera.PosAdjust.y,
+					a_camera.ViewToWorld[2].w + a_camera.PosAdjust.z
+				};
+				const DirectX::XMFLOAT3 camFwd{
+					a_camera.ViewToWorld[0].z,
+					a_camera.ViewToWorld[1].z,
+					a_camera.ViewToWorld[2].z
+				};
+				const float centerZ = camAbs.x * lightFwd.x + camAbs.y * lightFwd.y + camAbs.z * lightFwd.z;
+				const float invSpan = 1.0f / (2.0f * kSunCascadeHalfDepth);
+
+				constexpr std::array<float, kSunCascadeSlices> kMoveRefreshSq{ 0.0f, 250.0f * 250.0f, 700.0f * 700.0f };
+
+				const DirectX::XMFLOAT3 curSunDir{
+					camCb.SunDirAndTanRadius.x,
+					camCb.SunDirAndTanRadius.y,
+					camCb.SunDirAndTanRadius.z
+				};
+				const float sunDot = curSunDir.x * _sunCascDir.x + curSunDir.y * _sunCascDir.y + curSunDir.z * _sunCascDir.z;
+				const bool refreshAll = resetNow || !_sunCascValid || (sunDot < 0.999995f);
+
+				std::uint32_t sliceMask = 1u;  // Slice 0 (25.7 m near Water/SSS) always updates every frame!
+				if (refreshAll) {
+					sliceMask = 0x7u;
+				} else {
+					// Non-overlapping stagger: even frames update C1 (200 m box), frame%4==1 updates C2 (520 m box), frame%4==3 is C0-only!
+					if ((_frameCounter & 1u) == 0u)
+						sliceMask |= (1u << 1u);
+					if ((_frameCounter & 3u) == 1u)
+						sliceMask |= (1u << 2u);
+					for (std::uint32_t i = 1u; i < kSunCascadeSlices; ++i) {
+						const float dx = camAbs.x - _sunCascCamPos[i].x;
+						const float dy = camAbs.y - _sunCascCamPos[i].y;
+						const float dz = camAbs.z - _sunCascCamPos[i].z;
+						if (dx * dx + dy * dy + dz * dz > kMoveRefreshSq[i])
+							sliceMask |= (1u << i);
+					}
 				}
 
-				packedSlices |= (i << (16u + activeCount * 4u));
-				++activeCount;
+				SunCascadeDepthRC crc{};
+				crc.outDepthUav = _sharedSunCascades->uavIndex12;
+				crc.halfDepth = kSunCascadeHalfDepth;
+				crc.centerZ = centerZ;
 
-				const float fwdShift = R * 0.45f;
-				const DirectX::XMFLOAT3 rawC{
-					camAbs.x + camFwd.x * fwdShift,
-					camAbs.y + camFwd.y * fwdShift,
-					camAbs.z + camFwd.z * fwdShift
-				};
-				const float rawX = rawC.x * lightRight.x + rawC.y * lightRight.y + rawC.z * lightRight.z;
-				const float rawY = rawC.x * lightUp.x + rawC.y * lightUp.y + rawC.z * lightUp.z;
-				const float cx = std::floor(rawX / texelSize) * texelSize;
-				const float cy = std::floor(rawY / texelSize) * texelSize;
+				engine::SunCascadeSnapshot snap{};
+				snap.count = kSunCascadeSlices;
+				snap.overlap = 180.0f;
+				snap.texture = _sharedSunCascades->texture11.get();
 
-				cascDst[i][0] = cx;
-				cascDst[i][1] = cy;
-				cascDst[i][2] = R;
-				cascDst[i][3] = 0.0f;
+				std::uint32_t activeCount = 0u;
+				std::uint32_t packedSlices = 0u;
+				float* const cascDst[3]{ crc.cascade0, crc.cascade1, crc.cascade2 };
+				for (std::uint32_t i = 0; i < kSunCascadeSlices; ++i) {
+					const float R = kHalfExtents[i];
+					const float texelSize = (2.0f * R) / static_cast<float>(kSunCascadeDim);
+					snap.splitEnd[i] = kSplitEnds[i];
+					snap.worldUnitsPerTexel[i] = texelSize;
+					snap.viewport[i] = { 0, static_cast<std::int32_t>(kSunCascadeDim), static_cast<std::int32_t>(kSunCascadeDim), 0 };
 
-				const float inv2R = 1.0f / (2.0f * R);
-				DirectX::XMFLOAT4X4 m{};
-				m.m[0][0] = lightRight.x * inv2R;
-				m.m[1][0] = lightRight.y * inv2R;
-				m.m[2][0] = lightRight.z * inv2R;
-				m.m[3][0] = 0.5f - cx * inv2R;
+					if ((sliceMask & (1u << i)) == 0u) {
+						// Publish the EXACT cached matrix from when slice i was last traced (zero drift/swimming!).
+						snap.worldToShadow[i] = _sunCascMat[i];
+						continue;
+					}
 
-				m.m[0][1] = -lightUp.x * inv2R;
-				m.m[1][1] = -lightUp.y * inv2R;
-				m.m[2][1] = -lightUp.z * inv2R;
-				m.m[3][1] = 0.5f + cy * inv2R;
+					packedSlices |= (i << (16u + activeCount * 4u));
+					++activeCount;
 
-				m.m[0][2] = lightFwd.x * invSpan;
-				m.m[1][2] = lightFwd.y * invSpan;
-				m.m[2][2] = lightFwd.z * invSpan;
-				m.m[3][2] = 0.5f - centerZ * invSpan;
+					const float fwdShift = R * 0.45f;
+					const DirectX::XMFLOAT3 rawC{
+						camAbs.x + camFwd.x * fwdShift,
+						camAbs.y + camFwd.y * fwdShift,
+						camAbs.z + camFwd.z * fwdShift
+					};
+					const float rawX = rawC.x * lightRight.x + rawC.y * lightRight.y + rawC.z * lightRight.z;
+					const float rawY = rawC.x * lightUp.x + rawC.y * lightUp.y + rawC.z * lightUp.z;
+					const float cx = std::floor(rawX / texelSize) * texelSize;
+					const float cy = std::floor(rawY / texelSize) * texelSize;
 
-				m.m[0][3] = 0.0f;
-				m.m[1][3] = 0.0f;
-				m.m[2][3] = 0.0f;
-				m.m[3][3] = 1.0f;
+					cascDst[i][0] = cx;
+					cascDst[i][1] = cy;
+					cascDst[i][2] = R;
+					cascDst[i][3] = 0.0f;
 
-				_sunCascMat[i] = m;
-				_sunCascCamPos[i] = camAbs;
-				snap.worldToShadow[i] = m;
+					const float inv2R = 1.0f / (2.0f * R);
+					DirectX::XMFLOAT4X4 m{};
+					m.m[0][0] = lightRight.x * inv2R;
+					m.m[1][0] = lightRight.y * inv2R;
+					m.m[2][0] = lightRight.z * inv2R;
+					m.m[3][0] = 0.5f - cx * inv2R;
+
+					m.m[0][1] = -lightUp.x * inv2R;
+					m.m[1][1] = -lightUp.y * inv2R;
+					m.m[2][1] = -lightUp.z * inv2R;
+					m.m[3][1] = 0.5f + cy * inv2R;
+
+					m.m[0][2] = lightFwd.x * invSpan;
+					m.m[1][2] = lightFwd.y * invSpan;
+					m.m[2][2] = lightFwd.z * invSpan;
+					m.m[3][2] = 0.5f - centerZ * invSpan;
+
+					m.m[0][3] = 0.0f;
+					m.m[1][3] = 0.0f;
+					m.m[2][3] = 0.0f;
+					m.m[3][3] = 1.0f;
+
+					_sunCascMat[i] = m;
+					_sunCascCamPos[i] = camAbs;
+					snap.worldToShadow[i] = m;
+				}
+				_sunCascDir = curSunDir;
+				_sunCascValid = true;
+				crc.dimAndSlices = kSunCascadeDim | packedSlices | (activeCount << 28u);
+
+				a_batch.Use(*_sharedSunCascades, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				a_list4->SetPipelineState(_sunCascadeDepthPso);
+				a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &crc, 0);
+				a_list4->Dispatch((kSunCascadeDim + 7u) / 8u, (kSunCascadeDim + 7u) / 8u, activeCount);
+
+				out.sunCascadeSrv = _sharedSunCascades->srv11.get();
+				out.sunCascadeSnapshot = snap;
+				out.sunCascadeProduced = true;
+				a_timer.EndScope(a_list4, a_timing, "D3D12::RT/SunCascadeDepth");
 			}
-			_sunCascDir = curSunDir;
-			_sunCascValid = true;
-			crc.dimAndSlices = kSunCascadeDim | packedSlices | (activeCount << 28u);
-
-			a_batch.Use(*_sharedSunCascades, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-			a_list4->SetPipelineState(_sunCascadeDepthPso);
-			a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &crc, 0);
-			a_list4->Dispatch((kSunCascadeDim + 7u) / 8u, (kSunCascadeDim + 7u) / 8u, activeCount);
-
-			out.sunCascadeSrv = _sharedSunCascades->srv11.get();
-			out.sunCascadeSnapshot = snap;
-			out.sunCascadeProduced = true;
-			a_timer.EndScope(a_list4, a_timing, "D3D12::RT/SunCascadeDepth");
 		}
 
 		if (doSun && _sharedSunMask && _sharedSunMask->uavIndex12 != kInvalidDescriptorIndex &&
 			_sunRaw.Valid() && _sunHist[0].Valid() && _sunHist[1].Valid() &&
 			_sunPing.Valid() && _sunTileMask.Valid()) {
-			a_timer.BeginScope(a_list4, a_timing, "D3D12::RT/SunShadows");
+			const bool sunZeroRayFrame = (!hasActiveSun || solidOvercast);
+			const bool sunAlreadyCleanUnshadowed =
+				sunZeroRayFrame && _sunOvercastClean && !resetNow &&
+				_sunOvercastW == sunActW && _sunOvercastH == sunActH &&
+				_sunOvercastHalf == a_s.HalfResSunShadows;
 
-			const std::uint32_t currIdx = _sunHistIdx & 1u;
-			const std::uint32_t prevIdx = 1u - currIdx;
-			const std::uint32_t gx = (sunActW + 7u) / 8u;
-			const std::uint32_t gy = (sunActH + 7u) / 8u;
+			if (sunAlreadyCleanUnshadowed) {
+				// _sharedSunMask already holds clean 1.0 across all pixels from prior overcast/no-sun frame: 0.000 ms GPU!
+				out.sunShadowSrv = _sharedSunMask->srv11.get();
+				out.sunProduced = (out.sunShadowSrv != nullptr);
+				out.sunHalfRes = a_s.HalfResSunShadows;
+				out.sunActiveW = sunActW;
+				out.sunActiveH = sunActH;
+			} else {
+				a_timer.BeginScope(a_list4, a_timing, "D3D12::RT/SunShadows");
 
-			// Phase O3-2: Zero-copy adopt live TerrainShadows heightmap for full mountain-shadow early-out (0 rays traced!).
-			std::uint32_t terraSrv = kInvalidDescriptorIndex;
-			render::TerraOccSettings terraSettings{};
-			if (!inInterior) {
-				RefreshTerrainShadowAdoption();
-				if (auto* ts = TerrainShadows::GetSingleton();
-					ts && ts->TryGetActiveTerraOccSettings(terraSettings) &&
-					_adoptedTerraShadow && _adoptedTerraShadow->resource12 &&
-					_adoptedTerraShadow->srvIndex12 != kInvalidDescriptorIndex) {
-					a_batch.Use(*_adoptedTerraShadow, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-					terraSrv = _adoptedTerraShadow->srvIndex12;
+				const std::uint32_t currIdx = _sunHistIdx & 1u;
+				const std::uint32_t prevIdx = 1u - currIdx;
+				const std::uint32_t gx = (sunActW + 7u) / 8u;
+				const std::uint32_t gy = (sunActH + 7u) / 8u;
+
+				// Phase O3-2: Zero-copy adopt live TerrainShadows heightmap for full mountain-shadow early-out (0 rays traced!).
+				std::uint32_t terraSrv = kInvalidDescriptorIndex;
+				render::TerraOccSettings terraSettings{};
+				if (!inInterior) {
+					RefreshTerrainShadowAdoption();
+					if (auto* ts = TerrainShadows::GetSingleton();
+						ts && ts->TryGetActiveTerraOccSettings(terraSettings) &&
+						_adoptedTerraShadow && _adoptedTerraShadow->resource12 &&
+						_adoptedTerraShadow->srvIndex12 != kInvalidDescriptorIndex) {
+						a_batch.Use(*_adoptedTerraShadow, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+						terraSrv = _adoptedTerraShadow->srvIndex12;
+					}
 				}
-			}
 
-			// 1a. Trace raw 1-spp sun cone ray (with TerrainShadows early-out & prevTileMask deep-shadow fast any-hit!)
-			BarrierBatch bb;
-			bb.Add(_sunRaw, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-			if (!resetNow) {
-				bb.Add(_sunHist[prevIdx], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-				bb.Add(_sunTileMask, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-			}
-			bb.Flush(a_list4);
-			SunShadowRC trc{};
-			trc.width = sunActW;
-			trc.height = sunActH;
-			trc.outRawUav = _sunRaw.uav;
-			trc.flags = a_s.HalfResSunShadows ? 1u : 0u;
-			trc.prevTileMaskSrv = resetNow ? kInvalidDescriptorIndex : _sunTileMask.srv;
-			trc.prevSunHistSrv = resetNow ? kInvalidDescriptorIndex : _sunHist[prevIdx].srv;
-			trc.terraShadowSrv = terraSrv;
-			trc.terraScaleOffset[0] = terraSettings.Scale[0];
-			trc.terraScaleOffset[1] = terraSettings.Scale[1];
-			trc.terraScaleOffset[2] = terraSettings.Offset[0];
-			trc.terraScaleOffset[3] = terraSettings.Offset[1];
-			trc.terraZRangeBlur[0] = terraSettings.ZRange[0];
-			trc.terraZRangeBlur[1] = terraSettings.ZRange[1];
-			trc.terraZRangeBlur[2] = (std::min)(terraSettings.ZBlur, 256.0f);
-			trc.terraZRangeBlur[3] = 0.0f;
-			a_list4->SetPipelineState(_sunTracePso);
-			a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &trc, 0);
-			a_list4->Dispatch(gx, gy, 1);
-
-			// 1b. Cooperative 10x10 FP16 LDS temporal variance stabilization + 8x8 tile classification
-			bb.Add(_sunRaw, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-			bb.Add(_sunHist[prevIdx], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-			bb.Add(_sunHist[currIdx], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-			bb.Add(_sunTileMask, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-			bb.Flush(a_list4);
-
-			ShadowDenoiseRC drc{};
-			drc.mode = 0u;
-			drc.width = sunActW;
-			drc.height = sunActH;
-			drc.src0Srv = _sunRaw.srv;
-			drc.src1Srv = resetNow ? kInvalidDescriptorIndex : _sunHist[prevIdx].srv;
-			drc.dst0Uav = _sunHist[currIdx].uav;
-			drc.dst1Uav = _sunTileMask.uav;
-			drc.maxHistFrames = 6u;
-			drc.flags = a_s.HalfResSunShadows ? 1u : 0u;
-			a_list4->SetPipelineState(_shadowDenoisePso);
-			a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &drc, 0);
-			a_list4->Dispatch(gx, gy, 1);
-
-			// 1c. Penumbra-guided A-Trous passes (Phase P5-D: fused final pack into shared t48 for ALL pass counts > 0,
-			//     even & odd! For default DenoiserPasses=2, Pass 1 writes _sharedSunMask directly, keeping _sunHist[curr]
-			//     clean Mode 0 temporal history and eliminating the extra full-screen Mode 2 copy dispatch!)
-			PrivateTexture* curSrc = &_sunHist[currIdx];
-			PrivateTexture* curDst = &_sunPing;
-			const std::uint32_t sunAtrous = (std::min)(atrousPasses, 3u);
-			const bool fuseSunPack = (sunAtrous > 0u);
-			if (sunAtrous == 0u) {
-				bb.Add(_sunTileMask, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-			}
-			for (std::uint32_t p = 0; p < sunAtrous; ++p) {
-				const bool isFusedLast = fuseSunPack && (p + 1u == sunAtrous);
-				if (p == 0u) {
+				// 1a. Trace raw 1-spp sun cone ray (with TerrainShadows early-out & prevTileMask deep-shadow fast any-hit!)
+				BarrierBatch bb;
+				bb.Add(_sunRaw, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				if (!resetNow) {
+					bb.Add(_sunHist[prevIdx], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 					bb.Add(_sunTileMask, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 				}
-				bb.Add(*curSrc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-				if (!isFusedLast) {
-					bb.Add(*curDst, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-				}
 				bb.Flush(a_list4);
-				if (isFusedLast) {
+				SunShadowRC trc{};
+				trc.width = sunActW;
+				trc.height = sunActH;
+				trc.outRawUav = _sunRaw.uav;
+				trc.flags = a_s.HalfResSunShadows ? 1u : 0u;
+				trc.prevTileMaskSrv = resetNow ? kInvalidDescriptorIndex : _sunTileMask.srv;
+				trc.prevSunHistSrv = resetNow ? kInvalidDescriptorIndex : _sunHist[prevIdx].srv;
+				trc.terraShadowSrv = terraSrv;
+				trc.terraScaleOffset[0] = terraSettings.Scale[0];
+				trc.terraScaleOffset[1] = terraSettings.Scale[1];
+				trc.terraScaleOffset[2] = terraSettings.Offset[0];
+				trc.terraScaleOffset[3] = terraSettings.Offset[1];
+				trc.terraZRangeBlur[0] = terraSettings.ZRange[0];
+				trc.terraZRangeBlur[1] = terraSettings.ZRange[1];
+				trc.terraZRangeBlur[2] = (std::min)(terraSettings.ZBlur, 256.0f);
+				trc.terraZRangeBlur[3] = 0.0f;
+				a_list4->SetPipelineState(_sunTracePso);
+				a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &trc, 0);
+				a_list4->Dispatch(gx, gy, 1);
+
+				// 1b. Cooperative 10x10 FP16 LDS temporal variance stabilization + 8x8 tile classification
+				bb.Add(_sunRaw, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				bb.Add(_sunHist[prevIdx], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				bb.Add(_sunHist[currIdx], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				bb.Add(_sunTileMask, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				bb.Flush(a_list4);
+
+				ShadowDenoiseRC drc{};
+				drc.mode = 0u;
+				drc.width = sunActW;
+				drc.height = sunActH;
+				drc.src0Srv = _sunRaw.srv;
+				drc.src1Srv = resetNow ? kInvalidDescriptorIndex : _sunHist[prevIdx].srv;
+				drc.dst0Uav = _sunHist[currIdx].uav;
+				drc.dst1Uav = _sunTileMask.uav;
+				drc.maxHistFrames = 6u;
+				drc.flags = a_s.HalfResSunShadows ? 1u : 0u;
+				a_list4->SetPipelineState(_shadowDenoisePso);
+				a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &drc, 0);
+				a_list4->Dispatch(gx, gy, 1);
+
+				// 1c. Penumbra-guided A-Trous passes (Phase P5-D: fused final pack into shared t48 for ALL pass counts > 0,
+				//     even & odd! For default DenoiserPasses=2, Pass 1 writes _sharedSunMask directly, keeping _sunHist[curr]
+				//     clean Mode 0 temporal history and eliminating the extra full-screen Mode 2 copy dispatch!)
+				PrivateTexture* curSrc = &_sunHist[currIdx];
+				PrivateTexture* curDst = &_sunPing;
+				const std::uint32_t sunAtrous = sunZeroRayFrame ? 0u : (std::min)(atrousPasses, 3u);
+				const bool fuseSunPack = (sunAtrous > 0u);
+				if (sunAtrous == 0u) {
+					bb.Add(_sunTileMask, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				}
+				for (std::uint32_t p = 0; p < sunAtrous; ++p) {
+					const bool isFusedLast = fuseSunPack && (p + 1u == sunAtrous);
+					if (p == 0u) {
+						bb.Add(_sunTileMask, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+					}
+					bb.Add(*curSrc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+					if (!isFusedLast) {
+						bb.Add(*curDst, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+					}
+					bb.Flush(a_list4);
+					if (isFusedLast) {
+						a_batch.Use(*_sharedSunMask, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+					}
+					ShadowDenoiseRC arc{};
+					arc.mode = 1u;
+					arc.width = sunActW;
+					arc.height = sunActH;
+					arc.src0Srv = curSrc->srv;
+					arc.src1Srv = _sunTileMask.srv;
+					arc.dst0Uav = isFusedLast ? _sharedSunMask->uavIndex12 : curDst->uav;
+					arc.stepSize = 1u << p;
+					arc.flags = (a_s.HalfResSunShadows ? 1u : 0u) | (isFusedLast ? 4u : 0u);
+					a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &arc, 0);
+					a_list4->Dispatch(gx, gy, 1);
+					if (!isFusedLast) {
+						std::swap(curSrc, curDst);
+					}
+				}
+
+				// 1d. Standalone final pack fallback ONLY when sunAtrous == 0.
+				if (!fuseSunPack) {
+					bb.Add(*curSrc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+					bb.Flush(a_list4);
 					a_batch.Use(*_sharedSunMask, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+					ShadowDenoiseRC prc{};
+					prc.mode = 2u;
+					prc.width = sunActW;
+					prc.height = sunActH;
+					prc.src0Srv = curSrc->srv;
+					prc.src1Srv = _sunTileMask.srv;
+					prc.dst0Uav = _sharedSunMask->uavIndex12;
+					prc.flags = a_s.HalfResSunShadows ? 1u : 0u;
+					a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &prc, 0);
+					a_list4->Dispatch(gx, gy, 1);
 				}
-				ShadowDenoiseRC arc{};
-				arc.mode = 1u;
-				arc.width = sunActW;
-				arc.height = sunActH;
-				arc.src0Srv = curSrc->srv;
-				arc.src1Srv = _sunTileMask.srv;
-				arc.dst0Uav = isFusedLast ? _sharedSunMask->uavIndex12 : curDst->uav;
-				arc.stepSize = 1u << p;
-				arc.flags = (a_s.HalfResSunShadows ? 1u : 0u) | (isFusedLast ? 4u : 0u);
-				a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &arc, 0);
-				a_list4->Dispatch(gx, gy, 1);
-				if (!isFusedLast) {
-					std::swap(curSrc, curDst);
-				}
-			}
 
-			// 1d. Standalone final pack fallback ONLY when sunAtrous == 0.
-			if (!fuseSunPack) {
-				bb.Add(*curSrc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-				bb.Flush(a_list4);
-				a_batch.Use(*_sharedSunMask, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-				ShadowDenoiseRC prc{};
-				prc.mode = 2u;
-				prc.width = sunActW;
-				prc.height = sunActH;
-				prc.src0Srv = curSrc->srv;
-				prc.src1Srv = _sunTileMask.srv;
-				prc.dst0Uav = _sharedSunMask->uavIndex12;
-				prc.flags = a_s.HalfResSunShadows ? 1u : 0u;
-				a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &prc, 0);
-				a_list4->Dispatch(gx, gy, 1);
+				_sunHistIdx = prevIdx;
+				_sunOvercastClean = sunZeroRayFrame;
+				_sunOvercastW = sunActW;
+				_sunOvercastH = sunActH;
+				_sunOvercastHalf = a_s.HalfResSunShadows;
+				out.sunShadowSrv = _sharedSunMask->srv11.get();
+				out.sunProduced = (out.sunShadowSrv != nullptr);
+				out.sunHalfRes = a_s.HalfResSunShadows;
+				out.sunActiveW = sunActW;
+				out.sunActiveH = sunActH;
+				a_timer.EndScope(a_list4, a_timing, "D3D12::RT/SunShadows");
 			}
-
-			_sunHistIdx = prevIdx;
-			out.sunShadowSrv = _sharedSunMask->srv11.get();
-			out.sunProduced = (out.sunShadowSrv != nullptr);
-			out.sunHalfRes = a_s.HalfResSunShadows;
-			out.sunActiveW = sunActW;
-			out.sunActiveH = sunActH;
-			a_timer.EndScope(a_list4, a_timing, "D3D12::RT/SunShadows");
+		} else {
+			_sunOvercastClean = false;
 		}
 
 		// =========================================================================
@@ -2013,7 +2241,7 @@ namespace cs::features::ray_tracing
 			crc.counterUav = _cacheCounter.uav;
 			crc.maxRaysPerFrame = maxRays;
 			crc.raysPerCell = kRaysPerCell;
-			crc.maxHistory = 6u;
+			crc.maxHistory = 12u;
 			crc.lightGridSrv = lightGridBuilt ? _lightGridSrv[a_frameSlot] : kInvalidDescriptorIndex;
 			crc.gridOriginX = gridOriginX;
 			crc.gridOriginY = gridOriginY;

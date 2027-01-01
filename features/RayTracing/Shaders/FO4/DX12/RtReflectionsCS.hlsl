@@ -242,15 +242,16 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 		radiance = h.emissive;
 		float3 hOrigin = h.worldPos + h.worldNormal * 2.0;
 
-		// 1. Direct Sun on off-screen reflected surface
-		if (HasActiveSun(g_cam)) {
+		// 1. Direct Sun on off-screen reflected surface (cloud-deck attenuated so storm puddles never reflect golden sunlit trees!)
+		if (HasActiveSunBeam(g_cam)) {
 			float3 sunDir = normalize(g_cam.SunDirAndTanRadius.xyz);
+			float3 sunCol = EffectiveSunColor(g_cam);
 			float ndl = dot(h.worldNormal, sunDir);
 			if (ndl > 0.005) {
 				float shT = TraceVisibilityDist(q, g_sceneTlas, g_cam, instances, materials,
 					hOrigin, sunDir, 1.0, min(g_cam.SunColorAndMaxDist.w, 60000.0), shadowMask, true);
 				if (shT < 0.0) {
-					radiance += hitDiffuse * g_cam.SunColorAndMaxDist.rgb * ndl;
+					radiance += hitDiffuse * sunCol * ndl;
 				}
 			}
 		}

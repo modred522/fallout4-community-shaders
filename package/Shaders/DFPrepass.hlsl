@@ -808,8 +808,15 @@ struct PS_OUTPUT
 		displacementParams.DisplacementOffset = 0.f;
 		displacementParams.HeightScale = 1;
 		displacementParams.FlattenAmount = 0;
-		// Phase P5-A (C-3): Gate object EMAT TBN/world matrix & 3x normalize behind actual parallax eligibility (>95% of draws skip!).
-		const bool ematActive = SharedData::extendedMaterialSettings.EnableParallax && PrepassFeatureLane.z != 0.0;
+		// Phase P5-A (C-3) + v1.1 zero-loss sub-pixel distance fade (matching EMAT_LANDSCAPE 1024..2048 u = 14.6..29.3 m):
+		// skips full TBN, EnableParallaxWarpingFix, HeightScaleOf, POM raymarch, and parallax shadows on distant 30m-200m
+		// trunks/rocks/buildings where relief is strictly sub-pixel (<0.5 px) and on parallaxScale==0 materials.
+		const float3 objCamDelta = ViewToWorld._14_24_34 - input.curr_pos_u.xyz;
+		const float objParallaxFade = 1.0 - smoothstep(1024.0 * 1024.0, 2048.0 * 2048.0, dot(objCamDelta, objCamDelta));
+		const float objPbrParallaxScale = (SharedData::extendedMaterialSettings.EnableParallax && PrepassFeatureLane.z != 0.0 && objParallaxFade > 0.001) ?
+		                                      FO4PBR::GetParallaxScale(PrepassFeatureLane.w) :
+		                                      0.0;
+		const bool ematActive = (objPbrParallaxScale * objParallaxFade) > 0.001;
 #		endif
 
 		float3 viewPosition = 0;
@@ -864,13 +871,14 @@ struct PS_OUTPUT
 		// FO4: PrepassFeatureLane.z marks non-LOD meshes whose _s / *_orm format stores alpha.
 		[branch] if (ematActive)
 		{
-			displacementParams.HeightScale *= HeightScaleOf(g_tMaterial, g_sMaterial) * FO4PBR::GetParallaxScale(PrepassFeatureLane.w);
+			displacementParams.HeightScale *= HeightScaleOf(g_tMaterial, g_sMaterial) * objPbrParallaxScale * objParallaxFade;
 			[branch] if (displacementParams.HeightScale > 0.0)
 			{
 				mipLevel = ExtendedMaterials::GetMipLevel(uv, g_tMaterial);
 				uv = ExtendedMaterials::GetParallaxCoords(viewPosition.z, uv, mipLevel, viewDirection, tbnTr, screenNoise, g_tMaterial, g_sMaterial, 3, displacementParams, applyMeshTV, meshOffset, surfaceHeight);
-				const float parallaxShadowQuality = viewPosition.z < ExtendedMaterials::ParallaxCheapDistance ? ExtendedMaterials::ParallaxNearShadowQuality : ExtendedMaterials::ParallaxFarShadowQuality;
-				[branch] if (SharedData::extendedMaterialSettings.EnableShadows && parallaxShadowQuality > 0.0)
+				const bool objSunFacing = dot(tbnTr[2], SharedData::DirLightDirection.xyz) > 0.0;
+				const float parallaxShadowQuality = (viewPosition.z < ExtendedMaterials::ParallaxCheapDistance ? ExtendedMaterials::ParallaxNearShadowQuality : ExtendedMaterials::ParallaxFarShadowQuality) * objParallaxFade;
+				[branch] if (objSunFacing && SharedData::extendedMaterialSettings.EnableShadows && parallaxShadowQuality > 0.0)
 				{
 					float sh0;
 #		if defined(TERRAIN_VARIATION_MESH)
@@ -1167,6 +1175,20 @@ struct PS_OUTPUT
 #	else
 	float4 albedoSample = 1.0;
 #	endif
+#	if defined(FO4CS_SUBSTRATE) && ALPHA_TEST && !SKIN_TINT && !EYE && !LANDSCAPE && !HAIR && !MENU_SCREEN && !GRADIENT_REMAP && !DISMEMBERMENT_MEATCUFF
+	// v1.1 zero-loss early alpha clip: discard fully-transparent 2x2 quads on grass & foliage cards BEFORE fetching
+	// 4K g_tNormalMap and g_tMaterial (saves 50-70% texture bandwidth on UE Foliage grass/canopies; Stock path untouched).
+#		if VC && !(TREE_ANIM && ALPHA_TEST)
+	const float earlyClipAlpha = albedoSample.a * input.vertexColor.a;
+#		else
+	const float earlyClipAlpha = albedoSample.a;
+#		endif
+#		if defined(FO4_FOLIAGE) && (TREE_ANIM || GRASS)
+	FO4Foliage::ClipLeafAlpha(earlyClipAlpha, EmissiveColor_row0.w, input.position.xy);
+#		else
+	clip(earlyClipAlpha - EmissiveColor_row0.w);
+#		endif
+#	endif
 #	if LOD_LANDSCAPE && !BONE_TINTING
 #		if defined(TERRAIN_VARIATION)
 		// FO4: prepass albedo is raw, so the DiffuseToWorking result is unused.
@@ -1394,7 +1416,7 @@ struct PS_OUTPUT
 		float4 eyeParams =
 			g_bEyeInstances[input.instanceIndex].alphaRefAndFlags;
 #	endif
-#	if ALPHA_TEST && !SKIN_TINT
+#	if ALPHA_TEST && !SKIN_TINT && !(defined(FO4CS_SUBSTRATE) && !EYE && !LANDSCAPE && !HAIR && !MENU_SCREEN && !GRADIENT_REMAP && !DISMEMBERMENT_MEATCUFF)
 #		if EYE && COMBINED
 		clip(albedoSample.a - eyeParams.x);
 #		elif defined(FO4_FOLIAGE) && (TREE_ANIM || GRASS)

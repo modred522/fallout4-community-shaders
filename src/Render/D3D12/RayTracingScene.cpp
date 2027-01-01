@@ -659,11 +659,18 @@ namespace cs::render::d3d12
 		}
 		_snanMeshes.clear();
 		_snanInstances.clear();
+		_cachedSnanVisibleIndices.clear();
+		_snanSkylineCacheValid = false;
+		_snanBuiltCount = 0;
+		_snanSkylineCacheBuiltCount = 0;
 		_loadedSnanWorldId = 0;
 		_loadedSnanPath.clear();
 		_pendingCompactions.clear();
 		_pendingPackKeys.clear();
 		_pendingBlasKeys.clear();
+		_pendingRemainingKeys.clear();
+		_newCompactionsScratch.clear();
+		_refitWorkList.clear();
 		_tlasDescs.clear();
 		_tlasMetas.clear();
 		_hasLastAdmissionPos = false;
@@ -904,6 +911,8 @@ namespace cs::render::d3d12
 			}
 		}
 		slotEntry.active = true;
+		slotEntry.cachedCulled = false;
+		slotEntry.culledChecked = false;
 		++_staticGeomRefCount[a_info.geometry];
 		slotEntry.isAlphaTest = isAlpha;
 		slotEntry.isTwoSided = isTwoSided;
@@ -992,11 +1001,18 @@ namespace cs::render::d3d12
 		}
 		_snanMeshes.clear();
 		_snanInstances.clear();
+		_cachedSnanVisibleIndices.clear();
+		_snanSkylineCacheValid = false;
+		_snanBuiltCount = 0;
+		_snanSkylineCacheBuiltCount = 0;
 		_loadedSnanWorldId = 0;
 		_loadedSnanPath.clear();
 		_pendingCompactions.clear();
 		_pendingPackKeys.clear();
 		_pendingBlasKeys.clear();
+		_pendingRemainingKeys.clear();
+		_newCompactionsScratch.clear();
+		_refitWorkList.clear();
 		_hasLastAdmissionPos = false;
 		_extraSyncEpoch = 0;
 		_ring.ResetAllChunks(retire);
@@ -1667,6 +1683,10 @@ namespace cs::render::d3d12
 		}
 		_snanMeshes.clear();
 		_snanInstances.clear();
+		_cachedSnanVisibleIndices.clear();
+		_snanSkylineCacheValid = false;
+		_snanBuiltCount = 0;
+		_snanSkylineCacheBuiltCount = 0;
 		_loadedSnanWorldId = a_snanInfo->worldFormId;
 		_loadedSnanPath = a_snanInfo->filePath;
 
@@ -2095,8 +2115,10 @@ namespace cs::render::d3d12
 	{
 		auto* dev5 = _backend->GetD3D12Device5();
 		std::uint32_t builtThisFrame = 0;
-		std::vector<std::pair<std::uint32_t, std::uint64_t>> emitCompactJobs;
-		std::vector<PendingCompaction> newPending;
+		auto& newPending = _newCompactionsScratch;
+		newPending.clear();
+		constexpr std::uint64_t kParallelScratchArenaBytes = 8ull * 1024ull * 1024ull;
+		std::uint64_t scratchCursor = 0ull;
 
 		auto buildOneStaticBlas = [&](
 									  const GeometryPoolAllocation& a_geo,
@@ -2146,8 +2168,16 @@ namespace cs::render::d3d12
 			if (prebuild.ResultDataMaxSizeInBytes == 0u) {
 				return;
 			}
-			if (!EnsureScratchBuffer(_blasScratch, _blasScratchBytes, prebuild.ScratchDataSizeInBytes, "RT/BlasScratch")) {
-				return;
+			const std::uint64_t alignedNeed = AlignUp((std::max<std::uint64_t>)(prebuild.ScratchDataSizeInBytes, kAlignAs), kAlignAs);
+			if (!_blasScratch || (scratchCursor + alignedNeed) > _blasScratchBytes) {
+				if (scratchCursor > 0ull) {
+					EmitGlobalUavBarrier(a_list4);
+					scratchCursor = 0ull;
+				}
+				const std::uint64_t wantCap = (std::max<std::uint64_t>)(alignedNeed, kParallelScratchArenaBytes);
+				if (!EnsureScratchBuffer(_blasScratch, _blasScratchBytes, wantCap, "RT/BlasScratch")) {
+					return;
+				}
 			}
 			const char* blasName = a_target == CompactionTarget::kSnan    ? "RT/SnanBlas" :
 			                       a_target == CompactionTarget::kTerrain ? "RT/TerrainBlas" :
@@ -2162,7 +2192,8 @@ namespace cs::render::d3d12
 			D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC buildDesc{};
 			buildDesc.DestAccelerationStructureData = a_outBlas->GetGPUVirtualAddress();
 			buildDesc.Inputs = inputs;
-			buildDesc.ScratchAccelerationStructureData = _blasScratch->GetGPUVirtualAddress();
+			buildDesc.ScratchAccelerationStructureData = _blasScratch->GetGPUVirtualAddress() + scratchCursor;
+			scratchCursor += alignedNeed;
 
 			D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC postInfo{};
 			std::uint32_t postSlot = UINT32_MAX;
@@ -2173,12 +2204,14 @@ namespace cs::render::d3d12
 			}
 
 			a_list4->BuildRaytracingAccelerationStructure(&buildDesc, postSlot != UINT32_MAX ? 1u : 0u, postSlot != UINT32_MAX ? &postInfo : nullptr);
-			EmitGlobalUavBarrier(a_list4);
 
 			const std::uint64_t allocBytes = AlignUp(prebuild.ResultDataMaxSizeInBytes, kAlignAs);
 			a_outUncomp = allocBytes;
 			a_outComp = allocBytes;
 			a_outBuilt = true;
+			if (a_target == CompactionTarget::kSnan) {
+				++_snanBuiltCount;
+			}
 			_uncompactedBlasBytesTotal += allocBytes;
 			_compactedBlasBytesTotal += allocBytes;
 
@@ -2196,7 +2229,8 @@ namespace cs::render::d3d12
 
 		// 1. Build newly unpacked static / alpha / moving BLAS from zero-scan _pendingBlasKeys queue!
 		if (!_pendingBlasKeys.empty()) {
-			std::vector<std::uint64_t> remaining;
+			auto& remaining = _pendingRemainingKeys;
+			remaining.clear();
 			for (std::size_t idx = 0; idx < _pendingBlasKeys.size(); ++idx) {
 				const std::uint64_t key = _pendingBlasKeys[idx];
 				const auto it = _assets.find(key);
@@ -2292,6 +2326,11 @@ namespace cs::render::d3d12
 			}
 		}
 
+		// Flush all parallel BLAS builds + postbuild compaction writes with ONE single UAV barrier!
+		if (scratchCursor > 0ull) {
+			EmitGlobalUavBarrier(a_list4);
+		}
+
 		// Copy newly emitted postbuild compacted sizes from UAV -> READBACK buffer (single cheap 1 KiB copy).
 		if (!newPending.empty()) {
 			D3D12_RESOURCE_BARRIER toCopy{};
@@ -2327,8 +2366,11 @@ namespace cs::render::d3d12
 		std::memcpy(_bonePaletteMapped[a_frameSlot], _frameBonePaletteFloat4s.data(), copyBytes);
 
 		auto* dev5 = _backend->GetD3D12Device5();
-		std::vector<DynamicActorShape*> toRefit;
-		toRefit.reserve(_actorShapes.size());
+		auto& toRefit = _refitWorkList;
+		toRefit.clear();
+		if (toRefit.capacity() < _actorShapes.size()) {
+			toRefit.reserve(_actorShapes.size());
+		}
 
 		// 1. Dispatch SM6.6 GPU skinning for all active skinned actor shapes whose rest geometry has arrived.
 		for (auto& [geom, shape] : _actorShapes) {
@@ -2366,7 +2408,9 @@ namespace cs::render::d3d12
 		}
 		EmitGlobalUavBarrier(a_list4);
 
-		// 3. Build (first frame) or PERFORM_UPDATE Refit (subsequent frames) per actor shape BLAS.
+		// 3. Parallel Build / PERFORM_UPDATE Refit for all active actor shapes using disjoint scratch offsets (1 barrier total!).
+		constexpr std::uint64_t kParallelRefitArenaBytes = 8ull * 1024ull * 1024ull;
+		std::uint64_t refitScratchCursor = 0ull;
 		for (auto* shape : toRefit) {
 			const auto ait = _assets.find(shape->restAssetKey);
 			if (ait == _assets.end()) {
@@ -2415,8 +2459,16 @@ namespace cs::render::d3d12
 			const std::uint64_t neededScratch = shape->blasBuiltOnce ?
 			                                        prebuild.UpdateScratchDataSizeInBytes :
 			                                        prebuild.ScratchDataSizeInBytes;
-			if (!EnsureScratchBuffer(_blasScratch, _blasScratchBytes, neededScratch, "RT/BlasScratch")) {
-				continue;
+			const std::uint64_t alignedNeed = AlignUp((std::max<std::uint64_t>)(neededScratch, kAlignAs), kAlignAs);
+			if (!_blasScratch || (refitScratchCursor + alignedNeed) > _blasScratchBytes) {
+				if (refitScratchCursor > 0ull) {
+					EmitGlobalUavBarrier(a_list4);
+					refitScratchCursor = 0ull;
+				}
+				const std::uint64_t wantCap = (std::max<std::uint64_t>)(alignedNeed, kParallelRefitArenaBytes);
+				if (!EnsureScratchBuffer(_blasScratch, _blasScratchBytes, wantCap, "RT/BlasScratch")) {
+					continue;
+				}
 			}
 			if (needRealloc) {
 				if (shape->blasBuffer) {
@@ -2448,10 +2500,13 @@ namespace cs::render::d3d12
 				buildDesc.SourceAccelerationStructureData = shape->blasBuffer->GetGPUVirtualAddress();
 			}
 			buildDesc.Inputs = inputs;
-			buildDesc.ScratchAccelerationStructureData = _blasScratch->GetGPUVirtualAddress();
+			buildDesc.ScratchAccelerationStructureData = _blasScratch->GetGPUVirtualAddress() + refitScratchCursor;
+			refitScratchCursor += alignedNeed;
 			a_list4->BuildRaytracingAccelerationStructure(&buildDesc, 0, nullptr);
-			EmitGlobalUavBarrier(a_list4);
 			shape->blasBuiltOnce = true;
+		}
+		if (refitScratchCursor > 0ull) {
+			EmitGlobalUavBarrier(a_list4);
 		}
 	}
 
@@ -2536,8 +2591,11 @@ namespace cs::render::d3d12
 			metas.push_back(m);
 		};
 
-		// Layer 0 & 1: Static World + Core Alpha-Test (O4-2: direct cachedAsset* -> 0 hash lookups/frame!)
-		for (const auto& s : _staticSlots) {
+		// Layer 0 & 1: Static World + Core Alpha-Test (O4-2: direct cachedAsset* -> 0 hash lookups/frame;
+		// v1.1: amortized 1/8-slice IsAncestorAppCulled walk cuts 3000+ parent-chain pointer chases/frame by 8x!)
+		const std::uint32_t cullSlice = static_cast<std::uint32_t>(_frameCounter & 7u);
+		for (std::size_t slotIdx = 0; slotIdx < _staticSlots.size(); ++slotIdx) {
+			auto& s = _staticSlots[slotIdx];
 			if (!s.active || !s.cachedAsset) {
 				continue;
 			}
@@ -2545,8 +2603,14 @@ namespace cs::render::d3d12
 			if (!a.built || !a.blasBuffer) {
 				continue;
 			}
-			if (s.geometry && IsAncestorAppCulled(*s.geometry)) {
-				continue;
+			if (s.geometry) {
+				if (!s.culledChecked || ((slotIdx & 7u) == cullSlice)) {
+					s.cachedCulled = IsAncestorAppCulled(*s.geometry);
+					s.culledChecked = true;
+				}
+				if (s.cachedCulled) {
+					continue;
+				}
 			}
 			const std::uint8_t instMask = s.castsShadows ?
 			                                  (s.isAlphaTest ? kRtMaskAlphaTest : kRtMaskStatic) :
@@ -2650,42 +2714,88 @@ namespace cs::render::d3d12
 			}
 		}
 
-		// Layer 4: Distant .snan skyline proxy (strictly exterior + outside loaded 5x5 cells + angular skyline filter!)
+		// Layer 4: Distant .snan skyline proxy (v1.1 cached visible list: avoids scanning tens of thousands of
+		// instances on CPU every frame; refreshes on >12 m camera move, cellMask change, offset change, or new .snan BLAS!)
 		if (!inInterior && a_snanInfo && a_snanInfo->activeThisFrame && !_snanInstances.empty()) {
-			const float maxD2 = kMaxSnanInstanceDistUnits * kMaxSnanInstanceDistUnits;
-			const float minAngSq = kMinSnanAngularSize * kMinSnanAngularSize;
 			const float ox = a_snanInfo->worldOffset.x;
 			const float oy = a_snanInfo->worldOffset.y;
 			const float oz = a_snanInfo->worldOffset.z;
-			std::uint32_t snanEmitted = 0;
-			for (const auto& si : _snanInstances) {
-				if (descs.size() >= kMaxTlasInstances || snanEmitted >= kMaxSnanTlasInstances) {
-					break;
-				}
-				if (a_snanInfo->loadedCellMask) {
-					const std::uint32_t cx = si.cellPacked & 0xFFFFu;
-					const std::uint32_t cy = (si.cellPacked >> 16u) & 0xFFFFu;
-					if (cx < cs::nanite::kCellGridDim && cy < cs::nanite::kCellGridDim) {
-						const std::uint32_t bitIdx = cy * cs::nanite::kCellGridDim + cx;
-						if (((*a_snanInfo->loadedCellMask)[bitIdx >> 5u] & (1u << (bitIdx & 31u))) != 0u) {
-							continue;
-						}
+
+			std::uint64_t maskHash = 0xCBF29CE484222325ull;
+			if (a_snanInfo->loadedCellMask) {
+				const auto* words64 = reinterpret_cast<const std::uint64_t*>(a_snanInfo->loadedCellMask->data());
+				for (std::size_t wi = 0; wi < (a_snanInfo->loadedCellMask->size() / 2u); ++wi) {
+					if (words64[wi] != 0ull) {
+						maskHash ^= words64[wi] + (wi * 0x9E3779B97F4A7C15ull);
+						maskHash *= 0x100000001B3ull;
 					}
 				}
-				const float wx = si.sphere[0] - ox;
-				const float wy = si.sphere[1] - oy;
-				const float wz = si.sphere[2] - oz;
-				const float dx = wx - camPos.x;
-				const float dy = wy - camPos.y;
-				const float dz = wz - camPos.z;
-				const float d2 = dx * dx + dy * dy + dz * dz;
-				const float rad = si.sphere[3];
-				if (d2 > maxD2 || (rad * rad) < d2 * minAngSq) {
-					continue;
+			}
+
+			const float cdx = camPos.x - _snanSkylineCacheCam.x;
+			const float cdy = camPos.y - _snanSkylineCacheCam.y;
+			const float cdz = camPos.z - _snanSkylineCacheCam.z;
+			constexpr float kCacheMoveThreshSq = 840.0f * 840.0f;  // 12 m
+			const bool offsetChanged =
+				(ox != _snanSkylineCacheOffset.x) || (oy != _snanSkylineCacheOffset.y) || (oz != _snanSkylineCacheOffset.z);
+			const bool needRebuildCache =
+				!_snanSkylineCacheValid ||
+				offsetChanged ||
+				(maskHash != _snanSkylineCacheMaskHash) ||
+				(_snanBuiltCount != _snanSkylineCacheBuiltCount) ||
+				((cdx * cdx + cdy * cdy + cdz * cdz) > kCacheMoveThreshSq);
+
+			if (needRebuildCache) {
+				_cachedSnanVisibleIndices.clear();
+				const float maxD2 = kMaxSnanInstanceDistUnits * kMaxSnanInstanceDistUnits;
+				const float minAngSq = kMinSnanAngularSize * kMinSnanAngularSize;
+				for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(_snanInstances.size()); ++i) {
+					if (_cachedSnanVisibleIndices.size() >= kMaxSnanTlasInstances) {
+						break;
+					}
+					const auto& si = _snanInstances[i];
+					if (a_snanInfo->loadedCellMask) {
+						const std::uint32_t cx = si.cellPacked & 0xFFFFu;
+						const std::uint32_t cy = (si.cellPacked >> 16u) & 0xFFFFu;
+						if (cx < cs::nanite::kCellGridDim && cy < cs::nanite::kCellGridDim) {
+							const std::uint32_t bitIdx = cy * cs::nanite::kCellGridDim + cx;
+							if (((*a_snanInfo->loadedCellMask)[bitIdx >> 5u] & (1u << (bitIdx & 31u))) != 0u) {
+								continue;
+							}
+						}
+					}
+					const float wx = si.sphere[0] - ox;
+					const float wy = si.sphere[1] - oy;
+					const float wz = si.sphere[2] - oz;
+					const float dx = wx - camPos.x;
+					const float dy = wy - camPos.y;
+					const float dz = wz - camPos.z;
+					const float d2 = dx * dx + dy * dy + dz * dz;
+					const float rad = si.sphere[3];
+					if (d2 > maxD2 || (rad * rad) < d2 * minAngSq) {
+						continue;
+					}
+					auto& sm = _snanMeshes[si.meshId];
+					if (!sm.built || !sm.blasBuffer) {
+						sm.requested = true;
+						continue;
+					}
+					_cachedSnanVisibleIndices.push_back(i);
 				}
-				auto& sm = _snanMeshes[si.meshId];
+				_snanSkylineCacheValid = true;
+				_snanSkylineCacheCam = { camPos.x, camPos.y, camPos.z };
+				_snanSkylineCacheOffset = { ox, oy, oz };
+				_snanSkylineCacheMaskHash = maskHash;
+				_snanSkylineCacheBuiltCount = _snanBuiltCount;
+			}
+
+			for (const std::uint32_t idx : _cachedSnanVisibleIndices) {
+				if (descs.size() >= kMaxTlasInstances || idx >= _snanInstances.size()) {
+					break;
+				}
+				const auto& si = _snanInstances[idx];
+				const auto& sm = _snanMeshes[si.meshId];
 				if (!sm.built || !sm.blasBuffer) {
-					sm.requested = true;
 					continue;
 				}
 				float xform[3][4]{};
@@ -2699,7 +2809,6 @@ namespace cs::render::d3d12
 					kRtMaskDistantSnan, RtLayerKind::kDistantSnan,
 					sm.isTwoSided, /*a_isAlpha=*/false, /*a_isIndexed=*/true, false,
 					sm.materialId, sm.geoAlloc, sm.geoAlloc);
-				++snanEmitted;
 			}
 		}
 

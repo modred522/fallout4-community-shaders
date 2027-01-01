@@ -76,7 +76,11 @@ namespace FO4GI
 			const int2 activeHalf = min(int2(texDim), max(int2(ceil(renderDim * 0.5)), int2(1, 1)));
 			const int2 maxHalfPx = activeHalf - 1;
 			const int2 centerFullPx = clamp(int2(a_screenPosition), int2(0, 0), maxRenderPx);
-			const float centerLin = SharedData::GetScreenDepth(SharedData::DepthTexture.Load(int3(centerFullPx, 0)).x);
+			const float centerHw = SharedData::DepthTexture.Load(int3(centerFullPx, 0)).x;
+			if (centerHw >= 0.99999)
+				return 0.0;
+			const float centerLin = SharedData::GetScreenDepth(centerHw);
+			const float invSigma = -1.44269504 / max(0.05 * centerLin, 4.0);
 			const float2 halfCoord = (a_screenPosition - 0.5) * 0.5;
 			const int2 baseH = int2(floor(halfCoord));
 			const float2 f = saturate(halfCoord - float2(baseH));
@@ -93,7 +97,7 @@ namespace FO4GI
 					fallbackSum += s * wb;
 					const int2 tapFullPx = min(hPx * 2, maxRenderPx);
 					const float tapLin = SharedData::GetScreenDepth(SharedData::DepthTexture.Load(int3(tapFullPx, 0)).x);
-					const float wd = exp(-abs(tapLin - centerLin) / max(0.05 * centerLin, 4.0));
+					const float wd = exp2(abs(tapLin - centerLin) * invSigma);
 					const float w = wb * wd;
 					sum += s * w;
 					wSum += w;

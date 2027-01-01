@@ -326,7 +326,7 @@ void ResolveGeometrySource(
 
 // =========================================================================
 // Entry 5: Samples diffuse texture mip-tail average linear RGB & optional
-//          128x128 alpha-cutout mask into shared D3D11->D3D12 staging textures.
+//          128x128 mip-filtered alpha-cutout mask into shared D3D11->D3D12 staging textures.
 // =========================================================================
 Texture2D<float4> SrcDiffuseTex : register(t0);
 SamplerState LinearWrapSampler : register(s0);
@@ -335,13 +335,40 @@ RWTexture2DArray<unorm float> OutAlphaTiles : register(u1);  // 128x128x16 R8_UN
 
 [numthreads(8, 8, 1)] void CS_SampleMaterialThumb(uint3 dtid : SV_DispatchThreadID) {
 	// AuxParam:
-	//   bit 0     = write 128x128 alpha tile into OutAlphaTiles slice ((AuxParam >> 8) & 0xFF)
+	//   bit 0     = write 128x128 mip-filtered alpha tile into OutAlphaTiles slice ((AuxParam >> 8) & 0xFF)
 	//   bit 1     = decode non-SRGB diffuse texture via pow(2.2) to physical linear albedo
 	//   JobIndex  = destination slot in OutAlbedoRow.x
 	if ((AuxParam & 1u) != 0u && dtid.x < 128u && dtid.y < 128u) {
 		uint sliceIdx = (AuxParam >> 8u) & 0xFFu;
+		uint srcW = 128u, srcH = 128u, srcMips = 1u;
+		SrcDiffuseTex.GetDimensions(0u, srcW, srcH, srcMips);
 		float2 uv = (float2(dtid.xy) + 0.5) / 128.0;
-		float a = SrcDiffuseTex.SampleLevel(LinearWrapSampler, uv, 0.0).a;
+		float scale = max(float(max(srcW, srcH)) / 128.0, 1.0);
+		float a = 0.0;
+		if (srcMips > 1u && scale > 1.0) {
+			// Sample 1 mip finer than 128x128 with 2x2 bilinear taps to preserve thin foliage twigs
+			// and Ignacio Castano coverage-preserved mipmaps while keeping atlas L2-cache resident (4 MiB).
+			float mip = clamp(log2(scale) - 1.0, 0.0, float(srcMips - 1u));
+			float2 halfTex = float2(0.25, 0.25) / 128.0;
+			a = 0.25 * (SrcDiffuseTex.SampleLevel(LinearWrapSampler, uv + float2(-halfTex.x, -halfTex.y), mip).a +
+						   SrcDiffuseTex.SampleLevel(LinearWrapSampler, uv + float2(halfTex.x, -halfTex.y), mip).a +
+						   SrcDiffuseTex.SampleLevel(LinearWrapSampler, uv + float2(-halfTex.x, halfTex.y), mip).a +
+						   SrcDiffuseTex.SampleLevel(LinearWrapSampler, uv + float2(halfTex.x, halfTex.y), mip).a);
+		} else if (scale > 1.5) {
+			// Unmipped high-res source fallback: 4x4 box filter spanning the exact 1/128 texel footprint.
+			float2 baseUv = float2(dtid.xy) / 128.0;
+			float2 subStep = float2(0.25, 0.25) / 128.0;
+			[unroll] for (uint sy = 0u; sy < 4u; ++sy)
+			{
+				[unroll] for (uint sx = 0u; sx < 4u; ++sx)
+				{
+					a += SrcDiffuseTex.SampleLevel(LinearWrapSampler, baseUv + (float2(sx, sy) + 0.5) * subStep, 0.0).a;
+				}
+			}
+			a *= (1.0 / 16.0);
+		} else {
+			a = SrcDiffuseTex.SampleLevel(LinearWrapSampler, uv, 0.0).a;
+		}
 		OutAlphaTiles[uint3(dtid.xy, sliceIdx)] = a;
 	}
 	if (dtid.x == 0u && dtid.y == 0u) {

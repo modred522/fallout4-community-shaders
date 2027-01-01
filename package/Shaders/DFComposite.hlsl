@@ -279,7 +279,9 @@ namespace FO4PBRComposite
 		const float ndotv = saturate(-normalView.z);
 		const float4 envSample = FO4PBR::EnvironmentGBufferTexture.Load(px);
 #	endif
-		return FO4PBR::EvaluateIndirectSpecular(FO4GBufferViews::Albedo.Load(px), FO4GBufferViews::Material.Load(px),
+		const float4 mat = FO4GBufferViews::Material.Load(px);
+		const float4 albedo = (mat.y > 1e-4 || FO4PBR::IsAdvancedShadingModel(mat.w)) ? FO4GBufferViews::Albedo.Load(px) : 0.0;
+		return FO4PBR::EvaluateIndirectSpecular(albedo, mat,
 			envSample, normalWS, ndotv, farCube, secondaryCube, a_nativeAO, a_ssgiVis, a_ssrSample);
 	}
 
@@ -563,6 +565,12 @@ PS_OUTPUT main(PS_INPUT input)
 #	else
 	bool hasIBL = (matSliceFloat > 0.5 / 255.0);
 #	endif
+#	if defined(VANILLA_PBR) && defined(SCREEN_SPACE_REFLECTIONS)
+	float4 ssrDeferredSample = 0.0;
+	[branch] if (ScreenSpaceReflections::IsDeferredActive())
+		ssrDeferredSample = ScreenSpaceReflections::SampleDeferred(input.position.xy);
+	const bool pbrSkipFarCube = isUnifiedPbr && !FO4PBR::IsAdvancedShadingModel(shadingData.z) && (ssrDeferredSample.w >= 0.9995);
+#	endif
 	float3 iblColor = float3(0, 0, 0);
 	if (hasIBL) {
 		float2 enc = FO4GBuffer::UnpackSphereMapXY(g_tGbufferNormal.SampleLevel(g_sGbufferNormal, uv, 0).xy);
@@ -587,6 +595,31 @@ PS_OUTPUT main(PS_INPUT input)
 		pos.xyz = posViewXYZ / posViewW;
 #	endif
 		float3 viewDirNeg = normalize(-pos.xyz);
+#	if defined(VANILLA_PBR) && defined(SCREEN_SPACE_REFLECTIONS) && defined(DYNAMIC_CUBEMAPS)
+		[branch] if (pbrSkipFarCube)
+		{
+			LiveReflections::LiveNdotV = saturate(dot(normalView, viewDirNeg));
+			LiveReflections::LiveScreenVisibility = 1.0;
+			LiveReflections::LivePbrEnvSample = FO4PBR::EnvironmentGBufferTexture.Load(int3(int2(input.position.xy), 0));
+			LiveReflections::WaterSurfaceUsed = false;
+			iblColor = 0.0;
+		}
+		else
+		{
+			float ndotv2 = dot(viewDirNeg, normalView);
+			ndotv2 = ndotv2 + ndotv2;
+			float3 reflView = normalView * -ndotv2 + viewDirNeg;
+			float3 reflWorld;
+			reflWorld.x = dot(ViewToWorld_row0.xyz, reflView);
+			reflWorld.y = dot(ViewToWorld_row1.xyz, reflView);
+			reflWorld.z = dot(ViewToWorld_row2.xyz, reflView);
+			float mipLevel = (1.0 - shadingData.x) * 6.0;
+			mipLevel = pos.z * 0.001953125 + mipLevel;
+			float arraySlice = floor(matSliceFloat * 255.0 - 1.0);
+			iblColor = SAMPLE_MATERIAL_ENVIRONMENT(input.position.xy, shadingData.z, g_tIBLProbeCube, g_sIBLProbeCube,
+				reflWorld, mipLevel, arraySlice, WorldWetnessAndRainTransition.y, pos.xyz, normalView, shadingData.x);
+		}
+#	else
 		float ndotv2 = dot(viewDirNeg, normalView);
 		ndotv2 = ndotv2 + ndotv2;
 		float3 reflView = normalView * -ndotv2 + viewDirNeg;
@@ -599,6 +632,7 @@ PS_OUTPUT main(PS_INPUT input)
 		float arraySlice = floor(matSliceFloat * 255.0 - 1.0);
 		iblColor = SAMPLE_MATERIAL_ENVIRONMENT(input.position.xy, shadingData.z, g_tIBLProbeCube, g_sIBLProbeCube,
 			reflWorld, mipLevel, arraySlice, WorldWetnessAndRainTransition.y, pos.xyz, normalView, shadingData.x);
+#	endif
 	} else {
 		iblColor = float3(0, 0, 0);
 	}
@@ -625,10 +659,14 @@ PS_OUTPUT main(PS_INPUT input)
 		litAlpha);
 #	endif
 #	ifdef SCREEN_SPACE_REFLECTIONS
+#		if !defined(VANILLA_PBR)
 	float4 ssrDeferredSample = 0.0;
+#		endif
 	[branch] if (ScreenSpaceReflections::IsDeferredActive())
 	{
+#		if !defined(VANILLA_PBR)
 		ssrDeferredSample = ScreenSpaceReflections::SampleDeferred(input.position.xy);
+#		endif
 #		if defined(VANILLA_PBR)
 		if (!isUnifiedPbr)
 #		endif
@@ -1011,6 +1049,12 @@ PS_OUTPUT main(PS_INPUT input)
 #	else
 	bool hasIbl = material.y > (0.5 / 255.0);
 #	endif
+#	if defined(VANILLA_PBR) && defined(SCREEN_SPACE_REFLECTIONS)
+	float4 pbrSsrPre = 0.0;
+	[branch] if (isUnifiedPbr && !isExcludedPre && ScreenSpaceReflections::IsDeferredActive())
+		pbrSsrPre = ScreenSpaceReflections::SampleDeferred(input.position.xy);
+	const bool pbrSkipFarCube = isUnifiedPbr && !FO4PBR::IsAdvancedShadingModel(shadingData.z) && (pbrSsrPre.w >= 0.9995);
+#	endif
 	float3 iblColor = float3(0.0, 0.0, 0.0);
 	if (hasIbl) {
 		float2 encodedNormal =
@@ -1023,6 +1067,33 @@ PS_OUTPUT main(PS_INPUT input)
 		float3 viewDirection =
 			negativePositionView *
 			rsqrt(dot(negativePositionView, negativePositionView));
+#	if defined(VANILLA_PBR) && defined(SCREEN_SPACE_REFLECTIONS) && defined(DYNAMIC_CUBEMAPS)
+		[branch] if (pbrSkipFarCube)
+		{
+			LiveReflections::LiveNdotV = saturate(dot(normalView, viewDirection));
+			LiveReflections::LiveScreenVisibility = 1.0;
+			LiveReflections::LivePbrEnvSample = FO4PBR::EnvironmentGBufferTexture.Load(int3(int2(input.position.xy), 0));
+			LiveReflections::WaterSurfaceUsed = false;
+			iblColor = 0.0;
+		}
+		else
+		{
+			float reflectionScale = 2.0 * dot(viewDirection, normalView);
+			float3 reflectionView =
+				normalView * -reflectionScale + viewDirection;
+			float3 reflectionWorld;
+			reflectionWorld.x = dot(ViewToWorld_row0.xyz, reflectionView);
+			reflectionWorld.y = dot(ViewToWorld_row1.xyz, reflectionView);
+			reflectionWorld.z = dot(ViewToWorld_row2.xyz, reflectionView);
+
+			float mipLevel = (1.0 - shadingData.x) * 6.0;
+			mipLevel = positionView.z * 0.001953125 + mipLevel;
+			float arraySlice = floor(material.y * 255.0 - 1.0);
+			iblColor = SAMPLE_MATERIAL_ENVIRONMENT(input.position.xy, shadingData.z, g_tIblProbeCube, g_sIblProbeCube,
+				reflectionWorld, mipLevel, arraySlice, WorldWetnessAndRainTransition.y, positionView, normalView,
+				shadingData.x);
+		}
+#	else
 		float reflectionScale = 2.0 * dot(viewDirection, normalView);
 		float3 reflectionView =
 			normalView * -reflectionScale + viewDirection;
@@ -1037,6 +1108,7 @@ PS_OUTPUT main(PS_INPUT input)
 		iblColor = SAMPLE_MATERIAL_ENVIRONMENT(input.position.xy, shadingData.z, g_tIblProbeCube, g_sIblProbeCube,
 			reflectionWorld, mipLevel, arraySlice, WorldWetnessAndRainTransition.y, positionView, normalView,
 			shadingData.x);
+#	endif
 	}
 
 	float materialId = shadingData.z * 255.0;
@@ -1148,8 +1220,7 @@ PS_OUTPUT main(PS_INPUT input)
 #		endif
 			float4 pbrSsr = 0.0;
 #		ifdef SCREEN_SPACE_REFLECTIONS
-			[branch] if (ScreenSpaceReflections::IsDeferredActive())
-				pbrSsr = ScreenSpaceReflections::SampleDeferred(input.position.xy);
+			pbrSsr = pbrSsrPre;
 #		endif
 #		if defined(DYNAMIC_CUBEMAPS)
 			pbrIblColor = FO4PBRComposite::ComposeIndirectSpecular(

@@ -112,8 +112,13 @@ namespace cs::features::ray_tracing
 
 		[[nodiscard]] bool IsReady() const noexcept { return _initialized; }
 
-		// D3D11 side (before JoinD3D11): copies ImageBasedLighting's 4x1 SkyIBL SH texture into a tiny 32-byte shared texture.
-		void PrepareD3D11Inputs(ID3D11DeviceContext* a_context11, bool a_needSkyIbl) noexcept;
+		// D3D11 side (before JoinD3D11): copies ImageBasedLighting's 4x1 SkyIBL SH texture into a tiny 32-byte shared texture
+		// and performs a zero-stall async 5x5 R16F readback of Atmosphere's 3D CloudOcclusionCube along sunDir.
+		void PrepareD3D11Inputs(
+			ID3D11DeviceContext* a_context11,
+			bool a_needSkyIbl,
+			bool a_inInterior = false,
+			const DirectX::XMFLOAT3* a_sunDir = nullptr) noexcept;
 
 		// D3D11 side (OnPreImagespace): captures half-res linear HDR PrevSceneColor from RT::kMain for textured RT reflections.
 		void CapturePrevSceneColorD3D11(
@@ -124,7 +129,7 @@ namespace cs::features::ray_tracing
 			std::uint32_t a_renderWidth,
 			std::uint32_t a_renderHeight) noexcept;
 
-		// Records all active D2a/D2b/D2c trace & denoise passes into the caller's single D3D12 command list.
+		// Records all active Phase D2 passes into a_list4 inside the caller's SINGLE D3D12 command list batch.
 		[[nodiscard]] RtPassOutputs RecordPasses(
 			ID3D12GraphicsCommandList4* a_list4,
 			std::uint32_t a_frameSlot,
@@ -255,6 +260,10 @@ namespace cs::features::ray_tracing
 		std::array<DirectX::XMFLOAT3, 3> _sunCascCamPos{};                        // Camera position when each slice was last traced
 		DirectX::XMFLOAT3 _sunCascDir{};                                          // Sun direction when cached slices were traced
 		bool _sunCascValid = false;
+		bool _sunOvercastClean = false;
+		std::uint32_t _sunOvercastW = 0;
+		std::uint32_t _sunOvercastH = 0;
+		bool _sunOvercastHalf = false;
 		PrivateTexture _sunRaw;                  // R16G16_FLOAT
 		std::array<PrivateTexture, 2> _sunHist;  // R8G8B8A8_UNORM
 		PrivateTexture _sunPing;                 // R8G8B8A8_UNORM
@@ -270,6 +279,15 @@ namespace cs::features::ray_tracing
 		// Tiny 4x1 RGBA16F (32 bytes) shared SkyIBL SH from ImageBasedLighting (zero dual-model outdoors!)
 		std::unique_ptr<render::d3d12::SharedChannelTexture> _sharedSkyIbl;
 		bool _skyIblValid = false;
+
+		// Zero-stall 2-slot async 5x5 R16_FLOAT staging readback of Atmosphere's 64x64x6 3D CloudOcclusionCube along sunDir
+		// (50 bytes VRAM, 0 GPU stall -> syncs RT reflections/RTGI/SunShadows 1:1 with DFLight 3D volumetric cloud shadows!).
+		std::array<winrt::com_ptr<ID3D11Texture2D>, 2> _cloudOccStaging;
+		std::array<bool, 2> _cloudOccInFlight{ false, false };
+		std::uint32_t _cloudOccWriteSlot = 0u;
+		float _volCloudOccCenter = 0.0f;
+		float _volCloudOccMin5x5 = 0.0f;
+		bool _volCloudOccValid = false;
 
 		// Half-res linear HDR PrevSceneColor from RT::kMain (allocated ONLY when RT Reflections enabled -> textured hits!)
 		std::unique_ptr<render::d3d12::SharedChannelTexture> _sharedPrevSceneColor;

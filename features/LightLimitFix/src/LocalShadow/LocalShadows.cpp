@@ -119,6 +119,21 @@ namespace cs::features::light_limit_fix
 		};
 		if (wanted == _requested)
 			return;
+
+		// Preserve existing cached shadow slices across runtime slot-count resizes (e.g. 24 -> 8 -> 24)
+		// so static engine BSShadowLights that do not re-render every frame are never left permanently dark.
+		const bool canPreserveSlots =
+			_ready.load(std::memory_order_acquire) && _cache && _cache->resource &&
+			_layout.cacheSize == wanted.cacheSize &&
+			_layout.engineSize == wanted.engineSize &&
+			_layout.format == wanted.format &&
+			!_slots.empty();
+		std::unique_ptr<buffer::Texture2D> oldCache;
+		std::vector<Slot> oldSlots;
+		if (canPreserveSlots) {
+			oldCache = std::move(_cache);
+			oldSlots = std::move(_slots);
+		}
 		ReleaseResources();
 		_requested = wanted;
 
@@ -166,17 +181,43 @@ namespace cs::features::light_limit_fix
 		data->CreateSRV();
 		data->SetName("LLF Local Shadows");
 
+		std::vector<Slot> newSlots(slots, {});
+		std::uint32_t preserved = 0;
+		if (oldCache && oldCache->resource) {
+			if (auto* context = engine::GetImmediateContext()) {
+				std::vector<std::uint32_t> activeOrder;
+				activeOrder.reserve(oldSlots.size());
+				for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(oldSlots.size()); ++i) {
+					if (oldSlots[i].owner)
+						activeOrder.push_back(i);
+				}
+				std::ranges::stable_sort(activeOrder, [&](std::uint32_t a, std::uint32_t b) {
+					return oldSlots[a].lastCopy > oldSlots[b].lastCopy;
+				});
+				for (const std::uint32_t srcSlot : activeOrder) {
+					if (preserved >= slots)
+						break;
+					context->CopySubresourceRegion(
+						cache->resource.get(), preserved, 0, 0, 0,
+						oldCache->resource.get(), srcSlot, nullptr);
+					newSlots[preserved] = oldSlots[srcSlot];
+					++preserved;
+				}
+			}
+		}
+
 		_cache = std::move(cache);
 		_data = std::move(data);
 		_layout = { slots, cacheSize, engineSize, format };
-		_slots.assign(slots, {});
+		_slots = std::move(newSlots);
 		_upload.assign(slots, {});
 		_texelSize.store(1.0f / static_cast<float>(cacheSize), std::memory_order_release);
 		stats.slots = slots;
+		stats.cached = preserved;
 		stats.resolution = cacheSize;
 		_ready.store(true, std::memory_order_release);
-		L->info("Local shadow cache: {} slots (requested {}) at {}x{}, engine shadow maps {}x{}",
-			slots, wanted.slots, cacheSize, cacheSize, engineSize, engineSize);
+		L->info("Local shadow cache: {} slots (requested {}, preserved {}) at {}x{}, engine shadow maps {}x{}",
+			slots, wanted.slots, preserved, cacheSize, cacheSize, engineSize, engineSize);
 	}
 
 	void LocalShadows::Begin(const LocalShadowConfig& a_config, const DirectX::XMFLOAT4& a_eye)

@@ -29,8 +29,10 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 
 	RWTexture2D<float2> outRaw = ResourceDescriptorHeap[g_rc.outRawUav];
 
-	// Skip in closed interiors or when sun radiance is negligible (ShowSky interiors with sun stay active!)
-	if (!HasActiveSun(g_cam) || g_cam.SceneSrvs.w == kInvalidDescriptor) {
+	// Skip in closed interiors, when sun radiance is negligible, or under solid screen-wide overcast/storm clouds
+	// where Atmosphere cloud deck & 3D volumetric cloud occlusion cube attenuate the beam < 1.5% across the 5x5 solar patch.
+	bool solidOvercast = (g_cam.SkyZenithAndInInt.w < 0.5) && (g_cam.CloudTransmittance.w < 0.015);
+	if (!HasActiveSun(g_cam) || solidOvercast || g_cam.SceneSrvs.w == kInvalidDescriptor) {
 		outRaw[a_dtid.xy] = float2(1.0, 0.0);
 		return;
 	}

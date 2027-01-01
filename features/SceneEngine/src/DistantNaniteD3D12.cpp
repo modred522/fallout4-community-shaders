@@ -1249,22 +1249,22 @@ namespace cs::features::scene_engine
 		_pipelinesFailed = false;
 	}
 
-	NaniteVisOutputs DistantNaniteD3D12::Execute(const NaniteVisDispatchParams& a_params) noexcept
+	bool DistantNaniteD3D12::SubmitAsync(const NaniteVisDispatchParams& a_params, PendingAsyncVis& a_outPending) noexcept
 	{
-		NaniteVisOutputs out{};
+		a_outPending = {};
 		if (!_hasAsset || !a_params.nearRevZ || !a_params.cellMaskData ||
 			a_params.renderWidth == 0 || a_params.renderHeight == 0) {
-			return out;
+			return false;
 		}
 		if (!IsSupported() || !EnsurePipelines() || !EnsureWorkingTargets(a_params.renderWidth, a_params.renderHeight)) {
-			return out;
+			return false;
 		}
 
 		auto& backend = render::D3D12Backend::Get();
 		render::d3d12::SubmissionRecord* sub = nullptr;
 		const std::uint32_t frameSlot = _submissionCursor % render::d3d12::kFramesInFlight;
 		if (FAILED(backend.AcquireSubmission(_submissions, _submissionCursor, sub)) || !sub) {
-			return out;
+			return false;
 		}
 
 		const bool needCellMaskUpload =
@@ -1277,7 +1277,7 @@ namespace cs::features::scene_engine
 			const std::uint32_t copyWords = a_params.hasCellTransitions ? kCellMaskGpuWords : kCellMaskWords;
 			cmUpload = backend.Descriptors().AllocateUpload(frameSlot, kCellMaskGpuWords * sizeof(std::uint32_t), 256);
 			if (!cmUpload.Valid()) {
-				return out;
+				return false;
 			}
 			std::memcpy(cmUpload.cpuPtr, a_params.cellMaskData, copyWords * sizeof(std::uint32_t));
 			if (copyWords < kCellMaskGpuWords) {
@@ -1285,7 +1285,7 @@ namespace cs::features::scene_engine
 			}
 		}
 		if (!cbUpload.Valid()) {
-			return out;
+			return false;
 		}
 
 		const bool hasHiZ = a_params.useHiZ && a_params.hiZMax &&
@@ -1299,7 +1299,7 @@ namespace cs::features::scene_engine
 		const std::uint32_t vertsSrvIdx = useSharedVerts ? a_params.sharedVertices->srvIndex12 : _vertices.srvIndex;
 		const std::uint32_t trisSrvIdx = useSharedTris ? a_params.sharedTriIndices->srvIndex12 : _triIndices.srvIndex;
 		if (vertsSrvIdx == render::d3d12::kInvalidDescriptorIndex || trisSrvIdx == render::d3d12::kInvalidDescriptorIndex) {
-			return out;
+			return false;
 		}
 		NaniteVisFrameCB cb{};
 		cb.cullViewProj = a_params.cullViewProj;
@@ -1350,10 +1350,10 @@ namespace cs::features::scene_engine
 		std::memcpy(cbUpload.cpuPtr, &cb, sizeof(cb));
 
 		if (FAILED(backend.JoinD3D11(render::d3d12::QueueType::kDirect))) {
-			return out;
+			return false;
 		}
 		if (FAILED(sub->allocator->Reset()) || FAILED(sub->commandList->Reset(sub->allocator.get(), _cullPso))) {
-			return out;
+			return false;
 		}
 
 		auto* list = sub->commandList.get();
@@ -1600,22 +1600,44 @@ namespace cs::features::scene_engine
 		timer.EndScope(list, sub->timing, "D3D12::Nanite/Frame");
 		timer.Resolve(list, sub->timing);
 		if (FAILED(list->Close()))
-			return out;
+			return false;
 
 		ID3D12CommandList* lists[]{ list };
 		backend.GetCommandQueue()->ExecuteCommandLists(1, lists);
 		std::uint64_t internalFence = 0;
 		std::uint64_t fence12To11 = 0;
 		if (FAILED(backend.TrySignalQueue12To11(fence12To11, &internalFence)))
-			return out;
+			return false;
 		sub->completionInternalFence = internalFence;
 		timer.Commit(sub->timing);
-		if (FAILED(backend.D3D11WaitsForQueue(fence12To11)))
-			return out;
+		a_outPending.fence12To11 = fence12To11;
+		a_outPending.active = true;
+		return true;
+	}
 
+	NaniteVisOutputs DistantNaniteD3D12::WaitAsync(PendingAsyncVis& a_pending) noexcept
+	{
+		NaniteVisOutputs out{};
+		if (!a_pending.active)
+			return out;
+		const std::uint64_t fence = a_pending.fence12To11;
+		a_pending = {};
+		auto& backend = render::D3D12Backend::Get();
+		if (!backend.IsReady() || backend.IsFaulted() || FAILED(backend.D3D11WaitsForQueue(fence)))
+			return out;
+		if (!_sharedVisTex || !_sharedVisClustersTex)
+			return out;
 		out.visTexSRV = _sharedVisTex->srv11.get();
 		out.visibleClustersTexSRV = _sharedVisClustersTex->srv11.get();
 		out.valid = (out.visTexSRV != nullptr && out.visibleClustersTexSRV != nullptr);
 		return out;
+	}
+
+	NaniteVisOutputs DistantNaniteD3D12::Execute(const NaniteVisDispatchParams& a_params) noexcept
+	{
+		PendingAsyncVis pending{};
+		if (!SubmitAsync(a_params, pending))
+			return {};
+		return WaitAsync(pending);
 	}
 }  // namespace cs::features::scene_engine

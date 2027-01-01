@@ -30,7 +30,7 @@ static const uint kCacheProbeSteps = 4u;
 static const float kCacheBaseCellUnits = 16.0;   // ~0.23 m near camera (matches FO4 interior walls)
 static const float kCacheLevel0Radius = 1024.0;  // ~14.6 m before doubling cell size
 
-// Mirrors RtFrameCB (384 bytes, b1 space0).
+// Mirrors RtFrameCB (400 bytes, b1 space0; 256B-aligned upload slot stays 512 bytes).
 struct RtFrameCB
 {
 	float4 ViewToWorld[3];       // rows 0..2: xyz = basis rows, w = local camera pos
@@ -50,6 +50,7 @@ struct RtFrameCB
 	uint4 GBufferSrvs;           // x = albedoSrv, y = normalSrv, z = envSrv, w = motionSrv
 	uint4 ExtraSrvs;             // x = matAmbientSrv, y = worldLightsSrv, z = worldConesSrv, w = prevCanonDepthSrv
 	uint4 ExtraSrvs2;            // x = skyIblSrv, y = prevSceneColorSrv, z = prevSceneColorW, w = prevSceneColorH
+	float4 CloudTransmittance;   // x = directBeamTrans [0..1], y = skyTrans, z = deckShare, w = cloudShadowStrength
 };
 
 uint GetPrimaryInstanceMask(RtFrameCB cam)
@@ -67,6 +68,17 @@ bool HasActiveSun(RtFrameCB cam)
 	bool inInt = cam.SkyZenithAndInInt.w > 0.5;
 	bool intHasSun = (cam.FrameAndCounts.w & 256u) != 0u;
 	return (!inInt || intHasSun) && (dot(cam.SunColorAndMaxDist.rgb, float3(1.0, 1.0, 1.0)) > 1e-4);
+}
+
+// Unified physical sun/moon beam radiance attenuated by Atmosphere cloud-deck transmittance (DXR 2.0 foundation).
+float3 EffectiveSunColor(RtFrameCB cam)
+{
+	return cam.SunColorAndMaxDist.rgb * saturate(cam.CloudTransmittance.x);
+}
+
+bool HasActiveSunBeam(RtFrameCB cam)
+{
+	return HasActiveSun(cam) && (dot(EffectiveSunColor(cam), float3(1.0, 1.0, 1.0)) > 1e-4);
 }
 
 // Mirrors RayTracingScene.h RtInstanceMeta (32 bytes).
@@ -1012,8 +1024,8 @@ float3 LookupRadianceCache(
 				float planeOffset = abs(dot(liftedHit - s.AnchorPosAndPad.xyz, hitNormalWS));
 				bool visible = (planeOffset <= maxPlaneOffset);
 				if (visible) {
-					// Keep LastUsedFrame within <= 2 frames of curFrame so RtRadianceCacheCS mode 0 never drops active cells!
-					if (cam.FrameAndCounts.x > s.LastUsedFrame + 1u) {
+					// Keep LastUsedFrame current every frame so active cells never hit a 2-frame boundary beat with mode 0!
+					if (cam.FrameAndCounts.x != s.LastUsedFrame) {
 						cacheSlots[slotIdx].LastUsedFrame = cam.FrameAndCounts.x;
 						cacheSlots[slotIdx].SamplePosAndPad = float4(hitPosAbs, 1.0);
 					}

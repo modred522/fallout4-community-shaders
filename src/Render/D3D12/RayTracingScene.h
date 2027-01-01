@@ -227,6 +227,8 @@ namespace cs::render::d3d12
 			float transform3x4[3][4]{};
 			bool active = false;
 			bool deferred = false;
+			bool cachedCulled = false;
+			bool culledChecked = false;
 			std::uint8_t savedFlags = 0;
 			bool isAlphaTest = false;
 			bool isTwoSided = false;
@@ -400,9 +402,12 @@ namespace cs::render::d3d12
 		DirectX::XMFLOAT3 _lastAdmissionPos{ 0.0f, 0.0f, 0.0f };
 		std::uint64_t _extraSyncEpoch = 0;
 
-		// Phase O4-2: Zero-scan steady-state queues + reusable TLAS staging vectors (0 heap allocs/frame!).
+		// Phase O4-2 + v1.1: Zero-scan steady-state queues + reusable TLAS/BLAS staging vectors (0 heap allocs/frame!).
 		std::vector<std::uint64_t> _pendingPackKeys;
 		std::vector<std::uint64_t> _pendingBlasKeys;
+		std::vector<std::uint64_t> _pendingRemainingKeys;
+		std::vector<PendingCompaction> _newCompactionsScratch;
+		std::vector<DynamicActorShape*> _refitWorkList;
 		std::vector<D3D12_RAYTRACING_INSTANCE_DESC> _tlasDescs;
 		std::vector<RtInstanceMeta> _tlasMetas;
 
@@ -416,11 +421,18 @@ namespace cs::render::d3d12
 		};
 		std::uint32_t _bonePaletteCapacityRows = 0;
 
-		// Layer 4: Distant .snan skyline proxy
+		// Layer 4: Distant .snan skyline proxy (with cached visible skyline filter -> 0 full-list scans on steady frames!)
 		std::uint32_t _loadedSnanWorldId = 0;
 		std::string _loadedSnanPath;
 		std::vector<SnanMeshBlas> _snanMeshes;
 		std::vector<SnanProxyInstance> _snanInstances;
+		std::vector<std::uint32_t> _cachedSnanVisibleIndices;
+		bool _snanSkylineCacheValid = false;
+		DirectX::XMFLOAT3 _snanSkylineCacheCam{ 0.0f, 0.0f, 0.0f };
+		DirectX::XMFLOAT3 _snanSkylineCacheOffset{ 0.0f, 0.0f, 0.0f };
+		std::uint64_t _snanSkylineCacheMaskHash = 0;
+		std::uint32_t _snanBuiltCount = 0;
+		std::uint32_t _snanSkylineCacheBuiltCount = 0;
 
 		// BLAS compaction postbuild-info readback ring (zero GPU stall)
 		static constexpr std::uint32_t kCompactionSlots = 128u;

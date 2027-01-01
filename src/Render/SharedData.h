@@ -64,6 +64,9 @@ namespace cs::render
 		bool a_overrideSsr,
 		std::uint32_t a_ssrFlags) noexcept;
 
+	// Render thread. Returns true when hardware DXR RTGI produced valid bounce irradiance this frame (RTParams0.w bit 2).
+	[[nodiscard]] bool IsRtGiActive() noexcept;
+
 	class ScopedMainViewMipBias
 	{
 	public:

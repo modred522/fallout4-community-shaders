@@ -31,10 +31,11 @@ struct RadianceDenoiseRootConstants
 ConstantBuffer<RadianceDenoiseRootConstants> g_rc : register(b0, space0);
 ConstantBuffer<RtFrameCB> g_cam : register(b1, space0);
 
-// Phase O3-1: 10x10 cooperative FP16 tile cache (1.4 KB total LDS -> 0 occupancy penalty, 9x fewer global loads!).
-groupshared half4 gs_rad[100];
+// Phase O3-1 + v1.1: 10x10 cooperative FP16 tile cache (1.8 KB total LDS -> 0 occupancy penalty, 9x fewer global loads!).
+groupshared half4 gs_rad[100];    // mode 0 & mode 1 (stepPx==1): ToneCompress RGB + alpha
 groupshared float gs_depth[100];  // mode 0: linear viewZ; mode 1 (stepPx==1): raw hwDepth
 groupshared half gs_var[100];     // mode 1 (stepPx==1): variance
+groupshared half2 gs_norm[100];   // mode 1 (stepPx==1): encoded FO4 sphere-map normal XY
 
 [numthreads(8, 8, 1)] void main(uint3 a_dtid : SV_DispatchThreadID, uint3 a_gtid : SV_GroupThreadID, uint3 a_gid : SV_GroupID, uint a_gidx : SV_GroupIndex) {
 	bool inBounds = (a_dtid.x < g_rc.width && a_dtid.y < g_rc.height);
@@ -125,16 +126,17 @@ groupshared half gs_var[100];     // mode 1 (stepPx==1): variance
 			roughness = hd.y;
 		}
 
-		// 3x3 depth-weighted YCoCg moments + firefly stats read 100% from 10x10 FP16 LDS (0 global loads!).
+		// 3x3 depth-weighted YCoCg moments + robust 2nd-max firefly stats read 100% from 10x10 FP16 LDS (0 global loads!).
 		float3 m1 = 0.0;
 		float3 m2 = 0.0;
 		float aMin = rawAlpha;
 		float aMax = rawAlpha;
 		float wSum = 0.0;
-		float neighborMaxLuma = 0.0;
+		float neighborMax1 = 0.0;
+		float neighborMax2 = 0.0;
 		float neighborSumLuma = 0.0;
 		float neighborW = 0.0;
-		float invDepthScale = 1.0 / max(centerZ * 0.05, 6.0);
+		float negInvDepthScale = -1.44269504 / max(centerZ * 0.05, 6.0);
 
 		[unroll] for (int dy = -1; dy <= 1; ++dy)
 		{
@@ -143,7 +145,7 @@ groupshared half gs_var[100];     // mode 1 (stepPx==1): variance
 			{
 				uint lidx = rowBase + uint(int(a_gtid.x) + 1 + dx);
 				float nZ = gs_depth[lidx];
-				float dw = (dx == 0 && dy == 0) ? 1.0 : exp(-abs(nZ - centerZ) * invDepthScale);
+				float dw = (dx == 0 && dy == 0) ? 1.0 : exp2(abs(nZ - centerZ) * negInvDepthScale);
 				float4 ns = float4(gs_rad[lidx]);
 				float3 ycocg = RGBToYCoCg(ns.rgb);
 				m1 += ycocg * dw;
@@ -153,7 +155,12 @@ groupshared half gs_var[100];     // mode 1 (stepPx==1): variance
 					aMax = max(aMax, ns.a);
 					if (!(dx == 0 && dy == 0)) {
 						float nl = Luminance(ns.rgb);
-						neighborMaxLuma = max(neighborMaxLuma, nl);
+						if (nl > neighborMax1) {
+							neighborMax2 = neighborMax1;
+							neighborMax1 = nl;
+						} else if (nl > neighborMax2) {
+							neighborMax2 = nl;
+						}
 						neighborSumLuma += nl * dw;
 						neighborW += dw;
 					}
@@ -166,11 +173,14 @@ groupshared half gs_var[100];     // mode 1 (stepPx==1): variance
 		float3 sigma = sqrt(max(0.0, m2 * invW - mean * mean));
 		float spatialVar = max(sigma.x * sigma.x, 1e-4);
 
-		// 1-spp isolated firefly suppressor (for diffuse GI & rough specular; mirror < 0.10 stays untouched!)
+		// Robust 1-spp firefly suppressor using 2nd-largest neighbor (prevents paired fireflies from masking each other;
+		// mirror reflections < 0.10 stay untouched!).
 		if ((!isSpec || roughness > 0.10) && neighborW > 1.5) {
 			float currL = Luminance(currComp);
 			float avgNL = neighborSumLuma / neighborW;
-			float fireflyCeil = max(neighborMaxLuma * 1.15, avgNL * 2.25 + 0.04);
+			float fireflyCeil = isSpec ?
+			                        max(neighborMax2 * 1.20, avgNL * 2.20 + 0.04) :
+			                        min(max(neighborMax2 * 1.12, avgNL * 1.65 + 0.025), avgNL * 2.10 + 0.06);
 			if (currL > fireflyCeil && currL > 1e-4) {
 				currComp *= fireflyCeil / currL;
 				rawRgb = SanitizeHdr(ToneDecompress(currComp));
@@ -258,20 +268,29 @@ groupshared half gs_var[100];     // mode 1 (stepPx==1): variance
 			}
 		}
 
+		// Freshly disoccluded diffuse GI pixels pre-converge toward the depth-weighted 3x3 LDS spatial mean
+		// so fast camera turns never seed 1-spp spikes into temporal history (0 extra loads!).
+		if (!isSpec && neighborW > 1.5) {
+			float3 meanComp = max(0.0, YCoCgToRGB(mean));
+			float3 seededComp = lerp(currComp, meanComp, 0.65);
+			rawRgb = SanitizeHdr(ToneDecompress(seededComp));
+		}
 		outHist[a_dtid.xy] = float4(rawRgb, rawAlpha);
 		outMom[a_dtid.xy] = float2(spatialVar, 1.0);
 		return;
 	}
 
 	// ---------------------------------------------------------------------
-	// Mode 1: Smooth Geo-Plane + Variance-Guided A-Trous Bilateral Pass
-	//   - stepSize == 1 uses 10x10 FP16 LDS (0 extra global loads for all 8 neighbors!)
+	// Mode 1: Karis Perceptual-Space Geo-Plane + Normal + Variance-Guided A-Trous Pass
+	//   - Filtering in ToneCompress space eliminates 1-spp firefly polka-dot inflation on fast turns!
+	//   - stepSize == 1 uses 10x10 FP16 LDS (0 extra global loads for rad, depth, var, AND normal!)
 	//   - flags & 4u fuses final sanitize/alpha pack directly into shared consumer UAV!
 	// ---------------------------------------------------------------------
 	Texture2D<float4> srcTex = ResourceDescriptorHeap[g_rc.src0Srv];
 	Texture2D<float2> momTex = ResourceDescriptorHeap[g_rc.src1Srv];
 	RWTexture2D<float4> dstTex = ResourceDescriptorHeap[g_rc.dst0Uav];
 	bool hasDepth = (g_cam.SceneSrvs.w != kInvalidDescriptor);
+	bool hasNormal = ((g_cam.FrameAndCounts.w & 2u) != 0u) && (g_cam.GBufferSrvs.y != kInvalidDescriptor);
 	bool useLds = (g_rc.stepSize <= 1u) && hasDepth;
 
 	if (useLds) {
@@ -281,9 +300,18 @@ groupshared half gs_var[100];     // mode 1 (stepPx==1): variance
 			int2 lxy = int2(idx % 10u, idx / 10u);
 			int2 p = clamp(tileBase + lxy, int2(0, 0), maxDim);
 			int2 pFull = min(p * int(scale), maxFull);
-			gs_rad[idx] = half4(srcTex.Load(int3(p, 0)));
+			float4 rawS = srcTex.Load(int3(p, 0));
+			float sA = isSpec ? saturate(rawS.a) : 1.0;
+			float3 sLin = SanitizeHdr(isSpec ? ((sA > 1e-4) ? (rawS.rgb / sA) : float3(0.0, 0.0, 0.0)) : rawS.rgb);
+			gs_rad[idx] = half4(half3(ToneCompress(sLin)), half(sA));
 			gs_var[idx] = half(momTex.Load(int3(p, 0)).x);
 			gs_depth[idx] = depthTex.Load(int3(pFull, 0));
+			if (hasNormal) {
+				Texture2D<float4> normalTex = ResourceDescriptorHeap[g_cam.GBufferSrvs.y];
+				gs_norm[idx] = half2(normalTex.Load(int3(pFull, 0)).xy);
+			} else {
+				gs_norm[idx] = half2(0.5, 0.5);
+			}
 		}
 		GroupMemoryBarrierWithGroupSync();
 	}
@@ -292,11 +320,15 @@ groupshared half gs_var[100];     // mode 1 (stepPx==1): variance
 		return;
 
 	uint centerLds = (a_gtid.y + 1u) * 10u + (a_gtid.x + 1u);
-	float4 center = useLds ? float4(gs_rad[centerLds]) : srcTex.Load(int3(a_dtid.xy, 0));
+	float4 centerRaw = srcTex.Load(int3(a_dtid.xy, 0));
+	float centerAlpha = isSpec ? saturate(centerRaw.a) : 1.0;
+	float3 centerComp = useLds ?
+	                        float3(gs_rad[centerLds].rgb) :
+	                        ToneCompress(SanitizeHdr(isSpec ? ((centerAlpha > 1e-4) ? (centerRaw.rgb / centerAlpha) : float3(0.0, 0.0, 0.0)) : centerRaw.rgb));
 	float2 centerMom = momTex.Load(int3(a_dtid.xy, 0));
 
 	if (!hasDepth) {
-		dstTex[a_dtid.xy] = fusedFinal ? float4(SanitizeHdr(center.rgb), isSpec ? saturate(center.a) : 1.0) : center;
+		dstTex[a_dtid.xy] = fusedFinal ? float4(SanitizeHdr(centerRaw.rgb), centerAlpha) : centerRaw;
 		if (g_rc.dst1Uav != kInvalidDescriptor) {
 			RWTexture2D<float2> dstMom = ResourceDescriptorHeap[g_rc.dst1Uav];
 			dstMom[a_dtid.xy] = centerMom;
@@ -318,7 +350,7 @@ groupshared half gs_var[100];     // mode 1 (stepPx==1): variance
 	}
 
 	if (skipFilter) {
-		dstTex[a_dtid.xy] = fusedFinal ? float4(SanitizeHdr(center.rgb), isSpec ? saturate(center.a) : 1.0) : center;
+		dstTex[a_dtid.xy] = fusedFinal ? float4(SanitizeHdr(centerRaw.rgb), centerAlpha) : centerRaw;
 		if (g_rc.dst1Uav != kInvalidDescriptor) {
 			RWTexture2D<float2> dstMom = ResourceDescriptorHeap[g_rc.dst1Uav];
 			dstMom[a_dtid.xy] = centerMom;
@@ -328,8 +360,7 @@ groupshared half gs_var[100];     // mode 1 (stepPx==1): variance
 
 	// Wave-level early-out for empty specular reflection tiles (e.g. rough outdoor ground / dry matte walls):
 	// When all active pixels in the wave have zero reflection confidence and zero RGB, skip all 8 neighbor reads!
-	if (isSpec && WaveActiveAllTrue(center.a < 1e-4 && dot(center.rgb, float3(1.0, 1.0, 1.0)) < 1e-4)) {
-		// Check if any immediate neighbor in LDS could bleed in; only early-out when center+LDS or rough > 0.65
+	if (isSpec && WaveActiveAllTrue(centerAlpha < 1e-4 && dot(centerRaw.rgb, float3(1.0, 1.0, 1.0)) < 1e-4)) {
 		if (roughness > 0.65) {
 			dstTex[a_dtid.xy] = float4(0.0, 0.0, 0.0, 0.0);
 			if (g_rc.dst1Uav != kInvalidDescriptor) {
@@ -342,21 +373,24 @@ groupshared half gs_var[100];     // mode 1 (stepPx==1): variance
 
 	float3 centerView = ReconstructViewPos(g_cam, float2(fullPx) + 0.5, centerHw);
 	float centerZ = abs(centerView.z);
-	float3 centerShadingVS = LoadShadingNormalVS(g_cam, fullPx);
+	float3 centerShadingVS = (useLds && hasNormal) ? DecodeFO4ViewNormal(float2(gs_norm[centerLds])) : LoadShadingNormalVS(g_cam, fullPx);
 	float3 centerGeoN_VS = ReconstructGeoNormalVS(g_cam, depthTex, fullPx, centerHw, centerView, centerShadingVS);
 	float invPlaneTol = 1.0 / max(centerZ * 0.018, 2.5);
 
-	float centerLuma = Luminance(ToneCompress(SanitizeHdr(center.rgb)));
-	float freshBoost = lerp(2.0, 1.0, saturate((centerMom.y - 1.0) / 4.0));
-	float sigmaL = max(sqrt(max(centerMom.x, 1e-5)) * (isSpec ? 2.5 : 4.0) * freshBoost, 0.06);
+	float centerLuma = Luminance(centerComp);
+	float freshBoost = lerp(1.30, 1.0, saturate((centerMom.y - 1.0) / 3.0));
+	float sigmaL = max(sqrt(max(centerMom.x, 1e-5)) * (isSpec ? 2.4 : 3.2) * freshBoost, 0.05);
+	float negInvSigmaL = -1.44269504 / sigmaL;
 
 	float resScale = clamp(float(g_rc.width) / 1920.0, 0.75, 1.5);
 	float roughStepScale = isSpec ? lerp(0.50, 1.20, saturate(roughness * 2.0)) : 1.0;
 	int stepPx = (g_rc.stepSize <= 1u) ? 1 : max(2, int(round(float(g_rc.stepSize) * resScale * roughStepScale)));
 
 	static const float kAtrous[3] = { 1.0, 2.0 / 3.0, 1.0 / 6.0 };
-	float4 sumVal = center;
+	float3 sumComp = centerComp * (isSpec ? centerAlpha : 1.0);
+	float sumAlpha = centerAlpha;
 	float sumVar = centerMom.x;
+	float wSumRad = isSpec ? centerAlpha : 1.0;
 	float wSum = 1.0;
 
 	[unroll] for (int dy = -1; dy <= 1; ++dy)
@@ -380,21 +414,39 @@ groupshared half gs_var[100];     // mode 1 (stepPx==1): variance
 				continue;
 
 			float wn = 1.0;
-			if (isSpec) {
-				float3 nShadingVS = LoadShadingNormalVS(g_cam, nFull);
-				wn = pow(saturate(dot(centerShadingVS, nShadingVS)), 12.0);
-				if (wn < 1e-3)
+			if (hasNormal) {
+				float3 nShadingVS = useLds ? DecodeFO4ViewNormal(float2(gs_norm[lidx])) : LoadShadingNormalVS(g_cam, nFull);
+				float ndot = saturate(dot(centerShadingVS, nShadingVS));
+				float n2 = ndot * ndot;
+				float n4 = n2 * n2;
+				wn = isSpec ? (n4 * n4 * n4) : n4;
+				if (wn < (isSpec ? 1e-3 : 0.05))
 					continue;
 			}
 
-			float4 s = useLds ? float4(gs_rad[lidx]) : srcTex.Load(int3(nCoord, 0));
-			float sLuma = Luminance(ToneCompress(SanitizeHdr(s.rgb)));
-			float wl = exp(-abs(sLuma - centerLuma) / sigmaL);
-			float wd = exp(-planeDist * planeDist);
+			float3 sComp;
+			float sA;
+			if (useLds) {
+				float4 sPack = float4(gs_rad[lidx]);
+				sComp = sPack.rgb;
+				sA = sPack.a;
+			} else {
+				float4 sRaw = srcTex.Load(int3(nCoord, 0));
+				sA = isSpec ? saturate(sRaw.a) : 1.0;
+				float3 sLin = SanitizeHdr(isSpec ? ((sA > 1e-4) ? (sRaw.rgb / sA) : float3(0.0, 0.0, 0.0)) : sRaw.rgb);
+				sComp = ToneCompress(sLin);
+			}
+
+			float sLuma = Luminance(sComp);
+			float wl = exp2(abs(sLuma - centerLuma) * negInvSigmaL);
+			float wd = exp2((-1.44269504) * planeDist * planeDist);
 			float wk = kAtrous[abs(dx)] * kAtrous[abs(dy)];
 			float w = wk * wd * wn * wl;
 
-			sumVal += s * w;
+			float wRad = isSpec ? (w * sA) : w;
+			sumComp += sComp * wRad;
+			sumAlpha += sA * w;
+			wSumRad += wRad;
 			if (g_rc.dst1Uav != kInvalidDescriptor) {
 				float nVar = useLds ? float(gs_var[lidx]) : momTex.Load(int3(nCoord, 0)).x;
 				sumVar += nVar * w * w;
@@ -404,8 +456,10 @@ groupshared half gs_var[100];     // mode 1 (stepPx==1): variance
 	}
 
 	float invW = 1.0 / max(wSum, 1e-4);
-	float4 outVal = sumVal * invW;
-	dstTex[a_dtid.xy] = fusedFinal ? float4(SanitizeHdr(outVal.rgb), isSpec ? saturate(outVal.a) : 1.0) : outVal;
+	float outAlpha = isSpec ? saturate(sumAlpha * invW) : 1.0;
+	float3 outLin = (wSumRad > 1e-4) ? SanitizeHdr(ToneDecompress(sumComp / wSumRad)) : float3(0.0, 0.0, 0.0);
+	float4 outVal = isSpec ? float4(outLin * outAlpha, outAlpha) : float4(outLin, 1.0);
+	dstTex[a_dtid.xy] = outVal;
 	if (g_rc.dst1Uav != kInvalidDescriptor) {
 		RWTexture2D<float2> dstMom = ResourceDescriptorHeap[g_rc.dst1Uav];
 		dstMom[a_dtid.xy] = float2(sumVar * invW * invW, centerMom.y);

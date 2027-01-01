@@ -7,6 +7,7 @@
 #include "Render/Annotation.h"
 #include "Render/Engine.h"
 #include "Render/FrameBuffer.h"
+#include "Render/FrameProfiler.h"
 #include "Render/RenderExtents.h"
 #include "Render/RendererContext.h"
 #include "Render/SharedData.h"
@@ -257,6 +258,7 @@ namespace cs::features
 		                     sunLen > 0.5f && (sunRow.z / sunLen) > 0.005f;
 		auto* device = cs::engine::GetDevice();
 		if (!canCast || !device || !EnsureShaftResources(device)) {
+			_bsmCached = false;
 			_beerShadowCB->Update(BeerShadowCB{});
 			return;
 		}
@@ -270,8 +272,10 @@ namespace cs::features
 		const DirectX::XMFLOAT3 camKm{ a_inputs->cameraX, a_inputs->cameraY, (std::max)(a_inputs->cameraZ, 0.0f) };
 		const float texel = kBsmExtentKm / static_cast<float>(kBsmSize);
 		const float camR = Dot(camKm, R), camU = Dot(camKm, U);
-		const float dR = std::round(camR / texel) * texel - camR;
-		const float dU = std::round(camU / texel) * texel - camU;
+		const std::int32_t texelR = static_cast<std::int32_t>(std::lround(camR / texel));
+		const std::int32_t texelU = static_cast<std::int32_t>(std::lround(camU / texel));
+		const float dR = static_cast<float>(texelR) * texel - camR;
+		const float dU = static_cast<float>(texelU) * texel - camU;
 		const BeerShadowCB cb{
 			.anchor = { R.x * dR + U.x * dU, R.y * dR + U.y * dU, R.z * dR + U.z * dU, kBsmNearDistKm },
 			.right = { R.x, R.y, R.z, kBsmExtentKm },
@@ -279,8 +283,39 @@ namespace cs::features
 			.light = { L.x, L.y, L.z, kBsmFarDepthKm }
 		};
 		_beerShadowCB->Update(cb);
+
+		// Each BSM texel spans 125 m (64 km / 512) and clouds drift ~0.002 texels/frame at 60 Hz.
+		// Reuse the previous frame's BeerShadowMap on alternate frames whenever texel origin, sun direction,
+		// weather opacity, and cloud coverage are unchanged (immediate refresh on any move/time/weather jump).
+		const float sunDot = L.x * _bsmLastSun.x + L.y * _bsmLastSun.y + L.z * _bsmLastSun.z;
+		const bool bsmSameState =
+			_bsmCached &&
+			_snapFrames == 0u &&
+			texelR == _bsmLastTexelR &&
+			texelU == _bsmLastTexelU &&
+			sunDot > 0.999995f &&
+			std::abs(a_inputs->opacity - _bsmLastOpacity) < 0.005f &&
+			std::abs(a_inputs->coverage - _bsmLastCoverage) < 0.005f &&
+			_bsmAgeFrames < 1u;
+		if (bsmSameState) {
+			++_bsmAgeFrames;
+			_bsmValid = true;
+			cs::render::profiling::MarkPassSkipped("Atmosphere::BeerShadowMap");
+			return;
+		}
+
 		_bsmValid = _volumetricClouds->RenderBeerShadowMap(a_context, *a_inputs, _beerShadowCB->CB(), _beerShadowMap->uav.get(), kBsmSize);
-		if (!_bsmValid)
+		if (!_bsmValid) {
+			_bsmCached = false;
 			_beerShadowCB->Update(BeerShadowCB{});
+		} else {
+			_bsmCached = true;
+			_bsmLastTexelR = texelR;
+			_bsmLastTexelU = texelU;
+			_bsmLastSun = L;
+			_bsmLastOpacity = a_inputs->opacity;
+			_bsmLastCoverage = a_inputs->coverage;
+			_bsmAgeFrames = 0u;
+		}
 	}
 }

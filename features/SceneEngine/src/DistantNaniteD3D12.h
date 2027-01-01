@@ -98,6 +98,16 @@ namespace cs::features::scene_engine
 		// On return, D3D11 immediate context has GPU-waited on Fence_12to11 and outputs are in COMMON state.
 		[[nodiscard]] NaniteVisOutputs Execute(const NaniteVisDispatchParams& a_params) noexcept;
 
+		// v1.1 Async overlap API: SubmitAsync kicks off D3D12 VisBuffer right after World Z-Prepass so D3D12
+		// overlaps with vanilla 1stPerson + World->RenderBatches; WaitAsync awaits Fence_12to11 before GBufferBatchPass.
+		struct PendingAsyncVis
+		{
+			std::uint64_t fence12To11 = 0;
+			bool active = false;
+		};
+		[[nodiscard]] bool SubmitAsync(const NaniteVisDispatchParams& a_params, PendingAsyncVis& a_outPending) noexcept;
+		[[nodiscard]] NaniteVisOutputs WaitAsync(PendingAsyncVis& a_pending) noexcept;
+
 	private:
 		struct BufferSlot
 		{

@@ -94,11 +94,12 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 	float3 radiance = h.emissive;
 	float3 hOrigin = h.worldPos + h.worldNormal * 2.0;
 
-	// 1. Direct Sun bounce (supports both exteriors and ShowSky interiors with broken roofs/windows!)
+	// 1. Direct Sun bounce (cloud-deck attenuated via EffectiveSunColor; supports ShowSky interiors!)
 	// Phase FL2-3: Foliage secondary hits use Beer-Lambert porous canopy visibility + backlit leaf transmission
 	// + short-range thin-leaf diffuse sky transmittance so dense tree crowns and bushes bounce lush green sunlight!
-	if (HasActiveSun(g_cam)) {
+	if (HasActiveSunBeam(g_cam)) {
 		float3 sunDir = normalize(g_cam.SunDirAndTanRadius.xyz);
+		float3 sunCol = EffectiveSunColor(g_cam);
 		float ndl = dot(h.worldNormal, sunDir);
 		if (h.isFoliage) {
 			float3 leafSunOrigin = h.worldPos + ((ndl >= 0.0) ? h.worldNormal : -h.worldNormal) * 2.0 + sunDir * 2.0;
@@ -109,13 +110,13 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 				float3 leafSunTerm = (ndl >= 0.0) ?
 				                         (ndl * 1.0).xxx :
 				                         ((-ndl) * 0.55) * float3(1.12, 1.08, 0.68);
-				radiance += hitAlbedo * g_cam.SunColorAndMaxDist.rgb * (leafVis * leafSunTerm);
+				radiance += hitAlbedo * sunCol * (leafVis * leafSunTerm);
 			}
 		} else if (ndl > 0.005) {
 			float shT = TraceVisibilityDist(q, g_sceneTlas, g_cam, instances, materials,
 				hOrigin, sunDir, 1.0, min(g_cam.SunColorAndMaxDist.w, 60000.0), shadowMask, true);
 			if (shT < 0.0) {
-				radiance += hitAlbedo * g_cam.SunColorAndMaxDist.rgb * ndl;
+				radiance += hitAlbedo * sunCol * ndl;
 			}
 		}
 	}
@@ -218,7 +219,8 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 				lit = (shT < 0.0);
 			}
 			if (lit) {
-				float risScale = min(weightSum / selectedWeight, 4.0);
+				float risCap = (g_cam.SkyZenithAndInInt.w > 0.5) ? 2.5 : 4.0;
+				float risScale = min(weightSum / selectedWeight, risCap);
 				radiance += hitAlbedo * selectedColor * (selectedAtt * risScale);
 			}
 		}
@@ -229,5 +231,6 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 		h.worldPos, h.worldNormal, camPos, rng, /*allowAllocate=*/true);
 	radiance += hitAlbedo * multiBounce;
 
-	outRaw[a_dtid.xy] = float4(ApplySoftFireflyClamp(radiance * farFade, 3.5, 7.0), h.t);
+	bool inInterior = g_cam.SkyZenithAndInInt.w > 0.5;
+	outRaw[a_dtid.xy] = float4(ApplySoftFireflyClamp(radiance * farFade, inInterior ? 2.2 : 3.5, inInterior ? 4.8 : 7.0), h.t);
 }

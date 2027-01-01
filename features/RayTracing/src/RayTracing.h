@@ -74,7 +74,7 @@ namespace cs::features
 
 		std::atomic_bool _activeLastFrame{ false };
 		std::atomic<std::uint32_t> _uiDebugView{ 0u };
-		std::atomic<std::uint32_t> _vramGuardLevel{ 0u };  // 0 = Normal, 1 = Auto-HalfRes (>88%), 2 = Shed Refl/GI (>94%)
+		std::atomic<std::uint32_t> _vramGuardLevel{ 0u };  // 0 = Normal, 1 = Auto-HalfRes (>91%), 2 = Shed Refl (>96%), 3 = Emergency Suspend (>=99%)
 
 		bool _dxrSupported = false;
 		bool _initFailed = false;
@@ -92,6 +92,9 @@ namespace cs::features
 		double _lastVramUsageMiB = 0.0;
 		double _lastVramBudgetMiB = 0.0;
 		std::uint32_t _sustainedBudgetPressureFrames = 0u;
+		std::uint32_t _l3EmergencyFrames = 0u;
+		bool _l3Suspended = false;
+		float _l3RecoverySec = 0.0f;
 		bool _hasVramTickTime = false;
 		std::chrono::steady_clock::time_point _lastVramTickTime{};
 		std::chrono::steady_clock::time_point _lastCellSwitchTime{};

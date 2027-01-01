@@ -1697,9 +1697,9 @@ int main(int a_argc, char** a_argv)
 
 			struct TestRtFrameCb
 			{
-				float data[96]{};  // 384 bytes (all zero -> HasActiveSun == false -> clean unoccluded 1.0 write!)
+				float data[100]{};  // 400 bytes (matches RtFrameCBGpu incl. CloudTransmittance; all zero -> HasActiveSun == false!)
 			} rtCb{};
-			static_assert(sizeof(TestRtFrameCb) == 384);
+			static_assert(sizeof(TestRtFrameCb) == 400);
 
 			FrameCommandContext* o3Frame = nullptr;
 			CHECK_HR(queues.BeginFrameSlot(o3Frame));

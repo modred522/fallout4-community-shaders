@@ -59,7 +59,9 @@ namespace cs::features
 			winrt::com_ptr<ID3D11ShaderResourceView> depthSRV;
 			D3D11_TEXTURE2D_DESC depthDesc{};
 			std::array<winrt::com_ptr<ID3D11BlendState>, 4> blend;
+			std::array<winrt::com_ptr<ID3D11DepthStencilState>, 4> dss;
 			std::array<winrt::com_ptr<ID3D11Buffer>, 4> passBuffer;
+			std::vector<std::pair<RE::BSRenderPass*, RE::BSRenderPass*>> savedLinks;
 			winrt::com_ptr<ID3D11Buffer> zOffsetBuffer;
 			TerrainBlending::ReplayDrawCB lastReplayCB{};
 			TerrainBlending::ZOffsetCB lastZOffsetCB{};
@@ -147,6 +149,38 @@ namespace cs::features
 			cs::render::annotation::SetName(g_replay.passBuffer[a_pass].get(), kBufferNames[a_pass]);
 		}
 
+		void CreateReplayDepthStates(ID3D11Device* a_device)
+		{
+			// kColor (Pass 1): hardware Early-Z/Hi-Z LESS rejects 100% of open terrain (z == z_land_true)
+			// and occluded terrain (z_land > z_obj) before PS launch; DepthWriteMask=ZERO preserves z_obj for kData.
+			D3D11_DEPTH_STENCIL_DESC colorDss{};
+			colorDss.DepthEnable = TRUE;
+			colorDss.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+			colorDss.DepthFunc = D3D11_COMPARISON_LESS;
+			colorDss.StencilEnable = FALSE;
+			DX::ThrowIfFailed(a_device->CreateDepthStencilState(&colorDss, g_replay.dss[kColor].put()));
+			cs::render::annotation::SetName(g_replay.dss[kColor].get(), "TerrainBlending/ColorEarlyZ.DSS");
+
+			// kData (Pass 2): hardware Early-Z/Hi-Z LESS rejects 100% of open/occluded terrain; for winning skirt
+			// pixels (blend >= 0.5), writes z_land_true + Stencil REPLACE 0 matching vanilla FO4 stencilMode=1.
+			D3D11_DEPTH_STENCIL_DESC dataDss{};
+			dataDss.DepthEnable = TRUE;
+			dataDss.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+			dataDss.DepthFunc = D3D11_COMPARISON_LESS;
+			dataDss.StencilEnable = TRUE;
+			dataDss.StencilReadMask = 0xFFu;
+			dataDss.StencilWriteMask = 0xFFu;
+			dataDss.FrontFace = {
+				.StencilFailOp = D3D11_STENCIL_OP_KEEP,
+				.StencilDepthFailOp = D3D11_STENCIL_OP_KEEP,
+				.StencilPassOp = D3D11_STENCIL_OP_REPLACE,
+				.StencilFunc = D3D11_COMPARISON_ALWAYS
+			};
+			dataDss.BackFace = dataDss.FrontFace;
+			DX::ThrowIfFailed(a_device->CreateDepthStencilState(&dataDss, g_replay.dss[kData].put()));
+			cs::render::annotation::SetName(g_replay.dss[kData].get(), "TerrainBlending/DataEarlyZ.DSS");
+		}
+
 		void CreateZOffsetBuffer(ID3D11Device* a_device)
 		{
 			const TerrainBlending::ZOffsetCB initial{};
@@ -212,6 +246,7 @@ namespace cs::features
 		CreateReplayState(a_device, kColor, ColorBlendDesc());
 		CreateReplayState(a_device, kData, DataBlendDesc());
 		CreateReplayState(a_device, kOpaque, OpaqueBlendDesc());
+		CreateReplayDepthStates(a_device);
 		CreateZOffsetBuffer(a_device);
 		g_replay.offsetDepthVS = cs::util::CompileVertexShader("TerrainBlending/OffsetDepth.VS", L"Data\\Shaders\\ZPrePass.hlsl", { { "OFFSET_DEPTH", "" } });
 		if (!g_replay.offsetDepthVS) {
@@ -381,8 +416,9 @@ namespace cs::features
 			if (const auto cam = cs::engine::GetCapturedWorldCameraRecord()) {
 				const auto eye = cs::engine::CameraWorldOrigin(*cam);
 				const float maxDist = _settings.fadeEndMeters * kUnitsPerMeter + 256.0f;
-				std::vector<std::pair<RE::BSRenderPass*, RE::BSRenderPass*>> savedLinks;
-				savedLinks.reserve(64u);
+				auto& savedLinks = g_replay.savedLinks;
+				if (savedLinks.capacity() < 64u)
+					savedLinks.reserve(64u);
 				std::uint64_t culled = 0u;
 
 				for (const auto& bucket : a_buckets) {
@@ -493,10 +529,14 @@ namespace cs::features
 		auto* constants = g_replay.passBuffer[pass].get();
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kTerrainBlendingObjectDepthSlot, 1, &depth);
 		cs::engine::BindInjectionConstantBuffers(a_context, cs::render::kTerrainBlendingReplaySlot, 1, &constants);
-		// The draw scope restores the captured blend state after the draw.
+		// The draw scope restores the captured blend & depth-stencil states after the draw.
 		cs::engine::CaptureShaderInjectionBlendState(a_context);
 		constexpr float blendFactor[4]{};
 		a_context->OMSetBlendState(g_replay.blend[pass].get(), blendFactor, 0xFFFFFFFFu);
+		if (g_replay.dss[pass]) {
+			cs::engine::CaptureShaderInjectionDepthStencilState(a_context);
+			a_context->OMSetDepthStencilState(g_replay.dss[pass].get(), 0u);
+		}
 		(pass == kOpaque ? _opaqueDraws : pass == kColor ? _colorDraws :
 														   _dataDraws)
 			.fetch_add(1, std::memory_order_relaxed);

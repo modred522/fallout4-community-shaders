@@ -376,7 +376,8 @@ namespace cs::features
 		}
 
 		auto* gi = GlobalIllumination::GetSingleton();
-		const bool shortRange = _settings.vbShortRangeWithGI && gi && gi->IsBounceActiveThisDomain();
+		const bool giBounceActive = (gi && gi->IsBounceActiveThisDomain()) || cs::render::IsRtGiActive();
+		const bool shortRange = _settings.vbShortRangeWithGI && giBounceActive;
 		const bool prevShortRange = _shortRangeActive.exchange(shortRange, std::memory_order_acq_rel);
 
 		const bool reset = _queuedReset.exchange(false) || (prevShortRange != shortRange);

@@ -457,7 +457,7 @@ namespace FO4PBR
 	{
 		const float alpha = a_roughness * a_roughness;
 		const float filteredAlpha2 = saturate(alpha * alpha + a_kernelRoughness2);
-		return clamp(pow(filteredAlpha2, 0.25), 0.04, 1.0);
+		return clamp(sqrt(sqrt(filteredAlpha2)), 0.04, 1.0);
 	}
 
 	// Optional per-material POM height multiplier from L2 Sidecar JSON ("parallaxScale": 0 disables POM).
@@ -505,7 +505,14 @@ namespace FO4PBR
 		{
 			return DirectTruePBR(a_baseColor, a_matSample.xyz, 0.0);
 		}
-		return CanonicalizeVanilla(a_baseColor, a_matSample.y, a_matSample.x, false, 0.0, false);
+		Surface s = CanonicalizeVanilla(a_baseColor, a_matSample.y, a_matSample.x, false, 0.0, false);
+		// L0 natural terrain physical constraint (sand, dirt, soil, coastal ripples):
+		// vanilla landscape _s.dds often authors gloss 0.65..0.75 & spec 0.35..0.45 for wet-looking sand ripples,
+		// which collapses into plasticky roughness ~0.28 & F0 ~0.08 in sunny clear weather. Keep natural dry terrain
+		// roughness >= 0.48 and mineral dielectric F0 <= 0.038 (rain wetness overrides G-Buffer downstream cleanly).
+		s.roughness = clamp(lerp(0.48, 1.0, s.roughness), 0.48, 1.0);
+		s.dielectricF0 = min(s.dielectricF0, 0.038);
+		return s;
 	}
 #endif
 

@@ -88,6 +88,19 @@ namespace cs::features::scene_engine
 		// Restores vanilla .bto/.btt nodes immediately without tearing down GPU buffers.
 		void RestoreVanillaLod() noexcept;
 
+		// v1.1 Async D3D12 VisBuffer overlap: kick off right after World Z-Prepass so D3D12 runs in parallel with
+		// vanilla 1stPerson + World->RenderBatches; await before GBufferBatchPass (SharedHiZMax ownership) and consume in RenderGBuffer.
+		void KickD3D12VisAsync(
+			ID3D11DeviceContext* a_context,
+			const engine::WorldCameraRecord& a_camera,
+			std::uint32_t a_renderWidth,
+			std::uint32_t a_renderHeight,
+			float a_pixelErrorThreshold,
+			bool a_useHiZCull,
+			bool a_useD3D12VisBuffer) noexcept;
+		void WaitD3D12VisAsync() noexcept;
+		void DrainPendingAsync() noexcept;
+
 		// Renders distant Nanite clusters directly into FO4's 6+2 Unified PBR G-Buffer + kMain Depth.
 		void RenderGBuffer(
 			ID3D11DeviceContext* a_context,

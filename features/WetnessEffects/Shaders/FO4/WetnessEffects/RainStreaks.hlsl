@@ -264,6 +264,38 @@ float WaterDropPhase(float a_cosTheta)
 	       0.20 * Atmosphere::HenyeyGreenstein(-0.35, a_cosTheta);
 }
 
+// Round-3 #12: Keep falling raindrops right below hanging spotlights illuminated inside the cone before the shadow-map near plane.
+float3 GetVolumetricEffectLightColor(uint lightIndex, LightLimitFix::Light light, float3 viewPosition, float3 worldPosition, float2 screenPosition)
+{
+	[branch] if (FO4LightLimitFix::HasLocalShadow(light))
+	{
+		const LightLimitFix::LocalShadowData data = LightLimitFix::LocalShadows[light.localShadowIndex];
+		[branch] if (data.Params.y > 0.0 && (uint)data.Params.x == LightLimitFix::LOCAL_SHADOW_TYPE_SPOT)
+		{
+			const float3 shadowPos = worldPosition + (FrameBuffer::CameraPosAdjust.xyz - data.Origin.xyz);
+			float4 posLS = mul(data.ShadowProj, float4(shadowPos, 1.0));
+			if (posLS.w > 1e-4) {
+				posLS.xyz /= posLS.w;
+				if (posLS.z < 0.0 && all(abs(posLS.xy) < 1.0)) {
+					const float3 lightDirection = light.positionWS.xyz - worldPosition;
+					const float distance = length(lightDirection);
+					const float x = saturate(distance * light.invRadius);
+					const float attenuation = FO4LightLimitFix::GetAttenuation(light, distance, pow(1.0 - x * x, 2.2));
+					const float3 baseColor = FO4LightLimitFix::GetLinearColor(light.color, light.lightFlags) *
+					                         (light.fade * FO4LightLimitFix::GetInteriorFakeFillScale(light.lightFlags)) * attenuation;
+					const float spotFalloff = saturate(1.0 - pow(length(posLS.xy), data.Params2.x));
+					float distanceFade = saturate(dot(viewPosition, viewPosition) / data.Params2.z);
+					distanceFade *= distanceFade;
+					distanceFade *= distanceFade;
+					distanceFade *= distanceFade;
+					return baseColor * (data.Params.w * spotFalloff * (1.0 - distanceFade));
+				}
+			}
+		}
+	}
+	return FO4LightLimitFix::GetEffectLightColor(lightIndex, light, viewPosition, worldPosition, screenPosition);
+}
+
 float4 PS_RainStreak(VSOutput a_in) : SV_Target
 {
 	const float dropDistM = max(a_in.Params.x, 0.05);
@@ -366,7 +398,7 @@ float4 PS_RainStreak(VSOutput a_in) : SV_Target
 				if (LightLimitFix::IsLightIgnored(lamp))
 					continue;
 				const float3 toLight = normalize(lamp.positionWS.xyz - worldUnits);
-				const float3 c = FO4LightLimitFix::GetEffectLightColor(idx, lamp, viewPos, worldUnits, a_in.Position.xy);
+				const float3 c = GetVolumetricEffectLightColor(idx, lamp, viewPos, worldUnits, a_in.Position.xy);
 				localLight += max(c, 0.0) * (WaterDropPhase(dot(viewDir, toLight)) * Atmosphere::PI);
 			}
 		}

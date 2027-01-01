@@ -146,20 +146,22 @@ namespace cs::features
 			const bool isGrass = (e & pt::kGrass) != 0u;
 			const bool isAlphaTest = (e & pt::kAlphaTest) != 0u || property->flags.any(Flag::kAlphaTest);
 			const bool isTreeAnim = (e & pt::kTreeAnim) != 0u || property->flags.any(Flag::kTreeAnim);
-			const bool isTwoSidedBacklitLeaf =
-				isAlphaTest && property->flags.any(Flag::kTwoSided) && material &&
-				(material->subSurfaceLightRolloff > 0.01f || material->backLightPower > 0.01f);
+			const bool hasBacklitParam = material && (material->subSurfaceLightRolloff > 0.01f || material->backLightPower > 0.01f);
+			const bool isTwoSidedBacklitLeaf = isAlphaTest && property->flags.any(Flag::kTwoSided) && hasBacklitParam;
 
 			if (isTreeAnim && !isAlphaTest && !isGrass) {
 				RecordAnimatedBarkInCurrentSpace();
 				return 0.0f;
 			}
 
-			if (!(isGrass || (isTreeAnim && isAlphaTest) || isTwoSidedBacklitLeaf))
+			const bool hasLeafMask = material && HasLeafMaskChannel(cs::engine::GetTextureFormat(material->smoothnessSpecMaskTexture.get()));
+			// Vanilla dead bare-twig cards carry TREE_ANIM + ALPHA_TEST with zero backlight/SSS and no BC7 _s.B leaf mask;
+			// exclude them from translucent leaf classification so backlit woody twigs never glow flat bright yellow.
+			const bool isAnimatedLeaf = isTreeAnim && isAlphaTest && (hasLeafMask || hasBacklitParam);
+			if (!(isGrass || isAnimatedLeaf || isTwoSidedBacklitLeaf))
 				return 0.0f;
 
 			g_lastFoliageDrawFrame.store(cs::engine::GetFrameCount(), std::memory_order_relaxed);
-			const bool hasLeafMask = material && HasLeafMaskChannel(cs::engine::GetTextureFormat(material->smoothnessSpecMaskTexture.get()));
 			return hasLeafMask ? -2.0f : -1.0f;
 		}
 	}

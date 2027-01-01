@@ -438,7 +438,7 @@ namespace cs::features
 
 	void SceneEngine::OnPostWorldZPrepass()
 	{
-		if (!IsEnabled() || !IsHealthy() || !_settings.GpuZPrepass || !engine::OccluderBatchReady())
+		if (!IsEnabled() || !IsHealthy())
 			return;
 
 		auto* context = engine::GetImmediateContext();
@@ -450,18 +450,36 @@ namespace cs::features
 		if (!context || !camera || !sceneDSV || !res.render.IsValid())
 			return;
 
-		engine::ClusterGeometryPool::DrawZPrepassTwoPhase(
-			context,
-			*camera,
-			sceneDSV,
-			rawDepthSRV,
-			res.render.width,
-			res.render.height,
-			_settings.SharedHiZ && _settings.TwoPhaseHiZ);
+		if (_settings.GpuZPrepass && engine::OccluderBatchReady()) {
+			engine::ClusterGeometryPool::DrawZPrepassTwoPhase(
+				context,
+				*camera,
+				sceneDSV,
+				rawDepthSRV,
+				res.render.width,
+				res.render.height,
+				_settings.SharedHiZ && _settings.TwoPhaseHiZ);
+		}
+
+		// v1.1 Async overlap: submit D3D12 DistantNanite VisBuffer right after World Z-Prepass so it runs in
+		// parallel with vanilla 1stPerson + World->RenderBatches, eliminating the 1.5-1.7 ms cross-API sync bubble!
+		if (_settings.DistantNanite && _settings.DistantNaniteD3D12) {
+			_distantNanitePass.KickD3D12VisAsync(
+				context,
+				*camera,
+				res.render.width,
+				res.render.height,
+				_settings.DistantNanitePixelError,
+				_settings.SharedHiZ,
+				true);
+		}
 	}
 
 	void SceneEngine::OnPostWorldPrepassBatches()
 	{
+		// Always await any async D3D12 DistantNanite VisBuffer BEFORE _gbufferPass reads SharedHiZMax on D3D11!
+		_distantNanitePass.WaitD3D12VisAsync();
+
 		if (!IsEnabled() || !IsHealthy())
 			return;
 
@@ -534,6 +552,9 @@ namespace cs::features
 
 	void SceneEngine::OnPostDeferredPrePass()
 	{
+		// Drain any unawaited async D3D12 VisBuffer if an abnormal frame skipped OnPostWorldPrepassBatches.
+		_distantNanitePass.DrainPendingAsync();
+
 		if (!IsEnabled() || !IsHealthy()) {
 			return;
 		}

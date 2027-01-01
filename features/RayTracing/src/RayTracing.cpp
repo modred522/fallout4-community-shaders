@@ -196,11 +196,15 @@ namespace cs::features
 		_lastRtParams0 = { 0.0f, 0.0f, 0.0f, 0.0f };
 		_lastEffReflections = false;
 		_activeLastFrame.store(false, std::memory_order_relaxed);
-		_vramGuardLevel.store(0u, std::memory_order_relaxed);
-		_sustainedBudgetPressureFrames = 0u;
+		if (!_l3Suspended) {
+			_vramGuardLevel.store(0u, std::memory_order_relaxed);
+			_sustainedBudgetPressureFrames = 0u;
+			_l3EmergencyFrames = 0u;
+			_l3RecoverySec = 0.0f;
+			_hasVramTickTime = false;
+		}
 		_l2PressureSec = 0.0f;
 		_reflGuardWeight = 1.0f;
-		_hasVramTickTime = false;
 		if (auto* ctx = cs::engine::GetImmediateContext()) {
 			ID3D11ShaderResourceView* null2[2]{ nullptr, nullptr };
 			cs::engine::BindFrameShaderResources(ctx, cs::engine::ShaderStage::kPixel, cs::render::kRtLocalShadowsSlot.first, 2, null2);
@@ -235,6 +239,57 @@ namespace cs::features
 		// Guard against transient 1-frame WDDM budget dips (e.g., Alt-Tab / overlay focus blips), while
 		// strictly honoring sustained real DXGI budget pressure (when external apps genuinely occupy VRAM
 		// and drive CurrentUsage > 94% of real Budget for >= 45 consecutive frames) to prevent PCIe thrashing.
+		const double realBudget = (_lastVramBudgetMiB > 100.0) ? _lastVramBudgetMiB : dedicatedMiB;
+		const double realFreeMiB = (std::max)(0.0, realBudget - _lastVramUsageMiB);
+		const bool criticalSpill = (realBudget > 100.0) &&
+		                           ((_lastVramUsageMiB >= realBudget * 0.99) || (realFreeMiB < 256.0));
+		if (criticalSpill) {
+			if (_l3EmergencyFrames < 60u) {
+				++_l3EmergencyFrames;
+			}
+		} else if (realBudget <= 100.0 || _lastVramUsageMiB < realBudget * 0.93) {
+			_l3EmergencyFrames = 0u;
+		}
+
+		// VRAM Guard L3 emergency suspend (bypasses 5.0 s cell-switch grace!):
+		// Prevents 4 FPS PCIe spill & Frame Generation auto-disable during extreme 4K streaming / CharGen spikes.
+		if (_l3Suspended) {
+			const bool recovered = (realBudget <= 100.0) || (_lastVramUsageMiB < realBudget * 0.82 && realFreeMiB > 1024.0);
+			if (recovered) {
+				_l3RecoverySec += dtSec;
+			} else {
+				_l3RecoverySec = 0.0f;
+			}
+			if (_l3RecoverySec >= 8.0f) {
+				_l3Suspended = false;
+				_l3RecoverySec = 0.0f;
+				_l3EmergencyFrames = 0u;
+				_vramGuardLevel.store(1u, std::memory_order_relaxed);
+				L->info(
+					"RayTracing VRAM Guard L3 recovered ({:.0f}/{:.0f} MiB): re-enabling DXR 1.1 cleanly.",
+					_lastVramUsageMiB, realBudget);
+			} else {
+				_vramGuardLevel.store(3u, std::memory_order_relaxed);
+				a_eff.EnableRtSunShadows = false;
+				a_eff.EnableRtLocalShadows = false;
+				a_eff.EnableRtGi = false;
+				a_eff.EnableRtReflections = false;
+				return;
+			}
+		} else if (_l3EmergencyFrames >= 20u) {
+			_l3Suspended = true;
+			_l3RecoverySec = 0.0f;
+			_vramGuardLevel.store(3u, std::memory_order_relaxed);
+			a_eff.EnableRtSunShadows = false;
+			a_eff.EnableRtLocalShadows = false;
+			a_eff.EnableRtGi = false;
+			a_eff.EnableRtReflections = false;
+			L->warn(
+				"RayTracing VRAM Guard L3 EMERGENCY SUSPEND ({:.0f}/{:.0f} MiB, free={:.0f} MiB): releasing DXR scene & denoiser to prevent PCIe spill / FG drop.",
+				_lastVramUsageMiB, realBudget, realFreeMiB);
+			return;
+		}
+
 		if (_lastVramBudgetMiB > 100.0 && _lastVramUsageMiB > _lastVramBudgetMiB * 0.94) {
 			if (_sustainedBudgetPressureFrames < 120u) {
 				++_sustainedBudgetPressureFrames;
@@ -381,6 +436,9 @@ namespace cs::features
 			render::IsSharedDataReady();
 
 		if (!wantActive) {
+			_l3Suspended = false;
+			_l3EmergencyFrames = 0u;
+			_l3RecoverySec = 0.0f;
 			if (_denoiser.IsReady() || _lastSceneDemand || _lastSunOverride || _lastGiOverride || _lastReflOverride) {
 				DisableAndReleaseGpu();
 			}
@@ -405,6 +463,11 @@ namespace cs::features
 
 		const bool anyRtSub = eff.EnableRtSunShadows || eff.EnableRtLocalShadows || eff.EnableRtGi || eff.EnableRtReflections;
 		if (!anyRtSub) {
+			if (_l3Suspended) {
+				if (auto* se = SceneEngine::GetSingleton(); se && se->GetRayTracingScene().IsReady()) {
+					se->GetRayTracingScene().Shutdown(false);
+				}
+			}
 			DisableAndReleaseGpu();
 			return;
 		}
@@ -464,12 +527,7 @@ namespace cs::features
 		const bool hasSnan = sceneEngine->TryGetSnanSceneDescriptor(snanDesc);
 		const render::d3d12::SnanSceneDescriptor* snanPtr = hasSnan ? &snanDesc : nullptr;
 
-		// 1. D3D11 prep (geometry packing + material thumbs + 32-byte SkyIBL copy) BEFORE the single JoinD3D11 fence!
-		rtScene.PrepareD3D11Sync(ctx, *camera, snanPtr);
-		_denoiser.PrepareD3D11Inputs(ctx, eff.EnableRtGi || eff.EnableRtReflections);
-		_lastEffReflections = eff.EnableRtReflections;
-
-		// Snapshot world lights & current SharedData for D3D12 CB upload.
+		// Snapshot world lights & current SharedData before D3D11 prep so CloudOcclusionCube readback uses the live sun direction.
 		std::span<const light_limit_fix::LightData> worldLights;
 		std::span<const light_limit_fix::ConeData> worldCones;
 		if (auto* llf = LightLimitFix::GetSingleton()) {
@@ -480,7 +538,18 @@ namespace cs::features
 		render::FO4SharedDataCB fo4Data{};
 		render::GetLatestSharedDataSnapshot(frameData, sharedData, fo4Data);
 
-		// 2. SINGLE D3D12 COMMAND LIST BATCH: BLAS/SkinRefit/TLAS + Optional D1 Debug + All D2 RT & Denoise Passes!
+		DirectX::XMFLOAT3 sunDirForCloud{ fo4Data.SunDiscDirection.x, fo4Data.SunDiscDirection.y, fo4Data.SunDiscDirection.z };
+		if (sunDirForCloud.x * sunDirForCloud.x + sunDirForCloud.y * sunDirForCloud.y + sunDirForCloud.z * sunDirForCloud.z < 1e-4f) {
+			sunDirForCloud = { sharedData.DirLightDirection.x, sharedData.DirLightDirection.y, sharedData.DirLightDirection.z };
+		}
+
+		// 1. D3D11 prep (geometry packing + material thumbs + 32-byte SkyIBL copy + 5x5 CloudOcclusionCube readback) BEFORE the single JoinD3D11 fence!
+		rtScene.PrepareD3D11Sync(ctx, *camera, snanPtr);
+		_denoiser.PrepareD3D11Inputs(ctx, eff.EnableRtGi || eff.EnableRtReflections, sharedData.InInterior != 0u, &sunDirForCloud);
+		_lastEffReflections = eff.EnableRtReflections;
+
+		// 2. SINGLE D3D12 COMMAND LIST BATCH (zero WDDM cross-context preemption; single JoinD3D11 + single 12->11 fence):
+		//    BLAS/SkinRefit/TLAS + SunCascadeDepth + SunShadows + LocalShadows + RadianceCache + RTGI + Reflections
 		render::d3d12::FrameCommandContext* frame = nullptr;
 		if (FAILED(backend.Queues().BeginFrameSlot(frame)) || !frame || !frame->directList4) {
 			return;
@@ -546,7 +615,6 @@ namespace cs::features
 		frame->completionInternalFence = internalFence;
 		timer.Commit(frame->directTiming);
 
-		// ONE D3D11 GPU wait on D3D12 before DFLight / DFTiledLighting / DFComposite consume t48/t62/t63/t123/t46!
 		(void)backend.D3D11WaitsForQueue(fence12To11);
 
 		std::vector<render::d3d12::GpuTimingSample> samples;

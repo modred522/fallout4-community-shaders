@@ -197,6 +197,40 @@ float TraceFroxelVoxelVisibility(float3 a_startAbs, float3 a_toLightDir, float a
 	return 1.0;
 }
 
+// Round-3 #12: Spotlight local shadows return 0 for points inside the cone BEFORE the shadow map near plane
+// (posLS.z < 0, ~60 u below hanging bulbs). Evaluate unoccluded cone falloff in that air gap so volumetric shafts
+// connect cleanly to the lamp without modifying shared LightLimitFixForward.hlsli (keeping all 1,442 Effect shaders fast).
+float3 GetVolumetricEffectLightColor(uint lightIndex, LightLimitFix::Light light, float3 viewPosition, float3 worldPosition, float2 screenPosition)
+{
+	[branch] if (FO4LightLimitFix::HasLocalShadow(light))
+	{
+		const LightLimitFix::LocalShadowData data = LightLimitFix::LocalShadows[light.localShadowIndex];
+		[branch] if (data.Params.y > 0.0 && (uint)data.Params.x == LightLimitFix::LOCAL_SHADOW_TYPE_SPOT)
+		{
+			const float3 shadowPos = worldPosition + (FrameBuffer::CameraPosAdjust.xyz - data.Origin.xyz);
+			float4 posLS = mul(data.ShadowProj, float4(shadowPos, 1.0));
+			if (posLS.w > 1e-4) {
+				posLS.xyz /= posLS.w;
+				if (posLS.z < 0.0 && all(abs(posLS.xy) < 1.0)) {
+					const float3 lightDirection = light.positionWS.xyz - worldPosition;
+					const float distance = length(lightDirection);
+					const float x = saturate(distance * light.invRadius);
+					const float attenuation = FO4LightLimitFix::GetAttenuation(light, distance, pow(1.0 - x * x, 2.2));
+					const float3 baseColor = FO4LightLimitFix::GetLinearColor(light.color, light.lightFlags) *
+					                         (light.fade * FO4LightLimitFix::GetInteriorFakeFillScale(light.lightFlags)) * attenuation;
+					const float spotFalloff = saturate(1.0 - pow(length(posLS.xy), data.Params2.x));
+					float distanceFade = saturate(dot(viewPosition, viewPosition) / data.Params2.z);
+					distanceFade *= distanceFade;
+					distanceFade *= distanceFade;
+					distanceFade *= distanceFade;
+					return baseColor * (data.Params.w * spotFalloff * (1.0 - distanceFade));
+				}
+			}
+		}
+	}
+	return FO4LightLimitFix::GetEffectLightColor(lightIndex, light, viewPosition, worldPosition, screenPosition);
+}
+
 [numthreads(8, 8, 1)] void CS_FroxelInject(uint3 a_id : SV_DispatchThreadID) {
 	if (any(a_id >= Dims.xyz))
 		return;
@@ -385,7 +419,7 @@ float TraceFroxelVoxelVisibility(float3 a_startAbs, float3 a_toLightDir, float a
 					const float3 deltaL = lamp.positionWS.xyz - world;
 					const float distL = length(deltaL);
 					const float3 toLight = deltaL / max(distL, 1e-5);
-					float3 color = FO4LightLimitFix::GetEffectLightColor(index, lamp, viewPosition, world, uv * Dims.xy * LocalLights.w);
+					float3 color = GetVolumetricEffectLightColor(index, lamp, viewPosition, world, uv * Dims.xy * LocalLights.w);
 					// Phase 5 anti-wall-leak occlusion: hardware LocalShadowMaps already cut shadowed lights; unshadowed
 					// interior lamps above visible scattering threshold test our 0.15/0.30 m GI brickmap to block cross-wall fog glow.
 					[branch] if (useVoxelOcc && !FO4LightLimitFix::HasLocalShadow(lamp) && max(color.x, max(color.y, color.z)) > 1e-3)

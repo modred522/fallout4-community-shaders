@@ -91,16 +91,18 @@ namespace FO4Foliage
 	}
 
 	// Graceful fallback leaf translucency mask for vanilla 2-channel BC5 foliage assets
-	// (where D3D11 returns _s.B == 0.0). Separates organic leaf blades from grey/dark woody branches.
+	// (where D3D11 returns _s.B == 0.0). Separates living green/olive/autumn-gold leaf blades
+	// from grey/brown woody branches & dead twigs (zero floor so bare twigs never glow flat yellow).
 	float VanillaFallbackLeafMask(float3 a_albedoLinear, float a_backLightParam, float a_subsurfaceParam)
 	{
 		const float maxC = max(a_albedoLinear.r, max(a_albedoLinear.g, a_albedoLinear.b));
 		const float minC = min(a_albedoLinear.r, min(a_albedoLinear.g, a_albedoLinear.b));
 		const float chroma = saturate((maxC - minC) / max(maxC, 1e-3));
-		// Leaves have chroma (olive/green/autumn gold/russet) and non-black albedo; dark grey twigs stay low.
-		const float organicMask = smoothstep(0.08, 0.35, chroma) * smoothstep(0.015, 0.08, maxC);
+		// Living green/olive/autumn-gold leaves keep G >= ~0.78*R; dry reddish-brown woody twigs have G/R ~ 0.55..0.65.
+		const float leafHueMask = smoothstep(0.64, 0.86, a_albedoLinear.g / max(a_albedoLinear.r, 1e-3));
+		const float organicMask = smoothstep(0.10, 0.36, chroma) * smoothstep(0.018, 0.08, maxC) * leafHueMask;
 		const float matHint = (a_backLightParam > 0.01 || a_subsurfaceParam > 0.01) ? 1.0 : 0.75;
-		return saturate(lerp(0.18, 0.72, organicMask) * matHint);
+		return saturate(0.72 * organicMask * matHint);
 	}
 
 	// Coverage-preserving + 1-pixel edge-band TAA-friendly anti-flicker Alpha-Test.

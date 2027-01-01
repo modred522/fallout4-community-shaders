@@ -69,7 +69,10 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 		return;
 
 	uint stride = max((activeCount + maxCells - 1u) / maxCells, 1u);
-	uint listIdx = (dispatchIdx * stride + (g_cam.FrameAndCounts.x % stride)) % activeCount;
+	// Permute each active group's update phase with PcgHash(dispatchIdx) so visible room cells never update in
+	// lockstep on a fixed 2/4-frame cadence (eliminating 4-frame periodic brightness ripple on glossy metals!).
+	uint phase = (stride > 1u) ? ((g_cam.FrameAndCounts.x + PcgHash(dispatchIdx)) % stride) : 0u;
+	uint listIdx = (dispatchIdx * stride + phase) % activeCount;
 	uint slotIdx = activeList[listIdx];
 	RtCacheSlot s = cacheSlots[slotIdx];
 	if (s.KeyLo == 0u && s.KeyHi == 0u)
@@ -94,18 +97,22 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 
 	uint rng = PcgHash(slotIdx ^ PcgHash(g_cam.FrameAndCounts.x * 747796405u + 31u));
 	float3 sunDir = normalize(g_cam.SunDirAndTanRadius.xyz);
-	float3 sunCol = g_cam.SunColorAndMaxDist.rgb;
-	bool hasSun = HasActiveSun(g_cam);
+	float3 sunCol = EffectiveSunColor(g_cam);
+	bool hasSun = HasActiveSunBeam(g_cam);
 	uint lightCount = min(g_cam.FrameAndCounts.y, 512u);
 	bool hasLights = (lightCount > 0u) && (g_cam.ExtraSrvs.y != kInvalidDescriptor) && (g_cam.ExtraSrvs.z != kInvalidDescriptor);
 	bool hasLightGrid = hasLights && (g_rc.lightGridSrv != kInvalidDescriptor) && (g_rc.gridInvCellSize > 0.0);
 	float3 gridOrigin = float3(g_rc.gridOriginX, g_rc.gridOriginY, g_rc.gridOriginZ);
 
+	// Converged steady-state cells drop from 4 -> 2 rays/frame (still updated every frame at alpha=1/maxHistory -> 0 lag, ~40% faster!).
+	uint prevHist = s.FlagsAndHist & 0xFFFFu;
+	uint effRays = (prevHist >= max(g_rc.maxHistory, 2u) && raysPerCell > 2u) ? 2u : raysPerCell;
+
 	// ONE single RayQuery local reused for primary bounce + shadow + recursive cache visibility!
 	RayQuery<RAY_FLAG_NONE> q;
 	float3 accumRad = 0.0;
 
-	for (uint r = 0u; r < raysPerCell; ++r) {
+	for (uint r = 0u; r < effRays; ++r) {
 		float2 u = float2(NextFloat01(rng), NextFloat01(rng));
 		float3 dir = SampleCosineHemisphere(cellN, u);
 
@@ -239,8 +246,8 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 		accumRad += directLit + hitAlbedo * multiBounce;
 	}
 
-	float3 sampleIrr = min(SanitizeHdr(accumRad * (1.0 / float(raysPerCell))), 12.0);
-	uint hist = s.FlagsAndHist & 0xFFFFu;
+	float3 sampleIrr = min(SanitizeHdr(accumRad * (1.0 / float(effRays))), 12.0);
+	uint hist = prevHist;
 	uint openStreak = min(((s.FlagsAndHist >> 16u) & 0xFFu) + 1u, 31u);
 	uint closedBit = s.FlagsAndHist & (1u << 24u);
 	uint newHist = min(hist + 1u, max(g_rc.maxHistory, 2u));

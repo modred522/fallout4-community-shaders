@@ -20,6 +20,19 @@ SamplerState LinearClamp : register(s0);
 
 RWTexture2D<float4> OutWater : register(u0);
 
+static const float kWaterLinearDepthScale = 32768.0;
+
+// Reconstruct exact 3D view-space position & full-FP32 canonical NDC depth from FP16-safe linear view-space depth
+// written by BSWATER_SSLR_RAY (eliminates 0.5-3.8 m FP16 NDC quantization jumps on ocean waves!).
+float3 ReconstructWaterViewPos(float2 screenUV, float linearViewZ, out float outNdcDepth)
+{
+	float3 farRay = SSR::ReconstructViewPos(screenUV, 0.5);
+	float3 originVS = farRay * (linearViewZ / max(farRay.z, 1e-4));
+	float4 clip = mul(FrameBuffer::CameraProj, float4(originVS, 1.0));
+	outNdcDepth = saturate(clip.z / max(clip.w, 1e-5));
+	return originVS;
+}
+
 int2 WaterMarkerPixel(Texture2D<float4> tex, float2 screenUV, out uint2 alloc)
 {
 	tex.GetDimensions(alloc.x, alloc.y);
@@ -61,14 +74,19 @@ float2 LoadWaterNormalXY(float2 screenUV)
 		return;
 	}
 
-	float waterNDC = saturate(-negDepth);
-	if (waterNDC >= SSR::kSkyDepth) {
+	float linearViewZ = saturate(-negDepth) * kWaterLinearDepthScale;
+	if (linearViewZ <= 1.0) {
 		OutWater[dtid] = 0.0;
 		return;
 	}
 
-	// Reconstruct exact 3D view-space water surface position directly from canonical NDC depth.
-	float3 originVS = SSR::ReconstructViewPos(screenUV, waterNDC);
+	// Reconstruct exact 3D view-space water surface position & full-FP32 NDC depth from linear view Z.
+	float waterNDC = 1.0;
+	float3 originVS = ReconstructWaterViewPos(screenUV, linearViewZ, waterNDC);
+	if (waterNDC >= SSR::kSkyDepth) {
+		OutWater[dtid] = 0.0;
+		return;
+	}
 
 	// Unpack damped wave world normal written by BSWATER_SSLR_RAY (fallback cleanly to flat +Z if zero).
 	float2 packedN = LoadWaterNormalXY(screenUV);
@@ -84,21 +102,11 @@ float2 LoadWaterNormalXY(float2 screenUV)
 
 	float3 rayDirVS = normalize(reflect(-viewDirVS, normalVS));
 	bool physWater = WaterFlags::IsPhysicalWaterEnabled();
-	float aboveHorizonFade = 1.0;
-	if (physWater) {
-		// Physically an above-water specular reflection ray pointing below the horizon hits opposing waves
-		// (trough self-occlusion), never the submerged seabed stored in opaque HiZDepth.
-		float3 rayDirWS = normalize(FrameBuffer::ViewToWorld(rayDirVS, false));
-		aboveHorizonFade = smoothstep(-0.03, 0.14, rayDirWS.z);
-		if (aboveHorizonFade <= 1e-4) {
-			OutWater[dtid] = 0.0;
-			return;
-		}
-	}
 
-	// CS_WaterTrace runs without temporal accumulation: use temporally static spatial blue noise (frame = 0)
-	// so grazing shoreline reflection rays never randomly blink hit/miss from frame to frame.
-	float2 noise = SSR::SampleSTBN(STBNNoise, dtid, 0u);
+	// When temporal water denoise is active, cycle STBN across frames so 1-spp canopy/wave gaps converge smoothly
+	// without frozen dark/gold speckle dots; when temporal is disabled, keep static blue noise (frame = 0).
+	uint stbnFrame = (Control.w != 0u) ? Control.z : 0u;
+	float2 noise = SSR::SampleSTBN(STBNNoise, dtid, stbnFrame);
 	float startJitter = frac(noise.x + noise.y * 1.61803398875);
 
 	SSR::RayHit hit = SSR::TraceHiZRay(HiZDepth, originVS, normalVS, rayDirVS, 0.02, startJitter, true);
@@ -107,13 +115,13 @@ float2 LoadWaterNormalXY(float2 screenUV)
 		return;
 	}
 
-	float conf = hit.confidence * aboveHorizonFade;
+	float conf = hit.confidence;
 	if (physWater) {
-		// Reject submerged seabed / below-waterline bank hits in opaque HiZDepth with a wide smooth ramp
-		// so rising/falling 3D shoreline waves never toggle bank/rock reflections on/off.
+		// Reject submerged seabed hits in opaque HiZDepth while preserving shoreline rocks/hulls right at waterline
+		// (incoming wave slopes can legitimately reflect low rocks slightly below crest height without hitting seabed!).
 		float3 hitVS = SSR::ReconstructViewPos(hit.hitUV, hit.hitDepth);
 		float hitDeltaZ = FrameBuffer::ViewToWorld(hitVS - originVS, false).z;
-		conf *= smoothstep(-6.0, 20.0, hitDeltaZ);
+		conf *= smoothstep(-3.0, 3.0, hitDeltaZ);
 		if (conf <= 1e-4) {
 			OutWater[dtid] = 0.0;
 			return;
@@ -146,8 +154,8 @@ float2 LoadWaterNormalXY(float2 screenUV)
 		return;
 	}
 
-	float waterNDC = saturate(-centerNegDepth);
-	float centerDepthM = SSR::LinearDepthMeters(waterNDC);
+	float centerLinearZ = saturate(-centerNegDepth) * kWaterLinearDepthScale;
+	float centerDepthM = centerLinearZ * CameraDelta.w;
 	// Depth-aware bilateral Gaussian kernel (0.22 / 0.56 / 0.22) + simultaneous 3x3 Karis-compressed YCoCg/alpha
 	// neighborhood moment collection for ghost-free camera-reprojected temporal stabilization (Salvi 2016 / Karis 2014).
 	static const float kKernel1D[3] = { 0.22, 0.56, 0.22 };
@@ -173,7 +181,7 @@ float2 LoadWaterNormalXY(float2 screenUV)
 			if (tapNegDepth >= -1e-5)
 				continue;
 
-			float tapDepthM = SSR::LinearDepthMeters(saturate(-tapNegDepth));
+			float tapDepthM = saturate(-tapNegDepth) * kWaterLinearDepthScale * CameraDelta.w;
 			float wKernel = kKernel1D[dx + 1] * kKernel1D[dy + 1];
 			float wDepth = exp(-abs(tapDepthM - centerDepthM) / max(0.05 * centerDepthM, 0.15));
 			float w = (dx == 0 && dy == 0) ? wKernel : (wKernel * wDepth);
@@ -207,42 +215,45 @@ float2 LoadWaterNormalXY(float2 screenUV)
 
 	// Ghost-free camera-reprojected temporal stabilization (Salvi 2016 YCoCg variance clipping + alpha bounds):
 	// damps single-frame foliage/ripple hit-miss shimmer while tight gamma = 1.25 prevents wave/lightning trailing.
-	if (Control.w != 0u && hasAnyAlpha && waterNDC < SSR::kSkyDepth) {
-		float3 originVS = SSR::ReconstructViewPos(screenUV, waterNDC);
-		float3 originWSPrev = FrameBuffer::ViewToWorld(originVS, true) + CameraDelta.xyz;
-		float4 prevClip = mul(PrevViewProj, float4(originWSPrev, 1.0));
-		if (prevClip.w > 1e-5) {
-			float2 prevUV = (prevClip.xy / prevClip.w) * float2(0.5, -0.5) + 0.5;
-			if (all(prevUV >= 0.0) && all(prevUV <= 1.0)) {
-				uint2 histAlloc;
-				PrevWaterHistory.GetDimensions(histAlloc.x, histAlloc.y);
-				if (all(histAlloc > 0u)) {
-					float scale = max(HiZInfo.w, 1.0);
-					float2 prevTraceActive = max(ceil(PrevColorInfo.zw / scale), float2(1.0, 1.0));
-					float2 histUV = clamp(prevUV * prevTraceActive, float2(0.5, 0.5), prevTraceActive - 0.5) / float2(histAlloc);
-					float4 prevPremult = PrevWaterHistory.SampleLevel(LinearClamp, histUV, 0.0);
-					float prevA = saturate(prevPremult.a);
-					float3 prevStraight = (prevA > 1e-4) ? (prevPremult.rgb / prevA) : 0.0;
-					float3 prevComp = SSR::ToneCompress(prevStraight);
+	if (Control.w != 0u && hasAnyAlpha && centerLinearZ > 1.0) {
+		float waterNDC = 1.0;
+		float3 originVS = ReconstructWaterViewPos(screenUV, centerLinearZ, waterNDC);
+		if (waterNDC < SSR::kSkyDepth) {
+			float3 originWSPrev = FrameBuffer::ViewToWorld(originVS, true) + CameraDelta.xyz;
+			float4 prevClip = mul(PrevViewProj, float4(originWSPrev, 1.0));
+			if (prevClip.w > 1e-5) {
+				float2 prevUV = (prevClip.xy / prevClip.w) * float2(0.5, -0.5) + 0.5;
+				if (all(prevUV >= 0.0) && all(prevUV <= 1.0)) {
+					uint2 histAlloc;
+					PrevWaterHistory.GetDimensions(histAlloc.x, histAlloc.y);
+					if (all(histAlloc > 0u)) {
+						float scale = max(HiZInfo.w, 1.0);
+						float2 prevTraceActive = max(ceil(PrevColorInfo.zw / scale), float2(1.0, 1.0));
+						float2 histUV = clamp(prevUV * prevTraceActive, float2(0.5, 0.5), prevTraceActive - 0.5) / float2(histAlloc);
+						float4 prevPremult = PrevWaterHistory.SampleLevel(LinearClamp, histUV, 0.0);
+						float prevA = saturate(prevPremult.a);
+						float3 prevStraight = (prevA > 1e-4) ? (prevPremult.rgb / prevA) : 0.0;
+						float3 prevComp = SSR::ToneCompress(prevStraight);
 
-					float clippedA = clamp(prevA, aMin, aMax);
-					float3 clippedComp = avgComp;
-					if (mWeight > 1e-4) {
-						float invM = rcp(mWeight);
-						float3 mean = m1 * invM;
-						float3 sigma = sqrt(max(0.0, m2 * invM - mean * mean));
-						float3 boxMin = mean - 1.25 * sigma;
-						float3 boxMax = mean + 1.25 * sigma;
-						float3 prevYCoCg = clamp(SSR::RGBToYCoCg(prevComp), boxMin, boxMax);
-						clippedComp = max(0.0, SSR::YCoCgToRGB(prevYCoCg));
+						float clippedA = clamp(prevA, aMin, aMax);
+						float3 clippedComp = avgComp;
+						if (mWeight > 1e-4) {
+							float invM = rcp(mWeight);
+							float3 mean = m1 * invM;
+							float3 sigma = sqrt(max(0.0, m2 * invM - mean * mean));
+							float3 boxMin = mean - 1.25 * sigma;
+							float3 boxMax = mean + 1.25 * sigma;
+							float3 prevYCoCg = clamp(SSR::RGBToYCoCg(prevComp), boxMin, boxMax);
+							clippedComp = max(0.0, SSR::YCoCgToRGB(prevYCoCg));
+						}
+
+						// Responsive ~3-frame effective blend (estimate: 0.28..0.55 driven by TemporalStability).
+						float currW = lerp(0.55, 0.28, saturate(FilterParams.w));
+						float blendedA = lerp(clippedA, avgA, currW);
+						float3 blendedPremultComp = lerp(clippedComp * clippedA, avgComp * avgA, currW);
+						avgA = blendedA;
+						avgComp = (blendedA > 1e-4) ? (blendedPremultComp / blendedA) : 0.0;
 					}
-
-					// Responsive ~3-frame effective blend (estimate: 0.28..0.55 driven by TemporalStability).
-					float currW = lerp(0.55, 0.28, saturate(FilterParams.w));
-					float blendedA = lerp(clippedA, avgA, currW);
-					float3 blendedPremultComp = lerp(clippedComp * clippedA, avgComp * avgA, currW);
-					avgA = blendedA;
-					avgComp = (blendedA > 1e-4) ? (blendedPremultComp / blendedA) : 0.0;
 				}
 			}
 		}

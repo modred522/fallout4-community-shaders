@@ -285,10 +285,10 @@ void TryEmitBand(int2 a_tile, float3 a_tileRelM, float3 a_tileNormal, float a_ti
 	// World-space splash scale patch modulation (organic larger vs finer splash clusters).
 	const float2 scaleUv = worldMod.xy * 0.08 + float2(OpticalParams.z * 0.015, -OpticalParams.z * 0.011);
 	const float patchScale = lerp(0.74, 1.24, SplashScaleTex.SampleLevel(LinearWrapSamp, scaleUv, 0).r);
-	// Refined physical splash crown height (~5.6..10.0 cm near, scaling gently to 1.35x by 22 m):
-	// readable liquid crowns on wet planks and asphalt without overpowering dark surfaces.
-	const float distGrowth = lerp(1.0, 1.35, saturate(snapDistM / 22.0)) * a_distScaleMult;
-	const float largeHeightM = lerp(0.056, 0.100, cycH.w) * patchScale * distGrowth * SplashParams.z;
+	// Calibrated physical splash crown height (~2.8..5.2 cm near, scaling gently to 1.25x by 22 m):
+	// delicate natural liquid crowns on wet planks and asphalt without chunky white fuzz at <1 m camera height.
+	const float distGrowth = lerp(1.0, 1.25, saturate(snapDistM / 22.0)) * a_distScaleMult;
+	const float largeHeightM = lerp(0.028, 0.052, cycH.w) * patchScale * distGrowth * SplashParams.z;
 	const float4 varH = Hash4FromSeed(cycleSeed ^ 0x6C8E9CF5u);
 
 	SplashInstance inst;
@@ -419,7 +419,7 @@ VSOutput VS_RainSplash(uint a_vertexId : SV_VertexID, uint a_instanceId : SV_Ins
 		quadRight = rLen > 1e-3 ? (quadRight / rLen) : camRight;
 
 		// Subtle growth over lifetime + horizontal mirror diversity.
-		const float lifeScale = lerp(0.76, 1.18, smoothstep(0.0, 0.65, age01));
+		const float lifeScale = lerp(0.76, 1.04, smoothstep(0.0, 0.65, age01));
 		const float h = baseSizeM * lifeScale;
 		const float w = h * lerp(0.88, 1.18, seedHash);
 
@@ -480,7 +480,7 @@ VSOutput VS_RainSplash(uint a_vertexId : SV_VertexID, uint a_instanceId : SV_Ins
 
 		const float mPerPx = (2.0 * distM * invProjY) * Viewport.w;
 		const float baseHalfW = baseSizeM * 0.5;
-		const float halfW = max(baseHalfW, mPerPx * 1.15);
+		const float halfW = max(baseHalfW, mPerPx * 0.72);
 		aaScale = saturate(baseHalfW / max(halfW, 1e-6));
 		const float stretch = clamp(1.4 + speed * 2.2, 1.4, 5.5);
 		const float halfL = max(baseHalfW * stretch, halfW * 1.15);
@@ -574,9 +574,9 @@ float4 PS_RainSplash(VSOutput a_in) : SV_Target
 	float texAlpha = 0.0;
 	float lifeEnv = 1.0;
 	if (!isSmall) {
-		// Large crown splash: mipBias = -2.0 on 3-channel packed splash_droplets.dds
-		// (42% B concave water crown, 38% R sharp upward jets, 20% G tightened droplet burst).
-		const float3 rgb = SplashDropletsTex.SampleBias(LinearSampler, a_in.UV, -2.0).rgb;
+		// Large crown splash: gentle mipBias = -0.5 on 3-channel packed splash_droplets.dds
+		// (avoids sharp white spiky aliasing at close range while keeping crisp liquid droplets).
+		const float3 rgb = SplashDropletsTex.SampleBias(LinearSampler, a_in.UV, -0.5).rgb;
 		float ch = 0.0;
 		if (variantRand < 0.42) {
 			ch = rgb.b;
@@ -602,7 +602,7 @@ float4 PS_RainSplash(VSOutput a_in) : SV_Target
 	const float simTime = OpticalParams.z;
 	const float3 glimmerUvw = (1.0 - (worldM + float3(0.0, 0.0, simTime * 30.0))) * (0.10 * (0.35 + 0.65 * a_in.VariantAndOffset.y));
 	const float glimmerRaw = GlimmerVolumeTex.Sample(LinearWrapSamp, glimmerUvw).r;
-	const float glimmerSpark = saturate(glimmerRaw - 0.75) * 10.0 * OpticalParams.y;
+	const float glimmerSpark = saturate(glimmerRaw - 0.75) * 4.0 * OpticalParams.y;
 
 	const float3 viewDir = a_in.RelM / distM;
 	const float distKm = distM * 0.001;
@@ -695,16 +695,16 @@ float4 PS_RainSplash(VSOutput a_in) : SV_Target
 	//    calibrated between v4 (0.66, chalky) and v5 (0.34, too faint) so dark wet planks/asphalt show cleanly
 	//    through the body (>50% transmission even at core) while sky, streetlamps and lightning catch crisp rims.
 	const float rainRamp = smoothstep(0.002, 0.18, RainVel.w);
-	const float typeGain = isSmall ? 0.50 : 0.46;
+	const float typeGain = isSmall ? 0.36 : 0.34;
 	const float alpha = saturate(texAlpha * lifeEnv * softVis * a_in.Params.y * SplashParams.y * rainRamp * typeGain);
 	if (alpha <= 1e-4)
 		discard;
 
 	const float localLuma = dot(localLight, float3(0.2126, 0.7152, 0.0722));
-	const float3 softLocal = localLight * (1.35 / (1.0 + 0.38 * localLuma));
-	const float3 physicalIrrad = (skyAmbient * 0.58 + directLight * 0.82 + lightningLight * 1.28 + softLocal) * mediumTrans;
-	const float3 glimmer = max(physicalIrrad * 0.68, backlightGlow * 0.48) * glimmerSpark;
-	const float3 outRgb = ambientRefract * 0.64 + backlightGlow * 0.95 + physicalIrrad + glimmer;
+	const float3 softLocal = localLight * (0.42 / (1.0 + 0.85 * localLuma));
+	const float3 physicalIrrad = (skyAmbient * 0.52 + directLight * 0.76 + lightningLight * 1.10 + softLocal) * mediumTrans;
+	const float3 glimmer = max(physicalIrrad * 0.50, backlightGlow * 0.35) * glimmerSpark;
+	const float3 outRgb = ambientRefract * 0.58 + backlightGlow * 0.45 + physicalIrrad + glimmer;
 	return float4(outRgb, alpha);
 }
 #endif

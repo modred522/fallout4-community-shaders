@@ -209,18 +209,32 @@ namespace cs::render::profiling
 
 	bool InstallDeferredCompositePass()
 	{
-		// Stock composite only; feature callbacks stay outside the pass.
-		// Timestamp queries touch no bindings, so both hooks only observe.
-		static annotation::SpannedEvent event;
+		// Stock engine GPU phase spans; feature callbacks stay outside via InnermostPre/InnermostPost.
+		// Timestamp queries touch no bindings, so hooks only observe (0.000 ms overhead when profiler is idle).
+		static annotation::SpannedEvent compositeEvent;
+		static annotation::SpannedEvent prepassEvent;
+		static annotation::SpannedEvent lightsEvent;
+		static annotation::SpannedEvent imagespaceEvent;
 		constexpr auto kPass = "DeferredComposite";
+		constexpr auto kPrepassPass = "Engine::DeferredPrepass";
+		constexpr auto kLightsPass = "Engine::DeferredLights";
+		constexpr auto kImagespacePass = "Engine::Imagespace";
+
+		(void)engine::RegisterPostDeferredPrePass([] { prepassEvent.End(); }, engine::HookPriority::InnermostPost);
+		(void)engine::RegisterPreDeferredPrePass([] { prepassEvent.Begin(kPrepassPass); }, engine::HookPriority::InnermostPre);
+		(void)engine::RegisterPostDeferredLightsImpl([] { lightsEvent.End(); }, engine::HookPriority::InnermostPost);
+		(void)engine::RegisterPreDeferredLightsImpl([] { lightsEvent.Begin(kLightsPass); }, engine::HookPriority::InnermostPre);
+		(void)engine::RegisterPostImagespace([] { imagespaceEvent.End(); }, engine::HookPriority::InnermostPost);
+		(void)engine::RegisterPreImagespace([] { imagespaceEvent.Begin(kImagespacePass); }, engine::HookPriority::InnermostPre);
+
 		return engine::RegisterPostDeferredComposite(
 				   [] {
-					   event.End();
+					   compositeEvent.End();
 				   },
 				   engine::HookPriority::InnermostPost) &&
 		       engine::RegisterPreDeferredComposite(
 				   [] {
-					   event.Begin(kPass);
+					   compositeEvent.Begin(kPass);
 				   },
 				   engine::HookPriority::InnermostPre);
 	}

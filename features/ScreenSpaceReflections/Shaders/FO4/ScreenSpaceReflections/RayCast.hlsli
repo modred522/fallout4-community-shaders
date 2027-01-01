@@ -174,8 +174,9 @@ namespace SSR
 
 		// Resolution-proportional pass-through stride keeps 1440p/4K foreground crossing (3rd-person player,
 		// curbs, grass tufts, shoreline rocks) within the same step budget as 1080p.
-		uint maxSteps = maxStepsOverride > 0u ? maxStepsOverride : (isWater ? max((uint)RayParams.x * 2u, 96u) : max((uint)RayParams.x, 64u));
+		// Scale 4K water ray budget with resScale so crossing foreground ship/wave occluders never exhausts steps!
 		float resScale = max(RenderDim.y / 1080.0, 1.0);
+		uint maxSteps = maxStepsOverride > 0u ? maxStepsOverride : (isWater ? max((uint)(RayParams.x * 2.0 * resScale), 160u) : max((uint)RayParams.x, 64u));
 		int maxMip = (int)HiZInfo.z;
 		int mip = clamp(startMip, 0, maxMip);
 		uint clearStreak = 0u;
@@ -287,7 +288,10 @@ namespace SSR
 				float2 hitUV = saturate(hitPos.xy * RenderDim.zw);
 				float2 edgeDist = min(hitUV, 1.0 - hitUV);
 				// UE 5.6 ComputeHitVignetteFromScreenPos rectangular smooth vignette.
-				float edgeX = smoothstep(0.0, max(FilterParams.y, 1e-3), edgeDist.x);
+				// Use a tighter horizontal margin on water (2.5% = ~96 px at 4K instead of ~307 px) so coastal rocks
+				// near screen edges do not prematurely dissolve into blinding sunset sky.
+				float edgeFadeX = isWater ? min(max(FilterParams.y, 1e-3), 0.025) : max(FilterParams.y, 1e-3);
+				float edgeX = smoothstep(0.0, edgeFadeX, edgeDist.x);
 				float edgeY = smoothstep(0.0, max(FilterParams.z, 1e-3), edgeDist.y);
 				float3 hitVS = ReconstructViewPos(hitUV, cellMinZ);
 				float hitDistUnits = length(hitVS - originVS);
@@ -311,11 +315,12 @@ namespace SSR
 			}
 
 			// Thin foreground pass-through: deltaM > thicknessM means the ray passed behind a foreground occluder
-			// (player body/grass/curb/railing/post/rock). Scale stride proportionally to render height (resScale) so
-			// 1440p/4K crosses foreground occluders in the same step budget as 1080p without exhausting maxSteps.
+			// (player body/grass/curb/railing/post/rock). Cap water stride tighter (<= 6*resScale px) so ship/rock
+			// silhouettes never skip 24 px into coarse 8 px staircase blocks.
 			tPrev = t;
 			if (deltaM > thicknessM) {
-				float stridePx = min(2.0 * resScale * exp2((float)min(passThruRun, 2u)), 12.0 * resScale);
+				float maxPassPx = isWater ? (6.0 * resScale) : (12.0 * resScale);
+				float stridePx = min(2.0 * resScale * exp2((float)min(passThruRun, 2u)), maxPassPx);
 				passThruRun++;
 				t = min(max(tNext, t + tPixel * stridePx), tMax);
 			} else {

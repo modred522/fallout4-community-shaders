@@ -29,6 +29,9 @@
 #include "RE/B/BSRenderPass.h"
 #include "RE/N/NiRTTI.h"
 
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+
 #include <algorithm>
 #include <bit>
 #include <cstring>
@@ -70,15 +73,38 @@ namespace cs::features
 			}
 		}
 
-		// FO4: _s / *_orm.dds alpha format marks parallax eligibility; skip object LOD and decals/overlays.
+		// FO4: _s / *_orm.dds alpha format + async mip-2 height-variance probe marks parallax eligibility;
+		// skips non-POM pass flags (grass/alpha-test/skin/hair/eye/face/LOD), decals/overlays, and 4K texture packs
+		// whose BC7/BC3 _s.dds stores a flat constant alpha.
 		bool IsParallaxEligible(engine::PrepassDrawContext& a_draw) noexcept
 		{
 			auto* pass = a_draw.pass;
-			if (a_draw.InObjectLOD() || engine::IsOverlayShape(pass))
+			if (!pass || a_draw.InObjectLOD() || engine::IsOverlayShape(pass))
+				return false;
+			constexpr std::uint32_t kNonPomFlags =
+				engine::prepass_technique::kLandscape |
+				engine::prepass_technique::kLodLandscape |
+				engine::prepass_technique::kModelSpaceNormals |
+				engine::prepass_technique::kGrass |
+				engine::prepass_technique::kAlphaTest |
+				engine::prepass_technique::kSkinTint |
+				engine::prepass_technique::kHair |
+				engine::prepass_technique::kEye |
+				engine::prepass_technique::kFace |
+				engine::prepass_technique::kTessellateDispHeight |
+				engine::prepass_technique::kDismembermentMeatCuff |
+				engine::prepass_technique::kPipboyScreen |
+				engine::prepass_technique::kMenuScreen;
+			if ((pass->passEnum & kNonPomFlags) != 0u)
 				return false;
 			const auto* property = netimmerse_cast<RE::BSLightingShaderProperty*>(pass->GetShaderProperty());
 			const auto* material = property ? static_cast<const RE::BSLightingShaderMaterialBase*>(property->material) : nullptr;
-			return material && HasAlphaChannel(engine::GetTextureFormat(material->smoothnessSpecMaskTexture.get()));
+			if (!material || !HasAlphaChannel(engine::GetTextureFormat(material->smoothnessSpecMaskTexture.get())))
+				return false;
+			if (auto* pbr = VanillaPBR::GetSingleton()) {
+				return pbr->TerrainTextureHasRealHeight(material->smoothnessSpecMaskTexture.get());
+			}
+			return true;
 		}
 
 		void PrepassSetupObserver(RE::BSShader* a_shader, RE::BSRenderPass* a_pass) noexcept
@@ -159,6 +185,156 @@ namespace cs::features
 			if (SUCCEEDED(a_device->CreateBuffer(&desc, nullptr, _terrainLayerDynamicCB.put())))
 				cs::render::annotation::SetName(_terrainLayerDynamicCB.get(), "VanillaPBR/TerrainLayerDraw.CB");
 		}
+		if (!_terrainAlphaProbeCS) {
+			// Probes both lowest-mip mean (< 254.5/255 matching DFPrepass::HeightScaleOf) AND 16 golden-ratio
+			// samples at mip 2 for real height relief (maxA - minA > 2.5/255), cleanly rejecting 4K texture packs
+			// whose BC7/BC3 _s.dds carries flat constant alpha (0.0, 0.5, or quantized 1.0) while keeping periodic
+			// brick/plank/cobble heightmaps 100% intact!
+			static constexpr char kProbeHlsl[] =
+				"Texture2D<float4> SrcTex : register(t0);\n"
+				"SamplerState LinearClamp : register(s0);\n"
+				"RWTexture2D<unorm float> OutAlpha : register(u0);\n"
+				"cbuffer ProbeCB : register(b0) { uint Slot; uint3 Pad; };\n"
+				"[numthreads(1, 1, 1)]\n"
+				"void main() {\n"
+				"    uint w = 0, h = 0, mips = 1;\n"
+				"    SrcTex.GetDimensions(0, w, h, mips);\n"
+				"    if ((max(w, h) >> (mips - 1u)) > 4u) {\n"
+				"        OutAlpha[int2(Slot & 255u, 0)] = 0.0;\n"
+				"        return;\n"
+				"    }\n"
+				"    float meanA = SrcTex.SampleLevel(LinearClamp, 0.5, mips - 1u).a;\n"
+				"    if (meanA >= 254.5 / 255.0) {\n"
+				"        OutAlpha[int2(Slot & 255u, 0)] = 0.0;\n"
+				"        return;\n"
+				"    }\n"
+				"    uint probeMip = min(2u, mips - 1u);\n"
+				"    float minA = 1.0;\n"
+				"    float maxA = 0.0;\n"
+				"    [unroll] for (uint i = 0u; i < 16u; ++i) {\n"
+				"        float2 uv = float2(frac(0.5 + float(i) * 0.754877666), frac(0.5 + float(i) * 0.569840291)) * 0.94 + 0.03;\n"
+				"        float a = SrcTex.SampleLevel(LinearClamp, uv, probeMip).a;\n"
+				"        minA = min(minA, a);\n"
+				"        maxA = max(maxA, a);\n"
+				"    }\n"
+				"    OutAlpha[int2(Slot & 255u, 0)] = ((maxA - minA) > (2.5 / 255.0)) ? 1.0 : 0.0;\n"
+				"}\n";
+			Microsoft::WRL::ComPtr<ID3DBlob> bc;
+			if (SUCCEEDED(D3DCompile(kProbeHlsl, sizeof(kProbeHlsl) - 1, "TerrainAlphaProbeCS", nullptr, nullptr,
+					"main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, bc.GetAddressOf(), nullptr)) &&
+				bc) {
+				if (SUCCEEDED(a_device->CreateComputeShader(bc->GetBufferPointer(), bc->GetBufferSize(), nullptr, _terrainAlphaProbeCS.put()))) {
+					cs::render::annotation::SetName(_terrainAlphaProbeCS.get(), "VanillaPBR/TerrainAlphaProbe.CS");
+				}
+			}
+			const D3D11_BUFFER_DESC cbDesc{
+				.ByteWidth = 16u,
+				.Usage = D3D11_USAGE_DYNAMIC,
+				.BindFlags = D3D11_BIND_CONSTANT_BUFFER,
+				.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE
+			};
+			(void)a_device->CreateBuffer(&cbDesc, nullptr, _terrainAlphaProbeCB.put());
+			const D3D11_TEXTURE2D_DESC texDesc{
+				.Width = 256u,
+				.Height = 1u,
+				.MipLevels = 1u,
+				.ArraySize = 1u,
+				.Format = DXGI_FORMAT_R8_UNORM,
+				.SampleDesc = { 1u, 0u },
+				.Usage = D3D11_USAGE_DEFAULT,
+				.BindFlags = D3D11_BIND_UNORDERED_ACCESS
+			};
+			if (SUCCEEDED(a_device->CreateTexture2D(&texDesc, nullptr, _terrainAlphaProbeTex.put()))) {
+				(void)a_device->CreateUnorderedAccessView(_terrainAlphaProbeTex.get(), nullptr, _terrainAlphaProbeUAV.put());
+			}
+			auto stDesc = texDesc;
+			stDesc.Usage = D3D11_USAGE_STAGING;
+			stDesc.BindFlags = 0u;
+			stDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			(void)a_device->CreateTexture2D(&stDesc, nullptr, _terrainAlphaProbeStaging.put());
+		}
+	}
+
+	void VanillaPBR::UpdateTerrainAlphaProbes(ID3D11DeviceContext* a_context) noexcept
+	{
+		if (!a_context || !_terrainAlphaProbeCS || !_terrainAlphaProbeCB || !_terrainAlphaProbeUAV || !_terrainAlphaProbeStaging)
+			return;
+		if (_terrainProbePending) {
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			if (SUCCEEDED(a_context->Map(_terrainAlphaProbeStaging.get(), 0u, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped))) {
+				const auto* row = static_cast<const std::uint8_t*>(mapped.pData);
+				for (std::size_t i = 0; i < _inFlightTerrainProbes.size() && i < 256u; ++i) {
+					// Probe outputs 1.0 (255) when real height variance exists, 0.0 (0) when flat/opaque/no-height.
+					_terrainAlphaCache[_inFlightTerrainProbes[i]] = (row[i] >= 128u) ? TerrainAlphaState::kHasHeight : TerrainAlphaState::kNoHeight;
+				}
+				a_context->Unmap(_terrainAlphaProbeStaging.get(), 0u);
+				_inFlightTerrainProbes.clear();
+				_terrainProbePending = false;
+			}
+		}
+		if (_terrainProbePending || _pendingTerrainProbes.empty())
+			return;
+		auto* samp = render::GetLinearClampSampler();
+		if (!samp)
+			return;
+
+		const std::size_t count = (std::min<std::size_t>)(_pendingTerrainProbes.size(), 256u);
+		_inFlightTerrainProbes.clear();
+		_inFlightTerrainProbes.reserve(count);
+		{
+			engine::ComputeOMScope scope(a_context, 1u, 1u, 1u, 1u);
+			ID3D11Buffer* cb = _terrainAlphaProbeCB.get();
+			ID3D11UnorderedAccessView* uav = _terrainAlphaProbeUAV.get();
+			a_context->CSSetShader(_terrainAlphaProbeCS.get(), nullptr, 0u);
+			a_context->CSSetConstantBuffers(0u, 1u, &cb);
+			a_context->CSSetSamplers(0u, 1u, &samp);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, &uav, nullptr);
+			for (std::size_t i = 0; i < count; ++i) {
+				auto& [key, srv] = _pendingTerrainProbes[i];
+				if (!srv)
+					continue;
+				const std::uint32_t cbData[4]{ static_cast<std::uint32_t>(_inFlightTerrainProbes.size()), 0u, 0u, 0u };
+				if (SUCCEEDED(engine::WriteDiscard(a_context, _terrainAlphaProbeCB.get(), cbData))) {
+					ID3D11ShaderResourceView* s = srv.get();
+					a_context->CSSetShaderResources(0u, 1u, &s);
+					a_context->Dispatch(1u, 1u, 1u);
+					_inFlightTerrainProbes.push_back(key);
+				}
+			}
+			ID3D11ShaderResourceView* nullSrv = nullptr;
+			ID3D11UnorderedAccessView* nullUav = nullptr;
+			a_context->CSSetShaderResources(0u, 1u, &nullSrv);
+			a_context->CSSetUnorderedAccessViews(0u, 1u, &nullUav, nullptr);
+			a_context->CSSetShader(nullptr, nullptr, 0u);
+		}
+		_pendingTerrainProbes.erase(_pendingTerrainProbes.begin(), _pendingTerrainProbes.begin() + static_cast<std::ptrdiff_t>(count));
+		if (!_inFlightTerrainProbes.empty()) {
+			a_context->CopyResource(_terrainAlphaProbeStaging.get(), _terrainAlphaProbeTex.get());
+			_terrainProbePending = true;
+		}
+	}
+
+	bool VanillaPBR::TerrainTextureHasRealHeight(const RE::NiTexture* a_specTex) noexcept
+	{
+		if (!a_specTex || !HasAlphaChannel(engine::GetTextureFormat(a_specTex)))
+			return false;
+		const auto* rt = a_specTex->rendererTexture;
+		auto* srv = rt ? reinterpret_cast<ID3D11ShaderResourceView*>(rt->srView) : nullptr;
+		if (!srv || !_terrainAlphaProbeCS)
+			return true;
+		if (_terrainAlphaCache.size() > 8192u) {
+			_terrainAlphaCache.clear();
+		}
+		if (const auto it = _terrainAlphaCache.find(srv); it != _terrainAlphaCache.end()) {
+			return it->second != TerrainAlphaState::kNoHeight;
+		}
+		_terrainAlphaCache.emplace(srv, TerrainAlphaState::kPending);
+		if (_pendingTerrainProbes.size() < 256u) {
+			winrt::com_ptr<ID3D11ShaderResourceView> ref;
+			ref.copy_from(srv);
+			_pendingTerrainProbes.emplace_back(srv, std::move(ref));
+		}
+		return true;  // Conservative default during 2-frame async probe -> zero visual pop!
 	}
 
 	void VanillaPBR::OnD3D11Ready(IDXGIAdapter*, ID3D11Device* a_device)
@@ -217,7 +393,7 @@ namespace cs::features
 			if (!specTex[i] && !diffTex[i])
 				continue;
 			const float code = vanilla_pbr::PbrMaterialRegistry::ClassifyLandscapeLayer(specTex[i], diffTex[i]);
-			const float hasHeight = (specTex[i] && HasAlphaChannel(engine::GetTextureFormat(specTex[i]))) ? 1.0f : 0.0f;
+			const float hasHeight = TerrainTextureHasRealHeight(specTex[i]) ? 1.0f : 0.0f;
 			cb.LayerCodes[i] = code;
 			cb.LayerHasHeight[i] = hasHeight;
 			if (code != 0.0f || hasHeight != 0.0f)
@@ -256,6 +432,13 @@ namespace cs::features
 			_albedoSnapW = 0u;
 			_albedoSnapH = 0u;
 			_albedoSnapFmt = DXGI_FORMAT_UNKNOWN;
+			_terrainAlphaCache.clear();
+			_pendingTerrainProbes.clear();
+			_inFlightTerrainProbes.clear();
+			_terrainProbePending = false;
+		}
+		if (IsEnabled()) {
+			UpdateTerrainAlphaProbes(context);
 		}
 		if (_reloadOverridesQueued.exchange(false, std::memory_order_acq_rel)) {
 			registry->ScanDirectory(std::filesystem::path(kPbrOverridesDir), Log());

@@ -3185,9 +3185,6 @@ namespace cs::features
 				if (a_subPatch) {
 					defs.emplace_back("BSWATER_SUBPATCH_INSTANCING", "1");
 					defs.emplace_back("SUBPATCH_ID_OFFSET", a_idOffset);
-					if (isSslrRayPass) {
-						defs.emplace_back("BSWATER_TESS_HALF_RES", "1");
-					}
 				}
 				return defs;
 			};

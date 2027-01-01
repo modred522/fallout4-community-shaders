@@ -123,10 +123,11 @@ namespace FO4SunCascadeShadow
 		float radiusTexels = (primaryCascade == 0u) ? 1.6 : 1.2;
 		float2 radiusUV = invTexSize * radiusTexels;
 		float shadow = 0.0;
+		float primaryBias = (primaryCascade == 0u) ? 0.00025 : 0.00035;
 		[unroll] for (uint i = 0u; i < 4u; ++i)
 		{
 			float2 offsetUV = mul(rot, kWaterVogelOffsets[i]) * radiusUV;
-			shadow += SampleSlicePCF(primaryCascade, float3(posLS.xy + offsetUV, posLS.z), texSize, invTexSize, LinearSampler, 0.0005);
+			shadow += SampleSlicePCF(primaryCascade, float3(posLS.xy + offsetUV, posLS.z), texSize, invTexSize, LinearSampler, primaryBias);
 		}
 		shadow *= 0.25;
 
@@ -136,10 +137,11 @@ namespace FO4SunCascadeShadow
 			float3 posLS2 = mul(data.ShadowProj[secondaryCascade], float4(positionAbsWS, 1.0)).xyz;
 			float2 radiusUV2 = invTexSize * ((secondaryCascade == 0u) ? 1.6 : 1.2);
 			float shadow2 = 0.0;
+			float secondaryBias = (secondaryCascade == 0u) ? 0.00025 : 0.00035;
 			[unroll] for (uint j = 0u; j < 4u; ++j)
 			{
 				float2 offsetUV = mul(rot, kWaterVogelOffsets[j]) * radiusUV2;
-				shadow2 += SampleSlicePCF(secondaryCascade, float3(posLS2.xy + offsetUV, posLS2.z), texSize, invTexSize, LinearSampler, 0.0005);
+				shadow2 += SampleSlicePCF(secondaryCascade, float3(posLS2.xy + offsetUV, posLS2.z), texSize, invTexSize, LinearSampler, secondaryBias);
 			}
 			shadow2 *= 0.25;
 			shadow = lerp(shadow, shadow2, smoothstep(0.0, 1.0, cascadeSelect));

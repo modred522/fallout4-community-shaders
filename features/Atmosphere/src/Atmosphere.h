@@ -223,6 +223,13 @@ namespace cs::features
 		winrt::com_ptr<ID3D11ShaderResourceView> _aerialShaftsSRV, _farFogSRV;
 		winrt::com_ptr<ID3D11UnorderedAccessView> _aerialShaftsUAV, _farFogUAV;
 		bool _bsmValid = false;
+		bool _bsmCached = false;
+		std::int32_t _bsmLastTexelR = 0;
+		std::int32_t _bsmLastTexelU = 0;
+		DirectX::XMFLOAT3 _bsmLastSun{};
+		float _bsmLastOpacity = -1.0f;
+		float _bsmLastCoverage = -1.0f;
+		std::uint32_t _bsmAgeFrames = 0u;
 		std::atomic_bool _farShaftsValid{ false };
 		// Aerial perspective reach (km): FO4's farthest LOD views stay within it.
 		static constexpr float kAerialDistance = 24.0f;

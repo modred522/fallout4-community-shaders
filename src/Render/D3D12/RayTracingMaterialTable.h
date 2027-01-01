@@ -50,14 +50,14 @@ namespace cs::render::d3d12
 	};
 	static_assert(sizeof(RtMaterialSummary) == 64);
 
-	// Compact DXR material summary table (64 B/entry) + on-demand 128x128 R8_UNORM alpha cutout atlas
-	// (512 slices max = 8 MiB total; batched 256 diffuse thumbs + 16 alpha tiles/frame; NEVER copies opaque DDS textures).
+	// Compact DXR material summary table (64 B/entry) + on-demand 128x128 R8_UNORM mip-filtered alpha cutout atlas
+	// (256 slices max = 4 MiB total — L2-cache friendly while 4x denser than 64x64; batched 256 diffuse thumbs + 16 alpha tiles/frame).
 	class RayTracingMaterialTable
 	{
 	public:
 		static constexpr std::uint32_t kMaxMaterials = 8192u;
 		static constexpr std::uint32_t kAlphaTileSize = 128u;
-		static constexpr std::uint32_t kMaxAlphaSlices = 512u;
+		static constexpr std::uint32_t kMaxAlphaSlices = 256u;
 		static constexpr std::uint32_t kAlphaStagingSlices = 16u;
 		static constexpr std::uint32_t kAlbedoReadbackSlots = 2u;
 

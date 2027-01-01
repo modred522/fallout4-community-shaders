@@ -8,12 +8,17 @@
 #include <array>
 #include <dxgiformat.h>
 #include <optional>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 #include <winrt/base.h>
 
 struct ID3D11Buffer;
+struct ID3D11ComputeShader;
 struct ID3D11DeviceContext;
 struct ID3D11ShaderResourceView;
 struct ID3D11Texture2D;
+struct ID3D11UnorderedAccessView;
 
 namespace RE
 {
@@ -52,12 +57,14 @@ namespace cs::features
 
 		void OnPrepassSetupGeometry(RE::BSShader* a_shader, RE::BSRenderPass* a_pass) noexcept;
 		void OnPrepassRestoreGeometry(RE::BSShader* a_shader, RE::BSRenderPass* a_pass) noexcept;
+		[[nodiscard]] bool TerrainTextureHasRealHeight(const RE::NiTexture* a_specTex) noexcept;
 
 	private:
 		bool ValidateInjectionPrerequisites(std::string&) override;
 		[[nodiscard]] bool ParallaxShadowsActive() const noexcept;
 		void OnPreDeferredComposite();
 		void EnsureTerrainLayerBuffers(ID3D11Device* a_device);
+		void UpdateTerrainAlphaProbes(ID3D11DeviceContext* a_context) noexcept;
 		void BindPrepassInputs(ID3D11DeviceContext* a_context) const;
 		void BindDirectInputs(ID3D11DeviceContext* a_context) const;
 		void BindCompositeInputs(ID3D11DeviceContext* a_context) const;
@@ -78,6 +85,23 @@ namespace cs::features
 		ID3D11Buffer* _activeTerrainLayerCB = nullptr;
 		TerrainPbrLayerCB _lastTerrainLayerCB{};
 		bool _hasLastTerrainLayerCB = false;
+		// v1.1: Async lowest-mip alpha probe for BC7/BC3 terrain _s.dds (matches DFPrepass HeightScaleOf 1:1,
+		// eliminating wasted EMAT TBN/WarpingFix/4xHeightScaleOf on 4K packs with flat 1.0 alpha).
+		enum class TerrainAlphaState : std::uint8_t
+		{
+			kPending = 0,
+			kNoHeight = 1,
+			kHasHeight = 2
+		};
+		winrt::com_ptr<ID3D11ComputeShader> _terrainAlphaProbeCS;
+		winrt::com_ptr<ID3D11Buffer> _terrainAlphaProbeCB;
+		winrt::com_ptr<ID3D11Texture2D> _terrainAlphaProbeTex;
+		winrt::com_ptr<ID3D11UnorderedAccessView> _terrainAlphaProbeUAV;
+		winrt::com_ptr<ID3D11Texture2D> _terrainAlphaProbeStaging;
+		std::unordered_map<const ID3D11ShaderResourceView*, TerrainAlphaState> _terrainAlphaCache;
+		std::vector<std::pair<const ID3D11ShaderResourceView*, winrt::com_ptr<ID3D11ShaderResourceView>>> _pendingTerrainProbes;
+		std::vector<const ID3D11ShaderResourceView*> _inFlightTerrainProbes;
+		bool _terrainProbePending = false;
 		std::atomic_bool _reloadOverridesQueued{ false };
 	};
 }
