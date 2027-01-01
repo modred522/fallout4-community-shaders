@@ -9,12 +9,12 @@
 - **Mod Name（标题）**：`Commonwealth Shaders`
 - **Category（分类）**：`Visuals and Graphics`（或 `Shaders / Lighting`，Fallout 4 N网主分类为 **Visuals and Graphics**）
 - **Version（版本号）**：`1.0.0`
-- **Brief Overview（简介，限 250 字符，当前 235 字符）**：
+- **Brief Overview（简介，限 250 字符，当前 244 字符）**：
   ```text
-  Next-gen physical rendering overhaul, optional DXR 1.1 hardware ray tracing, volumetric clouds/water/rain, Unified PBR, and GPU-driven Scene Engine for Fallout 4 (OG/NG/AE) — standalone F4SE plugin with built-in Shift+F2 panel.
+  Next-gen physical rendering overhaul, GPU-driven Scene Engine replacing broken Precombines/Previs in real time, optional DXR 1.1 ray tracing, volumetric sky/water/rain & Unified PBR for Fallout 4 (OG/NG/AE) — single F4SE DLL with Shift+F2 panel.
   ```
 - **Recommended Tags（推荐标签）**：
-  `Shaders`, `Graphics`, `Lighting`, `Ray Tracing`, `Water`, `Weather`, `Volumetric Clouds`, `PBR`, `F4SE`, `Performance`, `High FPS`, `Night Vision`, `Thermal Vision`, `English`, `Chinese`
+  `Shaders`, `Graphics`, `Lighting`, `Ray Tracing`, `Performance`, `Optimization`, `Precombines`, `Previs`, `Water`, `Weather`, `Volumetric Clouds`, `PBR`, `F4SE`, `High FPS`, `Night Vision`, `Thermal Vision`, `English`, `Chinese`
 - **Description（正文）**：直接完整复制 [`docs/nexus/description.bbcode`](description.bbcode) 全部内容（上传完宣传片到 YouTube 后，把第 6 行替换成 `[youtube]你的视频ID[/youtube]`）。
 
 ---
@@ -54,7 +54,7 @@ Only 7 optional upper-altitude zenith cloud mask textures (in Data\Shaders\FO4\A
 - **Archive**：`CommonwealthShaders_v1.0.0_<short_hash>.zip`
 - **File Description（可直接粘贴）**：
   ```text
-  Complete GPL-3.0 open-license release for Fallout 4 OG (1.10.163), NG (1.10.984), and AE (1.11.240) in a single DLL. Includes all 28 signed-off visual & engine modules, CWMeshBaker.exe, precompiled SM6.6 DX12/DXR shaders, procedural cloud/rain/water/puddle assets, creative film LUTs, built-in Shift+F2 bilingual panel, upper cloud sheets (HighClouds), and weather packs. No ESP/ESM file. Mutually exclusive with official FO4CommunityShaders.dll and ENB.
+  Complete GPL-3.0 open-license release for Fallout 4 OG (1.10.163), NG (1.10.984), and AE (1.11.240) in a single DLL. Includes all 28 signed-off visual & engine modules — including the GPU-driven Scene Engine that replaces broken Precombines/Previs with live two-phase Hi-Z culling, GPU cluster batching & runtime Havok static compounding — plus CWMeshBaker.exe, precompiled SM6.6 DX12/DXR shaders, procedural cloud/rain/water/puddle assets, creative film LUTs, built-in Shift+F2 bilingual panel, HighClouds, and weather packs. No ESP/ESM file. Mutually exclusive with official FO4CommunityShaders.dll and ENB.
   ```
 
 ### Optional File 1（可选：内置超分与帧生成运行库）
@@ -112,7 +112,7 @@ v1.0.0 — Initial Nexus Mods Release (OG 1.10.163 / NG 1.10.984 / AE 1.11.240)
 - Lighting, GI & Optional DXR 1.1 Ray Tracing: 3-cascade DDGI with solid-voxel wall occlusion, VB-GTAO, Hi-Z SSR, Light Limit Fix for effects/water/glass, plus opt-in D3D12 DXR 1.1 hardware ray tracing (sun/local soft shadows including dynamic actors & power armor/furniture props, multi-bounce RTGI with radiance cache, and GGX hardware reflections).
 - Water & Precipitation: Single Layer Water optics, 512x512 GPU FFT ocean waves with hardware tessellation, 3D Cnoidal surf, universal watershed river flow & 3-phase foam, 60 Hz interactive wading ripples, 3D splashes, mip-filtered horizon ocean cloud reflections, 3D rain streaks/curtains, porous wetness, and 4-layer puddles.
 - Materials, Foliage & Characters: Unified GGX PBR (VanillaPBR L0/L1/L2 + 3D POM), dual-pass physical glass, Burley skin SSS, anisotropic hair, TwoSidedBxDF backlit foliage, and 256x256 grass/shrub bend & wind fields.
-- Scene Engine & Performance: CWMeshBaker.exe v3 distant meshlets (under 256 MiB with full NormalAtlas & crisp window cutouts), distant grass & terrain PBR, built-in High-FPS Physics Fix with cloth/hair wind stabilization, runtime Havok static compounding, vanilla engine CPU optimizations, and VRAM governor.
+- Scene Engine & Precombine/Previs Replacement: Live GPU two-phase SharedHiZ occlusion culling (BypassVanillaPrecombine), 64-triangle GPU cluster Z-prepass / Unified PBR G-Buffer / 3-cascade sun shadows, front-end CPU scene-graph pruning, runtime Havok StaticPhysicsCompound for uncombined cells, CWMeshBaker.exe v3 distant meshlets (under 256 MiB with full NormalAtlas & crisp window cutouts), distant grass & terrain PBR, built-in High-FPS Physics Fix with cloth/hair wind stabilization, vanilla engine CPU optimizations, and VRAM governor.
 - Post Processing, Tactical Optics & UI: Post-DoF Exposure Fusion local exposure, clean bokeh DoF, 7 open-license cinema/film LUTs, Gen 3+ Night Vision & hardware-stencil-coupled LWIR Thermal / ENVG-B Fusion, bilingual Shift+F2 panel with CJK IME, Performance/High/Ultra presets, Vanilla A/B comparison, and one-click Bug Report export.
 ```
 
