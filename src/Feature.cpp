@@ -324,8 +324,10 @@ namespace cs
 			if (!prepared)
 				return false;
 			std::array transaction{ std::move(*prepared) };
-			if (settings::ApplyPreparedLiveSettings(transaction))
+			if (settings::ApplyPreparedLiveSettings(transaction)) {
+				PresetManager::Get().MarkModified(a_feature);
 				return true;
+			}
 			a_error = "the changes are live but could not be saved";
 		} catch (const std::exception& error) {
 			a_error = error.what();

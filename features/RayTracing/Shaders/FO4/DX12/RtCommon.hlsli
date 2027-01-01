@@ -13,6 +13,7 @@ static const uint kInvalidAlphaSlice = 0xFFFFu;
 static const uint kLinearWrapSampler = 3u;
 static const uint kLinearClampSampler = 1u;
 static const uint kRtMaskNonShadowCaster = 1u << 6;  // Matches RayTracingScene.h kRtMaskNonShadowCaster
+static const uint kRtMatTwoSided = 1u << 0;          // Matches RayTracingMaterialTable.h kRtMatTwoSided
 static const uint kRtMatFoliage = 1u << 2;           // Matches RayTracingMaterialTable.h kRtMatFoliage
 
 // LightLimitFix LightFlags bits (matches LightData.h)
@@ -156,10 +157,95 @@ struct RtCacheSlot
 	uint KeyHi;
 	uint LastUsedFrame;
 	uint FlagsAndHist;       // [0..15]=historyCount, [16..23]=openStreak, [24]=closedFlag
-	float4 AnchorPosAndPad;  // xyz = absolute world anchor pos, w = normalFaceIdx
+	float4 AnchorPosAndPad;  // xyz = absolute world anchor pos, w = asfloat(PackOctNormal16x2(surfaceNormalWS))
 	float4 SamplePosAndPad;  // xyz = latest surface pos offered by hit, w = valid (0/1)
 	float4 RadianceAndPad;   // rgb = cosine-weighted incoming indirect irradiance, w = variance
 };
+
+// Pure GPL-3.0 ReSTIR GI compact 32-byte spatio-temporal reservoir (Ouyang et al. 2021).
+// Stored per active GI texel; VRAM Guard L2+ auto-retires these buffers cleanly (0 MiB).
+struct RtGiReservoir
+{
+	float3 SamplePosAbs;        // absolute world-space secondary hit point
+	float HitDist;              // primary ray distance in FO4 units (0.0 on sky miss / empty reservoir)
+	uint RadRG;                 // f32tof16(rad.r) | (f32tof16(rad.g) << 16)
+	uint RadBAndW;              // f32tof16(rad.b) | (f32tof16(W) << 16)
+	uint PackedHitNormal;       // PackOctNormal16x2(hitNormalWS) for Jacobian cos_q
+	uint PackedSurfNormalAndM;  // [0..15]=PackOctNormal8x2(surfNormalWS), [16..31]=sample count M
+};
+
+uint PackOctNormal16x2(float3 n)
+{
+	float lenSq = dot(n, n);
+	n = (lenSq > 1e-10) ? (n * rsqrt(lenSq)) : float3(0.0, 0.0, 1.0);
+	float sum = abs(n.x) + abs(n.y) + abs(n.z);
+	n = (sum > 1e-6) ? (n / sum) : float3(0.0, 0.0, 1.0);
+	if (n.z < 0.0) {
+		float2 sgn = float2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+		n.xy = (1.0 - abs(n.yx)) * sgn;
+	}
+	int ix = (int)clamp(round(n.x * 32767.0), -32767.0, 32767.0);
+	int iy = (int)clamp(round(n.y * 32767.0), -32767.0, 32767.0);
+	return (asuint(ix) & 0xFFFFu) | ((asuint(iy) & 0xFFFFu) << 16u);
+}
+
+uint PackOctNormal8x2(float3 n)
+{
+	float lenSq = dot(n, n);
+	n = (lenSq > 1e-10) ? (n * rsqrt(lenSq)) : float3(0.0, 0.0, 1.0);
+	float sum = abs(n.x) + abs(n.y) + abs(n.z);
+	n = (sum > 1e-6) ? (n / sum) : float3(0.0, 0.0, 1.0);
+	if (n.z < 0.0) {
+		float2 sgn = float2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+		n.xy = (1.0 - abs(n.yx)) * sgn;
+	}
+	uint ux = (uint)clamp(round((n.x * 0.5 + 0.5) * 255.0), 0.0, 255.0);
+	uint uy = (uint)clamp(round((n.y * 0.5 + 0.5) * 255.0), 0.0, 255.0);
+	return (ux & 0xFFu) | ((uy & 0xFFu) << 8u);
+}
+
+float3 UnpackOctNormal8x2(uint packed16)
+{
+	float2 e = float2(float(packed16 & 0xFFu), float((packed16 >> 8u) & 0xFFu)) * (2.0 / 255.0) - 1.0;
+	float3 n = float3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
+	if (n.z < 0.0) {
+		float2 sgn = float2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+		n.xy = (1.0 - abs(n.yx)) * sgn;
+	}
+	float lenSq = dot(n, n);
+	return (lenSq > 1e-10) ? (n * rsqrt(lenSq)) : float3(0.0, 0.0, 1.0);
+}
+
+RtGiReservoir PackGiReservoir(float3 samplePosAbs, float hitDist, float3 rad, float W, float3 hitNormalWS, float3 surfNormalWS, uint M)
+{
+	RtGiReservoir r;
+	r.SamplePosAbs = samplePosAbs;
+	r.HitDist = hitDist;
+	float3 c = (any(isnan(rad)) || any(isinf(rad))) ? float3(0.0, 0.0, 0.0) : clamp(rad, 0.0, 32.0);
+	float safeW = (isnan(W) || isinf(W)) ? 0.0 : clamp(W, 0.0, 64.0);
+	r.RadRG = (f32tof16(c.r) & 0xFFFFu) | ((f32tof16(c.g) & 0xFFFFu) << 16u);
+	r.RadBAndW = (f32tof16(c.b) & 0xFFFFu) | ((f32tof16(safeW) & 0xFFFFu) << 16u);
+	r.PackedHitNormal = PackOctNormal16x2(hitNormalWS);
+	r.PackedSurfNormalAndM = (PackOctNormal8x2(surfNormalWS) & 0xFFFFu) | (min(M, 65535u) << 16u);
+	return r;
+}
+
+float3 UnpackReservoirRad(RtGiReservoir r)
+{
+	float3 c = float3(f16tof32(r.RadRG), f16tof32(r.RadRG >> 16u), f16tof32(r.RadBAndW));
+	return (any(isnan(c)) || any(isinf(c))) ? float3(0.0, 0.0, 0.0) : clamp(c, 0.0, 32.0);
+}
+
+float UnpackReservoirW(RtGiReservoir r)
+{
+	float w = f16tof32(r.RadBAndW >> 16u);
+	return (isnan(w) || isinf(w)) ? 0.0 : clamp(w, 0.0, 64.0);
+}
+
+uint UnpackReservoirM(RtGiReservoir r)
+{
+	return r.PackedSurfNormalAndM >> 16u;
+}
 
 // -------------------------------------------------------------------------
 // Color-space, Karis Tone Compression, & DLSS Dynamic-Resolution UV Helpers
@@ -221,19 +307,37 @@ float3 YCoCgToRGB(float3 ycocg)
 	return float3(y + co - cg, y + cg, y - co - cg);
 }
 
-// Maps normalized previous-frame render UV [0..1] into allocated texture UV (DLSS renderSize < allocSize safe!).
+// Maps normalized previous-frame render UV [0..1] into allocated RT trace texture UV with ZERO half-res drift!
+// Half-res RT texel h traces full-res pixel (h * scale) whose center sits at (h * scale + 0.5) / renderDim.
+// Inverting prevFullPx = prevUV * prevRenderDim - 0.5 -> halfPx = prevFullPx / scale + 0.5 guarantees exact
+// (h + 0.5) texel-center alignment on static cameras (mv == 0 -> 0.0000 px drift!).
 float2 PrevRenderUVToTexUV(float2 prevUV, uint2 prevRenderDim, uint scale, uint2 texAllocDim)
 {
-	float2 prevActive = max(ceil(float2(prevRenderDim) / float(max(scale, 1u))), float2(1.0, 1.0));
-	float2 clampedPx = clamp(prevUV * prevActive, float2(0.5, 0.5), prevActive - 0.5);
+	float s = float(max(scale, 1u));
+	float2 prevActive = max(ceil(float2(prevRenderDim) / s), float2(1.0, 1.0));
+	float2 prevFullPx = prevUV * max(float2(prevRenderDim), float2(1.0, 1.0)) - 0.5;
+	float2 halfPx = prevFullPx / s + 0.5;
+	float2 clampedPx = clamp(halfPx, float2(0.5, 0.5), prevActive - 0.5);
 	return clampedPx / max(float2(texAllocDim), float2(1.0, 1.0));
 }
 
 int2 PrevRenderUVToTexCoord(float2 prevUV, uint2 prevRenderDim, uint scale, uint2 texAllocDim)
 {
-	int2 prevActive = max(int2(ceil(float2(prevRenderDim) / float(max(scale, 1u)))), int2(1, 1));
+	float s = float(max(scale, 1u));
+	int2 prevActive = max(int2(ceil(float2(prevRenderDim) / s)), int2(1, 1));
 	int2 maxValid = min(prevActive, int2(texAllocDim)) - 1;
-	return clamp(int2(prevUV * float2(prevActive)), int2(0, 0), max(maxValid, int2(0, 0)));
+	float2 prevFullPx = prevUV * max(float2(prevRenderDim), float2(1.0, 1.0)) - 0.5;
+	int2 coord = int2(round(prevFullPx / s));
+	return clamp(coord, int2(0, 0), max(maxValid, int2(0, 0)));
+}
+
+// Maps normalized previous-frame render UV [0..1] into the 2x2 box-downsampled PrevSceneColor texture
+// using its exact active dimensions (ExtraSrvs2.zw) to prevent stale DLSS border leaks.
+float2 PrevSceneColorUV(float2 prevUV, uint2 activeDim, uint2 allocDim)
+{
+	float2 act = max(float2(activeDim), float2(1.0, 1.0));
+	float2 px = clamp(prevUV * act, float2(0.5, 0.5), act - 0.5);
+	return px / max(float2(allocDim), float2(1.0, 1.0));
 }
 
 // -------------------------------------------------------------------------
@@ -309,7 +413,7 @@ float3 SampleGgxVndf(float3 V_ws, float3 N_ws, float roughness, float2 u)
 	t2 = (1.0 - s) * sqrt(max(0.0, 1.0 - t1 * t1)) + s * t2;
 
 	float3 Nh = t1 * T1 + t2 * T2 + sqrt(max(0.0, 1.0 - t1 * t1 - t2 * t2)) * Vh;
-	float3 Ne = normalize(float3(alpha * Nh.x, alpha * Nh.y, max(0.0, Nh.z)));
+	float3 Ne = normalize(float3(alpha * Nh.x, alpha * Nh.y, max(1e-5, Nh.z)));
 	float3 H_ws = normalize(T * Ne.x + B * Ne.y + N_ws * Ne.z);
 	return reflect(-V_ws, H_ws);
 }
@@ -555,10 +659,26 @@ float2 ProjectWorldToPrevUV(RtFrameCB cam, float3 worldPosAbs, out float outPrev
 		dot(cam.PrevViewProj[1], float4(rel, 1.0)),
 		dot(cam.PrevViewProj[2], float4(rel, 1.0)),
 		dot(cam.PrevViewProj[3], float4(rel, 1.0)));
-	float invW = 1.0 / max(abs(clip.w), 1e-5);
-	outPrevDepth = clip.z * invW;
+	// Reject points behind or on the previous camera near plane instead of mirroring via abs(clip.w)!
+	if (clip.w <= 1e-4) {
+		outPrevDepth = 1.0;
+		return float2(-2.0, -2.0);
+	}
+	float invW = 1.0 / clip.w;
+	outPrevDepth = saturate(clip.z * invW);
 	float2 ndc = clip.xy * invW;
 	return float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+}
+
+// Projects a world-space point into the previous frame to obtain its true expected previous view-space Z,
+// preventing temporal history resets whenever the camera walks forward/backward.
+float ExpectedPrevViewZ(RtFrameCB cam, float3 worldPosAbs, float fallbackCenterZ)
+{
+	float prevHw = 0.0;
+	float2 uv = ProjectWorldToPrevUV(cam, worldPosAbs, prevHw);
+	if (uv.x < -1.5 || !IsValidWorldDepth(prevHw))
+		return fallbackCenterZ;
+	return HwDepthToViewZ(cam, prevHw);
 }
 
 // -------------------------------------------------------------------------
@@ -643,6 +763,7 @@ struct RtHitSurface
 {
 	bool hit;
 	bool isFoliage;
+	bool backFaceOccluded;
 	float t;
 	float3 worldPos;
 	float3 worldNormal;
@@ -707,17 +828,37 @@ void TraceSurface(
 	float3 objN = (objLenSq > 1e-10) ? (rawObjN * rsqrt(objLenSq)) : float3(0.0, 0.0, 1.0);
 
 	float3x4 o2w = q.CommittedObjectToWorld3x4();
+	float3 col0 = float3(o2w[0].x, o2w[1].x, o2w[2].x);
+	float3 col1 = float3(o2w[0].y, o2w[1].y, o2w[2].y);
+	float3 col2 = float3(o2w[0].z, o2w[1].z, o2w[2].z);
+	float det3 = dot(cross(col0, col1), col2);
 	float3 rawWorldN = float3(
 		dot(objN, float3(o2w[0].x, o2w[0].y, o2w[0].z)),
 		dot(objN, float3(o2w[1].x, o2w[1].y, o2w[1].z)),
 		dot(objN, float3(o2w[2].x, o2w[2].y, o2w[2].z)));
 	float worldLenSq = dot(rawWorldN, rawWorldN);
 	float3 worldN = (worldLenSq > 1e-10) ? (rawWorldN * rsqrt(worldLenSq)) : float3(0.0, 0.0, 1.0);
-	if (!q.CommittedTriangleFrontFace()) {
+	bool isFoliageMat = (mat.FlagsAndSlice.z & kRtMatFoliage) != 0u;
+	bool isTwoSidedMat = ((mat.FlagsAndSlice.z & kRtMatTwoSided) != 0u) || ((meta.FlagsAndKind & (1u << 4)) != 0u);
+	// Account for mirrored FO4 NIF transforms (det3 < 0) before testing back-face occlusion!
+	bool frontFace = (det3 < 0.0) ? !q.CommittedTriangleFrontFace() : q.CommittedTriangleFrontFace();
+	if (!frontFace) {
 		worldN = -worldN;
+		if (!isTwoSidedMat && !isFoliageMat) {
+			// Single-sided architectural back-face (inside hollow cliff / thin wall): occlude light leaks cleanly.
+			outHit.worldNormal = worldN;
+			outHit.isFoliage = false;
+			outHit.backFaceOccluded = true;
+			outHit.albedo = float3(0.0, 0.0, 0.0);
+			outHit.emissive = float3(0.0, 0.0, 0.0);
+			outHit.roughness = 1.0;
+			outHit.metallic = 0.0;
+			return;
+		}
 	}
 	outHit.worldNormal = worldN;
-	outHit.isFoliage = (mat.FlagsAndSlice.z & kRtMatFoliage) != 0u;
+	outHit.isFoliage = isFoliageMat;
+	outHit.backFaceOccluded = false;
 	outHit.albedo = mat.AlbedoRoughness.rgb;
 	outHit.roughness = mat.AlbedoRoughness.a;
 	outHit.emissive = mat.EmissiveMetallic.rgb;
@@ -910,11 +1051,14 @@ float EvaluateWorldLightAttenuationNoNdotL(
 
 	// Optional spotlight cone attenuation (exact match to LightLimitFix ConeData & GISurfaceRelightCS.hlsl:470)
 	if (cone.Exponent > 0.0) {
-		float cosAngle = saturate(dot(-outLightDir, normalize(cone.Direction)));
-		if (cosAngle <= cone.CosHalfAngle)
-			return 0.0;
-		float spot = saturate((cosAngle - cone.CosHalfAngle) / max(1.0 - cone.CosHalfAngle, 1e-4));
-		atten *= min(pow(spot, cone.Exponent), 1.0);
+		float coneLenSq = dot(cone.Direction, cone.Direction);
+		if (coneLenSq > 1e-8) {
+			float cosAngle = saturate(dot(-outLightDir, cone.Direction * rsqrt(coneLenSq)));
+			if (cosAngle <= cone.CosHalfAngle)
+				return 0.0;
+			float spot = saturate((cosAngle - cone.CosHalfAngle) / max(1.0 - cone.CosHalfAngle, 1e-4));
+			atten *= min(pow(spot, cone.Exponent), 1.0);
+		}
 	}
 
 	return atten * max(light.Fade, 0.0);
@@ -967,12 +1111,17 @@ void ComputeCacheKey(float3 worldPosAbs, float3 normalWS, float3 camPosAbs, uint
 	int3 q = int3(floor(worldPosAbs / cellSize));
 	faceIdx = DominantNormalFace(normalWS);
 
-	uint ux = asuint(q.x) & 0x1FFFFFu;
-	uint uy = asuint(q.y) & 0x1FFFFFu;
-	uint uz = asuint(q.z) & 0x1FFFFFu;
-	keyLo = ux | ((uy & 0x7FFu) << 21u);
-	keyHi = (uy >> 11u) | ((uz & 0x3FFFFu) << 10u) | ((faceIdx & 7u) << 28u) | ((tenant & 1u) << 31u);
-	// Mix level cleanly into hash and guarantee keyLo != 0 (0 is the InterlockedCompareExchange empty-slot sentinel!).
+	// 19b X + 19b Y + 18b Z + 3b LOD level + 3b normal face + 1b tenant = 63 bits (zero cross-LOD key collisions!).
+	uint ux = asuint(q.x) & 0x7FFFFu;
+	uint uy = asuint(q.y) & 0x7FFFFu;
+	uint uz = asuint(q.z) & 0x3FFFFu;
+	keyLo = ux | ((uy & 0x1FFFu) << 19u);
+	keyHi = ((uy >> 13u) & 0x3Fu) |
+	        (uz << 6u) |
+	        ((level & 7u) << 24u) |
+	        ((faceIdx & 7u) << 27u) |
+	        ((tenant & 1u) << 30u);
+	// Guarantee keyLo != 0 (0 is the InterlockedCompareExchange empty-slot sentinel!).
 	uint h = PcgHash(keyLo ^ PcgHash(keyHi ^ (level * 2654435761u + 1u)));
 	if (keyLo == 0u)
 		keyLo = 1u;
@@ -1024,10 +1173,14 @@ float3 LookupRadianceCache(
 				float planeOffset = abs(dot(liftedHit - s.AnchorPosAndPad.xyz, hitNormalWS));
 				bool visible = (planeOffset <= maxPlaneOffset);
 				if (visible) {
-					// Keep LastUsedFrame current every frame so active cells never hit a 2-frame boundary beat with mode 0!
+					// Atomic first-writer-wins update per frame prevents torn SamplePos/OctNormal writes across threads!
 					if (cam.FrameAndCounts.x != s.LastUsedFrame) {
-						cacheSlots[slotIdx].LastUsedFrame = cam.FrameAndCounts.x;
-						cacheSlots[slotIdx].SamplePosAndPad = float4(hitPosAbs, 1.0);
+						uint prevFrame = 0u;
+						InterlockedCompareExchange(cacheSlots[slotIdx].LastUsedFrame, s.LastUsedFrame, cam.FrameAndCounts.x, prevFrame);
+						if (prevFrame == s.LastUsedFrame) {
+							cacheSlots[slotIdx].SamplePosAndPad = float4(hitPosAbs, 1.0);
+							cacheSlots[slotIdx].AnchorPosAndPad.w = asfloat(PackOctNormal16x2(hitNormalWS));
+						}
 					}
 					uint hist = s.FlagsAndHist & 0xFFFFu;
 					return (hist > 0u) ? s.RadianceAndPad.rgb : 0.0;
@@ -1046,7 +1199,7 @@ float3 LookupRadianceCache(
 				cacheSlots[uint(emptySlot)].KeyHi = keyHi;
 				cacheSlots[uint(emptySlot)].LastUsedFrame = cam.FrameAndCounts.x;
 				cacheSlots[uint(emptySlot)].FlagsAndHist = 0u;
-				cacheSlots[uint(emptySlot)].AnchorPosAndPad = float4(liftedHit, float(faceIdx));
+				cacheSlots[uint(emptySlot)].AnchorPosAndPad = float4(liftedHit, asfloat(PackOctNormal16x2(hitNormalWS)));
 				cacheSlots[uint(emptySlot)].SamplePosAndPad = float4(hitPosAbs, 1.0);
 				cacheSlots[uint(emptySlot)].RadianceAndPad = float4(0.0, 0.0, 0.0, 0.0);
 			}

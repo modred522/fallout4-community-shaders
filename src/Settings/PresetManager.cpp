@@ -2,6 +2,7 @@
 
 #include "Feature.h"
 #include "Log.h"
+#include "Menu/I18n.h"
 #include "Menu/Menu.h"
 #include "Settings/FeatureConfig.h"
 #include "Settings/SettingsRegistry.h"
@@ -45,7 +46,7 @@ namespace
 			if (!a_manager.PrepareRuntimeCallback(*feature, "PresetManager::Collect")) {
 				continue;
 			}
-			if (!feature->SharesLiveSettings())
+			if (!feature->ParticipatesInPresets())
 				continue;
 			std::string key;
 			try {
@@ -345,6 +346,7 @@ namespace cs
 		activeIdentity = a_meta.identity;
 		activeName = a_meta.name;
 		pendingComboIdentity = a_meta.identity;
+		activeModified.store(false, std::memory_order_release);
 		if (!SaveCoreConfig()) {
 			a_err = "live preset state was swapped, but active preset identity could not be saved";
 			L->error("{}", a_err);
@@ -355,9 +357,10 @@ namespace cs
 
 		L->info("Applied preset: {} ({}, {} feature(s))", a_meta.name,
 			a_meta.builtin ? "builtin" : "user", staged.size());
-		auto toast = "Applied preset '" + a_meta.name + "'";
+		auto toast = std::format("{}{}", i18n::Tr("Preset loaded: ", "已载入预设："), a_meta.name);
 		if (!skipped.empty())
-			toast += std::format("; {} value{} skipped", skipped.size(), skipped.size() == 1 ? "" : "s");
+			toast += i18n::IsChinese() ? std::format("（跳过 {} 项）", skipped.size()) :
+			                             std::format("; {} value{} skipped", skipped.size(), skipped.size() == 1 ? "" : "s");
 		Menu::ShowToast(std::move(toast), 2.5, skipped.empty() ? ui::ToastSeverity::kInfo : ui::ToastSeverity::kWarning, a_meta.name);
 		return true;
 	}
@@ -492,7 +495,7 @@ namespace cs
 		return true;
 	}
 
-	bool PresetManager::Delete(const PresetMeta& a_meta, std::string& a_err) const
+	bool PresetManager::Delete(const PresetMeta& a_meta, std::string& a_err)
 	{
 		if (a_meta.builtin) {
 			a_err = "cannot delete builtin preset '" + a_meta.name + "'";
@@ -507,7 +510,25 @@ namespace cs
 			a_err = oss.str();
 			return false;
 		}
+		if (a_meta.identity == activeIdentity) {
+			activeIdentity.clear();
+			activeName.clear();
+			pendingComboIdentity.clear();
+			activeModified.store(false, std::memory_order_release);
+			(void)SaveCoreConfig();
+		}
 		return true;
+	}
+
+	void PresetManager::MarkModified(const Feature& a_feature) noexcept
+	{
+		if (activeIdentity.empty())
+			return;
+		if (!a_feature.ParticipatesInPresets())
+			return;
+		if (a_feature.GetConfigKey() == "PostProcessing" && Menu::Get().KeepsStyleOnPreset())
+			return;
+		activeModified.store(true, std::memory_order_release);
 	}
 
 	void PresetManager::LoadCoreConfig()
@@ -516,6 +537,7 @@ namespace cs
 		activeIdentity = defaults.active;
 		activeName.clear();
 		autoLoadOnBoot = defaults.autoLoadOnBoot;
+		activeModified.store(false, std::memory_order_release);
 
 		const auto preset = settings::ParseCoreSection(settings::core::kPreset, cs::feature_config::GetRoot(), "preset");
 		activeIdentity = cs::util::ToLowerAscii(preset.active);
@@ -550,7 +572,7 @@ namespace cs
 			const PresetMeta* meta = FindByIdentity(activeIdentity);
 			if (meta) {
 				std::string err;
-				if (!Apply(*meta, err)) {
+				if (!Apply(*meta, err, Menu::Get().KeepsStyleOnPreset())) {
 					lastError = err;
 					L->warn("auto-load preset '{}' apply failed: {}", meta->name, err);
 				}

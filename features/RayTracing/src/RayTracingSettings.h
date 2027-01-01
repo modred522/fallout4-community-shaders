@@ -14,6 +14,7 @@ namespace cs::features::ray_tracing
 		bool EnableRtSunShadows = true;
 		bool EnableRtLocalShadows = true;
 		bool EnableRtGi = true;
+		bool EnableRestirGi = true;
 		bool EnableRtReflections = true;
 
 		// Resolution controls (half-res uses depth-aware 2x2 bilateral upsampling in existing FO4 consumers).
@@ -56,8 +57,9 @@ namespace cs::features::ray_tracing
 		std::tuple{
 			settings::Field{ "EnableRtSunShadows", "DXR 1.1 physical sun/moon soft shadows covering 2 km .snan skyline (replaces D3D11 PCSS).", &Settings::EnableRtSunShadows },
 			settings::Field{ "EnableRtLocalShadows", "DXR 1.1 per-light local soft shadows breaking the 16-slot shadow cap via integer light-ID tag maps.", &Settings::EnableRtLocalShadows },
-			settings::Field{ "EnableRtGi", "DXR 1.1 multi-bounce hardware RTGI with surface-anchored spatial hash radiance cache (replaces D3D11 DDGI).", &Settings::EnableRtGi },
-			settings::Field{ "EnableRtReflections", "DXR 1.1 GGX VNDF hardware specular reflections with seamless DynamicCubemaps fallback (replaces deferred SSR).", &Settings::EnableRtReflections },
+			settings::Field{ "EnableRtGi", "DXR 2.0 multi-bounce hardware RTGI with SHaRC world radiance cache and screen-space primary bounce shading (replaces D3D11 DDGI).", &Settings::EnableRtGi },
+			settings::Field{ "EnableRestirGi", "Pure GPL-3.0 ReSTIR GI spatiotemporal reservoir resampling with visibility verification for cleaner diffuse GI (auto-sleeps under VRAM Guard L2+).", &Settings::EnableRestirGi },
+			settings::Field{ "EnableRtReflections", "DXR 2.0 reversed hybrid screen-space + GGX VNDF hardware specular reflections with seamless DynamicCubemaps fallback (replaces deferred SSR).", &Settings::EnableRtReflections },
 			settings::Field{ "HalfResSunShadows", "Trace and denoise sun shadows at half resolution (saves VRAM & GPU time at 4K).", &Settings::HalfResSunShadows },
 			settings::Field{ "HalfResLocalShadows", "Trace local per-light shadows at half resolution with tag-matched edge-preserving filter.", &Settings::HalfResLocalShadows },
 			settings::Field{ "HalfResGi", "Trace hardware RTGI at half resolution with depth-aware 2x2 bilateral upsampling.", &Settings::HalfResGi },

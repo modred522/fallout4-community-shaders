@@ -878,8 +878,10 @@ namespace cs::diagnostics
 
 	BugReport& BugReport::Get() noexcept
 	{
-		static BugReport instance;
-		return instance;
+		// Heap-allocated intentional leak-on-exit singleton: avoids joining a killed background
+		// std::jthread under LdrpLoaderLock during ExitProcess / OG qqq.
+		static auto* instance = new BugReport();
+		return *instance;
 	}
 
 	std::filesystem::path BugReport::DefaultOutputDirectory()

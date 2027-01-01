@@ -37,10 +37,12 @@ namespace cs::render
 			Extent lastActive{};
 		};
 		// The scene product is render-resolution; the output one follows upscaling.
-		Product scene{ "Render::CanonicalDepth" };
-		Product output{ "Render::CanonicalDepth.Output" };
-		std::unique_ptr<buffer::ConstantBuffer> constants;
-		winrt::com_ptr<ID3D11ComputeShader> shader;
+		// Heap-allocated intentional leak-on-exit singletons: avoids destroying D3D12/D3D11 COM
+		// resources under LdrpLoaderLock during ExitProcess / OG 1.10.163 qqq teardown.
+		Product& scene = *new Product{ "Render::CanonicalDepth" };
+		Product& output = *new Product{ "Render::CanonicalDepth.Output" };
+		std::unique_ptr<buffer::ConstantBuffer>& constants = *new std::unique_ptr<buffer::ConstantBuffer>{};
+		winrt::com_ptr<ID3D11ComputeShader>& shader = *new winrt::com_ptr<ID3D11ComputeShader>{};
 
 		void Resize(Product& a_product, std::uint32_t a_width, std::uint32_t a_height, bool a_shareWithD3D12)
 		{

@@ -75,7 +75,11 @@ namespace cs::render::d3d12
 			LogSink a_log = nullptr) noexcept;
 
 		// Drains all queues with bounded timeout; abandons safely if GPU faulted.
-		[[nodiscard]] HRESULT Shutdown(std::uint32_t a_timeoutMs = kDefaultGpuWaitTimeoutMs) noexcept;
+		// Pass a_abandonAlreadyFailed=true when the caller already observed a failed Drain()
+		// to skip redundant Drain/DRED waits and detach GPU handles immediately.
+		[[nodiscard]] HRESULT Shutdown(
+			std::uint32_t a_timeoutMs = kDefaultGpuWaitTimeoutMs,
+			bool a_abandonAlreadyFailed = false) noexcept;
 		[[nodiscard]] HRESULT Drain(std::uint32_t a_timeoutMs = kDefaultGpuWaitTimeoutMs) noexcept;
 
 		static constexpr std::size_t kQueueCount = 3;
@@ -114,7 +118,12 @@ namespace cs::render::d3d12
 		[[nodiscard]] std::uint64_t NextInputRetirementValue() noexcept { return _nextInputRetirementValue.fetch_add(1, std::memory_order_acq_rel); }
 
 		// 3-frame-in-flight context management & deferred release reclamation.
-		[[nodiscard]] HRESULT BeginFrameSlot(FrameCommandContext*& a_outContext, std::uint32_t a_timeoutMs = kDefaultGpuWaitTimeoutMs) noexcept;
+		// Pass optional a_outCollectedSamples to harvest completed GPU timestamps from the recycled frame slot
+		// right after its fence wait completes (guaranteed GPU-finished, zero race).
+		[[nodiscard]] HRESULT BeginFrameSlot(
+			FrameCommandContext*& a_outContext,
+			std::uint32_t a_timeoutMs = kDefaultGpuWaitTimeoutMs,
+			std::vector<GpuTimingSample>* a_outCollectedSamples = nullptr) noexcept;
 		void ReclaimDeferred() noexcept;
 
 		// 3-slot submission ring helper for Present / SuperResolution callers.

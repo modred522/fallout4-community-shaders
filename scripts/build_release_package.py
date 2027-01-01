@@ -45,14 +45,15 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUT_DIR = REPO_ROOT / "build" / "packages"
 
-# Clean install-and-play defaults: all 28 signed-off visual/gameplay features enabled (ShaderFixes loads automatically).
+# Clean install-and-play defaults: all 30 signed-off visual/engine/gameplay features loaded (ShaderFixes loads automatically;
+# RayTracing loads cleanly with enabled=false / 0 MiB VRAM until toggled ON or the Ultra preset is selected).
 # Developer/debug tools (RemoteControl, RenderDoc, PerformanceOverlay, debug channels, periodic telemetry) stay OFF.
-# Hardware/display-dependent or opt-in features (HairSpecular, Upscaling, FrameGeneration, HDRDisplay) stay OFF until
-# enabled by the user in the Shift+F2 in-game panel.
+# Hardware/display-dependent modules (Upscaling, FrameGeneration, HDRDisplay) stay OFF until enabled in Shift+F2.
 PLAYABLE_FEATURES = [
     "ScreenSpaceGI",
     "GlobalIllumination",
     "Skin",
+    "HairSpecular",
     "Foliage",
     "Skylighting",
     "LightLimitFix",
@@ -77,6 +78,7 @@ PLAYABLE_FEATURES = [
     "PostProcessing",
     "TacticalOptics",
     "SceneEngine",
+    "RayTracing",
     "Screenshot",
 ]
 
@@ -249,7 +251,7 @@ def build_default_toml(version: str, short_hash: str) -> bytes:
         "# Press Shift+F2 in-game to open the built-in panel and customize settings.",
         "# All signed-off visual and engine features are enabled; ShaderFixes loads automatically.",
         "# Developer/debug tools (RemoteControl, RenderDoc, PerformanceOverlay, debug channels, telemetry) are OFF.",
-        "# Optional hardware/display features (Upscaling, FrameGeneration, HDRDisplay, HairSpecular) can be enabled",
+        "# Optional hardware/display features (Upscaling, FrameGeneration, HDRDisplay) can be enabled",
         "# in-game via Shift+F2 (install the optional Upscaling Runtimes pack for DLSS / FSR 3 / FSR 4 / Frame Gen).",
         "",
         "[logging]",

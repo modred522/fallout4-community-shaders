@@ -100,6 +100,10 @@ namespace cs::render::d3d12
 			std::uint32_t a_frameSlot,
 			InteropBatchScope& a_batch) noexcept;
 
+		// Tracks active frame counter for 256-slice alpha cutout atlas LRU eviction.
+		void BeginFrame(std::uint64_t a_frameCounter) noexcept { _frameCounter = a_frameCounter; }
+		void TouchAlphaSlice(std::uint32_t a_materialId) noexcept;
+
 		// Returns true ONLY when a_materialId has an alpha slice already baked & copied into _alphaAtlas.
 		// Allows TLAS pushInstance() to set FORCE_OPAQUE on all non-alpha / overflow / pending slices (zero RT-core stalls!).
 		[[nodiscard]] bool HasValidAlphaSlice(std::uint32_t a_materialId) const noexcept;
@@ -147,10 +151,15 @@ namespace cs::render::d3d12
 		D3D12Backend* _backend = nullptr;
 		bool _initialized = false;
 
+		[[nodiscard]] std::uint32_t AllocateOrEvictAlphaSlice(const void* a_diffTex, bool& a_outNeedExtract) noexcept;
+
 		std::vector<RtMaterialSummary> _materials;
 		std::unordered_map<std::uint64_t, std::uint32_t> _matKeyToId;
 		std::unordered_map<const void*, std::uint32_t> _alphaTexToSlice;
 		std::array<std::uint8_t, kMaxAlphaSlices> _alphaSliceReady{};
+		std::array<std::uint64_t, kMaxAlphaSlices> _alphaSliceLastUsed{};
+		std::array<const void*, kMaxAlphaSlices> _alphaSliceOwnerTex{};
+		std::uint64_t _frameCounter = 0;
 		std::uint32_t _nextAlphaSlice = 0;
 		bool _materialsDirty = true;
 

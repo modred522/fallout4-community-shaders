@@ -139,7 +139,9 @@ namespace cs::render
 			bool shadersReady = false;
 		};
 
-		State g_state;
+		// Heap-allocated intentional leak-on-exit singleton: prevents ~MipChain() from releasing
+		// SharedChannelTexture D3D12/D3D11 COM resources under LdrpLoaderLock during ExitProcess / OG qqq.
+		State& g_state = *new State{};
 
 		[[nodiscard]] std::uint32_t AlignUp(std::uint32_t a_value, std::uint32_t a_align) noexcept
 		{

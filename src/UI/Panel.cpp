@@ -230,9 +230,8 @@ namespace cs::ui
 	{
 		render::PostToFrame([preset = a_preset, keepStyle = Menu::Get().KeepsStyleOnPreset()] {
 			std::string error;
-			if (PresetManager::Get().Apply(preset, error, keepStyle))
-				NativeOverlay::Get().AddToast(std::format("{}{}", i18n::Tr("Preset loaded: ", "已载入预设："), preset.name), 2.2, NativeOverlay::ToastTone::kSuccess);
-			else
+			// PresetManager::Apply() emits the single localized success/warning toast (incl. skipped-value counts).
+			if (!PresetManager::Get().Apply(preset, error, keepStyle))
 				NativeOverlay::Get().AddToast(error, 3.5, NativeOverlay::ToastTone::kError);
 		});
 	}

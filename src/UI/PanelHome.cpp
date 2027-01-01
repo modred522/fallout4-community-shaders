@@ -108,14 +108,24 @@ namespace cs::ui
 		widgets::SectionHeader(i18n::Tr("Quality", "画质档位"));
 		int tier = -1;
 		for (int i = 0; i < static_cast<int>(kTiers.size()); ++i)
-			if (presets.activeName == kTiers[static_cast<std::size_t>(i)])
+			if (presets.activeIdentity == MakePresetIdentity('B', kTiers[static_cast<std::size_t>(i)]))
 				tier = i;
-		const std::array<const char*, 3> labels{ i18n::Tr("Performance", "性能"), i18n::Tr("High", "高"), i18n::Tr("Ultra", "极致") };
-		if (widgets::SegmentedBar("##tier", labels, tier, 44.0f * s))
-			if (const auto* preset = presets.FindByName(kTiers[static_cast<std::size_t>(tier)]))
+		const bool modified = tier >= 0 && presets.IsActiveModified();
+		std::array<std::string, 3> tierStrings{
+			i18n::Tr("Performance", "性能"),
+			i18n::Tr("High", "高"),
+			i18n::Tr("Ultra", "极致")
+		};
+		if (modified)
+			tierStrings[static_cast<std::size_t>(tier)] += i18n::Tr(" · Edited", " · 已改");
+		const std::array<const char*, 3> labels{ tierStrings[0].c_str(), tierStrings[1].c_str(), tierStrings[2].c_str() };
+		if (widgets::SegmentedBar("##tier", labels, tier, 44.0f * s, modified))
+			if (const auto* preset = presets.FindByIdentity(MakePresetIdentity('B', kTiers[static_cast<std::size_t>(tier)])))
 				ApplyPreset(*preset);
 		if (ImGui::IsMouseHoveringRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()) && ImGui::IsWindowHovered())
-			widgets::ReportHover(i18n::Tr("Quality", "画质档位"), i18n::Tr("Sets every module to one level at once. It replaces your own adjustments.", "一次把所有模块调到同一档位，会覆盖你手动调整过的数值。"));
+			widgets::ReportHover(i18n::Tr("Quality", "画质档位"),
+				modified ? i18n::Tr("Active tier has custom tweaks. Click it again to restore its defaults, or pick another tier. Upscaling, HDR and display settings are never changed.", "当前档位已有手动调整；再次点击可一键恢复该档位默认，或切换其他档位。超分、帧生成、HDR 与显示偏好不会被覆盖。") :
+						   i18n::Tr("Sets all visual modules to one curated tier at once (Performance: high FPS with full Scene Engine & visual uplift; High: balanced D3D11; Ultra: DXR 2.0 ray tracing with auto D3D11 fallback). Upscaling, HDR and display settings are never changed.", "一键将全部画面模块设为对应档位（性能：高帧率且保留完整场景引擎与核心画质提升；高：均衡 D3D11 旗舰画质；极致：开启 DXR 2.0 硬件光追，不支持光追的显卡自动回落至极致 D3D11）。不会改动超分、帧生成、HDR 与显示偏好。"));
 
 		// The user's presets.
 		for (const auto& preset : std::vector(presets.List())) {
@@ -184,7 +194,7 @@ namespace cs::ui
 		if (save) {
 			std::string error;
 			const auto path = std::filesystem::path("Data\\F4SE\\Plugins\\CommonwealthShaders\\Presets") / (std::string(_presetName) + ".toml");
-			if (ValidatePresetName(_presetName, {}, error) && presets.Save(path, _presetName, error, true)) {
+			if (ValidatePresetName(_presetName, presets.List(), error) && presets.Save(path, _presetName, error, false)) {
 				presets.Refresh();
 				Toast(i18n::Tr("Preset saved", "预设已保存"), NativeOverlay::ToastTone::kSuccess);
 				_namingPreset = false;

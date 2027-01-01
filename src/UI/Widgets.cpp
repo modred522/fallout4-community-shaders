@@ -1216,7 +1216,7 @@ namespace cs::ui::widgets
 
 	// ---- controls ----
 
-	bool SegmentedBar(const char* a_id, std::span<const char* const> a_labels, int& a_selected, float a_height) noexcept
+	bool SegmentedBar(const char* a_id, std::span<const char* const> a_labels, int& a_selected, float a_height, bool a_allowReselect) noexcept
 	{
 		if (a_labels.empty())
 			return false;
@@ -1241,7 +1241,7 @@ namespace cs::ui::widgets
 			const ImVec2 hi(pos.x + edge(i + 1), pos.y + height);
 			ImGui::SetCursorScreenPos(lo);
 			ImGui::PushID(i);
-			if (ImGui::InvisibleButton("##segment", ImVec2(hi.x - lo.x, height)) && a_selected != i) {
+			if (ImGui::InvisibleButton("##segment", ImVec2(hi.x - lo.x, height)) && (a_selected != i || a_allowReselect)) {
 				a_selected = i;
 				changed = true;
 			}

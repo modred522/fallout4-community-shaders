@@ -226,8 +226,10 @@ namespace cs::features
 
 	WaterEffects* WaterEffects::GetSingleton()
 	{
-		static WaterEffects instance;
-		return &instance;
+		// Heap-allocated intentional leak-on-exit singleton: prevents ~WaterFftD3D12() from
+		// waiting on D3D12 fences or locking DeferredRelease under LdrpLoaderLock during ExitProcess / OG qqq.
+		static auto* instance = new WaterEffects();
+		return instance;
 	}
 
 	std::span<const FeatureDebugView>

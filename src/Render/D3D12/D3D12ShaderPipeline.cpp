@@ -345,15 +345,16 @@ namespace cs::render::d3d12
 		(void)_device1->CreatePipelineLibrary(nullptr, 0, IID_PPV_ARGS(_psoLibrary.put()));
 	}
 
-	bool D3D12ShaderPipeline::SavePipelineCache() const noexcept
+	bool D3D12ShaderPipeline::SavePipelineCache() noexcept
 	{
 		std::scoped_lock lock(_mutex);
-		if (!_psoLibrary || !_psoLibraryDirty || _psoCacheFile.empty()) {
+		if (!_psoLibrary || !_psoLibraryDirty.load(std::memory_order_acquire) || _psoCacheFile.empty()) {
 			return true;
 		}
 		try {
 			const SIZE_T payloadSize = _psoLibrary->GetSerializedSize();
 			if (payloadSize == 0) {
+				_psoLibraryDirty.store(false, std::memory_order_release);
 				return true;
 			}
 			std::vector<std::uint8_t> payload(payloadSize);
@@ -386,10 +387,25 @@ namespace cs::render::d3d12
 				}
 			}
 			std::filesystem::rename(tmpPath, _psoCacheFile, ec);
-			return !ec;
+			if (!ec) {
+				_psoLibraryDirty.store(false, std::memory_order_release);
+				EmitLog(LogLevel::kInfo, std::format(
+											 "Saved D3D12 PSO cache ({} bytes) to {}",
+											 payload.size(), _psoCacheFile.string()));
+				return true;
+			}
+			return false;
 		} catch (...) {
 			return false;
 		}
+	}
+
+	bool D3D12ShaderPipeline::SavePipelineCacheIfDirty() noexcept
+	{
+		if (!_psoLibraryDirty.load(std::memory_order_acquire)) {
+			return true;
+		}
+		return SavePipelineCache();
 	}
 
 	HRESULT D3D12ShaderPipeline::Initialize(
@@ -449,7 +465,7 @@ namespace cs::render::d3d12
 		}
 		_bindlessEnabled = false;
 		_psoLibraryLoadedFromDisk = false;
-		_psoLibraryDirty = false;
+		_psoLibraryDirty.store(false, std::memory_order_release);
 	}
 
 	void D3D12ShaderPipeline::ClearCachedPipelines() noexcept
@@ -612,7 +628,7 @@ namespace cs::render::d3d12
 			}
 			if (_psoLibrary && !wideKey.empty()) {
 				if (SUCCEEDED(_psoLibrary->StorePipeline(wideKey.c_str(), pso.get()))) {
-					_psoLibraryDirty = true;
+					_psoLibraryDirty.store(true, std::memory_order_release);
 				}
 			}
 		}

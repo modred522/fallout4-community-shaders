@@ -84,10 +84,13 @@ groupshared float gs_sunDepth[100];
 				Texture2D<float> depthTex = ResourceDescriptorHeap[g_cam.SceneSrvs.w];
 				float centerHw = depthTex.Load(int3(fullPx, 0));
 				if (IsValidWorldDepth(centerHw)) {
-					float centerZ = HwDepthToViewZ(g_cam, centerHw);
+					float3 centerView = ReconstructViewPos(g_cam, float2(fullPx) + 0.5, centerHw);
+					float centerZ = abs(centerView.z);
+					float3 centerWorld = ViewPosToAbsWorld(g_cam, centerView);
+					float expectedPrevZ = ExpectedPrevViewZ(g_cam, centerWorld, centerZ);
 					Texture2D<float2> mvTex = ResourceDescriptorHeap[g_cam.GBufferSrvs.w];
 					float2 mv = mvTex.Load(int3(fullPx, 0));
-					float2 curUV = (float2(a_dtid.xy) + 0.5) / float2(g_rc.width, g_rc.height);
+					float2 curUV = (float2(fullPx) + 0.5) / max(float2(g_cam.RenderAndPrevDims.xy), float2(1.0, 1.0));
 					float2 prevUV = curUV + mv;
 
 					if (all(prevUV >= 0.0) && all(prevUV < 1.0)) {
@@ -97,7 +100,7 @@ groupshared float gs_sunDepth[100];
 							int2 prevFull = clamp(int2(prevUV * float2(g_cam.RenderAndPrevDims.zw)), int2(0, 0), max(int2(g_cam.RenderAndPrevDims.zw) - 1, int2(0, 0)));
 							float prevHw = prevDepthTex.Load(int3(prevFull, 0));
 							float prevZ = HwDepthToViewZ(g_cam, prevHw);
-							depthOk = IsValidWorldDepth(prevHw) && (abs(prevZ - centerZ) <= max(centerZ * 0.035, 6.0));
+							depthOk = IsValidWorldDepth(prevHw) && (abs(prevZ - expectedPrevZ) <= max(expectedPrevZ * 0.04, 6.0));
 						}
 						if (depthOk) {
 							Texture2D<float4> prevHistTex = ResourceDescriptorHeap[g_rc.src1Srv];
@@ -132,7 +135,9 @@ groupshared float gs_sunDepth[100];
 				bits |= 1u;
 			if (vis > 0.005)
 				bits |= 2u;
-			if (penumbra > 0.05 || (vis > 0.005 && vis < 0.995))
+			// Only pixels with partial visibility belong to active penumbras; deep-umbra pixels (vis <= 0.005)
+			// must NOT set bit 4 so solid shadow interiors qualify for tileState==1 A-Trous skip & anyHitFast!
+			if (vis > 0.005 && vis < 0.995)
 				bits |= 4u;
 			// Phase P5-D (C-7): Wave-level OR cuts 64 LDS atomics/tile down to 2!
 			uint waveBits = WaveActiveBitOr(bits);

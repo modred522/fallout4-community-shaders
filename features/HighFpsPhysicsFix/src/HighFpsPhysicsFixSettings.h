@@ -124,7 +124,7 @@ namespace cs::features::high_fps_physics
 				.Help("Scales Papyrus fUpdateBudgetMS and fExtraTaskletBudgetMS by frame delta so script throughput per second stays consistent at 120-240+ FPS without frame spikes."),
 			settings::Field{ "DisablePowerThrottling", "Disable Win11 EcoQoS power throttling", &Settings::DisablePowerThrottling }
 				.Help("Calls SetProcessInformation(ProcessPowerThrottling) to stop Windows 11 from demoting Fallout 4 onto hybrid E-cores or power-throttled clocks in borderless/windowed mode."),
-			settings::Field{ "FlipModelBorderless", "Flip-model borderless tearing (restart required)", &Settings::FlipModelBorderless }
+			settings::Field{ "FlipModelBorderless", "Flip-model borderless tearing (restart required)", &Settings::FlipModelBorderless, {}, settings::ApplyTiming::kNextLaunch }
 				.Help("Upgrades vanilla borderless DXGI_SWAP_EFFECT_SEQUENTIAL to modern FLIP_DISCARD + ALLOW_TEARING through CS's built-in D3D11 flip presenter for higher FPS and lower latency (auto-yields if standalone Upscaling is installed).") }
 	};
 }

@@ -55,7 +55,7 @@ namespace ScreenSpaceReflections
 			return 0.0;
 
 		float2 renderDim = max(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy, float2(1.0, 1.0));
-		int2 maxRenderPx = max(int2(renderDim) - 1, int2(0, 0));
+		int2 maxRenderPx = max(int2(round(renderDim)) - 1, int2(0, 0));
 		// Honor explicit kBitHalfRes (set by both D3D11 SSR and DXR RT Reflections) plus renderDim fallback so O4-3
 		// render-res full-resolution RT reflections under DLSS/DR (e.g. 2560x1440 -> 4K) are never misclassified as half-res!
 		bool halfRes = IsHalfRes() || (texDim.x < uint(renderDim.x * 0.75));
@@ -131,7 +131,7 @@ namespace ScreenSpaceReflections
 			return SSRWaterTexture.SampleLevel(linearClamp, waterPx / float2(texDim), 0.0);
 		}
 
-		int2 maxRenderPx = max(int2(renderDim) - 1, int2(0, 0));
+		int2 maxRenderPx = max(int2(round(renderDim)) - 1, int2(0, 0));
 		int2 maxHalfPx = min(int2(texDim), max(int2(ceil(renderDim * 0.5)), int2(1, 1))) - 1;
 		float2 halfCoord = (pixelPos - 0.5) * 0.5 - 0.5;
 		int2 baseH = int2(floor(halfCoord));

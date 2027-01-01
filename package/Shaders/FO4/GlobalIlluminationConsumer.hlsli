@@ -67,7 +67,7 @@ namespace FO4GI
 			if (any(texDim == 0u))
 				return 0.0;
 			const float2 renderDim = max(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy, float2(1.0, 1.0));
-			const int2 maxRenderPx = max(int2(renderDim) - 1, int2(0, 0));
+			const int2 maxRenderPx = max(int2(round(renderDim)) - 1, int2(0, 0));
 			const bool halfRes = (asuint(FO4SharedData::RTParams0.w) & 16u) != 0u;
 			if (!halfRes) {
 				const int2 px = clamp(int2(a_screenPosition), int2(0, 0), min(int2(texDim) - 1, maxRenderPx));

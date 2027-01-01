@@ -209,6 +209,14 @@ float MatchTagVis(uint4 tags, float4 vis, uint targetId)
 		float3 shadingN = LoadShadingNormalWS(g_cam, fullPx);
 		float3 geoN = ReconstructGeoNormalWS(g_cam, depthTex, fullPx, hwDepth, viewPos, shadingN);
 
+		// Detect translucent foliage (kMaterialClassFoliage == 253/255) so bushes/trees near lamps & campfires
+		// transmit backlit local light cleanly instead of self-shadowing into pitch black!
+		bool isFoliagePx = false;
+		if ((g_cam.FrameAndCounts.w & 4u) != 0u && g_cam.ExtraSrvs.x != kInvalidDescriptor) {
+			Texture2D<float4> matTex = ResourceDescriptorHeap[g_cam.ExtraSrvs.x];
+			isFoliagePx = abs(matTex.Load(int3(fullPx, 0)).w * 255.0 - 253.0) < 0.5;
+		}
+
 		StructuredBuffer<RtWorldLight> lights = ResourceDescriptorHeap[g_cam.ExtraSrvs.y];
 		StructuredBuffer<RtWorldCone> cones = ResourceDescriptorHeap[g_cam.ExtraSrvs.z];
 
@@ -229,12 +237,14 @@ float MatchTagVis(uint4 tags, float4 vis, uint targetId)
 			float att = EvaluateWorldLightAttenuationNoNdotL(g_cam, lt, cones[i], worldPos, lPos, lDir, lDist);
 			if (att <= 1e-4)
 				continue;
-			// Forgiving geometric hemisphere test (-0.15) keeps tags spatially coherent across bumpy normal maps!
+			// Forgiving geometric hemisphere test (-0.15) keeps tags spatially coherent across bumpy normal maps;
+			// translucent thin foliage accepts lights from both sides!
 			float geoNdotL = dot(geoN, lDir);
-			if (geoNdotL <= -0.15)
+			float effNdotL = isFoliagePx ? abs(geoNdotL) : geoNdotL;
+			if (!isFoliagePx && geoNdotL <= -0.15)
 				continue;
 			float3 linCol = DecodeWorldLightColor(lt);
-			float luma = Luminance(linCol) * att * saturate(geoNdotL * 0.85 + 0.15);
+			float luma = Luminance(linCol) * att * saturate(effNdotL * 0.85 + 0.15);
 			if (luma <= 1e-4)
 				continue;
 			if (luma <= topScore[3]) {
@@ -257,7 +267,7 @@ float MatchTagVis(uint4 tags, float4 vis, uint targetId)
 					topScore[s] = luma;
 					topPos[s] = lPos;
 					topDist[s] = lDist;
-					topNdotL[s] = geoNdotL;
+					topNdotL[s] = isFoliagePx ? abs(geoNdotL) : geoNdotL;
 					break;
 				}
 			}
@@ -304,9 +314,17 @@ float MatchTagVis(uint4 tags, float4 vis, uint targetId)
 				float3 jitterVec = target - rayOrigin;
 				float jitterDist = length(jitterVec);
 				float traceLen = max(jitterDist - bulbClear, 1.0);
-				float hitT = TraceVisibilityDist(q, g_sceneTlas, g_cam, instances, materials,
-					rayOrigin, jitterVec / max(jitterDist, 1e-4), 1.0, traceLen, shadowMask, /*anyHitFast=*/true);
-				v = (hitT < 0.0) ? 1.0 : 0.0;
+				float3 traceDir = jitterVec / max(jitterDist, 1e-4);
+				if (isFoliagePx) {
+					float3 leafOrigin = worldPos + ((dot(geoN, traceDir) >= 0.0) ? geoN : -geoN) * clamp(abs(viewPos.z) * 0.0020, 0.35, 24.0) + traceDir * 1.5;
+					float leafHitT = -1.0;
+					v = TraceFoliageSunVisibility(q, g_sceneTlas, g_cam, instances, materials,
+						leafOrigin, traceDir, 1.0, traceLen, shadowMask, leafHitT);
+				} else {
+					float hitT = TraceVisibilityDist(q, g_sceneTlas, g_cam, instances, materials,
+						rayOrigin, traceDir, 1.0, traceLen, shadowMask, /*anyHitFast=*/true);
+					v = (hitT < 0.0) ? 1.0 : 0.0;
+				}
 			}
 			// Smooth fadeout at light radius edge, top-4 rank boundary, adaptive importance floor, and grazing edge!
 			float radFade = 1.0 - smoothstep(0.80, 0.98, saturate(topDist[s] * lt.InvRadius));
@@ -438,10 +456,13 @@ float MatchTagVis(uint4 tags, float4 vis, uint targetId)
 			(g_cam.FrameAndCounts.w & 8u) != 0u &&
 			g_cam.GBufferSrvs.w != kInvalidDescriptor &&
 			g_rc.prevTagsSrv != kInvalidDescriptor && g_rc.prevVisSrv != kInvalidDescriptor) {
-			float centerZ = HwDepthToViewZ(g_cam, centerHw);
+			float3 centerView = ReconstructViewPos(g_cam, float2(fullPx) + 0.5, centerHw);
+			float centerZ = abs(centerView.z);
+			float3 centerWorld = ViewPosToAbsWorld(g_cam, centerView);
+			float expectedPrevZ = ExpectedPrevViewZ(g_cam, centerWorld, centerZ);
 			Texture2D<float2> mvTex = ResourceDescriptorHeap[g_cam.GBufferSrvs.w];
 			float2 mv = mvTex.Load(int3(fullPx, 0));
-			float2 curUV = (float2(a_dtid.xy) + 0.5) / float2(g_rc.width, g_rc.height);
+			float2 curUV = (float2(fullPx) + 0.5) / max(float2(g_cam.RenderAndPrevDims.xy), float2(1.0, 1.0));
 			float2 prevUV = curUV + mv;
 
 			if (all(prevUV >= 0.0) && all(prevUV < 1.0)) {
@@ -451,7 +472,7 @@ float MatchTagVis(uint4 tags, float4 vis, uint targetId)
 					int2 prevFull = clamp(int2(prevUV * float2(g_cam.RenderAndPrevDims.zw)), int2(0, 0), max(int2(g_cam.RenderAndPrevDims.zw) - 1, int2(0, 0)));
 					float prevHw = prevDepthTex.Load(int3(prevFull, 0));
 					float prevZ = HwDepthToViewZ(g_cam, prevHw);
-					depthOk = IsValidWorldDepth(prevHw) && (abs(prevZ - centerZ) <= max(centerZ * 0.04, 6.0));
+					depthOk = IsValidWorldDepth(prevHw) && (abs(prevZ - expectedPrevZ) <= max(expectedPrevZ * 0.045, 6.0));
 				}
 				if (depthOk) {
 					Texture2D<uint4> prevTagsTex = ResourceDescriptorHeap[g_rc.prevTagsSrv];

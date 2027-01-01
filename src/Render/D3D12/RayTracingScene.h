@@ -288,6 +288,13 @@ namespace cs::render::d3d12
 			std::uint64_t readyFence = 0;
 		};
 
+		struct DeferredCompactionRequest
+		{
+			std::uint64_t key = 0;
+			CompactionTarget target = CompactionTarget::kAsset;
+			std::uint32_t snanMeshIdx = 0;
+		};
+
 		struct TerrainCellBlas
 		{
 			GeometryPoolAllocation geoAlloc{};
@@ -434,12 +441,14 @@ namespace cs::render::d3d12
 		std::uint32_t _snanBuiltCount = 0;
 		std::uint32_t _snanSkylineCacheBuiltCount = 0;
 
-		// BLAS compaction postbuild-info readback ring (zero GPU stall)
+		// BLAS compaction postbuild-info readback ring (zero GPU stall, free-slot tracked + overflow re-queue)
 		static constexpr std::uint32_t kCompactionSlots = 128u;
 		winrt::com_ptr<ID3D12Resource> _compactSizeUavBuf;
 		winrt::com_ptr<ID3D12Resource> _compactSizeReadbackBuf;
+		std::array<std::uint8_t, kCompactionSlots> _compactSlotInUse{};
 		std::uint32_t _compactCursor = 0;
 		std::vector<PendingCompaction> _pendingCompactions;
+		std::vector<DeferredCompactionRequest> _deferredCompactions;
 
 		// Scratch & TLAS resources
 		winrt::com_ptr<ID3D12Resource> _blasScratch;

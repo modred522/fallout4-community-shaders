@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
@@ -74,7 +75,9 @@ namespace cs::render::d3d12
 			std::string_view a_targetProfile = "cs_6_6") noexcept;
 
 		void ClearCachedPipelines() noexcept;
-		bool SavePipelineCache() const noexcept;
+		[[nodiscard]] bool IsPipelineCacheDirty() const noexcept { return _psoLibraryDirty.load(std::memory_order_acquire); }
+		bool SavePipelineCache() noexcept;
+		bool SavePipelineCacheIfDirty() noexcept;
 
 	private:
 		[[nodiscard]] HRESULT CreateStandardRootSignature(bool a_bindlessTier3) noexcept;
@@ -95,7 +98,7 @@ namespace cs::render::d3d12
 		D3D12Capabilities _caps{};
 		bool _bindlessEnabled = false;
 		bool _psoLibraryLoadedFromDisk = false;
-		bool _psoLibraryDirty = false;
+		std::atomic<bool> _psoLibraryDirty{ false };
 		std::filesystem::path _shaderRoot;
 		std::filesystem::path _psoCacheFile;
 		LogSink _log = nullptr;

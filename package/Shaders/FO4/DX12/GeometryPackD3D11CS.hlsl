@@ -374,19 +374,29 @@ RWTexture2DArray<unorm float> OutAlphaTiles : register(u1);  // 128x128x16 R8_UN
 	if (dtid.x == 0u && dtid.y == 0u) {
 		bool decodeSrgb = (AuxParam & 2u) != 0u;
 		float3 sum = float3(0.0, 0.0, 0.0);
+		float3 fallbackSum = float3(0.0, 0.0, 0.0);
+		float wSum = 0.0;
 		[unroll] for (uint y = 0u; y < 4u; ++y)
 		{
 			[unroll] for (uint x = 0u; x < 4u; ++x)
 			{
 				float2 uv = (float2(x, y) + 0.5) * 0.25;
-				float3 s = saturate(SrcDiffuseTex.SampleLevel(LinearWrapSampler, uv, 6.0).rgb);
+				// Sample mip 4 with alpha-weighted averaging so foliage cutout cards with black
+				// transparent margins keep true leaf linear albedo instead of 2x-4x darkened GI bounce.
+				float4 raw = SrcDiffuseTex.SampleLevel(LinearWrapSampler, uv, 4.0);
+				float3 s = saturate(raw.rgb);
 				if (decodeSrgb) {
 					s = pow(s, 2.2);
 				}
-				sum += s;
+				fallbackSum += s;
+				if (raw.a > 0.05) {
+					sum += s * raw.a;
+					wSum += raw.a;
+				}
 			}
 		}
-		OutAlbedoRow[int2(JobIndex & 1023u, 0)] = float4(sum * (1.0 / 16.0), 1.0);
+		float3 avgRgb = (wSum > 0.05) ? (sum / wSum) : (fallbackSum * (1.0 / 16.0));
+		OutAlbedoRow[int2(JobIndex & 1023u, 0)] = float4(avgRgb, 1.0);
 	}
 }
 

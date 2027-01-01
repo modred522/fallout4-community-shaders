@@ -88,7 +88,7 @@ namespace cs::render::d3d12
 		[[nodiscard]] ID3D12Resource* UploadBuffer() const noexcept { return _uploadBuffer.get(); }
 		[[nodiscard]] D3D12_GPU_VIRTUAL_ADDRESS UploadBufferGpuBase() const noexcept { return _uploadGpuStart; }
 
-		// 256-byte-aligned linear upload allocation inside the 12 MiB thread-safe rolling UploadRing.
+		// 256-byte-aligned per-frame-slot linear upload allocation (4 MiB / frame-in-flight; reset on BeginFrameSlot).
 		[[nodiscard]] UploadAllocation AllocateUpload(
 			std::uint32_t a_frameSlot, std::uint32_t a_bytes, std::uint32_t a_alignment = 256) noexcept;
 
@@ -114,6 +114,6 @@ namespace cs::render::d3d12
 
 		std::array<std::uint32_t, kFramesInFlight> _transientCursor{};
 		mutable std::mutex _uploadMutex;
-		std::uint32_t _uploadRollingCursor = 0;
+		std::array<std::uint32_t, kFramesInFlight> _uploadCursor{};
 	};
 }  // namespace cs::render::d3d12

@@ -1593,6 +1593,180 @@ int main()
 			CHECK(std::abs(hf::ComputeSixtyFpsRotationScale(1.0f / 240.0f) - 0.25f) < 1e-5f);
 			CHECK(std::abs(hf::ComputePapyrusBudgetScale(1.0f / 120.0f) - 0.5f) < 1e-5f);
 		}
+		// 11. Builtin 3-tier quality presets (Performance / High / Ultra) full schema, win-win, hardware-exemption,
+		//     DXR 2.0 Ultra + CloudResolution==0, and monotonic scaling regression checks.
+		{
+			auto findPresetsDir = []() -> std::filesystem::path {
+				std::filesystem::path cur = std::filesystem::current_path();
+				for (int i = 0; i < 6; ++i) {
+					const auto cand = cur / "package" / "F4SE" / "Plugins" / "CommonwealthShaders" / "Presets" / "Builtin";
+					if (std::filesystem::exists(cand / "High.toml"))
+						return cand;
+					if (!cur.has_parent_path() || cur.parent_path() == cur)
+						break;
+					cur = cur.parent_path();
+				}
+				return {};
+			};
+			const auto builtinDir = findPresetsDir();
+			CHECK(!builtinDir.empty());
+
+			// Verify HighFpsPhysicsFix::FlipModelBorderless is strictly restart-only (kNextLaunch).
+			{
+				const auto hfSchema = MakeSchemaView(cs::features::high_fps_physics::kSchema);
+				const auto it = std::ranges::find(hfSchema, "FlipModelBorderless", &FieldView::key);
+				CHECK(it != hfSchema.end() && it->timing == ApplyTiming::kNextLaunch);
+			}
+
+			// Verify RayTracing DXR 2.0 ReSTIR GI schema field & default.
+			{
+				cs::features::ray_tracing::Settings rt{};
+				CHECK(rt.EnableRestirGi && rt.DenoiserPasses == 3u);
+				std::string err;
+				CHECK(ParseTable(cs::features::ray_tracing::kSchema, toml::parse("EnableRestirGi = false\nDenoiserPasses = 2\n"), rt, err));
+				CHECK(!rt.EnableRestirGi && rt.DenoiserPasses == 2u);
+			}
+
+			if (!builtinDir.empty()) {
+				const std::array<std::string_view, 3> tierNames{ "Performance", "High", "Ultra" };
+				const std::array<std::string_view, 12> forbiddenFeatures{
+					"PostProcessing", "Upscaling", "FrameGeneration", "HDRDisplay",
+					"HighFpsPhysicsFix", "TacticalOptics", "PerformanceOverlay",
+					"RenderDoc", "Screenshot", "RemoteControl", "ShaderFixes", "MotionVectorFixes"
+				};
+				const std::array<std::string_view, 25> expectedFeatures{
+					"SceneEngine", "RayTracing", "Atmosphere", "SkySync",
+					"PhysicalShadows", "ScreenSpaceShadows", "TerrainShadows", "LightLimitFix",
+					"GlobalIllumination", "ScreenSpaceGI", "Skylighting",
+					"DynamicCubemaps", "ImageBasedLighting", "ScreenSpaceReflections",
+					"UnifiedWater", "WaterEffects", "WetnessEffects",
+					"VanillaPBR", "TerrainBlending", "TerrainVariation", "LODBlending",
+					"Foliage", "Translucency", "Skin", "HairSpecular"
+				};
+				const std::array<std::string_view, 23> alwaysOnWinWinFeatures{
+					"SceneEngine", "Atmosphere", "SkySync",
+					"PhysicalShadows", "ScreenSpaceShadows", "TerrainShadows",
+					"GlobalIllumination", "ScreenSpaceGI", "Skylighting",
+					"DynamicCubemaps", "ImageBasedLighting", "ScreenSpaceReflections",
+					"UnifiedWater", "WaterEffects", "WetnessEffects",
+					"VanillaPBR", "TerrainBlending", "TerrainVariation", "LODBlending",
+					"Foliage", "Translucency", "Skin", "HairSpecular"
+				};
+				const std::array<std::string_view, 11> winWinSceneEngineKnobs{
+					"SharedHiZ", "GpuZPrepass", "TwoPhaseHiZ", "GpuSunShadows", "StaticSunShadowCache",
+					"GpuGBuffer", "BypassVanillaPrecombine", "FrontEndScenePruning",
+					"HavokBatchOptimize", "DistantNanite", "DynamicVramGovernor"
+				};
+
+				std::array<toml::table, 3> parsedTiers;
+				for (std::size_t t = 0; t < tierNames.size(); ++t) {
+					const auto path = builtinDir / (std::string(tierNames[t]) + ".toml");
+					CHECK(std::filesystem::exists(path));
+					parsedTiers[t] = toml::parse_file(path.string());
+					const auto& doc = parsedTiers[t];
+					CHECK(doc["meta"]["schema_version"].value<std::int64_t>() == 1);
+					CHECK(doc["meta"]["name"].value<std::string>() == tierNames[t]);
+
+					const auto* feats = doc["features"].as_table();
+					CHECK(feats != nullptr);
+					if (!feats)
+						continue;
+
+					// Zero forbidden/hardware/style features in any builtin preset.
+					for (const auto forb : forbiddenFeatures)
+						CHECK(!feats->contains(forb));
+
+					// Every participating visual/engine feature must be explicitly declared for deterministic switching.
+					CHECK(feats->size() == expectedFeatures.size());
+					for (const auto exp : expectedFeatures)
+						CHECK(feats->contains(exp));
+
+					// Validate every single key against the live Registry (0 unknown, 0 bad type/range, 0 restart-only keys).
+					for (const auto& [featKey, node] : *feats) {
+						const auto* tbl = node.as_table();
+						CHECK(tbl != nullptr);
+						if (!tbl)
+							continue;
+						const std::vector<std::string> actPath{ "features", std::string(featKey.str()) };
+						const std::vector<std::string> setPath{ "features", std::string(featKey.str()), "settings" };
+						const auto actIt = std::ranges::find(registry, actPath, &Section::path);
+						const auto setIt = std::ranges::find(registry, setPath, &Section::path);
+						CHECK(actIt != registry.end());
+
+						const bool supportsEnabled = actIt != registry.end() &&
+						                             std::ranges::any_of(actIt->fields, [](const FieldView& f) { return f.key == "enabled"; });
+						for (const auto& [k, val] : *tbl) {
+							if (k.str() == "enabled") {
+								CHECK(supportsEnabled && val.is_boolean());
+								continue;
+							}
+							CHECK(setIt != registry.end());
+							if (setIt == registry.end())
+								continue;
+							const auto fIt = std::ranges::find(setIt->fields, k.str(), &FieldView::key);
+							CHECK(fIt != setIt->fields.end());
+							if (fIt != setIt->fields.end()) {
+								CHECK(fIt->timing == ApplyTiming::kImmediate);
+								CHECK(fIt->read(val).has_value());
+							}
+						}
+					}
+
+					// All win-win visual & SceneEngine features must be ON across all 3 tiers.
+					for (const auto fName : alwaysOnWinWinFeatures)
+						CHECK((*feats)[fName]["enabled"].value<bool>() == true);
+					for (const auto knob : winWinSceneEngineKnobs)
+						CHECK((*feats)["SceneEngine"][knob].value<bool>() == true);
+					// CloudResolution must stay 0 across all 3 tiers (avoid 4x Ultra cloud trace regression).
+					CHECK((*feats)["Atmosphere"]["CloudResolution"].value<std::int64_t>() == 0);
+				}
+
+				// RayTracing: OFF in Performance/High, ON with DXR 2.0 ReSTIR GI + 3-pass ReBLUR in Ultra.
+				CHECK(parsedTiers[0]["features"]["RayTracing"]["enabled"].value<bool>() == false);
+				CHECK(parsedTiers[1]["features"]["RayTracing"]["enabled"].value<bool>() == false);
+				CHECK(parsedTiers[2]["features"]["RayTracing"]["enabled"].value<bool>() == true);
+				CHECK(parsedTiers[2]["features"]["RayTracing"]["EnableRtSunShadows"].value<bool>() == true);
+				CHECK(parsedTiers[2]["features"]["RayTracing"]["EnableRtLocalShadows"].value<bool>() == true);
+				CHECK(parsedTiers[2]["features"]["RayTracing"]["EnableRtGi"].value<bool>() == true);
+				CHECK(parsedTiers[2]["features"]["RayTracing"]["EnableRestirGi"].value<bool>() == true);
+				CHECK(parsedTiers[2]["features"]["RayTracing"]["EnableRtReflections"].value<bool>() == true);
+				CHECK(parsedTiers[2]["features"]["RayTracing"]["DenoiserPasses"].value<std::int64_t>() == 3);
+
+				// Strict monotonic quality/cost ladder (Performance < High < Ultra).
+				auto getI = [&](std::size_t t, std::string_view f, std::string_view k) {
+					return parsedTiers[t]["features"][f][k].value<std::int64_t>().value_or(-1);
+				};
+				auto getD = [&](std::size_t t, std::string_view f, std::string_view k) {
+					return parsedTiers[t]["features"][f][k].value<double>().value_or(-1.0);
+				};
+				CHECK(getI(0, "Atmosphere", "VolumetricQuality") < getI(1, "Atmosphere", "VolumetricQuality") &&
+					  getI(1, "Atmosphere", "VolumetricQuality") < getI(2, "Atmosphere", "VolumetricQuality"));
+				CHECK(getI(0, "Atmosphere", "CloudSteps") < getI(1, "Atmosphere", "CloudSteps") &&
+					  getI(1, "Atmosphere", "CloudSteps") < getI(2, "Atmosphere", "CloudSteps"));
+				CHECK(getI(0, "Atmosphere", "CloudLightSamples") < getI(1, "Atmosphere", "CloudLightSamples") &&
+					  getI(1, "Atmosphere", "CloudLightSamples") < getI(2, "Atmosphere", "CloudLightSamples"));
+				CHECK(getI(0, "PhysicalShadows", "QualityPreset") < getI(1, "PhysicalShadows", "QualityPreset") &&
+					  getI(1, "PhysicalShadows", "QualityPreset") < getI(2, "PhysicalShadows", "QualityPreset"));
+				CHECK(getI(0, "GlobalIllumination", "RaysPerProbe") < getI(1, "GlobalIllumination", "RaysPerProbe") &&
+					  getI(1, "GlobalIllumination", "RaysPerProbe") < getI(2, "GlobalIllumination", "RaysPerProbe"));
+				CHECK(getI(0, "LightLimitFix", "local_shadow_slots") < getI(1, "LightLimitFix", "local_shadow_slots") &&
+					  getI(1, "LightLimitFix", "local_shadow_slots") < getI(2, "LightLimitFix", "local_shadow_slots"));
+				CHECK(getI(0, "ScreenSpaceReflections", "MaxSteps") < getI(1, "ScreenSpaceReflections", "MaxSteps") &&
+					  getI(1, "ScreenSpaceReflections", "MaxSteps") < getI(2, "ScreenSpaceReflections", "MaxSteps"));
+				CHECK(getD(0, "ScreenSpaceReflections", "MaxRoughness") < getD(1, "ScreenSpaceReflections", "MaxRoughness") &&
+					  getD(1, "ScreenSpaceReflections", "MaxRoughness") < getD(2, "ScreenSpaceReflections", "MaxRoughness"));
+				CHECK(getI(0, "Skin", "BurleySamples") < getI(1, "Skin", "BurleySamples") &&
+					  getI(1, "Skin", "BurleySamples") < getI(2, "Skin", "BurleySamples"));
+				CHECK(getD(0, "TerrainBlending", "FadeEndMeters") < getD(1, "TerrainBlending", "FadeEndMeters") &&
+					  getD(1, "TerrainBlending", "FadeEndMeters") < getD(2, "TerrainBlending", "FadeEndMeters"));
+				CHECK(getD(0, "SceneEngine", "DistantGrassMaxDistanceM") < getD(1, "SceneEngine", "DistantGrassMaxDistanceM") &&
+					  getD(1, "SceneEngine", "DistantGrassMaxDistanceM") < getD(2, "SceneEngine", "DistantGrassMaxDistanceM"));
+				CHECK(getD(0, "SceneEngine", "DistantNanitePixelError") > getD(1, "SceneEngine", "DistantNanitePixelError") &&
+					  getD(1, "SceneEngine", "DistantNanitePixelError") > getD(2, "SceneEngine", "DistantNanitePixelError"));
+				CHECK(getI(0, "Skylighting", "StillCaptureInterval") > getI(1, "Skylighting", "StillCaptureInterval") &&
+					  getI(1, "Skylighting", "StillCaptureInterval") > getI(2, "Skylighting", "StillCaptureInterval"));
+			}
+		}
 	} catch (const std::exception& error) {
 		std::cerr << "Unexpected exception: " << error.what() << '\n';
 		++cs::tests::failures;

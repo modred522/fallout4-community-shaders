@@ -96,14 +96,14 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 		g_cam.GBufferSrvs.w != kInvalidDescriptor) {
 		Texture2D<float2> mvTex = ResourceDescriptorHeap[g_cam.GBufferSrvs.w];
 		float2 mv = mvTex.Load(int3(fullPx, 0));
-		float2 curUV = (float2(a_dtid.xy) + 0.5) / float2(max(g_rc.width, 1u), max(g_rc.height, 1u));
+		float2 curUV = (float2(fullPx) + 0.5) / max(float2(g_cam.RenderAndPrevDims.xy), float2(1.0, 1.0));
 		float2 prevUV = curUV + mv;
 		if (all(prevUV >= 0.0) && all(prevUV < 1.0)) {
 			Texture2D<uint> prevTileMaskTex = ResourceDescriptorHeap[g_rc.prevTileMaskSrv];
 			uint2 tileDim;
 			prevTileMaskTex.GetDimensions(tileDim.x, tileDim.y);
 			if (tileDim.x > 0u && tileDim.y > 0u) {
-				int2 prevPx = int2(prevUV * float2(g_cam.RenderAndPrevDims.zw) / float(scale));
+				int2 prevPx = PrevRenderUVToTexCoord(prevUV, g_cam.RenderAndPrevDims.zw, scale, uint2(g_rc.width, g_rc.height));
 				int2 prevTile = clamp(prevPx >> 3, int2(0, 0), int2(tileDim) - 1);
 				anyHitFast = (prevTileMaskTex.Load(int3(prevTile, 0)) == 1u);
 			}

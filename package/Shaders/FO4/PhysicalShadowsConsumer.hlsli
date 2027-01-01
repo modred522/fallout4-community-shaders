@@ -25,8 +25,8 @@ namespace FO4PhysicalShadows
 			return float2(1.0, 0.0);
 
 		const float2 renderDim = max(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy, float2(1.0, 1.0));
-		const int2 maxRenderPx = max(int2(renderDim) - 1, int2(0, 0));
-		// Bit 3 (8u) signals half-resolution DXR sun shadow mask -> depth-aware 2x2 bilateral upsample (zero clamping stripes!).
+		const int2 maxRenderPx = max(int2(round(renderDim)) - 1, int2(0, 0));
+		// Bit 3 (8u) signals half-resolution DXR sun shadow mask -> depth-aware 2x2 bilateral upsample (zero silhouette bleed!).
 		// Compare dims against active renderDim (not full output BufferDim) so O4-3 render-res allocation under DLSS/DR
 		// (e.g. 2560x1440 for 4K output with HalfResSunShadows=false) is never misclassified as half-res!
 		const bool halfRes = ((FO4SharedData::EnabledPhysicalShadows & 8u) != 0u) || (dims.x < uint(renderDim.x * 0.75));
@@ -37,21 +37,38 @@ namespace FO4PhysicalShadows
 
 		const int2 activeHalf = min(int2(dims), max(int2(ceil(renderDim * 0.5)), int2(1, 1)));
 		const int2 maxHalfPx = activeHalf - 1;
+		const int2 centerFullPx = clamp(int2(pixelPos), int2(0, 0), maxRenderPx);
+		const float centerHw = SharedData::DepthTexture.Load(int3(centerFullPx, 0)).x;
+		const float centerLin = SharedData::GetScreenDepth(centerHw);
+		const float invSigma = -1.44269504 / max(0.04 * centerLin, 3.0);
+
 		const float2 halfCoord = (pixelPos - 0.5) * 0.5;
 		const int2 baseH = int2(floor(halfCoord));
 		const float2 f = saturate(halfCoord - float2(baseH));
 
-		const int2 p00 = clamp(baseH, int2(0, 0), maxHalfPx);
-		const int2 p10 = clamp(baseH + int2(1, 0), int2(0, 0), maxHalfPx);
-		const int2 p01 = clamp(baseH + int2(0, 1), int2(0, 0), maxHalfPx);
-		const int2 p11 = clamp(baseH + int2(1, 1), int2(0, 0), maxHalfPx);
+		float2 sum = float2(0.0, 0.0);
+		float wSum = 0.0;
+		float2 fallbackSum = float2(0.0, 0.0);
 
-		const float2 s00 = PhysicalShadowMask.Load(int3(p00, 0));
-		const float2 s10 = PhysicalShadowMask.Load(int3(p10, 0));
-		const float2 s01 = PhysicalShadowMask.Load(int3(p01, 0));
-		const float2 s11 = PhysicalShadowMask.Load(int3(p11, 0));
+		[unroll] for (int dy = 0; dy <= 1; ++dy)
+		{
+			[unroll] for (int dx = 0; dx <= 1; ++dx)
+			{
+				const int2 hPx = clamp(baseH + int2(dx, dy), int2(0, 0), maxHalfPx);
+				const float wb = ((dx == 0) ? (1.0 - f.x) : f.x) * ((dy == 0) ? (1.0 - f.y) : f.y);
+				const float2 s = PhysicalShadowMask.Load(int3(hPx, 0));
+				fallbackSum += s * wb;
 
-		return lerp(lerp(s00, s10, f.x), lerp(s01, s11, f.x), f.y);
+				const int2 tapFullPx = min(hPx * 2, maxRenderPx);
+				const float tapLin = SharedData::GetScreenDepth(SharedData::DepthTexture.Load(int3(tapFullPx, 0)).x);
+				const float wd = exp2(abs(tapLin - centerLin) * invSigma);
+				const float w = wb * wd;
+				sum += s * w;
+				wSum += w;
+			}
+		}
+
+		return (wSum > 1e-4) ? (sum / wSum) : fallbackSum;
 	}
 
 	// Applies the identical vanilla ShadowFadeParam_row0.x far-distance fade curve on top of the

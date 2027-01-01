@@ -9,6 +9,7 @@
 #define FO4_VOXEL_LOCAL_SHADOW_HLSLI
 
 #include "Common/FrameBuffer.hlsli"
+#include "Common/SharedData.hlsli"
 #include "FO4/FO4SharedData.hlsli"
 
 namespace FO4VoxelLocalShadow
@@ -340,10 +341,11 @@ namespace FO4VoxelLocalShadow
 			RtLocalShadowTags.GetDimensions(dims.x, dims.y);
 			if (any(dims == 0u))
 				return 1.0;
+			const float2 renderDim = max(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy, float2(1.0, 1.0));
+			const int2 maxRenderPx = max(int2(round(renderDim)) - 1, int2(0, 0));
 			const bool halfRes = (asuint(FO4SharedData::RTParams0.w) & 32u) != 0u;
-			const float2 samplePos = halfRes ? ((a_pixelPos - 0.5) * 0.5) : a_pixelPos;
-			const int2 baseCoord = clamp(int2(floor(samplePos)), int2(0, 0), int2(dims) - 1);
 			if (!halfRes) {
+				const int2 baseCoord = clamp(int2(a_pixelPos), int2(0, 0), min(int2(dims) - 1, maxRenderPx));
 				const uint4 tags = RtLocalShadowTags.Load(int3(baseCoord, 0));
 				const float4 vis = RtLocalShadowVis.Load(int3(baseCoord, 0));
 				if (tags.x == a_rtLightId)
@@ -356,15 +358,25 @@ namespace FO4VoxelLocalShadow
 					return lerp(1.0, vis.w, FO4SharedData::RTParams0.y);
 				return 1.0;
 			}
-			// Half-res: bilinear match across the 2x2 neighborhood so edges stay crisp with zero cross-light bleed.
+			// Half-res: depth-aware 2x2 bilateral tag-matched upsampling clamped strictly to activeHalf - 1!
+			const int2 activeHalf = min(int2(dims), max(int2(ceil(renderDim * 0.5)), int2(1, 1)));
+			const int2 maxHalfPx = activeHalf - 1;
+			const int2 centerFullPx = clamp(int2(a_pixelPos), int2(0, 0), maxRenderPx);
+			const float centerLin = SharedData::GetScreenDepth(SharedData::DepthTexture.Load(int3(centerFullPx, 0)).x);
+			const float invSigma = -1.44269504 / max(0.045 * centerLin, 3.5);
+
+			const float2 samplePos = (a_pixelPos - 0.5) * 0.5;
+			const int2 baseCoord = int2(floor(samplePos));
 			const float2 f = saturate(samplePos - float2(baseCoord));
 			float visSum = 0.0;
 			float wSum = 0.0;
+			float fallbackVisSum = 0.0;
+			float fallbackWSum = 0.0;
 			[unroll] for (int dy = 0; dy <= 1; ++dy)
 			{
 				[unroll] for (int dx = 0; dx <= 1; ++dx)
 				{
-					const int2 c = clamp(baseCoord + int2(dx, dy), int2(0, 0), int2(dims) - 1);
+					const int2 c = clamp(baseCoord + int2(dx, dy), int2(0, 0), maxHalfPx);
 					const uint4 tags = RtLocalShadowTags.Load(int3(c, 0));
 					const float4 vis = RtLocalShadowVis.Load(int3(c, 0));
 					float mv = -1.0;
@@ -378,13 +390,21 @@ namespace FO4VoxelLocalShadow
 						mv = vis.w;
 					if (mv >= 0.0) {
 						const float wb = ((dx == 0) ? (1.0 - f.x) : f.x) * ((dy == 0) ? (1.0 - f.y) : f.y);
-						visSum += mv * wb;
-						wSum += wb;
+						fallbackVisSum += mv * wb;
+						fallbackWSum += wb;
+						const int2 tapFullPx = min(c * 2, maxRenderPx);
+						const float tapLin = SharedData::GetScreenDepth(SharedData::DepthTexture.Load(int3(tapFullPx, 0)).x);
+						const float wd = exp2(abs(tapLin - centerLin) * invSigma);
+						const float w = wb * wd;
+						visSum += mv * w;
+						wSum += w;
 					}
 				}
 			}
 			if (wSum > 1e-4)
 				return lerp(1.0, visSum / wSum, FO4SharedData::RTParams0.y);
+			if (fallbackWSum > 1e-4)
+				return lerp(1.0, fallbackVisSum / fallbackWSum, FO4SharedData::RTParams0.y);
 			return 1.0;
 		}
 #endif

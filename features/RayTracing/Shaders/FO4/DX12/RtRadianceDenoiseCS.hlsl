@@ -79,9 +79,10 @@ groupshared half2 gs_norm[100];   // mode 1 (stepPx==1): encoded FO4 sphere-map 
 				int2 nPx = clamp(tileBase + lxy, int2(0, 0), maxDim);
 				int2 nFull = min(nPx * int(scale), maxFull);
 				float4 ns = rawTex.Load(int3(nPx, 0));
-				float3 nComp = ToneCompress(SanitizeHdr(ns.rgb));
 				float na = isSpec ? saturate(ns.a) : 1.0;
-				gs_rad[idx] = half4(half3(nComp), half(na));
+				// Unpremultiply specular HDR BEFORE ToneCompress so partial-confidence edges keep 100% energy!
+				float3 nLin = SanitizeHdr(isSpec ? ((na > 1e-4) ? (ns.rgb / na) : float3(0.0, 0.0, 0.0)) : ns.rgb);
+				gs_rad[idx] = half4(half3(ToneCompress(nLin)), half(na));
 				float nHw = depthTex.Load(int3(nFull, 0));
 				gs_depth[idx] = IsValidWorldDepth(nHw) ? HwDepthToViewZ(g_cam, nHw) : 1e6;
 			}
@@ -113,8 +114,8 @@ groupshared half2 gs_norm[100];   // mode 1 (stepPx==1): encoded FO4 sphere-map 
 		Texture2D<float> depthTex = ResourceDescriptorHeap[g_cam.SceneSrvs.w];
 		float centerHw = depthTex.Load(int3(fullPx, 0));
 		float4 raw = rawTex.Load(int3(a_dtid.xy, 0));
-		float3 rawRgb = SanitizeHdr(raw.rgb);
 		float rawAlpha = isSpec ? saturate(raw.a) : 1.0;
+		float3 rawLin = SanitizeHdr(isSpec ? ((rawAlpha > 1e-4) ? (raw.rgb / rawAlpha) : float3(0.0, 0.0, 0.0)) : raw.rgb);
 		float3 currComp = float3(gs_rad[centerLds].rgb);
 
 		float roughness = 0.85;
@@ -127,6 +128,7 @@ groupshared half2 gs_norm[100];   // mode 1 (stepPx==1): encoded FO4 sphere-map 
 		}
 
 		// 3x3 depth-weighted YCoCg moments + robust 2nd-max firefly stats read 100% from 10x10 FP16 LDS (0 global loads!).
+		// For specular, weight color moments/firefly stats over valid specular neighbors (ns.a > 0.05) so matte neighbors don't darken edges!
 		float3 m1 = 0.0;
 		float3 m2 = 0.0;
 		float aMin = rawAlpha;
@@ -147,13 +149,18 @@ groupshared half2 gs_norm[100];   // mode 1 (stepPx==1): encoded FO4 sphere-map 
 				float nZ = gs_depth[lidx];
 				float dw = (dx == 0 && dy == 0) ? 1.0 : exp2(abs(nZ - centerZ) * negInvDepthScale);
 				float4 ns = float4(gs_rad[lidx]);
-				float3 ycocg = RGBToYCoCg(ns.rgb);
-				m1 += ycocg * dw;
-				m2 += ycocg * ycocg * dw;
 				if (dw > 0.35) {
 					aMin = min(aMin, ns.a);
 					aMax = max(aMax, ns.a);
-					if (!(dx == 0 && dy == 0)) {
+				}
+				float specValid = (!isSpec || ns.a > 0.05 || (dx == 0 && dy == 0)) ? 1.0 : 0.0;
+				float wCol = dw * specValid;
+				if (wCol > 1e-4) {
+					float3 ycocg = RGBToYCoCg(ns.rgb);
+					m1 += ycocg * wCol;
+					m2 += ycocg * ycocg * wCol;
+					wSum += wCol;
+					if (dw > 0.35 && !(dx == 0 && dy == 0)) {
 						float nl = Luminance(ns.rgb);
 						if (nl > neighborMax1) {
 							neighborMax2 = neighborMax1;
@@ -161,11 +168,10 @@ groupshared half2 gs_norm[100];   // mode 1 (stepPx==1): encoded FO4 sphere-map 
 						} else if (nl > neighborMax2) {
 							neighborMax2 = nl;
 						}
-						neighborSumLuma += nl * dw;
-						neighborW += dw;
+						neighborSumLuma += nl * wCol;
+						neighborW += wCol;
 					}
 				}
-				wSum += dw;
 			}
 		}
 		float invW = 1.0 / max(wSum, 1e-4);
@@ -173,9 +179,8 @@ groupshared half2 gs_norm[100];   // mode 1 (stepPx==1): encoded FO4 sphere-map 
 		float3 sigma = sqrt(max(0.0, m2 * invW - mean * mean));
 		float spatialVar = max(sigma.x * sigma.x, 1e-4);
 
-		// Robust 1-spp firefly suppressor using 2nd-largest neighbor (prevents paired fireflies from masking each other;
-		// mirror reflections < 0.10 stay untouched!).
-		if ((!isSpec || roughness > 0.10) && neighborW > 1.5) {
+		// Robust 1-spp firefly suppressor using 2nd-largest neighbor (mirror reflections < 0.10 stay untouched!).
+		if ((!isSpec || (roughness > 0.10 && rawAlpha > 0.05)) && neighborW > 1.5) {
 			float currL = Luminance(currComp);
 			float avgNL = neighborSumLuma / neighborW;
 			float fireflyCeil = isSpec ?
@@ -183,7 +188,7 @@ groupshared half2 gs_norm[100];   // mode 1 (stepPx==1): encoded FO4 sphere-map 
 			                        min(max(neighborMax2 * 1.12, avgNL * 1.65 + 0.025), avgNL * 2.10 + 0.06);
 			if (currL > fireflyCeil && currL > 1e-4) {
 				currComp *= fireflyCeil / currL;
-				rawRgb = SanitizeHdr(ToneDecompress(currComp));
+				rawLin = SanitizeHdr(ToneDecompress(currComp));
 			}
 		}
 
@@ -201,23 +206,29 @@ groupshared half2 gs_norm[100];   // mode 1 (stepPx==1): encoded FO4 sphere-map 
 			float2 curUV = (float2(fullPx) + 0.5) / max(float2(g_cam.RenderAndPrevDims.xy), float2(1.0, 1.0));
 			float2 prevUV = curUV + mv;
 
-			// Specular virtual-hit-point parallax reprojection (Stachowiak 2015 / FFX DNSR)
+			float3 centerView = ReconstructViewPos(g_cam, float2(fullPx) + 0.5, centerHw);
+			float3 centerWorld = ViewPosToAbsWorld(g_cam, centerView);
+			float expectedPrevZ = ExpectedPrevViewZ(g_cam, centerWorld, centerZ);
+
+			// Specular virtual-hit-point parallax reprojection (Stachowiak 2015 / FFX DNSR) with clip.w > 1e-4 guard
 			if (isSpec && roughness < 0.28 && hitDistM > 0.15) {
-				float3 centerView = ReconstructViewPos(g_cam, float2(fullPx) + 0.5, centerHw);
-				float3 centerWorld = ViewPosToAbsWorld(g_cam, centerView);
 				float3 camPos = CameraWorldOrigin(g_cam);
-				float3 viewDir = normalize(centerWorld - camPos);
-				float3 virtualPos = centerWorld + viewDir * (hitDistM * kUnitsPerMeter);
-				float virtPrevHw = 0.0;
-				float2 uvVirt = ProjectWorldToPrevUV(g_cam, virtualPos, virtPrevHw);
-				if (all(uvVirt >= 0.0) && all(uvVirt < 1.0) && g_cam.ExtraSrvs.w != kInvalidDescriptor) {
-					Texture2D<float> prevDepthTex = ResourceDescriptorHeap[g_cam.ExtraSrvs.w];
-					int2 virtFull = clamp(int2(uvVirt * float2(g_cam.RenderAndPrevDims.zw)), int2(0, 0), max(int2(g_cam.RenderAndPrevDims.zw) - 1, int2(0, 0)));
-					float virtSurfHw = prevDepthTex.Load(int3(virtFull, 0));
-					if (IsValidWorldDepth(virtSurfHw)) {
-						float virtSurfZ = HwDepthToViewZ(g_cam, virtSurfHw);
-						if (abs(virtSurfZ - centerZ) <= max(centerZ * 0.08, 12.0)) {
-							prevUV = uvVirt;
+				float3 toSurf = centerWorld - camPos;
+				float toSurfLenSq = dot(toSurf, toSurf);
+				if (toSurfLenSq > 1e-6) {
+					float3 viewDir = toSurf * rsqrt(toSurfLenSq);
+					float3 virtualPos = centerWorld + viewDir * (hitDistM * kUnitsPerMeter);
+					float virtPrevHw = 0.0;
+					float2 uvVirt = ProjectWorldToPrevUV(g_cam, virtualPos, virtPrevHw);
+					if (all(uvVirt >= 0.0) && all(uvVirt < 1.0) && g_cam.ExtraSrvs.w != kInvalidDescriptor) {
+						Texture2D<float> prevDepthTex = ResourceDescriptorHeap[g_cam.ExtraSrvs.w];
+						int2 virtFull = clamp(int2(uvVirt * float2(g_cam.RenderAndPrevDims.zw)), int2(0, 0), max(int2(g_cam.RenderAndPrevDims.zw) - 1, int2(0, 0)));
+						float virtSurfHw = prevDepthTex.Load(int3(virtFull, 0));
+						if (IsValidWorldDepth(virtSurfHw)) {
+							float virtSurfZ = HwDepthToViewZ(g_cam, virtSurfHw);
+							if (abs(virtSurfZ - expectedPrevZ) <= max(expectedPrevZ * 0.08, 12.0)) {
+								prevUV = uvVirt;
+							}
 						}
 					}
 				}
@@ -230,7 +241,7 @@ groupshared half2 gs_norm[100];   // mode 1 (stepPx==1): encoded FO4 sphere-map 
 					int2 prevFull = clamp(int2(prevUV * float2(g_cam.RenderAndPrevDims.zw)), int2(0, 0), max(int2(g_cam.RenderAndPrevDims.zw) - 1, int2(0, 0)));
 					float prevHw = prevDepthTex.Load(int3(prevFull, 0));
 					float prevZ = HwDepthToViewZ(g_cam, prevHw);
-					depthOk = IsValidWorldDepth(prevHw) && (abs(prevZ - centerZ) <= max(centerZ * 0.06, 10.0));
+					depthOk = IsValidWorldDepth(prevHw) && (abs(prevZ - expectedPrevZ) <= max(expectedPrevZ * 0.06, 10.0));
 				}
 
 				if (depthOk) {
@@ -245,7 +256,9 @@ groupshared half2 gs_norm[100];   // mode 1 (stepPx==1): encoded FO4 sphere-map 
 					float2 prevMom = prevMomTex.SampleLevel(samp, histUV, 0.0);
 
 					float prevA = isSpec ? saturate(prevSample.a) : 1.0;
-					float3 prevYCoCg = RGBToYCoCg(ToneCompress(SanitizeHdr(prevSample.rgb)));
+					float3 prevLin = SanitizeHdr(isSpec ? ((prevA > 1e-4) ? (prevSample.rgb / prevA) : float3(0.0, 0.0, 0.0)) : prevSample.rgb);
+					float3 prevComp = ToneCompress(prevLin);
+					float3 prevYCoCg = RGBToYCoCg(prevComp);
 
 					float gamma = isSpec ? lerp(1.35, 1.90, saturate(roughness * 2.0)) : 2.0;
 					float3 clampedPrevComp = max(0.0, YCoCgToRGB(clamp(prevYCoCg, mean - gamma * sigma, mean + gamma * sigma)));
@@ -253,15 +266,27 @@ groupshared half2 gs_norm[100];   // mode 1 (stepPx==1): encoded FO4 sphere-map 
 
 					float maxHist = float(clamp(g_rc.maxHistFrames, 4u, 32u));
 					float newHist = min(max(prevMom.y, 0.0) + 1.0, maxHist);
+
+					// Lighting-change convergence boost: rapidly shed stale history on lightning/flashlight/door flips!
+					float prevL = Luminance(prevComp);
+					float meanL = max(mean.x, 0.0);
+					float relJump = abs(meanL - prevL) / max(max(prevL, meanL), 0.06);
+					if (newHist > 3.0 && relJump > 0.65) {
+						newHist = 3.0;
+					}
+
 					float minAlpha = 1.0 - saturate(g_rc.temporalStability);
 					float alpha = max(1.0 / newHist, minAlpha);
 
-					float3 blendedComp = lerp(clampedPrevComp, currComp, alpha);
+					// Specular blends unpremultiplied radiance weighted by validity, then re-premultiplies cleanly!
+					float3 blendedComp = (isSpec && rawAlpha <= 1e-4) ? clampedPrevComp :
+					                     (isSpec && prevA <= 1e-4)    ? currComp :
+					                                                    lerp(clampedPrevComp, currComp, alpha);
 					float3 blendedHdr = SanitizeHdr(ToneDecompress(blendedComp));
 					float blendedA = isSpec ? lerp(clampedPrevA, rawAlpha, alpha) : 1.0;
 					float blendedVar = lerp(prevMom.x, spatialVar, max(alpha, 0.15));
 
-					outHist[a_dtid.xy] = float4(blendedHdr, blendedA);
+					outHist[a_dtid.xy] = isSpec ? float4(blendedHdr * blendedA, blendedA) : float4(blendedHdr, 1.0);
 					outMom[a_dtid.xy] = float2(blendedVar, newHist);
 					return;
 				}
@@ -273,9 +298,9 @@ groupshared half2 gs_norm[100];   // mode 1 (stepPx==1): encoded FO4 sphere-map 
 		if (!isSpec && neighborW > 1.5) {
 			float3 meanComp = max(0.0, YCoCgToRGB(mean));
 			float3 seededComp = lerp(currComp, meanComp, 0.65);
-			rawRgb = SanitizeHdr(ToneDecompress(seededComp));
+			rawLin = SanitizeHdr(ToneDecompress(seededComp));
 		}
-		outHist[a_dtid.xy] = float4(rawRgb, rawAlpha);
+		outHist[a_dtid.xy] = isSpec ? float4(rawLin * rawAlpha, rawAlpha) : float4(rawLin, 1.0);
 		outMom[a_dtid.xy] = float2(spatialVar, 1.0);
 		return;
 	}
@@ -339,13 +364,24 @@ groupshared half2 gs_norm[100];   // mode 1 (stepPx==1): encoded FO4 sphere-map 
 	Texture2D<float> depthTex = ResourceDescriptorHeap[g_cam.SceneSrvs.w];
 	float centerHw = useLds ? gs_depth[centerLds] : depthTex.Load(int3(fullPx, 0));
 	float roughness = 0.85;
+	float hitDistM = 4.0;
 	bool skipFilter = !IsValidWorldDepth(centerHw);
-	if (!skipFilter && isSpec && g_rc.src2Srv != kInvalidDescriptor) {
-		Texture2D<float2> hitTex = ResourceDescriptorHeap[g_rc.src2Srv];
-		roughness = hitTex.Load(int3(a_dtid.xy, 0)).y;
-		// Mirror reflections (< 0.05 roughness) bypass spatial blurring to stay razor sharp!
-		if (roughness < 0.05) {
-			skipFilter = true;
+	if (!skipFilter && g_rc.src2Srv != kInvalidDescriptor) {
+		if (isSpec) {
+			Texture2D<float2> hitTex = ResourceDescriptorHeap[g_rc.src2Srv];
+			float2 hd = hitTex.Load(int3(a_dtid.xy, 0));
+			hitDistM = max(hd.x, 0.0);
+			roughness = hd.y;
+			// Mirror reflections (< 0.05 roughness) bypass spatial blurring to stay razor sharp!
+			if (roughness < 0.05) {
+				skipFilter = true;
+			}
+		} else {
+			Texture2D<float4> rawGiTex = ResourceDescriptorHeap[g_rc.src2Srv];
+			float rawT = rawGiTex.Load(int3(a_dtid.xy, 0)).a;
+			if (rawT > 0.0) {
+				hitDistM = rawT * (1.0 / kUnitsPerMeter);
+			}
 		}
 	}
 
@@ -383,8 +419,12 @@ groupshared half2 gs_norm[100];   // mode 1 (stepPx==1): encoded FO4 sphere-map 
 	float negInvSigmaL = -1.44269504 / sigmaL;
 
 	float resScale = clamp(float(g_rc.width) / 1920.0, 0.75, 1.5);
-	float roughStepScale = isSpec ? lerp(0.50, 1.20, saturate(roughness * 2.0)) : 1.0;
-	int stepPx = (g_rc.stepSize <= 1u) ? 1 : max(2, int(round(float(g_rc.stepSize) * resScale * roughStepScale)));
+	// ReBLUR hit-distance contact hardening: tighten filter footprint on close contacts (< 0.8 m)
+	// so puddle/table reflections and architectural corners stay crisp with zero blur bleed!
+	float contactScale = isSpec ? lerp(0.35, 1.0, smoothstep(0.08, 1.2, hitDistM)) :
+	                              lerp(0.55, 1.0, smoothstep(0.15, 1.5, hitDistM));
+	float roughStepScale = (isSpec ? lerp(0.50, 1.20, saturate(roughness * 2.0)) : 1.0) * contactScale;
+	int stepPx = (g_rc.stepSize <= 1u) ? 1 : max(1, int(round(float(g_rc.stepSize) * resScale * roughStepScale)));
 
 	static const float kAtrous[3] = { 1.0, 2.0 / 3.0, 1.0 / 6.0 };
 	float3 sumComp = centerComp * (isSpec ? centerAlpha : 1.0);

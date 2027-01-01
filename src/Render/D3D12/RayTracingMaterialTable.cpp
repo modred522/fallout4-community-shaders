@@ -221,6 +221,9 @@ namespace cs::render::d3d12
 			slot.pending = false;
 		}
 		_alphaSliceReady.fill(0u);
+		_alphaSliceLastUsed.fill(0ull);
+		_alphaSliceOwnerTex.fill(nullptr);
+		_frameCounter = 0;
 
 		// Reserve slot 0 as neutral default fallback material.
 		_materials.clear();
@@ -276,6 +279,8 @@ namespace cs::render::d3d12
 		_matKeyToId.clear();
 		_alphaTexToSlice.clear();
 		_alphaSliceReady.fill(0u);
+		_alphaSliceLastUsed.fill(0ull);
+		_alphaSliceOwnerTex.fill(nullptr);
 		_pendingThumbs.clear();
 		_pendingAlphaCopies12.clear();
 		_nextAlphaSlice = 0;
@@ -290,6 +295,8 @@ namespace cs::render::d3d12
 		_matKeyToId.clear();
 		_alphaTexToSlice.clear();
 		_alphaSliceReady.fill(0u);
+		_alphaSliceLastUsed.fill(0ull);
+		_alphaSliceOwnerTex.fill(nullptr);
 		_pendingThumbs.clear();
 		_pendingAlphaCopies12.clear();
 		for (auto& slot : _albedoSlots) {
@@ -298,6 +305,88 @@ namespace cs::render::d3d12
 		}
 		_nextAlphaSlice = 0;
 		_materialsDirty = true;
+	}
+
+	void RayTracingMaterialTable::TouchAlphaSlice(std::uint32_t a_materialId) noexcept
+	{
+		if (a_materialId >= _materials.size()) {
+			return;
+		}
+		const std::uint32_t slice = _materials[a_materialId].flagsAndSlice[0];
+		if (slice < kMaxAlphaSlices) {
+			_alphaSliceLastUsed[slice] = _frameCounter;
+		}
+	}
+
+	std::uint32_t RayTracingMaterialTable::AllocateOrEvictAlphaSlice(
+		const void* a_diffTex,
+		bool& a_outNeedExtract) noexcept
+	{
+		a_outNeedExtract = false;
+		if (!a_diffTex || !_alphaAtlas) {
+			return 0xFFFFu;
+		}
+		if (const auto ait = _alphaTexToSlice.find(a_diffTex); ait != _alphaTexToSlice.end()) {
+			_alphaSliceLastUsed[ait->second] = _frameCounter;
+			return ait->second;
+		}
+		if (_nextAlphaSlice < kMaxAlphaSlices) {
+			const std::uint32_t slice = _nextAlphaSlice++;
+			_alphaTexToSlice.emplace(a_diffTex, slice);
+			_alphaSliceOwnerTex[slice] = a_diffTex;
+			_alphaSliceLastUsed[slice] = _frameCounter;
+			_alphaSliceReady[slice] = 0u;
+			a_outNeedExtract = true;
+			return slice;
+		}
+		// Full 256-slice atlas: LRU-evict the coldest slice not currently queued for upload this frame.
+		std::uint32_t victim = 0xFFFFu;
+		std::uint64_t oldestFrame = UINT64_MAX;
+		for (std::uint32_t s = 0; s < kMaxAlphaSlices; ++s) {
+			if (_frameCounter <= _alphaSliceLastUsed[s] + 4ull) {
+				continue;
+			}
+			bool busy = false;
+			for (const auto& cp : _pendingAlphaCopies12) {
+				if (cp.dstSlice == s) {
+					busy = true;
+					break;
+				}
+			}
+			if (!busy) {
+				for (const auto& job : _pendingThumbs) {
+					if (job.alphaSlice == s) {
+						busy = true;
+						break;
+					}
+				}
+			}
+			if (busy) {
+				continue;
+			}
+			if (_alphaSliceLastUsed[s] < oldestFrame) {
+				oldestFrame = _alphaSliceLastUsed[s];
+				victim = s;
+			}
+		}
+		if (victim == 0xFFFFu) {
+			return 0xFFFFu;
+		}
+		if (_alphaSliceOwnerTex[victim]) {
+			_alphaTexToSlice.erase(_alphaSliceOwnerTex[victim]);
+		}
+		for (auto& m : _materials) {
+			if (m.flagsAndSlice[0] == victim) {
+				m.flagsAndSlice[0] = 0xFFFFu;
+				_materialsDirty = true;
+			}
+		}
+		_alphaSliceReady[victim] = 0u;
+		_alphaSliceOwnerTex[victim] = a_diffTex;
+		_alphaSliceLastUsed[victim] = _frameCounter;
+		_alphaTexToSlice.emplace(a_diffTex, victim);
+		a_outNeedExtract = true;
+		return victim;
 	}
 
 	bool RayTracingMaterialTable::HasValidAlphaSlice(std::uint32_t a_materialId) const noexcept
@@ -393,7 +482,33 @@ namespace cs::render::d3d12
 			diffTex, glowTex, alphaRef, rtFlags | (hasGlowMap ? (1u << 30) : 0u),
 			uvOffX, uvOffY, uvSclX, uvSclY, emitR, emitG, emitB);
 		if (const auto it = _matKeyToId.find(key); it != _matKeyToId.end()) {
-			return it->second;
+			const std::uint32_t existingId = it->second;
+			if (existingId < _materials.size()) {
+				const std::uint32_t existingSlice = _materials[existingId].flagsAndSlice[0];
+				if (existingSlice < kMaxAlphaSlices) {
+					_alphaSliceLastUsed[existingSlice] = _frameCounter;
+				} else if (a_isAlphaTest && diffTex && diffSrv && _alphaAtlas) {
+					D3D11_SHADER_RESOURCE_VIEW_DESC sDesc{};
+					diffSrv->GetDesc(&sDesc);
+					if (FormatHasAlphaChannel(sDesc.Format)) {
+						bool needExtract = false;
+						const std::uint32_t restoredSlice = AllocateOrEvictAlphaSlice(diffTex, needExtract);
+						if (restoredSlice < kMaxAlphaSlices) {
+							_materials[existingId].flagsAndSlice[0] = restoredSlice;
+							_materialsDirty = true;
+							if (needExtract) {
+								PendingThumbJob job{};
+								job.materialId = existingId;
+								job.alphaSlice = restoredSlice;
+								job.decodeSrgb = !IsSrgbFormat(sDesc.Format);
+								job.diffuseSRV.copy_from(diffSrv);
+								_pendingThumbs.push_back(std::move(job));
+							}
+						}
+					}
+				}
+			}
+			return existingId;
 		}
 		if (_materials.size() >= kMaxMaterials) {
 			return 0u;
@@ -424,13 +539,7 @@ namespace cs::render::d3d12
 		std::uint32_t alphaSlice = 0xFFFFu;
 		bool needAlphaExtract = false;
 		if (a_isAlphaTest && srvHasAlpha && diffTex && diffSrv && _alphaAtlas) {
-			if (const auto ait = _alphaTexToSlice.find(diffTex); ait != _alphaTexToSlice.end()) {
-				alphaSlice = ait->second;
-			} else if (_nextAlphaSlice < kMaxAlphaSlices) {
-				alphaSlice = _nextAlphaSlice++;
-				_alphaTexToSlice.emplace(diffTex, alphaSlice);
-				needAlphaExtract = true;
-			}
+			alphaSlice = AllocateOrEvictAlphaSlice(diffTex, needAlphaExtract);
 		}
 
 		RtMaterialSummary summary{};

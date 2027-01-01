@@ -127,6 +127,16 @@ namespace cs::render
 			std::uint64_t advanced = 0;
 			(void)_queues.SignalInternal(d3d12::QueueType::kDirect, advanced);
 		}
+		// Persist newly compiled D3D12 PSOs once after a short settle window so NoDestructor
+		// process exit still enjoys warm ID3D12PipelineLibrary1 startup on subsequent runs.
+		if (_shaderPipeline.IsPipelineCacheDirty()) {
+			if (++_psoSaveCooldownFrames >= 120u) {
+				_psoSaveCooldownFrames = 0;
+				(void)_shaderPipeline.SavePipelineCacheIfDirty();
+			}
+		} else {
+			_psoSaveCooldownFrames = 0;
+		}
 	}
 
 	HRESULT D3D12Backend::Initialize(
@@ -261,7 +271,7 @@ namespace cs::render
 			}
 			_shaderPipeline.Shutdown(true);
 			_descriptors.Shutdown(true);
-			(void)_queues.Shutdown(0);
+			(void)_queues.Shutdown(0, true);
 			_device.Shutdown(true);
 			(void)_context11.detach();
 			(void)_device11.detach();
@@ -488,7 +498,7 @@ namespace cs::render
 				rawTex->GetDesc(&gdesc);
 				if (_adoptedGBuffer[i]) {
 					_adoptedGBuffer[i]->RetireDeferred(
-						_queues.DeferredRelease(), &_descriptors, _queues.LatestInternalFence());
+						_queues.DeferredRelease(), &_descriptors, NextRetireFenceValue());
 					_adoptedGBuffer[i].reset();
 				}
 				_adoptedGBufferSrc[i] = rawTex;

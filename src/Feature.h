@@ -130,6 +130,9 @@ namespace cs
 			auto* live = GetLiveSettings();
 			return live ? live->shared : SupportsEnableToggle();
 		}
+		// Hardware/display/gameplay preference modules opt out of quality preset save/load
+		// while staying live-inspectable via Remote Control and A/B comparison.
+		virtual bool ParticipatesInPresets() const noexcept { return SharesLiveSettings(); }
 		// Restart-only fields whose next-launch value differs.
 		std::vector<std::string_view> RestartPending() const
 		{

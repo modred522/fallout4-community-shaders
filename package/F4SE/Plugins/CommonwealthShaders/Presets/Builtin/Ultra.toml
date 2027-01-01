@@ -1,35 +1,118 @@
-# Built-in Graphics Preset: Ultra (Maximum Visual Fidelity)
-# Deliberately omits [features.PostProcessing] so switching graphics tiers preserves your active Color Style.
+# Built-in Graphics Preset: Ultra (Flagship DXR 2.0 Ray Tracing + Auto D3D11 Ultra Fallback)
+# Enables full DXR 2.0 hardware ray tracing (Sun/Local Shadows, SHaRC Multi-Bounce RTGI + ReSTIR GI,
+# ReBLUR 3-pass denoiser, Reversed Hybrid RT Reflections). On GPUs without DXR 1.1 support, RayTracing
+# gracefully stands down and the D3D11 Ultra settings below take over seamlessly.
+# Deliberately omits [features.PostProcessing] and hardware/display preference modules
+# (Upscaling, FrameGeneration, HDRDisplay, HighFpsPhysicsFix, TacticalOptics).
 
 [meta]
 schema_version = 1
 name = "Ultra"
 
+# ---- Win-Win GPU/CPU Scene Engine (Ultra Distant Nanite & Meadow Reach) ----
+[features.SceneEngine]
+enabled = true
+FixStaticClassification = true
+SharedHiZ = true
+GpuZPrepass = true
+TwoPhaseHiZ = true
+GpuSunShadows = true
+StaticSunShadowCache = true
+LlfHiZLightCull = true
+SubTexelShadowThreshold = 0.50
+GpuGBuffer = true
+TextureArrayHotPool = true
+BypassVanillaPrecombine = true
+FrontEndScenePruning = true
+HavokBatchOptimize = true
+StaticPhysicsCompound = true
+OuterCellLazyPhysics = true
+DynamicVisibilityThrottle = true
+DistantNanite = true
+DistantNaniteD3D12 = false
+DistantNaniteShadows = true
+DistantNanitePixelError = 1.0
+DistantGrass = true
+DistantGrassMaxDistanceM = 360.0
+DistantGrassDensity = 1.25
+DistantGiFeedback = true
+DistantCubemapProxy = true
+DynamicVramGovernor = true
+DxrSceneSync = false
+
+# ---- DXR 2.0 Hardware Ray Tracing (auto-drives DxrSceneSync & gracefully yields on non-DXR GPUs) ----
+[features.RayTracing]
+enabled = true
+EnableRtSunShadows = true
+EnableRtLocalShadows = true
+EnableRtGi = true
+EnableRestirGi = true
+EnableRtReflections = true
+HalfResSunShadows = false
+HalfResLocalShadows = true
+HalfResGi = true
+HalfResReflections = true
+CacheMaxRaysPerFrame = 49152
+TemporalStability = 0.90
+DenoiserPasses = 3
+
+# ---- Atmosphere, Physical Sky, Volumetric Clouds & Fog (CloudResolution=0 avoids wasteful 4x trace cost) ----
 [features.Atmosphere]
+enabled = true
+Fog = true
 Volumetric = true
 VolumetricQuality = 2
 VolumetricCheckerboard = false
+VolumetricAdaptive = true
+VolumetricBudget = 1.5
+VolumetricLocalLights = true
 VolumetricClouds = true
 CloudSteps = 64
-CloudResolution = 1
+CloudLightSamples = 8
+CloudResolution = 0
 CloudShadows = true
+CloudLightning = true
+CloudLightningBolts = true
 SyncExteriorWeatherIndoors = true
 VolumetricInteriors = true
 InteriorVolumetricOverhaul = true
+SkyViewSteps = 64
 
+[features.SkySync]
+enabled = true
+
+# ---- Shadows (D3D11 Ultra fallback when DXR is unavailable or toggled off) ----
 [features.PhysicalShadows]
+enabled = true
 QualityPreset = 2
 BilateralDenoise = true
 LocalAndFocusShadows = true
 CachedCascade2 = false
 
+[features.ScreenSpaceShadows]
+enabled = true
+SampleCount = 2
+
+[features.TerrainShadows]
+enabled = true
+
+[features.LightLimitFix]
+enable_local_shadows = true
+local_shadow_slots = 24
+local_shadow_resolution = "1024"
+local_shadow_samples = "8"
+local_shadow_filter_scale = 1.0
+
+# ---- Global Illumination & Ambient Occlusion (D3D11 Ultra DDGI fallback when DXR RTGI is off) ----
 [features.GlobalIllumination]
+enabled = true
+MaxDirtyRegionsPerFrame = 12
 EnableSurfaceCache = true
 EnableDDGI = true
 PurePhysicalSkyAmbient = true
 EnableLocalLightGI = true
 EnableNearFieldTrace = true
-NearFieldRangeM = 2.5
+NearFieldRangeM = 3.0
 RaysPerProbe = 96
 EnableInteriorGI = true
 DecoupleInteriorAmbient = true
@@ -39,14 +122,8 @@ InteriorFakeFillFloor = 0.18
 InteriorVoxelLocalShadows = true
 InteriorVoxelShadowSoftness = 0.12
 
-[features.LightLimitFix]
-enable_local_shadows = true
-local_shadow_slots = 24
-local_shadow_resolution = "1024"
-local_shadow_samples = "8"
-local_shadow_filter_scale = 1.0
-
 [features.ScreenSpaceGI]
+enabled = true
 VBHalfResolution = false
 VBShortRangeWithGI = true
 VBSlices = 4
@@ -54,7 +131,33 @@ VBStepsPerSide = 8
 EnableTemporalDenoiser = true
 EnableBlur = true
 
+[features.Skylighting]
+enabled = true
+BatchOccluders = true
+StillCaptureInterval = 4
+
+# ---- Reflections & IBL (D3D11 Ultra SSR fallback when DXR Reflections is off) ----
+[features.DynamicCubemaps]
+enabled = true
+engine_cube_lod = true
+
+[features.ImageBasedLighting]
+enabled = true
+
+[features.ScreenSpaceReflections]
+enabled = true
+Resolution = 0
+MaxSteps = 64
+MaxRoughness = 0.70
+SpatialDenoise = true
+WaterSSR = true
+
+# ---- Water & Weather Wetness ----
+[features.UnifiedWater]
+enabled = true
+
 [features.WaterEffects]
+enabled = true
 DynamicWaves = true
 WaterFlow = true
 OceanDisplacement = true
@@ -64,15 +167,46 @@ InteractiveRipples = true
 FluidRiverSurface = true
 FluidRiverOpticsFoam = true
 WaterSplashes = true
+AsyncComputeWaves = false
 
 [features.WetnessEffects]
+enabled = true
 RainStreaks = true
 RainSplashes = true
 RainCurtains = true
 SurfaceWetness = true
 Puddles = true
 
+# ---- World Surfaces, Foliage & Terrain ----
+[features.VanillaPBR]
+enabled = true
+EnableEyeSpecialHandling = true
+EnableShadingModels = true
+EnableParallax = true
+EnableTerrain = true
+EnableHeightBlending = true
+EnableShadows = true
+EnableParallaxWarpingFix = true
+
+[features.TerrainBlending]
+enabled = true
+BlendHeightMeters = 0.22
+HeightContrast = 0.80
+ContactDarkening = 0.35
+SlopeGating = 0.75
+FadeStartMeters = 40.0
+FadeEndMeters = 60.0
+
+[features.TerrainVariation]
+enabled = true
+enableLODTerrainTilingFix = true
+enableMeshSupport = true
+
+[features.LODBlending]
+enabled = true
+
 [features.Foliage]
+enabled = true
 EnableFoliageOverhaul = true
 EnableTranslucency = true
 TranslucencyStrength = 1.0
@@ -97,18 +231,18 @@ BranchSwayStrength = 1.0
 LeafFlutterStrength = 1.0
 GrassWindStrength = 1.0
 
-[features.VanillaPBR]
-EnableParallax = true
-EnableTerrain = true
-EnableHeightBlending = true
-EnableShadows = true
-EnableParallaxWarpingFix = true
-
-[features.TerrainBlending]
+[features.Translucency]
 enabled = true
-BlendHeightMeters = 0.22
-HeightContrast = 0.80
-ContactDarkening = 0.35
-SlopeGating = 0.75
-FadeStartMeters = 40.0
-FadeEndMeters = 60.0
+GlassRefraction = true
+
+# ---- Characters ----
+[features.Skin]
+enabled = true
+SSMode = 1
+BurleySamples = 32
+SkinShading = true
+
+[features.HairSpecular]
+enabled = true
+EnableTangentShift = true
+EnableSelfShadow = true

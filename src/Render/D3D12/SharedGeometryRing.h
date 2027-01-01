@@ -160,14 +160,16 @@ namespace cs::render::d3d12
 			std::uint32_t a_bonePaletteFloat4Offset,
 			std::uint32_t a_boneCount) noexcept;
 
-		// D3D12 side: uploads CPU-dequantized vertex/index arrays directly into a D3D12 DEFAULT chunk (for .snan proxies).
+		// D3D12 side: uploads CPU-dequantized vertex/index arrays directly into a D3D12 DEFAULT chunk (for terrain/.snan proxies).
+		// Set a_deferFinalTransition=true when batching multiple uploads to keep chunks in COPY_DEST until a single TransitionChunk().
 		[[nodiscard]] bool UploadCpuGeometryD3D12(
 			ID3D12GraphicsCommandList* a_list,
 			std::uint32_t a_frameSlot,
 			const GeometryPoolAllocation& a_dstAlloc,
 			const float* a_positions3,
 			const std::uint32_t* a_attrPairs2,
-			const std::uint16_t* a_indices) noexcept;
+			const std::uint16_t* a_indices,
+			bool a_deferFinalTransition = false) noexcept;
 
 		// Ensures a chunk's Pos/Attr/Idx buffers are in the requested D3D12 resource states (emits minimal barriers).
 		void TransitionChunk(

@@ -1,30 +1,99 @@
-# Built-in Graphics Preset: Performance (High-FPS Optimized)
-# Deliberately omits [features.PostProcessing] so switching graphics tiers preserves your active Color Style.
+# Built-in Graphics Preset: Performance (High-FPS + Full Next-Gen Visual Foundation)
+# Deliberately omits [features.PostProcessing] and hardware/display preference modules
+# (Upscaling, FrameGeneration, HDRDisplay, HighFpsPhysicsFix, TacticalOptics) so your
+# Color Style, DLSS/FSR, Frame Gen, HDR, FPS cap, and NVG preferences are never overwritten.
 
 [meta]
 schema_version = 1
 name = "Performance"
 
+# ---- Win-Win GPU/CPU Scene Engine (ON in all 3 tiers: faster FPS + eliminates Precombine issues) ----
+[features.SceneEngine]
+enabled = true
+FixStaticClassification = true
+SharedHiZ = true
+GpuZPrepass = true
+TwoPhaseHiZ = true
+GpuSunShadows = true
+StaticSunShadowCache = true
+LlfHiZLightCull = true
+SubTexelShadowThreshold = 1.0
+GpuGBuffer = true
+TextureArrayHotPool = true
+BypassVanillaPrecombine = true
+FrontEndScenePruning = true
+HavokBatchOptimize = true
+StaticPhysicsCompound = true
+OuterCellLazyPhysics = true
+DynamicVisibilityThrottle = true
+DistantNanite = true
+DistantNaniteD3D12 = false
+DistantNaniteShadows = true
+DistantNanitePixelError = 2.0
+DistantGrass = true
+DistantGrassMaxDistanceM = 200.0
+DistantGrassDensity = 0.75
+DistantGiFeedback = true
+DistantCubemapProxy = true
+DynamicVramGovernor = true
+DxrSceneSync = false
+
+# ---- Hardware Ray Tracing (OFF on Performance; enabled on Ultra with auto D3D11 fallback) ----
+[features.RayTracing]
+enabled = false
+
+# ---- Atmosphere, Physical Sky, Volumetric Clouds & Fog ----
 [features.Atmosphere]
+enabled = true
+Fog = true
 Volumetric = true
 VolumetricQuality = 0
 VolumetricCheckerboard = true
+VolumetricAdaptive = true
+VolumetricBudget = 0.75
+VolumetricLocalLights = true
 VolumetricClouds = true
-CloudSteps = 32
+CloudSteps = 28
+CloudLightSamples = 4
 CloudResolution = 0
 CloudShadows = true
+CloudLightning = true
+CloudLightningBolts = true
 SyncExteriorWeatherIndoors = true
 VolumetricInteriors = true
 InteriorVolumetricOverhaul = true
+SkyViewSteps = 32
 
+[features.SkySync]
+enabled = true
+
+# ---- Shadows ----
 [features.PhysicalShadows]
+enabled = true
 QualityPreset = 0
 BilateralDenoise = true
 LocalAndFocusShadows = true
 CachedCascade2 = true
 CachedCascade2Interval = 2
 
+[features.ScreenSpaceShadows]
+enabled = true
+SampleCount = 1
+
+[features.TerrainShadows]
+enabled = true
+
+[features.LightLimitFix]
+enable_local_shadows = true
+local_shadow_slots = 8
+local_shadow_resolution = "512"
+local_shadow_samples = "1"
+local_shadow_filter_scale = 1.0
+
+# ---- Global Illumination & Ambient Occlusion ----
 [features.GlobalIllumination]
+enabled = true
+MaxDirtyRegionsPerFrame = 4
 EnableSurfaceCache = true
 EnableDDGI = true
 PurePhysicalSkyAmbient = true
@@ -39,10 +108,8 @@ InteriorFakeFillFloor = 0.18
 InteriorVoxelLocalShadows = true
 InteriorVoxelShadowSoftness = 0.12
 
-[features.LightLimitFix]
-enable_local_shadows = false
-
 [features.ScreenSpaceGI]
+enabled = true
 VBHalfResolution = true
 VBShortRangeWithGI = true
 VBSlices = 2
@@ -50,25 +117,82 @@ VBStepsPerSide = 4
 EnableTemporalDenoiser = true
 EnableBlur = true
 
+[features.Skylighting]
+enabled = true
+BatchOccluders = true
+StillCaptureInterval = 16
+
+# ---- Reflections & IBL ----
+[features.DynamicCubemaps]
+enabled = true
+engine_cube_lod = true
+
+[features.ImageBasedLighting]
+enabled = true
+
+[features.ScreenSpaceReflections]
+enabled = true
+Resolution = 0
+MaxSteps = 24
+MaxRoughness = 0.35
+SpatialDenoise = false
+WaterSSR = true
+
+# ---- Water & Weather Wetness ----
+[features.UnifiedWater]
+enabled = true
+
 [features.WaterEffects]
+enabled = true
 DynamicWaves = true
 WaterFlow = true
-OceanDisplacement = true
+OceanDisplacement = false
 WaterFoam = true
 ShorelineWaves = true
 InteractiveRipples = true
 FluidRiverSurface = true
 FluidRiverOpticsFoam = true
 WaterSplashes = false
+AsyncComputeWaves = false
 
 [features.WetnessEffects]
+enabled = true
 RainStreaks = true
-RainSplashes = true
+RainSplashes = false
 RainCurtains = true
 SurfaceWetness = true
 Puddles = true
 
+# ---- World Surfaces, Foliage & Terrain (Win-Win TerrainBlending ~0.02 ms ON in all 3 tiers) ----
+[features.VanillaPBR]
+enabled = true
+EnableEyeSpecialHandling = true
+EnableShadingModels = true
+EnableParallax = true
+EnableTerrain = true
+EnableHeightBlending = true
+EnableShadows = false
+EnableParallaxWarpingFix = true
+
+[features.TerrainBlending]
+enabled = true
+BlendHeightMeters = 0.22
+HeightContrast = 0.80
+ContactDarkening = 0.35
+SlopeGating = 0.75
+FadeStartMeters = 24.0
+FadeEndMeters = 36.0
+
+[features.TerrainVariation]
+enabled = true
+enableLODTerrainTilingFix = true
+enableMeshSupport = true
+
+[features.LODBlending]
+enabled = true
+
 [features.Foliage]
+enabled = true
 EnableFoliageOverhaul = true
 EnableTranslucency = true
 TranslucencyStrength = 1.0
@@ -93,12 +217,18 @@ BranchSwayStrength = 1.0
 LeafFlutterStrength = 1.0
 GrassWindStrength = 1.0
 
-[features.VanillaPBR]
-EnableParallax = true
-EnableTerrain = true
-EnableHeightBlending = true
-EnableShadows = false
-EnableParallaxWarpingFix = true
+[features.Translucency]
+enabled = true
+GlassRefraction = false
 
-[features.TerrainBlending]
-enabled = false
+# ---- Characters ----
+[features.Skin]
+enabled = true
+SSMode = 0
+BurleySamples = 16
+SkinShading = true
+
+[features.HairSpecular]
+enabled = true
+EnableTangentShift = true
+EnableSelfShadow = false

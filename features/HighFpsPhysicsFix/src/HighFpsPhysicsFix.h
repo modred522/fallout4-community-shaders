@@ -28,6 +28,7 @@ namespace cs::features
 		bool DefaultEnabled() const override { return true; }
 		// Pure CPU engine timing/physics hooks: stay active even if CS shader ownership is toggled off.
 		bool FollowsShaderOwnership() const override { return false; }
+		bool ParticipatesInPresets() const noexcept override { return false; }
 
 		bool Configure(const toml::table& a_config, std::string& a_error) override;
 		void Load() override;

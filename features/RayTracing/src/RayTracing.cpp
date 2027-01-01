@@ -15,6 +15,7 @@
 #include "Render/Engine.h"
 #include "Render/FeatureShaderBindings.h"
 #include "Render/FrameBuffer.h"
+#include "Render/FrameState.h"
 #include "Render/RenderExtents.h"
 #include "Render/RenderHooks.h"
 #include "Render/RendererContext.h"
@@ -194,7 +195,7 @@ namespace cs::features
 		_denoiser.Shutdown(false);
 		_lastOutputs = {};
 		_lastRtParams0 = { 0.0f, 0.0f, 0.0f, 0.0f };
-		_lastEffReflections = false;
+		_lastNeedPrevSceneColor = false;
 		_activeLastFrame.store(false, std::memory_order_relaxed);
 		if (!_l3Suspended) {
 			_vramGuardLevel.store(0u, std::memory_order_relaxed);
@@ -206,7 +207,11 @@ namespace cs::features
 		_l2PressureSec = 0.0f;
 		_reflGuardWeight = 1.0f;
 		if (auto* ctx = cs::engine::GetImmediateContext()) {
+			ID3D11ShaderResourceView* null1 = nullptr;
 			ID3D11ShaderResourceView* null2[2]{ nullptr, nullptr };
+			cs::engine::BindFrameShaderResources(ctx, cs::engine::ShaderStage::kPixel, cs::render::kPhysicalShadowsMaskSlot.first, 1, &null1);
+			cs::engine::BindFrameShaderResources(ctx, cs::engine::ShaderStage::kPixel, cs::render::kGlobalIlluminationSlot.first + 3u, 1, &null1);
+			cs::engine::BindFrameShaderResources(ctx, cs::engine::ShaderStage::kPixel, cs::render::kScreenSpaceReflectionsDeferredSlot.first, 1, &null1);
 			cs::engine::BindFrameShaderResources(ctx, cs::engine::ShaderStage::kPixel, cs::render::kRtLocalShadowsSlot.first, 2, null2);
 			cs::engine::BindFrameShaderResources(ctx, cs::engine::ShaderStage::kCompute, cs::render::kRtLocalShadowsSlot.first, 2, null2);
 			cs::render::SetRayTracingSharedState(ctx, _lastRtParams0, false, 0u, false, 0u);
@@ -254,25 +259,28 @@ namespace cs::features
 		// VRAM Guard L3 emergency suspend (bypasses 5.0 s cell-switch grace!):
 		// Prevents 4 FPS PCIe spill & Frame Generation auto-disable during extreme 4K streaming / CharGen spikes.
 		if (_l3Suspended) {
-			const bool recovered = (realBudget <= 100.0) || (_lastVramUsageMiB < realBudget * 0.82 && realFreeMiB > 1024.0);
+			const bool recovered = (realBudget <= 100.0) || (_lastVramUsageMiB < realBudget * 0.82 && realFreeMiB > 1280.0);
 			if (recovered) {
 				_l3RecoverySec += dtSec;
 			} else {
 				_l3RecoverySec = 0.0f;
 			}
-			if (_l3RecoverySec >= 8.0f) {
+			if (_l3RecoverySec >= 10.0f) {
 				_l3Suspended = false;
 				_l3RecoverySec = 0.0f;
 				_l3EmergencyFrames = 0u;
-				_vramGuardLevel.store(1u, std::memory_order_relaxed);
+				_l2PressureSec = 3.0f;
+				_reflGuardWeight = 0.0f;
+				_vramGuardLevel.store(2u, std::memory_order_relaxed);
 				L->info(
-					"RayTracing VRAM Guard L3 recovered ({:.0f}/{:.0f} MiB): re-enabling DXR 1.1 cleanly.",
-					_lastVramUsageMiB, realBudget);
+					"RayTracing VRAM Guard L3 recovered ({:.0f}/{:.0f} MiB, free={:.0f} MiB): ramping back via L2 cleanly.",
+					_lastVramUsageMiB, realBudget, realFreeMiB);
 			} else {
 				_vramGuardLevel.store(3u, std::memory_order_relaxed);
 				a_eff.EnableRtSunShadows = false;
 				a_eff.EnableRtLocalShadows = false;
 				a_eff.EnableRtGi = false;
+				a_eff.EnableRestirGi = false;
 				a_eff.EnableRtReflections = false;
 				return;
 			}
@@ -283,6 +291,7 @@ namespace cs::features
 			a_eff.EnableRtSunShadows = false;
 			a_eff.EnableRtLocalShadows = false;
 			a_eff.EnableRtGi = false;
+			a_eff.EnableRestirGi = false;
 			a_eff.EnableRtReflections = false;
 			L->warn(
 				"RayTracing VRAM Guard L3 EMERGENCY SUSPEND ({:.0f}/{:.0f} MiB, free={:.0f} MiB): releasing DXR scene & denoiser to prevent PCIe spill / FG drop.",
@@ -336,8 +345,10 @@ namespace cs::features
 			a_eff.HalfResGi = true;
 			a_eff.HalfResReflections = true;
 		}
-		// Smooth 0.5 s ramp when entering/exiting L2 so RT Reflections dissolves gently into cubemaps instead of 1-frame snapping.
+		// Smooth 0.5 s ramp when entering/exiting L2 so RT Reflections dissolves gently into cubemaps instead of 1-frame snapping;
+		// also sleep ReSTIR GI reservoir buffers under L2+ to immediately free ~56-126 MiB VRAM.
 		if (level >= 2u) {
+			a_eff.EnableRestirGi = false;
 			_reflGuardWeight = (std::max)(0.0f, _reflGuardWeight - dtSec * 2.0f);
 			if (_reflGuardWeight <= 0.01f) {
 				a_eff.EnableRtReflections = false;
@@ -429,9 +440,12 @@ namespace cs::features
 			return;
 
 		auto& backend = render::D3D12Backend::Get();
+		auto* sceneEngine = SceneEngine::GetSingleton();
+		const bool sceneEngineReady = sceneEngine && sceneEngine->IsEnabled() && sceneEngine->IsHealthy();
 		const bool wantActive =
 			!_initFailed &&
 			IsEnabled() && IsHealthy() &&
+			sceneEngineReady &&
 			backend.IsReady() && backend.Capabilities().HasDxr11() &&
 			render::IsSharedDataReady();
 
@@ -443,6 +457,15 @@ namespace cs::features
 				DisableAndReleaseGpu();
 			}
 			return;
+		}
+
+		const auto frameState = render::GetFrameState();
+		if (frameState.mainOrLoading) {
+			_activeLastFrame.store(false, std::memory_order_relaxed);
+			return;
+		}
+		if (frameState.HasReset(render::kWorldAnchoredResets)) {
+			_denoiser.ResetHistory();
 		}
 
 		// Detect interior/exterior cell switches BEFORE evaluating VRAM Guard so post-load grace engages immediately.
@@ -464,16 +487,11 @@ namespace cs::features
 		const bool anyRtSub = eff.EnableRtSunShadows || eff.EnableRtLocalShadows || eff.EnableRtGi || eff.EnableRtReflections;
 		if (!anyRtSub) {
 			if (_l3Suspended) {
-				if (auto* se = SceneEngine::GetSingleton(); se && se->GetRayTracingScene().IsReady()) {
-					se->GetRayTracingScene().Shutdown(false);
+				if (sceneEngine && sceneEngine->GetRayTracingScene().IsReady()) {
+					sceneEngine->GetRayTracingScene().Shutdown(false);
 				}
 			}
 			DisableAndReleaseGpu();
-			return;
-		}
-
-		auto* sceneEngine = SceneEngine::GetSingleton();
-		if (!sceneEngine) {
 			return;
 		}
 
@@ -498,7 +516,8 @@ namespace cs::features
 		if (!_denoiser.IsReady()) {
 			if (!_denoiser.Initialize(backend)) {
 				_initFailed = true;
-				L->error("RayTracing: RtDenoiser initialization failed; restoring D3D11 lighting/shadows/SSR.");
+				L->error("RayTracing: RtDenoiser initialization failed; shutting down RT scene and restoring D3D11 lighting/shadows/SSR.");
+				rtScene.Shutdown(false);
 				DisableAndReleaseGpu();
 				return;
 			}
@@ -546,13 +565,19 @@ namespace cs::features
 		// 1. D3D11 prep (geometry packing + material thumbs + 32-byte SkyIBL copy + 5x5 CloudOcclusionCube readback) BEFORE the single JoinD3D11 fence!
 		rtScene.PrepareD3D11Sync(ctx, *camera, snanPtr);
 		_denoiser.PrepareD3D11Inputs(ctx, eff.EnableRtGi || eff.EnableRtReflections, sharedData.InInterior != 0u, &sunDirForCloud);
-		_lastEffReflections = eff.EnableRtReflections;
+		_lastNeedPrevSceneColor = eff.EnableRtGi || eff.EnableRtReflections;
 
 		// 2. SINGLE D3D12 COMMAND LIST BATCH (zero WDDM cross-context preemption; single JoinD3D11 + single 12->11 fence):
-		//    BLAS/SkinRefit/TLAS + SunCascadeDepth + SunShadows + LocalShadows + RadianceCache + RTGI + Reflections
+		//    BLAS/SkinRefit/TLAS + SunCascadeDepth + SunShadows + LocalShadows + RadianceCache + RTGI + ReSTIR GI + Reflections
 		render::d3d12::FrameCommandContext* frame = nullptr;
-		if (FAILED(backend.Queues().BeginFrameSlot(frame)) || !frame || !frame->directList4) {
+		std::vector<render::d3d12::GpuTimingSample> completedSamples;
+		if (FAILED(backend.Queues().BeginFrameSlot(frame, render::d3d12::kDefaultGpuWaitTimeoutMs, &completedSamples)) ||
+			!frame || !frame->directList4) {
 			return;
+		}
+		if (!completedSamples.empty()) {
+			rtScene.HarvestTimings(completedSamples);
+			_denoiser.HarvestTimings(completedSamples);
 		}
 		backend.Descriptors().BeginFrameSlot(frame->slot);
 
@@ -610,17 +635,16 @@ namespace cs::features
 		std::uint64_t internalFence = 0;
 		std::uint64_t fence12To11 = 0;
 		if (FAILED(backend.TrySignalQueue12To11(fence12To11, &internalFence))) {
+			// Guard against premature allocator reset 3 frames later if ExecuteCommandLists already submitted.
+			if (SUCCEEDED(backend.Queues().SignalInternal(render::d3d12::QueueType::kDirect, internalFence))) {
+				frame->completionInternalFence = internalFence;
+			}
 			return;
 		}
 		frame->completionInternalFence = internalFence;
 		timer.Commit(frame->directTiming);
 
 		(void)backend.D3D11WaitsForQueue(fence12To11);
-
-		std::vector<render::d3d12::GpuTimingSample> samples;
-		timer.Collect(frame->directTiming, &samples);
-		rtScene.HarvestTimings(samples);
-		_denoiser.HarvestTimings(samples);
 
 		_lastOutputs = outputs;
 
@@ -709,7 +733,9 @@ namespace cs::features
 
 	void RayTracing::OnPreImagespace()
 	{
-		if (!_activeLastFrame.load(std::memory_order_relaxed) || !_lastEffReflections || !_denoiser.IsReady())
+		if (!_activeLastFrame.load(std::memory_order_relaxed) || !_lastNeedPrevSceneColor || !_denoiser.IsReady())
+			return;
+		if (render::GetFrameState().mainOrLoading)
 			return;
 		// Keep PrevSceneColor frozen while a debug view overwrites kMain so debug overlays never feed back!
 		const std::uint32_t uiMode = _uiDebugView.load(std::memory_order_acquire);
@@ -814,6 +840,7 @@ namespace cs::features
 			.Field("rt_local_ms", ds.lastLocalGpuMs)
 			.Field("rt_cache_ms", ds.lastCacheGpuMs)
 			.Field("rt_gi_ms", ds.lastGiGpuMs)
+			.Field("rt_restir_gi_ms", ds.lastRestirGiGpuMs)
 			.Field("rt_reflections_ms", ds.lastReflGpuMs)
 			.Field("rt_world_lights", static_cast<std::int64_t>(ds.activeWorldLights));
 	}
@@ -835,6 +862,7 @@ namespace cs::features
 			field(&Settings::EnableRtSunShadows, { .label = i18n::Tr("RT Sun/Moon soft shadows (2 km)", "RT 太阳/月亮物理软阴影 (2 km)") });
 			field(&Settings::EnableRtLocalShadows, { .label = i18n::Tr("RT Per-light local shadows", "RT 逐灯局部光源软阴影") });
 			field(&Settings::EnableRtGi, { .label = i18n::Tr("RT Multi-bounce Global Illumination", "RT 多重反弹全局光照 (RTGI)") });
+			field(&Settings::EnableRestirGi, { .label = i18n::Tr("ReSTIR GI spatiotemporal resampling", "ReSTIR GI 时空蓄水池重采样") });
 			field(&Settings::EnableRtReflections, { .label = i18n::Tr("RT Specular reflections (GGX)", "RT 镜面硬件反射 (GGX)") });
 			if (!dis && _dxrSupported) {
 				const auto& draft = _live.Draft();
@@ -906,9 +934,9 @@ namespace cs::features
 				ds.totalVramMiB, ds.denoiserVramMiB, ds.cacheVramMiB, ds.sharedOutVramMiB,
 				_lastVramUsageMiB, _lastVramBudgetMiB, guardLvl));
 			ui::native::DrawNote(std::format(
-				"GPU ms: Sun {:.2f} (Casc {:.2f}) | Local {:.2f} ({} lights) | Cache {:.2f} | GI {:.2f} | Refl {:.2f}",
+				"GPU ms: Sun {:.2f} (Casc {:.2f}) | Local {:.2f} ({} lights) | Cache {:.2f} | GI {:.2f} (ReSTIR {:.2f}) | Refl {:.2f}",
 				ds.lastSunGpuMs, ds.lastSunCascadeGpuMs, ds.lastLocalGpuMs, ds.activeWorldLights,
-				ds.lastCacheGpuMs, ds.lastGiGpuMs, ds.lastReflGpuMs));
+				ds.lastCacheGpuMs, ds.lastGiGpuMs, ds.lastRestirGiGpuMs, ds.lastReflGpuMs));
 		}
 	}
 }  // namespace cs::features

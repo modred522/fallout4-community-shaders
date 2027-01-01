@@ -172,5 +172,6 @@ namespace cs::render
 		d3d12::D3D12ChannelBenchmarks _benchmarks{};
 		std::atomic<bool> _faulted{ false };
 		bool _benchmarkDone = false;
+		std::uint32_t _psoSaveCooldownFrames = 0;
 	};
 }  // namespace cs::render

@@ -75,7 +75,9 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 	float3 shadingN = LoadShadingNormalWS(g_cam, fullPx);
 	float3 geoN = ReconstructGeoNormalWS(g_cam, depthTex, fullPx, hwDepth, viewPos, shadingN);
 	float3 camPos = CameraWorldOrigin(g_cam);
-	float3 V = normalize(camPos - worldPos);
+	float3 toCam = camPos - worldPos;
+	float toCamLenSq = dot(toCam, toCam);
+	float3 V = (toCamLenSq > 1e-8) ? (toCam * rsqrt(toCamLenSq)) : float3(0.0, 0.0, 1.0);
 
 	uint rng = InitPixelRng(a_dtid.xy, g_cam.FrameAndCounts.x, 311u);
 	float2 u = float2(NextFloat01(rng) * 0.85, NextFloat01(rng));
@@ -97,24 +99,23 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 	uint primaryMask = GetPrimaryInstanceMask(g_cam);
 	uint shadowMask = GetShadowInstanceMask(g_cam);
 	float maxDist = max(g_rc.maxDistUnits, 7000.0);
-
-	// ONE RayQuery local reused for reflection + optional off-screen direct shadow + sky-visibility check!
-	RayQuery<RAY_FLAG_NONE> q;
-	RtHitSurface h;
 	float tMin = ComputeRayTMin(abs(viewPos.z));
-	TraceSurface(q, g_sceneTlas, g_cam, instances, materials, rayOrigin, rayDir, tMin, maxDist, primaryMask, h);
 
 	float3 radiance = 0.0;
 	bool usedScreenColor = false;
 	bool hasPrevColor = ((g_cam.FrameAndCounts.w & 1024u) != 0u) &&
 	                    (g_cam.ExtraSrvs2.y != kInvalidDescriptor) &&
-	                    (g_cam.ExtraSrvs.w != kInvalidDescriptor);
+	                    (g_cam.ExtraSrvs.w != kInvalidDescriptor) &&
+	                    (g_cam.ExtraSrvs2.z > 0u) && (g_cam.ExtraSrvs2.w > 0u);
 
-	// NEAR-FIELD SCREEN-SPACE TRACE: Catch foreground non-TLAS objects (clutter, bottles, weapons, props)
-	// strictly in front of the DXR TLAS hit h.t using already-bound CanonDepth + PrevSceneColor.
-	float ssMaxT = h.hit ? min(h.t - 1.5, 280.0) : 280.0;
+	RtHitSurface h = (RtHitSurface)0;
+
+	// DXR 2.0 REVERSED HYBRID TRACE: Fast 12-step screen-space depth march FIRST!
+	// Validated hits sample crisp textured HDR PrevSceneColor directly and SKIP DXR TLAS TraceRayInline (~50% fewer rays!)
+	// while also catching foreground non-TLAS objects (clutter, bottles, weapons, decals).
 	float ssStartT = max(tMin, 1.5);
-	if (hasPrevColor && ssMaxT > ssStartT + 1.5 && roughness < 0.45 && dot(rayDir, geoN) > 0.04) {
+	float ssMaxT = min(maxDist, 1400.0);
+	if (hasPrevColor && ssMaxT > ssStartT + 2.0 && roughness < 0.45 && dot(rayDir, geoN) > 0.04) {
 		float3 origVS = AbsWorldToViewPos(g_cam, rayOrigin);
 		float3 dirVS = WorldDirToView(g_cam, rayDir);
 		int2 curMax = max(int2(g_cam.RenderAndPrevDims.xy) - 1, int2(0, 0));
@@ -124,10 +125,10 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 		bool ssHit = false;
 		float ssHitT = 0.0;
 
-		[loop] for (uint si = 0u; si < 20u; ++si)
+		[loop] for (uint si = 0u; si < 12u; ++si)
 		{
-			float f = (float(si) + jitter) * (1.0 / 20.0);
-			float t = lerp(ssStartT, ssMaxT, f * (0.35 + 0.65 * f));
+			float f = (float(si) + jitter) * (1.0 / 12.0);
+			float t = lerp(ssStartT, ssMaxT, f * f);
 			float3 pVS = origVS + dirVS * t;
 			float2 uvCur;
 			if (!ProjectViewPosToCurrUV(g_cam, pVS, uvCur))
@@ -145,11 +146,11 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 			}
 			float surfZ = HwDepthToViewZ(g_cam, surfHw);
 			float diff = pVS.z - surfZ;
-			float thick = clamp(surfZ * 0.06, 6.0, 26.0);
+			float thick = clamp(surfZ * 0.06, 6.0, 28.0);
 			if (diff > 0.0 && diff < thick && prevDiff <= 1.5) {
 				float lo = prevT;
 				float hi = t;
-				[unroll] for (uint bi = 0u; bi < 4u; ++bi)
+				[unroll] for (uint bi = 0u; bi < 3u; ++bi)
 				{
 					float mid = 0.5 * (lo + hi);
 					float3 mVS = origVS + dirVS * mid;
@@ -188,7 +189,7 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 						Texture2D<float4> prevColorTex = ResourceDescriptorHeap[g_cam.ExtraSrvs2.y];
 						uint2 colAlloc;
 						prevColorTex.GetDimensions(colAlloc.x, colAlloc.y);
-						float2 colUV = PrevRenderUVToTexUV(ssPrevUV, g_cam.RenderAndPrevDims.zw, 2u, colAlloc);
+						float2 colUV = PrevSceneColorUV(ssPrevUV, g_cam.ExtraSrvs2.zw, colAlloc);
 						SamplerState samp = SamplerDescriptorHeap[kLinearClampSampler];
 						radiance = SanitizeHdr(prevColorTex.SampleLevel(samp, colUV, 0.0).rgb);
 						h.hit = true;
@@ -200,6 +201,12 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 		}
 	}
 
+	// ONE RayQuery local used ONLY on screen-space miss / rough surface / off-screen DXR fallback!
+	RayQuery<RAY_FLAG_NONE> q;
+	if (!usedScreenColor) {
+		TraceSurface(q, g_sceneTlas, g_cam, instances, materials, rayOrigin, rayDir, tMin, maxDist, primaryMask, h);
+	}
+
 	if (!h.hit) {
 		// Sky miss -> conf = 0.0 so DFComposite smoothly shows full-res DynamicCubemaps (volumetric clouds + sky)!
 		outRaw[a_dtid.xy] = float4(0.0, 0.0, 0.0, 0.0);
@@ -207,9 +214,8 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 		return;
 	}
 
-	// HYBRID PATH: Reproject DXR hit into previous frame's crisp textured HDR PrevSceneColor!
-	// Gives razor-sharp bricks, windows, fire, posters & specular while skipping ALL secondary shadow/light rays!
-	if (!usedScreenColor && hasPrevColor) {
+	// HYBRID PATH (for distant >20 m DXR hits still on screen): sample crisp textured HDR PrevSceneColor!
+	if (!usedScreenColor && !h.backFaceOccluded && hasPrevColor) {
 		float hitPrevHw = 0.0;
 		float2 hitPrevUV = ProjectWorldToPrevUV(g_cam, h.worldPos, hitPrevHw);
 		if (all(hitPrevUV >= 0.005) && all(hitPrevUV <= 0.995) && IsValidWorldDepth(hitPrevHw)) {
@@ -224,7 +230,7 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 					Texture2D<float4> prevColorTex = ResourceDescriptorHeap[g_cam.ExtraSrvs2.y];
 					uint2 colAlloc;
 					prevColorTex.GetDimensions(colAlloc.x, colAlloc.y);
-					float2 colUV = PrevRenderUVToTexUV(hitPrevUV, g_cam.RenderAndPrevDims.zw, 2u, colAlloc);
+					float2 colUV = PrevSceneColorUV(hitPrevUV, g_cam.ExtraSrvs2.zw, colAlloc);
 					SamplerState samp = SamplerDescriptorHeap[kLinearClampSampler];
 					radiance = SanitizeHdr(prevColorTex.SampleLevel(samp, colUV, 0.0).rgb);
 					usedScreenColor = true;
@@ -233,7 +239,7 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 		}
 	}
 
-	if (!usedScreenColor) {
+	if (!usedScreenColor && !h.backFaceOccluded) {
 		// Physically attenuate Lambertian direct diffuse on conductors (metallic surfaces reflect environment
 		// rather than scattering 100% diffuse light -> matches PrevSceneColor brightness cleanly on disocclusions!).
 		float3 hitAlbedo = min(h.albedo, 0.85);

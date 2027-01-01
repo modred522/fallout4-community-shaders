@@ -83,7 +83,7 @@ namespace cs::features
 		bool _lastGiOverride = false;
 		bool _lastReflOverride = false;
 		bool _lastSceneDemand = false;
-		bool _lastEffReflections = false;
+		bool _lastNeedPrevSceneColor = false;
 		bool _lastInInterior = false;
 		std::uint32_t _lastCellOrWorldId = 0;
 		DirectX::XMFLOAT4 _lastRtParams0{ 0.0f, 0.0f, 0.0f, 0.0f };

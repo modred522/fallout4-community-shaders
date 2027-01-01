@@ -113,11 +113,9 @@ namespace cs::render::d3d12
 			}
 			void AbandonOnTimeout() noexcept
 			{
-				// On timeout a late fence signal could still fire this event handle; close and recreate next wait.
-				if (handle) {
-					CloseHandle(handle);
-					handle = nullptr;
-				}
+				// On timeout a late SetEventOnCompletion signal can still target this handle;
+				// detach without CloseHandle so the driver never signals a closed/reused handle.
+				handle = nullptr;
 			}
 		};
 		thread_local ThreadLocalWaitEvent t_waitEvent;
@@ -466,7 +464,10 @@ namespace cs::render::d3d12
 		}
 	}
 
-	HRESULT D3D12Queues::BeginFrameSlot(FrameCommandContext*& a_outContext, std::uint32_t a_timeoutMs) noexcept
+	HRESULT D3D12Queues::BeginFrameSlot(
+		FrameCommandContext*& a_outContext,
+		std::uint32_t a_timeoutMs,
+		std::vector<GpuTimingSample>* a_outCollectedSamples) noexcept
 	{
 		a_outContext = nullptr;
 		if (!IsReady()) {
@@ -483,8 +484,8 @@ namespace cs::render::d3d12
 				return waitHr;
 			}
 		}
-		_gpuTimer.Collect(ctx.directTiming);
-		_gpuTimer.Collect(ctx.computeTiming);
+		_gpuTimer.Collect(ctx.directTiming, a_outCollectedSamples);
+		_gpuTimer.Collect(ctx.computeTiming, a_outCollectedSamples);
 		ReclaimDeferred();
 		_nextFrameSlot = (slot + 1) % kFramesInFlight;
 		a_outContext = &ctx;
@@ -672,8 +673,12 @@ namespace cs::render::d3d12
 		_device = nullptr;
 	}
 
-	HRESULT D3D12Queues::Shutdown(std::uint32_t a_timeoutMs) noexcept
+	HRESULT D3D12Queues::Shutdown(std::uint32_t a_timeoutMs, bool a_abandonAlreadyFailed) noexcept
 	{
+		if (a_abandonAlreadyFailed) {
+			AbandonAllOnFault();
+			return DXGI_ERROR_DEVICE_REMOVED;
+		}
 		const HRESULT drainHr = Drain(a_timeoutMs);
 		if (FAILED(drainHr)) {
 			EmitLog(LogLevel::kCritical, std::format(

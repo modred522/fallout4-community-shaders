@@ -18,8 +18,10 @@ namespace cs::engine
 
 	Service& injection::GetService()
 	{
-		static Service service;
-		return service;
+		// Heap-allocated intentional leak-on-exit singleton: prevents ~AsyncShaderVariantCompilationCache()
+		// from locking _mutex or joining killed worker threads under LdrpLoaderLock during ExitProcess / OG qqq.
+		static auto* service = new Service();
+		return *service;
 	}
 
 	namespace

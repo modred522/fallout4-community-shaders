@@ -182,9 +182,30 @@ namespace cs::features::ray_tracing
 			float gridOriginY = 0.0f;
 			float gridOriginZ = 0.0f;
 			float gridInvCellSize = 0.0f;
-			std::uint32_t pad[6]{};
+			std::uint32_t outReservoirUav = kInvalidDescriptorIndex;
+			std::uint32_t reservoirStride = 0u;
+			std::uint32_t pad[4]{};
 		};
 		static_assert(sizeof(GiTraceRC) == 64);
+
+		struct RestirGiRC
+		{
+			std::uint32_t mode = 0;
+			std::uint32_t width = 0;
+			std::uint32_t height = 0;
+			std::uint32_t stride = 0;
+			std::uint32_t prevWidth = 0;
+			std::uint32_t prevHeight = 0;
+			std::uint32_t initReservoirSrv = kInvalidDescriptorIndex;
+			std::uint32_t prevReservoirSrv = kInvalidDescriptorIndex;
+			std::uint32_t outReservoirUav = kInvalidDescriptorIndex;
+			std::uint32_t outRawUav = kInvalidDescriptorIndex;
+			std::uint32_t maxTemporalM = 16u;
+			std::uint32_t flags = 0;
+			std::uint32_t pad[4]{};
+		};
+		static_assert(sizeof(RestirGiRC) == 64);
+		constexpr std::uint32_t kGiReservoirBytes = 32u;
 
 		struct ReflTraceRC
 		{
@@ -375,15 +396,16 @@ namespace cs::features::ray_tracing
 		auto* shDenPso = pipe.LoadComputePSO("RtShadowDenoiseCS", a_preferRuntimeDxc);
 		auto* cachePso = pipe.LoadComputePSO("RtRadianceCacheCS", a_preferRuntimeDxc);
 		auto* giPso = pipe.LoadComputePSO("RtGiTraceCS", a_preferRuntimeDxc);
+		auto* restirPso = pipe.LoadComputePSO("RtRestirGiCS", a_preferRuntimeDxc);
 		auto* reflPso = pipe.LoadComputePSO("RtReflectionsCS", a_preferRuntimeDxc);
 		auto* radDenPso = pipe.LoadComputePSO("RtRadianceDenoiseCS", a_preferRuntimeDxc);
 
 		if (!sunPso || !locPso || !shDenPso || !cachePso || !giPso || !reflPso || !radDenPso) {
 			if (a_error) {
 				*a_error = std::format(
-					"Failed loading D2 DX12 PSOs (sun={} local={} shDen={} cache={} gi={} refl={} radDen={})",
+					"Failed loading D2 DX12 PSOs (sun={} local={} shDen={} cache={} gi={} restir={} refl={} radDen={})",
 					sunPso != nullptr, locPso != nullptr, shDenPso != nullptr,
-					cachePso != nullptr, giPso != nullptr, reflPso != nullptr, radDenPso != nullptr);
+					cachePso != nullptr, giPso != nullptr, restirPso != nullptr, reflPso != nullptr, radDenPso != nullptr);
 			}
 			return false;
 		}
@@ -393,6 +415,7 @@ namespace cs::features::ray_tracing
 		_shadowDenoisePso = shDenPso;
 		_radianceCachePso = cachePso;
 		_giTracePso = giPso;
+		_restirGiPso = restirPso;
 		_reflTracePso = reflPso;
 		_radianceDenoisePso = radDenPso;
 		return true;
@@ -537,8 +560,8 @@ namespace cs::features::ray_tracing
 		_initialized = true;
 		_resetPending = true;
 		_prevDepthValid = false;
-		L->info("RtDenoiser initialized (8 SM6.6 DXR/Denoise PSOs ready, SunCascadeDepth={}, 0 MiB allocated until active).",
-			_sunCascadeDepthPso != nullptr);
+		L->info("RtDenoiser initialized (9 SM6.6 DXR 2.0/Denoise PSOs ready, SunCascadeDepth={}, ReSTIR_GI={}, 0 MiB allocated until active).",
+			_sunCascadeDepthPso != nullptr, _restirGiPso != nullptr);
 		return true;
 	}
 
@@ -626,6 +649,7 @@ namespace cs::features::ray_tracing
 		RetirePrivateTexture(_sunHist[0], abandon);
 		RetirePrivateTexture(_sunHist[1], abandon);
 		RetirePrivateTexture(_sunPing, abandon);
+		RetirePrivateTexture(_sunPing2, abandon);
 		RetirePrivateTexture(_sunTileMask, abandon);
 
 		for (auto& t : _sharedLocalTags) RetireSharedTexture(t, abandon);
@@ -661,6 +685,12 @@ namespace cs::features::ray_tracing
 		RetirePrivateTexture(_giHist[1], abandon);
 		RetirePrivateTexture(_giMom[0], abandon);
 		RetirePrivateTexture(_giMom[1], abandon);
+		RetirePrivateBuffer(_giReservoirs[0], abandon);
+		RetirePrivateBuffer(_giReservoirs[1], abandon);
+		_giResStride = 0;
+		_prevGiActW = 0;
+		_prevGiActH = 0;
+		_giResValid = false;
 
 		RetireSharedTexture(_sharedReflOut, abandon);
 		RetirePrivateTexture(_reflRaw, abandon);
@@ -671,7 +701,9 @@ namespace cs::features::ray_tracing
 		RetirePrivateTexture(_reflMom[1], abandon);
 
 		RetirePrivateTexture(_radiancePing, abandon);
+		RetirePrivateTexture(_radiancePing2, abandon);
 		RetirePrivateTexture(_radianceMomPing, abandon);
+		RetirePrivateTexture(_radianceMomPing2, abandon);
 
 		if (_backend) {
 			const auto fence = !abandon ? _backend->NextRetireFenceValue() : 0ull;
@@ -732,6 +764,7 @@ namespace cs::features::ray_tracing
 		_shadowDenoisePso = nullptr;
 		_radianceCachePso = nullptr;
 		_giTracePso = nullptr;
+		_restirGiPso = nullptr;
 		_reflTracePso = nullptr;
 		_radianceDenoisePso = nullptr;
 		_initialized = false;
@@ -809,9 +842,10 @@ namespace cs::features::ray_tracing
 		PrivateBuffer& a_out,
 		std::uint64_t a_bytes,
 		std::uint32_t a_structStride,
-		std::string_view a_name) noexcept
+		std::string_view a_name,
+		bool a_createSrv) noexcept
 	{
-		if (a_out.Valid() && a_out.bytes == a_bytes)
+		if (a_out.Valid() && a_out.bytes == a_bytes && (!a_createSrv || a_out.srv != kInvalidDescriptorIndex))
 			return true;
 		RetirePrivateBuffer(a_out, false);
 		if (!_backend || a_bytes == 0u)
@@ -840,6 +874,29 @@ namespace cs::features::ray_tracing
 		if (!uavAlloc.Valid())
 			return false;
 
+		std::uint32_t srvIdx = kInvalidDescriptorIndex;
+		if (a_createSrv) {
+			const auto srvAlloc = _backend->Descriptors().AllocatePersistent();
+			if (!srvAlloc.Valid()) {
+				_backend->Descriptors().FreePersistent(uavAlloc.index);
+				return false;
+			}
+			D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+			srvDesc.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+			srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+			if (a_structStride == 0u) {
+				srvDesc.Format = DXGI_FORMAT_R32_TYPELESS;
+				srvDesc.Buffer.NumElements = static_cast<UINT>(desc.Width / 4u);
+				srvDesc.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+			} else {
+				srvDesc.Format = DXGI_FORMAT_UNKNOWN;
+				srvDesc.Buffer.NumElements = static_cast<UINT>(a_bytes / a_structStride);
+				srvDesc.Buffer.StructureByteStride = a_structStride;
+			}
+			dev12->CreateShaderResourceView(res.get(), &srvDesc, srvAlloc.cpu);
+			srvIdx = srvAlloc.index;
+		}
+
 		D3D12_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
 		uavDesc.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
 		if (a_structStride == 0u) {
@@ -856,6 +913,7 @@ namespace cs::features::ray_tracing
 
 		a_out.resource = std::move(res);
 		a_out.state = D3D12_RESOURCE_STATE_COMMON;
+		a_out.srv = srvIdx;
 		a_out.uav = uavAlloc.index;
 		a_out.bytes = a_bytes;
 		return true;
@@ -908,6 +966,7 @@ namespace cs::features::ray_tracing
 			RetirePrivateTexture(_sunHist[0], false);
 			RetirePrivateTexture(_sunHist[1], false);
 			RetirePrivateTexture(_sunPing, false);
+			RetirePrivateTexture(_sunPing2, false);
 			RetirePrivateTexture(_sunTileMask, false);
 			return;
 		}
@@ -928,6 +987,7 @@ namespace cs::features::ray_tracing
 		(void)CreatePrivateTexture(_sunHist[0], a_w, a_h, DXGI_FORMAT_R8G8B8A8_UNORM, "RT/SunHist0");
 		(void)CreatePrivateTexture(_sunHist[1], a_w, a_h, DXGI_FORMAT_R8G8B8A8_UNORM, "RT/SunHist1");
 		(void)CreatePrivateTexture(_sunPing, a_w, a_h, DXGI_FORMAT_R8G8B8A8_UNORM, "RT/SunPing");
+		(void)CreatePrivateTexture(_sunPing2, a_w, a_h, DXGI_FORMAT_R8G8B8A8_UNORM, "RT/SunPing2");
 		(void)CreatePrivateTexture(_sunTileMask, (a_w + 7u) / 8u, (a_h + 7u) / 8u, DXGI_FORMAT_R8_UINT, "RT/SunTileMask");
 	}
 
@@ -1049,7 +1109,7 @@ namespace cs::features::ray_tracing
 		}
 	}
 
-	void RtDenoiser::EnsureGiResources(bool a_needed, std::uint32_t a_w, std::uint32_t a_h) noexcept
+	void RtDenoiser::EnsureGiResources(bool a_needed, bool a_needRestir, std::uint32_t a_w, std::uint32_t a_h) noexcept
 	{
 		if (!a_needed) {
 			RetireSharedTexture(_sharedGiOut, false);
@@ -1058,6 +1118,10 @@ namespace cs::features::ray_tracing
 			RetirePrivateTexture(_giHist[1], false);
 			RetirePrivateTexture(_giMom[0], false);
 			RetirePrivateTexture(_giMom[1], false);
+			RetirePrivateBuffer(_giReservoirs[0], false);
+			RetirePrivateBuffer(_giReservoirs[1], false);
+			_giResStride = 0;
+			_giResValid = false;
 			return;
 		}
 		if (!_sharedGiOut || _sharedGiOut->desc11.Width != a_w || _sharedGiOut->desc11.Height != a_h) {
@@ -1078,6 +1142,21 @@ namespace cs::features::ray_tracing
 		(void)CreatePrivateTexture(_giHist[1], a_w, a_h, DXGI_FORMAT_R16G16B16A16_FLOAT, "RT/GiHist1");
 		(void)CreatePrivateTexture(_giMom[0], a_w, a_h, DXGI_FORMAT_R16G16_FLOAT, "RT/GiMom0");
 		(void)CreatePrivateTexture(_giMom[1], a_w, a_h, DXGI_FORMAT_R16G16_FLOAT, "RT/GiMom1");
+
+		if (!a_needRestir) {
+			RetirePrivateBuffer(_giReservoirs[0], false);
+			RetirePrivateBuffer(_giReservoirs[1], false);
+			_giResStride = 0;
+			_giResValid = false;
+		} else {
+			const std::uint64_t resBytes = static_cast<std::uint64_t>(a_w) * static_cast<std::uint64_t>(a_h) * kGiReservoirBytes;
+			if (_giResStride != a_w || !_giReservoirs[0].Valid() || _giReservoirs[0].bytes != resBytes) {
+				_giResValid = false;
+				_giResStride = a_w;
+			}
+			(void)CreatePrivateBuffer(_giReservoirs[0], resBytes, kGiReservoirBytes, "RT/GiReservoir0", /*a_createSrv=*/true);
+			(void)CreatePrivateBuffer(_giReservoirs[1], resBytes, kGiReservoirBytes, "RT/GiReservoir1", /*a_createSrv=*/true);
+		}
 	}
 
 	void RtDenoiser::EnsureReflResources(bool a_needed, std::uint32_t a_w, std::uint32_t a_h) noexcept
@@ -1117,11 +1196,15 @@ namespace cs::features::ray_tracing
 	{
 		if (!a_needed) {
 			RetirePrivateTexture(_radiancePing, false);
+			RetirePrivateTexture(_radiancePing2, false);
 			RetirePrivateTexture(_radianceMomPing, false);
+			RetirePrivateTexture(_radianceMomPing2, false);
 			return;
 		}
 		(void)CreatePrivateTexture(_radiancePing, a_w, a_h, DXGI_FORMAT_R16G16B16A16_FLOAT, "RT/RadiancePing");
+		(void)CreatePrivateTexture(_radiancePing2, a_w, a_h, DXGI_FORMAT_R16G16B16A16_FLOAT, "RT/RadiancePing2");
 		(void)CreatePrivateTexture(_radianceMomPing, a_w, a_h, DXGI_FORMAT_R16G16_FLOAT, "RT/RadianceMomPing");
+		(void)CreatePrivateTexture(_radianceMomPing2, a_w, a_h, DXGI_FORMAT_R16G16_FLOAT, "RT/RadianceMomPing2");
 	}
 
 	void RtDenoiser::EnsurePrevSceneColorResources(bool a_needed, std::uint32_t a_halfAllocW, std::uint32_t a_halfAllocH) noexcept
@@ -1423,15 +1506,17 @@ namespace cs::features::ray_tracing
 		const bool doSun = a_s.EnableRtSunShadows && _sunTracePso && _shadowDenoisePso;
 		const bool doLocal = a_s.EnableRtLocalShadows && _localTracePso;
 		const bool doGi = a_s.EnableRtGi && _giTracePso && _radianceCachePso && _radianceDenoisePso;
+		const bool doRestirGi = doGi && a_s.EnableRestirGi && _restirGiPso;
 		const bool doRefl = a_s.EnableRtReflections && _reflTracePso && _radianceDenoisePso;
 		if (!doSun && !doLocal && !doGi && !doRefl) {
 			EnsureSunResources(false, 0, 0);
 			EnsureSunCascadeResources(false);
 			EnsureLocalResources(false, 0, 0);
 			EnsureCacheResources(false);
-			EnsureGiResources(false, 0, 0);
+			EnsureGiResources(false, false, 0, 0);
 			EnsureReflResources(false, 0, 0);
 			EnsureHalfScratchResources(false, 0, 0);
+			EnsurePrevSceneColorResources(false, 0, 0);
 			return out;
 		}
 
@@ -1482,9 +1567,9 @@ namespace cs::features::ray_tracing
 		EnsureSunCascadeResources(doSun && _sunCascadeDepthPso != nullptr);
 		EnsureLocalResources(doLocal, localAllocW, localAllocH);
 		EnsureCacheResources(doGi || doRefl);
-		EnsureGiResources(doGi, giAllocW, giAllocH);
+		EnsureGiResources(doGi, doRestirGi, giAllocW, giAllocH);
 		EnsureReflResources(doRefl, reflAllocW, reflAllocH);
-		if (!doRefl) {
+		if (!doGi && !doRefl) {
 			EnsurePrevSceneColorResources(false, 0, 0);
 		}
 		const std::uint32_t scratchW = (std::max)(doGi ? giAllocW : 0u, doRefl ? reflAllocW : 0u);
@@ -1636,13 +1721,18 @@ namespace cs::features::ray_tracing
 		camCb.ProjMulAdd = { projMul.x, projMul.y, projAdd.x, projAdd.y };
 		camCb.DepthParams = engine::GetCameraDepthParameters(a_camera);
 
-		// Sun direction (prefer SunDiscDirection when valid, else DirLightDirection).
+		// Sun direction (prefer SunDiscDirection when valid, else DirLightDirection, else safe zenith fallback).
 		DirectX::XMFLOAT3 sunDir{ a_fo4Data.SunDiscDirection.x, a_fo4Data.SunDiscDirection.y, a_fo4Data.SunDiscDirection.z };
-		const float sunLenSq = sunDir.x * sunDir.x + sunDir.y * sunDir.y + sunDir.z * sunDir.z;
+		float sunLenSq = sunDir.x * sunDir.x + sunDir.y * sunDir.y + sunDir.z * sunDir.z;
 		if (sunLenSq < 1e-4f) {
 			sunDir = { a_sharedData.DirLightDirection.x, a_sharedData.DirLightDirection.y, a_sharedData.DirLightDirection.z };
+			sunLenSq = sunDir.x * sunDir.x + sunDir.y * sunDir.y + sunDir.z * sunDir.z;
 		}
-		const float sl = std::sqrt((std::max)(sunDir.x * sunDir.x + sunDir.y * sunDir.y + sunDir.z * sunDir.z, 1e-6f));
+		if (sunLenSq < 1e-6f || !std::isfinite(sunLenSq)) {
+			sunDir = { 0.0f, 0.0f, 1.0f };
+			sunLenSq = 1.0f;
+		}
+		const float sl = std::sqrt(sunLenSq);
 		camCb.SunDirAndTanRadius = {
 			sunDir.x / sl, sunDir.y / sl, sunDir.z / sl,
 			kSunAngularTanRadius * std::clamp(a_s.SunPenumbraScale, 0.25f, 3.0f)
@@ -1686,7 +1776,7 @@ namespace cs::features::ray_tracing
 			skyIblSrv = _sharedSkyIbl->srvIndex12;
 		}
 		std::uint32_t prevSceneColorSrv = kInvalidDescriptorIndex;
-		if (doRefl && !resetNow && _prevSceneColorValid && _sharedPrevSceneColor &&
+		if ((doGi || doRefl) && !resetNow && _prevSceneColorValid && _sharedPrevSceneColor &&
 			_sharedPrevSceneColor->resource12 && _sharedPrevSceneColor->srvIndex12 != kInvalidDescriptorIndex) {
 			a_batch.Use(*_sharedPrevSceneColor, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			prevSceneColorSrv = _sharedPrevSceneColor->srvIndex12;
@@ -1968,7 +2058,7 @@ namespace cs::features::ray_tracing
 
 		if (doSun && _sharedSunMask && _sharedSunMask->uavIndex12 != kInvalidDescriptorIndex &&
 			_sunRaw.Valid() && _sunHist[0].Valid() && _sunHist[1].Valid() &&
-			_sunPing.Valid() && _sunTileMask.Valid()) {
+			_sunPing.Valid() && _sunPing2.Valid() && _sunTileMask.Valid()) {
 			const bool sunZeroRayFrame = (!hasActiveSun || solidOvercast);
 			const bool sunAlreadyCleanUnshadowed =
 				sunZeroRayFrame && _sunOvercastClean && !resetNow &&
@@ -2044,7 +2134,9 @@ namespace cs::features::ray_tracing
 				drc.width = sunActW;
 				drc.height = sunActH;
 				drc.src0Srv = _sunRaw.srv;
-				drc.src1Srv = resetNow ? kInvalidDescriptorIndex : _sunHist[prevIdx].srv;
+				// On sun-off / solid-overcast zero-ray frames, drop stale shadow history immediately so
+				// _sharedSunMask clears to clean 1.0 on frame 1 instead of latching blended ghost shadows!
+				drc.src1Srv = (resetNow || sunZeroRayFrame) ? kInvalidDescriptorIndex : _sunHist[prevIdx].srv;
 				drc.dst0Uav = _sunHist[currIdx].uav;
 				drc.dst1Uav = _sunTileMask.uav;
 				drc.maxHistFrames = 6u;
@@ -2053,9 +2145,9 @@ namespace cs::features::ray_tracing
 				a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &drc, 0);
 				a_list4->Dispatch(gx, gy, 1);
 
-				// 1c. Penumbra-guided A-Trous passes (Phase P5-D: fused final pack into shared t48 for ALL pass counts > 0,
-				//     even & odd! For default DenoiserPasses=2, Pass 1 writes _sharedSunMask directly, keeping _sunHist[curr]
-				//     clean Mode 0 temporal history and eliminating the extra full-screen Mode 2 copy dispatch!)
+				// 1c. Penumbra-guided A-Trous passes with STRICT history isolation:
+				//     Pass 0 reads _sunHist[currIdx] -> writes _sunPing; Pass 1+ ping-pongs strictly between
+				//     _sunPing <-> _sunPing2 (never overwriting _sunHist[currIdx]!), and final pass fuses into _sharedSunMask.
 				PrivateTexture* curSrc = &_sunHist[currIdx];
 				PrivateTexture* curDst = &_sunPing;
 				const std::uint32_t sunAtrous = sunZeroRayFrame ? 0u : (std::min)(atrousPasses, 3u);
@@ -2088,7 +2180,8 @@ namespace cs::features::ray_tracing
 					a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &arc, 0);
 					a_list4->Dispatch(gx, gy, 1);
 					if (!isFusedLast) {
-						std::swap(curSrc, curDst);
+						curSrc = curDst;
+						curDst = (curSrc == &_sunPing) ? &_sunPing2 : &_sunPing;
 					}
 				}
 
@@ -2265,37 +2358,92 @@ namespace cs::features::ray_tracing
 		}
 
 		// =========================================================================
-		// 4. D2b: 1-spp Hardware RTGI -> Variance-Guided SVGF Denoiser -> Shared t123
+		// 4. D2b + DXR 2.0: 1-spp RTGI -> Optional ReSTIR GI -> History-Isolated ReBLUR Denoiser -> Shared t123
 		// =========================================================================
 		if (doGi && _sharedGiOut && _sharedGiOut->uavIndex12 != kInvalidDescriptorIndex &&
 			_giRaw.Valid() && _giHist[0].Valid() && _giHist[1].Valid() &&
-			_giMom[0].Valid() && _giMom[1].Valid() && _radiancePing.Valid() && _radianceMomPing.Valid()) {
+			_giMom[0].Valid() && _giMom[1].Valid() &&
+			_radiancePing.Valid() && _radiancePing2.Valid() &&
+			_radianceMomPing.Valid() && _radianceMomPing2.Valid()) {
 			a_timer.BeginScope(a_list4, a_timing, "D3D12::RT/RTGI");
 
 			const std::uint32_t currIdx = _giHistIdx & 1u;
 			const std::uint32_t prevIdx = 1u - currIdx;
 			const std::uint32_t gx = (giActW + 7u) / 8u;
 			const std::uint32_t gy = (giActH + 7u) / 8u;
+			const bool runRestir = doRestirGi && _giReservoirs[0].Valid() && _giReservoirs[1].Valid();
+			const std::uint32_t resCurrIdx = _giResIdx & 1u;
+			const std::uint32_t resPrevIdx = 1u - resCurrIdx;
 
-			// 4a. Primary cosine-hemisphere 1-spp GI trace (allocates cache cells on hit)
+			// 4a. Primary cosine-hemisphere 1-spp GI trace (screen-space PrevSceneColor + SHaRC cache + optional initial ReSTIR reservoir)
 			BarrierBatch bb;
 			bb.Add(_giRaw, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			bb.Add(_cacheSlots, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			if (runRestir) {
+				bb.Add(_giReservoirs[resCurrIdx], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			}
 			bb.Flush(a_list4);
 			GiTraceRC grc{};
 			grc.width = giActW;
 			grc.height = giActH;
 			grc.cacheSlotsUav = _cacheSlots.uav;
 			grc.outRawUav = _giRaw.uav;
-			grc.flags = a_s.HalfResGi ? 1u : 0u;
+			grc.flags = (a_s.HalfResGi ? 1u : 0u) | (runRestir ? 2u : 0u);
 			grc.lightGridSrv = lightGridBuilt ? _lightGridSrv[a_frameSlot] : kInvalidDescriptorIndex;
 			grc.gridOriginX = gridOriginX;
 			grc.gridOriginY = gridOriginY;
 			grc.gridOriginZ = gridOriginZ;
 			grc.gridInvCellSize = lightGridBuilt ? gridInvCell : 0.0f;
+			grc.outReservoirUav = runRestir ? _giReservoirs[resCurrIdx].uav : kInvalidDescriptorIndex;
+			grc.reservoirStride = _giResStride;
 			a_list4->SetPipelineState(_giTracePso);
 			a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &grc, 0);
 			a_list4->Dispatch(gx, gy, 1);
+
+			// 4a-bis. DXR 2.0 Pure GPL-3.0 ReSTIR GI (Mode 0 in-place temporal reuse -> Mode 1 4-tap spatial + visibility verify)
+			if (runRestir) {
+				a_timer.BeginScope(a_list4, a_timing, "D3D12::RT/ReSTIR_GI");
+				EmitTargetedUavBarriers(a_list4, { _giReservoirs[resCurrIdx].resource.get() });
+				if (_giResValid && !resetNow) {
+					bb.Add(_giReservoirs[resPrevIdx], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+					bb.Flush(a_list4);
+				}
+
+				RestirGiRC rgrc{};
+				rgrc.mode = 0u;
+				rgrc.width = giActW;
+				rgrc.height = giActH;
+				rgrc.stride = _giResStride;
+				rgrc.prevWidth = _prevGiActW ? _prevGiActW : giActW;
+				rgrc.prevHeight = _prevGiActH ? _prevGiActH : giActH;
+				rgrc.initReservoirSrv = kInvalidDescriptorIndex;
+				rgrc.prevReservoirSrv = (_giResValid && !resetNow) ? _giReservoirs[resPrevIdx].srv : kInvalidDescriptorIndex;
+				rgrc.outReservoirUav = _giReservoirs[resCurrIdx].uav;
+				rgrc.outRawUav = _giRaw.uav;
+				rgrc.maxTemporalM = 16u;
+				rgrc.flags = a_s.HalfResGi ? 1u : 0u;
+				a_list4->SetPipelineState(_restirGiPso);
+				a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &rgrc, 0);
+				a_list4->Dispatch(gx, gy, 1);
+
+				bb.Add(_giReservoirs[resCurrIdx], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				bb.Flush(a_list4);
+
+				rgrc.mode = 1u;
+				rgrc.initReservoirSrv = _giReservoirs[resCurrIdx].srv;
+				rgrc.prevReservoirSrv = kInvalidDescriptorIndex;
+				rgrc.outReservoirUav = kInvalidDescriptorIndex;
+				a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &rgrc, 0);
+				a_list4->Dispatch(gx, gy, 1);
+
+				_giResIdx = resPrevIdx;
+				_prevGiActW = giActW;
+				_prevGiActH = giActH;
+				_giResValid = true;
+				a_timer.EndScope(a_list4, a_timing, "D3D12::RT/ReSTIR_GI");
+			} else {
+				_giResValid = false;
+			}
 
 			// 4b. Temporal accumulation + YCoCg variance clamping
 			bb.Add(_giRaw, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -2322,7 +2470,9 @@ namespace cs::features::ray_tracing
 			a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &rdc, 0);
 			a_list4->Dispatch(gx, gy, 1);
 
-			// 4c. Variance-guided A-Trous bilateral wavelet passes (Phase P5-D: fused final pack for ALL pass counts > 0!)
+			// 4c. Hit-distance-guided ReBLUR A-Trous passes with STRICT history isolation:
+			//     Pass 0 reads _giHist[currIdx] -> writes _radiancePing; Pass 1+ alternates strictly between
+			//     _radiancePing <-> _radiancePing2 (never corrupting _giHist[currIdx] / _giMom[currIdx]!).
 			PrivateTexture* curVal = &_giHist[currIdx];
 			PrivateTexture* dstVal = &_radiancePing;
 			PrivateTexture* curMom = &_giMom[currIdx];
@@ -2346,7 +2496,7 @@ namespace cs::features::ray_tracing
 				arc.height = giActH;
 				arc.src0Srv = curVal->srv;
 				arc.src1Srv = curMom->srv;
-				arc.src2Srv = kInvalidDescriptorIndex;
+				arc.src2Srv = _giRaw.srv;  // ReBLUR diffuse hit-distance contact hardening (.a = hitDistUnits)
 				arc.dst0Uav = isFusedLast ? _sharedGiOut->uavIndex12 : dstVal->uav;
 				arc.dst1Uav = isFusedLast ? kInvalidDescriptorIndex : dstMom->uav;
 				arc.stepSize = 1u << p;
@@ -2354,8 +2504,10 @@ namespace cs::features::ray_tracing
 				a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &arc, 0);
 				a_list4->Dispatch(gx, gy, 1);
 				if (!isFusedLast) {
-					std::swap(curVal, dstVal);
-					std::swap(curMom, dstMom);
+					curVal = dstVal;
+					curMom = dstMom;
+					dstVal = (curVal == &_radiancePing) ? &_radiancePing2 : &_radiancePing;
+					dstMom = (curMom == &_radianceMomPing) ? &_radianceMomPing2 : &_radianceMomPing;
 				}
 			}
 
@@ -2389,7 +2541,8 @@ namespace cs::features::ray_tracing
 		if (doRefl && _sharedReflOut && _sharedReflOut->uavIndex12 != kInvalidDescriptorIndex &&
 			_reflRaw.Valid() && _reflHit.Valid() && _reflHist[0].Valid() &&
 			_reflHist[1].Valid() && _reflMom[0].Valid() && _reflMom[1].Valid() &&
-			_radiancePing.Valid() && _radianceMomPing.Valid()) {
+			_radiancePing.Valid() && _radiancePing2.Valid() &&
+			_radianceMomPing.Valid() && _radianceMomPing2.Valid()) {
 			a_timer.BeginScope(a_list4, a_timing, "D3D12::RT/Reflections");
 
 			const std::uint32_t currIdx = _reflHistIdx & 1u;
@@ -2486,8 +2639,10 @@ namespace cs::features::ray_tracing
 				a_list4->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, &arc, 0);
 				a_list4->Dispatch(gx, gy, 1);
 				if (!isFusedLast) {
-					std::swap(curVal, dstVal);
-					std::swap(curMom, dstMom);
+					curVal = dstVal;
+					curMom = dstMom;
+					dstVal = (curVal == &_radiancePing) ? &_radiancePing2 : &_radiancePing;
+					dstMom = (curMom == &_radianceMomPing) ? &_radianceMomPing2 : &_radianceMomPing;
 				}
 			}
 
@@ -2581,6 +2736,8 @@ namespace cs::features::ray_tracing
 				_lastCacheMs = s.milliseconds;
 			else if (s.name == "D3D12::RT/RTGI")
 				_lastGiMs = s.milliseconds;
+			else if (s.name == "D3D12::RT/ReSTIR_GI")
+				_lastRestirGiMs = s.milliseconds;
 			else if (s.name == "D3D12::RT/Reflections")
 				_lastReflMs = s.milliseconds;
 		}
@@ -2697,20 +2854,23 @@ namespace cs::features::ray_tracing
 			a_context11->Unmap(_debugBlitCB.get(), 0);
 		}
 
-		ID3D11ShaderResourceView* srvs[2]{ srcFloat, srcUint };
-		ID3D11Buffer* cbs[1]{ _debugBlitCB.get() };
-		ID3D11UnorderedAccessView* uavs[1]{ targetUav };
-		a_context11->CSSetShader(_debugBlitCS.get(), nullptr, 0);
-		a_context11->CSSetConstantBuffers(0, 1, cbs);
-		a_context11->CSSetShaderResources(0, 2, srvs);
-		a_context11->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
-		a_context11->Dispatch((dstW + 7u) / 8u, (dstH + 7u) / 8u, 1);
+		{
+			cs::engine::ComputeOMScope omScope(a_context11, 2, 1, 1, 0);
+			ID3D11ShaderResourceView* srvs[2]{ srcFloat, srcUint };
+			ID3D11Buffer* cbs[1]{ _debugBlitCB.get() };
+			ID3D11UnorderedAccessView* uavs[1]{ targetUav };
+			a_context11->CSSetShader(_debugBlitCS.get(), nullptr, 0);
+			a_context11->CSSetConstantBuffers(0, 1, cbs);
+			a_context11->CSSetShaderResources(0, 2, srvs);
+			a_context11->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+			a_context11->Dispatch((dstW + 7u) / 8u, (dstH + 7u) / 8u, 1);
 
-		ID3D11UnorderedAccessView* nullUav[1]{ nullptr };
-		ID3D11ShaderResourceView* nullSrv[2]{ nullptr, nullptr };
-		a_context11->CSSetUnorderedAccessViews(0, 1, nullUav, nullptr);
-		a_context11->CSSetShaderResources(0, 2, nullSrv);
-		a_context11->CSSetShader(nullptr, nullptr, 0);
+			ID3D11UnorderedAccessView* nullUav[1]{ nullptr };
+			ID3D11ShaderResourceView* nullSrv[2]{ nullptr, nullptr };
+			a_context11->CSSetUnorderedAccessViews(0, 1, nullUav, nullptr);
+			a_context11->CSSetShaderResources(0, 2, nullSrv);
+			a_context11->CSSetShader(nullptr, nullptr, 0);
+		}
 
 		if (needCopyBack && _debugTempTex) {
 			const D3D11_BOX copyBox{ 0u, 0u, 0u, dstW, dstH, 1u };
@@ -2735,11 +2895,12 @@ namespace cs::features::ray_tracing
 			SharedTextureBytes(_sharedPrevSceneColor);
 		const std::uint64_t privateBytes =
 			_prevCanonDepth.bytes +
-			_sunRaw.bytes + _sunHist[0].bytes + _sunHist[1].bytes + _sunPing.bytes + _sunTileMask.bytes +
+			_sunRaw.bytes + _sunHist[0].bytes + _sunHist[1].bytes + _sunPing.bytes + _sunPing2.bytes + _sunTileMask.bytes +
 			_localRawTags.bytes + _localRawVis.bytes + _localPingVis.bytes +
 			_giRaw.bytes + _giHist[0].bytes + _giHist[1].bytes + _giMom[0].bytes + _giMom[1].bytes +
+			_giReservoirs[0].bytes + _giReservoirs[1].bytes +
 			_reflRaw.bytes + _reflHit.bytes + _reflHist[0].bytes + _reflHist[1].bytes + _reflMom[0].bytes + _reflMom[1].bytes +
-			_radiancePing.bytes + _radianceMomPing.bytes;
+			_radiancePing.bytes + _radiancePing2.bytes + _radianceMomPing.bytes + _radianceMomPing2.bytes;
 
 		s.cacheVramMiB = static_cast<double>(cacheBytes) * kInvMiB;
 		s.sharedOutVramMiB = static_cast<double>(sharedBytes) * kInvMiB;
@@ -2750,6 +2911,7 @@ namespace cs::features::ray_tracing
 		s.lastLocalGpuMs = _lastLocalMs;
 		s.lastCacheGpuMs = _lastCacheMs;
 		s.lastGiGpuMs = _lastGiMs;
+		s.lastRestirGiGpuMs = _lastRestirGiMs;
 		s.lastReflGpuMs = _lastReflMs;
 		s.activeWorldLights = _lastLightCount;
 		return s;

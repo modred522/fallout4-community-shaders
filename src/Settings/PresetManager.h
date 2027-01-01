@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -7,6 +8,8 @@
 
 namespace cs
 {
+	class Feature;
+
 	struct PresetMeta
 	{
 		std::string name;
@@ -40,13 +43,18 @@ namespace cs
 			std::string& a_err,
 			bool a_allowOverwrite = false);
 
-		bool Delete(const PresetMeta& a_meta, std::string& a_err) const;
+		bool Delete(const PresetMeta& a_meta, std::string& a_err);
 
 		void ResolveAndApplyBootPreset();
+
+		// Marks the currently active preset as modified whenever a participating feature changes outside Apply().
+		void MarkModified(const Feature& a_feature) noexcept;
+		[[nodiscard]] bool IsActiveModified() const noexcept { return activeModified.load(std::memory_order_acquire); }
 
 		std::string activeIdentity;  // Survives Refresh().
 		std::string activeName;
 		bool autoLoadOnBoot;
+		std::atomic_bool activeModified{ false };
 		std::string pendingComboIdentity;  // Selection changes only after Load.
 		std::string lastError;
 

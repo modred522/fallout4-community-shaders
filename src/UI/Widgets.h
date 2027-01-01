@@ -125,7 +125,7 @@ namespace cs::ui::widgets
 
 	// ---- controls ----
 	// Full-width equal choices (filters, quality tiers) with the accent under the one made.
-	[[nodiscard]] bool SegmentedBar(const char* a_id, std::span<const char* const> a_labels, int& a_selected, float a_height = 0.0f) noexcept;
+	[[nodiscard]] bool SegmentedBar(const char* a_id, std::span<const char* const> a_labels, int& a_selected, float a_height = 0.0f, bool a_allowReselect = false) noexcept;
 	[[nodiscard]] bool Button(const char* a_id, std::string_view a_label, bool a_primary = false, const ImVec2& a_size = ImVec2(0.0f, 0.0f)) noexcept;
 	[[nodiscard]] bool Link(const char* a_id, std::string_view a_label, bool a_active = false, float a_fontSize = 0.0f) noexcept;
 	// Asks for a second click within three seconds before it returns true.

@@ -84,6 +84,7 @@ namespace cs::features::ray_tracing
 		double lastLocalGpuMs = 0.0;
 		double lastCacheGpuMs = 0.0;
 		double lastGiGpuMs = 0.0;
+		double lastRestirGiGpuMs = 0.0;
 		double lastReflGpuMs = 0.0;
 		std::uint32_t activeWorldLights = 0;
 	};
@@ -204,7 +205,8 @@ namespace cs::features::ray_tracing
 			PrivateBuffer& a_out,
 			std::uint64_t a_bytes,
 			std::uint32_t a_structStride,
-			std::string_view a_name) noexcept;
+			std::string_view a_name,
+			bool a_createSrv = false) noexcept;
 		void RetirePrivateBuffer(PrivateBuffer& a_buf, bool a_abandonOnFault) noexcept;
 
 		void EnsurePrevDepthResources(std::uint32_t a_allocW, std::uint32_t a_allocH) noexcept;
@@ -212,7 +214,7 @@ namespace cs::features::ray_tracing
 		void EnsureSunCascadeResources(bool a_needed) noexcept;
 		void EnsureLocalResources(bool a_needed, std::uint32_t a_w, std::uint32_t a_h) noexcept;
 		void EnsureCacheResources(bool a_needed) noexcept;
-		void EnsureGiResources(bool a_needed, std::uint32_t a_w, std::uint32_t a_h) noexcept;
+		void EnsureGiResources(bool a_needed, bool a_needRestir, std::uint32_t a_w, std::uint32_t a_h) noexcept;
 		void EnsureReflResources(bool a_needed, std::uint32_t a_w, std::uint32_t a_h) noexcept;
 		void EnsureHalfScratchResources(bool a_needed, std::uint32_t a_w, std::uint32_t a_h) noexcept;
 		void EnsurePrevSceneColorResources(bool a_needed, std::uint32_t a_halfAllocW, std::uint32_t a_halfAllocH) noexcept;
@@ -229,6 +231,11 @@ namespace cs::features::ray_tracing
 		std::uint32_t _sunHistIdx = 0;
 		std::uint32_t _localHistIdx = 0;
 		std::uint32_t _giHistIdx = 0;
+		std::uint32_t _giResIdx = 0;
+		std::uint32_t _giResStride = 0;
+		std::uint32_t _prevGiActW = 0;
+		std::uint32_t _prevGiActH = 0;
+		bool _giResValid = false;
 		std::uint32_t _reflHistIdx = 0;
 		std::uint32_t _lastLightCount = 0;
 
@@ -239,6 +246,7 @@ namespace cs::features::ray_tracing
 		ID3D12PipelineState* _shadowDenoisePso = nullptr;
 		ID3D12PipelineState* _radianceCachePso = nullptr;
 		ID3D12PipelineState* _giTracePso = nullptr;
+		ID3D12PipelineState* _restirGiPso = nullptr;
 		ID3D12PipelineState* _reflTracePso = nullptr;
 		ID3D12PipelineState* _radianceDenoisePso = nullptr;
 
@@ -265,8 +273,9 @@ namespace cs::features::ray_tracing
 		std::uint32_t _sunOvercastH = 0;
 		bool _sunOvercastHalf = false;
 		PrivateTexture _sunRaw;                  // R16G16_FLOAT
-		std::array<PrivateTexture, 2> _sunHist;  // R8G8B8A8_UNORM
-		PrivateTexture _sunPing;                 // R8G8B8A8_UNORM
+		std::array<PrivateTexture, 2> _sunHist;  // R8G8B8A8_UNORM (strictly isolated temporal history)
+		PrivateTexture _sunPing;                 // R8G8B8A8_UNORM (A-Trous ping-pong A)
+		PrivateTexture _sunPing2;                // R8G8B8A8_UNORM (A-Trous ping-pong B)
 		PrivateTexture _sunTileMask;             // R8_UINT
 
 		// D2a Local Shadow buffers (ping-pong shared textures directly + 1 small ping-pong vis for 2-pass A-Trous!)
@@ -307,22 +316,25 @@ namespace cs::features::ray_tracing
 		PrivateBuffer _cacheCounter;
 		winrt::com_ptr<ID3D12Resource> _zeroCounterUpload;
 
-		// D2b RTGI buffers
+		// D2b RTGI + ReSTIR GI buffers
 		std::unique_ptr<render::d3d12::SharedChannelTexture> _sharedGiOut;  // t123 RGBA16F
 		PrivateTexture _giRaw;                                              // RGBA16F
-		std::array<PrivateTexture, 2> _giHist;                              // RGBA16F
+		std::array<PrivateTexture, 2> _giHist;                              // RGBA16F (strictly isolated temporal history)
 		std::array<PrivateTexture, 2> _giMom;                               // RG16F
+		std::array<PrivateBuffer, 2> _giReservoirs;                         // 32 B/texel compact ReSTIR GI ping-pong reservoirs
 
 		// D2c RT Reflections buffers
 		std::unique_ptr<render::d3d12::SharedChannelTexture> _sharedReflOut;  // t46 RGBA16F
 		PrivateTexture _reflRaw;                                              // RGBA16F
 		PrivateTexture _reflHit;                                              // RG16F
-		std::array<PrivateTexture, 2> _reflHist;                              // RGBA16F
+		std::array<PrivateTexture, 2> _reflHist;                              // RGBA16F (strictly isolated temporal history)
 		std::array<PrivateTexture, 2> _reflMom;                               // RG16F
 
-		// Shared sequential A-Trous scratch (reused by GI then Reflections -> saves 24 MiB at 4K!)
-		PrivateTexture _radiancePing;     // RGBA16F
-		PrivateTexture _radianceMomPing;  // RG16F
+		// Shared sequential dual A-Trous scratch (reused by GI then Reflections -> 100% history isolation for DenoiserPasses=0..4!)
+		PrivateTexture _radiancePing;      // RGBA16F
+		PrivateTexture _radiancePing2;     // RGBA16F
+		PrivateTexture _radianceMomPing;   // RG16F
+		PrivateTexture _radianceMomPing2;  // RG16F
 
 		// Per-frame mapped world light, cone & O3-2 16x16x8 3D light-grid upload buffers (3 frames x 120 KiB = 360 KiB)
 		static constexpr std::uint32_t kMaxUploadedLights = 512u;
@@ -360,6 +372,7 @@ namespace cs::features::ray_tracing
 		double _lastLocalMs = 0.0;
 		double _lastCacheMs = 0.0;
 		double _lastGiMs = 0.0;
+		double _lastRestirGiMs = 0.0;
 		double _lastReflMs = 0.0;
 	};
 }  // namespace cs::features::ray_tracing

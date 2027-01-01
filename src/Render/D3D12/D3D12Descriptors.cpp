@@ -95,7 +95,7 @@ namespace cs::render::d3d12
 		_transientCursor.fill(0);
 		{
 			std::scoped_lock uploadLock(_uploadMutex);
-			_uploadRollingCursor = 0;
+			_uploadCursor.fill(0);
 		}
 		return S_OK;
 	}
@@ -161,7 +161,7 @@ namespace cs::render::d3d12
 		_transientCursor.fill(0);
 		{
 			std::scoped_lock uploadLock(_uploadMutex);
-			_uploadRollingCursor = 0;
+			_uploadCursor.fill(0);
 		}
 	}
 
@@ -169,6 +169,8 @@ namespace cs::render::d3d12
 	{
 		if (a_frameSlot < kFramesInFlight) {
 			_transientCursor[a_frameSlot] = 0;
+			std::scoped_lock uploadLock(_uploadMutex);
+			_uploadCursor[a_frameSlot] = 0;
 		}
 	}
 
@@ -257,22 +259,22 @@ namespace cs::render::d3d12
 	}
 
 	UploadAllocation D3D12Descriptors::AllocateUpload(
-		std::uint32_t, std::uint32_t a_bytes, std::uint32_t a_alignment) noexcept
+		std::uint32_t a_frameSlot, std::uint32_t a_bytes, std::uint32_t a_alignment) noexcept
 	{
-		constexpr std::uint32_t kTotalUploadBytes = kUploadSliceBytes * kFramesInFlight;
-		if (!_uploadMapped || a_bytes == 0 || a_bytes > kTotalUploadBytes) {
+		if (!_uploadMapped || a_frameSlot >= kFramesInFlight || a_bytes == 0 || a_bytes > kUploadSliceBytes) {
 			return {};
 		}
 		const std::uint32_t align = (std::max)(a_alignment, 16u);
 		std::scoped_lock lock(_uploadMutex);
-		std::uint32_t offset = (_uploadRollingCursor + align - 1u) & ~(align - 1u);
-		if (offset + a_bytes > kTotalUploadBytes) {
-			offset = 0;
+		const std::uint32_t sliceOffset = (_uploadCursor[a_frameSlot] + align - 1u) & ~(align - 1u);
+		if (sliceOffset + a_bytes > kUploadSliceBytes) {
+			return {};
 		}
-		_uploadRollingCursor = offset + a_bytes;
+		_uploadCursor[a_frameSlot] = sliceOffset + a_bytes;
+		const std::uint32_t totalOffset = a_frameSlot * kUploadSliceBytes + sliceOffset;
 		return {
-			.cpuPtr = _uploadMapped + offset,
-			.gpuAddress = _uploadGpuStart + offset,
+			.cpuPtr = _uploadMapped + totalOffset,
+			.gpuAddress = _uploadGpuStart + totalOffset,
 			.sizeBytes = a_bytes
 		};
 	}

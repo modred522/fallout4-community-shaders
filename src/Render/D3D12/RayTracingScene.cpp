@@ -666,6 +666,9 @@ namespace cs::render::d3d12
 		_loadedSnanWorldId = 0;
 		_loadedSnanPath.clear();
 		_pendingCompactions.clear();
+		_deferredCompactions.clear();
+		_compactSlotInUse.fill(0u);
+		_compactCursor = 0;
 		_pendingPackKeys.clear();
 		_pendingBlasKeys.clear();
 		_pendingRemainingKeys.clear();
@@ -1008,6 +1011,9 @@ namespace cs::render::d3d12
 		_loadedSnanWorldId = 0;
 		_loadedSnanPath.clear();
 		_pendingCompactions.clear();
+		_deferredCompactions.clear();
+		_compactSlotInUse.fill(0u);
+		_compactCursor = 0;
 		_pendingPackKeys.clear();
 		_pendingBlasKeys.clear();
 		_pendingRemainingKeys.clear();
@@ -1073,7 +1079,7 @@ namespace cs::render::d3d12
 				return;
 			}
 
-			const std::uint32_t vCount = a_info.isMergeInstanced ? rec->indexCount : ResolvePlainVertexCount(*a_info.geometry, rec->stride);
+			const std::uint32_t vCount = a_info.isMergeInstanced ? ((rec->indexCount / 3u) * 3u) : ResolvePlainVertexCount(*a_info.geometry, rec->stride);
 			const std::uint32_t iCount = a_info.isMergeInstanced ? 0u : rec->indexCount;
 			if (vCount < 3u) {
 				return;
@@ -1673,10 +1679,19 @@ namespace cs::render::d3d12
 			return;
 		}
 
-		// Clear previous .snan BLAS set cleanly via DeferredRelease.
+		// Clear previous .snan BLAS set cleanly via DeferredRelease and reconcile VRAM ledger counters.
 		const std::uint64_t retire = _backend->NextRetireFenceValue();
 		for (auto& m : _snanMeshes) {
 			if (m.blasBuffer) {
+				_uncompactedBlasBytesTotal = (_uncompactedBlasBytesTotal >= m.uncompactedBytes) ?
+				                                 (_uncompactedBlasBytesTotal - m.uncompactedBytes) :
+				                                 0ull;
+				_compactedBlasBytesTotal = (_compactedBlasBytesTotal >= m.compactedBytes) ?
+				                               (_compactedBlasBytesTotal - m.compactedBytes) :
+				                               0ull;
+				if (m.compacted && _compactedBlasCount > 0u) {
+					--_compactedBlasCount;
+				}
 				_backend->DeferredRelease().EnqueueObject(m.blasBuffer.get(), retire);
 				m.blasBuffer = nullptr;
 			}
@@ -2031,6 +2046,9 @@ namespace cs::render::d3d12
 				mappedOk = true;
 			}
 			const std::uint64_t compactedSize = AlignUp(mapped[pc.readbackSlot], kAlignAs);
+			if (pc.readbackSlot < kCompactionSlots) {
+				_compactSlotInUse[pc.readbackSlot] = 0u;
+			}
 			if (compactedSize == 0u) {
 				continue;
 			}
@@ -2120,6 +2138,75 @@ namespace cs::render::d3d12
 		constexpr std::uint64_t kParallelScratchArenaBytes = 8ull * 1024ull * 1024ull;
 		std::uint64_t scratchCursor = 0ull;
 
+		auto acquireCompactionSlot = [&]() noexcept -> std::uint32_t {
+			for (std::uint32_t probe = 0; probe < kCompactionSlots; ++probe) {
+				const std::uint32_t slot = (_compactCursor + probe) % kCompactionSlots;
+				if (_compactSlotInUse[slot] == 0u) {
+					_compactSlotInUse[slot] = 1u;
+					_compactCursor = (slot + 1u) % kCompactionSlots;
+					return slot;
+				}
+			}
+			return UINT32_MAX;
+		};
+
+		// Drain any previously deferred compaction requests (from >128 BLAS build bursts) now that slots freed up.
+		bool emittedDeferredPostbuild = false;
+		if (!_deferredCompactions.empty() && _compactSizeUavBuf) {
+			std::vector<DeferredCompactionRequest> stillDeferred;
+			for (const auto& req : _deferredCompactions) {
+				ID3D12Resource* blasRes = nullptr;
+				bool* reqFlag = nullptr;
+				if (req.target == CompactionTarget::kSnan) {
+					if (req.snanMeshIdx < _snanMeshes.size()) {
+						auto& m = _snanMeshes[req.snanMeshIdx];
+						if (m.built && !m.compacted && !m.compactRequested && m.blasBuffer) {
+							blasRes = m.blasBuffer.get();
+							reqFlag = &m.compactRequested;
+						}
+					}
+				} else if (req.target == CompactionTarget::kTerrain) {
+					if (const auto it = _terrainCells.find(req.key); it != _terrainCells.end()) {
+						auto& tc = it->second;
+						if (tc.built && !tc.compacted && !tc.compactRequested && tc.blasBuffer) {
+							blasRes = tc.blasBuffer.get();
+							reqFlag = &tc.compactRequested;
+						}
+					}
+				} else {
+					if (const auto it = _assets.find(req.key); it != _assets.end()) {
+						auto& a = it->second;
+						if (a.built && !a.compacted && !a.compactRequested && a.blasBuffer) {
+							blasRes = a.blasBuffer.get();
+							reqFlag = &a.compactRequested;
+						}
+					}
+				}
+				if (!blasRes) {
+					continue;
+				}
+				const std::uint32_t slot = acquireCompactionSlot();
+				if (slot == UINT32_MAX) {
+					stillDeferred.push_back(req);
+					continue;
+				}
+				D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC postInfo{};
+				postInfo.InfoType = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE;
+				postInfo.DestBuffer = _compactSizeUavBuf->GetGPUVirtualAddress() + static_cast<std::uint64_t>(slot) * sizeof(std::uint64_t);
+				const D3D12_GPU_VIRTUAL_ADDRESS va = blasRes->GetGPUVirtualAddress();
+				a_list4->EmitRaytracingAccelerationStructurePostbuildInfo(&postInfo, 1u, &va);
+				*reqFlag = true;
+				emittedDeferredPostbuild = true;
+				newPending.push_back(PendingCompaction{
+					.key = req.key,
+					.target = req.target,
+					.snanMeshIdx = req.snanMeshIdx,
+					.readbackSlot = slot,
+					.readyFence = _backend->Queues().LatestInternalFence() + 1ull });
+			}
+			_deferredCompactions.swap(stillDeferred);
+		}
+
 		auto buildOneStaticBlas = [&](
 									  const GeometryPoolAllocation& a_geo,
 									  bool a_isAlpha,
@@ -2196,9 +2283,8 @@ namespace cs::render::d3d12
 			scratchCursor += alignedNeed;
 
 			D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC postInfo{};
-			std::uint32_t postSlot = UINT32_MAX;
-			if (_pendingCompactions.size() + newPending.size() < kCompactionSlots) {
-				postSlot = (_compactCursor++) % kCompactionSlots;
+			const std::uint32_t postSlot = _compactSizeUavBuf ? acquireCompactionSlot() : UINT32_MAX;
+			if (postSlot != UINT32_MAX) {
 				postInfo.InfoType = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE;
 				postInfo.DestBuffer = _compactSizeUavBuf->GetGPUVirtualAddress() + static_cast<std::uint64_t>(postSlot) * sizeof(std::uint64_t);
 			}
@@ -2223,6 +2309,11 @@ namespace cs::render::d3d12
 					.snanMeshIdx = a_snanIdx,
 					.readbackSlot = postSlot,
 					.readyFence = _backend->Queues().LatestInternalFence() + 1ull });
+			} else if (_compactSizeUavBuf) {
+				_deferredCompactions.push_back(DeferredCompactionRequest{
+					.key = a_key,
+					.target = a_target,
+					.snanMeshIdx = a_snanIdx });
 			}
 			++builtThisFrame;
 		};
@@ -2254,7 +2345,18 @@ namespace cs::render::d3d12
 			_pendingBlasKeys.swap(remaining);
 		}
 
-		// 1b. Upload & build near 5x5 exterior TESObjectLAND terrain cell BLAS (25 cells total -> ~1.2 MiB compacted!).
+		// 1b & 2: Batch ALL CPU geometry uploads (near 5x5 terrain + visible .snan skyline) FIRST while chunks
+		// stay in COPY_DEST, then emit ONE single TransitionChunk per touched chunk, and build all BLASes in parallel!
+		// Eliminates up to 178 serializing COPY_DEST <-> NON_PIXEL_SHADER_RESOURCE barriers during cell streaming.
+		std::vector<std::uint64_t> uploadedTerrainKeys;
+		std::vector<std::uint32_t> uploadedSnanIndices;
+		std::vector<std::uint32_t> touchedChunks;
+		auto markChunkTouched = [&](std::uint32_t a_chunkIdx) {
+			if (std::ranges::find(touchedChunks, a_chunkIdx) == touchedChunks.end()) {
+				touchedChunks.push_back(a_chunkIdx);
+			}
+		};
+
 		for (const std::uint64_t key : _activeTerrainKeys) {
 			const auto it = _terrainCells.find(key);
 			if (it == _terrainCells.end()) {
@@ -2272,7 +2374,7 @@ namespace cs::render::d3d12
 			}
 			if (!_ring.UploadCpuGeometryD3D12(
 					a_list4, a_frameSlot, tc.geoAlloc,
-					tc.cpuPos3.data(), tc.cpuAttr2.data(), tc.cpuIdx.data())) {
+					tc.cpuPos3.data(), tc.cpuAttr2.data(), tc.cpuIdx.data(), /*a_deferFinalTransition=*/true)) {
 				break;
 			}
 			tc.cpuPos3.clear();
@@ -2281,17 +2383,13 @@ namespace cs::render::d3d12
 			tc.cpuAttr2.shrink_to_fit();
 			tc.cpuIdx.clear();
 			tc.cpuIdx.shrink_to_fit();
-
-			buildOneStaticBlas(
-				tc.geoAlloc, /*a_isAlpha=*/false, /*a_isIndexed=*/true,
-				tc.blasBuffer, tc.uncompactedBytes, tc.compactedBytes,
-				tc.built, tc.compactRequested, key, CompactionTarget::kTerrain, 0);
+			markChunkTouched(tc.geoAlloc.chunkIndex);
+			uploadedTerrainKeys.push_back(key);
 		}
 
-		// 2. Truly lazy on-demand upload + BLAS build of ONLY visible distant .snan skyline meshes (marked requested by BuildTlasD3D12).
 		if (!_vramBudgetTight) {
-			std::uint32_t snanBuilt = 0;
-			for (std::uint32_t i = 0; i < _snanMeshes.size() && snanBuilt < kMaxSnanBuildsPerFrame; ++i) {
+			std::uint32_t snanQueued = 0;
+			for (std::uint32_t i = 0; i < _snanMeshes.size() && snanQueued < kMaxSnanBuildsPerFrame; ++i) {
 				auto& sm = _snanMeshes[i];
 				if (!sm.requested || sm.built || sm.cpuIdx.size() < 3u || sm.cpuPos3.size() < 9u) {
 					continue;
@@ -2304,10 +2402,9 @@ namespace cs::render::d3d12
 				}
 				if (!_ring.UploadCpuGeometryD3D12(
 						a_list4, a_frameSlot, sm.geoAlloc,
-						sm.cpuPos3.data(), sm.cpuAttr2.data(), sm.cpuIdx.data())) {
+						sm.cpuPos3.data(), sm.cpuAttr2.data(), sm.cpuIdx.data(), /*a_deferFinalTransition=*/true)) {
 					break;
 				}
-				// Free CPU vectors immediately after staging copy!
 				sm.cpuPos3.clear();
 				sm.cpuPos3.shrink_to_fit();
 				sm.cpuAttr2.clear();
@@ -2315,23 +2412,44 @@ namespace cs::render::d3d12
 				sm.cpuIdx.clear();
 				sm.cpuIdx.shrink_to_fit();
 				sm.uploaded = true;
-
-				// Distant .snan proxies carry no alpha cutout slice (0xFFFF), so always build OPAQUE
-				// to keep hardware RayQuery traversal 100% inline with zero any-hit shader breakouts.
-				buildOneStaticBlas(
-					sm.geoAlloc, /*a_isAlpha=*/false, /*a_isIndexed=*/true,
-					sm.blasBuffer, sm.uncompactedBytes, sm.compactedBytes,
-					sm.built, sm.compactRequested, 0ull, CompactionTarget::kSnan, i);
-				++snanBuilt;
+				markChunkTouched(sm.geoAlloc.chunkIndex);
+				uploadedSnanIndices.push_back(i);
+				++snanQueued;
 			}
 		}
 
+		for (const std::uint32_t chunkIdx : touchedChunks) {
+			_ring.TransitionChunk(
+				a_list4, chunkIdx,
+				D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+				D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		}
+
+		for (const std::uint64_t key : uploadedTerrainKeys) {
+			if (const auto it = _terrainCells.find(key); it != _terrainCells.end()) {
+				auto& tc = it->second;
+				buildOneStaticBlas(
+					tc.geoAlloc, /*a_isAlpha=*/false, /*a_isIndexed=*/true,
+					tc.blasBuffer, tc.uncompactedBytes, tc.compactedBytes,
+					tc.built, tc.compactRequested, key, CompactionTarget::kTerrain, 0);
+			}
+		}
+		for (const std::uint32_t i : uploadedSnanIndices) {
+			auto& sm = _snanMeshes[i];
+			// Distant .snan proxies carry no alpha cutout slice (0xFFFF), so always build OPAQUE
+			// to keep hardware RayQuery traversal 100% inline with zero any-hit shader breakouts.
+			buildOneStaticBlas(
+				sm.geoAlloc, /*a_isAlpha=*/false, /*a_isIndexed=*/true,
+				sm.blasBuffer, sm.uncompactedBytes, sm.compactedBytes,
+				sm.built, sm.compactRequested, 0ull, CompactionTarget::kSnan, i);
+		}
+
 		// Flush all parallel BLAS builds + postbuild compaction writes with ONE single UAV barrier!
-		if (scratchCursor > 0ull) {
+		if (scratchCursor > 0ull || emittedDeferredPostbuild) {
 			EmitGlobalUavBarrier(a_list4);
 		}
 
-		// Copy newly emitted postbuild compacted sizes from UAV -> READBACK buffer (single cheap 1 KiB copy).
+		// Copy ONLY newly written postbuild compacted size slots from UAV -> READBACK (never overwrites unread in-flight slots!).
 		if (!newPending.empty()) {
 			D3D12_RESOURCE_BARRIER toCopy{};
 			toCopy.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -2341,7 +2459,12 @@ namespace cs::render::d3d12
 			toCopy.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
 			a_list4->ResourceBarrier(1, &toCopy);
 
-			a_list4->CopyResource(_compactSizeReadbackBuf.get(), _compactSizeUavBuf.get());
+			for (const auto& np : newPending) {
+				const std::uint64_t byteOff = static_cast<std::uint64_t>(np.readbackSlot) * sizeof(std::uint64_t);
+				a_list4->CopyBufferRegion(
+					_compactSizeReadbackBuf.get(), byteOff,
+					_compactSizeUavBuf.get(), byteOff, sizeof(std::uint64_t));
+			}
 
 			D3D12_RESOURCE_BARRIER toUav = toCopy;
 			toUav.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
@@ -2564,7 +2687,9 @@ namespace cs::render::d3d12
 			// (opaque meshes, atlas-overflow meshes, or slices still pending extraction), preventing thousands of
 			// useless software TestAlphaCutoutHit() breakouts in dense Boston scenes!
 			const bool activeAlphaCutout = a_isAlpha && _materials.HasValidAlphaSlice(a_materialId);
-			if (!activeAlphaCutout) {
+			if (activeAlphaCutout) {
+				_materials.TouchAlphaSlice(a_materialId);
+			} else {
 				d.Flags |= D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE;
 			}
 			// FO4 maps right-handed world space (East, North, Up) to left-handed view space via a reflection
@@ -2663,7 +2788,7 @@ namespace cs::render::d3d12
 			                          shape.castsShadows                ? kRtMaskDynamicActor :
 			                                                              kRtMaskNonShadowCaster;
 			if (shape.isSkinned) {
-				if (!shape.blasBuiltOnce || !shape.blasBuffer || !shape.dynAlloc.Valid()) {
+				if (!shape.blasBuiltOnce || !shape.blasBuffer || !shape.dynAlloc.Valid() || shape.boneCount == 0u) {
 					continue;
 				}
 				float actorXform[3][4]{};
@@ -2949,6 +3074,7 @@ namespace cs::render::d3d12
 			return;
 		}
 		++_frameCounter;
+		_materials.BeginFrame(_frameCounter);
 
 		// Periodic VRAM headroom guard (every 30 frames via DXGI_QUERY_VIDEO_MEMORY_INFO).
 		if ((_frameCounter % 30u) == 1u && _backend->Adapter()) {
@@ -3235,8 +3361,12 @@ namespace cs::render::d3d12
 
 		// 4. Single D3D12 command list batch: Unpack -> Materials -> Compaction -> BLAS Build -> Actor Refit -> TLAS -> Optional Debug Trace.
 		FrameCommandContext* frame = nullptr;
-		if (FAILED(_backend->Queues().BeginFrameSlot(frame)) || !frame || !frame->directList4) {
+		std::vector<GpuTimingSample> completedSamples;
+		if (FAILED(_backend->Queues().BeginFrameSlot(frame, kDefaultGpuWaitTimeoutMs, &completedSamples)) || !frame || !frame->directList4) {
 			return;
+		}
+		if (!completedSamples.empty()) {
+			HarvestTimings(completedSamples);
 		}
 		_backend->Descriptors().BeginFrameSlot(frame->slot);
 
@@ -3270,6 +3400,10 @@ namespace cs::render::d3d12
 		std::uint64_t internalFence = 0;
 		std::uint64_t fence12To11 = 0;
 		if (FAILED(_backend->TrySignalQueue12To11(fence12To11, &internalFence))) {
+			// Ensure allocator slot still records an internal retirement fence if ExecuteCommandLists already ran.
+			if (SUCCEEDED(_backend->Queues().SignalInternal(QueueType::kDirect, internalFence))) {
+				frame->completionInternalFence = internalFence;
+			}
 			return;
 		}
 		frame->completionInternalFence = internalFence;
@@ -3279,10 +3413,6 @@ namespace cs::render::d3d12
 		if (a_debugMode != RtDebugViewMode::kOff || _ring.HasPendingTransfers()) {
 			(void)_backend->D3D11WaitsForQueue(fence12To11);
 		}
-
-		std::vector<GpuTimingSample> samples;
-		timer.Collect(frame->directTiming, &samples);
-		HarvestTimings(samples);
 	}
 
 	void RayTracingScene::BlitDebugOverlayToCurrentTarget(

@@ -78,14 +78,13 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 	if (s.KeyLo == 0u && s.KeyHi == 0u)
 		return;
 
-	// Reconstruct canonical face normal from stored faceIdx
-	static const float3 kFaceNormals[6] = {
-		float3(1, 0, 0), float3(-1, 0, 0),
-		float3(0, 1, 0), float3(0, -1, 0),
-		float3(0, 0, 1), float3(0, 0, -1)
-	};
-	uint faceIdx = min(uint(s.AnchorPosAndPad.w + 0.5), 5u);
-	float3 cellN = kFaceNormals[faceIdx];
+	// SHaRC / DXR 2.0: Unpack exact octahedral surface normal stored in AnchorPosAndPad.w (0 extra bytes!)
+	// Eliminates 45-degree sloped roof/staircase/hill self-intersection darkening caused by 6-axis cube normals.
+	float3 cellN = UnpackOctNormal16x2(asuint(s.AnchorPosAndPad.w));
+	float cellNLenSq = dot(cellN, cellN);
+	if (cellNLenSq < 1e-6 || any(isnan(cellN))) {
+		cellN = float3(0.0, 0.0, 1.0);
+	}
 	float3 origin = s.SamplePosAndPad.xyz + cellN * 2.5;
 	float3 camPos = CameraWorldOrigin(g_cam);
 
@@ -122,6 +121,9 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 			accumRad += EvaluateSkyMissRadiance(g_cam, dir);
 			continue;
 		}
+		if (h.backFaceOccluded) {
+			continue;
+		}
 
 		float3 directLit = h.emissive;
 		float3 hOrigin = h.worldPos + h.worldNormal * 2.0;
@@ -151,16 +153,18 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 			}
 		}
 
-		// Phase O3-2: Direct top local light at hit using O(1) 3D 16x16x8 Light Grid (graceful full-list fallback on overflow/outside)
+		// DXR 2.0 SHaRC upgrade: RIS 1-light importance sampling via O(1) 3D 16x16x8 Light Grid
+		// (replaces biased single-best-light truncation so multi-light rooms bounce full physical energy!).
 		if (hasLights) {
 			StructuredBuffer<RtWorldLight> lights = ResourceDescriptorHeap[g_cam.ExtraSrvs.y];
 			StructuredBuffer<RtWorldCone> cones = ResourceDescriptorHeap[g_cam.ExtraSrvs.z];
 			float3 hitCamRel = h.worldPos - g_cam.PosAdjust.xyz;
-			uint bestI = 0xFFFFFFFFu;
-			float bestScore = 0.0;
-			float3 bestPos = 0.0;
-			float3 bestCol = 0.0;
-			float bestAtt = 0.0;
+			uint selectedIdx = 0xFFFFFFFFu;
+			float weightSum = 0.0;
+			float selectedWeight = 0.0;
+			float3 selectedPos = 0.0;
+			float3 selectedCol = 0.0;
+			float selectedAtt = 0.0;
 
 			bool usedGrid = false;
 			if (hasLightGrid) {
@@ -186,13 +190,16 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 							if (att <= 1e-4)
 								continue;
 							float3 lCol = DecodeWorldLightColor(lt);
-							float sc = Luminance(lCol) * att;
-							if (sc > bestScore) {
-								bestScore = sc;
-								bestI = li;
-								bestPos = lp;
-								bestCol = lCol;
-								bestAtt = att;
+							float w = Luminance(lCol) * att;
+							if (w <= 1e-4)
+								continue;
+							weightSum += w;
+							if (NextFloat01(rng) * weightSum < w) {
+								selectedIdx = li;
+								selectedWeight = w;
+								selectedPos = lp;
+								selectedCol = lCol;
+								selectedAtt = att;
 							}
 						}
 					}
@@ -213,29 +220,33 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 					if (att <= 1e-4)
 						continue;
 					float3 lCol = DecodeWorldLightColor(lt);
-					float sc = Luminance(lCol) * att;
-					if (sc > bestScore) {
-						bestScore = sc;
-						bestI = li;
-						bestPos = lp;
-						bestCol = lCol;
-						bestAtt = att;
+					float w = Luminance(lCol) * att;
+					if (w <= 1e-4)
+						continue;
+					weightSum += w;
+					if (NextFloat01(rng) * weightSum < w) {
+						selectedIdx = li;
+						selectedWeight = w;
+						selectedPos = lp;
+						selectedCol = lCol;
+						selectedAtt = att;
 					}
 				}
 			}
 
-			if (bestI != 0xFFFFFFFFu && bestScore > 1e-4) {
-				float3 toL = bestPos - hOrigin;
+			if (selectedIdx != 0xFFFFFFFFu && selectedWeight > 1e-4) {
+				float3 toL = selectedPos - hOrigin;
 				float d = length(toL);
 				bool lit = true;
-				// Match RtGiTraceCS secondary shadow floor (> 0.025 linear -> < 0.006 after albedo, zero visual loss!)
-				if (d > 38.0 && bestScore > 0.025) {
+				if (d > 38.0 && selectedWeight > 0.025) {
 					float shT = TraceVisibilityDist(q, g_sceneTlas, g_cam, instances, materials,
 						hOrigin, toL / d, 1.0, d - 36.0, shadowMask, true);
 					lit = (shT < 0.0);
 				}
 				if (lit) {
-					directLit += hitAlbedo * bestCol * bestAtt;
+					float risCap = (g_cam.SkyZenithAndInInt.w > 0.5) ? 2.8 : 4.0;
+					float risScale = min(weightSum / selectedWeight, risCap);
+					directLit += hitAlbedo * selectedCol * (selectedAtt * risScale);
 				}
 			}
 		}
@@ -248,11 +259,18 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 
 	float3 sampleIrr = min(SanitizeHdr(accumRad * (1.0 / float(effRays))), 12.0);
 	uint hist = prevHist;
+	float3 prevIrr = SanitizeHdr(s.RadianceAndPad.rgb);
+	// Lighting-change adaptive history truncation (< 3 frames for lightning, Pip-Boy flashlight, or room switches!).
+	float prevLuma = Luminance(prevIrr);
+	float sampLuma = Luminance(sampleIrr);
+	float relDelta = abs(sampLuma - prevLuma) / max(max(prevLuma, sampLuma), 0.08);
+	if (hist > 2u && relDelta > 0.55) {
+		hist = 2u;
+	}
 	uint openStreak = min(((s.FlagsAndHist >> 16u) & 0xFFu) + 1u, 31u);
 	uint closedBit = s.FlagsAndHist & (1u << 24u);
 	uint newHist = min(hist + 1u, max(g_rc.maxHistory, 2u));
 	float alpha = 1.0 / float(newHist);
-	float3 prevIrr = SanitizeHdr(s.RadianceAndPad.rgb);
 	float3 blended = SanitizeHdr((hist == 0u) ? sampleIrr : lerp(prevIrr, sampleIrr, alpha));
 
 	cacheSlots[slotIdx].RadianceAndPad = float4(blended, 0.0);

@@ -722,7 +722,8 @@ namespace cs::render::d3d12
 		const GeometryPoolAllocation& a_dstAlloc,
 		const float* a_positions3,
 		const std::uint32_t* a_attrPairs2,
-		const std::uint16_t* a_indices) noexcept
+		const std::uint16_t* a_indices,
+		bool a_deferFinalTransition) noexcept
 	{
 		if (!IsReady() || !a_list || !a_dstAlloc.Valid() || a_dstAlloc.chunkIndex >= _chunks.size()) {
 			return false;
@@ -768,7 +769,9 @@ namespace cs::render::d3d12
 		if (idxBytes > 0u) {
 			a_list->CopyBufferRegion(chunk.idxBuf.get(), static_cast<std::uint64_t>(a_dstAlloc.indexBase) * 2ull, staging.get(), posBytes + attrBytes, idxBytes);
 		}
-		TransitionChunk(a_list, a_dstAlloc.chunkIndex, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		if (!a_deferFinalTransition) {
+			TransitionChunk(a_list, a_dstAlloc.chunkIndex, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		}
 
 		_backend->DeferredRelease().EnqueueObject(staging.get(), _backend->NextRetireFenceValue());
 		return true;

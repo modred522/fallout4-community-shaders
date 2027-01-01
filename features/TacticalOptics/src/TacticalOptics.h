@@ -41,6 +41,7 @@ namespace cs::features
 		std::string_view GetDisplayName() const override { return "Tactical Optics"; }
 		std::string GetCategory() const override { return FeatureCategories::kDisplay; }
 		bool DefaultEnabled() const override { return true; }
+		bool ParticipatesInPresets() const noexcept override { return false; }
 		std::string GetFeatureSummary() const override
 		{
 			return "Physical Gen 3+ low-light night vision (P43/P45) and LWIR thermal imaging (White-Hot, Black-Hot, Ironbow, ENVG-B Fusion) with seamless vanilla night vision replacement.";
