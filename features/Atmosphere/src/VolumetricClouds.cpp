@@ -76,6 +76,19 @@ namespace cs::features::atmosphere
 		}
 	}
 
+	void VolumetricClouds::CollectStartupShaders(std::vector<cs::util::PrewarmShaderSpec>& a_out)
+	{
+		const std::vector<std::pair<std::string, std::string>> substrate{ { "FO4CS_SUBSTRATE", "1" } };
+		a_out.push_back({ kTracePath, substrate, "cs_5_0", "CS_CloudTrace", true });
+		a_out.push_back({ kTracePath, substrate, "cs_5_0", "CS_CloudReproject", true });
+		a_out.push_back({ kTracePath, substrate, "cs_5_0", "CS_CloudShadowCube", true });
+		a_out.push_back({ kTracePath, substrate, "cs_5_0", "CS_BeerShadowMap", true });
+		a_out.push_back({ kTracePath, substrate, "cs_5_0", "CS_CloudCube", true });
+		a_out.push_back({ kTracePath, substrate, "cs_5_0", "CS_SheetSky", true });
+		a_out.push_back({ kNoisePath, {}, "cs_5_0", "CS_CloudWeatherMap" });
+		a_out.push_back({ kCompositePath, substrate, "ps_5_0", "main" });
+	}
+
 	bool VolumetricClouds::CompileShaders()
 	{
 		const cs::util::ShaderDefines substrate{ { "FO4CS_SUBSTRATE", "1" } };

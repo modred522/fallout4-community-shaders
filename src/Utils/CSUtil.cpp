@@ -6,12 +6,14 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <dxgi.h>
 #include <filesystem>
 #include <format>
 #include <mutex>
 #include <span>
 #include <string>
+#include <thread>
 #include <unordered_set>
 #include <wrl/client.h>
 
@@ -197,6 +199,86 @@ namespace cs::util
 			for (const auto* c = a_filePath; c && *c; ++c)
 				path.push_back(static_cast<char>(*c));
 			throw std::runtime_error(std::format("{} ({}) failed to compile", a_name, path));
+		}
+	}
+
+	void PrewarmUtilityShaders(std::span<const PrewarmShaderSpec> a_specs) noexcept
+	{
+		if (a_specs.empty())
+			return;
+		try {
+			std::vector<std::size_t> order;
+			order.reserve(a_specs.size());
+			for (std::size_t i = 0; i < a_specs.size(); ++i) {
+				if (a_specs[i].heavy)
+					order.push_back(i);
+			}
+			for (std::size_t i = 0; i < a_specs.size(); ++i) {
+				if (!a_specs[i].heavy)
+					order.push_back(i);
+			}
+
+			const std::size_t hw = std::thread::hardware_concurrency();
+			const std::size_t maxWorkers = std::clamp<std::size_t>(hw > 2 ? hw - 2 : 2, 1, 12);
+			const std::size_t workerCount = std::min(order.size(), maxWorkers);
+			auto* const revalidation = g_activeRevalidation;
+			std::atomic<std::size_t> nextIndex{ 0 };
+			std::atomic<std::size_t> compiledCount{ 0 };
+			std::atomic<std::size_t> hitCount{ 0 };
+			const auto start = std::chrono::steady_clock::now();
+
+			{
+				std::vector<std::jthread> workers;
+				workers.reserve(workerCount);
+				for (std::size_t w = 0; w < workerCount; ++w) {
+					workers.emplace_back([&]() {
+						SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+						for (;;) {
+							const std::size_t slot = nextIndex.fetch_add(1, std::memory_order_relaxed);
+							if (slot >= order.size())
+								break;
+							try {
+								const auto& spec = a_specs[order[slot]];
+								if (spec.filePath.empty() || spec.programType.empty())
+									continue;
+								ShaderDefines defines;
+								defines.reserve(spec.defines.size());
+								for (const auto& [name, value] : spec.defines)
+									defines.emplace_back(name.c_str(), value.c_str());
+								const auto recipe = BuildUtilityShaderRecipe(
+									spec.filePath,
+									defines,
+									spec.programType.c_str(),
+									spec.entryPoint.empty() ? "main" : spec.entryPoint.c_str());
+								if (!recipe)
+									continue;
+								shader_cache::ShaderCacheOptions options;
+								options.revalidation = revalidation;
+								const auto outcome = shader_cache::LoadOrCompileShader(*recipe, options);
+								if (outcome.succeeded) {
+									if (outcome.origin == shader_cache::CompileOrigin::kCacheHit)
+										hitCount.fetch_add(1, std::memory_order_relaxed);
+									else
+										compiledCount.fetch_add(1, std::memory_order_relaxed);
+								}
+							} catch (...) {
+							}
+						}
+					});
+				}
+			}
+
+			const auto elapsed = std::chrono::duration<double>(
+				std::chrono::steady_clock::now() - start)
+			                         .count();
+			L->info(
+				"Utility shader prewarm: {} specs ({} compiled, {} cached) across {} workers in {:.2f} s",
+				a_specs.size(),
+				compiledCount.load(std::memory_order_relaxed),
+				hitCount.load(std::memory_order_relaxed),
+				workerCount,
+				elapsed);
+		} catch (...) {
 		}
 	}
 

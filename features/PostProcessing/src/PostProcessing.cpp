@@ -268,6 +268,62 @@ namespace cs::features
 		_registrationsReady.store(true, std::memory_order_release);
 	}
 
+	void PostProcessing::CollectStartupShaders(std::vector<util::PrewarmShaderSpec>& a_out) const
+	{
+		if (!_registrationsReady)
+			return;
+		constexpr auto kDofPath = L"Data\\Shaders\\FO4\\PostProcessing\\DepthOfFieldCS.hlsl";
+		constexpr auto kLensFlarePath = L"Data\\Shaders\\FO4\\PostProcessing\\LensFlareCS.hlsl";
+		constexpr auto kMotionBlurPath = L"Data\\Shaders\\FO4\\PostProcessing\\MotionBlurCS.hlsl";
+
+		a_out.push_back({ kLocalExposurePath, {}, "cs_5_0", "CSSetupLogLuminance", true });
+		a_out.push_back({ kLocalExposurePath, {}, "cs_5_0", "CSDownsampleLogLuminance", true });
+		a_out.push_back({ kLocalExposurePath, {}, "cs_5_0", "CSBlurHorizontal", true });
+		a_out.push_back({ kLocalExposurePath, {}, "cs_5_0", "CSBlurVertical", true });
+		a_out.push_back({ kLocalExposurePath, {}, "cs_5_0", "CSBuildLuminanceGrid", true });
+
+		const auto index = (std::min)(_settings.tonemapper, static_cast<std::uint32_t>(pp::kTonemappers.size() - 1));
+		a_out.push_back({ kGradingPath, { { "TONEMAP_FUNC", std::string(pp::kTonemappers[index].function) } }, "cs_5_0", "CSLUTGen", true });
+
+		a_out.push_back({ kDofPath, { { "DOF_RING_COUNT", "4" } }, "cs_5_0", "CS_FarGather", true });
+		a_out.push_back({ kDofPath, { { "DOF_RING_COUNT", "5" } }, "cs_5_0", "CS_FarGather", true });
+		a_out.push_back({ kDofPath, { { "DOF_RING_COUNT", "4" } }, "cs_5_0", "CS_NearGather", true });
+		a_out.push_back({ kDofPath, { { "DOF_RING_COUNT", "5" } }, "cs_5_0", "CS_NearGather", true });
+		a_out.push_back({ kDofPath, {}, "cs_5_0", "CS_UpdateFocus" });
+		a_out.push_back({ kDofPath, {}, "cs_5_0", "CS_CalculateCoC" });
+		a_out.push_back({ kDofPath, {}, "cs_5_0", "CS_Downsample" });
+		a_out.push_back({ kDofPath, {}, "cs_5_0", "CS_ReduceColorCoC" });
+		a_out.push_back({ kDofPath, {}, "cs_5_0", "CS_ReduceColor" });
+		a_out.push_back({ kDofPath, {}, "cs_5_0", "CS_CoCTileFlatten" });
+		a_out.push_back({ kDofPath, {}, "cs_5_0", "CS_CoCTileDilateH" });
+		a_out.push_back({ kDofPath, {}, "cs_5_0", "CS_CoCTileDilateV" });
+		a_out.push_back({ kDofPath, {}, "cs_5_0", "CS_PostFilter" });
+		a_out.push_back({ kDofPath, {}, "cs_5_0", "CS_Combiner" });
+
+		a_out.push_back({ kExposureFusionPath, {}, "cs_5_0", "CS_FusionSetup" });
+		a_out.push_back({ kExposureFusionPath, {}, "cs_5_0", "CS_FusionDownsample" });
+		a_out.push_back({ kExposureFusionPath, {}, "cs_5_0", "CS_FusionBlendCoarse" });
+		a_out.push_back({ kExposureFusionPath, {}, "cs_5_0", "CS_FusionBlendLaplacian" });
+		a_out.push_back({ kExposureFusionPath, {}, "cs_5_0", "CS_FusionBlendFinal" });
+
+		a_out.push_back({ kLensFlarePath, {}, "cs_5_0", "CS_FlareThreshold" });
+		a_out.push_back({ kLensFlarePath, {}, "cs_5_0", "CS_FlareGhostHalo" });
+		a_out.push_back({ kLensFlarePath, {}, "cs_5_0", "CS_FlareStreakPass" });
+		a_out.push_back({ kLensFlarePath, {}, "cs_5_0", "CS_FlareStreakAccum" });
+		a_out.push_back({ kLensFlarePath, {}, "cs_5_0", "CS_FlareCompose" });
+
+		a_out.push_back({ kMotionBlurPath, {}, "cs_5_0", "CS_TileMaxH" });
+		a_out.push_back({ kMotionBlurPath, {}, "cs_5_0", "CS_TileMaxV" });
+		a_out.push_back({ kMotionBlurPath, {}, "cs_5_0", "CS_NeighborMax" });
+		a_out.push_back({ kMotionBlurPath, {}, "cs_5_0", "CS_MotionBlur" });
+
+		a_out.push_back({ kBloomPath, {}, "cs_5_0", "CS_Prefilter" });
+		a_out.push_back({ kBloomPath, {}, "cs_5_0", "CS_Downsample" });
+		a_out.push_back({ kBloomPath, {}, "cs_5_0", "CS_Upsample" });
+		a_out.push_back({ kHistogramPath, {}, "cs_5_0", "CS_Histogram" });
+		a_out.push_back({ kHistogramPath, {}, "cs_5_0", "CS_Average" });
+	}
+
 	void PostProcessing::OnD3D11Ready(IDXGIAdapter*, ID3D11Device* a_device)
 	{
 		if (!_registrationsReady || !a_device)

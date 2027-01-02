@@ -182,6 +182,11 @@ namespace cs::d3d11
 				(void)render::D3D12Backend::Get().EnsureStandaloneInitialized(
 					a_adapter, *a_device, *a_immediateContext);
 			});
+			InvokeOwner("Parallel feature shader prewarm", [] {
+				std::vector<util::PrewarmShaderSpec> specs;
+				FeatureManager::Get().CollectStartupShadersAll(specs);
+				util::PrewarmUtilityShaders(specs);
+			});
 			InvokeOwner("FeatureManager D3D11 readiness", [&] {
 				FeatureManager::Get().OnD3D11ReadyAll(a_adapter, *a_device);
 			});

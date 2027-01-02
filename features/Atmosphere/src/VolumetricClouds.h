@@ -11,7 +11,13 @@
 #include <cstdint>
 #include <memory>
 #include <thread>
+#include <vector>
 #include <winrt/base.h>
+
+namespace cs::util
+{
+	struct PrewarmShaderSpec;
+}
 
 namespace cs::features::atmosphere
 {
@@ -83,6 +89,7 @@ namespace cs::features::atmosphere
 	class VolumetricClouds
 	{
 	public:
+		static void CollectStartupShaders(std::vector<cs::util::PrewarmShaderSpec>& a_out);
 		// False when a shader did not compile.
 		bool Create(ID3D11Device* a_device);
 		~VolumetricClouds();

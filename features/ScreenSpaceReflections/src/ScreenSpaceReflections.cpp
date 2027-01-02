@@ -157,6 +157,23 @@ namespace cs::features
 			cs::render::kScreenSpaceReflectionsWaterSlot.first);
 	}
 
+	void ScreenSpaceReflections::CollectStartupShaders(std::vector<util::PrewarmShaderSpec>& a_out) const
+	{
+		if (!_registrationsReady.load(std::memory_order_acquire))
+			return;
+		a_out.push_back({ kTracePath, {}, "cs_5_0", "main", true });
+		a_out.push_back({ kWaterTracePath, {}, "cs_5_0", "CS_WaterTrace", true });
+		a_out.push_back({ kWaterTracePath, {}, "cs_5_0", "CS_WaterDenoise" });
+		a_out.push_back({ kTemporalPath, {}, "cs_5_0", "main" });
+		a_out.push_back({ kSpatialPath, {}, "cs_5_0", "main" });
+		a_out.push_back({ kSpatialPath, {}, "cs_5_0", "CS_Step1LDS" });
+		a_out.push_back({ kHiZBuildPath, {}, "cs_5_0", "CS_HiZBuild03" });
+		a_out.push_back({ kHiZBuildPath, {}, "cs_5_0", "CS_HiZBuild46" });
+		a_out.push_back({ kColorPyramidPath, {}, "cs_5_0", "CS_ColorMip03" });
+		a_out.push_back({ kColorPyramidPath, {}, "cs_5_0", "CS_ColorMip45" });
+		a_out.push_back({ kDebugPath, {}, "cs_5_0", "main" });
+	}
+
 	bool ScreenSpaceReflections::CompileShaders(Shaders& a_out, std::string* a_error) const
 	{
 		Shaders compiled;

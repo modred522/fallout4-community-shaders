@@ -670,7 +670,7 @@ namespace cs::ui
 			}
 			const auto key = feature->GetConfigKey();
 			const auto stored = feature_config::GetFeature(key);
-			bool load = stored && feature_config::ParseActivation(*stored);
+			bool load = stored ? feature_config::ParseActivation(*stored, feature->DefaultLoad()) : feature->DefaultLoad();
 			const auto row = widgets::ToggleRow({ .id = "##load",
 													.label = i18n::Tr("Load at startup", "启动时加载"),
 													.tip = i18n::Tr("A module that is not loaded costs nothing. Its settings appear here once it is.", "没有加载的模块不占用任何性能，加载后它的设置会出现在这里。"),

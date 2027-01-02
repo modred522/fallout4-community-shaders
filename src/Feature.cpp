@@ -563,8 +563,7 @@ namespace cs
 				feature->_enabled.store((*featureTable)["enabled"].value_or(feature->DefaultEnabled()), std::memory_order_release);
 
 				const auto* deactivation = compat::Find(*feature);
-				const bool explicitLoad = featureTable->get("load") != nullptr;
-				const bool wantsLoad = feature->IsCoreInfrastructure() ? (!explicitLoad || feature_config::ParseActivation(*featureTable)) : feature_config::ParseActivation(*featureTable);
+				const bool wantsLoad = feature_config::ParseActivation(*featureTable, feature->DefaultLoad());
 				const bool desiredActive = wantsLoad && !deactivation;
 				feature->SetState({ .desiredActive = desiredActive,
 					.runtimeState = desiredActive ? FeatureRuntimeState::kPending : FeatureRuntimeState::kInactive,
@@ -691,6 +690,21 @@ namespace cs
 			a_feature.OnPostPostLoad();
 		});
 		PresetManager::Get().ResolveAndApplyBootPreset();
+	}
+
+	void FeatureManager::CollectStartupShadersAll(std::vector<util::PrewarmShaderSpec>& a_out) const
+	{
+		for (auto* feature : _loadedFeatures) {
+			if (!feature || !feature->IsActive())
+				continue;
+			try {
+				feature->CollectStartupShaders(a_out);
+			} catch (const std::exception& e) {
+				L->warn("Feature {} CollectStartupShaders threw: {}", feature->GetName(), e.what());
+			} catch (...) {
+				L->warn("Feature {} CollectStartupShaders threw a non-standard exception", feature->GetName());
+			}
+		}
 	}
 
 	void FeatureManager::OnD3D11ReadyAll(IDXGIAdapter* a_adapter, ID3D11Device* a_device)

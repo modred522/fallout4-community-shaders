@@ -15,7 +15,7 @@ namespace cs::shader_cache
 	inline constexpr std::array<std::uint8_t, 8> kRecordMagic{
 		'F', 'O', '4', 'C', 'S', 'H', 'C', 0x1A
 	};
-	inline constexpr std::uint32_t kRecordSchemaVersion = 1;
+	inline constexpr std::uint32_t kRecordSchemaVersion = 2;
 
 	inline constexpr std::uint64_t kMaxPayloadBytes = 64ull * 1024ull * 1024ull;
 	inline constexpr std::uint64_t kMaxManifestBytes = 16ull * 1024ull * 1024ull;

@@ -93,6 +93,10 @@ MAIN_FORBIDDEN_EXTS = {
 MAIN_FORBIDDEN_NAMES = {
     "meta.ini", ".gitkeep", "thumbs.db", ".ds_store",
     "devbench.dll", "d3dcompiler_47.dll", "d3d12core.dll",
+    # Never ship a mutable user config inside the release zip: under MO2/Vortex a bundled TOML
+    # causes mod updates ("Replace") to wipe all user settings. CommonwealthShaders.dll generates
+    # CommonwealthShaders.toml automatically on first launch using each feature's DefaultLoad().
+    "commonwealthshaders.toml",
 }
 
 MAIN_FORBIDDEN_SUBSTRINGS = [
@@ -129,7 +133,6 @@ REQUIRED_MAIN_FILES = [
     "ATTRIBUTION.md",
     "F4SE/Plugins/CommonwealthShaders.dll",
     COMPAT_MARKER_ARC,
-    "F4SE/Plugins/CommonwealthShaders/CommonwealthShaders.toml",
     "F4SE/Plugins/CommonwealthShaders/Fonts/PanelSans.ttf",
     "F4SE/Plugins/CommonwealthShaders/Fonts/PanelSerif.ttf",
     "F4SE/Plugins/CommonwealthShaders/Fonts/OFL.txt",
@@ -328,19 +331,6 @@ def audit_main_archive(
         if compat_sha_disk != compat_sha_zip:
             violations.append(f"CompatMarker DLL SHA-256 mismatch: disk={compat_sha_disk} zip={compat_sha_zip}")
 
-        # Verify release TOML parses cleanly (no \r\r\n corruption) and has zero dev tools enabled
-        toml_raw = zf.read("F4SE/Plugins/CommonwealthShaders/CommonwealthShaders.toml")
-        if b"\r\r" in toml_raw:
-            violations.append("Corrupt CRCR (\\r\\r) line endings in release TOML")
-        toml_txt = toml_raw.decode("utf-8")
-        try:
-            tomllib.loads(toml_txt)
-        except Exception as exc:
-            violations.append(f"Release TOML failed tomllib.loads(): {exc}")
-        for forbidden_sec in ("[features.RemoteControl]", "[features.RenderDoc]", "[features.PerformanceOverlay]", "[logging.channels]", "telemetry = true"):
-            if forbidden_sec in toml_txt:
-                violations.append(f"FORBIDDEN dev config entry in release TOML: {forbidden_sec}")
-
     if violations:
         raise RuntimeError("Main archive compliance audit FAILED:\n  - " + "\n  - ".join(violations))
 
@@ -380,10 +370,10 @@ def build_main_archive(
             raise RuntimeError(f"Duplicate archive destination: {arc}")
         entries[arc] = data
 
-    # 1. Core binaries & playable release config (0 .exe — distant baker is embedded in CommonwealthShaders.dll)
+    # 1. Core binaries (0 .exe — distant baker is embedded in CommonwealthShaders.dll;
+    #    no mutable CommonwealthShaders.toml bundled so mod updates never overwrite user settings)
     add_file("F4SE/Plugins/CommonwealthShaders.dll", dll_path)
     add_file(COMPAT_MARKER_ARC, compat_marker_path)
-    add_bytes("F4SE/Plugins/CommonwealthShaders/CommonwealthShaders.toml", build_default_toml(version, short_hash))
 
     # 2. Root license & attribution files + component licenses
     add_file("LICENSE", REPO_ROOT / "LICENSE")

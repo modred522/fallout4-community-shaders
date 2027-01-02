@@ -37,6 +37,7 @@ namespace cs::features
 		bool Configure(const toml::table& a_config, std::string& a_error) override;
 		void Load() override;
 		void OnDataLoaded() override;
+		void CollectStartupShaders(std::vector<util::PrewarmShaderSpec>& a_out) const override;
 		void OnD3D11Ready(IDXGIAdapter* a_adapter, ID3D11Device* a_device) override;
 		void Prepass() override;
 		void WriteSharedData(render::SharedFeatureDataCB&, render::FO4SharedDataCB& a_fo4) override;
@@ -425,5 +426,6 @@ namespace cs::features
 		winrt::com_ptr<ID3D11ComputeShader> _nfTemporalCS;
 		winrt::com_ptr<ID3D11ComputeShader> _nfBilateralCS;
 		winrt::com_ptr<ID3D11PixelShader> _debugPS;
+		bool _debugPSFailed = false;
 	};
 }

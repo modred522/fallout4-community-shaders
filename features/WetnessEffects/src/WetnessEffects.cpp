@@ -135,6 +135,23 @@ namespace cs::features
 		}
 	}
 
+	void WetnessEffects::CollectStartupShaders(std::vector<util::PrewarmShaderSpec>& a_out) const
+	{
+		a_out.push_back({ kSurfaceWetShaderPath, { { "FO4CS_SUBSTRATE", "1" }, { "SURFACE_WETNESS_PUDDLES_PS", "1" } }, "ps_5_0", "PS_SurfaceWetnessPuddles", true });
+		a_out.push_back({ kSurfaceWetShaderPath, { { "FO4CS_SUBSTRATE", "1" }, { "SURFACE_WETNESS_PS", "1" } }, "ps_5_0", "PS_SurfaceWetness" });
+		a_out.push_back({ kSurfaceWetShaderPath, { { "FO4CS_SUBSTRATE", "1" }, { "SURFACE_WETNESS_VS", "1" } }, "vs_5_0", "VS_SurfaceWetness" });
+		a_out.push_back({ kRainShaderPath, { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_BACKLIGHT_CS", "1" } }, "cs_5_0", "CS_SceneBacklight" });
+		a_out.push_back({ kRainShaderPath, { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_STREAK_VS", "1" } }, "vs_5_0", "VS_RainStreak" });
+		a_out.push_back({ kRainShaderPath, { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_STREAK_PS", "1" } }, "ps_5_0", "PS_RainStreak" });
+		a_out.push_back({ kSplashShaderPath, { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_SPLASH_BUILD_CS", "1" } }, "cs_5_0", "CS_BuildSplashes" });
+		a_out.push_back({ kSplashShaderPath, { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_SPLASH_ARGS_CS", "1" } }, "cs_5_0", "CS_FinalizeSplashArgs" });
+		a_out.push_back({ kSplashShaderPath, { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_SPLASH_STENCIL_CS", "1" } }, "cs_5_0", "CS_CopyPrepassStencil" });
+		a_out.push_back({ kSplashShaderPath, { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_SPLASH_VS", "1" } }, "vs_5_0", "VS_RainSplash" });
+		a_out.push_back({ kSplashShaderPath, { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_SPLASH_PS", "1" } }, "ps_5_0", "PS_RainSplash" });
+		a_out.push_back({ kCurtainShaderPath, { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_CURTAIN_VS", "1" } }, "vs_5_0", "VS_RainCurtain" });
+		a_out.push_back({ kCurtainShaderPath, { { "FO4CS_SUBSTRATE", "1" }, { "RAIN_CURTAIN_PS", "1" } }, "ps_5_0", "PS_RainCurtain" });
+	}
+
 	bool WetnessEffects::CompileShaders()
 	{
 		const cs::util::ShaderDefines csDef{ { "FO4CS_SUBSTRATE", "1" }, { "RAIN_BACKLIGHT_CS", "1" } };

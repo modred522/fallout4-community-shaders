@@ -29,6 +29,11 @@ namespace cs::render
 	struct SharedDataCB;
 }
 
+namespace cs::util
+{
+	struct PrewarmShaderSpec;
+}
+
 namespace cs
 {
 	namespace settings
@@ -78,6 +83,11 @@ namespace cs
 		// Framework-owned live switch; opt-outs are always switched on.
 		virtual bool SupportsEnableToggle() const { return true; }
 		virtual bool DefaultEnabled() const { return true; }
+		// Startup activation default when `load` is omitted from CommonwealthShaders.toml.
+		// Playable modules default ON so the release archive never has to ship a mutable TOML
+		// that overwrites user settings on mod upgrades; dev tools and opt-in hardware/display
+		// features (Upscaling, FrameGeneration, HDRDisplay) default OFF.
+		virtual bool DefaultLoad() const { return !IsDeveloperTool(); }
 		// Effective state: the switch, unless shader ownership suspends the feature.
 		bool IsEnabled() const noexcept
 		{
@@ -204,6 +214,10 @@ namespace cs
 		};
 
 		virtual ExternalOverrideInfo GetExternalOverride() const noexcept { return {}; }
+
+		// Pure-CPU startup shader recipe discovery (called on the main thread before OnD3D11Ready
+		// so D3D11Bootstrap can pre-compile cache-absent utility shaders in parallel into disk cache).
+		virtual void CollectStartupShaders(std::vector<util::PrewarmShaderSpec>&) const {}
 
 		// Fires after D3D11 device creation.
 		virtual void OnD3D11Ready(IDXGIAdapter*, ID3D11Device*) {}
@@ -452,6 +466,9 @@ namespace cs
 		bool SaveAllSettings(std::string& a_error);
 		bool LoadAllSettings(std::string& a_error);
 		bool ResetAllSettings(std::string& a_error);
+
+		// Collect pure-CPU startup shader recipes from active features before D3D11 init.
+		void CollectStartupShadersAll(std::vector<util::PrewarmShaderSpec>& a_out) const;
 
 		// Notify each feature on first D3D11 device creation.
 		void OnD3D11ReadyAll(IDXGIAdapter* a_adapter, ID3D11Device* a_device);

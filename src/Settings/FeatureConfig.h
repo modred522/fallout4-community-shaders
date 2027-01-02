@@ -177,5 +177,5 @@ namespace cs::feature_config
 		double a_max = std::numeric_limits<double>::max());
 	ScalarReadStatus ReadString(const toml::table& a_table, std::string_view a_key, std::string& a_value);
 
-	bool ParseActivation(const toml::table& a_table);
+	bool ParseActivation(const toml::table& a_table, bool a_defaultLoad = false);
 }

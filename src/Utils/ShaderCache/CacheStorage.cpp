@@ -99,10 +99,12 @@ namespace cs::shader_cache
 		{
 			const auto mechanism =
 				IdentityMechanismToken(a_identity.mechanism);
-			const auto path = EncodeLocator(a_identity.modulePath);
-			if (!a_identity.established || mechanism.empty() || path.empty())
+			const auto value = DescribeCompilerIdentityValue(a_identity);
+			if (!a_identity.established || mechanism.empty() || value.empty() || a_identity.moduleLength == 0)
 				return {};
-			return mechanism + "|" + DescribeCompilerIdentityValue(a_identity) + "|" + std::to_string(a_identity.moduleLength) + "|" + path;
+			// Omit modulePath so moving a game/MO2 directory or Wine prefix with the exact same compiler
+			// version & binary size never forces a full shader cache wipe.
+			return mechanism + "|" + value + "|" + std::to_string(a_identity.moduleLength);
 		}
 
 		std::string EncodeCacheIdentity(
@@ -201,17 +203,21 @@ namespace cs::shader_cache
 			a_text.remove_prefix(valueEnd + 1);
 
 			const auto lengthEnd = a_text.find('|');
-			if (lengthEnd == std::string_view::npos)
+			const auto lengthText = lengthEnd == std::string_view::npos ? a_text : a_text.substr(0, lengthEnd);
+			if (lengthEnd != std::string_view::npos) {
+				a_text.remove_prefix(lengthEnd + 1);
+				if (a_text.empty() || a_text.contains('\r') || a_text.contains('\n'))
+					return false;
+			} else if (lengthText.contains('\r') || lengthText.contains('\n')) {
 				return false;
-			const auto lengthText = a_text.substr(0, lengthEnd);
-			a_text.remove_prefix(lengthEnd + 1);
+			}
 
 			std::uint64_t length = 0;
 			const auto parsed = std::from_chars(
 				lengthText.data(),
 				lengthText.data() + lengthText.size(),
 				length);
-			if (parsed.ec != std::errc{} || parsed.ptr != lengthText.data() + lengthText.size() || length == 0 || a_text.empty() || a_text.contains('\r') || a_text.contains('\n')) {
+			if (parsed.ec != std::errc{} || parsed.ptr != lengthText.data() + lengthText.size() || length == 0) {
 				return false;
 			}
 

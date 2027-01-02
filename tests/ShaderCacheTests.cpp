@@ -271,11 +271,90 @@ float4 main() : SV_Target { return Wrapped() * 0.5; }
 		const auto record = root / "ps" / "record.fxc";
 		std::filesystem::create_directories(record.parent_path());
 		WriteAll(record, { 1, 2, 3, 4 });
+
+		// Same compiler version & length at a different path must NOT reset the cache.
+		const auto movedIdentity = MakeVersionCompilerIdentity(
+			workspace.Root() / "Moved" / "D3DCompiler_47.dll", 4'669'440, { 10, 0, 26'100, 9'168 });
+		const auto moved =
+			SynchronizeCacheIdentity(root, movedIdentity, kRecordSchemaVersion);
+		CHECK_MSG(
+			!moved.reset && moved.error.empty() && std::filesystem::exists(record),
+			"moving identical compiler path must preserve existing cache");
+
 		const auto changed =
 			SynchronizeCacheIdentity(root, newIdentity, kRecordSchemaVersion);
 		CHECK_MSG(
 			changed.reset && changed.error.empty() && !std::filesystem::exists(record),
 			"compiler replacement must discard incompatible records");
+	}
+
+	void TestPortableRelativeLocatorIncrementalCache()
+	{
+		// Simulates MO2 USVFS remapping Data\Shaders from mod folder v1 to mod folder v2:
+		// relative paths keep identical portable locators, unchanged shaders hit cache,
+		// and only shaders whose included file actually changed recompile incrementally.
+		Workspace wsV1("portable-v1");
+		Workspace wsV2("portable-v2");
+		const auto sharedCache = wsV1.CacheRoot();
+		const ShaderCacheOptions opts{ sharedCache };
+
+		const auto writeSet = [](const Workspace& a_ws, std::string_view a_sharedBody) {
+			a_ws.Write("Data/Shaders/Affected.hlsl", R"(#include "Shared.hlsli"
+float4 main() : SV_Target { return SharedValue(); }
+)");
+			a_ws.Write("Data/Shaders/Unchanged.hlsl", R"(float4 main() : SV_Target { return float4(0.2, 0.4, 0.6, 1.0); }
+)");
+			a_ws.Write("Data/Shaders/Shared.hlsli", a_sharedBody);
+		};
+		constexpr std::string_view kSharedV1 = "float4 SharedValue() { return float4(1.0, 0.0, 0.0, 1.0); }\n";
+		constexpr std::string_view kSharedV2 = "float4 SharedValue() { return float4(0.0, 1.0, 0.0, 1.0); }\n";
+		writeSet(wsV1, kSharedV1);
+		writeSet(wsV2, kSharedV1);
+
+		const auto makeRelRecipe = [](const char* a_name) {
+			ShaderRecipe recipe;
+			recipe.source = std::filesystem::path("Data/Shaders") / a_name;
+			recipe.includeRoots.push_back("Data/Shaders");
+			recipe.entryPoint = "main";
+			recipe.profile = "ps_5_0";
+			recipe.stage = ShaderCacheStage::kPixel;
+			return recipe;
+		};
+		const auto affected = makeRelRecipe("Affected.hlsl");
+		const auto unchanged = makeRelRecipe("Unchanged.hlsl");
+
+		const auto prevCwd = std::filesystem::current_path();
+		struct CwdGuard
+		{
+			std::filesystem::path prev;
+			~CwdGuard()
+			{
+				std::error_code ec;
+				std::filesystem::current_path(prev, ec);
+			}
+		} guard{ prevCwd };
+
+		// 1. Prime cache under v1 directory.
+		std::filesystem::current_path(wsV1.Sources());
+		const auto v1Affected = LoadOrCompileShader(affected, opts);
+		const auto v1Unchanged = LoadOrCompileShader(unchanged, opts);
+		CHECK_MSG(v1Affected.succeeded && v1Affected.disposition == CacheDisposition::kAbsent, "v1 affected cold compile must succeed");
+		CHECK_MSG(v1Unchanged.succeeded && v1Unchanged.disposition == CacheDisposition::kAbsent, "v1 unchanged cold compile must succeed");
+
+		// 2. Switch to v2 directory with identical contents -> 100% cache hit (zero recompile!).
+		std::filesystem::current_path(wsV2.Sources());
+		const auto v2SameAffected = LoadOrCompileShader(affected, opts);
+		const auto v2SameUnchanged = LoadOrCompileShader(unchanged, opts);
+		CheckDisposition(v2SameAffected, CacheDisposition::kHit, "updating to new folder with identical shader must hit cache");
+		CheckDisposition(v2SameUnchanged, CacheDisposition::kHit, "updating to new folder with identical unrelated shader must hit cache");
+
+		// 3. Edit ONLY Shared.hlsli in v2 -> Affected recompiles (kStale), Unchanged STILL hits cache!
+		wsV2.Write("Data/Shaders/Shared.hlsli", kSharedV2);
+		const auto v2ChangedAffected = LoadOrCompileShader(affected, opts);
+		const auto v2StillUnchanged = LoadOrCompileShader(unchanged, opts);
+		CheckDisposition(v2ChangedAffected, CacheDisposition::kStale, "changed include in v2 must invalidate dependent shader");
+		CHECK_MSG(v2ChangedAffected.succeeded && v2ChangedAffected.bytecode != v1Affected.bytecode, "dependent shader must recompile new bytecode");
+		CheckDisposition(v2StillUnchanged, CacheDisposition::kHit, "unrelated shader in v2 must remain a cache hit");
 	}
 
 	void TestCorruptRecord()
@@ -559,6 +638,7 @@ float4 main() : SV_Target { return Wrapped() * 0.5; }
 		{ "hit-and-invalidation", &TestHitAndInvalidation },
 		{ "debug-compile-separates-cache", &TestDebugCompileSeparatesCache },
 		{ "compiler-identity-reset", &TestCompilerIdentityReset },
+		{ "portable-relative-incremental", &TestPortableRelativeLocatorIncrementalCache },
 		{ "corrupt-record", &TestCorruptRecord },
 		{ "concurrent-writers", &TestConcurrentWriters },
 		{ "variant-compilation-coalesces", &TestVariantCompilationCoalescesAndPublishes },

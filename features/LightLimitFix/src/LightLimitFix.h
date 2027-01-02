@@ -56,6 +56,8 @@ namespace cs::features
 		std::string GetStartupNotice() const override;
 		bool ProducesTelemetry() const override { return true; }
 		void CollectTelemetry(cs::telemetry::Sink& a_sink) const override;
+		void OnRequiredVariantsFailed(std::string_view a_reason) noexcept;
+		bool ReenqueueRequiredVariants() noexcept;
 
 	private:
 		bool PrepareInjectionVariants(std::string& a_error) override;

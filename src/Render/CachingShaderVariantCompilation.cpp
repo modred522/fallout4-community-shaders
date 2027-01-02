@@ -139,7 +139,9 @@ namespace cs::engine
 
 		std::size_t DefaultWorkerCount() noexcept
 		{
-			return std::max<std::size_t>(Util::GetPerformanceCoreCount() / 2, 1);
+			const std::size_t hw = std::thread::hardware_concurrency();
+			const std::size_t total = hw > 0 ? hw : Util::GetPerformanceCoreCount();
+			return std::clamp<std::size_t>(total > 2 ? total - 2 : 1, 1, 12);
 		}
 	}
 

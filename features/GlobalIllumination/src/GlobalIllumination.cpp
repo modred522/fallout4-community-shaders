@@ -580,6 +580,27 @@ namespace cs::features
 		}
 	}
 
+	void GlobalIllumination::CollectStartupShaders(std::vector<util::PrewarmShaderSpec>& a_out) const
+	{
+		a_out.push_back({ kRelightSurfaceCSPath, { { "FO4CS_SUBSTRATE", "1" } }, "cs_5_0", "CS_RelightSurfaceCache", true });
+		a_out.push_back({ kTraceProbesCSPath, { { "CS_TRACE_PROBES", "1" } }, "cs_5_0", "CS_TraceDDGIProbes", true });
+		a_out.push_back({ kNearFieldCSPath, { { "FO4CS_SUBSTRATE", "1" }, { "CS_NF_TRACE", "1" } }, "cs_5_0", "CS_NFTrace", true });
+		a_out.push_back({ kInjectSurfaceCSPath, { { "FO4CS_SUBSTRATE", "1" } }, "cs_5_0", "CS_InjectSurfaceGBuffer" });
+		a_out.push_back({ kTraceProbesCSPath, { { "CS_CLEAR_PROBES", "1" } }, "cs_5_0", "CS_ClearScrolledProbes" });
+		a_out.push_back({ kUpdateProbesCSPath, { { "CS_UPDATE_BOUNCE", "1" } }, "cs_5_0", "CS_UpdateDDGIBounce" });
+		a_out.push_back({ kUpdateProbesCSPath, { { "CS_UPDATE_VISIBILITY", "1" } }, "cs_5_0", "CS_UpdateDDGIVisibility" });
+		a_out.push_back({ kRelocateProbesCSPath, {}, "cs_5_0", "CS_RelocateAndClassifyProbes" });
+		a_out.push_back({ kNearFieldCSPath, { { "FO4CS_SUBSTRATE", "1" }, { "CS_NF_PREPARE", "1" } }, "cs_5_0", "CS_NFPrepare" });
+		a_out.push_back({ kNearFieldCSPath, { { "FO4CS_SUBSTRATE", "1" }, { "CS_NF_TEMPORAL", "1" } }, "cs_5_0", "CS_NFTemporal" });
+		a_out.push_back({ kNearFieldCSPath, { { "FO4CS_SUBSTRATE", "1" }, { "CS_NF_BILATERAL", "1" } }, "cs_5_0", "CS_NFBilateral" });
+		a_out.push_back({ kMaintenanceCSPath, { { "CS_CLEAR_REGION", "1" } }, "cs_5_0", "CS_ClearVoxelRegion" });
+		a_out.push_back({ kMaintenanceCSPath, { { "CS_INJECT_TERRAIN", "1" } }, "cs_5_0", "CS_InjectTerrainVoxels" });
+		a_out.push_back({ kMaintenanceCSPath, { { "CS_BUILD_MIP0", "1" } }, "cs_5_0", "CS_BuildOccupancyMip0" });
+		a_out.push_back({ kMaintenanceCSPath, { { "CS_BUILD_MIP1", "1" } }, "cs_5_0", "CS_BuildOccupancyMip1" });
+		a_out.push_back({ kMaintenanceCSPath, { { "CS_BUILD_MIP2", "1" } }, "cs_5_0", "CS_BuildOccupancyMip2" });
+		a_out.push_back({ kMaintenanceCSPath, { { "CS_BUILD_DENSITY_MIPS", "1" } }, "cs_5_0", "CS_BuildDensityMips" });
+	}
+
 	bool GlobalIllumination::CompileShaders(std::string* a_error)
 	{
 		auto clearCS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kMaintenanceCSPath, { { "CS_CLEAR_REGION", "1" } }, "CS_ClearVoxelRegion");
@@ -599,20 +620,19 @@ namespace cs::features
 		auto nfTraceCS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kNearFieldCSPath, { { "FO4CS_SUBSTRATE", "1" }, { "CS_NF_TRACE", "1" } }, "CS_NFTrace");
 		auto nfTemporalCS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kNearFieldCSPath, { { "FO4CS_SUBSTRATE", "1" }, { "CS_NF_TEMPORAL", "1" } }, "CS_NFTemporal");
 		auto nfBilateralCS = cs::util::CompileShaderAs<ID3D11ComputeShader>(kNearFieldCSPath, { { "FO4CS_SUBSTRATE", "1" }, { "CS_NF_BILATERAL", "1" } }, "CS_NFBilateral");
-		auto debugPS = cs::util::CompileShaderAs<ID3D11PixelShader>(kDebugPSPath, { { "FO4CS_SUBSTRATE", "1" } }, "main");
 
 		if (!clearCS || !injectCS || !mip0CS || !mip1CS || !mip2CS || !densityMipsCS || !injectSurfaceCS || !relightSurfaceCS ||
 			!clearProbesCS || !traceProbesCS || !updateBounceCS || !updateVisCS || !relocateProbesCS ||
-			!nfPrepareCS || !nfTraceCS || !nfTemporalCS || !nfBilateralCS || !debugPS) {
+			!nfPrepareCS || !nfTraceCS || !nfTemporalCS || !nfBilateralCS) {
 			if (a_error)
 				*a_error = "GlobalIllumination shader compilation failed";
-			L->error("GlobalIllumination shader compile failed (clear={}, inject={}, mips={}/{}/{}/dens={}, surf={}/{}, ddgi={}/{}/{}/{}/{}, nf={}/{}/{}/{}, debugPS={}).",
+			L->error("GlobalIllumination shader compile failed (clear={}, inject={}, mips={}/{}/{}/dens={}, surf={}/{}, ddgi={}/{}/{}/{}/{}, nf={}/{}/{}/{}).",
 				static_cast<bool>(clearCS), static_cast<bool>(injectCS), static_cast<bool>(mip0CS),
 				static_cast<bool>(mip1CS), static_cast<bool>(mip2CS), static_cast<bool>(densityMipsCS), static_cast<bool>(injectSurfaceCS),
 				static_cast<bool>(relightSurfaceCS), static_cast<bool>(clearProbesCS), static_cast<bool>(traceProbesCS),
 				static_cast<bool>(updateBounceCS), static_cast<bool>(updateVisCS), static_cast<bool>(relocateProbesCS),
 				static_cast<bool>(nfPrepareCS), static_cast<bool>(nfTraceCS), static_cast<bool>(nfTemporalCS),
-				static_cast<bool>(nfBilateralCS), static_cast<bool>(debugPS));
+				static_cast<bool>(nfBilateralCS));
 			return false;
 		}
 		cs::render::annotation::SetName(clearCS.get(), "GlobalIllumination/ClearRegion.CS");
@@ -632,7 +652,6 @@ namespace cs::features
 		cs::render::annotation::SetName(nfTraceCS.get(), "GlobalIllumination/NearFieldTrace.CS");
 		cs::render::annotation::SetName(nfTemporalCS.get(), "GlobalIllumination/NearFieldTemporal.CS");
 		cs::render::annotation::SetName(nfBilateralCS.get(), "GlobalIllumination/NearFieldBilateral.CS");
-		cs::render::annotation::SetName(debugPS.get(), "GlobalIllumination/VoxelDebug.PS");
 
 		_clearCS = std::move(clearCS);
 		_injectTerrainCS = std::move(injectCS);
@@ -651,7 +670,9 @@ namespace cs::features
 		_nfTraceCS = std::move(nfTraceCS);
 		_nfTemporalCS = std::move(nfTemporalCS);
 		_nfBilateralCS = std::move(nfBilateralCS);
-		_debugPS = std::move(debugPS);
+		// GIVoxelDebugPS.hlsl is compiled lazily only when a GI debug view is selected (saves ~16 s cold startup).
+		_debugPS = nullptr;
+		_debugPSFailed = false;
 		_shadersReady.store(true, std::memory_order_release);
 		return true;
 	}
@@ -2229,8 +2250,19 @@ namespace cs::features
 	{
 		const std::uint32_t activeDebug = _settings.DebugView != 0u ? _settings.DebugView : _uiDebugView.load(std::memory_order_acquire);
 		if (!IsEnabled() || !_activeLastFrame || activeDebug == 0u || !_gridInitialized.load(std::memory_order_acquire) ||
-			!_fullscreenPass.Ready() || !_debugPS || cs::engine::IsInWaterUpdate()) {
+			!_fullscreenPass.Ready() || cs::engine::IsInWaterUpdate()) {
 			return;
+		}
+		if (!_debugPS) {
+			if (_debugPSFailed)
+				return;
+			_debugPS = cs::util::CompileShaderAs<ID3D11PixelShader>(kDebugPSPath, { { "FO4CS_SUBSTRATE", "1" } }, "main");
+			if (!_debugPS) {
+				_debugPSFailed = true;
+				L->error("GlobalIllumination: GIVoxelDebugPS lazy compilation failed.");
+				return;
+			}
+			cs::render::annotation::SetName(_debugPS.get(), "GlobalIllumination/VoxelDebug.PS");
 		}
 
 		auto* context = cs::engine::GetImmediateContext();

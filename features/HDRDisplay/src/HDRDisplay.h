@@ -28,6 +28,7 @@ namespace cs::features
 		std::string_view GetName() const override { return "HDRDisplay"; }
 		std::string_view GetDisplayName() const override { return "HDR Display"; }
 		bool SupportsEnableToggle() const override { return false; }
+		bool DefaultLoad() const override { return false; }
 		bool FollowsShaderOwnership() const override { return false; }
 		bool ParticipatesInGlobalBypass() const noexcept override { return false; }
 		bool ParticipatesInPresets() const noexcept override { return false; }

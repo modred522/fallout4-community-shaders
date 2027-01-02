@@ -64,6 +64,19 @@ namespace cs::util
 		const char* a_programType,
 		const char* a_program = "main");
 
+	struct PrewarmShaderSpec
+	{
+		std::wstring filePath;
+		std::vector<std::pair<std::string, std::string>> defines;
+		std::string programType;
+		std::string entryPoint = "main";
+		bool heavy = false;
+	};
+
+	// Pure-CPU parallel warm-up of utility shaders into the disk cache before sequential OnD3D11Ready().
+	// Never touches D3D11 or feature state; safe to call inside ShaderCompilationBatch.
+	void PrewarmUtilityShaders(std::span<const PrewarmShaderSpec> a_specs) noexcept;
+
 	using ShaderDefines = std::vector<std::pair<const char*, const char*>>;
 
 	namespace detail

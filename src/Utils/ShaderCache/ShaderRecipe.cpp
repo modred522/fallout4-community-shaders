@@ -1,10 +1,12 @@
 #include "Utils/ShaderCache/ShaderRecipe.h"
 
+#include "Utils/ModuleInfo.h"
 #include "Utils/PathUtf8.h"
 #include "Utils/ShaderCache/ByteCodec.h"
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstring>
 #include <d3dcompiler.h>
 #include <mutex>
@@ -64,9 +66,49 @@ namespace cs::shader_cache
 		return a_stage == static_cast<std::uint8_t>(ShaderCacheStage::kVertex) || a_stage == static_cast<std::uint8_t>(ShaderCacheStage::kPixel) || a_stage == static_cast<std::uint8_t>(ShaderCacheStage::kCompute);
 	}
 
+	namespace
+	{
+		std::string NormalizePortableLocatorString(std::string a_utf8)
+		{
+			for (char& ch : a_utf8) {
+				if (ch == '\\')
+					ch = '/';
+				else if (ch >= 'A' && ch <= 'Z')
+					ch = static_cast<char>(ch + ('a' - 'A'));
+			}
+			while (a_utf8.starts_with("./"))
+				a_utf8.erase(0, 2);
+			while (a_utf8.size() > 1 && a_utf8.back() == '/' && !(a_utf8.size() == 3 && a_utf8[1] == ':'))
+				a_utf8.pop_back();
+			return a_utf8;
+		}
+
+		const std::string& GameRootPrefix()
+		{
+			static const std::string prefix = []() -> std::string {
+				try {
+					if (const auto exe = util::ModulePath(nullptr)) {
+						auto norm = NormalizePortableLocatorString(
+							util::PathToUtf8(exe->parent_path().lexically_normal()));
+						if (!norm.empty() && norm.back() != '/')
+							norm.push_back('/');
+						return norm;
+					}
+				} catch (...) {
+				}
+				return {};
+			}();
+			return prefix;
+		}
+	}
+
 	std::string EncodeLocator(const std::filesystem::path& a_path)
 	{
-		// Canonicalization hits the filesystem; sources and roots repeat per variant.
+		// Never call weakly_canonical(): under MO2 USVFS GetFinalPathNameByHandleW pierces the virtual
+		// Data\Shaders\ path down to the physical mod folder (e.g. mods\CS_v1.0.0\...), causing a 100%
+		// cache miss and full shader recompile whenever a user updates or renames their mod folder.
+		// Lexical virtual paths remain stable across updates while DependencyManifest SHA-256 hashes
+		// still detect every root/include content change for exact incremental compilation.
 		static std::mutex memoMutex;
 		static std::unordered_map<std::filesystem::path::string_type, std::string> memo;
 		constexpr std::size_t kMemoLimit = 8192;
@@ -76,21 +118,23 @@ namespace cs::shader_cache
 				return found->second;
 		}
 
-		std::error_code error;
-		std::filesystem::path resolved = std::filesystem::weakly_canonical(a_path, error);
-		if (error || resolved.empty()) {
-			resolved = std::filesystem::absolute(a_path, error);
-			if (error)
-				resolved = a_path;
-		}
-
-		// unencodable paths only cost a cache miss
 		std::string locator;
 		try {
-			locator = util::PathToUtf8(resolved.lexically_normal());
+			locator = NormalizePortableLocatorString(
+				util::PathToUtf8(a_path.lexically_normal()));
 		} catch (...) {
 			return {};
 		}
+
+		if (a_path.is_absolute()) {
+			const auto& gameRoot = GameRootPrefix();
+			if (!gameRoot.empty() && locator.size() > gameRoot.size() && locator.starts_with(gameRoot)) {
+				const std::string_view rel(locator.data() + gameRoot.size(), locator.size() - gameRoot.size());
+				if (rel.starts_with("data/") || rel == "data")
+					locator.assign(rel);
+			}
+		}
+
 		const std::scoped_lock lock(memoMutex);
 		if (memo.size() >= kMemoLimit)
 			memo.clear();
@@ -126,7 +170,9 @@ namespace cs::shader_cache
 		writer.U8(static_cast<std::uint8_t>(a_recipe.stage));
 		writer.U32(a_recipe.flags1);
 		writer.U32(a_recipe.flags2);
-		writer.Text(EncodeLocator(a_identity.modulePath));
+		// Key on compiler binary identity (version/hash + length + digest), never its filesystem path,
+		// so moving a game/prefix or sharing an identical compiler keeps the shader cache portable.
+		writer.Text(DescribeCompilerIdentityValue(a_identity));
 		writer.U64(a_identity.moduleLength);
 		writer.Digest(a_identity.moduleDigest);
 		return bytes;

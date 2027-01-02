@@ -414,6 +414,46 @@ namespace cs::engine
 	template RE::BSGraphics::ComputeShader* injection::AcquireNativeReplacementWrapper<RE::BSGraphics::ComputeShader, ID3D11ComputeShader>(
 		const PublishedPlan&, const PublishedTarget&, const NativeVariantKey&, RE::BSGraphics::ComputeShader*, AcquireOutcome*);
 
+	bool EnqueueShaderInjectionVariants(
+		std::span<const ShaderFamilyDescriptor> a_variants,
+		std::vector<std::shared_ptr<ShaderVariantCompilationHandle>>& a_outHandles,
+		std::string& a_error)
+	{
+		a_outHandles.clear();
+		const auto plan = GetService().published.load(std::memory_order_acquire);
+		if (!plan) {
+			a_error = "Shader variants requested before injection publication";
+			return false;
+		}
+		a_outHandles.reserve(a_variants.size());
+		for (const auto& descriptor : a_variants) {
+			const auto* target = FindPublishedTarget(*plan, descriptor.target);
+			const auto variant = target ?
+			                         FindOrPrepareNativeVariant(*plan, *target, NativeVariantKey::From(descriptor)) :
+			                         nullptr;
+			if (!variant) {
+				a_outHandles.clear();
+				a_error = "Required shader variant has no published route";
+				return false;
+			}
+			std::shared_ptr<ShaderVariantCompilationHandle> handle;
+			{
+				std::scoped_lock lock(variant->mutex);
+				handle = variant->compilation;
+			}
+			if (!handle) {
+				a_outHandles.clear();
+				a_error = "Required shader variant has no compilation";
+				return false;
+			}
+			if (plan->compilationCache)
+				plan->compilationCache->Demand(handle);
+			a_outHandles.push_back(std::move(handle));
+		}
+		a_error.clear();
+		return true;
+	}
+
 	bool PrepareShaderInjectionVariants(std::span<const ShaderFamilyDescriptor> a_variants,
 		std::string& a_error)
 	{

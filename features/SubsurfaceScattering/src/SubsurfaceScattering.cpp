@@ -130,6 +130,30 @@ namespace cs::features
 		sss::ResolveBaseRaceKeywords();
 	}
 
+	void SubsurfaceScattering::CollectStartupShaders(std::vector<util::PrewarmShaderSpec>& a_out) const
+	{
+		if (!_registrationsReady)
+			return;
+		constexpr auto extract = L"Data\\Shaders\\SubsurfaceScattering\\DiffuseExtractionCS.hlsl";
+		constexpr auto separable = L"Data\\Shaders\\FO4\\SubsurfaceScattering\\SeparableSSSCS.hlsl";
+		constexpr auto transmission = L"Data\\Shaders\\FO4\\SubsurfaceScattering\\TransmissionCS.hlsl";
+		constexpr auto transmissionBlur = L"Data\\Shaders\\FO4\\SubsurfaceScattering\\TransmissionBlurCS.hlsl";
+
+		a_out.push_back({ L"Data\\Shaders\\FO4\\SubsurfaceScattering\\ThicknessCS.hlsl", {}, "cs_5_0", "main", true });
+		a_out.push_back({ separable, { { "BURLEY", "" } }, "cs_5_0", "main", true });
+		a_out.push_back({ separable, { { "HORIZONTAL", "" } }, "cs_5_0", "main" });
+		a_out.push_back({ separable, {}, "cs_5_0", "main" });
+		a_out.push_back({ extract, {}, "cs_5_0", "main" });
+		a_out.push_back({ extract, { { "BURLEY", "" } }, "cs_5_0", "main" });
+		a_out.push_back({ L"Data\\Shaders\\FO4\\SubsurfaceScattering\\PrepareCS.hlsl", {}, "cs_5_0", "main" });
+		a_out.push_back({ transmission, {}, "cs_5_0", "main" });
+		a_out.push_back({ transmission, { { "DEBUG", "" } }, "cs_5_0", "main" });
+		a_out.push_back({ transmissionBlur, { { "HORIZONTAL", "" } }, "cs_5_0", "main" });
+		a_out.push_back({ transmissionBlur, {}, "cs_5_0", "main" });
+		a_out.push_back({ L"Data\\Shaders\\FO4\\SubsurfaceScattering\\RegionPackCS.hlsl", {}, "cs_5_0", "main" });
+		a_out.push_back({ L"Data\\Shaders\\FO4\\SubsurfaceScattering\\EnvCopyCS.hlsl", {}, "cs_5_0", "main" });
+	}
+
 	bool SubsurfaceScattering::CompileShaders()
 	{
 		constexpr auto extract = L"Data\\Shaders\\SubsurfaceScattering\\DiffuseExtractionCS.hlsl";

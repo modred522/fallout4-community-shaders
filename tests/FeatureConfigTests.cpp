@@ -1766,6 +1766,38 @@ int main()
 				CHECK(getI(0, "Skylighting", "StillCaptureInterval") > getI(1, "Skylighting", "StillCaptureInterval") &&
 					  getI(1, "Skylighting", "StillCaptureInterval") > getI(2, "Skylighting", "StillCaptureInterval"));
 			}
+
+			// DefaultLoad() activation defaults & user settings preservation across mod upgrades:
+			// 1) Missing CommonwealthShaders.toml uses per-feature DefaultLoad() (playable=true, opt-in/dev=false).
+			// 2) User overrides (load = false on a default-on feature, load = true on opt-in Upscaling, custom settings)
+			//    survive re-initialization intact without resetting to defaults.
+			{
+				const auto upgradeToml = directory / "upgrade_preserve.toml";
+				Registry reg = BuildCoreRegistry();
+				AddFeatureSections(reg, "Atmosphere", {}, {}, true, true);
+				AddFeatureSections(reg, "RayTracing", {}, {}, false, true);
+				AddFeatureSections(reg, "Upscaling", {}, {}, std::nullopt, false);
+				AddFeatureSections(reg, "RemoteControl", {}, {}, std::nullopt, false);
+
+				const auto fresh = InitializeAt(upgradeToml, reg);
+				CHECK(fresh.status == FileLoadStatus::kMissing && fresh.error.empty());
+				CHECK(ParseActivation(*fresh.root["features"]["Atmosphere"].as_table(), true) == true);
+				CHECK(ParseActivation(*fresh.root["features"]["RayTracing"].as_table(), true) == true);
+				CHECK(ParseActivation(*fresh.root["features"]["Upscaling"].as_table(), false) == false);
+				CHECK(ParseActivation(*fresh.root["features"]["RemoteControl"].as_table(), false) == false);
+
+				// User customizes: disables Atmosphere load, enables Upscaling load & RayTracing live switch.
+				CHECK(UpdateFeatureLoad("Atmosphere", false).success);
+				CHECK(UpdateFeatureLoad("Upscaling", true).success);
+				CHECK(UpdateFeatureEnabled("RayTracing", true).success);
+
+				// Simulate next launch after mod update (file untouched by package -> re-initialized).
+				const auto afterUpgrade = InitializeAt(upgradeToml, reg);
+				CHECK(afterUpgrade.status == FileLoadStatus::kParsed && afterUpgrade.error.empty());
+				CHECK(ParseActivation(*afterUpgrade.root["features"]["Atmosphere"].as_table(), true) == false);
+				CHECK(ParseActivation(*afterUpgrade.root["features"]["Upscaling"].as_table(), false) == true);
+				CHECK((*afterUpgrade.root["features"]["RayTracing"].as_table())["enabled"].value_or(false) == true);
+			}
 		}
 	} catch (const std::exception& error) {
 		std::cerr << "Unexpected exception: " << error.what() << '\n';

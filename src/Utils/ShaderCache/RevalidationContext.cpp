@@ -1,5 +1,6 @@
 #include "Utils/ShaderCache/RevalidationContext.h"
 
+#include "Utils/ModuleInfo.h"
 #include "Utils/ShaderCache/ShaderRecipe.h"
 
 #include <vector>
@@ -11,8 +12,15 @@ namespace cs::shader_cache
 		FileObservation observation;
 		std::vector<std::uint8_t> bytes;
 		try {
+			const auto path = DecodeLocator(a_locator);
 			observation.status =
-				ReadFileBytes(DecodeLocator(a_locator), kMaxSourceBytes, bytes);
+				ReadFileBytes(path, kMaxSourceBytes, bytes);
+			if (observation.status == FileReadStatus::kMissing && path.is_relative()) {
+				if (const auto exe = util::ModulePath(nullptr)) {
+					observation.status =
+						ReadFileBytes(exe->parent_path() / path, kMaxSourceBytes, bytes);
+				}
+			}
 			if (observation.status == FileReadStatus::kOk) {
 				observation.contentDigest =
 					sha256::Sha256Compute(bytes.data(), bytes.size());

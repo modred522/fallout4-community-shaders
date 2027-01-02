@@ -175,9 +175,11 @@ namespace cs::settings
 		std::string_view a_key,
 		SchemaView a_schema,
 		SchemaView a_weatherEntry = {},
-		std::optional<bool> a_enabledDefault = std::nullopt)
+		std::optional<bool> a_enabledDefault = std::nullopt,
+		bool a_loadDefault = false)
 	{
 		auto activation = MakeSchemaView(core::kActivation);
+		activation.front().defaultValue = a_loadDefault;
 		if (a_enabledDefault)
 			activation.push_back(EnabledField(*a_enabledDefault));
 		a_registry.push_back({ { "features", std::string(a_key) }, std::move(activation) });

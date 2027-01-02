@@ -27,6 +27,7 @@
 #include "Render/LocalLights.h"
 #include "Render/RuntimeCallback.h"
 #include "Render/ShaderFamilyDescriptor.h"
+#include "Render/ShaderVariantCompilation.h"
 #include "Render/SharedDataLayout.h"
 #include "Render/SubstrateSlots.h"
 #include "Settings/LiveSettings.h"
@@ -47,6 +48,10 @@ namespace cs::features
 		struct State
 		{
 			std::mutex mutex;
+			std::mutex requiredVariantsMutex;
+			std::vector<std::shared_ptr<engine::ShaderVariantCompilationHandle>> requiredVariants;
+			std::atomic<bool> requiredVariantsReady{ false };
+			std::atomic<bool> requiredVariantsFailed{ false };
 			LightSidecar sidecar;
 			std::vector<LightDefinition> definitions;
 			std::unordered_map<RE::TESFormID, AuthoredLight> forms, references;
@@ -78,6 +83,59 @@ namespace cs::features
 		thread_local RE::BSLight* g_createdLight = nullptr;
 		thread_local LightData g_rasterData{};
 
+		bool AreRequiredVariantsReady() noexcept
+		{
+			if (g_state.requiredVariantsReady.load(std::memory_order_acquire))
+				return true;
+			if (g_state.requiredVariantsFailed.load(std::memory_order_acquire))
+				return false;
+			bool failedNow = false;
+			bool invalidated = false;
+			bool readyNow = false;
+			std::string failedError;
+			{
+				std::scoped_lock lock(g_state.requiredVariantsMutex);
+				if (g_state.requiredVariantsReady.load(std::memory_order_relaxed))
+					return true;
+				if (g_state.requiredVariantsFailed.load(std::memory_order_relaxed))
+					return false;
+				if (g_state.requiredVariants.empty())
+					return false;
+				bool allReady = true;
+				for (const auto& handle : g_state.requiredVariants) {
+					const auto state = handle->GetState();
+					if (state == engine::ShaderVariantCompilationState::kFailed) {
+						failedError = handle->GetError();
+						g_state.requiredVariants.clear();
+						if (failedError == "shader compilation invalidated") {
+							invalidated = true;
+						} else if (failedError != "shader compilation stopped") {
+							g_state.requiredVariantsFailed.store(true, std::memory_order_release);
+							failedNow = true;
+						}
+						allReady = false;
+						break;
+					}
+					if (state != engine::ShaderVariantCompilationState::kReady) {
+						allReady = false;
+						break;
+					}
+				}
+				if (allReady) {
+					g_state.requiredVariants.clear();
+					g_state.requiredVariantsReady.store(true, std::memory_order_release);
+					readyNow = true;
+				}
+			}
+			if (invalidated)
+				return LightLimitFix::GetSingleton()->ReenqueueRequiredVariants();
+			if (failedNow) {
+				LightLimitFix::GetSingleton()->OnRequiredVariantsFailed(
+					failedError.empty() ? std::string_view("Required DFTiledLighting shader variant failed to compile") : std::string_view(failedError));
+				return false;
+			}
+			return readyNow;
+		}
 		// Capture outlives shader-ownership suspension so resume needs no scene walk.
 		bool Capturing()
 		{
@@ -85,7 +143,7 @@ namespace cs::features
 		}
 		bool Enabled()
 		{
-			return LightLimitFix::GetSingleton()->IsInjectionOperational() && Capturing();
+			return LightLimitFix::GetSingleton()->IsInjectionOperational() && AreRequiredVariantsReady() && Capturing();
 		}
 		void ResolveLocalShadow(RE::BSShadowLight& a_light, LightData& a_data)
 		{
@@ -640,6 +698,11 @@ namespace cs::features
 	void LightLimitFix::OnRuntimeQuarantined(std::string_view, std::string_view) noexcept
 	{
 		RevokeInjections();
+		{
+			std::scoped_lock lock(g_state.requiredVariantsMutex);
+			g_state.requiredVariants.clear();
+			g_state.requiredVariantsReady.store(false, std::memory_order_release);
+		}
 		std::scoped_lock lock(g_state.mutex);
 		g_state.gridBuilt = false;
 		g_state.worldLightFrame = UINT32_MAX;
@@ -831,15 +894,66 @@ namespace cs::features
 		g_state.clusterZ = size[2];
 		++g_state.clusterDispatches;
 	}
+	void LightLimitFix::OnRequiredVariantsFailed(std::string_view a_reason) noexcept
+	{
+		RevokeInjections();
+		{
+			std::scoped_lock lock(g_state.mutex);
+			g_state.sidecar.RestoreNativeRadii();
+		}
+		Log()->error("[LLF] Required DFTiledLighting variant compilation failed; revoking LLF injections: {}", a_reason);
+	}
+	bool LightLimitFix::ReenqueueRequiredVariants() noexcept
+	{
+		std::string error;
+		try {
+			if (PrepareInjectionVariants(error))
+				return g_state.requiredVariantsReady.load(std::memory_order_acquire);
+		} catch (const std::exception& e) {
+			error = e.what();
+		} catch (...) {
+			error = "unexpected exception while re-enqueueing DFTiledLighting variants";
+		}
+		g_state.requiredVariantsFailed.store(true, std::memory_order_release);
+		OnRequiredVariantsFailed(error.empty() ? std::string_view("failed to re-enqueue DFTiledLighting variants") : std::string_view(error));
+		return false;
+	}
 	bool LightLimitFix::PrepareInjectionVariants(std::string& a_error)
 	{
 		std::vector<engine::ShaderFamilyDescriptor> variants;
+		variants.reserve(18);
 		for (std::uint32_t descriptor = 1; descriptor <= 18; ++descriptor)
 			variants.push_back({ .target = engine::ShaderInjectionTarget::kDfTiledLighting,
 				.stage = engine::ShaderStage::kCompute,
 				.descriptor = descriptor,
 				.nativeName = "DFTiledLighting" });
-		return engine::PrepareShaderInjectionVariants(variants, a_error);
+		std::vector<std::shared_ptr<engine::ShaderVariantCompilationHandle>> handles;
+		if (!engine::EnqueueShaderInjectionVariants(variants, handles, a_error))
+			return false;
+		bool allReady = true;
+		for (const auto& handle : handles) {
+			const auto state = handle->GetState();
+			if (state == engine::ShaderVariantCompilationState::kFailed) {
+				a_error = handle->GetError();
+				if (a_error.empty())
+					a_error = "Required DFTiledLighting shader variant failed to compile";
+				return false;
+			}
+			if (state != engine::ShaderVariantCompilationState::kReady)
+				allReady = false;
+		}
+		{
+			std::scoped_lock lock(g_state.requiredVariantsMutex);
+			g_state.requiredVariantsFailed.store(false, std::memory_order_release);
+			if (allReady) {
+				g_state.requiredVariants.clear();
+				g_state.requiredVariantsReady.store(true, std::memory_order_release);
+			} else {
+				g_state.requiredVariants = std::move(handles);
+				g_state.requiredVariantsReady.store(false, std::memory_order_release);
+			}
+		}
+		return true;
 	}
 	void LightLimitFix::DrawSettings()
 	{
@@ -876,7 +990,7 @@ namespace cs::features
 	}
 	void LightLimitFix::CollectTelemetry(cs::telemetry::Sink& a_sink) const
 	{
-		a_sink.Field("injection_operational", IsInjectionOperational() && g_state.resources.load() &&
+		a_sink.Field("injection_operational", IsInjectionOperational() && AreRequiredVariantsReady() && g_state.resources.load() &&
 												  g_state.hooks.load() && g_state.dataLoaded.load())
 			.Field("hooks_installed", g_state.hooks.load())
 			.Field("rejected_documents", g_state.rejectedDocuments.load())

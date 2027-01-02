@@ -59,6 +59,12 @@ namespace cs::engine
 	// Startup barrier for features that mutate inputs consumed by required replacements.
 	bool PrepareShaderInjectionVariants(std::span<const ShaderFamilyDescriptor> a_variants,
 		std::string& a_error);
+	// Non-blocking enqueue for features that gate runtime activation on required variants becoming ready.
+	// All handles are demanded at high priority so workers finish them ahead of background prewarm.
+	bool EnqueueShaderInjectionVariants(
+		std::span<const ShaderFamilyDescriptor> a_variants,
+		std::vector<std::shared_ptr<ShaderVariantCompilationHandle>>& a_outHandles,
+		std::string& a_error);
 	enum class ShaderResourceType : std::uint8_t
 	{
 		kConstantBuffer,

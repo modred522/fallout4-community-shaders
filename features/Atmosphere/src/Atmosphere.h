@@ -44,6 +44,7 @@ namespace cs::features
 
 		bool Configure(const toml::table& a_config, std::string& a_error) override;
 		void Load() override;
+		void CollectStartupShaders(std::vector<util::PrewarmShaderSpec>& a_out) const override;
 		void OnD3D11Ready(IDXGIAdapter*, ID3D11Device* a_device) override;
 		bool ReloadShaders(std::string& a_error) override;
 		void OnEnabledChanged(bool a_enabled) noexcept override;

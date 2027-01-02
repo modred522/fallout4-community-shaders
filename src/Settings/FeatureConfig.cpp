@@ -742,8 +742,8 @@ namespace cs::feature_config
 		return ScalarReadStatus::kValid;
 	}
 
-	bool ParseActivation(const toml::table& a_table)
+	bool ParseActivation(const toml::table& a_table, bool a_defaultLoad)
 	{
-		return a_table["load"].value_or(false);
+		return a_table["load"].value_or(a_defaultLoad);
 	}
 }

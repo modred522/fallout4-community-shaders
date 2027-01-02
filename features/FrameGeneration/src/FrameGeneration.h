@@ -23,6 +23,7 @@ namespace cs::features
 		std::string_view GetDisplayName() const override { return "Frame Generation"; }
 		std::string_view GetHostFeature() const override { return "Upscaling"; }
 		bool SupportsEnableToggle() const override { return false; }
+		bool DefaultLoad() const override { return false; }
 		bool ParticipatesInGlobalBypass() const noexcept override { return false; }
 		bool ParticipatesInPresets() const noexcept override { return false; }
 		std::string GetCategory() const override { return FeatureCategories::kDisplay; }

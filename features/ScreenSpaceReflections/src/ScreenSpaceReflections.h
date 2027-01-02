@@ -37,6 +37,7 @@ namespace cs::features
 		void Load() override;
 		void Prepass() override;
 		void OnEnabledChanged(bool a_enabled) noexcept override;
+		void CollectStartupShaders(std::vector<util::PrewarmShaderSpec>& a_out) const override;
 		void OnD3D11Ready(IDXGIAdapter* a_adapter, ID3D11Device* a_device) override;
 		void WriteSharedData(render::SharedFeatureDataCB& a_feature, render::FO4SharedDataCB& a_fo4) override;
 		void DrawSettings() override;

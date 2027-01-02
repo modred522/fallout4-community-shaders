@@ -1,7 +1,6 @@
 #pragma once
 
 #include <filesystem>
-#include <system_error>
 
 namespace cs::util
 {
@@ -11,10 +10,8 @@ namespace cs::util
 		const std::filesystem::path& a_root,
 		const std::filesystem::path& a_name)
 	{
-		std::error_code error;
-		auto candidate = std::filesystem::weakly_canonical(a_root / a_name, error);
-		if (error || candidate.empty())
-			candidate = (a_root / a_name).lexically_normal();
-		return candidate;
+		// Keep virtual relative paths intact (never call weakly_canonical, which pierces MO2 USVFS
+		// down to physical mod version folders and invalidates the entire shader cache on upgrades).
+		return (a_root / a_name).lexically_normal();
 	}
 }

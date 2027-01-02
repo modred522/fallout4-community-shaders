@@ -36,6 +36,7 @@ namespace cs::features
 		bool Configure(const toml::table&, std::string&) override;
 		void Load() override;
 		void OnDataLoaded() override;
+		void CollectStartupShaders(std::vector<util::PrewarmShaderSpec>& a_out) const override;
 		void OnD3D11Ready(IDXGIAdapter*, ID3D11Device*) override;
 		void OnRuntimeQuarantined(std::string_view, std::string_view) noexcept override { RestoreNativeControls(); }
 		void DrawSettings() override;

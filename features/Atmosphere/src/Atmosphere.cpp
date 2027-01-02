@@ -197,6 +197,27 @@ namespace cs::features
 		cs::engine::BindInjectionShaderResources(a_context, cs::render::kCloudShadowsSlot.first, 1, &srv);
 	}
 
+	void Atmosphere::CollectStartupShaders(std::vector<util::PrewarmShaderSpec>& a_out) const
+	{
+		if (!_registrationsReady)
+			return;
+		const std::vector<std::pair<std::string, std::string>> substrate{ { "FO4CS_SUBSTRATE", "1" } };
+		at::VolumetricClouds::CollectStartupShaders(a_out);
+		a_out.push_back({ kFroxelPath, substrate, "cs_5_0", "CS_FroxelInject", true });
+		a_out.push_back({ kFroxelPath, substrate, "cs_5_0", "CS_FroxelIntegrate" });
+		a_out.push_back({ kAerialPath, substrate, "cs_5_0", "CS_AerialPerspective" });
+		a_out.push_back({ kAerialPath, substrate, "cs_5_0", "CS_AerialPerspectiveShafts" });
+		a_out.push_back({ kLutPath, {}, "cs_5_0", "CS_Transmittance" });
+		a_out.push_back({ kLutPath, {}, "cs_5_0", "CS_MultiScattering" });
+		a_out.push_back({ kLutPath, {}, "cs_5_0", "CS_SkyView" });
+		a_out.push_back({ kLutPath, {}, "cs_5_0", "CS_SkyAmbient" });
+		a_out.push_back({ kSkyFogPath, {}, "cs_5_0", "CS_SkyFogCube" });
+		a_out.push_back({ L"Data\\Shaders\\FO4\\Atmosphere\\CelestialCS.hlsl", substrate, "cs_5_0", "CS_CelestialLayers" });
+		a_out.push_back({ L"Data\\Shaders\\FO4\\Atmosphere\\CelestialCS.hlsl", substrate, "cs_5_0", "CS_CelestialSources" });
+		a_out.push_back({ L"Data\\Shaders\\FO4\\Atmosphere\\LightningBolt.hlsl", { { "FO4CS_SUBSTRATE", "1" }, { "LIGHTNING_BOLT_VS", "1" } }, "vs_5_0", "VS_LightningBolt" });
+		a_out.push_back({ L"Data\\Shaders\\FO4\\Atmosphere\\LightningBolt.hlsl", { { "FO4CS_SUBSTRATE", "1" }, { "LIGHTNING_BOLT_PS", "1" } }, "ps_5_0", "PS_LightningBolt" });
+	}
+
 	void Atmosphere::OnD3D11Ready(IDXGIAdapter*, ID3D11Device* a_device)
 	{
 		if (!_registrationsReady || !a_device)
