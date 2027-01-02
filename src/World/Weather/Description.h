@@ -108,6 +108,13 @@ namespace cs::weather
 		float aerosolAlbedo = 0.9f;
 		float aerosolAsymmetry = 0.8f;
 		float aerosolAngstrom = 0.0f;
+		// Spectral scattering selectivity of suspended particulates (neutral [1, 1, 1]; non-neutral tints physical
+		// Mie scattering & absorption per channel for volumetric radstorms / dust storms without 2D sky fallback).
+		settings::Float3 aerosolTint{ 1.0f, 1.0f, 1.0f };
+		// Particulate albedo tint mixed into low volumetric clouds (neutral [1, 1, 1] for pure water droplets).
+		settings::Float3 cloudTint{ 1.0f, 1.0f, 1.0f };
+		// Physical lightning discharge plasma spectrum (default [0.78, 0.85, 1.0] N II / O II ~25,000 K air plasma).
+		settings::Float3 lightningColor{ 0.78f, 0.85f, 1.0f };
 	};
 
 	inline constexpr settings::Schema kDescriptionSchema{
@@ -144,14 +151,18 @@ namespace cs::weather
 			settings::Field{ "FogLayerDepth", "Fog layer: depth", &Description::fogLayerDepth, settings::Range{ 0.01f, 5.0f }, settings::Range{ 0.01f, 2.0f } }.Help("Kilometres the fog layer reaches above the ground wherever you stand: its optical depth over you is its extinction times this, which sets how much of the sky and the sun shows through. Weather framework W3.3."),
 			settings::Field{ "AerosolAlbedo", "Aerosol: albedo", &Description::aerosolAlbedo, settings::Range{ 0.1f, 1.0f }, settings::Range{ 0.5f, 1.0f } }.Help("The share of the haze's extinction that scatters rather than absorbs (single-scattering albedo at 550 nm), for the sky's haze and the haze over the world alike. OPAC's mixtures (Hess, Koepke and Schult 1998): clean continental 0.97, average continental 0.93, urban 0.82, desert 0.89, clean maritime 1.0; 0.9 the sky's former constant (UE SkyAtmosphere's default). Weather framework W3.3."),
 			settings::Field{ "AerosolAsymmetry", "Aerosol: forward scattering", &Description::aerosolAsymmetry, settings::Range{ 0.0f, 0.98f }, settings::Range{ 0.0f, 0.95f } }.Help("The haze particles' asymmetry g (Henyey-Greenstein): how strongly they scatter forward, brightening the haze toward the sun. OPAC: continental and urban 0.69-0.71, desert 0.73, maritime 0.77; 0.8 the sky's former constant (UE SkyAtmosphere's default; the world's haze took 0.5 before W3.3). Weather framework W3.3."),
-			settings::Field{ "AerosolAngstrom", "Aerosol: colour (Angstrom)", &Description::aerosolAngstrom, settings::Range{ -1.0f, 4.0f }, settings::Range{ -0.5f, 2.5f } }.Help("How the haze's scattering falls with wavelength, as wavelength to the minus this power (Angstrom): 0 grey, as before; small particles (continental, urban, smoke: 1.1-1.4) scatter blue more and redden the low sun, large ones (desert dust, sea salt: 0.1-0.2) stay grey. Weather framework W3.3.") }
+			settings::Field{ "AerosolAngstrom", "Aerosol: colour (Angstrom)", &Description::aerosolAngstrom, settings::Range{ -1.0f, 4.0f }, settings::Range{ -0.5f, 2.5f } }.Help("How the haze's scattering falls with wavelength, as wavelength to the minus this power (Angstrom): 0 grey, as before; small particles (continental, urban, smoke: 1.1-1.4) scatter blue more and redden the low sun, large ones (desert dust, sea salt: 0.1-0.2) stay grey. Weather framework W3.3."),
+			settings::Float3Field<Description>{ "AerosolTint", "Luminance-normalized spectral scattering selectivity of suspended particulates (default [1, 1, 1] neutral). Drives per-channel Mie scattering & absorption across sky LUTs, fog, and volumetric godrays for 3D volumetric radstorms and dust storms.", &Description::aerosolTint, settings::Range{ 0.2f, 2.0f } },
+			settings::Float3Field<Description>{ "CloudTint", "Suspended particulate (ash/dust) scattering albedo tint inside low volumetric clouds (default [1, 1, 1] pure water droplets).", &Description::cloudTint, settings::Range{ 0.3f, 1.5f } },
+			settings::Float3Field<Description>{ "LightningColor", "RGB emission spectrum of thunderstorm lightning discharges across 3D bolts, volumetric cloud internal flashes, froxels, water reflections, and indoor window sync (default [0.78, 0.85, 1.0] ~25,000 K air plasma).", &Description::lightningColor, settings::Range{ 0.0f, 2.0f } } }
 	};
 
-	inline constexpr std::array<std::string_view, 33> kDescriptionVariables{
+	inline constexpr std::array<std::string_view, 36> kDescriptionVariables{
 		"LowGenus", "LowCoverage", "LowForm", "LowBase", "LowThickness", "LowDensity", "MiddleGenus", "MiddleCoverage", "MiddleOpticalDepth", "HighGenus", "HighCoverage",
 		"HighOpticalDepth", "HighPristineCrystals", "AuthoredSky",
 		"Visibility", "VisibilityNight", "WindSpeed", "WindDirection", "FogMist", "FogMistNight", "FogMistStart", "FogMistStartNight", "FogMaxOpacity", "FogMaxOpacityNight", "FogReach",
-		"FogReachNight", "HazeTop", "HazeTopNight", "FogLayerExtinction", "FogLayerDepth", "AerosolAlbedo", "AerosolAsymmetry", "AerosolAngstrom"
+		"FogReachNight", "HazeTop", "HazeTopNight", "FogLayerExtinction", "FogLayerDepth", "AerosolAlbedo", "AerosolAsymmetry", "AerosolAngstrom",
+		"AerosolTint", "CloudTint", "LightningColor"
 	};
 
 	// The description's art (weather framework W3.7, VariableKind): the authored sky's share (keep_layers, the one explicit

@@ -238,7 +238,8 @@ target(plugin_name, function()
         plugin_template = "xmake/commonlibf4-plugin.cpp.in"
     })
     add_rules("fo4cs.directxtk", "fo4cs.sdk-assets", "fo4cs.release-package")
-    add_deps(plugin_name .. "Version", "NaniteBakerCore", "FO4CommunityShadersCompat")
+    add_deps(plugin_name .. "Version", "NaniteBakerCore")
+    add_deps("FO4CommunityShadersCompat", { inherit = false })
 
     add_files(
         "src/**.cpp|Compat/LegacyModuleMarker.cpp",

@@ -251,4 +251,16 @@ namespace cs::weather
 		float dayChroma[3]{ 1.0f, 1.0f, 1.0f };  // luma-normalized authored sRGB chromaticity at day (preserves cool/warm XEMI tint)
 	};
 	[[nodiscard]] DaylightRegionInfo ClassifyEmittanceRegion(const RE::TESRegion* a_region) noexcept;
+
+	// Meteorological continuity engine runtime toggle & active-region candidate pool (CW-0).
+	// Has zero effect unless a loaded weather pack declares a [continuity] section.
+	[[nodiscard]] bool IsContinuityEnabled() noexcept;
+	void SetContinuityEnabled(bool a_enabled) noexcept;
+
+	struct RegionalWeatherCandidate
+	{
+		RE::TESWeather* weather = nullptr;
+		float chance = 0.0f;
+	};
+	[[nodiscard]] std::vector<RegionalWeatherCandidate> ActiveRegionWeatherCandidates(const RE::Sky& a_sky);
 }

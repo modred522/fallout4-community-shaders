@@ -65,6 +65,7 @@ namespace cs::features::atmosphere
 		bool lightningActive = false;
 		std::uint32_t lightningStrikeId = 0;
 		float phase[4]{};
+		std::array<float, 3> particulateTint{ 1.0f, 1.0f, 1.0f };
 		std::uint32_t frame = 0;
 	};
 

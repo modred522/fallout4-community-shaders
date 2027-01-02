@@ -702,7 +702,8 @@ namespace cs::features::atmosphere
 			.middleGenera = { genus(0), depth(0), genus(1), depth(1) },
 			.highGenera = { genus(2), depth(2), genus(3), depth(3) },
 			.upperGenera = { genus(4), depth(4), static_cast<float>(upperMask), hizMipEncoded },
-			.iceGenera = { a_inputs.generaPristine[2], a_inputs.generaPristine[3], a_inputs.generaPristine[4], hizActivePacked }
+			.iceGenera = { a_inputs.generaPristine[2], a_inputs.generaPristine[3], a_inputs.generaPristine[4], hizActivePacked },
+			.particulateTint = { a_inputs.particulateTint[0], a_inputs.particulateTint[1], a_inputs.particulateTint[2], 1.0f }
 		};
 		_traceCB->Update(data);
 		_lastCB = data;

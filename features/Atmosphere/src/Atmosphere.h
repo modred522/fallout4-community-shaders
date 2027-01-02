@@ -117,9 +117,10 @@ namespace cs::features
 			// The middle and high clouds by genus (W3.6; cs::weather::UpperGenera): each genus's share and
 			// optical depth where thickest, through the transition.
 			std::array<float, 5> cloudGeneraShare{}, cloudGeneraDepth{}, cloudGeneraPristine{};
-			float cloudBase = 1.5f;                        // km, the weather class's cloud layer
-			float cloudThickness = 2.5f;                   // km
-			float cloudDensity = 200.0f;                   // per km
+			float cloudBase = 1.5f;       // km, the weather class's cloud layer
+			float cloudThickness = 2.5f;  // km
+			float cloudDensity = 200.0f;  // per km
+			std::array<float, 3> cloudTint{ 1.0f, 1.0f, 1.0f };
 			std::string cloudTemplate, cloudLastTemplate;  // the weather's template and its transition's, for the menu and the log
 			float cameraZKm = 0.0f;                        // the camera's world z, unclamped (the fog's height reference)
 			std::uint32_t weatherID = 0;                   // for the log

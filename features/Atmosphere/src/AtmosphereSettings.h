@@ -15,6 +15,7 @@ namespace cs::features::atmosphere
 		float albedo = 0.9f;
 		float asymmetry = 0.8f;
 		float angstrom = 0.0f;
+		std::array<float, 3> tint{ 1.0f, 1.0f, 1.0f };
 	};
 
 	struct Settings

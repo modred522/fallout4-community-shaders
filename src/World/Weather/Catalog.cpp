@@ -100,6 +100,14 @@ namespace cs::weather
 				}
 				continue;
 			}
+			if (name == "stage") {
+				if (const auto text = node.value<std::string>(); text && !text->empty()) {
+					a_entry.stage = Lower(*text);
+				} else {
+					_warnings.push_back(std::format("{}: {}.stage: expected a non-empty stage name", a_pack, a_where));
+				}
+				continue;
+			}
 			const auto* block = node.as_table();
 			if (!block) {
 				_warnings.push_back(std::format("{}: {}.{}: skipped, expected a block table", a_pack, a_where, name));
@@ -133,6 +141,7 @@ namespace cs::weather
 		_packs.clear();
 		_skipped.clear();
 		_review.clear();
+		_continuity = {};
 		_clearReferences.clear();
 		_clearReferencePack.clear();
 		_warnings.clear();
@@ -260,8 +269,83 @@ namespace cs::weather
 						_clearReferences = std::move(keys);
 						_clearReferencePack = pack.name;
 					}
+				} else if (name == "continuity") {
+					bool anyValid = false;
+					for (const auto& [field, value] : *table) {
+						const auto fname = field.str();
+						if (fname == "default_affinity") {
+							if (const auto v = value.value<double>(); v && *v >= 0.0 && *v <= 10.0) {
+								_continuity.defaultAffinity = static_cast<float>(*v);
+								anyValid = true;
+							} else {
+								_warnings.push_back(std::format("{}: continuity.default_affinity: expected number in [0, 10]", pack.name));
+							}
+						} else if (fname == "diurnal_strength") {
+							if (const auto v = value.value<double>(); v && *v >= 0.0 && *v <= 2.0) {
+								_continuity.diurnalStrength = static_cast<float>(*v);
+								anyValid = true;
+							} else {
+								_warnings.push_back(std::format("{}: continuity.diurnal_strength: expected number in [0, 2]", pack.name));
+							}
+						} else if (fname == "min_hold_hours") {
+							if (const auto v = value.value<double>(); v && *v >= 0.0 && *v <= 24.0) {
+								_continuity.minHoldHours = static_cast<float>(*v);
+								anyValid = true;
+							} else {
+								_warnings.push_back(std::format("{}: continuity.min_hold_hours: expected number in [0, 24]", pack.name));
+							}
+						} else if (fname == "transitions") {
+							const auto* trans = value.as_table();
+							if (!trans) {
+								_warnings.push_back(std::format("{}: continuity.transitions: expected table of stage transition tables", pack.name));
+								continue;
+							}
+							for (const auto& [fromKey, fromNode] : *trans) {
+								const auto* targets = fromNode.as_table();
+								if (!targets) {
+									_warnings.push_back(std::format("{}: continuity.transitions.{}: expected a table", pack.name, fromKey.str()));
+									continue;
+								}
+								auto& dst = _continuity.transitions[Lower(fromKey.str())];
+								for (const auto& [toKey, toNode] : *targets) {
+									if (const auto w = toNode.value<double>(); w && *w >= 0.0 && *w <= 100.0) {
+										dst.insert_or_assign(Lower(toKey.str()), static_cast<float>(*w));
+										anyValid = true;
+									} else {
+										_warnings.push_back(std::format("{}: continuity.transitions.{}.{}: expected weight in [0, 100]", pack.name, fromKey.str(), toKey.str()));
+									}
+								}
+							}
+						} else if (fname == "diurnal") {
+							const auto* windows = value.as_array();
+							if (!windows) {
+								_warnings.push_back(std::format("{}: continuity.diurnal: expected [[continuity.diurnal]] array of tables", pack.name));
+								continue;
+							}
+							for (std::size_t i = 0; i < windows->size(); ++i) {
+								const auto* wtbl = windows->get(i)->as_table();
+								const auto stage = wtbl ? (*wtbl)["stage"].value<std::string>() : std::nullopt;
+								const auto startH = wtbl ? (*wtbl)["start"].value<double>() : std::nullopt;
+								const auto endH = wtbl ? (*wtbl)["end"].value<double>() : std::nullopt;
+								const auto weight = wtbl ? (*wtbl)["weight"].value<double>() : std::nullopt;
+								if (!stage || stage->empty() || !startH || !endH || !weight ||
+									*startH < 0.0 || *startH > 24.0 || *endH < 0.0 || *endH > 24.0 || *weight <= 0.0 || *weight > 10.0) {
+									_warnings.push_back(std::format("{}: continuity.diurnal {}: skipped, expected stage, start/end (0-24), weight (0-10]", pack.name, i + 1));
+									continue;
+								}
+								_continuity.diurnal[Lower(*stage)].push_back({ .startHour = static_cast<float>(*startH),
+									.endHour = static_cast<float>(*endH),
+									.weight = static_cast<float>(*weight) });
+								anyValid = true;
+							}
+						} else {
+							_warnings.push_back(std::format("{}: continuity.{}: skipped, unknown field", pack.name, fname));
+						}
+					}
+					if (anyValid)
+						_continuity.active = true;
 				} else {
-					_warnings.push_back(std::format("{}: [{}]: skipped, expected [pack], [templates], [weathers], [fallback], [reference] or [[review]]", pack.name, name));
+					_warnings.push_back(std::format("{}: [{}]: skipped, expected [pack], [templates], [weathers], [fallback], [reference], [continuity] or [[review]]", pack.name, name));
 				}
 			}
 		}
@@ -378,6 +462,22 @@ namespace cs::weather
 		for (const auto& [key, entry] : _weathers)
 			result.emplace_back(key, entry.inherit);
 		return result;
+	}
+
+	std::string Catalog::StageOf(std::string_view a_weatherKey, std::string_view a_templateName) const
+	{
+		if (const auto found = _weathers.find(a_weatherKey); found != _weathers.end() && !found->second.stage.empty())
+			return found->second.stage;
+		std::string_view next = a_templateName;
+		for (int depth = 0; !next.empty() && depth <= kMaxInheritDepth; ++depth) {
+			const auto found = _templates.find(next);
+			if (found == _templates.end())
+				break;
+			if (!found->second.stage.empty())
+				return found->second.stage;
+			next = found->second.inherit;
+		}
+		return Lower(a_templateName);
 	}
 
 	std::vector<Level> Catalog::AllLevels() const

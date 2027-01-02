@@ -47,7 +47,7 @@ namespace cs::features::atmosphere::detail
 		float rayleigh[3];  // scattering per km
 		float rayleighScaleHeight;
 		float mieScattering[3];  // per km, per channel
-		float mieAbsorption;     // per km
+		float mieAbsorption[3];  // per km, per channel
 		float mieScaleHeight, mieG;
 		float ozone[3];  // absorption per km
 		float ozoneCenter, ozoneHalfWidth;

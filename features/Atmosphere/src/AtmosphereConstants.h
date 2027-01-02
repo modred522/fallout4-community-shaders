@@ -64,27 +64,28 @@ namespace cs::features::atmosphere
 	// is documented there.
 	struct alignas(16) CloudTraceConstants
 	{
-		float viewport[4];      // CloudViewport
-		float shell[4];         // CloudShell
-		float weather[4];       // CloudWeather: x coverage, y type, z extinction, w weather map tile (32 km)
-		float wind[4];          // CloudWind: xy sheet drift (km, mod 256), zw volumetric cloud horizontal tile offset [0, 351)
-		float volume[4];        // CloudVolume: x calibrated FinalDensity (0 if textures missing), y fixed reference scale (1.4/0.6), z Z-evolution, w vertical roll
-		float volumeShape[4];   // CloudVolumeShape: x 3D erosion, y HF wisps, z floor variation scale, w macro variation
-		float march[4];         // CloudMarch
-		float camera[4];        // CloudCamera
-		float phase[4];         // CloudPhase
-		float lighting[4];      // CloudLighting: x ambient, y base sky share (0.5), z sky direction, w noise blur
-		float shade[4];         // CloudShade: x ground albedo, y ambient AO, z deep tint, w light erosion
-		float temporal[4];      // CloudTemporal
-		float shadowMap[4];     // CloudShadowMapView
-		float options[4];       // CloudOptions: x frame index, y temporal accumulation, z beam share, w low-sun shadows
-		float sheets[4];        // CloudSheets: x altocumulus slice, y photo shading, z sheets active, w debug view
-		float middleGenera[4];  // CloudMiddleGenera
-		float highGenera[4];    // CloudHighGenera
-		float upperGenera[4];   // CloudUpperGenera: xy cirrocumulus share/depth, z 4-bit variant bitmask into preloaded 8-slice UpperGeneraTextures
-		float iceGenera[4];     // CloudIceGenera
+		float viewport[4];         // CloudViewport
+		float shell[4];            // CloudShell
+		float weather[4];          // CloudWeather: x coverage, y type, z extinction, w weather map tile (32 km)
+		float wind[4];             // CloudWind: xy sheet drift (km, mod 256), zw volumetric cloud horizontal tile offset [0, 351)
+		float volume[4];           // CloudVolume: x calibrated FinalDensity (0 if textures missing), y fixed reference scale (1.4/0.6), z Z-evolution, w vertical roll
+		float volumeShape[4];      // CloudVolumeShape: x 3D erosion, y HF wisps, z floor variation scale, w macro variation
+		float march[4];            // CloudMarch
+		float camera[4];           // CloudCamera
+		float phase[4];            // CloudPhase
+		float lighting[4];         // CloudLighting: x ambient, y base sky share (0.5), z sky direction, w noise blur
+		float shade[4];            // CloudShade: x ground albedo, y ambient AO, z deep tint, w light erosion
+		float temporal[4];         // CloudTemporal
+		float shadowMap[4];        // CloudShadowMapView
+		float options[4];          // CloudOptions: x frame index, y temporal accumulation, z beam share, w low-sun shadows
+		float sheets[4];           // CloudSheets: x altocumulus slice, y photo shading, z sheets active, w debug view
+		float middleGenera[4];     // CloudMiddleGenera
+		float highGenera[4];       // CloudHighGenera
+		float upperGenera[4];      // CloudUpperGenera: xy cirrocumulus share/depth, z 4-bit variant bitmask into preloaded 8-slice UpperGeneraTextures
+		float iceGenera[4];        // CloudIceGenera
+		float particulateTint[4];  // CloudParticulateTint: rgb suspended particulate albedo tint ([1,1,1] neutral water), w reserved
 	};
-	static_assert(sizeof(CloudTraceConstants) == 304);
+	static_assert(sizeof(CloudTraceConstants) == 320);
 
 	// BeerShadow (b1), shared by CloudTraceCS.hlsl (CS_BeerShadowMap), AerialCS.hlsl (CS_AerialPerspectiveShafts) and
 	// FroxelCS.hlsl (CS_FroxelInject): light-space orthographic Beer Shadow Map frame (UE 5.6 VolumetricCloudCommon.ush).

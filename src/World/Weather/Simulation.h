@@ -276,6 +276,8 @@ namespace cs::weather
 		// hemisphere and anchoring camera-relative test strikes at strike onset.
 		float cameraForwardXY[2]{ 0.0f, 1.0f };
 		bool hasCameraForward = false;
+		// Discharge plasma RGB spectrum from Description::lightningColor (default physical N II / O II air plasma).
+		float lightningColor[3]{ kLightningPlasmaRgb[0], kLightningPlasmaRgb[1], kLightningPlasmaRgb[2] };
 	};
 
 	class Simulation
@@ -731,9 +733,8 @@ namespace cs::weather
 			_state.lightningRadiusKm = radiusKm;
 			_state.lightningCloudBaseKm = cloudBase;
 			_state.lightningGroundZRelKm = -(std::max)(a_input.cameraZKm, 0.0f) - 0.15f;
-			_state.lightningColor[0] = kLightningPlasmaRgb[0];
-			_state.lightningColor[1] = kLightningPlasmaRgb[1];
-			_state.lightningColor[2] = kLightningPlasmaRgb[2];
+			for (int c = 0; c < 3; ++c)
+				_state.lightningColor[c] = std::clamp(std::isfinite(a_input.lightningColor[c]) ? a_input.lightningColor[c] : kLightningPlasmaRgb[c], 0.0f, 2.0f);
 			_state.lightningPulse = 0.0f;
 			_state.lightningBoltPulse = 0.0f;
 			_state.lightningBranchPulse = 0.0f;
@@ -772,9 +773,8 @@ namespace cs::weather
 			_state.lightningRadiusKm = radiusKm;
 			_state.lightningCloudBaseKm = cloudBase;
 			_state.lightningGroundZRelKm = -(std::max)(a_input.cameraZKm, 0.0f) - 0.15f;
-			_state.lightningColor[0] = kLightningPlasmaRgb[0];
-			_state.lightningColor[1] = kLightningPlasmaRgb[1];
-			_state.lightningColor[2] = kLightningPlasmaRgb[2];
+			for (int c = 0; c < 3; ++c)
+				_state.lightningColor[c] = std::clamp(std::isfinite(a_input.lightningColor[c]) ? a_input.lightningColor[c] : kLightningPlasmaRgb[c], 0.0f, 2.0f);
 			_state.lightningPulse = _triggerHoldPulse > 0.0f ? _triggerHoldPulse : 0.0f;
 			_state.lightningBoltPulse = _triggerHoldPulse > 0.0f ? _triggerHoldPulse : 0.0f;
 			_state.lightningBranchPulse = _triggerHoldPulse > 0.0f ? _triggerHoldPulse : 0.0f;

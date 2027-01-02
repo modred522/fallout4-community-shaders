@@ -462,6 +462,7 @@ namespace cs::weather
 		}
 
 		std::atomic_bool g_indoorLightningSync{ false };
+		std::atomic_bool g_continuityEnabled{ true };
 
 		// Unpacks a TESWeather RGBA color slot into linear RGB (pow 2.2), matching Fallout 4's deferred light conversion.
 		RE::NiColor UnpackWeatherColorLinear(const RE::TESWeather& a_weather, std::size_t a_type, RE::TESWeather::ColorTime a_time) noexcept
@@ -686,6 +687,10 @@ namespace cs::weather
 		input.cloudBaseKm = indoorLightning && bridge.valid ? bridge.description.lowBase : description.lowBase;
 		input.cloudThicknessKm = indoorLightning && bridge.valid ? bridge.description.lowThickness : description.lowThickness;
 		input.cloudCoverage = indoorLightning && bridge.valid ? bridge.description.lowCoverage : description.lowCoverage;
+		const auto& lightningRgb = indoorLightning && bridge.valid ? bridge.description.lightningColor : description.lightningColor;
+		input.lightningColor[0] = lightningRgb[0];
+		input.lightningColor[1] = lightningRgb[1];
+		input.lightningColor[2] = lightningRgb[2];
 		if (camera) {
 			constexpr float kUnitsToKm = 1.0f / 70000.0f;
 			const auto origin = engine::CameraWorldOrigin(*camera);
@@ -954,6 +959,43 @@ namespace cs::weather
 				info.dayChroma[c] = std::clamp(dayRgb[c] / dayLuma, 0.5f, 1.5f);
 		}
 		return info;
+	}
+
+	bool IsContinuityEnabled() noexcept
+	{
+		return g_continuityEnabled.load(std::memory_order_relaxed);
+	}
+
+	void SetContinuityEnabled(bool a_enabled) noexcept
+	{
+		g_continuityEnabled.store(a_enabled, std::memory_order_relaxed);
+	}
+
+	std::vector<RegionalWeatherCandidate> ActiveRegionWeatherCandidates(const RE::Sky& a_sky)
+	{
+		std::vector<RegionalWeatherCandidate> result;
+		const auto appendList = [&](RE::BSSimpleList<RE::WeatherEntry*>& a_list) {
+			for (const auto* entry : a_list) {
+				if (!entry || !entry->weather || entry->chance == 0u)
+					continue;
+				if (entry->chanceVar && entry->chanceVar->value <= 0.0f)
+					continue;
+				result.push_back({ entry->weather, static_cast<float>(entry->chance) });
+			}
+		};
+		if (const auto* region = a_sky.currentRegion) {
+			if (const auto* list = reinterpret_cast<const RegionDataListLayout*>(region->dataList)) {
+				for (auto* data : const_cast<RE::BSSimpleList<RE::TESRegionData*>&>(list->regionDataList)) {
+					if (!data || data->GetID() != RE::REGION_DATA_ID::kWeatherID)
+						continue;
+					auto* weatherData = static_cast<RegionDataWeatherLayout*>(data);
+					appendList(weatherData->weatherTypes);
+				}
+			}
+		}
+		if (result.empty() && a_sky.currentClimate)
+			appendList(const_cast<RE::TESWeatherList&>(a_sky.currentClimate->weatherList));
+		return result;
 	}
 
 	Moment ReadEngine(const RE::Sky& a_sky)

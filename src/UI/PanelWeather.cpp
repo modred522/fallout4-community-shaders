@@ -201,6 +201,16 @@ namespace cs::ui
 					engine::UnlockWeather();
 			});
 		}
+		if (const auto catalog = weather::GetCatalog(); catalog && catalog->Continuity().active) {
+			bool continuity = weather::IsContinuityEnabled();
+			if (widgets::ToggleRow({ .id = "##continuity",
+									   .label = i18n::Tr("Meteorological continuity", "气象连贯演进"),
+									   .tip = i18n::Tr("Guides natural regional weather transitions along realistic meteorological sequences and time-of-day rhythms (quests and manual overrides stay untouched).", "引导自然区域天气按真实气象顺序与昼夜节律平滑演进（不干扰任务剧情与手动切天气）。") },
+					continuity)
+					.changed) {
+				weather::SetContinuityEnabled(continuity);
+			}
+		}
 
 		std::array<const char*, kFilters.size() + 1> kinds{ i18n::Tr("All", "全部") };
 		for (std::size_t i = 0; i < kFilters.size(); ++i)

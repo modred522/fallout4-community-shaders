@@ -564,7 +564,7 @@ void March(float3 dir, float a_jitter, float a_lightJitter, float a_steps, float
 				// stays in the direct solar beam's atmospheric colour (lightTransmittance), not the deep ambient retint.
 				const float deepShare = CloudShade.z * (1.0 - exp(-lightDepth / 12.0));
 				const float3 deepTint = lerp(lightTransmittance, CloudRetint(lightTransmittance, ambient), deepShare);
-				float3 light = lightIlluminance * (lightTransmittance * (beer * lightPhase + forwardDiff) + deepTint * multiple) * Clouds::PI + skyLight;
+				float3 light = (lightIlluminance * (lightTransmittance * (beer * lightPhase + forwardDiff) + deepTint * multiple) * Clouds::PI + skyLight) * CloudParticulateTint.rgb;
 				[branch] if (CloudSheets.w > 0.5)
 				{
 					// Development views: 1 optical depth toward the light, 2 direct light, 3 sky light, 4 opacity,

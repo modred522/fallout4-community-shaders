@@ -61,6 +61,8 @@ cbuffer VolumetricClouds : register(b0)
 	// The high sheet's ice (weather framework W3.6 step 3b): x, y, z the pristine crystals' share of the scattering for
 	// cirrus, cirrostratus and cirrocumulus (the description's HighPristineCrystals); w reserved.
 	float4 CloudIceGenera;
+	// Suspended particulate albedo tint (neutral [1, 1, 1] for pure water clouds; non-white for volumetric radstorm/dust clouds); w reserved.
+	float4 CloudParticulateTint;
 };
 
 // Smooth tiling field for the middle and high cloud sheets (CloudNoiseCS.hlsl CS_CloudWeatherMap).

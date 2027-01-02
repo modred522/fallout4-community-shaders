@@ -1,14 +1,21 @@
 #include "World/WeatherControl.h"
 
 #include "Log.h"
+#include "Render/Engine.h"
 #include "World/Weather.h"
+#include "World/Weather/Core.h"
 
 #include "RE/B/BSMultiBoundNode.h"
 #include "RE/S/Sky.h"
 #include "RE/T/TESWeather.h"
 
 #include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <random>
+#include <string>
 #include <utility>
+#include <vector>
 
 namespace cs::engine
 {
@@ -24,6 +31,26 @@ namespace cs::engine
 		constexpr int kTransitionWaitFrames = 300;
 		RE::TESRegion* g_regionBeforeLock = nullptr;
 		std::atomic_bool g_hooksInstalled{ false };
+		std::atomic<RE::TESWeather*> g_externalWeatherTarget{ nullptr };
+		std::atomic<std::int64_t> g_externalWeatherMs{ 0 };
+
+		std::int64_t NowSteadyMs() noexcept
+		{
+			return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+		}
+
+		void NoteExternalWeather(RE::TESWeather* a_weather) noexcept
+		{
+			g_externalWeatherTarget.store(a_weather, std::memory_order_release);
+			g_externalWeatherMs.store(NowSteadyMs(), std::memory_order_release);
+		}
+
+		bool WasRecentlyExternal(const RE::TESWeather* a_weather) noexcept
+		{
+			if (!a_weather || g_externalWeatherTarget.load(std::memory_order_acquire) != a_weather)
+				return false;
+			return (NowSteadyMs() - g_externalWeatherMs.load(std::memory_order_acquire)) < 5000;
+		}
 
 		struct SetWeather_Hook
 		{
@@ -85,6 +112,7 @@ namespace cs::engine
 		{
 			if (!a_sky)
 				return;
+			NoteExternalWeather(a_weather);
 			auto* locked = GetLockedWeather();
 			if (!locked)
 				func(a_sky, a_weather, a_override, a_accelerate);
@@ -98,10 +126,100 @@ namespace cs::engine
 		{
 			if (!a_sky)
 				return;
+			NoteExternalWeather(a_weather);
 			if (auto* locked = GetLockedWeather())
 				ReapplyLock(a_sky, locked);
 			else
 				func(a_sky, a_weather, a_override);
+		}
+
+		void MaintainWeatherContinuity(RE::Sky* a_sky)
+		{
+			static RE::TESWeather* s_lastObserved = nullptr;
+			static const RE::TESClimate* s_lastClimate = nullptr;
+			static std::mt19937 s_rng{ std::random_device{}() };
+
+			if (!a_sky || !cs::weather::IsContinuityEnabled() || a_sky->mode.get() != RE::Sky::Mode::kFull || cs::weather::Current().interior) {
+				s_lastObserved = nullptr;
+				s_lastClimate = nullptr;
+				return;
+			}
+			const auto catalog = cs::weather::GetCatalog();
+			if (!catalog || !catalog->Continuity().active) {
+				s_lastObserved = a_sky->currentWeather;
+				s_lastClimate = a_sky->currentClimate;
+				return;
+			}
+			if (a_sky->overrideWeather || a_sky->flags.any(RE::Sky::Flags::kFastTravel) || a_sky->currentClimate != s_lastClimate) {
+				s_lastObserved = a_sky->currentWeather;
+				s_lastClimate = a_sky->currentClimate;
+				return;
+			}
+			auto* cur = a_sky->currentWeather;
+			auto* prev = s_lastObserved;
+			if (!cur) {
+				s_lastObserved = nullptr;
+				return;
+			}
+			if (cur == prev)
+				return;
+			// Only intervene on a freshly started natural regional transition from prev -> cur.
+			if (!prev || a_sky->lastWeather != prev || a_sky->currentWeatherPct >= 0.08f || WasRecentlyExternal(cur)) {
+				s_lastObserved = cur;
+				return;
+			}
+			const auto pool = cs::weather::ActiveRegionWeatherCandidates(*a_sky);
+			if (pool.size() < 2u) {
+				s_lastObserved = cur;
+				return;
+			}
+			bool rawInPool = false;
+			for (const auto& entry : pool) {
+				if (entry.weather == cur) {
+					rawInPool = true;
+					break;
+				}
+			}
+			if (!rawInPool) {
+				// Engine switched to a weather outside the active region/climate list (e.g. quest/script): leave untouched.
+				s_lastObserved = cur;
+				return;
+			}
+
+			const auto stageOf = [&catalog](const RE::TESWeather* a_weather) -> std::string {
+				const auto traits = cs::weather::TraitsOf(a_weather);
+				if (!traits)
+					return {};
+				return catalog->StageOf(traits->key, traits->resolved.templateName);
+			};
+			const std::string prevStage = stageOf(prev);
+			std::vector<std::string> candidateKeys;
+			std::vector<std::string> candidateStages;
+			std::vector<cs::weather::ContinuityCandidate> candidates;
+			candidateKeys.reserve(pool.size());
+			candidateStages.reserve(pool.size());
+			candidates.reserve(pool.size());
+			for (const auto& entry : pool) {
+				candidateKeys.push_back(WeatherKey(entry.weather));
+				candidateStages.push_back(stageOf(entry.weather));
+				candidates.push_back({ candidateKeys.back(), candidateStages.back(), entry.chance });
+			}
+			std::uniform_real_distribution<float> dist(0.0f, 1.0f);
+			const auto chosenIdx = cs::weather::continuity::ChooseNextIndex(
+				catalog->Continuity(), prevStage, a_sky->currentGameHour, candidates, dist(s_rng));
+			if (chosenIdx && *chosenIdx < pool.size()) {
+				auto* chosen = pool[*chosenIdx].weather;
+				if (chosen && chosen != cur) {
+					const std::string rawStage = stageOf(cur);
+					const std::string chosenStage = candidateStages[*chosenIdx];
+					a_sky->currentWeather = chosen;
+					a_sky->defaultWeather = chosen;
+					L->info("Weather continuity: {} ({}) -> {} ({}) [raw: {} ({}), hour {:.2f}]",
+						DescribeWeather(prev), prevStage, DescribeWeather(chosen), chosenStage, DescribeWeather(cur), rawStage, a_sky->currentGameHour);
+					cur = chosen;
+				}
+			}
+			s_lastObserved = cur;
 		}
 	}
 
@@ -131,6 +249,7 @@ namespace cs::engine
 		auto* sky = RE::Sky::GetSingleton();
 		if (!sky || !a_weather)
 			return;
+		NoteExternalWeather(a_weather);
 		if (a_instant) {
 			g_transitionTarget.store(nullptr, std::memory_order_release);
 			ForceWeatherOriginal(sky, a_weather, false);
@@ -190,8 +309,12 @@ namespace cs::engine
 	{
 		auto* locked = GetLockedWeather();
 		auto* sky = RE::Sky::GetSingleton();
-		if (!locked || !sky)
+		if (!sky)
 			return;
+		if (!locked) {
+			MaintainWeatherContinuity(sky);
+			return;
+		}
 		// The release lands on the next sky update; clear the flag first.
 		const bool releasePending = sky->flags.any(RE::Sky::Flags::kReleaseWeatherOverride);
 		if (!releasePending && sky->currentWeather == locked && sky->overrideWeather == locked)

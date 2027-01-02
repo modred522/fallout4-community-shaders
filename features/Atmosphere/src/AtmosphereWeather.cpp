@@ -302,8 +302,8 @@ namespace cs::features
 				// The fog layer (W3.3 step 4): the description's extinction and depth.
 				_inputs.fogLayerSigma = (std::max)(description.fogLayerExtinction, 0.0f);
 				_inputs.fogLayerDepth = _inputs.fogLayerSigma > 0.0f ? (std::max)(description.fogLayerDepth, 0.01f) : 0.0f;
-				// The aerosol (W3.3 step 5): one for the sky's haze and the world's.
-				_inputs.aerosol = { description.aerosolAlbedo, description.aerosolAsymmetry, description.aerosolAngstrom };
+				// The aerosol (W3.3 step 5 + CW-0 spectral tint): one for the sky's haze and the world's.
+				_inputs.aerosol = { description.aerosolAlbedo, description.aerosolAsymmetry, description.aerosolAngstrom, description.aerosolTint };
 				_inputs.aerosolFromDescription = !_inputs.interior;
 			}
 			// The authored fog color (FO4 radiance of fully fogged pixels), for weathers that keep their authored sky.
@@ -363,6 +363,7 @@ namespace cs::features
 				_inputs.cloudBase = description.lowBase;
 				_inputs.cloudThickness = description.lowThickness;
 				_inputs.cloudDensity = description.lowDensity;
+				_inputs.cloudTint = description.cloudTint;
 				_inputs.cloudTemplate = currentTraits ? currentTraits->resolved.templateName : std::string{};
 				_inputs.cloudLastTemplate = previousTraits ? previousTraits->resolved.templateName : _inputs.cloudTemplate;
 			}
@@ -484,7 +485,7 @@ namespace cs::features
 		const float dayWeight = std::clamp((sunDir.z + 0.1f) / 0.2f, 0.0f, 1.0f);
 		const float vis = cs::weather::VisibilityAt(bridge.description, dayWeight);
 		const float haze = 1.0f / (std::max)(vis, 0.05f);
-		const at::Aerosol aero{ bridge.description.aerosolAlbedo, bridge.description.aerosolAsymmetry, bridge.description.aerosolAngstrom };
+		const at::Aerosol aero{ bridge.description.aerosolAlbedo, bridge.description.aerosolAsymmetry, bridge.description.aerosolAngstrom, bridge.description.aerosolTint };
 		const Medium medium = MakeMedium(userSettings, haze, &aero);
 
 		namespace deck = atmosphere::deck;

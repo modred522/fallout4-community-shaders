@@ -316,7 +316,7 @@ RWTexture2D<float4> OutSkyShadow : register(u2);
 						const float fogCloudDiffuse = Atmosphere::CloudDiffuseTransmission(fogCloudTau, f.cloudShadowStrength, deckShare);
 						const float3 ambient = Atmosphere::SkyLight(f, AmbientTexture, fogHeight, view, Atmosphere::FogScattering(f, layer.droplets).y);
 						const float3 physical = Atmosphere::FogLight(f, view, sunTrans, moonTrans, fogClouds,
-							Atmosphere::DeckShadow(f, fogHeight, f.deckMoon.x), 1.0, ambient, layer, p.groundAlbedo, fogCloudDiffuse);
+							Atmosphere::DeckShadow(f, fogHeight, f.deckMoon.x), 1.0, ambient, layer, p.groundAlbedo, fogCloudDiffuse, Atmosphere::HazeSpectralTint(p));
 						const float stepFog = exp(-fogDensity * subDt);
 						fogLuminance += fogTransmittance * physical * (1.0 - stepFog);
 						fogTransmittance *= stepFog;

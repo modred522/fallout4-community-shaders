@@ -177,6 +177,7 @@ namespace cs::features
 		inputs.lightErosion = _settings.cloudLightErosion;
 		inputs.skyDirection = _settings.cloudSkyDirection;
 		inputs.deepTint = _settings.cloudDeepTint;
+		inputs.particulateTint = _inputs.cloudTint;
 		inputs.lowSunShadows = _inputs.groundSunFromModel || _inputs.groundMoonFromModel;
 		inputs.lightSamples = static_cast<float>(std::clamp(_settings.cloudLightSamples, 3u, 12u));
 		inputs.lightStep = std::clamp(_settings.cloudLightStep, 0.01f, 0.2f);

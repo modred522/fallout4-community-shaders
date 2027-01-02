@@ -206,8 +206,18 @@ namespace Atmosphere
 	// (Frame.skyRadianceScale), which the sky, the haze and the clouds carry against the sky; the fog meets the sky through
 	// its ambient (FogAmbient). With the match the sunward fog outshone the sunlit ground (W0.3 item 4, w03e_fog: the
 	// valley washed out at 16:30, the forest glowing red at 19:15), as Unreal's volumetric fog follows its lights too.
+	// Spectral particulate scattering ratio derived directly from Atmosphere::Params per-channel Mie scattering and
+	// absorption (0 extra CB rows, branchless; returns exact (1, 1, 1) whenever AerosolTint is neutral [1, 1, 1]).
+	float3 HazeSpectralTint(Params a_params)
+	{
+		const float spread = max(abs(a_params.mieAbsorption.r - a_params.mieAbsorption.g), abs(a_params.mieAbsorption.b - a_params.mieAbsorption.g));
+		const float3 omega = a_params.mieScattering / max(a_params.mieScattering + a_params.mieAbsorption, 1e-6);
+		const float luma = max(dot(omega, float3(0.2126, 0.7152, 0.0722)), 1e-4);
+		return spread > 1e-6 ? (omega / luma) : 1.0;
+	}
+
 	float3 FogLight(Frame a_frame, float3 a_view, float3 a_sunTransmittance, float3 a_moonTransmittance, float a_cloudShadow, float a_moonCloudShadow, float a_shadow,
-		float3 a_ambient, LayerPoint a_layer, float3 a_groundAlbedo, float a_cloudDiffuse = 0.0)
+		float3 a_ambient, LayerPoint a_layer, float3 a_groundAlbedo, float a_cloudDiffuse = 0.0, float3 a_spectralTint = 1.0)
 	{
 		const float2 scattering = FogScattering(a_frame, a_layer.droplets);
 		const float g = a_frame.fogLayer.z;
@@ -230,7 +240,7 @@ namespace Atmosphere
 		const float3 down = sunBeam * saturate(a_frame.skySun.z) * sunPass.y + moonBeam * saturate(a_frame.moonDirection.z) * moonPass.y;
 		const float3 scattered = down * max(0.5 * (1.0 + a_groundAlbedo) + 0.75 * scattering.y * (1.0 - a_groundAlbedo) * a_view.z, 0.0);
 		const float3 bounce = 1.0 / max(1.0 - a_groundAlbedo * (1.0 - sunPass.z), 1e-3);
-		return beams * a_shadow * PI + scattering.x * (a_ambient * sunPass.z + scattered) * bounce;
+		return (beams * a_shadow * PI + scattering.x * (a_ambient * sunPass.z + scattered) * bounce) * a_spectralTint;
 	}
 }
 

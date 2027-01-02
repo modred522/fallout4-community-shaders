@@ -56,7 +56,7 @@ namespace cs::features
 
 		float Extinction(const Medium& a_medium, const Densities& a_densities, int a_channel)
 		{
-			return a_medium.rayleigh[a_channel] * a_densities.rayleigh + (a_medium.mieScattering[a_channel] + a_medium.mieAbsorption) * a_densities.mie +
+			return a_medium.rayleigh[a_channel] * a_densities.rayleigh + (a_medium.mieScattering[a_channel] + a_medium.mieAbsorption[a_channel]) * a_densities.mie +
 			       a_medium.ozone[a_channel] * a_densities.ozone;
 		}
 
@@ -268,16 +268,40 @@ namespace cs::features
 		Medium MakeMedium(float a_haze, float a_ozone, float a_groundAlbedo, const Aerosol* a_aerosol)
 		{
 			Medium medium{ { kRayleigh[0], kRayleigh[1], kRayleigh[2] }, kRayleighScaleHeight, { kMieScattering * a_haze, kMieScattering * a_haze, kMieScattering * a_haze },
-				kMieAbsorption * a_haze, kMieScaleHeight, kMieG, { kOzone[0] * a_ozone, kOzone[1] * a_ozone, kOzone[2] * a_ozone }, kOzoneCenter, kOzoneHalfWidth,
-				a_groundAlbedo };
-			// The description's aerosol (W3.3 step 5): the same scattering at 550 nm, falling with wavelength to the minus the
-			// Angstrom exponent at the channels' 680, 550 and 440 nm (Bruneton's), the absorption the albedo leaves, its g.
+				{ kMieAbsorption * a_haze, kMieAbsorption * a_haze, kMieAbsorption * a_haze }, kMieScaleHeight, kMieG,
+				{ kOzone[0] * a_ozone, kOzone[1] * a_ozone, kOzone[2] * a_ozone }, kOzoneCenter, kOzoneHalfWidth, a_groundAlbedo };
+			// The description's aerosol (W3.3 step 5 + CW-0 spectral tint): scattering at 550 nm follows Angstrom power law,
+			// while optional non-neutral AerosolTint shifts per-channel single-scattering albedo omega(lambda) while conserving
+			// total extinction at 550 nm (bit-for-bit identical to scalar absorption when tint == [1, 1, 1]).
 			if (a_aerosol) {
 				constexpr float kWavelength[3]{ 680.0f, 550.0f, 440.0f };
-				for (int k = 0; k < 3; ++k)
-					medium.mieScattering[k] = kMieScattering * a_haze * std::pow(kWavelength[k] / 550.0f, -a_aerosol->angstrom);
 				const float albedo = std::clamp(a_aerosol->albedo, 0.05f, 1.0f);
-				medium.mieAbsorption = kMieScattering * a_haze * (1.0f - albedo) / albedo;
+				const float baseScat550 = kMieScattering * a_haze;
+				const float baseAbs550 = baseScat550 * (1.0f - albedo) / albedo;
+				const bool tinted =
+					std::abs(a_aerosol->tint[0] - 1.0f) > 1e-4f ||
+					std::abs(a_aerosol->tint[1] - 1.0f) > 1e-4f ||
+					std::abs(a_aerosol->tint[2] - 1.0f) > 1e-4f;
+				if (!tinted) {
+					for (int k = 0; k < 3; ++k) {
+						medium.mieScattering[k] = baseScat550 * std::pow(kWavelength[k] / 550.0f, -a_aerosol->angstrom);
+						medium.mieAbsorption[k] = baseAbs550;
+					}
+				} else {
+					const float t[3]{
+						std::clamp(a_aerosol->tint[0], 0.2f, 2.0f),
+						std::clamp(a_aerosol->tint[1], 0.2f, 2.0f),
+						std::clamp(a_aerosol->tint[2], 0.2f, 2.0f)
+					};
+					const float luma = (std::max)(Luminance(t[0], t[1], t[2]), 1e-4f);
+					const float baseExt550 = baseScat550 + baseAbs550;
+					for (int k = 0; k < 3; ++k) {
+						const float extK = baseExt550 * std::pow(kWavelength[k] / 550.0f, -a_aerosol->angstrom);
+						const float omegaK = std::clamp(albedo * (t[k] / luma), 0.05f, 0.99f);
+						medium.mieScattering[k] = extK * omegaK;
+						medium.mieAbsorption[k] = extK * (1.0f - omegaK);
+					}
+				}
 				medium.mieG = std::clamp(a_aerosol->asymmetry, 0.0f, 0.95f);
 			}
 			return medium;
@@ -367,7 +391,7 @@ namespace cs::features
 		const Medium medium = MakeMedium(_settings, _inputs.weatherHaze, _inputs.aerosolFromDescription ? &_inputs.aerosol : nullptr);
 		p[ATMOSPHERE_ROW_RAYLEIGH] = { medium.rayleigh[0], medium.rayleigh[1], medium.rayleigh[2], medium.rayleighScaleHeight };
 		p[ATMOSPHERE_ROW_MIE_SCATTERING] = { medium.mieScattering[0], medium.mieScattering[1], medium.mieScattering[2], medium.mieScaleHeight };
-		p[ATMOSPHERE_ROW_MIE_ABSORPTION] = { medium.mieAbsorption, medium.mieAbsorption, medium.mieAbsorption, medium.mieG };
+		p[ATMOSPHERE_ROW_MIE_ABSORPTION] = { medium.mieAbsorption[0], medium.mieAbsorption[1], medium.mieAbsorption[2], medium.mieG };
 		p[ATMOSPHERE_ROW_OZONE] = { medium.ozone[0], medium.ozone[1], medium.ozone[2], medium.ozoneCenter };
 		p[ATMOSPHERE_ROW_GROUND] = { medium.groundAlbedo, medium.groundAlbedo, medium.groundAlbedo, medium.ozoneHalfWidth };
 		// The sky's sun raised to the climate's twilight (UpdateInputs; never above the horizon while the disc is down).

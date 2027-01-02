@@ -389,7 +389,7 @@ float3 GetVolumetricEffectLightColor(uint lightIndex, LightLimitFix::Light light
 			const float3 ambient = Atmosphere::SkyLight(f, AmbientTexture, heightKm, view, Atmosphere::FogScattering(f, layer.droplets).y);
 			const float3 physical = Atmosphere::FogLight(f, view, Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, sunDir.z),
 				Atmosphere::SunTransmittance(TransmittanceLut, LutSampler, p, r, moonDir.z), clouds, Atmosphere::DeckShadow(f, heightKm, f.deckMoon.x), shadow, ambient, layer,
-				p.groundAlbedo, cloudDiffuse);
+				p.groundAlbedo, cloudDiffuse, Atmosphere::HazeSpectralTint(p));
 			// The kept weathers' authored share is the consumers' (with the stock fog color at each site); the volume keeps
 			// the physical share and the local lights.
 			light = physical * (1.0 - f.authoredShare);
@@ -431,7 +431,8 @@ float3 GetVolumetricEffectLightColor(uint lightIndex, LightLimitFix::Light light
 					local += max(color, 0.0) * Atmosphere::FogLocalPhase(f, layer.droplets, cosine);
 				}
 			}
-			light += local * Atmosphere::PI * LocalLights.y;
+			const float3 localTint = SharedData::InInterior ? 1.0 : Atmosphere::HazeSpectralTint(Atmosphere::MakeParams(FO4SharedData::AtmosphereData));
+			light += local * Atmosphere::PI * LocalLights.y * localTint;
 		}
 	}
 	const float4 current = float4(light * density, density);

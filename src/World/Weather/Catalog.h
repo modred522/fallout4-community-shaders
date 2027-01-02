@@ -1,5 +1,7 @@
 #pragma once
 
+#include "World/Weather/Continuity.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -113,6 +115,10 @@ namespace cs::weather
 		[[nodiscard]] std::span<const SkippedPack> Skipped() const { return _skipped; }
 		// Every pack's [[review]] stops, in pack order.
 		[[nodiscard]] std::span<const ReviewStop> Review() const { return _review; }
+		// Pack-declared meteorological continuity configuration ([continuity], CW-0); inactive when no pack declares it.
+		[[nodiscard]] const ContinuityConfig& Continuity() const noexcept { return _continuity; }
+		// Meteorological stage of a weather key (explicit weather stage -> template chain stage -> templateName).
+		[[nodiscard]] std::string StageOf(std::string_view a_weatherKey, std::string_view a_templateName) const;
 		// [reference] clear: the clear-sky reference weathers by key, the first loaded one counting (W2 step 2); the last pack
 		// that sets it wins. Empty: the core picks one from the climate.
 		[[nodiscard]] std::span<const std::string> ClearReferences() const { return _clearReferences; }
@@ -131,6 +137,7 @@ namespace cs::weather
 		{
 			std::string inherit;
 			std::string inheritPack;
+			std::string stage;
 			toml::table blocks;
 			// The pack each block field came from ("block.field" -> pack).
 			std::map<std::string, std::string, std::less<>> fieldPacks;
@@ -146,6 +153,7 @@ namespace cs::weather
 		std::vector<std::string> _packs;
 		std::vector<SkippedPack> _skipped;
 		std::vector<ReviewStop> _review;
+		ContinuityConfig _continuity;
 		std::vector<std::string> _clearReferences;
 		std::string _clearReferencePack;
 		std::vector<std::string> _warnings;

@@ -860,5 +860,140 @@ NestedArray = [[1.0]]
 		CHECK(goodVals.midtonesGain[0] == 1.0f && goodVals.midtonesGain[1] == 2.0f && goodVals.midtonesGain[2] == 1.0f);
 		const auto mid = ppBlock.Evaluate(pp::Settings{}, &goodResolved, "@good", &targetResolved, "@target", 0.5f, catalog.Generation());
 		CHECK(std::abs(mid.shadowsGain[0] - 1.0f) < 1e-5f && std::abs(mid.shadowsGain[1] - 1.0f) < 1e-5f && std::abs(mid.shadowsGain[2] - 1.0f) < 1e-5f);
+
+		// CW-0: Spectral aerosol/cloud/lightning Description extensions + zero-script [continuity] Markov & diurnal engine.
+		{
+		const std::vector<cs::weather::PackSource> cw0Packs{ {
+			"CW0Test.toml",
+			R"(
+[templates.clear]
+stage = "clear"
+[templates.clear.description]
+LowCoverage = 0.08
+
+[templates.fair]
+stage = "fair"
+
+[templates.cloudy]
+stage = "cloudy"
+
+[templates.rain]
+stage = "rain"
+
+[templates.snow]
+stage = "snow"
+
+[templates.radstorm3d]
+stage = "radstorm"
+[templates.radstorm3d.description]
+AuthoredSky = 0.0
+LowCoverage = 0.96
+AerosolTint = [0.62, 1.22, 0.54]
+CloudTint = [0.72, 1.12, 0.64]
+LightningColor = [0.48, 1.00, 0.56]
+
+[weathers."0x1D670E~Fallout4.esm"]
+inherit = "clear"
+
+[weathers."0x1C3D5E~Fallout4.esm"]
+inherit = "radstorm3d"
+
+[continuity]
+default_affinity = 0.15
+diurnal_strength = 1.0
+min_hold_hours = 1.25
+
+[continuity.transitions.clear]
+clear = 1.2
+fair = 2.0
+mist = 1.4
+storm = 0.02
+
+[continuity.transitions.storm]
+rain = 2.5
+sunshower = 2.4
+clear = 0.02
+
+[[continuity.diurnal]]
+stage = "mist"
+start = 4.5
+end = 8.5
+weight = 3.0
+
+[[continuity.diurnal]]
+stage = "fog"
+start = 22.0
+end = 6.5
+weight = 2.5
+)"
+		} };
+
+		cs::weather::Catalog cw0Catalog;
+		cw0Catalog.Load(cw0Packs);
+		CHECK(cw0Catalog.Warnings().empty());
+		CHECK(cw0Catalog.Continuity().active);
+		CHECK(std::abs(cw0Catalog.Continuity().defaultAffinity - 0.15f) < 1e-5f);
+		CHECK(cw0Catalog.StageOf("0x1d670e~fallout4.esm", "clear") == "clear");
+		CHECK(cw0Catalog.StageOf("0x1c3d5e~fallout4.esm", "radstorm3d") == "radstorm");
+
+		// Description parses and smoothly interpolates AerosolTint / CloudTint / LightningColor with 0 warnings.
+		cs::weather::Block descBlock{ "description", cs::weather::kDescriptionSchema, cs::weather::kDescriptionVariables };
+		CHECK(descBlock.ValidatePacks(cw0Catalog).empty());
+		const auto clearRes = cw0Catalog.Resolve("0x1d670e~fallout4.esm", cs::weather::flags::kPleasant);
+		const auto radRes = cw0Catalog.Resolve("0x1c3d5e~fallout4.esm", cs::weather::flags::kCloudy);
+		const auto clearDesc = descBlock.Layer(cs::weather::Description{}, clearRes, "0x1d670e~fallout4.esm", cw0Catalog.Generation());
+		const auto radDesc = descBlock.Layer(cs::weather::Description{}, radRes, "0x1c3d5e~fallout4.esm", cw0Catalog.Generation());
+		CHECK(clearDesc.aerosolTint[0] == 1.0f && clearDesc.aerosolTint[1] == 1.0f && clearDesc.aerosolTint[2] == 1.0f);
+		CHECK(std::abs(radDesc.aerosolTint[1] - 1.22f) < 1e-5f && std::abs(radDesc.cloudTint[0] - 0.72f) < 1e-5f);
+		CHECK(std::abs(radDesc.lightningColor[1] - 1.00f) < 1e-5f && std::abs(radDesc.lightningColor[0] - 0.48f) < 1e-5f);
+		const auto midDesc = descBlock.Evaluate(cs::weather::Description{}, &clearRes, "0x1d670e~fallout4.esm", &radRes, "0x1c3d5e~fallout4.esm", 0.5f, cw0Catalog.Generation());
+		CHECK(std::abs(midDesc.aerosolTint[1] - 1.11f) < 1e-4f);
+		CHECK(std::abs(midDesc.lightningColor[0] - 0.63f) < 1e-4f);
+
+		// Simulation carries per-weather lightningColor into DynamicState on strike onset.
+		cs::weather::Simulation sim;
+		cs::weather::SimulationInput in{};
+		in.realDeltaSec = 0.016f;
+		in.cloudCoverage = 0.95f;
+		in.lightningColor[0] = radDesc.lightningColor[0];
+		in.lightningColor[1] = radDesc.lightningColor[1];
+		in.lightningColor[2] = radDesc.lightningColor[2];
+		sim.TriggerLightning(0.0f, 1.5f, 0.5f, 1.0f, 0.8f, false, cs::weather::lightning::BoltKind::kCloudToGround, 42u);
+		const auto dyn = sim.Step(in);
+		CHECK(dyn.lightningActive);
+		CHECK(std::abs(dyn.lightningColor[0] - 0.48f) < 1e-5f && std::abs(dyn.lightningColor[1] - 1.00f) < 1e-5f);
+
+		// Diurnal curves: dawn mist peaks at 06:00 and drops to 1.0 at 14:00; midnight-wrapping fog peaks at 01:00 and 23:00.
+		const float mistDawn = cs::weather::continuity::EvaluateDiurnal(cw0Catalog.Continuity(), "mist", 6.0f);
+		const float mistNoon = cs::weather::continuity::EvaluateDiurnal(cw0Catalog.Continuity(), "mist", 14.0f);
+		const float fogNight = cs::weather::continuity::EvaluateDiurnal(cw0Catalog.Continuity(), "fog", 1.0f);
+		const float fogLate = cs::weather::continuity::EvaluateDiurnal(cw0Catalog.Continuity(), "fog", 23.0f);
+		const float fogMidday = cs::weather::continuity::EvaluateDiurnal(cw0Catalog.Continuity(), "fog", 13.0f);
+		CHECK(std::abs(mistDawn - 3.0f) < 1e-4f && std::abs(mistNoon - 1.0f) < 1e-4f);
+		CHECK(std::abs(fogNight - 2.5f) < 1e-4f && std::abs(fogLate - 2.5f) < 1e-4f && std::abs(fogMidday - 1.0f) < 1e-4f);
+
+		// 10,000-draw Monte Carlo continuity check: clear -> storm suppressed (< 1%), dawn mist boosted vs afternoon.
+		const std::array<cs::weather::ContinuityCandidate, 4> pool{ {
+			{ "clear", "clear", 30.0f },
+			{ "fair", "fair", 30.0f },
+			{ "mist", "mist", 15.0f },
+			{ "storm", "storm", 25.0f },
+		} };
+		std::size_t stormCount = 0, mistDawnCount = 0, mistNoonCount = 0;
+		for (int i = 0; i < 10000; ++i) {
+			const float u = (static_cast<float>(i) + 0.5f) / 10000.0f;
+			const auto idxDawn = cs::weather::continuity::ChooseNextIndex(cw0Catalog.Continuity(), "clear", 6.0f, pool, u);
+			const auto idxNoon = cs::weather::continuity::ChooseNextIndex(cw0Catalog.Continuity(), "clear", 14.0f, pool, u);
+			CHECK(idxDawn.has_value() && idxNoon.has_value());
+			if (*idxNoon == 3u)
+				++stormCount;
+			if (*idxDawn == 2u)
+				++mistDawnCount;
+			if (*idxNoon == 2u)
+				++mistNoonCount;
+		}
+		CHECK(stormCount < 100u);  // < 1% direct clear->storm jump vs 25% uniform
+		CHECK(mistDawnCount > mistNoonCount * 2u);
+		}
 	}
 }
