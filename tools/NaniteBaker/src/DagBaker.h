@@ -15,7 +15,8 @@ namespace cs::baker
 		std::uint16_t maxAlbedoSlices = 1024;
 		std::uint16_t maxNormalSlices = 384;
 		std::uint32_t maxL0TrisPerMesh = 2048;
-		std::uint32_t threadCount = 0;  // 0 = hardware_concurrency
+		std::uint32_t threadCount = 0;    // 0 = hardware_concurrency
+		bool lowPriorityWorkers = false;  // true when running in-process inside Fallout4.exe
 		std::uint64_t contentHash = 0;
 	};
 

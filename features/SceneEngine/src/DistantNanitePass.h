@@ -151,7 +151,7 @@ namespace cs::features::scene_engine
 			ID3D11UnorderedAccessView* a_capturePosUAV,
 			ID3D11UnorderedAccessView* a_captureColUAV) noexcept;
 
-		// Manually triggers background CWMeshBaker.exe --incremental for the active worldspace.
+		// Manually triggers the built-in low-priority background baker for the active worldspace.
 		bool TriggerBackgroundBake(bool a_force = false) noexcept;
 
 		// Returns true once whenever a background bake finishes cleanly (so sibling passes like DistantGrass reload).

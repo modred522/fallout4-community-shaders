@@ -854,17 +854,13 @@ namespace cs::features
 									ui::NativeOverlay::ToastTone::kInfo);
 							} else {
 								ui::NativeOverlay::Get().AddToast(
-									i18n::Tr("Could not start CWMeshBaker.exe (check log)", "无法启动 CWMeshBaker.exe（请查看日志）"),
+									i18n::Tr("Background distant cache bake is already running or could not start (check log)",
+										"后台远景缓存烘焙已在运行或启动失败（请查看日志）"),
 									4.0,
 									ui::NativeOverlay::ToastTone::kWarning);
 							}
 						});
 					}
-				} else if (!nStats.bakerPresent) {
-					ui::native::DrawNote(
-						i18n::Tr("CWMeshBaker.exe not found under Data\\F4SE\\Plugins\\CommonwealthShaders\\; automatic/manual rebake is unavailable.",
-							"未在 Data\\F4SE\\Plugins\\CommonwealthShaders\\ 找到 CWMeshBaker.exe，无法执行自动或手动远景烘焙。"),
-						true);
 				}
 				field(&Settings::DistantNaniteD3D12);
 				field(&Settings::DistantNaniteShadows);

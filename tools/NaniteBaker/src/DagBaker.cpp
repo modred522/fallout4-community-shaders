@@ -8,6 +8,9 @@
 #include <DirectXPackedVector.h>
 #include <DirectXTex.h>
 #include <dxgiformat.h>
+#ifdef _WIN32
+#	include <Windows.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -1675,6 +1678,11 @@ namespace cs::baker
 		workers.reserve(nThreads);
 		for (std::uint32_t ti = 0; ti < nThreads; ++ti) {
 			workers.emplace_back([&]() {
+#ifdef _WIN32
+				if (a_options.lowPriorityWorkers) {
+					::SetThreadPriority(::GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+				}
+#endif
 				while (true) {
 					const std::size_t idx = nextJob.fetch_add(1u, std::memory_order_relaxed);
 					if (idx >= jobs.size()) {
@@ -1940,6 +1948,11 @@ namespace cs::baker
 			tWorkers.reserve(nThreads);
 			for (std::uint32_t ti = 0; ti < nThreads; ++ti) {
 				tWorkers.emplace_back([&]() {
+#ifdef _WIN32
+					if (a_options.lowPriorityWorkers) {
+						::SetThreadPriority(::GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+					}
+#endif
 					while (true) {
 						const std::size_t idx = nextTex.fetch_add(1u, std::memory_order_relaxed);
 						if (idx >= totalTex) {
@@ -2041,6 +2054,11 @@ namespace cs::baker
 			ovWorkers.reserve(nThreads);
 			for (std::uint32_t ti = 0; ti < nThreads; ++ti) {
 				ovWorkers.emplace_back([&]() {
+#ifdef _WIN32
+					if (a_options.lowPriorityWorkers) {
+						::SetThreadPriority(::GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+					}
+#endif
 					while (true) {
 						const std::size_t idx = nextOv.fetch_add(1u, std::memory_order_relaxed);
 						if (idx >= overflowAlbedoPaths.size()) {

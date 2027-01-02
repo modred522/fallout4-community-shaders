@@ -11,7 +11,7 @@
 - **Version（版本号）**：`1.0.0`
 - **Brief Overview（简介，限 250 字符，当前 244 字符）**：
   ```text
-  Next-gen physical rendering overhaul, GPU-driven Scene Engine replacing broken Precombines/Previs in real time, optional DXR 1.1 ray tracing, volumetric sky/water/rain & Unified PBR for Fallout 4 (AE/OG; NG experimental) — built-in Shift+F2 UI.
+  Next-gen physical rendering overhaul, GPU-driven Scene Engine replacing broken Precombines/Previs in real time, optional DXR 2.0 ray tracing, volumetric sky/water/rain & Unified PBR for Fallout 4 (AE/OG; NG experimental) — built-in Shift+F2 UI.
   ```
 - **Recommended Tags（推荐标签）**：
   `Shaders`, `Graphics`, `Lighting`, `Ray Tracing`, `Performance`, `Optimization`, `Precombines`, `Previs`, `Water`, `Weather`, `Volumetric Clouds`, `PBR`, `F4SE`, `High FPS`, `Night Vision`, `Thermal Vision`, `English`, `Chinese`
@@ -50,11 +50,11 @@ Only 7 optional upper-altitude zenith cloud mask textures (in Data\Shaders\FO4\A
 
 ### Main File（主文件）
 - **File Name**：`Commonwealth Shaders`
-- **Version**：`1.0.0`
-- **Archive**：`CommonwealthShaders_v1.0.0_<short_hash>.zip`
+- **Version**：`1.0.0`（若已在 N 网发布 1.0.0 可发为 `1.0.1` 或直接替换隔离中的主文件）
+- **Archive**：`CommonwealthShaders_v1.0.0_<short_hash>.zip`（**0 个 `.exe` 文件**）
 - **File Description（可直接粘贴）**：
   ```text
-  Complete GPL-3.0 open-license release in a single DLL (live-tested on Fallout 4 AE 1.11.240 and OG 1.10.163; NG 1.10.984 is experimental/untested via Address Library). Includes all 28 signed-off visual & engine modules — including the GPU-driven Scene Engine that replaces broken Precombines/Previs with live two-phase Hi-Z culling, GPU cluster batching & runtime Havok static compounding — plus CWMeshBaker.exe, precompiled SM6.6 DX12/DXR shaders, procedural cloud/rain/water/puddle assets, creative film LUTs, built-in Shift+F2 bilingual panel, HighClouds, and weather packs. No ESP/ESM file. Mutually exclusive with official FO4CommunityShaders.dll and ENB.
+  Complete GPL-3.0 open-license release in a single DLL with ZERO .exe files (live-tested on Fallout 4 AE 1.11.240 and OG 1.10.163; NG 1.10.984 is experimental/untested via Address Library). Includes all 30 signed-off visual & engine modules — including the GPU-driven Scene Engine with built-in in-process distant world/grass baker (replacing broken Precombines/Previs with live two-phase Hi-Z culling, GPU cluster batching & runtime Havok static compounding), opt-in live-toggle DXR 2.0 Ray Tracing (ReSTIR GI, SHaRC radiance cache, ReBLUR denoiser, hybrid SSRT->DXR reflections), refactored 3-tier Performance/High/Ultra presets, precompiled SM6.6 DX12/DXR shaders, procedural cloud/rain/water/puddle assets, creative film LUTs, built-in Shift+F2 bilingual panel, HighClouds, and weather packs. No ESP/ESM file. Mutually exclusive with official FO4CommunityShaders.dll and ENB.
   ```
 
 ### Optional File 1（可选：内置超分与帧生成运行库）
@@ -63,7 +63,7 @@ Only 7 optional upper-altitude zenith cloud mask textures (in Data\Shaders\FO4\A
 - **Archive**：`CommonwealthShaders_UpscalingRuntimes_v1.0.0.zip`
 - **File Description（可直接粘贴）**：
   ```text
-  Optional proprietary vendor SDK binaries required ONLY if you plan to enable Commonwealth Shaders' built-in NVIDIA DLSS / DLSS-G / Reflex or AMD FSR 3 / FSR 4 / Frame Generation (borderless windowed mode required). Includes NVIDIA Streamline, AMD FidelityFX, and Microsoft DX12 Agility SDK with all 7 original vendor license files verbatim. NOT required for TAA, DXR 1.1 Hardware Ray Tracing, or Scene Engine.
+  Optional proprietary vendor SDK binaries required ONLY if you plan to enable Commonwealth Shaders' built-in NVIDIA DLSS / DLSS-G / Reflex or AMD FSR 3 / FSR 4 / Frame Generation (borderless windowed mode required). Includes NVIDIA Streamline, AMD FidelityFX, and Microsoft DX12 Agility SDK with all 7 original vendor license files verbatim. NOT required for TAA, DXR 2.0 Hardware Ray Tracing, or Scene Engine.
   ```
 
 ### Optional File 2（可选：NAC X 伴生无后处理补丁）
@@ -102,7 +102,19 @@ Only 7 optional upper-altitude zenith cloud mask textures (in Data\Shaders\FO4\A
 
 ---
 
-## 6. 更新日志栏（Changelogs Tab — `1.0.0`）
+## 6. 更新日志栏（Changelogs Tab）
+
+### 最新更新（可直接填 `1.0.1` 或合并至 `1.0.0` 替换版）
+
+```text
+- Built-In Distant World Baker (Zero .exe in Main Package): Embedded the distant mesh/grass Cluster DAG baker directly inside CommonwealthShaders.dll on a low-priority background thread (atomic cache writes, native MO2/Vortex VFS inheritance, ~5-15s live hot-swap) and removed CWMeshBaker.exe from the main Nexus archive so automated security scans pass cleanly. (Standalone CLI CWMeshBaker.exe remains optionally available on GitHub Releases.)
+- Pure GPL-3.0 DXR 2.0 Pipeline Upgrade (Live Toggle, 0 MiB VRAM When Off): Upgraded optional Hardware Ray Tracing with SHaRC multi-bounce world radiance caching, ReSTIR GI spatiotemporal reservoir resampling, hit-distance-guided ReBLUR denoising, reversed hybrid Hi-Z SSRT -> DXR specular reflections, and zero-restart live toggling from Shift+F2.
+- Ray Tracing Shadow Fixes: Fixed short-range shadow pop-in on dynamic doors, filing cabinets, containers, and uncovered props (raised dynamic TLAS admission cap from 64 to 384 with pre-deduplication and physical angular-size ranking), and added native BSDynamicTriShape Stream 1 + depth-writing actor hair shadow support so third-person player and NPC heads/hair cast complete shadows.
+- 3-Tier Quality Presets Overhaul (Performance / High / Ultra): Rebuilt all three presets across all 25 visual/engine modules so every tier enjoys all win-win visual/performance foundations, scales cleanly across GPUs (Ultra gracefully falls back to D3D11 Ultra on non-DXR GPUs), and never overwrites user hardware/display preferences (Upscaling, Frame Gen, HDR, Tactical Optics, High FPS Physics).
+- Stability & Exit Fixes: Eliminated OG 1.10.163 exit-to-desktop deadlock under LdrpLoaderLock and hardened D3D12 cross-frame descriptor upload isolation, fence readback ordering, and VRAM Guard hysteresis.
+```
+
+### 初始版本日志（`1.0.0`）
 
 ```text
 v1.0.0 — Initial Nexus Mods Release (AE 1.11.240 & OG 1.10.163 Verified; NG 1.10.984 Experimental/Untested)
@@ -123,13 +135,13 @@ v1.0.0 — Initial Nexus Mods Release (AE 1.11.240 & OG 1.10.163 Verified; NG 1.
 ```bbcode
 [b][color=#42FA60]Welcome to Commonwealth Shaders v1.0.0 — Quick Start & Bug Reporting[/color][/b]
 
-Before posting a bug report or question, please check these 6 quick points:
+Before posting a bug report or question, please check these 7 quick points:
 [list=1]
 [*][b]Game Version Support:[/b] Tested and verified on [b]AE 1.11.240[/b] and [b]OG 1.10.163[/b]. [b]NG 1.10.984[/b] is wired via Address Library in the same DLL but has [b]not yet been live-tested[/b] — NG players are welcome to report results on GitHub Issues.[/*]
 [*][b]One-Click Bug Report → GitHub Issues:[/b] If you encounter any bug, visual issue, or crash, please press [b]Shift+F2[/b] → [b]Bug Report[/b] tab → write a short description and click Export. Then submit the exported bundle (clean screenshot + coordinates + [b]CommonwealthShaders.toml[/b] + [b]CommonwealthShaders.log[/b]) on [url=https://github.com/modred522/fallout4-community-shaders/issues/new/choose][b]GitHub Issues[/b][/url] — this is our primary and fastest bug-tracking channel![/*]
-[*][b]Distant World Baker (CWMeshBaker.exe):[/b] Offline baking is [b]NOT required[/b] — entering the world in-game automatically bakes and caches your load order in just ~5–10 seconds. Offline CLI instructions (including MO2 profile mode) are in the Description if you want to pre-bake manually.[/*]
+[*][b]Built-In Distant World Baker (Zero .exe):[/b] Offline baking is [b]NOT required[/b] — the baker is built directly into [b]CommonwealthShaders.dll[/b] and automatically bakes/caches your load order in ~5–15 seconds in the background (with native MO2/Vortex VFS support). An optional standalone CLI tool is on GitHub Releases if you prefer offline pre-baking.[/*]
 [*][b]No Double Shader Hooks:[/b] Make sure official [b]FO4CommunityShaders.dll[/b] and [b]ENB[/b] are uninstalled. Overlapping mods (like standalone Upscaling, High FPS Physics Fix, or Draw Calls Reducer) are yielded automatically — check the notice banner on the module's page in [b]Shift+F2[/b].[/*]
-[*][b]Optional DXR 1.1 Ray Tracing:[/b] RT is opt-in ([b]load = false[/b] by default). Enable loading on the [b]Ray Tracing[/b] page in [b]Shift+F2[/b] and restart once. Recommended: 12 GB+ VRAM for full 4K/1440p RT; 8 GB GPUs should use half-res RT or DDGI + SSR.[/*]
+[*][b]Optional DXR 2.0 Ray Tracing (Live Toggle):[/b] RT is opt-in ([b]enabled = false[/b] by default, [b]0 MiB VRAM[/b] when off). Toggle it ON live on the [b]Ray Tracing[/b] page in [b]Shift+F2[/b] (or choose the [b]Ultra[/b] preset) — no restart required! Recommended: 12 GB+ VRAM for full 1440p/4K DXR 2.0; 8 GB GPUs should use half-res RT or the [b]High[/b] DDGI + SSR preset.[/*]
 [*][b]DLSS / FSR / Frame Gen:[/b] Requires the optional [b]Upscaling & Frame Generation Runtimes[/b] file AND [b]Borderless Windowed[/b] mode.[/*]
 [*][b]OG 1.10.163 Players:[/b] Remove any legacy [b]d3dcompiler_47.dll[/b] next to [b]Fallout4.exe[/b] and set [b]bNVFlexEnable=0[/b] on RTX GPUs.[/*]
 [/list]

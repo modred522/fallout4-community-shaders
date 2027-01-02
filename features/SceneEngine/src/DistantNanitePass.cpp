@@ -17,6 +17,7 @@
 #include "Utils/ShaderDefines.h"
 #include "World/Sky.h"
 
+#include "BakeRunner.h"
 #include "lz4.h"
 
 #include <RE/B/BGSTerrainManager.h>
@@ -46,6 +47,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -60,7 +62,6 @@ namespace cs::features::scene_engine
 		constexpr const wchar_t* kGiInjectCSPath = L"Data\\Shaders\\FO4\\SceneEngine\\NaniteGiInjectCS.hlsl";
 		constexpr const wchar_t* kCubemapProxyPath = L"Data\\Shaders\\FO4\\SceneEngine\\NaniteCubemapProxy.hlsl";
 		constexpr const wchar_t* kCacheRelativeDir = L"Data\\F4SE\\Plugins\\CommonwealthShaders\\NaniteCache";
-		constexpr const wchar_t* kBakerRelativeExe = L"Data\\F4SE\\Plugins\\CommonwealthShaders\\CWMeshBaker.exe";
 
 		constexpr std::uint32_t kArgsHeaderWords = 4u;
 		constexpr std::uint32_t kBucketCount = 4u;
@@ -639,26 +640,37 @@ namespace cs::features::scene_engine
 		bool savedObjectsCulled = false;
 		bool savedTreesCulled = false;
 
-		// Optional background baker process handle
-		HANDLE bakerProcess = nullptr;
+		// Built-in low-priority in-process background baker state (detached thread holding shared_ptr so
+		// ReleaseGpuResources/ExitProcess never blocks on join() under LdrpLoaderLock).
+		struct BakerJobState
+		{
+			std::atomic<bool> finished{ false };
+			std::atomic<bool> succeeded{ false };
+			std::uint32_t worldFormId = 0;
+			double elapsedSeconds = 0.0;
+			std::string error;
+		};
+		std::shared_ptr<BakerJobState> activeBakeJob;
 		std::uint32_t bakingWorldFormId = 0;
 
 		bool IsBakerRunning() noexcept
 		{
-			if (!bakerProcess)
+			if (!activeBakeJob)
 				return false;
-			const DWORD wait = WaitForSingleObject(bakerProcess, 0);
-			if (wait == WAIT_OBJECT_0) {
-				DWORD exitCode = 0;
-				GetExitCodeProcess(bakerProcess, &exitCode);
-				CloseHandle(bakerProcess);
-				bakerProcess = nullptr;
-				L->info("DistantNanitePass: background CWMeshBaker finished (exit={}).", exitCode);
-				if (exitCode == 0) {
+			if (activeBakeJob->finished.load(std::memory_order_acquire)) {
+				const bool ok = activeBakeJob->succeeded.load(std::memory_order_relaxed);
+				const std::uint32_t wid = activeBakeJob->worldFormId;
+				const double sec = activeBakeJob->elapsedSeconds;
+				const std::string err = activeBakeJob->error;
+				activeBakeJob.reset();
+				if (ok) {
+					L->info("DistantNanitePass: built-in background baker finished for world 0x{:08X} in {:.2f}s.", wid, sec);
 					// Force reload on next frame even when generic fallback was already loaded.
 					attemptedWorldFormId = 0;
 					reloadPendingAfterBake = true;
 					bakeFinishedPending = true;
+				} else {
+					L->warn("DistantNanitePass: built-in background baker failed for world 0x{:08X}: {}", wid, err);
 				}
 				return false;
 			}
@@ -1273,8 +1285,7 @@ namespace cs::features::scene_engine
 			if (snanPath.empty()) {
 				const auto genericPath = std::filesystem::path(kCacheRelativeDir) /
 				                         std::format(L"world_{:08X}.snan", a_worldFormId);
-				const bool bakerPresent = std::filesystem::is_regular_file(kBakerRelativeExe, ec);
-				if ((a_allowGenericFallback || !bakerPresent) && std::filesystem::is_regular_file(genericPath, ec)) {
+				if (a_allowGenericFallback && std::filesystem::is_regular_file(genericPath, ec)) {
 					snanPath = genericPath;
 					isGenericFallback = true;
 					L->warn("DistantNanitePass: load-order cache world_{:08X}_{:08X}.snan not found ({} active plugins); falling back to generic {} (enable DistantNaniteAutoBake or click Rebake in SceneEngine to include foliage/world mods).",
@@ -1496,68 +1507,57 @@ namespace cs::features::scene_engine
 		{
 			if (IsBakerRunning())
 				return false;
-			std::error_code ec;
-			const std::filesystem::path exePath(kBakerRelativeExe);
-			if (!std::filesystem::is_regular_file(exePath, ec)) {
-				L->warn("DistantNanitePass: cannot launch baker because {} is missing.", exePath.string());
-				return false;
-			}
 
 			const auto activePlugins = CollectActivePluginNames();
 			const std::uint32_t loadOrderTag = cs::nanite::ComputePluginListHash32(activePlugins);
 			const std::filesystem::path cacheDir(kCacheRelativeDir);
+			std::error_code ec;
 			std::filesystem::create_directories(cacheDir, ec);
 
-			std::wstring pluginsArg;
-			if (!activePlugins.empty()) {
-				const auto listPath = cacheDir / std::format(L"active_plugins_{:08X}.txt", loadOrderTag);
-				std::ofstream ofs(listPath, std::ios::binary | std::ios::trunc);
-				if (ofs) {
-					for (const auto& name : activePlugins) {
-						ofs << "*" << name << "\n";
-					}
-					ofs.close();
-					pluginsArg = std::format(L" --plugins \"{}\"", listPath.wstring());
+			cs::baker::WorldBakeRequest req{};
+			req.dataDir = L"Data";
+			req.outputDir = cacheDir;
+			req.activePluginsOverride = activePlugins;
+			req.worldFormId = a_worldFormId;
+			req.explicitLoadOrderTag = loadOrderTag;
+			req.useTaggedName = (loadOrderTag != 0u);
+			req.incremental = !a_force;
+			req.force = a_force;
+			const std::uint32_t hwThreads = std::thread::hardware_concurrency();
+			req.bakeOptions.threadCount = std::clamp(hwThreads / 2u, 2u, 6u);
+			req.bakeOptions.lowPriorityWorkers = true;
+			req.onLog = [](bool a_isError, std::string_view a_msg) {
+				if (a_isError) {
+					L->warn("{}", a_msg);
+				} else {
+					L->info("{}", a_msg);
 				}
-			}
+			};
 
-			std::wstring tagArg;
-			if (loadOrderTag != 0u) {
-				tagArg = std::format(L" --load-order-tag {:08X}", loadOrderTag);
-			}
+			auto job = std::make_shared<BakerJobState>();
+			job->worldFormId = a_worldFormId;
+			activeBakeJob = job;
+			bakingWorldFormId = a_worldFormId;
 
-			std::wstring cmd = std::format(
-				L"\"{}\" --data \"Data\" --output \"{}\" --world {:08X}{}{}{}",
-				exePath.wstring(),
-				kCacheRelativeDir,
-				a_worldFormId,
-				pluginsArg,
-				tagArg,
-				a_force ? L" --force" : L" --incremental");
-
-			STARTUPINFOW si{};
-			si.cb = sizeof(si);
-			si.dwFlags = STARTF_USESHOWWINDOW;
-			si.wShowWindow = SW_HIDE;
-			PROCESS_INFORMATION pi{};
-			if (!CreateProcessW(
-					nullptr,
-					cmd.data(),
-					nullptr,
-					nullptr,
-					FALSE,
-					CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
-					nullptr,
-					nullptr,
-					&si,
-					&pi)) {
-				L->warn("DistantNanitePass: failed to launch CWMeshBaker.exe (err={}).", GetLastError());
+			try {
+				std::thread worker([job, req = std::move(req)]() noexcept {
+					::SetThreadPriority(::GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+					cs::baker::WorldBakeResult res{};
+					const bool ok = cs::baker::RunWorldBake(req, res);
+					job->elapsedSeconds = res.totalSeconds;
+					job->error = res.error;
+					job->succeeded.store(ok, std::memory_order_relaxed);
+					job->finished.store(true, std::memory_order_release);
+				});
+				worker.detach();
+			} catch (...) {
+				activeBakeJob.reset();
+				L->warn("DistantNanitePass: failed to spawn built-in background baker thread for world 0x{:08X}.", a_worldFormId);
 				return false;
 			}
-			CloseHandle(pi.hThread);
-			bakerProcess = pi.hProcess;
-			bakingWorldFormId = a_worldFormId;
-			L->info("DistantNanitePass: launched background CWMeshBaker for world 0x{:08X}.", a_worldFormId);
+
+			L->info("DistantNanitePass: started built-in background baker for world 0x{:08X} (tag={:08X}, {} plugins, {} low-prio threads).",
+				a_worldFormId, loadOrderTag, activePlugins.size(), req.bakeOptions.threadCount);
 			return true;
 		}
 	};
@@ -1638,10 +1638,9 @@ namespace cs::features::scene_engine
 		_impl->drawArgsUAV = nullptr;
 		_impl->dispatchArgs = nullptr;
 		_impl->dispatchArgsUAV = nullptr;
-		if (_impl->bakerProcess) {
-			CloseHandle(_impl->bakerProcess);
-			_impl->bakerProcess = nullptr;
-		}
+		// Never join() background baker on shutdown/ReleaseGpuResources (avoids LdrpLoaderLock ExitProcess deadlock);
+		// detached worker holds its own shared_ptr<BakerJobState> and writes .snan/.sgrs atomically via .tmp rename.
+		_impl->activeBakeJob.reset();
 	}
 
 	bool DistantNanitePass::ReloadShaders(std::string* a_error)
@@ -1725,7 +1724,7 @@ namespace cs::features::scene_engine
 
 			// When AutoBake is toggled on while a generic vanilla fallback is loaded, kick off a non-blocking
 			// background bake for the active mod list while keeping the fallback rendering smoothly until swap-in.
-			if (a_autoBakeIfMissing && impl.usedGenericFallback && !impl.bakerProcess && !impl.autoBakeAttemptedForWorld) {
+			if (a_autoBakeIfMissing && impl.usedGenericFallback && !impl.activeBakeJob && !impl.autoBakeAttemptedForWorld) {
 				impl.autoBakeAttemptedForWorld = true;
 				(void)impl.LaunchBackgroundBaker(targetFormId, /*a_force=*/false);
 			}
@@ -2969,12 +2968,9 @@ namespace cs::features::scene_engine
 		s.activeThisFrame = _impl->activeThisFrame;
 		s.childSkylineActive = _impl->childSkylineActive;
 		s.vanillaLodSuppressed = _impl->vanillaSuppressed;
-		s.autoBakeRunning = (_impl->bakerProcess != nullptr);
+		s.autoBakeRunning = (_impl->activeBakeJob && !_impl->activeBakeJob->finished.load(std::memory_order_acquire));
 		s.usedGenericFallback = _impl->usedGenericFallback;
-		{
-			std::error_code ec;
-			s.bakerPresent = std::filesystem::is_regular_file(kBakerRelativeExe, ec);
-		}
+		s.bakerPresent = true;
 		s.worldFormId = _impl->loadedWorldFormId;
 		s.worldEdid = _impl->loadedWorldEdid;
 		s.loadedFileName = _impl->loadedSnanFileName;

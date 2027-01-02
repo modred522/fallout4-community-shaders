@@ -238,7 +238,7 @@ target(plugin_name, function()
         plugin_template = "xmake/commonlibf4-plugin.cpp.in"
     })
     add_rules("fo4cs.directxtk", "fo4cs.sdk-assets", "fo4cs.release-package")
-    add_deps(plugin_name .. "Version", "NaniteLz4", "FO4CommunityShadersCompat")
+    add_deps(plugin_name .. "Version", "NaniteBakerCore", "FO4CommunityShadersCompat")
 
     add_files(
         "src/**.cpp|Compat/LegacyModuleMarker.cpp",
@@ -339,8 +339,6 @@ target(plugin_name, function()
     add_installfiles("extern/AntiLag2-SDK/LICENSE-AMD-AntiLag2-MIT.txt",
         { prefixdir = "F4SE/Plugins/CommonwealthShaders/Licenses" })
     add_installfiles("$(builddir)/$(plat)/$(arch)/$(mode)/CompatMarker/FO4CommunityShaders.dll",
-        { prefixdir = "F4SE/Plugins/CommonwealthShaders" })
-    add_installfiles("$(builddir)/$(plat)/$(arch)/$(mode)/CWMeshBaker.exe",
         { prefixdir = "F4SE/Plugins/CommonwealthShaders" })
 end)
 
@@ -616,11 +614,12 @@ target("NaniteBakerThirdParty", function()
     )
 end)
 
--- Standalone offline/incremental Fallout 4 Distant Nanite Cluster DAG baker (outputs to MO2-friendly NaniteCache).
-target("CWMeshBaker", function()
-    set_kind("binary")
+-- Core Distant Nanite Mesh & Grass Cluster DAG Baker static library.
+-- Linked directly into CommonwealthShaders.dll (in-process low-priority background baker, zero .exe in main release)
+-- and also wrapped by the optional standalone CWMeshBaker CLI tool.
+target("NaniteBakerCore", function()
+    set_kind("static")
     set_default(false)
-    set_group("tools")
     add_deps("NaniteLz4", "NaniteBakerThirdParty")
     add_defines("NOMINMAX", "WIN32_LEAN_AND_MEAN", "_CRT_SECURE_NO_WARNINGS", "XXH_INLINE_ALL")
     add_files(
@@ -629,13 +628,24 @@ target("CWMeshBaker", function()
         "tools/NaniteBaker/src/NifBgsmLoader.cpp",
         "tools/NaniteBaker/src/DagBaker.cpp",
         "tools/NaniteBaker/src/GrassBaker.cpp",
-        "tools/NaniteBaker/src/main.cpp"
+        "tools/NaniteBaker/src/BakeRunner.cpp"
     )
     add_headerfiles(
         "src/Render/Scene/NaniteFormat.h",
         "tools/NaniteBaker/src/*.h"
     )
-    add_includedirs("src", "tools/NaniteBaker/src")
+    add_includedirs("src", "tools/NaniteBaker/src", { public = true })
+    add_packages("vcpkg::directxmath", "vcpkg::directxtex")
+end)
+
+-- Optional standalone offline/incremental CLI baker (distributed separately on GitHub; not needed by main Nexus zip).
+target("CWMeshBaker", function()
+    set_kind("binary")
+    set_default(false)
+    set_group("tools")
+    add_deps("NaniteBakerCore")
+    add_defines("NOMINMAX", "WIN32_LEAN_AND_MEAN", "_CRT_SECURE_NO_WARNINGS")
+    add_files("tools/NaniteBaker/src/main.cpp")
     add_packages("vcpkg::directxmath", "vcpkg::directxtex")
     add_syslinks("ole32")
 end)

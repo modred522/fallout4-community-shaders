@@ -1,13 +1,13 @@
 [center][size=6][color=#42FA60][b]COMMONWEALTH SHADERS[/b][/color][/size]
 [size=4][i]The Commonwealth, as you remember it.[/i][/size]
-[b]Next-Generation Physical Rendering, GPU-Driven Scene Engine (Precombine/Previs Replacement) & Optional DXR 1.1 Ray Tracing for Fallout 4[/b]
-[color=#A8B5A8]v1.0.0 · Single DLL for AE 1.11.240 & OG 1.10.163 (NG 1.10.984 Experimental/Untested) · Built-in Shift+F2 Panel · No ESP Required · GPL-3.0 Open Source[/color]
+[b]Next-Generation Physical Rendering, GPU-Driven Scene Engine (Precombine/Previs Replacement) & Optional DXR 2.0 Ray Tracing for Fallout 4[/b]
+[color=#A8B5A8]Single DLL · Zero .exe · AE 1.11.240 & OG 1.10.163 Verified (NG 1.10.984 Experimental/Untested) · Built-in Shift+F2 Panel · No ESP Required · GPL-3.0 Open Source[/color]
 
 [youtube]mMChs9gBpQo[/youtube][/center]
 
 [line]
 
-[b]Commonwealth Shaders[/b] is an independent, GPL-3.0 open-source overhaul built upon [url=https://github.com/northaxosky/fallout4-community-shaders]Fallout 4 Community Shaders[/url] and [url=https://github.com/community-shaders/skyrim-community-shaders]Skyrim Community Shaders[/url]. Distributed as a standalone F4SE plugin ([b]CommonwealthShaders.dll[/b]), it combines a unified physically based rendering stack (volumetric sky/clouds, physical oceans & rivers, 3D rain/wetness, Unified PBR, DDGI & optional D3D12 DXR 1.1 ray tracing) with a [b]high-efficiency GPU-driven Scene Engine[/b] that replaces Fallout 4's fragile Precombine/Previs bottlenecks in real time — plus built-in high-FPS physics decoupling and a modern bilingual in-game menu.
+[b]Commonwealth Shaders[/b] is an independent, GPL-3.0 open-source overhaul built upon [url=https://github.com/northaxosky/fallout4-community-shaders]Fallout 4 Community Shaders[/url] and [url=https://github.com/community-shaders/skyrim-community-shaders]Skyrim Community Shaders[/url]. Distributed as a standalone F4SE plugin ([b]CommonwealthShaders.dll[/b], with zero [b].exe[/b] files), it combines a unified physically based rendering stack (volumetric sky/clouds, physical oceans & rivers, 3D rain/wetness, Unified PBR, DDGI & optional D3D12 DXR 2.0 ray tracing) with a [b]high-efficiency GPU-driven Scene Engine[/b] (including a built-in background distant world baker) that replaces Fallout 4's fragile Precombine/Previs bottlenecks in real time — plus built-in high-FPS physics decoupling and a modern bilingual in-game menu.
 
 [color=#FFB84D][b]⚠ IMPORTANT — Mutually Exclusive with official FO4CommunityShaders.dll, ENB, and standalone Cloud Shadows:[/b]
 Do [b]not[/b] install Commonwealth Shaders alongside official [b]FO4CommunityShaders.dll[/b] or [b]ENB[/b]. Commonwealth Shaders uses completely independent paths ([b]CommonwealthShaders.dll[/b], [b]Data\F4SE\Plugins\CommonwealthShaders\[/b], [b]Data\CommonwealthShadersCache\[/b]) and automatically disables its hooks if a conflicting shader hook is detected.[/color]
@@ -18,7 +18,7 @@ Do [b]not[/b] install Commonwealth Shaders alongside official [b]FO4CommunitySha
 [list]
 [*][b]GPU-Driven Scene Engine — End the Broken Precombine / Previs Nightmare:[/b] Replaces fragile exterior [b].uvd[/b] Previs with live two-phase GPU Hi-Z occlusion culling (zero disappearing walls, zero pop-in), collapses thousands of uncombined static CPU draw calls into 64-triangle GPU clusters (Z-prepass, Unified PBR G-Buffer & 3 sun shadow cascades) with front-end CPU scene-graph pruning, and merges uncombined Havok collision bodies into runtime static compounds — freeing players from broken-precombine FPS drops and endless PRP patch hunting, with zero ESPs required.[/*]
 [*][b]True Physical Sky, Volumetric Clouds & Interior Volumetrics:[/b] Hillaire physical atmospheric scattering, CIE 1931 broadband ozone twilight, 3D volumetric low clouds + upper-altitude cloud genera, 3D Beer Shadow Map crepuscular rays, physical height & froxel fog, room-scale interior volumetric light shafts, and procedural 3D branching storm lightning.[/*]
-[*][b]Real-Time Global Illumination & Optional DXR 1.1 Hardware Ray Tracing:[/b] 3-cascade DDGI indirect bounce with solid-voxel anti-wall-leak occlusion, VB-GTAO, multi-pass Hi-Z Screen Space Reflections, Light Limit Fix for effects/water/glass — plus [b]opt-in D3D12 DXR 1.1 Hardware Ray Tracing[/b] (soft sun & local light shadows, multi-bounce RTGI with world-space radiance cache, and GGX hardware reflections).[/*]
+[*][b]Real-Time Global Illumination & Optional DXR 2.0 Hardware Ray Tracing:[/b] 3-cascade DDGI indirect bounce with solid-voxel anti-wall-leak occlusion, VB-GTAO, multi-pass Hi-Z Screen Space Reflections, Light Limit Fix for effects/water/glass — plus [b]opt-in D3D12 DXR 2.0 Hardware Ray Tracing[/b] (live toggle with zero restart & 0 MiB VRAM when off: soft sun & local light shadows including full dynamic actor heads/hair & doors/containers, SHaRC multi-bounce RTGI + pure GPL-3.0 ReSTIR GI, hit-distance-guided ReBLUR denoising, and reversed hybrid Hi-Z SSRT → DXR specular reflections).[/*]
 [*][b]Physical Oceans, Universal Rivers & Interactive Water:[/b] Single Layer Water optics, 512×512 GPU FFT ocean swells with D3D11 hardware tessellation, non-repetitive 3D Cnoidal shoreline surf, universal watershed river flow & 3-phase river foam, 60 Hz interactive wading ripples, GPU 3D water splashes, chromatic caustics, and Unified Distant Water.[/*]
 [*][b]3D Precipitation, Puddles & Porous Wetness:[/b] GPU-instanced dual-shell 3D rain streaks, world-locked impact splashes, distant volumetric rain curtains, physically based Lagarde surface wetness, standing puddles with 4-layer raindrop & wind ripples, and all-weather roof/eave occlusion.[/*]
 [*][b]Unified PBR, Glass, Skin, Hair & Next-Gen Foliage:[/b] Multi-scattering GGX metallic-roughness pipeline across L0 vanilla, L1 [b]*_orm.dds[/b], and L2 sidecar JSON materials with 3D POM, dual-pass thin/solid/fabric glass, Burley skin SSS with micro-normals, anisotropic hair specular, TwoSidedBxDF backlit foliage, and native 256×256 grass/shrub bend & wind fields.[/*]
@@ -47,7 +47,7 @@ In vanilla Fallout 4, editing or scrapping even a single static object breaks a 
 
 [b]● Lighting, GI, Shadows & Reflections[/b]
 [list]
-[*][b]Ray Tracing (Opt-In, DXR 1.1):[/b] Native D3D12 compute + DXR 1.1 pipeline with BLAS compaction, dynamic actor & prop shadow casting, 3-cascade orthographic sun shadows, per-light local soft shadows, multi-bounce RTGI, surface-anchored radiance cache, and GGX hardware reflections.[/*]
+[*][b]Ray Tracing (Opt-In, Live Toggle, DXR 2.0):[/b] Native D3D12 compute + DXR 1.1 hardware ray tracing pipeline with BLAS compaction, full dynamic actor (including FaceGen heads/hair) & dynamic door/container/power-armor shadow casting, 3-cascade orthographic sun shadows, per-light local soft shadows, SHaRC multi-bounce radiance cache, pure GPL-3.0 ReSTIR GI spatiotemporal resampling, hit-distance-guided ReBLUR denoising, and reversed hybrid Hi-Z SSRT → DXR GGX reflections (0 MiB VRAM when disabled).[/*]
 [*][b]Global Illumination & Screen Space GI:[/b] Real-time 3-cascade DDGI indirect bounce with solid-voxel anti-wall-leak occlusion, VB-GTAO, and bent-normal GI.[/*]
 [*][b]Skylighting, Dynamic Cubemaps & IBL:[/b] GPU occluder skylighting, real-time environment cubemaps, and spherical-harmonics ambient diffuse/specular lighting.[/*]
 [*][b]Screen Space Reflections:[/b] Multi-pass Hi-Z SSR with color pyramid, temporal resolve, spatial denoising, and separate deferred/water passes.[/*]
@@ -64,7 +64,7 @@ In vanilla Fallout 4, editing or scrapping even a single static object breaks a 
 
 [b]● Scene Engine, Post Processing, Optics & Display[/b]
 [list]
-[*][b]Scene Engine (CWMeshBaker):[/b] GPU-driven meshlet culling, distant grass, unified distant terrain PBR, runtime Havok static compounding, vanilla engine CPU optimizations, and automatic VRAM budget governor.[/*]
+[*][b]Scene Engine (Built-In Distant Baker):[/b] GPU-driven meshlet culling, built-in low-priority in-process distant world/grass baker (zero external [b].exe[/b]), distant grass, unified distant terrain PBR, runtime Havok static compounding, vanilla engine CPU optimizations, and automatic VRAM budget governor.[/*]
 [*][b]High FPS Physics Fix:[/b] Built-in Havok/engine-timing decoupling removing Fallout 4's 60 FPS physics speed-up cap, with cloth/hair wind remainder stabilization.[/*]
 [*][b]Post Processing:[/b] Physical auto exposure, post-DoF Exposure Fusion local exposure, fused half-res bloom, physical lens flare & bokeh DoF, ACES / GT7 tonemapping, 7 open-license creative cinema/film LUTs, and day/night weather grading.[/*]
 [*][b]Tactical Optics:[/b] Physical Gen 3+ low-light night vision (P43 Green / P45 White) and LWIR thermal imaging (White-Hot, Black-Hot, Ironbow, ENVG-B Fusion) with hardware actor stencil silhouette coupling and automatic vanilla night-vision replacement.[/*]
@@ -76,10 +76,10 @@ In vanilla Fallout 4, editing or scrapping even a single static object breaks a 
 
 [size=5][color=#42FA60][b]✦ WHICH FILES DO I DOWNLOAD?[/b][/color][/size]
 [list]
-[*][b]1. [MAIN FILE] Commonwealth Shaders v1.0.0[/b] — [color=#42FA60][b]Required.[/b][/color]
-Complete open-license package containing [b]CommonwealthShaders.dll[/b] (single DLL tested on AE 1.11.240 & OG 1.10.163; NG 1.10.984 experimental/untested), [b]CWMeshBaker.exe[/b], all shaders (including precompiled SM6.6 DX12/DXR shaders), procedural volumetric cloud/rain/water/puddle assets, creative film LUTs, built-in [b]Shift+F2[/b] UI, upper cloud sheets, and weather packs. [b]No ESP/ESM file.[/b][/*]
-[*][b]2. [OPTIONAL] Upscaling & Frame Generation Runtimes v1.0.0[/b] — [color=#A8B5A8][b]Optional.[/b][/color]
-Install [b]only[/b] if you want to enable Commonwealth Shaders' built-in [b]NVIDIA DLSS / DLSS-G / Reflex[/b] or [b]AMD FSR 3 / FSR 4 / Frame Generation[/b]. Contains proprietary vendor SDK binaries with all 7 original vendor licenses verbatim. [b]Not required[/b] for TAA, DXR 1.1 Hardware Ray Tracing, or Scene Engine.[/*]
+[*][b]1. [MAIN FILE] Commonwealth Shaders[/b] — [color=#42FA60][b]Required.[/b][/color]
+Complete GPL-3.0 open-license package containing [b]CommonwealthShaders.dll[/b] (single DLL with built-in distant world baker, tested on AE 1.11.240 & OG 1.10.163; NG 1.10.984 experimental/untested), all shaders (including precompiled SM6.6 DX12/DXR shaders), procedural volumetric cloud/rain/water/puddle assets, creative film LUTs, built-in [b]Shift+F2[/b] UI, upper cloud sheets, and weather packs. [b]Zero .exe files and no ESP/ESM plugin.[/b][/*]
+[*][b]2. [OPTIONAL] Upscaling & Frame Generation Runtimes[/b] — [color=#A8B5A8][b]Optional.[/b][/color]
+Install [b]only[/b] if you want to enable Commonwealth Shaders' built-in [b]NVIDIA DLSS / DLSS-G / Reflex[/b] or [b]AMD FSR 3 / FSR 4 / Frame Generation[/b]. Contains proprietary vendor SDK binaries with all 7 original vendor licenses verbatim. [b]Not required[/b] for TAA, DXR 2.0 Hardware Ray Tracing, or Scene Engine.[/*]
 [*][b]3. [OPTIONAL] NAC X Neutral PostFX (ESL Companion Patch)[/b] — [color=#A8B5A8][b]For NAC X users only.[/b][/color]
 ESL-flagged plugin ([b]NAC X Neutral PostFX.esp[/b]; does not consume a full ESP slot) requiring [b]Fallout4.esm[/b], [b]DLCCoast.esm[/b], [b]DLCNukaWorld.esm[/b], and [b]NAC.esp[/b]. Load [b]after NAC.esp[/b] to neutralize conflicting NAC X post-processing imagespaces and 2D lightning planes while keeping NAC X's full weather library integrated via [b]Weather\NAC.toml[/b].[/*]
 [*][b]4. [MISCELLANEOUS] Unified PBR, Parallax & Translucency Asset Authoring Guide (EN / ZH)[/b] — [color=#A8B5A8][b]For Mod Authors & Texture Creators.[/b][/color]
@@ -100,18 +100,18 @@ Offline reference bundle ([b]PBR_ASSET_GUIDE.md[/b] & [b]PBR_ASSET_GUIDE.zh-CN.m
 [b]Installation Steps[/b]
 [list=1]
 [*]Remove official [b]FO4CommunityShaders.dll[/b] or [b]ENB[/b] if previously installed.[/*]
-[*]Install [b]Commonwealth Shaders v1.0.0[/b] with Mod Organizer 2 or Vortex.[/*]
-[*][i](Optional)[/i] Install [b]Upscaling & Frame Generation Runtimes v1.0.0[/b] if you plan to use built-in DLSS, FSR 3/4, or Frame Generation.[/*]
+[*]Install [b]Commonwealth Shaders[/b] with Mod Organizer 2 or Vortex.[/*]
+[*][i](Optional)[/i] Install [b]Upscaling & Frame Generation Runtimes[/b] if you plan to use built-in DLSS, FSR 3/4, or Frame Generation.[/*]
 [*][i](Optional, NAC X users)[/i] Install [b]NAC X Neutral PostFX[/b] and place it [b]after NAC.esp[/b] in your load order.[/*]
 [*]Launch Fallout 4 through [b]F4SE[/b]. Shaders compile once on first launch and cache to [b]Data\CommonwealthShadersCache\[/b].[/*]
-[*]Press [b]Shift+F2[/b] in-game to open the built-in panel (no external UI mod required). Choose [b]Performance[/b], [b]High[/b], or [b]Ultra[/b] on the Overview page, or hold [b]Space[/b] / click [b]A/B[/b] to compare live with Vanilla.[/*]
+[*]Press [b]Shift+F2[/b] in-game to open the built-in panel (no external UI mod required). Choose [b]Performance[/b], [b]High[/b], or [b]Ultra[/b] on the Overview page (presets never overwrite your Upscaling, Frame Gen, HDR, or Tactical Optics settings), or hold [b]Space[/b] / click [b]A/B[/b] to compare live with Vanilla.[/*]
 [/list]
 
-[b]Enabling Optional DXR 1.1 Hardware Ray Tracing[/b]
-Hardware Ray Tracing is [b]opt-in[/b] ([b]load = false[/b] by default) so non-DXR GPUs and 8 GB cards start smoothly out of the box. To enable it on a DXR 1.1 GPU (NVIDIA RTX 20/30/40/50 or AMD RX 6000/7000/9000):
+[b]Enabling Optional DXR 2.0 Hardware Ray Tracing (Live Toggle — No Restart Required)[/b]
+Hardware Ray Tracing is [b]opt-in[/b] ([b]enabled = false[/b] by default, consuming [b]0 MiB VRAM[/b] when off) so non-DXR GPUs and 8 GB cards start smoothly out of the box. To enable it live on a DXR 1.1+ GPU (NVIDIA RTX 20/30/40/50 or AMD RX 6000/7000/9000):
 [list=1]
-[*]Press [b]Shift+F2[/b] → open [b]Ray Tracing[/b] → toggle module loading ON, then restart the game once.[/*]
-[*]Recommended VRAM: [b]12 GB+[/b] for 1440p/4K full RT (Sun + Local Shadows + RTGI + Reflections); on [b]8 GB[/b] GPUs, use half-resolution RT or RT Shadows only (or stick to DDGI + SSR).[/*]
+[*]Press [b]Shift+F2[/b] → either select the [b]Ultra[/b] preset on Overview (gracefully falls back to D3D11 Ultra on non-DXR cards), or open [b]Ray Tracing[/b] and toggle it ON live — no restart required.[/*]
+[*]Recommended VRAM: [b]12 GB+[/b] for 1440p/4K full DXR 2.0 (Sun + Local Shadows + ReSTIR GI + Reflections); on [b]8 GB[/b] GPUs, use half-resolution RT or RT Shadows only (or stick to the [b]High[/b] DDGI + SSR preset).[/*]
 [/list]
 
 [b]Important Notes for Fallout 4 OG (1.10.163) Players[/b]
@@ -141,11 +141,11 @@ Commonwealth Shaders automatically detects overlapping plugins, yields conflicti
 
 [line]
 
-[size=5][color=#42FA60][b]✦ DISTANT WORLD BAKER (CWMeshBaker.exe)[/b][/color][/size]
-[b][color=#42FA60]Offline baking is NOT required![/color][/b] Inside the game, simply press [b]Shift+F2[/b] → [b]Scene Engine[/b] and click [b]Rebake distant cache[/b] (or enable [b]DistantNaniteAutoBake[/b] to bake automatically when entering a worldspace). [b]CWMeshBaker.exe[/b] runs in the background, matches your active load order, finishes in [b]a few seconds (typically ~5–10 s)[/b], hot-swaps the distant meshlets & grass live without restarting, and caches the result under [b]Data\F4SE\Plugins\CommonwealthShaders\NaniteCache\[/b]. Subsequent launches load straight from cache with zero waiting.
+[size=5][color=#42FA60][b]✦ BUILT-IN DISTANT WORLD BAKER (ZERO .EXE)[/b][/color][/size]
+[b][color=#42FA60]Offline baking is NOT required — and no external .exe is needed![/color][/b] The distant mesh & grass Cluster DAG baker is built directly into [b]CommonwealthShaders.dll[/b]. Inside the game, simply press [b]Shift+F2[/b] → [b]Scene Engine[/b] and click [b]Rebake distant cache[/b] (or keep [b]DistantNaniteAutoBake[/b] enabled to bake automatically when entering a worldspace). It runs on a low-priority in-process background thread, inherits your live MO2/Vortex virtual filesystem directly, finishes in [b]a few seconds (typically ~5–15 s)[/b], hot-swaps the distant meshlets & grass live without restarting, and caches the result atomically under [b]Data\F4SE\Plugins\CommonwealthShaders\NaniteCache\[/b]. Subsequent launches load straight from cache with zero waiting.
 
-If you prefer to pre-bake caches offline (e.g., for large modlists, Wabbajack setups, or outputting into a dedicated MO2 mod folder), [b]CWMeshBaker.exe[/b] is located at [b]Data\F4SE\Plugins\CommonwealthShaders\CWMeshBaker.exe[/b] and supports direct CLI execution:
-[spoiler=Click to expand offline CWMeshBaker.exe CLI instructions]
+For modlist authors or Wabbajack builders who prefer to pre-bake caches offline without launching the game, an optional standalone CLI binary ([b]CWMeshBaker.exe[/b]) is available separately on [url=https://github.com/modred522/fallout4-community-shaders/releases][b]GitHub Releases[/b][/url]:
+[spoiler=Click to expand optional offline CLI instructions (GitHub Release only)]
 [b]Option A — Mod Organizer 2 (Offline, without launching the game):[/b]
 [code]CWMeshBaker.exe --data "C:\Games\Fallout 4\Data" --mo2-profile "C:\MO2\profiles\MyProfile" --mo2-mods "C:\MO2\mods" --mo2-overwrite "C:\MO2\overwrite" --output "C:\MO2\mods\Commonwealth Shaders Cache\F4SE\Plugins\CommonwealthShaders\NaniteCache" --world 0000003C --tagged --incremental[/code]
 
@@ -183,8 +183,8 @@ Want to author native PBR materials, 3D parallax terrain/objects, or physical gl
 [b]Why does the first launch wait on the main menu?[/b]
 Shaders compile once for your GPU/driver and are cached in [b]Data\CommonwealthShadersCache\[/b]. Subsequent launches are instant. To enter the game while compiling in the background, set [b]background_compilation = true[/b] under [b][shader_cache][/b] in [b]CommonwealthShaders.toml[/b].
 
-[b]Do I need to run CWMeshBaker.exe manually before playing?[/b]
-No! Offline baking is completely optional. Inside the game, just press [b]Shift+F2[/b] → [b]Scene Engine[/b] → [b]Rebake distant cache[/b] (or enable [b]DistantNaniteAutoBake[/b]) and it finishes in the background in ~5–10 seconds and hot-swaps live.
+[b]Do I need to run an offline baker tool before playing?[/b]
+No! The distant world baker is built right into [b]CommonwealthShaders.dll[/b] (zero [b].exe[/b] files in the main download). When you enter an exterior worldspace — or click [b]Shift+F2[/b] → [b]Scene Engine[/b] → [b]Rebake distant cache[/b] — it automatically bakes your active load order on a low-priority background thread in ~5–15 seconds and hot-swaps live.
 
 [b]DLSS / FSR / Frame Generation won't activate.[/b]
 Make sure (1) you installed the optional [b]Upscaling & Frame Generation Runtimes[/b] pack, (2) Fallout 4 is set to [b]Borderless Windowed[/b] mode (exclusive fullscreen falls back to TAA), and (3) no standalone Upscaling/FG mod is overriding it.
