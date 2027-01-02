@@ -98,6 +98,10 @@ namespace cs::engine
 		static void RebuildPrunedRoots(const std::unordered_map<const RE::NiAVObject*, RE::TESFormID>& a_cellRoots);
 		static void ClearPrunedRoots() noexcept;
 
+		// Lock-free instant invalidation safe from any thread (e.g. CellAttachDetachEvent::kPreDetach).
+		// Drops only the published atomic pointer; snapshot memory is retired safely on the render thread.
+		static void InvalidatePublishedSnapshot() noexcept;
+
 		// Immediate same-frame eviction callbacks invoked from OccluderScene hooks (Set3D / CellAttach / SetTransform).
 		static void EvictRefImmediate(const RE::TESObjectREFR* a_ref) noexcept;
 		static void EvictNodeImmediate(const RE::NiAVObject* a_node, bool a_evictGpuSlots) noexcept;

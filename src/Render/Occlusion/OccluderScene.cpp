@@ -75,6 +75,8 @@ namespace cs::engine
 		float g_activeSceneMinRadius = FLT_MAX;
 		// Starts set: the first sync walks whatever attached before it.
 		std::atomic<bool> g_rebuild{ true };
+		// Monotonic counter bumped on CellAttachDetachEvent::kPreDetach so Sync detects concurrent cell unloads.
+		std::atomic<std::uint64_t> g_cellDetachGen{ 0 };
 
 		[[nodiscard]] std::size_t ConsumerIndex(OccluderSceneConsumer a_consumer) noexcept
 		{
@@ -163,8 +165,15 @@ namespace cs::engine
 				const auto form = a_event.cell ? a_event.cell->GetFormID() : 0;
 				const auto type = a_event.type.get();
 				// Precombined art has no reference events; the cell walk covers it.
-				if (type == Type::kPostAttach || type == Type::kPreDetach)
+				if (type == Type::kPostAttach || type == Type::kPreDetach) {
+					if (type == Type::kPreDetach) {
+						// Cell 3D subtree is tearing down; immediately drop FrontEndSceneCuller's published
+						// pointer (lock-free, no heap free) so BuildSceneLists cannot observe stale cell roots.
+						g_cellDetachGen.fetch_add(1u, std::memory_order_release);
+						FrontEndSceneCuller::InvalidatePublishedSnapshot();
+					}
 					Enqueue(Event::kCell, type == Type::kPostAttach, form);
+				}
 				return RE::BSEventNotifyControl::kContinue;
 			}
 		};
@@ -371,6 +380,7 @@ namespace cs::engine
 				// The cut below the grid follows the grid, so it is applied at cull.
 				_policy = { .minOccluderRadius = a_policy.minOccluderRadius, .belowGridMargin = a_policy.belowGridMargin };
 				_frame = cs::render::profiling::FrameSequence();
+				const auto detachGenBefore = g_cellDetachGen.load(std::memory_order_acquire);
 				RetryReleases();
 
 				std::vector<QueuedEvent> events = std::exchange(_deferred, {});
@@ -388,8 +398,18 @@ namespace cs::engine
 					Apply(events);
 				PollPending();
 				UpdateCoverage();
-				if (StaticSceneRegistry::PublishSnapshot()) {
+				const bool registryChanged = StaticSceneRegistry::PublishSnapshot();
+				const bool needFrontEndRebuild =
+					registryChanged || _frontEndDirty || (detachGenBefore != _lastHandledDetachGen);
+				if (needFrontEndRebuild) {
 					FrontEndSceneCuller::RebuildPrunedRoots(_cellRoots);
+					if (g_cellDetachGen.load(std::memory_order_acquire) == detachGenBefore) {
+						_frontEndDirty = false;
+						_lastHandledDetachGen = detachGenBefore;
+					} else {
+						FrontEndSceneCuller::InvalidatePublishedSnapshot();
+						_frontEndDirty = true;
+					}
 				}
 				Publish();
 			}
@@ -404,6 +424,8 @@ namespace cs::engine
 				_cellRoots.clear();
 				_cellAncestors.clear();
 				_coverageDirty = false;
+				_frontEndDirty = false;
+				_lastHandledDetachGen = g_cellDetachGen.load(std::memory_order_acquire);
 				_deferred.clear();
 				_suspects.clear();
 				_giDirtyBounds.clear();
@@ -637,6 +659,7 @@ namespace cs::engine
 				const auto stamp = ++_stamp;
 				std::erase_if(_cellRoots, [&](const auto& a_entry) { return a_entry.second == a_cell; });
 				_coverageDirty = true;
+				_frontEndDirty = true;
 				if (a_attach)
 					WalkCell(a_cell);
 				Sweep(_byCell, a_cell, stamp, &Leaf::cell);
@@ -645,6 +668,7 @@ namespace cs::engine
 			void RefreshRef(RE::TESFormID a_ref, bool a_attach)
 			{
 				const auto stamp = ++_stamp;
+				_frontEndDirty = true;
 				if (a_attach)
 					WalkRef(a_ref);
 				Sweep(_byRef, a_ref, stamp, &Leaf::ref);
@@ -656,6 +680,7 @@ namespace cs::engine
 				const auto stamp = ++_stamp;
 				_cellRoots.clear();
 				_coverageDirty = true;
+				_frontEndDirty = true;
 				const auto* tes = RE::TES::GetSingleton();
 				if (const auto* grid = tes ? tes->gridCells : nullptr) {
 					for (std::uint32_t x = 0; x < grid->dimension; ++x) {
@@ -1247,6 +1272,8 @@ namespace cs::engine
 			std::unordered_map<const RE::NiAVObject*, RE::TESFormID> _cellRoots;
 			std::unordered_set<const RE::NiAVObject*> _cellAncestors;
 			bool _coverageDirty = true;
+			bool _frontEndDirty = false;
+			std::uint64_t _lastHandledDetachGen = 0;
 			std::array<std::vector<RE::BSGeometry*>, static_cast<std::size_t>(List::kCount)> _lists;
 			std::array<std::uint32_t, static_cast<std::size_t>(OccluderVerdictKind::kEngineOnly) + 1> _kinds{};
 			std::array<std::uint32_t, static_cast<std::size_t>(BatchFallback::kCount)> _fallbacks{};

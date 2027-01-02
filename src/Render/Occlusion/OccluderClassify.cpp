@@ -2,7 +2,13 @@
 
 #include "Render/Occlusion/OccluderPasses.h"
 
+#include <RE/B/BGSDestructibleObjectForm.h>
+#include <RE/D/DestructibleObjectData.h>
+#include <RE/T/TESBoundObject.h>
+#include <RE/T/TESFormUtil.h>
+
 #include <atomic>
+#include <cstring>
 #include <optional>
 
 namespace cs::engine
@@ -46,7 +52,13 @@ namespace cs::engine
 		[[nodiscard]] std::optional<OccluderReject> RejectOwner(const RE::BSGeometry& a_geometry) noexcept
 		{
 			const auto* owner = OwnerOf(a_geometry);
-			return owner && NeverOccludes(*owner) ? std::optional{ OccluderReject::kActor } : std::nullopt;
+			if (!owner)
+				return std::nullopt;
+			if (NeverOccludes(*owner))
+				return OccluderReject::kActor;
+			if (IsDestructibleRef(*owner))
+				return OccluderReject::kBsx;
+			return std::nullopt;
 		}
 
 		[[nodiscard]] std::optional<OccluderReject> RejectLighting(
@@ -78,14 +90,18 @@ namespace cs::engine
 				return owner;
 
 			const RE::BSFadeNode* fadeNode = nullptr;
-			for (RE::NiNode* parent = a_geometry.parent; parent && !fadeNode; parent = parent->parent)
-				fadeNode = parent->IsFadeNode();
+			for (const RE::NiAVObject* anc = &a_geometry; anc; anc = anc->parent) {
+				if (IsDestructionNode(*anc))
+					return OccluderReject::kBsx;
+				if (!fadeNode && anc != &a_geometry)
+					fadeNode = const_cast<RE::NiAVObject*>(anc)->IsFadeNode();
+			}
 			// FO4: only the REFR's root fade node carries userData, never leaf geometry.
-			if (fadeNode && fadeNode->userData) {
+			if (fadeNode) {
 				if (BsxAny(*fadeNode, BsxFlag::kRagdoll, BsxFlag::kDynamic, BsxFlag::kNeedsTransformUpdate,
 						BsxFlag::kMagicShaderParticles, BsxFlag::kBreakable, BsxFlag::kSearchedBreakable))
 					return OccluderReject::kBsx;
-				if (BsxAny(*fadeNode, BsxFlag::kAddon, BsxFlag::kLights)) {
+				if (fadeNode->userData && BsxAny(*fadeNode, BsxFlag::kAddon, BsxFlag::kLights)) {
 					// Phase G2s: controllerless kSTAT/kSCOL streetlamps and architecture carrying attached
 					// light/addon markers are rigid static geometry (Workshop/script edits caught by TrySuppress).
 					bool allowRigidStat = false;
@@ -154,6 +170,21 @@ namespace cs::engine
 	{
 		// Actors move every frame; accumulated probes would smear their parts.
 		return a_ref.GetFormType() == RE::ENUM_FORM_ID::kACHR;
+	}
+
+	bool IsDestructibleRef(const RE::TESObjectREFR& a_ref) noexcept
+	{
+		const auto* base = a_ref.GetObjectReference();
+		if (!base)
+			return false;
+		const auto* destr = base->As<RE::BGSDestructibleObjectForm>();
+		return destr && destr->data && destr->data->numStages > 0;
+	}
+
+	bool IsDestructionNode(const RE::NiAVObject& a_node) noexcept
+	{
+		const char* name = a_node.name.c_str();
+		return name && ::_stricmp(name, "DestructionNode") == 0;
 	}
 
 	OccluderVerdict ClassifyOccluder(

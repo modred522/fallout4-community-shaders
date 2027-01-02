@@ -59,13 +59,17 @@ namespace cs::engine
 
 		constexpr std::uint32_t kMaxForwardedUncovered = 16u;
 
+		constexpr std::uint8_t kRootFlagFadeNode = 1u << 0;
+		constexpr std::uint8_t kRootFlagGeometryLeaf = 1u << 1;
+		constexpr std::uint8_t kRootFlagMixedRoot = 1u << 2;
+
 		struct PrunedRootMeta
 		{
 			RE::NiPoint3 bakedTranslate{};
 			float bakedScale = 1.0f;
-			std::uint32_t forwardStart = 0;
-			std::uint8_t forwardCount = 0;  // 0 = 100% pruned; 1..4 = mixed subtree forwarding uncovered BSGeometry* leaves
-			std::uint8_t flags = 0;         // bit 0: isFadeNode, bit 1: isGeometryLeaf
+			std::uint16_t expectedChildCount = 0;      // NiNode::children.size() (non-null count) at bake time
+			std::uint16_t expectedChildHighWater = 0;  // NiNode::children.end_index() at bake time
+			std::uint8_t flags = 0;                    // bit 0: isFadeNode, bit 1: isGeometryLeaf, bit 2: isMixedRoot
 			mutable std::atomic<std::uint8_t> evicted{ 0 };
 		};
 
@@ -125,12 +129,47 @@ namespace cs::engine
 			}
 		};
 
+		struct PtrBloomSet
+		{
+			static constexpr std::size_t kBloomWords = 1024u;
+			static constexpr std::size_t kBloomBitMask = (kBloomWords * 64u) - 1u;
+			std::array<std::uint64_t, kBloomWords> bloom{};
+			std::unique_ptr<const RE::NiAVObject*[]> keys;
+			std::size_t mask = 0;
+			std::uint32_t count = 0;
+
+			[[nodiscard]] bool Contains(const RE::NiAVObject* a_ptr) const noexcept
+			{
+				if (!a_ptr || !keys)
+					return false;
+				const std::size_t h = PrunedHashTable::HashPtr(a_ptr);
+				const std::size_t b1 = h & kBloomBitMask;
+				if ((bloom[b1 >> 6u] & (1ULL << (b1 & 63u))) == 0ULL)
+					return false;
+				const std::size_t b2 = (h >> 16u) & kBloomBitMask;
+				if ((bloom[b2 >> 6u] & (1ULL << (b2 & 63u))) == 0ULL)
+					return false;
+				std::size_t idx = h & mask;
+				const auto* kArr = keys.get();
+				for (;;) {
+					const auto* k = kArr[idx];
+					if (k == a_ptr)
+						return true;
+					if (!k)
+						return false;
+					idx = (idx + 1u) & mask;
+				}
+			}
+		};
+
 		struct PrunedRootSnapshot
 		{
 			// Separate compact root table (512 KB, L2-resident for BypassPrevis/PreVis-OFF) from geom leaf table (PreVis-ON).
+			// Never stores raw child pointers to dereference later: mixed-root forwarding always walks the live NiNode tree
+			// and skips GPU-covered leaves via `geoms` / intermediate nodes via `coveredContainers` (pointer-equality only).
 			PrunedHashTable roots;
 			PrunedHashTable geoms;
-			std::vector<RE::NiAVObject*> forwardedChildren;
+			PtrBloomSet coveredContainers;
 			std::uint32_t rootCount = 0;
 			std::uint32_t mixedRootCount = 0;
 			std::uint32_t geomCount = 0;
@@ -260,27 +299,43 @@ namespace cs::engine
 				F::kSearchedBreakable);
 		}
 
+		template <class Fn>
+		void ForEachLiveChild(const RE::NiNode& a_node, Fn&& a_fn) noexcept
+		{
+			const auto* data = a_node.children.data();
+			if (!data)
+				return;
+			const auto endIdx = (std::min)(a_node.children.end_index(), a_node.children.capacity());
+			for (std::uint16_t i = 0u; i < endIdx; ++i) {
+				if (auto* child = data[i].get()) {
+					a_fn(*child);
+				}
+			}
+		}
+
 		struct PendingLeaf
 		{
 			const RE::NiAVObject* obj = nullptr;
 			RE::NiPoint3 translate{};
 			float scale = 1.0f;
-			std::uint32_t forwardStart = 0;
-			std::uint8_t forwardCount = 0;
+			std::uint16_t expectedChildCount = 0;
+			std::uint16_t expectedChildHighWater = 0;
 			std::uint8_t flags = 0;
 		};
 
 		// Recursively inspects a candidate subtree for:
-		//   1) Full pruning (0 uncovered geometries, >= 1 covered geometry, 0 unsafe nodes/controllers/BSX);
-		//   2) Mixed-subtree forwarding (1..4 safe uncovered BSGeometry* leaves + >= 1 covered geometry, 0 unsafe nodes):
-		//      replaces BSCullingGroup::Add(fadeNode) with Add(uncoveredLeaf_i) so covered opaque walls never enter
-		//      ProcessNodeCuller, CullingJob, DeferredPrePass, or 3x SunShadowAccum;
+		//   1) Full pruning (0 uncovered subtrees, >= 1 covered geometry, 0 unsafe nodes/controllers/BSX/destructibles);
+		//   2) Mixed-subtree live forwarding (1..16 uncovered subtrees + >= 1 covered geometry): records intermediate
+		//      NiNode* containers that hold covered leaves so BSCullingGroup_Add_Hook walks the LIVE NiNode tree
+		//      and skips covered leaves without ever caching/dereferencing raw child pointers;
 		//   3) Covered BSGeometry* leaf collection for PreVis-ON (BSPreCulledObjects::AddToCullingGroup).
-		void AnalyzeSubtreeForPruning(
+		// Returns true when this subtree contains at least one GPU-covered BSGeometry* leaf.
+		bool AnalyzeSubtreeForPruning(
 			RE::NiAVObject& a_node,
 			std::uint32_t a_depth,
 			std::vector<PendingLeaf>& a_coveredLeaves,
-			std::vector<RE::NiAVObject*>& a_uncoveredGeoms,
+			std::vector<const RE::NiAVObject*>& a_coveredContainers,
+			std::uint32_t& a_uncoveredSubtrees,
 			bool& a_unsafeStructure,
 			RootRejectReason& a_firstReject) noexcept
 		{
@@ -292,59 +347,58 @@ namespace cs::engine
 			if (a_depth > kMaxSubtreeDepth) {
 				a_unsafeStructure = true;
 				noteReject(RootRejectReason::kRttiOrType);
-				return;
+				return false;
 			}
 			if (a_node.GetAppCulled())
-				return;
+				return false;
 
-			// Lights and nested multibound containers (rooms/portals) are never pruned or forwarded as a unit.
-			if (a_node.IsLight() || (a_depth > 0u && a_node.IsMultiBoundNode())) {
+			// Lights, nested multibound containers (rooms/portals), and Havok DestructionNode hierarchies
+			// (e.g. Standpipe01 / road signs / mannequins) are never root-pruned.
+			if (a_node.IsLight() || (a_depth > 0u && a_node.IsMultiBoundNode()) || IsDestructionNode(a_node)) {
 				a_unsafeStructure = true;
-				noteReject(RootRejectReason::kRttiOrType);
-				return;
+				noteReject(IsDestructionNode(a_node) ? RootRejectReason::kBsxOrCtrl : RootRejectReason::kRttiOrType);
+				return false;
+			}
+
+			// Check disqualifying BSXFlags regardless of userData, plus owner NeverOccludes / BGSDestructibleObjectForm.
+			const bool hasDisqualifyingBsx = BsxHasDisqualifyingFlag(a_node);
+			bool hasDisqualifyingOwner = false;
+			if (a_node.userData) {
+				const auto* ref = reinterpret_cast<const RE::TESObjectREFR*>(a_node.userData);
+				hasDisqualifyingOwner = NeverOccludes(*ref) || IsDestructibleRef(*ref);
+			}
+			if (hasDisqualifyingBsx || hasDisqualifyingOwner) {
+				noteReject(RootRejectReason::kBsxOrCtrl);
+				a_unsafeStructure = true;
+				return false;
 			}
 
 			// Phase P5-B (C-6): When a rigid static root (a_depth == 0) contains a child subtree with controllers,
-			// switches, particles, lines, or dynamic BSX (e.g. a static building with a spinning fan/sign/steam),
-			// forward that child subtree intact to BSCullingGroup::Add instead of rejecting the entire static root!
-			// BSCullingGroup::Add traverses the forwarded child and all its descendants natively while all GPU-covered
-			// static wall siblings remain pruned.
-			const auto hasChildUnsafeTraits = [&]() noexcept {
-				if (a_node.controllers != nullptr ||
-					a_node.IsSwitchNode() ||
-					a_node.IsParticlesGeom() ||
-					a_node.IsParticleSystem() ||
-					a_node.IsLinesGeom()) {
-					return true;
-				}
-				if (a_node.userData) {
-					const auto* ref = reinterpret_cast<const RE::TESObjectREFR*>(a_node.userData);
-					if (NeverOccludes(*ref) || BsxHasDisqualifyingFlag(a_node))
-						return true;
-				}
-				return false;
-			};
-
-			if (hasChildUnsafeTraits()) {
-				const bool isBsxOrCtrl = a_node.controllers != nullptr || a_node.userData != 0;
-				noteReject(isBsxOrCtrl ? RootRejectReason::kBsxOrCtrl : RootRejectReason::kRttiOrType);
-				if (a_depth > 0u && a_uncoveredGeoms.size() < kMaxForwardedUncovered) {
-					a_uncoveredGeoms.push_back(&a_node);
-					return;
+			// switches, particles, or lines (e.g. a static building with a spinning fan/sign/steam),
+			// leave that child out of coveredContainers so ForwardLiveUncovered forwards it intact on the live tree.
+			if (a_node.controllers != nullptr ||
+				a_node.IsSwitchNode() ||
+				a_node.IsParticlesGeom() ||
+				a_node.IsParticleSystem() ||
+				a_node.IsLinesGeom()) {
+				noteReject(a_node.controllers != nullptr ? RootRejectReason::kBsxOrCtrl : RootRejectReason::kRttiOrType);
+				if (a_depth > 0u && a_uncoveredSubtrees < kMaxForwardedUncovered) {
+					++a_uncoveredSubtrees;
+					return false;
 				}
 				a_unsafeStructure = true;
-				return;
+				return false;
 			}
 
 			if (auto* geom = a_node.IsGeometry()) {
 				if (geom->skinInstance != nullptr) {
 					noteReject(RootRejectReason::kBsxOrCtrl);
-					if (a_depth > 0u && a_uncoveredGeoms.size() < kMaxForwardedUncovered) {
-						a_uncoveredGeoms.push_back(geom);
-						return;
+					if (a_depth > 0u && a_uncoveredSubtrees < kMaxForwardedUncovered) {
+						++a_uncoveredSubtrees;
+						return false;
 					}
 					a_unsafeStructure = true;
-					return;
+					return false;
 				}
 				const auto* lighting = netimmerse_cast<const RE::BSLightingShaderProperty*>(walk::ShaderOf(*geom));
 				bool covered = false;
@@ -369,18 +423,18 @@ namespace cs::engine
 					a_coveredLeaves.push_back({ .obj = geom,
 						.translate = geom->world.translate,
 						.scale = geom->world.scale,
-						.flags = 2u });
-				} else {
-					a_uncoveredGeoms.push_back(geom);
+						.flags = kRootFlagGeometryLeaf });
+					return true;
 				}
-				return;
+				++a_uncoveredSubtrees;
+				return false;
 			}
 
 			const auto* node = a_node.IsNode();
 			if (!node) {
 				a_unsafeStructure = true;
 				noteReject(RootRejectReason::kRttiOrType);
-				return;
+				return false;
 			}
 
 			// Allow only plain NiNode / BSFadeNode / BSNiNode hierarchy at root; specialized child nodes
@@ -389,22 +443,36 @@ namespace cs::engine
 				const std::string_view name{ rtti->name };
 				if (name != "NiNode" && name != "BSFadeNode" && name != "BSNiNode" && name != "BSMultiBoundNode") {
 					noteReject(RootRejectReason::kRttiOrType);
-					if (a_depth > 0u && a_uncoveredGeoms.size() < kMaxForwardedUncovered) {
-						a_uncoveredGeoms.push_back(&a_node);
-						return;
+					if (a_depth > 0u && a_uncoveredSubtrees < kMaxForwardedUncovered) {
+						++a_uncoveredSubtrees;
+						return false;
 					}
 					a_unsafeStructure = true;
-					return;
+					return false;
 				}
 			}
 
-			for (const auto& child : node->children) {
-				if (child) {
-					AnalyzeSubtreeForPruning(*child, a_depth + 1u, a_coveredLeaves, a_uncoveredGeoms, a_unsafeStructure, a_firstReject);
-					if (a_unsafeStructure)
-						return;
+			bool anyCovered = false;
+			const std::uint32_t uncoveredBefore = a_uncoveredSubtrees;
+			ForEachLiveChild(*node, [&](RE::NiAVObject& a_child) {
+				if (a_unsafeStructure)
+					return;
+				if (AnalyzeSubtreeForPruning(a_child, a_depth + 1u, a_coveredLeaves, a_coveredContainers, a_uncoveredSubtrees, a_unsafeStructure, a_firstReject)) {
+					anyCovered = true;
+				}
+			});
+			if (a_unsafeStructure)
+				return false;
+
+			if (a_depth > 0u) {
+				if (anyCovered) {
+					a_coveredContainers.push_back(&a_node);
+				} else if (a_uncoveredSubtrees > uncoveredBefore) {
+					// Entire child node has zero GPU-covered leaves: ForwardLiveUncovered forwards it in 1 Add() call.
+					a_uncoveredSubtrees = uncoveredBefore + 1u;
 				}
 			}
+			return anyCovered;
 		}
 
 		// Collects active local frustum (spotlight) shadow spheres from ShadowSceneNode::shadowLights.
@@ -470,10 +538,9 @@ namespace cs::engine
 				return;
 			}
 			if (const auto* node = a_node.IsNode()) {
-				for (const auto& child : node->children) {
-					if (child)
-						EvictSubtreeGpuGeometries(*child, a_depth + 1u);
-				}
+				ForEachLiveChild(*node, [&](const RE::NiAVObject& a_child) {
+					EvictSubtreeGpuGeometries(a_child, a_depth + 1u);
+				});
 			}
 		}
 
@@ -819,9 +886,57 @@ namespace cs::engine
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
 
-		// Hook 3: BSCullingGroup::Add — O(1) L2-cache-hot front-end skip & mixed-subtree forwarding.
+		// Hook 3: BSCullingGroup::Add — O(1) L2-cache-hot front-end skip & live-tree mixed-subtree forwarding.
 		struct BSCullingGroup_Add_Hook
 		{
+			static void ForwardLiveUncovered(
+				RE::NiNode& a_node,
+				const PrunedRootSnapshot& a_snap,
+				RE::BSCullingGroup* a_cullingGroup,
+				std::uint32_t a_flags,
+				std::uint32_t a_depth) noexcept
+			{
+				const auto* data = a_node.children.data();
+				if (!data)
+					return;
+				const auto endIdx = (std::min)(a_node.children.end_index(), a_node.children.capacity());
+				for (std::uint16_t i = 0u; i < endIdx; ++i) {
+					auto* child = data[i].get();
+					if (!child || child->GetAppCulled())
+						continue;
+					if (auto* geom = child->IsGeometry()) {
+						if (const auto* gEntry = a_snap.geoms.Find(geom);
+							gEntry && gEntry->evicted.load(std::memory_order_relaxed) == 0u) {
+							const bool gDrifted =
+								std::fabs(geom->world.translate.x - gEntry->bakedTranslate.x) > 1e-2f ||
+								std::fabs(geom->world.translate.y - gEntry->bakedTranslate.y) > 1e-2f ||
+								std::fabs(geom->world.translate.z - gEntry->bakedTranslate.z) > 1e-2f ||
+								std::fabs(geom->world.scale - gEntry->bakedScale) > 1e-3f;
+							if (!gDrifted) {
+								continue;
+							}
+							if (gEntry->evicted.exchange(1u, std::memory_order_acq_rel) == 0u) {
+								GetState().runtimeDriftEvictions.fetch_add(1u, std::memory_order_relaxed);
+								StaticSceneRegistry::EvictGeometryImmediate(geom);
+							}
+						}
+						func(a_cullingGroup, geom, geom->worldBound, a_flags);
+						continue;
+					}
+					if (a_depth + 1u < kMaxSubtreeDepth &&
+						a_snap.coveredContainers.Contains(child) &&
+						child->controllers == nullptr &&
+						!child->IsSwitchNode() &&
+						!child->IsMultiBoundNode()) {
+						if (auto* subNode = child->IsNode()) {
+							ForwardLiveUncovered(*subNode, a_snap, a_cullingGroup, a_flags, a_depth + 1u);
+							continue;
+						}
+					}
+					func(a_cullingGroup, child, child->worldBound, a_flags);
+				}
+			}
+
 			static void thunk(
 				RE::BSCullingGroup* a_this,
 				RE::NiAVObject* a_object,
@@ -848,12 +963,13 @@ namespace cs::engine
 								EvictSubtreeGpuGeometries(*a_object);
 							}
 						} else {
-							const bool isFadeNode = (entry->flags & 1u) != 0u;
+							const bool isFadeNode = (entry->flags & kRootFlagFadeNode) != 0u;
+							const bool isMixedRoot = (entry->flags & kRootFlagMixedRoot) != 0u;
 							const float curFade = isFadeNode ? static_cast<const RE::BSFadeNode*>(a_object)->currentFade : 1.0f;
 							// Full prune: allow fade=0 (already invisible) and fade=1 (fully visible), protect only mid-fade (0, 1).
 							// Mixed forward: require curFade >= 0.999 so faded-out buildings don't draw uncovered windows.
 							const bool fadeUnsafe = isFadeNode &&
-							                        (entry->forwardCount > 0u ?
+							                        (isMixedRoot ?
 															(curFade < 0.999f) :
 															(curFade > 0.001f && curFade < 0.999f));
 							if (fadeUnsafe) {
@@ -861,19 +977,24 @@ namespace cs::engine
 							} else if (t_prune.spotlightCount > 0u &&
 									   OverlapsAnySpotlight(a_bound, t_prune.spotlights, t_prune.spotlightCount)) {
 								++t_prune.spotProt;
-							} else if (entry->forwardCount == 0u) {
-								++t_prune.pruned;
-								return;
-							} else {
-								// Mixed static building: forward ONLY the 1..4 uncovered BSGeometry* children (e.g. glass/decal)
-								// directly into BSCullingGroup, bypassing all GPU-covered walls & ProcessNodeCuller!
-								++t_prune.pruned;
-								const auto* fwd = snap->forwardedChildren.data() + entry->forwardStart;
-								for (std::uint8_t i = 0u; i < entry->forwardCount; ++i) {
-									if (auto* child = fwd[i]; child && !child->GetAppCulled()) {
-										func(a_this, child, child->worldBound, a_flags);
+							} else if (!isMixedRoot) {
+								if (auto* rootNode = a_object->IsNode()) {
+									if (rootNode->children.size() != entry->expectedChildCount ||
+										rootNode->children.end_index() != entry->expectedChildHighWater) {
+										// Live child attached/detached after snapshot (e.g. runtime decal/effect):
+										// walk live children so newly attached geometry draws while covered leaves stay pruned.
+										++t_prune.pruned;
+										ForwardLiveUncovered(*rootNode, *snap, a_this, a_flags, 0u);
+										return;
 									}
 								}
+								++t_prune.pruned;
+								return;
+							} else if (auto* rootNode = a_object->IsNode()) {
+								// Mixed static building: walk the LIVE NiNode children tree, skipping GPU-covered leaves
+								// via snap->geoms and forwarding live uncovered leaves/subtrees directly to BSCullingGroup!
+								++t_prune.pruned;
+								ForwardLiveUncovered(*rootNode, *snap, a_this, a_flags, 0u);
 								return;
 							}
 						}
@@ -978,13 +1099,13 @@ namespace cs::engine
 		acceptedRoots.reserve(32768u);
 		std::vector<PendingLeaf> acceptedGeoms;
 		acceptedGeoms.reserve(65536u);
-		std::vector<RE::NiAVObject*> forwardedPool;
-		forwardedPool.reserve(16384u);
+		std::vector<const RE::NiAVObject*> acceptedContainers;
+		acceptedContainers.reserve(8192u);
 
 		std::vector<PendingLeaf> tempLeaves;
 		tempLeaves.reserve(32u);
-		std::vector<RE::NiAVObject*> tempUncovered;
-		tempUncovered.reserve(16u);
+		std::vector<const RE::NiAVObject*> tempContainers;
+		tempContainers.reserve(16u);
 
 		std::uint32_t scanned = 0u;
 		std::uint32_t mixedRoots = 0u;
@@ -1000,58 +1121,67 @@ namespace cs::engine
 				return;
 			++scanned;
 			tempLeaves.clear();
-			tempUncovered.clear();
+			tempContainers.clear();
+			std::uint32_t uncoveredSubtrees = 0u;
 			bool unsafeStructure = false;
 			RootRejectReason reject = RootRejectReason::kNone;
-			AnalyzeSubtreeForPruning(*a_candidate, 0u, tempLeaves, tempUncovered, unsafeStructure, reject);
+			(void)AnalyzeSubtreeForPruning(*a_candidate, 0u, tempLeaves, tempContainers, uncoveredSubtrees, unsafeStructure, reject);
+
+			const auto* candNode = a_candidate->IsNode();
+			const std::uint16_t childCount = candNode ? candNode->children.size() : 0u;
+			const std::uint16_t childHighWater = candNode ? candNode->children.end_index() : 0u;
 
 			if (!unsafeStructure && !tempLeaves.empty()) {
-				// Register all covered BSGeometry* leaves into geomTable for PreVis-ON O(1) leaf pruning.
+				// Register all covered BSGeometry* leaves into geomTable for PreVis-ON & live mixed-subtree pruning.
 				for (const auto& leaf : tempLeaves) {
 					acceptedGeoms.push_back(leaf);
 				}
 
-				const std::uint8_t rootFlags = (a_candidate->IsFadeNode() != nullptr ? 1u : 0u) |
-				                               (a_candidate->IsGeometry() != nullptr ? 2u : 0u);
-				if (tempUncovered.empty()) {
-					// 100% GPU-covered root: full front-end prune.
+				const std::uint8_t rootFlags = (a_candidate->IsFadeNode() != nullptr ? kRootFlagFadeNode : 0u) |
+				                               (a_candidate->IsGeometry() != nullptr ? kRootFlagGeometryLeaf : 0u);
+				if (uncoveredSubtrees == 0u) {
+					// 100% GPU-covered root: full front-end prune (plus coveredContainers in case a runtime decal attaches).
+					for (const auto* c : tempContainers) {
+						acceptedContainers.push_back(c);
+					}
 					acceptedRoots.push_back({ .obj = a_candidate,
 						.translate = a_candidate->world.translate,
 						.scale = a_candidate->world.scale,
-						.forwardStart = 0u,
-						.forwardCount = 0u,
+						.expectedChildCount = childCount,
+						.expectedChildHighWater = childHighWater,
 						.flags = rootFlags });
 					return;
 				}
-				if (tempUncovered.size() <= kMaxForwardedUncovered && a_candidate->IsNode() != nullptr) {
-					// Mixed static building (e.g. opaque walls + 1..4 glass/decal leaves): forward ONLY uncovered leaves!
-					const auto startIdx = static_cast<std::uint32_t>(forwardedPool.size());
-					for (auto* ug : tempUncovered)
-						forwardedPool.push_back(ug);
+				if (uncoveredSubtrees <= kMaxForwardedUncovered && candNode != nullptr) {
+					// Mixed static building (e.g. opaque walls + 1..16 uncovered leaves/subtrees):
+					// ForwardLiveUncovered walks the live tree skipping covered leaves/descending into coveredContainers.
+					for (const auto* c : tempContainers) {
+						acceptedContainers.push_back(c);
+					}
 					acceptedRoots.push_back({ .obj = a_candidate,
 						.translate = a_candidate->world.translate,
 						.scale = a_candidate->world.scale,
-						.forwardStart = startIdx,
-						.forwardCount = static_cast<std::uint8_t>(tempUncovered.size()),
-						.flags = rootFlags });
+						.expectedChildCount = childCount,
+						.expectedChildHighWater = childHighWater,
+						.flags = static_cast<std::uint8_t>(rootFlags | kRootFlagMixedRoot) });
 					++mixedRoots;
 					return;
 				}
 			}
 
-			if (!unsafeStructure && tempLeaves.empty() && tempUncovered.empty() && a_candidate->IsNode() != nullptr) {
+			if (!unsafeStructure && tempLeaves.empty() && uncoveredSubtrees == 0u && candNode != nullptr) {
 				// Provably empty rigid static container (0 geometries, 0 lights, 0 particles, 0 controllers, 0 BSX): safe to skip.
-				const std::uint8_t rootFlags = (a_candidate->IsFadeNode() != nullptr ? 1u : 0u);
+				const std::uint8_t rootFlags = (a_candidate->IsFadeNode() != nullptr ? kRootFlagFadeNode : 0u);
 				acceptedRoots.push_back({ .obj = a_candidate,
 					.translate = a_candidate->world.translate,
 					.scale = a_candidate->world.scale,
-					.forwardStart = 0u,
-					.forwardCount = 0u,
+					.expectedChildCount = childCount,
+					.expectedChildHighWater = childHighWater,
 					.flags = rootFlags });
 				return;
 			}
 
-			if (tempLeaves.empty() && tempUncovered.empty() && reject == RootRejectReason::kNone)
+			if (tempLeaves.empty() && uncoveredSubtrees == 0u && reject == RootRejectReason::kNone)
 				reject = RootRejectReason::kZeroGeom;
 			switch (reject) {
 			case RootRejectReason::kNotCovered:
@@ -1083,11 +1213,14 @@ namespace cs::engine
 			const auto* cellNode = rootObj->IsNode();
 			if (!cellNode)
 				continue;
-			const auto childCount = cellNode->children.size();
-			for (std::uint16_t j = 0u; j < childCount; ++j) {
+			const auto* cellData = cellNode->children.data();
+			if (!cellData)
+				continue;
+			const auto cellEnd = (std::min)(cellNode->children.end_index(), cellNode->children.capacity());
+			for (std::uint16_t j = 0u; j < cellEnd; ++j) {
 				if (j == 0u || j == 1u || j == 4u)
 					continue;
-				auto* subObj = cellNode->children[j].get();
+				auto* subObj = cellData[j].get();
 				if (!subObj || subObj->GetAppCulled())
 					continue;
 				auto* subNode = subObj->IsNode();
@@ -1097,20 +1230,19 @@ namespace cs::engine
 				}
 				if (j != 2u && j != 3u && j != 7u && j != 9u)
 					continue;
-				for (const auto& entryPtr : subNode->children) {
-					auto* obj = entryPtr.get();
-					if (!obj || obj->GetAppCulled())
-						continue;
-					if (auto* mb = obj->IsMultiBoundNode()) {
+				ForEachLiveChild(*subNode, [&](RE::NiAVObject& a_entry) {
+					if (a_entry.GetAppCulled())
+						return;
+					if (auto* mb = a_entry.IsMultiBoundNode()) {
 						// Exterior BSMultiBoundNode (j==3) or interior BSMultiBoundRoom (j==7):
 						// BuildSceneLists iterates direct children of the multibound/room container.
-						for (const auto& leafPtr : mb->children) {
-							evaluateCandidate(leafPtr.get());
-						}
+						ForEachLiveChild(*mb, [&](RE::NiAVObject& a_leaf) {
+							evaluateCandidate(&a_leaf);
+						});
 					} else {
-						evaluateCandidate(obj);
+						evaluateCandidate(&a_entry);
 					}
-				}
+				});
 			}
 		}
 
@@ -1149,10 +1281,41 @@ namespace cs::engine
 				auto& m = a_dst.meta[idx];
 				m.bakedTranslate = item.translate;
 				m.bakedScale = item.scale;
-				m.forwardStart = item.forwardStart;
-				m.forwardCount = item.forwardCount;
+				m.expectedChildCount = item.expectedChildCount;
+				m.expectedChildHighWater = item.expectedChildHighWater;
 				m.flags = item.flags;
 				m.evicted.store(0u, std::memory_order_relaxed);
+				++a_dst.count;
+			}
+		};
+
+		const auto populatePtrSet = [](PtrBloomSet& a_dst, const std::vector<const RE::NiAVObject*>& a_items) {
+			if (a_items.empty())
+				return;
+			const std::size_t capacity = std::max<std::size_t>(256u, std::bit_ceil(a_items.size() * 2u));
+			a_dst.bloom.fill(0ULL);
+			a_dst.keys = std::make_unique<const RE::NiAVObject*[]>(capacity);
+			a_dst.mask = capacity - 1u;
+			for (const auto* ptr : a_items) {
+				if (!ptr)
+					continue;
+				const std::size_t h = PrunedHashTable::HashPtr(ptr);
+				std::size_t idx = h & a_dst.mask;
+				bool dup = false;
+				while (a_dst.keys[idx]) {
+					if (a_dst.keys[idx] == ptr) {
+						dup = true;
+						break;
+					}
+					idx = (idx + 1u) & a_dst.mask;
+				}
+				if (dup)
+					continue;
+				const std::size_t b1 = h & PtrBloomSet::kBloomBitMask;
+				const std::size_t b2 = (h >> 16u) & PtrBloomSet::kBloomBitMask;
+				a_dst.bloom[b1 >> 6u] |= (1ULL << (b1 & 63u));
+				a_dst.bloom[b2 >> 6u] |= (1ULL << (b2 & 63u));
+				a_dst.keys[idx] = ptr;
 				++a_dst.count;
 			}
 		};
@@ -1160,7 +1323,7 @@ namespace cs::engine
 		auto next = std::make_unique<PrunedRootSnapshot>();
 		populateTable(next->roots, acceptedRoots);
 		populateTable(next->geoms, acceptedGeoms);
-		next->forwardedChildren = std::move(forwardedPool);
+		populatePtrSet(next->coveredContainers, acceptedContainers);
 		next->rootCount = next->roots.count;
 		next->mixedRootCount = mixedRoots;
 		next->geomCount = next->geoms.count;
@@ -1184,6 +1347,11 @@ namespace cs::engine
 		st.previousSnapshot = std::move(st.currentSnapshot);
 	}
 
+	void FrontEndSceneCuller::InvalidatePublishedSnapshot() noexcept
+	{
+		GetState().published.store(nullptr, std::memory_order_release);
+	}
+
 	namespace
 	{
 		void MarkSubtreeEvicted(const PrunedRootSnapshot& a_snap, const RE::NiAVObject& a_node, bool a_evictGpuSlots, std::uint32_t a_depth, bool& a_anyEvicted) noexcept
@@ -1201,10 +1369,9 @@ namespace cs::engine
 				}
 			}
 			if (const auto* node = a_node.IsNode()) {
-				for (const auto& child : node->children) {
-					if (child)
-						MarkSubtreeEvicted(a_snap, *child, a_evictGpuSlots, a_depth + 1u, a_anyEvicted);
-				}
+				ForEachLiveChild(*node, [&](const RE::NiAVObject& a_child) {
+					MarkSubtreeEvicted(a_snap, a_child, a_evictGpuSlots, a_depth + 1u, a_anyEvicted);
+				});
 			}
 		}
 	}

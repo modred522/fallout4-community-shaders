@@ -53,6 +53,12 @@ namespace cs::engine
 	// Whether a reference's geometry never occludes, whatever its flags.
 	[[nodiscard]] bool NeverOccludes(const RE::TESObjectREFR& a_ref) noexcept;
 
+	// Whether a reference's base object carries BGSDestructibleObjectForm stages (can swap/detach 3D at runtime).
+	[[nodiscard]] bool IsDestructibleRef(const RE::TESObjectREFR& a_ref) noexcept;
+
+	// Whether a scene-graph node is a Havok breakable "DestructionNode" container (e.g. Standpipe01/road signs).
+	[[nodiscard]] bool IsDestructionNode(const RE::NiAVObject& a_node) noexcept;
+
 	// Phase G1: When enabled, static architecture (kSTAT/kSCOL with zero NiTimeControllers) is no longer
 	// rejected as kMoving solely because Bethesda's NIF exporter left BSXFlags::kAnimated/kArticulated set.
 	// Strictly gated off by default until SceneEngine activates it.
