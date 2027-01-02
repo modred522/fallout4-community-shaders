@@ -52,27 +52,27 @@ Only 7 optional upper-altitude zenith cloud mask textures (in Data\Shaders\FO4\A
 - **File Name**：`Commonwealth Shaders`
 - **Version**：`1.0.0`（若已在 N 网发布 1.0.0 可发为 `1.0.1` 或直接替换隔离中的主文件）
 - **Archive**：`CommonwealthShaders_v1.0.0_<short_hash>.zip`（**0 个 `.exe` 文件**）
-- **File Description（可直接粘贴）**：
+- **File Description（可直接粘贴，224 / 255 字符）**：
   ```text
-  Complete GPL-3.0 open-license release in a single DLL with ZERO .exe files (live-tested on Fallout 4 AE 1.11.240 and OG 1.10.163; NG 1.10.984 is experimental/untested via Address Library). Includes all 30 signed-off visual & engine modules — including the GPU-driven Scene Engine with built-in in-process distant world/grass baker (replacing broken Precombines/Previs with live two-phase Hi-Z culling, GPU cluster batching & runtime Havok static compounding), opt-in live-toggle DXR 2.0 Ray Tracing (ReSTIR GI, SHaRC radiance cache, ReBLUR denoiser, hybrid SSRT->DXR reflections), refactored 3-tier Performance/High/Ultra presets, precompiled SM6.6 DX12/DXR shaders, procedural cloud/rain/water/puddle assets, creative film LUTs, built-in Shift+F2 bilingual panel, HighClouds, and weather packs. No ESP/ESM file. Mutually exclusive with official FO4CommunityShaders.dll and ENB.
+  Complete GPL-3.0 single-DLL release with ZERO .exe files (AE 1.11.240 & OG 1.10.163 verified; NG experimental). Includes GPU Scene Engine + built-in distant baker, opt-in live-toggle DXR 2.0, 3 presets & Shift+F2 UI. No ESP.
   ```
 
 ### Optional File 1（可选：内置超分与帧生成运行库）
 - **File Name**：`Upscaling and Frame Generation Runtimes`
 - **Version**：`1.0.0`
 - **Archive**：`CommonwealthShaders_UpscalingRuntimes_v1.0.0.zip`
-- **File Description（可直接粘贴）**：
+- **File Description（可直接粘贴，224 / 255 字符）**：
   ```text
-  Optional proprietary vendor SDK binaries required ONLY if you plan to enable Commonwealth Shaders' built-in NVIDIA DLSS / DLSS-G / Reflex or AMD FSR 3 / FSR 4 / Frame Generation (borderless windowed mode required). Includes NVIDIA Streamline, AMD FidelityFX, and Microsoft DX12 Agility SDK with all 7 original vendor license files verbatim. NOT required for TAA, DXR 2.0 Hardware Ray Tracing, or Scene Engine.
+  Optional vendor SDK DLLs required ONLY for built-in NVIDIA DLSS / DLSS-G / Reflex or AMD FSR 3 / FSR 4 / Frame Gen (borderless windowed required). Includes all 7 vendor licenses. NOT needed for TAA, DXR 2.0, or Scene Engine.
   ```
 
 ### Optional File 2（可选：NAC X 伴生无后处理补丁）
 - **File Name**：`NAC X Neutral PostFX (ESL Companion Patch)`
 - **Version**：`1.0.0`
 - **Archive**：`CommonwealthShaders_NACX_Neutral_PostFX_v1.0.0.zip`
-- **File Description（可直接粘贴）**：
+- **File Description（可直接粘贴，224 / 255 字符）**：
   ```text
-  For NAC X users only. ESL-flagged companion plugin (does not consume a full ESP slot) requiring Fallout4.esm, DLCCoast.esm, DLCNukaWorld.esm, and NAC.esp. Load AFTER NAC.esp to neutralize conflicting NAC X post-processing imagespaces and 2D lightning billboards while letting Commonwealth Shaders' built-in Weather\NAC.toml drive NAC X's full weather library cleanly.
+  For NAC X users only. ESL-flagged patch (no full ESP slot) requiring Fallout4, DLCCoast, DLCNukaWorld & NAC.esp. Load AFTER NAC.esp to remove conflicting post-FX and 2D lightning while Weather\NAC.toml drives NAC X weathers.
   ```
 
 ### Miscellaneous File（文档包：PBR 材质与玻璃制作参考文档）
@@ -80,9 +80,9 @@ Only 7 optional upper-altitude zenith cloud mask textures (in Data\Shaders\FO4\A
 - **Category on Nexus**：`Miscellaneous Files`
 - **Version**：`1.0.0`
 - **Archive**：`CommonwealthShaders_PBR_Asset_Guide_v1.0.0.zip`
-- **File Description（可直接粘贴）**：
+- **File Description（可直接粘贴，216 / 255 字符）**：
   ```text
-  Documentation pack for mod authors and texture creators (NOT needed for gameplay). Contains both English (PBR_ASSET_GUIDE.md) and Simplified Chinese (PBR_ASSET_GUIDE.zh-CN.md) technical guides for Commonwealth Shaders' Unified PBR pipeline: L0 vanilla normalization, L1 zero-JSON *_orm.dds / *_pbr.dds direct textures, L2 Data\PBRMaterials\*.json overrides (ClearCoat, Fuzz, Subsurface, 3D POM, glTF/UE channel remapping), and dual-pass physical glass (thin / solid / fabric).
+  Mod author reference pack (EN & ZH; NOT needed for gameplay). Covers Unified PBR (L0 vanilla, L1 *_orm.dds/*_pbr.dds, L2 Data\PBRMaterials\*.json: ClearCoat, Fuzz, SSS, 3D POM) and dual-pass physical glass authoring.
   ```
 
 ---
