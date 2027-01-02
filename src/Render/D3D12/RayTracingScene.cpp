@@ -10,6 +10,7 @@
 #include "lz4.h"
 
 #include <RE/A/Actor.h>
+#include <RE/B/BSDynamicTriShape.h>
 #include <RE/B/BSGeometry.h>
 #include <RE/B/BSGeometrySegmentData.h>
 #include <RE/B/BSMergeInstancedTriShape.h>
@@ -27,6 +28,7 @@
 #include <RE/T/TESObjectREFR.h>
 #include <RE/T/TESWorldSpace.h>
 
+#include <DirectXPackedVector.h>
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -41,9 +43,9 @@ namespace cs::render::d3d12
 
 		constexpr std::uint64_t kAlignAs = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT;
 		constexpr std::uint32_t kDefaultBonePaletteRows = 8192u;  // 2730 bones/frame (8192 * 16 B = 128 KiB; fits actors + skinned Power Armor frames)
-		constexpr float kMaxDynamicCellObjDistUnits = 2450.0f;    // 35 m radius for nearby kFURN / Power Armor / dynamic props
-		constexpr std::uint32_t kMaxDynamicCellObjects = 64u;
-		constexpr float kDynamicObjRescanMoveUnits = 210.0f;      // 3 m camera move triggers nearby cell dynamic object rescan
+		constexpr float kMaxDynamicCellObjDistUnits = 2800.0f;    // 40 m radius for uncovered dynamic furniture, containers, doors & props
+		constexpr std::uint32_t kMaxDynamicCellObjects = 384u;    // High cap (post-dedup, deduplicated compacted BLASes) prevents close door/cabinet shadow pop-in
+		constexpr float kDynamicObjRescanMoveUnits = 140.0f;      // 2 m camera move triggers nearby cell dynamic object rescan
 		constexpr float kMaxSnanInstanceDistUnits = 150000.0f;    // ~2.14 km skyline horizon
 		constexpr float kMinSnanSkylineRadiusUnits = 260.0f;      // ~3.7 m+ landmarks/buildings/towers
 		constexpr float kMinSnanAngularSize = 0.010f;             // radius / dist >= 0.010 rad (~0.57 deg)
@@ -159,7 +161,8 @@ namespace cs::render::d3d12
 			bool a_isMerge,
 			std::uint32_t a_slotIfMerge,
 			bool a_isAlpha,
-			bool a_isSkinned) noexcept
+			bool a_isSkinned,
+			std::uint64_t a_uniqueSalt = 0ull) noexcept
 		{
 			std::uint64_t h = 14695981039346656037ull;
 			auto mix = [&](std::uint64_t v) {
@@ -177,6 +180,9 @@ namespace cs::render::d3d12
 				(static_cast<std::uint64_t>(a_isSkinned) << 2));
 			if (a_isMerge) {
 				mix(a_slotIfMerge);
+			}
+			if (a_uniqueSalt != 0ull) {
+				mix(a_uniqueSalt);
 			}
 			return h != 0ull ? h : 1ull;
 		}
@@ -417,7 +423,7 @@ namespace cs::render::d3d12
 		// Exclude transparent overlays, ground leaf/debris decals, refraction/falloff glass, stencil portals,
 		// and non-Z-writing sheets that FO4 draws without writing opaque G-Buffer depth (matches OccluderScene.cpp:872).
 		// Without this filter, invisible/translucent helper planes become opaque ghost slabs in the TLAS!
-		[[nodiscard]] bool IsGeometryEligibleForRayTracing(const RE::BSGeometry& a_geom) noexcept
+		[[nodiscard]] bool IsGeometryEligibleForRayTracing(const RE::BSGeometry& a_geom, bool a_isActorContext = false) noexcept
 		{
 			if (IsAncestorAppCulled(a_geom)) {
 				return false;
@@ -459,33 +465,46 @@ namespace cs::render::d3d12
 			}
 			if (const auto* alphaProp = a_geom.GetAlphaProperty()) {
 				if (alphaProp->GetAlphaBlending()) {
-					return false;
+					// Fallout 4 vanilla & modded hair (LooksMenu / KS Hairdos / CustomHeadManager) commonly
+					// combines AlphaBlending + AlphaTesting (NiAlphaProperty flags 4845) with kZBufferWrite=true.
+					// Admit depth-writing alpha-tested actor hair/head attachments into the alpha-cutout TLAS
+					// while continuing to reject transparent world glass/effects and non-depth-writing wisps.
+					const bool allowActorHairAlpha =
+						a_isActorContext &&
+						(alphaProp->GetAlphaTesting() ||
+							lighting->flags.any(SF::kAlphaTest, SF::kHairTint));
+					if (!allowActorHairAlpha) {
+						return false;
+					}
 				}
 			}
 			return true;
 		}
 
-		void CollectActorGeometries(RE::NiAVObject* a_node, std::vector<RE::BSGeometry*>& a_out) noexcept
+		void CollectActorGeometries(
+			RE::NiAVObject* a_node,
+			std::vector<RE::BSGeometry*>& a_out,
+			bool a_isActorContext) noexcept
 		{
 			if (!a_node || a_node->GetAppCulled()) {
 				return;
 			}
 			if (auto* geom = a_node->IsGeometry()) {
-				if (geom->rendererData && IsGeometryEligibleForRayTracing(*geom)) {
+				if (geom->rendererData && IsGeometryEligibleForRayTracing(*geom, a_isActorContext)) {
 					a_out.push_back(geom);
 				}
 				return;
 			}
 			if (const auto* switchNode = a_node->IsSwitchNode()) {
 				if (auto* active = switchNode->GetActiveChild()) {
-					CollectActorGeometries(active, a_out);
+					CollectActorGeometries(active, a_out, a_isActorContext);
 				}
 				return;
 			}
 			if (auto* node = a_node->IsNode()) {
 				for (auto& child : node->children) {
 					if (child) {
-						CollectActorGeometries(child.get(), a_out);
+						CollectActorGeometries(child.get(), a_out, a_isActorContext);
 					}
 				}
 			}
@@ -1294,6 +1313,32 @@ namespace cs::render::d3d12
 			return;
 		}
 
+		auto hasUncoveredGeometry = [&](auto&& a_self, const RE::NiAVObject* a_n, std::uint32_t a_d) -> bool {
+			if (!a_n || a_d > 8u || a_n->GetAppCulled()) {
+				return false;
+			}
+			if (const auto* geom = const_cast<RE::NiAVObject*>(a_n)->IsGeometry()) {
+				if (!geom->rendererData) {
+					return false;
+				}
+				if (_staticGeomRefCount.contains(geom) || _extraLeaves.contains(geom)) {
+					return false;
+				}
+				return IsGeometryEligibleForRayTracing(*geom, /*a_isActorContext=*/false);
+			}
+			if (const auto* sw = const_cast<RE::NiAVObject*>(a_n)->IsSwitchNode()) {
+				return a_self(a_self, sw->GetActiveChild(), a_d + 1u);
+			}
+			if (const auto* node = const_cast<RE::NiAVObject*>(a_n)->IsNode()) {
+				for (const auto& ch : node->children) {
+					if (ch && a_self(a_self, ch.get(), a_d + 1u)) {
+						return true;
+					}
+				}
+			}
+			return false;
+		};
+
 		auto scanNode = [&](auto&& a_self, RE::NiAVObject* a_obj, std::uint32_t a_depth) -> void {
 			if (!a_obj || a_depth > 16u || a_obj->GetAppCulled()) {
 				return;
@@ -1315,7 +1360,9 @@ namespace cs::render::d3d12
 					ft == RE::ENUM_FORM_ID::kACTI ||
 					ft == RE::ENUM_FORM_ID::kDOOR ||
 					ft == RE::ENUM_FORM_ID::kWEAP ||
-					ft == RE::ENUM_FORM_ID::kMISC;
+					ft == RE::ENUM_FORM_ID::kMISC ||
+					ft == RE::ENUM_FORM_ID::kSTAT ||
+					ft == RE::ENUM_FORM_ID::kSCOL;
 				if (!isDynamicType) {
 					return;
 				}
@@ -1326,10 +1373,30 @@ namespace cs::render::d3d12
 				const float dz = pt.z - a_camPos.z;
 				const float d2 = dx * dx + dy * dy + dz * dz;
 				const float maxD = kMaxDynamicCellObjDistUnits + r;
-				if (d2 <= maxD * maxD) {
-					const bool forceShadow = (ft == RE::ENUM_FORM_ID::kFURN || ft == RE::ENUM_FORM_ID::kARMO);
-					_nearbyDynamicObjects.push_back({ RE::NiPointer<RE::NiAVObject>(a_obj), d2, forceShadow });
+				if (d2 > maxD * maxD) {
+					return;
 				}
+				const bool isSmallClutterType = (ft == RE::ENUM_FORM_ID::kMISC || ft == RE::ENUM_FORM_ID::kWEAP);
+				// Skip tiny distant clutter (< 20 cm beyond 8 m) before touching its subtree.
+				if (isSmallClutterType && r > 0.0f && r < 14.0f && d2 > (560.0f * 560.0f)) {
+					return;
+				}
+				// Pre-dedup BEFORE ranking/truncating so static-covered objects never steal dynamic slots
+				// from uncovered doors, filing cabinets, or animated/BSX furniture!
+				if (!hasUncoveredGeometry(hasUncoveredGeometry, a_obj, 0u)) {
+					return;
+				}
+				const float dist = std::sqrt(d2);
+				const float effRadius = (r > 1.0f) ? r : 24.0f;
+				const float effDist = (std::max)(dist - effRadius * 0.5f, 35.0f);
+				const float classWeight = isSmallClutterType ? ((r > 0.0f && r < 14.0f) ? 0.08f : 0.25f) : 1.0f;
+				const float sortScore = classWeight * (effRadius / effDist);
+				const bool forceShadow =
+					(ft == RE::ENUM_FORM_ID::kFURN ||
+						ft == RE::ENUM_FORM_ID::kARMO ||
+						ft == RE::ENUM_FORM_ID::kCONT ||
+						ft == RE::ENUM_FORM_ID::kDOOR);
+				_nearbyDynamicObjects.push_back({ RE::NiPointer<RE::NiAVObject>(a_obj), d2, sortScore, forceShadow });
 				return;
 			}
 			if (const auto* switchNode = a_obj->IsSwitchNode()) {
@@ -1357,14 +1424,17 @@ namespace cs::render::d3d12
 			}
 		}
 
-		std::ranges::sort(_nearbyDynamicObjects, [](const DynamicCellObject& a, const DynamicCellObject& b) {
-			if (a.forceShadowIfOpaque != b.forceShadowIfOpaque)
-				return a.forceShadowIfOpaque;
-			return a.distSq < b.distSq;
-		});
 		if (_nearbyDynamicObjects.size() > kMaxDynamicCellObjects) {
+			std::ranges::nth_element(_nearbyDynamicObjects,
+				_nearbyDynamicObjects.begin() + static_cast<std::ptrdiff_t>(kMaxDynamicCellObjects),
+				[](const DynamicCellObject& a, const DynamicCellObject& b) {
+					return a.sortScore > b.sortScore;
+				});
 			_nearbyDynamicObjects.resize(kMaxDynamicCellObjects);
 		}
+		std::ranges::sort(_nearbyDynamicObjects, [](const DynamicCellObject& a, const DynamicCellObject& b) {
+			return a.sortScore > b.sortScore;
+		});
 		_lastDynamicObjScanFrame = _frameCounter;
 		_lastDynamicObjScanPos = a_camPos;
 		_hasLastDynamicObjScanPos = true;
@@ -1376,7 +1446,7 @@ namespace cs::render::d3d12
 		const auto camPos = engine::CameraWorldOrigin(a_camera);
 
 		// Periodically refresh nearby non-actor dynamic cell refs (Power Armor kFURN frames, mannequins,
-		// armor racks, movable statics, doors/props skipped by OccluderWalk due to Flag::kSkinned or BSX flags).
+		// armor racks, movable statics, doors/containers/props skipped by OccluderWalk due to Flag::kSkinned or BSX flags).
 		bool needDynamicScan = !_hasLastDynamicObjScanPos || (_frameCounter >= _lastDynamicObjScanFrame + 15u);
 		if (!needDynamicScan) {
 			const float sdx = camPos.x - _lastDynamicObjScanPos.x;
@@ -1393,6 +1463,7 @@ namespace cs::render::d3d12
 			RE::NiAVObject* root = nullptr;
 			float distSq = 0.0f;
 			bool isPlayer = false;
+			bool isActor = false;
 			bool skipIfStaticCovered = false;
 			bool forceShadowIfOpaque = false;
 		};
@@ -1403,7 +1474,7 @@ namespace cs::render::d3d12
 
 		if (auto* player = RE::PlayerCharacter::GetSingleton()) {
 			if (auto* root = player->Get3D(false)) {
-				candidates.push_back({ root, 0.0f, true, false, false });
+				candidates.push_back({ root, 0.0f, true, true, false, false });
 				actorRoots.push_back(root);
 			}
 		}
@@ -1422,7 +1493,7 @@ namespace cs::render::d3d12
 				const float dz = root->worldBound.center.z - camPos.z;
 				const float d2 = dx * dx + dy * dy + dz * dz;
 				if (d2 <= maxDistSq) {
-					candidates.push_back({ root, d2, false, false, false });
+					candidates.push_back({ root, d2, false, true, false, false });
 					actorRoots.push_back(root);
 				}
 				return RE::BSContainer::ForEachResult::kContinue;
@@ -1438,7 +1509,7 @@ namespace cs::render::d3d12
 			candidates.resize(kMaxDynamicActors + 1u);
 		}
 
-		// Append nearby non-actor dynamic cell refs (e.g. Power Armor frames 0002079E, mannequins, containers),
+		// Append nearby non-actor dynamic cell refs (e.g. Power Armor frames 0002079E, filing cabinets, doors, mannequins),
 		// skipping any root already covered above by Player / HighActors.
 		for (const auto& obj : _nearbyDynamicObjects) {
 			if (!obj.root || obj.root->GetAppCulled()) {
@@ -1447,7 +1518,7 @@ namespace cs::render::d3d12
 			if (std::ranges::find(actorRoots, obj.root.get()) != actorRoots.end()) {
 				continue;
 			}
-			candidates.push_back({ obj.root.get(), obj.distSq, false, /*skipIfStaticCovered=*/true, obj.forceShadowIfOpaque });
+			candidates.push_back({ obj.root.get(), obj.distSq, false, false, /*skipIfStaticCovered=*/true, obj.forceShadowIfOpaque });
 		}
 
 		std::vector<RE::BSGeometry*> geoms;
@@ -1464,7 +1535,7 @@ namespace cs::render::d3d12
 				actorRoot->world.translate.z
 			};
 			geoms.clear();
-			CollectActorGeometries(actorRoot, geoms);
+			CollectActorGeometries(actorRoot, geoms, cand.isActor);
 			for (auto* geom : geoms) {
 				if (!geom || !geom->rendererData) {
 					continue;
@@ -1473,14 +1544,16 @@ namespace cs::render::d3d12
 					(_staticGeomRefCount.contains(geom) || _extraLeaves.contains(geom))) {
 					continue;
 				}
-				// Verify Stream 0 POSITION (bit 44) is present in tri->vertexBuffer!
-				// BSDynamicTriShape (face/head morph meshes) places POSITION in Stream 1 (dynamicData)
-				// while tri->vertexBuffer holds only Stream 0 UV/Normal/Skinning; reading it as Stream 0
-				// POSITION would decode normal/UV bytes as float16 positions and explode the BLAS.
+				// Verify Stream 0 vs Stream 1 POSITION layout (verified against f4_decomp f4g_141d2b8b0.cpp & f4g_141d2d580.cpp):
+				// Regular BSTriShape has VF_VERTEX (bit 44) set -> positions live in Stream 0 (tri->vertexBuffer).
+				// BSDynamicTriShape (FaceGen head/face/eyes/mouth/morphed hair) clears bit 44 and keeps morphed positions
+				// in CPU Stream 1 (BSDynamicTriShape::dynamicData, stride = ((vd >> 4) & 0xF) * 4), while Stream 0 in
+				// tri->vertexBuffer (BSGraphics::DynamicTriShape inherits BSGraphics::TriShape) still holds Normal/UV/Skinning!
+				auto* dynShape = geom->IsDynamicTriShape();
 				const std::uint64_t vdBits = geom->vertexDesc.desc;
-				if (geom->type == static_cast<std::uint8_t>(RE::BSGeometry::Type::kDynamicTriShape) ||
-					geom->IsDynamicTriShape() != nullptr ||
-					(vdBits & (1ull << 44)) == 0ull) {
+				const bool hasStream0Pos = (vdBits & (1ull << 44)) != 0ull;
+				const bool useDynamicPosStream = !hasStream0Pos;
+				if (useDynamicPosStream && !dynShape) {
 					continue;
 				}
 				const auto* tri = static_cast<const RE::BSGraphics::TriShape*>(geom->rendererData);
@@ -1503,6 +1576,20 @@ namespace cs::render::d3d12
 					continue;
 				}
 
+				// Stream 0 uses bit 54 (VF_FULLPREC) for float3 vs half4 positions.
+				// For BSDynamicTriShape (bit 44 == 0), FO4 reuses bit 54 as the Stream 1 position flag (verified in
+				// f4_decomp f4g_141d2d580.cpp ConvertBSDynamicTriShapeToBSTriShape & f4blk_141bc0000_3_o2.cpp
+				// UpdateDynamicPositions): Stream 1 dynamicData ALWAYS stores 8-byte XMHALF4 positions at vertex offset 0
+				// with stride ((vdBits >> 4) & 0xF) * 4 (extra bytes hold optional EyeData).
+				const bool halfPos = useDynamicPosStream ? true : !geom->vertexDesc.HasFlag(RE::BSGraphics::Vertex::VF_FULLPREC);
+				const std::uint32_t dynPosStride = static_cast<std::uint32_t>(((vdBits >> 4u) & 0xFu) << 2u);
+				if (useDynamicPosStream) {
+					if (dynPosStride < 8u ||
+						dynShape->dynamicDataSize < static_cast<std::uint64_t>(vertexCount) * dynPosStride) {
+						continue;
+					}
+				}
+
 				const int vHeap = engine::ResolveOccluderHeapSlot(*tri->vertexBuffer);
 				const int iHeap = engine::ResolveOccluderHeapSlot(*tri->indexBuffer);
 				if (vHeap < 0 || iHeap < 0) {
@@ -1522,29 +1609,39 @@ namespace cs::render::d3d12
 					(vdBits & (1ull << 50)) != 0ull &&  // VA_SKINNING in Stream 0
 					geom->vertexDesc.HasFlag(RE::BSGraphics::Vertex::VF_SKINNED);
 
-				const bool halfPos = !geom->vertexDesc.HasFlag(RE::BSGraphics::Vertex::VF_FULLPREC);
+				// For BSDynamicTriShape, force halfPos=true in Stream 0 pack job so CS_PackPosNormal reads at most 8 B
+				// (strictly <= stride >= 8 B) while real Stream 1 float3 positions overwrite posBuf via UploadCpuPositionsD3D12.
+				const bool packHalfPos = useDynamicPosStream ? true : halfPos;
 				const std::uint32_t heaps =
 					(static_cast<std::uint32_t>(vHeap) & 0xFu) |
 					((static_cast<std::uint32_t>(iHeap) & 0xFu) << 4u) |
-					(halfPos ? 0x1000u : 0u);
+					(packHalfPos ? 0x1000u : 0u);
 
 				const auto* alphaProp = geom->GetAlphaProperty();
-				const bool isAlpha = alphaProp != nullptr && alphaProp->GetAlphaTesting() && !alphaProp->GetAlphaBlending();
 				const auto* lighting = netimmerse_cast<const RE::BSLightingShaderProperty*>(geom->properties[1].get());
+				const bool isHairMat = lighting && lighting->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kHairTint);
+				const bool isAlpha =
+					(alphaProp != nullptr && alphaProp->GetAlphaTesting()) ||
+					(lighting && lighting->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kAlphaTest)) ||
+					(cand.isActor && isHairMat && alphaProp != nullptr && alphaProp->GetAlphaBlending());
 				const bool isTwoSided = lighting && lighting->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kTwoSided);
-				// Vanilla Power Armor furniture frames (0002079E, PAFrame01:0) omit sf1.kCastShadows in their NIF
-				// even though they are opaque solid metal hulls; keep opaque non-emissive kFURN/kARMO casting RT shadows
-				// while preserving kRtMaskNonShadowCaster on emissive lamp globes/shades.
+				// Vanilla Power Armor furniture frames (0002079E, PAFrame01:0), doors/containers, and third-party
+				// actor hair/head ports sometimes omit sf1.kCastShadows in their NIF even though they are solid/alpha-tested
+				// non-emissive hulls; keep them shadow-casting while preserving kRtMaskNonShadowCaster on emissive lamp globes.
 				const bool isEmissiveProp = lighting && lighting->flags.any(
 															RE::BSShaderProperty::EShaderPropertyFlag::kOwnEmit,
 															RE::BSShaderProperty::EShaderPropertyFlag::kGlowMap);
 				const bool castsShadows =
 					(lighting && lighting->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kCastShadows)) ||
+					(cand.isActor && !isEmissiveProp) ||
 					(cand.forceShadowIfOpaque && !isAlpha && !isEmissiveProp);
 
+				// Give each BSDynamicTriShape its own isolated rest allocation (uniqueSalt = dynShape pointer)
+				// so different actors sharing a base head Stream 0 buffer never overwrite each other's facial morphs!
+				const std::uint64_t uniqueSalt = useDynamicPosStream ? static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(dynShape)) : 0ull;
 				const std::uint64_t restKey = HashStaticAssetKey(
 					heaps, tri->vertexBuffer->dataOffset, tri->indexBuffer->dataOffset,
-					vertexCount, indexCount, stride, false, 0u, isAlpha, isSkinned);
+					vertexCount, indexCount, stride, false, 0u, isAlpha, isSkinned, uniqueSalt);
 
 				auto [ait, aInserted] = _assets.try_emplace(restKey);
 				auto& restAsset = ait->second;
@@ -1552,6 +1649,7 @@ namespace cs::render::d3d12
 					restAsset.isAlphaTest = isAlpha;
 					restAsset.isTwoSided = isTwoSided;
 					restAsset.isIndexed = true;
+					restAsset.requiresCpuPositions = useDynamicPosStream;
 					restAsset.layerKind = RtLayerKind::kDynamicActor;
 					restAsset.pendingPackJob.recordSlot = 0xFFFFFFFFu;
 					restAsset.pendingPackJob.vertexCount = vertexCount;
@@ -1566,7 +1664,7 @@ namespace cs::render::d3d12
 				} else if (restAsset.refCount == 0u && !restAsset.built) {
 					if (!restAsset.packedInRing) {
 						_pendingPackKeys.push_back(restKey);
-					} else if (!isSkinned) {
+					} else if (!isSkinned && !restAsset.requiresCpuPositions) {
 						_pendingBlasKeys.push_back(restKey);
 					}
 				}
@@ -1598,6 +1696,10 @@ namespace cs::render::d3d12
 					shape.geometry = geom;
 					shape.restAssetKey = restKey;
 					shape.isSkinned = isSkinned;
+					shape.isDynamicTriShape = useDynamicPosStream;
+					shape.dynPosUploaded = !useDynamicPosStream;
+					shape.lastDynFrameCount = UINT32_MAX;
+					shape.pendingDynPos3.clear();
 					shape.isPlayer = cand.isPlayer;
 					shape.isAlphaTest = isAlpha;
 					shape.isTwoSided = isTwoSided;
@@ -1609,6 +1711,38 @@ namespace cs::render::d3d12
 				}
 				shape.lastSeenFrame = _frameCounter;
 				shape.isPlayer = cand.isPlayer;
+
+				// Extract Stream 1 morphed positions from BSDynamicTriShape only on initial load or facial morph update!
+				if (useDynamicPosStream) {
+					const std::uint32_t dynFrame = dynShape->unk174;
+					if (!shape.dynPosUploaded || shape.lastDynFrameCount != dynFrame) {
+						const void* rawDyn = dynShape->LockDynamicData();
+						if (rawDyn && dynShape->dynamicDataSize >= static_cast<std::uint64_t>(vertexCount) * dynPosStride) {
+							const auto* bytes = static_cast<const std::uint8_t*>(rawDyn);
+							shape.pendingDynPos3.resize(static_cast<std::size_t>(vertexCount) * 3u);
+							for (std::uint32_t vi = 0; vi < vertexCount; ++vi) {
+								const std::uint8_t* vp = bytes + static_cast<std::size_t>(vi) * dynPosStride;
+								// BSDynamicTriShape Stream 1 positions are always XMHALF4 (verified against f4_decomp 0x141d2d580 & 0x141bc3540).
+								const auto* h = reinterpret_cast<const DirectX::PackedVector::HALF*>(vp);
+								float px = DirectX::PackedVector::XMConvertHalfToFloat(h[0]);
+								float py = DirectX::PackedVector::XMConvertHalfToFloat(h[1]);
+								float pz = DirectX::PackedVector::XMConvertHalfToFloat(h[2]);
+								if (!std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz) ||
+									std::fabs(px) > 4096.0f || std::fabs(py) > 4096.0f || std::fabs(pz) > 4096.0f) {
+									px = 0.0f;
+									py = 0.0f;
+									pz = 0.0f;
+								}
+								const std::size_t dstOff = static_cast<std::size_t>(vi) * 3u;
+								shape.pendingDynPos3[dstOff + 0u] = px;
+								shape.pendingDynPos3[dstOff + 1u] = py;
+								shape.pendingDynPos3[dstOff + 2u] = pz;
+							}
+							shape.lastDynFrameCount = dynFrame;
+						}
+						dynShape->UnlockDynamicData();
+					}
+				}
 
 				if (isSkinned) {
 					const std::uint32_t boneRows = validBoneCount * 3u;
@@ -2127,6 +2261,66 @@ namespace cs::render::d3d12
 		_pendingCompactions.swap(remaining);
 	}
 
+	void RayTracingScene::UploadDynamicShapePositionsD3D12(
+		ID3D12GraphicsCommandList4* a_list4,
+		std::uint32_t a_frameSlot) noexcept
+	{
+		if (_actorShapes.empty()) {
+			return;
+		}
+		std::vector<std::uint32_t> touchedChunks;
+		for (auto& [geom, shape] : _actorShapes) {
+			if (shape.lastSeenFrame != _frameCounter || !shape.isDynamicTriShape || shape.pendingDynPos3.empty()) {
+				continue;
+			}
+			const auto ait = _assets.find(shape.restAssetKey);
+			if (ait == _assets.end() || !ait->second.packedInRing || !ait->second.geoAlloc.Valid()) {
+				continue;
+			}
+			auto& restAsset = ait->second;
+			if (shape.pendingDynPos3.size() != static_cast<std::size_t>(restAsset.geoAlloc.vertexCount) * 3u) {
+				shape.pendingDynPos3.clear();
+				continue;
+			}
+			if (!_ring.UploadCpuPositionsD3D12(
+					a_list4, a_frameSlot, restAsset.geoAlloc, shape.pendingDynPos3.data(), /*a_deferFinalTransition=*/true)) {
+				continue;
+			}
+			shape.pendingDynPos3.clear();
+			shape.dynPosUploaded = true;
+			const std::uint32_t chunkIdx = restAsset.geoAlloc.chunkIndex;
+			if (std::ranges::find(touchedChunks, chunkIdx) == touchedChunks.end()) {
+				touchedChunks.push_back(chunkIdx);
+			}
+			if (!shape.isSkinned) {
+				if (restAsset.blasBuffer) {
+					const std::uint64_t retire = _backend->NextRetireFenceValue();
+					_uncompactedBlasBytesTotal = (_uncompactedBlasBytesTotal >= restAsset.uncompactedBytes) ?
+					                                 (_uncompactedBlasBytesTotal - restAsset.uncompactedBytes) :
+					                                 0ull;
+					_compactedBlasBytesTotal = (_compactedBlasBytesTotal >= restAsset.compactedBytes) ?
+					                               (_compactedBlasBytesTotal - restAsset.compactedBytes) :
+					                               0ull;
+					if (restAsset.compacted && _compactedBlasCount > 0u) {
+						--_compactedBlasCount;
+					}
+					_backend->DeferredRelease().EnqueueObject(restAsset.blasBuffer.get(), retire);
+					restAsset.blasBuffer = nullptr;
+				}
+				restAsset.built = false;
+				restAsset.compacted = false;
+				restAsset.compactRequested = false;
+				_pendingBlasKeys.push_back(shape.restAssetKey);
+			}
+		}
+		for (const std::uint32_t chunkIdx : touchedChunks) {
+			_ring.TransitionChunk(
+				a_list4, chunkIdx,
+				D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+				D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		}
+	}
+
 	void RayTracingScene::BuildPendingBlasD3D12(
 		ID3D12GraphicsCommandList4* a_list4,
 		std::uint32_t a_frameSlot) noexcept
@@ -2498,6 +2692,9 @@ namespace cs::render::d3d12
 		// 1. Dispatch SM6.6 GPU skinning for all active skinned actor shapes whose rest geometry has arrived.
 		for (auto& [geom, shape] : _actorShapes) {
 			if (shape.lastSeenFrame != _frameCounter || !shape.isSkinned || shape.boneCount == 0u) {
+				continue;
+			}
+			if (shape.isDynamicTriShape && !shape.dynPosUploaded) {
 				continue;
 			}
 			const auto ait = _assets.find(shape.restAssetKey);
@@ -3203,7 +3400,7 @@ namespace cs::render::d3d12
 				extraTable ? extraTable->RecordView() : nullptr);
 			for (auto& [key, a] : newlyStaged) {
 				a->packedInRing = true;
-				if ((a->pendingPackJob.attrOffsetsAndFlags & kPackFlagSkinned) == 0u) {
+				if ((a->pendingPackJob.attrOffsetsAndFlags & kPackFlagSkinned) == 0u && !a->requiresCpuPositions) {
 					_pendingBlasKeys.push_back(key);
 				}
 			}
@@ -3232,6 +3429,7 @@ namespace cs::render::d3d12
 		ProcessCompactionsD3D12(a_list4);
 
 		a_timer.BeginScope(a_list4, a_timing, "D3D12::RT/BlasAndSkin");
+		UploadDynamicShapePositionsD3D12(a_list4, a_frameSlot);
 		BuildPendingBlasD3D12(a_list4, a_frameSlot);
 		UpdateDynamicActorsD3D12(a_list4, a_frameSlot);
 		a_timer.EndScope(a_list4, a_timing, "D3D12::RT/BlasAndSkin");

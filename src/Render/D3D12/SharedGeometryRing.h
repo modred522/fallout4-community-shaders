@@ -171,6 +171,15 @@ namespace cs::render::d3d12
 			const std::uint16_t* a_indices,
 			bool a_deferFinalTransition = false) noexcept;
 
+		// D3D12 side: overwrites only the float3 position slice of an existing geometry allocation
+		// (used for BSDynamicTriShape FaceGen heads/morph meshes whose Stream 1 positions live in CPU dynamicData).
+		[[nodiscard]] bool UploadCpuPositionsD3D12(
+			ID3D12GraphicsCommandList* a_list,
+			std::uint32_t a_frameSlot,
+			const GeometryPoolAllocation& a_dstAlloc,
+			const float* a_positions3,
+			bool a_deferFinalTransition = false) noexcept;
+
 		// Ensures a chunk's Pos/Attr/Idx buffers are in the requested D3D12 resource states (emits minimal barriers).
 		void TransitionChunk(
 			ID3D12GraphicsCommandList* a_list,

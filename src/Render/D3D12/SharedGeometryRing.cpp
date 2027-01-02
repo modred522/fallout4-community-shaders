@@ -777,6 +777,66 @@ namespace cs::render::d3d12
 		return true;
 	}
 
+	bool SharedGeometryRing::UploadCpuPositionsD3D12(
+		ID3D12GraphicsCommandList* a_list,
+		std::uint32_t a_frameSlot,
+		const GeometryPoolAllocation& a_dstAlloc,
+		const float* a_positions3,
+		bool a_deferFinalTransition) noexcept
+	{
+		if (!IsReady() || !a_list || !a_positions3 || !a_dstAlloc.Valid() || a_dstAlloc.chunkIndex >= _chunks.size()) {
+			return false;
+		}
+		auto& chunk = *_chunks[a_dstAlloc.chunkIndex];
+		if (!chunk.posBuf) {
+			return false;
+		}
+		(void)a_frameSlot;
+		const std::uint32_t posBytes = a_dstAlloc.vertexCount * 12u;
+		if (posBytes == 0u) {
+			return false;
+		}
+
+		auto* dev12 = _backend->GetD3D12Device();
+		D3D12_HEAP_PROPERTIES upHeap{};
+		upHeap.Type = D3D12_HEAP_TYPE_UPLOAD;
+		D3D12_RESOURCE_DESC upDesc{};
+		upDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+		upDesc.Width = (std::max<std::uint64_t>)(posBytes, 256u);
+		upDesc.Height = 1;
+		upDesc.DepthOrArraySize = 1;
+		upDesc.MipLevels = 1;
+		upDesc.SampleDesc.Count = 1;
+		upDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+
+		winrt::com_ptr<ID3D12Resource> staging;
+		if (FAILED(dev12->CreateCommittedResource(
+				&upHeap, D3D12_HEAP_FLAG_NONE, &upDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(staging.put())))) {
+			return false;
+		}
+		std::uint8_t* mapped = nullptr;
+		if (FAILED(staging->Map(0, nullptr, reinterpret_cast<void**>(&mapped))) || !mapped) {
+			return false;
+		}
+		std::memcpy(mapped, a_positions3, posBytes);
+		staging->Unmap(0, nullptr);
+
+		if (chunk.posState != D3D12_RESOURCE_STATE_COPY_DEST) {
+			const auto toCopy = MakeTransitionBarrier(chunk.posBuf.get(), chunk.posState, D3D12_RESOURCE_STATE_COPY_DEST);
+			a_list->ResourceBarrier(1, &toCopy);
+			chunk.posState = D3D12_RESOURCE_STATE_COPY_DEST;
+		}
+		a_list->CopyBufferRegion(chunk.posBuf.get(), static_cast<std::uint64_t>(a_dstAlloc.vertexBase) * 12ull, staging.get(), 0, posBytes);
+		if (!a_deferFinalTransition) {
+			const auto toSrv = MakeTransitionBarrier(chunk.posBuf.get(), chunk.posState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			a_list->ResourceBarrier(1, &toSrv);
+			chunk.posState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+		}
+
+		_backend->DeferredRelease().EnqueueObject(staging.get(), _backend->NextRetireFenceValue());
+		return true;
+	}
+
 	void SharedGeometryRing::SampleMaterialThumbD3D11(
 		ID3D11DeviceContext* a_context11,
 		ID3D11ShaderResourceView* a_diffuseSRV,

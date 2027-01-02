@@ -210,6 +210,7 @@ namespace cs::render::d3d12
 			bool isTwoSided = false;
 			bool isIndexed = true;
 			bool packedInRing = false;
+			bool requiresCpuPositions = false;
 			std::uint32_t refCount = 0;
 			std::uint64_t zeroRefSinceFrame = 0;
 			RtLayerKind layerKind = RtLayerKind::kStatic;
@@ -263,10 +264,14 @@ namespace cs::render::d3d12
 			std::uint32_t bonePaletteOffsetFloat4 = 0;
 			bool blasBuiltOnce = false;
 			bool isSkinned = false;
+			bool isDynamicTriShape = false;
+			bool dynPosUploaded = false;
 			bool isPlayer = false;
 			bool isAlphaTest = false;
 			bool isTwoSided = false;
 			bool castsShadows = true;
+			std::uint32_t lastDynFrameCount = UINT32_MAX;
+			std::vector<float> pendingDynPos3;
 			DirectX::XMFLOAT3 skinOrigin{ 0.0f, 0.0f, 0.0f };
 			float rigidTransform3x4[3][4]{};
 			std::uint64_t lastSeenFrame = 0;
@@ -353,6 +358,7 @@ namespace cs::render::d3d12
 		{
 			RE::NiPointer<RE::NiAVObject> root;
 			float distSq = 0.0f;
+			float sortScore = 0.0f;
 			bool forceShadowIfOpaque = false;
 		};
 
@@ -365,6 +371,7 @@ namespace cs::render::d3d12
 		void SyncSnanWorld(const SnanSceneDescriptor* a_snanInfo) noexcept;
 		void EvictStaleAssets() noexcept;
 		void ProcessCompactionsD3D12(ID3D12GraphicsCommandList4* a_list4) noexcept;
+		void UploadDynamicShapePositionsD3D12(ID3D12GraphicsCommandList4* a_list4, std::uint32_t a_frameSlot) noexcept;
 		void BuildPendingBlasD3D12(ID3D12GraphicsCommandList4* a_list4, std::uint32_t a_frameSlot) noexcept;
 		void UpdateDynamicActorsD3D12(ID3D12GraphicsCommandList4* a_list4, std::uint32_t a_frameSlot) noexcept;
 		void BuildTlasD3D12(
