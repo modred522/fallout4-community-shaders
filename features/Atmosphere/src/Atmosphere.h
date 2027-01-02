@@ -54,6 +54,11 @@ namespace cs::features
 		void DrawDebug() override;
 		bool ProducesTelemetry() const override { return true; }
 		void CollectTelemetry(cs::telemetry::Sink& a_sink) const override;
+		std::uint64_t EstimateVramBytes() const noexcept override
+		{
+			const std::uint64_t cloudBytes = _volumetricClouds ? _volumetricClouds->GetVramBytes() : 0ull;
+			return _allocatedVramBytes.load(std::memory_order_relaxed) + cloudBytes;
+		}
 		void WriteSharedData(cs::render::SharedFeatureDataCB& a_feature, cs::render::FO4SharedDataCB& a_fo4) override;
 		settings::LiveSettingsAccess* GetLiveSettings() override { return &_live; }
 		weather::Profiles* GetWeatherProfiles() override { return &_weather; }
@@ -218,6 +223,7 @@ namespace cs::features
 		static constexpr UINT kShaftsDepth = 64;
 		using BeerShadowCB = atmosphere::BeerShadowConstants;
 		bool EnsureShaftResources(ID3D11Device* a_device);
+		void UpdateFogVramBytes() noexcept;
 		void UpdateBeerShadowMap(ID3D11DeviceContext* a_context, const atmosphere::CloudFrameInputs* a_inputs);
 		std::unique_ptr<buffer::ConstantBuffer> _beerShadowCB;
 		std::unique_ptr<buffer::Texture2D> _beerShadowMap, _skyShadow;
@@ -366,6 +372,7 @@ namespace cs::features
 		bool _skyViewMoonFilled = false;
 		std::atomic_bool _produced{ false };
 		std::atomic<float> _physicalGroundIrradiance{ 0.0f };
+		std::atomic_uint64_t _allocatedVramBytes{ 0 };
 		std::uint64_t _frames = 0;
 	};
 }

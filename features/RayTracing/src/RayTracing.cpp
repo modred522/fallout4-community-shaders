@@ -19,6 +19,7 @@
 #include "Render/RenderExtents.h"
 #include "Render/RenderHooks.h"
 #include "Render/RendererContext.h"
+#include "Render/Scene/FrontEndSceneCuller.h"
 #include "Render/SharedData.h"
 #include "Render/SubstrateSlots.h"
 #include "Render/SunShadowLights.h"
@@ -193,6 +194,7 @@ namespace cs::features
 		scene_engine::VanillaEnginePerfHooks::SetDxrSunShadowActive(false);
 		cs::engine::ClearExternalSunCascades();
 		_denoiser.Shutdown(false);
+		_pendingCompositeFence12To11 = 0;
 		_lastOutputs = {};
 		_lastRtParams0 = { 0.0f, 0.0f, 0.0f, 0.0f };
 		_lastNeedPrevSceneColor = false;
@@ -419,6 +421,11 @@ namespace cs::features
 					a_context, cs::engine::ShaderStage::kCompute,
 					cs::render::kRtLocalShadowsSlot.first, 2, srvs);
 			}
+			// Phase P6-P1: When Stage 2 (GI/Reflections) is overlapping DeferredLightsImpl, defer t123/t46 binding
+			// to OnPreDeferredComposite (after fenceComposite) so D3D11 never holds SRVs while D3D12 writes UAVs!
+			if (_pendingCompositeFence12To11 != 0ull) {
+				return;
+			}
 		}
 
 		if (_lastOutputs.giProduced && _lastOutputs.giSrv) {
@@ -563,88 +570,173 @@ namespace cs::features
 		}
 
 		// 1. D3D11 prep (geometry packing + material thumbs + 32-byte SkyIBL copy + 5x5 CloudOcclusionCube readback) BEFORE the single JoinD3D11 fence!
-		rtScene.PrepareD3D11Sync(ctx, *camera, snanPtr);
-		_denoiser.PrepareD3D11Inputs(ctx, eff.EnableRtGi || eff.EnableRtReflections, sharedData.InInterior != 0u, &sunDirForCloud);
+		_pendingCompositeFence12To11 = 0;
+		{
+			const cs::engine::ScopedEngineCpuPhase prepPhase{ cs::engine::EngineCpuPhase::kRtPrepCpu };
+			rtScene.PrepareD3D11Sync(ctx, *camera, snanPtr);
+			_denoiser.PrepareD3D11Inputs(ctx, eff.EnableRtGi || eff.EnableRtReflections, sharedData.InInterior != 0u, &sunDirForCloud);
+		}
 		_lastNeedPrevSceneColor = eff.EnableRtGi || eff.EnableRtReflections;
 
-		// 2. SINGLE D3D12 COMMAND LIST BATCH (zero WDDM cross-context preemption; single JoinD3D11 + single 12->11 fence):
-		//    BLAS/SkinRefit/TLAS + SunCascadeDepth + SunShadows + LocalShadows + RadianceCache + RTGI + ReSTIR GI + Reflections
+		// 2. TWO-PHASE FENCE-PIPELINED D3D12 SUBMISSION (single JoinD3D11 Flush, zero extra allocator):
+		//    Stage 1 (list1): BLAS/SkinRefit/TLAS + SunCascadeDepth + SunShadows + LocalShadows -> Signal12To11(fenceShadows)
+		//                     so D3D11 DeferredLightsImpl starts immediately!
+		//    Stage 2 (list2): RadianceCache + RTGI + ReSTIR GI + Reflections + CopyPrevCanonDepth -> Signal12To11(fenceComposite)
+		//                     overlapped with D3D11 DeferredLightsImpl and awaited in OnPreDeferredComposite()!
 		render::d3d12::FrameCommandContext* frame = nullptr;
 		std::vector<render::d3d12::GpuTimingSample> completedSamples;
-		if (FAILED(backend.Queues().BeginFrameSlot(frame, render::d3d12::kDefaultGpuWaitTimeoutMs, &completedSamples)) ||
-			!frame || !frame->directList4) {
-			return;
-		}
-		if (!completedSamples.empty()) {
-			rtScene.HarvestTimings(completedSamples);
-			_denoiser.HarvestTimings(completedSamples);
-		}
-		backend.Descriptors().BeginFrameSlot(frame->slot);
+		{
+			const cs::engine::ScopedEngineCpuPhase waitPhase{ cs::engine::EngineCpuPhase::kRtFenceWaitCpu };
+			if (FAILED(backend.Queues().BeginFrameSlot(frame, render::d3d12::kDefaultGpuWaitTimeoutMs, &completedSamples)) ||
+				!frame || !frame->directList4) {
+				return;
+			}
+			if (!completedSamples.empty()) {
+				rtScene.HarvestTimings(completedSamples);
+				_denoiser.HarvestTimings(completedSamples);
+			}
+			backend.Descriptors().BeginFrameSlot(frame->slot);
 
-		if (FAILED(backend.JoinD3D11(render::d3d12::QueueType::kDirect)) ||
-			FAILED(frame->directAllocator->Reset()) ||
-			FAILED(frame->directList->Reset(frame->directAllocator.get(), nullptr))) {
-			return;
+			if (FAILED(backend.JoinD3D11(render::d3d12::QueueType::kDirect)) ||
+				FAILED(frame->directAllocator->Reset()) ||
+				FAILED(frame->directList->Reset(frame->directAllocator.get(), nullptr))) {
+				return;
+			}
 		}
 
 		auto* list4 = frame->directList4.get();
 		auto& timer = backend.GetGpuTimer();
-		timer.Begin(frame->directTiming, true);
-		timer.BeginScope(list4, frame->directTiming, "D3D12::RT/Frame");
+		const auto d1Debug = sceneEngine->GetDxrDebugMode();
+		const bool canSplitStage2 = (frame->directList4Stage2 != nullptr);
 
 		ray_tracing::RtPassOutputs outputs{};
+		ray_tracing::RtStageContext stageCtx{};
 		{
-			render::d3d12::InteropBatchScope batch(list4);
-			rtScene.RecordD3D12SceneUpdate(list4, frame->slot, *camera, snanPtr, batch, timer, frame->directTiming);
-			const auto d1Debug = sceneEngine->GetDxrDebugMode();
-			if (d1Debug != render::d3d12::RtDebugViewMode::kOff) {
-				rtScene.RecordD3D12DebugTrace(
-					list4, frame->slot, *camera, renderW, renderH, d1Debug, batch, timer, frame->directTiming);
+			const cs::engine::ScopedEngineCpuPhase recPhase{ cs::engine::EngineCpuPhase::kRtRecordCpu };
+
+			timer.Begin(frame->directTiming, true);
+			timer.BeginScope(list4, frame->directTiming, "D3D12::RT/Frame");
+
+			{
+				render::d3d12::InteropBatchScope batch1(list4);
+				rtScene.RecordD3D12SceneUpdate(list4, frame->slot, *camera, snanPtr, batch1, timer, frame->directTiming);
+				outputs = _denoiser.RecordShadowStage(
+					list4,
+					frame->slot,
+					rtScene,
+					*camera,
+					frameData,
+					sharedData,
+					fo4Data,
+					allocW,
+					allocH,
+					renderW,
+					renderH,
+					worldLights,
+					worldCones,
+					eff,
+					batch1,
+					timer,
+					frame->directTiming,
+					_reflGuardWeight,
+					canSplitStage2,
+					stageCtx);
+				if (!stageCtx.hasPendingStage2 && d1Debug != render::d3d12::RtDebugViewMode::kOff) {
+					rtScene.RecordD3D12DebugTrace(
+						list4, frame->slot, *camera, renderW, renderH, d1Debug, batch1, timer, frame->directTiming);
+				}
+				batch1.End();
 			}
-			outputs = _denoiser.RecordPasses(
-				list4,
-				frame->slot,
-				rtScene,
-				*camera,
-				frameData,
-				sharedData,
-				fo4Data,
-				allocW,
-				allocH,
-				renderW,
-				renderH,
-				worldLights,
-				worldCones,
-				eff,
-				batch,
-				timer,
-				frame->directTiming,
-				_reflGuardWeight);
-			batch.End();
-		}
 
-		timer.EndScope(list4, frame->directTiming, "D3D12::RT/Frame");
-		timer.Resolve(list4, frame->directTiming);
+			if (stageCtx.hasPendingStage2) {
+				// Submit Stage 1 and unblock D3D11 DeferredLightsImpl as soon as Shadows finish!
+				if (FAILED(list4->Close())) {
+					return;
+				}
+				ID3D12CommandList* lists1[]{ list4 };
+				backend.GetCommandQueue()->ExecuteCommandLists(1, lists1);
 
-		if (FAILED(list4->Close())) {
-			return;
-		}
-		ID3D12CommandList* lists[]{ list4 };
-		backend.GetCommandQueue()->ExecuteCommandLists(1, lists);
+				std::uint64_t fenceShadows12To11 = 0;
+				if (SUCCEEDED(backend.Queues().Signal12To11(render::d3d12::QueueType::kDirect, fenceShadows12To11))) {
+					(void)backend.D3D11WaitsForQueue(fenceShadows12To11);
+				}
 
-		std::uint64_t internalFence = 0;
-		std::uint64_t fence12To11 = 0;
-		if (FAILED(backend.TrySignalQueue12To11(fence12To11, &internalFence))) {
-			// Guard against premature allocator reset 3 frames later if ExecuteCommandLists already submitted.
-			if (SUCCEEDED(backend.Queues().SignalInternal(render::d3d12::QueueType::kDirect, internalFence))) {
+				// Record & submit Stage 2 (RadianceCache + RTGI + ReSTIR GI + Reflections) on the SAME directAllocator.
+				auto* list4Stage2 = frame->directList4Stage2.get();
+				if (FAILED(frame->directListStage2->Reset(frame->directAllocator.get(), nullptr))) {
+					// Stage 1 was already submitted; retire allocator safely on Stage 1 completion!
+					std::uint64_t internalFence = 0;
+					if (SUCCEEDED(backend.Queues().SignalInternal(render::d3d12::QueueType::kDirect, internalFence))) {
+						frame->completionInternalFence = internalFence;
+					}
+					return;
+				}
+				{
+					render::d3d12::InteropBatchScope batch2(list4Stage2);
+					_denoiser.RecordRadianceStage(
+						list4Stage2,
+						stageCtx,
+						outputs,
+						batch2,
+						timer,
+						frame->directTiming,
+						/*a_rebindRootAndSharedInputs=*/true);
+					if (d1Debug != render::d3d12::RtDebugViewMode::kOff) {
+						rtScene.RecordD3D12DebugTrace(
+							list4Stage2, frame->slot, *camera, renderW, renderH, d1Debug, batch2, timer, frame->directTiming);
+					}
+					batch2.End();
+				}
+				timer.EndScope(list4Stage2, frame->directTiming, "D3D12::RT/Frame");
+				timer.Resolve(list4Stage2, frame->directTiming);
+
+				if (FAILED(list4Stage2->Close())) {
+					std::uint64_t internalFence = 0;
+					if (SUCCEEDED(backend.Queues().SignalInternal(render::d3d12::QueueType::kDirect, internalFence))) {
+						frame->completionInternalFence = internalFence;
+					}
+					return;
+				}
+				ID3D12CommandList* lists2[]{ list4Stage2 };
+				backend.GetCommandQueue()->ExecuteCommandLists(1, lists2);
+
+				std::uint64_t internalFence = 0;
+				std::uint64_t fenceComposite12To11 = 0;
+				if (FAILED(backend.TrySignalQueue12To11(fenceComposite12To11, &internalFence))) {
+					if (SUCCEEDED(backend.Queues().SignalInternal(render::d3d12::QueueType::kDirect, internalFence))) {
+						frame->completionInternalFence = internalFence;
+					}
+					return;
+				}
 				frame->completionInternalFence = internalFence;
-			}
-			return;
-		}
-		frame->completionInternalFence = internalFence;
-		timer.Commit(frame->directTiming);
+				timer.Commit(frame->directTiming);
+				// Defer D3D11 wait for GI/Reflections until OnPreDeferredComposite so DeferredLightsImpl overlaps Stage 2!
+				_pendingCompositeFence12To11 = fenceComposite12To11;
+			} else {
+				timer.EndScope(list4, frame->directTiming, "D3D12::RT/Frame");
+				timer.Resolve(list4, frame->directTiming);
 
-		(void)backend.D3D11WaitsForQueue(fence12To11);
+				if (FAILED(list4->Close())) {
+					return;
+				}
+				ID3D12CommandList* lists[]{ list4 };
+				backend.GetCommandQueue()->ExecuteCommandLists(1, lists);
+
+				std::uint64_t internalFence = 0;
+				std::uint64_t fence12To11 = 0;
+				if (FAILED(backend.TrySignalQueue12To11(fence12To11, &internalFence))) {
+					// Guard against premature allocator reset 3 frames later if ExecuteCommandLists already submitted.
+					if (SUCCEEDED(backend.Queues().SignalInternal(render::d3d12::QueueType::kDirect, internalFence))) {
+						frame->completionInternalFence = internalFence;
+					}
+					return;
+				}
+				frame->completionInternalFence = internalFence;
+				timer.Commit(frame->directTiming);
+
+				(void)backend.D3D11WaitsForQueue(fence12To11);
+			}
+		}
 
 		_lastOutputs = outputs;
 
@@ -719,6 +811,10 @@ namespace cs::features
 	{
 		if (!_activeLastFrame.load(std::memory_order_relaxed))
 			return;
+		if (_pendingCompositeFence12To11 != 0ull) {
+			const std::uint64_t fence = std::exchange(_pendingCompositeFence12To11, 0ull);
+			(void)render::D3D12Backend::Get().D3D11WaitsForQueue(fence);
+		}
 		if (auto* ctx = cs::engine::GetImmediateContext()) {
 			BindDeferredOutputs(ctx, /*a_forComposite=*/true);
 			render::SetRayTracingSharedState(

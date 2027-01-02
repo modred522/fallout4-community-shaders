@@ -27,7 +27,7 @@ StaticPhysicsCompound = true
 OuterCellLazyPhysics = true
 DynamicVisibilityThrottle = true
 DistantNanite = true
-DistantNaniteD3D12 = false
+DistantNaniteD3D12 = true
 DistantNaniteShadows = true
 DistantNanitePixelError = 2.0
 DistantGrass = true
@@ -153,7 +153,7 @@ InteractiveRipples = true
 FluidRiverSurface = true
 FluidRiverOpticsFoam = true
 WaterSplashes = false
-AsyncComputeWaves = false
+AsyncComputeWaves = true
 
 [features.WetnessEffects]
 enabled = true

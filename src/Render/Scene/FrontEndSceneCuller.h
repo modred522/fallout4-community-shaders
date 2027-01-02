@@ -24,6 +24,11 @@ namespace cs::engine
 		kDeferredPrePass,
 		kDoZPrePass,
 		kDeferredLights,
+		kVanillaDeferredLights,
+		kLocalShadowRender,
+		kRtPrepCpu,
+		kRtFenceWaitCpu,
+		kRtRecordCpu,
 		kSunShadowAccum,
 		kSunShadowRender,
 		kDeferredComposite,
@@ -44,6 +49,11 @@ namespace cs::engine
 		double deferredPrePassMs = 0.0;
 		double doZPrePassMs = 0.0;
 		double deferredLightsMs = 0.0;
+		double vanillaDeferredLightsMs = 0.0;
+		double localShadowRenderMs = 0.0;
+		double rtPrepCpuMs = 0.0;
+		double rtFenceWaitCpuMs = 0.0;
+		double rtRecordCpuMs = 0.0;
 		double sunShadowAccumMs = 0.0;
 		double sunShadowRenderMs = 0.0;
 		double deferredCompositeMs = 0.0;

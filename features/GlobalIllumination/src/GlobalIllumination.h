@@ -47,6 +47,7 @@ namespace cs::features
 
 		bool ProducesTelemetry() const override { return true; }
 		void CollectTelemetry(cs::telemetry::Sink& a_sink) const override;
+		std::uint64_t EstimateVramBytes() const noexcept override { return _allocatedVramBytes.load(std::memory_order_relaxed); }
 		std::span<const FeatureDebugView> GetDebugViews() const noexcept override;
 		void SetDebugView(std::string_view a_view) noexcept override;
 
@@ -287,6 +288,7 @@ namespace cs::features
 		bool CompileShaders(std::string* a_error = nullptr);
 		bool CreateResources(ID3D11Device* a_device);
 		void ReleaseVoxelAndDdgiResources() noexcept;
+		void UpdateVramBytes() noexcept;
 		bool EnsureNearFieldResources(ID3D11Device* a_device, std::uint32_t a_renderW, std::uint32_t a_renderH);
 		void UpdateTerrainHeightmap(ID3D11DeviceContext* a_context);
 		bool UpdateSunShadowMap(ID3D11DeviceContext* a_context, const float (&a_camPos)[3], bool a_interior, bool a_hasSunShadows, bool a_forceRefresh);
@@ -321,6 +323,7 @@ namespace cs::features
 		std::atomic_uint64_t _ddgiUpdatesTotal{ 0u };
 		std::atomic_bool _interiorActive{ false };
 		std::atomic_bool _externalRtGiOverride{ false };
+		std::atomic_uint64_t _allocatedVramBytes{ 0 };
 
 		// Render thread only.
 		bool _activeLastFrame = false;

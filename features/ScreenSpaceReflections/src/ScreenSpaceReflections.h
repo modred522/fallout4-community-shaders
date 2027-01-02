@@ -45,6 +45,7 @@ namespace cs::features
 
 		bool ProducesTelemetry() const override { return true; }
 		void CollectTelemetry(cs::telemetry::Sink& a_sink) const override;
+		std::uint64_t EstimateVramBytes() const noexcept override { return _allocatedVramBytes.load(std::memory_order_relaxed); }
 		std::span<const FeatureDebugView> GetDebugViews() const noexcept override;
 		void SetDebugView(std::string_view a_view) noexcept override;
 
@@ -126,6 +127,7 @@ namespace cs::features
 		void ReleaseLocalHiZ() noexcept;
 		void ReleaseDeferredTargets() noexcept;
 		void ReleaseAllTargets() noexcept;
+		void UpdateVramBytes() noexcept;
 		void InvalidateHistory() noexcept;
 		void FillBaseConstants(
 			ssr::Constants& a_out,
@@ -207,6 +209,7 @@ namespace cs::features
 		std::atomic_bool _externalRtOverride{ false };
 		std::atomic_uint32_t _resetCount{ 0 };
 		std::atomic_uint32_t _debugView{ 0 };
+		std::atomic_uint64_t _allocatedVramBytes{ 0 };
 		std::atomic<PreviewMode> _previewMode{ PreviewMode::kOff };
 	};
 }

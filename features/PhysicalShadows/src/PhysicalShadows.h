@@ -50,6 +50,7 @@ namespace cs::features
 
 		bool ProducesTelemetry() const override { return true; }
 		void CollectTelemetry(cs::telemetry::Sink& a_sink) const override;
+		std::uint64_t EstimateVramBytes() const noexcept override { return _allocatedVramBytes.load(std::memory_order_relaxed); }
 		std::span<const FeatureDebugView> GetDebugViews() const noexcept override;
 		void SetDebugView(std::string_view a_view) noexcept override;
 		// Phase D2a: When DXR RT Sun Shadows takes ownership of t48 PhysicalShadowMask, skip D3D11 PCSS and free targets.
@@ -132,6 +133,8 @@ namespace cs::features
 		void DrawDebugOverlay();
 		bool CompileShaders(std::string* a_error = nullptr);
 		bool EnsureTargets(std::uint32_t a_width, std::uint32_t a_height);
+		void ReleaseTargets(bool a_alsoReleaseCascade2) noexcept;
+		void RefreshVramEstimate() noexcept;
 		FeatureDebugTexture GetMaskPreviewTexture() const;
 
 		settings::LiveSettings<physical_shadows::kSchema> _live;
@@ -150,6 +153,7 @@ namespace cs::features
 		std::atomic_uint32_t _uiDebugView{ 0 };
 		std::atomic_uint64_t _cachedC2Hits{ 0 };
 		std::atomic_uint64_t _cachedC2Refreshes{ 0 };
+		std::atomic_uint64_t _allocatedVramBytes{ 0 };
 
 		struct CachedCascade2State
 		{

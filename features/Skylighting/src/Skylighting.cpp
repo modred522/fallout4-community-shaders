@@ -283,6 +283,10 @@ namespace cs::features
 		a_device->GetImmediateContext(context.put());
 		ResetSkylighting(context.get());
 		_probesReady.store(true, std::memory_order_release);
+		const std::uint64_t probeVoxels = static_cast<std::uint64_t>(kProbeArrayDims[0]) * kProbeArrayDims[1] * kProbeArrayDims[2];
+		const std::uint64_t occBytes = 2ull * cs::engine::kOcclusionMapSize * cs::engine::kOcclusionMapSize * 2ull;
+		// RGBA16F (8B) + R8_UINT x2 (2B) + R32_UINT (4B) + R8_UNORM (1B) = 15 B/voxel (~120 MiB) + 2x occlusion maps (~1 MiB).
+		_allocatedVramBytes.store(probeVoxels * 15ull + occBytes, std::memory_order_relaxed);
 		CaptureLog->info("probe arrays: {}x{}x{} R16G16B16A16_FLOAT, R8_UINT x2, R32_UINT, R8_UNORM",
 			kProbeArrayDims[0], kProbeArrayDims[1], kProbeArrayDims[2]);
 	}

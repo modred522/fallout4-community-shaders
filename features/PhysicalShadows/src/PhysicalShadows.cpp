@@ -149,16 +149,55 @@ namespace cs::features
 			_tileFlags = CreateComputeTexture(tilesX, tilesY, DXGI_FORMAT_R8_UINT, "PhysicalShadows/TileFlags");
 			_allocWidth = a_width;
 			_allocHeight = a_height;
+			RefreshVramEstimate();
 			L->info("Allocated PhysicalShadows targets ({}x{}, tiles {}x{}).", a_width, a_height, tilesX, tilesY);
 			return true;
 		} catch (const std::exception& e) {
-			_shadowMask.reset();
-			_shadowMaskTemp.reset();
-			_tileFlags.reset();
-			_allocWidth = 0;
-			_allocHeight = 0;
+			ReleaseTargets(false);
 			CS_LOG_EVERY_MS(L, 2000, spdlog::level::err, "PhysicalShadows target allocation failed: {}", e.what());
 			return false;
+		}
+	}
+
+	void PhysicalShadows::RefreshVramEstimate() noexcept
+	{
+		std::uint64_t total = 0ull;
+		if (_shadowMask && _allocWidth > 0u && _allocHeight > 0u) {
+			const std::uint64_t px = static_cast<std::uint64_t>(_allocWidth) * static_cast<std::uint64_t>(_allocHeight);
+			total += px * 2ull;  // _shadowMask R8G8_UNORM
+			if (_shadowMaskTemp)
+				total += px * 2ull;  // _shadowMaskTemp R8G8_UNORM
+			if (_tileFlags)
+				total += static_cast<std::uint64_t>((_allocWidth + 7u) / 8u) * static_cast<std::uint64_t>((_allocHeight + 7u) / 8u);
+		}
+		if (_c2Cache.texture && _c2Cache.width > 0u && _c2Cache.height > 0u) {
+			const std::uint64_t bpp = (_c2Cache.format == DXGI_FORMAT_R16_TYPELESS || _c2Cache.format == DXGI_FORMAT_D16_UNORM || _c2Cache.format == DXGI_FORMAT_R16_UNORM) ? 2ull : 4ull;
+			total += static_cast<std::uint64_t>(_c2Cache.width) * static_cast<std::uint64_t>(_c2Cache.height) * bpp;
+		}
+		_allocatedVramBytes.store(total, std::memory_order_relaxed);
+	}
+
+	void PhysicalShadows::ReleaseTargets(bool a_alsoReleaseCascade2) noexcept
+	{
+		const bool hadMain = _shadowMask || _shadowMaskTemp || _tileFlags;
+		_shadowMask.reset();
+		_shadowMaskTemp.reset();
+		_tileFlags.reset();
+		_allocWidth = 0;
+		_allocHeight = 0;
+		if (a_alsoReleaseCascade2) {
+			if (_c2Cache.texture) {
+				_c2Cache.texture = nullptr;
+				_c2Cache.width = 0;
+				_c2Cache.height = 0;
+				_c2Cache.format = DXGI_FORMAT_UNKNOWN;
+			}
+			InvalidateCascade2Cache();
+		}
+		RefreshVramEstimate();
+		if (hadMain) {
+			L->info("PhysicalShadows: released idle sun shadow targets (externalRtOverride={}).",
+				_externalRtOverride.load(std::memory_order_acquire));
 		}
 	}
 
@@ -190,6 +229,7 @@ namespace cs::features
 			_c2Cache.format = DXGI_FORMAT_UNKNOWN;
 			_allocWidth = 0;
 			_allocHeight = 0;
+			RefreshVramEstimate();
 			try {
 				_sunShadowCB = std::make_unique<cs::buffer::ConstantBuffer>(cs::buffer::ConstantBufferDesc<SunShadowCB>());
 				_sunShadowCB->SetName("PhysicalShadows/SunShadow.CB");
@@ -269,6 +309,7 @@ namespace cs::features
 		_c2Cache.height = srcDesc.Height;
 		_c2Cache.format = srcDesc.Format;
 		_c2Cache.valid = false;
+		RefreshVramEstimate();
 		return true;
 	}
 
@@ -412,6 +453,7 @@ namespace cs::features
 				_c2Cache.width = 0;
 				_c2Cache.height = 0;
 				_c2Cache.format = DXGI_FORMAT_UNKNOWN;
+				RefreshVramEstimate();
 			}
 			InvalidateCascade2Cache();
 			return;
@@ -510,6 +552,12 @@ namespace cs::features
 	{
 		_producedThisFrame = false;
 		_activeLastFrame.store(false, std::memory_order_relaxed);
+		// Phase P6-P2: Under DXR external sun cascade bypass, PostSunShadowRender / Produce() is skipped completely;
+		// reclaim idle D3D11 PCSS targets & cached Cascade 2 here so toggling RT ON frees ~16-32 MiB immediately!
+		if (_externalRtOverride.load(std::memory_order_acquire) &&
+			(_shadowMask || _shadowMaskTemp || _tileFlags || _c2Cache.texture)) {
+			ReleaseTargets(true);
+		}
 		if (auto* context = cs::engine::GetImmediateContext()) {
 			// Bit 1 activates unified local spot/omni & character focus shadow filtering even in sunless interiors.
 			const std::uint32_t localBit = (IsEnabled() && IsHealthy() && _settings.LocalAndFocusShadows) ? 2u : 0u;
@@ -548,13 +596,8 @@ namespace cs::features
 			!_resourcesReady.load(std::memory_order_acquire) ||
 			!_shadersReady.load(std::memory_order_acquire) ||
 			!cs::render::IsSharedDataReady()) {
-			if (_externalRtOverride.load(std::memory_order_acquire) && (_shadowMask || _shadowMaskTemp || _tileFlags)) {
-				_shadowMask.reset();
-				_shadowMaskTemp.reset();
-				_tileFlags.reset();
-				_allocWidth = 0;
-				_allocHeight = 0;
-				InvalidateCascade2Cache();
+			if (_externalRtOverride.load(std::memory_order_acquire) && (_shadowMask || _shadowMaskTemp || _tileFlags || _c2Cache.texture)) {
+				ReleaseTargets(true);
 			}
 			markSkipped();
 			return;

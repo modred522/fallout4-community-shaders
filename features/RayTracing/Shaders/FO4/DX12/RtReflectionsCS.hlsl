@@ -110,12 +110,12 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 
 	RtHitSurface h = (RtHitSurface)0;
 
-	// DXR 2.0 REVERSED HYBRID TRACE: Fast 12-step screen-space depth march FIRST!
-	// Validated hits sample crisp textured HDR PrevSceneColor directly and SKIP DXR TLAS TraceRayInline (~50% fewer rays!)
-	// while also catching foreground non-TLAS objects (clutter, bottles, weapons, decals).
+	// DXR 2.0 REVERSED HYBRID TRACE: Roughness-graded screen-space depth march FIRST!
+	// Mirror/puddle surfaces (<0.18) get full 12-step march + 3 binary steps; glossy [0.18..0.38) uses lean 8 steps;
+	// rough (>=0.38) or distant (>85 m) surfaces skip SS pre-march and go straight to DXR TLAS (avoids wasted double-trace!).
 	float ssStartT = max(tMin, 1.5);
 	float ssMaxT = min(maxDist, 1400.0);
-	if (hasPrevColor && ssMaxT > ssStartT + 2.0 && roughness < 0.45 && dot(rayDir, geoN) > 0.04) {
+	if (hasPrevColor && ssMaxT > ssStartT + 2.0 && abs(viewPos.z) < 6000.0 && roughness < 0.38 && dot(rayDir, geoN) > 0.04) {
 		float3 origVS = AbsWorldToViewPos(g_cam, rayOrigin);
 		float3 dirVS = WorldDirToView(g_cam, rayDir);
 		int2 curMax = max(int2(g_cam.RenderAndPrevDims.xy) - 1, int2(0, 0));
@@ -124,10 +124,12 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 		float prevDiff = -1.0;
 		bool ssHit = false;
 		float ssHitT = 0.0;
+		uint ssSteps = (roughness < 0.18) ? 12u : 8u;
+		float invSsSteps = rcp(float(ssSteps));
 
-		[loop] for (uint si = 0u; si < 12u; ++si)
+		[loop] for (uint si = 0u; si < ssSteps; ++si)
 		{
-			float f = (float(si) + jitter) * (1.0 / 12.0);
+			float f = (float(si) + jitter) * invSsSteps;
 			float t = lerp(ssStartT, ssMaxT, f * f);
 			float3 pVS = origVS + dirVS * t;
 			float2 uvCur;

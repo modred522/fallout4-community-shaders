@@ -295,6 +295,7 @@ namespace cs::features::atmosphere
 		_cloudDetail32SRV = std::move(detail32);
 		_cloudProfileSRV = std::move(profile);
 		_cloudVolumesLoaded = true;
+		UpdateVramBytes();
 		L->info("Sky & Atmosphere: volumetric cloud DX10 DDS textures loaded (cloud_formation 256x256x128 RG8, cloud_shape_128 128^3 RGBA8, cloud_detail_32 32^3 R8, cloud_profile 64x256 RGBA8)");
 		return true;
 	}
@@ -459,7 +460,35 @@ namespace cs::features::atmosphere
 		DX::ThrowIfFailed(a_device->CreateBlendState(&blend, _blend.put()));
 		cs::render::annotation::SetName(_blend.get(), "Atmosphere/CloudComposite.Blend");
 		_pass.Create(a_device);
+		UpdateVramBytes();
 		return true;
+	}
+
+	void VolumetricClouds::UpdateVramBytes() noexcept
+	{
+		std::uint64_t total = 0ull;
+		if (_weather)
+			total += static_cast<std::uint64_t>(kWeatherSize) * kWeatherSize * 4ull;
+		if (_cloudCube)
+			total += static_cast<std::uint64_t>(kCloudCubeSize) * kCloudCubeSize * 6ull * 8ull * 4ull / 3ull;
+		if (_occlusionCube)
+			total += static_cast<std::uint64_t>(kOcclusionCubeSize) * kOcclusionCubeSize * 6ull * 2ull;
+		if (_cloud && _width > 0u && _height > 0u)
+			total += static_cast<std::uint64_t>(_width) * _height * (8ull + 4ull);
+		if (_history[0] && _historyWidth > 0u && _historyHeight > 0u)
+			total += static_cast<std::uint64_t>(_historyWidth) * _historyHeight * 2ull * (8ull + 4ull);
+		if (_lightningTrace)
+			total += static_cast<std::uint64_t>(_width) * _height * 2ull + static_cast<std::uint64_t>(_historyWidth) * _historyHeight * 4ull;
+		if (_cloudVolumesLoaded) {
+			// cloud_formation (256x256x128 RG8=16 MiB) + cloud_shape_128 (128^3 RGBA8=8 MiB) + cloud_detail_32 (32 KiB) + profile (64 KiB).
+			total += (256ull * 256ull * 128ull * 2ull) + (128ull * 128ull * 128ull * 4ull) + (32ull * 32ull * 32ull) + (64ull * 256ull * 4ull);
+		}
+		if (_highCloudsWidth > 0u) {
+			// 4 + 8 BC5 slices (1 B/px * 4/3 mips) when preloaded.
+			const std::uint64_t slices = _upperGenera ? (kHighCloudSlices + kUpperGeneraSlices) : kHighCloudSlices;
+			total += slices * static_cast<std::uint64_t>(_highCloudsWidth) * _highCloudsWidth * 4ull / 3ull;
+		}
+		_allocatedVramBytes.store(total, std::memory_order_relaxed);
 	}
 
 	// Builds the middle/high sheet weather map once on the GPU.
@@ -597,6 +626,7 @@ namespace cs::features::atmosphere
 		_lightningHistory[0].reset();
 		_lightningHistory[1].reset();
 		_lightningHistoryValid = false;
+		UpdateVramBytes();
 		L->info("Sky & Atmosphere: volumetric clouds traced at {}x{}, accumulated at {}x{} for {}x{}", width, height, historyWidth, historyHeight, a_width, a_height);
 		return _cloud && _depth && _history[0] && _history[1] && _historyDepth[0] && _historyDepth[1];
 	}
@@ -612,6 +642,7 @@ namespace cs::features::atmosphere
 			_lightningHistory[i] = cs::render::CreateComputeTexture(_historyWidth, _historyHeight, DXGI_FORMAT_R16_FLOAT, std::format("Atmosphere/CloudLightningHistory{}", i));
 		_lightningHistoryValid = false;
 		if (_lightningTrace && _lightningHistory[0] && _lightningHistory[1]) {
+			UpdateVramBytes();
 			L->info("Sky & Atmosphere: cloud lightning glow targets allocated ({}x{} trace, {}x{} history, R16F)", _width, _height, _historyWidth, _historyHeight);
 			return true;
 		}

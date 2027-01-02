@@ -265,12 +265,20 @@ namespace cs::features
 			_vbaoHistoryIndex = 0u;
 			_vbaoHistoryValid = false;
 			++_generation;
+			const auto totalBytes = static_cast<std::uint64_t>(
+				TextureBytes(_vbao.depthPyramid.texture) +
+				TextureBytes(_vbao.prevDepth) +
+				TextureBytes(_vbao.history[0]) +
+				TextureBytes(_vbao.history[1]) +
+				TextureBytes(_vbao.output));
+			_allocatedVramBytes.store(totalBytes, std::memory_order_relaxed);
 			_vbaoReady.store(true, std::memory_order_release);
 			L->info("Native FO4 VB-GTAO + Bent Normal resources ready (screen {}x{}, render {}x{}, work {}x{}, {:.2f} MB VRAM).",
 				a_screenW, a_screenH, a_renderW, a_renderH, workW, workH, ComputeAllocatedVRAMMB());
 			return true;
 		} catch (const std::exception& e) {
 			_failed = true;
+			_allocatedVramBytes.store(0ull, std::memory_order_relaxed);
 			L->error("Native VB-GTAO resource creation failed: {}", e.what());
 			return false;
 		}
@@ -280,13 +288,7 @@ namespace cs::features
 	{
 		if (!_vbaoReady.load(std::memory_order_acquire))
 			return 0.0;
-		const double bytes =
-			TextureBytes(_vbao.depthPyramid.texture) +
-			TextureBytes(_vbao.prevDepth) +
-			TextureBytes(_vbao.history[0]) +
-			TextureBytes(_vbao.history[1]) +
-			TextureBytes(_vbao.output);
-		return bytes / (1024.0 * 1024.0);
+		return static_cast<double>(_allocatedVramBytes.load(std::memory_order_relaxed)) / (1024.0 * 1024.0);
 	}
 
 	ScreenSpaceGI::SharedDepthPyramidView ScreenSpaceGI::GetSharedHalfDepthPyramid() const noexcept

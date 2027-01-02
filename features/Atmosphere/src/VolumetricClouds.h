@@ -140,8 +140,10 @@ namespace cs::features::atmosphere
 		bool ReloadShaders();
 
 		[[nodiscard]] bool HasCloudVolumes() const noexcept { return _cloudVolumesLoaded; }
+		[[nodiscard]] std::uint64_t GetVramBytes() const noexcept { return _allocatedVramBytes.load(std::memory_order_relaxed); }
 
 	private:
+		void UpdateVramBytes() noexcept;
 		bool CompileShaders();
 
 		static constexpr UINT kWeatherSize = 512;
@@ -251,5 +253,6 @@ namespace cs::features::atmosphere
 		winrt::com_ptr<ID3D11ShaderResourceView> _surfaceDepthSRV;
 		bool _surfaceDepthFresh = false;
 		bool _surfaceDepthFailed = false;  // logged once
+		std::atomic_uint64_t _allocatedVramBytes{ 0 };
 	};
 }

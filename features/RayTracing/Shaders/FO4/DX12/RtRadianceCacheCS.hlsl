@@ -137,7 +137,7 @@ RaytracingAccelerationStructure g_sceneTlas : register(t0, space0);
 				float3 leafSunOrigin = h.worldPos + ((ndl >= 0.0) ? h.worldNormal : -h.worldNormal) * 2.0 + sunDir * 2.0;
 				float leafHitT = -1.0;
 				float leafVis = TraceFoliageSunVisibility(q, g_sceneTlas, g_cam, instances, materials,
-					leafSunOrigin, sunDir, 1.0, min(g_cam.SunColorAndMaxDist.w, 60000.0), shadowMask, leafHitT);
+					leafSunOrigin, sunDir, 1.0, min(g_cam.SunColorAndMaxDist.w, 28000.0), shadowMask, leafHitT, false);
 				if (leafVis > 0.0) {
 					float3 leafSunTerm = (ndl >= 0.0) ?
 					                         (ndl * 1.0).xxx :

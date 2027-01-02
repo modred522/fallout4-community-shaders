@@ -1447,7 +1447,8 @@ namespace cs::render::d3d12
 
 		// Periodically refresh nearby non-actor dynamic cell refs (Power Armor kFURN frames, mannequins,
 		// armor racks, movable statics, doors/containers/props skipped by OccluderWalk due to Flag::kSkinned or BSX flags).
-		bool needDynamicScan = !_hasLastDynamicObjScanPos || (_frameCounter >= _lastDynamicObjScanFrame + 15u);
+		// Phase P6-P1: Steady-state scan every 30 frames (~0.5 s); camera movement > 3 m still triggers immediately!
+		bool needDynamicScan = !_hasLastDynamicObjScanPos || (_frameCounter >= _lastDynamicObjScanFrame + 30u);
 		if (!needDynamicScan) {
 			const float sdx = camPos.x - _lastDynamicObjScanPos.x;
 			const float sdy = camPos.y - _lastDynamicObjScanPos.y;
@@ -1458,19 +1459,17 @@ namespace cs::render::d3d12
 			RefreshNearbyDynamicCellObjects({ camPos.x, camPos.y, camPos.z });
 		}
 
-		struct DynamicRootCand
-		{
-			RE::NiAVObject* root = nullptr;
-			float distSq = 0.0f;
-			bool isPlayer = false;
-			bool isActor = false;
-			bool skipIfStaticCovered = false;
-			bool forceShadowIfOpaque = false;
-		};
-		std::vector<DynamicRootCand> candidates;
-		candidates.reserve(24u + _nearbyDynamicObjects.size());
-		std::vector<const RE::NiAVObject*> actorRoots;
-		actorRoots.reserve(24u);
+		// Phase P6-P1: Reuse persistent scratch vectors (0 per-frame heap allocations in steady state).
+		auto& candidates = _dynamicRootCandsScratch;
+		candidates.clear();
+		if (candidates.capacity() < 24u + _nearbyDynamicObjects.size()) {
+			candidates.reserve(24u + _nearbyDynamicObjects.size());
+		}
+		auto& actorRoots = _actorRootsScratch;
+		actorRoots.clear();
+		if (actorRoots.capacity() < 24u) {
+			actorRoots.reserve(24u);
+		}
 
 		if (auto* player = RE::PlayerCharacter::GetSingleton()) {
 			if (auto* root = player->Get3D(false)) {
@@ -1521,8 +1520,11 @@ namespace cs::render::d3d12
 			candidates.push_back({ obj.root.get(), obj.distSq, false, false, /*skipIfStaticCovered=*/true, obj.forceShadowIfOpaque });
 		}
 
-		std::vector<RE::BSGeometry*> geoms;
-		geoms.reserve(32);
+		auto& geoms = _actorGeomsScratch;
+		geoms.clear();
+		if (geoms.capacity() < 32u) {
+			geoms.reserve(32u);
+		}
 
 		for (const auto& cand : candidates) {
 			auto* actorRoot = cand.root;

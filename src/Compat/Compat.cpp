@@ -35,7 +35,8 @@ namespace cs::compat
 				case Source::kF4SEPlugin:
 					{
 						const auto found = std::ranges::find_if(plugins, [&](const ScannedPlugin& a_plugin) {
-							return cs::util::EqualsIgnoreCase(a_plugin.name, a_rule.identity.id);
+							return cs::util::EqualsIgnoreCase(a_plugin.name, a_rule.identity.id) ||
+							       cs::util::EqualsIgnoreCase(a_plugin.file.stem().string(), a_rule.identity.id);
 						});
 						if (found != plugins.end()) {
 							if (a_rule.exempt && a_rule.exempt(*found)) {

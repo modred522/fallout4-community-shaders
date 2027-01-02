@@ -1459,6 +1459,11 @@ namespace cs::engine
 		out.deferredPrePassMs = ema(EngineCpuPhase::kDeferredPrePass);
 		out.doZPrePassMs = ema(EngineCpuPhase::kDoZPrePass);
 		out.deferredLightsMs = ema(EngineCpuPhase::kDeferredLights);
+		out.vanillaDeferredLightsMs = ema(EngineCpuPhase::kVanillaDeferredLights);
+		out.localShadowRenderMs = ema(EngineCpuPhase::kLocalShadowRender);
+		out.rtPrepCpuMs = ema(EngineCpuPhase::kRtPrepCpu);
+		out.rtFenceWaitCpuMs = ema(EngineCpuPhase::kRtFenceWaitCpu);
+		out.rtRecordCpuMs = ema(EngineCpuPhase::kRtRecordCpu);
 		out.sunShadowAccumMs = ema(EngineCpuPhase::kSunShadowAccum);
 		out.sunShadowRenderMs = ema(EngineCpuPhase::kSunShadowRender);
 		out.deferredCompositeMs = ema(EngineCpuPhase::kDeferredComposite);

@@ -96,8 +96,28 @@ namespace cs::features
 		}
 		cs::render::annotation::SetName(_aerialShafts.get(), "Atmosphere/AerialShafts");
 		cs::render::annotation::SetName(_farFog.get(), "Atmosphere/FarFog");
+		UpdateFogVramBytes();
 		L->info("Sky & Atmosphere: crepuscular ray volumes allocated (BSM {}^2, frustum {}x{}x{})", kBsmSize, kShaftsWidth, kShaftsHeight, kShaftsDepth);
 		return true;
+	}
+
+	void Atmosphere::UpdateFogVramBytes() noexcept
+	{
+		// Base LUTs: transmittance(256x64x8) + multiScat(32x32x8) + skyView(192x108x2x8) + aerial(32^3x8) + skyFog(32^2x6x8x4/3).
+		std::uint64_t total = (256ull * 64ull + 32ull * 32ull + 192ull * 108ull * 2ull + 32ull * 32ull * 32ull) * 8ull;
+		if (_beerShadowMap)
+			total += static_cast<std::uint64_t>(kBsmSize) * kBsmSize * 8ull;
+		if (_skyShadow)
+			total += static_cast<std::uint64_t>(kShaftsWidth) * kShaftsHeight * 8ull;
+		if (_aerialShafts)
+			total += static_cast<std::uint64_t>(kShaftsWidth) * kShaftsHeight * kShaftsDepth * 8ull;
+		if (_farFog)
+			total += static_cast<std::uint64_t>(kShaftsWidth) * kShaftsHeight * kShaftsDepth * 8ull;
+		if (_integrated && _froxelDims[0] > 0u && _froxelDims[1] > 0u && _froxelDims[2] > 0u) {
+			// 3x RGBA16F froxel volumes (scattering[0], scattering[1], integrated).
+			total += 3ull * _froxelDims[0] * _froxelDims[1] * _froxelDims[2] * 8ull;
+		}
+		_allocatedVramBytes.store(total, std::memory_order_relaxed);
 	}
 
 	void Atmosphere::RenderFog()
@@ -276,6 +296,7 @@ namespace cs::features
 		cs::render::annotation::SetName(_integrated.get(), "Atmosphere/FroxelIntegrated");
 		_froxelDims = dims;
 		_froxelTile = tile;
+		UpdateFogVramBytes();
 		L->info("Sky & Atmosphere: froxel volume {}x{}x{} ({}-pixel tiles) for {}x{}", dims[0], dims[1], dims[2], tile, a_width, a_height);
 		return true;
 	}

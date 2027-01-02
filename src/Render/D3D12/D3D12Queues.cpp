@@ -265,6 +265,11 @@ namespace cs::render::d3d12
 				(void)f.directList->QueryInterface(IID_PPV_ARGS(f.directList4.put()));
 				SetD3D12ObjectName(f.directAllocator.get(), std::format("D3D12/Frame[{}].DirectAllocator", i));
 				SetD3D12ObjectName(f.directList.get(), std::format("D3D12/Frame[{}].DirectList", i));
+				if (SUCCEEDED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, f.directAllocator.get(), nullptr, IID_PPV_ARGS(f.directListStage2.put())))) {
+					(void)f.directListStage2->Close();
+					(void)f.directListStage2->QueryInterface(IID_PPV_ARGS(f.directList4Stage2.put()));
+					SetD3D12ObjectName(f.directListStage2.get(), std::format("D3D12/Frame[{}].DirectListStage2", i));
+				}
 				f.directTiming = _gpuTimer.Reserve(TimerQueueKind::kDirect);
 			}
 			if (FAILED(hr)) {
@@ -640,6 +645,8 @@ namespace cs::render::d3d12
 			(void)f.directAllocator.detach();
 			(void)f.directList.detach();
 			(void)f.directList4.detach();
+			(void)f.directListStage2.detach();
+			(void)f.directList4Stage2.detach();
 			(void)f.computeAllocator.detach();
 			(void)f.computeList.detach();
 			(void)f.computeList4.detach();

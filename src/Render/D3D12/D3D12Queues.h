@@ -43,6 +43,10 @@ namespace cs::render::d3d12
 		winrt::com_ptr<ID3D12CommandAllocator> directAllocator;
 		winrt::com_ptr<ID3D12GraphicsCommandList> directList;
 		winrt::com_ptr<ID3D12GraphicsCommandList4> directList4;
+		// Phase P6-P1: Second direct list sharing directAllocator for two-phase fence pipelining
+		// (Stage 1 shadows signal D3D11 early; Stage 2 GI/Reflections overlap vanilla DeferredLightsImpl).
+		winrt::com_ptr<ID3D12GraphicsCommandList> directListStage2;
+		winrt::com_ptr<ID3D12GraphicsCommandList4> directList4Stage2;
 		winrt::com_ptr<ID3D12CommandAllocator> computeAllocator;
 		winrt::com_ptr<ID3D12GraphicsCommandList> computeList;
 		winrt::com_ptr<ID3D12GraphicsCommandList4> computeList4;

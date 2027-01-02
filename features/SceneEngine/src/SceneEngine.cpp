@@ -888,6 +888,25 @@ namespace cs::features
 		}
 	}
 
+	std::uint64_t SceneEngine::EstimateVramBytes() const noexcept
+	{
+		const auto hiz = render::SharedHiZ::GetInfo();
+		const auto buckets = _materialBuckets.GetStats();
+		const auto shCache = _shadowPass.GetStats();
+		const auto nanite = _distantNanitePass.GetStats();
+		const auto grass = _distantGrassPass.GetStats();
+		const auto dxr = _rtScene.GetStats();
+		constexpr double kBytesPerMiB = 1024.0 * 1024.0;
+		std::uint64_t total = buckets.l2BytesUsed + shCache.cacheBytesUsed;
+		total += static_cast<std::uint64_t>((std::max)(0.0, nanite.gpuVramMiB + nanite.d3d12ExtraVramMiB + grass.gpuVramMiB + dxr.totalVramMiB) * kBytesPerMiB);
+		if (hiz.activeWidth > 0u && hiz.activeHeight > 0u) {
+			// Min + Max + PrevMax R32F mip chains (~3 pyramids x 4 B/px x 4/3).
+			const std::uint64_t pyramids = hiz.hasPrevMax ? 3ull : 2ull;
+			total += pyramids * static_cast<std::uint64_t>(hiz.activeWidth) * hiz.activeHeight * 4ull * 4ull / 3ull;
+		}
+		return total;
+	}
+
 	void SceneEngine::CollectTelemetry(telemetry::Sink& a_sink) const
 	{
 		const auto reg = engine::StaticSceneRegistry::GetStats();
@@ -1003,6 +1022,11 @@ namespace cs::features
 			.Field("engine_deferred_prepass_ms", cpuTimings.deferredPrePassMs)
 			.Field("engine_do_zprepass_ms", cpuTimings.doZPrePassMs)
 			.Field("engine_deferred_lights_ms", cpuTimings.deferredLightsMs)
+			.Field("engine_vanilla_deferred_lights_ms", cpuTimings.vanillaDeferredLightsMs)
+			.Field("engine_local_shadow_render_ms", cpuTimings.localShadowRenderMs)
+			.Field("engine_rt_prep_cpu_ms", cpuTimings.rtPrepCpuMs)
+			.Field("engine_rt_fence_wait_cpu_ms", cpuTimings.rtFenceWaitCpuMs)
+			.Field("engine_rt_record_cpu_ms", cpuTimings.rtRecordCpuMs)
 			.Field("engine_sun_shadow_accum_ms", cpuTimings.sunShadowAccumMs)
 			.Field("engine_sun_shadow_render_ms", cpuTimings.sunShadowRenderMs)
 			.Field("engine_deferred_composite_ms", cpuTimings.deferredCompositeMs)
@@ -1070,6 +1094,65 @@ namespace cs::features
 			.Field("p5c_v8_ring_batches", vPerf.v8RingBatches)
 			.Field("p5c_v8_ring_draws_packed", vPerf.v8RingDrawsPacked)
 			.Field("p5c_v8_zprepass_pscb_skips", vPerf.v8ZPrepassPsCbSkips);
+
+		// Phase P6-P2: Full per-feature CS VRAM ledger (explains vram_gov_other_mib live without guessing).
+		constexpr double kInvMiB = 1.0 / (1024.0 * 1024.0);
+		std::uint64_t totalCsVramBytes = 0ull;
+		double vramRt = 0.0, vramSe = 0.0, vramTs = 0.0, vramSky = 0.0, vramGi = 0.0;
+		double vramWet = 0.0, vramWater = 0.0, vramAtmo = 0.0, vramCube = 0.0;
+		double vramSsgi = 0.0, vramSsr = 0.0, vramPs = 0.0, vramPost = 0.0;
+		for (const auto* feat : FeatureManager::Get().GetRegisteredFeatures()) {
+			if (!feat)
+				continue;
+			const std::uint64_t bytes = feat->EstimateVramBytes();
+			totalCsVramBytes += bytes;
+			const double mib = static_cast<double>(bytes) * kInvMiB;
+			const auto name = feat->GetName();
+			if (name == "RayTracing")
+				vramRt = mib;
+			else if (name == "SceneEngine")
+				vramSe = mib;
+			else if (name == "TerrainShadows")
+				vramTs = mib;
+			else if (name == "Skylighting")
+				vramSky = mib;
+			else if (name == "GlobalIllumination")
+				vramGi = mib;
+			else if (name == "WetnessEffects")
+				vramWet = mib;
+			else if (name == "WaterEffects")
+				vramWater = mib;
+			else if (name == "Atmosphere")
+				vramAtmo = mib;
+			else if (name == "DynamicCubemaps")
+				vramCube = mib;
+			else if (name == "ScreenSpaceGI")
+				vramSsgi = mib;
+			else if (name == "ScreenSpaceReflections")
+				vramSsr = mib;
+			else if (name == "PhysicalShadows")
+				vramPs = mib;
+			else if (name == "PostProcessing")
+				vramPost = mib;
+		}
+		const double totalCsVramMiB = static_cast<double>(totalCsVramBytes) * kInvMiB;
+		const double unaccountedVramMiB = (std::max)(0.0, buckets.vramUsageMiB - vramGov.vanillaTexUsedMiB - totalCsVramMiB);
+		a_sink
+			.Field("vram_ledger_cs_mib", totalCsVramMiB)
+			.Field("vram_ledger_unaccounted_mib", unaccountedVramMiB)
+			.Field("vram_ledger_raytracing_mib", vramRt)
+			.Field("vram_ledger_scene_engine_mib", vramSe)
+			.Field("vram_ledger_terrain_shadows_mib", vramTs)
+			.Field("vram_ledger_skylighting_mib", vramSky)
+			.Field("vram_ledger_gi_mib", vramGi)
+			.Field("vram_ledger_wetness_mib", vramWet)
+			.Field("vram_ledger_water_mib", vramWater)
+			.Field("vram_ledger_atmosphere_mib", vramAtmo)
+			.Field("vram_ledger_cubemaps_mib", vramCube)
+			.Field("vram_ledger_ssgi_mib", vramSsgi)
+			.Field("vram_ledger_ssr_mib", vramSsr)
+			.Field("vram_ledger_physical_shadows_mib", vramPs)
+			.Field("vram_ledger_post_mib", vramPost);
 		render::profiling::CollectPassTimings(a_sink, *this);
 	}
 }

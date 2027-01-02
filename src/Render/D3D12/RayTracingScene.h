@@ -362,6 +362,16 @@ namespace cs::render::d3d12
 			bool forceShadowIfOpaque = false;
 		};
 
+		struct DynamicRootCand
+		{
+			RE::NiAVObject* root = nullptr;
+			float distSq = 0.0f;
+			bool isPlayer = false;
+			bool isActor = false;
+			bool skipIfStaticCovered = false;
+			bool forceShadowIfOpaque = false;
+		};
+
 		[[nodiscard]] bool ShouldAdmitBound(const RE::NiBound& a_bound) const noexcept;
 		void PromoteDeferredSlots() noexcept;
 		void SyncExtraLeaves() noexcept;
@@ -395,6 +405,9 @@ namespace cs::render::d3d12
 		std::unordered_map<const RE::BSGeometry*, std::uint32_t> _staticGeomRefCount;
 		std::unordered_map<const RE::BSGeometry*, ExtraLeafEntry> _extraLeaves;
 		std::vector<DynamicCellObject> _nearbyDynamicObjects;
+		std::vector<DynamicRootCand> _dynamicRootCandsScratch;
+		std::vector<const RE::NiAVObject*> _actorRootsScratch;
+		std::vector<RE::BSGeometry*> _actorGeomsScratch;
 		std::uint64_t _lastDynamicObjScanFrame = 0;
 		bool _hasLastDynamicObjScanPos = false;
 		DirectX::XMFLOAT3 _lastDynamicObjScanPos{ 0.0f, 0.0f, 0.0f };

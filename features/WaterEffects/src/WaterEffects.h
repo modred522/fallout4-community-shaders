@@ -77,6 +77,10 @@ namespace cs::features
 
 		bool ProducesTelemetry() const override { return true; }
 		void CollectTelemetry(cs::telemetry::Sink& a_sink) const override;
+		std::uint64_t EstimateVramBytes() const noexcept override
+		{
+			return _allocatedVramBytes.load(std::memory_order_relaxed) + _waveFftD3D12.GetVramBytes();
+		}
 		void WriteSharedData(render::SharedFeatureDataCB&, render::FO4SharedDataCB& a_fo4) override;
 		std::span<const FeatureDebugView> GetDebugViews() const noexcept override;
 		void SetDebugView(std::string_view a_view) noexcept override;
@@ -133,6 +137,7 @@ namespace cs::features
 		void UpdateWaves(ID3D11DeviceContext* a_context);
 		void UpdateHydroMap(ID3D11DeviceContext* a_context);
 		void UpdateRipples(ID3D11DeviceContext* a_context);
+		void UpdateVramBytes() noexcept;
 		void PushActorSplashEvent(float a_worldX, float a_worldY, float a_waterZ, float a_velX, float a_velY, float a_intensity, std::uint32_t a_seed);
 		void OnPreImagespace();
 
@@ -150,6 +155,7 @@ namespace cs::features
 		std::atomic_uint64_t _binds{ 0 };
 		std::atomic_uint64_t _debugFrames{ 0 };
 		std::atomic_uint64_t _debugDepthMissing{ 0 };
+		std::atomic_uint64_t _allocatedVramBytes{ 0 };
 		mutable std::atomic_bool _loggedVanillaShoreSuppress{ false };
 		mutable std::atomic_uint64_t _vanillaShoreSuppressed{ 0 };
 

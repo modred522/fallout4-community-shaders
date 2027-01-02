@@ -45,6 +45,7 @@ namespace cs::features
 		settings::LiveSettingsAccess* GetLiveSettings() override { return &_live; }
 		bool ProducesTelemetry() const override { return true; }
 		void CollectTelemetry(cs::telemetry::Sink&) const override;
+		std::uint64_t EstimateVramBytes() const noexcept override { return _allocatedVramBytes.load(std::memory_order_relaxed); }
 		std::span<const FeatureDebugView> GetDebugViews() const noexcept override;
 		void SetDebugView(std::string_view) noexcept override;
 		// Exposes the half-res 5-mip linear depth pyramid built at HookPriority::Early so
@@ -119,6 +120,7 @@ namespace cs::features
 		std::array<std::atomic<float>, 3> _origin{}, _previousOrigin{};
 		std::atomic<const char*> _resetReason{ "first_frame" };
 		std::atomic_uint32_t _resetCount{ 0 }, _binds{ 0 }, _repeats{ 0 };
+		std::atomic_uint64_t _allocatedVramBytes{ 0 };
 		UINT _generation{}, _lastFrame{};
 		UINT _vbaoHistoryIndex{}, _vbaoFrameIndex{};
 		bool _vbaoHistoryValid = false;

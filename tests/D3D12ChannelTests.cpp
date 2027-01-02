@@ -1940,6 +1940,37 @@ int main(int a_argc, char** a_argv)
 				}
 				return static_cast<std::uint16_t>(sign | (static_cast<std::uint32_t>(exp) << 10u) | (mant >> 13u));
 			};
+			const auto decodeUFloat = [](std::uint32_t a_raw, std::uint32_t a_mantBits) noexcept -> float {
+				const std::uint32_t mantMask = (1u << a_mantBits) - 1u;
+				const std::uint32_t exp = (a_raw >> a_mantBits) & 0x1Fu;
+				const std::uint32_t mant = a_raw & mantMask;
+				std::uint32_t bits = 0u;
+				if (exp == 0u) {
+					if (mant != 0u) {
+						std::uint32_t m = mant;
+						std::uint32_t e = 127u - 14u;
+						while ((m & (1u << a_mantBits)) == 0u) {
+							m <<= 1u;
+							--e;
+						}
+						bits = (e << 23u) | ((m & mantMask) << (23u - a_mantBits));
+					}
+				} else if (exp == 31u) {
+					bits = 0x7F800000u | (mant << (23u - a_mantBits));
+				} else {
+					bits = ((exp + (127u - 15u)) << 23u) | (mant << (23u - a_mantBits));
+				}
+				float out = 0.0f;
+				std::memcpy(&out, &bits, sizeof(out));
+				return out;
+			};
+			const auto decodeR11G11B10 = [&](std::uint32_t a_packed) noexcept -> std::array<float, 3> {
+				return {
+					decodeUFloat(a_packed & 0x7FFu, 6u),
+					decodeUFloat((a_packed >> 11u) & 0x7FFu, 6u),
+					decodeUFloat((a_packed >> 22u) & 0x3FFu, 5u)
+				};
+			};
 
 			// Local GPU resource registry so every single resource & persistent descriptor is cleanly retired.
 			std::vector<winrt::com_ptr<ID3D12Resource>> ownedRes12;
@@ -2318,7 +2349,7 @@ int main(int a_argc, char** a_argv)
 			auto* shLocalTags1 = makeSharedTex(kFullW, kFullH, DXGI_FORMAT_R16G16B16A16_UINT, "Dxr2/LocTags1");
 			auto* shLocalVis0 = makeSharedTex(kFullW, kFullH, DXGI_FORMAT_R8G8B8A8_UNORM, "Dxr2/LocVis0");
 			auto* shLocalVis1 = makeSharedTex(kFullW, kFullH, DXGI_FORMAT_R8G8B8A8_UNORM, "Dxr2/LocVis1");
-			auto* shGiOut = makeSharedTex(kHalfW, kHalfH, DXGI_FORMAT_R16G16B16A16_FLOAT, "Dxr2/GiOut");
+			auto* shGiOut = makeSharedTex(kHalfW, kHalfH, DXGI_FORMAT_R11G11B10_FLOAT, "Dxr2/GiOut");
 			auto* shReflOut = makeSharedTex(kHalfW, kHalfH, DXGI_FORMAT_R16G16B16A16_FLOAT, "Dxr2/ReflOut");
 			// Shared scratch textures for deterministic raw injection (DR zero-drift, moving cam, adversarial NaN).
 			auto* shInjSunRaw = makeSharedTex(kHalfW, kHalfH, DXGI_FORMAT_R16G16_FLOAT, "Dxr2/InjSunRaw");
@@ -2390,8 +2421,8 @@ int main(int a_argc, char** a_argv)
 			auto giRes1 = makePrivStructBuf(kHalfW * kHalfH, 32u, false, true);
 
 			auto giRaw = makePrivTex(kHalfW, kHalfH, DXGI_FORMAT_R16G16B16A16_FLOAT);
-			auto giHist0 = makePrivTex(kHalfW, kHalfH, DXGI_FORMAT_R16G16B16A16_FLOAT);
-			auto giHist1 = makePrivTex(kHalfW, kHalfH, DXGI_FORMAT_R16G16B16A16_FLOAT);
+			auto giHist0 = makePrivTex(kHalfW, kHalfH, DXGI_FORMAT_R11G11B10_FLOAT);
+			auto giHist1 = makePrivTex(kHalfW, kHalfH, DXGI_FORMAT_R11G11B10_FLOAT);
 			auto giMom0 = makePrivTex(kHalfW, kHalfH, DXGI_FORMAT_R16G16_FLOAT);
 			auto giMom1 = makePrivTex(kHalfW, kHalfH, DXGI_FORMAT_R16G16_FLOAT);
 			auto radPing = makePrivTex(kHalfW, kHalfH, DXGI_FORMAT_R16G16B16A16_FLOAT);
@@ -3097,24 +3128,26 @@ int main(int a_argc, char** a_argv)
 				CHECK(globeVis > 0.85f);
 				CHECK(blockedVis < 0.20f);
 
-				// (c) RTGI + ReSTIR GI + bit-exact 3-pass ReBLUR history cleanliness
+				// (c) RTGI + ReSTIR GI + R11G11B10_FLOAT compression + bit-exact 3-pass ReBLUR history cleanliness
 				std::vector<std::uint8_t> giBytes;
 				UINT giPitch = 0;
 				readbackShared11(shGiOut, giBytes, giPitch);
 				bool giAllFinite = true;
 				for (std::uint32_t y = 0; y < kHalfH; ++y) {
-					const auto* row = reinterpret_cast<const std::uint16_t*>(giBytes.data() + static_cast<std::size_t>(y) * giPitch);
-					for (std::uint32_t x = 0; x < kHalfW * 4u; ++x) {
-						if (!std::isfinite(halfToFloat(row[x]))) {
+					const auto* row = reinterpret_cast<const std::uint32_t*>(giBytes.data() + static_cast<std::size_t>(y) * giPitch);
+					for (std::uint32_t x = 0; x < kHalfW; ++x) {
+						const auto rgb = decodeR11G11B10(row[x]);
+						if (!std::isfinite(rgb[0]) || !std::isfinite(rgb[1]) || !std::isfinite(rgb[2])) {
 							giAllFinite = false;
 						}
 					}
 				}
 				CHECK(giAllFinite);
-				const auto* giRow9 = reinterpret_cast<const std::uint16_t*>(giBytes.data() + 9u * giPitch);
-				const float giR = halfToFloat(giRow9[8u * 4u + 0u]);
-				const float giG = halfToFloat(giRow9[8u * 4u + 1u]);
-				const float giB = halfToFloat(giRow9[8u * 4u + 2u]);
+				const auto* giRow9 = reinterpret_cast<const std::uint32_t*>(giBytes.data() + 9u * giPitch);
+				const auto giRgb = decodeR11G11B10(giRow9[8u]);
+				const float giR = giRgb[0];
+				const float giG = giRgb[1];
+				const float giB = giRgb[2];
 				CHECK(giR > 0.05f && giR > giG * 1.5f && giR > giB * 1.5f);
 
 				void* histBeforePtr = nullptr;
@@ -3378,9 +3411,9 @@ int main(int a_argc, char** a_argv)
 				std::vector<std::uint8_t> giDrBytes;
 				UINT giDrPitch = 0;
 				readbackShared11(shGiOut, giDrBytes, giDrPitch);
-				const auto* gRow6 = reinterpret_cast<const std::uint16_t*>(giDrBytes.data() + 6u * giDrPitch);
-				const float giX8 = halfToFloat(gRow6[8u * 4u]);
-				const float giX11 = halfToFloat(gRow6[11u * 4u]);
+				const auto* gRow6 = reinterpret_cast<const std::uint32_t*>(giDrBytes.data() + 6u * giDrPitch);
+				const float giX8 = decodeR11G11B10(gRow6[8u])[0];
+				const float giX11 = decodeR11G11B10(gRow6[11u])[0];
 				CHECK(giX8 < 0.05f && giX11 > 0.95f);
 				std::cout << "[D3D12Test] 4f-3 DLSS DR Half-Res 10-Frame Zero-Drift PASS: sun(x9=" << sunX9
 						  << ",x10=" << sunX10 << ") gi(x8=" << giX8 << ",x11=" << giX11 << ")\n";
@@ -3702,18 +3735,197 @@ int main(int a_argc, char** a_argv)
 				readbackShared11(shReflOut, advRfOut, advRfPitch);
 				bool allFinite = true;
 				for (std::uint32_t y = 0; y < kOddHalfH; ++y) {
-					const auto* gr = reinterpret_cast<const std::uint16_t*>(advGiOut.data() + static_cast<std::size_t>(y) * advGiPitch);
+					const auto* gr = reinterpret_cast<const std::uint32_t*>(advGiOut.data() + static_cast<std::size_t>(y) * advGiPitch);
 					const auto* rr = reinterpret_cast<const std::uint16_t*>(advRfOut.data() + static_cast<std::size_t>(y) * advRfPitch);
+					for (std::uint32_t x = 0; x < kOddHalfW; ++x) {
+						const auto gRgb = decodeR11G11B10(gr[x]);
+						for (float gv : gRgb) {
+							if (!std::isfinite(gv) || gv < 0.0f) {
+								allFinite = false;
+							}
+						}
+					}
 					for (std::uint32_t x = 0; x < kOddHalfW * 4u; ++x) {
-						const float gv = halfToFloat(gr[x]);
 						const float rv = halfToFloat(rr[x]);
-						if (!std::isfinite(gv) || gv < 0.0f || !std::isfinite(rv) || rv < 0.0f) {
+						if (!std::isfinite(rv) || rv < 0.0f) {
 							allFinite = false;
 						}
 					}
 				}
 				CHECK(allFinite);
 				std::cout << "[D3D12Test] 4f-5 Adversarial Inputs (NaN/Inf/zero-spotlight/clip.w<0/odd 37x23) PASS (0 NaN/Inf)\n";
+			}
+
+			// 4f-6: Phase P6-P1 Two-Phase Command List Pipelining Proof (Stage 1 directList4 -> fenceShadows,
+			// Stage 2 directList4Stage2 sharing directAllocator -> fenceComposite) under D3D12 Debug Layer!
+			{
+				const float d200 = viewZToHw(200.0f);
+				std::vector<float> depthData(kFullW * kFullH, d200);
+				ctx11->UpdateSubresource(shCanonDepth->texture11.get(), 0, nullptr, depthData.data(), kFullW * 4u, 0);
+				ctx11->UpdateSubresource(shPrevDepth->texture11.get(), 0, nullptr, depthData.data(), kFullW * 4u, 0);
+
+				RtFrameCbGpu cb = makeBaseCamCb(200.0f, 200.0f, 60u, true, kFullW, kFullH);
+				FrameCommandContext* f = nullptr;
+				CHECK_HR(queues.BeginFrameSlot(f));
+				CHECK(f->directListStage2 != nullptr && f->directList4Stage2 != nullptr);
+				descriptors.BeginFrameSlot(f->slot);
+				auto upCb = descriptors.AllocateUpload(f->slot, sizeof(cb), 256u);
+				std::memcpy(upCb.cpuPtr, &cb, sizeof(cb));
+				CHECK_HR(queues.JoinD3D11On(QueueType::kDirect));
+
+				// Stage 1: Sun Shadows on directList4 -> Signal12To11(fenceShadows)
+				CHECK_HR(f->directAllocator->Reset());
+				CHECK_HR(f->directList->Reset(f->directAllocator.get(), psoSun));
+				auto* cl1 = f->directList4.get();
+				{
+					InteropBatchScope batch1(cl1);
+					batch1.Use(*shCanonDepth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+					batch1.Use(*shNormal, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+					batch1.Use(*shSunOut, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+					descriptors.BindGlobalHeaps(cl1);
+					cl1->SetComputeRootSignature(pipeline.BindlessComputeRootSignature());
+					cl1->SetComputeRootConstantBufferView(D3D12ShaderPipeline::kFrameCbv, upCb.gpuAddress);
+					cl1->SetComputeRootShaderResourceView(D3D12ShaderPipeline::kSceneTlasSrv, tlasBuf->GetGPUVirtualAddress());
+					trTex(cl1, sunRaw, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+					{
+						std::uint32_t rc[16]{};
+						rc[0] = kFullW;
+						rc[1] = kFullH;
+						rc[2] = sunRaw.uav;
+						rc[4] = kInvalidDescriptorIndex;
+						rc[5] = kInvalidDescriptorIndex;
+						rc[6] = kInvalidDescriptorIndex;
+						cl1->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, rc, 0);
+						cl1->Dispatch((kFullW + 7u) / 8u, (kFullH + 7u) / 8u, 1u);
+					}
+					trTex(cl1, sunRaw, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+					trTex(cl1, sunHist0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+					trTex(cl1, sunTileMask, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+					cl1->SetPipelineState(psoShDen);
+					{
+						std::uint32_t rc[16]{};
+						rc[0] = 0u;
+						rc[1] = kFullW;
+						rc[2] = kFullH;
+						rc[3] = sunRaw.srv;
+						rc[4] = kInvalidDescriptorIndex;
+						rc[5] = sunHist0.uav;
+						rc[6] = sunTileMask.uav;
+						rc[8] = 6u;
+						cl1->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, rc, 0);
+						cl1->Dispatch((kFullW + 7u) / 8u, (kFullH + 7u) / 8u, 1u);
+					}
+					trTex(cl1, sunHist0, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+					trTex(cl1, sunTileMask, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+					{
+						std::uint32_t rc[16]{};
+						rc[0] = 2u;
+						rc[1] = kFullW;
+						rc[2] = kFullH;
+						rc[3] = sunHist0.srv;
+						rc[4] = sunTileMask.srv;
+						rc[5] = shSunOut->uavIndex12;
+						cl1->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, rc, 0);
+						cl1->Dispatch((kFullW + 7u) / 8u, (kFullH + 7u) / 8u, 1u);
+					}
+					batch1.End();
+				}
+				CHECK_HR(cl1->Close());
+				ID3D12CommandList* stage1Lists[]{ cl1 };
+				queues.DirectQueue()->ExecuteCommandLists(1, stage1Lists);
+				std::uint64_t fenceShadows = 0;
+				CHECK_HR(queues.Signal12To11(QueueType::kDirect, fenceShadows));
+
+				// Stage 2: RTGI + R11G11B10_FLOAT write on directList4Stage2 sharing directAllocator -> Signal12To11(fenceComposite)
+				CHECK_HR(f->directListStage2->Reset(f->directAllocator.get(), psoGi));
+				auto* cl2 = f->directList4Stage2.get();
+				{
+					InteropBatchScope batch2(cl2);
+					batch2.Use(*shCanonDepth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+					batch2.Use(*shPrevDepth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+					batch2.Use(*shNormal, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+					batch2.Use(*shMat, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+					batch2.Use(*shEnv, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+					batch2.Use(*shMv, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+					batch2.Use(*shGiOut, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+					descriptors.BindGlobalHeaps(cl2);
+					cl2->SetComputeRootSignature(pipeline.BindlessComputeRootSignature());
+					cl2->SetComputeRootConstantBufferView(D3D12ShaderPipeline::kFrameCbv, upCb.gpuAddress);
+					cl2->SetComputeRootShaderResourceView(D3D12ShaderPipeline::kSceneTlasSrv, tlasBuf->GetGPUVirtualAddress());
+					trTex(cl2, giRaw, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+					{
+						std::uint32_t rc[16]{};
+						rc[0] = kHalfW;
+						rc[1] = kHalfH;
+						rc[2] = cacheSlots.uav;
+						rc[3] = giRaw.uav;
+						rc[4] = 1u;  // halfRes
+						rc[5] = kInvalidDescriptorIndex;
+						rc[10] = kInvalidDescriptorIndex;
+						cl2->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, rc, 0);
+						cl2->Dispatch((kHalfW + 7u) / 8u, (kHalfH + 7u) / 8u, 1u);
+					}
+					trTex(cl2, giRaw, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+					trTex(cl2, giHist0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+					trTex(cl2, giMom0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+					cl2->SetPipelineState(psoRadDen);
+					{
+						const float stab = 0.85f;
+						std::uint32_t rc[16]{};
+						rc[0] = 0u;
+						rc[1] = kHalfW;
+						rc[2] = kHalfH;
+						rc[3] = giRaw.srv;
+						rc[4] = kInvalidDescriptorIndex;
+						rc[5] = kInvalidDescriptorIndex;
+						rc[6] = kInvalidDescriptorIndex;
+						rc[7] = giHist0.uav;
+						rc[8] = giMom0.uav;
+						rc[10] = 16u;
+						rc[11] = 1u;
+						std::memcpy(&rc[12], &stab, sizeof(float));
+						cl2->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, rc, 0);
+						cl2->Dispatch((kHalfW + 7u) / 8u, (kHalfH + 7u) / 8u, 1u);
+					}
+					trTex(cl2, giHist0, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+					{
+						std::uint32_t rc[16]{};
+						rc[0] = 2u;
+						rc[1] = kHalfW;
+						rc[2] = kHalfH;
+						rc[3] = giHist0.srv;
+						rc[7] = shGiOut->uavIndex12;
+						cl2->SetComputeRoot32BitConstants(D3D12ShaderPipeline::kRootConstants, 16, rc, 0);
+						cl2->Dispatch((kHalfW + 7u) / 8u, (kHalfH + 7u) / 8u, 1u);
+					}
+					batch2.End();
+				}
+				CHECK_HR(cl2->Close());
+				ID3D12CommandList* stage2Lists[]{ cl2 };
+				queues.DirectQueue()->ExecuteCommandLists(1, stage2Lists);
+				std::uint64_t fenceComposite = 0;
+				CHECK_HR(queues.Signal12To11(QueueType::kDirect, fenceComposite));
+				CHECK_HR(queues.SignalInternal(QueueType::kDirect, dxr2LastFence));
+				f->completionInternalFence = dxr2LastFence;
+
+				// Simulate D3D11 DeferredLights awaiting Stage 1 first, then DeferredComposite awaiting Stage 2!
+				CHECK_HR(queues.D3D11WaitFor12(fenceShadows, QueueType::kDirect));
+				std::vector<std::uint8_t> stg1SunBytes;
+				UINT stg1SunPitch = 0;
+				readbackShared11(shSunOut, stg1SunBytes, stg1SunPitch);
+				CHECK(stg1SunBytes[4u * stg1SunPitch + 4u * 2u] / 255.0f < 0.15f);
+				CHECK(stg1SunBytes[4u * stg1SunPitch + 52u * 2u] / 255.0f > 0.85f);
+
+				CHECK_HR(queues.D3D11WaitFor12(fenceComposite, QueueType::kDirect));
+				CHECK_HR(queues.WaitInternalBounded(dxr2LastFence));
+				std::vector<std::uint8_t> stg2GiBytes;
+				UINT stg2GiPitch = 0;
+				readbackShared11(shGiOut, stg2GiBytes, stg2GiPitch);
+				const auto* stg2Row9 = reinterpret_cast<const std::uint32_t*>(stg2GiBytes.data() + 9u * stg2GiPitch);
+				const auto stg2Rgb = decodeR11G11B10(stg2Row9[8u]);
+				CHECK(std::isfinite(stg2Rgb[0]) && stg2Rgb[0] > 0.05f && stg2Rgb[0] > stg2Rgb[1] * 1.5f);
+				std::cout << "[D3D12Test] 4f-6 Two-Phase Fence Pipelining + R11G11B10_FLOAT GI PASS: fenceShadows="
+						  << fenceShadows << " fenceComposite=" << fenceComposite << " giR=" << stg2Rgb[0] << "\n";
 			}
 
 			// Cleanly retire all resources and descriptors created in 4f.

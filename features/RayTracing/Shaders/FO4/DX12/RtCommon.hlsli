@@ -511,20 +511,23 @@ float3 LoadShadingNormalWS(RtFrameCB cam, int2 fullPx)
 	return ViewDirToWorld(cam, nVS);
 }
 
-// Reconstructs smooth geometric face normal in VIEW SPACE from 4-neighbor CanonicalDepth taps (one-sided min-jump).
-// Used both for ray-origin biasing and 5x-faster plane-distance A-Trous denoising (1 depth load per neighbor!).
-float3 ReconstructGeoNormalVS(RtFrameCB cam, Texture2D<float> depthTex, int2 fullPx, float centerDepth, float3 centerViewPos, float3 shadingNormalVS)
+// Shared geometric face normal reconstruction from 4-neighbor depths (supports both global texture & LDS tile fast-path).
+float3 ReconstructGeoNormalVSFrom4(
+	RtFrameCB cam,
+	int2 fullPx,
+	float centerDepth,
+	float3 centerViewPos,
+	float3 shadingNormalVS,
+	float dL,
+	float dR,
+	float dU,
+	float dD)
 {
 	int2 maxPx = max(int2(cam.RenderAndPrevDims.xy) - 1, int2(0, 0));
 	int2 pxL = int2(max(fullPx.x - 1, 0), fullPx.y);
 	int2 pxR = int2(min(fullPx.x + 1, maxPx.x), fullPx.y);
 	int2 pxU = int2(fullPx.x, max(fullPx.y - 1, 0));
 	int2 pxD = int2(fullPx.x, min(fullPx.y + 1, maxPx.y));
-
-	float dL = depthTex.Load(int3(pxL, 0));
-	float dR = depthTex.Load(int3(pxR, 0));
-	float dU = depthTex.Load(int3(pxU, 0));
-	float dD = depthTex.Load(int3(pxD, 0));
 
 	bool vL = (fullPx.x > 0) && IsValidWorldDepth(dL);
 	bool vR = (fullPx.x < maxPx.x) && IsValidWorldDepth(dR);
@@ -553,6 +556,18 @@ float3 ReconstructGeoNormalVS(RtFrameCB cam, Texture2D<float> depthTex, int2 ful
 		}
 	}
 	return shadingNormalVS;
+}
+
+// Reconstructs smooth geometric face normal in VIEW SPACE from 4-neighbor CanonicalDepth taps (one-sided min-jump).
+// Used both for ray-origin biasing and 5x-faster plane-distance A-Trous denoising (1 depth load per neighbor!).
+float3 ReconstructGeoNormalVS(RtFrameCB cam, Texture2D<float> depthTex, int2 fullPx, float centerDepth, float3 centerViewPos, float3 shadingNormalVS)
+{
+	int2 maxPx = max(int2(cam.RenderAndPrevDims.xy) - 1, int2(0, 0));
+	float dL = depthTex.Load(int3(max(fullPx.x - 1, 0), fullPx.y, 0));
+	float dR = depthTex.Load(int3(min(fullPx.x + 1, maxPx.x), fullPx.y, 0));
+	float dU = depthTex.Load(int3(fullPx.x, max(fullPx.y - 1, 0), 0));
+	float dD = depthTex.Load(int3(fullPx.x, min(fullPx.y + 1, maxPx.y), 0));
+	return ReconstructGeoNormalVSFrom4(cam, fullPx, centerDepth, centerViewPos, shadingNormalVS, dL, dR, dU, dD);
 }
 
 float3 LoadShadingNormalVS(RtFrameCB cam, int2 fullPx)
@@ -695,17 +710,16 @@ uint3 LoadTriIndices(RtInstanceMeta meta, uint primIdx)
 	uint i0 = meta.IndexBase + primIdx * 3u;
 	uint byteOff0 = i0 * 2u;
 	uint aligned0 = byteOff0 & ~3u;
-	uint w0 = idxBuf.Load(aligned0);
-	uint w1 = idxBuf.Load(aligned0 + 4u);
+	uint2 words = idxBuf.Load2(aligned0);
 	uint v0, v1, v2;
 	if ((byteOff0 & 2u) == 0u) {
-		v0 = w0 & 0xFFFFu;
-		v1 = w0 >> 16u;
-		v2 = w1 & 0xFFFFu;
+		v0 = words.x & 0xFFFFu;
+		v1 = words.x >> 16u;
+		v2 = words.y & 0xFFFFu;
 	} else {
-		v0 = w0 >> 16u;
-		v1 = w1 & 0xFFFFu;
-		v2 = w1 >> 16u;
+		v0 = words.x >> 16u;
+		v1 = words.y & 0xFFFFu;
+		v2 = words.y >> 16u;
 	}
 	return uint3(meta.VertexBase + v0, meta.VertexBase + v1, meta.VertexBase + v2);
 }
@@ -746,9 +760,10 @@ bool TestAlphaCutoutHit(
 
 	uint3 vIdx = LoadTriIndices(meta, primIdx);
 	ByteAddressBuffer attrBuf = ResourceDescriptorHeap[meta.AttrBufSrv];
-	float2 uv0 = UnpackHalf2(attrBuf.Load2(vIdx.x * 8u).y);
-	float2 uv1 = UnpackHalf2(attrBuf.Load2(vIdx.y * 8u).y);
-	float2 uv2 = UnpackHalf2(attrBuf.Load2(vIdx.z * 8u).y);
+	// Phase P6-P1: Load only the 4-byte packed UV lane (+4B) instead of full 8B (Normal+UV) -> 50% less alpha-test BW!
+	float2 uv0 = UnpackHalf2(attrBuf.Load(vIdx.x * 8u + 4u));
+	float2 uv1 = UnpackHalf2(attrBuf.Load(vIdx.y * 8u + 4u));
+	float2 uv2 = UnpackHalf2(attrBuf.Load(vIdx.z * 8u + 4u));
 	float b0 = 1.0 - bary.x - bary.y;
 	float2 uv = (uv0 * b0 + uv1 * bary.x + uv2 * bary.y) * mat.UvTransform.zw + mat.UvTransform.xy;
 
@@ -820,9 +835,10 @@ void TraceSurface(
 
 	float2 bary = q.CommittedTriangleBarycentrics();
 	float b0 = 1.0 - bary.x - bary.y;
-	float3 n0 = UnpackOctNormal16x2(attrBuf.Load2(vIdx.x * 8u).x);
-	float3 n1 = UnpackOctNormal16x2(attrBuf.Load2(vIdx.y * 8u).x);
-	float3 n2 = UnpackOctNormal16x2(attrBuf.Load2(vIdx.z * 8u).x);
+	// Phase P6-P1: Load only the 4-byte octahedral normal lane (+0B) instead of full 8B (Normal+UV) -> 50% less hit BW!
+	float3 n0 = UnpackOctNormal16x2(attrBuf.Load(vIdx.x * 8u));
+	float3 n1 = UnpackOctNormal16x2(attrBuf.Load(vIdx.y * 8u));
+	float3 n2 = UnpackOctNormal16x2(attrBuf.Load(vIdx.z * 8u));
 	float3 rawObjN = n0 * b0 + n1 * bary.x + n2 * bary.y;
 	float objLenSq = dot(rawObjN, rawObjN);
 	float3 objN = (objLenSq > 1e-10) ? (rawObjN * rsqrt(objLenSq)) : float3(0.0, 0.0, 1.0);
@@ -880,7 +896,8 @@ float TraceFoliageSunVisibility(
 	float tMin,
 	float tMax,
 	uint instMask,
-	out float outHitT)
+	out float outHitT,
+	bool a_needHitT = true)
 {
 	RayDesc ray;
 	ray.Origin = origin;
@@ -894,14 +911,21 @@ float TraceFoliageSunVisibility(
 	while (q.Proceed()) {
 		if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
 			uint instId = q.CandidateInstanceID();
+			RtInstanceMeta meta = instances[instId];
+			RtMaterialSummary mat = materials[meta.MaterialId];
+			bool hitLeaf = (mat.FlagsAndSlice.z & kRtMatFoliage) != 0u;
+			// Phase P6-P1: Once 6 leaf hits saturate Beer-Lambert exp(-0.36*6) = 0.115 < 0.14 floor, skip redundant
+			// vertex+alpha-atlas fetches on further leaf cards (solid houses/hills behind still test & commit normally!).
+			if (hitLeaf && foliageHits >= 6u && (!a_needHitT || (nearestLeafT > 0.0 && q.CandidateTriangleRayT() >= nearestLeafT))) {
+				continue;
+			}
 			if (TestAlphaCutoutHit(cam, instances, materials, instId, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics())) {
-				RtInstanceMeta meta = instances[instId];
-				RtMaterialSummary mat = materials[meta.MaterialId];
-				bool hitLeaf = (mat.FlagsAndSlice.z & kRtMatFoliage) != 0u;
 				if (hitLeaf) {
 					foliageHits = min(foliageHits + 1u, 8u);
-					float candT = q.CandidateTriangleRayT();
-					nearestLeafT = (nearestLeafT < 0.0) ? candT : min(nearestLeafT, candT);
+					if (a_needHitT) {
+						float candT = q.CandidateTriangleRayT();
+						nearestLeafT = (nearestLeafT < 0.0) ? candT : min(nearestLeafT, candT);
+					}
 					// Thin porous leaf cards never commit as solid brick walls; any solid house/hill/trunk behind still shadows 0.0!
 				} else {
 					q.CommitNonOpaqueTriangleHit();

@@ -549,6 +549,17 @@ namespace cs::features
 			_defaultCubemap.put()));
 		cs::render::annotation::SetName(
 			_defaultCubemap.get(), "DynamicCubemaps/Default.SRV");
+		// 6 full-mip RGBA16F capture cubes + 4 full-mip R11G11B10F cubes + 2x 1-mip RGBA16F + 1x 1-mip RG16F prepared cubes.
+		const std::uint64_t facePx = static_cast<std::uint64_t>(kCubemapSize) * kCubemapSize * 6ull;
+		const std::uint64_t fullMipFactorNum = 4ull;
+		const std::uint64_t fullMipFactorDen = 3ull;
+		const std::uint64_t totalBytes =
+			6ull * (facePx * 8ull * fullMipFactorNum / fullMipFactorDen) +
+			4ull * (facePx * 4ull * fullMipFactorNum / fullMipFactorDen) +
+			2ull * (facePx * 8ull) +
+			1ull * (facePx * 4ull) +
+			static_cast<std::uint64_t>(kPreviewWidth) * kPreviewHeight * 4ull;
+		_allocatedVramBytes.store(totalBytes, std::memory_order_relaxed);
 		return true;
 	}
 

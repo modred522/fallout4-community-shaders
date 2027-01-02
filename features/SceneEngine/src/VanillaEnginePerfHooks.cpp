@@ -5,6 +5,7 @@
 #include "Render/HookRegistry.h"
 #include "Render/Occlusion/OccluderWalk.h"
 #include "SubsurfaceScattering.h"
+#include "Utils/HookOwner.h"
 
 #include <RE/B/BSCullingProcess.h>
 #include <RE/B/BSFadeNode.h>
@@ -1410,10 +1411,20 @@ namespace cs::features::scene_engine
 
 		(void)tryDetour(Main_SetupShadowFocus_Hook{}, kIdMainSetupShadowFocus, "V-4 Main::SetupShadowFocus");
 		(void)tryDetour(UpdateQueuedObjectLightingStart_Hook{}, kIdUpdateQueuedObjectLightingStart, "V-5 ShadowSceneNode::UpdateQueuedObjectLightingStart");
-		(void)tryDetour(AccumulateShadowMap_Hook{}, kIdAccumulateShadowMap, "V-6 BSShadowLight::AccumulateShadowMap");
+		if (const auto cullOwner = cs::util::ForeignOwner(kIdCullingGroupAdd.address())) {
+			L->info("VanillaEnginePerfHooks: V-6 skipped because BSCullingGroup::Add is already owned by {} (safe coexistence).", *cullOwner);
+		} else {
+			(void)tryDetour(AccumulateShadowMap_Hook{}, kIdAccumulateShadowMap, "V-6 BSShadowLight::AccumulateShadowMap");
+		}
 
-		// V-10a: Only install Get3DForID fast-reject if UpdateIDto3DMap tracking installed cleanly.
-		if (tryDetour(UpdateIDto3DMap_Hook{}, kIdUpdateIDto3DMap, "V-10a BSPreCulledObjects::UpdateIDto3DMap")) {
+		// V-10a: Yield cleanly when another engine-fix plugin (e.g. Addictol) already hooks BSPreCulledObjects,
+		// and only install Get3DForID fast-reject when UpdateIDto3DMap tracking installed cleanly.
+		const auto updateOwner = cs::util::ForeignOwner(kIdUpdateIDto3DMap.address());
+		const auto getOwner = cs::util::ForeignOwner(kIdGet3DForID.address());
+		if (updateOwner || getOwner) {
+			L->info("VanillaEnginePerfHooks: V-10a skipped because BSPreCulledObjects is already owned by {} (safe coexistence).",
+				updateOwner ? *updateOwner : *getOwner);
+		} else if (tryDetour(UpdateIDto3DMap_Hook{}, kIdUpdateIDto3DMap, "V-10a BSPreCulledObjects::UpdateIDto3DMap")) {
 			st.updateIdHooked.store(true, std::memory_order_release);
 			(void)tryDetour(Get3DForID_Hook{}, kIdGet3DForID, "V-10a BSPreCulledObjects::Get3DForID");
 		}

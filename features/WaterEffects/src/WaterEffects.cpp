@@ -496,6 +496,33 @@ namespace cs::features
 		return RequireSharedData(a_error, "b5 carries no water grid");
 	}
 
+	void WaterEffects::UpdateVramBytes() noexcept
+	{
+		std::uint64_t total = 0ull;
+		if (_waveResourcesReady.load(std::memory_order_acquire)) {
+			const std::uint64_t wavePx = static_cast<std::uint64_t>(kWaveResolution) * kWaveResolution * kWaveCascades;
+			// H0 + Spec + Ping (3x RGBA16F, 1 mip) + Disp + Deriv (2x RGBA16F, mip chain) + Foam[2] (2x RG16F, mip chain)
+			total += wavePx * (3ull * 8ull) + (wavePx * (2ull * 8ull + 2ull * 4ull) * 4ull / 3ull);
+		}
+		if (_hydroResourcesReady.load(std::memory_order_acquire)) {
+			const std::uint64_t hPx = static_cast<std::uint64_t>(kHydroResolution) * kHydroResolution;
+			// input(RGBA32F=16) + JFA[2](RG16F=8) + Temp+Map+Flow[2](4x RGBA16F=32) + 6-lvl MG (RG16F+2xR32F=12 * 4/3)
+			total += hPx * (16ull + 8ull + 32ull) + (hPx * 12ull * 4ull / 3ull);
+		}
+		if (_rippleResourcesReady.load(std::memory_order_acquire)) {
+			total += 3ull * static_cast<std::uint64_t>(kRippleResolution) * kRippleResolution * 8ull;
+		}
+		if (_splashResourcesReady.load(std::memory_order_acquire)) {
+			total += static_cast<std::uint64_t>(we::kMaxWaterSplashInstances) * (64ull + 48ull);
+		}
+		for (const auto& slot : _waterDepthSlots) {
+			if (slot.texture && slot.width > 0u && slot.height > 0u) {
+				total += static_cast<std::uint64_t>(slot.width) * static_cast<std::uint64_t>(slot.height) * 4ull;
+			}
+		}
+		_allocatedVramBytes.store(total, std::memory_order_relaxed);
+	}
+
 	bool WaterEffects::CanBind() const noexcept
 	{
 		return _injectionsOperational.load(std::memory_order_acquire) && IsEnabled() && _resourcesReady.load(std::memory_order_acquire) && _causticsSampler;
@@ -717,6 +744,7 @@ namespace cs::features
 		_waveFoamNeedsClear = true;
 		_waveFoamIndex = 0u;
 		_waveResourcesReady.store(true, std::memory_order_release);
+		UpdateVramBytes();
 		L->info("WaterEffects: {}-slice {}x{} full-spectrum GPU FFT wave & foam resources ready.", kWaveCascades, kWaveResolution, kWaveResolution);
 		EnsureSurfaceAssetResources(a_device);
 		EnsureW3AssetResources(a_device);
@@ -1238,6 +1266,7 @@ namespace cs::features
 		}
 
 		_hydroResourcesReady.store(true, std::memory_order_release);
+		UpdateVramBytes();
 		L->info("WaterEffects: {}x{} world-space WaterHydroMap & River WaterFlowMap (RGBA16F) GPU resources ready.", kHydroResolution, kHydroResolution);
 		return true;
 	}
@@ -1770,6 +1799,7 @@ namespace cs::features
 
 		_rippleResourcesReady.store(true, std::memory_order_release);
 		_rippleForceClear = true;
+		UpdateVramBytes();
 		L->info("WaterEffects: 512x512 world-space GPU interactive wading ripple resources ready (24 m window, 60 Hz fixed step).");
 		return true;
 	}
@@ -2995,6 +3025,7 @@ namespace cs::features
 			L->info("WaterEffects: created {}x{} private water self-depth Z-buffer (pass={}, texFmt={}, dsvFmt={}).",
 				depthDesc.Width, depthDesc.Height, a_isSslrRayPass ? "SSLR" : "Main",
 				static_cast<unsigned>(depthDesc.Format), static_cast<unsigned>(dsvDesc.Format));
+			UpdateVramBytes();
 		}
 
 		ID3D11DepthStencilState* engineDss = nullptr;

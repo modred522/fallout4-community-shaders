@@ -44,6 +44,7 @@ namespace cs::features
 		bool ReloadShaders(std::string& a_error) override;
 		void DrawSettings() override;
 		void WriteSharedData(cs::render::SharedFeatureDataCB&, cs::render::FO4SharedDataCB& a_fo4) override;
+		std::uint64_t EstimateVramBytes() const noexcept override { return _allocatedVramBytes.load(std::memory_order_relaxed); }
 		settings::LiveSettingsAccess* GetLiveSettings() override { return &_live; }
 		weather::Profiles* GetWeatherProfiles() override { return &_weather; }
 
@@ -60,6 +61,7 @@ namespace cs::features
 		bool EnsurePrepassStencilTarget(ID3D11Device* a_device, UINT a_depthWidth, UINT a_depthHeight);
 		bool EnsureWetnessGBufferCopies(
 			ID3D11Device* a_device,
+			UINT a_targetW, UINT a_targetH,
 			ID3D11Texture2D* a_albedoTex, ID3D11ShaderResourceView* a_albedoSrcSRV,
 			ID3D11Texture2D* a_ambientTex, ID3D11ShaderResourceView* a_ambientSrcSRV,
 			ID3D11Texture2D* a_envTex, ID3D11ShaderResourceView* a_envSrcSRV,
@@ -169,13 +171,18 @@ namespace cs::features
 		winrt::com_ptr<ID3D11ShaderResourceView> _wetNormalSRV;
 		UINT _wetCopyW = 0;
 		UINT _wetCopyH = 0;
+		UINT _wetTargetW = 0;
+		UINT _wetTargetH = 0;
+		std::uint32_t _wetShrinkFrames = 0;
 		DXGI_FORMAT _wetAlbedoFmt = DXGI_FORMAT_UNKNOWN;
 		DXGI_FORMAT _wetAmbientFmt = DXGI_FORMAT_UNKNOWN;
 		DXGI_FORMAT _wetEnvFmt = DXGI_FORMAT_UNKNOWN;
 		DXGI_FORMAT _wetNormalFmt = DXGI_FORMAT_UNKNOWN;
 		std::uint32_t _dryWetnessFrames = 0;
+		std::atomic_uint64_t _allocatedVramBytes{ 0 };
 
 		void ReleaseWetnessGBufferCopies() noexcept;
+		void RefreshVramEstimate() noexcept;
 		ID3D11DepthStencilView* ResolveMainReadOnlyDSV(ID3D11Device* a_device);
 
 		// Render-thread continuous toroidal & ripple integration state (double precision avoids float jitter).

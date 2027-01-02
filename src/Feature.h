@@ -156,6 +156,8 @@ namespace cs
 		virtual bool ProducesTelemetry() const { return false; }
 		// Telemetry must read only cached or atomic state.
 		virtual void CollectTelemetry(telemetry::Sink&) const {}
+		// Atomic/cached GPU memory held by this feature (bytes); safe to read from any telemetry caller.
+		virtual std::uint64_t EstimateVramBytes() const noexcept { return 0ull; }
 
 		// Feature-specific diagnostics drawn in the host's Debug section.
 		virtual bool HasDebugUI() const { return false; }

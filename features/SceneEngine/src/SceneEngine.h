@@ -65,6 +65,7 @@ namespace cs::features
 
 		bool ProducesTelemetry() const override { return true; }
 		void CollectTelemetry(cs::telemetry::Sink& a_sink) const override;
+		std::uint64_t EstimateVramBytes() const noexcept override;
 
 		// Phase G3b decoupled sibling bridges (no-op when SceneEngine or the respective sub-feature is disabled).
 		void InjectDistantGiRegion(

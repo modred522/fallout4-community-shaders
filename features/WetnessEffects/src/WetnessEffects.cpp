@@ -496,6 +496,7 @@ namespace cs::features
 			return false;
 
 		_splashBuffersReady = true;
+		RefreshVramEstimate();
 		return true;
 	}
 
@@ -520,8 +521,12 @@ namespace cs::features
 			.CPUAccessFlags = 0,
 			.MiscFlags = 0
 		};
-		if (FAILED(a_device->CreateTexture2D(&desc, nullptr, _backlightTex.put())))
+		if (FAILED(a_device->CreateTexture2D(&desc, nullptr, _backlightTex.put()))) {
+			_backlightW = 0;
+			_backlightH = 0;
+			RefreshVramEstimate();
 			return false;
+		}
 		if (FAILED(a_device->CreateShaderResourceView(_backlightTex.get(), nullptr, _backlightSRV.put())))
 			return false;
 		if (FAILED(a_device->CreateUnorderedAccessView(_backlightTex.get(), nullptr, _backlightUAV.put())))
@@ -529,6 +534,7 @@ namespace cs::features
 		cs::render::annotation::SetName(_backlightTex.get(), "WetnessEffects/SceneBacklight");
 		_backlightW = w;
 		_backlightH = h;
+		RefreshVramEstimate();
 		return true;
 	}
 
@@ -553,8 +559,12 @@ namespace cs::features
 			.CPUAccessFlags = 0,
 			.MiscFlags = 0
 		};
-		if (FAILED(a_device->CreateTexture2D(&desc, nullptr, _prepassStencilTex.put())))
+		if (FAILED(a_device->CreateTexture2D(&desc, nullptr, _prepassStencilTex.put()))) {
+			_prepassStencilW = 0;
+			_prepassStencilH = 0;
+			RefreshVramEstimate();
 			return false;
+		}
 		if (FAILED(a_device->CreateShaderResourceView(_prepassStencilTex.get(), nullptr, _prepassStencilSRV.put())))
 			return false;
 		if (FAILED(a_device->CreateUnorderedAccessView(_prepassStencilTex.get(), nullptr, _prepassStencilUAV.put())))
@@ -562,11 +572,13 @@ namespace cs::features
 		cs::render::annotation::SetName(_prepassStencilTex.get(), "WetnessEffects/PrepassStencil");
 		_prepassStencilW = w;
 		_prepassStencilH = h;
+		RefreshVramEstimate();
 		return true;
 	}
 
 	bool WetnessEffects::EnsureWetnessGBufferCopies(
 		ID3D11Device* a_device,
+		UINT a_targetW, UINT a_targetH,
 		ID3D11Texture2D* a_albedoTex, ID3D11ShaderResourceView* a_albedoSrcSRV,
 		ID3D11Texture2D* a_ambientTex, ID3D11ShaderResourceView* a_ambientSrcSRV,
 		ID3D11Texture2D* a_envTex, ID3D11ShaderResourceView* a_envSrcSRV,
@@ -589,18 +601,26 @@ namespace cs::features
 			return false;
 		}
 
+		// Phase P6-P2: Allocate GBuffer snapshot copies at active render extent (not full output extent)
+		// so 4K DLSS Quality (2560x1440 render) saves ~73 MiB with bit-identical Load(int3(px, 0)) sampling.
+		const UINT copyW = (std::min)(a_targetW > 0u ? a_targetW : albDesc.Width, albDesc.Width);
+		const UINT copyH = (std::min)(a_targetH > 0u ? a_targetH : albDesc.Height, albDesc.Height);
+
 		const bool baseReady = _wetAlbedoCopy && _wetAlbedoSRV && _wetAmbientCopy && _wetAmbientSRV && _wetEnvCopy && _wetEnvSRV &&
-		                       _wetCopyW == albDesc.Width && _wetCopyH == albDesc.Height &&
+		                       _wetCopyW == copyW && _wetCopyH == copyH &&
 		                       _wetAlbedoFmt == albDesc.Format && _wetAmbientFmt == ambDesc.Format && _wetEnvFmt == envDesc.Format;
 		const bool normalReady = !wantNormal || (_wetNormalCopy && _wetNormalSRV && _wetNormalFmt == nrmDesc.Format);
 		if (baseReady && normalReady)
 			return true;
 
-		// Match exact source Texture2D format (for CopyResource) and exact source SRV format (preserves sRGB/TYPELESS).
+		// Match exact source Texture2D format (for CopySubresourceRegion/CopyResource) and exact source SRV format (preserves sRGB/TYPELESS).
 		const auto makeCopy = [&](const D3D11_TEXTURE2D_DESC& srcTexDesc, ID3D11ShaderResourceView* srcSRV,
 								  winrt::com_ptr<ID3D11Texture2D>& outTex, winrt::com_ptr<ID3D11ShaderResourceView>& outSRV,
 								  std::string_view name) {
 			D3D11_TEXTURE2D_DESC td = srcTexDesc;
+			td.Width = copyW;
+			td.Height = copyH;
+			td.MipLevels = 1u;
 			td.Usage = D3D11_USAGE_DEFAULT;
 			td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 			td.CPUAccessFlags = 0;
@@ -636,15 +656,19 @@ namespace cs::features
 				_wetAmbientSRV = nullptr;
 				_wetEnvCopy = nullptr;
 				_wetEnvSRV = nullptr;
+				_wetCopyW = 0;
+				_wetCopyH = 0;
+				RefreshVramEstimate();
 				return false;
 			}
-			_wetCopyW = albDesc.Width;
-			_wetCopyH = albDesc.Height;
+			_wetCopyW = copyW;
+			_wetCopyH = copyH;
 			_wetAlbedoFmt = albDesc.Format;
 			_wetAmbientFmt = ambDesc.Format;
 			_wetEnvFmt = envDesc.Format;
-			L->info("Rain & Wetness: allocated Stage C1 GBuffer copies {}x{} (albedoFmt={}, ambientFmt={}, envFmt={})",
-				_wetCopyW, _wetCopyH, static_cast<int>(_wetAlbedoFmt), static_cast<int>(_wetAmbientFmt), static_cast<int>(_wetEnvFmt));
+			L->info("Rain & Wetness: allocated Stage C1 GBuffer copies {}x{} (src={}x{}, albedoFmt={}, ambientFmt={}, envFmt={})",
+				_wetCopyW, _wetCopyH, albDesc.Width, albDesc.Height,
+				static_cast<int>(_wetAlbedoFmt), static_cast<int>(_wetAmbientFmt), static_cast<int>(_wetEnvFmt));
 		}
 
 		if (!wantNormal && (_wetNormalCopy || _wetNormalSRV)) {
@@ -659,13 +683,58 @@ namespace cs::features
 			if (!makeCopy(nrmDesc, a_normalSrcSRV, _wetNormalCopy, _wetNormalSRV, "WetnessEffects/GBufferNormalCopy")) {
 				_wetNormalCopy = nullptr;
 				_wetNormalSRV = nullptr;
+				RefreshVramEstimate();
 				return false;
 			}
 			_wetNormalFmt = nrmDesc.Format;
 			L->info("Rain & Wetness: allocated Stage C2 GBuffer normal copy {}x{} (normalFmt={})",
 				_wetCopyW, _wetCopyH, static_cast<int>(_wetNormalFmt));
 		}
+		RefreshVramEstimate();
 		return true;
+	}
+
+	void WetnessEffects::RefreshVramEstimate() noexcept
+	{
+		auto bpp = [](DXGI_FORMAT a_fmt) noexcept -> std::uint64_t {
+			switch (a_fmt) {
+			case DXGI_FORMAT_R8_UINT:
+			case DXGI_FORMAT_R8_UNORM:
+				return 1ull;
+			case DXGI_FORMAT_R16_FLOAT:
+			case DXGI_FORMAT_R16_UNORM:
+			case DXGI_FORMAT_R16_TYPELESS:
+			case DXGI_FORMAT_R8G8_UNORM:
+				return 2ull;
+			case DXGI_FORMAT_R16G16B16A16_FLOAT:
+			case DXGI_FORMAT_R16G16B16A16_UNORM:
+			case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+				return 8ull;
+			case DXGI_FORMAT_R32G32B32A32_FLOAT:
+				return 16ull;
+			default:
+				return 4ull;
+			}
+		};
+		std::uint64_t total = 0ull;
+		const std::uint64_t wetPx = static_cast<std::uint64_t>(_wetCopyW) * static_cast<std::uint64_t>(_wetCopyH);
+		if (_wetAlbedoCopy)
+			total += wetPx * bpp(_wetAlbedoFmt);
+		if (_wetAmbientCopy)
+			total += wetPx * bpp(_wetAmbientFmt);
+		if (_wetEnvCopy)
+			total += wetPx * bpp(_wetEnvFmt);
+		if (_wetNormalCopy)
+			total += wetPx * bpp(_wetNormalFmt);
+		if (_backlightTex)
+			total += static_cast<std::uint64_t>(_backlightW) * static_cast<std::uint64_t>(_backlightH) * 8ull;
+		if (_prepassStencilTex)
+			total += static_cast<std::uint64_t>(_prepassStencilW) * static_cast<std::uint64_t>(_prepassStencilH);
+		if (_splashBuffersReady)
+			total += static_cast<std::uint64_t>(sizeof(wetness::SplashInstanceGPU)) * wetness::kMaxSplashInstances;
+		if (_fallbackZenithMap.Ready())
+			total += static_cast<std::uint64_t>(cs::engine::kOcclusionMapSize) * cs::engine::kOcclusionMapSize * 2ull;
+		_allocatedVramBytes.store(total, std::memory_order_relaxed);
 	}
 
 	void WetnessEffects::ReleaseWetnessGBufferCopies() noexcept
@@ -682,10 +751,14 @@ namespace cs::features
 		_wetNormalSRV = nullptr;
 		_wetCopyW = 0;
 		_wetCopyH = 0;
+		_wetTargetW = 0;
+		_wetTargetH = 0;
+		_wetShrinkFrames = 0;
 		_wetAlbedoFmt = DXGI_FORMAT_UNKNOWN;
 		_wetAmbientFmt = DXGI_FORMAT_UNKNOWN;
 		_wetEnvFmt = DXGI_FORMAT_UNKNOWN;
 		_wetNormalFmt = DXGI_FORMAT_UNKNOWN;
+		RefreshVramEstimate();
 		L->info("Rain & Wetness: released idle Stage C1/C2 GBuffer snapshot copies during dry/interior state");
 	}
 
@@ -889,9 +962,29 @@ namespace cs::features
 			auto* envRTV = cs::engine::GetRenderTargetRTV(RE::BSGraphics::RenderTargetID::kGBufferEnvironment);
 
 			const bool needNormalCopy = drawPuddles && normalTex && normalRTV;
+			D3D11_TEXTURE2D_DESC srcAlbDesc{};
+			if (albedoTex)
+				albedoTex->GetDesc(&srcAlbDesc);
+			const UINT desiredWetW = renderExtent.width > 0u ? (std::min)(renderExtent.width, srcAlbDesc.Width) : srcAlbDesc.Width;
+			const UINT desiredWetH = renderExtent.height > 0u ? (std::min)(renderExtent.height, srcAlbDesc.Height) : srcAlbDesc.Height;
+			if (desiredWetW > 0u && desiredWetH > 0u) {
+				if (desiredWetW > _wetTargetW || desiredWetH > _wetTargetH || _wetTargetW == 0u || _wetTargetH == 0u) {
+					_wetTargetW = desiredWetW;
+					_wetTargetH = desiredWetH;
+					_wetShrinkFrames = 0u;
+				} else if (desiredWetW < _wetTargetW || desiredWetH < _wetTargetH) {
+					if (++_wetShrinkFrames >= 60u) {
+						_wetTargetW = desiredWetW;
+						_wetTargetH = desiredWetH;
+						_wetShrinkFrames = 0u;
+					}
+				} else {
+					_wetShrinkFrames = 0u;
+				}
+			}
 			if (camera && sceneDepth && gbufferNormalSRV && albedoTex && albedoSRV && albedoRTV &&
 				ambientTex && ambientSRV && ambientRTV && envTex && envSRV && envRTV &&
-				EnsureWetnessGBufferCopies(_device.get(), albedoTex, albedoSRV, ambientTex, ambientSRV, envTex, envSRV,
+				EnsureWetnessGBufferCopies(_device.get(), _wetTargetW, _wetTargetH, albedoTex, albedoSRV, ambientTex, ambientSRV, envTex, envSRV,
 					needNormalCopy ? normalTex : nullptr, needNormalCopy ? gbufferNormalSRV : nullptr)) {
 				cs::render::annotation::ScopedEvent event("WetnessEffects::SurfaceWetness");
 
@@ -1028,7 +1121,8 @@ namespace cs::features
 
 				// Snapshot modified GBuffer targets (3 for C1 film only; 4 including kGBufferNormal when C2 puddles active).
 				// Under dynamic resolution / upscaling, copy only the active viewport region to cut memory bandwidth.
-				const bool fullCopy = (wetVpW == _wetCopyW && wetVpH == _wetCopyH);
+				const bool fullCopy = (wetVpW == srcAlbDesc.Width && wetVpH == srcAlbDesc.Height &&
+									   _wetCopyW == srcAlbDesc.Width && _wetCopyH == srcAlbDesc.Height);
 				const D3D11_BOX activeBox{ 0u, 0u, 0u, wetVpW, wetVpH, 1u };
 				auto copyGBuffer = [&](ID3D11Texture2D* dst, ID3D11Texture2D* src) {
 					if (fullCopy)
@@ -1043,7 +1137,7 @@ namespace cs::features
 					copyGBuffer(_wetNormalCopy.get(), normalTex);
 
 				auto* roDSV = _depthSkyActorReject ? ResolveMainReadOnlyDSV(_device.get()) : nullptr;
-				const bool useHardwareReject = roDSV && _cachedMainDepthW == _wetCopyW && _cachedMainDepthH == _wetCopyH;
+				const bool useHardwareReject = roDSV && _cachedMainDepthW == srcAlbDesc.Width && _cachedMainDepthH == srcAlbDesc.Height;
 
 				const D3D11_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(wetVpW), static_cast<float>(wetVpH), 0.0f, 1.0f };
 				context->RSSetViewports(1, &vp);
@@ -1133,6 +1227,7 @@ namespace cs::features
 		if (!_fallbackZenithMap.Ready()) {
 			try {
 				_fallbackZenithMap.Create(_device.get(), "WetnessEffects/FallbackZenithOcclusion");
+				RefreshVramEstimate();
 			} catch (...) {
 				return;
 			}

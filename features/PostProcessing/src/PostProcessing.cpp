@@ -366,6 +366,7 @@ namespace cs::features
 			};
 			_lut = std::make_unique<buffer::Texture3D>(a_device, lut, true);
 			_lut->SetName("PostProcessing/GradingLUT");
+			UpdateVramBytes();
 			_failed = !CompileShaders();
 			if (!_lensFlare.Initialize(a_device))
 				L->warn("Post Processing: physical lens flare pass unavailable.");
@@ -466,8 +467,33 @@ namespace cs::features
 				return false;
 		}
 		_bloom = std::move(bloom);
+		UpdateVramBytes();
 		L->info("Post Processing: fused half-res bloom chain {}x{} with {} mips", halfW, halfH, kBloomMips);
 		return true;
+	}
+
+	void PostProcessing::UpdateVramBytes() noexcept
+	{
+		std::uint64_t total = 0ull;
+		if (_lut)
+			total += static_cast<std::uint64_t>(kLutSize) * kLutSize * kLutSize * 8ull;
+		if (_baselineLut)
+			total += static_cast<std::uint64_t>(kLutSize) * kLutSize * kLutSize * 8ull;
+		if (_bloom)
+			total += static_cast<std::uint64_t>(_bloom->desc.Width) * _bloom->desc.Height * 8ull * 4ull / 3ull;
+		if (_localLog)
+			total += static_cast<std::uint64_t>(_localLog->desc.Width) * _localLog->desc.Height * 2ull * 4ull / 3ull;
+		if (_localGrid && _localLog) {
+			const std::uint64_t gx = (_localLog->desc.Width + kGridTile - 1u) / kGridTile;
+			const std::uint64_t gy = (_localLog->desc.Height + kGridTile - 1u) / kGridTile;
+			total += gx * gy * kGridDepth * 8ull;
+		}
+		if (_fusionExposures) {
+			const std::uint64_t fpx = static_cast<std::uint64_t>(_fusionExposures->desc.Width) * _fusionExposures->desc.Height;
+			// Exposures(RGBA16F=8) + Weights(RGBA16F=8) + Blend(R16F=2) with 6-mip chain.
+			total += fpx * 18ull * 4ull / 3ull;
+		}
+		_allocatedVramBytes.store(total, std::memory_order_relaxed);
 	}
 
 	void PostProcessing::OnPreImagespace()
@@ -916,6 +942,7 @@ namespace cs::features
 		_localBlurTemp = cs::render::CreateComputeTexture(blurWidth, blurHeight, kFormat, "PostProcessing/LocalBlurTemp");
 		_localBlurred = cs::render::CreateComputeTexture(blurWidth, blurHeight, kFormat, "PostProcessing/LocalBlurred");
 		_localLog = std::move(log);
+		UpdateVramBytes();
 		L->info("Post Processing: local exposure {}x{}, grid {}x{}x{}, broad blur {}x{}", a_scene.Width, a_scene.Height, grid.Width, grid.Height,
 			kGridDepth, blurWidth, blurHeight);
 		return true;
@@ -1023,6 +1050,7 @@ namespace cs::features
 			_fusionBlend.reset();
 			return false;
 		}
+		UpdateVramBytes();
 		L->info("Post Processing: Exposure Fusion Laplacian pyramid {}x{} ({} mips)", halfW, halfH, kFusionMips);
 		return true;
 	}

@@ -42,6 +42,7 @@ namespace cs::features::water_effects
 		void ReleaseAll() noexcept;
 
 		[[nodiscard]] bool IsAllocated() const noexcept { return _resourcesReady; }
+		[[nodiscard]] std::uint64_t GetVramBytes() const noexcept { return _vramBytes; }
 		[[nodiscard]] double GetVramMiB() const noexcept { return static_cast<double>(_vramBytes) / (1024.0 * 1024.0); }
 
 		// Submits the full 512x512x2 FFT + assembly + foam + 10-mip box chain on AsyncComputeQueue.

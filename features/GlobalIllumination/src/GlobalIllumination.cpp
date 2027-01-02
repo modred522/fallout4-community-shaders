@@ -563,6 +563,31 @@ namespace cs::features
 			cs::engine::SetOccluderSceneConsumer(cs::engine::OccluderSceneConsumer::kGlobalIllumination, false);
 			_activeLastFrame = false;
 		}
+		UpdateVramBytes();
+	}
+
+	void GlobalIllumination::UpdateVramBytes() noexcept
+	{
+		std::uint64_t total = 0ull;
+		if (_solidBricks.texture) {
+			// Fixed Phase 1 (2.39 MiB) + VoxelDensity C0/C1 3-mip (4.56 MiB) + Phase 2 (46.00 MiB) + Phase 3 DDGI (31.10 MiB).
+			total += 2ull * 64ull * 32ull * 128ull * 4ull;                                  // solid + foliage bricks
+			total += 32ull * 32ull * 128ull + 16ull * 16ull * 64ull + 8ull * 8ull * 32ull;  // occ mips 0..2
+			total += static_cast<std::uint64_t>(kTerrainRes) * kTerrainRes * 4ull;
+			total += 2ull * (128ull * 128ull * 128ull + 64ull * 64ull * 64ull + 32ull * 32ull * 32ull);  // voxelDensity[0..1]
+			total += static_cast<std::uint64_t>(kSunShadowRes) * kSunShadowRes * 4ull;
+			total += 2ull * kSurfGridDim * kSurfGridDim * (kSurfGridDim * kSurfTotalSlices) * 4ull;           // surfaceAlbedo + surfaceRadiance
+			total += static_cast<std::uint64_t>(kSurfGridDim) * kSurfGridDim * (kSurfGridDim * 2ull) * 4ull;  // surfaceEmissive
+			total += static_cast<std::uint64_t>(kProbeAtlasCols * kBounceTileSize) * (kProbeAtlasRows * kBounceTileSize) * 4ull;
+			total += static_cast<std::uint64_t>(kProbeAtlasCols * kVisTileSize) * (kProbeAtlasRows * kVisTileSize) * 4ull;
+			total += static_cast<std::uint64_t>(kProbeAtlasCols) * kProbeAtlasRows * 8ull;
+			total += static_cast<std::uint64_t>(kProbeBatchCount) * kMaxRaysPerProbe * 16ull;
+		}
+		if (_nfRaw.texture && _nfWidth > 0u && _nfHeight > 0u) {
+			// nfDepth(R16F) + nfPrevDepth(R16F) + nfRadiance(R11G11B10F) + nfRaw(RGBA16F) + nfHistory[0..1](RGBA16F) = 32 B/px.
+			total += static_cast<std::uint64_t>(_nfWidth) * static_cast<std::uint64_t>(_nfHeight) * 32ull;
+		}
+		_allocatedVramBytes.store(total, std::memory_order_relaxed);
 	}
 
 	void GlobalIllumination::OnEnabledChanged(bool a_enabled) noexcept
@@ -868,6 +893,7 @@ namespace cs::features
 
 			_fullscreenPass.Create(a_device);
 			_resourcesReady.store(true, std::memory_order_release);
+			UpdateVramBytes();
 			return true;
 		} catch (const std::exception& e) {
 			L->error("GlobalIllumination CreateResources exception: {}", e.what());
@@ -2077,11 +2103,13 @@ namespace cs::features
 			L->error("GlobalIllumination Phase 4A near-field resource allocation failed ({}x{}).", nfW, nfH);
 			_nfWidth = 0u;
 			_nfHeight = 0u;
+			UpdateVramBytes();
 			return false;
 		}
 		_nfWidth = nfW;
 		_nfHeight = nfH;
 		_nfScale = scale;
+		UpdateVramBytes();
 		L->info("GlobalIllumination Phase 4A near-field buffers ready ({}x{}, scale 1/{}, <=16.59 MB).", nfW, nfH, scale);
 		return true;
 	}

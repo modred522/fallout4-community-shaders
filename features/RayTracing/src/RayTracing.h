@@ -48,6 +48,7 @@ namespace cs::features
 
 		bool ProducesTelemetry() const override { return true; }
 		void CollectTelemetry(cs::telemetry::Sink& a_sink) const override;
+		std::uint64_t EstimateVramBytes() const noexcept override { return _denoiser.GetTotalVramBytes(); }
 
 		using Settings = ray_tracing::Settings;
 
@@ -84,6 +85,7 @@ namespace cs::features
 		bool _lastReflOverride = false;
 		bool _lastSceneDemand = false;
 		bool _lastNeedPrevSceneColor = false;
+		std::uint64_t _pendingCompositeFence12To11 = 0;
 		bool _lastInInterior = false;
 		std::uint32_t _lastCellOrWorldId = 0;
 		DirectX::XMFLOAT4 _lastRtParams0{ 0.0f, 0.0f, 0.0f, 0.0f };

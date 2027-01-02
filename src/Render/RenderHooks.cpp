@@ -292,6 +292,7 @@ namespace cs::engine
 				const PostDispatchScope post(g_postDeferredLightsImpl, "Deferred-lights post");
 				Dispatch(g_preDeferredLightsImpl, "Deferred-lights pre");
 				{
+					const ScopedEngineCpuPhase vanillaPhase{ EngineCpuPhase::kVanillaDeferredLights };
 					const util::ScopedValue phase{ g_insideDeferredLightsImpl, true };
 					func();
 				}
@@ -870,6 +871,7 @@ namespace cs::engine
 		{
 			static void thunk(Light* a_this, std::uint32_t a_mask)
 			{
+				const ScopedEngineCpuPhase localShadowPhase{ EngineCpuPhase::kLocalShadowRender };
 				Dispatch(g_preShadowLightRender[static_cast<std::size_t>(Kind)], "Local shadow light pre");
 				func(a_this, a_mask);
 				RE::BSShadowLight& light = *a_this;

@@ -264,6 +264,7 @@ namespace cs::features::ray_tracing
 			case DXGI_FORMAT_R16_FLOAT:
 				return 2u;
 			case DXGI_FORMAT_R8G8B8A8_UNORM:
+			case DXGI_FORMAT_R11G11B10_FLOAT:
 			case DXGI_FORMAT_R16G16_FLOAT:
 			case DXGI_FORMAT_R32_FLOAT:
 				return 4u;
@@ -1124,22 +1125,24 @@ namespace cs::features::ray_tracing
 			_giResValid = false;
 			return;
 		}
-		if (!_sharedGiOut || _sharedGiOut->desc11.Width != a_w || _sharedGiOut->desc11.Height != a_h) {
+		if (!_sharedGiOut || _sharedGiOut->desc11.Width != a_w || _sharedGiOut->desc11.Height != a_h ||
+			_sharedGiOut->desc11.Format != DXGI_FORMAT_R11G11B10_FLOAT) {
 			RetireSharedTexture(_sharedGiOut, false);
 			D3D11_TEXTURE2D_DESC d{};
 			d.Width = a_w;
 			d.Height = a_h;
 			d.MipLevels = 1;
 			d.ArraySize = 1;
-			d.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+			// Phase P6-P2: Diffuse GI stores strictly non-negative RGB irradiance (.a unused) -> R11G11B10F halves VRAM & BW!
+			d.Format = DXGI_FORMAT_R11G11B10_FLOAT;
 			d.SampleDesc.Count = 1;
 			d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
 			_sharedGiOut = _backend->CreateSharedChannelTexture(d, "RT/SharedGiOut", SharedOrigin::kD3D11, true);
 			_resetPending = true;
 		}
 		(void)CreatePrivateTexture(_giRaw, a_w, a_h, DXGI_FORMAT_R16G16B16A16_FLOAT, "RT/GiRaw");
-		(void)CreatePrivateTexture(_giHist[0], a_w, a_h, DXGI_FORMAT_R16G16B16A16_FLOAT, "RT/GiHist0");
-		(void)CreatePrivateTexture(_giHist[1], a_w, a_h, DXGI_FORMAT_R16G16B16A16_FLOAT, "RT/GiHist1");
+		(void)CreatePrivateTexture(_giHist[0], a_w, a_h, DXGI_FORMAT_R11G11B10_FLOAT, "RT/GiHist0");
+		(void)CreatePrivateTexture(_giHist[1], a_w, a_h, DXGI_FORMAT_R11G11B10_FLOAT, "RT/GiHist1");
 		(void)CreatePrivateTexture(_giMom[0], a_w, a_h, DXGI_FORMAT_R16G16_FLOAT, "RT/GiMom0");
 		(void)CreatePrivateTexture(_giMom[1], a_w, a_h, DXGI_FORMAT_R16G16_FLOAT, "RT/GiMom1");
 
@@ -1497,7 +1500,54 @@ namespace cs::features::ray_tracing
 		D3D12MultiQueueTimer::Record& a_timing,
 		float a_reflBlendWeight) noexcept
 	{
+		RtStageContext stage{};
+		return RecordShadowStage(
+			a_list4,
+			a_frameSlot,
+			a_scene,
+			a_camera,
+			a_frameData,
+			a_sharedData,
+			a_fo4Data,
+			a_allocWidth,
+			a_allocHeight,
+			a_renderWidth,
+			a_renderHeight,
+			a_worldLights,
+			a_worldCones,
+			a_s,
+			a_batch,
+			a_timer,
+			a_timing,
+			a_reflBlendWeight,
+			/*a_splitStage2=*/false,
+			stage);
+	}
+
+	RtPassOutputs RtDenoiser::RecordShadowStage(
+		ID3D12GraphicsCommandList4* a_list4,
+		std::uint32_t a_frameSlot,
+		RayTracingScene& a_scene,
+		const engine::WorldCameraRecord& a_camera,
+		const render::FrameDataCB& a_frameData,
+		const render::SharedDataCB& a_sharedData,
+		const render::FO4SharedDataCB& a_fo4Data,
+		std::uint32_t a_allocWidth,
+		std::uint32_t a_allocHeight,
+		std::uint32_t a_renderWidth,
+		std::uint32_t a_renderHeight,
+		std::span<const light_limit_fix::LightData> a_worldLights,
+		std::span<const light_limit_fix::ConeData> a_worldCones,
+		const Settings& a_s,
+		InteropBatchScope& a_batch,
+		D3D12MultiQueueTimer& a_timer,
+		D3D12MultiQueueTimer::Record& a_timing,
+		float a_reflBlendWeight,
+		bool a_splitStage2,
+		RtStageContext& a_outStage) noexcept
+	{
 		RtPassOutputs out{};
+		a_outStage = {};
 		if (!_initialized || !_backend || !a_list4 || !a_scene.HasValidTlas() ||
 			a_allocWidth == 0u || a_allocHeight == 0u || a_renderWidth == 0u || a_renderHeight == 0u) {
 			return out;
@@ -1770,15 +1820,21 @@ namespace cs::features::ray_tracing
 		const bool inInterior = a_sharedData.InInterior != 0u;
 		const bool interiorHasSun = inInterior && (a_sharedData.HasDirectionalShadows != 0u);
 
+		const bool willSplitStage2 = a_splitStage2 && (doGi || doRefl);
+
 		std::uint32_t skyIblSrv = kInvalidDescriptorIndex;
 		if (_skyIblValid && _sharedSkyIbl && _sharedSkyIbl->resource12 && _sharedSkyIbl->srvIndex12 != kInvalidDescriptorIndex) {
-			a_batch.Use(*_sharedSkyIbl, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			if (!willSplitStage2) {
+				a_batch.Use(*_sharedSkyIbl, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			}
 			skyIblSrv = _sharedSkyIbl->srvIndex12;
 		}
 		std::uint32_t prevSceneColorSrv = kInvalidDescriptorIndex;
 		if ((doGi || doRefl) && !resetNow && _prevSceneColorValid && _sharedPrevSceneColor &&
 			_sharedPrevSceneColor->resource12 && _sharedPrevSceneColor->srvIndex12 != kInvalidDescriptorIndex) {
-			a_batch.Use(*_sharedPrevSceneColor, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			if (!willSplitStage2) {
+				a_batch.Use(*_sharedPrevSceneColor, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			}
 			prevSceneColorSrv = _sharedPrevSceneColor->srvIndex12;
 		}
 
@@ -2311,6 +2367,116 @@ namespace cs::features::ray_tracing
 			a_timer.EndScope(a_list4, a_timing, "D3D12::RT/LocalShadows");
 		}
 
+		// Populate Stage 2 handoff context.
+		a_outStage.hasPendingStage2 = willSplitStage2;
+		a_outStage.doGi = doGi;
+		a_outStage.doRestirGi = doRestirGi;
+		a_outStage.doRefl = doRefl;
+		a_outStage.hasCanonDepth = hasCanonDepth;
+		a_outStage.resetNow = resetNow;
+		a_outStage.lightGridBuilt = lightGridBuilt;
+		a_outStage.frameSlot = a_frameSlot;
+		a_outStage.renderWidth = a_renderWidth;
+		a_outStage.renderHeight = a_renderHeight;
+		a_outStage.giActW = giActW;
+		a_outStage.giActH = giActH;
+		a_outStage.reflActW = reflActW;
+		a_outStage.reflActH = reflActH;
+		a_outStage.atrousPasses = atrousPasses;
+		a_outStage.gridOriginX = gridOriginX;
+		a_outStage.gridOriginY = gridOriginY;
+		a_outStage.gridOriginZ = gridOriginZ;
+		a_outStage.gridInvCell = gridInvCell;
+		a_outStage.reflBlendWeight = a_reflBlendWeight;
+		a_outStage.frameCbGpuAddress = upFrame.gpuAddress;
+		a_outStage.tlasGpuAddress = a_scene.TlasGpuAddress();
+		a_outStage.effectiveSettings = a_s;
+
+		if (willSplitStage2) {
+			// Return shared CanonicalDepth to COMMON at the Stage 1 command-list boundary so D3D12 Debug Layer
+			// and Stage 2 entry transition both see an exact COMMON state.
+			if (hasCanonDepth) {
+				D3D12_RESOURCE_BARRIER toCommon{};
+				toCommon.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+				toCommon.Transition.pResource = _cachedCanonDepthRes.get();
+				toCommon.Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+				toCommon.Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
+				toCommon.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+				a_list4->ResourceBarrier(1, &toCommon);
+			}
+			return out;
+		}
+
+		// Single-batch inline fallback: run Stage 2 (RadianceCache + RTGI + Reflections + PrevDepthCopy) right now.
+		RecordRadianceStage(a_list4, a_outStage, out, a_batch, a_timer, a_timing, /*a_rebindRootAndSharedInputs=*/false);
+		return out;
+	}
+
+	void RtDenoiser::RecordRadianceStage(
+		ID3D12GraphicsCommandList4* a_list4,
+		const RtStageContext& a_stage,
+		RtPassOutputs& out,
+		InteropBatchScope& a_batch,
+		D3D12MultiQueueTimer& a_timer,
+		D3D12MultiQueueTimer::Record& a_timing,
+		bool a_rebindRootAndSharedInputs) noexcept
+	{
+		if (!_initialized || !_backend || !a_list4) {
+			return;
+		}
+
+		const bool doGi = a_stage.doGi;
+		const bool doRestirGi = a_stage.doRestirGi;
+		const bool doRefl = a_stage.doRefl;
+		const bool hasCanonDepth = a_stage.hasCanonDepth && (_cachedCanonDepthRes != nullptr);
+		const bool resetNow = a_stage.resetNow;
+		const bool lightGridBuilt = a_stage.lightGridBuilt;
+		const std::uint32_t a_frameSlot = a_stage.frameSlot;
+		const std::uint32_t a_renderWidth = a_stage.renderWidth;
+		const std::uint32_t a_renderHeight = a_stage.renderHeight;
+		const std::uint32_t giActW = a_stage.giActW;
+		const std::uint32_t giActH = a_stage.giActH;
+		const std::uint32_t reflActW = a_stage.reflActW;
+		const std::uint32_t reflActH = a_stage.reflActH;
+		const std::uint32_t atrousPasses = a_stage.atrousPasses;
+		const float gridOriginX = a_stage.gridOriginX;
+		const float gridOriginY = a_stage.gridOriginY;
+		const float gridOriginZ = a_stage.gridOriginZ;
+		const float gridInvCell = a_stage.gridInvCell;
+		const float a_reflBlendWeight = a_stage.reflBlendWeight;
+		const Settings& a_s = a_stage.effectiveSettings;
+
+		if (a_rebindRootAndSharedInputs) {
+			if (hasCanonDepth) {
+				D3D12_RESOURCE_BARRIER toSrv{};
+				toSrv.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+				toSrv.Transition.pResource = _cachedCanonDepthRes.get();
+				toSrv.Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
+				toSrv.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+				toSrv.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+				a_list4->ResourceBarrier(1, &toSrv);
+			}
+			for (std::uint32_t i = 0; i < 5u; ++i) {
+				if (auto* gb = _backend->GetAdoptedGBufferTarget(i); gb && gb->resource12 && gb->srvIndex12 != kInvalidDescriptorIndex) {
+					a_batch.Use(*gb, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				}
+			}
+			if (_skyIblValid && _sharedSkyIbl && _sharedSkyIbl->resource12 && _sharedSkyIbl->srvIndex12 != kInvalidDescriptorIndex) {
+				a_batch.Use(*_sharedSkyIbl, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			}
+			if ((doGi || doRefl) && !resetNow && _prevSceneColorValid && _sharedPrevSceneColor &&
+				_sharedPrevSceneColor->resource12 && _sharedPrevSceneColor->srvIndex12 != kInvalidDescriptorIndex) {
+				a_batch.Use(*_sharedPrevSceneColor, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			}
+			if (_prevCanonDepth.Valid()) {
+				_prevCanonDepth.Transition(a_list4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			}
+			_backend->Descriptors().BindGlobalHeaps(a_list4);
+			a_list4->SetComputeRootSignature(_backend->ShaderPipeline().BindlessComputeRootSignature());
+			a_list4->SetComputeRootConstantBufferView(D3D12ShaderPipeline::kFrameCbv, a_stage.frameCbGpuAddress);
+			a_list4->SetComputeRootShaderResourceView(D3D12ShaderPipeline::kSceneTlasSrv, a_stage.tlasGpuAddress);
+		}
+
 		// =========================================================================
 		// 3. D2b + O3-2/O3-3: Surface-Anchored Spatial Hash Radiance Cache (3D Light Grid + targeted UAV barriers)
 		// =========================================================================
@@ -2720,7 +2886,31 @@ namespace cs::features::ray_tracing
 		_prevRenderH = a_renderHeight;
 		_resetPending = false;
 		++_frameCounter;
-		return out;
+	}
+
+	std::uint64_t RtDenoiser::GetTotalVramBytes() const noexcept
+	{
+		if (!_initialized)
+			return 0ull;
+		const std::uint64_t cacheBytes = _cacheSlots.bytes + _cacheActiveList.bytes + _cacheCounter.bytes;
+		const std::uint64_t sharedBytes =
+			SharedTextureBytes(_sharedSunMask) +
+			SharedTextureBytes(_sharedSunCascades) +
+			SharedTextureBytes(_sharedLocalTags[0]) + SharedTextureBytes(_sharedLocalTags[1]) +
+			SharedTextureBytes(_sharedLocalVis[0]) + SharedTextureBytes(_sharedLocalVis[1]) +
+			SharedTextureBytes(_sharedGiOut) +
+			SharedTextureBytes(_sharedReflOut) +
+			SharedTextureBytes(_sharedSkyIbl) +
+			SharedTextureBytes(_sharedPrevSceneColor);
+		const std::uint64_t privateBytes =
+			_prevCanonDepth.bytes +
+			_sunRaw.bytes + _sunHist[0].bytes + _sunHist[1].bytes + _sunPing.bytes + _sunPing2.bytes + _sunTileMask.bytes +
+			_localRawTags.bytes + _localRawVis.bytes + _localPingVis.bytes +
+			_giRaw.bytes + _giHist[0].bytes + _giHist[1].bytes + _giMom[0].bytes + _giMom[1].bytes +
+			_giReservoirs[0].bytes + _giReservoirs[1].bytes +
+			_reflRaw.bytes + _reflHit.bytes + _reflHist[0].bytes + _reflHist[1].bytes + _reflMom[0].bytes + _reflMom[1].bytes +
+			_radiancePing.bytes + _radiancePing2.bytes + _radianceMomPing.bytes + _radianceMomPing2.bytes;
+		return cacheBytes + sharedBytes + privateBytes;
 	}
 
 	void RtDenoiser::HarvestTimings(const std::vector<GpuTimingSample>& a_samples) noexcept

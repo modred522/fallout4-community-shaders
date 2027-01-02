@@ -59,31 +59,38 @@ groupshared float gs_sunDepth[100];
 			float histLen = 1.0;
 			float variance = 0.25;
 
-			// 3x3 neighborhood moments read 100% from 10x10 FP16 LDS (0 extra global loads!)
-			float m1 = 0.0;
-			float m2 = 0.0;
-			float maxPen = penumbra;
-			[unroll] for (int dy = -1; dy <= 1; ++dy)
-			{
-				uint rowBase = (uint(int(a_gtid.y) + 1 + dy)) * 10u;
-				[unroll] for (int dx = -1; dx <= 1; ++dx)
-				{
-					float2 s = float2(gs_raw[rowBase + uint(int(a_gtid.x) + 1 + dx)]);
-					m1 += s.x;
-					m2 += s.x * s.x;
-					maxPen = max(maxPen, s.y);
-				}
-			}
-			m1 *= (1.0 / 9.0);
-			float sigma = sqrt(max(m2 * (1.0 / 9.0) - m1 * m1, 0.0));
-			variance = max(sigma * sigma, 0.001);
-
-			bool reset = (g_cam.FrameAndCounts.w & 64u) != 0u;
-			if (!reset && g_rc.src1Srv != kInvalidDescriptor && (g_cam.FrameAndCounts.w & 8u) != 0u &&
-				g_cam.GBufferSrvs.w != kInvalidDescriptor && g_cam.SceneSrvs.w != kInvalidDescriptor) {
+			float centerHw = 1.0;
+			bool validDepth = false;
+			if (g_cam.SceneSrvs.w != kInvalidDescriptor) {
 				Texture2D<float> depthTex = ResourceDescriptorHeap[g_cam.SceneSrvs.w];
-				float centerHw = depthTex.Load(int3(fullPx, 0));
-				if (IsValidWorldDepth(centerHw)) {
+				centerHw = depthTex.Load(int3(fullPx, 0));
+				validDepth = IsValidWorldDepth(centerHw);
+			}
+
+			// Phase P6-P1: Skip 3x3 LDS moments and temporal reprojection on sky pixels (validDepth == false).
+			if (validDepth) {
+				// 3x3 neighborhood moments read 100% from 10x10 FP16 LDS (0 extra global loads!)
+				float m1 = 0.0;
+				float m2 = 0.0;
+				float maxPen = penumbra;
+				[unroll] for (int dy = -1; dy <= 1; ++dy)
+				{
+					uint rowBase = (uint(int(a_gtid.y) + 1 + dy)) * 10u;
+					[unroll] for (int dx = -1; dx <= 1; ++dx)
+					{
+						float2 s = float2(gs_raw[rowBase + uint(int(a_gtid.x) + 1 + dx)]);
+						m1 += s.x;
+						m2 += s.x * s.x;
+						maxPen = max(maxPen, s.y);
+					}
+				}
+				m1 *= (1.0 / 9.0);
+				float sigma = sqrt(max(m2 * (1.0 / 9.0) - m1 * m1, 0.0));
+				variance = max(sigma * sigma, 0.001);
+
+				bool reset = (g_cam.FrameAndCounts.w & 64u) != 0u;
+				if (!reset && g_rc.src1Srv != kInvalidDescriptor && (g_cam.FrameAndCounts.w & 8u) != 0u &&
+					g_cam.GBufferSrvs.w != kInvalidDescriptor) {
 					float3 centerView = ReconstructViewPos(g_cam, float2(fullPx) + 0.5, centerHw);
 					float centerZ = abs(centerView.z);
 					float3 centerWorld = ViewPosToAbsWorld(g_cam, centerView);
@@ -184,8 +191,9 @@ groupshared float gs_sunDepth[100];
 			float uVis = (tileState == 0u) ? 1.0 : lerp(1.0, 0.0, cloudFade);
 			outMask[a_dtid.xy] = float2(uVis, 0.0);
 		} else {
+			// Phase P6-P1: Uniform lit/umbra non-final pass writes exact constant directly (0 srcTex.Load reads!).
 			RWTexture2D<unorm float4> dstTex = ResourceDescriptorHeap[g_rc.dst0Uav];
-			dstTex[a_dtid.xy] = srcTex.Load(int3(a_dtid.xy, 0));
+			dstTex[a_dtid.xy] = float4(tileState == 0u ? 1.0 : 0.0, 0.0, 0.0, 1.0);
 		}
 		return;
 	}
@@ -241,7 +249,14 @@ groupshared float gs_sunDepth[100];
 
 	float3 centerView = ReconstructViewPos(g_cam, float2(fullPx) + 0.5, centerHw);
 	float centerZ = abs(centerView.z);
-	float3 centerGeoN_VS = ReconstructGeoNormalVS(g_cam, depthTex, fullPx, centerHw, centerView, LoadShadingNormalVS(g_cam, fullPx));
+	float3 centerShadingVS = LoadShadingNormalVS(g_cam, fullPx);
+	// Phase P6-P1: At full-res stepSize==1, reuse the 10x10 LDS depth halo directly (saves 4 global depth loads/pixel!).
+	float3 centerGeoN_VS = (useLds && scale == 1u) ?
+	                           ReconstructGeoNormalVSFrom4(
+								   g_cam, fullPx, centerHw, centerView, centerShadingVS,
+								   gs_sunDepth[centerLds - 1u], gs_sunDepth[centerLds + 1u],
+								   gs_sunDepth[centerLds - 10u], gs_sunDepth[centerLds + 10u]) :
+	                           ReconstructGeoNormalVS(g_cam, depthTex, fullPx, centerHw, centerView, centerShadingVS);
 
 	// Pass 0 (stepSize <= 1) stays strictly at stepPx = 1 (contiguous 3x3 LDS) to satisfy Nyquist sampling
 	// and prevent overhead foliage canopies from ghost-cloning into floating circular dots!
@@ -281,8 +296,8 @@ groupshared float gs_sunDepth[100];
 				continue;
 
 			float4 s = useLds ? float4(gs_sun[lidx]) : srcTex.Load(int3(nCoord, 0));
-			float wd = exp(-planeDist * planeDist);
-			float wv = exp(-abs(s.x - center.x) / sigmaVis);
+			float wd = exp2((-1.44269504) * planeDist * planeDist);
+			float wv = exp2((-1.44269504) * abs(s.x - center.x) / sigmaVis);
 			float wk = kKernel[abs(dx)] * kKernel[abs(dy)];
 			float w = wk * wd * wv;
 

@@ -89,6 +89,36 @@ namespace cs::features::ray_tracing
 		std::uint32_t activeWorldLights = 0;
 	};
 
+	// Phase P6-P1: Carries prepared per-frame GPU descriptors & state between Stage 1 (Shadows)
+	// and Stage 2 (RadianceCache + RTGI + ReSTIR GI + Reflections + PrevDepthCopy) when two-phase
+	// fence pipelining is enabled so D3D11 DeferredLightsImpl overlaps Stage 2 on the GPU.
+	struct RtStageContext
+	{
+		bool hasPendingStage2 = false;
+		bool doGi = false;
+		bool doRestirGi = false;
+		bool doRefl = false;
+		bool hasCanonDepth = false;
+		bool resetNow = false;
+		bool lightGridBuilt = false;
+		std::uint32_t frameSlot = 0;
+		std::uint32_t renderWidth = 0;
+		std::uint32_t renderHeight = 0;
+		std::uint32_t giActW = 0;
+		std::uint32_t giActH = 0;
+		std::uint32_t reflActW = 0;
+		std::uint32_t reflActH = 0;
+		std::uint32_t atrousPasses = 0;
+		float gridOriginX = 0.0f;
+		float gridOriginY = 0.0f;
+		float gridOriginZ = 0.0f;
+		float gridInvCell = 0.0f;
+		float reflBlendWeight = 1.0f;
+		D3D12_GPU_VIRTUAL_ADDRESS frameCbGpuAddress = 0;
+		D3D12_GPU_VIRTUAL_ADDRESS tlasGpuAddress = 0;
+		Settings effectiveSettings{};
+	};
+
 	// Pure GPL-3.0 SM6.6 Bindless DXR 1.1 Trace + Denoiser Suite.
 	// Runs all active Phase D2 passes inside RayTracing's SINGLE D3D12 command list batch:
 	//   1. D2a Sun/Moon Soft Shadows -> Tile-classified penumbra A-Trous -> shared t48
@@ -130,7 +160,44 @@ namespace cs::features::ray_tracing
 			std::uint32_t a_renderWidth,
 			std::uint32_t a_renderHeight) noexcept;
 
-		// Records all active Phase D2 passes into a_list4 inside the caller's SINGLE D3D12 command list batch.
+		// Records Stage 1 (SunCascade + SunShadows + LocalShadows). When a_splitStage2 is true and GI/Reflections
+		// are enabled, returns a_outStage.hasPendingStage2 == true so caller can signal fenceShadows early and
+		// record Stage 2 into a second command list via RecordRadianceStage(). When a_splitStage2 is false (or
+		// GI/Reflections are inactive), completes all passes inline inside a_list4.
+		[[nodiscard]] RtPassOutputs RecordShadowStage(
+			ID3D12GraphicsCommandList4* a_list4,
+			std::uint32_t a_frameSlot,
+			render::d3d12::RayTracingScene& a_scene,
+			const engine::WorldCameraRecord& a_camera,
+			const render::FrameDataCB& a_frameData,
+			const render::SharedDataCB& a_sharedData,
+			const render::FO4SharedDataCB& a_fo4Data,
+			std::uint32_t a_allocWidth,
+			std::uint32_t a_allocHeight,
+			std::uint32_t a_renderWidth,
+			std::uint32_t a_renderHeight,
+			std::span<const light_limit_fix::LightData> a_worldLights,
+			std::span<const light_limit_fix::ConeData> a_worldCones,
+			const Settings& a_effectiveSettings,
+			render::d3d12::InteropBatchScope& a_batch,
+			render::d3d12::D3D12MultiQueueTimer& a_timer,
+			render::d3d12::D3D12MultiQueueTimer::Record& a_timing,
+			float a_reflBlendWeight,
+			bool a_splitStage2,
+			RtStageContext& a_outStage) noexcept;
+
+		// Records Stage 2 (RadianceCache + RTGI + ReSTIR GI + Reflections + CopyPrevCanonDepth) into a_list4Stage2
+		// after Stage 1 has already signaled fenceShadows to D3D11 DeferredLightsImpl.
+		void RecordRadianceStage(
+			ID3D12GraphicsCommandList4* a_list4,
+			const RtStageContext& a_stage,
+			RtPassOutputs& a_inOutOutputs,
+			render::d3d12::InteropBatchScope& a_batch,
+			render::d3d12::D3D12MultiQueueTimer& a_timer,
+			render::d3d12::D3D12MultiQueueTimer::Record& a_timing,
+			bool a_rebindRootAndSharedInputs = true) noexcept;
+
+		// Single-batch convenience wrapper (records Stage 1 + Stage 2 inline inside a_list4; used by D3D12ChannelTests).
 		[[nodiscard]] RtPassOutputs RecordPasses(
 			ID3D12GraphicsCommandList4* a_list4,
 			std::uint32_t a_frameSlot,
@@ -150,6 +217,8 @@ namespace cs::features::ray_tracing
 			render::d3d12::D3D12MultiQueueTimer& a_timer,
 			render::d3d12::D3D12MultiQueueTimer::Record& a_timing,
 			float a_reflBlendWeight = 1.0f) noexcept;
+
+		[[nodiscard]] std::uint64_t GetTotalVramBytes() const noexcept;
 
 		void HarvestTimings(const std::vector<render::d3d12::GpuTimingSample>& a_samples) noexcept;
 

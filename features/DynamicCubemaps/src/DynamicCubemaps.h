@@ -64,6 +64,7 @@ namespace cs::features
 
 		bool ProducesTelemetry() const override { return true; }
 		void CollectTelemetry(cs::telemetry::Sink& a_sink) const override;
+		std::uint64_t EstimateVramBytes() const noexcept override { return _allocatedVramBytes.load(std::memory_order_relaxed); }
 		std::span<const FeatureDebugView> GetDebugViews() const noexcept override;
 		void SetDebugView(std::string_view a_view) noexcept override;
 		FullscreenDebugData GetFullscreenDebugData() const noexcept override;
@@ -185,6 +186,7 @@ namespace cs::features
 		std::atomic_uint64_t _dispatchCount{ 0 };
 		std::atomic_uint64_t _previewDispatchCount{ 0 };
 		std::atomic_uint64_t _repeatCallbacks{ 0 };
+		std::atomic_uint64_t _allocatedVramBytes{ 0 };
 		std::atomic<DebugVisualization> _debugVisualization{
 			DebugVisualization::kOff
 		};

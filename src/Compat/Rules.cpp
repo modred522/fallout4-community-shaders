@@ -79,6 +79,8 @@ namespace cs::compat
 				"Turned off HDR Display to avoid conflicting with RenoDX's HDR. Remove RenoDX to use it." },
 			Rule{ "Draw Calls Reducer", { Source::kF4SEPlugin, "DrawCallsReducer" }, kSceneEngine,
 				"Turned off Scene Engine to avoid conflicting with Draw Calls Reducer's native draw-call hooks. Remove Draw Calls Reducer to use CS Scene Engine." },
+			Rule{ "CBRO (Confidence-Based Runtime Occlusion)", { Source::kF4SEPlugin, "CBRO" }, kSceneEngine,
+				"Turned off Scene Engine to avoid conflicting with CBRO's real-time occlusion culling hooks (BSCullingGroup::Add). Remove CBRO to use CS Scene Engine." },
 			Rule{ "High FPS Physics Fix", { Source::kF4SEPlugin, "HighFPSPhysicsFix" }, kHighFpsPhysicsFix,
 				"Turned off built-in High FPS Physics Fix to avoid conflicting with the standalone High FPS Physics Fix plugin. Remove that mod to use CS's built-in version." },
 			Rule{ "High FPS Physics Fix", { Source::kF4SEPlugin, "High FPS Physics Fix" }, kHighFpsPhysicsFix,

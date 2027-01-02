@@ -1652,10 +1652,10 @@ int main()
 					"VanillaPBR", "TerrainBlending", "TerrainVariation", "LODBlending",
 					"Foliage", "Translucency", "Skin", "HairSpecular"
 				};
-				const std::array<std::string_view, 11> winWinSceneEngineKnobs{
+				const std::array<std::string_view, 12> winWinSceneEngineKnobs{
 					"SharedHiZ", "GpuZPrepass", "TwoPhaseHiZ", "GpuSunShadows", "StaticSunShadowCache",
 					"GpuGBuffer", "BypassVanillaPrecombine", "FrontEndScenePruning",
-					"HavokBatchOptimize", "DistantNanite", "DynamicVramGovernor"
+					"HavokBatchOptimize", "DistantNanite", "DistantNaniteD3D12", "DynamicVramGovernor"
 				};
 
 				std::array<toml::table, 3> parsedTiers;
@@ -1717,6 +1717,7 @@ int main()
 						CHECK((*feats)[fName]["enabled"].value<bool>() == true);
 					for (const auto knob : winWinSceneEngineKnobs)
 						CHECK((*feats)["SceneEngine"][knob].value<bool>() == true);
+					CHECK((*feats)["WaterEffects"]["AsyncComputeWaves"].value<bool>() == true);
 					// CloudResolution must stay 0 across all 3 tiers (avoid 4x Ultra cloud trace regression).
 					CHECK((*feats)["Atmosphere"]["CloudResolution"].value<std::int64_t>() == 0);
 				}

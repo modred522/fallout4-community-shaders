@@ -37,11 +37,25 @@ groupshared float gs_depth[100];  // mode 0: linear viewZ; mode 1 (stepPx==1): r
 groupshared half gs_var[100];     // mode 1 (stepPx==1): variance
 groupshared half2 gs_norm[100];   // mode 1 (stepPx==1): encoded FO4 sphere-map normal XY
 
+// Phase P6-P2: Exact typed UAV writer matching R11G11B10_FLOAT (3-channel diffuse GI history/output)
+// vs R16G16B16A16_FLOAT (4-channel reflections & shared ping-pong scratch) with 0 D3D12 Debug Layer warnings!
+void WriteRadianceTarget(uint a_uavIdx, uint2 a_coord, float3 a_rgb, float a_alpha, bool a_useFloat3)
+{
+	if (a_useFloat3) {
+		RWTexture2D<float3> dst3 = ResourceDescriptorHeap[a_uavIdx];
+		dst3[a_coord] = a_rgb;
+	} else {
+		RWTexture2D<float4> dst4 = ResourceDescriptorHeap[a_uavIdx];
+		dst4[a_coord] = float4(a_rgb, a_alpha);
+	}
+}
+
 [numthreads(8, 8, 1)] void main(uint3 a_dtid : SV_DispatchThreadID, uint3 a_gtid : SV_GroupThreadID, uint3 a_gid : SV_GroupID, uint a_gidx : SV_GroupIndex) {
 	bool inBounds = (a_dtid.x < g_rc.width && a_dtid.y < g_rc.height);
 	bool isHalf = (g_rc.flags & 1u) != 0u;
 	bool isSpec = (g_rc.flags & 2u) != 0u;
 	bool fusedFinal = (g_rc.flags & 4u) != 0u;
+	bool dstIsFloat3 = (!isSpec) && (g_rc.mode == 0u || g_rc.mode == 2u || fusedFinal);
 	uint scale = isHalf ? 2u : 1u;
 	int2 maxDim = max(int2(g_rc.width, g_rc.height) - 1, int2(0, 0));
 	int2 maxFull = max(int2(g_cam.RenderAndPrevDims.xy) - 1, int2(0, 0));
@@ -54,13 +68,8 @@ groupshared half2 gs_norm[100];   // mode 1 (stepPx==1): encoded FO4 sphere-map 
 		if (!inBounds)
 			return;
 		Texture2D<float4> srcTex = ResourceDescriptorHeap[g_rc.src0Srv];
-		RWTexture2D<float4> dstTex = ResourceDescriptorHeap[g_rc.dst0Uav];
 		float4 v = srcTex.Load(int3(a_dtid.xy, 0));
-		if (isSpec) {
-			dstTex[a_dtid.xy] = float4(SanitizeHdr(v.rgb), saturate(v.a));
-		} else {
-			dstTex[a_dtid.xy] = float4(SanitizeHdr(v.rgb), 1.0);
-		}
+		WriteRadianceTarget(g_rc.dst0Uav, a_dtid.xy, SanitizeHdr(v.rgb), isSpec ? saturate(v.a) : 1.0, dstIsFloat3);
 		return;
 	}
 
@@ -92,12 +101,11 @@ groupshared half2 gs_norm[100];   // mode 1 (stepPx==1): encoded FO4 sphere-map 
 		if (!inBounds)
 			return;
 
-		RWTexture2D<float4> outHist = ResourceDescriptorHeap[g_rc.dst0Uav];
 		RWTexture2D<float2> outMom = ResourceDescriptorHeap[g_rc.dst1Uav];
 
 		if (!hasDepth) {
 			float4 raw = rawTex.Load(int3(a_dtid.xy, 0));
-			outHist[a_dtid.xy] = float4(SanitizeHdr(raw.rgb), isSpec ? saturate(raw.a) : 1.0);
+			WriteRadianceTarget(g_rc.dst0Uav, a_dtid.xy, SanitizeHdr(raw.rgb), isSpec ? saturate(raw.a) : 1.0, dstIsFloat3);
 			outMom[a_dtid.xy] = float2(0.25, 1.0);
 			return;
 		}
@@ -106,7 +114,7 @@ groupshared half2 gs_norm[100];   // mode 1 (stepPx==1): encoded FO4 sphere-map 
 		float centerZ = gs_depth[centerLds];
 		bool validCenter = (centerZ < 9e5);
 		if (!validCenter) {
-			outHist[a_dtid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+			WriteRadianceTarget(g_rc.dst0Uav, a_dtid.xy, float3(0.0, 0.0, 0.0), 0.0, dstIsFloat3);
 			outMom[a_dtid.xy] = float2(0.0, 1.0);
 			return;
 		}
@@ -286,7 +294,7 @@ groupshared half2 gs_norm[100];   // mode 1 (stepPx==1): encoded FO4 sphere-map 
 					float blendedA = isSpec ? lerp(clampedPrevA, rawAlpha, alpha) : 1.0;
 					float blendedVar = lerp(prevMom.x, spatialVar, max(alpha, 0.15));
 
-					outHist[a_dtid.xy] = isSpec ? float4(blendedHdr * blendedA, blendedA) : float4(blendedHdr, 1.0);
+					WriteRadianceTarget(g_rc.dst0Uav, a_dtid.xy, isSpec ? (blendedHdr * blendedA) : blendedHdr, blendedA, dstIsFloat3);
 					outMom[a_dtid.xy] = float2(blendedVar, newHist);
 					return;
 				}
@@ -300,7 +308,7 @@ groupshared half2 gs_norm[100];   // mode 1 (stepPx==1): encoded FO4 sphere-map 
 			float3 seededComp = lerp(currComp, meanComp, 0.65);
 			rawLin = SanitizeHdr(ToneDecompress(seededComp));
 		}
-		outHist[a_dtid.xy] = isSpec ? float4(rawLin * rawAlpha, rawAlpha) : float4(rawLin, 1.0);
+		WriteRadianceTarget(g_rc.dst0Uav, a_dtid.xy, isSpec ? (rawLin * rawAlpha) : rawLin, isSpec ? rawAlpha : 1.0, dstIsFloat3);
 		outMom[a_dtid.xy] = float2(spatialVar, 1.0);
 		return;
 	}
@@ -313,7 +321,6 @@ groupshared half2 gs_norm[100];   // mode 1 (stepPx==1): encoded FO4 sphere-map 
 	// ---------------------------------------------------------------------
 	Texture2D<float4> srcTex = ResourceDescriptorHeap[g_rc.src0Srv];
 	Texture2D<float2> momTex = ResourceDescriptorHeap[g_rc.src1Srv];
-	RWTexture2D<float4> dstTex = ResourceDescriptorHeap[g_rc.dst0Uav];
 	bool hasDepth = (g_cam.SceneSrvs.w != kInvalidDescriptor);
 	bool hasNormal = ((g_cam.FrameAndCounts.w & 2u) != 0u) && (g_cam.GBufferSrvs.y != kInvalidDescriptor);
 	bool useLds = (g_rc.stepSize <= 1u) && hasDepth;
@@ -353,7 +360,7 @@ groupshared half2 gs_norm[100];   // mode 1 (stepPx==1): encoded FO4 sphere-map 
 	float2 centerMom = momTex.Load(int3(a_dtid.xy, 0));
 
 	if (!hasDepth) {
-		dstTex[a_dtid.xy] = fusedFinal ? float4(SanitizeHdr(centerRaw.rgb), centerAlpha) : centerRaw;
+		WriteRadianceTarget(g_rc.dst0Uav, a_dtid.xy, fusedFinal ? SanitizeHdr(centerRaw.rgb) : centerRaw.rgb, centerAlpha, dstIsFloat3);
 		if (g_rc.dst1Uav != kInvalidDescriptor) {
 			RWTexture2D<float2> dstMom = ResourceDescriptorHeap[g_rc.dst1Uav];
 			dstMom[a_dtid.xy] = centerMom;
@@ -386,7 +393,7 @@ groupshared half2 gs_norm[100];   // mode 1 (stepPx==1): encoded FO4 sphere-map 
 	}
 
 	if (skipFilter) {
-		dstTex[a_dtid.xy] = fusedFinal ? float4(SanitizeHdr(centerRaw.rgb), centerAlpha) : centerRaw;
+		WriteRadianceTarget(g_rc.dst0Uav, a_dtid.xy, fusedFinal ? SanitizeHdr(centerRaw.rgb) : centerRaw.rgb, centerAlpha, dstIsFloat3);
 		if (g_rc.dst1Uav != kInvalidDescriptor) {
 			RWTexture2D<float2> dstMom = ResourceDescriptorHeap[g_rc.dst1Uav];
 			dstMom[a_dtid.xy] = centerMom;
@@ -397,8 +404,8 @@ groupshared half2 gs_norm[100];   // mode 1 (stepPx==1): encoded FO4 sphere-map 
 	// Wave-level early-out for empty specular reflection tiles (e.g. rough outdoor ground / dry matte walls):
 	// When all active pixels in the wave have zero reflection confidence and zero RGB, skip all 8 neighbor reads!
 	if (isSpec && WaveActiveAllTrue(centerAlpha < 1e-4 && dot(centerRaw.rgb, float3(1.0, 1.0, 1.0)) < 1e-4)) {
-		if (roughness > 0.65) {
-			dstTex[a_dtid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+		if (roughness >= 0.55) {
+			WriteRadianceTarget(g_rc.dst0Uav, a_dtid.xy, float3(0.0, 0.0, 0.0), 0.0, false);
 			if (g_rc.dst1Uav != kInvalidDescriptor) {
 				RWTexture2D<float2> dstMom = ResourceDescriptorHeap[g_rc.dst1Uav];
 				dstMom[a_dtid.xy] = centerMom;
@@ -410,7 +417,12 @@ groupshared half2 gs_norm[100];   // mode 1 (stepPx==1): encoded FO4 sphere-map 
 	float3 centerView = ReconstructViewPos(g_cam, float2(fullPx) + 0.5, centerHw);
 	float centerZ = abs(centerView.z);
 	float3 centerShadingVS = (useLds && hasNormal) ? DecodeFO4ViewNormal(float2(gs_norm[centerLds])) : LoadShadingNormalVS(g_cam, fullPx);
-	float3 centerGeoN_VS = ReconstructGeoNormalVS(g_cam, depthTex, fullPx, centerHw, centerView, centerShadingVS);
+	float3 centerGeoN_VS = (useLds && scale == 1u) ?
+	                           ReconstructGeoNormalVSFrom4(
+								   g_cam, fullPx, centerHw, centerView, centerShadingVS,
+								   gs_depth[centerLds - 1u], gs_depth[centerLds + 1u],
+								   gs_depth[centerLds - 10u], gs_depth[centerLds + 10u]) :
+	                           ReconstructGeoNormalVS(g_cam, depthTex, fullPx, centerHw, centerView, centerShadingVS);
 	float invPlaneTol = 1.0 / max(centerZ * 0.018, 2.5);
 
 	float centerLuma = Luminance(centerComp);
@@ -498,8 +510,7 @@ groupshared half2 gs_norm[100];   // mode 1 (stepPx==1): encoded FO4 sphere-map 
 	float invW = 1.0 / max(wSum, 1e-4);
 	float outAlpha = isSpec ? saturate(sumAlpha * invW) : 1.0;
 	float3 outLin = (wSumRad > 1e-4) ? SanitizeHdr(ToneDecompress(sumComp / wSumRad)) : float3(0.0, 0.0, 0.0);
-	float4 outVal = isSpec ? float4(outLin * outAlpha, outAlpha) : float4(outLin, 1.0);
-	dstTex[a_dtid.xy] = outVal;
+	WriteRadianceTarget(g_rc.dst0Uav, a_dtid.xy, isSpec ? (outLin * outAlpha) : outLin, outAlpha, dstIsFloat3);
 	if (g_rc.dst1Uav != kInvalidDescriptor) {
 		RWTexture2D<float2> dstMom = ResourceDescriptorHeap[g_rc.dst1Uav];
 		dstMom[a_dtid.xy] = float2(sumVar * invW * invW, centerMom.y);

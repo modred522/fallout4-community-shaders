@@ -269,7 +269,40 @@ namespace cs::features
 			"SSR/HiZDepth", _hizDepth.texture, _hizDepth.uavs);
 		_hizDepth.mipCount = ssr::kHiZMipCount;
 		_hizMip3Staging = CreateComputeTexture(_hizAllocWidth >> 3u, _hizAllocHeight >> 3u, DXGI_FORMAT_R32_FLOAT, "SSR/HiZMip3Staging");
+		UpdateVramBytes();
 		return true;
+	}
+
+	void ScreenSpaceReflections::UpdateVramBytes() noexcept
+	{
+		auto texBytes = [](const Texture& a_tex) noexcept -> std::uint64_t {
+			if (!a_tex || !a_tex->resource)
+				return 0ull;
+			std::uint64_t bpp = 4ull;
+			switch (a_tex->desc.Format) {
+			case DXGI_FORMAT_R16_FLOAT:
+				bpp = 2ull;
+				break;
+			case DXGI_FORMAT_R16G16B16A16_FLOAT:
+				bpp = 8ull;
+				break;
+			default:
+				bpp = 4ull;
+				break;
+			}
+			const std::uint64_t base = static_cast<std::uint64_t>(a_tex->desc.Width) * static_cast<std::uint64_t>(a_tex->desc.Height) * bpp;
+			return (a_tex->desc.MipLevels > 1u) ? (base * 4ull / 3ull) : base;
+		};
+		const std::uint64_t total =
+			texBytes(_hizDepth.texture) + texBytes(_hizMip3Staging) +
+			texBytes(_prevSceneColor.texture) + texBytes(_prevColorMip3Staging) + texBytes(_prevLinearDepth) +
+			texBytes(_traceRaw) + texBytes(_hitData) +
+			texBytes(_temporalHistory[0]) + texBytes(_temporalHistory[1]) +
+			texBytes(_temporalMeta[0]) + texBytes(_temporalMeta[1]) +
+			texBytes(_spatialTemp) + texBytes(_deferredOut) +
+			texBytes(_waterRaw) + texBytes(_waterHistory[0]) + texBytes(_waterHistory[1]) +
+			texBytes(_debugOut);
+		_allocatedVramBytes.store(total, std::memory_order_relaxed);
 	}
 
 	void ScreenSpaceReflections::ReleaseDeferredTargets() noexcept
@@ -294,6 +327,7 @@ namespace cs::features
 		_historyIndex = 0;
 		_historyValid = false;
 		_lastDeferredSRV = nullptr;
+		UpdateVramBytes();
 	}
 
 	bool ScreenSpaceReflections::EnsureWaterOnlyResources()
@@ -355,6 +389,7 @@ namespace cs::features
 		_lastWaterSRV = nullptr;
 		_lastHiZSRV = nullptr;
 		InvalidateHistory();
+		UpdateVramBytes();
 	}
 
 	bool ScreenSpaceReflections::EnsureResources()
@@ -446,6 +481,7 @@ namespace cs::features
 
 			_resourcesReady.store(true, std::memory_order_release);
 			_failed.store(false, std::memory_order_release);
+			UpdateVramBytes();
 			L->info("Resources ready (render={}x{}, trace={}x{}, hiz={}x{}, halfRes={}).",
 				_outputWidth, _outputHeight, _traceAllocWidth, _traceAllocHeight,
 				_hizAllocWidth, _hizAllocHeight, _allocHalfRes);
@@ -869,8 +905,10 @@ namespace cs::features
 
 			ID3D11ShaderResourceView* boundSRV = finalSRV;
 			if (_debugView.load(std::memory_order_acquire) != 0u) {
-				if (!_debugOut)
+				if (!_debugOut) {
 					_debugOut = CreateComputeTexture(_traceAllocWidth, _traceAllocHeight, DXGI_FORMAT_R16G16B16A16_FLOAT, "SSR/DebugOut");
+					UpdateVramBytes();
+				}
 				pass.Run(
 					_shaders.debugView.get(),
 					{ finalSRV, _traceRaw->srv.get(), _hitData->srv.get(),
@@ -951,8 +989,11 @@ namespace cs::features
 		}
 
 		try {
-			if (!_waterRaw)
+			bool allocWater = false;
+			if (!_waterRaw) {
 				_waterRaw = CreateComputeTexture(_traceAllocWidth, _traceAllocHeight, DXGI_FORMAT_R16G16B16A16_FLOAT, "SSR/WaterRaw");
+				allocWater = true;
+			}
 			if (_settings.SpatialDenoise && (!_waterHistory[0] || !_waterHistory[1])) {
 				const float clearZero[4]{ 0.0f, 0.0f, 0.0f, 0.0f };
 				for (UINT i = 0; i < 2; ++i) {
@@ -962,7 +1003,10 @@ namespace cs::features
 				}
 				_waterHistoryIndex = 0;
 				_waterHistoryValid = false;
+				allocWater = true;
 			}
+			if (allocWater)
+				UpdateVramBytes();
 
 			cs::engine::ComputeOMScope scope(context, 6, 1, 1, 1);
 			cs::render::ScopedComputeSharedDataBinding substrate(context);

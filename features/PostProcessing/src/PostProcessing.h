@@ -67,6 +67,7 @@ namespace cs::features
 		}
 		void DrawSettings() override;
 		bool ReloadShaders(std::string& a_error) override;
+		std::uint64_t EstimateVramBytes() const noexcept override { return _allocatedVramBytes.load(std::memory_order_relaxed); }
 		settings::LiveSettingsAccess* GetLiveSettings() override { return &_live; }
 		weather::Profiles* GetWeatherProfiles() override { return &_weather; }
 
@@ -144,6 +145,7 @@ namespace cs::features
 		bool EnsureLocalResources(const D3D11_TEXTURE2D_DESC& a_scene);
 		void LocalExposure(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_scene, UINT a_width, UINT a_height);
 		bool EnsureFusionResources(UINT a_activeWidth, UINT a_activeHeight);
+		void UpdateVramBytes() noexcept;
 		void ExposureFusion(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_scene, UINT a_activeWidth, UINT a_activeHeight, UINT a_sourceWidth, UINT a_sourceHeight);
 		void UpdateLut(ID3D11DeviceContext* a_context);
 		void EnsureBaselineLut(ID3D11DeviceContext* a_context);
@@ -237,5 +239,6 @@ namespace cs::features
 		post_processing::DepthOfFieldPass _dof;
 		post_processing::MotionBlurPass _motionBlur;
 		int _selectedLensPreset = 0;
+		std::atomic_uint64_t _allocatedVramBytes{ 0 };
 	};
 }
