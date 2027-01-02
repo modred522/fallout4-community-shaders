@@ -43,6 +43,9 @@ compile_commands.json
 # Test output
 test-results/
 
+# Local Nexus Mods publishing drafts (never commit)
+docs/nexus/
+
 # OS
 .DS_Store
 Thumbs.db

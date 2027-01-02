@@ -17,7 +17,6 @@
 - **Hardware Ray Tracing (`RayTracingScene`)**: Added O(1) static geometry deduplication, nearby dynamic cell object scanning (`kFURN`/`kARMO`/`kCONT`/`kACTI`/`kDOOR` etc. within 35 m) with forced shadow casting on opaque furniture/power-armor frames, 8192-row bone palette capacity, and `NiSwitchNode` active-child traversal.
 - **Sky, Water & Morning Contrast**: Replaced 3-wavelength `kOzone` with CIE 1931 2° broadband linear-sRGB Chappuis absorption (`{2.632e-3, 1.722e-3, 0.085e-3}`) to remove purple storm-dusk tint; added full mip chain + 5-tap tangent Gaussian cloud-cube filtering in `Water.hlsl` to eliminate distant ocean reflection squares; removed artificial `2.0x` `PureUpperSky` doubling in `ImageBasedLightingConsumer.hlsli` while keeping `MinShadowElevation = 7.0°`.
 - **Tactical Optics (LWIR Thermal)**: Snapshotted Fallout 4's hardware `0x80` actor stencil in `PostDeferredPrePass` (on-demand allocation, 0 VRAM when off), restored extremity bones (`claw`/`horn`/`spike`/`control`, up to 40 capsules), and applied smooth asymptotic thermal conduction on `0x80` pixels while keeping ground surfaces cold.
-- **Nexus Release Kit**: Updated `docs/nexus/description.bbcode` and added `docs/nexus/NEXUS_PUBLISH_KIT.md` with full asset provenance and transparent HighClouds AI disclosure.
 
 ## 0.6.0
 
